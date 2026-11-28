@@ -1,12 +1,12 @@
 // ============================================================
 // WeekDetailCard 组件级测试（2026-11-03 单行摘要条紧凑化 · Eason 拍板
 // design-proposals/volume-detail-card-compact.html 方案 A）：
-// 单行渲染 / RRP 同值省略与异值删除线 / 缺采 — / 隔离周环比与销毛屏蔽 /
-// 迷你销毛行（单「模拟」标）/ 无数据态 / 裁定按钮行 / 本组对比入口。
-// 模型级口径（缺采不借用、环比跳隔离周等）见同目录 weekDetail.test.ts。
+// 单行渲染 / RRP 同值省略与异值挂小字 / 缺采 — /
+// 迷你销毛行（单「模拟」标）/ 无数据态 / 本组对比入口。
+// 模型级口径（缺采不借用、环比只对上一有价桶）见同目录 weekDetail.test.ts。
 // ============================================================
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import WeekDetailCard from '../WeekDetailCard';
 import type { WeekDetailModel } from '../weekDetail';
@@ -22,9 +22,6 @@ const BASE: WeekDetailModel = {
   rrp: '$595',
   price: '$595',
   wow: { text: '+1.2%', dir: 'up' },
-  wowSkip: 0,
-  wowSkipBuckets: [],
-  marginMasked: false,
   volume: '2,281',
   margin: { kind: 'empty', cost: '', margin: '', rate: '' },
 };
@@ -70,15 +67,11 @@ describe('WeekDetailCard · 单行摘要条', () => {
     expect(dashes.length).toBeGreaterThanOrEqual(3);
   });
 
-  it('跨隔离周小注：wowSkip>0 时胶囊旁挂「跨 N 隔离周」', () => {
-    renderCard({ wowSkip: 2, wowSkipBuckets: ['2026W40', '2026W41'] });
-    expect(screen.getByText('跨2隔离周')).toBeDefined();
-  });
-
-  it('观察周被隔离：环比改「已隔离 · 不计环比」，不再出胶囊', () => {
-    renderCard({ priceSuspect: 'quarantined', wow: null, marginMasked: true });
-    expect(screen.getByText('已隔离 · 不计环比')).toBeDefined();
+  it('无上一有价桶：环比显示 —，不出胶囊', () => {
+    renderCard({ wow: null });
+    expect(screen.getByText('周环比')).toBeDefined();
     expect(screen.queryByText('+1.2%')).toBeNull();
+    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(1);
   });
 
   it('销毛关（显式 false）：不出迷你销毛行', () => {
@@ -107,13 +100,6 @@ describe('WeekDetailCard · 单行摘要条', () => {
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(3);
   });
 
-  it('被隔离周不造销毛：迷你行合并「价格不可信」提示', () => {
-    renderCard({ priceSuspect: 'quarantined', wow: null, marginMasked: true }, { showMargin: true });
-    expect(screen.getByText('价格不可信')).toBeDefined();
-    expect(screen.getByText('该周已隔离，不计算销毛')).toBeDefined();
-    expect(screen.queryByText('当月成本')).toBeNull();
-  });
-
   it('无观察点：头部照常渲染（隐藏/店铺入口不随卡消失），指标区显提示', () => {
     renderCard({ visible: false, date: '', period: '' });
     expect(screen.getByText('身份宿主')).toBeDefined();
@@ -121,21 +107,8 @@ describe('WeekDetailCard · 单行摘要条', () => {
     expect(screen.queryByText('周环比')).toBeNull();
   });
 
-  it('待核对点：裁定入口「确认真实价格 / 标记异常」整行出现', () => {
-    renderCard({ priceSuspect: 'pending' }, { onExempt: vi.fn(), onIsolate: vi.fn() });
-    expect(screen.getByRole('button', { name: '确认真实价格' })).toBeDefined();
-    expect(screen.getByRole('button', { name: '标记异常' })).toBeDefined();
-  });
-
-  it('已确认点：裁定入口不再出现（exempted 态）', () => {
-    renderCard({ priceSuspect: 'exempted' }, { onExempt: vi.fn(), onIsolate: vi.fn() });
-    expect(screen.queryByRole('button', { name: '确认真实价格' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '标记异常' })).toBeNull();
-  });
-
-  it('待核对徽标挂在折后价旁；ARIA 摘要语义保留', () => {
-    renderCard({ priceSuspect: 'pending' }, { summaryId: 'volume-detail-0' });
-    expect(screen.getByText('待核对')).toBeDefined();
+  it('ARIA 摘要语义保留', () => {
+    renderCard({}, { summaryId: 'volume-detail-0' });
     expect(screen.getByLabelText('当前观察点详细数值')).toBeDefined();
   });
 });

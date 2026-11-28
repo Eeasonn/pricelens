@@ -106,15 +106,6 @@ describe('MergedCompareChart · 合并单图', () => {
     expect(container.querySelector('line[stroke="rgb(0, 0, 153)"]')).toBeTruthy();
     // 价格全周有值 → 每产品一条连续平滑线（跳点连续不断开）
     expect(container.querySelectorAll('path[stroke="#c7000b"][fill="none"]').length).toBe(1);
-    // 已隔离周价格不进线：整条线跳过该点仍连续（一条 path、无断口标记）
-    const { container: c2 } = renderChart([
-      product('q1', 'Mate 80', 'HUAWEI', '#c7000b', (() => {
-        const pts = pointsOf([700, 720, 690, 710, 730, 700]);
-        (pts[2] as { suspect?: string }).suspect = 'quarantined';
-        return pts;
-      })(), [120, 130, 140, 150, 160, 140]),
-    ]);
-    expect(c2.querySelectorAll('path[stroke="#c7000b"][fill="none"]').length).toBe(1);
   });
 
   it('X 轴日历周格式（W33，2026-11-17 起不带年份），窗口两端边界刻度加粗、年份独立第二行', () => {

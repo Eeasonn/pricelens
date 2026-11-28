@@ -1,8 +1,8 @@
 // ============================================================
 // PanelHoverTip 组件级测试（2026-11-03 主品视图改版）：明细卡行退役后主品
 // 观察列的悬停浮窗——日期/桶号 + RRP + 折后价 + 环比 + 销量 + 成本销毛行
-// （随「销毛成本」开关显隐）；隔离周「已隔离 · 不计环比」与销毛屏蔽语义；
-// 缺采 — 不借用；右缘自动左翻。与组视图明细卡同一份 weekDetailModel 口径。
+// （随「销毛成本」开关显隐）；缺采 — 不借用；右缘自动左翻。
+// 与组视图明细卡同一份 weekDetailModel 口径。
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
@@ -21,9 +21,6 @@ const BASE: WeekDetailModel = {
   rrp: '$699',
   price: '$595',
   wow: { text: '+1.2%', dir: 'up' },
-  wowSkip: 0,
-  wowSkipBuckets: [],
-  marginMasked: false,
   volume: '2,281',
   margin: { kind: 'empty', cost: '', margin: '', rate: '' },
 };
@@ -80,23 +77,10 @@ describe('PanelHoverTip · 主品悬停浮窗', () => {
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(3);
   });
 
-  it('观察周被隔离：「已隔离 · 不计环比」+ 销毛行合并「价格不可信」', () => {
-    mount({ priceSuspect: 'quarantined', wow: null, marginMasked: true }, { showMargin: true });
-    expect(screen.getByText('已隔离 · 不计环比')).toBeDefined();
-    expect(screen.queryByText('+1.2%')).toBeNull();
-    expect(screen.getByText('价格不可信')).toBeDefined();
-    expect(screen.getByText('该周已隔离，不计算销毛')).toBeDefined();
-  });
-
   it('缺采值显示 — 不借用；RRP 缺失整段不渲染', () => {
     mount({ rrp: null, price: null, wow: null, volume: null });
     expect(screen.queryByText(/^RRP/)).toBeNull();
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(3);
-  });
-
-  it('跨隔离周小注：wowSkip>0 时胶囊旁挂「跨 N 隔离周」', () => {
-    mount({ wowSkip: 2, wowSkipBuckets: ['2026W40', '2026W41'] });
-    expect(screen.getByText('跨2隔离周')).toBeDefined();
   });
 
   it('跟随观察列、右缘自动左翻：列中心靠右时 left 反转到指针左侧', () => {

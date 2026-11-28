@@ -4,7 +4,7 @@
 // - 「编辑」按钮恢复可点（2026-11-11 Eason：不再置灰）：GTM 态可点击打开对标
 //   配置弹窗（title = 编辑说明句）；查阅者态仍禁编辑（RBAC 语义不变）。
 // 组件只读 useFilters（Context 自带默认值 + noop actions），可直渲染；
-// localStorage 桩同 DataQualityBlock.test 手法。
+// localStorage 桩：Map 实现的内存存储。
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';

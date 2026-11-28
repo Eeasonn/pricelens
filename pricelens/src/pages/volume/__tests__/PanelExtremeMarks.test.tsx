@@ -1,7 +1,7 @@
 // ============================================================
 // PanelExtremeMarks 组件级测试（2026-11-03 成本柱「K 线式极值点」）：
 // 选中区间内的价格/销量极值点标识——价格同心双环、销量白芯菱形（价格走势
-// 同源形状）；title 报「锚日 + 极值类别 + 数值」；flat / 无可信极差 / 无区间
+// 同源形状）；title 报「锚日 + 极值类别 + 数值」；flat / 无极差 / 无区间
 // 不画。经典与成本柱两种呈现共用本组件（宿主换算 Y 坐标）。
 // ============================================================
 // @vitest-environment jsdom
@@ -87,7 +87,7 @@ describe('PanelExtremeMarks · 区间极值点', () => {
     expect(container.querySelectorAll('g')).toHaveLength(2);
   });
 
-  it('无可信极差（spread null）不画点；两个量纲都没有时组件返回 null', () => {
+  it('无极差（spread null）不画点；两个量纲都没有时组件返回 null', () => {
     expect(mount({ priceSpreadValue: null }).querySelectorAll('g').length).toBe(2);
     const empty = mount({ priceBand: null, volumeBand: null, priceSpreadValue: null, volumeSpreadValue: null });
     expect(empty.querySelector('[data-testid="host"]')?.children).toHaveLength(0);

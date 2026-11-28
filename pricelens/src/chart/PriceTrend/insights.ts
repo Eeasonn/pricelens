@@ -7,8 +7,7 @@
 //   · priceMove（2）：近 4 周环比 |值| ≥ 5%
 //   · coverage（1）：可见区间有价期数 < 50%
 // 无基准（未选主品 / 分列视图未设临时基准）的组只跑 priceMove 与 coverage。
-// 「有价」= 折后价非空且未被异常守卫隔离（与派生计算的可信链同口径）；缺价桶
-// 保持缺失，不插值。文案只陈述数值变化，不下因果判断。
+// 「有价」= 折后价非空；缺价桶保持缺失，不插值。文案只陈述数值变化，不下因果判断。
 // 不含 React/antd，可被单测直接引用。
 // ============================================================
 import type { Series } from '../../dataModel/types';
@@ -61,10 +60,10 @@ const SEVERITY: Record<InsightKind, number> = { crossover: 4, gapShift: 3, price
 /** 浮点比较容差：(108−100)/100 − (103−100)/100 在二进制下可能略小于 0.05 */
 const EPS = 1e-9;
 
-/** 派生计算可信点：有折后价、有限、非隔离（与 recentFourWeekChange 同口径） */
+/** 有价点：折后价非空且有限 */
 function pricedAt(s: Series, i: number): number | null {
   const pt = s.points[i];
-  if (!pt || pt.price == null || !Number.isFinite(pt.price) || pt.suspect === 'quarantined') return null;
+  if (!pt || pt.price == null || !Number.isFinite(pt.price)) return null;
   return pt.price;
 }
 

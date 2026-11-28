@@ -272,10 +272,9 @@ export function notifyConfigChanged(): void {
   window.dispatchEvent(new CustomEvent(CONFIG_CHANGED_EVENT));
 }
 
-/** 配置版本号（2026-11-01 异常价格守卫随广播引入）：任何配置（默认店铺/异常守卫
- *  规则/人工裁定…）保存后自增。buildSeries 结果被 useMemo 缓存的页面（价格走势/
- *  量价/多平台/预警）把该版本号加进 memo 依赖，配置一改立即重算——无需各自另设
- *  监听。node 测试环境无 window，恒 0（不影响确定性）。 */
+/** 配置版本号：任何配置（默认店铺等）保存后自增。buildSeries 结果被 useMemo 缓存的页面
+ *  （价格走势/量价/多平台/预警）把该版本号加进 memo 依赖，配置一改立即重算——无需
+ *  各自另设监听。node 测试环境无 window，恒 0（不影响确定性）。 */
 export function useConfigVersion(): number {
   const [version, setVersion] = useState(0);
   useEffect(() => {

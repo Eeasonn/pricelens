@@ -10,9 +10,10 @@ const sheetNamesOf = (bytes: Uint8Array): string[] =>
   Array.from(strFromU8(unzipSync(bytes)['xl/workbook.xml'] ?? new Uint8Array()).matchAll(/<sheet\s+([^>]+?)\s*\/?>/g))
     .map((match) => match[1]!.match(/(?:^|\s)name="([^"]*)"/)?.[1] ?? '');
 
-/** 模拟退场前导出的旧工作簿：在现有导出产物上补一页「上一代关系」（含数据行）。
- *  sheetId / rId / 部件名都排在现有页签与 styles 关系之后，不与任何既有部件冲突。 */
-function withLegacyPrevGenSheet(bytes: Uint8Array, rows: string[][]): Uint8Array {
+/** 模拟退场前导出的旧工作簿：在现有导出产物上补一页已退役页签（含数据行）。
+ *  sheetId / rId / 部件名都排在现有页签与 styles 关系之后，不与任何既有部件冲突；
+ *  可链式调用（每次按当前页签数续排）补多页。 */
+function withLegacySheet(bytes: Uint8Array, name: string, rows: string[][]): Uint8Array {
   const files = unzipSync(bytes) as Record<string, Uint8Array>;
   const sheetCount = sheetNamesOf(bytes).length;
   const sheetId = sheetCount + 1; // styles 占 rId{sheetCount+1}
@@ -30,7 +31,7 @@ function withLegacyPrevGenSheet(bytes: Uint8Array, rows: string[][]): Uint8Array
     if (!xml.includes(closing)) throw new Error(`${path} 结构不符，无法注入旧页签`);
     files[path] = strToU8(xml.replace(closing, `${addition}${closing}`));
   };
-  patch('xl/workbook.xml', '</sheets>', `<sheet name="上一代关系" sheetId="${sheetId}" r:id="${rid}"/>`);
+  patch('xl/workbook.xml', '</sheets>', `<sheet name="${name}" sheetId="${sheetId}" r:id="${rid}"/>`);
   patch('xl/_rels/workbook.xml.rels', '</Relationships>',
     `<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${sheetId}.xml"/>`);
   patch('[Content_Types].xml', '</Types>',
@@ -44,35 +45,36 @@ describe('config workbook template', () => {
     expect(bytes.byteLength).toBeGreaterThan(500);
     const snapshot = parseConfigWorkbook(bytes);
     expect(snapshot.schemaVersion).toBe(1);
-    expect(snapshot.keys).toMatchObject({ benchmark: [], defaultShop: {}, anomalyRule: { enabled: false, thresholdPct: 50 }, anomalyMarks: [], marketRules: [], fx: null });
+    expect(snapshot.keys).toMatchObject({ benchmark: [], defaultShop: {}, marketRules: [], fx: null });
   });
 
-  it('页签清单（2026-11-27「上一代关系」退役）：模板不再带该页签，解析结果也不再产出 prevGen', () => {
+  it('页签清单（2026-11-27「上一代关系」退役；2026-11-28 异常价格守卫删除）：模板不再带这些页签，解析结果也不再产出对应键', () => {
     const bytes = buildConfigTemplateXlsx();
     const names = sheetNamesOf(bytes);
     expect(names).toEqual([...CONFIG_TEMPLATE_SHEETS]);
-    expect(names).toHaveLength(16);
+    expect(names).toHaveLength(14);
     expect(names).not.toContain('上一代关系');
-    expect(parseConfigWorkbook(bytes).keys).not.toHaveProperty('prevGen');
+    expect(names).not.toContain('异常规则');
+    expect(names).not.toContain('人工裁定');
+    const keys = parseConfigWorkbook(bytes).keys;
+    expect(keys).not.toHaveProperty('prevGen');
+    expect(keys).not.toHaveProperty('anomalyRule');
+    expect(keys).not.toHaveProperty('anomalyMarks');
   });
 });
 
 
 const snapshotBase = () => ({
-    schemaVersion: 1 as const,
-    exportedAt: '2026-11-10T00:00:00.000Z',
-    appChannel: 'stable' as const,
-    keys: {
-      benchmark: [
-        { country_code: 'RU', own_model_id: 'own-huawei-watch-ultimate-2', own_romram: '46mm', competitor_sku_id: 'cmp-apple-watch-ultra-4__46mm__ti', sort: 1, source: 'matrix' as const, note: '含逗号, 备注' },
-        { country_code: 'RU', own_model_id: 'own-huawei-watch-ultimate-2', own_romram: '46mm', competitor_sku_id: 'cmp-garmin-fenix-8-pro__47mm__black', sort: 2, source: 'matrix' as const, note: undefined },
-      ],
-      defaultShop: { RU: 'RU:dns:独立站', 'RU::own-huawei-mate-x7': 'RU:ozon:3P' },
-      anomalyRule: { enabled: true, thresholdPct: 12 },
-      anomalyMarks: [
-        { countryCode: 'RU', seriesKey: 'own-huawei-pura-90s-pro-max__12+256GB', bucketId: '202645', action: 'exempt' as const, granularity: 'week' as const, label: 'Pura 90s Pro Max 12+256 GB', price: 1098.49, wow: -0.031, ts: 1731129600000 },
-      ],
-      marketRules: [
+  schemaVersion: 1 as const,
+  exportedAt: '2026-11-10T00:00:00.000Z',
+  appChannel: 'stable' as const,
+  keys: {
+    benchmark: [
+      { country_code: 'RU', own_model_id: 'own-huawei-watch-ultimate-2', own_romram: '46mm', competitor_sku_id: 'cmp-apple-watch-ultra-4__46mm__ti', sort: 1, source: 'matrix' as const, note: '含逗号, 备注' },
+      { country_code: 'RU', own_model_id: 'own-huawei-watch-ultimate-2', own_romram: '46mm', competitor_sku_id: 'cmp-garmin-fenix-8-pro__47mm__black', sort: 2, source: 'matrix' as const, note: undefined },
+    ],
+    defaultShop: { RU: 'RU:dns:独立站', 'RU::own-huawei-mate-x7': 'RU:ozon:3P' },
+    marketRules: [
         { countryCode: 'ZA', sourceKind: 'operator-booklet-monthly' as const, granularity: 'month' as const, fixedPlatform: 'VODACOM SHOP', financingTerms: [24, 36] as Array<24 | 36>, includePrepaid: true, includeNoPrice: true, enabled: true, note: null },
         { countryCode: 'RU', sourceKind: 'ecommerce-weekly' as const, granularity: 'week' as const, fixedPlatform: null, financingTerms: [], includePrepaid: true, includeNoPrice: false, enabled: true, note: '含,逗号 备注' },
       ],
@@ -106,10 +108,12 @@ describe('exportConfigWorkbookXlsx（2026-11-10 导出配置 = xlsx）', () => {
     // 「上一代关系」页签已退役（2026-11-27）：导出不再带这一页，解析结果也没有 prevGen
     expect(sheetNamesOf(bytes)).not.toContain('上一代关系');
     expect(parsed.keys).not.toHaveProperty('prevGen');
+    // 「异常规则」「人工裁定」页签已退役（2026-11-28 异常价格守卫删除）
+    expect(sheetNamesOf(bytes)).not.toContain('异常规则');
+    expect(sheetNamesOf(bytes)).not.toContain('人工裁定');
+    expect(parsed.keys).not.toHaveProperty('anomalyRule');
+    expect(parsed.keys).not.toHaveProperty('anomalyMarks');
     expect(parsed.keys.defaultShop).toEqual({ RU: 'RU:dns:独立站', 'RU::own-huawei-mate-x7': 'RU:ozon:3P' });
-    expect(parsed.keys.anomalyRule).toEqual({ enabled: true, thresholdPct: 12 });
-    expect(parsed.keys.anomalyMarks).toHaveLength(1);
-    expect(parsed.keys.anomalyMarks?.[0]).toMatchObject({ countryCode: 'RU', action: 'exempt', granularity: 'week', price: 1098.49, ts: 1731129600000 });
     expect(parsed.keys.marketRules).toEqual(snapshotBase().keys.marketRules);
     // —— 2026-11-18 配置表化五页签 round-trip ——
     expect(parsed.keys.seriesRules).toEqual(snapshotBase().keys.seriesRules);
@@ -131,16 +135,16 @@ describe('exportConfigWorkbookXlsx（2026-11-10 导出配置 = xlsx）', () => {
   });
 
   it('空快照：各分区仅表头 → 与模板解析语义一致（恢复默认）', () => {
-    const bytes = exportConfigWorkbookXlsx({ ...snapshotBase(), keys: { benchmark: [], defaultShop: {}, anomalyRule: null, anomalyMarks: [], marketRules: null, fx: null } });
+    const bytes = exportConfigWorkbookXlsx({ ...snapshotBase(), keys: { benchmark: [], defaultShop: {}, marketRules: null, fx: null } });
     const parsed = parseConfigWorkbook(bytes);
     expect(validateImportPayload(parsed).ok).toBe(true);
-    expect(parsed.keys).toMatchObject({ benchmark: [], defaultShop: {}, anomalyRule: null, anomalyMarks: [], marketRules: [], fx: null });
+    expect(parsed.keys).toMatchObject({ benchmark: [], defaultShop: {}, marketRules: [], fx: null });
   });
 
   it('导入旧工作簿（退场前导出、带「上一代关系」页签与数据行）不报错：该页签被忽略，其余页签照常还原', () => {
     // 上一代关系的权威来源已迁到服务器端配置表 config_tables.xlsx「上一代配置」页签；
     // 旧工作簿里的这一页不读、不校验、不报错，也不让其余配置跟着失败
-    const legacy = withLegacyPrevGenSheet(exportConfigWorkbookXlsx(snapshotBase()), [
+    const legacy = withLegacySheet(exportConfigWorkbookXlsx(snapshotBase()), '上一代关系', [
       ['model_id', 'previous_model_id', 'note'],
       ['own-huawei-nova-16s', 'own-huawei-nova-15', ''],
       ['own-huawei-mate-80-pro', '', '置空'],
@@ -150,7 +154,29 @@ describe('exportConfigWorkbookXlsx（2026-11-10 导出配置 = xlsx）', () => {
     expect(parsed.keys).not.toHaveProperty('prevGen');
     expect(parsed.keys.benchmark).toHaveLength(2);
     expect(parsed.keys.defaultShop).toEqual({ RU: 'RU:dns:独立站', 'RU::own-huawei-mate-x7': 'RU:ozon:3P' });
-    expect(parsed.keys.anomalyRule).toEqual({ enabled: true, thresholdPct: 12 });
+    expect(parsed.keys.seriesRules).toEqual(snapshotBase().keys.seriesRules);
+    expect(validateImportPayload(parsed).ok).toBe(true);
+  });
+
+  it('导入旧工作簿（异常价格守卫删除前导出、带「异常规则」「人工裁定」页签与数据行）不报错：两页被忽略，其余页签照常还原', () => {
+    // 2026-11-28 异常价格守卫功能删除：这两页不读、不校验、不报错，也不再产出任何键
+    const legacy = withLegacySheet(
+      withLegacySheet(exportConfigWorkbookXlsx(snapshotBase()), '异常规则', [
+        ['enabled', 'threshold_pct', 'note'],
+        ['TRUE', '30', ''],
+      ]),
+      '人工裁定',
+      [
+        ['countryCode', 'seriesKey', 'bucketId', 'action', 'ts'],
+        ['RU', 'own-huawei-pura-90s-pro-max__12+256GB', '202645', 'exempt', '1731129600000'],
+      ],
+    );
+    expect(sheetNamesOf(legacy)).toEqual(expect.arrayContaining(['异常规则', '人工裁定']));
+    const parsed = parseConfigWorkbook(legacy);
+    expect(parsed.keys).not.toHaveProperty('anomalyRule');
+    expect(parsed.keys).not.toHaveProperty('anomalyMarks');
+    expect(parsed.keys.benchmark).toHaveLength(2);
+    expect(parsed.keys.defaultShop).toEqual({ RU: 'RU:dns:独立站', 'RU::own-huawei-mate-x7': 'RU:ozon:3P' });
     expect(parsed.keys.seriesRules).toEqual(snapshotBase().keys.seriesRules);
     expect(validateImportPayload(parsed).ok).toBe(true);
   });

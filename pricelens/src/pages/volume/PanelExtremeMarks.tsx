@@ -4,7 +4,7 @@
 // 极值点双形状（价格 = 同心双环：外空心环 + 内实心点；销量 = 白芯菱形），
 // 颜色随面板系列色，形状区分量纲。
 // 极差读数仍由 SpreadRangeCard 承担，本组件只做位置标注；区间未选中、区间
-// 无可信极值（全隔离）或最高 = 最低（flat）时不画。
+// 无有价点或最高 = 最低（flat）时不画。
 // 悬停 title 报「锚日 + 极值类别 + 数值」：点位 g 自带可命中（pointerEvents
 // auto），宿主 svg 保持 pointerEvents none 不挡 PointerShield，但需置于承接层
 // 之上（zIndex 5）title 才可悬停。
@@ -17,7 +17,7 @@ export default function PanelExtremeMarks(props: {
   /** 价格极值带（rangeBandInView：视图下标 + 极值点清单；flat = 最高＝最低） */
   priceBand: RangeBand | null;
   volumeBand: RangeBand | null;
-  /** 区间可信极差值（null = 无可信点，不画） */
+  /** 区间极差值（null = 无有价点，不画） */
   priceSpreadValue: number | null;
   volumeSpreadValue: number | null;
   /** 桶中心横坐标（视图下标 → px） */

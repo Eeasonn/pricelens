@@ -41,7 +41,6 @@ import {
   type DetailBucket,
   type TableGroup,
 } from './tableModel';
-import { readAnomalyRule } from '../../dataModel/anomaly';
 
 export type { DetailBucket, TableGroup } from './tableModel';
 
@@ -146,10 +145,6 @@ export default function TrendTables(props: {
   /** 价差基准列的表头名（缺省「主分析产品」；分列视图的临时基准传「价差基准」） */
   baseCaption?: string;
 }) {
-  // 异常守卫阈值（「疑」角标 title 用）：一次读取供全表单元格复用——
-  // 原实现每个折后价单元格各读一次 localStorage（行×列量级），无谓重复解析
-  const anomalyThresholdPct = readAnomalyRule().thresholdPct;
-
   const { groups, buckets, fourWeekChanges, currency, granularity } = props;
   const title = props.title ?? '价差与明细';
   const detailCaption = props.detailCaption ?? '核心信息明细';
@@ -658,34 +653,16 @@ export default function TrendTables(props: {
               );
             }),
           )
-          // 折后价行（事实层：原值永远照显；异常守卫打标点加琥珀「疑」角标——
-          // title 带环比与规则，计算行（折扣率/近4周环比）另走可信链）
+          // 折后价行（事实层：原值永远照显；计算行（折扣率/近4周环比）另算）
           rows.push(typeCell(`折后价（${curCodeOf(currency)}）`, main, `${p}-price`));
           rows.push(
             ...cols.map(({ bk, i }, ri) => {
               const pt = s.points[i];
-              const suspect = pt?.suspect;
-              const suspectText = suspect === 'quarantined'
-                ? (pt?.suspectReason === 'manual' ? '已人工标记异常' : `相邻观测点变化超过 ${anomalyThresholdPct}% 后回落`)
-                : suspect === 'pending'
-                  ? '价格变化超过阈值，待核对（计算照常）'
-                  : '已人工确认为真实价格';
-              const wowText = pt?.suspectWow != null
-                ? `，较上一有值点${pt.suspectWow > 0 ? '上涨' : '下跌'} ${Math.round(Math.abs(pt.suspectWow) * 100)}%`
-                : '';
               return (
                 <div key={`${p}-price-${bk.id}`} role="cell" style={{ ...cell(3 + ri), gridColumn: String(4 + ri), justifyContent: 'flex-end', background: bg }}>
                   {pt?.price != null ? (
                     <span className="tnum" style={{ fontSize: 12, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
                       {moneyPlain(pt.price, currency)}
-                      {suspect && (
-                        <sup
-                          title={`${suspectText}${wowText}${suspect === 'quarantined' ? '：已隔离，不参与计算' : ''}`}
-                          style={{ marginLeft: 2, fontSize: 9, fontWeight: 700, color: suspect === 'exempted' ? color.link : '#b45309' }}
-                        >
-                          {suspect === 'exempted' ? '✓' : '疑'}
-                        </sup>
-                      )}
                     </span>
                   ) : (
                     emptyCell

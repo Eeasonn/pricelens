@@ -8,14 +8,14 @@
 // 原两行药丸身份区（53px）与「label 上、值下」指标堆叠（41px）退役——卡高
 //   141px → 38px；销毛成本开时追加第二行迷你销毛条（38 → 65px）。
 // 销毛三格（2026-11-02 Eason 开关）：「模拟」一枚行首小标覆盖三值（拍板③：
-//   不再逐格带「· 模拟」）；被隔离周不造销毛，合并显示「价格不可信」提示。
-// 缺采显示 —，不借用相邻周；环比只对上一可信点，跨隔离周时胶囊旁挂小注。
+//   不再逐格带「· 模拟」）。
+// 缺采显示 —，不借用相邻周；环比只对上一有价点。
 // 无观察点（范围内无数据）时头部照常渲染（隐藏入口不能随卡消失），指标区显提示。
 // 2026-11-03 主品视图改版追加（纯增量导出，卡片行为不变）：行内值/标签字体、
-// 环比胶囊、异常守卫徽标与裁定按钮行（SuspectActions）导出给悬停浮窗
-// （PanelHoverTip）与主品面板裁定行复用——两处视觉与口径与本卡同源。
+// 环比胶囊导出给悬停浮窗（PanelHoverTip）复用——两处视觉与口径与本卡同源。
+// 2026-11-28 Eason：异常价格守卫功能整体删除——隔离徽标、「已隔离 · 不计环比」、
+// 「价格不可信」销毛遮罩与裁定按钮行随之退役。
 import type { CSSProperties, ReactNode } from 'react';
-import { Popconfirm } from 'antd';
 import { color, font, radius, selectSoft, selectSoftInk } from '../../theme/tokens';
 import type { WeekDetailModel } from './weekDetail';
 
@@ -100,30 +100,6 @@ export function WowBadge(props: { text: string; dir: 'up' | 'down' | 'flat' }) {
 
 const MISSING = '—';
 
-/** 异常守卫小徽标（2026-11-01）：隔离/待核对/已确认——琥珀/蓝，文字承载状态 */
-export function SuspectTag(props: { kind: 'quarantined' | 'pending' | 'exempted' }) {
-  const text = props.kind === 'quarantined' ? '已隔离' : props.kind === 'pending' ? '待核对' : '已确认';
-  const blue = props.kind === 'exempted';
-  return (
-    <span
-      style={{
-        flexShrink: 0,
-        marginLeft: 6,
-        padding: '1px 6px',
-        fontSize: 10,
-        lineHeight: '14px',
-        fontWeight: 700,
-        borderRadius: radius.pill,
-        color: blue ? selectSoftInk : '#b45309',
-        background: blue ? selectSoft : color.warningSoft,
-        whiteSpace: 'nowrap',
-      }}
-    >
-      {text}
-    </span>
-  );
-}
-
 const CARD_STYLE: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
@@ -134,61 +110,6 @@ const CARD_STYLE: CSSProperties = {
   background: color.canvas,
   minWidth: 0,
 };
-
-/** 异常守卫裁定入口行（2026-11-01）：隔离/待核对观察点的「确认真实价格 /
- *  标记异常」（预览-确认-记录-撤销，Popconfirm 二次确认）。明细卡内独立整行；
- *  2026-11-03 主品视图改版抽出导出——明细卡退役后主品面板的裁定行复用同一份
- *  （判定与文案不双写）。exempted 态或无回调时不渲染。 */
-export function SuspectActions(props: {
-  suspect?: 'quarantined' | 'pending' | 'exempted';
-  onExempt?: () => void;
-  onIsolate?: () => void;
-}) {
-  if (!props.suspect || props.suspect === 'exempted') return null;
-  if (!props.onExempt && !props.onIsolate) return null;
-  return (
-    <div style={{ borderTop: `1px solid ${color.hairline}`, marginTop: 5, paddingTop: 5, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-      {props.onExempt && (
-        <Popconfirm
-          title="确认该价格为真实价格？"
-          description="确认后该点参与计算并保留「已确认」标注，可在配置页撤销"
-          okText="确认"
-          cancelText="取消"
-          okButtonProps={{ size: 'small' }}
-          cancelButtonProps={{ size: 'small' }}
-          onConfirm={props.onExempt}
-        >
-          <button
-            type="button"
-            title="确认该价格为真实价格：参与计算并留痕（配置页可撤销）"
-            style={{ height: 20, padding: '0 8px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, color: color.body, font: 'inherit', fontSize: 11, cursor: 'pointer', whiteSpace: 'nowrap' }}
-          >
-            确认真实价格
-          </button>
-        </Popconfirm>
-      )}
-      {props.onIsolate && props.suspect === 'pending' && (
-        <Popconfirm
-          title="标记该价格为异常？"
-          description="标记后该点退出计算（原值保留），可在配置页撤销"
-          okText="标记"
-          cancelText="取消"
-          okButtonProps={{ size: 'small', danger: true }}
-          cancelButtonProps={{ size: 'small' }}
-          onConfirm={props.onIsolate}
-        >
-          <button
-            type="button"
-            title="标记该价格为异常：退出计算（原值保留），配置页可撤销"
-            style={{ height: 20, padding: '0 8px', border: '1px solid rgba(235, 87, 87, 0.4)', borderRadius: radius.control, background: color.canvas, color: '#b45309', font: 'inherit', fontSize: 11, cursor: 'pointer', whiteSpace: 'nowrap' }}
-          >
-            标记异常
-          </button>
-        </Popconfirm>
-      )}
-    </div>
-  );
-}
 
 /** 日期：12px（2026-11-03 单行化后与身份名同级，桶号 11px mute 随行） */
 const DATE_STYLE: CSSProperties = {
@@ -222,9 +143,6 @@ export default function WeekDetailCard(props: {
   identity: ReactNode;
   /** 单行右端轻量动作：阅读视图主品 = 本组对比入口 */
   identityActions?: ReactNode;
-  /** 异常守卫裁定入口（2026-11-01）：观察点打标时出现（已确认态不再出） */
-  onExempt?: () => void;
-  onIsolate?: () => void;
   /** ARIA：卡片标题元素 id（codex 会话：可访问名关联） */
   summaryId?: string;
   /** 销毛成本开关（2026-11-02 Eason）：关 / 组内对比时不显示成本销毛三格 */
@@ -249,36 +167,17 @@ export default function WeekDetailCard(props: {
       <span style={m.price != null ? { overflow: 'hidden', textOverflow: 'ellipsis' } : { color: color.mute, fontWeight: 400 }}>
         {m.price ?? MISSING}
       </span>
-      {m.visible && m.price != null && m.priceSuspect && <SuspectTag kind={m.priceSuspect} />}
     </span>
   );
   const rrpBlock = m.visible && m.rrp != null && !rrpSame ? (
     <span className="tnum" style={RRP_STYLE} title={`RRP ${m.rrp}`}>RRP {m.rrp}</span>
   ) : null;
-  // 环比：胶囊 + 跨隔离周小注；观察周被隔离时整段改「已隔离 · 不计环比」
-  const wowBlock = m.priceSuspect === 'quarantined' ? (
-    <span
-      title="该周价格已隔离，不计算环比（原值可见）"
-      style={{ color: '#b45309', fontSize: 12, lineHeight: '20px', whiteSpace: 'nowrap' }}
-    >
-      已隔离 · 不计环比
-    </span>
-  ) : (
+  // 环比胶囊；无上一有价点显示 —
+  const wowBlock = (
     <>
       <span style={LABEL_FONT}>{m.wowLabel}</span>
       {m.wow ? (
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
-          <WowBadge text={m.wow.text} dir={m.wow.dir} />
-          {m.wowSkip > 0 && (
-            <span
-              className="tnum"
-              title={`环比对上一可信点，跨过 ${m.wowSkip} 个已隔离周（${m.wowSkipBuckets.join('、')}）`}
-              style={{ flexShrink: 0, fontSize: 10, lineHeight: '20px', color: color.mute, whiteSpace: 'nowrap' }}
-            >
-              跨{m.wowSkip}隔离周
-            </span>
-          )}
-        </span>
+        <WowBadge text={m.wow.text} dir={m.wow.dir} />
       ) : (
         <span style={{ ...VALUE_FONT, color: color.mute, fontWeight: 400 }}>{MISSING}</span>
       )}
@@ -297,23 +196,17 @@ export default function WeekDetailCard(props: {
       )}
     </>
   );
-  // 迷你销毛行：ready 显三值（各带「模拟」行首标覆盖），empty/gap 显 —；被隔离周合并提示
+  // 迷你销毛行：ready 显三值（各带「模拟」行首标覆盖），empty/gap 显 —
   const marginReady = m.margin.kind === 'ready';
   const marginBlock = showMargin && m.visible && (
-    m.marginMasked ? (
-      <div style={MINI_ROW_STYLE}>
-        价格不可信<span style={{ marginLeft: 6, fontSize: 11 }}>该周已隔离，不计算销毛</span>
-      </div>
-    ) : (
-      <div style={MINI_ROW_STYLE}>
-        <span style={SIM_TAG_STYLE}>模拟</span>
-        <span>当月成本 {marginReady ? <span className="tnum" style={{ fontWeight: 600, color: color.ink }}>{m.margin.cost}<span style={{ marginLeft: 2, fontSize: 11, fontWeight: 400, color: color.mute }}>/台</span></span> : <span className="tnum" style={{ color: color.mute }}>{MISSING}</span>}</span>
-        <span style={{ color: color.hairlineStrong }}>·</span>
-        <span>单台销毛 {marginReady ? <span className="tnum" style={{ fontWeight: 600, color: color.ink }}>{m.margin.margin}<span style={{ marginLeft: 2, fontSize: 11, fontWeight: 400, color: color.mute }}>/台</span></span> : <span className="tnum" style={{ color: color.mute }}>{MISSING}</span>}</span>
-        <span style={{ color: color.hairlineStrong }}>·</span>
-        <span>销毛率 {marginReady ? <span className="tnum" style={{ fontWeight: 600, color: color.ink }}>{m.margin.rate}</span> : <span className="tnum" style={{ color: color.mute }}>{MISSING}</span>}</span>
-      </div>
-    )
+    <div style={MINI_ROW_STYLE}>
+      <span style={SIM_TAG_STYLE}>模拟</span>
+      <span>当月成本 {marginReady ? <span className="tnum" style={{ fontWeight: 600, color: color.ink }}>{m.margin.cost}<span style={{ marginLeft: 2, fontSize: 11, fontWeight: 400, color: color.mute }}>/台</span></span> : <span className="tnum" style={{ color: color.mute }}>{MISSING}</span>}</span>
+      <span style={{ color: color.hairlineStrong }}>·</span>
+      <span>单台销毛 {marginReady ? <span className="tnum" style={{ fontWeight: 600, color: color.ink }}>{m.margin.margin}<span style={{ marginLeft: 2, fontSize: 11, fontWeight: 400, color: color.mute }}>/台</span></span> : <span className="tnum" style={{ color: color.mute }}>{MISSING}</span>}</span>
+      <span style={{ color: color.hairlineStrong }}>·</span>
+      <span>销毛率 {marginReady ? <span className="tnum" style={{ fontWeight: 600, color: color.ink }}>{m.margin.rate}</span> : <span className="tnum" style={{ color: color.mute }}>{MISSING}</span>}</span>
+    </div>
   );
   const header = (
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 4, minWidth: 0 }}>
@@ -351,10 +244,6 @@ export default function WeekDetailCard(props: {
     >
       {header}
       {marginBlock}
-      {/* 被隔离/待核对点：人工裁定入口（预览-确认-记录-撤销），独立整行不被挤压 */}
-      {m.priceSuspect && (props.onExempt || props.onIsolate) && (
-        <SuspectActions suspect={m.priceSuspect} onExempt={props.onExempt} onIsolate={props.onIsolate} />
-      )}
     </article>
   );
 }

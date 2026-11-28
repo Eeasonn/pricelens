@@ -14,7 +14,7 @@ const buckets: DetailBucket[] = Array.from({ length: N }, (_, i) => ({
   anchorDate: `2026-0${i + 1}-07`,
 }));
 
-const pt = (price: number | null, i: number, suspect?: SeriesPoint['suspect']): SeriesPoint => ({
+const pt = (price: number | null, i: number): SeriesPoint => ({
   bucketId: buckets[i].id,
   xLabel: buckets[i].xLabel,
   anchorDate: buckets[i].anchorDate,
@@ -24,7 +24,6 @@ const pt = (price: number | null, i: number, suspect?: SeriesPoint['suspect']): 
   offer: null,
   url: '',
   shopName: null,
-  ...(suspect ? { suspect } : {}),
 });
 
 const mk = (key: string, label: string, prices: Array<number | null>): Series => ({
@@ -114,13 +113,10 @@ describe('buildInsights · priceMove 阈值', () => {
 });
 
 describe('buildInsights · coverage', () => {
-  it('有价 < 50% 触发；恰好 50% 不触发；隔离点算无价', () => {
+  it('有价 < 50% 触发；恰好 50% 不触发', () => {
     const one = run(group([mk('main', 'HUAWEI Mate', [100, null, null, null])]));
     expect(one.map((i) => i.title)).toEqual(['HUAWEI Mate 可见区间仅 1/4 期有价，结论需谨慎']);
     expect(run(group([mk('main', 'HUAWEI Mate', [100, 100, null, null])]))).toEqual([]);
-    const s = mk('main', 'HUAWEI Mate', [100, 100, null, null]);
-    s.points[1] = pt(100, 1, 'quarantined');
-    expect(run(group([s])).map((i) => i.kind)).toEqual(['coverage']);
   });
 });
 

@@ -64,8 +64,8 @@
 //      销毛 / 销量 / 价格主卡同组定侧（tipGroupPlacement）。
 // ============================================================
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
-import { Popover, Popconfirm } from 'antd';
-import { TagOutlined, CloseOutlined, ExportOutlined } from '@ant-design/icons';
+import { Popover } from 'antd';
+import { TagOutlined, CloseOutlined } from '@ant-design/icons';
 // 按需注册（第十八轮）：core + Line/Scatter + Grid + Canvas；平滑折后价线体走共享控制点 SVG，
 // ECharts 保留标签、阶梯线、RRP 与阶梯模式缺采桥。
 import * as echarts from 'echarts/core';
@@ -114,11 +114,8 @@ import TierBand from './TierBand';
 // 纯计算层（第十八轮抽离）：几何/标签计划/端点/option/DOM 数据全部显式入参纯函数
 import {
   buildChangeMarks,
-  buildSuspectBadges,
   curveNameOf,
   FOCUS_MODE_THRESHOLD,
-  suspectBadgeText,
-  suspectTitleText,
   Y_TICK_FONT, // 第一百八十五轮（外部 UX 审计）：Y 轴刻度字号 8px → 10px（共享常量）
 
   buildEndpointBadges,
@@ -141,10 +138,8 @@ import {
   type NameZonePillSpec,
   type PromoBand,
   type SeriesNameItem,
-  type SuspectBadge,
 } from './chartModel';
 import { seriesKeyMatches } from './tableModel';
-import { addAnomalyMark, readAnomalyRule } from '../../dataModel/anomaly';
 import { createPortal } from 'react-dom';
 import OfferPopover from './OfferPopover';
 import ChartToolbar from './ChartToolbar';
@@ -318,12 +313,6 @@ export interface ChartProps {
   dimOutsideBrush?: boolean;
   /** 量价页：竖线从绘图区顶延伸到图表容器底，与下方成本销毛带的同列竖线相接。 */
   extendCrosshair?: boolean;
-  /** 异常价格守卫（2026-11-01）：true = 图上隔离态胶囊可点（弹裁定浮层，写人工
-   *  豁免/隔离留痕）。价格走势/多平台视图传；量价页指针层接管图面、裁定入口在
-   *  单周明细卡，不传 = 胶囊只读展示。 */
-  anomalyActions?: boolean;
-  /** 异常价格守卫状态行（2026-11-01 晚反馈：收进 ⋯ 菜单）——透传给图顶工具行 */
-  anomalySlot?: ReactNode;
   // ---- 第196轮（Eason 五条整改）----
   /** ①价差列基准（主分析产品系列 key）：传入且图上存在 ≥2 行时，悬停明细在
    *  「周环比/折扣率」后追加「价差」列——主品行留空（基准），对比行显示相对主品的
@@ -1189,7 +1178,7 @@ export default function Chart(props: ChartProps) {
       segments: buildSmoothPriceSegments(
         s.points.map((pt, i) => ({
           x: xPxOf(geom, i),
-          y: pt.price != null && pt.suspect !== 'quarantined' ? yPxOf(geom, pt.price) : null,
+          y: pt.price != null ? yPxOf(geom, pt.price) : null,
           missing: pt.missing,
         })),
         { carry: carriedBySeries.get(s.key) },
@@ -1383,33 +1372,6 @@ export default function Chart(props: ChartProps) {
     () => (changeThreshold == null ? new Map<string, number>() : buildChangeMarks(series, changeThreshold)),
     [series, changeThreshold],
   );
-  // ---- 异常价格守卫（2026-11-01）：隔离态徽标（空心点 + 胶囊）----
-  const suspectBadges = useMemo(() => buildSuspectBadges(series), [series]);
-  // 变化胶囊的压制集：quarantined/pending 的守卫胶囊自带 ±X% 幅度（叠压 + 信息重复）；
-  // exempted（人工确认真实价）的胶囊只有「已确认」三字、不带幅度——放行 ↓/↑ 徽标，
-  // 裁定后不丢变化读数
-  const changeSuppressedKeys = useMemo(
-    () => new Set(suspectBadges.filter((b) => b.state !== 'exempted').map((b) => b.key)),
-    [suspectBadges],
-  );
-  const anomalyRule = useMemo(() => readAnomalyRule(), [series]);
-  const markAnomaly = useCallback(
-    (b: SuspectBadge, action: 'exempt' | 'isolate') => {
-      const s = series.find((x) => x.key === b.seriesKey);
-      addAnomalyMark({
-        countryCode: filterState.countryCode,
-        seriesKey: b.seriesKey,
-        bucketId: b.bucketId,
-        action,
-        label: s?.label ?? b.seriesKey,
-        price: b.price,
-        wow: b.wow,
-        ts: Date.now(),
-        granularity, // 配置页清单按粒度显示桶文案（周 2026W39 / 月 2026-10）
-      });
-    },
-    [series, filterState.countryCode, granularity],
-  );
   // 有系列但所有点都缺价时也进入空态。ZA 小册子在产品未收录或尚未发布时会走这条
   // 路径，不能继续显示一张只有 0–100 轴的空白图。
   const hasRenderableData = series.some((item) => item.points.some((point) => primaryPriceOf(point, priceTypes) != null))
@@ -1495,8 +1457,8 @@ export default function Chart(props: ChartProps) {
       sides.push({
         kind: 'price',
         values: pts.map((pt) => primaryPriceOf(pt, priceTypes)),
-        // 价格有效 = 有价且 > 0 且未被异常守卫隔离
-        valid: (v, i): v is number => v != null && v > 0 && pts[i]?.suspect !== 'quarantined',
+        // 价格有效 = 有价且 > 0
+        valid: (v): v is number => v != null && v > 0,
         yOf: (v) => yPxOf(geom, v),
         top: geom.plotTop,
         bottom: plotBottom,
@@ -2172,7 +2134,6 @@ export default function Chart(props: ChartProps) {
                 onLabelMode={props.onLabelMode}
                 pointPanelOpen={props.pointPanelOpen}
                 onPointPanelToggle={props.onPointPanelToggle}
-                anomalySlot={props.anomalySlot}
                 promoBandsOn={promoBandsOn}
                 onPromoBandsOn={commitPromoBandsOn}
                 offersOn={props.offersOn}
@@ -2313,10 +2274,7 @@ export default function Chart(props: ChartProps) {
               s.points.map((pt, i) => {
                 const chg = changeMarks.get(`${s.key}|${i}`);
                 const v = primaryPriceOf(pt, priceTypes);
-                // 异常守卫打标点不出变化胶囊：两者同画在 y+9 会完全叠压，
-                // 且「疑/待核对 ±X%」已承载同一幅度信息；exempted（已确认）胶囊
-                // 不带幅度，不在压制集内——确认真实价后 ↓/↑ 徽标照常保留
-                if (chg == null || v == null || changeSuppressedKeys.has(`${s.key}|${i}`)) return null;
+                if (chg == null || v == null) return null;
                 const down = chg < 0;
                 const pct = Math.round(Math.abs(chg) * 100);
                 const dim = litKeys != null && !litKeys.includes(s.key);
@@ -2350,188 +2308,6 @@ export default function Chart(props: ChartProps) {
                 );
               }),
             )}
-          {/* 异常价格守卫（2026-11-01 数据质量口径）：隔离态 = 主线断开 + 空心灰点
-              （mute 描边白芯）+ 琥珀胶囊「疑 ±X%」；待核对/待确认（持续位移/末端）=
-              实线不断 + 琥珀空心点 + 胶囊；已人工确认 = 实线 + 蓝「已确认」小标。
-              原值保留在 tooltip / 宽表 / 明细卡（不吞点）；anomalyActions 时胶囊可点
-              弹裁定浮层（确认真实价格 / 标记异常，人工留痕可撤销） */}
-          {geom &&
-            suspectBadges.map((b) => {
-              const s = series.find((x) => x.key === b.seriesKey);
-              if (!s) return null;
-              const v = b.price;
-              if (v == null) return null;
-              const dim = litKeys != null && !litKeys.includes(b.seriesKey);
-              const text = suspectBadgeText(b);
-              const title = suspectTitleText(b, anomalyRule.thresholdPct);
-              // 左右缘钳制（2026-11-17 全量审视 M6）：胶囊 translateX(-50%) 下端点半宽越界
-              const x = Math.max(geom.plotLeft + 40, Math.min(xPxOf(geom, b.idx), geom.plotLeft + geom.plotWidth - 40));
-              const y = yPxOf(geom, v);
-              const amber = b.state !== 'exempted';
-              const dotColor = b.state === 'quarantined' ? color.mute : '#b45309';
-              const capsule = (
-                <span
-                  className="tnum"
-                  title={title}
-                  style={{
-                    position: 'absolute',
-                    left: x,
-                    top: y + 9,
-                    transform: 'translateX(-50%)',
-                    padding: '0 5px',
-                    fontSize: 10,
-                    lineHeight: '14px',
-                    fontWeight: 700,
-                    color: amber ? '#b45309' : color.link,
-                    background: color.canvas,
-                    border: `1px solid ${amber ? 'rgba(180, 83, 9, 0.4)' : 'rgba(0, 112, 243, 0.35)'}`,
-                    borderRadius: radius.pill,
-                    pointerEvents: 'none',
-                    zIndex: 8,
-                    opacity: dim ? 0.15 : undefined,
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {text}
-                </span>
-              );
-              const interactive = props.anomalyActions === true && b.state !== 'exempted';
-              return (
-                <div key={`sp-${b.key}`}>
-                  {/* 空心点：隔离 = 灰描边白芯；待核对/待确认 = 琥珀描边白芯（实线不断） */}
-                  {b.state !== 'exempted' && (
-                    <span
-                      aria-hidden
-                      style={{
-                        position: 'absolute',
-                        left: x,
-                        top: y,
-                        width: 9,
-                        height: 9,
-                        transform: 'translate(-50%, -50%)',
-                        borderRadius: '50%',
-                        boxSizing: 'border-box',
-                        background: color.canvas,
-                        border: `1.5px solid ${dotColor}`,
-                        pointerEvents: 'none',
-                        zIndex: 8,
-                        opacity: dim ? 0.15 : undefined,
-                      }}
-                    />
-                  )}
-                  {interactive ? (
-                    <Popover
-                      trigger="click"
-                      placement="top"
-                      arrow={false}
-                      content={
-                        <div style={{ width: 224 }}>
-                          <div style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>{title}</div>
-                          <div className="tnum" style={{ marginTop: 4, fontSize: 12, color: color.body }}>
-                            原值 {moneyPlain(Math.round(v), currency)}
-                            {b.wow != null ? ` · 较上一有值点 ${b.wow > 0 ? '+' : '−'}${Math.round(Math.abs(b.wow) * 100)}%` : ''}
-                          </div>
-                          <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                            <Popconfirm
-                              title="确认该价格为真实价格？"
-                              description="确认后该点参与计算并保留「已确认」标注，可在配置页撤销"
-                              okText="确认"
-                              cancelText="取消"
-                              okButtonProps={{ size: 'small' }}
-                              cancelButtonProps={{ size: 'small' }}
-                              onConfirm={() => markAnomaly(b, 'exempt')}
-                            >
-                              <button
-                                type="button"
-                                className="lpl-hit"
-                                onClick={(e) => e.stopPropagation()}
-                                style={{
-                                  position: 'relative',
-                                  height: 24, padding: '0 10px', borderRadius: radius.control,
-                                  border: `1px solid ${color.hairline}`, background: color.canvas, color: color.body,
-                                  font: 'inherit', fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap',
-                                }}
-                              >
-                                确认真实价格
-                              </button>
-                            </Popconfirm>
-                            {b.state === 'pending' && (
-                              <Popconfirm
-                                title="标记该价格为异常？"
-                                description="标记后该点退出计算（原值保留），可在配置页撤销"
-                                okText="标记"
-                                cancelText="取消"
-                                okButtonProps={{ size: 'small', danger: true }}
-                                cancelButtonProps={{ size: 'small' }}
-                                onConfirm={() => markAnomaly(b, 'isolate')}
-                              >
-                                <button
-                                  type="button"
-                                  className="lpl-hit"
-                                  onClick={(e) => e.stopPropagation()}
-                                  style={{
-                                    position: 'relative',
-                                    height: 24, padding: '0 10px', borderRadius: radius.control,
-                                    border: `1px solid rgba(235, 87, 87, 0.4)`, background: color.canvas, color: '#b45309',
-                                    font: 'inherit', fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap',
-                                  }}
-                                >
-                                  标记异常
-                                </button>
-                              </Popconfirm>
-                            )}
-                            {b.url ? (
-                              <a
-                                href={b.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onClick={(e) => e.stopPropagation()}
-                                title="打开商城现页 · 新标签页"
-                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, color: color.link, textDecoration: 'underline', textUnderlineOffset: 2, whiteSpace: 'nowrap' }}
-                              >
-                                商城现页
-                                <ExportOutlined aria-hidden style={{ fontSize: 10 }} />
-                              </a>
-                            ) : null}
-                          </div>
-                        </div>
-                      }
-                    >
-                      <button
-                        type="button"
-                        aria-label={`${s.label} ${b.xLabel} ${text}，点击裁定`}
-                        title={`${title}，点击裁定`}
-                        onMouseDown={(e) => e.stopPropagation()}
-                        onClick={(e) => e.stopPropagation()}
-                        className="lpl-hit"
-                        style={{
-                          position: 'absolute',
-                          left: x,
-                          top: y + 9,
-                          transform: 'translateX(-50%)',
-                          padding: '0 5px',
-                          fontSize: 10,
-                          lineHeight: '14px',
-                          fontWeight: 700,
-                          color: '#b45309',
-                          background: color.canvas,
-                          border: '1px solid rgba(180, 83, 9, 0.4)',
-                          borderRadius: radius.pill,
-                          cursor: 'pointer',
-                          zIndex: 9,
-                          opacity: dim ? 0.15 : undefined,
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {text}
-                      </button>
-                    </Popover>
-                  ) : (
-                    capsule
-                  )}
-                </div>
-              );
-            })}
           {/* 大促档期标志（第四十二轮窄条）：默认纯图标（名称悬停可见）；空间够
               （与相邻标志互不重叠、不越绘图区左右缘）时显示「图标 + 档期名」胶囊，
               放不下自动回落纯图标（第一百四十七轮，Eason） */}
@@ -2749,13 +2525,11 @@ export default function Chart(props: ChartProps) {
             const priceW = Math.max(Math.round(priceCh * 8.4) + 8, tipHeaderW(priceHeader)); // 数值 14px tabular：数字 ≈0.6em
             const rrpW = Math.max(30, Math.round(rrpCh * 7.2) + 8, tipHeaderW(rrpHeader)); // 数值 12px tabular
             const rateLabel = props.tipMode === 'discount' ? '折扣率' : '周环比';
-            // 环比基线 = 上一「可信点」：跳过被隔离点与缺价列（与 buildChangeMarks 的
-            // 基线链同口径——否则隔离周后悬停卡会拿被隔离的异常价当基线，与图上
-            // ↓/↑ 变化徽标的读数互相矛盾）
-            const prevTrustedPriceOf = (row: (typeof series)[number]): number | null => {
+            // 环比基线 = 上一有价点（跳过缺价列；与 buildChangeMarks 的基线链同口径——
+            // 否则悬停卡与图上 ↓/↑ 变化徽标的读数互相矛盾）
+            const prevPriceOf = (row: (typeof series)[number]): number | null => {
               for (let i = tipIdx - 1; i >= 0; i--) {
                 const pt = row.points[i];
-                if (pt.suspect === 'quarantined') continue;
                 const v = primaryPriceOf(pt, priceTypes);
                 if (v != null) return v;
               }
@@ -2770,7 +2544,7 @@ export default function Chart(props: ChartProps) {
                 const pct = Math.round(Math.abs(disc) * 100);
                 return pct === 0 ? '0%' : `${disc < 0 ? '−' : '+'}${pct}%`;
               }
-              const prevV = prevTrustedPriceOf(s);
+              const prevV = prevPriceOf(s);
               const wow = prevV != null && prevV > 0 && v != null ? v / prevV - 1 : null;
               return wow == null ? '' : fmtSignedPct(wow);
             });
@@ -2851,7 +2625,7 @@ export default function Chart(props: ChartProps) {
                   const items = offerRows[ri];
                   // 周环比（第一百八十轮）：本列折后价相对上一列；首列/缺采 = null。
                   // 沿用行不算——沿用值对上一周恒为 0%，会被误读成「与上周持平」
-                  const prevV = carried ? null : prevTrustedPriceOf(s);
+                  const prevV = carried ? null : prevPriceOf(s);
                   const wow = prevV != null && prevV > 0 && v != null ? v / prevV - 1 : null;
                   // 折扣率胶囊（第五十二轮）：与时点卡同语言（vs RRP；仅折后价口径出）
                   const disc =
@@ -2998,29 +2772,6 @@ export default function Chart(props: ChartProps) {
                         </span>
                       </div>
                     ))}
-                    {/* 异常价格守卫（2026-11-01）：该列价格点的隔离/待核对状态（事实层
-                        打标说明，数值行不受影响；裁定入口在图上胶囊） */}
-                    {pt?.suspect && (
-                      <div
-                        style={{
-                          paddingLeft: 13,
-                          fontSize: 11,
-                          lineHeight: '16px',
-                          opacity: dim ? 0.3 : undefined,
-                        }}
-                      >
-                        <span style={{ color: pt.suspect === 'exempted' ? color.link : '#b45309', fontWeight: 600 }}>
-                          {suspectBadgeText({
-                            state: pt.suspect,
-                            reason: pt.suspectReason ?? 'shift',
-                            wow: pt.suspectWow ?? null,
-                          })}
-                        </span>
-                        <span style={{ color: color.mute }}>
-                          ：{suspectTitleText({ state: pt.suspect, reason: pt.suspectReason ?? 'shift', wow: pt.suspectWow ?? null }, anomalyRule.thresholdPct)}
-                        </span>
-                      </div>
-                    )}
                     </Fragment>
                   );
                 })}

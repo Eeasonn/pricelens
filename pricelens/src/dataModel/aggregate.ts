@@ -40,7 +40,6 @@ import { displayPriceOf, displayRrpOf } from './currency';
 import { getCurrentCountry } from '../state/currentScope';
 import { marketDataProfileOf } from './marketProfile';
 import { monthlyFactsFor } from './monthlyFacts';
-import { anomalyManualOf, detectSuspects, promoBandHitOf, readAnomalyRule, type AnomalyMarkAction, type SuspectSourcePoint } from './anomaly';
 
 // ---------------- 基础工具 ----------------
 const normRom = (s: string): string => s.replace(/\s+/g, '');
@@ -781,26 +780,6 @@ export function buildMonthlySeries(q: SeriesQuery, sourceRows: readonly FactPric
         finance: financeOf(periodId),
       } satisfies SeriesPoint;
     });
-    // ---- 异常价格守卫（2026-11-16 审视修复）：月度路径此前完全不跑守卫——
-    //      隔离语义在 ZA 视图整体失效；量价页 markPanelPoint 写下的人工裁定
-    //      （裸键 modelId__romram、月 id 桶）也永远匹配不上带 __pp/__i24/__i36
-    //      后缀的月度系列键。与周路径点级判定（:942 段）同语义：裁定键取裸键、
-    //      裁定按点桶直配（ZA 粒度锁月，点桶 = 月 id）、detectSuspects 在月度
-    //      点序列上判定。隔离 ≠ 删除——原值留在点结构里，suspect 只作下游
-    //      可信链的退出信号。 ----
-    const anomalyRule = readAnomalyRule();
-    const manualRaw = anomalyManualOf(q.scope.countryCode, `${group.modelId}__${normRom(resolved.romram)}`);
-    if (anomalyRule.enabled || manualRaw.size > 0) {
-      const verdicts = detectSuspects(
-        points.map((pt) => ({ bucketId: pt.bucketId, price: pt.price, rrp: pt.rrp, anchorDate: pt.anchorDate })),
-        { rule: anomalyRule, manual: manualRaw, promoHit: promoBandHitOf(q.scope.countryCode) },
-      );
-      for (const [i, v] of verdicts) {
-        points[i].suspect = v.state;
-        points[i].suspectReason = v.reason;
-        points[i].suspectWow = v.wow;
-      }
-    }
     const first = groupRows[0];
     const platform = first ? { platforms: [first.platform], shopIds: [] } : null;
     const financeLabel = planTerm === 'prepaid' ? '先付' : `月供 · ${planTerm}期`;
@@ -866,15 +845,7 @@ export function buildSeries(q: SeriesQuery): Series[] {
     const key = `${g.modelId}__${normRom(rg.romram)}`;
     const color = brandColorOf(rg.brand);
 
-    // ---- 异常价格守卫（2026-11-01 数据质量口径）：本系列判定上下文。规则每次
-    //      调用现读配置（无新增缓存面）；人工裁定按点生效（周 id 裁定命中其构成
-    //      月/季桶）；促销带按锚日任意档期。周粒度在最终序列点判定；月/季先在
-    //      构成周序列判一道（隔离周不进桶聚合）、桶级点再判一道（双保险）。 ----
-    const anomalyRule = readAnomalyRule();
-    const manualRaw = anomalyManualOf(cc, key);
-    const promoHit = promoBandHitOf(cc);
-
-    // 周级取数预计算（整段范围一次）：桶循环复用，周级判定同源
+    // 周级取数预计算（整段范围一次）：桶循环复用
     const weekVal = new Map<string, number | null>();
     const weekBest = new Map<string, { row: FactPriceWeekly; price: number } | null>();
     for (const bucket of buckets) {
@@ -894,31 +865,14 @@ export function buildSeries(q: SeriesQuery): Series[] {
       }
     }
 
-    // 月/季：构成周序列上的隔离集（隔离周不进桶聚合）
-    let quarantinedWeeks: Set<string> | null = null;
-    if (q.granularity !== 'week' && anomalyRule.enabled) {
-      const src: SuspectSourcePoint[] = [];
-      for (const bucket of buckets) {
-        for (const wid of bucket.weekIds) {
-          src.push({ bucketId: wid, price: weekVal.get(wid) ?? null, anchorDate: wedByWeek.get(wid) });
-        }
-      }
-      const weeklyVerdicts = detectSuspects(src, { rule: anomalyRule, manual: manualRaw, promoHit });
-      quarantinedWeeks = new Set<string>();
-      for (const [i, v] of weeklyVerdicts) {
-        if (v.state === 'quarantined' && src[i]) quarantinedWeeks.add(src[i].bucketId);
-      }
-    }
-
     const points: SeriesPoint[] = [];
     for (const bucket of buckets) {
-      // 折后价：组内多 SKU（颜色）算术均值，各 SKU 取渠道内最低在架价；全缺 = missing；
-      // 月/季桶聚合剔除被隔离周（行级 5% 守卫拦绝对离谱、周级守卫拦相对形态，两层互补）
+      // 折后价：组内多 SKU（颜色）算术均值，各 SKU 取渠道内最低在架价；全缺 = missing
       const weeklyVals: (number | null)[] = bucket.weekIds.map((wid) => weekVal.get(wid) ?? null);
       const present: number[] = [];
       bucket.weekIds.forEach((wid, wi) => {
         const v = weeklyVals[wi];
-        if (v != null && !(quarantinedWeeks?.has(wid))) present.push(v);
+        if (v != null) present.push(v);
       });
       const price =
         present.length > 0
@@ -997,31 +951,6 @@ export function buildSeries(q: SeriesQuery): Series[] {
         channelName,
         platform,
       });
-    }
-    // ---- 最终序列点级判定（周粒度主战场；月/季桶级双保险）：隔离 ≠ 删除——
-    //      原值留在点结构里（不吞点），suspect 只作为下游可信链的退出信号 ----
-    if (anomalyRule.enabled || manualRaw.size > 0) {
-      // 人工裁定按点桶解析（周 id 裁定命中其构成月/季桶）
-      const manual = new Map<string, AnomalyMarkAction>();
-      if (manualRaw.size > 0) {
-        for (const bucket of buckets) {
-          const direct = manualRaw.get(bucket.id);
-          const viaWeek = bucket.weekIds.length > 1
-            ? bucket.weekIds.map((wid) => manualRaw.get(wid)).find((v) => v != null)
-            : undefined;
-          const action = direct ?? viaWeek;
-          if (action) manual.set(bucket.id, action);
-        }
-      }
-      const verdicts = detectSuspects(
-        points.map((pt) => ({ bucketId: pt.bucketId, price: pt.price, rrp: pt.rrp, anchorDate: pt.anchorDate })),
-        { rule: anomalyRule, manual, promoHit },
-      );
-      for (const [i, v] of verdicts) {
-        points[i].suspect = v.state;
-        points[i].suspectReason = v.reason;
-        points[i].suspectWow = v.wow;
-      }
     }
     out.push({
       key,

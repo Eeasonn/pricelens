@@ -42,8 +42,7 @@
 //   title 报「锚日 + 极值类别 + 数值」；区间未选中不画。
 // ②主品视图（未进本组对比）明细卡行退役——时点读数收进面板悬停浮窗
 //   （PanelHoverTip：日期/桶号 + RRP + 折后价 + 环比 + 销量 + 成本销毛行随
-//   「销毛成本」开关显隐，与明细卡同一份 weekDetailModel 口径；异常守卫裁定行
-//   仅在观察点打标时出现在面板底部）。上方工具行改为三件套：中区产品显隐药丸带
+//   「销毛成本」开关显隐，与明细卡同一份 weekDetailModel 口径）。上方工具行改为三件套：中区产品显隐药丸带
 //   （常驻同位切换，全隐藏走空态「全部恢复」，暂存条只在组视图出现）+ DNS 店铺
 //   chip（明细卡原款迁入，onPick 数据流不变）+ 行尾「进入本组对比」轻量文字钮
 //   （价格走势「多平台对比」同款同位，GroupCompareEntry）。RRP 不再单独占位，
@@ -103,8 +102,8 @@
 // ②拖选 = Chart 内建区间量尺（时间胶囊 + 区间极差/区间涨跌切换 + 每层量尺），
 //   选区全量桶下标存页面级 brushRange（brushInWindow 换算到各面板窗口），一份选区全面板
 //   共享；桶清单变化（粒度/国家/时间筛选）即清除；③档位带不画（showTiers=false）、
-//   不下钻（enableDrill=false）；④「销毛成本」开 + 我司面板：costs（marginCostOf.unitCost，
-//   隔离周断开）+ margins（悬停销毛率迷你卡），成本值并入面板 Y 轴再按价格页同款
+//   不下钻（enableDrill=false）；④「销毛成本」开 + 我司面板：costs（marginCostOf.unitCost）
+//   + margins（悬停销毛率迷你卡），成本值并入面板 Y 轴再按价格页同款
 //   volPlan 压缩（量带 = 压缩前总高 30%）；竞品面板无成本无销毛；⑤名称带 nameZoneWidth
 //   （随面板产品名自适应）+ paneLabels 图层标注（价格 USD / 销量 台·模拟 / 成本·模拟）。
 // 随之退役：面板内 VolumeBars 覆盖层、PointerShield 指针承接层、PanelExtremeMarks、
@@ -120,8 +119,6 @@ import { Segmented } from 'antd';
 import { HolderOutlined } from '@ant-design/icons';
 import { useFilters } from '../state/FiltersContext';
 import { useConfigVersion } from '../state/configStore';
-import AnomalyQualityChip, { anomalyBucketTextOf, registerAnomalyIsolated, type AnomalyChipPoint } from '../components/AnomalyQualityChip';
-import { addAnomalyMark } from '../dataModel/anomaly';
 import usePageViewState from '../state/usePageViewState';
 import type { PlatformSelection } from '../state/filtersTypes';
 import ChartContentBar from '../components/ChartContentBar';
@@ -239,7 +236,7 @@ interface PanelSpec {
 export default function VolumePrice() {
   const { state, actions } = useFilters();
   const cc = state.countryCode;
-  // 配置版本（2026-11-01 异常守卫）：守卫规则/人工裁定保存后面板取数立即重算
+  // 配置版本：配置保存后面板取数立即重算
   const configVersion = useConfigVersion();
   // 主产品经营视图是量价卡内的瞬态：切走再回来回到默认主产品，不写入筛选器或 URL。
   const [viewMode, setViewMode] = useState<VolumeViewMode>({ kind: 'mains' });
@@ -719,48 +716,6 @@ export default function VolumePrice() {
       });
   }, [orderedPanels, hiddenSet, panelCount, visibleCount]);
 
-  // 异常守卫人工裁定（2026-11-01）：单周明细卡「确认真实价格 / 标记异常」→
-  // addAnomalyMark 留痕 + CONFIG_CHANGED_EVENT 广播（configVersion 使面板重取数）
-  const markPanelPoint = (
-    panel: (typeof panelViews)[number],
-    point: SeriesPoint | null,
-    action: 'exempt' | 'isolate',
-  ): void => {
-    if (!point || point.bucketId === '') return;
-    addAnomalyMark({
-      countryCode: cc,
-      seriesKey: panel.spec.key,
-      bucketId: point.bucketId,
-      action,
-      label: `${panel.brand} ${panel.name}`,
-      price: point.price,
-      wow: point.suspectWow ?? null,
-      ts: Date.now(),
-      granularity: state.granularity, // 清单桶文案按粒度显示
-    });
-  };
-
-  // 异常守卫（2026-11-01）：本页（可见面板 × 可见窗口）隔离点清单——工具行只读 chip
-  const anomalyIsolated = useMemo<AnomalyChipPoint[]>(() => {
-    const out: AnomalyChipPoint[] = [];
-    for (const panel of visiblePanels) {
-      for (const series of panel.vis) {
-        for (const pt of series.points) {
-          if (pt.suspect !== 'quarantined' || pt.price == null) continue;
-          const wow = pt.suspectWow;
-          out.push({
-            label: `${panel.brand} ${panel.name}`,
-            bucketText: anomalyBucketTextOf(state.granularity, pt.bucketId),
-            price: formatPrice(pt.price, state.currency),
-            wow: wow != null ? `${wow > 0.005 ? '+' : wow < -0.005 ? '−' : '±'}${Math.round(Math.abs(wow) * 100)}%` : null,
-          });
-        }
-      }
-    }
-    registerAnomalyIsolated('volume', out);
-    return out;
-  }, [visiblePanels, state.granularity, state.currency]);
-
   // ---- 可见面板系列并集（2026-11-06 起只作名称带宽度与面板 Y 轴输入；
   //      被隐藏面板不进并集，设计 §5.3：隐藏即退出并集、刻度收缩，与价格页口径一致） ----
   const visUnion = useMemo(
@@ -820,16 +775,14 @@ export default function VolumePrice() {
         modelId: panel.spec.modelId,
         romram: panel.spec.romram,
         countryCode: cc,
-        // 异常守卫（2026-11-01）：隔离周价格不进月均收入（不造销毛的口径起点）
-        points: panel.series.flatMap((series) => series.points).filter((pt) => pt.suspect !== 'quarantined'),
+        points: panel.series.flatMap((series) => series.points),
         bucketIds: ids,
       });
     }),
     [panelData, domainIds, effWins, cc],
   );
   // ---- 面板价格 Y 轴（2026-11-06 量价同骨架，算法与价格页 volPlan 同一）----
-  // 成本常驻：我司面板的模拟成本折成合成序列并入轴输入（成本细线恒可见）；
-  // 隔离周成本不进图（与旧呈现同口径），合成序列同位置置 null。
+  // 成本常驻：我司面板的模拟成本折成合成序列并入轴输入（成本细线恒可见）
   const costAxisSeries = useMemo<Series[]>(() => {
     if (marginLocked) return [];
     const out: Series[] = [];
@@ -847,7 +800,7 @@ export default function VolumePrice() {
         color: panel.vis[0]?.color ?? brandColorOf(panel.brand),
         points: visPts.map((pt, i) => ({
           ...pt,
-          price: pts[i] && visPts[i]?.suspect !== 'quarantined' ? pts[i]!.unitCost : null,
+          price: pts[i] ? pts[i]!.unitCost : null,
           rrp: null,
         })),
       });
@@ -1003,26 +956,13 @@ export default function VolumePrice() {
                       const marginPoints = domainIds.slice(win.s, win.e + 1).map((id) => costByBucket.get(id) ?? null);
                       const marginUnavailable = marginCostAvailabilityOf(p.spec.isOwn, marginPoints) === 'empty';
                       const marginPoint = activeIdx != null ? marginPoints[activeIdx] ?? null : null;
-                      // ---- 单周明细卡口径：缺采显示 —，环比只跟上一**可信**桶比
-                      //      （只跨隔离周回看，缺采周仍显示 —，不借用相邻值）。
-                      //      上一桶取全量域（视图切片首桶的前一周在域内可能有值）。
-                      let prevTrustedPrice: number | null = null;
-                      let wowSkip = 0;
-                      const wowSkipBuckets: string[] = [];
+                      // ---- 单周明细卡口径：缺采显示 —，环比只跟上一桶比（上一桶缺采
+                      //      同样显示 —，不借用相邻值）。上一桶取全量域（视图切片首桶的
+                      //      前一周在域内可能有值）。
+                      let prevPrice: number | null = null;
                       if (activeIdx != null) {
-                        const allPts = p.series[0]?.points ?? [];
-                        for (let k = win.s + activeIdx - 1; k >= 0; k--) {
-                          const pk = allPts[k];
-                          if (pk == null) break;
-                          if (pk.price == null) break; // 上一桶缺采：环比 —
-                          if (pk.suspect === 'quarantined') {
-                            wowSkip += 1;
-                            wowSkipBuckets.push(pk.bucketId);
-                            continue;
-                          }
-                          prevTrustedPrice = pk.price;
-                          break;
-                        }
+                        const pk = (p.series[0]?.points ?? [])[win.s + activeIdx - 1];
+                        if (pk != null && pk.price != null) prevPrice = pk.price;
                       }
                       // 万单位档：按共享窗口的显示序列判定（与下方 mergedVolumes[p.idx]
                       // 取数同窗）——面板独立查看窗口判档会在共享窗低量周显示「0万」
@@ -1035,19 +975,13 @@ export default function VolumePrice() {
                         xLabel: activePoint?.xLabel ?? '',
                         price: activePoint?.price ?? null,
                         rrp: activePoint?.rrp ?? null,
-                        prevPrice: prevTrustedPrice,
+                        prevPrice,
                         volume: activeIdx != null ? (mergedVolumes[p.idx]?.[activeIdx] ?? null) : null,
                         marginPoint,
                         marginUnavailable,
                         formatMoney: (value) => formatPrice(Math.round(value), state.currency),
                         formatVolume,
-                        wowSkip,
-                        wowSkipBuckets,
-                        priceSuspect: activePoint?.suspect,
                       });
-                      // 异常守卫裁定回调：观察点打标时可用（明细卡内同名行）
-                      const canExempt = !!activePoint?.suspect && activePoint.suspect !== 'exempted' && activePoint.price != null;
-                      const canIsolate = activePoint?.suspect === 'pending' && activePoint.price != null;
                       detailCards.set(
                         p.spec.key,
                         <WeekDetailCard
@@ -1118,8 +1052,6 @@ export default function VolumePrice() {
                         }
                         summaryId={`volume-detail-${p.idx}`}
                         showMargin
-                        onExempt={canExempt ? () => markPanelPoint(p, activePoint, 'exempt') : undefined}
-                        onIsolate={canIsolate ? () => markPanelPoint(p, activePoint, 'isolate') : undefined}
                         />
                       );
                       return null; // 合并态不渲染分离面板
@@ -1132,12 +1064,9 @@ export default function VolumePrice() {
                       // 线与柱用品牌色（spec 拍板；不再把主品视图压成中性墨）
                       const seriesColor = p.vis[0]?.color ?? brandColorOf(p.brand);
                       // 我司面板：成本细线常驻 + 悬停销毛率迷你卡。
-                      // 隔离周成本不进图（价格不可信 → 成本断开，同旧呈现口径）
                       const visPts = p.vis[0]?.points ?? [];
-                      const marginMasked = p.spec.isOwn
-                        ? (marginCosts[p.idx] ?? []).map((mp, mi) => (visPts[mi]?.suspect === 'quarantined' ? null : mp))
-                        : null;
-                      const costs = marginMasked?.map((mp) => (mp ? mp.unitCost : null)) ?? null;
+                      const marginPoints = p.spec.isOwn ? marginCosts[p.idx] ?? [] : null;
+                      const costs = marginPoints?.map((mp) => (mp ? mp.unitCost : null)) ?? null;
                       const hasCost = costs?.some((v) => v != null) === true;
                       // 面板根四边用长属性而非 border 简写：阅读态同元素仅设 borderLeft，
                       // 简写↔长属性在同一次重渲染间切换会触发 React 控制台混用警告（2026-11-01 控制台卫生）
@@ -1250,7 +1179,7 @@ export default function VolumePrice() {
                           paneLabels // 图层标注：价格 USD / 销量 台·模拟（有成本时价格行写「价格 / 成本」）
                           paneLabelLayout="head" // 2026-11-07 稳定版三轮：标题独占行、左缘对齐轴列（2026-11-27 起唯一口径）
                           tipDiffBaseKey={p.vis[0]?.key ?? null}
-                          margins={hasCost ? (marginMasked ?? undefined) : undefined} // 销毛迷你卡（我司）
+                          margins={hasCost ? (marginPoints ?? undefined) : undefined} // 销毛迷你卡（我司）
                           costs={hasCost ? (costs ?? undefined) : undefined} // 成本细线（我司；Y 轴已把成本算进来）
                           volumeOn // 量带恒开、恒为柱（本页不提供「量」开关，同拍板）
                           volumeInline // 2026-11-10 Eason：销量柱并入价格绘图区（一个图，不再有独立量带）
@@ -1264,7 +1193,6 @@ export default function VolumePrice() {
                           rangeMode={rangeMode}
                           onRangeMode={setRangeMode}
                           rulerKey={p.vis[0]?.key ?? null} // 价格量尺量本面板产品线
-                          anomalyActions // 指针承接层退役后，隔离点裁定入口回归图上胶囊（同价格页）
                           lineShape={lineShape}
                           labelMode={labelMode}
                           markExtremes={false}
@@ -1467,7 +1395,6 @@ export default function VolumePrice() {
                   onTipMode={setTipMode}
                   labelMode={labelMode}
                   onLabelMode={setLabelMode}
-                  anomalySlot={<AnomalyQualityChip page="volume" />}
                   priceTypesAfter={
                     /* 「销毛成本」右侧专用收纳区（2026-11-05 整改1②）：主品视图隐藏
                        产品以迷你芯片直显（>3 枚收缩为 +N），点击恢复面板显示（胶囊回

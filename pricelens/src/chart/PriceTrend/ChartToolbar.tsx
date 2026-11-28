@@ -116,9 +116,6 @@ export interface ChartToolbarProps {
   onOffersOn?: (v: boolean) => void;
   changeThreshold?: number | null;
   onChangeThreshold?: (v: number | null) => void;
-  /** 异常价格守卫状态行（2026-11-01 晚反馈：收进 ⋯ 菜单）——调用方传入
-   *  AnomalyQualityChip（menuRow 形态），渲染在 ⋯ 弹层底部（hairline 分隔） */
-  anomalySlot?: ReactNode;
   // ---- 第196轮整改5（量层，Eason）：「量」开关 = 组框首位，默认关、视觉同组框
   //      Checkbox 语言。2026-11-17（Eason）：大促档期/促销权益两开关收进 ⋯ 菜单，
   //      组框只剩 量 + 销毛率；量层形态「柱|面积」切换已退役（恒柱）。
@@ -628,11 +625,6 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                         </span>
                       )}
                     </div>
-                  </div>
-                )}
-                {props.anomalySlot && (
-                  <div style={{ width: '100%', borderTop: `1px solid ${color.hairline}`, paddingTop: 10, marginTop: 10 }}>
-                    {props.anomalySlot}
                   </div>
                 )}
               </div>

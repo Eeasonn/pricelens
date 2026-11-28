@@ -11,9 +11,10 @@ export const LPL = {
   cfgFx: 'LPL3.config.fx',
   /** 各国默认平台店铺（第一百三十五轮，配置页维护；cc → channel_id） */
   cfgDefaultShop: 'LPL3.config.defaultShop',
-  /** 异常价格守卫规则（2026-11-01 数据质量口径：{ enabled, thresholdPct }，配置页维护） */
+  /** 【已退役，键名保留登记】异常价格守卫规则。功能已于 2026-11-28 删除（Eason 拍板），
+   *  全站不再读写；老用户浏览器里可能还留有旧值，不清理也不生效。 */
   cfgAnomalyRule: 'LPL3.config.anomalyRule',
-  /** 异常价格人工裁定清单（图上逐点「确认真实价格 / 标记异常」的留痕，可撤销） */
+  /** 【已退役，键名保留登记】异常价格人工裁定清单（同上，2026-11-28 功能删除） */
   cfgAnomalyMarks: 'LPL3.config.anomalyMarks',
   /** 国家采集口径（来源、粒度、平台、分期期数与买断规则） */
   cfgMarketRules: 'LPL3.config.marketRules',

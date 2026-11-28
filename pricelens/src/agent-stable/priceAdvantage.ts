@@ -138,7 +138,6 @@ export function calculatePriceAdvantage(state: FiltersState, contextFingerprint 
         for (const ownPoint of own.points) {
           const competitorPoint = pointsByWeek.get(ownPoint.bucketId);
           if (!competitorPoint || ownPoint.price == null || competitorPoint.price == null) continue;
-          if (ownPoint.suspect === 'quarantined' || competitorPoint.suspect === 'quarantined') continue;
           const gap = competitorPoint.price - ownPoint.price;
           rows.push({
             id: rowId(main.main, compare, `${candidate.label ?? 'auto'}:${ownPoint.bucketId}`),

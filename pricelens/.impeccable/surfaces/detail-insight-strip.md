@@ -8,7 +8,7 @@
 
 ## 规则与阈值（`chart/PriceTrend/insights.ts`）
 
-数据 = 宽表同源的 `groups / buckets / fourWeekChanges`。「有价」= 折后价非空且未被异常守卫隔离；缺价桶保持缺失，不插值。
+数据 = 宽表同源的 `groups / buckets / fourWeekChanges`。「有价」= 折后价非空；缺价桶保持缺失，不插值。
 
 | 规则 | 级别 | 触发 | 标题 |
 | --- | --- | --- | --- |

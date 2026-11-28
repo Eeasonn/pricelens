@@ -76,7 +76,7 @@ export default function CostBarChart(props: {
   plotTop: number;
   plotHeight: number;
   yScale: YScale;
-  /** 观察窗口切片后的价格序列（含 suspect 打标） */
+  /** 观察窗口切片后的价格序列 */
   points: SeriesPoint[];
   costPoints: readonly (MarginCostPoint | null)[];
   volumes: readonly (number | null)[];
@@ -174,8 +174,6 @@ export default function CostBarChart(props: {
           const rate = props.costPoints[i]?.marginRate ?? null;
           const vol = props.volumes[i] ?? null;
           const cx = GRID_L + slot * (i + 0.5);
-          const quarantined = pt?.suspect === 'quarantined';
-          const pending = pt?.suspect === 'pending';
           if (props.selectionBand && i >= Math.min(props.selectionBand.startIndex, props.selectionBand.endIndex) && i <= Math.max(props.selectionBand.startIndex, props.selectionBand.endIndex)) {
             cols.push(<rect key={`sel-${i}`} x={GRID_L + slot * i} y={props.plotTop} width={slot} height={props.plotHeight} fill={selectAccent} fillOpacity={0.06} />);
           }
@@ -184,11 +182,10 @@ export default function CostBarChart(props: {
           }
           if (price != null && !props.hidePrice) {
             const yCap = y$(price);
-            const capColor = quarantined ? color.hairlineStrong : pending ? '#b45309' : props.seriesColor;
             cols.push(
               <g key={`bar-${i}`}>
-                <rect x={cx - barW / 2} y={yCap} width={barW} height={Math.max(1, baseline - yCap)} fill={hexToRgba(props.seriesColor, quarantined ? 0.07 : 0.15)} />
-                <line x1={cx - barW / 2 - 1} x2={cx + barW / 2 + 1} y1={yCap} y2={yCap} stroke={capColor} strokeWidth={2.5} strokeDasharray={quarantined ? '3 2' : undefined} />
+                <rect x={cx - barW / 2} y={yCap} width={barW} height={Math.max(1, baseline - yCap)} fill={hexToRgba(props.seriesColor, 0.15)} />
+                <line x1={cx - barW / 2 - 1} x2={cx + barW / 2 + 1} y1={yCap} y2={yCap} stroke={props.seriesColor} strokeWidth={2.5} />
                 {(showLabels || focus === i) && (
                   <text x={cx} y={yCap - 5} textAnchor="middle" fill={color.ink} fontSize={10} fontWeight={600} fontFamily={font.family} style={{ fontVariantNumeric: 'tabular-nums' }}>
                     {formatPrice(price, props.currency)}

@@ -46,7 +46,6 @@ import { defaultPlatformOf, prefillDefaultChannelOf } from '../dataModel/aggrega
 import { modelIdOf } from '../components/ProductCascader/tree';
 import { useFilters } from '../state/FiltersContext';
 import BenchmarkConfigBlock from './config/BenchmarkConfigBlock';
-import DataQualityBlock from './config/DataQualityBlock';
 import DataPackBlock from './config/DataPackBlock';
 import RulesDictBlock from './config/RulesDictBlock';
 import AgentServiceBlock from './config/AgentServiceBlock';
@@ -109,7 +108,6 @@ const cellPadding: CSSProperties = { padding: `${space.sm}px ${space.sm}px` };
 const CONFIG_SECTIONS: ReadonlyArray<readonly [string, string]> = [
   ['benchmark', '竞品对标'],
   ['default-shop', '默认店铺'],
-  ['anomaly', '异常守卫'],
   ['fx', '汇率'],
   ['promo', '大促日历'],
   ['rules-dict', '规则与字典'],
@@ -641,20 +639,6 @@ export default function Config() {
             </div>
           </Block>
 
-          {/* ⓪'' 异常价格守卫（2026-11-01 异常价格守卫；晚前反馈「数据质量」难懂改此名）：
-              全局口径唯一写入口——阈值 + 人工裁定清单 */}
-          <Block
-            id="anomaly"
-            title="异常价格守卫"
-            extra={
-              <span style={{ fontSize: fontSize.caption, color: color.mute }}>
-                全站统一口径；不随分享链接携带
-              </span>
-            }
-          >
-            <DataQualityBlock canEdit={canEdit} />
-          </Block>
-
           {/* ② 汇率（只读）：真实数据按行折算，这里展示本币月度中位汇率 */}
           <Block
             id="fx"
@@ -811,14 +795,6 @@ export default function Config() {
                 {previewRow('市场采集规则', pendingImport.summary.marketRuleCount > 0
                   ? `${pendingImport.summary.marketRuleCount} 个国家`
                   : '无配置 → 使用系统默认口径')}
-                {previewRow('异常守卫', pendingImport.summary.anomalyRule
-                  ? pendingImport.summary.anomalyRule.enabled
-                    ? `开启（阈值 ≥${pendingImport.summary.anomalyRule.thresholdPct}%）`
-                    : `关闭（阈值 ${pendingImport.summary.anomalyRule.thresholdPct}%）`
-                  : '未配置 → 恢复默认（关闭）')}
-                {previewRow('人工裁定', pendingImport.summary.anomalyMarkCount > 0
-                  ? `${pendingImport.summary.anomalyMarkCount} 条`
-                  : '无 → 清空')}
                 {previewRow('参考汇率', pendingImport.summary.fxIncluded ? '随快照写回（只读展示，无编辑入口）' : '快照不含汇率')}
                 {previewRow('系列规则', pendingImport.summary.seriesRuleCount > 0
                   ? `${pendingImport.summary.seriesRuleCount} 条（原表模式派生用；无规则 = 型号即系列）`
@@ -827,7 +803,7 @@ export default function Config() {
                   ? `${pendingImport.summary.modelAliasCount} 条（价格侧 + PSI 销量侧共用）`
                   : '无 → 无别名（型号原样解析）')}
                 {previewRow('对标矩阵', pendingImport.summary.benchmarkMatrixCount > 0
-                  ? `${pendingImport.summary.benchmarkMatrixCount} 条（整体替换矩阵层；人工裁定不受影响）`
+                  ? `${pendingImport.summary.benchmarkMatrixCount} 条（整体替换矩阵层）`
                   : '无 → 恢复数据层矩阵')}
                 {previewRow('分档阶梯', pendingImport.summary.tierLadderCount > 0
                   ? `${pendingImport.summary.tierLadderCount} 个产业自定义`

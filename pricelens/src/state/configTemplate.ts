@@ -7,6 +7,7 @@
 // 「上一代关系」页签已移除（2026-11-27 Eason 拍板）：上一代关系到配置层级，权威来源
 // 是服务器端配置表 config_tables.xlsx「上一代配置」页签、随数据包 prevGen 段下发，
 // 不再走个人配置工作簿。
+// 「异常规则」「人工裁定」页签已移除（2026-11-28 Eason 拍板：异常价格守卫功能删除）。
 // ============================================================
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { ConfigSnapshotV1, MarketDataRuleConfig } from './configImportExport';
@@ -20,8 +21,6 @@ export const CONFIG_TEMPLATE_SHEETS = [
   '默认店铺',
   '产品默认店铺',
   '竞品对标',
-  '异常规则',
-  '人工裁定',
   '系列规则',
   '型号别名',
   '对标矩阵',
@@ -54,14 +53,13 @@ const SHEET_DEFINITIONS: SheetData[] = [
       ['产品默认店铺', '可按国家 × 我司型号覆盖国家默认店铺。键由系统保存为 country_code::own_model_id，同一产品最多一行。'],
       ['竞品对标', '一行表示一个“国家 × 我司型号 × 配置 × 竞品”关系。source 只允许 matrix、substitute、manual、auto。'],
       ['上一代关系', '不在本表维护：上一代关系已到配置层级，由服务器端配置表 config_tables.xlsx 的「上一代配置」页签维护，随数据包下发。'],
-      ['异常规则', '只填写一行。enabled 使用 TRUE 或 FALSE，threshold_pct 使用 10–90 的整数。'],
-      ['人工裁定', 'action 只允许 exempt 或 isolate。ts 使用毫秒时间戳，label、price、wow 可留空。'],
+      ['异常价格守卫', '功能已删除（2026-11-28）。旧工作簿里的「异常规则」「人工裁定」页签导入时忽略，不生效也不报错。'],
       ['市场采集规则', '按国家维护来源类型、时间粒度、固定平台、分期期数和买断/无价格是否参与。ZA 规则由系统门禁保护，未发布事实不会进入运行时。'],
       ['证据与口径', '配置表只维护规则和关系，不写入价格事实。真实、演示、混合数据状态仍由系统数据层展示。'],
-      ['恢复默认', '要清除全部人工配置，请在对应页签删除数据行，再导入配置表。异常规则删除整行会恢复关闭和默认阈值。'],
+      ['恢复默认', '要清除全部人工配置，请在对应页签删除数据行，再导入配置表。'],
       ['系列规则', '一行一条「品牌 × 型号规则 → 系列名」。规则默认按型号名前缀匹配（同时匹配归一键），以 re: 开头则为正则；系列名可写 {n}/{w} 引用正则第 1 捕获组。系统不含内置系列规则（显性配置）：整页签留空 = 型号即系列（我司取型号名首词）。'],
       ['型号别名', '一行一条「品牌 × 原始型号 → 目标型号」，价格侧型号解析与 PSI 销量解析共用。整页签留空 = 仅用内置别名。'],
-      ['对标矩阵', '一行一条竞品关系（country_code × own_model_id × own_romram × competitor_sku_id）。有数据行 = 整体替换默认矩阵层，人工裁定不受影响。导入原表模式数据包（v3）后矩阵来自本页签。'],
+      ['对标矩阵', '一行一条竞品关系（country_code × own_model_id × own_romram × competitor_sku_id）。有数据行 = 整体替换默认矩阵层。导入原表模式数据包（v3）后矩阵来自本页签。'],
       ['分档阶梯', '一行一个产业（phone/tablet/wearable/audio/iot/pc）+ 逗号分隔的 USD 价格点（如 200,400,600,800,1000）。系统不含内置阶梯（显性配置）：产业无行 = 该产业无档位。'],
       ['大促档期', '一行一个档期：国家码、促销名、开始/结束日期（YYYY-MM-DD）、深浅（浅/中/深）、平台（逗号分隔，留空 = 全部平台）。整页签留空 = 无大促带。'],
       ['国家别名', '一行一条「原文 → 两位国家码」（中英文国名/简称均收，如 沙特→SA、turkiye→TR）。与业务规则不同：字典是解析器出厂词汇，整页签留空 = 用出厂默认词汇表，有数据行 = 全量替换。改后点数据包区「用当前配置表重新派生」。'],
@@ -89,16 +87,6 @@ const SHEET_DEFINITIONS: SheetData[] = [
     name: '竞品对标',
     widths: [18, 24, 22, 24, 12, 14, 40],
     rows: [['country_code', 'own_model_id', 'own_romram', 'competitor_sku_id', 'sort', 'source', 'note']],
-  },
-  {
-    name: '异常规则',
-    widths: [18, 20, 60],
-    rows: [['enabled', 'threshold_pct', 'note'], [false, 50, '默认关闭。开启后按相邻有效价格点变化幅度判定异常。']],
-  },
-  {
-    name: '人工裁定',
-    widths: [18, 34, 18, 14, 16, 34, 16, 16, 16, 24],
-    rows: [['countryCode', 'seriesKey', 'bucketId', 'action', 'granularity', 'label', 'price', 'wow', 'ts', 'note']],
   },
   {
     name: '系列规则',
@@ -258,56 +246,45 @@ export function exportConfigWorkbookXlsx(snapshot: ConfigSnapshotV1): Uint8Array
         row.sort, row.source, row.note ?? '',
       ] as CellValue[]),
     ],
-    异常规则: [
-      SHEET_DEFINITIONS[5].rows[0],
-      ...(keys.anomalyRule ? [[keys.anomalyRule.enabled, keys.anomalyRule.thresholdPct, ''] as CellValue[]] : []),
-    ],
-    人工裁定: [
-      SHEET_DEFINITIONS[6].rows[0],
-      ...(keys.anomalyMarks ?? []).map((mark) => [
-        mark.countryCode, mark.seriesKey, mark.bucketId, mark.action,
-        mark.granularity ?? '', mark.label, mark.price ?? '', mark.wow ?? '', mark.ts, '',
-      ] as CellValue[]),
-    ],
     系列规则: [
-      SHEET_DEFINITIONS[7].rows[0],
+      SHEET_DEFINITIONS[5].rows[0],
       ...(keys.seriesRules ?? []).map((rule) => [rule.brand, rule.pattern, rule.series] as CellValue[]),
     ],
     型号别名: [
-      SHEET_DEFINITIONS[8].rows[0],
+      SHEET_DEFINITIONS[6].rows[0],
       ...(keys.modelAliases ?? []).map((row) => [row.brand, row.from, row.to] as CellValue[]),
     ],
     对标矩阵: [
-      SHEET_DEFINITIONS[9].rows[0],
+      SHEET_DEFINITIONS[7].rows[0],
       ...(keys.benchmarkMatrix ?? []).map((row) => [
         row.country_code, row.own_model_id, row.own_romram, row.competitor_sku_id, row.sort, row.note ?? '',
       ] as CellValue[]),
     ],
     分档阶梯: [
-      SHEET_DEFINITIONS[10].rows[0],
+      SHEET_DEFINITIONS[8].rows[0],
       ...Object.entries(keys.tierLadders ?? {}).map(([industry, points]) => [industry, points.join(',')] as CellValue[]),
     ],
     大促档期: [
-      SHEET_DEFINITIONS[11].rows[0],
+      SHEET_DEFINITIONS[9].rows[0],
       ...(keys.promoRows ?? []).map((row) => [
         row.country_code, row.promo_name, row.start_date, row.end_date, row.depth_hint,
         row.platforms ? row.platforms.join(',') : '',
       ] as CellValue[]),
     ],
     国家别名: [
-      SHEET_DEFINITIONS[12].rows[0],
+      SHEET_DEFINITIONS[10].rows[0],
       ...Object.entries(keys.countryAliases ?? {}).map(([alias, cc]) => [alias, cc] as CellValue[]),
     ],
     平台别名: [
-      SHEET_DEFINITIONS[13].rows[0],
+      SHEET_DEFINITIONS[11].rows[0],
       ...Object.entries(keys.platformAliases ?? {}).map(([alias, platform]) => [alias, platform] as CellValue[]),
     ],
     店铺类型别名: [
-      SHEET_DEFINITIONS[14].rows[0],
+      SHEET_DEFINITIONS[12].rows[0],
       ...Object.entries(keys.storeAliases ?? {}).map(([alias, storeType]) => [alias, storeType] as CellValue[]),
     ],
     品类映射: [
-      SHEET_DEFINITIONS[15].rows[0],
+      SHEET_DEFINITIONS[13].rows[0],
       ...Object.entries(keys.industryOfCat ?? {}).map(([raw, industry]) => [raw, industry] as CellValue[]),
     ],
   };
@@ -453,8 +430,7 @@ export function parseConfigWorkbook(buffer: ArrayBuffer | Uint8Array): ConfigSna
   // 「上一代关系」页签不再读取（2026-11-27）：权威来源已迁到服务器端配置表 config_tables.xlsx
   // 的「上一代配置」页签。退场前导出的旧工作簿里可能还带这一页——本函数按页签名逐个读取，
   // 没读的页签自然忽略，所以旧工作簿照常导入成功、其中的上一代关系行不生效也不报错。
-  const anomalyRuleRows = rowsByHeader(sheetByName(files, '异常规则', sharedStrings));
-  const markRows = rowsByHeader(sheetByName(files, '人工裁定', sharedStrings));
+  // 「异常规则」「人工裁定」页签同理（2026-11-28 异常价格守卫删除）。
   const seriesRuleRows = rowsByHeader(sheetByName(files, '系列规则', sharedStrings));
   const modelAliasRows = rowsByHeader(sheetByName(files, '型号别名', sharedStrings));
   const benchmarkMatrixRows = rowsByHeader(sheetByName(files, '对标矩阵', sharedStrings));
@@ -507,21 +483,6 @@ export function parseConfigWorkbook(buffer: ArrayBuffer | Uint8Array): ConfigSna
     sort: numberValue(get(row, 'sort', '排序')) ?? 0,
     source: textValue(get(row, 'source', '来源')) as 'matrix' | 'substitute' | 'manual' | 'auto',
     note: nullableText(get(row, 'note', '备注')) ?? undefined,
-  }));
-  const firstRule = anomalyRuleRows[0];
-  const anomalyRule = firstRule
-    ? { enabled: ['true', '1', 'yes', '是', '开启'].includes(textValue(get(firstRule, 'enabled', '启用')).toLowerCase()), thresholdPct: numberValue(get(firstRule, 'threshold_pct', '阈值', 'thresholdPct')) ?? 50 }
-    : null;
-  const anomalyMarks = markRows.map((row) => ({
-    countryCode: textValue(get(row, 'countryCode', 'country_code', '国家码')),
-    seriesKey: textValue(get(row, 'seriesKey', 'series_key', '系列 key')),
-    bucketId: textValue(get(row, 'bucketId', 'bucket_id', '时间桶')),
-    action: textValue(get(row, 'action', '动作')) as 'exempt' | 'isolate',
-    granularity: (nullableText(get(row, 'granularity', '粒度')) as 'week' | 'month' | 'quarter' | null) ?? undefined,
-    label: textValue(get(row, 'label', '产品名')),
-    price: numberValue(get(row, 'price', '价格')),
-    wow: numberValue(get(row, 'wow', '环比')),
-    ts: numberValue(get(row, 'ts', '时间戳')) ?? Date.now(),
   }));
   // —— 2026-11-18 配置表化五页签：原表没有、后加的派生规则（null = 页签缺省 = 恢复系统默认） ——
   const seriesRules: SeriesRule[] = seriesRuleRows.map((row) => ({
@@ -619,8 +580,6 @@ export function parseConfigWorkbook(buffer: ArrayBuffer | Uint8Array): ConfigSna
     keys: {
       benchmark,
       defaultShop,
-      anomalyRule,
-      anomalyMarks,
       marketRules,
       fx: null,
       seriesRules,

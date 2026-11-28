@@ -1,5 +1,7 @@
 # 异常价格阈值配置设计（2026-11-01，只设计不实现）
 
+> **2026-11-28 停用**：异常价格守卫功能已整体删除（Eason 拍板）。本文仅保留历史设计，不再作为实施或审查依据。取数层的行级低侧价守卫（零价 / 负价、低于参照价 5% 的超低价不参与取最低）不属本功能，仍然保留。
+
 > 任务来源：`docs/briefs/2026-11-01-price-anomaly-threshold.md`。
 > 低保真示意：`docs/design/2026-11-01-price-anomaly-threshold-demo.html`（方案 A 全景 + B/C 入口对比，可直接点选体验；数值为示意，非真实数据）。
 > 本文按 HANDOFF 读序参考了 `PRODUCT.md`、`pricelens/DESIGN.md`、`docs/PRICE-LENS-DESIGN-HANDOFF.md`、

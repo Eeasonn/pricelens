@@ -58,7 +58,7 @@ export function rangeRulerOf(
   }
 
   // 与量价页 periodSummary.rangeSpreadOf 同口径：取最早的最高点、最早的最低点
-  // （这里直接遍历有效下标——有效判定要带下标，才能排除被隔离的周）
+  // （这里直接遍历有效下标）
   let max = at(idx[0]);
   let min = at(idx[0]);
   for (const i of idx) {

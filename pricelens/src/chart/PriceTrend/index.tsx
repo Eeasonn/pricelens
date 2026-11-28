@@ -70,7 +70,7 @@ import type {
   SkuGroupQuery,
 } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
-import { color, fontSize, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import Chart from './Chart';
 // 区间量尺（2026-11-06 Eason 拍板）：读数方式类型与默认值
 import { brushInWindow, type RangeMode } from './rangeRuler';
@@ -130,7 +130,6 @@ import { useConfigVersion } from '../../state/configStore';
 // platformLevelForChannel = 透传）。2026-11-27 演进版退场：原「iterate 保持每线
 // 覆写」的通道分支删除，全局平台是唯一口径。
 import { platformLevelForChannel } from '../../state/urlSync';
-import AnomalyQualityChip, { anomalyBucketTextOf, registerAnomalyIsolated, type AnomalyChipPoint } from '../../components/AnomalyQualityChip';
 import PlatformCompareView from './PlatformCompareView';
 import PointPanel from './PointPanel';
 import { compareKeysOfGroups, groupsOfCards, onlyMainState, recentFourWeekChange, seriesKeyMatches, seriesKeyOf, type DetailBucket, type LegendGroup, type TableGroup } from './tableModel';
@@ -165,8 +164,7 @@ export default function PriceTrend(props: {
   ) => void;
 } = {}) {
   const { state, actions } = useFilters();
-  // 配置版本（2026-11-01 异常守卫）：任何配置保存（默认店铺/守卫规则/人工裁定）后
-  // buildSeries 立即重算——版本号进下方各取数 memo 依赖
+  // 配置版本：任何配置保存（默认店铺等）后 buildSeries 立即重算——版本号进下方各取数 memo 依赖
   const configVersion = useConfigVersion();
   // 第一百一十七轮：每张卡 = 型号 + 配置 + 它自己的对比区，分离面板 = 直接展开卡。
   // 第一百二十三轮：「按档位」主体模式退役（档位批量动作并入选择产品浮窗），
@@ -1422,26 +1420,6 @@ export default function PriceTrend(props: {
   // 分离卡片横向轨道的滚动引用；溢出滑块由 SplitScrollBar 自行测量渲染。
   const splitScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // ---- 异常价格守卫（2026-11-01）：本页（当前窗口可见序列）隔离点清单——
-  //      工具行只读 chip 的计数与 Popover 列表（图上另有逐点胶囊） ----
-  const anomalyIsolated = useMemo<AnomalyChipPoint[]>(() => {
-    const src = splitActive ? panelViews.flatMap((p) => p.vis) : chartSeries;
-    const out: AnomalyChipPoint[] = [];
-    for (const s of src) {
-      for (const pt of s.points) {
-        if (pt.suspect !== 'quarantined' || pt.price == null) continue;
-        out.push({
-          label: s.label,
-          bucketText: anomalyBucketTextOf(state.granularity, pt.bucketId),
-          price: formatPrice(pt.price, state.currency),
-          wow: pt.suspectWow != null ? `${pt.suspectWow > 0.005 ? '+' : pt.suspectWow < -0.005 ? '−' : '±'}${Math.round(Math.abs(pt.suspectWow) * 100)}%` : null,
-        });
-      }
-    }
-    registerAnomalyIsolated('price', out);
-    return out;
-  }, [splitActive, panelViews, chartSeries, state.granularity, state.currency]);
-
   // ---- 下钻（§6.3）：seriesKey → 取数组，单组重查 ----
   const selByKey = useMemo(() => {
     const m = new Map<string, ProductSelection>();
@@ -1636,7 +1614,6 @@ export default function PriceTrend(props: {
             )}
             <ChartToolbar
               mode="actions"
-              anomalySlot={<AnomalyQualityChip page="price" />}
               currency={state.currency}
               sliderScale={sliderScale}
               onSliderScale={setSliderScale}
@@ -1939,7 +1916,6 @@ export default function PriceTrend(props: {
                         promoBands={panelPromoBands[p.key] ?? []}
                         focusBand={panelFocusBands[p.key] ?? null} // 预警触发周（第一百九十轮）：覆盖该周的面板画焦点带
                         changeThreshold={changeThreshold}
-                        anomalyActions
                         showXLabels // 第一百五十二轮追补：分离面板同恢复图内时间轴（与合并主图
                         // 同口径——周 YYYYWxx、axisTickPlan 抽稀；下方 SplitTimeTrack 保留
                         // 拖柄调整与首尾/跨年标注）
@@ -2045,7 +2021,6 @@ export default function PriceTrend(props: {
             promoBands={promoBands}
             focusBand={focusBand} // 预警触发周（第一百九十轮）：窗口内画蓝色焦点带 + 小标签
             changeThreshold={changeThreshold}
-            anomalyActions
             onPriceTypeToggle={setPriceType}
             offersOn={offersOn}
             onOffersOn={setOffersOn}

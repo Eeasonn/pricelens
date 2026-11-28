@@ -1,12 +1,15 @@
 // ============================================================
 // 配置快照导入/导出（2026-11-06 稳定版：配置页文件备份/迁移）。
 // 设计正典：docs/design/2026-11-06-access-roles.md（能力矩阵）。
-// - 范围仅配置域 LPL3.config.*（键名见 lplKeys.ts）：benchmark / defaultShop /
-//   anomalyRule / anomalyMarks 必含；fx（汇率，只读展示的历史键）随快照备份、
-//   导入时若含则原样写回，UI 不提供编辑入口。
+// - 范围仅配置域 LPL3.config.*（键名见 lplKeys.ts）：benchmark / defaultShop
+//   必含；fx（汇率，只读展示的历史键）随快照备份、导入时若含则原样写回，UI 不
+//   提供编辑入口。
 // - prevGen（上一代关系）已退出快照（2026-11-27）：权威来源迁到服务器端配置表
 //   config_tables.xlsx「上一代配置」页签、随数据包下发；老快照里的 prevGen 键
 //   导入时忽略（见 validateImportPayload 的 known 清单）。
+// - anomalyRule / anomalyMarks（异常价格守卫，2026-11-28 Eason 拍板删除功能）同
+//   prevGen：不再导出、不校验、不落盘；仅为让删除前导出的老配置文件仍可整份导入
+//   而留在 known 清单里。
 // - 明确不进快照：filters（LPL3.filters）、uiMainCombos（LPL3.ui.mainCombos）
 //   与 forecast 工作区键（referenceEventTypes / referenceWorkspace /
 //   intelligenceReview）——稳定导出不含迭代 forecast 配置。
@@ -18,7 +21,6 @@
 //   校验 canEditConfig()，与 UI 门控构成纵深防御。
 // ============================================================
 import { canEditConfig } from '../access/role';
-import { ANOMALY_CUSTOM_MAX, ANOMALY_CUSTOM_MIN, type AnomalyMark } from '../dataModel/anomaly';
 import type { DimBenchmark, DimPromo } from '../dataModel/types';
 import type { FinancingTerm } from '../dataModel/marketProfile';
 import type { SeriesRule } from '../dataModel/offerSeries';
@@ -44,12 +46,10 @@ export interface MarketDataRuleConfig {
   note: string | null;
 }
 
-/** 快照 keys 的四个必含配置键 + 可选 fx；null = 无人工配置（导入时恢复默认） */
+/** 快照 keys 的必含配置键 benchmark / defaultShop + 可选 fx；null = 无人工配置（导入时恢复默认） */
 export interface ConfigSnapshotKeys {
   benchmark: DimBenchmark[] | null;
   defaultShop: Record<string, string> | null;
-  anomalyRule: { enabled: boolean; thresholdPct: number } | null;
-  anomalyMarks: AnomalyMark[] | null;
   marketRules?: MarketDataRuleConfig[] | null;
   /** 汇率只读展示的历史键（LPL3.config.fx）：单值（旧口径）或 币种 → 汇率 表 */
   fx: Record<string, number> | number | null;
@@ -95,8 +95,6 @@ export interface ImportPreviewSummary {
   benchmarkByCountry: { countryCode: string; count: number }[];
   defaultShopCount: number;
   defaultShopProductCount: number;
-  anomalyRule: { enabled: boolean; thresholdPct: number } | null;
-  anomalyMarkCount: number;
   fxIncluded: boolean;
   marketRuleCount: number;
   seriesRuleCount: number;
@@ -149,8 +147,6 @@ export function exportConfigSnapshot(): ConfigSnapshotV1 {
     keys: {
       benchmark: (readRaw(LPL.cfgBenchmark) as DimBenchmark[] | null) ?? null,
       defaultShop: (readRaw(LPL.cfgDefaultShop) as Record<string, string> | null) ?? null,
-      anomalyRule: (readRaw(LPL.cfgAnomalyRule) as ConfigSnapshotKeys['anomalyRule']) ?? null,
-      anomalyMarks: (readRaw(LPL.cfgAnomalyMarks) as AnomalyMark[] | null) ?? null,
       marketRules: (readRaw(LPL.cfgMarketRules) as MarketDataRuleConfig[] | null) ?? null,
       fx: (readRaw(LPL.cfgFx) as ConfigSnapshotKeys['fx']) ?? null,
       seriesRules: (readRaw(LPL.cfgSeriesRules) as SeriesRule[] | null) ?? null,
@@ -217,55 +213,6 @@ function validateDefaultShop(raw: unknown, out: ConfigSnapshotKeys): string | nu
     if (!isNonEmptyString(v)) return `defaultShop（默认店铺）${k} 的值必须是渠道 id`;
   }
   out.defaultShop = raw as Record<string, string>;
-  return null;
-}
-
-function validateAnomalyRule(raw: unknown, out: ConfigSnapshotKeys): string | null {
-  if (raw == null) {
-    out.anomalyRule = null;
-    return null;
-  }
-  if (!isPlainObject(raw)) return 'anomalyRule（异常规则）必须是对象';
-  if (typeof raw.enabled !== 'boolean') return 'anomalyRule（异常规则）enabled 必须是布尔值';
-  const pct = raw.thresholdPct;
-  if (typeof pct !== 'number' || !Number.isInteger(pct) || pct < ANOMALY_CUSTOM_MIN || pct > ANOMALY_CUSTOM_MAX) {
-    return `anomalyRule（异常规则）阈值必须是 ${ANOMALY_CUSTOM_MIN}–${ANOMALY_CUSTOM_MAX} 的整数`;
-  }
-  out.anomalyRule = { enabled: raw.enabled, thresholdPct: pct };
-  return null;
-}
-
-function validateAnomalyMarks(raw: unknown, out: ConfigSnapshotKeys): string | null {
-  if (raw == null) {
-    out.anomalyMarks = null;
-    return null;
-  }
-  if (!Array.isArray(raw)) return 'anomalyMarks（人工裁定清单）必须是数组';
-  for (const [i, m] of raw.entries()) {
-    if (!isPlainObject(m)) return `anomalyMarks（人工裁定）第 ${i + 1} 条不是对象`;
-    if (!isNonEmptyString(m.countryCode) || !isNonEmptyString(m.seriesKey) || !isNonEmptyString(m.bucketId)) {
-      return `anomalyMarks（人工裁定）第 ${i + 1} 条缺少国家/系列/时间桶`;
-    }
-    if (m.action !== 'exempt' && m.action !== 'isolate') {
-      return `anomalyMarks（人工裁定）第 ${i + 1} 条动作（action）不合法`;
-    }
-    if (typeof m.ts !== 'number' || !Number.isFinite(m.ts)) {
-      return `anomalyMarks（人工裁定）第 ${i + 1} 条时间戳类型不对`;
-    }
-    if (m.label != null && typeof m.label !== 'string') {
-      return `anomalyMarks（人工裁定）第 ${i + 1} 条产品名类型不对`;
-    }
-    if (m.granularity != null && m.granularity !== 'week' && m.granularity !== 'month' && m.granularity !== 'quarter') {
-      return `anomalyMarks（人工裁定）第 ${i + 1} 条粒度不合法`;
-    }
-    if (m.price != null && typeof m.price !== 'number') {
-      return `anomalyMarks（人工裁定）第 ${i + 1} 条原值类型不对`;
-    }
-    if (m.wow != null && typeof m.wow !== 'number') {
-      return `anomalyMarks（人工裁定）第 ${i + 1} 条环比类型不对`;
-    }
-  }
-  out.anomalyMarks = raw as AnomalyMark[];
   return null;
 }
 
@@ -511,6 +458,7 @@ export function validateImportPayload(raw: unknown): ImportValidationResult {
   // prevGen（上一代关系，2026-11-27 退役）：权威来源已迁到服务器端配置表 config_tables.xlsx
   // 「上一代配置」页签并随数据包下发。它仍留在 known 清单里，只是为了不让退场前导出的
   // 老配置文件被「未知配置项」整份拒绝——导入时直接忽略（不校验、不落盘）。
+  // anomalyRule / anomalyMarks（异常价格守卫，2026-11-28 退役）同理。
   const known = ['benchmark', 'prevGen', 'defaultShop', 'anomalyRule', 'anomalyMarks', 'marketRules', 'fx',
     'seriesRules', 'modelAliases', 'benchmarkMatrix', 'tierLadders', 'promoRows',
     'countryAliases', 'platformAliases', 'storeAliases', 'industryOfCat'];
@@ -519,11 +467,11 @@ export function validateImportPayload(raw: unknown): ImportValidationResult {
   }
 
   const out: ConfigSnapshotKeys = {
-    benchmark: null, defaultShop: null, anomalyRule: null, anomalyMarks: null, marketRules: null, fx: null,
+    benchmark: null, defaultShop: null, marketRules: null, fx: null,
     seriesRules: null, modelAliases: null, benchmarkMatrix: null, tierLadders: null, promoRows: null,
     countryAliases: null, platformAliases: null, storeAliases: null, industryOfCat: null,
   };
-  for (const required of ['benchmark', 'defaultShop', 'anomalyRule', 'anomalyMarks'] as const) {
+  for (const required of ['benchmark', 'defaultShop'] as const) {
     if (!Object.prototype.hasOwnProperty.call(keys, required)) {
       return invalid(`keys 缺少配置项 ${required}（本版本导出必含，缺项文件已拒绝）`);
     }
@@ -532,8 +480,6 @@ export function validateImportPayload(raw: unknown): ImportValidationResult {
   const checks: Array<() => string | null> = [
     () => validateBenchmark(keys.benchmark, out),
     () => validateDefaultShop(keys.defaultShop, out),
-    () => validateAnomalyRule(keys.anomalyRule, out),
-    () => validateAnomalyMarks(keys.anomalyMarks, out),
     () => validateMarketRules(keys.marketRules, out),
     () => validateFx(keys.fx, out),
     () => validateSeriesRules(keys.seriesRules, out),
@@ -591,8 +537,6 @@ export function summarizeImportPayload(payload: ConfigSnapshotV1): ImportPreview
       .map(([countryCode, count]) => ({ countryCode, count })),
     defaultShopCount: defaultShopKeys.filter((key) => !key.includes('::')).length,
     defaultShopProductCount: defaultShopKeys.filter((key) => key.includes('::')).length,
-    anomalyRule: payload.keys.anomalyRule ? { ...payload.keys.anomalyRule } : null,
-    anomalyMarkCount: payload.keys.anomalyMarks?.length ?? 0,
     fxIncluded: payload.keys.fx != null,
     marketRuleCount: payload.keys.marketRules?.length ?? 0,
     seriesRuleCount: payload.keys.seriesRules?.length ?? 0,
@@ -621,8 +565,6 @@ export function applyImportPayload(raw: ConfigSnapshotV1): ImportApplyResult {
   // 全部校验已通过——此处只做写回（null = 移除键恢复系统默认）
   writeRaw(LPL.cfgBenchmark, keys.benchmark);
   writeRaw(LPL.cfgDefaultShop, keys.defaultShop);
-  writeRaw(LPL.cfgAnomalyRule, keys.anomalyRule);
-  writeRaw(LPL.cfgAnomalyMarks, keys.anomalyMarks);
   writeRaw(LPL.cfgMarketRules, keys.marketRules);
   writeRaw(LPL.cfgFx, keys.fx);
   writeRaw(LPL.cfgSeriesRules, keys.seriesRules);

@@ -72,13 +72,6 @@ describe('rangeRulerOf · 边界', () => {
     expect(rangeRulerOf([583, null, null, 697], 1, 2, 'extreme', price).state).toBe('empty');
   });
 
-  it('有效判定可排除隔离点', () => {
-    const quarantined = new Set([1]);
-    const valid = (v: number | null | undefined, i: number): v is number => price(v) && !quarantined.has(i);
-    const r = rangeRulerOf([600, 9999, 610], 0, 2, 'extreme', valid);
-    expect(r.state === 'ok' && r.a.value).toBe(610);
-  });
-
   it('起止颠倒时按升序处理', () => {
     const r = rangeRulerOf([500, 600, 700], 2, 0, 'trend', price);
     expect(r.state === 'ok' && r.a.index).toBe(0);

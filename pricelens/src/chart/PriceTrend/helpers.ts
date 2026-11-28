@@ -660,7 +660,7 @@ export function yPxOf(g: Geom, v: number): number {
   }
   if (v > seg.max) return g.plotTop + seg.pTop; // 高于段顶（不应发生，防御）
   if (v < seg.min) return g.plotTop + seg.pTop + seg.pH; // 低于段底：Y 下限抬过数据最低点时
-  // 的下缘防御（与上缘对称）——否则 DOM 覆盖层（徽标/隔离胶囊/悬停点）会画越绘图区底
+  // 的下缘防御（与上缘对称）——否则 DOM 覆盖层（徽标/悬停点）会画越绘图区底
   const t = (seg.max - v) / Math.max(1e-9, seg.max - seg.min);
   return g.plotTop + seg.pTop + t * seg.pH;
 }
@@ -1099,16 +1099,15 @@ export function gapRuns(pts: SeriesPoint[]): [number, number][] {
   return runs.filter(([a, b]) => a - 1 >= 0 && b + 1 < pts.length);
 }
 
-/** 「缺周沿用」（2026-11-28 Eason）：中间只缺一周、且左右相邻周都有可信有值点的缺口——
+/** 「缺周沿用」（2026-11-28 Eason）：中间只缺一周、且左右相邻周都有有值点的缺口——
  *  该周按上一周价格画平。返回可沿用周的下标。纯呈现层口径：数据点仍是 price=null /
  *  missing=true，沿用值只进画线层与悬停卡；标签 / 极值 / 区间量尺 / 明细表 / Agent
- *  都读 series.points，读不到沿用值。连续缺两周及以上、首尾缺口、一侧被隔离 → 不沿用。 */
+ *  都读 series.points，读不到沿用值。连续缺两周及以上、首尾缺口 → 不沿用。 */
 export function carriedWeekIdxs(pts: SeriesPoint[]): number[] {
-  const trusted = (pt: SeriesPoint | undefined): boolean =>
-    pt != null && pt.price != null && pt.suspect !== 'quarantined';
+  const valued = (pt: SeriesPoint | undefined): boolean => pt != null && pt.price != null;
   const out: number[] = [];
   for (let i = 1; i < pts.length - 1; i++) {
-    if (pts[i].missing && trusted(pts[i - 1]) && trusted(pts[i + 1])) out.push(i);
+    if (pts[i].missing && valued(pts[i - 1]) && valued(pts[i + 1])) out.push(i);
   }
   return out;
 }

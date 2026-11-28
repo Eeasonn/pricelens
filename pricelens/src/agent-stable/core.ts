@@ -598,10 +598,7 @@ function queryCards(
       evidence: [{ id: id('evidence'), label: '价格序列', detail: `${series.length} 条系列 · ${queryState.rangeStart}–${queryState.rangeEnd}`, source: '统一价格聚合引擎' }],
     };
     const rows = series.slice(0, 8).map((s) => {
-      // 隔离点不参与计算（全站口径；2026-11-16 审视修复）——buildSeries 保留
-      // quarantined 原值只为取证，此前「最新价/环比」直接采用被隔离原值，
-      // 与优势卡/预警的剔除口径矛盾且卡上无任何标记
-      const valued = s.points.filter((p) => p.price != null && p.suspect !== 'quarantined');
+      const valued = s.points.filter((p) => p.price != null);
       const latest = valued[valued.length - 1]?.price ?? null;
       const previous = valued[valued.length - 2]?.price ?? null;
       const change = latest != null && previous != null && previous !== 0 ? `${(((latest - previous) / previous) * 100).toFixed(1)}%` : '—';

@@ -1,6 +1,6 @@
 // ============================================================
 // 缺周沿用（2026-11-28 Eason）：中间只缺一周的缺口按上一周价格画平。
-// 口径层 helpers.carriedWeekIdxs——只认「居中 + 只缺一周 + 左右相邻周都有可信有值点」。
+// 口径层 helpers.carriedWeekIdxs——只认「居中 + 只缺一周 + 左右相邻周都有有值点」。
 // Chart 画线层：平滑模式沿用锚点把缺采桥填成水平实线，阶梯模式该桥改实线；两种线形
 // 沿用周都出空心点；悬停卡该行照出上一周价格并标「沿用」，不算环比 / 折扣率。
 // series.points 保持 price=null / missing=true——标签 / 极值 / 量尺 / 明细表 / Agent
@@ -36,7 +36,7 @@ if (typeof (globalThis as { ResizeObserver?: unknown }).ResizeObserver === 'unde
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = ResizeObserverStub;
 }
 
-const pts = (prices: (number | null)[], suspect: Record<number, 'quarantined' | 'pending'> = {}): SeriesPoint[] =>
+const pts = (prices: (number | null)[]): SeriesPoint[] =>
   prices.map((p, i) => ({
     bucketId: `2026${20 + i}`,
     xLabel: '05-06',
@@ -47,7 +47,6 @@ const pts = (prices: (number | null)[], suspect: Record<number, 'quarantined' | 
     offer: null,
     url: '',
     shopName: null,
-    ...(suspect[i] ? { suspect: suspect[i] } : {}),
   }));
 
 const mk = (key: string, brand: string, label: string, points: SeriesPoint[]): Series => ({
@@ -65,8 +64,7 @@ const mk = (key: string, brand: string, label: string, points: SeriesPoint[]): S
 const OWN = 'OWN__12GB';
 const COMP = 'COMP__12GB';
 const comp = (): Series => mk(COMP, 'APPLE', 'iPhone 17 128GB', pts([1100, 1080, 1060, 1040, 1020]));
-const own = (prices: (number | null)[], suspect?: Record<number, 'quarantined' | 'pending'>): Series =>
-  mk(OWN, 'HUAWEI', 'HUAWEI Mate 70 12GB', pts(prices, suspect));
+const own = (prices: (number | null)[]): Series => mk(OWN, 'HUAWEI', 'HUAWEI Mate 70 12GB', pts(prices));
 const baseProps = {
   granularity: 'week' as const,
   currency: 'usd' as const,
@@ -97,8 +95,8 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-describe('helpers.carriedWeekIdxs：沿用口径（居中 + 只缺一周 + 两侧可信）', () => {
-  const idxs = (prices: (number | null)[], suspect?: Record<number, 'quarantined' | 'pending'>): number[] => carriedWeekIdxs(pts(prices, suspect));
+describe('helpers.carriedWeekIdxs：沿用口径（居中 + 只缺一周 + 两侧有价）', () => {
+  const idxs = (prices: (number | null)[]): number[] => carriedWeekIdxs(pts(prices));
 
   it('中间只缺一周 → 该周可沿用', () => {
     expect(idxs([1000, null, 980, 970, 960])).toEqual([1]);
@@ -111,12 +109,6 @@ describe('helpers.carriedWeekIdxs：沿用口径（居中 + 只缺一周 + 两�
     expect(idxs([null, 990, 980, 970, 960])).toEqual([]);
     expect(idxs([1000, 990, 980, 970, null])).toEqual([]);
     expect(idxs([null, null])).toEqual([]);
-  });
-
-  it('两侧任一是被隔离点 → 不沿用（隔离值不作为可信锚点）；待核对 pending 仍算可信', () => {
-    expect(idxs([1000, null, 980, 970, 960], { 2: 'quarantined' })).toEqual([]);
-    expect(idxs([1000, null, 980, 970, 960], { 0: 'quarantined' })).toEqual([]);
-    expect(idxs([1000, null, 980, 970, 960], { 2: 'pending' })).toEqual([1]);
   });
 
   it('全有价 / 全缺 → 空', () => {
@@ -160,8 +152,8 @@ describe('Chart · 缺周沿用：画线层（平滑 / 阶梯）与空心点', (
     expect(carriedCircles(container)).toHaveLength(0);
   });
 
-  it('首周 / 末周缺口、一侧被隔离 → 开启也不沿用', async () => {
-    for (const series of [own([null, 990, 980, 970, 960]), own([1000, 990, 980, 970, null]), own([1000, null, 980, 970, 960], { 2: 'quarantined' })]) {
+  it('首周 / 末周缺口 → 开启也不沿用', async () => {
+    for (const series of [own([null, 990, 980, 970, 960]), own([1000, 990, 980, 970, null])]) {
       const { container, unmount } = render(<Chart {...baseProps} series={[series, comp()]} lineShape="smooth" carrySingleGap /> as ReactElement);
       await waitForGeom(container);
       expect(carriedCircles(container)).toHaveLength(0);

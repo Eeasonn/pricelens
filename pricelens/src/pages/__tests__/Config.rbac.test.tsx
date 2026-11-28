@@ -2,7 +2,8 @@
 // 配置页 RBAC 组件测试（2026-11-06 稳定版：GTM/查阅者权限分组 + 导入导出）：
 // - 默认 gtm：工具行有「导入配置」「导出配置」，无查阅者横幅
 // - 切换查阅者：横幅出现「查阅者不可修改配置，请联系 GTM」；导入入口不渲染；
-//   导出仍可用；竞品「编辑」/ 异常守卫开关 / 默认店铺下拉全部禁用
+//   导出仍可用；竞品「编辑」/ 默认店铺下拉全部禁用
+// - 2026-11-28 Eason 拍板：异常价格守卫功能整体删除——配置页不再有该分区（用例钉住）
 // - matrix-only 临时口径（2026-11-10）：竞品「编辑」恒禁用，title 按角色区分
 //   （GTM = MATRIX_READONLY_HINT 统一说明句、查阅者 = 不可修改配置）；
 //   禁用标签色 = color.mute、光标 not-allowed
@@ -44,7 +45,7 @@ import App from '../../App';
 import { ACCESS_ROLE_KEY } from '../../access/role';
 import { MATRIX_READONLY_HINT } from '../config/BenchmarkConfigBlock';
 
-// 本仓库 vitest jsdom 不带 localStorage：装内存桩（同 DataQualityBlock.test 手法）
+// 本仓库 vitest jsdom 不带 localStorage：装内存桩（Map 实现）
 beforeAll(() => {
   const w = window as unknown as { localStorage?: Storage };
   if (w.localStorage) return;
@@ -87,7 +88,7 @@ const buttonByText = (text: string): HTMLButtonElement | null => {
   return el ? (el.closest('button') as HTMLButtonElement) : null;
 };
 
-/** antd Segmented 选项点击（同 DataQualityBlock.test 手法：点 .ant-segmented-item） */
+/** antd Segmented 选项点击：点 .ant-segmented-item */
 const segItem = (name: string): HTMLElement =>
   screen.getAllByText(name).find((el) => el.closest('.ant-segmented-item')) as HTMLElement;
 
@@ -147,9 +148,21 @@ describe('配置页 · 默认 GTM', () => {
     expect(screen.queryByText('上一代关系')).toBeNull();
     expect(document.querySelector('[aria-label^="上一代关系"]')).toBeNull();
     // 其余分区与分块原样保留（id 与子导航锚点一一对应）
-    for (const id of ['benchmark', 'default-shop', 'anomaly', 'fx', 'promo', 'rules-dict', 'data-pack']) {
+    for (const id of ['benchmark', 'default-shop', 'fx', 'promo', 'rules-dict', 'data-pack']) {
       expect(document.getElementById(id)).not.toBeNull();
     }
+  });
+
+  it('异常价格守卫已删除（2026-11-28）：子导航与分块都不再出现', () => {
+    render(<App />);
+    const nav = document.querySelector('nav[aria-label="配置分区"]') as HTMLElement | null;
+    expect(nav).not.toBeNull();
+    expect(Array.from(nav!.querySelectorAll('a')).map((a) => a.textContent)).not.toContain('异常守卫');
+    expect(nav!.querySelector('a[href="#anomaly"]')).toBeNull();
+    expect(document.getElementById('anomaly')).toBeNull();
+    expect(screen.queryByText('异常价格守卫')).toBeNull();
+    // 页面不再有任何开关（原先唯一的 switch 就是守卫的）
+    expect(screen.queryByRole('switch')).toBeNull();
   });
 });
 
@@ -165,7 +178,7 @@ describe('配置页 · 切换查阅者（viewer）', () => {
     expect(window.localStorage.getItem(ACCESS_ROLE_KEY)).toBe('viewer');
   });
 
-  it('竞品「编辑」、异常守卫开关、默认店铺下拉全部禁用', () => {
+  it('竞品「编辑」、默认店铺下拉全部禁用', () => {
     render(<App />);
     fireEvent.click(segItem('查阅者'));
     // 竞品对标「编辑」按钮（任意一枚）：禁用 + title 标注查阅者不可改
@@ -173,9 +186,6 @@ describe('配置页 · 切换查阅者（viewer）', () => {
     expect(edit).not.toBeNull();
     expect(edit!.disabled).toBe(true);
     expect(edit!.title).toContain('查阅者');
-    // 异常守卫开关（页面唯一 switch）
-    const guardSwitch = screen.getByRole('switch').closest('.ant-switch');
-    expect(guardSwitch?.classList.contains('ant-switch-disabled')).toBe(true);
     // 默认店铺下拉出现禁用态
     expect(document.querySelectorAll('.ant-select-disabled').length).toBeGreaterThan(0);
   });

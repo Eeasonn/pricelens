@@ -869,7 +869,6 @@ export default function ColumnsView(props: {
                         labelMode={labelMode}
                         promoBandsOn={promoBandsOn}
                         promoBands={promoBandsOf(p)}
-                        anomalyActions
                         showXLabels
                         crosshairIdx={synced ? crossIdx : brandCross[p.key] ?? null}
                         onCrosshairMove={onCrossOf(p.key)}

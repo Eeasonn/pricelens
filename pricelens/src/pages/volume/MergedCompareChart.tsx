@@ -33,7 +33,7 @@ export interface MergedCompareProduct {
   brand: string;
   /** 品牌图表色（brandColorOf / series color，页面传入） */
   color: string;
-  /** 查看窗口切片的价格序列（含 suspect 打标） */
+  /** 查看窗口切片的价格序列 */
   points: SeriesPoint[];
   /** 同窗口销量（null = 缺采，不造 0） */
   volumes: readonly (number | null)[];
@@ -203,7 +203,7 @@ export default function MergedCompareChart(props: {
           const priceVals: number[] = [];
           for (const pr of props.products) {
             for (const pt of pr.points) {
-              if (pt.price != null && pt.suspect !== 'quarantined') priceVals.push(pt.price);
+              if (pt.price != null) priceVals.push(pt.price);
             }
           }
           const pRawMin = priceVals.length > 0 ? Math.min(...priceVals) : 0;
@@ -251,11 +251,11 @@ export default function MergedCompareChart(props: {
               );
             });
           });
-          // 价格平滑线：跳过缺采/已隔离点连续（跳点连续，不伪造数据点）
+          // 价格平滑线：跳过缺采点连续（跳点连续，不伪造数据点）
           const priceNodes: ReactNode[] = props.products.map((pr, pi) => {
             const pts: Array<[number, number]> = [];
             pr.points.forEach((pt, i) => {
-              if (pt.price != null && pt.suspect !== 'quarantined') pts.push([cx(i), priceY(pt.price)]);
+              if (pt.price != null) pts.push([cx(i), priceY(pt.price)]);
             });
             if (pts.length === 0) return null;
             if (pts.length === 1) {
@@ -427,8 +427,7 @@ export default function MergedCompareChart(props: {
                     </div>
                     {props.products.map((pr) => {
                       const pt = pr.points[hover];
-                      const quarantined = pt?.suspect === 'quarantined';
-                      const price = pt?.price != null && !quarantined ? formatPrice(Math.round(pt.price), props.currency) : '—';
+                      const price = pt?.price != null ? formatPrice(Math.round(pt.price), props.currency) : '—';
                       const vol = pr.volumes[hover];
                       return (
                         <div

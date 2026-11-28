@@ -41,7 +41,7 @@ function ContextChips() {
   const { state } = context;
   const productCount = state.mains.reduce((n, card) => n + (card.main ? 1 : 0) + card.compares.length, 0);
   // 桶 id 显示格式随粒度（周 2026W19 / 月 2026-05；季 id 本身带 Q 原样）——
-  // 与 AnomalyQualityChip.anomalyBucketTextOf 同口径，月粒度不再裸显 202605
+  // 月粒度不再裸显 202605
   const formatBucket = (id: string): string => {
     if (!/^\d{6}$/.test(id)) return id;
     if (state.granularity === 'week') return `${id.slice(0, 4)}W${id.slice(4)}`;

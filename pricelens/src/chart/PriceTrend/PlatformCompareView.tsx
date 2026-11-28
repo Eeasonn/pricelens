@@ -22,7 +22,6 @@ import { Button, Input, Popover } from 'antd';
 import { CheckOutlined, DownOutlined, FilterOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/configStore';
-import AnomalyQualityChip, { anomalyBucketTextOf, registerAnomalyIsolated, type AnomalyChipPoint } from '../../components/AnomalyQualityChip';
 import { useChartContent } from '../../state/chartContent';
 import { dimChannel, dimPromo, dimProduct } from '../../data';
 import type { Series, SeriesPoint, SkuGroupQuery } from '../../dataModel/types';
@@ -516,7 +515,7 @@ export default function PlatformCompareView(props: {
   onChangeThreshold: (v: number | null) => void;
 }) {
   const { state } = useFilters();
-  // 配置版本（2026-11-01 异常守卫）：配置保存后店铺线重算
+  // 配置版本：配置保存后店铺线重算
   const configVersion = useConfigVersion();
   const { setPriceSubview } = useChartContent();
   const cc = state.countryCode;
@@ -665,23 +664,6 @@ export default function PlatformCompareView(props: {
       .filter((s) => s.points.length > 0);
   }, [shopSeries, props.win.s, props.win.e]);
   const shownSeries = useMemo(() => winSeries.filter((s) => !hiddenIds.has(s.key)), [winSeries, hiddenIds]);
-  // 异常价格守卫（2026-11-01）：本页可见店铺线的隔离点清单（chip 计数 + Popover）
-  const anomalyIsolated = useMemo<AnomalyChipPoint[]>(() => {
-    const out: AnomalyChipPoint[] = [];
-    for (const s of shownSeries) {
-      for (const pt of s.points) {
-        if (pt.suspect !== 'quarantined' || pt.price == null) continue;
-        out.push({
-          label: s.label,
-          bucketText: anomalyBucketTextOf(state.granularity, pt.bucketId),
-          price: formatPrice(pt.price, state.currency),
-          wow: pt.suspectWow != null ? `${pt.suspectWow > 0.005 ? '+' : pt.suspectWow < -0.005 ? '−' : '±'}${Math.round(Math.abs(pt.suspectWow) * 100)}%` : null,
-        });
-      }
-    }
-    registerAnomalyIsolated('platform', out);
-    return out;
-  }, [shownSeries, state.granularity]);
 
   // Y 轴自适应（与主图同参：刷选拖动中冻结 + 步长滞回）
   const scaleRef = useRef<YScale | null>(null);
@@ -889,9 +871,7 @@ export default function PlatformCompareView(props: {
       </div>
 
       {/* ③ 图表 = 主界面完全同款（工具行随 Chart chrome 渲染，开关与主图共用；
-          店铺线不走月/季圈点下钻——下钻取数组按产品对定位，店铺线无对应口径）。
-          异常守卫胶囊在此只读：多平台线 key 是店铺键（pf:/ch:/sl:），据此写入的人工
-          裁定不参与任何判定（静默无效）；逐点裁定入口 = 价格页胶囊 / 量价明细卡 */}
+          店铺线不走月/季圈点下钻——下钻取数组按产品对定位，店铺线无对应口径） */}
       <Chart
         series={shownSeries}
         granularity={state.granularity}
@@ -925,7 +905,6 @@ export default function PlatformCompareView(props: {
         onPromoBandsOn={props.onPromoBandsOn}
         promoBands={promoBands}
         changeThreshold={props.changeThreshold}
-        anomalySlot={<AnomalyQualityChip page="platform" />}
         onPriceTypeToggle={props.onPriceTypeToggle}
         offersOn={props.offersOn}
         onOffersOn={props.onOffersOn}

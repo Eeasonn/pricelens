@@ -15,7 +15,7 @@ import {
   setRole,
 } from '../role';
 
-// 本仓库 vitest jsdom 不带 localStorage：装内存桩（同 DataQualityBlock.test 手法）
+// 本仓库 vitest jsdom 不带 localStorage：装内存桩（Map 实现）
 beforeAll(() => {
   const w = window as unknown as { localStorage?: Storage };
   if (w.localStorage) return;
