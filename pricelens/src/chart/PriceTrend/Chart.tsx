@@ -409,6 +409,34 @@ const NAME_PILL_BOX: CSSProperties = {
   borderRadius: radius.pill,
 };
 const NAME_PILL_TEXT: CSSProperties = { fontSize: 11, lineHeight: '15px', color: color.body, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }; // 2026-11-19 收紧 16→15；2026-11-28 代际返修②：药丸盒 maxWidth 内文本截断（全名留 title/悬停卡）
+/** 名称带药丸行1 文本（2026-11-28 Eason「小药丸要显示全名，不行就换行」）：不再省略号截断——
+ *  名称超出带宽时在药丸内折行（空格处优先断；单个词整行放不下时任意位置断；CJK 逐字可断），
+ *  折成几行由 chartModel.nameZoneNameLines 用同一套量宽预先算出、计入避让盒高。
+ *  与 chartModel 的 ZONE_* 排版常量逐项对应（计划盒 = 渲染盒）。 */
+const ZONE_NAME_TEXT: CSSProperties = {
+  fontSize: 11,
+  lineHeight: '15px',
+  color: color.body,
+  flex: '0 1 auto',
+  minWidth: 0,
+  whiteSpace: 'normal',
+  overflowWrap: 'anywhere',
+  wordBreak: 'break-word',
+};
+/** 名称带药丸行内各段对齐到行1 文字（折行后色点不落到多行中间）：
+ *  15px 行高内居中 8px 色点 / 线型样条 → 上沿 3.5px */
+const ZONE_NAME_LINE_H = 15;
+const zoneFirstLineOffset = (h: number): number => (ZONE_NAME_LINE_H - h) / 2;
+/** 名称带药丸里的内联品牌词（文字流第一个 token）：10px、不折、其后 4px 间距——
+ *  单行时视觉与原独立 flex 段一致（基线对齐） */
+const ZONE_BRAND_WORD: CSSProperties = {
+  display: 'inline-block',
+  fontSize: 10,
+  lineHeight: '12px',
+  color: color.mute,
+  whiteSpace: 'nowrap',
+  marginRight: 4,
+};
 /** 「模拟」徽标（销毛迷你卡原样式；图层标注、成本药丸、成本脚行共用） */
 const SIM_BADGE: CSSProperties = {
   padding: '0 4px',
@@ -549,10 +577,10 @@ function MiniDiscountBadge({ discount, dim }: { discount: number; dim?: boolean 
 /** 名称药丸的识别标记：缺省 = 品牌色点；系列带线型（2026-11-27 分列视图：同品牌
  *  多条线同色、靠虚线节律区分）时改为「同色线段样条」——药丸直接给出该线的线型，
  *  便于对线辨认（直接标签 + 线型双重辨认，不新增色板） */
-function NameMark({ brand, lineDash }: { brand: string; lineDash?: number[] }) {
-  if (!lineDash?.length) return <BrandDot brand={brand} />;
+function NameMark({ brand, lineDash, style }: { brand: string; lineDash?: number[]; style?: CSSProperties }) {
+  if (!lineDash?.length) return <BrandDot brand={brand} style={style} />;
   return (
-    <svg aria-hidden width={14} height={8} viewBox="0 0 14 8" style={{ flexShrink: 0 }}>
+    <svg aria-hidden width={14} height={8} viewBox="0 0 14 8" style={{ flexShrink: 0, ...style }}>
       <path d="M0 4H14" fill="none" stroke={brandColorOf(brand)} strokeWidth={2} strokeDasharray={lineDash.join(' ')} />
     </svg>
   );
@@ -607,6 +635,9 @@ function ZoneNamePill(props: {
           ...NAME_PILL_BOX,
           maxWidth: nm.maxW ?? 200,
           overflow: 'hidden',
+          // 名称带药丸：色点顶对齐并钉在行1（见 zoneFirstLineOffset）——行1 折成多行时
+          // 它不落到多行中间；锚定模式仍整体居中（单行，行为不变）
+          ...(nm.zone ? { alignItems: 'flex-start' as const } : {}),
           border: `1px solid ${color.hairline}`,
           cursor: 'pointer',
         }}
@@ -635,18 +666,17 @@ function ZoneNamePill(props: {
           </span>
         )}
         <>
-          <NameMark brand={props.brand} lineDash={nm.lineDash} />
-          {nm.brandWord != null && (
-            <span style={{ fontSize: 10, lineHeight: '12px', color: color.mute, whiteSpace: 'nowrap', flexShrink: 0 }}>
-              {nm.brandWord}
-            </span>
-          )}
+          <NameMark
+            brand={props.brand}
+            lineDash={nm.lineDash}
+            style={nm.zone ? { marginTop: zoneFirstLineOffset(8) } : undefined}
+          />
           <span
             data-testid="name-pill-text"
             title={nm.text}
             style={
               nm.zone
-                ? NAME_PILL_TEXT
+                ? ZONE_NAME_TEXT
                 : nm.maxW != null
                   ? {
                       display: '-webkit-box',
@@ -662,6 +692,14 @@ function ZoneNamePill(props: {
                   : { fontSize: 11, lineHeight: '16px', color: color.body, whiteSpace: 'nowrap' }
             }
           >
+            {/* 名称带：品牌词是文字流里的第一个 token（其后 4px 间距）——行1 放不下时在文字流里
+                断行、续行从文字段左缘起算；此前品牌词是独立 flex 段固定占在行1，折行后把名称
+                挤成 6 行窄条。行数由 chartModel.nameZoneNameLines 按同一模型预算。 */}
+            {nm.zone && nm.brandWord != null && (
+              <span data-testid="name-pill-brand" style={ZONE_BRAND_WORD}>
+                {nm.brandWord}
+              </span>
+            )}
             {nm.cfgText ? (nm.nameText ?? nm.text) : nm.text}
           </span>
         </>

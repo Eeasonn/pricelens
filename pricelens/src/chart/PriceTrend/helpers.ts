@@ -83,8 +83,10 @@ export const NAME_ZONE_W = 14;
 export const NAME_BAND_W = 188;
 /** 名称带自适应下限：单列窄名时避免整条带空旷 */
 export const NAME_BAND_MIN_W = 112;
-/** 名称带自适应上限：超长名按带宽裁剪（zone 药丸 nowrap，估宽已含余量） */
-export const NAME_BAND_MAX_W = 320;
+/** 名称带自适应上限：再长的名字不再截断——ZoneNamePill 在药丸内折行（2026-11-28 Eason
+ *  「显示全名」）。320 → 360：按药丸真实字体实测，现有 1084 个产品名最长 299px 文字，
+ *  加 chrome 全部单行放得下；360 保证 1440 最小工作宽度下绘图区仍 ≥ 约 850px */
+export const NAME_BAND_MAX_W = 360;
 /** 档位带（仅 USD）宽 + 与刻度列的间距（旧口径；渲染已改用下方固定轴宽常量） */
 export const TIER_BAND_W = 64;
 export const TIER_BAND_GAP = 8;

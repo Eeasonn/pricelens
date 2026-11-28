@@ -61,8 +61,7 @@ import {
 import {
   buildPromoBands,
   collectTierValues,
-  nameZoneTwoRowDegraded,
-  nameZoneWidthOf,
+  nameZonePlan,
   normalizeLineShape,
   seriesPillMetaOf,
   type LineShapeChoice,
@@ -85,6 +84,12 @@ export const COLUMNS_GRID = 3;
 export function columnsGridOf(groupCount: number): number {
   return Math.max(1, Math.min(COLUMNS_GRID, groupCount));
 }
+
+/** 代际视图名称带封顶：链名（「老 → 新 + 配置」）天然长，三列窄卡下全宽名称带会吃掉
+ *  大半绘图区。封顶后名称在药丸内折行显示全名（2026-11-28 Eason「显示全名，不行就换行」）。
+ *  120 → 168：120 是配合「超长截断」定的（名称挤成 3–6 行窄条）；168 下典型链名
+ *  （「Samsung 25 Ultra 12+256 → 26 Ultra」）折成 2 行，卡片仍留约 250px 绘图区。 */
+export const LINEAGE_NAME_ZONE_MAX_W = 168;
 
 const PANEL_HEAD_H = 30; // 分列图卡头行（组名 + 款数）
 const Y_AXIS_TOP_BAND = 16;
@@ -543,19 +548,26 @@ export default function ColumnsView(props: {
 
   const yAxisVisible = showYTicks || (state.currency === 'usd' && showTiers);
   const panelGridTop = (yAxisVisible ? Y_AXIS_TOP_BAND : 8) + PANE_HEAD_H;
-  // 名称带宽：合并 / 全部品牌图统一取全局最长名（各图等宽，名称完整不换行）
+  // 名称带宽：合并 / 全部品牌图统一取全局最长名（各图等宽，名称完整）
+  // 2026-11-28（Eason「显示全名」）：带宽 / 降级 / 折行走 nameZonePlan，名称按药丸真实字体量宽。
   const nameZoneW = useMemo(() => {
-    const widthOf = (list: Series[], plotH: number): number => {
-      const pills = list.map((s) => seriesPillMetaOf(s));
+    const widthOf = (list: Series[], plotH: number, cap?: number): number => {
       // 生命周期第二行只在季粒度渲染（与 PriceTrend.nameZoneW 同口径）
       const quarter = state.granularity === 'quarter';
-      const degraded = nameZoneTwoRowDegraded(pills.map((p) => p.cfg || ''), plotH, (i) => quarter && lifecycleDeltaOf(list[i].skuIds) != null);
-      return nameZoneWidthOf(degraded ? pills.map((p) => (p.cfg ? { ...p, name: `${p.name} ${p.cfg}`.trim(), cfg: '' } : p)) : pills);
+      return nameZonePlan(
+        list.map((s) => seriesPillMetaOf(s)),
+        plotH,
+        (i) => quarter && lifecycleDeltaOf(list[i].skuIds) != null,
+        cap,
+      ).width;
     };
-    const w = Math.max(0, ...panelViews.map((p) => widthOf(p.vis, scales[p.key]?.plotHeight ?? Number.POSITIVE_INFINITY)));
+    const plotHs = panelViews.map((p) => scales[p.key]?.plotHeight ?? Number.POSITIVE_INFINITY);
     // 代际视图名称带封顶 120px（2026-11-28 返修②）：链名（「老 → 新 + 配置」）天然长，
-    // 三列窄卡下全宽名称带吃掉 ~40% 绘图区；药丸文本超长截断，全名留在 pill title。
-    return lineage ? Math.min(w, 120) : w;
+    // 三列窄卡下全宽名称带吃掉 ~40% 绘图区。封顶后名称不再截断——在药丸内折行显示全名
+    //（折行行高计入同一规划，避免相邻药丸互压）。
+    const cap = lineage ? LINEAGE_NAME_ZONE_MAX_W : undefined;
+    const w = Math.max(0, ...panelViews.map((p, i) => widthOf(p.vis, plotHs[i], cap)));
+    return cap != null ? Math.min(w, cap) : w;
   }, [panelViews, scales, state.granularity, lineage]);
   const tickTexts = useMemo(() => {
     // 共享 Y 轴 = 全图同一份刻度文案；独立 Y 轴 = 各图自己的（共享轴列不出）

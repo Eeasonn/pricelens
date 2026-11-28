@@ -5,7 +5,7 @@
 // 不再压在刻度上；分离面板（无轴列）带贴面板左缘。
 // 对齐：药丸期望位 = 该线首个可见桶的 y（钳在带内）；互不重叠时逐线精确对齐，
 // 重叠时经 resolveCollisions 最小位移上推（不再等距分布），盒恒互不相交、钳带内。
-// 宽度：nameZoneWidthOf 自适应钳 [112, 320]、空集回落基准 188。
+// 宽度：nameZoneWidthOf 自适应钳 [112, 360]（2026-11-28 起 320 → 360）、空集回落基准 188。
 // ============================================================
 import { describe, expect, it } from 'vitest';
 import {
@@ -15,8 +15,25 @@ import {
   computeYAxis,
   yPxOf,
 } from '../helpers';
-import { LIFECYCLE_ROW_H, NAME_ZONE_STACK_GAP, ZONE_CFG_ROW_H, ZONE_LINE_H, ZONE_PILL_PAD_V, buildLabelPlan, nameZonePillH, nameZoneTwoRowDegraded, nameZoneWidthOf } from '../chartModel';
+import { LINEAGE_NAME_ZONE_MAX_W } from '../ColumnsView';
+import {
+  LIFECYCLE_ROW_H,
+  NAME_ZONE_STACK_GAP,
+  ZONE_CFG_ROW_H,
+  ZONE_LINE_H,
+  ZONE_PILL_PAD_V,
+  buildLabelPlan,
+  measurePillText,
+  nameZoneNameLines,
+  nameZonePillH,
+  nameZonePlan,
+  nameZoneTwoRowDegraded,
+  nameZoneWidthOf,
+} from '../chartModel';
 import type { Series } from '../../../dataModel/types';
+
+/** 代际视图名称带封顶（ColumnsView 常量；本文件用手写值，断言见文末） */
+const LINEAGE_CAP = 168;
 
 const mk = (key: string, label: string, prices: number[]): Series => ({
   key,
@@ -369,5 +386,223 @@ describe('2026-11-19 同源化：降级判定唯一入口 nameZoneTwoRowDegraded
     expect(nameZoneTwoRowDegraded(cfgs, total + 4, () => true)).toBe(true);
     // 空带不降级
     expect(nameZoneTwoRowDegraded([], 100)).toBe(false);
+  });
+});
+
+// ============================================================
+// 2026-11-28 Eason「图表左侧小药丸要显示全名，不行的话可以考虑换行」
+// 根因两层：① 估宽借 13px 级联字体再按比例折算，与药丸字体不同——实测 1084 个产品名
+// 852 个估窄、最多 5.2px，药丸被省略号截掉末尾；② 带宽封顶 320px，超长名必截。
+// 口径：先让带宽够用（真实字体量宽、上限 360）；仍超上限的折行显示、不截断，
+// 折出的行数计入避让盒高。本文件在 jsdom 下跑（无 canvas）→ 量宽走字符估宽
+// （CJK 1em、其余 0.62em），下面的像素数按该口径手算。
+// ============================================================
+const EM = 0.62; // 无 canvas 环境的非 CJK 字符估宽系数
+const w11 = (text: string): number => [...text].reduce((w, ch) => w + (ch.charCodeAt(0) > 0x2e7f ? 11 : 11 * EM), 0);
+const w10 = (text: string): number => [...text].reduce((w, ch) => w + (ch.charCodeAt(0) > 0x2e7f ? 10 : 10 * EM), 0);
+/** 名称带药丸盒内留给行1 文字的宽度 = 盒宽 −（内边距 16 + 描边 2 + 色点 8 + 间距 4） */
+const AVAIL = 30;
+
+describe('2026-11-28 名称药丸显示全名：量宽与带宽', () => {
+  it('带宽上限 320 → 360（现有产品名最长 299px 文字，360 内单行放得下）', () => {
+    expect(NAME_BAND_MAX_W).toBe(360);
+  });
+
+  it('measurePillText：按真实字号量；无 canvas 时 CJK 1em、其余 0.62em', () => {
+    expect(measurePillText('', 11)).toBe(0);
+    expect(measurePillText('Mate 70', 11)).toBeCloseTo(7 * 11 * EM, 6);
+    expect(measurePillText('Mate 70', 10)).toBeCloseTo(measurePillText('Mate 70', 11) * (10 / 11), 6);
+    // CJK 全角 = 1em；与拉丁混排逐字累加
+    expect(measurePillText('智慧屏', 11)).toBeCloseTo(33, 6);
+    expect(measurePillText('Mate智慧屏', 11)).toBeCloseTo(4 * 11 * EM + 33, 6);
+  });
+
+  it('nameZoneWidthOf：药丸实宽 + chrome + 带内左右各 4；品牌词按 10px 计并含其后 4px 间距', () => {
+    const name = 'A'.repeat(20); // 20 × 6.82 = 136.4
+    const wName = Math.ceil(136.4 + 1 /*安全余量*/ + 34 /*chrome*/) + 8;
+    expect(nameZoneWidthOf([name])).toBe(wName);
+    const brand = 'Samsung'; // 7 × 6.2 = 43.4
+    const wBrand = Math.ceil((43.4 + 1 + 4) + (136.4 + 1) + 34) + 8;
+    expect(nameZoneWidthOf([{ name, brandWord: brand }])).toBe(wBrand);
+    expect(wBrand).toBeGreaterThan(wName);
+    // 配置行（含下拉箭头 10）比名称行宽时，带宽取配置行
+    const wCfg = nameZoneWidthOf([{ name: 'X', cfg: 'C'.repeat(30) }]);
+    expect(wCfg).toBe(Math.ceil(30 * 6.2 + 1 + 10 + 34) + 8);
+    expect(wCfg).toBeGreaterThan(nameZoneWidthOf([{ name: 'X' }]));
+  });
+
+  it('nameZoneWidthOf：超长名钳在 360 上限；短名保 112 下限；空集回落 188', () => {
+    expect(nameZoneWidthOf(['A'.repeat(120)])).toBe(NAME_BAND_MAX_W);
+    expect(nameZoneWidthOf(['Nova'])).toBe(NAME_BAND_MIN_W);
+    expect(nameZoneWidthOf([])).toBe(NAME_BAND_W);
+  });
+});
+
+describe('2026-11-28 名称药丸显示全名：折行数 nameZoneNameLines', () => {
+  it('单行放得下 = 1 行（与 nameZoneWidthOf 的单行口径自洽：按算出的带宽预留必为 1 行）', () => {
+    const specs = [
+      { name: 'Mate 70 Pro Max', brandWord: null, cfg: '12+256 GB' },
+      { name: 'Galaxy Tab S11 Ultra', brandWord: 'Samsung', cfg: '14.6" 12+256 GB' },
+    ];
+    const width = nameZoneWidthOf(specs);
+    for (const spec of specs) expect(nameZoneNameLines(spec, width - 8)).toBe(1);
+  });
+
+  it('空格处优先断行：放得下多少词放多少词', () => {
+    // avail = 78 − 30 = 48：Mate(27.28) + 空格 + 70(13.64) = 47.74 恰好占满第 1 行
+    expect(nameZoneNameLines({ name: 'Mate 70 Pro Max' }, 78)).toBe(2);
+    // 略宽一点仍 1 行：整句 = 27.28+6.82+13.64+6.82+20.46+6.82+20.46 = 102.3 → 盒宽 ≥ 132.3
+    expect(nameZoneNameLines({ name: 'Mate 70 Pro Max' }, 133)).toBe(1);
+    expect(nameZoneNameLines({ name: 'Mate 70 Pro Max' }, 132)).toBe(2);
+  });
+
+  it('品牌词是文字流第一个 token（其后 4px 间距）：不再固定占在行1 挤压名称', () => {
+    // avail 48：Samsung(43.4 + 4 = 47.4) 独占第 1 行；25(13.64)+空格+Ultra(34.1) = 54.56 > 48 → 第 3 行
+    expect(nameZoneNameLines({ name: '25 Ultra', brandWord: 'Samsung' }, 78)).toBe(3);
+    // 带宽够时品牌词与名称同在一行
+    expect(nameZoneNameLines({ name: '25 Ultra', brandWord: 'Samsung' }, 160)).toBe(1);
+    // 宽一些：Samsung 25 Ultra 同行（47.4 + 6.82 + 13.64 + 6.82 + 34.1 = 108.78 ≤ 130），其余折到第 2 行
+    expect(nameZoneNameLines({ name: '25 Ultra 12+256 → 26 Ultra', brandWord: 'Samsung' }, 160)).toBe(2);
+  });
+
+  it('单个词比整行还宽：任意位置断成 ceil(词宽 / 行宽) 行（CSS overflow-wrap: anywhere）', () => {
+    // 14 字母 × 6.82 = 95.48；盒宽 78 → avail 48 → ceil(95.48 / 48) = 2 行
+    expect(nameZoneNameLines({ name: 'ABCDEFGHIJKLMN' }, 78)).toBe(2);
+    // 盒宽 77 → avail 47 → ceil(95.48 / 47) = 3 行
+    expect(nameZoneNameLines({ name: 'ABCDEFGHIJKLMN' }, 77)).toBe(3);
+  });
+
+  it('CJK 逐字可断', () => {
+    // 5 个全角 × 11 = 55；avail 48 → 第 1 行 4 字、第 2 行 1 字
+    expect(nameZoneNameLines({ name: '华为智慧屏' }, 78)).toBe(2);
+    expect(nameZoneNameLines({ name: '华为智慧屏' }, 86)).toBe(1);
+  });
+
+  it('盒宽过窄（≤ chrome）不崩：按 1 行兜底', () => {
+    expect(nameZoneNameLines({ name: 'Mate 70' }, AVAIL)).toBe(1);
+    expect(nameZoneNameLines({ name: 'Mate 70' }, 24)).toBe(1);
+  });
+});
+
+describe('2026-11-28 名称药丸显示全名：nameZonePlan（带宽 / 降级 / 折行同一结论）', () => {
+  const tall = 400;
+  const longChain = { name: '25 Ultra 12+256 → 26 Ultra', brandWord: 'Samsung', cfg: '' };
+
+  it('两行装得下：带宽按单行全名预留，不降级、不折行', () => {
+    const specs = [{ name: 'Mate 70', brandWord: null, cfg: '12+256 GB' }, { name: 'S26 Ultra', brandWord: 'Samsung', cfg: '12+256 GB' }];
+    const plan = nameZonePlan(specs, tall);
+    expect(plan.degraded).toBe(false);
+    expect(plan.lines).toEqual([1, 1]);
+    expect(plan.width).toBe(nameZoneWidthOf(specs));
+  });
+
+  it('名称超出带宽上限：折行、不降级（绘图区够高时两行药丸保持）', () => {
+    const specs = [{ name: 'A'.repeat(120), brandWord: null, cfg: '12+256 GB' }];
+    const plan = nameZonePlan(specs, tall);
+    expect(plan.width).toBe(NAME_BAND_MAX_W);
+    expect(plan.degraded).toBe(false);
+    expect(plan.lines[0]).toBeGreaterThan(1);
+    expect(plan.lines[0]).toBe(nameZoneNameLines(specs[0], NAME_BAND_MAX_W - 8));
+  });
+
+  it('页面另有封顶（分列-代际视图 168）：带宽 ≤ 封顶，行数按封顶后的实际带宽算', () => {
+    const plan = nameZonePlan([longChain], tall, undefined, LINEAGE_CAP);
+    expect(plan.width).toBeLessThanOrEqual(LINEAGE_CAP);
+    expect(plan.lines[0]).toBe(nameZoneNameLines(longChain, plan.width - 8));
+    expect(plan.lines[0]).toBeGreaterThan(1);
+    // 同一名称不封顶时单行
+    expect(nameZonePlan([longChain], tall).lines[0]).toBe(1);
+  });
+
+  it('折行多出的行高计入降级判定：两行装不下 → 配置并进名称行', () => {
+    const specs = [
+      { name: 'A'.repeat(120), brandWord: null, cfg: '12+256 GB' },
+      { name: 'B'.repeat(120), brandWord: null, cfg: '12+512 GB' },
+    ];
+    // 绘图区刚好装下「两行 + 折行」的总高 → 不降级
+    const twoRow = nameZonePlan(specs, tall);
+    const total = specs.reduce((acc, spec) => acc + nameZonePillH(spec.cfg ?? '', false, twoRow.lines[specs.indexOf(spec)] - 1), 0)
+      + NAME_ZONE_STACK_GAP * (specs.length - 1);
+    expect(nameZonePlan(specs, total + 4).degraded).toBe(false);
+    // 少 1px → 降级：cfg 清空、名称 = 「名称 + 配置」合并后的单行
+    const degraded = nameZonePlan(specs, total + 3);
+    expect(degraded.degraded).toBe(true);
+    expect(degraded.lines).toHaveLength(2);
+    const merged = { name: `${'A'.repeat(120)} 12+256 GB`, brandWord: null, cfg: '' };
+    expect(degraded.lines[0]).toBe(nameZoneNameLines(merged, degraded.width - 8));
+  });
+});
+
+describe('2026-11-28 名称药丸显示全名：buildLabelPlan 避让盒按折行加高', () => {
+  const mkGeom = (series: Series[], plotHeight = 400) => {
+    const scale = computeYAxis({ series, priceTypes, sliderScale: 1, allowBreak: false, perUsd: 1 });
+    return { gridLeft: 258, plotLeft: 258, plotTop: 36, plotWidth: 600, plotHeight, scale, n: 3 };
+  };
+
+  it('名称超出带宽：盒高 = 行高 × 行数（+ chip 行），盒宽 = 带宽 − 8', () => {
+    const series = [mk('OWN__1', 'HUAWEI Mate 70 12GB', [1000, 1010, 1020])];
+    const longName = 'A'.repeat(120);
+    const g = mkGeom(series);
+    const plan = buildLabelPlan({
+      geom: g,
+      series,
+      granularity: 'week',
+      priceTypes,
+      endpointMarks: marks,
+      nameZone: { width: NAME_BAND_MAX_W },
+      pillSpecOf: () => ({ name: longName, brandWord: null, cfg: '12+256 GB' }),
+    });
+    expect(plan.names).toHaveLength(1);
+    const nm = plan.names[0];
+    const lines = nameZoneNameLines({ name: longName }, NAME_BAND_MAX_W - 8);
+    expect(lines).toBeGreaterThan(1);
+    expect(nm.h).toBe(ZONE_LINE_H * lines + ZONE_CFG_ROW_H + ZONE_PILL_PAD_V);
+    expect(nm.maxW).toBe(NAME_BAND_MAX_W - 8);
+  });
+
+  it('多条折行药丸：盒互不相交且全部在绘图区内（名称互不遮挡底线不破）', () => {
+    const series = [
+      mk('OWN__1', 'HUAWEI A 12GB', [1000, 1000, 1000]),
+      mk('CMP__1', 'APPLE B 12GB', [1001, 1001, 1001]),
+      mk('CMP__2', 'SAMSUNG C 12GB', [1002, 1002, 1002]),
+    ];
+    const g = mkGeom(series, 400);
+    const longNames = ['A'.repeat(120), 'B'.repeat(120), 'C'.repeat(120)];
+    const plan = buildLabelPlan({
+      geom: g,
+      series,
+      granularity: 'week',
+      priceTypes,
+      endpointMarks: marks,
+      nameZone: { width: 160 }, // 远窄于名称：每条都折成多行
+      pillSpecOf: (s: Series) => ({ name: longNames[series.indexOf(s)], brandWord: null, cfg: '' }),
+    });
+    expect(plan.names).toHaveLength(3);
+    for (const nm of plan.names) {
+      expect(nm.h).toBeGreaterThan(ZONE_LINE_H + ZONE_PILL_PAD_V); // 确实按折行加高了
+      expect(nm.y).toBeGreaterThanOrEqual(g.plotTop);
+      expect(nm.y + nm.h).toBeLessThanOrEqual(g.plotTop + g.plotHeight + 1e-6);
+    }
+    const sorted = plan.names.slice().sort((a, b) => a.y - b.y);
+    for (let i = 1; i < sorted.length; i++) {
+      expect(sorted[i].y).toBeGreaterThanOrEqual(sorted[i - 1].y + sorted[i - 1].h);
+    }
+  });
+
+  it('不传 pillSpecOf（单行药丸）：名称超出带宽时同样按折行加高，字段与旧版一致', () => {
+    const series = [mk('OWN__1', `HUAWEI ${'A'.repeat(120)}`, [1000, 1010, 1020])];
+    const g = mkGeom(series);
+    const plan = buildLabelPlan({ geom: g, series, granularity: 'week', priceTypes, endpointMarks: marks, nameZone: { width: 160 } });
+    const nm = plan.names[0];
+    expect(nm.nameText).toBeUndefined();
+    expect(nm.cfgText).toBeUndefined();
+    expect(nm.h).toBe(ZONE_LINE_H * nameZoneNameLines({ name: 'A'.repeat(120) }, 152) + ZONE_PILL_PAD_V);
+  });
+});
+
+describe('2026-11-28 代际视图名称带封顶常量', () => {
+  it('LINEAGE_NAME_ZONE_MAX_W = 168（120 是配合截断定的；168 下典型链名折成 2 行）', () => {
+    expect(LINEAGE_NAME_ZONE_MAX_W).toBe(168);
+    expect(LINEAGE_NAME_ZONE_MAX_W).toBeLessThan(NAME_BAND_MAX_W);
   });
 });

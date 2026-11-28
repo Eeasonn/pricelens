@@ -84,8 +84,7 @@ import {
   collectTierValues,
   curveNameOf,
   dedupeSpecText,
-  nameZoneTwoRowDegraded,
-  nameZoneWidthOf,
+  nameZonePlan,
   normalizeLineShape,
   seriesPillMetaOf,
   type LineShapeChoice,
@@ -1295,7 +1294,7 @@ export default function PriceTrend(props: {
   // 产品名自适应预留，见 nameZoneW）——总左缘 = 轴列 + 名称带，任何场景不留空。
   const yAxisTickTexts = useMemo(() => axisTickTextsOf(yFinal), [yFinal]);
   // 第196轮整改3（名称带恢复，蓝本 987da34^）：带宽 = 当前图上可见产品名自适应
-  // （nameZoneWidthOf，钳 [112, 320]、以名称完整不换行为准，旧基准 188）；合并图与
+  // （nameZoneWidthOf / nameZonePlan，钳 [112, 360]、以名称完整为准，旧基准 188）；合并图与
   // 全部分离面板统一取全局最长名（面板保持等宽）。2026-11-13 两行药丸：传两行
   // 规格（行1 = 品牌词+产品名、行2 = 配置 chip），带宽取两行较宽者
   // nameZoneW / gridLeft 移至 splitYFinal 之后（2026-11-18 审计：降级单行的带宽
@@ -1368,21 +1367,18 @@ export default function PriceTrend(props: {
   // buildLabelPlan 同一函数同一条件，含生命周期行精确计高，原 18px 保守余量
   // 退役）。分离模式按面板独立判定（候选 = p.vis，仅可见产品参与布局；
   // 面板共享同一 plotH），带宽取面板最大 = 每个面板都装得下。
+  // 2026-11-28（Eason「显示全名」）：带宽、降级、折行统一走 nameZonePlan——名称按药丸
+  // 真实字体量宽，上限内单行放得下全名；超出上限的折行（行高计入降级判定）。
   const nameZoneW = useMemo(() => {
     const zoneScale = splitActive ? splitYFinal : yFinal;
     const zonePlotH = zoneScale?.plotHeight ?? Number.POSITIVE_INFINITY;
     const quarter = state.granularity === 'quarter';
-    const widthOf = (list: Series[]): number => {
-      const pills = list.map((s) => seriesPillMetaOf(s));
-      const degraded = nameZoneTwoRowDegraded(
-        pills.map((p) => p.cfg || ''),
+    const widthOf = (list: Series[]): number =>
+      nameZonePlan(
+        list.map((s) => seriesPillMetaOf(s)),
         zonePlotH,
         (i) => quarter && lifecycleDeltaOf(list[i].skuIds) != null,
-      );
-      return nameZoneWidthOf(
-        degraded ? pills.map((p) => (p.cfg ? { ...p, name: `${p.name} ${p.cfg}`.trim(), cfg: '' } : p)) : pills,
-      );
-    };
+      ).width;
     return Math.max(...(splitActive ? panelViews.map((p) => widthOf(p.vis)) : [widthOf(chartSeries)]));
   }, [splitActive, panelViews, chartSeries, splitYFinal, yFinal, state.granularity]);
   const gridLeft = estGridLeft(state.currency, showYTicks, showTiers, yAxisTickTexts, nameZoneW);

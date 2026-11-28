@@ -13,9 +13,6 @@ import { tierBandsOf } from '../../dataModel/aggregate';
 import { productRowBySku } from '../../data';
 import { pillBrandLabel } from '../../components/BrandMark';
 import { color, font, fontSize } from '../../theme/tokens';
-// 第196轮整改3：名称带宽度按名称真实像素宽自适应（measureText = 13px canvas 量宽，
-// 药丸字号 11px → ×11/13 换算；与组件层同一量宽源，避免再造一套字符估算）
-import { measureText } from '../../components/ProductCascader';
 import {
   GRID,
   NAME_BAND_MAX_W,
@@ -73,24 +70,30 @@ export const ZONE_PILL_PAD_V = 4;
 /** 带内相邻药丸堆叠间隙（2026-11-19 收紧：4→1，与上行同因——真机实测绘图区
  *  201px：盒高 31×6 + 间隙 1×5 = 191 ≤ 197 预算，六系列两行不再触发整带降级） */
 export const NAME_ZONE_STACK_GAP = 1;
-/** 名称药丸计划盒高（2026-11-19 与 index.tsx 带宽 memo 共享的唯一算法） */
-export function nameZonePillH(cfgText: string, lifecycle: boolean): number {
-  return ZONE_LINE_H + (cfgText ? ZONE_CFG_ROW_H : 0) + ZONE_PILL_PAD_V + (lifecycle ? LIFECYCLE_ROW_H : 0);
+/** 名称药丸计划盒高（2026-11-19 与 index.tsx 带宽 memo 共享的唯一算法）。
+ *  extraLines = 行1 产品名折行后多出的行数（2026-11-28 全名显示：带宽封顶时折行不截断，
+ *  每多一行加一行 ZONE_LINE_H）。 */
+export function nameZonePillH(cfgText: string, lifecycle: boolean, extraLines = 0): number {
+  return ZONE_LINE_H * (1 + Math.max(0, extraLines)) + (cfgText ? ZONE_CFG_ROW_H : 0) + ZONE_PILL_PAD_V + (lifecycle ? LIFECYCLE_ROW_H : 0);
 }
 /** 名称带「整带降级单行」判定（2026-11-19 同源化，原 buildLabelPlan 内联 +
  *  index memo 带 18px 保守余量的两套口径合并）：Σ盒高 + 间隙 ×(n−1) > 绘图区高 − 4
  *  = 装不下 → 整带降级单行（名称+配置并一行）。两侧必须同一函数——口径漂移会造成
  *  「带宽按单行预留、实际渲染两行」（宽度方向安全但带虚宽）或反向（单行全名被
  *  带宽截断）。cfgTexts 顺序 = 带内候选顺序；lifecycleOf(i) = 第 i 个候选是否带
- *  生命周期行（季粒度），缺省无。 */
+ *  生命周期行（季粒度），缺省无；extraLinesOf(i) = 第 i 个候选行1 折行多出的行数
+ *  （2026-11-28，缺省 0）。 */
 export function nameZoneTwoRowDegraded(
   cfgTexts: readonly string[],
   plotHeight: number,
   lifecycleOf?: (i: number) => boolean,
+  extraLinesOf?: (i: number) => number,
 ): boolean {
   if (cfgTexts.length === 0) return false;
-  const total = cfgTexts.reduce((acc, cfg, i) => acc + nameZonePillH(cfg, lifecycleOf?.(i) ?? false), 0)
-    + NAME_ZONE_STACK_GAP * (cfgTexts.length - 1);
+  const total = cfgTexts.reduce(
+    (acc, cfg, i) => acc + nameZonePillH(cfg, lifecycleOf?.(i) ?? false, extraLinesOf?.(i) ?? 0),
+    0,
+  ) + NAME_ZONE_STACK_GAP * (cfgTexts.length - 1);
   return total > plotHeight - 4;
 }
 /** 聚焦模式阈值（第三十二轮）：系列数 > 阈值时图面名称/生命周期行退场，
@@ -103,9 +106,141 @@ export const Y_TICK_FONT = 12;
 
 // ---------------- 名称预留带（第196轮整改3恢复，zone 模式） ----------------
 
-/** 名称药丸宽度（zone 带预留用）：品牌点 8 + 间距 4 + 名称文字（11px 实测）+
- *  内边距 16 + 描边 2，再加 2px 渲染余量 */
-const ZONE_PILL_CHROME_W = 32;
+/** 名称药丸的排版常量——与 Chart.tsx 的 NAME_PILL_BOX / NAME_PILL_TEXT 及
+ *  Category1QuickSwitch 触发器逐项对应（计划盒 = 渲染盒纪律：改样式必须同步这里）。 */
+/** 行1 产品名字号 */
+export const ZONE_NAME_FONT = 11;
+/** 行1 内联品牌词字号 */
+const ZONE_BRAND_FONT = 10;
+/** 行2 配置文案字号 */
+const ZONE_CFG_FONT = 10;
+/** 行2 多配置下拉箭头（7px 图标）与其前间距 3；单配置静态文案没有 */
+const ZONE_CFG_ARROW_W = 10;
+const ZONE_PILL_PAD_X = 8;
+const ZONE_PILL_BORDER = 1;
+const ZONE_PILL_DOT_W = 8;
+const ZONE_PILL_GAP = 4;
+/** 药丸横向 chrome：左右内边距 + 描边 + 品牌色点 + 色点到文字的 gap（32），再加
+ *  量带归属药丸每侧多出的 1px 内边距（2）——同一条名称带要同时装下两种药丸 */
+const ZONE_PILL_CHROME_W = 34;
+/** canvas 量宽与浏览器排版之间的亚像素余量（每个文字段 1px）：估宽宁可偏宽，不可偏窄 */
+const ZONE_TEXT_SAFETY = 1;
+/** 带内左右各留 4（buildLabelPlan：盒宽 = 带宽 − 8） */
+const ZONE_BAND_PAD = 8;
+
+let pillMeasureCtx: CanvasRenderingContext2D | null | undefined;
+
+/** 无 canvas 环境（node / jsdom）的字符估宽：CJK 全角 1em、其余 0.62em——偏保守
+ *  （偏宽），只影响测试里的像素数值 */
+function pillTextFallbackW(text: string, px: number): number {
+  let w = 0;
+  for (const ch of text) w += ch.charCodeAt(0) > 0x2e7f ? px : px * 0.62;
+  return w;
+}
+
+/** 名称药丸文字实宽：用药丸的真实字体（tokens.font.family）与真实字号量。
+ *  2026-11-28 Eason「名称药丸要显示全名」：此前借 13px 级联量宽再按字号比例折算，
+ *  而那套字体栈与药丸字体不同——实测 1084 个产品名里 852 个估窄、最多 5.2px，
+ *  药丸被省略号截掉末尾（如「Samsung S26 Ult…」）。 */
+export function measurePillText(text: string, px: number): number {
+  if (!text) return 0;
+  if (typeof document !== 'undefined') {
+    if (pillMeasureCtx === undefined) {
+      let ctx: CanvasRenderingContext2D | null = null;
+      try {
+        ctx = document.createElement('canvas').getContext('2d');
+      } catch {
+        ctx = null;
+      }
+      pillMeasureCtx = ctx;
+    }
+    if (pillMeasureCtx) {
+      pillMeasureCtx.font = `${px}px ${font.family}`;
+      return pillMeasureCtx.measureText(text).width;
+    }
+  }
+  return pillTextFallbackW(text, px);
+}
+
+/** 两行药丸各行的内容实宽（不含药丸 chrome）：行1 = 品牌词（含其后 gap）+ 产品名；
+ *  行2 = 配置 chip（文案 + 下拉箭头）。 */
+export interface NameZonePillRows {
+  row1: number;
+  row2: number;
+}
+
+function nameZonePillRows(spec: NameZonePillSpec): NameZonePillRows {
+  const brandW = spec.brandWord ? measurePillText(spec.brandWord, ZONE_BRAND_FONT) + ZONE_TEXT_SAFETY + ZONE_PILL_GAP : 0;
+  const row1 = brandW + measurePillText(spec.name, ZONE_NAME_FONT) + ZONE_TEXT_SAFETY;
+  const row2 = spec.cfg ? measurePillText(spec.cfg, ZONE_CFG_FONT) + ZONE_TEXT_SAFETY + ZONE_CFG_ARROW_W : 0;
+  return { row1, row2 };
+}
+
+/** 名称药丸不折行时需要的盒宽 = 较宽一行 + chrome（带宽另加左右各 4，见 nameZoneWidthOf） */
+export function nameZonePillW(spec: NameZonePillSpec): number {
+  const { row1, row2 } = nameZonePillRows(spec);
+  return Math.max(row1, row2) + ZONE_PILL_CHROME_W;
+}
+
+const PILL_TOKEN_RE = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]|[^\s\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]+|\s+/g;
+
+interface PillToken {
+  text: string;
+  w: number;
+  space: boolean;
+}
+
+/** 文本拆成折行 token：CJK 逐字可断，其余按空格分词（空格 token 只在行内起衔接作用） */
+function pillTokens(text: string, px: number): PillToken[] {
+  return (text.match(PILL_TOKEN_RE) ?? []).map((tok) => ({ text: tok, w: measurePillText(tok, px), space: /^\s+$/.test(tok) }));
+}
+
+/** token 序列在 avail 宽内按浏览器规则折成几行（贪心）：空格处优先断行；单个 token 整行都
+ *  放不下时任意位置断（CSS overflow-wrap: anywhere）。返回 ≥ 1。 */
+function pillWrapLines(tokens: readonly PillToken[], avail: number): number {
+  if (avail <= 0) return 1;
+  let lines = 1;
+  let cur = 0; // 当前行已占宽（不含行尾空格）
+  let pendingSpace = 0;
+  for (const tok of tokens) {
+    if (tok.space) {
+      if (cur > 0) pendingSpace = tok.w;
+      continue;
+    }
+    const start = cur > 0 ? cur + pendingSpace : 0;
+    pendingSpace = 0;
+    if (start + tok.w <= avail) {
+      cur = start + tok.w;
+      continue;
+    }
+    if (cur > 0) {
+      lines += 1; // 当前行已有内容：换行
+      cur = 0;
+    }
+    if (tok.w > avail) {
+      // 单个 token 比整行还宽：任意位置断成 ceil(w / avail) 行
+      const n = Math.ceil(tok.w / avail);
+      lines += n - 1;
+      cur = tok.w - (n - 1) * avail;
+    } else {
+      cur = tok.w;
+    }
+  }
+  return lines;
+}
+
+/** 行1（品牌词 + 产品名）在盒宽 boxW 内折成几行（≥1；= 1 即单行放得下）。
+ *  与 ZoneNamePill 的排版同模型：色点独占一段，品牌词是文字流里的第一个 token（其后 4px
+ *  间距），名称紧随其后；放不下时在文字流里断行，续行从文字段左缘起算。
+ *  可用宽按最坏情况算（不留富余）——只许多算行数、不可少算：少算 = 避让盒高度不足，
+ *  相邻名称互压。 */
+export function nameZoneNameLines(spec: NameZonePillSpec, boxW: number): number {
+  const avail = boxW - (ZONE_PILL_PAD_X * 2 + ZONE_PILL_BORDER * 2 + ZONE_PILL_DOT_W + ZONE_PILL_GAP);
+  const tokens: PillToken[] = [];
+  if (spec.brandWord) tokens.push({ text: spec.brandWord, w: measurePillText(spec.brandWord, ZONE_BRAND_FONT) + ZONE_PILL_GAP, space: false });
+  tokens.push(...pillTokens(spec.name, ZONE_NAME_FONT));
+  return pillWrapLines(tokens, avail);
+}
 
 /** 名称带两行药丸规格（2026-11-13 Eason 名称带改版）：行1 = 色点 + [品牌词
  *  （brand_inline 判定）] + 产品名；行2 = 配置 chip（'' = 无配置层级，单行回落）。
@@ -119,22 +254,58 @@ export interface NameZonePillSpec {
   cfg?: string | null;
 }
 
-/** 名称带自适应宽（第196轮整改3）：以「名称完整不换行」为准——取最长药丸实宽，
+const nameZoneBandW = (need: number): number =>
+  Math.min(NAME_BAND_MAX_W, Math.max(NAME_BAND_MIN_W, Math.ceil(need) + ZONE_BAND_PAD));
+
+/** 名称带自适应宽（第196轮整改3）：以「名称完整」为准——取最长药丸实宽（单行不折行），
  *  钳 [NAME_BAND_MIN_W, NAME_BAND_MAX_W]；旧版（987da34^）为固定 188px 基准。
- *  两行药丸（2026-11-13）取行1（品牌词按 10px 计宽）与行2 chip（含左右 padding）
- *  的较宽者；字符串入参按单行。names 传空 = 回落基准 NAME_BAND_W（带常驻，
- *  图例带之外的第二定位语言） */
+ *  2026-11-28 Eason「显示全名」：按药丸真实字体量宽（见 measurePillText）、上限 320 → 360
+ *  （现有 1084 个产品名最长 299px 文字 + chrome 全部单行放得下）；仍超上限的名字由
+ *  ZoneNamePill 折行显示、不再省略号截断（行数见 nameZoneNameLines）。
+ *  两行药丸取行1 与行2 的较宽者；字符串入参按单行。names 传空 = 回落基准
+ *  NAME_BAND_W（带常驻，图例带之外的第二定位语言） */
 export function nameZoneWidthOf(names: readonly (string | NameZonePillSpec)[]): number {
   if (names.length === 0) return NAME_BAND_W;
-  const maxPill = names.reduce((max, it) => {
-    const spec = typeof it === 'string' ? { name: it } : it;
-    const brandW = spec.brandWord ? measureText(spec.brandWord) * (10 / 13) + 4 : 0;
-    const row1 = brandW + measureText(spec.name) * (11 / 13);
-    const row2 = spec.cfg ? measureText(spec.cfg) * (11 / 13) + 4 : 0; // 纯文字（无 chip 底）+ 余量 4
-    return Math.max(max, Math.max(row1, row2) + ZONE_PILL_CHROME_W);
-  }, 0);
-  // 带内左右各留 4（buildLabelPlan：盒宽 = 带宽 − 8），少留会把药丸压窄 3px、量带药丸被截断
-  return Math.min(NAME_BAND_MAX_W, Math.max(NAME_BAND_MIN_W, Math.ceil(maxPill) + 8));
+  const need = names.reduce((max, it) => Math.max(max, nameZonePillW(typeof it === 'string' ? { name: it } : it)), 0);
+  return nameZoneBandW(need);
+}
+
+/** 名称带整体规划（2026-11-28）：带宽、是否整带降级单行、每个药丸行1 的折行数。
+ *  页面带宽 memo 与 buildLabelPlan 共用——降级判定要把折行多出的行高算进去，
+ *  两边必须同一结论。 */
+export interface NameZonePlan {
+  /** 带宽（钳 [NAME_BAND_MIN_W, NAME_BAND_MAX_W]） */
+  width: number;
+  /** 整带降级单行（两行药丸总高装不下绘图区） */
+  degraded: boolean;
+  /** 每个药丸行1 的折行数（与入参等长；降级后按「名称 + 配置」合并后的单行名计） */
+  lines: number[];
+}
+
+export function nameZonePlan(
+  specs: readonly NameZonePillSpec[],
+  plotHeight: number,
+  lifecycleOf?: (i: number) => boolean,
+  /** 带宽上限（缺省 NAME_BAND_MAX_W）。页面另有收窄时传入（如分列-代际视图封顶 120）；
+   *  buildLabelPlan 传页面已定的带宽——折行数永远按实际带宽算。 */
+  cap: number = NAME_BAND_MAX_W,
+): NameZonePlan {
+  const planAt = (list: readonly NameZonePillSpec[], degradedIn: boolean): NameZonePlan => {
+    const width = Math.min(cap, list.length === 0 ? NAME_BAND_W : nameZoneBandW(Math.max(...list.map(nameZonePillW))));
+    const lines = list.map((spec) => nameZoneNameLines(spec, Math.max(24, width - ZONE_BAND_PAD)));
+    const degraded = nameZoneTwoRowDegraded(
+      list.map((spec) => spec.cfg || ''),
+      plotHeight,
+      lifecycleOf,
+      (i) => lines[i] - 1,
+    );
+    return { width, degraded: degraded || degradedIn, lines };
+  };
+  const twoRow = planAt(specs, false);
+  if (!twoRow.degraded) return twoRow;
+  // 装不下两行：配置并进名称行（信息不丢、盒高减半），按合并后的单行名重算带宽与折行
+  const merged = specs.map((p) => (p.cfg ? { ...p, name: `${p.name} ${p.cfg}`.trim(), cfg: '' } : p));
+  return planAt(merged, true);
 }
 
 /** 曲线上的系列名（第十轮）：去品牌前缀（品牌由色点/图例卡表达）+ 去容量后缀 GB。
@@ -533,22 +704,40 @@ export function buildLabelPlan(p: {
   for (const s of series) {
     if (!p.hiddenKeys?.has(s.key)) collectNameItem(s);
   }
-  // 带内两行药丸装得下判定（2026-11-19 抽共享函数 nameZoneTwoRowDegraded——与
-  // index.tsx 带宽 memo 同一条件；盒高 16+4=20，配置并进名称行；两行字段不再携带
-  // → 渲染走单行路径）。生命周期行保留（行高另计，随 fullH 重算）。
-  if (zone && nameZoneTwoRowDegraded(nameCandidates.map((c) => c.cfgText), geom.plotHeight, (i) => p.lifecycleRow?.(nameCandidates[i].s.key) ?? false)) {
-    for (const c of nameCandidates) {
-      if (!c.cfgText) continue;
-      c.pillSpec = c.pillSpec ? { ...c.pillSpec, cfg: '' } : undefined;
-      c.cfgText = '';
-      c.fullH = nameZonePillH('', p.lifecycleRow?.(c.s.key) ?? false);
+  // 带内药丸的降级与折行（2026-11-28 起统一走 nameZonePlan——与页面带宽 memo 同一函数、
+  // 同一结论）。降级 = 两行药丸总高（含折行多出的行）装不下绘图区 → 整带降级单行
+  // （配置并进名称行，信息不丢；两行字段不再携带 → 渲染走单行路径）。折行 = 名称超出
+  // 实际带宽时行1 多出的行数，计入避让盒高（ZoneNamePill 同规则折行、不再省略号截断）。
+  // 生命周期行保留（行高另计，随 fullH 重算）。
+  if (zone && nameCandidates.length > 0) {
+    const lifecycleOf = (i: number): boolean => p.lifecycleRow?.(nameCandidates[i].s.key) ?? false;
+    if (p.pillSpecOf) {
+      const plan = nameZonePlan(
+        nameCandidates.map((c) => c.pillSpec ?? { name: c.nameText }),
+        geom.plotHeight,
+        lifecycleOf,
+        zone.width,
+      );
+      nameCandidates.forEach((c, i) => {
+        if (plan.degraded && c.cfgText) {
+          c.pillSpec = c.pillSpec ? { ...c.pillSpec, cfg: '' } : undefined;
+          c.cfgText = '';
+        }
+        c.fullH = nameZonePillH(c.cfgText, lifecycleOf(i), plan.lines[i] - 1);
+      });
+    } else {
+      // 未传 pillSpecOf = 单行药丸：几何与字段与旧版一致，仅名称超出带宽时按折行加高
+      nameCandidates.forEach((c, i) => {
+        c.fullH = nameZonePillH('', lifecycleOf(i), nameZoneNameLines({ name: c.nameText }, zoneBoxW) - 1);
+      });
     }
   }
   for (const c of nameCandidates) {
     const { s, pillSpec, cfgText, fullH, fi, px, py, nameText, nw } = c;
     if (zone) {
-      // 名称带内：盒固定带宽（药丸行内 nowrap，带宽按名称自适应预留，见 nameZoneWidthOf）；
-      // 期望位 = 首桶 y 居中，钳在带内（带 = 绘图区同高）——重叠避让交给 resolveCollisions
+      // 名称带内：盒宽 = 带宽（带宽按名称自适应预留，见 nameZoneWidthOf / nameZonePlan；
+      // 名称超出带宽时药丸内折行，见 ZoneNamePill）。期望位 = 首桶 y 居中，钳在带内
+      // （带 = 绘图区同高）——重叠避让交给 resolveCollisions
       const desired = Math.min(
         Math.max(py - fullH / 2, geom.plotTop + 2),
         geom.plotTop + geom.plotHeight - fullH - 2,
