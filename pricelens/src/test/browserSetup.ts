@@ -1,4 +1,5 @@
 import { beforeEach } from 'vitest';
+import { startAuthSession } from '../auth/session';
 
 // jsdom does not implement layout observers or element scrolling. Real viewport
 // anchoring is verified in Chromium; component tests still exercise the runtime.
@@ -6,6 +7,11 @@ import { beforeEach } from 'vitest';
 // observer (chart geometry suites do so at module scope).
 beforeEach(() => {
   if (typeof window === 'undefined') return;
+  // 登录门（2026-11-28）：应用级测试默认视为已登录。渲染 <App /> 的套件会在各自的
+  // beforeEach 里清空 / 替换 sessionStorage，所以这里走 startAuthSession()——它同时写
+  // 存储与内存副本，内存副本不随清空丢失。登录门自身的用例在 beforeEach 里先
+  // clearAuthSession() 再断言未登录态。
+  startAuthSession();
   if (typeof globalThis.ResizeObserver === 'undefined') {
     globalThis.ResizeObserver = class implements ResizeObserver {
       observe() {}

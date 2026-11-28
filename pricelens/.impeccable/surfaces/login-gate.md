@@ -1,0 +1,34 @@
+# 登录门（login-gate）· 局部决策
+
+日期：2026-11-28（Eason 指令）。属正式产品面——应用树入口，在线版（GitHub Pages）与本机 / 内网服务器版同一份构建，行为一致。
+
+## 目标与范围
+
+进入系统前需要输入账号密码。固定账号 `priceagent@agent.com` / 密码 `priceagent`（前端内置常量，`src/auth/session.ts`）。免登录规则：**浏览器没关，登录一次 24 小时内不用再登录**。
+
+- 挂载点：`App.tsx`，在 `ConfigProvider` / `AntdApp` / `AppErrorBoundary` 之内、`PageProvider` 之外（`<LoginGate>`）。未登录时整棵数据与页面 Provider 不挂载——不取数、不建图、Agent 面板也不挂。
+- 会话：`sessionStorage` 键 `LPL3.auth.session` = `{ signedInAt, expiresAt }`，`expiresAt = 登录时刻 + 24h`。sessionStorage 是页签级存储，浏览器 / 页签关闭即弃——正好对应「浏览器没关」。刷新、页内跳转、同一页签内前进后退都不需要重登。
+- 到期：页面开着跨过 24 小时时，回到前台（`visibilitychange`）或分钟级定时复查发现到期 → children 卸载、落回登录页；重新登录后应用树首次挂载（未持久化的页内状态随之丢弃，视图态因走 sessionStorage 保留）。
+- 存储不可用（隐私模式 / 受限环境）：会话只留内存副本，页面刷新即需重登（与 `access/role.ts` 的兜底同一约定）。
+- 与业务角色门控（`access/role.ts` 的 GTM / 查阅者）无关：登录是「能不能进」，角色是「进来后能不能改配置」。
+
+## 信息层级与语义
+
+- 整页 `canvasSoft` 底，居中一张白卡（宽 360、`radius.modal` 12、1px `hairline`、`shadow.l5`）。
+- 卡内自上而下：品牌标记（`PriceAgentMark` 28）+ 品牌名（20/600）→ 一句用途说明（14 `mute`）→ 错误提示（antd `Alert` error，文字承载原因）→ 账号 / 密码两个输入（antd `Input` / `Input.Password`，`size="large"`，标签在上方）→ 通栏墨色主按钮「登录」（`colorPrimary = ink`，输入聚焦描边同为墨色）→ 一行 12px 规则说明「浏览器未关闭时，登录后 24 小时内无需重新登录」。
+- 错误态：账号或密码不正确 → 行内 Alert「账号或密码不正确」，不区分「账号不存在 / 密码错误」，不泄露哪个字段对。留空 → 表单项下校验提示（「请输入账号」「请输入密码」），不提交。
+- 登录页不展示账号密码本身。回车提交（原生表单），账号框自动聚焦，两个输入带 `autocomplete`（`username` / `current-password`），可交给浏览器密码管理器。
+
+## 状态语义与可访问性
+
+- 账号比较去首尾空白、大小写不敏感（邮箱习惯）；密码原样比较。
+- 手改存储把 `expiresAt` 往后拉无效：有效期上限按「到期 − 登录 ≤ 24h」校验。
+- 卡片是 `<section aria-labelledby>`，标题为 `<h1>`；Alert 自带 `role="alert"`；输入有可见 `<label>`。
+- 标题：登录页期间 `document.title = 登录 · PriceAgent`；登录后由 `AppBody` 按当前页覆盖。
+- 无动效需求（不引入动画）；无渐变、发光、AI 紫。
+
+## 证据呈现与例外
+
+- **这是界面级门禁，不是安全边界。** 凭据在静态产物里，静态数据与 `/api/*` 接口本身不鉴权。需要真实鉴权时，在服务端校验会话并对接口加门，本模块的判定入口保持唯一。
+- 无「退出登录」入口（Eason 未要求）。需要时在页头加一个调用 `clearAuthSession()` 的入口即可，会话判定源不变。
+- 测试：应用级套件默认视为已登录（`src/test/browserSetup.ts` 调 `startAuthSession()`）；登录门自身用例见 `src/auth/__tests__/loginGate.test.tsx`。

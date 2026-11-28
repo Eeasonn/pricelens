@@ -23,6 +23,9 @@ import AgentPanel from './components/CopilotStable/AgentPanel';
 import { color, font, shadow, space } from './theme/tokens';
 import AppErrorBoundary from './components/AppErrorBoundary';
 import { BRAND_NAME } from './components/PriceAgentMark';
+// 登录门（2026-11-28 Eason）：固定账号密码 + 浏览器不关 24 小时免登录；未登录时整棵
+// 数据 / 页面 Provider 不挂载（不取数、不建图），与业务角色门控（access/role）无关
+import LoginGate from './auth/LoginGate';
 
 export default function App() {
   return (
@@ -51,21 +54,24 @@ export default function App() {
           双 0 不允许；component={false} 不引入额外 DOM 包裹。 */}
       <AntdApp component={false}>
         <AppErrorBoundary>
-          <PageProvider>
-            <FiltersProvider>
-              {/* Agent Provider 挂在整棵分析树外层：页头入口（AgentLauncher /
-                  PriceTrendSearch）、面板（CopilotStable）与页面消费者（AlertsPage）
-                  都从同一个上下文取值。 */}
-              <AgentProvider>
-                <OverviewViewProvider>
-                  <ChartContentProvider>
-                    <AppBody />
-                    <AgentPanel />
-                  </ChartContentProvider>
-                </OverviewViewProvider>
-              </AgentProvider>
-            </FiltersProvider>
-          </PageProvider>
+          {/* 登录门在数据 Provider 之外：未登录 → 只有登录页；登录后 children 首次挂载 */}
+          <LoginGate>
+            <PageProvider>
+              <FiltersProvider>
+                {/* Agent Provider 挂在整棵分析树外层：页头入口（AgentLauncher /
+                    PriceTrendSearch）、面板（CopilotStable）与页面消费者（AlertsPage）
+                    都从同一个上下文取值。 */}
+                <AgentProvider>
+                  <OverviewViewProvider>
+                    <ChartContentProvider>
+                      <AppBody />
+                      <AgentPanel />
+                    </ChartContentProvider>
+                  </OverviewViewProvider>
+                </AgentProvider>
+              </FiltersProvider>
+            </PageProvider>
+          </LoginGate>
         </AppErrorBoundary>
       </AntdApp>
     </ConfigProvider>
