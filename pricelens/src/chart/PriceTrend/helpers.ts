@@ -1099,6 +1099,20 @@ export function gapRuns(pts: SeriesPoint[]): [number, number][] {
   return runs.filter(([a, b]) => a - 1 >= 0 && b + 1 < pts.length);
 }
 
+/** 「缺周沿用」（2026-11-28 Eason）：中间只缺一周、且左右相邻周都有可信有值点的缺口——
+ *  该周按上一周价格画平。返回可沿用周的下标。纯呈现层口径：数据点仍是 price=null /
+ *  missing=true，沿用值只进画线层与悬停卡；标签 / 极值 / 区间量尺 / 明细表 / Agent
+ *  都读 series.points，读不到沿用值。连续缺两周及以上、首尾缺口、一侧被隔离 → 不沿用。 */
+export function carriedWeekIdxs(pts: SeriesPoint[]): number[] {
+  const trusted = (pt: SeriesPoint | undefined): boolean =>
+    pt != null && pt.price != null && pt.suspect !== 'quarantined';
+  const out: number[] = [];
+  for (let i = 1; i < pts.length - 1; i++) {
+    if (pts[i].missing && trusted(pts[i - 1]) && trusted(pts[i + 1])) out.push(i);
+  }
+  return out;
+}
+
 /** §6.4 周视图价格标签：仅价格发生变化后的第一个点（同价连续周不标；缺采不标、不打断比较链） */
 export function weekLabeledIdx(pts: SeriesPoint[], useRrp: boolean): Set<number> {
   const out = new Set<number>();

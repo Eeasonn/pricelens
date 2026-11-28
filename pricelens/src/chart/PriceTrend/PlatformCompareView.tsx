@@ -499,6 +499,9 @@ export default function PlatformCompareView(props: {
   onShowTiers: (v: boolean) => void;
   lineShape: LineShapeChoice;
   onLineShape: (v: LineShapeChoice) => void;
+  /** 缺周沿用（2026-11-28 Eason）：与主图同一开关 */
+  carrySingleGap: boolean;
+  onCarryGapOn: (v: boolean) => void;
   labelMode: 'detail' | 'compact';
   onLabelMode: (v: 'detail' | 'compact') => void;
   tipMode: 'discount' | 'wow';
@@ -912,6 +915,8 @@ export default function PlatformCompareView(props: {
         onYCompress={props.onYCompress}
         lineShape={props.lineShape}
         onLineShape={props.onLineShape}
+        carrySingleGap={props.carrySingleGap}
+        onCarryGapOn={props.onCarryGapOn}
         labelMode={props.labelMode}
         onLabelMode={props.onLabelMode}
         tipMode={props.tipMode}

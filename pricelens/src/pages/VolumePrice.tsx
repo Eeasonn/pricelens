@@ -132,7 +132,7 @@ import ChartToolbar from '../chart/PriceTrend/ChartToolbar';
 // 读数方式（区间极差|区间涨跌）会话态 + 选区按全量桶下标存储、按面板查看窗口换算
 import { brushInWindow, type RangeMode } from '../chart/PriceTrend/rangeRuler';
 // 名称带自适应宽（nameZoneWidthOf）与曲线系列名（curveNameOf）与价格页同源
-import { curveNameOf, nameZoneWidthOf, seriesPillMetaOf, type LineShapeChoice } from '../chart/PriceTrend/chartModel';import {
+import { curveNameOf, nameZoneWidthOf, normalizeLineShape, seriesPillMetaOf, type LineShapeChoice } from '../chart/PriceTrend/chartModel';import {
   BREAK_PX,
   GRID,
   PANE_HEAD_H,
@@ -363,13 +363,10 @@ export default function VolumePrice() {
   // 价格档位带开关（第一百九十三轮）：2026-11-06 量价同骨架拍板「档位带不画」——
   // 本页面板恒 showTiers={false}，齿轮里的档位开关一并撤下（showTiersToggle={false}）
   // 量价页的主任务是读出价格与销量的共同走势，默认使用连续曲线。
-  // 价格走势页仍保留按粒度自适应的默认策略，这里只改变本页初始视图。
-  const [lineShape, setLineShape] = usePageViewState<LineShapeChoice>('volume.lineShape', () => 'smooth');
-  // 一次性把本页旧版本的 auto 默认迁移为 smooth；迁移完成后仍允许用户主动选回 auto。
-  const initialLineShapeRef = useRef(lineShape);
-  useEffect(() => {
-    if (initialLineShapeRef.current === 'auto') setLineShape('smooth');
-  }, [setLineShape]);
+  // 2026-11-28 Eason：自适应档退役、切换上主屏——任何粒度缺省平滑；旧会话存着的 'auto'
+  // 读出即归一为平滑（normalizeLineShape），不再需要一次性迁移。
+  const [lineShapePref, setLineShape] = usePageViewState<LineShapeChoice>('volume.lineShape', () => 'smooth');
+  const lineShape = normalizeLineShape(lineShapePref);
   // 第一百一十四轮（评审）：价格显示（默认精简，会话态跨页保留）+ 全面板共享悬停纵向位置（横向虚线）
   const [labelMode, setLabelMode] = usePageViewState<'detail' | 'compact'>('volume.labelMode', () => 'compact');
   // 悬停页签比率：默认周环比（与价格看板同一默认）；会话态跨页保留（192 轮）
@@ -1463,7 +1460,6 @@ export default function VolumePrice() {
                   yCompress={yCompress}
                   onYCompress={setYCompress}
                   lineShape={lineShape}
-                  lineShapeDefault="smooth"
                   onLineShape={setLineShape}
                   priceTypes={state.priceTypes}
                   onPriceTypeToggle={setPriceType}

@@ -96,6 +96,7 @@ import {
   TICK_PX,
   TICK_DASH_W,
   axisChrome,
+  carriedWeekIdxs,
   computeYAxis,
   curCodeOf,
   diffPct,
@@ -133,7 +134,6 @@ import {
   volumeBarHeightOf,
   collectTierValues,
   primaryPriceOf,
-  resolveLineShape,
   scaleToDisplay,
   seriesPillMetaOf,
   thinTickRows,
@@ -258,12 +258,19 @@ export interface ChartProps {
   /** 第一百一十五轮：顶部品牌图例带悬停的产品（受控入站）——图内高亮该系列，
    *  并在其价格线起点画竖向指引虚线；null = 无悬停（图内名称药丸悬停态不受影响） */
   legendHoverKey?: string | null;
-  /** 折线形态（受控；缺省内部状态）。'auto' = 按粒度自适应（第五十四轮追补③：
-   *  周=阶梯 / 月季=平滑，默认） */
+  /** 折线形态（受控；缺省内部状态）。缺省 smooth = 圆滑曲线（2026-11-28 Eason：自适应档
+   *  退役，任何粒度默认平滑；切换在工具行主屏） */
   lineShape?: LineShapeChoice;
   onLineShape?: (v: LineShapeChoice) => void;
   /** 分列与代际：缺采段也使用实线，避免把线型误读成产品关系。 */
   solidMissingBridge?: boolean;
+  /** 「缺周沿用」（2026-11-28 Eason）：中间只缺一周的缺口按上一周价格画平，沿用周画
+   *  空心点、悬停卡该行标「沿用」。只作用于折后价线的画线层与悬停卡；series.points
+   *  保持 price=null，标签 / 极值 / 区间量尺 / 明细表 / Agent 读不到沿用值。缺省 false */
+  carrySingleGap?: boolean;
+  /** 缺周沿用开关提交：图内自带工具行（多平台对比等）时 ⋯ 菜单出这一项；不传 = 菜单里
+   *  不出（开关在页面的常驻工具行，如价格走势主图 / 分离面板） */
+  onCarryGapOn?: (v: boolean) => void;
   /** 第110轮（评审）：true = 本图自带时间轴日期标签（分离模式每张小图可独立
    *  截图进 PPT）；缺省 false = 时间标签仍由底部刷选条统一承担 */
   showXLabels?: boolean;
@@ -793,12 +800,11 @@ export default function Chart(props: ChartProps) {
   const promoBands = props.promoBands ?? [];
   const focusBand = props.focusBand ?? null; // 预警事件焦点带（第一百九十轮）；null = 不画
   // 中区圆框组的渲染条件已随工具行迁入 ChartToolbar（第五十四轮追补）
-  // 折线形态（第三十八轮齿轮可选；第五十四轮追补③加 auto 档并设为缺省）——
-  // auto = 按粒度自适应：周=方形阶梯（逐周跳变语义）、月/季=平滑（期内均值画阶梯=失真平台）
-  const [innerLineShape, setInnerLineShape] = useState<LineShapeChoice>('auto');
-  const lineShapeChoice = props.lineShape ?? innerLineShape;
+  // 折线形态（第三十八轮齿轮可选；第五十四轮追补③曾加 auto 档）——2026-11-28 Eason：
+  // 自适应档退役（周=阶梯 / 月季=平滑不再按粒度切换），任何粒度缺省平滑
+  const [innerLineShape, setInnerLineShape] = useState<LineShapeChoice>('smooth');
+  const lineShape = props.lineShape ?? innerLineShape;
   const commitLineShape = props.onLineShape ?? setInnerLineShape;
-  const lineShape = resolveLineShape(lineShapeChoice, granularity);
   // 价格变化阈值（第四十六轮起受控于标题行开关+连贯滑杆；旧版齿轮 Select 的内部
   // 默认 5 与档位 0.05 单位不一致 = 实际恒关闭，一并修正）
   const changeThreshold = props.changeThreshold ?? null;
@@ -889,6 +895,7 @@ export default function Chart(props: ChartProps) {
   const volOn = props.volumeOn === true;
   const volumeGradId = useId(); // 量层面积渐变 id（多面板实例防冲突）
   const priceClipId = useId();
+  const carriedClipId = useId(); // 沿用周空心点裁剪 id（与平滑线层各自独立，阶梯模式也渲染）
   // volumeInline：量柱并入绘图区——独立量带高度归零，柱高映射改为绘图区底部 30%
   const volBandH = volOn && props.volumeInline !== true
     ? Math.max(40, Math.round(props.volumeHeight ?? (gridTop + scale.plotHeight + GRID.bottom) * 0.3))
@@ -1163,6 +1170,15 @@ export default function Chart(props: ChartProps) {
   // 选区态只留量尺两端的数字：全局价格标签（三价 / 详细）整体撤下，名称药丸保留
   const labelPlanView = useMemo(() => (rangeActive ? { ...labelPlan, dy: {}, pos: {} } : labelPlan), [labelPlan, rangeActive]);
 
+  // 「缺周沿用」（2026-11-28 Eason）：各系列可沿用周的集合（口径 = helpers.carriedWeekIdxs）。
+  // 只作用于折后价线——RRP 参照线不沿用，与缺采桥同口径；空 Map = 选项关或当前不显示折后价
+  const carriedBySeries = useMemo(() => {
+    const out = new Map<string, Set<number>>();
+    if (!props.carrySingleGap || !priceTypes.discounted) return out;
+    for (const s of series) out.set(s.key, new Set(carriedWeekIdxs(s.points)));
+    return out;
+  }, [series, props.carrySingleGap, priceTypes.discounted]);
+
   const smoothPriceLines = useMemo(() => {
     if (!geom || lineShape !== 'smooth' || !priceTypes.discounted) return [];
     return series.map((s) => ({
@@ -1170,13 +1186,34 @@ export default function Chart(props: ChartProps) {
       color: s.color,
       lineDash: s.lineDash,
       dim: litKeys != null && !litKeys.includes(s.key),
-      segments: buildSmoothPriceSegments(s.points.map((pt, i) => ({
-        x: xPxOf(geom, i),
-        y: pt.price != null && pt.suspect !== 'quarantined' ? yPxOf(geom, pt.price) : null,
-        missing: pt.missing,
-      }))),
+      segments: buildSmoothPriceSegments(
+        s.points.map((pt, i) => ({
+          x: xPxOf(geom, i),
+          y: pt.price != null && pt.suspect !== 'quarantined' ? yPxOf(geom, pt.price) : null,
+          missing: pt.missing,
+        })),
+        { carry: carriedBySeries.get(s.key) },
+      ),
     })).filter((line) => line.segments.length > 0);
-  }, [geom, series, lineShape, priceTypes.discounted, litKeys]);
+  }, [geom, series, lineShape, priceTypes.discounted, litKeys, carriedBySeries]);
+
+  // 沿用周空心点（阶梯 / 平滑两种线形共用）：白芯 + 系列色描边——空心 = 沿用值而非实采，
+  // 与悬停列的实心圆点区分。坐标取上一周真实价的落点
+  const carriedMarks = useMemo(() => {
+    if (!geom || carriedBySeries.size === 0) return [];
+    const out: { key: string; color: string; x: number; y: number; dim: boolean }[] = [];
+    for (const s of series) {
+      const idxs = carriedBySeries.get(s.key);
+      if (!idxs) continue;
+      const dim = litKeys != null && !litKeys.includes(s.key);
+      for (const i of idxs) {
+        const v = s.points[i - 1]?.price ?? null;
+        if (v == null || i >= geom.n) continue;
+        out.push({ key: `${s.key}|${i}`, color: s.color, x: xPxOf(geom, i), y: yPxOf(geom, v), dim });
+      }
+    }
+    return out;
+  }, [geom, series, carriedBySeries, litKeys]);
 
   // ---- ECharts option（值轴隐藏，数据喂归一化伪值；纯构建见 chartModel.buildOption）----
   // focusKey（第三十二轮聚焦模式）：非聚焦系列降透明 0.15、数值标签隐藏
@@ -1194,12 +1231,13 @@ export default function Chart(props: ChartProps) {
         focusKeys: litKeys ?? undefined,
         lineShape,
         solidMissingBridge: props.solidMissingBridge,
+        carrySingleGap: props.carrySingleGap === true && priceTypes.discounted,
         xLabels: props.showXLabels === true, // 第110轮：分离面板自带时间轴标签
         labelMode,
         gridRight,
         bottomExtra: volBandH, // 第196轮整改5：量带高度 → x 轴线隐藏、时间标签下移
       }),
-    [geom, series, priceTypes, granularity, labelPlanView, gridTop, endpointMarks, focusKey, litKeys, lineShape, props.showXLabels, labelMode, gridRight, volBandH],
+    [geom, series, priceTypes, granularity, labelPlanView, gridTop, endpointMarks, focusKey, litKeys, lineShape, props.showXLabels, labelMode, gridRight, volBandH, props.solidMissingBridge, props.carrySingleGap],
   );
 
   // ---- setOption / resize ----
@@ -1736,6 +1774,37 @@ export default function Chart(props: ChartProps) {
           </g>
         </svg>
       )}
+      {/* 沿用周空心点（2026-11-28 Eason「缺周沿用」）：该周缺采、按上一周价格画平——
+          空心 = 沿用值而非实采；画在线层之上、悬停浮层之下 */}
+      {geom && carriedMarks.length > 0 && (
+        <svg
+          aria-hidden
+          data-testid="carried-week-marks"
+          style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: chartH, pointerEvents: 'none', zIndex: 2 }}
+        >
+          <defs>
+            <clipPath id={carriedClipId}>
+              <rect x={geom.plotLeft} y={geom.plotTop} width={geom.plotWidth} height={geom.plotHeight} />
+            </clipPath>
+          </defs>
+          <g clipPath={`url(#${carriedClipId})`}>
+            {carriedMarks.map((mark) => (
+              <circle
+                key={mark.key}
+                data-carried-week={mark.key}
+                cx={mark.x}
+                cy={mark.y}
+                r={3}
+                fill={color.canvas}
+                stroke={mark.color}
+                strokeWidth={1.5}
+                opacity={mark.dim ? 0.15 : 1}
+                vectorEffect="non-scaling-stroke"
+              />
+            ))}
+          </g>
+        </svg>
+      )}
       {/* ECharts 挂载层：平滑折后价的线体已在下方 SVG 统一绘制，这里保留标签与坐标。 */}
       <div ref={chartDivRef} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: chartH, zIndex: 1 }} />
       {/* 第196轮整改5（量层，Eason 领导要求）：价格绘图区下方的销量带——量 Y=0 贴带底、
@@ -2092,9 +2161,8 @@ export default function Chart(props: ChartProps) {
                 onShowTiers={commitShowTiers}
                 yCompress={yCompress}
                 onYCompress={commitYCompress}
-                // 追补⑤修：必须传「原始三态」——此前传解析后的二值形态，
-                // auto 永远轮不到选中（选自适应 = 仍亮在阶梯/平滑，用户：无选中态）
-                lineShape={lineShapeChoice}
+                // 追补⑤修：必须传「原始选择」——缺省平滑；切换已在工具行主屏
+                lineShape={lineShape}
                 onLineShape={commitLineShape}
                 priceTypes={priceTypes}
                 onPriceTypeToggle={props.onPriceTypeToggle}
@@ -2109,6 +2177,8 @@ export default function Chart(props: ChartProps) {
                 onPromoBandsOn={commitPromoBandsOn}
                 offersOn={props.offersOn}
                 onOffersOn={props.onOffersOn}
+                carryGapOn={props.carrySingleGap === true}
+                onCarryGapOn={props.onCarryGapOn}
                 changeThreshold={changeThreshold}
                 onChangeThreshold={props.onChangeThreshold}
               />
@@ -2567,9 +2637,17 @@ export default function Chart(props: ChartProps) {
               内容改渲在图下方居中预留框（无悬停显灰色斜体提示），不再遮挡图面 */}
           {(() => {
             if (tipIdx == null || !geom || tipIdx >= geom.n) return null;
+            // 「缺周沿用」（2026-11-28）：该周缺采但被沿用上一周价格 → 行照出（价格 = 上一周）
+            // 并标「沿用」；沿用值不是实采，不参与环比 / 折扣率 / 价差等派生读数
             const rows = series
-              .map((s) => ({ s, v: primaryPriceOf(s.points[tipIdx], priceTypes) }))
-              .filter((r) => r.v != null) as { s: (typeof series)[number]; v: number }[];
+              .map((s) => {
+                const v = primaryPriceOf(s.points[tipIdx], priceTypes);
+                if (v != null) return { s, v, carried: false };
+                if (!carriedBySeries.get(s.key)?.has(tipIdx)) return null;
+                const held = s.points[tipIdx - 1]?.price ?? null;
+                return held != null ? { s, v: held, carried: true } : null;
+              })
+              .filter((r): r is { s: (typeof series)[number]; v: number; carried: boolean } => r != null);
             // tipBox 模式悬停列无采数（如后上市产品悬停到上市前时间）：框内出日期 +
             // 灰字说明，不回落「请鼠标移入」提示（鼠标确已在图上）
             if (tipBoxOn && rows.length === 0) {
@@ -2683,7 +2761,8 @@ export default function Chart(props: ChartProps) {
               }
               return null;
             };
-            const rateValues = rows.map(({ s, v }) => {
+            const rateValues = rows.map(({ s, v, carried }) => {
+              if (carried) return '';
               const pt = s.points[tipIdx];
               if (props.tipMode === 'discount') {
                 const disc = priceTypes.discounted && pt?.price != null && pt?.rrp != null && pt.rrp > 0 ? pt.price / pt.rrp - 1 : null;
@@ -2766,12 +2845,13 @@ export default function Chart(props: ChartProps) {
                   {/* 尾部快照占位已随快照入口一并删除（188 轮）：两侧 flex 分配必须
                       对称，否则数据行名称列比表头宽、整列右移错位 */}
                 </div>
-                {rows.map(({ s, v }, ri) => {
+                {rows.map(({ s, v, carried }, ri) => {
                   const pt = s.points[tipIdx];
                   const dim = litKeys != null && !litKeys.includes(s.key);
                   const items = offerRows[ri];
-                  // 周环比（第一百八十轮）：本列折后价相对上一列；首列/缺采 = null
-                  const prevV = prevTrustedPriceOf(s);
+                  // 周环比（第一百八十轮）：本列折后价相对上一列；首列/缺采 = null。
+                  // 沿用行不算——沿用值对上一周恒为 0%，会被误读成「与上周持平」
+                  const prevV = carried ? null : prevTrustedPriceOf(s);
                   const wow = prevV != null && prevV > 0 && v != null ? v / prevV - 1 : null;
                   // 折扣率胶囊（第五十二轮）：与时点卡同语言（vs RRP；仅折后价口径出）
                   const disc =
@@ -2818,12 +2898,26 @@ export default function Chart(props: ChartProps) {
                         </span>
                         {/* 竖线满行高（188 轮）：相邻行首尾相续、上接表头线 = 一条贯穿 */}
                         <span aria-hidden style={{ width: 1, height: 20, background: color.hairlineStrong, flexShrink: 0 }} />
-                        <span className="tnum" style={{ width: priceW, textAlign: 'center', flexShrink: 0, display: 'inline-block', fontSize: 14, fontWeight: 600, color: color.ink }}>
+                        {/* 沿用行：价格降一档字重 + body 色（不与实采价的墨色 600 同级），悬停出说明 */}
+                        <span
+                          className="tnum"
+                          data-carried={carried ? 'true' : undefined}
+                          title={carried ? '该周缺采，价格沿用上一周（非实采）' : undefined}
+                          style={{ width: priceW, textAlign: 'center', flexShrink: 0, display: 'inline-block', fontSize: 14, fontWeight: carried ? 400 : 600, color: carried ? color.body : color.ink }}
+                        >
                           {moneyPlain(Math.round(v), currency)}
                         </span>
                         <span aria-hidden style={{ width: 1, height: 20, background: color.hairlineStrong, flexShrink: 0 }} />
                         <span style={{ width: rateW, flexShrink: 0, display: 'inline-flex', justifyContent: 'center', overflow: 'hidden' }}>
-                          {props.tipMode !== 'discount'
+                          {carried ? (
+                            <span
+                              data-testid="tip-carried-tag"
+                              title="该周缺采，价格沿用上一周（非实采）"
+                              style={{ flexShrink: 0, fontSize: 10, lineHeight: '15px', fontWeight: 600, color: color.mute, whiteSpace: 'nowrap' }}
+                            >
+                              沿用
+                            </span>
+                          ) : props.tipMode !== 'discount'
                             ? (wow != null && (
                                 <span
                                   className="tnum"

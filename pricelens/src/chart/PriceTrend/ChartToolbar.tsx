@@ -24,6 +24,10 @@
 // A1 收口（2026-11-02 Eason 拍板）：Y 轴上限/下限/自适应从轴列顶部竖排卡片
 // 移驻本行左簇（YLimitInputs 横排）——原卡片撑起 126px 图顶带却只占 63px 宽，
 // 其余整条空白；移驻后图顶带只剩档位小标与顶格刻度，收到 16px。
+// 2026-11-28（Eason）：①折线样式（阶梯 | 平滑）从齿轮弹层上移到工具行左簇、齿轮旁的主屏
+// 位置；「自适应」档退役（不再按粒度 周=阶梯 / 月季=平滑），任何粒度缺省平滑。
+// ②大促档期 / 促销权益作为次要信息收回 ⋯ 菜单（与 11-26 的对调再对调），组框只剩「量」。
+// ③新增「缺周沿用」开关（⋯ 菜单）：中间只缺一周的缺口按上一周价格画平。
 // ============================================================
 import { Button, Checkbox, ConfigProvider, Popover, Segmented, Slider } from 'antd';
 import { MoreOutlined, ProfileOutlined, SettingOutlined } from '@ant-design/icons';
@@ -37,7 +41,7 @@ import ScaleSlider from './ScaleSlider';
 import YLimitInputs, { type YLimitState } from './YLimitInputs';
 
 /** 齿轮弹层功能开关键：scale = 每格高度滑杆；yTicks = Y 刻度线；tiers = 价格档位；
- *  yCompress = Y 轴自动压缩；lineShape = 折线样式。 */
+ *  yCompress = Y 轴自动压缩。lineShape = 折线样式（2026-11-28 起在工具行主屏，不在齿轮弹层）。 */
 export type ChartToolbarFeature = 'scale' | 'yTicks' | 'tiers' | 'yCompress' | 'lineShape';
 
 export interface ChartToolbarProps {
@@ -74,10 +78,9 @@ export interface ChartToolbarProps {
   tiersDefault?: boolean;
   yCompress?: boolean;
   onYCompress?: (v: boolean) => void;
+  /** 折线样式（2026-11-28 Eason：从齿轮弹层上移到工具行左簇主屏；自适应档退役）。
+   *  两档：阶梯 = 方形折角；平滑 = 圆滑曲线（任何粒度的默认）。传 onLineShape 才渲染 */
   lineShape?: LineShapeChoice;
-  /** 折线样式的页面默认值（缺省 smooth，2026-11-26 Eason：价格走势页与量价页默认均为
-   *  平滑）。缺省值 = 平滑时齿轮不标「已修改」；仍以 auto 为默认的调用方显式传入即可。 */
-  lineShapeDefault?: LineShapeChoice;
   onLineShape?: (v: LineShapeChoice) => void;
   /** 折后价/RRP 显隐（收进 ⋯ 菜单，控件外形与原先工具行胶囊一致；默认只显示折后价） */
   priceTypes?: { discounted: boolean; rrp: boolean };
@@ -105,8 +108,8 @@ export interface ChartToolbarProps {
   /** 时点摘要（收进 ⋯；默认隐藏）。不传 onPointPanelToggle = 菜单里不出现 */
   pointPanelOpen?: boolean;
   onPointPanelToggle?: () => void;
-  /** 中区圆框组：三个回调全传才渲染（下钻弹窗等不传 = 不渲染）。
-   *  最高/最低价标注删除（本轮，Eason） */
+  /** 大促档期 / 促销权益开关（2026-11-28 Eason：收回 ⋯ 菜单）：两个回调都传才渲染
+   *  （下钻弹窗等不传 = 不渲染） */
   promoBandsOn?: boolean;
   onPromoBandsOn?: (v: boolean) => void;
   offersOn?: boolean;
@@ -119,7 +122,9 @@ export interface ChartToolbarProps {
   // ---- 第196轮整改5（量层，Eason）：「量」开关 = 组框首位，默认关、视觉同组框
   //      Checkbox 语言。2026-11-17（Eason）：大促档期/促销权益两开关收进 ⋯ 菜单，
   //      组框只剩 量 + 销毛率；量层形态「柱|面积」切换已退役（恒柱）。
-  //      仅价格走势页（index 层 actions 行）传入，其余调用方零变化 ----
+  //      2026-11-26：销毛率收进 ⋯、大促权益放回组框；2026-11-28（Eason）：大促档期 /
+  //      促销权益再收回 ⋯（次要信息），组框只剩「量」。仅价格走势页（index 层 actions
+  //      行）传入，其余调用方零变化 ----
   /** 量层开关（缺省不传 = 不渲染量控件） */
   volumeOn?: boolean;
   /** 量层开关提交 */
@@ -132,6 +137,11 @@ export interface ChartToolbarProps {
   volumeMode?: 'bar' | 'area';
   /** 量层形态提交 */
   onVolumeMode?: (v: 'bar' | 'area') => void;
+  /** 「缺周沿用」（2026-11-28 Eason）：中间只缺一周的缺口按上一周价格画平（沿用周空心点、
+   *  悬停卡标「沿用」，不进任何派生计算）。缺省不传 = ⋯ 菜单里不出这一项 */
+  carryGapOn?: boolean;
+  /** 缺周沿用开关提交 */
+  onCarryGapOn?: (v: boolean) => void;
   /** 呈现方式切换（2026-11-02 Eason：经典/成本柱收进 ⋯ 菜单首行，不再占工具行）——
    *  传入即在 ⋯ 弹层最上方以「呈现 [控件]」一行渲染 */
   presentationSlot?: ReactNode;
@@ -252,21 +262,25 @@ export default function ChartToolbar(props: ChartToolbarProps) {
   const showTiersCtl = featureOn('tiers') && props.currency === 'usd' && props.showTiersToggle !== false;
   const showCompressCtl = featureOn('yCompress');
   const showShapeCtl = featureOn('lineShape');
+  // 大促档期 / 促销权益（2026-11-26 Eason：销毛率收进去，大促权益放出来；2026-11-28 Eason：
+  // 大促档期/促销权益作为次要信息收回 ⋯ 菜单，组框只剩「量」）
   const showPromo = props.onPromoBandsOn != null && props.onOffersOn != null;
   const showMarks = props.onChangeThreshold != null;
-  // 图层开关对调（2026-11-26 Eason：销毛率收进去，大促权益放出来）——大促档期/促销权益
-  // 回到工具行组框（showPromo），销毛率收进 ⋯ 菜单（showMargin）
   const showMargin = props.onMarginOn != null;
+  const showCarry = props.onCarryGapOn != null;
   const hasDisplay =
     props.onPriceTypeToggle != null ||
     props.onTipMode != null ||
     props.onLabelMode != null ||
     props.onPointPanelToggle != null;
-  const showMore = hasDisplay || showMarks || props.presentationSlot != null || showMargin;
-  // ⋯ 按钮title 随实际收进的项生成（预测页等复用方只收部分项时不再罗列无关词）
+  const showMore = hasDisplay || showMarks || props.presentationSlot != null || showMargin || showPromo || showCarry;
+  // ⋯ 按钮 title 随实际收进的项生成（预测页等复用方只收部分项时不再罗列无关词）
   const moreItems = [
     props.presentationSlot != null ? '呈现' : null,
+    showPromo ? '大促档期' : null,
+    showPromo ? '促销权益' : null,
     showMargin ? '销毛率' : null,
+    showCarry ? '缺周沿用' : null,
     props.onPriceTypeToggle != null ? '折后价' : null,
     props.onTipMode != null ? '页签显示' : null,
     props.onLabelMode != null ? (props.labelModeLabel ?? '价格显示') : null,
@@ -275,6 +289,8 @@ export default function ChartToolbar(props: ChartToolbarProps) {
   ].filter((item): item is string => item != null);
   // 收进 ⋯ 的项离开默认值，或标注开关打开 = 按钮右上角蓝点
   const secondaryActive =
+    (showPromo && (props.promoBandsOn === true || props.offersOn === true)) ||
+    (showCarry && props.carryGapOn === true) ||
     (props.onPriceTypeToggle != null && props.priceTypes != null && (!props.priceTypes.discounted || props.priceTypes.rrp)) ||
     (props.onTipMode != null && props.tipMode === 'discount') ||
     (props.onLabelMode != null && props.labelMode === 'detail') ||
@@ -282,6 +298,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     props.changeThreshold != null ||
     // 销毛率默认开（价格页）——收进 ⋯ 后「关」才是离开默认值
     (showMargin && props.marginOn === false);
+  // 折线样式 2026-11-28 起在主屏自显状态，不计入齿轮「已修改」
   const gearDirty =
     (props.compactLeft === true && props.yLimit != null && (props.yLimit.min != null || props.yLimit.max != null)) ||
     (showScaleCtl && props.sliderScale != null && Math.abs(props.sliderScale - 1) > 0.001) ||
@@ -289,8 +306,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     // 第196轮整改2：档位「已修改」= 偏离本页默认值（价格页默认关 → 开 = 蓝点；
     // 缺省 true = 量价页等旧调用方语义不变）
     (showTiersCtl && props.currency === 'usd' && (props.showTiers ?? true) !== (props.tiersDefault ?? true)) ||
-    (showCompressCtl && props.yCompress === true) ||
-    (showShapeCtl && props.lineShape != null && props.lineShape !== (props.lineShapeDefault ?? 'smooth'));
+    (showCompressCtl && props.yCompress === true);
   // 变化提醒阈值滑杆：拖动中仅本地跟随显示（滑杆/数值），松手才提交持久配置
   // ——与每格高度滑杆「松手生效」同一语言，避免拖动全程逐帧触发提醒重算
   const [dragThreshold, setDragThreshold] = useState<number | null>(null);
@@ -301,7 +317,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   useTopEscClose(gearOpen, () => setGearOpen(false));
   useTopEscClose(moreOpen, () => setMoreOpen(false));
-  // 左区齿轮弹层（每格高度/刻度线/自动压缩/折线样式）；pills 模式下与「隐藏对比品」
+  // 左区齿轮弹层（每格高度/刻度线/自动压缩）；pills 模式下与「隐藏对比品」
   // 按钮同簇渲染（下方分支），其余模式原地渲染
   const gearCtl = (
     <Popover
@@ -339,7 +355,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
               <div style={{ fontSize: 11, color: color.mute, marginTop: 8 }}>松手生效 · 双击复位</div>
             </>
           )}
-          {(showScaleCtl && (showYTicksCtl || showTiersCtl || showCompressCtl || showShapeCtl)) && (
+          {(showScaleCtl && (showYTicksCtl || showTiersCtl || showCompressCtl)) && (
             <div style={{ borderTop: `1px solid ${color.hairline}`, margin: '10px 0' }} />
           )}
           {showYTicksCtl && (
@@ -370,29 +386,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
               </div>
             </div>
           )}
-          {showShapeCtl && (
-            <>
-              {((showScaleCtl || showYTicksCtl || showTiersCtl || showCompressCtl)) && (
-                <div style={{ borderTop: `1px solid ${color.hairline}`, margin: '10px 0' }} />
-              )}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <span style={{ fontSize: 12, color: color.mute }}>折线样式</span>
-                <Segmented
-                  size="small"
-                  value={props.lineShape ?? 'smooth'}
-                  onChange={(v) => props.onLineShape?.(v as LineShapeChoice)}
-                  options={[
-                    { label: '自适应', value: 'auto' },
-                    { label: '阶梯', value: 'step' },
-                    { label: '平滑', value: 'smooth' },
-                  ]}
-                />
-              </div>
-              <div style={{ fontSize: 11, color: color.mute, marginTop: 4, lineHeight: '16px' }}>
-                平滑 = 圆滑曲线（默认）；自适应 = 周度阶梯、月/季平滑；阶梯 = 方形折角
-              </div>
-            </>
-          )}
+          {/* 折线样式 2026-11-28 起已上移工具行主屏（齿轮旁），不再占弹层 */}
         </div>
       }
     >
@@ -422,6 +416,24 @@ export default function ChartToolbar(props: ChartToolbarProps) {
       {showLeft && (
         <>
           {gearCtl}
+          {/* 折线样式（2026-11-28 Eason：上主屏）：阶梯 | 平滑 两档，缺省平滑；自适应档退役。
+              与右侧「分图 | 合并」同一 filterBarTheme Segmented 语言；悬停出两档口径说明 */}
+          {showShapeCtl && props.onLineShape != null && (
+            <ConfigProvider theme={filterBarTheme}>
+              <span title="折线样式：平滑 = 圆滑曲线（默认）；阶梯 = 方形折角，价格持有到下一周" style={{ display: 'inline-flex', flexShrink: 0 }}>
+                <Segmented
+                  size="small"
+                  aria-label="折线样式"
+                  value={props.lineShape ?? 'smooth'}
+                  onChange={(v) => props.onLineShape?.(v as LineShapeChoice)}
+                  options={[
+                    { label: '阶梯', value: 'step' },
+                    { label: '平滑', value: 'smooth' },
+                  ]}
+                />
+              </span>
+            </ConfigProvider>
+          )}
           {/* 齿轮之后：隐藏对比产品（折后价/RRP 已收进 ⋯）。compactLeft 时两件
               改收齿轮弹层（2026-11-05 Eason），工具行只剩设置图标 */}
           {!props.compactLeft && props.priceTypesAfter}
@@ -451,11 +463,10 @@ export default function ChartToolbar(props: ChartToolbarProps) {
           {props.legend}
         </div>
       )}
-      {/* 功能键同一排：量 + 大促档期 + 促销权益（2026-11-26 Eason：销毛率收进 ⋯ 菜单，
-          大促档期/促销权益回到组框——与 11-17 的收纳对调），然后 ⋯。销毛率/折后价/页签/
-          价格显示/时点摘要在 ⋯ 内，控件外形与原先露在外面时一致。同组框语言：默认关、
-          开启浅蓝勾选。 */}
-      {showRight && (props.onVolumeOn != null || showPromo) && (
+      {/* 组框 = 只剩「量」（2026-11-28 Eason：大促档期 / 促销权益作为次要信息收回 ⋯ 菜单），
+          然后 ⋯。销毛率 / 大促档期 / 促销权益 / 缺周沿用 / 折后价 / 页签 / 价格显示 / 时点摘要
+          都在 ⋯ 内，控件外形与原先露在外面时一致。同组框语言：默认关、开启浅蓝勾选。 */}
+      {showRight && props.onVolumeOn != null && (
         <div
           style={{
             display: 'flex',
@@ -470,27 +481,15 @@ export default function ChartToolbar(props: ChartToolbarProps) {
             marginLeft: 'auto',
           }}
         >
-          {props.onVolumeOn != null && (
-            <Checkbox checked={props.volumeOn ?? false} onChange={(e) => props.onVolumeOn!(e.target.checked)}>
-              <span style={{ fontSize: 12 }}>量</span>
-            </Checkbox>
-          )}
-          {showPromo && (
-            <>
-              <Checkbox checked={props.promoBandsOn} onChange={(e) => props.onPromoBandsOn!(e.target.checked)}>
-                <span style={{ fontSize: 12 }}>大促档期</span>
-              </Checkbox>
-              <Checkbox checked={props.offersOn} onChange={(e) => props.onOffersOn!(e.target.checked)}>
-                <span style={{ fontSize: 12 }}>促销权益</span>
-              </Checkbox>
-            </>
-          )}
+          <Checkbox checked={props.volumeOn ?? false} onChange={(e) => props.onVolumeOn!(e.target.checked)}>
+            <span style={{ fontSize: 12 }}>量</span>
+          </Checkbox>
         </div>
       )}
       {showRight && showMore && (
         // 无中区圆框组的页面（量价/部分内嵌图）⋯ 靠右收尾，与看板第一行同构；
-        // 有量/大促组框时它已带 marginLeft auto，⋯ 自然跟在其后
-        <span style={{ marginLeft: props.onVolumeOn != null || showPromo ? undefined : 'auto', display: 'inline-flex', flexShrink: 0 }}>
+        // 有量组框时它已带 marginLeft auto，⋯ 自然跟在其后
+        <span style={{ marginLeft: props.onVolumeOn != null ? undefined : 'auto', display: 'inline-flex', flexShrink: 0 }}>
         <Popover
           trigger="click"
           open={moreOpen}
@@ -506,12 +505,36 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                     {props.presentationSlot}
                   </span>
                 )}
-                {/* 销毛率（2026-11-26 Eason：从工具行组框收进 ⋯，与大促档期/促销权益
-                    对调）——控件外形与原先组框 Checkbox 一致 */}
+                {/* 大促档期 / 促销权益（2026-11-28 Eason：作为次要信息收回 ⋯）——控件外形与
+                    原先组框 Checkbox 一致；缺省关，开启后 ⋯ 按钮带蓝点 */}
+                {showPromo && (
+                  <>
+                    <Checkbox checked={props.promoBandsOn} onChange={(e) => props.onPromoBandsOn!(e.target.checked)}>
+                      <span style={{ fontSize: 12 }}>大促档期</span>
+                    </Checkbox>
+                    <Checkbox checked={props.offersOn} onChange={(e) => props.onOffersOn!(e.target.checked)}>
+                      <span style={{ fontSize: 12 }}>促销权益</span>
+                    </Checkbox>
+                  </>
+                )}
+                {/* 销毛率（2026-11-26 Eason：从工具行组框收进 ⋯）——控件外形与原先组框
+                    Checkbox 一致 */}
                 {showMargin && (
                   <Checkbox checked={props.marginOn ?? false} onChange={(e) => props.onMarginOn!(e.target.checked)}>
                     <span style={{ fontSize: 12 }}>销毛率</span>
                   </Checkbox>
+                )}
+                {/* 缺周沿用（2026-11-28 Eason）：只缺一周的中间缺口按上一周价格画平。
+                    说明行写明「空心点 = 沿用值」，沿用价不与实采价混同 */}
+                {showCarry && (
+                  <div>
+                    <Checkbox checked={props.carryGapOn ?? false} onChange={(e) => props.onCarryGapOn!(e.target.checked)}>
+                      <span style={{ fontSize: 12 }}>缺周沿用</span>
+                    </Checkbox>
+                    <div style={{ fontSize: 11, color: color.mute, marginTop: 3, lineHeight: '16px' }}>
+                      中间只缺一周时沿用上一周价格画平；空心点为沿用值，不参与涨跌与极值
+                    </div>
+                  </div>
                 )}
                 {props.onPriceTypeToggle && props.priceTypes != null && (
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>

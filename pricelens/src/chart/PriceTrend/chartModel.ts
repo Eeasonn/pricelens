@@ -23,6 +23,7 @@ import {
   NAME_BAND_W,
   NAME_ZONE_W,
   axisTickPlan,
+  carriedWeekIdxs,
   collectVisibleValues,
   estGridLeft,
   fmtAxisTick,
@@ -615,15 +616,14 @@ export function buildLabelPlan(p: {
 
 // ---------------- ECharts option（值轴隐藏，数据喂归一化伪值） ----------------
 
-/** 折线形态三选一（第五十四轮追补③，齿轮）：auto = 自适应粒度——周=阶梯
- *  （逐周跳变语义），月/季=平滑（聚合值是期内均值，方形阶梯会把均值画成平台跳变，
- *  失真）；缺省 auto（用户定版）。step/smooth = 强制指定 */
-export type LineShapeChoice = 'auto' | 'step' | 'smooth';
+/** 折线形态二选一（第五十四轮追补③，齿轮；2026-11-28 Eason：自适应档退役、切换上主屏）：
+ *  smooth = 圆滑曲线（任何粒度的默认）；step = 方形阶梯。 */
+export type LineShapeChoice = 'step' | 'smooth';
 
-/** 三态选择 → buildOption 的二元形态（auto 按粒度解析） */
-export function resolveLineShape(choice: LineShapeChoice, gran: Granularity): 'step' | 'smooth' {
-  if (choice === 'auto') return gran === 'week' ? 'step' : 'smooth';
-  return choice;
+/** 会话态 / 入参归一：2026-11-28 之前 sessionStorage 可能存着已退役的 'auto'（周=阶梯 /
+ *  月季=平滑）——一律按默认平滑处理，其余非法值同。 */
+export function normalizeLineShape(choice: unknown): LineShapeChoice {
+  return choice === 'step' ? 'step' : 'smooth';
 }
 
 /** 价格标签像素宽估算（第一百三十二轮从 buildLabelPlan 的局部 priceW 提升为共享：
@@ -664,11 +664,15 @@ export function buildOption(p: {
   /** 第八十八轮：联动高亮集合（悬停我司药丸 → 其映射竞品系列同时保持高亮）；
    *  提供时优先于 focusKey */
   focusKeys?: string[];
-  /** 折线形态（第三十八轮，齿轮可选）：step=方形阶梯（默认，价格在期内恒定）；
-   *  smooth=平滑曲线（最初形态）。只换线形，数据/标签/避让不受影响 */
+  /** 折线形态（第三十八轮，齿轮可选）：step=方形阶梯（价格在期内恒定）；smooth=平滑曲线。
+   *  只换线形，数据/标签/避让不受影响；缺省 step */
   lineShape?: 'step' | 'smooth';
   /** 缺采跨接段保持实线（分列与代际）；缺省 false = 原短虚线桥 */
   solidMissingBridge?: boolean;
+  /** 「缺周沿用」（2026-11-28 Eason）：中间只缺一周的缺口按上一周价格画平。阶梯模式下
+   *  该段桥改实线（step:end 几何本就是「持有到下一有值点」，只去掉缺采虚线标记）；
+   *  平滑模式见 smoothPricePaths。纯呈现层：不往 series.points 写价格 */
+  carrySingleGap?: boolean;
   /** 第110轮（评审）：分离模式下每张小图自带时间轴标签（单图可整卡截图进 PPT）；
    *  缺省 false = 与旧口径一致（时间标签由底部刷选条统一承担）。开启后 ECharts
    *  自动按宽度抽稀（hideOverlap），标签画在绘图区下缘的既有留白内 */
@@ -760,10 +764,13 @@ export function buildOption(p: {
       });
       // 平滑折后价由 Chart 的共享控制点 SVG 层绘制；阶梯模式保留原虚线桥。
       if (p.lineShape !== 'smooth') {
+        const carried = p.carrySingleGap === true ? new Set(carriedWeekIdxs(s.points)) : null;
         for (const [a, b] of gapRuns(s.points)) {
           const vp = s.points[a - 1].price;
           const vn = s.points[b + 1].price;
           if (vp == null || vn == null) continue;
+          // 缺周沿用：只缺一周且两侧可信 → 该桥是上周价的持有段，实线、满不透明
+          const held = carried != null && carried.has(a);
           const bridge = s.points.map((_, i) =>
             i === a - 1 ? yNormOf(geom, vp) : i === b + 1 ? yNormOf(geom, vn) : null,
           );
@@ -773,7 +780,7 @@ export function buildOption(p: {
             ...shape,
             connectNulls: true,
             symbol: 'none',
-            lineStyle: { color: s.color, width: 2, ...(p.solidMissingBridge ? {} : { type: [4, 4] }), opacity: dim ? 0.15 : 0.9 },
+            lineStyle: { color: s.color, width: 2, ...(p.solidMissingBridge || held ? {} : { type: [4, 4] }), opacity: dim ? 0.15 : held ? 1 : 0.9 },
             z: 11,
             silent: true,
           });

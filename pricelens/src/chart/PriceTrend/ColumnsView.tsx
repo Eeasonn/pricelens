@@ -63,6 +63,7 @@ import {
   collectTierValues,
   nameZoneTwoRowDegraded,
   nameZoneWidthOf,
+  normalizeLineShape,
   seriesPillMetaOf,
   type LineShapeChoice,
   type PromoBand,
@@ -160,8 +161,12 @@ export default function ColumnsView(props: {
   const [showYTicks] = usePageViewState<boolean>('dashboard.showYTicks', () => true);
   const [showTiers] = usePageViewState<boolean>('dashboard.showTiers', () => false);
   const [lineShapePref] = usePageViewState<LineShapeChoice>('dashboard.lineShape', () => 'smooth');
+  // 2026-11-28 前的会话可能存着已退役的 'auto'：读出即归一为平滑
+  const lineShapePrefNorm = normalizeLineShape(lineShapePref);
   // 代际模式恒 step（拼接口径 = 期内恒定阶梯，平滑会虚构中间价——2026-11-28 定版）
-  const lineShape: LineShapeChoice = lineage ? 'step' : lineShapePref;
+  const lineShape: LineShapeChoice = lineage ? 'step' : lineShapePrefNorm;
+  // 缺周沿用（2026-11-28 Eason）：与对标视图同一会话态键（两视图切换时显示设置一致）
+  const [carryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => false);
   const [labelMode] = usePageViewState<'detail' | 'compact'>('dashboard.labelMode', () => 'compact');
   const [tipMode] = usePageViewState<'discount' | 'wow'>('dashboard.tipMode', () => 'wow');
   const [rangeMode, setRangeMode] = usePageViewState<RangeMode>('dashboard.rangeMode', () => 'extreme');
@@ -851,6 +856,7 @@ export default function ColumnsView(props: {
                         legendHoverKey={hoverHere}
                         lineShape={lineShape}
                         solidMissingBridge
+                        carrySingleGap={carryGapOn}
                         markers={
                           lineageHandovers?.get(p.key)
                             ?.map((m) => {

@@ -86,6 +86,7 @@ import {
   dedupeSpecText,
   nameZoneTwoRowDegraded,
   nameZoneWidthOf,
+  normalizeLineShape,
   seriesPillMetaOf,
   type LineShapeChoice,
   type PromoBand,
@@ -290,10 +291,15 @@ export default function PriceTrend(props: {
   // 价格档位带开关（第一百九十三轮，Eason）：与 Y 刻度线独立；第196轮整改2默认值
   // 翻转为关——Y 轴默认只显示刻度标签，档位带经齿轮「显示设置」打开（开关保留）
   const [showTiers, setShowTiers] = usePageViewState<boolean>('dashboard.showTiers', () => false);
-  // 折线形态（第五十四轮追补③）：auto=按粒度自适应（周=阶梯 / 月季=平滑）。
-  // 2026-11-26 Eason：默认改 smooth = 圆滑曲线（与量价页同默认）；自适应/阶梯仍可在
-  // 齿轮里主动选回
-  const [lineShape, setLineShape] = usePageViewState<LineShapeChoice>('dashboard.lineShape', () => 'smooth');
+  // 折线形态（第五十四轮追补③）：曾为 auto=按粒度自适应（周=阶梯 / 月季=平滑）。
+  // 2026-11-26 Eason：默认改 smooth = 圆滑曲线（与量价页同默认）。
+  // 2026-11-28 Eason：自适应档退役、切换上主屏——任何粒度缺省平滑；旧会话存着的 'auto'
+  // 读出即归一为平滑（存储边界上的历史值，类型仍按 LineShapeChoice 标注）
+  const [lineShapePref, setLineShape] = usePageViewState<LineShapeChoice>('dashboard.lineShape', () => 'smooth');
+  const lineShape = normalizeLineShape(lineShapePref);
+  // 缺周沿用（2026-11-28 Eason）：中间只缺一周的缺口按上一周价格画平（沿用周空心点、
+  // 悬停卡标「沿用」；只进画线层，不进任何派生计算）。缺省关；会话态跨页保留
+  const [carryGapOn, setCarryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => false);
   // 价格显示（第一百一十四轮，评审）：精简 = 每系列仅最高/最低/最新三价直标（默认）；
   // 详细 = 现行全量标签口径。价格看板合并/分离两模式同值；会话态跨页保留（192 轮）
   const [labelMode, setLabelMode] = usePageViewState<'detail' | 'compact'>('dashboard.labelMode', () => 'compact');
@@ -1641,8 +1647,6 @@ export default function PriceTrend(props: {
               tiersDefault={false} // 第196轮整改2：本页档位默认关，蓝点按偏离默认判断
               yCompress={yCompress}
               onYCompress={setYCompress}
-              lineShape={lineShape}
-              onLineShape={setLineShape}
               priceTypes={state.priceTypes}
               onPriceTypeToggle={setPriceType}
               tipMode={tipMode}
@@ -1651,16 +1655,18 @@ export default function PriceTrend(props: {
               onLabelMode={setLabelMode}
               pointPanelOpen={pointPanelOpen}
               onPointPanelToggle={() => setPointPanelOpen((v) => !v)}
-              volumeOn={volumeOn} // 第196轮整改5（量层）；2026-11-17 组框 = 量+销毛率
+              volumeOn={volumeOn} // 组框只剩「量」（2026-11-28：大促档期/促销权益收回 ⋯）
               onVolumeOn={setVolumeOn}
-              marginOn={marginOn} // 2026-11-17 Eason：销毛率小卡开关（量旁）
+              marginOn={marginOn} // 2026-11-17 Eason：销毛率小卡开关
               onMarginOn={setMarginOn}
               volumeMode={volumeMode}
               onVolumeMode={setVolumeMode}
-              promoBandsOn={promoBandsOn}
+              promoBandsOn={promoBandsOn} // 2026-11-28：大促档期 / 促销权益 / 缺周沿用都在 ⋯ 菜单
               onPromoBandsOn={setPromoBandsOn}
               offersOn={offersOn}
               onOffersOn={setOffersOn}
+              carryGapOn={carryGapOn}
+              onCarryGapOn={setCarryGapOn}
               changeThreshold={changeThreshold}
               onChangeThreshold={setChangeThreshold}
               // 2026-11-12 Eason：多平台对比进稳定版（第196轮曾随全局平台化隐藏
@@ -1725,6 +1731,8 @@ export default function PriceTrend(props: {
               onShowYTicks={setShowYTicks}
               lineShape={lineShape}
               onLineShape={setLineShape}
+              carrySingleGap={carryGapOn} // 缺周沿用（2026-11-28）：多平台对比与主图同开关
+              onCarryGapOn={setCarryGapOn}
               labelMode={labelMode}
               onLabelMode={setLabelMode}
               tipMode={tipMode}
@@ -1925,6 +1933,7 @@ export default function PriceTrend(props: {
                         volumeOwner={panelExtra[p.key]?.volumeOwner ?? null} // 复检五件套：面板各自主品
                         legendHoverKey={panelLegendHover?.panel === p.key ? panelLegendHover.key : null}
                         lineShape={lineShape}
+                        carrySingleGap={carryGapOn} // 缺周沿用（2026-11-28）：分离面板与合并图同开关
                         labelMode={labelMode} // 第一百一十四轮：价格显示 详细/精简
                         promoBandsOn={promoBandsOn}
                         promoBands={panelPromoBands[p.key] ?? []}
@@ -2029,6 +2038,7 @@ export default function PriceTrend(props: {
             onYCompress={setYCompress}
             lineShape={lineShape}
             onLineShape={setLineShape}
+            carrySingleGap={carryGapOn} // 缺周沿用（2026-11-28）
             labelMode={labelMode} // 第一百一十四轮：价格显示 详细/精简
             promoBandsOn={promoBandsOn}
             onPromoBandsOn={setPromoBandsOn}
