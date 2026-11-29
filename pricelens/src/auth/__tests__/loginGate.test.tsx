@@ -1,5 +1,7 @@
 // ============================================================
-// 登录门（2026-11-28 Eason）测试：固定账号密码 + sessionStorage 会话 + 24 小时免登录。
+// 登录门（2026-11-28 Eason）测试：固定账号密码 + 浏览器级会话（localStorage，2026-11-29
+// 审计修复 P2-33：原 sessionStorage 是页签级，新开页签要重登，与「浏览器没关 24 小时免登录」
+// 的拍板和界面文案不符）+ 24 小时免登录。
 // 覆盖：凭据校验、会话有效期与防篡改、存储读写与坏数据兜底、LoginGate 未登录 / 已登录 /
 // 登录成功 / 密码错误 / 到期落回（定时复查与回到前台）、存储不可用时内存兜底，
 // 以及 App 级接线（未登录不挂页面树；登录后页头出现）。
@@ -46,6 +48,23 @@ class ResizeObserverStub {
   disconnect(): void {}
 }
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver = ResizeObserverStub;
+// 会话存 localStorage（2026-11-29 审计修复 P2-33）；本仓库 vitest jsdom 不带 localStorage：装内存桩
+if (!window.localStorage) {
+  const mem = new Map<string, string>();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: {
+      get length(): number {
+        return mem.size;
+      },
+      key: (i: number): string | null => [...mem.keys()][i] ?? null,
+      getItem: (k: string): string | null => mem.get(k) ?? null,
+      setItem: (k: string, v: string): void => void mem.set(k, String(v)),
+      removeItem: (k: string): void => void mem.delete(k),
+      clear: (): void => mem.clear(),
+    },
+  });
+}
 // jsdom 无 matchMedia；antd Form.Item 走栅格 Row 的断点订阅会调它（同 AgentThread / ModelPicker 测试手法）
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
@@ -74,6 +93,7 @@ const fillAndSubmit = (account: string, password: string): void => {
 beforeEach(() => {
   clearAuthSession(); // 覆盖全局 setup 的默认登录态
   sessionStorage.clear();
+  window.localStorage?.removeItem(AUTH_SESSION_KEY);
   window.history.replaceState(null, '', '/');
 });
 afterEach(() => {
@@ -104,24 +124,50 @@ describe('auth/session：凭据与会话有效期', () => {
 
   it('手改存储把到期时间往后拉无效：有效期上限仍是 24 小时', () => {
     const tampered = { signedInAt: T0, expiresAt: T0 + 365 * 24 * HOUR };
-    sessionStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(tampered));
+    window.localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(tampered));
     expect(isSignedIn(T0 + 25 * HOUR)).toBe(false);
   });
 
-  it('登录只写 sessionStorage（浏览器 / 页签关闭即弃），不写 localStorage', () => {
+  // 2026-11-29 审计修复 P2-33 改契约（原用例：「登录只写 sessionStorage，不写 localStorage」）。
+  // sessionStorage 是页签级——真机：第一个页签登录后新开页签又是登录页；关掉页签但浏览器不关
+  // 再打开也要重登。拍板与界面文案都是「浏览器未关闭时，登录后 24 小时内无需重新登录」，
+  // 多开页签对比多国是分析人员的常规用法。会话改存 localStorage（浏览器级），键名 / 24 小时
+  // 到期 / 防篡改判定 / 存储不可用的内存兜底全部不变。
+  it('登录写 localStorage（浏览器级），不写 sessionStorage；清除时两处都清', () => {
     startAuthSession(T0);
-    expect(sessionStorage.getItem(AUTH_SESSION_KEY)).toBe(JSON.stringify({ signedInAt: T0, expiresAt: T0 + AUTH_SESSION_TTL_MS }));
-    // 本 jsdom 环境 window.localStorage 可能缺省不可用；可用时必须为空
-    expect(window.localStorage?.getItem(AUTH_SESSION_KEY) ?? null).toBeNull();
+    expect(window.localStorage.getItem(AUTH_SESSION_KEY)).toBe(JSON.stringify({ signedInAt: T0, expiresAt: T0 + AUTH_SESSION_TTL_MS }));
+    expect(sessionStorage.getItem(AUTH_SESSION_KEY)).toBeNull();
     expect(readAuthSession()).toEqual({ signedInAt: T0, expiresAt: T0 + AUTH_SESSION_TTL_MS });
     clearAuthSession();
+    expect(window.localStorage.getItem(AUTH_SESSION_KEY)).toBeNull();
     expect(sessionStorage.getItem(AUTH_SESSION_KEY)).toBeNull();
     expect(readAuthSession()).toBeNull();
   });
 
+  it('新开页签（新的 sessionStorage、同一个 localStorage）仍是登录态——这是 P2-33 的核心场景', () => {
+    startAuthSession(T0);
+    // 模拟新页签：页签级存储是空的，且没有内存副本（新页签 = 新的 JS 上下文）
+    sessionStorage.clear();
+    vi.resetModules();
+    return import('../session').then((fresh) => {
+      expect(fresh.isSignedIn(T0 + 1)).toBe(true);
+      expect(fresh.readAuthSession()).toEqual({ signedInAt: T0, expiresAt: T0 + AUTH_SESSION_TTL_MS });
+    });
+  });
+
+  it('浏览器级会话同样 24 小时到期：新页签在到期后仍需重登', () => {
+    startAuthSession(T0);
+    sessionStorage.clear();
+    vi.resetModules();
+    return import('../session').then((fresh) => {
+      expect(fresh.isSignedIn(T0 + AUTH_SESSION_TTL_MS - 1)).toBe(true);
+      expect(fresh.isSignedIn(T0 + AUTH_SESSION_TTL_MS)).toBe(false);
+    });
+  });
+
   it('存储里是坏数据 / 不成形的数据 → 视为未登录', () => {
     for (const raw of ['not json', 'null', '123', '{"signedInAt":"x","expiresAt":1}', '{"expiresAt":999999999999999}']) {
-      sessionStorage.setItem(AUTH_SESSION_KEY, raw);
+      window.localStorage.setItem(AUTH_SESSION_KEY, raw);
       expect(isSignedIn(T0)).toBe(false);
     }
   });
@@ -158,7 +204,7 @@ describe('LoginGate：未登录 / 登录 / 到期', () => {
     });
     expect(screen.queryByTestId('login-card')).toBeNull();
     expect(screen.getByTestId('app-probe')).toBeTruthy();
-    expect(JSON.parse(sessionStorage.getItem(AUTH_SESSION_KEY) ?? 'null')).toEqual({ signedInAt: T0, expiresAt: T0 + AUTH_SESSION_TTL_MS });
+    expect(JSON.parse(window.localStorage.getItem(AUTH_SESSION_KEY) ?? 'null')).toEqual({ signedInAt: T0, expiresAt: T0 + AUTH_SESSION_TTL_MS });
   });
 
   it('密码错误 → 行内错误提示「账号或密码不正确」，不写会话，children 不挂载', async () => {
@@ -166,6 +212,7 @@ describe('LoginGate：未登录 / 登录 / 到期', () => {
     fillAndSubmit('priceagent@agent.com', 'wrong');
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('账号或密码不正确'));
     expect(screen.queryByTestId('app-probe')).toBeNull();
+    expect(window.localStorage.getItem(AUTH_SESSION_KEY)).toBeNull();
     expect(sessionStorage.getItem(AUTH_SESSION_KEY)).toBeNull();
   });
 

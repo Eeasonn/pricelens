@@ -1,7 +1,12 @@
 // ============================================================
 // 登录门 · 会话（2026-11-28 Eason）：固定账号密码 +「浏览器不关，24 小时免登录」。
-// - 会话 = sessionStorage（页签级：浏览器 / 页签关闭即弃）里的登录时刻，24 小时内有效；
-//   到期需重新登录——页面开着时切回前台 / 定时复查同样会落回登录页（见 LoginGate）。
+// - 会话 = localStorage（浏览器级）里的登录时刻，24 小时内有效；到期需重新登录——页面开着时
+//   切回前台 / 定时复查同样会落回登录页（见 LoginGate）。
+//   2026-11-29 审计修复 P2-33：原存 sessionStorage（页签级）——真机上第一个页签登录后新开
+//   页签又是登录页，关掉页签但浏览器不关再打开也要重登，与拍板和界面文案「浏览器未关闭时，
+//   登录后 24 小时内无需重新登录」不符（多开页签对比多国是分析人员的常规用法）。浏览器
+//   关闭无法可靠探测，浏览器级会话的实际效果是「24 小时内重开浏览器也免登录」，比原承诺
+//   略宽松——这是界面级门禁，可接受。
 // - 凭据是前端内置的固定值（Eason 指定）：这是界面级门禁，不是安全边界——静态产物与
 //   /api 数据接口本身不鉴权。需要真实鉴权时在服务端加会话校验，本模块是唯一判定源。
 // - 存储不可用（隐私模式 / 受限环境）时会话只留在内存，页面刷新即需重登；内存副本与
@@ -9,7 +14,7 @@
 // - 键登记在此（LPL3.* 前缀）：lplKeys.ts 是 localStorage 冻结登记表，会话键不进那张表。
 // ============================================================
 
-/** sessionStorage 键 */
+/** localStorage 键（浏览器级；原 sessionStorage，见文件头 P2-33 说明） */
 export const AUTH_SESSION_KEY = 'LPL3.auth.session';
 
 /** 免登录时长：登录后 24 小时 */
@@ -48,8 +53,8 @@ let memorySession: AuthSession | null = null;
 
 function readStoredSession(): AuthSession | null {
   try {
-    if (typeof sessionStorage === 'undefined') return null;
-    const raw = sessionStorage.getItem(AUTH_SESSION_KEY);
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(AUTH_SESSION_KEY);
     if (raw == null) return null;
     const parsed: unknown = JSON.parse(raw);
     return isSession(parsed) ? parsed : null;
@@ -73,7 +78,13 @@ export function startAuthSession(now: number = Date.now()): AuthSession {
   const session: AuthSession = { signedInAt: now, expiresAt: now + AUTH_SESSION_TTL_MS };
   memorySession = session;
   try {
-    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
+    // 老版本把会话写在 sessionStorage（页签级）：顺手清掉，避免两处并存语义混乱
+    try {
+      if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(AUTH_SESSION_KEY);
+    } catch {
+      /* sessionStorage 不可用：忽略 */
+    }
+    if (typeof localStorage !== 'undefined') localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
   } catch {
     /* 存储不可用：仅内存会话 */
   }
@@ -84,6 +95,7 @@ export function startAuthSession(now: number = Date.now()): AuthSession {
 export function clearAuthSession(): void {
   memorySession = null;
   try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(AUTH_SESSION_KEY);
     if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(AUTH_SESSION_KEY);
   } catch {
     /* 存储不可用：内存副本已清 */

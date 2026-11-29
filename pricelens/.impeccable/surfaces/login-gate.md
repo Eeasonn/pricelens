@@ -7,7 +7,7 @@
 进入系统前需要输入账号密码。固定账号 `priceagent@agent.com` / 密码 `priceagent`（前端内置常量，`src/auth/session.ts`）。免登录规则：**浏览器没关，登录一次 24 小时内不用再登录**。
 
 - 挂载点：`App.tsx`，在 `ConfigProvider` / `AntdApp` / `AppErrorBoundary` 之内、`PageProvider` 之外（`<LoginGate>`）。未登录时整棵数据与页面 Provider 不挂载——不取数、不建图、Agent 面板也不挂。
-- 会话：`sessionStorage` 键 `LPL3.auth.session` = `{ signedInAt, expiresAt }`，`expiresAt = 登录时刻 + 24h`。sessionStorage 是页签级存储，浏览器 / 页签关闭即弃——正好对应「浏览器没关」。刷新、页内跳转、同一页签内前进后退都不需要重登。
+- 会话：`localStorage` 键 `LPL3.auth.session` = `{ signedInAt, expiresAt }`，`expiresAt = 登录时刻 + 24h`。**2026-11-29 修订（审计 P2-33）：原存 `sessionStorage`——它是页签级存储，真机上第一个页签登录后新开页签又是登录页、关掉页签但浏览器不关再打开也要重登，与「浏览器没关」的承诺不符。** 现存 `localStorage`（浏览器级）：新开页签、页内跳转、前进后退、关掉页签再打开都不需要重登。浏览器关闭无法可靠探测，实际效果是「24 小时内重开浏览器也免登录」，比原承诺略宽松——界面级门禁，可接受。
 - 到期：页面开着跨过 24 小时时，回到前台（`visibilitychange`）或分钟级定时复查发现到期 → children 卸载、落回登录页；重新登录后应用树首次挂载（未持久化的页内状态随之丢弃，视图态因走 sessionStorage 保留）。
 - 存储不可用（隐私模式 / 受限环境）：会话只留内存副本，页面刷新即需重登（与 `access/role.ts` 的兜底同一约定）。
 - 与业务角色门控（`access/role.ts` 的 GTM / 查阅者）无关：登录是「能不能进」，角色是「进来后能不能改配置」。
