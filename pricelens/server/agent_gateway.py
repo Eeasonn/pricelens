@@ -121,6 +121,9 @@ def _public(rec):
     """已保存配置的对外形态：只暴露 hasKey，绝不带 apiKey。"""
     out = {k: rec.get(k) for k in ("enabled", "baseUrl", "models", "model", "status", "testedAt", "latencyMs", "lastError")}
     out["hasKey"] = bool(rec.get("apiKey"))
+    # 旧版本网关落盘的 lastError 可能已带明文（上游错误体回显）——读出时按本服务商密钥再打一次码
+    if isinstance(out["lastError"], str):
+        out["lastError"] = redact_secrets(out["lastError"], (rec.get("apiKey"),))
     return out
 
 
@@ -237,8 +240,23 @@ class UpstreamError(Exception):
         self.message = message
 
 
-def describe_error(exc):
-    """把上游异常翻译成用户能看懂的原因（规范第 3 节：禁止只弹原始报错）。"""
+def redact_secrets(text, keys):
+    """把已知密钥在文案里的每一处出现换成占位符（2026-11-29 审计修复 P2-8）。必须在截断之前做：
+    先截断可能把密钥截成半截，替换就找不到了。"""
+    for key in keys:
+        if isinstance(key, str) and key:
+            text = text.replace(key, "[已打码]")
+    return text
+
+
+def describe_error(exc, key=""):
+    """把上游异常翻译成用户能看懂的原因（规范第 3 节：禁止只弹原始报错）。
+    key = 本次请求用的密钥（2026-11-29 审计修复 P2-8）：服务商 / 自定义网关的 401 / 403 错误体
+    可能原样回显它，上游文本拼接前先打码——本函数的返回值会进 /test、/models 的响应、落盘的
+    lastError 与服务器控制台。"""
+    def say(text):
+        return redact_secrets(text, (key,))
+
     if isinstance(exc, urllib.error.HTTPError):
         code = exc.code
         detail = ""
@@ -246,9 +264,9 @@ def describe_error(exc):
             body = exc.read(2000).decode("utf-8", "replace")
             err = (json.loads(body) or {}).get("error") or {}
             if isinstance(err, dict):
-                detail = str(err.get("message") or err.get("code") or "")[:160]
+                detail = say(str(err.get("message") or err.get("code") or ""))[:160]
             elif isinstance(err, str):
-                detail = err[:160]
+                detail = say(err)[:160]
         except Exception:  # noqa: BLE001 —— 上游错误体不是 JSON 时忽略
             detail = ""
         reason = {
@@ -257,21 +275,21 @@ def describe_error(exc):
             404: "服务地址或模型不存在（检查高级设置里的地址与模型 ID）",
             429: "请求过于频繁或额度不足",
         }.get(code, "服务商暂时不可用（HTTP %d）" % code)
-        return reason + (f"：{detail}" if detail else "")
+        return say(reason + (f"：{detail}" if detail else ""))
     if isinstance(exc, urllib.error.URLError):
         reason = getattr(exc, "reason", None)
         if isinstance(reason, (TimeoutError,)) or "timed out" in str(reason).lower():
-            return "连接超时：服务地址不通或响应过慢"
+            return say("连接超时：服务地址不通或响应过慢")
         if isinstance(reason, ConnectionRefusedError) or "refused" in str(reason).lower():
-            return "连不上服务：请确认服务已启动，地址与端口正确"
+            return say("连不上服务：请确认服务已启动，地址与端口正确")
         if "name or service" in str(reason).lower() or "getaddrinfo" in str(reason).lower():
-            return "域名解析失败：检查服务地址，或内网是否需要代理"
-        return "网络错误：连不上服务地址（%s）" % str(reason)[:80]
+            return say("域名解析失败：检查服务地址，或内网是否需要代理")
+        return say("网络错误：连不上服务地址（%s）" % str(reason)[:80])
     if isinstance(exc, TimeoutError):
-        return "连接超时：服务地址不通或响应过慢"
+        return say("连接超时：服务地址不通或响应过慢")
     if isinstance(exc, UpstreamError):
-        return exc.message
-    return "请求失败：%s" % (exc.__class__.__name__)
+        return say(exc.message)
+    return say("请求失败：%s" % (exc.__class__.__name__))
 
 
 def _is_local_host(host):
@@ -324,7 +342,7 @@ def list_models(payload):
         with _request(base, "/models", key, timeout=15.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "models": [], "message": describe_error(e)}
+        return {"ok": False, "models": [], "message": describe_error(e, key)}
     items = data.get("data") if isinstance(data, dict) else None
     ids = sorted({str(m.get("id")) for m in (items or []) if isinstance(m, dict) and m.get("id")})
     if not ids:
@@ -360,16 +378,18 @@ def test_provider(payload):
     try:
         _chat_once(base, key, model, [{"role": "user", "content": "只回复两个字母：OK"}], preset, 30.0)
     except Exception as e:  # noqa: BLE001
-        message = describe_error(e)
-        _record_test(payload, "failed", None, message)
+        message = describe_error(e, key)
+        _record_test(payload, "failed", None, message, key)
         return {"ok": False, "latencyMs": None, "model": model, "message": message}
     latency = int((time.time() - started) * 1000)
     _record_test(payload, "connected", latency, "")
     return {"ok": True, "latencyMs": latency, "model": model, "message": "连接成功"}
 
 
-def _record_test(payload, status, latency, message):
-    """测的是已保存的那份配置（没带临时地址 / 密钥）时，把结果记进状态。"""
+def _record_test(payload, status, latency, message, key=""):
+    """测的是已保存的那份配置（没带临时地址 / 密钥）时，把结果记进状态。
+    lastError 落盘前再按密钥打一次码（2026-11-29 审计修复 P2-8）：文案正常来自已打码的
+    describe_error，这里是持久化边界上的兜底——落了盘的明文会被 GET /providers 反复回给前端。"""
     if payload.get("baseUrl") or payload.get("apiKey"):
         return
     pid = str(payload.get("provider") or "")
@@ -381,7 +401,7 @@ def _record_test(payload, status, latency, message):
         rec["status"] = status
         rec["testedAt"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         rec["latencyMs"] = latency
-        rec["lastError"] = message
+        rec["lastError"] = redact_secrets(message, (key, rec.get("apiKey"))) if isinstance(message, str) else message
         _save_state(st)
 
 
@@ -551,7 +571,7 @@ def handle_runs(handler, raw):
     try:
         upstream = _request(base, "/chat/completions", key, _chat_body(model, build_messages(request), True, preset), UPSTREAM_TIMEOUT_S)
     except Exception as e:  # noqa: BLE001 —— 不把上游响应体或授权信息写进响应
-        print("[pricelens-server] 模型服务请求失败：%s" % describe_error(e))
+        print("[pricelens-server] 模型服务请求失败：%s" % describe_error(e, key))
         return handler._send_json({"error": "模型服务暂时不可用", "fallback": baseline}, 502)
 
     provenance = {"source": "local-gateway", "provider": PROVIDER_NAME, "model": model}
@@ -597,7 +617,7 @@ def handle_runs(handler, raw):
     except (BrokenPipeError, ConnectionResetError):
         handler.close_connection = True  # 浏览器中途断开：静默收尾
     except Exception as e:  # noqa: BLE001 —— 头已发出，只能以 run.failed + 基线 response 帧收尾
-        print("[pricelens-server] 模型服务流中断：%s" % describe_error(e))
+        print("[pricelens-server] 模型服务流中断：%s" % describe_error(e, key))
         try:
             push("run.failed", {"event": event("run.failed", "模型叙述中断，已回退本地基线结果", "failed")})
             push("response", {"type": "response", "response": fallback_response(baseline, model)})

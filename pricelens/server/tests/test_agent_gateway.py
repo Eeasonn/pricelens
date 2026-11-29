@@ -34,9 +34,12 @@ def free_port():
 
 
 class FakeUpstream(BaseHTTPRequestHandler):
-    """假的 OpenAI 兼容服务商：/v1/models 与 /v1/chat/completions（流式 / 非流式）。"""
+    """假的 OpenAI 兼容服务商：/v1/models 与 /v1/chat/completions（流式 / 非流式）。
+    echo_key = True 时 401 错误体回显请求携带的完整密钥（部分服务商 / 自定义网关的形态）。"""
 
     protocol_version = "HTTP/1.1"
+    accepted_key = GOOD_KEY
+    echo_key = False
 
     def log_message(self, *args):
         pass
@@ -49,9 +52,15 @@ class FakeUpstream(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _bad_key(self):
+        presented = (self.headers.get("Authorization") or "")[len("Bearer "):]
+        message = "Incorrect API key provided: %s. You can find your API key at https://platform.example/api-keys." % presented \
+            if self.echo_key else "bad key"
+        return self._json({"error": {"message": message}}, 401)
+
     def do_GET(self):
-        if self.headers.get("Authorization") != "Bearer " + GOOD_KEY:
-            return self._json({"error": {"message": "bad key"}}, 401)
+        if self.headers.get("Authorization") != "Bearer " + self.accepted_key:
+            return self._bad_key()
         if self.path == "/v1/models":
             return self._json({"data": [{"id": "m-b"}, {"id": "m-a"}]})
         self._json({"error": {"message": "not found"}}, 404)
@@ -60,8 +69,8 @@ class FakeUpstream(BaseHTTPRequestHandler):
         req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         if self.path != "/v1/chat/completions":
             return self._json({"error": {"message": "not found"}}, 404)
-        if self.headers.get("Authorization") != "Bearer " + GOOD_KEY:
-            return self._json({"error": {"message": "bad key"}}, 401)
+        if self.headers.get("Authorization") != "Bearer " + self.accepted_key:
+            return self._bad_key()
         if req.get("model") == "ghost":
             return self._json({"error": {"message": "model not found"}}, 404)
         if not req.get("stream"):
@@ -98,8 +107,12 @@ class AgentGatewayTest(unittest.TestCase):
         os.makedirs(os.path.join(cls.deploy, "data"), exist_ok=True)
         cls.port = free_port()
         env = dict(os.environ, PRICLENS_PORT=str(cls.port))
-        cls.server = subprocess.Popen([sys.executable, "-X", "utf8", "server.py"], cwd=cls.deploy, env=env,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cls.log_path = os.path.join(cls.deploy, "server.log")
+        cls.log = open(cls.log_path, "w", encoding="utf-8")
+        cls.addClassCleanup(cls.log.close)
+        # -u：控制台输出不缓冲——用例里读得到服务器窗口的同款文案
+        cls.server = subprocess.Popen([sys.executable, "-X", "utf8", "-u", "server.py"], cwd=cls.deploy, env=env,
+                                      stdout=cls.log, stderr=subprocess.STDOUT)
         deadline = time.time() + 30
         while time.time() < deadline:
             try:
@@ -144,6 +157,10 @@ class AgentGatewayTest(unittest.TestCase):
 
     def state_file(self):
         with open(os.path.join(self.deploy, "data", "agent-providers.json"), encoding="utf-8") as f:
+            return f.read()
+
+    def console_log(self):
+        with open(self.log_path, encoding="utf-8") as f:
             return f.read()
 
     # ---- 配置存取 ----
@@ -302,6 +319,78 @@ class AgentGatewayTest(unittest.TestCase):
         status, body = self.json_call("POST", "/api/agent/runs", {"text": "你好"})
         self.assertEqual(status, 400)
         self.assertIn("baseline", body["error"])
+
+    # ---- 密钥不外露（2026-11-29 审计修复 P2-8） ----
+
+    def test_key_echoed_by_upstream_never_reaches_client_state_or_console(self):
+        secret = "sk-live-Zq7NoPlaintextKey91"
+        # 服务商在 401 错误体里回显完整密钥；已存密钥对服务商而言是错的（比如被轮换掉了）
+        FakeUpstream.echo_key, FakeUpstream.accepted_key = True, "rotated-away"
+        self.addCleanup(setattr, FakeUpstream, "echo_key", False)
+        self.addCleanup(setattr, FakeUpstream, "accepted_key", GOOD_KEY)
+        self.json_call("POST", "/api/agent/providers", self.custom(key=secret))
+        self.assertIn(secret, self.state_file())  # 前提：密钥本身确实存在服务器状态里
+
+        # /test：返回文案有人能读的原因，但没有明文
+        status, body = self.json_call("POST", "/api/agent/test", {"provider": "custom", "model": "m-a"})
+        self.assertEqual(status, 200)
+        self.assertFalse(body["ok"])
+        self.assertIn("Key 无效", body["message"])
+        self.assertIn("Incorrect API key provided", body["message"])  # 上游细节保留，只是打码
+        self.assertNotIn(secret, json.dumps(body, ensure_ascii=False))
+
+        # /models
+        _, body = self.json_call("POST", "/api/agent/models", {"provider": "custom"})
+        self.assertFalse(body["ok"])
+        self.assertIn("Key 无效", body["message"])
+        self.assertNotIn(secret, json.dumps(body, ensure_ascii=False))
+
+        # 落盘的 lastError 与 GET /providers
+        record = json.loads(self.state_file())["providers"]["custom"]
+        self.assertIn("Incorrect API key provided", record["lastError"])  # 测的是已存配置 → 记进了状态
+        self.assertNotIn(secret, record["lastError"])
+        status, text = self.call("GET", "/api/agent/providers")
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(text)["providers"]["custom"]["lastError"])
+        self.assertNotIn(secret, text)
+
+        # 控制台：/runs 上游 401 时服务器窗口会 print describe_error 的文案
+        status, text = self.call("POST", "/api/agent/runs", self.run_request())
+        self.assertEqual(status, 502)
+        self.assertNotIn(secret, text)
+        log = self.console_log()
+        self.assertIn("模型服务请求失败", log)  # 确实走到了那条 print
+        self.assertNotIn(secret, log)
+
+    def test_legacy_last_error_holding_a_key_is_masked_when_served(self):
+        # 旧版本网关落盘的 lastError 可能已经带着明文——读出来回给前端时同样打码
+        secret = "sk-live-LegacyLeakedKey77"
+        state = {"version": 1, "active": None, "providers": {"custom": {
+            "enabled": True, "baseUrl": "http://127.0.0.1:1/v1", "models": ["m-a"], "model": "m-a",
+            "status": "failed", "apiKey": secret, "lastError": "API Key 无效或已失效：Incorrect API key provided: %s." % secret,
+        }}}
+        with open(os.path.join(self.deploy, "data", "agent-providers.json"), "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+
+        status, text = self.call("GET", "/api/agent/providers")
+
+        self.assertEqual(status, 200)
+        self.assertNotIn(secret, text)
+        last_error = json.loads(text)["providers"]["custom"]["lastError"]
+        self.assertIn("Key 无效", last_error)
+        self.assertIn("Incorrect API key provided", last_error)
+
+    def test_record_test_masks_before_persisting(self):
+        # 持久化边界上的兜底：哪怕传进 _record_test 的文案带了明文，落盘的 lastError 也不带
+        sys.path.insert(0, os.path.join(PRICLENS, "server"))
+        import agent_gateway
+        agent_gateway.init(os.path.join(self.deploy, "data"))
+        self.json_call("POST", "/api/agent/providers", self.custom(key=GOOD_KEY))
+
+        agent_gateway._record_test({"provider": "custom"}, "failed", None, "上游回显：Bearer %s" % GOOD_KEY)
+
+        record = json.loads(self.state_file())["providers"]["custom"]
+        self.assertEqual((record["status"], record["lastError"]), ("failed", "上游回显：Bearer [已打码]"))
 
     # ---- 工具 ----
 
