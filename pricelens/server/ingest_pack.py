@@ -1735,6 +1735,11 @@ def apply_human_overrides(built, match_rows):
         return
     by_sku = {p["sku_id"]: p for p in dims_prod}
     diag = {"ovrRows": 0, "ovrApplied": 0, "ovrReselected": 0, "ovrUnhooked": 0}
+    # 2026-11-29 审计修复 P1-12：记下覆盖前每个 SKU 的引擎 romram——下面会把 romram 改写成
+    # 匹配表 color_size 的写法（平板：'13.2" 12+256 GB' → '12+256 GB/13.2"'），而
+    # config.json 的对标矩阵 own_romram 用的是引擎写法；不重键的话前端精确匹配失败，
+    # 配置级对标静默退化成型号级（现网 950 行矩阵里 279 行对不上，涉及 9 个型号）
+    engine_romram_by_sku = {p["sku_id"]: p.get("romram") for p in dims_prod}
     for r in match_rows:
         if r.get("source") != "xlsx" or not r.get("sku_id"):
             continue
@@ -1781,6 +1786,48 @@ def apply_human_overrides(built, match_rows):
         if c3:
             target["cat3"] = c3
     built["diag"]["humanOverrides"] = diag
+    _rekey_benchmark_romram(built, engine_romram_by_sku)
+
+
+def _rom_key(s):
+    """配置写法归一键：去全部空白 + casefold（'13.2" 12+256 GB' 与 '13.2\"12+256gb' 同键）。
+    与前端 configStore / prev_gen.slot_key 的归一口径一致（去空白，不去标点）。"""
+    return re.sub(r"\s+", "", str(s or "")).casefold()
+
+
+def _rekey_benchmark_romram(built, engine_romram_by_sku):
+    """人工覆盖改写 romram 之后，把 dims.benchmark[].own_romram 重键到改写后的写法
+    （2026-11-29 审计修复 P1-12）。
+    映射 =（own_model_id，引擎 romram 去空白）→ 覆盖后的 romram（同型号同引擎 romram 的
+    SKU 改写结果一致；不一致时取首个）。已经能命中改写后 SKU 的行原样保留；两头都对不上
+    的行保留原值并计入 diag.benchRomramUnmatched（进包前的交叉引用校验）。"""
+    bench = (built.get("dims") or {}).get("benchmark") or []
+    if not bench:
+        return
+    prods = (built.get("dims") or {}).get("product") or []
+    final_by_model = {}
+    for p in prods:
+        final_by_model.setdefault(p.get("model_id"), set()).add(_rom_key(p.get("romram")))
+    rekey = {}
+    for p in prods:
+        eng, fin = engine_romram_by_sku.get(p["sku_id"]), p.get("romram")
+        if eng is None or fin is None:
+            continue
+        rekey.setdefault((p.get("model_id"), _rom_key(eng)), fin)
+    unmatched = 0
+    for row in bench:
+        mid, rom = row.get("own_model_id"), row.get("own_romram")
+        if mid not in final_by_model:
+            continue  # 型号不在包里：由 resolve_benchmarks 的既有诊断负责
+        if _rom_key(rom) in final_by_model[mid]:
+            continue  # 已是最终写法
+        fin = rekey.get((mid, _rom_key(rom)))
+        if fin is not None:
+            row["own_romram"] = fin
+        else:
+            unmatched += 1
+    if unmatched:
+        built["diag"]["benchRomramUnmatched"] = unmatched
 
 
 def build_v2_pack(raw_pack, ctx):
