@@ -9,7 +9,7 @@
 import { LeftOutlined } from '@ant-design/icons';
 import type { CurrencyMode, Granularity } from '../../dataModel/types';
 import { color, fontSize, radius } from '../../theme/tokens';
-import PriceSummary, { fmtPointDate } from './PriceSummary';
+import PriceSummary, { POINT_DATE_TITLE, fmtPointDate } from './PriceSummary';
 import { groupOrdinal } from './tableModel';
 import type { PriceSummaryItem } from './chartModel';
 
@@ -69,7 +69,9 @@ export default function PointPanel(props: PointPanelProps) {
           <LeftOutlined style={{ fontSize: 10 }} />
           收起
         </button>
-        <span className="tnum" style={{ fontSize: 13, fontWeight: 700, color: color.ink, whiteSpace: 'nowrap' }}>
+        {/* 头部日期 = 查看窗口最新一周；行内价格是各产品自己的最后有价点，二者不同的行在
+            PriceSummary 里标「截至 MM-DD」（2026-11-29 审计修复 P1-5） */}
+        <span className="tnum" title={POINT_DATE_TITLE} style={{ fontSize: 13, fontWeight: 700, color: color.ink, whiteSpace: 'nowrap' }}>
           时点 {props.pointDate ?? fmtPointDate(props.granularity, asOf)}
         </span>
       </div>

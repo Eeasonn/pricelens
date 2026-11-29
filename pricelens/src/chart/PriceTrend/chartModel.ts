@@ -1330,6 +1330,9 @@ export interface PriceSummaryItem {
   /** 折扣率 = price/rrp − 1（负 = 低于账面价）；两者不全或 rrp≤0 为 null */
   discount: number | null;
   asOf: string | null; // 该点的 xLabel（周=MM-DD / 月=YYYYMM / 季=YYYYQn）
+  /** 该点所在桶 id（2026-11-29 审计修复 P1-5）：行内「截至 MM-DD」用 bucketLatestWeekLabel(granularity, asOfBucket)
+   *  换算，三种粒度都与面板头的 pointDate 同源可比 */
+  asOfBucket: string | null;
   shop: string | null; // 该点来源店铺（来源口径随点走）
   url: string; // 取证跳转链接（摘要条「来源」超链接用）
 }
@@ -1368,6 +1371,7 @@ export function buildPriceSummary(series: Series[], atIdx?: number | null): Pric
       rrp,
       discount,
       asOf: pt?.xLabel ?? null,
+      asOfBucket: pt?.bucketId ?? null,
       shop: pt?.shopName ?? null,
       url: pt?.url ?? '',
     };

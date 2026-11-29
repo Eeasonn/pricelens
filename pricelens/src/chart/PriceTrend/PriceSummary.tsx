@@ -13,6 +13,7 @@ import BrandDot from '../../components/BrandMark';
 import { AlertBell } from '../../components/AlertCenter';
 import { color, fontSize, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, shadow, space } from '../../theme/tokens';
 import type { PriceSummaryItem } from './chartModel';
+import { bucketLatestWeekLabel } from './helpers';
 
 /** 深折扣预警阈值：≥15% 折扣徽章从品牌蓝转琥珀（B 端中性色原则） */
 const DEEP_DISCOUNT = 0.15;
@@ -23,6 +24,9 @@ function fmtAsOf(gran: Granularity, x: string | null): string {
   if (gran === 'month') return `${x.slice(0, 4)}-${x.slice(4)}`;
   return x;
 }
+
+/** 「时点 MM-DD」头部的说明（2026-11-29 审计修复 P1-5）：摘要条自带头行与时点面板头部共用 */
+export const POINT_DATE_TITLE = '各产品为最新有价时点：面板头是查看窗口的最新一周，窗口末周缺采的产品行内标「截至」日期';
 
 /** 时点日期格式化（第五十六轮再版导出：图右侧时点面板头部复用同一口径） */
 export function fmtPointDate(gran: Granularity, x: string | null): string {
@@ -98,6 +102,26 @@ export default function PriceSummary({
   const Sep = (
     <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />
   );
+  // 行内时点（2026-11-29 审计修复 P1-5）：行内价格取各系列自己的最后有价点，面板头写的是查看
+  // 窗口的最新一周。两者不是同一周时在该行标「截至 MM-DD」——此前行内不显示时点，窗口末周缺采的
+  // 产品把 1–6 周前的价格与折扣当成最新时点的读数（默认尾窗内约 1/4 的行）。桶 id 经
+  // bucketLatestWeekLabel 换算，周 / 月 / 季三种粒度都与 pointDate 同源可比；悬停模式（atIdx
+  // 给定）各系列时点一致，自然不会出现。
+  const asOfLabelOf = (it: PriceSummaryItem): string | null => {
+    if (!pointDate || !it.asOfBucket) return null;
+    const own = bucketLatestWeekLabel(granularity, it.asOfBucket);
+    return own && own !== pointDate ? `截至 ${own}` : null;
+  };
+  const AsOfTag = ({ label }: { label: string | null }): React.ReactElement | null =>
+    label ? (
+      <span
+        title="该产品在查看窗口的最后一周没有价格；此处是它自己最新一个有价周的价格"
+        style={{ flexShrink: 0, fontSize: fontSize.caption, lineHeight: '14px', color: color.mute, whiteSpace: 'nowrap' }}
+      >
+        {label}
+      </span>
+    ) : null;
+
   const renderItem = (it: PriceSummaryItem): React.ReactElement => {
   // 店铺来源（取证超链接）——三区横排与窄栏两行两版共用
   const shopNode = it.shop && (
@@ -182,6 +206,9 @@ export default function PriceSummary({
               主品
             </span>
           )}
+          {/* 「截至」小标放名称行（而非现价旁）：下行是按 336px 面板拆出来的两行卡，RRP + 现价 +
+              徽章 + 来源已贴边，再放一个不折行的小标会溢出；名称行有弹性空间（名称自带省略号截断） */}
+          <AsOfTag label={asOfLabelOf(it)} />
           <span style={{ flex: '1 1 0', minWidth: 0 }} />
           {bellNode}
         </div>
@@ -237,6 +264,7 @@ export default function PriceSummary({
         >
           {it.name}
         </span>
+        <AsOfTag label={asOfLabelOf(it)} />
       </span>
       {Sep}
       {/* 中区：价格信息（RRP → 现价 → 折扣率，第一百八十四轮改序与悬停小卡同序） */}
@@ -286,7 +314,11 @@ export default function PriceSummary({
           第五十六轮再版：showHeader=false 供图右侧时点面板复用（面板自备头部） */}
       {showHeader && (
         <div style={{ marginBottom: 8 }}>
-          <span className="tnum" style={{ fontSize: 13, fontWeight: 700, color: color.ink, whiteSpace: 'nowrap' }}>
+          <span
+            className="tnum"
+            title={POINT_DATE_TITLE}
+            style={{ fontSize: 13, fontWeight: 700, color: color.ink, whiteSpace: 'nowrap' }}
+          >
             时点 {pointDate ?? fmtAsOf(granularity, asOf)}
           </span>
         </div>
