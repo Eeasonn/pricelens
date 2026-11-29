@@ -1553,7 +1553,14 @@ def build_map_product(xlsx_rows, offer_rows):
                 if industry else None)
         hits = [a for a in cands if _hook_ok(a, industry, want)] if want else list(cands)
         if want:
-            hits = [a for a in hits if _same_matte(a, industry, want)] or hits
+            # 2026-11-29 审计修复 P2-36：玻璃类型过滤后为空时**不回落**——此前 `or hits` 把
+            # 「要纳米玻璃、offer 侧只有普通玻璃」的人工行兜底挂到普通玻璃 SKU 上（现网 84 行
+            # 人工行全挂错，普通玻璃 iPad 被标成纳米玻璃版）。保持未挂接，状态记 unhooked_glass
+            same = [a for a in hits if _same_matte(a, industry, want)]
+            unhooked_glass = bool(hits) and not same and industry == "tablet" and bool(want[2])
+            hits = same
+        else:
+            unhooked_glass = False
         auto = None
         if hits:
             for a in hits:
@@ -1566,6 +1573,10 @@ def build_map_product(xlsx_rows, offer_rows):
         status = jstr(r.get("match_status")).strip().lower()
         if status not in ("matched", "offer_only"):
             status = "matched" if auto else "offer_only"
+        # 玻璃类型挂不上是这次派生的事实，优先于人工行自带的历史状态（表里导出的 matched 会
+        # 随行回填）——否则一条挂不上的纳米玻璃行带着旧状态继续被当成已挂接
+        if unhooked_glass:
+            status = "unhooked_glass"
         act = jnum(r.get("is_active"))
         rows.append({
             "country": cc, "category": jstr(r.get("category")).strip(), "brand": jstr(r.get("brand")).strip(),

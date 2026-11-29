@@ -38,6 +38,11 @@ _RE_MM = re.compile(r"\b(\d{1,2}(?:\.\d)?)\s*mm\b", re.I)
 _RE_IN = re.compile(r"(\d{1,2}(?:\.\d{1,2})?\s*(?:\"|”|″|吋|英寸|\s?-?inch\b))", re.I)
 _RE_SIZE_TOKEN = re.compile(r"\d{1,2}(?:\.\d{1,2})?\s*(?:英寸|吋|\"|”|″|\s?-?inch)", re.I)
 _RE_MATTE = re.compile(r"柔光|paper\s?matte", re.I)
+# 2026-11-29 审计修复 P2-36：平板玻璃第三态——纳米玻璃 / Nano-Texture Glass。此前只认柔光，
+# 纳米玻璃一律算 Normal，人工行 category3=纳米玻璃 过不了 _same_matte 被回落挂到普通玻璃 SKU
+_RE_NANO = re.compile(r"纳米玻璃|nano[-\s]?texture|nanotexture", re.I)
+# cat3 的三种规范值（匹配表行、offer 侧解析、PSI 解析三处同用）
+CAT3_NORMAL, CAT3_MATTE, CAT3_NANO = "Normal", "PaperMatte", "Nano"
 _BRAND_PREFIXES = ("HUAWEI", "Huawei", "huawei", "华为")
 
 
@@ -94,7 +99,8 @@ def _inch(tok):
 
 def cat_key(industry, c1, c2, c3=""):
     """category 三段归一键（匹配表行与 PSI 解析值同用这一个函数，保证两侧同口径）：
-    手机 / 平板 cat1 = 存储规范形；穿戴 cat1 = 表盘；平板 cat2 = 屏幕尺寸、cat3 = 柔光；
+    手机 / 平板 cat1 = 存储规范形；穿戴 cat1 = 表盘；平板 cat2 = 屏幕尺寸、cat3 = 玻璃类型
+    （Normal / PaperMatte / Nano 三态，见 cat3_of_spec）；
     其余段落为空串。"""
     if industry in ("phone", "tablet"):
         k1 = ip.normalize_storage(c1) or _s(c1)
@@ -103,13 +109,35 @@ def cat_key(industry, c1, c2, c3=""):
     else:
         k1 = _s(c1)
     k2 = _inch(c2) if industry == "tablet" else ""
-    k3 = _s(c3) if industry == "tablet" else ""
+    k3 = _cat3_key(c3) if industry == "tablet" else ""
     return (k1, k2, k3)
 
 
+def _cat3_key(c3, empty=""):
+    """玻璃类型归一键：人工表的「纳米玻璃」「Nano-Texture Glass」「nano texture」同键。
+    empty = 入参为空时的返回值——cat3_of_spec（从规格串解析）把「没写」当 Normal（既有语义：
+    无柔光标记 = 普通玻璃）；cat_key（匹配表行）把空保持为空（该维度未声明）。"""
+    t = str(c3 or "").strip()
+    if not t:
+        return empty
+    # 已是规范值（offer 侧解析结果 / 人工表按规范值填写）：原样认，别再把 "Nano" 当成「不认识 → Normal」
+    if t.casefold() == CAT3_NANO.casefold():
+        return CAT3_NANO
+    if t.casefold() == CAT3_MATTE.casefold():
+        return CAT3_MATTE
+    if t.casefold() == CAT3_NORMAL.casefold():
+        return CAT3_NORMAL
+    if _RE_NANO.search(t):
+        return CAT3_NANO
+    if _RE_MATTE.search(t):
+        return CAT3_MATTE
+    return CAT3_NORMAL
+
+
 def cat3_of_spec(text):
-    """规格原文 / sku_id 里的柔光标记 → PaperMatte / Normal（仅平板有意义）"""
-    return "PaperMatte" if _RE_MATTE.search(str(text or "")) else "Normal"
+    """规格原文 / sku_id 里的玻璃标记 → PaperMatte / Nano / Normal（仅平板有意义）；
+    没写标记 = Normal（既有语义）"""
+    return _cat3_key(text, empty=CAT3_NORMAL)
 
 
 # ---------------------------------------------------------------- PSI 串 → category
@@ -144,7 +172,7 @@ def parse_psi_config(industry, product, product_sku, src_cat1="", src_cat2="", s
         if industry == "tablet":
             out["category2"] = _inch(src_cat2)
             # 源表没给柔光：串里带柔光标记才是 PaperMatte，否则留空 = 该维度未知
-            out["category3"] = _s(src_cat3) or ("PaperMatte" if _RE_MATTE.search(body) else "")
+            out["category3"] = _s(src_cat3) or (cat3_of_spec(body) if (_RE_MATTE.search(body) or _RE_NANO.search(body)) else "")
         # 旧形态的 product_sku 往往就是配置串本身（无额外信息）
         out["info"] = "" if not body or body == _s(src_cat1) else body
         out["parse_source"] = "source"
@@ -169,7 +197,7 @@ def parse_psi_config(industry, product, product_sku, src_cat1="", src_cat2="", s
                     out["category2"] = next(iter(sizes))
                 elif len(sizes) > 1:
                     out["category2"] = "/".join(sorted(sizes))  # 多尺寸：对不上任何一行，进待处理
-            out["category3"] = "PaperMatte" if _RE_MATTE.search(body) else "Normal"
+            out["category3"] = cat3_of_spec(body)
             rest = (head + " " + tail).replace(m.group(0), " ")
             out["info"] = re.sub(r"\s+", " ", rest).strip(" ，,；;")
         else:
