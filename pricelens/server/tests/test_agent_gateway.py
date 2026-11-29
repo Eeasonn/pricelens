@@ -132,6 +132,7 @@ class AgentGatewayTest(unittest.TestCase):
         except subprocess.TimeoutExpired:
             cls.server.kill()
         cls.upstream.shutdown()
+        cls.upstream.server_close()  # 关监听 socket（基线起只 shutdown 不 close，进程退出时报 unclosed socket）
         shutil.rmtree(cls.deploy, ignore_errors=True)
 
     def setUp(self):
