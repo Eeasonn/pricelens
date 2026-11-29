@@ -177,9 +177,13 @@ def jnum(v):
     if isinstance(v, (int, float)):
         return float(v) if math.isfinite(v) else None
     try:
-        return float(str(v).replace(",", ""))
+        n = float(str(v).replace(",", ""))
     except (ValueError, TypeError):
         return None
+    # 2026-11-29 审计修复 P2-35："nan" / "inf" 这类字符串 float() 能解析成功，但不是可参与
+    # 计算的数——此前原样返回，后面 jr2 里 math.floor(nan) 抛 ValueError、大数抛 OverflowError，
+    # Excel 手改一格就让整次重派生失败。与数值分支同口径：非有限 → None
+    return n if math.isfinite(n) else None
 
 
 def jr2(x):
@@ -291,7 +295,12 @@ def parse_pct(v):
         return None
     s = str(v).replace("−", "-").strip()
     m = re.match(r"^-?\s*(\d+(?:\.\d+)?)\s*%$", s)
-    return -abs(float(m.group(1))) / 100 if m else None
+    if m:
+        return -abs(float(m.group(1))) / 100
+    # 2026-11-29 审计修复 P2-42：CSV 源下所有值都是文本（"-0.2820028200282"），此前只认带 %
+    # 的写法 → 现网两列折扣率 114,594 行全空。纯数字串按数值分支同一口径解析
+    m = re.match(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$", s)
+    return parse_pct(float(s)) if m else None
 
 
 def title_case_color(c):
@@ -356,12 +365,21 @@ def parse_datetime_cell(v):
             # JS new Date 语义：越界时/分/秒自动进位（99 分 = 1 时 39 分；脏采集
             # 时间行前端不报错照收）——Python datetime 直构会抛错，改 timedelta
             # 组合保持逐字对齐
-            return datetime(int(g[0]), int(g[1]), int(g[2])) + timedelta(hours=hh, minutes=mi, seconds=ss)
+            # 2026-11-29 审计修复 P2-35：年月日本身不合法（2026-02-30、2026-13-01、0 日）
+            # JS new Date 得 Invalid Date → 前端判空丢弃；Python datetime 直构抛 ValueError
+            # 击穿整次派生。同口径：返回 None（该行按无周期丢弃并计数）
+            try:
+                return datetime(int(g[0]), int(g[1]), int(g[2])) + timedelta(hours=hh, minutes=mi, seconds=ss)
+            except ValueError:
+                return None
     # JS new Date(s) 兜底：常见斜杠/紧凑格式
     m = re.match(r"^(\d{4})/(\d{1,2})/(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?", s)
     if m:
         g = m.groups()
-        return datetime(int(g[0]), int(g[1]), int(g[2])) + timedelta(hours=int(g[3] or 0), minutes=int(g[4] or 0))
+        try:  # 2026-11-29 审计修复 P2-35：同上，不合法的年月日返回 None
+            return datetime(int(g[0]), int(g[1]), int(g[2])) + timedelta(hours=int(g[3] or 0), minutes=int(g[4] or 0))
+        except ValueError:
+            return None
     try:
         return datetime.fromisoformat(s)
     except ValueError:
@@ -392,12 +410,18 @@ def week_of(v):
     s = str(v if v is not None else "").strip()
     if re.match(r"^\d{7}$", s) and s[4] == "0":
         y, w = s[:4], int(s[5:])
-        if 1 <= w <= 53:
-            return f"{y}{pad2(w)}", ""
+        # 2026-11-29 审计修复 P2-35：周号越界（2026099）此前被拒后掉到序列号解析，落到 2454 年，
+        # dims.time 被撑成两万多行——周号形态明确时越界即 None，不再往下猜
+        return (f"{y}{pad2(w)}", "") if 1 <= w <= 53 else None
+    if re.match(r"^\d{7}$", s):
+        return None  # 7 位数字只可能是 YYYY0WW 形态的周号（上面已处理）；Excel 序列号到不了 7 位
     if re.match(r"^\d{6}$", s):
         w = int(s[4:])
         if 1 <= w <= 53:
             return s, ""
+        # 6 位数字可能是 YYYYWW，也可能是 Excel 序列号（4.5 万上下，形如 46321——只有 5 位；
+        # 6 位序列号对应 19–20 世纪早期日期，实际数据不会出现）：按周号越界处理
+        return None
     d = parse_datetime_cell(v)
     if not d:
         return None
