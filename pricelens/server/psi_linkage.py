@@ -185,6 +185,13 @@ def parse_psi_config(industry, product, product_sku, src_cat1="", src_cat2="", s
         return out
     # 音频 / PC / IoT：不拆配置，型号名之外的信息全部进 info
     out["info"] = body[len(core):].strip() if (core and body.startswith(core)) else body
+    # 2026-11-29 审计修复 P2-39：PC / IoT 的 category1 = 整条规格原文（匹配表 PC 行的键就是
+    # "i5-13420H | RAM:16 | STO:512"），与上面源列分支同口径。此前规则分支把它留空——
+    # want 为空、池里有两个以上配置就判 ambiguous，我司 MateBook 销量全部关联不上
+    #（现网 D16 87 行、MateBook 14 58 行、D14 29 行；竞品 PC 667 行同因）。
+    # SKU 串就是型号名、没有配置信息时 category1 为空（型号级），不把型号名当配置。
+    if industry in ("pc", "iot"):
+        out["category1"] = body if body and body != core else ""
     return out
 
 
