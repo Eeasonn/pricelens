@@ -4,6 +4,8 @@ import { buildFilterChanges, buildFilterPatch } from '../agent-stable/core';
 import { parseFilterIntent } from '../agent-stable/intentFilter';
 import type { FilterPatch } from '../agent-stable';
 import { currentPricesByGroup } from '../dataModel/tierPrice';
+import { lowestPriceColorSku } from '../dataModel/aggregate';
+import { compareRomram, productHasDataInCountry } from './ProductCascader/tree';
 import { useAgent } from '../state/AgentContext';
 import { useFilters } from '../state/FiltersContext';
 import { usePage } from '../state/PageContext';
@@ -30,6 +32,7 @@ interface ProductHit {
   configOptions: Array<{ romram: string; skuId: string; color: string }>;
 }
 
+
 const normalize = (value: string): string => value.trim().toLocaleLowerCase();
 const compactSearch = (value: string): string => normalize(value).replace(/[\s_\-]+/g, '');
 
@@ -42,6 +45,9 @@ export function productHits(query: string, countryCode: string, industry: string
   const hits: ProductHit[] = [];
   for (const product of dimProduct) {
     if (product.industry !== industry || !product.countries.includes(countryCode)) continue;
+    // 2026-11-29 审计修复 P2-16：可用性走选品树同一判定（含 ZA 的已发布月度价口径）——
+    // 此前只看 countries，ZA 快搜命中 110 款、23 款根本不在选品树里，选中后有价点为 0
+    if (!productHasDataInCountry(product, countryCode)) continue;
     const haystack = compactSearch(`${product.brand} ${brandLabelOf(product.brand)} ${product.model_name} ${product.series} ${product.romram}`);
     if (q && !haystack.includes(q) && !queryTokens.every((token) => haystack.includes(token))) continue;
     const existing = grouped.get(product.model_id);
@@ -64,13 +70,20 @@ export function productHits(query: string, countryCode: string, industry: string
   }
   hits.push(...grouped.values());
   hits.forEach((hit) => {
-    hit.configOptions.sort((a, b) => a.romram.localeCompare(b.romram) || a.skuId.localeCompare(b.skuId));
+    // 2026-11-29 审计修复 P2-16：默认配置 / 颜色与选品树同口径——配置按容量序
+    // （compareRomram，与树同一比较器）取首个；颜色取该配置下折后价最低的
+    // （lowestPriceColorSku，= 树的 defaultColorSkuIds 首选），不在该配置颜色集里再回退。
+    // 此前按字符串序取首个配置 + 字母序首个颜色：同一条「默认」在两个入口指向不同配置
+    // 和颜色、价格线不同（Pura 90s Pro 快搜黑色 / 树橙色；14T Pro 快搜 12+1 TB / 树 12+512GB）。
+    hit.configOptions.sort((a, b) => compareRomram(a.romram, b.romram) || a.skuId.localeCompare(b.skuId));
     // The first option is deterministic and visible in the result row; the
     // user can choose another config before applying it to the dashboard.
     const defaultOption = hit.configOptions[0];
     if (defaultOption) {
+      const lowest = lowestPriceColorSku(hit.modelId, defaultOption.romram, countryCode);
+      const lowestOption = lowest ? hit.configOptions.find((option) => option.skuId === lowest) : undefined;
       hit.romram = defaultOption.romram;
-      hit.skuId = defaultOption.skuId;
+      hit.skuId = (lowestOption ?? defaultOption).skuId;
     }
   });
   return hits
