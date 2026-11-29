@@ -810,15 +810,20 @@ function applyUrlOverrides(base: FiltersState): FiltersState {
   // 先把数据层缺省国家切到链接指定国家（后续矩阵查询按它取分国对标）
   syncScopeRegistries(url.filters.countryCode ?? base.countryCode);
   if (url.filters.mains?.length) {
-    // URL 只声明主品结构；对比区尽量沿用持久化里同「型号×配置」卡的手动搭配
-    //（否则刷新/分享链接会清掉用户手动配好的对比）。restoreAutoOn 兜住「链接
-    // 直开、持久化里没有的华为主品卡」——自动匹配默认开（2026-11-26 Eason）。
+    // URL 只声明主品结构（有哪些卡、卡序、每张卡的主品型号 × 配置）；地址栏没声明的
+    // 字段（main 含取价口径与多版本、compares、auto、compareSources、excluded）一律
+    // 取持久化里同「型号×配置」的卡——否则刷新/分享链接会清掉用户手动配好的对比。
+    // 2026-11-29 审计修复 P1-2：此前只带回 compares / auto——compareSources / excluded
+    // 丢失后，华为主品卡被置为自动匹配开，并集只保留矩阵产出：手动 / 同档推荐项被删、
+    // 被移除的矩阵项复活；卡自己的 main（platform、多版本 skuIds）也被 URL 的新建空卡顶掉。
+    // restoreAutoOn 兜住「链接直开、持久化里没有的华为主品卡」——自动匹配默认开
+    //（2026-11-26 Eason）。
     const persistedByKey = new Map(
       base.mains.flatMap((c) => (c.main ? [[selKey(c.main), c] as const] : [])),
     );
     const merged = restoreAutoOn(url.filters.mains.map((card) => {
       const prev = card.main ? persistedByKey.get(selKey(card.main)) : undefined;
-      return prev ? { ...card, compares: prev.compares, auto: prev.auto } : card;
+      return prev ? { ...card, ...prev } : card;
     }));
     restored = {
       ...restored,
