@@ -919,7 +919,9 @@ export default function PlatformCompareView(props: {
         onChangeThreshold={props.onChangeThreshold}
         emptyHint={emptyHint}
       />
-      {/* 查看窗口毛刷：与主图共用同一窗口（页签切换不重置） */}
+      {/* 查看窗口毛刷：与主图共用同一窗口（页签切换不重置）。语义 = 查看窗口（只改图上
+          显示的时间段，不动筛选范围）——与主图合并态的筛选范围编辑器外观相同，文案按
+          semantics 区分（2026-11-29 审计修复 P2-28） */}
       {props.buckets.length > 0 && winSeries.length > 0 && (
         <XBrush
           buckets={props.buckets}
@@ -931,6 +933,7 @@ export default function PlatformCompareView(props: {
           granularity={state.granularity}
           onChange={props.onWindowChange}
           onAdjusting={props.onAdjusting}
+          semantics="window"
         />
       )}
       {/* 口径注（业务语） */}

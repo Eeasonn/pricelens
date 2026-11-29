@@ -233,6 +233,10 @@ export interface XBrushProps {
    *  旧语义「只调查看窗口不改筛选」随时间筛选单值化退役）。 */
   onChange: (s: number, e: number) => void;
   onAdjusting?: (v: boolean) => void;
+  /** 拖块语义（2026-11-29 审计修复 P2-28）：缺省 'filter' = 两手柄直接改筛选范围（最早 /
+   *  最晚时间）；'window' = 只改图上的查看窗口、不动筛选范围（多平台对比视图）。控件外观
+   *  相同、语义不同——可访问名与提示必须跟着区分，此前两处一字不差 */
+  semantics?: 'filter' | 'window';
 }
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
@@ -284,7 +288,7 @@ function useFontsReadyTick(): number {
 
 export default function XBrush(props: XBrushProps) {
   const {
-    buckets, s, e, lo, hi, plotLeft, granularity, onChange, onAdjusting,
+    buckets, s, e, lo, hi, plotLeft, granularity, onChange, onAdjusting, semantics = 'filter',
   } = props;
   const n = buckets.length;
   const trackRef = useRef<HTMLDivElement | null>(null);
@@ -294,6 +298,21 @@ export default function XBrush(props: XBrushProps) {
   const [widthRef, trackW] = useObservedWidth();
   const fontsTick = useFontsReadyTick(); // 字体就绪后让位判定重算一次
   if (n === 0) return null;
+  // 可访问名与提示随语义变化（P2-28）：筛选范围编辑器 = 最早 / 最晚时间；查看窗口编辑器 =
+  // 起点 / 终点，并写明不改变筛选范围
+  const texts = semantics === 'window'
+    ? {
+        panTitle: '拖动调整查看窗口：只改变图上显示的时间段，不改变筛选范围',
+        panLabel: '平移查看窗口',
+        startLabel: '查看窗口起点',
+        endLabel: '查看窗口终点',
+      }
+    : {
+        panTitle: '拖动调整时间范围：起点 = 最早时间，终点 = 最晚时间',
+        panLabel: '平移时间范围',
+        startLabel: '最早时间',
+        endLabel: '最晚时间',
+      };
 
   const pct = (i: number): number => ((i - lo) / Math.max(1, hi - lo + 1)) * 100;
   const tickPct = (i: number): number => ((i - lo + 0.5) / Math.max(1, hi - lo + 1)) * 100;
@@ -416,8 +435,8 @@ export default function XBrush(props: XBrushProps) {
       >
           <div style={{ position: 'absolute', left: 0, right: 0, top: 0, height: 28, borderRadius: 6, background: trackColors.rail, boxShadow: `inset 0 0 0 1px ${color.hairline}` }} />
           <div
-            title="拖动调整时间范围：起点 = 最早时间，终点 = 最晚时间"
-            aria-label="平移时间范围"
+            title={texts.panTitle}
+            aria-label={texts.panLabel}
             style={{
               position: 'absolute', left: `${pct(s)}%`, width: `${pct(e + 1) - pct(s)}%`, top: 0, height: 28,
               borderRadius: 6, background: panning ? trackColors.fillStrong : trackColors.fill,
@@ -449,7 +468,7 @@ export default function XBrush(props: XBrushProps) {
           })}
           <div
             style={{ ...handleStyle('start'), left: `${pct(s)}%` }} role="slider" tabIndex={0}
-            aria-label="最早时间" aria-valuemin={lo} aria-valuemax={Math.max(lo, e - MIN_WINDOW + 1)} aria-valuenow={s} aria-valuetext={rangeLabel(s)}
+            aria-label={texts.startLabel} aria-valuemin={lo} aria-valuemax={Math.max(lo, e - MIN_WINDOW + 1)} aria-valuenow={s} aria-valuetext={rangeLabel(s)}
             onKeyDown={(event) => {
               if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
               event.preventDefault();
@@ -462,7 +481,7 @@ export default function XBrush(props: XBrushProps) {
           </div>
           <div
             style={{ ...handleStyle('end'), left: `${pct(e + 1)}%` }} role="slider" tabIndex={0}
-            aria-label="最晚时间" aria-valuemin={Math.min(hi, s + MIN_WINDOW - 1)} aria-valuemax={hi} aria-valuenow={e} aria-valuetext={rangeLabel(e)}
+            aria-label={texts.endLabel} aria-valuemin={Math.min(hi, s + MIN_WINDOW - 1)} aria-valuemax={hi} aria-valuenow={e} aria-valuetext={rangeLabel(e)}
             onKeyDown={(event) => {
               if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
               event.preventDefault();

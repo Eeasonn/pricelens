@@ -601,6 +601,18 @@ export default function PriceTrend(props: {
   // 合并/分图选择：会话态跨页保留（P1-5）——切页返回保持上次选择
   const [mergeView, setMergeView] = usePageViewState<boolean>('dashboard.mergeView', () => false);
   const splitActive = multiCards && !mergeView;
+  // 从多平台对比回到多产品对比（2026-11-29 审计修复 P2-28）：多平台对比的底部拖块改的是
+  // 查看窗口而不是筛选范围。主图是合并态时没有任何控件反映查看窗口——图停在收窄的时间段，
+  // 底下拖块却仍显示整段筛选范围。此时把查看窗口复位为整个筛选范围；分离态有面板时间轴
+  // 反映查看窗口，保留。布局 effect：回落在首帧绘制前完成，不露收窄图的一闪
+  const wasCompareTabRef = useRef(compareTab);
+  useLayoutEffect(() => {
+    const was = wasCompareTabRef.current;
+    wasCompareTabRef.current = compareTab;
+    if (was && !compareTab && !splitActive) commitWindowIds(null);
+    // splitActive 只在 compareTab 翻转的那一次读取；它单独变化（页内切合并 / 分图）不复位
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [compareTab]);
   // 分离模式一行可见面板数：按面板数量自适应，最多 3 个；不再提供手动 2/3 切换。
   const splitColumns = Math.min(3, Math.max(1, effMains.length));
   // 图例取消选中的系列不画线、不占名称带；Y 轴自适应随之收缩，图例与促销表仍保留全集。
