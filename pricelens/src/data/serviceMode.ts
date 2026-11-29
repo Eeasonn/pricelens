@@ -12,10 +12,16 @@
 // 模式下服务器中途出现也会自动切入）；所有 fetch 带超时纪律（探测/轮询 2.5s、
 // 启动拉包/镜像 4s、导入上传 5 分钟上限）；轮询幂等护栏；重建中（rebuilding）
 // 跳过基线对比，防止把「重建完成前的旧包」当成基线。
+// 2026-11-29 审计修复 P1-4：GET /api/pack 的三种结果分开报（取到 / 503 重建中 /
+// 无包 / 请求失败）——此前非 2xx 与异常一律折叠成 null，服务器一重建就被当成「没包」，
+// 整段会话静默回落内置旧数据。重建中改为轮询 ping 等它完成再取包（1s 一拍、上限 90s）；
+// 启动时没取到服务器包的会话由看门狗在服务器包就绪后刷新一次。
 // ============================================================
 
 let serviceModeDetected: boolean | null = null;
 let watcherStarted = false;
+/** 启动时没取到服务器包而回落本机数据的原因（P1-4）——配置页「数据来源」文案据此区分 */
+let serverPackFallback: ServerPackFallbackReason | null = null;
 
 const fetchWithTimeout = async (url: string, ms: number, init?: RequestInit): Promise<Response> => {
   const controller = new AbortController();
@@ -51,15 +57,99 @@ export function isServiceMode(): boolean {
   return serviceModeDetected === true;
 }
 
-/** 服务器最新 v2 包（服务模式启动装载用）；无包/失败 = null（回落 IndexedDB/内置） */
-export async function fetchServerPack(): Promise<unknown | null> {
+/** /api/ping 的响应（服务器状态一拍） */
+interface PingInfo {
+  ok?: unknown;
+  hasPack?: unknown;
+  rebuilding?: unknown;
+  lastRebuildError?: unknown;
+  meta?: { generatedAt?: string } | null;
+}
+
+const fetchPing = async (): Promise<PingInfo | null> => {
+  try {
+    const res = await fetchWithTimeout('/api/ping', 2500);
+    if (!res.ok) return null;
+    return (await res.json()) as PingInfo;
+  } catch {
+    return null; // 服务器不可达 / 超时 / 响应不是 JSON
+  }
+};
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 服务器包的三种结果（2026-11-29 审计修复 P1-4） */
+export type ServerPackResult =
+  | { ok: true; pack: unknown }
+  | { ok: false; reason: 'rebuilding' } // 503：服务器正在重新派生，等它完成再取就有
+  | { ok: false; reason: 'none' } // 404：服务器尚无数据包
+  | { ok: false; reason: 'error' }; // 请求失败 / 其它状态码 / 响应不是 JSON
+
+export type ServerPackFallbackReason = Exclude<ServerPackResult, { ok: true }>['reason'];
+
+/** 服务器最新 v2 包（服务模式启动装载用）。取不到时不折叠成 null，带原因返回——
+ *  「重建中」要等、「无包 / 失败」才回落，两者的后续动作完全不同 */
+export async function fetchServerPack(): Promise<ServerPackResult> {
   try {
     const res = await fetchWithTimeout('/api/pack', 4000);
-    if (!res.ok) return null;
-    return (await res.json()) as unknown;
+    if (res.status === 503) return { ok: false, reason: 'rebuilding' };
+    if (!res.ok) return { ok: false, reason: res.status === 404 ? 'none' : 'error' };
+    return { ok: true, pack: await res.json() };
   } catch {
-    return null;
+    return { ok: false, reason: 'error' };
   }
+}
+
+/** 等服务器重建的上限 / 轮询间隔（现网全量派生实测约 15 s；首启冷盘留足余量） */
+const SERVER_PACK_WAIT_MS = 90000;
+const SERVER_PACK_POLL_MS = 1000;
+
+/** 服务器重建中（/api/pack 503）时等它完成再取包，期间不回落（2026-11-29 审计修复 P1-4）。
+ *  「改完 data/ 文件 → 切到浏览器刷新」是内部部署的标准流程，刷新这一下自己就把重建
+ *  踢起来——此前紧跟的 GET /api/pack 拿到 503 被当成「服务器没包」，页面照常出图但是
+ *  内置旧数据（销量 0 行、SKU 集不同、无上一代），且服务器新配置已经镜像进来。
+ *  每 intervalMs 探一拍 ping，rebuilding 变 false 就重取；到上限仍没好 = 仍报 rebuilding，
+ *  由调用方回落（看门狗会在服务器包就绪后刷新一次）。提前结束的两种情形：
+ *   · 重建结束但服务器明确回「没有包」（首启数据坏了、又没有旧包）——再等也不会有；
+ *   · ping 连续 3 次失败（服务器挂了）——干等到上限只是白等。
+ *  onWait(true/false) 标记等待区间的起止，调用方据此给出不白屏的静态提示。 */
+export async function fetchServerPackWhenReady(
+  first: ServerPackResult,
+  opts: { intervalMs?: number; maxWaitMs?: number; onWait?: (waiting: boolean) => void } = {},
+): Promise<ServerPackResult> {
+  if (first.ok || first.reason !== 'rebuilding') return first;
+  const intervalMs = opts.intervalMs ?? SERVER_PACK_POLL_MS;
+  const deadline = Date.now() + (opts.maxWaitMs ?? SERVER_PACK_WAIT_MS);
+  opts.onWait?.(true);
+  try {
+    let pingFailures = 0;
+    for (;;) {
+      const info = await fetchPing();
+      if (info?.ok !== true) {
+        pingFailures += 1;
+        if (pingFailures >= 3) return { ok: false, reason: 'error' };
+      } else {
+        pingFailures = 0;
+        if (info.rebuilding !== true) {
+          const again = await fetchServerPack();
+          if (!('reason' in again) || again.reason !== 'rebuilding') return again; // 等到了 / 没包 / 失败
+        }
+      }
+      if (Date.now() >= deadline) return { ok: false, reason: 'rebuilding' };
+      await sleep(intervalMs);
+    }
+  } finally {
+    opts.onWait?.(false);
+  }
+}
+
+/** 记下 / 读出「启动时没取到服务器包」的原因：bootstrap 记，配置页「数据来源」读——
+ *  此前那里一律写「服务器尚无数据包」，重建中与请求失败时都是错的 */
+export function noteServerPackFallback(reason: ServerPackFallbackReason | null): void {
+  serverPackFallback = reason;
+}
+export function serverPackFallbackReason(): ServerPackFallbackReason | null {
+  return serverPackFallback;
 }
 
 /** 服务模式数据看门（2026-11-18 Eason「数据文件编辑完前端就变化」）：
@@ -69,7 +159,10 @@ export async function fetchServerPack(): Promise<unknown | null> {
  *    变化 → 刷新页面载新包。仅可见标签页轮询。
  *  - 离线模式（探测失败过）：持续重探——服务器中途启动/从挂死恢复时自动
  *    reload 切入服务模式（修复审计「探测负结果永久缓存 × 服务器恢复不可达」）。
- *  幂等：watcherStarted 护栏，重复调用只挂一个 interval。 */
+ *  幂等：watcherStarted 护栏，重复调用只挂一个 interval。
+ *  awaitingPack（2026-11-29 审计修复 P1-4）：启动时没取到服务器包而回落了本机数据的会话——
+ *  服务器包就绪（hasPack 且非重建中）后刷新一次载入。此前把就绪后第一拍的 generatedAt 直接
+ *  记成基线，整段会话停在旧数据上，直到用户再次手动刷新。 */
 /** 页面是否有打开的浮层（antd Modal/Drawer/Popover/Dropdown）——有则不自动
  *  reload（销毁进行中的预览/编辑），改顶栏横幅让用户点刷新（2026-11-18 审计
  *  挂账「reload 无用户协商」） */
@@ -89,14 +182,14 @@ function hasBlockingOverlay(): boolean {
   }
 }
 
-/** 顶栏刷新横幅（幂等）：「服务器数据已更新」+ 立即刷新按钮 */
-function showRefreshBanner(): void {
+/** 顶栏刷新横幅（幂等）：说明文案 + 立即刷新按钮 */
+function showRefreshBanner(message: string): void {
   if (document.getElementById('lpl-server-refresh-banner')) return;
   const bar = document.createElement('div');
   bar.id = 'lpl-server-refresh-banner';
   bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;gap:12px;padding:10px 16px;background:#1f3864;color:#fff;font-size:13px;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,0.25);';
   const text = document.createElement('span');
-  text.textContent = '服务器数据已更新（data/ 文件变更已重新派生）';
+  text.textContent = message;
   const btn = document.createElement('button');
   btn.textContent = '立即刷新';
   btn.style.cssText = 'padding:4px 14px;border:1px solid rgba(255,255,255,0.6);background:transparent;color:#fff;font-size:13px;border-radius:4px;cursor:pointer;';
@@ -105,21 +198,51 @@ function showRefreshBanner(): void {
   document.body.prepend(bar);
 }
 
-export function watchServerPack(baselineGeneratedAt: string | null, intervalMs = 15000): void {
+/** 「等服务器包就绪」触发的自动刷新计数（sessionStorage：跨刷新保留、关页签即清）：刷新后
+ *  仍取不到包时会反复重载——连续两轮就不再自动刷，改横幅让用户决定 */
+const AWAIT_RELOADS_KEY = 'lpl3.serverPackAwaitReloads';
+const AWAIT_RELOADS_LIMIT = 2;
+
+function noteAwaitReload(): boolean {
+  try {
+    const done = Number(window.sessionStorage.getItem(AWAIT_RELOADS_KEY) ?? 0);
+    if (done >= AWAIT_RELOADS_LIMIT) return false;
+    window.sessionStorage.setItem(AWAIT_RELOADS_KEY, String(done + 1));
+  } catch {
+    /* 存储不可用：不限次 */
+  }
+  return true;
+}
+
+function clearAwaitReloads(): void {
+  try {
+    window.sessionStorage.removeItem(AWAIT_RELOADS_KEY);
+  } catch {
+    /* 存储不可用 */
+  }
+}
+
+export function watchServerPack(
+  baselineGeneratedAt: string | null,
+  opts: { intervalMs?: number; awaitingPack?: boolean } = {},
+): void {
   if (typeof window === 'undefined' || watcherStarted) return;
   watcherStarted = true;
   let lastGen: string | null = baselineGeneratedAt ?? null;
+  let awaiting = opts.awaitingPack === true;
+  if (!awaiting && lastGen != null) clearAwaitReloads(); // 本会话已装载服务器包：自动刷新计数归零
+  const refresh = (message: string, counted: boolean): void => {
+    // 浮层打开中不强制 reload（销毁进行中的预览/编辑）→ 横幅协商；
+    // counted = 这一类刷新有次数上限，超限同样改横幅
+    if (hasBlockingOverlay()) showRefreshBanner(message);
+    else if (counted && !noteAwaitReload()) {
+      showRefreshBanner(`服务器数据已就绪，但本页已自动刷新 ${AWAIT_RELOADS_LIMIT} 次仍未载入——请点击刷新；若仍然如此，请检查本机 PriceAgent 服务器`);
+    } else window.location.reload();
+  };
   const poll = async (): Promise<void> => {
     if (document.visibilityState !== 'visible') return;
     try {
-      const res = await fetchWithTimeout('/api/ping', 2500);
-      if (!res.ok) return;
-      const info = (await res.json()) as {
-        ok?: unknown;
-        hasPack?: unknown;
-        rebuilding?: unknown;
-        meta?: { generatedAt?: string } | null;
-      };
+      const info = await fetchPing();
       if (info?.ok !== true) return;
       if (serviceModeDetected !== true) {
         // 离线模式自愈：服务器出现了（有数据源即值得切入服务模式）→ 重载
@@ -128,20 +251,24 @@ export function watchServerPack(baselineGeneratedAt: string | null, intervalMs =
       }
       if (info.rebuilding === true) return; // 后台重建中：等完成，不比对旧包
       if (info.hasPack !== true) return;
+      if (awaiting) {
+        // 启动未取到服务器包 → 现在就绪了：刷新一次载入，再把这一拍记成基线
+        awaiting = false;
+        lastGen = info.meta?.generatedAt ?? null;
+        refresh('服务器数据包已就绪，刷新后载入', true);
+        return;
+      }
       const gen = info.meta?.generatedAt ?? '';
       if (!gen) return;
       if (lastGen == null) {
         lastGen = gen; // 未传基线（兜底）：首拍建立基线
         return;
       }
-      if (gen !== lastGen) {
-        if (hasBlockingOverlay()) showRefreshBanner(); // 浮层打开中：横幅协商，不打断
-        else window.location.reload();
-      }
+      if (gen !== lastGen) refresh('服务器数据已更新（data/ 文件变更已重新派生）', false);
     } catch {
       // 服务器暂不可达：静默，下拍再试
     }
   };
-  window.setInterval(poll, intervalMs);
+  window.setInterval(poll, opts.intervalMs ?? 15000);
   void poll();
 }

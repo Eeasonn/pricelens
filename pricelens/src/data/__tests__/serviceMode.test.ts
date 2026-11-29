@@ -55,23 +55,37 @@ describe('服务模式探测（detectServiceMode / isServiceMode）', () => {
   });
 });
 
-describe('服务器包拉取（fetchServerPack）', () => {
+describe('服务器包拉取（fetchServerPack）——三态', () => {
+  // 2026-11-29 审计修复 P1-4：此前非 2xx 与异常一律折叠成 null，「重建中」「无包」
+  // 「请求失败」不分——契约改为带原因的判别联合，三种结果各自钉住。
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it('200 → 返回包对象', async () => {
+  it('200 → { ok: true, pack }', async () => {
     const pack = { kind: 'pricelens-data-pack', v: 2 };
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => pack })));
-    expect(await fetchServerPack()).toEqual(pack);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => pack })));
+    expect(await fetchServerPack()).toEqual({ ok: true, pack });
   });
 
-  it('404（服务器尚无数据包）→ null；fetch 抛错 → null', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, json: async () => ({ error: 'no pack' }) })));
-    expect(await fetchServerPack()).toBeNull();
+  it('404（服务器尚无数据包）→ { ok: false, reason: "none" }', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404, json: async () => ({ error: 'no pack' }) })));
+    expect(await fetchServerPack()).toEqual({ ok: false, reason: 'none' });
+  });
+
+  it('503（服务器重建中）→ { ok: false, reason: "rebuilding" }——不得与「无包」混淆', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503, json: async () => ({ error: '数据文件重建中' }) })));
+    expect(await fetchServerPack()).toEqual({ ok: false, reason: 'rebuilding' });
+  });
+
+  it('fetch 抛错 / 其它状态码 / 响应不是 JSON → { ok: false, reason: "error" }', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => {
       throw new TypeError('network down');
     }));
-    expect(await fetchServerPack()).toBeNull();
+    expect(await fetchServerPack()).toEqual({ ok: false, reason: 'error' });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) })));
+    expect(await fetchServerPack()).toEqual({ ok: false, reason: 'error' });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); } })));
+    expect(await fetchServerPack()).toEqual({ ok: false, reason: 'error' });
   });
 });

@@ -13,7 +13,7 @@
 // ============================================================
 import { applyDataPack } from './index';
 import { clearDataPack, loadDataPack } from './dataPackStore';
-import { detectServiceMode, fetchServerPack, watchServerPack } from './serviceMode';
+import { detectServiceMode, fetchServerPack, fetchServerPackWhenReady, noteServerPackFallback, watchServerPack } from './serviceMode';
 import { LPL } from '../state/lplKeys';
 
 /** 服务模式配置镜像（WP-D）：启动时 GET /api/config → 写入 localStorage 同名键
@@ -26,6 +26,8 @@ import { LPL } from '../state/lplKeys';
  *  时落 LPL3.config.syncPending，启动时重发——离线/瞬断期间导入的配置不再
  *  被服务器旧配置静默覆盖丢失）。 */
 const SYNC_PENDING_KEY = 'LPL3.config.syncPending';
+/** 启动重发待发配置的超时（2026-11-29 审计修复 P2-3） */
+const RESEND_TIMEOUT_MS = 30000;
 
 async function mirrorServerConfig(): Promise<Array<[string, string | null]> | null> {
   const store = typeof localStorage !== 'undefined' ? localStorage : null;
@@ -33,16 +35,28 @@ async function mirrorServerConfig(): Promise<Array<[string, string | null]> | nu
   // 待发队列先行：上次同步失败的配置快照重发（成功才清；服务器仍不可达则保留）
   const pending = store.getItem(SYNC_PENDING_KEY);
   if (pending) {
+    // 2026-11-29 审计修复 P2-3：重发带 30s 超时。POST /api/config 会让服务器同步重派生
+    // （现网实测 15 s）——此前这一步没有超时，服务器一旦不回执，启动就永远卡在这里白屏。
+    // 超时 = 请求早已送达、只是派生还没完：视为「服务器已接收并在派生」，清掉待发键继续
+    // 启动（服务器派生完 generatedAt 一变，看门狗会刷新载入）。只有网络错误 / 错误回执
+    // （服务器不可达、没收到）才保留待发键，下次启动再试。
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), RESEND_TIMEOUT_MS);
+    let accepted = false;
     try {
       const res = await fetch('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: pending,
+        signal: controller.signal,
       });
-      if (res.ok) store.removeItem(SYNC_PENDING_KEY);
+      accepted = res.ok;
     } catch {
-      /* 服务器仍不可达：保留待发，下次启动再试 */
+      accepted = controller.signal.aborted;
+    } finally {
+      clearTimeout(timer);
     }
+    if (accepted) store.removeItem(SYNC_PENDING_KEY);
   }
   let cfg: Record<string, unknown> | null = null;
   try {
@@ -98,32 +112,59 @@ function restoreConfigSnapshot(snapshot: Array<[string, string | null]> | null):
   }
 }
 
+/** index.html 首屏静态占位的文字：等待服务器重建期间如实说明在等什么（App 尚未挂载，
+ *  不新增组件——改的是占位自己的文字；App 首次 render 会整体替换容器） */
+const BOOT_TEXT_SELECTOR = '.boot-text';
+const BOOT_TEXT_LOADING = '正在载入价格数据…';
+const BOOT_TEXT_WAITING = '服务器数据更新中，正在等待重新派生…';
+
+function setBootWaiting(waiting: boolean): void {
+  const el = typeof document !== 'undefined' ? document.querySelector<HTMLElement>(BOOT_TEXT_SELECTOR) : null;
+  if (el) el.textContent = waiting ? BOOT_TEXT_WAITING : BOOT_TEXT_LOADING;
+}
+
 export async function applyPersistedDataPack(): Promise<void> {
+  // 启动时没取到服务器包而回落：记下原因，配置页「数据来源」据此如实区分（P1-4）
+  let awaitingServerPack = false;
   if (await detectServiceMode()) {
     const snapshot = await mirrorServerConfig();
     try {
-      const serverPack = await fetchServerPack();
-      if (serverPack) {
-        const applied = applyDataPack(serverPack);
+      // 2026-11-29 审计修复 P1-4：/api/pack 三态。重建中（503）先轮询等它完成再取、期间
+      // 不回落——此前 503 与 404 / 异常一律折叠成 null，刷新页面自己踢起的重建被当成
+      // 「服务器没包」，整段会话静默使用内置旧数据（销量 0 行、SKU 集不同、无上一代）。
+      const first = await fetchServerPack();
+      const result = await fetchServerPackWhenReady(first, { onWait: setBootWaiting });
+      if (result.ok) {
+        const applied = applyDataPack(result.pack);
         if (applied.ok) {
           // 数据看门：data/ 文件夹被编辑 → 服务器自动重派生 → 刷新载新包；
           // 基线 = 已装载包的 generatedAt（堵「装载与首拍之间重建被吞」窗口）。
           // 应用失败回落 IndexedDB 时不挂看门（数据口径已错位，避免错误刷新）。
-          const gen = (serverPack as { generatedAt?: string })?.generatedAt ?? null;
+          const gen = (result.pack as { generatedAt?: string })?.generatedAt ?? null;
           watchServerPack(typeof gen === 'string' ? gen : null);
           return;
         }
         console.warn('[PriceLens 数据] 服务器数据包无效，回落本机持久化数据：', applied.error);
         restoreConfigSnapshot(snapshot); // 配置回滚到本地旧值（与旧包派生口径一致）
+      } else {
+        // 没取到服务器包（等重建超时 / 服务器尚无数据包 / 请求失败）：回落本机数据。配置
+        // 同样恢复到本地旧值——此前只有「取到包但 apply 失败」才恢复，这三种情形下服务器
+        // 的新配置已被镜像进来，与本机旧数据是混合态。回落后由看门狗等服务器包就绪再刷新。
+        console.warn('[PriceLens 数据] 未取到服务器数据包，回落本机持久化数据：', result.reason);
+        restoreConfigSnapshot(snapshot);
+        noteServerPackFallback(result.reason);
+        awaitingServerPack = true;
       }
     } catch (error) {
       console.warn('[PriceLens 数据] 服务器数据包读取失败，回落本机持久化数据：', error);
       restoreConfigSnapshot(snapshot);
+      noteServerPackFallback('error');
+      awaitingServerPack = true;
     }
   }
   // 离线模式：挂离线自愈看门（服务器中途出现自动切入服务模式）——但拿到的是
   // 本地数据基线，传 null 让首拍建立基线
-  watchServerPack(null);
+  watchServerPack(null, { awaitingPack: awaitingServerPack });
   try {
     const pack = await loadDataPack();
     if (!pack) return;
