@@ -386,7 +386,11 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
  * 某国某产业的默认勾选：
  * - 主分析 = 产品竞品矩阵该国该产业首个有数型号（dim_region.default_own_models），
  *   取其首个配置（配置名升序，须在该国有数据）的最低价颜色成卡；
- *   矩阵未覆盖的国家回退该国该产业首个华为型号
+ *   矩阵未覆盖的国家回退该国该产业首个华为型号。
+ *   2026-11-29 审计修复 P1-8：首选型号在该国默认平台池内没有任何有价配置时（MX / 手机：
+ *   首选 Pura 90s Pro Max 只在 Amazon、Liverpool 有价），按维表顺序取「首个在默认平台池
+ *   内有价的我司型号 × 配置」，不再直接落空态。取价口径不放宽——仍只在默认平台池内找，
+ *   该国默认平台下全无价（TR / 手机）维持空态。
  * - 对比区 = 该主品配置的分国对标（groupsFromBenchmark，主竞品在前）
  */
 function computeDataDefaults(countryCode: string, industry: Industry, financingType: FinancingType | null = null, financingTerms: FinancingTerm[] = []): Partial<FiltersState> {
@@ -395,28 +399,44 @@ function computeDataDefaults(countryCode: string, industry: Industry, financingT
   const region = dimRegion.find((r) => r.country_code === countryCode);
   const preferred = region?.default_own_models[industry];
   const inCountry = (p: (typeof dimProduct)[number]) => p.is_own && p.industry === industry && productHasDataInCountry(p, countryCode, financingType, financingTerms);
-  let candidates = preferred ? dimProduct.filter((p) => p.model_id === preferred && inCountry(p)) : [];
-  if (!candidates.length) candidates = dimProduct.filter(inCountry);
-  if (!candidates.length) return { mains: [] };
-  const modelId = modelIdOf(candidates[0]);
-  const romrams = [...new Set(candidates.filter((p) => p.model_id === modelId).map((p) => p.romram))].sort();
-  for (const romram of romrams) {
+  /** 型号 × 配置在默认口径下取得到代表色 = 成默认卡，否则 null（ZA 走月度事实） */
+  const cardOf = (modelId: string, romram: string): MainProduct | null => {
     const skuId = countryCode === 'ZA'
-      ? candidates.find((p) => p.model_id === modelId && p.romram === romram && factPriceMonthly.some((row) => row.sku_id === p.sku_id
+      ? dimProduct.find((p) => p.model_id === modelId && p.romram === romram && factPriceMonthly.some((row) => row.sku_id === p.sku_id
         && row.review_status === 'PASS'
         && row.price_local != null
         && (financingType == null || (financingType === 'prepaid'
           ? row.price_type === 'prepaid'
           : row.price_type === 'installment' && (financingTerms.length === 0 || (row.term_months != null && financingTerms.includes(row.term_months)))))))?.sku_id ?? null
       : lowestPriceColorSku(modelId, romram, countryCode);
-    if (!skuId) continue;
+    if (!skuId) return null;
     const config: ProductSelection = { modelId, romram, skuIds: [skuId] };
     // 默认卡 = 匹配竞品开（与默认视图「对比自动匹配开」的既有语义一致；
     // 华为主品矩阵未覆盖时对比区为空、开关保持开着随矩阵更新跟随）。
     // 对比区与自动匹配路径同源（autoComparesFor：剔主品自身组、卡配额收口），
     // 不再直接取矩阵行——矩阵含主品自身组时会主品/对比重复占线
-    const mains: MainProduct[] = [{ id: newCardId(), main: config, compares: autoComparesFor({ id: '', main: config, compares: [] }), auto: true }];
-    return { mains };
+    return { id: newCardId(), main: config, compares: autoComparesFor({ id: '', main: config, compares: [] }), auto: true };
+  };
+  /** 型号的配置名升序逐一试取，第一个在默认口径下有价的配置成卡 */
+  const firstPricedCardOf = (modelId: string, pool: (typeof dimProduct)[number][]): MainProduct | null => {
+    const romrams = [...new Set(pool.filter((p) => p.model_id === modelId).map((p) => p.romram))].sort();
+    for (const romram of romrams) {
+      const card = cardOf(modelId, romram);
+      if (card) return card;
+    }
+    return null;
+  };
+  const preferredRows = preferred ? dimProduct.filter((p) => p.model_id === preferred && inCountry(p)) : [];
+  if (preferredRows.length) {
+    const card = firstPricedCardOf(modelIdOf(preferredRows[0]), preferredRows);
+    if (card) return { mains: [card] };
+  }
+  // 首选型号无有价配置（或矩阵未覆盖该国该产业）→ 按维表顺序找首个有价的我司型号
+  const others = dimProduct.filter((p) => p.model_id !== preferred && inCountry(p));
+  if (!others.length) return { mains: [] };
+  for (const modelId of [...new Set(others.map(modelIdOf))]) {
+    const card = firstPricedCardOf(modelId, others);
+    if (card) return { mains: [card] };
   }
   return { mains: [] };
 }
