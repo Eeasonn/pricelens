@@ -109,29 +109,52 @@ def cat_key(industry, c1, c2, c3=""):
     else:
         k1 = _s(c1)
     k2 = _inch(c2) if industry == "tablet" else ""
-    k3 = _cat3_key(c3) if industry == "tablet" else ""
+    k3 = _cat3_declared(c3) if industry == "tablet" else ""
     return (k1, k2, k3)
 
 
-def _cat3_key(c3, empty=""):
-    """玻璃类型归一键：人工表的「纳米玻璃」「Nano-Texture Glass」「nano texture」同键。
-    empty = 入参为空时的返回值——cat3_of_spec（从规格串解析）把「没写」当 Normal（既有语义：
-    无柔光标记 = 普通玻璃）；cat_key（匹配表行）把空保持为空（该维度未声明）。"""
+def _cat3_canonical(c3):
+    """玻璃类型 → 三态规范值（Normal / PaperMatte / Nano）；空或不认识返回 None。
+    人工表的「纳米玻璃」「Nano-Texture Glass」「nano texture」同键。"""
     t = str(c3 or "").strip()
     if not t:
-        return empty
-    # 已是规范值（offer 侧解析结果 / 人工表按规范值填写）：原样认，别再把 "Nano" 当成「不认识 → Normal」
-    if t.casefold() == CAT3_NANO.casefold():
-        return CAT3_NANO
-    if t.casefold() == CAT3_MATTE.casefold():
-        return CAT3_MATTE
-    if t.casefold() == CAT3_NORMAL.casefold():
-        return CAT3_NORMAL
+        return None
+    # 已是规范值（offer 侧解析结果 / 人工表按规范值填写）：原样认，别再把 "Nano" 当成「不认识」
+    for canon in (CAT3_NANO, CAT3_MATTE, CAT3_NORMAL):
+        if t.casefold() == canon.casefold():
+            return canon
     if _RE_NANO.search(t):
         return CAT3_NANO
     if _RE_MATTE.search(t):
         return CAT3_MATTE
-    return CAT3_NORMAL
+    return None
+
+
+def _cat3_key(c3, empty=""):
+    """从规格串解析玻璃类型用的键：没写标记 = 普通玻璃（既有语义），所以不认识的值也按
+    普通玻璃——规格串里本来就只可能出现「有 / 没有柔光或纳米标记」。empty = 入参为空时的返回值。"""
+    k = _cat3_canonical(c3)
+    if k is not None:
+        return k
+    return empty if not str(c3 or "").strip() else CAT3_NORMAL
+
+
+def glass3_unrecognized_of(c3):
+    """匹配表行声明了一个不认识的玻璃类型时返回原文，否则 None（诊断用）。"""
+    t = str(c3 or "").strip()
+    return t if t and _cat3_canonical(t) is None else None
+
+
+def _cat3_declared(c3):
+    """匹配表行**声明**的玻璃类型 → 键：空 = 未声明；认识的归一成三态规范值；不认识的非空值
+    保留原文（加前缀保证与任何规范值都不等）——offer 侧 / PSI 解析侧只会产出三态规范值，
+    保留原文 = 永远对不上（与三态引入之前一致），不静默当成普通玻璃挂到普通 SKU 上。
+    独立评审 m19：此前不认识的值一律归 Normal，正是 P2-36 要修的那类错的另一个入口。"""
+    t = str(c3 or "").strip()
+    if not t:
+        return ""
+    k = _cat3_canonical(t)
+    return k if k is not None else "!" + t.casefold()
 
 
 def cat3_of_spec(text):
@@ -390,6 +413,15 @@ def derive_fact_sales(psi_rows, psi_sku_rows, match_rows):
     diag = collections.Counter(  # 计数键全部预置为 0：前端 / 导出不需判键是否存在
         psiIn=0, psiMatched=0, psiUnmatchedModel=0, psiUnmatchedCountry=0, psiUnmatchedConfig=0,
         psiConfigMismatch=0, psiAmbiguous=0, psiUnparsed=0, psiNoPeriod=0, psiNonPositiveQty=0)
+    # 匹配表里不认识的玻璃类型（独立评审 m19）：这些行的销量关联永远对不上，列出来供待处理清单用
+    unknown_glass = collections.Counter()
+    for r in match_rows or []:
+        if ip.jnum(r.get("is_active")) != 0 and (r.get("model_id") or "").strip() and industry_of(r.get("category")) == "tablet":
+            bad = glass3_unrecognized_of(r.get("category3"))
+            if bad:
+                unknown_glass[bad] += 1
+    diag["glassUnrecognized"] = sum(unknown_glass.values())
+    diag["glassUnrecognizedValues"] = sorted(unknown_glass)
     for s in psi_rows or []:
         if s.get("qty") is None:
             continue
