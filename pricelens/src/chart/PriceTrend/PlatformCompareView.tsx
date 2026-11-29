@@ -50,8 +50,14 @@ import {
 } from './helpers';
 import { buildPromoBands, type LineShapeChoice, type PromoBand } from './chartModel';
 
-/** 店铺线色板（低饱和六色，原多平台比价弹窗色板沿用；超出循环取色） */
-const PLATFORM_PALETTE = ['#4c78a8', '#c78a4b', '#6f9e6a', '#a878a8', '#9d755d', '#4fa3a5'];
+/** 店铺线色板（低饱和，原多平台比价弹窗六色沿用；超出循环取色）。
+ *  2026-11-29 审计修复 P2-26：TR 有 7 个平台（内置包里 PL 也是），六色时第 7 条线与第 1 条
+ *  同色——补深红、金黄两色，与原六色的 OKLab 色差都不小于原六色彼此之间的最小色差
+ *  （0.081）；前六色逐位不变。 */
+export const PLATFORM_PALETTE = ['#4c78a8', '#c78a4b', '#6f9e6a', '#a878a8', '#9d755d', '#4fa3a5', '#a84c58', '#c9ad4e'];
+
+/** 第 i 条店铺线的颜色（折线与 chip 色条同源） */
+export const platformColorOf = (i: number): string => PLATFORM_PALETTE[i % PLATFORM_PALETTE.length];
 
 /** 取数异常占位（第一百八十五轮，外部 UX 审计）：异常 ≠ 空态——主句 + 副句，
  *  样式沿用 Chart 空态居中排版（灰字），与「暂无数据」明确区分 */
@@ -642,7 +648,7 @@ export default function PlatformCompareView(props: {
         ...s,
         key: shops[i].id,
         label: shopLabelOf(shops[i]),
-        color: PLATFORM_PALETTE[i % PLATFORM_PALETTE.length],
+        color: platformColorOf(i),
       })),
       failed,
     };
@@ -772,7 +778,7 @@ export default function PlatformCompareView(props: {
                   color: off ? color.mute : color.body,
                 }}
               >
-                <i aria-hidden style={{ width: 12, height: 3, borderRadius: 2, background: PLATFORM_PALETTE[i % PLATFORM_PALETTE.length], flexShrink: 0 }} />
+                <i aria-hidden style={{ width: 12, height: 3, borderRadius: 2, background: platformColorOf(i), flexShrink: 0 }} />
                 <span style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis' }}>{shopLabelOf(sh)}</span>
                 {/* 整条无数据 = 只标「无数据」（第一百七十四轮，Eason：短划线去掉）；
                     有数据但所选时间窗内无价 = 仍以「—」占位 */}
