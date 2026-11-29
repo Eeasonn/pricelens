@@ -129,7 +129,7 @@ export function buildInsights(
         const g1 = (c1 - b1) / b1;
         const name = nameOf(s);
         const input = `${bl(buckets[i0])}：${name} ${money(c0)} ${cur}，${baseName} ${money(b0)} ${cur}；${bl(buckets[i1])}：${name} ${money(c1)} ${cur}，${baseName} ${money(b1)} ${cur}`;
-        const filter = `可见区间 ${rangeText}；只取双方均有折后价的 ${both.length} 期（剔除缺价与已隔离异常点，不插值），取其首末两期`;
+        const filter = `可见区间 ${rangeText}；只取双方均有折后价的 ${both.length} 期（剔除缺价，不插值），取其首末两期`;
         const formula = '价差 = (对比折后价 − 基准折后价) ÷ 基准折后价';
         const crossed = (g0 > EPS && g1 < -EPS) || (g0 < -EPS && g1 > EPS);
         const common = {
@@ -213,7 +213,7 @@ export function buildInsights(
           bucketId: buckets[lastIdx].id,
           evidence: [
             { step: '输入', text: `${name} 的周度折后价序列（与表内「近4周环比」同一上游计算，锚定当前窗口末周 ${bl(buckets[n - 1])}）` },
-            { step: '筛选', text: '按周取值（月 / 季视图同样按周）；缺价周与已隔离异常点不进均值' },
+            { step: '筛选', text: '按周取值（月 / 季视图同样按周）；缺价周不进均值' },
             { step: '公式', text: '近 4 周折后价均值 ÷ 上一段 4 周折后价均值 − 1；|值| ≥ 5% 触发' },
             { step: '舍入', text: ROUNDING(cur) },
             { step: '输出', text: `近 4 周环比 ${fmtPct(change)}` },
@@ -241,7 +241,7 @@ export function buildInsights(
           bucketId: firstMissing.id,
           evidence: [
             { step: '输入', text: `${name} 在可见区间的折后价；缺价期：${sample || '无'}` },
-            { step: '筛选', text: `可见区间 ${rangeText}；缺价与已隔离异常点记为无价，不插值` },
+            { step: '筛选', text: `可见区间 ${rangeText}；缺价记为无价，不插值` },
             { step: '公式', text: '覆盖率 = 有价期数 ÷ 可见期数；低于 50% 触发' },
             { step: '舍入', text: '覆盖率按期数整数计数，不做舍入' },
             { step: '输出', text: `${priced.length}/${n}（${Math.round((priced.length / n) * 100)}%）` },
