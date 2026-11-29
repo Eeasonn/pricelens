@@ -763,6 +763,10 @@ UNIT_FIX_TOLERANCE = 0.12
 # 判「占位小值」的其它周数量下限：不足时既不改写也不剔除，保留原值
 UNIT_FIX_MIN_SIBLINGS = 3
 
+# 参考价聚合时判「虚高 / 占位划线价」的倍数（2026-11-29 审计修复 P2-34）：RRP ≥ 同 SKU 同国
+# 成交价中位的这个倍数 = 不可信，不进参考价。与前端 dataModel/currency.ts 判不可信 RRP 同阈值
+INFLATED_RRP_FACTOR = 3
+
 SIZE_IN_COLOR_RE = re.compile(r"(\d{2}(?:\.\d+)?)\s*mm", re.I)
 JUNK_COLORS = {"大", "小"}
 
@@ -1221,17 +1225,34 @@ def build_from_offers(offers, ctx):
 
     rrp_med = med_by(lambda r: r["modelId"], lambda r: r.get("rrpUsd"))
     prc_med = med_by(lambda r: r["modelId"], lambda r: r.get("priceUsd"))
+    # 2026-11-29 审计修复 P2-34：虚高 / 占位划线价不进参考价。参考价是「RRP 中位优先」，
+    # 而 RRP 取全渠道中位、没有占位判定——RRP ≥ 同 SKU 同国成交价中位 3 倍的事实行
+    #（现网 1,080 行、213 个 SKU）把 rrp_med 抬高，ref_price_usd 与 tier_code 随之失真
+    #（Watch X3 ref $2,427 对价格中位 $381；MY OPPO Find X10 rrp 99999、price 4999）。
+    # 相对口径（不是全 9 串——SAR 999 的 Watch GT 6 是真实定价）：与前端判「不可信 RRP」同一阈值。
+    # 只影响参考价与档位的聚合，事实行的 rrp 列不动。
+    sku_cc_price_med = med_by(lambda r: f"{r['skuId']}|{r['cc']}", lambda r: r.get("priceUsd"))
+
+    def rrp_trusted(r):
+        v = r.get("rrpUsd")
+        if v is None:
+            return False
+        m = sku_cc_price_med.get(f"{r['skuId']}|{r['cc']}")
+        return m is None or m <= 0 or v < INFLATED_RRP_FACTOR * m
+
+    rrp_med_trusted = med_by(lambda r: r["modelId"], lambda r: r.get("rrpUsd") if rrp_trusted(r) else None)
+    ref_cc_rrp_trusted = med_by(lambda r: f"{r['modelId']}|{r['cc']}", lambda r: r.get("rrpUsd") if rrp_trusted(r) else None)
+    # 该 SKU×国家所有 RRP 都不可信时没有可信中位：回落成交价中位（下面 ref_cc 的既有回退）
     ref_by_model = {}
-    for mid in set(rrp_med) | set(prc_med):
-        v = rrp_med.get(mid) or prc_med.get(mid)
+    for mid in set(rrp_med_trusted) | set(prc_med):
+        v = rrp_med_trusted.get(mid) or prc_med.get(mid)
         if v is not None:
             ref_by_model[mid] = v
 
-    ref_cc_rrp = med_by(lambda r: f"{r['modelId']}|{r['cc']}", lambda r: r.get("rrpUsd"))
     ref_cc_prc = med_by(lambda r: f"{r['modelId']}|{r['cc']}", lambda r: r.get("priceUsd"))
     ref_cc = {}
-    for mid_cc in set(ref_cc_rrp) | set(ref_cc_prc):
-        v = ref_cc_rrp.get(mid_cc) or ref_cc_prc.get(mid_cc)
+    for mid_cc in set(ref_cc_rrp_trusted) | set(ref_cc_prc):
+        v = ref_cc_rrp_trusted.get(mid_cc) or ref_cc_prc.get(mid_cc)
         if v is not None:
             ref_cc[mid_cc] = v
 
@@ -1327,6 +1348,9 @@ def build_from_offers(offers, ctx):
         "model_id": r["modelId"],
     } for r in sorted_rows]
     diag["rowsOut"] = len(fact_rows)
+
+    # 诊断：被判为虚高 / 占位、未进参考价的 RRP 行数（事实行本身不动）
+    diag["inflatedRrpRows"] = sum(1 for r in rows if r.get("rrpUsd") is not None and not rrp_trusted(r))
 
     dims = {
         "region": dim_region, "product": dim_product, "channel": dim_channel,
