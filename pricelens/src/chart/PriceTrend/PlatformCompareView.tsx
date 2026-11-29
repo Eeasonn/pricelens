@@ -908,6 +908,8 @@ export default function PlatformCompareView(props: {
         onPriceTypeToggle={props.onPriceTypeToggle}
         offersOn={props.offersOn}
         onOffersOn={props.onOffersOn}
+        // 促销徽章与主图同条件（2026-11-29 审计修复 P2-25：此前从不传，⋯ 里勾上后这个视图里不出现）
+        enableOffer={state.granularity === 'week' && props.offersOn}
         onChangeThreshold={props.onChangeThreshold}
         emptyHint={emptyHint}
       />

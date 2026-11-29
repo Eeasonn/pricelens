@@ -2181,6 +2181,7 @@ export default function Chart(props: ChartProps) {
                 onPromoBandsOn={commitPromoBandsOn}
                 offersOn={props.offersOn}
                 onOffersOn={props.onOffersOn}
+                offersAvailable={props.granularity === 'week'} // 促销徽章只在周粒度画（2026-11-29 审计修复 P2-25）
                 carryGapOn={props.carrySingleGap === true}
                 onCarryGapOn={props.onCarryGapOn}
                 changeThreshold={changeThreshold}

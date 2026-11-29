@@ -1638,6 +1638,7 @@ export default function PriceTrend(props: {
               onPromoBandsOn={setPromoBandsOn}
               offersOn={offersOn}
               onOffersOn={setOffersOn}
+              offersAvailable={state.granularity === 'week'} // 月 / 季粒度不画促销徽章：菜单项禁用（2026-11-29 审计修复 P2-25）
               carryGapOn={carryGapOn}
               onCarryGapOn={setCarryGapOn}
               changeThreshold={changeThreshold}

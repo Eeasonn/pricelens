@@ -114,6 +114,10 @@ export interface ChartToolbarProps {
   onPromoBandsOn?: (v: boolean) => void;
   offersOn?: boolean;
   onOffersOn?: (v: boolean) => void;
+  /** 促销权益在当前图上能否生效（2026-11-29 审计修复 P2-25）：促销徽章标在周级价格点上，
+   *  月 / 季粒度不画。false = 菜单项禁用并注明「仅周粒度」、不显示为勾选、⋯ 不亮蓝点；
+   *  开关状态原样保留，回到周粒度继续生效。缺省 = 可生效（既有调用方零变化） */
+  offersAvailable?: boolean;
   changeThreshold?: number | null;
   onChangeThreshold?: (v: number | null) => void;
   // ---- 第196轮整改5（量层，Eason）：「量」开关 = 组框首位，默认关、视觉同组框
@@ -262,6 +266,9 @@ export default function ChartToolbar(props: ChartToolbarProps) {
   // 大促档期 / 促销权益（2026-11-26 Eason：销毛率收进去，大促权益放出来；2026-11-28 Eason：
   // 大促档期/促销权益作为次要信息收回 ⋯ 菜单，组框只剩「量」）
   const showPromo = props.onPromoBandsOn != null && props.onOffersOn != null;
+  // 促销权益的生效态 = 开着 且 当前图能画（月 / 季粒度画不了）：勾选显示与 ⋯ 蓝点都看它
+  const offersAvailable = props.offersAvailable !== false;
+  const offersEffective = props.offersOn === true && offersAvailable;
   const showMarks = props.onChangeThreshold != null;
   const showMargin = props.onMarginOn != null;
   const showCarry = props.onCarryGapOn != null;
@@ -286,7 +293,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
   ].filter((item): item is string => item != null);
   // 收进 ⋯ 的项离开默认值，或标注开关打开 = 按钮右上角蓝点
   const secondaryActive =
-    (showPromo && (props.promoBandsOn === true || props.offersOn === true)) ||
+    (showPromo && (props.promoBandsOn === true || offersEffective)) ||
     (showCarry && props.carryGapOn === true) ||
     (props.onPriceTypeToggle != null && props.priceTypes != null && (!props.priceTypes.discounted || props.priceTypes.rrp)) ||
     (props.onTipMode != null && props.tipMode === 'discount') ||
@@ -509,9 +516,19 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                     <Checkbox checked={props.promoBandsOn} onChange={(e) => props.onPromoBandsOn!(e.target.checked)}>
                       <span style={{ fontSize: 12 }}>大促档期</span>
                     </Checkbox>
-                    <Checkbox checked={props.offersOn} onChange={(e) => props.onOffersOn!(e.target.checked)}>
-                      <span style={{ fontSize: 12 }}>促销权益</span>
-                    </Checkbox>
+                    {offersAvailable ? (
+                      <Checkbox checked={offersEffective} onChange={(e) => props.onOffersOn!(e.target.checked)}>
+                        <span style={{ fontSize: 12 }}>促销权益</span>
+                      </Checkbox>
+                    ) : (
+                      // 画不了的粒度（月 / 季）：禁用 + 说明，不让人勾了一个没反应的开关
+                      <div>
+                        <Checkbox checked={false} disabled>
+                          <span style={{ fontSize: 12 }}>促销权益</span>
+                        </Checkbox>
+                        <div style={{ fontSize: 11, color: color.mute, marginTop: 3, lineHeight: '16px' }}>仅周粒度：促销权益标在周级价格点上</div>
+                      </div>
+                    )}
                   </>
                 )}
                 {/* 销毛率（2026-11-26 Eason：从工具行组框收进 ⋯）——控件外形与原先组框
