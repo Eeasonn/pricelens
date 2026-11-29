@@ -26,6 +26,8 @@ API（前端 vite dev proxy 与生产同源相对路径共用）：
   POST /api/datapack/reset  → 清空服务端数据（回到 web 前端内置兜底数据）；源文件先移进
                              data/backup-reset-<YYYYMMDD-HHMMSS>/，返回 { ok, backupDir, removed }
 静态：GET / 与 /assets… → web/ 下文件。
+写接口（POST）校验来源（2026-11-29 审计修复 P2-5）：带 Origin 且既非回环也非同源、或
+  Sec-Fetch-Site: cross-site → 403；curl / 本机脚本不带 Origin 照常。见 _post_origin_rejected。
 """
 import csv
 import time
@@ -403,6 +405,35 @@ def _write_json(path, obj):
     _write_with_retry(path, writer)
 
 
+_LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
+def _post_origin_rejected(headers):
+    """写接口的来源校验（2026-11-29 审计修复 P2-5）。服务器只绑 127.0.0.1，但浏览器里打开的
+    任意网页都能向本机端口发请求：带 JSON 头的跨站 POST 会被预检拦下（OPTIONS 回 501），
+    text/plain / 表单提交不预检、直达处理函数——POST /api/datapack/reset 空请求体就能删光
+    服务器数据，/api/agent/providers 能把 Agent 服务商地址改成任意外部地址。浏览器禁止脚本
+    伪造 Origin 与 Sec-Fetch-Site，认这两个头就够（不依赖登录门——那是界面级门禁）：
+      · Sec-Fetch-Site: cross-site → 拒；
+      · 带 Origin 且「主机:端口」既不是回环（localhost / 127.0.0.1 / ::1），也不等于本请求
+        的 Host → 拒（Origin: null 这类不透明来源同样落在这一条）；
+      · 不带 Origin（curl / 本机脚本 / 计划任务）→ 照常。
+    Vite dev 代理下页面的 Origin 是 localhost:517x = 回环，不受影响。只拦 POST，读接口不设防。"""
+    if (headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
+        return True
+    origin = (headers.get("Origin") or "").strip()
+    if not origin:
+        return False
+    try:
+        parts = urlparse(origin)
+    except ValueError:
+        return True
+    host = (parts.hostname or "").lower()
+    if host in _LOOPBACK_HOSTS:
+        return False
+    return (parts.netloc or "").lower() != (headers.get("Host") or "").strip().lower()
+
+
 def _pack_meta():
     pack = _read_json(LATEST_PACK_PATH)
     if not pack:
@@ -466,6 +497,10 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- API ----------
     def _api(self, method):
         path = urlparse(self.path).path
+        # 写接口来源校验（2026-11-29 审计修复 P2-5）——必须排在 /api/agent/* 之前：服务商地址
+        # （baseUrl / apiKey）同样是写接口
+        if method == "POST" and _post_origin_rejected(self.headers):
+            return self._send_json({"error": "已拒绝跨站写请求：本机服务器的写接口只接受同源或本机来源"}, 403)
         # Agent 模型服务（2026-11-26）：本机服务器自带模型网关，端点见 agent_gateway.py；
         # 未知子路径返回 None，落到下方的通用 404
         if path.startswith("/api/agent/") and agent_gateway.handle(self, method, path) is not None:

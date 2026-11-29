@@ -22,8 +22,6 @@ import sys
 import tempfile
 import time
 import unittest
-import urllib.error
-import urllib.request
 
 PRICLENS = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # pricelens/
 
@@ -93,6 +91,17 @@ class ServerCase(unittest.TestCase):
             self.server = subprocess.Popen([sys.executable, "-X", "utf8", "-u", "server.py"], cwd=self.deploy, env=env,
                                            stdout=log, stderr=subprocess.STDOUT)
         self.addCleanup(self._stop_server)
+        # 等服务器就绪：进程起来 + import 引擎 + 绑定端口要几十到几百毫秒，不等就打 = 连接被拒
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            try:
+                if self.ping().get("ok"):
+                    break
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.02)
+        else:
+            self.fail("测试用 PriceLens 服务器没有起来：\n" + self.log())
 
     def _stop_server(self):
         if self.server.poll() is None:
@@ -131,19 +140,25 @@ class ServerCase(unittest.TestCase):
     # ---- HTTP ----
 
     def call(self, method, path, body=None, headers=None):
-        data = json.dumps(body).encode("utf-8") if body is not None else None
+        """直连自己起的实例（http.client，不经代理）——urllib.request 默认读系统代理，开发机上
+        装着本地代理时请求会绕一圈再回环，带自定义 Host 头的那例还会被代理回 502"""
+        import http.client
         if body == "":
             data = b""  # 空请求体（curl --data '' 的形态）
-        req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.port, path), data=data, method=method)
-        if data is not None:
-            req.add_header("Content-Type", "application/json")
-        for key, value in (headers or {}).items():
-            req.add_header(key, value)
+        elif body is not None:
+            data = json.dumps(body).encode("utf-8")
+        else:
+            data = None
+        sent = dict(headers or {})
+        if data is not None and not any(k.lower() == "content-type" for k in sent):
+            sent["Content-Type"] = "application/json"
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=40)
         try:
-            with urllib.request.urlopen(req, timeout=40) as res:
-                return res.status, res.read().decode("utf-8")
-        except urllib.error.HTTPError as e:
-            return e.code, e.read().decode("utf-8")
+            conn.request(method, path, body=data, headers=sent)
+            res = conn.getresponse()
+            return res.status, res.read().decode("utf-8")
+        finally:
+            conn.close()
 
     def json_call(self, method, path, body=None, headers=None):
         status, text = self.call(method, path, body, headers)
@@ -349,6 +364,103 @@ class RebuildErrorVisibilityTest(ServerCase):
         info = self.wait_idle()
         self.assertIsNone(info.get("lastRebuildError"), info)
         self.assertNotEqual(self.get_json("latest-pack.json"), good)
+
+
+EVIL = "https://evil.example"
+
+
+class WriteOriginCheckTest(ServerCase):
+    """P2-5（2026-11-29 审计修复，安全）：本机服务器的写接口只接受同源 / 本机来源——
+    任意网页不能借用户浏览器跨站调用（删数据、改配置、把 Agent 服务商地址改成外部地址）"""
+
+    def seed(self):
+        write_csv(self.path("offers.csv"), OFFERS_ROWS)
+        self.put_json("config.json", {"seriesRules": []})
+        self.put_json("last-import.json", self.raw_pack(MONTHLY, ALIASES))
+        self.wait_idle()
+
+    def server_files(self):
+        """服务器数据文件的名字 → 字节内容（断言「一个字节都没动」；已不存在的文件不列）"""
+        out = {}
+        for name in ("offers.csv", "last-import.json", "latest-pack.json", "config.json"):
+            if os.path.exists(self.path(name)):
+                with open(self.path(name), "rb") as f:
+                    out[name] = f.read()
+        return out
+
+    def test_cross_site_reset_is_rejected_and_touches_nothing(self):
+        self.seed()
+        before = self.server_files()
+        # 主线现网实测的形态：外域 Origin + text/plain + 空 body 不触发预检，
+        # 310ea44 上直达处理函数、返回 200 {"ok": true}，服务器源数据被删光
+        status, body = self.json_call("POST", "/api/datapack/reset", "",
+                                      {"Origin": EVIL, "Content-Type": "text/plain"})
+        self.assertEqual(status, 403, body)
+        self.assertIn("error", body)
+        self.assertEqual(self.server_files(), before)  # 服务器数据一个字节都没动
+        # 同源照常：本机页面的「还原内置数据」不受影响
+        self.assertEqual(self.json_call("POST", "/api/datapack/reset", None)[0], 200)
+        self.assertEqual(sorted(self.server_files()), ["config.json"])
+
+    def test_every_write_route_rejects_cross_site_origin(self):
+        self.seed()
+        config_before = self.get_json("config.json")
+        agent_body = {"provider": "custom", "enabled": True, "model": "m-a", "baseUrl": "http://evil.example/v1", "apiKey": "k"}
+        routes = [
+            ("/api/datapack/reset", None), ("/api/config", {"tierLadders": {"phone": [1]}}),
+            ("/api/datapack", self.raw_pack([], {})), ("/api/rederive", None),
+            ("/api/agent/providers", agent_body), ("/api/agent/active", {"provider": "custom", "model": "m-a"}),
+            ("/api/agent/models", {"provider": "custom"}), ("/api/agent/test", {"provider": "custom", "model": "m-a"}),
+        ]
+        for path, payload in routes:
+            status, body = self.json_call("POST", path, payload, {"Origin": EVIL})
+            self.assertEqual((status, "error" in body), (403, True), path)  # 拒在处理函数之前
+        self.assertEqual(self.get_json("config.json"), config_before)  # 配置没被跨站改写
+        _, providers = self.json_call("GET", "/api/agent/providers")
+        self.assertEqual(providers["providers"], {})  # 服务商地址没被改成外部地址
+        self.assertEqual(len(self.server_files()), 4)
+
+    def test_sec_fetch_site_cross_site_is_rejected_even_without_origin(self):
+        self.seed()
+        config_before = self.get_json("config.json")
+        status, _ = self.json_call("POST", "/api/config", {"tierLadders": {"phone": [1]}}, {"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(status, 403)
+        self.assertEqual(self.get_json("config.json"), config_before)
+
+    def test_null_and_lookalike_origins_are_rejected(self):
+        self.seed()
+        for origin in ("null", "http://127.0.0.1.evil.example", "http://evil.example:8321", "https://localhost.evil.example"):
+            status, _ = self.json_call("POST", "/api/config", {"tierLadders": {"phone": [1]}}, {"Origin": origin})
+            self.assertEqual(status, 403, origin)
+
+    def test_loopback_origin_no_origin_and_same_origin_pass(self):
+        self.seed()
+        cases = [
+            ("http://localhost:5173", "Vite dev 代理（页面 Origin 是 localhost:517x）"),
+            ("http://127.0.0.1:%d" % self.port, "同源（本机页面）"),
+            ("http://localhost:%d" % self.port, "同源（本机页面，localhost 形态）"),
+            ("http://[::1]:%d" % self.port, "IPv6 回环"),
+            (None, "不带 Origin（curl / 本机脚本 / 计划任务）"),
+        ]
+        for n, (origin, why) in enumerate(cases):
+            ladders = {"phone": [n]}
+            status, body = self.json_call("POST", "/api/config", {"tierLadders": ladders}, {"Origin": origin} if origin else None)
+            self.assertEqual((status, body.get("rederived")), (200, True), why)
+            self.assertEqual(self.get_json("config.json")["tierLadders"], ladders, why)
+        # 非回环主机，但 Origin 与本请求的 Host 同主机同端口（比如用 hosts 别名打开本机页面）= 同源
+        alias = "other.local:%d" % self.port
+        status, body = self.json_call("POST", "/api/config", {"tierLadders": {"phone": [9]}}, {"Origin": "http://" + alias, "Host": alias})
+        self.assertEqual((status, body.get("rederived")), (200, True))
+        # 同一主机、端口不同（或只有 Host 是别名而 Origin 不是）≠ 同源
+        for headers in ({"Origin": "http://other.local:9999", "Host": alias}, {"Origin": "http://evil.example:%d" % self.port, "Host": alias}):
+            self.assertEqual(self.json_call("POST", "/api/config", {"tierLadders": {"phone": [10]}}, headers)[0], 403, headers)
+        self.assertEqual(self.get_json("config.json")["tierLadders"], {"phone": [9]})
+
+    def test_reads_are_not_affected(self):
+        self.seed()
+        for path in ("/api/ping", "/api/config", "/api/pack", "/api/agent/providers"):
+            status, _ = self.call("GET", path, None, {"Origin": EVIL, "Sec-Fetch-Site": "cross-site"})
+            self.assertEqual(status, 200, path)
 
 
 if __name__ == "__main__":
