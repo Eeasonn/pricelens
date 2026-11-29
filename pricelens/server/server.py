@@ -259,12 +259,27 @@ def maybe_rebuild():
             if built:
                 diag, pack_id = built
                 print(f"[pricelens-server] 数据文件变更已重派生（{diag.get('rowsOut')} 事实行，pack_id={pack_id}）")
-        except Exception:  # noqa: BLE001 —— 编辑坏档时保旧包、报完整栈
+            _clear_rebuild_error()
+        except Exception as e:  # noqa: BLE001 —— 编辑坏档时保旧包、报完整栈
             _mark_clean(snap)  # 坏档不无限重试；修好文件后源再变即重建
             traceback.print_exc()
+            _note_rebuild_error(e)
 
 
-REBUILDING = {"flag": False}
+REBUILDING = {"flag": False, "lastError": None, "lastErrorAt": None}
+
+
+def _note_rebuild_error(exc):
+    """记下一次失败的重建（2026-11-29 审计修复 P2-35）：/api/ping 原样暴露 lastRebuildError，
+    前端配置页据实提示——此前后台重建 except 后只往服务器窗口打栈，页面无提示地停在旧数据。
+    重建成功时由 _clear_rebuild_error 清掉。"""
+    REBUILDING["lastError"] = "%s: %s" % (type(exc).__name__, str(exc)[:300])
+    REBUILDING["lastErrorAt"] = _now_tag()
+
+
+def _clear_rebuild_error():
+    REBUILDING["lastError"] = None
+    REBUILDING["lastErrorAt"] = None
 
 
 def _rebuild_worker():
@@ -279,9 +294,11 @@ def _rebuild_worker():
             if built:
                 diag, pack_id = built
                 print(f"[pricelens-server] 数据文件变更已重派生（{diag.get('rowsOut')} 事实行，pack_id={pack_id}）")
-    except Exception:  # noqa: BLE001 —— 编辑坏档时保旧包、报完整栈
+            _clear_rebuild_error()  # 成功走完一次：上一轮的失败标志不再成立
+    except Exception as e:  # noqa: BLE001 —— 编辑坏档时保旧包、报完整栈
         _mark_clean(_snapshot())
         traceback.print_exc()
+        _note_rebuild_error(e)  # 先记错、再由 finally 放下 rebuilding 标志——前端轮询不会漏看
     finally:
         REBUILDING["flag"] = False
 
@@ -466,6 +483,9 @@ class Handler(BaseHTTPRequestHandler):
                                     "editableFolder": _offers_path() is not None,
                                     "rebuilding": rebuilding,
                                     "hasPack": os.path.exists(LATEST_PACK_PATH),
+                                    # 最近一次失败的后台重建（P2-35）；null = 没有失败的重建
+                                    "lastRebuildError": REBUILDING["lastError"],
+                                    "lastRebuildErrorAt": REBUILDING["lastErrorAt"],
                                     "meta": _pack_meta()})
         if method == "GET" and path == "/api/pack":
             if rebuilding:

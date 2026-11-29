@@ -323,5 +323,33 @@ class ResetBackupTest(ServerCase):
         self.assertEqual(sorted(n for n in os.listdir(self.data) if n.startswith("backup-reset-")), backups)
 
 
+class RebuildErrorVisibilityTest(ServerCase):
+    """P2-35（2026-11-29 审计修复，server.py 部分）：后台重建失败不能只在服务器窗口打一行栈——
+    页面会无提示地停在旧数据；/api/ping 必须如实暴露失败原因"""
+
+    def test_failed_background_rebuild_is_exposed_in_ping_and_old_pack_kept(self):
+        write_csv(self.path("offers.csv"), OFFERS_ROWS)
+        self.put_json("config.json", {})
+        self.assertIsNone(self.wait_idle().get("lastRebuildError"))  # 成功的重建不留错误
+        good = self.get_json("latest-pack.json")
+
+        write_csv(self.path("offers.csv"), [])  # 编辑坏档：offers.csv 被清到只剩表头
+        self.ping()  # 任何 API 请求发现文件夹变脏 → 踢起后台重建
+
+        info = self.wait_idle()
+        self.assertTrue(info["hasPack"])  # 保旧包：旧数据继续服务
+        self.assertIsInstance(info.get("lastRebuildError"), str, info)  # 310ea44：没有这个字段，失败被吞
+        self.assertIn("offers", info["lastRebuildError"])
+        self.assertEqual(self.get_json("latest-pack.json"), good)
+        self.assertEqual(self.call("GET", "/api/pack")[0], 200)
+
+        # 修好文件后源再变 → 重建成功 → 错误标志清掉，包已是新的
+        write_csv(self.path("offers.csv"), OFFERS_ROWS)
+        self.ping()
+        info = self.wait_idle()
+        self.assertIsNone(info.get("lastRebuildError"), info)
+        self.assertNotEqual(self.get_json("latest-pack.json"), good)
+
+
 if __name__ == "__main__":
     unittest.main()
