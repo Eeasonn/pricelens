@@ -231,5 +231,97 @@ class InheritedSegmentsTest(ServerCase):
         self.assertEqual((pack["monthly"], pack["salesProductAliases"]), (MONTHLY, ALIASES))
 
 
+SALES_HEADERS = ["country", "product", "product_sku", "category1", "category2", "category3", "period_id", "psi_type", "qty"]
+SALES_ROWS = [["AE", "AirPods 4", "", "", "", "", "202644", "simulated", "30"],
+              ["AE", "FreeClip 2", "", "", "", "", "202644", "simulated", "12"]]
+
+# reset 会清掉的服务器文件（server.py 的删除清单；config.json 不在其中）
+RESET_SOURCES = ["last-import.json", "latest-pack.json", "offers.csv", "sales.csv", "config_tables.xlsx"]
+
+
+class ResetBackupTest(ServerCase):
+    """P1-10（2026-11-29 审计修复）：服务模式「还原内置数据」动的是服务器源数据与权威配置表的
+    唯一副本——删除前必须先移进 data/backup-reset-<时间戳>/，并把清单如实回给前端"""
+
+    def seed(self):
+        """现网部署的数据形态：可编辑源 + 配置表 + 上传包 + 派生包 + SQLite"""
+        write_csv(self.path("offers.csv"), OFFERS_ROWS)
+        import csv
+        with open(self.path("sales.csv"), "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(SALES_HEADERS)
+            writer.writerows(SALES_ROWS)
+        self.put_json("config.json", {"seriesRules": []})
+        self.put_json("last-import.json", self.raw_pack(MONTHLY, ALIASES))
+        shutil.copy(os.path.join(PRICLENS, "server", "config_tables.template.xlsx"), self.path("config_tables.xlsx"))
+        info = self.wait_idle()  # 启动首拍把 data/ 构建成包 + 落库
+        self.assertTrue(info["hasPack"])
+        self.assertTrue(info["editableFolder"])
+
+    def db_counts(self):
+        sys.path.insert(0, os.path.join(PRICLENS, "server"))
+        import ingest_pack
+        conn = sqlite3.connect(self.path("pricelens.db"))
+        try:
+            return {t: conn.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0] for t in ingest_pack.TABLES}
+        finally:
+            conn.close()
+
+    def test_reset_moves_sources_into_backup_dir_and_reports_them(self):
+        self.seed()
+        self.assertGreater(sum(self.db_counts().values()), 0)  # 派生库里确实有数据
+
+        status, body = self.json_call("POST", "/api/datapack/reset", None)
+
+        self.assertEqual(status, 200)
+        self.assertTrue(body.get("ok"), body)
+        for name in RESET_SOURCES:
+            self.assertFalse(os.path.exists(self.path(name)), "%s 仍在 data/ 下" % name)  # 还原的本意：离开 data/
+        # 失败点（310ea44）：逐个 os.remove、无备份——整个部署目录里再无副本 = 不可逆删除
+        copies = {name: sum(1 for root, _, files in os.walk(self.deploy) if name in files) for name in RESET_SOURCES}
+        self.assertEqual(copies, {name: 1 for name in RESET_SOURCES}, "reset 后这些文件必须各留一份备份副本")
+        backup_dir = body.get("backupDir")
+        self.assertTrue(backup_dir and os.path.basename(backup_dir).startswith("backup-reset-"), body)
+        self.assertEqual(os.path.dirname(os.path.realpath(backup_dir)), os.path.realpath(self.data))  # data/ 之下
+        self.assertEqual(sorted(body.get("removed") or []), sorted(RESET_SOURCES))
+        for name in RESET_SOURCES:
+            self.assertTrue(os.path.exists(os.path.join(backup_dir, name)), "%s 不在备份目录里" % name)
+        with open(os.path.join(backup_dir, "last-import.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["monthly"], MONTHLY)  # 备份的是完整原件（月度数据仍在）
+        self.assertTrue(os.path.exists(self.path("config.json")))  # 不在删除清单里：一直保留
+        # SQLite 清空照旧（可由源文件重建）
+        self.assertEqual(sum(self.db_counts().values()), 0)
+        info = self.ping()
+        self.assertEqual((info["editableFolder"], info["hasPack"]), (False, False))
+
+    def test_reset_also_backs_up_legacy_json_sources(self):
+        write_csv(self.path("offers.csv"), OFFERS_ROWS)
+        self.put_json("offers.json", [{"junk": 1}])
+        self.put_json("sales.json", [{"junk": 1}])
+        self.put_json("config.json", {})
+        self.wait_idle()
+
+        status, body = self.json_call("POST", "/api/datapack/reset", None)
+
+        self.assertEqual(status, 200)
+        # 启动首拍已按 offers.csv 生成派生包——它同样在移走清单里
+        self.assertEqual(sorted(body.get("removed") or []), ["latest-pack.json", "offers.csv", "offers.json", "sales.json"])
+        for name in ("latest-pack.json", "offers.csv", "offers.json", "sales.json"):
+            self.assertFalse(os.path.exists(self.path(name)))
+            self.assertTrue(os.path.exists(os.path.join(body["backupDir"], name)))
+
+    def test_reset_with_nothing_to_remove_makes_no_backup_dir(self):
+        write_csv(self.path("offers.csv"), OFFERS_ROWS)
+        self.wait_idle()
+        self.assertEqual(self.json_call("POST", "/api/datapack/reset", None)[0], 200)
+        backups = sorted(n for n in os.listdir(self.data) if n.startswith("backup-reset-"))
+        self.assertEqual(len(backups), 1)  # 第一次还原留下的备份
+
+        status, body = self.json_call("POST", "/api/datapack/reset", None)  # data/ 已空：第二次还原
+
+        self.assertEqual((status, body), (200, {"ok": True, "backupDir": None, "removed": []}))
+        self.assertEqual(sorted(n for n in os.listdir(self.data) if n.startswith("backup-reset-")), backups)
+
+
 if __name__ == "__main__":
     unittest.main()

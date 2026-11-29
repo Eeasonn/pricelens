@@ -23,7 +23,8 @@ API（前端 vite dev proxy 与生产同源相对路径共用）：
   POST /api/rederive        → 用上次导入的原包 + 当前 config 重跑派生
   GET  /api/config          → 服务端配置 JSON（前端启动镜像同步用）
   POST /api/config          → body = 配置 JSON（前端导入配置 xlsx 解析后 POST；触发重派生）
-  POST /api/datapack/reset  → 清空服务端数据（回到 web 前端内置兜底数据）
+  POST /api/datapack/reset  → 清空服务端数据（回到 web 前端内置兜底数据）；源文件先移进
+                             data/backup-reset-<YYYYMMDD-HHMMSS>/，返回 { ok, backupDir, removed }
 静态：GET / 与 /assets… → web/ 下文件。
 """
 import csv
@@ -31,6 +32,7 @@ import time
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import threading
@@ -326,6 +328,39 @@ def _read_json(path):
         return None
 
 
+# 「还原内置数据」会清掉的服务器文件（上传包 / 派生包 / 可编辑源 / 权威配置表；config.json 不在其中）
+_RESET_SOURCES = (LAST_IMPORT_PATH, LATEST_PACK_PATH, OFFERS_PATH, OFFERS_JSON,
+                  SALES_PATH, SALES_XLSX_PATH, SALES_JSON, CONFIG_TABLES_PATH)
+
+
+def _move_reset_sources_to_backup():
+    """「还原内置数据」前，把将被清掉的服务器源文件移进 data/backup-reset-<YYYYMMDD-HHMMSS>/
+    （2026-11-29 审计修复 P1-10）。这些文件是 offers / sales / 配置表 / 上传包 / 派生包在服务器上的
+    唯一副本——此前逐个 os.remove、无备份，确认框又只说「浏览器本机数据」，界面上一个「还原」
+    就不可逆。改成移走（不删除）：前端回落内置数据的效果不变，文件可在备份目录里原样找回。
+    返回 (备份目录绝对路径 | None, [已移走的文件名], 失败原因 | None)；没有可移的文件 =
+    (None, [], None)，不建空目录。"""
+    targets = [p for p in _RESET_SOURCES if os.path.exists(p)]
+    if not targets:
+        return None, [], None
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    name, n = "backup-reset-%s" % stamp, 1
+    while os.path.exists(os.path.join(DATA_DIR, name)):  # 同一秒内再次还原：加 -2 / -3 后缀，不覆盖上一份
+        n += 1
+        name = "backup-reset-%s-%d" % (stamp, n)
+    backup_dir = os.path.join(DATA_DIR, name)
+    os.makedirs(backup_dir)
+    moved, error = [], None
+    for p in targets:
+        try:
+            shutil.move(p, os.path.join(backup_dir, os.path.basename(p)))
+            moved.append(os.path.basename(p))
+        except OSError as e:  # 文件被占用（Excel 打开中）等：停在这里，已移走的都在备份目录里
+            error = "无法移走 %s（%s）" % (os.path.basename(p), e.strerror or e)
+            break
+    return backup_dir, moved, error
+
+
 def _write_with_retry(path, writer, attempts=3, delay=0.4):
     """原子写 + 重试（2026-11-18 审计挂账：Windows 上目标文件被 Excel 锁定时
     os.replace 抛 PermissionError——间隔重试 3 次，仍失败抛给调用方 500 兜底）"""
@@ -534,10 +569,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"error": f"配置 JSON 无效：{e}"}, 400)
         if method == "POST" and path == "/api/datapack/reset":
             with INGEST_LOCK, STATE_LOCK:
-                for p in (LAST_IMPORT_PATH, LATEST_PACK_PATH, OFFERS_PATH, OFFERS_JSON,
-                          SALES_PATH, SALES_XLSX_PATH, SALES_JSON, CONFIG_TABLES_PATH):
-                    if os.path.exists(p):
-                        os.remove(p)
+                # 2026-11-29 审计修复 P1-10：源文件先移进 data/backup-reset-<时间戳>/（可找回），
+                # 不再直接 os.remove；备份目录与移走清单如实回给前端，由确认框 / 成功提示转述
+                backup_dir, removed, move_error = _move_reset_sources_to_backup()
+                if move_error:
+                    return self._send_json({"error": "还原未完成：%s；已移走的文件在 %s，没有丢数据——"
+                                                     "请关闭正在打开这些文件的程序（如 Excel）后重试"
+                                            % (move_error, backup_dir)}, 500)
                 _mark_clean(_snapshot())
                 if os.path.exists(DB_PATH):
                     conn = sqlite3.connect(DB_PATH)
@@ -547,7 +585,7 @@ class Handler(BaseHTTPRequestHandler):
                         conn.commit()
                     finally:
                         conn.close()
-                return self._send_json({"ok": True})
+                return self._send_json({"ok": True, "backupDir": backup_dir, "removed": removed})
         return self._send_json({"error": f"未知 API：{method} {path}"}, 404)
 
     # ---------- 静态 ----------
