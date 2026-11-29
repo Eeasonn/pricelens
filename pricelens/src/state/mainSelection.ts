@@ -418,6 +418,14 @@ export function withMain(card: MainProduct, sel: ProductSelection): MainProduct 
   return !next.compares.length && isHuaweiModel(sel.modelId) ? withAutoOn(next) : next;
 }
 
+/** 模板编辑浮窗「换主品」的产品卡补丁（2026-11-29 审计修复 P2-14）：与主浮窗单点换主品
+ *  同一口径（withMain）。单独成函数是为了让测试钉住浮窗走的就是这条口径——此前浮窗内联成
+ *  `{ ...c, main }` + 只剔同组对比，保留 auto:true 与旧主品的矩阵竞品；模板加入看板走
+ *  setMains 不重算矩阵，卡片显示「匹配竞品已开」而对比区是别的产品的竞品。 */
+export function mainSwappedCardOf(card: MainProduct, sel: ProductSelection): MainProduct {
+  return withMain(card, sel);
+}
+
 /**
  * 批量换主品时首张新卡如何承接来源卡的对比区（2026-11-29 审计修复 P2-13）。
  * 产品选择浮窗「勾型号复选框」一次落多张卡：首张新卡替代来源卡，沿用它的对比区。

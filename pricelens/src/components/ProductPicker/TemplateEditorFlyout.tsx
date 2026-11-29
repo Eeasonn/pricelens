@@ -32,7 +32,7 @@ import BrandDot, { brandLabelOf } from '../BrandMark';
 import { useFilters } from '../../state/FiltersContext';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
-import { newCardId, remapSelection, selKey, withMain } from '../../state/mainSelection';
+import { mainSwappedCardOf, newCardId, remapSelection, selKey } from '../../state/mainSelection';
 import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import {
   AddPill,
@@ -422,15 +422,7 @@ function PairCard({
 
   const pickInCard = (ctx: EditorPickCtx, r: RomramNode): void => {
     if (ctx.kind === 'main') {
-      onPatchCard(ctx.cardId, (c) => {
-        const nextMain = buildSel(c.main, r);
-        // 2026-11-29 审计修复 P2-14：改走 withMain——此前只做 { ...c, main }（剔同组对比），
-        // 保留 auto:true 与旧主品的矩阵竞品；模板加入看板走 setMains 不重算矩阵，卡片显示
-        // 「匹配竞品已开」而对比区是别的产品的竞品，下一次矩阵重算后又变。withMain 带走手动
-        // 对比的来源登记、剔除与新主品同组的对比、按新主品是否华为重算自动匹配——与主浮窗
-        // 单点换主品同一口径。
-        return withMain(c, nextMain);
-      });
+      onPatchCard(ctx.cardId, (c) => mainSwappedCardOf(c, buildSel(c.main, r)));
       return;
     }
     if (ctx.kind === 'replace-compare') {
