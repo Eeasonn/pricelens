@@ -319,6 +319,9 @@ export interface PriceAdvantageResultCard {
   selectedSkuId?: string;
   filter: 'all' | 'advantage' | 'lagging';
   note: string;
+  /** 对比行桶的粒度（2026-11-29 审计修复 P2-20）：行 weekId / 回看补丁 / 文案三者同形。
+   *  缺省 = week（周桶与月桶 id 同为 6 位数字，无法从行反推，必须随卡片下发）。 */
+  granularity?: 'week' | 'month' | 'quarter';
   /** 判断边界（B1 固定结构）：对比覆盖口径与不推断因果的声明；缺省时 UI 不渲染该节。 */
   boundaries?: string[];
   actions?: AgentCardAction[];

@@ -99,6 +99,22 @@ function directionOf(gap: number): PriceAdvantageDirection {
  * the dashboard. The remote adapter may narrate this card, but it cannot
  * author or replace these rows.
  */
+/** 对比桶的粒度与中文单位（2026-11-29 审计修复 P2-20）：行桶 / 回看补丁 / 卡片文案三者同形——
+ *  此前 `weekId = bucketId` 而补丁恒写 `granularity: 'week'`，月 / 季粒度下范围是月桶 id
+ *  （如 202608–202610），落地时 normalizeWindow 把起止都钳到 0，回看只剩 1 周；文案也把
+ *  月均对比说成「周对齐」。周粒度下取值与此前逐字相同。 */
+const GRANULARITY_UNIT: Record<'week' | 'month' | 'quarter', string> = { week: '周', month: '月', quarter: '季' };
+
+function granularityOf(state: FiltersState): 'week' | 'month' | 'quarter' {
+  return state.granularity;
+}
+
+/** 步骤文案用的粒度单位：读卡片下发的粒度（周桶与月桶 id 同为 6 位数字，不能从行反推）；
+ *  旧卡没有该字段 = 周。 */
+function unitOfCard(card: PriceAdvantageResultCard): string {
+  return GRANULARITY_UNIT[card.granularity ?? 'week'];
+}
+
 export function calculatePriceAdvantage(state: FiltersState, contextFingerprint = ''): PriceAdvantageResultCard | null {
   // R5-M1 + R6-M1：取数前先把平台/店铺口径经 normalizePlatformScope 归一
   // （国家合法性；2026-11-14 店铺级恢复后 = lawful 透传，与
@@ -169,6 +185,7 @@ export function calculatePriceAdvantage(state: FiltersState, contextFingerprint 
   rows.sort((left, right) => right.weekId.localeCompare(left.weekId) || left.ownModelName.localeCompare(right.ownModelName) || left.competitorModelName.localeCompare(right.competitorModelName));
   const advantageCount = rows.filter((row) => row.direction === 'advantage').length;
   const laggingCount = rows.filter((row) => row.direction === 'lagging').length;
+  const unit = GRANULARITY_UNIT[granularityOf(state)];
   const target: AgentActionTarget = { page: 'dashboard', contextFingerprint };
   // R5：跨国自然语言查询（如在 AE 页问 RU 价格优势）的跳页动作必须携带该卡
   // 计算时的请求国家/范围，回看时切到请求国家再打开对应页，而不是跳回旧国家。
@@ -186,7 +203,7 @@ export function calculatePriceAdvantage(state: FiltersState, contextFingerprint 
     //（rows 已按周倒序）给真实周桶 + 周粒度；空结果回退原状态口径时保持原粒度
     // 与原桶（季粒度 2025Q1–2025Q2 的空卡回看不得变成 week + 2025Q1 的错配）。
     ...(rows.length
-      ? { granularity: 'week' as const, rangeStart: rows[rows.length - 1].weekId, rangeEnd: rows[0].weekId }
+      ? { granularity: granularityOf(state), rangeStart: rows[rows.length - 1].weekId, rangeEnd: rows[0].weekId }
       : { granularity: state.granularity, rangeStart: state.rangeStart, rangeEnd: state.rangeEnd }),
     adaptive: false,
     // R5-M1 + R6-M1：补丁平台 = 归一后的实际计算口径（不是原始 state.platform）
@@ -221,16 +238,17 @@ export function calculatePriceAdvantage(state: FiltersState, contextFingerprint 
     skuOptions: options,
     selectedSkuId: options[0]?.skuId,
     filter: 'all',
-    note: rows.length ? `按 ${state.countryCode} × 渠道 × 周对齐折后价；我司更低记为占优，数字来自本地确定性价格引擎。占优 ${advantageCount} 条，落后 ${laggingCount} 条。` : '当前国家、渠道和时间范围没有同时具备我司与竞品价格事实的周。',
+    granularity: granularityOf(state),
+    note: rows.length ? `按 ${state.countryCode} × 渠道 × ${unit}对齐折后价；我司更低记为占优，数字来自本地确定性价格引擎。占优 ${advantageCount} 条，落后 ${laggingCount} 条。` : `当前国家、渠道和时间范围没有同时具备我司与竞品价格事实的${unit}。`,
     boundaries: [
       // R5-M1：平台/店铺口径剔除必须透明（如「NOON 在R国没有渠道」），放在判断边界首位
       // R7-M1：Provider 提前归一时取落地 provenance（同一条展开说明）
       ...(provenanceNote ? [provenanceNote] : []),
-      '仅统计同一周内我司与竞品都有有效折后价的对比；缺价周不插值、不外推。',
+      `仅统计同一${unit}内我司与竞品都有有效折后价的对比；缺价${unit}不插值、不外推。`,
       '占优/落后只描述相对价位，不构成因果结论；促销与渠道快照需按证据逐条核对。',
     ],
     actions,
-    evidence: [{ id: 'price-advantage-facts', label: '价格事实', detail: `${rows.length} 条国家 × 渠道 × 周对比 · ${state.rangeStart}–${state.rangeEnd}`, source: '统一价格聚合引擎' }],
+    evidence: [{ id: 'price-advantage-facts', label: '价格事实', detail: `${rows.length} 条国家 × 渠道 × ${unit}对比 · ${state.rangeStart}–${state.rangeEnd}`, source: '统一价格聚合引擎' }],
     target,
   };
 }
@@ -247,7 +265,7 @@ export function priceAdvantageSteps(card: PriceAdvantageResultCard): AgentStep[]
   return [
     { id: 'advantage-intent', tool: 'catalog.resolve', label: '解析意图', status: 'success', detail: `${card.countryCode} · 价格优势`, durationMs: 18 },
     { id: 'advantage-read', tool: 'series.query', label: '读取价格', status: card.rows.length ? 'success' : 'warning', detail: `${card.rows.length} 条本地价格事实`, durationMs: 18 },
-    { id: 'advantage-calc', tool: 'series.compare', label: '计算优势', status: card.rows.length ? 'success' : 'warning', detail: '按国家 × 渠道 × 周对齐我司与竞品', durationMs: 18 },
+    { id: 'advantage-calc', tool: 'series.compare', label: '计算优势', status: card.rows.length ? 'success' : 'warning', detail: `按国家 × 渠道 × ${unitOfCard(card)}对齐我司与竞品`, durationMs: 18 },
     { id: 'advantage-conclusion', tool: 'view.preview', label: '生成结论', status: 'success', detail: '结果可筛选并定位回看板', durationMs: 18 },
   ];
 }
