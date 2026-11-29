@@ -67,10 +67,16 @@ export function lineageChainsOf(
   const byKey = new Map<string, ProductSelection>();
   for (const sel of sels) if (!byKey.has(selKey(sel))) byKey.set(selKey(sel), sel);
 
-  // 在册选择中「是别人上一代」的键集（maxBack 代传递闭包内）——链尖排除它们
-  const predecessorKeys = new Set<string>();
+  // 在册选择中「是别人有效上一代」的键集（maxBack 代传递闭包内）——链尖排除它们。
+  // 2026-11-29 审计待核 2：成环的映射不算上一代。此前只看「沿上一代方向 B 能否被走到」——
+  // 两两互指时 A 的闭包含 B、B 的闭包含 A，两边都被判成「别人的上一代」，链尖为空、
+  // 返回 []，两个在册选择在代际视图整体消失。现在逐对判定：Y 是 X 的有效上一代，当且仅当
+  // X 沿上一代方向走得到 Y、且 Y 走不回 X（两者不在同一个环上）。成环的对按「未登记
+  // 上一代」处理：环上每个在册选择各成一链。
+  const reach = new Map<string, Set<string>>(); // 在册键 → 沿上一代方向（maxBack 内）可达的键
   for (const sel of sels) {
-    const seen = new Set<string>([selKey(sel)]);
+    const origin = selKey(sel);
+    const seen = new Set<string>([origin]);
     let frontier: ProductSelection[] = [sel];
     for (let depth = 0; depth < maxBack && frontier.length; depth++) {
       const next: ProductSelection[] = [];
@@ -80,11 +86,27 @@ export function lineageChainsOf(
           const pk = selKey(prevSel);
           if (seen.has(pk)) continue;
           seen.add(pk);
-          if (byKey.has(pk)) predecessorKeys.add(pk);
           next.push(prevSel);
         }
       }
       frontier = next;
+    }
+    reach.set(origin, seen);
+  }
+  /** `Y>X`：在册 X 的直接上一代映射指向在册 Y，且这一对成环（Y 也走得到 X；含自环） */
+  const cyclicPrev = new Set<string>();
+  const predecessorKeys = new Set<string>();
+  for (const sel of sels) {
+    const key = selKey(sel);
+    for (const [pm, pr] of prevOf(sel.modelId, sel.romram)) {
+      const prevSel = resolveTargetSel(pm, pr) ?? { modelId: pm, romram: pr, skuIds: [] };
+      const pk = selKey(prevSel);
+      if (!byKey.has(pk)) continue; // 未在册的上一代：由回溯阶段解析拼接，不参与链尖判定
+      if (pk === key || reach.get(pk)?.has(key)) {
+        cyclicPrev.add(`${key}>${pk}`); // 自环 / 成环：不算有效上一代
+        continue;
+      }
+      predecessorKeys.add(pk);
     }
   }
 
@@ -111,6 +133,9 @@ export function lineageChainsOf(
         if (!prevSel) continue;
         const pk = selKey(prevSel);
         if (chainSoFar.some((s) => selKey(s) === pk)) continue; // 防环
+        // 2026-11-29 审计待核 2：成环的在册上一代关系按「未登记上一代」处理——否则下游的链
+        // 会绕环多拼一代（下游 → m-a → m-b），环上成员被这条链吞掉
+        if (byKey.has(pk) && cyclicPrev.has(`${selKey(head)}>${pk}`)) continue;
         prevs.push(prevSel);
       }
       if (!prevs.length) {
