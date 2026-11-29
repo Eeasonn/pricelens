@@ -84,6 +84,46 @@ function b64ToBytes(b64: string): Uint8Array {
 
 const round2 = (v: number): number => Math.round(v * 100) / 100;
 
+/** 索引列：必须是整数。null（NaN 经 JSON 落盘的形态）/ 1.5 / "0" 此前都能越过越界比较
+ *  （比较结果全为 false），落成 week_id / sku_id: undefined（2026-11-29 审计修复 P2-6） */
+const FACT_INDEX_COLS = ['w', 's', 'h', 'inst', 'promo', 'url', 'shot', 'seller'] as const;
+
+/** 价格列的合法取值：缺采（null）或非负有限数——负价 / 字符串此前原样放行进图 */
+const isPrice = (v: unknown): boolean => v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
+
+/** 报错里回显坏值：字符串带引号（"0" 与 0 分得清），字面 NaN 不显示成它的 JSON 形态 null */
+const shown = (v: unknown): string => (typeof v === 'number' && Number.isNaN(v) ? 'NaN' : String(JSON.stringify(v)));
+
+/** 维表行的最小形状校验（2026-11-29 审计修复 P2-6）：此前只查「是不是数组」——[null] /
+ *  行是数组 / 重复 id / 乱序时间都放行，置换后下游读字段即崩，而置换已经做了一半。
+ *  每一行都得是非数组对象；product.sku_id / channel.channel_id / time.week_id 必须是非空
+ *  字符串且唯一（它们是全站查表键）；dimTime 按 week_id 升序（图表按下标切桶的前提）。
+ *  返回 null = 通过。 */
+function validateDims(dims: PricelensDataPack['dims']): string | null {
+  for (const name of ['region', 'product', 'channel', 'time', 'fx', 'promo', 'benchmark'] as const) {
+    const rows = dims[name] as unknown as unknown[];
+    for (let i = 0; i < rows.length; i++) {
+      const row: unknown = rows[i];
+      if (row == null || typeof row !== 'object' || Array.isArray(row)) return `维表 ${name} 第 ${i + 1} 行不是对象`;
+    }
+  }
+  for (const [name, idKey] of [['product', 'sku_id'], ['channel', 'channel_id'], ['time', 'week_id']] as const) {
+    const rows = dims[name] as unknown as Record<string, unknown>[];
+    const seen = new Set<string>();
+    for (let i = 0; i < rows.length; i++) {
+      const id: unknown = rows[i][idKey];
+      if (typeof id !== 'string' || !id) return `维表 ${name} 第 ${i + 1} 行的 ${idKey} 为空或不是字符串`;
+      if (seen.has(id)) return `维表 ${name} 的 ${idKey} 重复：${id}`;
+      seen.add(id);
+    }
+  }
+  const weeks = dims.time.map((t) => t.week_id);
+  for (let i = 1; i < weeks.length; i++) {
+    if (weeks[i] < weeks[i - 1]) return `维表 time 未按 week_id 升序（第 ${i + 1} 行 ${weeks[i]} 排在 ${weeks[i - 1]} 之后）`;
+  }
+  return null;
+}
+
 /** 解码前的结构校验（2026-11-16 审视修复）：数据包是外部输入（配置页导入），
  *  「能解压」≠「结构完好」——列长错位会静默产出 undefined 行、fx≤0 会产出
  *  Infinity 价格直接进图。任何一条不满足即抛错，走 applyDataPack 的整体放弃。 */
@@ -103,11 +143,18 @@ function validateFactPack(pack: FactPack): void {
     if (!Array.isArray(col) || col.length !== n) fail(`列 ${key} 长度 (${col?.length}) 与行数 (${n}) 不一致`);
   }
   for (let i = 0; i < n; i++) {
+    // 索引先验整数，再做越界比较（2026-11-29 审计修复 P2-6）
+    for (const key of FACT_INDEX_COLS) {
+      const v = cols[key][i];
+      if (typeof v !== 'number' || !Number.isInteger(v)) fail(`行 ${i} 的 ${key} 索引不是整数（${shown(v)}）`);
+    }
     if (cols.w[i] < 0 || cols.w[i] >= weeks.length) fail(`行 ${i} 的周索引越界`);
     if (cols.s[i] < 0 || cols.s[i] >= skus.length) fail(`行 ${i} 的 SKU 索引越界`);
     if (cols.h[i] < 0 || cols.h[i] >= channels.length) fail(`行 ${i} 的渠道索引越界`);
     const fx = cols.fx[i];
     if (typeof fx !== 'number' || !Number.isFinite(fx) || fx <= 0) fail(`行 ${i} 的汇率非正数（会产生 Infinity 价格）`);
+    if (!isPrice(cols.rrp[i])) fail(`行 ${i} 的 rrp 价格为负数或不是有限数（${shown(cols.rrp[i])}）`);
+    if (!isPrice(cols.p[i])) fail(`行 ${i} 的 p 价格为负数或不是有限数（${shown(cols.p[i])}）`);
     if (cols.inst[i] < 0 || cols.inst[i] >= dict.inst.length
       || cols.promo[i] < 0 || cols.promo[i] >= dict.promo.length
       || cols.url[i] < 0 || cols.url[i] >= dict.url.length
@@ -449,6 +496,7 @@ function encodeFactPackB64(rows: FactPriceWeekly[]): string {
  *  prevGen 段随包整体置换（切包 / 还原 = 同步换成新包的映射；无段 = 空），
  *  prevGenTargetsFor 即时反映。 */
 export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['counts'] } | { ok: false; error: string } {
+  let counts: DataPackMeta['counts'];
   try {
     const p0 = pack as AnyPricelensDataPack | null;
     if (!p0 || typeof p0 !== 'object') return { ok: false, error: '不是有效的数据包文件' };
@@ -496,6 +544,9 @@ export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['
       if (!Array.isArray(value)) return { ok: false, error: `数据包缺少维表 ${key}` };
     }
     if (!dims.tier || typeof dims.tier !== 'object' || !dims.tier.ladders) return { ok: false, error: '数据包缺少维表 tier' };
+    // 维表行的最小形状校验（2026-11-29 审计修复 P2-6）：必须在任何置换之前
+    const dimsError = validateDims(dims);
+    if (dimsError) return { ok: false, error: dimsError };
     if (typeof p.factPackB64 !== 'string' || !p.factPackB64.trim()) return { ok: false, error: '数据包缺少事实包' };
     if (!Array.isArray(p.monthly)) return { ok: false, error: '数据包缺少月度事实' };
     const sales = p.v === 2 && Array.isArray(p.sales) ? p.sales : [];
@@ -510,6 +561,17 @@ export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['
         && marketDataProfileOf(row.country_code).sourceKind === 'operator-booklet-monthly'
         && row.review_status === 'PASS',
     );
+    // 销量归一排在置换之前（2026-11-29 审计修复 P2-6）：它原先排在维表 / 事实置换之后，
+    // 中途抛错 = 半套状态（新维表 + 旧事实），而 applyDataPack 已经回了 ok:false。
+    // 型号解析要用的是「包内」维表——与置换后的模块数组是同一批行对象，直接传包内数组等价。
+    // C3 国家别名字典（2026-11-18 显性化）注入 PSI 侧归一。
+    const resolvedSales = normalizeSalesRows(sales, {
+      regions: p.dims.region,
+      products: p.dims.product,
+      aliases: salesAliases,
+      countryAliases: readCountryAliases() ?? undefined,
+    });
+    // ---- 至此没有任何内存态改动；以下全是不会抛错的提交 ----
     replaceInPlace(dimRegion, p.dims.region);
     replaceInPlace(dimProduct, p.dims.product);
     replaceInPlace(dimChannel, p.dims.channel);
@@ -532,9 +594,6 @@ export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['
     }
     replaceInPlace(factPriceWeekly, weekly);
     replaceInPlace(factPriceMonthly, monthly);
-    // 销量：维表就位后归一解析（型号解析要用新 dimProduct），整体置换；
-    // C3 国家别名字典（2026-11-18 显性化）注入 PSI 侧归一
-    const resolvedSales = normalizeSalesRows(sales, { regions: dimRegion, products: dimProduct, aliases: salesAliases, countryAliases: readCountryAliases() ?? undefined });
     replaceInPlace(factSalesWeekly, resolvedSales.facts);
     currentFactPackB64 = p.factPackB64.trim();
     currentMonthlyRaw = p.monthly;
@@ -545,7 +604,7 @@ export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['
     rebuildFxIndex();
     rebuildProductIndex();
     setPrevGen(p.prevGen);
-    const counts: DataPackMeta['counts'] = {
+    counts = {
       factWeekly: factPriceWeekly.length,
       factMonthly: factPriceMonthly.length,
       factSales: factSalesWeekly.length,
@@ -565,12 +624,13 @@ export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['
       offersRows,
       offersDiag,
     };
-    // 下游模块级缓存（量价 volCache、树现价索引等）整包失效——与配置页保存同通道
-    if (typeof window !== 'undefined') window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
-    return { ok: true, counts };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
+  // 下游模块级缓存（量价 volCache、树现价索引等）整包失效——与配置页保存同通道。
+  // 排在置换提交之后、try 之外：监听方抛错不能把一次已经生效的应用报成失败
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
+  return { ok: true, counts };
 }
 
 /** 把当前内存态序列化为数据包（维表取活跃引用、事实包/月度/销量源行取当前生效
