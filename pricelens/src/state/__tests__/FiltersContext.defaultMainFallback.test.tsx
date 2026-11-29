@@ -134,6 +134,10 @@ describe('2026-11-29 审计修复 P1-8 · 首选型号在默认平台池内无�
         const main = state.mains[0].main!;
         expect(selKey(main), `${cc}/${industry} 的默认主品`).toBe(expected);
         expect(state.mains[0].auto).toBe(true);
+        // 默认主品的维表行必须属于该国（任何国家的默认卡都不得落在未在该国在架的颜色行上）
+        for (const skuId of main.skuIds) {
+          expect(dimProduct.find((p) => p.sku_id === skuId)?.countries.includes(cc), `${cc}/${industry} 默认主品 SKU ${skuId} 应在该国维表行内`).toBe(true);
+        }
         // 主品在默认口径下有价点：周度国家 = 有真实价格事实的渠道与默认平台池有交集
         if (cc !== 'ZA') {
           const defaultPool = new Set(effectiveChannelIds(cc, null, main.modelId));

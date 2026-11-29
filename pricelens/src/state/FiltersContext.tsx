@@ -403,10 +403,11 @@ function computeDataDefaults(countryCode: string, industry: Industry, financingT
   const region = dimRegion.find((r) => r.country_code === countryCode);
   const preferred = region?.default_own_models[industry];
   const inCountry = (p: (typeof dimProduct)[number]) => p.is_own && p.industry === industry && productHasDataInCountry(p, countryCode, financingType, financingTerms);
-  /** 型号 × 配置在默认口径下取得到代表色 = 成默认卡，否则 null（ZA 走月度事实） */
+  /** 型号 × 配置在默认口径下取得到代表色 = 成默认卡，否则 null（ZA 走月度事实：只在
+   *  该国维表行内取色，与重构前「在国 + 有数据」候选行内查找等价） */
   const cardOf = (modelId: string, romram: string): MainProduct | null => {
     const skuId = countryCode === 'ZA'
-      ? dimProduct.find((p) => p.model_id === modelId && p.romram === romram && factPriceMonthly.some((row) => row.sku_id === p.sku_id
+      ? dimProduct.find((p) => p.model_id === modelId && p.romram === romram && p.countries.includes(countryCode) && factPriceMonthly.some((row) => row.sku_id === p.sku_id
         && row.review_status === 'PASS'
         && row.price_local != null
         && (financingType == null || (financingType === 'prepaid'
