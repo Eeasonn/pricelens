@@ -358,12 +358,17 @@ export default function PriceTrend(props: {
   }, [panelWinsGran, state.granularity, setPanelWins, setPanelWinsGran]);
   // 查看窗口跨粒度自愈（2026-11-01 审查 P1）：粒度戳与当前粒度对不上（用户在别的
   // 页面换了粒度再回来）→ 旧桶 id 被新粒度字符串序兜底错读——复位为整个筛选范围。
-  // 用布局 effect：回落在首帧绘制前完成，不露错位的一闪
+  // 用布局 effect：回落在首帧绘制前完成，不露错位的一闪。
+  // 仅挂载期判定一次（2026-11-29 审计修复回归时发现）：挂载后的粒度变化走上方 §6.5 的
+  // 换算（保持时间跨度）并盖新戳；此前依赖是全量的，页内切粒度时本 effect 与换算 effect 在
+  // 同一次提交里先后执行——本 effect 拿到的还是旧闭包里的戳，随即把刚换算好的窗口复位成
+  // 整段（真机：收窄到 W43–W46 后切月粒度，窗口变回整个范围）。量价页 P2-27 同一做法
   useLayoutEffect(() => {
     if (windowIdsGran === state.granularity) return;
     setWindowIdsRaw(null);
     setWindowIdsGran(state.granularity);
-  }, [windowIdsGran, state.granularity, setWindowIdsRaw, setWindowIdsGran]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ---- 取数：useFilters().state → SeriesQuery → buildSeries（§7.3 唯一口径） ----
   // 按数据全集取数（内存小数据集，成本可忽略）：跨度/自适应范围、窗口边缘续接
