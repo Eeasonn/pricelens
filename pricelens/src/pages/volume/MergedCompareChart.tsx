@@ -4,14 +4,14 @@
 // 合并进同一张图，只改呈现不改数值（销量/价格由页面传入，与分离面板同源同窗口）。
 // - 销量 = 面积图（海平面）：每周销量点直连，线下方半透明品牌色面积（fill
 //   透明度 0.18，上缘 1.5px 同色加深细线）；多产品叠层非堆叠（互相透出）
-// - 价格 = 平滑折线：Catmull-Rom → 三次贝塞尔（与 CostBarChart 私有 smoothPath
-//   同款算法——该文件不在本组件改动域，故本地实现同款），品牌色 2.2px
+// - 价格 = 平滑折线：与分离面板主图同款的单调三次平滑（smoothPricePaths），品牌色
+//   2.2px；曲线不超出相邻数据点的值域（2026-11-29 审计修复 P2-32 起替换原 Catmull-Rom）
 // - 双轴：左 = 销量（页面级 nice 上限 + 上/中/0 三刻度，与经典模式同语言）；
 //   右 = 价格（查看窗口内自适应上下限 + 10% 余量，上/中/下三刻度）
 // - X 轴 = 全站日历周格式（axisTickPlan / shortBucketLabel 口径，周 = 2026W33，
 //   边界刻度加粗，年份独立第二行——与主图同一套刻度计划）
 // - 缺采纪律：null 不造 0——面积按非空连续段绘制（缺采周断开，不落 0）；
-//   价格线跳过缺采/已隔离点连续（跳点连续，不伪造数据点）
+//   价格线缺采两侧分段、缺口用虚线桥接（与主图一致，P2-32；不伪造数据点）
 // - hover：列高亮（canvasSoft2 列底衬，成本柱 focus 同语言）+ 列读值浮层
 //   （每产品 价格 · 销量，白卡 hairline 同语言，右缘左翻）；键盘 ←/→/Home/End
 //   切换观察列。focusIdx/onHover 传入 = 受控（页面联动明细卡），否则组件内部自持。
@@ -21,6 +21,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Granularity, SeriesPoint } from '../../dataModel/types';
 import { axisTickPlan, shortBucketLabel } from '../../chart/PriceTrend/helpers';
+import { buildSmoothPriceSegments } from '../../chart/PriceTrend/smoothPricePaths';
 import BrandDot from '../../components/BrandMark';
 import { color, font, formatPrice, radius, shadow } from '../../theme/tokens';
 
@@ -64,25 +65,6 @@ function darken(hex: string, f: number): string {
   if (h.length !== 6) return hex;
   const ch = (i: number): number => Math.round(parseInt(h.slice(i * 2, i * 2 + 2), 16) * (1 - f));
   return `rgb(${ch(0)}, ${ch(1)}, ${ch(2)})`;
-}
-
-/** Catmull-Rom → 三次贝塞尔平滑（CostBarChart smoothPath 同款实现） */
-function smoothPath(pts: Array<[number, number]>): string {
-  if (pts.length === 0) return '';
-  if (pts.length === 1) return `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
-  let d = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[Math.max(0, i - 1)];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[Math.min(pts.length - 1, i + 2)];
-    const c1x = p1[0] + (p2[0] - p0[0]) / 6;
-    const c1y = p1[1] + (p2[1] - p0[1]) / 6;
-    const c2x = p2[0] - (p3[0] - p1[0]) / 6;
-    const c2y = p2[1] - (p3[1] - p1[1]) / 6;
-    d += ` C${c1x.toFixed(1)} ${c1y.toFixed(1)} ${c2x.toFixed(1)} ${c2y.toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
-  }
-  return d;
 }
 
 export default function MergedCompareChart(props: {
@@ -251,26 +233,45 @@ export default function MergedCompareChart(props: {
               );
             });
           });
-          // 价格平滑线：跳过缺采点连续（跳点连续，不伪造数据点）
+          // 价格平滑线（2026-11-29 审计修复 P2-32）：与分离面板主图同款的单调三次平滑
+          // （smoothPricePaths：局部极值处切线归零，曲线不超出相邻数据点的值域）。此前用
+          // Catmull-Rom，急涨急跌处会过冲。缺采两侧分段：缺口用虚线桥接（主图同一语言），
+          // 不再被实线连过；连续数据仍是每个产品恰好一条实线
           const priceNodes: ReactNode[] = props.products.map((pr, pi) => {
-            const pts: Array<[number, number]> = [];
-            pr.points.forEach((pt, i) => {
-              if (pt.price != null) pts.push([cx(i), priceY(pt.price)]);
-            });
-            if (pts.length === 0) return null;
-            if (pts.length === 1) {
-              return <circle key={`price-${pi}`} cx={pts[0][0]} cy={pts[0][1]} r={2.5} fill={pr.color} />;
+            const validPts: Array<[number, number]> = [];
+            const segments = buildSmoothPriceSegments(
+              pr.points.map((pt, i) => {
+                const y = pt.price != null ? priceY(pt.price) : null;
+                if (y != null) validPts.push([cx(i), y]);
+                return { x: cx(i), y, missing: pt.missing };
+              }),
+            );
+            if (validPts.length === 0) return null;
+            if (segments.length === 0) {
+              // 没有可连的段（单点，或各点之间都被非缺采的空位隔开）：按孤立点画圆
+              return validPts.map(([x, y], k) => <circle key={`price-${pi}-${k}`} cx={x} cy={y} r={2.5} fill={pr.color} />);
             }
+            const solid = segments.filter((seg) => !seg.bridge).map((seg) => seg.d).join(' ');
+            const bridges = segments.filter((seg) => seg.bridge).map((seg) => seg.d).join(' ');
             return (
-              <path
-                key={`price-${pi}`}
-                d={smoothPath(pts)}
-                fill="none"
-                stroke={pr.color}
-                strokeWidth={PRICE_W}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
+              <>
+                {solid && (
+                  <path key={`price-${pi}`} d={solid} fill="none" stroke={pr.color} strokeWidth={PRICE_W} strokeLinecap="round" strokeLinejoin="round" />
+                )}
+                {bridges && (
+                  <path
+                    key={`price-gap-${pi}`}
+                    d={bridges}
+                    fill="none"
+                    stroke={pr.color}
+                    strokeWidth={PRICE_W}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray="4 4"
+                    opacity={0.9}
+                  />
+                )}
+              </>
             );
           });
 
