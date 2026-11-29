@@ -139,25 +139,46 @@ function antdEscLayerOpen(): boolean {
   );
 }
 
+/** 自管 Esc 的控件标记（2026-11-29 审计修复 P2-24）：控件自己响应 Escape（如还原草稿
+ *  再失焦）。useTopEscClose 对带此标记的目标让位——不拦事件、不抢焦点、不连带关层。
+ *  不能按「目标是输入框」一律让位：图例搜索 / 选品搜索框自己不处理 Esc，一律让位
+ *  就谁都不关（第一百九十轮修掉的死区会回来）。未标记的输入控件照常由本层关闭。 */
+export const ESC_SELF_ATTR = 'data-esc-self';
+
 /** 浮层 Esc 关闭：open 期间挂 document capture keydown。仅当自己是栈顶
- *  （最上层）才响应 Escape——焦点先归还触发器（captureFocusRestore，外点
- *  关闭等其他退出路径同样归还），再 onClose。供树级联浮层、颜色 chip、
- *  图表工具行浮层等内层 antd Popover 使用：这些弹层自身不响应 Esc，此前
- *  外层让位、内层不接，形成「谁都不关闭」的死区。 */
+ *  （最上层）才响应 Escape——焦点先归还触发器，再 onClose。供树级联浮层、
+ *  颜色 chip、图表工具行浮层等内层 antd Popover 使用：这些弹层自身不响应
+ *  Esc，此前外层让位、内层不接，形成「谁都不关闭」的死区。
+ *  例外：事件目标带 ESC_SELF_ATTR（控件自管 Esc）时不处理，让控件自己响应。 */
 export function useTopEscClose(open: boolean, onClose: () => void): void {
   const closeRef = useRef(onClose);
   useEffect(() => {
     closeRef.current = onClose;
   }, [onClose]);
+  // 焦点归还目标在 open 翻真时记下——渲染期读取，先于提交（写法 = React 文档「prop
+  // 变化时调整状态」的既定模式，提交前立即重渲染，不多一次提交）。此前在 effect 里记：
+  // 浮层内容自带 autoFocus（图例搜索框）时提交后焦点已在浮层内，记成了浮层内的控件，
+  // 关闭时它随之卸载，焦点落回 body 而不是触发按钮。
+  const [seenOpen, setSeenOpen] = useState(false);
+  const [focusOwner, setFocusOwner] = useState<HTMLElement | null>(null);
+  if (open !== seenOpen) {
+    setSeenOpen(open);
+    if (open) setFocusOwner(typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null);
+  }
   useEffect(() => {
     if (!open) return;
     const id = Symbol('lpl-esc-layer');
     escLayerStack.push(id);
-    const restore = captureFocusRestore();
+    const restore = (): void => {
+      const prev = focusOwner;
+      if (prev && prev.isConnected) prev.focus();
+    };
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return;
       if (escLayerStack[escLayerStack.length - 1] !== id) return; // 只关最上层
       if (antdEscLayerOpen()) return; // Modal/下拉自管 Esc：让位
+      const target = e.target as Element | null;
+      if (target?.closest?.(`[${ESC_SELF_ATTR}]`) != null) return; // 控件自管 Esc：让位
       e.preventDefault();
       e.stopPropagation();
       restore();
@@ -170,6 +191,9 @@ export function useTopEscClose(open: boolean, onClose: () => void): void {
       if (i >= 0) escLayerStack.splice(i, 1);
       restore();
     };
+    // focusOwner 只在 open 翻真的同一次提交里变化，不进依赖：进了的话本 effect 会在提交后
+    // 因它变化而重跑，cleanup 里的 restore() 会把焦点从浮层内 autoFocus 的控件手里抢走
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 }
 

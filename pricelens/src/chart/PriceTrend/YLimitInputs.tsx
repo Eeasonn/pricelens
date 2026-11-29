@@ -143,6 +143,10 @@ function LimitInput(props: {
           className="tnum"
           type="text"
           inputMode="decimal"
+          // 声明自管 Esc（useTopEscClose 让位）：输入框里的 Esc = 还原草稿并退出输入框，
+          // 不连带关闭弹层——此前弹层在捕获阶段拦下 Esc、又把焦点还给触发按钮，输入框
+          // 失焦时把没回退的草稿提交了（2026-11-29 审计修复 P2-24）
+          data-esc-self
           value={draft}
           aria-label={kind === 'max' ? 'Y 轴上限' : 'Y 轴下限'}
           aria-valuetext={`${formatLimit(effective, interval)}${value == null ? '（自动）' : '（自定义）'}`}

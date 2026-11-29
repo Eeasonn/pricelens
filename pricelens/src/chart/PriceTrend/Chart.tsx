@@ -760,7 +760,12 @@ export default function Chart(props: ChartProps) {
       setOwnerMenuOpen(false);
     };
     const onDocKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOwnerMenuOpen(false);
+      if (e.key !== 'Escape') return;
+      // 一次 Esc 只关最上层（2026-11-29 审计修复 P2-24）：菜单开着时拦截这次 Esc，不再
+      // 冒泡到 window 上的区间量尺监听——那会把已提交的选区一并清掉
+      e.preventDefault();
+      e.stopPropagation();
+      setOwnerMenuOpen(false);
     };
     document.addEventListener('pointerdown', onDocPointerDown, true);
     document.addEventListener('keydown', onDocKeyDown, true);
