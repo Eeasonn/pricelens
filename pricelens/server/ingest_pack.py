@@ -1842,6 +1842,7 @@ def apply_human_overrides(built, match_rows):
             v = jstr(val).strip()
             if v:
                 target[field] = v
+                target["_ovr_" + field] = v   # 人工值标记：_propagate_model_level_overrides 用完即删
         # 直写 romram/color（次级显示与筛选器的既有消费字段，前端零改动；
         # sku_id 契约不受影响——ID 字符串保持不变）。IoT 行 color_size 空 → romram 空
         # = 产品筛选器自然少一层。
@@ -1862,6 +1863,54 @@ def apply_human_overrides(built, match_rows):
             target["cat3"] = c3
     built["diag"]["humanOverrides"] = diag
     _rekey_benchmark_romram(built, engine_romram_by_sku)
+    _propagate_model_level_overrides(built)
+    _sync_fact_brand_with_sku(built)
+
+
+def _propagate_model_level_overrides(built):
+    """series / brand / model_name 是型号级属性，按型号整体生效（2026-11-29 审计修复 P2-37）。
+    此前只写给被人工行挂接的 SKU，未挂接的 SKU 保留引擎值——前端按 model_id 取首个 SKU
+    的系列，同型号系列不一致时「按系列」分列被拆成两列（现网 63 / 570 个型号不一致）。
+    规则：该型号有人工值 → 取人工行的众数（并列取字典序首个）写给该型号全部 SKU；没有
+    人工值 → 保持各自原值。人工行内部自相矛盾的型号数计入 diag.seriesConflicts。"""
+    prods = (built.get("dims") or {}).get("product") or []
+    by_model = {}
+    for p in prods:
+        by_model.setdefault(p.get("model_id"), []).append(p)
+    conflicts = 0
+    for mid, skus in by_model.items():
+        for field in ("series", "brand", "model_name"):
+            votes = {}
+            for p in skus:
+                if p.get("_ovr_" + field):
+                    v = p["_ovr_" + field]
+                    votes[v] = votes.get(v, 0) + 1
+            if not votes:
+                continue  # 该型号这个字段没有人工值：保持原值
+            if len(votes) > 1:
+                if field == "series":
+                    conflicts += 1
+            # 众数；并列取字典序首个（确定性）
+            win = sorted(votes.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+            for p in skus:
+                p[field] = win
+    for p in prods:
+        for field in ("series", "brand", "model_name"):
+            p.pop("_ovr_" + field, None)
+    if conflicts:
+        built["diag"]["seriesConflicts"] = conflicts
+
+
+def _sync_fact_brand_with_sku(built):
+    """fact_price.brand 与 SKU 字典同口径（2026-11-29 审计修复 P2-43）。_stamp 里 series /
+    romram / color 取的是覆盖后的 SKU 字典，brand 却取事实行原始值——同一行两种口径。
+    现网 50 个 SKU 的 map_product.brand 与 fact_price.brand 不同（Realme 16 Pro+ 在 PL：
+    页面是 OPPO、fact_price 是 XIAOMI）。"""
+    brand_of = {p["sku_id"]: p.get("brand") for p in (built.get("dims") or {}).get("product") or []}
+    for r in built.get("factRows") or []:
+        b = brand_of.get(r.get("sku_id"))
+        if b:
+            r["brand"] = b
 
 
 def _rom_key(s):
