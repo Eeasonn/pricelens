@@ -15,6 +15,7 @@
 // ============================================================
 import { dimTime, factPriceMonthly } from '../../data';
 import type { CurrencyMode, Granularity, Series, SeriesPoint } from '../../dataModel/types';
+import { calendarBucketIdsBetween } from '../../dataModel/calendarBuckets';
 import { getFxRate, getLocalCurrency } from '../../state/fx';
 import { getCurrentCountry } from '../../state/currentScope';
 
@@ -684,20 +685,51 @@ export interface Bucket {
   xLabel: string; // 周=周三 MM-DD / 月=YYYYMM / 季=YYYYQn（与 aggregate 同口径）
 }
 
-/** 枚举筛选范围内的全部桶（与 dataModel/aggregate.buildBuckets 同口径，只读 dimTime） */
+/** 枚举筛选范围内的全部桶。
+ *  周 = dimTime 周行（与 dataModel/aggregate.buildBuckets 同口径）。
+ *  2026-11-29 审计修复 P1-1：月 / 季 = 数据全集（dataBucketRange）内的日历月 / 季枚举，
+ *  再截取 [startId, endId]——与 buildMonthlySeries 出点用的区间函数同源，不再只认
+ *  dimTime 里出现过的月 / 季。ZA 运营商小册子月度事实覆盖 202601–202610，周维表却
+ *  只从 202605（W19）起：此前序列出 11 个点、桶只有 7 个，看板 / 分列 / 宽表 / 量价页
+ *  按下标切片全部错位 4 个月（列头 8–11 月、格内是 4–7 月的价）。周维表的月 / 季
+ *  本来就逐月连续，非 ZA 国家枚举结果与此前逐位相同；全集仍钳在数据范围内，
+ *  越界的 startId / endId 不凭空造桶。 */
 export function enumerateBuckets(g: Granularity, startId: string, endId: string): Bucket[] {
   if (g === 'week') {
     return dimTime
       .filter((r) => r.week_id >= startId && r.week_id <= endId)
       .map((r) => ({ id: r.week_id, xLabel: r.week_wed_date.slice(5) }));
   }
-  const field = g === 'month' ? ('month_id' as const) : ('quarter_id' as const);
-  const ids: string[] = [];
-  for (const r of dimTime) {
-    const id = r[field];
-    if (id >= startId && id <= endId && !ids.includes(id)) ids.push(id);
+  if (dimTime.length === 0) return [];
+  const [lo, hi] = dataBucketRange(g);
+  return calendarBucketIdsBetween(g, lo, hi)
+    .filter((id) => id >= startId && id <= endId)
+    .map((id) => ({ id, xLabel: id }));
+}
+
+/** 序列点与桶表的同长同序不变量（2026-11-29 审计修复 P1-1）：看板 visSeries、宽表列头、
+ *  量价页成本 / 销量都按「points[i] ↔ buckets[i]」下标对齐（points.slice(win.s, win.e + 1)
+ *  对 buckets.slice(win.s, win.e + 1)），任何一侧多出 / 少一个桶，之后的列全部错读。
+ *  违反即抛错并点名系列与首个错位位；供回归测试断言（buildSeries ↔ enumerateBuckets
+ *  的输出、切片后的 visSeries ↔ 列头都应恒成立）。 */
+export function assertSeriesBucketAligned(
+  series: ReadonlyArray<Pick<Series, 'key' | 'points'>>,
+  buckets: ReadonlyArray<{ id: string }>,
+): void {
+  for (const s of series) {
+    if (s.points.length !== buckets.length) {
+      throw new Error(
+        `assertSeriesBucketAligned：系列「${s.key}」点数 ${s.points.length} ≠ 桶数 ${buckets.length}（points 与 buckets 不同长，下标不能对齐）`,
+      );
+    }
+    for (let i = 0; i < buckets.length; i += 1) {
+      if (s.points[i].bucketId !== buckets[i].id) {
+        throw new Error(
+          `assertSeriesBucketAligned：系列「${s.key}」下标 [${i}] 桶号错位：points=${s.points[i].bucketId}，buckets=${buckets[i].id}`,
+        );
+      }
+    }
   }
-  return ids.sort().map((id) => ({ id, xLabel: id }));
 }
 
 // ---------------- 时间轴刻度计划（第一百一十九轮；第一百二十三轮改口径） ----------------
@@ -808,7 +840,9 @@ export function bucketLatestWeekLabel(g: Granularity, bucketId: string): string 
 }
 
 /** 桶锚日（第110轮，图下「核心信息明细」日期列用）：周 = 该周周三 ISO 日期；
- *  月/季 = 桶内最后一个周三。dimTime 未就绪返回 null（渲染层显示 —）。 */
+ *  月/季 = 桶内最后一个周三。dimTime 查不到返回 null（渲染层显示 —）。
+ *  2026-11-29 审计修复 P1-1：dimTime 没有该月 / 季周行的桶（ZA 月度事实覆盖到周维表
+ *  之前的 202601–202604）按日历取该月 / 季最后一个周三——同一规则，仅桶 id 非法才返回 null。 */
 export function bucketAnchorDate(g: Granularity, bucketId: string): string | null {
   if (g === 'week') {
     return dimTime.find((x) => x.week_id === bucketId)?.week_wed_date ?? null;
@@ -822,7 +856,27 @@ export function bucketAnchorDate(g: Granularity, bucketId: string): string | nul
       best = r.week_wed_date;
     }
   }
-  return best;
+  return best ?? calendarWednesdaysOfBucket(g, bucketId)?.last ?? null;
+}
+
+/** 月 / 季桶在日历上的首、末周三（ISO 日期）：dimTime 无该桶周行时锚日与日期覆盖区间
+ *  按纯日历给（2026-11-29 审计修复 P1-1）。桶 id 非法（月号不在 1–12 / 季号不在 1–4）→ null。 */
+function calendarWednesdaysOfBucket(g: Granularity, bucketId: string): { first: string; last: string } | null {
+  const DAY = 86400000;
+  const WEDNESDAY = 3;
+  const m = g === 'month' ? /^(\d{4})(\d{2})$/.exec(bucketId) : /^(\d{4})Q([1-4])$/.exec(bucketId);
+  if (!m) return null;
+  const n = Number(m[2]);
+  if (g === 'month' && (n < 1 || n > 12)) return null;
+  const year = Number(m[1]);
+  const firstMonth = g === 'month' ? n - 1 : (n - 1) * 3;
+  const lastMonth = g === 'month' ? firstMonth : firstMonth + 2;
+  const monthStart = Date.UTC(year, firstMonth, 1);
+  const monthEnd = Date.UTC(year, lastMonth + 1, 0); // 次月第 0 天 = 本月末日
+  const firstWed = monthStart + (((WEDNESDAY - new Date(monthStart).getUTCDay()) + 7) % 7) * DAY;
+  const lastWed = monthEnd - (((new Date(monthEnd).getUTCDay() - WEDNESDAY) + 7) % 7) * DAY;
+  const iso = (t: number): string => new Date(t).toISOString().slice(0, 10);
+  return { first: iso(firstWed), last: iso(lastWed) };
 }
 
 /** 分离共享轴列宽（第五十四轮追补⑤）：只含实际轴元素——USD = 档位区块（含刻度区）+
@@ -848,7 +902,9 @@ export function bucketIdOfWeek(g: Granularity, weekId: string): string | null {
 }
 
 /** 桶的日期覆盖区间（第三十四轮，大促背景带相交判定用）：周桶 = 锚周三 ±3 天；
- *  月/季桶 = 首末周周三 ±3 天。dimTime 未就绪时回退桶 id 自身（不会相交于合法日期）。 */
+ *  月/季桶 = 首末周周三 ±3 天。dimTime 未就绪时回退桶 id 自身（不会相交于合法日期）。
+ *  2026-11-29 审计修复 P1-1：dimTime 无该月 / 季周行的桶（ZA 202601–202604）按日历
+ *  首末周三 ±3 天给区间——否则这些月份成桶后大促带（如开斋节 03-01–04-30）静默不出。 */
 export function bucketSpans(g: Granularity, buckets: Bucket[]): { start: string; end: string }[] {
   const DAY = 86400000;
   const utc = (s: string): number => {
@@ -868,8 +924,15 @@ export function bucketSpans(g: Granularity, buckets: Bucket[]): { start: string;
   }
   return buckets.map((b) => {
     const ids = g === 'week' ? [b.id] : (weeksOfBucket.get(b.id) ?? []).sort();
-    const first = ids.length ? wedOf.get(ids[0]) : undefined;
-    const last = ids.length ? wedOf.get(ids[ids.length - 1]) : undefined;
+    let first = ids.length ? wedOf.get(ids[0]) : undefined;
+    let last = ids.length ? wedOf.get(ids[ids.length - 1]) : undefined;
+    if (!first || !last) {
+      const calendar = g === 'week' ? null : calendarWednesdaysOfBucket(g, b.id);
+      if (calendar) {
+        first = calendar.first;
+        last = calendar.last;
+      }
+    }
     if (!first || !last) return { start: b.id, end: b.id };
     return { start: iso(utc(first) - 3 * DAY), end: iso(utc(last) + 3 * DAY) };
   });
@@ -1017,7 +1080,8 @@ export function tailWindowIds(ids: string[], len: number): [string, string] | nu
 
 /**
  * 所选系列的数据跨度（全集桶下标区间）：任一点有折后价或 RRP 即算在售。
- * points 与全集 buckets 同长同序（buildSeries 按全集取数），下标可直接对齐。
+ * points 与全集 buckets 同长同序（buildSeries 按全集取数），下标可直接对齐
+ * （不变量可由 assertSeriesBucketAligned 断言，2026-11-29 审计修复 P1-1）。
  * 无任何有值点 → null（调用方保持现范围不动）。
  */
 export function seriesSpanRange(series: Series[]): [number, number] | null {

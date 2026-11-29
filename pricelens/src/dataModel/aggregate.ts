@@ -40,6 +40,7 @@ import { displayPriceOf, displayRrpOf } from './currency';
 import { getCurrentCountry } from '../state/currentScope';
 import { marketDataProfileOf } from './marketProfile';
 import { monthlyFactsFor } from './monthlyFacts';
+import { calendarBucketIdsBetween } from './calendarBuckets';
 
 // ---------------- 基础工具 ----------------
 const normRom = (s: string): string => s.replace(/\s+/g, '');
@@ -661,29 +662,6 @@ function monthlyRrpOf(row: FactPriceMonthly, currency: CurrencyMode): number | n
   return currency === 'local' ? row.rrp_local : row.rrp_local / row.fx_rate;
 }
 
-function monthlyPeriodIdsBetween(startBucket: string, endBucket: string): string[] {
-  const startYear = Number(startBucket.slice(0, 4));
-  const startMonth = Number(startBucket.slice(4, 6));
-  const endYear = Number(endBucket.slice(0, 4));
-  const endMonth = Number(endBucket.slice(4, 6));
-  if (
-    ![startYear, startMonth, endYear, endMonth].every(Number.isFinite)
-    || startMonth < 1
-    || startMonth > 12
-    || endMonth < 1
-    || endMonth > 12
-  ) return [];
-  const start = startYear * 12 + startMonth - 1;
-  const end = endYear * 12 + endMonth - 1;
-  if (start > end) return [];
-  return Array.from({ length: end - start + 1 }, (_, index) => {
-    const absolute = start + index;
-    const year = Math.floor(absolute / 12);
-    const month = absolute % 12 + 1;
-    return `${year}${String(month).padStart(2, '0')}`;
-  });
-}
-
 /**
  * Monthly operator-booklet adapter. It intentionally has no weekly fallback
  * and only consumes published PASS facts selected by an explicit term.
@@ -697,7 +675,10 @@ export function buildMonthlySeries(q: SeriesQuery, sourceRows: readonly FactPric
     financingType: q.financingType,
     financingTerms: q.financingTerms ?? [],
   });
-  const periodIds = monthlyPeriodIdsBetween(q.startBucket, q.endBucket);
+  // 月桶按日历枚举（2026-11-29 审计修复 P1-1）：与图表层 helpers.enumerateBuckets 同一
+  // 区间函数——两侧同源才保证序列点与时间桶同长同序（ZA 月度事实 202601–202610 早于
+  // 周维表起点 202605，此前点 11 个、桶 7 个，按下标切片错位 4 个月）
+  const periodIds = calendarBucketIdsBetween('month', q.startBucket, q.endBucket);
   if (periodIds.length === 0) return [];
   const out: Series[] = [];
   // 2026-11-11 Eason：后付期数多选——每个勾选期数各出一条系列（先付 = 单系列）
