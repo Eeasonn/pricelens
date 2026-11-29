@@ -65,7 +65,7 @@ export interface ColumnsView { groupBy: ColumnsGroupBy; sharedY: boolean; baseli
 ```
 
 - 默认 `viewMode: 'compare'`、`columns: { groupBy: 'brand', sharedY: true, baselineKey: null }`；随 `LPL3.filters` 持久化（坏形状跳过字段不作废整包）。
-- URL：`view=columns`（对标缺省不写）+ `by=brand|series|tier`（品牌缺省不写）；品牌全景从未进过 URL，无 legacy 链接参数需要映射（如实记录）。
+- URL：`view=columns`（对标缺省不写）+ `by=brand|series|tier`（品牌缺省不写）；品牌全景从未进过 URL，无 legacy 链接参数需要映射（如实记录）。`view=` / `by=` 只声明视图与分列依据：`sharedY` / `baselineKey` 不入链，读入时沿用持久化（基准不再指向合并后选品里的产品即清空），不随链接整包重置（2026-11-29 审计修复 P2-2：此前分列 / 代际视图地址栏恒带 `view=`，刷新即丢「Y 轴独立」与临时价差基准）。
 - 动作：`setViewMode` / `setColumns(patch)` 替代 `setAnalysisMode` / `setPanorama`。
 - **基准随 mains 收口**（`sanitizeBaseline`）：基准 selKey 不再指向任何在册主品/对比条目即清空——统一挂在所有写 mains 的路径（setMains / setCardCompares / addCardCompares / autoMatch 开关 / scope 收口）与显式写 baselineKey 的 setColumns 上；category1 快切换配置时走 `actions.set` 原子补丁（mains + columns 同包），基准键随新配置改写而不被收口误清。
 - 品牌全景的 `panoramaOf.<cc>.<industry>` 会话快照整套删除——分列视图没有独立草稿可快照（mains 自有快照口径不变）。

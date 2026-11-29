@@ -818,6 +818,11 @@ function applyUrlOverrides(base: FiltersState): FiltersState {
   let restored = base;
   // 先把数据层缺省国家切到链接指定国家（后续矩阵查询按它取分国对标）
   syncScopeRegistries(url.filters.countryCode ?? base.countryCode);
+  // 2026-11-29 审计修复 P2-2：view= 入链只带分列依据（url.filters.columns 是部分补丁），
+  // sharedY / baselineKey 不入链、沿用持久化——不能随 url.filters 整包 spread 覆盖
+  //（分列 / 代际视图地址栏恒带 view=，此前一见就重置成「共享 Y 轴 + 无基准」）。
+  // 基准是否仍指向在册产品，交给随后的 applyScopeDefaults → sanitizeBaseline 收口。
+  const { columns: urlColumns, ...urlRest } = url.filters;
   if (url.filters.mains?.length) {
     // URL 只声明主品结构（有哪些卡、卡序、每张卡的主品型号 × 配置）；地址栏没声明的
     // 字段（main 含取价口径与多版本、compares、auto、compareSources、excluded）一律
@@ -836,12 +841,13 @@ function applyUrlOverrides(base: FiltersState): FiltersState {
     }));
     restored = {
       ...restored,
-      ...url.filters,
+      ...urlRest,
       mains: merged,
     };
-  } else if (Object.keys(url.filters).length > 0) {
-    restored = { ...restored, ...url.filters };
+  } else if (Object.keys(urlRest).length > 0) {
+    restored = { ...restored, ...urlRest };
   }
+  if (urlColumns) restored = { ...restored, columns: { ...restored.columns, ...urlColumns } };
   // 2026-11-27 二轮：品牌全景从未进过 URL（视图无 legacy URL 参数可映射；
   // view / by 键由 readUrlOverrides 读入 url.filters）
   const withDefaults = applyScopeDefaults(restored, false);

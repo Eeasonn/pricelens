@@ -15,7 +15,7 @@
 //   readUrlOverrides / FiltersContext 写侧）；跟随态带 ad=1，固定范围只带 rs/re。
 // ============================================================
 import { dimChannel, dimProduct } from '../data';
-import type { FiltersState, PlatformSelection, ProductSelection } from './filtersTypes';
+import type { ColumnsView, FiltersState, PlatformSelection, ProductSelection } from './filtersTypes';
 import type { StoreType } from '../dataModel/types';
 import type { Page } from './PageContext';
 import { lowestPriceColorSku } from '../dataModel/aggregate';
@@ -137,9 +137,14 @@ export function productSelectionOfSeriesKey(key: string, countryCode: string = g
 // 兼容旧名（预警跳转等按系列 key 解析任意产品）
 export const productSelectionOfAnySeriesKey = productSelectionOfSeriesKey;
 
+/** URL 覆写的筛选片段。2026-11-29 审计修复 P2-2：columns 只带分列依据（部分补丁）——
+ *  Y 轴共享 / 价差基准不入链，由 FiltersContext 与持久化合并（此前 view= 一见就整包
+ *  重建成「共享 Y 轴 + 无基准」，刷新丢失「独立」与基准）。 */
+export type UrlFilterOverrides = Partial<Omit<FiltersState, 'columns'>> & { columns?: Partial<ColumnsView> };
+
 /** 启动时读取 URL 覆写（在持久化/默认视图之后应用） */
-export function readUrlOverrides(): { page?: Page; filters: Partial<FiltersState> } {
-  const out: { page?: Page; filters: Partial<FiltersState> } = { filters: {} };
+export function readUrlOverrides(): { page?: Page; filters: UrlFilterOverrides } {
+  const out: { page?: Page; filters: UrlFilterOverrides } = { filters: {} };
   try {
     const q = new URLSearchParams(window.location.search);
     const p = q.get('p');
@@ -217,11 +222,7 @@ export function readUrlOverrides(): { page?: Page; filters: Partial<FiltersState
     if (view === 'columns' || view === 'lineage') {
       out.filters.viewMode = view;
       const by = q.get('by');
-      out.filters.columns = {
-        groupBy: by === 'series' || by === 'tier' ? by : 'brand',
-        sharedY: true,
-        baselineKey: null,
-      };
+      out.filters.columns = { groupBy: by === 'series' || by === 'tier' ? by : 'brand' };
     }
   } catch {
     /* 无 window / 解析失败 = 无覆写 */
