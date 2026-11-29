@@ -732,6 +732,11 @@ def build_dim_tier(ladders):
 
 # ================================================================ 穿戴表盘升级（offerIngest.upgradeWearableSizes）
 
+# ×100 单位改写的容忍带（2026-11-29 审计修复 P1-11）：改写后须落在未改写兄弟周中位的 ±12% 内
+UNIT_FIX_TOLERANCE = 0.12
+# 判「占位小值」的其它周数量下限：不足时既不改写也不剔除，保留原值
+UNIT_FIX_MIN_SIBLINGS = 3
+
 SIZE_IN_COLOR_RE = re.compile(r"(\d{2}(?:\.\d+)?)\s*mm", re.I)
 JUNK_COLORS = {"大", "小"}
 
@@ -944,17 +949,43 @@ def build_from_offers(offers, ctx):
         groups.setdefault(f"{r['brand']}|{r['nkey']}|{r['spec']}|{r['cc']}", []).append(r["priceUsd"])
     meds = {k: median_of(v) for k, v in groups.items() if median_of(v) is not None}
     fix_hi = fix_lo = 0
+    placeholder_lo = 0
 
     def rescale(r, factor):
+        """按 factor 改写本币价并重算 USD；价格做 jr2 去 ×100 / ÷100 带来的浮点尾
+        （2026-11-29 审计修复 P1-11：此前 383.90000000000003 这类尾数原样进包）"""
         if r["rrpLocal"] is not None:
-            r["rrpLocal"] *= factor
+            r["rrpLocal"] = jr2(r["rrpLocal"] * factor)
         if r["priceLocal"] is not None:
-            r["priceLocal"] *= factor
+            r["priceLocal"] = jr2(r["priceLocal"] * factor)
         if r["fx"] is not None and r["fx"] > 0:
             if r["rrpLocal"] is not None:
                 r["rrpUsd"] = jr2(r["rrpLocal"] / r["fx"])
             if r["priceLocal"] is not None:
                 r["priceUsd"] = jr2(r["priceLocal"] / r["fx"])
+
+    # 2026-11-29 审计修复 P1-11：×100 改写要经「未改写兄弟周」验证。
+    # 原规则「低于中位 1/8 且 ×100 落在中位 0.5–2 倍」不够：RU W19 一批占位数（512 / 499 /
+    # 1024 / 1170，RRP 等于成交价、折扣率 0）在同周同渠道成批出现，把中位本身也拉低了，
+    # ×100 后恰好落进区间——iPhone 16E 256GB @Mvideo 1170 ₽ 被改成 $1585（真价 $918–1,034），
+    # 且 RRP 同步放大后前端低侧守卫失效。现网 68 行里 47 行修正后仍偏离真值 30% 以上。
+    # 现在：×100 只在改写后落在「其它周」成交价中位的 ±12% 内、且至少有 3 个其它周可比时才做；
+    # 否则不改写——价格低于其它周中位 5% 的按占位 / 脏值剔除（与前端低侧守卫同口径），
+    # 介于其间的保留原值。÷100 分支（全是「分」误抓）保持原规则。
+    other_week_med = {}
+    for r in rows:
+        if r.get("priceUsd") is None:
+            continue
+        k = f"{r['brand']}|{r['nkey']}|{r['spec']}|{r['cc']}"
+        by_week = other_week_med.setdefault(k, {})
+        by_week.setdefault(r["weekId"], []).append(r["priceUsd"])
+    others_of = lambda r: [v for w, vs in other_week_med.get(f"{r['brand']}|{r['nkey']}|{r['spec']}|{r['cc']}", {}).items()
+                          if w != r["weekId"] for v in vs]
+
+    def mark_placeholder(r):
+        nonlocal placeholder_lo
+        r["_drop"] = True
+        placeholder_lo += 1
 
     for r in rows:
         med = meds.get(f"{r['brand']}|{r['nkey']}|{r['spec']}|{r['cc']}")
@@ -965,8 +996,22 @@ def build_from_offers(offers, ctx):
             rescale(r, 1 / 100)
             fix_hi += 1
         elif ratio < 1 / 8 and 0.5 < ratio * 100 < 2:
-            rescale(r, 100)
-            fix_lo += 1
+            others = others_of(r)
+            # 「其它周」的口径：与原中位同组的其它周成交价（不含本行所在周）
+            # 容忍带 ±12%：真·小数点错位改写后与兄弟周几乎相等（同一价少打两位）；占位值 ×100 后
+            # 与真价只是「量级相近」（1170 ₽ ×100 = $1462 对真价 $1187，+23%），带宽放到 30% 会放过它
+            if len(others) >= UNIT_FIX_MIN_SIBLINGS and median_of(others) and abs(r["priceUsd"] * 100 / median_of(others) - 1) <= UNIT_FIX_TOLERANCE:
+                rescale(r, 100)
+                fix_lo += 1
+            elif len(others) >= UNIT_FIX_MIN_SIBLINGS and median_of(others) and r["priceUsd"] < median_of(others) * 0.05:
+                mark_placeholder(r)   # 占位小值：按缺失处理（前端守卫同口径）
+            # else：兄弟周不足或介于其间——保留原值，不改写也不剔除（下方诊断可见）
+    if fix_hi:
+        diag["fixed"]["价格单位错位(÷100)"] = fix_hi
+    if fix_lo:
+        diag["fixed"]["价格单位错位(×100)"] = fix_lo
+    if placeholder_lo:
+        diag["droppedBy"]["占位小值(未改写)"] = placeholder_lo
     if fix_hi:
         diag["fixed"]["价格单位错位(÷100)"] = fix_hi
     if fix_lo:
