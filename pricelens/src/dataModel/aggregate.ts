@@ -493,15 +493,21 @@ export function priceForPlatformSeller(
   });
 }
 
-/** 单点取价（预警引擎与看板共享）：该国渠道选择内的最低折后价 */
+/** 单点取价（预警引擎与看板共享）：该国渠道选择内的最低折后价。
+ *  2026-11-29 审计修复 P2-22：增 modelId 入参并透传 effectiveChannelIds——未选平台时
+ *  产品级默认店铺覆盖与看板同口径生效（buildSeries 走 effectiveChannelIds(cc, null, g.modelId)）。
+ *  此前预警不带 modelId：代表色按覆盖渠道选（lowestPriceColorSku 自带）、价格却按
+ *  默认平台取，报出图上根本没有价的周、价格也对不上图上的线。显式勾选平台时
+ *  modelId 不参与（与 effectiveChannelIds 同语义）。 */
 export function priceForSelection(
   skuId: string,
   weekId: string,
   countryCode: string,
   platform: PlatformQuery | null,
   currency: CurrencyMode,
+  modelId?: string,
 ): { price: number; row: FactPriceWeekly } | null {
-  const set = new Set(effectiveChannelIds(countryCode, platform));
+  const set = new Set(effectiveChannelIds(countryCode, platform, modelId));
   return minPriceRow(countryCode, skuId, weekId, set, currency, sellerOfQuery(platform));
 }
 

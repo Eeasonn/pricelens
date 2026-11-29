@@ -158,7 +158,7 @@ function representativeSkuForSelection(
     const weekId = timeAsc[i].week_id;
     let best: { skuId: string; price: number } | null = null;
     for (const row of rows) {
-      const hit = priceForSelection(row.sku_id, weekId, scope.countryCode, platform, currency);
+      const hit = priceForSelection(row.sku_id, weekId, scope.countryCode, platform, currency, modelId);
       if (!hit) continue;
       if (!best || hit.price < best.price - EPS || (Math.abs(hit.price - best.price) <= EPS && row.sku_id < best.skuId)) {
         best = { skuId: row.sku_id, price: hit.price };
@@ -250,9 +250,12 @@ export function buildAlerts(cfg: AlertCfg): AlertItem[] {
     const repSkuId = repOf(key, meta);
     if (!repSkuId) continue;
     // 整链取数：代表色单 SKU 周价（与图面组均值链各自独立取数）
+    // P2-22（2026-11-29）：取价带 modelId——未选平台时产品级默认店铺覆盖与看板同口径
+    //（代表色已按覆盖渠道选，价格不能再按默认平台取）
+    const modelId = key.slice(0, key.indexOf('__'));
     const weekRows: { w: (typeof timeAsc)[number]; price: number; rrp: number | null }[] = [];
     for (const w of timeAsc) {
-      const hit = priceForSelection(repSkuId, w.week_id, scope.countryCode, cfg.platform ?? null, currency);
+      const hit = priceForSelection(repSkuId, w.week_id, scope.countryCode, cfg.platform ?? null, currency, modelId);
       if (!hit) continue; // 缺采：跳过（prev 跨周延续由下方的链式遍历承担）
       weekRows.push({ w, price: hit.price, rrp: displayRrpOf(hit.row, currency) });
     }
@@ -361,7 +364,7 @@ export function buildAlerts(cfg: AlertCfg): AlertItem[] {
       if (!repSkuId) return null;
       for (let i = timeAsc.length - 1; i >= 0; i--) {
         const w = timeAsc[i];
-        const hit = priceForSelection(repSkuId, w.week_id, scope.countryCode, cfg.platform ?? null, currency);
+        const hit = priceForSelection(repSkuId, w.week_id, scope.countryCode, cfg.platform ?? null, currency, key.slice(0, key.indexOf('__')));
         // price 保持未取整：档位间距比值不吃取整误差（低价配件取整到 0 会把间距算飞）
         if (hit) return { price: hit.price, weekId: w.week_id, weekLabel: w.week_wed_date.slice(5) };
       }
