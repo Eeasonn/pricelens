@@ -99,13 +99,22 @@ describe('时间范围/自动态按 国家.产业 隔离（swapRangeSnapshot）'
     expect(rangeOf(view)).toMatchObject({ cc: 'AE', adaptive: false, rs: '2026W20', re: '2026W30' });
   });
 
-  it('启动恢复：优先取本口径快照（全局 blob 是别国手动范围时不串）', () => {
+  // 2026-11-09 原契约「启动恢复优先取本口径快照」把一个 bug 写成了契约，2026-11-29
+  // 审计修复 P2-1 改为「地址栏没有时间键时以持久化为准」：快照只在离开某口径时写，
+  // 持久化 blob 每次变更都写，同一口径下 blob 恒不旧于快照——快照优先只会让裸链接
+  // 重开时较旧的快照盖掉更新的手动范围。快照只服务会话内的口径切换（下方后半段验证）。
+  it('启动恢复：地址栏无时间键时以持久化时间为准，本口径较旧的范围快照不覆盖；会话内切换照常按快照隔离', () => {
     freshStorage();
-    // 预置：全局 blob = 别的口径留下的手动范围；RU.快照 = RU 自己的手动范围
+    // 预置：持久化 blob = RU 手动 41–45（较新）；RU.phone 快照 = 上次离开 RU 时的 25–32（较旧）
     window.localStorage.setItem(LPL.filters, JSON.stringify({ ...defaultFilters, countryCode: 'RU', adaptive: false, rangeStart: '2026W41', rangeEnd: '2026W45', v: 12 }));
     window.sessionStorage.setItem(`${LPL.filters}.rangeOf.RU.phone`, JSON.stringify({ adaptive: false, rangeStart: '2026W25', rangeEnd: '2026W32' }));
     const view = render(<FiltersProvider><RangeProbe /></FiltersProvider>);
-    expect(rangeOf(view)).toMatchObject({ cc: 'RU', adaptive: false, rs: '2026W25', re: '2026W32' });
+    expect(rangeOf(view)).toMatchObject({ cc: 'RU', adaptive: false, rs: '2026W41', re: '2026W45' });
+    // 快照仍服务会话内的口径切换：切到没访问过的国家回自动，切回 RU 还原离开时的范围
+    fireEvent.click(screen.getByRole('button', { name: '切 AE' }));
+    expect(rangeOf(view)).toMatchObject({ cc: 'AE', adaptive: true });
+    fireEvent.click(screen.getByRole('button', { name: '切 RU' }));
+    expect(rangeOf(view)).toMatchObject({ cc: 'RU', adaptive: false, rs: '2026W41', re: '2026W45' });
   });
 
   // 2026-11-16 审视修复：启动 URL 直链跨口径（?c= 目标国 ≠ 持久化国）此前绕过

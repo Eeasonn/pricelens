@@ -801,24 +801,13 @@ function loadBaseState(): FiltersState {
   // 139 轮把 needMain 收紧为「mains 非空且失效才重算」时漏了这条首次路径，
   // 新用户/清过存储的浏览器首屏永远空态（第 144 轮补）
   if (!restored) return applyScopeDefaults({ ...defaultFilters }, true);
-  // 时间范围/自动态优先取本口径（国家.产业）的快照（2026-11-09：范围随 scope
-  // 隔离，见 swapRangeSnapshot 注）；本标签没访问过该口径时沿用全局 blob 值。
-  try {
-    const raw = sessionStorage.getItem(rangeSnapKeyOf(restored.countryCode, restored.industry));
-    if (raw) {
-      const snap = JSON.parse(raw) as { adaptive?: unknown; rangeStart?: unknown; rangeEnd?: unknown };
-      if (typeof snap.adaptive === 'boolean') {
-        restored = {
-          ...restored,
-          adaptive: snap.adaptive,
-          rangeStart: typeof snap.rangeStart === 'string' ? snap.rangeStart : restored.rangeStart,
-          rangeEnd: typeof snap.rangeEnd === 'string' ? snap.rangeEnd : restored.rangeEnd,
-        };
-      }
-    }
-  } catch {
-    /* 坏 JSON：沿用全局值 */
-  }
+  // 2026-11-29 审计修复 P2-1：时间范围 / 自动态以持久化为准，不再取本口径（国家.产业）
+  // 的会话快照（2026-11-09 引入「快照优先」）。快照只在离开某口径时写（swapRangeSnapshot），
+  // 持久化 blob 每次变更都写——同一口径下 blob 恒不旧于快照，「快照优先」只会让裸链接
+  // 重开时较旧的快照盖掉更新的手动范围（别的标签页改过、或离开后又改过）。快照只
+  // 服务会话内的口径切换（切换路径照常读写，按 国家.产业 隔离的契约不变）；跨口径
+  // 链接（?c= 目标口径 ≠ 持久化口径）的目标口径范围仍由 applyUrlOverrides →
+  // swapRangeSnapshot 还原。
   return applyScopeDefaults(restored, false);
 }
 
@@ -859,11 +848,13 @@ function applyUrlOverrides(base: FiltersState): FiltersState {
   // 2026-11-16 审视修复：URL 直链跨口径（?c=/ind= 目标口径 ≠ 持久化口径）此前
   // 只走 applyScopeDefaults，绕过 switchScope 的范围快照交换——持久化口径的手动
   // 时间范围/自动态原样串进新口径（buildBuckets 按桶 id 过滤，目标国被截成错误
-  // 窗口甚至整页空图）。现按 swapRangeSnapshot 同语义补齐：显式带时间（rs/re
-  // 读入即 adaptive=false）= URL 为准；否则读目标口径快照、无快照回自动重算。
+  // 窗口甚至整页空图）。现按 swapRangeSnapshot 同语义补齐：显式带时间键 = URL
+  // 为准；否则读目标口径快照、无快照回自动重算。
+  // 2026-11-29 审计修复 P2-1：「显式带时间键」= 链接写了 adaptive（rs/re → 固定，
+  // 老链接语义不变；ad=1 → 跟随）——跟随态链接不得被目标口径的手动范围快照改成固定。
   const crossScope = withDefaults.countryCode !== base.countryCode || withDefaults.industry !== base.industry;
   if (!crossScope) return withDefaults;
-  return swapRangeSnapshot(base, withDefaults, url.filters.adaptive === false);
+  return swapRangeSnapshot(base, withDefaults, url.filters.adaptive !== undefined);
 }
 
 function loadInitialState(): FiltersState {
@@ -907,7 +898,10 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
     const { plat, shop, seller, ctype } = platformUrlParamsOf(platformLevelForChannel(state.platform));
     // 第一百三十八轮：时间范围/价格显示/汇总口径入链（rs/re/pt/agg）——分享链接
     // 带全取数上下文。2026-11-13 时间筛选单值化：范围恒为「当前生效窗口」（默认
-    // 近段或手动固定），恒写 rs/re（旧自适应态不写键的口径随自动时间退役）
+    // 近段或手动固定），恒写 rs/re（旧自适应态不写键的口径随自动时间退役）。
+    // 2026-11-29 审计修复 P2-1：跟随态下 rs/re 照写（它是当前生效窗口，不等于
+    // 「手动固定」），额外带 ad=1 作跟随标记——否则刷新时读侧见到 rs/re 就置
+    // adaptive=false，「跟随」刷一次变「固定」。固定范围不带 ad（老链接语义不变）。
     const ptCode = state.priceTypes.discounted && state.priceTypes.rrp
       ? 'dr'
       : state.priceTypes.discounted
@@ -927,6 +921,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       ctype,
       rs: state.rangeStart || null,
       re: state.rangeEnd || null,
+      ad: state.adaptive ? '1' : null,
       pt: ptCode,
       agg: state.agg,
       // 2026-11-27 二轮「视图：对标 / 分列」：视图与分列依据入链——view 缺省不写
@@ -941,6 +936,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
     state.currency,
     state.mains,
     state.platform,
+    state.adaptive,
     state.rangeStart,
     state.rangeEnd,
     state.priceTypes,

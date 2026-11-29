@@ -213,6 +213,27 @@ describe('range / priceTypes / agg url params', () => {
     expect(bad.filters.priceTypes).toBeUndefined();
     expect(bad.filters.agg).toBeUndefined();
   });
+
+  // 2026-11-29 审计修复 P2-1：跟随态下筛选条照样写当前生效窗口 rs/re（图表把近段窗口
+  // 写回状态），读侧此前见到 rs/re 就置 adaptive=false，刷新一次「跟随」就变「固定」。
+  // 现写侧带跟随标记 ad=1；读侧 ad=1 → 跟随，只有 rs/re 没有 ad → 固定（老链接不变）。
+  it('rs/re + ad=1 → 跟随态（范围照读入，adaptive=true）', () => {
+    const out = withWindowSearch('?c=RU&rs=202619&re=202636&ad=1', () => readUrlOverrides());
+    expect(out.filters.rangeStart).toBe('202619');
+    expect(out.filters.rangeEnd).toBe('202636');
+    expect(out.filters.adaptive).toBe(true);
+  });
+
+  it('ad=1 单独出现（无 rs/re）→ 跟随态、不写范围；ad 的其它取值按缺失处理', () => {
+    const follow = withWindowSearch('?ad=1', () => readUrlOverrides());
+    expect(follow.filters.adaptive).toBe(true);
+    expect(follow.filters.rangeStart).toBeUndefined();
+    expect(follow.filters.rangeEnd).toBeUndefined();
+    const adZero = withWindowSearch('?ad=0', () => readUrlOverrides());
+    expect(adZero.filters.adaptive).toBeUndefined();
+    const fixed = withWindowSearch('?rs=202619&re=202636&ad=0', () => readUrlOverrides());
+    expect(fixed.filters.adaptive).toBe(false);
+  });
 });
 
 describe('view / by url params（2026-11-27 二轮「视图：对标 / 分列」）', () => {

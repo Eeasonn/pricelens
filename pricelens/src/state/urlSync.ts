@@ -11,6 +11,8 @@
 //   沿用持久化里同配置卡的手动搭配；第一百一十七轮起参数名 own → main（旧链接仍可读），
 //   且任意品牌都可做主分析（角色由用户指定，不再限华为）；
 // - 参数不合法（型号不存在等）静默忽略，回退默认/持久化值。
+// - 时间键（rs/re + ad，2026-11-29 审计修复 P2-1）：筛选口径同步到地址栏（见
+//   readUrlOverrides / FiltersContext 写侧）；跟随态带 ad=1，固定范围只带 rs/re。
 // ============================================================
 import { dimChannel, dimProduct } from '../data';
 import type { FiltersState, PlatformSelection, ProductSelection } from './filtersTypes';
@@ -189,15 +191,19 @@ export function readUrlOverrides(): { page?: Page; filters: Partial<FiltersState
       if (list.length > 0) out.filters.mains = tidyMains(cardsFromSelections(list));
     }
     // 第一百三十八轮：时间范围 / 价格显示 / 汇总口径进链接——价格操盘最核心的上下文
-    // 就是「看哪段时间、折后价还是含 RRP、平均还是最小」。rs/re = 手动范围（形状合法
-    // 且 rs ≤ re），读入即固定范围（2026-11-13 时间筛选单值化后「退出自适应提示条」
-    // 随自动时间按钮一并退役，语义 = 链接指定范围直接生效）。
+    // 就是「看哪段时间、折后价还是含 RRP、平均还是最小」。rs/re = 当前生效窗口（形状合法
+    // 且 rs ≤ re）。2026-11-13 时间筛选单值化后「退出自适应提示条」随自动时间按钮一并退役。
+    // 2026-11-29 审计修复 P2-1：跟随态下筛选条照样把当前生效窗口写进 rs/re（图表把近段
+    // 窗口写回状态），所以 rs/re 本身不再等于「手动固定」——写侧跟随态额外带 ad=1。
+    // 读侧：ad=1 → 跟随（范围照读入）；只有 rs/re 没有 ad → 固定范围（老链接语义不变）。
     const rs = q.get('rs');
     const re = q.get('re');
     if (isBucketId(rs) && isBucketId(re) && rs <= re) {
       out.filters.rangeStart = rs;
       out.filters.rangeEnd = re;
-      out.filters.adaptive = false;
+      out.filters.adaptive = q.get('ad') === '1';
+    } else if (q.get('ad') === '1') {
+      out.filters.adaptive = true;
     }
     const pt = q.get('pt');
     if (pt === 'd' || pt === 'r' || pt === 'dr') {
