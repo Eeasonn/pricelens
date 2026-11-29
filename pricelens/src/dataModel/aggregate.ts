@@ -6,8 +6,9 @@
 //   - 单平台多产品（迪总定口径）：未选平台 = 该国「国家主要电渠」首个平台（分国默认电渠）；
 //     渠道（平台×店铺类型）内多店铺取最低在架价，取价店铺随点带出（shopName）。
 //   - 币种：真实行自带汇率，USD 已在装载层按行折算；本币 = 源表本币。
-//   - RRP = 平台划线价，随取价行带出；占位划线价（RRP ≥ 成交价中位 3 倍）不可信 →
-//     不带出（2026-11-29 审计修复 P1-7，判定见 currency.rrpTrustedOf）。
+//   - RRP = 平台划线价，随取价行带出；多 SKU 组 = 与价格同一批行的逐 SKU 均值
+//     （2026-11-29 审计修复 P1-6）；占位划线价（RRP ≥ 成交价中位 3 倍）不可信 → 不带出
+//     （P1-7，判定见 currency.rrpTrustedOf）。
 //   - 低侧异常价：零/负价、低于参照价（RRP/产品参考价）5% 的脏点不参与取最低
 //     （minPriceOfRows 行级剔除；详见该函数上方守卫注释）。
 // ============================================================
@@ -834,20 +835,34 @@ export function buildSeries(q: SeriesQuery): Series[] {
     // 周级取数预计算（整段范围一次）：桶循环复用
     const weekVal = new Map<string, number | null>();
     const weekBest = new Map<string, { row: FactPriceWeekly; price: number } | null>();
+    // 组 RRP（2026-11-29 审计修复 P1-6）：与价格同一批行的逐 SKU RRP 均值——每个 SKU
+    // 取自己该周最低价行的 displayRrpOf，只统计有可信 RRP 的 hit（分子分母同一批行；
+    // 单 SKU 组与「取最低价行 RRP」等价）。修复前分母取跨 SKU 最低价那一款的划线价：
+    // 平台划线价随渠道行走后同组各色可以不同，FR FreeBuds SE 2 W42 白 24/24、黑 30/30
+    // 两色都原价，整组 27 ÷ 24 却显示 +12.5%。
+    const weekRrp = new Map<string, number | null>();
     for (const bucket of buckets) {
       for (const wid of bucket.weekIds) {
         let sum = 0;
         let cnt = 0;
+        let rrpSum = 0;
+        let rrpCnt = 0;
         let best: { row: FactPriceWeekly; price: number } | null = null;
         for (const sid of rg.skuIds) {
           const hit = minPriceRow(cc, sid, wid, channels, q.currency, seller);
           if (!hit) continue;
           sum += hit.price;
           cnt++;
+          const hitRrp = displayRrpOf(hit.row, q.currency);
+          if (hitRrp != null) {
+            rrpSum += hitRrp;
+            rrpCnt++;
+          }
           if (!best || hit.price < best.price) best = hit;
         }
         weekVal.set(wid, cnt > 0 ? sum / cnt : null);
         weekBest.set(wid, best);
+        weekRrp.set(wid, rrpCnt > 0 ? rrpSum / rrpCnt : null);
       }
     }
 
@@ -872,12 +887,14 @@ export function buildSeries(q: SeriesQuery): Series[] {
       // 多个 RRP，各自按行序扫描会与折扣率/预警口径分叉
       const weeklyBest: ({ row: FactPriceWeekly; price: number } | null)[] = bucket.weekIds.map((wid) => weekBest.get(wid) ?? null);
 
-      // RRP：官方阶梯，不随渠道；桶内最后一个有值周的最低价行 RRP（该行无 RRP
-      // 再回退扫非套装行，仍取最后有值）
+      // RRP：平台划线价，随取价行带出（占位值不可信 → null，P1-7）；桶内取最后一个
+      // 有值周的组 RRP（逐 SKU 均值，见 weekRrp；P1-6），该周没有任何可信 RRP 时
+      // 回退扫非套装行（仍取最后有值）
       let rrp: number | null = null;
-      for (const best of weeklyBest) {
-        if (best) rrp = displayRrpOf(best.row, q.currency);
-      }
+      bucket.weekIds.forEach((wid) => {
+        if (weekVal.get(wid) == null) return;
+        rrp = weekRrp.get(wid) ?? null;
+      });
       if (rrp == null) {
         for (let i = weeklyBest.length - 1; i >= 0 && rrp == null; i--) {
           const wid = bucket.weekIds[i];
