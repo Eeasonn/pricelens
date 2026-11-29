@@ -120,7 +120,7 @@ import {
 
   buildEndpointBadges,
   buildEndpointMarks,
-  buildGeom,
+  fitNameZoneGeom,
   buildLabelPlan,
   buildOfferMarkers,
   offerLineItems,
@@ -999,9 +999,12 @@ export default function Chart(props: ChartProps) {
   }, [width]);
 
   // ---- 几何（纯公式复现 grid，保证 DOM 层与 canvas 一致） ----
-  const geom: Geom | null = useMemo(
+  // 名称带让位（2026-11-29 审计待核 10）：分图 / 分列面板宽度有限，名称带按「全部面板最长
+  // 名」取宽直接当左缘，面板窄时放不下 → 此前整面板落「绘图区空间不足」空态。现只在放不下
+  // 时按步长收窄本面板的名称带（fitNameZoneGeom，长名在药丸里折行）；正常路径逐位不变
+  const fittedGeom = useMemo(
     () =>
-      buildGeom({
+      fitNameZoneGeom({
         width,
         totalH: chartH,
         gridTop,
@@ -1010,9 +1013,11 @@ export default function Chart(props: ChartProps) {
         currency,
         gridLeft: props.gridLeft,
         gridRight,
+        nameZoneWidth: props.nameZoneWidth,
       }),
-    [width, chartH, gridTop, series, displayScale, currency, props.gridLeft, gridRight],
+    [width, chartH, gridTop, series, displayScale, currency, props.gridLeft, gridRight, props.nameZoneWidth],
   );
+  const geom: Geom | null = fittedGeom.geom;
 
   // ---- 第一百一十五轮（评审）：量价明细框条位置 = 「时间 X 轴标签底」与「容器
   //      下边界」之间垂直居中（此前贴底偏下）；geom 未就绪时空态兜底贴 chartH ----
@@ -1139,7 +1144,8 @@ export default function Chart(props: ChartProps) {
   // 之间（带右缘贴绘图区），药丸与价格线位置对齐、重叠最小位移避让——见
   // buildLabelPlan nameZone。依赖收原始值（nameZoneWProp），避免每渲染新建对象
   // 击穿 labelPlan memo
-  const nameZoneWProp = props.nameZoneWidth;
+  // 名称带实际带宽 = 页面给的带宽，放不下时为让位后的收窄值（见 fittedGeom）
+  const nameZoneWProp = fittedGeom.nameZoneWidth;
 
   // 名称带两行药丸元信息（2026-11-13 Eason 名称带改版）：brand_inline 品牌词 +
   // 配置拆行。series ∪ nameAll 统一查表，名称带只渲染可见项，缺行回落单行
@@ -1985,12 +1991,12 @@ export default function Chart(props: ChartProps) {
                 层级低于异常胶囊（8/9）与浮层（20） */}
             {volBandLive && effOwner && (
               <>
-                {props.nameZoneWidth != null && ownerPillOn && (() => {
+                {nameZoneWProp != null && ownerPillOn && (() => {
                   // 方案 B 切换交互优化（2026-11-17 Eason「盲循环效果不好」）：候选 ≥2 =
                   // 点击归属药丸弹出候选菜单（色点+名称+型号，当前项 ✓），点选切换；
                   // 单主品 = 原样（只读、hairline 边）
                   const switchable = (volCands?.length ?? 0) > 1 && props.onVolumeActiveKey != null;
-                  const pillLeft = Math.max(2, geom.plotLeft - props.nameZoneWidth + 4); // 与名称带药丸同列
+                  const pillLeft = Math.max(2, geom.plotLeft - nameZoneWProp + 4); // 与名称带药丸同列
                   const pillTop = props.volumeInline === true
                     ? plotBottom - (effOwner.cfg ? 26 : 16)
                     : props.paneLabels
@@ -3654,8 +3660,8 @@ export default function Chart(props: ChartProps) {
               成本层已由顶部图例行（成本·模拟）、图内成本细线与价格节头「价格 / 成本」
               承载，胶囊是第二处浮动标注（同名元素一次呈现原则）；价格系列名称药丸
               是系列锚点，保留不动 */}
-          {props.paneLabels && geom && props.nameZoneWidth != null && (() => {
-            const left = Math.max(2, geom.plotLeft - props.nameZoneWidth + 4);
+          {props.paneLabels && geom && nameZoneWProp != null && (() => {
+            const left = Math.max(2, geom.plotLeft - nameZoneWProp + 4);
             const plotBottom = geom.plotTop + geom.plotHeight;
             // 三轮（2026-11-07 Eason「标题还是不好」，稳定版 head 版式）：前两轮标题都落在名称带列、
             // 与 Y 刻度字同一行（读成「1.1K – 价格」「400 – 销量」），价格标题还随最高药丸漂到图中段。

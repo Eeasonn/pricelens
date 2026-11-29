@@ -427,6 +427,36 @@ export function buildGeom(p: {
   };
 }
 
+/** 名称带让位的收窄步长 / 最小保留绘图区宽（2026-11-29 审计待核 10） */
+export const NAME_ZONE_FIT_STEP = 8;
+export const NAME_ZONE_FIT_MIN_PLOT = 96;
+
+/** 带名称带的几何：能放下时与 buildGeom 逐位一致；只在「左缘 + 右缘放不下」这一种失败上
+ *  让位——分图 / 分列的带宽取「全部面板最长名」（上限 NAME_BAND_MAX_W）直接当面板左缘，
+ *  面板窄时 buildGeom 返回 null、整面板落「绘图区空间不足」空态。此时按步长收窄本面板的
+ *  名称带（长名在药丸里折行显示），至少给绘图区留 NAME_ZONE_FIT_MIN_PLOT；名称带不收窄到
+ *  NAME_BAND_MIN_W 以下（那是带宽的设计下限，再窄药丸里放不下字）。其余失败（容器过窄 /
+ *  无数据 / 高度不足）不是名称带的锅，照旧 null、带宽原样。 */
+export function fitNameZoneGeom(
+  p: Parameters<typeof buildGeom>[0] & { nameZoneWidth?: number },
+): { geom: Geom | null; nameZoneWidth: number | null } {
+  const zone = p.nameZoneWidth;
+  const geom = buildGeom(p);
+  if (zone == null) return { geom, nameZoneWidth: null };
+  if (geom != null) return { geom, nameZoneWidth: zone };
+  const n = p.series[0]?.points.length ?? 0;
+  if (!p.width || p.width < 160 || n === 0 || p.totalH < 160) return { geom: null, nameZoneWidth: zone };
+  if (p.gridLeft == null) return { geom: null, nameZoneWidth: zone };
+  // 轴列宽 = 左缘 − 名称带（分图共享 Y 轴时左缘就是名称带本身，轴列宽 0）；只收名称带
+  const axisLeft = Math.max(0, p.gridLeft - zone);
+  const gridRight = p.gridRight ?? GRID.right;
+  const feasible = p.width - axisLeft - gridRight - NAME_ZONE_FIT_MIN_PLOT;
+  if (feasible < NAME_BAND_MIN_W) return { geom: null, nameZoneWidth: zone };
+  const fitted = Math.min(zone, Math.floor(feasible / NAME_ZONE_FIT_STEP) * NAME_ZONE_FIT_STEP);
+  const geom2 = buildGeom({ ...p, gridLeft: axisLeft + fitted });
+  return geom2 == null ? { geom: null, nameZoneWidth: zone } : { geom: geom2, nameZoneWidth: fitted };
+}
+
 // ---------------- 端点标记（第十三轮引入、第十四轮改为 DOM 徽标） ----------------
 
 /** S = 真实开头（该段连续有值区间的首点）；E = 真实截止（其后连续 3 个区间均无值才
