@@ -1017,6 +1017,23 @@ def build_from_offers(offers, ctx):
         r["_drop"] = True
         placeholder_lo += 1
 
+    def fix_times100(r):
+        """真·小数点错位（成交价少打了两位）：改写成交价。RRP 是否跟着改写看它对不对得上改写后的
+        成交价——整行自洽的错位（RRP 也少打了两位）RRP 跟着 ×100；只有价格列错、RRP 本来正常
+        的不动（独立评审 m1：此前一律跟着放大，正常的 RRP 被乘成天价）"""
+        nonlocal fix_lo
+        scaled = jr2(r["priceLocal"] * 100)
+        rrp = r["rrpLocal"]
+        if rrp is not None and rrp < scaled * 0.5:
+            r["rrpLocal"] = jr2(rrp * 100)
+        r["priceLocal"] = scaled
+        if r["fx"] is not None and r["fx"] > 0:
+            if r["rrpLocal"] is not None:
+                r["rrpUsd"] = jr2(r["rrpLocal"] / r["fx"])
+            r["priceUsd"] = jr2(r["priceLocal"] / r["fx"])
+        fix_lo += 1
+
+    kept_as_is = 0
     for r in rows:
         med = meds.get(f"{r['brand']}|{r['nkey']}|{r['spec']}|{r['cc']}")
         if r.get("priceUsd") is None or med is None or med == 0:
@@ -1030,22 +1047,25 @@ def build_from_offers(offers, ctx):
             # 「其它周」的口径：与原中位同组的其它周成交价（不含本行所在周）
             # 容忍带 ±12%：真·小数点错位改写后与兄弟周几乎相等（同一价少打两位）；占位值 ×100 后
             # 与真价只是「量级相近」（1170 ₽ ×100 = $1462 对真价 $1187，+23%），带宽放到 30% 会放过它
-            if len(others) >= UNIT_FIX_MIN_SIBLINGS and median_of(others) and abs(r["priceUsd"] * 100 / median_of(others) - 1) <= UNIT_FIX_TOLERANCE:
-                rescale(r, 100)
-                fix_lo += 1
-            elif len(others) >= UNIT_FIX_MIN_SIBLINGS and median_of(others) and r["priceUsd"] < median_of(others) * 0.05:
+            sib_med = median_of(others) if len(others) >= UNIT_FIX_MIN_SIBLINGS else None
+            # 占位特征（独立评审 m1）：RRP 与成交价相等（512 / 512）。现网仍被改写的 3 行都带这个
+            # 特征、×100 后恰好落在 ±12% 带内——兄弟周验证挡不住，必须单独排除。真·小数点错位
+            # 的 RRP 要么同样少打两位（960 / 990）、要么本来正常（960 / 99000），都不会与成交价相等
+            placeholder_like = r.get("rrpLocal") is not None and r.get("priceLocal") is not None and r["rrpLocal"] == r["priceLocal"]
+            if sib_med and not placeholder_like and abs(r["priceUsd"] * 100 / sib_med - 1) <= UNIT_FIX_TOLERANCE:
+                fix_times100(r)
+            elif sib_med and r["priceUsd"] < sib_med * 0.05:
                 mark_placeholder(r)   # 占位小值：按缺失处理（前端守卫同口径）
-            # else：兄弟周不足或介于其间——保留原值，不改写也不剔除（下方诊断可见）
+            else:
+                kept_as_is += 1       # 兄弟周不足或介于其间——保留原值，不改写也不剔除，计入诊断
     if fix_hi:
         diag["fixed"]["价格单位错位(÷100)"] = fix_hi
     if fix_lo:
         diag["fixed"]["价格单位错位(×100)"] = fix_lo
+    if kept_as_is:
+        diag["fixed"]["价格疑似错位(未改写保留)"] = kept_as_is
     if placeholder_lo:
         diag["droppedBy"]["占位小值(未改写)"] = placeholder_lo
-    if fix_hi:
-        diag["fixed"]["价格单位错位(÷100)"] = fix_hi
-    if fix_lo:
-        diag["fixed"]["价格单位错位(×100)"] = fix_lo
     absurd = 0
     for r in rows:
         if r.get("priceUsd") is not None and r["priceUsd"] > 20000:
@@ -1594,14 +1614,18 @@ def build_map_product(xlsx_rows, offer_rows):
             auto = (next((a for a in hits if info_n and info_n in _norm_text(a.get("color_size"))), None)
                     or hits[0])
         pp, ps = jstr(r.get("psi_product")).strip(), jstr(r.get("product_sku")).strip()
-        status = jstr(r.get("match_status")).strip().lower()
-        if status not in ("matched", "offer_only"):
-            status = "matched" if auto else "offer_only"
-        # 玻璃类型挂不上是这次派生的事实，优先于人工行自带的历史状态（表里导出的 matched 会
-        # 随行回填）——否则一条挂不上的纳米玻璃行带着旧状态继续被当成已挂接
+        act = jnum(r.get("is_active"))
+        table_status = jstr(r.get("match_status")).strip().lower()
+        status = table_status if table_status in ("matched", "offer_only") else "matched"
         if unhooked_glass:
             status = "unhooked_glass"
-        act = jnum(r.get("is_active"))
+        elif auto is None:
+            # 未挂接（独立评审 m4，审计 P2-43 的另一半）：表里写着 matched、实际挂不到任何 offer
+            # （型号解析不出、配置对不上）的行改记 unhooked——此前带着历史 matched 继续「已挂接」。
+            # 表里没给有效状态的仍按既有口径记 offer_only（T07BuildMapProduct 的契约）
+            status = "unhooked" if table_status == "matched" else "offer_only"
+        elif table_status not in ("matched", "offer_only"):
+            status = "matched"
         rows.append({
             "country": cc, "category": jstr(r.get("category")).strip(), "brand": jstr(r.get("brand")).strip(),
             "model": model, "orig_brand": jstr(r.get("orig_brand")).strip(),
@@ -1615,7 +1639,10 @@ def build_map_product(xlsx_rows, offer_rows):
             "maintainer": jstr(r.get("maintainer")).strip() or "xlsx", "source": "xlsx",
             "model_id": (auto["model_id"] if auto else ""), "sku_id": (auto["sku_id"] if auto else ""),
         })
-        if cc and model:
+        # 已挂接的人工行接管同键 offer；is_active=0 是明确的下线意图，同样压住自动行。
+        # 挂不上的在用人工行不压制（独立评审 m3）：此前无条件加进 seen_offer，同键 offer 被挤出
+        # map_product——这个 SKU 既没有人工行也没有自动行，上一代配置 / PSI 销量关联都读不到它
+        if cc and model and (auto is not None or act == 0):
             seen_offer.add((cc, model, jstr(r.get("color_size")).strip()))
 
     for o in offer_rows:
@@ -1881,7 +1908,13 @@ def apply_human_overrides(built, match_rows):
     # 配置级对标静默退化成型号级（现网 950 行矩阵里 279 行对不上，涉及 9 个型号）
     engine_romram_by_sku = {p["sku_id"]: p.get("romram") for p in dims_prod}
     for r in match_rows:
-        if r.get("source") != "xlsx" or not r.get("sku_id"):
+        if r.get("source") != "xlsx":
+            continue
+        if not r.get("sku_id"):
+            # 未挂接的在用人工行（型号 / 配置 / 玻璃类型对不上 offer 侧）：计入待处理，不应用。
+            # 独立评审 m4：此前在计数之前就 continue，ovrUnhooked 恒为 0
+            if jnum(r.get("is_active")) != 0:
+                diag["ovrUnhooked"] += 1
             continue
         diag["ovrRows"] += 1
         target = by_sku.get(r["sku_id"])

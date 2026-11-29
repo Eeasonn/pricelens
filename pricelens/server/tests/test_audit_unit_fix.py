@@ -119,6 +119,61 @@ class T02bFewSiblings(unittest.TestCase):
         self.assertAlmostEqual(px(rows, "202619"), 1170 / 80, delta=0.011)   # 引擎对 USD 做 2 位舍入
 
 
+class T02cOnlyPriceColumnWrong(unittest.TestCase):
+    """真·小数点错位的另一种形态：只有成交价少打了两位，RRP 本来就是正常的"""
+
+    OFFERS = [
+        offer("202623", 95000, 99000), offer("202624", 960, 99000),           # ← 只有价格错
+        offer("202625", 97000, 99000), offer("202626", 94000, 99000),
+        offer("202627", 95000, 99000), offer("202628", 93000, 99000),
+    ]
+
+    def test_price_is_repaired_and_normal_rrp_is_left_alone(self):
+        rows, diag = run(self.OFFERS)
+        w24 = [r for r in rows if r["week_id"] == "202624"]
+        self.assertTrue(w24)
+        self.assertAlmostEqual(w24[0]["price_usd"], 96000 / 80, delta=0.011)    # 价格修回 96000 ₽
+        self.assertAlmostEqual(w24[0]["rrp_usd"], 99000 / 80, delta=0.011)      # RRP 不被 ×100
+        self.assertEqual(diag["fixed"].get("价格单位错位(×100)", 0), 1)
+
+
+class T04PlaceholderCoincidentallyInBand(unittest.TestCase):
+    """独立评审 m1：占位值 ×100 后恰好落在兄弟周 ±12% 带内（现网 3 行：512 / 544 ₽、RU W19、
+    rrp == price）。兄弟周验证挡不住它——再加一条前提：RRP 与成交价相等 = 占位，不改写"""
+
+    OFFERS = [
+        offer("202619", 580),                                             # 占位：580 × 100 = 58000 ≈ 兄弟周 56000
+        offer("202623", 55000, 59000), offer("202624", 56000, 59000),
+        offer("202625", 57000, 59000), offer("202626", 55000, 59000),
+        offer("202627", 56000, 59000), offer("202628", 56000, 59000),
+    ]
+
+    def test_placeholder_is_not_rescaled_even_when_in_band(self):
+        rows, diag = run(self.OFFERS)
+        self.assertEqual(diag["fixed"].get("价格单位错位(×100)", 0), 0, "rrp == price 的占位值不得被 ×100")
+        self.assertIsNone(px(rows, "202619"), "占位小值应按缺失剔除")
+        self.assertEqual(diag["droppedBy"].get("占位小值(未改写)", 0), 1)
+
+    def test_control_without_rrp_equality_it_would_be_a_misplacement(self):
+        # 对照：同一组数据，W19 那行 RRP 正常（≠ 成交价）→ 是真错位，照常修回
+        offers = [offer("202619", 580, 59000)] + self.OFFERS[1:]
+        rows, diag = run(offers)
+        self.assertAlmostEqual(px(rows, "202619"), 58000 / 80, delta=0.011)
+        self.assertEqual(diag["fixed"].get("价格单位错位(×100)", 0), 1)
+
+
+class T02dKeptAsIsIsCounted(unittest.TestCase):
+    """独立评审 m2：「兄弟周不足、原值保留」的候选行要进诊断，不能是空分支"""
+
+    OFFERS = [
+        offer("202619", 1170), offer("202623", 95000, 99000), offer("202624", 96000, 99000),  # 只有 2 个其它周
+    ]
+
+    def test_kept_candidate_is_counted(self):
+        _rows, diag = run(self.OFFERS)
+        self.assertEqual(diag["fixed"].get("价格疑似错位(未改写保留)", 0), 1)
+
+
 class T03Divide100Untouched(unittest.TestCase):
     """÷100 分支（「分」误抓成「元」×100）保持不变"""
 
