@@ -157,7 +157,7 @@ import { validVolumeViewMode, volumeProductRefs, type VolumeViewMode } from './v
 import MergedCompareChart, { type MergedCompareProduct } from './volume/MergedCompareChart';
 import PanelTimeTrack, { TRACK_BLOCK_H, TRACK_RAIL_H } from './volume/PanelTimeTrack';
 import HiddenTray, { HiddenVault, type HiddenTrayItem } from './volume/HiddenTray';
-import { marginCostAvailabilityOf, marginCostOf } from './volume/marginCost';
+import { alignMarginCostsToWindow, marginCostAvailabilityOf, marginCostOf } from './volume/marginCost';
 import WeekDetailCard from './volume/WeekDetailCard';
 import MainControlBand, { GroupCompareEntry } from './volume/MainControlBand';
 import { weekDetailModel } from './volume/weekDetail';
@@ -974,10 +974,14 @@ export default function VolumePrice() {
                       // 共享窗（win）切片——关时间轴同步拖过独立窗再切合并呈现时，
                       // marginPoints[activeIdx] 会按错位下标取到另一个月的成本。
                       // 按桶 id 重排成共享窗位置数组（含缺成本桶的 null 对齐）。
-                      const costByBucket = new Map(
-                        (marginCosts[p.idx] ?? []).filter((mp) => mp != null).map((mp) => [mp.bucketId, mp]),
+                      // 2026-11-29 审计修复 P2-30：键必须是「条目所在的桶 id」——此前拿条目
+                      // 自己的 bucketId（月 id）当键，周 / 季粒度下共享窗的桶 id 永远查不
+                      // 到，成本 / 销毛 / 销毛率三格恒为 —。
+                      const marginPoints = alignMarginCostsToWindow(
+                        marginCosts[p.idx] ?? [],
+                        domainIds.slice(effWins[p.idx][0], effWins[p.idx][1] + 1),
+                        domainIds.slice(win.s, win.e + 1),
                       );
-                      const marginPoints = domainIds.slice(win.s, win.e + 1).map((id) => costByBucket.get(id) ?? null);
                       const marginUnavailable = marginCostAvailabilityOf(p.spec.isOwn, marginPoints) === 'empty';
                       const marginPoint = activeIdx != null ? marginPoints[activeIdx] ?? null : null;
                       // ---- 单周明细卡口径：缺采显示 —，环比只跟上一桶比（上一桶缺采

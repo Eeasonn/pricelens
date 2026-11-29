@@ -81,6 +81,24 @@ export function marginCostOf(input: {
   });
 }
 
+/** 把某面板的成本序列重排到另一组桶 id 上（2026-11-29 审计修复 P2-30）。
+ *  marginCostOf 的返回值与传入的 bucketIds 逐位对齐，但条目自己的 bucketId 是月 id
+ *  （如 202611）——不能拿它当键去和周 / 季桶 id 对账。这里按「条目所在的桶 id」
+ *  （= 当时传给 marginCostOf 的那一组 id）建键，再按 targetIds 取值：
+ *  返回与 targetIds 逐位对齐的数组，没有成本的桶 = null。 */
+export function alignMarginCostsToWindow(
+  points: readonly (MarginCostPoint | null)[],
+  pointBucketIds: readonly string[],
+  targetBucketIds: readonly string[],
+): (MarginCostPoint | null)[] {
+  const byBucket = new Map<string, MarginCostPoint>();
+  points.forEach((point, i) => {
+    const id = pointBucketIds[i];
+    if (point != null && id != null) byBucket.set(id, point);
+  });
+  return targetBucketIds.map((id) => byBucket.get(id) ?? null);
+}
+
 export function marginCostAvailabilityOf(
   isOwn: boolean,
   points: readonly (MarginCostPoint | null)[],
