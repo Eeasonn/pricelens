@@ -119,10 +119,16 @@ describe('clearBenchmarkEntry（窄域恢复单个配置的对标）', () => {
 
   it('配置键按去空格归一匹配（12+256 GB ≈ 12+256GB）', () => {
     saveBenchmark([{ ...targetRows[0], competitor_sku_id: realSku(6), source: 'manual' as const }]);
+    expect(benchmarkSkuIdsFor(MID, ROM, CC)).toEqual([realSku(6)]);
 
     clearBenchmarkEntry(CC, MID, '12+256GB');
 
-    expect((rawBench() ?? []).filter(isTarget)).toEqual(targetRows);
+    // 2026-11-29 审计修复 P1-9 改契约（原期望：快照里该组被 dimBenchmark 的行补回）。恢复默认
+    // = 该组从人工快照里移除、重新跟随矩阵——不再往快照里写维表行（旧写法每次恢复都把该组
+    // 固化成人工行，且硬补 dimBenchmark 而非当前生效矩阵，导入过配置表矩阵时会补错）。
+    // 这里要守的是「去空格归一匹配确实命中了该组」：命中 → 快照清空、生效回到矩阵默认。
+    expect(mem.get(LPL.cfgBenchmark)).toBeUndefined();
+    expect(benchmarkSkuIdsFor(MID, ROM, CC)).toEqual(targetRows.map((r) => r.competitor_sku_id));
   });
 
   // matrix-only 临时口径（2026-11-10 Eason）：人工对标层停用，getEffectiveBenchmark 忽略人工快照；恢复人工层时解除 skip

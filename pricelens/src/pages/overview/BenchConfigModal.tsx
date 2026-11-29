@@ -26,7 +26,7 @@ import { getCurrentCountry } from '../../state/currentScope';
 import { useFilters } from '../../state/FiltersContext';
 import type { OverviewModel, OverviewRow, OverviewTierBand } from '../../dataModel/aggregate';
 import type { DimBenchmark } from '../../dataModel/types';
-import { BENCHMARK_CAP_PER_CONFIG, clearBenchmarkEntry, getEffectiveBenchmark, notifyConfigChanged, saveBenchmark } from '../../state/configStore';
+import { BENCHMARK_CAP_PER_CONFIG, benchmarkGroupKey, clearBenchmarkEntry, getEffectiveBenchmark, notifyConfigChanged, saveBenchmarkGroup } from '../../state/configStore';
 import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { color, fontSize, formatPrice, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 
@@ -157,11 +157,16 @@ function BenchConfigModalInner({ open, model, bands, initialRomram, onClose }: B
   };
 
   const save = (): void => {
-    // 生效矩阵整快照落 manual（getEffectiveBenchmark 为「manual 存在即整表接管」语义，
-    // 只存增量会遮蔽 auto 行）；保存后广播 → 总览矩阵与看板竞品即时同步
-    // 空草稿也要持久化为 manual=[]：null 的语义是“清除手动配置并恢复 auto”，
-    // 如果把删光竞品误写成 null，用户刚删除的竞品会在下一次读取时重新出现。
-    saveBenchmark(draft); // 保留每行来源（矩阵/自动/替代），人工增加的行已标 manual
+    // 2026-11-29 审计修复 P1-9：只落当前编辑的这一组（国家 × 型号 × 配置）。此前把整份草稿
+    //（= 打开时的 getEffectiveBenchmark() 全表）写进人工快照——全部组都成了人工组，此后
+    // 服务器下发的新矩阵在本机不再生效，界面却仍标「矩阵」（真机：只改一组 → 落盘 932 行）。
+    // getEffectiveBenchmark 自 2026-11-11 起是「人工组按组遮蔽矩阵」语义，只存增量是正确的。
+    // 空组（把该配置的竞品全删了）也要落：saveBenchmarkGroup 以「与矩阵一致」为撤销条件，
+    // 全删 ≠ 矩阵默认，会保留为空的人工组——用户删掉的竞品不会在下一次读取时重新出现。
+    if (model && rom) {
+      const key = benchmarkGroupKey({ country_code: getCurrentCountry(), own_model_id: model.modelId, own_romram: rom.romram });
+      saveBenchmarkGroup(draft.filter((r) => benchmarkGroupKey(r) === key), key);
+    }
     window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
     message.success('对标配置已保存，看板对比区已同步');
     onClose();

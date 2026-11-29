@@ -45,6 +45,11 @@ function writeJson(key: string, value: unknown): void {
  *  不限制筛选器中继续手动添加对比产品。 */
 export const BENCHMARK_CAP_PER_CONFIG = 3;
 
+/** 人工快照里的「该组已清空」占位（2026-11-29 审计修复 P1-9）：competitor_sku_id 取此值。
+ *  作用 = 遮蔽该组的矩阵行但不产出任何竞品——用户把某配置的竞品全删后，刷新 / 重读
+ *  不会被矩阵默认重新填回来。读取侧不把它当竞品行。 */
+export const BENCHMARK_EMPTY_SLOT = '';
+
 /**
  * 生效的默认竞品矩阵。
  *
@@ -65,8 +70,10 @@ export function getEffectiveBenchmark(): DimBenchmark[] {
     : [];
   const manualGroups = new Set<string>();
   for (const r of manualRows) {
+    // 置空占位行（competitor_sku_id 为空串，P1-9）：表示「该组人工清空」——遮蔽矩阵但不产出竞品
     manualGroups.add(`${r.country_code}|${r.own_model_id}|${(r.own_romram ?? '').replace(/\s+/g, '')}`);
   }
+  const liveManualRows = manualRows.filter((r) => r.competitor_sku_id !== BENCHMARK_EMPTY_SLOT);
   // 矩阵行剔除被人工覆盖的组，再拼接人工行；首见去重——防御历史快照/潜在维表
   // 重复行（2026-11-10 曾因 >=N 档位解析 bug 产出重复行，见 ingest 侧修复）
   // 2026-11-18 配置表化：对标矩阵页签有行 = 整体替换数据层矩阵（原表模式 v3 包
@@ -78,7 +85,7 @@ export function getEffectiveBenchmark(): DimBenchmark[] {
     return !manualGroups.has(k);
   });
   const seen = new Set<string>();
-  const rows: DimBenchmark[] = [...rowsRaw, ...manualRows].filter((r) => {
+  const rows: DimBenchmark[] = [...rowsRaw, ...liveManualRows].filter((r) => {
     const k = `${r.country_code}|${r.own_model_id}|${(r.own_romram ?? '').replace(/\s+/g, '')}|${r.competitor_sku_id}`;
     if (seen.has(k)) return false;
     seen.add(k);
@@ -164,6 +171,63 @@ export function saveBenchmark(rows: DimBenchmark[] | null): void {
   writeJson(LPL.cfgBenchmark, rows);
 }
 
+/** 对标行的人工快照组键：国家 × 型号 × 配置（ROMRAM 去空格），与 getEffectiveBenchmark 的遮蔽键同口径 */
+export function benchmarkGroupKey(r: { country_code?: string | null; own_model_id: string; own_romram?: string | null }): string {
+  return `${r.country_code ?? ''}|${r.own_model_id}|${(r.own_romram ?? '').replace(/\s+/g, '')}`;
+}
+
+/** 把一组人工对标并进既有快照（2026-11-29 审计修复 P1-9）：只替换这一组，其它人工组原样保留。
+ *  group 与当前默认矩阵该组逐行一致（竞品与次序都相同）时视为「没改过」→ 从快照移除，
+ *  重新跟随矩阵。返回新的快照数组；空数组 = 清空快照。纯函数，便于单测。 */
+export function mergeBenchmarkGroup(
+  group: DimBenchmark[],
+  groupKeyOf: (r: DimBenchmark) => string = benchmarkGroupKey,
+  /** group 为空时（该配置的竞品被全删）必传：指明是哪一组被置空 */
+  emptyGroupKey?: string,
+): DimBenchmark[] {
+  const manual = readJson<DimBenchmark[]>(LPL.cfgBenchmark);
+  if (!group.length && !emptyGroupKey) throw new Error('mergeBenchmarkGroup：空组必须提供 emptyGroupKey');
+  const own = groupKeyOf(group[0] ?? ({ country_code: '', own_model_id: '', own_romram: '' } as DimBenchmark));
+  const targetKey = group.length ? own : emptyGroupKey!;
+  const kept = (Array.isArray(manual) ? manual : []).filter((r) => groupKeyOf(r) !== targetKey);
+  const keys = new Set(group.map(groupKeyOf));
+  if (keys.size > 1) throw new Error(`mergeBenchmarkGroup：一次只能保存一组（收到 ${keys.size} 组）`);
+  const matrix = readBenchmarkMatrix() ?? dimBenchmark;
+  const defaults = matrix.filter((r) => groupKeyOf(r) === targetKey);
+  const same = (a: DimBenchmark[], b: DimBenchmark[]): boolean => {
+    const sig = (rows: DimBenchmark[]): string[] => rows
+      .map((r) => `${r.competitor_sku_id}|${r.sort ?? 0}`).sort();
+    return sig(a).length === sig(b).length && sig(a).every((v, i) => v === sig(b)[i]);
+  };
+  if (same(group, defaults)) return kept;          // 改回与矩阵一致：不再人工
+  if (!group.length) {
+    // 全删竞品：落一条占位行（该组人工清空）。组键三段从 emptyGroupKey 还原
+    const [cc, mid, ...rom] = emptyGroupKey!.split('|');
+    return [...kept, {
+      country_code: cc, own_model_id: mid, own_romram: rom.join('|'),
+      competitor_sku_id: BENCHMARK_EMPTY_SLOT, sort: 0, source: 'manual',
+    }];
+  }
+  return [...kept, ...group.map((r) => ({ ...r, source: (r.source === 'manual' ? 'manual' : r.source) as DimBenchmark['source'] }))];
+}
+
+/** 按组保存人工对标（对标配置弹窗 / 配置页编辑的唯一落点，P1-9）：只落这一组。
+ *  此前弹窗把整份生效矩阵（getEffectiveBenchmark() 全表）写进快照——全部组都变成人工组，
+ *  此后服务器下发的新矩阵在本机不再生效，界面却仍标「矩阵」。 */
+export function saveBenchmarkGroup(group: DimBenchmark[], emptyGroupKey?: string): void {
+  if (!canEditConfig() || (!group.length && !emptyGroupKey)) return;
+  const next = mergeBenchmarkGroup(group, benchmarkGroupKey, emptyGroupKey);
+  if (next.length === 0) {
+    try {
+      localStorage.removeItem(LPL.cfgBenchmark);
+    } catch {
+      /* 忽略 */
+    }
+    return;
+  }
+  writeJson(LPL.cfgBenchmark, next);
+}
+
 /**
  * 第一百八十五轮（外部 UX 审计落地）：只把一个「国家×型号×配置」的对标恢复为系统
  * 默认，其他国家/型号/配置的行原样保留。手动快照是「存在即整表接管」语义
@@ -177,15 +241,9 @@ export function clearBenchmarkEntry(countryCode: string, modelId: string, romram
   if (!canEditConfig()) return;
   const manual = readJson<DimBenchmark[]>(LPL.cfgBenchmark);
   if (!Array.isArray(manual)) return;
-  const key = romram.replace(/\s+/g, '');
-  const sameEntry = (r: DimBenchmark): boolean =>
-    (r.country_code ?? countryCode) === countryCode &&
-    r.own_model_id === modelId &&
-    (r.own_romram ?? '').replace(/\s+/g, '') === key;
-  const next = [
-    ...getEffectiveBenchmark().filter((r) => !sameEntry(r)),
-    ...dimBenchmark.filter(sameEntry),
-  ];
+  const target = benchmarkGroupKey({ country_code: countryCode, own_model_id: modelId, own_romram: romram });
+  const next = manual.filter((r) => benchmarkGroupKey(r) !== target);
+  if (next.length === manual.length) return;       // 该组本就不在人工快照里：空操作
   if (next.length === 0) {
     try {
       localStorage.removeItem(LPL.cfgBenchmark);
