@@ -79,21 +79,68 @@ function modelPrefixes(modelName: string): string[] {
   return [...out].filter((value) => value.length >= 4).sort((a, b) => b.length - a.length);
 }
 
+/**
+ * 文本里的显式国家码（2026-11-29 审计修复 P2-19）：只在全大写且两侧非字母时才算。
+ * 此前不分大小写，英文句子里的普通词被当成国家——`show it in USD` → IT、
+ * `give us the trend` → US、`my price trend` → MY、`price id 12` → ID，页头 AI
+ * 搜索直接切国家。小写 / 大小写混合的码不算显式（如实回落当前国家，不猜）。
+ */
+const COUNTRY_CODE_RE = /(?:^|[^A-Za-z])(BR|CN|RU|US|GB|FR|DE|ES|IT|TR|MX|SA|AE|ID|MY|SG|TH|VN|ZA|PH|PL|RO)(?:$|[^A-Za-z])/;
+
 function knownEntityInText(text: string): boolean {
   const haystack = compact(text);
   if (Object.keys(COUNTRY_ALIASES).some((alias) => text.includes(alias))) return true;
-  if (/(?:^|[^a-z])(BR|CN|RU|US|GB|FR|DE|ES|IT|TR|MX|SA|AE|ID|MY|SG|TH|VN|ZA|PH|PL|RO)(?:$|[^a-z])/i.test(text)) return true;
+  if (COUNTRY_CODE_RE.test(text)) return true;
   const byModel = new Map<string, string>();
   for (const row of dimProduct) byModel.set(row.model_id, row.model_name);
   return [...byModel.values()].some((name) => modelPrefixes(name).some((prefix) => haystack.includes(prefix)));
 }
 
+// ---- 「最近 N 周 / 月 / 季」（2026-11-29 审计修复 P2-18） ----
+// 此前只认阿拉伯数字 + 周 / 星期 / 月，且月这一支也返回周桶、不写粒度：
+// 「最近3月」@周 = 3 周（202646..202648）；@月 = 周 id 进月状态，预览显示
+// 「时间起点 202605 → 202646」。而「最近三个月 / 最近3个月 / 最近半年」解析不出，
+// 走澄清并引导用户改写成会出错的写法。现在：数量认阿拉伯数字 / 中文数字（两、十二），
+// 「个」可有可无，「半年」= 6 个月；单位决定桶与粒度（周 → week、月 → month、季 → quarter）。
+const RECENT_RANGE_SOURCE = String.raw`最近\s*(?:(\d+|[一二两三四五六七八九十]+)\s*个?\s*(周|星期|月|季|季度)|(半)\s*年)`;
+const RECENT_RANGE_RE = new RegExp(RECENT_RANGE_SOURCE);
+const CN_DIGITS: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+
+/** 数量词 → 数字（阿拉伯数字或中文数字，支持到「九十九」）；解析不出 → null */
+function recentCountOf(raw: string): number | null {
+  if (/^\d+$/.test(raw)) return Number(raw);
+  if (raw === '十') return 10;
+  const parts = raw.split('十');
+  if (parts.length > 2) return null;
+  const tens = parts[0] === '' ? 1 : CN_DIGITS[parts[0]];
+  const ones = parts.length === 1 || parts[1] === '' ? 0 : CN_DIGITS[parts[1]];
+  if (tens == null || ones == null) return null;
+  return parts.length === 1 ? tens : tens * 10 + ones;
+}
+
+type RecentUnit = 'week' | 'month' | 'quarter';
+
+/** 解析「最近 N 周 / 月 / 季」；解析不出 → null（调用方如实澄清时间范围） */
+export function parseRecentRange(text: string): { count: number; unit: RecentUnit } | null {
+  const match = text.match(RECENT_RANGE_RE);
+  if (!match) return null;
+  if (match[3]) return { count: 6, unit: 'month' };
+  const count = recentCountOf(match[1]);
+  if (count == null) return null;
+  const unit: RecentUnit = match[2] === '周' || match[2] === '星期' ? 'week' : match[2] === '月' ? 'month' : 'quarter';
+  return { count, unit };
+}
+
+/** 显式时间范围：「最近 N 周 / 月 / 季」（见 parseRecentRange）或年月 / 季度字面量 */
+const EXPLICIT_LITERAL_RANGE_RE = /\d{4}\s*(年|年初|年末)?\s*(?:第?\d+\s*(周|月)|Q[1-4])|\d{4}(?:\d{2}|Q[1-4])/;
+const FILTER_INTENT_RE = new RegExp(`只看|切换|显示|带上|去掉|(?:${RECENT_RANGE_SOURCE})|usd|美元|本币|rrp|划线价`, 'i');
+
 function countryOfText(text: string, fallback: string): { code: string; explicit: boolean } {
   for (const [alias, code] of Object.entries(COUNTRY_ALIASES)) if (text.includes(alias)) return { code, explicit: true };
   const byName = dimRegion.find((region) => text.includes(region.country_name));
   if (byName) return { code: byName.country_code, explicit: true };
-  const code = text.match(/(?:^|[^a-z])(BR|CN|RU|US|GB|FR|DE|ES|IT|TR|MX|SA|AE|ID|MY|SG|TH|VN|ZA|PH|PL|RO)(?:$|[^a-z])/i)?.[1];
-  return code ? { code: code.toUpperCase(), explicit: true } : { code: fallback, explicit: false };
+  const code = text.match(COUNTRY_CODE_RE)?.[1];
+  return code ? { code, explicit: true } : { code: fallback, explicit: false };
 }
 
 function productEntitiesOfText(text: string, industry: FiltersState['industry']): ProductEntity[] {
@@ -190,7 +237,7 @@ export function classifyIntent(text: string): AgentIntent {
   // 价格优势类指令即使带范围/币种词（如「用最近 12 周重新计算价格优势」）也必须
   // 重算优势，不能先落进筛选分支只改筛选不重跑（R4）。
   if (/价格优势/.test(text)) return 'query';
-  if (/只看|切换|显示|带上|去掉|最近\s*\d+\s*(周|月)|usd|美元|本币|rrp|划线价/i.test(text)) return 'filter';
+  if (FILTER_INTENT_RE.test(text)) return 'filter';
   if (/价格优势|优势|领先|落后|最低|最便宜|价差|趋势|价格|平台|多少|均值|变化|情报|预测|销量|需求|供给|库存|汇率|大盘/.test(text)) return 'query';
   if (knownEntityInText(text) && /看|查|查询|了解|情况|表现|分析|走势/.test(text)) return 'query';
   return 'clarify';
@@ -208,7 +255,7 @@ export function clarificationReasonForQuery(text: string, state: FiltersState, e
   if (isForecast) return null;
   if (!entities.explicitProduct && !hasSelectedProduct && !targeted) return '产品';
 
-  const hasExplicitRange = /最近\s*\d+\s*(周|星期|月)|\d{4}\s*(年|年初|年末)?\s*(?:第?\d+\s*(周|月)|Q[1-4])|\d{4}(?:\d{2}|Q[1-4])/.test(text);
+  const hasExplicitRange = RECENT_RANGE_RE.test(text) || EXPLICIT_LITERAL_RANGE_RE.test(text);
   const usesBusinessLatestBucket = /(?:最近|最新)有价周/.test(text);
   if (/最近|近期|近段时间|这段时间/.test(text) && !hasExplicitRange && !usesBusinessLatestBucket) return '时间范围';
   if (targeted) return null;
@@ -216,8 +263,11 @@ export function clarificationReasonForQuery(text: string, state: FiltersState, e
   return null;
 }
 
-function recentRange(state: FiltersState, count: number): Pick<FilterPatch, 'adaptive' | 'rangeStart' | 'rangeEnd'> {
-  const buckets = dimTime.map((t) => t.week_id);
+function recentRange(state: FiltersState, count: number, unit: RecentUnit = 'week'): Pick<FilterPatch, 'adaptive' | 'rangeStart' | 'rangeEnd'> {
+  // 月 / 季桶 = 数据（dimTime）里出现过的月 / 季升序去重；范围取数据末尾 N 个桶
+  const buckets = unit === 'week'
+    ? dimTime.map((t) => t.week_id)
+    : [...new Set(dimTime.map((t) => (unit === 'month' ? t.month_id : t.quarter_id)))].sort();
   const end = buckets[buckets.length - 1] ?? state.rangeEnd;
   const start = buckets[Math.max(0, buckets.length - count)] ?? state.rangeStart;
   return { adaptive: false, rangeStart: start, rangeEnd: end };
@@ -229,13 +279,16 @@ export function buildFilterPatch(text: string, state: FiltersState): FilterPatch
   if (/本币|当地币|local/i.test(text)) patch.currency = 'local';
   if (/带上\s*(rrp|划线价)|显示\s*(rrp|划线价)/i.test(text)) patch.priceTypes = { ...state.priceTypes, rrp: true };
   if (/去掉\s*(rrp|划线价)|只看折后/i.test(text)) patch.priceTypes = { discounted: true, rrp: false };
-  const recent = text.match(/最近\s*(\d+)\s*(周|星期|月)/);
+  const recent = parseRecentRange(text);
   if (recent) {
-    const count = Math.max(2, Math.min(52, Number(recent[1]) || 8));
-    Object.assign(patch, recentRange(state, count));
-    // R6（二轮返修）：「最近 N 周」给的是周桶范围，粒度必须同步对齐 week——
-    // 否则月/季粒度下周桶 id 会塞进月/季查询，真实机型最新价/环比全为空。
-    if (recent[2] !== '月') patch.granularity = 'week';
+    const { unit } = recent;
+    // 数量下限沿用既有口径（周至少 2 桶）；非法 / 0 回落默认（周 8 / 月 3 / 季 1）
+    const clamp = unit === 'week' ? [2, 52, 8] : unit === 'month' ? [1, 36, 3] : [1, 12, 1];
+    const count = Math.max(clamp[0], Math.min(clamp[1], recent.count || clamp[2]));
+    Object.assign(patch, recentRange(state, count, recent.unit));
+    // R6（二轮返修）：范围桶必须与粒度同形——单位直接决定粒度。否则周桶 id 会塞进
+    // 月 / 季查询（真实机型最新价 / 环比全为空），月桶 id 也会塞进周状态。
+    patch.granularity = recent.unit;
   }
   const entities = resolveAgentEntities(text, state);
   if (entities.explicitCountry) patch.countryCode = entities.countryCode;
