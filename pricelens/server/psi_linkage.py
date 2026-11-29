@@ -340,10 +340,22 @@ def place_psi_row(rec, cc, idx):
     want = cat_key(m["industry"], rec["category1"], rec["category2"], rec["category3"])
     if want in have:
         return "matched", mid, [want]
-    pool = {k for k in have
-            if (k[0] == want[0] or k[0] == "" or want[0] == "")
-            and (k[1] == want[1] or k[1] == "" or want[1] == "")
-            and (k[2] == want[2] or k[2] == "" or want[2] == "")}
+
+    def pool_of(w):
+        return {k for k in have
+                if (k[0] == w[0] or k[0] == "" or w[0] == "")
+                and (k[1] == w[1] or k[1] == "" or w[1] == "")
+                and (k[2] == w[2] or k[2] == "" or w[2] == "")}
+
+    pool = pool_of(want)
+    # 独立评审 M1（2026-11-30）：P2-39 让规则分支把整条 SKU 串写进 PC / IoT 的 category1；串是
+    # 纯商品编码（如 616784）或写法与匹配表字面不等时对不上任何配置 → 池为空。此时按「未声明
+    # 配置」再判一次，恢复基线行为作为兜底（单配置型号 → matched，多配置 → ambiguous，不猜）。
+    # 只对 PC / IoT 的规则分支生效：手机等品类的配置是从串里解析出来的、源列分支的配置是源表
+    # 给的——那两种对不上是真的对不上，不能回落
+    if not pool and want[0] and rec.get("parse_source") == "rule" and m["industry"] in ("pc", "iot"):
+        want = ("", want[1], want[2])
+        pool = pool_of(want)
     if not pool:
         pool = {k for k in have  # 同存储同尺寸但柔光相反：唯一候选时交给下面判 config_mismatch
                 if (k[0] == want[0] or k[0] == "" or want[0] == "")
