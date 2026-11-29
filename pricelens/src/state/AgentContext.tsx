@@ -174,6 +174,20 @@ function alertTypeLabel(type: string): string {
   return ({ 'price-change': '调价', promo: '折扣', 'platform-gap': '平台价差', 'own-gap': '档位间距' } as Record<string, string>)[type] ?? type;
 }
 
+/** 这次 Esc 是否该由更内层的控件 / 弹层自己处理（2026-11-29 审计待核 9）：
+ *  事件目标是输入类控件（在输入框里取消输入法 / 清空草稿）、可编辑区，或事件已被别的层
+ *  处理过（defaultPrevented：下拉、弹层关自己那一层）——此时 Agent 面板不跟着关。 */
+function escOwnedByControl(event: KeyboardEvent): boolean {
+  if (event.defaultPrevented) return true;
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return false;
+  // isContentEditable 覆盖「自身或祖先可编辑」；某些环境（如 jsdom）不实现该属性，退而看
+  // closest('[contenteditable]')——两条任一命中即视为可编辑区
+  if (target.isContentEditable || target.closest('[contenteditable]:not([contenteditable="false"])')) return true;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
 export function AgentProvider({ children }: { children: ReactNode }) {
   const { page } = usePage();
   const { state, actions } = useFilters();
@@ -441,7 +455,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
         // 页头搜索（价格走势页）是快速筛选入口：已挂载就聚焦它，否则打开 Agent 面板
         if (!focusHeaderSearch()) openAgent('dock');
       }
-      if (event.key === 'Escape' && open) setOpen(false);
+      if (event.key === 'Escape' && open && !escOwnedByControl(event)) setOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
