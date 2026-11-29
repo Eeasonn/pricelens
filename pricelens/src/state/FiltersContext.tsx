@@ -312,6 +312,8 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
     }
     const checks: Array<[keyof FiltersState | 'legacyOwn' | 'legacyCompetitors' | 'legacyV11Mains', boolean]> = [
       [v === 12 ? 'mains' : v === 11 ? ('legacyV11Mains' as const) : 'legacyOwn', v === 10 ? isProductSelectionArray(parsed.own) : mainsOk],
+      // 2026-11-29 审计修复 P2-4：空 mains 的来由标记（可缺省；坏形状跳过字段不作废整包）
+      ['mainsEmptiedByData', parsed.mainsEmptiedByData == null || typeof parsed.mainsEmptiedByData === 'boolean'],
       [v === 10 ? 'legacyCompetitors' : 'platform', v === 10 ? isProductSelectionArray(parsed.competitors) : isPlatformSelection(parsed.platform)],
       ['platform', isPlatformSelection(parsed.platform)],
       // R7-M1：归一说明随包留存（坏形状跳过，不作废整包——口径本身仍合法可恢复）
@@ -352,6 +354,8 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
       && key !== 'platformScopeNotice'
       && key !== 'financingType' && key !== 'financingTerms'
       && key !== 'viewMode' && key !== 'columns'
+      // P2-4：空 mains 来由标记可缺省（旧载荷没有 = 按原语义当显式清空），不入 required
+      && key !== 'mainsEmptiedByData'
       // v10/v11 复用的 platform 键形随数据换代漂移（渠道 id 空间两度更换）：
       // 不再因它作废整包——无效时跳过该字段回落默认电渠（与 countryCode 同等
       // 宽限，可迁移的用户选择不陪葬）；v12 载荷 platform 仍在 required
@@ -486,7 +490,11 @@ function applyScopeDefaultsStable(s: FiltersState, force: boolean): FiltersState
   // 合法化，落得下就保留（RU Mate X6 12+512 → ID 16+512），不再一律默认重算
   const sanitized = s.mains.length ? remapMainsForScope(s.mains, scope.countryCode, scope.industry) : s.mains;
   const mains = filterMainsByFinancingTerm(sanitized ?? []);
-  const needMain = force || (s.mains.length > 0 && mains.length === 0);
+  // 2026-11-29 审计修复 P2-4：数据缺席导致的空选品（mainsEmptiedByData，见 filtersTypes）
+  // 不算用户显式清空——读档 / 读链接走到这里时同样按「需要重算默认卡」处理，数据回来
+  // 就有默认卡。此前数据缺席的清空与用户清空走同一条路，落盘后永远按「用户清空」尊重。
+  const emptiedByData = s.mains.length === 0 && s.mainsEmptiedByData === true;
+  const needMain = force || emptiedByData || (s.mains.length > 0 && mains.length === 0);
   const defaults = needMain ? computeDataDefaults(scope.countryCode, scope.industry, s.financingType, s.financingTerms) : {};
   const next: FiltersState = {
     ...s,
@@ -494,6 +502,8 @@ function applyScopeDefaultsStable(s: FiltersState, force: boolean): FiltersState
     platform: platformScope.platform,
     platformScopeNotice,
     mains: needMain ? (defaults.mains ?? []) : mains,
+    // 需要默认卡却算不出来（该国该口径确实没数据）→ 标记为数据缺席；其余一律 false
+    mainsEmptiedByData: needMain && !(defaults.mains?.length),
   };
   next.mains = next.mains.map((c) => (c.auto && c.main ? withAutoOn(c) : c));
   return next;
@@ -561,15 +571,16 @@ function scopeFallbackStable(
       const mains = isMainProductArray(snap.mains) ? snap.mains : null;
       // 空数组也是合法快照：还原空态而非回落重算默认卡；非空快照仍须整组在新
       // 口径有效（R3 M1a 起含配置/SKU 校验）。mainsValidFor 对空数组返回 false
-      // 的既有语义不动（读档重算判定还依赖它），此处单独放行空快照
-      if (mains && !mains.length) return { ...applied, mains: [] };
+      // 的既有语义不动（读档重算判定还依赖它），此处单独放行空快照。
+      // 2026-11-29 审计修复 P2-4：还原的是用户选品（空 = 显式清空），不是数据缺席的空态
+      if (mains && !mains.length) return { ...applied, mains: [], mainsEmptiedByData: false };
       if (mains && mainsValidFor(mains, applied.countryCode, applied.industry, applied.financingType, applied.financingTerms)) {
         // R4-S2：快照还原同样过整组合法化——主品逐 SKU 过滤，手动对比区按目标
         // 口径校验/剥离（型号缺席剔除、配置漂移同型号映射）、selKey 去重、对比区
         // 不按条数截断；auto 标记与合法手动搭配保留
         const restored = remapMainsForScope(mains, applied.countryCode, applied.industry);
         if (restored) {
-          return { ...applied, mains: restored.map((c) => (c.auto && c.main ? withAutoOn(c, applied.countryCode) : c)) };
+          return { ...applied, mains: restored.map((c) => (c.auto && c.main ? withAutoOn(c, applied.countryCode) : c)), mainsEmptiedByData: false };
         }
       }
     }
@@ -990,6 +1001,10 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
           }
           // 非 mains 数组的坏值整体忽略（防御 Agent/undo 之外的 JS 调用方）
           if (clean.mains !== undefined && !Array.isArray(clean.mains)) delete clean.mains;
+          // 2026-11-29 审计修复 P2-4：补丁显式带 mains = 明确写了选品（含显式空数组 =
+          // 用户清空，同口径与跨国两条清空路径都经此），不是数据缺席造成的清空。
+          // 整态快照（undo）自带 mainsEmptiedByData 时以补丁为准。
+          if (clean.mains !== undefined && clean.mainsEmptiedByData === undefined) clean.mainsEmptiedByData = false;
           let next: FiltersState = { ...s, ...clean };
           // 2026-11-27 二轮：「补丁带 mains 回落产品对标」规则随品牌全景退场——
           // 视图共享同一草稿（mains），写选择不再隐含换视图；视图由用户/补丁显式切换
@@ -1067,9 +1082,11 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
        *  不读持久化——持久化里存的是「此刻的状态」，回头读等于没重置 */
       reset: () => setState(() => applyScopeDefaults({ ...defaultFilters }, true)),
 
-      /** 主分析卡结构变化（增删卡/换主品/换序）：照原样写入 */
+      /** 主分析卡结构变化（增删卡/换主品/换序）：照原样写入。
+       *  2026-11-29 审计修复 P2-4：setMains([]) 是用户显式清空——标记 mainsEmptiedByData=false
+       *  （非空选品同样不可能是数据缺席的空态），刷新后不回填默认卡 */
       setMains: (list) =>
-        setState((s) => sanitizeBaseline({ ...s, mains: list })),
+        setState((s) => sanitizeBaseline({ ...s, mains: list, mainsEmptiedByData: false })),
 
       /** 手动改某卡对比区（增删 / 调色 / 换条目 / 换序）。2026-11-27 起不再关闭
        *  「自动匹配竞品」：与矩阵产出按新旧键集对账（withCompares）——新增项登记为
