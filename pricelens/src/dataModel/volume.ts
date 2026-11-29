@@ -16,6 +16,7 @@ import { dimProduct, dimPromo, dimTime, factSalesWeekly } from '../data';
 import type { DimProduct, FactPriceWeekly, Granularity, Industry } from './types';
 import { effectiveCat3Of, effectiveCatsOf } from './salesIngest';
 import { defaultPlatformAnchorOf, factRows, minPriceOfRows, tierOf, tierOrderOf } from './aggregate';
+import { displayRrpOf } from './currency';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 
 const normRom = (s: string): string => s.replace(/\s+/g, '');
@@ -315,7 +316,10 @@ export function volumeOfConfig(modelId: string, romram: string, countryCode: str
     // 折扣深度：该周事实行里最低 price_local 那行的价格与其 rrp_local（裸机口径：套装行殿后）
     const best = minPriceOfRows(w.rows, (row) => row.price_local);
     const bestPrice = best?.price ?? null;
-    const bestRrp = best?.row.rrp_local ?? null;
+    // 2026-11-29 审计修复 P1-7：RRP 经可信判定（占位划线价 999 / 9999 → null = 无拉动）。
+    // 占位行此前被低价守卫剔除、进不了折扣因子；守卫修正后它们正常参与取最低价，
+    // 再读原始 rrp_local 会把 412 MYR 当成 −96% 折扣、估算销量凭空放大到 2.7 倍
+    const bestRrp = best ? displayRrpOf(best.row, 'local') : null;
     // 促销档期：周三落在正式区间内才叠深度系数；预热/尾声按阶段系数，不在正式期再叠一层。
     let promo = 1;
     const applicablePromos: PromoWindow[] = [];

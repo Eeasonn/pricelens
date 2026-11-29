@@ -6,7 +6,8 @@
 //   - 单平台多产品（迪总定口径）：未选平台 = 该国「国家主要电渠」首个平台（分国默认电渠）；
 //     渠道（平台×店铺类型）内多店铺取最低在架价，取价店铺随点带出（shopName）。
 //   - 币种：真实行自带汇率，USD 已在装载层按行折算；本币 = 源表本币。
-//   - RRP = 官网建议零售价（官方阶梯，不随平台/店铺变化；缺官网价回退平台划线价）。
+//   - RRP = 平台划线价，随取价行带出；占位划线价（RRP ≥ 成交价中位 3 倍）不可信 →
+//     不带出（2026-11-29 审计修复 P1-7，判定见 currency.rrpTrustedOf）。
 //   - 低侧异常价：零/负价、低于参照价（RRP/产品参考价）5% 的脏点不参与取最低
 //     （minPriceOfRows 行级剔除；详见该函数上方守卫注释）。
 // ============================================================
@@ -36,7 +37,7 @@ import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import { defaultShopOverrideOf, productDefaultShopOverrideOf } from '../state/defaultShopStore';
 import { brandColorOf } from '../theme/tokens';
 import { DEFAULT_DATA_SCOPE, isDataScopeSupported } from './scope';
-import { displayPriceOf, displayRrpOf } from './currency';
+import { displayPriceOf, displayRrpOf, rrpTrustedOf } from './currency';
 import { getCurrentCountry } from '../state/currentScope';
 import { marketDataProfileOf } from './marketProfile';
 import { monthlyFactsFor } from './monthlyFacts';
@@ -332,7 +333,10 @@ const MIN_PLAUSIBLE_PRICE_FRACTION = 0.05;
  * 低侧异常价守卫（数据正确性）：零/负价与「低于参照价 5%」的超低价不参与取最低——
  * 脏点直插最低价线会拉穿看板 / 总览 / 预警等全部取价路径（已知脏点：RU W19 批量
  * iPhone 折后 $6.76、Amazfit $1.83；PH/TH Shopee 十几美元的名表）。参照分两层：
- * ① 行内 rrp_usd——抓 RRP 正常、仅价格列脏的行；
+ * ① 行内 rrp_usd——抓 RRP 正常、仅价格列脏的行；仅当行内 RRP 可信时生效
+ *    （2026-11-29 审计修复 P1-7：占位划线价 999 / 9999 / 99999 时方向相反——脏的是 RRP
+ *    列、价格是正常价，如 MY FreeBuds Neo 412 MYR 对 rrp=9999，此前被本规则整行剔除
+ *    成缺采；可信判定见 currency.rrpTrustedOf）；
  * ② 该 SKU 的 ref_price_usd（跨国官网 RRP 中位数）——W19 脏批整行自洽（rrp 与
  *    price 同被污染、rrp_usd == price_usd），行内参照失效，只能靠跨行参照识别。
  * price_usd 缺失（无法判定，部分本币行）不拦，维持原口径。
@@ -341,7 +345,8 @@ function implausiblyLowRow(row: Partial<FactPriceWeekly>): boolean {
   const p = row.price_usd;
   if (p == null) return false;
   if (p <= 0) return true;
-  if (row.rrp_usd != null && p < row.rrp_usd * MIN_PLAUSIBLE_PRICE_FRACTION) return true;
+  // 规则 ① 的前提 = 行内 RRP 可信（P1-7）；短路在价格比较之后，热路径只在候选脏行上多一次查表
+  if (row.rrp_usd != null && p < row.rrp_usd * MIN_PLAUSIBLE_PRICE_FRACTION && rrpTrustedOf(row)) return true;
   const ref = productRowBySku(row.sku_id ?? '')?.ref_price_usd;
   return ref != null && p < ref * MIN_PLAUSIBLE_PRICE_FRACTION;
 }
