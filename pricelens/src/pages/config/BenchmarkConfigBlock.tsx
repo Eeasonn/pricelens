@@ -15,7 +15,7 @@
 // #f3f8ff，改取 color.canvasSoft2（中性分组内衬）。
 // ============================================================
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Empty, Popover, Segmented, Tooltip } from 'antd';
+import { Button, Empty, Popconfirm, Popover, Segmented, Tooltip } from 'antd';
 import { EditOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import BrandDot from '../../components/BrandMark';
 import { dimProduct, productRowBySku } from '../../data';
@@ -24,7 +24,7 @@ import { INDUSTRY_LABELS, industriesOfCountry } from '../../dataModel/scope';
 import type { DimBenchmark, Industry } from '../../dataModel/types';
 import { BENCHMARK_CAP_PER_CONFIG, getEffectiveBenchmark, manualBenchmarkCount, saveBenchmark } from '../../state/configStore';
 import { useFilters } from '../../state/FiltersContext';
-import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
+import { CONFIG_CHANGED_EVENT, LPL } from '../../state/lplKeys';
 import { color, fontSize, radius, space, selectSoft, selectSoftInk } from '../../theme/tokens';
 import { tierLabelShort } from '../../chart/PriceTrend/helpers';
 import { configTextOf } from '../../components/ProductCascader/tree';
@@ -46,6 +46,17 @@ const MATRIX_TAG = { text: '矩阵', fg: selectSoftInk, bg: selectSoft, hint: MA
 function competitorLabel(p: { model_name: string; romram: string }): string {
   const cfg = configTextOf(p.romram);
   return cfg ? `${p.model_name} · ${cfg}` : p.model_name;
+}
+
+/** 读取当前人工对标快照（供清除前暂存；坏数据 / 无快照 → null） */
+function readJsonSafe(): DimBenchmark[] | null {
+  try {
+    const raw = localStorage.getItem(LPL.cfgBenchmark);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    return Array.isArray(parsed) ? (parsed as DimBenchmark[]) : null;
+  } catch {
+    return null;
+  }
 }
 
 export default function BenchmarkConfigBlock({ canEdit = true }: { canEdit?: boolean }) {
@@ -72,11 +83,26 @@ export default function BenchmarkConfigBlock({ canEdit = true }: { canEdit?: boo
   // 2026-11-11 Eason：编辑按钮恢复（不再置灰）——点开对标配置弹窗（矩阵为基底，
   // 人工编辑按「国家×型号×配置」组覆盖生效）
   const [editing, setEditing] = useState<{ model: OverviewModel; romram: string } | null>(null);
+  // 2026-11-29 审计修复 P2-9：清除是整表人工对标的破坏性操作——① 查阅者态按钮禁用（此前点击时
+  // saveBenchmark(null) 被角色守卫拦成 no-op，但 setManualCount(0) 照样让横幅消失：查阅者看到
+  // 「已清除」，实际人工对标仍在生效，刷新后横幅重现）；② GTM 清除前二次确认；③ 清除后暂存
+  // 旧快照，提供撤销（误点一次不再丢掉全部人工对标）。
+  const [undoSnapshot, setUndoSnapshot] = useState<DimBenchmark[] | null>(null);
   const clearManual = (): void => {
+    const previous = readJsonSafe();
     saveBenchmark(null);
+    setUndoSnapshot(previous);
     setManualCount(0);
     window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
     // tick 依赖只挂 CONFIG_CHANGED_EVENT，手动 set 保证本块立即回落维表默认
+    setTick((t) => t + 1);
+  };
+  const undoClearManual = (): void => {
+    if (!canEdit || !undoSnapshot) return;
+    saveBenchmark(undoSnapshot);
+    setUndoSnapshot(null);
+    setManualCount(manualBenchmarkCount());
+    window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
     setTick((t) => t + 1);
   };
   const bands = useMemo(
@@ -121,7 +147,30 @@ export default function BenchmarkConfigBlock({ canEdit = true }: { canEdit?: boo
         <span style={{ flex: 1, minWidth: 0 }}>
           检测到<b>人工维护对标</b>（{manualCount} 条）：按「国家 × 产品 × 配置」组生效，覆盖同组矩阵；其余产品仍随矩阵更新。
         </span>
-        <Button size="small" onClick={clearManual}>清除人工对标（{manualCount} 条）</Button>
+        <Popconfirm
+          title="清除全部人工对标？"
+          description={`将删除这 ${manualCount} 条人工维护的对标，全部恢复为跟随矩阵；清除后可在此撤销。`}
+          okText="确认清除"
+          cancelText="取消"
+          disabled={!canEdit}
+          onConfirm={clearManual}
+        >
+          <Button size="small" disabled={!canEdit} danger>清除人工对标（{manualCount} 条）</Button>
+        </Popconfirm>
+      </div>
+    ) : null}
+    {manualCount === 0 && undoSnapshot && canEdit ? (
+      <div
+        role="status"
+        style={{
+          display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.sm,
+          padding: `${space.sm}px ${space.sm}px`, background: selectSoft,
+          border: `1px solid ${color.hairline}`, borderRadius: radius.control,
+          fontSize: fontSize.caption, color: selectSoftInk,
+        }}
+      >
+        <span style={{ flex: 1, minWidth: 0 }}>已清除 {undoSnapshot.length} 条人工对标，全部恢复为跟随矩阵。</span>
+        <Button size="small" onClick={undoClearManual} aria-label="撤销清除人工对标">撤销清除</Button>
       </div>
     ) : null}
     <div>

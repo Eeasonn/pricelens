@@ -41,7 +41,9 @@ function DictTable<T extends Record<string, unknown>>({ rows, columns }: { rows:
       size="small"
       rowKey="__k"
       columns={columns}
-      dataSource={rows}
+      // 2026-11-29 审计修复 P2-10：此前传的是 rows（没注入 __k），rowKey="__k" 取不到值——
+      // 每行 data-row-key 为 null、控制台报 React key 告警，行复用存在错位风险
+      dataSource={keyed}
       pagination={rows.length > 20 ? { pageSize: 20, showSizeChanger: false, hideOnSinglePage: true } : false}
       locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="无数据" /> }}
     />
