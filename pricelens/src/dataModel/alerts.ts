@@ -16,8 +16,9 @@
 // （products[key]）。确定性纯函数：同入参两次调用输出逐字节一致；金测锚定。
 // ============================================================
 import { dimChannel, dimProduct, dimTime } from '../data';
-import type { CurrencyMode, DataScope } from './types';
+import type { CurrencyMode, DataScope, DimTime } from './types';
 import { DEFAULT_DATA_SCOPE, isDataScopeSupported } from './scope';
+import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import { platformPriceSpread, priceForSelection, lowestPriceColorSku } from './aggregate';
 import { displayRrpOf } from './currency';
 import { errorProvenance, type DataProvenance, type DataResult } from './provenance';
@@ -108,7 +109,17 @@ export interface AlertSeriesMeta {
 
 const norm = (s: string): string => s.replace(/\s+/g, '');
 const EPS = 1e-9;
-const timeAsc = [...dimTime].sort((a, b) => a.week_id.localeCompare(b.week_id));
+// 时间维快照（2026-11-29 审计修复 P2-7）：随数据包置换重建——此前是模块级 const，
+// 运行期 applyDataPack（隐私模式 / 配额下导入，不刷新）后仍停在旧包的周集，新包更晚
+// 的周永远不被扫描：当次会话最新周的预警与看板铃铛全缺。重建通道 =
+// CONFIG_CHANGED_EVENT（applyDataPack 末尾已派发，aggregate / volume 同款）。
+const sortedTimeRows = (): DimTime[] => [...dimTime].sort((a, b) => a.week_id.localeCompare(b.week_id));
+let timeAsc = sortedTimeRows();
+if (typeof window !== 'undefined') {
+  window.addEventListener(CONFIG_CHANGED_EVENT, () => {
+    timeAsc = sortedTimeRows();
+  });
+}
 
 /** 阈值来自可持久化状态，运行时仍需防御 NaN/Infinity/负数。 */
 function positiveThreshold(value: number | undefined): number | null {

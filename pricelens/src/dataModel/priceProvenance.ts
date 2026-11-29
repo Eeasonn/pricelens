@@ -1,4 +1,5 @@
 import { dimProduct, factPriceWeekly } from '../data';
+import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import { marketDataProfileOf } from './marketProfile';
 import type { DataProvenance } from './provenance';
 import type { DataScope, DimProduct, FactPriceWeekly } from './types';
@@ -61,5 +62,19 @@ export function createWeeklyPriceProvenanceLookup(
   };
 }
 
-// Facts are immutable build inputs: aggregate once rather than rescan on every render.
-export const weeklyPriceProvenanceOf = createWeeklyPriceProvenanceLookup(factPriceWeekly, dimProduct, weeklyPriceDataVersion);
+// 事实按包聚合一次、不在每次渲染重扫；但包本身可在运行期置换（applyDataPack：隐私
+// 模式 / 配额下导入不刷新）。2026-11-29 审计修复 P2-7：此前是模块级 const、建模块时
+// 算一次——换包后来源覆盖仍停在旧包的末周（新包更晚的周 asOf / coverage 全缺）。
+// 监听 CONFIG_CHANGED_EVENT（applyDataPack 末尾已派发）后按新包重建，与 aggregate /
+// volume 的装载索引同一通道。
+let weeklyPriceLookup = createWeeklyPriceProvenanceLookup(factPriceWeekly, dimProduct, weeklyPriceDataVersion);
+
+export function weeklyPriceProvenanceOf(scope: DataScope): DataProvenance {
+  return weeklyPriceLookup(scope);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(CONFIG_CHANGED_EVENT, () => {
+    weeklyPriceLookup = createWeeklyPriceProvenanceLookup(factPriceWeekly, dimProduct, weeklyPriceDataVersion);
+  });
+}
