@@ -525,16 +525,18 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
   // 快照键含产业维度：纯产业切换同样要保住「回切后还原」，键只按国会把
   // 当前产业的卡覆盖进该国快照，回切时校验不过即永久丢卡
   const snapKeyOf = (cc: string, industry: string) => `${LPL.filters}.mainsOf.${cc}.${industry}`;
-  const writeSnapshot = (cc: string, industry: string, mains: MainProduct[]) => {
+  const writeSnapshot = (cc: string, industry: string, mains: MainProduct[], emptiedByData = false) => {
     try {
-      sessionStorage.setItem(snapKeyOf(cc, industry), JSON.stringify({ mains }));
+      // 2026-11-29 审计修复 P2-4：因数据缺席而空的快照带上标记——它不是用户清空。
+      // 标记为假时不写键，快照载荷与此前逐字节相同（旧快照无此键 = 显式清空）
+      sessionStorage.setItem(snapKeyOf(cc, industry), JSON.stringify({ mains, ...(emptiedByData ? { emptiedByData: true } : {}) }));
     } catch {
       /* 存储不可用时跳过快照，走默认重算 */
     }
   };
   // 无条件落盘（含清空后的空数组）：空数组 = 用户显式清空的合法快照，不写
   // 会让清空前的旧快照残留，来回切口径时复活、显式清空被静默撤销
-  writeSnapshot(prev.countryCode, prev.industry, prev.mains);
+  writeSnapshot(prev.countryCode, prev.industry, prev.mains, prev.mains.length === 0 && prev.mainsEmptiedByData === true);
   if (explicitMains) {
     // R4-S3：显式空数组 = 清空态——落到空看板，不查快照、不回填默认，
     // 并把目标国快照同步为空（此后普通切走/切回都保持空态）
@@ -567,13 +569,18 @@ function scopeFallbackStable(
   try {
     const raw = sessionStorage.getItem(snapKeyOf(applied.countryCode, applied.industry));
     if (raw) {
-      const snap = JSON.parse(raw) as { mains: unknown };
+      const snap = JSON.parse(raw) as { mains: unknown; emptiedByData?: unknown };
       const mains = isMainProductArray(snap.mains) ? snap.mains : null;
       // 空数组也是合法快照：还原空态而非回落重算默认卡；非空快照仍须整组在新
       // 口径有效（R3 M1a 起含配置/SKU 校验）。mainsValidFor 对空数组返回 false
       // 的既有语义不动（读档重算判定还依赖它），此处单独放行空快照。
-      // 2026-11-29 审计修复 P2-4：还原的是用户选品（空 = 显式清空），不是数据缺席的空态
-      if (mains && !mains.length) return { ...applied, mains: [], mainsEmptiedByData: false };
+      // 2026-11-29 审计修复 P2-4：空快照分两种——用户显式清空 → 原样还原空态（标记
+      // false）；因数据缺席而空（快照带 emptiedByData）→ 不算显式清空：口径现在有
+      // 数据（applied 已算出默认卡）就落默认卡，仍没数据则保持空态与标记
+      if (mains && !mains.length) {
+        if (snap.emptiedByData === true) return applied;
+        return { ...applied, mains: [], mainsEmptiedByData: false };
+      }
       if (mains && mainsValidFor(mains, applied.countryCode, applied.industry, applied.financingType, applied.financingTerms)) {
         // R4-S2：快照还原同样过整组合法化——主品逐 SKU 过滤，手动对比区按目标
         // 口径校验/剥离（型号缺席剔除、配置漂移同型号映射）、selKey 去重、对比区

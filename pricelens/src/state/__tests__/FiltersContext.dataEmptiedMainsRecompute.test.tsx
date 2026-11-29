@@ -126,6 +126,44 @@ describe('2026-11-29 审计修复 P2-4 · 南非月度数据被抹掉又恢复�
     expect(state.mains[0].main?.modelId).toBe(ZA_DEFAULT_MAIN_MODEL);
     expect(state.mainsEmptiedByData).toBe(false);
   });
+
+  it('空态落盘后切走再切回南非：口径有数据了就落默认卡，会话快照不把它当成显式清空', () => {
+    // 数据缺席期间进入南非（空态）后切到俄罗斯
+    window.history.replaceState(null, '', '/?c=ZA');
+    const first = renderFilters();
+    expect(first.state().mains).toHaveLength(0);
+    expect(first.state().mainsEmptiedByData).toBe(true);
+    act(() => first.actions().set({ countryCode: 'RU' }));
+    expect(first.state().countryCode).toBe('RU');
+
+    // 数据恢复 + 重挂（快照在 sessionStorage，同一标签页刷新后仍在）→ 再切回南非
+    factPriceMonthly.push(...backupRows);
+    const second = renderFilters();
+    expect(second.state().countryCode).toBe('RU');
+    act(() => second.actions().set({ countryCode: 'ZA' }));
+    expect(second.state().countryCode).toBe('ZA');
+    expect(second.state().mains).toHaveLength(1);
+    expect(second.state().mains[0].main?.modelId).toBe(ZA_DEFAULT_MAIN_MODEL);
+    expect(second.state().mainsEmptiedByData).toBe(false);
+  });
+
+  it('对照：用户显式清空后切走再切回，口径有数据也保持空态（快照语义不变）', () => {
+    persisted({
+      countryCode: 'ZA',
+      granularity: 'month',
+      financingType: 'installment',
+      financingTerms: [36],
+      mains: [{ id: 'card-za', main: { modelId: ZA_DEFAULT_MAIN_MODEL, romram: '16+512 GB', skuIds: ['own-huawei-mate-80-pro__16-512gb__black'] }, compares: [], auto: true }],
+    });
+    factPriceMonthly.push(...backupRows); // 数据完好
+    const first = renderFilters();
+    expect(first.state().mains).toHaveLength(1);
+    act(() => first.actions().setMains([])); // 用户清空
+    act(() => first.actions().set({ countryCode: 'RU' }));
+    act(() => first.actions().set({ countryCode: 'ZA' }));
+    expect(first.state().mains).toHaveLength(0);
+    expect(first.state().mainsEmptiedByData).toBe(false);
+  });
 });
 
 describe('2026-11-29 审计修复 P2-4 · 默认口径下确实没有数据的国家', () => {
