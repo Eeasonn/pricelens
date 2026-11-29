@@ -39,7 +39,8 @@ LADDERS = {"phone": [400, 800, 1200], "wearable": [100, 300, 600]}
 
 
 def run(offers):
-    region = json.load(open(os.path.join(HERE, "src", "data", "dim_region.json"), encoding="utf-8"))
+    with open(os.path.join(HERE, "src", "data", "dim_region.json"), encoding="utf-8") as fh:
+        region = json.load(fh)
     built = ip.build_from_offers(offers, {"regionBase": region, "tierLadders": LADDERS})
     return built
 

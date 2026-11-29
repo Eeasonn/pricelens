@@ -41,7 +41,8 @@ def run(offers):
     """走真实派生引擎（build_from_offers），返回 (事实行, diag)。regionBase 用仓库里的维表。"""
     import json
     here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # pricelens/
-    region = json.load(open(os.path.join(here, "src", "data", "dim_region.json"), encoding="utf-8"))
+    with open(os.path.join(here, "src", "data", "dim_region.json"), encoding="utf-8") as fh:
+        region = json.load(fh)
     ctx = dict(CTX, regionBase=region)
     built = ip.build_from_offers(offers, ctx)
     return built["factRows"], built["diag"]
