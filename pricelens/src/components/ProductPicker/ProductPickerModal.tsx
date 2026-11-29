@@ -137,6 +137,7 @@ import TierBoardPicker from './TierBoardPicker';
 import { groupsFromPrevGeneration } from '../../state/configStore';
 import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import { inheritComparesOnBatchMain, isHuaweiModel, newCardId, remapSelection, selKey, selectionValidFor, withAutoOn, withMain } from '../../state/mainSelection';
+import { tierUndoMatchesScope, tierUndoPatchOf, tierUndoSnapshotOf, type TierUndoSnapshot } from '../../state/tierUndo';
 
 const norm = (s: string): string => s.replace(/\s+/g, '');
 const nodeSelKey = (r: RomramNode): string => `${r.modelId}|${norm(r.romram)}`;
@@ -1394,7 +1395,13 @@ export function PickerPanel() {
   // 按档位应用后组件自行切回按产品。「分析结构」开关随品牌全景退场——选择草稿
   // 恒为 mains，视图（对标/分列）在图表侧切换。
   const [selectMode, setSelectMode] = useState<'product' | 'tier'>('product');
-  const [tierUndo, setTierUndo] = useState<MainProduct[] | null>(null);
+  const [tierUndo, setTierUndo] = useState<TierUndoSnapshot | null>(null);
+  // 2026-11-29 审计修复 P2-12：撤销快照带应用时的国家与产业；口径变了（切国家 / 切产业）
+  // 撤销条不再适用——此前只存卡，切产业后点撤销会把旧产业的卡写进新产业（筛选条显示
+  // 「平板」、图上是手机）。撤销本身经 actions.set 把口径 + 卡一起还原。
+  useEffect(() => {
+    if (tierUndo && !tierUndoMatchesScope(tierUndo, state.countryCode, state.industry)) setTierUndo(null);
+  }, [tierUndo, state.countryCode, state.industry]);
   const available = useMemo(() => new Set<Industry>(industriesOfCountry(state.countryCode)), [state.countryCode]);
   const industryOptions = INDUSTRY_ORDER.map((ind) => ({
     label: INDUSTRY_LABELS[ind],
@@ -1440,10 +1447,10 @@ export function PickerPanel() {
       </div>
       {tierUndo && <div data-testid="tier-undo" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8, padding: '8px 12px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, color: color.body, fontSize: 12 }}>
         <span>已应用档位选择</span>
-        <button type="button" onClick={() => { actions.setMains(tierUndo); setTierUndo(null); }} style={{ padding: 0, border: 'none', background: 'none', color: color.link, cursor: 'pointer', font: 'inherit' }}>撤销</button>
+        <button type="button" onClick={() => { actions.set(tierUndoPatchOf(tierUndo)); setTierUndo(null); }} style={{ padding: 0, border: 'none', background: 'none', color: color.link, cursor: 'pointer', font: 'inherit' }}>撤销</button>
       </div>}
       {selectMode === 'tier' ? (
-        <TierBoardPicker onApplied={(previous) => { setTierUndo(previous); setSelectMode('product'); }} />
+        <TierBoardPicker onApplied={(previous) => { setTierUndo(tierUndoSnapshotOf(state.countryCode, state.industry, previous)); setSelectMode('product'); }} />
       ) : (
         <ComparePanelBody />
       )}
