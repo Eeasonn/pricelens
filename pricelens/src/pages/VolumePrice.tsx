@@ -119,7 +119,7 @@ import { Segmented } from 'antd';
 import { HolderOutlined } from '@ant-design/icons';
 import { useFilters } from '../state/FiltersContext';
 import { useConfigVersion } from '../state/configStore';
-import usePageViewState from '../state/usePageViewState';
+import usePageViewState, { readPageViewState } from '../state/usePageViewState';
 import type { PlatformSelection } from '../state/filtersTypes';
 import ChartContentBar from '../components/ChartContentBar';
 import BrandDot from '../components/BrandMark';
@@ -373,7 +373,30 @@ export default function VolumePrice() {
   const [crossY, setCrossY] = useState<number | null>(null);
   const [adjusting, setAdjusting] = useState(false); // 刷选拖动中冻结价格 Y 轴
   // 查看窗口 = 会话态跨页保留（与价格看板对齐；范围改动等失义路径照旧复位）
-  const [windowIds, setWindowIds] = usePageViewState<[string, string] | null>('volume.windowIds', () => null);
+  const [windowIds, setWindowIdsRaw] = usePageViewState<[string, string] | null>('volume.windowIds', () => null);
+  // 查看窗口的粒度戳（2026-11-29 审计修复 P2-27，同价格页 dashboard.windowIdsGran）：windowIds
+  // 存的是桶 id，只在写入时的粒度下有意义——在别的页面换了粒度再回来，旧 id 被新粒度按
+  // 字符串序兜底错读（周 / 月 / 季 id 字典序不可比，落到错误桶或被钳到端点），本页静默
+  // 显示错误时间段。写入一律走 commitWindowIds 盖当前粒度戳；挂载时戳 ≠ 当前粒度 → 复位为
+  // 整个范围。已存有窗口却没有戳（本次修复之前写入的会话）初值取空串 = 按「不符」处理
+  const [windowIdsGran, setWindowIdsGran] = usePageViewState<string>(
+    'volume.windowIdsGran',
+    () => (readPageViewState<[string, string] | null>('volume.windowIds', () => null) != null ? '' : state.granularity),
+  );
+  const commitWindowIds = (
+    v: [string, string] | null | ((p: [string, string] | null) => [string, string] | null),
+  ): void => {
+    setWindowIdsRaw(v);
+    setWindowIdsGran(state.granularity);
+  };
+  // 跨粒度自愈：仅挂载期判定一次——挂载后的粒度变化走下方 granRef 效果换算并盖新戳，
+  // 每次渲染都判会把刚换算好的窗口再复位掉（panelWins 同款注意）。布局 effect：复位在
+  // 首帧绘制前完成，不露错位的一闪
+  useLayoutEffect(() => {
+    if (windowIdsGran === state.granularity) return;
+    commitWindowIds(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // ---- 第119轮（走查会）：同步/非同步查看时间。同步 = 全部面板共用窗口（原行为）；
   //      非同步 = 每面板独立时间轴（panelWins 记各面板窗口，null = 未单独调整过）。
   //      两项均会话态跨页保留（P1-5）。2026-11-03：开关两视图通用——主产品视图
@@ -436,7 +459,8 @@ export default function VolumePrice() {
     if (granRef.current === state.granularity) return;
     const prev = granRef.current;
     granRef.current = state.granularity;
-    setWindowIds((ids) => (ids ? convertWindowIds(ids, prev, state.granularity) : null));
+    setWindowIdsRaw((ids) => (ids ? convertWindowIds(ids, prev, state.granularity) : null));
+    setWindowIdsGran(state.granularity); // 页内换算后窗口仍有效，直接盖新粒度戳（P2-27）
     setPanelWins((prev) => prev.map(() => null));
   }, [state.granularity]);
 
@@ -547,10 +571,10 @@ export default function VolumePrice() {
     if (!rangeUnchanged) {
       actions.set({ rangeStart: tailBounds[0], rangeEnd: tailBounds[1] });
       rangeWatchRef.current = { gran: state.granularity, key: `${tailBounds[0]}|${tailBounds[1]}` };
-      setWindowIds(null);
+      commitWindowIds(null);
       setPanelWins((prev) => prev.map(() => null));
     } else if (tailMountedRef.current) {
-      setWindowIds(null);
+      commitWindowIds(null);
       setPanelWins((prev) => prev.map(() => null));
     }
     tailMountedRef.current = true;
@@ -568,7 +592,7 @@ export default function VolumePrice() {
     if (prev.gran === state.granularity && prev.key === key) return;
     rangeWatchRef.current = { gran: state.granularity, key };
     if (prev.gran !== state.granularity) return; // 换粒度：窗口已按跨度换桶
-    setWindowIds(null); // 范围在图外被改 → 窗口复位为整个新范围
+    commitWindowIds(null); // 范围在图外被改 → 窗口复位为整个新范围
   }, [state.granularity, state.rangeStart, state.rangeEnd]);
 
   const win = useMemo(
@@ -901,7 +925,7 @@ export default function VolumePrice() {
   /** 刷选只调整查看窗口；粒度切换走 actions.setGranularity（保持时间跨度） */
   const onWindowChange = (s: number, e: number): void => {
     if (!buckets[s] || !buckets[e]) return;
-    setWindowIds([buckets[s].id, buckets[e].id]);
+    commitWindowIds([buckets[s].id, buckets[e].id]);
   };
 
   /** 「时间轴同步」开关（第119轮走查会；第148轮改名「时间轴同步」；
