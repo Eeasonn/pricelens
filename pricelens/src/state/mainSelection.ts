@@ -10,7 +10,7 @@
 //   都不删；手动增删不再整体退出自动匹配。被用户移除的矩阵项记入 excluded。
 // ============================================================
 import { dimProduct, factPriceMonthly } from '../data';
-import type { DimProduct } from '../dataModel/types';
+import type { DimProduct, FactPriceMonthly } from '../dataModel/types';
 import type { FinancingPlan, FinancingTerm } from '../dataModel/marketProfile';
 import type { CompareSource, FinancingType } from './filtersTypes';
 import type { MainProduct, ProductSelection } from './filtersTypes';
@@ -174,19 +174,55 @@ export function filterMainsByFinancingTerm(
  * 2026-11-27 演进版退场：原「稳定线 / 迭代线各自实现 + 按构建通道分发」收敛为
  * 单一实现（保留稳定线口径）。迭代线独有的 R3 M2（默认电渠无价时回退全部在架
  * 渠道判有价）与 R3 M3（勾选组每线口径逐线归一）随迭代通道一并删除。 */
+
+/** ZA（锁月国家）月度事实行可否取价：已发布（review_status = PASS）+ 有价 + 付费方式 /
+ *  期数匹配（financingType 为空 = 不限付费方式与期数）。2026-11-29 审计修复 P2-11：从
+ *  FiltersContext.computeDataDefaults 的 ZA 分支判定抽出，默认卡与系列键解析共用。 */
+export function zaMonthlyRowPriced(
+  row: FactPriceMonthly,
+  financingType: FinancingType | null = null,
+  financingTerms: FinancingTerm[] = [],
+): boolean {
+  if (row.review_status !== 'PASS' || row.price_local == null) return false;
+  if (financingType == null) return true;
+  if (financingType === 'prepaid') return row.price_type === 'prepaid';
+  return row.price_type === 'installment'
+    && (financingTerms.length === 0 || (row.term_months != null && financingTerms.includes(row.term_months)));
+}
+
+/** 型号 × 配置的代表色 SKU（系列键解析 / 同型号首个合法配置用）：周度国家 = 最新有价周
+ *  最低折后价颜色；ZA = 该国维表行里首个有可取价月度行的颜色（不限付费方式与期数）。
+ *  2026-11-29 审计修复 P2-11：南非周度事实被整体滤掉，lowestPriceColorSku 在 ZA 恒为
+ *  null——此前 ZA 的 main= 永远解析不出来（分享链接不带产品、预警跳转带不出产品）。 */
+export function representativeSkuOf(modelId: string, romram: string, countryCode: string): string | null {
+  if (countryCode !== 'ZA') return lowestPriceColorSku(modelId, romram, countryCode);
+  return dimProduct.find((p) => p.model_id === modelId && norm(p.romram) === norm(romram) && p.countries.includes(countryCode)
+    && factPriceMonthly.some((row) => row.sku_id === p.sku_id && zaMonthlyRowPriced(row)))?.sku_id ?? null;
+}
+
+/** ZA 兜底：型号在维表里没有「国家 + 配置」能对上有价月度行的颜色时，退回该型号在 ZA
+ *  月度事实里任一已发布有价行的 SKU（事实本身就是 ZA 有数据的证据）；SKU 不在维表 =
+ *  无法成选择，null。 */
+function zaMonthlyFallbackSelectionOf(modelId: string): ProductSelection | null {
+  const row = factPriceMonthly.find((r) => r.sku_id != null && r.sku_id.startsWith(modelId + '__') && zaMonthlyRowPriced(r));
+  if (!row?.sku_id) return null;
+  const dimRow = dimProduct.find((p) => p.sku_id === row.sku_id);
+  return dimRow ? { modelId, romram: dimRow.romram, skuIds: [dimRow.sku_id] } : null;
+}
+
 /** 型号在目标国的首个合法配置：配置名升序遍历，取该国「最新有价周最低折后价
- *  颜色」的 SKU（与 computeDataDefaults 默认卡同口径）。型号在该国无任何
- *  有价配置 = null。R3（M1a）：URL 链接携带的配置在目标国不存在（RU 12+512
- *  链接进 ID）时按此落到同型号该国首个合法配置（ID 16+512GB）。 */
+ *  颜色」的 SKU（与 computeDataDefaults 默认卡同口径）；ZA 走月度事实（见
+ *  representativeSkuOf）。型号在该国无任何有价配置 = null。R3（M1a）：URL 链接携带的
+ *  配置在目标国不存在（RU 12+512 链接进 ID）时按此落到同型号该国首个合法配置
+ *  （ID 16+512GB）。 */
 export function firstLegalSelectionOfModel(modelId: string, countryCode: string): ProductSelection | null {
   const rows = dimProduct.filter((p) => modelIdOf(p) === modelId && p.countries.includes(countryCode));
-  if (!rows.length) return null;
   const romrams = [...new Set(rows.map((p) => p.romram))].sort();
   for (const romram of romrams) {
-    const skuId = lowestPriceColorSku(modelId, romram, countryCode);
+    const skuId = representativeSkuOf(modelId, romram, countryCode);
     if (skuId) return { modelId, romram, skuIds: [skuId] };
   }
-  return null;
+  return countryCode === 'ZA' ? zaMonthlyFallbackSelectionOf(modelId) : null;
 }
 
 /** 勾选组跨口径映射（R3 M1a + R4 S1，显式口径切换/查询共用）：

@@ -18,8 +18,7 @@ import { dimChannel, dimProduct } from '../data';
 import type { ColumnsView, FiltersState, PlatformSelection, ProductSelection } from './filtersTypes';
 import type { StoreType } from '../dataModel/types';
 import type { Page } from './PageContext';
-import { lowestPriceColorSku } from '../dataModel/aggregate';
-import { cardsFromSelections, firstLegalSelectionOfModel, tidyMains } from './mainSelection';
+import { cardsFromSelections, firstLegalSelectionOfModel, representativeSkuOf, tidyMains } from './mainSelection';
 import { getCurrentCountry } from './currentScope';
 
 const norm = (s: string): string => s.replace(/\s+/g, '');
@@ -116,7 +115,8 @@ export function platformLevelForChannel(platform: PlatformSelection | null): Pla
   return platform;
 }
 
-/** 系列反查：seriesKey → ProductSelection（romram 原文 + 最低价颜色 SKU）；不存在 = null。
+/** 系列反查：seriesKey → ProductSelection（romram 原文 + 代表色 SKU：周度国家 = 最新有价周
+ *  最低折后价颜色，ZA = 月度事实里有已发布有价行的颜色）；不存在 = null。
  *  第一百一十七轮：主分析可任意品牌（旧 ownOnly 白名单随之退役）。
  *  countryCode = 取代表色 SKU 的国家口径（链接自带 c= 时须显式传入：解析发生在
  *  数据层缺省国家切换之前，按持久化国家取色会在该国无价时把主品整个丢掉）。
@@ -129,7 +129,9 @@ export function productSelectionOfSeriesKey(key: string, countryCode: string = g
   const modelId = key.slice(0, sep);
   const rom = key.slice(sep + 2);
   const row = dimProduct.find((p) => p.sku_id.startsWith(modelId + '__') && norm(p.romram) === rom);
-  const skuId = row ? lowestPriceColorSku(modelId, row.romram, countryCode) : null;
+  // 2026-11-29 审计修复 P2-11：取色走 representativeSkuOf——ZA 走月度事实（周度事实在
+  // ZA 被整体滤掉，lowestPriceColorSku 恒为 null，此前 ZA 的 main= 永远解析不出来）
+  const skuId = row ? representativeSkuOf(modelId, row.romram, countryCode) : null;
   if (row && skuId) return { modelId, romram: row.romram, skuIds: [skuId] };
   return firstLegalSelectionOfModel(modelId, countryCode);
 }

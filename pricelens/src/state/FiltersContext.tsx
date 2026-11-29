@@ -38,7 +38,7 @@ import { marketDataProfileOf, type FinancingPlan, type FinancingTerm, type Finan
 import { publishedMonthlyRangeOf } from '../dataModel/monthlyFacts';
 import { convertRangeBuckets } from '../components/FilterBar/timeUtils';
 import { modelIdOf, invalidateLatestPriceCache, productHasDataInCountry, brandOfModel, ownBrand } from '../components/ProductCascader/tree';
-import { autoComparesFor, expandV11Cards, filterMainsByFinancingTerm, migrateV10, mainsValidFor, newCardId, remapMainsForScope, restoreAutoOn, selKey, tidyMains, toggleAllAuto, toggleCardAuto, withAutoOn, withCompares, withComparesAdded } from './mainSelection';
+import { autoComparesFor, expandV11Cards, filterMainsByFinancingTerm, migrateV10, mainsValidFor, newCardId, remapMainsForScope, restoreAutoOn, selKey, tidyMains, toggleAllAuto, toggleCardAuto, withAutoOn, withCompares, withComparesAdded, zaMonthlyRowPriced } from './mainSelection';
 import { readUrlOverrides, writeUrlPatch, platformUrlParamsOf, platformLevelForChannel } from './urlSync';
 import { normalizeDataScope } from '../dataModel/scope';
 
@@ -406,13 +406,10 @@ function computeDataDefaults(countryCode: string, industry: Industry, financingT
   /** 型号 × 配置在默认口径下取得到代表色 = 成默认卡，否则 null（ZA 走月度事实：只在
    *  该国维表行内取色，与重构前「在国 + 有数据」候选行内查找等价） */
   const cardOf = (modelId: string, romram: string): MainProduct | null => {
+    // ZA 的行判定 = zaMonthlyRowPriced（2026-11-29 审计修复 P2-11 抽出，与系列键解析共用）
     const skuId = countryCode === 'ZA'
-      ? dimProduct.find((p) => p.model_id === modelId && p.romram === romram && p.countries.includes(countryCode) && factPriceMonthly.some((row) => row.sku_id === p.sku_id
-        && row.review_status === 'PASS'
-        && row.price_local != null
-        && (financingType == null || (financingType === 'prepaid'
-          ? row.price_type === 'prepaid'
-          : row.price_type === 'installment' && (financingTerms.length === 0 || (row.term_months != null && financingTerms.includes(row.term_months)))))))?.sku_id ?? null
+      ? dimProduct.find((p) => p.model_id === modelId && p.romram === romram && p.countries.includes(countryCode)
+        && factPriceMonthly.some((row) => row.sku_id === p.sku_id && zaMonthlyRowPriced(row, financingType, financingTerms)))?.sku_id ?? null
       : lowestPriceColorSku(modelId, romram, countryCode);
     if (!skuId) return null;
     const config: ProductSelection = { modelId, romram, skuIds: [skuId] };

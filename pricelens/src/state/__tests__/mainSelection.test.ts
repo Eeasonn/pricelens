@@ -15,6 +15,7 @@ import {
   cardsFromSelections,
   compareSourcesOf,
   expandV11Cards,
+  firstLegalSelectionOfModel,
   flatSelections,
   isHuaweiModel,
   migrateV10,
@@ -662,5 +663,56 @@ describe('remapMainsForScope（R4-m1：映射合并按 selKey 去重 / 对比区
   it('全部型号整体缺席目标国 = null', () => {
     const mains: MainProduct[] = [{ id: 'card-a', main: ruSel, compares: [] }];
     expect(remapMainsForScope(mains, 'DE', 'phone')).toBeNull();
+  });
+});
+
+// ------------------------------------------------------------
+// 2026-11-29 审计修复 P2-11：ZA（锁月国家）的周度事实被整体滤掉，
+// lowestPriceColorSku 在 ZA 恒为 null——firstLegalSelectionOfModel 对 ZA 恒返回
+// null，连带 productSelectionOfSeriesKey 解析不出任何 ZA 的 main=。
+// 现 ZA 走月度事实选 SKU（已发布 PASS + 有价的行对应的颜色）。
+// ------------------------------------------------------------
+describe('firstLegalSelectionOfModel · ZA 走月度事实选 SKU（2026-11-29 审计修复 P2-11）', () => {
+  it('ZA：返回月度事实里有已发布有价行的配置与颜色（配置名升序取首个）', () => {
+    // 数据事实：Mate 80 Pro 在 ZA 只有 16+512 GB 黑色有已发布月度行（36 期 / 先付）
+    expect(firstLegalSelectionOfModel('own-huawei-mate-80-pro', 'ZA')).toEqual({
+      modelId: 'own-huawei-mate-80-pro',
+      romram: '16+512 GB',
+      skuIds: ['own-huawei-mate-80-pro__16-512gb__black'],
+    });
+    // 数据事实：nova 14i 在 ZA 有 8+128 GB、8+256 GB 两个配置的已发布行 → 配置名升序取 8+128 GB
+    const nova14i = firstLegalSelectionOfModel('own-huawei-nova-14i', 'ZA');
+    expect(nova14i).not.toBeNull();
+    expect(nova14i!.romram).toBe('8+128 GB');
+    expect(nova14i!.skuIds[0].startsWith('own-huawei-nova-14i__8-128gb__')).toBe(true);
+    expect(selectionValidFor(nova14i!, 'ZA', 'phone')).toBe(true);
+  });
+
+  it('ZA：型号在 ZA 没有任何已发布月度行 = null；维表外的型号 = null', () => {
+    expect(firstLegalSelectionOfModel('own-huawei-nova-14', 'ZA')).toBeNull();
+    expect(firstLegalSelectionOfModel('own-huawei-pura-999', 'ZA')).toBeNull();
+  });
+
+  it('ZA 兜底：型号在 ZA 维表里没有能对上有价月度行的行时，退回 ZA 月度事实里任一已发布行的 SKU', () => {
+    // 数据事实：Apple Watch SE 的维表行只列了 SA，但 ZA 月度事实里有 40mm 蜂窝版银色的
+    // 已发布行（维表 / 事实不一致）——按维表取色恒为 null，兜底按事实成选择
+    const sel = firstLegalSelectionOfModel('cmp-apple-watch-se', 'ZA');
+    expect(sel).toEqual({
+      modelId: 'cmp-apple-watch-se',
+      romram: dimProduct.find((p) => p.sku_id === 'cmp-apple-watch-se__40mmcellular__silver')!.romram,
+      skuIds: ['cmp-apple-watch-se__40mmcellular__silver'],
+    });
+    // 兜底只在 ZA 生效：同一型号在别的国家仍按「型号不在该国 = null」
+    expect(firstLegalSelectionOfModel('cmp-apple-watch-se', 'DE')).toBeNull();
+  });
+
+  it('非 ZA 行为不变：最新有价周最低折后价颜色', () => {
+    expect(firstLegalSelectionOfModel('own-huawei-mate-x6', 'ID')).toEqual({
+      modelId: 'own-huawei-mate-x6',
+      romram: '16+512 GB',
+      skuIds: ['own-huawei-mate-x6__16-512gb__black'],
+    });
+    // 型号不在该国 = null
+    expect(firstLegalSelectionOfModel('own-huawei-mate-x6', 'DE')).toBeNull();
   });
 });

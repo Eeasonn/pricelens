@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { dimProduct } from '../../data';
 import { lowestPriceColorSku } from '../../dataModel/aggregate';
 import { normalizePlatformSelection, platformUrlParamsOf, productSelectionOfSeriesKey, readUrlOverrides } from '../urlSync';
+import { setCurrentCountry } from '../currentScope';
 import type { PlatformSelection } from '../filtersTypes';
 
 // 第一百一十七轮：URL 主分析参数（main，旧名 own 兼容）不再限华为——
@@ -34,6 +35,42 @@ describe('series key selection', () => {
     expect(sel?.modelId).toBe(foreign.model_id);
     expect(sel?.romram).toBe(foreign.romram);
     expect(sel?.skuIds[0].startsWith(`${foreign.model_id}__`)).toBe(true);
+  });
+
+  // 2026-11-29 审计修复 P2-11：南非（锁月国家）的周度事实被整体滤掉，lowestPriceColorSku
+  // 在 ZA 恒为 null——ZA 的 main= 此前永远解析不出来（回落默认产品：分享链接不带产品、
+  // 预警跳转带不出产品）。现 ZA 走月度事实选 SKU（已发布 PASS + 有价的行对应的颜色）。
+  it('ZA：系列键按月度事实解析；ZA 没有任何已发布月度行的型号仍为 null', () => {
+    expect(productSelectionOfSeriesKey('own-huawei-mate-80-pro__16+512GB', 'ZA')).toEqual({
+      modelId: 'own-huawei-mate-80-pro',
+      romram: '16+512 GB',
+      skuIds: ['own-huawei-mate-80-pro__16-512gb__black'],
+    });
+    expect(productSelectionOfSeriesKey('own-huawei-mate-x7__12+512GB', 'ZA')).toEqual({
+      modelId: 'own-huawei-mate-x7',
+      romram: '12+512 GB',
+      skuIds: ['own-huawei-mate-x7__12-512gb__black'],
+    });
+    // 数据事实：nova 14 在 ZA 维表里有行，但月度事实里没有已发布（PASS）的有价行
+    expect(productSelectionOfSeriesKey('own-huawei-nova-14__12+256GB', 'ZA')).toBeNull();
+  });
+
+  it('ZA：不传国家时按数据层当前国家解析（预警跳转「看板」的调用形）', () => {
+    // 数据事实：册子型号 nova Y74s（8/128 GB）只在 ZA 有月度事实——当前国家不是 ZA 时解析不出来
+    const zaOnlyKey = 'za-booklet-huawei-novay74s__8/128GB';
+    expect(productSelectionOfSeriesKey(zaOnlyKey)).toBeNull();
+    setCurrentCountry('ZA');
+    try {
+      expect(productSelectionOfSeriesKey(zaOnlyKey)).toEqual({
+        modelId: 'za-booklet-huawei-novay74s',
+        romram: '8/128 GB',
+        skuIds: ['za-booklet-huawei-novay74s__8128gb'],
+      });
+      expect(productSelectionOfSeriesKey('own-huawei-mate-80-pro__16+512GB')?.skuIds).toEqual(['own-huawei-mate-80-pro__16-512gb__black']);
+    } finally {
+      setCurrentCountry('RU');
+    }
+    expect(productSelectionOfSeriesKey(zaOnlyKey)).toBeNull();
   });
 });
 
