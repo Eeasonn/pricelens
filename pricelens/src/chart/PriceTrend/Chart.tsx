@@ -3263,6 +3263,7 @@ export default function Chart(props: ChartProps) {
                   bucketOf: labelOf,
                   formatPrice: fmtPrice,
                   unitNoun,
+                  volumeName: `销量（${salesSourceBadge()}）`, // 读屏口径与量带 / 悬停卡 / 脚注同源（P2-29）
                 })}
                 formatMarker={(kind, v) => (kind === 'price' ? fmtInt(v) : fmt_mm(Math.round(v)))}
                 measure={measureAt}

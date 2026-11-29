@@ -229,14 +229,17 @@ export function rulerLayerOf(p: {
   return { single: lo === hi, bandLeft, bandRight, columnX: col.x, side: col.side, chipW, parts };
 }
 
-/** 无障碍朗读：一句话说清选区读数（销量注明模拟） */
+/** 无障碍朗读：一句话说清选区读数。销量那一路的名称带口径（labels.volumeName，如
+ *  「销量（PSI）」「销量（混合）」）——2026-11-29 审计修复 P2-29：此前写死「销量（模拟）」，
+ *  导入 PSI 真实销量后图上量带 / 悬停卡 / 脚注都按口径标注，唯独读屏摘要仍说模拟。
+ *  未传时沿用「销量（模拟）」。 */
 export function rulerSummaryOf(
   model: RulerLayerModel,
-  labels: { range: string; bucketOf: (index: number) => string; formatPrice: (v: number) => string; unitNoun: string },
+  labels: { range: string; bucketOf: (index: number) => string; formatPrice: (v: number) => string; unitNoun: string; volumeName?: string },
 ): string {
   if (model.single) return `已选 ${labels.range}。请选择${labels.unitNoun}范围，才能看到变化幅度。`;
   const parts = model.parts.map((part) => {
-    const name = part.kind === 'price' ? '价格' : '销量（模拟）';
+    const name = part.kind === 'price' ? '价格' : (labels.volumeName ?? '销量（模拟）');
     const fmt = (v: number): string => (part.kind === 'price' ? labels.formatPrice(v) : Math.round(v).toLocaleString('en-US'));
     const r = part.ruler;
     if (r.state === 'empty') return `${name}区间内无数据。`;
