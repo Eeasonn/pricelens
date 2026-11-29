@@ -422,7 +422,7 @@ def week_of(v):
         if 1 <= w <= 53:
             return s, ""
         # 6 位数字可能是 YYYYWW，也可能是 Excel 序列号（4.5 万上下，形如 46321——只有 5 位；
-        # 6 位序列号对应 19–20 世纪早期日期，实际数据不会出现）：按周号越界处理
+        # 6 位序列号对应 2174 年以后的日期，实际数据不会出现）：按周号越界处理
         return None
     d = parse_datetime_cell(v)
     if not d:
@@ -1692,9 +1692,11 @@ def _psi_sku_overrides(rows):
     return out
 
 
-def read_config_tables(path):
+def read_config_tables(path, errors=None):
     """data/config_tables.xlsx 四页签（配置表+补录表交付工作簿）→ dict；前缀匹配
-    页签名（容忍人工改名）；缺文件/页签 = None（回退 config.json 现路径）。"""
+    页签名（容忍人工改名）；缺文件/页签 = None（回退 config.json 现路径）。
+    文件在但读不了（坏档 / 被占用）时把「哪本表、什么错」追加进 errors（独立评审 m5：
+    调用方据此分清「没有文件」和「读坏了」，前者正常、后者进诊断）。"""
     if not path or not os.path.exists(path):
         return None
     try:
@@ -1719,8 +1721,11 @@ def read_config_tables(path):
     except Exception:  # noqa: BLE001 —— 配置表坏档不阻断主链，回退 config.json
         # 2026-11-29 审计修复 P2-41：回退可以，但不能静默——此前这里吞掉异常后匹配表与
         # 上一代配置全部失效、界面没有任何提示。至少把「哪本表、什么错」打进服务器窗口
-        sys.stderr.write("[pricelens-server] 配置表 %s 读取失败，本次派生回退 config.json（匹配表 / 上一代配置不生效）：%s\n"
-                         % (os.path.basename(path or ""), traceback.format_exception_only(*sys.exc_info()[:2])[-1].strip()))
+        msg = "配置表 %s 读取失败，本次派生回退 config.json（匹配表 / 上一代配置不生效）：%s" % (
+            os.path.basename(path or ""), traceback.format_exception_only(*sys.exc_info()[:2])[-1].strip())
+        sys.stderr.write("[pricelens-server] " + msg + "\n")
+        if errors is not None:
+            errors.append(msg)
         return None
 
 
@@ -2659,10 +2664,14 @@ def ingest_v3_pack(pack, config, region_base_path, db_path):
     data/config_tables.xlsx（配置表+补录表四页签，存在即权威）随派生读取——
     缺文件/缺页签逐段回退 config.json 现路径。"""
     ctx = ctx_from_config(config, region_base_path)
-    cfg_tables = read_config_tables(os.path.join(os.path.dirname(db_path) or ".", "config_tables.xlsx"))
+    cfg_errors = []
+    cfg_tables = read_config_tables(os.path.join(os.path.dirname(db_path) or ".", "config_tables.xlsx"), cfg_errors)
     if cfg_tables:
         ctx["configTables"] = cfg_tables
     v2_pack, built = build_v2_pack(pack, ctx)
+    if cfg_errors:
+        # 独立评审 m5（审计 P2-41 的后半句「并进 diag」）：读坏了要能在诊断里看到，不只是服务器窗口
+        built["diag"]["configTablesError"] = cfg_errors[0]
     problems = validate_fact_pack_invariants(v2_pack)
     if problems:
         raise ValueError("事实包不变量校验失败：" + "; ".join(problems))
