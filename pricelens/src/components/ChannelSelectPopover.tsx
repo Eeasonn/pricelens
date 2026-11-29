@@ -334,7 +334,7 @@ export default function ChannelSelectPopover({
             label="自动取价"
             tall={narrow}
             pressed={isAuto}
-            hint="每周最低在架价：优先取默认店铺；未设置时取预填主店；仍无则取默认平台。"
+            hint="每周最低在架价：设了默认店铺就只取该店铺；没设则在国家默认平台的全部渠道内取最低。"
             disabled={isAuto}
             context={autoLabel}
             onClick={() => onPick(null)}
