@@ -1624,8 +1624,6 @@ def build_map_product(xlsx_rows, offer_rows):
             # （型号解析不出、配置对不上）的行改记 unhooked——此前带着历史 matched 继续「已挂接」。
             # 表里没给有效状态的仍按既有口径记 offer_only（T07BuildMapProduct 的契约）
             status = "unhooked" if table_status == "matched" else "offer_only"
-        elif table_status not in ("matched", "offer_only"):
-            status = "matched"
         rows.append({
             "country": cc, "category": jstr(r.get("category")).strip(), "brand": jstr(r.get("brand")).strip(),
             "model": model, "orig_brand": jstr(r.get("orig_brand")).strip(),
