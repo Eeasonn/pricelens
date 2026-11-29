@@ -64,6 +64,7 @@ PENDING_REASONS = (
     "prev_config_not_found",    # 上一代配置在匹配表该型号下不存在
     "self_reference",           # 上一代 = 当前自己
     "duplicate_current",        # 当前「型号 × 配置」重复出现多行
+    "mixed_level",              # 同型号既有配置级行又有型号级行（2026-11-29 审计修复 P2-38）
 )
 
 
@@ -204,6 +205,24 @@ def resolve_prev_gen(dicts, match_rows):
     idx = MatchModelIndex(match_rows)
     out, seen = [], set()
     diag = {"rows": len(rows), "matched": 0, "inactive": 0, "pending": {}}
+    # 2026-11-29 审计修复 P2-38：同型号「配置级行 + 型号级行」并存时，型号级行与配置级行的
+    # 去重键不同、会全部 matched，进包时型号级行把「该型号每个配置组 → 上一代全部配置」并进
+    # 同一映射，人工登记的 1:1 配置对应被并集吞掉。先扫一遍：生效行里同型号（按当前
+    # model_id 归并，品牌写法差异不影响）只要出现配置级行，其型号级行就判 mixed_level。
+    model_level_keys = set()
+    config_level_keys = set()
+    for row in rows:
+        if _as_bool(row.get("is_active")) != 1:
+            continue
+        cur = idx.find(row.get("brand"), row.get("model"))
+        if cur is None:
+            continue
+        key = cur["model_id"]
+        if any(cats_key(*(row.get(c) for c in CAT_FIELDS))):
+            config_level_keys.add(key)
+        else:
+            model_level_keys.add(key)
+    mixed = model_level_keys & config_level_keys
     for row in rows:
         cur = idx.find(row.get("brand"), row.get("model"))
         active = _as_bool(row.get("is_active")) == 1
@@ -213,6 +232,9 @@ def resolve_prev_gen(dicts, match_rows):
             continue
         if cur is None:
             out.append(_row_out(row, "cur_model_not_found"))
+            continue
+        if cur["model_id"] in mixed and not any(cats_key(*(row.get(c) for c in CAT_FIELDS))):
+            out.append(_row_out(row, "mixed_level", cur))
             continue
         # 产业列只做软校验：匹配表里该型号的产业为空时不判（模板里就有 8 条这样的行）
         want_ind, have_ind = _squash(row.get("category")), _squash(cur["industry"])

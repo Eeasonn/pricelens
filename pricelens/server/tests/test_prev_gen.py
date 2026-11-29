@@ -301,18 +301,27 @@ class T03PackGroups(unittest.TestCase):
         self.assertEqual(groups[0]["p"], [["own-huawei-mate-x6", "12+512 GB"]])
         self.assertEqual(groups[1]["p"], [["own-huawei-mate-x6", "12+512 GB"]])
 
-    def test_model_level_row_plus_config_row_merge_prev_targets(self):
-        # 整型号一行（GT 7 全部 → GT 6 全部）+ 某配置一行（GT 7 41mm → GT 6 41mm）：
-        # 41mm 这个当前组的上一代目标 = 两行并集；46mm 组只来自整型号那一行
+    def test_model_level_row_plus_config_row_is_a_level_conflict(self):
+        # 2026-11-29 审计修复 P2-38 改契约（原用例名 test_model_level_row_plus_config_row_merge_prev_targets，
+        # 期望「整型号行 + 配置行 → 目标并集」）：模块规范写明「当前型号**本身没有配置维度**时四个
+        # 都留空 = 上一代整个型号」——整型号行的合法前提是该型号没有配置维度。同型号既写了配置级行、
+        # 又写一条整型号行，是自相矛盾的输入：此前两者去重键不同、全部 matched，整型号行把
+        # 「该型号每个配置组 → 上一代全部配置」并进同一映射，人工登记的 1:1 被并集吞掉
+        #（现网 Redmi Note15 Pro：4 条配置级行 + 1 条备注误写「没有配置维度」的整型号行）。
+        # 新契约：整型号行判 mixed_level 进待处理清单、不进包；配置行照常 1:1。
+        # 「真·没有配置维度的型号」整型号行行为不变（见下方两个 model_level 用例）。
+        rows, diag = prev_gen.resolve_prev_gen([
+            sheet("Watch GT 7", "Watch GT 6"),
+            sheet("Watch GT 7", "Watch GT 6", cats=("41mm",)),
+        ], MATCH)
+        self.assertEqual([r["match_status"] for r in rows], ["mixed_level", "matched"])
+        self.assertEqual(diag["pending"], {"mixed_level": 1})
         groups, _ = self.groups([
             sheet("Watch GT 7", "Watch GT 6"),
             sheet("Watch GT 7", "Watch GT 6", cats=("41mm",)),
         ])
         self.assertEqual(groups, [
-            {"m": "own-huawei-watch-gt-7", "r": "41mm",
-             "p": [["own-huawei-watch-gt-6", "41mm"], ["own-huawei-watch-gt-6", "46mm"]]},
-            {"m": "own-huawei-watch-gt-7", "r": "46mm",
-             "p": [["own-huawei-watch-gt-6", "41mm"], ["own-huawei-watch-gt-6", "46mm"]]},
+            {"m": "own-huawei-watch-gt-7", "r": "41mm", "p": [["own-huawei-watch-gt-6", "41mm"]]},
         ])
 
     def test_same_model_different_config_is_not_self_reference(self):
