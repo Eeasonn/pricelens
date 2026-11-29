@@ -476,7 +476,9 @@ export function parseConfigWorkbook(buffer: ArrayBuffer | Uint8Array): ConfigSna
     }
   }
   const benchmark = benchmarkRows.map((row) => ({
-    country_code: textValue(get(row, 'country_code', '国家码')),
+    // 2026-11-29 审计修复 P2-15 ①：留空归 null（= 通配所有国家），与对标矩阵页签同一规则。
+    // 此前解析成空串 → 读取侧 country_code === cc 永不命中，配了竞品完全无效果且无提示
+    country_code: nullableText(get(row, 'country_code', '国家码')),
     own_model_id: textValue(get(row, 'own_model_id', '我司型号 id', '我司型号ID')),
     own_romram: textValue(get(row, 'own_romram', 'own_romram（配置）', '配置')),
     competitor_sku_id: textValue(get(row, 'competitor_sku_id', '竞品 sku id', '竞品SKU')),
@@ -529,7 +531,10 @@ export function parseConfigWorkbook(buffer: ArrayBuffer | Uint8Array): ConfigSna
     const platforms = platformsRaw
       ? platformsRaw.split(/[,，]+/).map((s) => s.trim()).filter(Boolean)
       : null;
-    const depthHint: DimPromo['depth_hint'] = depthRaw === '浅' || depthRaw === '中' ? depthRaw : '深';
+    // 2026-11-29 审计修复 P2-15 ③：留空 = 默认「深」；填了但不是 浅 / 中 / 深 的值原样带出，
+    // 交给 validateImportPayload 的既有校验拒绝并指出是哪一行——此前一律静默写成「深」，
+    // 填「轻」也通过校验，促销带的深浅标识与所填不符
+    const depthHint: DimPromo['depth_hint'] = depthRaw === '' ? '深' : (depthRaw as DimPromo['depth_hint']);
     return {
       promo_id: `${cc}-${name}-${start}`,
       country_code: cc,

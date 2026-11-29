@@ -124,7 +124,11 @@ export function benchmarkSkuIdsFor(modelId: string, romram: string, countryCode:
   const rows = getEffectiveBenchmark().filter(
     (r) => r.own_model_id === modelId && (r.country_code == null || r.country_code === countryCode),
   );
-  const exact = rows.filter((r) => r.own_romram === romram);
+  // 2026-11-29 审计修复 P2-15 ②：配置写法去空格归一后比较（与 getEffectiveBenchmark 的分组键、
+  // clearBenchmarkEntry 同口径）。此前原值精确比较：矩阵写 12+512 GB、查询写 12+512GB 就
+  // 对不上，配置级匹配静默失效、回退型号级（该型号全部行取前 3），挂上别的配置的竞品
+  const want = romram.replace(/\s+/g, '');
+  const exact = rows.filter((r) => (r.own_romram ?? '').replace(/\s+/g, '') === want);
   const list = exact.length ? exact : rows;
   return [...list]
     .sort((a, b) => a.sort - b.sort)

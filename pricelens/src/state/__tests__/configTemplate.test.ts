@@ -262,3 +262,39 @@ describe('C3 字典四页签 + openpyxl 预填表 round-trip（2026-11-18 显性
     expect(validateImportPayload(parsed).ok).toBe(true);
   });
 });
+
+// ============================================================
+// 2026-11-29 审计修复 P2-15 ③：xlsx「大促档期」页签深浅填非法值（如「轻」）——解析器此前把
+// 任何非「浅 / 中」的值静默写成「深」，再交给 validateImportPayload，校验永远拦不住。
+// 契约：解析器原样带出非法值，由既有校验（只认 浅 / 中 / 深）拒绝并指出是哪一行。
+// ============================================================
+describe('parseConfigWorkbook · 大促深浅非法值不再被静默改成「深」（2026-11-29 审计修复 P2-15）', () => {
+  const promoSheetWithDepth = (depth: string): Uint8Array => {
+    const files = unzipSync(exportConfigWorkbookXlsx(snapshotBase())) as Record<string, Uint8Array>;
+    // 找到大促档期页签部件（模板页签序见 CONFIG_TEMPLATE_SHEETS；按 sheetN 遍历定位含「双11」的那个）
+    const entry = Object.entries(files).find(([path, bytes]) =>
+      path.startsWith('xl/worksheets/sheet') && strFromU8(bytes).includes('双11'));
+    if (!entry) throw new Error('找不到大促档期页签');
+    const [path, bytes] = entry;
+    const xml = strFromU8(bytes);
+    // 第一条数据行的深浅是「深」（snapshotBase，E 列），改成入参。空串时整格留空
+    const cell = '<c r="E2" t="inlineStr" s="0"><is><t xml:space="preserve">深</t></is></c>';
+    if (!xml.includes(cell)) throw new Error('大促档期页签结构不符');
+    files[path] = strToU8(xml.replace(cell, depth ? `<c r="E2" t="inlineStr" s="0"><is><t xml:space="preserve">${depth}</t></is></c>` : '<c r="E2" s="0"/>'));
+    return zipSync(files);
+  };
+
+  it('深浅填「轻」：解析原样带出，validateImportPayload 拒绝并提示深浅', () => {
+    const parsed = parseConfigWorkbook(promoSheetWithDepth('轻'));
+    expect(parsed.keys.promoRows?.[0]?.depth_hint).toBe('轻');   // 没有被改写成「深」
+    const res = validateImportPayload(parsed);
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain('深浅');
+  });
+
+  it('深浅留空：照常解析为「深」（空 = 默认，不算非法）', () => {
+    const parsed = parseConfigWorkbook(promoSheetWithDepth(''));
+    expect(parsed.keys.promoRows?.[0]?.depth_hint).toBe('深');
+    expect(validateImportPayload(parsed).ok).toBe(true);
+  });
+});

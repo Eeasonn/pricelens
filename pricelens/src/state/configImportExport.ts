@@ -186,7 +186,9 @@ function validateBenchmark(raw: unknown, out: ConfigSnapshotKeys): string | null
     if (!isNonEmptyString(r.competitor_sku_id) || !isNonEmptyString(r.own_model_id)) {
       return `benchmark（竞品对标）第 ${i + 1} 行缺少竞品/我司型号 id`;
     }
-    if (typeof r.country_code !== 'string') return `benchmark（竞品对标）第 ${i + 1} 行国家码类型不对`;
+    // 2026-11-29 审计修复 P2-15 ①：与 benchmarkMatrix 同口径——null = 通配所有国家；空串 = 死行，拒绝
+    if (r.country_code != null && typeof r.country_code !== 'string') return `benchmark（竞品对标）第 ${i + 1} 行国家码类型不对`;
+    if (r.country_code === '') return `benchmark（竞品对标）第 ${i + 1} 行国家码留空（通配所有国家请将该字段置 null，不要填空白）`;
     if (r.own_romram != null && typeof r.own_romram !== 'string') {
       return `benchmark（竞品对标）第 ${i + 1} 行配置（ROMRAM）类型不对`;
     }
