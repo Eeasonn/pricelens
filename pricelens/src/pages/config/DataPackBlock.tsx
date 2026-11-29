@@ -13,18 +13,22 @@
 //    非服务模式（在线 Pages / 未探测到服务器）走浏览器内置数据 + IndexedDB 导入链路。
 //    离线单文件已退役（2026-11-27）：不再有「应用文件 + 数据包」的拷贝迁移说法。
 // 查阅者（RBAC）：只读——导入/还原置灰（改的是本机数据承载），导出不限制。
+// 2026-11-29 审计修复：服务模式「还原内置数据」的确认框如实列出将移走的服务器文件与
+// 备份目录（P1-10）；「数据来源」按回落原因区分（P1-4）；服务器最近一次重建失败时给出
+// 提示行（P2-35）。
 // 数据校验与置换全部在 data/index.ts applyDataPack（先解码校验后整体提交）。
 // ============================================================
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, CSSProperties } from 'react';
-import { Button, Popconfirm, Tooltip, message } from 'antd';
+import { Alert, Button, Popconfirm, Tooltip, message } from 'antd';
 import { DownloadOutlined, ReloadOutlined, RollbackOutlined, UploadOutlined } from '@ant-design/icons';
 import { buildDataPack, dataMeta, applyDataPack, type DataPackMeta } from '../../data';
 import { clearDataPack, loadDataPack, saveDataPack } from '../../data/dataPackStore';
 import { isServiceMode } from '../../data/serviceMode';
+import { serverPackFallbackReason, type ServerPackFallbackReason } from '../../data/serverPackState';
 import { useConfigVersion } from '../../state/configStore';
 import { canEditConfig } from '../../access/role';
-import { color } from '../../theme/tokens';
+import { color, font } from '../../theme/tokens';
 
 const packFileNameOf = (generatedAt: string): string => {
   const d = new Date(generatedAt);
@@ -39,18 +43,75 @@ const fmtTime = (iso: string | null): string => {
 };
 
 const infoLine: CSSProperties = { fontSize: 12, lineHeight: '20px', color: color.body };
+/** 文件名 / 目录名等技术标识用等宽字体（DESIGN.md：Geist Mono 用于技术标识） */
+const codeStyle: CSSProperties = { fontFamily: font.mono, fontSize: 12 };
+
+/** 服务模式「还原内置数据」会从服务器 data/ 移走的文件（与 server/server.py 的清单一致；
+ *  服务器上存在哪个移哪个）。2026-11-29 审计修复 P1-10：这个按钮动的是服务器源数据与
+ *  权威配置表的唯一副本，确认框必须如实说清楚——此前与浏览器本机模式共用「将清除本机
+ *  持久化的导入数据包」的说法 */
+const SERVER_RESET_FILES: ReadonlyArray<readonly [file: string, what: string]> = [
+  ['offers.csv / offers.json', '街价原表'],
+  ['sales.csv / sales.xlsx / sales.json', 'PSI 销量'],
+  ['config_tables.xlsx', '权威配置表：匹配表 / 竞品匹配 / 价格档位 / 大促档期 / 上一代配置'],
+  ['last-import.json', '上传包，含 ZA 月度数据'],
+  ['latest-pack.json', '派生包'],
+];
+
+/** 服务模式回落本机数据的原因 → 「数据来源」里的说明（2026-11-29 审计修复 P1-4）。
+ *  此前回落时一律写「服务器尚无数据包」：等待重新派生超时、请求失败、数据包无效时都是错的 */
+const SERVER_FALLBACK_WHY: Record<ServerPackFallbackReason, string> = {
+  rebuilding: '等待服务器数据重新派生超时，就绪后会自动刷新载入',
+  none: '服务器尚无数据包',
+  error: '未能取到服务器数据包：请求失败或响应异常',
+  invalid: '服务器数据包无效，无法应用',
+};
 
 export default function DataPackBlock({ canEdit }: { canEdit: boolean }) {
-  useConfigVersion();
+  const version = useConfigVersion();
   const meta: DataPackMeta = dataMeta();
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
   const serviceMode = isServiceMode();
+  const fallbackReason = serviceMode ? serverPackFallbackReason() : null;
+
+  // 服务器最近一次失败的重建（2026-11-29 审计修复 P2-35）：源文件编辑坏档时服务器保旧包
+  // 继续服务，/api/ping 的 lastRebuildError 是唯一能看出「这次数据没更新成功」的地方——
+  // 此前界面没有任何提示，页面无感地停在旧数据。进入本区块（及配置变更后）探一拍。
+  const [rebuildError, setRebuildError] = useState<{ message: string; at: string | null } | null>(null);
+  useEffect(() => {
+    if (!serviceMode) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch('/api/ping', { cache: 'no-store' });
+        if (!res.ok) return;
+        const info = (await res.json()) as { lastRebuildError?: unknown; lastRebuildErrorAt?: unknown };
+        if (cancelled) return;
+        setRebuildError(
+          typeof info.lastRebuildError === 'string' && info.lastRebuildError
+            ? { message: info.lastRebuildError, at: typeof info.lastRebuildErrorAt === 'string' ? info.lastRebuildErrorAt : null }
+            : null,
+        );
+      } catch {
+        /* 服务器不可达：不在这里提示（「数据来源」行已说明当前用的是哪份数据） */
+      }
+    })();
+    return (): void => {
+      cancelled = true;
+    };
+  }, [serviceMode, version]);
 
   // 服务器 API 结果（服务模式导入/重派生返回的 {ok, error, diag, meta}）。
   // 2026-11-18 审计加固：AbortController 超时（上传+派生 5 分钟上限）——服务器
   // 挂死时 fetch 永不 settle 曾让 busy 恒 true + message.loading(0) 双重泄漏。
-  const postServer = async (path: string, body?: BodyInit): Promise<{ error?: string; diag?: DataPackMeta['offersDiag'] }> => {
+  // backupDir / removed：还原接口回的备份目录与移走清单（2026-11-29 审计修复 P1-10）。
+  const postServer = async (path: string, body?: BodyInit): Promise<{
+    error?: string;
+    diag?: DataPackMeta['offersDiag'];
+    backupDir?: string | null;
+    removed?: string[];
+  }> => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 5 * 60 * 1000);
     let res: Response;
@@ -69,9 +130,15 @@ export default function DataPackBlock({ canEdit }: { canEdit: boolean }) {
     } finally {
       window.clearTimeout(timer);
     }
-    const info = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; diag?: DataPackMeta['offersDiag'] } | null;
+    const info = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      error?: string;
+      diag?: DataPackMeta['offersDiag'];
+      backupDir?: string | null;
+      removed?: string[];
+    } | null;
     if (!res.ok || !info?.ok) throw new Error(info?.error || `服务器响应异常（HTTP ${res.status}）`);
-    return { diag: info.diag };
+    return { diag: info.diag, backupDir: info.backupDir ?? null, removed: info.removed ?? [] };
   };
 
   // 2026-11-18 配置表化：原表模式（v3）包的派生结果依赖当前配置表（系列规则/型号
@@ -193,8 +260,9 @@ export default function DataPackBlock({ canEdit }: { canEdit: boolean }) {
     setBusy(true);
     try {
       if (serviceMode) {
+        let backupDir: string | null;
         try {
-          await postServer('/api/datapack/reset');
+          backupDir = (await postServer('/api/datapack/reset')).backupDir ?? null;
         } catch (error) {
           message.error(`还原失败：${error instanceof Error ? error.message : String(error)}`);
           return;
@@ -204,10 +272,17 @@ export default function DataPackBlock({ canEdit }: { canEdit: boolean }) {
         // 同一 2026-11-16 语义
         const { cleared } = await clearDataPack();
         if (!cleared) {
-          message.warning('服务器数据已清空，但本机持久化包清除失败（存储被占用）——请关闭其他标签页后重试，暂不刷新。');
+          message.warning('服务器源文件已移入备份目录，但本机持久化包清除失败（存储被占用）——请关闭其他标签页后重试，暂不刷新。', 6);
           return;
         }
-        message.success('服务器数据已清空，即将刷新页面（回落内置数据）');
+        // 2026-11-29 审计修复 P1-10：服务器源文件是移进备份目录、不是删除——提示带上
+        // 目录，用户知道去哪里找回（服务器回 backupDir = null 表示本来就没有可移走的文件）
+        message.success(
+          backupDir
+            ? `服务器源文件已移入备份目录，可按需找回：${backupDir}；即将刷新页面（回落内置数据）`
+            : '服务器上没有可还原的源数据；即将刷新页面（回落内置数据）',
+          8,
+        );
         window.setTimeout(() => window.location.reload(), 700);
         return;
       }
@@ -233,7 +308,12 @@ export default function DataPackBlock({ canEdit }: { canEdit: boolean }) {
         当前数据来源：
         <span style={{ fontWeight: 600, color: meta.source === 'imported' ? '#0062d9' : undefined }}>
           {serviceMode
-            ? (meta.source === 'imported' ? `服务器数据包（v${meta.packVersion} · Python 引擎派生）` : '服务器模式 · 内置数据（服务器尚无数据包）')
+            // 2026-11-29 审计修复 P1-4：服务模式下按「启动时有没有取到服务器包」区分——回落的
+            // 话写明真实原因（等待超时 / 尚无数据包 / 请求失败 / 包无效），不再一律写「服务器尚无
+            // 数据包」；回落后装的可能是内置数据，也可能是本机此前导入的包
+            ? (fallbackReason == null
+              ? `服务器数据包（v${meta.packVersion} · Python 引擎派生）`
+              : `服务器模式 · ${meta.source === 'imported' ? '本机此前导入的数据包' : '内置数据'}（${SERVER_FALLBACK_WHY[fallbackReason]}）`)
             : meta.source === 'imported' ? `导入数据包（v${meta.packVersion}${meta.packVersion === 3 ? ' · 原表模式' : ''}）` : '内置数据'}
         </span>
         {'　'}数据包生成时间：{fmtTime(meta.generatedAt)}
@@ -249,6 +329,14 @@ export default function DataPackBlock({ canEdit }: { canEdit: boolean }) {
         {meta.counts.channels.toLocaleString()} · 国家 {meta.counts.regions.toLocaleString()} · 时间桶{' '}
         {meta.counts.timeBuckets.toLocaleString()}
       </div>
+      {rebuildError && (
+        <Alert
+          type="error"
+          showIcon
+          message="服务器最近一次数据重建失败"
+          description={`服务器仍在提供上一次成功派生的数据${rebuildError.at ? `（失败时间 ${fmtTime(rebuildError.at)}）` : ''}：${rebuildError.message}。请检查服务器 data/ 下的源文件，修正并保存后会自动重新派生。`}
+        />
+      )}
       {meta.offersDiag && (Object.keys(meta.offersDiag.droppedBy).length > 0 || Object.keys(meta.offersDiag.fixed).length > 0) && (
         <div style={{ ...infoLine, color: '#ad6800' }}>
           原表归一（{meta.offersRows.toLocaleString()} 行 → {meta.offersDiag.rowsOut.toLocaleString()} 事实行）：
@@ -287,10 +375,28 @@ export default function DataPackBlock({ canEdit }: { canEdit: boolean }) {
             </Button>
           </Tooltip>
         )}
-        <Tooltip title={canEdit ? '清除持久化数据包并回落内置数据' : readOnlyHint}>
+        <Tooltip title={canEdit ? (serviceMode ? '把服务器 data/ 下的源数据与配置表移入备份目录，回落内置数据（可从备份找回）' : '清除持久化数据包并回落内置数据') : readOnlyHint}>
           <Popconfirm
             title="还原内置数据？"
-            description="将清除本机持久化的导入数据包，刷新后回到出厂内置数据。"
+            // 2026-11-29 审计修复 P1-10：服务模式下这个按钮动的是服务器上的文件，确认框如实
+            // 列出将移走的文件与备份目录；浏览器本机模式的文案不变
+            description={serviceMode ? (
+              <>
+                <div>将把服务器 data/ 目录下现存的下列文件移入备份目录（不删除，可找回）：</div>
+                <ul style={{ margin: '4px 0', paddingInlineStart: 18 }}>
+                  {SERVER_RESET_FILES.map(([file, what]) => (
+                    <li key={file}>
+                      <span style={codeStyle}>{file}</span>
+                      {`（${what}）`}
+                    </li>
+                  ))}
+                </ul>
+                <div>
+                  备份目录：<span style={codeStyle}>data/backup-reset-&lt;时间戳&gt;/</span>。服务器的派生库会清空，
+                  可由备份里的源文件重建；<span style={codeStyle}>config.json</span> 不受影响。刷新后回到出厂内置数据。
+                </div>
+              </>
+            ) : '将清除本机持久化的导入数据包，刷新后回到出厂内置数据。'}
             okText="还原"
             cancelText="取消"
             disabled={!canEdit || busy}

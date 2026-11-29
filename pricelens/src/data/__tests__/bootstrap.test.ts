@@ -205,6 +205,7 @@ describe('P1-4：服务器重建期间打开 / 刷新页面', () => {
     await pending;
     expect(await appliedSource()).toBe('builtin');
     expect(seriesRulesNow()).toEqual(LOCAL_RULES);
+    expect((await import('../serviceMode')).serverPackFallbackReason()).toBe('invalid'); // 配置页据实说明
 
     // 包无效刷新多少次都还是无效：hasPack 为真也不能触发「就绪后刷新」
     await tick(120_000);

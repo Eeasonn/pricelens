@@ -13,7 +13,8 @@
 // ============================================================
 import { applyDataPack } from './index';
 import { clearDataPack, loadDataPack } from './dataPackStore';
-import { detectServiceMode, fetchServerPack, fetchServerPackWhenReady, noteServerPackFallback, watchServerPack } from './serviceMode';
+import { detectServiceMode, fetchServerPack, fetchServerPackWhenReady, watchServerPack } from './serviceMode';
+import { noteServerPackFallback } from './serverPackState';
 import { LPL } from '../state/lplKeys';
 
 /** 服务模式配置镜像（WP-D）：启动时 GET /api/config → 写入 localStorage 同名键
@@ -146,6 +147,7 @@ export async function applyPersistedDataPack(): Promise<void> {
         }
         console.warn('[PriceLens 数据] 服务器数据包无效，回落本机持久化数据：', applied.error);
         restoreConfigSnapshot(snapshot); // 配置回滚到本地旧值（与旧包派生口径一致）
+        noteServerPackFallback('invalid'); // 配置页据实说明；不挂「就绪后刷新」（刷新多少次都还是无效）
       } else {
         // 没取到服务器包（等重建超时 / 服务器尚无数据包 / 请求失败）：回落本机数据。配置
         // 同样恢复到本地旧值——此前只有「取到包但 apply 失败」才恢复，这三种情形下服务器

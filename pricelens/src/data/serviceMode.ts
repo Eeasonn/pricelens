@@ -20,8 +20,6 @@
 
 let serviceModeDetected: boolean | null = null;
 let watcherStarted = false;
-/** 启动时没取到服务器包而回落本机数据的原因（P1-4）——配置页「数据来源」文案据此区分 */
-let serverPackFallback: ServerPackFallbackReason | null = null;
 
 const fetchWithTimeout = async (url: string, ms: number, init?: RequestInit): Promise<Response> => {
   const controller = new AbortController();
@@ -85,7 +83,6 @@ export type ServerPackResult =
   | { ok: false; reason: 'none' } // 404：服务器尚无数据包
   | { ok: false; reason: 'error' }; // 请求失败 / 其它状态码 / 响应不是 JSON
 
-export type ServerPackFallbackReason = Exclude<ServerPackResult, { ok: true }>['reason'];
 
 /** 服务器最新 v2 包（服务模式启动装载用）。取不到时不折叠成 null，带原因返回——
  *  「重建中」要等、「无包 / 失败」才回落，两者的后续动作完全不同 */
@@ -143,14 +140,9 @@ export async function fetchServerPackWhenReady(
   }
 }
 
-/** 记下 / 读出「启动时没取到服务器包」的原因：bootstrap 记，配置页「数据来源」读——
- *  此前那里一律写「服务器尚无数据包」，重建中与请求失败时都是错的 */
-export function noteServerPackFallback(reason: ServerPackFallbackReason | null): void {
-  serverPackFallback = reason;
-}
-export function serverPackFallbackReason(): ServerPackFallbackReason | null {
-  return serverPackFallback;
-}
+// 「启动时服务器包回落原因」的会话级状态与类型在 ./serverPackState（2026-11-29 审计修复
+// P1-4：叶子模块，不随本模块被整体打桩）；这里转导出，既有 import 路径不变
+export { noteServerPackFallback, serverPackFallbackReason, type ServerPackFallbackReason } from './serverPackState';
 
 /** 服务模式数据看门（2026-11-18 Eason「数据文件编辑完前端就变化」）：
  *  - 服务模式：轮询 /api/ping 的 meta.generatedAt 与**已装载包**的基线对比
