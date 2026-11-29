@@ -1699,11 +1699,20 @@ def read_config_tables(path):
         return None
 
 
+def _blank(v):
+    """竞品匹配表单元格归一：空白 / '—' / '-' 都算没填（2026-11-29 审计修复 P2-40：
+    回填导出的 com_category1 是 '—'，与 SKU 的空串不等，此前直接匹配不到）"""
+    t = jstr(v).strip()
+    return "" if t in ("—", "-", "–") else t
+
+
 def resolve_benchmarks(comp_rows, dims_product):
     """竞品匹配表（维度组）→ pack dims.benchmark（ID 直连形态，前端契约不变）。
-    own 侧：main_series+main_category1（空=不限）→ 我方 model；com 侧：品牌+型号
-    （弱归一包含匹配）+规格 → 竞品 sku（多候选取参考价最低）。解不出/停用跳过，
-    计数进 diag。"""
+    own 侧：main_model+main_category1（空=不限）→ 我方 model；com 侧：品牌+型号
+    （精确相等优先，其次弱归一包含——包含命中多个型号时取不歧义的）+规格 → 竞品 sku。
+    解不准的一律跳过并计数，不猜（2026-11-29 审计修复 P2-40）：此前歧义时取字典序首个、
+    空键行仍输出（配到 own-huawei-ax1）、国家为空照样输出、'否' 不算停用。"""
+    import prev_gen  # 延迟导入（与 apply_human_overrides / build_v2_pack 同理，避免环）
     own_models = {}
     for p in dims_product:
         if not p.get("is_own"):
@@ -1716,15 +1725,21 @@ def resolve_benchmarks(comp_rows, dims_product):
     com_skus = [p for p in dims_product if not p.get("is_own")]
     out = []
     diag = {"compIn": 0, "compResolved": 0, "compOwnMissing": 0, "compComMissing": 0,
-            "compAmbiguous": 0, "compInactive": 0}
+            "compAmbiguous": 0, "compInactive": 0, "compCountryMissing": 0}
     for r in comp_rows or []:
         diag["compIn"] += 1
-        if jnum(r.get("is_active")) == 0:
+        if prev_gen._as_bool(r.get("is_active")) != 1:   # 与上一代配置页签同一停用判定（认「否 / false / 0」）
             diag["compInactive"] += 1
             continue
-        cc = cc_of_loose(r.get("country"), COUNTRY_CODES)
-        mm = _norm_text(jstr(r.get("main_model")).strip())
-        series, mc1 = jstr(r.get("main_series")).strip(), jstr(r.get("main_category1")).strip()
+        cc = cc_of_loose(_blank(r.get("country")), COUNTRY_CODES)
+        if not cc:
+            diag["compCountryMissing"] += 1   # 国家为空 / 写错的行不输出（此前 country_code='' 成死行）
+            continue
+        mm = _norm_text(_blank(r.get("main_model")))
+        series, mc1 = _blank(r.get("main_series")), _blank(r.get("main_category1"))
+        if not mm and not series and not mc1:
+            diag["compOwnMissing"] += 1       # 空键行：不配（此前配到字典序首个我司型号）
+            continue
         if mm:
             # main_model 列（建议增补）：型号精确反解，歧义归零
             own_hits = [mid for mid, rec in own_models.items() if rec["name"] == mm]
@@ -1733,19 +1748,34 @@ def resolve_benchmarks(comp_rows, dims_product):
                         if (not series or rec["series"] == series)
                         and (not mc1 or mc1 in rec["cat1s"])]
         if len(own_hits) > 1:
+            # 多个我司型号命中（系列下多个型号、且没写配置或配置对多个型号都成立）：不猜
             diag["compAmbiguous"] += 1
-            own_hits = [sorted(own_hits)[0]]
+            continue
         if not own_hits:
             diag["compOwnMissing"] += 1
             continue
-        com_brand = strip_brand_text(jstr(r.get("com_brand")).strip()).upper()
-        com_prod = _norm_text(jstr(r.get("com_product")).strip())
-        cc1 = jstr(r.get("com_category1")).strip()
-        cands = [p for p in com_skus
-                 if strip_brand_text(jstr(p.get("brand")).strip()).upper() == com_brand
-                 and (not com_prod or com_prod in _norm_text(p.get("model_name"))
-                      or _norm_text(p.get("model_name")) == com_prod)
-                 and (not cc1 or cc1 == (p.get("cat1") or ""))]
+        com_brand = strip_brand_text(_blank(r.get("com_brand"))).upper()
+        com_prod = _norm_text(_blank(r.get("com_product")))
+        cc1 = _blank(r.get("com_category1"))
+        if not com_brand or not com_prod:
+            diag["compComMissing"] += 1
+            continue
+
+        def _spec_ok(p):
+            return not cc1 or cc1 == (p.get("cat1") or "")
+
+        by_brand = [p for p in com_skus
+                    if strip_brand_text(jstr(p.get("brand")).strip()).upper() == com_brand and _spec_ok(p)]
+        # 精确相等优先；包含匹配只在「只命中一个型号」时采用（"iPhone 17" 不会再选到 17e）
+        exact = [p for p in by_brand if _norm_text(p.get("model_name")) == com_prod]
+        if exact:
+            cands = exact
+        else:
+            loose_models = {_norm_text(p.get("model_name")) for p in by_brand if com_prod in _norm_text(p.get("model_name"))}
+            if len(loose_models) != 1:
+                diag["compComMissing"] += 1
+                continue
+            cands = [p for p in by_brand if com_prod in _norm_text(p.get("model_name"))]
         if not cands:
             diag["compComMissing"] += 1
             continue
