@@ -126,5 +126,7 @@ def read_sheet_dicts(path, sheet_name):
     for r in rows[1:]:
         if not any(v is not None and str(v).strip() != "" for v in r):
             continue  # 整行空跳过（Excel 尾部残留空行）
-        out.append({h: ("" if r[i] is None else r[i]) for i, h in enumerate(headers) if h})
+        # 2026-11-29 审计修复 P2-41：数据行可以比表头短——Excel / WPS 保存时尾部空且无样式的
+        # 单元格通常不写进 XML；此前 r[i] 直接 IndexError。缺的格按空读（与 CSV 形态一致）
+        out.append({h: ("" if i >= len(r) or r[i] is None else r[i]) for i, h in enumerate(headers) if h})
     return out

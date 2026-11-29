@@ -22,6 +22,8 @@ import math
 import os
 import re
 import sqlite3
+import sys
+import traceback
 import unicodedata
 from datetime import date, datetime, timedelta
 
@@ -1655,6 +1657,10 @@ def read_config_tables(path):
             "prevGenRows": pick("上一代配置"),
         }
     except Exception:  # noqa: BLE001 —— 配置表坏档不阻断主链，回退 config.json
+        # 2026-11-29 审计修复 P2-41：回退可以，但不能静默——此前这里吞掉异常后匹配表与
+        # 上一代配置全部失效、界面没有任何提示。至少把「哪本表、什么错」打进服务器窗口
+        sys.stderr.write("[pricelens-server] 配置表 %s 读取失败，本次派生回退 config.json（匹配表 / 上一代配置不生效）：%s\n"
+                         % (os.path.basename(path or ""), traceback.format_exception_only(*sys.exc_info()[:2])[-1].strip()))
         return None
 
 
