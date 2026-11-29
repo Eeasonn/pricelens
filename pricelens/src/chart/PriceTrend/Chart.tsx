@@ -1567,7 +1567,14 @@ export default function Chart(props: ChartProps) {
     setVolHover(null);
     setHoverNameKey(null);
   }, [volHover, volBandLive]);
-  const volHoverIdx = volBandLive && geom && volHover?.idx != null && volHover.idx < geom.n ? volHover.idx : null;
+  // volumeInline（量柱并入绘图区、没有独立量带可悬停）：量值小卡跟随价格悬停列。此前这条
+  // 路径上 volHover.idx 恒为 null、小卡从不出现；常驻量值标注超过 8 桶后只标最高 / 最低 /
+  // 最新三点——宽窗口下 12 周里有 9 周读不到销量（2026-11-29 审计修复 P2-31）
+  const volHoverIdx = volBandLive && geom
+    ? props.volumeInline === true
+      ? (tipIdx != null && tipIdx < geom.n ? tipIdx : null)
+      : (volHover?.idx != null && volHover.idx < geom.n ? volHover.idx : null)
+    : null;
   // portal 悬停卡滚动跟随（见上方 scroll 监听）：悬停存续标记（渲染期同步赋值，
   // bump 在事件期读 ref——值即本渲染的悬停态）
   hoverLiveRef.current = tipIdx != null || volHoverIdx != null;
@@ -1609,6 +1616,9 @@ export default function Chart(props: ChartProps) {
           { left: width > 0 ? Math.max(8, align.x) : align.x, transform: 'translateX(-100%)' }
         : { left: width > 0 ? Math.min(align.x, Math.max(8, width - estW - 8)) : align.x } // 左缘贴线（右放越面板右缘钳回）
       : { left: width > 0 ? Math.max(estW / 2 + 8, Math.min(x0, Math.max(estW / 2 + 8, width - estW / 2 - 8))) : x0, transform: 'translateX(-50%)' };
+    // 卡顶 = 量带顶：独立量带在绘图区下方；inline（量柱并入绘图区底部）时量柱区顶 =
+    // 绘图区底 − 量柱区高——仍按绘图区底放会压到 X 轴刻度行（P2-31）
+    const volCardTop = props.volumeInline === true ? geom.plotTop + geom.plotHeight - volInlineH + 4 : geom.plotTop + geom.plotHeight + 4;
     if (!rows) {
       return (
         <div
@@ -1616,7 +1626,7 @@ export default function Chart(props: ChartProps) {
           style={{
             position: 'absolute',
             ...anchorStyle,
-            top: geom.plotTop + geom.plotHeight + 4,
+            top: volCardTop,
             height: MARGIN_MINI_H,
             boxSizing: 'border-box',
             display: 'flex',
@@ -1651,7 +1661,7 @@ export default function Chart(props: ChartProps) {
         style={{
           position: 'absolute',
           ...anchorStyle,
-          top: geom.plotTop + geom.plotHeight + 4,
+          top: volCardTop,
           boxSizing: 'border-box',
           display: 'grid',
           gap: 3,
