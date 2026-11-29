@@ -591,6 +591,10 @@ export function applyImportPayload(raw: ConfigSnapshotV1): ImportApplyResult {
  *  队列，下次服务模式启动时 mirrorServerConfig 重发（离线/瞬断期间导入的
  *  配置不再被服务器旧配置在下次启动镜像时静默覆盖丢失）。 */
 const SYNC_PENDING_KEY = 'LPL3.config.syncPending';
+/** 同步超时（2026-11-29 审计修复 P2-3）：POST /api/config 会让服务器同步重派生，现网实测
+ *  15 s——此前的 10 s 短于派生耗时，每次导入配置都「假失败」并把配置落进待发队列，下次
+ *  启动再重发一遍（服务器共做两次全量派生，启动白屏约 18 s）。放宽到 120 s。 */
+const SYNC_TIMEOUT_MS = 120000;
 
 async function syncConfigToServer(raw: ConfigSnapshotV1): Promise<void> {
   const { isServiceMode } = await import('../data/serviceMode');
@@ -613,7 +617,7 @@ async function syncConfigToServer(raw: ConfigSnapshotV1): Promise<void> {
   };
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
+    const timer = setTimeout(() => controller.abort(), SYNC_TIMEOUT_MS);
     let res: Response;
     try {
       res = await fetch('/api/config', {
