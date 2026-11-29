@@ -136,15 +136,7 @@ import TierRecommendModal from './TierRecommendModal';
 import TierBoardPicker from './TierBoardPicker';
 import { groupsFromPrevGeneration } from '../../state/configStore';
 import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
-import {
-  isHuaweiModel,
-  newCardId,
-  remapSelection,
-  selKey,
-  selectionValidFor,
-  withAutoOn,
-  withMain,
-} from '../../state/mainSelection';
+import { inheritComparesOnBatchMain, isHuaweiModel, newCardId, remapSelection, selKey, selectionValidFor, withAutoOn, withMain } from '../../state/mainSelection';
 
 const norm = (s: string): string => s.replace(/\s+/g, '');
 const nodeSelKey = (r: RomramNode): string => `${r.modelId}|${norm(r.romram)}`;
@@ -539,14 +531,10 @@ function LevelSwitchPopover({
     // 产出），不继承旧矩阵内容；来源手动且首卡已被默认填成矩阵时改回手动并
     // 继承（用户搭配不丢）。
     if ((ctx.kind === 'set-main' || ctx.kind === 'replace-main') && activeCard?.compares.length) {
-      const first = cards[0];
-      if (!activeCard.auto) {
-        cards[0] = {
-          ...first,
-          auto: undefined,
-          compares: activeCard.compares.filter((c) => selKey(c) !== selKey(first.main!)),
-        };
-      }
+      // 2026-11-29 审计修复 P2-13：此前只在来源卡为手动时继承、且不带来源登记；自动匹配开着时
+      //（默认形态）整段跳过——手动加的对比 / 同档推荐项静默丢失，而单点路径（withMain）会保留。
+      // 规则收进 mainSelection.inheritComparesOnBatchMain，两条路径同一口径。
+      cards[0] = inheritComparesOnBatchMain(activeCard, cards[0]);
     }
     // 批量换主品不把当前卡挪到尾部（单点路径是 map 原位替换）：首张新卡
     // （承接原卡对比区的那张）插回原卡下标，其余配置追加尾部

@@ -32,7 +32,7 @@ import BrandDot, { brandLabelOf } from '../BrandMark';
 import { useFilters } from '../../state/FiltersContext';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
-import { newCardId, remapSelection, selKey } from '../../state/mainSelection';
+import { newCardId, remapSelection, selKey, withMain } from '../../state/mainSelection';
 import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import {
   AddPill,
@@ -424,10 +424,12 @@ function PairCard({
     if (ctx.kind === 'main') {
       onPatchCard(ctx.cardId, (c) => {
         const nextMain = buildSel(c.main, r);
-        const key = selKey(nextMain);
-        // 与主品同组的对比项不再重复占线，并按新主品的卡配额截断
-        //（对齐主浮窗 withMain 口径：空对挂满对比后补选主品不收口会超每组对比上限）
-        return { ...c, main: nextMain, compares: c.compares.filter((x) => selKey(x) !== key) };
+        // 2026-11-29 审计修复 P2-14：改走 withMain——此前只做 { ...c, main }（剔同组对比），
+        // 保留 auto:true 与旧主品的矩阵竞品；模板加入看板走 setMains 不重算矩阵，卡片显示
+        // 「匹配竞品已开」而对比区是别的产品的竞品，下一次矩阵重算后又变。withMain 带走手动
+        // 对比的来源登记、剔除与新主品同组的对比、按新主品是否华为重算自动匹配——与主浮窗
+        // 单点换主品同一口径。
+        return withMain(c, nextMain);
       });
       return;
     }
