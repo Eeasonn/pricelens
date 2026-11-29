@@ -194,21 +194,48 @@ def _inherited_segments():
     return monthly or [], aliases or {}
 
 
-def rebuild_from_folder():
-    """数据文件夹（offers + sales + 继承段）→ v2 派生包 + SQLite。
-    阻塞重建、后台重建、命令行 --rebuild 三条路径共用；offers 缺失返回 None。"""
+def _carry_segments(pack=None):
+    """重派生输入包的 monthly / salesProductAliases：入参包自带的**非空**段优先，其余
+    继承 _inherited_segments()。
+    2026-11-29 审计修复 P1-3：POST /api/config 与 /api/rederive 此前各自手拼这两个段
+    （前者写死空、后者只认 last-import.json，缺文件即写空）——服务模式下保存一次配置，
+    ZA 月度数据就从 1886 行变成 0，载体 last-import.json 被一并写空、此后连 --rebuild
+    也无从恢复。两条段是纯透传（引擎只从原包搬运、不从 offers 生成），「没带」只能
+    理解成「沿用」，不能理解成「清空」。"""
+    src = pack if isinstance(pack, dict) else {}
+    monthly = src.get("monthly")
+    aliases = src.get("salesProductAliases")
+    own_monthly = isinstance(monthly, list) and bool(monthly)
+    own_aliases = isinstance(aliases, dict) and bool(aliases)
+    if own_monthly and own_aliases:
+        return monthly, aliases
+    inherited = _inherited_segments()
+    return (monthly if own_monthly else inherited[0],
+            aliases if own_aliases else inherited[1])
+
+
+def _folder_pack(base=None, generated_at=None):
+    """数据文件夹源 → v3 原包（重派生输入）。文件夹重建、/api/rederive、/api/config 三条
+    路径共用这一个入口：offers / sales 读 data/ 下的可编辑文件，monthly / 别名走
+    _carry_segments（base = 入参包自带的段，可无）。offers 缺失返回 None。"""
     offers_path = _offers_path()
     if offers_path is None:
         return None
-    offers = _read_rows(offers_path)
-    sales = _read_rows(_sales_path())
-    monthly, aliases = _inherited_segments()
-    pack = {
+    monthly, aliases = _carry_segments(base)
+    return {
         "kind": "pricelens-data-pack", "v": 3,
-        "generatedAt": _now_tag(),
-        "offers": offers, "sales": sales,
+        "generatedAt": generated_at or _now_tag(),
+        "offers": _read_rows(offers_path), "sales": _read_rows(_sales_path()),
         "salesProductAliases": aliases, "monthly": monthly,
     }
+
+
+def rebuild_from_folder():
+    """数据文件夹（offers + sales + 继承段）→ v2 派生包 + SQLite。
+    阻塞重建、后台重建、命令行 --rebuild 三条路径共用；offers 缺失返回 None。"""
+    pack = _folder_pack()
+    if pack is None:
+        return None
     config = _read_json(CONFIG_PATH) or {}
     v2_pack, diag, pack_id = ingest_pack.ingest_v3_pack(pack, config, REGION_BASE, DB_PATH)
     _write_json(LATEST_PACK_PATH, v2_pack)
@@ -429,15 +456,9 @@ class Handler(BaseHTTPRequestHandler):
                         if pack is None and _offers_path() is None:
                             return self._send_json({"error": "服务端尚无已导入的数据包"}, 400)
                         if _offers_path() is not None:
-                            offers = _read_rows(_offers_path())
-                            sales = _read_rows(_sales_path())
-                            prev = pack if isinstance(pack, dict) else {}
-                            pack = {"kind": "pricelens-data-pack", "v": 3,
-                                    "generatedAt": _now_tag(),
-                                    "offers": offers, "sales": sales,
-                                    "salesProductAliases": prev.get("salesProductAliases")
-                                    if isinstance(prev.get("salesProductAliases"), dict) else {},
-                                    "monthly": prev.get("monthly") if isinstance(prev.get("monthly"), list) else []}
+                            # 2026-11-29 审计修复 P1-3：上一版只从 last-import.json 继承、缺文件
+                            # 即写空——改走 _folder_pack（入参包自带非空段优先，否则沿用上一版包的段）
+                            pack = _folder_pack(base=pack)
                     else:
                         raw = self._read_body()
                         if not raw:
@@ -491,12 +512,9 @@ class Handler(BaseHTTPRequestHandler):
                 if _offers_path() is not None:
                     with INGEST_LOCK:
                         try:
-                            offers = _read_rows(_offers_path())
-                            sales = _read_rows(_sales_path())
-                            cfg_pack = {"kind": "pricelens-data-pack", "v": 3,
-                                        "generatedAt": _now_tag(),
-                                        "offers": offers, "sales": sales,
-                                        "salesProductAliases": {}, "monthly": []}
+                            # 2026-11-29 审计修复 P1-3：此前这里手拼的包写死空 monthly / 别名，
+                            # 重派生结果与载体 last-import.json 一起被清空——改走 _folder_pack 继承
+                            cfg_pack = _folder_pack()
                             _, diag, _ = do_ingest(cfg_pack)
                             _mark_clean(_snapshot())
                             rederived = True
