@@ -1127,9 +1127,13 @@ export function lifecycleDeltaOf(skuIds: string[], countryCode: string = getCurr
   if (prows.length === 0) return null;
   const launchDate = prows.map((p) => p.launch_date).sort()[0];
   const eolDate = prows.map((p) => p.eol_date).filter((d): d is string => !!d).sort()[0] ?? null;
-  const channels = new Set(effectiveChannelIds(countryCode, null));
   const acc = new Map<string, { s: number; n: number }>();
   for (const id of skuIds) {
+    // 2026-11-29 审计修复 P2-23：渠道集与看板同口径（带 modelId → 产品级默认店铺覆盖
+    // 生效），逐周取价走 minPriceOfRows（裸机优先 + 异常价守卫）。此前直接取 price_local
+    // 最小值：国家级默认店铺设到含脏行的渠道时（RU W19 批量 iPhone 在 mvideo 抓成
+    // $6.76），首销季季均被一个脏点拉穿，季粒度名称第二行显示「生命周期 +26198%」。
+    const channels = new Set(effectiveChannelIds(countryCode, null, productRowBySku(id)?.model_id));
     const byWeek = factIndex().get(countryCode)?.get(id);
     if (!byWeek) continue;
     for (const [weekId, rows] of byWeek) {
@@ -1137,12 +1141,9 @@ export function lifecycleDeltaOf(skuIds: string[], countryCode: string = getCurr
       const wed = timeRows.find((w) => w.week_id === weekId)?.week_wed_date;
       if (!wed || wed < launchDate || (eolDate != null && wed > eolDate)) continue;
       const q = quarterByWeek.get(weekId);
-      let best: number | null = null;
-      for (const row of rows) {
-        if (!channels.has(row.channel_id)) continue;
-        if (row.price_local != null && (best == null || row.price_local < best)) best = row.price_local;
-      }
-      if (best == null || !q) continue;
+      const hit = minPriceOfRows(rows, (row) => (channels.has(row.channel_id) ? row.price_local : null));
+      if (!hit || !q) continue;
+      const best = hit.price;
       const o = acc.get(q);
       if (o) {
         o.s += best;
