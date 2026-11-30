@@ -22,7 +22,7 @@ import { dimProduct, productRowBySku } from '../../data';
 import { buildOverviewMatrix, TIER_LABELS } from '../../dataModel/aggregate';
 import { INDUSTRY_LABELS, industriesOfCountry } from '../../dataModel/scope';
 import type { DimBenchmark, Industry } from '../../dataModel/types';
-import { BENCHMARK_CAP_PER_CONFIG, getEffectiveBenchmark, manualBenchmarkCount, saveBenchmark } from '../../state/configStore';
+import { BENCHMARK_CAP_PER_CONFIG, getEffectiveBenchmark, manualBenchmarkSummary, saveBenchmark, summarizeManualBenchmark } from '../../state/configStore';
 import { useFilters } from '../../state/FiltersContext';
 import { CONFIG_CHANGED_EVENT, LPL } from '../../state/lplKeys';
 import { color, fontSize, radius, space, selectSoft, selectSoftInk } from '../../theme/tokens';
@@ -86,7 +86,24 @@ export default function BenchmarkConfigBlock({ canEdit = true }: { canEdit?: boo
 
   // matrix-only：人工快照已停用（getEffectiveBenchmark 不再读它）。浏览器里若还留着
   // 历史快照，挂横幅说明「已停用」并给清除入口——避免误以为旧的人工配置仍在生效。
-  const [manualCount, setManualCount] = useState(() => manualBenchmarkCount());
+  const [manual, setManual] = useState(() => manualBenchmarkSummary());
+  // 横幅 / 清除入口按「人工快照非空」判断（复审 R1）：快照里只剩「人工清空」占位行时条数为 0，
+  // 但那些配置仍在遮蔽矩阵——入口不能跟着消失。条数只数竞品行，另报已人工清空的配置数。
+  const manualCount = manual.rows;
+  const clearedCount = manual.clearedGroups;
+  const hasManual = manual.groups > 0;
+  const manualScope = clearedCount > 0
+    ? (manualCount > 0 ? `${manualCount} 条，${clearedCount} 个配置已人工清空` : `${clearedCount} 个配置已人工清空`)
+    : `${manualCount} 条`;
+  const manualConfirmText = clearedCount > 0
+    ? (manualCount > 0
+        ? `将删除这 ${manualCount} 条人工维护的对标、解除 ${clearedCount} 个配置的人工清空，全部恢复为跟随矩阵；清除后可在此撤销。`
+        : `将解除这 ${clearedCount} 个配置的人工清空，全部恢复为跟随矩阵；清除后可在此撤销。`)
+    : `将删除这 ${manualCount} 条人工维护的对标，全部恢复为跟随矩阵；清除后可在此撤销。`;
+  const manualUndo = (s: { rows: number; clearedGroups: number }): string =>
+    s.clearedGroups > 0
+      ? (s.rows > 0 ? `已清除 ${s.rows} 条人工对标并解除 ${s.clearedGroups} 个配置的人工清空，全部恢复为跟随矩阵。` : `已解除 ${s.clearedGroups} 个配置的人工清空，全部恢复为跟随矩阵。`)
+      : `已清除 ${s.rows} 条人工对标，全部恢复为跟随矩阵。`;
   // 2026-11-11 Eason：编辑按钮恢复（不再置灰）——点开对标配置弹窗（矩阵为基底，
   // 人工编辑按「国家×型号×配置」组覆盖生效）
   const [editing, setEditing] = useState<{ model: OverviewModel; romram: string } | null>(null);
@@ -99,7 +116,7 @@ export default function BenchmarkConfigBlock({ canEdit = true }: { canEdit?: boo
     const previous = readJsonSafe();
     saveBenchmark(null);
     setUndoSnapshot(previous);
-    setManualCount(0);
+    setManual(manualBenchmarkSummary());
     window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
     // tick 依赖只挂 CONFIG_CHANGED_EVENT，手动 set 保证本块立即回落维表默认
     setTick((t) => t + 1);
@@ -108,7 +125,7 @@ export default function BenchmarkConfigBlock({ canEdit = true }: { canEdit?: boo
     if (!canEdit || !undoSnapshot) return;
     saveBenchmark(undoSnapshot);
     setUndoSnapshot(null);
-    setManualCount(manualBenchmarkCount());
+    setManual(manualBenchmarkSummary());
     window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
     setTick((t) => t + 1);
   };
@@ -141,7 +158,7 @@ export default function BenchmarkConfigBlock({ canEdit = true }: { canEdit?: boo
 
   return (
     <>
-      {manualCount > 0 ? (
+      {hasManual ? (
       <div
         role="status"
         style={{
@@ -152,21 +169,23 @@ export default function BenchmarkConfigBlock({ canEdit = true }: { canEdit?: boo
         }}
       >
         <span style={{ flex: 1, minWidth: 0 }}>
-          检测到<b>人工维护对标</b>（{manualCount} 条）：按「国家 × 产品 × 配置」组生效，覆盖同组矩阵；其余产品仍随矩阵更新。
+          检测到<b>人工维护对标</b>（{manualScope}）：{manualCount > 0
+            ? '按「国家 × 产品 × 配置」组生效，覆盖同组矩阵；其余产品仍随矩阵更新。'
+            : '被清空的配置不再带出矩阵竞品；其余产品仍随矩阵更新。'}
         </span>
         <Popconfirm
           title="清除全部人工对标？"
-          description={`将删除这 ${manualCount} 条人工维护的对标，全部恢复为跟随矩阵；清除后可在此撤销。`}
+          description={manualConfirmText}
           okText="确认清除"
           cancelText="取消"
           disabled={!canEdit}
           onConfirm={clearManual}
         >
-          <Button size="small" disabled={!canEdit} danger>清除人工对标（{manualCount} 条）</Button>
+          <Button size="small" disabled={!canEdit} danger>{manualCount > 0 ? `清除人工对标（${manualCount} 条）` : `清除人工对标（${clearedCount} 个配置）`}</Button>
         </Popconfirm>
       </div>
     ) : null}
-    {manualCount === 0 && undoSnapshot && canEdit ? (
+    {!hasManual && undoSnapshot && canEdit ? (
       <div
         role="status"
         style={{
@@ -176,7 +195,7 @@ export default function BenchmarkConfigBlock({ canEdit = true }: { canEdit?: boo
           fontSize: fontSize.caption, color: selectSoftInk,
         }}
       >
-        <span style={{ flex: 1, minWidth: 0 }}>已清除 {undoSnapshot.length} 条人工对标，全部恢复为跟随矩阵。</span>
+        <span style={{ flex: 1, minWidth: 0 }}>{manualUndo(summarizeManualBenchmark(undoSnapshot))}</span>
         <Button size="small" onClick={undoClearManual} aria-label="撤销清除人工对标">撤销清除</Button>
       </div>
     ) : null}

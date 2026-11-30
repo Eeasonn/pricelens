@@ -116,12 +116,39 @@ export function getEffectiveBenchmark(): DimBenchmark[] {
  * 第一百一十六轮：输出钳在每配置上限内（BENCHMARK_CAP_PER_CONFIG，现为 3）——维表已按「人工→矩阵列序→替代→自动」截断，
  * 此处兜底早期手动配置/旧持久化等未经截断的来源。
  */
-/** 人工对标快照里的竞品行数（横幅「人工维护对标（N 条）」与一键恢复默认用）。
- *  「人工清空」占位行不是竞品，不计（独立评审 n8）。 */
+/** 人工对标快照的规模（配置页横幅「人工维护对标」与一键清除用）。
+ *  - rows：会生效的竞品行数。「人工清空」占位行不是竞品，不计（独立评审 n8）。
+ *  - groups：人工组数（国家 × 型号 × 配置），含只剩占位行的组。
+ *  - clearedGroups：只剩占位行（= 整组人工清空）的组数。
+ *  横幅与「清除人工对标」入口按 groups 判断、不按 rows：快照里只剩占位行时 rows = 0，但那些组
+ *  仍在遮蔽矩阵——入口不能跟着消失（独立评审复审 R1，n8 的改动带出来的）。
+ *  形状过滤与 getEffectiveBenchmark 同口径：只有读取侧会认的行才算数。 */
+export function summarizeManualBenchmark(manual: unknown): { rows: number; groups: number; clearedGroups: number } {
+  const groups = new Set<string>();
+  const liveGroups = new Set<string>();
+  let rows = 0;
+  if (Array.isArray(manual)) {
+    for (const r of manual as DimBenchmark[]) {
+      if (r == null || typeof r !== 'object') continue;
+      if (typeof r.competitor_sku_id !== 'string' || typeof r.own_model_id !== 'string') continue;
+      if (r.country_code !== null && typeof r.country_code !== 'string') continue;
+      groups.add(benchmarkGroupKey(r));
+      if (r.competitor_sku_id !== BENCHMARK_EMPTY_SLOT) {
+        rows += 1;
+        liveGroups.add(benchmarkGroupKey(r));
+      }
+    }
+  }
+  return { rows, groups: groups.size, clearedGroups: groups.size - liveGroups.size };
+}
+
+export function manualBenchmarkSummary(): { rows: number; groups: number; clearedGroups: number } {
+  return summarizeManualBenchmark(readJson<DimBenchmark[]>(LPL.cfgBenchmark));
+}
+
+/** 人工对标快照里的竞品行数（不含「人工清空」占位行——独立评审 n8） */
 export function manualBenchmarkCount(): number {
-  const manual = readJson<DimBenchmark[]>(LPL.cfgBenchmark);
-  if (!Array.isArray(manual)) return 0;
-  return manual.filter((r) => r != null && typeof r === 'object' && r.competitor_sku_id !== BENCHMARK_EMPTY_SLOT).length;
+  return manualBenchmarkSummary().rows;
 }
 
 export function benchmarkSkuIdsFor(modelId: string, romram: string, countryCode: string = getCurrentCountry()): string[] {

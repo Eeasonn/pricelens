@@ -4,14 +4,18 @@
 // 是对的，但界面上看不出哪些组是人工钉住的（落盘的行还沿用矩阵的 source='matrix'）。
 // 契约：人工快照里的行 chip 标「人工」（带说明），矩阵行仍标「矩阵」；块头的图例两种来源都在场
 // 时都出；横幅条数不含「人工清空」占位行。
+// 复审 R1（2026-11-30，n8 的改动带出来的）：快照里只剩「人工清空」占位行时条数为 0，横幅和
+// 「清除人工对标」入口跟着消失——这些配置还在遮蔽矩阵，用户却既看不到也清不掉。
+// 契约：横幅与清除入口按「人工快照非空」判断；条数仍只数竞品行，另报「已人工清空的配置数」。
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import BenchmarkConfigBlock from '../BenchmarkConfigBlock';
 import { dimBenchmark, dimProduct } from '../../../data';
 import { setCurrentCountry } from '../../../state/currentScope';
-import { BENCHMARK_EMPTY_SLOT, manualBenchmarkCount, saveBenchmark } from '../../../state/configStore';
+import { BENCHMARK_EMPTY_SLOT, manualBenchmarkCount, manualBenchmarkSummary, saveBenchmark } from '../../../state/configStore';
+import { LPL } from '../../../state/lplKeys';
 import { setRole } from '../../../access/role';
 import type { DimBenchmark } from '../../../dataModel/types';
 
@@ -91,5 +95,56 @@ describe('n8 · 横幅条数不含「人工清空」占位行', () => {
     expect(clearBtn.closest('div')?.textContent).toContain('人工维护对标'); // 横幅在
     fireEvent.click(clearBtn);
     expect(within(document.body).getByText(/将删除这 2 条人工维护的对标/)).toBeTruthy();
+  });
+
+  it('规模统计：2 条竞品 + 1 个配置的占位 → 条数 2、人工组 2、已清空的配置 1', () => {
+    const row = dimBenchmark.find((r) => r.country_code && industryOf(r.own_model_id) === 'phone')!;
+    const placeholder = (modelId: string): DimBenchmark =>
+      ({ country_code: row.country_code, own_model_id: modelId, own_romram: '1+1 GB', competitor_sku_id: BENCHMARK_EMPTY_SLOT, sort: 0, source: 'manual' });
+    saveBenchmark([
+      { ...row, competitor_sku_id: 'cmp-x', source: 'manual' },
+      { ...row, competitor_sku_id: 'cmp-y', sort: 2, source: 'manual' },
+      placeholder('own-ghost-a'),
+    ]);
+    expect(manualBenchmarkSummary()).toEqual({ rows: 2, groups: 2, clearedGroups: 1 });
+    // 快照不存在 / 不是数组 → 全 0
+    saveBenchmark(null);
+    expect(manualBenchmarkSummary()).toEqual({ rows: 0, groups: 0, clearedGroups: 0 });
+  });
+});
+
+describe('复审 R1 · 快照里只剩「人工清空」占位行', () => {
+  const placeholder = (cc: string, modelId: string): DimBenchmark =>
+    ({ country_code: cc, own_model_id: modelId, own_romram: '1+1 GB', competitor_sku_id: BENCHMARK_EMPTY_SLOT, sort: 0, source: 'manual' });
+
+  it('横幅与「清除人工对标」仍在，写明几个配置已人工清空；清除后可撤销', async () => {
+    const row = dimBenchmark.find((r) => r.country_code && industryOf(r.own_model_id) === 'phone')!;
+    saveBenchmark([placeholder(row.country_code!, 'own-ghost-a'), placeholder(row.country_code!, 'own-ghost-b')]);
+    expect(manualBenchmarkCount()).toBe(0); // 竞品行数确实是 0（n8 的口径不变）
+
+    render(<BenchmarkConfigBlock canEdit />);
+    // 修前：条数 0 → 横幅与清除入口一起消失（占位行仍遮蔽矩阵，用户看不到也清不掉）
+    const clearBtn = screen.getByRole('button', { name: '清除人工对标（2 个配置）' });
+    expect(clearBtn.closest('div')?.textContent).toContain('2 个配置已人工清空');
+    fireEvent.click(clearBtn);
+    fireEvent.click(await screen.findByRole('button', { name: '确认清除' }));
+    await waitFor(() => expect(window.localStorage.getItem(LPL.cfgBenchmark)).toBeNull());
+    // 撤销：占位行回来，横幅回来
+    fireEvent.click(await screen.findByRole('button', { name: /撤销清除/ }));
+    await waitFor(() => expect(JSON.parse(window.localStorage.getItem(LPL.cfgBenchmark) ?? '[]')).toHaveLength(2));
+    expect(screen.getByRole('button', { name: '清除人工对标（2 个配置）' })).toBeTruthy();
+  });
+
+  it('竞品行与占位行并存：横幅条数只数竞品行，并点出另有几个配置已人工清空', () => {
+    const row = dimBenchmark.find((r) => r.country_code && industryOf(r.own_model_id) === 'phone')!;
+    saveBenchmark([
+      { ...row, competitor_sku_id: 'cmp-x', source: 'manual' },
+      placeholder(row.country_code!, 'own-ghost-a'),
+    ]);
+    render(<BenchmarkConfigBlock canEdit />);
+    const clearBtn = screen.getByRole('button', { name: '清除人工对标（1 条）' });
+    expect(clearBtn.closest('div')?.textContent).toContain('1 个配置已人工清空');
+    fireEvent.click(clearBtn);
+    expect(within(document.body).getByText(/将删除这 1 条人工维护的对标、解除 1 个配置的人工清空/)).toBeTruthy();
   });
 });
