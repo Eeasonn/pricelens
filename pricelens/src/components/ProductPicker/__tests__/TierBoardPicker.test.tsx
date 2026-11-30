@@ -9,6 +9,8 @@ import { selKey } from '../../../state/mainSelection';
 import { dimProduct } from '../../../data';
 import { brandOfModel, productHasDataInCountry } from '../../ProductCascader/tree';
 import { PickerPanel } from '../ProductPickerModal';
+import { INDUSTRY_LABELS, industriesOfCountry } from '../../../dataModel/scope';
+import type { Industry } from '../../../dataModel/types';
 
 beforeEach(() => {
   const w = window as unknown as { localStorage?: Storage };
@@ -239,5 +241,43 @@ describe('按档位看板（单主产品与清爽选择）', () => {
       dimProduct.find((product) => product.model_name === 'S25+')!.model_id,
       dimProduct.find((product) => product.model_name === 'Galaxy Z Flip8')!.model_id,
     ]);
+  });
+});
+
+// ============================================================
+// 2026-11-29 审计修复 P2-12（独立评审 m16：补走真实面板的组件级用例，此前只测新 helper）。
+// 按档位「应用」后的撤销快照只存卡：切产业后点撤销会把旧产业的卡写进新产业（筛选条显示
+// 「平板」、图上是手机）。修复 = 快照带上应用时的国家与产业，口径变了撤销条不再适用。
+// 契约：应用后切产业 → 撤销条消失；当前卡全部属于新产业。
+// ============================================================
+describe('P2-12 · 按档位「应用」后的撤销条带口径（真实 PickerPanel）', () => {
+  it('应用后切产业：撤销条消失，当前卡全部属于新产业', async () => {
+    renderBoard();
+    const before = currentState!.mains;
+    expect(before.length).toBeGreaterThan(0);
+    const board = screen.getByTestId('tier-board');
+    fireEvent.click(screen.getByRole('button', { name: '清空当前档位草稿' }));
+    const anchorRow = anchorCandidate(board, boardEntries());
+    fireEvent.click(within(anchorRow).getByRole('radio'));
+    await waitFor(() => expect(board.querySelectorAll('[data-recommendation="nearest"]').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole('button', { name: '应用本组' }));
+    expect(screen.getByTestId('tier-undo')).toBeTruthy();            // 应用成功：撤销条在场
+    expect(currentState!.mains[0].main?.modelId).toBe(anchorRow.getAttribute('data-model'));
+
+    // 面板顶栏的「产业」开关：切到当前国家可用的另一个产业
+    const other = (['tablet', 'wearable', 'audio', 'iot', 'pc'] as Industry[])
+      .find((ind) => ind !== currentState!.industry && industriesOfCountry(currentState!.countryCode).includes(ind));
+    expect(other, '当前国家应至少有两个产业可切换').toBeTruthy();
+    fireEvent.click(screen.getByText(INDUSTRY_LABELS[other!]).closest('label') ?? screen.getByText(INDUSTRY_LABELS[other!]));
+    await waitFor(() => expect(currentState!.industry).toBe(other));
+
+    // 修前：撤销条还在，点撤销 = 旧产业的卡（手机）被写进新产业
+    expect(screen.queryByTestId('tier-undo')).toBeNull();
+    expect(currentState!.mains.length).toBeGreaterThan(0);
+    for (const card of currentState!.mains) {
+      const product = dimProduct.find((x) => x.model_id === card.main?.modelId);
+      expect(product?.industry, `${card.main?.modelId} 应属于新产业`).toBe(other);
+    }
+    expect(currentState!.mains.some((card) => card.main?.modelId === anchorRow.getAttribute('data-model'))).toBe(false);
   });
 });
