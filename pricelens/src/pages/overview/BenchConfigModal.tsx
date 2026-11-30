@@ -26,7 +26,7 @@ import { getCurrentCountry } from '../../state/currentScope';
 import { useFilters } from '../../state/FiltersContext';
 import type { OverviewModel, OverviewRow, OverviewTierBand } from '../../dataModel/aggregate';
 import type { DimBenchmark } from '../../dataModel/types';
-import { BENCHMARK_CAP_PER_CONFIG, benchmarkGroupKey, clearBenchmarkEntry, getEffectiveBenchmark, notifyConfigChanged, saveBenchmarkGroup } from '../../state/configStore';
+import { BENCHMARK_CAP_PER_CONFIG, benchmarkGroupKey, clearBenchmarkEntry, getEffectiveBenchmark, manualBenchmarkKeysOf, notifyConfigChanged, saveBenchmarkGroup } from '../../state/configStore';
 import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { color, fontSize, formatPrice, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 
@@ -202,8 +202,11 @@ function BenchConfigModalInner({ open, model, bands, initialRomram, onClose }: B
     // 回系统默认，其他国家/型号/配置的人工对标原样保留（原实现清整份快照，不可撤销）；
     // 草稿按落盘后的生效矩阵重建——未保存的其他改动不随恢复落盘。
     // 独立评审 m9：组里含通配行时，通配键下的人工快照一并移除（否则通配行恢复不了默认）
+    // 复审 R2 连带（真机坐实）：还要并上快照里属于「本型号 × 本配置」的键——被「人工清空」占位
+    // 遮住的键在弹窗里一行都看不到，不在「打开时有行的键」里；不清它，恢复默认后那一类行仍被遮着
     if (model && rom) {
-      for (const key of groupBaselineKeys()) {
+      const keys = [...new Set([...groupBaselineKeys(), ...manualBenchmarkKeysOf(model.modelId, rom.romram, getCurrentCountry())])];
+      for (const key of keys) {
         const [keyCc, ...rest] = key.split('|');
         const keyMid = rest.shift() ?? '';
         clearBenchmarkEntry(keyCc, keyMid, rest.join('|'));

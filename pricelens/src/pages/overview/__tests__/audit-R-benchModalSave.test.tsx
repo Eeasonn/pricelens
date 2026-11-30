@@ -178,3 +178,38 @@ describe('复审 R2 · 通配行与本国行并存，只删其中一类', () => 
     expect(placeholders.map((r) => r.country_code)).toEqual([CC]);
   });
 });
+
+describe('复审 R2 连带 · 恢复默认漏掉「只剩占位」的键（真机坐实）', () => {
+  const restore = async (): Promise<void> => {
+    fireEvent.click(screen.getByRole('button', { name: /恢复默认/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^恢\s*复$/ }));
+  };
+  const placeholder = (cc: string | null): DimBenchmark =>
+    ({ country_code: cc, own_model_id: MID, own_romram: ROM, competitor_sku_id: BENCHMARK_EMPTY_SLOT, sort: 0, source: 'manual' });
+
+  it('通配组被占位遮住（弹窗里一行都没有）→ 恢复默认把占位一并移除，通配行回来', async () => {
+    mem.set(LPL.cfgBenchmark, JSON.stringify([placeholder(null)]));
+    openModal();
+    expect(screen.queryByRole('button', { name: /移除 .* 的对标/ })).toBeNull(); // 弹窗里看不到被遮住的通配行
+    await restore();
+    // 修前：只清「打开时有行的键」，占位键不在其中 → 占位留在快照里，通配行仍被遮着
+    await waitFor(() => expect(snapshot()).toBeNull());
+    const eff = getEffectiveBenchmark().filter((r) => r.own_model_id === MID && r.country_code == null).sort((a, b) => a.sort - b.sort);
+    expect(eff.map((r) => r.competitor_sku_id)).toEqual(['cmp-a', 'cmp-b']);
+  });
+
+  it('本国组被占位遮住、通配行可见 → 恢复默认移除本国占位；别的型号的占位不动', async () => {
+    mem.set(LPL.cfgBenchmark, JSON.stringify([placeholder(CC), { ...placeholder(CC), own_model_id: 'own-huawei-other' }]));
+    openModal(MATRIX_MIXED, BANDS_MIXED);
+    // 弹窗里只有通配行（R国专属行 cmp-ru 被占位遮住）
+    expect(screen.getByRole('button', { name: '上移 Magic V5' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /移除 RU 专属款 的对标/ })).toBeNull();
+    await restore();
+    await waitFor(() => expect(snapshot()).toEqual([{ ...placeholder(CC), own_model_id: 'own-huawei-other' }]));
+    const ru = getEffectiveBenchmark().filter((r) => r.own_model_id === MID && r.country_code === CC);
+    expect(ru.map((r) => r.competitor_sku_id)).toEqual(['cmp-ru']);
+    // 别的型号 / 别的国家的设置不动：另一型号的占位还在（它仍遮着自己的 cmp-z），DE 专属行照旧
+    expect(getEffectiveBenchmark().some((r) => r.competitor_sku_id === 'cmp-z')).toBe(false);
+    expect(getEffectiveBenchmark().filter((r) => r.own_model_id === MID && r.country_code === 'DE').map((r) => r.competitor_sku_id)).toEqual(['cmp-de']);
+  });
+});

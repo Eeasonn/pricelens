@@ -146,6 +146,23 @@ export function manualBenchmarkSummary(): { rows: number; groups: number; cleare
   return summarizeManualBenchmark(readJson<DimBenchmark[]>(LPL.cfgBenchmark));
 }
 
+/** 人工快照里属于「本型号 × 本配置」的组键（通配行与本国行都在内，含只剩「人工清空」占位行的组）。
+ *  对标弹窗「恢复默认」据此清键（复审 R2 连带）：弹窗只看得到当前生效的行，被占位遮住的键在
+ *  界面上不可见——只按「打开时有行的键」去清会漏掉它，恢复默认之后那一类行仍被遮着。 */
+export function manualBenchmarkKeysOf(modelId: string, romram: string, countryCode: string): string[] {
+  const manual = readJson<DimBenchmark[]>(LPL.cfgBenchmark);
+  if (!Array.isArray(manual)) return [];
+  const want = romram.replace(/\s+/g, '');
+  const keys = new Set<string>();
+  for (const r of manual) {
+    if (r == null || typeof r !== 'object' || typeof r.own_model_id !== 'string') continue;
+    if (r.own_model_id !== modelId || (r.own_romram ?? '').replace(/\s+/g, '') !== want) continue;
+    if (r.country_code != null && r.country_code !== countryCode) continue;
+    keys.add(benchmarkGroupKey(r));
+  }
+  return [...keys];
+}
+
 /** 人工对标快照里的竞品行数（不含「人工清空」占位行——独立评审 n8） */
 export function manualBenchmarkCount(): number {
   return manualBenchmarkSummary().rows;
