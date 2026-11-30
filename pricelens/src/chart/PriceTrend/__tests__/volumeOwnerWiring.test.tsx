@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 import PriceTrend from '../index';
+import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
 import type { MainProduct } from '../../../state/filtersTypes';
 
 const harness = vi.hoisted(() => ({
@@ -84,7 +85,7 @@ afterEach(cleanup);
 describe('量带归属接线', () => {
   it('合并图（单卡）：归属 = 主品（品牌 / 去品牌名），我司主品带销毛', () => {
     harness.mains = [card('c1', 'HUA-A')];
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const last = harness.chartProps[harness.chartProps.length - 1];
     expect(last.volumeOwner).toEqual({ key: 'HUA-A__12GB+256GB', brand: 'HUAWEI', text: 'HUA-A 12GB+256', name: 'HUA-A 12GB+256', cfg: '' });
     expect(last.margins).toBeTruthy();
@@ -92,7 +93,7 @@ describe('量带归属接线', () => {
 
   it('分图（两卡）：每面板各自主品，归属与本面板系列对得上', () => {
     harness.mains = [card('c1', 'HUA-A'), card('c2', 'HUA-B')];
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const owners = latestByOwner();
     expect(owners.has('HUA-A__12GB+256GB')).toBe(true);
     expect(owners.has('HUA-B__12GB+256GB')).toBe(true);
@@ -104,14 +105,14 @@ describe('量带归属接线', () => {
   it('主品是竞品：销毛卡不出、合并图量带归属为空（2026-11-13 销量只认我司）；分图如实显示', () => {
     harness.ownModels = new Set();
     harness.mains = [card('c1', 'IPHONE')];
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const merged = harness.chartProps[harness.chartProps.length - 1];
     expect(merged.margins).toBeUndefined();
     expect(merged.volumeOwner).toBeNull();
     cleanup();
     harness.chartProps = [];
     harness.mains = [card('c1', 'IPHONE'), card('c2', 'GALAXY')];
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const panels = [...latestByOwner().values()];
     expect(panels.length).toBeGreaterThanOrEqual(2);
     for (const p of panels) expect(p.margins).toBeUndefined();
@@ -119,7 +120,7 @@ describe('量带归属接线', () => {
 
   it('我司主品 + 竞品主品混组：合并图量带只归我司主品（竞品主品不出「量」候选）', () => {
     harness.mains = [card('c1', 'IPHONE'), card('c2', 'HUA-A')];
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const merged = harness.chartProps[harness.chartProps.length - 1];
     expect((merged.volumeOwner as { key: string } | null)?.key).toBe('HUA-A__12GB+256GB');
     expect(merged.volumeCandidates).toBeUndefined(); // 我司主品仅 1 组 → 候选 null（单组路径）

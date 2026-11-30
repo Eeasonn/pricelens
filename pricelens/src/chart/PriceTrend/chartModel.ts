@@ -667,7 +667,7 @@ export function buildOption(p: {
   /** 折线形态（第三十八轮，齿轮可选）：step=方形阶梯（默认，价格在期内恒定）；
    *  smooth=平滑曲线（最初形态）。只换线形，数据/标签/避让不受影响 */
   lineShape?: 'step' | 'smooth';
-  /** 缺采跨接段保持实线（分列与代际）；缺省 false = 原短虚线桥 */
+  /** 缺采跨接段保持实线（分列）；缺省 false = 原短虚线桥 */
   solidMissingBridge?: boolean;
   /** 第110轮（评审）：分离模式下每张小图自带时间轴标签（单图可整卡截图进 PPT）；
    *  缺省 false = 与旧口径一致（时间标签由底部刷选条统一承担）。开启后 ECharts

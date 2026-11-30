@@ -14,6 +14,7 @@ import { currentPricesByGroup } from '../../../dataModel/tierPrice';
 import type { MainProduct, ProductSelection } from '../../../state/filtersTypes';
 import { selKey } from '../../../state/mainSelection';
 import { dimProduct } from '../../../data';
+import * as tierBoardModel from '../tierBoard';
 import {
   anchorContextOf,
   bestConfigHint,
@@ -29,7 +30,10 @@ import {
   initialDraft,
   initialTierDraft,
   applyTierDraftToMains,
-  outlineRunsOf,
+  appendBoardDraftToMains,
+  boardDraftGroupsOf,
+  checkNearestDraft,
+  recommendedColumnsOf,
   recommendationLevelsOf,
   tierSelectionsOf,
   rowViewOf,
@@ -369,19 +373,20 @@ describe('单主产品档位草稿与集合外框', () => {
   ];
   const cols = build(entries, [A.brand, B.brand, C.brand], A.brand);
 
-  it('单主产品：只替换当前组，新增组只追加，不覆盖已有组', () => {
+  it('当前组推荐只追加竞品，保留首个产品、已有搭配与自动匹配', () => {
     const otherGroup: MainProduct = { id: 'other', main: sel(otherMain, '8+256 GB'), compares: [] };
-    const current: MainProduct = { id: 'current', main: sel(anchorM, '12+512 GB'), compares: [] };
+    const current: MainProduct = { id: 'current', main: sel(anchorM, '12+512 GB'), auto: true, compares: [sel(cAdj, '8+256 GB')] };
     const d = initialTierDraft(cols, [current]);
     d.checked = new Set([bSame]);
+    d.chosen = new Map(d.chosen).set(bSame, selKey(sel(bSame, '12+512 GB')));
     const updated = applyTierDraftToMains([current, otherGroup], cols, d, { existingId: 'current', newId: 'new' });
     expect(updated).toHaveLength(2);
     expect(updated[0].id).toBe('current');
-    expect(updated[0].main?.romram).toBe('12+512 GB');
-    expect(updated[0].compares.map((s) => s.modelId)).toEqual([bSame]);
+    expect(updated[0].main).toEqual(current.main);
+    expect(updated[0].auto).toBe(true);
+    expect(updated[0].compares.map((s) => s.modelId)).toEqual([cAdj, bSame]);
+    expect(updated[0].compareSources?.[selKey(sel(bSame, '12+512 GB'))]).toBe('tier');
     expect(updated[1]).toEqual(otherGroup);
-    const appended = applyTierDraftToMains([current, otherGroup], cols, d, { newId: 'new' });
-    expect(appended.map((card) => card.id)).toEqual(['current', 'other', 'new']);
   });
 
   it('最近项按型号归一，同档与相邻档继续提供外层提示', () => {
@@ -394,33 +399,43 @@ describe('单主产品档位草稿与集合外框', () => {
     expect(levels.has(selKey(sel(bFar, '8+128 GB')))).toBe(false);
   });
 
-  it('每个品牌分别保留至多两个最近型号，不再全板共享两个最近名额', () => {
-    const [A, B, C] = brandsWithModels(3, 3);
+  it('最近高亮与默认快捷选择一致：全板只保留两个品牌，每品牌一款', () => {
+    const [A, B, C, D] = brandsWithModels(4, 3);
     const entries = [
       entry(A.models[0], '8+256 GB', 700, FOURTH),
       entry(B.models[0], '8+256 GB', 720, FOURTH), entry(B.models[1], '8+256 GB', 710, FOURTH), entry(B.models[2], '8+256 GB', 550, THIRD),
       entry(C.models[0], '8+256 GB', 690, FOURTH), entry(C.models[1], '8+256 GB', 705, FOURTH), entry(C.models[2], '8+256 GB', 550, THIRD),
+      entry(D.models[0], '8+256 GB', 715, FOURTH), entry(D.models[1], '8+256 GB', 725, FOURTH), entry(D.models[2], '8+256 GB', 550, THIRD),
     ];
-    const cols = build(entries, [A.brand, B.brand, C.brand], A.brand);
+    const cols = build(entries, [A.brand, B.brand, C.brand, D.brand], A.brand);
     const d = initialTierDraft(cols, [{ id: 'current', main: sel(A.models[0], '8+256 GB'), compares: [] }]);
     const levels = recommendationLevelsOf(cols, d, INDUSTRY);
-    for (const group of [B, C]) {
-      expect(levels.get(selKey(sel(group.models[0], '8+256 GB')))).toBe('nearest');
-      expect(levels.get(selKey(sel(group.models[1], '8+256 GB')))).toBe('nearest');
-      expect(levels.get(selKey(sel(group.models[2], '8+256 GB')))).toBe('adjacent');
-    }
-    expect(levels.has(selKey(sel(A.models[0], '8+256 GB')))).toBe(false);
+    const nearest = [B, C, D].flatMap((group) => group.models.filter((modelId) => levels.get(selKey(sel(modelId, '8+256 GB'))) === 'nearest'));
+    expect(nearest).toEqual([B.models[1], C.models[1]]);
+    expect(levels.get(selKey(sel(D.models[0], '8+256 GB')))).toBe('same');
+    expect(levels.get(selKey(sel(B.models[0], '8+256 GB')))).toBe('same');
+    expect(levels.get(selKey(sel(B.models[2], '8+256 GB')))).toBe('adjacent');
   });
 
-  it('同档与相邻档各保留一个整体外框，最近项嵌套而不拆分外层', () => {
-    expect(outlineRunsOf([
-      { base: 'same', nearest: false }, { base: 'same', nearest: false },
-      { base: 'same', nearest: true }, { base: 'same', nearest: false },
-      { base: 'adjacent', nearest: false }, { base: 'adjacent', nearest: false },
-    ])).toEqual([
-      { level: 'same', start: 0, end: 4, nearest: [{ start: 2, end: 3 }] },
-      { level: 'adjacent', start: 4, end: 6, nearest: [] },
-    ]);
+  it('每种推荐类型最多一个跨档位外框，最近项不与同档框嵌套', () => {
+    const [A, B, C] = brandsWithModels(3, 2);
+    const cols = build([
+      entry(A.models[0], 'a', 700, FOURTH),
+      entry(B.models[0], 'a', 710, FOURTH), entry(B.models[1], 'a', 720, FOURTH),
+      entry(C.models[0], 'a', 550, THIRD), entry(C.models[1], 'a', 150, LOW),
+    ], [A.brand, B.brand, C.brand], A.brand);
+    const sections = cols[1].sections.concat(cols[2].sections);
+    const levels = new Map([
+      [B.models[0], 'nearest'], [B.models[1], 'same'],
+      [C.models[0], 'same'], [C.models[1], 'adjacent'],
+    ] as const);
+    expect(tierBoardModel.outlineSectionsOf).toBeTypeOf('function');
+    const groups = tierBoardModel.outlineSectionsOf(sections, (model) => levels.get(model.modelId) ?? null);
+    expect(groups.map((group) => group.level)).toEqual(['nearest', 'same', 'adjacent']);
+    expect(groups[1].sections).toHaveLength(2);
+    expect(groups[1].sections[0].models.map((model) => model.modelId)).toEqual([B.models[1]]);
+    expect(groups[1].sections[1].models.map((model) => model.modelId)).toEqual([C.models[0]]);
+    expect(groups.flatMap((group) => group.sections).flatMap((section) => section.models).map((model) => model.modelId)).toHaveLength(4);
   });
 
   it('应用只产出当前一个主产品和显式选择的对比项', () => {
@@ -431,6 +446,102 @@ describe('单主产品档位草稿与集合外框', () => {
     expect(picked!.anchor.sel.romram).toBe('12+512 GB');
     expect(picked!.compares.map((c) => c.sel.modelId)).toEqual([bSame]);
     expect(picked!.compares.some((c) => c.sel.modelId === anchorM)).toBe(false);
+  });
+});
+
+describe('清爽推荐与批量建组', () => {
+  const [A, B, C] = brandsWithModels(3, 3);
+  const anchorM = A.models[0];
+  const otherMain = A.models[1];
+  const sameSeriesFar = A.models[2];
+  const bSame = B.models[0];
+  const bFar = B.models[1];
+  const cAdj = C.models[0];
+  const entries = [
+    entry(anchorM, '12+512 GB', 700, FOURTH),
+    entry(otherMain, '8+256 GB', 900, BELOW_TOP),
+    entry(sameSeriesFar, '8+256 GB', 150, LOW),
+    entry(bSame, '8+128 GB', 450, THIRD),
+    entry(bSame, '12+512 GB', 710, FOURTH),
+    entry(bFar, '8+128 GB', 150, LOW),
+    entry(cAdj, '8+256 GB', 550, THIRD),
+  ];
+  const cols = build(entries, [A.brand, B.brand, C.brand], A.brand);
+
+  it('推荐视图去掉我司目录、无匹配型号与无价格分区，已选项不消失', () => {
+    const current: MainProduct = { id: 'current', main: sel(anchorM, '12+512 GB'), compares: [sel(bFar, '8+128 GB')] };
+    const draft = initialTierDraft(cols, [current]);
+    const levels = recommendationLevelsOf(cols, draft, INDUSTRY);
+    const visible = recommendedColumnsOf(cols, levels, draft.checked);
+    expect(visible.map((column) => column.brand)).toEqual([B.brand, C.brand]);
+    expect(visible[0].sections.flatMap((section) => section.models).map((model) => model.modelId)).toEqual([bSame, bFar]);
+    expect(visible.every((column) => column.sections.every((section) => section.band != null))).toBe(true);
+  });
+
+  it('价格相近默认只选两个品牌，显式选择全部时才放开品牌限额', () => {
+    const [A, B, C, D] = brandsWithModels(4, 3);
+    const limitedCols = build([
+      entry(A.models[0], '8+256 GB', 700, FOURTH),
+      entry(A.models[1], '8+256 GB', 900, BELOW_TOP),
+      entry(B.models[0], '8+128 GB', 650, THIRD), entry(B.models[0], '12+512 GB', 900, FOURTH),
+      entry(C.models[0], '8+256 GB', 550, THIRD),
+      entry(D.models[0], '8+256 GB', 690, FOURTH),
+    ], [A.brand, B.brand, C.brand, D.brand], A.brand);
+    const single = initialTierDraft(limitedCols, [{ id: 'current', main: sel(A.models[0], '8+256 GB'), compares: [] }]);
+    const quickSingle = checkNearestDraft(limitedCols, single, INDUSTRY);
+    expect([...quickSingle.checked].sort()).toEqual([B.models[0], D.models[0]].sort());
+    expect(quickSingle.chosen.get(B.models[0])).toBe(selKey(sel(B.models[0], '8+128 GB')));
+    expect(quickSingle.checked.has(C.models[0])).toBe(false);
+
+    const multi: BoardDraft = {
+      checked: new Set([A.models[0], A.models[1]]),
+      chosen: new Map([[A.models[0], selKey(sel(A.models[0], '8+256 GB'))], [A.models[1], selKey(sel(A.models[1], '8+256 GB'))]]),
+    };
+    const quickMulti = checkNearestDraft(limitedCols, multi, INDUSTRY);
+    expect([...quickMulti.checked].filter((modelId) => ![A.models[0], A.models[1]].includes(modelId)).sort()).toEqual([B.models[0], D.models[0]].sort());
+    const groups = boardDraftGroupsOf(limitedCols, quickMulti, INDUSTRY, []);
+    expect(groups.flatMap((group) => group.compares).map((item) => item.modelId).sort()).toEqual([B.models[0], D.models[0]].sort());
+
+    const all = checkNearestDraft(limitedCols, single, INDUSTRY, Number.POSITIVE_INFINITY);
+    expect([...all.checked].sort()).toEqual([B.models[0], C.models[0], D.models[0]].sort());
+  });
+
+  it('主品或候选没有有效 USD 价格时不做自动选择', () => {
+    const [A, B] = brandsWithModels(2, 2);
+    const noAnchorPrice = build([
+      entry(A.models[0], 'a', null, FOURTH), entry(B.models[0], 'a', 700, FOURTH),
+    ], [A.brand, B.brand], A.brand);
+    const draft = initialTierDraft(noAnchorPrice, [{ id: 'current', main: sel(A.models[0], 'a'), compares: [] }]);
+    expect(checkNearestDraft(noAnchorPrice, draft, INDUSTRY)).toBe(draft);
+
+    const noCandidatePrice = build([
+      entry(A.models[0], 'a', 700, FOURTH), entry(B.models[0], 'a', null, FOURTH),
+    ], [A.brand, B.brand], A.brand);
+    const priced = initialTierDraft(noCandidatePrice, [{ id: 'current', main: sel(A.models[0], 'a'), compares: [] }]);
+    expect(checkNearestDraft(noCandidatePrice, priced, INDUSTRY)).toBe(priced);
+  });
+
+  it('单组建组跳过已有主品，旧草稿即使含多个主品也只追加一组并保留推荐来源', () => {
+    const draft: BoardDraft = {
+      checked: new Set([anchorM, otherMain, bSame, cAdj]),
+      chosen: new Map([
+        [anchorM, selKey(sel(anchorM, '12+512 GB'))],
+        [otherMain, selKey(sel(otherMain, '8+256 GB'))],
+        [bSame, selKey(sel(bSame, '12+512 GB'))],
+        [cAdj, selKey(sel(cAdj, '8+256 GB'))],
+      ]),
+    };
+    const before: MainProduct[] = [{ id: 'existing', main: sel(otherMain, '8+256 GB'), auto: true, compares: [] }];
+    expect(boardDraftGroupsOf(cols, draft, INDUSTRY, before).map((group) => group.main.modelId)).toEqual([anchorM]);
+    const next = appendBoardDraftToMains(before, cols, draft, INDUSTRY, () => 'created');
+    expect(next[0]).toEqual(before[0]);
+    expect(next).toHaveLength(2);
+    expect(next[1]).toMatchObject({ id: 'created', auto: false });
+    expect(next[1].main?.modelId).toBe(anchorM);
+    expect(next[1].compares.map((item) => item.modelId).sort()).toEqual([bSame, cAdj].sort());
+    expect(Object.values(next[1].compareSources ?? {})).toEqual(['tier', 'tier']);
+    expect(boardDraftGroupsOf(cols, draft, INDUSTRY, []).map((group) => group.main.modelId)).toEqual([otherMain]);
+    expect(appendBoardDraftToMains([], cols, draft, INDUSTRY, () => 'only-one')).toHaveLength(1);
   });
 });
 

@@ -74,7 +74,7 @@ function nameOf(s: Series): string {
 }
 
 /** 数据状态：周度折后价为平台实抓真实事实；ZA 月度为运营商小册子真实口径
- *  （与 tierRecommend「来源状态」同一表述）。全组同源才写单一状态 */
+ *  全组同源才写单一状态 */
 function dataStatusOf(series: Series[]): string {
   const za = series.filter((s) => s.financeLabel != null).length;
   if (za === 0) return '真实（周度平台实抓）';

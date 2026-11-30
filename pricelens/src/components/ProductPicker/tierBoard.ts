@@ -1,10 +1,10 @@
-// 档位选择模型：现价由 tierPrice 裁定；本模块维护单主产品草稿、型号级比较配置、
-// 排序与提示。用户显式选择的配置始终优先，不因主品切换而漂移。
+// 档位选择模型：现价由 tierPrice 裁定；本模块维护当前组与批量建组草稿、
+// 型号级比较配置、排序与提示。用户显式选择的配置始终优先，不因锚变化而漂移。
 import type { Industry } from '../../dataModel/types';
 import { tierBandsOf } from '../../dataModel/aggregate';
 import { neighborBands, type GroupPriceEntry } from '../../dataModel/tierPrice';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
-import { selKey } from '../../state/mainSelection';
+import { newCardId, selKey, withComparesAdded } from '../../state/mainSelection';
 import { brandOfModel, compareRomram, modelNameOf } from '../ProductCascader/tree';
 
 export type BoardHint = 'same' | 'adjacent' | null;
@@ -472,39 +472,145 @@ export function applyTierDraftToMains(
     compares: picked.compares.map((c) => c.sel),
     compareSources: Object.fromEntries(picked.compares.map((c) => [c.selKey, 'tier'])),
   };
-  if (ids.existingId) return mains.map((item) => item.id === ids.existingId ? card : item);
+  if (ids.existingId) {
+    return mains.map((item) => item.id === ids.existingId
+      ? withComparesAdded(item, picked.compares.map((config) => config.sel), 'tier')
+      : item);
+  }
   return [...mains, card];
+}
+
+function anchorConfigsOf(columns: readonly BoardColumn[], draft: TierDraft | BoardDraft, industry: Industry): BoardConfig[] {
+  if ('anchorKey' in draft) {
+    const picked = tierSelectionsOf(columns, draft);
+    return picked ? [picked.anchor] : [];
+  }
+  return boardPicks(columns, draft, anchorContextOf(columns, draft, industry)).anchors;
+}
+
+function nearestConfigOf(model: BoardModel, draft: TierDraft | BoardDraft, anchors: readonly BoardConfig[], industry: Industry): BoardConfig | null {
+  const bands = new Set(anchors.flatMap((anchor) => anchor.band ? [anchor.band] : []));
+  const prices = anchors.flatMap((anchor) => anchor.usd != null ? [anchor.usd] : []);
+  if (!bands.size || !prices.length) return null;
+  const explicit = configByKey(model, draft.chosen.get(model.modelId));
+  let best: { config: BoardConfig; gap: number } | null = null;
+  for (const config of explicit ? [explicit] : model.configs) {
+    if (config.usd == null || !hintOf(config.band, bands, industry)) continue;
+    const gap = nearestGap(config.usd, prices);
+    if (!best || gap < best.gap - 1e-9) best = { config, gap };
+  }
+  return best?.config ?? null;
+}
+
+function nearestCandidatesOf(
+  columns: readonly BoardColumn[],
+  draft: TierDraft | BoardDraft,
+  industry: Industry,
+  brandLimit: number,
+): Array<{ model: BoardModel; config: BoardConfig; gap: number; order: number }> {
+  const anchors = anchorConfigsOf(columns, draft, industry);
+  const prices = anchors.flatMap((anchor) => anchor.usd != null ? [anchor.usd] : []);
+  if (!prices.length || brandLimit <= 0) return [];
+  const candidates: Array<{ model: BoardModel; config: BoardConfig; gap: number; order: number }> = [];
+  columns.forEach((column, order) => {
+    if (column.anchor) return;
+    let nearest: { model: BoardModel; config: BoardConfig; gap: number; order: number } | null = null;
+    for (const model of column.sections.flatMap((section) => section.models)) {
+      const config = nearestConfigOf(model, draft, anchors, industry);
+      if (!config) continue;
+      const candidate = { model, config, gap: nearestGap(config.usd, prices), order };
+      if (!nearest || candidate.gap < nearest.gap - 1e-9) nearest = candidate;
+    }
+    if (nearest) candidates.push(nearest);
+  });
+  return candidates.sort((a, b) => a.gap - b.gap || a.order - b.order).slice(0, brandLimit);
 }
 
 export function recommendationLevelsOf(
   columns: readonly BoardColumn[],
-  draft: TierDraft,
+  draft: TierDraft | BoardDraft,
   industry: Industry,
 ): ReadonlyMap<string, RecommendationLevel> {
-  const picked = tierSelectionsOf(columns, draft);
-  if (!picked || picked.anchor.usd == null || picked.anchor.band == null) return new Map();
-  const anchor = picked.anchor;
-  const band = anchor.band;
-  if (band == null) return new Map();
+  const anchors = anchorConfigsOf(columns, draft, industry);
+  const bands = new Set(anchors.flatMap((anchor) => anchor.band ? [anchor.band] : []));
+  if (!bands.size || !anchors.some((anchor) => anchor.usd != null)) return new Map();
+  const nearestKeys = new Set(nearestCandidatesOf(columns, draft, industry, 2).map((candidate) => candidate.config.selKey));
   const levels = new Map<string, RecommendationLevel>();
-  const anchorBands = new Set([band]);
   for (const column of columns) {
     if (column.anchor) continue;
-    const candidates = column.sections.flatMap((section) => section.models)
-      .map((model) => comparisonConfigOf(model, draft, anchor.usd))
-      .filter((config) => config.usd != null && hintOf(config.band, anchorBands, industry) != null);
-    const nearestKeys = new Set([...candidates]
-      .sort((a, b) => Math.abs(a.usd! - anchor.usd!) - Math.abs(b.usd! - anchor.usd!)
-        || modelNameOf(a.sel.modelId).localeCompare(modelNameOf(b.sel.modelId), undefined, { numeric: true })
-        || a.selKey.localeCompare(b.selKey))
-      .slice(0, 2)
-      .map((config) => config.selKey));
-    for (const config of candidates) {
-      const hint = hintOf(config.band, anchorBands, industry);
+    for (const model of column.sections.flatMap((section) => section.models)) {
+      const config = nearestConfigOf(model, draft, anchors, industry);
+      if (!config) continue;
+      const hint = hintOf(config.band, bands, industry);
       if (hint) levels.set(config.selKey, nearestKeys.has(config.selKey) ? 'nearest' : hint);
     }
   }
   return levels;
+}
+
+export function recommendedColumnsOf(
+  columns: readonly BoardColumn[],
+  levels: ReadonlyMap<string, RecommendationLevel>,
+  checked: ReadonlySet<string> = new Set(),
+): BoardColumn[] {
+  return columns.filter((column) => !column.anchor).map((column) => {
+    const sections = column.sections.map((section) => ({
+      ...section,
+      models: section.models.filter((model) => checked.has(model.modelId) || recommendationLevelOfModel(model, levels) != null),
+    })).filter((section) => section.models.length > 0);
+    return { ...column, sections, count: sections.reduce((total, section) => total + section.models.length, 0) };
+  }).filter((column) => column.sections.length > 0);
+}
+
+export function checkNearestDraft<T extends TierDraft | BoardDraft>(
+  columns: readonly BoardColumn[],
+  draft: T,
+  industry: Industry,
+  brandLimit = 2,
+): T {
+  const candidates = nearestCandidatesOf(columns, draft, industry, brandLimit);
+  if (!candidates.length) return draft;
+  const checked = new Set(draft.checked);
+  const chosen = new Map(draft.chosen);
+  for (const candidate of candidates) {
+    checked.add(candidate.model.modelId);
+    chosen.set(candidate.model.modelId, candidate.config.selKey);
+  }
+  return { ...draft, checked, chosen };
+}
+
+export function boardDraftGroupsOf(
+  columns: readonly BoardColumn[],
+  draft: BoardDraft,
+  industry: Industry,
+  existingMains: readonly MainProduct[],
+): Array<{ main: ProductSelection; compares: ProductSelection[] }> {
+  const picks = boardPicks(columns, draft, anchorContextOf(columns, draft, industry));
+  const seen = new Set(existingMains.flatMap((card) => card.main ? [selKey(card.main)] : []));
+  const anchors = picks.anchors.filter((anchor) => {
+    const key = selKey(anchor.sel);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 1);
+  return cardsFromBoard(anchors, picks.others);
+}
+
+export function appendBoardDraftToMains(
+  mains: readonly MainProduct[],
+  columns: readonly BoardColumn[],
+  draft: BoardDraft,
+  industry: Industry,
+  createId: () => string = newCardId,
+): MainProduct[] {
+  const groups = boardDraftGroupsOf(columns, draft, industry, mains);
+  return [...mains, ...groups.map((group) => ({
+    id: createId(),
+    main: group.main,
+    auto: false,
+    compares: group.compares,
+    compareSources: Object.fromEntries(group.compares.map((item) => [selKey(item), 'tier' as const])),
+  }))];
 }
 
 export function recommendationLevelOfModel(model: BoardModel, levels: ReadonlyMap<string, RecommendationLevel>): RecommendationLevel | null {
@@ -517,22 +623,21 @@ export function recommendationLevelOfModel(model: BoardModel, levels: ReadonlyMa
   return best;
 }
 
-export function outlineRunsOf(
-  levels: readonly { base: 'same' | 'adjacent' | null; nearest: boolean }[],
-): Array<{ level: 'same' | 'adjacent' | null; start: number; end: number; nearest: Array<{ start: number; end: number }> }> {
-  const runs: ReturnType<typeof outlineRunsOf> = [];
-  levels.forEach((item, index) => {
-    let group = runs[runs.length - 1];
-    if (!group || group.level !== item.base) {
-      group = { level: item.base, start: index, end: index + 1, nearest: [] };
-      runs.push(group);
-    }
-    group.end = index + 1;
-    if (item.nearest) {
-      const nearest = group.nearest[group.nearest.length - 1];
-      if (nearest?.end === index) nearest.end = index + 1;
-      else group.nearest.push({ start: index, end: index + 1 });
-    }
-  });
-  return runs;
+export interface BoardOutlineGroup {
+  level: RecommendationLevel | null;
+  sections: BoardSection[];
+}
+
+export function outlineSectionsOf(
+  sections: readonly BoardSection[],
+  levelOf: (model: BoardModel) => RecommendationLevel | null,
+): BoardOutlineGroup[] {
+  const levels: Array<RecommendationLevel | null> = ['nearest', 'same', 'adjacent', null];
+  return levels.map((level) => {
+    const grouped = sections.map((section) => ({
+      band: section.band,
+      models: section.models.filter((model) => levelOf(model) === level),
+    })).filter((section) => section.models.length > 0);
+    return { level, sections: grouped };
+  }).filter((group) => group.sections.length > 0);
 }

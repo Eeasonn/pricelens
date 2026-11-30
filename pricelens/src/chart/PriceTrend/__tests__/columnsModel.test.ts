@@ -142,7 +142,6 @@ describe('columnsOf · tier（按现价落档分组）', () => {
 // 共用 groupKeyOf（romram 空白剥离）——带空格 romram（`8+256 GB` / `128 GB`）不再
 // 全 miss 落「暂无现价」。用真实 dimProduct 中带空格 romram 的型号钉住。 ----------------
 import { groupKeyOf } from '../../../dataModel/tierPrice';
-import { lineageCardsOf, lineageChainsOf } from '../lineageModel';
 
 describe('档位分组键归一回归（带空格 romram 不落「暂无现价」）', () => {
   const spaced = dimProduct.find((p) => p.industry === 'phone' && p.countries.includes('RU') && p.romram.includes(' ') && /\d+\+\d+ GB/.test(p.romram))!;
@@ -167,10 +166,4 @@ describe('档位分组键归一回归（带空格 romram 不落「暂无现价�
     expect(groups[0].label).not.toBe('暂无现价');
   });
 
-  it('代际·档位：链尖带空格 romram 同样落真实档位组', () => {
-    const chains = lineageChainsOf([sel], () => []);
-    const cards = lineageCardsOf(chains, 'tier', { industry: 'phone', countryCode: 'RU', brandOrder: ['HUAWEI'] });
-    expect(cards).toHaveLength(1);
-    expect(cards[0].key).not.toBe('tier|none');
-  });
 });

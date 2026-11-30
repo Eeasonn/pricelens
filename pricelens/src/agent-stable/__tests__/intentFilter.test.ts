@@ -113,7 +113,7 @@ describe('parseFilterIntent · 视图与问题', () => {
     expect(parseFilterIntent('按品牌分列', state).patch).toMatchObject({ viewMode: 'columns', columns: { groupBy: 'brand' } });
     expect(parseFilterIntent('按系列看', state).patch).toMatchObject({ viewMode: 'columns', columns: { groupBy: 'series' } });
     expect(parseFilterIntent('按档位分列', state).patch).toMatchObject({ viewMode: 'columns', columns: { groupBy: 'tier' } });
-    expect(parseFilterIntent('看生命周期', state).patch.viewMode).toBe('lineage');
+    expect(parseFilterIntent('看生命周期', state).patch.viewMode).toBeUndefined();
     const changes = buildFilterChanges(state, parseFilterIntent('按系列分列', state).patch);
     expect(changes).toEqual(expect.arrayContaining([
       { label: '视图', before: '对标', after: '分列' },

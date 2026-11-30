@@ -7,7 +7,7 @@
 // · 「上一代 / 换代」：数据包 prevGen 映射带出上一代配置（来源 manual）；
 // · 无产品的档位词（$600-800 / 旗舰 / 入门）：该档我司组逐组成卡，同档竞品按
 //   |USD 价差| 最近分配到我司卡（tierBoard.cardsFromBoard 同口径）；
-// · 视图词：分列（品牌 / 系列 / 档位）与代际。
+// · 视图词：分列（品牌 / 系列 / 档位）。
 // 档位一律按 dataModel/tierPrice 的现价落档（USD 口径）。
 // ============================================================
 import { dimProduct } from '../data';
@@ -104,7 +104,6 @@ function viewOfText(text: string, state: FiltersState): Pick<FilterPatch, 'viewM
   else if (/按系列/.test(text)) groupBy = 'series';
   else if (/分列|按品牌/.test(text)) groupBy = 'brand';
   if (groupBy) return { viewMode: 'columns', columns: { ...state.columns, groupBy } };
-  if (/代际|生命周期|换代对比/.test(text)) return { viewMode: 'lineage' satisfies ViewMode };
   return {};
 }
 

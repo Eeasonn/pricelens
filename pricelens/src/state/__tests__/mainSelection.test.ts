@@ -29,6 +29,7 @@ import {
   toggleCardAuto,
   userCompareSourcesOf,
   withAutoOn,
+  withGroupSelections,
   withCompares,
   withComparesAdded,
   withMain,
@@ -82,6 +83,43 @@ describe('对比区无条数上限（2026-11-27：单图 8 线上限退役）', 
   });
 });
 
+describe('withGroupSelections（产品组纯集合编辑）', () => {
+  it('删除内部锚点后继任下一款，其余产品顺序与选择不变', () => {
+    const comps = distinctComps(3);
+    const original = card(ownSel, comps);
+    const out = withGroupSelections(original, comps);
+    expect(out.id).toBe(original.id);
+    expect(out.main).toEqual(comps[0]);
+    expect(out.compares).toEqual(comps.slice(1));
+  });
+
+  it('内部锚点仍在时保留锚点，新增和删除只作用于其余成员', () => {
+    const comps = distinctComps(3);
+    const added = distinctComps(4)[3];
+    const original = card(ownSel, comps);
+    const out = withGroupSelections(original, [comps[2], ownSel, added, comps[0], added]);
+    expect(out.main).toEqual(ownSel);
+    expect(out.compares).toEqual([comps[2], added, comps[0]]);
+  });
+
+  it('内部锚点配置不变时仍更新颜色选择', () => {
+    const secondColor = dimProduct.find((p) => p.model_id === ownSel.modelId && p.romram === ownSel.romram && p.sku_id !== ownSel.skuIds[0])!;
+    const recolored = { ...ownSel, skuIds: [...new Set([...ownSel.skuIds, secondColor.sku_id])] };
+    const comps = distinctComps(2);
+    const out = withGroupSelections(card(ownSel, comps), [recolored, ...comps]);
+    expect(out.main).toEqual(recolored);
+    expect(out.compares).toEqual(comps);
+  });
+
+  it('清空成员后保留同一空产品组', () => {
+    const original = card(ownSel, distinctComps(2));
+    const out = withGroupSelections(original, []);
+    expect(out.id).toBe(original.id);
+    expect(out.main).toBeNull();
+    expect(out.compares).toEqual([]);
+  });
+});
+
 describe('withMain（空对补选 / 换主品：剔除与新主品同组项，条数不截断）', () => {
   it('空对选满 8 条对比后补主品 → 8 条全部保留（原截到 7 条）', () => {
     const comps8 = distinctComps(8);
@@ -111,6 +149,12 @@ describe('withMain（空对补选 / 换主品：剔除与新主品同组项，�
     expect(out.auto).toBe(true);
     expect(out.compares).toEqual(autoComparesFor(out));
     expect(out.compares.length).toBeGreaterThan(0);
+  });
+
+  it('显式关闭自动匹配的空组换内部锚点时保持关闭', () => {
+    const original = { ...card(null), auto: false };
+    const out = withMain(original, ownSel);
+    expect(out.auto).toBe(false);
   });
 
   it('匹配竞品默认开：已有手动对比内容的卡落主品不翻案（保持手动、对比区原样）', () => {

@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { autoColumnWidth, frameColumnWidth, type CascadeRowItem } from '../../ProductCascader/CascadePanel';
 import { buildProductTree, type BrandNode } from '../../ProductCascader/tree';
-import { cascadeFrameOf, modelTagText, nearestSameTierModelId } from '../pickerBits';
+import { cascadeFrameOf, nearestSameTierModelId } from '../pickerBits';
 import type { ProductSelection } from '../../../state/filtersTypes';
 
 const sel = (modelId: string, romram = '12+256 GB'): ProductSelection => ({ modelId, romram, skuIds: [] });
@@ -87,12 +87,9 @@ describe('cascadeFrameOf（全量树四列定宽）', () => {
     expect(cascadeFrameOf(tree, 'usd', { compareCtx: false })).toEqual(frame);
   });
 
-  it('对比上下文预留「对比」胶囊：配置列与型号列（无配置层级型号的对比胶囊在型号行）只宽不窄，品牌 / 系列列不变', () => {
+  it('对比上下文不再预留「产品组」胶囊，价格列宽在两种上下文完全一致', () => {
     const cmp = cascadeFrameOf(tree, 'usd', { compareCtx: true });
-    expect(cmp.romram).toBeGreaterThanOrEqual(frame.romram);
-    expect(cmp.model).toBeGreaterThanOrEqual(frame.model);
-    expect(cmp.brand).toBe(frame.brand);
-    expect(cmp.series).toBe(frame.series);
+    expect(cmp).toEqual(frame);
     // 骨架只在打开时刻按上下文定一次：同一上下文内不随当前路径变化
     expect(cascadeFrameOf([tree[0]], 'usd', { compareCtx: true }).romram).toBeLessThanOrEqual(cmp.romram);
   });
@@ -105,9 +102,7 @@ describe('cascadeFrameOf（全量树四列定宽）', () => {
     expect(noTag.romram).toBe(frame.romram);
   });
 
-  it('产品筛选器不携带价格、档位和型号数量，列宽不随币种变化', () => {
-    const model = tree[0].series[0].models[0];
-    expect(modelTagText(model, 'usd')).toBe('');
+  it('产品筛选器预留实际价格但不携带型号数量，列宽不随币种变化', () => {
     expect(cascadeFrameOf(tree, 'usd', { compareCtx: false })).toEqual(cascadeFrameOf(tree, 'local', { compareCtx: false }));
   });
 

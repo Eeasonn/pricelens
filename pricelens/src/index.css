@@ -507,6 +507,17 @@ button.lpl-map-card:hover {
   background: #e8f1ff !important;
   border-color: rgba(0, 112, 243, 0.35) !important;
 }
+.lpl-product-row .lpl-row-delete {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.lpl-product-row:hover .lpl-row-delete,
+.lpl-product-row:focus-within .lpl-row-delete {
+  opacity: 1;
+}
+@media (hover: none) {
+  .lpl-product-row .lpl-row-delete { opacity: 1; }
+}
 
 /* ============================================================
    第一百八十五轮（外部 UX 审计落地）：自定义浮层入场工具类——轻微上移淡入
@@ -625,15 +636,15 @@ button.lpl-map-card:hover {
 .lpl-text-entry { transition: color 160ms ease; }
 .lpl-text-entry:hover { color: #171717; }
 
-/* ============================================================
-   第一百八十九轮（窄屏可发现性）：卡内横向滚动容器——滚动条常显可拖
-   （macOS 默认 overlay 滚动条不可见，窄屏会误以为内容被裁切）
-   ============================================================ */
+/* 卡内横向滚动容器默认保留细滚动条；产品组轨道由顶部箭头分页，例外隐藏。 */
 .lpl-card-scroll { scrollbar-width: thin; scrollbar-color: #c8c8c8 transparent; }
 .lpl-card-scroll::-webkit-scrollbar { height: 8px; }
 .lpl-card-scroll::-webkit-scrollbar-track { background: transparent; }
 .lpl-card-scroll::-webkit-scrollbar-thumb { background: #d6d6d6; border-radius: 4px; }
 .lpl-card-scroll::-webkit-scrollbar-thumb:hover { background: #bdbdbd; }
+.lpl-tier-board-track::-webkit-scrollbar { width: 8px; }
+.lpl-group-slot-track { scrollbar-width: none; }
+.lpl-group-slot-track::-webkit-scrollbar { display: none; }
 
 /* AgentShell 三种工作形态：dock 保持上下文，drawer 给多卡结果更多空间，full 用于长报告。 */
 .lpl-agent-panel[data-agent-mode='dock'] { width: min(440px, 100vw); }

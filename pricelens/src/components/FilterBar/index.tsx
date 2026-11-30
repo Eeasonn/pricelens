@@ -1,32 +1,3 @@
-// ============================================================
-// 筛选条（第一百一十七轮重构：统一产品选择入口）：
-// 国家/产业 · 选择产品（浮窗：主分析卡 + 每卡对比区）· 平台 · 币种。
-// 2026-11-27（PriceAgent 改造 · 一个产业与产品入口、两种分析结构）：
-// ①首槽 = 国家选择器（地区部 → 国家），从页头下移到原「产业」槽位（ScopeFields）；
-// ②「产业」不再作为独立筛选控件——并入「产业与产品」选择面板作整个面板的全局
-//   范围开关；入口 chip 关闭时显示「产业 · 选择摘要」；
-// ③面板顶部 = 产业选择 + 选择方式（按产品 / 按档位）；2026-11-27 二轮起「分析结构」
-//   开关随品牌全景退场——选择草稿恒为 mains，视图（对标 / 分列）在图表侧切换。
-// 原「我司产品级联 vs 竞品级联 + 自动按钮」两个并列筛选器已于第一百一十七轮退役
-// ——「我司比竞品」的主观预设退场，主分析/对比是用户指定的角色，
-// 品牌列里华为与其他品牌并列。
-// 第一百二十三轮：「按产品 | 按档位」Segmented 退役（档位融入选择产品浮窗的
-// 树筛选与批量动作）；入口摘要改产品对语言——未选 / 单组（主品 vs 对比数）/
-// 多组（前 2 组 chip + ＋N 组），一眼读出「选了什么、比了什么」。
-// 第一百三十一轮波2：showTime 时在币种右侧渲染时间筛选簇（TimeBox 包装
-// TimeRangeCluster），两看板的时间筛选器统一上移到顶部筛选条——入口列弹性
-// 收窄让位，整行 1280 视口仍单行。
-// 第一百九十轮（外部 UX 审计落地）：多平台对比子视图下主图已按店铺画多条线，
-// 单组摘要 chip 第二行不再写「无对比」，改示「平台对比」（悬停全量摘要保持
-// 产品对语义不动——细节仍真实）；产品对比子视图行为与现状完全一致。
-// 2026-11-05（Eason 指令）：全局平台筛选器回归并改版——紧随「选择产品」入口
-// 渲染一枚平台筛选器（2026-11-17 Eason「平台、类型、店铺」三级级联：
-// ChannelScopeBox，选项 = 该国 dim_channel 平台→类型→店铺，写入 state.platform
-// 含 types 子集），筛选结果作用于看板下方所有产品；
-// 每产品单独选店铺的入口（量价页 DNS chip / 店铺同步）同日退役。原「平台 /
-// 店铺」三级级联（PlatformBox）从筛选条撤下（总览页矩阵仍在用该组件，文件
-// 保留）；showPlatform prop 退役为 no-op，仅为 App.AnalysisShell 既有传参保留。
-// ============================================================
 import { useEffect, useRef, useState } from 'react';
 import { ConfigProvider, Tooltip } from 'antd';
 import type { ThemeConfig } from 'antd';
@@ -44,6 +15,8 @@ import { useFilters } from '../../state/FiltersContext';
 import { marketDataProfileOf } from '../../dataModel/marketProfile';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import { useChartContent } from '../../state/chartContent';
+import { usePage } from '../../state/PageContext';
+import { useSlotUi } from '../ProductPicker/slotUi';
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { EMPTY_MAIN_LABEL } from '../../state/mainSelection';
@@ -152,12 +125,8 @@ function GroupChip({ card }: { card: MainProduct }) {
   );
 }
 
-/** 统一「产业与产品」入口（2026-11-27 改造；原「选择产品」chip）：摘要 =
- *  产业 · 当前选择摘要（恒为 mains——视图只是摆法，不进摘要）。点击弹「产业与产品」
- *  面板（面板顶部 = 产业选择与「按产品 | 按档位」选择方式切换）。
- *  摘要 = 三态：未选择（灰字引导）/ 单组（品牌行 + 型号行，与图例药丸
- *  同构）/ 多组（前 2 组紧凑 chip + ＋N 组），放不下整体省略号，悬停列全量。
- *  入口盒高 40。 */
+/** 「产业与产品」入口：点击打开图位与当前组共用的下拉选择面板。
+ *  摘要恒描述 mains；未选择 / 单组 / 多组分别引导、展示产品对或收纳组数。 */
 function ProductPickerEntry() {
   const { state } = useFilters();
   // 多平台对比子视图（第一百九十轮）：主图按店铺画多条线，摘要不再写「无对比」。
@@ -165,7 +134,8 @@ function ProductPickerEntry() {
   const { priceSubview } = useChartContent();
   const platformCompare = priceSubview === 'platforms';
   const narrow = useNarrowViewport();
-  const [open, setOpen] = useState(false);
+  const { open, onOpenChange: setOpen } = useSlotUi();
+  const { page } = usePage();
   const buttonRef = useRef<HTMLButtonElement>(null);
   // 入口自己的宽度，不是视口。时间簇把产品列挤窄时，两张芯片会把配置挤到「＋N 组」上。
   const [fitsTwo, setFitsTwo] = useState(true);
@@ -188,22 +158,23 @@ function ProductPickerEntry() {
     : `${industryLabel} · 尚未选择主分析产品与对比产品`;
 
   return (
-    <ProductPickerFlyout open={open} onOpenChange={setOpen}>
+    <ProductPickerFlyout open={open} onOpenChange={setOpen} showSlots={page === 'dashboard'}>
       <button
         type="button"
         aria-label="产业与产品"
         aria-haspopup="dialog"
+        aria-controls={open ? 'product-picker-dropdown' : undefined}
         aria-expanded={open}
         title={hoverTitle}
         ref={buttonRef}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setOpen(!open)}
         style={{
           minHeight: 40,
           display: 'flex',
           alignItems: 'center',
           gap: 8,
           padding: '0 10px',
-          border: `1px solid ${open ? selectAccent : color.hairline}`,
+          border: `1px solid ${color.hairline}`,
           borderRadius: radius.control,
           background: color.canvas,
           cursor: 'pointer',
@@ -211,7 +182,6 @@ function ProductPickerEntry() {
           flex: '1 1 auto',
           overflow: 'hidden',
           textAlign: 'left',
-          boxShadow: open ? `0 0 0 1px ${selectAccent}` : undefined,
         }}
       >
         {/* 产业前缀：面板的全局范围开关在关闭态也要一眼可见 */}

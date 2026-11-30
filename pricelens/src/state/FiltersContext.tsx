@@ -342,7 +342,7 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
       // 2026-11-27 二轮「视图：对标 / 分列」：viewMode / columns 可缺省（旧载荷无此键
       // = 对标 + 默认分列设置）；坏形状跳过该字段（不入 required，不作废整包）。
       // 旧载荷的 analysisMode / panorama 不进 rest——在 loadBaseState 迁移后丢弃
-      ['viewMode', parsed.viewMode == null || parsed.viewMode === 'compare' || parsed.viewMode === 'columns' || parsed.viewMode === 'lineage'],
+      ['viewMode', parsed.viewMode == null || parsed.viewMode === 'compare' || parsed.viewMode === 'columns'],
       ['columns', parsed.columns == null || isColumnsView(parsed.columns)],
     ];
     const required = checks.filter(([key]) =>

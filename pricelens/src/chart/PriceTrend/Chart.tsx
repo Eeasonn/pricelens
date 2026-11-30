@@ -262,7 +262,7 @@ export interface ChartProps {
    *  周=阶梯 / 月季=平滑，默认） */
   lineShape?: LineShapeChoice;
   onLineShape?: (v: LineShapeChoice) => void;
-  /** 分列与代际：缺采段也使用实线，避免把线型误读成产品关系。 */
+  /** 分列：缺采段也使用实线，避免把线型误读成产品关系。 */
   solidMissingBridge?: boolean;
   /** 第110轮（评审）：true = 本图自带时间轴日期标签（分离模式每张小图可独立
    *  截图进 PPT）；缺省 false = 时间标签仍由底部刷选条统一承担 */
@@ -282,9 +282,6 @@ export interface ChartProps {
   /** 量价看板传入的销量序列，与 series.points 下标对齐（同窗同长）；浮层在系列价格行后、
    *  若该列值非 null 追加一行「销量 …台」；缺省不传或该列 null = 不渲染销量行 */
   volumes?: (number | null)[];
-  /** 代际交接标记（2026-11-28 代际视图）：竖直细线 + 新一代短名，画在绘图区顶部。
-   *  idx = 窗口内桶下标（与 series.points 同坐标系）；普通视图为空。 */
-  markers?: Array<{ idx: number; label: string }>;
   /** 第一百一十三轮（评审）：true = 折线起点旁的系列名称药丸整体不画（量价看板：
    *  产品名已在面板头，面板内空间留给绘图区）；缺省 false 维持原语义 */
   hideNamePills?: boolean;
@@ -2799,10 +2796,6 @@ export default function Chart(props: ChartProps) {
                           style={{ flex: '1 1 0', minWidth: 0, color: color.body, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                         >
                           {`${brandLabelOf(s.brand)} ${curveNameOf(s)}`}
-                          {/* 代际拼接序列：该桶活跃代名（2026-11-28 代际视图） */}
-                          {pt?.genLabel ? (
-                            <span style={{ display: 'block', fontSize: 10.5, color: color.mute, lineHeight: '14px' }}>当代：{pt.genLabel}</span>
-                          ) : null}
                         </span>
                         {/* 三列定宽列内居中（第一百八十四轮：同 px 宽与表头共列，居中
                             对齐；原右对齐 + 表头 ch 宽随字号缩水导致表头错位）。
@@ -3223,45 +3216,6 @@ export default function Chart(props: ChartProps) {
                 zIndex: 1,
               }}
             />
-          )}
-          {/* 代际交接标记（2026-11-28 代际视图）：竖直细线 + 新一代短名，置顶。
-              用与十字竖线同源的 xPxOf 几何——DOM 覆盖层，不入侵 ECharts 网格。 */}
-          {props.markers?.map((m) =>
-            m.idx < geom.n ? (
-              <Fragment key={`mk-${m.idx}-${m.label}`}>
-                <div
-                  aria-hidden
-                  style={{
-                    position: 'absolute',
-                    left: Math.round(xPxOf(geom, m.idx)) - 0.5,
-                    top: geom.plotTop,
-                    width: 1,
-                    height: geom.plotHeight,
-                    background: color.hairlineStrong,
-                    opacity: 0.8,
-                    pointerEvents: 'none',
-                    zIndex: 2,
-                  }}
-                />
-                <div
-                  aria-hidden
-                  style={{
-                    position: 'absolute',
-                    left: Math.round(xPxOf(geom, m.idx)) + 3,
-                    top: geom.plotTop + 2,
-                    fontSize: 11,
-                    lineHeight: '14px',
-                    color: color.body,
-                    fontFamily: font.family,
-                    whiteSpace: 'nowrap',
-                    pointerEvents: 'none',
-                    zIndex: 2,
-                  }}
-                >
-                  {m.label}
-                </div>
-              </Fragment>
-            ) : null,
           )}
           {/* 跨图参考线（第110轮，评审）：分离模式下其他面板悬停的时间列在本面板
               同列画 1px 虚线（本面板自身悬停 = 上面的实线十字已足够，不叠画）；

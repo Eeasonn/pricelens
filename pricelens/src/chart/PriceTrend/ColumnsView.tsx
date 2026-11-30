@@ -21,9 +21,8 @@ import { useFilters } from '../../state/FiltersContext';
 import { filterBarTheme } from '../../components/FilterBar';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import { selKey } from '../../state/mainSelection';
-import { splicedSeriesOf, splicedSeriesPointsOf, genShortName, type LineageChain } from './lineageModel';
 import { buildSeries, lifecycleDeltaOf } from '../../dataModel/aggregate';
-import { brandOfModel, modelNameOf, ownBrand } from '../../components/ProductCascader/tree';
+import { brandOfModel, modelNameOf } from '../../components/ProductCascader/tree';
 import { configTextOf } from '../../components/ProductCascader';
 import type { ColumnGroup } from './columnsModel';
 // 取数口径 = 顶部全局平台筛选器（与价格页同口径；2026-11-27 演进版退场后是唯一口径）
@@ -31,7 +30,7 @@ import { platformLevelForChannel } from '../../state/urlSync';
 import usePageViewState from '../../state/usePageViewState';
 import { dimPromo, dimTime } from '../../data';
 import type { Granularity, Series, SeriesPoint, SeriesQuery } from '../../dataModel/types';
-import { brandColorOf, color, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import Chart from './Chart';
 import SplitAxisColumn from './SplitAxisColumn';
 import SplitTimeTrack, { normalizePanelWindow, SPLIT_TRACK_H } from './SplitTimeTrack';
@@ -71,10 +70,12 @@ import { recentFourWeekChange, seriesKeyMatches, seriesKeyOf, type DetailBucket,
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import { useConfigVersion } from '../../state/configStore';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
+import { useSlotNavigation } from '../../components/ProductPicker/useSlotNavigation';
+import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 
 export const COLUMNS_DASH_PATTERNS: readonly (readonly number[])[] = [[]];
 
-/** 分列与代际不再用线型区分产品；保留旧调用方的统一实线出口。 */
+/** 分列不再用线型区分产品；保留旧调用方的统一实线出口。 */
 export function dashPatternAt(_i: number): number[] | undefined {
   return undefined;
 }
@@ -114,10 +115,6 @@ function sliceVis(list: Series[], s: number, e: number): Series[] {
 export default function ColumnsView(props: {
   /** 列组（columnsOf 产出：分组依据已由调用方决定）；组件只管摆放与交互 */
   groups: ColumnGroup[];
-  /** 代际模式（2026-11-28 三轮返修：代际走共享 Chart，与分列同语言）：
-   *  组键 → 该组的代际链。传入后：取数扩展到全部代，每组的系列替换为
-   *  「每链一条连续生命周期序列」，线型保持 step、全部使用实线。 */
-  lineage?: ReadonlyMap<string, LineageChain[]>;
   /** 分组依据（brand 时卡头带品牌点、空态文案按品牌语义；series/tier 只出组名） */
   groupBy: 'brand' | 'series' | 'tier';
   /** 图下「分列价格明细」取数口（与 PriceTrend.onSeriesWindow 同契约，Dashboard 渲染） */
@@ -134,24 +131,7 @@ export default function ColumnsView(props: {
   const sharedY = columns.sharedY !== false;
   const baselineKey = columns.baselineKey ?? null;
   const groups = props.groups;
-  const lineage = props.lineage ?? null;
   const sels = useMemo(() => groups.flatMap((g) => g.sels), [groups]);
-  // 代际模式：取数扩展到全部代（含拼接出来的未在册上一代）——去重保序
-  const querySels = useMemo(() => {
-    if (!lineage) return sels;
-    const seen = new Set<string>();
-    const out: typeof sels = [];
-    for (const chains of lineage.values()) {
-      for (const c of chains) {
-        for (const g of c.gens) {
-          if (seen.has(g.key)) continue;
-          seen.add(g.key);
-          out.push(g.sel);
-        }
-      }
-    }
-    return out;
-  }, [lineage, sels]);
   const selCount = sels.length;
 
   // ---- 视图设置：与对标视图共用同一批会话态键（两视图切换时显示设置一致）----
@@ -160,8 +140,7 @@ export default function ColumnsView(props: {
   const [showYTicks] = usePageViewState<boolean>('dashboard.showYTicks', () => true);
   const [showTiers] = usePageViewState<boolean>('dashboard.showTiers', () => false);
   const [lineShapePref] = usePageViewState<LineShapeChoice>('dashboard.lineShape', () => 'smooth');
-  // 代际模式恒 step（拼接口径 = 期内恒定阶梯，平滑会虚构中间价——2026-11-28 定版）
-  const lineShape: LineShapeChoice = lineage ? 'step' : lineShapePref;
+  const lineShape: LineShapeChoice = lineShapePref;
   const [labelMode] = usePageViewState<'detail' | 'compact'>('dashboard.labelMode', () => 'compact');
   const [tipMode] = usePageViewState<'discount' | 'wow'>('dashboard.tipMode', () => 'wow');
   const [rangeMode, setRangeMode] = usePageViewState<RangeMode>('dashboard.rangeMode', () => 'extreme');
@@ -189,7 +168,7 @@ export default function ColumnsView(props: {
   const stablePlatform = useMemo(() => platformLevelForChannel(state.platform), [state.platform]);
   const query: SeriesQuery = useMemo(
     () => ({
-      groups: querySels.map((g) => ({
+      groups: sels.map((g) => ({
         ...g,
         isOwn: false,
         platform: stablePlatform,
@@ -203,7 +182,7 @@ export default function ColumnsView(props: {
       financingTerms: state.financingTerms,
       scope: { countryCode: state.countryCode, industry: state.industry },
     }),
-    [querySels, stablePlatform, state.platform, state.granularity, dataStart, dataEnd, state.currency, state.agg, state.financingType, state.financingTerms, state.countryCode, state.industry],
+    [sels, stablePlatform, state.platform, state.granularity, dataStart, dataEnd, state.currency, state.agg, state.financingType, state.financingTerms, state.countryCode, state.industry],
   );
   const allSeriesRes = useMemo<{ series: Series[]; failed: boolean }>(() => {
     if (query.groups.length === 0) return { series: [], failed: false };
@@ -230,33 +209,15 @@ export default function ColumnsView(props: {
   const buckets: Bucket[] = useMemo(() => enumerateBuckets(state.granularity, dataStart, dataEnd), [state.granularity, dataStart, dataEnd]);
   const bucketIds = useMemo(() => buckets.map((b) => b.id), [buckets]);
   const span = useMemo(() => seriesSpanRange(allSeries), [allSeries]);
-  // 代际视图默认窗口 = 拼接链全数据域（最早有价桶 → 最晚，含 splice 进来的上一代——
-  //  allSeries 在代际模式已扩展全部代，span 即链域；2026-11-28 返修①：尾窗会把链压进
-  //  卡片右缘一窄条）。用户仍可用时间轨收窄；收窄结果存独立视图态键（见下），
-  //  不污染对标/分列的窗口记忆。对标/分列窗口逻辑原样。
   const tailBounds = useMemo(
-    () => {
-      // 代际模式：初始窗口恒 = 链全数据域，不看 adaptive——该开关控制的是对标/分列的
-      // 近段跟随；代际内的时间轨收窄走 lineage.windowIds（不落 adaptive=false，
-      // 见 onWindowChange），不存在「用户固定范围」被覆盖的问题（2026-11-28 返修①补）
-      if (lineage) {
-        if (!buckets.length || !span) return null;
-        const lo = Math.max(0, Math.min(span[0], buckets.length - 1));
-        const hi = Math.max(lo, Math.min(span[1], buckets.length - 1));
-        return [buckets[lo].id, buckets[hi].id];
-      }
-      if (!state.adaptive) return null;
-      return tailDefaultRange(buckets, span, state.granularity);
-    },
-    [state.adaptive, buckets, span, state.granularity, lineage],
+    () => state.adaptive ? tailDefaultRange(buckets, span, state.granularity) : null,
+    [state.adaptive, buckets, span, state.granularity],
   );
   const selectedProductKey = JSON.stringify(sels.map((g) => `${g.modelId}|${g.romram}`).sort());
   const tailKey = tailBounds ? `${state.granularity}|${tailBounds[0]}|${tailBounds[1]}|${selectedProductKey}` : '';
   const tailAppliedRef = useRef('');
-  // 代际窗口独立于对标/分列（2026-11-28 返修①）：初始 = 链全数据域，用户收窄后记忆在
-  //  lineage 自己的键，切视图互不污染
-  const windowKey = lineage ? 'lineage.windowIds' : 'dashboard.windowIds';
-  const windowGranKey = lineage ? 'lineage.windowIdsGran' : 'dashboard.windowIdsGran';
+  const windowKey = 'dashboard.windowIds';
+  const windowGranKey = 'dashboard.windowIdsGran';
   const [windowIds, setWindowIdsRaw] = usePageViewState<[string, string] | null>(windowKey, () => null);
   const [windowIdsGran, setWindowIdsGran] = usePageViewState<string>(windowGranKey, () => state.granularity);
   const commitWindowIds = (v: [string, string] | null | ((p: [string, string] | null) => [string, string] | null)): void => {
@@ -270,16 +231,10 @@ export default function ColumnsView(props: {
     }
     if (tailAppliedRef.current === tailKey) return;
     tailAppliedRef.current = tailKey;
-    if (lineage) {
-      // 代际：初始窗口写进 lineage 自己的视图态键，不动 filters.rangeStart/End——
-      // 那是共享筛选态，写它会冲掉用户在对标/分列的时间范围（2026-11-28 返修①补）
-      commitWindowIds(tailBounds as [string, string]);
-    } else {
-      if (state.rangeStart !== tailBounds[0] || state.rangeEnd !== tailBounds[1]) {
-        actions.set({ rangeStart: tailBounds[0], rangeEnd: tailBounds[1] });
-      }
-      commitWindowIds(null);
+    if (state.rangeStart !== tailBounds[0] || state.rangeEnd !== tailBounds[1]) {
+      actions.set({ rangeStart: tailBounds[0], rangeEnd: tailBounds[1] });
     }
+    commitWindowIds(null);
     commitBrandWins({});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tailKey]);
@@ -328,10 +283,6 @@ export default function ColumnsView(props: {
   }, [selSig]);
 
   const filterBounds = useMemo<[number, number]>(() => {
-    // 代际：域 = 全桶——共享筛选范围是「对标/分列查看窗口」的持久化，代际拼接链天然
-    // 跨代，钳到那个尾窗会把链砍掉大半（2026-11-28 返修①补②：win 解钳只是第一步，
-    // 面板窗 normalizePanelWindow 与时间轨 lo/hi 也吃同一份 filterBounds，须同源放宽）
-    if (lineage) return [0, Math.max(0, buckets.length - 1)];
     const indexOf = (id: string, fallback: number): number => {
       const i = buckets.findIndex((b) => b.id === id);
       return i >= 0 ? i : fallback;
@@ -339,10 +290,7 @@ export default function ColumnsView(props: {
     const start = indexOf(state.rangeStart, 0);
     const end = indexOf(state.rangeEnd, Math.max(0, buckets.length - 1));
     return start <= end ? [start, end] : [end, start];
-  }, [buckets, state.rangeStart, state.rangeEnd, lineage]);
-  // 代际：窗口不受共享筛选时间范围钳制——filters.rangeStart/End 是「当前查看窗口」的
-  // 持久化（对标/分列语义），而代际的数据域天然跨代（ splice 上一代），钳到对标尾窗
-  // 会把链砍掉大半。域 = 全桶；收窄仍走 lineage.windowIds（2026-11-28 返修①补）
+  }, [buckets, state.rangeStart, state.rangeEnd]);
   const win = useMemo(
     () =>
       normalizeWindow(
@@ -351,93 +299,13 @@ export default function ColumnsView(props: {
           (narrowViewport && state.granularity === 'week'
             ? tailWindowIds(bucketIds.slice(filterBounds[0], filterBounds[1] + 1), NARROW_DEFAULT_BUCKETS)
             : null),
-        lineage ? undefined : [state.rangeStart, state.rangeEnd],
+        [state.rangeStart, state.rangeEnd],
       ),
-    [buckets, windowIds, narrowViewport, state.granularity, bucketIds, filterBounds, state.rangeStart, state.rangeEnd, lineage],
+    [buckets, windowIds, narrowViewport, state.granularity, bucketIds, filterBounds, state.rangeStart, state.rangeEnd],
   );
 
   // ---- 列组图集合：系列归属 = 选择按 selKey 落到组（series.brand 只用于配色，
   //      series/tier 跨品牌组不能按 s.brand 归组） ----
-  // 代际模式：每组系列 = 每链一条连续生命周期序列（活跃代点全真复制 + genLabel 附当代名；
-  //  overlap 仅保留在模型与明细中，不额外画线）。拼接需要全集桶——用 buckets（下方
-  //  同一份枚举；useMemo 顺序上 buckets 已在前）。
-  const lineagePanelSeries = useMemo(() => {
-    if (!lineage) return null;
-    const byKey = new Map<string, Series>();
-    for (const s of allSeries) byKey.set(s.key, s);
-    const out = new Map<string, Series[]>();
-    for (const g of groups) {
-      const chains = lineage.get(g.key) ?? [];
-      const list: Series[] = [];
-      chains.forEach((chain, ci) => {
-        const genSels = chain.gens.map((gen) => gen.sel);
-        const genSeriesArr = genSels.map((sel) => {
-          const sk = seriesKeyOf(sel);
-          return allSeries.find((x) => seriesKeyMatches(x.key, sk)) ?? null;
-        });
-        const seriesBySelKey = new Map<string, Series>();
-        chain.gens.forEach((gen, gi) => {
-          if (genSeriesArr[gi]) seriesBySelKey.set(gen.key, genSeriesArr[gi]!);
-        });
-        const spliced = splicedSeriesOf(chain, seriesBySelKey);
-        const genAt = new Map<string, number>();
-        for (const pt of spliced.points) if (pt.genIndex != null) genAt.set(pt.bucketId, pt.genIndex);
-        // 链标签：最老 → 最新短名（单代链 = 该代全名 + 未登记上一代后缀）
-        const tipLabel = chain.gens[chain.gens.length - 1].label;
-        const chainLabel = chain.gens.length > 1
-          ? `${genShortName(chain.gens[0].label)} → ${genShortName(tipLabel)}`
-          : tipLabel;
-        const suffix = chain.registered ? '' : '（未登记上一代）';
-        const brandKey = brandOfModel(chain.gens[chain.gens.length - 1].sel.modelId);
-        const points = splicedSeriesPointsOf(
-          genSeriesArr,
-          chain.gens.map((gen) => gen.label),
-          genAt,
-          buckets,
-        );
-        list.push({
-          key: `lineage:${chain.key}`,
-          isOwn: brandKey === ownBrand(),
-          brand: brandKey,
-          label: `${chainLabel}${suffix}`,
-          skuIds: chain.gens[chain.gens.length - 1].sel.skuIds,
-          color: brandColorOf(brandKey),
-          points,
-        });
-      });
-      out.set(g.key, list);
-    }
-    return out;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lineage, groups, allSeries, buckets]);
-
-  // 代际交接标记：组键 → [{ bucketId, label }]（全局桶 id；Chart 侧换算窗口内下标）
-  const lineageHandovers = useMemo(() => {
-    if (!lineage) return null;
-    const out = new Map<string, { bucketId: string; label: string }[]>();
-    for (const g of groups) {
-      const chains = lineage.get(g.key) ?? [];
-      const marks: { bucketId: string; label: string }[] = [];
-      for (const chain of chains) {
-        const genSeriesArr = chain.gens.map((gen) => {
-          const sk = seriesKeyOf(gen.sel);
-          return allSeries.find((x) => seriesKeyMatches(x.key, sk)) ?? null;
-        });
-        const seriesBySelKey = new Map<string, Series>();
-        chain.gens.forEach((gen, gi) => {
-          if (genSeriesArr[gi]) seriesBySelKey.set(gen.key, genSeriesArr[gi]!);
-        });
-        const spliced = splicedSeriesOf(chain, seriesBySelKey);
-        for (const st of spliced.steps) {
-          if (st.handover) marks.push({ bucketId: st.bucketId, label: genShortName(chain.gens[st.genIndex]?.label ?? '') });
-        }
-      }
-      out.set(g.key, marks);
-    }
-    return out;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lineage, groups, allSeries]);
-
   const groupSig = groups.map((g) => g.key).join('|');
   const panelData = useMemo(
     () =>
@@ -447,12 +315,12 @@ export default function ColumnsView(props: {
           key: g.key,
           label: g.label,
           brand: g.brand,
-          series: lineagePanelSeries?.get(g.key) ?? allSeries.filter((s) => keys.some((k) => seriesKeyMatches(s.key, k))),
+          series: allSeries.filter((s) => keys.some((k) => seriesKeyMatches(s.key, k))),
           failed: allSeriesRes.failed,
         };
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [groupSig, allSeries, allSeriesRes.failed, lineagePanelSeries],
+    [groupSig, allSeries, allSeriesRes.failed],
   );
   const effWins = useMemo(() => {
     const m: Record<string, [number, number]> = {};
@@ -548,10 +416,8 @@ export default function ColumnsView(props: {
       return nameZoneWidthOf(degraded ? pills.map((p) => (p.cfg ? { ...p, name: `${p.name} ${p.cfg}`.trim(), cfg: '' } : p)) : pills);
     };
     const w = Math.max(0, ...panelViews.map((p) => widthOf(p.vis, scales[p.key]?.plotHeight ?? Number.POSITIVE_INFINITY)));
-    // 代际视图名称带封顶 120px（2026-11-28 返修②）：链名（「老 → 新 + 配置」）天然长，
-    // 三列窄卡下全宽名称带吃掉 ~40% 绘图区；药丸文本超长截断，全名留在 pill title。
-    return lineage ? Math.min(w, 120) : w;
-  }, [panelViews, scales, state.granularity, lineage]);
+    return w;
+  }, [panelViews, scales, state.granularity]);
   const tickTexts = useMemo(() => {
     // 共享 Y 轴 = 全图同一份刻度文案；独立 Y 轴 = 各图自己的（共享轴列不出）
     const first = panelViews[0];
@@ -684,9 +550,12 @@ export default function ColumnsView(props: {
   }, [tableGroups, tableBuckets, fourWeekChanges]);
 
   // ---- 渲染 ----
-  const cols = columnsGridOf(panelViews.length);
-  const rows: typeof panelViews[] = [];
-  for (let i = 0; i < panelViews.length; i += cols) rows.push(panelViews.slice(i, i + cols));
+  const horizontal = props.groupBy === 'brand';
+  const columnsNavigation = useSlotNavigation(panelViews.length);
+  const gridCols = columnsGridOf(panelViews.length);
+  const cols = horizontal ? Math.min(gridCols, columnsNavigation.capacity) : gridCols;
+  const rows: typeof panelViews[] = horizontal && panelViews.length ? [panelViews] : [];
+  if (!horizontal) for (let i = 0; i < panelViews.length; i += cols) rows.push(panelViews.slice(i, i + cols));
 
   /** 时间轴同步开关（与各品牌图底部时间轨同一水平线；共享 Y 轴时挂在第一行的轴列下，
    *  独立 Y 轴没有轴列则放回工具行——同一份状态、同一枚按钮） */
@@ -774,6 +643,7 @@ export default function ColumnsView(props: {
           {allWindowSeries.length > 0 && (
             <LegendTools series={allWindowSeries} hiddenKeys={hiddenKeys} onSetHidden={setHiddenKeys} onHover={setHoverKey} />
           )}
+          {horizontal && <SlotNavButtons navigation={columnsNavigation} />}
         </span>
       </div>
 
@@ -787,7 +657,21 @@ export default function ColumnsView(props: {
           {rows.map((row, ri) => (
             <div key={`row-${ri}`} style={{ display: 'flex', alignItems: 'flex-start', gap: space.md }}>
               {sharedY && scales[row[0].key] && axisColumn(scales[row[0].key], ri === 0)}
-              <div style={{ flex: '1 1 0', minWidth: 0, display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(280px, 1fr))`, gap: space.md }}>
+              <div
+                ref={horizontal ? columnsNavigation.setTrackRef : undefined}
+                onScroll={horizontal ? columnsNavigation.onScroll : undefined}
+                style={{
+                  flex: '1 1 0', minWidth: 0, display: 'grid', gap: space.md,
+                  ...(horizontal ? {
+                    gridAutoFlow: 'column',
+                    gridAutoColumns: `calc((100% - ${(cols - 1) * Number(space.md)}px) / ${cols})`,
+                    gridTemplateColumns: 'none',
+                    overflowX: 'auto',
+                    scrollSnapType: 'x mandatory',
+                    overscrollBehaviorX: 'contain',
+                  } : { gridTemplateColumns: `repeat(${cols}, minmax(280px, 1fr))` }),
+                }}
+              >
                 {row.map((p) => {
                   const scale = scales[p.key];
                   const pw = p.win;
@@ -802,7 +686,7 @@ export default function ColumnsView(props: {
                       data-testid="columns-card"
                       style={{
                         position: 'relative',
-                        minWidth: 280,
+                        minWidth: horizontal ? 0 : 280,
                         border: `1px solid ${color.hairline}`,
                         borderRadius: radius.card,
                         padding: '0 8px',
@@ -851,15 +735,6 @@ export default function ColumnsView(props: {
                         legendHoverKey={hoverHere}
                         lineShape={lineShape}
                         solidMissingBridge
-                        markers={
-                          lineageHandovers?.get(p.key)
-                            ?.map((m) => {
-                              const gi = bucketIds.indexOf(m.bucketId);
-                              const wi = gi - pw[0];
-                              return wi >= 0 && wi <= pw[1] - pw[0] ? { idx: wi, label: m.label } : null;
-                            })
-                            .filter(Boolean) as { idx: number; label: string }[]
-                        }
                         labelMode={labelMode}
                         promoBandsOn={promoBandsOn}
                         promoBands={promoBandsOf(p)}

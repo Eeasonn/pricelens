@@ -6,9 +6,8 @@ import type { FiltersState, ProductSelection } from '../../state/filtersTypes';
 import { useFilters } from '../../state/FiltersContext';
 import { remapSelection, selKey, withCompares, withMain } from '../../state/mainSelection';
 import { seriesKeyMatches, seriesKeyOf } from './tableModel';
-import { compareRomram, defaultColorSkuIds, modelNameOf, type RomramNode } from '../../components/ProductCascader/tree';
+import { compareRomram, defaultColorSkuIds, modelNameOf, referencePriceOf, type RomramNode } from '../../components/ProductCascader/tree';
 import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
-import { referencePriceOf } from '../../components/ProductPicker/tierRecommend';
 
 export interface Category1Option {
   selection: ProductSelection;

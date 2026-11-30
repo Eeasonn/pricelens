@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import type { MainProduct, PlatformSelection } from '../../../state/filtersTypes';
 import PriceTrend from '../index';
+import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
 
 // ---- 受控桩（hoisted：mock 工厂与用例共享） ----
 const harness = vi.hoisted(() => ({
@@ -128,29 +129,29 @@ afterEach(() => {
 
 describe('稳定版价格页：每线渠道/店铺 UI 不渲染', () => {
   it('渠道选择 chip（取价平台小药丸）不存在', () => {
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     expect(screen.queryByLabelText(/点击筛选平台-店铺/)).toBeNull();
   });
 
   it('店铺同步按钮不存在（每线店铺同步仅迭代版有，已随 2026-11-27 演进版退场删除）', async () => {
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     expect(screen.queryByRole('button', { name: /^(取消)?店铺同步$/ })).toBeNull();
   });
 
   it('「多平台对比」入口渲染（2026-11-12 Eason：功能进稳定版）', async () => {
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     expect(screen.getByText('多平台对比 →')).toBeTruthy();
   });
 
   it('每线渠道小药丸（平台名 badge）不渲染——药丸上不再挂平台/店铺概念', async () => {
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     expect(screen.queryByText('OZON')).toBeNull();
   });
 });
 
 describe('稳定版价格页：顶排药丸带整体移除（2026-11-07 Eason 采纳 A）', () => {
   it('顶部产品药丸带不渲染（品牌由名称带悬停展开 + 悬停卡前缀承接）', () => {
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     // 药丸带唯一交互痕迹 = 「点击隐藏该产品」药丸按钮（迭代版才有，已随通道删除）
     expect(screen.queryByTitle('点击隐藏该产品')).toBeNull();
   });
@@ -162,7 +163,7 @@ describe('稳定版价格页：顶排药丸带整体移除（2026-11-07 Eason �
 // 收到 30 而轴列仍按 54 垫，刻度整列低 24px）
 describe('稳定版价格页：图层标题 head 版式接线', () => {
   it('合并图：paneLabelLayout = head，gridTop 计入标题行（16 + 20）', () => {
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const last = harness.chartProps[harness.chartProps.length - 1];
     expect(last.paneLabels).toBe(true);
     expect(last.paneLabelLayout).toBe('head');
@@ -176,7 +177,7 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
       compares: [],
     };
     harness.mains = [cardOf(), second];
-    const { container } = render(<PriceTrend />);
+    const { container } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const panels = harness.chartProps.filter((p) => p.axisChrome === false);
     expect(panels.length).toBeGreaterThan(0);
     for (const p of panels) {
@@ -201,7 +202,7 @@ describe('稳定版价格页：取数口径 = 全局平台（每线覆写失效�
     card.compares = [{ ...card.compares[0]!, platform: OZON_SHOP }];
     harness.mains = [card];
     harness.platform = DNS_PLATFORM;
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
 
     expect(harness.queries.length).toBeGreaterThan(0);
     for (const q of harness.queries) {
@@ -215,14 +216,14 @@ describe('稳定版价格页：取数口径 = 全局平台（每线覆写失效�
 
   it('改全局平台 → 取数口径真实变化（groups.platform 跟随新平台）', async () => {
     harness.platform = { platforms: ['OZON'], shopIds: [] };
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const before = harness.queries[harness.queries.length - 1];
     expect(before.groups.every((g) => (g.platform as PlatformSelection)?.platforms[0] === 'OZON')).toBe(true);
 
     cleanup();
     harness.queries = [];
     harness.platform = DNS_PLATFORM;
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const after = harness.queries[harness.queries.length - 1];
     expect(after.groups.every((g) => (g.platform as PlatformSelection)?.platforms[0] === 'DNS')).toBe(true);
   });
@@ -232,7 +233,7 @@ describe('稳定版价格页：取数口径 = 全局平台（每线覆写失效�
     card.main = { ...card.main!, platform: OZON_SHOP };
     harness.mains = [card];
     harness.platform = null; // 默认电渠
-    render(<PriceTrend />);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const last = harness.queries[harness.queries.length - 1];
     expect(last.groups.every((g) => g.platform === null)).toBe(true);
   });
