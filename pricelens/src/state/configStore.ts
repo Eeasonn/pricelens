@@ -62,11 +62,13 @@ export const BENCHMARK_EMPTY_SLOT = '';
  * （BENCHMARK_CAP_PER_CONFIG，组内按 sort 升序、稳定）。
  */
 export function getEffectiveBenchmark(): DimBenchmark[] {
-  // 人工快照行（防御性过滤形状；组键 = 国家×型号×配置，ROMRAM 去空格归一）
+  // 人工快照行（防御性过滤形状；组键 = 国家×型号×配置，ROMRAM 去空格归一）。
+  // country_code 允许 null = 通配所有国家（与矩阵行同一语义）——独立评审 m9：此前的形状过滤
+  // 只认字符串，通配的人工行被整行丢弃，人工层从来对通配行不生效
   const manual = readJson<DimBenchmark[]>(LPL.cfgBenchmark);
   const manualRows = Array.isArray(manual)
     ? manual.filter((r) => r != null && typeof r === 'object' && typeof r.competitor_sku_id === 'string'
-      && typeof r.country_code === 'string' && typeof r.own_model_id === 'string')
+      && (r.country_code === null || typeof r.country_code === 'string') && typeof r.own_model_id === 'string')
     : [];
   const manualGroups = new Set<string>();
   for (const r of manualRows) {
@@ -114,10 +116,12 @@ export function getEffectiveBenchmark(): DimBenchmark[] {
  * 第一百一十六轮：输出钳在每配置上限内（BENCHMARK_CAP_PER_CONFIG，现为 3）——维表已按「人工→矩阵列序→替代→自动」截断，
  * 此处兜底早期手动配置/旧持久化等未经截断的来源。
  */
-/** 人工对标快照行数（存在即整表接管语义的可见性：横幅提示 + 一键恢复默认用） */
+/** 人工对标快照里的竞品行数（横幅「人工维护对标（N 条）」与一键恢复默认用）。
+ *  「人工清空」占位行不是竞品，不计（独立评审 n8）。 */
 export function manualBenchmarkCount(): number {
   const manual = readJson<DimBenchmark[]>(LPL.cfgBenchmark);
-  return Array.isArray(manual) ? manual.length : 0;
+  if (!Array.isArray(manual)) return 0;
+  return manual.filter((r) => r != null && typeof r === 'object' && r.competitor_sku_id !== BENCHMARK_EMPTY_SLOT).length;
 }
 
 export function benchmarkSkuIdsFor(modelId: string, romram: string, countryCode: string = getCurrentCountry()): string[] {
@@ -205,14 +209,17 @@ export function mergeBenchmarkGroup(
   };
   if (same(group, defaults)) return kept;          // 改回与矩阵一致：不再人工
   if (!group.length) {
-    // 全删竞品：落一条占位行（该组人工清空）。组键三段从 emptyGroupKey 还原
+    // 全删竞品：落一条占位行（该组人工清空）。组键三段从 emptyGroupKey 还原；国家段为空 =
+    // 通配组，写 null（通配的正确形态；空串是读取端永不匹配的死值——独立评审 m9）
     const [cc, mid, ...rom] = emptyGroupKey!.split('|');
     return [...kept, {
-      country_code: cc, own_model_id: mid, own_romram: rom.join('|'),
+      country_code: cc || null, own_model_id: mid, own_romram: rom.join('|'),
       competitor_sku_id: BENCHMARK_EMPTY_SLOT, sort: 0, source: 'manual',
     }];
   }
-  return [...kept, ...group.map((r) => ({ ...r, source: (r.source === 'manual' ? 'manual' : r.source) as DimBenchmark['source'] }))];
+  // 存进快照的行一律标人工（独立评审 m10，审计 P1-9 的第三点）：这一组从此由人钉住、不再
+  // 跟随矩阵——此前沿用矩阵行的 source='matrix'，界面上看不出哪些组是人工的
+  return [...kept, ...group.map((r) => ({ ...r, source: 'manual' as const }))];
 }
 
 /** 按组保存人工对标（对标配置弹窗 / 配置页编辑的唯一落点，P1-9）：只落这一组。

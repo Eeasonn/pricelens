@@ -41,6 +41,13 @@ export const MATRIX_READONLY_HINT = '竞品关系来源：对标矩阵；人工�
  *  色/底取文档化 token（selectSoftInk/selectSoft 同值），不再存硬编码副本 */
 const MATRIX_TAG = { text: '矩阵', fg: selectSoftInk, bg: selectSoft, hint: MATRIX_READONLY_HINT };
 
+/** 「人工」徽章（独立评审 m10，审计 P1-9 的第三点）：人工快照里的行——该组由人钉住、不再
+ *  跟随矩阵更新。此前每个 chip 旁边只有静态「矩阵」标签，人工快照只存改过的组之后，横幅条数
+ *  是对的，界面上却看不出哪些组是人工的。色/底取文档化 token（color.warningInk /
+ *  color.warningSoft，offer / 预警一系的琥珀语义） */
+export const MANUAL_TAG_HINT = '竞品关系来源：人工编辑；该组不再跟随矩阵更新，编辑弹窗里「恢复默认」后重新跟随';
+const MANUAL_TAG = { text: '人工', fg: color.warningInk, bg: color.warningSoft, hint: MANUAL_TAG_HINT };
+
 /** 竞品显示名 = 型号 · 配置（仍在配置层级的产业）；收进「版本」次级菜单的
  *  变体（表盘/联网方式/颜色）不在本表体现（2026-11-10 Eason）。 */
 function competitorLabel(p: { model_name: string; romram: string }): string {
@@ -195,6 +202,14 @@ export default function BenchmarkConfigBlock({ canEdit = true }: { canEdit?: boo
               {MATRIX_TAG.text}
             </span>
           </Tooltip>
+          {/* 有人工行时图例补一枚「人工」：两种来源同屏可辨（m10） */}
+          {bench.some((r) => r.source === 'manual') && (
+            <Tooltip title={MANUAL_TAG.hint}>
+              <span style={{ fontSize: 10, fontWeight: 600, color: MANUAL_TAG.fg, background: MANUAL_TAG.bg, borderRadius: radius.pill, padding: '0 7px', lineHeight: '16px' }}>
+                {MANUAL_TAG.text}
+              </span>
+            </Tooltip>
+          )}
         </span>
       </div>
 
@@ -232,6 +247,8 @@ export default function BenchmarkConfigBlock({ canEdit = true }: { canEdit?: boo
                       ) : (
                         comps.map((b) => {
                           const p = productRowBySku(b.competitor_sku_id);
+                          // 行级徽章按来源区分（m10）：人工快照里的行标「人工」，其余标「矩阵」
+                          const tag = b.source === 'manual' ? MANUAL_TAG : MATRIX_TAG;
                           return (
                             <span
                               key={b.competitor_sku_id}
@@ -245,8 +262,8 @@ export default function BenchmarkConfigBlock({ canEdit = true }: { canEdit?: boo
                               {b.sort === 1 && <span style={{ color: color.link, background: selectSoft, borderRadius: 8, padding: '0 6px', fontSize: 11 }}>主竞品</span>}
                               <BrandDot brand={p?.brand ?? ''} />
                               {p ? competitorLabel(p) : b.competitor_sku_id}
-                              <span style={{ fontSize: 10, fontWeight: 600, color: MATRIX_TAG.fg, background: MATRIX_TAG.bg, borderRadius: radius.pill, padding: '0 5px', lineHeight: '14px' }}>
-                                {MATRIX_TAG.text}
+                              <span title={tag.hint} style={{ fontSize: 10, fontWeight: 600, color: tag.fg, background: tag.bg, borderRadius: radius.pill, padding: '0 5px', lineHeight: '14px' }}>
+                                {tag.text}
                               </span>
                             </span>
                           );

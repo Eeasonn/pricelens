@@ -15,7 +15,7 @@
 // 「★ 主竞品」徽标禁逐字竖排、10px 信息文字升 11px；品牌筛选改原生 button
 // （键盘可达 + aria-pressed）；↑↓/移除/添加/搜索补上下文可访问名称。
 // ============================================================
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input, Modal, Popconfirm, Segmented, Tooltip, message } from 'antd';
 import { DownOutlined, SearchOutlined, UpOutlined } from '@ant-design/icons';
 import BrandDot from '../../components/BrandMark';
@@ -77,9 +77,14 @@ function BenchConfigModalInner({ open, model, bands, initialRomram, onClose }: B
   }, [model, initialRomram]);
 
   // 打开/换型号：重置为当前生效配置快照（manual 优先、回退 auto）+ 入口 ROM + 清筛选
+  // 同时记下打开时的生效全表：保存 / 恢复默认时据此知道「弹窗里这一组」由哪些组键构成
+  // （可能同时含通配行 = 国家码为空，与本国行；见 save / restoreAuto）
+  const baselineRef = useRef<DimBenchmark[]>([]);
   useEffect(() => {
     if (open) {
-      setDraft(getEffectiveBenchmark());
+      const effective = getEffectiveBenchmark();
+      baselineRef.current = effective;
+      setDraft(effective);
       setRomIdx(initialIdx);
       setBrandSel([]);
       setKeyword('');
@@ -156,6 +161,14 @@ function BenchConfigModalInner({ open, model, bands, initialRomram, onClose }: B
     writeGroup(next.map((r, i) => ({ ...r, sort: i + 1 })));
   };
 
+  /** 弹窗里这一组（本国 × 本型号 × 当前配置，含通配行）在打开时由哪些组键构成；
+   *  打开时该组一行都没有 → 只有本国键 */
+  const groupBaselineKeys = (): string[] => {
+    const own = { own_model_id: model?.modelId ?? '', own_romram: rom?.romram ?? '' };
+    const keys = [...new Set(baselineRef.current.filter(inGroup).map((r) => benchmarkGroupKey(r)))];
+    return keys.length ? keys : [benchmarkGroupKey({ country_code: getCurrentCountry(), ...own })];
+  };
+
   const save = (): void => {
     // 2026-11-29 审计修复 P1-9：只落当前编辑的这一组（国家 × 型号 × 配置）。此前把整份草稿
     //（= 打开时的 getEffectiveBenchmark() 全表）写进人工快照——全部组都成了人工组，此后
@@ -163,9 +176,17 @@ function BenchConfigModalInner({ open, model, bands, initialRomram, onClose }: B
     // getEffectiveBenchmark 自 2026-11-11 起是「人工组按组遮蔽矩阵」语义，只存增量是正确的。
     // 空组（把该配置的竞品全删了）也要落：saveBenchmarkGroup 以「与矩阵一致」为撤销条件，
     // 全删 ≠ 矩阵默认，会保留为空的人工组——用户删掉的竞品不会在下一次读取时重新出现。
+    // 独立评审 m9：这一组可能含通配行（矩阵里国家码留空 = 对所有国家生效）。各行按自己的
+    // 组键落盘（通配行仍是通配，改它影响所有国家）——此前统一按本国键过滤，通配行的改动被
+    // 丢掉、提示仍是「已保存」，该组只有通配行时还给本国写一条「人工清空」占位
     if (model && rom) {
-      const key = benchmarkGroupKey({ country_code: getCurrentCountry(), own_model_id: model.modelId, own_romram: rom.romram });
-      saveBenchmarkGroup(draft.filter((r) => benchmarkGroupKey(r) === key), key);
+      const byKey = new Map<string, DimBenchmark[]>();
+      for (const r of draft.filter(inGroup)) {
+        const k = benchmarkGroupKey(r);
+        byKey.set(k, [...(byKey.get(k) ?? []), r]);
+      }
+      const keys = byKey.size > 0 ? [...byKey.keys()] : groupBaselineKeys();
+      for (const key of keys) saveBenchmarkGroup(byKey.get(key) ?? [], key);
     }
     window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
     message.success('对标配置已保存，看板对比区已同步');
@@ -175,8 +196,15 @@ function BenchConfigModalInner({ open, model, bands, initialRomram, onClose }: B
   const restoreAuto = (): void => {
     // 第一百八十五轮（外部 UX 审计落地）：只恢复当前正在编辑的这条（国家×型号×配置）
     // 回系统默认，其他国家/型号/配置的人工对标原样保留（原实现清整份快照，不可撤销）；
-    // 草稿按落盘后的生效矩阵重建——未保存的其他改动不随恢复落盘
-    if (model && rom) clearBenchmarkEntry(getCurrentCountry(), model.modelId, rom.romram);
+    // 草稿按落盘后的生效矩阵重建——未保存的其他改动不随恢复落盘。
+    // 独立评审 m9：组里含通配行时，通配键下的人工快照一并移除（否则通配行恢复不了默认）
+    if (model && rom) {
+      for (const key of groupBaselineKeys()) {
+        const [keyCc, ...rest] = key.split('|');
+        const keyMid = rest.shift() ?? '';
+        clearBenchmarkEntry(keyCc, keyMid, rest.join('|'));
+      }
+    }
     setDraft(getEffectiveBenchmark());
     window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
     message.success('已恢复当前配置的默认对标，其他配置未受影响');
