@@ -75,18 +75,24 @@ export default function BenchmarkConfigBlock({ canEdit = true }: { canEdit?: boo
     if (!industries.includes(industry)) setIndustry(industries[0] ?? 'phone');
   }, [industries, industry]);
 
+  // matrix-only：人工快照已停用（getEffectiveBenchmark 不再读它）。浏览器里若还留着
+  // 历史快照，挂横幅说明「已停用」并给清除入口——避免误以为旧的人工配置仍在生效。
+  const [manual, setManual] = useState(() => manualBenchmarkSummary());
+
   // 保存后（CONFIG_CHANGED_EVENT）重读生效对标
   const [tick, setTick] = useState(0);
   useEffect(() => {
-    const h = () => setTick((t) => t + 1);
+    // R1 连带：人工快照规模随同刷新——对标弹窗 / 「＋添加竞品」保存后写出人工快照并广播，
+    // 横幅与清除入口要即时出现（此前只在挂载 / 清除 / 撤销时刷新，要刷新页面才出来）
+    const h = () => {
+      setTick((t) => t + 1);
+      setManual(manualBenchmarkSummary());
+    };
     window.addEventListener(CONFIG_CHANGED_EVENT, h);
     return () => window.removeEventListener(CONFIG_CHANGED_EVENT, h);
   }, []);
   const bench = useMemo(() => getEffectiveBenchmark(), [tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // matrix-only：人工快照已停用（getEffectiveBenchmark 不再读它）。浏览器里若还留着
-  // 历史快照，挂横幅说明「已停用」并给清除入口——避免误以为旧的人工配置仍在生效。
-  const [manual, setManual] = useState(() => manualBenchmarkSummary());
   // 横幅 / 清除入口按「人工快照非空」判断（复审 R1）：快照里只剩「人工清空」占位行时条数为 0，
   // 但那些配置仍在遮蔽矩阵——入口不能跟着消失。条数只数竞品行，另报已人工清空的配置数。
   const manualCount = manual.rows;

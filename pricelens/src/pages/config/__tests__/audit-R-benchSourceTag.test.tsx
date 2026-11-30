@@ -10,12 +10,12 @@
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import BenchmarkConfigBlock from '../BenchmarkConfigBlock';
 import { dimBenchmark, dimProduct } from '../../../data';
 import { setCurrentCountry } from '../../../state/currentScope';
-import { BENCHMARK_EMPTY_SLOT, manualBenchmarkCount, manualBenchmarkSummary, saveBenchmark } from '../../../state/configStore';
-import { LPL } from '../../../state/lplKeys';
+import { BENCHMARK_EMPTY_SLOT, manualBenchmarkCount, manualBenchmarkSummary, saveBenchmark, saveBenchmarkGroup } from '../../../state/configStore';
+import { CONFIG_CHANGED_EVENT, LPL } from '../../../state/lplKeys';
 import { setRole } from '../../../access/role';
 import type { DimBenchmark } from '../../../dataModel/types';
 
@@ -146,5 +146,19 @@ describe('复审 R1 · 快照里只剩「人工清空」占位行', () => {
     expect(clearBtn.closest('div')?.textContent).toContain('1 个配置已人工清空');
     fireEvent.click(clearBtn);
     expect(within(document.body).getByText(/将删除这 1 条人工维护的对标、解除 1 个配置的人工清空/)).toBeTruthy();
+  });
+});
+
+describe('R1 连带 · 对标弹窗保存后，横幅即时出现（基线既有，真机坐实）', () => {
+  it('挂载时没有人工快照 → 保存一组人工对标并广播配置变更 → 横幅与清除入口不用刷新就出现', async () => {
+    render(<BenchmarkConfigBlock canEdit />);
+    expect(screen.queryByText(/人工维护对标/)).toBeNull();
+    const row = dimBenchmark.find((r) => r.country_code && industryOf(r.own_model_id) === 'phone')!;
+    act(() => {
+      saveBenchmarkGroup([{ ...row, competitor_sku_id: 'cmp-x', sort: 9, source: 'manual' }]);
+      window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
+    });
+    // 修前：横幅计数只在挂载 / 清除 / 撤销时刷新——弹窗保存写出了人工快照，横幅要刷新页面才出现
+    expect(await screen.findByRole('button', { name: '清除人工对标（1 条）' })).toBeTruthy();
   });
 });
