@@ -4,14 +4,13 @@ import { buildFilterChanges, buildFilterPatch } from '../agent-stable/core';
 import { parseFilterIntent } from '../agent-stable/intentFilter';
 import type { FilterPatch } from '../agent-stable';
 import { currentPricesByGroup } from '../dataModel/tierPrice';
-import { lowestPriceColorSku } from '../dataModel/aggregate';
-import { compareRomram, productHasDataInCountry } from './ProductCascader/tree';
+import { buildProductTree, compareRomram, defaultColorSkuIds, productHasDataInCountry, type RomramNode } from './ProductCascader/tree';
 import { useAgent } from '../state/AgentContext';
 import { useFilters } from '../state/FiltersContext';
 import { usePage } from '../state/PageContext';
 import { registerHeaderSearch } from '../state/headerSearchFocus';
 import { newCardId, withAutoOn } from '../state/mainSelection';
-import type { FiltersState, MainProduct, ProductSelection } from '../state/filtersTypes';
+import type { FiltersState, FinancingTerm, FinancingType, MainProduct, ProductSelection } from '../state/filtersTypes';
 import { brandLabelOf } from './BrandMark';
 import { AGENT_STATUS_LABELS, platformShortcutLabel, PRICE_TREND_AI_SUGGESTIONS } from './CopilotStable/agentCopy';
 import { PriceSearchSurface, type SearchFilterPreview } from './Search/PriceSearchSurface';
@@ -32,13 +31,23 @@ interface ProductHit {
   configOptions: Array<{ romram: string; skuId: string; color: string }>;
 }
 
-
 const normalize = (value: string): string => value.trim().toLocaleLowerCase();
 const compactSearch = (value: string): string => normalize(value).replace(/[\s_\-]+/g, '');
 
 const COUNTRY_QUERY_WORDS = ['r国', '俄罗斯', '俄国', '中国', '巴西', '法国', '德国', '英国', '美国', '日本'];
 
-export function productHits(query: string, countryCode: string, industry: string): ProductHit[] {
+export function productHits(
+  query: string,
+  countryCode: string,
+  industry: string,
+  financingType: FinancingType | null = null,
+  financingTerms: FinancingTerm[] = [],
+): ProductHit[] {
+  // 选品树的配置节点索引（与 useTreeData 同一构造）：默认颜色直接问树（独立评审 m13）
+  const romramByKey = new Map<string, RomramNode>();
+  for (const brand of buildProductTree(industry as FiltersState['industry'], countryCode, financingType, financingTerms)) {
+    for (const series of brand.series) for (const model of series.models) for (const romram of model.romrams) romramByKey.set(romram.key, romram);
+  }
   const q = compactSearch(query);
   const queryTokens = normalize(query).split(/[^a-z0-9\u4e00-\u9fff]+/i).map(compactSearch).filter((token) => token.length > 1 && !COUNTRY_QUERY_WORDS.includes(token));
   const grouped = new Map<string, ProductHit>();
@@ -71,19 +80,22 @@ export function productHits(query: string, countryCode: string, industry: string
   hits.push(...grouped.values());
   hits.forEach((hit) => {
     // 2026-11-29 审计修复 P2-16：默认配置 / 颜色与选品树同口径——配置按容量序
-    // （compareRomram，与树同一比较器）取首个；颜色取该配置下折后价最低的
-    // （lowestPriceColorSku，= 树的 defaultColorSkuIds 首选），不在该配置颜色集里再回退。
+    // （compareRomram，与树同一比较器）取首个；颜色取树对该配置节点的默认颜色
+    // （defaultColorSkuIds：折后价最低 → 池内最新有价最低 → 池首个）。
     // 此前按字符串序取首个配置 + 字母序首个颜色：同一条「默认」在两个入口指向不同配置
     // 和颜色、价格线不同（Pura 90s Pro 快搜黑色 / 树橙色；14T Pro 快搜 12+1 TB / 树 12+512GB）。
+    // 独立评审 m13（2026-11-30）：此前只对齐了第一步（lowestPriceColorSku）——它在 ZA
+    //（月度册子价口径）恒为 null，快搜回落成维表里该配置的第一个颜色，树回落成池内最新有价
+    // 最低，两个入口又不一致。现在整条回落链都问树。
     hit.configOptions.sort((a, b) => compareRomram(a.romram, b.romram) || a.skuId.localeCompare(b.skuId));
     // The first option is deterministic and visible in the result row; the
     // user can choose another config before applying it to the dashboard.
     const defaultOption = hit.configOptions[0];
     if (defaultOption) {
-      const lowest = lowestPriceColorSku(hit.modelId, defaultOption.romram, countryCode);
-      const lowestOption = lowest ? hit.configOptions.find((option) => option.skuId === lowest) : undefined;
+      const node = romramByKey.get(`${hit.modelId}|${defaultOption.romram}`);
+      const treeDefault = node ? defaultColorSkuIds(node, countryCode)[0] : undefined;
       hit.romram = defaultOption.romram;
-      hit.skuId = (lowestOption ?? defaultOption).skuId;
+      hit.skuId = treeDefault ?? defaultOption.skuId;
     }
   });
   return hits
@@ -152,7 +164,7 @@ export default function PriceTrendSearch() {
   const submittedPromptRef = useRef('');
   const [undoPatch, setUndoPatch] = useState<Partial<FiltersState> | null>(null);
 
-  const hits = useMemo(() => productHits(query, state.countryCode, state.industry).slice(0, query.trim() ? 6 : 4), [query, state.countryCode, state.industry]);
+  const hits = useMemo(() => productHits(query, state.countryCode, state.industry, state.financingType, state.financingTerms).slice(0, query.trim() ? 6 : 4), [query, state.countryCode, state.industry, state.financingType, state.financingTerms]);
   const trimmed = query.trim();
   const isDashboard = page === 'dashboard';
   const shortcutLabel = platformShortcutLabel();

@@ -84,8 +84,10 @@ function modelPrefixes(modelName: string): string[] {
  * 此前不分大小写，英文句子里的普通词被当成国家——`show it in USD` → IT、
  * `give us the trend` → US、`my price trend` → MY、`price id 12` → ID，页头 AI
  * 搜索直接切国家。小写 / 大小写混合的码不算显式（如实回落当前国家，不猜）。
+ * 独立评审 m12（2026-11-30）：两侧改成「非字母数字」——`12GB` / `256GB` / `MX5` 里的
+ * GB / MX 前面是数字，左界只排除字母时照样命中，页头搜「红米 K80 12GB 价格」会切到英国。
  */
-const COUNTRY_CODE_RE = /(?:^|[^A-Za-z])(BR|CN|RU|US|GB|FR|DE|ES|IT|TR|MX|SA|AE|ID|MY|SG|TH|VN|ZA|PH|PL|RO)(?:$|[^A-Za-z])/;
+const COUNTRY_CODE_RE = /(?:^|[^A-Za-z0-9])(BR|CN|RU|US|GB|FR|DE|ES|IT|TR|MX|SA|AE|ID|MY|SG|TH|VN|ZA|PH|PL|RO)(?:$|[^A-Za-z0-9])/;
 
 function knownEntityInText(text: string): boolean {
   const haystack = compact(text);

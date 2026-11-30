@@ -404,9 +404,11 @@ export function findSelection(list: ProductSelection[], node: RomramNode): Produ
 /**
  * §5.2②：ROMRAM 勾选时的默认 SKU = 该 ROMRAM 下折后价最低的颜色（lowestPriceColorSku，
  * 空结果回退为本地按最新折后价取最低；再退化取首个颜色）。
+ * countryCode（可选）：第一步取最低价颜色时按哪个国家取，缺省 = 当前国家。页头快搜
+ * （2026-11-30 独立评审 m13）显式传入查询国家——它是「快搜与树同一口径」的唯一来源。
  */
-export function defaultColorSkuIds(node: RomramNode): string[] {
-  const viaAggregate = lowestPriceColorSku(node.modelId, node.romram);
+export function defaultColorSkuIds(node: RomramNode, countryCode?: string): string[] {
+  const viaAggregate = lowestPriceColorSku(node.modelId, node.romram, countryCode);
   if (viaAggregate && node.colors.some((c) => c.skuId === viaAggregate)) return [viaAggregate];
   const pool = node.selectableColors.length ? node.selectableColors : node.colors;
   if (!pool.length) return [];

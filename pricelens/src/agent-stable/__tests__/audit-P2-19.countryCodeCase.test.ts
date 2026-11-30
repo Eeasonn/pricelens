@@ -54,3 +54,21 @@ describe('P2-19 · 英文句子里的普通词不再被当成国家码', () => {
     expect(resolveAgentEntities('xMY price', state).explicitCountry).toBe(false);
   });
 });
+
+// 2026-11-30 独立评审 m12：国家码的左界是「非字母」而不是「非字母数字」——`12GB` 里的 GB
+// 前面是数字，照样命中（「红米 K80 12GB 价格」把国家切到英国）。基线同样命中，不是回归。
+describe('m12 · 紧跟在数字后面的两个大写字母不是国家码', () => {
+  it.each(['红米 K80 12GB 价格', 'Pura 90s 8GB+256GB 价格趋势', '256GB 版本多少钱', 'MX5 价格', '8GB ROM 的机型'])(
+    '%s：不产出 countryCode', (text) => {
+      expect(resolveAgentEntities(text, state).explicitCountry, text).toBe(false);
+      expect(resolveAgentEntities(text, state).countryCode, text).toBe('RU');
+      expect(buildFilterPatch(text, state).countryCode, text).toBeUndefined();
+    },
+  );
+
+  it('真正的国家码不受影响：两侧是空白 / 标点 / 行首行尾', () => {
+    for (const text of ['GB 价格趋势', '看 DE,FR 的价格', '(US) 价格', '价格趋势 TR', 'ZA、MX 对比']) {
+      expect(resolveAgentEntities(text, state).explicitCountry, text).toBe(true);
+    }
+  });
+});
