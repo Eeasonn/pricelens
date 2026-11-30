@@ -126,6 +126,23 @@ class T02UnhookedStatusAndCount(unittest.TestCase):
         ip.apply_human_overrides(_b2, rows)
         self.assertEqual(_b2["diag"]["humanOverrides"]["ovrUnhooked"], 1)
 
+    def test_unhooked_status_survives_export_and_reimport(self):
+        # 复审 R3：匹配表导出把状态写回 match_status 列；再导入时 unhooked 不能掉成 offer_only
+        #（那是「只做 Offer、不挂 PSI」的另一种含义）。导出 → 导入一圈下来状态不变。
+        _b0, _r0 = build([offer(SPEC)], [])
+        sku = ip._offer_inventory(_b0)[0]["sku_id"]
+        _b2, rows = build([offer(SPEC)], [xrow("Normal", sku, SPEC, cat1="8+256 GB", status="unhooked")])
+        human = [r for r in rows if r.get("source") == "xlsx"][0]
+        self.assertEqual(human["match_status"], "unhooked")
+        self.assertEqual(human["sku_id"], "")  # 仍未挂接
+
+    def test_unhooked_status_becomes_matched_once_hooked(self):
+        # 反向：上一轮没挂上的行，这次挂上了 → 状态回到 matched（不背着 unhooked）
+        _b2, rows = build([offer(SPEC)], [xrow("Normal", "cmp-apple-ipad-pro-m5", SPEC, status="unhooked")])
+        human = [r for r in rows if r.get("source") == "xlsx"][0]
+        self.assertEqual(human["match_status"], "matched")
+        self.assertNotEqual(human["sku_id"], "")
+
     def test_hooked_row_unchanged(self):
         _b0, _r0 = build([offer(SPEC)], [])
         sku = ip._offer_inventory(_b0)[0]["sku_id"]

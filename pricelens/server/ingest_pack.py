@@ -1622,8 +1622,11 @@ def build_map_product(xlsx_rows, offer_rows):
         elif auto is None:
             # 未挂接（独立评审 m4，审计 P2-43 的另一半）：表里写着 matched、实际挂不到任何 offer
             # （型号解析不出、配置对不上）的行改记 unhooked——此前带着历史 matched 继续「已挂接」。
-            # 表里没给有效状态的仍按既有口径记 offer_only（T07BuildMapProduct 的契约）
-            status = "unhooked" if table_status == "matched" else "offer_only"
+            # 表里没给有效状态的仍按既有口径记 offer_only（T07BuildMapProduct 的契约）。
+            # 复审 R3：匹配表导出会把状态写回 match_status 列，再导入时 unhooked / unhooked_glass
+            # 原样保留（此前只认 matched，导出再导入一圈掉成 offer_only——那是「只做 Offer、
+            # 不挂 PSI」的另一种含义）
+            status = "unhooked" if table_status in ("matched", "unhooked", "unhooked_glass") else "offer_only"
         rows.append({
             "country": cc, "category": jstr(r.get("category")).strip(), "brand": jstr(r.get("brand")).strip(),
             "model": model, "orig_brand": jstr(r.get("orig_brand")).strip(),
