@@ -426,29 +426,6 @@ export function mainSwappedCardOf(card: MainProduct, sel: ProductSelection): Mai
   return withMain(card, sel);
 }
 
-/**
- * 批量换主品时首张新卡如何承接来源卡的对比区（2026-11-29 审计修复 P2-13）。
- * 产品选择浮窗「勾型号复选框」一次落多张卡：首张新卡替代来源卡，沿用它的对比区。
- * 规则 = withMain 的沿用口径：
- *  · 来源卡手动持有的对比（compareSources 登记为 manual / tier 等）保留并带登记；
- *  · 自动匹配开着时来源卡里由矩阵产出的对比不继承（那是旧主品的矩阵，新主品的矩阵由
- *    withAutoOn 另算）——此前批量路径在自动匹配开着时整段跳过，连手动对比一起丢了；
- *  · 与新主品同组的对比剔除；
- *  · 自动匹配按新主品是否华为重算；关着时若承接后对比区为空且新主品是华为则默认开。
- * 来源卡没有主品 / 没有可承接的对比 → 新卡原样返回。
- */
-export function inheritComparesOnBatchMain(source: MainProduct, fresh: MainProduct): MainProduct {
-  if (!source.main) return fresh;
-  // 来源卡手动持有的对比 = compareSources 里有登记的（manual / tier）；矩阵产出的不入册，
-  // 属于旧主品的矩阵，新主品的矩阵由 withMain → withAutoOn 按新主品另算
-  const sources = userCompareSourcesOf(source);
-  const held = source.compares.filter((c) => sources[selKey(c)] != null);
-  if (!held.length) return fresh;
-  // 用一张「只剩手动项」的过渡卡走 withMain：剔同组、带登记、按新主品是否华为重算自动匹配
-  const staged: MainProduct = withMeta({ ...fresh, main: source.main, compares: held }, sources, fresh.excluded ?? []);
-  return withMain(staged, fresh.main!);
-}
-
 /** 手动改写某卡对比区（FiltersContext.setCardCompares 的唯一落点）：按新旧键集对账——
  *  · 新增项登记为手动补充（自动匹配不关，与矩阵产出并存）；
  *  · 移除项注销登记；自动匹配开且该项在矩阵产出中 → 记入 excluded，矩阵重算不再带回；
