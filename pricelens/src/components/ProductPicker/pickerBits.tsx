@@ -325,10 +325,12 @@ export function useTreeData() {
 export function RowText({
   children,
   strong,
+  full = false,
   title,
 }: {
   children: ReactNode;
   strong?: boolean;
+  full?: boolean;
   title?: string;
 }) {
   return (
@@ -337,15 +339,16 @@ export function RowText({
       style={{
         display: 'inline-flex',
         minWidth: 0,
-        maxWidth: strong ? 240 : 170,
+        maxWidth: full ? 'none' : strong ? 240 : 170,
         fontSize: strong ? 14 : 12,
         fontWeight: strong ? 700 : 500,
         color: strong ? color.ink : color.body,
-        whiteSpace: 'nowrap',
-        flexShrink: 0,
+        whiteSpace: full ? 'normal' : 'nowrap',
+        overflowWrap: full ? 'anywhere' : undefined,
+        flexShrink: full ? 0 : 1,
       }}
     >
-      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{children}</span>
+      <span style={{ overflow: full ? 'visible' : 'hidden', textOverflow: full ? 'none' : 'ellipsis' }}>{children}</span>
     </span>
   );
 }
@@ -373,7 +376,7 @@ export function RomramChip({ children }: { children: ReactNode }) {
   );
 }
 
-/** 虚线触发 pill（「＋ 添加…」家族统一形态）。第一百八十二轮：原生 button（键盘可达） */
+/** 安静的次级添加按钮（「＋ 添加…」家族统一形态）。 */
 export function AddPill({ label, onClick, disabled, big }: { label: string; onClick?: () => void; disabled?: boolean; big?: boolean }) {
   return (
     <button
@@ -386,14 +389,14 @@ export function AddPill({ label, onClick, disabled, big }: { label: string; onCl
         display: 'inline-flex',
         alignItems: 'center',
         gap: 4,
-        height: big ? 38 : 22,
-        padding: big ? '0 20px' : '0 9px',
+        height: big ? 34 : 28,
+        padding: big ? '0 16px' : '0 10px',
         justifyContent: big ? 'center' : undefined,
-        borderRadius: radius.pill,
-        border: `1px dashed ${disabled ? color.hairline : color.hairlineStrong}`,
+        borderRadius: radius.control,
+        border: `1px solid ${color.hairline}`,
         fontSize: big ? 13 : 11,
         color: disabled ? color.mute : color.body,
-        background: color.canvas,
+        background: color.canvasSoft2,
         cursor: disabled ? 'not-allowed' : 'pointer',
         whiteSpace: 'nowrap',
       }}
@@ -516,18 +519,14 @@ export function nearestSameTierModelId(entries: readonly ComparePricePoint[], ma
   return best?.modelId ?? null;
 }
 
-/** 兼容旧调用方的空标签：选择器不在行尾展示档位或价格。 */
-export const modelTagText = (_m: ModelNode, _currency: 'usd' | 'local'): string => '';
-
-/** 树浮窗四列固定骨架（2026-11-27，纯函数）：按**未过滤全量树**取各列最大行宽。
- *  品牌只预留名称；系列按名称与退市状态；型号只预留名称、退市状态和对比动作；
- *  配置只预留名称与对比动作。数量、档位和价格不占列宽。
+/** 树浮窗固定骨架（纯函数）：按**未过滤全量树**取各列最大行宽。
+ *  品牌只预留名称；系列按名称与退市状态；型号 / 配置预留名称、退市状态和左对齐价格。
  *  各列用与自适应列宽完全相同的公式（frameColumnWidth）。调用方在打开时刻算一次并冻结：
- *  品牌 / 系列 / 型号 / 勾选 / 搜索 / 档位变化都不改变列宽，外框宽 = 四列和。 */
+ *  品牌 / 系列 / 型号 / 勾选 / 搜索 / 档位变化都不改变列宽，无配置型号由调用方移除第四列。 */
 export function cascadeFrameOf(
   tree: readonly BrandNode[],
   currency: 'usd' | 'local',
-  opts: { compareCtx: boolean; modelTag?: boolean },
+  _opts: { compareCtx: boolean; modelTag?: boolean },
 ): { brand: number; series: number; model: number; romram: number; total: number } {
   const seriesAll = tree.flatMap((b) => b.series);
   const modelsAll = seriesAll.flatMap((s) => s.models);
@@ -536,14 +535,9 @@ export function cascadeFrameOf(
   const maxW = (texts: readonly string[]): number => texts.reduce((w, t) => Math.max(w, textW(t, 10)), 0);
   const brandExtra = 0;
   const seriesExtra = seriesAll.some((s) => s.eol) ? eolPillW + ROW_GAP : 0;
-  // modelTag = false：型号行尾不带「档位 · 现价」（模板编辑浮窗的树）
-  const tagW = 0;
-  // 配置列 / 无配置层级型号行的行尾：对比上下文 = 对比胶囊（图标 11 + 间隙 3 计入）；
-  // 其余上下文 = 「当前」/「已选」状态位
-  const leafW = opts.compareCtx ? pillW('对比', 11) + 14 : 0;
-  const modelExtra = (modelsAll.some((m) => m.eol) ? eolPillW + 6 : 0)
-    + Math.max(tagW, leafW + 6 + tagW) + ROW_GAP;
-  const romramExtra = leafW + ROW_GAP;
+  const priceW = modelsAll.length ? 72 : 0;
+  const modelExtra = (modelsAll.some((m) => m.eol) ? eolPillW + 6 : 0) + priceW + ROW_GAP;
+  const romramExtra = priceW + ROW_GAP;
   const brand = frameColumnWidth(tree.map((b) => brandLabelOf(b.key)), { checkbox: true, leading: true, extraW: brandExtra });
   const series = frameColumnWidth(seriesAll.map((s) => s.title), { checkbox: true, extraW: seriesExtra });
   const model = frameColumnWidth(modelsAll.map((m) => m.label), { checkbox: true, leading: true, extraW: modelExtra });

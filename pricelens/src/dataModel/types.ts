@@ -314,9 +314,6 @@ export interface SeriesPoint {
   } | null;
   /** 取数渠道（平台-店铺显示名，如 OZON 3P；自动口径每周随最低价来源变化） */
   channelName?: string | null;
-  /** 代际拼接序列的当代名（2026-11-28 代际视图走共享 Chart）：悬停小卡附行
-   *  「当代：{genLabel}」。纯呈现字段，由代际拼接层逐桶赋值——普通序列为空。 */
-  genLabel?: string | null;
   platform?: string | null; // 取价平台（dim_channel.platform，随最低价行带出；明细表平台列）
 }
 

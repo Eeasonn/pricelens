@@ -885,7 +885,7 @@ export function buildOption(p: {
   /** 折线形态（第三十八轮，齿轮可选）：step=方形阶梯（价格在期内恒定）；smooth=平滑曲线。
    *  只换线形，数据/标签/避让不受影响；缺省 step */
   lineShape?: 'step' | 'smooth';
-  /** 缺采跨接段保持实线（分列与代际）；缺省 false = 原短虚线桥 */
+  /** 缺采跨接段保持实线（分列）；缺省 false = 原短虚线桥 */
   solidMissingBridge?: boolean;
   /** 「缺周沿用」（2026-11-28 Eason）：中间只缺一周的缺口按上一周价格画平。阶梯模式下
    *  该段桥改实线（step:end 几何本就是「持有到下一有值点」，只去掉缺采虚线标记）；

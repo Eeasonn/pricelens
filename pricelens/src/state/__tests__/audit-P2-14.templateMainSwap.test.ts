@@ -56,9 +56,12 @@ describe('P2-14 · 模板卡换主品（mainSwappedCardOf，浮窗调用的补�
     const card = autoCard();
     const nextMain = sel(NOVA);
     expect(mainSwappedCardOf(card, nextMain)).toEqual(withMain(card, nextMain));
-    // 手动匹配关着的卡：换非华为主品 → 不自动开；换华为且对比区空 → 默认开
+    // 显式 auto=false 的卡换主品不翻案（Kimi 前端迭代：自动匹配 = 后台设置，不因换主品静默翻开）；
+    // 未显式关过（auto 缺省）的卡换华为且对比区空 → 仍默认开
     const manualCard: MainProduct = { id: 't2', main: sel('own-huawei-pura-90s-pro-max'), auto: false, compares: [] };
-    expect(mainSwappedCardOf(manualCard, sel(NOVA)).auto).toBe(true);
+    expect(mainSwappedCardOf(manualCard, sel(NOVA)).auto).toBe(false);
     expect(mainSwappedCardOf(manualCard, sel('cmp-apple-iphone-16')).auto).toBe(false);
+    const freshCard: MainProduct = { id: 't3', main: sel('own-huawei-pura-90s-pro-max'), compares: [] };
+    expect(mainSwappedCardOf(freshCard, sel(NOVA)).auto).toBe(true);
   });
 });

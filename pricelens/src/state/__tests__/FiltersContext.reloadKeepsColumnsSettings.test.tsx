@@ -73,7 +73,8 @@ function reload(): FiltersState {
   return renderFilters().state();
 }
 
-describe.each<ViewMode>(['columns', 'lineage'])('2026-11-29 审计修复 P2-2 · view=%s 重挂不丢「Y 轴独立」与价差基准', (view) => {
+// 代际视图随 Kimi 前端迭代退役，本组用例只保留 columns 参数化（原 ['columns', 'lineage']）
+describe.each<ViewMode>(['columns'])('2026-11-29 审计修复 P2-2 · view=%s 重挂不丢「Y 轴独立」与价差基准', (view) => {
   it('分列里选「独立」并设价差基准 → 刷新后 sharedY=false 与 baselineKey 都保留', () => {
     const first = renderFilters();
     const baselineKey = selKey(first.state().mains[0].compares[0]);

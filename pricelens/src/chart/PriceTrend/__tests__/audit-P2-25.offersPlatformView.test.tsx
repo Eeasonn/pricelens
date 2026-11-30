@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState, type ReactElement } from 'react';
 import PriceTrend from '../index';
+import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
 import { ChartContentProvider } from '../../../state/chartContent';
 
 // ---- 受控桩（hoisted：mock 工厂与用例共享） ----
@@ -105,12 +106,14 @@ if (typeof (globalThis as { ResizeObserver?: unknown }).ResizeObserver === 'unde
 function Shell(): ReactElement {
   const [, tick] = useState(0);
   return (
-    <ChartContentProvider>
-      <PriceTrend />
-      <button type="button" data-testid="shell-tick" onClick={() => tick((t) => t + 1)}>
-        tick
-      </button>
-    </ChartContentProvider>
+    <SlotUiProvider>
+      <ChartContentProvider>
+        <PriceTrend />
+        <button type="button" data-testid="shell-tick" onClick={() => tick((t) => t + 1)}>
+          tick
+        </button>
+      </ChartContentProvider>
+    </SlotUiProvider>
   );
 }
 

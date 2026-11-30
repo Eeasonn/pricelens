@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState, type ReactElement } from 'react';
 import PriceTrend from '../index';
+import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
 import { convertWindowIds } from '../helpers';
 
 const harness = vi.hoisted(() => ({
@@ -109,12 +110,12 @@ if (typeof (globalThis as { ResizeObserver?: unknown }).ResizeObserver === 'unde
 function Shell(): ReactElement {
   const [, tick] = useState(0);
   return (
-    <>
+    <SlotUiProvider>
       <PriceTrend />
       <button type="button" data-testid="shell-tick" onClick={() => tick((t) => t + 1)}>
         tick
       </button>
-    </>
+    </SlotUiProvider>
   );
 }
 

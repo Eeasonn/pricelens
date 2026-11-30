@@ -49,11 +49,13 @@
 //   取筛选范围末端 12 个周桶（点距过密改善；宽屏/月季/手动窗口行为不变）。
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ConfigProvider, Segmented, Tooltip } from 'antd';
+import { Tooltip } from 'antd';
 import { HolderOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useChartContent } from '../../state/chartContent';
-import { filterBarTheme } from '../../components/FilterBar';
+import { useSlotUi } from '../../components/ProductPicker/slotUi';
+import { useSlotNavigation } from '../../components/ProductPicker/useSlotNavigation';
+import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import { navBus } from '../../state/navBus';
 import { modelNameOf } from '../../components/ProductCascader/tree';
 import { useAlerts } from '../../components/AlertCenter';
@@ -596,7 +598,7 @@ export default function PriceTrend(props: {
   // ---- 分离显示（第一百一十七轮定版）：分离与否由主分析卡数决定——
   // ≥2 张卡默认分离（每面板 = 一张卡：型号全部配置线 + 它自己的对比线），
   // 单卡合并成图；手动开关与「折线超限强制分离」退役（配额已在选择时收口，
-  // 图上永远装得下）。面板顺序 = 卡序（选择浮窗内拖拽），页内把手拖拽仍可覆盖。
+  // 图上永远装得下）。面板顺序 = 卡序（选择面板内拖拽），页内把手拖拽仍可覆盖。
   // 第一百二十三轮⑥（宽容合并）：≥2 组默认分图但可切回一张图（单产品多型号等
   // 用户认为该合并的场景）。2026-11-27 取消合并 16 线上限：合并恒可用（原超限置灰
   // 「合并」、选区变化致超限自动回落分图的逻辑退役——不自动减少、不强制切图）；
@@ -604,7 +606,7 @@ export default function PriceTrend(props: {
   // 跨页保留（P1-5，见下方 usePageViewState 声明）。
   const multiCards = effMains.length >= 2;
   // 合并/分图选择：会话态跨页保留（P1-5）——切页返回保持上次选择
-  const [mergeView, setMergeView] = usePageViewState<boolean>('dashboard.mergeView', () => false);
+  const { mergeView } = useSlotUi();
   const splitActive = multiCards && !mergeView;
   // 从多平台对比回到多产品对比（2026-11-29 审计修复 P2-28）：多平台对比的底部拖块改的是
   // 查看窗口而不是筛选范围。主图是合并态时没有任何控件反映查看窗口——图停在收窄的时间段，
@@ -618,8 +620,6 @@ export default function PriceTrend(props: {
     // splitActive 只在 compareTab 翻转的那一次读取；它单独变化（页内切合并 / 分图）不复位
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [compareTab]);
-  // 分离模式一行可见面板数：按面板数量自适应，最多 3 个；不再提供手动 2/3 切换。
-  const splitColumns = Math.min(3, Math.max(1, effMains.length));
   // 图例取消选中的系列不画线、不占名称带；Y 轴自适应随之收缩，图例与促销表仍保留全集。
   const chartSeries: Series[] = useMemo(
     () => visSeries.filter((s) => !hiddenKeys.has(s.key)),
@@ -1432,6 +1432,8 @@ export default function PriceTrend(props: {
 
   // 分离卡片横向轨道的滚动引用；溢出滑块由 SplitScrollBar 自行测量渲染。
   const splitScrollRef = useRef<HTMLDivElement | null>(null);
+  const slotNavigation = useSlotNavigation(orderedPanels.length, splitScrollRef);
+  const splitColumns = Math.min(slotNavigation.capacity, Math.max(1, orderedPanels.length));
 
   // ---- 下钻（§6.3）：seriesKey → 取数组，单组重查 ----
   const selByKey = useMemo(() => {
@@ -1600,20 +1602,7 @@ export default function PriceTrend(props: {
               yRangeScale={splitActive ? splitYFinal : yFinal}
             />
           </div>
-          <ConfigProvider theme={filterBarTheme}>
-            {multiCards && (
-              <Segmented
-                size="small"
-                value={splitActive ? 'split' : 'merge'}
-                onChange={(v) => setMergeView(v === 'merge')}
-                options={[
-                  { label: '分图', value: 'split' },
-                  // 2026-11-27：合并不再受折线总数限制（原超 16 线置灰退役）
-                  { label: '合并', value: 'merge' },
-                ]}
-              />
-            )}
-          </ConfigProvider>
+          {splitActive && <SlotNavButtons navigation={slotNavigation} />}
           <div style={{ marginLeft: 'auto', flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
             {/* 图例工具（2026-11-27 取消折线条数上限后的可读性手段）：搜索 / 隔离 /
                 主动隐藏；折线较多时入口旁给非阻断提示。图上系列（含被隐藏者）全量进清单 */}
@@ -1788,11 +1777,12 @@ export default function PriceTrend(props: {
             </div>
             <div style={{ flex: '1 1 0', minWidth: 0 }}>
               <div
-                ref={splitScrollRef}
+                ref={slotNavigation.setTrackRef}
                 className="price-trend-split-scroll"
                 role="region"
                 aria-label="分离走势面板，可横向滚动"
                 tabIndex={0}
+                onScroll={slotNavigation.onScroll}
                 style={{
                   overflowX: 'auto',
                   overflowY: 'hidden',
@@ -1827,9 +1817,7 @@ export default function PriceTrend(props: {
                       }}
                       style={{
                         flex: `0 0 calc((100% - ${(splitColumns - 1) * Number(space.md)}px) / ${splitColumns})`,
-                        // 宽度由面板数量自适应，最多 3 个并排；窄屏时仍由外层轨道承载横向查看。
-                        // 给每个面板保留可读宽度，避免三列在小视口中把图例和刻度压扁。
-                        minWidth: 300,
+                        minWidth: 0,
                         position: 'relative',
                         border: `1px solid ${isDropTarget ? color.link : color.hairline}`,
                         boxShadow: isDropTarget ? 'inset 0 0 0 2px rgba(0, 112, 243, 0.35)' : undefined,

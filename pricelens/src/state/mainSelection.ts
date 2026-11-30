@@ -402,7 +402,7 @@ export function restoreAutoOn(mains: MainProduct[]): MainProduct[] {
  *  退回手动）。
  *  第一百三十一轮（匹配竞品默认开）：落主品后对比区仍为空（新卡/空对/换主品后
  *  无手动搭配）且新主品为华为 = 自动开启（对比区 = 矩阵产出），用户无需手动点开关；
- *  已有手动对比内容的卡不翻案，保持手动。 */
+ *  已有手动对比内容或显式 auto=false 的卡不翻案，保持手动。 */
 export function withMain(card: MainProduct, sel: ProductSelection): MainProduct {
   const key = selKey(sel);
   const sources: Record<string, CompareSource> = { ...userCompareSourcesOf(card) };
@@ -415,7 +415,7 @@ export function withMain(card: MainProduct, sel: ProductSelection): MainProduct 
   if (card.auto) {
     return isHuaweiModel(sel.modelId) ? withAutoOn(next) : withAutoOff(next);
   }
-  return !next.compares.length && isHuaweiModel(sel.modelId) ? withAutoOn(next) : next;
+  return !next.compares.length && card.auto == null && isHuaweiModel(sel.modelId) ? withAutoOn(next) : next;
 }
 
 /** 模板编辑浮窗「换主品」的产品卡补丁（2026-11-29 审计修复 P2-14）：与主浮窗单点换主品
@@ -479,6 +479,21 @@ export function withCompares(card: MainProduct, next: ProductSelection[], countr
     excluded.delete(k);
   }
   return withMeta({ ...card, compares: out }, sources, [...excluded]);
+}
+
+export function withGroupSelections(card: MainProduct, next: ProductSelection[], countryCode: string = getCurrentCountry()): MainProduct {
+  const seen = new Set<string>();
+  const selections = next.filter((sel) => {
+    const key = selKey(sel);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const previousMainKey = card.main ? selKey(card.main) : null;
+  const main = selections.find((sel) => selKey(sel) === previousMainKey) ?? selections[0] ?? null;
+  if (!main) return withCompares({ ...card, main: null }, [], countryCode);
+  const anchored = selKey(main) === previousMainKey ? { ...card, main } : withMain(card, main);
+  return withCompares(anchored, selections.filter((sel) => selKey(sel) !== selKey(main)), countryCode);
 }
 
 /** 加入对比（用户补充）：与既有对比区并存为并集——同型号同配置去重、剔除与主品同组者、

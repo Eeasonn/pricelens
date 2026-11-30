@@ -587,7 +587,7 @@ export function validateFilterPatch(patch: unknown): FilterValidationResult {
   const errors: string[] = [];
   for (const key of Object.keys(patch)) if (!allowed.has(key)) errors.push(`不允许修改字段：${key}`);
   const value = patch as Record<string, unknown>;
-  if (value.viewMode !== undefined && !['compare', 'columns', 'lineage'].includes(String(value.viewMode))) errors.push('视图不受支持');
+  if (value.viewMode !== undefined && !['compare', 'columns'].includes(String(value.viewMode))) errors.push('视图不受支持');
   if (value.columns !== undefined) {
     const columns = value.columns as Record<string, unknown> | null;
     if (!columns || typeof columns !== 'object' || Array.isArray(columns) || !['brand', 'series', 'tier'].includes(String(columns.groupBy)) || typeof columns.sharedY !== 'boolean') errors.push('分列设置格式无效');

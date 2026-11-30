@@ -15,7 +15,6 @@ import {
   computeYAxis,
   yPxOf,
 } from '../helpers';
-import { LINEAGE_NAME_ZONE_MAX_W } from '../ColumnsView';
 import {
   LIFECYCLE_ROW_H,
   NAME_ZONE_STACK_GAP,
@@ -600,9 +599,3 @@ describe('2026-11-28 名称药丸显示全名：buildLabelPlan 避让盒按折�
   });
 });
 
-describe('2026-11-28 代际视图名称带封顶常量', () => {
-  it('LINEAGE_NAME_ZONE_MAX_W = 168（120 是配合截断定的；168 下典型链名折成 2 行）', () => {
-    expect(LINEAGE_NAME_ZONE_MAX_W).toBe(168);
-    expect(LINEAGE_NAME_ZONE_MAX_W).toBeLessThan(NAME_BAND_MAX_W);
-  });
-});

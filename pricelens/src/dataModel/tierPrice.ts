@@ -15,7 +15,7 @@
 // ④现价 = 剩余点的 min usd，并带出同一行的本币价；
 // ⑤落档恒按 USD（币种开关只影响展示）；无价格 = tier null（「暂无现价」）。
 // 无副作用、无 React；事实表在数据包置换时原位替换，索引一律按调用现算（不缓存），
-// 与 components/ProductPicker/tierRecommend.ts 同一约定。
+// 与分列和 Agent 的档位计算共用同一约定。
 // ============================================================
 import { dimProduct, factPriceMonthly, factPriceWeekly } from '../data';
 import { lowestPriceColorSku, tierBandsOf } from './aggregate';
@@ -130,7 +130,7 @@ export function neighborBands(industry: Industry, code: string): { lower: string
 }
 
 /** 「型号 × 配置」维表组在当前国家的现价与落档：SKU 集 = dimProduct 中
- *  modelId + 同 romram（空白归一，与 tierRecommend.ts 同口径）的全部颜色 SKU
+ *  modelId + 同 romram（空白归一，与 selKey 同口径）的全部颜色 SKU
  *  里覆盖该国者；该国无覆盖 SKU → tier null、空裁定 */
 export function currentTierOfSelection(sel: ProductSelection, countryCode: string): { tier: string | null; price: CurrentPrice } {
   const rows = dimProduct.filter(

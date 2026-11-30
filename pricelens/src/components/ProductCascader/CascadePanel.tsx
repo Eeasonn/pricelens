@@ -127,7 +127,7 @@ export interface CascadeColumnSpec {
   flex?: number;
 }
 
-function Column({ items, width, last, open, fillFlex, height, header, rowHeight, fluid, showExpandArrow, scrollEpoch, sticky, locateEpoch, emptyText }: { items: CascadeRowItem[]; width: number; last: boolean; open: boolean; fillFlex?: number; height?: number; header?: ReactNode; rowHeight?: number; fluid?: boolean; showExpandArrow?: boolean; scrollEpoch?: number; /** 2026-11-27：true = 滚动到选中行只随 locateEpoch 变化（见 CascadePanel sticky） */ sticky?: boolean; locateEpoch?: number; emptyText?: string }) {
+function Column({ items, width, last, open, fillFlex, height, header, rowHeight, fluid, showExpandArrow, scrollEpoch, sticky, locateEpoch, emptyText, compact }: { items: CascadeRowItem[]; width: number; last: boolean; open: boolean; fillFlex?: number; height?: number; header?: ReactNode; rowHeight?: number; fluid?: boolean; showExpandArrow?: boolean; scrollEpoch?: number; /** 2026-11-27：true = 滚动到选中行只随 locateEpoch 变化（见 CascadePanel sticky） */ sticky?: boolean; locateEpoch?: number; emptyText?: string; compact?: boolean }) {
   const noClip = fillFlex != null && !fluid;
   const rowH = rowHeight ?? ROW_H;
   const hasActive = items.some((item) => item.active);
@@ -277,7 +277,7 @@ function Column({ items, width, last, open, fillFlex, height, header, rowHeight,
               display: 'flex',
               alignItems: 'center',
               gap: 4,
-              fontSize: fontSize.bodySm,
+              fontSize: compact ? 13 : fontSize.bodySm,
               color: item.locked ? color.hairlineStrong : color.ink,
               whiteSpace: 'nowrap',
               overflow: noClip ? 'visible' : 'hidden',
@@ -311,11 +311,13 @@ function SteppedCascade({
   open,
   height,
   levelLabels,
+  compact,
 }: {
   columns: CascadeColumnSpec[];
   open: boolean;
   height?: number;
   levelLabels?: string[];
+  compact?: boolean;
 }) {
   const [step, setStep] = useState(0);
   const wasOpen = useRef(open);
@@ -406,6 +408,7 @@ function SteppedCascade({
         rowHeight={STEP_ROW_H}
         showExpandArrow={canDrill}
         scrollEpoch={safe}
+        compact={compact}
       />
     </div>
   );
@@ -425,6 +428,7 @@ export function CascadePanel({
   rowHeight,
   sticky,
   locateEpoch,
+  compact = false,
 }: {
   columns: CascadeColumnSpec[];
   open?: boolean;
@@ -439,8 +443,9 @@ export function CascadePanel({
   sticky?: boolean;
   /** sticky 模式的重定位纪元：调用方在打开 / 当前路径失效重定位时 +1 */
   locateEpoch?: number;
+  compact?: boolean;
 }) {
-  if (stepped) return <SteppedCascade columns={columns} open={open} height={height} levelLabels={levelLabels} />;
+  if (stepped) return <SteppedCascade columns={columns} open={open} height={height} levelLabels={levelLabels} compact={compact} />;
   return (
     <div
       role="tree"
@@ -470,6 +475,7 @@ export function CascadePanel({
           sticky={sticky}
           locateEpoch={locateEpoch}
           emptyText={c.emptyText}
+          compact={compact}
         />
       ))}
     </div>

@@ -286,15 +286,14 @@ describe('view / by url params（2026-11-27 二轮「视图：对标 / 分列」
     expect(cmp.filters.columns).toBeUndefined();
   });
 
-  // 2026-11-29 审计修复 P2-2：分列 / 代际视图地址栏恒带 view=，读侧此前一见就整包重建成
+  // 2026-11-29 审计修复 P2-2：分列视图地址栏恒带 view=，读侧此前一见就整包重建成
   // 「共享 Y 轴 + 无基准」。现 view= 只声明分列依据——sharedY / baselineKey 不入链。
-  it('view=columns / lineage 的 columns 覆写只带 groupBy，不带 sharedY / baselineKey', () => {
+  // 代际视图退役后（Kimi 前端迭代并入）：view=lineage 老链接静默回落，不再解析 viewMode / columns。
+  it('view=columns 的 columns 覆写只带 groupBy，不带 sharedY / baselineKey；view=lineage 老链接静默忽略', () => {
     expect(withWindowSearch('?view=columns', () => readUrlOverrides()).filters.columns).toEqual({ groupBy: 'brand' });
-    expect(withWindowSearch('?view=lineage&by=tier', () => readUrlOverrides()).filters).toMatchObject({
-      viewMode: 'lineage',
-      columns: { groupBy: 'tier' },
-    });
-    expect(withWindowSearch('?view=lineage&by=tier', () => readUrlOverrides()).filters.columns).toEqual({ groupBy: 'tier' });
+    const legacy = withWindowSearch('?view=lineage&by=tier', () => readUrlOverrides());
+    expect(legacy.filters.viewMode).toBeUndefined();
+    expect(legacy.filters.columns).toBeUndefined();
   });
 });
 

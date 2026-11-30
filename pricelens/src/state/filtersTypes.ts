@@ -51,8 +51,8 @@ export interface MainProduct {
 /** 视图（2026-11-27 二轮「视图：对标 / 分列」，品牌全景结构退场）：
  *  选择与摆放是两个独立维度——选择草稿恒为 mains（选择方式：按产品 / 按档位），
  *  视图只决定怎么摆。compare = 对标（分图/合并照旧）；columns = 分列（多产品分列图，
- *  分组 = 品牌 / 系列 / 档位）；lineage = 代际（prevGen 拼接阶梯线，2026-11-27 三轮）。 */
-export type ViewMode = 'compare' | 'columns' | 'lineage';
+ *  分组 = 品牌 / 系列 / 档位）。 */
+export type ViewMode = 'compare' | 'columns';
 
 /** 分列视图的分组依据：brand = 品牌；series = 系列（按选择产品树的系列节点）；
  *  tier = 档位（现价落档，tierPrice 口径；无现价归「暂无现价」末组） */

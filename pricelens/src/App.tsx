@@ -14,6 +14,7 @@ import Config from './pages/Config';
 import AlertsPage from './pages/AlertsPage';
 import PageHeader from './components/PageHeader';
 import FilterBar from './components/FilterBar';
+import { SlotUiProvider } from './components/ProductPicker/slotUi';
 import { ChartContentProvider } from './state/chartContent';
 // 2026-11-27 演进版退场：Agent 栈只剩稳定线实现（agent-stable 内核 + CopilotStable
 // 面板，经 state/AgentContext 的 Provider 与上下文取值）。迭代线（src/agent +
@@ -186,6 +187,7 @@ function AnalysisShell({ children }: { children: ReactNode }) {
           <ArrowUpOutlined style={{ fontSize: 14 }} />
         </button>
       )}
+      <SlotUiProvider>
       <div style={{ minHeight: '100%', display: 'flex', flexDirection: 'column' }}>
         {/* 顶栏 64px（共享 PageHeader，预警中心重构统一四页铬架） */}
         <PageHeader />
@@ -193,6 +195,7 @@ function AnalysisShell({ children }: { children: ReactNode }) {
         <FilterBar showTime showPlatform={false} />
         <main style={{ flex: 1, padding: `${space.md}px ${space.lg}px ${space.lg}px`, minWidth: 0 }}>{children}</main>
       </div>
+      </SlotUiProvider>
     </div>
   );
 }

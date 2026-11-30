@@ -34,6 +34,7 @@ import {
 import { buildPromoBands } from '../chartModel';
 import { marginCostOf } from '../../../pages/volume/marginCost';
 import PriceTrend from '../index';
+import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
 import type { DetailBucket, TableGroup } from '../tableModel';
 
 const MODEL = 'own-huawei-mate-80-pro';
@@ -359,7 +360,7 @@ const mountZa = (overrides: Record<string, unknown> = {}) => {
   harness.version = 0;
   harness.chartProps = [];
   harness.windows = [];
-  render(<PriceTrend onSeriesWindow={(groups, buckets) => harness.windows.push({ groups, buckets })} />);
+  render(<SlotUiProvider><PriceTrend onSeriesWindow={(groups, buckets) => harness.windows.push({ groups, buckets })} /></SlotUiProvider>);
   return harness.windows[harness.windows.length - 1];
 };
 

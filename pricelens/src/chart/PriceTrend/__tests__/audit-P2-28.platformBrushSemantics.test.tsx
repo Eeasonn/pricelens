@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState, type ReactElement } from 'react';
 import PriceTrend from '../index';
+import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
 import { ChartContentProvider } from '../../../state/chartContent';
 
 const harness = vi.hoisted(() => ({
@@ -91,9 +92,11 @@ if (typeof (globalThis as { ResizeObserver?: unknown }).ResizeObserver === 'unde
 
 function Shell(): ReactElement {
   return (
-    <ChartContentProvider>
-      <PriceTrend />
-    </ChartContentProvider>
+    <SlotUiProvider>
+      <ChartContentProvider>
+        <PriceTrend />
+      </ChartContentProvider>
+    </SlotUiProvider>
   );
 }
 
@@ -165,8 +168,10 @@ describe('P2-28 · 返回多产品对比时查看窗口的去向', () => {
 
   it('两张产品卡切成合并态：同样复位', () => {
     harness.mains = [cardOf('card-a', NOVA), cardOf('card-b', PURA)];
+    // 合并/分图开关随 Kimi 前端迭代收进选品面板的图位条（slot-merge），价格页本身不再
+    // 渲染该控件——用例直接预置会话态（与点「合并展示」同为 mergeView=true 入口）。
+    sessionStorage.setItem('LPL3.view.dashboard.mergeView', 'true');
     render(<Shell />);
-    fireEvent.click(screen.getByText('合并')); // 两卡默认分图 → 切合并
     enterPlatformView();
     narrowPlatformWindow();
     expect(viewStateRaw('dashboard.windowIds')).not.toBe('null');

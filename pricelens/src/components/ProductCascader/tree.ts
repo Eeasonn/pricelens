@@ -422,6 +422,26 @@ export function defaultColorSkuIds(node: RomramNode, countryCode?: string): stri
   return [pool[0].skuId];
 }
 
+export function defaultConfigOfModel(model: ModelNode): RomramNode | null {
+  return model.romrams.find((item) => item.romram !== '—' || model.romrams.length === 1) ?? null;
+}
+
+/** 配置节点默认（最低价）颜色的最新折后价；缺省色无价时回退到配置内最低有色价。 */
+export function referencePriceOf(node: RomramNode | undefined, currency: 'usd' | 'local'): number | null {
+  if (!node) return null;
+  const valueOf = (skuId: string): number | null => {
+    const c = node.colors.find((x) => x.skuId === skuId);
+    return c ? (currency === 'usd' ? c.latestUsd : c.latestLocal) : null;
+  };
+  const def = defaultColorSkuIds(node)[0];
+  const viaDefault = def ? valueOf(def) : null;
+  if (viaDefault != null) return viaDefault;
+  const priced = node.colors
+    .map((c) => (currency === 'usd' ? c.latestUsd : c.latestLocal))
+    .filter((v): v is number => v != null);
+  return priced.length ? Math.min(...priced) : null;
+}
+
 export function checkStateOfRomram(
   list: ProductSelection[],
   node: RomramNode,

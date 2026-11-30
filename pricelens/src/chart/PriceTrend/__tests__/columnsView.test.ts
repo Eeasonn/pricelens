@@ -42,7 +42,7 @@ describe('columnsGridOf（三列网格）', () => {
   });
 });
 
-describe('dashPatternAt（分列与代际统一实线）', () => {
+describe('dashPatternAt（分列统一实线）', () => {
   it('任何组内序号都不返回产品线型，避免把价格走势误读成不同业务关系', () => {
     for (const i of [0, 1, 2, 3, 6, 12, -1]) expect(dashPatternAt(i)).toBeUndefined();
     expect(COLUMNS_DASH_PATTERNS).toEqual([[]]);

@@ -10,6 +10,8 @@ import { tierOrderOf, tierOf } from '../../../dataModel/aggregate';
 import {
   buildProductTree,
   compareRomram,
+  defaultConfigOfModel,
+  defaultColorSkuIds,
   filterProductTreeByTier,
   modelEntryInfo,
   ownBrand,
@@ -34,6 +36,21 @@ describe('parseCapacity / compareRomram（配置容量数值排序）', () => {
     const list = ['1TB', '12+512 GB', '12+256 GB', '16+512 GB', '16+1 TB', '256 GB'];
     const sorted = [...list].sort(compareRomram);
     expect(sorted).toEqual(['256 GB', '12+256 GB', '12+512 GB', '16+512 GB', '1TB', '16+1 TB']);
+  });
+});
+
+describe('产品默认配置', () => {
+  it('按产品树顺序取首个可用配置，空配置产品不产出生效选择', () => {
+    const model = buildProductTree('phone', 'RU')[0].series.flatMap((item) => item.models).find((item) => item.romrams.length > 0)!;
+    expect(defaultConfigOfModel(model)).toBe(model.romrams[0]);
+    expect(defaultConfigOfModel({ ...model, romrams: [] })).toBeNull();
+  });
+
+  it('过滤后的产品仍从自己的配置顺序取默认项', () => {
+    const tree = buildProductTree('phone', 'RU');
+    const model = tree[0].series.flatMap((item) => item.models)[1];
+    const filtered = searchProductTree(tree, model.label)[0].series.flatMap((series) => series.models).find((item) => item.modelId === model.modelId)!;
+    expect(defaultConfigOfModel(filtered)).toBe(filtered.romrams[0]);
   });
 });
 
