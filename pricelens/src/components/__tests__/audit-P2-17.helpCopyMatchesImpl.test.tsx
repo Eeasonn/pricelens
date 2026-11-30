@@ -25,7 +25,9 @@ beforeAll(() => {
     })),
   });
 });
-afterEach(() => cleanup);
+afterEach(() => {
+  cleanup();
+});
 
 // antd Modal 把内容渲染在 document.body 的 portal 里
 const helpText = (): string => document.body.textContent ?? "";
@@ -63,5 +65,12 @@ describe('P2-17 · 口径说明与实现一致', () => {
     const text = helpText();
     expect(text).not.toContain('不随渠道 / 版本 / 筛选变化');
     expect(text).toContain('均值');
+  });
+
+  it('业务语义表述不含工程细节：口径说明里不出现变更日期（独立评审 n5）', () => {
+    render(<DataHelpModal open onClose={() => undefined} />);
+    const text = helpText();
+    expect(text).not.toMatch(/20\d\d-\d\d(?:-\d\d)?\s*起/);
+    expect(text).not.toMatch(/（20\d\d-\d\d/);
   });
 });

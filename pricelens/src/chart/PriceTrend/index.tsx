@@ -1687,7 +1687,14 @@ export default function PriceTrend(props: {
             color: color.body,
           }}
         >
-          <span>点击上方「选择产品」开始分析</span>
+          {/* 空态文案按来由区分（2026-11-30 独立评审 m15，审计 P2-4 的后半句）：数据缺席导致的
+              空选品（mainsEmptiedByData）——点进选品也选不出有价产品，如实写「暂无产品数据」；
+              用户自己清空的才引导去选。入口 2026-11-27 起叫「产业与产品」（旧文案写「选择产品」） */}
+          <span>
+            {state.mainsEmptiedByData === true
+              ? '当前国家在该口径下暂无产品数据，可切换国家或付费口径'
+              : '点击上方「产业与产品」选择产品开始分析'}
+          </span>
         </div>
       )}
 
@@ -2044,11 +2051,13 @@ export default function PriceTrend(props: {
               // 不再伪装成「暂无数据，请先在上方筛选器选择产品」
               allSeriesRes.failed
                 ? LOAD_ERROR_HINT
-                : visSeries.length > 0 && chartSeries.length === 0
-                  ? '所有产品已隐藏，点击上方产品名恢复显示'
-                  : state.countryCode === 'ZA'
-                    ? '南非运营商小册子暂无所选产品的已发布月度数据'
-                    : undefined
+                : state.mainsEmptiedByData === true // m15：数据缺席 ≠ 未选产品，与引导带同一口径
+                  ? '当前国家在该口径下暂无产品数据，可切换国家或付费口径'
+                  : visSeries.length > 0 && chartSeries.length === 0
+                    ? '所有产品已隐藏，点击上方产品名恢复显示'
+                    : state.countryCode === 'ZA'
+                      ? '南非运营商小册子暂无所选产品的已发布月度数据'
+                      : undefined
             }
           />
         </div>
