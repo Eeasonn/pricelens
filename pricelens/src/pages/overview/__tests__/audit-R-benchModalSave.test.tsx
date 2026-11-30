@@ -7,6 +7,10 @@
 //   是人工钉住的。契约：存进快照的行一律 source='manual'。
 // - m16：P1-9 的新测试此前只直接调 store 函数，没走弹窗的 save——这里渲染真实弹窗 → 操作 →
 //   断言落盘。
+// - 复审 R2（2026-11-30，m9 的残留）：同一「型号 × 配置」同时有通配行和本国行时，只删掉其中
+//   一类后保存——保存键只取「草稿里仍有行的键」，被删空的那一类不落盘，矩阵行原样回来，删除
+//   丢失而提示仍是「已保存」。契约：保存键 = 草稿里仍有行的键 ∪ 打开时该组的键；删空的那一类
+//   落「人工清空」占位（键是它自己的，不串到别的国家）。
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -71,11 +75,18 @@ const snapshot = (): DimBenchmark[] | null => {
   return raw == null ? null : (JSON.parse(raw) as DimBenchmark[]);
 };
 
-function openModal(): void {
-  mem.set(LPL.cfgBenchmarkMatrix, JSON.stringify([...MATRIX, OTHER_GROUP]));
+/** R2：同一「型号 × 配置」通配行 + 本国（RU）专属行并存；DE 专属行用来验证别国不受影响 */
+const RU_ROW: DimBenchmark = { country_code: CC, own_model_id: MID, own_romram: ROM, competitor_sku_id: 'cmp-ru', sort: 1, source: 'matrix' };
+const MATRIX_MIXED: DimBenchmark[] = [...MATRIX, RU_ROW];
+const BANDS_MIXED: OverviewTierBand[] = [
+  { tierCode: 't1', models: [OWN, model('cmp-a', 'Z Fold7', 'SAMSUNG', false), model('cmp-b', 'Magic V5', 'HONOR', false), model('cmp-ru', 'RU 专属款', 'XIAOMI', false)] },
+];
+
+function openModal(matrix: DimBenchmark[] = MATRIX, bands: OverviewTierBand[] = BANDS): void {
+  mem.set(LPL.cfgBenchmarkMatrix, JSON.stringify([...matrix, OTHER_GROUP]));
   render(
     <FiltersProvider>
-      <BenchConfigModal open model={OWN} bands={BANDS} onClose={() => {}} />
+      <BenchConfigModal open model={OWN} bands={bands} onClose={() => {}} />
     </FiltersProvider>,
   );
 }
@@ -130,5 +141,40 @@ describe('对标配置弹窗 · 走真实 save 落盘', () => {
     await waitFor(() => expect(JSON.parse(mem.get(LPL.cfgBenchmark) ?? '[]')).toEqual([OTHER_GROUP]));
     const eff = getEffectiveBenchmark().filter((r) => r.own_model_id === MID && r.country_code == null);
     expect(eff.map((r) => r.competitor_sku_id)).toEqual(['cmp-a', 'cmp-b']);
+  });
+});
+
+describe('复审 R2 · 通配行与本国行并存，只删其中一类', () => {
+  const effOf = (cc: string | null): string[] =>
+    getEffectiveBenchmark().filter((r) => r.own_model_id === MID && r.country_code === cc).sort((a, b) => a.sort - b.sort).map((r) => r.competitor_sku_id);
+
+  it('删光通配行、留下本国行 → 通配组落占位（被删的竞品不回来），本国行照旧', async () => {
+    openModal(MATRIX_MIXED, BANDS_MIXED);
+    expect(screen.getByRole('button', { name: '移除 RU 专属款 的对标' })).toBeTruthy(); // 三类行都在弹窗里
+    fireEvent.click(screen.getByRole('button', { name: '移除 Z Fold7 的对标' }));
+    fireEvent.click(screen.getByRole('button', { name: '移除 Magic V5 的对标' }));
+    await save();
+    // 修前：只落本国键，通配键没落盘 → 矩阵通配行原样回来（删除丢失）
+    expect(effOf(null)).toEqual([]);
+    expect(effOf(CC)).toEqual(['cmp-ru']);
+    expect(effOf('DE')).toEqual(['cmp-de']);
+    expect(snapshot()!.filter((r) => r.competitor_sku_id === BENCHMARK_EMPTY_SLOT).map((r) => [r.country_code, r.competitor_sku_id])).toEqual([[null, BENCHMARK_EMPTY_SLOT]]);
+    expect(getEffectiveBenchmark().some((r) => r.competitor_sku_id === 'cmp-z')).toBe(true); // 别的组不受影响
+  });
+
+  it('删掉本国专属行、留下通配行 → 本国键落占位（只遮本国专属行），通配行按草稿落盘', async () => {
+    openModal(MATRIX_MIXED, BANDS_MIXED);
+    // 通配行确有改动（Magic V5 升到首位：上移两次，不依赖它在列表里的起始位置）
+    fireEvent.click(screen.getByRole('button', { name: '上移 Magic V5' }));
+    fireEvent.click(screen.getByRole('button', { name: '上移 Magic V5' }));
+    fireEvent.click(screen.getByRole('button', { name: '移除 RU 专属款 的对标' }));
+    expect(screen.queryByRole('button', { name: '移除 RU 专属款 的对标' })).toBeNull(); // 草稿里已删
+    await save();
+    // 修前：只落通配键，本国键没落盘 → 被删的 RU 专属行从矩阵回来
+    expect(effOf(CC)).toEqual([]);
+    expect(effOf(null)).toEqual(['cmp-b', 'cmp-a']);
+    expect(effOf('DE')).toEqual(['cmp-de']);
+    const placeholders = snapshot()!.filter((r) => r.competitor_sku_id === BENCHMARK_EMPTY_SLOT);
+    expect(placeholders.map((r) => r.country_code)).toEqual([CC]);
   });
 });

@@ -179,13 +179,17 @@ function BenchConfigModalInner({ open, model, bands, initialRomram, onClose }: B
     // 独立评审 m9：这一组可能含通配行（矩阵里国家码留空 = 对所有国家生效）。各行按自己的
     // 组键落盘（通配行仍是通配，改它影响所有国家）——此前统一按本国键过滤，通配行的改动被
     // 丢掉、提示仍是「已保存」，该组只有通配行时还给本国写一条「人工清空」占位
+    // 复审 R2（m9 的残留）：保存键 = 草稿里仍有行的键 ∪ 打开时该组的键。通配行与本国行并存时
+    // 只删光其中一类，那一类的键在草稿里已经没有行——不并上打开时的键就不会落盘，矩阵行原样
+    // 回来，删除静默丢失。删空的键走 saveBenchmarkGroup([], key)：矩阵有行 → 落「人工清空」
+    // 占位（键是它自己的，不串到别的国家）；矩阵本就没有 → 与矩阵一致，不进快照
     if (model && rom) {
       const byKey = new Map<string, DimBenchmark[]>();
       for (const r of draft.filter(inGroup)) {
         const k = benchmarkGroupKey(r);
         byKey.set(k, [...(byKey.get(k) ?? []), r]);
       }
-      const keys = byKey.size > 0 ? [...byKey.keys()] : groupBaselineKeys();
+      const keys = [...new Set([...groupBaselineKeys(), ...byKey.keys()])];
       for (const key of keys) saveBenchmarkGroup(byKey.get(key) ?? [], key);
     }
     window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
