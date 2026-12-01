@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { dimProduct, factPriceWeekly } from '../../data';
-import { createWeeklyPriceProvenanceLookup, monthlyPriceDataVersion, priceDataVersionOf, weeklyPriceDataVersion, weeklyPriceProvenanceOf } from '../priceProvenance';
+import { createWeeklyPriceProvenanceLookup, priceDataVersionOf, weeklyPriceDataVersion, weeklyPriceProvenanceOf } from '../priceProvenance';
 import type { DimProduct, FactPriceWeekly } from '../types';
 
 const products: Pick<DimProduct, 'sku_id' | 'industry'>[] = [
@@ -54,8 +54,7 @@ describe('weekly price source provenance', () => {
     expect(source.asOf).toBe(`${latest.slice(0, 4)}-W${latest.slice(4)}`);
     expect(source.source.version).toMatch(/^weekly-sha256-[a-f0-9]{64}$/);
     expect(priceDataVersionOf({ countryCode: 'RU' })).toBe(weeklyPriceDataVersion);
-    expect(priceDataVersionOf({ countryCode: 'ZA' })).toBe(monthlyPriceDataVersion);
-    expect(monthlyPriceDataVersion).toMatch(/^monthly-sha256-[a-f0-9]{64}$/);
-    expect(weeklyPriceProvenanceOf({ countryCode: 'ZA', industry: 'phone' }).freshness).toBe('missing');
+    // 2026-12-01 数据重构：全部国家同一份周度数据（南非月度册子口径退场）
+    expect(priceDataVersionOf({ countryCode: 'ZA' })).toBe(weeklyPriceDataVersion);
   });
 });

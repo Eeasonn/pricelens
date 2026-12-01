@@ -321,14 +321,14 @@ function LevelSwitchPopover({
   }, [open]);
 
   const scopedTree = useMemo(
-    () => tier ? filterProductTreeByTier(fullTree, tier, state.countryCode, state.financingType, state.financingTerms) : fullTree,
-    [fullTree, tier, state.countryCode, state.financingType, state.financingTerms],
+    () => tier ? filterProductTreeByTier(fullTree, tier, state.countryCode) : fullTree,
+    [fullTree, tier, state.countryCode],
   );
   const tree = useMemo(() => searchProductTree(scopedTree, search), [scopedTree, search]);
   const tierOptions = useMemo(
-    () => tiersOfScope(state.industry, state.countryCode, state.financingType, state.financingTerms)
+    () => tiersOfScope(state.industry, state.countryCode)
       .map((value) => ({ value, label: tierLabelShort(TIER_LABELS[value] ?? value).replace(/^(入门|旗舰)\s*·\s*/, '') })),
-    [state.industry, state.countryCode, state.financingType, state.financingTerms],
+    [state.industry, state.countryCode],
   );
 
   // 定位（2026-11-27）：打开时定位——优先当前条目的型号路径，否则首个结果；此后
@@ -1633,10 +1633,10 @@ function ComparePanelBody({ showFooterAddMain, onOpenSelector, onCreateGroup }: 
    *  2026-11-27 起不按卡配额截断（对比区无条数上限）。 */
   const sanitizeFresh = (cards: MainProduct[]): MainProduct[] =>
     cards
-      .filter((c) => c.main != null && selectionValidFor(c.main, state.countryCode, state.industry, state.financingType, state.financingTerms))
+      .filter((c) => c.main != null && selectionValidFor(c.main, state.countryCode, state.industry))
       .map((c) => ({
         ...c,
-        compares: c.compares.filter((s) => selectionValidFor(s, state.countryCode, state.industry, state.financingType, state.financingTerms)),
+        compares: c.compares.filter((s) => selectionValidFor(s, state.countryCode, state.industry)),
       }));
 
   /** 「＋ 加入当前选择」执行：整卡追加（auto 随模板带入）+ 缺失对比合并进现有卡。
@@ -1650,7 +1650,7 @@ function ComparePanelBody({ showFooterAddMain, onOpenSelector, onCreateGroup }: 
       const existing = mains.find((x) => x.id === m.cardId);
       if (!existing) continue;
       // 合并的对比项同样剔除失效条目；全失效不落地
-      const adds = m.compares.filter((s) => selectionValidFor(s, state.countryCode, state.industry, state.financingType, state.financingTerms));
+      const adds = m.compares.filter((s) => selectionValidFor(s, state.countryCode, state.industry));
       if (adds.length) actions.setCardCompares(m.cardId, [...existing.compares, ...adds]);
     }
   };
@@ -1660,7 +1660,7 @@ function ComparePanelBody({ showFooterAddMain, onOpenSelector, onCreateGroup }: 
     const { fresh, merges } = planAppend(mains, c);
     const usable = sanitizeFresh(fresh);
     const totalAdds = merges.reduce(
-      (n, m) => n + m.compares.filter((s) => selectionValidFor(s, state.countryCode, state.industry, state.financingType, state.financingTerms)).length,
+      (n, m) => n + m.compares.filter((s) => selectionValidFor(s, state.countryCode, state.industry)).length,
       0,
     );
     if (!usable.length && !totalAdds) {

@@ -10,7 +10,7 @@ import { useFilters } from '../state/FiltersContext';
 import { usePage } from '../state/PageContext';
 import { registerHeaderSearch } from '../state/headerSearchFocus';
 import { newCardId, withAutoOn } from '../state/mainSelection';
-import type { FiltersState, FinancingTerm, FinancingType, MainProduct, ProductSelection } from '../state/filtersTypes';
+import type { FiltersState, MainProduct, ProductSelection } from '../state/filtersTypes';
 import { brandLabelOf } from './BrandMark';
 import { AGENT_STATUS_LABELS, platformShortcutLabel, PRICE_TREND_AI_SUGGESTIONS } from './CopilotStable/agentCopy';
 import { PriceSearchSurface, type SearchFilterPreview } from './Search/PriceSearchSurface';
@@ -40,12 +40,10 @@ export function productHits(
   query: string,
   countryCode: string,
   industry: string,
-  financingType: FinancingType | null = null,
-  financingTerms: FinancingTerm[] = [],
 ): ProductHit[] {
   // 选品树的配置节点索引（与 useTreeData 同一构造）：默认颜色直接问树（独立评审 m13）
   const romramByKey = new Map<string, RomramNode>();
-  for (const brand of buildProductTree(industry as FiltersState['industry'], countryCode, financingType, financingTerms)) {
+  for (const brand of buildProductTree(industry as FiltersState['industry'], countryCode)) {
     for (const series of brand.series) for (const model of series.models) for (const romram of model.romrams) romramByKey.set(romram.key, romram);
   }
   const q = compactSearch(query);
@@ -164,7 +162,7 @@ export default function PriceTrendSearch() {
   const submittedPromptRef = useRef('');
   const [undoPatch, setUndoPatch] = useState<Partial<FiltersState> | null>(null);
 
-  const hits = useMemo(() => productHits(query, state.countryCode, state.industry, state.financingType, state.financingTerms).slice(0, query.trim() ? 6 : 4), [query, state.countryCode, state.industry, state.financingType, state.financingTerms]);
+  const hits = useMemo(() => productHits(query, state.countryCode, state.industry).slice(0, query.trim() ? 6 : 4), [query, state.countryCode, state.industry]);
   const trimmed = query.trim();
   const isDashboard = page === 'dashboard';
   const shortcutLabel = platformShortcutLabel();

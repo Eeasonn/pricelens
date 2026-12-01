@@ -34,7 +34,7 @@ import PlatformBox from '../components/FilterBar/PlatformBox';
 import PlatformScopeNotice from '../components/FilterBar/PlatformScopeNotice';
 import CurrencyBox from '../components/FilterBar/CurrencyBox';
 import { OwnProductControl } from '../components/FilterBar/ProductBox';
-import { getEffectiveBenchmark } from '../state/configStore';
+import { getEffectiveBenchmark } from '../state/benchmark';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import PageHeader from '../components/PageHeader';
 import MarketMap from './overview/MarketMap';

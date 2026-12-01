@@ -11,7 +11,7 @@ import type { MainProduct, PlatformSelection, ProductSelection } from '../../../
 
 const dns: PlatformSelection = { platforms: ['DNS'], shopIds: ['RU:DNS:STORE'] };
 const ozon: PlatformSelection = { platforms: ['OZON'], shopIds: ['RU:OZON:3P'], seller: 'GOODSTORE' };
-const mvideo: PlatformSelection = { platforms: ['Mvideo'], shopIds: [] };
+const mvideo: PlatformSelection = { platforms: ['M.Video'], shopIds: [] };
 
 const sel = (modelId: string, platform?: PlatformSelection | null): ProductSelection => ({
   modelId,
@@ -60,13 +60,13 @@ describe('syncComparesWithMain（本轮重定口径：只写对比品，主品�
 
   it('主品显式选择不受 badge 影响（badge 只在自动口径时用）', () => {
     const c = card('c1', sel('P80-Pro', dns), [sel('S26U', ozon)]);
-    const out = syncComparesWithMain(c, { label: 'Mvideo', auto: true });
+    const out = syncComparesWithMain(c, { label: 'M.Video', auto: true });
     expect(out!.compares.every((s) => s.platform === dns)).toBe(true);
   });
 
   it('主品自动 = 按最新有价周 badge 钉平台（{platforms:[名], shopIds:[]}）写给全部对比品；主品保持自动', () => {
     const c = card('c1', sel('P80-Pro', null), [sel('S26U', ozon), sel('M6', null)]);
-    const out = syncComparesWithMain(c, { label: 'Mvideo', auto: true });
+    const out = syncComparesWithMain(c, { label: 'M.Video', auto: true });
     expect(out).not.toBeNull();
     expect(out!.main!.platform).toBeNull(); // 主品永不改写
     expect(out!.compares[0].platform).toEqual(mvideo);
@@ -89,7 +89,7 @@ describe('syncComparesWithMain（本轮重定口径：只写对比品，主品�
 
   it('无对比区 = 卡原样返回（无写点；主品不动）', () => {
     const c = card('c1', sel('P80-Pro', dns), []);
-    const out = syncComparesWithMain(c, { label: 'Mvideo', auto: true });
+    const out = syncComparesWithMain(c, { label: 'M.Video', auto: true });
     expect(out).not.toBeNull();
     expect(out!.compares).toHaveLength(0);
     expect(out!.main).toBe(c.main);
@@ -99,7 +99,7 @@ describe('syncComparesWithMain（本轮重定口径：只写对比品，主品�
 describe('触发 → 取消往返（快照整组还原，含主品）', () => {
   it('同步后取消：主品与对比品逐项还原到快照（真原始）', () => {
     const snap = snapshotPlatformSync(mains);
-    const synced = mains.map((c) => syncComparesWithMain(c, { label: 'Mvideo', auto: true }) ?? c);
+    const synced = mains.map((c) => syncComparesWithMain(c, { label: 'M.Video', auto: true }) ?? c);
     const back = restorePlatformSync(synced, snap);
     expect(back[0].main!.platform).toBe(dns); // 主品显式还原
     expect(back[1].main!.platform).toBeNull(); // 主品自动还原（同步从未写过它）
@@ -141,7 +141,7 @@ describe('pinnedSelectionFromBadge（第一百七十四轮：主品自动口径�
 
   it('主品自动 + 有实际取价平台 = 钉成平台级显式选择（与平台小药丸同名）', () => {
     expect(pinnedSelectionFromBadge({ label: 'DNS', auto: true }, null)).toEqual({ platforms: ['DNS'], shopIds: [] });
-    expect(pinnedSelectionFromBadge({ label: 'Mvideo', auto: true }, null)).toEqual({ platforms: ['Mvideo'], shopIds: [] });
+    expect(pinnedSelectionFromBadge({ label: 'M.Video', auto: true }, null)).toEqual({ platforms: ['M.Video'], shopIds: [] });
   });
 
   it('主品自动但无数据（label 仍为占位「自动」/badge 缺）= 返回 null（不可同步）', () => {

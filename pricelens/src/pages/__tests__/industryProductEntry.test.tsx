@@ -893,7 +893,8 @@ describe('A2 图位化筛选', () => {
     expect(within(editor).queryByRole('button', { name: '按档位选竞品' })).toBeNull();
     expect(within(editor).queryByTestId('match-dropdown-entry')).toBeNull();
     expect(within(editor).queryByRole('button', { name: /^自动匹配 / })).toBeNull();
-    expect(within(slot).getAllByRole('button', { name: /版本 .*点击切换/ }).length).toBeGreaterThan(0);
+    // 2026-12-01：默认主品的配置只有一个 SKU（9 表数据不记颜色）→ 没有可切的次要配置，版本胶囊不渲染
+    expect(within(slot).queryAllByRole('button', { name: /版本 .*点击切换/ })).toHaveLength(0);
     expect(screen.queryByTestId('compare-card-list')).toBeNull();
     fireEvent.click(within(slot).getByRole('button', { name: /^图位操作 / }));
     const menu = await screen.findByRole('menu');
@@ -989,36 +990,10 @@ describe('A2 图位化筛选', () => {
     expect(trigger.style.fontSize).toBe('13px');
     expect(trigger.style.flexBasis).toBe('100%');
     expect(row.style.rowGap).toBe('8px');
-    expect(within(row).getByRole('button', { name: /版本 .*点击切换/ })).toBeTruthy();
+    // 单 SKU 配置：版本胶囊不出现（有次要配置变体时才出现，见 colorLabelOf）
+    expect(within(row).queryByRole('button', { name: /版本 .*点击切换/ })).toBeNull();
   });
 
-  itApp('所有产品行可在卡内换色、多选均价并恢复默认', async () => {
-    // 2026-11-29 审计修复 P1-2 后：URL 主品卡不再用新建空卡顶掉持久化 main——skuIds=[]
-    //（整配置口径）刷新后原样存活，不再被重置成默认单色。本用例收窄到单色起点的换色契约，
-    // 单色 = 默认最低价色（与首次成卡同口径）。
-    render(<App />);
-    await waitFor(() => expect(persisted().mains[0]?.main).toBeTruthy());
-    cleanup();
-    const scoped = persisted();
-    scoped.mains[0].main!.skuIds = scoped.mains[0].main!.skuIds.slice(0, 1);
-    scoped.mains[0].compares = scoped.mains[0].compares.map((sel) => ({ ...sel, skuIds: sel.skuIds.slice(0, 1) }));
-    window.localStorage.setItem('LPL3.filters', JSON.stringify(scoped));
-    render(<App />);
-    await openEntry();
-    const editor = await screen.findByTestId('slot-group-editor');
-    const slot = editor.closest('[data-testid="group-slot"]') as HTMLElement;
-    const triggers = within(slot).getAllByRole('button', { name: /版本 .*点击切换/ });
-    expect(triggers.length).toBeGreaterThanOrEqual(2);
-    expect(within(slot).queryByText(/^限定 /)).toBeNull();
-    fireEvent.click(triggers[0]);
-    const popup = (await screen.findByText('恢复默认')).closest('.ant-popover') as HTMLElement;
-    const options = within(popup).getAllByRole('checkbox');
-    const additional = options.find((option) => !(option as HTMLInputElement).checked)!;
-    fireEvent.click(additional);
-    await waitFor(() => expect(persisted().mains[0].main!.skuIds.length).toBeGreaterThan(1));
-    fireEvent.click(screen.getByText('恢复默认'));
-    await waitFor(() => expect(persisted().mains[0].main!.skuIds).toHaveLength(1));
-  });
 
   itApp('拖柄、拖拽状态与隐藏键盘调序整体退场', async () => {
     render(<App />);

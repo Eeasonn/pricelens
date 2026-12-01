@@ -24,8 +24,9 @@ vi.mock('../../dataModel/aggregate', async (importOriginal) => {
   };
 });
 
-import { applyDataPack, buildDataPack, type PricelensDataPack } from '../../data';
-import { groupsFromPrevGeneration } from '../configStore';
+import { applyDataPack, type PricelensDataPack } from '../../data';
+import { builtinPack } from '../../test/builtinPack';
+import { groupsFromPrevGeneration } from '../benchmark';
 import type { DimProduct, PrevGenGroup } from '../../dataModel/types';
 import type { ProductSelection } from '../filtersTypes';
 
@@ -39,7 +40,7 @@ beforeAll(() => {
 });
 
 // 内置态深快照（dims 是活引用，必须 JSON 断开再留底）
-const ORIGINAL: PricelensDataPack = JSON.parse(JSON.stringify(buildDataPack()));
+const ORIGINAL: PricelensDataPack = builtinPack();
 
 // ---------------- 最小产品主数据 ----------------
 

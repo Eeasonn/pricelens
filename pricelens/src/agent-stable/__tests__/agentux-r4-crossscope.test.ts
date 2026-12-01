@@ -17,8 +17,8 @@ import { dimTime } from '../../data';
 import { buildAgentContext, runAgent } from '../core';
 import type { AgentCardAction, ChartResultCard, PriceAdvantageResultCard, TableResultCard } from '../contracts';
 
-const NOVA_AE: ProductSelection = { modelId: 'own-huawei-nova-14-pro', romram: '12+512 GB', skuIds: ['own-huawei-nova-14-pro__12-512gb__black'] };
-const MATE_X6_RU: ProductSelection = { modelId: 'own-huawei-mate-x6', romram: '12+512 GB', skuIds: ['own-huawei-mate-x6__12-512gb__black'] };
+const NOVA_AE: ProductSelection = { modelId: 'own-huawei-nova-14-pro', romram: '12+512GB', skuIds: ['own-huawei-nova-14-pro__12-512gb__x'] };
+const MATE_X6_RU: ProductSelection = { modelId: 'own-huawei-mate-x6', romram: '12+512GB', skuIds: ['own-huawei-mate-x6__12-512gb__x'] };
 
 /** AE 页 + nova 14 Pro 12+512（复制 ?c=AE&main=own-huawei-nova-14-pro__12%2B512GB 的真实初始化态） */
 function aeNovaState(): FiltersState {
@@ -52,7 +52,7 @@ describe('t428u R4 M1 · 跨国趋势卡 open 动作携带实际计算口径', (
     const patch = chartOpen.target!.filterPatch!;
     expect(patch.countryCode).toBe('RU');
     expect(patch.mains?.[0].main?.modelId).toBe('own-huawei-nova-14-pro');
-    expect(patch.mains?.[0].main?.romram).toBe('12+512 GB');
+    expect(patch.mains?.[0].main?.romram).toBe('12+512GB');
     expect(patch.granularity).toBe(state.granularity);
     expect(patch.rangeStart).toBe(state.rangeStart);
     expect(patch.rangeEnd).toBe(state.rangeEnd);
@@ -102,19 +102,19 @@ describe('t428u R4 M2 · 跨国价格优势先同型号合法映射，缺型号�
     // 卡上 SKU 选项是我司 Mate X6 16+512（不是默认 Mate 80 Pro）
     expect(card.skuOptions.length).toBeGreaterThan(0);
     expect(card.skuOptions[0].modelId).toBe('own-huawei-mate-x6');
-    expect(card.skuOptions[0].romram).toBe('16+512 GB');
+    expect(card.skuOptions[0].romram).toBe('16+512GB');
     expect(card.skuOptions.some((option) => option.modelId === 'own-huawei-mate-80-pro')).toBe(false);
     // 对比行全部是我司 Mate X6 16+512（若有共同价格周）
     for (const row of card.rows) {
       expect(row.ownModelId).toBe('own-huawei-mate-x6');
-      expect(row.ownRomram).toBe('16+512 GB');
+      expect(row.ownRomram).toBe('16+512GB');
     }
     // 配置映射在卡边界可见（透明说明，不静默换配置）
-    expect(card.boundaries?.some((boundary) => boundary.includes('16+512 GB') || boundary.includes('映射'))).toBe(true);
+    expect(card.boundaries?.some((boundary) => boundary.includes('16+512GB') || boundary.includes('映射'))).toBe(true);
     // 回看动作携带同一口径：ID + Mate X6 16+512 主卡
     const patch = openActionOf(card, '回看价格走势').target!.filterPatch!;
     expect(patch.countryCode).toBe('ID');
-    expect(patch.mains?.some((mainCard) => mainCard.main?.modelId === 'own-huawei-mate-x6' && mainCard.main?.romram === '16+512 GB')).toBe(true);
+    expect(patch.mains?.some((mainCard) => mainCard.main?.modelId === 'own-huawei-mate-x6' && mainCard.main?.romram === '16+512GB')).toBe(true);
     expect(patch.mains?.some((mainCard) => mainCard.main?.modelId === 'own-huawei-mate-80-pro')).toBe(false);
   });
 
@@ -129,7 +129,7 @@ describe('t428u R4 M2 · 跨国价格优势先同型号合法映射，缺型号�
     const patch = openActionOf(chart, '回看板定位').target!.filterPatch!;
     expect(patch.countryCode).toBe('ID');
     expect(patch.mains?.[0].main?.modelId).toBe('own-huawei-mate-x6');
-    expect(patch.mains?.[0].main?.romram).toBe('16+512 GB');
+    expect(patch.mains?.[0].main?.romram).toBe('16+512GB');
   });
 
   it('型号确实缺席（DE 无 Mate X6）：回落 DE 有数据的我司产品并在卡边界说明原因', async () => {
@@ -155,7 +155,7 @@ describe('t428u R4 M2 · 跨国价格优势先同型号合法映射，缺型号�
     const patch = openActionOf(card, '回看价格走势').target!.filterPatch!;
     expect(patch.countryCode).toBe('RU');
     expect(patch.currency).toBe(state.currency);
-    expect(patch.mains?.some((mainCard) => mainCard.main?.modelId === 'own-huawei-mate-x6' && mainCard.main?.romram === '12+512 GB')).toBe(true);
+    expect(patch.mains?.some((mainCard) => mainCard.main?.modelId === 'own-huawei-mate-x6' && mainCard.main?.romram === '12+512GB')).toBe(true);
   });
 });
 

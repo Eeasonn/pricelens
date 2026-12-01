@@ -20,7 +20,7 @@ import {
 } from '../dataModel/alertLifecycle';
 import { BellFilled, BellOutlined } from '@ant-design/icons';
 import { useFilters } from '../state/FiltersContext';
-import { useConfigVersion } from '../state/configStore';
+import { useConfigVersion } from '../state/benchmark';
 import { buildAlerts, type AlertItem, type AlertType } from '../dataModel/alerts';
 import { color, formatPrice, radius } from '../theme/tokens';
 

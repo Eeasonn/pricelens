@@ -211,12 +211,12 @@ export default function TierBoardPicker({ onApplied, groupId, mode = 'append', t
     const keys = new Set<string>();
     for (const product of dimProduct) {
       if (product.industry !== industry) continue;
-      if (productHasDataInCountry(product, countryCode, state.financingType, state.financingTerms)) {
+      if (productHasDataInCountry(product, countryCode)) {
         keys.add(selKey({ modelId: product.model_id, romram: product.romram, skuIds: [] }));
       }
     }
     return keys;
-  }, [industry, countryCode, state.financingType, state.financingTerms]);
+  }, [industry, countryCode]);
   const brandOrder = useMemo(() => fullTree.map((brand) => brand.key), [fullTree]);
   const [anchorBrand, setAnchorBrand] = useState(() => currentGroup?.main ? brandOfModel(currentGroup.main.modelId) : ownBrand());
   const baseColumns = useMemo(

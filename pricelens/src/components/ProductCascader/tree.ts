@@ -5,13 +5,10 @@
 // modelId 约定 = sku_id 前缀（如 `own-pura-90s-pro-max`），与 dim_benchmark.own_model_id、
 // next_model_id 及 aggregate 的 modelId 同一 id 空间（已对真实产物核验）
 // ============================================================
-import { dimProduct, factPriceMonthly, factPriceWeekly } from '../../data';
+import { dimProduct, factPriceWeekly } from '../../data';
 import type { DimProduct, Industry } from '../../dataModel/types';
-import type { FinancingPlan, FinancingTerm } from '../../dataModel/marketProfile';
-import type { FinancingType } from '../../dataModel/marketProfile';
 import { effectiveChannelIds, lowestPriceColorSku, tierOf, tierOrderOf } from '../../dataModel/aggregate';
 import { getCurrentCountry } from '../../state/currentScope';
-import { effectiveSeriesOf } from '../../state/deriveConfig';
 import type { ProductSelection } from '../../state/filtersTypes';
 
 /** 竞品品牌列顺序（§13 矩阵列序一致） */
@@ -111,38 +108,9 @@ export interface BrandNode {
   modelCount: number;
 }
 
-/**
- * 产品筛选器的可用性口径。
- *
- * 南非页面只消费运营商小册子的 24/36 期月度分期事实。维表里的 ZA
- * 标记还保留了全量目录和旧周度渠道产品，因此不能单独用 countries 判断
- * 是否允许选择，否则会把选中后无法绘图的产品放进筛选器。
- */
-const zaMonthlyPricedSkuIdsByTerm: Record<FinancingTerm, Set<string>> = { 24: new Set(), 36: new Set(), 48: new Set() };
-const zaMonthlyPrepaidSkuIds = new Set<string>();
-for (const row of factPriceMonthly) {
-  if (row.price_local == null || row.sku_id == null) continue;
-  if (row.price_type === 'installment' && row.term_months != null) zaMonthlyPricedSkuIdsByTerm[row.term_months].add(row.sku_id);
-  if (row.price_type === 'prepaid') zaMonthlyPrepaidSkuIds.add(row.sku_id);
-}
-const zaMonthlyInstallmentSkuIds = new Set([
-  ...zaMonthlyPricedSkuIdsByTerm[24], ...zaMonthlyPricedSkuIdsByTerm[36], ...zaMonthlyPricedSkuIdsByTerm[48],
-]);
-const zaMonthlyPricedSkuIds = new Set([...zaMonthlyInstallmentSkuIds, ...zaMonthlyPrepaidSkuIds]);
-
-export function productHasDataInCountry(
-  product: DimProduct,
-  countryCode: string,
-  financingType: FinancingType | null = null,
-  financingTerms: FinancingTerm[] = [],
-): boolean {
-  if (!product.countries.includes(countryCode)) return false;
-  if (countryCode !== 'ZA') return true;
-  if (financingType == null) return zaMonthlyPricedSkuIds.has(product.sku_id);
-  if (financingType === 'prepaid') return zaMonthlyPrepaidSkuIds.has(product.sku_id);
-  return financingTerms.length === 0
-    ? zaMonthlyInstallmentSkuIds.has(product.sku_id)
-    : financingTerms.some((t) => zaMonthlyPricedSkuIdsByTerm[t]?.has(product.sku_id));
+/** 产品在该国有数据（dim_product.countries 含该国）= 筛选器可选 */
+export function productHasDataInCountry(product: DimProduct, countryCode: string): boolean {
+  return product.countries.includes(countryCode);
 }
 
 /** `12+256 GB` → `12+256`；`256 GB` → `256`；`1TB` → `1TB` */
@@ -226,7 +194,7 @@ export function sortModelNodes(models: ModelNode[], mode: ModelSortMode, currenc
 
 // ---- 最新折后价索引（懒构建一次；数据静态于模块装载） ----
 
-let latestCache: { cc: string; financingType: FinancingType | null; financingTerms: FinancingTerm[]; values: Map<string, { local: number | null; usd: number | null }> } | null = null;
+let latestCache: { cc: string; values: Map<string, { local: number | null; usd: number | null }> } | null = null;
 
 /** 配置变更（默认店铺覆盖保存/清除、对标矩阵更新）后由 FiltersContext 的
  *  CONFIG_CHANGED_EVENT 处理器调用：现价索引按默认店铺口径取数，覆盖变化须重建，
@@ -237,11 +205,9 @@ export function invalidateLatestPriceCache(): void {
 
 /** 当前国家默认电渠口径下各 SKU 最新有值周的最低折后价（本币/USD）；
  *  裸机口径与 aggregate.minPriceOfRows 同规则（套装行仅在该周无非套装行时才用） */
-function latestPrices(financingType: FinancingType | null = null,
-  financingTerms: FinancingTerm[] = []): Map<string, { local: number | null; usd: number | null }> {
+function latestPrices(): Map<string, { local: number | null; usd: number | null }> {
   const cc = getCurrentCountry();
-  if (latestCache?.cc === cc && latestCache.financingType === financingType
-    && latestCache.financingTerms.join(',') === financingTerms.join(',')) return latestCache.values;
+  if (latestCache?.cc === cc) return latestCache.values;
   type Px = { local: number; usd: number | null };
   const best = new Map<string, { weekId: string; bare: Px | null; bundle: Px | null }>();
   const modelBySku = new Map(dimProduct.map((p) => [p.sku_id, p.model_id]));
@@ -274,27 +240,7 @@ function latestPrices(financingType: FinancingType | null = null,
     const pick = v.bare ?? v.bundle;
     if (pick) values.set(skuId, { local: pick.local, usd: pick.usd });
   }
-  if (cc === 'ZA') {
-    const monthlyBest = new Map<string, { periodId: string; local: number; usd: number | null }>();
-    for (const row of factPriceMonthly) {
-      // 口径匹配：先付模式只吃 prepaid 行；后付模式只吃期数 ∈ 多选集的 installment 行
-      const typeOk = financingType === 'prepaid'
-        ? row.price_type === 'prepaid'
-        : financingType === 'installment'
-          ? row.price_type === 'installment'
-            && (financingTerms.length === 0 || (row.term_months != null && financingTerms.includes(row.term_months)))
-          : true;
-      if (!typeOk || row.price_local == null || row.sku_id == null) continue;
-      const current = monthlyBest.get(row.sku_id);
-      const candidate = { periodId: row.period_id, local: row.price_local, usd: row.price_usd };
-      if (!current || candidate.periodId > current.periodId
-        || (candidate.periodId === current.periodId && candidate.local < current.local)) {
-        monthlyBest.set(row.sku_id, candidate);
-      }
-    }
-    for (const [skuId, row] of monthlyBest) values.set(skuId, { local: row.local, usd: row.usd });
-  }
-  latestCache = { cc, financingType, financingTerms, values };
+  latestCache = { cc, values };
   return values;
 }
 
@@ -303,10 +249,8 @@ function buildRomramNode(
   modelId: string,
   modelName: string,
   romram: string,
-  financingType: FinancingType | null = null,
-  financingTerms: FinancingTerm[] = [],
 ): RomramNode {
-  const lp = latestPrices(financingType);
+  const lp = latestPrices();
   const colors: ColorInfo[] = skus.map((s) => ({
     skuId: s.sku_id,
     color: s.color,
@@ -337,12 +281,11 @@ function groupBy<T>(rows: T[], keyOf: (row: T) => string): Map<string, T[]> {
   return m;
 }
 
-function groupModels(skus: DimProduct[], financingType: FinancingType | null = null,
-  financingTerms: FinancingTerm[] = []): ModelNode[] {
+function groupModels(skus: DimProduct[]): ModelNode[] {
   return [...groupBy(skus, (s) => s.model_name).entries()].map(([model, modelSkus]) => {
     const modelId = modelIdOf(modelSkus[0]);
     const romrams = [...groupBy(modelSkus, (s) => s.romram).entries()]
-      .map(([rom, romSkus]) => buildRomramNode(romSkus, modelId, model, rom, financingType, financingTerms))
+      .map(([rom, romSkus]) => buildRomramNode(romSkus, modelId, model, rom))
       .sort((a, b) => compareRomram(a.romram, b.romram));
     const head = modelSkus[0];
     return {
@@ -361,13 +304,11 @@ function groupModels(skus: DimProduct[], financingType: FinancingType | null = n
 export function buildOwnTree(
   industry: Industry = 'phone',
   countryCode: string = getCurrentCountry(),
-  financingType: FinancingType | null = null,
-  financingTerms: FinancingTerm[] = [],
 ): GroupNode[] {
-  return [...groupBy(dimProduct.filter((p) => p.is_own && p.industry === industry && productHasDataInCountry(p, countryCode, financingType, financingTerms)), (p) => effectiveSeriesOf(p)).entries()].map(([series, skus]) => ({
+  return [...groupBy(dimProduct.filter((p) => p.is_own && p.industry === industry && productHasDataInCountry(p, countryCode)), (p) => p.series).entries()].map(([series, skus]) => ({
     key: series,
     title: series,
-    models: groupModels(skus, financingType, financingTerms),
+    models: groupModels(skus),
   }));
 }
 
@@ -375,17 +316,15 @@ export function buildOwnTree(
 export function buildCompetitorTree(
   industry?: Industry,
   countryCode: string = getCurrentCountry(),
-  financingType: FinancingType | null = null,
-  financingTerms: FinancingTerm[] = [],
 ): GroupNode[] {
-  const comp = dimProduct.filter((p) => !p.is_own && productHasDataInCountry(p, countryCode, financingType, financingTerms) && (industry == null || p.industry === industry));
+  const comp = dimProduct.filter((p) => !p.is_own && productHasDataInCountry(p, countryCode) && (industry == null || p.industry === industry));
   const brandRank = (b: string): number => {
     const i = COMPETITOR_BRANDS.indexOf(b);
     return i >= 0 ? i : COMPETITOR_BRANDS.length;
   };
   return [...groupBy(comp, (p) => p.brand).entries()]
     .sort((a, b) => brandRank(a[0]) - brandRank(b[0]) || a[0].localeCompare(b[0]))
-    .map(([brand, skus]) => ({ key: brand, title: brand, models: groupModels(skus, financingType, financingTerms) }));
+    .map(([brand, skus]) => ({ key: brand, title: brand, models: groupModels(skus) }));
 }
 
 /** SKU 选项（品牌内按产品分组，供 Select group 用；配置页矩阵单元格复用） */
@@ -510,11 +449,9 @@ export function selectionLabel(sel: ProductSelection): string {
 export function buildProductTree(
   industry?: Industry,
   countryCode: string = getCurrentCountry(),
-  financingType: FinancingType | null = null,
-  financingTerms: FinancingTerm[] = [],
 ): BrandNode[] {
   const rows = dimProduct.filter(
-    (p) => productHasDataInCountry(p, countryCode, financingType, financingTerms) && (industry == null || p.industry === industry),
+    (p) => productHasDataInCountry(p, countryCode) && (industry == null || p.industry === industry),
   );
   const ob = ownBrand();
   const brandRank = (b: string): number => {
@@ -523,12 +460,12 @@ export function buildProductTree(
     return i >= 0 ? i : COMPETITOR_BRANDS.length;
   };
   const brands = [...groupBy(rows, (p) => p.brand).entries()].map(([brand, skus]) => {
-    const models = groupModels(skus, financingType, financingTerms);
+    const models = groupModels(skus);
     const seriesMap = new Map<string, SeriesNode>();
     for (const m of models) {
       const seriesTitle = (() => {
         const sku = skus.find((s) => modelIdOf(s) === m.modelId);
-        return sku ? effectiveSeriesOf(sku) : m.label;
+        return sku ? sku.series : m.label;
       })();
       const key = `${brand}|${seriesTitle}`;
       let node = seriesMap.get(key);
@@ -593,12 +530,10 @@ export function searchProductTree(tree: BrandNode[], query: string): BrandNode[]
 export function tiersOfScope(
   industry?: Industry,
   countryCode: string = getCurrentCountry(),
-  financingType: FinancingType | null = null,
-  financingTerms: FinancingTerm[] = [],
 ): string[] {
   const present = new Set<string>();
   for (const p of dimProduct) {
-    if (!productHasDataInCountry(p, countryCode, financingType, financingTerms) || (industry != null && p.industry !== industry)) continue;
+    if (!productHasDataInCountry(p, countryCode) || (industry != null && p.industry !== industry)) continue;
     present.add(tierOf(p, countryCode));
   }
   const ladder = industry == null ? [] : [...tierOrderOf(industry)].reverse(); // 阶梯序高→低
@@ -613,12 +548,10 @@ export function filterProductTreeByTier(
   tree: BrandNode[],
   tier: string,
   countryCode: string = getCurrentCountry(),
-  financingType: FinancingType | null = null,
-  financingTerms: FinancingTerm[] = [],
 ): BrandNode[] {
   const hitKeys = new Set<string>();
   for (const p of dimProduct) {
-    if (!productHasDataInCountry(p, countryCode, financingType, financingTerms)) continue;
+    if (!productHasDataInCountry(p, countryCode)) continue;
     if (tierOf(p, countryCode) !== tier) continue;
     hitKeys.add(`${modelIdOf(p)}|${p.romram}`);
   }

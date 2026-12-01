@@ -57,7 +57,7 @@ function boardEntries(): GroupPriceEntry[] {
   const dataKeys = new Set<string>();
   for (const product of dimProduct) {
     if (product.industry !== state.industry) continue;
-    if (productHasDataInCountry(product, state.countryCode, state.financingType, state.financingTerms)) {
+    if (productHasDataInCountry(product, state.countryCode)) {
       dataKeys.add(selKey({ modelId: product.model_id, romram: product.romram, skuIds: [] }));
     }
   }

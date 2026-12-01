@@ -44,8 +44,6 @@ function stateGroups(state: FiltersState, platformOverride?: PlatformQuery | nul
     endBucket: state.rangeEnd,
     currency: state.currency,
     agg: state.agg,
-    financingType: state.financingType,
-    financingTerms: state.financingTerms,
   };
 }
 

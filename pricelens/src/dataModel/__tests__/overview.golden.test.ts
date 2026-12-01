@@ -1,4 +1,4 @@
-// 国家总览矩阵金测（2026-10-20 真实数据版）：锚定档位结构 / 排序 / 代表色 / 竞品映射 / 币种 / 平台口径。
+// 国家总览矩阵金测（2026-12-01 9 表数据版）：锚定档位结构 / 排序 / 代表 SKU / 竞品映射 / 币种 / 平台口径。
 // 作用域 = RU / phone（DEFAULT_DATA_SCOPE）。锚点优先从 factPriceWeekly / 维表独立直算；
 // 钉死的数字均注明来源（dim_product.ref_price_usd / dim_benchmark / fact 最低价行）。
 import { describe, expect, it } from 'vitest';
@@ -28,11 +28,12 @@ describe('buildOverviewMatrix 金测', () => {
     expect(bands.every((b) => b.models.length > 0)).toBe(true); // 空档不输出
   });
 
-  it('各带型号数锚点（RU phone 实况：我司 20 + 竞品 89 = 109 型号全覆盖；2026-11-26 W47/W48 批次新采机型）', () => {
-    // 2026-11-26 W47/W48 批次后分国档位分布：1000+ 35 / 800-1000 11 / 600-800 7 / 400-600 24 / 200-400 24 / <200 8
-    expect(bands.map((b) => b.models.length)).toEqual([35, 11, 7, 24, 24, 8]);
+  it('各带型号数锚点（RU phone 实况：我司 20 + 竞品 92 = 112 型号全覆盖；2026-12-01 9 表）', () => {
+    // 9 表数据分国档位分布：1000+ 36 / 800-1000 11 / 600-800 7 / 400-600 23 / 200-400 27 / <200 8
+    // （S25+ / S26+ 与基础款分开等清洗差异，见新旧对账报告）
+    expect(bands.map((b) => b.models.length)).toEqual([36, 11, 7, 23, 27, 8]);
     expect(flatModels.filter((m) => m.isOwn)).toHaveLength(20);
-    expect(flatModels.filter((m) => !m.isOwn)).toHaveLength(89);
+    expect(flatModels.filter((m) => !m.isOwn)).toHaveLength(92);
     // 覆盖完备：矩阵型号数 = 维表中 RU 有事实行的 phone 型号数
     const ruPhoneModels = new Set(
       dimProduct.filter((p) => p.industry === 'phone' && p.countries.includes(CC)).map((p) => p.model_id),
@@ -42,8 +43,8 @@ describe('buildOverviewMatrix 金测', () => {
 
   it('带内按上市参考价（ref_price_usd）降序：1000+ 首位 iPhone Duo，首位我司 = Mate XT', () => {
     const top = bands[0].models;
-    expect(top[0].modelName).toBe('Galaxy Z TriFold'); // W45 增量新采 Z TriFold（新最高价竞品）
-    expect(top[0].launchPriceUsd).toBe(5004.3); // Z TriFold launch 价（W45 增量）
+    expect(top[0].modelName).toBe('iPhone Duo'); // 参考价 = 划线价中位（虚高划线价不进）
+    expect(top[0].launchPriceUsd).toBe(3520.3);
     expect(top[0].isOwn).toBe(false);
     expect(top.find((m) => m.isOwn)!.modelName).toBe('Mate XT');
     // 排序不变量：launchPriceUsd 降序，同价按名称字典序
@@ -58,14 +59,14 @@ describe('buildOverviewMatrix 金测', () => {
   it('Pura 90s Pro Max 12+256（RU 默认我司机型）：行现价降序、代表色行价格锚定最新周 DNS 真实最低价', () => {
     const pura = findModel('own-huawei-pura-90s-pro-max');
     expect(pura.isOwn).toBe(true);
-    expect(pura.rows.map((r) => r.romram)).toEqual(['12+512 GB', '12+256 GB']); // 现价降序（1142 > 1021）
+    expect(pura.rows.map((r) => r.romram)).toEqual(['12+512GB', '12+256GB']); // 现价降序（1142 > 1021）
     const row = pura.rows[1];
-    expect(row.skuId).toBe('own-huawei-pura-90s-pro-max__12-256gb__black'); // 默认渠道最低价色
+    expect(row.skuId).toBe('own-huawei-pura-90s-pro-max__12-256gb__x'); // 默认渠道最低价色
     expect(row.asOfWeek).toBe('202648'); // 2026-11-26 批次最新采数周
     expect(row.price).toBe(1098.62); // W48 批次刷新价（202648 DNS 真实最低价）
     expect(row.rrp).toBe(1098.62); // 官网价 = 成交价（无折扣）
     expect(row.discountPct).toBe(0);
-    expect(row.colors).toHaveLength(4); // Black / Gold / Orange / Purple 颜色次级菜单全量
+    expect(row.colors).toHaveLength(1); // 9 表数据不记颜色：同配置只有一个 SKU（次要配置为空）
     expect(row.points).toHaveLength(dimTime.length); // 序列 = dim_time 全周（缺采 = null 点）
     expect(row.maxV!).toBeCloseTo(Math.max(...row.points.map((p) => p.price).filter((v): v is number => v != null)), 6);
     expect(row.minV!).toBeCloseTo(Math.min(...row.points.map((p) => p.price).filter((v): v is number => v != null)), 6);
@@ -73,18 +74,19 @@ describe('buildOverviewMatrix 金测', () => {
     expect(row.price).toBe(minUsdPriceAt(row.skuId, row.asOfWeek!, 'DNS'));
   });
 
-  it('竞品映射：Pura 90s Pro Max 并集 4 行（2026-11-25 规则①②：两我司配置 × 两竞品，每竞品每配置只配 1 个全中版本）、主竞品（iPhone 17 Pro 12+512，sort=1）在前；映射与 dim_benchmark 一致', () => {
+  it('竞品映射：Pura 90s Pro Max = 对标表 RU 6 行（12+256 两款 + 12+512 四款，对标次序原样）、主竞品在前；映射与 dim_benchmark 一致', () => {
     const pura = findModel('own-huawei-pura-90s-pro-max');
-    // 旧维表 6 行里的 iPhone 17 Pro 12+1TB / S26 Ultra 16+1TB 是「富余归档」挂给 12+512 的
-    // 同 RAM 高配（规则①之前的一对多）；现 12+512 只配两竞品各自的 12+512
-    expect(pura.comps.map((c) => c.skuId)).toEqual([
-      'cmp-apple-iphone-17-pro__12-512gb__blue',
-      'cmp-apple-iphone-17-pro__12-256gb__blue',
-      'cmp-samsung-s26-ultra__12-512gb__black',
-      'cmp-samsung-s26-ultra__12-256gb__black',
-    ]);
+    // 2026-12-01：对标关系以对标表为准（不再在系统里按「就近」规则二次裁剪）
+    expect(new Set(pura.comps.map((c) => c.skuId))).toEqual(new Set([
+      'cmp-apple-iphone-17-pro__12-512gb__x',
+      'cmp-apple-iphone-17-pro__12-256gb__x',
+      'cmp-apple-iphone-17-pro__12-1tb__x',
+      'cmp-samsung-galaxy-s26-ultra__16-1tb__x',
+      'cmp-samsung-galaxy-s26-ultra__12-512gb__x',
+      'cmp-samsung-galaxy-s26-ultra__12-256gb__x',
+    ]));
     expect(pura.comps[0].primary).toBe(true);
-    expect(pura.comps[0].ownRomrams).toEqual(['12+512 GB']);
+    expect(pura.comps[0].ownRomrams).toEqual(['12+512GB']);
     // 独立直算：comp 集合 = RU 矩阵中该型号的全部竞品 SKU；ownRomrams = 映射到的我司配置并集
     const benchRows = dimBenchmark.filter((b) => b.country_code === CC && b.own_model_id === 'own-huawei-pura-90s-pro-max');
     expect(new Set(pura.comps.map((c) => c.skuId))).toEqual(new Set(benchRows.map((b) => b.competitor_sku_id)));
@@ -93,9 +95,9 @@ describe('buildOverviewMatrix 金测', () => {
         [...new Set(benchRows.filter((b) => b.competitor_sku_id === c.skuId).map((b) => b.own_romram))].sort(),
       );
     }
-    // 竞品行带颜色清单：含自身代表 SKU（颜色次级菜单）
+    // 竞品行带 SKU 清单：含自身代表 SKU
     const c0 = pura.comps[0];
-    expect(c0.colors.length).toBeGreaterThanOrEqual(2);
+    expect(c0.colors.length).toBeGreaterThanOrEqual(1);
     expect(c0.colors.some((c) => c.skuId === c0.skuId)).toBe(true);
   });
 
@@ -113,10 +115,14 @@ describe('buildOverviewMatrix 金测', () => {
   });
 
   it('生命周期（模型全 SKU 口径）：等于 lifecycleDeltaOf 独立计算；真实数据口径为「首销季 → 末季季均折后价(本币)」', () => {
-    const pura = findModel('own-huawei-pura-90s-pro-max');
-    const allSkuIds = dimProduct.filter((p) => p.model_id === 'own-huawei-pura-90s-pro-max').map((p) => p.sku_id);
-    expect(pura.lifecyclePct).toBe(lifecycleDeltaOf(allSkuIds, CC)!.pct);
-    expect(+(pura.lifecyclePct! * 100).toFixed(1)).toBe(1.5); // 末周 W48 进入末季季均，折价率回落
+    // 9 表数据：Pura 90s Pro Max 在 RU 默认平台只有末季有价（跨不了季）→ 无生命周期；取有跨季数据的我司型号
+    const own = flatModels.filter((m) => m.isOwn && m.lifecyclePct != null);
+    expect(own.length).toBeGreaterThan(0);
+    for (const m of own) {
+      const allSkuIds = dimProduct.filter((p) => p.model_id === m.modelId).map((p) => p.sku_id);
+      expect(m.lifecyclePct).toBe(lifecycleDeltaOf(allSkuIds, CC)!.pct);
+    }
+    expect(findModel('own-huawei-pura-90s-pro-max').lifecyclePct).toBeNull();
     // 竞品型号不出生命周期
     expect(findModel('cmp-apple-iphone-17-pro').lifecyclePct).toBeNull();
   });
@@ -127,7 +133,7 @@ describe('buildOverviewMatrix 金测', () => {
     const rubRow = rub.flatMap((b) => b.models).find((m) => m.modelId === 'own-huawei-pura-90s-pro-max')!.rows[1];
     expect(rubRow.price).toBe(89999); // RU_1102 刷新 // 新批次 fact price_local 直读（本币不折算）
     const fxRow = factPriceWeekly.find(
-      (r) => r.sku_id === usdRow.skuId && r.week_id === String(usdRow.asOfWeek) && r.channel_id === 'RU:dns:独立站',
+      (r) => r.sku_id === usdRow.skuId && r.week_id === String(usdRow.asOfWeek) && r.channel_id === 'RU:dns',
     )!;
     expect(rubRow.price!).toBe(Math.round(usdRow.price! * fxRow.fx)); // 行内汇率折算往返自洽（锚 usdRow 自身 asOfWeek，随数据刷新稳健）
   });
@@ -140,14 +146,14 @@ describe('buildOverviewMatrix 金测', () => {
 
   it('平台筛选进矩阵口径 = 真实平台最低价（无因子）：Mate X7 16+512 该 Mvideo 低于默认 DNS', () => {
     const rowOf = (m: ReturnType<typeof buildOverviewMatrix>) =>
-      m.flatMap((b) => b.models).find((x) => x.modelId === 'own-huawei-mate-x7')!.rows[0]; // 16+512 GB
+      m.flatMap((b) => b.models).find((x) => x.modelId === 'own-huawei-mate-x7')!.rows[0]; // 16+512GB
     const dns = rowOf(buildOverviewMatrix('usd', undefined, null, DEFAULT_DATA_SCOPE)); // 缺省 = RU 默认平台 DNS
-    const mv = rowOf(buildOverviewMatrix('usd', undefined, { platforms: ['Mvideo'], shopIds: [] }, DEFAULT_DATA_SCOPE));
+    const mv = rowOf(buildOverviewMatrix('usd', undefined, { platforms: ['M.Video'], shopIds: [] }, DEFAULT_DATA_SCOPE));
     const all = rowOf(
-      buildOverviewMatrix('usd', undefined, { platforms: ['DNS', 'Mvideo'], shopIds: [] }, DEFAULT_DATA_SCOPE),
+      buildOverviewMatrix('usd', undefined, { platforms: ['DNS', 'M.Video'], shopIds: [] }, DEFAULT_DATA_SCOPE),
     );
-    expect(dns.price).toBe(minUsdPriceAt('own-huawei-mate-x7__16-512gb__black', dns.asOfWeek!, 'DNS'));
-    expect(mv.price).toBe(minUsdPriceAt('own-huawei-mate-x7__16-512gb__black', mv.asOfWeek!, 'Mvideo'));
+    expect(dns.price).toBe(minUsdPriceAt('own-huawei-mate-x7__16-512gb__x', dns.asOfWeek!, 'DNS'));
+    expect(mv.price).toBe(minUsdPriceAt('own-huawei-mate-x7__16-512gb__x', mv.asOfWeek!, 'M.Video'));
     expect(mv.price!).toBeLessThanOrEqual(dns.price!);
     // 多平台并选取渠道内最低价：并集 = 两平台最小
     expect(all.price).toBe(Math.min(dns.price!, mv.price!));

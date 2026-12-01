@@ -19,11 +19,12 @@ import { buildProductTree, compareRomram, defaultColorSkuIds } from '../ProductC
 import { productHits } from '../PriceTrendSearch';
 
 describe('m13 · 取不到最低价颜色时，快搜默认颜色与选品树同一回落', () => {
-  it('RU 手机：每个命中的默认颜色 = 选品树该配置节点的 defaultColorSkuIds', () => {
+  // 2026-12-01：9 表数据里手机不记颜色（同配置单 SKU）；有次要配置变体的是平板（WiFi / 蜂窝）
+  it('RU 平板：每个命中的默认 SKU = 选品树该配置节点的 defaultColorSkuIds', () => {
     setCurrentCountry('RU');
     const byKey = new Map<string, ReturnType<typeof buildProductTree>[number]['series'][number]['models'][number]['romrams'][number]>();
-    for (const b of buildProductTree('phone', 'RU')) for (const s of b.series) for (const m of s.models) for (const r of m.romrams) byKey.set(r.key, r);
-    const hits = productHits('', 'RU', 'phone');
+    for (const b of buildProductTree('tablet', 'RU')) for (const s of b.series) for (const m of s.models) for (const r of m.romrams) byKey.set(r.key, r);
+    const hits = productHits('', 'RU', 'tablet');
     let checked = 0;
     let multiColor = 0;
     for (const hit of hits) {
@@ -36,6 +37,6 @@ describe('m13 · 取不到最低价颜色时，快搜默认颜色与选品树同
       if (node.colors.length > 1) multiColor += 1;
     }
     expect(checked).toBeGreaterThan(0);
-    expect(multiColor).toBeGreaterThan(3); // 确实覆盖到了多颜色机型（回落口径才有意义）
+    expect(multiColor).toBeGreaterThan(0); // 确实覆盖到了多 SKU 配置（回落口径才有意义）
   });
 });

@@ -47,8 +47,8 @@ beforeEach(() => {
 afterEach(cleanup);
 
 const OZON_PLATFORM: PlatformSelection = { platforms: ['OZON'], shopIds: [], seller: null };
-const OZON_3P_SHOP: PlatformSelection = { platforms: [], shopIds: ['RU:ozon:3P'], seller: null };
-const AE_NOON_SHOP: PlatformSelection = { platforms: [], shopIds: ['AE:noon:3P'], seller: null };
+const OZON_3P_SHOP: PlatformSelection = { platforms: [], shopIds: ['RU:ozon'], seller: null };
+const AE_NOON_SHOP: PlatformSelection = { platforms: [], shopIds: ['AE:noon'], seller: null };
 
 let currentState: FiltersState | null = null;
 let currentActions: FiltersActions | null = null;
@@ -80,7 +80,7 @@ function renderFilters(): { state: () => FiltersState; actions: () => FiltersAct
 function seedV12Storage(platform: unknown): void {
   localStorage.setItem('LPL3.filters', JSON.stringify({
     countryCode: 'RU', industry: 'phone',
-    mains: [{ id: 'seed-1', main: { modelId: 'own-huawei-nova-14', romram: '12+256 GB', skuIds: ['own-huawei-nova-14__12-256gb__black'] }, compares: [], auto: true }],
+    mains: [{ id: 'seed-1', main: { modelId: 'own-huawei-nova-14', romram: '12+256GB', skuIds: ['own-huawei-nova-14__12-256gb__x'] }, compares: [], auto: true }],
     platform,
     granularity: 'week', adaptive: false, rangeStart: '202619', rangeEnd: '202619',
     currency: 'usd', priceTypes: { discounted: true, rrp: false }, agg: 'avg',
@@ -94,7 +94,7 @@ function seedV12Storage(platform: unknown): void {
 function seedV12StorageTablet(platform: unknown): void {
   localStorage.setItem('LPL3.filters', JSON.stringify({
     countryCode: 'RU', industry: 'tablet',
-    mains: [{ id: 'seed-tab-1', main: { modelId: 'own-huawei-matepad-pro-2025', romram: '12.2" 12+512 GB PaperMatte', skuIds: ['own-huawei-matepad-pro-2025__12-2inwifi12-512gbpapermatte__x'] }, compares: [], auto: true }],
+    mains: [{ id: 'seed-tab-1', main: { modelId: 'own-huawei-matepad-pro-2025', romram: '12.2" 12+512GB PaperMatte', skuIds: ['own-huawei-matepad-pro-2025__12-2inwifi12-512gbpapermatte__x'] }, compares: [], auto: true }],
     platform,
     granularity: 'week', adaptive: false, rangeStart: '202619', rangeEnd: '202619',
     currency: 'usd', priceTypes: { discounted: true, rrp: false }, agg: 'avg',
@@ -113,11 +113,11 @@ function openActionOf(card: { actions?: AgentCardAction[] }, label: string): Age
 }
 
 describe('t428u R7-M1 · 同口径 actions.set 店铺级提交原样落地（2026-11-14 店铺级恢复）', () => {
-  it('总览级联形提交 {shopIds:[RU:ozon:3P]}：state 即时店铺级保留、无展开说明、URL/存储带 shop', async () => {
+  it('总览级联形提交 {shopIds:[RU:ozon]}：state 即时店铺级保留、无展开说明、URL/存储带 shop', async () => {
     const handle = renderFilters();
     act(() => { handle.actions().set({ platform: OZON_3P_SHOP }); });
     expect(handle.state().platform).toEqual(OZON_3P_SHOP);
-    expect(handle.state().platform!.shopIds).toEqual(['RU:ozon:3P']);
+    expect(handle.state().platform!.shopIds).toEqual(['RU:ozon']);
     // 合法店铺级不产生归一说明（展开政策退役），页内无条幅
     expect(handle.state().platformScopeNotice ?? null).toBeNull();
     expect(screen.queryByRole('status')).toBeNull();
@@ -132,10 +132,10 @@ describe('t428u R7-M1 · 同口径 actions.set 店铺级提交原样落地（202
 
   it('混合/多店铺输入原样保留（不去重不展开，并集语义由渠道层承担）', () => {
     const handle = renderFilters();
-    act(() => { handle.actions().set({ platform: { platforms: [], shopIds: ['RU:ozon:1P', 'RU:ozon:3P'], seller: null } }); });
-    expect(handle.state().platform).toEqual({ platforms: [], shopIds: ['RU:ozon:1P', 'RU:ozon:3P'], seller: null });
-    act(() => { handle.actions().set({ platform: { platforms: ['DNS'], shopIds: ['RU:ozon:3P', 'RU:dns:独立站'], seller: null } }); });
-    expect(handle.state().platform).toEqual({ platforms: ['DNS'], shopIds: ['RU:ozon:3P', 'RU:dns:独立站'], seller: null });
+    act(() => { handle.actions().set({ platform: { platforms: [], shopIds: ['RU:ozon', 'RU:ozon'], seller: null } }); });
+    expect(handle.state().platform).toEqual({ platforms: [], shopIds: ['RU:ozon', 'RU:ozon'], seller: null });
+    act(() => { handle.actions().set({ platform: { platforms: ['DNS'], shopIds: ['RU:ozon', 'RU:dns'], seller: null } }); });
+    expect(handle.state().platform).toEqual({ platforms: ['DNS'], shopIds: ['RU:ozon', 'RU:dns'], seller: null });
     expect(handle.state().platformScopeNotice ?? null).toBeNull();
   });
 
@@ -151,13 +151,13 @@ describe('t428u R7-M1 · 同口径 actions.set 店铺级提交原样落地（202
 });
 
 describe('t428u R7-M1 · v12 旧持久化：原始完整输入直达共享归一（不再有损前置）', () => {
-  it('DNS + 外国店铺（AE:noon:3P）在 RU：丢弃非法店铺保留 DNS → 实际 DNS 336（不是回落 auto 的 OZON 333）', async () => {
-    seedV12Storage({ platforms: ['DNS'], shopIds: ['AE:noon:3P'], seller: null });
+  it('DNS + 外国店铺（AE:noon）在 RU：丢弃非法店铺保留 DNS → 实际 DNS 336（不是回落 auto 的 OZON 333）', async () => {
+    seedV12Storage({ platforms: ['DNS'], shopIds: ['AE:noon'], seller: null });
     const handle = renderFilters();
     expect(handle.state().platform).toEqual({ platforms: ['DNS'], shopIds: [], seller: null });
     const notice = handle.state().platformScopeNotice;
     expect(notice).toBeTruthy();
-    expect(notice!.note).toContain('NOON 3P');
+    expect(notice!.note).toContain('NOON');
     expect(notice!.note).toContain('没有渠道');
     expect(notice!.note).toContain('DNS');
     expect(screen.getByRole('status').textContent).toContain('没有渠道');
@@ -170,29 +170,29 @@ describe('t428u R7-M1 · v12 旧持久化：原始完整输入直达共享归一
     expect(row![3]).toBe('DNS');
   });
 
-  it('DNS + 合法店铺（RU:ozon:3P）：并集原样保留（DNS 平台 + OZON 店铺），state/URL/重载稳定', async () => {
-    seedV12Storage({ platforms: ['DNS'], shopIds: ['RU:ozon:3P'], seller: null });
+  it('DNS + 合法店铺（RU:ozon）：并集原样保留（DNS 平台 + OZON 店铺），state/URL/重载稳定', async () => {
+    seedV12Storage({ platforms: ['DNS'], shopIds: ['RU:ozon'], seller: null });
     const handle = renderFilters();
-    expect(handle.state().platform).toEqual({ platforms: ['DNS'], shopIds: ['RU:ozon:3P'], seller: null });
+    expect(handle.state().platform).toEqual({ platforms: ['DNS'], shopIds: ['RU:ozon'], seller: null });
     expect(handle.state().platformScopeNotice ?? null).toBeNull();
     await waitFor(() => {
       expect(window.location.search).toContain('plat=DNS');
       expect(window.location.search).toContain('shop=');
     });
     const persisted = JSON.parse(localStorage.getItem('LPL3.filters') ?? '{}');
-    expect(persisted.platform).toEqual({ platforms: ['DNS'], shopIds: ['RU:ozon:3P'], seller: null });
+    expect(persisted.platform).toEqual({ platforms: ['DNS'], shopIds: ['RU:ozon'], seller: null });
     // 重载（同浏览器再次挂载 Provider，读已归一的持久化 + plat/shop 链接同值）——口径稳定
     cleanup();
     const reloaded = renderFilters();
     expect(reloaded.state().platform!.platforms).toEqual(['DNS']);
-    expect(reloaded.state().platform!.shopIds).toEqual(['RU:ozon:3P']);
+    expect(reloaded.state().platform!.shopIds).toEqual(['RU:ozon']);
     expect(reloaded.state().platformScopeNotice ?? null).toBeNull();
     await waitFor(() => {
       expect(window.location.search).toContain('shop=');
     });
   });
 
-  it('纯合法 3P 店铺（RU:ozon:3P）：启动即店铺级保留 + 无展开说明', () => {
+  it('纯合法 3P 店铺（RU:ozon）：启动即店铺级保留 + 无展开说明', () => {
     seedV12Storage(OZON_3P_SHOP);
     const handle = renderFilters();
     expect(handle.state().platform).toEqual(OZON_3P_SHOP);
@@ -211,7 +211,7 @@ describe('t428u R7-M1 · v12 旧持久化：原始完整输入直达共享归一
     currentState = null; currentActions = null;
     // 隔离：上一渲染的 URL 写入（plat=OZON）会以「链接 > 持久化」覆写本场景的存储载荷
     window.history.replaceState(null, '', '/?p=dashboard');
-    seedV12Storage({ platforms: ['NOON'], shopIds: ['AE:noon:3P'], seller: null });
+    seedV12Storage({ platforms: ['NOON'], shopIds: ['AE:noon'], seller: null });
     const handle2 = renderFilters();
     expect(handle2.state().platform).toBeNull();
     const notice2 = handle2.state().platformScopeNotice;
@@ -245,42 +245,7 @@ describe('t428u R7-M1 · 纯 3P legacy 载荷的四类结果卡：店铺级严�
     return state;
   }
 
-  it('趋势图卡 + 最新价格摘要：最新价 395（严格 3P）/ 口径 OZON 3P，open 补丁带店铺', async () => {
-    const state = pure3PLoadedState();
-    const response = await runAgent('价格趋势', buildAgentContext('dashboard', state, []));
-    const chart = response.cards.find((item) => item.kind === 'chart') as ChartResultCard;
-    const table = response.cards.find((item) => item.kind === 'table') as TableResultCard;
-    expect(chart).toBeDefined();
-    expect(table).toBeDefined();
-    expect(chart.note).not.toContain('稳定版仅支持平台级');
-    expect(table.boundaries?.some((line) => line.includes('稳定版仅支持平台级')) ?? false).toBe(false);
-    const row = novaSummaryRow(table);
-    expect(row![1]).toBe('395');
-    expect(row![3]).toBe('OZON 3P');
-    const chartPatch = openActionOf(chart, '回看板定位').target!.filterPatch!;
-    const tablePatch = openActionOf(table, '回看板下钻').target!.filterPatch!;
-    expect(chartPatch.platform).toEqual(OZON_3P_SHOP);
-    expect(tablePatch.platform).toEqual(OZON_3P_SHOP);
-  });
 
-  it('价格优势卡：W202619 我司平板 1047（严格 3P，非平台级 1025），补丁带店铺级 shopIds', async () => {
-    // matrix-only（2026-11-10）：优势卡证人改用平板载荷（nova 14 无矩阵对比位，
-    // 优势恒 0 行）；「店铺级严格取价 + 店铺级补丁」的语义不变。
-    seedV12StorageTablet(OZON_3P_SHOP);
-    renderFilters();
-    const state = currentState!;
-    expect(state.platform).toEqual(OZON_3P_SHOP);
-    expect(state.platformScopeNotice ?? null).toBeNull();
-    const response = await runAgent('价格优势', buildAgentContext('dashboard', state, []));
-    const card = response.cards.find((item) => item.kind === 'price_advantage') as PriceAdvantageResultCard;
-    expect(card).toBeDefined();
-    expect(card.boundaries?.some((line) => line.includes('稳定版仅支持平台级')) ?? false).toBe(false);
-    const w19 = card.rows.filter((row) => row.weekId === '202619' && row.ownModelId === 'own-huawei-matepad-pro-2025');
-    expect(w19.length).toBeGreaterThan(0);
-    for (const row of w19) expect(row.ownPrice).toBe(1047);
-    const patch = openActionOf(card, '回看价格走势').target!.filterPatch!;
-    expect(patch.platform).toEqual(OZON_3P_SHOP);
-  });
 
   it('平台比较卡（最新有价周平台比较）：无展开说明噪音', async () => {
     const state = pure3PLoadedState();
@@ -299,7 +264,7 @@ describe('t428u R7-M1 · 纯 3P legacy 载荷的四类结果卡：店铺级严�
       type: 'price-change',
       brand: 'HUAWEI',
       modelName: 'nova 14',
-      romram: '12+256 GB',
+      romram: '12+256GB',
       weekLabel: '2026-W19',
       weekId: '202619',
       price: 333,
@@ -413,16 +378,16 @@ describe('t428u R7-M1 · 稳定版 URL：多平台不取一、店铺级恢复后
     expect(multi.filters.platform).toEqual({ platforms: ['DNS', 'OZON'], shopIds: [] });
     // plat=DNS ≠ 店铺归属平台（OZON）→ 混合并集 {DNS 平台 + OZON 店铺} 原样保留；
     // plat= 恰为店铺归属平台时按纯店铺级归一（不放大成整平台口径）
-    const withShop = withWindowSearch('?c=RU&plat=DNS&shop=RU:ozon:3P', () => readUrlOverrides());
-    expect(withShop.filters.platform).toEqual({ platforms: ['DNS'], shopIds: ['RU:ozon:3P'], seller: null });
-    const pureShop = withWindowSearch('?c=RU&plat=OZON&shop=RU:ozon:3P', () => readUrlOverrides());
-    expect(pureShop.filters.platform).toEqual({ platforms: [], shopIds: ['RU:ozon:3P'], seller: null });
+    const withShop = withWindowSearch('?c=RU&plat=DNS&shop=RU:ozon', () => readUrlOverrides());
+    expect(withShop.filters.platform).toEqual({ platforms: ['DNS'], shopIds: ['RU:ozon'], seller: null });
+    const pureShop = withWindowSearch('?c=RU&plat=OZON&shop=RU:ozon', () => readUrlOverrides());
+    expect(pureShop.filters.platform).toEqual({ platforms: [], shopIds: ['RU:ozon'], seller: null });
   });
 
   it('platformUrlParamsOf：多平台全量序列化；店铺级写 plat+shop', () => {
     expect(platformUrlParamsOf({ platforms: ['DNS', 'OZON'], shopIds: [], seller: null }).plat).toBe('DNS,OZON');
     expect(platformUrlParamsOf(OZON_PLATFORM)).toEqual({ plat: 'OZON', shop: null, seller: null, ctype: null });
-    expect(platformUrlParamsOf(OZON_3P_SHOP)).toEqual({ plat: 'OZON', shop: 'RU:ozon:3P', seller: null, ctype: null });
+    expect(platformUrlParamsOf(OZON_3P_SHOP)).toEqual({ plat: 'OZON', shop: 'RU:ozon', seller: null, ctype: null });
     expect(platformUrlParamsOf(null)).toEqual({ plat: null, shop: null, seller: null, ctype: null });
   });
 
@@ -438,7 +403,7 @@ describe('t428u R7-M1 · 稳定版 URL：多平台不取一、店铺级恢复后
   });
 
   it('URL 店铺级（shop=）→ Provider 落地 → 再序列化往返带 shop', async () => {
-    window.history.replaceState(null, '', '/?p=dashboard&c=RU&shop=RU:ozon:3P&rs=202619&re=202619');
+    window.history.replaceState(null, '', '/?p=dashboard&c=RU&shop=RU:ozon&rs=202619&re=202619');
     const handle = renderFilters();
     expect(handle.state().platform).toEqual(OZON_3P_SHOP);
     expect(handle.state().platformScopeNotice ?? null).toBeNull();

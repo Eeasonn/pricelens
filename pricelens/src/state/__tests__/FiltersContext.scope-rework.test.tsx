@@ -59,9 +59,9 @@ afterEach(cleanup);
 /** 数据事实（dim_product）：Mate X6 12+512GB 仅 ES/FR/IT/RU/TR，ID 只有 16+512GB；
  *  nova 14 Pro 12+512GB 在 DE 与 RU 均在售；DE/ID 无 default_own_models，默认主品
  *  = 该国首个我司手机型号（DE = nova 14 Pro 走兜底，ID = Mate X7 默认矩阵显式声明）。 */
-const MATE_X6_RU: ProductSelection = { modelId: 'own-huawei-mate-x6', romram: '12+512 GB', skuIds: ['own-huawei-mate-x6__12-512gb__black'] };
-const MATE_X6_ID: ProductSelection = { modelId: 'own-huawei-mate-x6', romram: '16+512 GB', skuIds: ['own-huawei-mate-x6__16-512gb__black'] };
-const NOVA_14_PRO: ProductSelection = { modelId: 'own-huawei-nova-14-pro', romram: '12+512 GB', skuIds: ['own-huawei-nova-14-pro__12-512gb__black'] };
+const MATE_X6_RU: ProductSelection = { modelId: 'own-huawei-mate-x6', romram: '12+512GB', skuIds: ['own-huawei-mate-x6__12-512gb__x'] };
+const MATE_X6_ID: ProductSelection = { modelId: 'own-huawei-mate-x6', romram: '16+512GB', skuIds: ['own-huawei-mate-x6__16-512gb__x'] };
+const NOVA_14_PRO: ProductSelection = { modelId: 'own-huawei-nova-14-pro', romram: '12+512GB', skuIds: ['own-huawei-nova-14-pro__12-512gb__x'] };
 
 function mateX6RuCard(auto = false): MainProduct {
   return { id: 'card-ru-mate-x6', main: MATE_X6_RU, compares: [], auto };
@@ -145,21 +145,9 @@ describe('t428u R3 M1a · 系列键解析与 URL 非法配置映射', () => {
   });
 });
 
-describe('南非分期期数与主分析产品联动', () => {
-  it('切到当前没有价格的期数时移除无效主品，避免留下空图（2026-11-10 新册全量换：ZA 默认主品 = Mate 80 Pro，仅 36 期有价）', () => {
-    const handle = renderFilters();
-    act(() => handle.actions().set({ countryCode: 'ZA' }));
-    expect(handle.state().countryCode).toBe('ZA');
-    expect(handle.state().mains[0]?.main?.modelId).toBe('own-huawei-mate-80-pro');
 
-    act(() => handle.actions().set({ financingType: 'installment', financingTerms: [36] }));
-    expect(handle.state().mains[0]?.main?.modelId).toBe('own-huawei-mate-80-pro');
-
-    // 2026-11-11 Eason（BUG 修复）：切期数不再清空已选产品——口径无数据时保留选卡
-    act(() => handle.actions().set({ financingType: 'installment', financingTerms: [24] }));
-    expect(handle.state().mains[0]?.main?.modelId).toBe('own-huawei-mate-80-pro');
-  });
-});
+/** DE 手机默认主品：国家默认平台表该格置空 → 规则 C（该国我司成交价中位最高的型号） */
+const DE_DEFAULT_PHONE = 'own-huawei-pura-80-ultra';
 
 describe('t428u R3 M1b · 普通 UI 换国（补丁不带 mains）', () => {
   it('RU Mate X6 → DE 落默认 nova 14 Pro → RU 还原 Mate X6 12+512 会话快照', () => {
@@ -170,7 +158,7 @@ describe('t428u R3 M1b · 普通 UI 换国（补丁不带 mains）', () => {
     act(() => actions().set({ countryCode: 'DE' }));
     expect(state().countryCode).toBe('DE');
     // 继承的 RU 主品不得冒充显式口径：DE 落目标国默认主品（原设计）
-    expect(state().mains[0].main?.modelId).toBe('own-huawei-nova-14-pro');
+    expect(state().mains[0].main?.modelId).toBe(DE_DEFAULT_PHONE);
     expect(selectionValidFor(state().mains[0].main!, 'DE', 'phone')).toBe(true);
     expect(readSnapshot('RU')?.mains[0].main).toEqual(MATE_X6_RU);
 
@@ -198,7 +186,7 @@ describe('t428u R3 M1b · 普通 UI 换国（补丁不带 mains）', () => {
     // 先普通切到 DE，再手工污染 RU 快照：型号在 RU 有、SKU 行不存在
     act(() => actions().set({ countryCode: 'DE' }));
     sessionStorage.setItem(snapKey('RU'), JSON.stringify({
-      mains: [{ id: 'card-bad-sku', main: { modelId: 'own-huawei-mate-x6', romram: '12+512 GB', skuIds: ['own-huawei-mate-x6__12-512gb__nonexistent'] }, compares: [], auto: false }],
+      mains: [{ id: 'card-bad-sku', main: { modelId: 'own-huawei-mate-x6', romram: '12+512GB', skuIds: ['own-huawei-mate-x6__12-512gb__nonexistent'] }, compares: [], auto: false }],
     }));
     act(() => actions().set({ countryCode: 'RU' }));
     expect(state().countryCode).toBe('RU');
@@ -248,7 +236,7 @@ describe('t428u R3 M1a · 显式 mains 跨国（Agent filterPatch 口径）', ()
     const { state, actions } = renderFilters();
     act(() => actions().set({
       countryCode: 'ID',
-      mains: [{ id: 'card-absent', main: { modelId: 'own-huawei-pura-999', romram: '12+256 GB', skuIds: ['own-huawei-pura-999__12-256gb__black'] }, compares: [], auto: false }],
+      mains: [{ id: 'card-absent', main: { modelId: 'own-huawei-pura-999', romram: '12+256GB', skuIds: ['own-huawei-pura-999__12-256gb__black'] }, compares: [], auto: false }],
     }));
     expect(state().countryCode).toBe('ID');
     expect(state().mains[0].main?.modelId).toBe('own-huawei-mate-x7');
@@ -260,24 +248,24 @@ describe('t428u R3 M1a · 显式 mains 跨国（Agent filterPatch 口径）', ()
 // t428u Round 4（四轮返修）：m1 换国优先级、S1 逐 SKU 合法化/去重、
 // S2 快照对比区校验封顶、S3/S4 显式 mains 键语义与 undefined 防御。
 // ============================================================
-const IPHONE_17_RU: ProductSelection = { modelId: 'cmp-apple-iphone-17', romram: '8+256 GB', skuIds: ['cmp-apple-iphone-17__8-256gb__black'] };
-const IPHONE_17_512_RU: ProductSelection = { modelId: 'cmp-apple-iphone-17', romram: '8+512 GB', skuIds: ['cmp-apple-iphone-17__8-512gb__black'] };
-const IPHONE_14_ZA_ONLY: ProductSelection = { modelId: 'cmp-apple-iphone-14', romram: '4+256 GB', skuIds: ['cmp-apple-iphone-14__4-256gb__midnight'] };
-const IPHONE_16_MX: ProductSelection = { modelId: 'cmp-apple-iphone-16', romram: '128 GB', skuIds: ['cmp-apple-iphone-16__128gb__black'] };
+const IPHONE_17_RU: ProductSelection = { modelId: 'cmp-apple-iphone-17', romram: '8+256GB', skuIds: ['cmp-apple-iphone-17__8-256gb__x'] };
+const IPHONE_17_512_RU: ProductSelection = { modelId: 'cmp-apple-iphone-17', romram: '8+512GB', skuIds: ['cmp-apple-iphone-17__8-512gb__x'] };
+const IPHONE_14_ZA_ONLY: ProductSelection = { modelId: 'cmp-apple-iphone-14', romram: '4+256GB', skuIds: ['cmp-apple-iphone-14__4-256gb__x'] };
+const IPHONE_16_MX: ProductSelection = { modelId: 'cmp-apple-iphone-16', romram: '128GB', skuIds: ['cmp-apple-iphone-16__128gb__x'] };
 
 describe('t428u R4 m1 · 普通换国优先级（快照 → 同型号映射 → 默认）', () => {
   it('RU Mate X6 → DE（同型号缺席）落 DE 默认 nova 14 Pro → RU 还原原 Mate X6 12+512 快照，快照不被 DE 继承主品覆写', () => {
     const { state, actions } = renderFilters();
     act(() => actions().setMains([mateX6RuCard()]));
     act(() => actions().set({ countryCode: 'DE' }));
-    expect(state().mains[0].main?.modelId).toBe('own-huawei-nova-14-pro');
+    expect(state().mains[0].main?.modelId).toBe(DE_DEFAULT_PHONE);
     // 离开 RU 时保存的快照必须是原 Mate X6 12+512，不能被 DE 的默认主品覆盖
     expect(readSnapshot('RU')?.mains[0].main).toEqual(MATE_X6_RU);
     act(() => actions().set({ countryCode: 'RU' }));
     expect(state().mains[0].main).toEqual(MATE_X6_RU);
     // 回 RU 后快照仍是原选择（DE→RU 的离建快照写的是 DE 键，不碰 RU）
     expect(readSnapshot('RU')?.mains[0].main).toEqual(MATE_X6_RU);
-    expect(readSnapshot('DE')?.mains[0].main?.modelId).toBe('own-huawei-nova-14-pro');
+    expect(readSnapshot('DE')?.mains[0].main?.modelId).toBe(DE_DEFAULT_PHONE);
   });
 
   it('目标国已有合法快照时快照优先于同型号映射（优先级 1 > 2）', () => {
@@ -293,25 +281,24 @@ describe('t428u R4 m1 · 普通换国优先级（快照 → 同型号映射 → 
 });
 
 describe('t428u R4 S1 · 多 SKU 勾选组逐个校验与 selKey 去重', () => {
-  it('多 SKU 含非法成员：合法子集保留（任一合法不得让非法 SKU 混入）；AE 无白色 → 只剩黑色', () => {
-    const sel: ProductSelection = { modelId: 'own-huawei-nova-14-pro', romram: '12+512 GB', skuIds: ['own-huawei-nova-14-pro__12-512gb__black', 'own-huawei-nova-14-pro__12-512gb__white', 'bogus-sku-id'] };
+  it('多 SKU 含非法成员：合法子集保留（任一合法不得让非法 SKU 混入）', () => {
+    // 2026-12-01：同配置多 SKU 只因次要配置不同（9 表数据）——用含非法成员的勾选组钉住「只保留合法子集」
+    const sel: ProductSelection = { modelId: 'own-huawei-nova-14-pro', romram: '12+512GB', skuIds: ['own-huawei-nova-14-pro__12-512gb__x', 'bogus-sku-id'] };
     const legal = remapSelectionForCountry(sel, 'RU', 'phone');
-    expect(legal?.skuIds).toEqual(['own-huawei-nova-14-pro__12-512gb__black', 'own-huawei-nova-14-pro__12-512gb__white']);
-    const aeLegal = remapSelectionForCountry(sel, 'AE', 'phone');
-    expect(aeLegal?.skuIds).toEqual(['own-huawei-nova-14-pro__12-512gb__black']);
+    expect(legal?.skuIds).toEqual(['own-huawei-nova-14-pro__12-512gb__x']);
   });
 
   it('非空 SKU 全部非法但配置在该国存在：配置不漂移，配置内换合法 SKU；维表外型号 = null', () => {
-    const absent: ProductSelection = { modelId: 'own-huawei-pura-999', romram: '12+256 GB', skuIds: ['nope-1', 'nope-2'] };
+    const absent: ProductSelection = { modelId: 'own-huawei-pura-999', romram: '12+256GB', skuIds: ['nope-1', 'nope-2'] };
     expect(remapSelectionForCountry(absent, 'RU', 'phone')).toBeNull();
-    const bogus = { modelId: 'own-huawei-mate-x6', romram: '12+512 GB', skuIds: ['nope-1', 'nope-2'] } as ProductSelection;
+    const bogus = { modelId: 'own-huawei-mate-x6', romram: '12+512GB', skuIds: ['nope-1', 'nope-2'] } as ProductSelection;
     const fixed = remapSelectionForCountry(bogus, 'RU', 'phone');
-    expect(fixed?.romram).toBe('12+512 GB');
-    expect(fixed?.skuIds).toEqual(['own-huawei-mate-x6__12-512gb__black']);
+    expect(fixed?.romram).toBe('12+512GB');
+    expect(fixed?.skuIds).toEqual(['own-huawei-mate-x6__12-512gb__x']);
   });
 
   it('空 SKU 数组 = 整配置口径原样保留（合法语义不破坏）；型号缺席 = null', () => {
-    const whole: ProductSelection = { modelId: 'own-huawei-mate-x6', romram: '16+512 GB', skuIds: [] };
+    const whole: ProductSelection = { modelId: 'own-huawei-mate-x6', romram: '16+512GB', skuIds: [] };
     expect(remapSelectionForCountry(whole, 'ID', 'phone')).toEqual(whole);
     expect(remapSelectionForCountry(whole, 'DE', 'phone')).toBeNull();
   });
@@ -389,10 +376,10 @@ describe('t428u R4 S3/S4 · 显式 mains 键语义与 undefined 防御', () => {
     act(() => actions().set({ countryCode: 'ID', mains: [novaCard()] }));
     expect(state().mains[0].main?.modelId).toBe('own-huawei-nova-14-pro');
     act(() => actions().set({
-      mains: [{ id: 'card-illegal', main: { modelId: 'own-huawei-mate-x6', romram: '12+512 GB', skuIds: ['own-huawei-mate-x6__12-512gb__black', 'bogus'] }, compares: [], auto: false }],
+      mains: [{ id: 'card-illegal', main: { modelId: 'own-huawei-mate-x6', romram: '12+512GB', skuIds: ['own-huawei-mate-x6__12-512gb__x', 'bogus'] }, compares: [], auto: false }],
     }));
-    expect(state().mains[0].main?.romram).toBe('16+512 GB');
-    expect(state().mains[0].main?.skuIds).toEqual(['own-huawei-mate-x6__16-512gb__black']);
+    expect(state().mains[0].main?.romram).toBe('16+512GB');
+    expect(state().mains[0].main?.skuIds).toEqual(['own-huawei-mate-x6__16-512gb__x']);
     expect(selectionValidFor(state().mains[0].main!, 'ID', 'phone')).toBe(true);
   });
 
@@ -414,7 +401,7 @@ describe('t428u R4 S3/S4 · 显式 mains 键语义与 undefined 防御', () => {
 // ============================================================
 describe('t428u R5-M1 · 目标国可落地平台归一化（换国 / 同国补丁 / 回看落地）', () => {
   const NOON_AE: NonNullable<FiltersState['platform']> = { platforms: ['NOON'], shopIds: [], seller: null };
-  const OZON_RU_SHOP: NonNullable<FiltersState['platform']> = { platforms: [], shopIds: ['RU:ozon:1P'], seller: null };
+  const OZON_RU_SHOP: NonNullable<FiltersState['platform']> = { platforms: [], shopIds: ['RU:ozon'], seller: null };
 
   it('普通 UI 换国：RU+OZON 店铺级勾选切 DE（无 OZON）→ 平台回落默认电渠 null', () => {
     const { state, actions } = renderFilters();
@@ -466,7 +453,7 @@ describe('坏值与 undefined 字段防御（并入自原迭代线孪生）', ()
     const { state, actions } = renderFilters();
     act(() => actions().set({ countryCode: 'ID' }));
     act(() => actions().set({
-      mains: [{ id: 'card-absent-same-scope', main: { modelId: 'own-huawei-pura-999', romram: '12+256 GB', skuIds: ['own-huawei-pura-999__12-256gb__black'] }, compares: [], auto: false }],
+      mains: [{ id: 'card-absent-same-scope', main: { modelId: 'own-huawei-pura-999', romram: '12+256GB', skuIds: ['own-huawei-pura-999__12-256gb__black'] }, compares: [], auto: false }],
     }));
     expect(state().mains[0].main?.modelId).toBe('own-huawei-mate-x7');
     expect(selectionValidFor(state().mains[0].main!, 'ID', 'phone')).toBe(true);
@@ -484,10 +471,10 @@ describe('坏值与 undefined 字段防御（并入自原迭代线孪生）', ()
 describe('快照恢复对比区不按条数截断（并入自原迭代线孪生）', () => {
   it('单卡 4 条合法 RU compares 恢复后全部保留，不再截到 3 条', () => {
     const fourCompares: ProductSelection[] = [
-      { modelId: 'cmp-apple-iphone-16', romram: '128 GB', skuIds: ['cmp-apple-iphone-16__128gb__black'] },
-      { modelId: 'cmp-apple-iphone-16-plus', romram: '128 GB', skuIds: ['cmp-apple-iphone-16-plus__128gb__black'] },
-      { modelId: 'cmp-apple-iphone-16-pro', romram: '128 GB', skuIds: ['cmp-apple-iphone-16-pro__128gb__black'] },
-      { modelId: 'cmp-apple-iphone-16-pro-max', romram: '12+256 GB', skuIds: ['cmp-apple-iphone-16-pro-max__12-256gb__white'] },
+      { modelId: 'cmp-apple-iphone-16', romram: '128GB', skuIds: ['cmp-apple-iphone-16__128gb__x'] },
+      { modelId: 'cmp-apple-iphone-16-plus', romram: '128GB', skuIds: ['cmp-apple-iphone-16-plus__128gb__x'] },
+      { modelId: 'cmp-apple-iphone-16-pro', romram: '128GB', skuIds: ['cmp-apple-iphone-16-pro__128gb__x'] },
+      { modelId: 'cmp-apple-iphone-16-pro-max', romram: '12+256GB', skuIds: ['cmp-apple-iphone-16-pro-max__12-256gb__x'] },
     ];
     const { state, actions } = renderFilters();
     act(() => actions().set({ countryCode: 'DE' }));

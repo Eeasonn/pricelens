@@ -5,7 +5,7 @@
 // 与档位选项（该国该产业实际存在的档位，阶梯序高→低）。
 // ============================================================
 import { describe, expect, it } from 'vitest';
-import { dimProduct, factPriceMonthly } from '../../../data';
+import { dimProduct } from '../../../data';
 import { tierOrderOf, tierOf } from '../../../dataModel/aggregate';
 import {
   buildProductTree,
@@ -26,16 +26,16 @@ import {
 
 describe('parseCapacity / compareRomram（配置容量数值排序）', () => {
   it('GB/TB 解析：1TB = 1024、单数字按 ROM、无数字落 [0,0]', () => {
-    expect(parseCapacity('12+256 GB')).toEqual([12, 256]);
-    expect(parseCapacity('16+1 TB')).toEqual([16, 1024]);
-    expect(parseCapacity('256 GB')).toEqual([0, 256]);
+    expect(parseCapacity('12+256GB')).toEqual([12, 256]);
+    expect(parseCapacity('16+1TB')).toEqual([16, 1024]);
+    expect(parseCapacity('256GB')).toEqual([0, 256]);
     expect(parseCapacity('46mm GPS')).toEqual([0, 0]);
   });
 
   it('容量升序：ROM 主序、RAM 次序、TB 跨单位可比', () => {
-    const list = ['1TB', '12+512 GB', '12+256 GB', '16+512 GB', '16+1 TB', '256 GB'];
+    const list = ['1TB', '12+512GB', '12+256GB', '16+512GB', '16+1TB', '256GB'];
     const sorted = [...list].sort(compareRomram);
-    expect(sorted).toEqual(['256 GB', '12+256 GB', '12+512 GB', '16+512 GB', '1TB', '16+1 TB']);
+    expect(sorted).toEqual(['256GB', '12+256GB', '12+512GB', '16+512GB', '1TB', '16+1TB']);
   });
 });
 
@@ -81,10 +81,11 @@ describe('buildProductTree（统一产品树）', () => {
       tree.find((b) => b.key === brand)!.series.map((s) => s.title);
     expect(seriesOf('SAMSUNG')).toEqual(expect.arrayContaining(['Galaxy S', 'Galaxy A', 'Galaxy Z']));
     expect(seriesOf('SAMSUNG')).not.toEqual(expect.arrayContaining([expect.stringMatching(/^Galaxy S\d/)]));
-    expect(seriesOf('HONOR')).toEqual(expect.arrayContaining(['HONOR Magic', 'HONOR X', 'HONOR 数字系列']));
-    expect(seriesOf('XIAOMI')).toEqual(expect.arrayContaining(['Redmi Note', 'Redmi 数字系列', 'Xiaomi 数字系列']));
-    expect(seriesOf('XIAOMI')).not.toEqual(expect.arrayContaining([expect.stringMatching(/^Redmi Note \d/)]));
-    // 折叠并入产品线：Galaxy Z 同收 Flip+Fold、HONOR Magic 同收 Magic V 折叠
+    // 2026-12-01：系列名取产品树表的系列列（清洗时定稿）
+    expect(seriesOf('HONOR')).toEqual(expect.arrayContaining(['Magic系列', 'X系列', '数字系列']));
+    expect(seriesOf('XIAOMI')).toEqual(expect.arrayContaining(['REDMI Note系列', 'REDMI 数字系列', '数字系列']));
+    expect(seriesOf('XIAOMI')).not.toEqual(expect.arrayContaining([expect.stringMatching(/^REDMI Note \d/)]));
+    // 折叠并入产品线：Galaxy Z 同收 Flip+Fold
     const z = tree.find((b) => b.key === 'SAMSUNG')!.series.find((s) => s.title === 'Galaxy Z')!;
     expect(z.models.some((m) => /Flip/i.test(m.label))).toBe(true);
     expect(z.models.some((m) => /Fold/i.test(m.label))).toBe(true);
@@ -120,36 +121,7 @@ describe('buildProductTree（统一产品树）', () => {
     expect(lone.length).toBeGreaterThan(0);
   });
 
-  it('南非只展示有小册子月度价（任一付费口径/期数）的产品，不放行旧目录空产品（2026-11-11 先付/后付+48 期：Mate 80 Pro / nova 15 Max 新册有分期价，进入名录）', () => {
-    const zaTree = buildProductTree('phone', 'ZA');
-    const zaModels = zaTree.flatMap((b) => b.series).flatMap((s) => s.models);
-    const zaModelNames = zaModels.map((m) => m.label);
-    expect(zaModelNames).toContain('Mate XT');
-    expect(zaModelNames).toContain('Mate 80 Pro'); // 新册含其 24/36 期分期价
-    expect(zaModelNames).toContain('nova 15 Max');
 
-    const pricedSkuIds = new Set(
-      factPriceMonthly
-        .filter((row) => row.price_local != null && row.sku_id != null
-          && (row.price_type === 'prepaid'
-            || (row.price_type === 'installment' && (row.term_months === 24 || row.term_months === 36 || row.term_months === 48))))
-        .map((row) => row.sku_id as string),
-    );
-    const zaSkuIds = zaModels.flatMap((m) => m.romrams).flatMap((r) => r.colors).map((c) => c.skuId);
-    expect(zaSkuIds.length).toBeGreaterThan(0);
-    // 不变量：树上每个 ZA SKU 都有 24/36 期月度价（不放行旧目录空产品）
-    expect(zaSkuIds.every((skuId) => pricedSkuIds.has(skuId))).toBe(true);
-  });
-
-  it('南非已选分期期数也参与筛选：24 期不展示仅有 36 期的 Mate XT', () => {
-    const za24Models = buildProductTree('phone', 'ZA', 'installment', [24]).flatMap((b) => b.series).flatMap((s) => s.models);
-    const za36Models = buildProductTree('phone', 'ZA', 'installment', [36]).flatMap((b) => b.series).flatMap((s) => s.models);
-    expect(za24Models.map((m) => m.label)).not.toContain('Mate XT');
-    expect(za36Models.map((m) => m.label)).toContain('Mate XT');
-    // 新册全量换后 A06 不再上架；24 期锚改用 iPhone 17（新册含其 24 期月供）
-    expect(za24Models.map((m) => m.label)).toContain('iPhone 17');
-    expect(za24Models.map((m) => m.label)).not.toContain('A06');
-  });
 });
 
 describe('searchProductTree（搜索剪枝）', () => {

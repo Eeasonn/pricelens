@@ -9,10 +9,8 @@ import CurrencyBox from './CurrencyBox';
 import ScopeFields from './ScopeFields';
 import TimeBox from './TimeBox';
 import GranularityBox from './GranularityBox';
-import MarketDataProfileControl from './MarketDataProfileControl';
 import ProductPickerFlyout from '../ProductPicker/ProductPickerModal';
 import { useFilters } from '../../state/FiltersContext';
-import { marketDataProfileOf } from '../../dataModel/marketProfile';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import { useChartContent } from '../../state/chartContent';
 import { usePage } from '../../state/PageContext';
@@ -293,8 +291,6 @@ export default function FilterBar({
    *  既有 `showPlatform={false}` 传参保留类型兼容 */
   showPlatform?: boolean;
 } = {}) {
-  const { state } = useFilters();
-  const marketProfile = marketDataProfileOf(state.countryCode);
   return (
     <div style={{ padding: `${space.md}px ${space.lg}px 0` }}>
       <ConfigProvider theme={filterBarTheme}>
@@ -316,34 +312,24 @@ export default function FilterBar({
                 于看板下方所有产品（每产品不可再单独选平台店铺）。定宽与原「平台 /
                 店铺」槽同宽，选择产品列弹性收缩，1280 视口仍单行。
                 渲染条件：各页恒渲染（2026-11-27 演进版退场：价格走势页全局平台化
-                是唯一口径，原「迭代版价格页保留每线平台模型不渲染」的通道分支删除），
-                仅市场数据档位锁定粒度时收起 */}
-            {!marketProfile.granularityLocked && (
-              <>
-                <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
-                <div style={{ flexShrink: 0, width: 188 }}><ChannelScopeBox /></div>
-              </>
-            )}
+                是唯一口径，原「迭代版价格页保留每线平台模型不渲染」的通道分支删除） */}
+            <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
+            <div style={{ flexShrink: 0, width: 188 }}><ChannelScopeBox /></div>
             <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
             <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
               <CurrencyBox />
             </div>
             {showTime && (
               <>
-                {!marketProfile.granularityLocked && (
-                  <>
-                    <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
-                    {/* 粒度常驻（2026-11-04 Eason）：币种右侧直接可切，时间簇收窄让位 */}
-                    <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
-                      <GranularityBox />
-                    </div>
-                    <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
-                  </>
-                )}
+                <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
+                {/* 粒度常驻（2026-11-04 Eason）：币种右侧直接可切，时间簇收窄让位 */}
+                <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+                  <GranularityBox />
+                </div>
+                <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
                 <TimeBox />
               </>
             )}
-            <MarketDataProfileControl />
           </div>
           {/* R7-M1：稳定版平台口径归一说明（店铺级展开/非法剔除的 provenance），
               有平台筛选的页面在筛选卡内常驻展示；迭代版不渲染 */}

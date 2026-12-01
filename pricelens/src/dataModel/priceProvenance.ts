@@ -1,16 +1,13 @@
 import { dimProduct, factPriceWeekly } from '../data';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
-import { marketDataProfileOf } from './marketProfile';
 import type { DataProvenance } from './provenance';
 import type { DataScope, DimProduct, FactPriceWeekly } from './types';
 
 export const weeklyPriceDataVersion = __PRICE_WEEKLY_DATA_VERSION__;
-export const monthlyPriceDataVersion = __PRICE_MONTHLY_DATA_VERSION__;
 
-export function priceDataVersionOf(scope: Pick<DataScope, 'countryCode'>): string {
-  return marketDataProfileOf(scope.countryCode).sourceKind === 'operator-booklet-monthly'
-    ? monthlyPriceDataVersion
-    : weeklyPriceDataVersion;
+/** 当前数据版本（全部国家同一份周度数据） */
+export function priceDataVersionOf(_scope: Pick<DataScope, 'countryCode'>): string {
+  return weeklyPriceDataVersion;
 }
 
 const weekLabel = (weekId: string): string => `${weekId.slice(0, 4)}-W${weekId.slice(4)}`;

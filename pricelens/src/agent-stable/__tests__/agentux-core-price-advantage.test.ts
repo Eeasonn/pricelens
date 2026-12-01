@@ -4,7 +4,7 @@ import { dimProduct } from '../../data';
 import { buildCards } from '../../state/mainSelection';
 import { buildAgentContext, runAgent } from '../core';
 import { calculatePriceAdvantage } from '../priceAdvantage';
-import { benchmarkSkuIdsFor } from '../../state/configStore';
+import { benchmarkSkuIdsFor } from '../../state/benchmark';
 import { getCurrentCountry, setCurrentCountry } from '../../state/currentScope';
 
 describe('agentux-core price advantage', () => {

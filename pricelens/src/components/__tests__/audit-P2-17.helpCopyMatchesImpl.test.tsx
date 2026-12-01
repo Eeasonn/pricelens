@@ -35,8 +35,10 @@ const helpText = (): string => document.body.textContent ?? "";
 describe('P2-17 · 口径说明与实现一致', () => {
   it('取价链：说明与 effectiveChannelIds 的实际结果一致——默认口径 = 国家默认平台的全部渠道', () => {
     render(<DataHelpModal open onClose={() => undefined} />);
-    // 两种真实情形都在：设了默认店铺覆盖 → 只取该店铺；没设 → 国家默认平台的全部渠道
-    expect(effectiveChannelIds('MX', null).length).toBeGreaterThan(1);
+    // 默认口径 = 国家默认平台的全部渠道（2026-12-01：渠道 = 国家 × 平台，一个平台一个渠道）
+    const mx = effectiveChannelIds('MX', null);
+    expect(mx.length).toBeGreaterThanOrEqual(1);
+    expect(new Set(mx.map((id) => id.split(':')[1])).size).toBe(1);
     const text = helpText();
     expect(text).toContain('默认平台');
     expect(text).toContain('全部渠道');

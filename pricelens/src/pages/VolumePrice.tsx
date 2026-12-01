@@ -118,7 +118,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Segmented } from 'antd';
 import { HolderOutlined } from '@ant-design/icons';
 import { useFilters } from '../state/FiltersContext';
-import { useConfigVersion } from '../state/configStore';
+import { useConfigVersion } from '../state/benchmark';
 import usePageViewState, { readPageViewState } from '../state/usePageViewState';
 import type { PlatformSelection } from '../state/filtersTypes';
 import ChartContentBar from '../components/ChartContentBar';
@@ -488,8 +488,6 @@ export default function VolumePrice() {
               endBucket: dataEnd,
               currency: state.currency,
               agg: state.agg,
-              financingType: state.financingType,
-        financingTerms: state.financingTerms,
               scope: { countryCode: cc, industry: state.industry },
             });
           } catch {
@@ -509,7 +507,7 @@ export default function VolumePrice() {
           series,
         };
       }),
-    [panelSpecs, cc, state.industry, state.granularity, dataStart, dataEnd, state.currency, state.agg, state.financingType, state.financingTerms, configVersion],
+    [panelSpecs, cc, state.industry, state.granularity, dataStart, dataEnd, state.currency, state.agg, configVersion],
   );
 
   // 时间自适应（2026-11-02 Eason 纠偏）：自动范围 = 顶部所选全部产品（各卡主品 +
@@ -533,14 +531,12 @@ export default function VolumePrice() {
         endBucket: dataEnd,
         currency: state.currency,
         agg: state.agg,
-        financingType: state.financingType,
-        financingTerms: state.financingTerms,
         scope: { countryCode: cc, industry: state.industry },
       });
     } catch {
       return [];
     }
-  }, [selMains, selCompares, state.granularity, dataStart, dataEnd, state.currency, state.agg, state.financingType, cc, state.industry, configVersion]);
+  }, [selMains, selCompares, state.granularity, dataStart, dataEnd, state.currency, state.agg, cc, state.industry, configVersion]);
   const span = useMemo(() => seriesSpanRange(selectionSeries), [selectionSeries]);
   // 2026-11-13 时间筛选单值化：跟随态默认窗口 = 所选产品跨度末端向前 N 桶
   // （周12/月6/季4），取代旧「自动全程跨度」；手动固定（拖块/单值选择器置
@@ -1229,11 +1225,7 @@ export default function VolumePrice() {
                           onCrosshairYMove={setCrossY}
                           crosshairIdx={hoverIdxs[p.idx] ?? null} // 时间列联动（同步 = 全面板同列）
                           onCrosshairMove={onHoverOf(p.idx)}
-                          emptyHint={p.failed
-                            ? LOAD_ERROR_HINT
-                            : cc === 'ZA'
-                              ? '南非运营商小册子暂无该产品的已发布月度数据'
-                              : '该产品在所选时间范围内无数据'}
+                          emptyHint={p.failed ? LOAD_ERROR_HINT : '该产品在所选时间范围内无数据'}
                         />
                         {/* 本图时间轴（同步/非同步恒在，左右缘对齐面板绘图区）：
                             同步 = 全图查看同一段时间，拖任一条同步调整；非同步 = 各图独立调整。

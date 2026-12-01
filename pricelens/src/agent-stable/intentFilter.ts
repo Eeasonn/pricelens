@@ -13,7 +13,7 @@
 import { dimProduct } from '../data';
 import { tierBandsOf } from '../dataModel/aggregate';
 import { currentPricesByGroup, groupKeyOf as tierGroupKeyOf, type GroupPriceEntry } from '../dataModel/tierPrice';
-import { groupsFromPrevGeneration } from '../state/configStore';
+import { groupsFromPrevGeneration } from '../state/benchmark';
 import { newCardId, selKey, tidyMains, withComparesAdded } from '../state/mainSelection';
 import type { ColumnsGroupBy, FiltersState, MainProduct, ProductSelection, ViewMode } from '../state/filtersTypes';
 import { brandLabelOf } from '../components/BrandMark';

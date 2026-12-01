@@ -8,7 +8,6 @@
     "build": "vite build",
     "preview": "vite preview",
     "agent-server": "node server/agent-server.mjs",
-    "gen": "echo '[deprecated] 造数脚本已被真实数据接入取代：npm run ingest' && node scripts/gen-data.mjs",
     "typecheck": "tsc --noEmit",
     "verify": "node scripts/verify.mjs",
     "test": "vitest run",
@@ -16,12 +15,10 @@
     "design:lint": "node scripts/design-lint.mjs",
     "design:detect": "node scripts/impeccable-detect.mjs",
     "check": "npm run design:check && npm run design:lint && npm run typecheck && npm run verify && npm run test && npm run build",
-    "ingest": "python3 scripts/ingest_real.py",
-    "ingest:za": "python3 scripts/ingest_za_booklet.py",
-    "review:za": "python3 scripts/review_za_booklet.py",
     "server": "python3 -X utf8 server/server.py",
     "providers:gen": "node scripts/gen_provider_presets.mjs",
-    "server:bundle": "node scripts/build_server_bundle.mjs"
+    "server:bundle": "node scripts/build_server_bundle.mjs",
+    "pack:static": "python3 -X utf8 scripts/build_static_pack.py"
   },
   "dependencies": {
     "@assistant-ui/react": "0.15.35",

@@ -22,7 +22,7 @@ import type { ReactNode } from 'react';
 import { FiltersProvider, useFilters } from '../FiltersContext';
 import type { FiltersState } from '../filtersTypes';
 import { selectionValidFor, selKey } from '../mainSelection';
-import { dimChannel, dimProduct, dimRegion, factPriceMonthly } from '../../data';
+import { dimChannel, dimProduct, dimRegion } from '../../data';
 import { effectiveChannelIds, lowestPriceColorSku, pricedChannelIdsOfSelection } from '../../dataModel/aggregate';
 import { modelIdOf } from '../../components/ProductCascader/tree';
 import type { Industry } from '../../dataModel/types';
@@ -84,12 +84,9 @@ function ownConfigsOf(countryCode: string, industry: Industry, modelId: string):
     .map((p) => p.romram))].sort();
 }
 
-/** 该型号 × 配置在该国默认口径下有没有价点：周度国家 = 默认平台池内有价（最低价颜色取得到）；
- *  ZA（锁月国家）= 月度事实里有已发布（PASS）且有价的行 */
+/** 该型号 × 配置在该国默认口径下有没有价点 = 默认平台池内有价（最低价 SKU 取得到） */
 function pricedInDefaultScope(countryCode: string, modelId: string, romram: string): boolean {
-  if (countryCode !== 'ZA') return lowestPriceColorSku(modelId, romram, countryCode) != null;
-  return dimProduct.some((p) => p.model_id === modelId && p.countries.includes(countryCode) && norm(p.romram) === norm(romram)
-    && factPriceMonthly.some((row) => row.sku_id === p.sku_id && row.review_status === 'PASS' && row.price_local != null));
+  return lowestPriceColorSku(modelId, romram, countryCode) != null;
 }
 
 describe('2026-11-29 审计修复 P1-8 · 首选型号在默认平台池内无价时回落到首个有价的我司型号', () => {
@@ -139,14 +136,10 @@ describe('2026-11-29 审计修复 P1-8 · 首选型号在默认平台池内无�
           expect(dimProduct.find((p) => p.sku_id === skuId)?.countries.includes(cc), `${cc}/${industry} 默认主品 SKU ${skuId} 应在该国维表行内`).toBe(true);
         }
         // 主品在默认口径下有价点：周度国家 = 有真实价格事实的渠道与默认平台池有交集
-        if (cc !== 'ZA') {
-          const defaultPool = new Set(effectiveChannelIds(cc, null, main.modelId));
-          expect(defaultPool.size, `${cc} 默认平台池`).toBeGreaterThan(0);
-          const pricedInPool = pricedChannelIdsOfSelection(main, cc).filter((ch) => defaultPool.has(ch));
-          expect(pricedInPool.length, `${cc}/${industry} 默认主品在默认平台池内应有价点`).toBeGreaterThan(0);
-        } else {
-          expect(selectionValidFor(main, 'ZA', industry)).toBe(true);
-        }
+        const defaultPool = new Set(effectiveChannelIds(cc, null, main.modelId));
+        expect(defaultPool.size, `${cc} 默认平台池`).toBeGreaterThan(0);
+        const pricedInPool = pricedChannelIdsOfSelection(main, cc).filter((ch) => defaultPool.has(ch));
+        expect(pricedInPool.length, `${cc}/${industry} 默认主品在默认平台池内应有价点`).toBeGreaterThan(0);
       }
     }
     // 自检：这条用例确实覆盖到了「首选型号无价、靠回落才有默认卡」的口径，而不是空转
@@ -154,7 +147,7 @@ describe('2026-11-29 审计修复 P1-8 · 首选型号在默认平台池内无�
     expect(fellBack).toBeGreaterThan(0);
   }, 60_000);
 
-  it('MX / 手机：首选 Pura 90s Pro Max 在默认平台 Mercado Libre 下无价 → 默认主品 = Mate 80 Pro 16+512 GB', () => {
+  it('MX / 手机：首选 Pura 90s Pro Max 在默认平台 Mercado Libre 下无价 → 默认主品 = Mate 80 Pro 16+512GB', () => {
     const region = dimRegion.find((r) => r.country_code === 'MX')!;
     expect(region.default_own_models.phone).toBe('own-huawei-pura-90s-pro-max');
     // 数据事实：首选型号在 MX 维表里有行，但默认平台池内没有任何有价配置
@@ -165,8 +158,8 @@ describe('2026-11-29 审计修复 P1-8 · 首选型号在默认平台池内无�
     expect(state.mains).toHaveLength(1);
     expect(state.mains[0].main).toEqual({
       modelId: 'own-huawei-mate-80-pro',
-      romram: '16+512 GB',
-      skuIds: ['own-huawei-mate-80-pro__16-512gb__black'],
+      romram: '16+512GB',
+      skuIds: ['own-huawei-mate-80-pro__16-512gb__x'],
     });
     // 回落不放宽口径：默认主品仍取默认平台（Mercado Libre）池内的价，不回落全渠道
     const defaultPool = new Set(effectiveChannelIds('MX', null, 'own-huawei-mate-80-pro'));
@@ -174,26 +167,7 @@ describe('2026-11-29 审计修复 P1-8 · 首选型号在默认平台池内无�
     expect(pricedChannelIdsOfSelection(state.mains[0].main!, 'MX').some((ch) => defaultPool.has(ch))).toBe(true);
   });
 
-  it('TR / 穿戴：首选 Watch Ultimate 2 在默认平台 Hepsiburada 下无价 → 默认主品 = Band 10', () => {
-    const region = dimRegion.find((r) => r.country_code === 'TR')!;
-    expect(region.default_own_models.wearable).toBe('own-huawei-watch-ultimate-2');
-    expect(ownConfigsOf('TR', 'wearable', 'own-huawei-watch-ultimate-2').some((romram) => pricedInDefaultScope('TR', 'own-huawei-watch-ultimate-2', romram))).toBe(false);
 
-    const state = freshVisit('TR', 'wearable');
-    expect(state.mains).toHaveLength(1);
-    expect(state.mains[0].main?.modelId).toBe('own-huawei-band-10');
-    expect(state.mains[0].main?.romram).toBe('—');
-    expect(selectionValidFor(state.mains[0].main!, 'TR', 'wearable')).toBe(true);
-  });
-
-  it('TR / 手机：默认平台 Hepsiburada 下 4 款我司手机全无价 → 仍是空态（不自行回落全渠道）', () => {
-    const ownModels = [...new Set(dimProduct.filter((p) => p.is_own && p.industry === 'phone' && p.countries.includes('TR')).map(modelIdOf))];
-    expect(ownModels.length).toBeGreaterThan(0);
-    expect(ownModels.every((modelId) => !ownConfigsOf('TR', 'phone', modelId).some((romram) => pricedInDefaultScope('TR', modelId, romram)))).toBe(true);
-
-    const state = freshVisit('TR', 'phone');
-    expect(state.mains).toHaveLength(0);
-  });
 
   it('首选型号仍优先：RU / 手机默认主品不变（Pura 90s Pro Max，不因维表序靠前的其它有价型号而改变）', () => {
     const state = freshVisit('RU', 'phone');

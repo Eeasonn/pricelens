@@ -27,18 +27,16 @@ import type {
 } from './filtersTypes';
 import type { Granularity } from '../dataModel/types';
 import { CONFIG_CHANGED_EVENT, LPL } from './lplKeys';
-import { dimProduct, dimRegion, dimTime, factPriceMonthly } from '../data';
+import { dimProduct, dimRegion, dimTime } from '../data';
 import { lowestPriceColorSku } from '../dataModel/aggregate';
 import { normalizePlatformScope, platformQueryEquals } from '../dataModel/platformScope';
 import type { LawfulPlatformScope } from '../dataModel/platformScope';
 import { setCurrentCountry } from './currentScope';
 import { setLocalCurrencyByCountry } from './fx';
 import type { Industry } from '../dataModel/types';
-import { marketDataProfileOf, type FinancingPlan, type FinancingTerm, type FinancingType } from '../dataModel/marketProfile';
-import { publishedMonthlyRangeOf } from '../dataModel/monthlyFacts';
 import { convertRangeBuckets } from '../components/FilterBar/timeUtils';
 import { modelIdOf, invalidateLatestPriceCache, productHasDataInCountry, brandOfModel, ownBrand } from '../components/ProductCascader/tree';
-import { autoComparesFor, expandV11Cards, filterMainsByFinancingTerm, migrateV10, mainsValidFor, newCardId, remapMainsForScope, restoreAutoOn, selKey, tidyMains, toggleAllAuto, toggleCardAuto, withAutoOn, withCompares, withComparesAdded, zaMonthlyRowPriced } from './mainSelection';
+import { autoComparesFor, expandV11Cards, migrateV10, mainsValidFor, newCardId, remapMainsForScope, restoreAutoOn, selKey, tidyMains, toggleAllAuto, toggleCardAuto, withAutoOn, withCompares, withComparesAdded } from './mainSelection';
 import { readUrlOverrides, writeUrlPatch, platformUrlParamsOf, platformLevelForChannel } from './urlSync';
 import { normalizeDataScope } from '../dataModel/scope';
 
@@ -85,8 +83,6 @@ export const defaultFilters: FiltersState = {
   priceTypes: { discounted: true, rrp: false }, // 第五十轮：RRP 默认不勾选（图面聚焦折后价；要看账面价手动勾回）
   agg: 'avg',
   platformScopeNotice: null, // R7-M1：稳定版平台口径归一说明（无归一 = null）
-  financingType: null,
-  financingTerms: [],
   alertSubs: [], // 第五十二轮：预警中心订阅（默认空，入口 = 看板页签铃铛 / 总览型号块）
   alertTypes: DEFAULT_ALERT_TYPES, // 追补⑨：四类预警全局开关
   alertThresholds: DEFAULT_ALERT_THRESHOLDS, // 追补⑨：四类全局阈值（旧版共用 1.5% 一条线）
@@ -301,15 +297,6 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
     const mainsOk = v === 12 ? isMainProductArray(parsed.mains) : v === 11
       ? Array.isArray(parsed.mains) && parsed.mains.every(isV11MainProduct)
       : false;
-    // 2026-11-11 先付/后付两级迁移：旧载荷 financingTerm（单值）→ financingType + financingTerms
-    if (parsed.financingTerm != null && parsed.financingType == null && parsed.financingTerms == null) {
-      if (parsed.financingTerm === 'prepaid') {
-        parsed.financingType = 'prepaid';
-      } else if (parsed.financingTerm === 24 || parsed.financingTerm === 36 || parsed.financingTerm === 48) {
-        parsed.financingType = 'installment';
-        parsed.financingTerms = [parsed.financingTerm];
-      }
-    }
     const checks: Array<[keyof FiltersState | 'legacyOwn' | 'legacyCompetitors' | 'legacyV11Mains', boolean]> = [
       [v === 12 ? 'mains' : v === 11 ? ('legacyV11Mains' as const) : 'legacyOwn', v === 10 ? isProductSelectionArray(parsed.own) : mainsOk],
       // 2026-11-29 审计修复 P2-4：空 mains 的来由标记（可缺省；坏形状跳过字段不作废整包）
@@ -318,11 +305,6 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
       ['platform', isPlatformSelection(parsed.platform)],
       // R7-M1：归一说明随包留存（坏形状跳过，不作废整包——口径本身仍合法可恢复）
       ['platformScopeNotice', parsed.platformScopeNotice == null || isPlatformScopeNotice(parsed.platformScopeNotice)],
-      // 2026-11-11 先付/后付两级：financingType + financingTerms（多选）；旧载荷
-      // financingTerm（单值）在下方迁移块折算
-      ['financingType', parsed.financingType == null || parsed.financingType === 'prepaid' || parsed.financingType === 'installment'],
-      ['financingTerms', parsed.financingTerms == null || (Array.isArray(parsed.financingTerms)
-        && parsed.financingTerms.every((t) => t === 24 || t === 36 || t === 48))],
       // 口径（国家/产业）随载荷恢复：写侧一直整包写入，读侧漏掉会让裸根链接的
       // 新会话静默回落 RU/phone 并把旧国家选择当无效覆盖掉。值非法/缺失 =
       // 跳过该项落默认口径（不入 required，不因此作废整包）。
@@ -352,7 +334,6 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
       && key !== 'countryCode' && key !== 'industry'
       // R7-M1：归一说明是可再生物质（口径本身可重新归一），坏形状/缺失只跳过字段
       && key !== 'platformScopeNotice'
-      && key !== 'financingType' && key !== 'financingTerms'
       && key !== 'viewMode' && key !== 'columns'
       // P2-4：空 mains 来由标记可缺省（旧载荷没有 = 按原语义当显式清空），不入 required
       && key !== 'mainsEmptiedByData'
@@ -397,20 +378,15 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
  *   该国默认平台下全无价（TR / 手机）维持空态。
  * - 对比区 = 该主品配置的分国对标（groupsFromBenchmark，主竞品在前）
  */
-function computeDataDefaults(countryCode: string, industry: Industry, financingType: FinancingType | null = null, financingTerms: FinancingTerm[] = []): Partial<FiltersState> {
+function computeDataDefaults(countryCode: string, industry: Industry): Partial<FiltersState> {
   if (!dimProduct.length) return {};
   syncScopeRegistries(countryCode);
   const region = dimRegion.find((r) => r.country_code === countryCode);
   const preferred = region?.default_own_models[industry];
-  const inCountry = (p: (typeof dimProduct)[number]) => p.is_own && p.industry === industry && productHasDataInCountry(p, countryCode, financingType, financingTerms);
-  /** 型号 × 配置在默认口径下取得到代表色 = 成默认卡，否则 null（ZA 走月度事实：只在
-   *  该国维表行内取色，与重构前「在国 + 有数据」候选行内查找等价） */
+  const inCountry = (p: (typeof dimProduct)[number]) => p.is_own && p.industry === industry && productHasDataInCountry(p, countryCode);
+  /** 型号 × 配置在默认口径下取得到代表 SKU = 成默认卡，否则 null */
   const cardOf = (modelId: string, romram: string): MainProduct | null => {
-    // ZA 的行判定 = zaMonthlyRowPriced（2026-11-29 审计修复 P2-11 抽出，与系列键解析共用）
-    const skuId = countryCode === 'ZA'
-      ? dimProduct.find((p) => p.model_id === modelId && p.romram === romram && p.countries.includes(countryCode)
-        && factPriceMonthly.some((row) => row.sku_id === p.sku_id && zaMonthlyRowPriced(row, financingType, financingTerms)))?.sku_id ?? null
-      : lowestPriceColorSku(modelId, romram, countryCode);
+    const skuId = lowestPriceColorSku(modelId, romram, countryCode);
     if (!skuId) return null;
     const config: ProductSelection = { modelId, romram, skuIds: [skuId] };
     // 默认卡 = 匹配竞品开（与默认视图「对比自动匹配开」的既有语义一致；
@@ -487,13 +463,13 @@ function applyScopeDefaultsStable(s: FiltersState, force: boolean): FiltersState
   // 走 switchScope 的 force=true 照常重算默认卡。R4-m1：旧选择先尝试同型号
   // 合法化，落得下就保留（RU Mate X6 12+512 → ID 16+512），不再一律默认重算
   const sanitized = s.mains.length ? remapMainsForScope(s.mains, scope.countryCode, scope.industry) : s.mains;
-  const mains = filterMainsByFinancingTerm(sanitized ?? []);
+  const mains = sanitized ?? [];
   // 2026-11-29 审计修复 P2-4：数据缺席导致的空选品（mainsEmptiedByData，见 filtersTypes）
   // 不算用户显式清空——读档 / 读链接走到这里时同样按「需要重算默认卡」处理，数据回来
   // 就有默认卡。此前数据缺席的清空与用户清空走同一条路，落盘后永远按「用户清空」尊重。
   const emptiedByData = s.mains.length === 0 && s.mainsEmptiedByData === true;
   const needMain = force || emptiedByData || (s.mains.length > 0 && mains.length === 0);
-  const defaults = needMain ? computeDataDefaults(scope.countryCode, scope.industry, s.financingType, s.financingTerms) : {};
+  const defaults = needMain ? computeDataDefaults(scope.countryCode, scope.industry) : {};
   const next: FiltersState = {
     ...s,
     ...scope,
@@ -579,7 +555,7 @@ function scopeFallbackStable(
         if (snap.emptiedByData === true) return applied;
         return { ...applied, mains: [], mainsEmptiedByData: false };
       }
-      if (mains && mainsValidFor(mains, applied.countryCode, applied.industry, applied.financingType, applied.financingTerms)) {
+      if (mains && mainsValidFor(mains, applied.countryCode, applied.industry)) {
         // R4-S2：快照还原同样过整组合法化——主品逐 SKU 过滤，手动对比区按目标
         // 口径校验/剥离（型号缺席剔除、配置漂移同型号映射）、selKey 去重、对比区
         // 不按条数截断；auto 标记与合法手动搭配保留
@@ -611,7 +587,7 @@ function applyScopeDefaults(s: FiltersState, force: boolean): FiltersState {
   // 2026-11-27 二轮：品牌全景草稿退场——选择恒为 mains（其自有按口径快照与收口
   // 在 stable 实现内），分列视图设置（分组/共享/基准）不随口径切换重置；
   // 基准失效的清空在 mains 写入路径统一收口（sanitizeBaseline）
-  return sanitizeBaseline(applyMarketDataProfile(applyScopeDefaultsStable(s, force)));
+  return sanitizeBaseline(applyScopeDefaultsStable(s, force));
 }
 
 function switchScope(prev: FiltersState, next: FiltersState, explicitMains = false, explicitTime = false): FiltersState {
@@ -649,18 +625,8 @@ function swapRangeSnapshot(prev: FiltersState, scoped: FiltersState, explicitTim
         let rangeEnd = typeof snap.rangeEnd === 'string' ? snap.rangeEnd : scoped.rangeEnd;
         const snapGran = snap.granularity;
         const isGranularity = (v: unknown): v is Granularity => v === 'week' || v === 'month' || v === 'quarter';
-        if (isGranularity(snapGran) && snapGran !== granularity) {
-          // 快照粒度与目标态不一致：非锁粒度国恢复快照粒度（桶 id 与粒度同对还原）；
-          // 锁粒度国（ZA 月度）不许恢复——保持锁定粒度，把快照范围换算到锁定粒度
-          const profile = marketDataProfileOf(scoped.countryCode);
-          if (!profile.granularityLocked) {
-            granularity = snapGran;
-          } else {
-            const conv = convertRangeBuckets(rangeStart, rangeEnd, snapGran, granularity);
-            rangeStart = conv.start;
-            rangeEnd = conv.end;
-          }
-        }
+        // 快照粒度与目标态不一致：恢复快照粒度（桶 id 与粒度同对还原）
+        if (isGranularity(snapGran) && snapGran !== granularity) granularity = snapGran;
         return {
           ...scoped,
           adaptive: snap.adaptive,
@@ -675,34 +641,6 @@ function swapRangeSnapshot(prev: FiltersState, scoped: FiltersState, explicitTim
     /* 坏 JSON：保持现值 */
   }
   return scoped.adaptive || explicitTime ? scoped : { ...scoped, adaptive: true };
-}
-
-function applyMarketDataProfile(state: FiltersState): FiltersState {
-  const profile = marketDataProfileOf(state.countryCode);
-  if (!profile.granularityLocked) {
-    return state.financingType == null && state.financingTerms.length === 0
-      ? state
-      : { ...state, financingType: null, financingTerms: [] };
-  }
-  const publishedRange = publishedMonthlyRangeOf(factPriceMonthly, state.countryCode);
-  const range = state.granularity === profile.granularity
-    ? { start: state.rangeStart, end: state.rangeEnd }
-    : publishedRange ?? convertRangeBuckets(state.rangeStart, state.rangeEnd, state.granularity, profile.granularity);
-  // 2026-11-11 Eason：先付/后付两级口径——非法/未选回落「后付 · 36 期」（进页即有数据）
-  const financingType = state.financingType === 'prepaid' || state.financingType === 'installment'
-    ? state.financingType
-    : 'installment';
-  const financingTerms = financingType === 'installment'
-    ? (Array.isArray(state.financingTerms) && state.financingTerms.length > 0 ? state.financingTerms : [36 as FinancingTerm])
-    : [];
-  return {
-    ...state,
-    granularity: profile.granularity,
-    rangeStart: range.start,
-    rangeEnd: range.end,
-    financingType,
-    financingTerms,
-  };
 }
 
 /**
@@ -1013,25 +951,6 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
           let next: FiltersState = { ...s, ...clean };
           // 2026-11-27 二轮：「补丁带 mains 回落产品对标」规则随品牌全景退场——
           // 视图共享同一草稿（mains），写选择不再隐含换视图；视图由用户/补丁显式切换
-          if (clean.countryCode != null && clean.countryCode !== s.countryCode) {
-            const profile = marketDataProfileOf(next.countryCode);
-            const publishedRange = profile.granularityLocked
-              ? publishedMonthlyRangeOf(factPriceMonthly, next.countryCode)
-              : null;
-            const range = profile.granularityLocked && publishedRange
-              ? publishedRange
-              : profile.granularityLocked && next.granularity !== profile.granularity
-                ? convertRangeBuckets(next.rangeStart, next.rangeEnd, next.granularity, profile.granularity)
-                : { start: next.rangeStart, end: next.rangeEnd };
-            next = {
-              ...next,
-              financingType: null,
-  financingTerms: [],
-              granularity: profile.granularityLocked ? profile.granularity : next.granularity,
-              rangeStart: range.start,
-              rangeEnd: range.end,
-            };
-          }
           // R7-M1（第七轮评审 Major）：稳定版带 platform 键的补丁在 setter 处
           // 立即走共享「国家合法 + 能力」归一——总览级联「全部店铺·最低价」提交
           // {shopIds:[RU:ozon:3P]} 即刻落为平台级 {platforms:[OZON]}（展开说明
@@ -1065,10 +984,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
             (clean.industry != null && clean.industry !== s.industry);
           const explicitMains = clean.mains !== undefined && Array.isArray(clean.mains);
           if (!scopeChanged) {
-            const termChanged = (clean.financingType !== undefined && clean.financingType !== s.financingType)
-            || (clean.financingTerms !== undefined && clean.financingTerms.join(',') !== s.financingTerms.join(','));
-            // 2026-11-11 Eason：口径/期数切换保留已选产品（空态提示代替清选）
-            if (!explicitMains) return applyMarketDataProfile(next);
+            if (!explicitMains) return next;
             // R4-S4：同口径显式 mains 规范到当前口径——逐 SKU 过滤 / 同型号首个
             // 合法配置映射 / selKey 去重 / 对比区排重主品；显式空 = 清空态原样落地；
             // 型号在当前国全缺席 → 默认安全回落（与跨国显式缺型号一致）
@@ -1150,12 +1066,6 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
        */
       setGranularity: (g) =>
         setState((s) => {
-          const profile = marketDataProfileOf(s.countryCode);
-          if (profile.granularityLocked) {
-            if (s.granularity === profile.granularity) return s;
-            const { start, end } = convertRangeBuckets(s.rangeStart, s.rangeEnd, s.granularity, profile.granularity);
-            return { ...s, granularity: profile.granularity, rangeStart: start, rangeEnd: end };
-          }
           if (s.granularity === g) return s;
           const { start, end } = convertRangeBuckets(s.rangeStart, s.rangeEnd, s.granularity, g);
           return { ...s, granularity: g, rangeStart: start, rangeEnd: end };

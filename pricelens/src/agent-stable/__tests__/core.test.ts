@@ -56,7 +56,7 @@ describe('PriceLens Agent deterministic core', () => {
   it('asks for an explicit range when the product context exists but time is vague', async () => {
     const currentPage = {
       ...state,
-      mains: [{ id: 'current', main: { modelId: 'own-huawei-nova-14', romram: '12+256 GB', skuIds: ['own-huawei-nova-14__12-256gb__black'] }, compares: [] }],
+      mains: [{ id: 'current', main: { modelId: 'own-huawei-nova-14', romram: '12+256GB', skuIds: ['own-huawei-nova-14__12-256gb__x'] }, compares: [] }],
     };
     expect(clarificationReasonForQuery('近期价格趋势怎么样？', currentPage)).toBe('时间范围');
     const response = await runAgent('近期价格趋势怎么样？', buildAgentContext('dashboard', currentPage, []));
@@ -67,7 +67,7 @@ describe('PriceLens Agent deterministic core', () => {
   it('queries the requested Mate X7 series rather than current page products', async () => {
     const currentPage = {
       ...state,
-      mains: [{ id: 'current', main: { modelId: 'own-huawei-pura-90s-pro-max', romram: '12+256 GB', skuIds: ['own-huawei-pura-90s-pro-max__12+256__black'] }, compares: [] }],
+      mains: [{ id: 'current', main: { modelId: 'own-huawei-pura-90s-pro-max', romram: '12+256GB', skuIds: ['own-huawei-pura-90s-pro-max__12+256__black'] }, compares: [] }],
     };
     const response = await runAgent('我要看 mate x7 价格走势', buildAgentContext('dashboard', currentPage, []));
     const chart = response.cards.find((card) => card.kind === 'chart');
@@ -95,7 +95,7 @@ describe('PriceLens Agent deterministic core', () => {
       ...state,
       rangeStart: '202619',
       rangeEnd: '202640',
-      mains: [{ id: 'current', main: { modelId: 'own-huawei-nova-14', romram: '12+256 GB', skuIds: ['own-huawei-nova-14__12-256gb__black'] }, compares: [] }],
+      mains: [{ id: 'current', main: { modelId: 'own-huawei-nova-14', romram: '12+256GB', skuIds: ['own-huawei-nova-14__12-256gb__x'] }, compares: [] }],
     };
     const response = await runAgent('最近有价周哪个平台最便宜？', buildAgentContext('dashboard', currentPage, []));
     const table = response.cards.find((card) => card.kind === 'table');
@@ -108,8 +108,8 @@ describe('PriceLens Agent deterministic core', () => {
     expect(validateFilterPatch({ currency: 'usd', priceTypes: { discounted: true, rrp: false } }).valid).toBe(true);
     expect(validateFilterPatch({ mains: [{ id: 'bad', main: { modelId: 'x' }, compares: [] }] }).valid).toBe(false);
     expect(validateFilterPatch({ rangeStart: '202642', rangeEnd: '202619' }).valid).toBe(false);
-    expect(validateFilterPatch({ platform: { platforms: ['OZON'], shopIds: ['RU:ozon:1P'], seller: 1 } }).valid).toBe(false);
-    expect(validateFilterPatch({ platform: { platforms: ['OZON'], shopIds: ['RU:ozon:1P'], seller: null } }).valid).toBe(true);
+    expect(validateFilterPatch({ platform: { platforms: ['OZON'], shopIds: ['RU:ozon'], seller: 1 } }).valid).toBe(false);
+    expect(validateFilterPatch({ platform: { platforms: ['OZON'], shopIds: ['RU:ozon'], seller: null } }).valid).toBe(true);
   });
 
   it('returns an auditable response with plan steps', async () => {

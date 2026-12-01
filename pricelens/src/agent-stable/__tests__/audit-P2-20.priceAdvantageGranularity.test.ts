@@ -14,7 +14,7 @@ import { buildAgentContext, runAgent } from '../core';
 import { calculatePriceAdvantage, priceAdvantageSteps } from '../priceAdvantage';
 import type { AgentCardAction, PriceAdvantageResultCard } from '../contracts';
 
-const NOVA15: FiltersState['mains'][number]['main'] = { modelId: 'own-huawei-nova-15', romram: '12+256 GB', skuIds: ['own-huawei-nova-15__12-256gb__black'] };
+const NOVA15: FiltersState['mains'][number]['main'] = { modelId: 'own-huawei-nova-15', romram: '12+256GB', skuIds: ['own-huawei-nova-15__12-256gb__x'] };
 
 function stateOf(granularity: 'week' | 'month' | 'quarter', rangeStart: string, rangeEnd: string): FiltersState {
   return {

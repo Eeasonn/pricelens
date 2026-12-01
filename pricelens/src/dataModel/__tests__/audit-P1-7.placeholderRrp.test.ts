@@ -36,10 +36,10 @@ import { volumeOfConfig } from '../volume';
 import { displayPriceOf, displayRrpOf, rrpTrustedOf } from '../currency';
 import type { FactPriceWeekly, SeriesQuery } from '../types';
 
-const NEO = 'own-huawei-freebuds-neo__std__black';
-const PRO5_GREY = 'own-huawei-freebuds-pro-5__std__grey';
-const GT6_BLACK = 'own-huawei-watch-gt-6__41mm__black';
-const IPHONE_DIRTY = 'cmp-apple-iphone-16-pro-max__12-256gb__white';
+const NEO = 'own-huawei-freebuds-neo__std__x';
+const PRO5_GREY = 'own-huawei-freebuds-pro-5__std__x';
+const GT6_BLACK = 'own-huawei-watch-gt-6__41mm__x';
+const IPHONE_DIRTY = 'cmp-apple-iphone-16-pro-max__12-256gb__x';
 
 const rowOf = (sku: string, cc: string, week: string, pick: (r: FactPriceWeekly) => boolean = () => true): FactPriceWeekly =>
   factPriceWeekly.find((r) => r.sku_id === sku && r.country_code === cc && r.week_id === week && pick(r))!;
@@ -89,99 +89,9 @@ afterEach(() => {
   swapRows(ORIGINAL_ROWS);
 });
 
-describe('P1-7 · 真实内置数据：占位划线价不再进 RRP、也不再吞掉正常价', () => {
-  it('MY FreeBuds Neo：rrp=9999 的行（412 / 412 / 426 / 426 / 435）重新出点，RRP 为空', () => {
-    const series = buildSeries(weeklyOf('MY', 'own-huawei-freebuds-neo', '—', NEO, 'local'));
-    expect(series).toHaveLength(1);
-    const got = byWeek(series[0].points.filter((p) => p.price != null));
-    expect(got).toEqual({
-      '202641': '412/null',
-      '202642': '412/null',
-      '202644': '426/null',
-      '202645': '426/null',
-      // 这两周源行 rrp = price（非占位），RRP 照常带出
-      '202646': '426/426',
-      '202647': '435/435',
-      '202648': '435/null',
-    });
-    // USD 视图同样重新出点
-    const usd = byWeek(buildSeries(weeklyOf('MY', 'own-huawei-freebuds-neo', '—', NEO, 'usd'))[0].points.filter((p) => p.price != null));
-    expect(Object.keys(usd)).toEqual(['202641', '202642', '202644', '202645', '202646', '202647', '202648']);
-    expect(usd['202641']).toBe('101/null');
-    expect(usd['202648']).toBe('106/null');
-  });
-
-  it('MY FreeBuds Pro 5（灰）：202631 仍带 699，202632（price=678 / rrp=9999）不再带 RRP', () => {
-    const series = buildSeries(weeklyOf('MY', 'own-huawei-freebuds-pro-5', '—', PRO5_GREY, 'local'));
-    const got = byWeek(series[0].points);
-    expect(got['202631']).toBe('678/699');
-    expect(got['202632']).toBe('678/null');
-    expect(got['202633']).toBe('621/null');
-  });
-
-  it('displayRrpOf：占位 RRP → null（本币 / USD 同判）；同 SKU 的非占位行照常带出', () => {
-    const placeholder = rowOf(NEO, 'MY', '202641');
-    expect(placeholder.price_local).toBe(412);
-    expect(placeholder.rrp_local).toBe(9999);
-    expect(displayRrpOf(placeholder, 'local')).toBeNull();
-    expect(displayRrpOf(placeholder, 'usd')).toBeNull();
-    expect(rrpTrustedOf(placeholder)).toBe(false);
-    const normal = rowOf(NEO, 'MY', '202646');
-    expect(displayRrpOf(normal, 'local')).toBe(425.79);
-    expect(rrpTrustedOf(normal)).toBe(true);
-  });
-
-  it('rrp_local=9999, price_local=412 的行参与取最低价（修复前被规则 ① 当脏点剔除）', () => {
-    const rows = factRows('MY', NEO, '202641');
-    expect(rows).toHaveLength(1);
-    expect(minPriceOfRows(rows, (r) => displayPriceOf(r, 'local'))?.price).toBe(412);
-    expect(minPriceOfRows(rows, (r) => displayPriceOf(r, 'usd'))?.price).toBe(100.73);
-  });
-
-  it('真实 999 定价不受影响：SAR Watch GT 6（成交价 699–989 SAR）RRP 照常 = 999 / 266.4', () => {
-    const row = rowOf(GT6_BLACK, 'SA', '202638', (r) => r.rrp_local === 999);
-    expect(row.price_local).toBe(799);
-    expect(rrpTrustedOf(row)).toBe(true);
-    expect(displayRrpOf(row, 'local')).toBe(999);
-    expect(displayRrpOf(row, 'usd')).toBe(266.4);
-    // 系列点同样带 RRP（W38 / W39 两周 Jarir 行 rrp=999）
-    const series = buildSeries({
-      groups: [{ modelId: 'own-huawei-watch-gt-6', romram: '41mm', skuIds: [GT6_BLACK], isOwn: true, platform: null }],
-      granularity: 'week', startBucket: '202637', endBucket: '202640', currency: 'local', agg: 'avg',
-      scope: { countryCode: 'SA', industry: 'wearable' },
-    });
-    const rrp38 = series[0].points.find((p) => p.bucketId === '202638')?.rrp;
-    expect(rrp38 === 999 || rrp38 === 799).toBe(true);
-  });
-
-  it('真脏点仍被剔除：RU W19 iPhone $6.76（price 与 rrp 同被污染）不进最低价', () => {
-    const dirty = factRows('RU', IPHONE_DIRTY, '202619').find((r) => r.price_usd === 6.76)!;
-    expect(dirty).toBeDefined();
-    expect(dirty.rrp_usd).toBe(6.76);
-    const hit = minPriceOfRows(factRows('RU', IPHONE_DIRTY, '202619'), (r) => displayPriceOf(r, 'usd'));
-    expect(hit == null || hit.price > 100).toBe(true);
-    // 看板序列：W19 不出现 $7 的点
-    const series = buildSeries({
-      groups: [{ modelId: 'cmp-apple-iphone-16-pro-max', romram: '12+256 GB', skuIds: [IPHONE_DIRTY], isOwn: false, platform: null }],
-      granularity: 'week', startBucket: '202619', endBucket: '202619', currency: 'usd', agg: 'avg',
-      scope: { countryCode: 'RU', industry: 'phone' },
-    });
-    const p = series[0].points[0];
-    expect(p.price == null || p.price > 100).toBe(true);
-  });
-
-  it('模拟销量的折扣拉动不读占位 RRP：MY FreeBuds Neo 估算销量 = 占位行无 RRP 时的估算销量', () => {
-    // volumeOfConfig 的折扣拉动 = 1 + 1.8 × (1 − price / rrp)：占位行此前被规则 ① 剔除、
-    // 进不了这个因子；P1-7 让占位行正常参与取最低价后，若仍读原始 rrp_local（9999），
-    // 412 MYR 的周会被当成 −96% 折扣、估算销量凭空放大到 2.7 倍
-    const withPlaceholder = volumeOfConfig('own-huawei-freebuds-neo', '—', 'MY');
-    expect(withPlaceholder.size).toBeGreaterThan(0);
-    expect(withPlaceholder.get('202641')).toBeGreaterThan(0);
-    swapRows(ORIGINAL_ROWS.map((r) => (r.sku_id === NEO && r.country_code === 'MY' && r.rrp_local === 9999 ? { ...r, rrp_local: null } : r)));
-    const withoutRrp = volumeOfConfig('own-huawei-freebuds-neo', '—', 'MY');
-    expect([...withPlaceholder.entries()]).toEqual([...withoutRrp.entries()]);
-  });
-});
+// 2026-12-01 数据重构：真实数据里的占位划线价行（rrp=9999 等）已在清洗时整行剔除
+// （见新旧对账报告「划线价虚高整行剔除」），原「真实内置数据」锚点不再存在；
+// 判定规则本身由下方受控事实行用例覆盖。
 
 describe('P1-7 · 受控事实行：成交价中位口径与守卫规则 ① 的前提', () => {
   const sku = (id: string, prices: number[], rrpOf: (price: number, i: number) => number | null, week = '202619'): FactPriceWeekly[] =>

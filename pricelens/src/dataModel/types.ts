@@ -1,5 +1,3 @@
-import type { FinancingPlan, FinancingTerm, FinancingType } from './marketProfile';
-
 // ============================================================
 // §7 数据模型（星型模型）+ 图表取数契约类型
 // 2026-10-20 真实数据接入（多国 × 多产业 × 多币种）：
@@ -76,14 +74,15 @@ export interface DimProduct {
 
 export type StoreType = '1P' | '3P' | '独立站';
 
-/** §7.1 渠道 = 国家 × 平台 × 店铺类型；具体店铺名挂在事实行（seller） */
+/** §7.1 渠道 = 国家 × 平台（2026-12-01 数据重构：价格主表不记店铺类型与卖家，
+ *  channel_id = `${cc}:${platform-slug}`；store_type 退役为可选——无类型数据时类型筛选不出现） */
 export interface DimChannel {
-  channel_id: string; // `${cc}:${platform-slug}:${store_type}`
+  channel_id: string;
   country_code: string;
   platform: string;
-  store_type: StoreType;
-  display_name: string; // 源表「显示店铺名称」多数票，如 "OZON 1P" / "DNS 独立站"
-  shops: number; // 该渠道下不同店铺数
+  store_type?: StoreType;
+  display_name: string; // = 平台名
+  shops: number; // 该渠道下不同店铺数（新数据恒 1）
 }
 
 /** §7.1 周维度；周三为采集与展示锚；ISO 周 */
@@ -109,7 +108,8 @@ export interface DimPromo {
   promo_name: string;
   start_date: string;
   end_date: string;
-  depth_hint: '浅' | '中' | '深';
+  /** 促销深浅（大促表没有这一列 = 缺省，量价估算按「中」处理） */
+  depth_hint?: '浅' | '中' | '深';
   /** 适用平台；null = 全渠道 */
   platforms: string[] | null;
   channel_raw: string;
@@ -159,41 +159,8 @@ export interface FactPriceWeekly {
   screenshot: string; // 截图命名（取证）
   crawled_at: string; // YYYY-MM-DD HH:MM
   crawl_status: 'ok';
-}
-
-/** 南非运营商小册子月度事实。仅 review_status = PASS 的行进入 published facts。 */
-export type MonthlyPriceType = 'installment' | 'prepaid' | 'no-price';
-export type MonthlyReviewStatus = 'PASS' | 'PENDING' | 'FAIL';
-export type MonthlyMatchStatus = 'matched-spec-complete' | 'matched-model' | 'unmatched' | 'pending-spec';
-
-export interface FactPriceMonthly {
-  offer_id: string;
-  period_id: string; // YYYYMM
-  country_code: string;
-  /** 发布阶段映射到 dim_product 的颜色级 SKU；staging 复核前可为空。 */
-  sku_id?: string | null;
-  platform: string;
-  store_type: StoreType;
-  brand: string | null;
-  model: string | null;
-  sku_spec: string | null;
-  price_type: MonthlyPriceType;
-  price_local: number | null;
-  currency: string;
-  fx_rate: number;
-  price_usd: number | null;
-  rrp_local: number | null;
-  /** 后付合约月供对应合约期总价（册子「N期总价」列）；先付/无价行 = null */
-  total_local?: number | null;
-  total_usd?: number | null;
-  term_months: 24 | 36 | 48 | null;
-  promotion_text?: string | null;
-  source_document: string;
-  source_page: string | number | null;
-  source_sha256: string | null;
-  review_status: MonthlyReviewStatus;
-  gate_reasons: string[];
-  match_status: MonthlyMatchStatus;
+  /** 价格主表行ID（P + 7 位）；管理台明细与事实行对号用 */
+  row_id?: string;
 }
 
 // ---------------- 真实销量（PSI 周表，2026-11-17 Eason 契约） ----------------
@@ -303,15 +270,6 @@ export interface SeriesPoint {
   offer: OfferInfo | null;
   url: string;
   shopName: string | null; // 取价店铺（渠道显示名 · 店铺名）
-  /** ZA 运营商小册子月度明细字段（2026-11-11 Eason 明细改造）：逐月各口径最低价
-   *  与促销原文——明细表 ZA 分支的行数据源 */
-  finance?: {
-    selling: number | null;
-    i24: number | null; t24: number | null;
-    i36: number | null; t36: number | null;
-    i48: number | null; t48: number | null;
-    promo: string | null;
-  } | null;
   /** 取数渠道（平台-店铺显示名，如 OZON 3P；自动口径每周随最低价来源变化） */
   channelName?: string | null;
   platform?: string | null; // 取价平台（dim_channel.platform，随最低价行带出；明细表平台列）
@@ -333,10 +291,6 @@ export interface Series {
   /** 本系列实际取价渠道（auto = 该产品日常价最低渠道）；null = 该产品无任何渠道数据。
    *  platforms = 渠道归属平台集（大促档期带按各线渠道平台并集过滤） */
   channelBadge?: { label: string; auto: boolean; platforms: string[] } | null;
-  /** ZA 运营商小册子口径的付费方式标注（先付 / 月供 · 36期）；明细表产品格第二行 + 复制列 */
-  financeLabel?: string | null;
-  /** 药丸短标注（2026-11-11 Eason：线侧名称药丸标分期）：'先付' / '36期'，随 financeLabel 同源生成 */
-  financeTag?: string | null;
   /** 线型（2026-11-27 分列视图）：同组多条线共享品牌色，以虚线节律区分；缺省 = 实线。
    *  纯呈现字段，由呈现层按品牌内序赋值，取数层（buildSeries）不产出。缺采跨接段
    *  仍固定为 [4, 4] 短虚线桥，与本字段无关。 */
@@ -379,9 +333,6 @@ export interface SeriesQuery {
   endBucket: string;
   currency: CurrencyMode;
   agg: AggMode; // 仅月/季生效
-  /** ZA monthly booklet facts require an explicit 24/36 term. */
-  financingType?: FinancingType | null;
-  financingTerms?: FinancingTerm[];
   // 平台口径自第一百六十轮起下沉到每组（SkuGroupQuery.platform）——看板全局
   // 平台筛选退役（总览/预警仍用全局口径）
 }

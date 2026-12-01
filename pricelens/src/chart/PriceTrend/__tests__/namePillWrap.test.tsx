@@ -37,7 +37,7 @@ if (typeof (globalThis as { ResizeObserver?: unknown }).ResizeObserver === 'unde
 }
 
 /** 真实 SKU（清洗层 brand_inline = true）：药丸行1 = 内联品牌词「Honor」+ 产品名 */
-const INLINE_BRAND_SKU = 'cmp-honor-earbuds-x10-lite__std__white';
+const INLINE_BRAND_SKU = 'cmp-honor-earbuds-x10-lite__std__x';
 
 const pts = (prices: number[]): SeriesPoint[] =>
   prices.map((p, i) => ({

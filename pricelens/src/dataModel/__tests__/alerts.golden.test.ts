@@ -23,16 +23,16 @@ import { weeklyPriceProvenanceOf } from '../priceProvenance';
 
 const SCOPE = { countryCode: 'RU', industry: 'phone' } as const;
 
-// 华为锚系列 = HUAWEI nova 14 12+256 GB：RU 有 DNS/OZON/Mvideo 多平台真实行、22 个采数周，
+// 华为锚系列 = HUAWEI nova 14 12+256GB：RU 有 DNS/OZON/Mvideo 多平台真实行、22 个采数周，
 // 四类规则均可观察（价格波动 + 真实跨平台价差）。
-const ownSku = dimProduct.find((p) => p.sku_id === 'own-huawei-nova-14__12-256gb__black')!;
+const ownSku = dimProduct.find((p) => p.sku_id === 'own-huawei-nova-14__12-256gb__x')!;
 const ownKey = seriesKeyOfSku(ownSku.sku_id); // own-huawei-nova-14__12+256GB
-// 竞品锚系列 = iPhone 17 Pro 12+256 GB（RU 矩阵主竞品之一，全周期在采）
-const compSku = dimProduct.find((p) => p.sku_id === 'cmp-apple-iphone-17-pro__12-256gb__blue')!;
+// 竞品锚系列 = iPhone 17 Pro 12+256GB（RU 矩阵主竞品之一，全周期在采）
+const compSku = dimProduct.find((p) => p.sku_id === 'cmp-apple-iphone-17-pro__12-256gb__x')!;
 const compKey = seriesKeyOfSku(compSku.sku_id);
 // RU 默认华为机型 Pura 90s Pro Max 的两档（own-gap 结构锚：最新现价 1 021 vs 1 142 USD）
-const PURA_256 = seriesKeyOfSku(dimProduct.find((p) => p.sku_id === 'own-huawei-pura-90s-pro-max__12-256gb__black')!.sku_id);
-const PURA_512 = seriesKeyOfSku(dimProduct.find((p) => p.sku_id === 'own-huawei-pura-90s-pro-max__12-512gb__black')!.sku_id);
+const PURA_256 = seriesKeyOfSku(dimProduct.find((p) => p.sku_id === 'own-huawei-pura-90s-pro-max__12-256gb__x')!.sku_id);
+const PURA_512 = seriesKeyOfSku(dimProduct.find((p) => p.sku_id === 'own-huawei-pura-90s-pro-max__12-512gb__x')!.sku_id);
 
 const ALL_ON = { 'price-change': true, promo: true, 'platform-gap': true, 'own-gap': false };
 const ALL_OFF = { 'price-change': false, promo: false, 'platform-gap': false, 'own-gap': false };
@@ -202,9 +202,9 @@ describe('buildAlerts 规则边界', () => {
     }
   });
 
-  it('平台价差真实口径：nova 14 12+256 @2% 触发 11 条，仅落多平台并存周；单平台周（如 202641 纯 DNS）不触发', () => {
+  it('平台价差真实口径：nova 14 12+256 @2% 触发 15 条（9 表数据），仅落多平台并存周；单平台周（如 202641 纯 DNS）不触发', () => {
     const gaps = buildAlerts(cfg([ownKey], 0.02)).filter((a) => a.type === 'platform-gap');
-    expect(gaps.length).toBe(12); // 新批次 12 周存在 ≥2 平台且价差 ≥2%
+    expect(gaps.length).toBe(15); // 9 表数据：15 周存在 ≥2 平台且价差 ≥2%
     expect(new Set(gaps.map((a) => a.weekId)).has('202641')).toBe(false); // 该周只有 DNS 行 → 无价差
     for (const a of gaps) {
       const spread = platformPriceSpread(ownSku.sku_id, a.weekId, 'RU', 'usd');
@@ -312,9 +312,11 @@ describe('buildAlerts 规则边界', () => {
     const common = ozon.filter((a) => baseByKey.has(a.key));
     expect(common.length).toBeGreaterThan(0);
     expect(common.some((a) => a.price !== baseByKey.get(a.key)!.price)).toBe(true);
-    // 平台价差预警与渠道选择无关（各国全平台独立最低价口径）：keys 与 gapPct 不变
-    const gapOf = (xs: AlertItem[]) => xs.filter((a) => a.type === 'platform-gap');
-    expect(gapOf(ozon).map((a) => [a.key, a.gapPct])).toEqual(gapOf(base).map((a) => [a.key, a.gapPct]));
+    // 平台价差预警的价差本身与渠道选择无关（各国全平台独立最低价口径）：同一周两边都出时 gapPct 相同
+    // （出不出取决于所选渠道该周有没有价——9 表数据里 OZON 比 DNS 少几周有价）
+    const gapOf = (xs: AlertItem[]) => new Map(xs.filter((a) => a.type === 'platform-gap').map((a) => [a.key, a.gapPct]));
+    const og = gapOf(ozon);
+    for (const [k, v] of gapOf(base)) if (og.has(k)) expect(og.get(k)).toBe(v);
     // 不支持作用域恒空
     expect(buildAlerts({ ...baseCfg, scope: { countryCode: 'CN', industry: 'phone' } })).toEqual([]);
     expect(dimRegion.find((r) => r.country_code === 'CN')?.enabled ?? false).toBe(false);
@@ -336,22 +338,23 @@ describe('buildAlerts 规则边界', () => {
     // 驱动，平台价差计数不变）；143 轮 ingest 修正（双向单位错位 + 有价优先去重）
     // 随数据再生生效，调价/降促计数小幅上浮。
     const alerts = buildAlerts(cfg(ALL_KEYS, 0.02));
-    expect(ALL_KEYS.length).toBe(219); // RU phone 全部 系列×配置（2026-11-26 W47/W48 批次新增配置）
-    expect(alerts.length).toBe(2155);
-    expect(alerts.filter((a) => a.type === 'price-change').length).toBe(1783);
-    expect(alerts.filter((a) => a.type === 'platform-gap').length).toBe(302);
-    expect(alerts.filter((a) => a.type === 'promo').length).toBe(70);
+    // 2026-12-01 9 表数据（清洗后型号 / 配置口径，见新旧对账报告）
+    expect(ALL_KEYS.length).toBe(216);
+    expect(alerts.length).toBe(2234);
+    expect(alerts.filter((a) => a.type === 'price-change').length).toBe(1864);
+    expect(alerts.filter((a) => a.type === 'platform-gap').length).toBe(299);
+    expect(alerts.filter((a) => a.type === 'promo').length).toBe(71);
   });
 
   it('真实数据全量锚 @5%：1167 条（调价 848 + 平台价差 253 + 降促 66）；放开 own-gap 加 8 条档位间距（2026-11-26 W47/W48 批次）', () => {
     const alerts = buildAlerts(cfg(ALL_KEYS, 0.05));
-    expect(alerts.length).toBe(1167); // 2026-11-26 W47/W48 批次刷新（末周锚 202645→202648）
-    expect(alerts.filter((a) => a.type === 'price-change').length).toBe(848);
-    expect(alerts.filter((a) => a.type === 'platform-gap').length).toBe(253);
+    expect(alerts.length).toBe(1201); // 2026-12-01 9 表数据
+    expect(alerts.filter((a) => a.type === 'price-change').length).toBe(887);
+    expect(alerts.filter((a) => a.type === 'platform-gap').length).toBe(248);
     expect(alerts.filter((a) => a.type === 'promo').length).toBe(66);
     const withGap = buildAlerts({ ...cfg(ALL_KEYS, 0.05), enabled: { ...ALL_ON, 'own-gap': true }, thresholds: { 'price-change': 0.05, promo: 0.05, 'platform-gap': 0.05, 'own-gap': 0.15 } });
     expect(withGap.filter((a) => a.type === 'own-gap').length).toBe(8); // 多档华为机型的贴近档位对（W48 批次两档间距塌近后口径）
-    expect(withGap.length).toBe(1175); // W48 批次刷新（1167 + own-gap 8）
+    expect(withGap.length).toBe(1209); // 1201 + own-gap 8
   });
 });
 

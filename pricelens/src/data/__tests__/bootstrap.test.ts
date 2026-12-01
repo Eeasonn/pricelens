@@ -11,10 +11,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const SYNC_PENDING_KEY = 'LPL3.config.syncPending';
-const SERIES_RULES_KEY = 'LPL3.config.seriesRules';
-const SERVER_RULES = [{ brand: 'HUAWEI', pattern: 'Mate', series: 'Mate 服务器' }];
-const LOCAL_RULES = [{ brand: 'HUAWEI', pattern: 'Local', series: '本机旧配置' }];
 const SERVER_GENERATED_AT = '2026-11-29T12:00:00.000';
 
 /** 路由回执：{ status, body, delayMs } = 延时后回应该状态；'throw' = 网络错误；'hang' = 直到被中止 */
@@ -92,7 +88,7 @@ beforeEach(async () => {
   document.body.innerHTML = '<div class="boot" role="status"><div class="boot-text">正在载入价格数据…</div></div>';
   if (serverPackJson == null) {
     // 「服务器包」= 内置数据打包（与既有 dataPack 测试同一手法），只建一次
-    serverPackJson = JSON.stringify({ ...(await import('../index')).buildDataPack(), generatedAt: SERVER_GENERATED_AT });
+    serverPackJson = JSON.stringify((await import('../../test/builtinPack')).builtinPack({ generatedAt: SERVER_GENERATED_AT }));
     vi.resetModules();
   }
 });
@@ -104,7 +100,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const seriesRulesNow = (): unknown => JSON.parse(localStorage.getItem(SERIES_RULES_KEY) ?? 'null');
 
 describe('P1-4：服务器重建期间打开 / 刷新页面', () => {
   it('/api/pack 503 → 轮询 ping 到不再 rebuilding 后取到包：页面载入的是服务器包（不是内置旧数据）', async () => {
@@ -112,7 +107,6 @@ describe('P1-4：服务器重建期间打开 / 刷新页面', () => {
     let packFetches = 0;
     const calls = installFetch({
       'GET /api/ping': () => { pings += 1; return serverInfo({ rebuilding: pings < 4 }); }, // 探测 + 重建中的 3 拍
-      'GET /api/config': () => ({ status: 200, body: { seriesRules: SERVER_RULES } }),
       'GET /api/pack': () => { packFetches += 1; return packFetches === 1 ? { status: 503, body: { error: '数据文件重建中' } } : serverPack(); },
     });
 
@@ -123,14 +117,12 @@ describe('P1-4：服务器重建期间打开 / 刷新页面', () => {
     await pending;
 
     // 失败点（310ea44）：503 被当成「服务器没包」，静默回落内置旧数据（销量 0 行、SKU 集不同）
-    expect(await appliedSource(), '重建完成后应载入服务器包，而不是回落内置数据').toBe('imported');
+    expect(await appliedSource(), '重建完成后应载入服务器包，而不是回落内置数据').toBe('server');
     expect(await appliedGeneratedAt()).toBe(SERVER_GENERATED_AT);
     expect(packFetches).toBe(2); // 503 那次 + 重建完成后重取
     expect(pings).toBeGreaterThanOrEqual(4);
     expect(calls).toContain('GET /api/pack');
     expect(reload).not.toHaveBeenCalled();
-    // 服务器包已装：配置就是服务器的那份（服务器权威，与服务器包口径一致）
-    expect(seriesRulesNow()).toEqual(SERVER_RULES);
     // 等待期间不白屏：index.html 的静态占位如实说明在等服务器
     expect(bootTextWhileWaiting).toContain('服务器');
   });
@@ -139,11 +131,9 @@ describe('P1-4：服务器重建期间打开 / 刷新页面', () => {
     ['404（服务器尚无数据包）', (): Reply => ({ status: 404, body: { error: '尚无数据包' } })],
     ['请求抛错（网络错误）', (): Reply => 'throw'],
     ['响应不是 JSON', (): Reply => ({ status: 200, body: undefined })],
-  ])('/api/pack %s → 回落本机数据，且本地配置键保持原值（不把服务器新配置镜像到旧数据上）', async (_, reply) => {
-    localStorage.setItem(SERIES_RULES_KEY, JSON.stringify(LOCAL_RULES));
+  ])('/api/pack %s → 回落本机数据', async (_, reply) => {
     installFetch({
       'GET /api/ping': () => serverInfo({ hasPack: false }),
-      'GET /api/config': () => ({ status: 200, body: { seriesRules: SERVER_RULES } }),
       'GET /api/pack': reply,
     });
 
@@ -152,14 +142,11 @@ describe('P1-4：服务器重建期间打开 / 刷新页面', () => {
     await pending;
 
     expect(await appliedSource()).toBe('builtin');
-    expect(seriesRulesNow(), '回落时配置必须恢复到回滚快照').toEqual(LOCAL_RULES);
   });
 
-  it('/api/pack 一直 503（超过等待上限）→ 等待上限内不回落；超过后回落本机数据 + 配置恢复原值', async () => {
-    localStorage.setItem(SERIES_RULES_KEY, JSON.stringify(LOCAL_RULES));
+  it('/api/pack 一直 503（超过等待上限）→ 等待上限内不回落；超过后回落本机数据', async () => {
     installFetch({
       'GET /api/ping': () => serverInfo({ rebuilding: true }),
-      'GET /api/config': () => ({ status: 200, body: { seriesRules: SERVER_RULES } }),
       'GET /api/pack': () => ({ status: 503, body: {} }),
     });
 
@@ -172,15 +159,12 @@ describe('P1-4：服务器重建期间打开 / 刷新页面', () => {
     await pending;
 
     expect(await appliedSource()).toBe('builtin');
-    expect(seriesRulesNow()).toEqual(LOCAL_RULES);
   });
 
-  it('等待中服务器不可达（ping 连续失败）→ 不干等 90 s，很快回落 + 配置恢复原值', async () => {
-    localStorage.setItem(SERIES_RULES_KEY, JSON.stringify(LOCAL_RULES));
+  it('等待中服务器不可达（ping 连续失败）→ 不干等 90 s，很快回落', async () => {
     let pings = 0;
     installFetch({
       'GET /api/ping': () => { pings += 1; return pings === 1 ? serverInfo({ rebuilding: true }) : 'throw'; }, // 探测成功后服务器挂了
-      'GET /api/config': () => ({ status: 200, body: { seriesRules: SERVER_RULES } }),
       'GET /api/pack': () => ({ status: 503, body: {} }),
     });
 
@@ -188,15 +172,11 @@ describe('P1-4：服务器重建期间打开 / 刷新页面', () => {
     await tick(10_000);
     expect(await settled(pending), '服务器挂了不该干等 90 s').toBe(true);
     await pending;
-
-    expect(seriesRulesNow()).toEqual(LOCAL_RULES);
   });
 
-  it('取到包但包无效 → 回落 + 配置恢复原值；服务器包「就绪」也不触发刷新循环', async () => {
-    localStorage.setItem(SERIES_RULES_KEY, JSON.stringify(LOCAL_RULES));
+  it('取到包但包无效 → 回落；服务器包「就绪」也不触发刷新循环', async () => {
     installFetch({
       'GET /api/ping': () => serverInfo({ meta: { generatedAt: 'g-const' } }),
-      'GET /api/config': () => ({ status: 200, body: { seriesRules: SERVER_RULES } }),
       'GET /api/pack': () => ({ status: 200, body: { kind: 'pricelens-data-pack', v: 2 } }), // 缺维表 / 事实包
     });
 
@@ -204,7 +184,6 @@ describe('P1-4：服务器重建期间打开 / 刷新页面', () => {
     await tick(1000);
     await pending;
     expect(await appliedSource()).toBe('builtin');
-    expect(seriesRulesNow()).toEqual(LOCAL_RULES);
     expect((await import('../serviceMode')).serverPackFallbackReason()).toBe('invalid'); // 配置页据实说明
 
     // 包无效刷新多少次都还是无效：hasPack 为真也不能触发「就绪后刷新」
@@ -219,7 +198,6 @@ describe('P1-4：看门狗——启动未取到服务器包的会话', () => {
     let info: Record<string, unknown> = { hasPack: false, meta: null };
     installFetch({
       'GET /api/ping': () => serverInfo(info),
-      'GET /api/config': () => ({ status: 200, body: {} }),
       'GET /api/pack': () => ({ status: 404, body: {} }),
     });
     const pending = (await bootFn())();
@@ -286,70 +264,15 @@ describe('P1-4：看门狗——启动未取到服务器包的会话', () => {
   });
 });
 
-describe('P2-3：启动重发待发配置', () => {
-  const baseRoutes = (): Routes => ({
-    'GET /api/ping': () => serverInfo({}),
-    'GET /api/config': () => ({ status: 200, body: {} }),
-    'GET /api/pack': () => serverPack(),
-  });
-
-  it('服务器 30 s 内没回（仍在派生）→ 视为已接收并在派生：清掉待发键继续启动', async () => {
-    localStorage.setItem(SYNC_PENDING_KEY, JSON.stringify({ seriesRules: null }));
-    const routes = baseRoutes();
-    routes['POST /api/config'] = () => 'hang';
-    const calls = installFetch(routes);
-
-    const pending = (await bootFn())();
-    await tick(29_000);
-    expect(await settled(pending), '29 s 时还在等服务器回执').toBe(false);
-    expect(localStorage.getItem(SYNC_PENDING_KEY)).not.toBeNull();
-    await tick(2_000);
-    expect(await settled(pending), '30 s 超时后不得卡住启动').toBe(true);
-    await pending;
-
-    expect(localStorage.getItem(SYNC_PENDING_KEY)).toBeNull(); // 清掉待发键
-    expect(calls.filter((c) => c === 'POST /api/config')).toHaveLength(1);
-    expect(await appliedGeneratedAt()).toBe(SERVER_GENERATED_AT); // 启动照常走完、装的是服务器包
-  });
-
-  it('服务器正常回执（15 s，现网实测的派生耗时）→ 清掉待发键', async () => {
-    localStorage.setItem(SYNC_PENDING_KEY, JSON.stringify({ seriesRules: null }));
-    const routes = baseRoutes();
-    routes['POST /api/config'] = () => ({ status: 200, body: { ok: true, rederived: true }, delayMs: 15000 });
-    installFetch(routes);
-
-    const pending = (await bootFn())();
-    await tick(10_000);
-    expect(localStorage.getItem(SYNC_PENDING_KEY)).not.toBeNull(); // 回执前保留
-    await tick(10_000);
-    await pending;
-
-    expect(localStorage.getItem(SYNC_PENDING_KEY)).toBeNull();
-  });
-
-  it('服务器回了错误状态 → 保留待发键（下次启动再试）', async () => {
-    localStorage.setItem(SYNC_PENDING_KEY, JSON.stringify({ seriesRules: null }));
-    const routes = baseRoutes();
-    routes['POST /api/config'] = () => ({ status: 500, body: { error: '处理失败' } });
-    installFetch(routes);
-
+describe('数据重构（2026-12-01）：浏览器配置层退役', () => {
+  it('启动不再请求 /api/config、不读写 LPL3.config.* 键', async () => {
+    localStorage.setItem('LPL3.config.syncPending', JSON.stringify({ seriesRules: null }));
+    const calls = installFetch({ 'GET /api/ping': () => serverInfo({}), 'GET /api/pack': () => serverPack() });
     const pending = (await bootFn())();
     await tick(1000);
     await pending;
-
-    expect(localStorage.getItem(SYNC_PENDING_KEY)).toBe(JSON.stringify({ seriesRules: null }));
-  });
-
-  it('网络错误（服务器不可达）→ 保留待发键，下次启动再试', async () => {
-    localStorage.setItem(SYNC_PENDING_KEY, JSON.stringify({ seriesRules: null }));
-    const routes = baseRoutes();
-    routes['POST /api/config'] = () => 'throw';
-    installFetch(routes);
-
-    const pending = (await bootFn())();
-    await tick(1000);
-    await pending;
-
-    expect(localStorage.getItem(SYNC_PENDING_KEY)).toBe(JSON.stringify({ seriesRules: null }));
+    expect(calls.some((c) => c.includes('/api/config'))).toBe(false);
+    expect(localStorage.getItem('LPL3.config.syncPending')).toBe(JSON.stringify({ seriesRules: null })); // 不碰
+    expect(await appliedSource()).toBe('server');
   });
 });

@@ -185,47 +185,6 @@ describe('量价页 · 全局平台筛选器（2026-11-05 Eason 指令）', () =
     );
   });
 
-  it('钉卖家：平台行行尾 › 展开渠道层（第三层随层带出）→ 渠道行切卖家列 → 卖家行提交 = shop+seller 入链、触发器「渠道 · 卖家」', async () => {
-    window.history.replaceState(null, '', '/?p=volume');
-    render(<App />);
-    const panel = await openScope();
-    // 平台行单击 = 只选平台（名字点击永不展开）
-    fireEvent.click([...panel.querySelectorAll('[role="treeitem"]')].find((n) => n.getAttribute('aria-label') === 'OZON')!);
-    await waitFor(() => expect(window.location.search).toContain('plat=OZON'));
-    // 行尾 › 按钮 = 打开渠道层（三轮指令：第二层展开必带第三层卖家列）
-    const expandBtn = await waitFor(() => {
-      const row = [...panel.querySelectorAll('[role="treeitem"]')].find((n) => n.getAttribute('aria-label') === 'OZON');
-      const b = row?.querySelector('button[aria-label="展开 OZON 渠道层"]') as HTMLButtonElement | null;
-      if (!b) throw new Error('下钻按钮未出现');
-      return b;
-    });
-    fireEvent.click(expandBtn);
-    const channelRow = await waitFor(() => {
-      const el = [...panel.querySelectorAll('[role="treeitem"]')].find((n) => (n.getAttribute('aria-label') ?? '').startsWith('OZON 3P'));
-      if (!el) throw new Error('渠道层未展开');
-      return el;
-    });
-    fireEvent.click(channelRow);
-    // 卖家列首行提交
-    const sellerRow = await waitFor(() => {
-      const col = [...panel.querySelectorAll('[role="group"]')].pop()!;
-      const el = col.querySelector('[role="treeitem"]') as HTMLElement | null;
-      if (!el) throw new Error('卖家列未展开');
-      return el;
-    });
-    fireEvent.click(sellerRow);
-    await waitFor(() => {
-      const q = new URLSearchParams(window.location.search);
-      expect(q.get('shop')).toBeTruthy();
-      expect(q.get('seller')).toBeTruthy();
-    });
-    // 触发器显示「渠道 · 卖家」（自动取价未生效；底部按钮文案随 pinnedShop 切「未选中」——
-    // 浮层提交后即关闭，按钮文本走浏览器人验，这里锚触发器与 URL 双键）
-    await waitFor(() => {
-      const t = document.querySelector('[data-testid="channel-scope-trigger"]')?.textContent ?? '';
-      expect(t).toContain('OZON 3P');
-    });
-  });
 
   it('改全局平台 → 底下所有面板重取数：UI 切换口径与 plat= 直达口径逐卡一致，且不同于默认口径', async () => {
     window.history.replaceState(null, '', '/?p=volume');

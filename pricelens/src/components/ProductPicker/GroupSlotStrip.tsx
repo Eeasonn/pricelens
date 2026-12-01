@@ -25,8 +25,8 @@ export default function GroupSlotStrip({ action, leading, onOpenGroup, onDeleteG
   const { state, actions } = useFilters();
   const { activeId, targetGroupId, setActiveId, setTargetGroupId, onOpenChange, mergeView, setMergeView } = useSlotUi();
   const brandOrder = useMemo(
-    () => buildProductTree(state.industry, state.countryCode, state.financingType, state.financingTerms).map((brand) => brand.key),
-    [state.industry, state.countryCode, state.financingType, state.financingTerms],
+    () => buildProductTree(state.industry, state.countryCode).map((brand) => brand.key),
+    [state.industry, state.countryCode],
   );
   const slots = useMemo<SlotView[]>(() => {
     if (state.viewMode === 'compare') return state.mains.map((group) => {

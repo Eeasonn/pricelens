@@ -305,7 +305,7 @@ describe('t428u 返修 R5（二轮）· 跨国回看保留结果卡的主品口�
   it('AE + nova 14 Pro 问「RU 价格优势」→ 回看后 RU 上下文主品仍是 nova 14 Pro，而非 RU 默认主品', async () => {
     // 2026-11-10 审计修复：口径 chip 只展示可读产品名与配置，内部 SKU id 不进入主界面
     // 跨国回看仍保留同一产品与配置。
-    const novaChip = '口径 · nova 14 Pro · 12+512 GB';
+    const novaChip = '口径 · nova 14 Pro · 12+512GB';
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: /打开 PriceAgent/ }));
     const panel = screen.getByRole('dialog');

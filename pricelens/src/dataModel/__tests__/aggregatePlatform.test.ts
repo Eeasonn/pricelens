@@ -14,9 +14,9 @@ import { buildSeries, effectiveChannelIds } from '../aggregate';
 import { getFxRate, getLocalCurrency, setLocalCurrencyByCountry } from '../../state/fx';
 import { perUsdOf } from '../../chart/PriceTrend/helpers';
 
-// HUAWEI nova 14 12+256 GB（黑）：RU 同时有 DNS 与 OZON(3P) 行，是「渠道选择改取价」的锚 SKU。
+// HUAWEI nova 14 12+256GB（黑）：RU 同时有 DNS 与 OZON(3P) 行，是「渠道选择改取价」的锚 SKU。
 // （RU 默认我司机型 Pura 90s Pro Max 仅有 DNS 行，改用 nova 14 覆盖多渠道口径。）
-const anchorSku = dimProduct.find((p) => p.sku_id === 'own-huawei-nova-14__12-256gb__black')!;
+const anchorSku = dimProduct.find((p) => p.sku_id === 'own-huawei-nova-14__12-256gb__x')!;
 const ANCHOR_WEEK = '202640'; // 该周 fact：DNS 28999₽ / OZON 3P 22099₽（行内汇率 85.45）
 
 const baseQuery = {
@@ -51,7 +51,7 @@ describe('aggregate platform/source口径', () => {
     // label = 最新有价周的实际取数平台（自动态不显示「自动」）。
     const autoSeries = buildSeries({ ...baseQuery })[0];
     const anchorChannels = effectiveChannelIds('RU', null, anchorSku.model_id);
-    expect(anchorChannels).toEqual(['RU:dns:独立站']); // 国家默认锚 = 预填主店
+    expect(anchorChannels).toEqual(['RU:dns']); // 国家默认锚 = 预填主店
     const anchorPlatforms = [...new Set(dimChannel.filter((c) => anchorChannels.includes(c.channel_id)).map((c) => c.platform))];
     const channelById = new Map(dimChannel.map((c) => [c.channel_id, c]));
     const lastPriced = [...autoSeries.points].reverse().find((p) => p.price != null)!;
@@ -65,7 +65,7 @@ describe('aggregate platform/source口径', () => {
     // 显式 OZON → 该平台最低价行（3P 渠道）文案以 OZON 开头（卖家名 UNREADABLE 不冗余，带出）
     expect(pt({ platforms: ['OZON'], shopIds: [] })!.shopName).toMatch(/^OZON/);
     // 勾到具体渠道（channel_id）→ 同渠道文案
-    expect(pt({ platforms: [], shopIds: ['RU:dns:独立站'] })!.shopName).toBe('DNS 独立站');
+    expect(pt({ platforms: [], shopIds: ['RU:dns'] })!.shopName).toBe('DNS');
     // 多平台并选取最低在架价：OZON 3P 22 099₽ < DNS 28 999₽ → 取价店铺随最低价渠道
     const union = pt({ platforms: ['DNS', 'OZON'], shopIds: [] })!;
     const expectUsd = minUsdPrice(anchorSku.sku_id, ANCHOR_WEEK, [...channelsOfPlatform('DNS'), ...channelsOfPlatform('OZON')]);
@@ -118,10 +118,10 @@ describe('reference FX getter', () => {
 
   it('getFxRate() = 当前国家本币的最新 per-USD（dim_fx 最新月中位数）；不再是可保存的用户参考汇率', () => {
     setLocalCurrencyByCountry('RU');
-    // 81.93 = dim_fx RUB 202611 per_usd（最新月，ingest 从 fact 行内汇率取中位数；2026-11-26 W47/W48 批次刷新）
+    // 82.34 = dim_fx RUB 202611 per_usd（最新月，打包时按价格主表行内汇率取中位数；2026-12-01 9 表数据）
     expect(getLocalCurrency()).toBe('RUB');
     expect(getFxRate()).toBe(latestPerUsd('RUB'));
-    expect(getFxRate()).toBe(81.93);
+    expect(getFxRate()).toBe(82.34);
 
     // 图表 perUsd 锚定与 FX 注册同源：local → 当前本币 per-USD；usd → 1
     expect(perUsdOf('local')).toBe(getFxRate());

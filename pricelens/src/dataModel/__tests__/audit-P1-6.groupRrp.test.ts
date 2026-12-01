@@ -4,8 +4,10 @@
 // 修复口径：组 RRP = 与价格同一批行的逐 SKU RRP 均值（每个 SKU 该周最低价行的
 // displayRrpOf；只统计有可信 RRP 的 hit）；桶内取最后一个有值周；单 SKU 行为不变；
 // 最低价行无 RRP 时回退扫非套装行的兜底保留。
-// 探针事实（内置数据）：FR FreeBuds SE 2 W42——Ceramic White 24/24、Graphite Black 30/30，
-// 两个颜色都是原价；整组此前 price=27 / rrp=24 → +12.5%，修复后 27 / 27 → 0%。
+// 2026-12-01 数据重构：SKU = 型号 × 配置 × 次要配置（颜色不再采集）；次要配置不指定（skuIds 空 =
+// 整配置）时每周取最低价（交接说明 §1），用户显式多选时仍按逐 SKU 均值（本修复的口径）。
+// 探针事实（内置数据）：VN Shopee Band 11 W36——标准款 1,037,000 / 1,090,000、Polymer 款
+// 935,000 / 990,000。
 // ============================================================
 // @vitest-environment jsdom
 // （jsdom 取数层读配置需要 localStorage——装内存桩，与 monthlyFacts.test.ts 同款）
@@ -30,21 +32,23 @@ import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { buildSeries } from '../aggregate';
 import type { FactPriceWeekly, SeriesQuery } from '../types';
 
-const MODEL = 'own-huawei-freebuds-se-2';
-const WHITE = 'own-huawei-freebuds-se-2__std__ceramic-white';
-const BLACK = 'own-huawei-freebuds-se-2__std__graphite-black';
-/** 显式勾 Amazon 整平台（不依赖 FR 默认店铺配置） */
-const AMAZON = { platforms: ['Amazon'], shopIds: [], seller: null };
+const MODEL = 'own-huawei-band-11';
+const WHITE = 'own-huawei-band-11__std__x';
+const BLACK = 'own-huawei-band-11__std__polymer';
+/** 显式勾 Shopee 整平台 */
+const SHOPEE = { platforms: ['Shopee'], shopIds: [], seller: null };
 
-const frQuery = (skuIds: string[], granularity: 'week' | 'month', startBucket: string, endBucket: string, currency: 'local' | 'usd'): SeriesQuery => ({
-  groups: [{ modelId: MODEL, romram: '—', skuIds, isOwn: true, platform: AMAZON }],
+const query = (country: 'VN' | 'FR', skuIds: string[], granularity: 'week' | 'month', startBucket: string, endBucket: string, currency: 'local' | 'usd'): SeriesQuery => ({
+  groups: [{ modelId: MODEL, romram: '—', skuIds, isOwn: true, platform: country === 'VN' ? SHOPEE : { platforms: ['Amazon'], shopIds: [], seller: null } }],
   granularity,
   startBucket,
   endBucket,
   currency,
   agg: 'avg',
-  scope: { countryCode: 'FR', industry: 'audio' },
+  scope: { countryCode: country, industry: 'wearable' },
 });
+const frQuery = (skuIds: string[], granularity: 'week' | 'month', startBucket: string, endBucket: string, currency: 'local' | 'usd'): SeriesQuery =>
+  query('FR', skuIds, granularity, startBucket, endBucket, currency);
 
 const cellOf = (q: SeriesQuery, bucketId: string): { price: number | null; rrp: number | null } => {
   const series = buildSeries(q);
@@ -54,17 +58,18 @@ const cellOf = (q: SeriesQuery, bucketId: string): { price: number | null; rrp: 
   return { price: point!.price, rrp: point!.rrp };
 };
 
-describe('P1-6 · 真实内置数据：FR FreeBuds SE 2 W42', () => {
-  it('整组（两个颜色各按原价卖）：price=27 / rrp=27，折扣 0%（修复前 rrp=24 → +12.5%）', () => {
-    expect(cellOf(frQuery([WHITE, BLACK], 'week', '202642', '202642', 'local'), '202642')).toEqual({ price: 27, rrp: 27 });
-    // skuIds=[] 回落该型号全部颜色，同一口径
-    expect(cellOf(frQuery([], 'week', '202642', '202642', 'local'), '202642')).toEqual({ price: 27, rrp: 27 });
-    expect(cellOf(frQuery([WHITE, BLACK], 'week', '202642', '202642', 'usd'), '202642')).toEqual({ price: 30, rrp: 30 });
+describe('P1-6 · 真实内置数据：VN Shopee Band 11 W36', () => {
+  it('显式多选两款：组价 = 两款均值、组 RRP = 同一批行的 RRP 均值', () => {
+    expect(cellOf(query('VN', [WHITE, BLACK], 'week', '202636', '202636', 'local'), '202636')).toEqual({ price: 986000, rrp: 1040000 });
   });
 
-  it('单 SKU 行为不变：白 24/24、黑 30/30', () => {
-    expect(cellOf(frQuery([WHITE], 'week', '202642', '202642', 'local'), '202642')).toEqual({ price: 24, rrp: 24 });
-    expect(cellOf(frQuery([BLACK], 'week', '202642', '202642', 'local'), '202642')).toEqual({ price: 30, rrp: 30 });
+  it('次要配置不指定（skuIds 空 = 整配置）：取最低价那一款，RRP 同行带出', () => {
+    expect(cellOf(query('VN', [], 'week', '202636', '202636', 'local'), '202636')).toEqual({ price: 935000, rrp: 990000 });
+  });
+
+  it('单 SKU 行为不变', () => {
+    expect(cellOf(query('VN', [WHITE], 'week', '202636', '202636', 'local'), '202636')).toEqual({ price: 1037000, rrp: 1090000 });
+    expect(cellOf(query('VN', [BLACK], 'week', '202636', '202636', 'local'), '202636')).toEqual({ price: 935000, rrp: 990000 });
   });
 });
 
@@ -72,7 +77,7 @@ describe('P1-6 · 真实内置数据：FR FreeBuds SE 2 W42', () => {
 const ORIGINAL_ROWS = factPriceWeekly.slice();
 const mkRow = (overrides: Partial<FactPriceWeekly> & Pick<FactPriceWeekly, 'sku_id' | 'week_id'>): FactPriceWeekly => ({
   country_code: 'FR',
-  channel_id: 'FR:amazon:1P',
+  channel_id: 'FR:amazon',
   seller: 'Amazon',
   rrp_local: null,
   price_local: null,
@@ -119,10 +124,10 @@ describe('P1-6 · 受控事实行：组 RRP 的桶内规则', () => {
 
   it('每个 SKU 取自己「最低价行」的 RRP：同 SKU 多行时不是最小 RRP、也不是任意行的 RRP', () => {
     swapRows([
-      mkRow({ sku_id: WHITE, week_id: '202642', channel_id: 'FR:amazon:3P', seller: 'A', price_local: 24, price_usd: 24, rrp_local: 24, rrp_usd: 24 }),
-      mkRow({ sku_id: WHITE, week_id: '202642', channel_id: 'FR:amazon:3P', seller: 'B', price_local: 28, price_usd: 28, rrp_local: 19, rrp_usd: 19 }),
-      mkRow({ sku_id: BLACK, week_id: '202642', channel_id: 'FR:amazon:3P', seller: 'A', price_local: 30, price_usd: 30, rrp_local: 35, rrp_usd: 35 }),
-      mkRow({ sku_id: BLACK, week_id: '202642', channel_id: 'FR:amazon:3P', seller: 'B', price_local: 26, price_usd: 26, rrp_local: 50, rrp_usd: 50 }),
+      mkRow({ sku_id: WHITE, week_id: '202642', channel_id: 'FR:amazon', seller: 'A', price_local: 24, price_usd: 24, rrp_local: 24, rrp_usd: 24 }),
+      mkRow({ sku_id: WHITE, week_id: '202642', channel_id: 'FR:amazon', seller: 'B', price_local: 28, price_usd: 28, rrp_local: 19, rrp_usd: 19 }),
+      mkRow({ sku_id: BLACK, week_id: '202642', channel_id: 'FR:amazon', seller: 'A', price_local: 30, price_usd: 30, rrp_local: 35, rrp_usd: 35 }),
+      mkRow({ sku_id: BLACK, week_id: '202642', channel_id: 'FR:amazon', seller: 'B', price_local: 26, price_usd: 26, rrp_local: 50, rrp_usd: 50 }),
     ]);
     // 白取 24 那行（rrp 24）、黑取 26 那行（rrp 50）：price = 25、rrp = 37
     expect(cellOf(frQuery([WHITE, BLACK], 'week', '202642', '202642', 'local'), '202642')).toEqual({ price: 25, rrp: 37 });
@@ -143,9 +148,9 @@ describe('P1-6 · 受控事实行：组 RRP 的桶内规则', () => {
 
   it('兜底保留：最低价行都没有 RRP 时回退扫非套装行（仍取最后有值）', () => {
     swapRows([
-      mkRow({ sku_id: WHITE, week_id: '202642', channel_id: 'FR:amazon:3P', seller: 'A', price_local: 24, price_usd: 24 }),
-      mkRow({ sku_id: WHITE, week_id: '202642', channel_id: 'FR:amazon:3P', seller: 'B', price_local: 28, price_usd: 28, rrp_local: 20, rrp_usd: 20 }),
-      mkRow({ sku_id: BLACK, week_id: '202642', channel_id: 'FR:amazon:3P', seller: 'A', price_local: 30, price_usd: 30 }),
+      mkRow({ sku_id: WHITE, week_id: '202642', channel_id: 'FR:amazon', seller: 'A', price_local: 24, price_usd: 24 }),
+      mkRow({ sku_id: WHITE, week_id: '202642', channel_id: 'FR:amazon', seller: 'B', price_local: 28, price_usd: 28, rrp_local: 20, rrp_usd: 20 }),
+      mkRow({ sku_id: BLACK, week_id: '202642', channel_id: 'FR:amazon', seller: 'A', price_local: 30, price_usd: 30 }),
     ]);
     // 两色最低价行都无 RRP → 回退扫到白 28 那行的 20
     expect(cellOf(frQuery([WHITE, BLACK], 'week', '202642', '202642', 'local'), '202642')).toEqual({ price: 27, rrp: 20 });

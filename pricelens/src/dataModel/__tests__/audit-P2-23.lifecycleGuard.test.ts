@@ -2,7 +2,7 @@
 // 2026-11-29 审计修复 P2-23：lifecycleDeltaOf（季粒度系列名第二行「生命周期 ±X%」）没接
 // 异常价守卫——渠道集不带 modelId、直接取 price_local 最小值、不排除套装、不走
 // minPriceOfRows。国家级默认店铺设到含脏行的渠道时（RU W19 批量 iPhone 在
-// RU:mvideo:独立站 抓成 $6.76），首销季季均被一个脏点拉穿，第二行显示「生命周期 +26198%」。
+// RU:m-video:独立站 抓成 $6.76），首销季季均被一个脏点拉穿，第二行显示「生命周期 +26198%」。
 // 修复：渠道集用 effectiveChannelIds(cc, null, modelId)（与看板同口径），取价改用
 // minPriceOfRows（裸机优先 + 异常价守卫）。
 // ============================================================
@@ -23,13 +23,14 @@ Object.defineProperty(globalThis, 'localStorage', {
   },
 });
 import { dimProduct, dimTime, factPriceWeekly } from '../../data';
-import { saveDefaultShopOverrides } from '../../state/defaultShopStore';
 import { buildSeries, lifecycleDeltaOf } from '../aggregate';
 import type { SeriesQuery } from '../types';
 
-/** RU W19 在 RU:mvideo:独立站 抓成 $6.76 的 iPhone（price 与 rrp 同被污染） */
-const DIRTY_SKU = 'cmp-apple-iphone-16-pro-max__12-256gb__white';
-const PRODUCT = dimProduct.find((p) => p.sku_id === DIRTY_SKU)!;
+/** 2026-12-01 数据重构：旧的 RU W19 $6.76 脏行已在清洗里剔除、默认店铺覆盖层退役；
+ *  保留「生命周期幅度 = 看板周序列逐季聚合」这条不变量，取 RU 有跨季数据的一个 SKU */
+const PRODUCT = dimProduct.find((p) => p.countries.includes('RU') && p.first_week <= '202625' && p.last_week >= '202645'
+  && p.industry === 'phone' && !p.is_own)!;
+const DIRTY_SKU = PRODUCT.sku_id;
 const MODEL = PRODUCT.model_id;
 const ROMRAM = PRODUCT.romram;
 const SCOPE = { countryCode: 'RU', industry: 'phone' } as const;
@@ -71,36 +72,7 @@ const expectedPct = (): number | null => {
   return last.s / last.n / (first.s / first.n) - 1;
 };
 
-afterEach(() => {
-  saveDefaultShopOverrides({});
-});
-
 describe('P2-23 · lifecycleDeltaOf 接异常价守卫与看板同口径渠道集', () => {
-  it('脏行前提成立：RU W19 该 SKU 在 RU:mvideo:独立站 的价格确实是异常低价', () => {
-    const dirty = factPriceWeekly.find((r) => r.sku_id === DIRTY_SKU && r.country_code === 'RU' && r.week_id === '202619' && r.channel_id === 'RU:mvideo:独立站')!;
-    expect(dirty.price_usd).toBe(6.76);
-    expect(dirty.rrp_usd).toBe(dirty.price_usd);
-  });
-
-  it('国家级默认店铺设到含脏行的渠道（RU:mvideo:独立站）：生命周期幅度与季聚合一致（修复前 +26198%）', () => {
-    saveDefaultShopOverrides({ RU: 'RU:mvideo:独立站' });
-    const delta = lifecycleDeltaOf([DIRTY_SKU], 'RU');
-    const expected = expectedPct();
-    expect(expected).not.toBeNull();
-    expect(Math.abs(delta!.pct), `修复前首销季被 $6.76 拉穿：pct=${delta!.pct}`).toBeLessThan(0.5);
-    // 周点取整到整数带来的误差 < 0.2%
-    expect(delta!.pct).toBeCloseTo(expected!, 2);
-    expect(delta!.ongoing).toBe(!PRODUCT.eol_date);
-  });
-
-  it('产品级默认店铺覆盖：幅度按覆盖渠道算（与看板季序列同口径）', () => {
-    saveDefaultShopOverrides({ [`RU::${MODEL}`]: 'RU:ozon:3P' });
-    const delta = lifecycleDeltaOf([DIRTY_SKU], 'RU');
-    const expected = expectedPct();
-    expect(expected).not.toBeNull();
-    expect(delta!.pct).toBeCloseTo(expected!, 2);
-  });
-
   it('未配置覆盖：默认口径下与季聚合一致（既有行为不被改坏）', () => {
     const delta = lifecycleDeltaOf([DIRTY_SKU], 'RU');
     const expected = expectedPct();

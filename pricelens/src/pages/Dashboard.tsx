@@ -20,8 +20,8 @@ export default function Dashboard() {
   // 分列视图的列组（columnsOf：选择 = mains 在册选择全集，分组 = 品牌/系列/档位；
   // 品牌序 = 产品树序）
   const brandOrder = useMemo(
-    () => buildProductTree(state.industry, state.countryCode, state.financingType, state.financingTerms).map((b) => b.key),
-    [state.industry, state.countryCode, state.financingType, state.financingTerms],
+    () => buildProductTree(state.industry, state.countryCode).map((b) => b.key),
+    [state.industry, state.countryCode],
   );
   const columnGroups = useMemo(
     () => (columnsMode ? columnsOf(state.mains, state.columns.groupBy, { industry: state.industry, countryCode: state.countryCode, brandOrder }) : []),

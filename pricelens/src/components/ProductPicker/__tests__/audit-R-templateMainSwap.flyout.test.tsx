@@ -65,11 +65,11 @@ describe('P2-14 · 模板编辑浮窗换主品（真实 TemplateEditorFlyout）'
     const st = scope!;
     probe.unmount();
 
-    const tree = buildProductTree(st.industry, st.countryCode, st.financingType, st.financingTerms);
+    const tree = buildProductTree(st.industry, st.countryCode);
     const romramByKey = new Map<string, ReturnType<typeof buildProductTree>[number]['series'][number]['models'][number]['romrams'][number]>();
     for (const b of tree) for (const s of b.series) for (const m of s.models) for (const r of m.romrams) romramByKey.set(r.key, r);
     const ownModels = [...new Set(dimProduct.filter((p) => p.is_own && p.industry === st.industry
-      && productHasDataInCountry(p, st.countryCode, st.financingType, st.financingTerms)).map((p) => p.model_id))];
+      && productHasDataInCountry(p, st.countryCode)).map((p) => p.model_id))];
     expect(ownModels.length).toBeGreaterThanOrEqual(2);
     const [srcId, dstId] = ownModels;
     const nameOf = (id: string): string => dimProduct.find((p) => p.model_id === id)!.model_name;

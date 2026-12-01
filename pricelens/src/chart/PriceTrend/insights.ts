@@ -68,17 +68,12 @@ function pricedAt(s: Series, i: number): number | null {
 }
 
 function nameOf(s: Series): string {
-  const base = dedupeSpecText(s.label);
-  return s.financeLabel ? `${base}（${s.financeLabel}）` : base;
+  return dedupeSpecText(s.label);
 }
 
-/** 数据状态：周度折后价为平台实抓真实事实；ZA 月度为运营商小册子真实口径
- *  全组同源才写单一状态 */
-function dataStatusOf(series: Series[]): string {
-  const za = series.filter((s) => s.financeLabel != null).length;
-  if (za === 0) return '真实（周度平台实抓）';
-  if (za === series.length) return '真实（运营商小册子）';
-  return '真实（周度平台实抓 + 运营商小册子）';
+/** 数据状态：周度折后价为平台实抓真实事实 */
+function dataStatusOf(_series: Series[]): string {
+  return '真实（周度平台实抓）';
 }
 
 export function insightId(kind: InsightKind, seriesKey: string, otherKey: string | undefined, bucketId: string): string {

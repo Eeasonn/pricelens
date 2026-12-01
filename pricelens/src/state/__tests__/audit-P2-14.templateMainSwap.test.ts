@@ -21,7 +21,7 @@ const autoCard = (): MainProduct => {
     id: 't1',
     main: sel('own-huawei-pura-90s-pro-max'),
     auto: true,
-    compares: [sel('cmp-apple-iphone-17-pro'), sel('cmp-samsung-s26'), manual],
+    compares: [sel('cmp-apple-iphone-17-pro'), sel('cmp-samsung-galaxy-s26'), manual],
     compareSources: { [selKey(manual)]: 'manual' },
   };
 };
@@ -46,7 +46,7 @@ describe('P2-14 · 模板卡换主品（mainSwappedCardOf，浮窗调用的补�
     const nextMain = sel(NOVA);
     expect(legacySwap(card, nextMain).compares.map((c) => c.modelId)).toEqual([
       'cmp-apple-iphone-17-pro',
-      'cmp-samsung-s26',
+      'cmp-samsung-galaxy-s26',
       'cmp-apple-iphone-16',
     ]);
     expect(mainSwappedCardOf(card, nextMain).compares).not.toEqual(legacySwap(card, nextMain).compares);

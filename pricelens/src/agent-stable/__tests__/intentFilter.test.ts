@@ -4,7 +4,7 @@ import { tierBandsOf } from '../../dataModel/aggregate';
 import { currentPricesByGroup, groupKeyOf } from '../../dataModel/tierPrice';
 import { defaultFilters } from '../../state/FiltersContext';
 import { selKey, userCompareSourcesOf } from '../../state/mainSelection';
-import { groupsFromPrevGeneration } from '../../state/configStore';
+import { groupsFromPrevGeneration } from '../../state/benchmark';
 import { buildFilterChanges, buildFilterPatch } from '../core';
 import { parseFilterIntent } from '../intentFilter';
 

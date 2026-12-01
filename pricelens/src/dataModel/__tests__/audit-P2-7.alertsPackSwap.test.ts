@@ -17,9 +17,9 @@ import type { FactPriceWeekly } from '../types';
 
 const SCOPE = { countryCode: 'RU', industry: 'phone' } as const;
 const MODEL = 'own-huawei-nova-14';
-const ROMRAM = '12+256 GB';
+const ROMRAM = '12+256GB';
 const SERIES_KEY = 'own-huawei-nova-14__12+256GB';
-const SKU = 'own-huawei-nova-14__12-256gb__black';
+const SKU = 'own-huawei-nova-14__12-256gb__x';
 /** 旧包之外的下一周（内置周维表止于 202648） */
 const NEW_WEEK = '202649';
 
@@ -48,7 +48,7 @@ const swapData = (timeRows: typeof dimTime, factRows: FactPriceWeekly[]): void =
 
 /** 新包多出的一周：该 SKU 在默认渠道的价从 W48 水位暴跌（必触发调价预警） */
 const newWeekRows = (): FactPriceWeekly[] => {
-  const template = ORIGINAL_ROWS.find((r) => r.sku_id === SKU && r.country_code === 'RU' && r.channel_id === 'RU:dns:独立站' && r.week_id === '202648');
+  const template = ORIGINAL_ROWS.find((r) => r.sku_id === SKU && r.country_code === 'RU' && r.channel_id === 'RU:dns' && r.week_id === '202648');
   expect(template).toBeDefined();
   const { week_id: _w, ...rest } = template!;
   return [{

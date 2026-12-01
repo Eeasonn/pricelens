@@ -14,10 +14,9 @@
 // 选择绝不能同时写 platforms，否则整平台渠道全部入池）：
 //   选店铺 = { platforms: [], shopIds: [channel_id] }；底部「恢复默认」= null。
 // 默认选中（state.platform 为 null 时，浮层与触发器都呈现解析后的默认）：
-//   默认店铺 = defaultChannelOf(cc)（第一百三十七轮回退链：配置页人工覆盖 → 维表预填
-//   dim_default_channel.json（事实数据主店）→ null）；
-//   仅当无具体默认店铺时 = 默认平台（defaultPlatformOf）但不预选具体店铺（右列无高亮行，
-//   取价口径 = 该平台全部店铺最低价）。默认平台/店铺行带浅蓝「默认」小徽标。
+//   默认 = 国家默认平台（defaultPlatformOf）但不预选具体店铺（右列无高亮行，取价口径 =
+//   该平台最低价；2026-12-01 数据重构：价格主表不记店铺，默认店铺层退役）。默认平台行带
+//   浅蓝「默认」小徽标。
 // 触发器文案：已选店铺 = 「平台 · 店铺 display_name」（宽度放不下只显示店铺名）；
 //   旧平台级状态（plat= 链接 / 旧持久化 platforms:[p]）= 平台名；未选（默认口径）
 //   = 有具体默认店铺（预填或人工）时「默认 · 店铺 display_name」，仅预填缺失时
@@ -28,7 +27,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input, Popover } from 'antd';
 import { useFilters } from '../../state/FiltersContext';
-import { defaultChannelOf, defaultPlatformOf, sellersOfChannel } from '../../dataModel/aggregate';
+import { defaultPlatformOf, sellersOfChannel } from '../../dataModel/aggregate';
 import { dimChannel } from '../../data';
 import type { DimChannel } from '../../dataModel/types';
 import { color, fontSize, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
@@ -87,8 +86,8 @@ export default function PlatformBox() {
     return [...byPlatform.entries()].map(([platform, shops]) => ({ platform, shops }));
   }, [cc]);
 
-  // 默认口径（与数据层 effectiveChannelIds 未选分支同构）：配置的默认店铺 → 默认平台
-  const defaultChannelId = useMemo(() => defaultChannelOf(cc), [cc]);
+  // 默认口径（与数据层 effectiveChannelIds 未选分支同构）= 默认平台，不预选店铺
+  const defaultChannelId: string | null = null;
   const defaultPlatform = useMemo(() => defaultPlatformOf(cc), [cc]);
   const defaultChannel = useMemo(
     () => dimChannel.find((c) => c.channel_id === defaultChannelId) ?? null,

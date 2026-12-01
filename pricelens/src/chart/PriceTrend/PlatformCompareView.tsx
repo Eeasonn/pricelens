@@ -21,7 +21,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Button, Input, Popover } from 'antd';
 import { CheckOutlined, DownOutlined, FilterOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
-import { useConfigVersion } from '../../state/configStore';
+import { useConfigVersion } from '../../state/benchmark';
 import { useChartContent } from '../../state/chartContent';
 import { dimChannel, dimPromo, dimProduct } from '../../data';
 import type { Series, SeriesPoint, SkuGroupQuery } from '../../dataModel/types';
@@ -635,8 +635,6 @@ export default function PlatformCompareView(props: {
         endBucket: dataEnd,
         currency: state.currency,
         agg: state.agg,
-        financingType: state.financingType,
-    financingTerms: state.financingTerms,
         scope: { countryCode: cc, industry: state.industry },
       });
     } catch {
@@ -652,7 +650,7 @@ export default function PlatformCompareView(props: {
       })),
       failed,
     };
-  }, [product, repSkuId, shops, state.granularity, state.currency, state.agg, state.financingType, state.financingTerms, cc, state.industry, configVersion]);
+  }, [product, repSkuId, shops, state.granularity, state.currency, state.agg, cc, state.industry, configVersion]);
   const shopSeries = shopSeriesRes.series;
 
   // 窗口切片 + 边缘续接标记（与主图 visSeries 同逻辑）

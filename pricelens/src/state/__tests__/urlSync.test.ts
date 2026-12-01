@@ -40,38 +40,7 @@ describe('series key selection', () => {
   // 2026-11-29 审计修复 P2-11：南非（锁月国家）的周度事实被整体滤掉，lowestPriceColorSku
   // 在 ZA 恒为 null——ZA 的 main= 此前永远解析不出来（回落默认产品：分享链接不带产品、
   // 预警跳转带不出产品）。现 ZA 走月度事实选 SKU（已发布 PASS + 有价的行对应的颜色）。
-  it('ZA：系列键按月度事实解析；ZA 没有任何已发布月度行的型号仍为 null', () => {
-    expect(productSelectionOfSeriesKey('own-huawei-mate-80-pro__16+512GB', 'ZA')).toEqual({
-      modelId: 'own-huawei-mate-80-pro',
-      romram: '16+512 GB',
-      skuIds: ['own-huawei-mate-80-pro__16-512gb__black'],
-    });
-    expect(productSelectionOfSeriesKey('own-huawei-mate-x7__12+512GB', 'ZA')).toEqual({
-      modelId: 'own-huawei-mate-x7',
-      romram: '12+512 GB',
-      skuIds: ['own-huawei-mate-x7__12-512gb__black'],
-    });
-    // 数据事实：nova 14 在 ZA 维表里有行，但月度事实里没有已发布（PASS）的有价行
-    expect(productSelectionOfSeriesKey('own-huawei-nova-14__12+256GB', 'ZA')).toBeNull();
-  });
 
-  it('ZA：不传国家时按数据层当前国家解析（预警跳转「看板」的调用形）', () => {
-    // 数据事实：册子型号 nova Y74s（8/128 GB）只在 ZA 有月度事实——当前国家不是 ZA 时解析不出来
-    const zaOnlyKey = 'za-booklet-huawei-novay74s__8/128GB';
-    expect(productSelectionOfSeriesKey(zaOnlyKey)).toBeNull();
-    setCurrentCountry('ZA');
-    try {
-      expect(productSelectionOfSeriesKey(zaOnlyKey)).toEqual({
-        modelId: 'za-booklet-huawei-novay74s',
-        romram: '8/128 GB',
-        skuIds: ['za-booklet-huawei-novay74s__8128gb'],
-      });
-      expect(productSelectionOfSeriesKey('own-huawei-mate-80-pro__16+512GB')?.skuIds).toEqual(['own-huawei-mate-80-pro__16-512gb__black']);
-    } finally {
-      setCurrentCountry('RU');
-    }
-    expect(productSelectionOfSeriesKey(zaOnlyKey)).toBeNull();
-  });
 });
 
 // ---------------- 平台/店铺单选归一（筛选器选到「某平台下的某个店铺」） ----------------
@@ -93,9 +62,9 @@ describe('platform/shop single-select normalization', () => {
   it('normalizePlatformSelection：店铺级保留渠道 id 且 platforms 必须清空，多平台取第一个，空选/null = 默认口径', () => {
     // 店铺（渠道）级：保留 channel_id、platforms 清空——数据层 effectiveChannelIds
     // 为并集规则（platforms 命中即整平台渠道入池），店铺级残留 platforms 会放大口径
-    expect(normalizePlatformSelection({ platforms: [], shopIds: ['RU:ozon:1P'] })).toEqual({
+    expect(normalizePlatformSelection({ platforms: [], shopIds: ['RU:ozon'] })).toEqual({
       platforms: [],
-      shopIds: ['RU:ozon:1P'],
+      shopIds: ['RU:ozon'],
       seller: null,
     });
     // 旧多选持久化：platforms 多值 → 取第一个（平台级兼容），shopIds 清空
@@ -103,16 +72,16 @@ describe('platform/shop single-select normalization', () => {
     expect(normalizePlatformSelection(multi)).toEqual({ platforms: ['OZON'], shopIds: [] });
     // platforms 与 shopIds 同存（2026-11-14 店铺级恢复）：plat= 恰为店铺归属平台
     // → 纯店铺级（platforms 清空，不放大成整平台口径）
-    expect(normalizePlatformSelection({ platforms: ['OZON'], shopIds: ['RU:ozon:1P'] })).toEqual({
+    expect(normalizePlatformSelection({ platforms: ['OZON'], shopIds: ['RU:ozon'] })).toEqual({
       platforms: [],
-      shopIds: ['RU:ozon:1P'],
+      shopIds: ['RU:ozon'],
       seller: null,
     });
     // plat= 为店铺归属平台之外的显式平台 → 混合并集原样保留（effectiveChannelIds
     // = DNS 全渠道 ∪ 该店铺，R5 并集语义由数据层承担）
-    expect(normalizePlatformSelection({ platforms: ['DNS'], shopIds: ['RU:ozon:1P'] })).toEqual({
+    expect(normalizePlatformSelection({ platforms: ['DNS'], shopIds: ['RU:ozon'] })).toEqual({
       platforms: ['DNS'],
-      shopIds: ['RU:ozon:1P'],
+      shopIds: ['RU:ozon'],
       seller: null,
     });
     // 空选 / null → null（= 默认口径）；多值渠道取第一个。越界/未知渠道 id 保留原值，
@@ -127,8 +96,8 @@ describe('platform/shop single-select normalization', () => {
   });
 
   it('readUrlOverrides：shop= 解析为单渠道口径（platforms 为空，不再映射平台）', () => {
-    const out = withWindowSearch('?c=RU&shop=RU:ozon:1P', () => readUrlOverrides());
-    expect(out.filters.platform).toEqual({ platforms: [], shopIds: ['RU:ozon:1P'], seller: null });
+    const out = withWindowSearch('?c=RU&shop=RU:ozon', () => readUrlOverrides());
+    expect(out.filters.platform).toEqual({ platforms: [], shopIds: ['RU:ozon'], seller: null });
   });
 
   it('readUrlOverrides：旧多值链接 plat=OZON,DNS 全量读入（R7-M1 多平台不取一）', () => {
@@ -137,12 +106,12 @@ describe('platform/shop single-select normalization', () => {
   });
 
   it('readUrlOverrides：plat 与 shop 同存——plat= 恰为店铺归属平台 → 纯店铺级；异平台 → 混合并集', () => {
-    // plat=OZON = RU:ozon:1P 所属平台 → 纯店铺级（platforms 清空）
-    const pure = withWindowSearch('?c=RU&plat=OZON&shop=RU:ozon:1P', () => readUrlOverrides());
-    expect(pure.filters.platform).toEqual({ platforms: [], shopIds: ['RU:ozon:1P'], seller: null });
-    // plat=DNS ≠ RU:ozon:1P 所属平台（OZON）→ 混合并集原样保留
-    const mixed = withWindowSearch('?c=RU&plat=DNS&shop=RU:ozon:1P', () => readUrlOverrides());
-    expect(mixed.filters.platform).toEqual({ platforms: ['DNS'], shopIds: ['RU:ozon:1P'], seller: null });
+    // plat=OZON = RU:ozon 所属平台 → 纯店铺级（platforms 清空）
+    const pure = withWindowSearch('?c=RU&plat=OZON&shop=RU:ozon', () => readUrlOverrides());
+    expect(pure.filters.platform).toEqual({ platforms: [], shopIds: ['RU:ozon'], seller: null });
+    // plat=DNS ≠ RU:ozon 所属平台（OZON）→ 混合并集原样保留
+    const mixed = withWindowSearch('?c=RU&plat=DNS&shop=RU:ozon', () => readUrlOverrides());
+    expect(mixed.filters.platform).toEqual({ platforms: ['DNS'], shopIds: ['RU:ozon'], seller: null });
   });
 
   it('readUrlOverrides：未带平台参数时不产生 platform 覆写', () => {
@@ -154,15 +123,15 @@ describe('platform/shop single-select normalization', () => {
 // ---------------- 卖家（seller）细化（第一百四十一轮） ----------------
 describe('seller-level platform selection', () => {
   it('normalizePlatformSelection：单渠道保留 seller，多渠道/平台级/空串剥除', () => {
-    expect(normalizePlatformSelection({ platforms: [], shopIds: ['RU:ozon:3P'], seller: 'Epicenter Huawei Store' })).toEqual({
+    expect(normalizePlatformSelection({ platforms: [], shopIds: ['RU:ozon'], seller: 'Epicenter Huawei Store' })).toEqual({
       platforms: [],
-      shopIds: ['RU:ozon:3P'],
+      shopIds: ['RU:ozon'],
       seller: 'Epicenter Huawei Store',
     });
     // 多渠道（旧多值兼容）：卖家无处附着，剥除
-    expect(normalizePlatformSelection({ platforms: [], shopIds: ['RU:ozon:3P', 'RU:ozon:1P'], seller: 'X' })).toEqual({
+    expect(normalizePlatformSelection({ platforms: [], shopIds: ['RU:ozon', 'RU:ozon'], seller: 'X' })).toEqual({
       platforms: [],
-      shopIds: ['RU:ozon:3P'],
+      shopIds: ['RU:ozon'],
       seller: null,
     });
     // 平台级：剥除
@@ -171,19 +140,19 @@ describe('seller-level platform selection', () => {
       shopIds: [],
     });
     // 空串 = 未选卖家
-    expect(normalizePlatformSelection({ platforms: [], shopIds: ['RU:ozon:3P'], seller: '' })?.seller ?? null).toBeNull();
+    expect(normalizePlatformSelection({ platforms: [], shopIds: ['RU:ozon'], seller: '' })?.seller ?? null).toBeNull();
   });
 
   it('platformUrlParamsOf：店铺级带 seller，平台级/未选恒 null', () => {
-    expect(platformUrlParamsOf({ platforms: [], shopIds: ['RU:ozon:3P'], seller: 'Epicenter' })).toEqual({
+    expect(platformUrlParamsOf({ platforms: [], shopIds: ['RU:ozon'], seller: 'Epicenter' })).toEqual({
       plat: 'OZON',
-      shop: 'RU:ozon:3P',
+      shop: 'RU:ozon',
       seller: 'Epicenter',
       ctype: null,
     });
-    expect(platformUrlParamsOf({ platforms: [], shopIds: ['RU:ozon:3P'] })).toEqual({
+    expect(platformUrlParamsOf({ platforms: [], shopIds: ['RU:ozon'] })).toEqual({
       plat: 'OZON',
-      shop: 'RU:ozon:3P',
+      shop: 'RU:ozon',
       seller: null,
       ctype: null,
     });
@@ -191,8 +160,8 @@ describe('seller-level platform selection', () => {
   });
 
   it('readUrlOverrides：seller= 仅与 shop= 同存时读入；无 shop 静默忽略', () => {
-    const ok = withWindowSearch('?c=RU&shop=RU:ozon:3P&seller=Epicenter', () => readUrlOverrides());
-    expect(ok.filters.platform).toEqual({ platforms: [], shopIds: ['RU:ozon:3P'], seller: 'Epicenter' });
+    const ok = withWindowSearch('?c=RU&shop=RU:ozon&seller=Epicenter', () => readUrlOverrides());
+    expect(ok.filters.platform).toEqual({ platforms: [], shopIds: ['RU:ozon'], seller: 'Epicenter' });
     const noShop = withWindowSearch('?c=RU&plat=OZON&seller=Epicenter', () => readUrlOverrides());
     expect(noShop.filters.platform).toEqual({ platforms: ['OZON'], shopIds: [] });
   });
@@ -200,8 +169,8 @@ describe('seller-level platform selection', () => {
 
 describe('platform/shop url params write', () => {
   it('platformUrlParamsOf：店铺级写 plat+shop（平台由维表反查），平台级只写 plat，未选两者皆空', () => {
-    // 店铺级：plat 从 dimChannel 反查（RU:ozon:1P → OZON）
-    expect(platformUrlParamsOf({ platforms: [], shopIds: ['RU:ozon:1P'] })).toEqual({ plat: 'OZON', shop: 'RU:ozon:1P', seller: null, ctype: null });
+    // 店铺级：plat 从 dimChannel 反查（RU:ozon → OZON）
+    expect(platformUrlParamsOf({ platforms: [], shopIds: ['RU:ozon'] })).toEqual({ plat: 'OZON', shop: 'RU:ozon', seller: null, ctype: null });
     // 仅平台级（旧兼容）：只写 plat=（2026-11-17：ctype= 类型子集新键，未选恒 null 删键）
     expect(platformUrlParamsOf({ platforms: ['DNS'], shopIds: [] })).toEqual({ plat: 'DNS', shop: null, seller: null, ctype: null });
     // 未选：全键 null（写侧删键）

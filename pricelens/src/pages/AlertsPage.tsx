@@ -73,7 +73,7 @@ import {
   type AlertRecord,
 } from '../dataModel/alertLifecycle';
 import { productSelectionOfSeriesKey } from '../state/urlSync';
-import { getEffectiveBenchmark } from '../state/configStore';
+import { getEffectiveBenchmark } from '../state/benchmark';
 import { defaultPlatformAnchorOf, priceForSelection, TIER_LABELS } from '../dataModel/aggregate';
 import { tierLabelShort } from '../chart/PriceTrend/helpers';
 import { autoComparesFor, buildCards } from '../state/mainSelection';

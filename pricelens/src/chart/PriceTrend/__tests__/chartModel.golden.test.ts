@@ -934,10 +934,10 @@ describe('段像素需求下限（第三十二轮）', () => {
 // ---------------- 小件 ----------------
 
 describe('小件', () => {
-  it('curveNameOf 去品牌前缀 + 去 GB 后缀（TB 保留单位——第一百一十五轮："16+1 TB" 不缩成 "16+1"）', () => {
+  it('curveNameOf 去品牌前缀 + 去 GB 后缀（TB 保留单位——第一百一十五轮："16+1TB" 不缩成 "16+1"）', () => {
     expect(curveNameOf(mkSeries({ label: 'Acme Ultra 256GB', points: [] }))).toBe('Ultra 256');
     expect(curveNameOf(mkSeries({ label: 'Acme Pro Max 1TB', points: [] }))).toBe('Pro Max 1TB');
-    expect(curveNameOf(mkSeries({ label: 'Acme Ultra 12+256 GB', points: [] }))).toBe('Ultra 12+256');
+    expect(curveNameOf(mkSeries({ label: 'Acme Ultra 12+256GB', points: [] }))).toBe('Ultra 12+256');
     expect(curveNameOf(mkSeries({ label: '无品牌前缀', points: [] }))).toBe('无品牌前缀');
   });
 
@@ -1037,7 +1037,7 @@ describe('真实数据快照（ingest 2026-10-20）', () => {
   it('labelPlan + option + 刻度 + 端点 全链路快照（USD/月/两价）', async () => {
     const { buildSeries } = await import('../../../dataModel/aggregate');
     const { dimProduct } = await import('../../../data');
-    // modelId = sku_id 前缀（`own-xxx__12-256gb__Black` 的第一段）；romram 形如 "12+256 GB"
+    // modelId = sku_id 前缀（`own-xxx__12-256gb__Black` 的第一段）；romram 形如 "12+256GB"
     // 动态选取 = RU phone 全程在采的两个锚系列（HUAWEI nova 14 / APPLE iPhone 16 Pro Max，12+256 首色），
     // 窗口 202601..202609 落在 dim_time 实际月份 202605..202609，五个桶全部有值。
     const modelIdOf = (skuId: string): string => skuId.split('__')[0];

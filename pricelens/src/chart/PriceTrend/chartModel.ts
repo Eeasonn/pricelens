@@ -309,14 +309,12 @@ export function nameZonePlan(
 }
 
 /** 曲线上的系列名（第十轮）：去品牌前缀（品牌由色点/图例卡表达）+ 去容量后缀 GB。
- *  第一百一十五轮：TB 场景保留单位（"16+1 TB" 不缩成 "16+1"，否则容量读歧义）。
- *  2026-11-11 Eason：ZA 运营商小册子口径在名称药丸后标注分期（· 36期 / · 先付），
- *  多期数勾选时每条线各自带期数，同名系列才能分辨是哪一档月供。 */
+ *  第一百一十五轮：TB 场景保留单位（"16+1 TB" 不缩成 "16+1"，否则容量读歧义）。 */
 export function curveNameOf(s: Series): string {
   const bp = `${s.brand} `;
   const noBrand = s.label.startsWith(bp) ? s.label.slice(bp.length) : s.label;
   const base = noBrand.replace(/\s*GB$/i, '').trim();
-  return s.financeTag ? `${base} · ${s.financeTag}` : base;
+  return base;
 }
 
 /** 名称带两行药丸元信息单一来源（2026-11-13 Eason；图顶药丸带 BrandLegendStrip
@@ -325,24 +323,17 @@ export function curveNameOf(s: Series): string {
  *  dim_product.brand_inline（型号级同值，按系列首个 SKU 查回；无行 = null）。
  *  SKU 查行走 src/data 活索引 productRowBySku（2026-11-19：原模块级 Map 在
  *  applyDataPack 置换 dimProduct 后不刷新——服务器/导入模式换数据后全部查空，
- *  药丸静默退单行、品牌词消失）。分期标注（financeTag）留在行1——多期数勾选时
- *  同名系列靠它分辨月供档。
- *  2026-11-16 审视修复：配置后缀匹配必须先剥掉「 · {financeTag}」再对基名做
- *  endsWith——ZA 月度系列行1 = 「名 配置 · 36期」，此前对全名盲匹配失败后仍按
- *  后缀长度从尾部砍字符，把「36期」切掉、配置重复进行1、行尾悬空「·」，
- *  多期数勾选时同名系列的药丸变得完全无法分辨；不匹配时保留全名不出行2
- *  （与 BrandLegendStrip 的守卫口径对齐）。 */
+ *  药丸静默退单行、品牌词消失）。配置后缀不匹配时保留全名不出行2（与 BrandLegendStrip
+ *  的守卫口径对齐）。 */
 export function seriesPillMetaOf(s: Series): NameZonePillSpec {
   const text = curveNameOf(s);
   const row = s.skuIds.length ? productRowBySku(s.skuIds[0]) : undefined;
   const romRaw = (row?.romram ?? '').trim();
   const rom = romRaw === '—' || romRaw === '规格未标明' ? '' : romRaw;
   const romBase = rom.replace(/\s*GB$/i, '').trim();
-  const tag = s.financeTag ? ` · ${s.financeTag}` : '';
-  const base = tag && text.endsWith(tag) ? text.slice(0, text.length - tag.length) : text;
-  const suffix = rom && (base.endsWith(rom) ? rom : base.endsWith(romBase) ? romBase : '');
+  const suffix = rom && (text.endsWith(rom) ? rom : text.endsWith(romBase) ? romBase : '');
   return {
-    name: suffix ? `${base.slice(0, base.length - suffix.length).trim()}${tag}` : text,
+    name: suffix ? text.slice(0, text.length - suffix.length).trim() : text,
     brandWord: row ? pillBrandLabel(row) : null,
     cfg: suffix || '',
   };

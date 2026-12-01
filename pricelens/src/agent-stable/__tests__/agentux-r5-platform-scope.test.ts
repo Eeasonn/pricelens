@@ -27,10 +27,10 @@ import type { AgentCardAction, ChartResultCard, PriceAdvantageResultCard, TableR
 
 // matrix-only（2026-11-10）：主品改用 AE/RU 双在架且两国矩阵都有覆盖的
 // nova 15 Max 8+256（旧锚 nova 14 Pro 在 RU 无矩阵对比位，优势恒 0 行假空卡）。
-const NOVA: ProductSelection = { modelId: 'own-huawei-nova-15-max', romram: '8+256 GB', skuIds: ['own-huawei-nova-15-max__8-256gb__black'] };
+const NOVA: ProductSelection = { modelId: 'own-huawei-nova-15-max', romram: '8+256GB', skuIds: ['own-huawei-nova-15-max__8-256gb__x'] };
 // FR→DE 跨国共有平台用例：DE 无手机矩阵，改用 DE/FR 矩阵双覆盖的音频
 // FreeBuds Neo（DE 矩阵对手 = AirPods 4 ANC / AirPods 5，DE Amazon 1P 有双方事实）。
-const FREEBUDS_NEO: ProductSelection = { modelId: 'own-huawei-freebuds-neo', romram: '—', skuIds: ['own-huawei-freebuds-neo__std__black'] };
+const FREEBUDS_NEO: ProductSelection = { modelId: 'own-huawei-freebuds-neo', romram: '—', skuIds: ['own-huawei-freebuds-neo__std__x'] };
 
 /** 真实渠道维表事实：RU 平台集合 = DNS/OZON/Mvideo；AE 有 NOON；DE/FR 共有 Amazon */
 const RU_PLATFORMS = [...new Set(dimChannel.filter((c) => c.country_code === 'RU').map((c) => c.platform))];
@@ -80,9 +80,9 @@ describe('t428u R5-M1 · lawfulPlatformScope 共享政策（纯函数）', () =>
     expect(scope.platform).toEqual({ platforms: ['OZON'], shopIds: [], seller: null });
     expect(scope.note).toContain('NOON');
     expect(scope.note).toContain('OZON');
-    const shops = lawfulPlatformScope('RU', { platforms: [], shopIds: ['AE:noon:3P', 'RU:ozon:3P'], seller: null });
-    expect(shops.platform).toEqual({ platforms: [], shopIds: ['RU:ozon:3P'], seller: null });
-    expect(shops.note).toContain('NOON 3P');
+    const shops = lawfulPlatformScope('RU', { platforms: [], shopIds: ['AE:noon', 'RU:ozon'], seller: null });
+    expect(shops.platform).toEqual({ platforms: [], shopIds: ['RU:ozon'], seller: null });
+    expect(shops.note).toContain('NOON');
   });
 
   it('跨国企法平台（DE/FR 共有 Amazon）保留；渠道显示名进说明', () => {
@@ -95,13 +95,13 @@ describe('t428u R5-M1 · lawfulPlatformScope 共享政策（纯函数）', () =>
   // 透明平台级展开的说明产出见 agentux-r6-stable-platform-normalization.test.ts。
   // 2026-11-27 演进版退场：本条原按「迭代模式行为」跳过，单一实现下成立，恢复执行
   it('normalizePlatformScope 对合法店铺级恒等于 lawfulPlatformScope（店铺级原样保留）', () => {
-    const shop = { platforms: [], shopIds: ['RU:ozon:3P'], seller: null };
+    const shop = { platforms: [], shopIds: ['RU:ozon'], seller: null };
     const scoped = normalizePlatformScope('RU', shop);
     expect(scoped.platform).toBe(shop);
     expect(scoped.changed).toBe(false);
     expect(scoped.note).toBeNull();
-    expect(normalizePlatformScope('RU', { platforms: [], shopIds: ['AE:noon:3P'], seller: null }).note)
-      .toBe(lawfulPlatformScope('RU', { platforms: [], shopIds: ['AE:noon:3P'], seller: null }).note);
+    expect(normalizePlatformScope('RU', { platforms: [], shopIds: ['AE:noon'], seller: null }).note)
+      .toBe(lawfulPlatformScope('RU', { platforms: [], shopIds: ['AE:noon'], seller: null }).note);
   });
 });
 
@@ -183,11 +183,11 @@ describe('t428u R5-M1 · 合法口径绝不放大清空（同国 OZON / 店铺�
 
   // 2026-11-27 演进版退场：本条原按「迭代模式行为（店铺级原样保留）」跳过，
   // 2026-11-14 店铺级恢复后单一实现下成立，恢复执行
-  it('合法店铺级选择（RU:ozon:3P）：计算与补丁都保留 shopIds', async () => {
+  it('合法店铺级选择（RU:ozon）：计算与补丁都保留 shopIds', async () => {
     const state: FiltersState = {
       ...defaultFilters,
       countryCode: 'RU',
-      platform: { platforms: [], shopIds: ['RU:ozon:3P'], seller: null },
+      platform: { platforms: [], shopIds: ['RU:ozon'], seller: null },
       mains: buildCards([NOVA], { auto: true, countryCode: 'RU' }),
     };
     const response = await runAgent('RU价格优势', buildAgentContext('dashboard', state, []));
@@ -195,21 +195,21 @@ describe('t428u R5-M1 · 合法口径绝不放大清空（同国 OZON / 店铺�
     expect(card.rows.length).toBeGreaterThan(0);
     for (const row of card.rows) expect(row.channel).toBe('OZON');
     const patch = openActionOf(card, 'price-advantage-open').target!.filterPatch!;
-    expect(patch.platform).toEqual({ platforms: [], shopIds: ['RU:ozon:3P'], seller: null });
+    expect(patch.platform).toEqual({ platforms: [], shopIds: ['RU:ozon'], seller: null });
   });
 
-  it('非法店铺（AE:noon:3P 进 RU）：归一 null + 说明，计算回落 RU 全平台', async () => {
+  it('非法店铺（AE:noon 进 RU）：归一 null + 说明，计算回落 RU 全平台', async () => {
     const state: FiltersState = {
       ...defaultFilters,
       countryCode: 'RU',
-      platform: { platforms: [], shopIds: ['AE:noon:3P'], seller: null },
+      platform: { platforms: [], shopIds: ['AE:noon'], seller: null },
       mains: buildCards([NOVA], { auto: true, countryCode: 'RU' }),
     };
     const response = await runAgent('RU价格优势', buildAgentContext('dashboard', state, []));
     const card = response.cards.find((item) => item.kind === 'price_advantage') as PriceAdvantageResultCard;
     expect(card.rows.length).toBeGreaterThan(0);
     for (const row of card.rows) expect(RU_PLATFORMS).toContain(row.channel);
-    expect(card.boundaries?.[0]).toContain('NOON 3P');
+    expect(card.boundaries?.[0]).toContain('NOON');
     const patch = openActionOf(card, 'price-advantage-open').target!.filterPatch!;
     expect(patch.platform).toBeNull();
   });

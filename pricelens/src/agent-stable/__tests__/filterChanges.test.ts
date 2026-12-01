@@ -5,7 +5,7 @@ import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 
 const own: ProductSelection = { modelId: 'own-huawei-nova-15', romram: '12+256 GB', skuIds: ['sku-b', 'sku-a'] };
 const apple: ProductSelection = { modelId: 'cmp-apple-iphone-17-pro', romram: '12+256 GB', skuIds: ['apple-a'] };
-const samsung: ProductSelection = { modelId: 'cmp-samsung-s26-ultra', romram: '12+256 GB', skuIds: ['samsung-a'] };
+const samsung: ProductSelection = { modelId: 'cmp-samsung-galaxy-s26-ultra', romram: '12+256 GB', skuIds: ['samsung-a'] };
 const baseCard: MainProduct = { id: 'card-a', main: own, compares: [apple], auto: true };
 const state = { ...defaultFilters, mains: [baseCard] };
 const patchWith = (card: MainProduct) => ({ mains: [card] });

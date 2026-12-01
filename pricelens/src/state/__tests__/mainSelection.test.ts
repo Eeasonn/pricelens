@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { dimProduct, dimBenchmark, dimChannel } from '../../data';
 import type { MainProduct, ProductSelection } from '../filtersTypes';
-import { groupsFromBenchmark } from '../configStore';
+import { groupsFromBenchmark } from '../benchmark';
 import {
   autoComparesFor,
   buildCards,
@@ -38,10 +38,10 @@ import {
 import { buildProductTree, type RomramNode } from '../../components/ProductCascader/tree';
 
 // matrix-only 口径（2026-11-10）：矩阵没覆盖的 own 组不再产出对比行，own 锚不能取
-// dimProduct 首个 RU own 行（FreeArc，矩阵无覆盖）——锚定 RU Pura 90s Pro 12+256 GB
+// dimProduct 首个 RU own 行（FreeArc，矩阵无覆盖）——锚定 RU Pura 90s Pro 12+256GB
 // （矩阵 2 行：iPhone 17 / S26，见 dim_benchmark RU 手机组）。
 const ruOwn = dimProduct.find(
-  (p) => p.is_own && p.model_id === 'own-huawei-pura-90s-pro' && p.countries.includes('RU') && p.romram === '12+256 GB',
+  (p) => p.is_own && p.model_id === 'own-huawei-pura-90s-pro' && p.countries.includes('RU') && p.romram === '12+256GB',
 )!;
 const ruOwnModel = ruOwn.sku_id.split('__')[0];
 const ruOwnRom = ruOwn.romram;
@@ -104,10 +104,13 @@ describe('withGroupSelections（产品组纯集合编辑）', () => {
   });
 
   it('内部锚点配置不变时仍更新颜色选择', () => {
-    const secondColor = dimProduct.find((p) => p.model_id === ownSel.modelId && p.romram === ownSel.romram && p.sku_id !== ownSel.skuIds[0])!;
-    const recolored = { ...ownSel, skuIds: [...new Set([...ownSel.skuIds, secondColor.sku_id])] };
+    // 同型号同配置的第二个 SKU（次要配置不同）；自选产品没有时退回任一有两款 SKU 的配置
+    const pair = dimProduct.find((p) => dimProduct.some((q) => q.model_id === p.model_id && q.romram === p.romram && q.sku_id !== p.sku_id))!;
+    const base = { modelId: pair.model_id, romram: pair.romram, skuIds: [pair.sku_id] };
+    const secondColor = dimProduct.find((p) => p.model_id === base.modelId && p.romram === base.romram && p.sku_id !== base.skuIds[0])!;
+    const recolored = { ...base, skuIds: [...new Set([...base.skuIds, secondColor.sku_id])] };
     const comps = distinctComps(2);
-    const out = withGroupSelections(card(ownSel, comps), [recolored, ...comps]);
+    const out = withGroupSelections(card(base, comps), [recolored, ...comps]);
     expect(out.main).toEqual(recolored);
     expect(out.compares).toEqual(comps);
   });
@@ -167,7 +170,7 @@ describe('withMain（空对补选 / 换主品：剔除与新主品同组项，�
 });
 
 describe('buildCards（跨页建卡正源：去重 / 不封顶 / 首卡对比继承）', () => {
-  const synth = (i: number): ProductSelection => ({ modelId: `bm${i}`, romram: '8+128 GB', skuIds: [`bm${i}__8+128`] });
+  const synth = (i: number): ProductSelection => ({ modelId: `bm${i}`, romram: '8+128GB', skuIds: [`bm${i}__8+128`] });
 
   it('按 selKey 去重、保序', () => {
     const cards = buildCards([synth(1), synth(2), synth(1)]);
@@ -318,7 +321,7 @@ describe('expandV11Cards（v11 卡 configs[] → 逐配置卡）', () => {
     const row = modelRows.find((p) => p.romram === r)!;
     return { modelId: multiModel, romram: r, skuIds: [row.sku_id] };
   });
-  const keep: ProductSelection = { modelId: 'keep-x', romram: '8+128 GB', skuIds: ['keep-x__8+128'] };
+  const keep: ProductSelection = { modelId: 'keep-x', romram: '8+128GB', skuIds: ['keep-x__8+128'] };
 
   it('首配置卡继承对比区，其余配置卡落空（无自动跟随）', () => {
     const cards = expandV11Cards([{ modelId: multiModel, configs, compares: [keep] }]);
@@ -331,7 +334,7 @@ describe('expandV11Cards（v11 卡 configs[] → 逐配置卡）', () => {
   it('首配置卡继承对比区时剔除与主品同型号同配置项、条数不截断（与 withMain / buildCards 同口径；2026-11-27）', () => {
     // 旧 v11 对比区里混进与首配置同组的项（空格变体也算同组）
     const sameAsMain: ProductSelection = { ...configs[0], romram: configs[0].romram.replace(/\s+/g, ' ') + ' ' };
-    const extras = Array.from({ length: 12 }, (_, i) => ({ modelId: `x${i}`, romram: '8+128 GB', skuIds: [`x${i}__8+128`] }));
+    const extras = Array.from({ length: 12 }, (_, i) => ({ modelId: `x${i}`, romram: '8+128GB', skuIds: [`x${i}__8+128`] }));
     const cards = expandV11Cards([{ modelId: multiModel, configs, compares: [sameAsMain, keep, ...extras] }]);
     expect(cards[0].compares.some((c) => selKey(c) === selKey(configs[0]))).toBe(false);
     expect(cards[0].compares[0]).toEqual(keep);
@@ -347,7 +350,7 @@ describe('expandV11Cards（v11 卡 configs[] → 逐配置卡）', () => {
   });
 
   it('卡数不封顶（2026-11-27，原截到 8 张）', () => {
-    const many = Array.from({ length: 12 }, (_, i) => ({ modelId: `m${i}`, romram: '8+128 GB', skuIds: [`m${i}__8+128`] }));
+    const many = Array.from({ length: 12 }, (_, i) => ({ modelId: `m${i}`, romram: '8+128GB', skuIds: [`m${i}__8+128`] }));
     expect(expandV11Cards(many.map((sel) => ({ modelId: sel.modelId, configs: [sel], compares: [] })))).toHaveLength(12);
   });
 });
@@ -612,40 +615,40 @@ describe('remapSelection（换配置/换产品的颜色映射）', () => {
 // ============================================================
 describe('remapSelectionForCountry（R4-m1：多 SKU 过滤所有无效 SKU / 整配置口径 / platform 保留）', () => {
   const mateX6 = 'own-huawei-mate-x6';
-  const ru12 = dimProduct.find((p) => p.model_id === mateX6 && p.romram === '12+512 GB')!;
-  const id16 = dimProduct.find((p) => p.model_id === mateX6 && p.romram === '16+512 GB' && p.countries.includes('ID'))!;
+  const ru12 = dimProduct.find((p) => p.model_id === mateX6 && p.romram === '12+512GB')!;
+  const id16 = dimProduct.find((p) => p.model_id === mateX6 && p.romram === '16+512GB' && p.countries.includes('ID'))!;
 
   it('精确配置在目标国：多 SKU 只保留有效子集，不能任一命中就整组保留', () => {
-    const sel: ProductSelection = { modelId: mateX6, romram: '16+512 GB', skuIds: [id16.sku_id, ru12.sku_id] };
+    const sel: ProductSelection = { modelId: mateX6, romram: '16+512GB', skuIds: [id16.sku_id, ru12.sku_id] };
     const out = remapSelectionForCountry(sel, 'ID', 'phone');
     expect(out).not.toBeNull();
-    expect(out!.romram).toBe('16+512 GB');
+    expect(out!.romram).toBe('16+512GB');
     expect(out!.skuIds).toEqual([id16.sku_id]);
   });
 
   it('精确配置 SKU 全无效：回落同色（缺失回落最低价色）单 SKU，配置不漂移', () => {
-    const sel: ProductSelection = { modelId: mateX6, romram: '16+512 GB', skuIds: [ru12.sku_id] };
+    const sel: ProductSelection = { modelId: mateX6, romram: '16+512GB', skuIds: [ru12.sku_id] };
     const out = remapSelectionForCountry(sel, 'ID', 'phone');
     expect(out).not.toBeNull();
-    expect(out!.romram).toBe('16+512 GB');
+    expect(out!.romram).toBe('16+512GB');
     expect(out!.skuIds).toEqual([id16.sku_id]);
   });
 
   it('整配置口径（skuIds 空）在目标国有效：原样返回（引用不变）', () => {
-    const sel: ProductSelection = { modelId: mateX6, romram: '16+512 GB', skuIds: [] };
+    const sel: ProductSelection = { modelId: mateX6, romram: '16+512GB', skuIds: [] };
     expect(remapSelectionForCountry(sel, 'ID', 'phone')).toBe(sel);
   });
 
   it('配置在目标国不存在：同型号映射首个合法配置（RU 12+512 → ID 16+512）', () => {
-    const sel: ProductSelection = { modelId: mateX6, romram: '12+512 GB', skuIds: [ru12.sku_id] };
+    const sel: ProductSelection = { modelId: mateX6, romram: '12+512GB', skuIds: [ru12.sku_id] };
     const out = remapSelectionForCountry(sel, 'ID', 'phone');
     expect(out).not.toBeNull();
-    expect(out!.romram).toBe('16+512 GB');
+    expect(out!.romram).toBe('16+512GB');
     expect(out!.skuIds).toEqual([id16.sku_id]);
   });
 
   it('型号整体缺席目标国 = null（调用方安全回落默认）', () => {
-    const sel: ProductSelection = { modelId: mateX6, romram: '12+512 GB', skuIds: [ru12.sku_id] };
+    const sel: ProductSelection = { modelId: mateX6, romram: '12+512GB', skuIds: [ru12.sku_id] };
     expect(remapSelectionForCountry(sel, 'DE', 'phone')).toBeNull();
   });
 
@@ -653,14 +656,14 @@ describe('remapSelectionForCountry（R4-m1：多 SKU 过滤所有无效 SKU / �
     // 精确配置在目标国有效：platform 原样保留（引用不变）；同国映射同样原样保留
     const idChannel = dimChannel.find((c) => c.country_code === 'ID');
     const valid = { platforms: [], shopIds: [idChannel!.channel_id], seller: null };
-    const selValid: ProductSelection = { modelId: mateX6, romram: '16+512 GB', skuIds: [], platform: valid };
+    const selValid: ProductSelection = { modelId: mateX6, romram: '16+512GB', skuIds: [], platform: valid };
     expect(remapSelectionForCountry(selValid, 'ID', 'phone')?.platform).toBe(valid);
     expect(remapSelectionForCountry(selValid, 'ID', 'phone')).toBe(selValid);
     // 配置整体不在目标国 → 映射到同型号首个合法配置，是新选择项，不带源国的每线口径
     const foreign = { platforms: ['JD'], shopIds: [], seller: null };
-    const selForeign: ProductSelection = { modelId: mateX6, romram: '12+512 GB', skuIds: [ru12.sku_id], platform: foreign };
+    const selForeign: ProductSelection = { modelId: mateX6, romram: '12+512GB', skuIds: [ru12.sku_id], platform: foreign };
     const remapped = remapSelectionForCountry(selForeign, 'ID', 'phone');
-    expect(remapped?.romram).toBe('16+512 GB');
+    expect(remapped?.romram).toBe('16+512GB');
     expect(remapped?.skuIds).toEqual([id16.sku_id]);
     expect(remapped?.platform).toBeUndefined();
   });
@@ -668,10 +671,10 @@ describe('remapSelectionForCountry（R4-m1：多 SKU 过滤所有无效 SKU / �
 
 describe('remapMainsForScope（R4-m1：映射合并按 selKey 去重 / 对比区清理 / 空对保留）', () => {
   const mateX6 = 'own-huawei-mate-x6';
-  const ru12 = dimProduct.find((p) => p.model_id === mateX6 && p.romram === '12+512 GB')!;
-  const id16 = dimProduct.find((p) => p.model_id === mateX6 && p.romram === '16+512 GB' && p.countries.includes('ID'))!;
-  const ruSel: ProductSelection = { modelId: mateX6, romram: '12+512 GB', skuIds: [ru12.sku_id] };
-  const idSel: ProductSelection = { modelId: mateX6, romram: '16+512 GB', skuIds: [id16.sku_id] };
+  const ru12 = dimProduct.find((p) => p.model_id === mateX6 && p.romram === '12+512GB')!;
+  const id16 = dimProduct.find((p) => p.model_id === mateX6 && p.romram === '16+512GB' && p.countries.includes('ID'))!;
+  const ruSel: ProductSelection = { modelId: mateX6, romram: '12+512GB', skuIds: [ru12.sku_id] };
+  const idSel: ProductSelection = { modelId: mateX6, romram: '16+512GB', skuIds: [id16.sku_id] };
 
   it('两张卡重映射到同型号同配置（RU 12+512 ×2 → ID 16+512）合并为一卡', () => {
     const mains: MainProduct[] = [
@@ -717,44 +720,14 @@ describe('remapMainsForScope（R4-m1：映射合并按 selKey 去重 / 对比区
 // 现 ZA 走月度事实选 SKU（已发布 PASS + 有价的行对应的颜色）。
 // ------------------------------------------------------------
 describe('firstLegalSelectionOfModel · ZA 走月度事实选 SKU（2026-11-29 审计修复 P2-11）', () => {
-  it('ZA：返回月度事实里有已发布有价行的配置与颜色（配置名升序取首个）', () => {
-    // 数据事实：Mate 80 Pro 在 ZA 只有 16+512 GB 黑色有已发布月度行（36 期 / 先付）
-    expect(firstLegalSelectionOfModel('own-huawei-mate-80-pro', 'ZA')).toEqual({
-      modelId: 'own-huawei-mate-80-pro',
-      romram: '16+512 GB',
-      skuIds: ['own-huawei-mate-80-pro__16-512gb__black'],
-    });
-    // 数据事实：nova 14i 在 ZA 有 8+128 GB、8+256 GB 两个配置的已发布行 → 配置名升序取 8+128 GB
-    const nova14i = firstLegalSelectionOfModel('own-huawei-nova-14i', 'ZA');
-    expect(nova14i).not.toBeNull();
-    expect(nova14i!.romram).toBe('8+128 GB');
-    expect(nova14i!.skuIds[0].startsWith('own-huawei-nova-14i__8-128gb__')).toBe(true);
-    expect(selectionValidFor(nova14i!, 'ZA', 'phone')).toBe(true);
-  });
 
-  it('ZA：型号在 ZA 没有任何已发布月度行 = null；维表外的型号 = null', () => {
-    expect(firstLegalSelectionOfModel('own-huawei-nova-14', 'ZA')).toBeNull();
-    expect(firstLegalSelectionOfModel('own-huawei-pura-999', 'ZA')).toBeNull();
-  });
 
-  it('ZA 兜底：型号在 ZA 维表里没有能对上有价月度行的行时，退回 ZA 月度事实里任一已发布行的 SKU', () => {
-    // 数据事实：Apple Watch SE 的维表行只列了 SA，但 ZA 月度事实里有 40mm 蜂窝版银色的
-    // 已发布行（维表 / 事实不一致）——按维表取色恒为 null，兜底按事实成选择
-    const sel = firstLegalSelectionOfModel('cmp-apple-watch-se', 'ZA');
-    expect(sel).toEqual({
-      modelId: 'cmp-apple-watch-se',
-      romram: dimProduct.find((p) => p.sku_id === 'cmp-apple-watch-se__40mmcellular__silver')!.romram,
-      skuIds: ['cmp-apple-watch-se__40mmcellular__silver'],
-    });
-    // 兜底只在 ZA 生效：同一型号在别的国家仍按「型号不在该国 = null」
-    expect(firstLegalSelectionOfModel('cmp-apple-watch-se', 'DE')).toBeNull();
-  });
 
   it('非 ZA 行为不变：最新有价周最低折后价颜色', () => {
     expect(firstLegalSelectionOfModel('own-huawei-mate-x6', 'ID')).toEqual({
       modelId: 'own-huawei-mate-x6',
-      romram: '16+512 GB',
-      skuIds: ['own-huawei-mate-x6__16-512gb__black'],
+      romram: '16+512GB',
+      skuIds: ['own-huawei-mate-x6__16-512gb__x'],
     });
     // 型号不在该国 = null
     expect(firstLegalSelectionOfModel('own-huawei-mate-x6', 'DE')).toBeNull();

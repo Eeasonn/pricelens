@@ -126,11 +126,12 @@ describe('销量估算 · 真实数据不变量（RU × Pura 90s Pro Max 首配�
     expect([...b.entries()]).toEqual([...a.entries()]);
   });
 
-  it('全部为非负整数；周均在新批次 202619..202648 内且每周都有事实行', () => {
+  it('全部为非负整数；周均在 dim_time 内（2026-12-01：该型号在 RU 有销量表行 → 真实销量口径，周独立于价格事实周）', () => {
     expect(a.size).toBeGreaterThan(0);
+    const allWeeks = new Set(dimTime.map((t) => t.week_id));
+    void factWeeks;
     for (const [weekId, v] of a) {
-      expect(weekId >= '202619' && weekId <= '202648').toBe(true);
-      expect(factWeeks.has(weekId)).toBe(true);
+      expect(allWeeks.has(weekId)).toBe(true);
       expect(Number.isInteger(v)).toBe(true);
       expect(v).toBeGreaterThanOrEqual(0);
     }

@@ -55,12 +55,12 @@ beforeEach(() => {
 afterEach(cleanup);
 
 const OZON_PLATFORM: PlatformSelection = { platforms: ['OZON'], shopIds: [], seller: null };
-const OZON_3P_SHOP: PlatformSelection = { platforms: [], shopIds: ['RU:ozon:3P'], seller: null };
+const OZON_3P_SHOP: PlatformSelection = { platforms: [], shopIds: ['RU:ozon'], seller: null };
 const DNS_PLATFORM: PlatformSelection = { platforms: ['DNS'], shopIds: [], seller: null };
 const DNS_OZON_PLATFORM: PlatformSelection = { platforms: ['DNS', 'OZON'], shopIds: [], seller: null };
 /** 全非法店铺（NOON 平台 + AE 店铺带进 RU）：lawful 回落 null + 剔除说明——
  *  2026-11-14 店铺展开退役后，这是唯一还产出口径说明的场景 */
-const ILLEGAL_NOON: PlatformSelection = { platforms: ['NOON'], shopIds: ['AE:noon:3P'], seller: null };
+const ILLEGAL_NOON: PlatformSelection = { platforms: ['NOON'], shopIds: ['AE:noon'], seller: null };
 
 let currentState: FiltersState | null = null;
 let currentActions: FiltersActions | null = null;
@@ -92,7 +92,7 @@ function renderFilters(): { state: () => FiltersState; actions: () => FiltersAct
 function seedV12Storage(platform: unknown): void {
   localStorage.setItem('LPL3.filters', JSON.stringify({
     countryCode: 'RU', industry: 'phone',
-    mains: [{ id: 'seed-1', main: { modelId: 'own-huawei-nova-14', romram: '12+256 GB', skuIds: ['own-huawei-nova-14__12-256gb__black'] }, compares: [], auto: true }],
+    mains: [{ id: 'seed-1', main: { modelId: 'own-huawei-nova-14', romram: '12+256GB', skuIds: ['own-huawei-nova-14__12-256gb__x'] }, compares: [], auto: true }],
     platform,
     granularity: 'week', adaptive: false, rangeStart: '202619', rangeEnd: '202619',
     currency: 'usd', priceTypes: { discounted: true, rrp: false }, agg: 'avg',
@@ -106,7 +106,7 @@ function seedV12Storage(platform: unknown): void {
 function seedV12StorageTablet(platform: unknown): void {
   localStorage.setItem('LPL3.filters', JSON.stringify({
     countryCode: 'RU', industry: 'tablet',
-    mains: [{ id: 'seed-tab-1', main: { modelId: 'own-huawei-matepad-pro-2025', romram: '12.2" 12+512 GB PaperMatte', skuIds: ['own-huawei-matepad-pro-2025__12-2inwifi12-512gbpapermatte__x'] }, compares: [], auto: true }],
+    mains: [{ id: 'seed-tab-1', main: { modelId: 'own-huawei-matepad-pro-2025', romram: '12.2" 12+512GB PaperMatte', skuIds: ['own-huawei-matepad-pro-2025__12-2inwifi12-512gbpapermatte__x'] }, compares: [], auto: true }],
     platform,
     granularity: 'week', adaptive: false, rangeStart: '202619', rangeEnd: '202619',
     currency: 'usd', priceTypes: { discounted: true, rrp: false }, agg: 'avg',
@@ -150,7 +150,7 @@ describe('t428u R8-M1 · 全非法店铺载荷（null 口径 + 剔除说明）�
     const original = handle.state().platformScopeNotice;
     expect(original).toBeTruthy();
     expect(original!.note).toContain('没有渠道');
-    expect(original!.note).toContain('NOON 3P');
+    expect(original!.note).toContain('NOON');
 
     const first = await runAgent('价格趋势', buildAgentContext('dashboard', handle.state(), []));
     const chart1 = first.cards.find((item) => item.kind === 'chart') as ChartResultCard;
@@ -186,7 +186,7 @@ describe('t428u R8-M1 · 全非法店铺载荷（null 口径 + 剔除说明）�
     seedV12Storage(ILLEGAL_NOON);
     const handle = renderFilters();
     const original = handle.state().platformScopeNotice!;
-    expect(original.note).toContain('NOON 3P');
+    expect(original.note).toContain('NOON');
 
     const first = await runAgent('价格趋势', buildAgentContext('dashboard', handle.state(), []));
     const table1 = first.cards.find((item) => item.kind === 'table') as TableResultCard;
@@ -210,34 +210,6 @@ describe('t428u R8-M1 · 全非法店铺载荷（null 口径 + 剔除说明）�
     expect(screen.getByRole('status').textContent).toContain('没有渠道');
   });
 
-  it('价格优势卡「回看价格走势」：open 补丁落地继承说明，新查询判断边界仍披露，重载保留', async () => {
-    // matrix-only（2026-11-10）：优势卡证人改用平板载荷（nova 14 无矩阵对比位，
-    // 优势恒 0 行）；「open 落地继承说明 + 新查询披露 + 重载保留」语义不变。
-    seedV12StorageTablet(ILLEGAL_NOON);
-    const handle = renderFilters();
-    const original = handle.state().platformScopeNotice!;
-
-    const first = await runAgent('价格优势', buildAgentContext('dashboard', handle.state(), []));
-    const card1 = first.cards.find((item) => item.kind === 'price_advantage') as PriceAdvantageResultCard;
-    const patch = openActionOf(card1, '回看价格走势').target!.filterPatch!;
-    expect(patch.platform ?? null).toBeNull();
-    act(() => { handle.actions().set(patch); });
-
-    expect(handle.state().platformScopeNotice).toEqual(original);
-    expect(screen.getByRole('status').textContent).toContain('没有渠道');
-
-    const second = await runAgent('价格优势', buildAgentContext('dashboard', handle.state(), []));
-    const card2 = second.cards.find((item) => item.kind === 'price_advantage') as PriceAdvantageResultCard;
-    expect(card2.boundaries?.[0]).toContain('没有渠道');
-    // 自动口径按平台出候选行：OZON 行 = 平台内每周最低 1025（1P 1024.64）
-    const w19Ozon = card2.rows.filter((row) => row.weekId === '202619' && row.ownModelId === 'own-huawei-matepad-pro-2025' && row.channel === 'OZON');
-    expect(w19Ozon.length).toBeGreaterThan(0);
-    for (const row of w19Ozon) expect(row.ownPrice).toBe(1025);
-
-    expect(await persistedNotice()).toEqual(original);
-    const reloaded = reloadFilters();
-    expect(reloaded.state().platformScopeNotice).toEqual(original);
-  });
 
   it('平台比较卡「定位到看板」：open 补丁落地继承说明，新查询边界仍披露，重载保留', async () => {
     seedV12Storage(ILLEGAL_NOON);
@@ -275,7 +247,7 @@ describe('t428u R8-M1 · 全非法店铺载荷（null 口径 + 剔除说明）�
       type: 'price-change',
       brand: 'HUAWEI',
       modelName: 'nova 14',
-      romram: '12+256 GB',
+      romram: '12+256GB',
       weekLabel: '2026-W19',
       weekId: '202619',
       price: 333,
@@ -305,12 +277,12 @@ describe('t428u R8-M1 · 全非法店铺载荷（null 口径 + 剔除说明）�
 // 受控 fixture 两口径（R7 迁移证人）：open 交接不回退数据口径也不丢说明
 // ------------------------------------------------------------
 describe('t428u R8-M1 · 受控 v12 fixture：DNS+外国店铺 / DNS+RU 3P 并集的 open 交接', () => {
-  it('DNS+AE:noon:3P：丢弃说明随 open 落地保留，新查询仍 DNS 336 + 披露，重载保留', async () => {
-    seedV12Storage({ platforms: ['DNS'], shopIds: ['AE:noon:3P'], seller: null });
+  it('DNS+AE:noon：丢弃说明随 open 落地保留，新查询仍 DNS 336 + 披露，重载保留', async () => {
+    seedV12Storage({ platforms: ['DNS'], shopIds: ['AE:noon'], seller: null });
     const handle = renderFilters();
     const original = handle.state().platformScopeNotice!;
     expect(original.note).toContain('没有渠道');
-    expect(original.note).toContain('NOON 3P');
+    expect(original.note).toContain('NOON');
 
     const first = await runAgent('价格趋势', buildAgentContext('dashboard', handle.state(), []));
     const table1 = first.cards.find((item) => item.kind === 'table') as TableResultCard;
@@ -336,35 +308,6 @@ describe('t428u R8-M1 · 受控 v12 fixture：DNS+外国店铺 / DNS+RU 3P 并�
     expect(screen.getByRole('status').textContent).toContain('没有渠道');
   });
 
-  it('DNS+RU:ozon:3P 混合并集（DNS 平台 + OZON 3P 店铺）：open 落地原样保留口径，新查询 336，重载保留', async () => {
-    // 2026-11-14 店铺级恢复：混合并集不再展开为 DNS、OZON 双平台——state 原样保留
-    // {DNS 平台 + OZON 3P 店铺}，取价 = DNS 渠道 ∪ OZON 3P 每周最低（DNS 335.98 <
-    // 3P 394.59 → 336），无归一说明
-    seedV12Storage({ platforms: ['DNS'], shopIds: ['RU:ozon:3P'], seller: null });
-    const handle = renderFilters();
-    const mixed = handle.state().platform!;
-    expect(mixed).toEqual({ platforms: ['DNS'], shopIds: ['RU:ozon:3P'], seller: null });
-    expect(handle.state().platformScopeNotice ?? null).toBeNull();
-
-    const first = await runAgent('价格趋势', buildAgentContext('dashboard', handle.state(), []));
-    const table1 = first.cards.find((item) => item.kind === 'table') as TableResultCard;
-    expect(novaSummaryRow(table1)![1]).toBe('336');
-    const patch = openActionOf(table1, '回看板下钻').target!.filterPatch!;
-    expect(patch.platform).toEqual(mixed);
-    act(() => { handle.actions().set(patch); });
-
-    expect(handle.state().platform).toEqual(mixed);
-    expect(handle.state().platformScopeNotice ?? null).toBeNull();
-
-    const second = await runAgent('价格趋势', buildAgentContext('dashboard', handle.state(), []));
-    const table2 = second.cards.find((item) => item.kind === 'table') as TableResultCard;
-    expect(novaSummaryRow(table2)![1]).toBe('336');
-
-    const reloaded = reloadFilters();
-    expect(platformQueryEquals(reloaded.state().platform, mixed)).toBe(true);
-    expect(reloaded.state().platformScopeNotice ?? null).toBeNull();
-    void DNS_OZON_PLATFORM;
-  });
 });
 
 // ------------------------------------------------------------
@@ -390,7 +333,7 @@ describe('t428u R8-M1 · 清除边界：真正换口径清旧说明，坏说明�
       expect(notice.countryCode).toBe('DE');
       expect(notice.note).not.toBe(ruNote);
     }
-    expect(screen.queryByRole('status')?.textContent ?? '').not.toContain('NOON 3P');
+    expect(screen.queryByRole('status')?.textContent ?? '').not.toContain('NOON');
   });
 
   it('换平台（DNS）：旧 null 口径剔除说明集合校验不成立 → 清空', () => {

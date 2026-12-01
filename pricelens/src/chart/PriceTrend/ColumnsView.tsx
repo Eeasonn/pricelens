@@ -68,7 +68,7 @@ import {
 } from './chartModel';
 import { recentFourWeekChange, seriesKeyMatches, seriesKeyOf, type DetailBucket, type TableGroup } from './tableModel';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
-import { useConfigVersion } from '../../state/configStore';
+import { useConfigVersion } from '../../state/benchmark';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import { useSlotNavigation } from '../../components/ProductPicker/useSlotNavigation';
 import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
@@ -182,11 +182,9 @@ export default function ColumnsView(props: {
       endBucket: dataEnd,
       currency: state.currency,
       agg: state.agg,
-      financingType: state.financingType,
-      financingTerms: state.financingTerms,
       scope: { countryCode: state.countryCode, industry: state.industry },
     }),
-    [sels, stablePlatform, state.platform, state.granularity, dataStart, dataEnd, state.currency, state.agg, state.financingType, state.financingTerms, state.countryCode, state.industry],
+    [sels, stablePlatform, state.platform, state.granularity, dataStart, dataEnd, state.currency, state.agg, state.countryCode, state.industry],
   );
   const allSeriesRes = useMemo<{ series: Series[]; failed: boolean }>(() => {
     if (query.groups.length === 0) return { series: [], failed: false };
@@ -752,7 +750,7 @@ export default function ColumnsView(props: {
                         onCrosshairMove={onCrossOf(p.key)}
                         crosshairY={synced && sharedY ? crossY : null}
                         onCrosshairYMove={setCrossY}
-                        emptyHint={p.failed ? LOAD_ERROR_HINT : state.countryCode === 'ZA' ? '南非运营商小册子暂无该产品的已发布月度数据' : '该组已选产品在所选时间范围内无数据'}
+                        emptyHint={p.failed ? LOAD_ERROR_HINT : '该组已选产品在所选时间范围内无数据'}
                       />
                       <div style={{ margin: `0 ${8 + GRID.right}px 6px ${8 + (sharedY ? nameZoneW : ownAxisGridLeft)}px` }}>
                         <SplitTimeTrack

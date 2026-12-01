@@ -125,7 +125,7 @@ import {
 import { marginCostOf, type MarginCostPoint } from '../../pages/volume/marginCost';
 import { volumeByBuckets } from '../../dataModel/volume';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
-import { useConfigVersion } from '../../state/configStore';
+import { useConfigVersion } from '../../state/benchmark';
 // 第196轮复检整改3（2026-11-05，Eason：价格页全局平台化）：取数口径 = 顶部全局平台
 // 筛选器（state.platform，与量价页同源同键；2026-11-14 店铺级恢复后
 // platformLevelForChannel = 透传）。2026-11-27 演进版退场：原「iterate 保持每线
@@ -389,11 +389,9 @@ export default function PriceTrend(props: {
       endBucket: dataEnd,
       currency: state.currency,
       agg: state.agg,
-      financingType: state.financingType,
-    financingTerms: state.financingTerms,
       scope: { countryCode: state.countryCode, industry: state.industry },
     }),
-    [mainSels, compareSels, stablePlatform, state.platform, state.granularity, dataStart, dataEnd, state.currency, state.agg, state.financingType, state.financingTerms, state.countryCode, state.industry],
+    [mainSels, compareSels, stablePlatform, state.platform, state.granularity, dataStart, dataEnd, state.currency, state.agg, state.countryCode, state.industry],
   );
 
   // 取数异常 ≠ 空态（第一百八十五轮，外部 UX 审计）：异常不再静默回落空数组
@@ -658,8 +656,6 @@ export default function PriceTrend(props: {
           endBucket: dataEnd,
           currency: state.currency,
           agg: state.agg,
-          financingType: state.financingType,
-    financingTerms: state.financingTerms,
           scope: { countryCode: state.countryCode, industry: state.industry },
         });
       } catch {
@@ -667,7 +663,7 @@ export default function PriceTrend(props: {
       }
       return { key: card.id, card, series, failed };
     });
-  }, [splitActive, effMains, stablePlatform, state.platform, state.granularity, dataStart, dataEnd, state.currency, state.agg, state.financingType, state.financingTerms, state.countryCode, state.industry, configVersion]);
+  }, [splitActive, effMains, stablePlatform, state.platform, state.granularity, dataStart, dataEnd, state.currency, state.agg, state.countryCode, state.industry, configVersion]);
 
   // 各面板生效窗口：同步 = 全面板共用共享窗口；独立 = 面板自己的窗口
   //（未单独调整过回落共享窗口，越界钳回可调全域并保住最小窗口跨度）
@@ -1468,8 +1464,6 @@ export default function PriceTrend(props: {
         endBucket,
         currency: state.currency,
         agg: state.agg,
-        financingType: state.financingType,
-    financingTerms: state.financingTerms,
         scope: { countryCode: state.countryCode, industry: state.industry },
       });
     } catch {
@@ -1681,7 +1675,7 @@ export default function PriceTrend(props: {
               用户自己清空的才引导去选。入口 2026-11-27 起叫「产业与产品」（旧文案写「选择产品」） */}
           <span>
             {state.mainsEmptiedByData === true
-              ? '当前国家在该口径下暂无产品数据，可切换国家或付费口径'
+              ? '当前国家在该口径下暂无产品数据，可切换国家'
               : '点击上方「产业与产品」选择产品开始分析'}
           </span>
         </div>
@@ -1932,11 +1926,7 @@ export default function PriceTrend(props: {
                         onCrosshairMove={onPanelHoverOf(p.key)}
                         crosshairY={splitCrossY} // 第一百一十四轮：横向虚线跨全部面板
                         onCrosshairYMove={setSplitCrossY}
-                        emptyHint={p.failed
-                          ? LOAD_ERROR_HINT
-                          : state.countryCode === 'ZA'
-                            ? '南非运营商小册子暂无该产品的已发布月度数据'
-                            : '该配置在所选时间范围内无数据'}
+                        emptyHint={p.failed ? LOAD_ERROR_HINT : '该配置在所选时间范围内无数据'}
                       />
                       {/* 本图时间轴：每张分离面板底部各自一条（同步 = 拖任一条全面板
                           联动；独立 = 只调本图）。左右缘对齐绘图区 = 卡片内边距 + 图内
@@ -2040,12 +2030,10 @@ export default function PriceTrend(props: {
               allSeriesRes.failed
                 ? LOAD_ERROR_HINT
                 : state.mainsEmptiedByData === true // m15：数据缺席 ≠ 未选产品，与引导带同一口径
-                  ? '当前国家在该口径下暂无产品数据，可切换国家或付费口径'
+                  ? '当前国家在该口径下暂无产品数据，可切换国家'
                   : visSeries.length > 0 && chartSeries.length === 0
                     ? '所有产品已隐藏，点击上方产品名恢复显示'
-                    : state.countryCode === 'ZA'
-                      ? '南非运营商小册子暂无所选产品的已发布月度数据'
-                      : undefined
+                    : undefined
             }
           />
         </div>

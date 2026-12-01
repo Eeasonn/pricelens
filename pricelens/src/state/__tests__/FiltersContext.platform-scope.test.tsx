@@ -48,7 +48,7 @@ afterEach(cleanup);
 // matrix-only（2026-11-10）：优势卡用例主品改用 AE/RU 双在架且两国矩阵都有覆盖的
 // nova 15 Max 8+256（旧锚 nova 14 Pro 在 RU 无矩阵对比位，优势恒 0 行）；
 // FR/DE 平台归一用例不取价，沿用同常量不受影响。
-const NOVA: ProductSelection = { modelId: 'own-huawei-nova-15-max', romram: '8+256 GB', skuIds: ['own-huawei-nova-15-max__8-256gb__black'] };
+const NOVA: ProductSelection = { modelId: 'own-huawei-nova-15-max', romram: '8+256GB', skuIds: ['own-huawei-nova-15-max__8-256gb__x'] };
 
 let currentState: FiltersState | null = null;
 let currentActions: FiltersActions | null = null;
@@ -170,18 +170,18 @@ describe('t428u R5-M1 · 优势卡 filterPatch 落地一致性（计算口径 = 
 
   // 2026-11-27 演进版退场：本条原因「断言迭代模式行为（店铺级原样保留）」被跳过——
   // 2026-11-14 店铺级恢复后单一实现同样保留合法店铺级，恢复执行
-  it('合法店铺级（RU:ozon:3P）补丁落地：shopIds 保留在 applied state，重算同结果', async () => {
+  it('合法店铺级（RU:ozon）补丁落地：shopIds 保留在 applied state，重算同结果', async () => {
     const handle = renderFilters();
     act(() => {
-      handle.actions().set({ mains: buildCards([NOVA], { auto: true, countryCode: 'RU' }), platform: { platforms: [], shopIds: ['RU:ozon:3P'], seller: null } });
+      handle.actions().set({ mains: buildCards([NOVA], { auto: true, countryCode: 'RU' }), platform: { platforms: [], shopIds: ['RU:ozon'], seller: null } });
     });
     const response = await runAgent('价格优势', buildAgentContext('dashboard', handle.state(), []));
     const card = response.cards.find((item) => item.kind === 'price_advantage');
     if (card?.kind !== 'price_advantage') throw new Error('missing price_advantage card');
     const patch = advantageOpenPatch(card);
-    expect(patch.platform).toEqual({ platforms: [], shopIds: ['RU:ozon:3P'], seller: null });
+    expect(patch.platform).toEqual({ platforms: [], shopIds: ['RU:ozon'], seller: null });
     act(() => { handle.actions().set(patch); });
-    expect(handle.state().platform).toEqual({ platforms: [], shopIds: ['RU:ozon:3P'], seller: null });
+    expect(handle.state().platform).toEqual({ platforms: [], shopIds: ['RU:ozon'], seller: null });
     const recomputed = calculatePriceAdvantage(handle.state());
     expect(recomputed!.rows.map(rowTuple)).toEqual(card.rows.map(rowTuple));
   });

@@ -9,7 +9,6 @@ import { tierBandsOf } from '../../../dataModel/aggregate';
 import { currentPricesByGroup } from '../../../dataModel/tierPrice';
 import { brandOfModel } from '../../../components/ProductCascader/tree';
 import { brandLabelOf } from '../../../components/BrandMark';
-import { effectiveSeriesOf } from '../../../state/deriveConfig';
 import type { MainProduct, ProductSelection } from '../../../state/filtersTypes';
 import { selKey } from '../../../state/mainSelection';
 import { columnsOf, selectionsOfMains } from '../columnsModel';
@@ -70,14 +69,13 @@ describe('columnsOf · brand（按品牌分组）', () => {
 });
 
 describe('columnsOf · series（按系列分组）', () => {
-  it('组键 = 品牌|系列（effectiveSeriesOf 同口径），label = 品牌 系列，组序 = 品牌序×系列序', () => {
+  it('组键 = 品牌|系列（产品树系列列），label = 品牌 系列，组序 = 品牌序×系列序', () => {
     const groups = columnsOf([card(ownSel, [samSel]), card(sam2Sel, [])], 'series', CTX);
     for (const g of groups) {
       const [brand, series] = g.key.replace('series|', '').split('|');
       expect(g.label).toBe(`${brandLabelOf(brand)} ${series}`);
-      // 系列解析与产品树同一链路（effectiveSeriesOf）
       const row = dimProduct.find((p) => p.model_id === g.sels[0].modelId)!;
-      expect(series).toBe(effectiveSeriesOf(row));
+      expect(series).toBe(row.series);
     }
     // 同品牌两个系列 = 两个组；华为组排最前
     expect(groups[0].key.startsWith('series|HUAWEI|')).toBe(true);
@@ -139,12 +137,15 @@ describe('columnsOf · tier（按现价落档分组）', () => {
 });
 
 // ---------------- 键归一回归（2026-11-28）：currentPricesByGroup 的 Map 键与查询侧
-// 共用 groupKeyOf（romram 空白剥离）——带空格 romram（`8+256 GB` / `128 GB`）不再
+// 共用 groupKeyOf（romram 空白剥离）——带空格 romram（`8+256GB` / `128GB`）不再
 // 全 miss 落「暂无现价」。用真实 dimProduct 中带空格 romram 的型号钉住。 ----------------
 import { groupKeyOf } from '../../../dataModel/tierPrice';
 
 describe('档位分组键归一回归（带空格 romram 不落「暂无现价」）', () => {
-  const spaced = dimProduct.find((p) => p.industry === 'phone' && p.countries.includes('RU') && p.romram.includes(' ') && /\d+\+\d+ GB/.test(p.romram))!;
+  // 2026-12-01 数据重构：配置值不再带空格（12+256GB）；选择键带空格（旧链接 / 手输）仍须命中——
+  // 用真实型号 + 人为插入空格的配置写法钉住归一
+  const row = dimProduct.find((p) => p.industry === 'phone' && p.countries.includes('RU') && /^\d+\+\d+GB$/.test(p.romram))!;
+  const spaced = { ...row, romram: row.romram.replace(/GB$/, ' GB') };
   const sel = { modelId: spaced.model_id, romram: spaced.romram, skuIds: [spaced.sku_id] };
 
   it('groupKeyOf 与批量 Map 键同归一：带空格 romram 命中、有档位', () => {

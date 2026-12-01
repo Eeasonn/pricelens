@@ -44,8 +44,8 @@ afterEach(cleanup);
 
 // 数据事实（dim_product RU）：nova 14 12+256GB 在售；手动对比区用 RU 合法竞品
 // （iPhone 17 8+256 / S26 12+256——与矩阵产出不同款，便于断言「被矩阵重算替换」）
-const NOVA14_RU: ProductSelection = { modelId: 'own-huawei-nova-14', romram: '12+256 GB', skuIds: ['own-huawei-nova-14__12-256gb__black'] };
-const IPHONE17_RU: ProductSelection = { modelId: 'cmp-apple-iphone-17', romram: '8+256 GB', skuIds: ['cmp-apple-iphone-17__8-256gb__black'] };
+const NOVA14_RU: ProductSelection = { modelId: 'own-huawei-nova-14', romram: '12+256GB', skuIds: ['own-huawei-nova-14__12-256gb__x'] };
+const IPHONE17_RU: ProductSelection = { modelId: 'cmp-apple-iphone-17', romram: '8+256GB', skuIds: ['cmp-apple-iphone-17__8-256gb__x'] };
 
 /** 上次会话「手动关掉自动匹配、自己搭了对比区」的持久化卡（旧语义下刷新后原样复活） */
 function manualOffCard(): MainProduct {
@@ -145,19 +145,14 @@ describe('自动匹配竞品默认逻辑（2026-11-26 Eason）', () => {
 // 并集只保留矩阵产出。修复：持久化里有同键卡时卡的其余字段全部取持久化。
 // -------------------------------------------------------------
 describe('2026-11-29 审计修复 P1-2 · 地址栏带 main= 重挂不丢对比区与主品口径', () => {
-  // 数据事实（dim_product RU phone）：Pura 90s Pro Max 12+256GB 四色在售（黑 / 金 / 橙 / 紫）；
-  // RU 矩阵对比 = iPhone 17 Pro 12+256 + S26 Ultra 12+256——与下方手动 / 同档补充不同款
-  const PURA_MAX: ProductSelection = { modelId: 'own-huawei-pura-90s-pro-max', romram: '12+256 GB', skuIds: ['own-huawei-pura-90s-pro-max__12-256gb__black'] };
-  const PURA_MAX_FOUR_COLORS = [
-    'own-huawei-pura-90s-pro-max__12-256gb__black',
-    'own-huawei-pura-90s-pro-max__12-256gb__gold',
-    'own-huawei-pura-90s-pro-max__12-256gb__orange',
-    'own-huawei-pura-90s-pro-max__12-256gb__purple',
-  ];
-  const S26_RU: ProductSelection = { modelId: 'cmp-samsung-s26', romram: '12+256 GB', skuIds: ['cmp-samsung-s26__12-256gb__black'] };
+  // 数据事实（9 表数据 RU phone）：Pura 90s Pro Max 12+256GB 只有一个 SKU（不记颜色）；
+  // RU 对标 = iPhone 17 Pro 12+256 + Galaxy S26 Ultra 12+256——与下方手动 / 同档补充不同款
+  const PURA_MAX: ProductSelection = { modelId: 'own-huawei-pura-90s-pro-max', romram: '12+256GB', skuIds: ['own-huawei-pura-90s-pro-max__12-256gb__x'] };
+  const PURA_MAX_FOUR_COLORS = ['own-huawei-pura-90s-pro-max__12-256gb__x'];
+  const S26_RU: ProductSelection = { modelId: 'cmp-samsung-galaxy-s26', romram: '12+256GB', skuIds: ['cmp-samsung-galaxy-s26__12-256gb__x'] };
   const DNS_PLATFORM: PlatformSelection = { platforms: ['DNS'], shopIds: [], seller: null };
 
-  it('真实刷新（持久化终态 + 地址栏终态）：手动对比、tier 对比、excluded、main.platform、多版本 skuIds 全保留', () => {
+  it('真实刷新（持久化终态 + 地址栏终态）：手动对比、tier 对比、excluded、main.platform、显式 skuIds 全保留', () => {
     const first = renderFilters();
     const card = first.state().mains[0];
     expect(card.main?.modelId).toBe(PURA_MAX.modelId);

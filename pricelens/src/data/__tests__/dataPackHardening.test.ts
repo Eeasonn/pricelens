@@ -22,8 +22,8 @@ vi.mock('../../dataModel/salesIngest', async (importOriginal) => {
 
 import { normalizeSalesRows } from '../../dataModel/salesIngest';
 import {
-  applyDataPack, buildDataPack, dataMeta, dimBenchmark, dimChannel, dimFx, dimProduct, dimRegion, dimTier, dimTime,
-  factPriceMonthly, factPriceWeekly, factSalesWeekly, type PricelensDataPack,
+  applyDataPack, dataMeta, dimBenchmark, dimPromo, dimChannel, dimFx, dimProduct, dimRegion, dimTier, dimTime,
+  factPriceWeekly, factSalesWeekly, type PricelensDataPack,
 } from '../index';
 
 /** 周度事实国家的渠道（内置 dim_channel 首行不保证是周度国家，挑一个确定的） */
@@ -43,9 +43,12 @@ const tinyPack = (sales: PricelensDataPack['sales'] = []): PricelensDataPack => 
     },
   };
   return {
-    kind: 'pricelens-data-pack', v: 2, generatedAt: '2026-11-29T00:00:00.000Z', dims: (buildDataPack() as PricelensDataPack).dims,
+    kind: 'pricelens-data-pack', v: 2, generatedAt: '2026-11-29T00:00:00.000Z', dims: {
+      region: dimRegion, product: dimProduct, channel: dimChannel, time: dimTime, fx: dimFx, promo: dimPromo,
+      benchmark: dimBenchmark, tier: dimTier,
+    },
     factPackB64: btoa(String.fromCharCode(...gzipSync(strToU8(JSON.stringify(fact))))),
-    monthly: [], sales, salesProductAliases: {},
+    sales,
   };
 };
 
@@ -63,7 +66,6 @@ const memoryState = () => ({
   meta: dataMeta(),
   weeklyLen: factPriceWeekly.length,
   weeklyHead: factPriceWeekly[0],
-  monthlyLen: factPriceMonthly.length,
   salesLen: factSalesWeekly.length,
   productLen: dimProduct.length,
   productHead: dimProduct[0],
@@ -164,7 +166,8 @@ describe('applyDataPack 原子性：销量归一先于置换（2026-11-29 审计
       throw new Error('销量归一中途失败');
     });
 
-    const applied = applyDataPack(tinyPack([{ country: 'R国', product: 'Watch 6', category1: '42mm', periodId: '2026043', qty: 123 }]));
+    // 销量行 = 销量表已解析形态（modelId + 国家码；不再按型号名 / 国家名猜）
+    const applied = applyDataPack(tinyPack([{ country: WEEKLY_CHANNEL.country_code, product: '', modelId: dimProduct[0].model_id, category1: '', periodId: dimTime[0].week_id, qty: 123 }]));
 
     expect(applied.ok).toBe(false);
     if (!applied.ok) expect(applied.error).toContain('销量归一中途失败');
@@ -175,7 +178,8 @@ describe('applyDataPack 原子性：销量归一先于置换（2026-11-29 审计
 
 describe('对照（排在最后：这一例会改内存态）', () => {
   it('最小包本身可以应用——上面所有的拒绝都来自各自的畸形改动', () => {
-    const applied = applyDataPack(tinyPack([{ country: 'R国', product: 'Watch 6', category1: '42mm', periodId: '2026043', qty: 123 }]));
+    // 销量行 = 销量表已解析形态（modelId + 国家码；不再按型号名 / 国家名猜）
+    const applied = applyDataPack(tinyPack([{ country: WEEKLY_CHANNEL.country_code, product: '', modelId: dimProduct[0].model_id, category1: '', periodId: dimTime[0].week_id, qty: 123 }]));
 
     expect(applied.ok).toBe(true);
     if (!applied.ok) return;

@@ -8,9 +8,9 @@ import { describe, expect, it } from 'vitest';
 import { dimChannel, dimProduct, dimTime, factPriceWeekly } from '../../data';
 import { buildPlatformCompare, platformOrderOf } from '../platformCompare';
 
-// HUAWEI nova 14 12+256 GB：RU 有 DNS / OZON / Mvideo 多平台真实行，覆盖 22 个采数周
+// HUAWEI nova 14 12+256GB：RU 有 DNS / OZON / Mvideo 多平台真实行，覆盖 22 个采数周
   // （MVM 与 M.Video 业务确认为同一平台，源表归并为 Mvideo）
-const ownSku = dimProduct.find((p) => p.sku_id === 'own-huawei-nova-14__12-256gb__black')!;
+const ownSku = dimProduct.find((p) => p.sku_id === 'own-huawei-nova-14__12-256gb__x')!;
 const modelId = ownSku.model_id;
 const romram = ownSku.romram;
 const CC = 'RU';
@@ -31,9 +31,9 @@ function minPlatformPrice(weekId: string, platform: string, currency: 'usd' | 'l
 }
 
 describe('buildPlatformCompare', () => {
-  it('平台稳定序 = dimChannel 插入序（RU：DNS → OZON → Mvideo）', () => {
+  it('平台稳定序 = dimChannel 顺序（2026-12-01：channel_id 字典序，RU：DNS → M.Video → OZON）', () => {
     expect(platformOrderOf(CC)).toEqual([...new Set(dimChannel.filter((c) => c.country_code === CC).map((c) => c.platform))]);
-    expect(platformOrderOf(CC)).toEqual(['DNS', 'OZON', 'Mvideo']);
+    expect(platformOrderOf(CC)).toEqual(['DNS', 'M.Video', 'OZON']);
   });
 
   it('确定性：同入参两次调用逐字节一致', () => {
@@ -58,8 +58,8 @@ describe('buildPlatformCompare', () => {
   it('真实口径：平台无该周数据 = null 点（不再有因子兜底价），且确有平台缺采', () => {
     const res = buildPlatformCompare(modelId, romram, [ownSku.sku_id], 'usd', CC);
     const nullCounts = res.series.map((s) => s.points.filter((p) => p == null).length);
-    // 2026-11-26 批次实况：DNS 全程在采；OZON 缺 13 周；Mvideo 仅早期零星有价
-    expect(nullCounts).toEqual([0, 13, 21]);
+    // 9 表数据实况：DNS 全程在采；M.Video 仅早期零星有价（缺 21 周）；OZON 缺 13 周
+    expect(nullCounts).toEqual([0, 21, 13]);
     // null 与 fact 对齐：点为 null ⇔ 该周该平台无价行
     res.series.forEach((s) => {
       s.points.forEach((p, i) => {

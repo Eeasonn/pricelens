@@ -16,7 +16,7 @@ import type { ChartResultCard, TableResultCard } from '../contracts';
 
 // matrix-only（2026-11-10）：主品改用矩阵有覆盖的 nova 15 12+256（旧锚
 // nova 14 Pro 在 RU 无矩阵对比位，「最近 12 周」优势重跑恒 0 行假空卡）。
-const NOVA: FiltersState['mains'][number]['main'] = { modelId: 'own-huawei-nova-15', romram: '12+256 GB', skuIds: ['own-huawei-nova-15__12-256gb__black'] };
+const NOVA: FiltersState['mains'][number]['main'] = { modelId: 'own-huawei-nova-15', romram: '12+256GB', skuIds: ['own-huawei-nova-15__12-256gb__x'] };
 
 /** 月/季粒度下的真实看板状态（手动范围桶与粒度自洽，nova 15 主品 + RU 矩阵对比区） */
 function stateWithGranularity(granularity: 'month' | 'quarter'): FiltersState {

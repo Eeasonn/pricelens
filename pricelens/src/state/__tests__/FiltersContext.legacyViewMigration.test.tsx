@@ -43,9 +43,9 @@ beforeEach(() => {
 afterEach(cleanup);
 
 // 数据事实（dim_product RU phone）：nova 14 我司在售；iPhone 17 / S26 竞品在售
-const NOVA14: ProductSelection = { modelId: 'own-huawei-nova-14', romram: '12+256 GB', skuIds: ['own-huawei-nova-14__12-256gb__black'] };
-const IPHONE17: ProductSelection = { modelId: 'cmp-apple-iphone-17', romram: '8+256 GB', skuIds: ['cmp-apple-iphone-17__8-256gb__black'] };
-const S26: ProductSelection = { modelId: 'cmp-samsung-s26', romram: '12+256 GB', skuIds: ['cmp-samsung-s26__12-256gb__black'] };
+const NOVA14: ProductSelection = { modelId: 'own-huawei-nova-14', romram: '12+256GB', skuIds: ['own-huawei-nova-14__12-256gb__x'] };
+const IPHONE17: ProductSelection = { modelId: 'cmp-apple-iphone-17', romram: '8+256GB', skuIds: ['cmp-apple-iphone-17__8-256gb__x'] };
+const S26: ProductSelection = { modelId: 'cmp-samsung-galaxy-s26', romram: '12+256GB', skuIds: ['cmp-samsung-galaxy-s26__12-256gb__x'] };
 
 let currentState: FiltersState | null = null;
 function Probe(): ReactNode {

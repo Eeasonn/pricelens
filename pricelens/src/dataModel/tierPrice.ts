@@ -6,10 +6,7 @@
 //   400-600 / 600-800 / 800-1000 / 1000+）；归属 = min 含、max 不含
 //   （恰好 400 → 400-600）；顶档 max 为 null（开放上界）；
 // ②现价取数：该配置全部颜色 SKU 在最新有价期的全部价格点（各平台/店铺行全取）。
-//   周度市场（非 ZA）= factPriceWeekly 中 country/sku 命中且 price_usd != null
-//   的行，最新 = max week_id；ZA（运营商小册子月度）= factPriceMonthly 中
-//   price_type === 'prepaid' 且 price_usd != null 的行，最新 = max period_id——
-//   installment 行是月供分期金额，与一次性 prepaid 价格不可比，剔除；
+//   factPriceWeekly 中 country/sku 命中且 price_usd != null 的行，最新 = max week_id；
 // ③异常剔除：均值一次性算全量点（不迭代）；点数 ≥ 2 时剔除
 //   usd < 均值 × 0.7 的点（低于均值 30% 以上，恰 70% 保留）；单点永不剔除；
 // ④现价 = 剩余点的 min usd，并带出同一行的本币价；
@@ -17,9 +14,8 @@
 // 无副作用、无 React；事实表在数据包置换时原位替换，索引一律按调用现算（不缓存），
 // 与分列和 Agent 的档位计算共用同一约定。
 // ============================================================
-import { dimProduct, factPriceMonthly, factPriceWeekly } from '../data';
+import { dimProduct, factPriceWeekly } from '../data';
 import { lowestPriceColorSku, tierBandsOf } from './aggregate';
-import { isOperatorBookletMarket } from './marketProfile';
 import type { Industry } from './types';
 import type { ProductSelection } from '../state/filtersTypes';
 
@@ -60,30 +56,9 @@ export function pickCurrentPrice(points: readonly PricePoint[], period: string |
   return { usd: best.usd, local: best.local, period, points: points.length, dropped };
 }
 
-/** 规则 2：某组 SKU 在某国最新有价期的全部价格点。周度市场走 factPriceWeekly
- *  （max week_id）；运营商小册子市场（ZA，isOperatorBookletMarket）走
- *  factPriceMonthly 的 prepaid 行（max period_id，installment 月供分期与
- *  一次性价不可比，剔除）。无价格点 → period null、空集。 */
+/** 规则 2：某组 SKU 在某国最新有价周（max week_id）的全部价格点。无价格点 → period null、空集。 */
 export function latestPricePoints(skuIds: readonly string[], countryCode: string): { period: string | null; points: PricePoint[] } {
   const skus = new Set(skuIds);
-  if (isOperatorBookletMarket(countryCode)) {
-    const rows = factPriceMonthly.filter(
-      (row) => row.country_code === 'ZA' && row.sku_id != null && skus.has(row.sku_id) && row.price_type === 'prepaid' && row.price_usd != null,
-    );
-    if (rows.length === 0) return { period: null, points: [] };
-    const period = rows.reduce((max, row) => (row.period_id > max ? row.period_id : max), rows[0].period_id);
-    return {
-      period,
-      points: rows
-        .filter((row) => row.period_id === period)
-        .map((row) => ({
-          usd: row.price_usd as number,
-          local: row.price_local,
-          sku: row.sku_id as string,
-          channel: row.platform,
-        })),
-    };
-  }
   const rows = factPriceWeekly.filter(
     (row) => row.country_code === countryCode && skus.has(row.sku_id) && row.price_usd != null,
   );
@@ -185,7 +160,6 @@ export function currentPricesByGroup(industry: Industry, countryCode: string): M
     groupSel.set(key, { modelId: first.model_id, romram: first.romram, skuIds: [low ?? first.sku_id] });
   }
   // ② 一遍扫描：sku → 全部有价点（不按周/期分桶，组内再取最大期）
-  const booklet = isOperatorBookletMarket(countryCode);
   /** 组键 → (period → points) */
   const byGroupPeriod = new Map<string, Map<string, PricePoint[]>>();
   const push = (skuId: string, period: string, point: PricePoint): void => {
@@ -200,27 +174,15 @@ export function currentPricesByGroup(industry: Industry, countryCode: string): M
     if (list) list.push(point);
     else periods.set(period, [point]);
   };
-  if (booklet) {
-    for (const row of factPriceMonthly) {
-      if (row.country_code !== countryCode || row.sku_id == null || row.price_type !== 'prepaid' || row.price_usd == null) continue;
-      push(row.sku_id, row.period_id, {
-        usd: row.price_usd,
-        local: row.price_local,
-        sku: row.sku_id,
-        channel: row.platform,
-      });
-    }
-  } else {
-    for (const row of factPriceWeekly) {
-      if (row.country_code !== countryCode || row.price_usd == null || !skuToGroup.has(row.sku_id)) continue;
-      push(row.sku_id, row.week_id, {
-        usd: row.price_usd,
-        local: row.price_local,
-        sku: row.sku_id,
-        channel: row.channel_id,
-        seller: row.seller,
-      });
-    }
+  for (const row of factPriceWeekly) {
+    if (row.country_code !== countryCode || row.price_usd == null || !skuToGroup.has(row.sku_id)) continue;
+    push(row.sku_id, row.week_id, {
+      usd: row.price_usd,
+      local: row.price_local,
+      sku: row.sku_id,
+      channel: row.channel_id,
+      seller: row.seller,
+    });
   }
   // ③ 逐组取最新期 → pickCurrentPrice → 落档
   const out = new Map<string, GroupPriceEntry>();

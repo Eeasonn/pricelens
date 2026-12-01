@@ -310,8 +310,8 @@ export function ColorChip({
 export function useTreeData() {
   const { state } = useFilters();
   const fullTree = useMemo(
-    () => buildProductTree(state.industry, state.countryCode, state.financingType, state.financingTerms),
-    [state.industry, state.countryCode, state.financingType, state.financingType, state.financingTerms],
+    () => buildProductTree(state.industry, state.countryCode),
+    [state.industry, state.countryCode],
   );
   const romramByKey = useMemo(() => {
     const m = new Map<string, RomramNode>();

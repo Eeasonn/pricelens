@@ -4,7 +4,7 @@
 // 分组依据切成若干列组，喂给 ColumnsView 逐组一张图。分组规则：
 // · brand  = 型号事实品牌（brandOfModel），组序 = brandOrder（选择产品树序：我司
 //   置顶 → 矩阵列序 → 型号数），label = 品牌显示名；
-// · series = 选择产品树同一系列节点（effectiveSeriesOf 读时生效链，与树完全同
+// · series = 选择产品树同一系列节点（产品树表的系列列，与树完全同
 //   口径——不自造规则），组序 = 品牌序 × 树内系列序，label = `{品牌} {系列}`；
 // · tier   = 现价落档（tierPrice 口径，currentPricesByGroup 批量裁定；组键
 //   `${modelId}|${romram}` 空白归一匹配——选择里的配置原文与维表一致，归一仅防
@@ -21,7 +21,6 @@ import { selKey } from '../../state/mainSelection';
 import { brandOfModel } from '../../components/ProductCascader/tree';
 import { brandLabelOf } from '../../components/BrandMark';
 import { tierLabelShort } from './helpers';
-import { effectiveSeriesOf } from '../../state/deriveConfig';
 
 export interface ColumnGroup {
   key: string;
@@ -61,10 +60,10 @@ function dimRowOfModel(modelId: string): (typeof dimProduct)[number] | undefined
   return rowByModel.get(modelId);
 }
 
-/** 型号系列名（与产品树同一解析链：effectiveSeriesOf 读时生效） */
+/** 型号系列名（产品树表的系列列，与选择产品树同源） */
 function seriesOfModelId(modelId: string): string {
   const row = dimRowOfModel(modelId);
-  return row ? effectiveSeriesOf(row) : modelId;
+  return row ? row.series : modelId;
 }
 
 /** 分列分组（纯函数）：mains 在册选择 → 按 groupBy 分柱，组序规则见文件头 */

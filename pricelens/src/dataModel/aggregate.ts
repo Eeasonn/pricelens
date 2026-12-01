@@ -20,7 +20,6 @@ import type {
   DimProduct,
   DimPromo,
   DimTime,
-  FactPriceMonthly,
   FactPriceWeekly,
   Industry,
   OfferDetail,
@@ -32,17 +31,12 @@ import type {
   SeriesQuery,
   SkuGroupQuery,
 } from './types';
-import { dimBenchmark, dimChannel, dimProduct, dimPromo, dimRegion, dimTier, dimTime, factPriceMonthly, factPriceWeekly, productRowBySku } from '../data';
-import prefillJson from '../data/dim_default_channel.json';
+import { dimBenchmark, dimChannel, dimProduct, dimPromo, dimRegion, dimTier, dimTime, factPriceWeekly, productRowBySku } from '../data';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
-import { defaultShopOverrideOf, productDefaultShopOverrideOf } from '../state/defaultShopStore';
 import { brandColorOf } from '../theme/tokens';
 import { DEFAULT_DATA_SCOPE, isDataScopeSupported } from './scope';
 import { displayPriceOf, displayRrpOf, rrpTrustedOf } from './currency';
 import { getCurrentCountry } from '../state/currentScope';
-import { marketDataProfileOf } from './marketProfile';
-import { monthlyFactsFor } from './monthlyFacts';
-import { calendarBucketIdsBetween } from './calendarBuckets';
 
 // ---------------- 基础工具 ----------------
 const normRom = (s: string): string => s.replace(/\s+/g, '');
@@ -98,10 +92,6 @@ if (typeof window !== 'undefined') {
 }
 /** 某国某 SKU 某周的全部渠道行（店铺级） */
 export function factRows(countryCode: string, skuId: string, weekId: string): FactPriceWeekly[] {
-  // ZA 使用运营商小册子月度事实。旧事实包中的周度电商行
-  // 不得在月度小册子口径下继续参与图表、告警或竞品价差计算。
-  const profile = marketDataProfileOf(countryCode);
-  if (profile.sourceKind !== 'ecommerce-weekly' || profile.evidenceStatus !== 'ready') return [];
   return factIndex().get(countryCode)?.get(skuId)?.get(weekId) ?? [];
 }
 
@@ -144,6 +134,9 @@ function buildBuckets(q: SeriesQuery): Bucket[] {
 // ---------------- 组解析 ----------------
 interface ResolvedGroup {
   skuIds: string[];
+  /** 选择没有指定 SKU（整配置）：次要配置不指定 = 每周取最低价（交接说明 §1）；
+   *  用户显式多选 SKU 时按「多选均价」取均值 */
+  wholeConfig: boolean;
   brand: string;
   modelName: string;
   romram: string;
@@ -154,7 +147,8 @@ function resolveGroup(g: SkuGroupQuery): ResolvedGroup | null {
   const modelRows = dimProduct.filter((p) => p.sku_id.startsWith(prefix));
   if (modelRows.length === 0) return null;
   let skuIds = g.skuIds.filter((id) => productRowBySku(id) != null);
-  if (skuIds.length === 0) {
+  const wholeConfig = skuIds.length === 0;
+  if (wholeConfig) {
     // 防御：未带 SKU 时回落到该型号+配置的全部颜色
     skuIds = modelRows.filter((p) => normRom(p.romram) === normRom(g.romram)).map((p) => p.sku_id);
   }
@@ -162,6 +156,7 @@ function resolveGroup(g: SkuGroupQuery): ResolvedGroup | null {
   const repr = productRowBySku(skuIds[0]) ?? modelRows[0];
   return {
     skuIds,
+    wholeConfig,
     brand: repr.brand,
     modelName: repr.model_name,
     romram: repr.romram,
@@ -177,66 +172,19 @@ export function defaultPlatformOf(countryCode: string): string | null {
     ?? null;
 }
 
-/** 默认平台店铺预填表（冷启动，第一百三十七轮）：scripts/prefill_default_shops.py 按事实包统计生成——
- *  每国默认平台（dim_region.default_platform）下有事实价行数最多的渠道（数据最全 = 主店；
- *  并列取 channel_id 字典序最小）。键 = 国家码；"_comment" 为生成规则说明字段（非国家码，
- *  过滤后不参与查询）。事实包重接后需重跑脚本刷新（verify.mjs 有一致性断言）。 */
-const prefillDefaultChannel = new Map<string, string>(
-  Object.entries(prefillJson as unknown as Record<string, string>).filter(([k]) => !k.startsWith('_')),
-);
-
-/** 预填默认平台店铺（channel_id 级）；未登记或预填渠道不在该国维表 = null（重接数据后漂移防御） */
-export function prefillDefaultChannelOf(countryCode: string): string | null {
-  const pre = prefillDefaultChannel.get(countryCode) ?? null;
-  if (!pre) return null;
-  return dimChannel.some((c) => c.country_code === countryCode && c.channel_id === pre) ? pre : null;
-}
-
-/** 国家默认平台店铺（第一百三十七轮回退链）：
- *  ① 配置页「默认平台店铺」人工覆盖（LPL3.config.defaultShop，channel 级）
- *  → ② 维表预填（数据主店，dim_default_channel.json；校验渠道属国）
- *  → ③ null（回默认平台全部渠道口径的兜底；预填全量覆盖后理论上不触发，保留防御） */
-export function defaultChannelOf(countryCode: string, modelId?: string): string | null {
-  const candidates = modelId
-    ? [productDefaultShopOverrideOf(countryCode, modelId), defaultShopOverrideOf(countryCode)]
-    : [defaultShopOverrideOf(countryCode)];
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    const hit = dimChannel.find((c) => c.country_code === countryCode && c.channel_id === candidate);
-    if (hit) return candidate;
-  }
-  return prefillDefaultChannelOf(countryCode);
-}
-
-/** 未选平台/店铺时的「平台锚点」：默认店铺归属平台 → 未配置回国家默认平台。
- *  促销档期（平台限定档期是否显示/生效）等按平台对齐的口径统一走这里，
- *  与价格取数点（effectiveChannelIds）锚定同一家店所在平台。 */
+/** 未选平台/店铺时的「平台锚点」= 国家默认平台（国家默认平台表；置空 = 价格行数最多的平台）。
+ *  促销档期（平台限定档期是否显示/生效）等按平台对齐的口径统一走这里，与价格取数点
+ *  （effectiveChannelIds）锚定同一平台。 */
 export function defaultPlatformAnchorOf(countryCode: string): string | null {
-  const dc = defaultChannelOf(countryCode);
-  if (dc) return dimChannel.find((c) => c.channel_id === dc)?.platform ?? null;
   return defaultPlatformOf(countryCode);
 }
 
-/** 生效渠道集合（2026-11-17 Eason「平台默认一个，每一周都默认该平台下价格最低的
- *  店铺价格」改口径）：未选 = 产品级人工指定渠道 → 国家级人工覆盖（配置页显式
- *  意图，单渠道严格取价）→ 默认平台全部渠道池（dim_default_channel 预填主店单渠道
- *  锚退役；每周恒同平台、店铺漂移取池内最低在架价——上一轮 0e40723 的「主店严格
- *  取价」由本轮进一步放宽为「平台内每周最低价店铺」，平台一致、店铺每周动态）；
- *  显式勾选 = 平台/渠道并集，types 只过滤平台级命中（shopIds 命中直通；类型子集
- *  = 1P/3P/独立站） */
-export function effectiveChannelIds(countryCode: string, platform: PlatformQuery | null, modelId?: string): string[] {
+/** 生效渠道集合：未选 = 国家默认平台的全部渠道（每周取该平台最低价）；
+ *  显式勾选 = 平台/渠道并集，types 只过滤平台级命中（shopIds 命中直通；渠道没有店铺类型时
+ *  类型子集不生效——新数据不记类型）。modelId 参数保留签名（调用方不变），不参与取值。 */
+export function effectiveChannelIds(countryCode: string, platform: PlatformQuery | null, _modelId?: string): string[] {
   const all = dimChannel.filter((c) => c.country_code === countryCode);
   if (!platform || (platform.platforms.length === 0 && platform.shopIds.length === 0)) {
-    // 人工显式配置优先保留单渠道严格取价（产品级覆盖 > 国家级覆盖）
-    if (modelId) {
-      const override = productDefaultShopOverrideOf(countryCode, modelId);
-      if (override && dimChannel.some((c) => c.country_code === countryCode && c.channel_id === override)) return [override];
-    }
-    const globalOverride = defaultShopOverrideOf(countryCode);
-    if (globalOverride && dimChannel.some((c) => c.country_code === countryCode && c.channel_id === globalOverride)) return [globalOverride];
-    // 取价锚 = 国家默认平台（dim_region.default_platform）——不走 defaultPlatformAnchorOf
-    //（那是促销档期锚，经预填主店反推；RU 主店 = DNS 独立站 ≠ 国家默认平台 OZON，
-    // 2026-11-17 实测抓到：「平台默认一个」必须锚用户视角的国家主要电渠）
     const dp = defaultPlatformOf(countryCode);
     return all.filter((c) => c.platform === dp).map((c) => c.channel_id);
   }
@@ -248,7 +196,7 @@ export function effectiveChannelIds(countryCode: string, platform: PlatformQuery
       continue;
     }
     if (platform.platforms.includes(c.platform)) {
-      if (types.length > 0 && !types.includes(c.store_type)) continue;
+      if (types.length > 0 && c.store_type != null && !types.includes(c.store_type)) continue;
       out.push(c.channel_id);
     }
   }
@@ -656,152 +604,10 @@ function toOfferInfo(row: FactPriceWeekly, countryCode: string, anchorDate: stri
   return out.discount || out.installment || out.gift ? out : null;
 }
 
-function monthlyFactMatchesGroup(row: FactPriceMonthly, group: ResolvedGroup): boolean {
-  if (row.sku_id) return group.skuIds.includes(row.sku_id);
-  return row.model?.trim().toLowerCase() === group.modelName.trim().toLowerCase()
-    && row.sku_spec?.trim().toLowerCase() === group.romram.trim().toLowerCase();
-}
-
-function monthlyValueOf(row: FactPriceMonthly, currency: CurrencyMode): number | null {
-  if (currency === 'local') return row.price_local;
-  if (row.price_usd != null) return row.price_usd;
-  if (row.price_local == null || !(row.fx_rate > 0)) return null;
-  return row.price_local / row.fx_rate;
-}
-
-function monthlyRrpOf(row: FactPriceMonthly, currency: CurrencyMode): number | null {
-  if (row.rrp_local == null) return null;
-  return currency === 'local' ? row.rrp_local : row.rrp_local / row.fx_rate;
-}
-
-/**
- * Monthly operator-booklet adapter. It intentionally has no weekly fallback
- * and only consumes published PASS facts selected by an explicit term.
- */
-export function buildMonthlySeries(q: SeriesQuery, sourceRows: readonly FactPriceMonthly[] = factPriceMonthly): Series[] {
-  if (q.granularity !== 'month' || q.financingType == null) return [];
-  const profile = marketDataProfileOf(q.scope.countryCode);
-  if (profile.sourceKind !== 'operator-booklet-monthly') return [];
-  const rows = monthlyFactsFor(sourceRows, {
-    countryCode: q.scope.countryCode,
-    financingType: q.financingType,
-    financingTerms: q.financingTerms ?? [],
-  });
-  // 月桶按日历枚举（2026-11-29 审计修复 P1-1）：与图表层 helpers.enumerateBuckets 同一
-  // 区间函数——两侧同源才保证序列点与时间桶同长同序（ZA 月度事实 202601–202610 早于
-  // 周维表起点 202605，此前点 11 个、桶 7 个，按下标切片错位 4 个月）
-  const periodIds = calendarBucketIdsBetween('month', q.startBucket, q.endBucket);
-  if (periodIds.length === 0) return [];
-  const out: Series[] = [];
-  // 2026-11-11 Eason：后付期数多选——每个勾选期数各出一条系列（先付 = 单系列）
-  const planTerms: Array<number | 'prepaid'> = q.financingType === 'prepaid'
-    ? ['prepaid']
-    : (q.financingTerms != null && q.financingTerms.length > 0
-      ? [...q.financingTerms].sort((a, b) => a - b)
-      : [24, 36, 48]);
-  // 2026-11-11 Eason 明细改造（批次5缺半的补齐）：逐月聚合各口径价与促销原文——
-  // 明细表 ZA 分支的数据源。取数源 = 全量口径行（financingType null，含先付），
-  // 不随本系列的 planTerm 收窄：36期系列的平台成交价列也要有值，反之亦然。
-  const rowsAll = monthlyFactsFor(sourceRows, {
-    countryCode: q.scope.countryCode,
-    financingType: null,
-    financingTerms: [],
-  });
-  for (const group of q.groups) {
-    const resolved = resolveGroup(group);
-    if (!resolved) continue;
-    const groupRows0 = rows.filter((row) => monthlyFactMatchesGroup(row, resolved));
-    const groupRowsAll = rowsAll.filter((row) => monthlyFactMatchesGroup(row, resolved));
-    for (const planTerm of planTerms) {
-    const groupRows = q.financingType === 'prepaid'
-      ? groupRows0
-      : groupRows0.filter((row) => row.term_months === planTerm);
-    const finMoneyOf = (row: FactPriceMonthly, local: number | null | undefined, usd: number | null | undefined): number | null =>
-      (q.currency === 'usd' ? usd : local) ?? null;
-    const minOf = (values: number[]): number | null => (values.length ? Math.min(...values) : null);
-    const financeOf = (periodId: string): SeriesPoint['finance'] => {
-      const periodRowsAll = groupRowsAll.filter((row) => row.period_id === periodId);
-      if (periodRowsAll.length === 0) return null;
-      const prepaid = periodRowsAll.filter((row) => row.price_type === 'prepaid');
-      const inst = (term: number) => periodRowsAll.filter((row) => row.price_type === 'installment' && row.term_months === term);
-      const finance: NonNullable<SeriesPoint['finance']> = {
-        selling: minOf(prepaid.map((row) => finMoneyOf(row, row.price_local, row.price_usd)).filter((v): v is number => v != null)),
-        i24: minOf(inst(24).map((row) => finMoneyOf(row, row.price_local, row.price_usd)).filter((v): v is number => v != null)),
-        t24: minOf(inst(24).map((row) => finMoneyOf(row, row.total_local, row.total_usd)).filter((v): v is number => v != null)),
-        i36: minOf(inst(36).map((row) => finMoneyOf(row, row.price_local, row.price_usd)).filter((v): v is number => v != null)),
-        t36: minOf(inst(36).map((row) => finMoneyOf(row, row.total_local, row.total_usd)).filter((v): v is number => v != null)),
-        i48: minOf(inst(48).map((row) => finMoneyOf(row, row.price_local, row.price_usd)).filter((v): v is number => v != null)),
-        t48: minOf(inst(48).map((row) => finMoneyOf(row, row.total_local, row.total_usd)).filter((v): v is number => v != null)),
-        promo: periodRowsAll.map((row) => row.promotion_text ?? null).find((t) => !!t) ?? null,
-      };
-      return finance;
-    };
-    const points: SeriesPoint[] = periodIds.map((periodId) => {
-      const periodRows = groupRows.filter((row) => row.period_id === periodId);
-      const bySku = new Map<string, { row: FactPriceMonthly; price: number }>();
-      for (const row of periodRows) {
-        const value = monthlyValueOf(row, q.currency);
-        if (value == null) continue;
-        const key = row.sku_id ?? row.offer_id;
-        const current = bySku.get(key);
-        if (!current || value < current.price) bySku.set(key, { row, price: value });
-      }
-      const bestRows = [...bySku.values()];
-      const priceValues = bestRows.map((x) => x.price);
-      const price = priceValues.length === 0
-        ? null
-        : q.agg === 'min'
-          ? Math.min(...priceValues)
-          : priceValues.reduce((sum, value) => sum + value, 0) / priceValues.length;
-      const best = bestRows.reduce<{ row: FactPriceMonthly; price: number } | null>(
-        (current, candidate) => (!current || candidate.price < current.price ? candidate : current),
-        null,
-      );
-      const anchorDate = `${periodId.slice(0, 4)}-${periodId.slice(4, 6)}-01`;
-      return {
-        bucketId: periodId,
-        xLabel: periodId,
-        anchorDate,
-        rrp: best ? monthlyRrpOf(best.row, q.currency) : null,
-        price,
-        missing: price == null,
-        offer: null,
-        url: '',
-        shopName: best ? `${best.row.platform} ${best.row.store_type}` : null,
-        channelName: best ? `${best.row.platform} ${best.row.store_type}` : null,
-        platform: best?.row.platform ?? null,
-        finance: financeOf(periodId),
-      } satisfies SeriesPoint;
-    });
-    const first = groupRows[0];
-    const platform = first ? { platforms: [first.platform], shopIds: [] } : null;
-    const financeLabel = planTerm === 'prepaid' ? '先付' : `月供 · ${planTerm}期`;
-    out.push({
-      key: `${group.modelId}__${normRom(resolved.romram)}${q.financingType === 'prepaid' ? '__pp' : `__i${planTerm}`}`,
-      isOwn: resolved.isOwn,
-      brand: resolved.brand,
-      // 2026-11-11 Eason：「规格未标明」（型号级合成 romram）不进系列名——药丸留空
-      label: [resolved.brand, resolved.modelName, resolved.romram === '规格未标明' ? '' : resolved.romram].filter(Boolean).join(' '),
-      skuIds: resolved.skuIds,
-      color: brandColorOf(resolved.brand),
-      points,
-      platform,
-      financeLabel,
-      financeTag: planTerm === 'prepaid' ? '先付' : `${planTerm}期`,
-      channelBadge: first
-        ? { label: `${first.platform} ${first.store_type}`, auto: false, platforms: [first.platform] }
-        : null,
-    });
-    }
-  }
-  return out;
-}
-
 // ---------------- §7.3 取数契约唯一入口 ----------------
 export function buildSeries(q: SeriesQuery): Series[] {
   if (!isDataScopeSupported(q.scope)) return [];
   const cc = q.scope.countryCode;
-  if (marketDataProfileOf(cc).sourceKind === 'operator-booklet-monthly') return buildMonthlySeries(q);
   const buckets = buildBuckets(q);
   const out: Series[] = [];
   for (const g of q.groups) {
@@ -866,15 +672,21 @@ export function buildSeries(q: SeriesQuery): Series[] {
           }
           if (!best || hit.price < best.price) best = hit;
         }
-        weekVal.set(wid, cnt > 0 ? sum / cnt : null);
+        if (rg.wholeConfig) {
+          // 整配置：取该周跨次要配置的最低价行（价格与 RRP 同一行）
+          weekVal.set(wid, best ? best.price : null);
+          weekRrp.set(wid, best ? displayRrpOf(best.row, q.currency) : null);
+        } else {
+          weekVal.set(wid, cnt > 0 ? sum / cnt : null);
+          weekRrp.set(wid, rrpCnt > 0 ? rrpSum / rrpCnt : null);
+        }
         weekBest.set(wid, best);
-        weekRrp.set(wid, rrpCnt > 0 ? rrpSum / rrpCnt : null);
       }
     }
 
     const points: SeriesPoint[] = [];
     for (const bucket of buckets) {
-      // 折后价：组内多 SKU（颜色）算术均值，各 SKU 取渠道内最低在架价；全缺 = missing
+      // 折后价：显式多选 = 组内多 SKU 算术均值；整配置 = 跨 SKU 最低价；各 SKU 取渠道内最低在架价；全缺 = missing
       const weeklyVals: (number | null)[] = bucket.weekIds.map((wid) => weekVal.get(wid) ?? null);
       const present: number[] = [];
       bucket.weekIds.forEach((wid, wi) => {

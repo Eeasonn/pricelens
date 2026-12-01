@@ -1,0 +1,140 @@
+// ============================================================
+// 对标与上一代（只读，2026-12-01 数据重构）：数据源 = 数据包（对标表 → dims.benchmark，
+// 产品树「上一代产品」→ prevGen）。浏览器里不再有人工对标层（LPL3.config.benchmark 退役）——
+// 对标的增删改只在服务器管理台做，保存即重打包，前端刷新数据包立即反映。
+// ============================================================
+import { useEffect, useState } from 'react';
+import { CONFIG_CHANGED_EVENT } from './lplKeys';
+import { dimBenchmark, dimProduct, prevGenRomramKey, prevGenTargetsFor } from '../data';
+import type { DimBenchmark, DimProduct } from '../dataModel/types';
+import { lowestPriceColorSku } from '../dataModel/aggregate';
+import type { ProductSelection } from './filtersTypes';
+import { modelIdOf } from '../components/ProductCascader/tree';
+import { getCurrentCountry } from './currentScope';
+
+/** 每个我司「国家 × 型号 × 配置」的生效竞品上限（矩阵带出的数量；不限制手动添加对比） */
+export const BENCHMARK_CAP_PER_CONFIG = 3;
+
+const groupOf = (r: DimBenchmark): string => `${r.country_code}|${r.own_model_id}|${(r.own_romram ?? '').replace(/\s+/g, '')}`;
+
+/** 生效的对标（对标表）：按「国家 × 型号 × 配置（去空格）」组内 sort 升序取前 BENCHMARK_CAP_PER_CONFIG 款，
+ *  再按原表顺序过滤（不重排整表）；同组重复竞品首见保留。 */
+export function getEffectiveBenchmark(): DimBenchmark[] {
+  const seen = new Set<string>();
+  const rows = dimBenchmark.filter((r) => {
+    const k = `${groupOf(r)}|${r.competitor_sku_id}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  const keep = new Map<string, Set<string>>();
+  for (const r of [...rows].sort((a, b) => a.sort - b.sort)) {
+    const key = groupOf(r);
+    let set = keep.get(key);
+    if (!set) keep.set(key, (set = new Set()));
+    if (set.size < BENCHMARK_CAP_PER_CONFIG) set.add(r.competitor_sku_id);
+  }
+  return rows.filter((r) => keep.get(groupOf(r))?.has(r.competitor_sku_id));
+}
+
+/** 某我司「型号 + 配置」的对标竞品 SKU（sort 升序，第 1 = 主竞品）。配置去空格精确匹配；
+ *  该配置没有行时回退型号级行；再无 → 空。 */
+export function benchmarkSkuIdsFor(modelId: string, romram: string, countryCode: string = getCurrentCountry()): string[] {
+  const rows = getEffectiveBenchmark().filter(
+    (r) => r.own_model_id === modelId && (r.country_code == null || r.country_code === countryCode),
+  );
+  const want = romram.replace(/\s+/g, '');
+  const exact = rows.filter((r) => (r.own_romram ?? '').replace(/\s+/g, '') === want);
+  return [...(exact.length ? exact : rows)]
+    .sort((a, b) => a.sort - b.sort)
+    .slice(0, BENCHMARK_CAP_PER_CONFIG)
+    .map((r) => r.competitor_sku_id);
+}
+
+/** 我司勾选组 → 对标竞品勾选组（ProductSelection[]，sort 升序，多我司产品按其顺序拼接）。
+ *  SKU 不在主数据中时丢弃（防御）。 */
+export function groupsFromBenchmark(own: ProductSelection[], countryCode: string = getCurrentCountry()): ProductSelection[] {
+  if (!own.length || !dimProduct.length) return [];
+  const bySku = new Map(dimProduct.map((p) => [p.sku_id, p]));
+  const out = new Map<string, ProductSelection>();
+  for (const sel of own) {
+    for (const skuId of benchmarkSkuIdsFor(sel.modelId, sel.romram, countryCode)) {
+      const p = bySku.get(skuId);
+      if (!p) continue;
+      const mid = modelIdOf(p);
+      const key = `${mid}|${p.romram}`;
+      const group = out.get(key) ?? { modelId: mid, romram: p.romram, skuIds: [] };
+      if (!group.skuIds.includes(skuId)) group.skuIds.push(skuId);
+      out.set(key, group);
+    }
+  }
+  return [...out.values()];
+}
+
+// ---------------- 上一代配置（「匹配上一代」；数据源 = 数据包 prevGen 段） ----------------
+
+export interface PrevGenMatchResult {
+  /** 新增的上一代勾选组（已剔除当前 own 里已有的组） */
+  added: ProductSelection[];
+  /** 已选产品中查不到可用上一代配置的型号名（型号级去重） */
+  missing: string[];
+}
+
+/**
+ * 「匹配上一代」：对每个已选组，用 (modelId, romram) 查包内 prevGen 映射拿上一代配置组并带出。
+ * - 配置组以包内映射为准，不做任何猜测；
+ * - SKU = 该组最低价 SKU（lowestPriceColorSku），无价数据回退该配置组首个产品行；
+ * - 已在 own 里或已带出的上一代组不重复（幂等）；包内无映射的型号进 missing。
+ */
+export function groupsFromPrevGeneration(own: ProductSelection[]): PrevGenMatchResult {
+  const added: ProductSelection[] = [];
+  const missing: string[] = [];
+  if (!own.length || !dimProduct.length) return { added, missing };
+  const modelNameById = new Map<string, string>();
+  const firstRowOfGroup = new Map<string, Map<string, DimProduct>>();
+  for (const p of dimProduct) {
+    const mid = modelIdOf(p);
+    if (!modelNameById.has(mid)) modelNameById.set(mid, p.model_name);
+    let groups = firstRowOfGroup.get(mid);
+    if (!groups) firstRowOfGroup.set(mid, (groups = new Map()));
+    const groupKey = prevGenRomramKey(p.romram);
+    if (!groups.has(groupKey)) groups.set(groupKey, p);
+  }
+  const selected = new Set(own.map((s) => `${s.modelId}|${prevGenRomramKey(s.romram)}`));
+  const missingSeen = new Set<string>();
+  for (const sel of own) {
+    let matched = false;
+    for (const [prevMid, prevRomram] of prevGenTargetsFor(sel.modelId, sel.romram)) {
+      const row = firstRowOfGroup.get(prevMid)?.get(prevGenRomramKey(prevRomram));
+      if (!row) continue;
+      matched = true;
+      const key = `${prevMid}|${prevGenRomramKey(row.romram)}`;
+      if (selected.has(key)) continue;
+      selected.add(key);
+      added.push({ modelId: prevMid, romram: row.romram, skuIds: [lowestPriceColorSku(prevMid, row.romram) ?? row.sku_id] });
+    }
+    if (!matched) {
+      const name = modelNameById.get(sel.modelId) ?? sel.modelId;
+      if (!missingSeen.has(name)) {
+        missingSeen.add(name);
+        missing.push(name);
+      }
+    }
+  }
+  return { added, missing };
+}
+
+// ---------------- 数据变更广播 ----------------
+
+/** 数据版本号：数据包置换（applyDataPack 广播 CONFIG_CHANGED_EVENT）后自增。buildSeries 结果被
+ *  useMemo 缓存的页面把它加进依赖，换包立即重算。node 测试环境无 window，恒 0。 */
+export function useConfigVersion(): number {
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const bump = (): void => setVersion((v) => v + 1);
+    window.addEventListener(CONFIG_CHANGED_EVENT, bump);
+    return () => window.removeEventListener(CONFIG_CHANGED_EVENT, bump);
+  }, []);
+  return version;
+}

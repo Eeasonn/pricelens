@@ -82,7 +82,8 @@ export function discountFactor(price: number | null, rrp: number | null): number
 }
 
 /** 促销档期深度 → 拉动因子（浅/中/深） */
-export function promoFactor(depth: '浅' | '中' | '深'): number {
+/** 促销深浅系数；大促表不记深浅（缺省）= 按「中」 */
+export function promoFactor(depth: '浅' | '中' | '深' = '中'): number {
   return depth === '深' ? 1.6 : depth === '中' ? 1.35 : 1.15;
 }
 

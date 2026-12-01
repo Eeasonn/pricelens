@@ -440,7 +440,7 @@ function seriesQueryOf(state: FiltersState): SeriesQuery | null {
     platform,
   }));
   if (!groups.length) return null;
-  return { scope: { countryCode: state.countryCode, industry: state.industry }, groups, granularity: state.granularity, startBucket: state.rangeStart, endBucket: state.rangeEnd, currency: state.currency, agg: state.agg, financingType: state.financingType, financingTerms: state.financingTerms };
+  return { scope: { countryCode: state.countryCode, industry: state.industry }, groups, granularity: state.granularity, startBucket: state.rangeStart, endBucket: state.rangeEnd, currency: state.currency, agg: state.agg };
 }
 
 /** Resolve the last fact week inside the active bucket range for platform cards. */

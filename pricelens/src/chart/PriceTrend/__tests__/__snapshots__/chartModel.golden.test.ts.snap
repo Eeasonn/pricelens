@@ -3,14 +3,7 @@
 exports[`真实数据快照（ingest 2026-10-20） > labelPlan + option + 刻度 + 端点 全链路快照（USD/月/两价） > labelPlan 1`] = `
 {
   "dy": {
-    "cmp-apple-iphone-16-pro-max__12+256GB": {
-      "0": -1.5,
-      "1": 0,
-      "2": 0,
-      "3": 0,
-      "4": 0,
-    },
-    "own-huawei-nova-14__12+256GB": {
+    "own-huawei-matepad-11-5-s-2026__12+256GB": {
       "0": -1.5,
       "1": 0,
       "2": 0,
@@ -21,29 +14,16 @@ exports[`真实数据快照（ingest 2026-10-20） > labelPlan + option + 刻度
   "names": [
     {
       "anchorX": 200.3,
-      "anchorY": 390.3821989528796,
+      "anchorY": 231.68,
       "color": "#c7000b",
       "dy": 0,
       "h": 19,
       "maxW": undefined,
-      "seriesKey": "own-huawei-nova-14__12+256GB",
-      "text": "nova 14 12+256",
-      "w": 113.48,
-      "x": 78.82000000000001,
-      "y": 380.8821989528796,
-    },
-    {
-      "anchorX": 200.3,
-      "anchorY": 209.34933333333333,
-      "color": "#1d1d1f",
-      "dy": 0,
-      "h": 19,
-      "maxW": undefined,
-      "seriesKey": "cmp-apple-iphone-16-pro-max__12+256GB",
-      "text": "iPhone 16 Pro Max 12+256",
-      "w": 181.68,
-      "x": 10.620000000000005,
-      "y": 199.84933333333333,
+      "seriesKey": "own-huawei-matepad-11-5-s-2026__12+256GB",
+      "text": "MatePad 11.5 S 2026 12+256",
+      "w": 195.32,
+      "x": 2,
+      "y": 222.18,
     },
   ],
 }
@@ -53,11 +33,7 @@ exports[`真实数据快照（ingest 2026-10-20） > labelPlan + option + 刻度
 {
   "marks": [
     [
-      "own-huawei-nova-14__12+256GB|0",
-      "S",
-    ],
-    [
-      "cmp-apple-iphone-16-pro-max__12+256GB|0",
+      "own-huawei-matepad-11-5-s-2026__12+256GB|0",
       "S",
     ],
   ],
@@ -73,29 +49,44 @@ exports[`真实数据快照（ingest 2026-10-20） > labelPlan + option + 刻度
 exports[`真实数据快照（ingest 2026-10-20） > labelPlan + option + 刻度 + 端点 全链路快照（USD/月/两价） > tickRows 1`] = `
 [
   {
-    "text": "2.5K",
-    "v": 2500,
-    "y": 105.04533333333333,
+    "text": "550",
+    "v": 550,
+    "y": 96,
   },
   {
-    "text": "2K",
-    "v": 2000,
-    "y": 175.712,
-  },
-  {
-    "text": "1.5K",
-    "v": 1500,
-    "y": 246.37866666666667,
+    "text": "525",
+    "v": 525,
+    "y": 160,
   },
   {
     "text": "500",
     "v": 500,
-    "y": 369.3193717277487,
+    "y": 224,
   },
   {
-    "text": "0",
-    "v": 0,
-    "y": 440,
+    "text": "475",
+    "v": 475,
+    "y": 288,
+  },
+  {
+    "text": "450",
+    "v": 450,
+    "y": 352,
+  },
+  {
+    "text": "425",
+    "v": 425,
+    "y": 416,
+  },
+  {
+    "text": "400",
+    "v": 400,
+    "y": 480,
+  },
+  {
+    "text": "375",
+    "v": 375,
+    "y": 544,
   },
 ]
 `;

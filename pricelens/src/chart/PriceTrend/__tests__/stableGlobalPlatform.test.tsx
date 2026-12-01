@@ -108,7 +108,7 @@ const cardOf = (): MainProduct => ({
   compares: [{ modelId: 'COMP-A', romram: '12GB+256GB', skuIds: ['sku-a'], platform: null }],
 });
 
-const OZON_SHOP: PlatformSelection = { platforms: [], shopIds: ['RU:ozon:3P'] };
+const OZON_SHOP: PlatformSelection = { platforms: [], shopIds: ['RU:ozon'] };
 const DNS_PLATFORM: PlatformSelection = { platforms: ['DNS'], shopIds: [] };
 
 beforeEach(() => {
@@ -242,8 +242,8 @@ describe('稳定版价格页：取数口径 = 全局平台（每线覆写失效�
 describe('稳定版 URL：店铺级恢复（2026-11-14 Eason「平台还是能选到店铺」），shop= 驱动店铺级', () => {
   it('readUrlOverrides 吃进 shop=/seller=：店铺级单选 + seller 随行', async () => {
     const { readUrlOverrides } = await import('../../../state/urlSync');
-    window.history.replaceState(null, '', '/?shop=RU:ozon:3P&seller=X&c=RU');
-    expect(readUrlOverrides().filters.platform).toEqual({ platforms: [], shopIds: ['RU:ozon:3P'], seller: 'X' });
+    window.history.replaceState(null, '', '/?shop=RU:ozon&seller=X&c=RU');
+    expect(readUrlOverrides().filters.platform).toEqual({ platforms: [], shopIds: ['RU:ozon'], seller: 'X' });
   });
 
   it('plat= 平台级继续驱动 state.platform', async () => {
@@ -261,8 +261,8 @@ describe('稳定版 URL：店铺级恢复（2026-11-14 Eason「平台还是能�
 
   it('写侧：店铺级写 plat+shop 双键（seller 随行）；平台级只产 plat=', async () => {
     const { platformUrlParamsOf, platformLevelForChannel } = await import('../../../state/urlSync');
-    expect(platformUrlParamsOf(platformLevelForChannel(OZON_SHOP))).toEqual({ plat: 'OZON', shop: 'RU:ozon:3P', seller: null, ctype: null });
-    expect(platformUrlParamsOf(platformLevelForChannel({ ...OZON_SHOP, seller: 'X' }))).toEqual({ plat: 'OZON', shop: 'RU:ozon:3P', seller: 'X', ctype: null });
+    expect(platformUrlParamsOf(platformLevelForChannel(OZON_SHOP))).toEqual({ plat: 'OZON', shop: 'RU:ozon', seller: null, ctype: null });
+    expect(platformUrlParamsOf(platformLevelForChannel({ ...OZON_SHOP, seller: 'X' }))).toEqual({ plat: 'OZON', shop: 'RU:ozon', seller: 'X', ctype: null });
     expect(platformUrlParamsOf(platformLevelForChannel(DNS_PLATFORM))).toEqual({ plat: 'DNS', shop: null, seller: null, ctype: null });
   });
 });
