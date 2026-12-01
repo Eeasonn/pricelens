@@ -94,9 +94,13 @@ def build_catalogs(tables_rows):
                 tree_by_nk[key] = model
         if brand and brand not in tree_is_own_by_brand:
             tree_is_own_by_brand[brand] = row.get('是否我司') or '否'
+    platform_by_nk = {}
+    for pf in sorted({row.get('平台') or '' for row in price_rows} - {''}):
+        platform_by_nk.setdefault(nk(pf), pf)
     return {
         'countries': {row.get('国家编码') or '' for row in country_rows} - {''},
         'platforms': {row.get('平台') or '' for row in price_rows} - {''},
+        'platform_by_nk': platform_by_nk,
         'brands': {row.get('品牌') or '' for row in tree_rows} - {''},
         'fx_median': {ccy: median(vals) for ccy, vals in fx_by_ccy.items()},
         'country_info': country_info,
@@ -148,8 +152,17 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
     if ind and ind not in catalogs['industries']:
         reasons.append(f'产业「{ind}」不在名录（{_fmt_list(catalogs["industries"])}）')
     platform = (row.get('平台') or '').strip()
+    new_platform_flag = (row.get('新增平台') or '').strip() == '是'
     if platform and platform not in catalogs['platforms']:
-        reasons.append(f'平台「{platform}」不在主表现有平台集合（{_fmt_list(catalogs["platforms"])}）')
+        # 2026-12-01：新国家 / 新渠道会带来新平台——名录来自表自身，所以模板里用「新增平台=是」明确声明
+        # （与「新增型号」同一套办法）；与已有平台只差大小写 / 空格 / 标点的，提示改用已有写法，声明了也不放行
+        variant = catalogs['platform_by_nk'].get(nk(platform))
+        if variant:
+            reasons.append(f'平台「{platform}」与已有平台「{variant}」只差大小写 / 空格 / 标点，是不是指『{variant}』？')
+            suggestions.append(variant)
+            suggest_fields.append('平台')
+        elif not new_platform_flag:
+            reasons.append(f'平台「{platform}」不在现有平台名录（{_fmt_list(catalogs["platforms"])}）；是新平台请在『新增平台』填『是』')
     brand = (row.get('品牌') or '').strip()
     if brand and brand not in catalogs['brands']:
         reasons.append(f'品牌「{brand}」不在产品树（{_fmt_list(catalogs["brands"])}）')

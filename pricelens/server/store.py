@@ -19,8 +19,8 @@ import validate as V
 from tables import (CONFIG_COLS, MINOR_COLS, TABLES, alloc_row_ids, backup_tables, list_backups, load_table,
                     row_key_of, save_table, table_path)
 
-# 价格主表导入模板末尾的两列（不落表）：新型号声明
-EXTRA_PRICE_COLS = ['新增型号', '系列']
+# 价格主表导入模板末尾的三列（不落表）：新型号 / 新平台声明
+EXTRA_PRICE_COLS = ['新增型号', '系列', '新增平台']
 # 清洁检查阈值（只在这一处定义）
 CLEAN = {
     'outlier_factor': 3.0,      # 同 国家×品牌×型号×配置1-2 成交价(美元) 偏离中位 >×3 或 <÷3

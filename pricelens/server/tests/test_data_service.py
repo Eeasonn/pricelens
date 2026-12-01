@@ -174,6 +174,9 @@ class ValidateTest(TempDataTest):
     def test_catalog_country_platform_brand_industry(self):
         self.assertReason(self.one(self.base(国家编码='XX')), '国家编码「XX」不在名录')
         self.assertReason(self.one(self.base(平台='NoSuch')), '平台「NoSuch」不在')
+        # 2026-12-01：新平台用「新增平台=是」声明（新国家 / 新渠道）；与已有平台只差大小写的不放行
+        self.assertEqual(self.one(self.base(平台='JD', 新增平台='是'))['status'], 'new')
+        self.assertReason(self.one(self.base(平台='amazon', 新增平台='是')), '只差大小写')
         self.assertReason(self.one(self.base(品牌='NOKIA')), '品牌「NOKIA」不在产品树')
         self.assertReason(self.one(self.base(产业='家电')), '产业「家电」不在名录')
 

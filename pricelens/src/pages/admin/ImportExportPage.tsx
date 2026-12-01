@@ -192,7 +192,7 @@ export default function ImportExportPage({ canEdit, priceFilters, onGoBackups }:
           </p>
         )}
         <p style={{ margin: `${space.sm}px 0 0`, fontSize: fontSize.caption, color: color.mute }}>
-          模板单元格全部是文本（12+512GB、2026-11-25 不会被 Excel 改格式）。价格主表模板末尾多两列「新增型号 / 系列」：新型号填「是」并写系列。
+          模板单元格全部是文本（12+512GB、2026-11-25 不会被 Excel 改格式）。价格主表模板末尾多三列「新增型号 / 系列 / 新增平台」：新型号填「是」并写系列；新国家带来的新平台在「新增平台」填「是」。
         </p>
         </>
         )}
