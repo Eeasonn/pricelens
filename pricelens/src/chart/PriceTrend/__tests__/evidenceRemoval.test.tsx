@@ -29,7 +29,7 @@ afterEach(cleanup);
 
 describe('明细记录行退役与现页链接', () => {
   it('不再渲染记录行或页面快照；现页链接默认蓝色下划线并带外链图标', () => {
-    render(<TrendTables groups={groups} buckets={buckets} fourWeekChanges={new Map()} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} />);
+    render(<TrendTables groups={groups} buckets={buckets} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} />);
     expect(screen.queryByText('记录')).toBeNull();
     expect(screen.queryByText('页面快照')).toBeNull();
     const link = screen.getByRole('link', { name: /商城现页/ });

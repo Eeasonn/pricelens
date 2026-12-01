@@ -131,7 +131,7 @@ import { useConfigVersion } from '../../state/benchmark';
 import { platformLevelForChannel } from '../../state/urlSync';
 import PlatformCompareView from './PlatformCompareView';
 import PointPanel from './PointPanel';
-import { compareKeysOfGroups, groupsOfCards, onlyMainState, recentFourWeekChange, seriesKeyMatches, seriesKeyOf, type DetailBucket, type LegendGroup, type TableGroup } from './tableModel';
+import { compareKeysOfGroups, groupsOfCards, onlyMainState, seriesKeyMatches, seriesKeyOf, type DetailBucket, type LegendGroup, type TableGroup } from './tableModel';
 import SplitScrollBar from './SplitScrollBar';
 import BrandLegendStrip from './BrandLegendStrip';
 import LegendTools from './LegendTools';
@@ -156,12 +156,8 @@ export default function PriceTrend(props: {
   /** 第110轮（评审）立、第一百二十三轮按组：图下「价差与明细」取数口——按主分析卡
    *  （选择浮窗卡序）上报各组 = 卡 id + 主品系列 key + 本卡全部系列（主品在前，含被
    *  图例屏蔽者）× 图上可见时间段，每次变化上报一次；页面层据此在图卡下方渲染
-   *  同源宽表（币种/平台/粒度/时间段随图联动）。近 4 周变化另走周序列，不随月/季汇总失真。 */
-  onSeriesWindow?: (
-    groups: TableGroup[],
-    buckets: DetailBucket[],
-    fourWeekChanges: ReadonlyMap<string, number | null>,
-  ) => void;
+   *  同源宽表（币种/平台/粒度/时间段随图联动）。 */
+  onSeriesWindow?: (groups: TableGroup[], buckets: DetailBucket[]) => void;
 } = {}) {
   const { state, actions } = useFilters();
   // 配置版本：任何配置保存（默认店铺等）后 buildSeries 立即重算——版本号进下方各取数 memo 依赖
@@ -404,18 +400,6 @@ export default function PriceTrend(props: {
     }
   }, [query, configVersion]);
   const allSeries = allSeriesRes.series;
-  // 明细「近 4 周环比」固定使用周序列；月/季视图另取同筛选口径的周数据。
-  const weeklySeries = useMemo<Series[]>(() => {
-    if (state.granularity === 'week') return allSeries;
-    if (query.groups.length === 0) return [];
-    const [startBucket, endBucket] = dataBucketRange('week');
-    try {
-      return buildSeries({ ...query, granularity: 'week', startBucket, endBucket });
-    } catch {
-      return [];
-    }
-  }, [allSeries, query, state.granularity, configVersion]);
-
   // 全集桶 = 桶枚举基准（自适应跨度、窗口下标、边缘续接都基于全集下标空间）
   const buckets: Bucket[] = useMemo(
     () => enumerateBuckets(state.granularity, dataStart, dataEnd),
@@ -848,29 +832,11 @@ export default function PriceTrend(props: {
       })),
     [winBuckets, state.granularity],
   );
-  const tableEndWeekId = useMemo<string | null>(() => {
-    const endBucket = winBuckets[winBuckets.length - 1];
-    if (!endBucket) return null;
-    if (state.granularity === 'week') return endBucket.id;
-    let endWeek: string | null = null;
-    for (const row of dimTime) {
-      if ((state.granularity === 'month' ? row.month_id : row.quarter_id) !== endBucket.id) continue;
-      if (endWeek == null || row.week_id > endWeek) endWeek = row.week_id;
-    }
-    return endWeek;
-  }, [winBuckets, state.granularity]);
-  const fourWeekChanges = useMemo<ReadonlyMap<string, number | null>>(
-    () => new Map<string, number | null>(weeklySeries.map((s): [string, number | null] => [
-      s.key,
-      recentFourWeekChange(tableEndWeekId == null ? [] : s.points.filter((pt) => pt.bucketId <= tableEndWeekId)),
-    ])),
-    [weeklySeries, tableEndWeekId],
-  );
   const onSeriesWindowRef = useRef(props.onSeriesWindow);
   onSeriesWindowRef.current = props.onSeriesWindow;
   useEffect(() => {
-    onSeriesWindowRef.current?.(tableGroups, tableBuckets, fourWeekChanges);
-  }, [tableGroups, tableBuckets, fourWeekChanges]);
+    onSeriesWindowRef.current?.(tableGroups, tableBuckets);
+  }, [tableGroups, tableBuckets]);
 
   // 全局「隐藏对比品」（原「仅查看主产品」，第一百八十三轮改名，Eason；第一百七十
   // 四轮立、第一百七十八轮挪入工具行）：跨组同时生效——隐藏/恢复全部组（各卡）的

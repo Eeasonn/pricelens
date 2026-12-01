@@ -27,12 +27,8 @@ export default function Dashboard() {
     () => (columnsMode ? columnsOf(state.mains, state.columns.groupBy, { industry: state.industry, countryCode: state.countryCode, brandOrder }) : []),
     [columnsMode, state.mains, state.columns.groupBy, state.industry, state.countryCode, brandOrder],
   );
-  // 图上可见窗口的同源快照 + 独立于展示粒度的近 4 周价格变化
-  const [trendWindow, setTrendWindow] = useState<{
-    groups: TableGroup[];
-    buckets: DetailBucket[];
-    fourWeekChanges: ReadonlyMap<string, number | null>;
-  }>({ groups: [], buckets: [], fourWeekChanges: new Map() });
+  // 图上可见窗口的同源快照（图下宽表据此取数）
+  const [trendWindow, setTrendWindow] = useState<{ groups: TableGroup[]; buckets: DetailBucket[] }>({ groups: [], buckets: [] });
 
   return (
     <>
@@ -60,11 +56,11 @@ export default function Dashboard() {
                 <ColumnsView
                   groups={columnGroups}
                   groupBy={state.columns.groupBy}
-                  onSeriesWindow={(groups, buckets, fourWeekChanges) => setTrendWindow({ groups, buckets, fourWeekChanges })}
+                  onSeriesWindow={(groups, buckets) => setTrendWindow({ groups, buckets })}
                 />
               ) : (
                 <PriceTrend
-                  onSeriesWindow={(groups, buckets, fourWeekChanges) => setTrendWindow({ groups, buckets, fourWeekChanges })}
+                  onSeriesWindow={(groups, buckets) => setTrendWindow({ groups, buckets })}
                 />
               )}
             </div>
@@ -85,7 +81,6 @@ export default function Dashboard() {
             <TrendTables
               groups={trendWindow.groups}
               buckets={trendWindow.buckets}
-              fourWeekChanges={trendWindow.fourWeekChanges}
               currency={state.currency}
               granularity={state.granularity}
               // 分列视图：图下是「分列价格明细」——按列组分组；价差区只在用户显式选了

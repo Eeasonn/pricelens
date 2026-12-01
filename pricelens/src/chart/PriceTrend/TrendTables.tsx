@@ -1,15 +1,12 @@
 // ============================================================
 // 「价差与明细」宽表：产品价差与核心信息明细共享「产品 / 配置 / 类型 / 时间列」，
 // 两个区块的时间轴始终对齐。核心明细每产品 6 行（RRP / 折后价 / 折扣率 /
-// 平台-店铺 / 取证 / offer）；近 4 周环比收进产品单元格，随产品跨行只显示一次。
-// 环比固定由上游周序列计算，月/季展示粒度不会把它变成 4 个月或 4 个季度。
+// 平台-店铺 / 取证 / offer）。2026-12-01（Eason）：「近 4 周环比」指标从前台页面与导出中删除。
 // 时间列与图上同一可见时间段（每桶一列，周号＋日期双行列头），时间正序排列
 // （早→晚从左到右，与图上时间轴同向；第一百九十三轮，Eason）。
 // 商品现页链接默认蓝色下划线 + 外链图标；复制成功/失败均有短暂反馈。
 // 窄视口只冻结产品首列，其余列随表滚动，保证时间列始终可见。
 // 第一百八十九轮（Eason 定版收敛）：窄屏（<640px）冻结产品列 236→168px；复制
-// 明细 TSV 的近 4 周环比从产品格拆出、独立成列（「类型」后，仅每个产品首行
-// 有值，价差区 TSV 不含）；环比无值「—」用最弱灰（mute）。
 // 第一百九十轮（外部 UX 审计落地）：窄视口检测抽共享钩子 useNarrowViewport
 // （与主图窄屏默认可见段同一来源，行为不变）；冻结产品列 168→140，窄屏明细
 // 首屏可见数据列 +1。
@@ -32,7 +29,6 @@ import {
   baseKeyOf,
   bucketDateText,
   discountOf,
-  fourWeekChangeText,
   fmtPct,
   groupOrdinal,
   latestIdxOf,
@@ -106,7 +102,6 @@ function blockTitle(b: Block): string {
 export default function TrendTables(props: {
   groups: TableGroup[]; // 按选择浮窗卡序上报的组（主品在前 + 本卡对比区）
   buckets: DetailBucket[]; // 与图上同源的可见时间段（升序，与 points 下标一一对应）
-  fourWeekChanges: ReadonlyMap<string, number | null>; // 周序列独立计算，锚定当前窗口末周
   currency: CurrencyMode;
   granularity: Granularity;
   /** 卡标题（缺省「价差与明细」；分列视图传「分列价格明细」） */
@@ -116,7 +111,7 @@ export default function TrendTables(props: {
   /** 价差基准列的表头名（缺省「主分析产品」；分列视图的临时基准传「价差基准」） */
   baseCaption?: string;
 }) {
-  const { groups, buckets, fourWeekChanges, currency, granularity } = props;
+  const { groups, buckets, currency, granularity } = props;
   const title = props.title ?? '价差与明细';
   const detailCaption = props.detailCaption ?? '核心信息明细';
   const baseCaption = props.baseCaption ?? '主分析产品';
@@ -165,8 +160,6 @@ export default function TrendTables(props: {
     exportedTimer.current = window.setTimeout(() => setExported(false), 1600);
   };
 
-  /** 近 4 周环比文案（明细表里「近4周环比」列）：与表内产品格同一 fourWeekChangeText */
-  const fourWeekTextOf = (s: Series): string => fourWeekChangeText(fourWeekChanges.get(s.key) ?? null);
   const curCode = curCodeOf(currency);
   const pctCell = (v: number | null | undefined): XlsxCell => (v == null || !Number.isFinite(v) ? '—' : { v, f: 'pct' });
   const numCell = (v: number | null | undefined): XlsxCell => (v == null || !Number.isFinite(v) ? '—' : { v, f: 'num' });
@@ -191,9 +184,9 @@ export default function TrendTables(props: {
     return rows;
   };
 
-  /** 明细表：每个产品 5 行（RRP / 折后价 / 折扣率 / 平台-店铺 / offer）× 时间列；近 4 周环比只在 RRP 行输出一次 */
+  /** 明细表：每个产品 5 行（RRP / 折后价 / 折扣率 / 平台-店铺 / offer）× 时间列 */
   const detailTable = (): XlsxCell[][] => {
-    const rows: XlsxCell[][] = [[...(multi ? ['组'] : []), '产品', '配置', '类型', '近4周环比', ...dates]];
+    const rows: XlsxCell[][] = [[...(multi ? ['组'] : []), '产品', '配置', '类型', ...dates]];
     const rowDefs: Array<[string, (pt: SeriesPoint) => XlsxCell]> = [
       [`RRP（${curCode}）`, (pt) => numCell(pt.rrp)],
       [`折后价（${curCode}）`, (pt) => numCell(pt.price)],
@@ -203,13 +196,12 @@ export default function TrendTables(props: {
     ];
     for (const b of viewBlocks) {
       for (const s of b.g.series) {
-        const change = fourWeekChanges.get(s.key) ?? null;
         for (const [ty, get] of rowDefs) {
           const cells = cols.map(({ i }) => {
             const pt = s.points[i];
             return pt ? get(pt) : '—';
           });
-          rows.push([...groupCell(b), dedupeSpecText(s.label), configTextOf(b.specByKey.get(s.key)?.romram), ty, ty.startsWith('RRP') ? pctCell(change) : '', ...cells]);
+          rows.push([...groupCell(b), dedupeSpecText(s.label), configTextOf(b.specByKey.get(s.key)?.romram), ty, ...cells]);
         }
       }
     }
@@ -221,7 +213,7 @@ export default function TrendTables(props: {
     downloadXlsx(
       [
         { name: '价差', rows: diffTable(), widths: [...(multi ? [14] : []), 34, 34, 14, ...dates.map(() => 12)] },
-        { name: '明细', rows: detailTable(), widths: [...(multi ? [14] : []), 34, 14, 18, 12, ...dates.map(() => 16)] },
+        { name: '明细', rows: detailTable(), widths: [...(multi ? [14] : []), 34, 14, 18, ...dates.map(() => 16)] },
       ],
       name,
     );
@@ -279,7 +271,6 @@ export default function TrendTables(props: {
     span: number,
     keyPrefix: string,
     main: boolean,
-    fourWeekChange?: number | null,
     /** 2026-11-01 晚反馈：整名链接只在核心信息明细区；价差区纯展示 */
     withLink?: boolean,
   ): JSX.Element[] => {
@@ -293,8 +284,7 @@ export default function TrendTables(props: {
     return [
       <div key={`${keyPrefix}-prod`} role="rowheader" aria-rowspan={span} style={{ ...cell(0), ...frozen(0, bg), gridRow: `span ${span}`, gap: 6 }}>
         <BrandDot brand={s.brand} />
-        {/* minWidth 0 + overflow hidden：窄屏产品列收窄（168px）后名称省略、
-            环比行不外溢破格（第一百八十九轮） */}
+        {/* minWidth 0 + overflow hidden：窄屏产品列收窄（168px）后名称省略、不外溢破格 */}
         <div style={{ minWidth: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: 4 }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
             {withLink && prodUrl ? (
@@ -321,39 +311,6 @@ export default function TrendTables(props: {
               </span>
             )}
           </span>
-          {fourWeekChange !== undefined && (
-            // 2026-11-03 反馈：「近4周环比」旁加问号悬停口径说明——明确是「4 周均值 ÷
-            // 上一段 4 周均值」，杜绝「最新一天 ÷ 4 周均值」误读；原原生 title 并入
-            // 说明文案，本行只留问号一个提示源
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, minWidth: 0, maxWidth: '100%' }}>
-              <span style={{ color: color.mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>近4周环比</span>
-              <Tooltip title="近 4 周折后价均值，对比上一段 4 周折后价均值的变化。按周取值，截至当前窗口末尾；月 / 季视图同样按周计算。">
-                <button
-                  type="button"
-                  aria-label="近4周环比口径说明"
-                  style={{ display: 'inline-flex', alignItems: 'center', padding: 0, border: 'none', background: 'none', cursor: 'help', color: color.mute, flexShrink: 0 }}
-                >
-                  <QuestionCircleOutlined style={{ fontSize: 12 }} />
-                </button>
-              </Tooltip>
-              <span
-                className="tnum"
-                style={{
-                  flexShrink: 0,
-                  fontWeight: 600,
-                  color: fourWeekChange == null
-                    ? color.mute
-                    : fourWeekChange > 0.005
-                      ? color.link
-                      : fourWeekChange < -0.005
-                        ? '#b45309'
-                        : color.body,
-                }}
-              >
-                {fourWeekChangeText(fourWeekChange)}
-              </span>
-            </span>
-          )}
         </div>
       </div>,
       <div
@@ -512,7 +469,7 @@ export default function TrendTables(props: {
             <div aria-hidden style={{ gridColumn: '1 / -1', height: 14, background: color.canvas }} />
           </>
         )}
-        {/* 核心信息明细：每产品 6 行；近 4 周环比随产品单元格跨行展示一次 */}
+        {/* 核心信息明细：每产品 5 行 */}
         {captionRow(detailCaption, `cap-detail-${b.g.id}`)}
         {headerRow(b.g.id, 'detail')}
         {b.g.series.map((s) => {
@@ -521,7 +478,7 @@ export default function TrendTables(props: {
           const main = b.base != null && s.key === b.base.key;
           const bg = main ? MAIN_TINT : undefined;
           const rows: JSX.Element[] = [
-            ...identityCells(s, b.specByKey, DETAIL_SPAN, p, main, fourWeekChanges.get(s.key) ?? null, true),
+            ...identityCells(s, b.specByKey, DETAIL_SPAN, p, main, true),
           ];
           // RRP 行
           rows.push(typeCell(`RRP（${curCodeOf(currency)}）`, main, `${p}-rrp`));
@@ -541,7 +498,7 @@ export default function TrendTables(props: {
               );
             }),
           )
-          // 折后价行（事实层：原值永远照显；计算行（折扣率/近4周环比）另算）
+          // 折后价行（事实层：原值永远照显；计算行（折扣率）另算）
           rows.push(typeCell(`折后价（${curCodeOf(currency)}）`, main, `${p}-price`));
           rows.push(
             ...cols.map(({ bk, i }, ri) => {

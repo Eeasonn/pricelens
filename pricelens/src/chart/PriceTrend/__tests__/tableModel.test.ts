@@ -3,9 +3,7 @@
 // （主品在组内才是基准；空对/主品无数据不出价差）、按卡归组（groupsOfCards：
 // 卡序/主品在前/空对/缺数据跳过/同一对比被多卡引用各组各出）、系列 key 同构、
 // 日期列文案、折扣率/最新时点/Offering 文案。
-// 第一百八十九轮（Eason 定版收敛）：环比冻结列退役后测试无环比列断言残留；
-// 新增 fourWeekChangeText 三态用例（涨/跌/null）——近 4 周环比文案为表内
-// 产品身份格与复制明细 TSV 共用的同一格式源。
+// 2026-12-01（Eason）：「近 4 周环比」指标已删除，相关用例随之删除。
 // ============================================================
 import { describe, expect, it } from 'vitest';
 import type { Series, SeriesPoint } from '../../../dataModel/types';
@@ -15,7 +13,6 @@ import {
   baseKeyOf,
   bucketDateText,
   discountOf,
-  fourWeekChangeText,
   fmtPct,
   groupNumText,
   groupOrdinal,
@@ -47,42 +44,6 @@ const mk = (key: string, isOwn = false): Series => ({
   skuIds: [key],
   color: '#000',
   points: [PT(100, 120), PT(null), PT(90, 120)],
-});
-
-describe('recentFourWeekChange：最近 4 周均价对比此前 4 周均价', () => {
-  const changeOf = (prices: (number | null)[]): number | null | undefined => {
-    const fn = (tableModel as typeof tableModel & {
-      recentFourWeekChange?: (points: ReadonlyArray<Pick<SeriesPoint, 'price'>>) => number | null;
-    }).recentFourWeekChange;
-    return fn?.(prices.map((price) => PT(price)));
-  };
-
-  it('两个窗口各取均价，不退化为最新两周涨跌', () => {
-    expect(changeOf([100, 120, 80, 100, 110, 120, 130, 140])).toBeCloseTo(0.25, 10);
-  });
-
-  it('窗口内忽略缺价周，按各自有效周均价计算', () => {
-    expect(changeOf([100, null, 80, 120, 110, null, 130, 150])).toBeCloseTo(0.3, 10);
-  });
-
-  it('此前窗口完全无有效价格时返回 null', () => {
-    expect(changeOf([null, null, null, null, 100, 110, 120, 130])).toBeNull();
-  });
-});
-
-describe('fourWeekChangeText：近 4 周环比文案（第一百八十九轮，表内与复制明细 TSV 同源）', () => {
-  it('涨 = 加号一位小数', () => {
-    expect(fourWeekChangeText(0.0123)).toBe('+1.2%');
-  });
-  it('跌 = U+2212 负号一位小数', () => {
-    expect(fourWeekChangeText(-0.023)).toBe('−2.3%');
-  });
-  it('null（任一窗口无有效价）=「—」', () => {
-    expect(fourWeekChangeText(null)).toBe('—');
-  });
-  it('持平 = ± 号（与表内现有格式一致，不补 0.0）', () => {
-    expect(fourWeekChangeText(0)).toBe('±0%');
-  });
 });
 
 describe('seriesKeyOf：勾选组 → 系列 key 与 buildSeries 同构', () => {

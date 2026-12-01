@@ -32,13 +32,13 @@ afterEach(() => { cleanup(); calls.length = 0; });
 
 describe('TrendTables · 导出 Excel', () => {
   it('只有「导出 Excel」按钮，复制按钮不再出现', () => {
-    render(<TrendTables groups={groups} buckets={buckets} fourWeekChanges={new Map([[own.key, 0.05]])} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} />);
+    render(<TrendTables groups={groups} buckets={buckets} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} />);
     expect(screen.getByTestId('export-detail-xlsx').textContent).toContain('导出 Excel');
     expect(screen.queryByText(/复制价差|复制明细/)).toBeNull();
   });
 
   it('点击导出：两个 sheet（价差、明细），数值单元格，列序与表一致，文件名带国家 / 粒度 / 时间', () => {
-    render(<TrendTables groups={groups} buckets={buckets} fourWeekChanges={new Map([[own.key, 0.05]])} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} />);
+    render(<TrendTables groups={groups} buckets={buckets} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} />);
     fireEvent.click(screen.getByTestId('export-detail-xlsx'));
     expect(calls.length).toBe(1);
     const { sheets, file } = calls[0];
@@ -52,25 +52,24 @@ describe('TrendTables · 导出 Excel', () => {
     expect(diff[1][3]).toEqual({ v: 0.2, f: 'pct' }); // 第 1 周：1200 vs 1000
     expect(diff[1][4]).toEqual({ v: 0.1, f: 'pct' }); // 第 2 周：1210 vs 1100
     expect(diff[1][6]).toBe('—'); // 对比产品第 4 周无价
-    // 明细：每个产品 5 行；RRP 行带近 4 周环比（数值）；价格为数值单元格；平台 / offer 为文本
+    // 明细：每个产品 5 行；价格为数值单元格；平台 / offer 为文本（2026-12-01 Eason：近 4 周环比列已删除）
     const detail = sheets[1].rows;
-    expect(detail[0].slice(0, 5)).toEqual(['产品', '配置', '类型', '近4周环比', expect.any(String)]);
+    expect(detail[0].slice(0, 4)).toEqual(['产品', '配置', '类型', expect.any(String)]);
+    expect(detail[0].some((c) => String(c).includes('近4周'))).toBe(false);
     expect(detail).toHaveLength(1 + 10);
-    // 列序：产品(0) 配置(1) 类型(2) 近4周环比(3) 时间列从 4 起
+    // 列序：产品(0) 配置(1) 类型(2) 时间列从 3 起
     expect(detail[1][2]).toBe('RRP（USD）');
-    expect(detail[1][3]).toEqual({ v: 0.05, f: 'pct' });
-    expect(detail[1][4]).toEqual({ v: 1200, f: 'num' });
-    expect(detail[1][5]).toBe('—'); // 主品第 2 周 RRP 为空
+    expect(detail[1][3]).toEqual({ v: 1200, f: 'num' });
+    expect(detail[1][4]).toBe('—'); // 主品第 2 周 RRP 为空
     expect(detail[2][2]).toBe('折后价（USD）');
-    expect(detail[2][3]).toBe(''); // 近 4 周环比只在 RRP 行输出
-    expect(detail[2][5]).toEqual({ v: 1100, f: 'num' });
+    expect(detail[2][4]).toEqual({ v: 1100, f: 'num' });
     expect(detail[3][2]).toBe('折扣率');
-    expect(detail[3][4]).toEqual({ v: 1000 / 1200 - 1, f: 'pct' });
+    expect(detail[3][3]).toEqual({ v: 1000 / 1200 - 1, f: 'pct' });
     expect(detail[4][2]).toBe('平台-店铺');
-    expect(detail[4][4]).toBe('DNS');
+    expect(detail[4][3]).toBe('DNS');
     expect(detail[5][2]).toBe('offer');
-    expect(detail[5][5]).toBe('赠品');
-    expect(detail[5][4]).toBe('—');
+    expect(detail[5][4]).toBe('赠品');
+    expect(detail[5][3]).toBe('—');
   });
 });
 

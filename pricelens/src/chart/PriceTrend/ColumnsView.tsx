@@ -36,7 +36,7 @@ import PlacementPanel, { placementAriaOf } from './PlacementPanel';
 // 取数口径 = 顶部全局平台筛选器（与价格页同口径；2026-11-27 演进版退场后是唯一口径）
 import { platformLevelForChannel } from '../../state/urlSync';
 import usePageViewState from '../../state/usePageViewState';
-import { dimPromo, dimTime } from '../../data';
+import { dimPromo } from '../../data';
 import type { Granularity, Series, SeriesPoint, SeriesQuery } from '../../dataModel/types';
 import { color, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import Chart from './Chart';
@@ -74,7 +74,7 @@ import {
   type LineShapeChoice,
   type PromoBand,
 } from './chartModel';
-import { recentFourWeekChange, seriesKeyMatches, seriesKeyOf, type DetailBucket, type TableGroup } from './tableModel';
+import { seriesKeyMatches, seriesKeyOf, type DetailBucket, type TableGroup } from './tableModel';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import { useConfigVersion } from '../../state/benchmark';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
@@ -126,11 +126,7 @@ export default function ColumnsView(props: {
   /** 分组依据（brand 时卡头带品牌点、空态文案按品牌语义；series/tier 只出组名） */
   groupBy: 'brand' | 'series' | 'tier';
   /** 图下「分列价格明细」取数口（与 PriceTrend.onSeriesWindow 同契约，Dashboard 渲染） */
-  onSeriesWindow?: (
-    groups: TableGroup[],
-    buckets: DetailBucket[],
-    fourWeekChanges: ReadonlyMap<string, number | null>,
-  ) => void;
+  onSeriesWindow?: (groups: TableGroup[], buckets: DetailBucket[]) => void;
 }) {
   const { state, actions } = useFilters();
   const configVersion = useConfigVersion();
@@ -206,17 +202,6 @@ export default function ColumnsView(props: {
   }, [query, configVersion]);
   // 产品辨识使用品牌色与直接标签，不再按组内序改变线型。
   const allSeries = useMemo<Series[]>(() => allSeriesRes.series, [allSeriesRes]);
-  const weeklySeries = useMemo<Series[]>(() => {
-    if (state.granularity === 'week') return allSeries;
-    if (query.groups.length === 0) return [];
-    const [startBucket, endBucket] = dataBucketRange('week');
-    try {
-      return buildSeries({ ...query, granularity: 'week', startBucket, endBucket });
-    } catch {
-      return [];
-    }
-  }, [allSeries, query, state.granularity, configVersion]);
-
   // ---- 全集桶 / 默认近段窗口 / 查看窗口（与 PriceTrend 同口径；视图态键共用）----
   const buckets: Bucket[] = useMemo(() => enumerateBuckets(state.granularity, dataStart, dataEnd), [state.granularity, dataStart, dataEnd]);
   const bucketIds = useMemo(() => buckets.map((b) => b.id), [buckets]);
@@ -569,31 +554,11 @@ export default function ColumnsView(props: {
       })),
     [buckets, win.s, win.e, state.granularity],
   );
-  // 「近 4 周环比」锚定当前窗口末周：周粒度 = 末桶；月 / 季 = 末桶内最晚的周
-  const tableEndWeekId = useMemo<string | null>(() => {
-    const endBucket = buckets[win.e];
-    if (!endBucket) return null;
-    if (state.granularity === 'week') return endBucket.id;
-    const field = state.granularity === 'month' ? 'month_id' : 'quarter_id';
-    let endWeek: string | null = null;
-    for (const row of dimTime) {
-      if (row[field] !== endBucket.id) continue;
-      if (endWeek == null || row.week_id > endWeek) endWeek = row.week_id;
-    }
-    return endWeek;
-  }, [buckets, win.e, state.granularity]);
-  const fourWeekChanges = useMemo<ReadonlyMap<string, number | null>>(
-    () => new Map<string, number | null>(weeklySeries.map((s): [string, number | null] => [
-      s.key,
-      recentFourWeekChange(tableEndWeekId == null ? [] : s.points.filter((pt) => pt.bucketId <= tableEndWeekId)),
-    ])),
-    [weeklySeries, tableEndWeekId],
-  );
   const onSeriesWindowRef = useRef(props.onSeriesWindow);
   onSeriesWindowRef.current = props.onSeriesWindow;
   useEffect(() => {
-    onSeriesWindowRef.current?.(tableGroups, tableBuckets, fourWeekChanges);
-  }, [tableGroups, tableBuckets, fourWeekChanges]);
+    onSeriesWindowRef.current?.(tableGroups, tableBuckets);
+  }, [tableGroups, tableBuckets]);
 
   // ---- 渲染 ----
   const horizontal = props.groupBy === 'brand';
