@@ -140,9 +140,11 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
     if crawl_date and not DATE_RE.match(crawl_date):
         reasons.append(f'采集日期「{crawl_date}」格式应为 YYYY-MM-DD')
 
-    batch = (row.get('采集批次') or '').strip() or '1'
+    # 版本（原「采集批次」，Eason 2026-12-01 深夜 59）：同一周同一产品可以有几个版本——同一天内的补采、或来自不同
+    # 店铺（说明写进「版本说明」，不必填）；正整数，缺省 1。前台取哪个版本 = 默认最低价（可采信，见 59 方案）
+    batch = (row.get('版本') or row.get('采集批次') or '').strip() or '1'
     if batch and (not batch.isdigit() or int(batch) < 1):
-        reasons.append(f'采集批次「{batch}」应为正整数')
+        reasons.append(f'版本「{batch}」应为正整数（同一周同一产品有几个版本就填 1、2、3；只采一次留空）')
 
     # 3. 名录
     cc = (row.get('国家编码') or '').strip()
@@ -246,9 +248,9 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
                 reasons.append('型号未在产品树定义：如果是新型号，请在『新增型号』填『是』并填写『系列』')
 
     # 8. 行键唯一
-    key = row_key_of('价格主表', {**row, '采集批次': batch})
+    key = row_key_of('价格主表', {**row, '版本': batch})
     if key in batch_keys and not reasons:
-        reasons.append(f'行键与第 {batch_keys[key]} 行重复（周×批次×国家×平台×品牌×型号×配置×次要配置）')
+        reasons.append(f'行键与第 {batch_keys[key]} 行重复（周×版本×国家×平台×品牌×型号×配置×次要配置）')
     elif key in existing_keys:
         hit = existing_keys[key]
         own_id = (row.get('行ID') or '').strip()

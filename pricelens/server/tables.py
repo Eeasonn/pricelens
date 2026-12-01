@@ -17,7 +17,18 @@ from datetime import datetime
 # ---------------- schema ----------------
 
 # 行键列（唯一约束）：行内这些列合起来构成行键
-# 行ID 前缀：P 价格主表 / S 销量 / B 对标 / H 大促 / G 档位 / W 时间 / T 产品树 / L 链接运营 / C 国家默认平台 / D 对比品牌配置
+# 行ID 前缀：P 价格主表 / S 销量 / B 对标 / H 大促 / G 档位 / W 时间 / T 产品树 / L 链接运营 / C 国家默认平台 / D 对标品牌配置
+
+# 列的旧名别名（读盘 / 导入时自动改成现名）：价格主表「采集批次」2026-12-01 深夜改名「版本」
+# （Eason 59：不再引入店铺，一周下面可以有几个版本——同一天内的补采、或来自不同店铺，说明写进「版本说明」）。
+# 旧格式的表文件 / 备份 / 同事手里的旧模板照常能读；下一次写盘自动换成新表头。
+COLUMN_ALIASES = {'版本': ('采集批次',)}
+
+
+def normalize_header(columns):
+    """表头别名 → 现名（保持列序；旧名出现、现名缺席时改名）。"""
+    rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
+    return [rename.get(c, c) for c in columns]
 
 CONFIG_COLS = ['配置1', '配置2', '配置3', '配置4']
 MINOR_COLS = ['网络制式', '材质']
@@ -34,12 +45,13 @@ def split_brands(text):
 TABLES = {
     '价格主表': {
         'prefix': 'P',
-        'columns': ['行ID', '周', '采集批次', '采集日期', '国家编码', '国家名', '区域', '币种', '汇率(本币/美元)',
+        # 版本 = 同一周同一产品可以有几个版本（补采 / 不同来源），正整数，缺省 1；版本说明 = 可选自由文本（不进行键）
+        'columns': ['行ID', '周', '版本', '版本说明', '采集日期', '国家编码', '国家名', '区域', '币种', '汇率(本币/美元)',
                     '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质',
                     '平台', '平台成交价', '平台划线价', '折扣率', '平台成交价(美元)', '平台划线价(美元)',
                     '是否套装', '分期', '促销权益', '链接', '截图'],
         'required': ['周', '采集日期', '国家编码', '产业', '品牌', '型号', '平台', '平台成交价', '币种', '汇率(本币/美元)'],
-        'key': ['周', '采集批次', '国家编码', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4',
+        'key': ['周', '版本', '国家编码', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4',
                 '网络制式', '材质'],
     },
     '销量表': {
@@ -273,7 +285,21 @@ def table_path(data_dir, table):
 
 
 def load_table(data_dir, table):
-    return read_table(table_path(data_dir, table))
+    """读系统表 → (schema 列, rows)：表头别名改成现名、缺的 schema 列补空（旧格式文件 / 旧备份照常读，
+    下一次 save_table 写成新表头）。"""
+    path = table_path(data_dir, table)
+    if not os.path.exists(path):
+        return [], []
+    columns, rows = read_table(path)
+    schema = list(TABLES[table]['columns'])
+    rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
+    fixed = []
+    for row in rows:
+        r = {c: '' for c in schema}
+        for k, v in row.items():
+            r[rename.get(k, k)] = v
+        fixed.append(r)
+    return schema, fixed
 
 
 def save_table(data_dir, table, columns, rows):

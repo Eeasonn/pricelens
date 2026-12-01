@@ -155,7 +155,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   const addRow = (): void => {
     const src = selectedKey ? draft.rows.find((r) => rowKeyOf(r) === selectedKey) : null;
     const blank: TableRow = Object.fromEntries(Object.keys(draft.rows[0] ?? { 行ID: '' }).map((k) => [k, '']));
-    const k = draft.add(src ? { ...src, 平台成交价: '', '平台成交价(美元)': '', '平台划线价(美元)': '' } : { ...blank, 采集批次: '1', 是否套装: '否' }, src ? rowKeyOf(src) : undefined);
+    const k = draft.add(src ? { ...src, 平台成交价: '', '平台成交价(美元)': '', '平台划线价(美元)': '' } : { ...blank, 版本: '1', 是否套装: '否' }, src ? rowKeyOf(src) : undefined);
     setSelectedKey(k);
   };
 

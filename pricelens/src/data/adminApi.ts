@@ -292,7 +292,7 @@ export function loadStaticTables(): Promise<StaticTables> {
 }
 
 export const PRICE_COLUMNS = [
-  '行ID', '周', '采集批次', '采集日期', '国家编码', '国家名', '区域', '币种', '汇率(本币/美元)',
+  '行ID', '周', '版本', '版本说明', '采集日期', '国家编码', '国家名', '区域', '币种', '汇率(本币/美元)',
   '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质',
   '平台', '平台成交价', '平台划线价', '折扣率', '平台成交价(美元)', '平台划线价(美元)',
   '是否套装', '分期', '促销权益', '链接', '截图',
@@ -324,7 +324,8 @@ export function priceRowsFromFacts(): TableRow[] {
     return {
       行ID: f.row_id ?? '',
       周: `${f.week_id.slice(0, 4)}W${f.week_id.slice(4)}`,
-      采集批次: '1',
+      版本: '1',
+      版本说明: '',
       采集日期: (f.crawled_at ?? '').slice(0, 10),
       国家编码: f.country_code,
       国家名: r?.country_name ?? '',

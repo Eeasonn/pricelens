@@ -16,7 +16,7 @@ from datetime import datetime
 
 import pack_builder
 import validate as V
-from tables import (CONFIG_COLS, MINOR_COLS, TABLES, alloc_row_ids, backup_tables, list_backups, load_table,
+from tables import (COLUMN_ALIASES, CONFIG_COLS, MINOR_COLS, TABLES, alloc_row_ids, backup_tables, list_backups, load_table,
                     row_key_of, save_table, table_path)
 
 # 价格主表导入模板末尾的三列（不落表）：新型号 / 新平台声明
@@ -167,7 +167,7 @@ class Store:
             for _, row in ok_rows:
                 clean = {c: (row.get(c) or '').strip() for c in cols}
                 if table == '价格主表':
-                    clean['采集批次'] = clean['采集批次'] or '1'
+                    clean['版本'] = clean['版本'] or '1'
                     clean = V.autofill_price_row(clean, catalogs)
                 rid = clean.get('行ID')
                 old = by_id.get(rid) if rid else None
@@ -246,6 +246,11 @@ class Store:
             cols = [c.strip() for c in grid[0]] if grid else []
             rows = [{c: (line[i] if i < len(line) else '') for i, c in enumerate(cols) if c}
                     for line in grid[1:] if any(x.strip() for x in line)]
+        # 旧模板的列名别名 → 现名（价格主表「采集批次」→「版本」；旧模板照样能导）
+        if table == '价格主表':
+            rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
+            cols = [rename.get(c, c) for c in cols]
+            rows = [{rename.get(k, k): v for k, v in r.items()} for r in rows]
         known = set(self.template_columns(table))
         missing = [c for c in TABLES[table]['required'] if c not in cols]
         if missing:

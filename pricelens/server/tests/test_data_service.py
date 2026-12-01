@@ -34,7 +34,7 @@ def price_row(rid, week, date, cc, ind, brand, model, price, *, c1='', c2='', ne
               fx='3.75', ccy='SAR', batch='1'):
     p = float(price)
     r = {c: '' for c in PRICE_COLS}
-    r.update({'行ID': rid, '周': week, '采集批次': batch, '采集日期': date, '国家编码': cc, '国家名': {'SA': '沙特', 'DE': '德国'}[cc],
+    r.update({'行ID': rid, '周': week, '版本': batch, '采集日期': date, '国家编码': cc, '国家名': {'SA': '沙特', 'DE': '德国'}[cc],
               '区域': {'SA': '中东非', 'DE': '欧洲'}[cc], '币种': ccy, '汇率(本币/美元)': fx, '产业': ind, '品牌': brand,
               '型号': model, '配置1': c1, '配置2': c2, '网络制式': net, '平台': platform, '平台成交价': f'{p}',
               '平台划线价': rrp, '平台成交价(美元)': f'{p / float(fx):.2f}',
@@ -184,7 +184,25 @@ class ValidateTest(TempDataTest):
         self.assertReason(self.one(self.base(周='2026-49')), '格式应为 2026W48')
         self.assertReason(self.one(self.base(周='2026W48')), 'ISO 周（2026W49）不一致')
         self.assertReason(self.one(self.base(采集日期='2026/12/02')), 'YYYY-MM-DD')
-        self.assertReason(self.one(self.base(采集批次='0')), '采集批次')
+        self.assertReason(self.one(self.base(版本='0')), '版本「0」应为正整数')
+        self.assertEqual(self.one(self.base(版本=''))['status'], 'new')   # 版本缺省 1
+
+    def test_version_axis_and_optional_note(self):
+        """Eason 2026-12-01 深夜 59：一周下面可以有多个版本（补采 / 不同来源），「版本说明」不必填、不进行键。"""
+        self.assertEqual(self.one(self.base(版本='1', 版本说明='首次采集'))['status'], 'new')
+        # 同一周同一产品第二个版本 → 另一行（行键含版本）
+        res = self.store.validate('价格主表', [(2, self.base(版本='1')), (3, self.base(版本='2', 平台成交价='3000'))])
+        self.assertEqual([r['status'] for r in res], ['new', 'new'])
+        # 版本相同、说明不同 → 仍是同一行键（说明不进行键）
+        res = self.store.validate('价格主表', [(2, self.base(版本='1', 版本说明='a')), (3, self.base(版本='1', 版本说明='b'))])
+        self.assertEqual(res[0]['status'], 'new')
+        self.assertReason(res[1], '与第 2 行重复')
+        self.assertNotIn('版本说明', T.TABLES['价格主表']['required'])
+        self.assertIn('版本', T.TABLES['价格主表']['key'])
+        self.assertNotIn('版本说明', T.TABLES['价格主表']['key'])
+        # 旧列名「采集批次」直接提交也认
+        self.assertEqual(self.one(self.base(版本='', **{'采集批次': '3'}))['status'], 'new')
+        self.assertReason(self.one(self.base(版本='', **{'采集批次': 'x'})), '版本「x」应为正整数')
 
     def test_numbers(self):
         self.assertReason(self.one(self.base(平台成交价='-1')), '平台成交价应为正数')
@@ -487,6 +505,33 @@ class ImportScenarioTest(TempDataTest):
         # 默认 upsert 不删
         store2 = Store(self.dir)
         self.assertEqual(len(store2.tables['价格主表']), 5)
+
+    def test_old_template_header_alias(self):
+        """旧模板 / 旧表文件里的「采集批次」读成「版本」；写盘后表头换成新名、「版本说明」列补空。"""
+        old_cols = ['版本' if c == '采集批次' else c for c in PRICE_COLS]
+        old_cols = [c for c in old_cols if c != '版本说明']
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(['采集批次' if c == '版本' else c for c in old_cols])
+        w.writerow([self.rows[0].get(c, '') for c in old_cols])
+        rows = self.store.parse_upload('价格主表', buf.getvalue().encode('utf-8'))
+        self.assertEqual(self.store.validate('价格主表', rows)[0]['status'], 'unchanged')
+        # xlsx 旧模板同样
+        xcols = ['采集批次' if c == '版本' else c for c in old_cols]
+        xrows = [{'采集批次' if k == '版本' else k: v for k, v in r.items() if k != '版本说明'} for r in [self.rows[0]]]
+        rows = self.store.parse_upload('价格主表', xlsx_io.write_xlsx(xcols, xrows, '价格主表'))
+        self.assertEqual(self.store.validate('价格主表', rows)[0]['status'], 'unchanged')
+        # 旧格式表文件：读出来列 = schema（含版本说明）、版本值不丢
+        path = T.table_path(self.dir, '价格主表')
+        cols, data = T.read_table(path)
+        with open(path, 'w', encoding='utf-8-sig', newline='') as f:
+            wr = csv.writer(f, lineterminator='\n')
+            wr.writerow(['采集批次' if c == '版本' else c for c in cols if c != '版本说明'])
+            for r in data:
+                wr.writerow([r.get(c, '') for c in cols if c != '版本说明'])
+        cols2, rows2 = T.load_table(self.dir, '价格主表')
+        self.assertEqual(cols2, PRICE_COLS)
+        self.assertTrue(all(r['版本'] == r0.get('版本', '') and r['版本说明'] == '' for r, r0 in zip(rows2, data)))
 
     def test_csv_upload_and_unknown_columns(self):
         buf = io.StringIO()
