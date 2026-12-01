@@ -1,0 +1,93 @@
+// ============================================================
+// 摆位小图渲染（2026-12-01）：框内两行文字（品牌 + 型号 + 配置 / 价格）、我司框描边
+// 加粗一档、缺采单列、点击 = 隐藏该产品、aria-label 按价格降序。
+// ============================================================
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import PlacementPanel, { placementAriaOf } from '../PlacementPanel';
+import type { PlacementItem, PlacementPanelModel } from '../columnsModel';
+
+afterEach(cleanup);
+
+const item = (over: Partial<PlacementItem>): PlacementItem => ({
+  selKey: 'k', seriesKey: 'k__s', brand: 'BRANDX', isOwn: false,
+  label: { brand: 'BrandX', model: 'Model', config: '8+256GB' },
+  price: 100, rrp: null, change: null, missing: false, lastPriced: null, y: 100, yLabel: '$100',
+  ...over,
+});
+
+const panel: PlacementPanelModel = {
+  key: 'brand|X',
+  items: [
+    item({ selKey: 'a', seriesKey: 'a__s', label: { brand: 'BrandX', model: 'Alpha', config: '12+512GB' }, price: 1500, y: 40, yLabel: '$1,500' }),
+    item({ selKey: 'b', seriesKey: 'b__s', isOwn: true, label: { brand: 'BrandX', model: 'Beta', config: '' }, price: 900, y: 260, yLabel: '$900' }),
+  ],
+  missing: [
+    item({ selKey: 'c', seriesKey: 'c__s', label: { brand: 'BrandX', model: 'Gamma', config: '8+256GB' }, price: null, missing: true, y: null, yLabel: '—', lastPriced: { bucketId: '202646', price: 1100 } }),
+  ],
+};
+
+function renderPanel(onToggle = vi.fn()) {
+  render(
+    <PlacementPanel
+      label="BrandX"
+      panel={panel}
+      plotHeight={320}
+      plotTop={36}
+      endBucket="202648"
+      granularity="week"
+      currency="usd"
+      hiddenKeys={new Set()}
+      onToggleHidden={onToggle}
+    />,
+  );
+  return onToggle;
+}
+
+describe('PlacementPanel', () => {
+  it('每框两行：行1 品牌 + 型号 + 配置，行2 价格（tnum）', () => {
+    renderPanel();
+    const boxes = screen.getAllByTestId('placement-box');
+    expect(boxes).toHaveLength(2);
+    const l1 = screen.getAllByTestId('placement-line1').map((e) => e.textContent);
+    const l2 = screen.getAllByTestId('placement-line2');
+    expect(l1).toEqual(['BrandX Alpha 12+512GB', 'BrandX Beta']);
+    expect(l2.map((e) => e.textContent)).toEqual(['$1,500', '$900']);
+    expect(l2.every((e) => e.classList.contains('tnum'))).toBe(true);
+  });
+
+  it('我司框描边加粗一档（2px），竞品 1px；左边条 3px', () => {
+    renderPanel();
+    const [comp, own] = screen.getAllByTestId('placement-box');
+    expect(own.getAttribute('data-own')).toBe('true');
+    expect(own.style.borderTopWidth).toBe('2px');
+    expect(comp.style.borderTopWidth).toBe('1px');
+    expect(own.style.borderLeftWidth).toBe('3px');
+  });
+
+  it('缺采单列在底部「该时点无价」，带最近有价灰字（周次 mono）', () => {
+    renderPanel();
+    const miss = screen.getByTestId('placement-missing');
+    expect(miss.textContent).toContain('该时点无价');
+    expect(miss.textContent).toContain('Gamma 8+256GB');
+    expect(miss.textContent).toContain('最近有价 2026W46');
+    expect(miss.textContent).toContain('$1,100');
+    expect(miss.querySelector('.mono')?.textContent).toBe('2026W46');
+  });
+
+  it('点击框 = 隐藏该产品（与趋势图药丸同一行为）；悬停出悬停卡', () => {
+    const onToggle = renderPanel();
+    const [first] = screen.getAllByTestId('placement-box');
+    fireEvent.mouseEnter(first);
+    expect(screen.getByTestId('placement-tip').textContent).toContain('2026W48');
+    fireEvent.click(first);
+    expect(onToggle).toHaveBeenCalledWith('a__s');
+  });
+
+  it('aria-label 按价格降序列出「品牌：型号 配置 价格」，缺采在后', () => {
+    const shuffled: PlacementPanelModel = { ...panel, items: [...panel.items].reverse() };
+    const text = placementAriaOf('BrandX', '2026W48', shuffled);
+    expect(text).toBe('BrandX 摆位，时点 2026W48；BrandX：Alpha 12+512GB $1,500；BrandX：Beta $900；BrandX：Gamma 8+256GB 该时点无价');
+  });
+});

@@ -16,7 +16,7 @@
 //   （Dashboard 经 onSeriesWindow 渲染 TrendTables）。
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ConfigProvider, Segmented, Select } from 'antd';
+import { ConfigProvider, Segmented, Select, Tooltip } from 'antd';
 import { useFilters } from '../../state/FiltersContext';
 import { filterBarTheme } from '../../components/FilterBar';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
@@ -24,7 +24,15 @@ import { selKey } from '../../state/mainSelection';
 import { buildSeries, lifecycleDeltaOf } from '../../dataModel/aggregate';
 import { brandOfModel, modelNameOf } from '../../components/ProductCascader/tree';
 import { configTextOf } from '../../components/ProductCascader';
-import type { ColumnGroup } from './columnsModel';
+import {
+  effectiveColumnsLayout,
+  endBucketOfRange,
+  placementBucketLabel,
+  placementModelOf,
+  placementScaleOf,
+  type ColumnGroup,
+} from './columnsModel';
+import PlacementPanel, { placementAriaOf } from './PlacementPanel';
 // 取数口径 = 顶部全局平台筛选器（与价格页同口径；2026-11-27 演进版退场后是唯一口径）
 import { platformLevelForChannel } from '../../state/urlSync';
 import usePageViewState from '../../state/usePageViewState';
@@ -128,7 +136,9 @@ export default function ColumnsView(props: {
   const configVersion = useConfigVersion();
   const narrowViewport = useNarrowViewport();
   const columns = state.columns;
-  const sharedY = columns.sharedY !== false;
+  // 摆位图（2026-12-01）：只在按品牌生效；摆位时强制共享 Y 轴（忽略 sharedY=false）
+  const placement = props.groupBy === 'brand' && effectiveColumnsLayout(columns) === 'placement';
+  const sharedY = placement || columns.sharedY !== false;
   const baselineKey = columns.baselineKey ?? null;
   const groups = props.groups;
   const sels = useMemo(() => groups.flatMap((g) => g.sels), [groups]);
@@ -293,6 +303,35 @@ export default function ColumnsView(props: {
     const end = indexOf(state.rangeEnd, Math.max(0, buckets.length - 1));
     return start <= end ? [start, end] : [end, start];
   }, [buckets, state.rangeStart, state.rangeEnd]);
+  // ---- 摆位图：时点 = 筛选器时间范围末端桶；全部品牌小图共享一根价格轴 ----
+  const endBucket = useMemo(() => endBucketOfRange(buckets, state.rangeStart, state.rangeEnd), [buckets, state.rangeStart, state.rangeEnd]);
+  const [placementNeed, setPlacementNeed] = useState<Record<string, number>>({});
+  const onPlacementNeed = useCallback((key: string, h: number) => {
+    setPlacementNeed((prev) => (prev[key] === h ? prev : { ...prev, [key]: h }));
+  }, []);
+  const placementModel = useMemo(() => {
+    if (!placement) return null;
+    const base = placementModelOf(
+      groups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
+      endBucket,
+      state.currency,
+      { priceTypes: state.priceTypes, hidden: hiddenKeys },
+    );
+    const need = Math.max(0, ...groups.map((g) => placementNeed[g.key] ?? 0));
+    return need > base.plotHeight
+      ? placementModelOf(
+        groups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
+        endBucket,
+        state.currency,
+        { priceTypes: state.priceTypes, hidden: hiddenKeys, plotHeight: need },
+      )
+      : base;
+  }, [placement, groups, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, placementNeed]);
+  const placementScale = useMemo(
+    () => (placementModel ? placementScaleOf(placementModel.domain, placementModel.plotHeight, perUsdOf(state.currency)) : null),
+    [placementModel, state.currency],
+  );
+
   const win = useMemo(
     () =>
       normalizeWindow(
@@ -426,9 +465,10 @@ export default function ColumnsView(props: {
   }, [panelViews, scales, state.granularity]);
   const tickTexts = useMemo(() => {
     // 共享 Y 轴 = 全图同一份刻度文案；独立 Y 轴 = 各图自己的（共享轴列不出）
+    if (placementScale) return axisTickTextsOf(placementScale);
     const first = panelViews[0];
     return first ? axisTickTextsOf(scales[first.key]) : [];
-  }, [scales, panelViews]);
+  }, [scales, panelViews, placementScale]);
   const axisW = splitAxisWidth(state.currency, showYTicks, showTiers, tickTexts);
   const ownAxisGridLeft = estGridLeft(state.currency, showYTicks, showTiers, tickTexts, nameZoneW);
   const tierValues = useMemo(() => collectTierValues(panelViews.flatMap((p) => p.vis), state.priceTypes), [panelViews, state.priceTypes]);
@@ -585,7 +625,7 @@ export default function ColumnsView(props: {
     </button>
   );
   /** 共享 Y 轴列：每行一根（同一 yScale，三列网格换行后各行都读得到刻度） */
-  const axisColumn = (scale: YScale, withToggle: boolean) => (
+  const axisColumn = (scale: YScale, withToggle: boolean, noTrack = false) => (
     <div style={{ flex: `0 0 ${axisW}px`, paddingTop: PANEL_HEAD_H, display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
       <SplitAxisColumn
         yScale={scale}
@@ -598,13 +638,13 @@ export default function ColumnsView(props: {
         tickTexts={tickTexts}
         tierValues={tierValues}
       />
-      <div style={{ height: SPLIT_TRACK_H, position: 'relative', flexShrink: 0 }}>
+      {!noTrack && <div style={{ height: SPLIT_TRACK_H, position: 'relative', flexShrink: 0 }}>
         {withToggle && (
           <div style={{ position: 'absolute', left: 0, right: 0, top: -2, display: 'flex', justifyContent: 'center' }}>
             {syncToggle}
           </div>
         )}
-      </div>
+      </div>}
     </div>
   );
 
@@ -615,17 +655,42 @@ export default function ColumnsView(props: {
         <ConfigProvider theme={filterBarTheme}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <span style={{ fontSize: 12, color: color.mute }}>Y 轴</span>
-            <Segmented
-              size="small"
-              aria-label="Y 轴"
-              value={sharedY ? 'shared' : 'independent'}
-              onChange={(v) => actions.setColumns({ sharedY: v === 'shared' })}
-              options={[
-                { label: '共享', value: 'shared' },
-                { label: '独立', value: 'independent' },
-              ]}
-            />
+            <Tooltip title={placement ? '摆位模式固定共享 Y 轴' : undefined}>
+              <span>
+                <Segmented
+                  size="small"
+                  aria-label="Y 轴"
+                  value={sharedY ? 'shared' : 'independent'}
+                  disabled={placement}
+                  onChange={(v) => actions.setColumns({ sharedY: v === 'shared' })}
+                  options={[
+                    { label: '共享', value: 'shared' },
+                    { label: '独立', value: 'independent' },
+                  ]}
+                />
+              </span>
+            </Tooltip>
           </span>
+          {props.groupBy === 'brand' && (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 12, color: color.mute }}>展示</span>
+              <Segmented
+                size="small"
+                aria-label="展示形态"
+                value={placement ? 'placement' : 'trend'}
+                onChange={(v) => actions.setColumns({ layout: v === 'placement' ? 'placement' : 'trend' })}
+                options={[
+                  { label: '趋势', value: 'trend' },
+                  { label: '摆位', value: 'placement' },
+                ]}
+              />
+              {placement && (
+                <span data-testid="placement-time" style={{ fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}>
+                  时点 <span className="mono" style={{ color: color.ink }}>{endBucket ? placementBucketLabel(state.granularity, endBucket) : '—'}</span>
+                </span>
+              )}
+            </span>
+          )}
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <span id="lpl-columns-baseline-label" style={{ fontSize: 12, color: color.mute }}>价差基准</span>
             <Select
@@ -645,7 +710,7 @@ export default function ColumnsView(props: {
           </span>
         </ConfigProvider>
         <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-          {!sharedY && groups.length > 0 && syncToggle}
+          {!sharedY && !placement && groups.length > 0 && syncToggle}
           {allWindowSeries.length > 0 && (
             <LegendTools series={allWindowSeries} hiddenKeys={hiddenKeys} onSetHidden={setHiddenKeys} onHover={setHoverKey} />
           )}
@@ -662,7 +727,9 @@ export default function ColumnsView(props: {
         <div className="lpl-card-scroll" style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
           {rows.map((row, ri) => (
             <div key={`row-${ri}`} style={{ display: 'flex', alignItems: 'flex-start', gap: space.md }}>
-              {sharedY && scales[row[0].key] && axisColumn(scales[row[0].key], ri === 0)}
+              {placementScale
+                ? axisColumn(placementScale, false, true)
+                : sharedY && scales[row[0].key] && axisColumn(scales[row[0].key], ri === 0)}
               <div
                 ref={horizontal ? columnsNavigation.setTrackRef : undefined}
                 onScroll={horizontal ? columnsNavigation.onScroll : undefined}
@@ -688,7 +755,13 @@ export default function ColumnsView(props: {
                     <div
                       key={p.key}
                       role="figure"
-                      aria-label={`${p.label} 价格走势`}
+                      aria-label={placementModel
+                        ? placementAriaOf(
+                          p.label,
+                          endBucket ? placementBucketLabel(state.granularity, endBucket) : '—',
+                          placementModel.panels.find((x) => x.key === p.key) ?? { key: p.key, items: [], missing: [] },
+                        )
+                        : `${p.label} 价格走势`}
                       data-testid="columns-card"
                       style={{
                         position: 'relative',
@@ -708,6 +781,25 @@ export default function ColumnsView(props: {
                           {baselineHere ? ' · 含基准' : ''}
                         </span>
                       </div>
+                      {placementModel ? (() => {
+                        const pm = placementModel.panels.find((x) => x.key === p.key) ?? { key: p.key, items: [], missing: [] };
+                        return (
+                          <PlacementPanel
+                            label={p.label}
+                            panel={pm}
+                            plotHeight={placementModel.plotHeight}
+                            plotTop={panelGridTop}
+                            endBucket={endBucket}
+                            granularity={state.granularity}
+                            currency={state.currency}
+                            hiddenKeys={hiddenKeys}
+                            hoverKey={hoverHere}
+                            onToggleHidden={toggleHidden}
+                            onNeedHeight={onPlacementNeed}
+                            failed={p.failed}
+                          />
+                        );
+                      })() : (<>
                       <Chart
                         // 区间刷选：选了临时基准 = 量尺只量基准线（悬停药丸可临时带出一条）；
                         // 未选基准 = 普通高亮刷选，全部折线保留
@@ -764,6 +856,7 @@ export default function ColumnsView(props: {
                           onAdjusting={setAdjusting}
                         />
                       </div>
+                      </>)}
                     </div>
                   );
                 })}
