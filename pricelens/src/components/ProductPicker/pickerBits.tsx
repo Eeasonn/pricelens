@@ -451,12 +451,13 @@ export function DeleteX({ label, onClick, size = 11 }: { label: string; onClick?
 
 /** 整框右上角的删组 ✕（主品的删除 = 整组删除，入口提到组框右上角以更明显的
  *  方式呈现；悬停红化，轻确认后连对比区一并移除） */
-export function GroupDeleteX({ label }: { label: string }) {
+export function GroupDeleteX({ label, onClick }: { label: string; onClick?: () => void }) {
   return (
     <button
       type="button"
       aria-label={label}
       title={label}
+      onClick={onClick}
       className="lpl-pk-del lpl-hit"
       style={{
         position: 'relative',

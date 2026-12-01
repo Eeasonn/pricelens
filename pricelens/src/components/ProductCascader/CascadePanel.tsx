@@ -42,6 +42,10 @@ export interface CascadeRowItem {
   trailing?: ReactNode;
   /** 置灰锁：#a1a1a1 文字 + 锁图标，可见不可点（§4.3） */
   locked?: boolean;
+  /** 「已选 N」计数徽标（2026-12-01 Figma v3：品牌 / 系列行用它代替半选框）；0 / 缺省 = 不显示 */
+  badge?: number;
+  /** 选中行（叶子已勾选）：1px select-accent 内描边（与按档位看板行同一语言） */
+  selected?: boolean;
 }
 
 const ROW_H = 32;
@@ -127,7 +131,7 @@ export interface CascadeColumnSpec {
   flex?: number;
 }
 
-function Column({ items, width, last, open, fillFlex, height, header, rowHeight, fluid, showExpandArrow, scrollEpoch, sticky, locateEpoch, emptyText, compact }: { items: CascadeRowItem[]; width: number; last: boolean; open: boolean; fillFlex?: number; height?: number; header?: ReactNode; rowHeight?: number; fluid?: boolean; showExpandArrow?: boolean; scrollEpoch?: number; /** 2026-11-27：true = 滚动到选中行只随 locateEpoch 变化（见 CascadePanel sticky） */ sticky?: boolean; locateEpoch?: number; emptyText?: string; compact?: boolean }) {
+function Column({ items, width, last, open, fillFlex, height, header, rowHeight, fluid, showExpandArrow, scrollEpoch, sticky, locateEpoch, emptyText, compact, gridCell }: { items: CascadeRowItem[]; width: number; last: boolean; open: boolean; fillFlex?: number; height?: number; header?: ReactNode; rowHeight?: number; fluid?: boolean; showExpandArrow?: boolean; scrollEpoch?: number; /** 2026-11-27：true = 滚动到选中行只随 locateEpoch 变化（见 CascadePanel sticky） */ sticky?: boolean; locateEpoch?: number; emptyText?: string; compact?: boolean; /** 2026-12-01 Figma v3：固定列模板单元（宽由 grid 分配，列内只纵滚） */ gridCell?: boolean }) {
   const noClip = fillFlex != null && !fluid;
   const rowH = rowHeight ?? ROW_H;
   const hasActive = items.some((item) => item.active);
@@ -160,7 +164,15 @@ function Column({ items, width, last, open, fillFlex, height, header, rowHeight,
     <div
       ref={columnRef}
       role="group"
-      style={fluid ? {
+      style={gridCell ? {
+        minWidth: 0,
+        height: height ?? 348,
+        overflowY: 'auto',
+        overflowX: 'hidden',
+        borderRight: last ? undefined : `1px solid ${color.hairline}`,
+        background: color.canvas,
+        boxSizing: 'border-box',
+      } : fluid ? {
         width: '100%',
         minWidth: 0,
         height: height ?? 348,
@@ -195,7 +207,9 @@ function Column({ items, width, last, open, fillFlex, height, header, rowHeight,
             gap: space.xs,
             width: '100%',
             boxSizing: 'border-box',
-            padding: `8px ${space.sm}px 6px`,
+            // compact（选品浮窗 v3）：列头 24 高、11 号 mute；其他面板维持原 8/6 内边距
+            height: compact ? 24 : undefined,
+            padding: compact ? '0 8px' : `8px ${space.sm}px 6px`,
             borderBottom: `1px solid ${color.hairline}`,
             position: 'sticky',
             top: 0,
@@ -246,17 +260,18 @@ function Column({ items, width, last, open, fillFlex, height, header, rowHeight,
             item.onLabelClick?.();
             if (item.onActivate) item.onDrill?.();
           }}
+          className="lpl-cascade-row"
           style={{
             height: rowH,
             display: 'flex',
             alignItems: 'center',
-            gap: space.sm,
-            padding: `0 ${space.md}px`,
-            background: item.active ? selectSoft : 'transparent',
+            gap: compact ? 6 : space.sm,
+            padding: `0 ${compact ? 4 : space.md}px 0 ${compact ? 8 : space.md}px`,
+            background: item.active && !item.selected ? selectSoft : item.selected ? selectSoft : 'transparent',
             cursor: item.onActivate || item.onLabelClick ? 'pointer' : 'default',
-            outline: item.hint === 'nearest' ? `1px solid ${selectAccent}` : undefined,
-            outlineOffset: item.hint === 'nearest' ? 1 : undefined,
-            borderRadius: item.hint === 'nearest' ? radius.control : undefined,
+            outline: item.hint === 'nearest' ? `1px solid ${selectAccent}` : item.selected ? `1px solid ${selectAccent}` : undefined,
+            outlineOffset: item.hint === 'nearest' ? 1 : item.selected ? -1 : undefined,
+            borderRadius: compact ? 4 : item.hint === 'nearest' ? radius.control : undefined,
           }}
         >
           {item.checkState && (
@@ -288,6 +303,7 @@ function Column({ items, width, last, open, fillFlex, height, header, rowHeight,
               {item.label}</span>
             {item.locked && <LockOutlined aria-hidden style={{ fontSize: 10, flexShrink: 0 }} />}
           </span>
+          {item.badge ? <CountBadge count={item.badge} /> : null}
           {item.trailing}
           {/* 父级行尾展开箭头（第一百一十五轮，对齐国家筛选器）：提示可点击下钻 */}
           {expandable && (
@@ -300,6 +316,15 @@ function Column({ items, width, last, open, fillFlex, height, header, rowHeight,
         <div style={{ padding: space.md, fontSize: fontSize.caption, color: color.mute }}>{emptyText ?? '暂无数据'}</div>
       )}
     </div>
+  );
+}
+
+/** 「已选 N」计数徽标（2026-12-01 Figma v3）：16 高、select-accent 底白字、11 号 tnum */
+export function CountBadge({ count }: { count: number }) {
+  return (
+    <span className="tnum" aria-label={`已选 ${count}`} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 16, height: 16, padding: '0 5px', borderRadius: radius.pill, background: selectAccent, color: '#fff', fontSize: 11, lineHeight: '16px', flexShrink: 0 }}>
+      {count}
+    </span>
   );
 }
 
@@ -429,6 +454,7 @@ export function CascadePanel({
   sticky,
   locateEpoch,
   compact = false,
+  columnTemplate,
 }: {
   columns: CascadeColumnSpec[];
   open?: boolean;
@@ -444,18 +470,22 @@ export function CascadePanel({
   /** sticky 模式的重定位纪元：调用方在打开 / 当前路径失效重定位时 +1 */
   locateEpoch?: number;
   compact?: boolean;
+  /** 2026-12-01 Figma v3：固定列模板（CSS grid-template-columns，如 `136px 168px minmax(0,1fr) 200px`）——
+   *  各列宽不随内容 / 搜索 / 勾选变化，面板内永不横向滚动；缺省 = 原自适应 / fill 行为 */
+  columnTemplate?: string;
 }) {
   if (stepped) return <SteppedCascade columns={columns} open={open} height={height} levelLabels={levelLabels} compact={compact} />;
   return (
     <div
       role="tree"
       style={{
-        display: 'flex',
-        width: fill ? '100%' : undefined,
+        display: columnTemplate ? 'grid' : 'flex',
+        gridTemplateColumns: columnTemplate,
+        width: fill || columnTemplate ? '100%' : undefined,
         background: color.canvas,
         borderRadius: radius.control,
         boxShadow: `0 0 0 1px ${color.hairline}`,
-        overflowX: fill ? 'auto' : 'hidden',
+        overflowX: columnTemplate ? 'hidden' : fill ? 'auto' : 'hidden',
         overflowY: 'hidden',
       }}
     >
@@ -464,7 +494,8 @@ export function CascadePanel({
           // 按列序保持挂载（2026-11-27）：原 key 含首行 key，行集一变（搜索 / 换品牌 /
           // 勾选）整列重挂、滚动位置归零
           key={i}
-          width={c.width ?? autoColumnWidth(c.items, { ...c, noMaxClip: fill })}
+          gridCell={columnTemplate != null}
+          width={columnTemplate ? 0 : c.width ?? autoColumnWidth(c.items, { ...c, noMaxClip: fill })}
           items={c.items}
           header={c.header}
           last={i === columns.length - 1}

@@ -1,0 +1,311 @@
+// ============================================================
+// 推荐竞品与编辑草稿（2026-12-01 Figma 方案 A v3 §4「状态与数据」+ P2「价格相近 · 7 步规则」）。
+// 纯函数、无 React；按档位与按产品两种筛选方式共用同一份规则。
+// · 草稿 = { main, comps[], src }：一个主关注品 + 若干竞品，每个竞品记住来源
+//   （tier = 价格相近推荐；manual = 手动 / 对标矩阵——是否「对标」由主品的对标矩阵动态判定，
+//    与 mainSelection.compareSourcesOf 同口径：矩阵项不登记、跟随矩阵）
+// · 价格相近 priceMatches：基准 = 主品最新有价周 USD 现价（tierPrice 现价口径，与看板同源）；
+//   候选 = 同国家同产业、非主品品牌、近 4 周有价的型号 × 配置；|Δ%| ≤ 容差；
+//   每品牌取 |Δ$| 最小 1 款（并列 → 有价周数多者 → 名称）；品牌按 |Δ$| 升序
+// · recsFor：对标矩阵全部 + 价格相近前 3 个品牌（与对标重复的只列对标段）；
+//   预勾选 = 有对标勾对标，否则勾价格最近 2 个品牌；不点「加入」不进草稿
+// · withDraftMain：换主关注品时，旧主品带来的对标 / 价格项随之移除，手动项保留
+// · cardFromDraft：草稿写回产品卡（走 mainSelection 的 withMain / withCompares / withComparesAdded，
+//   被移除的矩阵项自动记入 excluded）
+// 通用规则：只看数据与登记，不按型号 / 品牌 / 国家分支。
+// ============================================================
+import { dimProduct, dimTime, factPriceWeekly } from '../../data';
+import type { Industry } from '../../dataModel/types';
+import { currentPricesByGroup, groupKeyOf, type GroupPriceEntry } from '../../dataModel/tierPrice';
+import { groupsFromBenchmark } from '../../state/benchmark';
+import {
+  isHuaweiModel,
+  newCardId,
+  selKey,
+  userCompareSourcesOf,
+  withAutoOn,
+  withCompares,
+  withMain,
+} from '../../state/mainSelection';
+import type { CompareSource, MainProduct, ProductSelection } from '../../state/filtersTypes';
+import { brandOfModel, modelNameOf } from '../ProductCascader/tree';
+
+export type DraftSource = CompareSource;
+export interface Draft {
+  main: ProductSelection | null;
+  comps: ProductSelection[];
+  /** selKey → 来源（只有价格项需要登记 tier；其余按 manual / 矩阵判定） */
+  src: Record<string, DraftSource>;
+}
+
+export const emptyDraft = (): Draft => ({ main: null, comps: [], src: {} });
+
+/** 从产品卡取草稿：主品 + 对比区；来源登记照搬（矩阵产出无登记 = 对标） */
+export function draftOfCard(card: MainProduct | null | undefined): Draft {
+  if (!card) return emptyDraft();
+  return {
+    main: card.main ? { ...card.main } : null,
+    comps: card.compares.map((sel) => ({ ...sel })),
+    src: { ...(card.compareSources ?? {}) },
+  };
+}
+
+export const draftCount = (d: Draft): number => (d.main ? 1 : 0) + d.comps.length;
+
+/** 草稿里各来源的款数：对标 = 在主品对标矩阵里；价格 = 登记 tier；其余手动 */
+export function countByDraftSources(d: Draft, countryCode: string): { benchmark: number; price: number; manual: number } {
+  const matrix = new Set(matrixKeysOf(d.main, countryCode));
+  const out = { benchmark: 0, price: 0, manual: 0 };
+  for (const sel of d.comps) {
+    const k = selKey(sel);
+    if (matrix.has(k)) out.benchmark += 1;
+    else if (d.src[k] === 'tier') out.price += 1;
+    else out.manual += 1;
+  }
+  return out;
+}
+
+/** 主品的对标矩阵产出键集（只为我司产品配置；非我司 / 空主品 = 空集） */
+export function matrixKeysOf(main: ProductSelection | null, countryCode: string): string[] {
+  if (!main) return [];
+  return groupsFromBenchmark([main], countryCode).map(selKey);
+}
+
+/** 草稿里一条竞品的来源（展示用）：对标 / 价格 / 手动 */
+export function draftSourceOf(d: Draft, sel: ProductSelection, countryCode: string): 'benchmark' | 'price' | 'manual' {
+  const k = selKey(sel);
+  if (matrixKeysOf(d.main, countryCode).includes(k)) return 'benchmark';
+  return d.src[k] === 'tier' ? 'price' : 'manual';
+}
+
+// ---------------- 价格相近 ----------------
+
+export const PRICE_TOLERANCES = [5, 10, 15, 20, 30] as const;
+export const DEFAULT_TOLERANCE = 15;
+export const PRICE_REC_N = 3;
+export const PRICE_PRESET_N = 2;
+export const RECENT_WEEKS = 4;
+const TOLERANCE_KEY = 'LPL3.ui.priceTolerance';
+
+/** 价差容差按用户记忆（%）；非法 / 缺省 = 15 */
+export function readPriceTolerance(): number {
+  try {
+    const raw = Number(localStorage.getItem(TOLERANCE_KEY));
+    return (PRICE_TOLERANCES as readonly number[]).includes(raw) ? raw : DEFAULT_TOLERANCE;
+  } catch {
+    return DEFAULT_TOLERANCE;
+  }
+}
+
+export function writePriceTolerance(value: number): void {
+  try {
+    localStorage.setItem(TOLERANCE_KEY, String(value));
+  } catch {
+    /* 隐私模式等：记忆失败不影响使用 */
+  }
+}
+
+export interface RecommendContext {
+  industry: Industry;
+  countryCode: string;
+  /** currentPricesByGroup(industry, countryCode)（调用方 memo） */
+  byGroup: ReadonlyMap<string, GroupPriceEntry>;
+}
+
+export interface PriceCandidate {
+  sel: ProductSelection;
+  key: string;
+  brand: string;
+  name: string;
+  usd: number;
+  /** Δ$ = 候选 − 基准 */
+  delta: number;
+  /** Δ% = Δ$ / 基准 */
+  deltaPct: number;
+  /** 该配置的有价周数（全部渠道；并列时多者胜） */
+  weeks: number;
+}
+
+/** 各配置（型号 × 配置）在当前国家的有价周数（事实表一遍扫描） */
+export function pricedWeeksByGroup(industry: Industry, countryCode: string): Map<string, number> {
+  const skuToGroup = new Map<string, string>();
+  for (const p of dimProduct) {
+    if (p.industry === industry && p.countries.includes(countryCode)) skuToGroup.set(p.sku_id, groupKeyOf(p.model_id, p.romram));
+  }
+  const weeks = new Map<string, Set<string>>();
+  for (const row of factPriceWeekly) {
+    if (row.country_code !== countryCode || row.price_usd == null) continue;
+    const gk = skuToGroup.get(row.sku_id);
+    if (!gk) continue;
+    let set = weeks.get(gk);
+    if (!set) weeks.set(gk, (set = new Set()));
+    set.add(row.week_id);
+  }
+  const out = new Map<string, number>();
+  for (const [gk, set] of weeks) out.set(gk, set.size);
+  return out;
+}
+
+/** 「近 4 周」的下界：时间维最后 4 个周 id 里最早的那个 */
+function recentWeekFloor(): string | null {
+  if (!dimTime.length) return null;
+  const ids = [...dimTime].map((w) => w.week_id).sort();
+  return ids[Math.max(0, ids.length - RECENT_WEEKS)] ?? null;
+}
+
+/** 价格相近（7 步规则，纯函数）：按 |Δ$| 升序的品牌推荐款；窗口内一个都没有 = [] */
+export function priceMatches(main: ProductSelection, tolPct: number, ctx: RecommendContext): PriceCandidate[] {
+  const base = ctx.byGroup.get(groupKeyOf(main.modelId, main.romram));
+  if (!base || base.price.usd == null) return [];
+  const baseUsd = base.price.usd;
+  const mainBrand = brandOfModel(main.modelId);
+  const floor = recentWeekFloor();
+  const weeks = pricedWeeksByGroup(ctx.industry, ctx.countryCode);
+  const byBrand = new Map<string, PriceCandidate>();
+  for (const entry of ctx.byGroup.values()) {
+    const sel = entry.sel;
+    const brand = brandOfModel(sel.modelId);
+    if (brand === mainBrand) continue;
+    if (entry.price.usd == null || entry.price.period == null) continue;
+    if (floor && entry.price.period < floor) continue;
+    const delta = entry.price.usd - baseUsd;
+    const deltaPct = delta / baseUsd;
+    if (Math.abs(deltaPct) > tolPct / 100 + 1e-9) continue;
+    const candidate: PriceCandidate = {
+      sel,
+      key: selKey(sel),
+      brand,
+      name: modelNameOf(sel.modelId),
+      usd: entry.price.usd,
+      delta,
+      deltaPct,
+      weeks: weeks.get(selKey(sel)) ?? 0,
+    };
+    const cur = byBrand.get(brand);
+    if (!cur || betterPriceCandidate(candidate, cur)) byBrand.set(brand, candidate);
+  }
+  return [...byBrand.values()].sort((a, b) => Math.abs(a.delta) - Math.abs(b.delta) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
+/** 每品牌 1 款：|Δ$| 最小；并列 → 有价周数多者；再并列 → 名称 */
+function betterPriceCandidate(a: PriceCandidate, b: PriceCandidate): boolean {
+  const da = Math.abs(a.delta);
+  const db = Math.abs(b.delta);
+  if (Math.abs(da - db) > 1e-9) return da < db;
+  if (a.weeks !== b.weeks) return a.weeks > b.weeks;
+  return a.name.localeCompare(b.name, undefined, { numeric: true }) < 0;
+}
+
+// ---------------- 推荐内容 ----------------
+
+export interface Recs {
+  /** 对标矩阵产出（全部；仅我司主品有） */
+  matrix: ProductSelection[];
+  /** 价格相近前 3 个品牌（与对标重复的只列在对标段） */
+  price: PriceCandidate[];
+  /** 未在草稿里的推荐（对标 + 价格）——「推荐 N」的 N */
+  pending: ProductSelection[];
+  /** 预勾选的键：有对标 → 对标；无对标 → 价格最近 2 个品牌 */
+  preset: string[];
+}
+
+export function recsFor(d: Draft, tolPct: number, ctx: RecommendContext): Recs {
+  if (!d.main) return { matrix: [], price: [], pending: [], preset: [] };
+  const matrix = d.main && isHuaweiModel(d.main.modelId) ? groupsFromBenchmark([d.main], ctx.countryCode) : [];
+  const matrixKeys = new Set(matrix.map(selKey));
+  const price = d.main
+    ? priceMatches(d.main, tolPct, ctx).filter((c) => !matrixKeys.has(c.key)).slice(0, PRICE_REC_N)
+    : [];
+  const inDraft = new Set(d.comps.map(selKey));
+  const all = [...matrix, ...price.map((c) => c.sel)];
+  const pending = all.filter((sel) => !inDraft.has(selKey(sel)));
+  const mxPending = matrix.filter((sel) => !inDraft.has(selKey(sel)));
+  const preset = matrix.length
+    ? mxPending.map(selKey)
+    : price.map((c) => c.key).filter((k) => !inDraft.has(k)).slice(0, PRICE_PRESET_N);
+  return { matrix, price, pending, preset };
+}
+
+// ---------------- 草稿操作 ----------------
+
+/** 换主关注品：对标 / 价格两类竞品是相对旧主品推荐的，随旧主品一起移除；手动项原样保留。 */
+export function withDraftMain(d: Draft, main: ProductSelection, countryCode: string): { draft: Draft; removed: number } {
+  const matrix = new Set(matrixKeysOf(d.main, countryCode));
+  const keep = d.comps.filter((x) => selKey(x) !== selKey(main) && !matrix.has(selKey(x)) && d.src[selKey(x)] !== 'tier');
+  const src: Draft['src'] = {};
+  for (const x of keep) {
+    const k = selKey(x);
+    if (d.src[k]) src[k] = d.src[k];
+  }
+  return { draft: { main, comps: keep, src }, removed: d.comps.length - keep.length };
+}
+
+/** 手动勾选 / 取消一条竞品（同型号只保留一个配置） */
+export function toggleDraftComp(d: Draft, sel: ProductSelection): Draft {
+  const k = selKey(sel);
+  if (d.main && selKey(d.main) === k) {
+    // 取消主品：首位竞品递补为主品
+    const [next, ...rest] = d.comps;
+    return next ? { ...d, main: next, comps: rest } : { ...d, main: null, comps: [] };
+  }
+  if (d.comps.some((x) => selKey(x) === k)) return { ...d, comps: d.comps.filter((x) => selKey(x) !== k) };
+  const comps = d.comps.filter((x) => x.modelId !== sel.modelId);
+  return { ...d, comps: [...comps, { ...sel }] };
+}
+
+/** 勾选一条：没有主品 → 成为主品；否则作为竞品 */
+export function toggleDraftProduct(d: Draft, sel: ProductSelection, countryCode: string): { draft: Draft; removed: number } {
+  if (!d.main) return withDraftMain(d, sel, countryCode);
+  return { draft: toggleDraftComp(d, sel), removed: 0 };
+}
+
+/** 已选行换配置 = 草稿里直接替换，来源不变 */
+export function swapDraftConfig(d: Draft, from: ProductSelection, to: ProductSelection): Draft {
+  if (d.main && selKey(d.main) === selKey(from)) return { ...d, main: { ...to } };
+  const src = { ...d.src };
+  const fromSrc = src[selKey(from)];
+  delete src[selKey(from)];
+  if (fromSrc) src[selKey(to)] = fromSrc;
+  return { ...d, comps: d.comps.map((x) => (selKey(x) === selKey(from) ? { ...to } : x)), src };
+}
+
+/** 推荐浮框「加入 N 款」：勾选项写入草稿（价格段登记 tier；对标段按矩阵判定，不登记） */
+export function applyRecsToDraft(d: Draft, items: ProductSelection[], priceKeys: ReadonlySet<string>): Draft {
+  const have = new Set(d.comps.map(selKey));
+  const src = { ...d.src };
+  const add: ProductSelection[] = [];
+  for (const sel of items) {
+    const k = selKey(sel);
+    if (have.has(k) || (d.main && selKey(d.main) === k)) continue;
+    have.add(k);
+    add.push({ ...sel });
+    if (priceKeys.has(k)) src[k] = 'tier';
+  }
+  return { ...d, comps: [...d.comps, ...add], src };
+}
+
+/** 草稿写回产品卡：
+ *  · 已有卡：换主品走 withMain；对比区走 withCompares（新增登记手动、被移除的矩阵项记入 excluded）；
+ *    价格项补登 tier
+ *  · 新卡：主品 + 对比区；我司主品默认开「跟随对标矩阵」（与原建卡口径一致），价格项登记 tier */
+export function cardFromDraft(card: MainProduct | null, d: Draft, countryCode: string): MainProduct | null {
+  if (!d.main) return null;
+  let next: MainProduct;
+  if (card && card.main) {
+    const base = selKey(card.main) === selKey(d.main) ? card : withMain(card, d.main);
+    next = withCompares(base, d.comps, countryCode);
+  } else {
+    const fresh: MainProduct = { id: card?.id ?? newCardId(), main: { ...d.main }, compares: [] };
+    next = withAutoOn(fresh, countryCode);
+    next = withCompares(next, d.comps, countryCode);
+  }
+  // 价格项来源登记为 tier（withCompares 新增项默认登记 manual，这里覆盖）
+  const tierItems = d.comps.filter((sel) => d.src[selKey(sel)] === 'tier');
+  if (tierItems.length) {
+    next = {
+      ...next,
+      compareSources: { ...userCompareSourcesOf(next), ...Object.fromEntries(tierItems.map((sel) => [selKey(sel), 'tier' as const])) },
+    };
+  }
+  return next;
+}

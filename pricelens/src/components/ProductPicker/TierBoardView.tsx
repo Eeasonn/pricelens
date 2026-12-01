@@ -1,0 +1,391 @@
+// ============================================================
+// 按档位看板（2026-12-01 Figma 方案 A v3 F4-1 ~ F4-9 / R2 / R3）：品牌分列 × 档位分行。
+// 内容区 768 = 3 张等宽列卡（250）+ 2 × 8：第 1 列主关注品品牌（浅蓝底、栏头可切品牌、单选），
+// 后 2 列竞品品牌（多选、工具行右槽翻页）。档位由高到低、跨列对齐，短列空行补齐；
+// 三列共用一个纵向滚动容器。一行一个型号：勾选 → 名称（弹性）→ 配置 chip（只在已选行出现，
+// 可切换）→ 价格（11 号 mute 右对齐）。看板上不画推荐框、不做跟随动效——「推荐什么、为什么」
+// 全部交给推荐浮框（RecommendPopover）。
+// ============================================================
+import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { Checkbox, Popover, Radio, Tooltip } from 'antd';
+import { CheckOutlined, DownOutlined } from '@ant-design/icons';
+import { dimProduct } from '../../data';
+import type { Industry } from '../../dataModel/types';
+import type { GroupPriceEntry } from '../../dataModel/tierPrice';
+import { tierBandsOf, tierOrderOf } from '../../dataModel/aggregate';
+import { color, font, formatPrice, radius, selectAccent, selectSoftInk } from '../../theme/tokens';
+import BrandDot, { brandLabelOf } from '../BrandMark';
+import { brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand, productHasDataInCountry, searchProductTree, shortRomram, type BrandNode } from '../ProductCascader/tree';
+import { POPOVER_Z, TIP_Z, useTopEscClose } from './pickerBits';
+import { startConfigOf, type BoardConfig, type BoardModel } from './tierBoard';
+import type { Draft } from './recommend';
+import { selKey } from '../../state/mainSelection';
+import type { ProductSelection } from '../../state/filtersTypes';
+import { G } from './pickerGeometry';
+import { displayNameOf } from './displayName';
+import { tierLabelShort } from '../../chart/PriceTrend/helpers';
+import { TIER_LABELS } from '../../dataModel/aggregate';
+
+const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
+export const COMP_PAGE_SIZE = G.tierCols - 1;
+
+/** 该产业全部「型号 × 配置」看板行（现价 / 落档取自 currentPricesByGroup），按型号归组 */
+export function boardModelsOf(byGroup: ReadonlyMap<string, GroupPriceEntry>, countryCode: string, industry: Industry): BoardModel[] {
+  const byModel = new Map<string, Map<string, BoardConfig>>();
+  for (const entry of byGroup.values()) {
+    const key = selKey(entry.sel);
+    const cfg: BoardConfig = {
+      sel: entry.sel, selKey: key, usd: entry.price.usd, local: entry.price.local, period: entry.price.period,
+      points: entry.price.points, dropped: entry.price.dropped.map((p) => p.usd), band: entry.tier,
+    };
+    const configs = byModel.get(entry.sel.modelId) ?? new Map<string, BoardConfig>();
+    if (!configs.has(key)) configs.set(key, cfg);
+    byModel.set(entry.sel.modelId, configs);
+  }
+  const out: BoardModel[] = [];
+  for (const [modelId, cfgMap] of byModel) {
+    if (!dimProduct.some((p) => p.model_id === modelId && p.industry === industry && productHasDataInCountry(p, countryCode))) continue;
+    const configs = [...cfgMap.values()].sort((a, b) => compareRomram(a.sel.romram, b.sel.romram));
+    const start = startConfigOf(configs);
+    out.push({
+      modelId, brand: brandOfModel(modelId), name: modelNameOf(modelId), configs,
+      entryKey: start.selKey, startBand: start.usd != null ? start.band : null, startUsd: start.usd,
+    });
+  }
+  return out;
+}
+
+export interface BoardRow {
+  model: BoardModel;
+  /** 显示配置 = 已选配置，否则最低价配置 */
+  shown: BoardConfig;
+  selected: boolean;
+  isMain: boolean;
+}
+
+function bandRank(industry: Industry, band: string | null): number {
+  if (band == null) return 1000;
+  const idx = tierBandsOf(industry).findIndex((b) => b.code === band);
+  return idx >= 0 ? idx : 999;
+}
+
+export const bandLabelOf = (industry: Industry, band: string | null): string =>
+  band == null ? '暂无现价' : tierLabelShort(TIER_LABELS[band] ?? band).replace(/^(入门|旗舰)\s*·\s*/, '');
+
+/** 一列：品牌 + 档位分段（高 → 低，无现价段最后） */
+export interface BoardCol {
+  brand: string;
+  main: boolean;
+  sections: { band: string | null; rows: BoardRow[] }[];
+  count: number;
+  selectedCount: number;
+}
+
+/** 组装三列（纯函数）：显示配置 / 落档随草稿；段内 价格 = 起售价降序、名称 = 自然倒序 */
+export function buildTierBoard(
+  models: readonly BoardModel[],
+  brands: readonly string[],
+  draft: Draft,
+  industry: Industry,
+  sort: 'price' | 'name',
+  allowed: ReadonlyMap<string, ReadonlySet<string>> | null,
+): BoardCol[] {
+  const pick = (m: BoardModel): { chosen: ProductSelection | null; selected: boolean; isMain: boolean } => {
+    if (draft.main && draft.main.modelId === m.modelId) return { chosen: draft.main, selected: true, isMain: true };
+    const comp = draft.comps.find((x) => x.modelId === m.modelId) ?? null;
+    return { chosen: comp, selected: comp != null, isMain: false };
+  };
+  return brands.map((brand, i) => {
+    const list = models.filter((m) => m.brand === brand).map((m) => {
+      const { chosen, selected, isMain } = pick(m);
+      const shown = (chosen && m.configs.find((c) => c.selKey === selKey(chosen))) || startConfigOf(m.configs);
+      return { model: m, shown, selected, isMain };
+    }).filter((row) => {
+      if (row.selected) return true;
+      if (!allowed) return true;
+      const ok = allowed.get(row.model.modelId);
+      return !!ok && (ok.size === 0 || row.model.configs.some((c) => ok.has(c.selKey)));
+    });
+    const byName = (a: BoardRow, b: BoardRow): number => a.model.name.localeCompare(b.model.name, undefined, { numeric: true }) || a.model.modelId.localeCompare(b.model.modelId);
+    const byPrice = (a: BoardRow, b: BoardRow): number => {
+      const pa = a.shown.usd;
+      const pb = b.shown.usd;
+      if (pa == null && pb == null) return byName(a, b);
+      if (pa == null) return 1;
+      if (pb == null) return -1;
+      return pb - pa || byName(a, b);
+    };
+    const sorted = [...list].sort(sort === 'name' ? (a, b) => byName(b, a) : byPrice);
+    const byBand = new Map<string | null, BoardRow[]>();
+    for (const row of sorted) {
+      const band = row.shown.band;
+      const arr = byBand.get(band);
+      if (arr) arr.push(row);
+      else byBand.set(band, [row]);
+    }
+    const sections = [...byBand.entries()]
+      .sort((a, b) => bandRank(industry, b[0]) - bandRank(industry, a[0]))
+      .map(([band, rows]) => ({ band, rows }));
+    return { brand, main: i === 0, sections, count: list.length, selectedCount: list.filter((r) => r.selected).length };
+  });
+}
+
+/** 三列共用的档位序列（高 → 低，无现价最后）：任一列出现的档位都占一段，保证跨列对齐 */
+export function bandsOf(cols: readonly BoardCol[], industry: Industry): string[] {
+  const bands = new Set<string>();
+  for (const col of cols) for (const s of col.sections) bands.add(s.band ?? '');
+  return [...bands].sort((a, b) => bandRank(industry, b || null) - bandRank(industry, a || null));
+}
+
+/** 配置切换 chip（已选行唯一入口；20 高、11 号、蓝描边 + ⌄，最宽 76） */
+function ConfigChip({ model, shown, currency, onChoose }: { model: BoardModel; shown: BoardConfig; currency: 'usd' | 'local'; onChoose: (config: BoardConfig) => void }): ReactNode {
+  const [open, setOpen] = useState(false);
+  useTopEscClose(open, () => setOpen(false));
+  const text = shortRomram(configTextOf(shown.sel.romram)) || '配置';
+  const options = [...model.configs.filter((c) => c.usd != null), ...model.configs.filter((c) => c.usd == null)];
+  return (
+    <Popover
+      trigger="click"
+      open={open}
+      onOpenChange={setOpen}
+      placement="bottomRight"
+      arrow={false}
+      destroyOnHidden
+      zIndex={POPOVER_Z}
+      getPopupContainer={(node) => node.closest<HTMLElement>('[data-lpl-picker-panel]') ?? document.body}
+      styles={{ body: { padding: 4, width: 208 } }}
+      content={(
+        <div role="listbox" aria-label={`${model.name} 的配置`} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+          {options.map((config) => {
+            const active = config.selKey === shown.selKey;
+            return (
+              <button
+                key={config.selKey}
+                type="button"
+                role="option"
+                aria-selected={active}
+                disabled={config.usd == null}
+                data-testid="tier-board-config-option"
+                className="lpl-pk-ghost"
+                onClick={() => { onChoose(config); setOpen(false); }}
+                style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 8px', border: 'none', borderRadius: radius.control, background: active ? '#e8f1ff' : 'transparent', color: config.usd == null ? color.mute : active ? selectSoftInk : color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: config.usd == null ? 'not-allowed' : 'pointer' }}
+              >
+                <span style={{ width: 14, flexShrink: 0, color: selectAccent }}>{active ? <CheckOutlined aria-hidden /> : null}</span>
+                <span className="tnum" style={{ ...NUM, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{configTextOf(config.sel.romram) || '默认配置'}</span>
+                <span className="tnum" style={{ ...NUM, width: 72, flexShrink: 0, fontSize: 12 }}>{config.usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? config.usd : config.local!), currency)}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    >
+      <button
+        type="button"
+        className="lpl-pk-ghost tnum lpl-adaptive-chip"
+        data-testid="tier-board-config-chip"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`更换配置：${model.name} 当前 ${configTextOf(shown.sel.romram) || '默认配置'}`}
+        title={`配置 ${configTextOf(shown.sel.romram) || '默认配置'} · 点击切换`}
+        onClick={(e) => e.stopPropagation()}
+        style={{ ...NUM, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 2, height: 20, width: '100%', padding: '0 6px', borderRadius: radius.pill, border: `1px solid rgba(0, 112, 243, 0.35)`, background: color.canvas, fontSize: 11, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap' }}
+      >
+        <span className="lpl-ellipsis lpl-chip-text" style={{ minWidth: 0 }}>{text}</span>
+        <DownOutlined aria-hidden style={{ fontSize: 7, color: color.mute, flexShrink: 0 }} />
+      </button>
+    </Popover>
+  );
+}
+
+/** 主关注品列栏头的品牌切换（点品牌名 → 列出全部品牌） */
+function BrandSwitch({ brand, brands, onChoose }: { brand: string; brands: string[]; onChoose: (brand: string) => void }): ReactNode {
+  const [open, setOpen] = useState(false);
+  useTopEscClose(open, () => setOpen(false));
+  return (
+    <Popover
+      trigger="click"
+      open={open}
+      onOpenChange={setOpen}
+      placement="bottomLeft"
+      arrow={false}
+      destroyOnHidden
+      zIndex={POPOVER_Z}
+      getPopupContainer={(node) => node.closest<HTMLElement>('[data-lpl-picker-panel]') ?? document.body}
+      styles={{ body: { padding: 4, width: 160 } }}
+      content={(
+        <div role="listbox" aria-label="主关注品品牌" data-testid="tier-main-brand-list" style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+          {brands.map((b) => (
+            <button
+              key={b}
+              type="button"
+              role="option"
+              aria-selected={b === brand}
+              className="lpl-pk-ghost"
+              onClick={() => { onChoose(b); setOpen(false); }}
+              style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 8px', border: 'none', borderRadius: radius.control, background: b === brand ? '#e8f1ff' : 'transparent', color: b === brand ? selectSoftInk : color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
+            >
+              <BrandDot brand={b} />
+              <span className="lpl-ellipsis">{brandLabelOf(b)}</span>
+              {b === brand && <CheckOutlined aria-hidden style={{ fontSize: 10, marginLeft: 'auto', color: selectAccent }} />}
+            </button>
+          ))}
+        </div>
+      )}
+    >
+      <button type="button" className="lpl-pk-ghost" data-testid="tier-main-brand" aria-haspopup="listbox" aria-expanded={open} aria-label={`主关注品品牌：${brandLabelOf(brand)}，点击切换`} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, height: 26, padding: '0 6px 0 4px', border: 'none', borderRadius: radius.control, background: 'transparent', color: color.ink, font: 'inherit', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+        <BrandDot brand={brand} />
+        <span className="lpl-ellipsis">{brandLabelOf(brand)}</span>
+        <DownOutlined aria-hidden style={{ fontSize: 8, color: color.mute }} />
+      </button>
+    </Popover>
+  );
+}
+
+export default function TierBoard({
+  byGroup, fullTree, draft, countryCode, industry, currency, mainBrand, compPage, query, sort, height,
+  onPickMain, onToggleComp, onSwapConfig, onMainBrandChange, onClearSearch,
+}: {
+  byGroup: ReadonlyMap<string, GroupPriceEntry>;
+  fullTree: BrandNode[];
+  draft: Draft;
+  countryCode: string;
+  industry: Industry;
+  currency: 'usd' | 'local';
+  mainBrand: string;
+  compPage: number;
+  query: string;
+  sort: 'price' | 'name';
+  /** 内容区高 H（含品牌栏头 32） */
+  height: number;
+  onPickMain: (sel: ProductSelection) => void;
+  onToggleComp: (sel: ProductSelection) => void;
+  onSwapConfig: (from: ProductSelection, to: ProductSelection) => void;
+  onMainBrandChange: (brand: string) => void;
+  onClearSearch: () => void;
+}) {
+  const models = useMemo(() => boardModelsOf(byGroup, countryCode, industry), [byGroup, countryCode, industry]);
+  const brandOrder = useMemo(() => fullTree.map((b) => b.key), [fullTree]);
+  const brandsWithModels = useMemo(() => brandOrder.filter((b) => models.some((m) => m.brand === b)), [brandOrder, models]);
+  const main = brandsWithModels.includes(mainBrand) ? mainBrand : (brandsWithModels.includes(ownBrand()) ? ownBrand() : brandsWithModels[0]);
+  const compBrands = brandsWithModels.filter((b) => b !== main);
+  const pageBrands = compBrands.slice(compPage * COMP_PAGE_SIZE, compPage * COMP_PAGE_SIZE + COMP_PAGE_SIZE);
+  const allowed = useMemo(() => {
+    const q = query.trim();
+    if (!q) return null;
+    const map = new Map<string, Set<string>>();
+    for (const brand of searchProductTree(fullTree, q)) {
+      for (const series of brand.series) for (const model of series.models) {
+        map.set(model.modelId, new Set(model.romrams.map((row) => selKey({ modelId: row.modelId, romram: row.romram, skuIds: [] }))));
+      }
+    }
+    return map;
+  }, [fullTree, query]);
+  const cols = useMemo(
+    () => buildTierBoard(models, [main, ...pageBrands], draft, industry, sort, allowed),
+    [models, main, pageBrands, draft, industry, sort, allowed],
+  );
+  const bands = useMemo(() => bandsOf(cols, industry), [cols, industry]);
+  const sectionRows = (col: BoardCol, band: string): BoardRow[] => col.sections.find((s) => (s.band ?? '') === band)?.rows ?? [];
+  const maxRows = (band: string): number => Math.max(0, ...cols.map((col) => sectionRows(col, band).length));
+  const total = cols.reduce((n, col) => n + col.count, 0);
+  const priceText = (usd: number | null, local: number | null): string =>
+    usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? usd : local!), currency);
+  const rowNode = (row: BoardRow, isMainCol: boolean, colIndex: number) => {
+    const key = row.shown.selKey;
+    const names = cols[colIndex]?.sections.flatMap((s) => s.rows.map((r) => r.model.name)) ?? [];
+    const toggle = (): void => (isMainCol ? onPickMain(row.shown.sel) : onToggleComp(row.shown.sel));
+    return (
+      <div
+        key={key}
+        role="option"
+        aria-selected={row.selected}
+        aria-label={`${row.model.name} ${configTextOf(row.shown.sel.romram)} ${priceText(row.shown.usd, row.shown.local)}`}
+        data-testid="tier-row"
+        data-selected={row.selected ? 'true' : undefined}
+        tabIndex={0}
+        className="lpl-picker-row"
+        onClick={toggle}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+        }}
+        style={{
+          height: G.rowH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: G.rowRadius,
+          boxShadow: row.selected ? `inset 0 0 0 1px ${selectAccent}` : undefined, outline: 'none',
+        }}
+      >
+        {isMainCol ? (
+          <Radio checked={row.isMain} aria-label={`主关注品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
+        ) : (
+          <Checkbox checked={row.selected} aria-label={`竞品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
+        )}
+        <Tooltip title={`${row.model.name}${configTextOf(row.shown.sel.romram) ? ` ${configTextOf(row.shown.sel.romram)}` : ''}`} mouseEnterDelay={0.5}>
+          <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, color: color.ink }}>{displayNameOf(row.model.name, names)}</span>
+        </Tooltip>
+        {row.selected && row.model.configs.length > 1 && (
+          <span data-testid="tier-chip-slot" className="lpl-chip-slot" style={{ flex: '0 1 auto', flexShrink: 1000, minWidth: 20, maxWidth: 76, containerType: 'inline-size' }}>
+            <ConfigChip
+              model={row.model}
+              shown={row.shown}
+              currency={currency}
+              onChoose={(config) => onSwapConfig(row.shown.sel, config.sel)}
+            />
+          </span>
+        )}
+        <span className="tnum" data-testid="tier-row-price" style={{ ...NUM, width: G.tierPriceW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: color.mute }}>
+          {priceText(row.shown.usd, row.shown.local)}
+        </span>
+      </div>
+    );
+  };
+  const emptyCol = total === 0;
+  return (
+    <div data-testid="tier-board" style={{ display: 'flex', flexDirection: 'column', height, minWidth: 0 }} role="listbox" aria-label="按档位选品">
+      {/* 品牌栏头 32：三列同一行 */}
+      <div style={{ display: 'grid', gridTemplateColumns: `repeat(${G.tierCols}, minmax(0, 1fr))`, gap: G.tierGap, height: G.brandHeadH, flexShrink: 0 }}>
+        {cols.map((col) => (
+          <div key={col.brand} data-testid="tier-col-head" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: 'inset 0 0 0 1px #ebebeb', borderBottom: 'none' }}>
+            {col.main ? (
+              <BrandSwitch brand={col.brand} brands={brandsWithModels} onChoose={onMainBrandChange} />
+            ) : (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: color.ink, minWidth: 0 }}><BrandDot brand={col.brand} /><span className="lpl-ellipsis">{brandLabelOf(col.brand)}</span></span>
+            )}
+            <span className="tnum" style={{ marginLeft: 'auto', fontSize: 11, color: col.selectedCount ? selectSoftInk : color.mute, whiteSpace: 'nowrap' }} data-testid="tier-col-status">
+              {col.main ? '主关注品 · 单选' : col.selectedCount ? `已选 ${col.selectedCount}` : '竞品 · 多选'}
+            </span>
+          </div>
+        ))}
+        {cols.length < G.tierCols && Array.from({ length: G.tierCols - cols.length }, (_, i) => <div key={`fill-${i}`} />)}
+      </div>
+      {/* 看板体：三列卡共用一个纵向滚动容器；档位分隔跨列对齐 */}
+      <div className="lpl-tier-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', position: 'relative' }}>
+        {emptyCol ? (
+          <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, color: color.mute, fontSize: 12 }}>
+            <span>没有匹配的型号</span>
+            <button type="button" className="lpl-pk-ghost" onClick={onClearSearch} style={{ height: 24, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, color: color.body, font: 'inherit', fontSize: 12, cursor: 'pointer' }}>清除搜索</button>
+          </div>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${G.tierCols}, minmax(0, 1fr))`, gap: G.tierGap, alignItems: 'stretch', paddingBottom: 4 }}>
+            {cols.map((col) => (
+              <div key={col.brand} data-testid="tier-col" style={{ borderRadius: `0 0 ${G.cardRadius}px ${G.cardRadius}px`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: 'inset 0 0 0 1px #ebebeb', padding: 4, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+                {col.count === 0 && <div style={{ height: G.rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 11, color: color.mute }}>该品牌没有匹配的型号</div>}
+                {bands.map((band) => {
+                  const rows = sectionRows(col, band);
+                  const n = maxRows(band);
+                  if (n === 0) return null;
+                  return (
+                    <div key={band || 'none'} data-testid="tier-section" style={{ display: 'flex', flexDirection: 'column' }}>
+                      <div style={{ height: G.tierDivH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, borderBottom: `1px solid ${color.hairline}`, marginBottom: 2 }}>
+                        {col.main && <span className="tnum" style={{ fontSize: 11, color: color.mute }}>{bandLabelOf(industry, band || null)}</span>}
+                      </div>
+                      {Array.from({ length: n }, (_, i) => rows[i] ? rowNode(rows[i], col.main, cols.indexOf(col)) : <div key={`e-${i}`} style={{ height: G.rowH }} />)}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { ConfigProvider, Tooltip } from 'antd';
 import type { ThemeConfig } from 'antd';
 import { DownOutlined } from '@ant-design/icons';
 import { color, radius, selectAccent, selectSoft, selectSoftInk, shadow, space } from '../../theme/tokens';
-import ChannelScopeBox from './ChannelScopeBox';
+import PlatformSelect from './PlatformSelect';
 import PlatformScopeNotice from './PlatformScopeNotice';
 import CurrencyBox from './CurrencyBox';
 import ScopeFields from './ScopeFields';
@@ -11,8 +11,6 @@ import TimeBox from './TimeBox';
 import GranularityBox from './GranularityBox';
 import ProductPickerFlyout from '../ProductPicker/ProductPickerModal';
 import { useFilters } from '../../state/FiltersContext';
-import { useNarrowViewport } from '../../state/useNarrowViewport';
-import { useChartContent } from '../../state/chartContent';
 import { usePage } from '../../state/PageContext';
 import { useSlotUi } from '../ProductPicker/slotUi';
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
@@ -50,113 +48,24 @@ const groupSummaryLine = (m: MainProduct, i: number): string => {
   return `第 ${i + 1} 组：${mainPart} vs ${compPart}`;
 };
 
-/** 多组摘要：品牌在上、产品与型号在下；对比数量独立在右侧，默认无灰底。
- *  芯片可被压窄，但文字必须停在芯片内：型号先省略，配置随后省略，不能盖住「＋N 组」。 */
-function GroupChip({ card }: { card: MainProduct }) {
-  const compareText = card.compares.length ? `对比 ${card.compares.length} 款` : '无对比';
-  const config = card.main ? configTextOf(card.main.romram) : '';
-  return (
-    <span
-      className="lpl-group-chip"
-      style={{
-        display: 'inline-flex',
-        flexDirection: 'column',
-        alignItems: 'stretch',
-        gap: 1,
-        padding: '2px 2px',
-        borderRadius: 8,
-        background: 'transparent',
-        flex: '1 1 120px',
-        minWidth: 0,
-        maxWidth: 240,
-        overflow: 'hidden',
-      }}
-    >
-      {card.main ? (
-        <>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0, flex: '1 1 auto', overflow: 'hidden' }}>
-              <BrandDot brand={brandOfModel(card.main.modelId)} />
-              <span
-                style={{
-                  fontSize: 10, lineHeight: '12px', fontWeight: 400, color: color.mute,
-                  whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0,
-                }}
-              >
-                {brandLabelOf(brandOfModel(card.main.modelId))}
-              </span>
-            </span>
-            <span className="lpl-compare-count" style={{ flexShrink: 0, fontSize: 10, lineHeight: '12px', color: color.mute }}>
-              {compareText}
-            </span>
-          </span>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, paddingLeft: 12, overflow: 'hidden' }}>
-            <span
-              style={{
-                flex: '1 100 auto',
-                fontSize: 12, lineHeight: '15px', fontWeight: 600, color: color.ink,
-                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0,
-              }}
-            >
-              {modelNameOf(card.main.modelId)}
-            </span>
-            {config && (
-              <span
-                className="tnum"
-                style={{
-                  flex: '0 1 auto',
-                  minWidth: 0,
-                  maxWidth: '100%',
-                  fontSize: 11, lineHeight: '15px', color: color.mute,
-                  whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                }}
-              >
-                · {config}
-              </span>
-            )}
-          </span>
-        </>
-      ) : (
-        <span style={{ fontSize: 11, color: color.mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{EMPTY_MAIN_LABEL}</span>
-      )}
-    </span>
-  );
-}
-
-/** 「产业与产品」入口：点击打开图位与当前组共用的下拉选择面板。
- *  摘要恒描述 mains；未选择 / 单组 / 多组分别引导、展示产品对或收纳组数。 */
+/** 「产业与产品」入口（2026-12-01 Figma 方案 A v3 F1）：触发器单行 36 高——
+ *  产业（13/600）｜品牌色点 + 品牌（mute）+ 型号（13/500）+ 配置 + vs N 款，与平台、币种等控件同高同基线。
+ *  0 组：未选择产品 · 点此添加产品组；多组：组数 + 各组主品色点 + 主品型号串 + 总款数（超长省略，完整内容在浮窗）。 */
 function ProductPickerEntry() {
   const { state } = useFilters();
-  // 多平台对比子视图（第一百九十轮）：主图按店铺画多条线，摘要不再写「无对比」。
-  // 本组件在 ChartContentProvider 内（App 全局包裹），直接取呈现切换上下文
-  const { priceSubview } = useChartContent();
-  const platformCompare = priceSubview === 'platforms';
-  const narrow = useNarrowViewport();
   const { open, onOpenChange: setOpen } = useSlotUi();
   const { page } = usePage();
   const buttonRef = useRef<HTMLButtonElement>(null);
-  // 入口自己的宽度，不是视口。时间簇把产品列挤窄时，两张芯片会把配置挤到「＋N 组」上。
-  const [fitsTwo, setFitsTwo] = useState(true);
-  useEffect(() => {
-    const el = buttonRef.current;
-    if (!el) return;
-    const measure = () => setFitsTwo(el.clientWidth >= 440);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
   const mains = state.mains;
   const single = mains.length === 1 ? mains[0] : null;
-  const visibleGroups = narrow || !fitsTwo ? 1 : 2;
   const industryLabel = INDUSTRY_LABELS[state.industry] ?? state.industry;
-  // 2026-11-27 二轮：品牌全景结构退场——摘要恒描述 mains（视图只是摆法，不进摘要）
   const hoverTitle = mains.length
     ? [`${industryLabel} · 产品对标`, ...mains.map(groupSummaryLine)].join('\n')
     : `${industryLabel} · 尚未选择主分析产品与对比产品`;
-
+  const total = mains.reduce((n, m) => n + (m.main ? 1 : 0) + m.compares.length, 0);
+  const ellipsis: CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
   return (
-    <ProductPickerFlyout open={open} onOpenChange={setOpen} showSlots={page === 'dashboard'}>
+    <ProductPickerFlyout open={open} onOpenChange={setOpen}>
       <button
         type="button"
         aria-label="产业与产品"
@@ -165,101 +74,42 @@ function ProductPickerEntry() {
         aria-expanded={open}
         title={hoverTitle}
         ref={buttonRef}
+        data-testid="product-picker-entry"
         onClick={() => setOpen(!open)}
-        style={{
-          minHeight: 40,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '0 10px',
-          border: `1px solid ${color.hairline}`,
-          borderRadius: radius.control,
-          background: color.canvas,
-          cursor: 'pointer',
-          minWidth: 0,
-          flex: '1 1 auto',
-          overflow: 'hidden',
-          textAlign: 'left',
-        }}
+        style={{ minHeight: 36, height: 36, display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', border: `1px solid ${open ? color.ink : color.hairline}`, borderRadius: radius.control, background: color.canvas, cursor: 'pointer', minWidth: 0, flex: '1 1 auto', overflow: 'hidden', textAlign: 'left', font: 'inherit' }}
       >
         {/* 产业前缀：面板的全局范围开关在关闭态也要一眼可见 */}
-        <span data-testid="entry-industry" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0, fontSize: 12, fontWeight: 600, color: color.ink }}>
+        <span data-testid="entry-industry" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0, fontSize: 13, fontWeight: 600, color: color.ink }}>
           {industryLabel}
           <span aria-hidden style={{ width: 1, height: 14, background: color.hairline }} />
         </span>
         {mains.length === 0 ? (
-          <span style={{ fontSize: 13, color: color.mute, whiteSpace: 'nowrap' }}>选择主分析产品与对比产品</span>
+          <span style={{ ...ellipsis, fontSize: 13, color: color.mute }}>未选择产品 · 点此添加产品组</span>
+        ) : single ? (
+          single.main ? (
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }} data-testid="entry-single">
+              <BrandDot brand={brandOfModel(single.main.modelId)} />
+              <span style={{ ...ellipsis, flexShrink: 0, maxWidth: 96, fontSize: 13, color: color.mute }}>{brandLabelOf(brandOfModel(single.main.modelId))}</span>
+              <span style={{ ...ellipsis, fontSize: 13, fontWeight: 500, color: color.ink }}>{modelNameOf(single.main.modelId)}</span>
+              {configTextOf(single.main.romram) && <span className="tnum" style={{ fontSize: 13, color: color.mute, flexShrink: 0 }}>{configTextOf(single.main.romram)}</span>}
+              <span className="tnum" style={{ fontSize: 13, color: single.compares.length ? color.body : color.mute, flexShrink: 0 }}>vs {single.compares.length} 款</span>
+            </span>
+          ) : (
+            <span style={{ fontSize: 13, color: color.mute, whiteSpace: 'nowrap' }}>
+              <span className="tnum" style={{ fontWeight: 600, color: color.body }}>对比 {single.compares.length} 款</span>
+              <span> · {EMPTY_MAIN_LABEL}</span>
+            </span>
+          )
         ) : (
-          <span style={{ display: 'flex', alignItems: 'center', flex: '1 1 auto', minWidth: 0, overflow: 'hidden' }}>
-            {single ? (
-              single.main ? (
-                <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 1, minWidth: 0, width: '100%', overflow: 'hidden' }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%' }}>
-                    <BrandDot brand={brandOfModel(single.main.modelId)} />
-                    <span
-                      style={{
-                        fontSize: 10, lineHeight: '12px', color: color.mute,
-                        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {brandLabelOf(brandOfModel(single.main.modelId))}
-                    </span>
-                  </span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%', minWidth: 0, overflow: 'hidden' }}>
-                    <span
-                      style={{
-                        flex: '1 100 auto',
-                        minWidth: 0,
-                        fontSize: 12, lineHeight: '15px', fontWeight: 600, color: color.ink,
-                        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {modelNameOf(single.main.modelId)}
-                    </span>
-                    {configTextOf(single.main.romram) && (
-                      <span className="tnum" style={{ fontSize: 11, lineHeight: '15px', color: color.mute, flexShrink: 0 }}>
-                        {configTextOf(single.main.romram)}
-                      </span>
-                    )}
-                    <span style={{ fontSize: 11, lineHeight: '15px', color: color.mute, flexShrink: 0 }}>vs</span>
-                    {/* 第一百九十轮（外部 UX 审计）：多平台子视图下无对比产品时示
-                        「平台对比」（主图已按店铺画线）；产品对比子视图维持「无对比」 */}
-                    <span
-                      className="tnum"
-                      style={{
-                        fontSize: 11, lineHeight: '15px', fontWeight: 600,
-                        color: single.compares.length || platformCompare ? color.body : color.mute, flexShrink: 0,
-                      }}
-                    >
-                      {single.compares.length ? `${single.compares.length} 款对比` : platformCompare ? '平台对比' : '无对比'}
-                    </span>
-                  </span>
-                </span>
-              ) : single.compares.length ? (
-                <span style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-                  <span className="tnum" style={{ fontWeight: 600, color: color.body }}>
-                    对比 {single.compares.length} 款
-                  </span>
-                  <span style={{ color: color.mute }}> · {EMPTY_MAIN_LABEL}</span>
-                </span>
-              ) : (
-                <span style={{ fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}>{EMPTY_MAIN_LABEL}</span>
-              )
-            ) : (
-              <span style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, width: '100%', overflow: 'hidden' }}>
-                {mains.slice(0, visibleGroups).map((m, i) => (
-                  <span key={m.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 12, minWidth: 0, flex: '1 1 120px', maxWidth: 240, overflow: 'hidden' }}>
-                    {i > 0 && <span aria-hidden style={{ width: 1, alignSelf: 'stretch', background: color.hairline, flexShrink: 0 }} />}
-                    <GroupChip card={m} />
-                  </span>
-                ))}
-                {mains.length > visibleGroups && (
-                  <span style={{ fontSize: 12, lineHeight: '16px', color: color.mute, flexShrink: 0, whiteSpace: 'nowrap' }}>
-                    ＋{mains.length - visibleGroups} 组
-                  </span>
-                )}
-              </span>
-            )}
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }} data-testid="entry-multi">
+            <span className="tnum" style={{ fontSize: 13, fontWeight: 600, color: color.ink, flexShrink: 0 }}>{mains.length} 个产品组</span>
+            <span aria-hidden style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+              {mains.slice(0, 3).map((m) => (m.main ? <span key={m.id} style={{ marginLeft: -3 }}><BrandDot brand={brandOfModel(m.main.modelId)} /></span> : null))}
+            </span>
+            <span className="lpl-ellipsis" style={{ fontSize: 13, color: color.mute }}>
+              {mains.filter((m) => m.main).slice(0, 2).map((m) => `${modelNameOf(m.main!.modelId)}${configTextOf(m.main!.romram) ? ` ${configTextOf(m.main!.romram)}` : ''}`).join('、')}{mains.filter((m) => m.main).length > 2 ? '…' : ''}
+            </span>
+            <span className="tnum" style={{ fontSize: 13, color: color.body, flexShrink: 0 }}>共 {total} 款</span>
           </span>
         )}
         <DownOutlined style={{ marginLeft: 'auto', fontSize: 10, color: color.mute, flexShrink: 0 }} />
@@ -314,7 +164,7 @@ export default function FilterBar({
                 渲染条件：各页恒渲染（2026-11-27 演进版退场：价格走势页全局平台化
                 是唯一口径，原「迭代版价格页保留每线平台模型不渲染」的通道分支删除） */}
             <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
-            <div style={{ flexShrink: 0, width: 188 }}><ChannelScopeBox /></div>
+            <div style={{ flexShrink: 0, width: 188 }}><PlatformSelect /></div>
             <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
             <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
               <CurrencyBox />

@@ -640,3 +640,29 @@ button.lpl-map-card:hover {
 /* 选品器产品组行（2026-12-01 C4）：行间 hairline，首行不画；悬停 canvas-soft-2 */
 .lpl-group-rows > .lpl-product-row:first-child { border-top: none !important; }
 .lpl-group-rows > .lpl-product-row:hover { background: #fafafa; }
+
+/* ---- 选品浮窗 v3（2026-12-01 Figma 方案 A v3）：行 / 徽标 / 浮框 ---- */
+.lpl-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lpl-picker-row { transition: background 160ms ease; }
+.lpl-picker-row:hover { background: #f5f5f5; }
+.lpl-cascade-row { transition: background 160ms ease; }
+.lpl-cascade-row:hover { background: #f5f5f5; }
+.lpl-cascade-row[aria-selected='true']:hover { background: #e8f1ff; }
+.lpl-rec-pop { animation: lplRecIn 160ms ease; }
+@keyframes lplRecIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lpl-rec-pop { animation: none; }
+}
+/* 按档位看板体：6px 滚动槽，不占列宽 */
+.lpl-tier-scroll { scrollbar-width: thin; scrollbar-color: #d6d6d6 transparent; }
+.lpl-tier-scroll::-webkit-scrollbar { width: 6px; }
+.lpl-tier-scroll::-webkit-scrollbar-thumb { background: #d6d6d6; border-radius: 3px; }
+
+/* 配置 chip 自适应（看板已选行）：槽位放不下「文字 + ⌄」时只留 ⌄（配置文字进 title / aria-label），
+   槽位先于型号名收缩（flex-shrink 1000），型号名因此拿到完整宽度 */
+@container (max-width: 52px) {
+  .lpl-adaptive-chip .lpl-chip-text { display: none; }
+}

@@ -1,0 +1,155 @@
+// @vitest-environment jsdom
+// ============================================================
+// 按档位看板 v3（TierBoardView）测试：几何常量（内容区高 228–312 取整行）、三列组装
+// （档位分段跨列对齐 / 显示配置随草稿 / 搜索只滤未选行）、组件交互（主品单选、竞品多选、
+// 配置 chip 只在已选行出现、搜索无结果给清除入口）。真实数据 RU × 平板。
+// ============================================================
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { FiltersProvider } from '../../../state/FiltersContext';
+import { currentPricesByGroup } from '../../../dataModel/tierPrice';
+import { buildProductTree, type BrandNode } from '../../ProductCascader/tree';
+import { selKey } from '../../../state/mainSelection';
+import TierBoardView, { COMP_PAGE_SIZE, bandsOf, boardModelsOf, buildTierBoard } from '../TierBoardView';
+import { G, contentHeightOf, workspaceHeight, WS_FIXED_H } from '../pickerGeometry';
+import { emptyDraft } from '../recommend';
+import type { Draft } from '../recommend';
+
+afterEach(cleanup);
+
+const ctx = () => {
+  const byGroup = currentPricesByGroup('tablet', 'RU');
+  const fullTree = buildProductTree('tablet', 'RU');
+  const models = boardModelsOf(byGroup, 'RU', 'tablet');
+  const brandOrder = fullTree.map((b: BrandNode) => b.key);
+  const brands = brandOrder.filter((b) => models.some((m) => m.brand === b)).slice(0, 3);
+  return { byGroup, fullTree, models, brands };
+};
+
+describe('pickerGeometry', () => {
+  it('内容区高 = 32 + 28 × clamp(7, ⌊(vh − 顶 − 216 − 24 − 32) / 28⌋, 10)：1440×900 下 312，矮视口不小于 228，恒为整行', () => {
+    expect(contentHeightOf(128, 900)).toBe(312);
+    expect(contentHeightOf(128, 1080)).toBe(312);
+    const low = contentHeightOf(128, 600);
+    expect(low).toBeGreaterThanOrEqual(G.contentMinH);
+    expect(low).toBeLessThanOrEqual(G.contentH);
+    expect((low - G.brandHeadH) % G.rowH).toBe(0);
+    expect(WS_FIXED_H).toBe(216);
+    expect(workspaceHeight(312)).toBe(528);
+  });
+});
+
+describe('buildTierBoard / bandsOf', () => {
+  it('三列共用同一档位序列（高 → 低），短列用空行补齐；显示配置 = 已选配置，否则最低价配置', () => {
+    const { byGroup, models, brands } = ctx();
+    const cols = buildTierBoard(models, brands, emptyDraft(), 'tablet', 'price', null);
+    expect(cols.length).toBe(3);
+    const bands = bandsOf(cols, 'tablet');
+    for (const col of cols) {
+      expect(col.sections.map((s) => s.band ?? '')).toEqual(bands.filter((b) => col.sections.some((s) => (s.band ?? '') === b)));
+      for (const row of col.sections.flatMap((s) => s.rows)) {
+        expect(row.shown.selKey).toBe(row.model.entryKey);
+        expect(row.selected).toBe(false);
+      }
+    }
+    // 已选配置优先于最低价配置
+    const model = models.find((m) => m.configs.length > 1 && m.configs.every((c) => c.usd != null))!;
+    const chosen = model.configs.find((c) => c.selKey !== model.entryKey)!;
+    const draft: Draft = { main: { ...chosen.sel }, comps: [], src: {} };
+    const withPick = buildTierBoard(models, brands, draft, 'tablet', 'price', null);
+    const row = withPick.flatMap((c) => c.sections.flatMap((s) => s.rows)).find((r) => r.model.modelId === model.modelId)!;
+    expect(row.shown.selKey).toBe(chosen.selKey);
+    expect(row.isMain).toBe(true);
+    expect(row.selected).toBe(true);
+    void byGroup;
+  });
+
+  it('搜索过滤只作用于未选行；已选行始终保留', () => {
+    const { models, brands } = ctx();
+    const target = models.find((m) => brands.includes(m.brand) && m.configs.length > 0)!;
+    const draft: Draft = { main: null, comps: [{ ...target.configs[0].sel }], src: {} };
+    const allowed = new Map<string, Set<string>>();
+    const cols = buildTierBoard(models, brands, draft, 'tablet', 'price', allowed);
+    const row = cols.flatMap((c) => c.sections.flatMap((s) => s.rows)).find((r) => r.model.modelId === target.modelId)!;
+    expect(row).toBeTruthy();
+    expect(cols.flatMap((c) => c.sections.flatMap((s) => s.rows)).length).toBe(1);
+  });
+
+  it('竞品品牌每页 2 个', () => {
+    expect(COMP_PAGE_SIZE).toBe(2);
+  });
+});
+
+describe('TierBoardView 组件', () => {
+  const renderBoard = (draft: Draft, extra: Partial<Parameters<typeof TierBoardView>[0]> = {}) => {
+    const { byGroup, fullTree, brands } = ctx();
+    const handlers = { onPickMain: vi.fn(), onToggleComp: vi.fn(), onSwapConfig: vi.fn(), onMainBrandChange: vi.fn(), onClearSearch: vi.fn() };
+    render(
+      <FiltersProvider>
+        <TierBoardView
+          byGroup={byGroup}
+          fullTree={fullTree}
+          draft={draft}
+          countryCode="RU"
+          industry="tablet"
+          currency="usd"
+          mainBrand={brands[0]}
+          compPage={0}
+          query=""
+          sort="price"
+          height={G.contentH}
+          onPickMain={handlers.onPickMain}
+          onToggleComp={handlers.onToggleComp}
+          onSwapConfig={handlers.onSwapConfig}
+          onMainBrandChange={handlers.onMainBrandChange}
+          onClearSearch={handlers.onClearSearch}
+          {...extra}
+        />
+      </FiltersProvider>,
+    );
+    return handlers;
+  };
+
+  it('三列；第 1 列是单选（radio）、后 2 列是勾选框；未选行不显示配置 chip，价格在右', () => {
+    renderBoard(emptyDraft());
+    const board = screen.getByTestId('tier-board');
+    const cols = within(board).getAllByTestId('tier-col');
+    expect(cols.length).toBe(3);
+    expect(within(cols[0]).getAllByRole('radio').length).toBeGreaterThan(0);
+    expect(within(cols[1]).queryByRole('radio')).toBeNull();
+    expect(within(cols[1]).getAllByRole('checkbox').length).toBeGreaterThan(0);
+    expect(within(board).queryByTestId('tier-board-config-chip')).toBeNull();
+    const price = within(cols[1]).getAllByTestId('tier-row-price')[0];
+    expect(price.style.textAlign).toBe('right');
+    expect(price.style.fontSize).toBe('11px');
+    expect(price.style.width).toBe('40px');
+  });
+
+  it('点第 1 列行 → onPickMain(该行显示配置)；点后 2 列行 → onToggleComp；已选行出现配置 chip（多配置型号）', () => {
+    const { models, brands } = ctx();
+    const mainModel = models.find((m) => m.brand === brands[0])!;
+    const draft: Draft = { main: { ...mainModel.configs[0].sel }, comps: [], src: {} };
+    const h = renderBoard(draft);
+    const board = screen.getByTestId('tier-board');
+    const cols = within(board).getAllByTestId('tier-col');
+    const other = within(cols[0]).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') !== 'true')!;
+    fireEvent.click(other);
+    expect(h.onPickMain).toHaveBeenCalledTimes(1);
+    const comp = within(cols[1]).getAllByTestId('tier-row')[0];
+    fireEvent.click(comp);
+    expect(h.onToggleComp).toHaveBeenCalledTimes(1);
+    // 已选主品行：多配置型号才有 chip
+    const selectedRow = within(cols[0]).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
+    if (mainModel.configs.length > 1) expect(within(selectedRow).getByTestId('tier-board-config-chip')).toBeTruthy();
+    else expect(within(selectedRow).queryByTestId('tier-board-config-chip')).toBeNull();
+    expect(selectedRow.getAttribute('aria-label')!.startsWith(mainModel.name)).toBe(true);
+    void selKey;
+  });
+
+  it('搜索无结果：提示 + 清除搜索；点清除 → onClearSearch', () => {
+    const h = renderBoard(emptyDraft(), { query: 'zzzz-不存在' });
+    expect(screen.getByText('没有匹配的型号')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
+    expect(h.onClearSearch).toHaveBeenCalledTimes(1);
+  });
+});
