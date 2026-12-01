@@ -223,6 +223,12 @@ export function readUrlOverrides(): { page?: Page; filters: UrlFilterOverrides }
       out.filters.viewMode = view;
       const by = q.get('by');
       out.filters.columns = { groupBy: by === 'series' || by === 'tier' ? by : 'brand' };
+      // 2026-12-01 摆位图：lay=placement = 分列·按品牌的摆位形态。与 sharedY 同为部分补丁：
+      // 只在按品牌且带键时覆写，缺键沿用持久化（写侧按品牌 + 摆位恒写键，同一浏览器里
+      // 地址栏与持久化同步；非品牌分组 layout 不生效、取值保留，切回品牌仍是原形态）
+      if (out.filters.columns.groupBy === 'brand' && q.get('lay') === 'placement') {
+        out.filters.columns.layout = 'placement';
+      }
     }
   } catch {
     /* 无 window / 解析失败 = 无覆写 */

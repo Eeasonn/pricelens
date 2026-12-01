@@ -142,3 +142,56 @@ describe('2026-11-29 审计修复 P2-2 · 价差基准随链接合并后的 main
     expect(state.columns).toEqual({ groupBy: 'brand', sharedY: false, baselineKey: selKey(IPHONE17_RU) });
   });
 });
+
+// 2026-12-01 摆位图：layout 与 sharedY 同一持久化 / URL 路径
+describe('2026-12-01 摆位图 · columns.layout 持久化与 URL 同步', () => {
+  it('选「摆位」→ 地址栏带 lay=placement；刷新往返保留', () => {
+    const first = renderFilters();
+    act(() => first.actions().setViewMode('columns'));
+    act(() => first.actions().setColumns({ layout: 'placement' }));
+    expect(window.location.search).toContain('lay=placement');
+    const after = reload();
+    expect(after.columns.layout).toBe('placement');
+  });
+
+  it('分组切走（系列）→ 链接不写 lay、layout 保留；切回品牌 → 仍是摆位', () => {
+    const first = renderFilters();
+    act(() => first.actions().setViewMode('columns'));
+    act(() => first.actions().setColumns({ layout: 'placement' }));
+    act(() => first.actions().setColumns({ groupBy: 'series' }));
+    expect(window.location.search).not.toContain('lay=');
+    expect(first.state().columns.layout).toBe('placement');
+    const mid = reload();
+    expect(mid.columns.groupBy).toBe('series');
+    expect(mid.columns.layout).toBe('placement');
+    act(() => currentActions!.setColumns({ groupBy: 'brand' }));
+    expect(currentState!.columns.layout).toBe('placement');
+    expect(window.location.search).toContain('lay=placement');
+  });
+
+  it('旧持久化缺 layout = 趋势（不写键）；坏值作废 columns 字段回默认', () => {
+    localStorage.setItem(LPL.filters, JSON.stringify({
+      ...defaultFilters, countryCode: 'RU', viewMode: 'columns',
+      columns: { groupBy: 'brand', sharedY: true, baselineKey: null }, v: 12,
+    }));
+    const s1 = renderFilters().state();
+    expect(s1.columns.layout).toBeUndefined();
+    expect(window.location.search).not.toContain('lay=');
+    cleanup();
+    localStorage.setItem(LPL.filters, JSON.stringify({
+      ...defaultFilters, countryCode: 'RU', viewMode: 'columns',
+      columns: { groupBy: 'tier', sharedY: false, baselineKey: null, layout: 'bogus' }, v: 12,
+    }));
+    window.history.replaceState(null, '', '/');
+    const s2 = renderFilters().state();
+    expect(s2.columns.groupBy).toBe('brand');
+    expect(s2.columns.layout).toBeUndefined();
+  });
+
+  it('分享链接 ?view=columns&lay=placement 直开 = 摆位', () => {
+    window.history.replaceState(null, '', '/?c=RU&view=columns&lay=placement');
+    const s = renderFilters().state();
+    expect(s.viewMode).toBe('columns');
+    expect(s.columns.layout).toBe('placement');
+  });
+});

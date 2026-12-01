@@ -278,6 +278,8 @@ export function isColumnsView(value: unknown): value is ColumnsView {
   if (value.groupBy !== undefined && value.groupBy !== 'brand' && value.groupBy !== 'series' && value.groupBy !== 'tier') return false;
   if (value.sharedY !== undefined && typeof value.sharedY !== 'boolean') return false;
   if (value.baselineKey !== undefined && value.baselineKey !== null && typeof value.baselineKey !== 'string') return false;
+  // 2026-12-01 摆位图：layout 可缺省（旧载荷 = 趋势）；非法值作废 columns 字段
+  if (value.layout !== undefined && value.layout !== 'trend' && value.layout !== 'placement') return false;
   return true;
 }
 
@@ -887,6 +889,8 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       //（= 对标），by 缺省不写（= 品牌），链接保持干净
       view: state.viewMode === 'compare' ? null : state.viewMode,
       by: state.viewMode !== 'compare' && state.columns.groupBy !== 'brand' ? state.columns.groupBy : null,
+      // 2026-12-01 摆位图：分列·按品牌且选「摆位」才写 lay=placement（缺省 = 趋势，不写键）
+      lay: state.viewMode === 'columns' && state.columns.groupBy === 'brand' && state.columns.layout === 'placement' ? 'placement' : null,
     });
   }, [
     state.countryCode,

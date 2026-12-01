@@ -64,7 +64,14 @@ export interface ColumnsView {
   sharedY: boolean;
   /** 用户显式选的临时价差基准（selKey：`modelId|配置去空格`）；null = 无基准 */
   baselineKey: string | null;
+  /** 分列·按品牌的展示形态（2026-12-01）：trend = 趋势（默认）；placement = 单时点摆位图。
+   *  缺省（旧持久化 / 链接未带 lay=）= trend；只在 groupBy='brand' 时生效，切走分组依据
+   *  时保留取值、切回品牌后恢复。 */
+  layout?: ColumnsLayout;
 }
+
+/** 分列·按品牌的展示形态：趋势 / 摆位 */
+export type ColumnsLayout = 'trend' | 'placement';
 
 export interface PlatformSelection {
   platforms: string[]; // 勾选的平台（勾平台=勾其下全部店铺）

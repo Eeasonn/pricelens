@@ -264,6 +264,13 @@ describe('view / by url params（2026-11-27 二轮「视图：对标 / 分列」
     expect(legacy.filters.viewMode).toBeUndefined();
     expect(legacy.filters.columns).toBeUndefined();
   });
+
+  it('2026-12-01 摆位图：lay=placement 只在按品牌时读入；缺键 / 非品牌分组不覆写 layout', () => {
+    expect(withWindowSearch('?view=columns&lay=placement', () => readUrlOverrides()).filters.columns).toEqual({ groupBy: 'brand', layout: 'placement' });
+    expect(withWindowSearch('?view=columns&by=series&lay=placement', () => readUrlOverrides()).filters.columns).toEqual({ groupBy: 'series' });
+    expect(withWindowSearch('?view=columns&lay=bogus', () => readUrlOverrides()).filters.columns).toEqual({ groupBy: 'brand' });
+    expect(withWindowSearch('?lay=placement', () => readUrlOverrides()).filters.columns).toBeUndefined();
+  });
 });
 
 describe('retired pages url entry', () => {
