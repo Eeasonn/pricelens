@@ -88,6 +88,429 @@ button[aria-disabled='true'] {
   cursor: not-allowed;
 }
 
+/* 键盘用户进入页面后可直接越过统一页头与筛选区。默认移出视觉流，
+   聚焦时固定在左上角，避免被 sticky/fixed 元素遮住。 */
+.lpl-skip-link {
+  position: fixed;
+  z-index: 1000;
+  top: 8px;
+  left: 8px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  background: #171717;
+  color: #fff;
+  font-size: 12px;
+  text-decoration: none;
+  transform: translateY(-180%);
+  transition: transform 160ms ease;
+}
+.lpl-skip-link:focus,
+.lpl-skip-link:focus-visible {
+  transform: translateY(0);
+}
+
+/* 跨页后跳过链接的目标是壳容器；不要让程序化 focus 留下额外边框。 */
+#lpl-main-content:focus { outline: none; }
+
+.lpl-analysis-shell {
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.lpl-scroll-top {
+  transition: color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+.lpl-scroll-top:hover {
+  color: #0070f3 !important;
+  border-color: rgba(0, 112, 243, 0.45) !important;
+}
+
+/* 页头在桌面保持一行；窄屏将品牌/范围与操作区拆成两行，导航在自己的
+   可横向滚动带中保留完整标签，避免把内容区挤出视口。 */
+@media (max-width: 720px) {
+  .lpl-page-header {
+    align-items: flex-start !important;
+    gap: 6px 10px !important;
+    padding: 8px 12px !important;
+  }
+  .lpl-page-header-main {
+    flex: 1 1 100%;
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 6px 10px !important;
+  }
+  .lpl-page-header-main > div[style*='width: 190px'] {
+    flex: 1 1 180px;
+  }
+  .lpl-page-header-actions {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+    justify-content: flex-end;
+    padding-top: 6px;
+    border-top: 1px solid #ebebeb;
+  }
+  .lpl-page-nav {
+    min-width: 0;
+    max-width: 100%;
+    flex: 1 1 auto;
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  .lpl-page-nav::-webkit-scrollbar { display: none; }
+  .lpl-page-nav button { min-height: 34px; }
+}
+
+/* 键盘焦点环（Tab 可达性）：仅 focus-visible（鼠标点击不出现），全站统一蓝色 */
+button:focus-visible,
+a:focus-visible,
+[role='button']:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid #0070f3;
+  outline-offset: 1px;
+}
+
+/* 裸 input（非 antd）键盘焦点环：与全站 button/a 同款；antd 输入框自带焦点样式不加此类
+   （2026-11-01 控制台卫生·焦点小补：此前裸 input 要么 outline:none 无环、要么浏览器默认环） */
+input.lpl-raw-input:focus-visible {
+  outline: 2px solid #0070f3;
+  outline-offset: 1px;
+}
+
+/* 16~20px 高的小 pill 命中区扩展：::after 透明层外扩 6px（元素需 position:relative） */
+.lpl-hit::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+
+/* 平台入口：无框，透明外扩把约 16px 的视觉高度扩到 44px 触控 */
+.lpl-platform-entry:hover {
+  color: #171717 !important;
+}
+.lpl-platform-entry::after {
+  content: '';
+  position: absolute;
+  inset: -14px -8px;
+}
+
+button:hover .lpl-group-chip {
+  background: #f4f8ff;
+}
+.lpl-group-chip {
+  container-type: inline-size;
+}
+@container (max-width: 168px) {
+  .lpl-compare-count { display: none; }
+}
+
+.lpl-period-summary { container-type: inline-size; }
+.lpl-period-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+/* 时间筛选器：沿用 Ant Design RangePicker 结构，但把周期值压到 12px，
+   让 2025-W39 → 2026-W41 在左侧窄栏里保持完整可读。 */
+.xbrush-range-picker.ant-picker {
+  padding-inline: 7px;
+}
+.xbrush-range-picker .ant-picker-input > input {
+  min-width: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.xbrush-range-picker .ant-picker-range-separator {
+  padding-inline: 2px;
+}
+.xbrush-range-picker .ant-picker-suffix {
+  margin-inline-start: 2px;
+}
+
+/* RangePicker 弹层：锚定触发簇右下（第一百四十二轮对齐修复，原整卡铺满的
+   left:0/width:100% 遗产已删）；此处只做面板紧凑尺寸，季度面板不因默认布局变高。 */
+.xbrush-range-popup .ant-picker-panel-container {
+  border-radius: 8px;
+}
+.xbrush-range-popup .ant-picker-panel {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+.xbrush-range-popup .ant-picker-panels {
+  display: flex;
+  width: 100%;
+}
+.xbrush-range-popup .ant-picker-header {
+  min-height: 34px;
+  height: 34px;
+  padding-inline: 8px;
+  font-size: 13px;
+}
+.xbrush-range-popup .ant-picker-header-view,
+.xbrush-range-popup .ant-picker-header-super-prev-btn,
+.xbrush-range-popup .ant-picker-header-prev-btn,
+.xbrush-range-popup .ant-picker-header-next-btn,
+.xbrush-range-popup .ant-picker-header-super-next-btn {
+  line-height: 34px;
+  font-size: 13px;
+}
+.xbrush-range-popup .ant-picker-content {
+  box-sizing: border-box;
+  width: 100%;
+  margin-inline: 0;
+  padding-inline: 12px;
+}
+.xbrush-range-popup .ant-picker-content th {
+  height: 22px;
+  font-size: 11px;
+}
+.xbrush-range-popup .ant-picker-cell {
+  padding: 3px 0;
+  font-size: 11px;
+}
+.xbrush-range-popup .ant-picker-cell-inner {
+  min-width: 24px;
+  height: 24px;
+  line-height: 24px;
+  font-size: 11px;
+}
+.xbrush-range-popup .ant-picker-quarter-panel .ant-picker-cell-inner {
+  height: 28px;
+  line-height: 28px;
+}
+
+/* 分离走势：原生滚动条在 macOS 常默认悬浮且自动隐藏，用户感知不到右侧还有面板
+   ——第七十九轮起彻底隐藏，改由轨道底部的常驻滑动块（SplitScrollBar）承担提示与拖拽。 */
+.price-trend-split-scroll {
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.price-trend-split-scroll::-webkit-scrollbar {
+  display: none;
+}
+.lpl-split-bar:hover div {
+  background: #8f939c;
+}
+
+/* 市场摆位概要产品小卡（第八十三轮）：白底描边卡片；我司可点的卡片悬停亮蓝描边 */
+.lpl-map-card {
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+button.lpl-map-card:hover {
+  border-color: #0070f3;
+  box-shadow: 0 2px 8px rgba(0, 112, 243, 0.16);
+}
+
+/* 分离面板头的系列页签行（第七十五轮）：滚动交给两侧提示性小箭头，
+   系统滚动条隐藏（页签本体的点击/悬停不受影响）。 */
+.lpl-pill-scroll {
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.lpl-pill-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* 品牌分组图例带（第一百一十五轮）：块内/整排滚动都交给两侧提示性小箭头，
+   系统滚动条隐藏。 */
+.lpl-legend-scroll {
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.lpl-legend-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* 顶部工具与产品药丸统一轻量悬停反馈：只改变表面层次，不造成布局跳动。 */
+.lpl-toolbar-icon:hover,
+.lpl-only-main:hover {
+  border-color: rgba(0, 112, 243, 0.35) !important;
+  background: #f7faff !important;
+  box-shadow: 0 1px 3px rgba(0, 112, 243, 0.12);
+}
+.lpl-lg-pill:hover {
+  border-color: rgba(0, 112, 243, 0.35) !important;
+  box-shadow: 0 1px 3px rgba(0, 112, 243, 0.1);
+}
+.lpl-chart-tab:hover:not([aria-disabled='true']),
+.lpl-view-switch-option:hover {
+  color: #171717;
+}
+/* 管理页站点徽标 = 返回看板入口：悬停变蓝（与分析页签悬停同语言）。
+   第一百八十五轮：徽标旁新增的「返回看板」轻量文字按钮（.lpl-back-home）
+   共用同款悬停反馈。 */
+.lpl-logo-home:hover,
+.lpl-back-home:hover {
+  color: #0070f3;
+}
+
+/* AntD 5.21 将自定义类挂在不同的弹层节点；下面的结构选择器确保两栏始终等宽，
+   左右内边距一致，不受周/月/季面板内部 class 差异影响。 */
+.ant-picker-dropdown .ant-picker-panels {
+  display: flex;
+  width: 100%;
+}
+.ant-picker-dropdown .ant-picker-panel {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+.ant-picker-dropdown .ant-picker-content {
+  box-sizing: border-box;
+  width: 100%;
+  margin-inline: 0;
+  padding-inline: 12px;
+}
+
+/* §3.3 数字一律 tabular-nums */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* §4.3 mono 仅用于技术标记：W41 / 202607 / 2026Q1 / 批次号 */
+.mono {
+  font-family: Geist Mono, ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================
+   第二十八轮：筛选条标签已全部外置（FilterBar 内联渲染，无 CSS 标签规则）——
+   仅保留级联/多选的搜索占位修正（作用域 .lpl-fb）：
+   折叠态收起搜索框（多选模式的透明输入框会把已选标签挤换行）；展开时恢复。
+   ============================================================ */
+.lpl-fb .ant-select-selection-search { min-width: 0; }
+.lpl-fb .ant-select .ant-select-selection-search { width: 0 !important; min-width: 0 !important; }
+.lpl-fb .ant-select-open .ant-select-selection-search { width: auto !important; }
+
+/* ============================================================
+   第三十七轮：国家总览矩阵（Overview）——ROM 行 + 颜色次级菜单 chip
+   （行悬停灰底第五十四轮追补删除：用户反馈不要 hover 变灰；行不再可点）
+   ============================================================ */
+.lpl-ov-colors {
+  border: 1px solid #ebebeb;
+  background: #ffffff;
+  border-radius: 9999px;
+  height: 18px;
+  padding: 0 7px;
+  font-size: 10.5px;
+  color: #4d4d4d;
+  cursor: pointer;
+  font-family: inherit;
+}
+.lpl-ov-colors:hover { background: #f5f5f5; }
+
+/* 第三十八轮：竞品小表行间横向分隔线（包裹格子一体性的骨架） */
+.lpl-ov-comp-row + .lpl-ov-comp-row { border-top: 1px solid #ebebeb; }
+
+/* 第九十四轮：分离轨道滑块 hover 加深一档（默认 #d6d9de 极浅） */
+.lpl-split-bar:hover > div[role='presentation'] {
+  background: #c3c7ce;
+}
+
+/* 摆位概要双模式切换淡入（在售产品 ⇄ 竞品对比）。第一百九十轮：原 lplFadeIn
+   与 315 行纯淡入版重名、后者覆盖前者致位移入场失效——改名 lplFadeInRise，
+   两份 keyframes 各归其主 */
+@keyframes lplFadeInRise {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.lpl-mode-fade { animation: lplFadeInRise 240ms ease; }
+
+/* 摆位对比明细浮层入场：从锚点卡片方向轻微平移淡入 */
+@keyframes lplPanelIn {
+  from { opacity: 0; transform: translate(-8px, 4px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* 三页切换轻淡入（总览⇄看板⇄配置） */
+@keyframes lplPageIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.lpl-page-fade { animation: lplPageIn 160ms ease; }
+
+/* 减少动态效果：系统开启后全站动画/过渡降级为瞬时 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .lpl-page-fade,
+  .lpl-mode-fade {
+    animation: none !important;
+  }
+}
+
+/* ============================================================
+   第一百二十二轮：选择产品浮窗可点小件悬停态（最近恢复 / ⚡自动匹配 /
+   更换 / ＋添加 / 颜色 chip 共用 ghost 形态；inline 背景需 !important 覆盖）
+   ============================================================ */
+.lpl-pk-ghost:not([aria-disabled='true']):hover { background: #f5f5f5 !important; }
+.lpl-pk-del:hover { color: #ff4d4f; border-color: rgba(255, 77, 79, 0.45) !important; background: #fff1f0; }
+
+/* ============================================================
+   第一百五十四轮：卡片主品框 / 对比条整区点击编辑——移入显示选中样式
+   （浅蓝底 + 蓝描边，同全站选中语言；inline 底色需 !important 覆盖）
+   ============================================================ */
+.lpl-pk-edit {
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.lpl-pk-edit:hover {
+  background: #e8f1ff !important;
+  border-color: rgba(0, 112, 243, 0.35) !important;
+}
+.lpl-product-row .lpl-row-delete {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.lpl-product-row:hover .lpl-row-delete,
+.lpl-product-row:focus-within .lpl-row-delete {
+  opacity: 1;
+}
+@media (hover: none) {
+  .lpl-product-row .lpl-row-delete { opacity: 1; }
+}
+
+/* ============================================================
+   第一百八十五轮（外部 UX 审计落地）：自定义浮层入场工具类——轻微上移淡入
+   （160ms = 动效 fast 档），供自绘浮层挂类名做入场（浮层组件只挂类名，
+   动画定义集中在这里）。系统开启「减少动态效果」时由上方全局降级块
+   （animation-duration: 0.01ms）覆盖，无需单独处理。
+   ============================================================ */
+@keyframes lplFadeInUp {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.lpl-fade-in { animation: lplFadeInUp 160ms ease; }
+
+/* 纯淡入版（不带位移）：给自带 transform 定位的浮层用（如模板编辑浮窗
+   translateX(-50%) 居中），避免入场动画的 transform 覆盖定位 transform。
+   第一百九十轮：keyframes 与 248 行的重名版各自更名，不再互相覆盖 */
+@keyframes lplFadeInPure {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.lpl-fade-in-o { animation: lplFadeInPure 160ms ease; }
+
+/* ============================================================
+   第一百九十轮（外部 UX 审计落地）：自绘浮层退场——与 160ms 入场对称的
+   140ms 淡出（组件层先挂类、PANEL_EXIT_MS 后卸载；reduced-motion 由上方
+   全局降级块与组件层 prefersReducedMotion() 双保险）。
+   ============================================================ */
+@keyframes lplFadeOutSink {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(4px); }
+}
+@keyframes lplFadeOutPure {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
 .lpl-fade-out { animation: lplFadeOutSink 140ms ease forwards; }
 .lpl-fade-out-o { animation: lplFadeOutPure 140ms ease forwards; }
 
@@ -100,6 +523,13 @@ button[aria-disabled='true'] {
 .lpl-bm-row { flex-wrap: wrap; row-gap: 6px; }
 .lpl-bm-cfg { width: 150px; flex-shrink: 0; }
 @media (max-width: 639.98px) {
+  .lpl-alert-toolbar { align-items: stretch !important; }
+  .lpl-alert-toolbar > h3 { flex: 0 0 100%; }
+  .lpl-alert-toolbar .lpl-alert-add-monitor { width: 100% !important; min-width: 0 !important; }
+  .lpl-alert-toolbar .ant-segmented { max-width: 100%; overflow-x: auto; }
+  .lpl-alert-toolbar .ant-select { max-width: 100% !important; }
+  .lpl-alert-row { flex-wrap: wrap; row-gap: 2px; }
+  .lpl-alert-row .lpl-alert-name { white-space: normal; }
   .lpl-bm-cfg { width: 100%; }
 
   /* 配置页大促日历卡片在手机上占满容器；桌面仍保留每项的可读最小宽度，
@@ -174,6 +604,7 @@ button[aria-disabled='true'] {
 .lpl-group-slot-track { scrollbar-width: none; }
 .lpl-group-slot-track::-webkit-scrollbar { display: none; }
 
+
 /* ============================================================
    数据管理台（2026-12-01 B）：紧凑表格（行高 32）、未保存行左侧细蓝条、错误行左侧红条、
    导入校验结果 160ms 淡入（减少动态效果时不做）。
@@ -204,9 +635,6 @@ button[aria-disabled='true'] {
 @media (prefers-reduced-motion: reduce) {
   .lpl-admin-fade-in { animation: none; }
 }
-
-/* ⋯ 菜单项悬停内衬（2026-12-01 C1-3）：canvasSoft2，纯颜色变化 */
-.lpl-more-item:hover { background: #f5f5f5; }
 
 /* 按档位面板档位高亮（2026-12-01 C2）：主品所在档 select-soft 底，相邻档 canvas-soft-2 底 */
 .lpl-tier-section[data-tier-hl='same'] { background: #e8f1ff; }
