@@ -13,11 +13,15 @@ import { INDUSTRY_LABELS } from '../../../dataModel/scope';
 import {
   LINK_COLS,
   TREE_LEVELS,
+  buildCoverageMatrix,
   buildProductTree,
   configKeyOf,
+  coverageDetail,
+  findCoverageRow,
   linkRowMatches,
   nk,
   nodeLinkItems,
+  searchCoverage,
   searchModels,
   type TreeNode,
 } from '../productTreeModel';
@@ -99,5 +103,170 @@ describe('产品树：结构与顺序', () => {
     expect(matches).toContain(anyModel.key);
     expect(expand.length).toBeGreaterThanOrEqual(4);
     expect(nk('Galaxy  S25+')).toBe('galaxys25+');
+  });
+});
+
+// ============================================================
+// 产品覆盖矩阵（2026-12-02 重做）：行 = 品牌（系列 → 型号），列 = 国家；
+// 格子计数（品牌 / 系列行 = 有价型号数，型号行 = 有价配置数）、点格明细、搜索。
+// 口径与旧树一致：价格行数 = 事实行计数；链接 = 链接运营表非空单元格。
+// ============================================================
+
+/** 直接计数：某品牌 × 国家 × 产业的事实行（含事实路径构造，与模型同一映射） */
+const factPathOf = (f: (typeof factPriceWeekly)[number]): [string, string, string, string] | null => {
+  const p = productBy.get(f.sku_id);
+  if (!p) return null;
+  return [p.brand, p.series, p.model_name, configKeyOf([p.cat1, p.cat2, p.cat3])];
+};
+
+describe('产品覆盖矩阵：计数', () => {
+  const m = buildCoverageMatrix({ regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows, industry: '' });
+
+  it('列 = 启用国家（默认平台表序，中文名）', () => {
+    const enabled = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort);
+    expect(m.countries.map((c) => c.code)).toEqual(enabled.map((r) => r.country_code));
+    expect(m.countries.every((c, i) => c.name === enabled[i].country_name)).toBe(true);
+    expect(m.countries.length).toBeGreaterThan(5);
+  });
+
+  it('我司品牌置顶；品牌行格子 = 该国有价型号数（与事实行直接计数一致）', () => {
+    expect(m.rows[0].own).toBe(true);
+    const sample = m.rows.filter((r) => !r.own).slice(0, 3);
+    for (const brand of [...sample, m.rows[0]]) {
+      for (const cell of [...brand.cells.entries()].slice(0, 3)) {
+        const [cc, v] = cell;
+        const direct = new Set<string>();
+        let rows = 0;
+        for (const f of factPriceWeekly) {
+          if (f.country_code !== cc || f.price_local == null) continue;
+          const path = factPathOf(f);
+          if (!path || path[0] !== brand.name) continue;
+          direct.add(`${path[0]}\u001f${path[1]}\u001f${path[2]}`);
+          rows += 1;
+        }
+        expect(v.models, `${brand.name} × ${cc} 型号数`).toBe(direct.size);
+        expect(v.priceRows, `${brand.name} × ${cc} 价格行数`).toBe(rows);
+      }
+    }
+  });
+
+  it('型号行格子 = 有价配置数；系列行格子 = 有价型号数 = 其型号行之和的型号并集', () => {
+    const brand = m.rows[0];
+    const series = brand.children[0];
+    const model = series.children[0];
+    for (const [cc, v] of model.cells) {
+      const direct = new Set<string>();
+      for (const f of factPriceWeekly) {
+        if (f.country_code !== cc || f.price_local == null) continue;
+        const path = factPathOf(f);
+        if (!path || `${path[0]}\u001f${path[1]}\u001f${path[2]}` !== model.key) continue;
+        direct.add(path[3]);
+      }
+      expect(v.configs).toBe(direct.size);
+    }
+    for (const [cc, v] of series.cells) {
+      const union = new Set<string>();
+      for (const mo of series.children) if (mo.cells.has(cc)) union.add(mo.key);
+      expect(v.models).toBe(union.size);
+    }
+  });
+
+  it('品牌行链接数 = 链接运营表该品牌在该国的非空链接单元格数', () => {
+    const brand = m.rows[0];
+    for (const [cc, v] of [...brand.cells.entries()].slice(0, 3)) {
+      const direct = linkRows
+        .filter((r) => r['国家'] === cc && r['品牌'] === brand.name)
+        .reduce((s, r) => s + LINK_COLS.filter((c) => (r[c] ?? '').trim()).length, 0);
+      expect(v.links).toBe(direct);
+    }
+  });
+
+  it('产业过滤：手机矩阵的明细与计数只含手机事实行', () => {
+    const phone = buildCoverageMatrix({ regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows: [], industry: '手机' });
+    const all = m.units.filter((u) => u.cells.size > 0).length;
+    expect(phone.units.length).toBeLessThan(all);
+    const phoneFacts = factPriceWeekly.filter((f) => {
+      const p = productBy.get(f.sku_id);
+      return p && (INDUSTRY_LABELS[p.industry] ?? p.industry) === '手机';
+    }).length;
+    expect([...phone.rows.values()].length).toBeGreaterThan(0);
+    const phoneCellRows = [...phone.rows[0].cells.values()].reduce((s, c) => s + c.priceRows, 0);
+    // 单元格计数只按有价事实行（手机事实行的真子集：其余品牌行没进首行）
+    expect(phoneCellRows).toBeLessThanOrEqual(phoneFacts);
+  });
+});
+
+describe('产品覆盖矩阵：点格明细', () => {
+  const m = buildCoverageMatrix({ regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows, industry: '' });
+
+  it('点品牌 × 国家：明细 = 该范围全部型号 × 配置；价格行数合计 = 格子值；链接与链接运营表一致', () => {
+    const brand = m.rows[0];
+    const [cc, cell] = [...brand.cells.entries()][0];
+    const detail = coverageDetail(m, brand.key, cc);
+    expect(detail.length).toBeGreaterThan(0);
+    expect(detail.reduce((s, u) => s + u.cells.get(cc)!.priceRows, 0)).toBe(cell.priceRows);
+    expect(detail.reduce((s, u) => s + u.cells.get(cc)!.links.length, 0)).toBe(cell.links);
+    // 每条明细都有 6 层路径字段与该国的平台 / 周次
+    for (const u of detail) {
+      const c = u.cells.get(cc)!;
+      expect(c.priceRows).toBeGreaterThan(0);
+      expect([...c.platforms].length ? [...c.platforms].every((p) => p.length > 0) : true).toBe(true);
+      expect(/^\d{6}$/.test(c.latestWeek) || c.latestWeek === '').toBe(true);
+    }
+    // findCoverageRow 按三层 key 找回同一行
+    const modelRow = brand.children[0].children[0];
+    expect(findCoverageRow(m.rows, modelRow.key)?.name).toBe(modelRow.name);
+    expect(findCoverageRow(m.rows, '没有这一行')).toBeNull();
+  });
+
+  it('只看没有链接的筛选口径：明细里链接为空的产品 = 单元格没有归位链接的产品', () => {
+    // 找一个「有链接也有无链接产品」的格子；找不到就退化为「明细全有链接」断言
+    let scope: { key: string; cc: string; noLink: number; total: number } | null = null;
+    for (const brand of m.rows) {
+      for (const [cc, cell] of brand.cells) {
+        const detail = coverageDetail(m, brand.key, cc);
+        const noLink = detail.filter((u) => (u.cells.get(cc)?.links.length ?? 0) === 0).length;
+        if (detail.length && noLink > 0 && noLink < detail.length && cell.links > 0) {
+          scope = { key: brand.key, cc, noLink, total: detail.length };
+          break;
+        }
+      }
+      if (scope) break;
+    }
+    if (!scope) {
+      const brand = m.rows[0];
+      const [cc] = [...brand.cells.entries()][0];
+      const detail = coverageDetail(m, brand.key, cc);
+      expect(detail.every((u) => (u.cells.get(cc)?.links.length ?? 0) > 0)).toBe(true);
+      return;
+    }
+    expect(scope.noLink).toBeGreaterThan(0);
+    expect(scope.noLink).toBeLessThan(scope.total);
+  });
+
+  it('型号格子的明细只含该型号；配置不同的行都列出', () => {
+    const brand = m.rows.find((r) => r.children[0]?.children.length && r.children[0].children[0].cells.size);
+    if (!brand) return;
+    const series = brand.children[0];
+    const model = series.children[0];
+    const [cc] = [...model.cells.entries()][0];
+    const detail = coverageDetail(m, model.key, cc);
+    expect(detail.every((u) => u.model === model.name && u.brand === brand.name)).toBe(true);
+  });
+});
+
+describe('产品覆盖矩阵：搜索', () => {
+  const m = buildCoverageMatrix({ regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows, industry: '' });
+
+  it('大小写 / 空格不同的查询命中型号行并带出祖先', () => {
+    const anyModel = m.rows.flatMap((b) => b.children.flatMap((s) => s.children)).find((mo) => /\s/.test(mo.name));
+    if (!anyModel) return;
+    const brand = m.rows.find((b) => b.children.some((s) => s.children.includes(anyModel)))!;
+    const q = anyModel.name.toUpperCase().replace(/\s+/g, '  ');
+    const hits = searchCoverage(m, q);
+    expect(hits.has(anyModel.key)).toBe(true);
+    expect(hits.has(brand.key)).toBe(true);
+    // 空查询 = 不过滤
+    expect(searchCoverage(m, '').size).toBe(0);
   });
 });

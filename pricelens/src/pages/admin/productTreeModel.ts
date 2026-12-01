@@ -1,9 +1,12 @@
 // ============================================================
 // 数据管理台 · 产品树模型（B1，纯函数，可单测）。
-// 层级：国家 → 产业 → 品牌 → 系列 → 型号 → 配置（型号无配置时型号即叶子）。
-// 每个节点两项计数：
+// 旧产品树（buildProductTree，供回归与既有单测）：国家 → 产业 → 品牌 → 系列 → 型号 → 配置
+// （型号无配置时型号即叶子）。每个节点两项计数：
 //  · 价格行数 = 价格主表行数（事实行与主表 1:1，取数据包事实行计数，按 SKU → 产品属性归位）；
 //  · 监控链接数 = 链接运营表该节点下「链接1–链接12」非空单元格个数。
+// 2026-12-02 起页面改用「产品覆盖矩阵」（buildCoverageMatrix / coverageDetail / searchCoverage，
+// 见文件尾部）：行 = 品牌（可展开系列 → 型号）、列 = 国家（中文名），点格子直接出明细，
+// 不再逐层点开。两套共用同一数据口径。
 // 节点过滤条件（NodeFilter）对两张表用同一口径；单测保证「节点链接数 = 对链接运营表按同一过滤直接计数」。
 // 通用规则：不按具体型号 / 品牌 / 国家分支；国家顺序 = 国家默认平台表行序（dimRegion.sort）。
 // ============================================================
@@ -203,3 +206,245 @@ export function nodeLinkItems(tree: ProductTree, f: NodeFilter): LinkItem[] {
 }
 
 export const TREE_KEY_SEP = SEP;
+
+// ============================================================
+// 产品覆盖矩阵（2026-12-02 重做，替代逐层树）：行 = 品牌（可展开 系列 → 型号），
+// 列 = 国家（中文名，按国家默认平台表顺序）；格子 = 该行在该国有价格数据的计数
+// （品牌 / 系列行 = 型号数，型号行 = 配置数），空 = 留空。点格子 → 明细（型号 × 配置：
+// 在采平台、监控链接、价格行数、最近有价周）。纯函数、可单测；通用规则不按品牌 / 国家分支。
+// ============================================================
+
+/** 覆盖页产业段（与产品树一致：手机 / 平板 / 穿戴 / 音频 / IoT / PC；'' = 全部） */
+export const COVERAGE_INDUSTRIES = ['', '手机', '平板', '穿戴', '音频', 'IoT', 'PC'] as const;
+
+/** 一个「型号 × 配置」在一个国家的事实（价格行 + 链接） */
+export interface CoverageUnitCell {
+  priceRows: number;
+  platforms: string[];
+  latestWeek: string;
+  links: { platform: string; url: string }[];
+}
+
+/** 明细单元：型号 × 配置（该国） */
+export interface CoverageUnit {
+  brand: string;
+  series: string;
+  model: string;
+  /** configKeyOf（cat1 / cat2 / cat3 以「 / 」连接）；型号无配置 = '' */
+  config: string;
+  /** 是否我司品牌（产品树「是否我司 = 是」，通用规则不写品牌名） */
+  own: boolean;
+  cells: Map<string, CoverageUnitCell>;
+}
+
+export interface CoverageCell {
+  /** 品牌 / 系列行 = 有价型号数；型号行恒 1 */
+  models: number;
+  /** 型号行 = 有价配置数 */
+  configs: number;
+  priceRows: number;
+  links: number;
+}
+
+export interface CoverageRow {
+  key: string;
+  level: '品牌' | '系列' | '型号';
+  name: string;
+  own: boolean;
+  cells: Map<string, CoverageCell>;
+  children: CoverageRow[];
+}
+
+export interface CoverageMatrix {
+  /** 列：启用国家（默认平台表序），含中文名 */
+  countries: { code: string; name: string }[];
+  rows: CoverageRow[];
+  units: CoverageUnit[];
+}
+
+/** 覆盖矩阵（industry = 中文产业名，'' = 全部；行品牌我司置顶，其余按名称自然序） */
+export function buildCoverageMatrix(input: {
+  regions: DimRegion[];
+  products: DimProduct[];
+  channels: DimChannel[];
+  facts: FactPriceWeekly[];
+  linkRows: TableRow[];
+  industry: string;
+}): CoverageMatrix {
+  const productBy = new Map(input.products.map((p) => [p.sku_id, p]));
+  const platformBy = new Map(input.channels.map((c) => [c.channel_id, c.platform]));
+  const ownBrands = new Set(input.products.filter((p) => p.is_own).map((p) => p.brand));
+
+  // 型号 × 配置 单元（只收有价或链接的）
+  const unitKeyOf = (brand: string, series: string, model: string, config: string): string => [brand, series, model, config].join(SEP);
+  const units = new Map<string, CoverageUnit>();
+  const unitOf = (brand: string, series: string, model: string, config: string, own: boolean): CoverageUnit => {
+    const k = unitKeyOf(brand, series, model, config);
+    let u = units.get(k);
+    if (!u) {
+      u = { brand, series, model, config, own, cells: new Map() };
+      units.set(k, u);
+    }
+    return u;
+  };
+  const cellOf = (u: CoverageUnit, cc: string): CoverageUnitCell => {
+    let c = u.cells.get(cc);
+    if (!c) {
+      c = { priceRows: 0, platforms: [], latestWeek: '', links: [] };
+      u.cells.set(cc, c);
+    }
+    return c;
+  };
+
+  for (const f of input.facts) {
+    const p = productBy.get(f.sku_id);
+    if (!p) continue;
+    const industryLabel = INDUSTRY_LABELS[p.industry] ?? p.industry;
+    if (input.industry && industryLabel !== input.industry) continue;
+    const platform = platformBy.get(f.channel_id) ?? '';
+    const u = unitOf(p.brand, p.series, p.model_name, configKeyOf([p.cat1, p.cat2, p.cat3]), ownBrands.has(p.brand));
+    const c = cellOf(u, f.country_code);
+    c.priceRows += 1;
+    if (platform && !c.platforms.includes(platform)) c.platforms.push(platform);
+    if (f.price_local != null && f.week_id > c.latestWeek) c.latestWeek = f.week_id;
+  }
+
+  for (const r of input.linkRows) {
+    if (input.industry && (r['产业'] ?? '') !== input.industry) continue;
+    const cc = r['国家'] ?? '';
+    const path = linkPathOf(r);
+    for (const col of LINK_COLS) {
+      const url = (r[col] ?? '').trim();
+      if (!url) continue;
+      // 不去重：链接数口径 = 链接运营表「链接1–12」非空单元格数（与旧产品树一致）
+      const u = unitOf(path[2], path[3], path[4], path[5], ownBrands.has(path[2]));
+      cellOf(u, cc).links.push({ platform: r['平台'] ?? '', url });
+    }
+  }
+
+  // 行树：品牌 → 系列 → 型号；格子自单元聚合（models = 有价型号数，configs = 有价配置数）
+  const agg = (): { models: Set<string>; configs: Set<string>; priceRows: number; links: number } => ({
+    models: new Set(),
+    configs: new Set(),
+    priceRows: 0,
+    links: 0,
+  });
+  const brandAgg = new Map<string, Map<string, ReturnType<typeof agg>>>();
+  const seriesAgg = new Map<string, Map<string, ReturnType<typeof agg>>>();
+  const modelAgg = new Map<string, Map<string, ReturnType<typeof agg>>>();
+  const add = (store: Map<string, Map<string, ReturnType<typeof agg>>>, key: string, cc: string, modelKey: string | null, configKey: string | null, priceRows: number, links: number): void => {
+    let perCc = store.get(key);
+    if (!perCc) store.set(key, (perCc = new Map()));
+    let a = perCc.get(cc);
+    if (!a) perCc.set(cc, (a = agg()));
+    a.priceRows += priceRows;
+    a.links += links;
+    if (modelKey) a.models.add(modelKey);
+    if (configKey) a.configs.add(configKey);
+  };
+  for (const u of units.values()) {
+    for (const [cc, c] of u.cells) {
+      const modelKey = [u.brand, u.series, u.model].join(SEP);
+      const cfgKey = u.config || '—';
+      const links = c.links.length;
+      if (c.priceRows > 0) {
+        // 型号 / 配置计数只看有价格数据的；链接数按全部归位单元格（与旧产品树口径一致）
+        add(brandAgg, u.brand, cc, modelKey, null, c.priceRows, links);
+        add(seriesAgg, [u.brand, u.series].join(SEP), cc, modelKey, null, c.priceRows, links);
+        add(modelAgg, modelKey, cc, u.model, cfgKey, c.priceRows, links);
+      } else if (links > 0) {
+        // 只有链接、没有价格的产品：链接计入格子链接数，但不占型号 / 配置计数
+        add(brandAgg, u.brand, cc, null, null, 0, links);
+        add(seriesAgg, [u.brand, u.series].join(SEP), cc, null, null, 0, links);
+        add(modelAgg, modelKey, cc, null, null, 0, links);
+      }
+    }
+  }
+  const cellsOf = (store: Map<string, Map<string, ReturnType<typeof agg>>>, key: string): Map<string, CoverageCell> => {
+    const out = new Map<string, CoverageCell>();
+    for (const [cc, a] of store.get(key) ?? []) out.set(cc, { models: a.models.size, configs: a.configs.size, priceRows: a.priceRows, links: a.links });
+    return out;
+  };
+
+  const seriesByBrand = new Map<string, Set<string>>();
+  const modelsBySeries = new Map<string, Set<string>>();
+  const modelOwn = new Map<string, boolean>();
+  for (const u of units.values()) {
+    let s = seriesByBrand.get(u.brand);
+    if (!s) seriesByBrand.set(u.brand, (s = new Set()));
+    s.add(u.series);
+    const sk = [u.brand, u.series].join(SEP);
+    let m = modelsBySeries.get(sk);
+    if (!m) modelsBySeries.set(sk, (m = new Set()));
+    m.add(u.model);
+    modelOwn.set([u.brand, u.series, u.model].join(SEP), u.own);
+  }
+
+  const rows: CoverageRow[] = [...seriesByBrand.keys()]
+    .sort((a, b) => Number(ownBrands.has(b)) - Number(ownBrands.has(a)) || a.localeCompare(b, 'en', { numeric: true }))
+    .map((brand) => ({
+      key: brand,
+      level: '品牌' as const,
+      name: brand,
+      own: ownBrands.has(brand),
+      cells: cellsOf(brandAgg, brand),
+      children: [...(seriesByBrand.get(brand) ?? [])].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map((series) => {
+        const sk = [brand, series].join(SEP);
+        return {
+          key: sk,
+          level: '系列' as const,
+          name: series,
+          own: ownBrands.has(brand),
+          cells: cellsOf(seriesAgg, sk),
+          children: [...(modelsBySeries.get(sk) ?? [])].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map((model) => {
+            const mk = [brand, series, model].join(SEP);
+            return { key: mk, level: '型号' as const, name: model, own: modelOwn.get(mk) ?? false, cells: cellsOf(modelAgg, mk), children: [] as CoverageRow[] };
+          }),
+        };
+      }),
+    }));
+
+  const countries = [...input.regions]
+    .filter((r) => r.enabled)
+    .sort((a, b) => a.sort - b.sort)
+    .map((r) => ({ code: r.country_code, name: r.country_name }));
+  return { countries, rows, units: [...units.values()] };
+}
+
+/** 按 key 找行（品牌 / 系列 / 型号） */
+export function findCoverageRow(rows: readonly CoverageRow[], key: string): CoverageRow | null {
+  for (const r of rows) {
+    if (r.key === key) return r;
+    const hit = findCoverageRow(r.children, key);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** 点格子后的明细（该行范围 × 国家）：型号 × 配置，含价格事实与链接；有价或有链接都列出 */
+export function coverageDetail(matrix: CoverageMatrix, rowKey: string, country: string): CoverageUnit[] {
+  const prefix = rowKey === '' ? '' : `${rowKey}${SEP}`;
+  return matrix.units
+    .filter((u) => `${u.brand}${SEP}${u.series}${SEP}${u.model}${SEP}`.startsWith(prefix) && u.cells.has(country))
+    .sort((a, b) => a.model.localeCompare(b.model, 'en', { numeric: true }) || a.config.localeCompare(b.config, 'en', { numeric: true }));
+}
+
+/** 覆盖矩阵搜索（型号 nk 模糊）：命中型号行 key + 需要展开 / 显示的祖先 key 集合 */
+export function searchCoverage(matrix: CoverageMatrix, query: string, limit = 300): Set<string> {
+  const q = nk(query);
+  const out = new Set<string>();
+  if (!q) return out;
+  let n = 0;
+  for (const brand of matrix.rows) {
+    for (const series of brand.children) {
+      for (const model of series.children) {
+        if (!nk(model.name).includes(q)) continue;
+        out.add(brand.key);
+        out.add(series.key);
+        out.add(model.key);
+        if (++n >= limit) return out;
+      }
+    }
+  }
+  return out;
+}

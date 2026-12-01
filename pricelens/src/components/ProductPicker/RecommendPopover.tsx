@@ -7,10 +7,11 @@
 // 2026-12-01 深夜第四轮 Eason：①字号缩小（行 11 号、价差下拉同字号）；②「价差」居右；③价格相近列全部品牌、
 // 可往下滚；④两段都能一键全选（段头勾选框）；⑤编辑态下已在组内的行只是打勾、可以取消（不再置灰）——
 // 取消 = 从草稿移除。
+// 2026-12-02 Eason 第五轮：图标换星标；段头勾选框与行内勾选框左缘对齐；数字区降噪（细竖线分隔、价差按方向着色）。
 // ============================================================
 import { useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Checkbox, Dropdown, Tooltip } from 'antd';
-import { CloseOutlined, DownOutlined, EditOutlined, ThunderboltFilled } from '@ant-design/icons';
+import { CloseOutlined, DownOutlined, EditOutlined, StarFilled } from '@ant-design/icons';
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
 import { color, font, formatPrice, radius, selectAccent, shadow } from '../../theme/tokens';
@@ -96,11 +97,14 @@ export default function RecommendPopover({
         <Tooltip title={`${brandLabelOf(brand)} ${modelNameOf(sel.modelId)} ${configTextOf(sel.romram)}`} mouseEnterDelay={0.5}>
           <span className="lpl-ellipsis" data-testid="recommend-name" data-full-name={modelNameOf(sel.modelId)} style={{ flex: '1 1 auto', minWidth: 0, fontSize: FS }}>{displayNameOf(modelNameOf(sel.modelId), siblingsOf(sel))}</span>
         </Tooltip>
-        <span className="tnum" style={{ ...NUM, width: 44, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: color.mute }}>
+        {/* 数字区（Eason 2026-12-02：价格和价差这块太多数字很乱）：名称与数字之间一条细竖线分开；价格用 mute、价差按方向着色
+            （比主品贵 = 红、便宜 = 蓝、±0.5% 内 = 中性加粗），两列定宽右对齐 */}
+        <span aria-hidden style={{ width: 1, height: 16, background: color.hairline, flexShrink: 0, marginRight: 2 }} />
+        <span className="tnum" style={{ ...NUM, width: 48, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: color.mute }}>
           {price ? formatPrice(Math.round(price.usd), currency) : formatPrice(Math.round(byGroup.get(key)?.price.usd ?? 0) || null, currency)}
         </span>
         <Tooltip title={pct == null ? undefined : `Δ$ ${price ? formatPrice(Math.round(Math.abs(price.delta)), currency) : ''} · 基准 ${formatPrice(Math.round(mainUsd ?? 0), currency)}`}>
-          <span className="tnum" data-testid="recommend-delta" style={{ ...NUM, width: 48, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: color.body, fontWeight: pct != null && Math.abs(pct) <= 0.05 ? 600 : 400 }}>
+          <span className="tnum" data-testid="recommend-delta" style={{ ...NUM, width: 52, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: pct == null ? color.hairlineStrong : Math.abs(pct) <= 0.005 ? color.ink : pct > 0 ? color.error : color.link, fontWeight: pct != null && Math.abs(pct) <= 0.005 ? 600 : 500 }}>
             {pct == null ? '—' : pctText(pct)}
           </span>
         </Tooltip>
@@ -113,7 +117,7 @@ export default function RecommendPopover({
     const all = keys.length > 0 && keys.every(isChecked);
     const some = keys.some(isChecked);
     return (
-      <div style={{ height: G.recSecH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 10px 0 14px`, marginTop: 4 }}>
+      <div style={{ height: G.recSecH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 10px 0 ${G.rowPadX}px`, marginTop: 4 }}>
         <Checkbox
           aria-label={selectAllLabel}
           checked={all}
@@ -149,7 +153,7 @@ export default function RecommendPopover({
       }}
     >
       <div style={{ height: 32, display: 'flex', alignItems: 'center', gap: 8, padding: `0 8px 0 14px`, borderBottom: `1px solid ${color.hairline}` }} className="tnum">
-        <ThunderboltFilled aria-hidden style={{ fontSize: 12, color: selectAccent, flexShrink: 0 }} />
+        <StarFilled aria-hidden style={{ fontSize: 12, color: selectAccent, flexShrink: 0 }} />
         <span style={{ fontSize: 12, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap', flexShrink: 0 }}>推荐竞品</span>
         <button type="button" aria-label="关闭推荐" className="lpl-pk-ghost" onClick={onClose} style={{ marginLeft: 'auto', width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 }}>
           <CloseOutlined aria-hidden style={{ fontSize: 11 }} />
@@ -169,7 +173,7 @@ export default function RecommendPopover({
         ) : recs.matrix.map((sel) => row(sel, null, selKey(sel)))}
         <div style={{ borderTop: `1px solid ${color.hairline}`, marginTop: 4 }} />
         {/* 价格相近段头：标题居左、「价差」贴右 */}
-        <div style={{ height: G.recSecH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 10px 0 14px` }}>
+        <div style={{ height: G.recSecH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 10px 0 ${G.rowPadX}px` }}>
           <Checkbox
             aria-label="全选价格相近"
             checked={recs.price.length > 0 && recs.price.every((c) => isChecked(c.key))}

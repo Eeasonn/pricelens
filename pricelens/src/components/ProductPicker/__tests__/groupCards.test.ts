@@ -20,13 +20,15 @@ const modelOf = (brandIdx: number, modelIdx: number): { modelId: string; romram:
 };
 
 describe('listCardsOf', () => {
-  it('产品组：每组一张卡，组名 = 主品名，行 = 主品（isMain）+ 竞品', () => {
+  it('产品组：每组一张卡，左上角 = 序号，行 = 主品（isMain）+ 竞品', () => {
     const a = modelOf(0, 0);
     const b = modelOf(1, 0);
     const mains = [card('g1', sel(a.modelId, a.romram), [sel(b.modelId, b.romram)]), card('g2', sel(b.modelId, b.romram), [sel(a.modelId, a.romram)])];
     const cards = listCardsOf(mains, 'compare', { industry: 'phone', countryCode: 'RU', brandOrder: [] });
     expect(cards.map((c) => c.key)).toEqual(['g1', 'g2']);
-    expect(cards[0].title).toBe(modelNameOf(a.modelId));
+    // 2026-12-02 Eason：卡左上角不写产品名（与标题行重复），改成序号 1 / 2；无障碍名仍是主品名
+    expect(cards.map((c) => c.title)).toEqual(['1', '2']);
+    expect(cards[0].ariaLabel).toBe(modelNameOf(a.modelId));
     expect(cards[0].rows.map((r) => r.isMain)).toEqual([true, false]);
     expect(cards[0].card?.id).toBe('g1');
     expect(cardUnitOf('compare')).toBe('组');

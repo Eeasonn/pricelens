@@ -122,7 +122,7 @@ const ZONE_PILL_DOT_W = 8;
 const ZONE_PILL_GAP = 4;
 /** 药丸横向 chrome：左右内边距 + 描边 + 品牌色点 + 色点到文字的 gap（32），再加
  *  量带归属药丸每侧多出的 1px 内边距（2）——同一条名称带要同时装下两种药丸 */
-const ZONE_PILL_CHROME_W = 34;
+const ZONE_PILL_CHROME_W = 30; // 2026-12-02：药丸左右内边距 8→6（Chart.NAME_PILL_BOX 同步）
 /** canvas 量宽与浏览器排版之间的亚像素余量（每个文字段 1px）：估宽宁可偏宽，不可偏窄 */
 const ZONE_TEXT_SAFETY = 1;
 /** 带内左右各留 4（buildLabelPlan：盒宽 = 带宽 − 8） */

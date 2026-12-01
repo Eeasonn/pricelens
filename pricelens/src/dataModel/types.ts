@@ -165,6 +165,9 @@ export interface FactPriceWeekly {
   crawl_status: 'ok';
   /** 价格主表行ID（P + 7 位）；管理台明细与事实行对号用 */
   row_id?: string;
+  /** 采信版本（价格主表「采信」= 是，2026-12-02 待办 61）：同 SKU 同周候选里有采信行时，
+   *  前台取价只在采信行里取最低；缺省 / false = 未采信（旧数据包没有 tr 列 = 全部未采信）。 */
+  trusted?: boolean;
 }
 
 // ---------------- 真实销量（PSI 周表，2026-11-17 Eason 契约） ----------------

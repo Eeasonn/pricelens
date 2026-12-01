@@ -53,6 +53,8 @@ vi.mock('../../../state/FiltersContext', async (importOriginal) => {
 });
 
 vi.mock('../Chart', () => ({
+  // 2026-12-02：页面层从 Chart 导入列顶悬停带高度（桩里补上，保持真实公式）
+  tipTopBandHeightOf: (rows: number) => 44 + 18 * Math.max(1, rows),
   default: (p: Record<string, unknown>) => {
     harness.chartProps.push(p);
     return null;

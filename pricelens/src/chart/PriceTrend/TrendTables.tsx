@@ -12,8 +12,12 @@
 // 首屏可见数据列 +1。
 // ============================================================
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Button, Tooltip } from 'antd';
-import { DownloadOutlined, ExportOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import { Button, ConfigProvider, Select, Tooltip } from 'antd';
+import { DownloadOutlined, ExportOutlined, QuestionCircleOutlined, ToolOutlined } from '@ant-design/icons';
+import { filterBarTheme } from '../../components/FilterBar';
+import { canAccessAdmin } from '../../access/role';
+import { INDUSTRY_LABELS } from '../../dataModel/scope';
+import { getCurrentCountry } from '../../state/currentScope';
 import BrandDot, { fullModelName } from '../../components/BrandMark';
 import { configTextOf } from '../../components/ProductCascader/tree';
 import { dimProduct } from '../../data';
@@ -24,7 +28,6 @@ import { useNarrowViewport } from '../../state/useNarrowViewport';
 import { curCodeOf, diffPct, moneyPlain } from './helpers';
 import { dedupeSpecText } from './chartModel';
 import { downloadXlsx, type XlsxCell } from '../../dataModel/xlsx';
-import { getCurrentCountry } from '../../state/currentScope';
 import {
   baseKeyOf,
   bucketDateText,
@@ -130,6 +133,10 @@ export default function TrendTables(props: {
   detailCaption?: string;
   /** 价差基准列的表头名（缺省「主分析产品」；分列视图的临时基准传「价差基准」） */
   baseCaption?: string;
+  /** 每个页签可以自己切换价差基准（2026-12-02 Eason：分列价格明细每个页签都能切不同的基准）；
+   *  值 = 该页签的 mainKey（系列 key），改了通过 onBaselineChange 上报 */
+  baselineEditable?: boolean;
+  onBaselineChange?: (groupId: string, seriesKey: string | null) => void;
 }) {
   const { groups, buckets, currency, granularity } = props;
   const title = props.title ?? '价差与明细';
@@ -307,6 +314,21 @@ export default function TrendTables(props: {
         {/* minWidth 0 + overflow hidden：窄屏产品列收窄（168px）后名称省略、不外溢破格 */}
         <div style={{ minWidth: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: 4 }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+            {withLink && canFix && (
+              // 2026-12-02：明细区每个产品名后一枚悬停才出现的小扳手 → 管理台价格明细（已预设该产品）
+              <a
+                href={adminHref(s)}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`到数据管理处理 ${name} 的价格数据`}
+                title="到数据管理确认 / 修复这个产品的价格数据"
+                className="tt-fix-link"
+                data-testid="detail-fix-product"
+                style={{ fontSize: 10, color: color.mute, flexShrink: 0, opacity: 0, transition: 'opacity 120ms ease' }}
+              >
+                <ToolOutlined aria-hidden />
+              </a>
+            )}
             {withLink && prodUrl ? (
               // 整名链接（2026-11-01 晚反馈定稿）：只在核心信息明细区；外链小图标
               // 退役（整名即命中区），悬停变蓝下划线
@@ -365,6 +387,58 @@ export default function TrendTables(props: {
       {text}
     </div>
   );
+
+  /** 页签的价差基准切换（分列价格明细）：无基准 + 本组在图上的全部产品；值 = 本组 mainKey */
+  const baselinePicker = (b: Block): JSX.Element | null => {
+    if (!props.baselineEditable || !props.onBaselineChange) return null;
+    const current = baseKeyOf(b.g);
+    const options = [
+      { value: '__none__', label: '无（只看价格）' },
+      ...b.g.series.map((s) => {
+        const sp = b.specByKey.get(s.key);
+        const name = sp ? fullModelName(s.brand, sp.modelName) : dedupeSpecText(s.label);
+        return { value: s.key, label: [name, configCellText(sp?.romram, s.skuIds)].filter(Boolean).join(' ') };
+      }),
+    ];
+    return (
+      <ConfigProvider theme={filterBarTheme}>
+        <span data-testid="detail-baseline" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <span style={{ fontSize: 12, color: color.mute }}>价差基准</span>
+          <Select
+            size="small"
+            aria-label={`价差基准 ${groupTitle(b)}`}
+            value={current ?? '__none__'}
+            options={options}
+            popupMatchSelectWidth={false}
+            showSearch
+            optionFilterProp="label"
+            onChange={(v) => props.onBaselineChange!(b.g.id, v === '__none__' ? null : String(v))}
+            style={{ width: 220 }}
+          />
+        </span>
+      </ConfigProvider>
+    );
+  };
+
+  /** 前台 → 管理台「价格明细」的入口（2026-12-02 Eason：发现数据点异常时能简单跳过去确认修复，不喧宾夺主）：
+   *  只对管理员显示；参数 cc / industry / brand / model 由管理台合并页预设筛选 */
+  const adminHref = (s?: Series): string => {
+    const sp = s ? specByKeyOf(s) : null;
+    const params = new URLSearchParams({ p: 'config', s: 'price', cc: getCurrentCountry() });
+    if (s) {
+      params.set('industry', industryOf(s));
+      params.set('brand', s.brand);
+      if (sp?.modelName) params.set('model', sp.modelName);
+    }
+    return `?${params.toString()}`;
+  };
+  const specByKeyOf = (s: Series): Spec | undefined => viewBlocks.find((b) => b.g.series.includes(s))?.specByKey.get(s.key);
+  /** 产业中文名（价格主表的「产业」列写中文） */
+  const industryOf = (s: Series): string => {
+    const ind = dimProduct.find((p) => p.model_id === s.key.split('__')[0])?.industry;
+    return ind ? INDUSTRY_LABELS[ind] ?? ind : '';
+  };
+  const canFix = canAccessAdmin();
 
   /** 整行区块（组头 / 区块标题）：外层整行占位（阻断自动排布补位，底色/分隔线满行），
    *  内层内容盒钉在左缘、横向滚动始终可见。ARIA：外层 = row、内层 = 跨全列的列头 */
@@ -614,6 +688,14 @@ export default function TrendTables(props: {
               {exported ? '已导出' : '导出 Excel'}
             </Button>
           </Tooltip>
+          {canFix && (
+            <Tooltip title="数据有疑点？到数据管理的价格明细里确认、修复">
+              <a href={adminHref()} target="_blank" rel="noopener noreferrer" data-testid="detail-go-fix" style={{ fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}>
+                去处理
+              </a>
+            </Tooltip>
+          )}
+          {active && viewBlocks.length < 2 && baselinePicker(active)}
         </span>
       </div>
 
@@ -651,6 +733,7 @@ export default function TrendTables(props: {
               </button>
             );
           })}
+          {active && baselinePicker(active) && <span style={{ marginLeft: 'auto', paddingBottom: 6 }}>{baselinePicker(active)}</span>}
         </div>
       )}
 
@@ -669,6 +752,8 @@ export default function TrendTables(props: {
       </div>
       <style>{`
         .tt-prod-link:hover { text-decoration: underline; }
+        [role="rowheader"]:hover .tt-fix-link, .tt-fix-link:focus-visible { opacity: 1; }
+        @media (hover: none) { .tt-fix-link { opacity: 1; } }
       `}</style>
     </div>
   );

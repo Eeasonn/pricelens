@@ -83,6 +83,8 @@ import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
 
 export const COLUMNS_DASH_PATTERNS: readonly (readonly number[])[] = [[]];
+/** 没有逐列基准时的空表（模块级常量：引用稳定，否则每次渲染都是新对象 → 明细组重算 → 上报 → 父组件重渲染的死循环） */
+const EMPTY_BASELINE_BY_GROUP: Record<string, string | null> = {};
 
 /** 分列不再用线型区分产品；保留旧调用方的统一实线出口。 */
 export function dashPatternAt(_i: number): number[] | undefined {
@@ -436,12 +438,15 @@ export default function ColumnsView(props: {
   const panelGridTop = (yAxisVisible ? Y_AXIS_TOP_BAND : 8) + PANE_HEAD_H;
   // 名称带宽：合并 / 全部品牌图统一取全局最长名（各图等宽，名称完整）
   // 2026-11-28（Eason「显示全名」）：带宽 / 降级 / 折行走 nameZonePlan，名称按药丸真实字体量宽。
+  // 2026-12-02（Eason：侧边小药丸别占那么大空间）：按品牌 / 系列分图时整列同品牌，药丸不显示品牌名，
+  // 算带宽时也不算品牌词（Chart 内部 hidePillBrand 同一口径）
+  const hidePillBrand = props.groupBy === 'brand' || props.groupBy === 'series';
   const nameZoneW = useMemo(() => {
     const widthOf = (list: Series[], plotH: number, cap?: number): number => {
       // 生命周期第二行只在季粒度渲染（与 PriceTrend.nameZoneW 同口径）
       const quarter = state.granularity === 'quarter';
       return nameZonePlan(
-        list.map((s) => seriesPillMetaOf(s)),
+        list.map((s) => { const meta = seriesPillMetaOf(s); return hidePillBrand && meta.brandWord ? { ...meta, brandWord: null } : meta; }),
         plotH,
         (i) => quarter && lifecycleDeltaOf(list[i].skuIds) != null,
         cap,
@@ -449,7 +454,7 @@ export default function ColumnsView(props: {
     };
     const w = Math.max(0, ...panelViews.map((p) => widthOf(p.vis, scales[p.key]?.plotHeight ?? Number.POSITIVE_INFINITY)));
     return w;
-  }, [panelViews, scales, state.granularity]);
+  }, [panelViews, scales, state.granularity, hidePillBrand]);
   const tickTexts = useMemo(() => {
     // 共享 Y 轴 = 全图同一份刻度文案；独立 Y 轴 = 各图自己的（共享轴列不出）
     if (placementScale) return axisTickTextsOf(placementScale);
@@ -520,6 +525,16 @@ export default function ColumnsView(props: {
     const owner = panelViews.find((p) => p.all.some((x) => seriesKeyMatches(x.key, key))) ?? null;
     return owner ? { key, groupKey: owner.key, sel } : null;
   }, [baselineKey, sels, panelViews]);
+  // 每列自己的价差基准（2026-12-02 Eason：分列价格明细每个页签可切不同基准）：列组 key → 系列 key；
+  // 没记录的列回落到全局 baselineKey（且该基准在这一列）；记录为 null 的列 = 无基准；系列不在该列 = 当 null
+  const baselineByGroup = columns.baselineByGroup ?? EMPTY_BASELINE_BY_GROUP;
+  const baselineKeyOfPanel = useCallback((p: { key: string; series: Series[] }): string | null => {
+    if (Object.prototype.hasOwnProperty.call(baselineByGroup, p.key)) {
+      const k = baselineByGroup[p.key];
+      return k && p.series.some((x) => seriesKeyMatches(x.key, k)) ? k : null;
+    }
+    return baseline && baseline.groupKey === p.key ? baseline.key : null;
+  }, [baselineByGroup, baseline]);
   const baselineOptions = useMemo(
     () =>
       groups.map((g) => ({
@@ -539,13 +554,13 @@ export default function ColumnsView(props: {
   const tableGroups: TableGroup[] = useMemo(
     () =>
       sharedSlice.map((p, i) => {
-        const base = baseline && baseline.groupKey === p.key ? baseline.key : null;
+        const base = baselineKeyOfPanel(p);
         const series = base
           ? [...p.vis].sort((a, b) => (seriesKeyMatches(a.key, base) ? -1 : seriesKeyMatches(b.key, base) ? 1 : 0))
           : p.vis;
         return { id: `columns-${p.key}`, ordinal: i + 1, mainKey: base, series, label: p.label };
       }),
-    [sharedSlice, baseline],
+    [sharedSlice, baselineKeyOfPanel],
   );
   const tableBuckets = useMemo<DetailBucket[]>(
     () =>
@@ -724,7 +739,7 @@ export default function ColumnsView(props: {
                   const scale = scales[p.key];
                   const pw = p.win;
                   const ownBrush = brushInWindow(brushRange, pw[0], pw[1]);
-                  const baselineHere = baseline && baseline.groupKey === p.key ? baseline.key : null;
+                  const baselineHere = baselineKeyOfPanel(p);
                   const hoverHere = hoverKey != null && p.all.some((x) => x.key === hoverKey) ? hoverKey : null;
                   return (
                     <div
@@ -776,7 +791,7 @@ export default function ColumnsView(props: {
                         );
                       })() : (<>
                       <Chart
-                        hidePillBrand={props.groupBy === 'brand'}
+                        hidePillBrand={hidePillBrand}
                         // 列顶固定悬停卡（2026-12-01 深夜 Eason 58-A）：每列一张卡钉在该列顶部、不跟鼠标；各列按最大系列数
                         // 统一带高，绘图区顶边对齐；三张卡永远不重叠
                         tipBand="top"

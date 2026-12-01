@@ -616,13 +616,13 @@ button.lpl-map-card:hover {
 
 
 /* ============================================================
-   数据管理台（2026-12-01 B）：紧凑表格（行高 32）、未保存行左侧细蓝条、错误行左侧红条、
-   导入校验结果 160ms 淡入（减少动态效果时不做）。
+   数据管理台（2026-12-02 风格整改，Eason）：紧凑表格行高 28（与主界面表格/看板行高一致）、
+   未保存行左侧细蓝条、错误行左侧红条、导入校验结果 160ms 淡入（减少动态效果时不做）。
    ============================================================ */
 .lpl-admin-table .ant-table-tbody > tr > td {
   padding-top: 4px !important;
   padding-bottom: 4px !important;
-  height: 32px;
+  height: 28px;
 }
 .lpl-admin-table .ant-table-thead > tr > th {
   color: #737373;

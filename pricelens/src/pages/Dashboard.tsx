@@ -13,7 +13,7 @@ import { useSlotUi } from '../components/ProductPicker/slotUi';
  *  横向分图按真实宽度自适应 1–3 列，其余图表保留既有局部横向滚动。
  *  图下明细与主图共用可见时间窗口和产品系列。 */
 export default function Dashboard() {
-  const { state } = useFilters();
+  const { state, actions } = useFilters();
   const { mergeView } = useSlotUi();
   const columnsMode = state.viewMode === 'columns' && !mergeView;
   const horizontalSlots = !mergeView && ((state.viewMode === 'compare' && state.mains.length >= 2) || (columnsMode && state.columns.groupBy === 'brand'));
@@ -85,7 +85,16 @@ export default function Dashboard() {
               granularity={state.granularity}
               // 分列视图：图下是「分列价格明细」——按列组分组；价差区只在用户显式选了
               // 临时基准后出现，基准列头如实写「价差基准」（无默认主品）
-              {...(columnsMode ? { title: '分列价格明细', detailCaption: '分列价格明细', baseCaption: '价差基准' } : {})}
+              {...(columnsMode
+                ? {
+                    title: '分列价格明细', detailCaption: '分列价格明细', baseCaption: '价差基准',
+                    // 2026-12-02 Eason：每个页签都能切自己的价差基准（写进 columns.baselineByGroup，图上价差列 / 量尺同步跟）
+                    baselineEditable: true,
+                    onBaselineChange: (gid: string, seriesKey: string | null) =>
+                      // 明细组的 id = `columns-<列组 key>`（ColumnsView.tableGroups），逐列基准按列组 key 记
+                      actions.setColumns({ baselineByGroup: { ...(state.columns.baselineByGroup ?? {}), [gid.replace(/^columns-/, '')]: seriesKey } }),
+                  }
+                : {})}
             />
           </section>
         )}

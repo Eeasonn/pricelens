@@ -1,5 +1,5 @@
 // ============================================================
-// 多选添加产品组 · 左侧「已勾主品」小框列（2026-12-01 深夜 Eason 规则 3 + 第四轮「左侧应该有一个个小框，
+// 多选添加产品组 · 右侧「已勾主品」小框列（2026-12-02 起在右侧、占大头）（2026-12-01 深夜 Eason 规则 3 + 第四轮「左侧应该有一个个小框，
 // 展示产品及其默认的竞品配置，并用圆角框框起来」）：每个已勾主品一个圆角小框 = 主品行 + 将带出的竞品行。
 // 竞品来源：存过的模板里有同主品的组 → 按模板（与矩阵冲突以模板为主）；否则按对标矩阵；都没有 → 「暂无竞品配置」
 // + 一个按钮「按价格相近」（该主品改用价格相近的前 3 个品牌）+ 管理台「配置对标」入口。
@@ -41,11 +41,8 @@ export default function MultiTrail({ pendingMains, compsOf, currency, onPriceFal
     );
   };
   return (
-    <div data-testid="multi-trail" className="lpl-tier-scroll" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 4, overflowY: 'auto' }}>
-      <div style={{ minHeight: 24, display: 'flex', alignItems: 'center', padding: '0 8px', fontSize: 11, color: color.mute }}>
-        勾选主品后自动带出竞品：有存过的模板按模板，否则按对标矩阵
-      </div>
-      {pendingMains.length === 0 && <div style={{ padding: '4px 8px', fontSize: 12, color: color.mute }}>还没有勾选主品</div>}
+    <div data-testid="multi-trail" className="lpl-tier-scroll" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 6, overflowY: 'auto', alignContent: 'flex-start' }}>
+      {/* 说明性文字已删（Eason 2026-12-02）；没勾主品时这一栏就空着 */}
       {pendingMains.map((sel) => {
         const { comps } = compsOf(sel);
         return (

@@ -389,7 +389,7 @@ const TIP_BOX_H = 84;
 /** 列顶固定悬停带的基础高（卡头 18 + 表头 13 + 上下内边距 13；每行 20 另计）。
  *  分列视图的共享 Y 轴列要用同一份数字下移刻度，故导出 */
 export const TIP_TOP_BASE = 44;
-export const TIP_TOP_ROW_H = 20;
+export const TIP_TOP_ROW_H = 18;
 export const tipTopBandHeightOf = (rows: number): number => TIP_TOP_BASE + TIP_TOP_ROW_H * Math.max(1, rows);
 /** 悬停数据点小圆点直径（第一百一十四轮：替代下钻悬停图标） */
 const HOVER_DOT_PX = 7;
@@ -414,7 +414,7 @@ const NAME_PILL_BOX: CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',
   gap: 4,
-  padding: '2px 8px', // 2026-11-19 收紧 3px→2px（六系列两行药丸整带贴降级阈值，省 1px 多保两行；计划盒 nameZonePillH 同步）
+  padding: '2px 6px', // 2026-11-19 收紧 3px→2px；2026-12-02 左右 8→6（Eason：小药丸别占那么大空间；chrome 宽 chartModel.ZONE_PILL_CHROME_W 同步 34→30）
   background: color.canvas,
   borderRadius: radius.pill,
 };
@@ -443,6 +443,12 @@ const zoneFirstLineOffset = (h: number): number => (ZONE_NAME_LINE_H - h) / 2;
 function tipNameOf(s: Series): string {
   const meta = seriesPillMetaOf(s);
   return meta.brandWord ? [meta.brandWord, meta.name, meta.cfg].filter(Boolean).join(' ') : `${brandLabelOf(s.brand)} ${curveNameOf(s)}`;
+}
+
+/** 列顶固定带里的产品名：型号 + 配置，不带品牌（Eason 2026-12-02：所有显示模式都不呈现品牌名；色点仍在） */
+function tipBandNameOf(s: Series): string {
+  const meta = seriesPillMetaOf(s);
+  return [meta.name, meta.cfg].filter(Boolean).join(' ') || curveNameOf(s);
 }
 
 const ZONE_BRAND_WORD: CSSProperties = {
@@ -1172,10 +1178,16 @@ export default function Chart(props: ChartProps) {
   // 配置拆行。series ∪ nameAll 统一查表，名称带只渲染可见项，缺行回落单行
   const pillMetaByKey = useMemo(() => {
     const m = new Map<string, NameZonePillSpec>();
-    for (const s of nameAll) m.set(s.key, seriesPillMetaOf(s));
-    for (const s of series) m.set(s.key, seriesPillMetaOf(s));
+    // 按品牌 / 系列分图不显示品牌名（Eason 2026-12-02：侧边小药丸瘦身）：这里把品牌词从计划里去掉，
+    // 折行行数才按「只算型号名」的带宽算——与页面算带宽时同一口径（ColumnsView 同样去掉品牌词）
+    const specOf = (s: Series): NameZonePillSpec => {
+      const meta = seriesPillMetaOf(s);
+      return props.hidePillBrand && meta.brandWord ? { ...meta, brandWord: null } : meta;
+    };
+    for (const s of nameAll) m.set(s.key, specOf(s));
+    for (const s of series) m.set(s.key, specOf(s));
     return m;
-  }, [series, nameAll]);
+  }, [series, nameAll, props.hidePillBrand]);
 
   const labelPlan = useMemo(
     () =>
@@ -1195,7 +1207,7 @@ export default function Chart(props: ChartProps) {
         // 第196轮整改3：名称带（传入才启用）
         nameZone: nameZoneWProp != null ? { width: nameZoneWProp } : undefined,
       }),
-    [geom, series, granularity, priceTypes, endpointMarks, lifecycleDeltas, props.hiddenKeys, nameAll, props.hideNamePills, labelMode, props.markExtremes, nameZoneWProp, pillMetaByKey],
+    [geom, series, granularity, priceTypes, endpointMarks, lifecycleDeltas, props.hiddenKeys, nameAll, props.hideNamePills, labelMode, props.markExtremes, nameZoneWProp, pillMetaByKey, props.hidePillBrand],
   );
 
   // ---- 成本细线几何（2026-11-10 Eason：成本从面积改细线；同日审计修：去平滑）：
@@ -2680,9 +2692,16 @@ export default function Chart(props: ChartProps) {
             // 2026-11-10 审计修：基准（我司）当周无价 → 它不在 rows（主列过滤有价行）、
             // 价差列全「—」，用户无从得知原因。置位后卡内出 12px mute 说明行；有数据不出
             const baseAbsent = showDiffCol && diffBase != null && primaryPriceOf(diffBase.points[ti], priceTypes) == null;
+            // 列顶带（58-A 推广到所有模式，Eason 2026-12-02）：字号完全统一到 11、行高 18，不出权益行；浮卡模式维持原字号
+            const FS_ROW = tipBandOn ? 11 : 13;
+            const ROW_LH = tipBandOn ? 18 : 20;
+            const FS_NUM = tipBandOn ? 11 : 12;
+            const FS_PRICE = tipBandOn ? 11 : 14;
+            const FS_TITLE = tipBandOn ? 11 : 12;
+            const FS_HEAD = tipBandOn ? 11 : 10;
             const body = (
               <>
-                <div style={{ fontSize: 12, fontWeight: 600, color: color.ink, marginBottom: 3 }}>
+                <div style={{ fontSize: FS_TITLE, fontWeight: 600, color: color.ink, marginBottom: 3 }}>
                   {/* 2026-11-10 审计修：周粒度卡头补双标识「2026W35 · 08-26」。
                       2026-11-17（Eason）：两段字体/颜色/字号统一——周 ID 不再走等宽
                       mute 差异化，与右侧日期同 ink 600 12px（读感为一句话标题） */}
@@ -2698,13 +2717,13 @@ export default function Chart(props: ChartProps) {
                     RRP → 折后价 → 周环比|折扣率，表头与数据列同宽同居中）。
                     第一百八十八轮（Eason）：标题改墨色、与数据行紧贴，列间竖线
                     满行高——表头(13)接数据行(20)首尾相续成一条贯穿线，不再断线 */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, lineHeight: '13px', fontWeight: 600, color: color.ink }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: FS_HEAD, lineHeight: `${FS_HEAD + 3}px`, fontWeight: 600, color: color.ink }}>
                   <span style={{ width: 8, flexShrink: 0 }} />
                   <span style={{ flex: '1 1 0', minWidth: 0 }}>产品</span>
                   <span className="tnum" style={{ width: rrpW, textAlign: 'center', flexShrink: 0, whiteSpace: 'nowrap' }}>{rrpHeader}</span>
-                  <span aria-hidden style={{ width: 1, height: 13, background: color.hairlineStrong, flexShrink: 0 }} />
+                  <span aria-hidden style={{ width: 1, height: FS_HEAD + 3, background: color.hairlineStrong, flexShrink: 0 }} />
                   <span className="tnum" style={{ width: priceW, textAlign: 'center', flexShrink: 0, whiteSpace: 'nowrap' }}>{priceHeader}</span>
-                  <span aria-hidden style={{ width: 1, height: 13, background: color.hairlineStrong, flexShrink: 0 }} />
+                  <span aria-hidden style={{ width: 1, height: FS_HEAD + 3, background: color.hairlineStrong, flexShrink: 0 }} />
                   <span style={{ width: rateW, textAlign: 'center', flexShrink: 0, whiteSpace: 'nowrap' }}>
                     {rateLabel}
                   </span>
@@ -2712,7 +2731,7 @@ export default function Chart(props: ChartProps) {
                       （188 轮收口：表头与数据行逐元素 x 对齐、竖线满行高） */}
                   {showDiffCol && (
                     <>
-                      <span aria-hidden style={{ width: 1, height: 13, background: color.hairlineStrong, flexShrink: 0 }} />
+                      <span aria-hidden style={{ width: 1, height: FS_HEAD + 3, background: color.hairlineStrong, flexShrink: 0 }} />
                       <span
                         className="tnum"
                         title="相对主分析产品的价差 =（对比折后价 − 主品折后价）/ 主品折后价"
@@ -2728,7 +2747,7 @@ export default function Chart(props: ChartProps) {
                 {rows.map(({ s, v, carried }, ri) => {
                   const pt = s.points[ti];
                   const dim = litKeys != null && !litKeys.includes(s.key);
-                  const items = offerRows[ri];
+                  const items = tipBandOn ? [] : offerRows[ri];
                   // 周环比（第一百八十轮）：本列折后价相对上一列；首列/缺采 = null。
                   // 沿用行不算——沿用值对上一周恒为 0%，会被误读成「与上周持平」
                   const prevV = carried ? null : prevPriceOf(s);
@@ -2747,8 +2766,8 @@ export default function Chart(props: ChartProps) {
                           display: 'flex',
                           alignItems: 'center',
                           gap: 6,
-                          fontSize: 13,
-                          lineHeight: '20px',
+                          fontSize: FS_ROW,
+                          lineHeight: `${ROW_LH}px`,
                           opacity: dim ? 0.3 : undefined,
                         }}
                       >
@@ -2760,7 +2779,7 @@ export default function Chart(props: ChartProps) {
                           title={tipNameOf(s)}
                           style={{ flex: '1 1 0', minWidth: 0, color: color.body, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                         >
-                          {tipNameOf(s)}
+                          {tipBandOn ? tipBandNameOf(s) : tipNameOf(s)}
                         </span>
                         {/* 三列定宽列内居中（第一百八十四轮：同 px 宽与表头共列，居中
                             对齐；原右对齐 + 表头 ch 宽随字号缩水导致表头错位）。
@@ -2770,28 +2789,28 @@ export default function Chart(props: ChartProps) {
                             「划线价」语言退役；空值仍透明占位保列宽） */}
                         <span
                           className="tnum"
-                          style={{ width: rrpW, textAlign: 'center', flexShrink: 0, display: 'inline-block', fontSize: 12, color: pt?.rrp != null ? color.body : 'transparent' }}
+                          style={{ width: rrpW, textAlign: 'center', flexShrink: 0, display: 'inline-block', fontSize: FS_NUM, color: pt?.rrp != null ? color.body : 'transparent' }}
                         >
                           {pt?.rrp != null ? moneyPlain(Math.round(pt.rrp), currency) : '0'}
                         </span>
                         {/* 竖线满行高（188 轮）：相邻行首尾相续、上接表头线 = 一条贯穿 */}
-                        <span aria-hidden style={{ width: 1, height: 20, background: color.hairlineStrong, flexShrink: 0 }} />
+                        <span aria-hidden style={{ width: 1, height: ROW_LH, background: color.hairlineStrong, flexShrink: 0 }} />
                         {/* 沿用行：价格降一档字重 + body 色（不与实采价的墨色 600 同级），悬停出说明 */}
                         <span
                           className="tnum"
                           data-carried={carried ? 'true' : undefined}
                           title={carried ? '该周缺采，价格沿用上一周（非实采）' : undefined}
-                          style={{ width: priceW, textAlign: 'center', flexShrink: 0, display: 'inline-block', fontSize: 14, fontWeight: carried ? 400 : 600, color: carried ? color.body : color.ink }}
+                          style={{ width: priceW, textAlign: 'center', flexShrink: 0, display: 'inline-block', fontSize: FS_PRICE, fontWeight: carried ? 400 : 600, color: carried ? color.body : color.ink }}
                         >
                           {moneyPlain(Math.round(v), currency)}
                         </span>
-                        <span aria-hidden style={{ width: 1, height: 20, background: color.hairlineStrong, flexShrink: 0 }} />
+                        <span aria-hidden style={{ width: 1, height: ROW_LH, background: color.hairlineStrong, flexShrink: 0 }} />
                         <span style={{ width: rateW, flexShrink: 0, display: 'inline-flex', justifyContent: 'center', overflow: 'hidden' }}>
                           {carried ? (
                             <span
                               data-testid="tip-carried-tag"
                               title="该周缺采，价格沿用上一周（非实采）"
-                              style={{ flexShrink: 0, fontSize: 10, lineHeight: '15px', fontWeight: 600, color: color.mute, whiteSpace: 'nowrap' }}
+                              style={{ flexShrink: 0, fontSize: FS_ROW, lineHeight: `${ROW_LH - 3}px`, fontWeight: 600, color: color.mute, whiteSpace: 'nowrap' }}
                             >
                               沿用
                             </span>
@@ -2806,9 +2825,9 @@ export default function Chart(props: ChartProps) {
                                   style={{
                                     flexShrink: 0,
                                     maxWidth: '100%',
-                                    padding: '0 5px',
-                                    fontSize: 10,
-                                    lineHeight: '15px',
+                                    padding: tipBandOn ? '0 4px' : '0 5px',
+                                    fontSize: tipBandOn ? FS_ROW : 10,
+                                    lineHeight: tipBandOn ? `${ROW_LH - 3}px` : '15px',
                                     fontWeight: 700,
                                     borderRadius: radius.pill,
                                     color: wow > 0.005 ? color.link : wow < -0.005 ? '#b45309' : selectSoftInk,
@@ -2828,7 +2847,7 @@ export default function Chart(props: ChartProps) {
                           const cell = diffCellOf(s);
                           return (
                             <>
-                              <span aria-hidden style={{ width: 1, height: 20, background: color.hairlineStrong, flexShrink: 0 }} />
+                              <span aria-hidden style={{ width: 1, height: ROW_LH, background: color.hairlineStrong, flexShrink: 0 }} />
                               <span
                                 className="tnum"
                                 style={{
@@ -2836,7 +2855,7 @@ export default function Chart(props: ChartProps) {
                                   textAlign: 'center',
                                   flexShrink: 0,
                                   display: 'inline-block',
-                                  fontSize: 12,
+                                  fontSize: FS_NUM,
                                   fontWeight: 600,
                                   color: cell?.color,
                                   opacity: dim ? 0.3 : undefined,
@@ -2952,7 +2971,7 @@ export default function Chart(props: ChartProps) {
             if (tipBandOn) {
               return (
                 <div data-testid="tip-top-band" data-live={tipIdx != null ? 'true' : undefined} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: tipTopBandH, zIndex: 20, pointerEvents: 'none' }}>
-                  <div style={{ position: 'relative', boxSizing: 'border-box', width: '100%', height: '100%', overflow: 'hidden', background: color.canvas, border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`, borderRadius: radius.card, padding: '6px 10px 7px', transition: 'border-color 160ms ease' }}>
+                  <div data-testid="tip-top-card" style={{ position: 'relative', boxSizing: 'border-box', width: '100%', height: '100%', overflow: 'hidden', background: color.canvas, border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`, borderRadius: radius.card, padding: '6px 10px 7px', transition: 'border-color 160ms ease', fontSize: FS_ROW }}>
                     {body}
                     {bandOverflow > 0 && (
                       <span className="tnum" style={{ position: 'absolute', right: 8, bottom: 3, fontSize: 11, color: color.mute, background: color.canvas, padding: '0 3px' }}>+{bandOverflow} 款</span>

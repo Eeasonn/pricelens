@@ -215,6 +215,7 @@ export function isColumnsView(value: unknown): value is ColumnsView {
   if (value.groupBy !== undefined && value.groupBy !== 'brand' && value.groupBy !== 'series' && value.groupBy !== 'tier') return false;
   if (value.sharedY !== undefined && typeof value.sharedY !== 'boolean') return false;
   if (value.baselineKey !== undefined && value.baselineKey !== null && typeof value.baselineKey !== 'string') return false;
+  if (value.baselineByGroup !== undefined && (!isRecord(value.baselineByGroup) || !Object.values(value.baselineByGroup).every((v) => v === null || typeof v === 'string'))) return false;
   // 2026-12-01 摆位图：layout 可缺省（旧载荷 = 趋势）；非法值作废 columns 字段
   if (value.layout !== undefined && value.layout !== 'trend' && value.layout !== 'placement') return false;
   return true;

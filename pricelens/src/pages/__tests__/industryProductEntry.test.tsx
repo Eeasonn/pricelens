@@ -364,13 +364,14 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(cols.length).toBeGreaterThanOrEqual(3);
     expect(cols[0].getAttribute('data-col')).toBe('0');
     expect(within(board).getByTestId('tier-comp-track').contains(cols[1])).toBe(true);
-    // 每列都能指定品牌（栏头是切换按钮）；档位标签每列都写，不再有空白补位行
+    // 每列都能指定品牌（栏头是切换按钮）；档位分界线跨列对齐：每列同一档位序列、同一档位同高（2026-12-02 Eason）
     const heads = within(board).getAllByTestId('tier-col-head');
     expect(heads.length).toBe(cols.length);
     expect(heads.every((h) => within(h).getByRole('button', { name: /点击切换/ }))).toBeTruthy();
-    for (const col of cols) for (const section of within(col).getAllByTestId('tier-section')) expect(within(section).getAllByTestId('tier-row').length).toBeGreaterThan(0);
-    expect(heads[0].textContent).toContain('主关注品 · 单选');
-    expect(heads[1].textContent).toMatch(/已选 \d+|竞品 · 多选/); // 有已选显示「已选 n」，否则「竞品 · 多选」
+    const seqOf = (col: HTMLElement) => within(col).getAllByTestId('tier-section').map((sec) => `${sec.getAttribute('data-band')}:${sec.style.height}`);
+    expect(cols.every((col) => seqOf(col).join('|') === seqOf(cols[0]).join('|'))).toBe(true);
+    expect(heads[0].textContent).not.toMatch(/单选|多选/); // 栏头不写说明性用语
+    expect(heads[1].textContent ?? '').not.toMatch(/竞品 · 多选/);
     // 第 1 列（主品牌）换一个主关注品：草稿 chip 的首个随之变化，mains 未写回
     const mainRows = within(cols[0]).getAllByTestId('tier-row');
     const other = mainRows.find((row) => row.getAttribute('aria-selected') !== 'true')!;
@@ -652,7 +653,10 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(within(panel).getByTestId('template-row').style.borderStyle).toBe('solid');
     const card = screen.getAllByTestId('group-card')[0];
     const main = persisted().mains[0].main!;
-    expect(within(card).getByTestId('group-title').textContent).toContain(modelNameOf(main.modelId));
+    // 2026-12-02 Eason：左上角不写产品名（与标题行重复），改成序号
+    expect(within(card).getByTestId('group-title').textContent).toBe('1');
+    expect(card.getAttribute('aria-label')).toBe(modelNameOf(main.modelId));
+    void main;
     const rows = within(card).getAllByTestId('product-group-row');
     for (const row of rows) expect(row.lastElementChild).toBe(within(row).getByTestId('product-group-price'));
     // 标题行（主品）不可删；竞品行的 × 在行首槽位里（悬停时替换色点），行尾不再留位
@@ -698,6 +702,16 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(tol.parentElement!.lastElementChild).toBe(tol); // 段头最后一个元素 = 贴右
     expect(within(pop).getByLabelText('全选对标矩阵')).toBeTruthy();
     expect(within(pop).getByLabelText('全选价格相近')).toBeTruthy();
+    // 2026-12-02 Eason：左侧勾选框全部对齐（段头与行内同一左缘）；图标换成星标；数字区降噪（名称与数字之间细竖线、价差按方向着色）
+    const headBox = within(pop).getByLabelText('全选对标矩阵').closest('.ant-checkbox-wrapper')!.parentElement!;
+    const rowBox = within(pop).getAllByTestId('recommend-row')[0].querySelector('.ant-checkbox-wrapper')!.parentElement!;
+    expect(headBox.style.paddingLeft).toBe(rowBox.style.paddingLeft);
+    expect(pop.querySelector('.anticon-star')).toBeTruthy();
+    expect(pop.querySelector('.anticon-thunderbolt')).toBeNull();
+    const firstRow = within(pop).getAllByTestId('recommend-row')[0];
+    expect(firstRow.querySelectorAll('[aria-hidden][style*="width: 1px"]').length).toBe(1);
+    const delta = within(firstRow).getByTestId('recommend-delta');
+    expect(['rgb(238, 0, 0)', 'rgb(0, 112, 243)', 'rgb(23, 23, 17)'].includes(delta.style.color) || delta.style.color === '').toBe(true);
     expect(within(pop).getAllByTestId('recommend-name')[0].style.fontSize).toBe('11px');
     const inDraftRows = within(pop).queryAllByTestId('recommend-row').filter((r) => r.getAttribute('data-in-draft') === 'true');
     expect(inDraftRows.length).toBeGreaterThan(0); // 默认组的竞品按对标矩阵带出 → 在浮框里是已勾选态
@@ -710,15 +724,18 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(within(inDraftRows[0]).getByRole('checkbox')).toHaveProperty('checked', false);
   });
 
-  itApp('多选模式：左侧小框列在主品列之前；勾主品出小框；没配置的主品可一键「按价格相近」补竞品', async () => {
+  itApp('多选模式：选品区在左、小框列在右；说明性用语已删；勾主品出小框；没配置的主品可一键「按价格相近」补竞品', async () => {
     render(<App />);
     const panel = await openEntry();
     fireEvent.click(within(panel).getByTestId('picker-add-group-multi'));
     const board = await screen.findByTestId('tier-board');
     const trail = within(board).getByTestId('tier-trail-col');
     const mainCol = within(board).getAllByTestId('tier-col')[0];
-    expect(trail.compareDocumentPosition(mainCol) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(board).getByText('主品 · 多选')).toBeTruthy();
+    // 2026-12-02 Eason：左右互换——选品区（主品列）在左、收窄；已勾主品小框在右、放大
+    expect(mainCol.compareDocumentPosition(trail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(board).queryByText(/主品 · 多选|单品牌/)).toBeNull(); // 说明性用语已删
+    expect(within(trail).queryByText(/自动带出/)).toBeNull();
+    expect(screen.queryByText(/单品牌 · /)).toBeNull();
     let priceBtn: HTMLElement | null = null;
     for (const box of within(mainCol).getAllByRole('checkbox')) {
       fireEvent.click(box);
@@ -792,4 +809,85 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
       globalThis.ResizeObserver = prevRO;
     }
   });
+});
+
+describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号统一 / 去品牌 / 药丸瘦身 / 每页签价差基准', () => {
+  /** jsdom 无布局：给 Chart 一个固定宽度，分列图 / 合并图才有几何 */
+  class ROStub {
+    cb: ResizeObserverCallback;
+    constructor(cb: ResizeObserverCallback) { this.cb = cb; }
+    observe(el: Element): void { setTimeout(() => this.cb([{ target: el, contentRect: { width: 900 } } as ResizeObserverEntry], this as unknown as ResizeObserver), 0); }
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+  const withRO = async (fn: () => Promise<void>): Promise<void> => {
+    const prev = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = ROStub as unknown as typeof ResizeObserver;
+    try { await fn(); } finally { globalThis.ResizeObserver = prev; }
+  };
+  const pickOption = async (combobox: HTMLElement, text: string | RegExp): Promise<void> => {
+    fireEvent.mouseDown(combobox.closest('.ant-select-selector') ?? combobox);
+    const option = (await screen.findAllByRole('option')).find((o) => (typeof text === 'string' ? o.textContent === text : text.test(o.textContent ?? '')));
+    expect(option).toBeTruthy();
+    fireEvent.click(option!);
+  };
+
+  itApp('产品组（对标视图）：合并图顶部也有固定悬停带；行内不写品牌名；字号完全统一到 11', async () => withRO(async () => {
+    render(<App />);
+    const bands = await screen.findAllByTestId('tip-top-band', {}, { timeout: 8000 });
+    expect(bands.length).toBeGreaterThan(0);
+    const rows = within(bands[0]).getAllByTestId('tip-row');
+    expect(rows.length).toBeGreaterThan(0);
+    const main = persisted().mains[0].main!;
+    const brandLabel = brandLabelOf(brandOfModel(main.modelId));
+    const model = modelNameOf(main.modelId);
+    const ownRow = rows.find((r) => (r.textContent ?? '').includes(model))!;
+    expect(ownRow.textContent).not.toContain(`${brandLabel} `); // 去品牌名（色点仍在）
+    expect(ownRow.querySelector('span[aria-hidden]')?.getAttribute('style') ?? '').toMatch(/width: 8px|background/); // 品牌色点
+    // 字号：标题 / 表头 / 行 / 价格全部 11px
+    const title = within(bands[0]).getByTestId('tip-top-card').firstElementChild!;
+    const header = within(bands[0]).getByText('产品');
+    const priceCell = within(ownRow).getAllByText(/^\d[\d,]*$/)[0];
+    const everyText = [title, header, ownRow, ...within(ownRow).queryAllByText(/\S/)];
+    expect(everyText.every((el) => getComputedStyle(el).fontSize === '11px')).toBe(true); // 行里所有文字（价 / 环比 / 价差 / 沿用）一律 11
+    expect(new Set([title, header, ownRow, priceCell].map((el) => getComputedStyle(el).fontSize))).toEqual(new Set(['11px']));
+  }));
+
+  itApp('按系列分图：药丸不显示品牌名；按档位分图（一列跨品牌）仍显示', async () => withRO(async () => {
+    render(<App />);
+    clickSegmented(screen.getByTestId('chart-display-basis'), '系列');
+    await screen.findByTestId('columns-view');
+    await screen.findAllByTestId('tip-top-band', {}, { timeout: 8000 });
+    await waitFor(() => expect(screen.queryAllByTestId('name-pill-brand').length).toBe(0));
+    clickSegmented(screen.getByTestId('chart-display-basis'), '档位');
+    await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBeGreaterThan(0));
+    await screen.findAllByTestId('tip-top-band', {}, { timeout: 8000 });
+    await waitFor(() => expect(screen.queryAllByTestId('name-pill-brand').length).toBeGreaterThan(0));
+  }));
+
+  itApp('分列价格明细：每个页签旁有「价差基准」切换；切了写进 columns.baselineByGroup', async () => withRO(async () => {
+    render(<App />);
+    clickSegmented(screen.getByTestId('chart-display-basis'), '品牌');
+    await screen.findByTestId('columns-view');
+    await screen.findAllByTestId('tip-top-band', {}, { timeout: 8000 });
+    await screen.findByTestId('detail-baseline', {}, { timeout: 8000 });
+    expect(screen.getAllByText('分列价格明细').length).toBeGreaterThan(0);
+    const baselineMap = (): Record<string, string | null> => (persisted() as unknown as { columns?: { baselineByGroup?: Record<string, string | null> } }).columns?.baselineByGroup ?? {};
+    const before = baselineMap();
+    expect(Object.keys(before).length).toBe(0);
+    // 切到第二个页签（若有），给它选一个基准
+    const tabs = screen.getAllByRole('tab');
+    if (tabs.length > 1) fireEvent.click(tabs[1]);
+    const picker = screen.getByTestId('detail-baseline');
+    const combobox = within(picker).getByRole('combobox');
+    const options = await (async () => { fireEvent.mouseDown(combobox.closest('.ant-select-selector') ?? combobox); return screen.findAllByRole('option'); })();
+    const target = options.find((o) => o.textContent !== '无（只看价格）')!;
+    fireEvent.click(target);
+    await waitFor(() => {
+      const map = baselineMap();
+      expect(Object.values(map).some((v) => typeof v === 'string')).toBe(true);
+    });
+    // 选择器显示所选基准（品牌模式下每列只有 1 个产品，价差区要 2 个产品以上才出——那部分在 trendTables.baseline 单测里覆盖）
+    await waitFor(() => expect(within(picker).getByRole('combobox').closest('.ant-select')?.textContent).toBe(target.textContent));
+  }));
 });

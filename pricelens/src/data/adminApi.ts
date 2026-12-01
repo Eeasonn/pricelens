@@ -13,7 +13,7 @@ import { isServiceMode, setWatchedPackBaseline } from './serviceMode';
 import { clearAuthSession } from '../auth/session';
 import { INDUSTRY_LABELS } from '../dataModel/scope';
 
-export const ADMIN_TABLES = ['价格主表', '销量表', '对标表', '大促表', '档位阶梯', '时间匹配', '产品树', '链接运营表', '国家默认平台', '对比品牌配置'] as const;
+export const ADMIN_TABLES = ['价格主表', '销量表', '对标表', '大促表', '档位阶梯', '时间匹配', '产品树', '链接运营表', '国家默认平台', '对比品牌配置', '补采任务'] as const;
 export type AdminTable = (typeof ADMIN_TABLES)[number];
 
 export type TableRow = Record<string, string>;
@@ -292,7 +292,7 @@ export function loadStaticTables(): Promise<StaticTables> {
 }
 
 export const PRICE_COLUMNS = [
-  '行ID', '周', '版本', '版本说明', '采集日期', '国家编码', '国家名', '区域', '币种', '汇率(本币/美元)',
+  '行ID', '周', '版本', '版本说明', '采信', '采集日期', '国家编码', '国家名', '区域', '币种', '汇率(本币/美元)',
   '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质',
   '平台', '平台成交价', '平台划线价', '折扣率', '平台成交价(美元)', '平台划线价(美元)',
   '是否套装', '分期', '促销权益', '链接', '截图',
@@ -326,6 +326,7 @@ export function priceRowsFromFacts(): TableRow[] {
       周: `${f.week_id.slice(0, 4)}W${f.week_id.slice(4)}`,
       版本: '1',
       版本说明: '',
+      采信: f.trusted ? '是' : '',
       采集日期: (f.crawled_at ?? '').slice(0, 10),
       国家编码: f.country_code,
       国家名: r?.country_name ?? '',

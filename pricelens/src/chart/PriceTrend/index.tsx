@@ -71,7 +71,7 @@ import type {
 } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
 import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
-import Chart from './Chart';
+import Chart, { tipTopBandHeightOf } from './Chart';
 // 区间量尺（2026-11-06 Eason 拍板）：读数方式类型与默认值
 import { brushInWindow, type RangeMode } from './rangeRuler';
 import ChartToolbar from './ChartToolbar';
@@ -1185,6 +1185,10 @@ export default function PriceTrend(props: {
   // 2026-11-07 稳定版三轮（Eason「标题还是不好」）：图层标题改 head 版式——价格标题独占图顶一行，
   // gridTop 计入 PANE_HEAD_H（分离共享轴列按同一 panelGridTop 对齐，不错位）
   const panelGridTop = (yAxisVisible ? Y_AXIS_TOP_BAND : 8) + PANE_HEAD_H;
+  // 列顶固定悬停带推广到产品组模式（Eason 2026-12-02：鼠标放入浮窗的修改要应用到所有显示模式）：
+  // 合并图 = 全部系列一行一款；分离面板 = 各面板最大系列数（全部面板同高，绘图区顶边对齐）。上限 8 行
+  const tipBandRows = Math.min(8, Math.max(1, splitActive ? Math.max(0, ...panelViews.map((p) => p.vis.length)) : chartSeries.length));
+  const tipBandH = tipTopBandHeightOf(tipBandRows);
   // 面板头行实际高度（共享轴列 paddingTop 与面板头行同源，2026-11-07 修轴列错位）：
   // 面板头不出药丸带（2026-11-07 采纳 A），只留拖柄呼吸位 10px——此前面板头收到 30
   // 而轴列仍按 54 垫，共享刻度整列比面板绘图区低 24px。10 + 图顶标题行 20 ≈ 原 30，
@@ -1677,7 +1681,7 @@ export default function PriceTrend(props: {
                   currency={state.currency}
                   industry={state.industry}
                   gridLeft={splitGridLeft}
-                  panelGridTop={panelGridTop}
+                  panelGridTop={panelGridTop + tipBandH} // 轴列跟着列顶带一起下移（图内 gridTop 已自带这段）
                   showYTicks={showYTicks}
                   showTiers={showTiers}
                   tickTexts={splitTickTexts} // 第196轮整改2：轴列宽随刻度内容自适应
@@ -1806,6 +1810,8 @@ export default function PriceTrend(props: {
                         />
                       </div>
                       <Chart
+                        tipBand="top"
+                        tipBandRows={tipBandRows}
                         series={brushInWindow(brushRange, pw[0], pw[1])
                           ? p.vis.filter((v) => (diffBaseOfPanel ? seriesKeyMatches(v.key, diffBaseOfPanel) : false) || v.key === (panelLegendHover?.panel === p.key ? panelLegendHover.key : null))
                           : p.vis}
@@ -1895,6 +1901,8 @@ export default function PriceTrend(props: {
           {/* 产品药丸与工具行已在图主体外统一渲染；图表本身只保留绘图区。 */}
           <Chart
             chrome={false}
+            tipBand="top" // 合并图也有列顶固定悬停带（Eason 2026-12-02）
+            tipBandRows={tipBandRows}
             tipMode={tipMode}
             onTipMode={setTipMode}
             onLabelMode={setLabelMode}

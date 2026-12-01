@@ -11,6 +11,8 @@
 //     （P1-7，判定见 currency.rrpTrustedOf）。
 //   - 低侧异常价：零/负价、低于参照价（RRP/产品参考价）5% 的脏点不参与取最低
 //     （minPriceOfRows 行级剔除；详见该函数上方守卫注释）。
+//   - 采信版本（2026-12-02 待办 61）：候选行里有「采信」行时只在采信行里取最低，
+//     没有采信行时维持原口径（minPriceOfRows 唯一入口；价格主表「采信」列 → 数据包 tr 列）。
 // ============================================================
 import type {
   CurrencyMode,
@@ -334,9 +336,21 @@ export function minPriceOfRows<R extends { bundle: boolean }>(
   priceOf: (row: R) => number | null,
   prefer: (cand: { row: R; price: number }, best: { row: R; price: number }) => boolean = (c, b) => c.price < b.price,
 ): { row: R; price: number } | null {
+  // 采信版本规则（2026-12-02 待办 61，唯一一处新取价规则、全站通用）：候选行里有
+  // 「采信」行（价格主表「采信」= 是，事实行 trusted）时只在采信行里取最低；
+  // 没有采信行时维持原口径。取最低价的多条路径（看板 / 预警 / 总览 / 平台价差等）
+  // 都经本函数，天然同受益；不按具体型号 / 品牌 / 国家分支。
+  let trustedOnly = false;
+  for (const row of rows) {
+    if ((row as Partial<FactPriceWeekly>).trusted === true) {
+      trustedOnly = true;
+      break;
+    }
+  }
   let best: { row: R; price: number } | null = null;
   let bestBundle: { row: R; price: number } | null = null;
   for (const row of rows) {
+    if (trustedOnly && (row as Partial<FactPriceWeekly>).trusted !== true) continue;
     const v = priceOf(row);
     if (v == null) continue;
     // 异常价行整行剔除（含套装兜底路径），取最低的多条路径同受益

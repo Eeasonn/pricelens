@@ -16,8 +16,8 @@ from datetime import datetime
 
 import pack_builder
 import validate as V
-from tables import (COLUMN_ALIASES, CONFIG_COLS, MINOR_COLS, TABLES, alloc_row_ids, backup_tables, list_backups, load_table,
-                    row_key_of, save_table, table_path)
+from tables import (COLUMN_ALIASES, CONFIG_COLS, MINOR_COLS, RECRAWL_DONE, RECRAWL_OPEN, TABLES, alloc_row_ids,
+                    backup_tables, list_backups, load_table, recrawl_key_of, row_key_of, save_table, table_path)
 
 # 价格主表导入模板末尾的三列（不落表）：新型号 / 新平台声明
 EXTRA_PRICE_COLS = ['新增型号', '系列', '新增平台']
@@ -149,12 +149,25 @@ class Store:
                 delete_ids |= existing_ids - present_ids - {''}
             touched = [table]
             new_models = []
+            recrawl_touch = False
             if table == '价格主表':
                 for _, row in ok_rows:
                     if (row.get('新增型号') or '').strip() == '是':
                         new_models.append(row)
                 if new_models:
                     touched.append('产品树')
+                # 新价格行（新插入，行ID 原不在表内）命中「待补采」任务的定位键时，
+                # 补采任务表随本次写入一起备份并自动置「已补录」（通用规则）
+                open_keys = {recrawl_key_of(t) for t in (self.tables.get('补采任务') or [])
+                             if (t.get('状态') or '').strip() == RECRAWL_OPEN}
+                if open_keys:
+                    existing_before = {(r.get('行ID') or '').strip() for r in self.tables[table]}
+                    recrawl_touch = any(
+                        (row.get('行ID') or '').strip() not in existing_before and recrawl_key_of(row) in open_keys
+                        for _, row in ok_rows
+                    )
+                if recrawl_touch:
+                    touched.append('补采任务')
             if not ok_rows and not delete_ids:
                 return {'results': results, 'summary': V.summarize(results), 'backupId': None,
                         'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': 0}
@@ -188,6 +201,8 @@ class Store:
             rows.extend(new_rows)
             self.tables[table] = rows
             save_table(self.data_dir, table, cols, rows)
+            if recrawl_touch and new_rows:
+                self._resolve_recrawl_tasks(new_rows)
             if new_models:
                 self._add_tree_rows(new_models)
             self._repack()
@@ -216,6 +231,34 @@ class Store:
             r['行ID'] = rid
         tree.extend(add)
         save_table(self.data_dir, '产品树', self.columns['产品树'], tree)
+
+    def _resolve_recrawl_tasks(self, new_price_rows):
+        """通用规则（2026-12-02 待办 61）：同一 周 × 产品 × 平台 出现新的价格行时，
+        对应「待补采」任务自动置为「已补录」，关联行ID 记下命中的价格行。只按补采定位键
+        （国家 × 产业 × 品牌 × 型号 × 配置 × 次要配置 × 平台 × 周）匹配，不按具体
+        型号 / 品牌 / 国家分支。"""
+        tasks = self.tables.get('补采任务') or []
+        if not tasks:
+            return
+        hit_ids = {}
+        for r in new_price_rows:
+            rid = (r.get('行ID') or '').strip()
+            k = recrawl_key_of(r)
+            if rid and k not in hit_ids:
+                hit_ids[k] = rid
+        if not hit_ids:
+            return
+        changed = False
+        for t in tasks:
+            if (t.get('状态') or '').strip() != RECRAWL_OPEN:
+                continue
+            if recrawl_key_of(t) in hit_ids:
+                t['状态'] = RECRAWL_DONE
+                t['关联行ID'] = hit_ids[recrawl_key_of(t)]
+                changed = True
+        if changed:
+            self.tables['补采任务'] = tasks
+            save_table(self.data_dir, '补采任务', self.columns.get('补采任务') or list(TABLES['补采任务']['columns']), tasks)
 
     # ---------------- 导入 / 导出 ----------------
 

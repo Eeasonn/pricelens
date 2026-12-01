@@ -61,6 +61,8 @@ interface FactPack {
     b: number[]; inst: number[]; promo: number[]; url: number[]; shot: number[]; seller: number[]; t: string[];
     /** 价格主表行ID 的数字部分（P + 7 位）；缺列 = 无行ID */
     rid?: number[];
+    /** 采信版本（价格主表「采信」=是 → 1）；缺列 = 全部未采信（旧数据包兼容） */
+    tr?: number[];
   };
 }
 
@@ -132,6 +134,7 @@ function validateFactPack(pack: FactPack): void {
     if (!Array.isArray(col) || col.length !== n) fail(`列 ${key} 长度 (${col?.length}) 与行数 (${n}) 不一致`);
   }
   if (cols.rid != null && (!Array.isArray(cols.rid) || cols.rid.length !== n)) fail(`列 rid 长度 (${cols.rid?.length}) 与行数 (${n}) 不一致`);
+  if (cols.tr != null && (!Array.isArray(cols.tr) || cols.tr.length !== n)) fail(`列 tr 长度 (${cols.tr?.length}) 与行数 (${n}) 不一致`);
   for (let i = 0; i < n; i++) {
     for (const key of FACT_INDEX_COLS) {
       const v = cols[key][i];
@@ -188,6 +191,7 @@ function decodePack(pack: FactPack): FactPriceWeekly[] {
       crawled_at: cols.t[i],
       crawl_status: 'ok',
       ...(rowId ? { row_id: rowId } : {}),
+      ...(cols.tr?.[i] === 1 ? { trusted: true } : {}),
     };
   }
   return out;

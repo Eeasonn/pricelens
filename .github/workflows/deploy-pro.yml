@@ -1,0 +1,94 @@
+# PriceLens 在线发布 · /pro 预览线（2026-12-02 Eason：「新开一个 github 在线链接发布，在现有稳定版链接后面加上 /pro」）。
+# push 到 zcode/data-restructure-20261130 即构建并部署，产物是一个合并站点：
+# - 根路径 /        = 稳定版：从 main 构建（与 deploy.yml 同一套检查与构建参数，内容不变）
+# - 子路径 /pro/    = 本分支构建（vite base './' 相对路径，两份 dist 各自独立目录互不干扰）
+# 与 deploy.yml 共用 concurrency group（同一站点不能并行部署；进行中的旧部署会被新的取代）。
+name: Deploy /pro preview to GitHub Pages
+
+on:
+  push:
+    branches: [zcode/data-restructure-20261130]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - ref: main
+            artifact: site-stable
+          - ref: zcode/data-restructure-20261130
+            artifact: site-pro
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pricelens/package-lock.json
+      - name: Install dependencies
+        working-directory: pricelens
+        run: npm ci
+      - name: Design system contract
+        working-directory: pricelens
+        run: npm run design:check
+      - name: Design system lint
+        working-directory: pricelens
+        run: npm run design:lint
+      - name: Typecheck
+        working-directory: pricelens
+        run: npm run typecheck
+      - name: Tests
+        working-directory: pricelens
+        run: npm run test -- --run
+      - name: Build online version
+        working-directory: pricelens
+        env:
+          # 与 deploy.yml 同一变量：未配置时为空串 = 不注入预设网关，向后兼容
+          VITE_AGENT_API_BASE_URL: ${{ vars.AGENT_GATEWAY_URL }}
+        run: npm run build
+      - name: Verify data and contracts
+        working-directory: pricelens
+        run: npm run verify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: pricelens/dist
+          retention-days: 3
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: site-stable
+          path: site
+      - uses: actions/download-artifact@v4
+        with:
+          name: site-pro
+          path: site/pro
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

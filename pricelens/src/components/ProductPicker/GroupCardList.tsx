@@ -176,7 +176,7 @@ export function cardTitle(card: MainProduct): string {
 }
 
 export interface CardRow { sel: ProductSelection; card: MainProduct; isMain: boolean }
-export interface ListCard { key: string; title: string; kind: DisplayBasis; card: MainProduct | null; brand?: string; rows: CardRow[] }
+export interface ListCard { key: string; /** 卡左上角的标（产品组 = 序号 1 / 2 / 3；分卡模式 = 分组名） */ title: string; /** 无障碍名（产品组 = 主品名） */ ariaLabel: string; kind: DisplayBasis; card: MainProduct | null; brand?: string; rows: CardRow[] }
 
 /** 列表卡片（纯函数）：产品组 = 每组一张卡（组名 = 主品名）；品牌 / 系列 / 档位 = 按分列图同一依据
  *  （columnsOf）重排成小卡片、左上角写分组名——行 = 该分组下的在册产品，记着它所属的产品组（点行进该组编辑、
@@ -187,9 +187,11 @@ export function listCardsOf(
   ctx: { industry: Industry; countryCode: string; brandOrder: readonly string[] },
 ): ListCard[] {
   if (basis === 'compare') {
-    return mains.map((card) => ({
+    // Eason 2026-12-02：卡左上角不写产品名（和标题行重复），改成序号 1 / 2 / 3
+    return mains.map((card, index) => ({
       key: card.id,
-      title: cardTitle(card),
+      title: String(index + 1),
+      ariaLabel: cardTitle(card),
       kind: 'compare',
       card,
       rows: [card.main ? { sel: card.main, card, isMain: true } : null, ...card.compares.map((sel) => ({ sel, card, isMain: false }))]
@@ -206,6 +208,7 @@ export function listCardsOf(
   return columnsOf(mains, basis as ColumnsGroupBy, ctx).map((g) => ({
     key: g.key,
     title: g.label,
+    ariaLabel: g.label,
     kind: basis,
     card: null,
     brand: g.brand,
@@ -268,7 +271,7 @@ export default function GroupCardList({
                 key={item.key}
                 data-testid="group-card"
                 data-basis={item.kind}
-                aria-label={item.title}
+                aria-label={item.ariaLabel}
                 onClick={(e) => {
                   const t = e.target as Element;
                   if (t !== e.currentTarget && t.closest('button, [role="button"], input, a, .ant-popover')) return;
@@ -281,7 +284,12 @@ export default function GroupCardList({
                 <div data-testid="group-strip" style={{ height: 24, display: 'flex', alignItems: 'center', gap: 2, padding: `0 2px 0 ${G.rowPadX + G.cardInset + 1}px` }}>
                   <span data-testid="group-title" className="lpl-ellipsis" style={{ flex: 1, minWidth: 0, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: color.ink }}>
                     {item.brand && <BrandDot brand={item.brand} />}
-                    <span className="lpl-ellipsis">{item.title}</span>
+                    {item.kind === 'compare' ? (
+                      // 序号小徽标（1 / 2 / 3）
+                      <span className="tnum" aria-hidden style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 16, height: 16, padding: '0 4px', borderRadius: 999, background: color.canvasSoft2, fontSize: 11, fontWeight: 600, lineHeight: '16px' }}>{item.title}</span>
+                    ) : (
+                      <span className="lpl-ellipsis">{item.title}</span>
+                    )}
                   </span>
                   {card && (
                     <>

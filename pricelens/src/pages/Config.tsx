@@ -1,56 +1,75 @@
 // ============================================================
-// 数据管理台（2026-12-01 B，替换旧配置页）：页头下一条二级导航（墨色文字 + 2px 墨色下划线，
-// DESIGN.md 记录的例外）——产品树 · 竞品对标 · 大促档期 · 对比品牌顺序 · 价格明细 · 导入导出 · 数据清洁 · 备份恢复。
+// 数据管理台（2026-12-02 合并重做）：页头下一条二级导航（墨色文字 + 2px 墨色下划线，
+// DESIGN.md 记录的例外）——产品树 · 竞品对标 · 大促档期 · 对比品牌顺序 · 价格明细 · 备份恢复。
+// 价格明细 = 合并页（价格主表浏览编辑 + 导入导出 + 智能异常处理 + 补采任务）；
+// 其他表的导入导出收进合并页「其他表导入导出」弹层。旧链接 ?s=io / ?s=clean 落到合并页。
+// 支持 ?p=config&s=<key> 直达分区（「编辑对标」等链接的落点；切换分区时同步写回 ?s=）。
 // 只对 admin 可见（页头入口已按角色隐藏；这里再兜一次底）。静态模式只读：顶部中性说明，
-// 所有编辑 / 导入 / 恢复 / 清洁处理入口隐藏。数据访问统一走 data/adminApi.ts。
-// 决策见 .impeccable/surfaces/admin-*.md。
+// 所有编辑 / 导入 / 恢复入口隐藏。数据访问统一走 data/adminApi.ts。
 // ============================================================
 import { lazy, Suspense, useState } from 'react';
 import { ConfigProvider, Spin } from 'antd';
 import PageHeader from '../components/PageHeader';
 import { canAccessAdmin, canEditConfig, isStaticReadOnly, useRole } from '../access/role';
-import { color, fontSize, space } from '../theme/tokens';
+import { color, space } from '../theme/tokens';
 import { StaticNotice } from './admin/adminUi';
 import type { PriceFilters } from './admin/PriceDetailPage';
 import { confirmLeave } from '../state/PageContext';
+import { writeUrlPatch } from '../state/urlSync';
 
 const ProductTreePage = lazy(() => import('./admin/ProductTreePage'));
 const BenchmarkPage = lazy(() => import('./admin/BenchmarkPage'));
 const PromoPage = lazy(() => import('./admin/PromoPage'));
 const BrandOrderPage = lazy(() => import('./admin/BrandOrderPage'));
 const PriceDetailPage = lazy(() => import('./admin/PriceDetailPage'));
-const ImportExportPage = lazy(() => import('./admin/ImportExportPage'));
-const CleanCheckPage = lazy(() => import('./admin/CleanCheckPage'));
 const BackupsPage = lazy(() => import('./admin/BackupsPage'));
 
 export const ADMIN_SECTIONS = [
-  { key: 'tree', label: '产品树' },
+  { key: 'tree', label: '产品覆盖' },
   { key: 'benchmark', label: '竞品对标' },
   { key: 'promo', label: '大促档期' },
   { key: 'brands', label: '对比品牌顺序' },
   { key: 'price', label: '价格明细' },
-  { key: 'io', label: '导入导出' },
-  { key: 'clean', label: '数据清洁' },
   { key: 'backups', label: '备份恢复' },
 ] as const;
 export type AdminSection = (typeof ADMIN_SECTIONS)[number]['key'];
 
-/** 静态只读版隐藏的分区：数据清洁与备份恢复只有服务器有（只读版没有可展示的内容） */
-const SERVER_ONLY: AdminSection[] = ['clean', 'backups'];
+/** 静态只读版隐藏的分区：备份恢复只有服务器有（只读版没有可展示的内容） */
+const SERVER_ONLY: AdminSection[] = ['backups'];
+
+/** ?s= 参数 → 分区。旧链接的 io / clean 已并入「价格明细」合并页；未知值落产品覆盖 */
+function resolveSection(s: string | null | undefined): AdminSection | null {
+  const v = (s ?? '').trim();
+  if (v === 'io' || v === 'clean') return 'price';
+  return ADMIN_SECTIONS.some((x) => x.key === v) ? (v as AdminSection) : null;
+}
+
+function initialSection(): AdminSection {
+  try {
+    return resolveSection(new URLSearchParams(window.location.search).get('s')) ?? 'tree';
+  } catch {
+    return 'tree';
+  }
+}
 
 export default function Config() {
   const role = useRole();
   const canEdit = canEditConfig(role);
   const staticRO = isStaticReadOnly();
   const sections = ADMIN_SECTIONS.filter((s) => !staticRO || !SERVER_ONLY.includes(s.key));
-  const [section, setSection] = useState<AdminSection>('tree');
+  const [section, setSectionRaw] = useState<AdminSection>(initialSection);
   const [priceFilters, setPriceFilters] = useState<PriceFilters>({});
+
+  const setSection = (key: AdminSection): void => {
+    setSectionRaw(key);
+    writeUrlPatch({ s: key }); // ?s= 与分区实时同步（replaceState，不产生历史记录）
+  };
 
   if (!canAccessAdmin(role)) {
     return (
       <div style={{ height: '100%', background: color.canvasSoft }}>
         <PageHeader />
-        <main style={{ padding: space.lg, fontSize: fontSize.bodySm, color: color.body }}>数据管理只对管理员开放。</main>
+        <main style={{ padding: space.lg, fontSize: 12, color: color.body }}>数据管理只对管理员开放。</main>
       </div>
     );
   }
@@ -102,8 +121,6 @@ export default function Config() {
           {section === 'promo' && <PromoPage canEdit={canEdit} />}
           {section === 'brands' && <BrandOrderPage canEdit={canEdit} />}
           {section === 'price' && <PriceDetailPage canEdit={canEdit} filters={priceFilters} onFiltersChange={setPriceFilters} />}
-          {section === 'io' && <ImportExportPage canEdit={canEdit} priceFilters={priceFilters} onGoBackups={() => setSection('backups')} />}
-          {section === 'clean' && <CleanCheckPage canEdit={canEdit} />}
           {section === 'backups' && <BackupsPage canEdit={canEdit} />}
         </Suspense>
         </ConfigProvider>

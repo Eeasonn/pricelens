@@ -1,12 +1,15 @@
 // ============================================================
-// 数据管理台 · 导入导出（B3 后半 + B4）。
-// 导出：选表 → 下载模板（xlsx / csv），价格主表可勾「只导出当前筛选结果」（透传价格明细的筛选）。
-// 导入：上传 xlsx / csv → 先 dryRun → 校验结果页（汇总 + 逐行：行号、行ID、状态 tag、原因、
-// 建议「是不是指 ××」一键替换后重新校验）→ 入库。整表替换要红色警示 + 勾选确认；有错误行时
-// 「全部入库」禁用，提供「只导入通过的 n 行」。完成提示带备份编号与「撤销这次导入」（= 恢复该备份）。
+// 数据管理台 · 导入导出（2026-12-02 合并页重构）：
+// 价格主表的导入 / 导出已并入「价格明细」合并页（PriceDetailPage）；本文件保留两块共用件——
+//  · ImportPanel：通用导入流水线（上传 xlsx / csv → dryRun 试运行 → 逐行校验结果
+//    （汇总 + 行号 / 行ID / 状态 / 原因 / 「是不是指 ××」一键替换后重新校验）→ 全部入库 /
+//    只导入通过的行；整表替换红色警示 + 勾选确认；完成提示带备份编号与「撤销这次导入」）。
+//    价格主表导入（合并页弹层）与其他表导入（本弹层）走同一份流水线。
+//  · 默认导出 OtherTablesIO：「其他表导入导出」弹层——销量表 / 对标表 / 大促表 / 档位阶梯 /
+//    时间匹配 / 产品树 / 链接运营表 / 国家默认平台 / 对比品牌配置 / 补采任务 的模板导出与导入。
 // ============================================================
 import { useMemo, useRef, useState } from 'react';
-import { Alert, App, Button, Checkbox, Radio, Select, Space, Table, Upload } from 'antd';
+import { Alert, App, Button, Checkbox, Modal, Radio, Select, Space, Table, Upload } from 'antd';
 import { DownloadOutlined, InboxOutlined, UndoOutlined } from '@ant-design/icons';
 import {
   ADMIN_TABLES,
@@ -23,9 +26,8 @@ import {
   type TableRow,
 } from '../../data/adminApi';
 import { color, fontSize, radius, space } from '../../theme/tokens';
-import { AdminCard, StatusTag, formatInt, monoStyle, type TagTone } from './adminUi';
+import { AdminCard, StatusTag, formatInt, type TagTone } from './adminUi';
 import { isServiceMode } from '../../data/serviceMode';
-import { priceQueryOf, type PriceFilters } from './PriceDetailPage';
 
 const STATUS: Record<RowResult['status'], { label: string; tone: TagTone }> = {
   update: { label: '更新', tone: 'ok' },
@@ -34,20 +36,25 @@ const STATUS: Record<RowResult['status'], { label: string; tone: TagTone }> = {
   error: { label: '错误', tone: 'error' },
 };
 
-const filterSummary = (f: PriceFilters): string => {
-  const parts = [f.国家编码, f.产业, f.品牌, f.型号, f.平台, f.weekFrom || f.weekTo ? `${f.weekFrom ?? '…'}–${f.weekTo ?? '…'}` : '', f.q ? `「${f.q}」` : ''].filter(Boolean);
-  return parts.length ? parts.join(' · ') : '（价格明细未设筛选）';
-};
+/** 「其他表」= 除价格主表外的全部系统表（价格主表的导入导出在价格明细合并页里） */
+export const OTHER_TABLES: AdminTable[] = ADMIN_TABLES.filter((t) => t !== '价格主表');
 
-export default function ImportExportPage({ canEdit, priceFilters, onGoBackups }: { canEdit: boolean; priceFilters: PriceFilters; onGoBackups: () => void }) {
+interface ImportPanelProps {
+  /** 提供的表（多于一张时出表选择框） */
+  tables: AdminTable[];
+  canEdit: boolean;
+  /** 默认选中的表 */
+  defaultTable?: AdminTable;
+  /** 任一次入库 / 撤销完成后回调（合并页用它刷新异常标记与补采任务计数） */
+  onDone?: () => void | Promise<void>;
+  /** 弹层里不重复包卡片标题 */
+  bare?: boolean;
+}
+
+/** 通用导入流水线（价格主表 / 其他表共用）；canEdit=false 或静态模式不渲染 */
+export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: ImportPanelProps) {
   const { message, modal } = App.useApp();
-  // ---- 导出 ----
-  const [exportTable, setExportTable] = useState<AdminTable>('价格主表');
-  const [onlyFiltered, setOnlyFiltered] = useState(false);
-  const [filteredCount, setFilteredCount] = useState<number | null>(null);
-
-  // ---- 导入 ----
-  const [table, setTable] = useState<AdminTable>('价格主表');
+  const [table, setTable] = useState<AdminTable>(defaultTable ?? tables[0]);
   const [mode, setMode] = useState<'upsert' | 'replace'>('upsert');
   const [replaceConfirmed, setReplaceConfirmed] = useState(false);
   const [file, setFile] = useState<Blob | null>(null);
@@ -61,6 +68,14 @@ export default function ImportExportPage({ canEdit, priceFilters, onGoBackups }:
   const parsed = useRef<{ columns: string[]; rows: { line: number; origLine: number; row: TableRow }[] } | null>(null);
   /** 当前提交文件行号 → 用户原文件行号（替换建议值后重交的是「只含改动行」的 csv，行号要映射回原文件） */
   const [lineMap, setLineMap] = useState<Map<number, number> | null>(null);
+
+  const reset = (): void => {
+    setResult(null);
+    setFile(null);
+    setFileName('');
+    setDone(null);
+    setLineMap(null);
+  };
 
   const runDry = async (body: Blob, t: AdminTable = table): Promise<void> => {
     setBusy(true);
@@ -92,7 +107,8 @@ export default function ImportExportPage({ canEdit, priceFilters, onGoBackups }:
       await refreshPack();
       setDone({ backupId: r.backupId, summary: r.summary });
       setResult(null);
-      message.success(`导入完成，备份编号 ${r.backupId ?? '—'}`);
+      message.success(`导入完成，备份编号 ${r.backupId ?? '—'}；价格走势已刷新`);
+      await onDone?.();
     } catch (e) {
       if (e instanceof AdminApiError && e.results.length) setResult({ results: e.results, summary: e.summary ?? { update: 0, new: 0, unchanged: 0, error: 0 }, backupId: null });
       setError(e instanceof Error ? e.message : String(e));
@@ -113,6 +129,7 @@ export default function ImportExportPage({ canEdit, priceFilters, onGoBackups }:
         await refreshPack();
         setDone({ ...done, restored: true });
         message.success('已撤销这次导入，表与图表已恢复');
+        await onDone?.();
       },
     });
   };
@@ -157,202 +174,209 @@ export default function ImportExportPage({ canEdit, priceFilters, onGoBackups }:
     return rs.filter((r) => r.status !== 'unchanged');
   }, [result]);
 
-  return (
-    <div style={{ display: 'grid', gap: space.base }}>
-      <AdminCard title="导出">
-        {!isServiceMode() ? (
-          <p style={{ margin: 0, fontSize: fontSize.bodySm, color: color.body }}>静态只读版没有服务器，不提供模板导出；请使用服务器版。</p>
-        ) : (
-        <>
-        <Space wrap size={space.sm} align="center">
-          <span style={{ fontSize: fontSize.bodySm, color: color.body }}>表</span>
-          <Select value={exportTable} onChange={(v) => setExportTable(v)} options={ADMIN_TABLES.map((t) => ({ value: t, label: t }))} style={{ width: 160 }} aria-label="导出表" />
-          {exportTable === '价格主表' && (
-            <Checkbox
-              checked={onlyFiltered}
-              onChange={async (e) => {
-                setOnlyFiltered(e.target.checked);
-                if (e.target.checked) setFilteredCount((await queryTable('价格主表', { ...priceQueryOf(priceFilters), limit: 1 })).total);
-              }}
-            >
-              只导出当前筛选结果
-            </Checkbox>
-          )}
-          <Button type="primary" icon={<DownloadOutlined />} href={exportUrl(exportTable, 'xlsx', exportTable === '价格主表' && onlyFiltered ? priceQueryOf(priceFilters) : undefined)}>
-            下载 xlsx 模板
-          </Button>
-          <Button icon={<DownloadOutlined />} href={exportUrl(exportTable, 'csv', exportTable === '价格主表' && onlyFiltered ? priceQueryOf(priceFilters) : undefined)}>
-            csv
-          </Button>
-        </Space>
-        {exportTable === '价格主表' && onlyFiltered && (
-          <p style={{ margin: `${space.sm}px 0 0`, fontSize: fontSize.caption, color: color.mute }}>
-            筛选：{filterSummary(priceFilters)}
-            {filteredCount != null && <span className="tnum"> · {formatInt(filteredCount)} 行</span>}（在「价格明细」里改筛选）
-          </p>
-        )}
-        <p style={{ margin: `${space.sm}px 0 0`, fontSize: fontSize.caption, color: color.mute }}>
-          模板单元格全部是文本（12+512GB、2026-11-25 不会被 Excel 改格式）。价格主表模板末尾多三列「新增型号 / 系列 / 新增平台」：新型号填「是」并写系列；新国家带来的新平台在「新增平台」填「是」。
-        </p>
-        </>
-        )}
-      </AdminCard>
+  if (!canEdit || !isServiceMode()) {
+    return <p style={{ margin: 0, fontSize: fontSize.bodySm, color: color.body }}>静态只读版不能导入；请使用服务器版。</p>;
+  }
 
-      {canEdit && (
-        <AdminCard title="导入">
-          <Space wrap size={space.base} align="center" style={{ marginBottom: space.md }}>
-            <Space size={space.sm}>
-              <span style={{ fontSize: fontSize.bodySm, color: color.body }}>表</span>
-              <Select
-                value={table}
-                onChange={(v) => {
-                  setTable(v);
-                  setResult(null);
-                  setFile(null);
-                  setFileName('');
-                  setDone(null);
-                }}
-                options={ADMIN_TABLES.map((t) => ({ value: t, label: t }))}
-                style={{ width: 160 }}
-                aria-label="导入表"
-              />
-            </Space>
-            <Radio.Group
-              value={mode}
-              onChange={(e) => {
-                setMode(e.target.value);
-                setReplaceConfirmed(false);
+  const body = (
+    <div>
+      <Space wrap size={space.base} align="center" style={{ marginBottom: space.md }}>
+        {tables.length > 1 && (
+          <Space size={space.sm}>
+            <span style={{ fontSize: fontSize.bodySm, color: color.body }}>表</span>
+            <Select
+              value={table}
+              onChange={(v) => {
+                setTable(v);
+                reset();
               }}
-              optionType="button"
-              options={[
-                { value: 'upsert', label: '按行更新（默认）' },
-                { value: 'replace', label: '整表替换' },
-              ]}
+              options={tables.map((t) => ({ value: t, label: t }))}
+              style={{ width: 160 }}
+              aria-label="导入表"
             />
           </Space>
-          <div style={{ display: 'flow-root', height: 140 }}>
-          <Upload.Dragger
-            accept=".xlsx,.csv"
-            multiple={false}
-            showUploadList={false}
-            beforeUpload={(f) => {
-              setLineMap(null);
-              setFile(f);
-              setFileName(f.name);
-              void runDry(f);
-              return false;
-            }}
-            disabled={busy}
-            style={{ background: color.canvasSoft, borderRadius: radius.card }}
-          >
-            <p style={{ margin: 0, color: color.mute }}>
-              <InboxOutlined style={{ fontSize: 24 }} />
-            </p>
-            <p style={{ margin: `${space.xs}px 0 0`, fontSize: fontSize.bodySm, color: color.ink }}>{fileName || '把导出的模板改好后拖到这里，或点击选择 xlsx / csv'}</p>
-            <p style={{ margin: `${space.xs}px 0 0`, fontSize: fontSize.caption, color: color.mute }}>先校验、不入库；看完校验结果再决定入库</p>
-          </Upload.Dragger>
+        )}
+        <Radio.Group
+          value={mode}
+          onChange={(e) => {
+            setMode(e.target.value);
+            setReplaceConfirmed(false);
+          }}
+          optionType="button"
+          options={[
+            { value: 'upsert', label: '按行更新（默认）' },
+            { value: 'replace', label: '整表替换' },
+          ]}
+        />
+      </Space>
+      <div style={{ display: 'flow-root', height: 140 }}>
+        <Upload.Dragger
+          accept=".xlsx,.csv"
+          multiple={false}
+          showUploadList={false}
+          beforeUpload={(f) => {
+            setLineMap(null);
+            setFile(f);
+            setFileName(f.name);
+            void runDry(f);
+            return false;
+          }}
+          disabled={busy}
+          style={{ background: color.canvasSoft, borderRadius: radius.card }}
+        >
+          <p style={{ margin: 0, color: color.mute }}>
+            <InboxOutlined style={{ fontSize: 24 }} />
+          </p>
+          <p style={{ margin: `${space.xs}px 0 0`, fontSize: fontSize.bodySm, color: color.ink }}>{fileName || '把导出的模板改好后拖到这里，或点击选择 xlsx / csv'}</p>
+          <p style={{ margin: `${space.xs}px 0 0`, fontSize: fontSize.caption, color: color.mute }}>先校验、不入库；看完校验结果再决定入库</p>
+        </Upload.Dragger>
+      </div>
+
+      {error && <Alert type="error" showIcon message={error} style={{ marginTop: space.md }} />}
+
+      {done && (
+        <Alert
+          style={{ marginTop: space.md }}
+          type={done.restored ? 'info' : 'success'}
+          showIcon
+          message={done.restored ? '这次导入已撤销' : '导入完成'}
+          description={
+            <span>
+              <span className="tnum">更新 {done.summary.update} · 新增 {done.summary.new}</span> · 备份编号 <span className="tnum">{done.backupId ?? '—'}</span>
+            </span>
+          }
+          action={!done.restored && done.backupId ? <Button size="small" icon={<UndoOutlined />} onClick={undo}>撤销这次导入</Button> : undefined}
+        />
+      )}
+
+      {result && summary && (
+        <div data-testid="import-result" className="lpl-admin-fade-in" style={{ marginTop: space.md }}>
+          <div style={{ display: 'flex', gap: space.lg, alignItems: 'baseline', padding: `${space.sm}px 0`, borderBottom: `1px solid ${color.hairline}`, marginBottom: space.md }}>
+            <span style={{ fontSize: fontSize.bodySm, fontWeight: 600, color: color.ink }}>校验结果</span>
+            <span className="tnum" style={{ fontSize: fontSize.bodySm }}>更新 {formatInt(summary.update)}</span>
+            <span className="tnum" style={{ fontSize: fontSize.bodySm }}>新增 {formatInt(summary.new)}</span>
+            <span className="tnum" style={{ fontSize: fontSize.bodySm }}>未变 {formatInt(summary.unchanged)}</span>
+            <span className="tnum" style={{ fontSize: fontSize.bodySm, color: errors ? color.error : color.body, fontWeight: errors ? 600 : 400 }}>错误 {formatInt(errors)}</span>
           </div>
-
-          {error && <Alert type="error" showIcon message={error} style={{ marginTop: space.md }} />}
-
-          {done && (
-            <Alert
-              style={{ marginTop: space.md }}
-              type={done.restored ? 'info' : 'success'}
-              showIcon
-              message={done.restored ? '这次导入已撤销' : '导入完成'}
-              description={
-                <span>
-                  <span className="tnum">更新 {done.summary.update} · 新增 {done.summary.new}</span> · 备份编号 <span style={monoStyle}>{done.backupId ?? '—'}</span>
-                  {done.restored ? (
-                    <> · <Button type="link" size="small" onClick={onGoBackups} style={{ padding: 0 }}>查看备份恢复</Button></>
-                  ) : null}
-                </span>
-              }
-              action={!done.restored && done.backupId ? <Button size="small" icon={<UndoOutlined />} onClick={undo}>撤销这次导入</Button> : undefined}
-            />
-          )}
-
-          {result && summary && (
-            <div data-testid="import-result" className="lpl-admin-fade-in" style={{ marginTop: space.md }}>
-              <div style={{ display: 'flex', gap: space.lg, alignItems: 'baseline', padding: `${space.sm}px 0`, borderBottom: `1px solid ${color.hairline}`, marginBottom: space.md }}>
-                <span style={{ fontSize: fontSize.bodySm, fontWeight: 600, color: color.ink }}>校验结果</span>
-                <span className="tnum" style={{ fontSize: fontSize.bodySm }}>更新 {formatInt(summary.update)}</span>
-                <span className="tnum" style={{ fontSize: fontSize.bodySm }}>新增 {formatInt(summary.new)}</span>
-                <span className="tnum" style={{ fontSize: fontSize.bodySm }}>未变 {formatInt(summary.unchanged)}</span>
-                <span className="tnum" style={{ fontSize: fontSize.bodySm, color: errors ? color.error : color.body, fontWeight: errors ? 600 : 400 }}>错误 {formatInt(errors)}</span>
+          {mode === 'replace' && (
+            <div role="alert" style={{ padding: `${space.sm}px ${space.md}px`, marginBottom: space.md, border: `1px solid ${color.error}`, borderRadius: radius.control, color: color.error, fontSize: fontSize.bodySm }}>
+              整表替换：表里没在文件中出现的 <b className="tnum">{formatInt(willDelete)}</b> 行会被删除。
+              <div style={{ marginTop: space.xs }}>
+                <Checkbox checked={replaceConfirmed} onChange={(e) => setReplaceConfirmed(e.target.checked)}>
+                  <span style={{ color: color.error }}>我已确认要删除这些行</span>
+                </Checkbox>
               </div>
-              {mode === 'replace' && (
-                <div role="alert" style={{ padding: `${space.sm}px ${space.md}px`, marginBottom: space.md, border: `1px solid ${color.error}`, borderRadius: radius.control, color: color.error, fontSize: fontSize.bodySm }}>
-                  整表替换：表里没在文件中出现的 <b className="tnum">{formatInt(willDelete)}</b> 行会被删除。
-                  <div style={{ marginTop: space.xs }}>
-                    <Checkbox checked={replaceConfirmed} onChange={(e) => setReplaceConfirmed(e.target.checked)}>
-                      <span style={{ color: color.error }}>我已确认要删除这些行</span>
-                    </Checkbox>
-                  </div>
-                </div>
-              )}
-              <Table<RowResult>
-                className="lpl-admin-table"
-                size="small"
-                rowKey={(r, i) => `${r.line ?? 'x'}-${r.rowId}-${i}`}
-                dataSource={visibleResults}
-                pagination={visibleResults.length > 50 ? { pageSize: 50, showSizeChanger: false } : false}
-                locale={{ emptyText: '文件里的行与表内完全一致，没有要入库的改动' }}
-                columns={[
-                  {
-                    title: '行号',
-                    dataIndex: 'line',
-                    width: 64,
-                    align: 'right',
-                    render: (v: number | null) => <span className="tnum">{v == null ? '—' : lineMap?.get(v) ?? v}</span>,
-                  },
-                  { title: '行ID', dataIndex: 'rowId', width: 100, render: (v: string) => <span style={monoStyle}>{v || '（新）'}</span> },
-                  { title: '状态', dataIndex: 'status', width: 72, render: (v: RowResult['status']) => <StatusTag tone={STATUS[v].tone}>{STATUS[v].label}</StatusTag> },
-                  {
-                    title: '原因',
-                    dataIndex: 'reasons',
-                    render: (v: string[]) => (v.length ? <ul style={{ margin: 0, paddingLeft: 16, fontSize: fontSize.caption, color: color.body }}>{v.map((x) => <li key={x}>{x}</li>)}</ul> : <span style={{ color: color.mute }}>—</span>),
-                  },
-                  {
-                    title: '建议',
-                    key: 'sg',
-                    width: 220,
-                    render: (_: unknown, r) =>
-                      r.suggestions.length ? (
-                        <Space direction="vertical" size={2}>
-                          {r.suggestions.map((s, i) => (
-                            <Button key={s} size="small" disabled={busy || !r.suggestFields?.[i] || !parsed.current || mode === 'replace'} title={mode === 'replace' ? '整表替换模式下请改好文件后重新上传' : undefined} onClick={() => void applySuggestion(r, i)}>
-                              替换为「{s}」并重新校验
-                            </Button>
-                          ))}
-                        </Space>
-                      ) : null,
-                  },
-                ]}
-              />
-              <Space style={{ marginTop: space.md }}>
-                <Button
-                  type="primary"
-                  disabled={busy || errors > 0 || passing === 0 || (mode === 'replace' && !replaceConfirmed)}
-                  loading={busy}
-                  onClick={() => void commit(false)}
-                >
-                  全部入库（<span className="tnum">{passing}</span> 行）
-                </Button>
-                {errors > 0 && (
-                  <Button disabled={busy || passing === 0 || (mode === 'replace' && !replaceConfirmed)} onClick={() => void commit(true)}>
-                    只导入通过的 <span className="tnum">{passing}</span> 行
-                  </Button>
-                )}
-                <Button onClick={() => { setResult(null); setFile(null); setFileName(''); }} disabled={busy}>
-                  取消
-                </Button>
-              </Space>
             </div>
           )}
-        </AdminCard>
+          <Table<RowResult>
+            className="lpl-admin-table"
+            size="small"
+            rowKey={(r, i) => `${r.line ?? 'x'}-${r.rowId}-${i}`}
+            dataSource={visibleResults}
+            pagination={visibleResults.length > 50 ? { pageSize: 50, showSizeChanger: false } : false}
+            locale={{ emptyText: '文件里的行与表内完全一致，没有要入库的改动' }}
+            columns={[
+              {
+                title: '行号',
+                dataIndex: 'line',
+                width: 64,
+                align: 'right',
+                render: (v: number | null) => <span className="tnum">{v == null ? '—' : lineMap?.get(v) ?? v}</span>,
+              },
+              { title: '行ID', dataIndex: 'rowId', width: 100, render: (v: string) => <span className="tnum">{v || '（新）'}</span> },
+              { title: '状态', dataIndex: 'status', width: 72, render: (v: RowResult['status']) => <StatusTag tone={STATUS[v].tone}>{STATUS[v].label}</StatusTag> },
+              {
+                title: '原因',
+                dataIndex: 'reasons',
+                render: (v: string[]) => (v.length ? <ul style={{ margin: 0, paddingLeft: 16, fontSize: fontSize.caption, color: color.body }}>{v.map((x) => <li key={x}>{x}</li>)}</ul> : <span style={{ color: color.mute }}>—</span>),
+              },
+              {
+                title: '建议',
+                key: 'sg',
+                width: 220,
+                render: (_: unknown, r) =>
+                  r.suggestions.length ? (
+                    <Space direction="vertical" size={2}>
+                      {r.suggestions.map((s, i) => (
+                        <Button key={s} size="small" disabled={busy || !r.suggestFields?.[i] || !parsed.current || mode === 'replace'} title={mode === 'replace' ? '整表替换模式下请改好文件后重新上传' : undefined} onClick={() => void applySuggestion(r, i)}>
+                          替换为「{s}」并重新校验
+                        </Button>
+                      ))}
+                    </Space>
+                  ) : null,
+              },
+            ]}
+          />
+          <Space style={{ marginTop: space.md }}>
+            <Button
+              type="primary"
+              disabled={busy || errors > 0 || passing === 0 || (mode === 'replace' && !replaceConfirmed)}
+              loading={busy}
+              onClick={() => void commit(false)}
+            >
+              全部入库（<span className="tnum">{passing}</span> 行）
+            </Button>
+            {errors > 0 && (
+              <Button disabled={busy || passing === 0 || (mode === 'replace' && !replaceConfirmed)} onClick={() => void commit(true)}>
+                只导入通过的 <span className="tnum">{passing}</span> 行
+              </Button>
+            )}
+            <Button onClick={reset} disabled={busy}>
+              取消
+            </Button>
+          </Space>
+        </div>
       )}
     </div>
+  );
+  if (bare) return body;
+  return (
+    <AdminCard title="导入">
+      {body}
+    </AdminCard>
+  );
+}
+
+/** 其他表的模板导出（价格主表的导出在合并页工具行） */
+function OtherTablesExport({ tables }: { tables: AdminTable[] }) {
+  const [table, setTable] = useState<AdminTable>(tables[0]);
+  if (!isServiceMode()) {
+    return <p style={{ margin: 0, fontSize: fontSize.bodySm, color: color.body }}>静态只读版没有服务器，不提供模板导出；请使用服务器版。</p>;
+  }
+  return (
+    <div>
+      <Space wrap size={space.sm} align="center">
+        <span style={{ fontSize: fontSize.bodySm, color: color.body }}>表</span>
+        <Select value={table} onChange={setTable} options={tables.map((t) => ({ value: t, label: t }))} style={{ width: 160 }} aria-label="导出表" />
+        <Button type="primary" icon={<DownloadOutlined />} href={exportUrl(table, 'xlsx')} data-testid="export-other-tables">
+          下载 xlsx 模板
+        </Button>
+        <Button icon={<DownloadOutlined />} href={exportUrl(table, 'csv')}>
+          csv
+        </Button>
+      </Space>
+      <p style={{ margin: `${space.sm}px 0 0`, fontSize: fontSize.caption, color: color.mute }}>
+        价格主表的模板导出在工具行「导出」里。模板单元格全部是文本（12+512GB、2026-11-25 不会被 Excel 改格式）。
+      </p>
+    </div>
+  );
+}
+
+/** 「其他表导入导出」弹层（价格明细合并页的次级入口）：其他 10 张系统表的模板导出 + 导入 */
+export default function OtherTablesIO({ open, onClose, canEdit }: { open: boolean; onClose: () => void; canEdit: boolean }) {
+  return (
+    <Modal
+      title="其他表导入导出"
+      open={open}
+      onCancel={onClose}
+      footer={null}
+      width={920}
+      destroyOnHidden
+    >
+      <div style={{ display: 'grid', gap: space.base, maxHeight: '68vh', overflowY: 'auto' }}>
+        <OtherTablesExport tables={OTHER_TABLES} />
+        <ImportPanel tables={OTHER_TABLES} canEdit={canEdit} />
+      </div>
+    </Modal>
   );
 }

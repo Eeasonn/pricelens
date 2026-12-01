@@ -98,8 +98,11 @@ def fixture_tables():
     links = [dict(blank('链接运营表'), 行ID='L0000001', 国家='SA', 产业='手机', 平台='Amazon', 品牌='HUAWEI', 型号='Pura 80',
                   系列='Pura', 配置1='12+256GB', 链接1='https://example.com/a', 链接2='https://example.com/b', 采集行数='3')]
     brand_order = [dict(blank('对比品牌配置'), 行ID='D0000001', 国家编码='', 产业='', 品牌顺序='SAMSUNG', 备注='全局')]
+    recrawl = [dict(blank('补采任务'), 行ID='R0000001', 创建时间='2026-12-02 10:00:00', 国家编码='SA', 国家名='沙特', 产业='手机',
+                    品牌='HUAWEI', 型号='Pura 80', 配置1='12+256GB', 平台='Amazon', 周='2026W46', 原因='该周价格缺失',
+                    状态='待补采', 关联行ID='', 备注='')]
     return {'价格主表': price, '产品树': tree, '对标表': bench, '大促表': promo, '档位阶梯': ladder, '时间匹配': timet,
-            '国家默认平台': country, '销量表': sales, '链接运营表': links, '对比品牌配置': brand_order}
+            '国家默认平台': country, '销量表': sales, '链接运营表': links, '对比品牌配置': brand_order, '补采任务': recrawl}
 
 
 def write_fixture(data_dir):

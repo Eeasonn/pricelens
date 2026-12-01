@@ -6,6 +6,8 @@
 // 看板上不画推荐框、不做跟随动效——「推荐什么、为什么」全部交给推荐浮框（RecommendPopover）。
 // 2026-12-01 深夜 Eason：竞品左右切换要有动画、支持触控板横滚——主关注品列固定在最左，竞品列放进一条横向滚动轨
 // （全部竞品品牌都在轨上，一屏两列）：翻页按钮平滑滚动两列，触控板 / 横向滚轮直接滚；栏头轨与看板体轨同步 scrollLeft。
+// 2026-12-02 Eason 第五轮：档位分界线跨列对齐（统一档位序列 + 每段取各列最大行数，少的留空）；栏头删说明性用语；
+// 多选模式左右互换（选品区左窄、小框右大）。
 // 2026-12-01 深夜第四轮 Eason：①档位标签加回来（每段一行 18 高的紧凑小标，非首段上方 hairline 分段线；不补位）；
 // ②栏头与列体之间不留缝（各画三边）；③多选模式 = 左侧已勾主品小框列 + 右侧主品列。
 // ============================================================
@@ -257,7 +259,7 @@ export default function TierBoardView({
   multiMain?: boolean;
   /** 多选主品模式下已勾选的主品键集（selKey） */
   selectedMains?: ReadonlySet<string>;
-  /** 左侧替代竞品轨的内容（多选添加时：已勾主品的小框列，Eason 2026-12-01 深夜第四轮「左侧一个个小框」） */
+  /** 右侧替代竞品轨的内容（多选添加时：已勾主品的小框列；2026-12-02 起在右侧、占大头） */
   trail?: ReactNode;
   /** 竞品当前页（每页 2 个品牌）；工具行翻页器写入，横向滚动时由看板回写 */
   compPage: number;
@@ -406,12 +408,20 @@ export default function TierBoardView({
   // 品牌名和底下的产品区域之间的那一小条空行不要）
   const HEAD_EDGE = 'inset 0 1px 0 #ebebeb, inset 1px 0 0 #ebebeb, inset -1px 0 0 #ebebeb';
   const BODY_EDGE = 'inset 0 -1px 0 #ebebeb, inset 1px 0 0 #ebebeb, inset -1px 0 0 #ebebeb';
+  // 档位分界线跨列对齐（Eason 2026-12-02：「所有品牌 1000+ 的位置、800~1000 的位置都要一样，有空区域就留空」）：
+  // 全部列按同一档位序列排；每段高度 = 档位小标 + 该档位在所有列里的最大行数，行数少的列下面留空
+  const bandList = bandsOf(cols, industry);
+  const maxRowsByBand = new Map<string, number>();
+  for (const col of cols) for (const sec of col.sections) maxRowsByBand.set(sec.band ?? '', Math.max(maxRowsByBand.get(sec.band ?? '') ?? 0, sec.rows.length));
+  const BAND_LABEL_H = 18;
+  const bandSectionH = (band: string, si: number): number => (si > 0 ? 4 : 1) + BAND_LABEL_H + (maxRowsByBand.get(band) ?? 0) * G.rowH;
   const headCell = (col: BoardCol, i: number, flex?: string) => (
     <div key={`${i}-${col.brand}`} data-testid="tier-col-head" style={{ flex: flex ?? `0 0 ${colW}px`, height: G.brandHeadH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: HEAD_EDGE, borderBottom: 'none', boxSizing: 'border-box' }}>
       <BrandSwitch brand={col.brand} brands={brandsWithModels} onChoose={(b) => onAssignBrand(i, b)} label={col.main ? '主关注品品牌' : '竞品品牌'} />
-      <span className="tnum" style={{ marginLeft: 'auto', fontSize: 11, color: col.selectedCount ? selectSoftInk : color.mute, whiteSpace: 'nowrap' }} data-testid="tier-col-status">
-        {col.main ? (multiMain ? '主品 · 多选' : '主关注品 · 单选') : col.selectedCount ? `已选 ${col.selectedCount}` : '竞品 · 多选'}
-      </span>
+      {/* 栏头只留「已选 N」这一个数（Eason 2026-12-02：删说明性用语——「主关注品 · 单选」「竞品 · 多选」不再写） */}
+      {!col.main && col.selectedCount > 0 && (
+        <span className="tnum" data-testid="tier-col-status" style={{ marginLeft: 'auto', fontSize: 11, color: selectSoftInk, whiteSpace: 'nowrap' }}>已选 {col.selectedCount}</span>
+      )}
     </div>
   );
   const colBody = (col: BoardCol, i: number, flex?: string) => {
@@ -419,15 +429,18 @@ export default function TierBoardView({
     return (
       <div key={col.brand} data-testid="tier-col" data-col={i} style={{ flex: flex ?? `0 0 ${colW}px`, boxSizing: 'border-box', borderRadius: `0 0 ${G.cardRadius}px ${G.cardRadius}px`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: BODY_EDGE, padding: 4, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {col.count === 0 && <div style={{ height: G.rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 11, color: color.mute }}>该品牌没有匹配的型号</div>}
-        {col.sections.map((section, si) => (
-          // 每段先一行紧凑的档位小标（11 号 mute；非首段上方一条 hairline 当分段线），段内只排型号行、不补位
-          <div key={section.band || 'none'} data-testid="tier-section" data-band={section.band ?? ''} style={{ display: 'flex', flexDirection: 'column' }}>
-            <div data-testid="tier-band" style={{ height: 18, display: 'flex', alignItems: 'center', marginTop: si > 0 ? 3 : 1, padding: `0 ${G.rowPadX}px`, borderTop: si > 0 ? `1px solid ${color.hairline}` : undefined, fontSize: 11, lineHeight: '16px', color: color.mute, whiteSpace: 'nowrap' }}>
-              {bandText(section.band)}
+        {bandList.map((band, si) => {
+          const rows = col.sections.find((sec) => (sec.band ?? '') === band)?.rows ?? [];
+          return (
+            <div key={band || 'none'} data-testid="tier-section" data-band={band} style={{ display: 'flex', flexDirection: 'column', height: bandSectionH(band, si), flexShrink: 0 }}>
+              {/* 每段先一行紧凑的档位小标（11 号 mute；非首段上方一条 hairline 当分段线） */}
+              <div data-testid="tier-band" style={{ height: BAND_LABEL_H, boxSizing: 'border-box', display: 'flex', alignItems: 'center', marginTop: si > 0 ? 4 : 1, borderTop: si > 0 ? `1px solid ${color.hairline}` : undefined, padding: `0 ${G.rowPadX}px`, fontSize: 11, lineHeight: '16px', color: color.mute, whiteSpace: 'nowrap' }}>
+                {bandText(band || null)}
+              </div>
+              {rows.map((row) => rowNode(row, col.main, names, i))}
             </div>
-            {section.rows.map((row) => rowNode(row, col.main, names, i))}
-          </div>
-        ))}
+          );
+        })}
       </div>
     );
   };
@@ -439,17 +452,17 @@ export default function TierBoardView({
     </div>
   );
   if (trail && mainCol) {
-    // 多选模式（Eason 2026-12-01 深夜第四轮）：左侧 = 已勾主品的小框列（主品 + 默认竞品），右侧 = 主品列
+    // 多选模式（Eason 2026-12-02：左右换个位置——选品区在左、收窄；已勾主品的小框在右、放大）
     return (
       <div ref={boardRef} data-testid="tier-board" style={{ display: 'flex', gap: G.tierGap, height, minWidth: 0 }} role="listbox" aria-label="按档位选品">
-        <div data-testid="tier-trail-col" style={{ flex: '0 0 42%', minWidth: 0, display: 'flex', borderRadius: G.cardRadius, boxShadow: 'inset 0 0 0 1px #ebebeb', background: color.canvas, padding: 4 }}>
-          {trail}
-        </div>
-        <div style={{ flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+        <div style={{ flex: '0 0 44%', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
           {headCell(mainCol, 0, 'none')}
           <div className="lpl-tier-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', display: 'flex', flexDirection: 'column' }}>
             {emptyCol ? emptyNode : colBody(mainCol, 0, '1 1 auto')}
           </div>
+        </div>
+        <div data-testid="tier-trail-col" style={{ flex: '1 1 0', minWidth: 0, display: 'flex', paddingTop: G.brandHeadH }}>
+          {trail}
         </div>
       </div>
     );

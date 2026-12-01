@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ConfigProvider, Input, Modal, Segmented, Select, Tooltip, message } from 'antd';
-import { CloseOutlined, LeftOutlined, RightOutlined, SearchOutlined, ThunderboltFilled } from '@ant-design/icons';
+import { CloseOutlined, LeftOutlined, RightOutlined, SearchOutlined, StarFilled } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { INDUSTRY_LABELS, INDUSTRY_ORDER, industriesOfCountry } from '../../dataModel/scope';
 import { currentPricesByGroup } from '../../dataModel/tierPrice';
@@ -685,9 +685,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
             <Pager label={`竞品 ${compsBrandsCount ? compPage * COMP_PAGE_SIZE + 1 : 0}–${Math.min(compsBrandsCount, compPage * COMP_PAGE_SIZE + COMP_PAGE_SIZE)} / ${compsBrandsCount}`} onPrev={compPage > 0 ? () => setCompPage(compPage - 1) : undefined} onNext={compPage < Math.ceil(compsBrandsCount / COMP_PAGE_SIZE) - 1 ? () => setCompPage(compPage + 1) : undefined} ariaPrefix="竞品" />
           ) : mode === 'product' ? (
             <Select size="small" aria-label="价格档位" value={tier} onChange={setTier} style={{ width: G.rightSlotW }} popupMatchSelectWidth={false} getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body} options={tierFilterOptions(industry, countryCode)} />
-          ) : (
-            <span className="tnum" style={{ ...NUM, fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}>单品牌 · {brandLabelOf(colBrands[0])}</span>
-          )}
+          ) : null}
         </div>
       </div>
       {/* 内容区：两种模式同高、同一容器 */}
@@ -756,7 +754,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
         {draft.main && !multiMain && recs.matrix.length + recs.price.length > 0 && (
           // 有可推荐的（含已在组里的——编辑态要能进浮框取消勾选）就有入口；角标 = 还没进组的款数
           <button ref={recEntryRef} type="button" data-testid="recommend-entry" aria-expanded={recOpen} onClick={() => setRecOpen((v) => !v)} className="lpl-pk-ghost" style={{ height: 28, padding: '0 6px 0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: recOpen ? selectSoft : color.canvas, color: recOpen ? selectSoftInk : color.body, font: 'inherit', fontSize: 12, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
-            <ThunderboltFilled aria-hidden style={{ fontSize: 12, color: selectAccent }} />推荐
+            <StarFilled aria-hidden style={{ fontSize: 12, color: selectAccent }} />推荐
             {recs.pending.length > 0 && (
               <span className="tnum" style={{ ...NUM, minWidth: 16, height: 16, padding: '0 5px', borderRadius: 999, background: selectAccent, color: '#fff', fontSize: 11, lineHeight: '16px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>{recs.pending.length}</span>
             )}

@@ -1,57 +1,91 @@
 // ============================================================
-// 数据管理台 · 产品树（B1）：左树（国家 → 产业 → 品牌 → 系列 → 型号 → 配置，逐层懒展开、
-// 虚拟滚动）+ 右侧节点面板（汇总 + 链接清单）。决策见 .impeccable/surfaces/admin-product-tree.md。
-// 数据：价格行数取数据包事实行（与主表 1:1）；链接数取链接运营表（服务器 / 内置表）。
+// 数据管理台 · 产品覆盖（2026-12-02 重做，替代旧「产品树」逐层树）：
+// 顶部产业 Segmented（全部 / 手机 / 平板 / 穿戴 / 音频 / IoT / PC）+ 搜索型号；
+// 主体 = 覆盖矩阵：行 = 品牌（可展开 系列 → 型号），列 = 国家（中文名，按默认平台表顺序），
+// 格子 = 该行在该国有价格数据的型号数 / 配置数（tnum，没有就留空）。点格子 → 下方直接列出
+// 该范围内的产品明细（型号 × 配置：在采平台、监控链接（带平台名、可点）、价格行数、最近有价周），
+// 支持只看没有链接的产品；明细分页。决策见 .impeccable/surfaces/admin-product-tree.md。
+// 数据：价格行数取数据包事实行（与主表 1:1）；链接取链接运营表（服务器 / 内置表）。
 // ============================================================
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Empty, Input, Spin, Table } from 'antd';
-import { RightOutlined, DownOutlined, SearchOutlined } from '@ant-design/icons';
+import { useEffect, useMemo, useState } from 'react';
+import { Alert, Checkbox, ConfigProvider, Empty, Input, Segmented, Spin, Table } from 'antd';
+import { DownOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
+import type { ColumnsType } from 'antd/es/table';
 import { dimChannel, dimProduct, dimRegion, factPriceWeekly } from '../../data';
 import { fetchAllRows, type TableRow } from '../../data/adminApi';
-import { color, fontSize, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
-import { AdminCard, ExtLink, formatInt, monoStyle, numStyle, weekLabel } from './adminUi';
+import { filterBarTheme } from '../../components/FilterBar';
+import { brandLabelOf } from '../../components/BrandMark';
+import { color, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { AdminCard, ExtLink, adminFont, countryNameOf, formatInt, numStyle, weekLabel } from './adminUi';
 import {
-  buildProductTree,
-  nodeLinkItems,
-  searchModels,
-  sortedChildren,
-  TREE_KEY_SEP,
-  type LinkItem,
-  type ProductTree,
-  type TreeNode,
+  COVERAGE_INDUSTRIES,
+  buildCoverageMatrix,
+  coverageDetail,
+  searchCoverage,
+  type CoverageMatrix,
+  type CoverageRow,
+  type CoverageUnit,
 } from './productTreeModel';
 
-const ROW_H = 28;
-const VIEW_H = 640;
-
 interface FlatRow {
-  node: TreeNode;
+  row: CoverageRow;
   depth: number;
   hasKids: boolean;
 }
 
-function flatten(tree: ProductTree, expanded: Set<string>, only: Set<string> | null): FlatRow[] {
-  const out: FlatRow[] = [];
-  const walk = (nodes: TreeNode[], depth: number): void => {
-    for (const n of nodes) {
-      if (only && !only.has(n.key)) continue;
-      const hasKids = n.children.size > 0;
-      out.push({ node: n, depth, hasKids });
-      if (hasKids && expanded.has(n.key)) walk(sortedChildren(n), depth + 1);
-    }
-  };
-  walk(tree.roots, 0);
-  return out;
+function flatten(rows: readonly CoverageRow[], expanded: ReadonlySet<string>, hits: ReadonlySet<string> | null, out: FlatRow[], depth = 0): void {
+  for (const row of rows) {
+    if (hits && !hits.has(row.key)) continue;
+    const hasKids = row.children.length > 0;
+    out.push({ row, depth, hasKids });
+    if (hasKids && (expanded.has(row.key) || (!!hits && hits.has(row.key)))) flatten(row.children, expanded, hits, out, depth + 1);
+  }
 }
+
+interface CellRef {
+  rowKey: string;
+  country: string;
+}
+
+/** 行名（品牌 / 系列 / 型号），带缩进与展开箭头 */
+function RowName({ flat, expanded, onToggle, hit }: { flat: FlatRow; expanded: boolean; onToggle: (key: string) => void; hit: boolean }): React.ReactNode {
+  const { row, depth, hasKids } = flat;
+  return (
+    <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, paddingLeft: depth * 16 }}>
+      {hasKids ? (
+        <button
+          type="button"
+          aria-label={expanded ? `收起 ${displayName(row)}` : `展开 ${displayName(row)}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggle(row.key);
+          }}
+          style={{ width: 16, height: 16, border: 'none', background: 'transparent', padding: 0, color: color.mute, cursor: 'pointer', display: 'grid', placeItems: 'center', flexShrink: 0 }}
+        >
+          {expanded ? <DownOutlined style={{ fontSize: 9 }} /> : <RightOutlined style={{ fontSize: 9 }} />}
+        </button>
+      ) : (
+        <span style={{ width: 16, flexShrink: 0 }} />
+      )}
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: row.level === '品牌' ? 600 : hit ? 600 : 400 }}>{displayName(row) || '（空）'}</span>
+      {row.own && row.level === '品牌' && (
+        <span style={{ flexShrink: 0, fontSize: adminFont.note, lineHeight: '14px', color: selectSoftInk, background: selectSoft, borderRadius: radius.pill, padding: '0 6px' }}>我司</span>
+      )}
+    </span>
+  );
+}
+
+/** 展示名：品牌行用品牌显示名（Huawei 而不是 HUAWEI——Eason 2026-12-02：不要 IT 键值），其余层原样 */
+const displayName = (u: { level: string; name: string }): string => (u.level === '品牌' ? brandLabelOf(u.name) : u.name);
 
 export default function ProductTreePage() {
   const [linkRows, setLinkRows] = useState<TableRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [selected, setSelected] = useState<string | null>(null);
+  const [industry, setIndustry] = useState<string>('');
   const [query, setQuery] = useState('');
-  const [scrollTop, setScrollTop] = useState(0);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [cell, setCell] = useState<CellRef | null>(null);
+  const [onlyNoLink, setOnlyNoLink] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -63,21 +97,18 @@ export default function ProductTreePage() {
     };
   }, []);
 
-  const tree = useMemo(
-    () => (linkRows ? buildProductTree({ regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows }) : null),
-    [linkRows],
+  const matrix: CoverageMatrix = useMemo(
+    () => buildCoverageMatrix({ regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows: linkRows ?? [], industry }),
+    [linkRows, industry],
   );
 
-  const search = useMemo(() => (tree && query.trim() ? searchModels(tree, query) : null), [tree, query]);
-  // 搜索时：只显示命中型号及其祖先（祖先自动展开）
-  const only = useMemo(() => {
-    if (!search) return null;
-    const s = new Set<string>(search.expand);
-    for (const k of search.matches) s.add(k);
-    return s;
-  }, [search]);
-  const effectiveExpanded = useMemo(() => (search ? new Set([...expanded, ...search.expand]) : expanded), [expanded, search]);
-  const rows = useMemo(() => (tree ? flatten(tree, effectiveExpanded, only) : []), [tree, effectiveExpanded, only]);
+  const hits = useMemo(() => (query.trim() ? searchCoverage(matrix, query) : null), [matrix, query]);
+  const effectiveExpanded = useMemo(() => (hits ? new Set([...expanded, ...hits]) : expanded), [expanded, hits]);
+  const flat = useMemo(() => {
+    const out: FlatRow[] = [];
+    flatten(matrix.rows, effectiveExpanded, hits, out);
+    return out;
+  }, [matrix, effectiveExpanded, hits]);
 
   const toggle = (key: string): void =>
     setExpanded((s) => {
@@ -87,200 +118,198 @@ export default function ProductTreePage() {
       return n;
     });
 
-  const first = Math.max(0, Math.floor(scrollTop / ROW_H) - 5);
-  const last = Math.min(rows.length, first + Math.ceil(VIEW_H / ROW_H) + 10);
-  const selectedIdx = selected ? rows.findIndex((r) => r.node.key === selected) : -1;
-
-  const onKeyDown = (e: React.KeyboardEvent): void => {
-    if (!rows.length) return;
-    const i = selectedIdx < 0 ? 0 : selectedIdx;
-    const go = (j: number): void => {
-      const k = Math.max(0, Math.min(rows.length - 1, j));
-      setSelected(rows[k].node.key);
-      const el = scrollRef.current;
-      if (el) {
-        const top = k * ROW_H;
-        if (top < el.scrollTop) el.scrollTop = top;
-        else if (top + ROW_H > el.scrollTop + VIEW_H) el.scrollTop = top + ROW_H - VIEW_H;
-      }
-      e.preventDefault();
-    };
-    if (e.key === 'ArrowDown') go(i + 1);
-    else if (e.key === 'ArrowUp') go(i - 1);
-    else if (e.key === 'ArrowRight' && rows[i]?.hasKids && !effectiveExpanded.has(rows[i].node.key)) {
-      toggle(rows[i].node.key);
-      e.preventDefault();
-    } else if (e.key === 'ArrowLeft' && rows[i] && effectiveExpanded.has(rows[i].node.key)) {
-      toggle(rows[i].node.key);
-      e.preventDefault();
-    } else if (e.key === 'Enter' && rows[i]?.hasKids) {
-      toggle(rows[i].node.key);
-      e.preventDefault();
-    }
+  const cellCount = (row: CoverageRow, cc: string): number => {
+    const c = row.cells.get(cc);
+    if (!c) return 0;
+    return row.level === '型号' ? c.configs : c.models;
   };
 
-  const node = selected && tree ? tree.byKey.get(selected) ?? null : null;
+  const columns: ColumnsType<FlatRow> = [
+    {
+      title: '品牌 / 系列 / 型号',
+      dataIndex: 'name',
+      key: 'node',
+      fixed: 'left',
+      width: 260,
+      onCell: (r) => ({
+        'data-testid': 'coverage-node',
+        'data-node-key': r.row.key,
+        onClick: r.hasKids ? () => toggle(r.row.key) : undefined,
+        style: { cursor: r.hasKids ? 'pointer' : 'default' },
+      } as React.HTMLAttributes<HTMLElement>),
+      render: (_: unknown, r) => <RowName flat={r} expanded={effectiveExpanded.has(r.row.key)} onToggle={toggle} hit={!!hits?.has(r.row.key)} />,
+    },
+    ...matrix.countries.map(({ code, name }) => ({
+      title: <span title={name}>{name}</span>,
+      key: code,
+      width: 76,
+      align: 'right' as const,
+      onHeaderCell: () => ({ 'data-testid': `coverage-head-${code}` } as React.HTMLAttributes<HTMLElement>),
+      onCell: (r: FlatRow): React.HTMLAttributes<HTMLElement> => {
+        const n = cellCount(r.row, code);
+        const on = !!cell && cell.rowKey === r.row.key && cell.country === code;
+        return {
+          'data-testid': 'coverage-cell',
+          'data-node-key': r.row.key,
+          'data-country': code,
+          'data-count': n,
+          onClick: n > 0 ? () => setCell({ rowKey: r.row.key, country: code }) : undefined,
+          style: { cursor: n > 0 ? 'pointer' : 'default', background: on ? selectSoft : undefined, color: on ? selectSoftInk : undefined },
+        } as React.HTMLAttributes<HTMLElement>;
+      },
+      render: (_: unknown, r: FlatRow) => {
+        const n = cellCount(r.row, code);
+        if (!n) return null;
+        return (
+          <span className="tnum" style={numStyle} data-testid="coverage-count">
+            {formatInt(n)}
+          </span>
+        );
+      },
+    })),
+  ];
+
+  const cellRow = cell ? flat.find((f) => f.row.key === cell.rowKey)?.row ?? null : null;
+  const detailUnits = useMemo(() => (cell ? coverageDetail(matrix, cell.rowKey, cell.country) : []), [matrix, cell]);
+  const detail = useMemo(
+    () => (onlyNoLink ? detailUnits.filter((u) => (u.cells.get(cell?.country ?? '')?.links.length ?? 0) === 0) : detailUnits),
+    [detailUnits, onlyNoLink, cell],
+  );
+  const noLinkCount = detailUnits.filter((u) => (u.cells.get(cell?.country ?? '')?.links.length ?? 0) === 0).length;
+  const cellTitle = cell
+    ? `${cellRow ? `${cellRow.level}「${displayName(cellRow)}」` : ''} · ${countryNameOf(cell.country)}`
+    : '';
 
   if (error) return <Alert type="error" showIcon message={`链接运营表读取失败：${error}`} />;
-  if (!tree) return <Spin style={{ display: 'block', margin: `${space.xl}px auto` }} tip="正在读取链接运营表…"><div style={{ height: 80 }} /></Spin>;
+  if (linkRows == null) return <Spin style={{ display: 'block', margin: `${space.xl}px auto` }} tip="正在读取链接运营表…"><div style={{ height: 80 }} /></Spin>;
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(420px, 520px) 1fr', gap: space.base, alignItems: 'start' }}>
+    <ConfigProvider theme={filterBarTheme}>
       <AdminCard
-        title="产品树"
-        extra={<span style={{ fontSize: fontSize.caption, color: color.mute }}>国家按默认平台表顺序</span>}
+        title="产品覆盖"
+        extra={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm }}>
+              <span style={{ fontSize: adminFont.body, color: color.mute }}>产业</span>
+              <Segmented
+                size="small"
+                aria-label="产业"
+                value={industry}
+                onChange={(v) => {
+                  setIndustry(String(v));
+                  setCell(null);
+                }}
+                options={COVERAGE_INDUSTRIES.map((x) => ({ label: x || '全部', value: x }))}
+              />
+            </span>
+            <Input
+              allowClear
+              size="small"
+              prefix={<SearchOutlined style={{ color: color.mute }} />}
+              placeholder="搜索型号（忽略大小写、空格与标点）"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label="搜索型号"
+              style={{ width: 220 }}
+            />
+          </span>
+        }
       >
-        <Input
-          allowClear
-          prefix={<SearchOutlined style={{ color: color.mute }} />}
-          placeholder="搜索型号（忽略大小写、空格与标点）"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          aria-label="搜索型号"
-          style={{ marginBottom: space.sm }}
+        <Table<FlatRow>
+          className="lpl-admin-table"
+          size="small"
+          rowKey={(r) => r.row.key}
+          dataSource={flat}
+          scroll={{ x: 260 + matrix.countries.length * 76, y: 432 }}
+          pagination={false}
+          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={query ? '没有匹配的型号' : '没有数据'} /> }}
+          columns={columns}
         />
-        <div
-          role="tree"
-          aria-label="产品树"
-          tabIndex={0}
-          onKeyDown={onKeyDown}
-          style={{ border: `1px solid ${color.hairline}`, borderRadius: radius.control, outlineOffset: 2 }}
-        >
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: '1fr 64px 64px',
-              gap: space.sm,
-              padding: `0 ${space.sm}px`,
-              height: ROW_H,
-              alignItems: 'center',
-              borderBottom: `1px solid ${color.hairline}`,
-              fontSize: fontSize.caption,
-              color: color.mute,
-              background: color.canvasSoft,
-            }}
-          >
-            <span>节点</span>
-            <span style={{ textAlign: 'right' }}>价格行数</span>
-            <span style={{ textAlign: 'right' }}>链接数</span>
-          </div>
-          <div ref={scrollRef} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)} style={{ height: VIEW_H, overflowY: 'auto', position: 'relative' }}>
-            {rows.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={query ? '没有匹配的型号' : '没有数据'} />}
-            <div style={{ height: rows.length * ROW_H, position: 'relative' }}>
-              {rows.slice(first, last).map((r, i) => {
-                const idx = first + i;
-                const on = r.node.key === selected;
-                const open = effectiveExpanded.has(r.node.key);
-                const hit = search?.matches.includes(r.node.key);
-                return (
-                  <div
-                    key={r.node.key}
-                    role="treeitem"
-                    aria-level={r.depth + 1}
-                    aria-selected={on}
-                    aria-expanded={r.hasKids ? open : undefined}
-                    data-node-key={r.node.key}
-                    onClick={() => setSelected(r.node.key)}
-                    onDoubleClick={() => r.hasKids && toggle(r.node.key)}
-                    style={{
-                      position: 'absolute',
-                      top: idx * ROW_H,
-                      left: 0,
-                      right: 0,
-                      height: ROW_H,
-                      display: 'grid',
-                      gridTemplateColumns: '1fr 64px 64px',
-                      gap: space.sm,
-                      alignItems: 'center',
-                      padding: `0 ${space.sm}px`,
-                      background: on ? selectSoft : idx % 2 ? color.canvasSoft : color.canvas,
-                      color: on ? selectSoftInk : color.ink,
-                      fontSize: 13,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 4, paddingLeft: r.depth * 14, minWidth: 0 }}>
-                      {r.hasKids ? (
-                        <button
-                          type="button"
-                          aria-label={open ? `收起 ${r.node.name}` : `展开 ${r.node.name}`}
-                          tabIndex={-1}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggle(r.node.key);
-                          }}
-                          style={{ width: 16, height: 16, border: 'none', background: 'transparent', padding: 0, color: color.mute, cursor: 'pointer', display: 'grid', placeItems: 'center' }}
-                        >
-                          {open ? <DownOutlined style={{ fontSize: 9 }} /> : <RightOutlined style={{ fontSize: 9 }} />}
-                        </button>
-                      ) : (
-                        <span style={{ width: 16 }} />
-                      )}
-                      <span style={{ fontSize: fontSize.caption, color: color.mute, flexShrink: 0 }}>{r.node.level}</span>
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: hit ? 600 : 400 }}>{r.node.name || '（空）'}</span>
-                    </span>
-                    <span className="tnum" style={numStyle}>{formatInt(r.node.priceRows)}</span>
-                    <span className="tnum" style={numStyle}>{formatInt(r.node.links)}</span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-        <p style={{ margin: `${space.sm}px 0 0`, fontSize: fontSize.caption, color: color.mute }}>
-          ↑↓ 选择 · → 展开 · ← 收起 · 双击展开
+        <p style={{ margin: `${space.sm}px 0 0`, fontSize: adminFont.note, color: color.mute }}>
+          格子 = 该品牌 / 系列 / 型号在该国有价格数据的型号数（型号行 = 配置数）；点格子查看产品明细。国家按默认平台表顺序，空白 = 没有价格数据。
         </p>
       </AdminCard>
-      <NodePanel tree={tree} node={node} />
-    </div>
+      <div style={{ height: space.base }} />
+      <DetailPanel cell={cell} title={cellTitle} units={detail} onlyNoLink={onlyNoLink} onOnlyNoLink={setOnlyNoLink} noLinkCount={noLinkCount} />
+    </ConfigProvider>
   );
 }
 
-function NodePanel({ tree, node }: { tree: ProductTree; node: TreeNode | null }) {
-  const items = useMemo(() => (node ? nodeLinkItems(tree, node.filter) : []), [tree, node]);
-  if (!node) {
-    return (
-      <AdminCard title="节点详情">
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="在左侧选择一个节点，查看价格行数、在采平台与监控链接" />
-      </AdminCard>
-    );
-  }
-  const crumbs = node.key.split(TREE_KEY_SEP);
-  const stat = (label: string, value: React.ReactNode, num = true) => (
-    <div style={{ minWidth: 0 }}>
-      <div style={{ fontSize: fontSize.caption, color: color.mute }}>{label}</div>
-      <div className={num ? 'tnum' : undefined} style={{ fontSize: 16, fontWeight: 600, color: color.ink, marginTop: 2 }}>{value}</div>
-    </div>
-  );
+function DetailPanel({
+  cell,
+  title,
+  units,
+  onlyNoLink,
+  onOnlyNoLink,
+  noLinkCount,
+}: {
+  cell: CellRef | null;
+  title: string;
+  units: CoverageUnit[];
+  onlyNoLink: boolean;
+  onOnlyNoLink: (v: boolean) => void;
+  noLinkCount: number;
+}): React.ReactNode {
+  const rows = units.map((u) => {
+    const c = cell ? u.cells.get(cell.country) : undefined;
+    return { u, c };
+  });
   return (
-    <AdminCard title={<span>{crumbs.join(' / ')}</span>}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: space.base, paddingBottom: space.md, borderBottom: `1px solid ${color.hairline}`, marginBottom: space.md }}>
-        {stat('价格行数', formatInt(node.priceRows))}
-        {stat('监控链接数', formatInt(node.links))}
-        {stat('在采平台', <span style={{ fontSize: 13, fontWeight: 500 }}>{[...node.platforms].sort().join('、') || '—'}</span>, false)}
-        {stat('最近有价周', <span style={monoStyle}>{weekLabel(node.latestWeek)}</span>, false)}
-      </div>
-      <Table<LinkItem>
-        size="small"
-        rowKey={(r) => `${r.rowId}|${r.url}`}
-        dataSource={items}
-        pagination={items.length > 50 ? { pageSize: 50, showSizeChanger: false } : false}
-        locale={{ emptyText: '该节点下没有监控链接' }}
-        columns={[
-          { title: '国家', dataIndex: 'country', width: 64 },
-          { title: '平台', dataIndex: 'platform', width: 110 },
-          { title: '型号', dataIndex: 'model', width: 180, ellipsis: true },
-          { title: '配置', dataIndex: 'config', width: 110, render: (v: string) => v || '—' },
-          { title: '链接', dataIndex: 'url', render: (v: string) => <ExtLink href={v} /> },
-          {
-            title: '采集行数',
-            dataIndex: 'rows',
-            width: 84,
-            align: 'right',
-            render: (v: number) => <span className="tnum" style={numStyle}>{formatInt(v)}</span>,
-          },
-        ]}
-      />
+    <AdminCard
+      title={cell ? `产品明细 · ${title}` : '产品明细'}
+      extra={
+        cell && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.md }}>
+            <Checkbox
+              checked={onlyNoLink}
+              onChange={(e) => onOnlyNoLink(e.target.checked)}
+              aria-label="只看没有链接的产品"
+            >
+              <span style={{ fontSize: adminFont.body }}>只看没有链接的产品</span>
+            </Checkbox>
+            <span className="tnum" style={{ ...numStyle, textAlign: 'left', fontSize: adminFont.body, color: color.mute }} data-testid="detail-count">
+              {formatInt(units.length)} 个产品 · {noLinkCount} 个没有链接
+            </span>
+          </span>
+        )
+      }
+    >
+      {!cell ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="点击上方矩阵的格子，查看该范围的产品明细与监控链接" />
+      ) : (
+        <Table<{ u: CoverageUnit; c?: { priceRows: number; platforms: string[]; latestWeek: string; links: { platform: string; url: string }[] } }>
+          className="lpl-admin-table"
+          size="small"
+          rowKey={(r) => `${r.u.brand}|${r.u.series}|${r.u.model}|${r.u.config}`}
+          dataSource={rows}
+          pagination={rows.length > 50 ? { pageSize: 50, showSizeChanger: false, showTotal: (t) => <span className="tnum">共 {t} 行</span> } : false}
+          locale={{ emptyText: onlyNoLink ? '该范围的产品都有监控链接' : '该范围内没有产品' }}
+          columns={[
+            { title: '品牌', key: 'brand', width: 110, ellipsis: true, render: (_: unknown, r) => <span title={r.u.brand}>{brandLabelOf(r.u.brand)}</span> },
+            { title: '型号', key: 'model', width: 200, ellipsis: true, render: (_: unknown, r) => <span style={{ fontWeight: 500 }}>{r.u.model || '（空）'}</span> },
+            { title: '配置', key: 'config', width: 140, ellipsis: true, render: (_: unknown, r) => r.u.config || '—' },
+            { title: '在采平台', key: 'platforms', width: 160, render: (_: unknown, r) => (r.c?.platforms.length ? r.c.platforms.join('、') : '—') },
+            {
+              title: '监控链接',
+              key: 'links',
+              render: (_: unknown, r) =>
+                r.c?.links.length ? (
+                  <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                    {r.c.links.map((l) => (
+                      <ExtLink key={l.url} href={l.url} title={`${l.platform ? `${l.platform} · ` : ''}${l.url}`}>
+                        {l.platform || '链接'}
+                      </ExtLink>
+                    ))}
+                  </span>
+                ) : (
+                  <span style={{ color: color.mute }}>没有链接</span>
+                ),
+            },
+            { title: '价格行数', key: 'priceRows', width: 92, align: 'right', render: (_: unknown, r) => <span className="tnum" style={numStyle}>{formatInt(r.c?.priceRows ?? 0)}</span> },
+            { title: '最近有价周', key: 'week', width: 104, align: 'right', render: (_: unknown, r) => <span className="tnum" style={{ ...numStyle, textAlign: 'right' }}>{weekLabel(r.c?.latestWeek ?? '')}</span> },
+          ]}
+        />
+      )}
     </AdminCard>
   );
 }

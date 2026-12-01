@@ -87,6 +87,8 @@ vi.mock('../../../state/FiltersContext', async (importOriginal) => {
 // 图主体桩（ECharts 在 jsdom 无 canvas）：本测试只关心平台化接线与图例带 DOM；
 // 捕获 props 供图层标题 head 版式接线断言
 vi.mock('../Chart', () => ({
+  // 2026-12-02：页面层从 Chart 导入列顶悬停带高度（桩里补上，保持真实公式）
+  tipTopBandHeightOf: (rows: number) => 44 + 18 * Math.max(1, rows),
   default: (p: Record<string, unknown>) => {
     harness.chartProps.push(p);
     return null;

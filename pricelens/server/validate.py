@@ -8,7 +8,7 @@ import re
 import unicodedata
 from datetime import date
 
-from tables import TABLES, INDUSTRIES, ROW_ID_RE, row_key_of, split_brands, valid_row_id
+from tables import RECRAWL_STATUS, TABLES, INDUSTRIES, ROW_ID_RE, row_key_of, split_brands, valid_row_id
 
 WEEK_RE = re.compile(r'^(\d{4})W(\d{2})$')
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
@@ -194,6 +194,11 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
     if bundle and bundle not in ('是', '否'):
         reasons.append('是否套装应为 是 / 否')
 
+    # 采信（待办 61）：「是」= 人工采信该版本（前台取价只在采信行里取最低）；空 = 未采信
+    trust = (row.get('采信') or '').strip()
+    if trust and trust not in ('是',):
+        reasons.append('采信应为空或「是」（同组只采信一个版本）')
+
     # 5. 配置口径（按产业）
     c1 = (row.get('配置1') or '').strip()
     c2 = (row.get('配置2') or '').strip()
@@ -347,6 +352,10 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         dup = sorted({b for b in brands if brands.count(b) > 1})
         if dup:
             reasons.append(f'品牌重复：{"、".join(dup)}')
+    elif table == '补采任务':
+        status = (row.get('状态') or '').strip()
+        if status and status not in RECRAWL_STATUS:
+            reasons.append(f'状态「{status}」应为 {" / ".join(RECRAWL_STATUS)}')
 
     key = row_key_of(table, row)
     if key in batch_keys:

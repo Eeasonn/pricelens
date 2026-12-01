@@ -1,0 +1,20 @@
+/* ============================================================
+   价格明细合并页（2026-12-02）：叠加在 lpl-admin-table 之上——
+   正文 12px、行高 28、深链目标行高亮。数字字体不在这里定义：
+   一律界面字体 + .tnum（tabular-nums），不用等宽字体（DESIGN.md）。
+   ============================================================ */
+.lpl-admin-price-table {
+  font-size: 12px;
+}
+.lpl-admin-price-table .ant-table-tbody > tr > td {
+  height: 28px;
+  padding-top: 3px !important;
+  padding-bottom: 3px !important;
+}
+.lpl-admin-price-table .ant-table-thead > tr > th {
+  font-size: 12px;
+}
+/* 深链（前台「去处理」）落点行：浅蓝内衬，与筛选条选中同源 */
+.lpl-admin-price-table tr.lpl-admin-price-target > td {
+  background: #e8f1ff;
+}

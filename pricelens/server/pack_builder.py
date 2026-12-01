@@ -239,6 +239,8 @@ def build_products_and_facts(price_rows, idx, ladders, time_rows):
             'dd': fnum(r.get('折扣率')),
             'da': (round(price / rrp - 1, 6) if price is not None and rrp else None),
             'b': 1 if (r.get('是否套装') or '').strip() == '是' else 0,
+            # 采信（待办 61）：「采信」列非空 = 人工采信版本；前台同组有采信行时只在采信行里取最低
+            'tr': 1 if (r.get('采信') or '').strip() else 0,
             'inst': (r.get('分期') or '').strip() or None,
             'promo': (r.get('促销权益') or '').strip() or None,
             'url': (r.get('链接') or '').strip(),
@@ -331,7 +333,7 @@ def build_products_and_facts(price_rows, idx, ladders, time_rows):
             dicts[kind].append(val)
         return pos[key]
 
-    cols = {k: [] for k in ('w', 's', 'h', 'rrp', 'p', 'fx', 'dd', 'da', 'b', 'inst', 'promo', 'url', 'shot', 'seller', 't', 'rid')}
+    cols = {k: [] for k in ('w', 's', 'h', 'rrp', 'p', 'fx', 'dd', 'da', 'b', 'tr', 'inst', 'promo', 'url', 'shot', 'seller', 't', 'rid')}
     for f in fact_rows:
         cols['w'].append(wi[f['w']])
         cols['s'].append(si[f['s']])
@@ -342,6 +344,7 @@ def build_products_and_facts(price_rows, idx, ladders, time_rows):
         cols['dd'].append(f['dd'])
         cols['da'].append(f['da'])
         cols['b'].append(f['b'])
+        cols['tr'].append(f['tr'])
         cols['inst'].append(didx('inst', f['inst']))
         cols['promo'].append(didx('promo', f['promo']))
         cols['url'].append(didx('url', f['url']))
@@ -569,7 +572,9 @@ def build_prev_gen(tree_rows, idx, products_part):
 
 # ---------------- 打包器（带增量缓存） ----------------
 
-# 部件 → 输入表（只要这些表的内容没变，部件就复用缓存）
+# 部件 → 输入表（只要这些表的内容没变，部件就复用缓存）。
+# 「补采任务」不在这份清单里：它只服务管理台补采流程，不产出数据包的任何部件
+# （PACK_TABLES 不含它 → 打包 / 增量缓存 / tablesVersion 都不看它）。
 PART_INPUTS = {
     'index': ('产品树', '价格主表'),
     'facts': ('价格主表', '产品树', '档位阶梯', '时间匹配'),
