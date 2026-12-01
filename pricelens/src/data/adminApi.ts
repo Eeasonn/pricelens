@@ -300,8 +300,19 @@ export const PRICE_COLUMNS = [
 
 const num = (v: number | null | undefined): string => (v == null ? '' : String(v));
 
-/** 价格主表还原（静态模式）：事实行 1:1 = 主表行（行ID 一致）。次要配置在数据包里合并成一列
- *  （color，「·」连接），还原时整段放在「网络制式」列——静态版只读浏览，不回写。 */
+/** 网络制式取值（与 server/validate.py 同一份：平板 WiFi / 蜂窝，穿戴 蓝牙 / LTE） */
+const NETWORK_VALUES = new Set(['WiFi', '蜂窝', '蓝牙', 'LTE']);
+
+/** 数据包 color = 次要配置（网络制式、材质）非空值用「 · 」连接（server/pack_builder.color_of）——拆回两列 */
+export function splitMinor(color: string): { 网络制式: string; 材质: string } {
+  if (!color || color === '—') return { 网络制式: '', 材质: '' };
+  const parts = color.split(' · ');
+  if (parts.length >= 2) return { 网络制式: parts[0], 材质: parts.slice(1).join(' · ') };
+  return NETWORK_VALUES.has(parts[0]) ? { 网络制式: parts[0], 材质: '' } : { 网络制式: '', 材质: parts[0] };
+}
+
+/** 价格主表还原（静态模式）：事实行 1:1 = 主表行（行ID 一致）。次要配置从数据包 color 拆回
+ *  网络制式 / 材质两列——静态版只读浏览，不回写。 */
 export function priceRowsFromFacts(): TableRow[] {
   const regionBy = new Map(dimRegion.map((r) => [r.country_code, r]));
   const channelBy = new Map(dimChannel.map((c) => [c.channel_id, c]));
@@ -309,7 +320,7 @@ export function priceRowsFromFacts(): TableRow[] {
   return factPriceWeekly.map((f) => {
     const p = productBy.get(f.sku_id);
     const r = regionBy.get(f.country_code);
-    const minor = p && p.color !== '—' ? p.color : '';
+    const minor = splitMinor(p?.color ?? '');
     return {
       行ID: f.row_id ?? '',
       周: `${f.week_id.slice(0, 4)}W${f.week_id.slice(4)}`,
@@ -327,8 +338,8 @@ export function priceRowsFromFacts(): TableRow[] {
       配置2: p?.cat2 ?? '',
       配置3: p?.cat3 ?? '',
       配置4: '',
-      网络制式: minor,
-      材质: '',
+      网络制式: minor.网络制式,
+      材质: minor.材质,
       平台: channelBy.get(f.channel_id)?.platform ?? '',
       平台成交价: num(f.price_local),
       平台划线价: num(f.rrp_local),

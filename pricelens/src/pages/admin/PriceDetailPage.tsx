@@ -18,7 +18,7 @@ import { rowKeyOf, useDraftRows } from './useDraftRows';
 const PAGE = 100;
 const INDUSTRIES = ['手机', '平板', '穿戴', '音频', 'IoT', 'PC'];
 const NUM_COLS = new Set(['平台成交价', '平台划线价', '平台成交价(美元)', '平台划线价(美元)', '汇率(本币/美元)']);
-const EDITABLE = ['周', '采集日期', '国家编码', '产业', '品牌', '型号', '配置1', '配置2', '网络制式', '平台', '平台成交价', '平台划线价', '汇率(本币/美元)', '是否套装', '促销权益', '链接'];
+const EDITABLE = ['周', '采集日期', '国家编码', '产业', '品牌', '型号', '配置1', '配置2', '网络制式', '材质', '平台', '平台成交价', '平台划线价', '汇率(本币/美元)', '是否套装', '促销权益', '链接'];
 
 export interface PriceFilters {
   国家编码?: string;
@@ -263,6 +263,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           col('配置1', 100),
           col('配置2', 80),
           col('网络制式', 80),
+          col('材质', 88),
           col('平台', 110),
           col('平台成交价', 104, { num: true }),
           col('平台划线价', 104, { num: true }),
