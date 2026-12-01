@@ -14,7 +14,8 @@ import FilterBar from './components/FilterBar';
 import { SlotUiProvider } from './components/ProductPicker/slotUi';
 import { ChartContentProvider } from './state/chartContent';
 // 2026-12-01（C1-4）：PriceAgent / 预警 / 量价走势 / 定价推演的实现代码移除——页头与图表页签
-// 只留置灰的「2.0 功能」入口（components/ComingSoonEntry），?p=alerts|volume|pricing 静默落回价格走势。
+// 只留置灰的「2.0 功能」入口（components/ComingSoonEntry；定价推演按 Eason 的定义标「3.0 功能」），
+// ?p=alerts|volume|pricing 静默落回价格走势。
 import { color, font, shadow, space } from './theme/tokens';
 import AppErrorBoundary from './components/AppErrorBoundary';
 import { BRAND_NAME } from './components/PriceAgentMark';

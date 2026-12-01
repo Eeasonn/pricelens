@@ -4,7 +4,8 @@
 // 入口（ChartToolbar.compareEntry），进入后原位变「← 返回多产品对比」——主导航
 // 任意时刻只有一处选中（墨色 + 600 字重 + 墨色下划线），不再有父子双高亮。
 // 点「价格走势」永远落回多产品对比；在多平台对比中主导航仍只有「价格走势」选中。
-// 2026-12-01：量价走势页签置灰为「2.0 功能」（实现移除）。
+// 2026-12-01：量价走势页签置灰为「2.0 功能」（实现移除）；定价推演（量价推演）Eason 定为 3.0 功能，
+// 页签同样置灰、标「3.0 功能」（实现代码已移除，留在留档分支 archive/stable-20261130）。
 // 2026-11-27（演进版退场）：「大盘走势」「量价预测」两页下线，对应页签随之删除
 // （稳定版此前即不渲染这两枚页签，DOM 不变）。
 import { usePage } from '../state/PageContext';
@@ -105,6 +106,8 @@ export default function ChartContentBar() {
       <Tab active={priceOn} onClick={openPrice}>价格走势</Tab>
       {/* 2026-12-01（C1-4）：量价走势实现移除，页签保留位置、置灰并标「2.0 功能」 */}
       <ComingSoonEntry label="量价走势" height={32} style={{ marginBottom: -1 }} />
+      {/* 2026-12-01（Eason）：量价推演 = 3.0 功能；入口保留位置、置灰 */}
+      <ComingSoonEntry label="定价推演" version="3.0" height={32} style={{ marginBottom: -1 }} />
     </nav>
   );
 }

@@ -94,12 +94,18 @@ describe('下线三页：入口不存在', () => {
       expect(el!.textContent).toContain('2.0 功能');
       expect(el!.getAttribute('aria-label')).toContain('将在 2.0 版本开放');
     }
+    // 定价推演（量价推演）= 3.0 功能（Eason 2026-12-01）：同一套置灰入口，标签与提示是 3.0
+    const pricing = document.querySelector('[data-coming-soon="定价推演"]');
+    expect(pricing).not.toBeNull();
+    expect(pricing!.getAttribute('aria-disabled')).toBe('true');
+    expect(pricing!.textContent).toContain('3.0 功能');
+    expect(pricing!.getAttribute('aria-label')).toContain('将在 3.0 版本开放');
   });
 
   it('2.0 功能入口点击 / 回车都不跳页', () => {
     resetTo('/');
     render(<App />);
-    for (const label of ['预警', '量价走势']) {
+    for (const label of ['预警', '量价走势', '定价推演']) {
       const el = document.querySelector(`[data-coming-soon="${label}"]`) as HTMLElement;
       act(() => el.click());
       act(() => {
