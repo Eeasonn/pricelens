@@ -86,9 +86,9 @@ describe('推荐与单组建组', () => {
     expect(track.style.overflowY).toBe('auto');
     expect(track.style.flex).toBe('1 1 0px');
     expect(footer.style.flexShrink).toBe('0');
+    // C2：列不再自带滚动区——档位行跨列对齐（列 = subgrid），整块只在轨道里滚
     for (const column of within(board).getAllByTestId('tier-board-column')) {
-      const body = column.querySelector('.lpl-card-scroll') as HTMLElement;
-      expect(body.style.overflowY).toBe('visible');
+      expect(column.style.gridTemplateRows).toBe('subgrid');
     }
   });
 
@@ -117,23 +117,26 @@ describe('推荐与单组建组', () => {
   });
 
 
-  it('主关注品固定最左，竞品只显示匹配项与已选项', () => {
+  it('C2：列出该产业全部档位与全部品牌；主品所在档 same 高亮、相邻档 adjacent 高亮；档位行跨列对齐', () => {
     renderBoard();
     const board = screen.getByTestId('tier-board');
     const columns = within(board).getAllByTestId('tier-board-column');
     expect(columns[0].getAttribute('data-anchor')).toBe('true');
     expect(within(columns[0]).getByRole('combobox', { name: '主关注品品牌' })).toBeTruthy();
-    expect(within(board).queryByText('暂无数据')).toBeNull();
+    // 每列都有同样数量、同样顺序的档位分段（跨列对齐的前提）
+    const bandsOf = (col: HTMLElement): string[] => Array.from(col.querySelectorAll<HTMLElement>('[data-tier-section]')).map((el) => el.dataset.tierSection ?? '');
+    const first = bandsOf(columns[0]);
+    expect(first.length).toBeGreaterThanOrEqual(5);
+    for (const col of columns) expect(bandsOf(col)).toEqual(first);
+    // 不再只列推荐：竞品区里也有非推荐行
     const rows = columns.slice(1).flatMap((column) => rowsOf(column));
-    expect(rows.length).toBeGreaterThan(0);
-    for (const row of rows) {
-      const checkbox = within(row).queryByRole('checkbox') as HTMLInputElement | null;
-      expect(row.getAttribute('data-recommendation') === 'nearest' || Boolean(checkbox?.checked)).toBe(true);
-    }
-    const more = within(board).queryAllByRole('button', { name: /^展开其他候选/ });
-    expect(more.length).toBeGreaterThan(0);
-    fireEvent.click(more[0]);
-    expect(columns.slice(1).flatMap((column) => rowsOf(column)).some((row) => ['same', 'adjacent'].includes(row.getAttribute('data-recommendation') ?? ''))).toBe(true);
+    expect(rows.some((row) => !row.getAttribute('data-recommendation'))).toBe(true);
+    expect(within(board).queryAllByRole('button', { name: /^展开其他候选/ })).toHaveLength(0);
+    // 档位标签只在主列显示一次（档位区间）
+    expect(within(columns[0]).getAllByTestId('tier-band-label').length).toBe(first.length);
+    // 档位高亮：恰好一个档 same（每列一段）
+    const same = board.querySelectorAll('[data-tier-hl="same"]');
+    expect(same.length).toBe(columns.length);
   });
 
   it('当前配置的实际价格位于产品名左侧，切换配置后同步更新', async () => {
@@ -238,30 +241,35 @@ describe('推荐与单组建组', () => {
     }
   });
 
-  it('看板从精确左边界开始，每种推荐框跨档位最多一个且不再嵌套', () => {
+  it('C3：演示框——「价格最近」框住价差最小的竞品行，「同档位」框角标写档位区间；悬停另一主品时框跟着换', () => {
     renderBoard();
     const board = screen.getByTestId('tier-board');
     const track = within(board).getByRole('region', { name: '推荐品牌列表，可使用左右方向键' });
-    expect(track.style.height).toBe('');
-    expect(track.style.maxHeight).toBe('none');
     expect(track.style.paddingLeft).toBe('0px');
-    expect(track.style.paddingRight).toBe('0px');
-    for (const button of within(board).queryAllByRole('button', { name: /^展开其他候选/ })) fireEvent.click(button);
-    for (const column of within(board).getAllByTestId('tier-board-column')) {
-      for (const level of ['nearest', 'same', 'adjacent']) {
-        expect(within(column).queryAllByTestId(`tier-outline-${level}`).length).toBeLessThanOrEqual(1);
-      }
-    }
-    const nearest = within(board).getAllByTestId('tier-outline-nearest')[0] as HTMLElement;
-    const same = within(board).getAllByTestId('tier-outline-same')[0] as HTMLElement;
-    const adjacent = within(board).getAllByTestId('tier-outline-adjacent')[0] as HTMLElement;
-    expect(nearest.querySelector('[data-testid="tier-outline-same"], [data-testid="tier-outline-adjacent"]')).toBeNull();
-    expect(same.querySelector('[data-testid="tier-outline-nearest"]')).toBeNull();
-    for (const frame of [nearest, same, adjacent]) {
-      expect(frame.style.padding).toBe(nearest.style.padding);
-      expect(frame.style.margin).toBe(nearest.style.margin);
-      expect(frame.style.width).toBe('100%');
-    }
+    const nearest = within(board).getByTestId('tier-frame-nearest');
+    const same = within(board).getByTestId('tier-frame-same');
+    expect(nearest.textContent).toMatch(/^价格最近 Δ\$[\d,]+$/);
+    expect(same.textContent).toMatch(/^同档位 · \$/);
+    // 「价格最近」= 与主品价差最小的竞品（按行上的 data-usd 直接算）
+    const anchorRow = within(board).getAllByTestId('tier-board-row').find((row) => row.closest('[data-anchor="true"]') && (within(row).getByRole('checkbox') as HTMLInputElement).checked)!;
+    const usd = Number(anchorRow.getAttribute('data-usd'));
+    const gaps = within(board).getAllByTestId('tier-board-row')
+      .filter((row) => row.closest('[data-anchor="false"]') && row.getAttribute('data-usd'))
+      .map((row) => Math.abs(Number(row.getAttribute('data-usd')) - usd));
+    expect(nearest.textContent).toBe(`价格最近 Δ$${Math.round(Math.min(...gaps)).toLocaleString('en-US')}`);
+    // 悬停主列另一行：同档位标签随之按那一行的档位改写
+    const other = within(board).getAllByTestId('tier-board-row').find((row) => row.closest('[data-anchor="true"]') && row.getAttribute('data-band') && row.getAttribute('data-band') !== anchorRow.getAttribute('data-band'))!;
+    fireEvent.mouseEnter(other);
+    expect(board.querySelector(`[data-tier-hl="same"]`)?.getAttribute('data-tier-section')).toBe(other.getAttribute('data-band'));
+  });
+
+  it('C3：选品器底部「动效」开关默认开，关掉后写 localStorage', () => {
+    renderBoard();
+    const sw = screen.getByRole('switch', { name: '动效' });
+    expect(sw.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(sw);
+    expect(window.localStorage.getItem('LPL3.ui.tierMotion')).toBe('0');
+    window.localStorage.removeItem('LPL3.ui.tierMotion');
   });
 
   it('添加产品组的按档位模式直接并列展示全部品牌', async () => {

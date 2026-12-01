@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode, type SetStateAction } from 'react';
-import { Button, Checkbox, Dropdown, Input, Popover, Segmented, Select, Tooltip } from 'antd';
+import { Button, Checkbox, Dropdown, Input, Popover, Segmented, Select, Switch, Tooltip } from 'antd';
 import { CheckOutlined, DownOutlined, QuestionCircleOutlined, SearchOutlined } from '@ant-design/icons';
 import { dimProduct } from '../../data';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import { currentPricesByGroup } from '../../dataModel/tierPrice';
-import { color, font, formatPrice, radius, selectAccent, selectAccentFaint, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { color, font, formatPrice, radius, selectAccent, selectSoft, selectSoftFaint, selectSoftInk } from '../../theme/tokens';
+import { tierOrderOf } from '../../dataModel/aggregate';
+import { bandRangeText, readTierMotion, useTierFrames, writeTierMotion } from './useTierFrames';
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { configTextOf, brandOfModel, ownBrand, productHasDataInCountry, searchProductTree, shortRomram } from '../ProductCascader/tree';
 import { EDITABLE_BORDER, POPOVER_Z, TIP_Z, useTopEscClose, useTreeData } from './pickerBits';
@@ -19,10 +21,8 @@ import {
   checkNearestDraft,
   comparisonConfigOf,
   initialTierDraft,
-  outlineSectionsOf,
   recommendationLevelsOf,
   recommendationLevelOfModel,
-  recommendedColumnsOf,
   rowViewOf,
   tierSelectionsOf,
   toggleModel,
@@ -30,7 +30,6 @@ import {
   type BoardConfig,
   type BoardDraft,
   type BoardModel,
-  type RecommendationLevel,
   type TierDraft,
   type TierSortMode,
 } from './tierBoard';
@@ -199,9 +198,11 @@ interface TierBoardPickerProps {
   onSharedCreateDraftChange?: (draft: BoardDraft) => void;
   createApplyRef?: MutableRefObject<(() => void) | null>;
   onCreatePreviewChange?: (groups: Array<{ main: ProductSelection; compares: ProductSelection[] }>) => void;
+  /** 来源说明（C2）：紧贴在「筛选方式」工具行下方的一行 */
+  sourceNote?: ReactNode;
 }
 
-export default function TierBoardPicker({ onApplied, groupId, mode = 'append', toolbarLeading, syncAppendDraft, onAppendSelectionsChange, sharedCreateDraft, onSharedCreateDraftChange, createApplyRef, onCreatePreviewChange }: TierBoardPickerProps) {
+export default function TierBoardPicker({ onApplied, groupId, mode = 'append', toolbarLeading, syncAppendDraft, onAppendSelectionsChange, sharedCreateDraft, onSharedCreateDraftChange, createApplyRef, onCreatePreviewChange, sourceNote }: TierBoardPickerProps) {
   const { state, actions } = useFilters();
   const { fullTree } = useTreeData();
   const industry = state.industry;
@@ -234,7 +235,7 @@ export default function TierBoardPicker({ onApplied, groupId, mode = 'append', t
   };
   const [sortMode, setSortMode] = useState<TierSortMode>('price');
   const [search, setSearch] = useState('');
-  const [expandedBrands, setExpandedBrands] = useState<Set<string>>(new Set());
+  const [motionOn, setMotionOn] = useState<boolean>(readTierMotion);
   const taskRef = useRef<{ mode: 'append' | 'create'; groupId?: string | null } | null>(null);
   useEffect(() => {
     const previous = taskRef.current;
@@ -311,20 +312,46 @@ export default function TierBoardPicker({ onApplied, groupId, mode = 'append', t
       return { ...column, sections, count: sections.reduce((total, section) => total + section.models.length, 0) };
     }).filter((column) => column.anchor || column.sections.length > 0);
   }, [columns, search, fullTree, mode, createDraft, appendDraft]);
+  // C2（2026-12-01）：按档位面板列出该产业全部档位、全部品牌——不再只列主品 ±1 档的推荐候选；
+  // 推荐级别仍算（行上 data-recommendation、「选最近 2 个品牌」照用），「为什么推荐」由演示框说明
   const visibleColumns = useMemo(() => {
     const anchor = searchedColumns.find((column) => column.anchor);
-    if (mode === 'append') {
-      const competitors = recommendedColumnsOf(searchedColumns, appendLevels, appendDraft.checked);
-      return anchor ? [{ ...anchor, sections: anchor.sections }, ...competitors.filter((column) => !column.anchor)] : competitors;
-    }
     if (!anchor) return [...searchedColumns];
-    return [{ ...anchor, sections: anchor.sections }, ...searchedColumns.filter((column) => !column.anchor)];
-  }, [mode, searchedColumns, appendLevels, appendDraft.checked]);
+    return [anchor, ...searchedColumns.filter((column) => !column.anchor)];
+  }, [searchedColumns]);
+  /** 档位行（高 → 低）：产业阶梯全部档位 + 阶梯外的档 + 暂无现价（有才列） */
+  const bandRows = useMemo<(string | null)[]>(() => {
+    const ladder = [...tierOrderOf(industry)].reverse();
+    const seen = new Set<string>();
+    let noPrice = false;
+    for (const column of visibleColumns) {
+      for (const section of column.sections) {
+        if (section.band == null) noPrice = true;
+        else seen.add(section.band);
+      }
+    }
+    const extra = [...seen].filter((band) => !ladder.includes(band)).sort();
+    return [...ladder, ...extra, ...(noPrice ? [null] : [])];
+  }, [industry, visibleColumns]);
   const navigation = useSlotNavigation(visibleColumns.length, undefined, { sync: false, minSlideWidth: BOARD_COL_MIN_W });
   useLayoutEffect(() => {
     if (navigation.trackRef.current) navigation.trackRef.current.scrollLeft = 0;
   }, [anchorBrand, navigation.trackRef]);
   const columnCount = Math.min(navigation.capacity, Math.max(1, visibleColumns.length));
+  // C3 演示框：驱动主品 = 悬停 / 焦点中的主品，否则当前主关注品（新建 = 已勾的那款）
+  const createBaseKey = useMemo(() => {
+    if (mode !== 'create') return null;
+    const anchorCol = visibleColumns.find((column) => column.anchor);
+    const model = anchorCol?.sections.flatMap((section) => section.models).find((item) => createDraft.checked.has(item.modelId));
+    return model ? rowViewOf(model, createDraft.chosen.get(model.modelId), null, true).config.selKey : null;
+  }, [mode, visibleColumns, createDraft]);
+  const frames = useTierFrames({
+    trackRef: navigation.trackRef,
+    baseKey: mode === 'create' ? createBaseKey : appendDraft.anchorKey,
+    industry,
+    layoutKey: [visibleColumns, sortMode, search, appendDraft, createDraft, columnCount, bandRows],
+    motionOn,
+  });
   const existingMainKeys = useMemo(() => new Set(state.mains.flatMap((card) => card.main ? [selKey(card.main)] : [])), [state.mains]);
   const preview = useMemo(
     () => mode === 'create' ? boardDraftGroupsOf(columns, createDraft, industry, state.mains) : [],
@@ -399,9 +426,15 @@ export default function TierBoardPicker({ onApplied, groupId, mode = 'append', t
         data-band={shown.band ?? ''}
         data-config={shown.selKey}
         data-recommendation={col.anchor ? '' : recommendationLevelOfModel(model, mode === 'create' ? createLevels : appendLevels) ?? ''}
+        data-usd={shown.usd ?? ''}
+        onMouseEnter={col.anchor ? () => frames.preview(shown.selKey) : undefined}
+        onFocusCapture={col.anchor ? () => frames.preview(shown.selKey) : undefined}
         style={{
-          position: 'relative', display: 'flex', alignItems: 'center', gap: 6, minHeight: 32,
-          padding: '2px 6px', borderRadius: radius.control, background: on ? selectSoft : 'transparent', minWidth: 0,
+          position: 'relative', display: 'flex', alignItems: 'center', gap: 6, minHeight: 28,
+          padding: '1px 6px', borderRadius: radius.control, minWidth: 0,
+          // 已勾选：白底 + 细蓝描边（档位高亮占用 select-soft 底，勾选态不再靠同色底区分）
+          background: on ? color.canvas : 'transparent',
+          boxShadow: on ? `inset 0 0 0 1px ${selectAccent}` : undefined,
         }}
       >
         <Checkbox
@@ -479,14 +512,27 @@ export default function TierBoardPicker({ onApplied, groupId, mode = 'append', t
     );
   };
 
-  const outlineStyle = (level: RecommendationLevel): CSSProperties => ({
-    border: level === 'nearest' ? `2px solid ${selectAccent}` : level === 'same' ? `1px solid ${selectAccent}` : `1px solid ${selectAccentFaint}`,
-    borderRadius: radius.control,
-    padding: '1px 2px',
-    margin: 0,
-    width: '100%',
-    boxSizing: 'border-box',
-  });
+  /** 主列键盘：↑↓ 在主关注品之间移动焦点（焦点即预览两个框） */
+  const onAnchorKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const boxes = Array.from(event.currentTarget.querySelectorAll<HTMLInputElement>('[data-testid="tier-board-row"] input[type="checkbox"]'));
+    if (!boxes.length) return;
+    const i = boxes.indexOf(document.activeElement as HTMLInputElement);
+    const next = boxes[Math.max(0, Math.min(boxes.length - 1, i + (event.key === 'ArrowDown' ? 1 : -1)))];
+    next?.focus();
+    event.preventDefault();
+  };
+
+  const FRAME: CSSProperties = {
+    position: 'absolute', left: 0, top: 0, width: 0, height: 0, opacity: 0, pointerEvents: 'none',
+    border: `1.5px solid ${selectAccent}`, background: selectSoftFaint, borderRadius: radius.control, boxSizing: 'border-box',
+    // 框叠在行之上：multiply 让极淡填充只给白底着色、不冲淡文字与勾选框
+    mixBlendMode: 'multiply',
+  };
+  const TAG: CSSProperties = {
+    position: 'absolute', top: -9, height: 16, padding: '0 5px', borderRadius: radius.pill, border: `1px solid ${selectAccent}`,
+    background: color.canvas, color: selectSoftInk, fontSize: 10, lineHeight: '14px', whiteSpace: 'nowrap', ...NUM,
+  };
 
   return (
     <div data-testid="tier-board" style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0, height: '100%' }}>
@@ -521,6 +567,7 @@ export default function TierBoardPicker({ onApplied, groupId, mode = 'append', t
           </Tooltip>
         </span>
       </div>
+      {sourceNote}
       <div
         ref={navigation.setTrackRef}
         onScroll={navigation.onScroll}
@@ -528,32 +575,34 @@ export default function TierBoardPicker({ onApplied, groupId, mode = 'append', t
         role="region"
         aria-label="推荐品牌列表，可使用左右方向键"
         tabIndex={0}
-        style={{ display: 'flex', flex: '1 1 0px', width: '100%', maxWidth: 'none', minHeight: 0, gap: 10, overflowX: 'auto', overflowY: 'auto', maxHeight: 'none', padding: 0, alignItems: 'flex-start', scrollSnapType: 'x mandatory', overscrollBehaviorX: 'contain', overscrollBehaviorY: 'contain', scrollbarGutter: 'stable', boxSizing: 'border-box' }}
+        style={{
+          // C2：档位行跨品牌列对齐（列 = subgrid），同档位框因此是一个矩形
+          position: 'relative', display: 'grid', gridAutoFlow: 'column',
+          gridTemplateRows: `auto repeat(${bandRows.length}, auto)`,
+          gridAutoColumns: `max(${BOARD_COL_MIN_W}px, calc((100% - ${(columnCount - 1) * 10}px) / ${columnCount}))`,
+          columnGap: 10, rowGap: 0, flex: '1 1 0px', width: '100%', maxWidth: 'none', minHeight: 0, overflowX: 'auto', overflowY: 'auto', maxHeight: 'none',
+          padding: '10px 0 0', alignContent: 'start', scrollSnapType: 'x mandatory', overscrollBehaviorX: 'contain', overscrollBehaviorY: 'contain', scrollbarGutter: 'stable', boxSizing: 'border-box',
+        }}
       >
         {visibleColumns.length === 0 && <div role="status" style={{ padding: '24px 12px', fontSize: 12, color: color.mute }}>{mode === 'create' ? '先选择主关注品，再匹配其他品牌' : '当前没有匹配候选，可切到按产品多选'}</div>}
         {visibleColumns.map((col) => {
-          const expanded = expandedBrands.has(col.brand);
-          const levels = mode === 'create' ? createLevels : appendLevels;
-          const checked = mode === 'create' ? createDraft.checked : appendDraft.checked;
-          const hasMore = !col.anchor && col.sections.some((section) => section.models.some((model) => recommendationLevelOfModel(model, levels) !== 'nearest' && !checked.has(model.modelId)));
-          const shownSections = expanded || col.anchor ? col.sections : col.sections.map((section) => ({
-            ...section,
-            models: section.models.filter((model) => recommendationLevelOfModel(model, levels) === 'nearest' || checked.has(model.modelId)),
-          })).filter((section) => section.models.length > 0);
-          const hiddenCount = col.sections.reduce((total, section) => total + section.models.length, 0) - shownSections.reduce((total, section) => total + section.models.length, 0);
+          const byBand = new Map(col.sections.map((section) => [section.band, section.models] as const));
           return (
           <div
             key={col.brand}
             data-testid="tier-board-column"
             data-brand={col.brand}
             data-anchor={col.anchor ? 'true' : 'false'}
+            onMouseLeave={col.anchor ? () => frames.preview(null) : undefined}
+            onBlurCapture={col.anchor ? (event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) frames.preview(null); } : undefined}
+            onKeyDown={col.anchor ? onAnchorKeyDown : undefined}
             style={{
-              flex: `0 0 calc((100% - ${(columnCount - 1) * 10}px) / ${columnCount})`, width: 'auto', minWidth: BOARD_COL_MIN_W, display: 'flex', flexDirection: 'column',
+              gridRow: `1 / span ${bandRows.length + 1}`, display: 'grid', gridTemplateRows: 'subgrid', minWidth: BOARD_COL_MIN_W,
               border: `1px solid ${col.anchor ? selectAccent : color.hairline}`, borderRadius: radius.card,
-              background: col.anchor ? selectSoft : color.canvas, overflow: 'hidden', scrollSnapAlign: 'start',
+              background: color.canvas, overflow: 'hidden', scrollSnapAlign: 'start', alignContent: 'start',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '7px 10px', borderBottom: `1px solid ${color.hairline}`, flexShrink: 0, background: col.anchor ? selectSoft : color.canvas }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px', borderBottom: `1px solid ${color.hairline}`, background: col.anchor ? selectSoft : color.canvas, position: 'sticky', top: 0, zIndex: 4 }}>
               <BrandDot brand={col.brand} />
               {col.anchor ? (
                 <Select
@@ -576,7 +625,6 @@ export default function TierBoardPicker({ onApplied, groupId, mode = 'append', t
                       }
                       return { ...current, anchorKey: null, checked, chosen };
                     });
-                    setExpandedBrands(new Set());
                   }}
                   options={brandOptions}
                   popupMatchSelectWidth={false}
@@ -587,50 +635,47 @@ export default function TierBoardPicker({ onApplied, groupId, mode = 'append', t
               ) : (
                 <span style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>{brandLabelOf(col.brand)}</span>
               )}
-              {col.anchor && <span style={{ marginLeft: 'auto', fontSize: 12, color: color.body }}>{mode === 'create' ? '主关注品 · 单选' : '主关注品'}</span>}
+              {col.anchor && <span style={{ marginLeft: 'auto', fontSize: 11, color: color.body }}>{mode === 'create' ? '主关注品 · 单选' : '主关注品'}</span>}
             </div>
-            <div className="lpl-card-scroll" style={{ flex: '0 0 auto', overflowY: 'visible', padding: '4px 4px 8px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {outlineSectionsOf(shownSections, (model) => col.anchor ? null : recommendationLevelOfModel(model, levels)).map((group) => (
-                <div
-                  key={group.level ?? 'plain'}
-                  data-testid={group.level ? `tier-outline-${group.level}` : undefined}
-                  style={{ display: 'grid', gap: 4, ...(group.level ? outlineStyle(group.level) : {}) }}
-                >
-                  {group.sections.map((section) => (
-                    <div key={section.band ?? 'none'}>
-                      <div data-testid="tier-board-band" aria-hidden style={{ margin: '0 8px', paddingTop: 2, borderTop: `1px solid ${color.hairline}` }} />
-                      <div style={{ display: 'grid', gap: 1 }}>
-                        {section.models.map((model) => renderRow(col, model))}
-                      </div>
-                    </div>
-                  ))}
+            {bandRows.map((band) => {
+              const models = byBand.get(band) ?? [];
+              return (
+                <div key={band ?? 'none'} data-tier-section={band ?? ''} className="lpl-tier-section" style={{ padding: '0 4px 4px', minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 14 }}>
+                    <div data-testid="tier-board-band" aria-hidden style={{ flex: 1, margin: '0 4px', borderTop: `1px solid ${color.hairline}` }} />
+                    {col.anchor && (
+                      <span data-testid="tier-band-label" className="tnum" style={{ ...NUM, fontSize: 10, color: color.mute, paddingRight: 4, whiteSpace: 'nowrap' }}>
+                        {band == null ? '暂无现价' : bandRangeText(industry, band)}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: 'grid', gap: 1 }}>
+                    {models.map((model) => renderRow(col, model))}
+                  </div>
                 </div>
-              ))}
-              {hasMore && (
-                <button
-                  type="button"
-                  className="lpl-pk-ghost"
-                  aria-expanded={expanded}
-                  onClick={() => setExpandedBrands((current) => {
-                    const next = new Set(current);
-                    if (next.has(col.brand)) next.delete(col.brand);
-                    else next.add(col.brand);
-                    return next;
-                  })}
-                  style={{ margin: '6px 4px 0', padding: '5px 6px', border: 'none', borderTop: `1px solid ${color.hairline}`, background: 'none', color: color.link, font: 'inherit', fontSize: 11, textAlign: 'left', cursor: 'pointer' }}
-                >
-                  {expanded ? '收起其他候选' : `展开其他候选（${hiddenCount}）`}
-                </button>
-              )}
-            </div>
+              );
+            })}
           </div>
           );
         })}
+        <div ref={frames.sameRef} aria-hidden data-testid="tier-frame-same" style={{ ...FRAME, zIndex: 2 }}>
+          <span style={{ ...TAG, left: 6, mixBlendMode: 'normal' }}>{frames.labels.same}</span>
+        </div>
+        <div ref={frames.nearRef} aria-hidden data-testid="tier-frame-nearest" style={{ ...FRAME, zIndex: 3 }}>
+          <span style={{ ...TAG, right: 6, mixBlendMode: 'normal' }}>{frames.labels.nearest}</span>
+        </div>
       </div>
+      <span role="status" aria-live="polite" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
+        {[frames.labels.nearest, frames.labels.same].filter(Boolean).join('；')}
+      </span>
       <div data-testid="tier-board-footer" style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 8, paddingTop: 8, borderTop: `1px solid ${color.hairline}`, background: color.canvas, flexWrap: 'wrap', flexShrink: 0 }}>
         <span style={{ minWidth: 0, fontSize: 12, color: color.body }}>
           {mode === 'create' ? preview.length ? '已选 1 款主关注品，竞品将归入本组' : '尚未选择主关注品' : `已选 ${picked ? 1 + picked.compares.length : 0} 款；应用后更新当前产品组`}
         </span>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: color.mute, cursor: 'pointer' }} title="主品切换时「价格最近 / 同档位」两个框平滑移动；系统开启「减少动态效果」时始终即时到位">
+          <Switch size="small" checked={motionOn} aria-label="动效" onChange={(on) => { setMotionOn(on); writeTierMotion(on); }} />
+          动效
+        </label>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 0 }}>
           <button
             type="button"

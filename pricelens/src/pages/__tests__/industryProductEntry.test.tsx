@@ -577,16 +577,15 @@ describe('按档位匹配', () => {
     expect(persisted().mains[1].compares.length).toBeGreaterThan(before[1].compares.length);
   });
 
-  itApp('保留价格最近、同档与相邻档提示及三列品牌导航', async () => {
+  itApp('保留价格最近推荐、全部档位分段与三列品牌导航', async () => {
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, value: 1000 });
     render(<App />);
     await openEntry();
     await openTierBoardAt();
     const board = await screen.findByTestId('tier-board');
     await waitFor(() => expect(board.querySelectorAll('[data-recommendation="nearest"]').length).toBeGreaterThan(0));
-    for (const button of within(board).queryAllByRole('button', { name: /^展开其他候选/ })) fireEvent.click(button);
-    expect(board.querySelectorAll('[data-testid="tier-outline-same"]').length).toBeGreaterThan(0);
-    expect(board.querySelectorAll('[data-testid="tier-outline-adjacent"]').length).toBeGreaterThan(0);
+    expect(board.querySelectorAll('[data-tier-hl="same"]').length).toBeGreaterThan(0);
+    expect(board.querySelectorAll('[data-tier-hl="adjacent"]').length).toBeGreaterThan(0);
     const total = within(board).getAllByTestId('tier-board-column').length;
     expect(total).toBeGreaterThan(3);
     expect(within(board).getByText(`1–3 / ${total}`)).toBeTruthy();
@@ -956,7 +955,7 @@ describe('A2 图位化筛选', () => {
     expect(slot.style.minHeight).toBe('');
     expect(slot.style.borderColor).toBe('rgb(235, 235, 235)');
     expect(slot.textContent).not.toMatch(/\d+ 款/);
-    expect(slot.style.padding).toBe('14px');
+    expect(slot.style.padding).toBe('12px'); // C4：组卡内边距 12
     expect(within(slot).getByText('产品组 1')).toBeTruthy();
     const track = screen.getByRole('region', { name: '图位列表，可使用左右方向键' });
     expect(track.style.alignItems).toBe('stretch');
@@ -966,21 +965,22 @@ describe('A2 图位化筛选', () => {
     expect(trigger).toBeTruthy();
   });
 
-  itApp('产品名称固定独占一行且降为 12px（Kimi #5 再小一档），配置与颜色在下一行保持可编辑', async () => {
+  itApp('C4：每个产品一行（行高 28）——品牌 mute、型号 13/500、配置 / 版本 chip、价格左对齐，行间 hairline', async () => {
     render(<App />);
     await openEntry();
-    const row = screen.getAllByTestId('product-group-row')[0] as HTMLElement;
+    const rows = screen.getAllByTestId('product-group-row') as HTMLElement[];
+    const row = rows[0];
     const modelId = persisted().mains[0].main!.modelId;
     const name = within(row).getByText(modelNameOf(modelId)) as HTMLElement;
-    expect(name.style.textOverflow).not.toBe('ellipsis');
-    const trigger = within(row).getByTestId('product-group-select-trigger') as HTMLElement;
-    expect(trigger.style.fontSize).toBe('12px');
-    expect(trigger.style.flexBasis).toBe('100%');
-    expect(row.style.rowGap).toBe('8px');
-    // 单 SKU 配置：版本胶囊不出现（有次要配置变体时才出现，见 colorLabelOf）
+    expect(name.style.fontSize).toBe('13px');
+    expect(name.style.fontWeight).toBe('500');
+    expect(row.style.minHeight).toBe('28px');
+    expect(row.style.flexWrap).not.toBe('wrap');
+    const price = within(row).getByTestId('product-group-price') as HTMLElement;
+    expect(price.style.textAlign).toBe('left');
+    expect(rows[1].style.borderTop).toContain('1px solid');
     expect(within(row).queryByRole('button', { name: /版本 .*点击切换/ })).toBeNull();
   });
-
 
   itApp('拖柄、拖拽状态与隐藏键盘调序整体退场', async () => {
     render(<App />);

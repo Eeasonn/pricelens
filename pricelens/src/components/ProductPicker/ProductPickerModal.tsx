@@ -77,7 +77,10 @@ import type { BoardDraft } from './tierBoard';
 import GroupSlotStrip from './GroupSlotStrip';
 import { useSlotUi } from './slotUi';
 import { MainsUndoBar, recordMainsChange } from './mainsUndo';
-import { color, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
+import { GroupSourceTag } from './groupSource';
+import { benchmarkSkuIdsFor } from '../../state/benchmark';
+import { InfoCircleOutlined } from '@ant-design/icons';
+import { color, font, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import {
   EMPTY_MAIN_LABEL,
   isHuaweiModel,
@@ -209,6 +212,7 @@ function LevelSwitchPopover({
   draftSelections,
   onDraftSelectionsChange,
   toolbarLeading,
+  sourceNote,
   footer,
   children,
 }: {
@@ -221,6 +225,7 @@ function LevelSwitchPopover({
   draftSelections?: ProductSelection[];
   onDraftSelectionsChange?: (selections: ProductSelection[]) => void;
   toolbarLeading?: ReactNode;
+  sourceNote?: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
 }) {
@@ -780,6 +785,7 @@ function LevelSwitchPopover({
           options={[{ value: '', label: '全部档位' }, ...tierOptions]}
         />
       </div>
+      {sourceNote}
       <div style={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>
         <CascadePanel
           columns={columns}
@@ -926,31 +932,35 @@ function ProductGroupRow({ card, sel, onOpen }: { card: MainProduct; sel: Produc
   };
   const currentSelections = (): ProductSelection[] => [card.main, ...card.compares].filter((item): item is ProductSelection => item != null);
   const updateSelection = (next: ProductSelection): void => writeSelections(currentSelections().map((item) => item === sel ? next : item));
+  const isMain = card.main === sel;
+  // C4（2026-12-01）：每个产品一行（行高 28）——色点 + 品牌（mute）+ 型号（ink 13/500）+ 配置 chip + 版本 chip
+  // + 价格（tnum，左对齐，Kimi #9）+ 删除；行与行之间 hairline 分隔；放不下时型号省略、悬停看全名
   return (
     <div
       data-testid="product-group-row"
+      data-main={isMain ? 'true' : undefined}
       className="lpl-product-row lpl-pk-edit"
       onClick={(event) => { event.stopPropagation(); onOpen(); }}
-      style={{ position: 'relative', display: 'flex', alignItems: 'center', flexWrap: 'wrap', rowGap: 8, columnGap: 4, minWidth: 0, padding: '4px 0', borderRadius: radius.control }}
+      style={{ position: 'relative', display: 'flex', alignItems: 'center', columnGap: 6, minWidth: 0, minHeight: 28, padding: '0 2px', borderTop: `1px solid ${color.hairline}` }}
     >
       <button
         type="button"
         data-testid="product-group-select-trigger"
         aria-label={`编辑产品组：${fullName}`}
-        title="点击编辑整个产品组"
+        title={`${fullName} · 点击编辑整个产品组`}
         onClick={(event) => { event.stopPropagation(); onOpen(); }}
-        style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', flex: '1 0 100%', gap: 6, minWidth: 0, minHeight: 24, padding: 0, border: 'none', background: 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
+        style={{ display: 'inline-flex', alignItems: 'center', flex: '1 1 auto', gap: 6, minWidth: 0, height: 28, padding: 0, border: 'none', background: 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
       >
         <BrandDot brand={brand} />
-        <RowText full title={brandLabelOf(brand)}>{brandLabelOf(brand)}</RowText>
-        <RowText full strong title={fullName}>{modelNameOf(sel.modelId)}</RowText>
+        <span style={{ flexShrink: 0, fontSize: 12, color: color.mute }}>{brandLabelOf(brand)}</span>
+        <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13, fontWeight: 500, color: color.ink }}>{modelNameOf(sel.modelId)}</span>
       </button>
       {configTextOf(sel.romram) && (
-        <span onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} style={{ display: 'inline-flex' }}>
+        <span onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} style={{ display: 'inline-flex', flexShrink: 0 }}>
           <GroupCategoryChip sel={sel} model={model} onChoose={(next) => updateSelection(remapSelection(sel, node, next))} />
         </span>
       )}
-      <span onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} style={{ display: 'inline-flex' }}>
+      <span onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} style={{ display: 'inline-flex', flexShrink: 0 }}>
         <ColorChip
           node={node}
           skuIds={sel.skuIds}
@@ -965,7 +975,10 @@ function ProductGroupRow({ card, sel, onOpen }: { card: MainProduct; sel: Produc
           }}
         />
       </span>
-      <span className="lpl-row-delete" onClick={(event) => event.stopPropagation()} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 24, minHeight: 24, flexShrink: 0 }}>
+      <span data-testid="product-group-price" className="tnum" style={{ width: 64, flexShrink: 0, textAlign: 'left', fontFamily: font.family, fontVariantNumeric: 'tabular-nums', fontSize: 12, color: referencePriceOf(node, state.currency) == null ? color.mute : color.body, whiteSpace: 'nowrap' }}>
+        {selectionPriceText(node, state.currency)}
+      </span>
+      <span className="lpl-row-delete" onClick={(event) => event.stopPropagation()} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, flexShrink: 0 }}>
         <DeleteX
           label={`移除产品 ${fullName}`}
           size={10}
@@ -1187,6 +1200,21 @@ function SaveTemplateDialog({
 }
 
 /** 产业范围与产品组编辑；按产品维护整组多选草稿，按档位负责主关注品与竞品联动。 */
+/** 筛选方式下方的来源说明（C2）：一句话 + 图标，12px mute */
+function SourceNote({ view, mainSel, countryCode }: { view: 'recommend' | 'all'; mainSel: ProductSelection | null; countryCode: string }) {
+  let text: string;
+  if (view === 'recommend') text = '竞品来自 · 按价格自动匹配：同档位 + 价格最近';
+  else if (mainSel && isHuaweiModel(mainSel.modelId) && benchmarkSkuIdsFor(mainSel.modelId, mainSel.romram, countryCode).length === 0) {
+    text = '该主品未配置对标，可手动添加竞品或切到按档位';
+  } else text = '竞品来自 · 人工对标表（数据管理 → 竞品对标）';
+  return (
+    <div data-testid="selector-source-note" style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '-2px 0 8px', fontSize: 12, lineHeight: '16px', color: color.mute, flexShrink: 0 }}>
+      <InfoCircleOutlined aria-hidden style={{ fontSize: 12 }} />
+      <span>{text}</span>
+    </div>
+  );
+}
+
 export function PickerPanel({ showFooterAddMain = true, showSlots = false, onSelectorOpenChange }: { showFooterAddMain?: boolean; showSlots?: boolean; onSelectorOpenChange?: (open: boolean) => void }) {
   const { state, actions } = useFilters();
   const { fullTree } = useTreeData();
@@ -1378,6 +1406,7 @@ export function PickerPanel({ showFooterAddMain = true, showSlots = false, onSel
               groupId={selectorGroupId}
               mode={selectorMode === 'create' ? 'create' : 'append'}
               toolbarLeading={selectorModeSwitch}
+              sourceNote={<SourceNote view="recommend" mainSel={null} countryCode={state.countryCode} />}
               syncAppendDraft={appendSync}
               onAppendSelectionsChange={(selections) => { tierSelectionsRef.current = selections; }}
               sharedCreateDraft={createBoardDraft}
@@ -1400,6 +1429,7 @@ export function PickerPanel({ showFooterAddMain = true, showSlots = false, onSel
                 initialModelId={selectorCard.main?.modelId}
                 openSignal
                 toolbarLeading={selectorModeSwitch}
+                sourceNote={<SourceNote view="all" mainSel={selectorCard.main} countryCode={state.countryCode} />}
                 draftSelections={groupDraft}
                 onDraftSelectionsChange={setGroupDraft}
                 footer={(
@@ -1433,6 +1463,7 @@ export function PickerPanel({ showFooterAddMain = true, showSlots = false, onSel
               initialModelId={referenceGroupRef.current?.main?.modelId}
               openSignal
               toolbarLeading={selectorModeSwitch}
+              sourceNote={<SourceNote view="all" mainSel={null} countryCode={state.countryCode} />}
               draftSelections={createProductDraft}
               onDraftSelectionsChange={(selections) => setCreateBoardDraft(createDraftFromSelections(selections))}
               footer={(
@@ -1488,7 +1519,7 @@ function SlotGroupEditor({ card, hostId, onOpenSelector }: SlotGroupEditorProps)
       onKeyDown={(event) => event.stopPropagation()}
       style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 220, overflowY: 'auto' }}>
+      <div className="lpl-group-rows" style={{ display: 'flex', flexDirection: 'column', maxHeight: 220, overflowY: 'auto' }}>
         {selections.map((sel) => <ProductGroupRow key={selKey(sel)} card={card} sel={sel} onOpen={openGroup} />)}
       </div>
     </div>
@@ -2083,7 +2114,7 @@ function ComparePanelBody({ showFooterAddMain, onOpenSelector, onCreateGroup }: 
                 </span>
               </div>
               <div style={{ padding: '4px 10px 10px' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, overflowY: 'auto', maxHeight: 220 }}>
+                <div className="lpl-group-rows" style={{ display: 'flex', flexDirection: 'column', overflowY: 'auto', maxHeight: 220 }}>
                   {[card.main, ...card.compares].filter((sel): sel is ProductSelection => sel != null).map((sel) => (
                     <ProductGroupRow key={selKey(sel)} card={card} sel={sel} onOpen={() => onOpenSelector(card.id, 'all')} />
                   ))}

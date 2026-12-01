@@ -207,3 +207,11 @@ button[aria-disabled='true'] {
 
 /* ⋯ 菜单项悬停内衬（2026-12-01 C1-3）：canvasSoft2，纯颜色变化 */
 .lpl-more-item:hover { background: #f5f5f5; }
+
+/* 按档位面板档位高亮（2026-12-01 C2）：主品所在档 select-soft 底，相邻档 canvas-soft-2 底 */
+.lpl-tier-section[data-tier-hl='same'] { background: #e8f1ff; }
+.lpl-tier-section[data-tier-hl='adjacent'] { background: #f5f5f5; }
+
+/* 选品器产品组行（2026-12-01 C4）：行间 hairline，首行不画；悬停 canvas-soft-2 */
+.lpl-group-rows > .lpl-product-row:first-child { border-top: none !important; }
+.lpl-group-rows > .lpl-product-row:hover { background: #fafafa; }

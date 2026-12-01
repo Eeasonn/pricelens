@@ -13,6 +13,7 @@ import { useSlotUi } from './slotUi';
 import { useSlotNavigation } from './useSlotNavigation';
 import SlotNavButtons from './SlotNavButtons';
 import { recordMainsChange } from './mainsUndo';
+import { GroupSourceTag } from './groupSource';
 
 interface SlotView {
   id: string;
@@ -181,7 +182,7 @@ export default function GroupSlotStrip({ action, leading, onOpenGroup, onDeleteG
                   style={{
                     flex: `0 0 ${basis}`,
                     minWidth: 0,
-                    padding: 14,
+                    padding: 12, // C4：组卡内边距 12
                     alignSelf: 'stretch',
                     boxSizing: 'border-box',
                     border: `1px solid ${color.hairline}`,
@@ -191,9 +192,12 @@ export default function GroupSlotStrip({ action, leading, onOpenGroup, onDeleteG
                     scrollSnapAlign: 'start',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minHeight: 24, marginBottom: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minHeight: 22, marginBottom: 4 }}>
                     {slot.group ? (
-                      <strong title="点击产品组区域添加或调整产品" style={{ fontSize: 12, fontWeight: 600, color: color.body }}>产品组 {slotIndex + 1}</strong>
+                      <>
+                        <strong title="点击产品组区域添加或调整产品" style={{ fontSize: 13, fontWeight: 600, color: color.ink }}>产品组 {slotIndex + 1}</strong>
+                        <GroupSourceTag card={slot.group} />
+                      </>
                     ) : (
                       <>
                         <BrandDot brand={slot.brand} />

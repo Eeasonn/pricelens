@@ -135,6 +135,7 @@ import { compareKeysOfGroups, groupsOfCards, onlyMainState, recentFourWeekChange
 import SplitScrollBar from './SplitScrollBar';
 import BrandLegendStrip from './BrandLegendStrip';
 import LegendTools from './LegendTools';
+import { GroupSourceTag } from '../../components/ProductPicker/groupSource';
 
 /** 面板头/无障碍文案：面板 = 主分析卡；卡未选主品（空对）时以对比产品组示之。
  *  空对组名分工：图表面板/图例保留「对比产品」（组名仍有内容），宽表组头用
@@ -1557,6 +1558,10 @@ export default function PriceTrend(props: {
             />
           </div>
           {splitActive && <SlotNavButtons navigation={slotNavigation} />}
+          {!splitActive && effMains.length === 1 && (
+            // 单组合并图：来源 tag 跟在工具行左簇后（C2）
+            <GroupSourceTag card={effMains[0]} />
+          )}
           <div style={{ marginLeft: 'auto', flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
             {/* 图例工具（2026-11-27 取消折线条数上限后的可读性手段）：搜索 / 隔离 /
                 主动隐藏；折线较多时入口旁给非阻断提示。图上系列（含被隐藏者）全量进清单 */}
@@ -1817,6 +1822,11 @@ export default function PriceTrend(props: {
                         }}
                       >
                         <HolderOutlined style={{ fontSize: 10 }} />
+                      </span>
+                      {/* C2（2026-12-01）：组标题处标明竞品来源（对标 / 自动 / 手动），切换方式在选品器里 */}
+                      <span style={{ position: 'absolute', top: 0, left: 10, transform: 'translateY(-50%)', zIndex: 10, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 4px', background: color.canvas, fontSize: 11, color: color.body, maxWidth: '40%' }}>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{panelLabelOf(p.card)}</span>
+                        <GroupSourceTag card={p.card} />
                       </span>
                       {/* 组/角色图例带（本轮拍板回归面板内，Eason：药丸在面板框里，
                           不在共享行加小框）。2026-11-07（Eason 采纳 A）：分离面板头不再出
