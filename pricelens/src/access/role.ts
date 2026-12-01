@@ -1,70 +1,37 @@
 // ============================================================
-// 访问角色（2026-11-06 稳定版 GTM/查阅者权限分组）：角色读写 + 能力判定 + 变更广播。
-// 设计正典：docs/design/2026-11-06-access-roles.md
-// - 角色：gtm（默认——现网人人可配，避免升级后突然锁死）| viewer（查阅者，只读配置）
-// - 存储：LPL3.access.role（localStorage）。lplKeys.ts 是冻结登记文件
-//   （子 Agent 只许引用），新增键常量登记在此，前缀对齐 §13 的 LPL3.* 约定。
-// - 近期无 SSO：正式环境接入 Huawei 账号后，role 由 token claim 覆盖
-//   localStorage（扩展点见设计短文），本模块仍是全站唯一判定源。
-// 防御纵深：除 UI 门控外，配置写 API（configStore / defaultShopStore /
-// anomaly / configImportExport.apply）都校验 canEditConfig()——viewer 下写为 no-op。
+// 访问角色（2026-12-01 B0 重写）：角色只来自登录会话（auth/session），不再有本机切换。
+// 旧的 LPL3.access.role 键与「GTM / 查阅者」切换已删除。
+// - 'admin'：可进「数据管理」；服务器模式下可编辑 / 导入 / 恢复 / 处理清洁问题。
+// - 'viewer'：预留只读角色（服务器写接口回 403），不显示「数据管理」入口。
+// - 静态模式（GitHub Pages）一律只读：admin 可进入数据管理浏览，但看不到任何写入口。
+// 服务端是真正的边界（写接口校验会话与角色）；本模块只决定界面显示什么。
 // ============================================================
-import { useEffect, useState } from 'react';
+import { isServiceMode } from '../data/serviceMode';
+import { currentSession, useAuthSession, type AuthRole } from '../auth/session';
 
-/** localStorage 键（§13 LPL3.* 前缀；冻结文件 lplKeys.ts 只引用不扩，登记于此） */
-export const ACCESS_ROLE_KEY = 'LPL3.access.role';
+export type AccessRole = AuthRole;
 
-/** 角色：GTM（可编辑配置 + 导入导出）| 查阅者（配置只读，仍可导出备份） */
-export type AccessRole = 'gtm' | 'viewer';
-
-export const ACCESS_ROLES: readonly AccessRole[] = ['gtm', 'viewer'];
-
-export const ROLE_LABELS: Record<AccessRole, string> = {
-  gtm: 'GTM',
-  viewer: '查阅者',
-};
-
-/** 角色变更广播：页头切换后配置页各控件态即时刷新 */
-export const ROLE_CHANGED_EVENT = 'lpl3-access-role-changed';
-
-function isRole(v: unknown): v is AccessRole {
-  return v === 'gtm' || v === 'viewer';
+/** 当前角色；未登录 = null */
+export function getRole(): AccessRole | null {
+  return currentSession()?.role ?? null;
 }
 
-/** 当前角色；未设置/存储不可用/值非法 → 默认 gtm */
-export function getRole(): AccessRole {
-  try {
-    const raw = localStorage.getItem(ACCESS_ROLE_KEY);
-    return isRole(raw) ? raw : 'gtm';
-  } catch {
-    return 'gtm';
-  }
+/** 能否看到「数据管理」入口：登录且为 admin */
+export function canAccessAdmin(role: AccessRole | null = getRole()): boolean {
+  return role === 'admin';
 }
 
-/** 切换角色（开发/演示用）并广播；存储不可用时仅当次会话内由 useRole 兜底 */
-export function setRole(role: AccessRole): void {
-  try {
-    localStorage.setItem(ACCESS_ROLE_KEY, role);
-  } catch {
-    /* 隐私模式等写入失败：不阻断切换，UI 态仍随事件更新 */
-  }
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(ROLE_CHANGED_EVENT, { detail: role }));
-  }
+/** 能否写数据：服务器模式且 admin */
+export function canEditConfig(role: AccessRole | null = getRole()): boolean {
+  return isServiceMode() && role === 'admin';
 }
 
-/** 配置写权限：仅 GTM。所有配置写路径（UI + store API + 导入）统一走此判定 */
-export function canEditConfig(): boolean {
-  return getRole() === 'gtm';
+/** 静态只读版（没有服务器） */
+export function isStaticReadOnly(): boolean {
+  return !isServiceMode();
 }
 
-/** 角色响应式读取：ROLE_CHANGED_EVENT 后重渲染（配置页控件态即时切换） */
-export function useRole(): AccessRole {
-  const [role, setRoleState] = useState<AccessRole>(getRole);
-  useEffect(() => {
-    const refresh = (): void => setRoleState(getRole());
-    window.addEventListener(ROLE_CHANGED_EVENT, refresh);
-    return () => window.removeEventListener(ROLE_CHANGED_EVENT, refresh);
-  }, []);
-  return role;
+/** 响应式角色（会话变化后重渲染） */
+export function useRole(): AccessRole | null {
+  return useAuthSession()?.role ?? null;
 }

@@ -31,20 +31,25 @@ import PriceAgentMark, { BRAND_NAME } from './PriceAgentMark';
 import AgentLauncher from './CopilotStable/AgentLauncher';
 import PriceTrendSearch from './PriceTrendSearch';
 import { color, fontSize, radius, shadow, space } from '../theme/tokens';
+import { canAccessAdmin } from '../access/role';
+import { logout, useAuthSession } from '../auth/session';
 
 /** 页头只留管理页签。图表内容的切换在筛选栏下方（ChartContentBar）。
  *  量价预测页签已退役（WP6 集成 8.1 Step 3）：预测页入分析壳后，其入口
  *  与当前标识统一在 ChartContentBar——同一页面只允许一处 aria-current。
  *  2026-11-27（演进版退场）：「情报中心」页下线，页签入口随之删除
  *  （稳定版此前即不渲染该入口，DOM 不变）。 */
-const TABS: { page: Page; label: string }[] = [
-  { page: 'config', label: '配置' },
+const TABS: { page: Page; label: string; admin?: boolean }[] = [
+  { page: 'config', label: '数据管理', admin: true },
   { page: 'alerts', label: '预警' },
 ];
 
 export default function PageHeader({ extra }: { title?: string; extra?: ReactNode }) {
   const { go, page } = usePage();
   const [helpOpen, setHelpOpen] = useState(false);
+  const session = useAuthSession();
+  // B0：「数据管理」只对 admin 显示（未登录看不到整站；viewer 不显示入口）
+  const tabs = TABS.filter((t) => !t.admin || canAccessAdmin(session?.role ?? null));
   const managementPage = page === 'config' || page === 'alerts';
   return (
     <header
@@ -140,7 +145,7 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
       <div className="lpl-page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
         <AgentLauncher />
         <nav className="lpl-page-nav" aria-label="页面" style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-          {TABS.map((t) => (
+          {tabs.map((t) => (
             <span key={t.page} style={{ display: 'inline-flex', alignItems: 'center', gap: 14 }}>
               <button
                 type="button"
@@ -184,6 +189,19 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
             <QuestionCircleOutlined style={{ fontSize: 13 }} />
           </button>
         </Tooltip>
+        {session && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm, fontSize: fontSize.caption, color: color.mute }}>
+            <span data-testid="header-user" style={{ whiteSpace: 'nowrap' }}>{session.user}</span>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="lpl-back-home"
+              style={{ padding: 0, border: 'none', background: 'transparent', font: 'inherit', fontSize: fontSize.caption, color: color.mute, cursor: 'pointer', whiteSpace: 'nowrap' }}
+            >
+              退出
+            </button>
+          </span>
+        )}
       </div>
       <DataHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
     </header>

@@ -83,7 +83,7 @@ describe('下线三页：入口不存在', () => {
     // 下线入口不存在
     expectEntriesAbsent();
     // 其余导航语义不回归：管理页签与基础图表页签仍在
-    expect(buttons).toContain('配置');
+    expect(buttons).toContain('数据管理');
     expect(buttons).toContain('预警');
     expect(buttons).toContain('价格走势');
     expect(buttons).toContain('量价走势施工中'); // 量价走势 2026-11-27 标「施工中」：文字 + 尾随小药丸

@@ -89,7 +89,7 @@ function AppBody() {
     dashboard: '价格走势',
     volume: '量价走势',
     pricing: '定价推演',
-    config: '配置',
+    config: '数据管理',
     alerts: '预警',
   };
   useEffect(() => {

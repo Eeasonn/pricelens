@@ -70,7 +70,7 @@ PriceLens 的核心任务包括：
 - 在线版：GitHub Pages；
 - 本地开发版：`npm run dev`，端口以终端打印为准。
 
-**入口登录（2026-11-28 用户决策）**：进入系统需输入固定账号密码（前端内置，全站同一套）。会话存浏览器 `sessionStorage`：浏览器没关，登录一次 24 小时内不用再登录；到期或关闭浏览器后重新登录。这是界面级门禁，不是安全边界——静态数据与接口本身不鉴权，需要真实鉴权时在服务端加会话校验。局部决策见 `pricelens/.impeccable/surfaces/login-gate.md`。
+**入口登录（2026-12-01 改版）**：进入系统需登录。服务器版用服务端账号（`/api/auth/*`，HttpOnly 会话 Cookie，前端不存密码）；角色 `admin` 可进入「数据管理」并编辑，`viewer` 预留只读。静态版（GitHub Pages）用内置摘要账号做界面级门禁，不是安全边界，且一律只读。局部决策见 `pricelens/.impeccable/surfaces/login-gate.md`。
 
 离线单文件（仓库根目录 `PriceLens.html`）已于 2026-11-27 退役，不再是交付入口。
 

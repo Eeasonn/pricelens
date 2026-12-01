@@ -1,5 +1,13 @@
 # 登录门（login-gate）· 局部决策
 
+> **2026-12-01 B0 改版（以本节为准，下方 11-28 原文仅作历史）**
+> - 前端内置账号 `priceagent@agent.com` 退役。两种模式：
+>   - **服务器模式**（`/api/ping` 回 `mode:'server'`）：登录 = `POST /api/auth/login`，会话以服务端 HttpOnly Cookie（`SameSite=Strict`）为准；前端只在 `localStorage` 缓存 `{user, role, mode, signedInAt, expiresAt}` 用于首帧。启动 / 切回前台 / 每 5 分钟 `GET /api/auth/me` 复核，401 → 清缓存回登录页；网络错误不登出。页头右侧显示账号名 +「退出」（调 `/api/auth/logout` 后清缓存）。前端不存密码、不比对密码。
+>   - **静态模式**（GitHub Pages）：`src/auth/staticAccounts.ts` 只存 `{username, salt, sha256(salt+password), role}`（`dickson` / `admin`，角色 admin），纯 JS SHA-256（`src/auth/sha256.ts`，不依赖 `crypto.subtle`）。会话 24 小时到期。登录卡下方小字：「静态版只是界面门禁，不是安全边界；静态版一律只读，编辑数据请使用服务器版。」
+> - 字段「账号 / 密码」；错误提示统一「账号或密码错误」（不区分账号不存在 / 密码错）；服务器不可达 →「无法连接服务器，请稍后重试」。
+> - 角色（`access/role.ts`）只来自会话：`admin | viewer`。页头「配置」改名「数据管理」，只对 admin 显示；`canEditConfig()` = 服务器模式且 admin。旧 `LPL3.access.role` 与 GTM / 查阅者切换删除。
+> - 视觉不变（白卡、hairline、L5、墨色主按钮）。
+
 日期：2026-11-28（Eason 指令）。属正式产品面——应用树入口，在线版（GitHub Pages）与本机 / 内网服务器版同一份构建，行为一致。
 
 ## 目标与范围

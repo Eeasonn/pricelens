@@ -1,8 +1,8 @@
 // ============================================================
-// 登录门（2026-11-28 Eason）：应用树的唯一入口门禁——未登录只渲染登录页，登录后才挂载
-// 数据与页面 Provider（未登录时不取数、不建图）。会话口径见 ./session.ts：
-// localStorage（浏览器级，2026-11-29 审计修复 P2-33）+ 24 小时；页面开着时切回前台 / 每分钟复查一次，
-// 到期即落回登录页。
+// 登录门（2026-11-28 起；2026-12-01 B0 改为服务器账号 / 静态摘要账号两种模式）：
+// 应用树的唯一入口门禁——未登录只渲染登录页，登录后才挂载数据与页面 Provider。
+// 会话口径见 ./session.ts。服务器模式：启动 / 切回前台 / 每 5 分钟 GET /api/auth/me 复核，
+// 401 即落回登录页；静态模式：24 小时到期，分钟级复查。
 // 视觉 = 正式产品面（DESIGN.md：白卡、1px hairline、L5 投影、墨色主按钮、无渐变）；
 // 局部决策见 .impeccable/surfaces/login-gate.md。
 // ============================================================
@@ -10,29 +10,31 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Alert, Button, Form, Input } from 'antd';
 import { BRAND_NAME, default as PriceAgentMark } from '../components/PriceAgentMark';
 import { color, font, fontSize, radius, shadow, space } from '../theme/tokens';
-import { isSignedIn, startAuthSession, verifyCredentials } from './session';
+import { isServiceMode } from '../data/serviceMode';
+import { AUTH_RECHECK_MS, login, recheckServerSession, useAuthSession, currentSession } from './session';
 
-/** 到期复查间隔：分钟级足够（到期本身由时间戳判定，不是靠轮询计时） */
-const RECHECK_MS = 60_000;
+/** 静态模式到期复查间隔 */
+const STATIC_RECHECK_MS = 60_000;
 
 interface LoginFormValues {
   account: string;
   password: string;
 }
 
-function LoginForm({ onSignedIn }: { onSignedIn: () => void }) {
+function LoginForm() {
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const staticMode = !isServiceMode();
   useEffect(() => {
     document.title = `登录 · ${BRAND_NAME}`;
   }, []);
 
-  const finish = (values: LoginFormValues): void => {
-    if (verifyCredentials(values.account, values.password)) {
-      startAuthSession();
-      onSignedIn();
-      return;
-    }
-    setError('账号或密码不正确');
+  const finish = async (values: LoginFormValues): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    const r = await login(values.account, values.password);
+    setBusy(false);
+    if (!r.ok) setError(r.error);
   };
 
   return (
@@ -72,44 +74,54 @@ function LoginForm({ onSignedIn }: { onSignedIn: () => void }) {
           </h1>
         </div>
         <p style={{ margin: `${space.xs}px 0 ${space.lg}px`, fontSize: fontSize.bodySm, lineHeight: '20px', color: color.mute }}>
-          登录后进入价格情报与量价分析工作台
+          登录后进入价格情报工作台
         </p>
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: space.md }} />}
-        <Form<LoginFormValues> layout="vertical" requiredMark={false} onFinish={finish} autoComplete="on">
+        <Form<LoginFormValues> layout="vertical" requiredMark={false} onFinish={(v) => void finish(v)} autoComplete="on">
           <Form.Item label="账号" name="account" rules={[{ required: true, whitespace: true, message: '请输入账号' }]}>
             <Input autoFocus autoComplete="username" placeholder="请输入账号" size="large" />
           </Form.Item>
           <Form.Item label="密码" name="password" rules={[{ required: true, message: '请输入密码' }]}>
             <Input.Password autoComplete="current-password" placeholder="请输入密码" size="large" />
           </Form.Item>
-          <Button type="primary" htmlType="submit" block size="large">
+          <Button type="primary" htmlType="submit" block size="large" loading={busy}>
             登录
           </Button>
         </Form>
-        <p style={{ margin: `${space.md}px 0 0`, fontSize: fontSize.caption, lineHeight: '16px', color: color.mute }}>
-          浏览器未关闭时，登录后 24 小时内无需重新登录。
+        <p data-testid="login-footnote" style={{ margin: `${space.md}px 0 0`, fontSize: fontSize.caption, lineHeight: '16px', color: color.mute }}>
+          {staticMode
+            ? '静态版只是界面门禁，不是安全边界；静态版一律只读，编辑数据请使用服务器版。'
+            : '账号由服务器管理；退出或会话失效后需重新登录。'}
         </p>
       </section>
     </main>
   );
 }
 
-/** 未登录 → 登录页；已登录 → children。会话到期（页面仍开着）自动落回登录页，children 卸载。
- *  登录成功后 children 首次挂载，页面标题由 AppBody 按当前页接管。 */
+/** 未登录 → 登录页；已登录 → children。会话失效（服务器 401 / 静态到期）自动落回登录页。 */
 export default function LoginGate({ children }: { children: ReactNode }) {
-  const [signedIn, setSignedIn] = useState<boolean>(isSignedIn);
+  const session = useAuthSession();
+  const [, force] = useState(0);
   useEffect(() => {
-    const recheck = (): void => setSignedIn(isSignedIn());
+    const server = isServiceMode();
+    const recheck = (): void => {
+      if (server) void recheckServerSession();
+      else if (!currentSession()) force((n) => n + 1);
+      else force((n) => n + 1);
+    };
     const onVisible = (): void => {
       if (document.visibilityState === 'visible') recheck();
     };
-    const timer = window.setInterval(recheck, RECHECK_MS);
+    if (server) void recheckServerSession(); // 启动复核：缓存的 {user, role} 可能已在服务端失效
+    const timer = window.setInterval(recheck, server ? AUTH_RECHECK_MS : STATIC_RECHECK_MS);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
-  if (!signedIn) return <LoginForm onSignedIn={() => setSignedIn(true)} />;
+  // 每次渲染按当前时刻重判（静态会话到期由定时 force 触发重渲染）
+  const live = session != null && currentSession() != null;
+  if (!live) return <LoginForm />;
   return <>{children}</>;
 }

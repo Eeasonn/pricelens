@@ -1,57 +1,62 @@
 // ============================================================
-// 登录门 · 会话（2026-11-28 Eason）：固定账号密码 +「浏览器不关，24 小时免登录」。
-// - 会话 = localStorage（浏览器级）里的登录时刻，24 小时内有效；到期需重新登录——页面开着时
-//   切回前台 / 定时复查同样会落回登录页（见 LoginGate）。
-//   2026-11-29 审计修复 P2-33：原存 sessionStorage（页签级）——真机上第一个页签登录后新开
-//   页签又是登录页，关掉页签但浏览器不关再打开也要重登，与拍板和界面文案「浏览器未关闭时，
-//   登录后 24 小时内无需重新登录」不符（多开页签对比多国是分析人员的常规用法）。浏览器
-//   关闭无法可靠探测，浏览器级会话的实际效果是「24 小时内重开浏览器也免登录」，比原承诺
-//   略宽松——这是界面级门禁，可接受。
-// - 凭据是前端内置的固定值（Eason 指定）：这是界面级门禁，不是安全边界——静态产物与
-//   /api 数据接口本身不鉴权。需要真实鉴权时在服务端加会话校验，本模块是唯一判定源。
-// - 存储不可用（隐私模式 / 受限环境）时会话只留在内存，页面刷新即需重登；内存副本与
-//   role.ts 的「存储不可用时仅当次会话内兜底」同一约定。
-// - 键登记在此（LPL3.* 前缀）：lplKeys.ts 是 localStorage 冻结登记表，会话键不进那张表。
+// 登录会话（2026-12-01 B0 重写）：前端内置的固定账号（priceagent@agent.com）退役。
+// 两种模式，入口统一：
+//  · 服务器模式（/api/ping 回 mode:'server'，即 isServiceMode()）：登录调 POST /api/auth/login，
+//    会话以服务端 HttpOnly Cookie 为准；前端只缓存 {user, role} 用于首帧渲染。启动 / 切回前台 /
+//    每 5 分钟调 GET /api/auth/me 复核，401 → 清缓存回登录页；退出调 /api/auth/logout。
+//    前端不存密码、不比对密码。
+//  · 静态模式（GitHub Pages，无 /api）：账号表在 staticAccounts.ts（只有 salt + sha256 摘要），
+//    界面级门禁，不是安全边界；静态版一律只读。会话 24 小时到期。
+// 键：localStorage `LPL3.auth.session`（浏览器级，多页签共享）。
 // ============================================================
+import { useEffect, useState } from 'react';
+import { isServiceMode } from '../data/serviceMode';
+import { sha256Hex } from './sha256';
+import { STATIC_ACCOUNTS } from './staticAccounts';
 
-/** localStorage 键（浏览器级；原 sessionStorage，见文件头 P2-33 说明） */
 export const AUTH_SESSION_KEY = 'LPL3.auth.session';
 
-/** 免登录时长：登录后 24 小时 */
+/** 静态模式会话时长：24 小时 */
 export const AUTH_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
-/** 固定账号（Eason 2026-11-28 指定）；邮箱本地部分按大小写不敏感处理 */
-const ACCOUNT = 'priceagent@agent.com';
-/** 固定密码（原样比较，不去空白、区分大小写） */
-const PASSWORD = 'priceagent';
+/** 服务器模式会话复核间隔：5 分钟 */
+export const AUTH_RECHECK_MS = 5 * 60 * 1000;
+
+/** 会话变化广播（登录 / 退出 / 复核失败）：LoginGate 与页头据此重渲染 */
+export const AUTH_CHANGED_EVENT = 'lpl3-auth-changed';
+
+export type AuthRole = 'admin' | 'viewer';
+export type AuthMode = 'server' | 'static';
 
 export interface AuthSession {
-  /** 登录时刻（epoch ms） */
+  user: string;
+  role: AuthRole;
+  mode: AuthMode;
   signedInAt: number;
-  /** 到期时刻（epoch ms）= 登录时刻 + 24 小时 */
   expiresAt: number;
 }
+
+const isRole = (v: unknown): v is AuthRole => v === 'admin' || v === 'viewer';
 
 function isSession(v: unknown): v is AuthSession {
   if (v == null || typeof v !== 'object') return false;
   const s = v as Partial<AuthSession>;
-  return typeof s.signedInAt === 'number' && Number.isFinite(s.signedInAt) && typeof s.expiresAt === 'number' && Number.isFinite(s.expiresAt);
+  return (
+    typeof s.user === 'string' && !!s.user && isRole(s.role) && (s.mode === 'server' || s.mode === 'static') &&
+    typeof s.signedInAt === 'number' && Number.isFinite(s.signedInAt) &&
+    typeof s.expiresAt === 'number' && Number.isFinite(s.expiresAt)
+  );
 }
 
-/** 会话在 now 时刻是否仍有效（未到期；到期时刻不得晚于 登录时刻 + 24 小时——手改存储延长无效） */
+/** 会话在 now 时刻是否仍有效（未到期；到期 − 登录 ≤ 24h——手改存储延长无效） */
 export function isSessionLive(session: AuthSession | null, now: number): boolean {
   if (!session) return false;
   return session.expiresAt - session.signedInAt <= AUTH_SESSION_TTL_MS && now < session.expiresAt;
 }
 
-/** 凭据校验：账号去首尾空白、大小写不敏感；密码原样比较 */
-export function verifyCredentials(account: string, password: string): boolean {
-  return account.trim().toLowerCase() === ACCOUNT && password === PASSWORD;
-}
-
 let memorySession: AuthSession | null = null;
 
-function readStoredSession(): AuthSession | null {
+function readStored(): AuthSession | null {
   try {
     if (typeof localStorage === 'undefined') return null;
     const raw = localStorage.getItem(AUTH_SESSION_KEY);
@@ -63,35 +68,48 @@ function readStoredSession(): AuthSession | null {
   }
 }
 
+function broadcast(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT));
+}
+
 /** 当前会话（存储优先，其次内存副本）；无 / 坏数据 = null */
 export function readAuthSession(): AuthSession | null {
-  return readStoredSession() ?? memorySession;
+  return readStored() ?? memorySession;
 }
 
-/** 是否已登录（会话存在且未到期） */
+/** 当前有效会话（到期 = null） */
+export function currentSession(now: number = Date.now()): AuthSession | null {
+  const s = readAuthSession();
+  return isSessionLive(s, now) ? s : null;
+}
+
 export function isSignedIn(now: number = Date.now()): boolean {
-  return isSessionLive(readAuthSession(), now);
+  return currentSession(now) != null;
 }
 
-/** 登录成功：写会话（登录时刻 + 24 小时到期），同时留内存副本 */
-export function startAuthSession(now: number = Date.now()): AuthSession {
-  const session: AuthSession = { signedInAt: now, expiresAt: now + AUTH_SESSION_TTL_MS };
+/** 写会话（登录成功后由 login() 调；测试 setup 也直接调它造登录态） */
+export function startAuthSession(
+  now: number = Date.now(),
+  who: { user: string; role: AuthRole; mode?: AuthMode } = { user: 'admin', role: 'admin' },
+): AuthSession {
+  const session: AuthSession = {
+    user: who.user,
+    role: who.role,
+    mode: who.mode ?? (isServiceMode() ? 'server' : 'static'),
+    signedInAt: now,
+    expiresAt: now + AUTH_SESSION_TTL_MS,
+  };
   memorySession = session;
   try {
-    // 老版本把会话写在 sessionStorage（页签级）：顺手清掉，避免两处并存语义混乱
-    try {
-      if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(AUTH_SESSION_KEY);
-    } catch {
-      /* sessionStorage 不可用：忽略 */
-    }
     if (typeof localStorage !== 'undefined') localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
   } catch {
     /* 存储不可用：仅内存会话 */
   }
+  broadcast();
   return session;
 }
 
-/** 退出登录：清存储与内存副本 */
+/** 清本地会话缓存（不调服务器；退出用 logout()） */
 export function clearAuthSession(): void {
   memorySession = null;
   try {
@@ -100,4 +118,93 @@ export function clearAuthSession(): void {
   } catch {
     /* 存储不可用：内存副本已清 */
   }
+  broadcast();
+}
+
+/** 静态模式凭据校验：账号去首尾空白；密码原样参与散列 */
+export function verifyStaticCredentials(username: string, password: string): { user: string; role: AuthRole } | null {
+  const name = username.trim();
+  const acct = STATIC_ACCOUNTS.find((a) => a.username === name);
+  if (!acct) return null;
+  return sha256Hex(acct.salt + password) === acct.hash ? { user: acct.username, role: acct.role } : null;
+}
+
+export type LoginResult = { ok: true; session: AuthSession } | { ok: false; error: string };
+
+const WRONG = '账号或密码错误';
+
+/** 登录：服务器模式走 /api/auth/login；静态模式走内置摘要表 */
+export async function login(username: string, password: string): Promise<LoginResult> {
+  if (isServiceMode()) {
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: username.trim(), password }),
+      });
+      if (res.status === 401) return { ok: false, error: WRONG };
+      if (!res.ok) return { ok: false, error: `登录失败（服务器返回 ${res.status}）` };
+      const info = (await res.json()) as { user?: unknown; role?: unknown };
+      if (typeof info.user !== 'string' || !isRole(info.role)) return { ok: false, error: '登录失败（服务器响应无效）' };
+      return { ok: true, session: startAuthSession(Date.now(), { user: info.user, role: info.role, mode: 'server' }) };
+    } catch {
+      return { ok: false, error: '无法连接服务器，请稍后重试' };
+    }
+  }
+  const hit = verifyStaticCredentials(username, password);
+  if (!hit) return { ok: false, error: WRONG };
+  return { ok: true, session: startAuthSession(Date.now(), { ...hit, mode: 'static' }) };
+}
+
+/** 退出：服务器模式先作废服务端会话，再清本地缓存 */
+export async function logout(): Promise<void> {
+  if (isServiceMode()) {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    } catch {
+      /* 服务器不可达：本地照样退出 */
+    }
+  }
+  clearAuthSession();
+}
+
+/** 服务器模式会话复核：GET /api/auth/me；401 → 清缓存（回登录页）。
+ *  网络失败不登出（服务器重启中 / 暂时不可达时不把人踢出去，下一拍再核）。
+ *  返回 false = 已判定失效。静态模式恒 true。 */
+export async function recheckServerSession(): Promise<boolean> {
+  if (!isServiceMode()) return true;
+  const s = readAuthSession();
+  if (!s) return false;
+  try {
+    const res = await fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' });
+    if (res.status === 401) {
+      clearAuthSession();
+      return false;
+    }
+    if (res.ok) {
+      const info = (await res.json()) as { user?: unknown; role?: unknown };
+      if (typeof info.user === 'string' && isRole(info.role) && (info.user !== s.user || info.role !== s.role)) {
+        startAuthSession(Date.now(), { user: info.user, role: info.role, mode: 'server' });
+      }
+    }
+  } catch {
+    /* 暂不可达：保持 */
+  }
+  return true;
+}
+
+/** 响应式读取当前会话（登录 / 退出 / 复核后重渲染） */
+export function useAuthSession(): AuthSession | null {
+  const [s, setS] = useState<AuthSession | null>(() => currentSession());
+  useEffect(() => {
+    const refresh = (): void => setS(currentSession());
+    window.addEventListener(AUTH_CHANGED_EVENT, refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      window.removeEventListener(AUTH_CHANGED_EVENT, refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, []);
+  return s;
 }

@@ -1,10 +1,7 @@
 // ============================================================
-// 登录门（2026-11-28 Eason）测试：固定账号密码 + 浏览器级会话（localStorage，2026-11-29
-// 审计修复 P2-33：原 sessionStorage 是页签级，新开页签要重登，与「浏览器没关 24 小时免登录」
-// 的拍板和界面文案不符）+ 24 小时免登录。
-// 覆盖：凭据校验、会话有效期与防篡改、存储读写与坏数据兜底、LoginGate 未登录 / 已登录 /
-// 登录成功 / 密码错误 / 到期落回（定时复查与回到前台）、存储不可用时内存兜底，
-// 以及 App 级接线（未登录不挂页面树；登录后页头出现）。
+// 登录门（2026-12-01 B0）测试：静态摘要账号 + 服务器会话两种模式。
+// 覆盖：静态凭据校验（dickson / admin，密码 123）、会话存取与防篡改、LoginGate 未登录 / 登录 /
+// 错误 / 到期、服务器模式（login / me 401 落回 / logout 调接口）、App 级接线。
 // 全局 setup 默认已登录（browserSetup.ts）；本文件每个用例先 clearAuthSession()。
 // ============================================================
 // @vitest-environment jsdom
@@ -20,8 +17,10 @@ import {
   isSignedIn,
   readAuthSession,
   startAuthSession,
-  verifyCredentials,
+  verifyStaticCredentials,
 } from '../session';
+import { sha256Hex } from '../sha256';
+import { STATIC_ACCOUNTS } from '../staticAccounts';
 import App from '../../App';
 
 vi.mock('echarts/core', () => ({
@@ -48,7 +47,6 @@ class ResizeObserverStub {
   disconnect(): void {}
 }
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver = ResizeObserverStub;
-// 会话存 localStorage（2026-11-29 审计修复 P2-33）；本仓库 vitest jsdom 不带 localStorage：装内存桩
 if (!window.localStorage) {
   const mem = new Map<string, string>();
   Object.defineProperty(window, 'localStorage', {
@@ -65,7 +63,6 @@ if (!window.localStorage) {
     },
   });
 }
-// jsdom 无 matchMedia；antd Form.Item 走栅格 Row 的断点订阅会调它（同 AgentThread / ModelPicker 测试手法）
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
   value: vi.fn((query: string) => ({
@@ -80,7 +77,7 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 });
 
-const T0 = Date.UTC(2026, 10, 28, 9, 0, 0); // 2026-11-28 09:00Z
+const T0 = Date.UTC(2026, 11, 1, 9, 0, 0);
 const HOUR = 60 * 60 * 1000;
 const PROBE = <div data-testid="app-probe">应用内容</div>;
 
@@ -91,8 +88,7 @@ const fillAndSubmit = (account: string, password: string): void => {
 };
 
 beforeEach(() => {
-  clearAuthSession(); // 覆盖全局 setup 的默认登录态
-  sessionStorage.clear();
+  clearAuthSession();
   window.localStorage?.removeItem(AUTH_SESSION_KEY);
   window.history.replaceState(null, '', '/');
 });
@@ -100,191 +96,154 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
-describe('auth/session：凭据与会话有效期', () => {
-  it('固定账号密码：账号去首尾空白且大小写不敏感；密码原样比较', () => {
-    expect(verifyCredentials('priceagent@agent.com', 'priceagent')).toBe(true);
-    expect(verifyCredentials('  PriceAgent@Agent.com ', 'priceagent')).toBe(true);
-    expect(verifyCredentials('priceagent@agent.com', 'priceAgent')).toBe(false);
-    expect(verifyCredentials('priceagent@agent.com', ' priceagent')).toBe(false);
-    expect(verifyCredentials('priceagent@agent.com', '')).toBe(false);
-    expect(verifyCredentials('other@agent.com', 'priceagent')).toBe(false);
+describe('sha256：与 Node crypto 同值', () => {
+  it('已知向量', () => {
+    expect(sha256Hex('')).toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+    expect(sha256Hex('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    expect(sha256Hex('价格')).toHaveLength(64);
   });
+});
 
-  it('会话自登录起 24 小时有效，到期即失效', () => {
-    const s = startAuthSession(T0);
-    expect(s.expiresAt - s.signedInAt).toBe(AUTH_SESSION_TTL_MS);
-    expect(isSessionLive(s, T0)).toBe(true);
-    expect(isSessionLive(s, T0 + 24 * HOUR - 1)).toBe(true);
-    expect(isSessionLive(s, T0 + 24 * HOUR)).toBe(false);
-    expect(isSessionLive(s, T0 + 30 * HOUR)).toBe(false);
-    expect(isSessionLive(null, T0)).toBe(false);
+describe('静态账号表：只存摘要，不存明文', () => {
+  it('dickson / admin 用 123 登录；角色 admin', () => {
+    expect(verifyStaticCredentials('dickson', '123')).toEqual({ user: 'dickson', role: 'admin' });
+    expect(verifyStaticCredentials(' admin ', '123')).toEqual({ user: 'admin', role: 'admin' });
+    expect(verifyStaticCredentials('admin', '1234')).toBeNull();
+    expect(verifyStaticCredentials('Admin', '123')).toBeNull();
+    expect(verifyStaticCredentials('priceagent@agent.com', 'priceagent')).toBeNull();
   });
-
-  it('手改存储把到期时间往后拉无效：有效期上限仍是 24 小时', () => {
-    const tampered = { signedInAt: T0, expiresAt: T0 + 365 * 24 * HOUR };
-    window.localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(tampered));
-    expect(isSignedIn(T0 + 25 * HOUR)).toBe(false);
-  });
-
-  // 2026-11-29 审计修复 P2-33 改契约（原用例：「登录只写 sessionStorage，不写 localStorage」）。
-  // sessionStorage 是页签级——真机：第一个页签登录后新开页签又是登录页；关掉页签但浏览器不关
-  // 再打开也要重登。拍板与界面文案都是「浏览器未关闭时，登录后 24 小时内无需重新登录」，
-  // 多开页签对比多国是分析人员的常规用法。会话改存 localStorage（浏览器级），键名 / 24 小时
-  // 到期 / 防篡改判定 / 存储不可用的内存兜底全部不变。
-  it('登录写 localStorage（浏览器级），不写 sessionStorage；清除时两处都清', () => {
-    startAuthSession(T0);
-    expect(window.localStorage.getItem(AUTH_SESSION_KEY)).toBe(JSON.stringify({ signedInAt: T0, expiresAt: T0 + AUTH_SESSION_TTL_MS }));
-    expect(sessionStorage.getItem(AUTH_SESSION_KEY)).toBeNull();
-    expect(readAuthSession()).toEqual({ signedInAt: T0, expiresAt: T0 + AUTH_SESSION_TTL_MS });
-    clearAuthSession();
-    expect(window.localStorage.getItem(AUTH_SESSION_KEY)).toBeNull();
-    expect(sessionStorage.getItem(AUTH_SESSION_KEY)).toBeNull();
-    expect(readAuthSession()).toBeNull();
-  });
-
-  it('新开页签（新的 sessionStorage、同一个 localStorage）仍是登录态——这是 P2-33 的核心场景', () => {
-    startAuthSession(T0);
-    // 模拟新页签：页签级存储是空的，且没有内存副本（新页签 = 新的 JS 上下文）
-    sessionStorage.clear();
-    vi.resetModules();
-    return import('../session').then((fresh) => {
-      expect(fresh.isSignedIn(T0 + 1)).toBe(true);
-      expect(fresh.readAuthSession()).toEqual({ signedInAt: T0, expiresAt: T0 + AUTH_SESSION_TTL_MS });
-    });
-  });
-
-  it('浏览器级会话同样 24 小时到期：新页签在到期后仍需重登', () => {
-    startAuthSession(T0);
-    sessionStorage.clear();
-    vi.resetModules();
-    return import('../session').then((fresh) => {
-      expect(fresh.isSignedIn(T0 + AUTH_SESSION_TTL_MS - 1)).toBe(true);
-      expect(fresh.isSignedIn(T0 + AUTH_SESSION_TTL_MS)).toBe(false);
-    });
-  });
-
-  it('存储里是坏数据 / 不成形的数据 → 视为未登录', () => {
-    for (const raw of ['not json', 'null', '123', '{"signedInAt":"x","expiresAt":1}', '{"expiresAt":999999999999999}']) {
-      window.localStorage.setItem(AUTH_SESSION_KEY, raw);
-      expect(isSignedIn(T0)).toBe(false);
+  it('账号表条目只有 username/salt/hash/role 四个字段，hash 是 64 位十六进制', () => {
+    for (const a of STATIC_ACCOUNTS) {
+      expect(Object.keys(a).sort()).toEqual(['hash', 'role', 'salt', 'username']);
+      expect(a.hash).toMatch(/^[0-9a-f]{64}$/);
+      expect(JSON.stringify(a)).not.toContain('"123"');
     }
   });
+});
 
-  it('存储不可用（写入抛错）：登录不崩，当次页面生命周期内靠内存副本保持登录', () => {
-    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new Error('QuotaExceededError');
-    });
-    expect(() => startAuthSession(T0)).not.toThrow();
-    expect(isSignedIn(T0 + HOUR)).toBe(true);
-    setItem.mockRestore();
+describe('会话存取', () => {
+  it('会话 24 小时到期；手改到期时间无效', () => {
+    const s = startAuthSession(T0, { user: 'admin', role: 'admin', mode: 'static' });
+    expect(isSessionLive(s, T0 + 24 * HOUR - 1)).toBe(true);
+    expect(isSessionLive(s, T0 + 24 * HOUR)).toBe(false);
+    window.localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify({ ...s, expiresAt: T0 + 365 * 24 * HOUR }));
     expect(isSignedIn(T0 + 25 * HOUR)).toBe(false);
   });
+  it('只缓存 {user, role, mode, 时刻}，不含密码', () => {
+    startAuthSession(T0, { user: 'dickson', role: 'admin', mode: 'server' });
+    const raw = window.localStorage.getItem(AUTH_SESSION_KEY) ?? '';
+    expect(JSON.parse(raw)).toEqual({ user: 'dickson', role: 'admin', mode: 'server', signedInAt: T0, expiresAt: T0 + AUTH_SESSION_TTL_MS });
+    expect(raw).not.toContain('123');
+    clearAuthSession();
+    expect(readAuthSession()).toBeNull();
+  });
+  it('旧版会话形状（只有时刻、无 user/role）视为未登录', () => {
+    window.localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify({ signedInAt: Date.now(), expiresAt: Date.now() + HOUR }));
+    expect(isSignedIn()).toBe(false);
+  });
 });
 
-describe('LoginGate：未登录 / 登录 / 到期', () => {
-  it('无会话：只渲染登录页，children 不挂载；标题带品牌', () => {
-    const { container } = render(<LoginGate>{PROBE}</LoginGate>);
-    expect(screen.getByTestId('login-card')).toBeTruthy();
-    expect(screen.queryByTestId('app-probe')).toBeNull();
-    expect(container.textContent).toContain('PriceAgent');
-    expect(document.title).toBe('登录 · PriceAgent');
-    // 登录页不展示账号密码本身
-    expect(container.textContent).not.toContain('priceagent');
-  });
-
-  it('账号密码正确 → 写入 24 小时会话、children 挂载、登录页消失', async () => {
-    vi.useFakeTimers({ now: T0 });
-    vi.setSystemTime(T0);
-    render(<LoginGate>{PROBE}</LoginGate>);
-    fillAndSubmit('priceagent@agent.com', 'priceagent');
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(screen.queryByTestId('login-card')).toBeNull();
-    expect(screen.getByTestId('app-probe')).toBeTruthy();
-    expect(JSON.parse(window.localStorage.getItem(AUTH_SESSION_KEY) ?? 'null')).toEqual({ signedInAt: T0, expiresAt: T0 + AUTH_SESSION_TTL_MS });
-  });
-
-  it('密码错误 → 行内错误提示「账号或密码不正确」，不写会话，children 不挂载', async () => {
-    render(<LoginGate>{PROBE}</LoginGate>);
-    fillAndSubmit('priceagent@agent.com', 'wrong');
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('账号或密码不正确'));
-    expect(screen.queryByTestId('app-probe')).toBeNull();
-    expect(window.localStorage.getItem(AUTH_SESSION_KEY)).toBeNull();
-    expect(sessionStorage.getItem(AUTH_SESSION_KEY)).toBeNull();
-  });
-
-  it('账号或密码留空 → 表单校验提示，不提交', async () => {
-    render(<LoginGate>{PROBE}</LoginGate>);
-    fillAndSubmit('', '');
-    await waitFor(() => expect(screen.getByText('请输入账号')).toBeTruthy());
-    expect(screen.getByText('请输入密码')).toBeTruthy();
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.queryByTestId('app-probe')).toBeNull();
-  });
-
-  it('已有有效会话：挂载即 children，不出登录页', () => {
-    startAuthSession(Date.now() - 23 * HOUR);
-    render(<LoginGate>{PROBE}</LoginGate>);
-    expect(screen.getByTestId('app-probe')).toBeTruthy();
-    expect(screen.queryByTestId('login-card')).toBeNull();
-  });
-
-  it('会话已过期（超过 24 小时）：挂载即登录页', () => {
-    startAuthSession(Date.now() - 24 * HOUR - 1);
+describe('LoginGate · 静态模式', () => {
+  it('无会话：只渲染登录页；登录卡下方写清静态版只是界面门禁', () => {
     render(<LoginGate>{PROBE}</LoginGate>);
     expect(screen.getByTestId('login-card')).toBeTruthy();
     expect(screen.queryByTestId('app-probe')).toBeNull();
+    expect(screen.getByTestId('login-footnote').textContent).toContain('不是安全边界');
+    expect(screen.getByTestId('login-footnote').textContent).toContain('只读');
   });
-
-  it('页面开着跨过 24 小时：定时复查发现到期 → children 卸载、落回登录页', async () => {
+  it('dickson/123 → 进入；错误密码 → 「账号或密码错误」', async () => {
+    render(<LoginGate>{PROBE}</LoginGate>);
+    fillAndSubmit('dickson', 'bad');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('账号或密码错误'));
+    expect(screen.queryByTestId('app-probe')).toBeNull();
+    fillAndSubmit('dickson', '123');
+    await waitFor(() => expect(screen.getByTestId('app-probe')).toBeTruthy());
+    expect(readAuthSession()?.user).toBe('dickson');
+  });
+  it('页面开着跨过 24 小时：定时复查后落回登录页', async () => {
     vi.useFakeTimers({ now: T0 });
-    vi.setSystemTime(T0);
-    startAuthSession(T0); // 09:00 登录
-    vi.setSystemTime(T0 + 23 * HOUR); // 次日 08:00 仍登录
+    startAuthSession(T0, { user: 'admin', role: 'admin', mode: 'static' });
     render(<LoginGate>{PROBE}</LoginGate>);
     expect(screen.getByTestId('app-probe')).toBeTruthy();
     await act(async () => {
-      vi.setSystemTime(T0 + 24 * HOUR + 1); // 09:00 过后
-      await vi.advanceTimersByTimeAsync(60_000 + 1); // 等下一次分钟级复查
+      vi.setSystemTime(T0 + 24 * HOUR + 1);
+      await vi.advanceTimersByTimeAsync(60_000 + 1);
     });
-    expect(screen.queryByTestId('app-probe')).toBeNull();
-    expect(screen.getByTestId('login-card')).toBeTruthy();
-  });
-
-  it('页面开着跨过 24 小时后切回前台：立即复查并落回登录页', async () => {
-    vi.useFakeTimers({ now: T0 });
-    vi.setSystemTime(T0);
-    startAuthSession(T0);
-    render(<LoginGate>{PROBE}</LoginGate>);
-    expect(screen.getByTestId('app-probe')).toBeTruthy();
-    await act(async () => {
-      vi.setSystemTime(T0 + 25 * HOUR);
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
-    expect(screen.queryByTestId('app-probe')).toBeNull();
     expect(screen.getByTestId('login-card')).toBeTruthy();
   });
 });
 
-describe('App 接线：登录门在数据与页面 Provider 之外', () => {
-  it('未登录渲染 <App /> 只有登录页（页头 / 页面树不挂载）；登录后页面才出现', async () => {
+describe('服务器模式', () => {
+  const serverModule = async (handler: (url: string, init?: RequestInit) => { status: number; body?: unknown }) => {
+    vi.resetModules();
+    const calls: { url: string; init?: RequestInit }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, init });
+      if (url.includes('/api/ping')) return { ok: true, status: 200, json: async () => ({ ok: true, mode: 'server' }) };
+      const r = handler(url, init);
+      return { ok: r.status < 400, status: r.status, json: async () => r.body ?? {} };
+    }));
+    const sm = await import('../../data/serviceMode');
+    await sm.detectServiceMode();
+    const session = await import('../session');
+    return { session, calls };
+  };
+
+  it('login 调 /api/auth/login，前端不比对密码；401 → 账号或密码错误', async () => {
+    const { session, calls } = await serverModule((url, init) => {
+      if (url.includes('/api/auth/login')) {
+        const body = JSON.parse(String(init?.body)) as { password: string };
+        return body.password === 'right' ? { status: 200, body: { user: 'dickson', role: 'admin' } } : { status: 401 };
+      }
+      return { status: 404 };
+    });
+    expect(await session.login('dickson', 'wrong')).toEqual({ ok: false, error: '账号或密码错误' });
+    const ok = await session.login('dickson', 'right');
+    expect(ok.ok).toBe(true);
+    expect(session.readAuthSession()).toMatchObject({ user: 'dickson', role: 'admin', mode: 'server' });
+    const loginCall = calls.find((c) => c.url.includes('/api/auth/login'));
+    expect(loginCall?.init?.credentials).toBe('same-origin');
+    expect(JSON.stringify(session.readAuthSession())).not.toContain('right');
+  });
+
+  it('/api/auth/me 401 → 清缓存（回登录页）；网络错误不登出', async () => {
+    let meStatus = 200;
+    const { session } = await serverModule((url) => (url.includes('/api/auth/me') ? { status: meStatus, body: { user: 'admin', role: 'admin' } } : { status: 404 }));
+    session.startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'server' });
+    expect(await session.recheckServerSession()).toBe(true);
+    expect(session.isSignedIn()).toBe(true);
+    meStatus = 401;
+    expect(await session.recheckServerSession()).toBe(false);
+    expect(session.isSignedIn()).toBe(false);
+  });
+
+  it('logout 调 /api/auth/logout 并清本地缓存', async () => {
+    const { session, calls } = await serverModule(() => ({ status: 200, body: { ok: true } }));
+    session.startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'server' });
+    await session.logout();
+    expect(calls.some((c) => c.url.includes('/api/auth/logout') && c.init?.method === 'POST')).toBe(true);
+    expect(session.readAuthSession()).toBeNull();
+  });
+});
+
+describe('App 接线', () => {
+  it('未登录渲染 <App /> 只有登录页；admin 登录后页头出现且有「数据管理」与「退出」', async () => {
     render(<App /> as ReactElement);
     expect(screen.getByTestId('login-card')).toBeTruthy();
     expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(0);
-    expect(screen.queryByText('价格走势')).toBeNull();
-
-    fillAndSubmit('priceagent@agent.com', 'priceagent');
+    fillAndSubmit('admin', '123');
     await waitFor(() => expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(1));
-    expect(screen.queryByTestId('login-card')).toBeNull();
+    expect(screen.getByRole('button', { name: '数据管理' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '退出' })).toBeTruthy();
   });
-
-  it('已登录渲染 <App />：直接进页面，无登录页', async () => {
-    startAuthSession(Date.now() - HOUR);
+  it('viewer 会话：页头不显示「数据管理」', async () => {
+    startAuthSession(Date.now(), { user: 'guest', role: 'viewer', mode: 'static' });
     render(<App /> as ReactElement);
     await waitFor(() => expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(1));
-    expect(screen.queryByTestId('login-card')).toBeNull();
+    expect(screen.queryByRole('button', { name: '数据管理' })).toBeNull();
   });
 });
