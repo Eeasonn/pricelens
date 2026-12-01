@@ -13,7 +13,7 @@ import { isServiceMode, setWatchedPackBaseline } from './serviceMode';
 import { clearAuthSession } from '../auth/session';
 import { INDUSTRY_LABELS } from '../dataModel/scope';
 
-export const ADMIN_TABLES = ['价格主表', '销量表', '对标表', '大促表', '档位阶梯', '时间匹配', '产品树', '链接运营表', '国家默认平台'] as const;
+export const ADMIN_TABLES = ['价格主表', '销量表', '对标表', '大促表', '档位阶梯', '时间匹配', '产品树', '链接运营表', '国家默认平台', '对比品牌配置'] as const;
 export type AdminTable = (typeof ADMIN_TABLES)[number];
 
 export type TableRow = Record<string, string>;

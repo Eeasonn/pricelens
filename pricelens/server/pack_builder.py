@@ -1,5 +1,5 @@
 # ============================================================
-# 9 张表 → 前端 v2 数据包（数据重构 2026-12-01，替换旧派生引擎）。
+# 10 张表 → 前端 v2 数据包（数据重构 2026-12-01，替换旧派生引擎）。
 # 形状 = src/data/index.ts 的 PricelensDataPack v2，前端字段名不变。
 # 全部映射都是通用规则（ID 生成、配置拼接、中位数、档位归档、众数），
 # 没有任何针对具体型号 / 品牌 / 国家的分支。
@@ -15,7 +15,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
-from tables import CONFIG_COLS, MINOR_COLS, TABLES, load_table
+from tables import CONFIG_COLS, MINOR_COLS, TABLES, load_table, split_brands
 
 INDUSTRY_CODE = {'手机': 'phone', '平板': 'tablet', '穿戴': 'wearable', '音频': 'audio', 'IoT': 'iot', 'PC': 'pc'}
 # 参考价：划线价 ≥ 同 SKU 同国成交价中位 × 该倍数 = 虚高 / 占位，不进参考价（与前端「不可信划线价」同阈值）
@@ -445,6 +445,23 @@ def build_regions(country_rows, price_rows, idx, products_part):
     return {'region': regions, 'unresolvedDefaults': unresolved}
 
 
+def build_brand_order(order_rows, tree_rows):
+    """「对比品牌配置」→ dims.brandOrder：[{country_code, industry, brands}]。
+    country_code / industry 为 null = 通配；取用时最具体的规则生效（前端 dataModel/brandOrder.ts）。
+    只保留产品树里存在的品牌（改名 / 下架后不留悬空名字）；整条规则品牌全空则不进包。"""
+    known = {(r.get('品牌') or '').strip() for r in tree_rows} - {''}
+    out = []
+    for r in sorted(order_rows, key=lambda x: ((x.get('国家编码') or '').strip(), (x.get('产业') or '').strip())):
+        zh = (r.get('产业') or '').strip()
+        brands = [b for b in split_brands(r.get('品牌顺序')) if b in known]
+        if not brands:
+            continue
+        out.append({'country_code': (r.get('国家编码') or '').strip() or None,
+                    'industry': INDUSTRY_CODE.get(zh) if zh else None,
+                    'brands': brands})
+    return {'brandOrder': out}
+
+
 def build_benchmark(bench_rows, idx, products_part):
     rows_cc = products_part['sku_rows_cc']
     cfg_by_sku = products_part['cfg_by_sku']
@@ -560,10 +577,11 @@ PART_INPUTS = {
     'regions': ('国家默认平台', '价格主表', '产品树'),
     'benchmark': ('对标表', '价格主表', '产品树'),
     'promo': ('大促表',),
+    'brandOrder': ('对比品牌配置', '产品树'),
     'sales': ('销量表', '产品树', '价格主表'),
     'prevGen': ('产品树', '价格主表'),
 }
-PACK_TABLES = ('价格主表', '销量表', '对标表', '大促表', '档位阶梯', '时间匹配', '产品树', '国家默认平台')
+PACK_TABLES = ('价格主表', '销量表', '对标表', '大促表', '档位阶梯', '时间匹配', '产品树', '国家默认平台', '对比品牌配置')
 
 
 class PackBuilder:
@@ -593,6 +611,7 @@ class PackBuilder:
         regions = self._part('regions', hashes, lambda: build_regions(T('国家默认平台'), T('价格主表'), idx, facts))
         bench = self._part('benchmark', hashes, lambda: build_benchmark(T('对标表'), idx, facts))
         promo = self._part('promo', hashes, lambda: build_promo(T('大促表')))
+        brand_order = self._part('brandOrder', hashes, lambda: build_brand_order(T('对比品牌配置'), T('产品树')))
         sales = self._part('sales', hashes, lambda: build_sales(T('销量表'), idx))
         prev = self._part('prevGen', hashes, lambda: build_prev_gen(T('产品树'), idx, facts))
         version = digest([hashes[t] for t in PACK_TABLES])[:12]
@@ -610,6 +629,7 @@ class PackBuilder:
                 'promo': promo['promo'],
                 'benchmark': bench['benchmark'],
                 'tier': build_dim_tier(ladders),
+                'brandOrder': brand_order['brandOrder'],
             },
             'factPackB64': facts['factPackB64'],
             'monthly': [],
@@ -629,7 +649,10 @@ class PackBuilder:
 
 
 def load_all(data_dir):
-    return {t: load_table(data_dir, t)[1] for t in TABLES}
+    """{表名: rows}。表文件不存在（旧数据目录还没有这张表）= 空表，不报错。"""
+    import os
+    return {t: (load_table(data_dir, t)[1] if os.path.exists(os.path.join(data_dir, 'tables', f'{t}.csv')) else [])
+            for t in TABLES}
 
 
 if __name__ == '__main__':

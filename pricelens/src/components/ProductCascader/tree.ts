@@ -8,18 +8,23 @@
 import { dimProduct, factPriceWeekly } from '../../data';
 import type { DimProduct, Industry } from '../../dataModel/types';
 import { effectiveChannelIds, lowestPriceColorSku, tierOf, tierOrderOf } from '../../dataModel/aggregate';
+import { brandOrderFor, brandRankOf } from '../../dataModel/brandOrder';
 import { getCurrentCountry } from '../../state/currentScope';
 import type { ProductSelection } from '../../state/filtersTypes';
 
-/** 竞品品牌列顺序（§13 矩阵列序一致） */
-export const COMPETITOR_BRANDS = ['APPLE', 'SAMSUNG', 'HONOR', 'XIAOMI'];
-
 let ownBrandCache: string | null = null;
 
-/** 我司品牌（触发器/面板品牌图标用；数据集内我司单品牌，缺省 HUAWEI） */
+/** 我司品牌（触发器 / 面板品牌图标用）：取产品树里「是否我司」= 是 的品牌，前端不写死任何品牌名；
+ *  数据里没有我司产品时返回空串（调用方按「未知品牌」处理，不出图标）。 */
 export function ownBrand(): string {
-  if (!ownBrandCache) ownBrandCache = dimProduct.find((p) => p.is_own)?.brand ?? 'HUAWEI';
+  if (ownBrandCache === null) ownBrandCache = dimProduct.find((p) => p.is_own)?.brand ?? '';
   return ownBrandCache;
+}
+
+/** 竞品品牌列顺序：读「对比品牌配置」表（最具体的规则：国家+产业 → 国家 → 产业 → 全部）；
+ *  没有配置 = 空表，全部按字母序（2026-12-01 Eason：前端不留品牌逻辑）。 */
+function competitorOrder(industry?: Industry, countryCode?: string): string[] {
+  return brandOrderFor(countryCode, industry);
 }
 
 let modelBrandCache: Map<string, string> | null = null;
@@ -310,16 +315,13 @@ export function buildOwnTree(
   }));
 }
 
-/** 竞品级联树（当前国家、同产业）：品牌（按 §13 列序，多余品牌按字母序殿后）→ 产品名 → 配置 */
+/** 竞品级联树（当前国家、同产业）：品牌（按「对比品牌配置」的顺序，没配置的按字母序殿后）→ 产品名 → 配置 */
 export function buildCompetitorTree(
   industry?: Industry,
   countryCode: string = getCurrentCountry(),
 ): GroupNode[] {
   const comp = dimProduct.filter((p) => !p.is_own && productHasDataInCountry(p, countryCode) && (industry == null || p.industry === industry));
-  const brandRank = (b: string): number => {
-    const i = COMPETITOR_BRANDS.indexOf(b);
-    return i >= 0 ? i : COMPETITOR_BRANDS.length;
-  };
+  const brandRank = brandRankOf(competitorOrder(industry, countryCode));
   return [...groupBy(comp, (p) => p.brand).entries()]
     .sort((a, b) => brandRank(a[0]) - brandRank(b[0]) || a[0].localeCompare(b[0]))
     .map(([brand, skus]) => ({ key: brand, title: brand, models: groupModels(skus) }));
@@ -452,11 +454,8 @@ export function buildProductTree(
     (p) => productHasDataInCountry(p, countryCode) && (industry == null || p.industry === industry),
   );
   const ob = ownBrand();
-  const brandRank = (b: string): number => {
-    if (b === ob) return -1;
-    const i = COMPETITOR_BRANDS.indexOf(b);
-    return i >= 0 ? i : COMPETITOR_BRANDS.length;
-  };
+  const configuredRank = brandRankOf(competitorOrder(industry, countryCode));
+  const brandRank = (b: string): number => (b === ob ? -1 : configuredRank(b));
   const brands = [...groupBy(rows, (p) => p.brand).entries()].map(([brand, skus]) => {
     const models = groupModels(skus);
     const seriesMap = new Map<string, SeriesNode>();

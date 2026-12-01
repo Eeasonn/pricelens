@@ -1,5 +1,5 @@
 // ============================================================
-// 数据装载层（唯一定点，2026-12-01 数据重构）：9 张表 → 数据包（server/pack_builder.py）。
+// 数据装载层（唯一定点，2026-12-01 数据重构）：10 张表 → 数据包（server/pack_builder.py）。
 // 两种来源、同一份打包规则：
 //   - 静态模式（GitHub Pages）：scripts/build_static_pack.py 生成的内置文件（本目录 dim_*.json /
 //     fact_pack_gzip.b64.txt / sales_prevgen_gzip.b64.txt），模块加载时同步解压展开；
@@ -10,6 +10,7 @@
 import { gunzipSync, strFromU8 } from 'fflate';
 import type {
   DimBenchmark,
+  DimBrandOrder,
   DimChannel,
   DimFx,
   DimProduct,
@@ -32,6 +33,7 @@ import timeJson from './dim_time.json';
 import fxJson from './dim_fx.json';
 import promoJson from './dim_promo.json';
 import benchmarkJson from './dim_benchmark.json';
+import brandOrderJson from './dim_brandOrder.json';
 import tierJson from './dim_tier.json';
 import packB64 from './fact_pack_gzip.b64.txt?raw';
 import salesPrevGenB64 from './sales_prevgen_gzip.b64.txt?raw';
@@ -43,6 +45,7 @@ export const dimTime = timeJson as unknown as DimTime[];
 export const dimFx = fxJson as unknown as DimFx[];
 export const dimPromo = promoJson as unknown as DimPromo[];
 export const dimBenchmark = benchmarkJson as unknown as DimBenchmark[];
+export const dimBrandOrder = brandOrderJson as unknown as DimBrandOrder[];
 export const dimTier = tierJson as unknown as DimTier;
 
 interface FactPack {
@@ -224,7 +227,7 @@ export interface PricelensDataPack {
   kind: 'pricelens-data-pack';
   v: 2;
   generatedAt: string;
-  /** 9 张表内容的版本（sha256 前 12 位）；同版本 = 同一份数据 */
+  /** 10 张表内容的版本（sha256 前 12 位）；同版本 = 同一份数据 */
   tablesVersion?: string;
   dims: {
     region: DimRegion[];
@@ -235,6 +238,8 @@ export interface PricelensDataPack {
     promo: DimPromo[];
     benchmark: DimBenchmark[];
     tier: DimTier;
+    /** 对比品牌顺序配置；旧包没有这一段 = 没有配置（按字母序） */
+    brandOrder?: DimBrandOrder[];
   };
   factPackB64: string;
   /** 销量表行（已解析：带 modelId）；空 / 缺省 = 销量走估算 */
@@ -249,7 +254,7 @@ export interface DataPackMeta {
   generatedAt: string | null;
   /** 应用时间；内置 = null */
   appliedAt: string | null;
-  /** 9 张表内容版本 */
+  /** 10 张表内容版本 */
   tablesVersion: string | null;
   counts: {
     factWeekly: number;
@@ -391,6 +396,7 @@ export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['
     replaceInPlace(dimFx, dims.fx);
     replaceInPlace(dimPromo, dims.promo);
     replaceInPlace(dimBenchmark, dims.benchmark);
+    replaceInPlace(dimBrandOrder, Array.isArray(dims.brandOrder) ? dims.brandOrder : []);
     // tier = 对象（ladders/labels），按键在位替换；不走 Object.assign（会命中 __proto__ setter）
     if (dims.tier !== dimTier) {
       const nextTier = dims.tier as unknown as Record<string, unknown>;

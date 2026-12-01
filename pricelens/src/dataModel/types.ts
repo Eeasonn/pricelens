@@ -30,6 +30,14 @@ export interface DimRegion {
   default_own_models: Partial<Record<Industry, string>>;
 }
 
+/** 对比品牌顺序配置（「对比品牌配置」表打包结果，2026-12-01）：country_code / industry 为 null = 通配；
+ *  取用时最具体的规则生效（国家+产业 → 国家 → 产业 → 全部），见 dataModel/brandOrder.ts */
+export interface DimBrandOrder {
+  country_code: string | null;
+  industry: Industry | null;
+  brands: string[];
+}
+
 /** §7.1 SKU（颜色级）产品主数据；romram = 配置（手机/平板 RAM+ROM；平板带尺寸/联网；穿戴带表盘尺寸/蜂窝；音频 '—'） */
 export interface DimProduct {
   sku_id: string; // `${own|cmp}-${brand}-${model}__${config}__${color}`

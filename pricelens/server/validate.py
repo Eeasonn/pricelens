@@ -8,7 +8,7 @@ import re
 import unicodedata
 from datetime import date
 
-from tables import TABLES, INDUSTRIES, ROW_ID_RE, row_key_of, valid_row_id
+from tables import TABLES, INDUSTRIES, ROW_ID_RE, row_key_of, split_brands, valid_row_id
 
 WEEK_RE = re.compile(r'^(\d{4})W(\d{2})$')
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
@@ -280,7 +280,7 @@ def autofill_price_row(row, catalogs):
 # ---------------- 其余 8 张表的通用校验 ----------------
 
 def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, price_index=None):
-    """其余 8 张表：必填 + 行键唯一 + 表专属通用规则。
+    """价格主表以外的各表：必填 + 行键唯一 + 表专属通用规则。
     price_index: { (国家, 品牌, 型号, 配置1, 配置2): True } 主表价格行索引（对标表两侧存在性检查用）。"""
     schema = TABLES[table]
     reasons = []
@@ -315,6 +315,23 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         src = (row.get('来源') or '').strip()
         if src and src not in ('模拟', 'PSI'):
             reasons.append('来源应为 模拟 / PSI')
+    elif table == '对比品牌配置':
+        cc = (row.get('国家编码') or '').strip()
+        if cc and cc not in catalogs['countries']:
+            reasons.append(f'国家编码「{cc}」不在名录（{_fmt_list(catalogs["countries"])}）；留空 = 全部国家')
+        ind = (row.get('产业') or '').strip()
+        if ind and ind not in catalogs['industries']:
+            reasons.append(f'产业「{ind}」不在名录（{_fmt_list(catalogs["industries"])}）；留空 = 全部产业')
+        raw = (row.get('品牌顺序') or '').strip()
+        brands = split_brands(raw)
+        if raw and not brands:
+            reasons.append('品牌顺序里没有可识别的品牌（多个品牌用「、」分隔）')
+        for b in brands:
+            if b not in catalogs['brands']:
+                reasons.append(f'品牌「{b}」不在产品树（{_fmt_list(catalogs["brands"])}）')
+        dup = sorted({b for b in brands if brands.count(b) > 1})
+        if dup:
+            reasons.append(f'品牌重复：{"、".join(dup)}')
 
     key = row_key_of(table, row)
     if key in batch_keys:

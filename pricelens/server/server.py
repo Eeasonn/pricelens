@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-PriceLens 本机服务器（2026-12-01 数据重构：9 张表 → 数据包；旧派生引擎退役）。
+PriceLens 本机服务器（2026-12-01 数据重构：10 张表 → 数据包；旧派生引擎退役）。
 
 纯标准库（http.server + csv/json/gzip/zipfile）——零第三方依赖。目录形态：
   开发态：pricelens/server/ —— web = pricelens/dist，data = server/data
   部署态：PriceLens-Server/ —— server.py 与 web/、data/ 同级
-数据：data/tables/<表名>.csv（9 张表，唯一数据源）→ data/latest-pack.json（打包结果）。
+数据：data/tables/<表名>.csv（10 张表，唯一数据源）→ data/latest-pack.json（打包结果）。
 
 公开接口（看图用）：
   GET  /api/ping                     → {ok, mode:'server', hasPack, meta}
@@ -16,7 +16,7 @@ PriceLens 本机服务器（2026-12-01 数据重构：9 张表 → 数据包；�
   POST /api/auth/logout                     → 会话立即作废
   GET  /api/auth/me                         → 200 {user,role} / 401
 管理台接口（全部要求有效会话：没有 → 401；viewer 写 → 403）：
-  GET  /api/tables                            → 9 张表 schema 与行数
+  GET  /api/tables                            → 10 张表 schema 与行数
   GET  /api/tables/<表>?q=&<列>=<值>&weekFrom=&weekTo=&sort=&desc=1&offset=&limit=  → {total, rows, columns}
   POST /api/tables/<表>/rows {upserts:[{...}], deletes:[行ID], reason} → 校验 → 备份 → 写 → 重打包
   GET  /api/tables/<表>/export?format=xlsx|csv[&filtered=1&<同查询参数>] → 模板文件（filtered=1 只导出筛选结果）
@@ -367,7 +367,7 @@ def main():
         return
     httpd = _make_server(("127.0.0.1", PORT))
     print(f"[pricelens-server] http://localhost:{PORT}  web={WEB_DIR}  data={DATA_DIR}")
-    print(f"[pricelens-server] 数据：{'data/tables/（9 张表）' if App.store.pack else '无（data/tables/ 为空，前端用内置数据）'}")
+    print(f"[pricelens-server] 数据：{'data/tables/（10 张表）' if App.store.pack else '无（data/tables/ 为空，前端用内置数据）'}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

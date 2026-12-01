@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""静态模式内置数据（GitHub Pages 没有服务器）：server/data/tables/ 的 9 张表 → src/data/ 内置文件。
+"""静态模式内置数据（GitHub Pages 没有服务器）：server/data/tables/ 的 10 张表 → src/data/ 内置文件。
 打包规则与服务器同一份（server/pack_builder.py），所以静态版与服务器版看到的是同一份数据。
 
 产出（全部覆盖写）：
-  dim_region / dim_product / dim_channel / dim_time / dim_fx / dim_promo / dim_benchmark / dim_tier .json
+  dim_region / dim_product / dim_channel / dim_time / dim_fx / dim_promo / dim_benchmark / dim_tier / dim_brandOrder .json
   fact_pack_gzip.b64.txt         事实列式包（与服务器包 factPackB64 相同）
   sales_prevgen_gzip.b64.txt     销量（列式）+ 上一代映射
   tables_static_gzip.b64.txt     管理台只读查看用的原表行（产品树 / 对标 / 大促 / 链接运营 / 国家默认平台 /
-                                 档位阶梯 / 时间匹配；前端按需 import，不进首屏）
+                                 对比品牌配置 / 档位阶梯 / 时间匹配；前端按需 import，不进首屏）
 用法：python3 -X utf8 scripts/build_static_pack.py [表目录]
 """
 import base64
@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.join(ROOT, 'server'))
 import pack_builder  # noqa: E402
 from tables import TABLES, load_table  # noqa: E402
 
-STATIC_TABLES = ('产品树', '对标表', '大促表', '链接运营表', '国家默认平台', '档位阶梯', '时间匹配')
+STATIC_TABLES = ('产品树', '对标表', '大促表', '链接运营表', '国家默认平台', '对比品牌配置', '档位阶梯', '时间匹配')
 
 
 def gz_b64(obj):

@@ -21,6 +21,7 @@ import { bucketLatestWeekLabel, diffPct, tierLabelShort } from '../../chart/Pric
 import { DiscountBadge } from '../../chart/PriceTrend/PriceSummary';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import { ownBrand } from '../../components/ProductCascader/tree';
+import { brandOrderFor, brandRankOf } from '../../dataModel/brandOrder';
 import { useFilters } from '../../state/FiltersContext';
 import { usePage } from '../../state/PageContext';
 import type { ProductSelection } from '../../state/filtersTypes';
@@ -652,7 +653,7 @@ function DetailFloat({
 }
 
 export default function MarketMap({ models, currency, industryLabel, industry }: MarketMapProps) {
-  const { actions } = useFilters();
+  const { state, actions } = useFilters();
   const { go } = usePage();
   const [mode, setMode] = useState<MapMode>('market');
   // 档位带 = 产业阶梯（低→高；开区间上界转 Infinity），label 已是 '200~400' 形式
@@ -810,7 +811,8 @@ export default function MarketMap({ models, currency, industryLabel, industry }:
   // —— 竞品模式：品牌列（我司 sticky 最左；竞品列手动拖拽序） ——
   const ownBrands = useMemo(() => [...new Set(models.filter((m) => m.isOwn).map((m) => brandKeyOf(m.brand)))], [models]);
   const compBrands = useMemo(() => [...new Set(models.filter((m) => !m.isOwn).map((m) => brandKeyOf(m.brand)))], [models]);
-  const DEFAULT_BRAND_ORDER = ['APPLE', 'SAMSUNG', 'HONOR', 'XIAOMI'];
+  // 竞品列默认顺序 = 「对比品牌配置」表里当前国家 × 产业的规则（2026-12-01 Eason：前端不写死品牌名）
+  const DEFAULT_BRAND_ORDER = useMemo(() => brandOrderFor(state.countryCode, industry), [industry, state.countryCode]);
   const MAX_VISIBLE_BRAND_COLUMNS = 4;
   const BRAND_ORDER_STORAGE_KEY = 'LPL3.map.brandOrder';
   const [manualOrder, setManualOrder] = useState<string[]>(() => {

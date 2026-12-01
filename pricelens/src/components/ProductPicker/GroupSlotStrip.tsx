@@ -2,7 +2,7 @@ import { useEffect, useMemo, type ReactNode } from 'react';
 import { Popconfirm, Segmented, Select, Tooltip } from 'antd';
 import { QuestionCircleOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
-import { brandOfModel, buildProductTree, configTextOf, modelNameOf } from '../ProductCascader/tree';
+import { brandOfModel, buildProductTree, configTextOf, modelNameOf, ownBrand } from '../ProductCascader/tree';
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { color, radius, selectAccent, selectSoft, space } from '../../theme/tokens';
 import { GroupDeleteX, POPOVER_Z } from './pickerBits';
@@ -36,7 +36,7 @@ export default function GroupSlotStrip({ action, leading, onOpenGroup, onDeleteG
       return {
         id: group.id,
         label: group.main ? modelNameOf(group.main.modelId) : EMPTY_MAIN_LABEL,
-        brand: group.main ? brandOfModel(group.main.modelId) : sels[0] ? brandOfModel(sels[0].modelId) : 'HUAWEI',
+        brand: group.main ? brandOfModel(group.main.modelId) : sels[0] ? brandOfModel(sels[0].modelId) : ownBrand(),
         sels,
         group,
       };
@@ -44,7 +44,7 @@ export default function GroupSlotStrip({ action, leading, onOpenGroup, onDeleteG
     return columnsOf(state.mains, state.columns.groupBy, { industry: state.industry, countryCode: state.countryCode, brandOrder }).map((group) => ({
       id: group.key,
       label: group.label,
-      brand: group.brand ?? (group.sels[0] ? brandOfModel(group.sels[0].modelId) : 'HUAWEI'),
+      brand: group.brand ?? (group.sels[0] ? brandOfModel(group.sels[0].modelId) : ownBrand()),
       sels: group.sels,
     }));
   }, [state.mains, state.viewMode, state.columns.groupBy, state.industry, state.countryCode, brandOrder]);

@@ -1,10 +1,10 @@
 // ============================================================
-// 服务器部署包装配（2026-12-01 数据重构：数据 = 9 张表，旧派生引擎退役）
+// 服务器部署包装配（2026-12-01 数据重构：数据 = 10 张表，旧派生引擎退役）
 // npm run server:bundle -- [--no-build] [--no-smoke] [--with-wheels]
 // 产出 PriceLens-Server-<日期>/
 //   ├─ server.py / store.py / tables.py / validate.py / pack_builder.py / auth.py / xlsx_io.py …（server/*.py 全量）
 //   ├─ web/                    前端静态文件（= dist）
-//   ├─ data/tables/            9 张表（权威数据，取本机 server/data/tables 现货）
+//   ├─ data/tables/            10 张表（权威数据，取本机 server/data/tables 现货）
 //   ├─ data/latest-pack.json   打包结果（包内 server.py --rebuild 生成）
 //   ├─ 启动PriceLens.bat / 重建数据.bat / 安装依赖.bat
 //   └─ 使用说明.md / VERSION.txt / SHA256SUMS.txt
@@ -57,9 +57,9 @@ const serverPy = readdirSync(serverDir).filter((n) => n.endsWith('.py'));
 for (const f of serverPy) copyFileSync(join(serverDir, f), join(outDir, f));
 cpSync(distDir, join(outDir, 'web'), { recursive: true });
 
-// ---- 9 张表（权威数据，必带）----
+// ---- 10 张表（权威数据，必带）----
 const liveTables = join(liveData, 'tables');
-const TABLE_NAMES = ['价格主表', '销量表', '对标表', '大促表', '档位阶梯', '时间匹配', '产品树', '链接运营表', '国家默认平台'];
+const TABLE_NAMES = ['价格主表', '销量表', '对标表', '大促表', '档位阶梯', '时间匹配', '产品树', '链接运营表', '国家默认平台', '对比品牌配置'];
 const missingTables = TABLE_NAMES.filter((t) => !existsSync(join(liveTables, `${t}.csv`)));
 if (missingTables.length) die(`本机 server/data/tables 缺表：${missingTables.join('、')}`);
 mkdirSync(join(dataDir, 'tables'), { recursive: true });
@@ -72,7 +72,7 @@ for (const t of TABLE_NAMES) {
 }
 console.log(`[server-bundle] data/tables ← 本机现货：${inventory.tables.join(' · ')}`);
 
-// ---- 包内干净重建：打包结果只由包内 9 张表生成 ----
+// ---- 包内干净重建：打包结果只由包内 10 张表生成 ----
 console.log('[server-bundle] 包内打包（server.py --rebuild）…');
 const rb = spawnSync('python3', ['-X', 'utf8', 'server.py', '--rebuild'], { cwd: outDir, stdio: 'inherit' });
 if (rb.status !== 0) die('包内打包失败');
@@ -87,7 +87,7 @@ writeFileSync(
     '本文件夹是服务器的数据。日常维护请用应用里的「数据管理台」（需要管理员登录）：',
     '查看 / 改单元格 / 导出模板 / 导入 / 备份恢复 / 数据清洁检查都在那里完成，保存即生效。',
     '',
-    '【9 张表 · tables/】',
+    '【10 张表 · tables/】',
     '  价格主表.csv   唯一价格真相：周 × 批次 × 国家 × 平台 × 品牌 × 型号 × 配置1-4 × 次要配置一行',
     '  销量表.csv / 对标表.csv / 大促表.csv / 档位阶梯.csv / 时间匹配.csv',
     '  产品树.csv / 链接运营表.csv / 国家默认平台.csv',
@@ -135,7 +135,7 @@ writeFileSync(
     '  pause',
     '  exit /b 0',
     ')',
-    'echo 正在按 data/tables 的 9 张表重新打包（约 10 秒，请勿关闭窗口）…',
+    'echo 正在按 data/tables 的 10 张表重新打包（约 10 秒，请勿关闭窗口）…',
     'python -X utf8 server.py --rebuild',
     'echo.',
     'echo 重建完成。若服务器正在运行，刷新浏览器即可看到新数据。',
@@ -264,7 +264,7 @@ writeFileSync(
     `代码版本：${git(['rev-parse', 'HEAD']) || '未知'}（分支 ${git(['rev-parse', '--abbrev-ref', 'HEAD']) || '未知'}）`,
     versionDirtyNote(dirtyFiles),
     ``,
-    `数据（data/tables，9 张表）：`,
+    `数据（data/tables，10 张表）：`,
     ...inventory.tables.map((t) => `  ${t}`),
     smoke ? `  打包结果：周 ${(dims.time || []).length} · SKU ${(dims.product || []).length} · 对标 ${(dims.benchmark || []).length} · 打包时间 ${(smoke.pack?.generatedAt || '').slice(0, 19)}` : '  打包结果：（未冒烟）',
     ``,
@@ -314,7 +314,7 @@ const usage = `# PriceLens 服务器版（内部部署）· ${ymd}
 ## 3. 包里带了什么
 
 - **前端 + 服务器**：同一套代码构建，与版本戳里的提交一致。
-- **9 张表**：\`data/tables/\`（${inventory.tables.join('、')}），已在包内打包，首次启动即可用。
+- **10 张表**：\`data/tables/\`（${inventory.tables.join('、')}），已在包内打包，首次启动即可用。
 
 ## 4. 改数据
 
@@ -327,7 +327,7 @@ const usage = `# PriceLens 服务器版（内部部署）· ${ymd}
 ## 5. 部署后验证清单
 
 - [ ] 双击启动后浏览器打开，价格走势页有图
-- [ ] 用 admin / 123 登录后能进数据管理台，看到 9 张表的行数与 VERSION.txt 一致
+- [ ] 用 admin / 123 登录后能进数据管理台，看到 10 张表的行数与 VERSION.txt 一致
 - [ ] 在管理台改一行大促，刷新后图上大促带随之变化
 - [ ] 退出登录后管理台不可访问
 

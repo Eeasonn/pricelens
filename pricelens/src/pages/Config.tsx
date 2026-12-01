@@ -1,6 +1,6 @@
 // ============================================================
 // 数据管理台（2026-12-01 B，替换旧配置页）：页头下一条二级导航（墨色文字 + 2px 墨色下划线，
-// DESIGN.md 记录的例外）——产品树 · 竞品对标 · 大促档期 · 价格明细 · 导入导出 · 数据清洁 · 备份恢复。
+// DESIGN.md 记录的例外）——产品树 · 竞品对标 · 大促档期 · 对比品牌顺序 · 价格明细 · 导入导出 · 数据清洁 · 备份恢复。
 // 只对 admin 可见（页头入口已按角色隐藏；这里再兜一次底）。静态模式只读：顶部中性说明，
 // 所有编辑 / 导入 / 恢复 / 清洁处理入口隐藏。数据访问统一走 data/adminApi.ts。
 // 决策见 .impeccable/surfaces/admin-*.md。
@@ -17,6 +17,7 @@ import { confirmLeave } from '../state/PageContext';
 const ProductTreePage = lazy(() => import('./admin/ProductTreePage'));
 const BenchmarkPage = lazy(() => import('./admin/BenchmarkPage'));
 const PromoPage = lazy(() => import('./admin/PromoPage'));
+const BrandOrderPage = lazy(() => import('./admin/BrandOrderPage'));
 const PriceDetailPage = lazy(() => import('./admin/PriceDetailPage'));
 const ImportExportPage = lazy(() => import('./admin/ImportExportPage'));
 const CleanCheckPage = lazy(() => import('./admin/CleanCheckPage'));
@@ -26,6 +27,7 @@ export const ADMIN_SECTIONS = [
   { key: 'tree', label: '产品树' },
   { key: 'benchmark', label: '竞品对标' },
   { key: 'promo', label: '大促档期' },
+  { key: 'brands', label: '对比品牌顺序' },
   { key: 'price', label: '价格明细' },
   { key: 'io', label: '导入导出' },
   { key: 'clean', label: '数据清洁' },
@@ -98,6 +100,7 @@ export default function Config() {
           {section === 'tree' && <ProductTreePage />}
           {section === 'benchmark' && <BenchmarkPage canEdit={canEdit} />}
           {section === 'promo' && <PromoPage canEdit={canEdit} />}
+          {section === 'brands' && <BrandOrderPage canEdit={canEdit} />}
           {section === 'price' && <PriceDetailPage canEdit={canEdit} filters={priceFilters} onFiltersChange={setPriceFilters} />}
           {section === 'io' && <ImportExportPage canEdit={canEdit} priceFilters={priceFilters} onGoBackups={() => setSection('backups')} />}
           {section === 'clean' && <CleanCheckPage canEdit={canEdit} />}

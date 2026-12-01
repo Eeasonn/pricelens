@@ -1,0 +1,227 @@
+// ============================================================
+// 数据管理台 · 对比品牌顺序（2026-12-01，Eason：前端不留任何品牌逻辑，全部改成后台配置）。
+// 「对比品牌配置」表可编辑：一行 = 一条顺序规则——国家编码 / 产业 留空 = 通配；品牌顺序 = 产品树 /
+// 选品器 / 总览竞品列的品牌列序。取用时最具体的规则生效（国家+产业 → 国家 → 产业 → 全部），没有配置
+// 的品牌排在后面按字母序。保存同大促表：批量提交 → 重取数据包 → 产品树与选品器、总览即时按新顺序排。
+// 决策见 .impeccable/surfaces/admin-brand-order.md。
+// ============================================================
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Alert, App, Button, Input, Select, Space, Table, Tooltip } from 'antd';
+import { ArrowDownOutlined, ArrowUpOutlined, CloseOutlined, PlusOutlined } from '@ant-design/icons';
+import { dimProduct, dimRegion } from '../../data';
+import { fetchAllRows, type TableRow } from '../../data/adminApi';
+import { color, fontSize, radius, space } from '../../theme/tokens';
+import { AdminCard, DirtyBar, StatusTag, dirtyRowClass, errorRowClass, monoStyle } from './adminUi';
+import { rowKeyOf, useDraftRows } from './useDraftRows';
+
+/** 表里的分隔符；读时容忍导入文件里的英文逗号 / 分号 / 竖线（与服务器 split_brands 同一口径） */
+const SEP = '、';
+const parse = (v: unknown): string[] => String(v ?? '').split(/[、,，;；/|]+/).map((x) => x.trim()).filter(Boolean);
+
+const INDUSTRY_OPTIONS = ['手机', '平板', '穿戴', '音频', 'IoT', 'PC'].map((x) => ({ value: x, label: x }));
+
+export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
+  const { message } = App.useApp();
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const draft = useDraftRows('对比品牌配置');
+  const co = useMemo(() => new Map([...dimRegion].sort((a, b) => a.sort - b.sort).map((r, i) => [r.country_code, i])), []);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const r = await fetchAllRows('对比品牌配置');
+      draft.setBase(
+        [...r.rows].sort((a, b) => {
+          const ca = a['国家编码'] ? co.get(a['国家编码']) ?? 1e9 : -1;
+          const cb = b['国家编码'] ? co.get(b['国家编码']) ?? 1e9 : -1;
+          return ca - cb || INDUSTRY_OPTIONS.findIndex((o) => o.value === a['产业']) - INDUSTRY_OPTIONS.findIndex((o) => o.value === b['产业']);
+        }),
+      );
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const countries = useMemo(
+    () => [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort).map((r) => ({ value: r.country_code, label: `${r.country_code} · ${r.country_name}` })),
+    [],
+  );
+  /** 可选品牌 = 产品树里的竞品品牌（我司品牌在产品树里恒排最前，不参与排序） */
+  const brands = useMemo(() => [...new Set(dimProduct.filter((p) => !p.is_own).map((p) => p.brand))].sort((a, b) => a.localeCompare(b, 'en')), []);
+
+  const onSave = async (): Promise<void> => {
+    const r = await draft.save(`管理台-对比品牌配置（${draft.count} 处）`);
+    if (r.ok) {
+      message.success(`已保存，备份编号 ${r.backupId ?? '—'}；产品树、选品器与总览的品牌顺序已刷新`);
+      await load();
+    }
+  };
+  const addRow = (): void => {
+    draft.add({ 国家编码: '', 产业: '', 品牌顺序: '', 备注: '' });
+  };
+
+  const setOrder = (r: TableRow, list: string[]): void => draft.edit(rowKeyOf(r), { 品牌顺序: list.join(SEP) });
+  const move = (r: TableRow, i: number, delta: -1 | 1): void => {
+    const list = parse(r['品牌顺序']);
+    const j = i + delta;
+    if (j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    setOrder(r, list);
+  };
+
+  const statusOf = (r: TableRow) => {
+    const k = rowKeyOf(r);
+    const res = draft.results.get(k);
+    if (res?.status === 'error') return <Tooltip title={res.reasons.join('；')}><StatusTag tone="error">错误</StatusTag></Tooltip>;
+    if (k.startsWith('__new_')) return <StatusTag tone="new">新增</StatusTag>;
+    if (draft.dirtyKeys.has(k)) return <StatusTag tone="dirty">未保存</StatusTag>;
+    return null;
+  };
+
+  const iconBtn = (label: string, icon: ReactNode, disabled: boolean, onClick: () => void) => (
+    <Button type="text" size="small" disabled={disabled} icon={icon} aria-label={label} onClick={onClick} style={{ minWidth: 0, width: 20, height: 20 }} />
+  );
+
+  const orderCell = (v: unknown, r: TableRow) => {
+    const list = parse(v);
+    if (!canEdit) return list.length ? list.join(SEP) : '（空）';
+    return (
+      <Space size={space.xs} wrap>
+        {list.map((b, i) => (
+          <span
+            key={b}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              height: 24,
+              padding: `0 ${space.xs}px 0 ${space.sm}px`,
+              borderRadius: radius.pill,
+              border: `1px solid ${color.hairline}`,
+              background: color.canvasSoft2,
+              fontSize: fontSize.caption,
+              color: color.ink,
+            }}
+          >
+            <span>{b}</span>
+            {iconBtn(`上移 ${b}`, <ArrowUpOutlined />, i === 0, () => move(r, i, -1))}
+            {iconBtn(`下移 ${b}`, <ArrowDownOutlined />, i === list.length - 1, () => move(r, i, 1))}
+            {iconBtn(`移除 ${b}`, <CloseOutlined />, false, () => setOrder(r, list.filter((x) => x !== b)))}
+          </span>
+        ))}
+        <Select
+          size="small"
+          value={null}
+          placeholder="+ 品牌"
+          aria-label="添加品牌"
+          showSearch
+          options={brands.filter((b) => !list.includes(b)).map((b) => ({ value: b, label: b }))}
+          onChange={(b: string) => setOrder(r, [...list, b])}
+          style={{ width: 112 }}
+          popupMatchSelectWidth={160}
+        />
+      </Space>
+    );
+  };
+
+  return (
+    <AdminCard
+      title="对比品牌顺序"
+      extra={
+        <Space size={space.sm}>
+          {canEdit && (
+            <Button icon={<PlusOutlined />} onClick={addRow}>
+              新增规则
+            </Button>
+          )}
+        </Space>
+      }
+    >
+      <div style={{ marginBottom: space.md, fontSize: fontSize.caption, color: color.body }} data-testid="brand-order-hint">
+        产品树、选品器、总览竞品列的品牌顺序都读这张表。国家、产业留空 = 通配；取用时最具体的规则生效（国家+产业 → 国家 → 产业 → 全部）；
+        没写进规则的品牌排在后面按字母序。初值是 2026-12-01 之前写死在前端的顺序，等 Eason 给出各国各产业的配置值后在这里改，或整表导入。
+      </div>
+      {canEdit && <DirtyBar count={draft.count} saving={draft.saving} onSave={() => void onSave()} onDiscard={draft.discard} />}
+      {draft.error && <Alert type="error" showIcon message={draft.error} style={{ marginBottom: space.md }} />}
+      {loadError && <Alert type="error" showIcon message={`对比品牌配置读取失败：${loadError}`} style={{ marginBottom: space.md }} />}
+      <Table<TableRow>
+        className="lpl-admin-table"
+        size="small"
+        loading={loading}
+        rowKey={rowKeyOf}
+        dataSource={draft.rows}
+        pagination={false}
+        rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
+        locale={{ emptyText: '没有配置：所有品牌按字母序' }}
+        columns={[
+          { title: '行ID', dataIndex: '行ID', width: 96, render: (v: string) => <span style={monoStyle}>{v || '（新）'}</span> },
+          {
+            title: '国家',
+            dataIndex: '国家编码',
+            width: 160,
+            render: (v: string, r) =>
+              canEdit ? (
+                <Select
+                  size="small"
+                  value={v}
+                  options={[{ value: '', label: '全部国家' }, ...countries]}
+                  onChange={(cc) => draft.edit(rowKeyOf(r), { 国家编码: cc })}
+                  style={{ width: 140 }}
+                  aria-label="国家"
+                  popupMatchSelectWidth={220}
+                  showSearch
+                  optionFilterProp="label"
+                />
+              ) : (
+                v || '全部国家'
+              ),
+          },
+          {
+            title: '产业',
+            dataIndex: '产业',
+            width: 120,
+            render: (v: string, r) =>
+              canEdit ? (
+                <Select
+                  size="small"
+                  value={v}
+                  options={[{ value: '', label: '全部产业' }, ...INDUSTRY_OPTIONS]}
+                  onChange={(x) => draft.edit(rowKeyOf(r), { 产业: x })}
+                  style={{ width: 104 }}
+                  aria-label="产业"
+                  popupMatchSelectWidth={140}
+                />
+              ) : (
+                v || '全部产业'
+              ),
+          },
+          { title: '品牌顺序', dataIndex: '品牌顺序', render: (v: unknown, r) => orderCell(v, r) },
+          {
+            title: '备注',
+            dataIndex: '备注',
+            width: 260,
+            render: (v: string, r) => (canEdit ? <Input size="small" value={v} onChange={(e) => draft.edit(rowKeyOf(r), { 备注: e.target.value })} aria-label="备注" /> : v),
+          },
+          { title: '状态', key: 'st', width: 76, render: (_: unknown, r) => statusOf(r) },
+          ...(canEdit
+            ? [
+                {
+                  title: '操作',
+                  key: 'op',
+                  width: 60,
+                  render: (_: unknown, r: TableRow) => <Button size="small" type="text" danger icon={<CloseOutlined />} aria-label="删除" onClick={() => draft.remove(rowKeyOf(r))} />,
+                },
+              ]
+            : []),
+        ]}
+      />
+    </AdminCard>
+  );
+}

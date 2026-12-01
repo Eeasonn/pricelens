@@ -1,5 +1,5 @@
 // ============================================================
-// PriceLens 自查脚本（node scripts/verify.mjs，纯 Node 内置模块）—— 9 张表数据版（2026-12-01）
+// PriceLens 自查脚本（node scripts/verify.mjs，纯 Node 内置模块）—— 10 张表数据版（2026-12-01）
 // [1] 维表完整性（build_static_pack.py 产物）→ [2] 事实列式包外键/唯一性/汇率一致性
 // → [3] buildSeries 契约冒烟（用项目自带 tsc 编译临时 TS 后运行）
 // 全部断言通过 exit 0；任何失败打印 FAIL 并 exit 1。
@@ -48,7 +48,7 @@ const regionByCc = new Map(dimRegion.map((r) => [r.country_code, r]));
 const weekIds = new Set(dimTime.map((w) => w.week_id));
 const modelIds = new Set(dimProduct.map((p) => p.model_id));
 
-// 2026-12-01 数据重构：内置数据 = scripts/build_static_pack.py 由 9 张表打包（与服务器同一份规则）。
+// 2026-12-01 数据重构：内置数据 = scripts/build_static_pack.py 由 10 张表打包（与服务器同一份规则）。
 // 这里只做通用的结构与一致性检查，不钉具体型号 / 国家的取值。
 
 // ---------------- 1. 维表 ----------------
