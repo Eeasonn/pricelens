@@ -1,0 +1,262 @@
+# ============================================================
+# 9 张系统表的 schema 与读写（数据重构 2026-12-01）。
+# 原则：系统里只有通用规则，没有任何针对具体型号 / 品牌 / 国家的逻辑。
+# - 表落盘为 utf-8-sig csv（读出写回字节级一致，空字符串保持空）；读时兼容 gb18030。
+# - 行ID 由系统分配（该表现有最大号 +1，不复用）；前缀按表固定。
+# - 写前备份：将要动的表复制进 data/backups/<时间戳>-<原因>/，目录内写 manifest.json。
+# ============================================================
+import csv
+import io
+import json
+import os
+import re
+import shutil
+import tempfile
+from datetime import datetime
+
+# ---------------- schema ----------------
+
+# 行键列（唯一约束）：行内这些列合起来构成行键；None 元素表示「配置1-4 四列合并参与」
+# 行ID 前缀：P 价格主表 / S 销量 / B 对标 / H 大促 / G 档位 / W 时间 / T 产品树 / L 链接运营 / C 国家默认平台
+
+CONFIG_COLS = ['配置1', '配置2', '配置3', '配置4']
+MINOR_COLS = ['网络制式', '表盘材质', '表带材质']
+
+TABLES = {
+    '价格主表': {
+        'prefix': 'P',
+        'columns': ['行ID', '周', '采集批次', '采集日期', '国家编码', '国家名', '区域', '币种', '汇率(本币/美元)',
+                    '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '表盘材质', '表带材质',
+                    '平台', '平台成交价', '平台划线价', '折扣率', '平台成交价(美元)', '平台划线价(美元)',
+                    '是否套装', '分期', '促销权益', '链接', '截图'],
+        'required': ['周', '采集日期', '国家编码', '产业', '品牌', '型号', '平台', '平台成交价', '币种', '汇率(本币/美元)'],
+        'key': ['周', '采集批次', '国家编码', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4',
+                '网络制式', '表盘材质', '表带材质'],
+    },
+    '销量表': {
+        'prefix': 'S',
+        'columns': ['行ID', '周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '销量', '来源'],
+        'required': ['周', '国家', '产业', '品牌', '型号', '销量'],
+        'key': ['周', '国家', '品牌', '型号', '配置1', '配置2', '配置3', '配置4'],
+    },
+    '对标表': {
+        'prefix': 'B',
+        'columns': ['行ID', '国家', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4', '对标次序',
+                    '竞品品牌', '竞品型号', '竞品配置1', '竞品配置2', '竞品配置3', '竞品配置4'],
+        'required': ['主品牌', '主型号', '对标次序', '竞品品牌', '竞品型号'],
+        'key': ['国家', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4',
+                '竞品品牌', '竞品型号', '竞品配置1', '竞品配置2', '竞品配置3', '竞品配置4'],
+    },
+    '大促表': {
+        'prefix': 'H',
+        'columns': ['行ID', '国家', '促销名', '开始', '结束', '关联平台'],
+        'required': ['国家', '促销名', '开始', '结束'],
+        'key': ['国家', '促销名', '开始'],
+    },
+    '档位阶梯': {
+        'prefix': 'G',
+        'columns': ['行ID', '产业', '档位', '分界点(美元)'],
+        'required': ['产业', '档位', '分界点(美元)'],
+        'key': ['产业'],
+    },
+    '时间匹配': {
+        'prefix': 'W',
+        'columns': ['行ID', '周', '起始日(周一)', '结束日(周日)', '月', '季'],
+        'required': ['周', '起始日(周一)', '结束日(周日)', '月', '季'],
+        'key': ['周'],
+    },
+    '产品树': {
+        'prefix': 'T',
+        'columns': ['行ID', '产业', '品牌', '型号', '系列', '配置1', '配置2', '配置3', '配置4',
+                    '上一代产品', '是否我司', '在采国家', '价格行数'],
+        'required': ['产业', '品牌', '型号'],
+        'key': ['产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4'],
+    },
+    '链接运营表': {
+        'prefix': 'L',
+        'columns': ['行ID', '国家', '产业', '平台', '品牌', '型号', '系列', '配置1', '配置2', '配置3', '配置4',
+                    '次要配置·网络制式', '次要配置·表盘材质', '次要配置·表带材质',
+                    '链接1', '链接2', '链接3', '链接4', '链接5', '链接6', '链接7', '链接8', '链接9', '链接10',
+                    '链接11', '链接12', '采集行数'],
+        'required': ['国家', '平台', '品牌', '型号'],
+        'key': ['国家', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4',
+                '次要配置·网络制式', '次要配置·表盘材质', '次要配置·表带材质'],
+    },
+    '国家默认平台': {
+        'prefix': 'C',
+        'columns': ['行ID', '国家编码', '国家名', '默认平台',
+                    '默认主品·手机', '默认主品·平板', '默认主品·穿戴', '默认主品·音频', '默认主品·IoT', '默认主品·PC'],
+        'required': ['国家编码'],
+        'key': ['国家编码'],
+    },
+}
+
+INDUSTRIES = ['手机', '平板', '穿戴', '音频', 'IoT', 'PC']
+
+
+def schema_of(table):
+    return TABLES[table]
+
+
+def row_key_of(table, row):
+    """行键 = 行键列值的原样拼接（空 = 空串）。通用规则，对任何表同一口径。"""
+    key_cols = TABLES[table]['key']
+    return '\x1f'.join((row.get(c) or '') for c in key_cols)
+
+
+# ---------------- 读写 ----------------
+
+def _read_text(path):
+    with open(path, 'rb') as f:
+        raw = f.read()
+    for enc in ('utf-8-sig', 'gb18030'):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode('utf-8-sig', errors='replace')
+
+
+def read_table(path):
+    """读 csv → (columns, rows)。rows = list[dict]，全部字符串、缺列补空、空保持空。"""
+    text = _read_text(path)
+    reader = csv.reader(io.StringIO(text))
+    rows = list(reader)
+    if not rows:
+        return [], []
+    columns = rows[0]
+    out = []
+    for line in rows[1:]:
+        if not any(cell.strip() for cell in line):
+            continue
+        row = {}
+        for i, col in enumerate(columns):
+            row[col] = line[i] if i < len(line) else ''
+        # 行内多出的列（列数比表头多）拼进最后一列，保证无损往返
+        if len(line) > len(columns):
+            row[columns[-1]] = row.get(columns[-1], '') + ',' + ','.join(line[len(columns):])
+        out.append(row)
+    return columns, out
+
+
+def serialize_table(columns, rows):
+    """rows → csv 文本（utf-8-sig 写盘由 write_table 负责）。空字符串保持空。"""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow(columns)
+    for row in rows:
+        writer.writerow([row.get(c, '') for c in columns])
+    return buf.getvalue()
+
+
+def write_table(path, columns, rows):
+    """原子写：tmp + rename。utf-8-sig。"""
+    text = serialize_table(columns, rows)
+    data = text.encode('utf-8-sig')
+    dir_name = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=dir_name, suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def roundtrip_lossless(path):
+    """校验：读出写回字节级一致。"""
+    with open(path, 'rb') as f:
+        before = f.read()
+    columns, rows = read_table(path)
+    text = serialize_table(columns, rows)
+    return before == text.encode('utf-8-sig')
+
+
+# ---------------- 行ID ----------------
+
+ROW_ID_RE = re.compile(r'^([A-Z])(\d{7})$')
+
+
+def next_row_id(table, rows):
+    """该表现有最大号 +1，不复用。rows 里没有合法行ID 时从 1 起。"""
+    prefix = TABLES[table]['prefix']
+    max_n = 0
+    for row in rows:
+        m = ROW_ID_RE.match(row.get('行ID') or '')
+        if m and m.group(1) == prefix:
+            max_n = max(max_n, int(m.group(2)))
+    return f'{prefix}{max_n + 1:07d}'
+
+
+def alloc_row_ids(table, rows, count):
+    """连续分配 count 个行ID（不与现有冲突）。"""
+    prefix = TABLES[table]['prefix']
+    max_n = 0
+    for row in rows:
+        m = ROW_ID_RE.match(row.get('行ID') or '')
+        if m and m.group(1) == prefix:
+            max_n = max(max_n, int(m.group(2)))
+    return [f'{prefix}{max_n + i + 1:07d}' for i in range(count)]
+
+
+def valid_row_id(table, row_id):
+    m = ROW_ID_RE.match(row_id or '')
+    return bool(m and m.group(1) == TABLES[table]['prefix'])
+
+
+# ---------------- 备份 ----------------
+
+def backup_tables(data_dir, table_names, reason, operator='system'):
+    """把指定表复制进 data/backups/<时间戳>-<原因>/，写 manifest.json。返回 backupId（目录名）。"""
+    ts = datetime.now().strftime('%Y%m%d-%H%M%S')
+    safe_reason = re.sub(r'[\\/:*?"<>|\s]+', '-', reason)[:40] or 'backup'
+    backup_id = f'{ts}-{safe_reason}'
+    dest = os.path.join(data_dir, 'backups', backup_id)
+    os.makedirs(dest, exist_ok=True)
+    tables_dir = os.path.join(data_dir, 'tables')
+    manifest = {'reason': reason, 'operator': operator, 'time': datetime.now().isoformat(timespec='seconds'),
+                'tables': {}}
+    for name in table_names:
+        src = os.path.join(tables_dir, f'{name}.csv')
+        if not os.path.exists(src):
+            continue
+        shutil.copy2(src, os.path.join(dest, f'{name}.csv'))
+        _, rows = read_table(src)
+        manifest['tables'][name] = len(rows)
+    with open(os.path.join(dest, 'manifest.json'), 'w', encoding='utf-8') as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=1)
+    return backup_id
+
+
+def list_backups(data_dir):
+    root = os.path.join(data_dir, 'backups')
+    if not os.path.isdir(root):
+        return []
+    out = []
+    for name in sorted(os.listdir(root), reverse=True):
+        manifest_path = os.path.join(root, name, 'manifest.json')
+        if not os.path.isfile(manifest_path):
+            continue
+        try:
+            with open(manifest_path, encoding='utf-8') as f:
+                manifest = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        out.append({'id': name, **manifest})
+    return out
+
+
+def table_path(data_dir, table):
+    return os.path.join(data_dir, 'tables', f'{table}.csv')
+
+
+def load_table(data_dir, table):
+    return read_table(table_path(data_dir, table))
+
+
+def save_table(data_dir, table, columns, rows):
+    write_table(table_path(data_dir, table), columns, rows)
