@@ -81,6 +81,26 @@ function specOfKey(key: string, label: string): Spec {
   return hit ? { modelName: hit.model_name, romram: hit.romram } : { modelName: dedupeSpecText(label), romram: '' };
 }
 
+/** 系列的次级配置版本文案（2026-12-01 Eason：次级配置默认只选「数据最多」的一个版本，明细表要有体现）：
+ *  单版本 = 该 SKU 的版本标签（网络制式 · 材质，维表 color 列）；多版本 = 「首个 + N」；
+ *  整配置口径（skuIds 空）或标签为「—」= 不标。 */
+function versionTextOf(s: Pick<Series, 'skuIds'>): string {
+  const ids = s.skuIds ?? [];
+  if (!ids.length) return '';
+  const labelOf = (skuId: string): string => {
+    const c = dimProduct.find((p) => p.sku_id === skuId)?.color ?? '';
+    return c && c !== '—' ? c : '';
+  };
+  const first = labelOf(ids[0]);
+  if (!first) return ids.length > 1 ? `${ids.length} 个版本` : '';
+  return ids.length > 1 ? `${first}+${ids.length - 1}` : first;
+}
+
+/** 配置列文案 = 配置 · 版本（任一为空则只显另一个） */
+function configCellText(romram: string | undefined, skuIds: readonly string[] | undefined): string {
+  return [configTextOf(romram), versionTextOf({ skuIds: [...(skuIds ?? [])] })].filter(Boolean).join(' · ');
+}
+
 /** 一个分块的派生数据：基准（主分析产品）、价差行、名称拆解 */
 interface Block {
   g: TableGroup;
@@ -94,7 +114,7 @@ interface Block {
 function blockTitle(b: Block): string {
   if (b.base) {
     const sp = b.specByKey.get(b.base.key);
-    return sp ? [fullModelName(b.base.brand, sp.modelName), configTextOf(sp.romram)].filter(Boolean).join(' ') : dedupeSpecText(b.base.label);
+    return sp ? [fullModelName(b.base.brand, sp.modelName), configCellText(sp.romram, b.base.skuIds)].filter(Boolean).join(' ') : dedupeSpecText(b.base.label);
   }
   return b.g.mainKey == null ? '对比产品' : '主分析产品无数据';
 }
@@ -178,7 +198,7 @@ export default function TrendTables(props: {
           // 与图上价差文案同一口径：一位小数（0.05% 以内按 0）
           return pa != null && pb != null && pb > 0 ? pctCell(Math.round(((pa - pb) / pb) * 1000) / 1000) : '—';
         });
-        rows.push([...groupCell(b), groupTitle(b), dedupeSpecText(s.label), configTextOf(b.specByKey.get(s.key)?.romram), ...cells]);
+        rows.push([...groupCell(b), groupTitle(b), dedupeSpecText(s.label), configCellText(b.specByKey.get(s.key)?.romram, s.skuIds), ...cells]);
       }
     }
     return rows;
@@ -201,7 +221,7 @@ export default function TrendTables(props: {
             const pt = s.points[i];
             return pt ? get(pt) : '—';
           });
-          rows.push([...groupCell(b), dedupeSpecText(s.label), configTextOf(b.specByKey.get(s.key)?.romram), ty, ...cells]);
+          rows.push([...groupCell(b), dedupeSpecText(s.label), configCellText(b.specByKey.get(s.key)?.romram, s.skuIds), ty, ...cells]);
         }
       }
     }
@@ -318,9 +338,11 @@ export default function TrendTables(props: {
         role="cell"
         aria-rowspan={span}
         className="tnum"
-        style={{ ...cell(1), ...frozen(1, bg), gridRow: `span ${span}`, fontSize: 11, color: color.body, whiteSpace: 'nowrap' }}
+        style={{ ...cell(1), ...frozen(1, bg), gridRow: `span ${span}`, fontSize: 11, color: color.body, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+        title={configCellText(sp?.romram, s.skuIds)}
       >
         {configTextOf(sp?.romram)}
+        {versionTextOf(s) && <span style={{ color: color.mute }}> · {versionTextOf(s)}</span>}
       </div>,
     ];
   };

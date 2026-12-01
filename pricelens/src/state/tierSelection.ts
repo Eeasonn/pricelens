@@ -8,7 +8,7 @@
 // 无副作用；配置颜色取最低价色，与手动勾选的默认行为一致。
 // ============================================================
 import { dimProduct } from '../data';
-import { lowestPriceColorSku, tierOf } from '../dataModel/aggregate';
+import { mostDataColorSku, tierOf } from '../dataModel/aggregate';
 import { getCurrentCountry } from './currentScope';
 import type { FiltersState, MainProduct, ProductSelection } from './filtersTypes';
 import { autoComparesFor, newCardId, selKey } from './mainSelection';
@@ -33,7 +33,7 @@ export function configsInTier(
     const key = `${modelIdOfSku(p.sku_id)}|${p.romram}`;
     if (keys.has(key)) continue;
     keys.add(key);
-    const skuId = lowestPriceColorSku(modelIdOfSku(p.sku_id), p.romram, countryCode);
+    const skuId = mostDataColorSku(modelIdOfSku(p.sku_id), p.romram, countryCode);
     out.push({ modelId: modelIdOfSku(p.sku_id), romram: p.romram, skuIds: skuId ? [skuId] : [p.sku_id] });
   }
   return out;

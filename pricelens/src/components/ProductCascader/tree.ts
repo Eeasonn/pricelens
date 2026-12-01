@@ -7,7 +7,7 @@
 // ============================================================
 import { dimProduct, factPriceWeekly } from '../../data';
 import type { DimProduct, Industry } from '../../dataModel/types';
-import { effectiveChannelIds, lowestPriceColorSku, tierOf, tierOrderOf } from '../../dataModel/aggregate';
+import { effectiveChannelIds, mostDataColorSku, tierOf, tierOrderOf } from '../../dataModel/aggregate';
 import { brandOrderFor, brandRankOf } from '../../dataModel/brandOrder';
 import { getCurrentCountry } from '../../state/currentScope';
 import type { ProductSelection } from '../../state/filtersTypes';
@@ -341,13 +341,15 @@ export function findSelection(list: ProductSelection[], node: RomramNode): Produ
 }
 
 /**
- * §5.2②：ROMRAM 勾选时的默认 SKU = 该 ROMRAM 下折后价最低的颜色（lowestPriceColorSku，
- * 空结果回退为本地按最新折后价取最低；再退化取首个颜色）。
- * countryCode（可选）：第一步取最低价颜色时按哪个国家取，缺省 = 当前国家。页头快搜
- * （2026-11-30 独立评审 m13）显式传入查询国家——它是「快搜与树同一口径」的唯一来源。
+ * §5.2②（2026-12-01 Eason 改规则）：ROMRAM 勾选时的默认 SKU = 该 ROMRAM 下**有价周数最多**的
+ * 颜色（mostDataColorSku：默认平台池内有价周数 → 价格行数 → 原最低价规则 → sku_id 序）。
+ * 次级配置（网络制式 / 材质 / 表盘）默认只取一个版本、不平均、不逐周取最低；药丸里仍可切换。
+ * countryCode（可选）：按哪个国家数，缺省 = 当前国家。页头快搜（2026-11-30 独立评审 m13）
+ * 显式传入查询国家——它是「快搜与树同一口径」的唯一来源。
+ * mostDataColorSku 无结果时回退本地按最新折后价取最低；再退化取首个颜色。
  */
 export function defaultColorSkuIds(node: RomramNode, countryCode?: string): string[] {
-  const viaAggregate = lowestPriceColorSku(node.modelId, node.romram, countryCode);
+  const viaAggregate = mostDataColorSku(node.modelId, node.romram, countryCode);
   if (viaAggregate && node.colors.some((c) => c.skuId === viaAggregate)) return [viaAggregate];
   const pool = node.selectableColors.length ? node.selectableColors : node.colors;
   if (!pool.length) return [];

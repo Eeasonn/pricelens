@@ -25,7 +25,7 @@ import type {
 import type { Granularity } from '../dataModel/types';
 import { CONFIG_CHANGED_EVENT, LPL } from './lplKeys';
 import { dimProduct, dimRegion, dimTime } from '../data';
-import { lowestPriceColorSku } from '../dataModel/aggregate';
+import { mostDataColorSku } from '../dataModel/aggregate';
 import { normalizePlatformScope, platformQueryEquals } from '../dataModel/platformScope';
 import type { LawfulPlatformScope } from '../dataModel/platformScope';
 import { setCurrentCountry } from './currentScope';
@@ -321,7 +321,8 @@ function computeDataDefaults(countryCode: string, industry: Industry): Partial<F
   const inCountry = (p: (typeof dimProduct)[number]) => p.is_own && p.industry === industry && productHasDataInCountry(p, countryCode);
   /** 型号 × 配置在默认口径下取得到代表 SKU = 成默认卡，否则 null */
   const cardOf = (modelId: string, romram: string): MainProduct | null => {
-    const skuId = lowestPriceColorSku(modelId, romram, countryCode);
+    // 代表 SKU = 该配置下有价周数最多的版本（2026-12-01 Eason：次级配置默认选数据最多的那个）
+    const skuId = mostDataColorSku(modelId, romram, countryCode);
     if (!skuId) return null;
     const config: ProductSelection = { modelId, romram, skuIds: [skuId] };
     // 默认卡 = 匹配竞品开（与默认视图「对比自动匹配开」的既有语义一致；

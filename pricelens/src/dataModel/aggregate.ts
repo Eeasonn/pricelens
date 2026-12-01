@@ -820,6 +820,58 @@ export function lowestPriceColorSku(
 }
 
 /**
+ * 某型号+配置下「有价周数最多」的颜色 SKU（2026-12-01 Eason 定次级配置默认规则：
+ * 「每个产品都默认选中数最多的那个选项」——网络制式 / 材质这类次级配置只取一个版本，
+ * 不平均、不逐周取最低）。口径：该国默认平台池（effectiveChannelIds 自动口径）内，
+ * 每个颜色 SKU 至少有一条有价行的周数；默认池内全无价 = null（与 lowestPriceColorSku 同语义，
+ * 调用方据此判定「该配置在此国无价」）。
+ * 并列 → 价格行数多者 → 最新有价周最低价（lowestPriceColorSku，原默认规则）→ sku_id 字典序。
+ * 通用规则：只看数据量，不按型号 / 品牌 / 国家分支。
+ */
+export function mostDataColorSku(
+  modelId: string,
+  romram: string,
+  countryCode: string = getCurrentCountry(),
+): string | null {
+  const rows = dimProduct.filter((p) => p.sku_id.startsWith(modelId + '__') && normRom(p.romram) === normRom(romram));
+  if (rows.length === 0) return null;
+  const channels = new Set(effectiveChannelIds(countryCode, null, modelId));
+  // 每个颜色 SKU：默认池内至少一条有价行的周数 + 价格行数
+  const stats = new Map<string, { weeks: number; points: number }>();
+  for (const r of rows) {
+    let weeks = 0;
+    let points = 0;
+    for (const w of timeRows) {
+      let priced = 0;
+      for (const row of factRows(countryCode, r.sku_id, w.week_id)) {
+        if (channels.has(row.channel_id) && row.price_usd != null) priced += 1;
+      }
+      if (priced > 0) {
+        weeks += 1;
+        points += priced;
+      }
+    }
+    stats.set(r.sku_id, { weeks, points });
+  }
+  // 默认池内全无价 = null（与 lowestPriceColorSku 同语义：调用方据此判定「该配置在此国无价」）
+  const priced = rows.filter((r) => (stats.get(r.sku_id)?.weeks ?? 0) > 0);
+  if (!priced.length) return null;
+  const low = lowestPriceColorSku(modelId, romram, countryCode);
+  const better = (a: string, b: string): boolean => {
+    const sa = stats.get(a)!;
+    const sb = stats.get(b)!;
+    if (sa.weeks !== sb.weeks) return sa.weeks > sb.weeks;
+    if (sa.points !== sb.points) return sa.points > sb.points;
+    if (a === low) return true;
+    if (b === low) return false;
+    return a < b;
+  };
+  let best = priced[0].sku_id;
+  for (const r of priced) if (r.sku_id !== best && better(r.sku_id, best)) best = r.sku_id;
+  return best;
+}
+
+/**
  * R3（M2 · 型号在架判定的渠道回退，与 lowestPriceColorSku 同源规则）：某型号+
  * 配置在目标国「全部在架渠道」范围内，从最新周向前回溯第一个有价周内取最低折后价
  * 颜色的 SKU。默认电渠（lowestPriceColorSku 的渠道口径）没有任何价格事实时使用——

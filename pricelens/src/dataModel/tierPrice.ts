@@ -15,7 +15,7 @@
 // 与分列和 Agent 的档位计算共用同一约定。
 // ============================================================
 import { dimProduct, factPriceWeekly } from '../data';
-import { lowestPriceColorSku, tierBandsOf } from './aggregate';
+import { mostDataColorSku, tierBandsOf } from './aggregate';
 import type { Industry } from './types';
 import type { ProductSelection } from '../state/filtersTypes';
 
@@ -153,11 +153,11 @@ export function currentPricesByGroup(industry: Industry, countryCode: string): M
     if (list) list.push(p.sku_id);
     else groupSkus.set(key, [p.sku_id]);
   }
-  // sel.skuIds = 默认最低价色（与手动勾选 / configsInTier 同口径；无价回退组内首个 SKU）
+  // sel.skuIds = 默认版本 = 有价周数最多的颜色（2026-12-01 Eason 次级配置默认规则；与手动勾选 / configsInTier 同口径；无价回退组内首个 SKU）
   const groupSel = new Map<string, ProductSelection>();
   for (const [key, first] of groupFirst) {
-    const low = lowestPriceColorSku(first.model_id, first.romram, countryCode);
-    groupSel.set(key, { modelId: first.model_id, romram: first.romram, skuIds: [low ?? first.sku_id] });
+    const def = mostDataColorSku(first.model_id, first.romram, countryCode);
+    groupSel.set(key, { modelId: first.model_id, romram: first.romram, skuIds: [def ?? first.sku_id] });
   }
   // ② 一遍扫描：sku → 全部有价点（不按周/期分桶，组内再取最大期）
   /** 组键 → (period → points) */

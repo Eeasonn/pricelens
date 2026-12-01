@@ -19,7 +19,7 @@ export type { MainProduct, ProductSelection };
 import { groupsFromBenchmark } from './benchmark';
 import { getCurrentCountry } from './currentScope';
 import { defaultColorSkuIds, modelIdOf, type RomramNode } from '../components/ProductCascader/tree';
-import { lowestPriceColorSku } from '../dataModel/aggregate';
+import { lowestPriceColorSku, mostDataColorSku } from '../dataModel/aggregate';
 
 /** 空对（main=null）在入口 chip / 浮窗卡标 / 宽表组头的统一叫法；面板头作为图标题另用「对比产品」 */
 export const EMPTY_MAIN_LABEL = '未选主分析产品';
@@ -137,9 +137,10 @@ export function mainsValidFor(
  * 单一实现（保留稳定线口径）。迭代线独有的 R3 M2（默认电渠无价时回退全部在架
  * 渠道判有价）与 R3 M3（勾选组每线口径逐线归一）随迭代通道一并删除。 */
 
-/** 型号 × 配置的代表 SKU（系列键解析 / 同型号首个合法配置用）= 最新有价周最低折后价 SKU */
+/** 型号 × 配置的代表 SKU（系列键解析 / 同型号首个合法配置用）= 该配置下有价周数最多的
+ *  颜色 SKU（2026-12-01 Eason：次级配置默认选数据最多的那个；与 defaultColorSkuIds 同口径） */
 export function representativeSkuOf(modelId: string, romram: string, countryCode: string): string | null {
-  return lowestPriceColorSku(modelId, romram, countryCode);
+  return mostDataColorSku(modelId, romram, countryCode) ?? lowestPriceColorSku(modelId, romram, countryCode);
 }
 
 /** 型号在目标国的首个合法配置：配置名升序遍历，取该国「最新有价周最低折后价
@@ -183,7 +184,7 @@ export function remapSelectionForCountry(sel: ProductSelection, countryCode: str
         return oldRow?.color && oldRow.color !== '—' && oldRow.color.toLowerCase() === p.color!.toLowerCase();
       }),
     );
-    const skuId = sameColor?.sku_id ?? lowestPriceColorSku(sel.modelId, sel.romram, countryCode) ?? configRows[0].sku_id;
+    const skuId = sameColor?.sku_id ?? mostDataColorSku(sel.modelId, sel.romram, countryCode) ?? lowestPriceColorSku(sel.modelId, sel.romram, countryCode) ?? configRows[0].sku_id;
     return { ...sel, skuIds: [skuId] };
   }
   const modelInCountry = dimProduct.some(
@@ -200,7 +201,7 @@ export function remapSelectionForCountry(sel: ProductSelection, countryCode: str
     (p) => modelIdOf(p) === sel.modelId && norm(p.romram) === norm(romram)
       && p.countries.includes(countryCode) && p.color && p.color !== '—' && oldColors.has(p.color.toLowerCase()),
   );
-  const skuId = sameColor?.sku_id ?? lowestPriceColorSku(sel.modelId, romram, countryCode);
+  const skuId = sameColor?.sku_id ?? mostDataColorSku(sel.modelId, romram, countryCode) ?? lowestPriceColorSku(sel.modelId, romram, countryCode);
   return skuId ? { modelId: sel.modelId, romram, skuIds: [skuId] } : null;
 }
 
