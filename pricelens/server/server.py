@@ -17,10 +17,11 @@ PriceLens 本机服务器（2026-12-01 数据重构：9 张表 → 数据包；�
   GET  /api/auth/me                         → 200 {user,role} / 401
 管理台接口（全部要求有效会话：没有 → 401；viewer 写 → 403）：
   GET  /api/tables                            → 9 张表 schema 与行数
-  GET  /api/tables/<表>?q=&<列>=<值>&sort=&desc=1&offset=&limit=  → {total, rows, columns}
+  GET  /api/tables/<表>?q=&<列>=<值>&weekFrom=&weekTo=&sort=&desc=1&offset=&limit=  → {total, rows, columns}
   POST /api/tables/<表>/rows {upserts:[{...}], deletes:[行ID], reason} → 校验 → 备份 → 写 → 重打包
-  GET  /api/tables/<表>/export?format=xlsx|csv → 模板文件
-  POST /api/tables/<表>/import?mode=upsert|replace&partial=0|1&dryRun=1|0  body = 文件字节
+  GET  /api/tables/<表>/export?format=xlsx|csv[&filtered=1&<同查询参数>] → 模板文件（filtered=1 只导出筛选结果）
+  POST /api/tables/<表>/import?mode=upsert|replace&partial=0|1&dryRun=1|0[&echo=1]  body = 文件字节
+                                              （dryRun+echo=1 额外回传 columns / parsedRows=[{line,row}]（只含非「未变」行），供前端改建议值后重交）
   GET  /api/backups                           → 备份列表
   POST /api/backups/<id>/restore              → 恢复（先备份当前表）
   GET  /api/clean-check                       → 待核查清单（只提示、不改写）
@@ -204,11 +205,12 @@ class Handler(BaseHTTPRequestHandler):
             table, action = unquote(m.group(1)), m.group(2)
             if table not in TABLES:
                 return self._send_json({"error": f"没有这张表：{table}"}, 404)
+            reserved = {"q", "sort", "desc", "offset", "limit", "weekFrom", "weekTo", "format", "filtered"}
+            filters = {k: v for k, v in qs.items() if k not in reserved}
             if action is None and method == "GET":
-                reserved = {"q", "sort", "desc", "offset", "limit"}
-                filters = {k: v for k, v in qs.items() if k not in reserved}
                 return self._send_json(store.query(table, filters, qs.get("q", ""), qs.get("sort"), qs.get("desc") == "1",
-                                                   int(qs.get("offset") or 0), min(int(qs.get("limit") or 100), 5000)))
+                                                   int(qs.get("offset") or 0), min(int(qs.get("limit") or 100), 5000),
+                                                   qs.get("weekFrom"), qs.get("weekTo")))
             if action == "rows" and method == "POST":
                 body = self._json_body()
                 upserts = [(i + 1, {k: "" if v is None else str(v) for k, v in r.items()})
@@ -216,7 +218,11 @@ class Handler(BaseHTTPRequestHandler):
                 deletes = [str(x) for x in body.get("deletes") or []]
                 return self._write(lambda: store.apply(table, upserts, deletes, body.get("reason") or "管理台编辑", op))
             if action == "export" and method == "GET":
-                cols, rows = store.export_rows(table)
+                picked = None
+                if qs.get("filtered") == "1":
+                    picked = store.query(table, filters, qs.get("q", ""), qs.get("sort"), qs.get("desc") == "1", 0, None,
+                                         qs.get("weekFrom"), qs.get("weekTo"))["rows"]
+                cols, rows = store.export_rows(table, picked)
                 stamp = datetime.now().strftime("%Y%m%d-%H%M")
                 if qs.get("format") == "csv":
                     buf = io.StringIO()
@@ -242,7 +248,14 @@ class Handler(BaseHTTPRequestHandler):
                 if qs.get("dryRun") == "1":
                     from validate import summarize
                     results = store.validate(table, rows)
-                    return self._send_json({"dryRun": True, "results": results, "summary": summarize(results), "rows": len(rows)})
+                    out = {"dryRun": True, "results": results, "summary": summarize(results), "rows": len(rows)}
+                    if qs.get("echo") == "1":
+                        # 管理台「一键替换成建议值后重新校验」：回传解析后的行（前端改好后以 csv 重新提交）
+                        # 只回传有改动 / 有错的行（原样导回的行不回传，整表文件也不会撑大响应）
+                        out["columns"] = store.template_columns(table)
+                        keep = {r["line"] for r in results if r["status"] != "unchanged"}
+                        out["parsedRows"] = [{"line": line, "row": r} for line, r in rows if line in keep]
+                    return self._send_json(out)
                 return self._write(lambda: store.apply(table, rows, (), f"导入-{table}", op,
                                                        partial=qs.get("partial") == "1", replace=mode == "replace"),
                                    reject_status=409)

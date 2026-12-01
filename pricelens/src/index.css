@@ -738,3 +738,34 @@ button.lpl-map-card:hover {
   to { opacity: 1; }
 }
 
+
+/* ============================================================
+   数据管理台（2026-12-01 B）：紧凑表格（行高 32）、未保存行左侧细蓝条、错误行左侧红条、
+   导入校验结果 160ms 淡入（减少动态效果时不做）。
+   ============================================================ */
+.lpl-admin-table .ant-table-tbody > tr > td {
+  padding-top: 4px !important;
+  padding-bottom: 4px !important;
+  height: 32px;
+}
+.lpl-admin-table .ant-table-thead > tr > th {
+  color: #737373;
+  font-weight: 400;
+  font-size: 12px;
+}
+.lpl-admin-table tr.lpl-admin-row-dirty > td:first-child {
+  box-shadow: inset 2px 0 0 #0070f3;
+}
+.lpl-admin-table tr.lpl-admin-row-error > td:first-child {
+  box-shadow: inset 2px 0 0 #ee0000;
+}
+.lpl-admin-fade-in {
+  animation: lpl-admin-fade 160ms cubic-bezier(0.25, 0.8, 0.3, 1);
+}
+@keyframes lpl-admin-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lpl-admin-fade-in { animation: none; }
+}

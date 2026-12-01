@@ -115,6 +115,7 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
     batch_keys: {行键: line}（本批已见）。返回结果 dict。"""
     reasons = []
     suggestions = []
+    suggest_fields = []  # 与 suggestions 一一对应：建议值要替换到哪一列（管理台「一键替换」用）
 
     # 2. 必填
     for col in TABLES['价格主表']['required']:
@@ -173,6 +174,7 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
             if med and abs(fx - med) / med > 0.5:
                 reasons.append(f'汇率不合理：{fx} 与该币种现有汇率中位数 {med:.4g} 相差超过 ±50%')
                 suggestions.append(str(round(med, 4)))
+                suggest_fields.append('汇率(本币/美元)')
     bundle = (row.get('是否套装') or '').strip()
     if bundle and bundle not in ('是', '否'):
         reasons.append('是否套装应为 是 / 否')
@@ -218,6 +220,7 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
         if variant:
             reasons.append(f'型号『{model}』与已有名称『{variant}』只差大小写 / 空格 / 标点，是不是指『{variant}』？')
             suggestions.append(variant)
+            suggest_fields.append('型号')
 
     # 6. 型号必须在产品树（变体检查没报错的前提下仍独立判定）
     if brand and model and ind and not any('只差大小写' in r for r in reasons):
@@ -249,7 +252,8 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
     else:
         status = 'new'
 
-    return {'line': line, 'rowId': row_id, 'status': status, 'reasons': reasons, 'suggestions': suggestions}
+    return {'line': line, 'rowId': row_id, 'status': status, 'reasons': reasons, 'suggestions': suggestions,
+            'suggestFields': suggest_fields}
 
 
 # ---------------- 补齐（提交前的通用补全） ----------------

@@ -36,9 +36,24 @@ function initialPage(): Page {
   return 'dashboard';
 }
 
+/** 离开当前页前的确认（数据管理台有未保存修改时登记；返回 false = 留在本页）。
+ *  只登记一个——同一时刻只有一个页面挂载。 */
+let leaveGuard: (() => boolean) | null = null;
+export function setLeaveGuard(guard: (() => boolean) | null): void {
+  leaveGuard = guard;
+}
+/** 页内切换（如数据管理台分区）前同样过一次离开确认；true = 可以离开 */
+export function confirmLeave(): boolean {
+  return !leaveGuard || leaveGuard();
+}
+
 export function PageProvider({ children }: { children: ReactNode }) {
   const [page, setPageRaw] = useState<Page>(initialPage);
-  const setPage = (p: Page) => setPageRaw(resolvePage(p));
+  const setPage = (p: Page) => {
+    const next = resolvePage(p);
+    if (next !== page && leaveGuard && !leaveGuard()) return;
+    setPageRaw(next);
+  };
 
   useEffect(() => {
     writeUrlPatch({ p: page === 'dashboard' ? null : page });

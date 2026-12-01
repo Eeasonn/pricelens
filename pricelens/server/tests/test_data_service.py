@@ -207,6 +207,7 @@ class ValidateTest(TempDataTest):
             res = self.one(self.base(型号=name, 新增型号='是', 系列='Pura'))
             self.assertReason(res, '是不是指『Pura 80』')
             self.assertEqual(res['suggestions'], ['Pura 80'])
+            self.assertEqual(res['suggestFields'], ['型号'])  # 管理台一键替换：建议值落到哪一列
         # + 号保留：Galaxy S25+ 不是 Galaxy S25 的变体
         ok = self.one(self.base(品牌='SAMSUNG', 型号='Galaxy S25+', 配置1='12+256GB'))
         self.assertEqual(ok['status'], 'new', ok)
@@ -687,6 +688,46 @@ class ServerTest(unittest.TestCase):
         status, backups, _ = self.req('GET', '/api/backups', cookie=cookie)
         self.assertEqual(status, 200)
         self.assertTrue(backups['backups'])
+
+    def test_week_range_query_and_filtered_export(self):
+        """管理台 B3：周区间筛选（含两端）+「只导出当前筛选结果」。"""
+        cookie = self.login()
+        qp = urllib.parse.quote('价格主表')
+        brand = urllib.parse.quote('品牌')
+        status, out, _ = self.req('GET', f'/api/tables/{qp}?weekFrom=2026W47&weekTo=2026W48&{brand}=HUAWEI', cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(out['total'], 2 * 5)
+        self.assertTrue(all(r['周'] in ('2026W47', '2026W48') and r['品牌'] == 'HUAWEI' for r in out['rows']))
+        status, data, _ = self.req('GET', f'/api/tables/{qp}/export?format=csv&filtered=1&weekFrom=2026W48&{brand}=SAMSUNG',
+                                   cookie=cookie, raw=True)
+        self.assertEqual(status, 200)
+        rows = list(csv.DictReader(io.StringIO(data.decode('utf-8-sig'))))
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(r['周'] == '2026W48' and r['品牌'] == 'SAMSUNG' for r in rows))
+        status, data, _ = self.req('GET', f'/api/tables/{qp}/export?format=csv&{brand}=SAMSUNG', cookie=cookie, raw=True)
+        self.assertEqual(len(list(csv.DictReader(io.StringIO(data.decode('utf-8-sig'))))), 27)  # 不带 filtered = 整表
+
+    def test_dry_run_echo_returns_parsed_rows(self):
+        cookie = self.login()
+        qp = urllib.parse.quote('价格主表')
+        _, data, _ = self.req('GET', f'/api/tables/{qp}/export?format=csv', cookie=cookie, raw=True)
+        status, out, _ = self.req('POST', f'/api/tables/{qp}/import?dryRun=1&echo=1', data, cookie=cookie,
+                                  headers={'Content-Type': 'application/octet-stream'})
+        self.assertEqual(status, 200)
+        self.assertEqual(out['parsedRows'], [])  # 原样导回：没有非「未变」行
+        self.assertIn('新增型号', out['columns'])
+        lines = data.decode('utf-8-sig').splitlines()
+        cols = next(csv.reader([lines[0]]))
+        first = next(csv.reader([lines[1]]))
+        first[cols.index('型号')] = 'pura80'
+        edited = '\ufeff' + '\r\n'.join([lines[0], ','.join(first)] + lines[2:])
+        status, out, _ = self.req('POST', f'/api/tables/{qp}/import?dryRun=1&echo=1', edited.encode('utf-8'), cookie=cookie,
+                                  headers={'Content-Type': 'application/octet-stream'})
+        self.assertEqual([x['line'] for x in out['parsedRows']], [2])
+        self.assertEqual(out['parsedRows'][0]['row']['型号'], 'pura80')
+        status, out, _ = self.req('POST', f'/api/tables/{qp}/import?dryRun=1', data, cookie=cookie,
+                                  headers={'Content-Type': 'application/octet-stream'})
+        self.assertNotIn('parsedRows', out)
 
 
 if __name__ == '__main__':

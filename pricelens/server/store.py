@@ -93,11 +93,16 @@ class Store:
         return [{'name': t, 'prefix': s['prefix'], 'columns': self.columns.get(t) or s['columns'], 'key': s['key'],
                  'required': s['required'], 'rows': len(self.tables.get(t, []))} for t, s in TABLES.items()]
 
-    def query(self, table, filters=None, q='', sort=None, desc=False, offset=0, limit=100):
+    def query(self, table, filters=None, q='', sort=None, desc=False, offset=0, limit=100, week_from=None, week_to=None):
+        """筛选（列 = 值，精确）+ 周区间（含两端，按「周」列字符串比较：2026W19 ≤ 周 ≤ 2026W48）
+        + 全文（任一列包含，大小写不敏感）+ 排序 + 分页。limit=None = 全部（筛选导出用）。"""
         rows = self.tables[table]
         filters = {k: v for k, v in (filters or {}).items() if k in self.columns[table]}
         if filters:
             rows = [r for r in rows if all((r.get(k) or '') == v for k, v in filters.items())]
+        if (week_from or week_to) and '周' in self.columns[table]:
+            lo, hi = week_from or '', week_to or '\uffff'
+            rows = [r for r in rows if lo <= (r.get('周') or '') <= hi]
         if q:
             needle = q.lower()
             rows = [r for r in rows if any(needle in (v or '').lower() for v in r.values())]
@@ -108,7 +113,8 @@ class Store:
                 return (0, n, '') if n is not None else (1, 0, v)
             rows = sorted(rows, key=sk, reverse=desc)
         total = len(rows)
-        return {'total': total, 'rows': rows[offset:offset + limit], 'columns': self.columns[table]}
+        page = rows[offset:] if limit is None else rows[offset:offset + limit]
+        return {'total': total, 'rows': page, 'columns': self.columns[table]}
 
     # ---------------- 校验 ----------------
 
@@ -217,8 +223,8 @@ class Store:
         cols = list(self.columns[table])
         return cols + EXTRA_PRICE_COLS if table == '价格主表' else cols
 
-    def export_rows(self, table):
-        return self.template_columns(table), self.tables[table]
+    def export_rows(self, table, rows=None):
+        return self.template_columns(table), self.tables[table] if rows is None else rows
 
     def parse_upload(self, table, data):
         """上传文件字节 → [(line, row)]。按魔数判断 xlsx / csv。缺必填列 → ValueError。"""

@@ -1,0 +1,70 @@
+// ============================================================
+// 管理台级联选项（B2 对标表 / B3 价格明细共用）：品牌 → 型号 → 配置。
+// 来源 = 数据包（产品树打包结果 dimProduct + 事实行），限定「该国有价格」的组合——
+// 与服务器对标表校验同一口径（国家 + 品牌 + 型号 + 配置1 + 配置2 在主表有价格行）。
+// ============================================================
+import { dimProduct, factPriceWeekly } from '../../data';
+import { configKeyOf } from './productTreeModel';
+
+export interface CascadeOption {
+  value: string;
+  label: string;
+  children?: CascadeOption[];
+}
+
+/** 配置选项值：配置1 与配置2 用 \u001f 连接（对标表只有 配置1–2 参与匹配） */
+export const CFG_SEP = '\u001f';
+export const encodeCfg = (c1: string, c2: string): string => `${c1}${CFG_SEP}${c2}`;
+export const decodeCfg = (v: string): [string, string] => {
+  const [a = '', b = ''] = v.split(CFG_SEP);
+  return [a, b];
+};
+export const cfgLabel = (c1: string, c2: string): string => configKeyOf([c1, c2]) || '（无配置）';
+
+const cache = new Map<string, CascadeOption[]>();
+let cacheLen = -1;
+
+/** 某国有价格的 品牌 → 型号 → 配置 选项（country = '' 时全部国家） */
+export function productOptionsFor(country: string): CascadeOption[] {
+  if (cacheLen !== factPriceWeekly.length) {
+    cache.clear();
+    cacheLen = factPriceWeekly.length;
+  }
+  const hit = cache.get(country);
+  if (hit) return hit;
+  const productBy = new Map(dimProduct.map((p) => [p.sku_id, p]));
+  const tree = new Map<string, Map<string, Map<string, string>>>();
+  for (const f of factPriceWeekly) {
+    if (country && f.country_code !== country) continue;
+    if (f.price_local == null) continue;
+    const p = productBy.get(f.sku_id);
+    if (!p) continue;
+    let models = tree.get(p.brand);
+    if (!models) tree.set(p.brand, (models = new Map()));
+    let cfgs = models.get(p.model_name);
+    if (!cfgs) models.set(p.model_name, (cfgs = new Map()));
+    const v = encodeCfg(p.cat1 ?? '', p.cat2 ?? '');
+    if (!cfgs.has(v)) cfgs.set(v, cfgLabel(p.cat1 ?? '', p.cat2 ?? ''));
+  }
+  const byName = (a: CascadeOption, b: CascadeOption): number => a.label.localeCompare(b.label, 'en', { numeric: true });
+  const out = [...tree.entries()]
+    .map(([brand, models]) => ({
+      value: brand,
+      label: brand,
+      children: [...models.entries()]
+        .map(([model, cfgs]) => ({
+          value: model,
+          label: model,
+          children: [...cfgs.entries()].map(([value, label]) => ({ value, label })).sort(byName),
+        }))
+        .sort(byName),
+    }))
+    .sort(byName);
+  cache.set(country, out);
+  return out;
+}
+
+/** 某国有价格的平台（大促表关联平台选项） */
+export function platformsOf(country: string, channels: { country_code: string; platform: string }[]): string[] {
+  return [...new Set(channels.filter((c) => !country || c.country_code === country).map((c) => c.platform))].sort();
+}

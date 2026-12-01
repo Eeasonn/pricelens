@@ -20,6 +20,13 @@
 
 let serviceModeDetected: boolean | null = null;
 let watcherStarted = false;
+/** 看门狗当前基线（已装载包的 generatedAt）。管理台保存后在页内重取并应用新包时，经
+ *  setWatchedPackBaseline 同步基线——否则下一拍会把「自己刚应用的新包」当成外部变更而整页刷新。 */
+let watchedGen: string | null = null;
+
+export function setWatchedPackBaseline(generatedAt: string | null): void {
+  watchedGen = generatedAt;
+}
 
 const fetchWithTimeout = async (url: string, ms: number, init?: RequestInit): Promise<Response> => {
   const controller = new AbortController();
@@ -220,9 +227,9 @@ export function watchServerPack(
 ): void {
   if (typeof window === 'undefined' || watcherStarted) return;
   watcherStarted = true;
-  let lastGen: string | null = baselineGeneratedAt ?? null;
+  watchedGen = baselineGeneratedAt ?? null;
   let awaiting = opts.awaitingPack === true;
-  if (!awaiting && lastGen != null) clearAwaitReloads(); // 本会话已装载服务器包：自动刷新计数归零
+  if (!awaiting && watchedGen != null) clearAwaitReloads(); // 本会话已装载服务器包：自动刷新计数归零
   const refresh = (message: string, counted: boolean): void => {
     // 浮层打开中不强制 reload（销毁进行中的预览/编辑）→ 横幅协商；
     // counted = 这一类刷新有次数上限，超限同样改横幅
@@ -246,17 +253,17 @@ export function watchServerPack(
       if (awaiting) {
         // 启动未取到服务器包 → 现在就绪了：刷新一次载入，再把这一拍记成基线
         awaiting = false;
-        lastGen = info.meta?.generatedAt ?? null;
+        watchedGen = info.meta?.generatedAt ?? null;
         refresh('服务器数据包已就绪，刷新后载入', true);
         return;
       }
       const gen = info.meta?.generatedAt ?? '';
       if (!gen) return;
-      if (lastGen == null) {
-        lastGen = gen; // 未传基线（兜底）：首拍建立基线
+      if (watchedGen == null) {
+        watchedGen = gen; // 未传基线（兜底）：首拍建立基线
         return;
       }
-      if (gen !== lastGen) refresh('服务器数据已更新（data/ 文件变更已重新派生）', false);
+      if (gen !== watchedGen) refresh('服务器数据已更新（data/ 文件变更已重新派生）', false);
     } catch {
       // 服务器暂不可达：静默，下拍再试
     }
