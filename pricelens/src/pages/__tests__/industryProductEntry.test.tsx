@@ -1,7 +1,8 @@
 // 「产业与产品」统一入口交互回归：真实 <App /> 组装 + 真实数据 + localStorage 持久化断言。
 // echarts 在 jsdom 无 canvas，仅 mock 图表模块，验证状态流转与 DOM 语义，不验证像素。
 // 当前契约：产品组是同构产品集合；整行进入持久整组多选；药丸独立编辑配置与颜色；
-// 按档位建组并列全部品牌；品牌投影按成员重分类并写回正确源组；应用、新建与组级删除均无撤销。
+// 按档位建组并列全部品牌；品牌投影按成员重分类并写回正确源组；应用、新建与组级删除都可撤销
+// （2026-12-01 Kimi #2，此前定版为「均无撤销」）。
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -515,15 +516,19 @@ describe('整组多选与批量起步', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认添加 1 个产品组' }));
     await waitFor(() => expect(persisted().mains).toHaveLength(before.length + 1));
     expect(persisted().mains[persisted().mains.length - 1].main?.modelId).toBe(second.targetModel.modelId);
-    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+    // Kimi #2：添加也可撤销——撤销后回到添加前
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    await waitFor(() => expect(persisted().mains).toEqual(before));
+    expect(screen.queryByTestId('mains-undo')).toBeNull();
   });
 
-  itApp('清空选择后没有下方选择产品卡，可直接单选主品并添加一组且无撤销', async () => {
+  itApp('清空选择后没有下方选择产品卡，可直接单选主品并添加一组；清空与添加都可撤销', async () => {
     render(<App />);
     await openEntry();
     fireEvent.click(screen.getByRole('button', { name: '清空选择' }));
     fireEvent.click(await screen.findByRole('button', { name: /^清\s*空$/ }));
     await waitFor(() => expect(persisted().mains).toHaveLength(0));
+    expect(screen.getByTestId('mains-undo').textContent).toContain('已清空全部产品组');
     expect(screen.queryByRole('button', { name: '选择产品' })).toBeNull();
     expect(screen.queryByTestId('compare-card-list')).toBeNull();
     const emptyAdd = within(screen.getByTestId('slot-add-empty')).getByRole('button', { name: '添加产品组' }) as HTMLButtonElement;
@@ -541,12 +546,14 @@ describe('整组多选与批量起步', () => {
     await waitFor(() => expect(persisted().mains).toHaveLength(1));
     expect(persisted().mains[0].main?.modelId).toBe(candidates[1].getAttribute('data-model'));
     expect(persisted().mains[0].compares.length).toBeGreaterThan(0);
-    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+    expect(screen.getByTestId('mains-undo').textContent).toContain('已添加 1 个产品组');
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    await waitFor(() => expect(persisted().mains).toHaveLength(0));
   });
 });
 
 describe('按档位匹配', () => {
-  itApp('从当前产品组进入，应用后返回统一产品卡且没有撤销', async () => {
+  itApp('从当前产品组进入，应用后返回统一产品卡；应用可撤销', async () => {
     render(<App />);
     await addMainGroup();
     const before = persisted().mains;
@@ -560,8 +567,7 @@ describe('按档位匹配', () => {
     expect(screen.queryByTestId('picker-select-mode')).toBeNull();
     fireEvent.click(within(board).getByRole('button', { name: '选最近 2 个品牌' }));
     fireEvent.click(within(board).getByRole('button', { name: '应用产品组' }));
-    expect(screen.queryByTestId('tier-undo')).toBeNull();
-    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+    expect(screen.getByTestId('mains-undo').textContent).toContain('已更新产品组'); // Kimi #2：应用可撤销
     expect(screen.getAllByTestId('slot-group-editor')).toHaveLength(2);
     expect(persisted().mains).toHaveLength(before.length);
     expect(persisted().mains[0]).toEqual(before[0]);
@@ -960,7 +966,7 @@ describe('A2 图位化筛选', () => {
     expect(trigger).toBeTruthy();
   });
 
-  itApp('产品名称固定独占一行且降为 13px，配置与颜色在下一行保持可编辑', async () => {
+  itApp('产品名称固定独占一行且降为 12px（Kimi #5 再小一档），配置与颜色在下一行保持可编辑', async () => {
     render(<App />);
     await openEntry();
     const row = screen.getAllByTestId('product-group-row')[0] as HTMLElement;
@@ -968,7 +974,7 @@ describe('A2 图位化筛选', () => {
     const name = within(row).getByText(modelNameOf(modelId)) as HTMLElement;
     expect(name.style.textOverflow).not.toBe('ellipsis');
     const trigger = within(row).getByTestId('product-group-select-trigger') as HTMLElement;
-    expect(trigger.style.fontSize).toBe('13px');
+    expect(trigger.style.fontSize).toBe('12px');
     expect(trigger.style.flexBasis).toBe('100%');
     expect(row.style.rowGap).toBe('8px');
     // 单 SKU 配置：版本胶囊不出现（有次要配置变体时才出现，见 colorLabelOf）
@@ -989,7 +995,7 @@ describe('A2 图位化筛选', () => {
     expect(persisted().mains.map((card) => card.id)).toEqual(before);
   });
 
-  itApp('删除当前组直接生效并关闭选择器，不出现撤销；品牌投影不直接删源组', async () => {
+  itApp('删除当前组直接生效并关闭选择器，可撤销；品牌投影不直接删源组', async () => {
     render(<App />);
     const targetModelId = await addMainGroup();
     const before = persisted().mains;
@@ -1002,9 +1008,13 @@ describe('A2 图位化筛选', () => {
     const confirmDelete = await screen.findByText('删 除');
     fireEvent.click(confirmDelete.closest('button')!);
     await waitFor(() => expect(persisted().mains).toHaveLength(before.length - 1));
-    expect(screen.queryByTestId('slot-delete-undo')).toBeNull();
-    expect(screen.queryByRole('button', { name: '撤销删除产品组' })).toBeNull();
     expect(screen.queryByTestId('tier-board')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    await waitFor(() => expect(persisted().mains).toEqual(before));
+    // 撤销后再删一次，供下面的品牌投影断言
+    fireEvent.click(within(strip).getByRole('button', { name: deleteName }));
+    fireEvent.click((await screen.findByText('删 除')).closest('button')!);
+    await waitFor(() => expect(persisted().mains).toHaveLength(before.length - 1));
     clickSegmented(within(strip).getByTestId('slot-basis-switch'), '品牌');
     await screen.findByTestId('columns-view');
     expect(within(strip).queryByRole('button', { name: /^删除该组/ })).toBeNull();
@@ -1021,7 +1031,7 @@ describe('A2 图位化筛选', () => {
     await waitFor(() => expect(persisted().mains).toHaveLength(0));
     expect(screen.queryByTestId('tier-board')).toBeNull();
     expect(screen.queryByTestId('inline-cascade')).toBeNull();
-    expect(screen.queryByTestId('slot-delete-undo')).toBeNull();
+    expect(screen.getByTestId('mains-undo')).toBeTruthy();
     expect(within(screen.getByTestId('slot-add-empty')).getByRole('button', { name: '添加产品组' })).toBeTruthy();
   });
 });

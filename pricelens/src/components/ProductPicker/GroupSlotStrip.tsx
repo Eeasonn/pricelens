@@ -12,6 +12,7 @@ import { columnsOf } from '../../chart/PriceTrend/columnsModel';
 import { useSlotUi } from './slotUi';
 import { useSlotNavigation } from './useSlotNavigation';
 import SlotNavButtons from './SlotNavButtons';
+import { recordMainsChange } from './mainsUndo';
 
 interface SlotView {
   id: string;
@@ -212,6 +213,7 @@ export default function GroupSlotStrip({ action, leading, onOpenGroup, onDeleteG
                         cancelButtonProps={{ size: 'small' }}
                         onConfirm={() => {
                           const groupId = slot.group!.id;
+                          recordMainsChange(`已删除产品组 ${slot.label}`, state.mains);
                           actions.setMains(state.mains.filter((group) => group.id !== groupId));
                           onDeleteGroup?.(groupId);
                         }}

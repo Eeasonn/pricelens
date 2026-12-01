@@ -37,6 +37,7 @@ import {
 import { selKey, withGroupSelections } from '../../state/mainSelection';
 import { useSlotNavigation } from './useSlotNavigation';
 import SlotNavButtons from './SlotNavButtons';
+import { recordMainsChange } from './mainsUndo';
 
 const NUM: CSSProperties = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' };
 const GHOST_BTN: CSSProperties = {
@@ -342,6 +343,7 @@ export default function TierBoardPicker({ onApplied, groupId, mode = 'append', t
     const previous = state.mains;
     if (mode === 'create') {
       if (!preview.length) return;
+      recordMainsChange('已添加 1 个产品组', previous);
       actions.setMains(appendBoardDraftToMains(previous, columns, createDraft, industry));
       onApplied();
       return;
@@ -358,6 +360,7 @@ export default function TierBoardPicker({ onApplied, groupId, mode = 'append', t
     const offBoardSource = syncAppendDraft?.selections ?? [currentGroup.main, ...currentGroup.compares].filter((sel): sel is ProductSelection => sel != null);
     const offBoard = offBoardSource.filter((sel) => !known.has(selKey(sel)));
     const finalSelections = [...new Map([...selections, ...offBoard].map((sel) => [selKey(sel), sel] as const)).values()];
+    recordMainsChange('已更新产品组', previous);
     actions.setMains(previous.map((item) => item.id === currentGroup.id
       ? withGroupSelections({ ...item, main: null }, finalSelections, countryCode)
       : item));
@@ -458,7 +461,7 @@ export default function TierBoardPicker({ onApplied, groupId, mode = 'append', t
         </span>
         <span
           title={model.name}
-          style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13, color: shown.usd == null ? color.mute : color.ink }}
+          style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, color: shown.usd == null ? color.mute : color.ink }}
         >
           {model.name}
         </span>
@@ -582,7 +585,7 @@ export default function TierBoardPicker({ onApplied, groupId, mode = 'append', t
                   variant="borderless"
                 />
               ) : (
-                <span style={{ fontSize: 13, fontWeight: 600, color: color.ink }}>{brandLabelOf(col.brand)}</span>
+                <span style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>{brandLabelOf(col.brand)}</span>
               )}
               {col.anchor && <span style={{ marginLeft: 'auto', fontSize: 12, color: color.body }}>{mode === 'create' ? '主关注品 · 单选' : '主关注品'}</span>}
             </div>

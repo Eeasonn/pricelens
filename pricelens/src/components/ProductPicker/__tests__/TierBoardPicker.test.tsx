@@ -167,7 +167,7 @@ describe('推荐与单组建组', () => {
     for (const band of within(board).getAllByTestId('tier-board-band')) expect(band.textContent).toBe('');
   });
 
-  it('快捷选择默认只追加两个竞品品牌，每品牌一款且应用后没有撤销', async () => {
+  it('快捷选择默认只追加两个竞品品牌，每品牌一款；应用记一步可撤销', async () => {
     renderBoard();
     const before = currentState!.mains;
     const board = screen.getByTestId('tier-board');
@@ -180,8 +180,7 @@ describe('推荐与单组建组', () => {
     expect(added).toHaveLength(2);
     expect(new Set(added.map((row) => brandOfModel(row.getAttribute('data-model')!))).size).toBe(2);
     fireEvent.click(await screen.findByRole('button', { name: '应用产品组' }));
-    expect(screen.queryByTestId('tier-undo')).toBeNull();
-    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+    expect(screen.getByTestId('mains-undo').textContent).toContain('已更新产品组');
     expect(currentState!.mains).toHaveLength(before.length);
     expect(currentState!.mains[0].main).toEqual(before[0].main);
     expect(currentState!.mains[0].auto).toBe(before[0].auto);
@@ -189,6 +188,9 @@ describe('推荐与单组建组', () => {
     for (const previous of before[0].compares) {
       expect(currentState!.mains[0].compares.some((item) => selKey(item) === selKey(previous))).toBe(true);
     }
+    // Kimi #2：应用可撤销
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    await waitFor(() => expect(currentState!.mains).toEqual(before));
   });
 
   it('需要全量时可从次级菜单明确选择全部品牌', async () => {
@@ -274,7 +276,7 @@ describe('推荐与单组建组', () => {
     expect(columns.filter((column) => column.getAttribute('data-anchor') === 'true')).toHaveLength(1);
   });
 
-  it('新建再次选择主品会替换前一个，只确认一组且没有多组预览或撤销', async () => {
+  it('新建再次选择主品会替换前一个，只确认一组且没有多组预览；新建可撤销（Kimi #2）', async () => {
     renderPanel();
     const before = currentState!.mains;
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
@@ -293,8 +295,9 @@ describe('推荐与单组建组', () => {
     expect(currentState!.mains).toHaveLength(before.length + 1);
     expect(currentState!.mains[currentState!.mains.length - 1].main?.modelId).toBe(candidates[1].getAttribute('data-model'));
     expect(currentState!.mains[currentState!.mains.length - 1].compares).toHaveLength(2);
-    expect(screen.queryByTestId('tier-undo')).toBeNull();
-    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+    expect(screen.getByTestId('mains-undo').textContent).toContain('已添加 1 个产品组');
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    expect(currentState!.mains).toHaveLength(before.length);
   });
 
   it('批量建组可切换任意品牌，展示全量产品并以非华为产品成组', async () => {
@@ -319,8 +322,7 @@ describe('推荐与单组建组', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认添加 1 个产品组' }));
     expect(currentState!.mains).toHaveLength(before.length + 1);
     expect(brandOfModel(currentState!.mains[currentState!.mains.length - 1].main!.modelId)).toBe('SAMSUNG');
-    expect(screen.queryByTestId('tier-undo')).toBeNull();
-    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+    expect(screen.getByTestId('mains-undo')).toBeTruthy();
   });
 
 });

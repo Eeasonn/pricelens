@@ -340,8 +340,9 @@ export function RowText({
         display: 'inline-flex',
         minWidth: 0,
         maxWidth: full ? 'none' : strong ? 240 : 170,
-        fontSize: strong ? 14 : 12,
-        fontWeight: strong ? 700 : 500,
+        // Kimi #5（2026-12-01）：产品名 14/700 → 13/500，品牌 12 不变（筛选器整体比图表弱一级）
+        fontSize: strong ? 13 : 12,
+        fontWeight: strong ? 500 : 400,
         color: strong ? color.ink : color.body,
         whiteSpace: full ? 'normal' : 'nowrap',
         overflowWrap: full ? 'anywhere' : undefined,

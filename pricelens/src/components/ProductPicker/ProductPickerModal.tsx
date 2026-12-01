@@ -76,6 +76,7 @@ import TierBoardPicker from './TierBoardPicker';
 import type { BoardDraft } from './tierBoard';
 import GroupSlotStrip from './GroupSlotStrip';
 import { useSlotUi } from './slotUi';
+import { MainsUndoBar, recordMainsChange } from './mainsUndo';
 import { color, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import {
   EMPTY_MAIN_LABEL,
@@ -381,6 +382,7 @@ function LevelSwitchPopover({
       return;
     }
     const created = withAutoOn({ id: newCardId(), main: sel, compares: [] });
+    recordMainsChange(`已添加产品组 ${modelNameOf(sel.modelId)}`, mains);
     actions.setMains([...mains, created]);
     setActiveId(created.id);
     setOpen(false);
@@ -516,6 +518,7 @@ function LevelSwitchPopover({
       message.info('已在看板中');
       return;
     }
+    recordMainsChange(`已添加 ${cards.length} 个产品组`, mains);
     actions.setMains([...mains, ...cards]);
     setActiveId(cards[0].id);
     setOpen(false);
@@ -936,7 +939,7 @@ function ProductGroupRow({ card, sel, onOpen }: { card: MainProduct; sel: Produc
         aria-label={`编辑产品组：${fullName}`}
         title="点击编辑整个产品组"
         onClick={(event) => { event.stopPropagation(); onOpen(); }}
-        style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', flex: '1 0 100%', gap: 6, minWidth: 0, minHeight: 24, padding: 0, border: 'none', background: 'transparent', color: color.ink, font: 'inherit', fontSize: 13, textAlign: 'left', cursor: 'pointer' }}
+        style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', flex: '1 0 100%', gap: 6, minWidth: 0, minHeight: 24, padding: 0, border: 'none', background: 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
       >
         <BrandDot brand={brand} />
         <RowText full title={brandLabelOf(brand)}>{brandLabelOf(brand)}</RowText>
@@ -966,7 +969,10 @@ function ProductGroupRow({ card, sel, onOpen }: { card: MainProduct; sel: Produc
         <DeleteX
           label={`移除产品 ${fullName}`}
           size={10}
-          onClick={() => writeSelections(currentSelections().filter((item) => item !== sel))}
+          onClick={() => {
+            recordMainsChange(`已移除 ${modelNameOf(sel.modelId)}`, state.mains);
+            writeSelections(currentSelections().filter((item) => item !== sel));
+          }}
         />
       </span>
     </div>
@@ -1405,6 +1411,7 @@ export function PickerPanel({ showFooterAddMain = true, showSlots = false, onSel
                         type="button"
                         onClick={() => {
                           const previous = state.mains;
+                          recordMainsChange('已更新产品组', previous);
                           actions.setMains(previous.map((item) => item.id === selectorCard.id ? withGroupSelections(item, groupDraft, state.countryCode) : item));
                           updateSelectorMode(null);
                         }}
@@ -1450,6 +1457,7 @@ export function PickerPanel({ showFooterAddMain = true, showSlots = false, onSel
           )}
         </section>
       )}
+      <MainsUndoBar />
       <div hidden={!!selectorMode}>
         <ComparePanelBody showFooterAddMain={showFooterAddMain} onOpenSelector={openSelector} onCreateGroup={openCreateSelector} />
       </div>
@@ -1645,6 +1653,7 @@ function ComparePanelBody({ showFooterAddMain, onOpenSelector, onCreateGroup }: 
   const appendCombo = (c: StoredCombo): void => {
     const { fresh, merges } = planAppend(mains, c);
     const usable = sanitizeFresh(fresh);
+    if (usable.length || merges.length) recordMainsChange(`已加入模板「${c.label}」`, mains);
     if (usable.length) actions.setMains([...mains, ...usable]);
     for (const m of merges) {
       const existing = mains.find((x) => x.id === m.cardId);
@@ -1961,7 +1970,10 @@ function ComparePanelBody({ showFooterAddMain, onOpenSelector, onCreateGroup }: 
               cancelText="取消"
               okButtonProps={{ danger: true, size: 'small' }}
               cancelButtonProps={{ size: 'small' }}
-              onConfirm={() => actions.setMains([])}
+              onConfirm={() => {
+                recordMainsChange('已清空全部产品组', mains);
+                actions.setMains([]);
+              }}
             >
               <span style={{ display: 'inline-flex' }}>
                 <button
@@ -2059,7 +2071,10 @@ function ComparePanelBody({ showFooterAddMain, onOpenSelector, onCreateGroup }: 
                     cancelText="取消"
                     okButtonProps={{ danger: true, size: 'small' }}
                     cancelButtonProps={{ size: 'small' }}
-                    onConfirm={() => actions.setMains(mains.filter((c) => c.id !== card.id))}
+                    onConfirm={() => {
+                      recordMainsChange(`已删除产品组 ${card.main ? modelNameOf(card.main.modelId) : ''}`.trim(), mains);
+                      actions.setMains(mains.filter((c) => c.id !== card.id));
+                    }}
                   >
                     <span style={{ display: 'inline-flex' }}>
                       <GroupDeleteX label={card.main ? `删除该组 ${modelNameOf(card.main.modelId)}` : '删除该组'} />

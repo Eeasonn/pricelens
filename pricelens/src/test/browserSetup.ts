@@ -1,5 +1,6 @@
 import { beforeEach } from 'vitest';
 import { startAuthSession } from '../auth/session';
+import { clearMainsUndo } from '../components/ProductPicker/mainsUndoStore';
 
 // jsdom does not implement layout observers or element scrolling. Real viewport
 // anchoring is verified in Chromium; component tests still exercise the runtime.
@@ -12,6 +13,7 @@ beforeEach(() => {
   // 存储与内存副本，内存副本不随清空丢失。登录门自身的用例在 beforeEach 里先
   // clearAuthSession() 再断言未登录态。
   startAuthSession();
+  clearMainsUndo(); // 选品撤销条是模块级单例：每个用例从「无可撤销」开始
   if (typeof globalThis.ResizeObserver === 'undefined') {
     globalThis.ResizeObserver = class implements ResizeObserver {
       observe() {}

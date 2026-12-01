@@ -277,7 +277,7 @@ function Column({ items, width, last, open, fillFlex, height, header, rowHeight,
               display: 'flex',
               alignItems: 'center',
               gap: 4,
-              fontSize: compact ? 13 : fontSize.bodySm,
+              fontSize: compact ? fontSize.caption : fontSize.bodySm, // Kimi #5：选品器（compact）13 → 12
               color: item.locked ? color.hairlineStrong : color.ink,
               whiteSpace: 'nowrap',
               overflow: noClip ? 'visible' : 'hidden',
