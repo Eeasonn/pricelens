@@ -113,6 +113,14 @@ export default function ProductCascade({
     return c ? (currency === 'usd' ? c.latestUsd : c.latestLocal) : null;
   };
 
+  /** 型号列排序（2026-12-01 晚 Eason：价格要倒序）：价格 = 入门现价从高到低（无价殿后）；名称 = 自然倒序 */
+  const sortedModels = useMemo<ModelNode[]>(() => {
+    const models = series?.models ?? [];
+    if (sort === 'name') return sortModelNodes(models, 'name', currency);
+    const priceOf = (m: ModelNode): number => modelEntryInfo(m, currency).price ?? Number.NEGATIVE_INFINITY;
+    return [...models].sort((a, b) => priceOf(b) - priceOf(a) || a.label.localeCompare(b.label, undefined, { numeric: true }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [series, sort, currency]);
   const columns: CascadeColumnSpec[] = useMemo(() => {
     if (!brand || !series) return [];
     const head = (text: string): ReactNode => <span className="tnum" style={{ fontSize: 11, color: color.mute }}>{text}</span>;
@@ -145,7 +153,7 @@ export default function ProductCascade({
         trailing: <><VersionTag node={r} /><Price value={priceOf(r)} currency={currency} /></>,
       };
     };
-    const modelItems: CascadeRowItem[] = sortModelNodes(series?.models ?? [], sort, currency).map((m) => {
+    const modelItems: CascadeRowItem[] = sortedModels.map((m) => {
       const usable = usableRomrams(m.romrams);
       const direct = usable.length === 1 && usable[0].romram === '—' ? usable[0] : null;
       if (direct) {
@@ -176,11 +184,11 @@ export default function ProductCascade({
     return [
       { items: brandItems, header: head(`品牌 ${tree.length}`), emptyText: '没有匹配的品牌' },
       { items: seriesItems, header: head(`系列 ${brand.series.length}`), emptyText: '没有匹配的系列' },
-      { items: modelItems, header: head(`型号 ${series.models.length}${sort === 'price' ? ' · 价格由低到高' : ''}`), emptyText: model ? '该型号暂无可选配置' : '没有匹配的型号' },
+      { items: modelItems, header: head(`型号 ${series.models.length}`), emptyText: model ? '该型号暂无可选配置' : '没有匹配的型号' },
       ...(degenerate ? [] : [{ items: configItems, header: head(`配置 ${model ? usableRomrams(model.romrams).length : 0}`), emptyText: '该型号暂无可选配置' }]),
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tree, brand, series, model, sort, currency, picked, onToggle, degenerate]);
+  }, [tree, brand, series, model, sortedModels, currency, picked, onToggle, degenerate]);
 
   const template = degenerate
     ? `${G.casBrandW}px ${G.casSeriesW}px minmax(0, 1fr)`

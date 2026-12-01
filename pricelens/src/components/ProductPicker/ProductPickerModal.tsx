@@ -2,8 +2,8 @@
 // 「产业与产品」选品浮窗（2026-12-01 按 Figma 方案 A v3 重做，设计交付包
 // ~/lpl-sandbox/figma-return-20261201/handoff/）：
 // · 浮窗宽 800、锚在触发器下方 +4、无遮罩、点外面关闭；圆角 12、L5 阴影、左右内边距 16（内容 768）
-// · 两态：列表态（产品组卡全宽、每页 3 组、翻页在顶行）⇄ 编辑态（六条定高横带：
-//   顶行 48 / 编辑对象 40 / 工具行 44 / 来源说明 24 / 内容区 H / 间距 8 / 底栏 52）
+// · 两态：列表态（产品组卡全宽、每页 3 组、翻页在顶行）⇄ 编辑态（五条定高横带：
+//   顶行 48 / 编辑对象 40 / 工具行 44 / 内容区 H / 间距 8 / 底栏 52；来源说明行 2026-12-01 晚按 Eason 删除）
 // · 按档位（TierBoard）与按产品（ProductCascade）渲染在同一个内容区容器里，内容区顶边恒为
 //   面板顶 + 156，切模式、搜索、勾选都不移动任何横带；推荐浮框（RecommendPopover）是面板级浮层
 // · 编辑草稿 = { main, comps, src }（recommend.ts）；应用时经 cardFromDraft 写回产品卡
@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ConfigProvider, Input, Modal, Segmented, Select, Tooltip, message } from 'antd';
-import { CloseOutlined, InfoCircleOutlined, LeftOutlined, RightOutlined, SearchOutlined, ThunderboltFilled } from '@ant-design/icons';
+import { CloseOutlined, LeftOutlined, RightOutlined, SearchOutlined, ThunderboltFilled } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { INDUSTRY_LABELS, INDUSTRY_ORDER, industriesOfCountry } from '../../dataModel/scope';
 import { currentPricesByGroup } from '../../dataModel/tierPrice';
@@ -25,7 +25,7 @@ import type { ColumnsGroupBy, MainProduct, ProductSelection, ViewMode } from '..
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf, ownBrand } from '../ProductCascader/tree';
 import { filterBarTheme } from '../FilterBar';
-import { PANEL_Z, PICKER_EDGE, TIP_Z, captureFocusRestore, innerLayerOpen, useTreeData } from './pickerBits';
+import { PANEL_Z, PICKER_EDGE, captureFocusRestore, innerLayerOpen, useTreeData } from './pickerBits';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
 import { color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import { TEMPLATE_CAP, comboSignature, defaultTemplateName, readCombosOf, writeCombosOf, type StoredCombo } from './combos';
@@ -39,7 +39,7 @@ import GroupCardList, { GROUP_PAGE_SIZE } from './GroupCardList';
 import TierBoardView, { COMP_PAGE_SIZE } from './TierBoardView';
 import ProductCascade, { tierFilterOptions } from './ProductCascade';
 import RecommendPopover from './RecommendPopover';
-import { G, contentHeightOf, workspaceHeight } from './pickerGeometry';
+import { G, contentHeightOf } from './pickerGeometry';
 import {
   applyRecsToDraft,
   cardFromDraft,
@@ -325,8 +325,8 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   const recEntryRef = useRef<HTMLButtonElement>(null);
   const pages = Math.max(1, Math.ceil(mains.length / GROUP_PAGE_SIZE));
   const targetCard = target != null && target !== 'new' ? mains.find((c) => c.id === target) ?? null : null;
-  const targetIndex = targetCard ? mains.indexOf(targetCard) : -1;
-  const targetName = target === 'new' ? `产品组 ${mains.length + 1}` : `产品组 ${targetIndex + 1}`;
+  /** 组名 = 主关注品名称（2026-12-01 晚 Eason：不再写「产品组 N」）；新建 / 未选主品 = 「产品组」 */
+  const targetName = draft.main ? modelNameOf(draft.main.modelId) : '产品组';
   const count = draftCount(draft);
 
   // 换产业 / 换国 → 回列表（草稿随旧范围失效）
@@ -441,11 +441,11 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
     const next = cardFromDraft(card, draft, countryCode);
     if (!next) return;
     if (target === 'new') {
-      recordMainsChange(`已添加产品组 ${modelNameOf(draft.main.modelId)}`, mains);
+      recordMainsChange(`已添加 ${modelNameOf(draft.main.modelId)}`, mains);
       actions.setMains([...mains, next]);
       setPage(Math.floor(mains.length / GROUP_PAGE_SIZE));
     } else if (targetCard) {
-      recordMainsChange(`已更新产品组 ${modelNameOf(draft.main.modelId)}`, mains);
+      recordMainsChange(`已更新 ${modelNameOf(draft.main.modelId)}`, mains);
       actions.setMains(mains.map((c) => (c.id === targetCard.id ? next : c)));
       setTargetGroupId(next.id);
     }
@@ -536,7 +536,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
           <LeftOutlined aria-hidden style={{ fontSize: 12 }} /> 产品组
         </button>
         <span aria-hidden style={{ width: 1, height: 16, background: color.hairline, flexShrink: 0 }} />
-        <strong style={{ fontSize: 12, fontWeight: 600, color: color.ink, flexShrink: 0 }}>{target === 'new' ? '新建' : '编辑'} {targetName}</strong>
+        <strong data-testid="picker-title" style={{ fontSize: 12, fontWeight: 600, color: color.ink, flexShrink: 0 }}>{target === 'new' ? '新建产品组' : `编辑 ${targetName}`}</strong>
         <DraftChips draft={draft} onRemove={(sel) => { if (draft.main && selKey(draft.main) === selKey(sel)) toggleProduct(sel); else toggleComp(sel); }} />
       </div>
       {/* 工具行 */}
@@ -558,11 +558,6 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
           )}
         </div>
       </div>
-      {/* 来源说明 */}
-      <div data-testid="selector-source-note" style={{ height: G.noteH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.panelPadX}px`, color: color.mute, fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', flexShrink: 0 }}>
-        <InfoCircleOutlined aria-hidden style={{ fontSize: 12, flexShrink: 0 }} />
-        <span className="lpl-ellipsis">{mode === 'tier' ? '左列选 1 个主关注品，右侧同档位横向对比各品牌；选好主关注品后会提示推荐竞品' : '逐级找到任意品牌型号；首个勾选的产品成为主关注品，同样会提示推荐竞品'}</span>
-      </div>
       {/* 内容区：两种模式同高、同一容器 */}
       <div style={{ padding: `0 ${G.panelPadX}px`, marginBottom: G.contentGapB, position: 'relative', flexShrink: 0 }}>
         {mode === 'tier' ? (
@@ -582,6 +577,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
             onToggleComp={toggleComp}
             onSwapConfig={swapConfig}
             onMainBrandChange={(b) => { setMainBrand(b); setCompPage(0); }}
+            onCompPageChange={setCompPage}
             onClearSearch={() => setQ('')}
           />
         ) : (
@@ -649,4 +645,3 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   );
 }
 
-export { workspaceHeight };

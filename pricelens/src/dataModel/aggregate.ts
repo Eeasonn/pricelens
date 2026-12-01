@@ -165,11 +165,40 @@ function resolveGroup(g: SkuGroupQuery): ResolvedGroup | null {
 }
 
 // ---------------- 平台口径 ----------------
-/** 国家默认平台 = dim_region.default_platform（「国家主要电渠」首个；ingest 已按数据兜底）；维表缺失时回该国首个渠道平台 */
+let mostPricesCache: { key: string; by: Map<string, string | null> } | null = null;
+
+/** 某国「价格行数最多」的平台（2026-12-01 Eason：平台选择器默认选价格最多的平台）；该国无价格 = null。
+ *  事实表一遍扫描，按（国家 × 事实表长度）缓存；数据包置换后长度变化即重算。 */
+export function mostPricesPlatformOf(countryCode: string): string | null {
+  const key = String(factPriceWeekly.length);
+  if (!mostPricesCache || mostPricesCache.key !== key) mostPricesCache = { key, by: new Map() };
+  const cache = mostPricesCache.by;
+  if (cache.has(countryCode)) return cache.get(countryCode) ?? null;
+  const platformOf = new Map<string, string>();
+  for (const c of dimChannel) if (c.country_code === countryCode) platformOf.set(c.channel_id, c.platform);
+  const count = new Map<string, number>();
+  for (const row of factPriceWeekly) {
+    if (row.country_code !== countryCode || row.price_usd == null) continue;
+    const p = platformOf.get(row.channel_id);
+    if (p) count.set(p, (count.get(p) ?? 0) + 1);
+  }
+  let best: string | null = null;
+  let n = -1;
+  for (const [p, c] of count) {
+    if (c > n || (c === n && best != null && p < best)) {
+      best = p;
+      n = c;
+    }
+  }
+  cache.set(countryCode, best);
+  return best;
+}
+
+/** 国家默认平台 = dim_region.default_platform（「国家主要电渠」首个；ingest 已按数据兜底）；
+ *  维表缺失时 = 该国价格行数最多的平台（2026-12-01 Eason：「直接默认选中价格最多的平台」），再无 = null */
 export function defaultPlatformOf(countryCode: string): string | null {
   return dimRegion.find((r) => r.country_code === countryCode)?.default_platform
-    ?? dimChannel.find((c) => c.country_code === countryCode)?.platform
-    ?? null;
+    ?? mostPricesPlatformOf(countryCode);
 }
 
 /** 未选平台/店铺时的「平台锚点」= 国家默认平台（国家默认平台表；置空 = 价格行数最多的平台）。

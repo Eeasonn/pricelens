@@ -666,3 +666,7 @@ button.lpl-map-card:hover {
 @container (max-width: 52px) {
   .lpl-adaptive-chip .lpl-chip-text { display: none; }
 }
+/* 按档位竞品列的横向轨：细横向滚动条（触控板 / 横向滚轮可滚，翻页按钮平滑滚动两列） */
+.lpl-tier-scroll-h { scrollbar-width: thin; scrollbar-color: #d6d6d6 transparent; scroll-behavior: auto; }
+.lpl-tier-scroll-h::-webkit-scrollbar { height: 6px; }
+.lpl-tier-scroll-h::-webkit-scrollbar-thumb { background: #d6d6d6; border-radius: 3px; }

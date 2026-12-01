@@ -1,8 +1,8 @@
 // ============================================================
 // 推荐竞品浮框（2026-12-01 Figma 方案 A v3 F4-2 ~ F4-5 / F5-2）：
 // 面板级浮层——不参与布局、不挤动看板；宽 360，贴底栏右侧浮起（right 16 / bottom 48）。
-// 上段「对标矩阵」（数据管理配置）、下段「价格相近」（系统计算），预勾选，
-// 按「加入 N 款」才进草稿；「忽略」/ × 只收起。按档位与按产品两种筛选方式共用。
+// 上段「对标矩阵」、下段「价格相近」，预勾选，按「加入 N 款」才进草稿；「忽略」/ × 只收起。
+// 2026-12-01 晚 Eason：副标题、段头的来源标记与说明文字都去掉；价格与价差居右；整体变窄（360 → 320）。
 // ============================================================
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Checkbox, Select, Tooltip } from 'antd';
@@ -22,28 +22,6 @@ const NUM: CSSProperties = { fontFamily: font.family, fontVariantNumeric: 'tabul
 const ADMIN_BENCHMARK_HREF = '?p=config&s=benchmark';
 
 const pctText = (pct: number): string => `${pct >= 0 ? '+' : '−'}${(Math.abs(pct) * 100).toFixed(1)}%`;
-
-/** 来源标记（4px 圆角小矩形，与可点击的胶囊 chip 区分；文字承担语义） */
-export function SourceMark({ kind, tip, style }: { kind: 'benchmark' | 'price' | 'manual'; tip?: string; style?: CSSProperties }) {
-  const palette = {
-    benchmark: { border: color.hairlineStrong, ink: color.ink, label: '对标' },
-    price: { border: 'rgba(0, 112, 243, 0.35)', ink: selectSoftInk, label: '价格' },
-    manual: { border: color.hairline, ink: color.mute, label: '手动' },
-  }[kind];
-  const mark = (
-    <span
-      data-testid="row-source-mark"
-      data-source={kind}
-      style={{
-        display: 'inline-flex', alignItems: 'center', height: 16, padding: '0 5px', borderRadius: 4,
-        border: `1px solid ${palette.border}`, color: palette.ink, fontSize: 11, lineHeight: '14px', whiteSpace: 'nowrap', flexShrink: 0, ...style,
-      }}
-    >
-      {palette.label}
-    </span>
-  );
-  return tip ? <Tooltip title={tip} mouseEnterDelay={0.3}>{mark}</Tooltip> : mark;
-}
 
 export default function RecommendPopover({
   draft, recs, tol, onTol, removed, mainUsd, currency, industry, countryCode, onApply, onClose, isAdmin,
@@ -109,7 +87,7 @@ export default function RecommendPopover({
         <BrandDot brand={price?.brand ?? ''} size={6} />
         <span style={{ fontSize: 11, color: color.mute, flexShrink: 0 }}>{brandLabelOf(price?.brand ?? '')}</span>
         <Tooltip title={`${brandLabelOf(price?.brand ?? '')} ${modelNameOf(sel.modelId)} ${configTextOf(sel.romram)}`} mouseEnterDelay={0.5}>
-          <span className="lpl-ellipsis" data-testid="recommend-name" data-full-name={modelNameOf(sel.modelId)} style={{ fontSize: 12, minWidth: 0 }}>{displayNameOf(modelNameOf(sel.modelId), siblingsOf(sel))}</span>
+          <span className="lpl-ellipsis" data-testid="recommend-name" data-full-name={modelNameOf(sel.modelId)} style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12 }}>{displayNameOf(modelNameOf(sel.modelId), siblingsOf(sel))}</span>
         </Tooltip>
         <span className="tnum" style={{ ...NUM, width: 44, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: color.mute }}>
           {price ? formatPrice(Math.round(price.usd), currency) : formatPrice(Math.round(byGroup.get(key)?.price.usd ?? 0) || null, currency)}
@@ -139,9 +117,6 @@ export default function RecommendPopover({
       <div style={{ height: G.recHeadH, display: 'flex', alignItems: 'center', gap: 8, padding: `0 12px 0 14px`, borderBottom: `1px solid ${color.hairline}` }} className="tnum">
         <ThunderboltFilled aria-hidden style={{ fontSize: 12, color: selectAccent, flexShrink: 0 }} />
         <span style={{ fontSize: 12, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap', flexShrink: 0 }}>推荐竞品</span>
-        <span className="lpl-ellipsis" style={{ fontSize: 11, color: color.mute, minWidth: 0, whiteSpace: 'nowrap' }}>
-          为 {main ? [brandLabelOf(brandOfModel(main.modelId)), modelNameOf(main.modelId), configTextOf(main.romram)].filter(Boolean).join(' ') : ''}
-        </span>
         <button type="button" aria-label="关闭推荐" className="lpl-pk-ghost" onClick={onClose} style={{ marginLeft: 'auto', width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 }}>
           <CloseOutlined aria-hidden style={{ fontSize: 11 }} />
         </button>
@@ -154,8 +129,6 @@ export default function RecommendPopover({
       {/* 对标矩阵段 */}
       <div style={{ height: G.recSecH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 14px`, marginTop: 4 }}>
         <span style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>对标矩阵</span>
-        <SourceMark kind="benchmark" />
-        <span style={{ fontSize: 11, color: color.mute }}>数据管理配置</span>
         {isAdmin && main && huawei && (
           <a href={ADMIN_BENCHMARK_HREF} target="_blank" rel="noopener noreferrer" className="lpl-ellipsis" style={{ marginLeft: 'auto', fontSize: 11, color: color.link, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
             编辑对标 <EditOutlined aria-hidden style={{ fontSize: 9 }} />
@@ -171,8 +144,6 @@ export default function RecommendPopover({
       <div style={{ height: G.recSecH + 3, display: 'flex', alignItems: 'center', gap: 6, padding: `0 14px`, marginTop: 4, borderTop: `1px solid ${color.hairline}` }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, height: '100%' }}>
           <span style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>价格相近</span>
-          <SourceMark kind="price" />
-          <span style={{ fontSize: 11, color: color.mute }} className="lpl-ellipsis">每品牌最近 1 款</span>
         </div>
         <Select
           size="small"

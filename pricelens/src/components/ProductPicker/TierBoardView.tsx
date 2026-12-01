@@ -2,17 +2,19 @@
 // 按档位看板（2026-12-01 Figma 方案 A v3 F4-1 ~ F4-9 / R2 / R3）：品牌分列 × 档位分行。
 // 内容区 768 = 3 张等宽列卡（250）+ 2 × 8：第 1 列主关注品品牌（浅蓝底、栏头可切品牌、单选），
 // 后 2 列竞品品牌（多选、工具行右槽翻页）。档位由高到低、跨列对齐，短列空行补齐；
-// 三列共用一个纵向滚动容器。一行一个型号：勾选 → 名称（弹性）→ 配置 chip（只在已选行出现，
-// 可切换）→ 价格（11 号 mute 右对齐）。看板上不画推荐框、不做跟随动效——「推荐什么、为什么」
-// 全部交给推荐浮框（RecommendPopover）。
+// 一行一个型号：勾选 → 名称（弹性）→ 配置 chip（只在已选行出现，可切换）→ 价格（11 号 mute 右对齐）。
+// 看板上不画推荐框、不做跟随动效——「推荐什么、为什么」全部交给推荐浮框（RecommendPopover）。
+// 2026-12-01 晚 Eason：「竞品左右切换的时候要有动画，并且也支持触控板左右滚动，相当于带横向滚动条」——
+// 主关注品列固定在最左，竞品列放进一条横向滚动轨（全部竞品品牌都在轨上，一屏两列）：翻页按钮平滑滚动两列，
+// 触控板 / 横向滚轮直接滚；栏头轨与看板体轨同步 scrollLeft。
 // ============================================================
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Checkbox, Popover, Radio, Tooltip } from 'antd';
 import { CheckOutlined, DownOutlined } from '@ant-design/icons';
 import { dimProduct } from '../../data';
 import type { Industry } from '../../dataModel/types';
 import type { GroupPriceEntry } from '../../dataModel/tierPrice';
-import { tierBandsOf, tierOrderOf } from '../../dataModel/aggregate';
+import { tierBandsOf } from '../../dataModel/aggregate';
 import { color, font, formatPrice, radius, selectAccent, selectSoftInk } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand, productHasDataInCountry, searchProductTree, shortRomram, type BrandNode } from '../ProductCascader/tree';
@@ -22,12 +24,13 @@ import type { Draft } from './recommend';
 import { selKey } from '../../state/mainSelection';
 import type { ProductSelection } from '../../state/filtersTypes';
 import { G } from './pickerGeometry';
+import { prefersReducedMotion } from '../../theme/motion';
 import { displayNameOf } from './displayName';
 import { tierLabelShort } from '../../chart/PriceTrend/helpers';
 import { TIER_LABELS } from '../../dataModel/aggregate';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
-export const COMP_PAGE_SIZE = G.tierCols - 1;
+export const COMP_PAGE_SIZE = G.tierCols - 1; // 竞品每页 2 列（主列固定占第 3 列）
 
 /** 该产业全部「型号 × 配置」看板行（现价 / 落档取自 currentPricesByGroup），按型号归组 */
 export function boardModelsOf(byGroup: ReadonlyMap<string, GroupPriceEntry>, countryCode: string, industry: Industry): BoardModel[] {
@@ -241,9 +244,9 @@ function BrandSwitch({ brand, brands, onChoose }: { brand: string; brands: strin
   );
 }
 
-export default function TierBoard({
+export default function TierBoardView({
   byGroup, fullTree, draft, countryCode, industry, currency, mainBrand, compPage, query, sort, height,
-  onPickMain, onToggleComp, onSwapConfig, onMainBrandChange, onClearSearch,
+  onPickMain, onToggleComp, onSwapConfig, onMainBrandChange, onCompPageChange, onClearSearch,
 }: {
   byGroup: ReadonlyMap<string, GroupPriceEntry>;
   fullTree: BrandNode[];
@@ -252,6 +255,7 @@ export default function TierBoard({
   industry: Industry;
   currency: 'usd' | 'local';
   mainBrand: string;
+  /** 竞品当前页（每页 2 个品牌）；工具行翻页器写入，横向滚动时由看板回写 */
   compPage: number;
   query: string;
   sort: 'price' | 'name';
@@ -261,6 +265,7 @@ export default function TierBoard({
   onToggleComp: (sel: ProductSelection) => void;
   onSwapConfig: (from: ProductSelection, to: ProductSelection) => void;
   onMainBrandChange: (brand: string) => void;
+  onCompPageChange?: (page: number) => void;
   onClearSearch: () => void;
 }) {
   const models = useMemo(() => boardModelsOf(byGroup, countryCode, industry), [byGroup, countryCode, industry]);
@@ -268,7 +273,6 @@ export default function TierBoard({
   const brandsWithModels = useMemo(() => brandOrder.filter((b) => models.some((m) => m.brand === b)), [brandOrder, models]);
   const main = brandsWithModels.includes(mainBrand) ? mainBrand : (brandsWithModels.includes(ownBrand()) ? ownBrand() : brandsWithModels[0]);
   const compBrands = brandsWithModels.filter((b) => b !== main);
-  const pageBrands = compBrands.slice(compPage * COMP_PAGE_SIZE, compPage * COMP_PAGE_SIZE + COMP_PAGE_SIZE);
   const allowed = useMemo(() => {
     const q = query.trim();
     if (!q) return null;
@@ -281,18 +285,68 @@ export default function TierBoard({
     return map;
   }, [fullTree, query]);
   const cols = useMemo(
-    () => buildTierBoard(models, [main, ...pageBrands], draft, industry, sort, allowed),
-    [models, main, pageBrands, draft, industry, sort, allowed],
+    () => buildTierBoard(models, [main, ...compBrands], draft, industry, sort, allowed),
+    [models, main, compBrands, draft, industry, sort, allowed],
   );
+  const mainCol = cols[0];
+  const compCols = cols.slice(1);
   const bands = useMemo(() => bandsOf(cols, industry), [cols, industry]);
   const sectionRows = (col: BoardCol, band: string): BoardRow[] => col.sections.find((s) => (s.band ?? '') === band)?.rows ?? [];
   const maxRows = (band: string): number => Math.max(0, ...cols.map((col) => sectionRows(col, band).length));
   const total = cols.reduce((n, col) => n + col.count, 0);
+  const pages = Math.max(1, Math.ceil(compBrands.length / COMP_PAGE_SIZE));
+
+  // ---- 几何：列宽 = (看板宽 − 2 × 间距) / 3；两条横向轨（栏头 / 看板体）同步 ----
+  const boardRef = useRef<HTMLDivElement>(null);
+  const headerTrackRef = useRef<HTMLDivElement>(null);
+  const bodyTrackRef = useRef<HTMLDivElement>(null);
+  const [colW, setColW] = useState((G.innerW - 2 * G.tierGap) / G.tierCols);
+  useLayoutEffect(() => {
+    const el = boardRef.current;
+    if (!el) return;
+    const measure = (): void => {
+      const w = el.clientWidth;
+      if (w > 0) setColW((w - 2 * G.tierGap) / G.tierCols);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const pageWidth = COMP_PAGE_SIZE * (colW + G.tierGap);
+  const pageOf = (scrollLeft: number): number => Math.min(pages - 1, Math.max(0, Math.round(scrollLeft / pageWidth)));
+  const programmaticPageRef = useRef<number | null>(null);
+  // 翻页器 → 平滑滚到目标页（减少动态效果时直接跳）
+  useEffect(() => {
+    const track = bodyTrackRef.current;
+    if (!track) return;
+    if (pageOf(track.scrollLeft) === compPage) return;
+    programmaticPageRef.current = compPage;
+    track.scrollTo({ left: compPage * pageWidth, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [compPage, pageWidth]);
+  // 触控板 / 横向滚轮：栏头轨跟随；落定到哪一页回写给翻页器
+  useEffect(() => {
+    const track = bodyTrackRef.current;
+    if (!track) return;
+    const onScroll = (): void => {
+      if (headerTrackRef.current) headerTrackRef.current.scrollLeft = track.scrollLeft;
+      const page = pageOf(track.scrollLeft);
+      if (programmaticPageRef.current != null) {
+        if (page === programmaticPageRef.current) programmaticPageRef.current = null;
+        return;
+      }
+      if (page !== compPage) onCompPageChange?.(page);
+    };
+    track.addEventListener('scroll', onScroll, { passive: true });
+    return () => track.removeEventListener('scroll', onScroll);
+  }); // 每次渲染重绑，读到最新的 compPage / pageWidth
+
   const priceText = (usd: number | null, local: number | null): string =>
     usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? usd : local!), currency);
-  const rowNode = (row: BoardRow, isMainCol: boolean, colIndex: number) => {
+  const rowNode = (row: BoardRow, isMainCol: boolean, names: string[], colIndex: number) => {
     const key = row.shown.selKey;
-    const names = cols[colIndex]?.sections.flatMap((s) => s.rows.map((r) => r.model.name)) ?? [];
     const toggle = (): void => (isMainCol ? onPickMain(row.shown.sel) : onToggleComp(row.shown.sel));
     return (
       <div
@@ -302,6 +356,7 @@ export default function TierBoard({
         aria-label={`${row.model.name} ${configTextOf(row.shown.sel.romram)} ${priceText(row.shown.usd, row.shown.local)}`}
         data-testid="tier-row"
         data-selected={row.selected ? 'true' : undefined}
+        data-col={colIndex}
         tabIndex={0}
         className="lpl-picker-row"
         onClick={toggle}
@@ -337,26 +392,50 @@ export default function TierBoard({
       </div>
     );
   };
+  const headCell = (col: BoardCol) => (
+    <div key={col.brand} data-testid="tier-col-head" style={{ flex: `0 0 ${colW}px`, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: 'inset 0 0 0 1px #ebebeb', borderBottom: 'none', boxSizing: 'border-box' }}>
+      {col.main ? (
+        <BrandSwitch brand={col.brand} brands={brandsWithModels} onChoose={onMainBrandChange} />
+      ) : (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: color.ink, minWidth: 0 }}><BrandDot brand={col.brand} /><span className="lpl-ellipsis">{brandLabelOf(col.brand)}</span></span>
+      )}
+      <span className="tnum" style={{ marginLeft: 'auto', fontSize: 11, color: col.selectedCount ? selectSoftInk : color.mute, whiteSpace: 'nowrap' }} data-testid="tier-col-status">
+        {col.main ? '主关注品 · 单选' : col.selectedCount ? `已选 ${col.selectedCount}` : '竞品 · 多选'}
+      </span>
+    </div>
+  );
+  const colBody = (col: BoardCol, i: number) => {
+    const names = cols[i]?.sections.flatMap((s) => s.rows.map((r) => r.model.name)) ?? [];
+    return (
+      <div key={col.brand} data-testid="tier-col" data-col={i} style={{ flex: `0 0 ${colW}px`, boxSizing: 'border-box', borderRadius: `0 0 ${G.cardRadius}px ${G.cardRadius}px`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: 'inset 0 0 0 1px #ebebeb', padding: 4, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+        {col.count === 0 && <div style={{ height: G.rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 11, color: color.mute }}>该品牌没有匹配的型号</div>}
+        {bands.map((band) => {
+          const rows = sectionRows(col, band);
+          const n = maxRows(band);
+          if (n === 0) return null;
+          return (
+            <div key={band || 'none'} data-testid="tier-section" style={{ display: 'flex', flexDirection: 'column' }}>
+              <div style={{ height: G.tierDivH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, borderBottom: `1px solid ${color.hairline}`, marginBottom: 2 }}>
+                {col.main && <span className="tnum" style={{ fontSize: 11, color: color.mute }}>{bandLabelOf(industry, band || null)}</span>}
+              </div>
+              {Array.from({ length: n }, (_, k) => rows[k] ? rowNode(rows[k], col.main, names, i) : <div key={`e-${k}`} style={{ height: G.rowH }} />)}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
   const emptyCol = total === 0;
   return (
-    <div data-testid="tier-board" style={{ display: 'flex', flexDirection: 'column', height, minWidth: 0 }} role="listbox" aria-label="按档位选品">
-      {/* 品牌栏头 32：三列同一行 */}
-      <div style={{ display: 'grid', gridTemplateColumns: `repeat(${G.tierCols}, minmax(0, 1fr))`, gap: G.tierGap, height: G.brandHeadH, flexShrink: 0 }}>
-        {cols.map((col) => (
-          <div key={col.brand} data-testid="tier-col-head" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: 'inset 0 0 0 1px #ebebeb', borderBottom: 'none' }}>
-            {col.main ? (
-              <BrandSwitch brand={col.brand} brands={brandsWithModels} onChoose={onMainBrandChange} />
-            ) : (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: color.ink, minWidth: 0 }}><BrandDot brand={col.brand} /><span className="lpl-ellipsis">{brandLabelOf(col.brand)}</span></span>
-            )}
-            <span className="tnum" style={{ marginLeft: 'auto', fontSize: 11, color: col.selectedCount ? selectSoftInk : color.mute, whiteSpace: 'nowrap' }} data-testid="tier-col-status">
-              {col.main ? '主关注品 · 单选' : col.selectedCount ? `已选 ${col.selectedCount}` : '竞品 · 多选'}
-            </span>
-          </div>
-        ))}
-        {cols.length < G.tierCols && Array.from({ length: G.tierCols - cols.length }, (_, i) => <div key={`fill-${i}`} />)}
+    <div ref={boardRef} data-testid="tier-board" style={{ display: 'flex', flexDirection: 'column', height, minWidth: 0 }} role="listbox" aria-label="按档位选品">
+      {/* 品牌栏头 32：主列固定 + 竞品栏头轨（随看板体横向滚动同步） */}
+      <div style={{ display: 'flex', gap: G.tierGap, height: G.brandHeadH, flexShrink: 0, minWidth: 0 }}>
+        {mainCol && headCell(mainCol)}
+        <div ref={headerTrackRef} style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
+          <div style={{ display: 'flex', gap: G.tierGap }}>{compCols.map((col) => headCell(col))}</div>
+        </div>
       </div>
-      {/* 看板体：三列卡共用一个纵向滚动容器；档位分隔跨列对齐 */}
+      {/* 看板体：共用一个纵向滚动容器；竞品列在横向轨上（触控板可横滚）；档位分隔跨列对齐 */}
       <div className="lpl-tier-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', position: 'relative' }}>
         {emptyCol ? (
           <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, color: color.mute, fontSize: 12 }}>
@@ -364,25 +443,11 @@ export default function TierBoard({
             <button type="button" className="lpl-pk-ghost" onClick={onClearSearch} style={{ height: 24, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, color: color.body, font: 'inherit', fontSize: 12, cursor: 'pointer' }}>清除搜索</button>
           </div>
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${G.tierCols}, minmax(0, 1fr))`, gap: G.tierGap, alignItems: 'stretch', paddingBottom: 4 }}>
-            {cols.map((col) => (
-              <div key={col.brand} data-testid="tier-col" style={{ borderRadius: `0 0 ${G.cardRadius}px ${G.cardRadius}px`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: 'inset 0 0 0 1px #ebebeb', padding: 4, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-                {col.count === 0 && <div style={{ height: G.rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 11, color: color.mute }}>该品牌没有匹配的型号</div>}
-                {bands.map((band) => {
-                  const rows = sectionRows(col, band);
-                  const n = maxRows(band);
-                  if (n === 0) return null;
-                  return (
-                    <div key={band || 'none'} data-testid="tier-section" style={{ display: 'flex', flexDirection: 'column' }}>
-                      <div style={{ height: G.tierDivH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, borderBottom: `1px solid ${color.hairline}`, marginBottom: 2 }}>
-                        {col.main && <span className="tnum" style={{ fontSize: 11, color: color.mute }}>{bandLabelOf(industry, band || null)}</span>}
-                      </div>
-                      {Array.from({ length: n }, (_, i) => rows[i] ? rowNode(rows[i], col.main, cols.indexOf(col)) : <div key={`e-${i}`} style={{ height: G.rowH }} />)}
-                    </div>
-                  );
-                })}
-              </div>
-            ))}
+          <div style={{ display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}>
+            {mainCol && colBody(mainCol, 0)}
+            <div ref={bodyTrackRef} data-testid="tier-comp-track" className="lpl-tier-scroll-h" style={{ flex: 1, minWidth: 0, overflowX: 'auto', overflowY: 'hidden', paddingBottom: 6 }}>
+              <div style={{ display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}>{compCols.map((col, i) => colBody(col, i + 1))}</div>
+            </div>
           </div>
         )}
       </div>

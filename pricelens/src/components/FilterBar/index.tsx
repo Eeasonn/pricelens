@@ -155,16 +155,14 @@ export default function FilterBar({
             <ScopeFields />
             {/* 入口列弹性让位（第一百三十一轮波2收窄：basis 320→260、minWidth 240→200，
                 时间簇定宽 310 入列后 1280 视口仍单行；chip 内部省略号兜底） */}
-            <div style={{ flex: '1 1 260px', minWidth: 200, display: 'flex', alignItems: 'center' }}>
+            {/* 入口列：弹性但封顶 440（2026-12-01 Eason「筛选器基本都有点过宽」：此前吃满剩余宽度，
+                1440 下 565px 里大半是空白）；右侧控件簇靠右对齐 */}
+            <div style={{ flex: '1 1 260px', maxWidth: 440, minWidth: 200, display: 'flex', alignItems: 'center' }}>
               <ProductPickerEntry />
             </div>
-            {/* 全局平台筛选器（2026-11-05 Eason）：产品入口后第一位；选平台即作用
-                于看板下方所有产品（每产品不可再单独选平台店铺）。定宽与原「平台 /
-                店铺」槽同宽，选择产品列弹性收缩，1280 视口仍单行。
-                渲染条件：各页恒渲染（2026-11-27 演进版退场：价格走势页全局平台化
-                是唯一口径，原「迭代版价格页保留每线平台模型不渲染」的通道分支删除） */}
-            <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
-            <div style={{ flexShrink: 0, width: 188 }}><PlatformSelect /></div>
+            {/* 全局平台筛选器：单层下拉，只列平台名，默认 = 价格最多的平台；槽宽 136（原 188） */}
+            <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0, marginLeft: 'auto' }} />
+            <div style={{ flexShrink: 0, width: 136 }}><PlatformSelect /></div>
             <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
             <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
               <CurrencyBox />

@@ -1,43 +1,27 @@
 // ============================================================
 // 选品浮窗 · 产品组列表（2026-12-01 Figma 方案 A v3 F3-1 ~ F3-5 / R1）：
 // 组卡全宽单列（768）、每页 3 组、翻页器在顶行；一行一个产品、行高 28、hairline 分隔。
-// 每行：色点 · 品牌（mute）· 型号（居左、唯一弹性元素）· 主关注品 / 来源标记（对标 / 价格 / 手动）
-// · 配置 chip（可切换）· 版本 chip（次级配置）· 价格（11 号 mute 右对齐）· ×。
-// 任何情况下不出现内部横向滚动条；悬停底色圆角 4 = 卡片 8 − 内缩 4（同心）。
-// 组头只保留「跟随对标矩阵」状态 + ⋮ + ×；来源跟着竞品走，不再给组贴组级标签。
+// 每行：色点 · 品牌（mute）· 型号（居左、唯一弹性元素）· 配置 chip（可切换）· 版本 chip（次级配置）
+// · 价格（11 号 mute 右对齐）· ×。任何情况下不出现内部横向滚动条；悬停底色圆角 4 = 卡片 8 − 内缩 4（同心）。
+// 2026-12-01 晚 Eason：「产品组上不要有这些多余信息」——主关注品 / 对标 / 价格 标记、跟随标签全部去掉，
+// 组名直接用第一行主关注品的名称（不再写「产品组 N」）；组卡描边改成真边框，不再被滚动容器裁掉。
 // ============================================================
-import { useState, type ReactNode } from 'react';
-import { Dropdown, Popover, Tooltip } from 'antd';
+import { useState } from 'react';
+import { Dropdown, Popover } from 'antd';
 import { CheckOutlined, DownOutlined, MoreOutlined, PlusOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
-import { compareSourcesOf, isHuaweiModel, remapSelection, selKey, withGroupSelections } from '../../state/mainSelection';
+import { isHuaweiModel, remapSelection, selKey, withGroupSelections } from '../../state/mainSelection';
 import { color, font, formatPrice, radius, selectSoftInk } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { brandOfModel, configTextOf, defaultColorSkuIds, modelNameOf, referencePriceOf, type ModelNode } from '../ProductCascader/tree';
-import { ColorChip, DeleteX, EDITABLE_BORDER, GroupDeleteX, POPOVER_Z, TIP_Z, useTreeData } from './pickerBits';
+import { ColorChip, DeleteX, EDITABLE_BORDER, GroupDeleteX, POPOVER_Z, useTreeData } from './pickerBits';
 import { recordMainsChange } from './mainsUndo';
 import { G } from './pickerGeometry';
 import { MainsUndoBar } from './mainsUndo';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 export const GROUP_PAGE_SIZE = 3;
-
-/** 来源标记（4px 圆角小矩形，与可点击的胶囊 chip 区分） */
-function SourceMark({ kind }: { kind: 'benchmark' | 'price' | 'manual' }) {
-  const palette = {
-    benchmark: { border: color.hairlineStrong, ink: color.ink, label: '对标', tip: '来自数据管理 → 竞品对标（跟随矩阵更新）' },
-    price: { border: 'rgba(0, 112, 243, 0.35)', ink: selectSoftInk, label: '价格', tip: '价格相近推荐；选中时定格，⋮ 菜单「重新按价格匹配」可刷新' },
-    manual: { border: color.hairline, ink: color.mute, label: '手动', tip: '手动添加' },
-  }[kind];
-  return (
-    <Tooltip title={palette.tip} mouseEnterDelay={0.3}>
-      <span data-testid="row-source-mark" data-source={kind} style={{ display: 'inline-flex', alignItems: 'center', height: 16, padding: '0 5px', borderRadius: 4, border: `1px solid ${palette.border}`, color: palette.ink, fontSize: 11, lineHeight: '14px', whiteSpace: 'nowrap', flexShrink: 0 }}>
-        {palette.label}
-      </span>
-    </Tooltip>
-  );
-}
 
 /** 配置 chip（可切换；多配置型号才显示） */
 function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: ModelNode; onChoose: (next: ProductSelection) => void }) {
@@ -104,8 +88,6 @@ export function GroupRow({ card, sel, index, onOpen }: { card: MainProduct; sel:
   const isMain = card.main === sel;
   const price = referencePriceOf(node, state.currency);
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
-  const sources = isMain ? [] : compareSourcesOf(card, selKey(sel));
-  const source: 'benchmark' | 'price' | 'manual' = sources.includes('matrix') ? 'benchmark' : sources.includes('tier') ? 'price' : 'manual';
   return (
     <div
       data-testid="product-group-row"
@@ -126,11 +108,6 @@ export function GroupRow({ card, sel, index, onOpen }: { card: MainProduct; sel:
         <span style={{ flexShrink: 0, fontSize: 12, color: color.mute }}>{brandLabelOf(brand)}</span>
         <span className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12, fontWeight: 500, color: color.ink }}>{modelNameOf(sel.modelId)}</span>
       </button>
-      {isMain ? (
-        <span style={{ fontSize: 11, color: selectSoftInk, whiteSpace: 'nowrap', flexShrink: 0 }}>主关注品</span>
-      ) : (
-        <SourceMark kind={source} />
-      )}
       <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 1000, minWidth: 40, maxWidth: 104 }}>
         <ConfigChip sel={sel} model={model} onChoose={(next) => write(selections().map((item) => (item === sel ? next : item)))} />
       </span>
@@ -194,6 +171,11 @@ function GroupMenu({ card, onRematch, onSaveTemplate }: { card: MainProduct; onR
   );
 }
 
+/** 组名 = 主关注品型号名（品牌点随行）；没有主品 = 「未选主品」 */
+export function cardTitle(card: MainProduct): string {
+  return card.main ? modelNameOf(card.main.modelId) : '未选主品';
+}
+
 export default function GroupCardList({
   page, onOpenGroup, onCreateGroup, onRematchGroup, onSaveTemplate,
 }: {
@@ -227,21 +209,20 @@ export default function GroupCardList({
               <section
                 key={card.id}
                 data-testid="group-card"
-                aria-label={`产品组 ${page * GROUP_PAGE_SIZE + i + 1}`}
+                aria-label={cardTitle(card)}
                 onClick={(e) => {
                   const t = e.target as Element;
                   if (t !== e.currentTarget && t.closest('button, [role="button"], input, a, .ant-popover')) return;
                   onOpenGroup(card.id, 'tier');
                 }}
-                style={{ flexShrink: 0, borderRadius: G.cardRadius, boxShadow: `0 0 0 1px ${color.hairline}`, background: color.canvas, overflow: 'hidden', padding: 4 }}
+                style={{ flexShrink: 0, boxSizing: 'border-box', borderRadius: G.cardRadius, border: `1px solid ${color.hairline}`, background: color.canvas, overflow: 'hidden', padding: 4 }}
               >
                 <div style={{ height: G.cardHeadH - 8, display: 'flex', alignItems: 'center', gap: 8, padding: `0 4px 0 ${G.rowPadX}px` }}>
-                  <strong style={{ fontSize: 13, fontWeight: 600, color: color.ink }}>产品组 {page * GROUP_PAGE_SIZE + i + 1}</strong>
-                  {card.auto && (
-                    <Tooltip title="对标项跟随数据管理里的对标矩阵更新；⋮ 菜单可关闭" zIndex={TIP_Z}>
-                      <span data-testid="follow-tag" style={{ display: 'inline-flex', alignItems: 'center', height: 16, padding: '0 6px', borderRadius: radius.pill, background: color.canvasSoft2, fontSize: 11, color: color.mute, whiteSpace: 'nowrap' }}>跟随对标矩阵</span>
-                    </Tooltip>
-                  )}
+                  {/* 组名 = 第一行主关注品的名称（2026-12-01 晚 Eason） */}
+                  <strong data-testid="group-title" className="lpl-ellipsis" title={cardTitle(card)} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, fontSize: 13, fontWeight: 600, color: color.ink }}>
+                    {card.main && <BrandDot brand={brandOfModel(card.main.modelId)} />}
+                    <span className="lpl-ellipsis">{cardTitle(card)}</span>
+                  </strong>
                   <span style={{ flex: 1 }} />
                   <GroupMenu card={card} onRematch={() => onRematchGroup(card.id)} onSaveTemplate={() => onSaveTemplate(card)} />
                   <span onClick={(e) => e.stopPropagation()} style={{ display: 'inline-flex' }}>
@@ -275,5 +256,3 @@ export default function GroupCardList({
   );
 }
 
-export const rowSourceLabel = (kind: 'benchmark' | 'price' | 'manual'): string => ({ benchmark: '对标', price: '价格', manual: '手动' })[kind];
-export type { ReactNode };

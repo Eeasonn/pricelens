@@ -278,7 +278,7 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
   itApp('浮窗骨架：宽 800、顶行 48；列表态只有产品组卡与添加入口，没有竖排轨道、没有编辑态横带', async () => {
     render(<App />);
     const panel = await openEntry();
-    expect(panel.style.width).toMatch(/^min\(800px, /); // 800 宽，窄视口让位给 100vw − 48
+    expect(panel.style.width).toMatch(/^min\(744px, /); // 744 宽（Eason 12-01 晚：适当缩小），窄视口让位给 100vw − 48
     expect(screen.getByTestId('view-switch-row').style.height).toBe('48px');
     expect(screen.getAllByTestId('group-card').length).toBe(persisted().mains.length);
     expect(screen.queryByTestId('slot-add-rail')).toBeNull();
@@ -286,9 +286,14 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(screen.queryByTestId('picker-footer')).toBeNull();
     expect(screen.queryByTestId('selector-toolbar')).toBeNull();
     expect(screen.queryByTestId('tier-board')).toBeNull();
-    // 组级来源标签退场：来源跟着竞品走（行级标记）
+    // 2026-12-01 晚 Eason：产品组上不要多余信息——组级标签、行级来源标记、主关注品字样都没有
     expect(within(panel).queryByTestId('group-source-tag')).toBeNull();
-    expect(within(panel).getAllByTestId('row-source-mark').length).toBeGreaterThan(0);
+    expect(within(panel).queryByTestId('row-source-mark')).toBeNull();
+    expect(within(panel).queryByText('主关注品', { exact: true })).toBeNull();
+    // 组名 = 第一行主关注品的名称，不再写「产品组 N」
+    const main = persisted().mains[0].main!;
+    expect(screen.getAllByTestId('group-title')[0].textContent).toContain(modelNameOf(main.modelId));
+    expect(within(panel).queryByText(/^产品组 \d+$/)).toBeNull();
   });
 
   itApp('入口触发器三态：1 组 = 品牌 + 型号 + 配置 + vs N 款；多组 = 组数 + 主品色点 + 型号串 + 共 N 款', async () => {
@@ -318,17 +323,16 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(screen.queryByTestId('product-cascade')).toBeNull();
   });
 
-  itApp('编辑态六条定高横带（40 / 44 / 24 / 52）；两种模式渲染在同一内容区容器，切换时横带不重挂', async () => {
+  itApp('编辑态定高横带（40 / 44 / 52，提示行已删）；两种模式渲染在同一内容区容器，切换时横带不重挂', async () => {
     render(<App />);
     await openEntry();
     await openTierBoardAt();
     const toolbar = screen.getByTestId('selector-toolbar');
-    const note = screen.getByTestId('selector-source-note');
     const footer = screen.getByTestId('picker-footer');
     const back = screen.getByTestId('picker-back');
     expect(back.parentElement!.style.height).toBe('40px');
     expect(toolbar.style.height).toBe('44px');
-    expect(note.style.height).toBe('24px');
+    expect(screen.queryByTestId('selector-source-note')).toBeNull(); // Eason 12-01 晚：不要提示信息
     expect(footer.style.height).toBe('52px');
     const host = screen.getByTestId('tier-board').parentElement!;
     clickSegmented(screen.getByRole('radiogroup', { name: '筛选方式' }), '按产品');
@@ -346,12 +350,16 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     const before = persisted().mains[0];
     await openEntry();
     const board = await openTierBoardAt();
+    // 主关注品列固定在最左；竞品列全部在横向轨上（一屏两列，翻页 / 触控板横滚）
     const cols = within(board).getAllByTestId('tier-col');
-    expect(cols.length).toBe(3);
+    expect(cols.length).toBeGreaterThanOrEqual(3);
+    expect(cols[0].getAttribute('data-col')).toBe('0');
+    expect(within(board).getByTestId('tier-comp-track').contains(cols[1])).toBe(true);
     // 档位分段：每列同一套分段序列（短列用空行补齐），段内行高一致
-    const sectionsOf = (col: HTMLElement): string[] => within(col).getAllByTestId('tier-section').map((s) => s.textContent ?? '');
-    expect(cols.slice(1).every((col) => within(col).getAllByTestId('tier-section').length === sectionsOf(cols[0]).length)).toBe(true);
+    const sectionCount = within(cols[0]).getAllByTestId('tier-section').length;
+    expect(cols.every((col) => within(col).getAllByTestId('tier-section').length === sectionCount)).toBe(true);
     const heads = within(board).getAllByTestId('tier-col-head');
+    expect(heads.length).toBe(cols.length);
     expect(heads[0].textContent).toContain('主关注品 · 单选');
     expect(heads[1].textContent).toMatch(/已选 \d+|竞品 · 多选/); // 有已选显示「已选 n」，否则「竞品 · 多选」
     // 第 1 列（主品牌）换一个主关注品：草稿 chip 的首个随之变化，mains 未写回
@@ -457,7 +465,7 @@ describe('按产品四列（F5）', () => {
     await openEntry();
     const cascade = await openManualTree(0);
     const tree = within(cascade).getByRole('tree');
-    expect(tree.style.gridTemplateColumns).toMatch(/^136px 168px minmax\(0, 1fr\)/);
+    expect(tree.style.gridTemplateColumns).toMatch(/^120px 160px minmax\(0, 1fr\)/);
     expect(tree.style.overflowX).toBe('hidden');
     const cols = [...tree.querySelectorAll(':scope > [role=group]')];
     expect(cols.length).toBeGreaterThanOrEqual(3);
@@ -469,6 +477,13 @@ describe('按产品四列（F5）', () => {
     expect(cols.slice(2).some((col) => within(col as HTMLElement).queryAllByRole('checkbox').length > 0)).toBe(true);
     // 面板内没有任何横向滚动容器
     expect(within(screen.getByTestId('product-picker-dropdown')).queryAllByTestId('inline-cascade')).toHaveLength(0);
+    // 2026-12-01 晚 Eason：列头不写「价格由低到高」；价格倒序（入门现价从高到低，无价殿后）
+    expect(within(tree).queryByText(/价格由低到高/)).toBeNull();
+    const prices = [...cols[2].querySelectorAll('[role=treeitem]')].map((row) => {
+      const m = (row.textContent ?? '').match(/\$([\d,.]+)/);
+      return m ? Number(m[1].replace(/,/g, '')) : Number.NEGATIVE_INFINITY;
+    });
+    expect(prices).toEqual([...prices].sort((a, b) => b - a));
   });
 
   itApp('勾选配置进草稿、应用才写回；取消勾选移出草稿', async () => {
@@ -524,39 +539,30 @@ describe('按产品四列（F5）', () => {
   });
 });
 
-describe('平台选择器 · 单层（F2）', () => {
-  itApp('触发器「自动取价 · N 平台」；展开只有自动取价 + 平台行（默认池 / N 周有价），没有渠道 / 卖家层与行尾 ›', async () => {
+describe('平台选择器 · 与国家筛选器同款的纯下拉（2026-12-01 晚 Eason）', () => {
+  itApp('只列平台名、没有自动取价选项和任何说明；默认选中价格最多的平台', async () => {
     render(<App />);
     const trigger = screen.getByTestId('channel-scope-trigger');
-    expect(trigger.textContent).toMatch(/^自动取价 · \d+ 平台$/);
-    fireEvent.click(trigger);
-    const list = await screen.findByTestId('platform-select-list');
-    expect(within(list).getByTestId('platform-option-auto').textContent).toContain('每周取默认平台池最低价');
-    const platforms = [...list.querySelectorAll('[data-testid^="platform-option-"]')].filter((el) => el.getAttribute('data-testid') !== 'platform-option-auto');
-    expect(platforms.length).toBeGreaterThan(0);
-    expect(platforms.some((el) => el.textContent?.includes('默认池'))).toBe(true);
-    expect(platforms.every((el) => /\d+ 周有价/.test(el.textContent ?? ''))).toBe(true);
-    expect(within(list).queryByRole('button', { name: /展开|收起/ })).toBeNull();
-    expect(within(list).queryByText(/店铺|卖家/)).toBeNull();
+    expect(trigger.textContent).not.toMatch(/自动取价|默认池|周有价/);
+    // R国价格最多的平台 = DNS（事实表直算）
+    expect(trigger.textContent).toContain('DNS');
+    fireEvent.mouseDown(trigger.querySelector('.ant-select-selector') ?? trigger);
+    const options = await screen.findAllByRole('option');
+    const names = options.map((o) => o.textContent ?? '');
+    expect(names.sort()).toEqual(['DNS', 'M.Video', 'OZON'].sort());
+    expect(names.some((n) => /自动|默认池|周有价/.test(n))).toBe(false);
   });
 
-  itApp('点平台行 = 只看该平台并关闭；点自动取价 = 回自动', async () => {
+  itApp('点一个平台 = 只看该平台；默认态（state.platform 为 null）显示的是引擎的默认平台', async () => {
     render(<App />);
-    fireEvent.click(screen.getByTestId('channel-scope-trigger'));
-    const list = await screen.findByTestId('platform-select-list');
-    const platform = [...list.querySelectorAll('[data-testid^="platform-option-"]')].map((el) => el.getAttribute('data-testid')!).find((id) => id !== 'platform-option-auto')!;
-    const name = platform.replace('platform-option-', '');
-    fireEvent.click(within(list).getByTestId(platform));
-    // jsdom 里 antd 浮层关闭后 DOM 不卸载（只挂 leave 类）：以触发器状态与文案为准
-    await waitFor(() => expect(screen.getByTestId('channel-scope-trigger').getAttribute('aria-expanded')).toBe('false'));
-    expect(screen.getByTestId('channel-scope-trigger').textContent).toContain(name);
     const persistedPlatform = (): unknown => (JSON.parse(window.localStorage.getItem('LPL3.filters') ?? '{}') as { platform?: unknown }).platform;
-    expect(JSON.stringify(persistedPlatform())).toContain(name);
-    fireEvent.click(screen.getByTestId('channel-scope-trigger'));
-    const list2 = await screen.findByTestId('platform-select-list');
-    fireEvent.click(within(list2).getByTestId('platform-option-auto'));
-    await waitFor(() => expect(screen.getByTestId('channel-scope-trigger').textContent).toMatch(/^自动取价/));
-    expect(screen.getByTestId('channel-scope-trigger').getAttribute('aria-expanded')).toBe('false');
+    expect(persistedPlatform() ?? null).toBeNull(); // 默认不写 platform，引擎按国家默认平台取数
+    const trigger = screen.getByTestId('channel-scope-trigger');
+    fireEvent.mouseDown(trigger.querySelector('.ant-select-selector') ?? trigger);
+    const option = (await screen.findAllByRole('option')).find((o) => o.textContent === 'OZON')!;
+    fireEvent.click(option);
+    await waitFor(() => expect(screen.getByTestId('channel-scope-trigger').textContent).toContain('OZON'));
+    expect(JSON.stringify(persistedPlatform())).toContain('OZON');
   });
 });
 

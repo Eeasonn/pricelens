@@ -27,15 +27,15 @@ const ctx = () => {
 };
 
 describe('pickerGeometry', () => {
-  it('内容区高 = 32 + 28 × clamp(7, ⌊(vh − 顶 − 216 − 24 − 32) / 28⌋, 10)：1440×900 下 312，矮视口不小于 228，恒为整行', () => {
+  it('内容区高 = 32 + 28 × clamp(7, ⌊(vh − 顶 − 192 − 24 − 32) / 28⌋, 10)：1440×900 下 312，矮视口不小于 228，恒为整行', () => {
     expect(contentHeightOf(128, 900)).toBe(312);
     expect(contentHeightOf(128, 1080)).toBe(312);
     const low = contentHeightOf(128, 600);
     expect(low).toBeGreaterThanOrEqual(G.contentMinH);
     expect(low).toBeLessThanOrEqual(G.contentH);
     expect((low - G.brandHeadH) % G.rowH).toBe(0);
-    expect(WS_FIXED_H).toBe(216);
-    expect(workspaceHeight(312)).toBe(528);
+    expect(WS_FIXED_H).toBe(192); // 来源说明行 2026-12-01 晚删除后：216 − 24
+    expect(workspaceHeight(312)).toBe(504);
   });
 });
 
@@ -110,12 +110,15 @@ describe('TierBoardView 组件', () => {
     return handlers;
   };
 
-  it('三列；第 1 列是单选（radio）、后 2 列是勾选框；未选行不显示配置 chip，价格在右', () => {
+  it('主列固定最左（单选 radio），竞品列全在横向轨上（勾选框，一屏两列）；未选行不显示配置 chip，价格在右', () => {
     renderBoard(emptyDraft());
     const board = screen.getByTestId('tier-board');
     const cols = within(board).getAllByTestId('tier-col');
-    expect(cols.length).toBe(3);
+    expect(cols.length).toBeGreaterThanOrEqual(3);
     expect(within(cols[0]).getAllByRole('radio').length).toBeGreaterThan(0);
+    const track = within(board).getByTestId('tier-comp-track');
+    expect(track.contains(cols[0])).toBe(false);
+    expect(cols.slice(1).every((col) => track.contains(col))).toBe(true);
     expect(within(cols[1]).queryByRole('radio')).toBeNull();
     expect(within(cols[1]).getAllByRole('checkbox').length).toBeGreaterThan(0);
     expect(within(board).queryByTestId('tier-board-config-chip')).toBeNull();

@@ -9,11 +9,11 @@ import { color } from '../../theme/tokens';
 import CountryBox from './CountryBox';
 
 /** 分析范围 = 国家（地区部 → 国家）。产业在「产业与产品」面板内切换，各页不再重复。
- *  槽宽 168：与原产业槽（155）同一量级，容纳最长的「中东非 / 阿联酋」路径文案。 */
+ *  槽宽 152（2026-12-01 Eason「筛选器基本都有点过宽」）：容纳最长的「中东非 / 阿联酋」路径文案（约 139）。 */
 export default function ScopeFields() {
   return (
     <div role="group" aria-label="分析范围" style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
-      <div style={{ width: 168, minWidth: 0, flexShrink: 0 }}><CountryBox /></div>
+      <div style={{ width: 152, minWidth: 0, flexShrink: 0 }}><CountryBox /></div>
       <span aria-hidden style={{ width: 1, height: 20, background: color.hairline }} />
     </div>
   );
