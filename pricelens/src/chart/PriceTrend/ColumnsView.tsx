@@ -651,7 +651,7 @@ export default function ColumnsView(props: {
               />
               {placement && (
                 <span data-testid="placement-time" style={{ fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}>
-                  时点 <span className="mono" style={{ color: color.ink }}>{endBucket ? placementBucketLabel(state.granularity, endBucket) : '—'}</span>
+                  时点 <span className="tnum" style={{ color: color.ink }}>{endBucket ? placementBucketLabel(state.granularity, endBucket) : '—'}</span>
                 </span>
               )}
             </span>

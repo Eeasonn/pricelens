@@ -209,7 +209,7 @@ export default function PlacementPanel(props: {
               {it.lastPriced && (
                 <span style={{ color: color.mute }}>
                   {' · 最近有价 '}
-                  <span className="mono">{placementBucketLabel(granularity, it.lastPriced.bucketId)}</span>
+                  <span className="tnum">{placementBucketLabel(granularity, it.lastPriced.bucketId)}</span>
                   {' · '}
                   <span className="tnum" style={{ fontFamily: font.family }}>{formatPrice(Math.round(it.lastPriced.price), currency)}</span>
                 </span>

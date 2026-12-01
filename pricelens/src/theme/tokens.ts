@@ -50,6 +50,7 @@ export function brandColorOf(brand: string): string {
 
 export const font = {
   family: 'Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif',
+  /** 只给内部标识（管理台行ID、数据版本指纹、备份编号）；周次 / 日期 / 时点 / 价格等可见数字一律用 family + tabular-nums */
   mono: 'Geist Mono, ui-monospace, monospace',
 } as const;
 

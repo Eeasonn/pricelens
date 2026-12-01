@@ -5,8 +5,8 @@
  * This deliberately uses Node's standard library only. It keeps the design
  * contract useful in CI even when the optional Impeccable CLI is not installed.
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PROJECT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -97,6 +97,28 @@ for (const configPath of configPaths) {
   } catch (error) {
     fail(`${label} 不是合法 JSON：${error.message}`);
   }
+}
+
+// 2026-12-01（Eason）：周次 / 日期 / 时点 / 价格等用户可见数字一律界面字体 + tabular-nums，
+// 不得用等宽字体。等宽（tokens font.mono）只允许出现在管理台（行ID）。此前 DESIGN.md 把周次 ID 列为
+// 「技术标记」，新写的摆位图时点、下钻面包屑都被标成了 Geist Mono——这里用静态扫描兜住。
+{
+  const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((ent) => {
+    const full = join(dir, ent.name);
+    if (ent.isDirectory()) return ent.name === '__tests__' || ent.name === 'roadshowDemo' ? [] : walk(full);
+    return /\.(ts|tsx)$/.test(ent.name) ? [full] : [];
+  });
+  const files = ['chart', 'components', 'pages'].flatMap((d) => walk(join(PROJECT, 'src', d)));
+  const offenders = files
+    .filter((f) => !f.includes(`${join('pages', 'admin')}`))
+    .filter((f) => /className=\{?["'][^"']*\bmono\b|font\.mono\b|className=\{[^}]*'mono'/.test(readFileSync(f, 'utf8')))
+    .map((f) => relative(PROJECT, f));
+  if (offenders.length) fail(`等宽字体只允许用于管理台行ID；这些文件把周次 / 数字设成了 mono：${offenders.join('、')}`);
+  else pass(`可见数字未使用等宽字体（扫了 ${files.length} 个源文件；mono 只在管理台）`);
+  // 筛选条时间选择器的周期值不得再被压小字号（2026-11-13 单值化后为放下两段文字压的 11px 已撤）
+  const css = readText(join(PROJECT, 'src', 'index.css'), 'src/index.css');
+  if (css && /\.ant-picker-input\s*>\s*input\s*\{[^}]*font-size:\s*1[0-2]px/.test(css)) fail('筛选条时间选择器的周期值被压到 12px 以下，与筛选条其他控件字号不一致');
+  else if (css) pass('筛选条时间选择器的周期值未被压小字号');
 }
 
 if (warnings.length) console.log(`\n${warnings.length} 个提醒不会阻断检查。`);

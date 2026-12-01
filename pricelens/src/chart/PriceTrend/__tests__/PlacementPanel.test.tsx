@@ -66,14 +66,15 @@ describe('PlacementPanel', () => {
     expect(own.style.borderLeftWidth).toBe('3px');
   });
 
-  it('缺采单列在底部「该时点无价」，带最近有价灰字（周次 mono）', () => {
+  it('缺采单列在底部「该时点无价」，带最近有价灰字（周次用界面字体 tnum，不用等宽）', () => {
     renderPanel();
     const miss = screen.getByTestId('placement-missing');
     expect(miss.textContent).toContain('该时点无价');
     expect(miss.textContent).toContain('Gamma 8+256GB');
     expect(miss.textContent).toContain('最近有价 2026W46');
     expect(miss.textContent).toContain('$1,100');
-    expect(miss.querySelector('.mono')?.textContent).toBe('2026W46');
+    expect(miss.querySelector('.tnum')?.textContent).toBe('2026W46');
+    expect(miss.querySelector('.mono')).toBeNull();
   });
 
   it('点击框 = 隐藏该产品（与趋势图药丸同一行为）；悬停出悬停卡', () => {

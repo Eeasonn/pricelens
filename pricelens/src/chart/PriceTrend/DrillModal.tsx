@@ -83,9 +83,10 @@ function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
   const s0 = series[0] ?? null;
 
   // 面包屑：已点桶逐级 + 当前层类型（2026Q3 → 2026-08 → 周）
-  const crumbs: { label: string; mono: boolean; stackIdx: number | null }[] = [
-    ...stack.map((en, i) => ({ label: crumbTextOf(en), mono: true, stackIdx: i })),
-    { label: cur.gran === 'month' ? '月' : '周', mono: false, stackIdx: null },
+  // 期间标签（2026Q3 / 2026-08）是可见内容：界面字体 + tabular-nums，不用等宽（2026-12-01 Eason）
+  const crumbs: { label: string; num: boolean; stackIdx: number | null }[] = [
+    ...stack.map((en, i) => ({ label: crumbTextOf(en), num: true, stackIdx: i })),
+    { label: cur.gran === 'month' ? '月' : '周', num: false, stackIdx: null },
   ];
 
   const onMiniDrill = (_seriesKey: string, bucketId: string): void => {
@@ -111,7 +112,7 @@ function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
                 {clickable ? (
                   <button
                     type="button"
-                    className={c.mono ? 'mono' : undefined}
+                    className={c.num ? 'tnum' : undefined}
                     onClick={() => setStack((st) => st.slice(0, c.stackIdx! + 1))}
                     style={{
                       border: 'none',
@@ -125,7 +126,7 @@ function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
                     {c.label}
                   </button>
                 ) : (
-                  <span className={c.mono ? 'mono' : undefined} style={{ color: last ? color.ink : color.mute }}>
+                  <span className={c.num ? 'tnum' : undefined} style={{ color: last ? color.ink : color.mute }}>
                     {c.label}
                   </span>
                 )}

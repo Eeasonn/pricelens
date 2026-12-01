@@ -50,7 +50,7 @@ typography:
     fontSize: 12px
     fontWeight: 400
     lineHeight: 16px
-  technical:
+  technical:  // only for internal identifiers (admin row IDs, version fingerprints); never for week IDs / dates / prices
     fontFamily: 'Geist Mono, ui-monospace, monospace'
     fontSize: 12px
     fontWeight: 400
@@ -162,7 +162,7 @@ Use no gradient, glow, or AI-specific accent color in the formal product shell. 
 
 ## Typography
 
-Use the Inter-first system stack for UI, Chinese copy, chart labels, and price values. Use tabular numerals for comparisons and aligned numeric columns. Use Geist Mono only for technical markers such as week IDs, data versions, fingerprints, or batch IDs.
+Use the Inter-first system stack for UI, Chinese copy, chart labels, and price values. Use tabular numerals for comparisons and aligned numeric columns. Never set user-facing content in a monospace face: week IDs, dates, time points, prices, axis ticks, counts and all other numbers use the same Inter-first family as the surrounding UI, with tabular numerals (`tnum`) only for alignment. Geist Mono is reserved for internal identifiers that people never read as content — row IDs in the admin console, data-version fingerprints, backup IDs. (2026-12-01, Eason: the earlier wording listed week IDs as technical markers, which sent new UI such as the placement time point into Geist Mono; time labels are content, not markers.)
 
 The default hierarchy is 20px section title, 16px body, 14px controls and tables, and 12px metadata. Keep labels short and let whitespace, alignment, and weight establish hierarchy. Do not introduce a second display face or use tracked uppercase for sentences.
 

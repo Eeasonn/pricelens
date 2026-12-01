@@ -263,7 +263,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         columns={[
           { title: '行ID', dataIndex: '行ID', key: '行ID', width: 96, fixed: 'left', sorter: true, sortOrder: sort.col === '行ID' ? (sort.desc ? 'descend' : 'ascend') : null, render: (v: string) => <span style={monoStyle}>{v || '（新）'}</span> },
           { title: '状态', key: 'st', width: 76, fixed: 'left', render: (_: unknown, r) => statusOf(r) },
-          col('周', 88, { mono: true }),
+          col('周', 88), // 周次是可见内容：界面字体（行ID 才用等宽）
           col('采集日期', 104),
           col('国家编码', 72),
           col('产业', 64),
