@@ -107,7 +107,6 @@ export default function ChartContentBar() {
       {/* 2026-12-01（C1-4）：量价走势实现移除，页签保留位置、置灰并标「2.0 功能」 */}
       <ComingSoonEntry label="量价走势" height={32} style={{ marginBottom: -1 }} />
       {/* 2026-12-01（Eason）：量价推演 = 3.0 功能；入口保留位置、置灰 */}
-      <ComingSoonEntry label="定价推演" version="3.0" height={32} style={{ marginBottom: -1 }} />
     </nav>
   );
 }

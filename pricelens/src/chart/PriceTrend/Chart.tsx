@@ -366,6 +366,8 @@ export interface ChartProps {
   costs?: readonly (number | null)[];
   /** 图层标注：名称带列顶部写「价格 USD」（有成本写「价格 / 成本」）与「销量 台 模拟」；需 nameZoneWidth */
   paneLabels?: boolean;
+  /** 2026-12-01 深夜 Eason：按品牌分图时，图左侧产品药丸里的品牌名不显示（整列都是同一品牌） */
+  hidePillBrand?: boolean;
   /** 图层标题版式。'pill'（缺省）= 名称带列内、价格标题贴最高名称药丸上方、销量标题贴量带顶；
    *  'head'（2026-11-07 稳定版三轮）= 标题独占行、左缘 = 图左缘（轴列左缘）：价格标题在图顶行
    *  （调用方 gridTop 须计入 PANE_HEAD_H），销量标题在量带左上、与价格最低刻度字留白；
@@ -595,6 +597,8 @@ function ZoneNamePill(props: {
   brand: string;
   deltaPct: { pct: number } | null;
   dimmed: boolean;
+  /** 按品牌分图时不显示品牌名（整列同品牌） */
+  hideBrand?: boolean;
   onToggle: (seriesKey: string) => void;
   onHover: (seriesKey: string | null) => void;
   /** 方案 B：本 pill 是当前量带归属（描强调边） */
@@ -697,7 +701,7 @@ function ZoneNamePill(props: {
             {/* 名称带：品牌词是文字流里的第一个 token（其后 4px 间距）——行1 放不下时在文字流里
                 断行、续行从文字段左缘起算；此前品牌词是独立 flex 段固定占在行1，折行后把名称
                 挤成 6 行窄条。行数由 chartModel.nameZoneNameLines 按同一模型预算。 */}
-            {nm.zone && nm.brandWord != null && (
+            {nm.zone && nm.brandWord != null && !props.hideBrand && (
               <span data-testid="name-pill-brand" style={ZONE_BRAND_WORD}>
                 {nm.brandWord}
               </span>
@@ -3606,6 +3610,7 @@ export default function Chart(props: ChartProps) {
                     brand={brandByKey.get(nm.seriesKey) ?? ''}
                     deltaPct={lifecycleDeltas.get(nm.seriesKey) ?? null}
                     dimmed={litKeys != null && !litKeys.includes(nm.seriesKey)}
+                    hideBrand={props.hidePillBrand}
                     onToggle={(k) => props.onToggleHidden?.(k)}
                     onHover={setHoverNameKey}
                   />

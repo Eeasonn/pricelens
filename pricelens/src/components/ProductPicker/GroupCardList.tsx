@@ -136,6 +136,7 @@ export function GroupRow({ card, sel, variant, onOpen, actions: extraActions }: 
         {price == null ? '暂无价格' : formatPrice(Math.round(price), state.currency)}
       </span>
       {extraActions}
+      {variant === 'title' && <span aria-hidden style={{ width: 20, flexShrink: 0 }} />}
       {variant === 'row' && (
         <span className="lpl-row-delete" onClick={stop} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, flexShrink: 0 }}>
           <DeleteX
@@ -163,7 +164,8 @@ export default function GroupCardList({
   page: number;
   /** 点组卡空白处 → 按档位；点产品行 → 按产品 */
   onOpenGroup: (cardId: string, mode: 'tier' | 'product') => void;
-  onCreateGroup: () => void;
+  /** 添加产品组：单选（一个主品 + 手挑竞品）/ 多选（单品牌多主品，自动带出；Eason 2026-12-01 深夜） */
+  onCreateGroup: (kind: 'single' | 'multi') => void;
   onSaveTemplate: (card: MainProduct) => void;
 }) {
   const { state, actions } = useFilters();
@@ -180,7 +182,10 @@ export default function GroupCardList({
       {mains.length === 0 ? (
         <div data-testid="picker-empty" style={{ borderRadius: G.cardRadius, border: `1px solid ${color.hairline}`, padding: 24, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
           <span style={{ fontSize: 12, color: color.mute }}>还没有产品组：先选 1 个主关注品，再挑 2–3 个竞品</span>
-          <button type="button" className="lpl-pk-ghost" onClick={onCreateGroup} style={{ height: 28, padding: '0 12px', border: `1px solid ${color.ink}`, borderRadius: radius.control, background: color.ink, color: color.onPrimary, font: 'inherit', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>添加产品组</button>
+          <span style={{ display: 'inline-flex', gap: 8 }}>
+            <button type="button" className="lpl-pk-ghost" onClick={() => onCreateGroup('single')} style={{ height: 28, padding: '0 12px', border: `1px solid ${color.ink}`, borderRadius: radius.control, background: color.ink, color: color.onPrimary, font: 'inherit', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>添加产品组 · 单选</button>
+            <button type="button" className="lpl-pk-ghost" onClick={() => onCreateGroup('multi')} style={{ height: 28, padding: '0 12px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, color: color.body, font: 'inherit', fontSize: 12, fontWeight: 500, cursor: 'pointer' }}>添加产品组 · 多选</button>
+          </span>
         </div>
       ) : (
         <div className="lpl-tier-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 'min(468px, calc(100vh - 300px))', overflowY: 'auto', padding: 1 }}>
@@ -199,32 +204,26 @@ export default function GroupCardList({
                 }}
                 style={{ flexShrink: 0, boxSizing: 'border-box', borderRadius: G.cardRadius, border: `1px solid ${color.hairline}`, background: color.canvas, padding: 4, display: 'flex', flexDirection: 'column', gap: 2 }}
               >
-                {/* 标题行 = 主关注品（圆角框、浅蓝）+ 存为模板 + 删除组；没有主品时退化为空标题 */}
+                {/* 组栏（Eason 2026-12-01 深夜「再增加一行」）：承载存为模板 / 删除，标题行因此与竞品行的规格、价格纵向对齐；
+                    按品牌分图时这一栏放品牌 */}
+                <div data-testid="group-strip" style={{ height: 24, display: 'flex', alignItems: 'center', gap: 2, padding: '0 2px 0 6px' }}>
+                  <span style={{ flex: 1 }} />
+                  <Tooltip title="存为模板" zIndex={1650}>
+                    <button type="button" aria-label="存为模板" data-testid="group-save-template" className="lpl-pk-ghost" onClick={(e) => { e.stopPropagation(); onSaveTemplate(card); }} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 22, padding: 0, border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 }}>
+                      <SaveOutlined aria-hidden style={{ fontSize: 12 }} />
+                    </button>
+                  </Tooltip>
+                  <span onClick={stop0} style={{ display: 'inline-flex' }}>
+                    <GroupDeleteX label={card.main ? `删除产品组 ${modelNameOf(card.main.modelId)}` : '删除产品组'} onClick={() => deleteGroup(card)} />
+                  </span>
+                </div>
+                {/* 标题行 = 主关注品（圆角框、浅蓝）；行尾留与竞品行相同的 20px 位，规格 / 价格对齐 */}
                 {mainSel ? (
-                  <GroupRow
-                    card={card}
-                    sel={mainSel}
-                    variant="title"
-                    onOpen={() => onOpenGroup(card.id, 'tier')}
-                    actions={(
-                      <>
-                        <Tooltip title="存为模板" zIndex={1650}>
-                          <button type="button" aria-label="存为模板" data-testid="group-save-template" className="lpl-pk-ghost" onClick={(e) => { e.stopPropagation(); onSaveTemplate(card); }} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, padding: 0, border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 }}>
-                            <SaveOutlined aria-hidden style={{ fontSize: 12 }} />
-                          </button>
-                        </Tooltip>
-                        <span onClick={stop0} style={{ display: 'inline-flex' }}>
-                          <GroupDeleteX label={card.main ? `删除产品组 ${modelNameOf(card.main.modelId)}` : '删除产品组'} onClick={() => deleteGroup(card)} />
-                        </span>
-                      </>
-                    )}
-                  />
+                  <GroupRow card={card} sel={mainSel} variant="title" onOpen={() => onOpenGroup(card.id, 'tier')} />
                 ) : (
                   <div style={{ ...ROW_BOX, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 12, color: color.mute }}>
                     <span style={{ flex: 1 }}>未选主品</span>
-                    <span onClick={stop0} style={{ display: 'inline-flex' }}>
-                      <GroupDeleteX label="删除产品组" onClick={() => deleteGroup(card)} />
-                    </span>
+                    <span style={{ width: 20, flexShrink: 0 }} />
                   </div>
                 )}
                 {/* 竞品行：每个产品一个圆角框，不画分割线 */}
@@ -237,16 +236,24 @@ export default function GroupCardList({
           })}
         </div>
       )}
-      <div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }} data-testid="picker-add-group">
         <button
           type="button"
-          aria-label="添加产品组"
-          data-testid="picker-add-group"
+          aria-label="添加产品组（单选）"
           className="lpl-pk-ghost"
-          onClick={onCreateGroup}
-          style={{ width: '100%', height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvasSoft2, color: color.body, font: 'inherit', fontSize: 12, fontWeight: 500, cursor: 'pointer' }}
+          onClick={() => onCreateGroup('single')}
+          style={{ height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvasSoft2, color: color.body, font: 'inherit', fontSize: 12, fontWeight: 500, cursor: 'pointer' }}
         >
-          <PlusOutlined aria-hidden style={{ fontSize: 12 }} /> 添加产品组
+          <PlusOutlined aria-hidden style={{ fontSize: 12 }} /> 添加产品组 · 单选
+        </button>
+        <button
+          type="button"
+          aria-label="添加产品组（多选）"
+          className="lpl-pk-ghost"
+          onClick={() => onCreateGroup('multi')}
+          style={{ height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvasSoft2, color: color.body, font: 'inherit', fontSize: 12, fontWeight: 500, cursor: 'pointer' }}
+        >
+          <PlusOutlined aria-hidden style={{ fontSize: 12 }} /> 添加产品组 · 多选
         </button>
       </div>
     </div>

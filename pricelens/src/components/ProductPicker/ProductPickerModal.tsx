@@ -29,10 +29,11 @@ import { PANEL_Z, PICKER_EDGE, captureFocusRestore, innerLayerOpen, useTreeData 
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
 import { color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import { TEMPLATE_CAP, comboSignature, defaultTemplateName, readCombosOf, writeCombosOf, type StoredCombo } from './combos';
+import MultiTrail from './MultiTrail';
 import { canEditConfig } from '../../access/role';
 import { groupsFromBenchmark } from '../../state/benchmark';
 import { columnsOf } from '../../chart/PriceTrend/columnsModel';
-import { selKey } from '../../state/mainSelection';
+import { selKey, selectionValidFor } from '../../state/mainSelection';
 import { useSlotUi } from './slotUi';
 import usePageViewState from '../../state/usePageViewState';
 import { clearMainsUndo, recordMainsChange } from './mainsUndo';
@@ -317,6 +318,9 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   // ---- 视图状态 ----
   const [view, setView] = useState<'list' | 'ws'>('list');
   const [target, setTarget] = useState<string | 'new' | null>(null);
+  /** 添加产品组的方式：单选（一个主品 + 手挑竞品）/ 多选（单品牌多主品，自动带出）——Eason 2026-12-01 深夜 */
+  const [addKind, setAddKind] = useState<'single' | 'multi'>('single');
+  const addKindRef = useRef<'single' | 'multi'>('single');
   const [mode, setMode] = useState<Mode>('tier');
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [q, setQ] = useState('');
@@ -365,7 +369,23 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
 
   const compsBrandsCount = colBrands.filter((b) => b !== colBrands[0]).length;
   const cascadeFrame = useMemo(() => cascadeFrameOf(fullTree), [fullTree]);
-  const multiMain = target === 'new';
+  const multiMain = target === 'new' && addKind === 'multi';
+  const combos = useMemo(() => readCombosOf(industry), [industry, target, view]);
+  /** 多选添加时每个主品自动带出的竞品：存过的模板里有同主品的组 → 按模板（与矩阵冲突以模板为主）；
+   *  否则按对标矩阵（矩阵没有就空）——Eason 2026-12-01 深夜规则 3 */
+  const templateCardOf = (sel: ProductSelection): { compares: ProductSelection[] } | null => {
+    const key = selKey(sel);
+    for (const c of combos) {
+      const card = c.cards.find((x) => x.main && selKey(x.main) === key);
+      if (card) return card;
+    }
+    return null;
+  };
+  const compsForMulti = (sel: ProductSelection): ProductSelection[] => {
+    const card = templateCardOf(sel);
+    if (card) return card.compares.filter((x) => selectionValidFor(x, countryCode, industry)).map((x) => ({ ...x }));
+    return groupsFromBenchmark([sel], countryCode);
+  };
   const pendingMainsSet = useMemo(() => new Set(pendingMains.map(selKey)), [pendingMains]);
 
   // Esc 分层：弹窗 → 推荐浮框 → 编辑态返回列表 → 关浮窗（外壳处理）
@@ -418,9 +438,16 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
       setTargetGroupId(card.id);
     }
     const head = card?.main ? brandOfModel(card.main.modelId) : ownBrand();
-    setColBrands([head, ...fullTree.map((b) => b.key).filter((b) => b !== head)]);
-    setPendingMains(card?.main ? [{ ...card.main }] : []);
+    // 多选添加只允许单个品牌（默认我司）：只有一列，右侧是「将带出」预览
+    const multi = cardId === 'new' && addKindRef.current === 'multi';
+    setAddKind(multi ? 'multi' : 'single');
+    setColBrands(multi ? [head] : [head, ...fullTree.map((b) => b.key).filter((b) => b !== head)]);
+    setPendingMains(card?.main && !multi ? [{ ...card.main }] : []);
     setView('ws');
+  };
+  const openCreate = (kind: 'single' | 'multi'): void => {
+    addKindRef.current = kind;
+    openWorkspace('new', 'tier');
   };
   /** 给某一列指定品牌：目标品牌已在别的列 → 两列互换 */
   const assignBrand = (colIndex: number, brand: string): void => {
@@ -431,18 +458,23 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
     });
     setCompPage(Math.floor(Math.max(0, colIndex - 1) / 2));
   };
+  /** 多选模式换品牌 = 整个列换成该品牌（只允许单品牌） */
+  const assignBrandMulti = (brand: string): void => {
+    setColBrands([brand]);
+    setCompPage(0);
+  };
 
   // ---- 编辑态动作 ----
   const pickMain = (sel: ProductSelection): void => {
     if (!multiMain && draft.main && selKey(draft.main) === selKey(sel)) return;
     const r = withDraftMain(draft, sel, countryCode);
-    const matrix = autoBring ? groupsFromBenchmark([sel], countryCode) : [];
+    const matrix = multiMain ? compsForMulti(sel) : autoBring ? groupsFromBenchmark([sel], countryCode) : [];
     const next: Draft = { ...r.draft, comps: [...r.draft.comps, ...matrix.filter((m) => !r.draft.comps.some((c) => selKey(c) === selKey(m)))] };
     setDraft(next);
     setRemoved(r.removed);
     if (multiMain) setPendingMains((list) => (list.some((m) => selKey(m) === selKey(sel)) ? list : [...list, { ...sel }]));
     // 自动带出：有矩阵就不再弹浮框；没有矩阵（或选了「每次确认」）才弹推荐浮框
-    setRecOpen(recsFor(next, tol, recCtx).pending.length > 0 && !(autoBring && matrix.length > 0));
+    setRecOpen(!multiMain && recsFor(next, tol, recCtx).pending.length > 0 && !(autoBring && matrix.length > 0));
   };
   /** 多选主品模式下勾 / 取消一个主品 */
   const toggleMain = (sel: ProductSelection): void => {
@@ -476,12 +508,15 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
       return;
     }
     if (multiMain) {
-      const added = sels.filter((sel) => !pendingMains.some((m) => selKey(m) === selKey(sel)));
+      // 只允许当前列的单个品牌（Eason：单品类单品牌多选）
+      const allowed = sels.filter((sel) => brandOfModel(sel.modelId) === colBrands[0]);
+      if (!allowed.length) return;
+      const added = allowed.filter((sel) => !pendingMains.some((m) => selKey(m) === selKey(sel)));
       setPendingMains((list) => [...list, ...added.map((sel) => ({ ...sel }))]);
-      // 当前主品 = 最后一个勾选的（竞品列编辑的是它）；自动带出时各组带各自的对标矩阵
-      const last = sels[sels.length - 1];
+      // 当前主品 = 最后一个勾选的；各组带各自的（模板 > 对标矩阵）
+      const last = allowed[allowed.length - 1];
       const r = withDraftMain(draft, last, countryCode);
-      const matrix = autoBring ? groupsFromBenchmark([last], countryCode) : [];
+      const matrix = compsForMulti(last);
       setDraft({ ...r.draft, comps: [...r.draft.comps, ...matrix.filter((m) => !r.draft.comps.some((c) => selKey(c) === selKey(m)))] });
       setRecOpen(false);
       return;
@@ -517,7 +552,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
       const mainsToCreate = pendingMains.length ? pendingMains : [currentMain];
       const groups = mainsToCreate.map((sel): MainProduct | null => {
         if (selKey(sel) === selKey(currentMain)) return cardFromDraft(null, draft, countryCode);
-        const d: Draft = { main: { ...sel }, comps: autoBring ? groupsFromBenchmark([sel], countryCode) : [], src: {} };
+        const d: Draft = { main: { ...sel }, comps: compsForMulti(sel), src: {} };
         return cardFromDraft(null, d, countryCode);
       }).filter((g): g is MainProduct => g != null);
       if (!groups.length) return;
@@ -541,17 +576,17 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   };
 
   // 分图依据（原 GroupSlotStrip 顶行职责）
-  const basisValue = state.viewMode === 'columns' && state.columns.groupBy === 'brand' ? 'brand' : state.viewMode;
-  const selectView = (value: ViewMode | 'brand'): void => {
-    if (value === 'brand') {
-      actions.setViewMode('columns');
-      actions.setColumns({ groupBy: 'brand' });
-      const source = mains.find((g) => g.id === targetGroupId) ?? mains[0];
-      if (source?.main) setActiveId(`brand|${brandOfModel(source.main.modelId)}`);
+  const basisValue = state.viewMode === 'columns' ? state.columns.groupBy : 'compare';
+  const selectView = (value: ColumnsGroupBy | 'compare'): void => {
+    if (value === 'compare') {
+      actions.setViewMode('compare');
+      setActiveId(targetGroupId ?? mains[0]?.id ?? null);
       return;
     }
-    actions.setViewMode(value);
-    if (value === 'compare') setActiveId(targetGroupId ?? mains[0]?.id ?? null);
+    actions.setViewMode('columns');
+    actions.setColumns({ groupBy: value });
+    const source = mains.find((g) => g.id === targetGroupId) ?? mains[0];
+    if (value === 'brand' && source?.main) setActiveId(`brand|${brandOfModel(source.main.modelId)}`);
   };
 
   // 存为模板（⋮ 菜单）
@@ -581,18 +616,19 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
           <span id="lpl-picker-industry-label" style={{ fontSize: 12, color: color.mute }}>产业</span>
           <Segmented aria-labelledby="lpl-picker-industry-label" value={industry} onChange={(v) => actions.set({ industry: v as Industry })} options={industryOptions} size="small" />
         </span>
+        {/* 显示（Eason 2026-12-01 深夜：合并分图依据 + 分列依据，头部太挤）：产品组 = 对标视图；品牌 / 系列 / 档位 = 分列视图 */}
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <span id="lpl-view-mode-label" style={{ fontSize: 12, color: color.mute }}>分图依据</span>
+          <span id="lpl-view-mode-label" style={{ fontSize: 12, color: color.mute }}>显示</span>
           <span data-testid="slot-basis-switch">
-            <Segmented size="small" aria-labelledby="lpl-view-mode-label" value={basisValue} onChange={(value) => selectView(value as ViewMode | 'brand')} options={[{ label: '产品组', value: 'compare' }, { label: '品牌', value: 'brand' }]} />
+            <Segmented
+              size="small"
+              aria-labelledby="lpl-view-mode-label"
+              value={basisValue}
+              onChange={(value) => selectView(value as ColumnsGroupBy | 'compare')}
+              options={[{ label: '产品组', value: 'compare' }, { label: '品牌', value: 'brand' }, { label: '系列', value: 'series' }, { label: '档位', value: 'tier' }]}
+            />
           </span>
         </span>
-        {state.viewMode === 'columns' && (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            <span id="lpl-columns-groupby-label" style={{ fontSize: 12, color: color.mute }}>分列依据</span>
-            <Select size="small" aria-labelledby="lpl-columns-groupby-label" value={state.columns.groupBy} onChange={(value) => actions.setColumns({ groupBy: value as ColumnsGroupBy })} options={[{ value: 'brand', label: '品牌' }, { value: 'series', label: '系列' }, { value: 'tier', label: '档位' }]} popupMatchSelectWidth={false} getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body} style={{ width: 88 }} />
-          </span>
-        )}
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <span id="lpl-picker-autobring-label" style={{ fontSize: 12, color: color.mute }}>对标矩阵</span>
           <Segmented
@@ -621,7 +657,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   );
 
   const body = view === 'list' ? (
-    <GroupCardList page={page} onOpenGroup={openWorkspace} onCreateGroup={() => openWorkspace('new', 'tier')} onSaveTemplate={openSaveDialog} />
+    <GroupCardList page={page} onOpenGroup={openWorkspace} onCreateGroup={openCreate} onSaveTemplate={openSaveDialog} />
   ) : (
     <>
       {/* 编辑对象行 */}
@@ -630,7 +666,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
           <LeftOutlined aria-hidden style={{ fontSize: 12 }} /> 产品组
         </button>
         <span aria-hidden style={{ width: 1, height: 16, background: color.hairline, flexShrink: 0 }} />
-        <strong data-testid="picker-title" style={{ fontSize: 12, fontWeight: 600, color: color.ink, flexShrink: 0 }}>{target === 'new' ? '新建产品组' : `编辑 ${targetName}`}</strong>
+        <strong data-testid="picker-title" style={{ fontSize: 12, fontWeight: 600, color: color.ink, flexShrink: 0 }}>{multiMain ? '添加产品组 · 多选' : target === 'new' ? '新建产品组' : `编辑 ${targetName}`}</strong>
         <DraftChips draft={draft} onRemove={(sel) => { if (draft.main && selKey(draft.main) === selKey(sel)) toggleProduct(sel); else toggleComp(sel); }} />
         <button type="button" aria-label="关闭产业与产品" title="关闭（Esc）" className="lpl-pk-ghost" onClick={onClose} style={{ width: 28, height: 28, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0, padding: 0, marginLeft: 'auto' }}>
           <CloseOutlined aria-hidden style={{ fontSize: 13 }} />
@@ -648,10 +684,12 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
         </span>
         <Input allowClear size="small" prefix={<SearchOutlined style={{ color: color.mute }} />} placeholder={mode === 'tier' ? '搜索型号 / 容量' : '搜索品牌 / 系列 / 型号 / 容量'} aria-label="搜索品牌、系列、型号或容量" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: '1 1 150px', minWidth: 0 }} />
         <div style={{ width: G.rightSlotW, flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
-          {mode === 'tier' ? (
+          {mode === 'tier' && !multiMain ? (
             <Pager label={`竞品 ${compsBrandsCount ? compPage * COMP_PAGE_SIZE + 1 : 0}–${Math.min(compsBrandsCount, compPage * COMP_PAGE_SIZE + COMP_PAGE_SIZE)} / ${compsBrandsCount}`} onPrev={compPage > 0 ? () => setCompPage(compPage - 1) : undefined} onNext={compPage < Math.ceil(compsBrandsCount / COMP_PAGE_SIZE) - 1 ? () => setCompPage(compPage + 1) : undefined} ariaPrefix="竞品" />
-          ) : (
+          ) : mode === 'product' ? (
             <Select size="small" aria-label="价格档位" value={tier} onChange={setTier} style={{ width: G.rightSlotW }} popupMatchSelectWidth={false} getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body} options={tierFilterOptions(industry, countryCode)} />
+          ) : (
+            <span className="tnum" style={{ ...NUM, fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}>单品牌 · {brandLabelOf(colBrands[0])}</span>
           )}
         </div>
       </div>
@@ -676,9 +714,10 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
             onToggleMain={toggleMain}
             onToggleComp={toggleComp}
             onSwapConfig={swapConfig}
-            onAssignBrand={assignBrand}
+            onAssignBrand={multiMain ? (_i, brand) => assignBrandMulti(brand) : assignBrand}
             onCompPageChange={setCompPage}
             onClearSearch={() => setQ('')}
+            trail={multiMain ? <MultiTrail pendingMains={pendingMains} compsOf={compsForMulti} currency={state.currency} /> : undefined}
           />
         ) : (
           <ProductCascade
@@ -701,13 +740,17 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
       {/* 底栏：一个容器、一条中线（控件统一 28 高） */}
       <div data-testid="picker-footer" style={{ boxSizing: 'border-box', height: G.footerH, borderTop: `1px solid ${color.hairline}`, padding: `0 ${G.panelPadX}px`, display: 'flex', alignItems: 'center', gap: 12, position: 'relative', flexShrink: 0 }}>
         <span className="tnum" style={{ ...NUM, fontSize: 12, color: color.body, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
-          <span>已选 <b style={{ color: color.ink, fontWeight: 600 }}>{count}</b> 款</span>
-          {draft.main && <span style={{ color: color.mute }}>对标 {srcCount.benchmark} · 价格 {srcCount.price} · 手动 {srcCount.manual}</span>}
+          {multiMain ? (
+            <span>已勾 <b style={{ color: color.ink, fontWeight: 600 }}>{pendingMains.length}</b> 个主品</span>
+          ) : (
+            <span>已选 <b style={{ color: color.ink, fontWeight: 600 }}>{count}</b> 款</span>
+          )}
+          {draft.main && !multiMain && <span style={{ color: color.mute }}>对标 {srcCount.benchmark} · 价格 {srcCount.price} · 手动 {srcCount.manual}</span>}
           <span style={{ color: color.mute }}>·</span>
-          <span className="lpl-ellipsis">{!draft.main ? '先选 1 个主关注品' : target === 'new' ? (pendingMains.length > 1 ? `应用后新增 ${pendingMains.length} 组（每组自动带各自的对标矩阵）` : `应用后新增${targetName}`) : `应用后更新${targetName}`}</span>
+          <span className="lpl-ellipsis">{!draft.main ? (multiMain ? '勾选要建组的主品（单个品牌）' : '先选 1 个主关注品') : target === 'new' ? (pendingMains.length > 1 ? `应用后新增 ${pendingMains.length} 组（每组自动带出竞品）` : `应用后新增${targetName}`) : `应用后更新${targetName}`}</span>
         </span>
         <span style={{ flex: 1 }} />
-        {draft.main && recs.pending.length > 0 && (
+        {draft.main && !multiMain && recs.pending.length > 0 && (
           <button ref={recEntryRef} type="button" data-testid="recommend-entry" aria-expanded={recOpen} onClick={() => setRecOpen((v) => !v)} className="lpl-pk-ghost" style={{ height: 28, padding: '0 6px 0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: recOpen ? selectSoft : color.canvas, color: recOpen ? selectSoftInk : color.body, font: 'inherit', fontSize: 12, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
             <ThunderboltFilled aria-hidden style={{ fontSize: 12, color: selectAccent }} />推荐
             <span className="tnum" style={{ ...NUM, minWidth: 16, height: 16, padding: '0 5px', borderRadius: 999, background: selectAccent, color: '#fff', fontSize: 11, lineHeight: '16px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>{recs.pending.length}</span>
@@ -725,7 +768,6 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
           recs={recs}
           tol={tol}
           onTol={(next) => { setTol(next); writePriceTolerance(next); }}
-          removed={removed}
           mainUsd={mainUsd}
           currency={state.currency}
           industry={industry}

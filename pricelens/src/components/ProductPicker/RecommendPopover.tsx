@@ -25,14 +25,12 @@ const ADMIN_BENCHMARK_HREF = '?p=config&s=benchmark';
 const pctText = (pct: number): string => `${pct >= 0 ? '+' : '−'}${(Math.abs(pct) * 100).toFixed(1)}%`;
 
 export default function RecommendPopover({
-  draft, recs, tol, onTol, removed, mainUsd, currency, industry, countryCode, onApply, onClose, isAdmin,
+  draft, recs, tol, onTol, mainUsd, currency, industry, countryCode, onApply, onClose, isAdmin,
 }: {
   draft: Draft;
   recs: Recs;
   tol: number;
   onTol: (next: number) => void;
-  /** 换主关注品时移除了几款旧主品的推荐项（浮框顶部一行说明） */
-  removed: number;
   mainUsd: number | null;
   currency: 'usd' | 'local';
   industry: Industry;
@@ -122,11 +120,6 @@ export default function RecommendPopover({
           <CloseOutlined aria-hidden style={{ fontSize: 11 }} />
         </button>
       </div>
-      {removed > 0 && (
-        <div data-testid="recommend-removed-note" style={{ height: 27, display: 'flex', alignItems: 'center', padding: '0 14px', fontSize: 11, color: color.mute, background: color.canvasSoft2 }}>
-          换主关注品：已移除 {removed} 款旧主品的对标 / 价格推荐项（手动项保留）
-        </div>
-      )}
       {/* 对标矩阵段 */}
       <div style={{ height: G.recSecH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 14px`, marginTop: 4 }}>
         <span style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>对标矩阵</span>

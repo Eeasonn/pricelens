@@ -125,7 +125,7 @@ const chooseTarget = async (target: ReturnType<typeof firstTargetOutside>, detai
 const addMainGroup = async (): Promise<string> => {
   const panel = await openEntry();
   const used = new Set(persisted().mains.flatMap((group) => group.main ? [group.main.modelId] : []));
-  fireEvent.click(within(panel).getByText('添加产品组'));
+  fireEvent.click(within(panel).getByText('添加产品组 · 单选'));
   clickSegmented(screen.getByRole('radiogroup', { name: '筛选方式' }), '按产品');
   const targetBrand = buildProductTree('phone', 'RU')[0];
   const targetModel = targetBrand.series.flatMap((series) => series.models).find((model) => !used.has(model.modelId))!;
@@ -233,18 +233,20 @@ describe('统一入口：选择方式（2026-11-27 二轮：「分析结构」�
     expect(industryItems).toContain('手机');
   });
 
-  itApp('产品下拉保留「分图依据：产品组 | 品牌」；切到品牌出分列图，切回产品组复原——选择草稿不动', async () => {
+  itApp('产品下拉「显示：产品组 | 品牌 | 系列 | 档位」一个控件（合并分图依据 + 分列依据）；切到品牌出分列图，切回产品组复原——选择草稿不动', async () => {
     render(<App />);
     await openEntry();
     const row = screen.getByTestId('view-switch-row');
-    expect(within(row).getByText('分图依据')).toBeTruthy();
-    expect(within(row).queryByText('分列依据')).toBeNull(); // 对标视图不出分列依据
+    expect(within(row).getByText('显示')).toBeTruthy();
+    expect(within(row).queryByText('分图依据')).toBeNull(); // 2026-12-01 深夜 Eason：头部太挤，合并成「显示」
+    expect(within(row).queryByText('分列依据')).toBeNull();
+    for (const label of ['产品组', '品牌', '系列', '档位']) expect(within(row).getByText(label)).toBeTruthy();
     const mainsBefore = persisted().mains.map((c) => c.main?.modelId);
 
     clickSegmented(row, '品牌');
     await screen.findByTestId('columns-view');
     expect(persisted().viewMode).toBe('columns');
-    expect(within(row).getByText('分列依据')).toBeTruthy(); // 分列视图出依据下拉
+    expect(within(row).getByText('品牌').closest('.ant-segmented-item')!.className).toContain('ant-segmented-item-selected'); // 「显示」停在品牌
     expect(persisted().mains.map((c) => c.main?.modelId)).toEqual(mainsBefore); // 草稿不动
 
     clickSegmented(row, '产品组');
@@ -604,8 +606,9 @@ describe('分列视图分图（按品牌：在册选择涉及的品牌各一张�
     const titles = (): string[] => screen.getAllByTestId('columns-card').map((el) => el.getAttribute('aria-label') ?? '');
     expect(titles()[0]).toMatch(/^Huawei 价格走势/);
     expect(screen.getAllByTestId('columns-card')[0].parentElement!.style.overflowX).toBe('auto');
-    const yCtl = within(view).getByText('Y 轴').parentElement!;
-    expect(within(yCtl).getByText('共享').closest('.ant-segmented-item')!.className).toContain('ant-segmented-item-selected');
+    // 2026-12-01 深夜 Eason：按品牌分图不允许切换 Y 轴（独立分图一定共享）——切换按钮不显示
+    expect(within(view).queryByText('Y 轴')).toBeNull();
+    expect(persisted().columns?.sharedY ?? true).toBe(true);
     expect(persisted().columns?.baselineKey ?? null).toBeNull();
 
     const brandsPresent = new Set(titles().map((t) => t.replace(' 价格走势', '')));
@@ -626,17 +629,14 @@ describe('分列视图分图（按品牌：在册选择涉及的品牌各一张�
     await chooseTarget({ targetBrand, targetSeries, targetModel, target: targetRow! });
     fireEvent.click(screen.getByRole('button', { name: '应用产品组' }));
     clickSegmented(screen.getByTestId('slot-basis-switch'), '品牌');
-    const nextView = await screen.findByTestId('columns-view');
-    const nextYCtl = within(nextView).getByText('Y 轴').parentElement!;
+    await screen.findByTestId('columns-view');
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBeGreaterThan(countBefore), { timeout: 10000 });
     expect(titles()).toContain(`${brandLabel} 价格走势`);
     expect(screen.getAllByTestId('columns-card')[0].parentElement!.style.overflowX).toBe('auto');
-
-    clickSegmented(nextYCtl, '独立');
-    await waitFor(() => expect(within(nextYCtl).getByText('独立').closest('.ant-segmented-item')!.className).toContain('ant-segmented-item-selected'));
-    expect(persisted().columns?.sharedY).toBe(false);
+    // 按品牌分图：Y 轴固定共享、没有切换按钮（Eason 2026-12-01 深夜）；药丸里不显示品牌名
+    expect(screen.queryByText('Y 轴')).toBeNull();
+    expect(persisted().columns?.sharedY ?? true).toBe(true);
+    expect(document.querySelectorAll('[data-testid="name-pill-brand"]').length).toBe(0);
     expect(screen.queryByRole('button', { name: '刷新页面' })).toBeNull();
-    clickSegmented(nextYCtl, '共享');
-    await waitFor(() => expect(persisted().columns?.sharedY).toBe(true));
   });
 });

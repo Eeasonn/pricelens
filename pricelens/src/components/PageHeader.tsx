@@ -38,7 +38,8 @@ import { logout, useAuthSession } from '../auth/session';
  *  与当前标识统一在 ChartContentBar——同一页面只允许一处 aria-current。
  *  2026-11-27（演进版退场）：「情报中心」页下线，页签入口随之删除
  *  （稳定版此前即不渲染该入口，DOM 不变）。 */
-const TABS: { page: Page; label: string; admin?: boolean }[] = [{ page: 'config', label: '数据管理', admin: true }];
+// 2026-12-01 深夜 Eason：「数据管理」从页签挪到右上角、放在账号名（admin）左边
+const TABS: { page: Page; label: string; admin?: boolean }[] = [];
 
 export default function PageHeader({ extra }: { title?: string; extra?: ReactNode }) {
   const { go, page } = usePage();
@@ -185,6 +186,17 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
             <QuestionCircleOutlined style={{ fontSize: 13 }} />
           </button>
         </Tooltip>
+        {session && canAccessAdmin(session.role ?? null) && (
+          <button
+            type="button"
+            data-testid="header-admin"
+            aria-current={managementPage ? 'page' : undefined}
+            onClick={() => go('config')}
+            style={{ height: 24, padding: '0 10px', border: `1px solid ${managementPage ? color.ink : color.hairline}`, borderRadius: radius.pill, background: color.canvas, color: managementPage ? color.ink : color.body, font: 'inherit', fontSize: fontSize.caption, fontWeight: managementPage ? 600 : 400, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
+          >
+            数据管理
+          </button>
+        )}
         {session && (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm, fontSize: fontSize.caption, color: color.mute }}>
             <span data-testid="header-user" style={{ whiteSpace: 'nowrap' }}>{session.user}</span>

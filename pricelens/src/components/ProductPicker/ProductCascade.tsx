@@ -215,7 +215,8 @@ export default function ProductCascade({
       return {
         key: r.key,
         label: configTextOf(r.romram) || '无配置',
-        selected,
+        // 2026-12-01 深夜 Eason：这里不用高亮——勾选框已经说明选中
+        selected: false,
         checkState: selected ? 'checked' : 'none',
         onCheckChange: () => onToggle(selOf(r)),
         onLabelClick: () => onToggle(selOf(r)),
@@ -232,7 +233,7 @@ export default function ProductCascade({
           key: m.modelId,
           label: m.label,
           leading: <BrandDot brand={m.brand} />,
-          selected: l.selected,
+          selected: false,
           checkState: l.checkState,
           onCheckChange: l.onCheckChange,
           onLabelClick: l.onLabelClick,

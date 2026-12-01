@@ -134,7 +134,8 @@ export default function ColumnsView(props: {
   const columns = state.columns;
   // 摆位图（2026-12-01）：只在按品牌生效；摆位时强制共享 Y 轴（忽略 sharedY=false）
   const placement = props.groupBy === 'brand' && effectiveColumnsLayout(columns) === 'placement';
-  const sharedY = placement || columns.sharedY !== false;
+  // 2026-12-01 深夜 Eason：按品牌分图时不允许切换 Y 轴——独立分图一定共享（切换按钮直接不显示）
+  const sharedY = placement || props.groupBy === 'brand' || columns.sharedY !== false;
   const baselineKey = columns.baselineKey ?? null;
   const groups = props.groups;
   const sels = useMemo(() => groups.flatMap((g) => g.sels), [groups]);
@@ -618,6 +619,7 @@ export default function ColumnsView(props: {
       {/* 工具行 */}
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: space.md, rowGap: 6, minHeight: 32, marginBottom: space.sm, padding: '0 6px' }}>
         <ConfigProvider theme={filterBarTheme}>
+{props.groupBy !== 'brand' && (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <span style={{ fontSize: 12, color: color.mute }}>Y 轴</span>
             <Tooltip title={placement ? '摆位模式固定共享 Y 轴' : undefined}>
@@ -636,6 +638,7 @@ export default function ColumnsView(props: {
               </span>
             </Tooltip>
           </span>
+          )}
           {props.groupBy === 'brand' && (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <span style={{ fontSize: 12, color: color.mute }}>展示</span>
@@ -766,6 +769,7 @@ export default function ColumnsView(props: {
                         );
                       })() : (<>
                       <Chart
+                        hidePillBrand={props.groupBy === 'brand'}
                         // 区间刷选：选了临时基准 = 量尺只量基准线（悬停药丸可临时带出一条）；
                         // 未选基准 = 普通高亮刷选，全部折线保留
                         series={ownBrush && baselineHere ? p.vis.filter((v) => seriesKeyMatches(v.key, baselineHere) || v.key === hoverHere) : p.vis}

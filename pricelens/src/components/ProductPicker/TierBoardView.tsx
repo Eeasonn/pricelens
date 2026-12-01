@@ -26,8 +26,6 @@ import type { ProductSelection } from '../../state/filtersTypes';
 import { G } from './pickerGeometry';
 import { prefersReducedMotion } from '../../theme/motion';
 import { displayNameOf } from './displayName';
-import { tierLabelShort } from '../../chart/PriceTrend/helpers';
-import { TIER_LABELS } from '../../dataModel/aggregate';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 export const COMP_PAGE_SIZE = G.tierCols - 1; // 竞品每页 2 列（主列固定占第 3 列）
@@ -72,8 +70,6 @@ function bandRank(industry: Industry, band: string | null): number {
   return idx >= 0 ? idx : 999;
 }
 
-export const bandLabelOf = (industry: Industry, band: string | null): string =>
-  band == null ? '暂无现价' : tierLabelShort(TIER_LABELS[band] ?? band).replace(/^(入门|旗舰)\s*·\s*/, '');
 
 /** 一列：品牌 + 档位分段（高 → 低，无现价段最后） */
 export interface BoardCol {
@@ -245,7 +241,7 @@ function BrandSwitch({ brand, brands, onChoose, label }: { brand: string; brands
 }
 
 export default function TierBoardView({
-  byGroup, fullTree, draft, countryCode, industry, currency, colBrands, compPage, query, sort, height, multiMain, selectedMains,
+  byGroup, fullTree, draft, countryCode, industry, currency, colBrands, compPage, query, sort, height, multiMain, selectedMains, trail,
   onPickMain, onToggleMain, onToggleComp, onSwapConfig, onAssignBrand, onCompPageChange, onClearSearch,
 }: {
   byGroup: ReadonlyMap<string, GroupPriceEntry>;
@@ -260,6 +256,8 @@ export default function TierBoardView({
   multiMain?: boolean;
   /** 多选主品模式下已勾选的主品键集（selKey） */
   selectedMains?: ReadonlySet<string>;
+  /** 右侧替代竞品轨的内容（多选添加时的「将带出」预览） */
+  trail?: ReactNode;
   /** 竞品当前页（每页 2 个品牌）；工具行翻页器写入，横向滚动时由看板回写 */
   compPage: number;
   query: string;
@@ -401,24 +399,21 @@ export default function TierBoardView({
     );
   };
   const headCell = (col: BoardCol, i: number) => (
-    <div key={`${i}-${col.brand}`} data-testid="tier-col-head" style={{ flex: `0 0 ${colW}px`, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: 'inset 0 0 0 1px #ebebeb', borderBottom: 'none', boxSizing: 'border-box' }}>
+    <div key={`${i}-${col.brand}`} data-testid="tier-col-head" style={{ flex: `0 0 ${trail && i === 0 ? colW * 1.6 : colW}px`, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: 'inset 0 0 0 1px #ebebeb', borderBottom: 'none', boxSizing: 'border-box' }}>
       <BrandSwitch brand={col.brand} brands={brandsWithModels} onChoose={(b) => onAssignBrand(i, b)} label={col.main ? '主关注品品牌' : '竞品品牌'} />
       <span className="tnum" style={{ marginLeft: 'auto', fontSize: 11, color: col.selectedCount ? selectSoftInk : color.mute, whiteSpace: 'nowrap' }} data-testid="tier-col-status">
-        {col.main ? '主关注品 · 单选' : col.selectedCount ? `已选 ${col.selectedCount}` : '竞品 · 多选'}
+        {col.main ? (multiMain ? '主品 · 多选' : '主关注品 · 单选') : col.selectedCount ? `已选 ${col.selectedCount}` : '竞品 · 多选'}
       </span>
     </div>
   );
   const colBody = (col: BoardCol, i: number) => {
     const names = cols[i]?.sections.flatMap((s) => s.rows.map((r) => r.model.name)) ?? [];
     return (
-      <div key={col.brand} data-testid="tier-col" data-col={i} style={{ flex: `0 0 ${colW}px`, boxSizing: 'border-box', borderRadius: `0 0 ${G.cardRadius}px ${G.cardRadius}px`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: 'inset 0 0 0 1px #ebebeb', padding: 4, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+      <div key={col.brand} data-testid="tier-col" data-col={i} style={{ flex: `0 0 ${trail && i === 0 ? colW * 1.6 : colW}px`, boxSizing: 'border-box', borderRadius: `0 0 ${G.cardRadius}px ${G.cardRadius}px`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: 'inset 0 0 0 1px #ebebeb', padding: 4, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {col.count === 0 && <div style={{ height: G.rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 11, color: color.mute }}>该品牌没有匹配的型号</div>}
         {col.sections.map((section) => (
-          <div key={section.band || 'none'} data-testid="tier-section" style={{ display: 'flex', flexDirection: 'column' }}>
-            {/* 档位标签每列都写（不再留空白行），短列不用空行补齐（2026-12-01 深夜 Eason） */}
-            <div style={{ height: G.tierDivH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, borderBottom: `1px solid ${color.hairline}`, marginBottom: 2 }}>
-              <span className="tnum" style={{ fontSize: 11, color: color.mute }}>{bandLabelOf(industry, section.band)}</span>
-            </div>
+          // 档位只是排序（高 → 低），不再画档位标签行——Eason 2026-12-01 深夜：「中间还是有不明空行，自然连接就好了」
+          <div key={section.band || 'none'} data-testid="tier-section" data-band={section.band ?? ''} style={{ display: 'flex', flexDirection: 'column' }}>
             {section.rows.map((row) => rowNode(row, col.main, names, i))}
           </div>
         ))}
@@ -431,9 +426,11 @@ export default function TierBoardView({
       {/* 品牌栏头 32：主列固定 + 竞品栏头轨（随看板体横向滚动同步） */}
       <div style={{ display: 'flex', gap: G.tierGap, height: G.brandHeadH, flexShrink: 0, minWidth: 0 }}>
         {mainCol && headCell(mainCol, 0)}
-        <div ref={headerTrackRef} style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
-          <div style={{ display: 'flex', gap: G.tierGap }}>{compCols.map((col, i) => headCell(col, i + 1))}</div>
-        </div>
+        {trail ? <div style={{ flex: 1, minWidth: 0 }} /> : (
+          <div ref={headerTrackRef} style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
+            <div style={{ display: 'flex', gap: G.tierGap }}>{compCols.map((col, i) => headCell(col, i + 1))}</div>
+          </div>
+        )}
       </div>
       {/* 看板体：共用一个纵向滚动容器；竞品列在横向轨上（触控板可横滚）；档位分隔跨列对齐 */}
       <div className="lpl-tier-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', position: 'relative' }}>
@@ -445,9 +442,11 @@ export default function TierBoardView({
         ) : (
           <div style={{ display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}>
             {mainCol && colBody(mainCol, 0)}
-            <div ref={bodyTrackRef} data-testid="tier-comp-track" className="lpl-tier-scroll-h" style={{ flex: 1, minWidth: 0, overflowX: 'auto', overflowY: 'hidden', paddingBottom: 6 }}>
-              <div style={{ display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}>{compCols.map((col, i) => colBody(col, i + 1))}</div>
-            </div>
+            {trail ?? (
+              <div ref={bodyTrackRef} data-testid="tier-comp-track" className="lpl-tier-scroll-h" style={{ flex: 1, minWidth: 0, overflowX: 'auto', overflowY: 'hidden', paddingBottom: 6 }}>
+                <div style={{ display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}>{compCols.map((col, i) => colBody(col, i + 1))}</div>
+              </div>
+            )}
           </div>
         )}
       </div>
