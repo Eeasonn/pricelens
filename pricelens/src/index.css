@@ -462,16 +462,29 @@ button.lpl-map-card:hover {
   background: #e8f1ff !important;
   border-color: rgba(0, 112, 243, 0.35) !important;
 }
-.lpl-product-row .lpl-row-delete {
+/* 产品行行首槽位：平时是品牌色点；可删除的行悬停 / 聚焦时色点换成 ×（位置相同、不占额外空间——
+   行尾不再给删除按钮留位，价格贴右；Eason 2026-12-01 深夜第四轮） */
+.lpl-product-row .lpl-row-lead .lpl-row-delete {
   opacity: 0;
   transition: opacity 0.12s ease;
 }
-.lpl-product-row:hover .lpl-row-delete,
-.lpl-product-row:focus-within .lpl-row-delete {
+.lpl-product-row .lpl-row-lead .lpl-dot {
+  transition: opacity 0.12s ease;
+}
+.lpl-product-row:hover .lpl-row-lead.has-delete .lpl-row-delete,
+.lpl-product-row:focus-within .lpl-row-lead.has-delete .lpl-row-delete {
   opacity: 1;
 }
+.lpl-product-row:hover .lpl-row-lead.has-delete .lpl-dot,
+.lpl-product-row:focus-within .lpl-row-lead.has-delete .lpl-dot {
+  opacity: 0;
+}
+.lpl-product-row .lpl-row-lead .lpl-row-delete:hover {
+  color: #ff4d4f;
+}
 @media (hover: none) {
-  .lpl-product-row .lpl-row-delete { opacity: 1; }
+  .lpl-product-row .lpl-row-lead.has-delete .lpl-row-delete { opacity: 1; }
+  .lpl-product-row .lpl-row-lead.has-delete .lpl-dot { opacity: 0; }
 }
 
 /* ============================================================

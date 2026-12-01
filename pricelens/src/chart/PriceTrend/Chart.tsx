@@ -290,6 +290,12 @@ export interface ChartProps {
   /** 第一百一十四轮（评审）：true = 悬停明细改为「图下方居中预留框」（量价看板：
    *  浮层不再盖图；无悬停时框内显灰色斜体提示文案）；缺省 false = 跟随十字线的浮层 */
   tipBox?: boolean;
+  /** 列顶固定悬停卡（2026-12-01 深夜 Eason 58-A）：分列视图每列一张卡固定在该列顶部、不跟鼠标，列内产品按价格
+   *  从高到低排；未悬停时显示窗口内最新一桶，鼠标在列内移动只更新数字——三张卡永远不重叠。
+   *  'top' = 列顶预留一条带（不盖线），绘图区整体下移 */
+  tipBand?: 'top';
+  /** 列顶带容纳的行数（分列视图按各列最大系列数统一传入，各列绘图区顶边对齐；缺省按本图系列数） */
+  tipBandRows?: number;
   /** 第一百一十四轮（评审）：'compact' = 精简标签——每系列只标最高/最低/最新三价
    *  （数字直标无框、位置避线），其余数值标签不画；缺省 'detail' = 现行全量标签口径 */
   labelMode?: 'detail' | 'compact';
@@ -380,6 +386,11 @@ export interface ChartProps {
 const HIT_PX = 12; // 圈点点击/悬停命中半径
 /** 第一百一十四轮：图下方居中明细预留框高度（tipBox 模式；日期行+一产品行+销量行 + 内边距） */
 const TIP_BOX_H = 84;
+/** 列顶固定悬停带的基础高（卡头 18 + 表头 13 + 上下内边距 13；每行 20 另计）。
+ *  分列视图的共享 Y 轴列要用同一份数字下移刻度，故导出 */
+export const TIP_TOP_BASE = 44;
+export const TIP_TOP_ROW_H = 20;
+export const tipTopBandHeightOf = (rows: number): number => TIP_TOP_BASE + TIP_TOP_ROW_H * Math.max(1, rows);
 /** 悬停数据点小圆点直径（第一百一十四轮：替代下钻悬停图标） */
 const HOVER_DOT_PX = 7;
 /** 预警事件焦点带小标签（第一百九十轮，外部 UX 审计）：预警页跳转带来的触发周，
@@ -849,7 +860,11 @@ export default function Chart(props: ChartProps) {
 
   // 图顶预留（第三十五轮定版）：₽/$+齿轮（左）与图例 chips（右）单行 36px；
   // 第四十二轮：大促档期图标移到时间轴与图表之间的窄条，图顶不再随大促行数增高
-  const gridTop = props.gridTop ?? 36;
+  // 列顶固定悬停带（58-A）：占位高 = 基础 44（卡头 + 表头 + 内边距）+ 每行 20；绘图区整体下移，不盖线
+  const tipBandOn = props.tipBand === 'top';
+  const tipBandRows = Math.max(1, props.tipBandRows ?? series.length);
+  const tipTopBandH = tipBandOn ? tipTopBandHeightOf(tipBandRows) : 0;
+  const gridTop = (props.gridTop ?? 36) + tipTopBandH;
   /* 第三十五轮：点击锁定列（lockedIdx）整体删除——悬停即更新摘要条，无常驻锁定态 */
 
   // 每格高度伸缩（第十轮）：主图受控于上层 index（同一份 sliderScale 状态），迷你图用内部状态；
@@ -2477,18 +2492,30 @@ export default function Chart(props: ChartProps) {
               第一百一十四轮（评审）：tipBox 模式（量价看板）不画浮层——同一份明细
               内容改渲在图下方居中预留框（无悬停显灰色斜体提示），不再遮挡图面 */}
           {(() => {
-            if (tipIdx == null || !geom || tipIdx >= geom.n) return null;
+            if (!geom) return null;
+            if (!tipBandOn && (tipIdx == null || tipIdx >= geom.n)) return null;
+            // 列顶带（58-A）：未悬停 = 窗口内最新一桶；悬停 = 悬停列（或外部联动列）——卡片不动，只换数字
+            const ti = tipBandOn ? (tipIdx != null && tipIdx < geom.n ? tipIdx : geom.n - 1) : tipIdx!;
             // 「缺周沿用」（2026-11-28）：该周缺采但被沿用上一周价格 → 行照出（价格 = 上一周）
             // 并标「沿用」；沿用值不是实采，不参与环比 / 折扣率 / 价差等派生读数
             const rows = series
               .map((s) => {
-                const v = primaryPriceOf(s.points[tipIdx], priceTypes);
+                const v = primaryPriceOf(s.points[ti], priceTypes);
                 if (v != null) return { s, v, carried: false };
-                if (!carriedBySeries.get(s.key)?.has(tipIdx)) return null;
-                const held = s.points[tipIdx - 1]?.price ?? null;
+                if (!carriedBySeries.get(s.key)?.has(ti)) return null;
+                const held = s.points[ti - 1]?.price ?? null;
                 return held != null ? { s, v: held, carried: true } : null;
               })
               .filter((r): r is { s: (typeof series)[number]; v: number; carried: boolean } => r != null);
+            // 列顶带：列内产品按价格从高到低排（Eason 58-A）；超出带高的行截掉并提示款数
+            let bandOverflow = 0;
+            if (tipBandOn) {
+              rows.sort((a, b) => b.v - a.v);
+              if (rows.length > tipBandRows) {
+                bandOverflow = rows.length - tipBandRows;
+                rows.length = tipBandRows;
+              }
+            }
             // tipBox 模式悬停列无采数（如后上市产品悬停到上市前时间）：框内出日期 +
             // 灰字说明，不回落「请鼠标移入」提示（鼠标确已在图上）
             if (tipBoxOn && rows.length === 0) {
@@ -2520,29 +2547,43 @@ export default function Chart(props: ChartProps) {
                     }}
                   >
                     <span style={{ fontWeight: 600, color: color.ink }}>
-                      {fmt_hoverDate(granularity, series[0]?.points[tipIdx]?.xLabel ?? '')}
+                      {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
                     </span>
                     <span style={{ marginLeft: 10, color: color.mute }}>该时间无采集价格</span>
                   </div>
                 </div>
               );
             }
-            if (rows.length === 0) return null;
+            if (rows.length === 0 && !tipBandOn) return null;
+            if (rows.length === 0) {
+              // 列顶带是预留位：悬停到无采数的列也不能消失（真机发现悬停到上市前时间列整条带变空白）——改为出日期 + 说明
+              return (
+                <div data-testid="tip-top-band" data-live={tipIdx != null ? 'true' : undefined} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: tipTopBandH, zIndex: 20, pointerEvents: 'none' }}>
+                  <div style={{ position: 'relative', boxSizing: 'border-box', width: '100%', height: '100%', overflow: 'hidden', background: color.canvas, border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`, borderRadius: radius.card, padding: '6px 10px 7px', transition: 'border-color 160ms ease' }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: color.ink, marginBottom: 3 }}>
+                      {granularity === 'week' && <span style={{ marginRight: 6, whiteSpace: 'nowrap' }}>{rangeBucketLabel('week', series[0]?.points[ti]?.bucketId ?? '')} ·</span>}
+                      {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
+                    </div>
+                    <div style={{ fontSize: 12, color: color.mute }}>该时间无采集价格</div>
+                  </div>
+                </div>
+              );
+            }
             // 第一百一十三轮：量价看板传入的该列销量（与 points 同下标）；null = 不出销量行。
             // 第196轮整改5：销量行只在 tipBox 模式（量价看板预留框）出现——价格走势页的
             // volumes 现兼作量层数据源，量层开启时悬停卡仍保持五列（量层已有右轴刻度，
             // Eason 口径：卡片不膨胀），销量数字由右轴承载
             // 销量行跟随量层当前归属候选（effVolumes）——props.volumes 是首候选
             // 原始序列，候选切换后这里会错列（2026-11-16 审视修复）
-            const volVal = tipBoxOn ? (effVolumes?.[tipIdx] ?? null) : null;
+            const volVal = tipBoxOn ? (effVolumes?.[ti] ?? null) : null;
             // 成本细线开着时，主卡多一行当月成本（模拟）
-            const costVal = props.costs?.[tipIdx] ?? null;
+            const costVal = props.costs?.[ti] ?? null;
             const costDot = costVal != null && !tipBoxOn ? (
               <span
                 aria-hidden
                 style={{
                   position: 'absolute',
-                  left: xPxOf(geom, tipIdx) - 3.5,
+                  left: xPxOf(geom, ti) - 3.5,
                   top: yPxOf(geom, costVal) - 3.5,
                   width: 7,
                   height: 7,
@@ -2558,7 +2599,7 @@ export default function Chart(props: ChartProps) {
             // 第四十八轮：有 offer 的系列在价格行下附权益行；第五十轮改结构化三字段
             // （折扣/分期/赠品 各占一行，只出有值的字段），随「offer 权益」开关整体显隐
             const offerRows = rows.map((r) =>
-              props.enableOffer ? offerLineItems(r.s.points[tipIdx]?.offer) : [],
+              props.enableOffer ? offerLineItems(r.s.points[ti]?.offer) : [],
             );
             const nOfferLines = offerRows.reduce((acc, l) => acc + l.length, 0);
             // 第六十一轮：浮窗宽度随内容动态适配——三列各取本列最宽数值，间距收紧
@@ -2574,7 +2615,7 @@ export default function Chart(props: ChartProps) {
             const rrpCh = Math.max(
               2,
               ...rows.map((r) => {
-                const rr = r.s.points[tipIdx].rrp;
+                const rr = r.s.points[ti].rrp;
                 return rr != null ? moneyPlain(Math.round(rr), currency).length : 0;
               }),
             );
@@ -2593,7 +2634,7 @@ export default function Chart(props: ChartProps) {
             // 环比基线 = 上一有价点（跳过缺价列；与 buildChangeMarks 的基线链同口径——
             // 否则悬停卡与图上 ↓/↑ 变化徽标的读数互相矛盾）
             const prevPriceOf = (row: (typeof series)[number]): number | null => {
-              for (let i = tipIdx - 1; i >= 0; i--) {
+              for (let i = ti - 1; i >= 0; i--) {
                 const pt = row.points[i];
                 const v = primaryPriceOf(pt, priceTypes);
                 if (v != null) return v;
@@ -2602,7 +2643,7 @@ export default function Chart(props: ChartProps) {
             };
             const rateValues = rows.map(({ s, v, carried }) => {
               if (carried) return '';
-              const pt = s.points[tipIdx];
+              const pt = s.points[ti];
               if (props.tipMode === 'discount') {
                 const disc = priceTypes.discounted && pt?.price != null && pt?.rrp != null && pt.rrp > 0 ? pt.price / pt.rrp - 1 : null;
                 if (disc == null) return '';
@@ -2626,8 +2667,8 @@ export default function Chart(props: ChartProps) {
             const showDiffCol = diffBase != null && rows.some((r) => r.s.key !== diffBase.key);
             const diffCellOf = (s: (typeof series)[number]): { text: string; color: string } | null => {
               if (!diffBase || s.key === diffBase.key) return null; // 主品行留空（基准）
-              const pa = s.points[tipIdx]?.price ?? null;
-              const pb = diffBase.points[tipIdx]?.price ?? null;
+              const pa = s.points[ti]?.price ?? null;
+              const pb = diffBase.points[ti]?.price ?? null;
               if (pa == null || pb == null) return { text: '—', color: color.hairlineStrong };
               const d = diffPct(pa, pb);
               if (!d) return { text: '—', color: color.hairlineStrong };
@@ -2638,7 +2679,7 @@ export default function Chart(props: ChartProps) {
             const diffW = rateColWidth('价差', diffTexts);
             // 2026-11-10 审计修：基准（我司）当周无价 → 它不在 rows（主列过滤有价行）、
             // 价差列全「—」，用户无从得知原因。置位后卡内出 12px mute 说明行；有数据不出
-            const baseAbsent = showDiffCol && diffBase != null && primaryPriceOf(diffBase.points[tipIdx], priceTypes) == null;
+            const baseAbsent = showDiffCol && diffBase != null && primaryPriceOf(diffBase.points[ti], priceTypes) == null;
             const body = (
               <>
                 <div style={{ fontSize: 12, fontWeight: 600, color: color.ink, marginBottom: 3 }}>
@@ -2647,11 +2688,11 @@ export default function Chart(props: ChartProps) {
                       mute 差异化，与右侧日期同 ink 600 12px（读感为一句话标题） */}
                   {granularity === 'week' && (
                     <span style={{ marginRight: 6, whiteSpace: 'nowrap' }}>
-                      {rangeBucketLabel('week', series[0]?.points[tipIdx]?.bucketId ?? '')}
+                      {rangeBucketLabel('week', series[0]?.points[ti]?.bucketId ?? '')}
                       {' ·'}
                     </span>
                   )}
-                  {fmt_hoverDate(granularity, series[0]?.points[tipIdx]?.xLabel ?? '')}
+                  {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
                 </div>
                 {/* 列标题行（第一百八十轮立完整表头；第一百八十四轮，Eason：列序改
                     RRP → 折后价 → 周环比|折扣率，表头与数据列同宽同居中）。
@@ -2685,7 +2726,7 @@ export default function Chart(props: ChartProps) {
                       对称，否则数据行名称列比表头宽、整列右移错位 */}
                 </div>
                 {rows.map(({ s, v, carried }, ri) => {
-                  const pt = s.points[tipIdx];
+                  const pt = s.points[ti];
                   const dim = litKeys != null && !litKeys.includes(s.key);
                   const items = offerRows[ri];
                   // 周环比（第一百八十轮）：本列折后价相对上一列；首列/缺采 = null。
@@ -2700,6 +2741,8 @@ export default function Chart(props: ChartProps) {
                   return (
                     <Fragment key={s.key}>
                       <div
+                        data-testid="tip-row"
+                        data-price={v}
                         style={{
                           display: 'flex',
                           alignItems: 'center',
@@ -2904,6 +2947,20 @@ export default function Chart(props: ChartProps) {
                 )}
               </>
             );
+            // ---- 列顶固定带（2026-12-01 深夜 Eason 58-A）：整列宽的一张卡钉在该列顶部，不跟鼠标、不与相邻列重叠；
+            //      鼠标在本列（或联动列）时描边变蓝，表示这一行数字是当前悬停时点的 ----
+            if (tipBandOn) {
+              return (
+                <div data-testid="tip-top-band" data-live={tipIdx != null ? 'true' : undefined} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: tipTopBandH, zIndex: 20, pointerEvents: 'none' }}>
+                  <div style={{ position: 'relative', boxSizing: 'border-box', width: '100%', height: '100%', overflow: 'hidden', background: color.canvas, border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`, borderRadius: radius.card, padding: '6px 10px 7px', transition: 'border-color 160ms ease' }}>
+                    {body}
+                    {bandOverflow > 0 && (
+                      <span className="tnum" style={{ position: 'absolute', right: 8, bottom: 3, fontSize: 11, color: color.mute, background: color.canvas, padding: '0 3px' }}>+{bandOverflow} 款</span>
+                    )}
+                  </div>
+                </div>
+              );
+            }
             // ---- tipBox 模式：图下方居中预留框（本图悬停 ?? 外部联动列均有内容） ----
             if (tipBoxOn) {
               return (
@@ -2945,9 +3002,9 @@ export default function Chart(props: ChartProps) {
             // top 钳在锚点下方）整体退役，分图与合并统一 transform 锚定：left 恒 = 十字
             // 交点 x0、top = hoverY 原值，translateY(-100%) 把左下角精确钉在十字上（零估算
             // 高度、右上展开）----
-            const x0 = xPxOf(geom, tipIdx);
+            const x0 = xPxOf(geom, ti);
             const nameEst = Math.max(...rows.map((r) => tipNameOf(r.s).length)) * 6.2 + 14;
-            const hasSnap = rows.some((r) => r.s.points[tipIdx]?.price != null);
+            const hasSnap = rows.some((r) => r.s.points[ti]?.price != null);
             const W = Math.ceil(20 + 6 * 6 + 2 + rateW + Math.max(priceW, priceCh * 8.5) + Math.max(rrpW, rrpCh * 7.3) + Math.max(96, nameEst)) + (hasSnap ? 16 : 0) + (showDiffCol ? diffW + 7 : 0);
             // 2026-11-05 Eason 看真机：销毛 / 销量 / 主卡一组，主卡定侧，小卡贴主卡的贴线边对齐
             const mainW = W + TIP_MAIN_CHROME_W;

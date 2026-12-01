@@ -90,7 +90,9 @@ describe('recsFor（对标矩阵 + 价格相近；预勾选）', () => {
     expect(recs.preset).toEqual(recs.matrix.map(selKey));
     const matrixKeys = new Set(recs.matrix.map(selKey));
     expect(recs.price.every((c) => !matrixKeys.has(c.key))).toBe(true);
-    expect(recs.price.length).toBeLessThanOrEqual(PRICE_REC_N);
+    // 2026-12-01 深夜第四轮 Eason：价格相近列全部品牌（不再截前 3），按 |Δ$| 升序、每品牌 1 款
+    expect(recs.price).toEqual(priceMatches(main, 15, ctx).filter((c) => !matrixKeys.has(c.key)));
+    expect(new Set(recs.price.map((c) => c.brand)).size).toBe(recs.price.length);
     expect(recs.pending.length).toBe(recs.matrix.length + recs.price.length);
   });
 

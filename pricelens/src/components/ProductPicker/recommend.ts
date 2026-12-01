@@ -7,7 +7,7 @@
 // · 价格相近 priceMatches：基准 = 主品最新有价周 USD 现价（tierPrice 现价口径，与看板同源）；
 //   候选 = 同国家同产业、非主品品牌、近 4 周有价的型号 × 配置；|Δ%| ≤ 容差；
 //   每品牌取 |Δ$| 最小 1 款（并列 → 有价周数多者 → 名称）；品牌按 |Δ$| 升序
-// · recsFor：对标矩阵全部 + 价格相近前 3 个品牌（与对标重复的只列对标段）；
+// · recsFor：对标矩阵全部 + 价格相近全部品牌（与对标重复的只列对标段；2026-12-01 深夜第四轮起不再截前 3）；
 //   预勾选 = 有对标勾对标，否则勾价格最近 2 个品牌；不点「加入」不进草稿
 // · withDraftMain：换主关注品时，旧主品带来的对标 / 价格项随之移除，手动项保留
 // · cardFromDraft：草稿写回产品卡（走 mainSelection 的 withMain / withCompares / withComparesAdded，
@@ -82,6 +82,7 @@ export function draftSourceOf(d: Draft, sel: ProductSelection, countryCode: stri
 
 export const PRICE_TOLERANCES = [5, 10, 15, 20, 30] as const;
 export const DEFAULT_TOLERANCE = 15;
+/** 多选添加「按价格相近」兜底时每个主品带几个品牌（价格相近列表本身已不再截断） */
 export const PRICE_REC_N = 3;
 export const PRICE_PRESET_N = 2;
 export const RECENT_WEEKS = 4;
@@ -201,7 +202,7 @@ function betterPriceCandidate(a: PriceCandidate, b: PriceCandidate): boolean {
 export interface Recs {
   /** 对标矩阵产出（全部；仅我司主品有） */
   matrix: ProductSelection[];
-  /** 价格相近前 3 个品牌（与对标重复的只列在对标段） */
+  /** 价格相近（容差内每个品牌 1 款，|Δ$| 升序；与对标重复的只列在对标段） */
   price: PriceCandidate[];
   /** 未在草稿里的推荐（对标 + 价格）——「推荐 N」的 N */
   pending: ProductSelection[];
@@ -213,9 +214,9 @@ export function recsFor(d: Draft, tolPct: number, ctx: RecommendContext): Recs {
   if (!d.main) return { matrix: [], price: [], pending: [], preset: [] };
   const matrix = d.main && isHuaweiModel(d.main.modelId) ? groupsFromBenchmark([d.main], ctx.countryCode) : [];
   const matrixKeys = new Set(matrix.map(selKey));
-  const price = d.main
-    ? priceMatches(d.main, tolPct, ctx).filter((c) => !matrixKeys.has(c.key)).slice(0, PRICE_REC_N)
-    : [];
+  // 价格相近列全（容差内每个品牌 1 款，按 |Δ$| 升序）——Eason 2026-12-01 深夜第四轮：要能往下滚看到所有品牌；
+  // 此前只取前 3 个品牌
+  const price = d.main ? priceMatches(d.main, tolPct, ctx).filter((c) => !matrixKeys.has(c.key)) : [];
   const inDraft = new Set(d.comps.map(selKey));
   const all = [...matrix, ...price.map((c) => c.sel)];
   const pending = all.filter((sel) => !inDraft.has(selKey(sel)));

@@ -4,9 +4,10 @@
 // 后 2 列竞品品牌（多选、工具行右槽翻页）。档位由高到低、跨列对齐，短列空行补齐；
 // 一行一个型号：勾选 → 名称（弹性）→ 配置 chip（只在已选行出现，可切换）→ 价格（11 号 mute 右对齐）。
 // 看板上不画推荐框、不做跟随动效——「推荐什么、为什么」全部交给推荐浮框（RecommendPopover）。
-// 2026-12-01 晚 Eason：「竞品左右切换的时候要有动画，并且也支持触控板左右滚动，相当于带横向滚动条」——
-// 主关注品列固定在最左，竞品列放进一条横向滚动轨（全部竞品品牌都在轨上，一屏两列）：翻页按钮平滑滚动两列，
-// 触控板 / 横向滚轮直接滚；栏头轨与看板体轨同步 scrollLeft。
+// 2026-12-01 深夜 Eason：竞品左右切换要有动画、支持触控板横滚——主关注品列固定在最左，竞品列放进一条横向滚动轨
+// （全部竞品品牌都在轨上，一屏两列）：翻页按钮平滑滚动两列，触控板 / 横向滚轮直接滚；栏头轨与看板体轨同步 scrollLeft。
+// 2026-12-01 深夜第四轮 Eason：①档位标签加回来（每段一行 18 高的紧凑小标，非首段上方 hairline 分段线；不补位）；
+// ②栏头与列体之间不留缝（各画三边）；③多选模式 = 左侧已勾主品小框列 + 右侧主品列。
 // ============================================================
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Checkbox, Popover, Radio, Tooltip } from 'antd';
@@ -256,7 +257,7 @@ export default function TierBoardView({
   multiMain?: boolean;
   /** 多选主品模式下已勾选的主品键集（selKey） */
   selectedMains?: ReadonlySet<string>;
-  /** 右侧替代竞品轨的内容（多选添加时的「将带出」预览） */
+  /** 左侧替代竞品轨的内容（多选添加时：已勾主品的小框列，Eason 2026-12-01 深夜第四轮「左侧一个个小框」） */
   trail?: ReactNode;
   /** 竞品当前页（每页 2 个品牌）；工具行翻页器写入，横向滚动时由看板回写 */
   compPage: number;
@@ -299,6 +300,9 @@ export default function TierBoardView({
   const compCols = cols.slice(1);
   const total = cols.reduce((n, col) => n + col.count, 0);
   const pages = Math.max(1, Math.ceil(compBrands.length / COMP_PAGE_SIZE));
+  /** 档位标签文案（档位阶梯表的 label，如 1000+ / 800~1000）——Eason 2026-12-01 深夜第四轮：档位还是要加上 */
+  const bandLabel = useMemo(() => new Map(tierBandsOf(industry).map((b) => [b.code, b.label] as const)), [industry]);
+  const bandText = (band: string | null): string => (band == null ? '暂无现价' : bandLabel.get(band) ?? band);
 
   // ---- 几何：列宽 = (看板宽 − 2 × 间距) / 3；两条横向轨（栏头 / 看板体）同步 ----
   const boardRef = useRef<HTMLDivElement>(null);
@@ -398,22 +402,29 @@ export default function TierBoardView({
       </div>
     );
   };
-  const headCell = (col: BoardCol, i: number) => (
-    <div key={`${i}-${col.brand}`} data-testid="tier-col-head" style={{ flex: `0 0 ${trail && i === 0 ? colW * 1.6 : colW}px`, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: 'inset 0 0 0 1px #ebebeb', borderBottom: 'none', boxSizing: 'border-box' }}>
+  // 栏头 / 列体各画三边（栏头不画底边、列体不画顶边）→ 两者相接处没有缝（Eason 2026-12-01 深夜第四轮：
+  // 品牌名和底下的产品区域之间的那一小条空行不要）
+  const HEAD_EDGE = 'inset 0 1px 0 #ebebeb, inset 1px 0 0 #ebebeb, inset -1px 0 0 #ebebeb';
+  const BODY_EDGE = 'inset 0 -1px 0 #ebebeb, inset 1px 0 0 #ebebeb, inset -1px 0 0 #ebebeb';
+  const headCell = (col: BoardCol, i: number, flex?: string) => (
+    <div key={`${i}-${col.brand}`} data-testid="tier-col-head" style={{ flex: flex ?? `0 0 ${colW}px`, height: G.brandHeadH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: HEAD_EDGE, borderBottom: 'none', boxSizing: 'border-box' }}>
       <BrandSwitch brand={col.brand} brands={brandsWithModels} onChoose={(b) => onAssignBrand(i, b)} label={col.main ? '主关注品品牌' : '竞品品牌'} />
       <span className="tnum" style={{ marginLeft: 'auto', fontSize: 11, color: col.selectedCount ? selectSoftInk : color.mute, whiteSpace: 'nowrap' }} data-testid="tier-col-status">
         {col.main ? (multiMain ? '主品 · 多选' : '主关注品 · 单选') : col.selectedCount ? `已选 ${col.selectedCount}` : '竞品 · 多选'}
       </span>
     </div>
   );
-  const colBody = (col: BoardCol, i: number) => {
+  const colBody = (col: BoardCol, i: number, flex?: string) => {
     const names = cols[i]?.sections.flatMap((s) => s.rows.map((r) => r.model.name)) ?? [];
     return (
-      <div key={col.brand} data-testid="tier-col" data-col={i} style={{ flex: `0 0 ${trail && i === 0 ? colW * 1.6 : colW}px`, boxSizing: 'border-box', borderRadius: `0 0 ${G.cardRadius}px ${G.cardRadius}px`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: 'inset 0 0 0 1px #ebebeb', padding: 4, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+      <div key={col.brand} data-testid="tier-col" data-col={i} style={{ flex: flex ?? `0 0 ${colW}px`, boxSizing: 'border-box', borderRadius: `0 0 ${G.cardRadius}px ${G.cardRadius}px`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: BODY_EDGE, padding: 4, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {col.count === 0 && <div style={{ height: G.rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 11, color: color.mute }}>该品牌没有匹配的型号</div>}
-        {col.sections.map((section) => (
-          // 档位只是排序（高 → 低），不再画档位标签行——Eason 2026-12-01 深夜：「中间还是有不明空行，自然连接就好了」
+        {col.sections.map((section, si) => (
+          // 每段先一行紧凑的档位小标（11 号 mute；非首段上方一条 hairline 当分段线），段内只排型号行、不补位
           <div key={section.band || 'none'} data-testid="tier-section" data-band={section.band ?? ''} style={{ display: 'flex', flexDirection: 'column' }}>
+            <div data-testid="tier-band" style={{ height: 18, display: 'flex', alignItems: 'center', marginTop: si > 0 ? 3 : 1, padding: `0 ${G.rowPadX}px`, borderTop: si > 0 ? `1px solid ${color.hairline}` : undefined, fontSize: 11, lineHeight: '16px', color: color.mute, whiteSpace: 'nowrap' }}>
+              {bandText(section.band)}
+            </div>
             {section.rows.map((row) => rowNode(row, col.main, names, i))}
           </div>
         ))}
@@ -421,32 +432,45 @@ export default function TierBoardView({
     );
   };
   const emptyCol = total === 0;
+  const emptyNode = (
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, color: color.mute, fontSize: 12 }}>
+      <span>没有匹配的型号</span>
+      <button type="button" className="lpl-pk-ghost" onClick={onClearSearch} style={{ height: 24, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, color: color.body, font: 'inherit', fontSize: 12, cursor: 'pointer' }}>清除搜索</button>
+    </div>
+  );
+  if (trail && mainCol) {
+    // 多选模式（Eason 2026-12-01 深夜第四轮）：左侧 = 已勾主品的小框列（主品 + 默认竞品），右侧 = 主品列
+    return (
+      <div ref={boardRef} data-testid="tier-board" style={{ display: 'flex', gap: G.tierGap, height, minWidth: 0 }} role="listbox" aria-label="按档位选品">
+        <div data-testid="tier-trail-col" style={{ flex: '0 0 42%', minWidth: 0, display: 'flex', borderRadius: G.cardRadius, boxShadow: 'inset 0 0 0 1px #ebebeb', background: color.canvas, padding: 4 }}>
+          {trail}
+        </div>
+        <div style={{ flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+          {headCell(mainCol, 0, 'none')}
+          <div className="lpl-tier-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', display: 'flex', flexDirection: 'column' }}>
+            {emptyCol ? emptyNode : colBody(mainCol, 0, '1 1 auto')}
+          </div>
+        </div>
+      </div>
+    );
+  }
   return (
     <div ref={boardRef} data-testid="tier-board" style={{ display: 'flex', flexDirection: 'column', height, minWidth: 0 }} role="listbox" aria-label="按档位选品">
       {/* 品牌栏头 32：主列固定 + 竞品栏头轨（随看板体横向滚动同步） */}
       <div style={{ display: 'flex', gap: G.tierGap, height: G.brandHeadH, flexShrink: 0, minWidth: 0 }}>
         {mainCol && headCell(mainCol, 0)}
-        {trail ? <div style={{ flex: 1, minWidth: 0 }} /> : (
-          <div ref={headerTrackRef} style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
-            <div style={{ display: 'flex', gap: G.tierGap }}>{compCols.map((col, i) => headCell(col, i + 1))}</div>
-          </div>
-        )}
+        <div ref={headerTrackRef} style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
+          <div style={{ display: 'flex', gap: G.tierGap }}>{compCols.map((col, i) => headCell(col, i + 1))}</div>
+        </div>
       </div>
       {/* 看板体：共用一个纵向滚动容器；竞品列在横向轨上（触控板可横滚）；档位分隔跨列对齐 */}
       <div className="lpl-tier-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', position: 'relative' }}>
-        {emptyCol ? (
-          <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, color: color.mute, fontSize: 12 }}>
-            <span>没有匹配的型号</span>
-            <button type="button" className="lpl-pk-ghost" onClick={onClearSearch} style={{ height: 24, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, color: color.body, font: 'inherit', fontSize: 12, cursor: 'pointer' }}>清除搜索</button>
-          </div>
-        ) : (
+        {emptyCol ? emptyNode : (
           <div style={{ display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}>
             {mainCol && colBody(mainCol, 0)}
-            {trail ?? (
-              <div ref={bodyTrackRef} data-testid="tier-comp-track" className="lpl-tier-scroll-h" style={{ flex: 1, minWidth: 0, overflowX: 'auto', overflowY: 'hidden', paddingBottom: 6 }}>
-                <div style={{ display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}>{compCols.map((col, i) => colBody(col, i + 1))}</div>
-              </div>
-            )}
+            <div ref={bodyTrackRef} data-testid="tier-comp-track" className="lpl-tier-scroll-h" style={{ flex: 1, minWidth: 0, overflowX: 'auto', overflowY: 'hidden', paddingBottom: 6 }}>
+              <div style={{ display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}>{compCols.map((col, i) => colBody(col, i + 1))}</div>
+            </div>
           </div>
         )}
       </div>

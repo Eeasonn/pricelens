@@ -39,7 +39,7 @@ import usePageViewState from '../../state/usePageViewState';
 import { dimPromo } from '../../data';
 import type { Granularity, Series, SeriesPoint, SeriesQuery } from '../../dataModel/types';
 import { color, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
-import Chart from './Chart';
+import Chart, { tipTopBandHeightOf } from './Chart';
 import SplitAxisColumn from './SplitAxisColumn';
 import SplitTimeTrack, { normalizePanelWindow, SPLIT_TRACK_H } from './SplitTimeTrack';
 import LegendTools from './LegendTools';
@@ -80,6 +80,7 @@ import { useConfigVersion } from '../../state/benchmark';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import { useSlotNavigation } from '../../components/ProductPicker/useSlotNavigation';
 import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
+import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
 
 export const COLUMNS_DASH_PATTERNS: readonly (readonly number[])[] = [[]];
 
@@ -568,6 +569,10 @@ export default function ColumnsView(props: {
   const cols = horizontal ? Math.min(gridCols, columnsNavigation.capacity) : gridCols;
   const rows: typeof panelViews[] = horizontal && panelViews.length ? [panelViews] : [];
   if (!horizontal) for (let i = 0; i < panelViews.length; i += cols) rows.push(panelViews.slice(i, i + cols));
+  /** 列顶悬停带行数 = 各列最大系列数（上限 8，超出截掉并提示款数）——全部列同高，绘图区顶边对齐 */
+  const tipBandRows = Math.min(8, Math.max(0, ...panelViews.map((p) => p.vis.length)));
+  /** 共享 Y 轴列的刻度要跟着列顶带一起下移（图内 gridTop 已自带这段，轴列这里补同样的位移） */
+  const axisGridTop = panelGridTop + (placement ? 0 : tipTopBandHeightOf(tipBandRows));
 
   /** 时间轴同步开关（与各品牌图底部时间轨同一水平线；共享 Y 轴时挂在第一行的轴列下，
    *  独立 Y 轴没有轴列则放回工具行——同一份状态、同一枚按钮） */
@@ -598,7 +603,7 @@ export default function ColumnsView(props: {
         currency={state.currency}
         industry={state.industry}
         gridLeft={axisW}
-        panelGridTop={panelGridTop}
+        panelGridTop={axisGridTop}
         showYTicks={showYTicks}
         showTiers={showTiers}
         tickTexts={tickTexts}
@@ -618,6 +623,8 @@ export default function ColumnsView(props: {
     <div data-testid="columns-view" className="lpl-fade-in">
       {/* 工具行 */}
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: space.md, rowGap: 6, minHeight: 32, marginBottom: space.sm, padding: '0 6px' }}>
+        {/* 分图切换放在主图左上角（Eason 2026-12-01 深夜 57④：与选品浮窗顶行同一个控件、同一份状态） */}
+        <DisplayBasisSwitch testId="chart-display-basis" />
         <ConfigProvider theme={filterBarTheme}>
 {props.groupBy !== 'brand' && (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -770,6 +777,10 @@ export default function ColumnsView(props: {
                       })() : (<>
                       <Chart
                         hidePillBrand={props.groupBy === 'brand'}
+                        // 列顶固定悬停卡（2026-12-01 深夜 Eason 58-A）：每列一张卡钉在该列顶部、不跟鼠标；各列按最大系列数
+                        // 统一带高，绘图区顶边对齐；三张卡永远不重叠
+                        tipBand="top"
+                        tipBandRows={tipBandRows}
                         // 区间刷选：选了临时基准 = 量尺只量基准线（悬停药丸可临时带出一条）；
                         // 未选基准 = 普通高亮刷选，全部折线保留
                         series={ownBrush && baselineHere ? p.vis.filter((v) => seriesKeyMatches(v.key, baselineHere) || v.key === hoverHere) : p.vis}
