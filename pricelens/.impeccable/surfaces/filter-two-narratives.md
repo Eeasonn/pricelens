@@ -16,3 +16,10 @@
 ## 截图
 - before：/Users/eason/lpl-sandbox/claude-shots-20261201/C2-before-by-product.png、/Users/eason/lpl-sandbox/claude-shots-20261201/C2-before-by-tier.png
 - after：/Users/eason/lpl-sandbox/claude-shots-20261201/C2-after-by-product.png、/Users/eason/lpl-sandbox/claude-shots-20261201/C2-after-by-tier.png、/Users/eason/lpl-sandbox/claude-shots-20261201/C2-after-chart-source-tag.png
+
+## 2026-12-01 下午修「选品器露底」（zcode，待确认 44）
+- 现象：按档位选品时面板被固定成整屏高（视口 1100 → 面板 946px），内容只占上面三分之一，下面是一大块空白面板；面板离窗口底又留 24px，页面从缝里露出来。
+- 根因：内层选品器一打开，外层面板 `height = maxH`——这是「按产品」级联列纵滚需要的；「按档位」并不需要。
+- 修法：面板只在「按产品」视图撑满；「按档位」视图里选品区改为文档流内（`position: relative`），高度按视口算（`clamp(280px, 100vh/3 − 115px, 520px)`，与原来的约三分之一同高），面板高度贴合内容、到此为止，下面就是正常页面。
+- 不加遮罩：这个选品器从稳定版起就是无遮罩浮层（点外面即关），保持不变。
+- 「按产品」视图行为不变（整屏面板、绝对定位、底部确认栏固定可见）。

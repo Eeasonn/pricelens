@@ -1008,7 +1008,12 @@ export default function ProductPickerFlyout({
   const anchorRef = useRef<HTMLSpanElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [host, setHost] = useState<HTMLElement | null>(null);
-  const [selectorOpen, setSelectorOpen] = useState(false);
+  // 内层选品器开着的视图：null = 没开；'recommend' = 按档位（推荐）；'all' = 按产品（级联）。
+  // 2026-12-01 修「露底」：只有「按产品」需要整屏高的面板（级联列在里面纵滚）；「按档位」内容只有
+  // 约三分之一高，面板再撑整屏就会多出一大块空白、页面从底部 24px 的缝里露出来——改为面板高度贴合内容。
+  const [selectorViewOpen, setSelectorViewOpen] = useState<null | 'recommend' | 'all'>(null);
+  const selectorOpen = selectorViewOpen != null;
+  const panelFullHeight = selectorViewOpen === 'all';
   const [pos, setPos] = useState<{ left: number; top: number; above: boolean; bottom: number; maxH: number } | null>(null);
   const didFocusRef = useRef(false);
   // 第一百九十轮（外部 UX 审计落地）：退场动画——open 变假先挂 .lpl-fade-out
@@ -1016,7 +1021,7 @@ export default function ProductPickerFlyout({
   // 动态效果时等待归零，退场瞬时。closing 期间保留最后一帧落位。
   const [renderState, setRenderState] = useState<'closed' | 'open' | 'closing'>('closed');
   useEffect(() => {
-    if (!open) setSelectorOpen(false);
+    if (!open) setSelectorViewOpen(null);
   }, [open]);
   useEffect(() => {
     if (open) {
@@ -1131,9 +1136,9 @@ export default function ProductPickerFlyout({
                 top: pos?.above ? undefined : pos?.top,
                 bottom: pos?.above ? pos.bottom : undefined,
                 width: 'min(960px, calc(100vw - 48px))',
-                height: selectorOpen ? pos?.maxH : undefined,
+                height: panelFullHeight ? pos?.maxH : undefined,
                 maxHeight: pos?.maxH,
-                overflowY: selectorOpen ? 'hidden' : 'auto',
+                overflowY: panelFullHeight ? 'hidden' : 'auto',
                 zIndex: PANEL_Z,
                 background: color.canvas,
                 borderRadius: radius.card,
@@ -1144,7 +1149,7 @@ export default function ProductPickerFlyout({
                 transformOrigin: pos?.above ? 'bottom left' : 'top left',
               }}
             >
-            <PickerPanel showFooterAddMain={!showSlots} showSlots={showSlots} onSelectorOpenChange={setSelectorOpen} />
+            <PickerPanel showFooterAddMain={!showSlots} showSlots={showSlots} onSelectorOpenChange={(open, view) => setSelectorViewOpen(open ? (view ?? 'recommend') : null)} />
           </div>,
           host,
         )}
@@ -1215,7 +1220,7 @@ function SourceNote({ view, mainSel, countryCode }: { view: 'recommend' | 'all';
   );
 }
 
-export function PickerPanel({ showFooterAddMain = true, showSlots = false, onSelectorOpenChange }: { showFooterAddMain?: boolean; showSlots?: boolean; onSelectorOpenChange?: (open: boolean) => void }) {
+export function PickerPanel({ showFooterAddMain = true, showSlots = false, onSelectorOpenChange }: { showFooterAddMain?: boolean; showSlots?: boolean; onSelectorOpenChange?: (open: boolean, view?: 'recommend' | 'all') => void }) {
   const { state, actions } = useFilters();
   const { fullTree } = useTreeData();
   const narrow = useNarrowViewport();
@@ -1231,6 +1236,10 @@ export function PickerPanel({ showFooterAddMain = true, showSlots = false, onSel
   };
   const selectorOverlayRef = useRef<HTMLElement | null>(null);
   const [selectorView, setSelectorView] = useState<'recommend' | 'all'>('recommend');
+  const recommendView = selectorView === 'recommend';
+  // 按档位选品区的高度：原先 = （整屏面板高 − 内边距 − 头部两行）的 1/3 − 18，按视口高换算后与原来同高
+  // （视口 1100 时 252px，正好三行候选 + 底部确认栏），下限 280、上限 520；窄屏换行时由 useNarrowViewport 触发重算。
+  const recommendBoardHeight = `${Math.max(280, Math.min(520, Math.round((typeof window === 'undefined' ? 900 : window.innerHeight) / 3 - 115)))}px`;
   const [groupDraft, setGroupDraft] = useState<ProductSelection[]>([]);
   const [createBoardDraft, setCreateBoardDraft] = useState<BoardDraft>({ checked: new Set(), chosen: new Map() });
   const [createReady, setCreateReady] = useState(false);
@@ -1239,9 +1248,9 @@ export function PickerPanel({ showFooterAddMain = true, showSlots = false, onSel
   const tierSelectionsRef = useRef<ProductSelection[]>([]);
   const referenceGroupRef = useRef<MainProduct | null>(null);
   useEffect(() => {
-    onSelectorOpenChange?.(selectorMode != null);
-    return () => onSelectorOpenChange?.(false);
-  }, [selectorMode, onSelectorOpenChange]);
+    onSelectorOpenChange?.(selectorMode != null, selectorMode != null ? selectorView : undefined);
+  }, [selectorMode, selectorView, onSelectorOpenChange]);
+  useEffect(() => () => onSelectorOpenChange?.(false), [onSelectorOpenChange]);
   useEffect(() => {
     const group = state.mains.find((card) => card.id === currentGroupId && card.main);
     if (group) referenceGroupRef.current = group;
@@ -1398,7 +1407,7 @@ export function PickerPanel({ showFooterAddMain = true, showSlots = false, onSel
           ref={selectorOverlayRef}
           data-testid="selector-overlay"
           aria-label={selectorMode === 'create' ? '添加产品组' : '编辑产品组'}
-          style={{ position: 'absolute', top: showSlots ? 40 : narrow ? 64 : 36, left: 0, right: 0, zIndex: POPOVER_Z, height: selectorView === 'recommend' ? 'calc(33.333% - 18px)' : narrow && !showSlots ? 'calc(100% - 76px)' : 'calc(100% - 52px)', minHeight: selectorView === 'recommend' ? 280 : undefined, maxHeight: narrow && !showSlots ? 'calc(100% - 76px)' : 'calc(100% - 52px)', overflowY: 'hidden', overscrollBehaviorY: 'contain', display: 'flex', flexDirection: 'column', padding: 12, border: `1px solid ${color.hairline}`, borderRadius: radius.modal, background: color.canvas, boxShadow: shadow.l5, boxSizing: 'border-box' }}
+          style={{ position: recommendView ? 'relative' : 'absolute', top: recommendView ? undefined : showSlots ? 40 : narrow ? 64 : 36, left: recommendView ? undefined : 0, right: recommendView ? undefined : 0, zIndex: recommendView ? undefined : POPOVER_Z, flex: recommendView ? '0 0 auto' : undefined, height: recommendView ? recommendBoardHeight : narrow && !showSlots ? 'calc(100% - 76px)' : 'calc(100% - 52px)', minHeight: recommendView ? 280 : undefined, maxHeight: recommendView ? undefined : narrow && !showSlots ? 'calc(100% - 76px)' : 'calc(100% - 52px)', overflowY: 'hidden', overscrollBehaviorY: 'contain', display: 'flex', flexDirection: 'column', padding: 12, border: `1px solid ${color.hairline}`, borderRadius: radius.modal, background: color.canvas, boxShadow: shadow.l5, boxSizing: 'border-box' }}
         >
           <div hidden={selectorView !== 'recommend'} style={{ display: selectorView === 'recommend' ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }}>
             <TierBoardPicker

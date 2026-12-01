@@ -78,9 +78,10 @@ describe('推荐与单组建组', () => {
     const board = screen.getByTestId('tier-board') as HTMLElement;
     const track = within(board).getByRole('region', { name: '推荐品牌列表，可使用左右方向键' }) as HTMLElement;
     const footer = within(board).getByTestId('tier-board-footer') as HTMLElement;
-    expect(overlay.style.position).toBe('absolute');
-    expect(overlay.style.maxHeight).toBe('calc(100% - 52px)');
-    expect(overlay.style.height).toBe('calc(33.333% - 18px)');
+    // 2026-12-01 修「露底」：按档位视图里选品区走文档流（面板高度贴合内容，不再撑整屏留一大块空白）；高度按视口算，jsdom 768 高 → 下限 280
+    expect(overlay.style.position).toBe('relative');
+    expect(overlay.style.maxHeight).toBe('');
+    expect(overlay.style.height).toBe('280px');
     expect(overlay.style.overflowY).toBe('hidden');
     expect(board.style.height).toBe('100%');
     expect(track.style.overflowY).toBe('auto');

@@ -739,6 +739,13 @@ describe('A2 图位化筛选', () => {
     render(<App />);
     const panel = await openEntry();
     await openTierBoardAt();
+    // 2026-12-01 修「选品器露底」：按档位视图的面板高度贴合内容（不再撑整屏、不锁滚动）；
+    // 只有「按产品」级联视图才撑满并锁住外层滚动
+    expect(panel.style.overflowY).toBe('auto');
+    expect(panel.style.height).toBe('');
+    const overlay = screen.getByTestId('selector-overlay');
+    expect((overlay as HTMLElement).style.position).toBe('relative');
+    clickSegmented(overlay, '按产品');
     expect(panel.style.overflowY).toBe('hidden');
     expect(panel.style.height).not.toBe('');
     fireEvent.click(screen.getAllByTestId('group-slot')[0]);
