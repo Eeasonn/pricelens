@@ -11,7 +11,7 @@ import type { EChartsOption } from 'echarts';
 import type { CurrencyMode, DimPromo, Granularity, Industry, OfferDetail, OfferInfo, OfferKind, Series, SeriesPoint } from '../../dataModel/types';
 import { tierBandsOf } from '../../dataModel/aggregate';
 import { productRowBySku } from '../../data';
-import { pillBrandLabel } from '../../components/BrandMark';
+import { brandLabelOf, modelNameWithoutBrand } from '../../components/BrandMark';
 import { color, font, fontSize } from '../../theme/tokens';
 import {
   GRID,
@@ -111,7 +111,7 @@ export const Y_TICK_FONT = 12;
 /** 行1 产品名字号 */
 export const ZONE_NAME_FONT = 11;
 /** 行1 内联品牌词字号 */
-const ZONE_BRAND_FONT = 10;
+const ZONE_BRAND_FONT = 11; // C5：品牌显示名与 Chart.tsx ZONE_BRAND_WORD 同字号
 /** 行2 配置文案字号 */
 const ZONE_CFG_FONT = 10;
 /** 行2 多配置下拉箭头（7px 图标）与其前间距 3；单配置静态文案没有 */
@@ -242,13 +242,13 @@ export function nameZoneNameLines(spec: NameZonePillSpec, boxW: number): number 
   return pillWrapLines(tokens, avail);
 }
 
-/** 名称带两行药丸规格（2026-11-13 Eason 名称带改版）：行1 = 色点 + [品牌词
- *  （brand_inline 判定）] + 产品名；行2 = 配置 chip（'' = 无配置层级，单行回落）。
+/** 名称带两行药丸规格（2026-12-01 C5 统一规则）：行1 = 色点 + 品牌显示名（mute，恒显）+
+ *  标准型号名（数据包 model_name）；行2 = 配置 chip（'' = 无配置层级，单行回落）。
  *  字符串入参 = 单行药丸（量价页同源调用不变）。 */
 export interface NameZonePillSpec {
   /** 行1 产品名（curveNameOf 全名去配置后缀） */
   name: string;
-  /** 行1 品牌词（清洗层 dim_product.brand_inline；null = 名称即可认出品牌） */
+  /** 行1 品牌显示名（C5：一律显示；null 只出现在查不到产品行的兜底） */
   brandWord?: string | null;
   /** 行2 配置 chip 文案（如「12+256 GB」；空 = 不出 chip） */
   cfg?: string | null;
@@ -317,25 +317,22 @@ export function curveNameOf(s: Series): string {
   return base;
 }
 
-/** 名称带两行药丸元信息单一来源（2026-11-13 Eason；图顶药丸带 BrandLegendStrip
- *  同款拆行口径）：curveNameOf 全名剥配置后缀 = 行1 产品名，后缀 = 行2 chip 文案
- *  （romram '—' = 无配置层级，不出 chip）；品牌词按清洗层
- *  dim_product.brand_inline（型号级同值，按系列首个 SKU 查回；无行 = null）。
+/** 名称带两行药丸元信息单一来源（2026-12-01 C5 统一规则；图例条、悬停卡、明细表、选品器同口径）：
+ *  行1 = 品牌显示名（brandLabelOf，恒显）+ 标准型号名（数据包 model_name，型号名以品牌开头时
+ *  按 nk 去重）；行2 = 配置 chip（romram；'—' = 无配置层级，不出 chip）。产品行按系列首个 SKU 查回。
  *  SKU 查行走 src/data 活索引 productRowBySku（2026-11-19：原模块级 Map 在
  *  applyDataPack 置换 dimProduct 后不刷新——服务器/导入模式换数据后全部查空，
  *  药丸静默退单行、品牌词消失）。配置后缀不匹配时保留全名不出行2（与 BrandLegendStrip
  *  的守卫口径对齐）。 */
 export function seriesPillMetaOf(s: Series): NameZonePillSpec {
-  const text = curveNameOf(s);
   const row = s.skuIds.length ? productRowBySku(s.skuIds[0]) : undefined;
-  const romRaw = (row?.romram ?? '').trim();
-  const rom = romRaw === '—' ? '' : romRaw;
-  const romBase = rom.replace(/\s*GB$/i, '').trim();
-  const suffix = rom && (text.endsWith(rom) ? rom : text.endsWith(romBase) ? romBase : '');
+  if (!row) return { name: curveNameOf(s), brandWord: null, cfg: '' };
+  // C5：型号名一律取数据包 model_name（= 产品树标准名），不再从系列 label 去前缀猜
+  const romRaw = (row.romram ?? '').trim();
   return {
-    name: suffix ? text.slice(0, text.length - suffix.length).trim() : text,
-    brandWord: row ? pillBrandLabel(row) : null,
-    cfg: suffix || '',
+    name: modelNameWithoutBrand(row.brand, row.model_name),
+    brandWord: brandLabelOf(row.brand),
+    cfg: romRaw === '—' ? '' : romRaw,
   };
 }
 
@@ -741,7 +738,8 @@ export function buildLabelPlan(p: {
       );
       nameCandidates.forEach((c, i) => {
         if (plan.degraded && c.cfgText) {
-          c.pillSpec = c.pillSpec ? { ...c.pillSpec, cfg: '' } : undefined;
+          // 降级单行：配置并进名称行（C5：行1 名称取 model_name，配置不再藏在系列 label 里）
+          c.pillSpec = c.pillSpec ? { ...c.pillSpec, name: `${c.pillSpec.name} ${c.pillSpec.cfg ?? ''}`.trim(), cfg: '' } : undefined;
           c.cfgText = '';
         }
         c.fullH = nameZonePillH(c.cfgText, lifecycleOf(i), plan.lines[i] - 1);

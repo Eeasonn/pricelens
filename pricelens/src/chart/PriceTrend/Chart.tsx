@@ -426,10 +426,15 @@ const ZONE_NAME_LINE_H = 15;
 const zoneFirstLineOffset = (h: number): number => (ZONE_NAME_LINE_H - h) / 2;
 /** 名称带药丸里的内联品牌词（文字流第一个 token）：10px、不折、其后 4px 间距——
  *  单行时视觉与原独立 flex 段一致（基线对齐） */
+/** 悬停卡产品名（C5 统一规则）：品牌显示名 + 标准型号名（model_name）+ 配置；查不到产品行回落系列名 */
+function tipNameOf(s: Series): string {
+  const meta = seriesPillMetaOf(s);
+  return meta.brandWord ? [meta.brandWord, meta.name, meta.cfg].filter(Boolean).join(' ') : `${brandLabelOf(s.brand)} ${curveNameOf(s)}`;
+}
+
 const ZONE_BRAND_WORD: CSSProperties = {
   display: 'inline-block',
-  fontSize: 10,
-  lineHeight: '12px',
+  fontSize: 11, // C5：品牌显示名 mute，比型号小一档
   color: color.mute,
   whiteSpace: 'nowrap',
   marginRight: 4,
@@ -697,7 +702,7 @@ function ZoneNamePill(props: {
                 {nm.brandWord}
               </span>
             )}
-            {nm.cfgText ? (nm.nameText ?? nm.text) : nm.text}
+            {nm.zone && nm.nameText != null ? nm.nameText : nm.cfgText ? (nm.nameText ?? nm.text) : nm.text}
           </span>
         </>
       </button>
@@ -1144,7 +1149,7 @@ export default function Chart(props: ChartProps) {
   // 名称带实际带宽 = 页面给的带宽，放不下时为让位后的收窄值（见 fittedGeom）
   const nameZoneWProp = fittedGeom.nameZoneWidth;
 
-  // 名称带两行药丸元信息（2026-11-13 Eason 名称带改版）：brand_inline 品牌词 +
+  // 名称带两行药丸元信息（2026-11-13 Eason 名称带改版）：品牌显示名（C5 恒显）+
   // 配置拆行。series ∪ nameAll 统一查表，名称带只渲染可见项，缺行回落单行
   const pillMetaByKey = useMemo(() => {
     const m = new Map<string, NameZonePillSpec>();
@@ -2703,10 +2708,10 @@ export default function Chart(props: ChartProps) {
                             2026-11-07（Eason，稳定版去顶排）：产品名前加品牌——顶排药丸带
                             不在了，品牌从色点升级为文字，色弱 / 截图场景同样可读 */}
                         <span
-                          title={`${brandLabelOf(s.brand)} ${curveNameOf(s)}`}
+                          title={tipNameOf(s)}
                           style={{ flex: '1 1 0', minWidth: 0, color: color.body, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                         >
-                          {`${brandLabelOf(s.brand)} ${curveNameOf(s)}`}
+                          {tipNameOf(s)}
                         </span>
                         {/* 三列定宽列内居中（第一百八十四轮：同 px 宽与表头共列，居中
                             对齐；原右对齐 + 表头 ch 宽随字号缩水导致表头错位）。
@@ -2935,7 +2940,7 @@ export default function Chart(props: ChartProps) {
             // 交点 x0、top = hoverY 原值，translateY(-100%) 把左下角精确钉在十字上（零估算
             // 高度、右上展开）----
             const x0 = xPxOf(geom, tipIdx);
-            const nameEst = Math.max(...rows.map((r) => brandLabelOf(r.s.brand).length + 1 + curveNameOf(r.s).length)) * 6.2 + 14;
+            const nameEst = Math.max(...rows.map((r) => tipNameOf(r.s).length)) * 6.2 + 14;
             const hasSnap = rows.some((r) => r.s.points[tipIdx]?.price != null);
             const W = Math.ceil(20 + 6 * 6 + 2 + rateW + Math.max(priceW, priceCh * 8.5) + Math.max(rrpW, rrpCh * 7.3) + Math.max(96, nameEst)) + (hasSnap ? 16 : 0) + (showDiffCol ? diffW + 7 : 0);
             // 2026-11-05 Eason 看真机：销毛 / 销量 / 主卡一组，主卡定侧，小卡贴主卡的贴线边对齐

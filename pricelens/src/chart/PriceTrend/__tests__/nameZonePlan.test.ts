@@ -416,12 +416,12 @@ describe('2026-11-28 名称药丸显示全名：量宽与带宽', () => {
     expect(measurePillText('Mate智慧屏', 11)).toBeCloseTo(4 * 11 * EM + 33, 6);
   });
 
-  it('nameZoneWidthOf：药丸实宽 + chrome + 带内左右各 4；品牌词按 10px 计并含其后 4px 间距', () => {
+  it('nameZoneWidthOf：药丸实宽 + chrome + 带内左右各 4；品牌显示名按 11px 计（C5）并含其后 4px 间距', () => {
     const name = 'A'.repeat(20); // 20 × 6.82 = 136.4
     const wName = Math.ceil(136.4 + 1 /*安全余量*/ + 34 /*chrome*/) + 8;
     expect(nameZoneWidthOf([name])).toBe(wName);
-    const brand = 'Samsung'; // 7 × 6.2 = 43.4
-    const wBrand = Math.ceil((43.4 + 1 + 4) + (136.4 + 1) + 34) + 8;
+    const brand = 'Samsung'; // 7 × 6.82 = 47.74（C5：品牌显示名 11px）
+    const wBrand = Math.ceil((47.74 + 1 + 4) + (136.4 + 1) + 34) + 8;
     expect(nameZoneWidthOf([{ name, brandWord: brand }])).toBe(wBrand);
     expect(wBrand).toBeGreaterThan(wName);
     // 配置行（含下拉箭头 10）比名称行宽时，带宽取配置行

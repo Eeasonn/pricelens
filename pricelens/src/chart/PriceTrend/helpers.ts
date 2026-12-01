@@ -1211,7 +1211,7 @@ export interface AvoidItem {
   /** 第196轮整改3（zone 模式恢复）：名称已按带内等距分布放置——渲染层按单行
    *  nowrap 药丸绘制（带宽按名称自适应预留，不换行） */
   zone?: boolean;
-  /** 名称带两行药丸（2026-11-13 Eason）：行1 = 色点 + [品牌词（brand_inline 判定，
+  /** 名称带两行药丸（2026-11-13 Eason）：行1 = 色点 + [品牌词（C5 起恒显，
    *  null = 品牌只在悬停出）] + 产品名（去配置后缀）、行2 = 配置 chip（非空才出）。
    *  仅传了 pillSpecOf 的 zone 项携带 */
   nameText?: string;
@@ -1243,7 +1243,7 @@ export interface AvoidResult {
     anchorY: number;
     /** 第196轮整改3：名称带内等距分布项（渲染单行 nowrap） */
     zone?: boolean;
-    /** 名称带两行药丸（2026-11-13）：行1 产品名（去配置后缀）/ 品牌词（brand_inline，
+    /** 名称带两行药丸（2026-11-13）：行1 产品名（去配置后缀）/ 品牌显示名（C5 起恒显，
      *  null = 只在悬停出）/ 行2 配置 chip（非空才出）；仅 zone 项携带 */
     nameText?: string;
     brandWord?: string | null;

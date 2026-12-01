@@ -17,7 +17,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Button, Tooltip } from 'antd';
 import { CopyOutlined, ExportOutlined, QuestionCircleOutlined } from '@ant-design/icons';
-import BrandDot from '../../components/BrandMark';
+import BrandDot, { fullModelName } from '../../components/BrandMark';
 import { configTextOf } from '../../components/ProductCascader/tree';
 import { dimProduct } from '../../data';
 import type { CurrencyMode, Granularity, Series } from '../../dataModel/types';
@@ -119,7 +119,7 @@ interface Block {
 function blockTitle(b: Block): string {
   if (b.base) {
     const sp = b.specByKey.get(b.base.key);
-    return sp ? [b.base.brand, sp.modelName, configTextOf(sp.romram)].filter(Boolean).join(' ') : dedupeSpecText(b.base.label);
+    return sp ? [fullModelName(b.base.brand, sp.modelName), configTextOf(sp.romram)].filter(Boolean).join(' ') : dedupeSpecText(b.base.label);
   }
   return b.g.mainKey == null ? '对比产品' : '主分析产品无数据';
 }
@@ -308,7 +308,7 @@ export default function TrendTables(props: {
   ): JSX.Element[] => {
     const bg = main ? MAIN_TINT : color.canvas;
     const sp = specByKey.get(s.key);
-    const name = sp ? `${s.brand} ${sp.modelName}` : dedupeSpecText(s.label);
+    const name = sp ? fullModelName(s.brand, sp.modelName) : dedupeSpecText(s.label); // C5：品牌显示名 + 标准型号名
     // 产品链接（第一百九十三轮立：名称后外链小图标；2026-11-01 晚 Eason 反馈升级：
     // 整个产品名可点（价差区与核心明细两区同为此入口，不再只有小图标），图标
     // 收进链接内作视觉提示；无取数时点不出链接

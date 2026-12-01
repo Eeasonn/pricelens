@@ -3,10 +3,10 @@
 // 价格看板图顶的药丸带按主分析组分块（组 = 选择产品浮窗里的一张卡）——
 // 块内 = 主品药丸（浅蓝底 + 蓝描边 + 加粗，角色强调）→ 灰色小字 vs →
 // 对比药丸（卡内序，白底灰描边）。药丸固定两行——第一行 = 品牌色点 + [品牌词
-// （brand_inline 时）] + 产品名，第二行 = 型号蓝底 chip；品牌规则（2026-11-13
+// （C5 起一律显示）] + 产品名，第二行 = 型号蓝底 chip；品牌规则（2026-11-13
 // Eason）：型号名一眼认出品牌的（iPhone/Galaxy/Redmi…）不内联品牌词（悬停 title
 // 恒出全名），看不出的（小米数字系列/A37/X9D 这类裸型号名）恒内联——取代第一百
-// 四十五轮「必须带品牌名」的恒显口径，判定来自清洗层 dim_product.brand_inline。
+// 四十五轮「必须带品牌名」的恒显口径，2026-12-01 C5：brand_inline 判定删除，品牌一律显示。
 // 多组时块首「第 N 组」小字，单组不显示；空对无主品药丸也不画 vs。药丸点击 =
 // 屏蔽/恢复折线（虚线置灰态可恢复），悬停 = 该系列高亮、其余降透明。块间灰色
 // 短竖线分隔；空间不足时先压缩对比区，实际放不下才出块内 ‹›（主品药丸恒可见、
@@ -58,7 +58,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { Popover } from 'antd';
 import ChannelSelectPopover from '../../components/ChannelSelectPopover';
 import { DownOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
-import BrandDot, { brandLabelOf, fullModelName } from '../../components/BrandMark';
+import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../../components/BrandMark';
 import { dimProduct, productRowBySku } from '../../data';
 import { curveNameOf } from './chartModel';
 import type { LegendGroup } from './tableModel';
@@ -101,10 +101,7 @@ function romTextOf(key: string): string {
 interface PillSpec {
   key: string;
   brand: string;
-  brandLabel: string; // 品牌展示名（Huawei/Apple/…；brand_inline 时在第一行）
-  /** 品牌内联（2026-11-13 Eason）：true = 第一行带品牌词；false/null = 名称即可认出
-   *  品牌，品牌只在悬停 title 显示（清洗层 dim_product.brand_inline；缺省 = 恒带） */
-  brandInline?: boolean;
+  brandLabel: string; // 品牌显示名（C5：每个药丸一律显示，mute）
   text: string;
   /** 产品名（第一百七十八轮）：text 去掉配置后缀的余部（第二行加粗段） */
   nameText: string;
@@ -177,25 +174,24 @@ export function Pill({
         ...look,
       }}
     >
-      {/* 第一行：品牌色点 + [品牌词（brand_inline 时）] + 产品名（2026-11-13 品牌规则，
+      {/* 第一行：品牌色点 + 品牌显示名（恒显） + 产品名（2026-11-13 品牌规则，
           Eason：型号名一眼认出品牌的不内联品牌词，悬停 title 恒出全名） */}
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%' }}>
         <BrandDot brand={pill.brand} />
-        {pill.brandInline !== false && (
-          <span
-            style={{
-              fontSize: 10,
-              lineHeight: '12px',
-              color: color.mute,
-              whiteSpace: 'nowrap',
-              flexShrink: 0,
-            }}
-          >
-            {pill.brandLabel}
-          </span>
-        )}
         <span
-          title={fullModelName(pill.brand, pill.text)}
+          data-testid="pill-brand"
+          style={{
+            fontSize: 11,
+            lineHeight: '12px',
+            color: color.mute,
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+          }}
+        >
+          {pill.brandLabel}
+        </span>
+        <span
+          title={`${fullModelName(pill.brand, pill.nameText)}${pill.romText ? ` ${pill.romText}` : ''}`}
           style={{
             fontSize: 11,
             lineHeight: '14px',
@@ -427,16 +423,17 @@ function GroupBlock({
     // 后缀匹配按「原文 / 去 GB 两种形」兜底
     const romBase = rom.replace(/\s*GB$/i, '').trim();
     const suffix = text.endsWith(rom) ? rom : romBase;
-    // 品牌内联（2026-11-13）：清洗层 dim_product.brand_inline（型号级同值），按系列
-    // 首个 SKU 查回；未带列的旧数据 = undefined → 第一行恒带品牌词（旧口径兜底）
+    // C5（2026-12-01）：品牌一律显示；型号名取数据包 model_name（= 产品树标准名），按系列
+    // 首个 SKU 查回；查不到时回落旧的「全名去配置后缀」
     const firstRow = s.skuIds.length ? productRowBySku(s.skuIds[0]) : undefined;
     return {
       key: s.key,
       brand: s.brand,
       brandLabel: brandLabelOf(s.brand),
-      brandInline: firstRow ? firstRow.brand_inline !== false : undefined,
       text,
-      nameText: rom && suffix && text.endsWith(suffix) ? text.slice(0, text.length - suffix.length).trim() : text,
+      nameText: firstRow
+        ? modelNameWithoutBrand(firstRow.brand, firstRow.model_name)
+        : rom && suffix && text.endsWith(suffix) ? text.slice(0, text.length - suffix.length).trim() : text,
       romText: rom,
       hidden: hiddenKeys.has(s.key),
       main: group.mainKey === s.key,

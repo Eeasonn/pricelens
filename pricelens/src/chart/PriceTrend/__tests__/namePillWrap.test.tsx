@@ -36,7 +36,7 @@ if (typeof (globalThis as { ResizeObserver?: unknown }).ResizeObserver === 'unde
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = ResizeObserverStub;
 }
 
-/** 真实 SKU（清洗层 brand_inline = true）：药丸行1 = 内联品牌词「Honor」+ 产品名 */
+/** 真实 SKU：药丸行1 = 品牌显示名「Honor」（C5 恒显）+ 标准型号名 */
 const INLINE_BRAND_SKU = 'cmp-honor-earbuds-x10-lite__std__x';
 
 const pts = (prices: number[]): SeriesPoint[] =>
@@ -102,7 +102,7 @@ describe('名称带药丸（zone）：显示全名、折行不截断', () => {
     expect(text.getAttribute('title')).toBe('Mate 70 12'); // 悬停全名照旧（名称 + 配置）
   });
 
-  it('内联品牌词并入文字段（第一个 token），不再是药丸的独立一段；文字段自身文本 = 产品名', async () => {
+  it('品牌显示名并入文字段（第一个 token，C5 起恒显），不是药丸的独立一段；文字段自身文本 = 标准型号名', async () => {
     const series = HONOR();
     expect(seriesPillMetaOf(series)).toMatchObject({ name: 'Earbuds X10 Lite', brandWord: 'Honor', cfg: '' });
     const { container } = render(<Chart {...baseProps} series={[series]} nameZoneWidth={188} /> as ReactElement);
@@ -117,7 +117,7 @@ describe('名称带药丸（zone）：显示全名、折行不截断', () => {
     // 品牌词自身不折、其后 4px 间距（与量宽口径 nameZonePillRows 一致）
     expect(brand!.style.whiteSpace).toBe('nowrap');
     expect(brand!.style.marginRight).toBe('4px');
-    expect(brand!.style.fontSize).toBe('10px');
+    expect(brand!.style.fontSize).toBe('11px');
     expect(text.getAttribute('title')).toBe('Earbuds X10 Lite');
   });
 
