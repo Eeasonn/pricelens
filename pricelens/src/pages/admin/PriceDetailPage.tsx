@@ -2,14 +2,16 @@
 // 数据管理台 · 价格明细（B3）：价格主表浏览与编辑。
 // 筛选（国家、产业、品牌、型号（随品牌联动）、周区间、平台）+ 全文搜索 + 列排序 + 服务端分页（每页 100）。
 // 单元格双击编辑 → 行进入「待保存」；保存走 /api/tables/价格主表/rows，逐行校验结果回显在行上。
-// 删除二次确认；「+ 新增一行」可从当前选中行复制。筛选条件透传给「导入导出」页的筛选导出。
+// 删除二次确认；「+ 新增一行」可从当前选中行复制。筛选条件透传给「导入导出」页的筛选导出；
+// 2026-12-01（Eason：价格明细要支持直接导出）：服务器模式下页内直接「导出当前筛选」（Excel，走同一导出接口）。
 // ============================================================
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, App, Button, Input, InputNumber, Popconfirm, Select, Space, Table, Tooltip } from 'antd';
-import { CopyOutlined, DeleteOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { CopyOutlined, DeleteOutlined, DownloadOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import type { SorterResult } from 'antd/es/table/interface';
 import { dimChannel, dimRegion, dimTime } from '../../data';
-import { queryTable, type QueryParams, type TableRow } from '../../data/adminApi';
+import { exportUrl, queryTable, type QueryParams, type TableRow } from '../../data/adminApi';
+import { isStaticReadOnly } from '../../access/role';
 import { color, font, fontSize, space } from '../../theme/tokens';
 import { AdminCard, DirtyBar, StatusTag, dirtyRowClass, errorRowClass, monoStyle, numStyle } from './adminUi';
 import { productOptionsFor } from './productOptions';
@@ -214,6 +216,13 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           aria-label="全文搜索"
         />
         <span style={{ flex: 1 }} />
+        {!isStaticReadOnly() && (
+          <Tooltip title="按当前筛选条件导出价格主表（Excel）；不带筛选 = 整表">
+            <Button icon={<DownloadOutlined />} href={exportUrl('价格主表', 'xlsx', priceQueryOf(filters))} data-testid="export-price-filtered">
+              导出当前筛选
+            </Button>
+          </Tooltip>
+        )}
         {canEdit && (
           <Space size={space.xs}>
             <Button icon={selectedKey ? <CopyOutlined /> : <PlusOutlined />} onClick={addRow}>

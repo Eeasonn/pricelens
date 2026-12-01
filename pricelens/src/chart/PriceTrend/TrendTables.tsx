@@ -16,16 +16,18 @@
 // ============================================================
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Button, Tooltip } from 'antd';
-import { CopyOutlined, ExportOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import { DownloadOutlined, ExportOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import BrandDot, { fullModelName } from '../../components/BrandMark';
 import { configTextOf } from '../../components/ProductCascader/tree';
 import { dimProduct } from '../../data';
-import type { CurrencyMode, Granularity, Series } from '../../dataModel/types';
+import type { CurrencyMode, Granularity, Series, SeriesPoint } from '../../dataModel/types';
 import { color, fontSize, motion, radius, selectSoft } from '../../theme/tokens';
 import { EMPTY_MAIN_LABEL } from '../../state/mainSelection';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import { curCodeOf, diffPct, moneyPlain } from './helpers';
 import { dedupeSpecText } from './chartModel';
+import { downloadXlsx, type XlsxCell } from '../../dataModel/xlsx';
+import { getCurrentCountry } from '../../state/currentScope';
 import {
   baseKeyOf,
   bucketDateText,
@@ -68,29 +70,6 @@ const W_TIME = 100;
 const MAIN_TINT = '#f3f8ff';
 /** 明细每产品行数（RRP / 折后价 / 折扣率 / 平台-店铺 / offer）——快照记录行已退役 */
 const DETAIL_SPAN = 5;
-
-/** TSV 进剪贴板：clipboard API 优先，失败回退隐藏 textarea + execCommand */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(ta);
-      return ok;
-    } catch {
-      return false;
-    }
-  }
-}
 
 interface Spec {
   modelName: string;
@@ -145,14 +124,13 @@ export default function TrendTables(props: {
   const groupTitle = (b: Block): string => b.g.label ?? blockTitle(b);
   // 组别页签选中态（本轮）：值 = 组 id；组集变化后找不到时回落第一组
   const [activeGid, setActiveGid] = useState<string | null>(null);
-  // 复制反馈（第一百八十五轮，外部 UX 审计）：成功「已复制」、失败「复制失败」
-  // ——同为短暂态（1.6s 自动复位），失败不再静默
-  const [copied, setCopied] = useState<'diff' | 'detail' | 'diff-fail' | 'detail-fail' | null>(null);
-  const copiedTimer = useRef<number | null>(null);
+  // 导出反馈（2026-12-01，Eason：价格明细要支持直接导出，不再只是复制）：成功后短暂显「已导出」
+  const [exported, setExported] = useState(false);
+  const exportedTimer = useRef<number | null>(null);
   // 窄视口只冻结产品首列，配置/类型随表横向滚动，避免冻区遮死时间列。
   // 检测改共享钩子（第一百九十轮）：与主图窄屏默认可见段同一来源，行为不变
   const narrowViewport = useNarrowViewport();
-  useEffect(() => () => { if (copiedTimer.current != null) window.clearTimeout(copiedTimer.current); }, []);
+  useEffect(() => () => { if (exportedTimer.current != null) window.clearTimeout(exportedTimer.current); }, []);
 
   const blocks = useMemo<Block[]>(
     () =>
@@ -181,20 +159,22 @@ export default function TrendTables(props: {
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  const markCopied = (which: 'diff' | 'detail', ok: boolean): void => {
-    // 第一百八十五轮（外部 UX 审计）：失败同样给短暂反馈（「复制失败」），不再静默
-    setCopied(ok ? which : `${which}-fail`);
-    if (copiedTimer.current != null) window.clearTimeout(copiedTimer.current);
-    copiedTimer.current = window.setTimeout(() => setCopied(null), 1600);
+  const markExported = (): void => {
+    setExported(true);
+    if (exportedTimer.current != null) window.clearTimeout(exportedTimer.current);
+    exportedTimer.current = window.setTimeout(() => setExported(false), 1600);
   };
 
-  /** 近 4 周环比文案（复制明细 TSV 用）：表内产品格走同一 fourWeekChangeText，
-   *  剪贴板与表内同格式（第一百八十九轮） */
+  /** 近 4 周环比文案（明细表里「近4周环比」列）：与表内产品格同一 fourWeekChangeText */
   const fourWeekTextOf = (s: Series): string => fourWeekChangeText(fourWeekChanges.get(s.key) ?? null);
+  const curCode = curCodeOf(currency);
+  const pctCell = (v: number | null | undefined): XlsxCell => (v == null || !Number.isFinite(v) ? '—' : { v, f: 'pct' });
+  const numCell = (v: number | null | undefined): XlsxCell => (v == null || !Number.isFinite(v) ? '—' : { v, f: 'num' });
+  const groupCell = (b: Block): XlsxCell[] => (multi ? [b.g.label ?? groupOrdinal(b.ordinal)] : []);
 
-  // ---- 复制为表格（TSV；列序与表头一致 = 时间正序，第一百九十三轮；多组时首列带组号） ----
-  const onCopyDiff = async (): Promise<void> => {
-    const lines = [[...(multi ? ['组'] : []), baseCaption, '产品', '配置', ...dates].join('\t')];
+  /** 价差表：每个对比产品一行 × 时间列；值 = 相对基准的价差（小数，Excel 里按 0.0% 显示） */
+  const diffTable = (): XlsxCell[][] => {
+    const rows: XlsxCell[][] = [[...(multi ? ['组'] : []), baseCaption, '产品', '配置', ...dates]];
     for (const b of viewBlocks) {
       if (!b.base) continue;
       const base = b.base;
@@ -202,53 +182,50 @@ export default function TrendTables(props: {
         const cells = cols.map(({ i }) => {
           const pa = s.points[i]?.price ?? null;
           const pb = base.points[i]?.price ?? null;
-          return pa != null && pb != null ? diffPct(pa, pb)?.text ?? '—' : '—';
+          // 与图上价差文案同一口径：一位小数（0.05% 以内按 0）
+          return pa != null && pb != null && pb > 0 ? pctCell(Math.round(((pa - pb) / pb) * 1000) / 1000) : '—';
         });
-        lines.push(
-          [...(multi ? [b.g.label ?? groupOrdinal(b.ordinal)] : []), groupTitle(b), dedupeSpecText(s.label), configTextOf(b.specByKey.get(s.key)?.romram), ...cells].join('\t'),
-        );
+        rows.push([...groupCell(b), groupTitle(b), dedupeSpecText(s.label), configTextOf(b.specByKey.get(s.key)?.romram), ...cells]);
       }
     }
-    markCopied('diff', await copyText(lines.join('\n')));
+    return rows;
   };
-  const onCopyDetail = async (): Promise<void> => {
-    // 近 4 周环比独立成列（第一百八十九轮，Eason 定版收敛）：表头在「类型」后，
-    // 与表同列结构；只随每个产品首行（RRP 行）输出一次，其余行留空串
-    const lines = [[...(multi ? ['组'] : []), '产品', '配置', '类型', '近4周环比', ...dates].join('\t')];
-    const STD_TYPES = ['RRP', '折后价', '折扣率', '平台-店铺', 'offer'] as const;
+
+  /** 明细表：每个产品 5 行（RRP / 折后价 / 折扣率 / 平台-店铺 / offer）× 时间列；近 4 周环比只在 RRP 行输出一次 */
+  const detailTable = (): XlsxCell[][] => {
+    const rows: XlsxCell[][] = [[...(multi ? ['组'] : []), '产品', '配置', '类型', '近4周环比', ...dates]];
+    const rowDefs: Array<[string, (pt: SeriesPoint) => XlsxCell]> = [
+      [`RRP（${curCode}）`, (pt) => numCell(pt.rrp)],
+      [`折后价（${curCode}）`, (pt) => numCell(pt.price)],
+      ['折扣率', (pt) => pctCell(discountOf(pt))],
+      ['平台-店铺', (pt) => pt.channelName ?? '—'],
+      ['offer', (pt) => offerText(pt) || '—'],
+    ];
     for (const b of viewBlocks) {
       for (const s of b.g.series) {
-        const change = fourWeekTextOf(s);
-        const rowsDef: Array<[string, (pt: (typeof s.points)[number]) => string]> = STD_TYPES.map((ty) => [ty, (pt) => {
-              if (ty === 'RRP') return moneyPlain(pt.rrp, currency);
-              if (ty === '折后价') return moneyPlain(pt.price, currency);
-              if (ty === '折扣率') {
-                const disc = discountOf(pt);
-                return disc != null ? fmtPct(disc) : '—';
-              }
-              if (ty === '平台-店铺') return pt.channelName ?? '—';
-              return offerText(pt) || '—';
-            }] as [string, (pt: (typeof s.points)[number]) => string]);
-        for (const [ty, get] of rowsDef) {
+        const change = fourWeekChanges.get(s.key) ?? null;
+        for (const [ty, get] of rowDefs) {
           const cells = cols.map(({ i }) => {
             const pt = s.points[i];
-            if (!pt) return '—';
-            return get(pt);
+            return pt ? get(pt) : '—';
           });
-          lines.push(
-            [
-              ...(multi ? [b.g.label ?? groupOrdinal(b.ordinal)] : []),
-              dedupeSpecText(s.label),
-              configTextOf(b.specByKey.get(s.key)?.romram),
-              ty,
-              ty === 'RRP' ? change : '',
-              ...cells,
-            ].join('\t'),
-          );
+          rows.push([...groupCell(b), dedupeSpecText(s.label), configTextOf(b.specByKey.get(s.key)?.romram), ty, ty.startsWith('RRP') ? pctCell(change) : '', ...cells]);
         }
       }
     }
-    markCopied('detail', await copyText(lines.join('\n')));
+    return rows;
+  };
+  const onExport = (): void => {
+    const gran = granularity === 'week' ? '周' : granularity === 'month' ? '月' : '季';
+    const name = `价差与明细-${getCurrentCountry()}-${gran}-${dates[0]}_${dates[dates.length - 1]}.xlsx`;
+    downloadXlsx(
+      [
+        { name: '价差', rows: diffTable(), widths: [...(multi ? [14] : []), 34, 34, 14, ...dates.map(() => 12)] },
+        { name: '明细', rows: detailTable(), widths: [...(multi ? [14] : []), 34, 14, 18, 12, ...dates.map(() => 16)] },
+      ],
+      name,
+    );
+    markExported();
   };
 
   if (groups.length === 0 || buckets.length === 0) return null;
@@ -649,32 +626,15 @@ export default function TrendTables(props: {
 
   return (
     <div>
-      {/* 标题行：卡标题 + 两表复制（复制含全部组；页签只管看哪一组） */}
+      {/* 标题行：卡标题 + 导出 Excel（含全部组；页签只管看哪一组）。2026-12-01 Eason：价格明细要支持直接导出 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
         <h2 style={{ margin: 0, fontSize: fontSize.displaySm, fontWeight: 600, color: color.ink }}>{title}</h2>
         <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-          {viewBlocks.some((b) => b.diffRows.length > 0) && (
-            <Button size="small" icon={<CopyOutlined />} onClick={onCopyDiff}>
-              {/* 第一百八十五轮（外部 UX 审计）：复制失败短暂显「复制失败」（红色），
-                  与「已复制」同一短暂态节奏，不再静默 */}
-              {copied === 'diff' ? (
-                '已复制'
-              ) : copied === 'diff-fail' ? (
-                <span style={{ color: color.error }}>复制失败</span>
-              ) : (
-                '复制价差'
-              )}
+          <Tooltip title="导出 Excel：两个 sheet（价差、明细），含全部产品组与当前时间范围">
+            <Button size="small" icon={<DownloadOutlined />} onClick={onExport} data-testid="export-detail-xlsx">
+              {exported ? '已导出' : '导出 Excel'}
             </Button>
-          )}
-          <Button size="small" icon={<CopyOutlined />} onClick={onCopyDetail}>
-            {copied === 'detail' ? (
-              '已复制'
-            ) : copied === 'detail-fail' ? (
-              <span style={{ color: color.error }}>复制失败</span>
-            ) : (
-              '复制明细'
-            )}
-          </Button>
+          </Tooltip>
         </span>
       </div>
 
