@@ -43,12 +43,12 @@ export const G = {
   casConfigW: 188,
 } as const;
 
-/** 编辑态除内容区外的固定高度合计 = 216 − 24（来源说明行已删）= 192 */
-export const WS_FIXED_H = G.headerH + G.contextH + G.toolbarH + G.noteH + G.contentGapB + G.footerH;
-/** 内容区顶边 = 面板顶 + 132（两种模式相同；原 156 含来源说明 24） */
-export const CONTENT_TOP = G.headerH + G.contextH + G.toolbarH + G.noteH;
+/** 编辑态除内容区外的固定高度合计 = 216 − 24（来源说明行已删）− 48（编辑态不显示顶栏）= 144 */
+export const WS_FIXED_H = G.contextH + G.toolbarH + G.noteH + G.contentGapB + G.footerH;
+/** 内容区顶边 = 面板顶 + 84（编辑态：编辑对象 40 + 工具行 44；两种模式相同） */
+export const CONTENT_TOP = G.contextH + G.toolbarH + G.noteH;
 
-/** 内容区高：H = 32 + 28 × clamp(7, ⌊(视口高 − 面板顶 − 192 − 24 − 32) / 28⌋, 10)，228–312 之间取整行。
+/** 内容区高：H = 32 + 28 × clamp(7, ⌊(视口高 − 面板顶 − 144 − 24 − 32) / 28⌋, 10)，228–312 之间取整行。
  *  只在打开与 resize 时计算；切模式 / 搜索 / 勾选不重算。 */
 export function contentHeightOf(panelTop: number, viewportH: number): number {
   const rows = Math.floor((viewportH - panelTop - WS_FIXED_H - 24 - G.brandHeadH) / G.rowH);
@@ -56,5 +56,5 @@ export function contentHeightOf(panelTop: number, viewportH: number): number {
   return G.brandHeadH + G.rowH * clamped;
 }
 
-/** 编辑态面板总高 = 192 + H */
+/** 编辑态面板总高 = 144 + H */
 export const workspaceHeight = (contentH: number = G.contentH): number => WS_FIXED_H + contentH;

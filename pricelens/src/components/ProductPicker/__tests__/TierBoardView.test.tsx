@@ -27,15 +27,15 @@ const ctx = () => {
 };
 
 describe('pickerGeometry', () => {
-  it('内容区高 = 32 + 28 × clamp(7, ⌊(vh − 顶 − 192 − 24 − 32) / 28⌋, 10)：1440×900 下 312，矮视口不小于 228，恒为整行', () => {
+  it('内容区高 = 32 + 28 × clamp(7, ⌊(vh − 顶 − 144 − 24 − 32) / 28⌋, 10)：1440×900 下 312，矮视口不小于 228，恒为整行', () => {
     expect(contentHeightOf(128, 900)).toBe(312);
     expect(contentHeightOf(128, 1080)).toBe(312);
     const low = contentHeightOf(128, 600);
     expect(low).toBeGreaterThanOrEqual(G.contentMinH);
     expect(low).toBeLessThanOrEqual(G.contentH);
     expect((low - G.brandHeadH) % G.rowH).toBe(0);
-    expect(WS_FIXED_H).toBe(192); // 来源说明行 2026-12-01 晚删除后：216 − 24
-    expect(workspaceHeight(312)).toBe(504);
+    expect(WS_FIXED_H).toBe(144); // 216 − 24（来源说明行删）− 48（编辑态不显示顶栏）
+    expect(workspaceHeight(312)).toBe(456);
   });
 });
 
@@ -83,7 +83,7 @@ describe('buildTierBoard / bandsOf', () => {
 describe('TierBoardView 组件', () => {
   const renderBoard = (draft: Draft, extra: Partial<Parameters<typeof TierBoardView>[0]> = {}) => {
     const { byGroup, fullTree, brands } = ctx();
-    const handlers = { onPickMain: vi.fn(), onToggleComp: vi.fn(), onSwapConfig: vi.fn(), onMainBrandChange: vi.fn(), onClearSearch: vi.fn() };
+    const handlers = { onPickMain: vi.fn(), onToggleComp: vi.fn(), onSwapConfig: vi.fn(), onAssignBrand: vi.fn(), onClearSearch: vi.fn() };
     render(
       <FiltersProvider>
         <TierBoardView
@@ -93,7 +93,7 @@ describe('TierBoardView 组件', () => {
           countryCode="RU"
           industry="tablet"
           currency="usd"
-          mainBrand={brands[0]}
+          colBrands={brands}
           compPage={0}
           query=""
           sort="price"
@@ -101,7 +101,7 @@ describe('TierBoardView 组件', () => {
           onPickMain={handlers.onPickMain}
           onToggleComp={handlers.onToggleComp}
           onSwapConfig={handlers.onSwapConfig}
-          onMainBrandChange={handlers.onMainBrandChange}
+          onAssignBrand={handlers.onAssignBrand}
           onClearSearch={handlers.onClearSearch}
           {...extra}
         />
@@ -110,7 +110,7 @@ describe('TierBoardView 组件', () => {
     return handlers;
   };
 
-  it('主列固定最左（单选 radio），竞品列全在横向轨上（勾选框，一屏两列）；未选行不显示配置 chip，价格在右', () => {
+  it('主列固定最左（单选 radio），竞品列全在横向轨上（勾选框，一屏两列）；每列都能换品牌；档位标签每列都写、没有空白补位行；未选行不显示配置 chip，价格在右', () => {
     renderBoard(emptyDraft());
     const board = screen.getByTestId('tier-board');
     const cols = within(board).getAllByTestId('tier-col');
@@ -121,6 +121,17 @@ describe('TierBoardView 组件', () => {
     expect(cols.slice(1).every((col) => track.contains(col))).toBe(true);
     expect(within(cols[1]).queryByRole('radio')).toBeNull();
     expect(within(cols[1]).getAllByRole('checkbox').length).toBeGreaterThan(0);
+    // 每列栏头都是品牌切换（点开列出全部品牌）
+    const heads = within(board).getAllByTestId('tier-col-head');
+    expect(heads.length).toBe(cols.length);
+    for (const head of heads) expect(within(head).getByRole('button', { name: /点击切换/ })).toBeTruthy();
+    // 每列的档位分段都有自己的标签；段内没有空白补位行（每行都是型号或空态文案）
+    for (const col of cols) {
+      for (const section of within(col).getAllByTestId('tier-section')) {
+        expect(section.firstElementChild?.textContent?.trim().length).toBeGreaterThan(0);
+        expect(within(section).getAllByTestId('tier-row').length).toBeGreaterThan(0);
+      }
+    }
     expect(within(board).queryByTestId('tier-board-config-chip')).toBeNull();
     const price = within(cols[1]).getAllByTestId('tier-row-price')[0];
     expect(price.style.textAlign).toBe('right');

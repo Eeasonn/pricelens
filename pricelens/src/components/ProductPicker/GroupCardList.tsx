@@ -2,17 +2,20 @@
 // 选品浮窗 · 产品组列表（2026-12-01 Figma 方案 A v3 F3-1 ~ F3-5 / R1）：
 // 组卡全宽单列（768）、每页 3 组、翻页器在顶行；一行一个产品、行高 28、hairline 分隔。
 // 每行：色点 · 品牌（mute）· 型号（居左、唯一弹性元素）· 配置 chip（可切换）· 版本 chip（次级配置）
-// · 价格（11 号 mute 右对齐）· ×。任何情况下不出现内部横向滚动条；悬停底色圆角 4 = 卡片 8 − 内缩 4（同心）。
-// 2026-12-01 晚 Eason：「产品组上不要有这些多余信息」——主关注品 / 对标 / 价格 标记、跟随标签全部去掉，
-// 组名直接用第一行主关注品的名称（不再写「产品组 N」）；组卡描边改成真边框，不再被滚动容器裁掉。
+// · 价格（11 号 mute 右对齐）· ×。任何情况下不出现内部横向滚动条。
+// 2026-12-01 晚 Eason：产品组上不要多余信息（标记 / 跟随标签全部去掉），组名 = 主关注品名称，组卡真边框。
+// 2026-12-01 深夜 Eason：①去掉产品组内第一行，标题行直接承载主品信息 + 存为模板 + 删除；⋮ 菜单（跟随 /
+// 重新按价格匹配）不要；②产品之间的分割线太多，改成「都是圆角框」——每个产品一个 hairline 圆角框，不再画分割线；
+// ③模板 chip 行回到面板最上方占一行（TemplateRow）。
 // ============================================================
-import { useState } from 'react';
-import { Dropdown, Popover } from 'antd';
-import { CheckOutlined, DownOutlined, MoreOutlined, PlusOutlined } from '@ant-design/icons';
+import { useState, type CSSProperties, type ReactNode } from 'react';
+import { Popover, Tooltip } from 'antd';
+import { CheckOutlined, DownOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import { isHuaweiModel, remapSelection, selKey, withGroupSelections } from '../../state/mainSelection';
 import { color, font, formatPrice, radius, selectSoftInk } from '../../theme/tokens';
+import TemplateRow from './TemplateRow';
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { brandOfModel, configTextOf, defaultColorSkuIds, modelNameOf, referencePriceOf, type ModelNode } from '../ProductCascader/tree';
 import { ColorChip, DeleteX, EDITABLE_BORDER, GroupDeleteX, POPOVER_Z, useTreeData } from './pickerBits';
@@ -22,6 +25,8 @@ import { MainsUndoBar } from './mainsUndo';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 export const GROUP_PAGE_SIZE = 3;
+/** 阻止冒泡到组卡（卡空白处点击 = 进入按档位） */
+const stop0 = (e: { stopPropagation: () => void }): void => e.stopPropagation();
 
 /** 配置 chip（可切换；多配置型号才显示） */
 function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: ModelNode; onChoose: (next: ProductSelection) => void }) {
@@ -73,8 +78,11 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
   );
 }
 
-/** 产品行（28 高）：点行 → 进入编辑态（按产品） */
-export function GroupRow({ card, sel, index, onOpen }: { card: MainProduct; sel: ProductSelection; index: number; onOpen: () => void }) {
+/** 行的圆角框样式（2026-12-01 深夜 Eason：产品之间不再画分割线，每个产品一个圆角框） */
+const ROW_BOX: CSSProperties = { boxSizing: 'border-box', height: G.rowH + 2, border: `1px solid ${color.hairline}`, borderRadius: 6 };
+
+/** 产品行（圆角框）：variant=title = 标题行（承载主品 + 存为模板 + 删除组）；点行 → 进入编辑态 */
+export function GroupRow({ card, sel, variant, onOpen, actions: extraActions }: { card: MainProduct; sel: ProductSelection; variant: 'title' | 'row'; onOpen: () => void; actions?: ReactNode }) {
   const { state, actions } = useFilters();
   const { romramByKey, fullTree } = useTreeData();
   const brand = brandOfModel(sel.modelId);
@@ -94,7 +102,7 @@ export function GroupRow({ card, sel, index, onOpen }: { card: MainProduct; sel:
       data-main={isMain ? 'true' : undefined}
       className="lpl-picker-row lpl-product-row"
       onClick={(event) => { event.stopPropagation(); onOpen(); }}
-      style={{ position: 'relative', display: 'flex', alignItems: 'center', columnGap: 6, minWidth: 0, height: G.rowH, padding: `0 ${G.rowPadX}px`, margin: `0 ${G.cardInset}px`, borderRadius: G.rowRadius, background: isMain ? '#f3f8ff' : 'transparent', borderTop: index === 0 ? 'none' : `1px solid ${color.hairline}`, cursor: 'pointer' }}
+      style={{ position: 'relative', display: 'flex', alignItems: 'center', columnGap: 6, minWidth: 0, ...ROW_BOX, padding: `0 ${G.rowPadX}px`, background: isMain ? '#f3f8ff' : color.canvas, cursor: 'pointer' }}
     >
       <button
         type="button"
@@ -127,47 +135,20 @@ export function GroupRow({ card, sel, index, onOpen }: { card: MainProduct; sel:
       <span data-testid="product-group-price" className="tnum" style={{ ...NUM, width: G.priceW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: price == null ? color.mute : color.mute, whiteSpace: 'nowrap' }}>
         {price == null ? '暂无价格' : formatPrice(Math.round(price), state.currency)}
       </span>
-      <span className="lpl-row-delete" onClick={stop} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, flexShrink: 0 }}>
-        <DeleteX
-          label={`移除产品 ${fullName}`}
-          size={10}
-          onClick={() => {
-            recordMainsChange(`已从产品组移除 ${modelNameOf(sel.modelId)}`, state.mains);
-            write(selections().filter((item) => item !== sel));
-          }}
-        />
-      </span>
+      {extraActions}
+      {variant === 'row' && (
+        <span className="lpl-row-delete" onClick={stop} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, flexShrink: 0 }}>
+          <DeleteX
+            label={`移除产品 ${fullName}`}
+            size={10}
+            onClick={() => {
+              recordMainsChange(`已从产品组移除 ${modelNameOf(sel.modelId)}`, state.mains);
+              write(selections().filter((item) => item !== sel));
+            }}
+          />
+        </span>
+      )}
     </div>
-  );
-}
-
-/** 组卡 ⋮ 菜单：跟随对标矩阵（开关）· 重新按价格匹配 · 存为模板 */
-function GroupMenu({ card, onRematch, onSaveTemplate }: { card: MainProduct; onRematch: () => void; onSaveTemplate: () => void }) {
-  const { actions } = useFilters();
-  const canFollow = card.main != null && isHuaweiModel(card.main.modelId);
-  return (
-    <Dropdown
-      trigger={['click']}
-      placement="bottomRight"
-      getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body}
-      menu={{
-        items: [
-          { key: 'follow', disabled: !canFollow, label: <span role="menuitemcheckbox" aria-checked={!!card.auto} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><span style={{ width: 14 }}>{card.auto ? <CheckOutlined style={{ fontSize: 11 }} /> : null}</span>跟随对标矩阵</span> },
-          { key: 'rematch', disabled: !card.main, label: '重新按价格匹配' },
-          { key: 'save', disabled: !card.main, label: '存为模板' },
-        ],
-        onClick: ({ key, domEvent }) => {
-          domEvent.stopPropagation();
-          if (key === 'follow' && canFollow) actions.autoMatchCard(card.id);
-          else if (key === 'rematch') onRematch();
-          else if (key === 'save') onSaveTemplate();
-        },
-      }}
-    >
-      <button type="button" aria-label="产品组操作" title="产品组操作" className="lpl-pk-ghost" data-testid="group-menu" onClick={(e) => e.stopPropagation()} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 24, padding: 0, border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer' }}>
-        <MoreOutlined style={{ fontSize: 13 }} />
-      </button>
-    </Dropdown>
   );
 }
 
@@ -177,13 +158,12 @@ export function cardTitle(card: MainProduct): string {
 }
 
 export default function GroupCardList({
-  page, onOpenGroup, onCreateGroup, onRematchGroup, onSaveTemplate,
+  page, onOpenGroup, onCreateGroup, onSaveTemplate,
 }: {
   page: number;
   /** 点组卡空白处 → 按档位；点产品行 → 按产品 */
   onOpenGroup: (cardId: string, mode: 'tier' | 'product') => void;
   onCreateGroup: () => void;
-  onRematchGroup: (cardId: string) => void;
   onSaveTemplate: (card: MainProduct) => void;
 }) {
   const { state, actions } = useFilters();
@@ -194,17 +174,19 @@ export default function GroupCardList({
     actions.setMains(mains.filter((c) => c.id !== card.id));
   };
   return (
-    <div data-testid="group-card-list" style={{ padding: `12px ${G.panelPadX}px ${G.panelPadX}px`, display: 'flex', flexDirection: 'column', gap: 8 }}>
+    <div data-testid="group-card-list" style={{ padding: `8px ${G.panelPadX}px ${G.panelPadX}px`, display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <TemplateRow />
       <MainsUndoBar />
       {mains.length === 0 ? (
-        <div data-testid="picker-empty" style={{ borderRadius: G.cardRadius, boxShadow: `inset 0 0 0 1px ${color.hairline}`, padding: 24, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+        <div data-testid="picker-empty" style={{ borderRadius: G.cardRadius, border: `1px solid ${color.hairline}`, padding: 24, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
           <span style={{ fontSize: 12, color: color.mute }}>还没有产品组：先选 1 个主关注品，再挑 2–3 个竞品</span>
           <button type="button" className="lpl-pk-ghost" onClick={onCreateGroup} style={{ height: 28, padding: '0 12px', border: `1px solid ${color.ink}`, borderRadius: radius.control, background: color.ink, color: color.onPrimary, font: 'inherit', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>添加产品组</button>
         </div>
       ) : (
-        <div className="lpl-tier-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 'min(468px, calc(100vh - 300px))', overflowY: 'auto' }}>
-          {shown.map((card, i) => {
-            const sels = [card.main, ...card.compares].filter((sel): sel is ProductSelection => sel != null);
+        <div className="lpl-tier-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 'min(468px, calc(100vh - 300px))', overflowY: 'auto', padding: 1 }}>
+          {shown.map((card) => {
+            const comps = card.compares;
+            const mainSel = card.main;
             return (
               <section
                 key={card.id}
@@ -215,26 +197,41 @@ export default function GroupCardList({
                   if (t !== e.currentTarget && t.closest('button, [role="button"], input, a, .ant-popover')) return;
                   onOpenGroup(card.id, 'tier');
                 }}
-                style={{ flexShrink: 0, boxSizing: 'border-box', borderRadius: G.cardRadius, border: `1px solid ${color.hairline}`, background: color.canvas, overflow: 'hidden', padding: 4 }}
+                style={{ flexShrink: 0, boxSizing: 'border-box', borderRadius: G.cardRadius, border: `1px solid ${color.hairline}`, background: color.canvas, padding: 4, display: 'flex', flexDirection: 'column', gap: 2 }}
               >
-                <div style={{ height: G.cardHeadH - 8, display: 'flex', alignItems: 'center', gap: 8, padding: `0 4px 0 ${G.rowPadX}px` }}>
-                  {/* 组名 = 第一行主关注品的名称（2026-12-01 晚 Eason） */}
-                  <strong data-testid="group-title" className="lpl-ellipsis" title={cardTitle(card)} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, fontSize: 13, fontWeight: 600, color: color.ink }}>
-                    {card.main && <BrandDot brand={brandOfModel(card.main.modelId)} />}
-                    <span className="lpl-ellipsis">{cardTitle(card)}</span>
-                  </strong>
-                  <span style={{ flex: 1 }} />
-                  <GroupMenu card={card} onRematch={() => onRematchGroup(card.id)} onSaveTemplate={() => onSaveTemplate(card)} />
-                  <span onClick={(e) => e.stopPropagation()} style={{ display: 'inline-flex' }}>
-                    <GroupDeleteX label={card.main ? `删除产品组 ${modelNameOf(card.main.modelId)}` : '删除产品组'} onClick={() => deleteGroup(card)} />
-                  </span>
-                </div>
-                <div className="lpl-group-rows" style={{ display: 'flex', flexDirection: 'column' }}>
-                  {sels.length === 0 && <div style={{ height: G.rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 12, color: color.mute }}>尚未选择产品</div>}
-                  {sels.map((sel, idx) => (
-                    <GroupRow key={selKey(sel)} card={card} sel={sel} index={idx} onOpen={() => onOpenGroup(card.id, 'product')} />
-                  ))}
-                </div>
+                {/* 标题行 = 主关注品（圆角框、浅蓝）+ 存为模板 + 删除组；没有主品时退化为空标题 */}
+                {mainSel ? (
+                  <GroupRow
+                    card={card}
+                    sel={mainSel}
+                    variant="title"
+                    onOpen={() => onOpenGroup(card.id, 'tier')}
+                    actions={(
+                      <>
+                        <Tooltip title="存为模板" zIndex={1650}>
+                          <button type="button" aria-label="存为模板" data-testid="group-save-template" className="lpl-pk-ghost" onClick={(e) => { e.stopPropagation(); onSaveTemplate(card); }} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, padding: 0, border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 }}>
+                            <SaveOutlined aria-hidden style={{ fontSize: 12 }} />
+                          </button>
+                        </Tooltip>
+                        <span onClick={stop0} style={{ display: 'inline-flex' }}>
+                          <GroupDeleteX label={card.main ? `删除产品组 ${modelNameOf(card.main.modelId)}` : '删除产品组'} onClick={() => deleteGroup(card)} />
+                        </span>
+                      </>
+                    )}
+                  />
+                ) : (
+                  <div style={{ ...ROW_BOX, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 12, color: color.mute }}>
+                    <span style={{ flex: 1 }}>未选主品</span>
+                    <span onClick={stop0} style={{ display: 'inline-flex' }}>
+                      <GroupDeleteX label="删除产品组" onClick={() => deleteGroup(card)} />
+                    </span>
+                  </div>
+                )}
+                {/* 竞品行：每个产品一个圆角框，不画分割线 */}
+                {comps.length === 0 && <div style={{ height: G.rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 12, color: color.mute }}>还没有竞品——点这里按档位挑选</div>}
+                {comps.map((sel) => (
+                  <GroupRow key={selKey(sel)} card={card} sel={sel} variant="row" onOpen={() => onOpenGroup(card.id, 'product')} />
+                ))}
               </section>
             );
           })}

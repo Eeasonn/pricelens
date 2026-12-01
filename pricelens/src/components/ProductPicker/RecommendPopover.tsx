@@ -3,6 +3,7 @@
 // 面板级浮层——不参与布局、不挤动看板；宽 360，贴底栏右侧浮起（right 16 / bottom 48）。
 // 上段「对标矩阵」、下段「价格相近」，预勾选，按「加入 N 款」才进草稿；「忽略」/ × 只收起。
 // 2026-12-01 晚 Eason：副标题、段头的来源标记与说明文字都去掉；价格与价差居右；整体变窄（360 → 320）。
+// 2026-12-01 深夜 Eason：已在组内的行不要「已在组内」提示，前面自然打勾（勾选框置灰不可点）即可。
 // ============================================================
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Checkbox, Select, Tooltip } from 'antd';
@@ -93,8 +94,8 @@ export default function RecommendPopover({
           {price ? formatPrice(Math.round(price.usd), currency) : formatPrice(Math.round(byGroup.get(key)?.price.usd ?? 0) || null, currency)}
         </span>
         <Tooltip title={pct == null ? undefined : `Δ$ ${price ? formatPrice(Math.round(Math.abs(price.delta)), currency) : ''} · 基准 ${formatPrice(Math.round(mainUsd ?? 0), currency)}`}>
-          <span className="tnum" data-testid="recommend-delta" style={{ ...NUM, width: 48, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: color.body, fontWeight: pct != null && Math.abs(pct) <= 0.05 ? 600 : 400 }}>
-            {done ? <span style={{ color: color.mute, fontWeight: 400 }}>已在组内</span> : pct == null ? '—' : pctText(pct)}
+          <span className="tnum" data-testid="recommend-delta" style={{ ...NUM, width: 48, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: done ? color.mute : color.body, fontWeight: !done && pct != null && Math.abs(pct) <= 0.05 ? 600 : 400 }}>
+            {pct == null ? '—' : pctText(pct)}
           </span>
         </Tooltip>
       </div>

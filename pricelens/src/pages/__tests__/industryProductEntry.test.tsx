@@ -32,6 +32,7 @@ import { brandOfModel, buildProductTree, configTextOf, filterProductTreeByTier, 
 import { brandLabelOf } from '../../components/BrandMark';
 import { formatPrice } from '../../theme/tokens';
 import { TIER_LABELS } from '../../dataModel/aggregate';
+import { groupsFromBenchmark } from '../../state/benchmark';
 import { tierLabelShort } from '../../chart/PriceTrend/helpers';
 
 type Persisted = { mains: MainProduct[]; industry?: string; viewMode?: string; columns?: { groupBy?: string; sharedY?: boolean; baselineKey?: string | null } };
@@ -66,10 +67,10 @@ const openEntry = async (): Promise<HTMLElement> => {
   if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger);
   return await screen.findByTestId('product-picker-dropdown');
 };
-/** 点产品行 → 编辑态 · 按产品（四列级联） */
+/** 点竞品行 → 编辑态 · 按产品（四列级联）；标题行（主品）进按档位，所以行号从 1 起 */
 const openManualTree = async (row = 0): Promise<HTMLElement> => {
   const triggers = await screen.findAllByTestId('product-group-select-trigger');
-  fireEvent.click(triggers[row]);
+  fireEvent.click(triggers[row + 1]);
   return await screen.findByTestId('product-cascade');
 };
 /** 点组卡空白 → 编辑态 · 按档位 */
@@ -278,7 +279,7 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
   itApp('浮窗骨架：宽 800、顶行 48；列表态只有产品组卡与添加入口，没有竖排轨道、没有编辑态横带', async () => {
     render(<App />);
     const panel = await openEntry();
-    expect(panel.style.width).toMatch(/^min\(744px, /); // 744 宽（Eason 12-01 晚：适当缩小），窄视口让位给 100vw − 48
+    expect(panel.style.width).toMatch(/^min\(\d+px, /); // 下拉窗口宽 = max(744, 四列内容宽)，窄视口让位给 100vw − 48（Eason 12-01 深夜：宽度指下拉窗口）
     expect(screen.getByTestId('view-switch-row').style.height).toBe('48px');
     expect(screen.getAllByTestId('group-card').length).toBe(persisted().mains.length);
     expect(screen.queryByTestId('slot-add-rail')).toBeNull();
@@ -290,10 +291,16 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(within(panel).queryByTestId('group-source-tag')).toBeNull();
     expect(within(panel).queryByTestId('row-source-mark')).toBeNull();
     expect(within(panel).queryByText('主关注品', { exact: true })).toBeNull();
-    // 组名 = 第一行主关注品的名称，不再写「产品组 N」
+    // 组名 = 主关注品的名称（标题行直接承载主品：没有单独的第一行），不再写「产品组 N」
     const main = persisted().mains[0].main!;
-    expect(screen.getAllByTestId('group-title')[0].textContent).toContain(modelNameOf(main.modelId));
+    const card = screen.getAllByTestId('group-card')[0];
+    expect(within(card).getAllByTestId('product-group-select-trigger').length).toBe(persisted().mains[0].compares.length + 1);
+    expect(within(card).getAllByTestId('product-group-select-trigger')[0].textContent).toContain(modelNameOf(main.modelId));
     expect(within(panel).queryByText(/^产品组 \d+$/)).toBeNull();
+    // 模板行回到最上方占一行（Eason 12-01 深夜）；没有 ⋮ 菜单，存为模板在标题行
+    expect(within(panel).getByTestId('template-row').textContent).toContain('模板');
+    expect(within(card).queryByTestId('group-menu')).toBeNull();
+    expect(within(card).getByTestId('group-save-template')).toBeTruthy();
   });
 
   itApp('入口触发器三态：1 组 = 品牌 + 型号 + 配置 + vs N 款；多组 = 组数 + 主品色点 + 型号串 + 共 N 款', async () => {
@@ -355,11 +362,11 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(cols.length).toBeGreaterThanOrEqual(3);
     expect(cols[0].getAttribute('data-col')).toBe('0');
     expect(within(board).getByTestId('tier-comp-track').contains(cols[1])).toBe(true);
-    // 档位分段：每列同一套分段序列（短列用空行补齐），段内行高一致
-    const sectionCount = within(cols[0]).getAllByTestId('tier-section').length;
-    expect(cols.every((col) => within(col).getAllByTestId('tier-section').length === sectionCount)).toBe(true);
+    // 每列都能指定品牌（栏头是切换按钮）；档位标签每列都写，不再有空白补位行
     const heads = within(board).getAllByTestId('tier-col-head');
     expect(heads.length).toBe(cols.length);
+    expect(heads.every((h) => within(h).getByRole('button', { name: /点击切换/ }))).toBeTruthy();
+    for (const col of cols) for (const section of within(col).getAllByTestId('tier-section')) expect(within(section).getAllByTestId('tier-row').length).toBeGreaterThan(0);
     expect(heads[0].textContent).toContain('主关注品 · 单选');
     expect(heads[1].textContent).toMatch(/已选 \d+|竞品 · 多选/); // 有已选显示「已选 n」，否则「竞品 · 多选」
     // 第 1 列（主品牌）换一个主关注品：草稿 chip 的首个随之变化，mains 未写回
@@ -432,20 +439,11 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
   });
 
-  itApp('组卡 ⋮ 菜单：跟随对标矩阵开关写 auto；存为模板弹名称窗；删除组不再二次确认且可撤销', async () => {
+  itApp('标题行「存为模板」弹名称窗；删除组不再二次确认且可撤销；编辑态不显示顶栏', async () => {
     render(<App />);
     await openEntry();
     const card = screen.getAllByTestId('group-card')[0];
-    fireEvent.click(within(card).getByTestId('group-menu'));
-    const follow = await screen.findByRole('menuitem', { name: /跟随对标矩阵/ });
-    const wasAuto = !!persisted().mains[0].auto;
-    fireEvent.click(follow);
-    await waitFor(() => expect(!!persisted().mains[0].auto).toBe(!wasAuto));
-    fireEvent.click(within(card).getByTestId('group-menu'));
-    fireEvent.click(await screen.findByRole('menuitem', { name: /跟随对标矩阵/ }));
-    await waitFor(() => expect(!!persisted().mains[0].auto).toBe(wasAuto));
-    fireEvent.click(within(card).getByTestId('group-menu'));
-    fireEvent.click(await screen.findByRole('menuitem', { name: '存为模板' }));
+    fireEvent.click(within(card).getByTestId('group-save-template'));
     expect(await screen.findByText('存为模板', { selector: '.ant-modal-title' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '取 消' }));
     // 删除组：无二次确认，撤销条出现，撤销后原样恢复
@@ -456,25 +454,54 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     fireEvent.click(within(undo).getByRole('button', { name: '撤销' }));
     await waitFor(() => expect(persisted().mains.length).toBe(before.length));
     expect(persisted().mains[0].id).toBe(before[0].id);
+    // 编辑产品组时顶栏（产业 / 分图依据 / 对标矩阵）不显示
+    await openTierBoardAt();
+    expect(screen.queryByTestId('view-switch-row')).toBeNull();
+    expect(screen.getByTestId('picker-title').textContent).toContain(modelNameOf(before[0].main!.modelId));
+    expect(screen.getByRole('button', { name: '关闭产业与产品' })).toBeTruthy();
+  });
+
+  itApp('顶栏「对标矩阵：自动带出 | 每次确认」；自动带出时换主品直接带入矩阵竞品、不弹浮框', async () => {
+    render(<App />);
+    await openEntry();
+    const toggle = screen.getByTestId('auto-bring');
+    expect(within(toggle).getByText('自动带出').closest('.ant-segmented-item')!.className).toContain('ant-segmented-item-selected'); // 默认自动
+    await openTierBoardAt();
+    const board = screen.getByTestId('tier-board');
+    const cols = within(board).getAllByTestId('tier-col');
+    const other = within(cols[0]).getAllByTestId('tier-row').find((row) => row.getAttribute('aria-selected') !== 'true')!;
+    const label = other.getAttribute('aria-label')!;
+    const picked = [...buildProductTree('phone', 'RU')].flatMap((b) => b.series).flatMap((sr) => sr.models).find((m) => label.startsWith(m.label))!;
+    fireEvent.click(other);
+    const matrix = groupsFromBenchmark([{ modelId: picked.modelId, romram: picked.romrams[0].romram, skuIds: [] }], 'RU');
+    await waitFor(() => expect(screen.getAllByTestId('draft-chip').length).toBeGreaterThan(0));
+    if (matrix.length) {
+      expect(screen.queryByTestId('recommend-popover')).toBeNull(); // 有矩阵 → 不弹
+      expect(screen.getByTestId('picker-footer').textContent).toMatch(new RegExp(`对标 ${matrix.length}`));
+    }
   });
 });
 
 describe('按产品四列（F5）', () => {
-  itApp('固定列模板（136 / 168 / 1fr / 200）；品牌 / 系列行是「已选 N」徽标不是半选框；只有叶子才有勾选框', async () => {
+  itApp('列宽按内容自适应；品牌 / 系列 / 型号每一层级都带勾选框（半选态）；「已选 N」弱化成灰点', async () => {
     render(<App />);
     await openEntry();
     const cascade = await openManualTree(0);
     const tree = within(cascade).getByRole('tree');
-    expect(tree.style.gridTemplateColumns).toMatch(/^120px 160px minmax\(0, 1fr\)/);
+    expect(tree.style.gridTemplateColumns.split(' ').length).toBe(4); // 品牌 / 系列 / 型号 / 配置（型号无配置时 3）
+    expect(tree.style.gridTemplateColumns).not.toMatch(/minmax/); // 固定像素列宽 = 内容宽（余量给型号列）
     expect(tree.style.overflowX).toBe('hidden');
     const cols = [...tree.querySelectorAll(':scope > [role=group]')];
     expect(cols.length).toBeGreaterThanOrEqual(3);
-    expect(within(cols[0] as HTMLElement).queryByRole('checkbox')).toBeNull();
-    expect(within(cols[1] as HTMLElement).queryByRole('checkbox')).toBeNull();
-    // 品牌行的徽标 = 该品牌下已选配置数（默认主品的华为品牌至少 1）
+    // 每一层级都有勾选框；默认主品的华为品牌行是半选态
+    for (const col of cols.slice(0, 3)) expect(within(col as HTMLElement).getAllByRole('checkbox').length).toBeGreaterThan(0);
+    // 品牌勾选态按规则判定（每个系列价格最高型号的最低配置）：默认主品不在其中 → 未勾，但行尾有「已选 1」灰点
+    const huaweiRow = within(cols[0] as HTMLElement).getAllByRole('treeitem')[0];
+    expect(huaweiRow.getAttribute('aria-checked')).toBe('false');
+    expect(within(huaweiRow).getByLabelText(/^已选 \d+$/).textContent).toBe('1');
+    // 「已选 N」= 灰点（不是蓝底徽标）
     expect(within(cols[0] as HTMLElement).queryAllByLabelText(/^已选 \d+$/).length).toBeGreaterThan(0);
     // 叶子（配置或无配置型号）有勾选框
-    expect(cols.slice(2).some((col) => within(col as HTMLElement).queryAllByRole('checkbox').length > 0)).toBe(true);
     // 面板内没有任何横向滚动容器
     expect(within(screen.getByTestId('product-picker-dropdown')).queryAllByTestId('inline-cascade')).toHaveLength(0);
     // 2026-12-01 晚 Eason：列头不写「价格由低到高」；价格倒序（入门现价从高到低，无价殿后）

@@ -155,14 +155,12 @@ export default function FilterBar({
             <ScopeFields />
             {/* 入口列弹性让位（第一百三十一轮波2收窄：basis 320→260、minWidth 240→200，
                 时间簇定宽 310 入列后 1280 视口仍单行；chip 内部省略号兜底） */}
-            {/* 入口列：弹性但封顶 440（2026-12-01 Eason「筛选器基本都有点过宽」：此前吃满剩余宽度，
-                1440 下 565px 里大半是空白）；右侧控件簇靠右对齐 */}
-            <div style={{ flex: '1 1 260px', maxWidth: 440, minWidth: 200, display: 'flex', alignItems: 'center' }}>
+            <div style={{ flex: '1 1 260px', minWidth: 200, display: 'flex', alignItems: 'center' }}>
               <ProductPickerEntry />
             </div>
-            {/* 全局平台筛选器：单层下拉，只列平台名，默认 = 价格最多的平台；槽宽 136（原 188） */}
-            <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0, marginLeft: 'auto' }} />
-            <div style={{ flexShrink: 0, width: 136 }}><PlatformSelect /></div>
+            {/* 全局平台筛选器：单层下拉，只列平台名，默认 = 价格最多的平台 */}
+            <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
+            <div style={{ flexShrink: 0, width: 188 }}><PlatformSelect /></div>
             <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
             <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
               <CurrencyBox />
