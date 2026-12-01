@@ -55,10 +55,6 @@ mkdirSync(dataDir, { recursive: true });
 // server/*.py 全量拷贝（后续新增模块自动随包，不逐个点名——11-26 教训：逐个点名容易漏运行依赖）
 const serverPy = readdirSync(serverDir).filter((n) => n.endsWith('.py'));
 for (const f of serverPy) copyFileSync(join(serverDir, f), join(outDir, f));
-// Agent 模型服务预置注册表（models.dev 生成，前端与服务器共用的单一数据源）
-const providerPresets = join(pricelensRoot, 'src', 'agentService', 'providers.generated.json');
-if (!existsSync(providerPresets)) die('缺 src/agentService/providers.generated.json（先运行 npm run providers:gen）');
-copyFileSync(providerPresets, join(outDir, 'agent_providers.json'));
 cpSync(distDir, join(outDir, 'web'), { recursive: true });
 
 // ---- 9 张表（权威数据，必带）----

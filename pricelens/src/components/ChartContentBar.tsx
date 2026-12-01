@@ -4,9 +4,11 @@
 // 入口（ChartToolbar.compareEntry），进入后原位变「← 返回多产品对比」——主导航
 // 任意时刻只有一处选中（墨色 + 600 字重 + 墨色下划线），不再有父子双高亮。
 // 点「价格走势」永远落回多产品对比；在多平台对比中主导航仍只有「价格走势」选中。
+// 2026-12-01：量价走势页签置灰为「2.0 功能」（实现移除）。
 // 2026-11-27（演进版退场）：「大盘走势」「量价预测」两页下线，对应页签随之删除
 // （稳定版此前即不渲染这两枚页签，DOM 不变）。
 import { usePage } from '../state/PageContext';
+import ComingSoonEntry from './ComingSoonEntry';
 import { useChartContent } from '../state/chartContent';
 import { color, radius, space } from '../theme/tokens';
 
@@ -81,16 +83,12 @@ export default function ChartContentBar() {
   const { page, go } = usePage();
   const { setPriceSubview } = useChartContent();
   const priceOn = page === 'dashboard';
-  const volumeOn = page === 'volume';
 
   const openPrice = (): void => {
     // 恒落回多产品对比（189 定版状态规则）：从量价走势返回、在多平台对比中点
     // 主导航，都回到多产品视图；多平台自身的筛选由入口/返回钮管理
     setPriceSubview('products');
     if (page !== 'dashboard') go('dashboard');
-  };
-  const openVolume = (): void => {
-    if (page !== 'volume') go('volume');
   };
 
   return (
@@ -105,7 +103,8 @@ export default function ChartContentBar() {
       }}
     >
       <Tab active={priceOn} onClick={openPrice}>价格走势</Tab>
-      <Tab active={volumeOn} wip onClick={openVolume} title="讨论稿：竞品销量与成本口径未定，暂不作为正式结论">量价走势</Tab>
+      {/* 2026-12-01（C1-4）：量价走势实现移除，页签保留位置、置灰并标「2.0 功能」 */}
+      <ComingSoonEntry label="量价走势" height={32} style={{ marginBottom: -1 }} />
     </nav>
   );
 }

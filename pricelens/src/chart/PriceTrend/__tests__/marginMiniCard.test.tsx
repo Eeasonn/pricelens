@@ -11,7 +11,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import type { ReactElement } from 'react';
 import { waitForGeom } from './chartTestUtils';
 import Chart from '../Chart';
-import type { MarginCostPoint } from '../../../pages/volume/marginCost';
+import type { MarginCostPoint } from '../../../dataModel/marginCost';
 import type { Series } from '../../../dataModel/types';
 
 vi.mock('echarts/core', async () => await import('./echartsStub'));

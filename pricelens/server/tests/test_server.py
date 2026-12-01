@@ -105,7 +105,7 @@ class WriteOriginCheckTest(ServerCase):
     def test_every_write_route_rejects_cross_site_origin(self):
         cookie = self.login()
         routes = ["/api/auth/login", "/api/auth/logout", f"/api/tables/{PROMO}/rows", f"/api/tables/{PROMO}/import",
-                  "/api/backups/x/restore", "/api/clean-check/abc/resolve", "/api/agent/providers"]
+                  "/api/backups/x/restore", "/api/clean-check/abc/resolve"]
         for path in routes:
             status, body, _ = self.call("POST", path, {}, {"Origin": EVIL, "Cookie": cookie})
             self.assertEqual((status, "error" in body), (403, True), path)
@@ -132,7 +132,7 @@ class WriteOriginCheckTest(ServerCase):
             self.assertEqual(self.write(headers, cookie)[0], 403, headers)
 
     def test_reads_are_not_affected(self):
-        for path in ("/api/ping", "/api/pack", "/api/agent/providers"):
+        for path in ("/api/ping", "/api/pack"):
             status, _, _ = self.call("GET", path, None, {"Origin": EVIL, "Sec-Fetch-Site": "cross-site"})
             self.assertEqual(status, 200, path)
 
@@ -150,6 +150,8 @@ class EmptyDataDirTest(ServerCase):
 
     def test_unknown_api_404_and_bad_json_400(self):
         self.assertEqual(self.call("GET", "/api/nope")[0], 404)
+        # PriceAgent 退役（2026-12-01）：/api/agent/* 路由已删除
+        self.assertEqual(self.call("GET", "/api/agent/providers")[0], 404)
         self.assertEqual(self.call("POST", "/api/auth/login", "{not json")[0], 400)
 
 

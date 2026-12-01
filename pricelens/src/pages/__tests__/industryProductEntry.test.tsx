@@ -144,7 +144,8 @@ describe('新名称与国家位置', () => {
     const header = document.querySelector('header.lpl-page-header') as HTMLElement;
     expect(header.querySelector('svg')).not.toBeNull(); // 墨色圆角方块 + 白 P
     expect(header.textContent).toContain('PriceAgent');
-    expect(screen.getByRole('button', { name: /打开 PriceAgent/ })).toBeTruthy();
+    // 「问 PriceAgent」入口保留但置灰为 2.0 功能（2026-12-01 C1-4）
+    expect(header.querySelector('[data-coming-soon="问 PriceAgent"]')?.getAttribute('aria-disabled')).toBe('true');
     expect(document.title.startsWith('PriceAgent')).toBe(true);
     expect(document.body.textContent).not.toContain('单国家分析');
     expect(document.body.textContent).not.toContain('PriceLens');
@@ -645,18 +646,6 @@ describe('A2 图位化筛选', () => {
     expect(button.style.borderRadius).toBe('6px');
   });
 
-  itApp('非图位页面也使用同一产品集合，不保留主分析产品与对比产品分栏', async () => {
-    render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: '量价走势（施工中）' }));
-    const panel = await openEntry();
-    const group = persisted().mains[0];
-    expect(within(panel).getAllByTestId('product-group-row')).toHaveLength(1 + group.compares.length);
-    expect(within(panel).queryByText('主分析产品')).toBeNull();
-    expect(within(panel).queryByText('对比产品')).toBeNull();
-    fireEvent.click(within(panel).getAllByTestId('product-group-select-trigger')[0]);
-    expect(await screen.findByRole('region', { name: '编辑产品组' })).toBeTruthy();
-  });
-
   itApp('点击产品整行编辑整个产品组，按产品连续多选且应用前不写回', async () => {
     render(<App />);
     await openEntry();
@@ -751,14 +740,6 @@ describe('A2 图位化筛选', () => {
     expect(screen.queryByTestId('tier-board')).toBeNull();
     expect(panel.style.overflowY).toBe('auto');
     expect(panel.style.height).toBe('');
-  });
-
-  itApp('量价页不混入价格图位控制，添加产品组入口仍留在编辑区', async () => {
-    render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: '量价走势（施工中）' }));
-    const panel = await openEntry();
-    expect(within(panel).queryByTestId('group-slot-strip')).toBeNull();
-    expect(within(panel).getByRole('button', { name: '添加产品组' })).toBeTruthy();
   });
 
   itApp('产业、分图依据、合并展示与图位导航共用同一工具行', async () => {

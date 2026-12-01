@@ -17,9 +17,6 @@ import type { ReactNode } from 'react';
 import { FiltersProvider, useFilters, defaultFilters } from '../FiltersContext';
 import type { FiltersActions, FiltersState, PlatformSelection, ProductSelection } from '../filtersTypes';
 import { buildCards } from '../mainSelection';
-import { buildAgentContext, runAgent } from '../../agent-stable/core';
-import { calculatePriceAdvantage } from '../../agent-stable/priceAdvantage';
-import type { PriceAdvantageResultCard } from '../../agent-stable/contracts';
 
 // 本仓库 vitest jsdom 不带 localStorage：装内存桩（同 scope-rework.test 手法）
 beforeEach(() => {
@@ -78,16 +75,6 @@ function seedAeNoonNova(handle: { state: () => FiltersState; actions: () => Filt
   expect(handle.state().platform).toEqual({ platforms: ['NOON'], shopIds: [], seller: null } satisfies PlatformSelection);
 }
 
-function advantageOpenPatch(card: PriceAdvantageResultCard): NonNullable<Parameters<FiltersActions['set']>[0]> {
-  const open = card.actions?.find((action) => action.id === 'price-advantage-open');
-  expect(open).toBeTruthy();
-  expect(open!.target?.filterPatch).toBeTruthy();
-  return open!.target!.filterPatch!;
-}
-
-const rowTuple = (row: PriceAdvantageResultCard['rows'][number]): string =>
-  `${row.weekId}|${row.channel}|${row.ownPrice}|${row.competitorPrice}|${row.ownModelId}|${row.competitorModelId}`;
-
 describe('t428u R5-M1 · applyScopeDefaults 平台归一（共享 lawfulPlatformScope）', () => {
   it('全部非法（AE NOON → RU）：回落 null = 自动全平台口径', () => {
     const handle = renderFilters();
@@ -125,86 +112,5 @@ describe('t428u R5-M1 · applyScopeDefaults 平台归一（共享 lawfulPlatform
     expect(handle.state().platform).toEqual({ platforms: ['OZON'], shopIds: [], seller: null });
     act(() => { handle.actions().reset(); });
     expect(handle.state().platform).toBeNull();
-  });
-});
-
-describe('t428u R5-M1 · 优势卡 filterPatch 落地一致性（计算口径 = 导航口径）', () => {
-  it('AE NOON 卡补丁落地：state 与补丁同口径，落地重算行数/价格与原卡逐条相同', async () => {
-    const handle = renderFilters();
-    seedAeNoonNova(handle);
-    const response = await runAgent('RU价格优势', buildAgentContext('dashboard', handle.state(), []));
-    const card = response.cards.find((item) => item.kind === 'price_advantage');
-    expect(card?.kind).toBe('price_advantage');
-    if (card?.kind !== 'price_advantage') return;
-    expect(card.rows.length).toBeGreaterThan(0);
-    const patch = advantageOpenPatch(card);
-    expect(patch.countryCode).toBe('RU');
-    expect(patch.platform).toBeNull();
-    act(() => { handle.actions().set(patch); });
-    // 落地 state 与补丁完全同口径（平台不再被二次清改出不同结果）
-    expect(handle.state().countryCode).toBe(patch.countryCode);
-    expect(handle.state().platform).toEqual(patch.platform ?? null);
-    expect(handle.state().mains.some((mainCard) => mainCard.main?.modelId === 'own-huawei-nova-15-max')).toBe(true);
-    // 落地重算 = 原卡（评审复现的 0→N 跳变不可能再发生）
-    const recomputed = calculatePriceAdvantage(handle.state());
-    expect(recomputed).toBeTruthy();
-    expect(recomputed!.rows.map(rowTuple)).toEqual(card.rows.map(rowTuple));
-  });
-
-  it('合法 OZON 卡补丁落地：platform 保留 OZON（不丢选择），重算同结果', async () => {
-    const handle = renderFilters();
-    act(() => {
-      handle.actions().set({ mains: buildCards([NOVA], { auto: true, countryCode: 'RU' }), platform: { platforms: ['OZON'], shopIds: [], seller: null } });
-    });
-    const response = await runAgent('价格优势', buildAgentContext('dashboard', handle.state(), []));
-    const card = response.cards.find((item) => item.kind === 'price_advantage');
-    if (card?.kind !== 'price_advantage') throw new Error('missing price_advantage card');
-    expect(card.rows.length).toBeGreaterThan(0);
-    const patch = advantageOpenPatch(card);
-    expect(patch.platform).toEqual({ platforms: ['OZON'], shopIds: [], seller: null });
-    act(() => { handle.actions().set(patch); });
-    expect(handle.state().platform).toEqual({ platforms: ['OZON'], shopIds: [], seller: null });
-    const recomputed = calculatePriceAdvantage(handle.state());
-    expect(recomputed!.rows.map(rowTuple)).toEqual(card.rows.map(rowTuple));
-  });
-
-  // 2026-11-27 演进版退场：本条原因「断言迭代模式行为（店铺级原样保留）」被跳过——
-  // 2026-11-14 店铺级恢复后单一实现同样保留合法店铺级，恢复执行
-  it('合法店铺级（RU:ozon）补丁落地：shopIds 保留在 applied state，重算同结果', async () => {
-    const handle = renderFilters();
-    act(() => {
-      handle.actions().set({ mains: buildCards([NOVA], { auto: true, countryCode: 'RU' }), platform: { platforms: [], shopIds: ['RU:ozon'], seller: null } });
-    });
-    const response = await runAgent('价格优势', buildAgentContext('dashboard', handle.state(), []));
-    const card = response.cards.find((item) => item.kind === 'price_advantage');
-    if (card?.kind !== 'price_advantage') throw new Error('missing price_advantage card');
-    const patch = advantageOpenPatch(card);
-    expect(patch.platform).toEqual({ platforms: [], shopIds: ['RU:ozon'], seller: null });
-    act(() => { handle.actions().set(patch); });
-    expect(handle.state().platform).toEqual({ platforms: [], shopIds: ['RU:ozon'], seller: null });
-    const recomputed = calculatePriceAdvantage(handle.state());
-    expect(recomputed!.rows.map(rowTuple)).toEqual(card.rows.map(rowTuple));
-  });
-
-  it('混合子集补丁（OZON，自 OZON+NOON 归一而来）落地：保留 OZON 且 URL 写 plat=OZON', async () => {
-    const handle = renderFilters();
-    act(() => {
-      // 同国直接字段补丁按原样合并（UI 不产出该形态；模拟旧链接/漂移残留的
-      // 混合选择）——查询侧归一为合法子集，补丁落地保留子集
-      handle.actions().set({ mains: buildCards([NOVA], { auto: true, countryCode: 'RU' }), platform: { platforms: ['OZON', 'NOON'], shopIds: [], seller: null } });
-    });
-    const response = await runAgent('价格优势', buildAgentContext('dashboard', handle.state(), []));
-    const card = response.cards.find((item) => item.kind === 'price_advantage');
-    if (card?.kind !== 'price_advantage') throw new Error('missing price_advantage card');
-    const patch = advantageOpenPatch(card);
-    expect(patch.platform).toEqual({ platforms: ['OZON'], shopIds: [], seller: null });
-    act(() => { handle.actions().set(patch); });
-    expect(handle.state().platform).toEqual({ platforms: ['OZON'], shopIds: [], seller: null });
-    expect(handle.state().countryCode).toBe('RU');
-    await waitFor(() => {
-      expect(window.location.search).toContain('c=RU');
-      expect(window.location.search).toContain('plat=OZON');
-      expect(window.location.search).not.toContain('NOON');
-    });
   });
 });

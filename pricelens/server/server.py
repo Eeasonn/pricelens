@@ -44,7 +44,6 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-import agent_gateway  # noqa: E402 —— Agent 模型服务网关（/api/agent/*，随 PriceAgent 在前端退役后移除）
 import auth  # noqa: E402
 import xlsx_io  # noqa: E402
 from store import Store, WriteRejected  # noqa: E402
@@ -103,7 +102,6 @@ class App:
         os.makedirs(os.path.join(data_dir, "tables"), exist_ok=True)
         cls.store = Store(data_dir)
         cls.auth = auth.Auth(data_dir)
-        agent_gateway.init(data_dir)
 
 
 TABLE_PATH_RE = re.compile(r"^/api/tables/([^/]+)(?:/(rows|export|import))?$")
@@ -160,8 +158,6 @@ class Handler(BaseHTTPRequestHandler):
         qs = {k: v[-1] for k, v in parse_qs(url.query).items()}
         if method == "POST" and _post_origin_rejected(self.headers):
             return self._send_json({"error": "已拒绝跨站写请求：本机服务器的写接口只接受同源或本机来源"}, 403)
-        if path.startswith("/api/agent/") and agent_gateway.handle(self, method, path) is not None:
-            return None
         store = App.store
         if method == "GET" and path == "/api/ping":
             return self._send_json({"ok": True, "service": "pricelens-server", "mode": "server",

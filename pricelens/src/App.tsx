@@ -8,19 +8,13 @@ import { OverviewViewProvider } from './state/OverviewViewContext';
 import { scopeLabels } from './dataModel/scope';
 import Overview from './pages/Overview';
 import Dashboard from './pages/Dashboard';
-import VolumePrice from './pages/VolumePrice';
-import PricingPage from './pages/pricing/PricingPage';
 import Config from './pages/Config';
-import AlertsPage from './pages/AlertsPage';
 import PageHeader from './components/PageHeader';
 import FilterBar from './components/FilterBar';
 import { SlotUiProvider } from './components/ProductPicker/slotUi';
 import { ChartContentProvider } from './state/chartContent';
-// 2026-11-27 演进版退场：Agent 栈只剩稳定线实现（agent-stable 内核 + CopilotStable
-// 面板，经 state/AgentContext 的 Provider 与上下文取值）。迭代线（src/agent +
-// components/Copilot）与按构建通道切换的门面已随双通道一并删除。
-import { AgentProvider } from './state/AgentContext';
-import AgentPanel from './components/CopilotStable/AgentPanel';
+// 2026-12-01（C1-4）：PriceAgent / 预警 / 量价走势 / 定价推演的实现代码移除——页头与图表页签
+// 只留置灰的「2.0 功能」入口（components/ComingSoonEntry），?p=alerts|volume|pricing 静默落回价格走势。
 import { color, font, shadow, space } from './theme/tokens';
 import AppErrorBoundary from './components/AppErrorBoundary';
 import { BRAND_NAME } from './components/PriceAgentMark';
@@ -59,17 +53,11 @@ export default function App() {
           <LoginGate>
             <PageProvider>
               <FiltersProvider>
-                {/* Agent Provider 挂在整棵分析树外层：页头入口（AgentLauncher /
-                    PriceTrendSearch）、面板（CopilotStable）与页面消费者（AlertsPage）
-                    都从同一个上下文取值。 */}
-                <AgentProvider>
-                  <OverviewViewProvider>
-                    <ChartContentProvider>
-                      <AppBody />
-                      <AgentPanel />
-                    </ChartContentProvider>
-                  </OverviewViewProvider>
-                </AgentProvider>
+                <OverviewViewProvider>
+                  <ChartContentProvider>
+                    <AppBody />
+                  </ChartContentProvider>
+                </OverviewViewProvider>
               </FiltersProvider>
             </PageProvider>
           </LoginGate>
@@ -87,10 +75,7 @@ function AppBody() {
   const pageLabel: Record<string, string> = {
     overview: '国家总览',
     dashboard: '价格走势',
-    volume: '量价走势',
-    pricing: '定价推演',
     config: '数据管理',
-    alerts: '预警',
   };
   useEffect(() => {
     document.title = `${BRAND_NAME} · ${pageLabel[page] ?? '价格分析'} · ${region} / ${country}`;
@@ -99,7 +84,7 @@ function AppBody() {
   // 壳（页头+筛选条+滚动容器）——页内切换只换图表主体，不再整页重挂载（顶部
   // 筛选器不刷新）；非分析页仍按页 key 重挂载播淡入。
   // 2026-11-27（演进版退场）：大盘走势 / 量价预测两页下线，不再在分析壳内渲染。
-  const analysis = page === 'dashboard' || page === 'volume' || page === 'pricing';
+  const analysis = page === 'dashboard';
   return (
     <>
       <a
@@ -126,12 +111,10 @@ function AppBody() {
           <Overview />
         ) : analysis ? (
           <AnalysisShell>
-            {page === 'volume' ? <VolumePrice /> : page === 'pricing' ? <PricingPage /> : <Dashboard />}
+            <Dashboard />
           </AnalysisShell>
-        ) : page === 'config' ? (
-          <Config />
         ) : (
-          <AlertsPage />
+          <Config />
         )}
       </div>
     </>

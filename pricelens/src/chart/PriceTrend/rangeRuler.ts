@@ -3,7 +3,7 @@
 // 价格走势与量价走势共用的纯计算——选区内的读数（区间极差 / 区间涨跌）、幅度框两行
 // 文案、量尺列位置、量带上限取整。图形绘制在 Chart.tsx。
 // ============================================================
-import { formatVolumeAmount, shouldUseWanUnits } from '../../pages/volume/periodSummary';
+import { formatVolumeAmount, shouldUseWanUnits } from '../../dataModel/volumeFormat';
 
 /** 区间读数方式：区间极差（最高与最低之差）| 区间涨跌（期末相对期初） */
 export type RangeMode = 'extreme' | 'trend';

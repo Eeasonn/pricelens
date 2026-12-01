@@ -13,9 +13,6 @@
 // ============================================================
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type {
-  AlertProductRule,
-  AlertThresholds,
-  AlertTypeSwitches,
   ColumnsView,
   CompareSource,
   FiltersActions,
@@ -39,20 +36,6 @@ import { modelIdOf, invalidateLatestPriceCache, productHasDataInCountry, brandOf
 import { autoComparesFor, expandV11Cards, migrateV10, mainsValidFor, newCardId, remapMainsForScope, restoreAutoOn, selKey, tidyMains, toggleAllAuto, toggleCardAuto, withAutoOn, withCompares, withComparesAdded } from './mainSelection';
 import { readUrlOverrides, writeUrlPatch, platformUrlParamsOf, platformLevelForChannel } from './urlSync';
 import { normalizeDataScope } from '../dataModel/scope';
-
-/** 追补⑨：四类预警全局缺省（阈值小数；own-gap = 低于 15% 视为档位太近） */
-export const DEFAULT_ALERT_TYPES: AlertTypeSwitches = {
-  'price-change': true,
-  promo: true,
-  'platform-gap': true,
-  'own-gap': true,
-};
-export const DEFAULT_ALERT_THRESHOLDS: AlertThresholds = {
-  'price-change': 0.015,
-  promo: 0.015,
-  'platform-gap': 0.015, // demo 平台因子价差上限 ~1.8%，缺省 1.5% 可触发
-  'own-gap': 0.15,
-};
 
 /** 平台默认选择：null = 该国默认电渠（数据层 effectiveChannelIds 解析） */
 export const DEFAULT_PLATFORM_SELECTION: PlatformSelection | null = null;
@@ -83,10 +66,6 @@ export const defaultFilters: FiltersState = {
   priceTypes: { discounted: true, rrp: false }, // 第五十轮：RRP 默认不勾选（图面聚焦折后价；要看账面价手动勾回）
   agg: 'avg',
   platformScopeNotice: null, // R7-M1：稳定版平台口径归一说明（无归一 = null）
-  alertSubs: [], // 第五十二轮：预警中心订阅（默认空，入口 = 看板页签铃铛 / 总览型号块）
-  alertTypes: DEFAULT_ALERT_TYPES, // 追补⑨：四类预警全局开关
-  alertThresholds: DEFAULT_ALERT_THRESHOLDS, // 追补⑨：四类全局阈值（旧版共用 1.5% 一条线）
-  alertProducts: {}, // 追补⑨：按产品覆写（预警中心页维护）
 };
 
 /**
@@ -194,50 +173,8 @@ function isPriceTypes(value: unknown): value is FiltersState['priceTypes'] {
   return isRecord(value) && typeof value.discounted === 'boolean' && typeof value.rrp === 'boolean';
 }
 
-function isAlertTypes(value: unknown): value is AlertTypeSwitches {
-  return isRecord(value)
-    && typeof value['price-change'] === 'boolean'
-    && typeof value.promo === 'boolean'
-    && typeof value['platform-gap'] === 'boolean'
-    && typeof value['own-gap'] === 'boolean';
-}
-
-function isPartialAlertTypes(value: unknown): value is Partial<AlertTypeSwitches> {
-  if (!isRecord(value)) return false;
-  return Object.entries(value).every(([key, item]) =>
-    (key === 'price-change' || key === 'promo' || key === 'platform-gap' || key === 'own-gap')
-    && typeof item === 'boolean',
-  );
-}
-
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
-}
-
-function isAlertThresholds(value: unknown): value is AlertThresholds {
-  return isRecord(value)
-    && isFiniteNumber(value['price-change'])
-    && isFiniteNumber(value.promo)
-    && isFiniteNumber(value['platform-gap'])
-    && isFiniteNumber(value['own-gap']);
-}
-
-function isPartialAlertThresholds(value: unknown): value is Partial<AlertThresholds> {
-  if (!isRecord(value)) return false;
-  return Object.entries(value).every(([key, item]) =>
-    (key === 'price-change' || key === 'promo' || key === 'platform-gap' || key === 'own-gap')
-    && isFiniteNumber(item),
-  );
-}
-
-function isAlertProducts(value: unknown): value is FiltersState['alertProducts'] {
-  if (!isRecord(value)) return false;
-  return Object.values(value).every((rule) => {
-    if (!isRecord(rule)) return false;
-    if (rule.types !== undefined && !isPartialAlertTypes(rule.types)) return false;
-    if (rule.thresholds !== undefined && !isPartialAlertThresholds(rule.thresholds)) return false;
-    return true;
-  });
 }
 
 /** 读出的持久化载荷：v12 载 mains；v11 载旧卡形（随后展开）；v10 载旧 own/competitors；
@@ -321,10 +258,7 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
       ['priceTypes', isPriceTypes(parsed.priceTypes)],
       ['agg', parsed.agg === 'avg' || parsed.agg === 'min'],
       // 第一百二十六轮：autoMatch 键退役——旧载荷里的残留值不读不写
-      ['alertSubs', isStringArray(parsed.alertSubs)],
-      ['alertTypes', isAlertTypes(parsed.alertTypes)],
-      ['alertThresholds', isAlertThresholds(parsed.alertThresholds)],
-      ['alertProducts', isAlertProducts(parsed.alertProducts)],
+      // 预警订阅 / 阈值（alertSubs 等）随预警中心退役（2026-12-01）：旧载荷里的键不读，也不再要求存在
       // 2026-11-27 二轮「视图：对标 / 分列」：viewMode / columns 可缺省（旧载荷无此键
       // = 对标 + 默认分列设置）；坏形状跳过该字段（不入 required，不作废整包）。
       // 旧载荷的 analysisMode / panorama 不进 rest——在 loadBaseState 迁移后丢弃
@@ -332,8 +266,7 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
       ['columns', parsed.columns == null || isColumnsView(parsed.columns)],
     ];
     const required = checks.filter(([key]) =>
-      key !== 'alertTypes' && key !== 'alertThresholds' && key !== 'alertProducts'
-      && key !== 'countryCode' && key !== 'industry'
+      key !== 'countryCode' && key !== 'industry'
       // R7-M1：归一说明是可再生物质（口径本身可重新归一），坏形状/缺失只跳过字段
       && key !== 'platformScopeNotice'
       && key !== 'viewMode' && key !== 'columns'
@@ -829,7 +762,7 @@ interface FiltersCtx {
 
 const Ctx = createContext<FiltersCtx>({
   state: defaultFilters,
-  actions: { set: () => {}, reset: () => {}, setMains: () => {}, setCardCompares: () => {}, addCardCompares: () => {}, autoMatchCard: () => {}, autoMatchAll: () => {}, setViewMode: () => {}, setColumns: () => {}, setSelectionPlatform: () => {}, setGranularity: () => {}, toggleAlertSub: () => {}, setAlertSubs: () => {}, setAlertTypes: () => {}, setAlertThresholds: () => {}, setAlertProductRule: () => {} },
+  actions: { set: () => {}, reset: () => {}, setMains: () => {}, setCardCompares: () => {}, addCardCompares: () => {}, autoMatchCard: () => {}, autoMatchAll: () => {}, setViewMode: () => {}, setColumns: () => {}, setSelectionPlatform: () => {}, setGranularity: () => {}, },
 });
 
 export function FiltersProvider({ children }: { children: ReactNode }) {
@@ -1079,45 +1012,6 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
        * autoMatchCard / autoMatchAll 切换，setCardCompares 手动编辑即退出。
        */
 
-      /** 第五十二轮：单系列订阅切换（看板图例页签铃铛） */
-      toggleAlertSub: (key) =>
-        setState((s) => ({
-          ...s,
-          alertSubs: s.alertSubs.includes(key) ? s.alertSubs.filter((k) => k !== key) : [...s.alertSubs, key],
-        })),
-
-      /** 第五十二轮：批量订阅/退订（总览型号块一键订阅整组） */
-      setAlertSubs: (keys, on) =>
-        setState((s) => {
-          const set = new Set(s.alertSubs);
-          for (const k of keys) (on ? set.add(k) : set.delete(k));
-          return { ...s, alertSubs: [...set] };
-        }),
-
-      // ---- 追补⑨ 预警细化 ----
-      /** 四类全局开关（部分补丁） */
-      setAlertTypes: (patch) =>
-        setState((s) => ({ ...s, alertTypes: { ...s.alertTypes, ...patch } })),
-
-      /** 四类全局阈值（部分补丁，小数） */
-      setAlertThresholds: (patch) =>
-        setState((s) => ({ ...s, alertThresholds: { ...s.alertThresholds, ...patch } })),
-
-      /** 按产品覆写（rule = null 清除覆写回落全局；own-gap 不参与产品级） */
-      setAlertProductRule: (key, rule) =>
-        setState((s) => {
-          const products = { ...s.alertProducts };
-          // 单元格弹层在恢复全局后可能传入 `{ types: {}, thresholds: {} }`。
-          // 这类空覆写既没有行为价值，又会污染持久化状态和「单独设置」计数，统一压缩掉。
-          const types = rule?.types ? { ...rule.types } : undefined;
-          const thresholds = rule?.thresholds ? { ...rule.thresholds } : undefined;
-          const normalized: AlertProductRule = {};
-          if (types && Object.keys(types).length > 0) normalized.types = types;
-          if (thresholds && Object.keys(thresholds).length > 0) normalized.thresholds = thresholds;
-          if (Object.keys(normalized).length === 0) delete products[key];
-          else products[key] = normalized;
-          return { ...s, alertProducts: products };
-        }),
     }),
     [],
   );

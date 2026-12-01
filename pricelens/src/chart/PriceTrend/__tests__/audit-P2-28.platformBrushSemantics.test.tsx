@@ -124,6 +124,8 @@ afterEach(() => {
 });
 
 const enterPlatformView = (): void => {
+  // 2026-12-01 C1-2：入口在 ⋯ 菜单「视图」组
+  fireEvent.click(screen.getByRole('button', { name: '更多显示选项' }));
   fireEvent.click(screen.getByText('多平台对比 →'));
 };
 const backToProducts = (): void => {

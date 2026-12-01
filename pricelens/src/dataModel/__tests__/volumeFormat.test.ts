@@ -8,7 +8,7 @@ import {
   resolveSelectedWindow,
   shouldUseWanUnits,
   volumePointValid,
-} from '../periodSummary';
+} from '../volumeFormat';
 
 describe('区间极差', () => {
   it('价格极差 = 最高 − 最低，极差率 = 极差 ÷ 最低价', () => {

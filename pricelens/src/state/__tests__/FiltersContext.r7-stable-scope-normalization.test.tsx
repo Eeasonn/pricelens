@@ -18,8 +18,6 @@ import type { ReactNode } from 'react';
 import { defaultFilters, FiltersProvider, useFilters } from '../FiltersContext';
 import type { FiltersActions, FiltersState, PlatformSelection } from '../filtersTypes';
 import PlatformScopeNotice from '../../components/FilterBar/PlatformScopeNotice';
-import { buildAgentContext, runAgent } from '../../agent-stable/core';
-import type { AgentAlertRecord, AgentCardAction, ChartResultCard, PriceAdvantageResultCard, TableResultCard } from '../../agent-stable/contracts';
 import { platformUrlParamsOf, readUrlOverrides } from '../urlSync';
 
 // 本仓库 vitest jsdom 不带 localStorage：装内存桩（同 FiltersContext.platform-scope 手法）
@@ -102,16 +100,6 @@ function seedV12StorageTablet(platform: unknown): void {
   }));
 }
 
-const novaSummaryRow = (table: TableResultCard): string[] | undefined =>
-  table.rows.find((row) => row[0].includes('nova 14') && !row[0].includes('Pro'));
-
-function openActionOf(card: { actions?: AgentCardAction[] }, label: string): AgentCardAction {
-  const open = card.actions?.find((action) => action.label === label && action.kind === 'open');
-  expect(open).toBeTruthy();
-  expect(open!.target?.filterPatch).toBeTruthy();
-  return open!;
-}
-
 describe('t428u R7-M1 · 同口径 actions.set 店铺级提交原样落地（2026-11-14 店铺级恢复）', () => {
   it('总览级联形提交 {shopIds:[RU:ozon]}：state 即时店铺级保留、无展开说明、URL/存储带 shop', async () => {
     const handle = renderFilters();
@@ -151,24 +139,6 @@ describe('t428u R7-M1 · 同口径 actions.set 店铺级提交原样落地（202
 });
 
 describe('t428u R7-M1 · v12 旧持久化：原始完整输入直达共享归一（不再有损前置）', () => {
-  it('DNS + 外国店铺（AE:noon）在 RU：丢弃非法店铺保留 DNS → 实际 DNS 336（不是回落 auto 的 OZON 333）', async () => {
-    seedV12Storage({ platforms: ['DNS'], shopIds: ['AE:noon'], seller: null });
-    const handle = renderFilters();
-    expect(handle.state().platform).toEqual({ platforms: ['DNS'], shopIds: [], seller: null });
-    const notice = handle.state().platformScopeNotice;
-    expect(notice).toBeTruthy();
-    expect(notice!.note).toContain('NOON');
-    expect(notice!.note).toContain('没有渠道');
-    expect(notice!.note).toContain('DNS');
-    expect(screen.getByRole('status').textContent).toContain('没有渠道');
-    // 实际取数按 DNS：W202619 = 336（DNS 独立站 335.98），不再是旧链路的 auto OZON 333
-    const response = await runAgent('价格趋势', buildAgentContext('dashboard', handle.state(), []));
-    const table = response.cards.find((item) => item.kind === 'table') as TableResultCard;
-    const row = novaSummaryRow(table);
-    expect(row).toBeDefined();
-    expect(row![1]).toBe('336');
-    expect(row![3]).toBe('DNS');
-  });
 
   it('DNS + 合法店铺（RU:ozon）：并集原样保留（DNS 平台 + OZON 店铺），state/URL/重载稳定', async () => {
     seedV12Storage({ platforms: ['DNS'], shopIds: ['RU:ozon'], seller: null });
@@ -231,57 +201,6 @@ describe('t428u R7-M1 · v12 旧持久化：原始完整输入直达共享归一
     expect(reloaded.state().platform).toEqual(OZON_3P_SHOP);
     expect(reloaded.state().platformScopeNotice ?? null).toBeNull();
     expect(screen.queryByRole('status')).toBeNull();
-  });
-});
-
-describe('t428u R7-M1 · 纯 3P legacy 载荷的四类结果卡：店铺级严格取价，补丁带店铺', () => {
-  // 纯 3P 启动后的真实 Provider state（load 后的形态）
-  function pure3PLoadedState(): FiltersState {
-    seedV12Storage(OZON_3P_SHOP);
-    const handle = renderFilters();
-    const state = handle.state();
-    expect(state.platform).toEqual(OZON_3P_SHOP);
-    expect(state.platformScopeNotice ?? null).toBeNull();
-    return state;
-  }
-
-
-
-  it('平台比较卡（最新有价周平台比较）：无展开说明噪音', async () => {
-    const state = pure3PLoadedState();
-    const response = await runAgent('nova 14 哪个平台最便宜', buildAgentContext('dashboard', state, []));
-    const table = response.cards.find((item) => item.kind === 'table') as TableResultCard;
-    expect(table).toBeDefined();
-    expect(table.title).toBe('最新有价周平台比较');
-    expect(table.boundaries?.some((line) => line.includes('稳定版仅支持平台级')) ?? false).toBe(false);
-  });
-
-  it('预警卡：判断边界无展开说明', async () => {
-    const state = pure3PLoadedState();
-    const alert: AgentAlertRecord = {
-      key: 'price-change|own-huawei-nova-14__12+256GB|202619',
-      seriesKey: 'own-huawei-nova-14__12+256GB',
-      type: 'price-change',
-      brand: 'HUAWEI',
-      modelName: 'nova 14',
-      romram: '12+256GB',
-      weekLabel: '2026-W19',
-      weekId: '202619',
-      price: 333,
-      wowPct: 0.011,
-      promoDeltaPp: null,
-      gapPct: null,
-      gapLowPlatform: null,
-      gapHighPlatform: null,
-      gapLowPrice: null,
-      gapHighPrice: null,
-      isOwn: true,
-    };
-    const response = await runAgent('查看价格预警', buildAgentContext('dashboard', state, [alert]));
-    const card = response.cards.find((item) => item.kind === 'alert');
-    expect(card).toBeDefined();
-    if (card?.kind !== 'alert') return;
-    expect(card.boundaries?.some((line) => line.includes('稳定版仅支持平台级')) ?? false).toBe(false);
   });
 });
 

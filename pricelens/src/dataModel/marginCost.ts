@@ -1,6 +1,6 @@
-import { bucketIdOfDate } from '../../components/FilterBar/timeUtils';
-import type { SeriesPoint } from '../../dataModel/types';
-import { hash01 } from '../../dataModel/volume';
+import { bucketIdOfDate } from '../components/FilterBar/timeUtils';
+import type { SeriesPoint } from './types';
+import { hash01 } from './volume';
 
 export interface MarginCostPoint {
   bucketId: string;

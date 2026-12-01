@@ -9,6 +9,9 @@
 //   ③go() 残留页 id 同样落回（PageContext 唯一写入口收敛：Agent 动作目标的
 //     page 是字符串，仍可能携带下线前的页 id）；
 //   ④urlSync 页参数白名单已收敛，readUrlOverrides 不再解析三页页 id。
+// 2026-12-01（C1-4）追加：预警（alerts）/ 量价走势（volume）/ 定价推演（pricing）实现移除——
+//   ?p=alerts|volume|pricing 同样静默落回价格走势；「问 PriceAgent」「预警」「量价走势」三个入口
+//   保留位置、置灰（aria-disabled）、带「2.0 功能」标签，点击 / 回车无动作。
 // echarts 在 jsdom 无 canvas：mock 同 appShell.test.tsx（只验证 React 组装）。
 // ============================================================
 // @vitest-environment jsdom
@@ -47,7 +50,7 @@ import { readUrlOverrides } from '../../state/urlSync';
 afterEach(cleanup);
 
 /** 2026-11-27 下线的三页页 id：老分享链接与残留的运行期跳转都可能携带 */
-const RETIRED_PAGES = ['forecast', 'marketboard', 'intelligence'] as const;
+const RETIRED_PAGES = ['forecast', 'marketboard', 'intelligence', 'alerts', 'volume', 'pricing'] as const;
 
 function resetTo(path: string): void {
   window.history.replaceState(null, '', path);
@@ -76,23 +79,35 @@ function expectNoErrorBoundary(): void {
 describe('下线三页：入口不存在', () => {
   beforeEach(() => resetTo('/'));
 
-  it('默认页：页头只剩 配置/预警，图表页签只剩 价格走势/量价走势', () => {
+  it('默认页：页头「数据管理」+ 置灰的「问 PriceAgent」「预警」；图表页签「价格走势」+ 置灰的「量价走势」', () => {
     resetTo('/');
     render(<App />);
     const buttons = Array.from(document.querySelectorAll('button')).map((b) => (b.textContent ?? '').trim());
-    // 下线入口不存在
     expectEntriesAbsent();
-    // 其余导航语义不回归：管理页签与基础图表页签仍在
     expect(buttons).toContain('数据管理');
-    expect(buttons).toContain('预警');
     expect(buttons).toContain('价格走势');
-    expect(buttons).toContain('量价走势施工中'); // 量价走势 2026-11-27 标「施工中」：文字 + 尾随小药丸
-    // 施工中页签：仍可点（非禁用）、可访问名带「（施工中）」、中性小药丸在位
-    const volumeTab = Array.from(document.querySelectorAll('button.lpl-chart-tab')).find((b) => (b.textContent ?? '').includes('量价走势'));
-    expect(volumeTab).toBeDefined();
-    expect(volumeTab!.getAttribute('aria-label')).toBe('量价走势（施工中）');
-    expect(volumeTab!.getAttribute('aria-disabled')).toBeNull();
-    expect(volumeTab!.getAttribute('title')).toBe('讨论稿：竞品销量与成本口径未定，暂不作为正式结论');
+    // 2.0 功能：三个入口在位、aria-disabled、带标签；不是 <button>（不可提交 / 不进按钮语义的启用态）
+    for (const label of ['问 PriceAgent', '预警', '量价走势']) {
+      const el = document.querySelector(`[data-coming-soon="${label}"]`);
+      expect(el, label).not.toBeNull();
+      expect(el!.getAttribute('aria-disabled')).toBe('true');
+      expect(el!.textContent).toContain('2.0 功能');
+      expect(el!.getAttribute('aria-label')).toContain('将在 2.0 版本开放');
+    }
+  });
+
+  it('2.0 功能入口点击 / 回车都不跳页', () => {
+    resetTo('/');
+    render(<App />);
+    for (const label of ['预警', '量价走势']) {
+      const el = document.querySelector(`[data-coming-soon="${label}"]`) as HTMLElement;
+      act(() => el.click());
+      act(() => {
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      });
+    }
+    expect(document.title).toContain('价格走势');
+    expect(window.location.search.includes('p=')).toBe(false);
   });
 });
 
@@ -121,22 +136,11 @@ describe('下线三页：老分享链接 ?p= 静默落回价格走势（dashboar
     },
   );
 
-  it('白名单其余页不受影响：?p=volume 仍可达量价走势', () => {
-    resetTo('/?p=volume');
+  it('白名单其余页不受影响：?p=config 仍可达数据管理', () => {
+    resetTo('/?p=config');
     render(<App />);
     expectNoErrorBoundary();
-    expect(document.title).toContain('量价走势');
-    const currents = Array.from(document.querySelectorAll('[aria-current="page"]')).map((el) => (el.textContent ?? '').trim());
-    expect(currents).toContain('量价走势施工中');
-    // 激活态 aria-current 不丢（施工中仅视觉降级 ≠ 禁用）
-    const activeTab = Array.from(document.querySelectorAll('.lpl-chart-tab[aria-current="page"]')).find((el) => (el.textContent ?? '').includes('量价走势'));
-    expect(activeTab).toBeDefined();
-    // 常驻施工中说明条（data-testid + 口径文案）
-    const note = document.querySelector('[data-testid="volume-wip-note"]');
-    expect(note).not.toBeNull();
-    expect(note!.getAttribute('role')).toBe('note');
-    expect(note!.textContent).toContain('施工中 · 讨论稿');
-    expect(note!.textContent).toContain('不作为正式结论');
+    expect(document.title).toContain('数据管理');
   });
 });
 
@@ -148,7 +152,7 @@ describe('下线三页：go() 残留页 id 同样落回（PageContext 唯一写�
     let goRetired: (() => void) | null = null;
     function Probe({ page }: { page: string }) {
       const { page: current, go } = usePage();
-      goLive = () => go('volume');
+      goLive = () => go('config');
       // Agent 动作目标的 page 是字符串：模拟 JS 调用方绕过 Page 类型传入下线前的页 id
       goRetired = () => go(page as Page);
       return <output data-testid="current-page">{current}</output>;
@@ -160,8 +164,8 @@ describe('下线三页：go() 残留页 id 同样落回（PageContext 唯一写�
     );
     // 先离开默认页，证明落回是真的回到了 dashboard 而不是原地不动
     act(() => goLive!());
-    expect(screen.getByTestId('current-page').textContent).toBe('volume');
-    expect(window.location.search).toContain('p=volume');
+    expect(screen.getByTestId('current-page').textContent).toBe('config');
+    expect(window.location.search).toContain('p=config');
     act(() => goRetired!());
     expect(screen.getByTestId('current-page').textContent).toBe('dashboard');
     expect(window.location.search.includes('p=')).toBe(false);
@@ -173,11 +177,14 @@ describe('下线三页：urlSync 页参数白名单收敛', () => {
     expect(readUrlOverridesVia('?p=forecast').page).toBeUndefined();
     expect(readUrlOverridesVia('?p=marketboard').page).toBeUndefined();
     expect(readUrlOverridesVia('?p=intelligence').page).toBeUndefined();
+    expect(readUrlOverridesVia('?p=alerts').page).toBeUndefined();
+    expect(readUrlOverridesVia('?p=volume').page).toBeUndefined();
+    expect(readUrlOverridesVia('?p=pricing').page).toBeUndefined();
   });
 
-  it('白名单其余页不受影响（?p=volume / ?p=alerts 照常解析）', () => {
-    expect(readUrlOverridesVia('?p=volume').page).toBe('volume');
-    expect(readUrlOverridesVia('?p=alerts').page).toBe('alerts');
+  it('白名单其余页不受影响（?p=config / ?p=overview 照常解析）', () => {
+    expect(readUrlOverridesVia('?p=config').page).toBe('config');
+    expect(readUrlOverridesVia('?p=overview').page).toBe('overview');
   });
 });
 

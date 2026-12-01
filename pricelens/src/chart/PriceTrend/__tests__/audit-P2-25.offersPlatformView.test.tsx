@@ -154,6 +154,7 @@ describe('P2-25 · 页面层', () => {
     fireEvent.click(screen.getByText('促销权益'));
     expect(mainChartProps()?.enableOffer).toBe(true);
 
+    // ⋯ 仍开着：多平台对比入口在「视图」组（2026-12-01 C1-2）
     fireEvent.click(screen.getByText('多平台对比 →'));
 
     expect(platformChartProps()).toBeTruthy();
@@ -179,7 +180,7 @@ describe('P2-25 · 页面层', () => {
     expect(screen.getByText(/仅周粒度/)).toBeTruthy();
     expect(mainChartProps()?.enableOffer).toBe(false);
 
-    fireEvent.click(screen.getByText('多平台对比 →'));
+    fireEvent.click(screen.getByText('多平台对比 →')); // ⋯ 仍开着（「视图」组）
     expect(platformChartProps()?.enableOffer).toBe(false);
   });
 });

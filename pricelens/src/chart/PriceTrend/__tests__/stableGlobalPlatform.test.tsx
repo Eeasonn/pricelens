@@ -12,7 +12,7 @@
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { MainProduct, PlatformSelection } from '../../../state/filtersTypes';
 import PriceTrend from '../index';
 import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
@@ -138,9 +138,11 @@ describe('稳定版价格页：每线渠道/店铺 UI 不渲染', () => {
     expect(screen.queryByRole('button', { name: /^(取消)?店铺同步$/ })).toBeNull();
   });
 
-  it('「多平台对比」入口渲染（2026-11-12 Eason：功能进稳定版）', async () => {
+  it('「多平台对比」入口在 ⋯ 菜单「视图」组（2026-12-01 C1-2 从工具行尾收进来）', async () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    expect(screen.getByText('多平台对比 →')).toBeTruthy();
+    expect(screen.queryByText('多平台对比 →')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '更多显示选项' }));
+    expect(screen.getByRole('group', { name: '视图' }).textContent).toContain('多平台对比 →');
   });
 
   it('每线渠道小药丸（平台名 badge）不渲染——药丸上不再挂平台/店铺概念', async () => {

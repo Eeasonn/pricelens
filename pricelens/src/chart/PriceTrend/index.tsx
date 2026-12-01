@@ -58,8 +58,6 @@ import { useSlotNavigation } from '../../components/ProductPicker/useSlotNavigat
 import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import { navBus } from '../../state/navBus';
 import { modelNameOf } from '../../components/ProductCascader/tree';
-import { useAlerts } from '../../components/AlertCenter';
-import { groupAlertsBySeries, latestAlerts } from '../../dataModel/alerts';
 import { buildSeries, defaultPlatformAnchorOf, lifecycleDeltaOf, tierOf, tierOrderOf } from '../../dataModel/aggregate';
 import { flatSelections } from '../../state/mainSelection';
 import usePageViewState from '../../state/usePageViewState';
@@ -122,7 +120,7 @@ import {
 } from './helpers';
 // 第196轮整改4/5（Eason）：只 import 量价侧模型——销毛（marginCostOf）与销量估算
 // （volumeByBuckets），按当前价格页产品/国家/粒度取数；量价侧文件零改动
-import { marginCostOf, type MarginCostPoint } from '../../pages/volume/marginCost';
+import { marginCostOf, type MarginCostPoint } from '../../dataModel/marginCost';
 import { volumeByBuckets } from '../../dataModel/volume';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import { useConfigVersion } from '../../state/benchmark';
@@ -579,19 +577,6 @@ export default function PriceTrend(props: {
       return next;
     });
   };
-
-  // 预警订阅（第五十二轮建；第五十三轮入口上移）：时点页签（PriceSummary）尾铃铛
-  // = 按系列（modelId__romram）订阅预警中心，四类预警（追补⑨）
-  const alerts = useAlerts();
-  const subscribedKeys = useMemo(() => new Set(state.alertSubs), [state.alertSubs]);
-  const toggleAlertSub = (key: string): void => actions.toggleAlertSub(key);
-
-  // 追补⑨：看板预警显示——时点页签铃铛黄点 = 该系列触发条数（与预警中心页同一引擎）
-  const alertCounts = useMemo(() => {
-    const m: Record<string, number> = {};
-    for (const [key, items] of groupAlertsBySeries(latestAlerts(alerts))) m[key] = items.length;
-    return m;
-  }, [alerts]);
 
   // ---- 分离显示（第一百一十七轮定版）：分离与否由主分析卡数决定——
   // ≥2 张卡默认分离（每面板 = 一张卡：型号全部配置线 + 它自己的对比线），
@@ -1529,29 +1514,8 @@ export default function PriceTrend(props: {
   );
 
   // ---- 渲染 ----
-  // 多平台对比入口（第一百八十九轮定版）：主导航收敛后唯一入口 = 工具行右端
-  // 轻量文字钮（多产品视图）；进入多平台后入口原位变「← 返回多产品对比」，
-  // 渲染在 PlatformCompareView 顶部行尾。不用胶囊样式、不收进 ⋯，保持可发现。
-  const platformCtl = (
-    <button
-      type="button"
-      className="lpl-text-entry"
-      title="切到多平台对比：单产品 × 多店铺取数对比"
-      onClick={() => setPriceSubview('platforms')}
-      style={{
-        border: 'none',
-        background: 'transparent',
-        font: 'inherit',
-        fontSize: 12,
-        color: color.body,
-        cursor: 'pointer',
-        whiteSpace: 'nowrap',
-        padding: '4px 2px',
-      }}
-    >
-      多平台对比 →
-    </button>
-  );
+  // 多平台对比入口（2026-12-01 C1-2）：收进 ⋯ 菜单「视图」组首位；进入多平台后
+  // 「← 返回多产品对比」仍在 PlatformCompareView 顶部行尾原位可见。
   return (
     <div>
       {/* 工具行（本轮拍板定版）：左簇 = 齿轮 + 隐藏对比产品（其后 = 分图/合并 +
@@ -1641,7 +1605,7 @@ export default function PriceTrend(props: {
               onChangeThreshold={setChangeThreshold}
               // 2026-11-12 Eason：多平台对比进稳定版（第196轮曾随全局平台化隐藏
               // 入口，现恢复；PlatformCompareView 本就无通道门禁）
-              compareEntry={platformCtl}
+              onOpenPlatformCompare={() => setPriceSubview('platforms')} // 2026-12-01 C1-2：多平台对比入口收进 ⋯「视图」组
             />
           </div>
         </div>
@@ -2062,9 +2026,6 @@ export default function PriceTrend(props: {
             currency={state.currency}
             granularity={state.granularity}
             pointDate={pointDate}
-            alertCounts={alertCounts}
-            subscribedKeys={subscribedKeys}
-            onToggleSubscribe={toggleAlertSub}
           />
         )}
       </div>

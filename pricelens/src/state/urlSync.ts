@@ -27,7 +27,7 @@ const norm = (s: string): string => s.replace(/\s+/g, '');
 // 大盘走势 / 量价预测 / 情报中心三页下线——老分享链接直达三页时静默忽略
 // （不解析 page，回退默认页）；运行期页 id 的统一落回在 PageContext（resolvePage），
 // 此处保证 readUrlOverrides 的 page 解析与之一致。
-const PAGES: readonly Page[] = ['overview', 'dashboard', 'volume', 'pricing', 'config', 'alerts'];
+const PAGES: readonly Page[] = ['overview', 'dashboard', 'config'];
 
 /** 逗号列表参数 → 去空白、去空项 */
 const listParam = (q: URLSearchParams, name: string): string[] =>

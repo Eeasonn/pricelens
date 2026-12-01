@@ -10,7 +10,6 @@
 import type { CurrencyMode, Granularity } from '../../dataModel/types';
 import { ExportOutlined } from '@ant-design/icons';
 import BrandDot from '../../components/BrandMark';
-import { AlertBell } from '../../components/AlertCenter';
 import { color, fontSize, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, shadow, space } from '../../theme/tokens';
 import type { PriceSummaryItem } from './chartModel';
 import { bucketLatestWeekLabel } from './helpers';
@@ -63,9 +62,6 @@ export default function PriceSummary({
   currency,
   granularity,
   pointDate,
-  alertCounts,
-  subscribedKeys,
-  onToggleSubscribe,
   stack,
   chrome = true,
   showHeader = true,
@@ -77,11 +73,6 @@ export default function PriceSummary({
   /** 时点日期覆盖（第五十四轮追补①）：窗口末桶内最新周的三锚日（MM-DD）——
    *  月/季粒度的条目 xLabel 是 2026-10 / 2026Q4，不是「一天」；上层给到则恒显该日 */
   pointDate?: string | null;
-  /** 预警触发展示（追补⑨）：seriesKey → 触发条数；>0 时订阅铃铛挂黄点 */
-  alertCounts?: Record<string, number>;
-  /** 预警订阅（第五十三轮从图表图例 chips 挪入本页签尾，「来源」之后） */
-  subscribedKeys?: Set<string>;
-  onToggleSubscribe?: (key: string) => void;
   /** 第五十六轮：true = 单列纵向堆叠（时点明细抽屉用）；缺省 = 3 列等宽宫格 */
   stack?: boolean;
   /** false = 不渲染外层卡片壳（抽屉自备 chrome）；缺省 = 白卡+投影 */
@@ -144,16 +135,6 @@ export default function PriceSummary({
       )}
     </span>
   );
-  // 订阅铃铛（第五十三轮挪入；第五十四轮居中放大）＋触发黄点（追补⑨）。
-  // 预警中心重构：换统一 AlertBell 共享组件（未订阅 = 描边灰、已订阅 = 金实心
-  // + 触发金点），与总览行尾/预警页矩阵同一形态同一语义
-  const bellNode = onToggleSubscribe && (
-    <AlertBell
-      subscribed={subscribedKeys?.has(it.key) ?? false}
-      count={alertCounts?.[it.key] ?? 0}
-      onToggle={() => onToggleSubscribe(it.key)}
-    />
-  );
 
   // 窄栏两行卡（第五十六轮再版二，用户截图批注）：图右侧时点面板 336px 塞不下
   // 三区横排——产品名截断「Pura 90s …」、划线 RRP 与店铺链接叠字。改上下两行：
@@ -210,7 +191,6 @@ export default function PriceSummary({
               徽章 + 来源已贴边，再放一个不折行的小标会溢出；名称行有弹性空间（名称自带省略号截断） */}
           <AsOfTag label={asOfLabelOf(it)} />
           <span style={{ flex: '1 1 0', minWidth: 0 }} />
-          {bellNode}
         </div>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginTop: 6 }}>
           {/* 列序（第一百八十四轮，Eason）：RRP → 折后价 → 比率，与悬停小卡同序 */}
@@ -285,10 +265,9 @@ export default function PriceSummary({
         {it.discount != null && <DiscountBadge discount={it.discount} />}
       </span>
       {Sep}
-      {/* 右区：店铺链接 + 订阅铃铛（整体居右；铃铛第五十四轮放大改实心——更粗更显眼） */}
+      {/* 右区：店铺链接（居右） */}
       <span style={{ flex: '1 1 0', minWidth: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
         {shopNode}
-        {bellNode}
       </span>
     </div>
   );

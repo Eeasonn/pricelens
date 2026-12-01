@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { SeriesPoint } from '../../../dataModel/types';
+import type { SeriesPoint } from '../types';
 import { marginCostAvailabilityOf, marginCostOf } from '../marginCost';
 
 const point = (bucketId: string, anchorDate: string, price: number | null): SeriesPoint => ({

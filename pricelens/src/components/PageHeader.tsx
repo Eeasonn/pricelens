@@ -20,16 +20,15 @@
 // 文字按钮紧随徽标、同行为（回看板），分析页不显示。
 // ============================================================
 import { useState, type ReactNode } from 'react';
-import { ConfigProvider, Tooltip } from 'antd';
+import { Tooltip } from 'antd';
 import { QuestionCircleOutlined } from '@ant-design/icons';
 import { usePage, type Page } from '../state/PageContext';
-import { filterBarTheme } from './FilterBar';
 import DataHelpModal from './DataHelpModal';
 import PriceAgentMark, { BRAND_NAME } from './PriceAgentMark';
-// 2026-11-27 演进版退场：Agent 入口与快捷搜索直接用稳定线实现（CopilotStable 面板
-// 与文案），迭代线（components/Copilot）与按通道切换的分支已删除。
-import AgentLauncher from './CopilotStable/AgentLauncher';
-import PriceTrendSearch from './PriceTrendSearch';
+// 2026-12-01（C1-1 / C1-4）：页头快速筛选（PriceTrendSearch，⌘K）删除；「问 PriceAgent」「预警」
+// 入口保留位置、置灰并标「2.0 功能」（实现代码已移除，见 ComingSoonEntry）。
+import { RobotOutlined } from '@ant-design/icons';
+import ComingSoonEntry from './ComingSoonEntry';
 import { color, fontSize, radius, shadow, space } from '../theme/tokens';
 import { canAccessAdmin } from '../access/role';
 import { logout, useAuthSession } from '../auth/session';
@@ -39,10 +38,7 @@ import { logout, useAuthSession } from '../auth/session';
  *  与当前标识统一在 ChartContentBar——同一页面只允许一处 aria-current。
  *  2026-11-27（演进版退场）：「情报中心」页下线，页签入口随之删除
  *  （稳定版此前即不渲染该入口，DOM 不变）。 */
-const TABS: { page: Page; label: string; admin?: boolean }[] = [
-  { page: 'config', label: '数据管理', admin: true },
-  { page: 'alerts', label: '预警' },
-];
+const TABS: { page: Page; label: string; admin?: boolean }[] = [{ page: 'config', label: '数据管理', admin: true }];
 
 export default function PageHeader({ extra }: { title?: string; extra?: ReactNode }) {
   const { go, page } = usePage();
@@ -50,7 +46,7 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
   const session = useAuthSession();
   // B0：「数据管理」只对 admin 显示（未登录看不到整站；viewer 不显示入口）
   const tabs = TABS.filter((t) => !t.admin || canAccessAdmin(session?.role ?? null));
-  const managementPage = page === 'config' || page === 'alerts';
+  const managementPage = page === 'config';
   return (
     <header
       className="lpl-page-header"
@@ -136,14 +132,13 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
             {BRAND_NAME}
           </span>
         )}
-        {/* 2026-11-27：「单国家分析」徽标与页头国家选择器退役——国家选择器移至筛选栏
-            原「产业」槽位（FilterBar），此处只保留快捷搜索 */}
-        <ConfigProvider theme={filterBarTheme}>
-          <PriceTrendSearch />
-        </ConfigProvider>
       </div>
       <div className="lpl-page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
-        <AgentLauncher />
+        <ComingSoonEntry
+          label={`问 ${BRAND_NAME}`}
+          icon={<RobotOutlined />}
+          style={{ height: 30, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, fontSize: 12 }}
+        />
         <nav className="lpl-page-nav" aria-label="页面" style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
           {tabs.map((t) => (
             <span key={t.page} style={{ display: 'inline-flex', alignItems: 'center', gap: 14 }}>
@@ -166,6 +161,7 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
               </button>
             </span>
           ))}
+          <ComingSoonEntry label="预警" />
         </nav>
         {extra}
         <Tooltip title="数据口径说明">

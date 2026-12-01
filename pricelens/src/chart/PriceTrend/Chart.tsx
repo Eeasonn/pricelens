@@ -85,7 +85,7 @@ import { rulerLayerOf, rulerSummaryOf, volumeBandMaxOf, type RangeMode, type Rul
 import RangeRulerLayer from './RangeRulerLayer';
 import { buildSmoothPriceSegments } from './smoothPricePaths';
 // 第196轮整改4（销毛小卡）：只 import 量价侧销毛模型类型（数据由 index 层计算传入）
-import type { MarginCostPoint } from '../../pages/volume/marginCost';
+import type { MarginCostPoint } from '../../dataModel/marginCost';
 import { salesSourceBadge, salesSourceNote, salesSourceOf } from '../../dataModel/volume';
 import { useFilters } from '../../state/FiltersContext';
 // 第一百八十五轮（外部 UX 审计）：JS 动画统一吃系统「减少动态效果」设置

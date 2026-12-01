@@ -178,7 +178,7 @@ describe('第196轮整改5：量层（价格绘图区下方 + 右轴）', () => 
   });
 });
 
-describe('工具行图层开关归位（2026-11-28 Eason）：组框只剩「量」，大促档期 / 促销权益 / 销毛率 / 缺周沿用收进 ⋯', () => {
+describe('⋯ 菜单分组（2026-12-01 C1-2/3）：「量」与多平台对比收进 ⋯；分 图层 / 标注 / 视图 三组，每项图标 + 悬停说明', () => {
   const toolbarBase = {
     mode: 'actions' as const,
     currency: 'usd' as const,
@@ -192,8 +192,9 @@ describe('工具行图层开关归位（2026-11-28 Eason）：组框只剩「量
     toolbarBase.onOffersOn.mockClear();
   });
 
-  it('组框 = 只有「量」；大促档期 / 促销权益在 ⋯ 菜单内；量默认关，点击开启回调 true', () => {
+  it('主屏不再有「量」组框；⋯ 打开后三组按序、常用项在组首位；量默认关，点击开启回调 true', () => {
     const onVolumeOn = vi.fn();
+    const onOpenPlatformCompare = vi.fn();
     render(
       <ChartToolbar
         {...toolbarBase}
@@ -203,54 +204,52 @@ describe('工具行图层开关归位（2026-11-28 Eason）：组框只剩「量
         onMarginOn={vi.fn()}
         carryGapOn={false}
         onCarryGapOn={vi.fn()}
+        labelMode="compact"
+        onLabelMode={vi.fn()}
+        onChangeThreshold={vi.fn()}
+        changeThreshold={null}
+        onOpenPlatformCompare={onOpenPlatformCompare}
       /> as ReactElement,
     );
-    // 组框（量 label 的外层两级的容器）里只有「量」一个勾选
-    const box = screen.getByText('量').closest('label')!.parentElement!.parentElement!;
-    expect(Array.from(box.querySelectorAll('label')).map((l) => l.textContent)).toEqual(['量']);
-    // 主屏（未开 ⋯）不见任何次要开关
-    for (const text of ['大促档期', '促销权益', '销毛率', '缺周沿用']) {
+    for (const text of ['量', '大促档期', '促销权益', '销毛率', '缺周沿用', '多平台对比 →']) {
       expect(screen.queryByText(text)).toBeNull();
     }
-    // ⋯ 按钮 title 罗列收进的项
-    const moreTitle = moreButton().getAttribute('title');
-    expect(moreTitle).toContain('大促档期');
-    expect(moreTitle).toContain('促销权益');
-    expect(moreTitle).toContain('销毛率');
-    expect(moreTitle).toContain('缺周沿用');
-    // 销毛率默认开——本例显式关 = 离开默认值，⋯ 按钮带蓝点
+    const moreTitle = moreButton().getAttribute('title')!;
+    expect(moreTitle.startsWith('量 / 大促档期')).toBe(true);
+    expect(moreTitle).toContain('多平台对比');
+    // 销毛率显式关 = 离开默认值 → 蓝点
     expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();
+    fireEvent.click(moreButton());
+    const groups = screen.getAllByRole('group').map((g) => g.getAttribute('aria-label'));
+    expect(groups).toEqual(['图层', '标注', '视图']);
+    const layer = screen.getByRole('group', { name: '图层' });
+    expect(layer.querySelector('label')!.textContent).toBe('量'); // 常用项在组首位
+    expect(layer.textContent!.indexOf('大促档期')).toBeLessThan(layer.textContent!.indexOf('缺周沿用'));
+    expect(screen.getByRole('group', { name: '视图' }).textContent).toContain('多平台对比 →');
+    // 每项都有图标列（svg）
+    expect(layer.querySelectorAll('.lpl-more-item svg').length).toBeGreaterThanOrEqual(4);
     fireEvent.click(screen.getByText('量'));
     expect(onVolumeOn).toHaveBeenCalledWith(true);
-    // 打开 ⋯：大促档期 / 促销权益 / 销毛率 / 缺周沿用 + 说明行都在
-    fireEvent.click(moreButton());
-    expect(screen.getByText('大促档期')).toBeTruthy();
-    expect(screen.getByText('促销权益')).toBeTruthy();
-    expect(screen.getByText('销毛率')).toBeTruthy();
-    expect(screen.getByText('缺周沿用')).toBeTruthy();
-    expect(screen.getByText(/空心点为沿用值/)).toBeTruthy();
     fireEvent.click(screen.getByText('大促档期'));
     expect(toolbarBase.onPromoBandsOn).toHaveBeenCalledWith(true);
+    fireEvent.click(screen.getByText('多平台对比 →'));
+    expect(onOpenPlatformCompare).toHaveBeenCalled();
   });
 
-  it('量层形态「柱|面积」切换已退役（2026-11-17 Eason：恒柱）；量开关保留', () => {
+  it('量开启 = 离开默认值 → ⋯ 蓝点；量层形态「柱|面积」切换已退役', () => {
     render(<ChartToolbar {...toolbarBase} volumeOn onVolumeOn={vi.fn()} volumeMode="bar" onVolumeMode={vi.fn()} /> as ReactElement);
+    expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();
+    fireEvent.click(moreButton());
     expect(screen.getByText('量')).toBeTruthy();
     expect(screen.queryByText('面积')).toBeNull();
   });
 
-  it('只传大促档期/促销权益回调（未传量/销毛率）→ 无组框；⋯ 菜单承载两开关（2026-11-28：不再占主屏）', () => {
+  it('只传大促档期/促销权益回调 → ⋯ 只有「图层」组两项；默认态无蓝点', () => {
     render(<ChartToolbar {...toolbarBase} /> as ReactElement);
-    expect(screen.queryByText('量')).toBeNull();
-    expect(screen.queryByText('销毛率')).toBeNull();
-    // 主屏不出现两开关
-    expect(screen.queryByText('大促档期')).toBeNull();
-    expect(screen.queryByText('促销权益')).toBeNull();
-    const moreTitle = moreButton().getAttribute('title');
-    expect(moreTitle).toBe('大促档期 / 促销权益');
-    // 两者都关 = 默认态，⋯ 按钮不带蓝点
+    expect(moreButton().getAttribute('title')).toBe('大促档期 / 促销权益');
     expect(moreButton().querySelector('i[aria-hidden]')).toBeNull();
     fireEvent.click(moreButton());
+    expect(screen.getAllByRole('group').map((g) => g.getAttribute('aria-label'))).toEqual(['图层']);
     fireEvent.click(screen.getByText('促销权益'));
     expect(toolbarBase.onOffersOn).toHaveBeenCalledWith(true);
   });
@@ -266,12 +265,14 @@ describe('工具行图层开关归位（2026-11-28 Eason）：组框只剩「量
     expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();
   });
 
-  it('只传量回调（没有任何 ⋯ 项）→ 组框 = 量，无 ⋯ 按钮', () => {
-    render(<ChartToolbar mode="actions" volumeOn onVolumeOn={vi.fn()} /> as ReactElement);
+  it('只传量回调 → ⋯ 按钮出现，里面只有「量」', () => {
+    render(<ChartToolbar mode="actions" volumeOn={false} onVolumeOn={vi.fn()} /> as ReactElement);
+    expect(screen.queryByText('量')).toBeNull();
+    fireEvent.click(moreButton());
     expect(screen.getByText('量')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '更多显示选项' })).toBeNull();
   });
 });
+
 
 // ---------------- 2026-11-05 复检五件套 ----------------
 describe('量层五件套（归属药丸 / 悬停小卡 / 三点标注 / 联动高亮）', () => {

@@ -9,8 +9,6 @@
 // 主品可任意品牌，对比区也可含华为产品。
 // ============================================================
 import type { AggMode, CurrencyMode, Granularity, Industry, StoreType } from '../dataModel/types';
-import type { AlertProductRule, AlertThresholds, AlertTypeSwitches } from '../dataModel/alerts';
-export type { AlertProductRule, AlertThresholds, AlertTypeSwitches };
 
 /** 一个"产品名+ROMRAM"勾选组（默认勾选落 ROMRAM 层、自动带最低价颜色） */
 export interface ProductSelection {
@@ -132,18 +130,8 @@ export interface FiltersState {
   agg: AggMode; // 数据汇总，仅月/季粒度生效，默认 'avg'
   // 「自动匹配」的开关在每张卡上（MainProduct.auto，第一百二十八轮）——
   // 全局字段不再存在，是否矩阵驱动逐卡可见可切换。
-  /**
-   * 第五十二轮 预警中心：已订阅系列（seriesKey = `modelId__romram去空格`，与图表
-   * 系列 key 同空间——看板图例页签、总览型号块两处入口共用一份订阅）。
-   * 追补⑨起语义 = 「启用了预警的产品」：预警中心页按产品管理四类开关与阈值。
-   */
-  alertSubs: string[];
-  /** 追补⑨：四类预警全局开关（调价 / 折扣 / 平台价差 / 档位间距） */
-  alertTypes: AlertTypeSwitches;
-  /** 追补⑨：四类预警全局阈值（小数，0.05=5%；own-gap 为「低于」触发） */
-  alertThresholds: AlertThresholds;
-  /** 追补⑨：按产品覆写（types/thresholds 部分字段，缺省回落全局；own-gap 不参与） */
-  alertProducts: Record<string, AlertProductRule>;
+  // 预警订阅 / 四类预警开关与阈值（alertSubs / alertTypes / alertThresholds / alertProducts）随预警
+  // 中心在 2026-12-01（C1-4）退役；旧持久化载荷里的这些键读取时忽略。
 }
 
 export interface FiltersActions {
@@ -174,16 +162,4 @@ export interface FiltersActions {
   // ---- 粒度 ----
   /** §5.4/§5.6：切换粒度——保持可见时间跨度只换桶（dimTime 映射；空数据降级为不换算） */
   setGranularity(g: Granularity): void;
-  // ---- 第五十二轮 预警中心 ----
-  /** 单系列订阅切换（看板图例页签铃铛） */
-  toggleAlertSub(key: string): void;
-  /** 批量订阅/退订（总览型号块：全部 ROM + 其映射对比一次订阅） */
-  setAlertSubs(keys: string[], on: boolean): void;
-  // ---- 追补⑨ 预警细化 ----
-  /** 四类全局开关（部分补丁） */
-  setAlertTypes(patch: Partial<AlertTypeSwitches>): void;
-  /** 四类全局阈值（部分补丁，小数） */
-  setAlertThresholds(patch: Partial<AlertThresholds>): void;
-  /** 按产品覆写（rule = null 清除覆写回落全局；own-gap 不参与产品级） */
-  setAlertProductRule(key: string, rule: AlertProductRule | null): void;
 }

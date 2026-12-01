@@ -619,7 +619,10 @@ class ServerTest(unittest.TestCase):
         with open(os.path.join(self.dir, 'accounts.json'), encoding='utf-8') as f:
             accts = json.load(f)
         self.assertEqual(sorted(a['username'] for a in accts), ['admin', 'dickson'])
-        self.assertTrue(all('123' not in json.dumps(a) for a in accts))
+        # 明文密码不落盘：任何字段都不等于明文（盐 / 摘要是随机十六进制，可能恰好含「123」子串，
+        # 旧断言按子串查会偶发误报——2026-12-01 改为按字段值精确比较）
+        self.assertTrue(all(v != '123' for a in accts for v in a.values()))
+        self.assertTrue(all(set(a) == {'username', 'salt', 'hash', 'role'} for a in accts))
 
     def test_logout_invalidates_immediately(self):
         cookie = self.login()

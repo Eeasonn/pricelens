@@ -29,13 +29,27 @@
 // ②大促档期 / 促销权益作为次要信息收回 ⋯ 菜单（与 11-26 的对调再对调），组框只剩「量」。
 // ③新增「缺周沿用」开关（⋯ 菜单）：中间只缺一周的缺口按上一周价格画平。
 // ============================================================
-import { Button, Checkbox, ConfigProvider, Popover, Segmented, Slider } from 'antd';
-import { MoreOutlined, ProfileOutlined, SettingOutlined } from '@ant-design/icons';
+import { Checkbox, ConfigProvider, Popover, Segmented, Slider, Tooltip } from 'antd';
+import {
+  AppstoreOutlined,
+  BarChartOutlined,
+  CalendarOutlined,
+  FontSizeOutlined,
+  GiftOutlined,
+  LineOutlined,
+  MoreOutlined,
+  PercentageOutlined,
+  ProfileOutlined,
+  RiseOutlined,
+  SettingOutlined,
+  ShopOutlined,
+  SwapRightOutlined,
+} from '@ant-design/icons';
 import { forwardRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import type { CurrencyMode } from '../../dataModel/types';
 import { filterBarTheme } from '../../components/FilterBar';
 import { useTopEscClose } from '../../components/ProductPicker/pickerBits';
-import { color, radius } from '../../theme/tokens';
+import { color, fontSize, radius, space } from '../../theme/tokens';
 import type { LineShapeChoice } from './chartModel';
 import ScaleSlider from './ScaleSlider';
 import YLimitInputs, { type YLimitState } from './YLimitInputs';
@@ -97,6 +111,8 @@ export interface ChartToolbarProps {
   /** 行尾次级入口插槽（第一百八十九轮定版）：多平台对比入口/返回钮——分隔线 +
       轻量文字钮，与大促/权益显示设置同排但不混入 ⋯ 菜单，保证可发现性 */
   compareEntry?: ReactNode;
+  /** 多平台对比入口（2026-12-01 C1-2：从工具行尾收进 ⋯ 菜单「视图」组首位）；不传 = 菜单无此项 */
+  onOpenPlatformCompare?: () => void;
   /** 悬停页签比率（收进 ⋯；默认周环比） */
   tipMode?: 'discount' | 'wow';
   onTipMode?: (v: 'discount' | 'wow') => void;
@@ -191,6 +207,34 @@ function PriceTypePill(props: { on: boolean; thick?: boolean; label: string; tit
   );
 }
 
+/** ⋯ 菜单定宽（不随内容伸缩、不喧宾夺主） */
+const MENU_W = 296;
+const ITEM_TEXT = { fontSize: fontSize.caption, color: color.ink } as const;
+const ITEM_NOTE = { fontSize: 11, color: color.mute } as const;
+const ITEM_ROW = { display: 'inline-flex', alignItems: 'center', gap: space.sm } as const;
+
+/** 菜单分组：组标题小号 mute，组间 hairline 分隔 */
+function MenuGroup({ title, first, children }: { title: string; first?: boolean; children: ReactNode }) {
+  return (
+    <div role="group" aria-label={title} style={{ borderTop: first ? undefined : `1px solid ${color.hairline}`, paddingTop: first ? 0 : space.sm, marginTop: first ? 0 : space.sm }}>
+      <div style={{ fontSize: 11, color: color.mute, marginBottom: space.xs, letterSpacing: 0 }}>{title}</div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>{children}</div>
+    </div>
+  );
+}
+
+/** 菜单项：左侧 14px 图标列 + 控件；整行悬停一句话说明作用 */
+function MenuItem({ icon, tip, children }: { icon: ReactNode; tip: string; children: ReactNode }) {
+  return (
+    <Tooltip title={tip} placement="left" mouseEnterDelay={0.35}>
+      <div className="lpl-more-item" style={{ display: 'flex', alignItems: 'flex-start', gap: space.sm, minHeight: 28, padding: '4px 6px', borderRadius: radius.control }}>
+        <span aria-hidden style={{ width: 14, display: 'inline-flex', justifyContent: 'center', color: color.mute, fontSize: 13, lineHeight: '20px', flexShrink: 0 }}>{icon}</span>
+        <div style={{ minWidth: 0, flex: 1, lineHeight: '20px' }}>{children}</div>
+      </div>
+    </Tooltip>
+  );
+}
+
 /** 阈值数值占位宽：滑杆 0~15%、0.5 步进，最长文案「≥ 12.5%」；
  *  定宽后拖动滑杆组宽恒定（第五十四轮追补，用户反馈逐帧抖动） */
 const THRESHOLD_TEXT_W = 48;
@@ -277,10 +321,13 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     props.onTipMode != null ||
     props.onLabelMode != null ||
     props.onPointPanelToggle != null;
-  const showMore = hasDisplay || showMarks || props.presentationSlot != null || showMargin || showPromo || showCarry;
+  const hasLayer = props.onVolumeOn != null || showPromo || (props.onPriceTypeToggle != null && props.priceTypes != null) || showCarry || showMargin;
+  const hasMark = props.onLabelMode != null || showMarks || props.onPointPanelToggle != null || props.onTipMode != null;
+  const hasView = props.onOpenPlatformCompare != null || props.presentationSlot != null;
+  const showMore = hasDisplay || showMarks || hasLayer || hasView;
   // ⋯ 按钮 title 随实际收进的项生成（预测页等复用方只收部分项时不再罗列无关词）
   const moreItems = [
-    props.presentationSlot != null ? '呈现' : null,
+    props.onVolumeOn != null ? '量' : null,
     showPromo ? '大促档期' : null,
     showPromo ? '促销权益' : null,
     showMargin ? '销毛率' : null,
@@ -290,9 +337,12 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     props.onLabelMode != null ? (props.labelModeLabel ?? '价格显示') : null,
     props.onPointPanelToggle != null ? '时点摘要' : null,
     showMarks ? '价格变化提醒' : null,
+    props.onOpenPlatformCompare != null ? '多平台对比' : null,
+    props.presentationSlot != null ? '呈现方式' : null,
   ].filter((item): item is string => item != null);
   // 收进 ⋯ 的项离开默认值，或标注开关打开 = 按钮右上角蓝点
   const secondaryActive =
+    props.volumeOn === true ||
     (showPromo && (props.promoBandsOn === true || offersEffective)) ||
     (showCarry && props.carryGapOn === true) ||
     (props.onPriceTypeToggle != null && props.priceTypes != null && (!props.priceTypes.discounted || props.priceTypes.rrp)) ||
@@ -467,182 +517,190 @@ export default function ChartToolbar(props: ChartToolbarProps) {
           {props.legend}
         </div>
       )}
-      {/* 组框 = 只剩「量」（2026-11-28 Eason：大促档期 / 促销权益作为次要信息收回 ⋯ 菜单），
-          然后 ⋯。销毛率 / 大促档期 / 促销权益 / 缺周沿用 / 折后价 / 页签 / 价格显示 / 时点摘要
-          都在 ⋯ 内，控件外形与原先露在外面时一致。同组框语言：默认关、开启浅蓝勾选。 */}
-      {showRight && props.onVolumeOn != null && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '2px 10px',
-            border: `1px solid ${color.hairline}`,
-            borderRadius: radius.pill,
-            background: color.canvas,
-            flexShrink: 0,
-            whiteSpace: 'nowrap',
-            marginLeft: 'auto',
-          }}
-        >
-          <Checkbox checked={props.volumeOn ?? false} onChange={(e) => props.onVolumeOn!(e.target.checked)}>
-            <span style={{ fontSize: 12 }}>量</span>
-          </Checkbox>
-        </div>
-      )}
+      {/* ⋯ 菜单（2026-12-01 C1-2/3 重排）：「量」与「多平台对比」从工具行收进来，全部项分三组——
+          图层（量、大促档期、促销权益、RRP / 折后价、缺周沿用、销毛率）/ 标注（价格显示密度、
+          价格变化提醒、时点摘要、悬停比率）/ 视图（多平台对比 →、呈现方式）。常用项在各组首位；
+          两步可达（点 ⋯ → 点项）；每项 = 图标 + 控件，悬停一句话说明作用；菜单定宽 296。
+          离开默认值的规则不变：任一项偏离默认 → ⋯ 右上蓝点。 */}
       {showRight && showMore && (
-        // 无中区圆框组的页面（量价/部分内嵌图）⋯ 靠右收尾，与看板第一行同构；
-        // 有量组框时它已带 marginLeft auto，⋯ 自然跟在其后
-        <span style={{ marginLeft: props.onVolumeOn != null ? undefined : 'auto', display: 'inline-flex', flexShrink: 0 }}>
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', flexShrink: 0 }}>
         <Popover
           trigger="click"
           open={moreOpen}
           onOpenChange={setMoreOpen}
           destroyOnHidden
-          placement="bottomLeft"
+          placement="bottomRight"
           content={
             <ConfigProvider theme={filterBarTheme}>
-              <div style={{ width: 280, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 12 }}>
-                {props.presentationSlot && (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: color.mute, fontSize: 12 }}>
-                    呈现{' '}
-                    {props.presentationSlot}
-                  </span>
-                )}
-                {/* 大促档期 / 促销权益（2026-11-28 Eason：作为次要信息收回 ⋯）——控件外形与
-                    原先组框 Checkbox 一致；缺省关，开启后 ⋯ 按钮带蓝点 */}
-                {showPromo && (
-                  <>
-                    <Checkbox checked={props.promoBandsOn} onChange={(e) => props.onPromoBandsOn!(e.target.checked)}>
-                      <span style={{ fontSize: 12 }}>大促档期</span>
-                    </Checkbox>
-                    {offersAvailable ? (
-                      <Checkbox checked={offersEffective} onChange={(e) => props.onOffersOn!(e.target.checked)}>
-                        <span style={{ fontSize: 12 }}>促销权益</span>
-                      </Checkbox>
-                    ) : (
-                      // 画不了的粒度（月 / 季）：禁用 + 说明，不让人勾了一个没反应的开关
-                      <div>
-                        <Checkbox checked={false} disabled>
-                          <span style={{ fontSize: 12 }}>促销权益</span>
+              <div data-testid="chart-more-menu" style={{ width: MENU_W, display: 'flex', flexDirection: 'column' }}>
+                {hasLayer && (
+                  <MenuGroup title="图层" first>
+                    {props.onVolumeOn != null && (
+                      <MenuItem icon={<BarChartOutlined />} tip="在价格图下方叠一条销量柱带（与价格线同色）">
+                        <Checkbox checked={props.volumeOn ?? false} onChange={(e) => props.onVolumeOn!(e.target.checked)}>
+                          <span style={ITEM_TEXT}>量</span>
                         </Checkbox>
-                        <div style={{ fontSize: 11, color: color.mute, marginTop: 3, lineHeight: '16px' }}>仅周粒度：促销权益标在周级价格点上</div>
-                      </div>
+                      </MenuItem>
                     )}
-                  </>
-                )}
-                {/* 销毛率（2026-11-26 Eason：从工具行组框收进 ⋯）——控件外形与原先组框
-                    Checkbox 一致 */}
-                {showMargin && (
-                  <Checkbox checked={props.marginOn ?? false} onChange={(e) => props.onMarginOn!(e.target.checked)}>
-                    <span style={{ fontSize: 12 }}>销毛率</span>
-                  </Checkbox>
-                )}
-                {/* 缺周沿用（2026-11-28 Eason）：只缺一周的中间缺口按上一周价格画平。
-                    说明行写明「空心点 = 沿用值」，沿用价不与实采价混同 */}
-                {showCarry && (
-                  <div>
-                    <Checkbox checked={props.carryGapOn ?? false} onChange={(e) => props.onCarryGapOn!(e.target.checked)}>
-                      <span style={{ fontSize: 12 }}>缺周沿用</span>
-                    </Checkbox>
-                    <div style={{ fontSize: 11, color: color.mute, marginTop: 3, lineHeight: '16px' }}>
-                      中间只缺一周时沿用上一周价格画平；空心点为沿用值，不参与涨跌与极值
-                    </div>
-                  </div>
-                )}
-                {props.onPriceTypeToggle && props.priceTypes != null && (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <PriceTypePill
-                      on={props.priceTypes.discounted}
-                      thick
-                      label="折后价"
-                      title="折后价 = 可抓取平台最低在架价（主价线，粗）"
-                      onToggle={(next) => props.onPriceTypeToggle!('discounted', next)}
-                    />
-                    <PriceTypePill
-                      on={props.priceTypes.rrp}
-                      label="RRP"
-                      title="RRP = 官方建议零售价（参照线，细实线）"
-                      onToggle={(next) => props.onPriceTypeToggle!('rrp', next)}
-                    />
-                  </span>
-                )}
-                {props.onTipMode && (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: color.mute, fontSize: 12 }}>
-                    页签显示{' '}
-                    <Segmented
-                      size="small"
-                      value={props.tipMode ?? 'wow'}
-                      onChange={(v) => props.onTipMode!(v as 'discount' | 'wow')}
-                      options={[
-                        { label: '折扣率', value: 'discount' },
-                        { label: '周环比', value: 'wow' },
-                      ]}
-                    />
-                  </span>
-                )}
-                {props.onLabelMode && (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: color.mute, fontSize: 12 }}>
-                    {`${props.labelModeLabel ?? '价格显示'} `}
-                    <Segmented
-                      size="small"
-                      value={props.labelMode ?? 'compact'}
-                      onChange={(v) => props.onLabelMode!(v as 'detail' | 'compact')}
-                      options={[
-                        { label: '精简', value: 'compact' },
-                        { label: '详细', value: 'detail' },
-                      ]}
-                    />
-                  </span>
-                )}
-                {props.onPointPanelToggle && (
-                  <Button
-                    size="small"
-                    icon={<ProfileOutlined />}
-                    type={props.pointPanelOpen ? 'primary' : 'default'}
-                    onClick={props.onPointPanelToggle}
-                    title="各产品最新折扣、现价、RRP 与来源"
-                  >
-                    时点摘要
-                  </Button>
-                )}
-                {showMarks && (
-                  <div style={{ width: '100%', borderTop: hasDisplay ? `1px solid ${color.hairline}` : undefined, paddingTop: hasDisplay ? 10 : 0 }}>
-                    <div>
-                      <Checkbox
-                        checked={props.changeThreshold != null}
-                        onChange={(e) => props.onChangeThreshold!(e.target.checked ? 0.05 : null)}
+                    {showPromo && (
+                      <MenuItem icon={<CalendarOutlined />} tip="在图上用浅色背景带标出该国大促档期（来自数据管理 → 大促档期）">
+                        <Checkbox checked={props.promoBandsOn} onChange={(e) => props.onPromoBandsOn!(e.target.checked)}>
+                          <span style={ITEM_TEXT}>大促档期</span>
+                        </Checkbox>
+                      </MenuItem>
+                    )}
+                    {showPromo && (
+                      <MenuItem
+                        icon={<GiftOutlined />}
+                        tip={offersAvailable ? '在价格点上标出赠品 / 分期 / 平台券等促销权益（不改价格线）' : '仅周粒度：促销权益标在周级价格点上'}
                       >
-                        <span style={{ fontSize: 12 }}>价格变化提醒</span>
-                      </Checkbox>
-                      <div style={{ fontSize: 11, color: color.mute, marginTop: 3, lineHeight: '16px' }}>
-                        涨跌超过阈值时在点位标注 ↓/↑
-                      </div>
-                      {props.changeThreshold != null && (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 4 }}>
-                          <Slider
-                            style={{ width: 150, margin: '0 2px' }}
-                            min={0}
-                            max={15}
-                            step={0.5}
-                            value={dragThreshold ?? +(props.changeThreshold * 100).toFixed(1)}
-                            onChange={(v) => setDragThreshold(+(v as number))}
-                            onAfterChange={(v) => {
-                              setDragThreshold(null);
-                              props.onChangeThreshold!(+(v as number) / 100);
-                            }}
-                            tooltip={{ formatter: (v) => `≥ ${v ?? 0}%` }}
-                          />
-                          <span
-                            className="tnum"
-                            style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap', display: 'inline-block', width: THRESHOLD_TEXT_W }}
-                          >
-                            ≥ {dragThreshold ?? +(props.changeThreshold * 100).toFixed(1)}%
+                        {offersAvailable ? (
+                          <Checkbox checked={offersEffective} onChange={(e) => props.onOffersOn!(e.target.checked)}>
+                            <span style={ITEM_TEXT}>促销权益</span>
+                          </Checkbox>
+                        ) : (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <Checkbox checked={false} disabled>
+                              <span style={ITEM_TEXT}>促销权益</span>
+                            </Checkbox>
+                            <span style={ITEM_NOTE}>仅周粒度</span>
                           </span>
+                        )}
+                      </MenuItem>
+                    )}
+                    {props.onPriceTypeToggle && props.priceTypes != null && (
+                      <MenuItem icon={<LineOutlined />} tip="折后价 = 平台在架成交价（主线，粗）；RRP = 官方建议零售价（参照线，细）">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <PriceTypePill
+                            on={props.priceTypes.discounted}
+                            thick
+                            label="折后价"
+                            title="折后价 = 可抓取平台最低在架价（主价线，粗）"
+                            onToggle={(next) => props.onPriceTypeToggle!('discounted', next)}
+                          />
+                          <PriceTypePill
+                            on={props.priceTypes.rrp}
+                            label="RRP"
+                            title="RRP = 官方建议零售价（参照线，细实线）"
+                            onToggle={(next) => props.onPriceTypeToggle!('rrp', next)}
+                          />
                         </span>
-                      )}
-                    </div>
-                  </div>
+                      </MenuItem>
+                    )}
+                    {showCarry && (
+                      <MenuItem icon={<SwapRightOutlined />} tip="中间只缺一周时沿用上一周价格画平；空心点为沿用值，不参与涨跌与极值">
+                        <Checkbox checked={props.carryGapOn ?? false} onChange={(e) => props.onCarryGapOn!(e.target.checked)}>
+                          <span style={ITEM_TEXT}>缺周沿用</span>
+                        </Checkbox>
+                      </MenuItem>
+                    )}
+                    {showMargin && (
+                      <MenuItem icon={<PercentageOutlined />} tip="悬停卡上方显示我司主品的销毛率小卡（模拟口径）">
+                        <Checkbox checked={props.marginOn ?? false} onChange={(e) => props.onMarginOn!(e.target.checked)}>
+                          <span style={ITEM_TEXT}>销毛率</span>
+                        </Checkbox>
+                      </MenuItem>
+                    )}
+                  </MenuGroup>
+                )}
+                {hasMark && (
+                  <MenuGroup title="标注" first={!hasLayer}>
+                    {props.onLabelMode && (
+                      <MenuItem icon={<FontSizeOutlined />} tip="精简 = 每条线只标最高 / 最低 / 最新三个价；详细 = 每个点都标价">
+                        <span style={ITEM_ROW}>
+                          <span style={ITEM_TEXT}>{props.labelModeLabel ?? '价格显示'}</span>
+                          <Segmented
+                            size="small"
+                            value={props.labelMode ?? 'compact'}
+                            onChange={(v) => props.onLabelMode!(v as 'detail' | 'compact')}
+                            options={[
+                              { label: '精简', value: 'compact' },
+                              { label: '详细', value: 'detail' },
+                            ]}
+                          />
+                        </span>
+                      </MenuItem>
+                    )}
+                    {showMarks && (
+                      <MenuItem icon={<RiseOutlined />} tip="相邻两期涨跌超过阈值时在点位标注 ↑ / ↓">
+                        <div>
+                          <Checkbox checked={props.changeThreshold != null} onChange={(e) => props.onChangeThreshold!(e.target.checked ? 0.05 : null)}>
+                            <span style={ITEM_TEXT}>价格变化提醒</span>
+                          </Checkbox>
+                          {props.changeThreshold != null && (
+                            <span style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
+                              <Slider
+                                style={{ width: 150, margin: '0 2px' }}
+                                min={0}
+                                max={15}
+                                step={0.5}
+                                value={dragThreshold ?? +(props.changeThreshold * 100).toFixed(1)}
+                                onChange={(v) => setDragThreshold(+(v as number))}
+                                onAfterChange={(v) => {
+                                  setDragThreshold(null);
+                                  props.onChangeThreshold!(+(v as number) / 100);
+                                }}
+                                tooltip={{ formatter: (v) => `≥ ${v ?? 0}%` }}
+                              />
+                              <span className="tnum" style={{ ...ITEM_NOTE, whiteSpace: 'nowrap', display: 'inline-block', width: THRESHOLD_TEXT_W }}>
+                                ≥ {dragThreshold ?? +(props.changeThreshold * 100).toFixed(1)}%
+                              </span>
+                            </span>
+                          )}
+                        </div>
+                      </MenuItem>
+                    )}
+                    {props.onPointPanelToggle && (
+                      <MenuItem icon={<ProfileOutlined />} tip="在图右侧展开各产品最新折扣、现价、RRP 与来源">
+                        <Checkbox checked={props.pointPanelOpen === true} onChange={() => props.onPointPanelToggle!()}>
+                          <span style={ITEM_TEXT}>时点摘要</span>
+                        </Checkbox>
+                      </MenuItem>
+                    )}
+                    {props.onTipMode && (
+                      <MenuItem icon={<PercentageOutlined />} tip="悬停卡里每个价格后面显示的比率：折扣率（相对 RRP）或周环比">
+                        <span style={ITEM_ROW}>
+                          <span style={ITEM_TEXT}>悬停比率</span>
+                          <Segmented
+                            size="small"
+                            value={props.tipMode ?? 'wow'}
+                            onChange={(v) => props.onTipMode!(v as 'discount' | 'wow')}
+                            options={[
+                              { label: '折扣率', value: 'discount' },
+                              { label: '周环比', value: 'wow' },
+                            ]}
+                          />
+                        </span>
+                      </MenuItem>
+                    )}
+                  </MenuGroup>
+                )}
+                {hasView && (
+                  <MenuGroup title="视图" first={!hasLayer && !hasMark}>
+                    {props.onOpenPlatformCompare && (
+                      <MenuItem icon={<ShopOutlined />} tip="切到多平台对比：一个产品在多个平台 / 店铺的价格并排看；进入后工具行有「← 返回多产品对比」">
+                        <button
+                          type="button"
+                          className="lpl-text-entry"
+                          onClick={() => {
+                            setMoreOpen(false);
+                            props.onOpenPlatformCompare!();
+                          }}
+                          style={{ border: 'none', background: 'transparent', padding: 0, font: 'inherit', ...ITEM_TEXT, color: color.ink, cursor: 'pointer' }}
+                        >
+                          多平台对比 →
+                        </button>
+                      </MenuItem>
+                    )}
+                    {props.presentationSlot && (
+                      <MenuItem icon={<AppstoreOutlined />} tip="切换图表的呈现方式">
+                        <span style={ITEM_ROW}>
+                          <span style={ITEM_TEXT}>呈现方式</span>
+                          {props.presentationSlot}
+                        </span>
+                      </MenuItem>
+                    )}
+                  </MenuGroup>
                 )}
               </div>
             </ConfigProvider>
@@ -659,8 +717,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
         </span>
       )}
       {showRight && props.compareEntry && (
-        // 第一百八十九轮（Eason 定版）：多平台对比入口收在工具行最右端——
-        // 与显示设置之间一根 hairline 分隔线，保持次级功能的可发现性
+        // 多平台对比视图的「← 返回多产品对比」仍可在工具行原位注入（入口本身已收进 ⋯）
         <>
           <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
           {props.compareEntry}
