@@ -91,8 +91,8 @@ function brandKeyOf(brand: string): string {
   return brand.trim().toUpperCase();
 }
 
+/** 表头品牌名 = 品牌显示名（统一规则，不按品牌开例外） */
 function brandHeaderLabel(brand: string): string {
-  if (brand === 'APPLE' || brand === 'XIAOMI') return brand;
   return brandLabelOf(brand);
 }
 

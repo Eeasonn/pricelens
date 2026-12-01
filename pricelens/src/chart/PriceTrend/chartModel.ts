@@ -319,7 +319,7 @@ export function curveNameOf(s: Series): string {
 
 /** 名称带两行药丸元信息单一来源（2026-11-13 Eason；图顶药丸带 BrandLegendStrip
  *  同款拆行口径）：curveNameOf 全名剥配置后缀 = 行1 产品名，后缀 = 行2 chip 文案
- *  （romram '—'/'规格未标明' = 无配置层级，不出 chip）；品牌词按清洗层
+ *  （romram '—' = 无配置层级，不出 chip）；品牌词按清洗层
  *  dim_product.brand_inline（型号级同值，按系列首个 SKU 查回；无行 = null）。
  *  SKU 查行走 src/data 活索引 productRowBySku（2026-11-19：原模块级 Map 在
  *  applyDataPack 置换 dimProduct 后不刷新——服务器/导入模式换数据后全部查空，
@@ -329,7 +329,7 @@ export function seriesPillMetaOf(s: Series): NameZonePillSpec {
   const text = curveNameOf(s);
   const row = s.skuIds.length ? productRowBySku(s.skuIds[0]) : undefined;
   const romRaw = (row?.romram ?? '').trim();
-  const rom = romRaw === '—' || romRaw === '规格未标明' ? '' : romRaw;
+  const rom = romRaw === '—' ? '' : romRaw;
   const romBase = rom.replace(/\s*GB$/i, '').trim();
   const suffix = rom && (text.endsWith(rom) ? rom : text.endsWith(romBase) ? romBase : '');
   return {

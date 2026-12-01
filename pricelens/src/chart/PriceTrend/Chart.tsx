@@ -1418,8 +1418,7 @@ export default function Chart(props: ChartProps) {
     () => (changeThreshold == null ? new Map<string, number>() : buildChangeMarks(series, changeThreshold)),
     [series, changeThreshold],
   );
-  // 有系列但所有点都缺价时也进入空态。ZA 小册子在产品未收录或尚未发布时会走这条
-  // 路径，不能继续显示一张只有 0–100 轴的空白图。
+  // 有系列但所有点都缺价时也进入空态，不显示一张只有 0–100 轴的空白图。
   const hasRenderableData = series.some((item) => item.points.some((point) => primaryPriceOf(point, priceTypes) != null))
     || (props.volumeOn === true && props.volumes?.some((value) => value != null) === true);
   const empty = series.length === 0 || !hasRenderableData;
@@ -1488,8 +1487,6 @@ export default function Chart(props: ChartProps) {
   );
   // ---- 区间量尺几何（2026-11-06）：价格层量 rulerKey 那条线，销量层量量带 ----
   const unitNoun = granularity === 'week' ? '周' : granularity === 'month' ? '月' : '季';
-  // 融资后缀感知（2026-11-16 审视修复）：rulerKey/tipDiffBaseKey 传入的是选择键，
-  // ZA 融资系列 key 带 __i24/__pp 后缀——裸相等会双双落空、静默量到 series[0]
   const rulerTarget =
     series.find((s) => props.rulerKey != null && seriesKeyMatches(s.key, props.rulerKey))
     ?? series.find((s) => props.tipDiffBaseKey != null && seriesKeyMatches(s.key, props.tipDiffBaseKey))

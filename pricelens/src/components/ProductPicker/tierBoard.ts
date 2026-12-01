@@ -19,7 +19,7 @@ export interface BoardConfig {
   usd: number | null;
   /** 现价本币（同一行）；null 同上 */
   local: number | null;
-  /** 取价期（周 id / ZA 月 id）；无价 = null */
+  /** 取价期（周 id）；无价 = null */
   period: string | null;
   /** 最新期价格点数（tooltip「N 个价格点」用） */
   points: number;

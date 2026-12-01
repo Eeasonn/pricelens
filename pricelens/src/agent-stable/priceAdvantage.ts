@@ -17,10 +17,7 @@ export interface PriceAdvantageResult {
 // the configuration key. Preserve that exact key so local cards can be joined
 // without silently dropping every competitor row.
 const modelKey = (selection: ProductSelection): string => `${selection.modelId}__${selection.romram.replace(/\s+/g, '')}`;
-// 融资后缀感知（2026-11-16 审视修复，与 tableModel.seriesKeyMatches 同语义）：
-// ZA 月度融资系列 key 带 __i24/__pp 后缀——裸相等会让优势卡对比行整行静默落空
-const seriesKey = (series: Series, selection: ProductSelection): boolean =>
-  series.key === modelKey(selection) || series.key.startsWith(`${modelKey(selection)}__`);
+const seriesKey = (series: Series, selection: ProductSelection): boolean => series.key === modelKey(selection);
 const ownSelection = (selection: ProductSelection): boolean => selection.skuIds.some((skuId) => dimProduct.find((row) => row.sku_id === skuId)?.is_own === true);
 const rowId = (own: ProductSelection, competitor: ProductSelection, weekId: string): string => `${own.modelId}:${own.romram}:${own.skuIds[0] ?? ''}::${competitor.modelId}:${competitor.romram}:${competitor.skuIds[0] ?? ''}::${weekId}`;
 

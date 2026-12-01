@@ -687,11 +687,7 @@ export interface Bucket {
 /** 枚举筛选范围内的全部桶。
  *  周 = dimTime 周行（与 dataModel/aggregate.buildBuckets 同口径）。
  *  2026-11-29 审计修复 P1-1：月 / 季 = 数据全集（dataBucketRange）内的日历月 / 季枚举，
- *  再截取 [startId, endId]——与 buildMonthlySeries 出点用的区间函数同源，不再只认
- *  dimTime 里出现过的月 / 季。ZA 运营商小册子月度事实覆盖 202601–202610，周维表却
- *  只从 202605（W19）起：此前序列出 11 个点、桶只有 7 个，看板 / 分列 / 宽表 / 量价页
- *  按下标切片全部错位 4 个月（列头 8–11 月、格内是 4–7 月的价）。周维表的月 / 季
- *  本来就逐月连续，非 ZA 国家枚举结果与此前逐位相同；全集仍钳在数据范围内，
+ *  再截取 [startId, endId]——与取数层出点用的区间函数同源。全集仍钳在数据范围内，
  *  越界的 startId / endId 不凭空造桶。 */
 export function enumerateBuckets(g: Granularity, startId: string, endId: string): Bucket[] {
   if (g === 'week') {
@@ -840,8 +836,7 @@ export function bucketLatestWeekLabel(g: Granularity, bucketId: string): string 
 
 /** 桶锚日（第110轮，图下「核心信息明细」日期列用）：周 = 该周周三 ISO 日期；
  *  月/季 = 桶内最后一个周三。dimTime 查不到返回 null（渲染层显示 —）。
- *  2026-11-29 审计修复 P1-1：dimTime 没有该月 / 季周行的桶（ZA 月度事实覆盖到周维表
- *  之前的 202601–202604）按日历取该月 / 季最后一个周三——同一规则，仅桶 id 非法才返回 null。 */
+ *  dimTime 没有该月 / 季周行的桶按日历取该月 / 季最后一个周三，仅桶 id 非法才返回 null。 */
 export function bucketAnchorDate(g: Granularity, bucketId: string): string | null {
   if (g === 'week') {
     return dimTime.find((x) => x.week_id === bucketId)?.week_wed_date ?? null;
@@ -902,8 +897,7 @@ export function bucketIdOfWeek(g: Granularity, weekId: string): string | null {
 
 /** 桶的日期覆盖区间（第三十四轮，大促背景带相交判定用）：周桶 = 锚周三 ±3 天；
  *  月/季桶 = 首末周周三 ±3 天。dimTime 未就绪时回退桶 id 自身（不会相交于合法日期）。
- *  2026-11-29 审计修复 P1-1：dimTime 无该月 / 季周行的桶（ZA 202601–202604）按日历
- *  首末周三 ±3 天给区间——否则这些月份成桶后大促带（如开斋节 03-01–04-30）静默不出。 */
+ *  dimTime 无该月 / 季周行的桶按日历首末周三 ±3 天给区间（否则大促带静默不出）。 */
 export function bucketSpans(g: Granularity, buckets: Bucket[]): { start: string; end: string }[] {
   const DAY = 86400000;
   const utc = (s: string): number => {

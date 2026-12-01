@@ -821,8 +821,6 @@ export default function PriceTrend(props: {
     });
     const byCard = new Map<number, typeof summary>();
     for (const it of summary) {
-      // 融资后缀感知（2026-11-16 审视修复）：it.key 是系列 key（ZA 融资带 __i24/
-      // __pp），keyToCard 键是选择键——先精确再前缀匹配，否则摘要项整条落空
       const card = keyToCard.get(it.key)
         ?? [...keyToCard.entries()].find(([k]) => seriesKeyMatches(it.key, k))?.[1]
         ?? null;
@@ -1442,8 +1440,6 @@ export default function PriceTrend(props: {
 
   const onDrill = (seriesKey: string, bucketId: string): void => {
     const s = allSeries.find((x) => x.key === seriesKey);
-    // 融资后缀感知（2026-11-16 审视修复）：ZA 融资系列 key 带 __i24/__pp 后缀，
-    // selByKey 键是选择键——裸 get 会 get 不到，月粒度下钻点击静默无响应
     const sel = [...selByKey.entries()].find(([k]) => seriesKeyMatches(seriesKey, k))?.[1];
     if (!s || !sel || state.granularity === 'week') return;
     const group: SkuGroupQuery = { modelId: sel.modelId, romram: sel.romram, skuIds: s.skuIds, isOwn: s.isOwn, platform: s.platform ?? null };

@@ -777,9 +777,8 @@ export function buildSeries(q: SeriesQuery): Series[] {
       key,
       isOwn: rg.isOwn,
       brand: rg.brand,
-      // 无配置层级的产品（romram '—'，第一百五十三轮）系列名不带「—」尾缀；
-      // 「规格未标明」（ZA 册子型号级合成行，2026-11-11 Eason）同样不亮在界面上
-      label: [rg.brand, rg.modelName, rg.romram === '—' || rg.romram === '规格未标明' ? '' : rg.romram].filter(Boolean).join(' '),
+      // 无配置层级的产品（romram '—'，第一百五十三轮）系列名不带「—」尾缀
+      label: [rg.brand, rg.modelName, rg.romram === '—' ? '' : rg.romram].filter(Boolean).join(' '),
 
       skuIds: [...rg.skuIds],
       color,

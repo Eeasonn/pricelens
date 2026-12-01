@@ -605,9 +605,8 @@ function swapRangeSnapshot(prev: FiltersState, scoped: FiltersState, explicitTim
   try {
     sessionStorage.setItem(rangeSnapKeyOf(prev.countryCode, prev.industry), JSON.stringify({
       adaptive: prev.adaptive, rangeStart: prev.rangeStart, rangeEnd: prev.rangeEnd,
-      // 2026-11-18 P1-5：快照必须带粒度。否则 RU(周)→ZA(锁月)→RU 会恢复成
-      // 「month 粒度 + RU 周桶 id」——filterBounds indexOf 落空图表显全集，且错配
-      // 被 URL/持久化写盘跨会话钉死
+      // 2026-11-18 P1-5：快照必须带粒度，否则恢复成「粒度 + 另一粒度的桶 id」——
+      // filterBounds indexOf 落空图表显全集，且错配被 URL/持久化写盘跨会话钉死
       granularity: prev.granularity,
     }));
   } catch {

@@ -162,9 +162,9 @@ describe('P1-6 · 真实内置数据全量：我司产品「价格高于 RRP」�
     const enabled = new Set(dimRegion.filter((r) => r.enabled).map((r) => r.country_code));
     const groups = new Map<string, { cc: string; industry: string; modelId: string; romram: string; skus: string[] }>();
     for (const p of dimProduct) {
-      if (!p.is_own || p.sku_id.startsWith('za-booklet') || !['phone', 'tablet', 'wearable', 'audio'].includes(p.industry)) continue;
+      if (!p.is_own || !['phone', 'tablet', 'wearable', 'audio'].includes(p.industry)) continue;
       for (const cc of p.countries) {
-        if (!enabled.has(cc) || cc === 'ZA') continue;
+        if (!enabled.has(cc)) continue;
         const key = `${cc}|${p.model_id}|${p.romram}|${p.industry}`;
         const g = groups.get(key) ?? { cc, industry: p.industry, modelId: p.model_id, romram: p.romram, skus: [] };
         g.skus.push(p.sku_id);
