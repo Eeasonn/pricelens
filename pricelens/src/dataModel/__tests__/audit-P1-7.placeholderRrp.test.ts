@@ -32,7 +32,6 @@ if (typeof window.localStorage !== 'object') {
 import { factPriceWeekly } from '../../data';
 import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { buildSeries, factRows, minPriceOfRows } from '../aggregate';
-import { volumeOfConfig } from '../volume';
 import { displayPriceOf, displayRrpOf, rrpTrustedOf } from '../currency';
 import type { FactPriceWeekly, SeriesQuery } from '../types';
 

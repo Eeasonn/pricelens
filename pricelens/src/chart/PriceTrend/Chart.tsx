@@ -1942,12 +1942,13 @@ export default function Chart(props: ChartProps) {
                     >
                       <span style={{ fontWeight: 600, color: color.ink, fontSize: 11 }}>销量</span>
                       <span>台</span>
+                      {salesSourceBadge() && (
                       <span
                         aria-hidden
                         style={{
                           fontSize: 9, lineHeight: '12px', fontWeight: 600,
                           // 销量口径徽标（2026-11-18）：PSI 真实销量 = 绿「PSI」（tokens evidence.verified）；
-                          // 估算口径维持琥珀「模拟」。此前字面量「模拟」在真实口径下误标（演示事故级）。
+                          // 模拟口径维持琥珀「模拟」；没有销量行时徽标为空不出。此前字面量「模拟」在真实口径下误标（演示事故级）。
                           color: salesSourceOf() === 'psi-weekly' ? '#15803d' : '#b45309',
                           background: salesSourceOf() === 'psi-weekly' ? '#f0fdf4' : '#fff7e6',
                           borderRadius: radius.pill, padding: '0 5px',
@@ -1955,6 +1956,7 @@ export default function Chart(props: ChartProps) {
                       >
                         {salesSourceBadge()}
                       </span>
+                      )}
                     </div>
                   )}
                 </>
@@ -3235,7 +3237,7 @@ export default function Chart(props: ChartProps) {
                   bucketOf: labelOf,
                   formatPrice: fmtPrice,
                   unitNoun,
-                  volumeName: `销量（${salesSourceBadge()}）`, // 读屏口径与量带 / 悬停卡 / 脚注同源（P2-29）
+                  volumeName: salesSourceBadge() ? `销量（${salesSourceBadge()}）` : '销量', // 读屏口径与量带 / 悬停卡 / 脚注同源（P2-29）
                 })}
                 formatMarker={(kind, v) => (kind === 'price' ? fmtInt(v) : fmt_mm(Math.round(v)))}
                 measure={measureAt}
@@ -3650,9 +3652,9 @@ export default function Chart(props: ChartProps) {
               <>
                 {pane('price', priceHeaderY, props.costs ? '价格 / 成本' : '价格', currencyCodeOf(currency), false)}
                 {/* 销量节头徽标接口径（2026-11-18）：PSI 真实销量不标「模拟」（此前硬编码 true
-                    在真实口径下误标——演示事故级）；估算口径维持「模拟」。归属药丸 title 已有
-                    PSI/估算口径切换（salesSourceOf） */}
-                {volOn && props.volumeInline !== true && pane('volume', volHeaderY, '销量', '台', salesSourceOf() !== 'psi-weekly')}
+                    在真实口径下误标——演示事故级）；模拟口径维持「模拟」，没有销量行不出徽标。归属药丸 title 已有
+                    PSI/模拟口径切换（salesSourceOf） */}
+                {volOn && props.volumeInline !== true && pane('volume', volHeaderY, '销量', '台', salesSourceOf() === 'simulated' || salesSourceOf() === 'mixed')}
               </>
             );
           })()}
