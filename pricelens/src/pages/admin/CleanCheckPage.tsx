@@ -259,10 +259,11 @@ export default function CleanCheckPage({ canEdit }: { canEdit: boolean }) {
         onOk={() => {
           void form.validateFields().then((v: { rowId: string; 平台成交价: number; 平台划线价: number | null; note: string }) => {
             if (!editing) return;
+            // 按数值比较（表里是「6999.0」、输入框是 6999）：没动的列不提交，处理记录只写真正的改动
             const changes: TableRow = {};
-            if (String(v.平台成交价) !== editing.row['平台成交价']) changes['平台成交价'] = String(v.平台成交价);
-            const rrp = v.平台划线价 == null ? '' : String(v.平台划线价);
-            if (rrp !== (editing.row['平台划线价'] ?? '')) changes['平台划线价'] = rrp;
+            const same = (a: number | null, raw: string | undefined): boolean => (a == null ? !(raw ?? '').trim() : Number(raw) === a);
+            if (!same(v.平台成交价, editing.row['平台成交价'])) changes['平台成交价'] = String(v.平台成交价);
+            if (!same(v.平台划线价, editing.row['平台划线价'])) changes['平台划线价'] = v.平台划线价 == null ? '' : String(v.平台划线价);
             if (!Object.keys(changes).length) {
               message.info('没有改动');
               return;
