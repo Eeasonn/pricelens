@@ -15,12 +15,14 @@
 import { dimProduct } from '../../data';
 import { TIER_LABELS, tierBandsOf } from '../../dataModel/aggregate';
 import { currentPricesByGroup, groupKeyOf } from '../../dataModel/tierPrice';
-import type { Industry } from '../../dataModel/types';
-import type { ColumnsGroupBy, MainProduct, ProductSelection } from '../../state/filtersTypes';
+import type { CurrencyMode, Granularity, Industry, Series } from '../../dataModel/types';
+import type { ColumnsGroupBy, ColumnsLayout, ColumnsView, MainProduct, ProductSelection } from '../../state/filtersTypes';
 import { selKey } from '../../state/mainSelection';
-import { brandOfModel } from '../../components/ProductCascader/tree';
+import { brandOfModel, configTextOf, modelNameOf } from '../../components/ProductCascader/tree';
 import { brandLabelOf } from '../../components/BrandMark';
-import { tierLabelShort } from './helpers';
+import { formatPrice } from '../../theme/tokens';
+import { bucketLatestWeekLabel, niceStep, tierLabelShort, type Bucket, type YScale } from './helpers';
+import { seriesKeyMatches, seriesKeyOf } from './tableModel';
 
 export interface ColumnGroup {
   key: string;
@@ -138,4 +140,273 @@ export function columnsOf(
     }));
   if (noPrice.length) out.push({ key: 'tier|none', label: '暂无现价', sels: noPrice });
   return out;
+}
+
+// ============================================================
+// 摆位图纯模型（2026-12-01 Eason「分列 · 按品牌」下的单时点摆位）：
+// 每个品牌小图只看一个时点 = 当前筛选器时间范围的末端桶（endBucketOfRange），
+// 每个产品一个框，框的垂直中心对齐价格刻度；全部小图强制共享同一价格轴。
+// · 缺采不造点：该时点无价 → missing（不进轴域、不进避让），可带「最近有价」灰字；
+// · 轴域 = 全部可见产品该时点价格 min/max 外扩 8%（单值按量级 8%）；
+// · 防重叠：layoutPlacement 一维避让，自下而上放、不足则上推、再整体回压进轴域，
+//   避让后框序 = 价格序（同价按输入序稳定）。
+// 决策记录见 .impeccable/surfaces/placement-view.md。无副作用、无 React。
+// ============================================================
+
+/** 分列实际生效的展示形态：只有「按品牌」认 placement，其余分组恒为趋势 */
+export function effectiveColumnsLayout(c: Pick<ColumnsView, 'groupBy' | 'layout'>): ColumnsLayout {
+  return c.groupBy === 'brand' && c.layout === 'placement' ? 'placement' : 'trend';
+}
+
+/** 摆位图轴域外扩比例（两端各 8%） */
+export const PLACEMENT_DOMAIN_PAD = 0.08;
+/** 摆位图绘图区最小高度（px）与单框估高（两行 + 内边距；折行时由渲染层实测覆盖） */
+export const PLACEMENT_MIN_PLOT_H = 320;
+export const PLACEMENT_BOX_EST_H = 44;
+export const PLACEMENT_BOX_GAP = 6;
+
+/** 摆位框第一行命名（集中一处，分支 1 统一药丸命名合入时只换这里）：
+ *  品牌显示名（mute）+ 标准型号名（ink）+ 配置（非 `—` 时） */
+export function placementLabelOf(sel: { modelId: string; romram: string }): { brand: string; model: string; config: string } {
+  return {
+    brand: brandLabelOf(brandOfModel(sel.modelId)),
+    model: modelNameOf(sel.modelId),
+    config: configTextOf(sel.romram),
+  };
+}
+
+/** 时点 = 筛选器时间范围的末端桶（与 ColumnsView.filterBounds 同一裁定：端点找不到
+ *  时 start 落首桶、end 落末桶，两端颠倒取较晚者）。无桶 = null。 */
+export function endBucketOfRange(buckets: readonly Bucket[], rangeStart: string, rangeEnd: string): string | null {
+  if (!buckets.length) return null;
+  const idx = (id: string, fallback: number): number => {
+    const i = buckets.findIndex((b) => b.id === id);
+    return i >= 0 ? i : fallback;
+  };
+  const s = idx(rangeStart, 0);
+  const e = idx(rangeEnd, buckets.length - 1);
+  return buckets[Math.max(s, e)].id;
+}
+
+/** 时点技术标记：周 = 2026W48；月 = 2026-10；季 = 2026Q4 */
+export function placementBucketLabel(g: Granularity, id: string): string {
+  if (g === 'week') return /^\d{6}$/.test(id) ? `${id.slice(0, 4)}W${id.slice(4)}` : id;
+  if (g === 'month') return /^\d{6}$/.test(id) ? `${id.slice(0, 4)}-${id.slice(4)}` : id;
+  return id;
+}
+
+/** 时点日期（与价格摘要面板头「时点 MM-DD」同一函数：桶内最新一周的周三） */
+export function placementDateOf(g: Granularity, id: string): string | null {
+  return bucketLatestWeekLabel(g, id);
+}
+
+export interface PlacementItem {
+  selKey: string;
+  /** 系列 key（悬停 / 隐藏与图例同空间）；该选择在全集内无任何系列 = null */
+  seriesKey: string | null;
+  brand: string; // 品牌键（brandColorOf / BrandDot 用）
+  isOwn: boolean;
+  label: { brand: string; model: string; config: string };
+  /** 该时点价格（显示币种整数）；missing 时 null */
+  price: number | null;
+  rrp: number | null;
+  /** 相对上一有价桶的变化（小数）；缺上一价 = null */
+  change: number | null;
+  missing: boolean;
+  /** 缺采时的「最近有价」（不参与摆位）：桶 id + 价格；无 = null */
+  lastPriced: { bucketId: string; price: number } | null;
+  /** 价格刻度像素（相对绘图区顶）；missing = null */
+  y: number | null;
+  /** 价格文案（formatPrice，随币种） */
+  yLabel: string;
+}
+
+export interface PlacementPanelModel {
+  key: string;
+  /** 有价产品，按价格降序（同价按输入序） */
+  items: PlacementItem[];
+  /** 该时点无价产品（输入序） */
+  missing: PlacementItem[];
+}
+
+export interface PlacementModel {
+  /** 共享轴域；无任何有价产品 = null */
+  domain: { min: number; max: number } | null;
+  plotHeight: number;
+  panels: PlacementPanelModel[];
+}
+
+export interface PlacementPanelInput {
+  key: string;
+  sels: readonly ProductSelection[];
+  /** 该组全集系列（未切窗口；点下标与桶无关，按 bucketId 取时点） */
+  series: readonly Series[];
+}
+
+/** 共享轴域：min/max 外扩 8%；单值 / 同值按值的 8% 外扩（值为 0 时 ±1） */
+export function placementDomainOf(prices: readonly number[]): { min: number; max: number } | null {
+  if (!prices.length) return null;
+  const lo = Math.min(...prices);
+  const hi = Math.max(...prices);
+  const span = hi - lo;
+  const pad = span > 0 ? span * PLACEMENT_DOMAIN_PAD : Math.max(1, Math.abs(hi) * PLACEMENT_DOMAIN_PAD);
+  return { min: lo - pad, max: hi + pad };
+}
+
+/** 价格 → 绘图区像素（顶 = max，底 = min） */
+export function placementYOf(domain: { min: number; max: number }, plotHeight: number, price: number): number {
+  const span = Math.max(1e-9, domain.max - domain.min);
+  return ((domain.max - price) / span) * plotHeight;
+}
+
+/** 摆位图共享轴 → SplitAxisColumn 可读的单段 YScale（无断轴；步长 = nice(跨度/5)） */
+export function placementScaleOf(domain: { min: number; max: number } | null, plotHeight: number, perUsd = 1): YScale {
+  const d = domain ?? { min: 0, max: 100 };
+  const interval = niceStep((d.max - d.min) / 5);
+  return {
+    min: d.min,
+    max: d.max,
+    interval,
+    intervalUsd: interval / (perUsd > 0 ? perUsd : 1),
+    cells: Math.max(1, Math.round((d.max - d.min) / interval)),
+    plotHeight,
+    segs: [{ min: d.min, max: d.max, pTop: 0, pH: plotHeight }],
+    breaks: [],
+    sliderScale: 1,
+  };
+}
+
+/** 绘图区高：容纳最挤一图的全部框（估高）且不低于最小高 */
+export function placementPlotHeightOf(maxItems: number): number {
+  return Math.max(PLACEMENT_MIN_PLOT_H, maxItems * (PLACEMENT_BOX_EST_H + PLACEMENT_BOX_GAP) + PLACEMENT_BOX_GAP);
+}
+
+/**
+ * 摆位模型（纯函数）：panels × 时点 → 共享轴域 + 每图有价框 / 缺采列。
+ * 价格取 primary 口径（折后价；只勾 RRP 时取 RRP，与 primaryPriceOf 同语义）。
+ */
+export function placementModelOf(
+  panels: readonly PlacementPanelInput[],
+  endBucket: string | null,
+  currency: CurrencyMode,
+  opts: {
+    plotHeight?: number;
+    priceTypes?: { discounted: boolean; rrp: boolean };
+    /** 图例隐藏的系列 key：整条剔除（不进框、不进缺采列、不进轴域） */
+    hidden?: ReadonlySet<string>;
+  } = {},
+): PlacementModel {
+  const useRrp = opts.priceTypes ? !opts.priceTypes.discounted : false;
+  const priceOf = (pt: Series['points'][number] | undefined): number | null => (pt ? (useRrp ? pt.rrp : pt.price) : null);
+  const raw = panels.map((p) => {
+    const items: PlacementItem[] = [];
+    for (const sel of p.sels) {
+      const base = seriesKeyOf(sel);
+      const matched = p.series.filter((s) => seriesKeyMatches(s.key, base));
+      const label = placementLabelOf(sel);
+      const brand = brandOfModel(sel.modelId);
+      if (!matched.length) {
+        items.push({
+          selKey: selKey(sel), seriesKey: null, brand, isOwn: false, label,
+          price: null, rrp: null, change: null, missing: true, lastPriced: null, y: null, yLabel: formatPrice(null, currency),
+        });
+        continue;
+      }
+      for (const s of matched) {
+        if (opts.hidden?.has(s.key)) continue;
+        const idx = endBucket == null ? -1 : s.points.findIndex((pt) => pt.bucketId === endBucket);
+        const pt = idx >= 0 ? s.points[idx] : undefined;
+        const price = priceOf(pt);
+        // 上一有价桶 = 时点之前最近一个有价点（桶 id 字符串序 = 时间序）
+        let prev: { bucketId: string; price: number } | null = null;
+        if (endBucket != null) {
+          for (let i = s.points.length - 1; i >= 0; i--) {
+            if (s.points[i].bucketId >= endBucket) continue;
+            const v = priceOf(s.points[i]);
+            if (v != null) {
+              prev = { bucketId: s.points[i].bucketId, price: v };
+              break;
+            }
+          }
+        }
+        // 同一选择命中多条（融资期数变体）时型号名改用系列全名（去品牌前缀）以资区分
+        const lbl = matched.length > 1
+          ? { ...label, model: s.label.startsWith(`${s.brand} `) ? s.label.slice(s.brand.length + 1) : s.label, config: '' }
+          : label;
+        items.push({
+          selKey: selKey(sel),
+          seriesKey: s.key,
+          brand: s.brand || brand,
+          isOwn: s.isOwn,
+          label: lbl,
+          price,
+          rrp: pt?.rrp ?? null,
+          change: price != null && prev != null && prev.price > 0 ? price / prev.price - 1 : null,
+          missing: price == null,
+          lastPriced: price == null ? prev : null,
+          y: null,
+          yLabel: formatPrice(price, currency),
+        });
+      }
+    }
+    return { key: p.key, items };
+  });
+  const prices = raw.flatMap((p) => p.items.filter((it) => it.price != null).map((it) => it.price!));
+  const domain = placementDomainOf(prices);
+  const maxItems = Math.max(0, ...raw.map((p) => p.items.filter((it) => !it.missing).length));
+  const plotHeight = opts.plotHeight ?? placementPlotHeightOf(maxItems);
+  return {
+    domain,
+    plotHeight,
+    panels: raw.map((p) => {
+      const priced = p.items
+        .map((it, i) => ({ it, i }))
+        .filter(({ it }) => it.price != null)
+        .sort((a, b) => b.it.price! - a.it.price! || a.i - b.i)
+        .map(({ it }) => ({ ...it, y: domain ? placementYOf(domain, plotHeight, it.price!) : null }));
+      return { key: p.key, items: priced, missing: p.items.filter((it) => it.price == null) };
+    }),
+  };
+}
+
+/**
+ * 一维避让（纯函数）：items[i].y = 真实价格像素（相对绘图区顶，越小价越高）；
+ * 返回与输入同序的框中心像素。按 y 自下而上（价低先放）：首框中心 ≤ 底缘可容位置，
+ * 其后每框与下一框中心间距 ≥ (h_i + h_j)/2 + gap，不足就往上推；顶框越出顶缘时
+ * 整体回压（自上而下把顶框压回、逐框下推保距）。空间不足以容纳全部框时以不越顶为先、
+ * 底部可能越出（调用方按估高留足绘图区）。boxHeight 可为单值或逐项数组。
+ */
+export function layoutPlacement(
+  items: readonly { y: number }[],
+  plotHeight: number,
+  boxHeight: number | readonly number[],
+  gap: number,
+): number[] {
+  const n = items.length;
+  if (!n) return [];
+  const h = (i: number): number => (typeof boxHeight === 'number' ? boxHeight : boxHeight[i] ?? 0);
+  // 自下而上 = y 降序；同 y 按输入序（稳定）
+  const order = items.map((it, i) => ({ y: it.y, i })).sort((a, b) => b.y - a.y || a.i - b.i).map((x) => x.i);
+  const c = new Array<number>(n).fill(0);
+  for (let k = 0; k < n; k++) {
+    const i = order[k];
+    const want = Math.min(items[i].y, plotHeight - h(i) / 2);
+    if (k === 0) {
+      c[i] = want;
+      continue;
+    }
+    const j = order[k - 1];
+    c[i] = Math.min(want, c[j] - (h(i) + h(j)) / 2 - gap);
+  }
+  // 回压：顶框（order 末）越顶 → 压回，自上而下逐框保距下推
+  const top = order[n - 1];
+  if (c[top] < h(top) / 2) {
+    c[top] = h(top) / 2;
+    for (let k = n - 2; k >= 0; k--) {
+      const i = order[k];
+      const above = order[k + 1];
+      c[i] = Math.max(c[i], c[above] + (h(i) + h(above)) / 2 + gap);
+    }
+  }
+  return c;
 }
