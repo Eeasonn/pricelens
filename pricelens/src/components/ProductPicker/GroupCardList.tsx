@@ -28,8 +28,6 @@ import { MainsUndoBar } from './mainsUndo';
 import { columnsOf } from '../../chart/PriceTrend/columnsModel';
 import type { DisplayBasis } from './DisplayBasisSwitch';
 
-type ColumnsGroupBy = Exclude<DisplayBasis, 'compare'>;
-
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 export const GROUP_PAGE_SIZE = 3;
 /** 阻止冒泡到组卡（卡空白处点击 = 进入按档位） */
@@ -176,17 +174,17 @@ export function cardTitle(card: MainProduct): string {
 }
 
 export interface CardRow { sel: ProductSelection; card: MainProduct; isMain: boolean }
-export interface ListCard { key: string; /** 卡左上角的标（产品组 = 序号 1 / 2 / 3；分卡模式 = 分组名） */ title: string; /** 无障碍名（产品组 = 主品名） */ ariaLabel: string; kind: DisplayBasis; card: MainProduct | null; brand?: string; rows: CardRow[] }
+export interface ListCard { key: string; /** 卡左上角的标（产品组 / 合并 = 序号 1 / 2 / 3；品牌 = 品牌名） */ title: string; /** 无障碍名（产品组 = 主品名） */ ariaLabel: string; /** 卡的形态：产品组卡（合并档也是它）/ 品牌卡 */ kind: 'compare' | 'brand'; card: MainProduct | null; brand?: string; rows: CardRow[] }
 
-/** 列表卡片（纯函数）：产品组 = 每组一张卡（组名 = 主品名）；品牌 / 系列 / 档位 = 按分列图同一依据
- *  （columnsOf）重排成小卡片、左上角写分组名——行 = 该分组下的在册产品，记着它所属的产品组（点行进该组编辑、
+/** 列表卡片（纯函数）：产品组 / 合并 = 每组一张卡（组名 = 主品名）；品牌 = 按分列图同一依据
+ *  （columnsOf）重排成小卡片、左上角写品牌名——行 = 该品牌下的在册产品，记着它所属的产品组（点行进该组编辑、
  *  × 从该组移除；同款只在它当主品的那组，否则首次出现的那组） */
 export function listCardsOf(
   mains: readonly MainProduct[],
   basis: DisplayBasis,
   ctx: { industry: Industry; countryCode: string; brandOrder: readonly string[] },
 ): ListCard[] {
-  if (basis === 'compare') {
+  if (basis !== 'brand') {
     // Eason 2026-12-02：卡左上角不写产品名（和标题行重复），改成序号 1 / 2 / 3
     return mains.map((card, index) => ({
       key: card.id,
@@ -205,11 +203,11 @@ export function listCardsOf(
     const holder = mains.find((m) => m.compares.some((c) => selKey(c) === k)) ?? mains[0];
     return { sel, card: holder, isMain: false };
   };
-  return columnsOf(mains, basis as ColumnsGroupBy, ctx).map((g) => ({
+  return columnsOf(mains, ctx).map((g) => ({
     key: g.key,
     title: g.label,
     ariaLabel: g.label,
-    kind: basis,
+    kind: 'brand',
     card: null,
     brand: g.brand,
     rows: g.sels.map(ownerOf),
@@ -217,7 +215,7 @@ export function listCardsOf(
 }
 
 /** 翻页器单位 */
-export const cardUnitOf = (basis: DisplayBasis): string => (basis === 'compare' ? '组' : basis === 'brand' ? '品牌' : basis === 'series' ? '系列' : '档位');
+export const cardUnitOf = (basis: DisplayBasis): string => (basis === 'brand' ? '品牌' : '组');
 
 const ADD_MAIN: CSSProperties = { height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvasSoft2, color: color.body, font: 'inherit', fontSize: 12, fontWeight: 500, cursor: 'pointer' };
 /** 多选入口：一个小框只写「多选」（Eason 2026-12-01 深夜第四轮：主推单选模式） */

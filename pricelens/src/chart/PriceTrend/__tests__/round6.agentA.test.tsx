@@ -317,21 +317,23 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
     harness.chartProps = [];
   });
 
-  it('可见列 ≥ 2：每列钉列顶带（tipBand top，行数 ≥ 1）；价差基准默认 = 该列第一个产品', async () => {
-    render(<SlotUiProvider><ColumnsView groups={groups} groupBy="brand" onSeriesWindow={() => {}} /></SlotUiProvider>);
+  it('可见列 ≥ 2：每列钉列顶带（tipBand top，行数 ≥ 1）；图上不出价差列（2026-12-02 品牌显示下删除），明细每列默认基准 = 该列第一个产品（E2）', async () => {
+    const tableGroups: { key: string; mainKey: string | null }[] = [];
+    render(<SlotUiProvider><ColumnsView groups={groups} onSeriesWindow={(g) => { tableGroups.length = 0; tableGroups.push(...g.map((x) => ({ key: x.id, mainKey: x.mainKey }))); }} /></SlotUiProvider>);
     await waitFor(() => expect(harness.chartProps.length).toBeGreaterThan(0));
     const bandProps = harness.chartProps.filter((p) => p.tipBand === 'top');
     expect(bandProps.length).toBeGreaterThanOrEqual(2);
     for (const p of bandProps) expect(p.tipBandRows as number).toBeGreaterThanOrEqual(1);
-    // E2：每列默认基准 = 该列（可见）第一个产品
-    const huawei = bandProps.find((p) => (p.series as Series[]).some((s) => s.key === 'm-huawei-a__12GB+256GB'));
-    const apple = bandProps.find((p) => (p.series as Series[]).some((s) => s.key === 'm-apple-b__12GB+256GB'));
-    expect(huawei?.tipDiffBaseKey).toBe('m-huawei-a__12GB+256GB');
-    expect(apple?.tipDiffBaseKey).toBe('m-apple-b__12GB+256GB');
+    // 品牌显示下图上只有价格：不传价差基准 → 卡片不出价差列、没有基准线量尺
+    expect(bandProps.every((p) => p.tipDiffBaseKey == null && p.rulerKey == null && p.rangeMode == null)).toBe(true);
+    // E2：明细每列默认基准 = 该列（可见）第一个产品
+    await waitFor(() => expect(tableGroups.length).toBe(2));
+    expect(tableGroups.find((g) => g.key === 'columns-brand|HUAWEI')?.mainKey).toBe('m-huawei-a__12GB+256GB');
+    expect(tableGroups.find((g) => g.key === 'columns-brand|APPLE')?.mainKey).toBe('m-apple-b__12GB+256GB');
   });
 
   it('隐藏到只剩 1 列：该列改为图内跟随鼠标浮卡（tipBand 撤销）；出「显示全部」；最后一张隐藏按钮禁用', async () => {
-    render(<SlotUiProvider><ColumnsView groups={groups} groupBy="brand" /></SlotUiProvider>);
+    render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
     fireEvent.click(screen.getByTestId('column-hide-brand|HUAWEI'));
     await waitFor(() => {
@@ -345,7 +347,7 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
   });
 
   it('「‹ ›」换位：列卡顺序随点击对调', async () => {
-    const { container } = render(<SlotUiProvider><ColumnsView groups={groups} groupBy="brand" /></SlotUiProvider>);
+    const { container } = render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
     const orderOf = (): (string | null)[] =>
       Array.from(container.querySelectorAll('[data-testid^="column-move-prev-"]')).map((el) => el.getAttribute('data-testid'));

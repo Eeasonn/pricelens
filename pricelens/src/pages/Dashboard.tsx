@@ -15,17 +15,17 @@ import { useSlotUi } from '../components/ProductPicker/slotUi';
 export default function Dashboard() {
   const { state, actions } = useFilters();
   const { mergeView } = useSlotUi();
+  // 分列视图（显示 = 品牌）：合并开着时图是一张合并图，走 PriceTrend（旧会话可能存着 columns + 合并）
   const columnsMode = state.viewMode === 'columns' && !mergeView;
-  const horizontalSlots = !mergeView && ((state.viewMode === 'compare' && state.mains.length >= 2) || (columnsMode && state.columns.groupBy === 'brand'));
-  // 分列视图的列组（columnsOf：选择 = mains 在册选择全集，分组 = 品牌/系列/档位；
-  // 品牌序 = 产品树序）
+  const horizontalSlots = !mergeView && ((state.viewMode === 'compare' && state.mains.length >= 2) || columnsMode);
+  // 分列视图的列组（columnsOf：选择 = mains 在册选择全集，按品牌分组；品牌序 = 产品树序）
   const brandOrder = useMemo(
     () => buildProductTree(state.industry, state.countryCode).map((b) => b.key),
     [state.industry, state.countryCode],
   );
   const columnGroups = useMemo(
-    () => (columnsMode ? columnsOf(state.mains, state.columns.groupBy, { industry: state.industry, countryCode: state.countryCode, brandOrder }) : []),
-    [columnsMode, state.mains, state.columns.groupBy, state.industry, state.countryCode, brandOrder],
+    () => (columnsMode ? columnsOf(state.mains, { countryCode: state.countryCode, brandOrder }) : []),
+    [columnsMode, state.mains, state.countryCode, brandOrder],
   );
   // 图上可见窗口的同源快照（图下宽表据此取数）
   const [trendWindow, setTrendWindow] = useState<{ groups: TableGroup[]; buckets: DetailBucket[] }>({ groups: [], buckets: [] });
@@ -55,7 +55,6 @@ export default function Dashboard() {
               {columnsMode ? (
                 <ColumnsView
                   groups={columnGroups}
-                  groupBy={state.columns.groupBy}
                   onSeriesWindow={(groups, buckets) => setTrendWindow({ groups, buckets })}
                 />
               ) : (

@@ -148,10 +148,9 @@ describe('layoutPlacement（一维避让）', () => {
 });
 
 describe('effectiveColumnsLayout', () => {
-  it('只有按品牌认 placement；缺省 / 其他分组 = trend', () => {
-    expect(effectiveColumnsLayout({ groupBy: 'brand', layout: 'placement' })).toBe('placement');
-    expect(effectiveColumnsLayout({ groupBy: 'brand' })).toBe('trend');
-    expect(effectiveColumnsLayout({ groupBy: 'series', layout: 'placement' })).toBe('trend');
-    expect(effectiveColumnsLayout({ groupBy: 'tier', layout: 'placement' })).toBe('trend');
+  it('选了摆位 = placement；缺省 / 趋势 = trend', () => {
+    expect(effectiveColumnsLayout({ layout: 'placement' })).toBe('placement');
+    expect(effectiveColumnsLayout({})).toBe('trend');
+    expect(effectiveColumnsLayout({ layout: 'trend' })).toBe('trend');
   });
 });

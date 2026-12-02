@@ -56,7 +56,7 @@ export const defaultFilters: FiltersState = {
   industry: 'phone',
   mains: [],
   viewMode: 'compare', // 视图默认 = 对标；选择草稿恒为 mains，视图只决定怎么摆
-  columns: { groupBy: 'brand', sharedY: true, baselineKey: null }, // 分列：默认按品牌、Y 轴共享、无默认基准
+  columns: { groupBy: 'brand', baselineKey: null }, // 分列：按品牌、Y 轴恒共享、无默认基准
   platform: DEFAULT_PLATFORM_SELECTION, // null = 该国默认电渠
   granularity: 'week', // 第四十二轮：默认周（迪总「时间默认取周」）
   adaptive: true, // 2026-11-13 时间筛选单值化：true = 默认近段窗口（周12/月6/季4）跟产品；手动改时间置 false 固定。「自动时间」按钮已退役，字段仅作状态壳（旧持久化/Agent 补丁兼容）
@@ -209,16 +209,25 @@ function isLegacyPanorama(value: unknown): value is LegacyPanorama {
   return value.brands.every((b) => isRecord(b) && typeof b.brand === 'string' && Array.isArray(b.sels) && b.sels.every(isProductSelectionLike));
 }
 
-/** 分列视图设置的形状校验（坏形状跳过字段，不作废整包） */
+/** 分列视图设置的形状校验（坏形状跳过字段，不作废整包）。
+ *  2026-12-02 系列 / 档位分组退役：旧载荷的 groupBy = series / tier 仍是合法形状（读入后归一为品牌，
+ *  见 normalizeColumnsView），旧字段 sharedY 不校验不读。 */
 export function isColumnsView(value: unknown): value is ColumnsView {
   if (!isRecord(value)) return false;
   if (value.groupBy !== undefined && value.groupBy !== 'brand' && value.groupBy !== 'series' && value.groupBy !== 'tier') return false;
-  if (value.sharedY !== undefined && typeof value.sharedY !== 'boolean') return false;
   if (value.baselineKey !== undefined && value.baselineKey !== null && typeof value.baselineKey !== 'string') return false;
   if (value.baselineByGroup !== undefined && (!isRecord(value.baselineByGroup) || !Object.values(value.baselineByGroup).every((v) => v === null || typeof v === 'string'))) return false;
   // 2026-12-01 摆位图：layout 可缺省（旧载荷 = 趋势）；非法值作废 columns 字段
   if (value.layout !== undefined && value.layout !== 'trend' && value.layout !== 'placement') return false;
   return true;
+}
+
+/** 持久化 / 旧链接里的分列设置 → 当前形状：分组依据归一为品牌，退役字段（sharedY）不进状态 */
+export function normalizeColumnsView(value: ColumnsView): ColumnsView {
+  const out: ColumnsView = { groupBy: 'brand', baselineKey: value.baselineKey ?? null };
+  if (value.baselineByGroup) out.baselineByGroup = value.baselineByGroup;
+  if (value.layout) out.layout = value.layout;
+  return out;
 }
 
 /**
@@ -290,7 +299,8 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
         // 缺失的可选字段（R7-M1 platformScopeNotice 未写入时）不落显式 undefined，
         // 避免 spread 覆盖默认值
         const value = (parsed as UnknownRecord)[key];
-        if (value !== undefined) (rest as UnknownRecord)[key] = value;
+        // 2026-12-02：分列设置读入即归一（旧 series / tier → 品牌，退役的 sharedY 不进状态）
+        if (value !== undefined) (rest as UnknownRecord)[key] = key === 'columns' ? normalizeColumnsView(value as ColumnsView) : value;
       }
     }
     // 旧分析结构载荷（2026-11-27 一轮）：analysisMode / panorama 只作迁移输入带出，
@@ -606,7 +616,7 @@ function sanitizeBaseline(s: FiltersState): FiltersState {
  *   mains 空 → 全景选择折成一张卡（主品 = 首个我司品牌选择、其余 = 对比、来源
  *   manual、auto:false；无我司选择 = 无主的空对）；
  *   mains 非空 → mains 为准（全景选择是同一批产品的另一种摆法，不重复并入）。
- *   两路都 viewMode = 'columns'、groupBy = brand，沿用 sharedY / baselineKey
+ *   两路都 viewMode = 'columns'、groupBy = brand，沿用 baselineKey
  *   （基准不在迁移后选择中由随后的 mains 收口清空）。
  * - analysisMode === 'compare' / 缺省 → 视图字段原样（新载荷已带则尊重）。
  * 迁移后 legacyAnalysisMode / legacyPanorama 不再存在。
@@ -617,7 +627,6 @@ function migrateLegacyView(base: FiltersState, legacy: { mode?: 'compare' | 'pan
   const sels = pano ? pano.brands.flatMap((b) => b.sels) : [];
   const columns: ColumnsView = {
     groupBy: 'brand',
-    sharedY: pano?.sharedY !== false,
     baselineKey: pano?.baselineKey ?? null,
   };
   let mains = base.mains;
@@ -709,8 +718,8 @@ function applyUrlOverrides(base: FiltersState): FiltersState {
   // 先把数据层缺省国家切到链接指定国家（后续矩阵查询按它取分国对标）
   syncScopeRegistries(url.filters.countryCode ?? base.countryCode);
   // 2026-11-29 审计修复 P2-2：view= 入链只带分列依据（url.filters.columns 是部分补丁），
-  // sharedY / baselineKey 不入链、沿用持久化——不能随 url.filters 整包 spread 覆盖
-  //（分列 / 代际视图地址栏恒带 view=，此前一见就重置成「共享 Y 轴 + 无基准」）。
+  // baselineKey / layout 不入链、沿用持久化——不能随 url.filters 整包 spread 覆盖
+  //（分列视图地址栏恒带 view=，此前一见就重置成「无基准 + 趋势」）。
   // 基准是否仍指向在册产品，交给随后的 applyScopeDefaults → sanitizeBaseline 收口。
   const { columns: urlColumns, ...urlRest } = url.filters;
   if (url.filters.mains?.length) {
@@ -823,9 +832,9 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       // 2026-11-27 二轮「视图：对标 / 分列」：视图与分列依据入链——view 缺省不写
       //（= 对标），by 缺省不写（= 品牌），链接保持干净
       view: state.viewMode === 'compare' ? null : state.viewMode,
-      by: state.viewMode !== 'compare' && state.columns.groupBy !== 'brand' ? state.columns.groupBy : null,
-      // 2026-12-01 摆位图：分列·按品牌且选「摆位」才写 lay=placement（缺省 = 趋势，不写键）
-      lay: state.viewMode === 'columns' && state.columns.groupBy === 'brand' && state.columns.layout === 'placement' ? 'placement' : null,
+      by: null, // 分列依据键已退役（只剩品牌）：恒清旧地址栏里的 by=series / tier
+      // 2026-12-01 摆位图：分列且选「摆位」才写 lay=placement（缺省 = 趋势，不写键）
+      lay: state.viewMode === 'columns' && state.columns.layout === 'placement' ? 'placement' : null,
     });
   }, [
     state.countryCode,
@@ -967,7 +976,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       setViewMode: (mode) =>
         setState((s) => (s.viewMode === mode ? s : { ...s, viewMode: mode })),
 
-      /** 分列视图设置（分组依据 / Y 轴共享 / 临时基准，部分补丁）。显式写
+      /** 分列视图设置（展示形态 / 临时基准，部分补丁）。显式写
        *  baselineKey 时同样收口——基准须指向在册选择，否则不落 */
       setColumns: (patch) =>
         setState((s) => {

@@ -243,11 +243,11 @@ describe('range / priceTypes / agg url params', () => {
 });
 
 describe('view / by url params（2026-11-27 二轮「视图：对标 / 分列」）', () => {
-  it('view=columns → 分列视图；by=series/tier 读入、缺省落品牌；缺省 view 不写键', () => {
+  it('view=columns → 分列视图；分列只剩品牌：旧链接 by=series/tier/bogus 一律落品牌；缺省 view 不写键', () => {
     const cols = withWindowSearch('?view=columns&by=tier', () => readUrlOverrides());
     expect(cols.filters.viewMode).toBe('columns');
-    expect(cols.filters.columns?.groupBy).toBe('tier');
-    expect(withWindowSearch('?view=columns&by=series', () => readUrlOverrides()).filters.columns?.groupBy).toBe('series');
+    expect(cols.filters.columns?.groupBy).toBe('brand');
+    expect(withWindowSearch('?view=columns&by=series', () => readUrlOverrides()).filters.columns?.groupBy).toBe('brand');
     expect(withWindowSearch('?view=columns', () => readUrlOverrides()).filters.columns?.groupBy).toBe('brand');
     expect(withWindowSearch('?view=columns&by=bogus', () => readUrlOverrides()).filters.columns?.groupBy).toBe('brand');
     const cmp = withWindowSearch('?c=RU', () => readUrlOverrides());
@@ -256,18 +256,18 @@ describe('view / by url params（2026-11-27 二轮「视图：对标 / 分列」
   });
 
   // 2026-11-29 审计修复 P2-2：分列视图地址栏恒带 view=，读侧此前一见就整包重建成
-  // 「共享 Y 轴 + 无基准」。现 view= 只声明分列依据——sharedY / baselineKey 不入链。
+  // 「无基准」。现 view= 只声明分列依据——baselineKey / layout 不入链。
   // 代际视图退役后（Kimi 前端迭代并入）：view=lineage 老链接静默回落，不再解析 viewMode / columns。
-  it('view=columns 的 columns 覆写只带 groupBy，不带 sharedY / baselineKey；view=lineage 老链接静默忽略', () => {
+  it('view=columns 的 columns 覆写只带 groupBy，不带 baselineKey；view=lineage 老链接静默忽略', () => {
     expect(withWindowSearch('?view=columns', () => readUrlOverrides()).filters.columns).toEqual({ groupBy: 'brand' });
     const legacy = withWindowSearch('?view=lineage&by=tier', () => readUrlOverrides());
     expect(legacy.filters.viewMode).toBeUndefined();
     expect(legacy.filters.columns).toBeUndefined();
   });
 
-  it('2026-12-01 摆位图：lay=placement 只在按品牌时读入；缺键 / 非品牌分组不覆写 layout', () => {
+  it('2026-12-01 摆位图：lay=placement 带 key 才读入；缺键 / 坏值不覆写 layout', () => {
     expect(withWindowSearch('?view=columns&lay=placement', () => readUrlOverrides()).filters.columns).toEqual({ groupBy: 'brand', layout: 'placement' });
-    expect(withWindowSearch('?view=columns&by=series&lay=placement', () => readUrlOverrides()).filters.columns).toEqual({ groupBy: 'series' });
+    expect(withWindowSearch('?view=columns&by=series&lay=placement', () => readUrlOverrides()).filters.columns).toEqual({ groupBy: 'brand', layout: 'placement' });
     expect(withWindowSearch('?view=columns&lay=bogus', () => readUrlOverrides()).filters.columns).toEqual({ groupBy: 'brand' });
     expect(withWindowSearch('?lay=placement', () => readUrlOverrides()).filters.columns).toBeUndefined();
   });

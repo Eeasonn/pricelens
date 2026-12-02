@@ -90,7 +90,7 @@ describe('旧品牌全景载荷迁移（mains 空 → 折一张卡）', () => {
     const state = renderFilters();
     expect(state.viewMode).toBe('columns');
     expect(state.columns.groupBy).toBe('brand');
-    expect(state.columns.sharedY).toBe(false); // 沿用旧全景的 Y 轴设置
+    expect('sharedY' in state.columns).toBe(false); // 旧全景的 Y 轴设置随「共享 / 独立」开关退役（按品牌恒共享）
     // 折出恰好一张卡：主品 = 我司选择（nova 14），对比 = 其余去重
     expect(state.mains).toHaveLength(1);
     const card = state.mains[0];
@@ -146,20 +146,21 @@ describe('无迁移语义的路径', () => {
     writeLegacyPayload({ analysisMode: 'compare' });
     const state = renderFilters();
     expect(state.viewMode).toBe('compare');
-    expect(state.columns).toEqual({ groupBy: 'brand', sharedY: true, baselineKey: null });
+    expect(state.columns).toEqual({ groupBy: 'brand', baselineKey: null });
     expect('analysisMode' in state).toBe(false);
     expect('panorama' in state).toBe(false);
   });
 
-  it('新载荷已带 viewMode / columns 且无旧字段 → 原样恢复', () => {
+  it('新载荷已带 viewMode / columns 且无旧字段 → 视图恢复；旧载荷的系列 / 档位分组归一为品牌，退役的 sharedY 不进状态', () => {
+    // 2026-12-02 系列 / 档位分组退役：读入不报错、不丢其它设置（基准 / 形态保留）
     writeLegacyPayload({
       viewMode: 'columns',
-      columns: { groupBy: 'tier', sharedY: false, baselineKey: null },
+      columns: { groupBy: 'tier', sharedY: false, baselineKey: null, layout: 'placement' },
     });
     const state = renderFilters();
     expect(state.viewMode).toBe('columns');
-    expect(state.columns.groupBy).toBe('tier');
-    expect(state.columns.sharedY).toBe(false);
+    expect(state.columns).toEqual({ groupBy: 'brand', baselineKey: null, layout: 'placement' });
+    expect('sharedY' in state.columns).toBe(false);
   });
 
   it('无持久化载荷 → 默认对标视图', () => {

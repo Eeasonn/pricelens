@@ -202,4 +202,18 @@ describe('currentPricesByGroup（批量：一遍扫描，逐组与 currentTierOf
     }
   });
 
+  // 键归一回归（2026-11-28；原在 columnsModel.test.ts，随「按档位分列」退役挪到这里）：
+  // currentPricesByGroup 的 Map 键与查询侧共用 groupKeyOf（romram 空白剥离）——带空格
+  // romram（`8+256GB` / `128GB`）不再全 miss。2026-12-01 数据重构后配置值不带空格，
+  // 选择键仍可能带空格（旧链接 / 手输），用真实型号 + 人为插入空格钉住归一
+  it('groupKeyOf 与批量 Map 键同归一：带空格 romram 命中、有档位', () => {
+    const row = dimProduct.find((p) => p.industry === 'phone' && p.countries.includes('RU') && /^\d+\+\d+GB$/.test(p.romram))!;
+    const spaced = row.romram.replace(/GB$/, ' GB');
+    const byGroup = currentPricesByGroup('phone', 'RU');
+    const key = groupKeyOf(row.model_id, spaced);
+    expect(key).not.toContain(' '); // 空白剥离
+    expect(byGroup.has(key)).toBe(true);
+    expect(byGroup.get(key)!.tier).not.toBeNull();
+  });
+
 });

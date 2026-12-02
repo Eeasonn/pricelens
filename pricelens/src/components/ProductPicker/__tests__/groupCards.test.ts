@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-// 选品浮窗列表卡片（listCardsOf）：产品组 = 每组一卡（组名 = 主品名）；品牌 / 系列 / 档位 = 分列图同一依据（columnsOf）
-// 重排成小卡片、左上角写分组名（Eason 2026-12-01 深夜第四轮：「上面切换显示的时候，底下的分组也应该要适当变化……跟底下的图表要直接一致」）
+// 选品浮窗列表卡片（listCardsOf）：产品组 / 合并 = 每组一卡（组名 = 主品名）；品牌 = 分列图同一依据（columnsOf）
+// 重排成小卡片、左上角写品牌名（Eason 2026-12-01 深夜第四轮：「上面切换显示的时候，底下的分组也应该要适当变化……跟底下的图表要直接一致」）
+// 2026-12-02 Eason：系列 / 档位两档在整个系统中删除；「合并」并入「显示」档（列表同产品组卡）
 import { describe, expect, it } from 'vitest';
 import { listCardsOf, cardUnitOf } from '../GroupCardList';
 import { columnsOf } from '../../../chart/PriceTrend/columnsModel';
@@ -9,7 +10,7 @@ import { selKey } from '../../../state/mainSelection';
 
 const sel = (modelId: string, romram: string): ProductSelection => ({ modelId, romram, skuIds: [] });
 const card = (id: string, main: ProductSelection, compares: ProductSelection[]): MainProduct => ({ id, main, compares });
-// 用 RU × 手机真实产品树里的型号（品牌 / 系列取自数据），不自造规则
+// 用 RU × 手机真实产品树里的型号（品牌取自数据），不自造规则
 import { brandOfModel, buildProductTree, modelNameOf } from '../../ProductCascader/tree';
 
 const tree = buildProductTree('phone', 'RU');
@@ -34,6 +35,16 @@ describe('listCardsOf', () => {
     expect(cardUnitOf('compare')).toBe('组');
   });
 
+  it('合并：列表与产品组同一套卡（合并只是图合成一张，选品列表不变）', () => {
+    const a = modelOf(0, 0);
+    const b = modelOf(1, 0);
+    const mains = [card('g1', sel(a.modelId, a.romram), [sel(b.modelId, b.romram)]), card('g2', sel(b.modelId, b.romram), [])];
+    const ctx = { industry: 'phone' as const, countryCode: 'RU', brandOrder: tree.map((b) => b.key) };
+    const merged = listCardsOf(mains, 'merge', ctx);
+    expect(merged.map((c) => [c.key, c.title, c.kind])).toEqual(listCardsOf(mains, 'compare', ctx).map((c) => [c.key, c.title, c.kind]));
+    expect(cardUnitOf('merge')).toBe('组');
+  });
+
   it('品牌：卡片 = 分列图的品牌列（同序同名），行 = 该品牌在册产品，记着所属产品组（当主品的组优先）', () => {
     const own = modelOf(0, 0);
     const other = modelOf(1, 0);
@@ -42,10 +53,10 @@ describe('listCardsOf', () => {
     const brandOrder = tree.map((b) => b.key);
     const ctx = { industry: 'phone' as const, countryCode: 'RU', brandOrder };
     const cards = listCardsOf(mains, 'brand', ctx);
-    const cols = columnsOf(mains, 'brand', ctx);
+    const cols = columnsOf(mains, ctx);
     expect(cards.map((c) => c.key)).toEqual(cols.map((c) => c.key));
     expect(cards.map((c) => c.title)).toEqual(cols.map((c) => c.label));
-    expect(cards.every((c) => c.card === null)).toBe(true);
+    expect(cards.every((c) => c.card === null && c.kind === 'brand')).toBe(true);
     // 第二组的主品（other）在第一组里是竞品：它在品牌卡里的那一行归属 = 它当主品的那组
     const otherCard = cards.find((c) => c.rows.some((r) => selKey(r.sel) === selKey(sel(other.modelId, other.romram))))!;
     const otherRow = otherCard.rows.find((r) => selKey(r.sel) === selKey(sel(other.modelId, other.romram)))!;
@@ -56,19 +67,5 @@ describe('listCardsOf', () => {
     expect(new Set(keys).size).toBe(keys.length);
     expect(cardUnitOf('brand')).toBe('品牌');
     expect(brandOfModel(otherRow.sel.modelId)).toBe(brandOfModel(other.modelId));
-  });
-
-  it('系列 / 档位：同样按 columnsOf 的分组重排，组名随依据', () => {
-    const own = modelOf(0, 0);
-    const other = modelOf(1, 0);
-    const mains = [card('g1', sel(own.modelId, own.romram), [sel(other.modelId, other.romram)])];
-    const ctx = { industry: 'phone' as const, countryCode: 'RU', brandOrder: tree.map((b) => b.key) };
-    for (const basis of ['series', 'tier'] as const) {
-      const cards = listCardsOf(mains, basis, ctx);
-      expect(cards.map((c) => c.key)).toEqual(columnsOf(mains, basis, ctx).map((c) => c.key));
-      expect(cards.every((c) => c.kind === basis && c.rows.length > 0)).toBe(true);
-    }
-    expect(cardUnitOf('series')).toBe('系列');
-    expect(cardUnitOf('tier')).toBe('档位');
   });
 });

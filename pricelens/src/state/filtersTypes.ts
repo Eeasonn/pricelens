@@ -46,32 +46,29 @@ export interface MainProduct {
 
 /** 视图（2026-11-27 二轮「视图：对标 / 分列」，品牌全景结构退场）：
  *  选择与摆放是两个独立维度——选择草稿恒为 mains（选择方式：按产品 / 按档位），
- *  视图只决定怎么摆。compare = 对标（分图/合并照旧）；columns = 分列（多产品分列图，
- *  分组 = 品牌 / 系列 / 档位）。 */
+ *  视图只决定怎么摆。compare = 对标（分图 / 合并照旧，合并与否看会话态 mergeView）；
+ *  columns = 分列（按品牌）。 */
 export type ViewMode = 'compare' | 'columns';
 
-/** 分列视图的分组依据：brand = 品牌；series = 系列（按选择产品树的系列节点）；
- *  tier = 档位（现价落档，tierPrice 口径；无现价归「暂无现价」末组） */
-export type ColumnsGroupBy = 'brand' | 'series' | 'tier';
+/** 分列视图的分组依据。2026-12-02 Eason：「by 系列 / by 档位模式在整个系统中删除」——
+ *  只剩品牌。字段保留是为了持久化 / 链接形状稳定（旧载荷的 series / tier 读入即归一为品牌）。 */
+export type ColumnsGroupBy = 'brand';
 
-/** 分列视图设置：分组依据 + Y 轴共享 + 用户显式选的临时价差基准。
- *  无默认基准——基准只能由用户显式选；基准产品离开 mains 即清空（随 mains 收口）。 */
+/** 分列视图设置：分组依据 + 价差基准。Y 轴恒共享（各列图并集算一次受控传入；
+ *  原「共享 / 独立」开关只服务系列 / 档位分组，随之退役）。 */
 export interface ColumnsView {
   groupBy: ColumnsGroupBy;
-  /** true（默认）= 各列图共享同一 Y 轴；false = 各图独立自适应 */
-  sharedY: boolean;
   /** 用户显式选的临时价差基准（selKey：`modelId|配置去空格`）；null = 无基准 */
   baselineKey: string | null;
   /** 每一列（列组 key）自己的价差基准（系列 key；2026-12-02 Eason：分列价格明细每个页签都能切不同的基准）。
    *  没有记录的列回落到 baselineKey；记录为 null 的列 = 无基准。读取时系列不在该列就当 null（不自愈写入） */
   baselineByGroup?: Record<string, string | null>;
-  /** 分列·按品牌的展示形态（2026-12-01）：trend = 趋势（默认）；placement = 单时点摆位图。
-   *  缺省（旧持久化 / 链接未带 lay=）= trend；只在 groupBy='brand' 时生效，切走分组依据
-   *  时保留取值、切回品牌后恢复。 */
+  /** 分列的展示形态（2026-12-01）：trend = 趋势（默认）；placement = 单时点摆位图。
+   *  缺省（旧持久化 / 链接未带 lay=）= trend。 */
   layout?: ColumnsLayout;
 }
 
-/** 分列·按品牌的展示形态：趋势 / 摆位 */
+/** 分列的展示形态：趋势 / 摆位 */
 export type ColumnsLayout = 'trend' | 'placement';
 
 export interface PlatformSelection {

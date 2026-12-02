@@ -65,10 +65,9 @@ export default function PlacementPanel(props: {
   /** 实测框高后本图所需绘图区高（> plotHeight 时由父层统一加高，保持共享轴一致） */
   onNeedHeight?: (key: string, h: number) => void;
   failed?: boolean;
-  /** 第六轮 E11「按最近有价显示」：该时点无价的产品按最近有价周价格摆位（空心点 / 虚线） */
+  /** 第六轮 E11「按最近有价显示」：该时点无价的产品按最近有价周价格摆位（空心点 / 虚线）。
+   *  开关在工具行时点旁（ColumnsView 一枚按钮管全部小图），本组件只读 */
   lastPricedOn?: boolean;
-  /** 开关提交（ColumnsView 会话态） */
-  onToggleLastPriced?: (v: boolean) => void;
 }) {
   const { panel, plotHeight, plotTop, granularity, currency } = props;
   const items = useMemo(
@@ -193,8 +192,8 @@ export default function PlacementPanel(props: {
             >
               <span data-testid="placement-line1" style={{ ...textBase, fontSize: fontSize.caption, lineHeight: '16px' }}>
                 {/* 第六轮 E11：摆位模式的行 / 卡片不再显示品牌词（品牌块标题保留）——
-                    行1 = 型号 + 配置 */}
-                <span style={{ color: color.ink, fontWeight: own ? 600 : 500 }}>{it.label.model}</span>
+                    行1 = 型号 + 配置。2026-12-02 Eason：这个界面所有品牌的产品都加粗（原来只有我司 600） */}
+                <span style={{ color: color.ink, fontWeight: 600 }}>{it.label.model}</span>
                 {it.label.config ? <span style={{ color: color.body }}>{` ${it.label.config}`}</span> : null}
               </span>
               <span data-testid="placement-line2" className="tnum" style={{ ...textBase, fontSize: 13, lineHeight: '18px', fontWeight: 600, color: color.ink, fontVariantNumeric: 'tabular-nums' }}>
@@ -215,38 +214,12 @@ export default function PlacementPanel(props: {
           </div>
         )}
       </div>
-      {/* 该时点无价：单列在小图底部，不进轴、不造点。第六轮 E11：区块可点击切换
-          「按最近有价显示」——开启后这些产品按各自最近有价周的价格摆到图上（空心点 /
-          虚线、旁注周次），区块折叠为一枚可关闭的小开关 */}
-      {panel.missing.length > 0 && !props.lastPricedOn && (
+      {/* 该时点无价：单列在小图底部，不进轴、不造点。「按最近有价显示」的开关在工具行时点旁
+          （2026-12-02 Eason：从每张小图底部挪到上面、一个按钮管全部）；开启后有最近有价的
+          缺采产品摆到图上、从本清单退出，之前也从没有过价的仍留在清单里（不会凭空消失） */}
+      {panel.missing.length > 0 && (
         <div data-testid="placement-missing" style={{ borderTop: `1px solid ${color.hairline}`, margin: `0 4px`, padding: `${space.sm - 2}px 0 ${space.sm}px`, display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontSize: fontSize.caption, lineHeight: '16px', fontWeight: 600, color: color.body }}>该时点无价</span>
-            {props.onToggleLastPriced && (
-              <button
-                type="button"
-                data-testid="placement-lastpriced-toggle"
-                onClick={() => props.onToggleLastPriced!(true)}
-                title="这些产品按各自最近有价一周的价格摆到图上（空心点 / 虚线区分）"
-                style={{
-                  marginLeft: 'auto',
-                  border: `1px solid ${color.hairline}`,
-                  borderRadius: radius.control,
-                  background: color.canvas,
-                  color: color.body,
-                  font: 'inherit',
-                  fontSize: 11,
-                  fontWeight: 600,
-                  lineHeight: '16px',
-                  padding: '0 8px',
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                按最近有价显示
-              </button>
-            )}
-          </div>
+          <span style={{ fontSize: fontSize.caption, lineHeight: '16px', fontWeight: 600, color: color.body }}>该时点无价</span>
           {panel.missing.map((it) => (
             <div key={`${it.seriesKey ?? it.selKey}`} style={{ ...textBase, fontSize: fontSize.caption, lineHeight: '16px' }}>
               <span style={{ color: color.body }}>{[it.label.model, it.label.config].filter(Boolean).join(' ')}</span>
@@ -260,41 +233,6 @@ export default function PlacementPanel(props: {
               )}
             </div>
           ))}
-        </div>
-      )}
-      {/* 按最近有价显示开启后：区块折叠为一枚可关闭的小开关 */}
-      {panel.missing.length > 0 && props.lastPricedOn && (
-        <div data-testid="placement-missing" style={{ borderTop: `1px solid ${color.hairline}`, margin: '0 4px', padding: '6px 0', display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span className="tnum" style={{ fontSize: fontSize.caption, lineHeight: '16px', color: color.body }}>
-            按最近有价显示
-            <span style={{ color: color.mute }}> · {panel.missing.length} 款取自各自最近有价周（空心点）</span>
-          </span>
-          {props.onToggleLastPriced && (
-            <button
-              type="button"
-              data-testid="placement-lastpriced-toggle"
-              aria-label="关闭按最近有价显示"
-              title="关闭：回到只摆该时点有价的产品"
-              onClick={() => props.onToggleLastPriced!(false)}
-              style={{
-                marginLeft: 'auto',
-                border: 'none',
-                borderRadius: radius.control,
-                background: 'transparent',
-                color: color.mute,
-                font: 'inherit',
-                fontSize: 11,
-                fontWeight: 600,
-                lineHeight: '16px',
-                padding: '0 4px',
-                cursor: 'pointer',
-                textDecoration: 'underline',
-                textUnderlineOffset: 2,
-              }}
-            >
-              关闭
-            </button>
-          )}
         </div>
       )}
       {/* 悬停卡：与趋势图浮卡同一卡片语言（第六轮：卡头时点在左、币种缩写右上角；表头不带括号币种；

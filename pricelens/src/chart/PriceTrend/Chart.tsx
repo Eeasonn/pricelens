@@ -2787,6 +2787,18 @@ export default function Chart(props: ChartProps) {
             const FS_PRICE = tipBandOn ? 11 : 12;
             const FS_TITLE = tipBandOn ? 11 : 12;
             const FS_HEAD = 11;
+            // ---- 列间竖线（2026-12-02 Eason：RRP / 折后价 / 周环比之间的分界线要连贯，表头和数据之间
+            //      加一行分界线）：竖线不再逐行画短段（行高随折行变化时断开），改为在「表头 + 数据行」
+            //      外包一层相对定位容器，竖线 absolute 自表头顶贯通到最后一行底；位置按列宽自右缘推算
+            //      （…[RRP] gap 线 gap [折后价] gap 线 gap [周环比]（gap 线 gap [价差])）。行内的 1px
+            //      占位 span 只管留位（透明） ----
+            const GAP = 6;
+            const diffZone = showDiffCol ? diffW + GAP + 1 + GAP : 0;
+            const ruleRights = [diffZone + rateW + GAP, diffZone + rateW + priceW + 2 * GAP + 1 + GAP];
+            if (showDiffCol) ruleRights.push(diffW + GAP);
+            /** 数值区总宽（右缘到 RRP 列左缘）：权益附行只写到数值区左边，不压竖线 */
+            const numericZoneW = diffZone + rateW + priceW + 4 * GAP + 2 + rrpW;
+            const RULE_SPACER: CSSProperties = { width: 1, background: 'transparent', flexShrink: 0 };
             const body = (
               <>
                 {/* 卡头一行（第六轮 E3）：左侧「2026W48 · 11-25」，右上角币种（mute 同字号）
@@ -2806,19 +2818,24 @@ export default function Chart(props: ChartProps) {
                   </div>
                   <span className="tnum" style={{ fontSize: FS_TITLE, color: color.mute, flexShrink: 0 }}>{cur}</span>
                 </div>
+                <div data-testid="tip-table" style={{ position: 'relative' }}>
+                  {ruleRights.map((r) => (
+                    <span aria-hidden key={r} style={{ position: 'absolute', top: 0, bottom: 0, right: r, width: 1, background: color.hairlineStrong, pointerEvents: 'none' }} />
+                  ))}
                 {/* 列标题行（第一百八十轮立完整表头；第一百八十四轮，Eason：列序改
                     RRP → 折后价 → 周环比|折扣率，表头与数据列同宽同居中）。
                     第一百八十八轮（Eason）：标题改墨色、与数据行紧贴，列间竖线
                     满行高——表头(13)接数据行(20)首尾相续成一条贯穿线，不再断线 */}
                 {/* 第六轮 E4：数值列（RRP / 折后价 / 周环比 / 价差）全部右对齐（表头同列
                     右对齐、列间竖线保留）——数字与表头沿同一右缘对齐，扫读更快 */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: FS_HEAD, lineHeight: `${FS_HEAD + 3}px`, fontWeight: 600, color: color.ink }}>
+                {/* 2026-12-02 Eason：表头与数据之间加一行分界线 */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: GAP, fontSize: FS_HEAD, lineHeight: `${FS_HEAD + 3}px`, fontWeight: 600, color: color.ink, paddingBottom: 2, borderBottom: `1px solid ${color.hairlineStrong}`, position: 'relative' }}>
                   <span style={{ width: 8, flexShrink: 0 }} />
                   <span style={{ flex: '1 1 0', minWidth: 0 }}>产品</span>
                   <span className="tnum" style={{ width: rrpW, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>{rrpHeader}</span>
-                  <span aria-hidden style={{ width: 1, height: FS_HEAD + 3, background: color.hairlineStrong, flexShrink: 0 }} />
+                  <span aria-hidden style={RULE_SPACER} />
                   <span className="tnum" style={{ width: priceW, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>{priceHeader}</span>
-                  <span aria-hidden style={{ width: 1, height: FS_HEAD + 3, background: color.hairlineStrong, flexShrink: 0 }} />
+                  <span aria-hidden style={RULE_SPACER} />
                   <span style={{ width: rateW, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>
                     {rateLabel}
                   </span>
@@ -2826,7 +2843,7 @@ export default function Chart(props: ChartProps) {
                       （188 轮收口：表头与数据行逐元素 x 对齐、竖线满行高） */}
                   {showDiffCol && (
                     <>
-                      <span aria-hidden style={{ width: 1, height: FS_HEAD + 3, background: color.hairlineStrong, flexShrink: 0 }} />
+                      <span aria-hidden style={RULE_SPACER} />
                       <span
                         className="tnum"
                         title="相对主分析产品的价差 =（对比折后价 − 主品折后价）/ 主品折后价"
@@ -2890,8 +2907,8 @@ export default function Chart(props: ChartProps) {
                         >
                           {pt?.rrp != null ? moneyPlain(Math.round(pt.rrp), currency) : '0'}
                         </span>
-                        {/* 竖线满行高（188 轮）：相邻行首尾相续、上接表头线 = 一条贯穿 */}
-                        <span aria-hidden style={{ width: 1, height: ROW_LH, background: color.hairlineStrong, flexShrink: 0 }} />
+                        {/* 竖线由外层 tip-table 的贯通线承担，这里只留位（188 轮的满行高短段退役） */}
+                        <span aria-hidden style={{ ...RULE_SPACER, height: ROW_LH }} />
                         {/* 沿用行：价格降一档字重 + body 色（不与实采价的墨色 600 同级），悬停出说明 */}
                         <span
                           className="tnum"
@@ -2901,7 +2918,7 @@ export default function Chart(props: ChartProps) {
                         >
                           {moneyPlain(Math.round(v), currency)}
                         </span>
-                        <span aria-hidden style={{ width: 1, height: ROW_LH, background: color.hairlineStrong, flexShrink: 0 }} />
+                        <span aria-hidden style={{ ...RULE_SPACER, height: ROW_LH }} />
                         <span style={{ width: rateW, flexShrink: 0, display: 'inline-flex', justifyContent: 'flex-end', overflow: 'hidden' }}>
                           {carried ? (
                             <span
@@ -2941,7 +2958,7 @@ export default function Chart(props: ChartProps) {
                           const cell = diffCellOf(s);
                           return (
                             <>
-                              <span aria-hidden style={{ width: 1, height: ROW_LH, background: color.hairlineStrong, flexShrink: 0 }} />
+                              <span aria-hidden style={{ ...RULE_SPACER, height: ROW_LH }} />
                               <span
                                 className="tnum"
                                 style={{
@@ -2968,6 +2985,7 @@ export default function Chart(props: ChartProps) {
                         key={it.kind}
                         style={{
                           paddingLeft: 13,
+                          paddingRight: numericZoneW, // 只写到数值区左边，不压贯通竖线
                           fontSize: 11,
                           lineHeight: '16px',
                           display: 'flex',
@@ -2983,6 +3001,7 @@ export default function Chart(props: ChartProps) {
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
+                            minWidth: 0,
                           }}
                         >
                           {it.text}
@@ -2992,6 +3011,7 @@ export default function Chart(props: ChartProps) {
                     </Fragment>
                   );
                 })}
+                </div>
                 {/* 基准缺席说明（2026-11-10 审计修）：我司基准当周无数据时价差不可比，
                     文字明说而不是留一列空破折号；脚行语言与销量/成本行一致 */}
                 {baseAbsent && (

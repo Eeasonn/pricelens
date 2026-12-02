@@ -5,7 +5,7 @@
 // 保证两处交互语言一致。
 // ============================================================
 import type { ReactNode } from 'react';
-import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 
 export function PanelToolBtn(props: {
   testid: string;
@@ -43,6 +43,32 @@ export function PanelToolBtn(props: {
       }}
     >
       {props.children}
+    </button>
+  );
+}
+
+/** 「轴同步」开关（2026-12-02 Eason：「现在在产品组和品牌的位置不一样，需要归位」）：
+ *  分图（产品组）与分列（品牌）两种多图模式共用同一枚——同一个组件、同一尺寸字号，
+ *  都紧跟在「显示」分段之后（「显示」是同一个控件、宽度恒定 → 两种模式下坐标完全相同）。
+ *  开 = 各图共用一段查看时间（拖任一时间轨全部联动）；关 = 各图分别调整。 */
+export function AxisSyncToggle({ synced, onClick, titleOn, titleOff }: { synced: boolean; onClick: () => void; titleOn: string; titleOff: string }) {
+  return (
+    <button
+      type="button"
+      aria-label="轴同步"
+      aria-pressed={synced}
+      title={synced ? titleOn : titleOff}
+      onClick={onClick}
+      style={{
+        height: 24, padding: '0 10px', borderRadius: radius.control,
+        border: `1px solid ${synced ? selectAccent : color.hairlineStrong}`,
+        background: synced ? selectSoft : color.canvas,
+        color: synced ? selectSoftInk : color.body,
+        font: 'inherit', fontSize: fontSize.caption, fontWeight: 600, lineHeight: '13px', cursor: 'pointer', flexShrink: 0,
+        whiteSpace: 'nowrap',
+      }}
+    >
+      轴同步
     </button>
   );
 }

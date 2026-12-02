@@ -39,7 +39,7 @@ import usePageViewState from '../../state/usePageViewState';
 import { clearMainsUndo, recordMainsChange } from './mainsUndo';
 import { getMainsUndo } from './mainsUndoStore';
 import GroupCardList, { GROUP_PAGE_SIZE, cardUnitOf, listCardsOf } from './GroupCardList';
-import DisplayBasisSwitch, { type DisplayBasis } from './DisplayBasisSwitch';
+import DisplayBasisSwitch, { displayBasisOf, type DisplayBasis } from './DisplayBasisSwitch';
 import { cascadeFrameOf } from './ProductCascade';
 import TierBoardView, { COMP_PAGE_SIZE } from './TierBoardView';
 import ProductCascade, { tierFilterOptions } from './ProductCascade';
@@ -81,8 +81,9 @@ export default function ProductPickerFlyout({
 }) {
   const { fullTree: flyTree } = useTreeData();
   const { state: filterState } = useFilters();
-  /** 特殊编辑状态（Eason 2026-12-01 深夜 57④）：按品牌 / 系列 / 档位分图时，整块浮窗带一圈淡蓝描边 */
-  const splitBasis = filterState.viewMode === 'columns' ? filterState.columns.groupBy : undefined;
+  const { mergeView } = useSlotUi();
+  /** 特殊编辑状态（Eason 2026-12-01 深夜 57④）：按品牌分列时，整块浮窗带一圈淡蓝描边（合并开着时图是一张合并图，不算） */
+  const splitBasis = filterState.viewMode === 'columns' && !mergeView ? filterState.columns.groupBy : undefined;
   /** 面板宽 = 列表态最小宽 vs 四列内容宽（2026-12-01 深夜 Eason：下拉窗口各栏宽度自适应，不要显示不下） */
   const panelW = useMemo(() => Math.max(G.panelW, cascadeFrameOf(flyTree).total + 2 * G.panelPadX), [flyTree]);
   const anchorRef = useRef<HTMLSpanElement>(null);
@@ -314,7 +315,7 @@ const FOOTER_PRIMARY: React.CSSProperties = { ...FOOTER_BTN, border: `1px solid 
 export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; onClose: () => void; undoRef: React.MutableRefObject<(() => void) | null> }) {
   const { state, actions } = useFilters();
   const { fullTree } = useTreeData();
-  const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView, setMergeView } = useSlotUi();
+  const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView } = useSlotUi();
   const industry = state.industry;
   const countryCode = state.countryCode;
   const isAdmin = canEditConfig();
@@ -396,8 +397,8 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
     return { comps: groupsFromBenchmark([sel], countryCode).map((x) => ({ ...x })), viaPrice: false };
   };
   const pendingMainsSet = useMemo(() => new Set(pendingMains.map(selKey)), [pendingMains]);
-  // ---- 列表态：卡片随「显示」依据重排（产品组 = 每组一卡；品牌 / 系列 / 档位 = 分列图同一依据的小卡片）----
-  const basisValue: DisplayBasis = state.viewMode === 'columns' ? state.columns.groupBy : 'compare';
+  // ---- 列表态：卡片随「显示」档重排（产品组 / 合并 = 每组一卡；品牌 = 分列图同一依据的小卡片）----
+  const basisValue: DisplayBasis = displayBasisOf(state, mergeView);
   const brandOrder = useMemo(() => fullTree.map((b) => b.key), [fullTree]);
   const cards = useMemo(() => listCardsOf(mains, basisValue, { industry, countryCode, brandOrder }), [mains, basisValue, industry, countryCode, brandOrder]);
   const pages = Math.max(1, Math.ceil(cards.length / GROUP_PAGE_SIZE));
@@ -420,11 +421,12 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   }, [view, recOpen]);
 
   // activeId 同步（原 GroupSlotStrip 职责）：图位 = 产品组 / 品牌投影，失效时回落到目标组或首组
+  //（合并开着时图是一张合并图、列表是产品组卡，按产品组投影）
   useEffect(() => {
     const brandOrder = fullTree.map((b) => b.key);
-    const slotIds = state.viewMode === 'compare'
-      ? mains.map((g) => g.id)
-      : columnsOf(mains, state.columns.groupBy, { industry, countryCode, brandOrder }).map((g) => g.key);
+    const slotIds = state.viewMode === 'columns' && !mergeView
+      ? columnsOf(mains, { countryCode, brandOrder }).map((g) => g.key)
+      : mains.map((g) => g.id);
     if (!slotIds.length) {
       if (activeId != null) setActiveId(null);
       return;
@@ -434,7 +436,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
     const sourceBrand = source?.main ? brandOfModel(source.main.modelId) : null;
     const next = slotIds.find((id) => id === targetGroupId) ?? slotIds.find((id) => id === `brand|${sourceBrand}`) ?? slotIds[0];
     setActiveId(next);
-  }, [mains, state.viewMode, state.columns.groupBy, activeId, targetGroupId, setActiveId, industry, countryCode, fullTree]);
+  }, [mains, state.viewMode, state.columns.groupBy, mergeView, activeId, targetGroupId, setActiveId, countryCode, fullTree]);
 
   const available = useMemo(() => new Set<Industry>(industriesOfCountry(countryCode)), [countryCode]);
   const industryOptions = INDUSTRY_ORDER.map((ind) => ({ label: INDUSTRY_LABELS[ind], value: ind, disabled: !available.has(ind) }));
@@ -626,7 +628,8 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
           <span id="lpl-picker-industry-label" style={{ fontSize: 12, color: color.mute }}>产业</span>
           <Segmented aria-labelledby="lpl-picker-industry-label" value={industry} onChange={(v) => actions.set({ industry: v as Industry })} options={industryOptions} size="small" />
         </span>
-        {/* 显示（Eason 2026-12-01 深夜：合并分图依据 + 分列依据，头部太挤）：产品组 = 对标视图；品牌 / 系列 / 档位 = 分列视图；
+        {/* 显示（Eason 2026-12-01 深夜：合并分图依据 + 分列依据，头部太挤）：产品组 = 对标分图；品牌 = 分列；
+            合并 = 一张合并图（2026-12-02：原顶行独立的「合并展示 / 恢复分图」按钮并入这一档）；
             同一个控件也放在主图左上角（DisplayBasisSwitch） */}
         <DisplayBasisSwitch testId="slot-basis-switch" />
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
@@ -640,11 +643,6 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
             options={[{ label: '自动带出', value: 'auto' }, { label: '每次确认', value: 'confirm' }]}
           />
         </span>
-        {mains.length >= 2 && view === 'list' && (
-          <button type="button" data-testid="slot-merge" aria-pressed={mergeView} onClick={() => setMergeView(!mergeView)} className="lpl-pk-ghost" style={{ height: 28, padding: '0 10px', border: `1px solid ${mergeView ? selectAccent : color.hairline}`, borderRadius: radius.control, background: mergeView ? selectSoft : color.canvas, color: mergeView ? selectAccent : color.body, font: 'inherit', fontSize: 12, cursor: 'pointer', flexShrink: 0 }}>
-            {mergeView ? '恢复分图' : '合并展示'}
-          </button>
-        )}
         <span style={{ flex: 1 }} />
         {view === 'list' && pages > 1 && (
           <Pager label={`${page * GROUP_PAGE_SIZE + 1}–${Math.min(cards.length, (page + 1) * GROUP_PAGE_SIZE)} / ${cards.length} ${cardUnitOf(basisValue)}`} onPrev={page > 0 ? () => setPage(page - 1) : undefined} onNext={page < pages - 1 ? () => setPage(page + 1) : undefined} ariaPrefix="产品组" />

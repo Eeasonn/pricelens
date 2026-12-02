@@ -27,7 +27,6 @@ vi.mock('echarts/components', () => ({
 vi.mock('echarts/renderers', () => ({ CanvasRenderer: {} }));
 
 import App from '../../App';
-import { dimProduct } from '../../data';
 import type { MainProduct } from '../../state/filtersTypes';
 import { brandOfModel, buildProductTree, configTextOf, filterProductTreeByTier, modelNameOf, referencePriceOf, tiersOfScope } from '../../components/ProductCascader/tree';
 import { brandLabelOf } from '../../components/BrandMark';
@@ -234,14 +233,16 @@ describe('统一入口：选择方式（2026-11-27 二轮：「分析结构」�
     expect(industryItems).toContain('手机');
   });
 
-  itApp('产品下拉「显示：产品组 | 品牌 | 系列 | 档位」一个控件（合并分图依据 + 分列依据）；切到品牌出分列图，切回产品组复原——选择草稿不动', async () => {
+  itApp('产品下拉「显示：产品组 | 品牌 | 合并」一个控件（2026-12-02 系列 / 档位退役、合并并入）；切到品牌出分列图，切回产品组复原——选择草稿不动', async () => {
     render(<App />);
     await openEntry();
     const row = screen.getByTestId('view-switch-row');
     expect(within(row).getByText('显示')).toBeTruthy();
     expect(within(row).queryByText('分图依据')).toBeNull(); // 2026-12-01 深夜 Eason：头部太挤，合并成「显示」
     expect(within(row).queryByText('分列依据')).toBeNull();
-    for (const label of ['产品组', '品牌', '系列', '档位']) expect(within(row).getByText(label)).toBeTruthy();
+    for (const label of ['产品组', '品牌', '合并']) expect(within(row).getByText(label)).toBeTruthy();
+    for (const gone of ['系列', '档位']) expect(within(row).queryByText(gone)).toBeNull();
+    expect(within(row).queryByTestId('slot-merge')).toBeNull(); // 原独立的「合并展示」按钮由「合并」档取代
     const mainsBefore = persisted().mains.map((c) => c.main?.modelId);
 
     clickSegmented(row, '品牌');
@@ -866,10 +867,19 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
       expect(el).toBeTruthy();
       return el as HTMLElement;
     }, { timeout: 8000 });
-    const card = row.closest('div[style]')!.parentElement!; // portal 定位层 → 卡体
+    const card = row.closest('[data-testid="tip-table"]')!.parentElement!; // 表头 + 数据行外层 → 卡体（2026-12-02 起行外包了一层贯通竖线容器）
     // 卡头右上角币种（mute 同字号），列标题不带括号币种
     expect(within(card).getByText('USD')).toBeTruthy();
     expect(within(card).queryByText((_, el) => el?.textContent === 'RRP（USD）')).toBeNull();
+    // 2026-12-02 Eason：RRP / 折后价 / 周环比之间的竖线贯通（表头顶 → 最后一行底），表头下有一行分界线
+    const table = within(card).getByTestId('tip-table');
+    const rules = Array.from(table.children).filter((el) => el.tagName === 'SPAN' && (el as HTMLElement).style.position === 'absolute');
+    expect(rules.length).toBeGreaterThanOrEqual(2); // RRP | 折后价 | 周环比 两条；带基准的卡（分图）再加一条到价差
+    for (const r of rules) {
+      expect((r as HTMLElement).style.top).toBe('0px');
+      expect((r as HTMLElement).style.bottom).toBe('0px');
+    }
+    expect(within(table).getByText('折后价').parentElement!.style.borderBottomWidth).toBe('1px');
     // 数字与产品名同字号（浮卡统一 12）
     const priceCell = within(row).getAllByText(/^\d[\d,]*$/)[0];
     expect(getComputedStyle(priceCell).fontSize).toBe('12px');
@@ -882,30 +892,13 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
     expect(colored.every((el) => !el.style.background)).toBe(true);
   }));
 
-  itApp('按系列分图：药丸不显示品牌名；按档位分图（一列跨品牌）= 传播名原文直显，没维护传播名的型号保留品牌词（第六轮 E7）', async () => withRO(async () => {
+  itApp('按品牌分图：药丸不显示品牌名（第六轮 E7；2026-12-02 系列 / 档位分图已删除）', async () => withRO(async () => {
     render(<App />);
-    clickSegmented(screen.getByTestId('chart-display-basis'), '系列');
+    clickSegmented(screen.getByTestId('chart-display-basis'), '品牌');
     await screen.findByTestId('columns-view');
     await waitFor(() => expect(screen.queryAllByTestId('columns-card').length).toBeGreaterThan(0), { timeout: 8000 });
     await waitFor(() => expect(screen.queryAllByTestId('name-pill-text').length).toBeGreaterThan(0), { timeout: 8000 });
     await waitFor(() => expect(screen.queryAllByTestId('name-pill-brand').length).toBe(0));
-    clickSegmented(screen.getByTestId('chart-display-basis'), '档位');
-    await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBeGreaterThan(0), { timeout: 8000 });
-    await waitFor(() => expect(screen.queryAllByTestId('name-pill-text').length).toBeGreaterThan(0), { timeout: 8000 });
-    // 数据驱动的断言（Eason：一切靠数据）：维护了传播名的药丸原文直显（无品牌词段），
-    // 没维护的保留品牌词段
-    const marketingNames = new Set(
-      dimProduct.filter((p) => (p.marketing_name ?? '').trim() !== '').map((p) => (p.marketing_name ?? '').trim()),
-    );
-    await waitFor(() => {
-      const pills = screen.queryAllByTestId('name-pill-text');
-      expect(pills.length).toBeGreaterThan(0);
-      for (const pill of pills) {
-        const own = Array.from(pill.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent ?? '').join('');
-        const hasBrandSegment = pill.querySelector('[data-testid="name-pill-brand"]') != null;
-        expect(hasBrandSegment).toBe(!marketingNames.has(own));
-      }
-    });
   }));
 
   itApp('分列价格明细：页签旁「价差基准」默认 = 该列第一个产品（第六轮 E2，不再默认「无」）；显式选「无」写进 columns.baselineByGroup', async () => withRO(async () => {

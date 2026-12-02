@@ -61,7 +61,7 @@ import { modelNameOf } from '../../components/ProductCascader/tree';
 import { buildSeries, defaultPlatformAnchorOf, lifecycleDeltaOf, tierOf, tierOrderOf } from '../../dataModel/aggregate';
 import { canAccessAdmin } from '../../access/role';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
-import { FixModeBar, FixModeEnter, fixHrefOf } from './fixMode';
+import { FixModeBar, FixModeRail, fixHrefOf } from './fixMode';
 import { flatSelections } from '../../state/mainSelection';
 import usePageViewState from '../../state/usePageViewState';
 import { dimPromo, dimProduct, dimRegion, dimTime } from '../../data';
@@ -138,7 +138,7 @@ import PlatformCompareView from './PlatformCompareView';
 import PointPanel from './PointPanel';
 import { compareKeysOfGroups, groupsOfCards, onlyMainState, seriesKeyMatches, seriesKeyOf, type DetailBucket, type LegendGroup, type TableGroup } from './tableModel';
 import SplitScrollBar from './SplitScrollBar';
-import { PanelToolBtn } from './PanelTools';
+import { AxisSyncToggle, PanelToolBtn } from './PanelTools';
 import BrandLegendStrip from './BrandLegendStrip';
 import LegendTools from './LegendTools';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
@@ -317,9 +317,9 @@ export default function PriceTrend(props: {
   // 上方「销毛率」迷你卡显隐；默认开 = 保持既有可见行为。会话态与量开关同约定
   const [marginOn, setMarginOn] = usePageViewState<boolean>('dashboard.marginOn', () => true);
   const [volumeMode, setVolumeMode] = usePageViewState<'bar' | 'area'>('dashboard.volumeMode', () => 'bar');
-  // 纠错模式（第六轮整改10）：开发中入口，仅管理员可见；进入后图上实采价格点可点击
+  // 纠错模式（第六轮整改10）：开发中入口，仅管理员可见（图区右缘常显小按钮，点击进入）；
+  // 进入后图上实采价格点可点击
   const [fixMode, setFixMode] = useState(false);
-  const [fixBtnHot, setFixBtnHot] = useState(false);
   // 第一百一十五轮：顶部图例带悬停的产品——合并图单键；分离模式记录面板 + 系列
   //（悬停只作用于本图：高亮该系列 + 对标映射，其余降透明，图内起点画指引虚线）
   const [legendHoverKey, setLegendHoverKey] = useState<string | null>(null);
@@ -1551,28 +1551,16 @@ export default function PriceTrend(props: {
     else setPanelHoverIdxs((prev) => (prev[key] === v ? prev : { ...prev, [key]: v }));
   };
 
-  /** 「轴同步」开关（2026-11-11 改名自「时间轴同步」，2026-11-10 审计：两行竖排改单行，与量价页统一，
-      胶囊宽随文字不换行；与各面板时间轴同一水平线）：开 = 各面板查看同一段
-      时间，拖任一面板的时间轴全部联动；关 = 各面板时间范围独立调整（用于
-      对齐不同上市节奏产品的可比区间） */
+  /** 「轴同步」开关：开 = 各面板查看同一段时间，拖任一面板的时间轴全部联动；关 = 各面板
+      时间范围独立调整（用于对齐不同上市节奏产品的可比区间）。2026-12-02 Eason「产品组和品牌的
+      位置不一样，需要归位」：与分列视图共用 AxisSyncToggle，都紧跟「显示」分段之后 */
   const syncToggle = (
-    <button
-      type="button"
-      aria-label="轴同步"
-      aria-pressed={synced}
-      title={synced ? '同步：各面板共用一段查看时间' : '独立：各面板分别调整'}
+    <AxisSyncToggle
+      synced={synced}
       onClick={toggleSynced}
-      style={{
-        height: 30, padding: '0 9px', borderRadius: radius.control,
-        border: `1px solid ${synced ? selectAccent : color.hairlineStrong}`,
-        background: synced ? selectSoft : color.canvas,
-        color: synced ? selectSoftInk : color.body,
-        font: 'inherit', fontSize: fontSize.caption, fontWeight: 600, cursor: 'pointer', flexShrink: 0,
-        whiteSpace: 'nowrap',
-      }}
-    >
-      轴同步
-    </button>
+      titleOn="同步：各面板共用一段查看时间，拖任一时间轨全部联动"
+      titleOff="独立：各面板分别调整查看时间"
+    />
   );
 
   // ---- 渲染 ----
@@ -1598,6 +1586,8 @@ export default function PriceTrend(props: {
         >
           {/* 分图切换放在主图左上角（Eason 2026-12-01 深夜 57④：与选品浮窗顶行同一个控件、同一份状态） */}
           <DisplayBasisSwitch testId="chart-display-basis" />
+          {/* 「轴同步」紧跟「显示」分段（2026-12-02 Eason：产品组和品牌的位置要一样——分列视图同一位置） */}
+          {splitActive && syncToggle}
           <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
             <ChartToolbar
               mode="cluster"
@@ -1622,10 +1612,10 @@ export default function PriceTrend(props: {
             />
           </div>
           {splitActive && <SlotNavButtons navigation={slotNavigation} />}
-          {/* 第六轮 E8②：分图共享轴列退役，「轴同步」开关挪到常驻工具行（同一份状态）；
-              第六轮 E6：有隐藏面板时出「显示全部」一键恢复 */}
-          {splitActive && syncToggle}
-          {splitActive && hiddenPanels.length > 0 && (
+          {/* 卡头的「对标 / 价格 / 手动」来源标签已删（Eason 2026-12-01 深夜第四轮：「这里的这个图标也不用显示了」） */}
+          <div style={{ marginLeft: 'auto', flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+            {/* 第六轮 E6：有隐藏面板时出「显示全部」一键恢复（右侧簇第一位；轴同步已归到「显示」之后） */}
+            {splitActive && hiddenPanels.length > 0 && (
             <button
               type="button"
               data-testid="panels-show-all"
@@ -1649,8 +1639,6 @@ export default function PriceTrend(props: {
               显示全部（{hiddenPanels.length} 张已隐藏）
             </button>
           )}
-          {/* 卡头的「对标 / 价格 / 手动」来源标签已删（Eason 2026-12-01 深夜第四轮：「这里的这个图标也不用显示了」） */}
-          <div style={{ marginLeft: 'auto', flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
             {/* 图例工具（2026-11-27 取消折线条数上限后的可读性手段）：搜索 / 隔离 /
                 主动隐藏；折线较多时入口旁给非阻断提示。图上系列（含被隐藏者）全量进清单 */}
             {legendSeries.length > 0 && (
@@ -1734,7 +1722,10 @@ export default function PriceTrend(props: {
         </div>
       )}
 
-      {/* 图主体 + 图右侧时点面板（第112轮）：flex 行 = [图列 flex1][时点面板 336px]。
+      {/* 纠错模式状态条（开发中，仅管理员）：进入后才出现，条内占位不压图面 */}
+      {canFix && !compareTab && fixMode && <FixModeBar onExit={exitFixMode} />}
+
+      {/* 图主体 + 图右侧时点面板（第112轮）：flex 行 = [图列 flex1][时点面板 336px][纠错小按钮]。
           时点摘要仅由标题行「时点摘要」按钮手动展开，收起时面板不渲染、图占满整行。
           （Y 轴纯自适应；合并模式的系列页签仍在工具行居中承载）。
           分离显示：多 ROM 勾选时主图变为单行横向轨道——每面板一个
@@ -1743,16 +1734,7 @@ export default function PriceTrend(props: {
           第五十四轮追补：工具行不再随面板重复——面板网格上方常驻一条（ChartToolbar），
           面板 chrome=false，全部视图开关由常驻行统一控制 */}
       <div style={{ display: 'flex', gap: 10, alignItems: 'stretch' }}>
-        <div
-          style={{ flex: '1 1 0', minWidth: 0, position: 'relative' }}
-          onMouseEnter={() => setFixBtnHot(true)}
-          onMouseLeave={() => setFixBtnHot(false)}
-        >
-          {/* 纠错模式（第六轮整改10，开发中）：合并图卡片右上角一枚悬停淡入的小按钮
-              （仅管理员可见，与 TrendTables「去处理」同一口径）；进入后顶部出窄状态条，
-              Esc 或「退出」结束。分图同样生效（按钮覆盖整个图区） */}
-          {canFix && !compareTab && !fixMode && <FixModeEnter hot={fixBtnHot} onEnter={() => setFixMode(true)} />}
-          {canFix && !compareTab && fixMode && <FixModeBar onExit={exitFixMode} />}
+        <div style={{ flex: '1 1 0', minWidth: 0, position: 'relative' }}>
           {/* 多平台对比页签（第一百六十四轮）：次级界面 = 单产品筛选器 + 店铺
               chips + 主界面同款 Chart；时间窗/视图开关与主图共用，页签互切不重置 */}
           {compareTab ? (
@@ -2151,6 +2133,8 @@ export default function PriceTrend(props: {
             pointDate={pointDate}
           />
         )}
+        {/* 纠错模式入口（开发中，仅管理员）：图区右缘常显小按钮，点击才进入；多平台对比页签下不出 */}
+        {canFix && !compareTab && <FixModeRail active={fixMode} onToggle={() => (fixMode ? exitFixMode() : setFixMode(true))} />}
       </div>
 
       {/* 多平台对比已收进标题行页签（第一百六十四轮）：原 PlatformCompareModal

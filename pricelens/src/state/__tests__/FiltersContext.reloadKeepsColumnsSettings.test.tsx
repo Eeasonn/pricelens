@@ -1,21 +1,20 @@
 // ============================================================
-// 2026-11-29 审计修复 P2-2 · 分列 / 代际视图刷新丢失「Y 轴独立」与临时价差基准。
-// 复现（真机）：分列里选「独立」后刷新 → sharedY 回到 true。
-// 机理：这两个视图地址栏恒带 view=，读侧一见 view=columns|lineage 就整包重建
-// columns = { groupBy, sharedY: true, baselineKey: null }，把持久化里的
-// sharedY=false / baselineKey 覆盖掉。
+// 2026-11-29 审计修复 P2-2 · 分列视图刷新丢失临时价差基准（原含「Y 轴独立」）。
+// 复现（真机）：分列里设价差基准后刷新 → baselineKey 回到 null。
+// 机理：分列视图地址栏恒带 view=，读侧一见 view=columns 就整包重建
+// columns = { groupBy, baselineKey: null }，把持久化里的 baselineKey 覆盖掉。
 // 契约：
-//  - 读侧 view= 只覆盖 columns.groupBy；sharedY / baselineKey 沿用持久化；
+//  - 读侧 view= 只覆盖 columns.groupBy；baselineKey / layout 沿用持久化；
 //  - baselineKey 仅当它指向的产品在合并后的 mains（主品或对比条目）里存在才保留，
 //    否则置 null（与「基准随 mains 收口」同规则）；
-//  - by= 仍生效：链接声明的分列依据覆盖持久化。
+//  - 2026-12-02 系列 / 档位分组退役：旧链接 by=series / tier 读入落品牌；退役的 sharedY 不进状态。
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { FiltersProvider, useFilters, defaultFilters } from '../FiltersContext';
-import type { FiltersActions, FiltersState, ProductSelection, ViewMode } from '../filtersTypes';
+import type { FiltersActions, FiltersState, ProductSelection } from '../filtersTypes';
 import { selKey } from '../mainSelection';
 import { LPL } from '../lplKeys';
 
@@ -73,38 +72,38 @@ function reload(): FiltersState {
   return renderFilters().state();
 }
 
-// 代际视图随 Kimi 前端迭代退役，本组用例只保留 columns 参数化（原 ['columns', 'lineage']）
-describe.each<ViewMode>(['columns'])('2026-11-29 审计修复 P2-2 · view=%s 重挂不丢「Y 轴独立」与价差基准', (view) => {
-  it('分列里选「独立」并设价差基准 → 刷新后 sharedY=false 与 baselineKey 都保留', () => {
+describe('2026-11-29 审计修复 P2-2 · view=columns 重挂不丢价差基准', () => {
+  it('分列里设价差基准 → 刷新后 baselineKey 保留', () => {
     const first = renderFilters();
     const baselineKey = selKey(first.state().mains[0].compares[0]);
-    act(() => first.actions().setViewMode(view));
-    act(() => first.actions().setColumns({ sharedY: false }));
+    act(() => first.actions().setViewMode('columns'));
     act(() => first.actions().setColumns({ baselineKey }));
     const before = first.state().columns;
-    expect(before).toEqual({ groupBy: 'brand', sharedY: false, baselineKey });
-    // 真实刷新的前提：这两个视图地址栏恒带 view=
-    expect(window.location.search).toContain(`view=${view}`);
+    expect(before).toEqual({ groupBy: 'brand', baselineKey });
+    // 真实刷新的前提：分列视图地址栏恒带 view=
+    expect(window.location.search).toContain('view=columns');
 
     const after = reload();
-    expect(after.viewMode).toBe(view);
+    expect(after.viewMode).toBe('columns');
     expect(after.columns).toEqual(before);
   });
 
-  it('by= 仍生效：链接声明的分列依据覆盖持久化，sharedY / baselineKey 沿用持久化', () => {
+  it('旧链接 by=series：读入落品牌，baselineKey 沿用持久化；旧载荷里的 sharedY 不进状态', () => {
     localStorage.setItem(LPL.filters, JSON.stringify({
       ...defaultFilters,
       countryCode: 'RU',
       viewMode: 'compare',
-      // 持久化：上次在分列里选过「独立」与基准，分组 = 品牌
+      // 持久化：上次在分列里选过基准，分组 = 品牌（旧载荷还带着已退役的 sharedY）
       columns: { groupBy: 'brand', sharedY: false, baselineKey: selKey(IPHONE17_RU) },
       mains: [{ id: 'card-nova', main: NOVA14_RU, compares: [IPHONE17_RU], auto: false, compareSources: { [selKey(IPHONE17_RU)]: 'manual' } }],
       v: 12,
     }));
-    window.history.replaceState(null, '', `/?c=RU&view=${view}&by=series`);
+    window.history.replaceState(null, '', '/?c=RU&view=columns&by=series');
     const state = renderFilters().state();
-    expect(state.viewMode).toBe(view);
-    expect(state.columns).toEqual({ groupBy: 'series', sharedY: false, baselineKey: selKey(IPHONE17_RU) });
+    expect(state.viewMode).toBe('columns');
+    expect(state.columns).toEqual({ groupBy: 'brand', baselineKey: selKey(IPHONE17_RU) });
+    // 写侧把退役的 by 键从地址栏清掉
+    expect(window.location.search).not.toContain('by=');
   });
 });
 
@@ -114,7 +113,7 @@ describe('2026-11-29 审计修复 P2-2 · 价差基准随链接合并后的 main
       ...defaultFilters,
       countryCode: 'RU',
       viewMode: 'columns',
-      columns: { groupBy: 'brand', sharedY: false, baselineKey: selKey(IPHONE17_RU) },
+      columns: { groupBy: 'brand', baselineKey: selKey(IPHONE17_RU) },
       mains: [{ id: 'card-nova', main: NOVA14_RU, compares: [IPHONE17_RU], auto: false, compareSources: { [selKey(IPHONE17_RU)]: 'manual' } }],
       v: 12,
     }));
@@ -124,7 +123,6 @@ describe('2026-11-29 审计修复 P2-2 · 价差基准随链接合并后的 main
     expect(state.mains).toHaveLength(1);
     expect(state.mains[0].main?.modelId).toBe('own-huawei-pura-90s-pro-max');
     expect(state.mains[0].compares.map(selKey)).not.toContain(selKey(IPHONE17_RU));
-    expect(state.columns.sharedY).toBe(false); // Y 轴设置与选品无关，照常沿用
     expect(state.columns.baselineKey).toBeNull();
   });
 
@@ -133,17 +131,17 @@ describe('2026-11-29 审计修复 P2-2 · 价差基准随链接合并后的 main
       ...defaultFilters,
       countryCode: 'RU',
       viewMode: 'compare',
-      columns: { groupBy: 'tier', sharedY: false, baselineKey: selKey(IPHONE17_RU) },
+      columns: { groupBy: 'brand', baselineKey: selKey(IPHONE17_RU) },
       mains: [{ id: 'card-nova', main: NOVA14_RU, compares: [IPHONE17_RU], auto: false, compareSources: { [selKey(IPHONE17_RU)]: 'manual' } }],
       v: 12,
     }));
     window.history.replaceState(null, '', '/?c=RU&view=columns&main=own-huawei-nova-14__12%2B256GB');
     const state = renderFilters().state();
-    expect(state.columns).toEqual({ groupBy: 'brand', sharedY: false, baselineKey: selKey(IPHONE17_RU) });
+    expect(state.columns).toEqual({ groupBy: 'brand', baselineKey: selKey(IPHONE17_RU) });
   });
 });
 
-// 2026-12-01 摆位图：layout 与 sharedY 同一持久化 / URL 路径
+// 2026-12-01 摆位图：layout 与 baselineKey 同一持久化 / URL 路径
 describe('2026-12-01 摆位图 · columns.layout 持久化与 URL 同步', () => {
   it('选「摆位」→ 地址栏带 lay=placement；刷新往返保留', () => {
     const first = renderFilters();
@@ -154,17 +152,17 @@ describe('2026-12-01 摆位图 · columns.layout 持久化与 URL 同步', () =>
     expect(after.columns.layout).toBe('placement');
   });
 
-  it('分组切走（系列）→ 链接不写 lay、layout 保留；切回品牌 → 仍是摆位', () => {
+  it('切回对标 → 链接不写 lay、layout 保留；再进分列 → 仍是摆位', () => {
     const first = renderFilters();
     act(() => first.actions().setViewMode('columns'));
     act(() => first.actions().setColumns({ layout: 'placement' }));
-    act(() => first.actions().setColumns({ groupBy: 'series' }));
+    act(() => first.actions().setViewMode('compare'));
     expect(window.location.search).not.toContain('lay=');
     expect(first.state().columns.layout).toBe('placement');
     const mid = reload();
-    expect(mid.columns.groupBy).toBe('series');
+    expect(mid.viewMode).toBe('compare');
     expect(mid.columns.layout).toBe('placement');
-    act(() => currentActions!.setColumns({ groupBy: 'brand' }));
+    act(() => currentActions!.setViewMode('columns'));
     expect(currentState!.columns.layout).toBe('placement');
     expect(window.location.search).toContain('lay=placement');
   });
@@ -180,7 +178,7 @@ describe('2026-12-01 摆位图 · columns.layout 持久化与 URL 同步', () =>
     cleanup();
     localStorage.setItem(LPL.filters, JSON.stringify({
       ...defaultFilters, countryCode: 'RU', viewMode: 'columns',
-      columns: { groupBy: 'tier', sharedY: false, baselineKey: null, layout: 'bogus' }, v: 12,
+      columns: { groupBy: 'tier', baselineKey: null, layout: 'bogus' }, v: 12,
     }));
     window.history.replaceState(null, '', '/');
     const s2 = renderFilters().state();
@@ -188,10 +186,11 @@ describe('2026-12-01 摆位图 · columns.layout 持久化与 URL 同步', () =>
     expect(s2.columns.layout).toBeUndefined();
   });
 
-  it('分享链接 ?view=columns&lay=placement 直开 = 摆位', () => {
-    window.history.replaceState(null, '', '/?c=RU&view=columns&lay=placement');
+  it('分享链接 ?view=columns&lay=placement 直开 = 摆位；旧链接 by=tier 同样落品牌', () => {
+    window.history.replaceState(null, '', '/?c=RU&view=columns&lay=placement&by=tier');
     const s = renderFilters().state();
     expect(s.viewMode).toBe('columns');
+    expect(s.columns.groupBy).toBe('brand');
     expect(s.columns.layout).toBe('placement');
   });
 });

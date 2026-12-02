@@ -141,9 +141,11 @@ describe('第196轮整改4：销毛迷你卡（悬停小卡上方；2026-11-05 �
     const { container } = render(<Chart {...baseProps} margins={margins} /> as ReactElement);
     await waitForGeom(container);
     hoverColumn(container, 0);
-    // 迷你卡 = bottom 锚的绝对定位卡；价格小卡 = 含「周环比」表头的 relative 卡
+    // 迷你卡 = bottom 锚的绝对定位卡；价格小卡 = 含「周环比」表头的卡体（2026-12-02 起表头 + 数据行
+    // 外多包了一层贯通竖线容器 tip-table，卡体 = 它的父级）
     const mini = screen.getByText('销毛率').closest('div[style*="bottom"]') as HTMLElement;
-    const tip = screen.getByText('周环比').closest('div[style*="position"]') as HTMLElement;
+    const tip = screen.getByText('周环比').closest('[data-testid="tip-table"]')!.parentElement as HTMLElement;
+    expect(tip.style.position).toBe('relative');
     // 同一容器：mini 与价格卡共享 wrapper 的 left/top/transform（十字锚定 + 翻转一体）
     expect(mini.parentElement).toBe(tip.parentElement);
     // 叠放：bottom = 主卡高度 100% + 8px（% 基准 = 主卡实际高度，不再按迷你卡自身

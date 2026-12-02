@@ -3,11 +3,13 @@
 //  · fixHrefOf：图上某个价格点 → 管理台「价格明细」深链（与 TrendTables 的「去处理」同一套参数：
 //    cc / industry 中文 / brand / model=model_name + 该点所在时间）。周粒度带 week=2026Wxx；
 //    月 / 季粒度该点是多个周的聚合，按时间表换成这一桶覆盖的周区间 weekFrom / weekTo（管理台按周区间预设筛选）。
-//  · FixModeEnter：图卡右上角悬停淡入的入口小按钮（仅管理员可见，由页面层决定渲不渲染）；
-//  · FixModeBar：进入后顶部的窄状态条（Esc 或「退出」结束）。
+//  · FixModeRail：图区右缘一枚常显的小按钮（仅管理员可见，由页面层决定渲不渲染）——2026-12-02 Eason：
+//    「纠错模式应该在右侧边有一个小按钮，点了之后才出现纠错模式」，不再悬停淡入、不压图面和工具行；
+//  · FixModeBar：进入后工具行下方的一条状态条（条内占位；Esc 或「退出」结束）。
 // 入口可见性（canAccessAdmin）与跳转方式（当前页）由页面层决定；Chart 只负责把价格点画成可点。
 // ============================================================
-import { color, radius, selectAccent, selectSoftInk } from '../../theme/tokens';
+import { EditOutlined } from '@ant-design/icons';
+import { color, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { dimProduct, dimTime } from '../../data';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import type { Granularity } from '../../dataModel/types';
@@ -54,68 +56,64 @@ export function fixHrefOf(target: FixTarget, cc: string, granularity: Granularit
   return `?${params.toString()}`;
 }
 
-/** 入口按钮：hot = 鼠标在图卡上（淡入）；不在图卡上时透明且不可点 */
-export function FixModeEnter({ hot, onEnter }: { hot: boolean; onEnter: () => void }): JSX.Element {
+/** 图区右缘的小按钮：作为图表行的最后一列（28px 竖条，按钮垂直居中），常显；点击进入 / 退出 */
+export function FixModeRail({ active, onToggle }: { active: boolean; onToggle: () => void }): JSX.Element {
   return (
-    <button
-      type="button"
-      data-testid="fix-mode-enter"
-      onClick={onEnter}
-      style={{
-        position: 'absolute',
-        top: 4,
-        right: 4,
-        zIndex: 40,
-        height: 22,
-        padding: '0 9px',
-        borderRadius: radius.control,
-        border: `1px solid ${hot ? selectAccent : color.hairline}`,
-        background: color.canvas,
-        color: hot ? selectSoftInk : color.mute,
-        font: 'inherit',
-        fontSize: 11,
-        fontWeight: 600,
-        cursor: 'pointer',
-        whiteSpace: 'nowrap',
-        opacity: hot ? 1 : 0,
-        pointerEvents: hot ? 'auto' : 'none',
-        transition: 'opacity 160ms ease',
-      }}
-    >
-      纠错模式（开发中）
-    </button>
+    <div data-testid="fix-mode-rail" style={{ flex: '0 0 28px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <button
+        type="button"
+        data-testid="fix-mode-enter"
+        aria-label="纠错模式（开发中）"
+        aria-pressed={active}
+        title="纠错模式（开发中）：点击图上价格点去价格明细处理"
+        onClick={onToggle}
+        className="lpl-hit"
+        style={{
+          position: 'relative',
+          display: 'inline-grid',
+          placeItems: 'center',
+          width: 24,
+          height: 24,
+          padding: 0,
+          borderRadius: radius.control,
+          border: `1px solid ${active ? selectAccent : color.hairlineStrong}`,
+          background: active ? selectSoft : color.canvas,
+          color: active ? selectSoftInk : color.mute,
+          cursor: 'pointer',
+        }}
+      >
+        <EditOutlined aria-hidden style={{ fontSize: 12 }} />
+      </button>
+    </div>
   );
 }
 
-/** 状态条：进入纠错模式后顶部一行 */
+/** 状态条：进入纠错模式后工具行下方一条（条内占位，不压任何内容） */
 export function FixModeBar({ onExit }: { onExit: () => void }): JSX.Element {
   return (
     <div
       data-testid="fix-mode-bar"
       style={{
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
-        zIndex: 40,
         display: 'flex',
         alignItems: 'center',
         gap: 10,
-        padding: '4px 12px',
-        background: color.canvas,
-        borderBottom: `1px solid ${color.hairline}`,
+        marginBottom: space.sm,
+        padding: '4px 6px 4px 12px',
+        background: color.canvasSoft,
+        border: `1px solid ${color.hairline}`,
+        borderRadius: radius.control,
         fontSize: 12,
         color: color.body,
       }}
     >
       <span>纠错模式（开发中）：点击图上价格点去价格明细处理</span>
+      <span style={{ marginLeft: 'auto', fontSize: 11, color: color.mute, whiteSpace: 'nowrap' }}>Esc 退出</span>
       <button
         type="button"
         data-testid="fix-mode-exit"
         onClick={onExit}
         style={{
-          marginLeft: 'auto',
-          height: 20,
+          height: 22,
           padding: '0 8px',
           borderRadius: radius.control,
           border: `1px solid ${color.hairline}`,

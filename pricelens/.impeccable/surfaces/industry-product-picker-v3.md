@@ -149,3 +149,10 @@
 | 3 | 入口「显示产品组主产品名称即可」 | 多组时 `entry-multi` = 各组主产品「型号（配置）」顿号相连、超长省略；组数 / 色点 / 共 N 款全删（悬停 title 仍是全量摘要） |
 | 4 | 图表侧（悬停卡 / 药丸 / 显隐 / 小图 / 纠错 / 摆位） | 见 DESIGN.md「Charts」段第六轮三条与 `.impeccable/surfaces/placement-view.md` |
 | 5 | 传播名 | 产品树「传播名」列 + `productDisplayName`；选品树 / 入口 / 推荐浮框 / 按档位看板的型号名全部走它（`modelNameOf`、`ModelNode.label`），搜索按显示名也能命中 |
+
+## 2026-12-02 下午 Eason 第八轮意见（显示档收敛）→ 落实
+
+| # | 意见 | 落实 |
+| --- | --- | --- |
+| 1 | 「by 系列 by 档位模式在整个系统中删除」 | `ColumnsGroupBy = 'brand'`；`columnsOf` 只按品牌（系列 / 档位分支、`dimProduct` 系列解析、现价落档裁定全部删）；「显示」分段与选品浮窗列表不再出现这两档；旧链接 `by=series/tier` 读入落品牌、旧载荷 `groupBy` 读入归一（`normalizeColumnsView`）、退役的 `sharedY` 不进状态；只为它们存在的「Y 轴 共享 / 独立」开关一并退役（分列恒共享） |
+| 2 | 「合并展示在上面筛选器和下面主图都应该有这个功能，可以放在显示里，现在就是分产品组、分品牌、合并」 | 「显示」= 产品组｜品牌｜合并（`DisplayBasis = 'compare' \| 'brand' \| 'merge'`，`displayBasisOf(state, mergeView)` 一处推导）；合并 = 对标视图 + 会话态 `mergeView`；浮窗顶行原独立的「合并展示 / 恢复分图」按钮（`slot-merge`）删除，由「合并」档取代；合并时浮窗列表 = 产品组卡 |

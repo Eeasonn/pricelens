@@ -170,7 +170,9 @@ export default function LegendTools({
                 共 {series.length} 条{hiddenCount ? ` · 已隐藏 ${hiddenCount}` : ''}
               </span>
             </div>
-            <div className="lpl-card-scroll" style={{ maxHeight: 320, overflowY: 'auto' }}>
+            {/* 清单只纵向滚动（2026-12-02 Eason：图例不要出现横向滚动条——行尾按钮的命中区
+                外扩 6px 曾把容器撑出几像素，overflow-y:auto 连带横向也出了滚动条） */}
+            <div className="lpl-card-scroll" style={{ maxHeight: 320, overflowY: 'auto', overflowX: 'hidden' }}>
               {groups.flatMap((g) => {
                 const items = g.items.filter((s) => matchOf.get(s.key));
                 if (!items.length) return [];

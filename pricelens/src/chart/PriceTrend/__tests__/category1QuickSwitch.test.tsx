@@ -45,13 +45,12 @@ describe('applyCategory1Selection（category1 快切状态）', () => {
     const base = {
       ...defaultFilters,
       viewMode: 'columns' as const,
-      columns: { groupBy: 'brand' as const, sharedY: true, baselineKey: selKey(compareSel) },
+      columns: { groupBy: 'brand' as const, baselineKey: selKey(compareSel) },
     };
     const next = applyCategory1Selection({ ...base, mains: [card] }, compareSel, { ...compareSel, romram: '12+512GB' });
     const switched = next.mains[0].compares[0];
     expect(switched.romram).toBe('12+512GB');
     expect(next.columns.baselineKey).toBe(selKey(switched));
-    expect(next.columns.sharedY).toBe(true);
     // 切的不是基准（主品）→ 基准键原样
     const next2 = applyCategory1Selection({ ...base, mains: [card] }, mainSel, { ...mainSel, romram: '12+512GB' });
     expect(next2.columns.baselineKey).toBe(selKey(compareSel));
