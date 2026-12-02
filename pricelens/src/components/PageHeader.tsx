@@ -24,18 +24,15 @@
 // （第六轮①④）「数据管理」按钮 hover / 聚焦时预热管理台全部 chunk，降低首次点击延迟。
 // ============================================================
 import { useState, type ReactNode } from 'react';
-import { Tooltip } from 'antd';
+import { App, Form, Input, Modal, Tooltip } from 'antd';
 import { QuestionCircleOutlined } from '@ant-design/icons';
 import { usePage, type Page } from '../state/PageContext';
 import DataHelpModal from './DataHelpModal';
 import PriceAgentMark, { BRAND_NAME } from './PriceAgentMark';
-// 2026-12-01（C1-1 / C1-4）：页头快速筛选（PriceTrendSearch，⌘K）删除；「问 PriceAgent」「预警」
-// 入口保留位置、置灰并标「2.0 功能」（实现代码已移除，见 ComingSoonEntry）。
-import { RobotOutlined } from '@ant-design/icons';
-import ComingSoonEntry from './ComingSoonEntry';
 import { color, fontSize, radius, shadow, space } from '../theme/tokens';
-import { canAccessAdmin } from '../access/role';
-import { logout, useAuthSession } from '../auth/session';
+import { canAccessAdmin, ROLE_LABELS } from '../access/role';
+import { changeOwnPassword, logout, useAuthSession } from '../auth/session';
+import { isServiceMode } from '../data/serviceMode';
 import { prefetchAdminSections } from '../pages/admin/adminChunks';
 
 /** 页头只留管理页签。图表内容的切换在筛选栏下方（ChartContentBar）。
@@ -49,15 +46,33 @@ const TABS: { page: Page; label: string; admin?: boolean }[] = [];
 export default function PageHeader({ extra }: { title?: string; extra?: ReactNode }) {
   const { go, page } = usePage();
   const [helpOpen, setHelpOpen] = useState(false);
+  const [pwdOpen, setPwdOpen] = useState(false);
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdForm] = Form.useForm<{ oldPassword: string; newPassword: string; confirmPassword: string }>();
+  const { message } = App.useApp();
   const session = useAuthSession();
-  // B0：「数据管理」只对 admin 显示（未登录看不到整站；viewer 不显示入口）
+  const serverMode = isServiceMode();
+  // B0：「数据管理」只对 admin / operator 显示（未登录看不到整站；viewer 不显示入口）
   const tabs = TABS.filter((t) => !t.admin || canAccessAdmin(session?.role ?? null));
   const managementPage = page === 'config';
+  const submitPwd = async (): Promise<void> => {
+    const vals = await pwdForm.validateFields();
+    setPwdBusy(true);
+    const res = await changeOwnPassword(vals.oldPassword, vals.newPassword);
+    setPwdBusy(false);
+    if (!res.ok) {
+      message.error(res.error);
+      return;
+    }
+    message.success('密码已修改');
+    pwdForm.resetFields();
+    setPwdOpen(false);
+  };
   return (
     <header
       className="lpl-page-header"
       style={{
-        minHeight: 64,
+        minHeight: 52,
         flexShrink: 0,
         background: color.canvas,
         boxShadow: shadow.l1,
@@ -117,35 +132,31 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
         )}
       </div>
       <div className="lpl-page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
-        <ComingSoonEntry
-          label={`问 ${BRAND_NAME}`}
-          icon={<RobotOutlined />}
-          style={{ height: 30, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, fontSize: 12 }}
-        />
-        <nav className="lpl-page-nav" aria-label="页面" style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-          {tabs.map((t) => (
-            <span key={t.page} style={{ display: 'inline-flex', alignItems: 'center', gap: 14 }}>
-              <button
-                type="button"
-                aria-current={page === t.page ? 'page' : undefined}
-                onClick={page === t.page ? undefined : () => go(t.page)}
-                style={{
-                  height: 30,
-                  padding: '0 2px',
-                  borderBottom: `2px solid ${page === t.page ? color.ink : 'transparent'}`,
-                  fontSize: 13,
-                  fontWeight: page === t.page ? 600 : 400,
-                  color: page === t.page ? color.ink : color.body,
-                  cursor: page === t.page ? 'default' : 'pointer',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {t.label}
-              </button>
-            </span>
-          ))}
-          <ComingSoonEntry label="预警" />
-        </nav>
+        {tabs.length > 0 && (
+          <nav className="lpl-page-nav" aria-label="页面" style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+            {tabs.map((t) => (
+              <span key={t.page} style={{ display: 'inline-flex', alignItems: 'center', gap: 14 }}>
+                <button
+                  type="button"
+                  aria-current={page === t.page ? 'page' : undefined}
+                  onClick={page === t.page ? undefined : () => go(t.page)}
+                  style={{
+                    height: 30,
+                    padding: '0 2px',
+                    borderBottom: `2px solid ${page === t.page ? color.ink : 'transparent'}`,
+                    fontSize: 13,
+                    fontWeight: page === t.page ? 600 : 400,
+                    color: page === t.page ? color.ink : color.body,
+                    cursor: page === t.page ? 'default' : 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {t.label}
+                </button>
+              </span>
+            ))}
+          </nav>
+        )}
         {extra}
         <Tooltip title="数据口径说明">
           <button
@@ -185,7 +196,20 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
         )}
         {session && (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm, fontSize: fontSize.caption, color: color.mute }}>
-            <span data-testid="header-user" style={{ whiteSpace: 'nowrap' }}>{session.user}</span>
+            <span data-testid="header-user" title={`角色：${ROLE_LABELS[session.role]}`} style={{ whiteSpace: 'nowrap' }}>
+              {session.user}
+            </span>
+            {serverMode && (
+              <button
+                type="button"
+                data-testid="header-change-pwd"
+                onClick={() => setPwdOpen(true)}
+                className="lpl-back-home"
+                style={{ padding: 0, border: 'none', background: 'transparent', font: 'inherit', fontSize: fontSize.caption, color: color.mute, cursor: 'pointer', whiteSpace: 'nowrap' }}
+              >
+                改密
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void logout()}
@@ -198,6 +222,46 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
         )}
       </div>
       <DataHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
+      {serverMode && (
+        <Modal
+          title="修改登录密码"
+          open={pwdOpen}
+          width={380}
+          confirmLoading={pwdBusy}
+          okText="确认修改"
+          cancelText="取消"
+          onOk={() => void submitPwd()}
+          onCancel={() => {
+            pwdForm.resetFields();
+            setPwdOpen(false);
+          }}
+        >
+          <Form form={pwdForm} layout="vertical" size="small" style={{ marginTop: 8 }}>
+            <Form.Item label="原密码" name="oldPassword" rules={[{ required: true, message: '请输入原密码' }]}>
+              <Input.Password autoComplete="current-password" placeholder="请输入原密码" />
+            </Form.Item>
+            <Form.Item label="新密码" name="newPassword" rules={[{ required: true, min: 6, message: '新密码至少 6 位' }]}>
+              <Input.Password autoComplete="new-password" placeholder="至少 6 位字符" />
+            </Form.Item>
+            <Form.Item
+              label="确认新密码"
+              name="confirmPassword"
+              dependencies={['newPassword']}
+              rules={[
+                { required: true, message: '请再次输入新密码' },
+                ({ getFieldValue }) => ({
+                  validator(_, value) {
+                    if (!value || getFieldValue('newPassword') === value) return Promise.resolve();
+                    return Promise.reject(new Error('两次输入的新密码不一致'));
+                  },
+                }),
+              ]}
+            >
+              <Input.Password autoComplete="new-password" placeholder="再次输入新密码" />
+            </Form.Item>
+          </Form>
+        </Modal>
+      )}
     </header>
   );
 }

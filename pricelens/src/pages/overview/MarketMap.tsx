@@ -600,7 +600,7 @@ function DetailFloat({
                     {diffDir === 'own' ? `${ownBrand()}比竞品` : `竞品比${ownBrand()}`}
                   </button>,
                   (comp, diff) => diff != null ? (
-                    <span className="tnum" style={{ fontSize: 11, fontWeight: 700, color: diff.tone === 'rich' ? '#d92d20' : diff.text === '±0.0%' ? color.mute : color.link, whiteSpace: 'nowrap' }}>
+                    <span className="tnum" style={{ fontSize: 11, fontWeight: 700, color: diff.text === '±0.0%' ? color.mute : (diffDir === 'own' ? diff.tone === 'rich' : diff.tone === 'cheap') ? color.error : color.link, whiteSpace: 'nowrap' }}>
                       {diff.text}
                     </span>
                   ) : (

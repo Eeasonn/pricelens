@@ -493,9 +493,9 @@ class ImportScenarioTest(TempDataTest):
         backups = self.store.backups()
         self.assertEqual(backups[0]['id'], out['backupId'])
         self.assertEqual(backups[0]['operator'], 'dickson')
-        self.assertEqual(backups[0]['tables'], {'价格主表': 27})
+        self.assertEqual(backups[0]['tables'], {'价格主表': 27, '时间匹配': 3})
         restored = self.store.restore(out['backupId'], 'dickson')
-        self.assertEqual(restored['restored'], ['价格主表'])
+        self.assertEqual(restored['restored'], ['价格主表', '时间匹配'])
         self.assertEqual(read_bytes(self.dir, '价格主表'), before)
         self.assertEqual(len(self.store.tables['价格主表']), 27)
         self.assertTrue(any(b['reason'].startswith('恢复前') for b in self.store.backups()))
@@ -734,11 +734,12 @@ class ServerTest(unittest.TestCase):
             self.assertIn(attr, cookie)
         with open(os.path.join(self.dir, 'accounts.json'), encoding='utf-8') as f:
             accts = json.load(f)
-        self.assertEqual(sorted(a['username'] for a in accts), ['admin', 'dickson'])
-        # 明文密码不落盘：任何字段都不等于明文（盐 / 摘要是随机十六进制，可能恰好含「123」子串，
-        # 旧断言按子串查会偶发误报——2026-12-01 改为按字段值精确比较）
-        self.assertTrue(all(v != '123' for a in accts for v in a.values()))
-        self.assertTrue(all(set(a) == {'username', 'salt', 'hash', 'role'} for a in accts))
+        self.assertEqual(sorted(a['username'] for a in accts), ['admin', 'dickson', 'editor', 'viewer'])
+        # 明文密码不落盘：不含 password 字段，且任何字段都不等于明文
+        expected_keys = {'username', 'salt', 'hash', 'role', 'displayName', 'disabled', 'createdAt', 'lastLoginAt'}
+        self.assertTrue(all('password' not in a for a in accts))
+        self.assertTrue(all(v not in ('123', '123456') for a in accts for v in a.values()))
+        self.assertTrue(all(set(a) == expected_keys for a in accts))
 
     def test_logout_invalidates_immediately(self):
         cookie = self.login()
@@ -777,19 +778,28 @@ class ServerTest(unittest.TestCase):
         status, _, _ = self.req('POST', '/api/clean-check/batch-ignore', {'ids': ['nope'], 'note': 'x'})
         self.assertEqual(status, 401)
 
-    def test_viewer_can_read_but_not_write(self):
-        import auth as A
-        path = os.path.join(self.dir, 'accounts.json')
-        with open(path, encoding='utf-8') as f:
-            accts = json.load(f)
-        if not any(a['username'] == 'reader' for a in accts):
-            accts.append(A.make_account('reader', 'r', 'viewer'))
-            with open(path, 'w', encoding='utf-8') as f:
-                json.dump(accts, f)
-        cookie = self.login('reader', 'r')
-        self.assertEqual(self.req('GET', '/api/tables', cookie=cookie)[0], 200)
-        status, _, _ = self.req('POST', f'/api/tables/{urllib.parse.quote("大促表")}/rows', {'upserts': []}, cookie=cookie)
-        self.assertEqual(status, 403)
+    def test_viewer_and_operator_strict_rbac(self):
+        # viewer：/api/tables 与 /api/clean-check 读写一律 403，/api/users & /api/backups 一律 403
+        viewer_cookie = self.login('viewer', '123456')
+        self.assertEqual(self.req('GET', '/api/tables', cookie=viewer_cookie)[0], 403)
+        self.assertEqual(self.req('POST', f'/api/tables/{urllib.parse.quote("大促表")}/rows', {'upserts': []}, cookie=viewer_cookie)[0], 403)
+        self.assertEqual(self.req('GET', '/api/clean-check', cookie=viewer_cookie)[0], 403)
+        self.assertEqual(self.req('GET', '/api/backups', cookie=viewer_cookie)[0], 403)
+        self.assertEqual(self.req('GET', '/api/users', cookie=viewer_cookie)[0], 403)
+        # operator：可读写 /api/tables 与 /api/clean-check，但 /api/users & /api/backups & /api/analytics/summary 一律 403
+        op_cookie = self.login('editor', '123456')
+        self.assertEqual(self.req('GET', '/api/tables', cookie=op_cookie)[0], 200)
+        self.assertEqual(self.req('GET', '/api/clean-check', cookie=op_cookie)[0], 200)
+        self.assertEqual(self.req('POST', f'/api/tables/{urllib.parse.quote("大促表")}/rows', {'upserts': []}, cookie=op_cookie)[0], 200)
+        self.assertEqual(self.req('GET', '/api/backups', cookie=op_cookie)[0], 403)
+        self.assertEqual(self.req('GET', '/api/users', cookie=op_cookie)[0], 403)
+        self.assertEqual(self.req('GET', '/api/analytics/summary', cookie=op_cookie)[0], 403)
+        # admin：全部放行
+        admin_cookie = self.login('admin', '123')
+        self.assertEqual(self.req('GET', '/api/tables', cookie=admin_cookie)[0], 200)
+        self.assertEqual(self.req('GET', '/api/backups', cookie=admin_cookie)[0], 200)
+        self.assertEqual(self.req('GET', '/api/users', cookie=admin_cookie)[0], 200)
+        self.assertEqual(self.req('GET', '/api/analytics/summary', cookie=admin_cookie)[0], 200)
 
     def test_write_then_pack_reflects_and_import_dry_run(self):
         cookie = self.login()

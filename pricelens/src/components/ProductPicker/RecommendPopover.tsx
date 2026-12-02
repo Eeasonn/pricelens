@@ -98,13 +98,13 @@ export default function RecommendPopover({
           <span className="lpl-ellipsis" data-testid="recommend-name" data-full-name={modelNameOf(sel.modelId)} style={{ flex: '1 1 auto', minWidth: 0, fontSize: FS }}>{displayNameOf(modelNameOf(sel.modelId), siblingsOf(sel))}</span>
         </Tooltip>
         {/* 数字区（Eason 2026-12-02：价格和价差这块太多数字很乱）：名称与数字之间一条细竖线分开；价格用 mute、价差按方向着色
-            （比主品贵 = 红、便宜 = 蓝、±0.5% 内 = 中性加粗），两列定宽右对齐 */}
+            （对齐 DESIGN.md：竞品更贵有利 = 蓝、竞品更便宜/我司更贵 = 红、±0.5% 内 = 中性加粗），两列定宽右对齐 */}
         <span aria-hidden style={{ width: 1, height: 16, background: color.hairline, flexShrink: 0, marginRight: 2 }} />
         <span className="tnum" style={{ ...NUM, width: 48, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: color.mute }}>
           {price ? formatPrice(Math.round(price.usd), currency) : formatPrice(Math.round(byGroup.get(key)?.price.usd ?? 0) || null, currency)}
         </span>
         <Tooltip title={pct == null ? undefined : `Δ$ ${price ? formatPrice(Math.round(Math.abs(price.delta)), currency) : ''} · 基准 ${formatPrice(Math.round(mainUsd ?? 0), currency)}`}>
-          <span className="tnum" data-testid="recommend-delta" style={{ ...NUM, width: 52, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: pct == null ? color.hairlineStrong : Math.abs(pct) <= 0.005 ? color.ink : pct > 0 ? color.error : color.link, fontWeight: pct != null && Math.abs(pct) <= 0.005 ? 600 : 500 }}>
+          <span className="tnum" data-testid="recommend-delta" style={{ ...NUM, width: 52, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: pct == null ? color.hairlineStrong : Math.abs(pct) <= 0.005 ? color.ink : pct > 0 ? color.link : color.error, fontWeight: pct != null && Math.abs(pct) <= 0.005 ? 600 : 500 }}>
             {pct == null ? '—' : pctText(pct)}
           </span>
         </Tooltip>

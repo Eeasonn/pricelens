@@ -1,0 +1,169 @@
+/* ============================================================
+   Direction B · 矩阵全景台 — 管理台左侧精简导航轨与共享交互样式
+   严格遵循 DESIGN.md：中性画布、1px hairline、6px/8px 圆角、12/13/11 字号、无渐变无发光。
+   ============================================================ */
+
+.lpl-admin-shell {
+  display: flex;
+  align-items: stretch;
+  min-height: calc(100% - 64px);
+  background: #fafafa;
+}
+
+.lpl-admin-rail {
+  width: 196px;
+  flex: 0 0 196px;
+  background: #ffffff;
+  border-right: 1px solid #ebebeb;
+  padding: 12px 8px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.lpl-admin-rail-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lpl-admin-rail-heading {
+  padding: 4px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #737373;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+.lpl-admin-rail-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  color: #4d4d4d;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+  position: relative;
+  transition: background-color 160ms cubic-bezier(0.25, 0.8, 0.3, 1), color 160ms cubic-bezier(0.25, 0.8, 0.3, 1);
+}
+
+.lpl-admin-rail-item:hover {
+  background: #f5f5f5;
+  color: #171717;
+}
+
+.lpl-admin-rail-item[aria-selected='true'] {
+  background: #f5f5f5;
+  color: #171717;
+  font-weight: 600;
+  cursor: default;
+}
+
+.lpl-admin-rail-item[aria-selected='true']::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 2px;
+  background: #171717;
+}
+
+.lpl-admin-rail-item:focus-visible {
+  outline: 2px solid #0070f3;
+  outline-offset: -2px;
+}
+
+.lpl-admin-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 16px 24px 24px;
+}
+
+/* 窄屏（<900px）自动折叠为顶部横向换行导航条 */
+@media (max-width: 900px) {
+  .lpl-admin-shell {
+    flex-direction: column;
+  }
+  .lpl-admin-rail {
+    width: 100%;
+    flex: 0 0 auto;
+    border-right: none;
+    border-bottom: 1px solid #ebebeb;
+    padding: 8px 16px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+  }
+  .lpl-admin-rail-group {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .lpl-admin-rail-heading {
+    padding: 0 4px 0 0;
+  }
+  .lpl-admin-rail-item {
+    width: auto;
+    height: 28px;
+    padding: 0 10px;
+  }
+  .lpl-admin-rail-item[aria-selected='true']::before {
+    left: 6px;
+    right: 6px;
+    top: auto;
+    bottom: 0;
+    width: auto;
+    height: 2px;
+  }
+  .lpl-admin-main {
+    padding: 12px 16px 20px;
+  }
+}
+
+/* 二维对标矩阵单元格悬停反馈 */
+.lpl-bench-cell {
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 4px 6px;
+  min-height: 28px;
+  transition: background-color 160ms cubic-bezier(0.25, 0.8, 0.3, 1), border-color 160ms cubic-bezier(0.25, 0.8, 0.3, 1);
+}
+
+.lpl-bench-cell:hover {
+  background: #f5f5f5;
+}
+
+.lpl-bench-cell[data-active='true'] {
+  background: #e8f1ff;
+}
+
+/* 跨国大促甘特行悬停反馈 */
+.lpl-gantt-row {
+  transition: background-color 160ms cubic-bezier(0.25, 0.8, 0.3, 1);
+}
+
+.lpl-gantt-row:hover {
+  background: #fafafa;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lpl-admin-rail-item,
+  .lpl-bench-cell,
+  .lpl-gantt-row {
+    transition: none;
+  }
+}

@@ -2746,8 +2746,8 @@ export default function Chart(props: ChartProps) {
               if (pa == null || pb == null) return { text: '—', color: color.hairlineStrong };
               const d = diffPct(pa, pb);
               if (!d) return { text: '—', color: color.hairlineStrong };
-              // 着色与明细表同口径：行更贵红 / 更便宜蓝 / 平 ±0.0% 中性
-              return { text: d.text, color: d.text.startsWith('±') ? color.body : d.tone === 'rich' ? color.error : color.link };
+              // 着色与明细表同口径（对齐 DESIGN.md）：行更贵（相对基准有利）蓝 / 更便宜（基准更贵）红 / 平 ±0.0% 中性
+              return { text: d.text, color: d.text.startsWith('±') ? color.body : d.tone === 'rich' ? color.link : color.error };
             };
             const diffTexts = rows.map(({ s }) => diffCellOf(s)?.text ?? '');
             const diffW = rateColWidth('价差', diffTexts);
@@ -3698,7 +3698,7 @@ export default function Chart(props: ChartProps) {
               );
             }
             return (
-              <div
+              <span
                 key={`ep-${b.key}`}
                 title={
                   b.kind === 'in'
@@ -3709,27 +3709,18 @@ export default function Chart(props: ChartProps) {
                   position: 'absolute',
                   left: b.x,
                   top: b.y,
-                  width: 13,
-                  height: 13,
+                  width: 8,
+                  height: 8,
                   transform: 'translate(-50%, -50%)',
                   borderRadius: '50%',
                   boxSizing: 'border-box',
-                  display: 'grid',
-                  placeItems: 'center',
                   background: color.canvas,
-                  border: `1.5px solid ${b.color}`,
-                  color: b.color,
-                  fontSize: 10,
-                  fontWeight: 700,
-                  lineHeight: 1,
-                  fontFamily: font.family,
+                  border: `2px solid ${b.color}`,
                   pointerEvents: 'none',
                   zIndex: 8,
                   opacity: dim ? 0.15 : undefined,
                 }}
-              >
-                {b.kind === 'in' ? '‹' : '›'}
-              </div>
+              />
             );
           })}
           {/* 系列名称小药丸：统一灰字不取品牌色，点击隐藏该产品，恢复统一走图例。

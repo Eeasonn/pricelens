@@ -104,7 +104,9 @@ class WriteOriginCheckTest(ServerCase):
 
     def test_every_write_route_rejects_cross_site_origin(self):
         cookie = self.login()
-        routes = ["/api/auth/login", "/api/auth/logout", f"/api/tables/{PROMO}/rows", f"/api/tables/{PROMO}/import",
+        routes = ["/api/auth/login", "/api/auth/logout", "/api/auth/change-password", "/api/analytics/event",
+                  "/api/users", "/api/users/editor", "/api/users/editor/delete",
+                  f"/api/tables/{PROMO}/rows", f"/api/tables/{PROMO}/import",
                   "/api/backups/x/restore", "/api/clean-check/abc/resolve"]
         for path in routes:
             status, body, _ = self.call("POST", path, {}, {"Origin": EVIL, "Cookie": cookie})

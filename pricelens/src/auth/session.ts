@@ -25,7 +25,7 @@ export const AUTH_RECHECK_MS = 5 * 60 * 1000;
 /** 会话变化广播（登录 / 退出 / 复核失败）：LoginGate 与页头据此重渲染 */
 export const AUTH_CHANGED_EVENT = 'lpl3-auth-changed';
 
-export type AuthRole = 'admin' | 'viewer';
+export type AuthRole = 'admin' | 'operator' | 'viewer';
 export type AuthMode = 'server' | 'static';
 
 export interface AuthSession {
@@ -36,7 +36,7 @@ export interface AuthSession {
   expiresAt: number;
 }
 
-const isRole = (v: unknown): v is AuthRole => v === 'admin' || v === 'viewer';
+const isRole = (v: unknown): v is AuthRole => v === 'admin' || v === 'operator' || v === 'viewer';
 
 function isSession(v: unknown): v is AuthSession {
   if (v == null || typeof v !== 'object') return false;
@@ -144,6 +144,14 @@ export async function login(username: string, password: string): Promise<LoginRe
         body: JSON.stringify({ username: username.trim(), password }),
       });
       if (res.status === 401) return { ok: false, error: WRONG };
+      if (res.status === 403) {
+        const b = (await res.json().catch(() => ({}))) as { error?: string };
+        return { ok: false, error: b.error ?? '账号已停用' };
+      }
+      if (res.status === 429) {
+        const b = (await res.json().catch(() => ({}))) as { error?: string };
+        return { ok: false, error: b.error ?? '登录尝试过于频繁，请稍后再试' };
+      }
       if (!res.ok) return { ok: false, error: `登录失败（服务器返回 ${res.status}）` };
       const info = (await res.json()) as { user?: unknown; role?: unknown };
       if (typeof info.user !== 'string' || !isRole(info.role)) return { ok: false, error: '登录失败（服务器响应无效）' };
@@ -192,6 +200,24 @@ export async function recheckServerSession(): Promise<boolean> {
     /* 暂不可达：保持 */
   }
   return true;
+}
+
+/** 当前登录账号修改自己的密码（服务器模式） */
+export async function changeOwnPassword(oldPassword: string, newPassword: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!isServiceMode()) return { ok: false, error: '静态只读版不支持在线改密' };
+  try {
+    const res = await fetch('/api/auth/change-password', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ oldPassword, newPassword }),
+    });
+    if (res.ok) return { ok: true };
+    const b = (await res.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, error: b.error ?? `修改失败（${res.status}）` };
+  } catch {
+    return { ok: false, error: '无法连接服务器' };
+  }
 }
 
 /** 响应式读取当前会话（登录 / 退出 / 复核后重渲染） */

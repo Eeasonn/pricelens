@@ -64,6 +64,52 @@ describe('TrendTables · 页签价差基准', () => {
     render(<TrendTables groups={[{ id: 'g1', mainKey: own.key, series: [own, cmp] }]} buckets={buckets} currency="usd" granularity="week" />);
     expect(screen.queryByTestId('detail-baseline')).toBeNull();
   });
+
+  it('价差红蓝语义（对齐 DESIGN.md）：竞品更贵（rich）蓝、竞品更便宜（cheap）红；价差基准 Select 放宽；offer 单元格两行截断', () => {
+    const withOffer: Series = {
+      ...own,
+      points: [
+        {
+          ...own.points[0],
+          offer: {
+            gift: {
+              kind: 'gift',
+              promoName: '平台促销',
+              headline: 'FreeBuds Pro 4 + 两年延保 + 24期免息分期直降权益大礼包超长文案测试',
+              detail: 'FreeBuds Pro 4 + 两年延保 + 24期免息分期直降权益大礼包超长文案测试',
+              endDate: '2026-01-15',
+              remainingDays: 0,
+            },
+          },
+        },
+        own.points[1],
+      ],
+    };
+    render(
+      <TrendTables
+        groups={[{ id: 'g1', mainKey: withOffer.key, series: [withOffer, cmp, other] }]}
+        buckets={buckets}
+        currency="usd"
+        granularity="week"
+        title="分列价格明细"
+        baselineEditable
+        onBaselineChange={() => {}}
+      />,
+    );
+    // cmp=1200 vs own=1000 → +20.0% (rich) → color.link 蓝
+    expect(screen.getByText('+20.0%').style.color).toBe('rgb(0, 112, 243)');
+    // other=900 vs own=1000 → −10.0% (cheap) → color.error 红（与折扣率行的 −10.0% 区分，取 role=cell 的价差格）
+    const diffCheapCell = screen.getAllByText('−10.0%').find((el) => el.getAttribute('role') === 'cell') as HTMLElement;
+    expect(diffCheapCell).toBeTruthy();
+    expect(diffCheapCell.style.color).toBe('rgb(238, 0, 0)');
+    // 价差基准 Select minWidth >= 250px
+    const selectEl = screen.getByTestId('detail-baseline').querySelector('.ant-select') as HTMLElement;
+    expect(selectEl.style.minWidth).toBe('250px');
+    // offer 文本两行截断
+    const offerSpan = screen.getByText(/FreeBuds Pro 4/);
+    expect(offerSpan.style.overflow).toBe('hidden');
+    expect(offerSpan.style.webkitLineClamp || (offerSpan.style as unknown as Record<string, string>)['-webkit-line-clamp']).toBe('2');
+  });
 });
 
 describe('TrendTables · 去处理（前台 → 管理台价格明细）', () => {

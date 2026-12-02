@@ -144,16 +144,16 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('新名称与国家位置', () => {
-  itApp('页头与标题是 PriceAgent（带 P 标），徽标已删，页面上不再出现 PriceLens', () => {
+  itApp('页头与标题是 PriceLens（带 P 标），52px 紧凑顶栏，无 2.0 置灰占位与单国家分析徽标', () => {
     render(<App />);
     const header = document.querySelector('header.lpl-page-header') as HTMLElement;
     expect(header.querySelector('svg')).not.toBeNull(); // 墨色圆角方块 + 白 P
-    expect(header.textContent).toContain('PriceAgent');
-    // 「问 PriceAgent」入口保留但置灰为 2.0 功能（2026-12-01 C1-4）
-    expect(header.querySelector('[data-coming-soon="问 PriceAgent"]')?.getAttribute('aria-disabled')).toBe('true');
-    expect(document.title.startsWith('PriceAgent')).toBe(true);
+    expect(header.style.minHeight).toBe('52px');
+    expect(header.textContent).toContain('PriceLens');
+    expect(header.querySelector('[data-coming-soon]')).toBeNull();
+    expect(document.title.startsWith('PriceLens')).toBe(true);
     expect(document.body.textContent).not.toContain('单国家分析');
-    expect(document.body.textContent).not.toContain('PriceLens');
+    expect(document.body.textContent).not.toContain('PriceAgent');
   });
 
   itApp('国家选择器在筛选条首槽，产业不再作为独立筛选控件；入口 chip 显示产业 + 选择摘要', () => {
@@ -907,7 +907,12 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
     await screen.findByTestId('columns-view');
     await screen.findAllByTestId('columns-card', {}, { timeout: 8000 });
     const picker = await screen.findByTestId('detail-baseline', {}, { timeout: 8000 });
-    expect(screen.getAllByText('分列价格明细').length).toBeGreaterThan(0);
+    // 卡标题「分列价格明细」只出现一次；明细区标题为「核心信息明细」
+    expect(screen.getAllByText('分列价格明细')).toHaveLength(1);
+    expect(screen.getAllByText('核心信息明细').length).toBeGreaterThan(0);
+    // 品牌分列图：每个卡片内不再重复「价格 USD」，只在共享 Y 轴列顶部渲染唯一一枚
+    expect(document.querySelectorAll('[data-testid="pane-label-price"]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-testid="axis-price-header"]')).toHaveLength(1);
     const baselineMap = (): Record<string, string | null> => (persisted() as unknown as { columns?: { baselineByGroup?: Record<string, string | null> } }).columns?.baselineByGroup ?? {};
     expect(Object.keys(baselineMap()).length).toBe(0);
     // 默认基准 = 该列第一个产品：选择器当前值已是产品名（不再是「无（只看价格）」）
@@ -927,4 +932,21 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
     });
     await waitFor(() => expect(within(picker).getByRole('combobox').closest('.ant-select')?.textContent).toBe('无（只看价格）'));
   }));
+
+  itApp('单产品组时禁用「合并」档且空模板行紧凑显示「暂无」；筛选条产品入口 minWidth 240 防挤压', async () => {
+    render(<App />);
+    const entry = screen.getByTestId('product-picker-entry');
+    expect(entry.style.minWidth).toBe('240px');
+    // 默认仅 1 组产品组：「合并」应禁用并带提示
+    const chartSwitch = screen.getByTestId('chart-display-basis');
+    const mergeItem = within(chartSwitch).getByText('合并').closest('.ant-segmented-item') as HTMLElement;
+    expect(mergeItem.className).toContain('ant-segmented-item-disabled');
+    expect(within(chartSwitch).getByText('合并').getAttribute('title')).toBe('选择 2 组以上产品组可用');
+    // 打开选品面板：空模板行紧凑、显示「暂无」
+    const panel = await openEntry();
+    const tplRow = within(panel).getByTestId('template-row');
+    expect(tplRow.style.padding).toBe('4px 10px 4px 14px');
+    expect(tplRow.textContent).toContain('暂无');
+    expect(tplRow.textContent).not.toContain('还没有模板');
+  });
 });

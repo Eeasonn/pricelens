@@ -36,8 +36,20 @@ export default function DisplayBasisSwitch({ testId = 'display-basis-switch' }: 
   const { activeId, targetGroupId, setActiveId, mergeView, setMergeView } = useSlotUi();
   const mains = state.mains;
   const value = displayBasisOf(state, mergeView);
+  const mergeDisabled = mains.length <= 1 && value !== 'merge';
+  const options = DISPLAY_BASIS_OPTIONS.map((opt) =>
+    opt.value === 'merge' && mergeDisabled
+      ? {
+          ...opt,
+          disabled: true,
+          title: '选择 2 组以上产品组可用',
+          label: <span title="选择 2 组以上产品组可用">{opt.label}</span>,
+        }
+      : opt,
+  );
   const selectView = (next: DisplayBasis): void => {
     if (next === value) return;
+    if (next === 'merge' && mergeDisabled) return;
     if (next === 'merge') {
       // 合并 = 对标视图 + 合并开关：视图字段归到对标，选品浮窗列表回到产品组卡
       actions.setViewMode('compare');
@@ -60,7 +72,7 @@ export default function DisplayBasisSwitch({ testId = 'display-basis-switch' }: 
     <ConfigProvider theme={filterBarTheme}>
       <span data-testid={testId} style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
         <span style={{ fontSize: 12, color: color.mute }}>显示</span>
-        <Segmented size="small" aria-label="显示" value={value} onChange={(v) => selectView(v as DisplayBasis)} options={DISPLAY_BASIS_OPTIONS} />
+        <Segmented size="small" aria-label="显示" value={value} onChange={(v) => selectView(v as DisplayBasis)} options={options} />
       </span>
     </ConfigProvider>
   );

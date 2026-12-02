@@ -1,33 +1,44 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-PriceLens 本机服务器（2026-12-01 数据重构：10 张表 → 数据包；旧派生引擎退役）。
+PriceLens 内网服务器（11 张表 → 数据包 + 三层 RBAC + 局域网共享 + 访问运营统计）。
 
-纯标准库（http.server + csv/json/gzip/zipfile）——零第三方依赖。目录形态：
+纯标准库（http.server + csv/json/gzip/zipfile/socket）——零第三方依赖。目录形态：
   开发态：pricelens/server/ —— web = pricelens/dist，data = server/data
   部署态：PriceLens-Server/ —— server.py 与 web/、data/ 同级
-数据：data/tables/<表名>.csv（10 张表，唯一数据源）→ data/latest-pack.json（打包结果）。
+数据：data/tables/<表名>.csv（11 张表，唯一数据源）→ data/latest-pack.json（打包结果）。
 
 公开接口（看图用）：
   GET  /api/ping                     → {ok, mode:'server', hasPack, meta}
   GET  /api/pack                     → v2 数据包（no-store；无表 404）
-账号（B0）：
-  POST /api/auth/login  {username,password} → 200 {user,role} + Set-Cookie；错 → 401
+账号与会话：
+  POST /api/auth/login  {username,password} → 200 {user,role} + Set-Cookie；错 401；停用 403；限流 429
   POST /api/auth/logout                     → 会话立即作废
   GET  /api/auth/me                         → 200 {user,role} / 401
-管理台接口（全部要求有效会话：没有 → 401；viewer 写 → 403）：
-  GET  /api/tables                            → 10 张表 schema 与行数
+已登录全员接口（admin / operator / viewer）：
+  POST /api/auth/change-password {oldPassword,newPassword} → 改自己密码
+  POST /api/analytics/event {type,page,section,country,industry,detail} → 上报访问/导出事件
+  GET  /api/server-info → {host,port,lanUrls,localUrl,tablesVersion}
+数据维护接口（要求 admin 或 operator；viewer 一律 403）：
+  GET  /api/tables                            → 11 张表 schema 与行数
   GET  /api/tables/<表>?q=&<列>=<值>&weekFrom=&weekTo=&sort=&desc=1&offset=&limit=  → {total, rows, columns}
   POST /api/tables/<表>/rows {upserts:[{...}], deletes:[行ID], reason} → 校验 → 备份 → 写 → 重打包
-  GET  /api/tables/<表>/export?format=xlsx|csv[&filtered=1&<同查询参数>] → 模板文件（filtered=1 只导出筛选结果）
+  GET  /api/tables/<表>/export?format=xlsx|csv[&filtered=1&<同查询参数>] → 模板文件
   POST /api/tables/<表>/import?mode=upsert|replace&partial=0|1&dryRun=1|0[&echo=1]  body = 文件字节
-                                              （dryRun+echo=1 额外回传 columns / parsedRows=[{line,row}]（只含非「未变」行），供前端改建议值后重交）
-  GET  /api/backups                           → 备份列表
-  POST /api/backups/<id>/restore              → 恢复（先备份当前表）
   GET  /api/clean-check                       → 待核查清单（只提示、不改写）
+  POST /api/clean-check/batch-ignore {ids, note}
   POST /api/clean-check/<id>/resolve {action, rowId, changes?, note}
   GET  /api/clean-check/log                   → 处理记录
-写接口（POST）校验来源（2026-11-29 审计修复 P2-5）：带 Origin 且既非回环也非同源、或
+管理员专属接口（仅 admin；operator / viewer 一律 403）：
+  GET  /api/backups                           → 备份列表
+  POST /api/backups/<id>/restore              → 恢复（先备份当前表）
+  GET  /api/users                             → 账号列表（不含 salt/hash）
+  POST /api/users                             → 新建账号
+  POST /api/users/<username>                  → 编辑账号/改角色/停用/重置密码
+  POST /api/users/<username>/delete           → 删除账号
+  GET  /api/analytics/summary?days=30         → 访问运营统计汇总
+  GET  /api/analytics/export?days=30          → 访问运营明细 CSV（UTF-8 BOM）
+写接口（POST）校验来源：带 Origin 且既非回环也非同源（含同局域网 Host == Origin）、或
   Sec-Fetch-Site: cross-site → 403；curl / 本机脚本不带 Origin 照常。见 _post_origin_rejected。
 """
 import csv
@@ -35,6 +46,7 @@ import io
 import json
 import os
 import re
+import socket
 import sys
 import traceback
 from datetime import datetime
@@ -44,11 +56,13 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import analytics  # noqa: E402
 import auth  # noqa: E402
 import xlsx_io  # noqa: E402
 from store import Store, WriteRejected  # noqa: E402
 from tables import TABLES  # noqa: E402
 
+HOST = os.environ.get("PRICLENS_HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PRICLENS_PORT", "8321"))
 _DEV = os.path.basename(os.path.dirname(HERE)) == "pricelens"
 WEB_DIR = os.path.join(os.path.dirname(HERE), "dist") if _DEV else os.path.join(HERE, "web")
@@ -68,13 +82,54 @@ MIME = {
 _LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 
+def _is_usable_lan_ipv4(ip):
+    if not ip or ":" in ip:
+        return False
+    if ip.startswith("127.") or ip.startswith("169.254.") or ip == "0.0.0.0":
+        return False
+    parts = ip.split(".")
+    if len(parts) != 4:
+        return False
+    try:
+        return all(0 <= int(p) <= 255 for p in parts)
+    except ValueError:
+        return False
+
+
+def get_lan_ipv4s():
+    """纯标准库检测本机局域网 IPv4 地址列表（优先主路由出口 IP，过滤回环与链路本地地址）。"""
+    found = []
+
+    def add(ip):
+        if _is_usable_lan_ipv4(ip) and ip not in found:
+            found.append(ip)
+
+    # 方法 1：UDP 路由探测（不发任何网络包，只问操作系统默认出口网卡 IP）
+    for target in (("8.8.8.8", 80), ("10.255.255.255", 1), ("192.168.1.1", 80)):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.settimeout(0.2)
+                s.connect(target)
+                add(s.getsockname()[0])
+        except OSError:
+            pass
+
+    # 方法 2：主机名解析补充多网卡地址
+    try:
+        hostname = socket.gethostname()
+        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
+            add(info[4][0])
+    except OSError:
+        pass
+
+    return found
+
+
 def _post_origin_rejected(headers):
-    """写接口的来源校验（2026-11-29 审计修复 P2-5）。服务器只绑 127.0.0.1，但浏览器里打开的
-    任意网页都能向本机端口发请求：text/plain / 表单提交不预检、直达处理函数。浏览器禁止脚本
-    伪造 Origin 与 Sec-Fetch-Site，认这两个头就够：
+    """写接口的来源校验：
       · Sec-Fetch-Site: cross-site → 拒；
       · 带 Origin 且「主机:端口」既不是回环（localhost / 127.0.0.1 / ::1），也不等于本请求
-        的 Host → 拒（Origin: null 这类不透明来源同样落在这一条）；
+        的 Host（同源局域网如 http://192.168.1.10:8321 访问同 Host 可通过）→ 拒；
       · 不带 Origin（curl / 本机脚本 / 计划任务）→ 照常。
     会话 Cookie 是 SameSite=Strict，跨站请求本来就不带；来源校验是第二道。"""
     if (headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
@@ -93,24 +148,72 @@ def _post_origin_rejected(headers):
 
 
 class App:
-    """进程级单例：数据服务 + 账号。测试里可换 data_dir 重新初始化。"""
+    """进程级单例：数据服务 + 账号 + 访问运营统计。测试里可换 data_dir 重新初始化。"""
     store = None
     auth = None
+    analytics = None
+    host = HOST
+    port = PORT
 
     @classmethod
-    def init(cls, data_dir):
+    def init(cls, data_dir, host=None, port=None):
         os.makedirs(os.path.join(data_dir, "tables"), exist_ok=True)
         cls.store = Store(data_dir)
         cls.auth = auth.Auth(data_dir)
+        cls.analytics = analytics.Analytics(data_dir)
+        if host is not None:
+            cls.host = host
+        if port is not None:
+            cls.port = port
+
+    @classmethod
+    def server_info(cls):
+        if cls.host in ("0.0.0.0", "::", ""):
+            lan_urls = [f"http://{ip}:{cls.port}" for ip in get_lan_ipv4s()]
+        elif cls.host not in _LOOPBACK_HOSTS:
+            lan_urls = [f"http://{cls.host}:{cls.port}"]
+        else:
+            lan_urls = []
+        meta = cls.store.pack_meta() if cls.store else None
+        return {
+            "host": cls.host,
+            "port": cls.port,
+            "lanUrls": lan_urls,
+            "localUrl": f"http://127.0.0.1:{cls.port}",
+            "tablesVersion": meta.get("tablesVersion") if isinstance(meta, dict) else None,
+        }
 
 
 TABLE_PATH_RE = re.compile(r"^/api/tables/([^/]+)(?:/(rows|export|import))?$")
 BACKUP_RE = re.compile(r"^/api/backups/([^/]+)/restore$")
 CLEAN_RE = re.compile(r"^/api/clean-check/([0-9a-f]+)/resolve$")
+USER_PATH_RE = re.compile(r"^/api/users/([^/]+)(?:/(delete))?$")
+
+
+def _is_known_protected_path(path):
+    return (
+        path in (
+            "/api/auth/change-password",
+            "/api/analytics/event",
+            "/api/analytics/summary",
+            "/api/analytics/export",
+            "/api/server-info",
+            "/api/users",
+            "/api/tables",
+            "/api/backups",
+            "/api/clean-check",
+            "/api/clean-check/batch-ignore",
+            "/api/clean-check/log",
+        )
+        or TABLE_PATH_RE.match(path) is not None
+        or BACKUP_RE.match(path) is not None
+        or CLEAN_RE.match(path) is not None
+        or USER_PATH_RE.match(path) is not None
+    )
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "PriceLensServer/2.0"
+    server_version = "PriceLensServer/2.1"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
@@ -151,14 +254,44 @@ class Handler(BaseHTTPRequestHandler):
     def _session(self):
         return App.auth.session(self._token())
 
+    def _client_ip(self):
+        try:
+            return str(self.client_address[0] or "")
+        except Exception:
+            return ""
+
+    def _ua(self):
+        return str(self.headers.get("User-Agent") or "")
+
+    def _record_event(self, ev_type, *, user="", role="", page="", section="", country="", industry="", detail=""):
+        if App.analytics is None:
+            return
+        try:
+            App.analytics.record({
+                "type": ev_type,
+                "user": user,
+                "role": role,
+                "ip": self._client_ip(),
+                "page": page,
+                "section": section,
+                "country": country,
+                "industry": industry,
+                "detail": detail,
+                "ua": self._ua(),
+            })
+        except Exception:
+            pass  # 统计记录失败绝不影响业务接口
+
     # ---------- API ----------
     def _api(self, method):
         url = urlparse(self.path)
         path = url.path
         qs = {k: v[-1] for k, v in parse_qs(url.query).items()}
         if method == "POST" and _post_origin_rejected(self.headers):
-            return self._send_json({"error": "已拒绝跨站写请求：本机服务器的写接口只接受同源或本机来源"}, 403)
+            return self._send_json({"error": "已拒绝跨站写请求：服务器写接口只接受同源或本机来源"}, 403)
         store = App.store
+
+        # ---- 公开接口 ----
         if method == "GET" and path == "/api/ping":
             return self._send_json({"ok": True, "service": "pricelens-server", "mode": "server",
                                     "hasPack": store.pack is not None, "rebuilding": False,
@@ -169,30 +302,167 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"error": "尚无数据（data/tables/ 下没有价格主表）"}, 404)
             return self._send(200, store.pack_bytes, "application/json; charset=utf-8")
 
-        # ---- 账号 ----
+        # ---- 认证接口 ----
         if path == "/api/auth/login" and method == "POST":
             body = self._json_body()
-            hit = App.auth.login(body.get("username"), body.get("password"))
+            uname = str(body.get("username") or "").strip()
+            try:
+                hit = App.auth.login(uname, body.get("password"), ip=self._client_ip())
+            except auth.AuthError as e:
+                self._record_event("login_fail", user=uname, detail=e.message)
+                return self._send_json({"error": e.message}, e.status)
             if hit is None:
+                self._record_event("login_fail", user=uname, detail="账号或密码错误")
                 return self._send_json({"error": "账号或密码错误"}, 401)
             token, info = hit
+            self._record_event("login_ok", user=info["user"], role=info["role"])
             return self._send_json(info, 200, {"Set-Cookie": auth.set_cookie(token)})
+
         if path == "/api/auth/logout" and method == "POST":
+            prev = self._session()
             App.auth.logout(self._token())
+            if prev:
+                self._record_event("logout", user=prev["user"], role=prev["role"])
             return self._send_json({"ok": True}, 200, {"Set-Cookie": auth.clear_cookie()})
+
         if path == "/api/auth/me" and method == "GET":
             s = self._session()
             return self._send_json(s) if s else self._send_json({"error": "未登录"}, 401)
 
-        # ---- 管理台：一律要会话 ----
-        if not (path.startswith("/api/tables") or path.startswith("/api/backups") or path.startswith("/api/clean-check")):
+        # ---- 未知路由先返回 404（不误报 401） ----
+        if not _is_known_protected_path(path):
             return self._send_json({"error": f"未知 API：{method} {path}"}, 404)
+
+        # ---- 所有受保护接口一律要求有效会话 ----
         session = self._session()
         if session is None:
             return self._send_json({"error": "未登录或会话已失效"}, 401)
-        if method == "POST" and session["role"] != "admin":
-            return self._send_json({"error": "只读账号不能修改数据"}, 403)
         op = session["user"]
+        role = session["role"]
+
+        # ---- 全员已登录接口（admin / operator / viewer） ----
+        if path == "/api/auth/change-password" and method == "POST":
+            body = self._json_body()
+            try:
+                App.auth.change_own_password(op, body.get("oldPassword"), body.get("newPassword"), keep_token=self._token())
+            except auth.AuthError as e:
+                return self._send_json({"error": e.message}, e.status)
+            except ValueError as e:
+                return self._send_json({"error": str(e)}, 400)
+            return self._send_json({"ok": True})
+
+        if path == "/api/analytics/event" and method == "POST":
+            body = self._json_body()
+            ev_type = str(body.get("type") or "").strip()
+            if ev_type not in ("pageview", "export"):
+                return self._send_json({"error": "仅允许上报 pageview 或 export 事件"}, 400)
+            self._record_event(
+                ev_type,
+                user=op,
+                role=role,
+                page=body.get("page") or "",
+                section=body.get("section") or "",
+                country=body.get("country") or "",
+                industry=body.get("industry") or "",
+                detail=body.get("detail") or "",
+            )
+            return self._send_json({"ok": True})
+
+        if path == "/api/server-info" and method == "GET":
+            return self._send_json(App.server_info())
+
+        # ---- 管理员专属接口：备份 / 账号 / 访问运营（仅 admin） ----
+        if path.startswith("/api/backups") or path.startswith("/api/users") or path.startswith("/api/analytics/"):
+            if role != "admin":
+                return self._send_json({"error": "仅系统管理员可访问该功能"}, 403)
+
+            if path == "/api/backups" and method == "GET":
+                return self._send_json({"backups": store.backups()})
+            m = BACKUP_RE.match(path)
+            if m and method == "POST":
+                bid = unquote(m.group(1))
+                try:
+                    out = store.restore(bid, op)
+                    self._record_event("write", user=op, role=role, page="config", section="backups", detail=f"恢复备份 {bid}")
+                    return self._send_json(out)
+                except KeyError:
+                    return self._send_json({"error": "没有这个备份"}, 404)
+
+            if path == "/api/users" and method == "GET":
+                return self._send_json({"users": App.auth.list_users()})
+            if path == "/api/users" and method == "POST":
+                body = self._json_body()
+                try:
+                    user = App.auth.create_user(
+                        body.get("username"),
+                        body.get("password"),
+                        body.get("role"),
+                        display_name=body.get("displayName", ""),
+                    )
+                except auth.AuthError as e:
+                    return self._send_json({"error": e.message}, e.status)
+                except ValueError as e:
+                    return self._send_json({"error": str(e)}, 400)
+                self._record_event("write", user=op, role=role, page="config", section="users",
+                                   detail=f"新建账号 {user['username']} ({user['role']})")
+                return self._send_json({"ok": True, "user": user})
+            m = USER_PATH_RE.match(path)
+            if m and method == "POST":
+                target_user, action = unquote(m.group(1)), m.group(2)
+                if action == "delete":
+                    try:
+                        App.auth.delete_user(target_user, actor=op)
+                    except auth.AuthError as e:
+                        return self._send_json({"error": e.message}, e.status)
+                    self._record_event("write", user=op, role=role, page="config", section="users",
+                                       detail=f"删除账号 {target_user}")
+                    return self._send_json({"ok": True})
+                if action is None:
+                    body = self._json_body()
+                    kw = {}
+                    if "role" in body and body["role"] is not None:
+                        kw["role"] = body["role"]
+                    if "displayName" in body and body["displayName"] is not None:
+                        kw["display_name"] = body["displayName"]
+                    if "disabled" in body and body["disabled"] is not None:
+                        kw["disabled"] = bool(body["disabled"])
+                    if "password" in body and body["password"] is not None:
+                        kw["password"] = body["password"]
+                    try:
+                        user = App.auth.update_user(target_user, **kw)
+                    except auth.AuthError as e:
+                        return self._send_json({"error": e.message}, e.status)
+                    except ValueError as e:
+                        return self._send_json({"error": str(e)}, 400)
+                    self._record_event("write", user=op, role=role, page="config", section="users",
+                                       detail=f"更新账号 {target_user}")
+                    return self._send_json({"ok": True, "user": user})
+
+            if path == "/api/analytics/summary" and method == "GET":
+                try:
+                    days = int(qs.get("days") or 30)
+                except ValueError:
+                    days = 30
+                return self._send_json(App.analytics.summary(days=days, users_map=App.auth.users_map()))
+
+            if path == "/api/analytics/export" and method == "GET":
+                try:
+                    days = int(qs.get("days") or 30)
+                except ValueError:
+                    days = 30
+                body = App.analytics.export_csv(days=days)
+                stamp = datetime.now().strftime("%Y%m%d-%H%M")
+                name = f"访问运营记录-{stamp}.csv"
+                self._record_event("export", user=op, role=role, page="config", section="analytics",
+                                   detail=f"导出访问运营 CSV ({days}天)")
+                return self._send(200, body, "text/csv; charset=utf-8", {
+                    "Content-Disposition": f"attachment; filename=\"analytics.csv\"; filename*=UTF-8''{quote(name)}"})
+
+            return self._send_json({"error": f"未知 API：{method} {path}"}, 404)
+
+        # ---- 数据维护接口：/api/tables* 与 /api/clean-check*（admin 或 operator；viewer 403） ----
+        if role not in ("admin", "operator"):
+            return self._send_json({"error": "访客账号无权访问数据管理功能"}, 403)
 
         if path == "/api/tables" and method == "GET":
             return self._send_json({"tables": store.schema(), "meta": store.pack_meta()})
@@ -212,7 +482,13 @@ class Handler(BaseHTTPRequestHandler):
                 upserts = [(i + 1, {k: "" if v is None else str(v) for k, v in r.items()})
                            for i, r in enumerate(body.get("upserts") or []) if isinstance(r, dict)]
                 deletes = [str(x) for x in body.get("deletes") or []]
-                return self._write(lambda: store.apply(table, upserts, deletes, body.get("reason") or "管理台编辑", op))
+                reason = body.get("reason") or "管理台编辑"
+                return self._write(
+                    lambda: store.apply(table, upserts, deletes, reason, op),
+                    on_ok=lambda _: self._record_event(
+                        "write", user=op, role=role, page="config", detail=f"{table}：{reason}（写入 {len(upserts)} / 删除 {len(deletes)}）"
+                    ),
+                )
             if action == "export" and method == "GET":
                 picked = None
                 if qs.get("filtered") == "1":
@@ -231,6 +507,8 @@ class Handler(BaseHTTPRequestHandler):
                     body, ext = xlsx_io.write_xlsx(cols, rows, table), "xlsx"
                     ctype = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 name = f"{table}-{stamp}.{ext}"
+                self._record_event("export", user=op, role=role, page="config",
+                                   detail=f"导出 {table}.{ext}（{len(rows)} 行）")
                 return self._send(200, body, ctype, {
                     "Content-Disposition": f"attachment; filename=\"table.{ext}\"; filename*=UTF-8''{quote(name)}"})
             if action == "import" and method == "POST":
@@ -246,25 +524,19 @@ class Handler(BaseHTTPRequestHandler):
                     results = store.validate(table, rows)
                     out = {"dryRun": True, "results": results, "summary": summarize(results), "rows": len(rows)}
                     if qs.get("echo") == "1":
-                        # 管理台「一键替换成建议值后重新校验」：回传解析后的行（前端改好后以 csv 重新提交）
-                        # 只回传有改动 / 有错的行（原样导回的行不回传，整表文件也不会撑大响应）
                         out["columns"] = store.template_columns(table)
                         keep = {r["line"] for r in results if r["status"] != "unchanged"}
                         out["parsedRows"] = [{"line": line, "row": r} for line, r in rows if line in keep]
                     return self._send_json(out)
-                return self._write(lambda: store.apply(table, rows, (), f"导入-{table}", op,
-                                                       partial=qs.get("partial") == "1", replace=mode == "replace"),
-                                   reject_status=409)
+                return self._write(
+                    lambda: store.apply(table, rows, (), f"导入-{table}", op,
+                                        partial=qs.get("partial") == "1", replace=mode == "replace"),
+                    reject_status=409,
+                    on_ok=lambda _: self._record_event(
+                        "import", user=op, role=role, page="config", detail=f"导入 {table}（{mode}，{len(rows)} 行）"
+                    ),
+                )
             return self._send_json({"error": f"未知 API：{method} {path}"}, 404)
-
-        if path == "/api/backups" and method == "GET":
-            return self._send_json({"backups": store.backups()})
-        m = BACKUP_RE.match(path)
-        if m and method == "POST":
-            try:
-                return self._send_json(store.restore(unquote(m.group(1)), op))
-            except KeyError:
-                return self._send_json({"error": "没有这个备份"}, 404)
 
         if path == "/api/clean-check" and method == "GET":
             issues = store.clean_issues()
@@ -281,15 +553,21 @@ class Handler(BaseHTTPRequestHandler):
             note = (body.get("note") or "").strip()
             if not note:
                 return self._send_json({"error": "忽略必须写备注"}, 400)
-            return self._send_json(store.ignore_issues(ids, note, op))
+            out = store.ignore_issues(ids, note, op)
+            self._record_event("write", user=op, role=role, page="config", section="price",
+                               detail=f"批量忽略异常 {out.get('ignored', 0)} 条：{note}")
+            return self._send_json(out)
         if path == "/api/clean-check/log" and method == "GET":
             return self._send_json({"log": store.clean_log()})
         m = CLEAN_RE.match(path)
         if m and method == "POST":
             body = self._json_body()
             try:
-                return self._send_json(store.resolve_issue(m.group(1), body.get("action"), body.get("rowId"),
-                                                           body.get("changes"), body.get("note") or "", op))
+                out = store.resolve_issue(m.group(1), body.get("action"), body.get("rowId"),
+                                          body.get("changes"), body.get("note") or "", op)
+                self._record_event("write", user=op, role=role, page="config", section="price",
+                                   detail=f"处理异常 {m.group(1)} ({body.get('action')})")
+                return self._send_json(out)
             except KeyError:
                 return self._send_json({"error": "这条问题不存在或已处理"}, 404)
             except ValueError as e:
@@ -298,9 +576,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"error": str(e), "results": e.results}, 400)
         return self._send_json({"error": f"未知 API：{method} {path}"}, 404)
 
-    def _write(self, fn, reject_status=400):
+    def _write(self, fn, reject_status=400, on_ok=None):
         try:
-            return self._send_json(fn())
+            out = fn()
+            if on_ok is not None:
+                on_ok(out)
+            return self._send_json(out)
         except WriteRejected as e:
             from validate import summarize
             return self._send_json({"error": str(e), "results": e.results, "summary": summarize(e.results)}, reject_status)
@@ -316,10 +597,6 @@ class Handler(BaseHTTPRequestHandler):
         if not target.startswith(os.path.abspath(WEB_DIR)):
             return self._send_json({"error": "forbidden"}, 403)
         if not os.path.isfile(target):
-            # 构建产物（带哈希的 chunk / 样式 / 字体）不存在 = 浏览器还开着上一版页面：给干净的 404，
-            # 前端据此自动刷新一次（Eason 2026-12-02「首次点击进入数据管理经常失效，必须刷新页面才行」——
-            # 此前回 index.html + 200，模块加载器报「Failed to fetch dynamically imported module」）。
-            # 只有非资源路径（深链 / 刷新带参数的地址）才回落 index.html（SPA 路由）
             if rel.startswith("assets/") or os.path.splitext(rel)[1].lower() in (".js", ".mjs", ".css", ".map", ".woff", ".woff2", ".ttf", ".json"):
                 return self._send(404, b"not found", "text/plain; charset=utf-8")
             target = os.path.join(WEB_DIR, "index.html")
@@ -356,9 +633,46 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json({"error": "POST 只接受 /api/*"}, 404)
 
 
+def _parse_args(argv):
+    host = os.environ.get("PRICLENS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    port = int(os.environ.get("PRICLENS_PORT", "8321"))
+    rebuild = False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--rebuild":
+            rebuild = True
+        elif a == "--lan":
+            host = "0.0.0.0"
+        elif a == "--host" and i + 1 < len(argv):
+            i += 1
+            host = argv[i].strip() or host
+        elif a.startswith("--host="):
+            host = a.split("=", 1)[1].strip() or host
+        elif a == "--port" and i + 1 < len(argv):
+            i += 1
+            port = int(argv[i])
+        elif a.startswith("--port="):
+            port = int(a.split("=", 1)[1])
+        i += 1
+    return host, port, rebuild
+
+
+class _Server(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+    def server_bind(self):
+        # 绕过 HTTPServer.server_bind 里的 socket.getfqdn()（离线/局域网 DNS 反向查询常卡 30 秒+）
+        from socketserver import TCPServer
+        TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
+
 def _make_server(addr):
     try:
-        return ThreadingHTTPServer(addr, Handler)
+        return _Server(addr, Handler)
     except OSError as e:
         if e.errno in (48, 10048):  # EADDRINUSE（macOS/Windows 端口占用）
             print(f"[pricelens-server] 端口 {addr[1]} 已被占用——可能已有一个 PriceLens 服务器在跑。")
@@ -368,9 +682,9 @@ def _make_server(addr):
 
 
 def main():
-    App.init(DATA_DIR)
-    if "--rebuild" in sys.argv[1:]:
-        # 命令行重建：data/tables → data/latest-pack.json 后退出，不启动 HTTP 服务
+    host, port, rebuild = _parse_args(sys.argv[1:])
+    App.init(DATA_DIR, host=host, port=port)
+    if rebuild:
         if App.store.pack is None:
             print("[pricelens-server] data/tables/ 下没有价格主表，无可打包的数据")
             sys.exit(2)
@@ -378,9 +692,20 @@ def main():
         print("[pricelens-server] 打包完成 tablesVersion=%s 事实行=%s SKU=%s 销量行=%s" % (
             meta["tablesVersion"], meta["factRows"], len(App.store.pack["dims"]["product"]), len(App.store.pack["sales"])))
         return
-    httpd = _make_server(("127.0.0.1", PORT))
-    print(f"[pricelens-server] http://localhost:{PORT}  web={WEB_DIR}  data={DATA_DIR}")
-    print(f"[pricelens-server] 数据：{'data/tables/（10 张表）' if App.store.pack else '无（data/tables/ 为空，前端用内置数据）'}")
+    httpd = _make_server((host, port))
+    print(f"[pricelens-server] 本机访问：http://127.0.0.1:{port}  (http://localhost:{port})")
+    if host in ("0.0.0.0", "::", ""):
+        lan_ips = get_lan_ipv4s()
+        if lan_ips:
+            print("[pricelens-server] 局域网共享（同 WiFi 同事用浏览器打开以下任一地址）：")
+            for ip in lan_ips:
+                print(f"[pricelens-server]   → http://{ip}:{port}")
+        else:
+            print(f"[pricelens-server] 已监听 {host}:{port}（暂未检测到局域网 IPv4，请检查 WiFi/网线连接）")
+    elif host not in _LOOPBACK_HOSTS:
+        print(f"[pricelens-server] 监听地址：http://{host}:{port}")
+    print(f"[pricelens-server] web={WEB_DIR}  data={DATA_DIR}")
+    print(f"[pricelens-server] 数据：{'data/tables/（11 张表）' if App.store.pack else '无（data/tables/ 为空，前端用内置数据）'}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

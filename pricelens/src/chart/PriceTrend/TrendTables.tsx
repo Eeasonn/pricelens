@@ -29,6 +29,7 @@ import { useNarrowViewport } from '../../state/useNarrowViewport';
 import { curCodeOf, diffPct, moneyPlain } from './helpers';
 import { dedupeSpecText } from './chartModel';
 import { downloadXlsx, type XlsxCell } from '../../dataModel/xlsx';
+import { trackAnalyticsEvent } from '../../data/adminApi';
 import {
   baseKeyOf,
   bucketDateText,
@@ -250,6 +251,7 @@ export default function TrendTables(props: {
       name,
     );
     markExported();
+    trackAnalyticsEvent({ type: 'export', page: 'dashboard', country: getCurrentCountry(), detail: name });
   };
 
   if (groups.length === 0 || buckets.length === 0) return null;
@@ -423,7 +425,7 @@ export default function TrendTables(props: {
             showSearch
             optionFilterProp="label"
             onChange={(v) => props.onBaselineChange!(b.g.id, v === '__none__' ? null : String(v))}
-            style={{ width: 220 }}
+            style={{ minWidth: 250, width: 'auto', maxWidth: 360 }}
           />
         </span>
       </ConfigProvider>
@@ -551,7 +553,7 @@ export default function TrendTables(props: {
                   const pa = s.points[i]?.price ?? null;
                   const pb = b.base?.points[i]?.price ?? null;
                   const d = pa != null && pb != null ? diffPct(pa, pb) : null;
-                  const tone = !d || d.text.startsWith('±') ? color.body : d.tone === 'rich' ? color.error : color.link;
+                  const tone = !d || d.text.startsWith('±') ? color.body : d.tone === 'rich' ? color.link : color.error;
                   return (
                     <div
                       key={`d-${b.g.id}-${s.key}-${bk.id}`}
@@ -660,7 +662,7 @@ export default function TrendTables(props: {
               );
             }),
           )
-          // offer 行（第一百六十二轮更名，原「权益」）：高度随内容自适应，全文完整显示
+          // offer 行（第一百六十二轮更名，原「权益」）：两行截断控行高，完整文案放 Tooltip
           rows.push(typeCell('offer', main, `${p}-offer`));
           rows.push(
             ...cols.map(({ bk, i }, ri) => {
@@ -668,9 +670,23 @@ export default function TrendTables(props: {
               return (
                 <div key={`${p}-offer-${bk.id}`} role="cell" style={{ ...cell(3 + ri), gridColumn: String(4 + ri), alignItems: 'flex-start', background: bg }}>
                   {text ? (
-                    <span style={{ fontSize: 10, lineHeight: '13px', color: color.body, wordBreak: 'break-word', whiteSpace: 'normal' }}>
-                      {text}
-                    </span>
+                    <Tooltip title={text}>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          lineHeight: '13px',
+                          color: color.body,
+                          wordBreak: 'break-word',
+                          whiteSpace: 'normal',
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        {text}
+                      </span>
+                    </Tooltip>
                   ) : (
                     emptyCell
                   )}

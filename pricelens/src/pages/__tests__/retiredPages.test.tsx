@@ -10,8 +10,9 @@
 //     page 是字符串，仍可能携带下线前的页 id）；
 //   ④urlSync 页参数白名单已收敛，readUrlOverrides 不再解析三页页 id。
 // 2026-12-01（C1-4）追加：预警（alerts）/ 量价走势（volume）/ 定价推演（pricing）实现移除——
-//   ?p=alerts|volume|pricing 同样静默落回价格走势；「问 PriceAgent」「预警」「量价走势」三个入口
-//   保留位置、置灰（aria-disabled）、带「2.0 功能」标签，点击 / 回车无动作。
+//   ?p=alerts|volume|pricing 同样静默落回价格走势。
+// 2026-12-03：页头置灰的 2.0 占位入口（「问 PriceAgent」「预警」）与单页签的 ChartContentBar
+//   （「价格走势 | 量价走势 2.0 功能」）均已移除，页头收紧为 52px。
 // echarts 在 jsdom 无 canvas：mock 同 appShell.test.tsx（只验证 React 组装）。
 // ============================================================
 // @vitest-environment jsdom
@@ -79,43 +80,23 @@ function expectNoErrorBoundary(): void {
 describe('下线三页：入口不存在', () => {
   beforeEach(() => resetTo('/'));
 
-  it('默认页：页头「数据管理」+ 置灰的「问 PriceAgent」「预警」；图表页签「价格走势」+ 置灰的「量价走势」', () => {
+  it('默认页：页头紧凑 52px + 「数据管理」，无 2.0 置灰占位入口，图表卡不再渲染单页签 ChartContentBar', () => {
     resetTo('/');
     render(<App />);
     const buttons = Array.from(document.querySelectorAll('button')).map((b) => (b.textContent ?? '').trim());
     expectEntriesAbsent();
     expect(buttons).toContain('数据管理');
-    expect(buttons).toContain('价格走势');
-    // 2.0 功能：三个入口在位、aria-disabled、带标签；不是 <button>（不可提交 / 不进按钮语义的启用态）
-    for (const label of ['问 PriceAgent', '预警', '量价走势']) {
-      const el = document.querySelector(`[data-coming-soon="${label}"]`);
-      expect(el, label).not.toBeNull();
-      expect(el!.getAttribute('aria-disabled')).toBe('true');
-      expect(el!.textContent).toContain('2.0 功能');
-      expect(el!.getAttribute('aria-label')).toContain('将在 2.0 版本开放');
-    }
-    // 定价推演（量价推演）= 3.0 功能：2026-12-01 深夜 Eason「3.0 量价推演的页签直接取消显示」——入口不再渲染
-    expect(document.querySelector('[data-coming-soon="定价推演"]')).toBeNull();
-    // 「数据管理」从页签挪到右上角、放在账号名左边（Eason 2026-12-01 深夜）
+    const header = document.querySelector('header.lpl-page-header') as HTMLElement;
+    expect(header.style.minHeight).toBe('52px');
+    // 2.0 / 3.0 置灰占位入口与单页签导航行已移除
+    expect(document.querySelectorAll('[data-coming-soon]')).toHaveLength(0);
+    expect(document.querySelector('nav[aria-label="图表内容"]')).toBeNull();
+    // 「数据管理」位于右上角、放在账号名左边
     const adminBtn = document.querySelector('[data-testid="header-admin"]') as HTMLElement | null;
     expect(adminBtn).not.toBeNull();
     expect(adminBtn!.textContent).toContain('数据管理');
     const user = document.querySelector('[data-testid="header-user"]') as HTMLElement;
     expect(adminBtn!.compareDocumentPosition(user) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it('2.0 功能入口点击 / 回车都不跳页', () => {
-    resetTo('/');
-    render(<App />);
-    for (const label of ['预警', '量价走势']) {
-      const el = document.querySelector(`[data-coming-soon="${label}"]`) as HTMLElement;
-      act(() => el.click());
-      act(() => {
-        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      });
-    }
-    expect(document.title).toContain('价格走势');
-    expect(window.location.search.includes('p=')).toBe(false);
   });
 });
 
@@ -135,11 +116,9 @@ describe('下线三页：老分享链接 ?p= 静默落回价格走势（dashboar
       expect(document.title).not.toContain('情报中心');
       // URL 残留 ?p= 被清除（dashboard 为默认页不写参数）
       expect(window.location.search.includes('p=')).toBe(false);
-      // dashboard 语义：筛选条在位
+      // dashboard 语义：筛选条与趋势主体在位
       expect(document.querySelectorAll('.lpl-fb')).toHaveLength(1);
-      // 当前页标识唯一落在「价格走势」
-      const currents = Array.from(document.querySelectorAll('[aria-current="page"]')).map((el) => (el.textContent ?? '').trim());
-      expect(currents).toContain('价格走势');
+      expect(document.querySelector('[data-lpl-trend]')).not.toBeNull();
       expectEntriesAbsent();
     },
   );

@@ -120,11 +120,6 @@ export default function PlacementPanel(props: {
   return (
     <div data-testid="placement-panel" style={{ position: 'relative' }}>
       <div style={{ position: 'relative', height: plotTop + plotHeight + space.sm }}>
-        {/* 层标题（与趋势图图顶「价格 USD」同位同款） */}
-        <div style={{ position: 'absolute', left: 4, top: plotTop - 22, fontSize: fontSize.caption, lineHeight: '16px', whiteSpace: 'nowrap' }}>
-          <span style={{ fontWeight: 600, color: color.ink }}>价格</span>
-          <span style={{ marginLeft: space.xs, color: color.mute }}>{cur}</span>
-        </div>
         {/* 引线 + 真实价格小圆点；stale（按最近有价摆位）= 虚线引线 + 空心点（白芯 +
             品牌色描边），与实采点区分（第六轮 E11） */}
         <svg

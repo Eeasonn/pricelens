@@ -77,13 +77,14 @@ describe('其余分析页不回归', () => {
     }
   });
 
-  it('dashboard 有 FilterBar，「价格走势」current 唯一且无预测 current', () => {
+  it('dashboard 有 FilterBar 与主图区，无单页签 ChartContentBar，且无已下线页 current', () => {
     window.history.replaceState(null, '', '/?p=dashboard');
     render(<App />);
     expect(document.querySelectorAll('.lpl-fb')).toHaveLength(1);
+    expect(document.querySelector('[data-lpl-trend]')).not.toBeNull();
+    expect(document.querySelector('nav[aria-label="图表内容"]')).toBeNull();
     const currents = Array.from(document.querySelectorAll('[aria-current="page"]'))
       .map((el) => (el.textContent ?? '').trim());
-    expect(currents.filter((label) => label === '价格走势')).toHaveLength(1);
     expect(currents.some((label) => label.includes('量价预测'))).toBe(false);
   });
 });

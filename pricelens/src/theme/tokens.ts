@@ -181,7 +181,7 @@ export function formatPrice(v: number | null | undefined, currency: 'local' | 'u
 
 /** 币种符号：常见币种用符号，其余用 ISO 代码（避免 MX$/R$ 与美元混淆） */
 export function currencySymbol(code: string): string {
-  return ({ RUB: '₽', USD: '$', EUR: '€', GBP: '£', JPY: '¥' } as Record<string, string>)[code] ?? code;
+  return ({ RUB: '₽', USD: '$', EUR: '€', GBP: '£', JPY: '¥', CNY: '¥' } as Record<string, string>)[code] ?? code;
 }
 
 /** 当前国家本币符号（看板左上角币种徽标等处用） */

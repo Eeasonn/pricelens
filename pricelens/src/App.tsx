@@ -19,6 +19,7 @@ import { ChartContentProvider } from './state/chartContent';
 import { color, font, shadow, space } from './theme/tokens';
 import AppErrorBoundary from './components/AppErrorBoundary';
 import { BRAND_NAME } from './components/PriceAgentMark';
+import { trackAnalyticsEvent } from './data/adminApi';
 // 登录门（2026-11-28 Eason）：固定账号密码 + 浏览器不关 24 小时免登录；未登录时整棵
 // 数据 / 页面 Provider 不挂载（不取数、不建图），与业务角色门控（access/role）无关
 import LoginGate from './auth/LoginGate';
@@ -81,6 +82,17 @@ function AppBody() {
   useEffect(() => {
     document.title = `${BRAND_NAME} · ${pageLabel[page] ?? '价格分析'} · ${region} / ${country}`;
   }, [page, region, country]);
+  // 服务器模式访问量统计（按 页面 × 国家 × 产业 去重上报；静态版静默跳过）
+  const lastTracked = useRef('');
+  useEffect(() => {
+    const key = `${page}|${state.countryCode}|${state.industry}`;
+    if (lastTracked.current === key) return;
+    const t = window.setTimeout(() => {
+      lastTracked.current = key;
+      trackAnalyticsEvent({ type: 'pageview', page, country: state.countryCode, industry: state.industry });
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [page, state.countryCode, state.industry]);
   // 第一百八十四轮（Eason）：分析页（价格走势/量价走势/定价推演）共享同一页面
   // 壳（页头+筛选条+滚动容器）——页内切换只换图表主体，不再整页重挂载（顶部
   // 筛选器不刷新）；非分析页仍按页 key 重挂载播淡入。
@@ -139,7 +151,7 @@ function AnalysisShell({ children }: { children: ReactNode }) {
   }, []);
   return (
     <div ref={rootRef} id="lpl-analysis-scroll" className="lpl-analysis-shell" data-lpl-scroll style={{ height: '100%', overflowX: 'auto', overflowY: 'auto', background: color.canvasSoft }}>
-      {/* 顶部居中圆形 ↑（第五十四轮追补）：滚过筛选器后浮现，点击平滑回滚筛选器 */}
+      {/* 右下角圆形 ↑：滚过筛选器后浮现，点击回滚顶部，不遮挡图表与时间轴 */}
       {showTop && (
         <button
           title="回到筛选器"
@@ -151,9 +163,8 @@ function AnalysisShell({ children }: { children: ReactNode }) {
           }}
           style={{
             position: 'fixed',
-            top: 12,
-            left: '50%',
-            transform: 'translateX(-50%)',
+            bottom: 24,
+            right: 24,
             zIndex: 60,
             width: 34,
             height: 34,
@@ -173,11 +184,11 @@ function AnalysisShell({ children }: { children: ReactNode }) {
       )}
       <SlotUiProvider>
       <div style={{ minHeight: '100%', display: 'flex', flexDirection: 'column' }}>
-        {/* 顶栏 64px（共享 PageHeader，预警中心重构统一四页铬架） */}
+        {/* 顶栏 52px（共享 PageHeader） */}
         <PageHeader />
         {/* 分析对象与当前对比口径；showTime = 时间筛选簇（第一百三十一轮波2上移） */}
         <FilterBar showTime showPlatform={false} />
-        <main style={{ flex: 1, padding: `${space.md}px ${space.lg}px ${space.lg}px`, minWidth: 0 }}>{children}</main>
+        <main style={{ flex: 1, padding: `${space.sm}px ${space.lg}px ${space.lg}px`, minWidth: 0 }}>{children}</main>
       </div>
       </SlotUiProvider>
     </div>

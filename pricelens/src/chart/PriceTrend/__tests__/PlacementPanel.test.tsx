@@ -103,6 +103,13 @@ describe('PlacementPanel', () => {
     expect(onToggle).toHaveBeenCalledWith('a__s');
   });
 
+  it('每张摆位卡不再重复渲染「价格 USD」层标题（统一由共享轴列渲染一次）', () => {
+    renderPanel();
+    const root = screen.getByTestId('placement-panel');
+    expect(root.textContent).not.toContain('价格USD');
+    expect(root.textContent).not.toContain('价格 USD');
+  });
+
   it('aria-label 按价格降序列出「品牌：型号 配置 价格」，缺采在后', () => {
     const shuffled: PlacementPanelModel = { ...panel, items: [...panel.items].reverse() };
     const text = placementAriaOf('BrandX', '2026W48', shuffled);

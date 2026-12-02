@@ -1,44 +1,88 @@
 // ============================================================
-// 数据管理台（2026-12-02 合并重做）：页头下一条二级导航（墨色文字 + 2px 墨色下划线，
-// DESIGN.md 记录的例外）——产品树 · 竞品对标 · 大促档期 · 对比品牌顺序 · 价格明细 · 备份恢复。
-// 价格明细 = 合并页（价格主表浏览编辑 + 导入导出 + 智能异常处理 + 补采任务）；
-// 其他表的导入导出收进合并页「其他表导入导出」弹层。旧链接 ?s=io / ?s=clean 落到合并页。
-// 支持 ?p=config&s=<key> 直达分区（「编辑对标」等链接的落点；切换分区时同步写回 ?s=）。
-// 只对 admin 可见（页头入口已按角色隐藏；这里再兜一次底）。静态模式只读：顶部中性说明，
-// 所有编辑 / 导入 / 恢复入口隐藏。数据访问统一走 data/adminApi.ts。
-// 2026-12-02（第六轮①，Eason）：lazy 换成 lazyAdmin——旧标签页拉新构建已换 hash 的
-// chunk 失败时自动整页刷新自愈（sessionStorage 守卫 10 秒最多一次），不再「必须手动刷新」。
+// 数据管理台（Direction B · 矩阵全景台）：
+// 页头下左侧 196px 精简分组导航轨（窄屏 <900px 自动折为顶部横向换行条）：
+//  · 日常维护：产品覆盖 · 竞品对标 · 大促档期 · 价格明细
+//  · 基础配置：国家与基础表 · 对比品牌顺序
+//  · 运营与安全（仅服务器模式 & admin）：访问运营 · 账号与权限 · 备份恢复
+// 保留 ?s= URL 同步、confirmLeave 离开守卫、lazyAdmin 自愈加载、ADMIN_SECTIONS 导出。
+// operator 可访问日常维护与基础配置，运营与安全组仅对 admin 展示。
 // ============================================================
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ConfigProvider, Spin } from 'antd';
+import {
+  AppstoreOutlined,
+  BarChartOutlined,
+  CalendarOutlined,
+  DatabaseOutlined,
+  HistoryOutlined,
+  OrderedListOutlined,
+  SwapOutlined,
+  TableOutlined,
+  TeamOutlined,
+} from '@ant-design/icons';
 import PageHeader from '../components/PageHeader';
-import { canAccessAdmin, canEditConfig, isStaticReadOnly, useRole } from '../access/role';
+import {
+  canAccessAdmin,
+  canEditConfig,
+  canManageUsers,
+  canRestoreBackups,
+  canViewAnalytics,
+  isStaticReadOnly,
+  useRole,
+} from '../access/role';
+import { trackAnalyticsEvent } from '../data/adminApi';
 import { color, space } from '../theme/tokens';
 import { StaticNotice } from './admin/adminUi';
 import { lazyAdmin } from './admin/adminChunks';
 import type { PriceFilters } from './admin/PriceDetailPage';
 import { confirmLeave } from '../state/PageContext';
 import { writeUrlPatch } from '../state/urlSync';
+import './admin/adminShell.css';
 
 const ProductTreePage = lazyAdmin(() => import('./admin/ProductTreePage'));
 const BenchmarkPage = lazyAdmin(() => import('./admin/BenchmarkPage'));
 const PromoPage = lazyAdmin(() => import('./admin/PromoPage'));
-const BrandOrderPage = lazyAdmin(() => import('./admin/BrandOrderPage'));
 const PriceDetailPage = lazyAdmin(() => import('./admin/PriceDetailPage'));
+const MasterTablesPage = lazyAdmin(() => import('./admin/MasterTablesPage'));
+const BrandOrderPage = lazyAdmin(() => import('./admin/BrandOrderPage'));
+const AnalyticsPage = lazyAdmin(() => import('./admin/AnalyticsPage'));
+const UsersPage = lazyAdmin(() => import('./admin/UsersPage'));
 const BackupsPage = lazyAdmin(() => import('./admin/BackupsPage'));
 
 export const ADMIN_SECTIONS = [
-  { key: 'tree', label: '产品覆盖' },
-  { key: 'benchmark', label: '竞品对标' },
-  { key: 'promo', label: '大促档期' },
-  { key: 'brands', label: '对比品牌顺序' },
-  { key: 'price', label: '价格明细' },
-  { key: 'backups', label: '备份恢复' },
+  { key: 'tree', label: '产品覆盖', group: 'daily' },
+  { key: 'benchmark', label: '竞品对标', group: 'daily' },
+  { key: 'promo', label: '大促档期', group: 'daily' },
+  { key: 'price', label: '价格明细', group: 'daily' },
+  { key: 'master', label: '国家与基础表', group: 'config' },
+  { key: 'brands', label: '对比品牌顺序', group: 'config' },
+  { key: 'analytics', label: '访问运营', group: 'ops' },
+  { key: 'users', label: '账号与权限', group: 'ops' },
+  { key: 'backups', label: '备份恢复', group: 'ops' },
 ] as const;
-export type AdminSection = (typeof ADMIN_SECTIONS)[number]['key'];
 
-/** 静态只读版隐藏的分区：备份恢复只有服务器有（只读版没有可展示的内容） */
-const SERVER_ONLY: AdminSection[] = ['backups'];
+export type AdminSection = (typeof ADMIN_SECTIONS)[number]['key'];
+type NavGroupKey = (typeof ADMIN_SECTIONS)[number]['group'];
+
+const GROUP_LABELS: Record<NavGroupKey, string> = {
+  daily: '日常维护',
+  config: '基础配置',
+  ops: '运营与安全',
+};
+
+const GROUP_ORDER: NavGroupKey[] = ['daily', 'config', 'ops'];
+
+const SECTION_ICONS: Record<AdminSection, ReactNode> = {
+  tree: <AppstoreOutlined style={{ fontSize: 13 }} />,
+  benchmark: <SwapOutlined style={{ fontSize: 13 }} />,
+  promo: <CalendarOutlined style={{ fontSize: 13 }} />,
+  price: <TableOutlined style={{ fontSize: 13 }} />,
+  master: <DatabaseOutlined style={{ fontSize: 13 }} />,
+  brands: <OrderedListOutlined style={{ fontSize: 13 }} />,
+  analytics: <BarChartOutlined style={{ fontSize: 13 }} />,
+  users: <TeamOutlined style={{ fontSize: 13 }} />,
+  backups: <HistoryOutlined style={{ fontSize: 13 }} />,
+};
 
 /** ?s= 参数 → 分区。旧链接的 io / clean 已并入「价格明细」合并页；未知值落产品覆盖 */
 function resolveSection(s: string | null | undefined): AdminSection | null {
@@ -59,75 +103,102 @@ export default function Config() {
   const role = useRole();
   const canEdit = canEditConfig(role);
   const staticRO = isStaticReadOnly();
-  const sections = ADMIN_SECTIONS.filter((s) => !staticRO || !SERVER_ONLY.includes(s.key));
+  const allowAnalytics = canViewAnalytics(role);
+  const allowUsers = canManageUsers(role);
+  const allowBackups = canRestoreBackups(role);
+
+  const visibleSections = useMemo(
+    () =>
+      ADMIN_SECTIONS.filter((s) => {
+        if (s.key === 'analytics') return allowAnalytics;
+        if (s.key === 'users') return allowUsers;
+        if (s.key === 'backups') return allowBackups;
+        return true;
+      }),
+    [allowAnalytics, allowUsers, allowBackups],
+  );
+
   const [section, setSectionRaw] = useState<AdminSection>(initialSection);
   const [priceFilters, setPriceFilters] = useState<PriceFilters>({});
 
+  // 当前角色无权访问 URL 指定分区时，自动落回首个可见分区
+  const activeSection: AdminSection = visibleSections.some((s) => s.key === section) ? section : visibleSections[0]?.key ?? 'tree';
+
   const setSection = (key: AdminSection): void => {
     setSectionRaw(key);
-    writeUrlPatch({ s: key }); // ?s= 与分区实时同步（replaceState，不产生历史记录）
+    writeUrlPatch({ s: key });
   };
+
+  useEffect(() => {
+    if (!canAccessAdmin(role)) return;
+    trackAnalyticsEvent({ type: 'pageview', page: 'config', section: activeSection });
+  }, [activeSection, role]);
 
   if (!canAccessAdmin(role)) {
     return (
       <div style={{ height: '100%', background: color.canvasSoft }}>
         <PageHeader />
-        <main style={{ padding: space.lg, fontSize: 12, color: color.body }}>数据管理只对管理员开放。</main>
+        <main style={{ padding: space.lg, fontSize: 12, color: color.body }}>数据管理只对管理员和数据维护人员开放。</main>
       </div>
     );
   }
 
+  const grouped = GROUP_ORDER.map((g) => ({
+    key: g,
+    label: GROUP_LABELS[g],
+    items: visibleSections.filter((s) => s.group === g),
+  })).filter((g) => g.items.length > 0);
+
   return (
     <div style={{ height: '100%', overflowY: 'auto', background: color.canvasSoft }} data-lpl-scroll>
       <PageHeader />
-      <nav
-        aria-label="数据管理分区"
-        role="tablist"
-        style={{ display: 'flex', gap: space.lg, padding: `0 ${space.lg}px`, background: color.canvas, borderBottom: `1px solid ${color.hairline}` }}
-      >
-        {sections.map((s) => {
-          const on = s.key === section;
-          return (
-            <button
-              key={s.key}
-              type="button"
-              role="tab"
-              aria-selected={on}
-              onClick={() => {
-                if (!on && confirmLeave()) setSection(s.key);
-              }}
-              style={{
-                height: 40,
-                padding: '0 2px',
-                border: 'none',
-                borderBottom: `2px solid ${on ? color.ink : 'transparent'}`,
-                background: 'transparent',
-                fontSize: 13,
-                fontWeight: on ? 600 : 400,
-                color: on ? color.ink : color.body,
-                cursor: on ? 'default' : 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {s.label}
-            </button>
-          );
-        })}
-      </nav>
-      <main style={{ padding: `${space.base}px ${space.lg}px ${space.lg}px` }}>
-        {staticRO && <StaticNotice />}
-        {/* 两字按钮（改值 / 删除 / 忽略）不插空格：表格行内按钮保持紧凑 */}
-        <ConfigProvider button={{ autoInsertSpace: false }}>
-        <Suspense fallback={<Spin style={{ display: 'block', margin: `${space.xl}px auto` }} />}>
-          {section === 'tree' && <ProductTreePage />}
-          {section === 'benchmark' && <BenchmarkPage canEdit={canEdit} />}
-          {section === 'promo' && <PromoPage canEdit={canEdit} />}
-          {section === 'brands' && <BrandOrderPage canEdit={canEdit} />}
-          {section === 'price' && <PriceDetailPage canEdit={canEdit} filters={priceFilters} onFiltersChange={setPriceFilters} />}
-          {section === 'backups' && <BackupsPage canEdit={canEdit} />}
-        </Suspense>
-        </ConfigProvider>
-      </main>
+      <div className="lpl-admin-shell">
+        <nav aria-label="数据管理分区" role="tablist" className="lpl-admin-rail" data-testid="admin-nav-rail">
+          {grouped.map((g) => (
+            <div key={g.key} className="lpl-admin-rail-group">
+              <div className="lpl-admin-rail-heading">{g.label}</div>
+              {g.items.map((s) => {
+                const on = s.key === activeSection;
+                return (
+                  <button
+                    key={s.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={on}
+                    data-testid={`admin-nav-${s.key}`}
+                    className="lpl-admin-rail-item"
+                    onClick={() => {
+                      if (!on && confirmLeave()) setSection(s.key);
+                    }}
+                  >
+                    <span aria-hidden style={{ display: 'inline-flex', alignItems: 'center', color: on ? color.ink : color.mute }}>
+                      {SECTION_ICONS[s.key]}
+                    </span>
+                    <span>{s.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+
+        <main className="lpl-admin-main">
+          {staticRO && <StaticNotice />}
+          <ConfigProvider button={{ autoInsertSpace: false }}>
+            <Suspense fallback={<Spin style={{ display: 'block', margin: `${space.xl}px auto` }} />}>
+              {activeSection === 'tree' && <ProductTreePage />}
+              {activeSection === 'benchmark' && <BenchmarkPage canEdit={canEdit} />}
+              {activeSection === 'promo' && <PromoPage canEdit={canEdit} />}
+              {activeSection === 'price' && <PriceDetailPage canEdit={canEdit} filters={priceFilters} onFiltersChange={setPriceFilters} />}
+              {activeSection === 'master' && <MasterTablesPage canEdit={canEdit} />}
+              {activeSection === 'brands' && <BrandOrderPage canEdit={canEdit} />}
+              {activeSection === 'analytics' && allowAnalytics && <AnalyticsPage />}
+              {activeSection === 'users' && allowUsers && <UsersPage />}
+              {activeSection === 'backups' && allowBackups && <BackupsPage canEdit={canEdit} />}
+            </Suspense>
+          </ConfigProvider>
+        </main>
+      </div>
     </div>
   );
 }

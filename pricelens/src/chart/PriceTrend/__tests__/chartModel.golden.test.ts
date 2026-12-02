@@ -436,12 +436,18 @@ describe('buildOption', () => {
 // 修复 = buildOption 对越界标签整体左翻（右缘锚在数据点上），compact/detail 两口径一致。
 
 describe('标签右缘钳位/翻转（第一百三十二轮）', () => {
-  // 上升段 1020..1031：最高=最新=末点（compact 必标末点）；末标签文案 fmtInt → '1 031'
+  // 上升段 1020..1031：最高=最新=末点（compact 必标末点）；末标签文案 fmtInt → '1,031'（en-US 逗号千分位）
   const pts = Array.from({ length: 12 }, (_, i) => PT({ price: 1020 + i, bucketId: `w${i}` }));
   const s = mkSeries({ points: pts });
   const scale = computeYAxis({ series: [s], priceTypes: DISC_ONLY, sliderScale: 1 });
   const LAST = pts.length - 1;
   const w = priceLabelW(fmtInt(1031));
+
+  it('fmtInt 统一使用 en-US 逗号千分位（如 1,099）', () => {
+    expect(fmtInt(1099)).toBe('1,099');
+    expect(fmtInt(1031)).toBe('1,031');
+    expect(fmtInt(999)).toBe('999');
+  });
 
   const lastDxOf = (labelMode: 'detail' | 'compact', width: number, gridRight: number): { dx: number; plotRight: number; cx: number } => {
     const geom = buildGeom({ width, totalH: scale.plotHeight + 96 + GRID.bottom, gridTop: 96, series: [s], scale, currency: 'usd', gridLeft: 8, gridRight })!;

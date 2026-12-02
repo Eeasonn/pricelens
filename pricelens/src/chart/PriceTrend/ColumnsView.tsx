@@ -709,6 +709,7 @@ export default function ColumnsView(props: {
         panelGridTop={axisGridTop}
         showYTicks={showYTicks}
         showTiers={showTiers}
+        showPriceHeader
         tickTexts={tickTexts}
         tierValues={tierValues}
       />
@@ -1003,7 +1004,7 @@ export default function ColumnsView(props: {
                           windowKey={`${pw[0]}:${pw[1]}:${p.key}`}
                           yScale={scale}
                           nameZoneWidth={nameZoneW}
-                          paneLabels
+                          paneLabels={false}
                           paneLabelLayout="head"
                           legendHoverKey={hoverHere}
                           lineShape={lineShape}

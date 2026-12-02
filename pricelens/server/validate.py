@@ -65,18 +65,24 @@ def build_catalogs(tables_rows):
     country_rows = tables_rows.get('国家默认平台', [])
     fx_by_ccy = {}
     country_info = {}  # cc → {国家名, 区域, 币种}
+    for row in country_rows:
+        cc = (row.get('国家编码') or '').strip()
+        if cc:
+            info = country_info.setdefault(cc, {'国家名': '', '区域': '', '币种': ''})
+            for col in ('国家名', '区域', '币种'):
+                if not info[col] and (row.get(col) or '').strip():
+                    info[col] = (row.get(col) or '').strip()
     for row in price_rows:
         ccy = row.get('币种') or ''
         fx = parse_float(row.get('汇率(本币/美元)'))
         if ccy and fx and fx > 0:
             fx_by_ccy.setdefault(ccy, []).append(fx)
-        cc = row.get('国家编码') or ''
-        if cc and cc not in country_info:
-            country_info[cc] = {
-                '国家名': row.get('国家名') or '',
-                '区域': row.get('区域') or '',
-                '币种': row.get('币种') or '',
-            }
+        cc = (row.get('国家编码') or '').strip()
+        if cc:
+            info = country_info.setdefault(cc, {'国家名': '', '区域': '', '币种': ''})
+            for col in ('国家名', '区域', '币种'):
+                if not info[col] and (row.get(col) or '').strip():
+                    info[col] = (row.get(col) or '').strip()
     # 产品树精确键与规范化键索引
     tree_exact = set()
     tree_models = set()  # (品牌, 型号)
@@ -148,8 +154,17 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
 
     # 3. 名录
     cc = (row.get('国家编码') or '').strip()
+    new_country_flag = (row.get('新增国家') or '').strip() == '是'
     if cc and cc not in catalogs['countries']:
-        reasons.append(f'国家编码「{cc}」不在名录（{_fmt_list(catalogs["countries"])}）')
+        if new_country_flag:
+            missing_cc = [c for c in ('国家名', '区域', '币种') if not (row.get(c) or '').strip()]
+            if missing_cc:
+                reasons.append(f'新增国家=是 时「{"、".join(missing_cc)}」必填')
+        else:
+            reasons.append(
+                f'国家编码「{cc}」不在名录（{_fmt_list(catalogs["countries"])}）；'
+                f'如是新国家请在『新增国家』填『是』并补齐国家名/区域/币种，或先在「国家默认平台」登记'
+            )
     ind = (row.get('产业') or '').strip()
     if ind and ind not in catalogs['industries']:
         reasons.append(f'产业「{ind}」不在名录（{_fmt_list(catalogs["industries"])}）')
@@ -166,8 +181,14 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
         elif not new_platform_flag:
             reasons.append(f'平台「{platform}」不在现有平台名录（{_fmt_list(catalogs["platforms"])}）；是新平台请在『新增平台』填『是』')
     brand = (row.get('品牌') or '').strip()
+    new_model_flag = (row.get('新增型号') or '').strip() == '是'
+    series_val = (row.get('系列') or '').strip()
     if brand and brand not in catalogs['brands']:
-        reasons.append(f'品牌「{brand}」不在产品树（{_fmt_list(catalogs["brands"])}）')
+        if not (new_model_flag and series_val):
+            reasons.append(
+                f'品牌「{brand}」不在产品树（{_fmt_list(catalogs["brands"])}）；'
+                f'如是新品牌请在『新增型号』填『是』并填写『系列』，或先在「产品树」登记'
+            )
 
     # 4. 数值
     price = parse_float(row.get('平台成交价'))
@@ -233,8 +254,6 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
 
     # 7. 变体检查（先于型号存在判定）：同品牌 nk 相同但写法不同 → 报错给建议
     model = (row.get('型号') or '').strip()
-    new_model_flag = (row.get('新增型号') or '').strip() == '是'
-    series_val = (row.get('系列') or '').strip()
     if brand and model and (brand, model) not in catalogs['tree_models']:
         variant = catalogs['tree_by_nk'].get((brand, nk(model)))
         if variant:

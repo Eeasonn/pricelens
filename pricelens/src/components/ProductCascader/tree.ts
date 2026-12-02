@@ -11,6 +11,7 @@ import { effectiveChannelIds, mostDataColorSku, tierOf, tierOrderOf } from '../.
 import { productDisplayName } from '../../dataModel/displayName';
 import { brandOrderFor, brandRankOf } from '../../dataModel/brandOrder';
 import { getCurrentCountry } from '../../state/currentScope';
+import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import type { ProductSelection } from '../../state/filtersTypes';
 
 let ownBrandCache: string | null = null;
@@ -60,6 +61,15 @@ export function modelNameOf(modelId: string): string {
     }
   }
   return modelNameCache.get(modelId) ?? modelId;
+}
+
+export function resetProductTreeCaches(): void {
+  ownBrandCache = null;
+  modelBrandCache = null;
+  modelNameCache = null;
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener(CONFIG_CHANGED_EVENT, resetProductTreeCaches);
 }
 
 export interface ColorInfo {

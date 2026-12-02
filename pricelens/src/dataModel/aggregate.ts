@@ -89,6 +89,13 @@ export function resetAggregateCaches(): void {
   quarterByWeek = new Map<string, string>(dimTime.map((w) => [w.week_id, w.quarter_id]));
   channelById = new Map<string, DimChannel>(dimChannel.map((c) => [c.channel_id, c]));
   factIdx = null;
+  mostPricesCache = null;
+  sellersCache = null;
+  platformSellersCache = null;
+  for (const k of Object.keys(TIER_LABELS)) delete TIER_LABELS[k];
+  for (const [, labels] of Object.entries(dimTier.labels) as [Industry, Record<string, string>][]) {
+    for (const [code, label] of Object.entries(labels)) TIER_LABELS[code] = label;
+  }
 }
 if (typeof window !== 'undefined') {
   window.addEventListener(CONFIG_CHANGED_EVENT, resetAggregateCaches);

@@ -8,13 +8,14 @@
 // ============================================================
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Alert, App, Button, Input, Select, Space, Table, Tooltip } from 'antd';
-import { ArrowDownOutlined, ArrowUpOutlined, CloseOutlined, PlusOutlined } from '@ant-design/icons';
+import { ArrowDownOutlined, ArrowUpOutlined, CloseOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { dimProduct } from '../../data';
 import { fetchAllRows, type TableRow } from '../../data/adminApi';
 import { color, radius, space } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
-import { AdminCard, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf, countryOptions, dirtyRowClass, errorRowClass } from './adminUi';
+import { AdminCard, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf, countryOptions, dirtyRowClass, errorRowClass, formatInt } from './adminUi';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
+import TableQuickIO from './TableQuickIO';
 
 /** 表里的分隔符；读时容忍导入文件里的英文逗号 / 分号 / 竖线（与服务器 split_brands 同一口径） */
 const SEP = '、';
@@ -26,6 +27,9 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
   const { message } = App.useApp();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [countryFilter, setCountryFilter] = useState<string>('__all');
+  const [industryFilter, setIndustryFilter] = useState<string>('__all');
+  const [searchQuery, setSearchQuery] = useState('');
   const draft = useDraftRows('对比品牌配置');
   const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), []);
 
@@ -133,20 +137,86 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
     );
   };
 
+  const shownRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return draft.rows.filter((r) => {
+      if (countryFilter === '__wildcard' && (r['国家编码'] ?? '') !== '') return false;
+      if (countryFilter !== '__all' && countryFilter !== '__wildcard' && (r['国家编码'] ?? '') !== countryFilter) return false;
+      if (industryFilter === '__wildcard' && (r['产业'] ?? '') !== '') return false;
+      if (industryFilter !== '__all' && industryFilter !== '__wildcard' && (r['产业'] ?? '') !== industryFilter) return false;
+      if (!q) return true;
+      const ccName = r['国家编码'] ? countryNameOf(r['国家编码']) : '全部国家';
+      const brandsText = parse(r['品牌顺序']).map((b) => `${b} ${brandLabelOf(b)}`).join(' ');
+      return (
+        ccName.toLowerCase().includes(q) ||
+        (r['国家编码'] ?? '').toLowerCase().includes(q) ||
+        (r['产业'] ?? '').toLowerCase().includes(q) ||
+        brandsText.toLowerCase().includes(q) ||
+        (r['备注'] ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [draft.rows, countryFilter, industryFilter, searchQuery]);
+
   return (
     <AdminProvider>
       <AdminCard
         title="对比品牌顺序"
         extra={
-          <Space size={space.sm}>
+          <Space size={space.xs} wrap>
             {canEdit && (
-              <Button size="small" icon={<PlusOutlined />} onClick={addRow}>
+              <Button size="small" type="primary" icon={<PlusOutlined />} onClick={addRow}>
                 新增规则
               </Button>
             )}
+            <TableQuickIO table="对比品牌配置" canEdit={canEdit} onImported={load} />
           </Space>
         }
       >
+        {/* 筛选条 */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: space.sm,
+            flexWrap: 'wrap',
+            paddingBottom: space.md,
+            marginBottom: space.md,
+            borderBottom: `1px solid ${color.hairline}`,
+          }}
+        >
+          <Select
+            size="small"
+            aria-label="按国家筛选"
+            value={countryFilter}
+            onChange={setCountryFilter}
+            style={{ width: 152 }}
+            showSearch
+            optionFilterProp="label"
+            options={[{ value: '__all', label: '全部规则（含通配）' }, { value: '__wildcard', label: '仅国家通配' }, ...countries]}
+          />
+          <Select
+            size="small"
+            aria-label="按产业筛选"
+            value={industryFilter}
+            onChange={setIndustryFilter}
+            style={{ width: 136 }}
+            options={[{ value: '__all', label: '全部产业' }, { value: '__wildcard', label: '仅产业通配' }, ...INDUSTRY_OPTIONS]}
+          />
+          <Input
+            allowClear
+            size="small"
+            aria-label="搜索品牌顺序规则"
+            prefix={<SearchOutlined style={{ color: color.mute }} />}
+            placeholder="搜索国家 / 品牌 / 备注"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            style={{ width: 204 }}
+          />
+          <span className="tnum" style={{ marginLeft: 'auto', fontSize: adminFont.note, color: color.mute }}>
+            共 {formatInt(shownRows.length)} / {formatInt(draft.rows.length)} 条规则
+          </span>
+        </div>
+
         <div style={{ marginBottom: space.md, fontSize: adminFont.note, color: color.mute }} data-testid="brand-order-hint">
           产品树、选品器、总览竞品列的品牌顺序读这张表；国家 / 产业留空 = 通配，最具体的规则生效，没进规则的品牌按字母序排后。
         </div>
@@ -158,7 +228,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
           size="small"
           loading={loading}
           rowKey={rowKeyOf}
-          dataSource={draft.rows}
+          dataSource={shownRows}
           pagination={false}
           rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
           locale={{ emptyText: '没有配置：所有品牌按字母序' }}

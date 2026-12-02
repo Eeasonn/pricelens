@@ -98,11 +98,24 @@ describe('第196轮整改1：悬停小卡价差列（与明细表 diffPct 同源
     // 同源断言：主品 990 / 对比 1080 → 宽表价差区同款文案
     const expected = diffPct(1080, 990)!.text;
     expect(expected).toBe('+9.1%');
-    // 浮层里必须出现与明细表完全相同的文案
-    expect(screen.getByText(expected)).toBeTruthy();
+    // 浮层里必须出现与明细表完全相同的文案，且语义着色与 DESIGN.md 对齐：竞品更贵（rich）= 蓝色 color.link
+    const diffCell = screen.getByText(expected);
+    expect(diffCell).toBeTruthy();
+    expect(diffCell.style.color).toBe('rgb(0, 112, 243)');
     // 主品行（第一行 = 基准）价差格留空：两行数据格中只有 1 个非空
     const nonEmpty = screen.getAllByText(expected);
     expect(nonEmpty.length).toBe(1);
+  });
+
+  it('价差红蓝语义：竞品更便宜（我司更贵，cheap）= 红色 color.error', async () => {
+    const series = [mk(OWN, 'HUAWEI', 'HUAWEI Mate 70 12GB', [1000, 1000, 980, 970, 960]), mk(COMP, 'APPLE', 'iPhone 17 128GB', [900, 880, 860, 840, 820])];
+    const { container } = render(<Chart {...baseProps} series={series} tipDiffBaseKey={OWN} /> as ReactElement);
+    await waitForGeom(container);
+    hoverColumn(container, 1);
+    const expected = diffPct(880, 1000)!.text;
+    expect(expected).toBe('−12.0%');
+    const diffCell = screen.getByText(expected);
+    expect(diffCell.style.color).toBe('rgb(238, 0, 0)');
   });
 
   it('任一侧缺价 → 与明细表同款「—」（hairlineStrong 空格语义）', async () => {

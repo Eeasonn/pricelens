@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import { useFilters } from '../state/FiltersContext';
-import ChartContentBar from '../components/ChartContentBar';
 import PriceTrend from '../chart/PriceTrend';
 import ColumnsView from '../chart/PriceTrend/ColumnsView';
 import { columnsOf } from '../chart/PriceTrend/columnsModel';
@@ -46,7 +45,6 @@ export default function Dashboard() {
             overflow: 'hidden',
           }}
         >
-          <ChartContentBar />
           {/* 图表全家桶（§6：标题+价格类型/汇总 + 图主体 + 刷选 + 下钻）；
               内层 minWidth 保住图表可读下限，窄视口卡内横向拖动
               （lpl-card-scroll = 189 轮：恒显横向滚动条，窄屏不误以为内容被裁） */}
@@ -86,7 +84,7 @@ export default function Dashboard() {
               // 临时基准后出现，基准列头如实写「价差基准」（无默认主品）
               {...(columnsMode
                 ? {
-                    title: '分列价格明细', detailCaption: '分列价格明细', baseCaption: '价差基准',
+                    title: '分列价格明细', detailCaption: '核心信息明细', baseCaption: '价差基准',
                     // 2026-12-02 Eason：每个页签都能切自己的价差基准（写进 columns.baselineByGroup，图上价差列 / 量尺同步跟）
                     baselineEditable: true,
                     onBaselineChange: (gid: string, seriesKey: string | null) =>

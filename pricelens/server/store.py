@@ -19,8 +19,8 @@ import validate as V
 from tables import (COLUMN_ALIASES, CONFIG_COLS, MINOR_COLS, RECRAWL_DONE, RECRAWL_OPEN, TABLES, alloc_row_ids,
                     backup_tables, list_backups, load_table, recrawl_key_of, row_key_of, save_table, table_path)
 
-# 价格主表导入模板末尾的三列（不落表）：新型号 / 新平台声明
-EXTRA_PRICE_COLS = ['新增型号', '系列', '新增平台']
+# 价格主表导入模板末尾的四列（不落表）：新型号 / 新平台 / 新国家声明
+EXTRA_PRICE_COLS = ['新增型号', '系列', '新增平台', '新增国家']
 # 清洁检查阈值（只在这一处定义）
 CLEAN = {
     'outlier_factor': 3.0,      # 同 国家×品牌×型号×配置1-2 成交价(美元) 偏离中位 >×3 或 <÷3
@@ -149,13 +149,31 @@ class Store:
                 delete_ids |= existing_ids - present_ids - {''}
             touched = [table]
             new_models = []
+            new_countries = []
+            new_weeks = []
             recrawl_touch = False
             if table == '价格主表':
+                existing_ccs = {(r.get('国家编码') or '').strip() for r in (self.tables.get('国家默认平台') or [])} - {''}
+                seen_new_ccs = set()
+                existing_weeks = {(r.get('周') or '').strip() for r in (self.tables.get('时间匹配') or [])} - {''}
+                seen_new_weeks = set()
                 for _, row in ok_rows:
                     if (row.get('新增型号') or '').strip() == '是':
                         new_models.append(row)
+                    cc = (row.get('国家编码') or '').strip()
+                    if cc and cc not in existing_ccs and cc not in seen_new_ccs:
+                        seen_new_ccs.add(cc)
+                        new_countries.append(row)
+                    wk = (row.get('周') or '').strip()
+                    if wk and wk not in existing_weeks and wk not in seen_new_weeks and pack_builder.iso_week_info(wk):
+                        seen_new_weeks.add(wk)
+                        new_weeks.append(wk)
                 if new_models:
                     touched.append('产品树')
+                if new_countries:
+                    touched.append('国家默认平台')
+                if new_weeks:
+                    touched.append('时间匹配')
                 # 新价格行（新插入，行ID 原不在表内）命中「待补采」任务的定位键时，
                 # 补采任务表随本次写入一起备份并自动置「已补录」（通用规则）
                 open_keys = {recrawl_key_of(t) for t in (self.tables.get('补采任务') or [])
@@ -205,6 +223,10 @@ class Store:
                 self._resolve_recrawl_tasks(new_rows)
             if new_models:
                 self._add_tree_rows(new_models)
+            if new_countries:
+                self._add_country_rows(new_countries)
+            if new_weeks:
+                self._add_time_rows(new_weeks)
             self._repack()
             return {'results': results, 'summary': V.summarize(results), 'backupId': backup_id,
                     'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': len(delete_ids)}
@@ -231,6 +253,63 @@ class Store:
             r['行ID'] = rid
         tree.extend(add)
         save_table(self.data_dir, '产品树', self.columns['产品树'], tree)
+
+    def _add_country_rows(self, price_rows):
+        countries = self.tables['国家默认平台']
+        existing = {(r.get('国家编码') or '').strip() for r in countries} - {''}
+        cols = self.columns.get('国家默认平台') or list(TABLES['国家默认平台']['columns'])
+        add = []
+        for p in price_rows:
+            cc = (p.get('国家编码') or '').strip()
+            if not cc or cc in existing:
+                continue
+            existing.add(cc)
+            row = {c: '' for c in cols}
+            row.update({
+                '国家编码': cc,
+                '国家名': (p.get('国家名') or '').strip(),
+                '区域': (p.get('区域') or '').strip(),
+                '币种': (p.get('币种') or '').strip(),
+                '默认平台': (p.get('平台') or '').strip(),
+            })
+            add.append(row)
+        if not add:
+            return
+        for r, rid in zip(add, alloc_row_ids('国家默认平台', countries, len(add))):
+            r['行ID'] = rid
+        countries.extend(add)
+        self.tables['国家默认平台'] = countries
+        save_table(self.data_dir, '国家默认平台', cols, countries)
+
+    def _add_time_rows(self, weeks):
+        time_rows = self.tables['时间匹配']
+        existing = {(r.get('周') or '').strip() for r in time_rows} - {''}
+        cols = self.columns.get('时间匹配') or list(TABLES['时间匹配']['columns'])
+        add = []
+        for wk in sorted(weeks):
+            if wk in existing:
+                continue
+            info = pack_builder.iso_week_info(wk)
+            if not info:
+                continue
+            existing.add(wk)
+            row = {c: '' for c in cols}
+            row.update({
+                '周': wk,
+                '起始日(周一)': info['start'],
+                '结束日(周日)': info['end'],
+                '月': info['month'],
+                '季': info['quarter'],
+            })
+            add.append(row)
+        if not add:
+            return
+        for r, rid in zip(add, alloc_row_ids('时间匹配', time_rows, len(add))):
+            r['行ID'] = rid
+        time_rows.extend(add)
+        time_rows.sort(key=lambda r: (r.get('周') or '').strip())
+        self.tables['时间匹配'] = time_rows
+        save_table(self.data_dir, '时间匹配', cols, time_rows)
 
     def _resolve_recrawl_tasks(self, new_price_rows):
         """通用规则（2026-12-02 待办 61）：同一 周 × 产品 × 平台 出现新的价格行时，

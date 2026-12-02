@@ -6,6 +6,7 @@
 // ============================================================
 import { dimProduct, factPriceWeekly } from '../../data';
 import { productDisplayName } from '../../dataModel/displayName';
+import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { configKeyOf } from './productTreeModel';
 
 export interface CascadeOption {
@@ -25,6 +26,12 @@ export const cfgLabel = (c1: string, c2: string): string => configKeyOf([c1, c2]
 
 const cache = new Map<string, CascadeOption[]>();
 let cacheLen = -1;
+if (typeof window !== 'undefined') {
+  window.addEventListener(CONFIG_CHANGED_EVENT, () => {
+    cache.clear();
+    cacheLen = -1;
+  });
+}
 
 /** 某国有价格的 品牌 → 型号 → 配置 选项（country = '' 时全部国家） */
 export function productOptionsFor(country: string): CascadeOption[] {

@@ -12,6 +12,7 @@ export const INDUSTRY_LABELS: Record<Industry, string> = {
 
 /** 筛选器可选产业（2026-10-20 评审：IoT/PC 暂不关注——数据保留在事实表，不进产业选项） */
 export const INDUSTRY_ORDER: Industry[] = ['phone', 'tablet', 'wearable', 'audio'];
+const ALL_INDUSTRIES: Industry[] = ['phone', 'tablet', 'wearable', 'audio', 'iot', 'pc'];
 
 export const DEFAULT_DATA_SCOPE: DataScope = { countryCode: 'RU', industry: 'phone' };
 
@@ -23,17 +24,25 @@ export function isDataScopeSupported(scope: DataScope): boolean {
   );
 }
 
-/** 国家内有我司产品的产业列表（按固定顺序） */
+/** 国家内有我司产品的产业列表（按固定顺序，覆盖全部 6 个产业） */
 export function industriesOfCountry(countryCode: string): Industry[] {
   const set = new Set<Industry>();
   for (const p of dimProduct) if (p.is_own && p.countries.includes(countryCode)) set.add(p.industry);
-  return INDUSTRY_ORDER.filter((i) => set.has(i));
+  return ALL_INDUSTRIES.filter((i) => set.has(i));
 }
 
 export function normalizeDataScope(scope: DataScope): DataScope {
   if (isDataScopeSupported(scope)) return { countryCode: scope.countryCode, industry: scope.industry };
   const inds = industriesOfCountry(scope.countryCode);
-  if (inds.length) return { countryCode: scope.countryCode, industry: inds[0] };
+  if (inds.length && dimRegion.some((r) => r.country_code === scope.countryCode && r.enabled)) {
+    return { countryCode: scope.countryCode, industry: inds[0] };
+  }
+  if (isDataScopeSupported(DEFAULT_DATA_SCOPE)) return DEFAULT_DATA_SCOPE;
+  for (const r of dimRegion) {
+    if (!r.enabled) continue;
+    const rInds = industriesOfCountry(r.country_code);
+    if (rInds.length) return { countryCode: r.country_code, industry: rInds[0] };
+  }
   return DEFAULT_DATA_SCOPE;
 }
 

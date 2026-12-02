@@ -118,10 +118,10 @@ export default function TemplateRow() {
     // 模板区单独框出来一个区域（Eason 2026-12-01 深夜第四轮：只写字有点奇怪）
     <div
       data-testid="template-row"
-      style={{ boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', padding: '7px 10px 7px 14px', border: `1px solid ${color.hairline}`, borderRadius: G.cardRadius, background: color.canvas }}
+      style={{ boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', padding: combos.length === 0 ? '4px 10px 4px 14px' : '7px 10px 7px 14px', border: `1px solid ${color.hairline}`, borderRadius: G.cardRadius, background: color.canvas }}
     >
       <span style={{ fontSize: 12, color: color.mute, flexShrink: 0 }}>模板</span>
-      {combos.length === 0 && <span style={{ fontSize: 12, color: color.mute }}>还没有模板——在产品组标题行点「存为模板」</span>}
+      {combos.length === 0 && <span style={{ fontSize: 12, color: color.mute }}>暂无</span>}
       {combos.map(chip)}
       {editing && (
         <TemplateEditorFlyout

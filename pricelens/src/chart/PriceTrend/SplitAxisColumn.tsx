@@ -14,12 +14,13 @@ import {
   GRID,
   TICK_DASH_W,
   axisChrome,
+  curCodeOf,
   type Geom,
   type YScale,
 } from './helpers';
 import TierBand from './TierBand';
 import type { CurrencyMode, Industry } from '../../dataModel/types';
-import { color } from '../../theme/tokens';
+import { color, fontSize, space } from '../../theme/tokens';
 
 export default function SplitAxisColumn(props: {
   yScale: YScale;
@@ -34,6 +35,8 @@ export default function SplitAxisColumn(props: {
   showYTicks?: boolean;
   /** 价格档位带开关（第一百九十三轮，Eason）：与 Y 刻度线独立，关 = 不画档位区块 */
   showTiers?: boolean;
+  /** 共享轴列顶部渲染唯一一枚「价格 {curCode}」层标题（分列视图开启，避免每张小图重复） */
+  showPriceHeader?: boolean;
   /** 第196轮整改2（轴列宽度内容自适应）：当前刻度文案集（axisTickTextsOf(yScale)，
    *  由 index 层与 splitAxisWidth 同源传入）——仅刻度场景轴列宽随内容收回；
    *  不传 = 固定宽（量价页等旧调用方行为不变）。档位/刻度同开场景不受影响 */
@@ -68,6 +71,28 @@ export default function SplitAxisColumn(props: {
   const belowExtra = belowTicks.length > 0 ? Math.max(...belowTicks.map((t) => t.y)) + 10 : 0;
   return (
     <div style={{ position: 'relative', width: axisW, height: plotBottom + Math.max(GRID.bottom, belowExtra) }}>
+      {props.showPriceHeader && chrome.visible && (
+        <div
+          data-testid="axis-price-header"
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: Math.max(0, panelGridTop - 32),
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: space.xs,
+            height: 16,
+            fontSize: fontSize.caption,
+            lineHeight: '16px',
+            whiteSpace: 'nowrap',
+            pointerEvents: 'none',
+            zIndex: 3,
+          }}
+        >
+          <span style={{ fontWeight: 600, color: color.ink }}>价格</span>
+          <span style={{ color: color.mute }}>{curCodeOf(currency)}</span>
+        </div>
+      )}
       {/* 价格档位带（梯子 + 顶部小标）：与主图 Chart.tsx 共用 TierBand 公共组件
           （2026-11-01 审计 P3 抽取，两处逐像素同款由构造保证）。小标贴绘图区顶
           上方——A1 收口后图顶带 16px，正好容纳 13px 小标（原「被输入盒盖住」

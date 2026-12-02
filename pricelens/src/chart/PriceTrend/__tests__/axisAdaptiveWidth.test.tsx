@@ -128,4 +128,18 @@ describe('第196轮整改2：轴列宽度内容自适应', () => {
     // 每格高 TICK_PX：plotHeight = cells × TICK_PX（无断轴）——文案数量随格数
     expect(scale.plotHeight).toBe(scale.cells * TICK_PX);
   });
+
+  it('SplitAxisColumn showPriceHeader：轴可见时在共享轴顶渲染唯一一枚「价格 USD」，轴隐藏时不出', () => {
+    const texts = axisTickTextsOf(scale);
+    const { container: c1 } = render(
+      <SplitAxisColumn yScale={scale} currency="usd" industry="phone" gridLeft={0} panelGridTop={36} showYTicks showTiers={false} showPriceHeader tierValues={[900, 1000, 1100]} tickTexts={texts} />,
+    );
+    const hdr = c1.querySelector('[data-testid="axis-price-header"]');
+    expect(hdr).not.toBeNull();
+    expect(hdr!.textContent).toBe('价格USD');
+    const { container: c2 } = render(
+      <SplitAxisColumn yScale={scale} currency="usd" industry="phone" gridLeft={0} panelGridTop={36} showYTicks={false} showTiers={false} showPriceHeader tierValues={[900, 1000, 1100]} tickTexts={texts} />,
+    );
+    expect(c2.querySelector('[data-testid="axis-price-header"]')).toBeNull();
+  });
 });

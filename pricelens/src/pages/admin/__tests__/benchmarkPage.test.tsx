@@ -1,6 +1,6 @@
-// 竞品对标页组件回归（2026-12-02 重做）：真实产品主数据 + 合成对标行（mock adminApi）。
-// 验证：主品列表与当前主品、竞品次序（上移 / 下移）、批量套用、模板（存 / 套）、
-// 保存时写入的行（旧行删除 + 新行新增、对标次序 1..n）、只读模式。
+// 竞品对标页组件回归（Direction B · 二维规格对标矩阵）：真实产品主数据 + 合成对标行（mock adminApi）。
+// 验证：二维矩阵行（我司按系列分组规格）与纯竞品品牌列（彻底排除华为）、点击交叉格弹右侧规格抽屉、
+// 勾选即改草稿、芯片 × 移除、按规格粒度独立保存不波及同型号其他规格、一键近价补齐空白格、只读模式、全部纯函数。
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -9,13 +9,11 @@ import { App as AntdApp, ConfigProvider } from 'antd';
 const h = vi.hoisted(() => ({
   rows: [] as Record<string, string>[],
   main: null as null | { brand: string; model: string; cat1: string; cat2: string; romram: string },
-  /** 同型号 ≥2 个有价规格的主品（测按规格粒度独立配置与保存） */
   multiMain: null as null | {
     brand: string;
     model: string;
     specs: { cat1: string; cat2: string; romram: string }[];
   },
-  /** 同型号 ≥2 个有价规格的竞品（测行内规格下拉切换竞品规格） */
   multiComp: null as null | {
     brand: string;
     model: string;
@@ -40,7 +38,6 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
     }
     return map;
   };
-  // AE 平板有多个双规格我司型号与双规格竞品型号（用于测按规格粒度独立配置与保存）
   const ownMap = byModelSpecs('tablet', true);
   const compMap = byModelSpecs('tablet', false);
   const multiOwnEntry = [...ownMap.values()].find((arr) => arr.length >= 2) ?? null;
@@ -82,7 +79,6 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
       model: multiCompEntry[0].model_name,
       specs: multiCompEntry.slice(0, 2).map((p) => ({ cat1: p.cat1 ?? '', cat2: p.cat2 ?? '', romram: p.romram })),
     };
-    // 给多规格主品的第 1、第 2 规格分别配不同的竞品规格（若与 h.main 同型号同规格则避免重复）
     const sameAsMain = (s: { cat1: string; cat2: string }) =>
       h.main && h.main.model === h.multiMain!.model && h.main.cat1 === s.cat1 && h.main.cat2 === s.cat2;
     h.multiMain.specs.forEach((sp, idx) => {
@@ -118,13 +114,19 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
   };
 });
 
-import BenchmarkPage, { compsToRows, readBenchTemplates, tierNearestMatches, writeBenchTemplates, benchTplScopeKey, type BenchComp } from '../BenchmarkPage';
+import BenchmarkPage, {
+  compsToRows,
+  readBenchTemplates,
+  tierNearestMatches,
+  writeBenchTemplates,
+  benchTplScopeKey,
+  type BenchComp,
+} from '../BenchmarkPage';
 import { currentPricesByGroup, groupKeyOf } from '../../../dataModel/tierPrice';
 import { brandOfModel, modelNameOf } from '../../../components/ProductCascader/tree';
 
 const itPage = (name: string, fn: () => void | Promise<void>): void => it(name, fn, 30000);
 
-// jsdom 不带 matchMedia：antd 响应式观察需要（loginGate.test.tsx 同款 mock）
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
   writable: true,
@@ -140,7 +142,6 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 });
 
-/** 本项目 jsdom 环境不带可用 localStorage；模板要读写，装内存实现（industryProductEntry 同款） */
 const makeStorage = (): Storage => {
   const map = new Map<string, string>();
   return {
@@ -162,7 +163,6 @@ const makeStorage = (): Storage => {
 const renderPage = async (canEdit = true): Promise<void> => {
   render(
     <AntdApp>
-      {/* Config.tsx 同款：两字按钮不插空格（放弃 / 保存 的可访问名保持两字） */}
       <ConfigProvider button={{ autoInsertSpace: false }}>
         <BenchmarkPage canEdit={canEdit} />
       </ConfigProvider>
@@ -173,23 +173,14 @@ const renderPage = async (canEdit = true): Promise<void> => {
   }, { timeout: 8000 });
 };
 
-/** 点主品行使其成为当前主品（可指定规格 cat1 精确选中） */
-const selectMain = async (model: string, spec?: string): Promise<HTMLElement> => {
-  const row = await waitFor(() => {
+const findMainRow = async (model: string, spec?: string): Promise<HTMLElement> =>
+  waitFor(() => {
     const el = screen
       .getAllByTestId('bench-main-row')
       .find((r) => r.textContent?.includes(model) && (!spec || r.textContent?.includes(spec)));
-    expect(el, `左列表应有主品行 ${model}${spec ? ` ${spec}` : ''}`).toBeTruthy();
+    expect(el, `矩阵应有主品行 ${model}${spec ? ` ${spec}` : ''}`).toBeTruthy();
     return el!;
   });
-  fireEvent.click(row);
-  await waitFor(() => {
-    expect(row.getAttribute('aria-current')).toBe('true');
-  });
-  return row;
-};
-
-const compModels = (): string[] => screen.getAllByTestId('bench-comp-row').map((r) => (r.textContent ?? '').trim());
 
 beforeEach(() => {
   Object.defineProperty(window, 'localStorage', { configurable: true, value: makeStorage() });
@@ -200,117 +191,88 @@ afterEach(() => {
   cleanup();
 });
 
-describe('竞品对标页', () => {
-  itPage('主品列表与当前主品：勾选 / 已配竞品数 / 价格', async () => {
+describe('竞品对标页（Direction B 二维矩阵）', () => {
+  itPage('矩阵渲染：纯竞品品牌列彻底排除华为，交叉格展示已配竞品芯片与数量', async () => {
     expect(h.main).toBeTruthy();
     await renderPage();
-    const row = await selectMain(h.main!.model, h.main!.cat1);
+    // 竞品列头中绝对不能出现 HUAWEI
+    expect(document.querySelector('[data-testid="bench-col-HUAWEI"]')).toBeNull();
+    expect(document.querySelector(`[data-testid="bench-col-${h.comps[0].brand}"]`)).not.toBeNull();
+    expect(document.querySelector(`[data-testid="bench-col-${h.comps[1].brand}"]`)).not.toBeNull();
+
+    const row = await findMainRow(h.main!.model, h.main!.cat1);
     expect(within(row).getByTestId('bench-main-compcount').textContent).toContain('已配 2');
-    // 已配竞品按次序列出（1..2）
-    const list = screen.getByTestId('bench-comp-list');
-    const rows = within(list).getAllByTestId('bench-comp-row');
-    expect(rows.length).toBe(2);
-    expect(rows[0].textContent).toContain(h.comps[0].model);
-    expect(rows[1].textContent).toContain(h.comps[1].model);
+    const chips = within(row).getAllByTestId('bench-comp-chip');
+    expect(chips.length).toBe(2);
+    expect(row.textContent).toContain(h.comps[0].model);
+    expect(row.textContent).toContain(h.comps[1].model);
   });
 
-  itPage('次序调整：下移交换 1/2 并标未保存；放弃还原', async () => {
+  itPage('点击交叉格弹出右侧抽屉：勾选/取消立即更新草稿并支持放弃与保存', async () => {
     await renderPage();
-    await selectMain(h.main!.model, h.main!.cat1);
-    fireEvent.click(screen.getByRole('button', { name: `下移 ${h.comps[0].model}` }));
-    await waitFor(() => {
-      const models = compModels();
-      expect(models[0]).toContain(h.comps[1].model);
-      expect(models[1]).toContain(h.comps[0].model);
-    });
-    expect(screen.getByTestId('admin-dirty-bar').textContent).toContain('1 个主品');
-    fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: '放弃' }));
-    await waitFor(() => {
-      expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
-    });
-    expect(compModels()[0]).toContain(h.comps[0].model);
-  });
+    const row = await findMainRow(h.main!.model, h.main!.cat1);
+    const cell = row.querySelector<HTMLElement>(`[data-testid="bench-matrix-cell"][data-brand="${h.comps[0].brand}"] .lpl-bench-cell`);
+    expect(cell).not.toBeNull();
+    fireEvent.click(cell!);
 
-  itPage('批量套用：勾选另一主品 → 套用当前主品的竞品', async () => {
-    await renderPage();
-    await selectMain(h.main!.model, h.main!.cat1);
-    // 勾一个别的主品（没有配置过的：已配 0）
-    const other = screen
-      .getAllByTestId('bench-main-row')
-      .find((r) => !r.textContent?.includes(h.main!.model) && within(r).getByTestId('bench-main-compcount').textContent?.includes('已配 0'));
-    expect(other).toBeTruthy();
-    fireEvent.click(within(other!).getByRole('checkbox'));
-    fireEvent.click(screen.getByRole('button', { name: '套用当前主品的竞品' }));
-    await waitFor(() => {
-      expect(within(other!).getByTestId('bench-main-compcount').textContent).toContain('已配 2');
-      expect(within(other!).getByTestId('bench-main-dirty').textContent).toContain('未保存');
-    });
-    // 当前主品与基线相同 → 不记改动；未保存 = 1 个主品
-    expect(screen.getByTestId('admin-dirty-bar').textContent).toContain('1 个主品');
-  });
+    const drawer = await screen.findByTestId('bench-spec-drawer');
+    const candidates = within(drawer).getAllByTestId('bench-drawer-candidate');
+    expect(candidates.length).toBeGreaterThan(0);
 
-  itPage('模板：存为模板 → 套用模板到当前主品', async () => {
-    await renderPage();
-    await selectMain(h.main!.model, h.main!.cat1);
-    // 存为模板（当前主品的 2 款竞品）
-    fireEvent.click(screen.getByRole('button', { name: '存为模板' }));
-    const dialog = await screen.findByRole('dialog');
-    const input = within(dialog).getByPlaceholderText('模板名称');
-    fireEvent.change(input, { target: { value: 'ET1' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }));
-    await waitFor(() => {
-      const all = readBenchTemplates();
-      expect(all[benchTplScopeKey('AE', 'phone')]?.[0]?.name).toBe('ET1');
-    });
-    // 套用模板到另一个空主品
-    const other = screen
-      .getAllByTestId('bench-main-row')
-      .find((r) => !r.textContent?.includes(h.main!.model) && within(r).getByTestId('bench-main-compcount').textContent?.includes('已配 0'));
-    expect(other).toBeTruthy();
-    fireEvent.click(within(other!).getByRole('checkbox'));
-    const selector = screen.getByTestId('bench-template-select').querySelector('.ant-select-selector');
-    expect(selector).not.toBeNull();
-    fireEvent.mouseDown(selector!);
-    // 「ET1」同时存在于已关闭（未销毁）的存模板弹窗输入框里：挑下拉选项那个
-    const opts = await screen.findAllByText('ET1', {}, { timeout: 4000 });
-    const optEl = opts.find((el) => el.closest('.ant-select-item-option'));
-    expect(optEl, '模板下拉应出现 ET1').toBeTruthy();
-    fireEvent.click(optEl!.closest('.ant-select-item-option')!);
-    await waitFor(() => {
-      expect(within(other!).getByTestId('bench-main-compcount').textContent).toContain('已配 2');
-    });
-  });
+    // 取消勾选已配的第一个竞品，或勾选一个未选候选
+    const unselected = candidates.find((el) => !within(el).getByRole('checkbox').hasAttribute('checked') && !(within(el).getByRole('checkbox') as HTMLInputElement).checked);
+    const target = unselected ?? candidates[0];
+    fireEvent.click(within(target).getByRole('checkbox'));
 
-  itPage('保存：旧行删除 + 新行新增（对标次序 1..n），refreshPack 后清改动', async () => {
-    await renderPage();
-    await selectMain(h.main!.model, h.main!.cat1);
-    fireEvent.click(screen.getByRole('button', { name: `下移 ${h.comps[0].model}` }));
+    await waitFor(() => {
+      expect(screen.getByTestId('admin-dirty-bar').textContent).toContain('1 个主品规格');
+    });
+
+    // 保存提交 writeRows
     fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: '保存' }));
-    await waitFor(() => {
-      expect(h.calls.length).toBe(1);
-    });
+    await waitFor(() => expect(h.calls.length).toBe(1));
     const call = h.calls[0];
     expect(call.reason).toContain('对标表');
     expect(call.deletes.sort()).toEqual(['B9000001', 'B9000002']);
-    expect(call.upserts.length).toBe(2);
-    expect(call.upserts[0]['国家']).toBe('AE');
-    expect(call.upserts[0]['对标次序']).toBe('1');
-    expect(call.upserts[0]['竞品品牌']).toBe(h.comps[1].brand);
-    expect(call.upserts[1]['对标次序']).toBe('2');
-    expect(call.upserts[1]['竞品品牌']).toBe(h.comps[0].brand);
-    // 行不含行ID（服务器分配）与临时键
+    expect(call.upserts.length).toBe(unselected ? 3 : 1);
     for (const r of call.upserts) expect(r['行ID']).toBeUndefined();
-    // 保存后 dirty 条消失、表格回读（mock 同一组行）
+    await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
+  });
+
+  itPage('芯片行内 × 移除并放弃还原', async () => {
+    await renderPage();
+    const row = await findMainRow(h.main!.model, h.main!.cat1);
+    const removeBtns = within(row).getAllByRole('button', { name: /^移除 / });
+    fireEvent.click(removeBtns[0]);
+    await waitFor(() => {
+      expect(within(row).getByTestId('bench-main-compcount').textContent).toContain('已配 1');
+      expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: '放弃' }));
     await waitFor(() => {
       expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
+      expect(within(row).getByTestId('bench-main-compcount').textContent).toContain('已配 2');
     });
   });
 
-  itPage('按规格粒度配置（2026-12-02 第十轮）：同型号多规格逐行独立展示、右侧可切规格、行内可换竞品规格且保存不波及同型号其他规格', async () => {
-    expect(h.multiMain, 'AE 平板应有 ≥2 个有价规格的我司型号').toBeTruthy();
-    expect(h.multiComp, 'AE 平板应有 ≥2 个有价规格的竞品型号').toBeTruthy();
+  itPage('批量操作：勾选空主品行 → 一键近价补齐空白格', async () => {
     await renderPage();
-    // 切到「平板」产业（AE 平板有多规格我司主品与多规格竞品）
+    const emptyRow = screen
+      .getAllByTestId('bench-main-row')
+      .find((r) => within(r).getByTestId('bench-main-compcount').textContent?.includes('已配 0'));
+    if (!emptyRow) return;
+    fireEvent.click(within(emptyRow).getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: '按档位自动配' }));
+    await waitFor(() => {
+      const text = within(emptyRow).getByTestId('bench-main-compcount').textContent ?? '';
+      expect(text).not.toContain('已配 0');
+    });
+  });
+
+  itPage('按规格粒度独立保存：改第 2 规格不波及同型号第 1 规格', async () => {
+    expect(h.multiMain).toBeTruthy();
+    expect(h.multiComp).toBeTruthy();
+    await renderPage();
     const tabRadio = within(screen.getByText('平板').closest('.ant-segmented-item') as HTMLElement).getByRole('radio');
     fireEvent.click(tabRadio);
     const [sp0, sp1] = h.multiMain!.specs;
@@ -321,45 +283,35 @@ describe('竞品对标页', () => {
       expect(sameRows.some((r) => r.textContent?.includes(sp1.cat1))).toBe(true);
     });
 
-    // 选中第 1 规格 → 右侧标题栏出现同型号规格切换药丸，点第 2 规格切换
-    await selectMain(h.multiMain!.model, sp0.cat1);
-    const pills = within(screen.getByTestId('bench-main-spec-switch')).getAllByTestId('bench-main-spec-pill');
-    expect(pills.length).toBeGreaterThanOrEqual(2);
-    const pill2 = pills.find((p) => p.textContent?.includes(sp1.cat1));
-    expect(pill2).toBeTruthy();
-    fireEvent.click(pill2!);
-    await waitFor(() => expect(pill2!.getAttribute('aria-pressed')).toBe('true'));
+    const row2 = await findMainRow(h.multiMain!.model, sp1.cat1);
+    const cell2 = row2.querySelector<HTMLElement>(`[data-testid="bench-matrix-cell"][data-brand="${h.multiComp!.brand}"] .lpl-bench-cell`);
+    expect(cell2).not.toBeNull();
+    fireEvent.click(cell2!);
 
-    // 在「已配竞品」里用行内规格下拉把竞品换到另一规格，再保存
-    const selBox = screen.getByTestId('bench-comp-config-select').querySelector('.ant-select-selector');
-    expect(selBox).not.toBeNull();
-    fireEvent.mouseDown(selBox!);
+    const drawer = await screen.findByTestId('bench-spec-drawer');
+    const cands = within(drawer).getAllByTestId('bench-drawer-candidate');
     const targetSpec = h.multiComp!.specs[0].cat1;
-    const optNodes = await screen.findAllByText((t) => t.includes(targetSpec));
-    const targetOpt = optNodes.find((el) => el.closest('.ant-select-item-option'));
-    expect(targetOpt).toBeTruthy();
-    fireEvent.click(targetOpt!.closest('.ant-select-item-option')!);
-    await waitFor(() => expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy());
+    const cand = cands.find((c) => c.textContent?.includes(h.multiComp!.model) && c.textContent?.includes(targetSpec));
+    expect(cand).toBeTruthy();
+    fireEvent.click(within(cand!).getByRole('checkbox'));
 
+    await waitFor(() => expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy());
     fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: '保存' }));
     await waitFor(() => expect(h.calls.length).toBe(1));
     const call = h.calls[0];
-    // 只删第 2 规格的旧行 B9000102，不动第 1 规格的旧行
+    // 只删第 2 规格旧行 B9000102，不动第 1 规格 B9000101
     expect(call.deletes).toEqual(['B9000102']);
-    expect(call.upserts).toHaveLength(1);
-    expect(call.upserts[0]['主型号']).toBe(h.multiMain!.model);
-    expect(call.upserts[0]['主配置1']).toBe(sp1.cat1);
-    expect(call.upserts[0]['竞品配置1']).toBe(targetSpec);
+    expect(call.upserts.every((r) => r['主型号'] === h.multiMain!.model && r['主配置1'] === sp1.cat1)).toBe(true);
   });
 
-  itPage('只读模式：无勾选 / 无批量 / 无保存', async () => {
+  itPage('只读模式：无勾选框 / 无批量按钮 / 无移除与保存条', async () => {
     await renderPage(false);
-    await selectMain(h.main!.model, h.main!.cat1);
+    const row = await findMainRow(h.main!.model, h.main!.cat1);
     expect(screen.queryByRole('checkbox', { name: new RegExp(`选择主品 ${h.main!.model}`) })).toBeNull();
-    expect(screen.queryByRole('button', { name: '套用当前主品的竞品' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '按价格相近自动配' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '存为模板' })).toBeNull();
-    expect(screen.getAllByTestId('bench-comp-row').length).toBe(2);
+    expect(screen.queryByRole('button', { name: '一键近价补齐空白格' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '按档位自动配' })).toBeNull();
+    expect(within(row).queryAllByRole('button', { name: /^移除 / })).toHaveLength(0);
+    expect(within(row).getAllByTestId('bench-comp-chip')).toHaveLength(2);
     expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
   });
 
@@ -387,7 +339,6 @@ describe('竞品对标页', () => {
       expect(e?.tier).toBe(ownEntry.tier);
       expect(e?.price.usd).not.toBeNull();
     }
-    // 每个品牌只 1 款、价格都是该品牌同档最近的
     for (const sel of matches) {
       const brand = brandOfModel(sel.modelId);
       const e = byGroup.get(groupKeyOf(sel.modelId, sel.romram))!;

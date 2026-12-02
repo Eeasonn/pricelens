@@ -78,7 +78,7 @@ function ProductPickerEntry() {
         ref={buttonRef}
         data-testid="product-picker-entry"
         onClick={() => setOpen(!open)}
-        style={{ minHeight: 36, height: 36, display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', border: `1px solid ${open ? color.ink : color.hairline}`, borderRadius: radius.control, background: color.canvas, cursor: 'pointer', minWidth: 0, flex: '1 1 auto', overflow: 'hidden', textAlign: 'left', font: 'inherit' }}
+        style={{ minHeight: 36, height: 36, display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', border: `1px solid ${open ? color.ink : color.hairline}`, borderRadius: radius.control, background: color.canvas, cursor: 'pointer', minWidth: 240, flex: '1 1 auto', overflow: 'hidden', textAlign: 'left', font: 'inherit' }}
       >
         {/* 产业前缀：面板的全局范围开关在关闭态也要一眼可见 */}
         <span data-testid="entry-industry" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0, fontSize: 13, fontWeight: 600, color: color.ink }}>
@@ -140,7 +140,7 @@ export default function FilterBar({
   showPlatform?: boolean;
 } = {}) {
   return (
-    <div style={{ padding: `${space.md}px ${space.lg}px 0` }}>
+    <div style={{ padding: `${space.sm}px ${space.lg}px 0` }}>
       <ConfigProvider theme={filterBarTheme}>
         {/* 时间范围弹层锚定在其筛选簇自身（第一百四十二轮对齐修复），卡片根不再是定位容器 */}
         <section className="lpl-fb" data-lpl-filter-bar style={{ background: color.canvas, boxShadow: shadow.l1, borderRadius: radius.card, padding: `8px ${space.lg}px` }}>
@@ -151,9 +151,8 @@ export default function FilterBar({
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, rowGap: 8, minHeight: 30, flexWrap: 'wrap' }}>
             {/* 分析范围 = 国家（原产业槽位）；产业在「产业与产品」面板内切换 */}
             <ScopeFields />
-            {/* 入口列弹性让位（第一百三十一轮波2收窄：basis 320→260、minWidth 240→200，
-                时间簇定宽 310 入列后 1280 视口仍单行；chip 内部省略号兜底） */}
-            <div style={{ flex: '1 1 260px', minWidth: 200, display: 'flex', alignItems: 'center' }}>
+            {/* 入口列弹性让位：minWidth 260 避免 1024px 视口把产品名压碎，放不下时干净折行 */}
+            <div style={{ flex: '1 1 280px', minWidth: 260, display: 'flex', alignItems: 'center' }}>
               <ProductPickerEntry />
             </div>
             {/* 全局平台筛选器：单层下拉，只列平台名，默认 = 价格最多的平台 */}

@@ -80,6 +80,27 @@ def week_id(week):
     return str(week or '').replace('W', '')
 
 
+def iso_week_info(week):
+    """'2026W49' → {week_id, start, end, wed, month, quarter}；非法周返回 None。"""
+    m = re.match(r'^(\d{4})W(\d{2})$', str(week or '').strip())
+    if not m:
+        return None
+    try:
+        mon = date.fromisocalendar(int(m.group(1)), int(m.group(2)), 1)
+    except ValueError:
+        return None
+    sun = mon + timedelta(days=6)
+    wed = mon + timedelta(days=2)
+    return {
+        'week_id': f'{m.group(1)}{m.group(2)}',
+        'start': mon.isoformat(),
+        'end': sun.isoformat(),
+        'wed': wed.isoformat(),
+        'month': f'{wed.year}{wed.month:02d}',
+        'quarter': f'{wed.year}Q{(wed.month - 1) // 3 + 1}',
+    }
+
+
 def cfg_of(row, prefix=''):
     return tuple((row.get(prefix + c) or '').strip() for c in CONFIG_COLS)
 
@@ -230,7 +251,7 @@ def build_products_and_facts(price_rows, idx, ladders, time_rows):
         sku_id = f"{mid}__{parts_slug(cfg) or 'std'}__{parts_slug(minor) or 'x'}"
         cc = (r.get('国家编码') or '').strip()
         platform = (r.get('平台') or '').strip()
-        ch = f'{cc}:{slug(platform) or "x"}'
+        ch = f'{cc}:{safe_slug(platform) or "x"}'
         channels.setdefault(ch, (cc, platform))
         channel_rows[ch] += 1
         meta = sku_meta.get(sku_id)
@@ -397,6 +418,19 @@ def build_time_fx(time_rows, price_rows):
         month_of[wk] = month
         dim_time.append({'week_id': wk, 'week_wed_date': wed, 'month_id': month,
                          'quarter_id': (r.get('季') or '').strip(), 'week_start_date': start})
+    # 价格主表出现时间匹配表尚未登记的合法 ISO 周时自动派生，避免 dim_time / dim_fx 静默漏周或漏币种
+    for r in price_rows:
+        raw_wk = (r.get('周') or '').strip()
+        wk = week_id(raw_wk)
+        if not wk or wk in month_of:
+            continue
+        info = iso_week_info(raw_wk)
+        if not info:
+            continue
+        month_of[wk] = info['month']
+        dim_time.append({'week_id': wk, 'week_wed_date': info['wed'], 'month_id': info['month'],
+                         'quarter_id': info['quarter'], 'week_start_date': info['start']})
+    dim_time.sort(key=lambda x: x['week_id'])
     fx = defaultdict(list)
     for r in price_rows:
         ccy = (r.get('币种') or '').strip()
@@ -445,14 +479,15 @@ def build_regions(country_rows, price_rows, idx, products_part):
                     mid = max(sorted(pool), key=lambda m: med.get(f'{m}|{cc}') or 0)
             if mid:
                 defaults[ind] = mid
+        region_val = (src.get('区域') or r.get('区域') or '').strip() or '其他'
         regions.append({
-            'region_code': (src.get('区域') or '').strip() or '其他',
-            'region_name': (src.get('区域') or '').strip() or '其他',
+            'region_code': region_val,
+            'region_name': region_val,
             'country_code': cc,
             'country_name': (src.get('国家名') or r.get('国家名') or cc).strip(),
             'enabled': cc in info,
             'sort': i + 1,
-            'currency': (src.get('币种') or '').strip() or None,
+            'currency': (src.get('币种') or r.get('币种') or '').strip() or None,
             'core_platforms': plats,
             'default_platform': default_platform,
             'default_own_models': defaults,

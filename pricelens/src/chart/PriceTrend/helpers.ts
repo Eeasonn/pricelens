@@ -227,11 +227,9 @@ export function gridTopFor(seriesCount: number): number {
 
 const clampInt = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, Math.round(v)));
 
-/** §3.3 整数千分位（RUB 空格惯例；轴/标签不带币种符号，保持图面干净） */
+/** 整数千分位（en-US 逗号分组，与全站价格口径统一；轴/标签不带币种符号，保持图面干净） */
 export function fmtInt(v: number): string {
-  return Math.round(v)
-    .toLocaleString('ru-RU')
-    .replace(/\u00A0/g, ' ');
+  return Math.round(v).toLocaleString('en-US');
 }
 
 /** Y 轴刻度缩写（约定俗成 K/M；≥100 万用 M、≥1000 用 K，1 位小数去尾 0）。
@@ -1208,7 +1206,7 @@ export function weekLabeledIdx(pts: SeriesPoint[], useRrp: boolean): Set<number>
 
 // ---------------- 价差（§6.2 附框） ----------------
 
-/** 价差 =（竞品−我司）/我司；红=竞品贵、蓝=竞品便宜 */
+/** 价差 =（竞品−我司）/我司；蓝=竞品贵（有利，rich）、红=竞品便宜（我司更贵，cheap） */
 export function diffPct(comp: number, own: number): { text: string; tone: 'rich' | 'cheap' } | null {
   if (!(own > 0)) return null;
   const pct = ((comp - own) / own) * 100;

@@ -259,6 +259,104 @@ export async function ignoreIssuesBatch(ids: string[], note: string): Promise<{ 
   return call('/api/clean-check/batch-ignore', json({ ids, note }));
 }
 
+// ---------------- 账号与权限（admin 专属） ----------------
+
+export interface UserAccount {
+  username: string;
+  displayName: string;
+  role: 'admin' | 'operator' | 'viewer';
+  disabled: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export async function listUsers(): Promise<UserAccount[]> {
+  if (!isServiceMode()) return [];
+  return (await call<{ users: UserAccount[] }>('/api/users')).users;
+}
+
+export async function createUser(payload: { username: string; password: string; role: 'admin' | 'operator' | 'viewer'; displayName?: string }): Promise<{ ok: boolean; user: UserAccount }> {
+  requireServer();
+  return call('/api/users', json(payload));
+}
+
+export async function updateUser(
+  username: string,
+  patch: { role?: 'admin' | 'operator' | 'viewer'; displayName?: string; disabled?: boolean; password?: string },
+): Promise<{ ok: boolean; user: UserAccount }> {
+  requireServer();
+  return call(`/api/users/${enc(username)}`, json(patch));
+}
+
+export async function deleteUser(username: string): Promise<{ ok: boolean }> {
+  requireServer();
+  return call(`/api/users/${enc(username)}/delete`, json({}));
+}
+
+// ---------------- 访问运营统计（admin 查看；全员静默上报） ----------------
+
+export interface AnalyticsSummary {
+  days: number;
+  totals: {
+    totalViews: number;
+    uniqueUsers: number;
+    uniqueIps: number;
+    todayViews: number;
+    todayUsers: number;
+    activeUsers7d: number;
+    totalLogins: number;
+    failedLogins: number;
+    totalExports: number;
+  };
+  daily: { date: string; views: number; uniqueUsers: number; logins: number; exports: number }[];
+  byUser: { user: string; displayName: string; role: string; views: number; logins: number; exports: number; lastSeen: string; lastIp: string; topCountry: string }[];
+  byPage: { page: string; label: string; views: number; uniqueUsers: number }[];
+  byCountry: { country: string; views: number; uniqueUsers: number }[];
+  recent: { ts: string; type: string; user: string; role: string; ip: string; page: string; country: string; detail: string }[];
+}
+
+export interface ServerInfo {
+  host: string;
+  port: number;
+  lanUrls: string[];
+  localUrl: string;
+  tablesVersion: string | null;
+}
+
+export async function fetchAnalyticsSummary(days = 30): Promise<AnalyticsSummary | null> {
+  if (!isServiceMode()) return null;
+  return call<AnalyticsSummary>(`/api/analytics/summary?days=${days}`);
+}
+
+export function analyticsExportUrl(days = 30): string {
+  return `/api/analytics/export?days=${days}`;
+}
+
+export async function fetchServerInfo(): Promise<ServerInfo | null> {
+  if (!isServiceMode()) return null;
+  try {
+    return await call<ServerInfo>('/api/server-info');
+  } catch {
+    return null;
+  }
+}
+
+/** 轻量静默上报页面访问 / 客户端导出事件（服务器模式生效，失败静默忽略不打断使用） */
+export function trackAnalyticsEvent(ev: { type: 'pageview' | 'export'; page?: string; section?: string; country?: string; industry?: string; detail?: string }): void {
+  if (!isServiceMode()) return;
+  try {
+    void fetch('/api/analytics/event', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(ev),
+      keepalive: true,
+    }).catch(() => undefined);
+  } catch {
+    /* 静默忽略 */
+  }
+}
+
 /** 保存后重取数据包并应用：图表立即反映（applyDataPack 广播 CONFIG_CHANGED_EVENT） */
 export async function refreshPack(): Promise<boolean> {
   if (!isServiceMode()) return false;
