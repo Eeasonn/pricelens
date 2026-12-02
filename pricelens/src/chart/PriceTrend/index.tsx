@@ -61,6 +61,7 @@ import { modelNameOf } from '../../components/ProductCascader/tree';
 import { buildSeries, defaultPlatformAnchorOf, lifecycleDeltaOf, tierOf, tierOrderOf } from '../../dataModel/aggregate';
 import { canAccessAdmin } from '../../access/role';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
+import { FixModeBar, FixModeEnter, fixHrefOf } from './fixMode';
 import { flatSelections } from '../../state/mainSelection';
 import usePageViewState from '../../state/usePageViewState';
 import { dimPromo, dimProduct, dimRegion, dimTime } from '../../data';
@@ -92,6 +93,10 @@ import {
   type PromoBand,
 } from './chartModel';
 import type { YLimitState } from './YLimitInputs';
+/** 分图逐面板限位条目：sig = 写入时的作用域签名，签名变了就当没设过 */
+type PanelYLimit = { min: number | null; max: number | null; sig: string | null };
+const EMPTY_PANEL_LIMITS: Record<string, PanelYLimit> = {};
+const AUTO_Y_LIMIT: YLimitState = { min: null, max: null };
 import { contentSignature } from '../../components/ProductPicker/combos';
 import {
   BREAK_PX,
@@ -190,6 +195,11 @@ export default function PriceTrend(props: {
   // 只在所选产品不变的期间有效——产品集或币种变化即整体回自动（对比基准变了，
   // 旧限位只会误裁新数据；内容签名含主品+对比区+渠道）；跨看板切换保留（192 轮）
   const [yLimit, setYLimit] = usePageViewState<YLimitState>('dashboard.yLimit', () => ({ min: null, max: null }));
+  // 分图逐面板 Y 轴上下限（第六轮待办②）：分图每张面板范围各自独立，合并图的同一组限位会误裁别人的轴——
+  // 改为 面板 key → { min, max, sig }；sig = 写入时的作用域签名（币种 / 产品集 / 窗口 / 显示模式），
+  // 签名一变该面板的限位即视为过期（按自动处理）。工具行的「Y 轴范围」编辑器作用于「当前面板」= 鼠标所在面板（默认第一张可见面板）
+  const [panelLimits, setPanelLimits] = usePageViewState<Record<string, PanelYLimit>>('dashboard.yLimitByPanel', () => EMPTY_PANEL_LIMITS);
+  const [activePanelKey, setActivePanelKey] = useState<string | null>(null);
   // 限位作用域签名（2026-11-01 审查补：contentSignature 只含产品与 SKU，漏渠道——
   // 经平台小药丸/店铺同步换渠道后价格水平可能整体移动，旧限位要跟着回自动）：
   // 追加各组选择项的取价渠道 + 币种。
@@ -1277,6 +1287,24 @@ export default function PriceTrend(props: {
   // （上限向上取整格、下限向下取整格，与 computeYAxis.snapWith 外缘吸附同口径）——
   // aria 读数 = 吸附后的轴缘值，拖柄/轴缘不错位，下次拖动起点也不再跳变
   const commitYLimit = (kind: 'min' | 'max', v: number | null): void => {
+    if (splitActive && activePanel) {
+      // 分图：只改当前面板自己的限位（第六轮待办②）
+      const key = activePanel.key;
+      const cur = panelLimitOf(key);
+      let next: number | null = null;
+      if (v != null && Number.isFinite(v)) {
+        const scale = panelScalePlans[key]?.scale;
+        const hundred = 100;
+        next = kind === 'max' ? Math.ceil(v / hundred) * hundred : Math.floor(v / hundred) * hundred;
+        if (scale) {
+          const step = scale.interval;
+          if (kind === 'max') next = Math.max(next, scale.min + step);
+          else next = Math.min(Math.max(next, 0), Math.max(0, scale.max - step));
+        }
+      }
+      setPanelLimits((p) => ({ ...p, [key]: { min: kind === 'min' ? next : cur.min, max: kind === 'max' ? next : cur.max, sig: panelLimitSig } }));
+      return;
+    }
     if (v == null || !Number.isFinite(v)) {
       setYLimit((p) => ({ ...p, [kind]: null }));
       return;
@@ -1311,6 +1339,14 @@ export default function PriceTrend(props: {
   //      域不同，同一限位会误裁别人的轴）。滞回 prev / 冻结步长基线按面板 key 存
   //      （与合并图互不串档；yAdaptKey 已含显示模式与可见面板集合，切换即重适配）。
   //      步长滞回动机（第五十四轮追补②历史）：季粒度无 prev 会翻细档、图高 +68% ----
+  // 当前面板（分图）：鼠标所在面板；没悬停 / 已被隐藏 → 第一张可见面板。限位按签名判有效（过期 = 自动）
+  const activePanel = splitActive ? (visOrderedPanels.find((p) => p.key === activePanelKey) ?? visOrderedPanels[0] ?? null) : null;
+  const panelLimitSig = `${limitScopeSig}#${yAdaptKey}`;
+  const panelLimitOf = useCallback((key: string): YLimitState => {
+    const e = panelLimits[key];
+    return e && e.sig === panelLimitSig && (e.min != null || e.max != null) ? { min: e.min, max: e.max } : AUTO_Y_LIMIT;
+  }, [panelLimits, panelLimitSig]);
+  const activePanelLimit = useMemo(() => (activePanel ? panelLimitOf(activePanel.key) : yLimitLive), [activePanel, panelLimitOf, yLimitLive]);
   const splitScalePrevRef = useRef<Record<string, YScale>>({});
   const splitBaseRef = useRef<{ key: string; intervalUsd: Record<string, number> } | null>(null);
   const panelScalePlans = useMemo(() => {
@@ -1322,6 +1358,7 @@ export default function PriceTrend(props: {
         splitBaseRef.current && splitBaseRef.current.key === yAdaptKey && splitBaseRef.current.intervalUsd[p.key] != null
           ? { intervalUsd: splitBaseRef.current.intervalUsd[p.key] }
           : undefined;
+      const lim = panelLimitOf(p.key);
       let scale = computeYAxis({
         series: p.vis,
         priceTypes: state.priceTypes,
@@ -1330,6 +1367,8 @@ export default function PriceTrend(props: {
         perUsd: perUsdOf(state.currency),
         prev: splitScalePrevRef.current[p.key],
         freeze: frozen, // 非触发时机冻结步长（格数随范围自然伸缩）
+        yMin: lim.min, // 该面板自己的上下限（第六轮待办②）；null = 自动
+        yMax: lim.max,
       });
       let volH = 0;
       if (volumeOn) {
@@ -1356,9 +1395,13 @@ export default function PriceTrend(props: {
     }
     // 一排面板的绘图区等高（时间轴同一水平线）：各自范围不变、步长不变，矮的往上 / 下补整格
     const targetH = Math.max(0, ...Object.values(m).map((x) => x.scale.plotHeight));
-    for (const k of Object.keys(m)) m[k] = { ...m[k], scale: padYScaleToHeight(m[k].scale, targetH) };
+    for (const k of Object.keys(m)) {
+      // 用户给这张面板设了上下限的，高度就是它的范围，不补格（补格会越过用户给的限位）
+      const limited = panelLimitOf(k);
+      if (limited.min == null && limited.max == null) m[k] = { ...m[k], scale: padYScaleToHeight(m[k].scale, targetH) };
+    }
     return m;
-  }, [splitActive, visOrderedPanels, state.priceTypes, sliderScale, yCompress, state.currency, volumeOn, panelGridTop, yAdaptKey]);
+  }, [splitActive, visOrderedPanels, state.priceTypes, sliderScale, yCompress, state.currency, volumeOn, panelGridTop, yAdaptKey, panelLimitOf]);
   // 基线在渲染提交后写入（渲染期写 ref 会被并发渲染污染）；刷选拖动中不更新
   useEffect(() => {
     if (adjusting) return;
@@ -1431,20 +1474,14 @@ export default function PriceTrend(props: {
   //      （canAccessAdmin）；参数映射同源（cc / industry 中文 / brand / model=model_name），
   //      另带该点周（week：周粒度 = 2026Wxx，月/季 = 桶 id 原样，管理台按周核对价格） ----
   const canFix = canAccessAdmin();
-  const fixHrefOf = (seriesKey: string, bucketId: string): string => {
+  const fixHrefFor = (seriesKey: string, bucketId: string): string => {
     const s = allSeries.find((x) => x.key === seriesKey)
       ?? panelData.flatMap((p) => p.series).find((x) => x.key === seriesKey)
       ?? null;
-    const row = s && s.skuIds.length > 0 ? dimProduct.find((p) => p.sku_id === s.skuIds[0]) : undefined;
-    const params = new URLSearchParams({ p: 'config', s: 'price', cc: state.countryCode });
-    if (row?.industry) params.set('industry', INDUSTRY_LABELS[row.industry] ?? row.industry);
-    if (s) params.set('brand', s.brand);
-    if (row) params.set('model', row.model_name);
-    params.set('week', state.granularity === 'week' && /^\d{6}$/.test(bucketId) ? `${bucketId.slice(0, 4)}W${bucketId.slice(4)}` : bucketId);
-    return `?${params.toString()}`;
+    return fixHrefOf({ seriesKey, skuId: s?.skuIds[0] ?? null, brand: s?.brand ?? null, bucketId }, state.countryCode, state.granularity);
   };
   const onFixPointClick = (seriesKey: string, bucketId: string): void => {
-    window.location.href = fixHrefOf(seriesKey, bucketId);
+    window.location.href = fixHrefFor(seriesKey, bucketId);
   };
   const exitFixMode = (): void => setFixMode(false);
 
@@ -1578,9 +1615,10 @@ export default function PriceTrend(props: {
               onLineShape={setLineShape}
               priceTypesAfter={onlyMainCtl}
               compactLeft // 2026-11-05 Eason：左簇（隐藏对比产品/Y 轴范围）收进设置齿轮
-              yLimit={yLimitLive} // A1 收口：显示画面实际生效值（范围过期时呈现自动）
+              yLimit={activePanelLimit} // A1 收口：显示画面实际生效值（范围过期时呈现自动）；分图 = 当前面板的限位
               onYLimit={commitYLimit}
-              yRangeScale={splitActive ? null : yFinal} // 第六轮 E8②：分图逐面板 Y 轴，上下限编辑器不适用（隐藏）
+              yRangeScale={splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? null) : yFinal} // 分图逐面板 Y：编辑器作用于当前面板（第六轮待办②）
+              yLimitScopeLabel={splitActive && activePanel?.card.main ? modelNameOf(activePanel.card.main.modelId) : undefined}
             />
           </div>
           {splitActive && <SlotNavButtons navigation={slotNavigation} />}
@@ -1713,77 +1751,8 @@ export default function PriceTrend(props: {
           {/* 纠错模式（第六轮整改10，开发中）：合并图卡片右上角一枚悬停淡入的小按钮
               （仅管理员可见，与 TrendTables「去处理」同一口径）；进入后顶部出窄状态条，
               Esc 或「退出」结束。分图同样生效（按钮覆盖整个图区） */}
-          {canFix && !compareTab && !fixMode && (
-            <button
-              type="button"
-              data-testid="fix-mode-enter"
-              onClick={() => setFixMode(true)}
-              style={{
-                position: 'absolute',
-                top: 4,
-                right: 4,
-                zIndex: 40,
-                height: 22,
-                padding: '0 9px',
-                borderRadius: radius.control,
-                border: `1px solid ${fixBtnHot ? selectAccent : color.hairline}`,
-                background: color.canvas,
-                color: fixBtnHot ? selectSoftInk : color.mute,
-                font: 'inherit',
-                fontSize: 11,
-                fontWeight: 600,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                opacity: fixBtnHot ? 1 : 0,
-                pointerEvents: fixBtnHot ? 'auto' : 'none',
-                transition: 'opacity 160ms ease',
-              }}
-            >
-              纠错模式（开发中）
-            </button>
-          )}
-          {canFix && !compareTab && fixMode && (
-            <div
-              data-testid="fix-mode-bar"
-              style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                right: 0,
-                zIndex: 40,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 10,
-                padding: '4px 12px',
-                background: color.canvas,
-                borderBottom: `1px solid ${color.hairline}`,
-                fontSize: 12,
-                color: color.body,
-              }}
-            >
-              <span>纠错模式（开发中）：点击图上价格点去价格明细处理</span>
-              <button
-                type="button"
-                data-testid="fix-mode-exit"
-                onClick={exitFixMode}
-                style={{
-                  marginLeft: 'auto',
-                  height: 20,
-                  padding: '0 8px',
-                  borderRadius: radius.control,
-                  border: `1px solid ${color.hairline}`,
-                  background: color.canvas,
-                  color: color.body,
-                  font: 'inherit',
-                  fontSize: 11,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                退出
-              </button>
-            </div>
-          )}
+          {canFix && !compareTab && !fixMode && <FixModeEnter hot={fixBtnHot} onEnter={() => setFixMode(true)} />}
+          {canFix && !compareTab && fixMode && <FixModeBar onExit={exitFixMode} />}
           {/* 多平台对比页签（第一百六十四轮）：次级界面 = 单产品筛选器 + 店铺
               chips + 主界面同款 Chart；时间窗/视图开关与主图共用，页签互切不重置 */}
           {compareTab ? (
@@ -1869,6 +1838,7 @@ export default function PriceTrend(props: {
                   return (
                     <div
                       key={p.key}
+                      onMouseEnter={() => setActivePanelKey(p.key)}
                       onDragOver={(e) => {
                         if (!draggingPanel || draggingPanel === p.key) return;
                         e.preventDefault();

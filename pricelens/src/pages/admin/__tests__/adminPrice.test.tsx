@@ -89,6 +89,7 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
     writeRows: vi.fn(async () => ({ results: [], summary: { update: 0, new: 0, unchanged: 0, error: 0 }, backupId: 'BK-1', deleted: 0 })),
     refreshPack: vi.fn(async () => true),
     resolveIssue: vi.fn(async () => ({ ok: true, backupId: 'BK-2' })),
+    ignoreIssuesBatch: vi.fn(async (ids: string[]) => ({ ok: true, ignored: ids.length, missing: [] })),
   };
 });
 
@@ -102,7 +103,7 @@ vi.mock('../BackupsPage', () => ({ default: () => null }));
 
 import PriceDetailPage from '../PriceDetailPage';
 import Config from '../../Config';
-import { queryTable, writeRows } from '../../../data/adminApi';
+import { ignoreIssuesBatch, queryTable, writeRows } from '../../../data/adminApi';
 
 type Mock = { mock: { calls: unknown[][] } };
 const callsOf = (fn: unknown): unknown[][] => (fn as Mock).mock.calls;
@@ -289,6 +290,34 @@ describe('价格明细合并页', () => {
     const boxes = document.querySelectorAll('.ant-table-tbody td.ant-table-selection-column .ant-checkbox-input');
     expect(boxes.length).toBe(2);
     for (const b of boxes) expect((b as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('批量处理一次请求整批（第六轮待办④）：忽略调一次 ignoreIssuesBatch 带全部问题 ID；补采一次写入全部任务；完成后留汇总', async () => {
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    fireEvent.click(screen.getByTestId('only-issues'));
+    await waitFor(() => expect(screen.getByTestId('batch-menu')).toBeTruthy());
+    expect(screen.getByTestId('batch-scope').textContent).toContain('全部 2');
+    expect(screen.getByTestId('batch-scope').textContent).toContain('当前页');
+    // 批量忽略：一次请求、全部问题 ID（iss1 覆盖 P0000002；iss2 覆盖两行 → 去重后两条）
+    fireEvent.click(screen.getByTestId('batch-menu'));
+    fireEvent.click(await screen.findByText('批量忽略（必填备注）'));
+    fireEvent.change(screen.getByLabelText('批量忽略备注'), { target: { value: '已核对' } });
+    fireEvent.click(screen.getByRole('button', { name: '批量忽略' }));
+    await waitFor(() => expect(callsOf(ignoreIssuesBatch).length).toBe(1));
+    expect([...(callsOf(ignoreIssuesBatch)[0] as [string[]])[0]].sort()).toEqual(['iss1', 'iss2']);
+    await waitFor(() => expect(screen.getByTestId('batch-progress').textContent).toContain('批量忽略完成：2 项'));
+    // 批量补采：一次写入、两条任务
+    fireEvent.click(screen.getByTestId('batch-menu'));
+    fireEvent.click(await screen.findByText('批量重新采集并补录'));
+    fireEvent.change(screen.getByLabelText('批量补采原因'), { target: { value: '复核' } });
+    const before = callsOf(writeRows).length;
+    fireEvent.click(screen.getByRole('button', { name: '生成补采任务' }));
+    await waitFor(() => expect(callsOf(writeRows).length).toBe(before + 1));
+    const [table, upserts] = callsOf(writeRows)[before] as [string, Record<string, string>[]];
+    expect(table).toBe('补采任务');
+    expect(upserts).toHaveLength(2);
+    expect(upserts.every((t) => t['原因'] === '复核' && t['状态'] === '待补采')).toBe(true);
   });
 
   it('环比异常参考展开：最近几周价格 + 环比% + 异常周高亮 + 当周其它平台价', async () => {

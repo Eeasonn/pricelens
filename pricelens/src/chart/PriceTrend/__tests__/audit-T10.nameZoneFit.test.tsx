@@ -173,6 +173,6 @@ describe('待核 10 · Chart：三面板宽度下不再落「绘图区空间不�
     chartWidth = 160;
     const { container } = render(<Chart {...props(ZONE)} /> as ReactElement);
     await new Promise((r) => setTimeout(r, 30));
-    expect(screen.getByText(/绘图区空间不足/)).toBeTruthy();
+    expect(screen.getByText(/窗口较窄/)).toBeTruthy(); // 第六轮待办⑤：空态文案换成可行的两条路（全屏 / 看下表）
   });
 });

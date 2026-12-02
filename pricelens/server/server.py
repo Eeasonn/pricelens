@@ -275,6 +275,13 @@ class Handler(BaseHTTPRequestHandler):
                 counts[i["kind"]] = counts.get(i["kind"], 0) + 1
             offset, limit = int(qs.get("offset") or 0), min(int(qs.get("limit") or 200), 5000)
             return self._send_json({"total": len(shown), "counts": counts, "issues": shown[offset:offset + limit]})
+        if path == "/api/clean-check/batch-ignore" and method == "POST":
+            body = self._json_body()
+            ids = [str(x) for x in (body.get("ids") or []) if x]
+            note = (body.get("note") or "").strip()
+            if not note:
+                return self._send_json({"error": "忽略必须写备注"}, 400)
+            return self._send_json(store.ignore_issues(ids, note, op))
         if path == "/api/clean-check/log" and method == "GET":
             return self._send_json({"log": store.clean_log()})
         m = CLEAN_RE.match(path)

@@ -297,20 +297,20 @@ export default function PlacementPanel(props: {
           )}
         </div>
       )}
-      {/* 悬停卡：与趋势图悬停卡同一卡片语言（白卡 hairline 圆角 L2 投影；卡头时点；
-          RRP / 折后价 / 环比三列，金额去币种符号、币种进表头括号）。portal + fixed，
-          不被横滑容器裁剪 */}
+      {/* 悬停卡：与趋势图浮卡同一卡片语言（第六轮：卡头时点在左、币种缩写右上角；表头不带括号币种；
+          RRP / 折后价 / 环比 三列数值与表头一律居右、列间细竖线；环比只用文字色不带底色；字号 12 / 表头 11；
+          产品名折行不截断）。portal + fixed，不被横滑容器裁剪 */}
       {hoverItem && hover && typeof document !== 'undefined' && createPortal(
         <div
           role="tooltip"
           data-testid="placement-tip"
           style={{
             position: 'fixed',
-            left: Math.max(8, Math.min(hover.rect.right + 8, (typeof window !== 'undefined' ? window.innerWidth : 9999) - 388)),
+            left: Math.max(8, Math.min(hover.rect.right + 8, (typeof window !== 'undefined' ? window.innerWidth : 9999) - 348)),
             top: hover.rect.top,
             zIndex: 46,
             pointerEvents: 'none',
-            width: 380,
+            width: 340,
             boxSizing: 'border-box',
             background: color.canvas,
             border: `1px solid ${color.hairline}`,
@@ -320,19 +320,22 @@ export default function PlacementPanel(props: {
             fontFamily: font.family,
           }}
         >
-          <div style={{ fontSize: 12, fontWeight: 600, color: color.ink, marginBottom: 3 }}>
-            {timeTag}{timeDate && granularity === 'week' ? ` · ${timeDate}` : ''}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, fontWeight: 600, color: color.ink, marginBottom: 3 }}>
+            <span>{timeTag}{timeDate && granularity === 'week' ? ` · ${timeDate}` : ''}</span>
+            <span className="tnum" style={{ fontWeight: 400, color: color.mute }}>{cur}</span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, lineHeight: '13px', fontWeight: 600, color: color.ink }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, lineHeight: '14px', fontWeight: 600, color: color.ink }}>
             <span style={{ width: 8, flexShrink: 0 }} />
             <span style={{ flex: '1 1 0', minWidth: 0 }}>产品</span>
-            <span style={{ width: 64, textAlign: 'center' }}>{`RRP（${cur}）`}</span>
-            <span style={{ width: 72, textAlign: 'center' }}>{`折后价（${cur}）`}</span>
-            <span style={{ width: 48, textAlign: 'center' }}>{changeLabel}</span>
+            <span className="tnum" style={{ width: 56, textAlign: 'right' }}>RRP</span>
+            <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />
+            <span style={{ width: 64, textAlign: 'right' }}>折后价</span>
+            <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />
+            <span style={{ width: 56, textAlign: 'right' }}>{changeLabel}</span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, lineHeight: '20px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, lineHeight: '18px' }}>
             <BrandDot brand={hoverItem.brand} />
-            {/* 第六轮 E11：摆位卡不显示品牌词（色点承担品牌识别）；stale 行带周次 */}
+            {/* 第六轮 E11：摆位卡不显示品牌词（色点承担品牌识别）；stale 行带周次；名字放不下换行 */}
             <span style={{ flex: '1 1 0', minWidth: 0, color: color.body, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
               {[hoverItem.label.model, hoverItem.label.config].filter(Boolean).join(' ')}
               {hoverItem.stale && hoverItem.staleWeek ? (
@@ -341,13 +344,18 @@ export default function PlacementPanel(props: {
                 </span>
               ) : null}
             </span>
-            <span className="tnum" style={{ width: 64, textAlign: 'center', fontSize: 12, color: color.body }}>
+            <span className="tnum" style={{ width: 56, textAlign: 'right', color: hoverItem.rrp != null ? color.body : color.mute }}>
               {hoverItem.rrp != null ? moneyPlain(Math.round(hoverItem.rrp), currency) : '—'}
             </span>
-            <span className="tnum" style={{ width: 72, textAlign: 'center', fontSize: 14, fontWeight: 600, color: color.ink }}>
+            <span aria-hidden style={{ width: 1, height: 18, background: color.hairlineStrong, flexShrink: 0 }} />
+            <span className="tnum" style={{ width: 64, textAlign: 'right', fontWeight: 600, color: hoverItem.price != null ? color.ink : color.mute }}>
               {hoverItem.price != null ? moneyPlain(Math.round(hoverItem.price), currency) : '—'}
             </span>
-            <span className="tnum" style={{ width: 48, textAlign: 'center', fontSize: 10, color: color.body }}>
+            <span aria-hidden style={{ width: 1, height: 18, background: color.hairlineStrong, flexShrink: 0 }} />
+            <span
+              className="tnum"
+              style={{ width: 56, textAlign: 'right', fontWeight: 600, color: hoverItem.change == null ? color.mute : hoverItem.change > 0.005 ? color.link : hoverItem.change < -0.005 ? '#b45309' : color.body }}
+            >
               {hoverItem.change != null ? fmtSignedPct(hoverItem.change) : '—'}
             </span>
           </div>

@@ -253,6 +253,12 @@ export async function resolveIssue(
   return call(`/api/clean-check/${enc(id)}/resolve`, json(body));
 }
 
+/** 批量忽略异常（第六轮待办④）：一次请求忽略多条问题（服务器只算一遍全表异常）；备注必填 */
+export async function ignoreIssuesBatch(ids: string[], note: string): Promise<{ ok: boolean; ignored: number; missing: string[] }> {
+  requireServer();
+  return call('/api/clean-check/batch-ignore', json({ ids, note }));
+}
+
 /** 保存后重取数据包并应用：图表立即反映（applyDataPack 广播 CONFIG_CHANGED_EVENT） */
 export async function refreshPack(): Promise<boolean> {
   if (!isServiceMode()) return false;

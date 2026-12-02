@@ -85,6 +85,8 @@ import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import { useSlotNavigation } from '../../components/ProductPicker/useSlotNavigation';
 import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
+import { FixModeBar, FixModeEnter, fixHrefOf } from './fixMode';
+import { canAccessAdmin } from '../../access/role';
 
 export const COLUMNS_DASH_PATTERNS: readonly (readonly number[])[] = [[]];
 /** 没有逐列基准时的空表（模块级常量：引用稳定，否则每次渲染都是新对象 → 明细组重算 → 上报 → 父组件重渲染的死循环） */
@@ -166,6 +168,15 @@ export default function ColumnsView(props: {
   // 缺周沿用（2026-11-28 Eason）：与对标视图同一会话态键（两视图切换时显示设置一致）
   const [carryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => false);
   const [labelMode] = usePageViewState<'detail' | 'compact'>('dashboard.labelMode', () => 'compact');
+  // 纠错模式（第六轮整改10，开发中）：分列视图与合并图 / 分图同一套——入口卡片右上角悬停淡入（仅管理员），
+  // 进入后每列的价格点可点 → 管理台价格明细（带该点所在时间：月 / 季按周区间）；摆位视图没有价格点，不进
+  const [fixMode, setFixMode] = useState(false);
+  const [fixBtnHot, setFixBtnHot] = useState(false);
+  const canFix = canAccessAdmin() && !placement;
+  const fixHrefFor = (seriesKey: string, bucketId: string): string => {
+    const srs = panelViews.flatMap((p) => p.all).find((x) => x.key === seriesKey) ?? null;
+    return fixHrefOf({ seriesKey, skuId: srs?.skuIds[0] ?? null, brand: srs?.brand ?? null, bucketId }, state.countryCode, state.granularity);
+  };
   const [tipMode] = usePageViewState<'discount' | 'wow'>('dashboard.tipMode', () => 'wow');
   const [rangeMode, setRangeMode] = usePageViewState<RangeMode>('dashboard.rangeMode', () => 'extreme');
   // 分列视图自己的视图态：时间轴同步 / 各图独立窗口
@@ -711,7 +722,15 @@ export default function ColumnsView(props: {
   );
 
   return (
-    <div data-testid="columns-view" className="lpl-fade-in">
+    <div
+      data-testid="columns-view"
+      className="lpl-fade-in"
+      style={{ position: 'relative' }}
+      onMouseEnter={() => setFixBtnHot(true)}
+      onMouseLeave={() => setFixBtnHot(false)}
+    >
+      {canFix && !fixMode && <FixModeEnter hot={fixBtnHot} onEnter={() => setFixMode(true)} />}
+      {canFix && fixMode && <FixModeBar onExit={() => setFixMode(false)} />}
       {/* 工具行 */}
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: space.md, rowGap: 6, minHeight: 32, marginBottom: space.sm, padding: '0 6px' }}>
         {/* 分图切换放在主图左上角（Eason 2026-12-01 深夜 57④：与选品浮窗顶行同一个控件、同一份状态） */}
@@ -948,6 +967,9 @@ export default function ColumnsView(props: {
                         promoBands={promoBandsOf(p)}
                         showXLabels
                         crosshairIdx={synced ? crossIdx : brandCross[p.key] ?? null}
+                        fixMode={fixMode}
+                        onFixPointClick={(key, bucketId) => { window.location.href = fixHrefFor(key, bucketId); }}
+                        onExitFixMode={() => setFixMode(false)}
                         onCrosshairMove={onCrossOf(p.key)}
                         crosshairY={synced && sharedY ? crossY : null}
                         onCrosshairYMove={setCrossY}

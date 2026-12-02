@@ -18,15 +18,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Alert, App, Button, Dropdown, Form, Input, InputNumber, Modal, Popconfirm, Select, Space,
-  Spin, Switch, Table, Tooltip,
-} from 'antd';
+  Segmented, Spin, Switch, Table, Tooltip } from 'antd';
 import { DeleteOutlined, DownloadOutlined, DownOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import type { SorterResult } from 'antd/es/table/interface';
 import { dimChannel, dimRegion, dimTime } from '../../data';
 import {
-  exportUrl, fetchAllRows, fetchCleanCheck, queryTable, refreshPack, resolveIssue, writeRows,
-  type CleanIssue, type CleanKind, type QueryParams, type TableRow,
-} from '../../data/adminApi';
+  exportUrl, fetchAllRows, fetchCleanCheck, ignoreIssuesBatch, queryTable, refreshPack, resolveIssue, writeRows,
+  type CleanIssue, type CleanKind, type QueryParams, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
 import { color, font, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { brandLabelOf } from '../../components/BrandMark';
@@ -99,14 +97,15 @@ export function readDeepLink(search: string = window.location.search): { filters
       const v = (q.get(k) ?? '').trim();
       return v || undefined;
     };
+    // week = 单周（周粒度价格点）；weekFrom / weekTo = 周区间（纠错模式在月 / 季粒度点的是一桶，按时间表换成覆盖的周）
     const week = get('week');
     const filters: PriceFilters = {
       国家编码: get('cc'),
       产业: get('industry'),
       品牌: get('brand'),
       型号: get('model'),
-      weekFrom: week,
-      weekTo: week,
+      weekFrom: get('weekFrom') ?? week,
+      weekTo: get('weekTo') ?? week,
     };
     return { filters, row: get('row') ?? null };
   } catch {
@@ -706,6 +705,10 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   const [checkedRows, setCheckedRows] = useState<string[] | null>(null); // null = 全选当前筛选结果
   const [batchBusy, setBatchBusy] = useState<{ label: string; done: number; total: number } | null>(null);
   const [batchFails, setBatchFails] = useState<{ label: string; reason: string }[]>([]);
+  /** 选择范围（第六轮待办④）：全部筛选结果（跨页，默认）｜ 当前页；手动勾选后以勾选为准 */
+  const [batchScope, setBatchScope] = useState<'all' | 'page'>('all');
+  /** 上一轮批量结果（完成后留在状态条上，直到下一次批量开始） */
+  const [batchDone, setBatchDone] = useState<{ label: string; ok: number; fail: number } | null>(null);
   const [batchIgnoreOpen, setBatchIgnoreOpen] = useState(false);
   const [batchIgnoreNote, setBatchIgnoreNote] = useState('');
   const [batchRecrawlOpen, setBatchRecrawlOpen] = useState(false);
@@ -918,35 +921,62 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
 
   const rowLabelOf = (r: TableRow): string => `${brandLabelOf(r['品牌'])} ${r['型号']} · ${r['平台']} · ${weekLabel(r['周'])}`;
 
-  /** 批量目标：勾选行（跨页）；没勾 = 全选当前筛选结果 */
+  /** 批量目标：手动勾选行（跨页）；没勾 = 按选择范围（全部筛选结果 ｜ 当前页 draft.rows） */
   const batchTargets = useMemo(() => {
     if (!onlyIssues) return [];
     const all = filteredRowsRef.current;
-    if (!checkedRows) return all;
+    if (!checkedRows) return batchScope === 'page' ? draft.rows : all;
     const set = new Set(checkedRows);
     return all.filter((r) => set.has(rowKeyOf(r)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onlyIssues, checkedRows, issues, draft.rows]);
+  }, [onlyIssues, checkedRows, issues, draft.rows, batchScope]);
 
-  /** 逐条执行任务并记进度 / 失败清单 */
-  const runJobs = async (label: string, jobs: { label: string; run: () => Promise<void> }[]): Promise<void> => {
+  /** 执行任务并记进度 / 失败清单；最多 4 个并发（第六轮待办④：此前逐条串行，千条级要跑很久）。
+   *  单次大请求（批量忽略 / 补采 / 删除各合并成一次写入）走 runOne。 */
+  const runJobs = async (label: string, jobs: { label: string; run: () => Promise<void> }[], concurrency = 4): Promise<void> => {
     setBatchFails([]);
+    setBatchDone(null);
     setBatchBusy({ label, done: 0, total: jobs.length });
     const fails: { label: string; reason: string }[] = [];
     let done = 0;
-    for (const job of jobs) {
-      try {
-        await job.run();
-      } catch (e) {
-        fails.push({ label: job.label, reason: e instanceof Error ? e.message : String(e) });
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < jobs.length) {
+        const job = jobs[next++];
+        try {
+          await job.run();
+        } catch (e) {
+          fails.push({ label: job.label, reason: e instanceof Error ? e.message : String(e) });
+        }
+        done += 1;
+        setBatchBusy({ label, done, total: jobs.length });
       }
-      done += 1;
-      setBatchBusy({ label, done, total: jobs.length });
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker));
+    setBatchBusy(null);
+    setBatchFails(fails);
+    setBatchDone({ label, ok: jobs.length - fails.length, fail: fails.length });
+    if (fails.length) message.warning(`${label}完成 ${jobs.length - fails.length}/${jobs.length}，失败项见下方清单`);
+    else message.success(`${label}完成 ${jobs.length} 项`);
+    await afterMutation();
+  };
+
+  /** 一次请求完成整批：进度条显示「处理中…」，完成后留结果汇总 */
+  const runOne = async (label: string, count: number, run: () => Promise<void>): Promise<void> => {
+    setBatchFails([]);
+    setBatchDone(null);
+    setBatchBusy({ label, done: 0, total: count });
+    const fails: { label: string; reason: string }[] = [];
+    try {
+      await run();
+    } catch (e) {
+      fails.push({ label: `${count} 项`, reason: e instanceof Error ? e.message : String(e) });
     }
     setBatchBusy(null);
     setBatchFails(fails);
-    if (fails.length) message.warning(`${label}完成 ${jobs.length - fails.length}/${jobs.length}，失败项见下方清单`);
-    else message.success(`${label}完成 ${jobs.length} 项`);
+    setBatchDone({ label, ok: fails.length ? 0 : count, fail: fails.length ? count : 0 });
+    if (fails.length) message.warning(`${label}未完成，失败原因见下方清单`);
+    else message.success(`${label}完成 ${count} 项`);
     await afterMutation();
   };
 
@@ -958,22 +988,21 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       return;
     }
     setBatchIgnoreOpen(false);
+    // 一次请求忽略全部（服务器只算一遍全表异常；此前逐条调 resolve_issue，每条都重算一遍）
     const seen = new Set<string>();
-    const jobs: { label: string; run: () => Promise<void> }[] = [];
+    const ids: string[] = [];
     for (const r of batchTargets) {
       for (const issue of issueMap.get(rowKeyOf(r)) ?? []) {
         if (seen.has(issue.id)) continue;
         seen.add(issue.id);
-        jobs.push({
-          label: `${issue.kindLabel} · ${issue.key.join(' · ')}`,
-          run: async () => {
-            await resolveIssue(issue.id, { action: 'ignore', rowId: issue.rowIds[0], note });
-          },
-        });
+        ids.push(issue.id);
       }
     }
-    if (!jobs.length) return;
-    await runJobs('批量忽略', jobs);
+    if (!ids.length) return;
+    await runOne('批量忽略', ids.length, async () => {
+      const out = await ignoreIssuesBatch(ids, note);
+      if (out.missing.length) throw new Error(`${out.missing.length} 条问题已不存在（可能已被处理）`);
+    });
   };
 
   /** 批量重新采集并补录：每行生成一条补采任务（同一原因） */
@@ -984,20 +1013,18 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       return;
     }
     setBatchRecrawlOpen(false);
-    const jobs = batchTargets.map((r) => ({
-      label: rowLabelOf(r),
-      run: async (): Promise<void> => {
-        const task: TableRow = { 备注: '' };
-        for (const c of RECRAWL_COPY_COLS) task[c] = r[c] ?? '';
-        task['创建时间'] = localStamp();
-        task['状态'] = '待补采';
-        task['原因'] = reason;
-        task['关联行ID'] = r['行ID'] ?? '';
-        await writeRows('补采任务', [task], [], `批量补采-${r['行ID']}`);
-      },
-    }));
-    if (!jobs.length) return;
-    await runJobs('批量重新采集并补录', jobs);
+    // 一次写入全部任务（每行一条；同一原因）——此前逐行写入，每行都要走一遍写入口
+    const tasks: TableRow[] = batchTargets.map((r) => {
+      const task: TableRow = { 备注: '' };
+      for (const c of RECRAWL_COPY_COLS) task[c] = r[c] ?? '';
+      task['创建时间'] = localStamp();
+      task['状态'] = '待补采';
+      task['原因'] = reason;
+      task['关联行ID'] = r['行ID'] ?? '';
+      return task;
+    });
+    if (!tasks.length) return;
+    await runOne('批量重新采集并补录', tasks.length, async () => { await writeRows('补采任务', tasks, [], `批量补采-${tasks.length}行`); });
   };
 
   /** 批量删除该周数据：按 周 × 产品 × 平台 × 配置 分组，逐组删除全部版本行 */
@@ -1012,17 +1039,19 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       const k = JSON.stringify(groupFiltersOf(r));
       if (!groups.has(k)) groups.set(k, r);
     }
-    const jobs = [...groups.values()].map((r) => ({
+    const list = [...groups.values()];
+    if (!list.length) return;
+    // 先并发查每组在库的全部版本行（只读），再一次性删除——此前逐组删除，每组都要备份整张价格主表 + 重打包
+    const allIds = new Set<string>();
+    await runJobs('批量删除该周数据', list.map((r) => ({
       label: rowLabelOf(r),
       run: async (): Promise<void> => {
         const group = (await queryTable('价格主表', { filters: groupFiltersOf(r), limit: 200 })).rows;
-        const ids = group.map((g) => g['行ID']).filter(Boolean);
-        if (!ids.length) return;
-        await writeRows('价格主表', [], ids, `批量删除该周-${r['行ID']}`);
+        for (const g of group) if (g['行ID']) allIds.add(g['行ID']);
       },
-    }));
-    if (!jobs.length) return;
-    await runJobs('批量删除该周数据', jobs);
+    })));
+    if (!allIds.size) return;
+    await runOne('批量删除该周数据', allIds.size, async () => { await writeRows('价格主表', [], [...allIds], `批量删除该周-${allIds.size}行`); });
   };
 
   const batchMenu = (key: string): void => {
@@ -1181,6 +1210,19 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           )}
           {/* 第六轮⑤③：异常模式批量处理（勾选行 / 默认全选当前筛选结果） */}
           {canEdit && serverOn && onlyIssues && (
+            <Segmented
+              size="small"
+              aria-label="选择范围"
+              value={batchScope}
+              onChange={(v: 'all' | 'page') => { setBatchScope(v); setCheckedRows(null); }}
+              options={[
+                { value: 'all', label: `全部 ${filteredRowsRef.current.length}`, title: '当前筛选条件下的全部异常行（跨页）' },
+                { value: 'page', label: '当前页', title: '只选本页显示的行' },
+              ]}
+              data-testid="batch-scope"
+            />
+          )}
+          {canEdit && serverOn && onlyIssues && (
             <Dropdown
               menu={{
                 items: [
@@ -1218,14 +1260,18 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         )}
         {loadError && <Alert type="error" showIcon message={`价格主表读取失败：${loadError}`} style={{ marginBottom: space.md }} />}
         {/* 批量进度 / 结果汇总（第六轮⑤③） */}
-        {(batchBusy || batchFails.length > 0) && (
+        {(batchBusy || batchFails.length > 0 || batchDone) && (
           <div
             role="status"
             data-testid="batch-progress"
             style={{ display: 'flex', alignItems: 'baseline', gap: space.sm, flexWrap: 'wrap', padding: `${space.sm}px ${space.md}px`, marginBottom: space.md, background: color.canvasSoft2, border: `1px solid ${color.hairline}`, borderRadius: 6, fontSize: 12 }}
           >
             <span className="tnum" style={{ fontWeight: 600 }}>
-              {batchBusy ? `${batchBusy.label}… ${batchBusy.done}/${batchBusy.total}` : `批量完成，${batchFails.length} 项失败`}
+              {batchBusy
+                ? `${batchBusy.label}… ${batchBusy.done}/${batchBusy.total}`
+                : batchDone && batchFails.length === 0
+                  ? `${batchDone.label}完成：${batchDone.ok} 项`
+                  : `批量完成，${batchFails.length} 项失败`}
             </span>
             {batchBusy && <Spin size="small" />}
             {batchFails.length > 0 && (

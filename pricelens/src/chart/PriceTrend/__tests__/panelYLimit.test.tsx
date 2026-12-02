@@ -1,0 +1,133 @@
+// @vitest-environment jsdom
+// 第六轮待办②：分图逐面板 Y 轴上下限——工具行的「Y 轴范围」编辑器作用于「当前面板」（鼠标所在面板，默认第一张），
+// 每张面板各记一组限位（会话态），互不影响；设了限位的面板不参与一排等高补格。
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+afterEach(cleanup);
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import PriceTrend from '../index';
+import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
+import type { MainProduct } from '../../../state/filtersTypes';
+
+const harness = vi.hoisted(() => ({
+  mains: [] as unknown as MainProduct[],
+  chartProps: [] as Record<string, unknown>[],
+  toolbarProps: [] as Record<string, unknown>[],
+  noop: vi.fn(),
+}));
+
+vi.mock('../../../dataModel/aggregate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../dataModel/aggregate')>();
+  const stubBuildSeries = (q: { groups: { modelId: string; romram: string }[] }) =>
+    q.groups.map((g) => ({
+      key: `${g.modelId}__${g.romram.replace(/\s+/g, '')}`,
+      isOwn: true,
+      brand: 'HUAWEI',
+      label: `${g.modelId} ${g.romram}`,
+      skuIds: ['sku'],
+      color: '#c7000b',
+      points: [
+        { bucketId: '202641', xLabel: '10-07', anchorDate: '2026-10-07', rrp: 1100, price: 900, missing: false, offer: null, url: '', shopName: null },
+        { bucketId: '202642', xLabel: '10-14', anchorDate: '2026-10-14', rrp: 1100, price: 1000, missing: false, offer: null, url: '', shopName: null },
+      ],
+      platform: null,
+      channelBadge: null,
+    }));
+  return { ...actual, buildSeries: stubBuildSeries };
+});
+
+vi.mock('../../../state/FiltersContext', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../state/FiltersContext')>();
+  const actions = new Proxy({}, { get: () => harness.noop });
+  return {
+    ...actual,
+    useFilters: () => ({ state: { ...actual.defaultFilters, mains: harness.mains as MainProduct[] }, actions }),
+  };
+});
+
+vi.mock('../Chart', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../Chart')>();
+  return {
+    ...real,
+    tipTopBandHeightOf: (rows: number) => 44 + 18 * Math.max(1, rows),
+    default: (p: Record<string, unknown>) => {
+      harness.chartProps.push(p);
+      return null;
+    },
+  };
+});
+
+// 工具行换成捕获桩：暴露一个按钮直接调 onYLimit，绕开齿轮弹层
+vi.mock('../ChartToolbar', () => ({
+  __esModule: true,
+  default: (p: Record<string, unknown>) => {
+    harness.toolbarProps.push(p);
+    if (!p.onYLimit) return null;
+    return (
+      <button type="button" data-testid="stub-set-max" onClick={() => (p.onYLimit as (k: 'max', v: number) => void)('max', Number((window as unknown as { __max?: string }).__max ?? 1500))}>
+        set max
+      </button>
+    );
+  },
+}));
+
+const panelCard = (id: string, modelId: string): MainProduct => ({
+  id,
+  main: { modelId, romram: '12GB+256GB', skuIds: ['sku'], platform: null },
+  compares: [],
+});
+
+/** 带 Y 轴范围编辑器的那条工具行（分图态另有一条只放「轴同步」的簇行） */
+const mainToolbar = (): Record<string, unknown> => {
+  for (let i = harness.toolbarProps.length - 1; i >= 0; i--) if (harness.toolbarProps[i].onYLimit) return harness.toolbarProps[i];
+  throw new Error('no main toolbar');
+};
+
+const lastScaleOf = (panelId: string): { min: number; max: number } | null => {
+  for (let i = harness.chartProps.length - 1; i >= 0; i--) {
+    const p = harness.chartProps[i];
+    if (typeof p.windowKey === 'string' && p.windowKey.endsWith(`:${panelId}`) && p.yScale) return p.yScale as { min: number; max: number };
+  }
+  return null;
+};
+
+describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    harness.chartProps = [];
+    harness.toolbarProps = [];
+    harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B')];
+  });
+
+  it('编辑器默认作用于第一张面板：改上限只影响它的轴，另一张不变；限位按面板记在会话态里', () => {
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    const tb = mainToolbar();
+    expect(tb.yLimitScopeLabel).toBe('HUA-A'); // 当前面板 = 第一张
+    const before1 = lastScaleOf('c1')!;
+    const before2 = lastScaleOf('c2')!;
+    fireEvent.click(screen.getByTestId('stub-set-max'));
+    const after1 = lastScaleOf('c1')!;
+    const after2 = lastScaleOf('c2')!;
+    expect(after1.max).toBe(1500);
+    expect(after1.max).toBeGreaterThan(before1.max);
+    // 另一张不被裁到 1500：它只按一排等高的规则上下补整格（范围只会变大、不会变成别人的限位）
+    expect(after2.max).toBeGreaterThanOrEqual(before2.max);
+    expect(after2.max).not.toBe(1500);
+    const stored = JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.yLimitByPanel') ?? '{}');
+    expect(stored.c1.max).toBe(1500);
+    expect(stored.c2).toBeUndefined();
+  });
+
+  it('鼠标移到第二张面板后，编辑器作用于第二张（标题跟着换）', () => {
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.mouseOver(screen.getByTestId('panel-hide-c2'));
+    const tb = mainToolbar();
+    expect(tb.yLimitScopeLabel).toBe('HUA-B');
+    const before1 = lastScaleOf('c1')!.max;
+    fireEvent.click(screen.getByTestId('stub-set-max'));
+    expect(lastScaleOf('c2')!.max).toBe(1500);
+    expect(lastScaleOf('c1')!.max).not.toBe(1500);
+    expect(lastScaleOf('c1')!.max).toBeGreaterThanOrEqual(before1);
+  });
+});

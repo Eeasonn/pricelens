@@ -108,6 +108,8 @@ export interface ChartToolbarProps {
   onYLimit?: (kind: 'min' | 'max', v: number | null) => void;
   /** 当前生效共享轴（合并图 yCfg 或分图 splitYCfg）：自动值与刻度缩写来源；空 = 不渲染 */
   yRangeScale?: { min: number; max: number; interval: number } | null;
+  /** Y 轴范围编辑器作用的对象（第六轮待办②）：分图逐面板 Y 时 = 当前面板主品名，弹层标题写「Y 轴范围 · <主品名>」 */
+  yLimitScopeLabel?: string;
   /** 行尾次级入口插槽（第一百八十九轮定版）：多平台对比入口/返回钮——分隔线 +
       轻量文字钮，与大促/权益显示设置同排但不混入 ⋯ 菜单，保证可发现性 */
   compareEntry?: ReactNode;
@@ -393,7 +395,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
               {props.onYLimit != null && props.yRangeScale != null && (
                 <>
                   {props.priceTypesAfter != null && <div style={{ borderTop: `1px solid ${color.hairline}`, margin: '10px 0' }} />}
-                  <div style={{ fontSize: 12, color: color.mute, marginBottom: 8 }}>Y 轴范围</div>
+                  <div style={{ fontSize: 12, color: color.mute, marginBottom: 8 }}>Y 轴范围{props.yLimitScopeLabel ? ` · ${props.yLimitScopeLabel}` : ''}</div>
                   <YLimitInputs scale={props.yRangeScale} limit={props.yLimit ?? { min: null, max: null }} onLimit={props.onYLimit} />
                 </>
               )}

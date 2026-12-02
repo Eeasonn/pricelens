@@ -397,6 +397,24 @@ class Store:
                 w.writeheader()
             w.writerow(entry)
 
+    def ignore_issues(self, issue_ids, note='', operator='system'):
+        """批量忽略（2026-12-02 第六轮待办④）：一次算完全部问题，再逐条记日志——
+        此前管理台逐条调 resolve_issue，每条都要把全表异常重算一遍（千条级批量要跑很久）。不改价格数据，不触发打包。"""
+        with self.lock:
+            by_id = {i['id']: i for i in self.clean_issues()}
+            now = datetime.now().isoformat(timespec='seconds')
+            ignored, missing = 0, []
+            for iid in issue_ids:
+                issue = by_id.get(iid)
+                if issue is None:
+                    missing.append(iid)
+                    continue
+                self._append_log({'时间': now, '操作者': operator, '问题ID': iid, '类型': issue['kindLabel'], '动作': '忽略',
+                                  '行ID': issue['rowIds'][0] if issue['rowIds'] else '', '改动': '', '备注': note or ''})
+                ignored += 1
+            self._clean_cache = None
+            return {'ok': True, 'ignored': ignored, 'missing': missing}
+
     def resolve_issue(self, issue_id, action, row_id, changes=None, note='', operator='system'):
         with self.lock:
             issue = next((i for i in self.clean_issues() if i['id'] == issue_id), None)

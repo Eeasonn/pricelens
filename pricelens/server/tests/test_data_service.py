@@ -627,6 +627,18 @@ class CleanCheckTest(TempDataTest):
         with self.assertRaises(ValueError):
             self.store.resolve_issue(gap['id'], 'delete', 'P0000001')
 
+    def test_batch_ignore_once(self):
+        # 批量忽略（第六轮待办④）：一次算完、逐条记日志；不认识的 ID 回报 missing；备注必填由接口层校验
+        issues = self.store.clean_issues()
+        ids = [i['id'] for i in issues][:3]
+        out = self.store.ignore_issues(ids + ['deadbeef'], note='批量验证', operator='dickson')
+        self.assertEqual((out['ok'], out['ignored'], out['missing']), (True, 3, ['deadbeef']))
+        remaining = {i['id'] for i in self.store.clean_issues()}
+        for iid in ids:
+            self.assertNotIn(iid, remaining)
+        self.assertEqual(len(self.store.clean_log()), 3)
+        self.assertEqual({e['备注'] for e in self.store.clean_log()}, {'批量验证'})
+
 
 # ---------------- 服务器：账号 / 401 / 接口 ----------------
 
@@ -754,6 +766,16 @@ class ServerTest(unittest.TestCase):
         status, _, _ = self.req('POST', '/api/auth/login', {'username': 'admin', 'password': '123'},
                                 headers={'Sec-Fetch-Site': 'cross-site'})
         self.assertEqual(status, 403)
+
+    def test_batch_ignore_endpoint(self):
+        # 接口层：备注必填 → 400；不认识的 ID 原样回报 missing；没有会话 → 401（真正批量忽略的语义在 CleanCheckTest.test_batch_ignore_once）
+        cookie = self.login('admin')
+        status, body, _ = self.req('POST', '/api/clean-check/batch-ignore', {'ids': ['nope'], 'note': ''}, cookie=cookie)
+        self.assertEqual((status, body['error']), (400, '忽略必须写备注'))
+        status, body, _ = self.req('POST', '/api/clean-check/batch-ignore', {'ids': ['nope', ''], 'note': '批量接口验证'}, cookie=cookie)
+        self.assertEqual((status, body['ignored'], body['missing']), (200, 0, ['nope']))
+        status, _, _ = self.req('POST', '/api/clean-check/batch-ignore', {'ids': ['nope'], 'note': 'x'})
+        self.assertEqual(status, 401)
 
     def test_viewer_can_read_but_not_write(self):
         import auth as A
