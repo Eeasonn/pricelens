@@ -384,7 +384,7 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B')];
   });
 
-  it('两种模式槽位同序：显示 →（品牌：展示）→ 齿轮 + 阶梯平滑 ‖ 右簇（靠右）显示全部 → 翻页 → 图例 → ⋮；「轴同步」不在工具行，停在时间轨一侧', async () => {
+  it('两种模式槽位同序：齿轮 → 显示 →（品牌：展示）→ 阶梯平滑 ‖ 右簇（靠右）显示全部 → 翻页 → 图例 → ⋮；「轴同步」停在时间轨一侧；纠错模式已删除', async () => {
     // 每次调用时取当前工具行（两个视图先后各渲染一次）
     const before = (a: Element, b: Element): void => {
       const all = Array.from(screen.getByTestId('chart-tool-row').querySelectorAll('*'));
@@ -401,9 +401,13 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     const pg = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     await waitFor(() => expect(screen.getByTestId('chart-tool-row')).toBeTruthy());
     const pgRow = within(screen.getByTestId('chart-tool-row'));
-    before(screen.getByTestId('chart-display-basis'), screen.getByRole('button', { name: '图表显示设置' }));
-    before(screen.getByRole('button', { name: '图表显示设置' }), pgRow.getByText('平滑', { exact: true }));
+    before(screen.getByRole('button', { name: '图表显示设置' }), screen.getByTestId('chart-display-basis'));
+    before(screen.getByTestId('chart-display-basis'), pgRow.getByText('平滑', { exact: true }));
     expect(pgRow.queryByText('趋势', { exact: true })).toBeNull(); // 「展示」是品牌形态自己的控件
+    // 纠错模式已删除（2026-12-02 第十轮 Eason）
+    expect(screen.queryByTestId('fix-mode-rail')).toBeNull();
+    expect(screen.queryByTestId('fix-mode-enter')).toBeNull();
+    expect(screen.queryByTestId('fix-mode-bar')).toBeNull();
     // 右簇（靠右）：翻页 → 图例 → ⋮（没有「显示全部」时翻页是右簇第一项；2026-12-02 Eason「这个居右，放在图例左边」）
     expect(rightTags()).toEqual(['slot-previous', 'legend-tools', '更多显示选项']);
     // 「轴同步」不在工具行（2026-12-02 Eason「轴同步还是放在轴旁边比较合理」）：分图没有共享轴列 →
@@ -441,9 +445,11 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
     const row = within(screen.getByTestId('chart-tool-row'));
+    before(screen.getByRole('button', { name: '图表显示设置' }), screen.getByTestId('chart-display-basis'));
     before(screen.getByTestId('chart-display-basis'), row.getByText('趋势', { exact: true }));
-    before(row.getByText('趋势', { exact: true }), screen.getByRole('button', { name: '图表显示设置' }));
-    before(screen.getByRole('button', { name: '图表显示设置' }), row.getByText('平滑', { exact: true }));
+    before(row.getByText('趋势', { exact: true }), row.getByText('平滑', { exact: true }));
+    expect(screen.queryByTestId('fix-mode-rail')).toBeNull();
+    expect(screen.queryByTestId('fix-mode-enter')).toBeNull();
     expect(rightTags()).toEqual(['slot-previous', 'legend-tools', '更多显示选项']);
     // 隐藏一列 → 「显示全部」是右簇第一项：翻页之前、图例之前
     fireEvent.click(screen.getByTestId('column-hide-brand|HUAWEI'));

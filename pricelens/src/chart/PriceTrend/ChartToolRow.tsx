@@ -2,10 +2,12 @@
 // 主图工具行（2026-12-02 Eason：「现在不同显示模式下这一栏的功能完全不一样，位置也
 // 不一样；这是不合理的」）：产品组（合并图 / 分图）与品牌分列两种显示模式共用同一条
 // 工具行的同一套槽位，从左到右——
-//   显示 → 形态控件（品牌：展示 趋势｜摆位、时点、按最近有价显示）→ 设置（齿轮 + 阶梯｜平滑）
+//   齿轮 → 显示 → 形态控件（品牌：展示 趋势｜摆位、时点、按最近有价显示）→ 折线样式（阶梯｜平滑）
 //   ‖ 右簇（靠右）：显示全部 → 翻页 → 图例 → ⋮
+// 2026-12-02 第十轮（Eason）：「设置齿轮放到显示的左侧去放置」——齿轮固定在工具行最左，
+// 所有显示模式下横坐标完全一致。
 // 右簇里的顺序固定：翻页紧挨着图例左边（2026-12-02 Eason：「这个居右，放在图例左边」）。
-// 槽位没内容就不占位（合并图没有翻页），其余槽位的相对顺序与间距在两种模式下完全一致。
+// 槽位没内容就不占位（合并图没有翻页、摆位没有折线样式），其余槽位的相对顺序与间距在两种模式下完全一致。
 // 「轴同步」不在工具行（2026-12-02 Eason：「轴同步还是放在轴旁边比较合理」）→ AxisSyncDock。
 // 本组件只管排布，槽位内容由调用方给。
 // ============================================================
@@ -13,11 +15,13 @@ import type { ReactNode } from 'react';
 import { space } from '../../theme/tokens';
 
 export default function ChartToolRow(props: {
+  /** ChartToolbar mode="gear"：设置齿轮，固定在「显示」左侧 */
+  gear?: ReactNode;
   /** 「显示 产品组｜品牌｜合并」（DisplayBasisSwitch） */
   display: ReactNode;
   /** 当前形态自己的控件（品牌：展示 趋势｜摆位） */
   form?: ReactNode;
-  /** ChartToolbar mode="cluster"：齿轮 + 阶梯｜平滑 */
+  /** ChartToolbar mode="lineShape"：阶梯｜平滑 */
   settings?: ReactNode;
   /** 「显示全部（N 已隐藏）」：有隐藏的图时才传（右簇第一位） */
   showAll?: ReactNode;
@@ -43,6 +47,11 @@ export default function ChartToolRow(props: {
         padding: '0 6px',
       }}
     >
+      {props.gear != null && (
+        <div data-testid="chart-tool-gear" style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+          {props.gear}
+        </div>
+      )}
       {props.display}
       {props.form}
       {props.settings != null && (

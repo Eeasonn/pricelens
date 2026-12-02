@@ -226,8 +226,9 @@ describe('⋯ 菜单分组（2026-12-01 C1-2/3）：「量」与多平台对比�
     expect(layer.querySelector('label')!.textContent).toBe('量'); // 常用项在组首位
     expect(layer.textContent!.indexOf('大促档期')).toBeLessThan(layer.textContent!.indexOf('缺周沿用'));
     expect(screen.getByRole('group', { name: '视图' }).textContent).toContain('多平台对比 →');
-    // 每项都有图标列（svg）
-    expect(layer.querySelectorAll('.lpl-more-item svg').length).toBeGreaterThanOrEqual(4);
+    // 第十轮精简：去掉装饰图标、定宽 224（不再为每项塞 svg 图标列）
+    expect(screen.getByTestId('chart-more-menu').style.width).toBe('224px');
+    expect(layer.querySelectorAll('.lpl-more-item svg').length).toBe(0);
     fireEvent.click(screen.getByText('量'));
     expect(onVolumeOn).toHaveBeenCalledWith(true);
     fireEvent.click(screen.getByText('大促档期'));

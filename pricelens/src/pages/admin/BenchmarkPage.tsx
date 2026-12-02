@@ -10,8 +10,9 @@
 //     按国家 × 产业分）。
 // 保存：一次性写对标表——被改主品的旧行删除 + 新行新增（对标次序 1..n），走
 //     writeRows('/api/tables/对标表/rows') → refreshPack。canEdit=false 全部只读。
-// 口径：主品候选 = 产品树「是否我司 = 是」品牌下该国有价的型号（起售价最低配置为主配置）；
-//     竞品候选 = 该国有价的全部产品。对标表国家列写国家编码，显示翻中文名。
+// 口径：主品候选 = 产品树「是否我司 = 是」品牌下该国有价的全部「型号 × 规格」（每个规格独立配置、
+//     独立保存，按 国家 + 主品牌 + 主型号 + 主配置1–2 读写）；竞品候选 = 该国有价的全部产品规格
+//     （看板配置 chip / 四列配置列 / 已配竞品行内规格下拉均可切换或选择具体规格）。对标表国家列写国家编码，显示翻中文名。
 // 决策见 .impeccable/surfaces/admin-benchmark-promo.md。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -27,9 +28,9 @@ import { productDisplayName } from '../../dataModel/displayName';
 import type { Industry } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
 import { setLeaveGuard } from '../../state/PageContext';
-import { color, formatPrice, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
-import { buildProductTree, brandOfModel, configTextOf, modelNameOf, ownBrand } from '../../components/ProductCascader/tree';
+import { buildProductTree, brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand } from '../../components/ProductCascader/tree';
 import RegionCountrySelect from '../../components/FilterBar/RegionCountrySelect';
 import TierBoardView from '../../components/ProductPicker/TierBoardView';
 import ProductCascade, { cascadeFrameOf } from '../../components/ProductPicker/ProductCascade';
@@ -214,15 +215,19 @@ const INDUSTRIES: [Industry, string][] = [
 ];
 
 interface MainUnit {
+  /** 唯一键 = 型号 × 规格（selKey：`modelId|norm(romram)`） */
+  unitKey: string;
   modelId: string;
   brand: string;
   series: string;
   model: string;
   /** 显示名 = 传播名 ‖ 型号（第六轮⑥；model 仍是表键，匹配 / 写表不变） */
   display: string;
+  /** 规格文案（configTextOf(sel.romram)，无规格产业如音频为 ''） */
+  config: string;
   sel: ProductSelection;
   usd: number | null;
-  /** 主配置组（主配置1 / 主配置2 原值，保存时写回同一组） */
+  /** 主配置组（主配置1 / 主配置2 原值，保存时写回同一规格） */
   group: { cat1: string; cat2: string };
   baseComps: BenchComp[];
 }
@@ -252,7 +257,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [baseRows, setBaseRows] = useState<TableRow[]>([]);
-  /** 未保存的改动：modelId → 新竞品列表（与 base 不同的主品） */
+  /** 未保存的改动：unitKey（modelId|norm(romram)）→ 新竞品列表（与 base 不同的主品规格） */
   const [edits, setEdits] = useState<Map<string, BenchComp[]>>(new Map());
   const [currentKey, setCurrentKey] = useState<string | null>(null);
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
@@ -317,62 +322,74 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
     setColBrands([]);
   };
 
-  /** 我司主品候选：该国有价的我司型号（按系列分组，型号 = 起售价最低配置） */
+  /** 各竞品型号在该国该产业的可选规格列表（按容量序，供「已配竞品」行内直接切换规格） */
+  const compConfigsByModel = useMemo(() => {
+    const map = new Map<string, GroupPriceEntry[]>();
+    for (const entry of byGroup.values()) {
+      const arr = map.get(entry.sel.modelId);
+      if (arr) arr.push(entry);
+      else map.set(entry.sel.modelId, [entry]);
+    }
+    for (const arr of map.values()) arr.sort((a, b) => compareRomram(a.sel.romram, b.sel.romram));
+    return map;
+  }, [byGroup]);
+
+  /** 我司主品候选（按规格粒度）：该国有价的我司全部「型号 × 规格」（按系列分组，同型号各规格相邻排） */
   const unitsBySeries = useMemo(() => {
-    const byModel = new Map<string, { series: string; model: string; display: string; entries: GroupPriceEntry[] }>();
+    const seriesMap = new Map<string, MainUnit[]>();
+    const modelMaxUsd = new Map<string, number>();
     for (const entry of byGroup.values()) {
       const brand = brandOfModel(entry.sel.modelId);
       if (brand !== ob) continue;
-      const p = idx.byRomram.get(`${entry.sel.modelId}|${norm(entry.sel.romram)}`);
       const modelId = entry.sel.modelId;
-      const hit = byModel.get(modelId);
-      if (hit) {
-        hit.entries.push(entry);
-        continue;
-      }
-      byModel.set(modelId, {
-        series: p?.series ?? '',
-        model: p?.model_name ?? modelNameOf(modelId),
-        display: p ? productDisplayName(p) : modelNameOf(modelId),
-        entries: [entry],
-      });
-    }
-    const seriesMap = new Map<string, MainUnit[]>();
-    for (const [modelId, info] of byModel) {
-      const priced = [...info.entries].sort((a, b) => (a.price.usd ?? 1e15) - (b.price.usd ?? 1e15));
-      const start = priced[0];
-      if (!start) continue;
-      const groups = mainGroupsOf(baseRows, cc, ob, info.model);
-      const primary = groups[0];
-      // 主配置组：优先用表里已有组的 配置1–2；新主品回落到起售价配置的产品属性
-      // （服务器校验「配置1 + 配置2 在主表有价格行」，空配置写不进去）
-      const startP = idx.byRomram.get(`${modelId}|${norm(start.sel.romram)}`);
-      const group = primary ? { cat1: primary.cat1, cat2: primary.cat2 } : { cat1: startP?.cat1 ?? '', cat2: startP?.cat2 ?? '' };
+      const p = idx.byRomram.get(`${modelId}|${norm(entry.sel.romram)}`);
+      const series = p?.series ?? '';
+      const model = p?.model_name ?? modelNameOf(modelId);
+      const display = p ? productDisplayName(p) : modelNameOf(modelId);
+      const cat1 = (p?.cat1 ?? '').trim();
+      const cat2 = (p?.cat2 ?? '').trim();
+      const unitKey = selKey(entry.sel);
+      const rows = mainRowsOf(baseRows, cc, ob, model, cat1, cat2)
+        .sort((a, b) => (Number(a['对标次序']) || 0) - (Number(b['对标次序']) || 0));
       const unit: MainUnit = {
+        unitKey,
         modelId,
         brand: ob,
-        series: info.series,
-        model: info.model,
-        display: info.display,
-        sel: { ...start.sel, skuIds: [...start.sel.skuIds] },
-        usd: start.price.usd,
-        group,
-        baseComps: primary ? primary.rows.map((r) => compOfRow(r, idx, byGroup)) : [],
+        series,
+        model,
+        display,
+        config: configTextOf(entry.sel.romram),
+        sel: { ...entry.sel, skuIds: [...entry.sel.skuIds] },
+        usd: entry.price.usd,
+        group: { cat1, cat2 },
+        baseComps: rows.map((r) => compOfRow(r, idx, byGroup)),
       };
-      const arr = seriesMap.get(unit.series);
+      if (entry.price.usd != null) {
+        modelMaxUsd.set(modelId, Math.max(modelMaxUsd.get(modelId) ?? -1, entry.price.usd));
+      }
+      const arr = seriesMap.get(series);
       if (arr) arr.push(unit);
-      else seriesMap.set(unit.series, [unit]);
+      else seriesMap.set(series, [unit]);
     }
-    for (const arr of seriesMap.values()) arr.sort((a, b) => (b.usd ?? -1) - (a.usd ?? -1) || a.model.localeCompare(b.model, 'en', { numeric: true }));
+    for (const arr of seriesMap.values()) {
+      arr.sort((a, b) => {
+        const ma = modelMaxUsd.get(a.modelId) ?? -1;
+        const mb = modelMaxUsd.get(b.modelId) ?? -1;
+        if (mb !== ma) return mb - ma;
+        const mc = a.model.localeCompare(b.model, 'en', { numeric: true });
+        if (mc !== 0) return mc;
+        return compareRomram(a.sel.romram, b.sel.romram);
+      });
+    }
     const seriesKeys = [...seriesMap.keys()].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
     return { seriesKeys, seriesMap };
   }, [byGroup, baseRows, cc, ob, idx]);
 
   const unitOf = useCallback(
-    (modelId: string | null | undefined): MainUnit | null => {
-      if (!modelId) return null;
+    (unitKey: string | null | undefined): MainUnit | null => {
+      if (!unitKey) return null;
       for (const arr of unitsBySeries.seriesMap.values()) {
-        const hit = arr.find((u) => u.modelId === modelId);
+        const hit = arr.find((u) => u.unitKey === unitKey);
         if (hit) return hit;
       }
       return null;
@@ -380,11 +397,11 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
     [unitsBySeries],
   );
 
-  // 当前主品默认第一个
+  // 当前主品规格默认第一个
   useEffect(() => {
     if (currentKey && unitOf(currentKey)) return;
     const first = unitsBySeries.seriesKeys[0] ? unitsBySeries.seriesMap.get(unitsBySeries.seriesKeys[0])?.[0] : null;
-    setCurrentKey(first?.modelId ?? null);
+    setCurrentKey(first?.unitKey ?? null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unitsBySeries]);
 
@@ -397,8 +414,14 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
   }, [fullTree, ob]);
 
   const current = unitOf(currentKey);
-  /** 当前主品的竞品（未保存改动优先） */
-  const currentComps: BenchComp[] = current ? edits.get(current.modelId) ?? current.baseComps : [];
+  /** 同型号的全部可选规格（用于右侧标题栏一键切换主品规格） */
+  const currentSiblings = useMemo(() => {
+    if (!current) return [];
+    const list = unitsBySeries.seriesMap.get(current.series) ?? [];
+    return list.filter((u) => u.modelId === current.modelId);
+  }, [current, unitsBySeries]);
+  /** 当前主品规格的竞品（未保存改动优先） */
+  const currentComps: BenchComp[] = current ? edits.get(current.unitKey) ?? current.baseComps : [];
   const draft: Draft = useMemo(() => {
     if (!current) return { main: null, comps: [], src: {} };
     const comps = currentComps.map((c) => compToSel(c, idx)).filter((s): s is ProductSelection => s != null);
@@ -406,18 +429,27 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current, currentComps, idx]);
 
-  const compCountOf = (u: MainUnit): number => (edits.get(u.modelId) ?? u.baseComps).length;
+  const compCountOf = (u: MainUnit): number => (edits.get(u.unitKey) ?? u.baseComps).length;
 
-  // ---- 当前主品编辑 ----
-  const setComps = (modelId: string, comps: BenchComp[]): void => {
-    const u = unitOf(modelId);
+  // ---- 当前主品规格编辑 ----
+  const setComps = (unitKey: string, comps: BenchComp[]): void => {
+    const u = unitOf(unitKey);
     if (!u) return;
     setEdits((m) => {
       const n = new Map(m);
       const sameAsBase = comps.length === u.baseComps.length && comps.every((c, i) => compKeyOf(c) === compKeyOf(u.baseComps[i]));
-      if (sameAsBase) n.delete(modelId);
-      else n.set(modelId, comps);
+      if (sameAsBase) n.delete(unitKey);
+      else n.set(unitKey, comps);
       return n;
+    });
+  };
+  const dedupComps = (list: BenchComp[]): BenchComp[] => {
+    const seen = new Set<string>();
+    return list.filter((c) => {
+      const k = compKeyOf(c);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
     });
   };
   const toggleCompSel = (sel: ProductSelection): void => {
@@ -425,17 +457,43 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
     const comp = selToComp(sel, idx, byGroup);
     const key = compKeyOf(comp);
     const next = currentComps.some((c) => compKeyOf(c) === key) ? currentComps.filter((c) => compKeyOf(c) !== key) : [...currentComps, comp];
-    setComps(current.modelId, next);
+    setComps(current.unitKey, next);
+  };
+  const pickMain = (sel: ProductSelection): void => {
+    if (brandOfModel(sel.modelId) !== ob) return; // 主品只在我司品牌里选
+    const exact = unitOf(selKey(sel));
+    if (exact) {
+      if (current?.unitKey !== exact.unitKey) setCurrentKey(exact.unitKey);
+      return;
+    }
+    const fallback = [...unitsBySeries.seriesMap.values()].flatMap((x) => x).find((x) => x.modelId === sel.modelId);
+    if (fallback && current?.unitKey !== fallback.unitKey) setCurrentKey(fallback.unitKey);
   };
   const swapCompSel = (from: ProductSelection, to: ProductSelection): void => {
     if (!current) return;
     const fromKey = selKey(from);
+    // 点主品列的配置 chip → 切换到该型号的对应主品规格
+    if (selKey(current.sel) === fromKey) {
+      pickMain(to);
+      return;
+    }
+    const nextComp = selToComp(to, idx, byGroup);
     setComps(
-      current.modelId,
-      currentComps.map((c) => {
-        const sel = compToSel(c, idx);
-        return sel && selKey(sel) === fromKey ? selToComp(to, idx, byGroup) : c;
-      }),
+      current.unitKey,
+      dedupComps(
+        currentComps.map((c) => {
+          const sel = compToSel(c, idx);
+          return sel && selKey(sel) === fromKey ? nextComp : c;
+        }),
+      ),
+    );
+  };
+  const swapCompAt = (i: number, toEntry: GroupPriceEntry): void => {
+    if (!current) return;
+    const nextComp = selToComp(toEntry.sel, idx, byGroup);
+    setComps(
+      current.unitKey,
+      dedupComps(currentComps.map((c, k) => (k === i ? nextComp : c))),
     );
   };
   const moveComp = (i: number, dir: -1 | 1): void => {
@@ -444,23 +502,17 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
     if (j < 0 || j >= currentComps.length) return;
     const next = [...currentComps];
     [next[i], next[j]] = [next[j], next[i]];
-    setComps(current.modelId, next);
+    setComps(current.unitKey, next);
   };
   const removeCompAt = (i: number): void => {
     if (!current) return;
-    setComps(current.modelId, currentComps.filter((_, k) => k !== i));
-  };
-  const pickMain = (sel: ProductSelection): void => {
-    if (brandOfModel(sel.modelId) !== ob) return; // 主品只在我司品牌里选
-    if (current && selKey(current.sel) === selKey(sel)) return;
-    const u = [...unitsBySeries.seriesMap.values()].flatMap((x) => x).find((x) => x.modelId === sel.modelId);
-    if (u) setCurrentKey(u.modelId);
+    setComps(current.unitKey, currentComps.filter((_, k) => k !== i));
   };
 
   // ---- 批量 ----
   const batchTargets = useMemo(() => {
     if (checked.size) return [...checked].filter((k) => !!unitOf(k));
-    return current ? [current.modelId] : [];
+    return current ? [current.unitKey] : [];
   }, [checked, current, unitOf]);
 
   const applyToTargets = (fn: (u: MainUnit) => BenchComp[]): void => {
@@ -480,20 +532,20 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
   const applyCurrentComps = (): void => {
     if (!current) return;
     applyToTargets(() => currentComps.map((c) => ({ ...c })));
-    message.success(`已把当前主品的竞品套用到 ${batchTargets.filter((k) => k !== current.modelId).length} 个所选主品`);
+    message.success(`已把当前主品的竞品套用到 ${batchTargets.filter((k) => k !== current.unitKey).length} 个所选主品规格`);
   };
   const applyPriceMatches = (): void => {
     applyToTargets((u) => priceMatches(u.sel, 15, { industry, countryCode: cc, byGroup }).map((c) => selToComp(c.sel, idx, byGroup)));
-    message.success(`已按价格相近（容差 15%）给 ${batchTargets.length} 个主品配竞品`);
+    message.success(`已按价格相近（容差 15%）给 ${batchTargets.length} 个主品规格配竞品`);
   };
   const applyTierMatches = (): void => {
     applyToTargets((u) => tierNearestMatches(u.sel, byGroup).map((sel) => selToComp(sel, idx, byGroup)));
-    message.success(`已按档位给 ${batchTargets.length} 个主品配竞品（同档位其他品牌价格最近的各 1 款）`);
+    message.success(`已按档位给 ${batchTargets.length} 个主品规格配竞品（同档位其他品牌价格最近的各 1 款）`);
   };
   const templates = useMemo(() => readBenchTemplates()[benchTplScopeKey(cc, industry)] ?? [], [cc, industry, edits]);
   const applyTemplate = (t: BenchTemplate): void => {
     applyToTargets(() => t.comps.map((c) => compOfRow({ 竞品品牌: c.brand, 竞品型号: c.model, 竞品配置1: c.cat1, 竞品配置2: c.cat2 }, idx, byGroup)));
-    message.success(`已套用模板「${t.name}」到 ${batchTargets.length} 个主品`);
+    message.success(`已套用模板「${t.name}」到 ${batchTargets.length} 个主品规格`);
   };
   const saveTemplate = (name: string): void => {
     if (!current) return;
@@ -515,8 +567,8 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
     setSaveError(null);
     const upserts: TableRow[] = [];
     const deletes: string[] = [];
-    for (const [modelId, comps] of edits) {
-      const u = unitOf(modelId);
+    for (const [unitKey, comps] of edits) {
+      const u = unitOf(unitKey);
       if (!u) continue;
       for (const r of mainRowsOf(baseRows, cc, u.brand, u.model, u.group.cat1, u.group.cat2)) {
         const id = r['行ID'] ?? '';
@@ -525,9 +577,9 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
       upserts.push(...compsToRows(cc, u.brand, u.model, u.group.cat1, u.group.cat2, comps));
     }
     try {
-      await writeRows('对标表', upserts, deletes, `管理台-对标表（${edits.size} 个主品）`);
+      await writeRows('对标表', upserts, deletes, `管理台-对标表（${edits.size} 个主品规格）`);
       await refreshPack();
-      message.success(`已保存 ${edits.size} 个主品的竞品配置；价格走势「按产品」的竞品已刷新`);
+      message.success(`已保存 ${edits.size} 个主品规格的竞品配置；价格走势「按产品」的竞品已刷新`);
       setEdits(new Map());
       await load();
     } catch (e) {
@@ -602,10 +654,10 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
               size="small"
               aria-label="搜索型号"
               prefix={<span style={{ color: color.mute }}>搜索</span>}
-              placeholder="型号"
+              placeholder="型号 / 规格"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              style={{ width: 160 }}
+              style={{ width: 168 }}
             />
             <Segmented size="small" aria-label="筛选方式" value={mode} onChange={(v) => setMode(v as 'tier' | 'product')} options={[{ label: '按档位', value: 'tier' }, { label: '按产品', value: 'product' }]} />
           </Space>
@@ -618,7 +670,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
             style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.md}px`, marginBottom: space.md, background: selectSoft, borderLeft: `2px solid ${color.link}`, borderRadius: radius.control, fontSize: adminFont.body, color: selectSoftInk }}
           >
             <span className="tnum" style={{ flex: 1 }}>
-              <span className="tnum">{edits.size}</span> 个主品的竞品配置未保存
+              <span className="tnum">{edits.size}</span> 个主品规格的竞品配置未保存
             </span>
             <Button size="small" onClick={discard} disabled={saving}>
               放弃
@@ -631,8 +683,8 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
         {saveError && <Alert type="error" showIcon message={`保存失败：${saveError}`} style={{ marginBottom: space.md }} />}
         {loadError && <Alert type="error" showIcon message={`对标表读取失败：${loadError}`} style={{ marginBottom: space.md }} />}
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(300px, 360px) 1fr', gap: space.base, alignItems: 'start' }}>
-          {/* 左：我司主品列表 */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 380px) 1fr', gap: space.base, alignItems: 'start' }}>
+          {/* 左：我司主品列表（按规格粒度） */}
           <section aria-label="我司主品列表" data-testid="bench-main-list" style={{ minWidth: 0 }}>
             {loading ? (
               <p style={{ fontSize: adminFont.body, color: color.mute }}>正在读取对标表…</p>
@@ -644,16 +696,18 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                   <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>{series || '（未分系列）'}</div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                     {units.map((u) => {
-                      const on = u.modelId === currentKey;
+                      const on = u.unitKey === currentKey;
                       const n = compCountOf(u);
-                      const dirty = edits.has(u.modelId);
+                      const dirty = edits.has(u.unitKey);
+                      const fullLabel = u.config ? `${u.display} ${u.config}` : u.display;
                       return (
                         <div
-                          key={u.modelId}
+                          key={u.unitKey}
                           data-testid="bench-main-row"
+                          data-unit-key={u.unitKey}
                           data-model-id={u.modelId}
                           aria-current={on || undefined}
-                          onClick={() => setCurrentKey(u.modelId)}
+                          onClick={() => setCurrentKey(u.unitKey)}
                           style={{
                             display: 'flex',
                             alignItems: 'center',
@@ -670,24 +724,33 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                         >
                           {canEdit && (
                             <Checkbox
-                              checked={checked.has(u.modelId)}
-                              aria-label={`选择主品 ${u.display}`}
+                              checked={checked.has(u.unitKey)}
+                              aria-label={`选择主品 ${fullLabel}`}
                               onClick={(e) => e.stopPropagation()}
                               onChange={(e) =>
                                 setChecked((s) => {
                                   const next = new Set(s);
-                                  if (e.target.checked) next.add(u.modelId);
-                                  else next.delete(u.modelId);
+                                  if (e.target.checked) next.add(u.unitKey);
+                                  else next.delete(u.unitKey);
                                   return next;
                                 })
                               }
                               style={{ flexShrink: 0, marginRight: 0 }}
                             />
                           )}
-                          {/* 第六轮⑥：显示名 = 传播名 ‖ 型号（title 保留表键） */}
-                          <span title={u.model} style={{ fontSize: adminFont.body, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}>
+                          {/* 第六轮⑥：显示名 = 传播名 ‖ 型号（title 保留表键）；同型号多规格逐行带规格标签 */}
+                          <span title={u.config ? `${u.model} · ${u.config}` : u.model} style={{ fontSize: adminFont.body, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}>
                             {u.display}
                           </span>
+                          {u.config && (
+                            <span
+                              data-testid="bench-main-config"
+                              className="tnum"
+                              style={{ flexShrink: 0, fontSize: adminFont.note, color: on ? selectSoftInk : color.mute, whiteSpace: 'nowrap' }}
+                            >
+                              {u.config}
+                            </span>
+                          )}
                           {dirty && (
                             <span style={{ flexShrink: 0, fontSize: adminFont.note, color: selectSoftInk }} data-testid="bench-main-dirty">
                               未保存
@@ -696,7 +759,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                           <span className="tnum" style={{ flexShrink: 0, fontSize: adminFont.note, color: on ? selectSoftInk : color.mute }} data-testid="bench-main-compcount">
                             已配 {formatInt(n)}
                           </span>
-                          <span className="tnum" style={{ flexShrink: 0, fontSize: adminFont.note, color: on ? selectSoftInk : color.mute, width: 72, textAlign: 'right' }}>
+                          <span className="tnum" style={{ flexShrink: 0, fontSize: adminFont.note, color: on ? selectSoftInk : color.mute, width: 64, textAlign: 'right' }}>
                             {u.usd == null ? '—' : formatPrice(Math.round(u.usd), 'usd')}
                           </span>
                         </div>
@@ -711,15 +774,46 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
           {/* 右：竞品配置 */}
           <section aria-label="竞品配置" style={{ minWidth: 0 }}>
             {!current ? (
-              <p style={{ fontSize: adminFont.body, color: color.mute }}>左侧选择一个主品，配置它的竞品</p>
+              <p style={{ fontSize: adminFont.body, color: color.mute }}>左侧选择一个主品规格，配置它的竞品</p>
             ) : (
               <>
                 <header style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.sm, flexWrap: 'wrap' }}>
                   <BrandDot brand={ob} />
                   <strong style={{ fontSize: adminFont.title, fontWeight: 600, color: color.ink }}>
                     {current.display}
-                    {configTextOf(current.sel.romram) ? <span style={{ fontWeight: 400, color: color.body }}> · {configTextOf(current.sel.romram)}</span> : null}
+                    {currentSiblings.length <= 1 && current.config ? <span style={{ fontWeight: 400, color: color.body }}> · {current.config}</span> : null}
                   </strong>
+                  {currentSiblings.length > 1 && (
+                    <span data-testid="bench-main-spec-switch" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                      {currentSiblings.map((sib) => {
+                        const active = sib.unitKey === current.unitKey;
+                        return (
+                          <button
+                            key={sib.unitKey}
+                            type="button"
+                            data-testid="bench-main-spec-pill"
+                            aria-pressed={active}
+                            onClick={() => setCurrentKey(sib.unitKey)}
+                            className="tnum"
+                            style={{
+                              height: 22,
+                              padding: '0 8px',
+                              borderRadius: radius.control,
+                              border: `1px solid ${active ? selectAccent : color.hairline}`,
+                              background: active ? selectSoft : color.canvas,
+                              color: active ? selectSoftInk : color.body,
+                              font: 'inherit',
+                              fontSize: adminFont.note,
+                              fontWeight: active ? 600 : 400,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {sib.config || '默认'}
+                          </button>
+                        );
+                      })}
+                    </span>
+                  )}
                   <span style={{ flex: 1 }} />
                   {canEdit && (
                     <Space size={space.xs} wrap data-testid="bench-batch-bar">
@@ -759,19 +853,26 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                     <TierBoardView {...boardProps} colBrands={colBrands} compPage={compPage} />
                   ) : (
                     <ProductCascade {...boardProps} tier={tier} onToggle={(sel) => (brandOfModel(sel.modelId) === ob ? pickMain(sel) : toggleCompSel(sel))} onToggleMany={(sels, add) => {
+                      let next = [...currentComps];
+                      let changed = false;
                       for (const sel of sels) {
                         const own = brandOfModel(sel.modelId) === ob;
                         if (own) {
                           if (add) pickMain(sel);
                           continue;
                         }
-                        const has = currentComps.some((c) => {
-                          const s = compToSel(c, idx);
-                          return s && selKey(s) === selKey(sel);
-                        });
-                        if (add && !has) toggleCompSel(sel);
-                        else if (!add && has) toggleCompSel(sel);
+                        const comp = selToComp(sel, idx, byGroup);
+                        const key = compKeyOf(comp);
+                        const has = next.some((c) => compKeyOf(c) === key);
+                        if (add && !has) {
+                          next.push(comp);
+                          changed = true;
+                        } else if (!add && has) {
+                          next = next.filter((c) => compKeyOf(c) !== key);
+                          changed = true;
+                        }
                       }
+                      if (changed) setComps(current.unitKey, next);
                     }} frame={cascadeFrame} />
                   )
                 ) : null}
@@ -783,12 +884,15 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                   </div>
                   {currentComps.length === 0 ? (
                     <p style={{ fontSize: adminFont.body, color: color.mute }}>
-                      {canEdit ? '还没有竞品：在看板 / 四列里勾选，或用批量自动配。' : '该主品还没有配置竞品。'}
+                      {canEdit ? '还没有竞品：在看板 / 四列里勾选，或用批量自动配。' : '该主品规格还没有配置竞品。'}
                     </p>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }} data-testid="bench-comp-list">
                       {currentComps.map((c, i) => {
                         const cDisplay = compDisplayOf(c, idx);
+                        const cSel = compToSel(c, idx);
+                        const cConfigs = cSel ? compConfigsByModel.get(cSel.modelId) ?? [] : [];
+                        const cSelKey = cSel ? selKey(cSel) : null;
                         return (
                           <div
                             key={compKeyOf(c)}
@@ -803,7 +907,35 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                             <span title={`${c.model} ${configTextOf(c.romram)}`} style={{ fontSize: adminFont.body, color: color.ink, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
                               {cDisplay}
                             </span>
-                            {configTextOf(c.romram) && <span style={{ flexShrink: 0, fontSize: adminFont.note, color: color.mute }}>{configTextOf(c.romram)}</span>}
+                            {canEdit && cConfigs.length > 1 && cSelKey ? (
+                              <Select
+                                size="small"
+                                variant="borderless"
+                                value={cSelKey}
+                                aria-label={`选择竞品 ${cDisplay} 规格`}
+                                data-testid="bench-comp-config-select"
+                                popupMatchSelectWidth={false}
+                                style={{ flexShrink: 0, minWidth: 86, fontSize: adminFont.note }}
+                                options={cConfigs.map((entry) => {
+                                  const label = configTextOf(entry.sel.romram) || '默认';
+                                  const price = entry.price.usd == null ? '暂无价格' : formatPrice(Math.round(entry.price.usd), 'usd');
+                                  return {
+                                    value: selKey(entry.sel),
+                                    label,
+                                    desc: `${label}  ${price}`,
+                                  };
+                                })}
+                                optionRender={(opt) => (
+                                  <span className="tnum" style={{ fontSize: adminFont.note }}>{opt.data.desc}</span>
+                                )}
+                                onChange={(val: string) => {
+                                  const hit = cConfigs.find((entry) => selKey(entry.sel) === val);
+                                  if (hit) swapCompAt(i, hit);
+                                }}
+                              />
+                            ) : configTextOf(c.romram) ? (
+                              <span style={{ flexShrink: 0, fontSize: adminFont.note, color: color.mute }}>{configTextOf(c.romram)}</span>
+                            ) : null}
                             <span className="tnum" style={{ marginLeft: 'auto', flexShrink: 0, fontSize: adminFont.note, color: color.mute }}>
                               {c.usd == null ? '暂无价格' : formatPrice(Math.round(c.usd), 'usd')}
                             </span>
@@ -840,7 +972,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
         onCancel={() => setTplName(null)}
       >
         <div style={{ fontSize: adminFont.body, color: color.mute, marginBottom: 10 }}>
-          将保存当前主品（{current?.display}）的 {currentComps.length} 款竞品；模板按 国家 × 产业 存，可套用到所选主品。
+          将保存当前主品（{current?.display}{current?.config ? ` · ${current.config}` : ''}）的 {currentComps.length} 款竞品；模板按 国家 × 产业 存，可套用到所选主品规格。
         </div>
         <Input value={tplName ?? ''} placeholder="模板名称" maxLength={40} autoFocus onChange={(e) => setTplName(e.target.value)} onPressEnter={() => tplName && saveTemplate(tplName.trim())} />
       </Modal>
@@ -848,8 +980,8 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
   );
 }
 
-/** 左列表搜索：型号 nk 包含查询（空 = 全部） */
+/** 左列表搜索：型号 / 显示名 / 规格 nk 包含查询（空 = 全部） */
 function seriesMapFilter(units: MainUnit[], q: string): MainUnit[] {
   if (!q) return units;
-  return units.filter((u) => nk(u.model).includes(q));
+  return units.filter((u) => nk(u.model).includes(q) || nk(u.display).includes(q) || nk(u.config).includes(q));
 }

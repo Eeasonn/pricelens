@@ -59,9 +59,7 @@ import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import { navBus } from '../../state/navBus';
 import { modelNameOf } from '../../components/ProductCascader/tree';
 import { buildSeries, defaultPlatformAnchorOf, lifecycleDeltaOf, tierOf, tierOrderOf } from '../../dataModel/aggregate';
-import { canAccessAdmin } from '../../access/role';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
-import { FixModeBar, FixModeRail, fixHrefOf } from './fixMode';
 import { flatSelections } from '../../state/mainSelection';
 import usePageViewState from '../../state/usePageViewState';
 import { dimPromo, dimProduct, dimRegion, dimTime } from '../../data';
@@ -325,9 +323,6 @@ export default function PriceTrend(props: {
   // 上方「销毛率」迷你卡显隐；默认开 = 保持既有可见行为。会话态与量开关同约定
   const [marginOn, setMarginOn] = usePageViewState<boolean>('dashboard.marginOn', () => true);
   const [volumeMode, setVolumeMode] = usePageViewState<'bar' | 'area'>('dashboard.volumeMode', () => 'bar');
-  // 纠错模式（第六轮整改10）：开发中入口，仅管理员可见（图区右缘常显小按钮，点击进入）；
-  // 进入后图上实采价格点可点击
-  const [fixMode, setFixMode] = useState(false);
   // 第一百一十五轮：顶部图例带悬停的产品——合并图单键；分离模式记录面板 + 系列
   //（悬停只作用于本图：高亮该系列 + 对标映射，其余降透明，图内起点画指引虚线）
   const [legendHoverKey, setLegendHoverKey] = useState<string | null>(null);
@@ -1496,22 +1491,6 @@ export default function PriceTrend(props: {
     return m;
   }, [mainSels, compareSels]);
 
-  // ---- 纠错模式（第六轮整改10，开发中）：图上实采价格点 → 管理台「价格明细」。
-  //      入口与 TrendTables 的「去处理 / adminHref」同一口径：仅管理员可见
-  //      （canAccessAdmin）；参数映射同源（cc / industry 中文 / brand / model=model_name），
-  //      另带该点周（week：周粒度 = 2026Wxx，月/季 = 桶 id 原样，管理台按周核对价格） ----
-  const canFix = canAccessAdmin();
-  const fixHrefFor = (seriesKey: string, bucketId: string): string => {
-    const s = allSeries.find((x) => x.key === seriesKey)
-      ?? panelData.flatMap((p) => p.series).find((x) => x.key === seriesKey)
-      ?? null;
-    return fixHrefOf({ seriesKey, skuId: s?.skuIds[0] ?? null, brand: s?.brand ?? null, bucketId }, state.countryCode, state.granularity);
-  };
-  const onFixPointClick = (seriesKey: string, bucketId: string): void => {
-    window.location.href = fixHrefFor(seriesKey, bucketId);
-  };
-  const exitFixMode = (): void => setFixMode(false);
-
   const onDrill = (seriesKey: string, bucketId: string): void => {
     const s = allSeries.find((x) => x.key === seriesKey);
     const sel = [...selByKey.entries()].find(([k]) => seriesKeyMatches(seriesKey, k))?.[1];
@@ -1606,17 +1585,15 @@ export default function PriceTrend(props: {
   return (
     <div>
       {/* 工具行：与品牌分列视图共用同一条工具行的同一套槽位（ChartToolRow，2026-12-02 Eason：
-          「现在不同显示模式下这一栏的功能完全不一样，位置也不一样；这是不合理的」）——
-          显示 → 设置（齿轮 + 阶梯｜平滑）‖ 右簇（靠右）：显示全部 → 翻页 → 图例 → ⋮
+          「现在不同显示模式下这一栏的功能完全不一样，位置也不一样；这是不合理的」「设置齿轮放到显示的左侧去放置」）——
+          齿轮 → 显示 → 阶梯｜平滑 ‖ 右簇（靠右）：显示全部 → 翻页 → 图例 → ⋮
           （翻页紧挨图例左边：「这个居右，放在图例左边」）。「轴同步」不在工具行 → 时间轨左侧（syncDock）；
           合并图没有翻页；药丸带在各面板内（见下），不再有共享药丸行 */}
       {!compareTab && (
         <ChartToolRow
-          // 「显示」= 产品组｜品牌｜合并：与选品浮窗顶行同一个控件、同一份状态（Eason 2026-12-01 深夜 57④）
-          display={<DisplayBasisSwitch testId="chart-display-basis" />}
-          settings={
+          gear={
                 <ChartToolbar
-                  mode="cluster"
+                  mode="gear"
                   currency={state.currency}
                   sliderScale={sliderScale}
                   onSliderScale={setSliderScale}
@@ -1627,14 +1604,21 @@ export default function PriceTrend(props: {
                   tiersDefault={false} // 第196轮整改2：本页档位默认关，蓝点按偏离默认判断
                   yCompress={yCompress}
                   onYCompress={setYCompress}
-                  lineShape={lineShape}
-                  onLineShape={setLineShape}
                   priceTypesAfter={onlyMainCtl}
                   compactLeft // 2026-11-05 Eason：左簇（隐藏对比产品/Y 轴范围）收进设置齿轮
                   yLimit={activePanelLimit} // A1 收口：显示画面实际生效值（范围过期时呈现自动）；分图 = 当前面板的限位
                   onYLimit={commitYLimit}
                   yRangeScale={splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? null) : yFinal} // 分图逐面板 Y：编辑器作用于当前面板（第六轮待办②）
                   yLimitScopeLabel={splitActive && activePanel?.card.main ? modelNameOf(activePanel.card.main.modelId) : undefined}
+                />
+          }
+          // 「显示」= 产品组｜品牌｜合并：与选品浮窗顶行同一个控件、同一份状态（Eason 2026-12-01 深夜 57④）
+          display={<DisplayBasisSwitch testId="chart-display-basis" />}
+          settings={
+                <ChartToolbar
+                  mode="lineShape"
+                  lineShape={lineShape}
+                  onLineShape={setLineShape}
                 />
           }
           pager={splitActive ? <SlotNavButtons navigation={slotNavigation} /> : undefined}
@@ -1747,10 +1731,7 @@ export default function PriceTrend(props: {
         </div>
       )}
 
-      {/* 纠错模式状态条（开发中，仅管理员）：进入后才出现，条内占位不压图面 */}
-      {canFix && !compareTab && fixMode && <FixModeBar onExit={exitFixMode} />}
-
-      {/* 图主体 + 图右侧时点面板（第112轮）：flex 行 = [图列 flex1][时点面板 336px][纠错小按钮]。
+      {/* 图主体 + 图右侧时点面板（第112轮）：flex 行 = [图列 flex1][时点面板 336px]。
           时点摘要仅由标题行「时点摘要」按钮手动展开，收起时面板不渲染、图占满整行。
           （Y 轴纯自适应；合并模式的系列页签仍在工具行居中承载）。
           分离显示：多 ROM 勾选时主图变为单行横向轨道——每面板一个
@@ -2014,9 +1995,6 @@ export default function PriceTrend(props: {
                           tipOnOwnHoverOnly // 第六轮：浮卡只跟鼠标所在面板，联动面板只留竖线
                           onCrosshairMove={onPanelHoverOf(p.key)}
                           // 第六轮 E8②：分图逐面板 Y 轴，跨面板横向虚线（同一像素 = 不同价格）失去意义，撤除
-                          fixMode={fixMode}
-                          onFixPointClick={onFixPointClick}
-                          onExitFixMode={exitFixMode}
                           emptyHint={p.failed ? LOAD_ERROR_HINT : '该配置在所选时间范围内无数据'}
                         />
                         {/* 本图时间轴：每张分离面板底部各自一条（同步 = 拖任一条全面板
@@ -2082,9 +2060,6 @@ export default function PriceTrend(props: {
             paneLabelLayout="head" // 2026-11-07 稳定版三轮：标题独占行、左缘对齐轴列（2026-11-27 起唯一口径）
             axisTickTexts={yAxisTickTexts} // 第196轮整改2：仅刻度场景轴列宽随内容自适应
             tipDiffBaseKey={ownMainKey} // 第196轮整改1：价差列基准 = 第一组主品（第六轮 E2：合并图全局基准默认 = 第一组主品）
-            fixMode={fixMode} // 第六轮整改10：纠错模式（开发中），图上实采价格点可点击
-            onFixPointClick={onFixPointClick}
-            onExitFixMode={exitFixMode}
             margins={mergedMargins ?? undefined} // 第196轮整改4：销毛迷你卡（我司主品）
             marginMiniOn={marginOn} // 2026-11-17 Eason：销毛率小卡开关（量旁按钮控制）
             volumeOn={volumeOn} // 第196轮整改5：量层（柱|面积 + 右轴）
@@ -2166,8 +2141,6 @@ export default function PriceTrend(props: {
             pointDate={pointDate}
           />
         )}
-        {/* 纠错模式入口（开发中，仅管理员）：图区右缘常显小按钮，点击才进入；多平台对比页签下不出 */}
-        {canFix && !compareTab && <FixModeRail active={fixMode} onToggle={() => (fixMode ? exitFixMode() : setFixMode(true))} />}
       </div>
 
       {/* 多平台对比已收进标题行页签（第一百六十四轮）：原 PlatformCompareModal

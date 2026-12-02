@@ -8,8 +8,20 @@ import { App as AntdApp, ConfigProvider } from 'antd';
 
 const h = vi.hoisted(() => ({
   rows: [] as Record<string, string>[],
-  main: null as null | { brand: string; model: string; cat1: string; cat2: string },
-  comps: [] as { brand: string; model: string; cat1: string; cat2: string }[],
+  main: null as null | { brand: string; model: string; cat1: string; cat2: string; romram: string },
+  /** 同型号 ≥2 个有价规格的主品（测按规格粒度独立配置与保存） */
+  multiMain: null as null | {
+    brand: string;
+    model: string;
+    specs: { cat1: string; cat2: string; romram: string }[];
+  },
+  /** 同型号 ≥2 个有价规格的竞品（测行内规格下拉切换竞品规格） */
+  multiComp: null as null | {
+    brand: string;
+    model: string;
+    specs: { cat1: string; cat2: string; romram: string }[];
+  },
+  comps: [] as { brand: string; model: string; cat1: string; cat2: string; romram: string }[],
   calls: [] as { upserts: Record<string, string>[]; deletes: string[]; reason: string }[],
 }));
 
@@ -18,14 +30,29 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
   const { dimProduct, factPriceWeekly } = await import('../../../data');
   const cc = 'AE';
   const priced = (sku: string): boolean => factPriceWeekly.some((f) => f.sku_id === sku && f.country_code === cc && f.price_usd != null);
+  const byModelSpecs = (industry: string, own: boolean) => {
+    const map = new Map<string, (typeof dimProduct)[number][]>();
+    for (const p of dimProduct) {
+      if (p.is_own !== own || p.industry !== industry || !p.countries.includes(cc) || !priced(p.sku_id)) continue;
+      const arr = map.get(p.model_id) ?? [];
+      if (!arr.some((x) => x.romram === p.romram)) arr.push(p);
+      map.set(p.model_id, arr);
+    }
+    return map;
+  };
+  // AE 平板有多个双规格我司型号与双规格竞品型号（用于测按规格粒度独立配置与保存）
+  const ownMap = byModelSpecs('tablet', true);
+  const compMap = byModelSpecs('tablet', false);
+  const multiOwnEntry = [...ownMap.values()].find((arr) => arr.length >= 2) ?? null;
+  const multiCompEntry = [...compMap.values()].find((arr) => arr.length >= 2) ?? null;
   const mainP = dimProduct.find((p) => p.is_own && p.industry === 'phone' && p.countries.includes(cc) && priced(p.sku_id));
   const comps = ['APPLE', 'SAMSUNG', 'XIAOMI']
     .map((b) => dimProduct.find((p) => !p.is_own && p.industry === 'phone' && p.brand === b && p.countries.includes(cc) && priced(p.sku_id)))
     .filter((p): p is (typeof dimProduct)[number] => p != null)
     .slice(0, 2);
   if (mainP && comps.length >= 2) {
-    h.main = { brand: mainP.brand, model: mainP.model_name, cat1: mainP.cat1 ?? '', cat2: mainP.cat2 ?? '' };
-    h.comps = comps.map((c) => ({ brand: c.brand, model: c.model_name, cat1: c.cat1 ?? '', cat2: c.cat2 ?? '' }));
+    h.main = { brand: mainP.brand, model: mainP.model_name, cat1: mainP.cat1 ?? '', cat2: mainP.cat2 ?? '', romram: mainP.romram };
+    h.comps = comps.map((c) => ({ brand: c.brand, model: c.model_name, cat1: c.cat1 ?? '', cat2: c.cat2 ?? '', romram: c.romram }));
     h.rows = h.comps.map((c, i) => ({
       行ID: `B900000${i + 1}`,
       国家: cc,
@@ -43,6 +70,42 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
       竞品配置3: '',
       竞品配置4: '',
     }));
+  }
+  if (multiOwnEntry && multiCompEntry) {
+    h.multiMain = {
+      brand: multiOwnEntry[0].brand,
+      model: multiOwnEntry[0].model_name,
+      specs: multiOwnEntry.slice(0, 2).map((p) => ({ cat1: p.cat1 ?? '', cat2: p.cat2 ?? '', romram: p.romram })),
+    };
+    h.multiComp = {
+      brand: multiCompEntry[0].brand,
+      model: multiCompEntry[0].model_name,
+      specs: multiCompEntry.slice(0, 2).map((p) => ({ cat1: p.cat1 ?? '', cat2: p.cat2 ?? '', romram: p.romram })),
+    };
+    // 给多规格主品的第 1、第 2 规格分别配不同的竞品规格（若与 h.main 同型号同规格则避免重复）
+    const sameAsMain = (s: { cat1: string; cat2: string }) =>
+      h.main && h.main.model === h.multiMain!.model && h.main.cat1 === s.cat1 && h.main.cat2 === s.cat2;
+    h.multiMain.specs.forEach((sp, idx) => {
+      if (sameAsMain(sp)) return;
+      const cmp = h.multiComp!.specs[idx % h.multiComp!.specs.length];
+      h.rows.push({
+        行ID: `B900010${idx + 1}`,
+        国家: cc,
+        主品牌: h.multiMain!.brand,
+        主型号: h.multiMain!.model,
+        主配置1: sp.cat1,
+        主配置2: sp.cat2,
+        主配置3: '',
+        主配置4: '',
+        对标次序: '1',
+        竞品品牌: h.multiComp!.brand,
+        竞品型号: h.multiComp!.model,
+        竞品配置1: cmp.cat1,
+        竞品配置2: cmp.cat2,
+        竞品配置3: '',
+        竞品配置4: '',
+      });
+    });
   }
   return {
     ...actual,
@@ -110,13 +173,13 @@ const renderPage = async (canEdit = true): Promise<void> => {
   }, { timeout: 8000 });
 };
 
-/** 点主品行使其成为当前主品 */
-const selectMain = async (model: string): Promise<HTMLElement> => {
+/** 点主品行使其成为当前主品（可指定规格 cat1 精确选中） */
+const selectMain = async (model: string, spec?: string): Promise<HTMLElement> => {
   const row = await waitFor(() => {
     const el = screen
       .getAllByTestId('bench-main-row')
-      .find((r) => r.textContent?.includes(model));
-    expect(el, `左列表应有主品行 ${model}`).toBeTruthy();
+      .find((r) => r.textContent?.includes(model) && (!spec || r.textContent?.includes(spec)));
+    expect(el, `左列表应有主品行 ${model}${spec ? ` ${spec}` : ''}`).toBeTruthy();
     return el!;
   });
   fireEvent.click(row);
@@ -141,7 +204,7 @@ describe('竞品对标页', () => {
   itPage('主品列表与当前主品：勾选 / 已配竞品数 / 价格', async () => {
     expect(h.main).toBeTruthy();
     await renderPage();
-    const row = await selectMain(h.main!.model);
+    const row = await selectMain(h.main!.model, h.main!.cat1);
     expect(within(row).getByTestId('bench-main-compcount').textContent).toContain('已配 2');
     // 已配竞品按次序列出（1..2）
     const list = screen.getByTestId('bench-comp-list');
@@ -153,7 +216,7 @@ describe('竞品对标页', () => {
 
   itPage('次序调整：下移交换 1/2 并标未保存；放弃还原', async () => {
     await renderPage();
-    await selectMain(h.main!.model);
+    await selectMain(h.main!.model, h.main!.cat1);
     fireEvent.click(screen.getByRole('button', { name: `下移 ${h.comps[0].model}` }));
     await waitFor(() => {
       const models = compModels();
@@ -170,7 +233,7 @@ describe('竞品对标页', () => {
 
   itPage('批量套用：勾选另一主品 → 套用当前主品的竞品', async () => {
     await renderPage();
-    await selectMain(h.main!.model);
+    await selectMain(h.main!.model, h.main!.cat1);
     // 勾一个别的主品（没有配置过的：已配 0）
     const other = screen
       .getAllByTestId('bench-main-row')
@@ -188,7 +251,7 @@ describe('竞品对标页', () => {
 
   itPage('模板：存为模板 → 套用模板到当前主品', async () => {
     await renderPage();
-    await selectMain(h.main!.model);
+    await selectMain(h.main!.model, h.main!.cat1);
     // 存为模板（当前主品的 2 款竞品）
     fireEvent.click(screen.getByRole('button', { name: '存为模板' }));
     const dialog = await screen.findByRole('dialog');
@@ -220,7 +283,7 @@ describe('竞品对标页', () => {
 
   itPage('保存：旧行删除 + 新行新增（对标次序 1..n），refreshPack 后清改动', async () => {
     await renderPage();
-    await selectMain(h.main!.model);
+    await selectMain(h.main!.model, h.main!.cat1);
     fireEvent.click(screen.getByRole('button', { name: `下移 ${h.comps[0].model}` }));
     fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: '保存' }));
     await waitFor(() => {
@@ -243,10 +306,56 @@ describe('竞品对标页', () => {
     });
   });
 
+  itPage('按规格粒度配置（2026-12-02 第十轮）：同型号多规格逐行独立展示、右侧可切规格、行内可换竞品规格且保存不波及同型号其他规格', async () => {
+    expect(h.multiMain, 'AE 平板应有 ≥2 个有价规格的我司型号').toBeTruthy();
+    expect(h.multiComp, 'AE 平板应有 ≥2 个有价规格的竞品型号').toBeTruthy();
+    await renderPage();
+    // 切到「平板」产业（AE 平板有多规格我司主品与多规格竞品）
+    const tabRadio = within(screen.getByText('平板').closest('.ant-segmented-item') as HTMLElement).getByRole('radio');
+    fireEvent.click(tabRadio);
+    const [sp0, sp1] = h.multiMain!.specs;
+    await waitFor(() => {
+      const sameRows = screen.getAllByTestId('bench-main-row').filter((r) => r.textContent?.includes(h.multiMain!.model));
+      expect(sameRows.length).toBeGreaterThanOrEqual(2);
+      expect(sameRows.some((r) => r.textContent?.includes(sp0.cat1))).toBe(true);
+      expect(sameRows.some((r) => r.textContent?.includes(sp1.cat1))).toBe(true);
+    });
+
+    // 选中第 1 规格 → 右侧标题栏出现同型号规格切换药丸，点第 2 规格切换
+    await selectMain(h.multiMain!.model, sp0.cat1);
+    const pills = within(screen.getByTestId('bench-main-spec-switch')).getAllByTestId('bench-main-spec-pill');
+    expect(pills.length).toBeGreaterThanOrEqual(2);
+    const pill2 = pills.find((p) => p.textContent?.includes(sp1.cat1));
+    expect(pill2).toBeTruthy();
+    fireEvent.click(pill2!);
+    await waitFor(() => expect(pill2!.getAttribute('aria-pressed')).toBe('true'));
+
+    // 在「已配竞品」里用行内规格下拉把竞品换到另一规格，再保存
+    const selBox = screen.getByTestId('bench-comp-config-select').querySelector('.ant-select-selector');
+    expect(selBox).not.toBeNull();
+    fireEvent.mouseDown(selBox!);
+    const targetSpec = h.multiComp!.specs[0].cat1;
+    const optNodes = await screen.findAllByText((t) => t.includes(targetSpec));
+    const targetOpt = optNodes.find((el) => el.closest('.ant-select-item-option'));
+    expect(targetOpt).toBeTruthy();
+    fireEvent.click(targetOpt!.closest('.ant-select-item-option')!);
+    await waitFor(() => expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy());
+
+    fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(h.calls.length).toBe(1));
+    const call = h.calls[0];
+    // 只删第 2 规格的旧行 B9000102，不动第 1 规格的旧行
+    expect(call.deletes).toEqual(['B9000102']);
+    expect(call.upserts).toHaveLength(1);
+    expect(call.upserts[0]['主型号']).toBe(h.multiMain!.model);
+    expect(call.upserts[0]['主配置1']).toBe(sp1.cat1);
+    expect(call.upserts[0]['竞品配置1']).toBe(targetSpec);
+  });
+
   itPage('只读模式：无勾选 / 无批量 / 无保存', async () => {
     await renderPage(false);
-    await selectMain(h.main!.model);
-    expect(screen.queryByRole('checkbox', { name: `选择主品 ${h.main!.model}` })).toBeNull();
+    await selectMain(h.main!.model, h.main!.cat1);
+    expect(screen.queryByRole('checkbox', { name: new RegExp(`选择主品 ${h.main!.model}`) })).toBeNull();
     expect(screen.queryByRole('button', { name: '套用当前主品的竞品' })).toBeNull();
     expect(screen.queryByRole('button', { name: '按价格相近自动配' })).toBeNull();
     expect(screen.queryByRole('button', { name: '存为模板' })).toBeNull();

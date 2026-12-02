@@ -9,14 +9,14 @@
 //   （全部图并集算一次受控传入，不可切独立；上下限 = 齿轮弹层「Y 轴范围」，全部图一份）、
 //   跨图悬停十字线；「轴同步」关 = 各图独立调整查看时间。
 // · 工具行（2026-12-02 Eason：「现在不同显示模式下这一栏的功能完全不一样，位置也不一样；
-//   这是不合理的」）：与产品组（合并图 / 分图）共用同一条工具行 ChartToolRow 的同一套槽位——
-//   显示 产品组｜品牌｜合并 → 展示 趋势｜摆位（摆位：时点 + 「按最近有价显示」）→ 齿轮 +
-//   阶梯｜平滑 ‖ 右簇（靠右）：显示全部 → 翻页 → 图例 → ⋮。「轴同步」不在工具行，停在共享
-//   Y 轴列正下方、时间轨同一行（AxisSyncDock；2026-12-02 Eason：「轴同步还是放在轴旁边比较合理」）。
+//   这是不合理的」「设置齿轮放到显示的左侧去放置」）：与产品组（合并图 / 分图）共用同一条
+//   工具行 ChartToolRow 的同一套槽位——齿轮 → 显示 产品组｜品牌｜合并 → 展示 趋势｜摆位
+//   （摆位：时点 + 「按最近有价显示」）→ 阶梯｜平滑（摆位无）‖ 右簇（靠右）：显示全部 →
+//   翻页 → 图例 → ⋮。「轴同步」不在工具行，停在共享 Y 轴列正下方、时间轨同一行（AxisSyncDock；
+//   2026-12-02 Eason：「轴同步还是放在轴旁边比较合理」）。
 //   品牌图本来就按同一批会话态设置（线形 / 缺周沿用 / 刻度 / 悬停比率…）画，现在改这些设置的控件也在：
 //   ⋮ 只列对品牌图生效的项（大促档期、折后价 / RRP、缺周沿用、价格显示、价格变化提醒、悬停比率），
 //   量 / 促销权益 / 销毛率 / 时点摘要 / 多平台对比品牌图没有、不出。
-// · 纠错模式（开发中，仅管理员）：图区右缘一枚常显小按钮，点击才进入（状态条 + 价格点可点）。
 // · 颜色 = 品牌色（brandColorOf）；组内多条线靠直接标签、tooltip 与悬停隔离辨认。
 // · 折线全画：不设条数上限、不自动减少、不强制切图；可读性由图例搜索 / 隔离 / 主动隐藏
 //   （LegendTools）与标签 / 图体适应承担。
@@ -96,8 +96,6 @@ import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import { useSlotNavigation } from '../../components/ProductPicker/useSlotNavigation';
 import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
-import { FixModeBar, FixModeRail, fixHrefOf } from './fixMode';
-import { canAccessAdmin } from '../../access/role';
 
 export const COLUMNS_DASH_PATTERNS: readonly (readonly number[])[] = [[]];
 /** 没有逐列基准时的空表（模块级常量：引用稳定，否则每次渲染都是新对象 → 明细组重算 → 上报 → 父组件重渲染的死循环） */
@@ -187,14 +185,6 @@ export default function ColumnsView(props: {
   // 共用一根轴，限位也只有一份；sig = 写入时的作用域签名，产品集 / 平台 / 币种一变即视为过期
   // （按自动），与合并图同一契约
   const [colYLimitRaw, setColYLimitRaw] = usePageViewState<ColumnsYLimit>('columns.yLimit', () => ({ min: null, max: null, sig: null }));
-  // 纠错模式（开发中）：分列视图与合并图 / 分图同一套——图区右缘常显小按钮（仅管理员），
-  // 点击进入后每列的价格点可点 → 管理台价格明细（带该点所在时间：月 / 季按周区间）；摆位视图没有价格点，不进
-  const [fixMode, setFixMode] = useState(false);
-  const canFix = canAccessAdmin() && !placement;
-  const fixHrefFor = (seriesKey: string, bucketId: string): string => {
-    const srs = panelViews.flatMap((p) => p.all).find((x) => x.key === seriesKey) ?? null;
-    return fixHrefOf({ seriesKey, skuId: srs?.skuIds[0] ?? null, brand: srs?.brand ?? null, bucketId }, state.countryCode, state.granularity);
-  };
   const [tipMode, setTipMode] = usePageViewState<'discount' | 'wow'>('dashboard.tipMode', () => 'wow');
   // 分列视图自己的视图态：时间轴同步 / 各图独立窗口
   const [synced, setSynced] = usePageViewState<boolean>('columns.synced', () => true);
@@ -746,11 +736,32 @@ export default function ColumnsView(props: {
 
   return (
     <div data-testid="columns-view" className="lpl-fade-in" style={{ position: 'relative' }}>
-      {/* 工具行：与产品组（合并图 / 分图）同一条工具行的同一套槽位（ChartToolRow）——显示 →
-          展示 趋势｜摆位（摆位：时点 + 按最近有价显示）→ 齿轮 + 阶梯｜平滑 ‖ 右簇（靠右）：显示全部 →
-          翻页 → 图例 → ⋮（2026-12-02 Eason：「现在不同显示模式下这一栏的功能完全不一样，位置也不一样；
-          这是不合理的」「这个居右，放在图例左边」）。「轴同步」不在这一行 → 共享 Y 轴列下方（axisColumn） */}
+      {/* 工具行：与产品组（合并图 / 分图）同一条工具行的同一套槽位（ChartToolRow）——齿轮 → 显示 →
+          展示 趋势｜摆位（摆位：时点 + 按最近有价显示）→ 阶梯｜平滑（摆位无）‖ 右簇（靠右）：显示全部 →
+          翻页 → 图例 → ⋮（2026-12-02 Eason：「设置齿轮放到显示的左侧去放置」「这个居右，放在图例左边」）。
+          「轴同步」不在这一行 → 共享 Y 轴列下方（axisColumn） */}
       <ChartToolRow
+        gear={
+          <ChartToolbar
+            mode="gear"
+            compactLeft // Y 轴范围收进齿轮——与产品组工具行同一颗齿轮、同一弹层结构
+            currency={state.currency}
+            sliderScale={sliderScale}
+            onSliderScale={setSliderScale}
+            showYTicks={showYTicks}
+            onShowYTicks={setShowYTicks}
+            showTiers={showTiers}
+            onShowTiers={setShowTiers}
+            tiersDefault={false} // 本页档位默认关，蓝点按偏离默认判断（与产品组同）
+            yCompress={yCompress}
+            onYCompress={setYCompress}
+            // 摆位没有折线、绘图区高随内容、轴域按时点价 ±8%：每格高度 / 自动压缩不适用，不出
+            featureVisibility={{ scale: !placement, yCompress: !placement, lineShape: false }}
+            yLimit={colYLimitLive}
+            onYLimit={commitYLimit}
+            yRangeScale={placement ? null : sharedScale}
+          />
+        }
         // 「显示」= 产品组｜品牌｜合并：与选品浮窗顶行、产品组工具行同一个控件、同一份状态
         display={<DisplayBasisSwitch testId="chart-display-basis" />}
         form={
@@ -798,27 +809,13 @@ export default function ColumnsView(props: {
           </ConfigProvider>
         }
         settings={
-          <ChartToolbar
-            mode="cluster"
-            compactLeft // Y 轴范围收进齿轮——与产品组工具行同一颗齿轮、同一弹层结构
-            currency={state.currency}
-            sliderScale={sliderScale}
-            onSliderScale={setSliderScale}
-            showYTicks={showYTicks}
-            onShowYTicks={setShowYTicks}
-            showTiers={showTiers}
-            onShowTiers={setShowTiers}
-            tiersDefault={false} // 本页档位默认关，蓝点按偏离默认判断（与产品组同）
-            yCompress={yCompress}
-            onYCompress={setYCompress}
-            lineShape={lineShape}
-            onLineShape={setLineShapePref}
-            // 摆位没有折线、绘图区高随内容、轴域按时点价 ±8%：每格高度 / 自动压缩 / 折线样式不适用，不出
-            featureVisibility={{ scale: !placement, yCompress: !placement, lineShape: !placement }}
-            yLimit={colYLimitLive}
-            onYLimit={commitYLimit}
-            yRangeScale={placement ? null : sharedScale}
-          />
+          placement ? undefined : (
+            <ChartToolbar
+              mode="lineShape"
+              lineShape={lineShape}
+              onLineShape={setLineShapePref}
+            />
+          )
         }
         pager={<SlotNavButtons navigation={columnsNavigation} />}
         showAll={hiddenCols.length > 0 ? (
@@ -868,8 +865,6 @@ export default function ColumnsView(props: {
           />
         }
       />
-      {/* 纠错模式状态条：进入后才出现（条内占位，不压工具行 / 图面） */}
-      {canFix && fixMode && <FixModeBar onExit={() => setFixMode(false)} />}
 
       {groups.length === 0 ? (
         <div role="status" data-testid="columns-empty" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 220, border: `1px dashed ${color.hairlineStrong}`, borderRadius: radius.card, background: color.canvas, color: color.mute, fontSize: 13, textAlign: 'center', padding: space.lg }}>
@@ -1020,9 +1015,6 @@ export default function ColumnsView(props: {
                           promoBands={promoBandsOf(p)}
                           showXLabels
                           crosshairIdx={synced ? crossIdx : brandCross[p.key] ?? null}
-                          fixMode={fixMode}
-                          onFixPointClick={(key, bucketId) => { window.location.href = fixHrefFor(key, bucketId); }}
-                          onExitFixMode={() => setFixMode(false)}
                           onCrosshairMove={onCrossOf(p.key)}
                           crosshairY={synced ? crossY : null}
                           onCrosshairYMove={setCrossY}
@@ -1048,8 +1040,6 @@ export default function ColumnsView(props: {
               </div>
             ))}
           </div>
-          {/* 纠错模式入口（开发中，仅管理员）：图区右缘常显小按钮，点击才进入 */}
-          {canFix && <FixModeRail active={fixMode} onToggle={() => setFixMode((v) => !v)} />}
         </div>
       )}
     </div>

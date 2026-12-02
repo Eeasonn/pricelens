@@ -1,8 +1,9 @@
 // ============================================================
 // 工具行归一（2026-12-02 Eason：「现在不同显示模式下这一栏的功能完全不一样，位置也不一样；
-// 这是不合理的」；同日第九轮：「这个居右，放在图例左边」「轴同步还是放在轴旁边比较合理」）：
+// 这是不合理的」；第九轮：「这个居右，放在图例左边」「轴同步还是放在轴旁边比较合理」；
+// 第十轮：「设置齿轮放到显示的左侧去放置」）：
 // · ChartToolRow：产品组（合并图 / 分图）与品牌分列共用同一条工具行，槽位顺序固定、空槽不占位；
-//   翻页在右簇（靠右）、紧挨图例左边；没有「轴同步」槽（轴同步停在时间轨一侧，见 AxisSyncDock）；
+//   齿轮在最左（显示左侧）；翻页在右簇（靠右）、紧挨图例左边；没有「轴同步」槽；
 // · ChartToolbar ⋮：大促档期与促销权益各自独立成项（品牌图只接大促档期）。
 // 两种视图各自的接线断言在 round6.agentA.test.tsx「工具行归一」段。
 // ============================================================
@@ -18,9 +19,10 @@ const markers = (container: HTMLElement): (string | null)[] =>
   Array.from(container.querySelectorAll('[data-testid^="s-"]')).map((el) => el.getAttribute('data-testid'));
 
 describe('ChartToolRow：两种显示模式共用同一条工具行', () => {
-  it('槽位顺序固定：显示 → 形态 → 设置 ‖ 右簇（靠右）显示全部 → 翻页 → 图例 → ⋮', () => {
+  it('槽位顺序固定：齿轮 → 显示 → 形态 → 折线样式 ‖ 右簇（靠右）显示全部 → 翻页 → 图例 → ⋮', () => {
     render(
       <ChartToolRow
+        gear={<span data-testid="s-gear" />}
         display={<span data-testid="s-display" />}
         form={<span data-testid="s-form" />}
         settings={<span data-testid="s-settings" />}
@@ -31,13 +33,15 @@ describe('ChartToolRow：两种显示模式共用同一条工具行', () => {
       />,
     );
     expect(markers(screen.getByTestId('chart-tool-row'))).toEqual([
-      's-display', 's-form', 's-settings', 's-show-all', 's-pager', 's-legend', 's-more',
+      's-gear', 's-display', 's-form', 's-settings', 's-show-all', 's-pager', 's-legend', 's-more',
     ]);
-    // 右四项同在右簇（靠右一簇）：翻页紧挨图例左边；设置槽有自己的容器、不在右簇
+    // 齿轮槽在最左（显示之前），右四项同在右簇（靠右一簇）：翻页紧挨图例左边
     const right = screen.getByTestId('chart-tool-right');
     expect(Array.from(right.children).map((el) => el.getAttribute('data-testid'))).toEqual(['s-show-all', 's-pager', 's-legend', 's-more']);
     expect(right.style.marginLeft).toBe('auto');
+    expect(screen.getByTestId('chart-tool-gear').firstElementChild).toBe(screen.getByTestId('s-gear'));
     expect(screen.getByTestId('chart-tool-settings').firstElementChild).toBe(screen.getByTestId('s-settings'));
+    expect(right.contains(screen.getByTestId('chart-tool-gear'))).toBe(false);
     expect(right.contains(screen.getByTestId('chart-tool-settings'))).toBe(false);
   });
 
@@ -56,6 +60,7 @@ describe('ChartToolRow：两种显示模式共用同一条工具行', () => {
   it('空槽不占位：合并图（无翻页 / 显示全部）只剩 显示 与 右簇里的 图例、⋮', () => {
     render(<ChartToolRow display={<span data-testid="s-display" />} legend={<span data-testid="s-legend" />} more={<span data-testid="s-more" />} />);
     expect(markers(screen.getByTestId('chart-tool-row'))).toEqual(['s-display', 's-legend', 's-more']);
+    expect(screen.queryByTestId('chart-tool-gear')).toBeNull();
     expect(screen.queryByTestId('chart-tool-settings')).toBeNull();
     expect(Array.from(screen.getByTestId('chart-tool-right').children).map((el) => el.getAttribute('data-testid'))).toEqual(['s-legend', 's-more']);
     cleanup();
