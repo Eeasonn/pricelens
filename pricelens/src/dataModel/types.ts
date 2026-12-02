@@ -47,6 +47,10 @@ export interface DimProduct {
   is_own: boolean;
   series: string;
   model_name: string;
+  /** 传播名（Eason 2026-12-02）：产品树「传播名」列，型号级、可选——专用于修正脱离品牌看不懂的型号名
+   *  （如小米数字系列「17」→「Xiaomi 17」）。显示口径：全站产品名一律 displayNameOf(p) = 传播名 ‖ 型号；
+   *  空串 = 未维护（回落型号）。匹配 / 键 / 导入导出仍只用 model_name。旧包无此字段 = 全部回落型号。 */
+  marketing_name?: string;
   romram: string; // 配置显示文案，如 "12+256 GB" / '11.5" WiFi 8+128 GB' / "46mm GPS" / "—"
   color: string; // 首字母大写；无颜色 "—"
   tier_code: TierCode; // 型号级全局兜底档位（各国档位众数）；有国家上下文时用 tier_by_country

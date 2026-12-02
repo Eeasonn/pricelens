@@ -39,6 +39,7 @@ import { brandColorOf } from '../theme/tokens';
 import { DEFAULT_DATA_SCOPE, isDataScopeSupported } from './scope';
 import { displayPriceOf, displayRrpOf, rrpTrustedOf } from './currency';
 import { getCurrentCountry } from '../state/currentScope';
+import { productDisplayName } from './displayName';
 
 // ---------------- 基础工具 ----------------
 const normRom = (s: string): string => s.replace(/\s+/g, '');
@@ -160,7 +161,8 @@ function resolveGroup(g: SkuGroupQuery): ResolvedGroup | null {
     skuIds,
     wholeConfig,
     brand: repr.brand,
-    modelName: repr.model_name,
+    // 传播名（2026-12-02）：有维护 = 传播名原文，空 = 回落型号（displayName.ts 唯一出口）
+    modelName: productDisplayName(repr),
     romram: repr.romram,
     isOwn: g.isOwn || modelRows[0].is_own === true,
   };
@@ -1285,7 +1287,7 @@ export function buildOverviewMatrix(
       rows.push({
         skuId,
         brand: head.brand,
-        modelName: head.model_name,
+        modelName: productDisplayName(head),
         romram: rom,
         isOwn: head.is_own,
         lineColor: brandColorOf(head.brand),
@@ -1326,7 +1328,7 @@ export function buildOverviewMatrix(
       comps.push({
         skuId,
         brand: p.brand,
-        modelName: p.model_name,
+        modelName: productDisplayName(p),
         romram: p.romram,
         color: p.color,
         lineColor: brandColorOf(p.brand),
@@ -1346,7 +1348,7 @@ export function buildOverviewMatrix(
 
     models.push({
       modelId,
-      modelName: head.model_name,
+      modelName: productDisplayName(head),
       brand: head.brand,
       isOwn: head.is_own,
       tierCode: tierOf(head, cc),

@@ -41,7 +41,8 @@ describe('TrendTables · 页签价差基准', () => {
     // 价差区相对当前基准（own）：两行对比
     expect(screen.getAllByText('价差').length).toBe(2);
     const options = await openSelect(screen.getByRole('combobox', { name: /价差基准/ }));
-    expect(options.map((o) => o.textContent)).toEqual(['无（只看价格）', 'Huawei Pura 90s Pro Max 12+256', 'Apple iPhone 17 Pro 12+256', 'Samsung Galaxy S26 12+256']);
+    // 传播名落地（2026-12-02）：维护了传播名的型号直接用传播名原文（不再叠加品牌词）
+    expect(options.map((o) => o.textContent)).toEqual(['无（只看价格）', 'Pura 90s Pro Max 12+256', 'iPhone 17 Pro 12+256', 'Galaxy S26 12+256']);
     fireEvent.click(options[2]);
     expect(onBaselineChange).toHaveBeenCalledWith('g1', cmp.key);
     fireEvent.click(options[0]);

@@ -32,13 +32,15 @@ export const filterBarTheme: ThemeConfig = {
 
 // ---------------- 统一产品选择入口（产品对摘要） ----------------
 
+/** 型号 + 配置（无配置层级的产品 romram '—' 不带配置段）：入口摘要 / 悬停全量摘要共用 */
+const withConfigLabel = (modelId: string, romram: string): string => {
+  const cfg = configTextOf(romram);
+  return cfg ? `${modelNameOf(modelId)}（${cfg}）` : modelNameOf(modelId);
+};
+
 /** 悬停全量摘要：每组一行「第 N 组：主品（配置） vs 对比 a（配置）、b（配置）」 */
 const groupSummaryLine = (m: MainProduct, i: number): string => {
-  // 无配置层级的产品（romram '—'，第一百五十三轮）不带「（—）」段
-  const withConfig = (modelId: string, romram: string): string => {
-    const cfg = configTextOf(romram);
-    return cfg ? `${modelNameOf(modelId)}（${cfg}）` : modelNameOf(modelId);
-  };
+  const withConfig = withConfigLabel;
   const mainPart = m.main
     ? withConfig(m.main.modelId, m.main.romram)
     : EMPTY_MAIN_LABEL;
@@ -62,7 +64,7 @@ function ProductPickerEntry() {
   const hoverTitle = mains.length
     ? [`${industryLabel} · 产品对标`, ...mains.map(groupSummaryLine)].join('\n')
     : `${industryLabel} · 尚未选择主分析产品与对比产品`;
-  const total = mains.reduce((n, m) => n + (m.main ? 1 : 0) + m.compares.length, 0);
+  const mainNames = mains.filter((m) => m.main).map((m) => withConfigLabel(m.main!.modelId, m.main!.romram));
   const ellipsis: CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
   return (
     <ProductPickerFlyout open={open} onOpenChange={setOpen}>
@@ -101,15 +103,11 @@ function ProductPickerEntry() {
             </span>
           )
         ) : (
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }} data-testid="entry-multi">
-            <span className="tnum" style={{ fontSize: 13, fontWeight: 600, color: color.ink, flexShrink: 0 }}>{mains.length} 个产品组</span>
-            <span aria-hidden style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
-              {mains.slice(0, 3).map((m) => (m.main ? <span key={m.id} style={{ marginLeft: -3 }}><BrandDot brand={brandOfModel(m.main.modelId)} /></span> : null))}
+          // 多组：只列各组主产品名（Eason 2026-12-02 第六轮：「这里应该显示产品组主产品名称即可」——组数 / 色点 / 总款数都撤）
+          <span style={{ display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden' }} data-testid="entry-multi">
+            <span className="lpl-ellipsis" style={{ fontSize: 13, color: color.ink }}>
+              {mainNames.join('、')}
             </span>
-            <span className="lpl-ellipsis" style={{ fontSize: 13, color: color.mute }}>
-              {mains.filter((m) => m.main).slice(0, 2).map((m) => `${modelNameOf(m.main!.modelId)}${configTextOf(m.main!.romram) ? ` ${configTextOf(m.main!.romram)}` : ''}`).join('、')}{mains.filter((m) => m.main).length > 2 ? '…' : ''}
-            </span>
-            <span className="tnum" style={{ fontSize: 13, color: color.body, flexShrink: 0 }}>共 {total} 款</span>
           </span>
         )}
         <DownOutlined style={{ marginLeft: 'auto', fontSize: 10, color: color.mute, flexShrink: 0 }} />

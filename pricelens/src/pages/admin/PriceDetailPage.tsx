@@ -15,10 +15,10 @@
 // 采信机制（待办 61）：价格主表「采信」= 是 的行，前台取价只在采信行里取最低（规则在
 // dataModel/aggregate.minPriceOfRows）；本页提供「采信此版本」入口。
 // ============================================================
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Alert, App, Button, ConfigProvider, Dropdown, Form, Input, InputNumber, Modal, Popconfirm, Select, Space,
-  Switch, Table, Tooltip,
+  Alert, App, Button, Dropdown, Form, Input, InputNumber, Modal, Popconfirm, Select, Space,
+  Spin, Switch, Table, Tooltip,
 } from 'antd';
 import { DeleteOutlined, DownloadOutlined, DownOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import type { SorterResult } from 'antd/es/table/interface';
@@ -28,17 +28,25 @@ import {
   type CleanIssue, type CleanKind, type QueryParams, type TableRow,
 } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
-import { color, font, space } from '../../theme/tokens';
-import { filterBarTheme } from '../../components/FilterBar';
+import { color, font, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { brandLabelOf } from '../../components/BrandMark';
-import { AdminCard, DirtyBar, StatusTag, countryNameOf, dirtyRowClass, errorRowClass, numStyle } from './adminUi';
+import { AdminCard, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf, dirtyRowClass, errorRowClass, numStyle, weekLabel } from './adminUi';
 import { productOptionsFor } from './productOptions';
 import OtherTablesIO, { ImportPanel } from './ImportExportPage';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
+import {
+  gapCalendarOf, momSeriesOf, otherPlatformsAtWeek, percentileRank, priceStatsOf, pricedWeeksOf, rrpSeriesOf, weeklySeriesOf,
+} from './priceReference';
 import './adminPrice.css';
 
 const PAGE = 100;
 const INDUSTRIES = ['手机', '平板', '穿戴', '音频', 'IoT', 'PC'];
+/** 本地时间戳 YYYY-MM-DD HH:MM:SS（此前用 toISOString 写的是 UTC，补采任务的创建时间比本机慢 8 小时——第六轮复核） */
+const localStamp = (): string => {
+  const d = new Date();
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
 const NUM_COLS = new Set(['平台成交价', '平台划线价', '平台成交价(美元)', '平台划线价(美元)', '汇率(本币/美元)']);
 const EDITABLE = ['周', '版本', '版本说明', '采集日期', '国家编码', '产业', '品牌', '型号', '配置1', '配置2', '网络制式', '材质', '平台', '平台成交价', '平台划线价', '汇率(本币/美元)', '是否套装', '促销权益', '链接'];
 /** 异常类型（复用服务器 clean_issues 的 kind，不另造一套） */
@@ -51,6 +59,13 @@ const CLEAN_TYPES: { key: CleanKind; label: string }[] = [
 ];
 /** 补采任务从价格行带出的列 */
 const RECRAWL_COPY_COLS = ['国家编码', '国家名', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '平台', '周'] as const;
+
+/** 参考数据的产品键筛选（同 国家 × 产业 × 品牌 × 型号 × 配置 × 次要配置，跨周跨平台） */
+export const productFiltersOf = (r: TableRow): Record<string, string> => {
+  const f: Record<string, string> = { 国家编码: r['国家编码'], 产业: r['产业'], 品牌: r['品牌'], 型号: r['型号'] };
+  for (const c of ['配置1', '配置2', '配置3', '配置4', '网络制式', '材质'] as const) f[c] = r[c] ?? '';
+  return f;
+};
 
 export interface PriceFilters {
   国家编码?: string;
@@ -99,7 +114,7 @@ export function readDeepLink(search: string = window.location.search): { filters
   }
 }
 
-function EditableCell({ value, col, onCommit }: { value: string; col: string; onCommit: (v: string) => void }) {
+function EditableCell({ value, col, onCommit, display }: { value: string; col: string; onCommit: (v: string) => void; display?: string }) {
   const [editing, setEditing] = useState(false);
   const [v, setV] = useState(value);
   useEffect(() => setV(value), [value]);
@@ -117,7 +132,7 @@ function EditableCell({ value, col, onCommit }: { value: string; col: string; on
         style={{ ...(isNum ? numStyle : { fontVariantNumeric: 'tabular-nums' }), minHeight: 20, cursor: 'text', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
         title={value}
       >
-        {value || <span style={{ color: color.hairlineStrong }}>—</span>}
+        {display || value || <span style={{ color: color.hairlineStrong }}>—</span>}
       </div>
     );
   }
@@ -295,7 +310,7 @@ function RecrawlModal({ row, defaultReason, onClose, onDone }: { row: TableRow; 
     const v = await form.validateFields() as { reason: string };
     const task: TableRow = { 备注: '' };
     for (const c of RECRAWL_COPY_COLS) task[c] = row[c] ?? '';
-    task['创建时间'] = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    task['创建时间'] = localStamp();
     task['状态'] = '待补采';
     task['原因'] = v.reason.trim();
     task['关联行ID'] = row['行ID'] ?? '';
@@ -424,6 +439,224 @@ function TaskPanel({ open, onClose, canEdit, onChanged }: { open: boolean; onClo
   );
 }
 
+// ============================================================
+// 异常行参考（第六轮⑤④）：按异常类型给决策参考——展开行时拉一次该产品键
+// （国家 × 产业 × 品牌 × 型号 × 配置 × 次要配置）在价格主表的全部价格行，
+// 客户端切各视图：环比（最近 8 周 + 环比%）、极值（窗口价格分布 + 本行位置 + 同周其它平台）、
+// 缺周（缺口前后日历周）、划线价比例（近 8 周 RRP / 折后价 / 折扣率）、单周（全部有价周）。
+// ============================================================
+const fmtPct = (v: number | null): string => (v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(1)}%`);
+const fmtMoney = (v: number | null): string => (v == null ? '—' : Math.round(v).toLocaleString('en-US'));
+
+function MiniTable({ head, children }: { head: string[]; children: ReactNode }): ReactNode {
+  return (
+    <table style={{ borderCollapse: 'collapse', fontSize: 12, fontVariantNumeric: 'tabular-nums', maxWidth: '100%' }}>
+      <thead>
+        <tr>
+          {head.map((h, i) => (
+            <th key={h} style={{ textAlign: i === 0 ? 'left' : 'right', fontWeight: 400, color: color.mute, padding: '2px 12px 2px 0', borderBottom: `1px solid ${color.hairline}`, whiteSpace: 'nowrap' }}>{h}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>{children}</tbody>
+    </table>
+  );
+}
+
+const miniTd = (opts: { first?: boolean; highlight?: boolean } = {}): React.CSSProperties => ({
+  textAlign: opts.first ? 'left' : 'right',
+  padding: '2px 12px 2px 0',
+  borderBottom: `1px solid ${color.hairline}`,
+  background: opts.highlight ? color.warningSoft : undefined,
+  whiteSpace: 'nowrap',
+});
+
+function SectionTitle({ children }: { children: ReactNode }): ReactNode {
+  return <div style={{ fontSize: 11, fontWeight: 600, color: color.mute, margin: `${space.xs}px 0 2px` }}>{children}</div>;
+}
+
+/** 当周该产品其它平台价（环比 / 极值参考共用） */
+function OtherPlatforms({ rows, week, platform }: { rows: TableRow[]; week: string; platform: string }): ReactNode {
+  const others = otherPlatformsAtWeek(rows, week, platform);
+  if (!others.length) return <span style={{ fontSize: 11, color: color.mute }}>当周没有其它平台价格</span>;
+  return (
+    <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8, fontSize: 12 }}>
+      <span style={{ fontSize: 11, color: color.mute }}>当周其它平台价：</span>
+      {others.map((o) => (
+        <span key={o.platform} className="tnum" data-testid="ref-other-platform">
+          {o.platform} <b style={{ fontWeight: 500 }}>{fmtMoney(o.price)}</b>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function ReferencePanel({ row, issues }: { row: TableRow; issues: CleanIssue[] }): ReactNode {
+  const [rows, setRows] = useState<TableRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const r = await fetchAllRows('价格主表', { filters: productFiltersOf(row), sort: '周', desc: false });
+        if (alive) setRows(r.rows);
+      } catch (e) {
+        if (alive) setError(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [row]);
+
+  const platform = row['平台'] ?? '';
+  const week = row['周'] ?? '';
+  const dimWeeks = useMemo(() => dimTime.map((t) => `${t.week_id.slice(0, 4)}W${t.week_id.slice(4)}`).sort(), []);
+  const kinds = useMemo(() => [...new Set(issues.map((i) => i.kind))], [issues]);
+
+  const head = (
+    <span style={{ fontSize: 11, color: color.mute }}>
+      参考 · {brandLabelOf(row['品牌'])} {row['型号']} · {platform} · 周 <span className="tnum">{weekLabel(week)}</span>（同产品键的全部价格行，跨周跨平台）
+    </span>
+  );
+  if (error) return <div style={{ padding: space.sm }}><Alert type="error" showIcon message={`参考数据读取失败：${error}`} /></div>;
+  if (!rows) return <div style={{ padding: space.sm }}><Spin size="small" /> <span style={{ fontSize: 11, color: color.mute }}>正在读取参考数据…</span></div>;
+
+  const sections: ReactNode[] = [];
+
+  if (kinds.includes('mom')) {
+    const mom = momSeriesOf(rows, platform, week);
+    sections.push(
+      <div key="mom" data-testid="ref-mom">
+        <SectionTitle>最近 8 周价格（本平台）与环比</SectionTitle>
+        <MiniTable head={['周', '价格', '环比']}>
+          {mom.map((x) => (
+            <tr key={x.week}>
+              <td style={miniTd({ first: true, highlight: x.week === week })}>{weekLabel(x.week)}{x.week === week ? ' ⚠' : ''}</td>
+              <td style={miniTd({ highlight: x.week === week })}>{fmtMoney(x.price)}</td>
+              <td style={{ ...miniTd({ highlight: x.week === week }), color: x.mom == null ? color.mute : color.body }}>{fmtPct(x.mom)}</td>
+            </tr>
+          ))}
+        </MiniTable>
+        <div style={{ marginTop: 4 }}>
+          <OtherPlatforms rows={rows} week={week} platform={platform} />
+        </div>
+      </div>,
+    );
+  }
+
+  if (kinds.includes('outlier')) {
+    const series = weeklySeriesOf(rows, platform).map((x) => x.price).filter((p): p is number => p != null);
+    const stats = priceStatsOf(series);
+    const own = Number(row['平台成交价']);
+    const rank = Number.isFinite(own) ? percentileRank(series, own) : null;
+    sections.push(
+      <div key="outlier" data-testid="ref-outlier">
+        <SectionTitle>价格分布（本平台全部有价周）与本行位置</SectionTitle>
+        {stats ? (
+          <div className="tnum" style={{ fontSize: 12, display: 'flex', flexWrap: 'wrap', gap: space.md }}>
+            <span>最低 <b style={{ fontWeight: 500 }}>{fmtMoney(stats.min)}</b></span>
+            <span>25% <b style={{ fontWeight: 500 }}>{fmtMoney(stats.p25)}</b></span>
+            <span>中位 <b style={{ fontWeight: 500 }}>{fmtMoney(stats.median)}</b></span>
+            <span>75% <b style={{ fontWeight: 500 }}>{fmtMoney(stats.p75)}</b></span>
+            <span>最高 <b style={{ fontWeight: 500 }}>{fmtMoney(stats.max)}</b></span>
+            {rank != null && (
+              <span style={{ color: color.warningInk }}>
+                本行 {fmtMoney(own)}（第 {rank} 百分位）
+              </span>
+            )}
+          </div>
+        ) : (
+          <span style={{ fontSize: 11, color: color.mute }}>本平台没有可比价格</span>
+        )}
+        <div style={{ marginTop: 4 }}>
+          <OtherPlatforms rows={rows} week={week} platform={platform} />
+        </div>
+      </div>,
+    );
+  }
+
+  if (kinds.includes('gap')) {
+    const cal = gapCalendarOf(rows, platform, week, dimWeeks);
+    sections.push(
+      <div key="gap" data-testid="ref-gap">
+        <SectionTitle>缺口前后的周（日历周 · 本平台）</SectionTitle>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 12 }}>
+          {cal.map((x) => (
+            <span
+              key={x.week}
+              className="tnum"
+              style={{
+                padding: '1px 8px',
+                borderRadius: 999,
+                border: `1px solid ${x.priced ? color.hairline : color.warning}`,
+                color: x.priced ? color.body : color.warningInk,
+                background: x.priced ? color.canvas : color.warningSoft,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {weekLabel(x.week)} {x.priced ? fmtMoney(x.price) : '缺周'}
+            </span>
+          ))}
+        </div>
+      </div>,
+    );
+  }
+
+  if (kinds.includes('rrp_ratio')) {
+    const rrp = rrpSeriesOf(rows, platform, week);
+    sections.push(
+      <div key="rrp" data-testid="ref-rrp">
+        <SectionTitle>近 8 周 RRP / 折后价 / 折扣率（本平台）</SectionTitle>
+        <MiniTable head={['周', '折后价', '划线价', '折扣率']}>
+          {rrp.map((x) => (
+            <tr key={x.week}>
+              <td style={miniTd({ first: true, highlight: x.week === week })}>{weekLabel(x.week)}</td>
+              <td style={miniTd({ highlight: x.week === week })}>{fmtMoney(x.price)}</td>
+              <td style={miniTd({ highlight: x.week === week })}>{fmtMoney(x.rrp)}</td>
+              <td style={{ ...miniTd({ highlight: x.week === week }), color: x.discount == null ? color.mute : color.body }}>{fmtPct(x.discount == null ? null : 100 - x.discount)}</td>
+            </tr>
+          ))}
+        </MiniTable>
+      </div>,
+    );
+  }
+
+  if (kinds.includes('single_week')) {
+    const weeks = pricedWeeksOf(rows, platform);
+    sections.push(
+      <div key="single" data-testid="ref-single">
+        <SectionTitle>该产品全部有价周（本平台，共 {weeks.length} 周）</SectionTitle>
+        <div style={{ maxHeight: 132, overflowY: 'auto' }}>
+          <MiniTable head={['周', '价格']}>
+            {weeks.map((x) => (
+              <tr key={x.week}>
+                <td style={miniTd({ first: true, highlight: x.week === week })}>{weekLabel(x.week)}</td>
+                <td style={miniTd({ highlight: x.week === week })}>{fmtMoney(x.price)}</td>
+              </tr>
+            ))}
+          </MiniTable>
+        </div>
+      </div>,
+    );
+  }
+
+  if (!sections.length) {
+    return (
+      <div style={{ padding: space.sm }}>
+        {head}
+        <div style={{ marginTop: 4, fontSize: 11, color: color.mute }}>这一行没有标记异常类型。</div>
+      </div>
+    );
+  }
+  return (
+    <div style={{ padding: `${space.xs}px ${space.sm}px ${space.sm}px`, display: 'flex', flexDirection: 'column', gap: space.sm }}>
+      {head}
+      {sections}
+    </div>
+  );
+}
+
 export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: { canEdit: boolean; filters: PriceFilters; onFiltersChange: (f: PriceFilters) => void }) {
   const { message, modal } = App.useApp();
   const [page, setPage] = useState(1);
@@ -469,6 +702,19 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     return c;
   }, [issues]);
 
+  // ---- 批量处理（异常模式，第六轮⑤③）：勾选行（默认全选当前筛选结果）→ 批量忽略 / 补采 / 删该周 ----
+  const [checkedRows, setCheckedRows] = useState<string[] | null>(null); // null = 全选当前筛选结果
+  const [batchBusy, setBatchBusy] = useState<{ label: string; done: number; total: number } | null>(null);
+  const [batchFails, setBatchFails] = useState<{ label: string; reason: string }[]>([]);
+  const [batchIgnoreOpen, setBatchIgnoreOpen] = useState(false);
+  const [batchIgnoreNote, setBatchIgnoreNote] = useState('');
+  const [batchRecrawlOpen, setBatchRecrawlOpen] = useState(false);
+  const [batchRecrawlReason, setBatchRecrawlReason] = useState('');
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  const [batchDeleteConfirm, setBatchDeleteConfirm] = useState('');
+  /** 「只看异常 / 异常类型」客户端过滤的全量行（跨页；批量默认目标） */
+  const filteredRowsRef = useRef<TableRow[]>([]);
+
   // ---- 补采任务计数 ----
   const [taskCount, setTaskCount] = useState<number | null>(null);
   const [tasksOpen, setTasksOpen] = useState(false);
@@ -508,23 +754,30 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ---- 读表：「只看异常」= 拉全量 + 按异常行客户端过滤分页；否则服务端分页 ----
+  // ---- 读表：「只看异常」或选了异常类型 = 拉全量 + 按异常行客户端过滤分页；否则服务端分页 ----
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     setLoadError(null);
     try {
       const qp = priceQueryOf(filters);
-      if (onlyIssues) {
+      const ks = kindsRef.current;
+      const clientMode = onlyIssues || ks.length > 0;
+      if (clientMode) {
         const all = await fetchAllRows('价格主表', { ...qp, sort: sort.col, desc: sort.desc });
         const m = issueMapRef.current;
-        const ks = kindsRef.current;
         const rows = all.rows.filter((r) => {
           const list = m.get(rowKeyOf(r)) ?? [];
-          return ks.length ? list.some((i) => ks.includes(i.kind)) : list.length > 0;
+          if (onlyIssues && !list.length) return false;
+          if (ks.length && !list.some((i) => ks.includes(i.kind))) return false;
+          return true;
         });
+        filteredRowsRef.current = rows;
+        setCheckedRows(null); // 默认全选当前筛选结果
         setTotal(rows.length);
         draft.setBase(rows.slice((page - 1) * PAGE, page * PAGE));
       } else {
+        filteredRowsRef.current = [];
+        setCheckedRows(null);
         const r = await queryTable('价格主表', { ...qp, sort: sort.col, desc: sort.desc, offset: (page - 1) * PAGE, limit: PAGE });
         setTotal(r.total);
         draft.setBase(r.rows);
@@ -535,15 +788,15 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filters, sort, page, onlyIssues]);
+  }, [filters, sort, page, onlyIssues, kinds]);
   useEffect(() => {
     void load();
   }, [load]);
-  // 异常清单就绪 / 刷新后，「只看异常」模式重算（缺周问题没有具体行，不参与行标记）
+  // 异常清单就绪 / 刷新后，客户端过滤模式重算（缺周问题没有具体行，不参与行标记）
   useEffect(() => {
-    if (onlyIssues && issuesEpoch > 0) void load();
+    if ((onlyIssues || kinds.length > 0) && issuesEpoch > 0) void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [issuesEpoch]);
+  }, [issuesEpoch, kinds]);
 
   /** 任何写操作之后：刷新表、异常清单与补采任务计数 */
   const afterMutation = useCallback(async (): Promise<void> => {
@@ -661,6 +914,130 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     }
   };
 
+  // ---- 批量处理（第六轮⑤③）：逐条调现有接口，显示进度与结果汇总，失败项列出 ----
+
+  const rowLabelOf = (r: TableRow): string => `${brandLabelOf(r['品牌'])} ${r['型号']} · ${r['平台']} · ${weekLabel(r['周'])}`;
+
+  /** 批量目标：勾选行（跨页）；没勾 = 全选当前筛选结果 */
+  const batchTargets = useMemo(() => {
+    if (!onlyIssues) return [];
+    const all = filteredRowsRef.current;
+    if (!checkedRows) return all;
+    const set = new Set(checkedRows);
+    return all.filter((r) => set.has(rowKeyOf(r)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onlyIssues, checkedRows, issues, draft.rows]);
+
+  /** 逐条执行任务并记进度 / 失败清单 */
+  const runJobs = async (label: string, jobs: { label: string; run: () => Promise<void> }[]): Promise<void> => {
+    setBatchFails([]);
+    setBatchBusy({ label, done: 0, total: jobs.length });
+    const fails: { label: string; reason: string }[] = [];
+    let done = 0;
+    for (const job of jobs) {
+      try {
+        await job.run();
+      } catch (e) {
+        fails.push({ label: job.label, reason: e instanceof Error ? e.message : String(e) });
+      }
+      done += 1;
+      setBatchBusy({ label, done, total: jobs.length });
+    }
+    setBatchBusy(null);
+    setBatchFails(fails);
+    if (fails.length) message.warning(`${label}完成 ${jobs.length - fails.length}/${jobs.length}，失败项见下方清单`);
+    else message.success(`${label}完成 ${jobs.length} 项`);
+    await afterMutation();
+  };
+
+  /** 批量忽略：同一问题覆盖多行只处理一次（resolveIssue 按 问题ID 处理） */
+  const runBatchIgnore = async (): Promise<void> => {
+    const note = batchIgnoreNote.trim();
+    if (!note) {
+      message.error('忽略必须写备注');
+      return;
+    }
+    setBatchIgnoreOpen(false);
+    const seen = new Set<string>();
+    const jobs: { label: string; run: () => Promise<void> }[] = [];
+    for (const r of batchTargets) {
+      for (const issue of issueMap.get(rowKeyOf(r)) ?? []) {
+        if (seen.has(issue.id)) continue;
+        seen.add(issue.id);
+        jobs.push({
+          label: `${issue.kindLabel} · ${issue.key.join(' · ')}`,
+          run: async () => {
+            await resolveIssue(issue.id, { action: 'ignore', rowId: issue.rowIds[0], note });
+          },
+        });
+      }
+    }
+    if (!jobs.length) return;
+    await runJobs('批量忽略', jobs);
+  };
+
+  /** 批量重新采集并补录：每行生成一条补采任务（同一原因） */
+  const runBatchRecrawl = async (): Promise<void> => {
+    const reason = batchRecrawlReason.trim();
+    if (!reason) {
+      message.error('请写补采原因');
+      return;
+    }
+    setBatchRecrawlOpen(false);
+    const jobs = batchTargets.map((r) => ({
+      label: rowLabelOf(r),
+      run: async (): Promise<void> => {
+        const task: TableRow = { 备注: '' };
+        for (const c of RECRAWL_COPY_COLS) task[c] = r[c] ?? '';
+        task['创建时间'] = localStamp();
+        task['状态'] = '待补采';
+        task['原因'] = reason;
+        task['关联行ID'] = r['行ID'] ?? '';
+        await writeRows('补采任务', [task], [], `批量补采-${r['行ID']}`);
+      },
+    }));
+    if (!jobs.length) return;
+    await runJobs('批量重新采集并补录', jobs);
+  };
+
+  /** 批量删除该周数据：按 周 × 产品 × 平台 × 配置 分组，逐组删除全部版本行 */
+  const runBatchDelete = async (): Promise<void> => {
+    if (batchDeleteConfirm.trim() !== '删除') {
+      message.error('请输入「删除」确认');
+      return;
+    }
+    setBatchDeleteOpen(false);
+    const groups = new Map<string, TableRow>();
+    for (const r of batchTargets) {
+      const k = JSON.stringify(groupFiltersOf(r));
+      if (!groups.has(k)) groups.set(k, r);
+    }
+    const jobs = [...groups.values()].map((r) => ({
+      label: rowLabelOf(r),
+      run: async (): Promise<void> => {
+        const group = (await queryTable('价格主表', { filters: groupFiltersOf(r), limit: 200 })).rows;
+        const ids = group.map((g) => g['行ID']).filter(Boolean);
+        if (!ids.length) return;
+        await writeRows('价格主表', [], ids, `批量删除该周-${r['行ID']}`);
+      },
+    }));
+    if (!jobs.length) return;
+    await runJobs('批量删除该周数据', jobs);
+  };
+
+  const batchMenu = (key: string): void => {
+    if (key === 'ignore') {
+      setBatchIgnoreNote('');
+      setBatchIgnoreOpen(true);
+    } else if (key === 'recrawl') {
+      setBatchRecrawlReason('');
+      setBatchRecrawlOpen(true);
+    } else if (key === 'delete') {
+      setBatchDeleteConfirm('');
+      setBatchDeleteOpen(true);
+    }
+  };
+
   // ---- 深链目标行高亮 + 滚动 ----
   useEffect(() => {
     if (loading || !targetRow) return;
@@ -679,7 +1056,8 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     ellipsis: true,
     render: (v: string, r: TableRow) =>
       canEdit && EDITABLE.includes(name) ? (
-        <EditableCell value={v ?? ''} col={name} onCommit={(nv) => draft.edit(rowKeyOf(r), { [name]: nv })} />
+        // 品牌列可编辑态也要显示品牌显示名（表里是键 HUAWEI）——第六轮复核发现只有只读态走了 brandLabelOf
+        <EditableCell value={v ?? ''} col={name} display={name === '品牌' && v ? brandLabelOf(v) : undefined} onCommit={(nv) => draft.edit(rowKeyOf(r), { [name]: nv })} />
       ) : name === '品牌' && v ? (
         // 品牌显示名（Huawei），不是表里的键（HUAWEI）——Eason 2026-12-02：不要 IT 键值
         <span title={v}>{brandLabelOf(v)}</span>
@@ -696,10 +1074,10 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   const errorsShown = [...draft.results.values()].filter((r) => r.status === 'error');
 
   return (
-    <ConfigProvider theme={filterBarTheme}>
+    <AdminProvider>
       <AdminCard
-        title={<span style={{ fontSize: 13 }}>价格明细</span>}
-        extra={<span style={{ fontSize: 11, color: color.mute }}>价格 / 导入导出 / 异常处理合一；改动写备份，前台取价立即刷新</span>}
+        title={<span style={{ fontSize: adminFont.title }}>价格明细</span>}
+        extra={<span style={{ fontSize: adminFont.note, color: color.mute }}>价格 / 导入导出 / 异常处理合一；改动写备份，前台取价立即刷新</span>}
       >
         {/* 顶部筛选行 */}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginBottom: space.sm, alignItems: 'center' }}>
@@ -728,26 +1106,45 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <Switch size="small" checked={onlyIssues} onChange={(on) => {
               setOnlyIssues(on);
+              setCheckedRows(null);
+              setBatchFails([]);
               setPage(1);
             }} data-testid="only-issues" />
             <span style={{ fontSize: 12, color: color.body }}>只看异常</span>
           </span>
-          <Select
-            allowClear
-            mode="multiple"
-            size="small"
-            placeholder="异常类型"
-            value={kinds}
-            onChange={(v) => {
-              setKinds(v);
-              setPage(1);
-            }}
-            disabled={!onlyIssues}
-            options={CLEAN_TYPES.map((t) => ({ value: t.key, label: `${t.label} ${kindCounts.get(t.key) ?? 0}` }))}
-            maxTagCount="responsive"
-            style={{ minWidth: 150 }}
-            aria-label="异常类型"
-          />
+          {/* 第六轮⑤②：异常原因 chip 筛选（带计数，点 chip = 只看该类；多选可叠加） */}
+          <span role="group" aria-label="异常类型" data-testid="kind-chips" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+            {CLEAN_TYPES.map((t) => {
+              const on = kinds.includes(t.key);
+              const c = kindCounts.get(t.key) ?? 0;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  aria-pressed={on}
+                  data-testid={`kind-chip-${t.key}`}
+                  onClick={() => {
+                    setKinds(on ? kinds.filter((k) => k !== t.key) : [...kinds, t.key]);
+                    setPage(1);
+                  }}
+                  style={{
+                    height: 22,
+                    padding: '0 8px',
+                    borderRadius: 999,
+                    border: `1px solid ${on ? color.link : color.hairline}`,
+                    background: on ? selectSoft : color.canvas,
+                    color: on ? selectSoftInk : c === 0 ? color.hairlineStrong : color.body,
+                    font: 'inherit',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {t.label} <span className="tnum" style={{ color: on ? selectSoftInk : color.mute }}>{c}</span>
+                </button>
+              );
+            })}
+          </span>
         </div>
 
         {/* 工具行 */}
@@ -782,6 +1179,25 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
               补采任务{taskCount != null && taskCount > 0 ? `（${taskCount}）` : ''}
             </Button>
           )}
+          {/* 第六轮⑤③：异常模式批量处理（勾选行 / 默认全选当前筛选结果） */}
+          {canEdit && serverOn && onlyIssues && (
+            <Dropdown
+              menu={{
+                items: [
+                  { key: 'ignore', label: '批量忽略（必填备注）' },
+                  { key: 'recrawl', label: '批量重新采集并补录' },
+                  { key: 'delete', label: '批量删除该周数据', danger: true },
+                ],
+                onClick: ({ key }) => batchMenu(String(key)),
+              }}
+              disabled={batchTargets.length === 0 || !!batchBusy}
+              trigger={['click']}
+            >
+              <Button size="small" data-testid="batch-menu">
+                批量处理（{batchTargets.length}） <DownOutlined />
+              </Button>
+            </Dropdown>
+          )}
           <span style={{ flex: 1 }} />
           {serverOn && (
             <Button size="small" type="text" onClick={() => setOtherIOOpen(true)} data-testid="open-other-io">
@@ -801,6 +1217,26 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           />
         )}
         {loadError && <Alert type="error" showIcon message={`价格主表读取失败：${loadError}`} style={{ marginBottom: space.md }} />}
+        {/* 批量进度 / 结果汇总（第六轮⑤③） */}
+        {(batchBusy || batchFails.length > 0) && (
+          <div
+            role="status"
+            data-testid="batch-progress"
+            style={{ display: 'flex', alignItems: 'baseline', gap: space.sm, flexWrap: 'wrap', padding: `${space.sm}px ${space.md}px`, marginBottom: space.md, background: color.canvasSoft2, border: `1px solid ${color.hairline}`, borderRadius: 6, fontSize: 12 }}
+          >
+            <span className="tnum" style={{ fontWeight: 600 }}>
+              {batchBusy ? `${batchBusy.label}… ${batchBusy.done}/${batchBusy.total}` : `批量完成，${batchFails.length} 项失败`}
+            </span>
+            {batchBusy && <Spin size="small" />}
+            {batchFails.length > 0 && (
+              <ul style={{ margin: 0, paddingLeft: 16, fontSize: 11, color: color.error }}>
+                {batchFails.map((f) => (
+                  <li key={f.label}>{f.label}：{f.reason}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
 
         <Table<TableRow>
           className="lpl-admin-table lpl-admin-price-table"
@@ -809,7 +1245,25 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           rowKey={rowKeyOf}
           dataSource={draft.rows}
           scroll={{ x: 2400, y: 560 }}
-          rowSelection={canEdit ? { type: 'radio', selectedRowKeys: selectedKey ? [selectedKey] : [], onChange: (keys) => setSelectedKey((keys[0] as string) ?? null), columnWidth: 32 } : undefined}
+          rowSelection={
+            canEdit
+              ? onlyIssues
+                ? {
+                    // 第六轮⑤③：异常模式 = 多选（默认全选当前筛选结果），供批量处理
+                    type: 'checkbox',
+                    columnWidth: 32,
+                    selectedRowKeys: checkedRows ?? draft.rows.map(rowKeyOf),
+                    onChange: (keys) => setCheckedRows(keys.map(String)),
+                  }
+                : { type: 'radio', selectedRowKeys: selectedKey ? [selectedKey] : [], onChange: (keys) => setSelectedKey((keys[0] as string) ?? null), columnWidth: 32 }
+              : undefined
+          }
+          expandable={{
+            // 第六轮⑤④：异常行的「参考」展开（按异常类型给决策参考）
+            rowExpandable: (r) => (issueMap.get(rowKeyOf(r))?.length ?? 0) > 0,
+            expandedRowRender: (r) => <ReferencePanel row={r} issues={issueMap.get(rowKeyOf(r)) ?? []} />,
+            columnWidth: 32,
+          }}
           rowClassName={(r) => {
             const k = rowKeyOf(r);
             if (draft.results.get(k)?.status === 'error') return errorRowClass;
@@ -829,16 +1283,21 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           columns={[
             { title: '状态', key: 'st', width: 72, fixed: 'left', render: (_: unknown, r) => statusOf(r) },
             {
+              // 第六轮⑤①：固定「异常」列——⚠ + 类型短名，悬停出说明；非「只看异常」模式同样显示
               title: '异常',
               key: 'warn',
-              width: 44,
+              width: 110,
               fixed: 'left',
               render: (_: unknown, r: TableRow) => {
-                const list = (issueMap.get(rowKeyOf(r)) ?? []).map((i) => `${i.kindLabel}：${i.detail}`);
+                const list = issueMap.get(rowKeyOf(r)) ?? [];
                 if (!list.length) return null;
+                // 列里的类型短名与筛选 chips 同一套文案（CLEAN_TYPES）；悬停说明仍用服务器的完整 kindLabel
+                const labels = [...new Set(list.map((i) => CLEAN_TYPES.find((t) => t.key === i.kind)?.label ?? i.kindLabel))];
                 return (
-                  <Tooltip title={<div>{list.map((t) => <div key={t} style={{ maxWidth: 320 }}>{t}</div>)}</div>}>
-                    <span data-testid="anomaly-mark" style={{ color: color.warning, cursor: 'default' }} aria-label="该行有异常">⚠</span>
+                  <Tooltip title={<div>{list.map((i) => <div key={i.id} style={{ maxWidth: 320 }}>{i.kindLabel}：{i.detail}</div>)}</div>}>
+                    <span data-testid="anomaly-mark" style={{ color: color.warning, cursor: 'default', whiteSpace: 'nowrap' }} aria-label={`该行有异常：${labels.join('、')}`}>
+                      ⚠ <span style={{ color: color.warningInk }}>{labels.join('、')}</span>
+                    </span>
                   </Tooltip>
                 );
               },
@@ -935,7 +1394,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           ]}
         />
         <p style={{ margin: `${space.sm}px 0 0`, fontSize: 11, color: color.mute }}>
-          双击单元格编辑（回车确认、Esc 取消）；⚠ = 智能识别的异常行（悬停看类型与说明），行尾「处理」可改版本 / 删该周 / 补采。改本币价或汇率不改美元价时，保存时美元价按「价格 ÷ 汇率」自动重算。
+          双击单元格编辑（回车确认、Esc 取消）；⚠ = 异常行（悬停看说明，点行首箭头看参考），行尾「处理」可改版本 / 删该周 / 补采；异常模式可勾选行批量处理。保存时美元价按「价格 ÷ 汇率」自动重算。
         </p>
       </AdminCard>
 
@@ -983,6 +1442,50 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           </div>
         )}
       </Modal>
-    </ConfigProvider>
+
+      {/* 批量忽略（第六轮⑤③：必填备注） */}
+      <Modal
+        title={`批量忽略（${batchTargets.length} 行涉及的异常）`}
+        open={batchIgnoreOpen}
+        onCancel={() => setBatchIgnoreOpen(false)}
+        okText="批量忽略"
+        cancelText="取消"
+        okButtonProps={{ disabled: !batchIgnoreNote.trim() }}
+        onOk={() => void runBatchIgnore()}
+      >
+        <p style={{ margin: `0 0 ${space.md}px`, fontSize: 12, color: color.body }}>同一问题覆盖多行只处理一次；被忽略的异常从异常清单消失。</p>
+        <Input.TextArea rows={3} value={batchIgnoreNote} onChange={(e) => setBatchIgnoreNote(e.target.value)} placeholder="备注（必填）：例如页面确认为真实价格" aria-label="批量忽略备注" />
+      </Modal>
+
+      {/* 批量重新采集并补录 */}
+      <Modal
+        title={`批量重新采集并补录（${batchTargets.length} 行）`}
+        open={batchRecrawlOpen}
+        onCancel={() => setBatchRecrawlOpen(false)}
+        okText="生成补采任务"
+        cancelText="取消"
+        okButtonProps={{ disabled: !batchRecrawlReason.trim() }}
+        onOk={() => void runBatchRecrawl()}
+      >
+        <p style={{ margin: `0 0 ${space.md}px`, fontSize: 12, color: color.body }}>每行生成一条补采任务（同一原因）；同一 周 × 产品 × 平台 出现新的价格行时任务自动置「已补录」。</p>
+        <Input.TextArea rows={3} value={batchRecrawlReason} onChange={(e) => setBatchRecrawlReason(e.target.value)} placeholder="原因（必填，采集同学能看到）" aria-label="批量补采原因" />
+      </Modal>
+
+      {/* 批量删除该周数据（二次确认 + 输入确认） */}
+      <Modal
+        title={`批量删除该周数据（${batchTargets.length} 行）`}
+        open={batchDeleteOpen}
+        onCancel={() => setBatchDeleteOpen(false)}
+        okText="删除"
+        cancelText="取消"
+        okButtonProps={{ danger: true, disabled: batchDeleteConfirm.trim() !== '删除' }}
+        onOk={() => void runBatchDelete()}
+      >
+        <p style={{ margin: `0 0 ${space.md}px`, fontSize: 12, color: color.body }}>
+          将按 周 × 产品 × 平台 × 配置 分组，删除每组在价格主表的<b>全部版本行</b>。删除写备份，可在「备份恢复」恢复。
+        </p>
+        <Input value={batchDeleteConfirm} onChange={(e) => setBatchDeleteConfirm(e.target.value)} placeholder='输入「删除」确认' aria-label="删除确认输入" />
+      </Modal>
+    </AdminProvider>
   );
 }

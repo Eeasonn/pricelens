@@ -590,6 +590,9 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   };
   const clearDraft = (): void => {
     setDraft(emptyDraft());
+    // 多选添加态的勾选在 pendingMains（Eason 2026-12-02 第六轮：「清空」点了没反应——此前只清单组草稿）
+    setPendingMains([]);
+    setPriceFallback(new Set());
     setRemoved(0);
     setRecOpen(false);
   };
@@ -717,7 +720,12 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
                 pendingMains={pendingMains}
                 compsOf={compsForMulti}
                 currency={state.currency}
-                onPriceFallback={(sel) => setPriceFallback((prev) => new Set([...prev, selKey(sel)]))}
+                onPriceFallback={(sel) => setPriceFallback((prev) => {
+                  // 可再点一次取消（Eason 2026-12-02 第六轮：按价格相近选了还应能取消）
+                  const next = new Set(prev);
+                  if (!next.delete(selKey(sel))) next.add(selKey(sel));
+                  return next;
+                })}
                 canEditBenchmark={isAdmin}
               />
             ) : undefined}
@@ -760,7 +768,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
             )}
           </button>
         )}
-        <button type="button" onClick={clearDraft} disabled={!count} className="lpl-pk-ghost" style={{ ...FOOTER_BTN, opacity: count ? 1 : 0.5, cursor: count ? 'pointer' : 'not-allowed' }}>清空</button>
+        <button type="button" data-testid="picker-clear" onClick={clearDraft} disabled={multiMain ? pendingMains.length === 0 : !count} className="lpl-pk-ghost" style={{ ...FOOTER_BTN, opacity: multiMain ? (pendingMains.length ? 1 : 0.5) : count ? 1 : 0.5, cursor: multiMain ? (pendingMains.length ? 'pointer' : 'not-allowed') : count ? 'pointer' : 'not-allowed' }}>清空</button>
         <button type="button" data-testid="picker-apply" onClick={apply} disabled={!draft.main} title={draft.main ? undefined : '先选 1 个主关注品'} className={draft.main ? 'lpl-pk-primary' : undefined} style={{ ...FOOTER_PRIMARY, opacity: draft.main ? 1 : 0.5, cursor: draft.main ? 'pointer' : 'not-allowed' }}>
           {target === 'new' ? (pendingMains.length > 1 ? `添加 ${pendingMains.length} 个产品组` : '添加产品组') : '应用产品组'}
         </button>

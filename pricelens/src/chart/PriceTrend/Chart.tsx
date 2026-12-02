@@ -263,6 +263,14 @@ export interface ChartProps {
    *  空心点、悬停卡该行标「沿用」。只作用于折后价线的画线层与悬停卡；series.points
    *  保持 price=null，标签 / 极值 / 区间量尺 / 明细表 / Agent 读不到沿用值。缺省 false */
   carrySingleGap?: boolean;
+  // ---- 2026-12-02 第六轮整改10（Eason）：纠错模式（开发中）----
+  /** true = 图上全部实采价格点变为可点击（命中直径 22px、点放大一号，cursor pointer）；
+   *  点击经 onFixPointClick 跳管理台价格明细。入口按钮由页面层渲染 */
+  fixMode?: boolean;
+  /** 纠错模式点按价格点（seriesKey + 该点 bucketId）；页面层据此跳管理台 */
+  onFixPointClick?: (seriesKey: string, bucketId: string) => void;
+  /** 纠错模式 Esc 退出 */
+  onExitFixMode?: () => void;
   /** 缺周沿用开关提交：图内自带工具行（多平台对比等）时 ⋯ 菜单出这一项；不传 = 菜单里
    *  不出（开关在页面的常驻工具行，如价格走势主图 / 分离面板） */
   onCarryGapOn?: (v: boolean) => void;
@@ -316,6 +324,9 @@ export interface ChartProps {
   dimOutsideBrush?: boolean;
   /** 量价页：竖线从绘图区顶延伸到图表容器底，与下方成本销毛带的同列竖线相接。 */
   extendCrosshair?: boolean;
+  /** 第六轮（2026-12-02 Eason「跟随鼠标位置显示在图表中即可」）：true = 明细浮卡只在鼠标所在的那张图出现，
+   *  联动列（crosshairIdx）只画竖参考线不出卡——分图一排 3 张窄面板时各面板同时浮卡会互相叠压 */
+  tipOnOwnHoverOnly?: boolean;
   // ---- 第196轮（Eason 五条整改）----
   /** ①价差列基准（主分析产品系列 key）：传入且图上存在 ≥2 行时，悬停明细在
    *  「周环比/折扣率」后追加「价差」列——主品行留空（基准），对比行显示相对主品的
@@ -384,6 +395,17 @@ export interface ChartProps {
 }
 
 const HIT_PX = 12; // 圈点点击/悬停命中半径
+/** 小图 / 窄图阈值（2026-12-02 第六轮 E9，Eason 两句话分开落）：
+ *  「小图表模式下只显示最新时间价格」→ 小图 = 绘图区宽 < 300（分图 3 列并排的 420px 面板、
+ *  分列的窄列都算）：价格标签只保留最新时点（精简口径 + 不标极值），悬停浮卡照常跟随鼠标；
+ *  「分辨率极端场景…直接不展示[卡片]，框内提示」→ 窄图 = 绘图区宽 < 150 或容器宽 < 230
+ *  （6 列并排 / 手机级窗口）：不渲染悬停浮卡，悬停时出窄提示。阈值取经验值，可按真机再调 */
+const SMALL_PLOT_W = 300;
+const NARROW_PLOT_W = 150;
+const NARROW_CONTAINER_W = 230;
+/** 纠错模式（第六轮整改10）价格点命中直径（≥10px 半径要求 → 22px 直径）与可见点直径 */
+const FIX_HIT_D = 22;
+const FIX_DOT_D = 9;
 /** 第一百一十四轮：图下方居中明细预留框高度（tipBox 模式；日期行+一产品行+销量行 + 内边距） */
 const TIP_BOX_H = 84;
 /** 列顶固定悬停带的基础高（卡头 18 + 表头 13 + 上下内边距 13；每行 20 另计）。
@@ -414,7 +436,7 @@ const NAME_PILL_BOX: CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',
   gap: 4,
-  padding: '2px 6px', // 2026-11-19 收紧 3px→2px；2026-12-02 左右 8→6（Eason：小药丸别占那么大空间；chrome 宽 chartModel.ZONE_PILL_CHROME_W 同步 34→30）
+  padding: '2px 5px', // 2026-11-19 收紧 3px→2px；2026-12-02 第六轮左右 8→5（Eason：药丸位置空间再压缩留给图表；chrome 宽 chartModel.ZONE_PILL_CHROME_W 同步 30→24）
   background: color.canvas,
   borderRadius: radius.pill,
 };
@@ -576,15 +598,14 @@ function MiniDiscountBadge({ discount, dim }: { discount: number; dim?: boolean 
       className="tnum"
       title={discount > 0.005 ? `较 RRP 高 ${pct}%（溢价）` : `较 RRP 低 ${pct}%`}
       style={{
+        // 第六轮（Eason「周环比换一种更简单的方式呈现颜色，现在底色面积太大了」）：折扣率同一语言——
+        // 纯文字色（需要留意 = 琥珀，其余正文色），不再有底色胶囊
         flexShrink: 0,
-        padding: '0 5px',
-        fontSize: 10,
-        lineHeight: '15px',
-        fontWeight: 700,
-        borderRadius: radius.pill,
-        color: warn ? '#b45309' : selectSoftInk,
-        background: warn ? color.warningSoft : selectSoft,
+        fontSize: 'inherit',
+        fontWeight: 600,
+        color: warn ? '#b45309' : color.body,
         opacity: dim ? 0.3 : undefined,
+        whiteSpace: 'nowrap',
       }}
     >
       {label}
@@ -820,6 +841,19 @@ export default function Chart(props: ChartProps) {
   }, [props.windowKey]);
   // 第一百一十五轮：顶部品牌图例带悬停的产品（受控入站）——与图内药丸悬停同语义
   const legendHoverKey = props.legendHoverKey ?? null;
+  // 纠错模式（第六轮整改10）：Esc 退出
+  useEffect(() => {
+    if (!props.fixMode) return undefined;
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key !== 'Escape') return;
+      const t = ev.target as HTMLElement | null;
+      if (t != null && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      props.onExitFixMode?.();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.fixMode]);
   // 第一百一十六轮 联动高亮集合：悬停名称药丸/图例药丸时 = 仅该系列自身
   //（不再联动其对标竞品/我司）；折线悬停聚焦时 = 单系列。非空时集合外的一切
   //（线/药丸/徽标）降透明。
@@ -1045,6 +1079,10 @@ export default function Chart(props: ChartProps) {
     [width, chartH, gridTop, series, displayScale, currency, props.gridLeft, gridRight, props.nameZoneWidth],
   );
   const geom: Geom | null = fittedGeom.geom;
+  // ---- 小图 / 窄图（第六轮 E9）：小图 = 只标最新时点价格（浮卡照常）；窄图 = 分辨率极端，
+  //      浮卡不渲染（悬停改出窄提示）。width=0（jsdom/首帧）不算，保持既有测试几何 ----
+  const narrowMode = width > 0 && (width < NARROW_CONTAINER_W || (geom != null && geom.plotWidth < NARROW_PLOT_W));
+  const smallChart = width > 0 && geom != null && geom.plotWidth < SMALL_PLOT_W;
 
   // ---- 第一百一十五轮（评审）：量价明细框条位置 = 「时间 X 轴标签底」与「容器
   //      下边界」之间垂直居中（此前贴底偏下）；geom 未就绪时空态兜底贴 chartH ----
@@ -1166,7 +1204,11 @@ export default function Chart(props: ChartProps) {
   // 有值且带 url 的点（退市后停在清库末点，语义仍是「该产品现页」）
   const nameAll = props.nameSeries ?? series;
   const seriesByKey = useMemo(() => new Map(nameAll.map((s) => [s.key, s])), [nameAll]);
-  const labelMode = props.labelMode ?? 'detail';
+  // 小图（含窄图，第六轮 E9）强制「只标最新时点」：精简口径且不标最高/最低——小图里放不下
+  // 多标签，堆叠数字不可读；正常宽度维持调用方口径不变
+  const latestOnly = smallChart || narrowMode;
+  const labelMode = latestOnly ? 'compact' : (props.labelMode ?? 'detail');
+  const markExtremesEff = latestOnly ? false : props.markExtremes;
   // 第196轮整改3（2026-11-05 复检定版）：名称带在「Y 轴刻度标签右侧、绘图区左缘」
   // 之间（带右缘贴绘图区），药丸与价格线位置对齐、重叠最小位移避让——见
   // buildLabelPlan nameZone。依赖收原始值（nameZoneWProp），避免每渲染新建对象
@@ -1200,14 +1242,14 @@ export default function Chart(props: ChartProps) {
         lifecycleRow: (key) => lifecycleDeltas.get(key) != null,
         hiddenKeys: props.hiddenKeys,
         hideNames: props.hideNamePills === true, // 第一百一十三轮：量价面板禁画名称药丸
-        labelMode, // 第一百一十四轮：精简 = 仅最高/最低/最新三价
-        markExtremes: props.markExtremes,
+        labelMode, // 第一百一十四轮：精简 = 仅最高/最低/最新三价；小图模式强制精简（第六轮 E9）
+        markExtremes: markExtremesEff,
         // 两行药丸（2026-11-13 名称带改版）：zone 项带品牌词/配置拆行与 chip 行高
         pillSpecOf: (s) => pillMetaByKey.get(s.key) ?? { name: curveNameOf(s), brandWord: null, cfg: '' },
         // 第196轮整改3：名称带（传入才启用）
         nameZone: nameZoneWProp != null ? { width: nameZoneWProp } : undefined,
       }),
-    [geom, series, granularity, priceTypes, endpointMarks, lifecycleDeltas, props.hiddenKeys, nameAll, props.hideNamePills, labelMode, props.markExtremes, nameZoneWProp, pillMetaByKey, props.hidePillBrand],
+    [geom, series, granularity, priceTypes, endpointMarks, lifecycleDeltas, props.hiddenKeys, nameAll, props.hideNamePills, labelMode, markExtremesEff, latestOnly, narrowMode, nameZoneWProp, pillMetaByKey, props.hidePillBrand],
   );
 
   // ---- 成本细线几何（2026-11-10 Eason：成本从面积改细线；同日审计修：去平滑）：
@@ -1479,7 +1521,7 @@ export default function Chart(props: ChartProps) {
   // （crosshairIdx，第110轮参考线机制延伸）——分离模式悬停任一面板时间列，其余面板
   // 同列同步出各自的明细浮层。十字实线/下钻图标仍只跟 hoverIdx（真实鼠标）
   // 第118轮：高亮时间段提交后，悬停明细只响应时间段内（时间段外整体降透明）
-  const tipIdxRaw = hoverIdx ?? props.crosshairIdx ?? null;
+  const tipIdxRaw = props.tipOnOwnHoverOnly ? hoverIdx : hoverIdx ?? props.crosshairIdx ?? null;
   const brushCommitted = props.brush ?? null;
   const tipIdx =
     brushCommitted && tipIdxRaw != null && (tipIdxRaw < brushCommitted[0] || tipIdxRaw > brushCommitted[1])
@@ -2506,6 +2548,43 @@ export default function Chart(props: ChartProps) {
           {(() => {
             if (!geom) return null;
             if (!tipBandOn && (tipIdx == null || tipIdx >= geom.n)) return null;
+            // 小图模式（第六轮 E9）：不渲染悬停浮卡（极端窄图放不下卡片、数字堆叠难读）——
+            // 鼠标移入时在绘图区内出一枚 11px mute 小提示，明细改去全屏 / 下方明细表看
+            if (!tipBandOn && narrowMode && tipIdx != null && tipIdx < geom.n) {
+              return (
+                <div
+                  data-testid="tip-narrow-hint"
+                  style={{
+                    position: 'absolute',
+                    left: geom.plotLeft,
+                    top: geom.plotTop,
+                    width: geom.plotWidth,
+                    height: geom.plotHeight,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    pointerEvents: 'none',
+                    zIndex: 20,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: 11,
+                      lineHeight: '16px',
+                      color: color.mute,
+                      background: color.canvas,
+                      border: `1px solid ${color.hairline}`,
+                      borderRadius: radius.control,
+                      padding: '3px 10px',
+                      maxWidth: '92%',
+                      textAlign: 'center',
+                    }}
+                  >
+                    窗口较窄：请在电脑端全屏查看明细，或在下方明细表查看
+                  </span>
+                </div>
+              );
+            }
             // 列顶带（58-A）：未悬停 = 窗口内最新一桶；悬停 = 悬停列（或外部联动列）——卡片不动，只换数字
             const ti = tipBandOn ? (tipIdx != null && tipIdx < geom.n ? tipIdx : geom.n - 1) : tipIdx!;
             // 「缺周沿用」（2026-11-28）：该周缺采但被沿用上一周价格 → 行照出（价格 = 上一周）
@@ -2572,11 +2651,15 @@ export default function Chart(props: ChartProps) {
               return (
                 <div data-testid="tip-top-band" data-live={tipIdx != null ? 'true' : undefined} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: tipTopBandH, zIndex: 20, pointerEvents: 'none' }}>
                   <div style={{ position: 'relative', boxSizing: 'border-box', width: '100%', height: '100%', overflow: 'hidden', background: color.canvas, border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`, borderRadius: radius.card, padding: '6px 10px 7px', transition: 'border-color 160ms ease' }}>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: color.ink, marginBottom: 3 }}>
-                      {granularity === 'week' && <span style={{ marginRight: 6, whiteSpace: 'nowrap' }}>{rangeBucketLabel('week', series[0]?.points[ti]?.bucketId ?? '')} ·</span>}
-                      {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
+                    <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, marginBottom: 3 }}>
+                      <div style={{ fontSize: 11, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
+                        {granularity === 'week' && <span style={{ marginRight: 6, whiteSpace: 'nowrap' }}>{rangeBucketLabel('week', series[0]?.points[ti]?.bucketId ?? '')} ·</span>}
+                        {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
+                      </div>
+                      {/* 币种移到卡头右上角（第六轮 E3）：列标题不再带括号币种，卡宽进一步收窄 */}
+                      <span className="tnum" style={{ fontSize: 11, color: color.mute, flexShrink: 0 }}>{curCodeOf(currency)}</span>
                     </div>
-                    <div style={{ fontSize: 12, color: color.mute }}>该时间无采集价格</div>
+                    <div style={{ fontSize: 11, color: color.mute }}>该时间无采集价格</div>
                   </div>
                 </div>
               );
@@ -2631,17 +2714,19 @@ export default function Chart(props: ChartProps) {
                 return rr != null ? moneyPlain(Math.round(rr), currency).length : 0;
               }),
             );
-            /** 10px 表头文字估宽（中文全角 ≈10.5、拉丁/括号 ≈6）——金额去符号后表头
-             *  「折后价（RUB）」可能比数值列宽，列宽取两者较大防表头溢出 */
+            /** 11px 表头文字估宽（中文全角 ≈11、拉丁/括号 ≈6.5）——列宽取「表头文字」与
+             *  「数值」较大者防表头溢出（第六轮 E3：币种移卡头后表头只是「RRP」「折后价」） */
             const tipHeaderW = (label: string): number => {
               let w = 0;
-              for (const ch of label) w += ch.charCodeAt(0) > 0x2e7f ? 10.5 : 6;
+              for (const ch of label) w += ch.charCodeAt(0) > 0x2e7f ? 11 : 6.5;
               return Math.ceil(w) + 8;
             };
-            const rrpHeader = `RRP（${cur}）`;
-            const priceHeader = `折后价（${cur}）`;
-            const priceW = Math.max(Math.round(priceCh * 8.4) + 8, tipHeaderW(priceHeader)); // 数值 14px tabular：数字 ≈0.6em
-            const rrpW = Math.max(30, Math.round(rrpCh * 7.2) + 8, tipHeaderW(rrpHeader)); // 数值 12px tabular
+            // 第六轮 E3：列标题去括号币种（币种在卡头右上角）；数字统一到与产品名同字号
+            //（带内 11 / 浮卡 12）→ 数值列宽按 12px tabular（≈0.6em）估
+            const rrpHeader = 'RRP';
+            const priceHeader = '折后价';
+            const priceW = Math.max(Math.round(priceCh * 7.4) + 8, tipHeaderW(priceHeader)); // 数值 12px tabular
+            const rrpW = Math.max(30, Math.round(rrpCh * 7.4) + 8, tipHeaderW(rrpHeader));
             const rateLabel = props.tipMode === 'discount' ? '折扣率' : '周环比';
             // 环比基线 = 上一有价点（跳过缺价列；与 buildChangeMarks 的基线链同口径——
             // 否则悬停卡与图上 ↓/↑ 变化徽标的读数互相矛盾）
@@ -2692,39 +2777,48 @@ export default function Chart(props: ChartProps) {
             // 2026-11-10 审计修：基准（我司）当周无价 → 它不在 rows（主列过滤有价行）、
             // 价差列全「—」，用户无从得知原因。置位后卡内出 12px mute 说明行；有数据不出
             const baseAbsent = showDiffCol && diffBase != null && primaryPriceOf(diffBase.points[ti], priceTypes) == null;
-            // 列顶带（58-A 推广到所有模式，Eason 2026-12-02）：字号完全统一到 11、行高 18，不出权益行；浮卡模式维持原字号
-            const FS_ROW = tipBandOn ? 11 : 13;
-            const ROW_LH = tipBandOn ? 18 : 20;
+            // 列顶带（58-A）：字号完全统一到 11、行高 18，不出权益行。
+            // 第六轮 E3（浮卡跟随鼠标也统一）：所有数字 = 产品名字号——浮卡原来
+            // 13/12/14 三种全部统一到 12（表头 11）
+            const FS_ROW = tipBandOn ? 11 : 12;
+            const ROW_LH = 18;
             const FS_NUM = tipBandOn ? 11 : 12;
-            const FS_PRICE = tipBandOn ? 11 : 14;
+            const FS_PRICE = tipBandOn ? 11 : 12;
             const FS_TITLE = tipBandOn ? 11 : 12;
-            const FS_HEAD = tipBandOn ? 11 : 10;
+            const FS_HEAD = 11;
             const body = (
               <>
-                <div style={{ fontSize: FS_TITLE, fontWeight: 600, color: color.ink, marginBottom: 3 }}>
-                  {/* 2026-11-10 审计修：周粒度卡头补双标识「2026W35 · 08-26」。
-                      2026-11-17（Eason）：两段字体/颜色/字号统一——周 ID 不再走等宽
-                      mute 差异化，与右侧日期同 ink 600 12px（读感为一句话标题） */}
-                  {granularity === 'week' && (
-                    <span style={{ marginRight: 6, whiteSpace: 'nowrap' }}>
-                      {rangeBucketLabel('week', series[0]?.points[ti]?.bucketId ?? '')}
-                      {' ·'}
-                    </span>
-                  )}
-                  {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
+                {/* 卡头一行（第六轮 E3）：左侧「2026W48 · 11-25」，右上角币种（mute 同字号）
+                    ——列标题因此去掉括号币种，卡片宽度进一步收窄 */}
+                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, marginBottom: 3 }}>
+                  <div style={{ fontSize: FS_TITLE, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
+                    {/* 2026-11-10 审计修：周粒度卡头补双标识「2026W35 · 08-26」。
+                        2026-11-17（Eason）：两段字体/颜色/字号统一——周 ID 不再走等宽
+                        mute 差异化，与右侧日期同 ink 600 同字号（读感为一句话标题） */}
+                    {granularity === 'week' && (
+                      <span style={{ marginRight: 6, whiteSpace: 'nowrap' }}>
+                        {rangeBucketLabel('week', series[0]?.points[ti]?.bucketId ?? '')}
+                        {' ·'}
+                      </span>
+                    )}
+                    {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
+                  </div>
+                  <span className="tnum" style={{ fontSize: FS_TITLE, color: color.mute, flexShrink: 0 }}>{cur}</span>
                 </div>
                 {/* 列标题行（第一百八十轮立完整表头；第一百八十四轮，Eason：列序改
                     RRP → 折后价 → 周环比|折扣率，表头与数据列同宽同居中）。
                     第一百八十八轮（Eason）：标题改墨色、与数据行紧贴，列间竖线
                     满行高——表头(13)接数据行(20)首尾相续成一条贯穿线，不再断线 */}
+                {/* 第六轮 E4：数值列（RRP / 折后价 / 周环比 / 价差）全部右对齐（表头同列
+                    右对齐、列间竖线保留）——数字与表头沿同一右缘对齐，扫读更快 */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: FS_HEAD, lineHeight: `${FS_HEAD + 3}px`, fontWeight: 600, color: color.ink }}>
                   <span style={{ width: 8, flexShrink: 0 }} />
                   <span style={{ flex: '1 1 0', minWidth: 0 }}>产品</span>
-                  <span className="tnum" style={{ width: rrpW, textAlign: 'center', flexShrink: 0, whiteSpace: 'nowrap' }}>{rrpHeader}</span>
+                  <span className="tnum" style={{ width: rrpW, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>{rrpHeader}</span>
                   <span aria-hidden style={{ width: 1, height: FS_HEAD + 3, background: color.hairlineStrong, flexShrink: 0 }} />
-                  <span className="tnum" style={{ width: priceW, textAlign: 'center', flexShrink: 0, whiteSpace: 'nowrap' }}>{priceHeader}</span>
+                  <span className="tnum" style={{ width: priceW, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>{priceHeader}</span>
                   <span aria-hidden style={{ width: 1, height: FS_HEAD + 3, background: color.hairlineStrong, flexShrink: 0 }} />
-                  <span style={{ width: rateW, textAlign: 'center', flexShrink: 0, whiteSpace: 'nowrap' }}>
+                  <span style={{ width: rateW, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>
                     {rateLabel}
                   </span>
                   {/* 价差列（第196轮整改1）：列间竖线/表头样式沿悬停卡既有语言
@@ -2735,7 +2829,7 @@ export default function Chart(props: ChartProps) {
                       <span
                         className="tnum"
                         title="相对主分析产品的价差 =（对比折后价 − 主品折后价）/ 主品折后价"
-                        style={{ width: diffW, textAlign: 'center', flexShrink: 0, whiteSpace: 'nowrap' }}
+                        style={{ width: diffW, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}
                       >
                         价差
                       </span>
@@ -2772,12 +2866,14 @@ export default function Chart(props: ChartProps) {
                         }}
                       >
                         <BrandDot brand={s.brand} />
-                        {/* flex 1 吸收剩余宽度：右侧三列定宽从右缘起算，跨行同列对齐。
+                        {/* flex 1 吸收剩余宽度：右侧数值列定宽从右缘起算，跨行同列对齐。
                             2026-11-07（Eason，稳定版去顶排）：产品名前加品牌——顶排药丸带
-                            不在了，品牌从色点升级为文字，色弱 / 截图场景同样可读 */}
+                            不在了，品牌从色点升级为文字，色弱 / 截图场景同样可读。
+                            第六轮 E4：产品名不允许显示不下——放不下换行（overflowWrap anywhere），
+                            不再省略号截断；行高随折行自然增加 */}
                         <span
                           title={tipNameOf(s)}
-                          style={{ flex: '1 1 0', minWidth: 0, color: color.body, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                          style={{ flex: '1 1 0', minWidth: 0, color: color.body, whiteSpace: 'normal', overflowWrap: 'anywhere' }}
                         >
                           {tipBandOn ? tipBandNameOf(s) : tipNameOf(s)}
                         </span>
@@ -2786,10 +2882,10 @@ export default function Chart(props: ChartProps) {
                             现价字号=折线上价格标签同款 14px；span 用 inline-block 使
                             width+textAlign 生效 */}
                         {/* RRP 列（2026-11-19 Eason：去删除线与灰字，正常正文黑——
-                            「划线价」语言退役；空值仍透明占位保列宽） */}
+                            「划线价」语言退役；空值仍透明占位保列宽。第六轮 E4：右对齐） */}
                         <span
                           className="tnum"
-                          style={{ width: rrpW, textAlign: 'center', flexShrink: 0, display: 'inline-block', fontSize: FS_NUM, color: pt?.rrp != null ? color.body : 'transparent' }}
+                          style={{ width: rrpW, textAlign: 'right', flexShrink: 0, display: 'inline-block', fontSize: FS_NUM, color: pt?.rrp != null ? color.body : 'transparent' }}
                         >
                           {pt?.rrp != null ? moneyPlain(Math.round(pt.rrp), currency) : '0'}
                         </span>
@@ -2800,12 +2896,12 @@ export default function Chart(props: ChartProps) {
                           className="tnum"
                           data-carried={carried ? 'true' : undefined}
                           title={carried ? '该周缺采，价格沿用上一周（非实采）' : undefined}
-                          style={{ width: priceW, textAlign: 'center', flexShrink: 0, display: 'inline-block', fontSize: FS_PRICE, fontWeight: carried ? 400 : 600, color: carried ? color.body : color.ink }}
+                          style={{ width: priceW, textAlign: 'right', flexShrink: 0, display: 'inline-block', fontSize: FS_PRICE, fontWeight: carried ? 400 : 600, color: carried ? color.body : color.ink }}
                         >
                           {moneyPlain(Math.round(v), currency)}
                         </span>
                         <span aria-hidden style={{ width: 1, height: ROW_LH, background: color.hairlineStrong, flexShrink: 0 }} />
-                        <span style={{ width: rateW, flexShrink: 0, display: 'inline-flex', justifyContent: 'center', overflow: 'hidden' }}>
+                        <span style={{ width: rateW, flexShrink: 0, display: 'inline-flex', justifyContent: 'flex-end', overflow: 'hidden' }}>
                           {carried ? (
                             <span
                               data-testid="tip-carried-tag"
@@ -2820,18 +2916,15 @@ export default function Chart(props: ChartProps) {
                                   className="tnum"
                                   title={`折后价较上一周期${fmtSignedPct(wow)}`}
                                   // 第一百八十五轮（外部 UX 审计）：时间涨跌全站唯一口径
-                                  // = 涨蓝（color.link）跌琥珀（#b45309），原「涨琥珀跌蓝」翻转；
-                                  // 琥珀态底色随 MiniDiscountBadge 同款 warningSoft，保证小字对比度
+                                  // = 涨蓝（color.link）跌琥珀（#b45309）。
+                                  // 第六轮 E3：底色胶囊退役——只用文字颜色表达方向
+                                  //（涨蓝 / 跌琥珀 / ±0.5% 内中性 body），卡面不再有大块色底
                                   style={{
                                     flexShrink: 0,
                                     maxWidth: '100%',
-                                    padding: tipBandOn ? '0 4px' : '0 5px',
-                                    fontSize: tipBandOn ? FS_ROW : 10,
-                                    lineHeight: tipBandOn ? `${ROW_LH - 3}px` : '15px',
+                                    fontSize: FS_NUM,
                                     fontWeight: 700,
-                                    borderRadius: radius.pill,
-                                    color: wow > 0.005 ? color.link : wow < -0.005 ? '#b45309' : selectSoftInk,
-                                    background: wow < -0.005 ? color.warningSoft : selectSoft,
+                                    color: wow > 0.005 ? color.link : wow < -0.005 ? '#b45309' : color.body,
                                     opacity: dim ? 0.3 : undefined,
                                     whiteSpace: 'nowrap',
                                   }}
@@ -2852,7 +2945,7 @@ export default function Chart(props: ChartProps) {
                                 className="tnum"
                                 style={{
                                   width: diffW,
-                                  textAlign: 'center',
+                                  textAlign: 'right',
                                   flexShrink: 0,
                                   display: 'inline-block',
                                   fontSize: FS_NUM,
@@ -3571,6 +3664,62 @@ export default function Chart(props: ChartProps) {
                 />
               );
             })}
+          {/* 纠错模式（第六轮整改10，开发中）：全部实采价格点变为可点击——透明命中区
+              直径 22px（半径 11 ≥ 10）、点放大一号（9px）、cursor pointer；点击经
+              onFixPointClick(seriesKey, bucketId) 跳管理台价格明细。普通悬停/点按
+              （下钻/拖选）行为不受影响（按钮 stopPropagation） */}
+          {props.fixMode &&
+            geom &&
+            series.map((s) =>
+              s.points.map((pt, i) => {
+                if (i >= geom.n) return null;
+                const v = primaryPriceOf(pt, priceTypes);
+                if (v == null) return null;
+                return (
+                  <button
+                    key={`fix-${s.key}|${i}`}
+                    type="button"
+                    data-testid="fix-point"
+                    aria-label={`到价格明细处理 ${tipNameOf(s)} 在 ${pt.xLabel} 的价格`}
+                    title="点击去价格明细处理这条价格"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onFixPointClick?.(s.key, pt.bucketId);
+                    }}
+                    style={{
+                      position: 'absolute',
+                      left: xPxOf(geom, i),
+                      top: yPxOf(geom, v),
+                      width: FIX_HIT_D,
+                      height: FIX_HIT_D,
+                      transform: 'translate(-50%, -50%)',
+                      borderRadius: '50%',
+                      background: 'transparent',
+                      border: 'none',
+                      padding: 0,
+                      cursor: 'pointer',
+                      display: 'grid',
+                      placeItems: 'center',
+                      zIndex: 30,
+                    }}
+                  >
+                    <span
+                      aria-hidden
+                      style={{
+                        width: FIX_DOT_D,
+                        height: FIX_DOT_D,
+                        borderRadius: '50%',
+                        boxSizing: 'border-box',
+                        background: s.color,
+                        border: '1.5px solid #fff',
+                        boxShadow: '0 0 0 1px rgba(0,0,0,0.08)',
+                        pointerEvents: 'none',
+                      }}
+                    />
+                  </button>
+                );
+              }),
+            )}
           {/* 端点徽标（第十四轮引入；第五十四轮追补④改版）：数据点圆点取消后 S/E 无需
               再用字母承载——S=起点 / E=截止改为品牌色实心小圆点（直径 8px = 原徽标一半，
               白描边浮在折线端点上方即可表达「开始/结束」）；‹/›=窗口边缘续接点维持

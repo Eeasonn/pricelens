@@ -139,3 +139,13 @@
 | 10 | 前台发现异常点要能简单跳到价格明细确认修复 | 明细表标题行「去处理」+ 明细区产品名悬停小扳手（仅管理员）→ `?p=config&s=price&cc&industry&brand&model` |
 
 真机坑：`columns.baselineByGroup ?? {}` 每次渲染新对象 → `baselineKeyOfPanel` 变 → 明细组重算 → `onSeriesWindow` → 父组件 setState → 死循环（vitest 99% CPU 不退出）。修法 = 模块级空表常量 `EMPTY_BASELINE_BY_GROUP`。
+
+## 2026-12-02 上午 Eason 第六轮意见 → 落实
+
+| # | 意见 | 落实 |
+| --- | --- | --- |
+| 1 | 多选底栏「清空」点了没反应 | `clearDraft` 此前只清单组草稿；多选勾选在 `pendingMains`，现在连小框（`priceFallback` 也）一起清；按钮禁用态按多选勾选数算（`picker-clear`） |
+| 2 | 「按价格相近」选了还应能取消 | `onPriceFallback` 改成开关；选了之后按钮留在小框底部呈选中态（`multi-trail-price-on`，aria-pressed），再点一次回到「暂无竞品配置」 |
+| 3 | 入口「显示产品组主产品名称即可」 | 多组时 `entry-multi` = 各组主产品「型号（配置）」顿号相连、超长省略；组数 / 色点 / 共 N 款全删（悬停 title 仍是全量摘要） |
+| 4 | 图表侧（悬停卡 / 药丸 / 显隐 / 小图 / 纠错 / 摆位） | 见 DESIGN.md「Charts」段第六轮三条与 `.impeccable/surfaces/placement-view.md` |
+| 5 | 传播名 | 产品树「传播名」列 + `productDisplayName`；选品树 / 入口 / 推荐浮框 / 按档位看板的型号名全部走它（`modelNameOf`、`ModelNode.label`），搜索按显示名也能命中 |

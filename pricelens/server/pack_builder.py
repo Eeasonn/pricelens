@@ -166,6 +166,13 @@ class Index:
         self.model_ids = {}
         self.model_of_name = defaultdict(list)  # (品牌, 型号) → [(产业, 品牌, 型号)]
         self.keys_of_model_name = defaultdict(list)  # 型号 → [(产业, 品牌, 型号)]
+        # 传播名（Eason 2026-12-02）：型号级——同型号多配置行取首个非空值；全空 = ''
+        self.marketing_by_model = {}
+        for r in tree_rows:
+            key = ((r.get('产业') or '').strip(), (r.get('品牌') or '').strip(), (r.get('型号') or '').strip())
+            name = (r.get('传播名') or '').strip()
+            if name and key not in self.marketing_by_model:
+                self.marketing_by_model[key] = name
         taken = {}
         models = set(self.tree_by_model)
         for r in price_rows:
@@ -187,6 +194,10 @@ class Index:
     def series_of(self, model_key, cfg):
         r = self.tree_by_key.get((*model_key, cfg)) or self.tree_by_model.get(model_key)
         return ((r or {}).get('系列') or '').strip() or model_key[2]
+
+    def marketing_of(self, model_key):
+        """传播名（只管显示；空 = 未维护，前端回落型号）。"""
+        return self.marketing_by_model.get(model_key, '')
 
     def model_key_by_name(self, brand, model):
         keys = self.model_of_name.get((brand, model)) or []
@@ -297,6 +308,7 @@ def build_products_and_facts(price_rows, idx, ladders, time_rows):
             'is_own': idx.is_own(m['mkey']),
             'series': idx.series_of(m['mkey'], m['cfg']),
             'model_name': model,
+            'marketing_name': idx.marketing_of(m['mkey']),
             'romram': romram_of(m['cfg']),
             'color': color_of(m['minor']),
             'tier_code': tier_glob.get(m['mid'], EMPTY),

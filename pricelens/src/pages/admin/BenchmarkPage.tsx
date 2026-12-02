@@ -18,19 +18,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Checkbox, Input, Modal, Segmented, Select, Space } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, CloseOutlined, SaveOutlined } from '@ant-design/icons';
 import { dimProduct, dimRegion } from '../../data';
+
+/** 国家编码 → dimRegion 行（双层筛选器的路径用） */
+const dimRegionOf = (cc: string): (typeof dimRegion)[number] | undefined => dimRegion.find((r) => r.country_code === cc);
 import { AdminApiError, fetchAllRows, refreshPack, writeRows, type TableRow } from '../../data/adminApi';
 import { currentPricesByGroup, groupKeyOf, type GroupPriceEntry } from '../../dataModel/tierPrice';
+import { productDisplayName } from '../../dataModel/displayName';
 import type { Industry } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
 import { setLeaveGuard } from '../../state/PageContext';
 import { color, formatPrice, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import { buildProductTree, brandOfModel, configTextOf, modelNameOf, ownBrand } from '../../components/ProductCascader/tree';
+import RegionCountrySelect from '../../components/FilterBar/RegionCountrySelect';
 import TierBoardView from '../../components/ProductPicker/TierBoardView';
 import ProductCascade, { cascadeFrameOf } from '../../components/ProductPicker/ProductCascade';
 import { priceMatches, type Draft } from '../../components/ProductPicker/recommend';
 import { selKey } from '../../state/mainSelection';
-import { AdminCard, AdminProvider, adminFont, countryNameOf, countryOptions, formatInt } from './adminUi';
+import { AdminCard, AdminProvider, adminFont, formatInt } from './adminUi';
 import { nk } from './productTreeModel';
 
 // ---------------- 纯函数（单测覆盖） ----------------
@@ -213,11 +218,19 @@ interface MainUnit {
   brand: string;
   series: string;
   model: string;
+  /** 显示名 = 传播名 ‖ 型号（第六轮⑥；model 仍是表键，匹配 / 写表不变） */
+  display: string;
   sel: ProductSelection;
   usd: number | null;
   /** 主配置组（主配置1 / 主配置2 原值，保存时写回同一组） */
   group: { cat1: string; cat2: string };
   baseComps: BenchComp[];
+}
+
+/** 竞品显示名 = 传播名 ‖ 型号（查不到主数据回落型号原文，第六轮⑥） */
+export function compDisplayOf(c: Pick<BenchComp, 'brand' | 'model' | 'cat1' | 'cat2'>, idx: ReturnType<typeof productIndexes>): string {
+  const p = idx.byAttr.get(`${c.brand}|${c.model}|${(c.cat1 ?? '').trim()}|${(c.cat2 ?? '').trim()}`);
+  return p ? productDisplayName(p) : c.model;
 }
 
 const CONTENT_H = 396; // 看板 / 四列内容区高（含品牌栏头 32）
@@ -254,7 +267,11 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
   const editsRef = useRef(edits);
   editsRef.current = edits;
 
-  const countries = useMemo(() => countryOptions(), []);
+  /** 国家双层筛选器（第六轮③①）：与主图同款的「地区部 → 国家」级联，值 = 完整路径 */
+  const countryPath = useMemo(() => {
+    const r = dimRegionOf(cc);
+    return r ? [r.region_code, r.country_code] : undefined;
+  }, [cc]);
   const ob = ownBrand();
   const idx = useMemo(() => productIndexes(), []);
 
@@ -302,7 +319,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
 
   /** 我司主品候选：该国有价的我司型号（按系列分组，型号 = 起售价最低配置） */
   const unitsBySeries = useMemo(() => {
-    const byModel = new Map<string, { series: string; model: string; entries: GroupPriceEntry[] }>();
+    const byModel = new Map<string, { series: string; model: string; display: string; entries: GroupPriceEntry[] }>();
     for (const entry of byGroup.values()) {
       const brand = brandOfModel(entry.sel.modelId);
       if (brand !== ob) continue;
@@ -313,7 +330,12 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
         hit.entries.push(entry);
         continue;
       }
-      byModel.set(modelId, { series: p?.series ?? '', model: p?.model_name ?? modelNameOf(modelId), entries: [entry] });
+      byModel.set(modelId, {
+        series: p?.series ?? '',
+        model: p?.model_name ?? modelNameOf(modelId),
+        display: p ? productDisplayName(p) : modelNameOf(modelId),
+        entries: [entry],
+      });
     }
     const seriesMap = new Map<string, MainUnit[]>();
     for (const [modelId, info] of byModel) {
@@ -331,6 +353,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
         brand: ob,
         series: info.series,
         model: info.model,
+        display: info.display,
         sel: { ...start.sel, skuIds: [...start.sel.skuIds] },
         usd: start.price.usd,
         group,
@@ -551,16 +574,19 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
         title="竞品对标"
         extra={
           <Space size={space.sm} wrap>
-            <Select
-              size="small"
-              value={cc}
-              onChange={(v) => switchScope(v, industry)}
-              style={{ width: 140 }}
-              aria-label="国家"
-              options={countries}
-              showSearch
-              optionFilterProp="label"
-            />
+            {/* 第六轮③①：国家选择与主图同款——「地区部 → 国家」双层筛选器（RegionCountrySelect） */}
+            <span style={{ width: 168 }} data-testid="bench-country-box">
+              <RegionCountrySelect
+                size="small"
+                ariaLabel="国家"
+                value={countryPath}
+                placeholder="选择国家"
+                onChange={(path) => {
+                  const code = path[path.length - 1];
+                  if (typeof code === 'string') switchScope(code, industry);
+                }}
+              />
+            </span>
             <Segmented
               size="small"
               aria-label="产业"
@@ -645,7 +671,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                           {canEdit && (
                             <Checkbox
                               checked={checked.has(u.modelId)}
-                              aria-label={`选择主品 ${u.model}`}
+                              aria-label={`选择主品 ${u.display}`}
                               onClick={(e) => e.stopPropagation()}
                               onChange={(e) =>
                                 setChecked((s) => {
@@ -658,8 +684,9 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                               style={{ flexShrink: 0, marginRight: 0 }}
                             />
                           )}
+                          {/* 第六轮⑥：显示名 = 传播名 ‖ 型号（title 保留表键） */}
                           <span title={u.model} style={{ fontSize: adminFont.body, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}>
-                            {u.model}
+                            {u.display}
                           </span>
                           {dirty && (
                             <span style={{ flexShrink: 0, fontSize: adminFont.note, color: selectSoftInk }} data-testid="bench-main-dirty">
@@ -690,7 +717,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                 <header style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.sm, flexWrap: 'wrap' }}>
                   <BrandDot brand={ob} />
                   <strong style={{ fontSize: adminFont.title, fontWeight: 600, color: color.ink }}>
-                    {current.model}
+                    {current.display}
                     {configTextOf(current.sel.romram) ? <span style={{ fontWeight: 400, color: color.body }}> · {configTextOf(current.sel.romram)}</span> : null}
                   </strong>
                   <span style={{ flex: 1 }} />
@@ -761,6 +788,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }} data-testid="bench-comp-list">
                       {currentComps.map((c, i) => {
+                        const cDisplay = compDisplayOf(c, idx);
                         return (
                           <div
                             key={compKeyOf(c)}
@@ -773,7 +801,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                             <BrandDot brand={c.brand} />
                             <span style={{ flexShrink: 0, fontSize: adminFont.note, color: color.mute }}>{brandLabelOf(c.brand)}</span>
                             <span title={`${c.model} ${configTextOf(c.romram)}`} style={{ fontSize: adminFont.body, color: color.ink, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
-                              {c.model}
+                              {cDisplay}
                             </span>
                             {configTextOf(c.romram) && <span style={{ flexShrink: 0, fontSize: adminFont.note, color: color.mute }}>{configTextOf(c.romram)}</span>}
                             <span className="tnum" style={{ marginLeft: 'auto', flexShrink: 0, fontSize: adminFont.note, color: color.mute }}>
@@ -781,9 +809,9 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                             </span>
                             {canEdit && (
                               <span style={{ flexShrink: 0, display: 'inline-flex', gap: 2 }}>
-                                <Button size="small" type="text" icon={<ArrowUpOutlined />} aria-label={`上移 ${c.model}`} disabled={i === 0} onClick={() => moveComp(i, -1)} style={{ minWidth: 0, width: 20, height: 20 }} />
-                                <Button size="small" type="text" icon={<ArrowDownOutlined />} aria-label={`下移 ${c.model}`} disabled={i === currentComps.length - 1} onClick={() => moveComp(i, 1)} style={{ minWidth: 0, width: 20, height: 20 }} />
-                                <Button size="small" type="text" danger icon={<CloseOutlined />} aria-label={`删除 ${c.model}`} onClick={() => removeCompAt(i)} style={{ minWidth: 0, width: 20, height: 20 }} />
+                                <Button size="small" type="text" icon={<ArrowUpOutlined />} aria-label={`上移 ${cDisplay}`} disabled={i === 0} onClick={() => moveComp(i, -1)} style={{ minWidth: 0, width: 20, height: 20 }} />
+                                <Button size="small" type="text" icon={<ArrowDownOutlined />} aria-label={`下移 ${cDisplay}`} disabled={i === currentComps.length - 1} onClick={() => moveComp(i, 1)} style={{ minWidth: 0, width: 20, height: 20 }} />
+                                <Button size="small" type="text" danger icon={<CloseOutlined />} aria-label={`删除 ${cDisplay}`} onClick={() => removeCompAt(i)} style={{ minWidth: 0, width: 20, height: 20 }} />
                               </span>
                             )}
                           </div>
@@ -812,7 +840,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
         onCancel={() => setTplName(null)}
       >
         <div style={{ fontSize: adminFont.body, color: color.mute, marginBottom: 10 }}>
-          将保存当前主品（{current?.model}）的 {currentComps.length} 款竞品；模板按 国家 × 产业 存，可套用到所选主品。
+          将保存当前主品（{current?.display}）的 {currentComps.length} 款竞品；模板按 国家 × 产业 存，可套用到所选主品。
         </div>
         <Input value={tplName ?? ''} placeholder="模板名称" maxLength={40} autoFocus onChange={(e) => setTplName(e.target.value)} onPressEnter={() => tplName && saveTemplate(tplName.trim())} />
       </Modal>

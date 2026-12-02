@@ -174,7 +174,7 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     expect(last.gridTop).toBe(36);
   });
 
-  it('分图：面板同版式；共享轴列 paddingTop = 滚动区 10 + 拖柄 14 + 面板头行 10（与面板头行同源）', () => {
+  it('分图：面板同版式 + 每面板自带 Y 轴（第六轮 E8②逐面板自适应，不再共享轴列）；「轴同步」在工具行', () => {
     const second: MainProduct = {
       id: 'card-stable-second',
       main: { modelId: 'HUA-Second', romram: '12GB+256GB', skuIds: ['sku-second'], platform: null },
@@ -182,19 +182,26 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     };
     harness.mains = [cardOf(), second];
     const { container } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    const panels = harness.chartProps.filter((p) => p.axisChrome === false);
-    expect(panels.length).toBeGreaterThan(0);
+    // 面板 = 自带轴（axisChrome 不再是 false）+ 顶层 gridTop 36 的 Chart 实例；
+    // chartProps 是全部渲染的累积，按 windowKey（面板三元组）取每个面板最后一轮
+    const allPanels = harness.chartProps.filter((p) => p.axisChrome !== false && p.chrome === false && p.paneLabelLayout === 'head');
+    const byWin = new Map<string, Record<string, unknown>>();
+    for (const p of allPanels) byWin.set(String(p.windowKey), p);
+    const panels = [...byWin.values()];
+    expect(panels.length).toBe(2);
     for (const p of panels) {
       expect(p.paneLabelLayout).toBe('head');
       expect(p.gridTop).toBe(36);
+      // 每张面板按自己的数据独立算 Y（两个面板的 yScale 不共享同一模型）
+      expect(p.yScale).toBeTruthy();
     }
+    expect(panels[0].yScale).not.toBe(panels[1].yScale);
     const divs = Array.from(container.querySelectorAll('div')) as HTMLDivElement[];
-    // 共享轴列容器（flex 定宽列）：paddingTop 34 = 10 + 14 + 10
-    const axisCol = divs.find((d) => d.style.flex.startsWith('0 0 ') && d.style.paddingTop !== '');
-    expect(axisCol?.style.paddingTop).toBe('34px');
-    // 面板头行（拖柄下、图上）：稳定版 10px，每面板一条
+    // 面板头行（拖柄下、图上）：10px，每面板一条
     const headRows = divs.filter((d) => d.style.height === '10px' && d.style.padding === '0px 4px 2px');
     expect(headRows.length).toBe(2);
+    // 共享轴列退役：「轴同步」开关挪到常驻工具行（同一份状态，更显性）
+    expect(screen.getByRole('button', { name: '轴同步' })).toBeTruthy();
   });
 });
 

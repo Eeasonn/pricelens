@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react';
 import { CONFIG_CHANGED_EVENT } from './lplKeys';
 import { dimBenchmark, dimProduct, prevGenRomramKey, prevGenTargetsFor } from '../data';
+import { productDisplayName } from '../dataModel/displayName';
 import type { DimBenchmark, DimProduct } from '../dataModel/types';
 import { lowestPriceColorSku } from '../dataModel/aggregate';
 import type { ProductSelection } from './filtersTypes';
@@ -94,7 +95,7 @@ export function groupsFromPrevGeneration(own: ProductSelection[]): PrevGenMatchR
   const firstRowOfGroup = new Map<string, Map<string, DimProduct>>();
   for (const p of dimProduct) {
     const mid = modelIdOf(p);
-    if (!modelNameById.has(mid)) modelNameById.set(mid, p.model_name);
+    if (!modelNameById.has(mid)) modelNameById.set(mid, productDisplayName(p)); // 显示名 = 传播名 ‖ 型号
     let groups = firstRowOfGroup.get(mid);
     if (!groups) firstRowOfGroup.set(mid, (groups = new Map()));
     const groupKey = prevGenRomramKey(p.romram);

@@ -3,6 +3,17 @@ import ReactDOM from 'react-dom/client';
 import 'dayjs/locale/zh-cn'; // antd DatePicker 周/月/季面板的 weekStart(周一)与 ISO 周号依赖 dayjs 语言包
 import './index.css';
 import { applyPersistedDataPack } from './data/bootstrap';
+import { selfHealReload } from './components/chunkSelfHeal';
+
+// 旧构建标签页拉不到新构建 chunk 时（vite:preloadError = modulepreload / 动态 import 的
+// 依赖预载失败），与 Config.lazyAdmin 同一套自愈：整页刷新落在当前 URL（sessionStorage
+// 守卫 10 秒最多自动一次，防死循环）。preventDefault 阻止 vite 把错误继续抛给控制台。
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    selfHealReload();
+  });
+}
 
 // 两段式启动（2026-11-14 数据包机制）：先把持久化的导入数据置换进数据层，
 // 再动态 import App——App 树全部模块（含各模块级数据缓存 Map）都在数据就位后

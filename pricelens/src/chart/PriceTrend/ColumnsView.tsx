@@ -16,7 +16,8 @@
 //   （Dashboard 经 onSeriesWindow 渲染 TrendTables）。
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ConfigProvider, Segmented, Select, Tooltip } from 'antd';
+import { ConfigProvider, Segmented, Tooltip } from 'antd';
+import { EyeOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { filterBarTheme } from '../../components/FilterBar';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
@@ -38,11 +39,12 @@ import { platformLevelForChannel } from '../../state/urlSync';
 import usePageViewState from '../../state/usePageViewState';
 import { dimPromo } from '../../data';
 import type { Granularity, Series, SeriesPoint, SeriesQuery } from '../../dataModel/types';
-import { color, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import Chart, { tipTopBandHeightOf } from './Chart';
 import SplitAxisColumn from './SplitAxisColumn';
 import SplitTimeTrack, { normalizePanelWindow, SPLIT_TRACK_H } from './SplitTimeTrack';
 import LegendTools from './LegendTools';
+import { PanelToolBtn } from './PanelTools';
 import { brushInWindow, type RangeMode } from './rangeRuler';
 import {
   GRID,
@@ -71,6 +73,8 @@ import {
   nameZonePlan,
   normalizeLineShape,
   seriesPillMetaOf,
+  TIP_BAND_NAME_FIXED_W,
+  tipBandLinesOf,
   type LineShapeChoice,
   type PromoBand,
 } from './chartModel';
@@ -85,6 +89,13 @@ import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitc
 export const COLUMNS_DASH_PATTERNS: readonly (readonly number[])[] = [[]];
 /** 没有逐列基准时的空表（模块级常量：引用稳定，否则每次渲染都是新对象 → 明细组重算 → 上报 → 父组件重渲染的死循环） */
 const EMPTY_BASELINE_BY_GROUP: Record<string, string | null> = {};
+
+/** 列（页签）的默认价差基准（2026-12-02 第六轮 E2，Eason「价差基准不应该默认无，
+ *  而是默认第一个值」）= 该列图上可见系列里的第一个产品；用户显式选过「无」才无
+ *  （baselineByGroup[groupKey] = null）。列里没有任何可见系列 = null。 */
+export function defaultBaselineKeyOf(vis: readonly Series[]): string | null {
+  return vis[0]?.key ?? null;
+}
 
 /** 分列不再用线型区分产品；保留旧调用方的统一实线出口。 */
 export function dashPatternAt(_i: number): number[] | undefined {
@@ -139,7 +150,6 @@ export default function ColumnsView(props: {
   const placement = props.groupBy === 'brand' && effectiveColumnsLayout(columns) === 'placement';
   // 2026-12-01 深夜 Eason：按品牌分图时不允许切换 Y 轴——独立分图一定共享（切换按钮直接不显示）
   const sharedY = placement || props.groupBy === 'brand' || columns.sharedY !== false;
-  const baselineKey = columns.baselineKey ?? null;
   const groups = props.groups;
   const sels = useMemo(() => groups.flatMap((g) => g.sels), [groups]);
   const selCount = sels.length;
@@ -162,6 +172,13 @@ export default function ColumnsView(props: {
   const [synced, setSynced] = usePageViewState<boolean>('columns.synced', () => true);
   const [brandWins, setBrandWins] = usePageViewState<Record<string, [number, number] | null>>('columns.groupWins', () => ({}));
   const [brandWinsGran, setBrandWinsGran] = usePageViewState<string>('columns.groupWinsGran', () => state.granularity);
+  // 列显隐 / 列顺序（2026-12-02 第六轮 E6）：每列可一键隐藏与恢复（至少留一列）、
+  // 「‹ ›」本地换位；都会话态跨页保留、可重置（与页内视图态同机制）
+  const [hiddenCols, setHiddenCols] = usePageViewState<string[]>('columns.hiddenCols', () => []);
+  const [colOrder, setColOrder] = usePageViewState<string[]>('columns.colOrder', () => []);
+  // 摆位「按最近有价显示」（2026-12-02 第六轮 E11）：该时点无价的产品按各自最近
+  // 有价周的价格摆到图上（空心点 / 虚线区分）；会话态
+  const [lastPricedOn, setLastPricedOn] = usePageViewState<boolean>('columns.placementLastPriced', () => false);
   const commitBrandWins = (
     v: Record<string, [number, number] | null> | ((p: Record<string, [number, number] | null>) => Record<string, [number, number] | null>),
   ): void => {
@@ -300,22 +317,25 @@ export default function ColumnsView(props: {
   }, []);
   const placementModel = useMemo(() => {
     if (!placement) return null;
+    // 隐藏列不进摆位轴域（第六轮 E6：隐藏 = 整列退出布局）；「按最近有价显示」
+    // 开启时缺采产品按各自最近有价周的价格入轴（第六轮 E11）
+    const visGroups = groups.filter((g) => !hiddenCols.includes(g.key));
     const base = placementModelOf(
-      groups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
+      visGroups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
       endBucket,
       state.currency,
-      { priceTypes: state.priceTypes, hidden: hiddenKeys },
+      { priceTypes: state.priceTypes, hidden: hiddenKeys, placeMissingAtLastPrice: lastPricedOn },
     );
-    const need = Math.max(0, ...groups.map((g) => placementNeed[g.key] ?? 0));
+    const need = Math.max(0, ...visGroups.map((g) => placementNeed[g.key] ?? 0));
     return need > base.plotHeight
       ? placementModelOf(
-        groups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
+        visGroups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
         endBucket,
         state.currency,
-        { priceTypes: state.priceTypes, hidden: hiddenKeys, plotHeight: need },
+        { priceTypes: state.priceTypes, hidden: hiddenKeys, placeMissingAtLastPrice: lastPricedOn, plotHeight: need },
       )
       : base;
-  }, [placement, groups, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, placementNeed]);
+  }, [placement, groups, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, hiddenCols, lastPricedOn, placementNeed]);
   const placementScale = useMemo(
     () => (placementModel ? placementScaleOf(placementModel.domain, placementModel.plotHeight, perUsdOf(state.currency)) : null),
     [placementModel, state.currency],
@@ -366,11 +386,47 @@ export default function ColumnsView(props: {
       }),
     [panelData, effWins, win.s, win.e, hiddenKeys],
   );
+  // 第六轮 E6：可见列 = 未被一键隐藏的列（colOrder 本地换位保序）；至少保留一列
+  // （最后一张不可隐藏由 toggle 阻止，这里再兜底）。隐藏列 = 整列退出布局：
+  // Y 并集 / 名称带宽 / 档位判定 / 摆位轴域都按可见列算
+  const visPanels = useMemo(() => {
+    const hidden = new Set(hiddenCols);
+    const rank = new Map(colOrder.map((k, i) => [k, i] as const));
+    const ordered = colOrder.length === 0
+      ? panelViews
+      : [...panelViews].sort((a, b) => (rank.get(a.key) ?? 999) - (rank.get(b.key) ?? 999));
+    const list = ordered.filter((p) => !hidden.has(p.key));
+    return list.length > 0 ? list : ordered.slice(0, 1);
+  }, [panelViews, colOrder, hiddenCols]);
+  const toggleColHidden = (key: string): void => {
+    setHiddenCols((prev) => {
+      const set = new Set(prev);
+      if (set.has(key)) {
+        set.delete(key);
+        return [...set];
+      }
+      const visibleCount = panelViews.filter((p) => !set.has(p.key)).length;
+      if (visibleCount <= 1) return prev; // 至少留一列（最后一张不可隐藏）
+      set.add(key);
+      return [...set];
+    });
+  };
+  const showAllCols = (): void => setHiddenCols([]);
+  const moveColDir = (key: string, dir: -1 | 1): void => {
+    const keys = panelViews.map((p) => p.key);
+    const i = keys.indexOf(key);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= keys.length) return;
+    [keys[i], keys[j]] = [keys[j], keys[i]];
+    setColOrder(keys);
+  };
 
-  // ---- Y 轴：共享 = 全部品牌可见系列并集算一次；独立 = 各图自适应 ----
+  // ---- Y 轴：共享 = 全部品牌可见系列并集算一次；独立 = 各图自适应。
+  //      第六轮 E8①：自适应触发键包含可见列集合（显隐 / 换位即重适配）----
   const adaptKey = JSON.stringify([
     selectedProductKey,
     [...hiddenKeys].sort().join(','),
+    [...hiddenCols].sort().join(','),
     state.priceTypes.discounted, state.priceTypes.rrp,
     state.currency, state.granularity, state.rangeStart, state.rangeEnd,
     yCompress,
@@ -403,28 +459,28 @@ export default function ColumnsView(props: {
   const scales = useMemo(() => {
     const m: Record<string, YScale> = {};
     if (sharedY) {
-      // 并集算一次，全部品牌图受控传入同一模型（刻度逐像素一致）
-      const union = scaleFor(SHARED_SCALE_KEY, panelViews.flatMap((p) => p.vis));
-      for (const p of panelViews) m[p.key] = union;
+      // 并集算一次，全部品牌图受控传入同一模型（刻度逐像素一致）；隐藏列不入并集（E6）
+      const union = scaleFor(SHARED_SCALE_KEY, visPanels.flatMap((p) => p.vis));
+      for (const p of visPanels) m[p.key] = union;
       return m;
     }
-    for (const p of panelViews) m[p.key] = scaleFor(p.key, p.vis);
+    for (const p of visPanels) m[p.key] = scaleFor(p.key, p.vis);
     return m;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sharedY, panelViews, scaleFor]);
+  }, [sharedY, visPanels, scaleFor]);
   useEffect(() => {
     if (adjusting) return; // 刷选拖动中冻结：不更新基线
     const prev: Record<string, YScale> = {};
     const intervalUsd: Record<string, number> = {};
     if (sharedY) {
       // 未选品牌时没有任何图：不建基线（空态不渲染图）
-      const first = panelViews[0];
+      const first = visPanels[0];
       if (first) {
         prev[SHARED_SCALE_KEY] = scales[first.key];
         intervalUsd[SHARED_SCALE_KEY] = scales[first.key].intervalUsd;
       }
     } else {
-      for (const p of panelViews) {
+      for (const p of visPanels) {
         prev[p.key] = scales[p.key];
         intervalUsd[p.key] = scales[p.key].intervalUsd;
       }
@@ -432,7 +488,7 @@ export default function ColumnsView(props: {
     scalePrevRef.current = prev;
     scaleBaseRef.current = { key: adaptKey, intervalUsd };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adaptKey, scales, adjusting, sharedY, panelViews]);
+  }, [adaptKey, scales, adjusting, sharedY, visPanels]);
 
   const yAxisVisible = showYTicks || (state.currency === 'usd' && showTiers);
   const panelGridTop = (yAxisVisible ? Y_AXIS_TOP_BAND : 8) + PANE_HEAD_H;
@@ -452,18 +508,18 @@ export default function ColumnsView(props: {
         cap,
       ).width;
     };
-    const w = Math.max(0, ...panelViews.map((p) => widthOf(p.vis, scales[p.key]?.plotHeight ?? Number.POSITIVE_INFINITY)));
+    const w = Math.max(0, ...visPanels.map((p) => widthOf(p.vis, scales[p.key]?.plotHeight ?? Number.POSITIVE_INFINITY)));
     return w;
-  }, [panelViews, scales, state.granularity, hidePillBrand]);
+  }, [visPanels, scales, state.granularity, hidePillBrand]);
   const tickTexts = useMemo(() => {
     // 共享 Y 轴 = 全图同一份刻度文案；独立 Y 轴 = 各图自己的（共享轴列不出）
     if (placementScale) return axisTickTextsOf(placementScale);
-    const first = panelViews[0];
+    const first = visPanels[0];
     return first ? axisTickTextsOf(scales[first.key]) : [];
-  }, [scales, panelViews, placementScale]);
+  }, [scales, visPanels, placementScale]);
   const axisW = splitAxisWidth(state.currency, showYTicks, showTiers, tickTexts);
   const ownAxisGridLeft = estGridLeft(state.currency, showYTicks, showTiers, tickTexts, nameZoneW);
-  const tierValues = useMemo(() => collectTierValues(panelViews.flatMap((p) => p.vis), state.priceTypes), [panelViews, state.priceTypes]);
+  const tierValues = useMemo(() => collectTierValues(visPanels.flatMap((p) => p.vis), state.priceTypes), [visPanels, state.priceTypes]);
 
   // ---- 大促背景带（随国家日历；各图按自己的生效窗口自算）----
   const scopedPromos = useMemo(() => {
@@ -516,41 +572,30 @@ export default function ColumnsView(props: {
     });
   };
   const allWindowSeries = useMemo(() => panelViews.flatMap((p) => p.all), [panelViews]);
-  // 基准：用户显式选的临时基准；基准系列须在图上（有数据）才生效
-  const baseline = useMemo(() => {
-    if (!baselineKey) return null;
-    const sel = sels.find((g) => selKey(g) === baselineKey) ?? null;
-    if (!sel) return null;
-    const key = seriesKeyOf(sel);
-    const owner = panelViews.find((p) => p.all.some((x) => seriesKeyMatches(x.key, key))) ?? null;
-    return owner ? { key, groupKey: owner.key, sel } : null;
-  }, [baselineKey, sels, panelViews]);
-  // 每列自己的价差基准（2026-12-02 Eason：分列价格明细每个页签可切不同基准）：列组 key → 系列 key；
-  // 没记录的列回落到全局 baselineKey（且该基准在这一列）；记录为 null 的列 = 无基准；系列不在该列 = 当 null
+  // ---- 价差基准（第六轮 E1/E2）：
+  //      工具行的全局「价差基准」下拉删除（Eason：工具行的记忆不应该存在，没有在这里
+  //      存在的必要和作用）；每列（= 明细页签）自己的基准记在 columns.baselineByGroup，
+  //      没有记录的列默认 = 该列可见系列里的第一个产品（不再是「无」）；记录为 null
+  //      （用户显式选过「无（只看价格）」）才真的无基准；系列不在该列 = 当 null ----
   const baselineByGroup = columns.baselineByGroup ?? EMPTY_BASELINE_BY_GROUP;
-  const baselineKeyOfPanel = useCallback((p: { key: string; series: Series[] }): string | null => {
+  const baselineKeyOfPanel = useCallback((p: { key: string; vis: Series[] }): string | null => {
     if (Object.prototype.hasOwnProperty.call(baselineByGroup, p.key)) {
       const k = baselineByGroup[p.key];
-      return k && p.series.some((x) => seriesKeyMatches(x.key, k)) ? k : null;
+      return k && p.vis.some((x) => seriesKeyMatches(x.key, k)) ? k : null;
     }
-    return baseline && baseline.groupKey === p.key ? baseline.key : null;
-  }, [baselineByGroup, baseline]);
-  const baselineOptions = useMemo(
-    () =>
-      groups.map((g) => ({
-        label: g.label,
-        options: g.sels
-          .map((sel) => {
-            const key = seriesKeyOf(sel);
-            const onChart = allWindowSeries.some((x) => seriesKeyMatches(x.key, key));
-            return { value: selKey(sel), label: `${modelNameOf(sel.modelId)}${configTextOf(sel.romram) ? ` ${configTextOf(sel.romram)}` : ''}`, disabled: !onChart };
-          }),
-      })),
-    [groups, allWindowSeries],
-  );
+    return defaultBaselineKeyOf(p.vis);
+  }, [baselineByGroup]);
 
-  // ---- 图下「品牌价格明细」取数：每品牌一组、按共享窗口切片（宽表列头 = 共享窗口桶）----
-  const sharedSlice = useMemo(() => panelData.map((p) => ({ ...p, vis: sliceVis(p.series, win.s, win.e) })), [panelData, win.s, win.e]);
+  // ---- 图下「品牌价格明细」取数：每品牌一组、按共享窗口切片（宽表列头 = 共享窗口桶）；
+  //      隐藏列整列退出（不渲染图也不出页签，恢复经「显示全部」）----
+  const sharedSlice = useMemo(
+    () =>
+      visPanels.map((p) => {
+        const pd = panelData.find((x) => x.key === p.key);
+        return { key: p.key, label: p.label, brand: p.brand, vis: sliceVis(pd?.series ?? [], win.s, win.e) };
+      }),
+    [visPanels, panelData, win.s, win.e],
+  );
   const tableGroups: TableGroup[] = useMemo(
     () =>
       sharedSlice.map((p, i) => {
@@ -579,15 +624,46 @@ export default function ColumnsView(props: {
 
   // ---- 渲染 ----
   const horizontal = props.groupBy === 'brand';
-  const columnsNavigation = useSlotNavigation(panelViews.length);
-  const gridCols = columnsGridOf(panelViews.length);
+  const columnsNavigation = useSlotNavigation(visPanels.length);
+  const gridCols = columnsGridOf(visPanels.length);
   const cols = horizontal ? Math.min(gridCols, columnsNavigation.capacity) : gridCols;
-  const rows: typeof panelViews[] = horizontal && panelViews.length ? [panelViews] : [];
-  if (!horizontal) for (let i = 0; i < panelViews.length; i += cols) rows.push(panelViews.slice(i, i + cols));
-  /** 列顶悬停带行数 = 各列最大系列数（上限 8，超出截掉并提示款数）——全部列同高，绘图区顶边对齐 */
-  const tipBandRows = Math.min(8, Math.max(0, ...panelViews.map((p) => p.vis.length)));
+  const rows: typeof visPanels[] = horizontal && visPanels.length ? [visPanels] : [];
+  if (!horizontal) for (let i = 0; i < visPanels.length; i += cols) rows.push(visPanels.slice(i, i + cols));
+  // ---- 列顶固定悬停带（第六轮 E6 门控）：只在可见列 ≥ 2 时使用；只剩 1 列 = 图内
+  //      跟随鼠标浮卡（与合并图 / 分图一致）。行数（第六轮 E4）不再是产品数——产品名
+  //      放不下要折行，带高随折行后的实际行数变化：布局层按「名字长度 vs 可用宽」
+  //      估算每列总行数（tipBandLinesOf，真实字体量宽），取各列最大、上限 8 行，
+  //      轴列 / gridTop 同步下移 ----
+  const bandOn = !placement && visPanels.length >= 2;
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  // 轨道 ref + 带宽测量 ref 合一：必须用稳定 identity 的 ref 回调（useCallback）——
+  // 内联箭头每次渲染换新 identity，React 逐渲染 detach/attach，会反复触发
+  // useSlotNavigation 的 setTrackNode → scrollTo → setOffset 重渲染循环（真机死循环根因）
+  const trackAndGridRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      gridRef.current = el;
+      if (horizontal) columnsNavigation.setTrackRef(el);
+    },
+    [horizontal, columnsNavigation.setTrackRef],
+  );
+  const [gridW, setGridW] = useState(0);
+  useEffect(() => {
+    const el = gridRef.current;
+    if (!el) return;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver((entries) => {
+      for (const en of entries) setGridW(en.contentRect.width);
+    }) : null;
+    ro?.observe(el);
+    setGridW(el.clientWidth);
+    return () => ro?.disconnect();
+  }, []);
+  const colWEst = gridW > 0 && cols > 0 ? Math.max(280, (gridW - (cols - 1) * Number(space.md)) / cols) : 0;
+  const bandNameAvailW = Math.max(48, colWEst - TIP_BAND_NAME_FIXED_W);
+  const tipBandRows = bandOn
+    ? Math.max(1, Math.min(8, Math.max(0, ...visPanels.map((p) => p.vis.reduce((acc, s) => acc + tipBandLinesOf(seriesPillMetaOf(s), bandNameAvailW), 0)))))
+    : 0;
   /** 共享 Y 轴列的刻度要跟着列顶带一起下移（图内 gridTop 已自带这段，轴列这里补同样的位移） */
-  const axisGridTop = panelGridTop + (placement ? 0 : tipTopBandHeightOf(tipBandRows));
+  const axisGridTop = panelGridTop + (placement || !bandOn ? 0 : tipTopBandHeightOf(tipBandRows));
 
   /** 时间轴同步开关（与各品牌图底部时间轨同一水平线；共享 Y 轴时挂在第一行的轴列下，
    *  独立 Y 轴没有轴列则放回工具行——同一份状态、同一枚按钮） */
@@ -681,26 +757,36 @@ export default function ColumnsView(props: {
               )}
             </span>
           )}
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span id="lpl-columns-baseline-label" style={{ fontSize: 12, color: color.mute }}>价差基准</span>
-            <Select
-              size="small"
-              aria-labelledby="lpl-columns-baseline-label"
-              placeholder="无（只看价格）"
-              value={baselineKey ?? undefined}
-              onChange={(v) => actions.setColumns({ baselineKey: (v as string | undefined) ?? null })}
-              options={baselineOptions}
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              style={{ width: 220 }}
-              popupMatchSelectWidth={false}
-              disabled={selCount === 0}
-            />
-          </span>
+          {/* 工具行的全局「价差基准」下拉已删除（2026-12-02 第六轮 E1，Eason：工具行的记忆
+              不应该存在，没有在这里存在的必要和作用）——每列 / 每页签在各自卡上切自己的
+              基准（图下明细页签旁），默认 = 该列第一个产品 */}
         </ConfigProvider>
         <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           {!sharedY && !placement && groups.length > 0 && syncToggle}
+          {hiddenCols.length > 0 && (
+            <button
+              type="button"
+              data-testid="columns-show-all"
+              onClick={showAllCols}
+              style={{
+                height: 24,
+                padding: '0 10px',
+                borderRadius: radius.control,
+                border: `1px solid ${color.hairline}`,
+                background: color.canvas,
+                color: color.body,
+                font: 'inherit',
+                fontSize: fontSize.caption,
+                fontWeight: 600,
+                lineHeight: '13px',
+                cursor: 'pointer',
+                flexShrink: 0,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              显示全部（{hiddenCols.length} 列已隐藏）
+            </button>
+          )}
           {allWindowSeries.length > 0 && (
             <LegendTools series={allWindowSeries} hiddenKeys={hiddenKeys} onSetHidden={setHiddenKeys} onHover={setHoverKey} />
           )}
@@ -721,7 +807,7 @@ export default function ColumnsView(props: {
                 ? axisColumn(placementScale, false, true)
                 : sharedY && scales[row[0].key] && axisColumn(scales[row[0].key], ri === 0)}
               <div
-                ref={horizontal ? columnsNavigation.setTrackRef : undefined}
+                ref={trackAndGridRef}
                 onScroll={horizontal ? columnsNavigation.onScroll : undefined}
                 style={{
                   flex: '1 1 0', minWidth: 0, display: 'grid', gap: space.md,
@@ -763,7 +849,33 @@ export default function ColumnsView(props: {
                         boxSizing: 'border-box',
                       }}
                     >
-                      <div style={{ height: PANEL_HEAD_H, display: 'flex', alignItems: 'center', gap: 8, padding: '0 4px', minWidth: 0 }}>
+                      <div style={{ height: PANEL_HEAD_H, display: 'flex', alignItems: 'center', gap: 4, padding: '0 4px', minWidth: 0 }}>
+                        {/* 第六轮 E6：列级显隐（眼睛，贴卡片左缘、内容上方；至少留一列）+
+                            「‹ ›」换位（本地顺序，会话态保留）——交互显性化 */}
+                        <PanelToolBtn
+                          testid={`column-hide-${p.key}`}
+                          label="隐藏该列"
+                          onClick={() => toggleColHidden(p.key)}
+                          disabled={visPanels.length <= 1}
+                        >
+                          <EyeOutlined style={{ fontSize: 11 }} />
+                        </PanelToolBtn>
+                        <PanelToolBtn
+                          testid={`column-move-prev-${p.key}`}
+                          label="向左换位"
+                          onClick={() => moveColDir(p.key, -1)}
+                          disabled={visPanels[0]?.key === p.key}
+                        >
+                          <LeftOutlined style={{ fontSize: 9 }} />
+                        </PanelToolBtn>
+                        <PanelToolBtn
+                          testid={`column-move-next-${p.key}`}
+                          label="向右换位"
+                          onClick={() => moveColDir(p.key, 1)}
+                          disabled={visPanels[visPanels.length - 1]?.key === p.key}
+                        >
+                          <RightOutlined style={{ fontSize: 9 }} />
+                        </PanelToolBtn>
                         {p.brand ? <BrandDot brand={p.brand} /> : null}
                         <span style={{ fontSize: 13, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>{p.label}</span>
                         <span className="tnum" style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap' }}>
@@ -787,15 +899,17 @@ export default function ColumnsView(props: {
                             onToggleHidden={toggleHidden}
                             onNeedHeight={onPlacementNeed}
                             failed={p.failed}
+                            lastPricedOn={lastPricedOn}
+                            onToggleLastPriced={setLastPricedOn}
                           />
                         );
                       })() : (<>
                       <Chart
                         hidePillBrand={hidePillBrand}
-                        // 列顶固定悬停卡（2026-12-01 深夜 Eason 58-A）：每列一张卡钉在该列顶部、不跟鼠标；各列按最大系列数
-                        // 统一带高，绘图区顶边对齐；三张卡永远不重叠
-                        tipBand="top"
-                        tipBandRows={tipBandRows}
+                        // 列顶固定悬停卡（2026-12-01 深夜 Eason 58-A）：每列一张卡钉在该列顶部、不跟鼠标；
+                        // 各列按折行后的最大行数统一带高，绘图区顶边对齐。
+                        // 第六轮 E6：只在可见列 ≥ 2 时用带——只剩 1 列 = 跟随鼠标的图内浮卡
+                        {...(bandOn ? { tipBand: 'top' as const, tipBandRows } : {})}
                         // 区间刷选：选了临时基准 = 量尺只量基准线（悬停药丸可临时带出一条）；
                         // 未选基准 = 普通高亮刷选，全部折线保留
                         series={ownBrush && baselineHere ? p.vis.filter((v) => seriesKeyMatches(v.key, baselineHere) || v.key === hoverHere) : p.vis}

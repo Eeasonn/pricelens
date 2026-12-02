@@ -6,23 +6,26 @@
 // 支持 ?p=config&s=<key> 直达分区（「编辑对标」等链接的落点；切换分区时同步写回 ?s=）。
 // 只对 admin 可见（页头入口已按角色隐藏；这里再兜一次底）。静态模式只读：顶部中性说明，
 // 所有编辑 / 导入 / 恢复入口隐藏。数据访问统一走 data/adminApi.ts。
+// 2026-12-02（第六轮①，Eason）：lazy 换成 lazyAdmin——旧标签页拉新构建已换 hash 的
+// chunk 失败时自动整页刷新自愈（sessionStorage 守卫 10 秒最多一次），不再「必须手动刷新」。
 // ============================================================
-import { lazy, Suspense, useState } from 'react';
+import { Suspense, useState } from 'react';
 import { ConfigProvider, Spin } from 'antd';
 import PageHeader from '../components/PageHeader';
 import { canAccessAdmin, canEditConfig, isStaticReadOnly, useRole } from '../access/role';
 import { color, space } from '../theme/tokens';
 import { StaticNotice } from './admin/adminUi';
+import { lazyAdmin } from './admin/adminChunks';
 import type { PriceFilters } from './admin/PriceDetailPage';
 import { confirmLeave } from '../state/PageContext';
 import { writeUrlPatch } from '../state/urlSync';
 
-const ProductTreePage = lazy(() => import('./admin/ProductTreePage'));
-const BenchmarkPage = lazy(() => import('./admin/BenchmarkPage'));
-const PromoPage = lazy(() => import('./admin/PromoPage'));
-const BrandOrderPage = lazy(() => import('./admin/BrandOrderPage'));
-const PriceDetailPage = lazy(() => import('./admin/PriceDetailPage'));
-const BackupsPage = lazy(() => import('./admin/BackupsPage'));
+const ProductTreePage = lazyAdmin(() => import('./admin/ProductTreePage'));
+const BenchmarkPage = lazyAdmin(() => import('./admin/BenchmarkPage'));
+const PromoPage = lazyAdmin(() => import('./admin/PromoPage'));
+const BrandOrderPage = lazyAdmin(() => import('./admin/BrandOrderPage'));
+const PriceDetailPage = lazyAdmin(() => import('./admin/PriceDetailPage'));
+const BackupsPage = lazyAdmin(() => import('./admin/BackupsPage'));
 
 export const ADMIN_SECTIONS = [
   { key: 'tree', label: '产品覆盖' },

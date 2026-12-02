@@ -1,0 +1,356 @@
+// ============================================================
+// 2026-12-02 第六轮（Eason 十一条，子代理 A 图表侧）回归：
+// E2 价差基准默认第一个值（defaultBaselineKeyOf + ColumnsView 接线）；
+// E6 面板 / 列显隐（至少留一张）+「‹ ›」换位按钮 + 列顶带只在分列视图可见列 ≥ 2 时用；
+// E7 产品组药丸无品牌词（hidePillBrand 接线）+ 传播名进入药丸名；折行行数估算；
+// E9 小图模式（不渲染悬停浮卡、出窄提示、只标最新时点价、标签 halo）。
+// Chart / PriceTrend / ColumnsView 用桩或 mock 取数，行为断言落在 props 与 DOM 上。
+// ============================================================
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactElement } from 'react';
+
+import * as ChartModule from '../Chart';
+import PriceTrend from '../index';
+import ColumnsView, { defaultBaselineKeyOf } from '../ColumnsView';
+import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
+import { seriesPillMetaOf, tipBandLinesOf } from '../chartModel';
+import { waitForGeom } from './chartTestUtils';
+import { lastSetOption } from './echartsStub';
+import type { Series, SeriesPoint } from '../../../dataModel/types';
+import type { ColumnGroup } from '../columnsModel';
+import type { MainProduct } from '../../../state/filtersTypes';
+
+vi.mock('echarts/core', async () => await import('./echartsStub'));
+vi.mock('echarts/charts', () => ({ LineChart: class {}, ScatterChart: class {} }));
+vi.mock('echarts/components', () => ({ GridComponent: class {} }));
+vi.mock('echarts/renderers', () => ({ CanvasRenderer: class {} }));
+
+// ---------- 通用桩 ----------
+
+/** RO 桩派发的容器宽（测试按场景改写：窄图模式 = 250） */
+let roW = 900;
+class ROStub {
+  private cb: ResizeObserverCallback;
+  constructor(cb: ResizeObserverCallback) { this.cb = cb; }
+  observe(el: Element): void {
+    setTimeout(() => this.cb([{ target: el, contentRect: { width: roW } } as ResizeObserverEntry], this as unknown as ResizeObserver), 0);
+  }
+  unobserve(): void {}
+  disconnect(): void {}
+}
+if (typeof (globalThis as { ResizeObserver?: unknown }).ResizeObserver === 'undefined') {
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = ROStub as unknown as typeof ResizeObserver;
+}
+
+const pts = (n: number, base: number): SeriesPoint[] =>
+  Array.from({ length: n }, (_, i) => ({
+    bucketId: `2026${20 + i}`,
+    xLabel: `05-0${i + 1}`,
+    anchorDate: `2026-05-0${i + 1}`,
+    rrp: base + 100,
+    price: base + i * 10,
+    missing: false,
+    offer: null,
+    url: '',
+    shopName: null,
+  }));
+
+const mkSeries = (key: string, brand: string, label: string, base: number): Series => ({
+  key,
+  isOwn: key.startsWith('own-'),
+  brand,
+  label,
+  skuIds: [],
+  color: '#3b82f6',
+  points: pts(6, base),
+  platform: null,
+  channelBadge: null,
+});
+
+const chartBase = {
+  granularity: 'week' as const,
+  currency: 'usd' as const,
+  priceTypes: { discounted: true, rrp: false },
+  gridLeft: 60,
+  gridTop: 36,
+  tipMode: 'wow' as const,
+};
+
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+  roW = 900;
+});
+
+// ---------- E2 + E4：纯函数 ----------
+
+describe('第六轮 E2/E4：价差基准默认第一个值 · 带内折行估算', () => {
+  it('defaultBaselineKeyOf = 该列可见系列里的第一个产品；空列 = null', () => {
+    const a = mkSeries('m-a__12GB', 'HUAWEI', 'HUAWEI A', 900);
+    const b = mkSeries('m-b__12GB', 'APPLE', 'iPhone B', 1000);
+    expect(defaultBaselineKeyOf([a, b])).toBe('m-a__12GB');
+    expect(defaultBaselineKeyOf([b, a])).toBe('m-b__12GB');
+    expect(defaultBaselineKeyOf([])).toBeNull();
+  });
+
+  it('tipBandLinesOf：单行放得下 = 1 行；放不下按可用宽折行；可用宽未知（≤0）或空名 = 1 行兜底', () => {
+    expect(tipBandLinesOf({ name: 'Mate 70' }, 400)).toBe(1);
+    expect(tipBandLinesOf({ name: 'ABCDEFGHIJKLMN' }, 78)).toBe(2); // 95.48px 文字 / 54px 可用
+    expect(tipBandLinesOf({ name: 'Mate 70 Pro Max', cfg: '12+256 GB' }, 0)).toBe(1);
+    expect(tipBandLinesOf({ name: '' }, 400)).toBe(1);
+  });
+});
+
+// ---------- E7：产品组药丸无品牌词 + 传播名 ----------
+
+describe('第六轮 E7：产品组药丸无品牌词 + 传播名', () => {
+  it('hidePillBrand：产品组（合并图）传入后，没维护传播名的型号药丸不再出现品牌词段（色点仍在）', async () => {
+    const s: Series = { ...mkSeries('own-huawei-ax1__std__x', 'HUAWEI', 'HUAWEI AX1', 900), skuIds: ['own-huawei-ax1__std__x'] };
+    // 该型号没维护传播名：元信息仍带品牌词（分列档位视图要用）
+    expect(seriesPillMetaOf(s).brandWord).toBe('Huawei');
+    const { container } = render(<RealChart {...chartBase} series={[s]} nameZoneWidth={188} hidePillBrand /> as ReactElement);
+    await waitForGeom(container);
+    expect(screen.getAllByTestId('name-pill-text').length).toBeGreaterThan(0);
+    expect(document.querySelector('[data-testid="name-pill-brand"]')).toBeNull();
+  });
+
+  it('传播名：维护了传播名的型号 = 元信息用传播名原文、brandWord 置空（任何模式都不叠品牌词）', () => {
+    // 真实数据：cmp-honor-earbuds-x10-lite 已维护传播名「Honor Earbuds X10 Lite」
+    const s: Series = { ...mkSeries('cmp-honor-earbuds-x10-lite__std__x', 'HONOR', 'HONOR Earbuds X10 Lite', 900), skuIds: ['cmp-honor-earbuds-x10-lite__std__x'] };
+    const meta = seriesPillMetaOf(s);
+    expect(meta.name).toBe('Honor Earbuds X10 Lite');
+    expect(meta.brandWord).toBeNull();
+  });
+});
+
+// ---------- E9：小图模式 ----------
+
+describe('第六轮 E9：小图 / 窄图', () => {
+  function hoverColumn(container: HTMLElement, col = 0, n = 6): void {
+    const plotLeft = 60;
+    const plotWidth = roW - 60 - 24;
+    const colW = plotWidth / n;
+    fireEvent.mouseMove(container.firstElementChild as Element, { clientX: plotLeft + colW * (col + 0.5), clientY: 200 });
+  }
+
+  // 复核拆档（主代理）：Eason 两句话分开落——「小图表模式下只显示最新时间价格」= 小图（绘图区 < 300）只改标签、浮卡照常；
+  // 「分辨率极端场景…直接不展示[卡片]，框内提示」= 窄图（绘图区 < 150 或容器 < 230）才不浮卡。
+  it('小图（绘图区 166 < 300、容器 250 ≥ 230）：浮卡照常跟随鼠标，不出发窄提示', async () => {
+    roW = 250;
+    const s = mkSeries('own-a__1', 'HUAWEI', 'HUAWEI A', 900);
+    const { container } = render(<RealChart {...chartBase} series={[s]} /> as ReactElement);
+    await waitForGeom(container);
+    hoverColumn(container);
+    expect(document.querySelector('[data-testid="tip-row"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="tip-narrow-hint"]')).toBeNull();
+  });
+
+  it('窄图（容器 < 230）：悬停不渲染浮卡，改出 tip-narrow-hint 窄提示', async () => {
+    roW = 200;
+    const s = mkSeries('own-a__1', 'HUAWEI', 'HUAWEI A', 900);
+    const { container } = render(<RealChart {...chartBase} series={[s]} /> as ReactElement);
+    await waitForGeom(container);
+    hoverColumn(container);
+    expect(document.querySelector('[data-testid="tip-row"]')).toBeNull();
+    expect(screen.getByTestId('tip-narrow-hint').textContent).toContain('窗口较窄');
+  });
+
+  it('正常宽度（绘图区 ≥ 300）：标签维持调用方口径（精简 = 最高 / 最低 / 最新）', async () => {
+    roW = 900;
+    const s = mkSeries('own-a__1', 'HUAWEI', 'HUAWEI A', 900);
+    const { container } = render(<RealChart {...chartBase} series={[s]} labelMode="compact" /> as ReactElement);
+    await waitForGeom(container);
+    const opt = lastSetOption() as { series: { data: { label: { show: boolean } }[] }[] };
+    const shown = opt.series[0].data.filter((d) => d.label.show);
+    expect(shown.length).toBeGreaterThan(1); // 不再被强制只留最新
+  });
+
+  it('窄图价格标签：每系列只标最新时点（精简口径 + 不标极值）；全部标签带白描边 halo', async () => {
+    roW = 250;
+    const s = mkSeries('own-a__1', 'HUAWEI', 'HUAWEI A', 900);
+    const { container } = render(<RealChart {...chartBase} series={[s]} labelMode="detail" /> as ReactElement);
+    await waitForGeom(container);
+    const opt = lastSetOption() as { series: { data: { label: { show: boolean; textBorderColor?: string } }[] }[] };
+    const data = opt.series[0].data;
+    const shown = data.map((d, i) => [i, d.label.show] as const).filter(([, show]) => show);
+    expect(shown).toHaveLength(1);
+    expect(shown[0][0]).toBe(data.length - 1); // 最新时点
+    for (const d of data) {
+      if (d.label.show) expect(d.label.textBorderColor).toBe('#fff'); // halo 避线（E9②）
+    }
+  });
+});
+
+// ---------- E6：分离面板显隐 / 换位（PriceTrend 接线，Chart 桩捕获 props） ----------
+
+const harness = vi.hoisted(() => ({
+  mains: [] as unknown[] as MainProduct[],
+  chartProps: [] as Record<string, unknown>[],
+  noop: vi.fn(),
+}));
+
+vi.mock('../../../dataModel/aggregate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../dataModel/aggregate')>();
+  const stubBuildSeries = (q: { groups: { modelId: string; romram: string }[] }) =>
+    q.groups.map((g) => ({
+      key: `${g.modelId}__${g.romram.replace(/\s+/g, '')}`,
+      isOwn: g.modelId.startsWith('HUA'),
+      brand: g.modelId.startsWith('HUA') ? 'HUAWEI' : 'APPLE',
+      label: `${g.modelId} ${g.romram}`,
+      skuIds: ['sku'],
+      color: g.modelId.startsWith('HUA') ? '#c7000b' : '#1d1d1f',
+      points: [{ bucketId: '202642', xLabel: '10-14', anchorDate: '2026-10-14', rrp: 1000, price: 900, missing: false, offer: null, url: '', shopName: null }],
+      platform: null,
+      channelBadge: null,
+    }));
+  return { ...actual, buildSeries: stubBuildSeries };
+});
+
+vi.mock('../../../state/FiltersContext', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../state/FiltersContext')>();
+  const actions = new Proxy({}, { get: () => harness.noop });
+  return {
+    ...actual,
+    useFilters: () => ({ state: { ...actual.defaultFilters, mains: harness.mains as MainProduct[] }, actions }),
+  };
+});
+
+vi.mock('../Chart', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../Chart')>();
+  return {
+    ...real,
+    tipTopBandHeightOf: (rows: number) => 44 + 18 * Math.max(1, rows),
+    // 默认导出换成捕获桩（PriceTrend / ColumnsView 接线断言用）；真实组件经 __RealChart__ 取
+    default: (p: Record<string, unknown>) => {
+      harness.chartProps.push(p);
+      return null;
+    },
+    __RealChart__: real.default,
+  };
+});
+const RealChart = (ChartModule as unknown as { __RealChart__: typeof import('../Chart').default }).__RealChart__;
+
+const panelCard = (id: string, modelId: string): MainProduct => ({
+  id,
+  main: { modelId, romram: '12GB+256GB', skuIds: ['sku'], platform: null },
+  compares: [],
+});
+
+/** 每个面板最后一轮 props（按 windowKey 归并；面板 windowKey = 三段） */
+const latestPanels = (): Record<string, Record<string, unknown>> => {
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const p of harness.chartProps) {
+    if (typeof p.windowKey === 'string' && p.windowKey.split(':').length >= 3) out[p.windowKey] = p;
+  }
+  return out;
+};
+
+describe('第六轮 E6：分离面板显隐 / 换位', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    harness.chartProps = [];
+    harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B')];
+  });
+
+  it('每张面板都有常显「眼睛 + ‹ ›」按钮；‹ 在第一张禁用', () => {
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    expect(screen.getByTestId('panel-hide-c1')).toBeTruthy();
+    expect(screen.getByTestId('panel-hide-c2')).toBeTruthy();
+    expect(screen.getByTestId('panel-move-prev-c1')).toHaveProperty('disabled', true);
+    expect(screen.getByTestId('panel-move-next-c1')).toHaveProperty('disabled', false);
+  });
+
+  it('一键隐藏：被隐藏面板从图上消失，出「显示全部」；恢复后按钮回流', () => {
+    const { container } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    harness.chartProps = [];
+    fireEvent.click(screen.getByTestId('panel-hide-c1'));
+    const panels = latestPanels();
+    expect(Object.keys(panels).some((k) => k.endsWith(':c1'))).toBe(false);
+    expect(Object.keys(panels).some((k) => k.endsWith(':c2'))).toBe(true);
+    expect(screen.getByTestId('panels-show-all').textContent).toContain('显示全部');
+    fireEvent.click(screen.getByTestId('panels-show-all'));
+    expect(container.querySelectorAll('[data-testid^="panel-hide-"]').length).toBe(2);
+  });
+
+  it('至少保留一张可见：只剩一张时其隐藏按钮禁用（不可隐藏最后一张）', () => {
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getByTestId('panel-hide-c1'));
+    expect(screen.getByTestId('panel-hide-c2')).toHaveProperty('disabled', true);
+  });
+
+  it('「‹ ›」换位：点第二张的 ‹ 后两张面板顺序对调（DOM 顺序）', () => {
+    const { container } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    const orderOf = (): string[] =>
+      Array.from(container.querySelectorAll('[data-testid^="panel-hide-"]')).map((el) => el.getAttribute('data-testid')!);
+    expect(orderOf()).toEqual(['panel-hide-c1', 'panel-hide-c2']);
+    fireEvent.click(screen.getByTestId('panel-move-prev-c2'));
+    expect(orderOf()).toEqual(['panel-hide-c2', 'panel-hide-c1']);
+  });
+});
+
+// ---------- E6 + E2：分列视图（ColumnsView 接线） ----------
+
+vi.mock('../../../components/ProductPicker/useSlotNavigation', () => ({
+  useSlotNavigation: () => ({
+    trackRef: { current: null },
+    setTrackRef: vi.fn(),
+    offset: 0,
+    capacity: 3,
+    canPrevious: false,
+    canNext: false,
+    rangeText: '',
+    go: vi.fn(),
+    onScroll: vi.fn(),
+  }),
+}));
+
+describe('第六轮 E6+E2：分列视图（品牌）', () => {
+  const groups: ColumnGroup[] = [
+    { key: 'brand|HUAWEI', label: 'Huawei', brand: 'HUAWEI', sels: [{ modelId: 'm-huawei-a', romram: '12GB+256GB', skuIds: [], platform: null }] },
+    { key: 'brand|APPLE', label: 'Apple', brand: 'APPLE', sels: [{ modelId: 'm-apple-b', romram: '12GB+256GB', skuIds: [], platform: null }] },
+  ];
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    harness.chartProps = [];
+  });
+
+  it('可见列 ≥ 2：每列钉列顶带（tipBand top，行数 ≥ 1）；价差基准默认 = 该列第一个产品', async () => {
+    render(<SlotUiProvider><ColumnsView groups={groups} groupBy="brand" onSeriesWindow={() => {}} /></SlotUiProvider>);
+    await waitFor(() => expect(harness.chartProps.length).toBeGreaterThan(0));
+    const bandProps = harness.chartProps.filter((p) => p.tipBand === 'top');
+    expect(bandProps.length).toBeGreaterThanOrEqual(2);
+    for (const p of bandProps) expect(p.tipBandRows as number).toBeGreaterThanOrEqual(1);
+    // E2：每列默认基准 = 该列（可见）第一个产品
+    const huawei = bandProps.find((p) => (p.series as Series[]).some((s) => s.key === 'm-huawei-a__12GB+256GB'));
+    const apple = bandProps.find((p) => (p.series as Series[]).some((s) => s.key === 'm-apple-b__12GB+256GB'));
+    expect(huawei?.tipDiffBaseKey).toBe('m-huawei-a__12GB+256GB');
+    expect(apple?.tipDiffBaseKey).toBe('m-apple-b__12GB+256GB');
+  });
+
+  it('隐藏到只剩 1 列：该列改为图内跟随鼠标浮卡（tipBand 撤销）；出「显示全部」；最后一张隐藏按钮禁用', async () => {
+    render(<SlotUiProvider><ColumnsView groups={groups} groupBy="brand" /></SlotUiProvider>);
+    await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
+    fireEvent.click(screen.getByTestId('column-hide-brand|HUAWEI'));
+    await waitFor(() => {
+      const alive = harness.chartProps.filter((p) => p.tipBand === undefined && typeof p.windowKey === 'string' && String(p.windowKey).split(':').length >= 3);
+      expect(alive.length).toBeGreaterThan(0);
+    });
+    expect(screen.getByTestId('columns-show-all').textContent).toContain('显示全部');
+    expect(screen.getByTestId('column-hide-brand|APPLE')).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByTestId('columns-show-all'));
+    await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
+  });
+
+  it('「‹ ›」换位：列卡顺序随点击对调', async () => {
+    const { container } = render(<SlotUiProvider><ColumnsView groups={groups} groupBy="brand" /></SlotUiProvider>);
+    await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
+    const orderOf = (): (string | null)[] =>
+      Array.from(container.querySelectorAll('[data-testid^="column-move-prev-"]')).map((el) => el.getAttribute('data-testid'));
+    expect(orderOf()).toEqual(['column-move-prev-brand|HUAWEI', 'column-move-prev-brand|APPLE']);
+    fireEvent.click(screen.getByTestId('column-move-prev-brand|APPLE'));
+    await waitFor(() => expect(orderOf()).toEqual(['column-move-prev-brand|APPLE', 'column-move-prev-brand|HUAWEI']));
+  });
+});

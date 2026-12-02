@@ -102,22 +102,18 @@ describe('名称带药丸（zone）：显示全名、折行不截断', () => {
     expect(text.getAttribute('title')).toBe('Mate 70 12'); // 悬停全名照旧（名称 + 配置）
   });
 
-  it('品牌显示名并入文字段（第一个 token，C5 起恒显），不是药丸的独立一段；文字段自身文本 = 标准型号名', async () => {
-    const series = HONOR();
-    expect(seriesPillMetaOf(series)).toMatchObject({ name: 'Earbuds X10 Lite', brandWord: 'Honor', cfg: '' });
+  it('传播名生效（2026-12-02 第六轮 E7）：型号维护了传播名 = 药丸用传播名原文、不再叠品牌词（brandWord null）', async () => {
+    const series = HONOR(); // cmp-honor-earbuds-x10-lite 已维护传播名「Honor Earbuds X10 Lite」
+    expect(seriesPillMetaOf(series)).toMatchObject({ name: 'Honor Earbuds X10 Lite', brandWord: null, cfg: '' });
     const { container } = render(<Chart {...baseProps} series={[series]} nameZoneWidth={188} /> as ReactElement);
     await waitForGeom(container);
     const text = pillText(container);
     const btn = text.closest('button')!;
-    const brand = text.querySelector('[data-testid="name-pill-brand"]') as HTMLElement | null;
-    expect(brand).toBeTruthy();
-    expect(brand!.textContent).toBe('Honor');
-    expect(btn.querySelector(':scope > [data-testid="name-pill-brand"]')).toBeNull(); // 不在药丸直系子级
-    expect(ownText(text)).toBe('Earbuds X10 Lite');
-    // 品牌词自身不折、其后 4px 间距（与量宽口径 nameZonePillRows 一致）
-    expect(brand!.style.whiteSpace).toBe('nowrap');
-    expect(brand!.style.marginRight).toBe('4px');
-    expect(brand!.style.fontSize).toBe('11px');
+    // 传播名原文直接进文字段：无品牌词段（品牌已在传播名里，任何模式都不再叠加）
+    expect(text.querySelector('[data-testid="name-pill-brand"]')).toBeNull();
+    expect(btn.querySelector(':scope > [data-testid="name-pill-brand"]')).toBeNull();
+    expect(ownText(text)).toBe('Honor Earbuds X10 Lite');
+    // 悬停 title 仍走 nm.text（curveNameOf 口径，去品牌前缀的系列名）——呈现层才用传播名
     expect(text.getAttribute('title')).toBe('Earbuds X10 Lite');
   });
 

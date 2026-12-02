@@ -21,6 +21,7 @@ import { getCurrentCountry } from '../../state/currentScope';
 import BrandDot, { fullModelName } from '../../components/BrandMark';
 import { configTextOf } from '../../components/ProductCascader/tree';
 import { dimProduct } from '../../data';
+import { productDisplayName } from '../../dataModel/displayName';
 import type { CurrencyMode, Granularity, Series, SeriesPoint } from '../../dataModel/types';
 import { color, fontSize, motion, radius, selectSoft } from '../../theme/tokens';
 import { EMPTY_MAIN_LABEL } from '../../state/mainSelection';
@@ -71,17 +72,21 @@ const MAIN_TINT = '#f3f8ff';
 const DETAIL_SPAN = 5;
 
 interface Spec {
-  modelName: string;
+  /** 展示名 = 传播名 ‖ 型号（displayName.ts 唯一出口）；model_name 保留原始值给管理台跳转参数 */
+  displayName: string;
+  model_name: string;
   romram: string;
 }
 
-/** 从系列 key（`${modelId}__${配置去空格}`）反查型号名与展示配置 */
+/** 从系列 key（`${modelId}__${配置去空格}`）反查产品名与展示配置 */
 function specOfKey(key: string, label: string): Spec {
   const sep = key.indexOf('__');
   const modelId = sep >= 0 ? key.slice(0, sep) : key;
   const rom = sep >= 0 ? key.slice(sep + 2) : '';
   const hit = dimProduct.find((p) => p.model_id === modelId && p.romram.replace(/\s+/g, '') === rom);
-  return hit ? { modelName: hit.model_name, romram: hit.romram } : { modelName: dedupeSpecText(label), romram: '' };
+  return hit
+    ? { displayName: productDisplayName(hit), model_name: hit.model_name, romram: hit.romram }
+    : { displayName: dedupeSpecText(label), model_name: '', romram: '' };
 }
 
 /** 系列的次级配置版本文案（2026-12-01 Eason：次级配置默认只选「数据最多」的一个版本，明细表要有体现）：
@@ -117,7 +122,7 @@ interface Block {
 function blockTitle(b: Block): string {
   if (b.base) {
     const sp = b.specByKey.get(b.base.key);
-    return sp ? [fullModelName(b.base.brand, sp.modelName), configCellText(sp.romram, b.base.skuIds)].filter(Boolean).join(' ') : dedupeSpecText(b.base.label);
+    return sp ? [sp.displayName, configCellText(sp.romram, b.base.skuIds)].filter(Boolean).join(' ') : dedupeSpecText(b.base.label);
   }
   return b.g.mainKey == null ? '对比产品' : '主分析产品无数据';
 }
@@ -303,7 +308,10 @@ export default function TrendTables(props: {
   ): JSX.Element[] => {
     const bg = main ? MAIN_TINT : color.canvas;
     const sp = specByKey.get(s.key);
-    const name = sp ? fullModelName(s.brand, sp.modelName) : dedupeSpecText(s.label); // C5：品牌显示名 + 标准型号名
+    // 展示名 = 传播名（维护了 = 原文，品牌已在传播名里）；没维护回落「品牌 + 型号」（C5 同口径）
+    const name = sp
+      ? (sp.displayName !== sp.model_name ? sp.displayName : fullModelName(s.brand, sp.model_name))
+      : dedupeSpecText(s.label);
     // 产品链接（第一百九十三轮立：名称后外链小图标；2026-11-01 晚 Eason 反馈升级：
     // 整个产品名可点（价差区与核心明细两区同为此入口，不再只有小图标），图标
     // 收进链接内作视觉提示；无取数时点不出链接
@@ -396,7 +404,9 @@ export default function TrendTables(props: {
       { value: '__none__', label: '无（只看价格）' },
       ...b.g.series.map((s) => {
         const sp = b.specByKey.get(s.key);
-        const name = sp ? fullModelName(s.brand, sp.modelName) : dedupeSpecText(s.label);
+        const name = sp
+          ? (sp.displayName !== sp.model_name ? sp.displayName : fullModelName(s.brand, sp.model_name))
+          : dedupeSpecText(s.label);
         return { value: s.key, label: [name, configCellText(sp?.romram, s.skuIds)].filter(Boolean).join(' ') };
       }),
     ];
@@ -428,7 +438,8 @@ export default function TrendTables(props: {
     if (s) {
       params.set('industry', industryOf(s));
       params.set('brand', s.brand);
-      if (sp?.modelName) params.set('model', sp.modelName);
+      // 管理台按型号原始名（model_name）预设筛选；传播名只是呈现层
+      if (sp?.model_name) params.set('model', sp.model_name);
     }
     return `?${params.toString()}`;
   };

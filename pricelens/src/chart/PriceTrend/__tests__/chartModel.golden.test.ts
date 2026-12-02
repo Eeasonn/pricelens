@@ -375,7 +375,7 @@ describe('buildOption', () => {
     expect(axisLabel.formatter('x', 11)).toBe('08');
   });
 
-  it('精简标签无框（第一百二十三轮）：compact 标签不带白底/描边方框，只留数字 + 细白描边；detail 不带描边', () => {
+  it('价格标签 halo（第一百二十三轮无框 + 2026-12-02 第六轮 E9）：两口径都不带方框、都带细白描边（折线不穿数字）', () => {
     const pts = [100, 90, 130, 110, 95].map((v, i) => PT({ price: v, bucketId: `w${i}` }));
     const s = mkSeries({ points: pts });
     const scale = computeYAxis({ series: [s], priceTypes: DISC_ONLY, sliderScale: 1 });
@@ -406,7 +406,9 @@ describe('buildOption', () => {
     const detailLabels = ((optOf('detail').series as Record<string, unknown>[])[0].data as { label: Lbl }[]).map((d) => d.label);
     for (const l of detailLabels) {
       expect(l.backgroundColor).toBeUndefined();
-      expect(l.textBorderColor).toBeUndefined();
+      // 第六轮 E9②：白描边 halo 推广到全部价格标签——详细口径同样避线可读
+      expect(l.textBorderColor).toBe('#fff');
+      expect(l.textBorderWidth).toBe(2);
     }
   });
 

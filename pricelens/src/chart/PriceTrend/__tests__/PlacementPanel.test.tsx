@@ -46,13 +46,14 @@ function renderPanel(onToggle = vi.fn()) {
 }
 
 describe('PlacementPanel', () => {
-  it('每框两行：行1 品牌 + 型号 + 配置，行2 价格（tnum）', () => {
+  it('每框两行：行1 型号 + 配置（第六轮 E11：摆位行不显示品牌词，品牌由色点 / 块标题承担），行2 价格（tnum）', () => {
     renderPanel();
     const boxes = screen.getAllByTestId('placement-box');
     expect(boxes).toHaveLength(2);
     const l1 = screen.getAllByTestId('placement-line1').map((e) => e.textContent);
     const l2 = screen.getAllByTestId('placement-line2');
-    expect(l1).toEqual(['BrandX Alpha 12+512GB', 'BrandX Beta']);
+    expect(l1).toEqual(['Alpha 12+512GB', 'Beta']);
+    expect(l1.every((t) => !t.includes('BrandX'))).toBe(true);
     expect(l2.map((e) => e.textContent)).toEqual(['$1,500', '$900']);
     expect(l2.every((e) => e.classList.contains('tnum'))).toBe(true);
   });

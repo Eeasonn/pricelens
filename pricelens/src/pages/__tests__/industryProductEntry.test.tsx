@@ -27,6 +27,7 @@ vi.mock('echarts/components', () => ({
 vi.mock('echarts/renderers', () => ({ CanvasRenderer: {} }));
 
 import App from '../../App';
+import { dimProduct } from '../../data';
 import type { MainProduct } from '../../state/filtersTypes';
 import { brandOfModel, buildProductTree, configTextOf, filterProductTreeByTier, modelNameOf, referencePriceOf, tiersOfScope } from '../../components/ProductCascader/tree';
 import { brandLabelOf } from '../../components/BrandMark';
@@ -305,7 +306,7 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(within(card).getByTestId('group-save-template')).toBeTruthy();
   });
 
-  itApp('入口触发器三态：1 组 = 品牌 + 型号 + 配置 + vs N 款；多组 = 组数 + 主品色点 + 型号串 + 共 N 款', async () => {
+  itApp('入口触发器三态：1 组 = 品牌 + 型号 + 配置 + vs N 款；多组 = 只列各组主产品名（Eason 2026-12-02 第六轮）', async () => {
     render(<App />);
     const entry = (): HTMLElement => screen.getByRole('button', { name: '产业与产品' });
     const main = persisted().mains[0].main!;
@@ -313,8 +314,10 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(entry().textContent).toContain(modelNameOf(main.modelId));
     expect(entry().textContent).toMatch(/vs \d+ 款/);
     await addMainGroup();
-    expect(entry().textContent).toContain('2 个产品组');
-    expect(entry().textContent).toMatch(/共 \d+ 款/);
+    const mains = persisted().mains;
+    for (const m of mains) expect(entry().textContent).toContain(modelNameOf(m.main!.modelId));
+    expect(entry().textContent).toContain('、');
+    expect(entry().textContent).not.toMatch(/个产品组|共 \d+ 款/);
   });
 
   itApp('点组卡空白进入编辑态·按档位；点产品行进入编辑态·按产品；「产品组」返回列表', async () => {
@@ -724,7 +727,7 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(within(inDraftRows[0]).getByRole('checkbox')).toHaveProperty('checked', false);
   });
 
-  itApp('多选模式：选品区在左、小框列在右；说明性用语已删；勾主品出小框；没配置的主品可一键「按价格相近」补竞品', async () => {
+  itApp('多选模式：选品区在左、小框列在右；说明性用语已删；勾主品出小框；没配置的主品可一键「按价格相近」补竞品（可再点取消）；「清空」真的清空', async () => {
     render(<App />);
     const panel = await openEntry();
     fireEvent.click(within(panel).getByTestId('picker-add-group-multi'));
@@ -747,7 +750,23 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     if (priceBtn) {
       fireEvent.click(priceBtn);
       await waitFor(() => expect(within(trail).getAllByTestId('multi-trail-comp').length).toBeGreaterThan(0));
-      expect(within(trail).queryByTestId('multi-trail-price')).toBeNull();
+      // Eason 2026-12-02 第六轮：选了还能取消——按钮留在小框底部、选中态，再点一次回到「暂无竞品配置」
+      const active = within(trail).getByTestId('multi-trail-price');
+      expect(active.getAttribute('aria-pressed')).toBe('true');
+      expect(within(trail).getByTestId('multi-trail-price-on')).toBeTruthy();
+      fireEvent.click(active);
+      await waitFor(() => expect(within(trail).queryByTestId('multi-trail-comp')).toBeNull());
+      expect(within(trail).queryByTestId('multi-trail-empty')).toBeTruthy();
+    }
+    // Eason 2026-12-02 第六轮：「清空」此前只清单组草稿，多选勾选没动 → 现在连小框一起清
+    const clearBtn = screen.getByTestId('picker-clear');
+    expect(clearBtn).toHaveProperty('disabled', false);
+    fireEvent.click(clearBtn);
+    await waitFor(() => expect(within(trail).queryAllByTestId('multi-trail-box').length).toBe(0));
+    expect(screen.getByTestId('picker-clear')).toHaveProperty('disabled', true);
+    for (const box of within(mainCol).getAllByRole('checkbox')) {
+      fireEvent.click(box);
+      if (within(trail).queryAllByTestId('multi-trail-box').length >= 2) break;
     }
     fireEvent.click(screen.getByTestId('picker-apply'));
     await waitFor(() => expect(screen.queryByTestId('tier-board')).toBeNull());
@@ -832,62 +851,87 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
     fireEvent.click(option!);
   };
 
-  itApp('产品组（对标视图）：合并图顶部也有固定悬停带；行内不写品牌名；字号完全统一到 11', async () => withRO(async () => {
+  itApp('第六轮 E5/E3/E4：合并图回到跟随鼠标的图内浮卡（无列顶带）；卡头右上角币种、数字统一 12、数值右对齐、周环比无底色', async () => withRO(async () => {
     render(<App />);
-    const bands = await screen.findAllByTestId('tip-top-band', {}, { timeout: 8000 });
-    expect(bands.length).toBeGreaterThan(0);
-    const rows = within(bands[0]).getAllByTestId('tip-row');
-    expect(rows.length).toBeGreaterThan(0);
-    const main = persisted().mains[0].main!;
-    const brandLabel = brandLabelOf(brandOfModel(main.modelId));
-    const model = modelNameOf(main.modelId);
-    const ownRow = rows.find((r) => (r.textContent ?? '').includes(model))!;
-    expect(ownRow.textContent).not.toContain(`${brandLabel} `); // 去品牌名（色点仍在）
-    expect(ownRow.querySelector('span[aria-hidden]')?.getAttribute('style') ?? '').toMatch(/width: 8px|background/); // 品牌色点
-    // 字号：标题 / 表头 / 行 / 价格全部 11px
-    const title = within(bands[0]).getByTestId('tip-top-card').firstElementChild!;
-    const header = within(bands[0]).getByText('产品');
-    const priceCell = within(ownRow).getAllByText(/^\d[\d,]*$/)[0];
-    const everyText = [title, header, ownRow, ...within(ownRow).queryAllByText(/\S/)];
-    expect(everyText.every((el) => getComputedStyle(el).fontSize === '11px')).toBe(true); // 行里所有文字（价 / 环比 / 价差 / 沿用）一律 11
-    expect(new Set([title, header, ownRow, priceCell].map((el) => getComputedStyle(el).fontSize))).toEqual(new Set(['11px']));
+    // 等几何就绪（DOM 刻度格出现）
+    await waitFor(() => expect(document.querySelectorAll('div.tnum').length).toBeGreaterThan(0), { timeout: 8000 });
+    // 列顶固定带撤出合并图（Eason 第六轮 E5：改回跟随鼠标浮卡）
+    expect(screen.queryByTestId('tip-top-band')).toBeNull();
+    // 悬停合并图：浮卡经 portal 出现在 document.body
+    const pill = (await screen.findAllByTestId('name-pill-text', {}, { timeout: 8000 }))[0];
+    const chartRoot = pill.closest('button')!.parentElement!.parentElement!;
+    fireEvent.mouseMove(chartRoot, { clientX: 400, clientY: 300 });
+    const row = await waitFor(() => {
+      const el = document.querySelector('[data-testid="tip-row"]');
+      expect(el).toBeTruthy();
+      return el as HTMLElement;
+    }, { timeout: 8000 });
+    const card = row.closest('div[style]')!.parentElement!; // portal 定位层 → 卡体
+    // 卡头右上角币种（mute 同字号），列标题不带括号币种
+    expect(within(card).getByText('USD')).toBeTruthy();
+    expect(within(card).queryByText((_, el) => el?.textContent === 'RRP（USD）')).toBeNull();
+    // 数字与产品名同字号（浮卡统一 12）
+    const priceCell = within(row).getAllByText(/^\d[\d,]*$/)[0];
+    expect(getComputedStyle(priceCell).fontSize).toBe('12px');
+    // 数值列右对齐（表头同列右对齐）
+    const priceHeader = within(card).getByText('折后价');
+    expect(priceHeader.style.textAlign).toBe('right');
+    // 周环比只用文字颜色（涨蓝 / 跌琥珀 / 中性），底色胶囊退役
+    const colored = Array.from(row.querySelectorAll<HTMLElement>('span.tnum')).filter((el) => /%$/.test(el.textContent ?? ''));
+    expect(colored.length).toBeGreaterThan(0);
+    expect(colored.every((el) => !el.style.background)).toBe(true);
   }));
 
-  itApp('按系列分图：药丸不显示品牌名；按档位分图（一列跨品牌）仍显示', async () => withRO(async () => {
+  itApp('按系列分图：药丸不显示品牌名；按档位分图（一列跨品牌）= 传播名原文直显，没维护传播名的型号保留品牌词（第六轮 E7）', async () => withRO(async () => {
     render(<App />);
     clickSegmented(screen.getByTestId('chart-display-basis'), '系列');
     await screen.findByTestId('columns-view');
-    await screen.findAllByTestId('tip-top-band', {}, { timeout: 8000 });
+    await waitFor(() => expect(screen.queryAllByTestId('columns-card').length).toBeGreaterThan(0), { timeout: 8000 });
+    await waitFor(() => expect(screen.queryAllByTestId('name-pill-text').length).toBeGreaterThan(0), { timeout: 8000 });
     await waitFor(() => expect(screen.queryAllByTestId('name-pill-brand').length).toBe(0));
     clickSegmented(screen.getByTestId('chart-display-basis'), '档位');
-    await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBeGreaterThan(0));
-    await screen.findAllByTestId('tip-top-band', {}, { timeout: 8000 });
-    await waitFor(() => expect(screen.queryAllByTestId('name-pill-brand').length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBeGreaterThan(0), { timeout: 8000 });
+    await waitFor(() => expect(screen.queryAllByTestId('name-pill-text').length).toBeGreaterThan(0), { timeout: 8000 });
+    // 数据驱动的断言（Eason：一切靠数据）：维护了传播名的药丸原文直显（无品牌词段），
+    // 没维护的保留品牌词段
+    const marketingNames = new Set(
+      dimProduct.filter((p) => (p.marketing_name ?? '').trim() !== '').map((p) => (p.marketing_name ?? '').trim()),
+    );
+    await waitFor(() => {
+      const pills = screen.queryAllByTestId('name-pill-text');
+      expect(pills.length).toBeGreaterThan(0);
+      for (const pill of pills) {
+        const own = Array.from(pill.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent ?? '').join('');
+        const hasBrandSegment = pill.querySelector('[data-testid="name-pill-brand"]') != null;
+        expect(hasBrandSegment).toBe(!marketingNames.has(own));
+      }
+    });
   }));
 
-  itApp('分列价格明细：每个页签旁有「价差基准」切换；切了写进 columns.baselineByGroup', async () => withRO(async () => {
+  itApp('分列价格明细：页签旁「价差基准」默认 = 该列第一个产品（第六轮 E2，不再默认「无」）；显式选「无」写进 columns.baselineByGroup', async () => withRO(async () => {
     render(<App />);
     clickSegmented(screen.getByTestId('chart-display-basis'), '品牌');
     await screen.findByTestId('columns-view');
-    await screen.findAllByTestId('tip-top-band', {}, { timeout: 8000 });
-    await screen.findByTestId('detail-baseline', {}, { timeout: 8000 });
+    await screen.findAllByTestId('columns-card', {}, { timeout: 8000 });
+    const picker = await screen.findByTestId('detail-baseline', {}, { timeout: 8000 });
     expect(screen.getAllByText('分列价格明细').length).toBeGreaterThan(0);
     const baselineMap = (): Record<string, string | null> => (persisted() as unknown as { columns?: { baselineByGroup?: Record<string, string | null> } }).columns?.baselineByGroup ?? {};
-    const before = baselineMap();
-    expect(Object.keys(before).length).toBe(0);
-    // 切到第二个页签（若有），给它选一个基准
-    const tabs = screen.getAllByRole('tab');
-    if (tabs.length > 1) fireEvent.click(tabs[1]);
-    const picker = screen.getByTestId('detail-baseline');
+    expect(Object.keys(baselineMap()).length).toBe(0);
+    // 默认基准 = 该列第一个产品：选择器当前值已是产品名（不再是「无（只看价格）」）
     const combobox = within(picker).getByRole('combobox');
-    const options = await (async () => { fireEvent.mouseDown(combobox.closest('.ant-select-selector') ?? combobox); return screen.findAllByRole('option'); })();
-    const target = options.find((o) => o.textContent !== '无（只看价格）')!;
-    fireEvent.click(target);
+    const current = combobox.closest('.ant-select')?.textContent ?? '';
+    expect(current).not.toBe('');
+    expect(current).not.toBe('无（只看价格）');
+    // 显式选「无（只看价格）」→ 记录 null（用户显式选过「无」才无基准）
+    fireEvent.mouseDown(combobox.closest('.ant-select-selector') ?? combobox);
+    const none = (await screen.findAllByRole('option')).find((o) => o.textContent === '无（只看价格）');
+    expect(none).toBeTruthy();
+    fireEvent.click(none!);
     await waitFor(() => {
       const map = baselineMap();
-      expect(Object.values(map).some((v) => typeof v === 'string')).toBe(true);
+      expect(Object.keys(map).length).toBeGreaterThan(0);
+      expect(Object.values(map).every((v) => v === null)).toBe(true);
     });
-    // 选择器显示所选基准（品牌模式下每列只有 1 个产品，价差区要 2 个产品以上才出——那部分在 trendTables.baseline 单测里覆盖）
-    await waitFor(() => expect(within(picker).getByRole('combobox').closest('.ant-select')?.textContent).toBe(target.textContent));
+    await waitFor(() => expect(within(picker).getByRole('combobox').closest('.ant-select')?.textContent).toBe('无（只看价格）'));
   }));
 });

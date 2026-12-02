@@ -65,6 +65,10 @@ export default function PlacementPanel(props: {
   /** 实测框高后本图所需绘图区高（> plotHeight 时由父层统一加高，保持共享轴一致） */
   onNeedHeight?: (key: string, h: number) => void;
   failed?: boolean;
+  /** 第六轮 E11「按最近有价显示」：该时点无价的产品按最近有价周价格摆位（空心点 / 虚线） */
+  lastPricedOn?: boolean;
+  /** 开关提交（ColumnsView 会话态） */
+  onToggleLastPriced?: (v: boolean) => void;
 }) {
   const { panel, plotHeight, plotTop, granularity, currency } = props;
   const items = useMemo(
@@ -115,7 +119,8 @@ export default function PlacementPanel(props: {
           <span style={{ fontWeight: 600, color: color.ink }}>价格</span>
           <span style={{ marginLeft: space.xs, color: color.mute }}>{cur}</span>
         </div>
-        {/* 引线 + 真实价格小圆点 */}
+        {/* 引线 + 真实价格小圆点；stale（按最近有价摆位）= 虚线引线 + 空心点（白芯 +
+            品牌色描边），与实采点区分（第六轮 E11） */}
         <svg
           aria-hidden
           width="100%"
@@ -126,6 +131,7 @@ export default function PlacementPanel(props: {
             const y = it.y ?? 0;
             const cy = centers[i] ?? y;
             const dim = props.hoverKey != null && it.seriesKey !== props.hoverKey;
+            const stale = it.stale === true;
             return (
               <g key={`${it.seriesKey ?? it.selKey}`} opacity={dim ? 0.25 : 1}>
                 <path
@@ -133,8 +139,13 @@ export default function PlacementPanel(props: {
                   fill="none"
                   stroke={color.hairlineStrong}
                   strokeWidth={1}
+                  strokeDasharray={stale ? '4 3' : undefined}
                 />
-                <circle cx={PLACEMENT_DOT_X} cy={y} r={3} fill={brandColorOf(it.brand)} />
+                {stale ? (
+                  <circle cx={PLACEMENT_DOT_X} cy={y} r={3.5} fill={color.canvas} stroke={brandColorOf(it.brand)} strokeWidth={1.5} />
+                ) : (
+                  <circle cx={PLACEMENT_DOT_X} cy={y} r={3} fill={brandColorOf(it.brand)} />
+                )}
               </g>
             );
           })}
@@ -181,13 +192,19 @@ export default function PlacementPanel(props: {
               }}
             >
               <span data-testid="placement-line1" style={{ ...textBase, fontSize: fontSize.caption, lineHeight: '16px' }}>
-                <span style={{ color: color.mute }}>{it.label.brand}</span>
-                {' '}
+                {/* 第六轮 E11：摆位模式的行 / 卡片不再显示品牌词（品牌块标题保留）——
+                    行1 = 型号 + 配置 */}
                 <span style={{ color: color.ink, fontWeight: own ? 600 : 500 }}>{it.label.model}</span>
                 {it.label.config ? <span style={{ color: color.body }}>{` ${it.label.config}`}</span> : null}
               </span>
               <span data-testid="placement-line2" className="tnum" style={{ ...textBase, fontSize: 13, lineHeight: '18px', fontWeight: 600, color: color.ink, fontVariantNumeric: 'tabular-nums' }}>
                 {it.yLabel}
+                {/* 按最近有价摆位：旁注周次，说明这个价取自哪一周（空心点 / 虚线同义） */}
+                {it.stale && it.staleWeek ? (
+                  <span className="tnum" style={{ marginLeft: 6, fontSize: 11, lineHeight: '16px', fontWeight: 400, color: color.mute }}>
+                    {placementBucketLabel(granularity, it.staleWeek)}
+                  </span>
+                ) : null}
               </span>
             </button>
           );
@@ -198,13 +215,40 @@ export default function PlacementPanel(props: {
           </div>
         )}
       </div>
-      {/* 该时点无价：单列在小图底部，不进轴、不造点 */}
-      {panel.missing.length > 0 && (
+      {/* 该时点无价：单列在小图底部，不进轴、不造点。第六轮 E11：区块可点击切换
+          「按最近有价显示」——开启后这些产品按各自最近有价周的价格摆到图上（空心点 /
+          虚线、旁注周次），区块折叠为一枚可关闭的小开关 */}
+      {panel.missing.length > 0 && !props.lastPricedOn && (
         <div data-testid="placement-missing" style={{ borderTop: `1px solid ${color.hairline}`, margin: `0 4px`, padding: `${space.sm - 2}px 0 ${space.sm}px`, display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <div style={{ fontSize: fontSize.caption, lineHeight: '16px', fontWeight: 600, color: color.body }}>该时点无价</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontSize: fontSize.caption, lineHeight: '16px', fontWeight: 600, color: color.body }}>该时点无价</span>
+            {props.onToggleLastPriced && (
+              <button
+                type="button"
+                data-testid="placement-lastpriced-toggle"
+                onClick={() => props.onToggleLastPriced!(true)}
+                title="这些产品按各自最近有价一周的价格摆到图上（空心点 / 虚线区分）"
+                style={{
+                  marginLeft: 'auto',
+                  border: `1px solid ${color.hairline}`,
+                  borderRadius: radius.control,
+                  background: color.canvas,
+                  color: color.body,
+                  font: 'inherit',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  lineHeight: '16px',
+                  padding: '0 8px',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                按最近有价显示
+              </button>
+            )}
+          </div>
           {panel.missing.map((it) => (
             <div key={`${it.seriesKey ?? it.selKey}`} style={{ ...textBase, fontSize: fontSize.caption, lineHeight: '16px' }}>
-              <span style={{ color: color.mute }}>{it.label.brand}</span>{' '}
               <span style={{ color: color.body }}>{[it.label.model, it.label.config].filter(Boolean).join(' ')}</span>
               {it.lastPriced && (
                 <span style={{ color: color.mute }}>
@@ -216,6 +260,41 @@ export default function PlacementPanel(props: {
               )}
             </div>
           ))}
+        </div>
+      )}
+      {/* 按最近有价显示开启后：区块折叠为一枚可关闭的小开关 */}
+      {panel.missing.length > 0 && props.lastPricedOn && (
+        <div data-testid="placement-missing" style={{ borderTop: `1px solid ${color.hairline}`, margin: '0 4px', padding: '6px 0', display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span className="tnum" style={{ fontSize: fontSize.caption, lineHeight: '16px', color: color.body }}>
+            按最近有价显示
+            <span style={{ color: color.mute }}> · {panel.missing.length} 款取自各自最近有价周（空心点）</span>
+          </span>
+          {props.onToggleLastPriced && (
+            <button
+              type="button"
+              data-testid="placement-lastpriced-toggle"
+              aria-label="关闭按最近有价显示"
+              title="关闭：回到只摆该时点有价的产品"
+              onClick={() => props.onToggleLastPriced!(false)}
+              style={{
+                marginLeft: 'auto',
+                border: 'none',
+                borderRadius: radius.control,
+                background: 'transparent',
+                color: color.mute,
+                font: 'inherit',
+                fontSize: 11,
+                fontWeight: 600,
+                lineHeight: '16px',
+                padding: '0 4px',
+                cursor: 'pointer',
+                textDecoration: 'underline',
+                textUnderlineOffset: 2,
+              }}
+            >
+              关闭
+            </button>
+          )}
         </div>
       )}
       {/* 悬停卡：与趋势图悬停卡同一卡片语言（白卡 hairline 圆角 L2 投影；卡头时点；
@@ -253,7 +332,15 @@ export default function PlacementPanel(props: {
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, lineHeight: '20px' }}>
             <BrandDot brand={hoverItem.brand} />
-            <span style={{ flex: '1 1 0', minWidth: 0, color: color.body, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{placementLineOf(hoverItem)}</span>
+            {/* 第六轮 E11：摆位卡不显示品牌词（色点承担品牌识别）；stale 行带周次 */}
+            <span style={{ flex: '1 1 0', minWidth: 0, color: color.body, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+              {[hoverItem.label.model, hoverItem.label.config].filter(Boolean).join(' ')}
+              {hoverItem.stale && hoverItem.staleWeek ? (
+                <span className="tnum" style={{ marginLeft: 6, fontSize: 11, color: color.mute }}>
+                  {placementBucketLabel(granularity, hoverItem.staleWeek)}
+                </span>
+              ) : null}
+            </span>
             <span className="tnum" style={{ width: 64, textAlign: 'center', fontSize: 12, color: color.body }}>
               {hoverItem.rrp != null ? moneyPlain(Math.round(hoverItem.rrp), currency) : '—'}
             </span>

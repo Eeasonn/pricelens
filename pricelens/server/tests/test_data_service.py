@@ -42,9 +42,9 @@ def price_row(rid, week, date, cc, ind, brand, model, price, *, c1='', c2='', ne
     return r
 
 
-def tree_row(rid, ind, brand, model, series, own, c1='', c2='', prev=''):
+def tree_row(rid, ind, brand, model, series, own, c1='', c2='', prev='', marketing=''):
     r = {c: '' for c in T.TABLES['产品树']['columns']}
-    r.update({'行ID': rid, '产业': ind, '品牌': brand, '型号': model, '系列': series, '配置1': c1, '配置2': c2,
+    r.update({'行ID': rid, '产业': ind, '品牌': brand, '型号': model, '系列': series, '传播名': marketing, '配置1': c1, '配置2': c2,
               '是否我司': own, '上一代产品': prev})
     return r
 
@@ -70,7 +70,7 @@ def fixture_tables():
         add(week=w, date=d, cc='SA', ind='平板', brand='HUAWEI', model="MatePad 11.5'", price=1200, c1='8+256GB', net='WiFi')
         add(week=w, date=d, cc='SA', ind='平板', brand='HUAWEI', model="MatePad 11.5'", price=1350, c1='8+256GB', c2='柔光屏', net='WiFi')
     tree = [
-        tree_row('T0000001', '手机', 'HUAWEI', 'Pura 80', 'Pura', '是', '12+256GB', prev='Pura 70'),
+        tree_row('T0000001', '手机', 'HUAWEI', 'Pura 80', 'Pura', '是', '12+256GB', prev='Pura 70', marketing='Huawei Pura 80'),
         tree_row('T0000002', '手机', 'HUAWEI', 'Pura 80', 'Pura', '是', '12+512GB'),
         tree_row('T0000003', '手机', 'HUAWEI', 'Mate 70', 'Mate', '是', '12+512GB'),
         tree_row('T0000004', '手机', 'SAMSUNG', 'Galaxy S25', 'Galaxy S', '否', '12+256GB'),
@@ -293,6 +293,16 @@ class PackBuilderTest(TempDataTest):
     def build(self, builder=None):
         builder = builder or pack_builder.PackBuilder()
         return builder.build(pack_builder.load_all(self.dir)), builder
+
+    def test_marketing_name_is_model_level_and_optional(self):
+        # 传播名（Eason 2026-12-02）：产品树型号级列 → 包里 marketing_name；只在一张配置行上写了也覆盖整个型号；没写 = ''
+        self.assertIn('传播名', T.TABLES['产品树']['columns'])
+        pack, _ = self.build()
+        prods = pack['dims']['product']
+        pura = {p['marketing_name'] for p in prods if (p['brand'], p['model_name']) == ('HUAWEI', 'Pura 80')}
+        self.assertEqual(pura, {'Huawei Pura 80'})
+        self.assertEqual({p['marketing_name'] for p in prods if p['model_name'] == 'Galaxy S25'}, {''})
+        self.assertEqual({p['model_name'] for p in prods if p['marketing_name']}, {'Pura 80'})  # 不改型号本身
 
     def test_products_romram_sku_ids(self):
         pack, _ = self.build()
@@ -684,6 +694,16 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((status, body['mode'], body['hasPack']), (200, 'server', True))
         status, pack, _ = self.req('GET', '/api/pack')
         self.assertEqual((status, pack['kind'], pack['v']), (200, 'pricelens-data-pack', 2))
+
+    def test_stale_chunk_404_but_spa_routes_fall_back(self):
+        # 旧构建的哈希 chunk 不存在 → 404（前端据此自动刷新一次）；深链 / 带参数地址仍回落 index.html（SPA 路由）
+        status, _, _ = self.req('GET', '/assets/ProductTreePage-staleHash.js', raw=True)
+        self.assertEqual(status, 404)
+        for path in ('/?p=config&s=price', '/some/deep/link'):
+            status, body, headers = self.req('GET', path, raw=True)
+            self.assertEqual(status, 200, path)
+            self.assertIn(b'<html', body.lower())
+            self.assertEqual(headers.get('Cache-Control'), 'no-store')
 
     def test_both_admins_login_and_wrong_password_rejected(self):
         for user in ('dickson', 'admin'):

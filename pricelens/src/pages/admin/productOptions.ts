@@ -2,8 +2,10 @@
 // 管理台级联选项（B2 对标表 / B3 价格明细共用）：品牌 → 型号 → 配置。
 // 来源 = 数据包（产品树打包结果 dimProduct + 事实行），限定「该国有价格」的组合——
 // 与服务器对标表校验同一口径（国家 + 品牌 + 型号 + 配置1 + 配置2 在主表有价格行）。
+// 型号 label = 传播名 ‖ 型号（第六轮⑥）；value 仍是 model_name（匹配键不变）。
 // ============================================================
 import { dimProduct, factPriceWeekly } from '../../data';
+import { productDisplayName } from '../../dataModel/displayName';
 import { configKeyOf } from './productTreeModel';
 
 export interface CascadeOption {
@@ -33,7 +35,7 @@ export function productOptionsFor(country: string): CascadeOption[] {
   const hit = cache.get(country);
   if (hit) return hit;
   const productBy = new Map(dimProduct.map((p) => [p.sku_id, p]));
-  const tree = new Map<string, Map<string, Map<string, string>>>();
+  const tree = new Map<string, Map<string, { label: string; cfgs: Map<string, string> }>>();
   for (const f of factPriceWeekly) {
     if (country && f.country_code !== country) continue;
     if (f.price_local == null) continue;
@@ -41,10 +43,10 @@ export function productOptionsFor(country: string): CascadeOption[] {
     if (!p) continue;
     let models = tree.get(p.brand);
     if (!models) tree.set(p.brand, (models = new Map()));
-    let cfgs = models.get(p.model_name);
-    if (!cfgs) models.set(p.model_name, (cfgs = new Map()));
+    let entry = models.get(p.model_name);
+    if (!entry) models.set(p.model_name, (entry = { label: productDisplayName(p), cfgs: new Map<string, string>() }));
     const v = encodeCfg(p.cat1 ?? '', p.cat2 ?? '');
-    if (!cfgs.has(v)) cfgs.set(v, cfgLabel(p.cat1 ?? '', p.cat2 ?? ''));
+    if (!entry.cfgs.has(v)) entry.cfgs.set(v, cfgLabel(p.cat1 ?? '', p.cat2 ?? ''));
   }
   const byName = (a: CascadeOption, b: CascadeOption): number => a.label.localeCompare(b.label, 'en', { numeric: true });
   const out = [...tree.entries()]
@@ -52,10 +54,10 @@ export function productOptionsFor(country: string): CascadeOption[] {
       value: brand,
       label: brand,
       children: [...models.entries()]
-        .map(([model, cfgs]) => ({
+        .map(([model, entry]) => ({
           value: model,
-          label: model,
-          children: [...cfgs.entries()].map(([value, label]) => ({ value, label })).sort(byName),
+          label: entry.label,
+          children: [...entry.cfgs.entries()].map(([value, label]) => ({ value, label })).sort(byName),
         }))
         .sort(byName),
     }))

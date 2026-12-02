@@ -81,12 +81,12 @@ export const NAME_ZONE_W = 14;
  *  图左侧产品名称带基准宽 188px；实际按当前产品名自适应（nameZoneWidthOf，
  *  以名称完整不换行为准），钳制上下界见 chartModel。 */
 export const NAME_BAND_W = 188;
-/** 名称带自适应下限：单列窄名时避免整条带空旷 */
-export const NAME_BAND_MIN_W = 112;
+/** 名称带自适应下限：单列窄名时避免整条带空旷（2026-12-02 第六轮 Eason「药丸别占那么大空间」：112→96） */
+export const NAME_BAND_MIN_W = 96;
 /** 名称带自适应上限：再长的名字不再截断——ZoneNamePill 在药丸内折行（2026-11-28 Eason
- *  「显示全名」）。320 → 360：按药丸真实字体实测，现有 1084 个产品名最长 299px 文字，
- *  加 chrome 全部单行放得下；360 保证 1440 最小工作宽度下绘图区仍 ≥ 约 850px */
-export const NAME_BAND_MAX_W = 360;
+ *  「显示全名」）。2026-12-02 第六轮再收：360 → 256（传播名落地后名称普遍变短；超出上限
+ *  的名字在药丸内折行显示、避让盒同步计高，不截断）；绘图区相应加宽 */
+export const NAME_BAND_MAX_W = 256;
 /** 档位带（仅 USD）宽 + 与刻度列的间距（旧口径；渲染已改用下方固定轴宽常量） */
 export const TIER_BAND_W = 64;
 export const TIER_BAND_GAP = 8;
@@ -352,6 +352,35 @@ export interface YScale {
   segs: ScaleSeg[]; // 自上而下（值高在上）
   breaks: number[]; // 断裂条中心 yPx（自上而下）
   sliderScale: number;
+}
+
+/**
+ * 分图逐面板 Y（2026-12-02 第六轮）：各面板按自己的数据定范围之后，把绘图区高补齐到同一高度——
+ * 步长不变（每格像素高一致、刻度密度不变），多出来的整格上下各加一半（上多一格；下界不为负），
+ * 这样一排面板的时间轴在同一水平线上，不再一张高一张矮。含断裂条 / 多段的模型不补（保持自身高度）。
+ */
+export function padYScaleToHeight(scale: YScale, targetH: number): YScale {
+  if (scale.breaks.length > 0 || scale.segs.length !== 1) return scale;
+  const cellPx = TICK_PX * scale.sliderScale;
+  const extra = Math.round((targetH - scale.plotHeight) / cellPx);
+  if (extra <= 0) return scale;
+  let addTop = Math.ceil(extra / 2);
+  let addBottom = extra - addTop;
+  const seg = scale.segs[0];
+  while (addBottom > 0 && seg.min - addBottom * scale.interval < 0) {
+    addBottom -= 1;
+    addTop += 1;
+  }
+  const min = seg.min - addBottom * scale.interval;
+  const max = seg.max + addTop * scale.interval;
+  return {
+    ...scale,
+    min,
+    max,
+    cells: scale.cells + extra,
+    plotHeight: scale.plotHeight + extra * cellPx,
+    segs: [{ min, max, pTop: seg.pTop, pH: scale.plotHeight + extra * cellPx }],
+  };
 }
 
 /** 收集当前显示口径下的全部价格值（两价同收：断轴/极值都以可见点为准；

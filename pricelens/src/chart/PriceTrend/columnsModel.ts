@@ -207,7 +207,7 @@ export interface PlacementItem {
   brand: string; // 品牌键（brandColorOf / BrandDot 用）
   isOwn: boolean;
   label: { brand: string; model: string; config: string };
-  /** 该时点价格（显示币种整数）；missing 时 null */
+  /** 该时点价格（显示币种整数）；missing 时 null（stale = 最近有价价，见下） */
   price: number | null;
   rrp: number | null;
   /** 相对上一有价桶的变化（小数）；缺上一价 = null */
@@ -215,6 +215,11 @@ export interface PlacementItem {
   missing: boolean;
   /** 缺采时的「最近有价」（不参与摆位）：桶 id + 价格；无 = null */
   lastPriced: { bucketId: string; price: number } | null;
+  /** 第六轮 E11「按最近有价显示」：true = 该产品该时点无价，按最近有价周的价格摆位
+   *  （空心点 / 虚线区分，旁注 staleWeek 周次）；缺省 false */
+  stale?: boolean;
+  /** stale 摆位所用的最近有价周（桶 id）；非 stale = null */
+  staleWeek?: string | null;
   /** 价格刻度像素（相对绘图区顶）；missing = null */
   y: number | null;
   /** 价格文案（formatPrice，随币种） */
@@ -294,6 +299,9 @@ export function placementModelOf(
     priceTypes?: { discounted: boolean; rrp: boolean };
     /** 图例隐藏的系列 key：整条剔除（不进框、不进缺采列、不进轴域） */
     hidden?: ReadonlySet<string>;
+    /** 第六轮 E11「按最近有价显示」：true = 该时点无价的产品按各自最近有价周的价格
+     *  摆到图上（stale 标记，空心点 / 虚线区分、旁注周次），不强求拉齐时间 */
+    placeMissingAtLastPrice?: boolean;
   } = {},
 ): PlacementModel {
   const useRrp = opts.priceTypes ? !opts.priceTypes.discounted : false;
@@ -333,19 +341,23 @@ export function placementModelOf(
         const lbl = matched.length > 1
           ? { ...label, model: s.label.startsWith(`${s.brand} `) ? s.label.slice(s.brand.length + 1) : s.label, config: '' }
           : label;
+        // 「按最近有价显示」（第六轮 E11）：该时点无价但有最近有价 → 按最近价摆位（stale）
+        const stale = price == null && opts.placeMissingAtLastPrice === true && prev != null;
         items.push({
           selKey: selKey(sel),
           seriesKey: s.key,
           brand: s.brand || brand,
           isOwn: s.isOwn,
           label: lbl,
-          price,
+          price: stale ? prev!.price : price,
           rrp: pt?.rrp ?? null,
           change: price != null && prev != null && prev.price > 0 ? price / prev.price - 1 : null,
-          missing: price == null,
+          missing: price == null && !stale,
           lastPriced: price == null ? prev : null,
+          stale,
+          staleWeek: stale ? prev!.bucketId : null,
           y: null,
-          yLabel: formatPrice(price, currency),
+          yLabel: formatPrice(stale ? prev!.price : price, currency),
         });
       }
     }

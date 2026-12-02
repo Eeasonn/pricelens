@@ -32,3 +32,10 @@ DESIGN.md「Data admin console (2026-12-02)」。
 ## 状态 / 例外
 - 静态只读：canEdit=false（同 admin-console.md 的静态说明）。
 - 对标表里「不在候选里的旧行」（如该表有、但当前国家 / 产业范围外的组）不受本页影响，保存只动被改主品的行。
+
+## 第六轮（2026-12-02 上午，Eason）：国家筛选器与主图同款
+
+- 竞品对标页的国家下拉换成与主筛选条同一个「地区部 → 国家」双层筛选器（`bench-country-box` = `RegionCountrySelect`，显示如「中东非 / 阿联酋」，置灰国家带锁）。
+- 主筛选条的 `CountryBox` 改成同一组件的薄壳（`id="scope-country"` 定位点保留，行为不变）。
+- 对标页左右列表与已配竞品的产品名 = 传播名 ‖ 型号（`compDisplayOf`）；级联型号选项 label 同口径（`productOptions.ts`，value 仍是型号原文）。
+- 全管理台风格复核（对比品牌顺序页品牌编码 → 显示名 + 色点、导入导出弹层 14px → 12 / 11、各页统一 `AdminProvider`），逐条见 DESIGN.md「Sixth-round style audit」。

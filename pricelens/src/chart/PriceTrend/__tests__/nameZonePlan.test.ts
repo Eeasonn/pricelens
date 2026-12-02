@@ -399,12 +399,13 @@ describe('2026-11-19 同源化：降级判定唯一入口 nameZoneTwoRowDegraded
 const EM = 0.62; // 无 canvas 环境的非 CJK 字符估宽系数
 const w11 = (text: string): number => [...text].reduce((w, ch) => w + (ch.charCodeAt(0) > 0x2e7f ? 11 : 11 * EM), 0);
 const w10 = (text: string): number => [...text].reduce((w, ch) => w + (ch.charCodeAt(0) > 0x2e7f ? 10 : 10 * EM), 0);
-/** 名称带药丸盒内留给行1 文字的宽度 = 盒宽 −（内边距 16 + 描边 2 + 色点 8 + 间距 4） */
-const AVAIL = 30;
+/** 名称带药丸盒内留给行1 文字的宽度 = 盒宽 −（内边距 10 + 描边 2 + 色点 8 + 间距 4）
+ *  （2026-12-02 第六轮：药丸左右内边距 8→5，chrome 30→24） */
+const AVAIL = 24;
 
 describe('2026-11-28 名称药丸显示全名：量宽与带宽', () => {
-  it('带宽上限 320 → 360（现有产品名最长 299px 文字，360 内单行放得下）', () => {
-    expect(NAME_BAND_MAX_W).toBe(360);
+  it('带宽上限 360 → 256（2026-12-02 第六轮 Eason：药丸位置空间再压缩留给图表；传播名落地后名称普遍变短，超上限折行不截断）', () => {
+    expect(NAME_BAND_MAX_W).toBe(256);
   });
 
   it('measurePillText：按真实字号量；无 canvas 时 CJK 1em、其余 0.62em', () => {
@@ -418,15 +419,15 @@ describe('2026-11-28 名称药丸显示全名：量宽与带宽', () => {
 
   it('nameZoneWidthOf：药丸实宽 + chrome + 带内左右各 4；品牌显示名按 11px 计（C5）并含其后 4px 间距', () => {
     const name = 'A'.repeat(20); // 20 × 6.82 = 136.4
-    const wName = Math.ceil(136.4 + 1 /*安全余量*/ + 30 /*chrome：2026-12-02 药丸左右内边距 8→6*/) + 8;
+    const wName = Math.ceil(136.4 + 1 /*安全余量*/ + 24 /*chrome：2026-12-02 第六轮药丸左右内边距 8→5*/) + 8;
     expect(nameZoneWidthOf([name])).toBe(wName);
     const brand = 'Samsung'; // 7 × 6.82 = 47.74（C5：品牌显示名 11px）
-    const wBrand = Math.ceil((47.74 + 1 + 4) + (136.4 + 1) + 30) + 8;
+    const wBrand = Math.ceil((47.74 + 1 + 4) + (136.4 + 1) + 24) + 8;
     expect(nameZoneWidthOf([{ name, brandWord: brand }])).toBe(wBrand);
     expect(wBrand).toBeGreaterThan(wName);
     // 配置行（含下拉箭头 10）比名称行宽时，带宽取配置行
     const wCfg = nameZoneWidthOf([{ name: 'X', cfg: 'C'.repeat(30) }]);
-    expect(wCfg).toBe(Math.ceil(30 * 6.2 + 1 + 10 + 30) + 8);
+    expect(wCfg).toBe(Math.ceil(30 * 6.2 + 1 + 10 + 24) + 8);
     expect(wCfg).toBeGreaterThan(nameZoneWidthOf([{ name: 'X' }]));
   });
 
@@ -448,11 +449,13 @@ describe('2026-11-28 名称药丸显示全名：折行数 nameZoneNameLines', ()
   });
 
   it('空格处优先断行：放得下多少词放多少词', () => {
-    // avail = 78 − 30 = 48：Mate(27.28) + 空格 + 70(13.64) = 47.74 恰好占满第 1 行
+    // avail = 78 − 24 = 54：Mate(27.28) + 空格 + 70(13.64) = 47.74 放进第 1 行；
+    // Pro(20.46) 放不下（47.74+6.82+20.46 = 75.02 > 54）→ 第 2 行起；Pro + 空格 + Max
+    // = 47.74 ≤ 54 同在第 2 行 → 共 2 行
     expect(nameZoneNameLines({ name: 'Mate 70 Pro Max' }, 78)).toBe(2);
-    // 略宽一点仍 1 行：整句 = 27.28+6.82+13.64+6.82+20.46+6.82+20.46 = 102.3 → 盒宽 ≥ 132.3
-    expect(nameZoneNameLines({ name: 'Mate 70 Pro Max' }, 133)).toBe(1);
-    expect(nameZoneNameLines({ name: 'Mate 70 Pro Max' }, 132)).toBe(2);
+    // 略宽一点仍 1 行：整句 = 27.28+6.82+13.64+6.82+20.46+6.82+20.46 = 102.3 → 盒宽 ≥ 126.3
+    expect(nameZoneNameLines({ name: 'Mate 70 Pro Max' }, 127)).toBe(1);
+    expect(nameZoneNameLines({ name: 'Mate 70 Pro Max' }, 126)).toBe(2);
   });
 
   it('品牌词是文字流第一个 token（其后 4px 间距）：不再固定占在行1 挤压名称', () => {
@@ -465,10 +468,10 @@ describe('2026-11-28 名称药丸显示全名：折行数 nameZoneNameLines', ()
   });
 
   it('单个词比整行还宽：任意位置断成 ceil(词宽 / 行宽) 行（CSS overflow-wrap: anywhere）', () => {
-    // 14 字母 × 6.82 = 95.48；盒宽 78 → avail 48 → ceil(95.48 / 48) = 2 行
+    // 14 字母 × 6.82 = 95.48；盒宽 78 → avail 54 → ceil(95.48 / 54) = 2 行
     expect(nameZoneNameLines({ name: 'ABCDEFGHIJKLMN' }, 78)).toBe(2);
-    // 盒宽 77 → avail 47 → ceil(95.48 / 47) = 3 行
-    expect(nameZoneNameLines({ name: 'ABCDEFGHIJKLMN' }, 77)).toBe(3);
+    // 盒宽 66 → avail 42 → ceil(95.48 / 42) = 3 行
+    expect(nameZoneNameLines({ name: 'ABCDEFGHIJKLMN' }, 66)).toBe(3);
   });
 
   it('CJK 逐字可断', () => {
@@ -509,8 +512,8 @@ describe('2026-11-28 名称药丸显示全名：nameZonePlan（带宽 / 降级 /
     expect(plan.width).toBeLessThanOrEqual(LINEAGE_CAP);
     expect(plan.lines[0]).toBe(nameZoneNameLines(longChain, plan.width - 8));
     expect(plan.lines[0]).toBeGreaterThan(1);
-    // 同一名称不封顶时单行
-    expect(nameZonePlan([longChain], tall).lines[0]).toBe(1);
+    // 同一名称不封顶时按带宽（≤ 上限 256）的可用宽折行——结论与折行函数一致
+    expect(nameZonePlan([longChain], tall).lines[0]).toBe(nameZoneNameLines(longChain, nameZoneWidthOf([longChain]) - 8));
   });
 
   it('折行多出的行高计入降级判定：两行装不下 → 配置并进名称行', () => {

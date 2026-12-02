@@ -8,6 +8,7 @@
 import { dimProduct, factPriceWeekly } from '../../data';
 import type { DimProduct, Industry } from '../../dataModel/types';
 import { effectiveChannelIds, mostDataColorSku, tierOf, tierOrderOf } from '../../dataModel/aggregate';
+import { productDisplayName } from '../../dataModel/displayName';
 import { brandOrderFor, brandRankOf } from '../../dataModel/brandOrder';
 import { getCurrentCountry } from '../../state/currentScope';
 import type { ProductSelection } from '../../state/filtersTypes';
@@ -48,13 +49,14 @@ export function modelIdOf(p: DimProduct): string {
 
 let modelNameCache: Map<string, string> | null = null;
 
-/** 型号 id → 产品名（触发器/面板展示用；未知 id 回退显示 id 本身） */
+/** 型号 id → 产品名（触发器/面板展示用；未知 id 回退显示 id 本身）。
+ *  显示名口径 = 传播名 ‖ 型号（Eason 2026-12-02：产品树「传播名」列专治脱离品牌看不懂的型号名，见 dataModel/displayName） */
 export function modelNameOf(modelId: string): string {
   if (!modelNameCache) {
     modelNameCache = new Map();
     for (const p of dimProduct) {
       const id = modelIdOf(p);
-      if (!modelNameCache.has(id)) modelNameCache.set(id, p.model_name);
+      if (!modelNameCache.has(id)) modelNameCache.set(id, productDisplayName(p));
     }
   }
   return modelNameCache.get(modelId) ?? modelId;
@@ -285,16 +287,18 @@ function groupBy<T>(rows: T[], keyOf: (row: T) => string): Map<string, T[]> {
 }
 
 function groupModels(skus: DimProduct[]): ModelNode[] {
+  // 分组键仍是 model_name（配置行归并）；节点显示名 = 传播名 ‖ 型号（Eason 2026-12-02）
   return [...groupBy(skus, (s) => s.model_name).entries()].map(([model, modelSkus]) => {
     const modelId = modelIdOf(modelSkus[0]);
+    const shown = productDisplayName(modelSkus[0]);
     const romrams = [...groupBy(modelSkus, (s) => s.romram).entries()]
-      .map(([rom, romSkus]) => buildRomramNode(romSkus, modelId, model, rom))
+      .map(([rom, romSkus]) => buildRomramNode(romSkus, modelId, shown, rom))
       .sort((a, b) => compareRomram(a.romram, b.romram));
     const head = modelSkus[0];
     return {
       key: modelId,
       modelId,
-      label: model,
+      label: shown,
       romrams,
       brand: head.brand,
       launchDate: head.launch_date,
@@ -331,7 +335,7 @@ export function buildCompetitorTree(
 export function skuOptionLabel(p: DimProduct): string {
   const config = configTextOf(p.romram);
   const colorPart = p.color === '—' ? '' : ` · ${p.color}`;
-  return [p.model_name, config].filter(Boolean).join(' · ') + colorPart;
+  return [productDisplayName(p), config].filter(Boolean).join(' · ') + colorPart;
 }
 
 // ---------------- 勾选组（ProductSelection[]）纯函数 ----------------

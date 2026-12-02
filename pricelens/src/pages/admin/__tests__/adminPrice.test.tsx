@@ -42,6 +42,9 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
     row('P0000002', '2026W48', '1', '', '2026-11-25', 'RU', 'HUAWEI', 'Pura 90s Pro Max', '12+256GB', 'DNS', '71990', '90'),
     row('P0000003', '2026W48', '2', '补采', '2026-11-26', 'RU', 'HUAWEI', 'Pura 90s Pro Max', '12+256GB', 'OZON', '68990', '90'),
     row('P0000004', '2026W47', '1', '', '2026-11-18', 'SA', 'HUAWEI', 'Pura 90s Pro Max', '12+256GB', 'NOON', '3599', '3.75'),
+    // 环比异常的「参考」需要历史周：给 OZON 补 W46 / W47 两周
+    row('P0000005', '2026W47', '1', '', '2026-11-18', 'RU', 'HUAWEI', 'Pura 90s Pro Max', '12+256GB', 'OZON', '61450', '90'),
+    row('P0000006', '2026W46', '1', '', '2026-11-11', 'RU', 'HUAWEI', 'Pura 90s Pro Max', '12+256GB', 'OZON', '61990', '90'),
   ];
   const TASK_ROWS = [Object.fromEntries(actual.PRICE_COLUMNS.concat(['创建时间', '原因', '状态', '关联行ID', '备注']).map((c: string) => [c, '']))];
   TASK_ROWS[0]['行ID'] = 'R0000001';
@@ -157,6 +160,10 @@ describe('价格明细合并页', () => {
     expect(screen.getByText('69990').closest('.tnum')).toBeTruthy();
     // 补采任务计数（待补采 1 条）
     await waitFor(() => expect(screen.getByTestId('open-tasks').textContent).toContain('1'));
+    // 品牌列显示品牌显示名（Huawei），键只进 title（第六轮复核：可编辑态此前只显 HUAWEI）
+    const brandCells = screen.getAllByTitle('HUAWEI').filter((el) => el.getAttribute('role') === 'button' && (el.getAttribute('aria-label') ?? '').startsWith('品牌：'));
+    expect(brandCells.length).toBeGreaterThan(0);
+    expect(brandCells[0].textContent).toBe('Huawei');
   });
 
   it('异常行有 ⚠ 标记，行尾「处理」给出三个入口 + 忽略', async () => {
@@ -231,6 +238,75 @@ describe('价格明细合并页', () => {
     fireEvent.click(screen.getByTestId('only-issues'));
     await waitFor(() => expect(document.querySelectorAll('.ant-table-tbody tr[data-row-key]').length).toBe(2));
     expect(document.querySelector('tr[data-row-key="P0000004"]')).toBeNull();
+  });
+
+  // ---- 第六轮⑤：异常固定列 / 异常类型 chip / 批量处理 / 分类型参考 ----
+
+  it('异常固定列：⚠ + 类型短名（非只看异常模式同样显示），悬停有说明', async () => {
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    const row1 = document.querySelector('tr[data-row-key="P0000001"]')!;
+    const mark = within(row1 as HTMLElement).getByTestId('anomaly-mark');
+    expect(mark.textContent).toContain('⚠');
+    expect(mark.textContent).toContain('环比异常');
+    expect(mark.getAttribute('aria-label')).toContain('环比异常');
+  });
+
+  it('异常类型 chip：带各类计数，点 chip = 只看该类（多选叠加 / 再点恢复）', async () => {
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    const momChip = screen.getByTestId('kind-chip-mom');
+    expect(momChip.textContent).toContain('环比异常');
+    expect(momChip.textContent).toMatch(/1/); // 环比异常 1 类问题
+    const rowCount = () => document.querySelectorAll('.ant-table-tbody tr[data-row-key]').length;
+    // 点「环比异常」→ 只剩带环比问题的两行（P0000001 / P0000002）
+    fireEvent.click(momChip);
+    await waitFor(() => expect(rowCount()).toBe(2));
+    expect(document.querySelector('tr[data-row-key="P0000004"]')).toBeNull();
+    // 叠加「极值」→ 仍是这两行
+    fireEvent.click(screen.getByTestId('kind-chip-outlier'));
+    await waitFor(() => expect(rowCount()).toBe(2));
+    // 只留「极值」→ 只剩 P0000002
+    fireEvent.click(momChip);
+    await waitFor(() => expect(rowCount()).toBe(1));
+    expect(document.querySelector('tr[data-row-key="P0000001"]')).toBeNull();
+    // 全部取消 → 回到普通模式（全量 6 行）
+    fireEvent.click(screen.getByTestId('kind-chip-outlier'));
+    await waitFor(() => expect(rowCount()).toBe(6));
+  });
+
+  it('异常模式批量处理：默认全选当前筛选结果，批量菜单三项在位', async () => {
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    fireEvent.click(screen.getByTestId('only-issues'));
+    await waitFor(() => expect(screen.getByTestId('batch-menu')).toBeTruthy());
+    expect(screen.getByTestId('batch-menu').textContent).toContain('2'); // 当前筛选结果 2 行
+    fireEvent.click(screen.getByTestId('batch-menu'));
+    expect(await screen.findByText('批量忽略（必填备注）')).toBeTruthy();
+    expect(screen.getByText('批量重新采集并补录')).toBeTruthy();
+    expect(screen.getByText('批量删除该周数据')).toBeTruthy();
+    // 两行勾选框默认全选（勾选列 = td.ant-table-selection-column 内的 checkbox）
+    const boxes = document.querySelectorAll('.ant-table-tbody td.ant-table-selection-column .ant-checkbox-input');
+    expect(boxes.length).toBe(2);
+    for (const b of boxes) expect((b as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('环比异常参考展开：最近几周价格 + 环比% + 异常周高亮 + 当周其它平台价', async () => {
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    const row1 = document.querySelector('tr[data-row-key="P0000001"]')!;
+    const expand = row1.querySelector('.ant-table-row-expand-icon') as HTMLElement | null;
+    expect(expand, '异常行应有展开按钮').not.toBeNull();
+    fireEvent.click(expand!);
+    const panel = await screen.findByTestId('ref-mom');
+    expect(panel.textContent).toContain('最近 8 周价格');
+    expect(panel.textContent).toContain('2026W46');
+    expect(panel.textContent).toContain('2026W47');
+    expect(panel.textContent).toContain('2026W48');
+    expect(panel.textContent).toContain('+12.3%'); // 61450 → 68990（同周多版本取最低）
+    // 当周该产品其它平台价（DNS 71990）
+    expect(panel.textContent).toContain('DNS');
+    expect(panel.textContent).toContain('71,990');
   });
 });
 

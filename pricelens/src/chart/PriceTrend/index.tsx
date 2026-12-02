@@ -50,7 +50,7 @@
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Tooltip } from 'antd';
-import { HolderOutlined } from '@ant-design/icons';
+import { EyeInvisibleOutlined, EyeOutlined, HolderOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useChartContent } from '../../state/chartContent';
 import { useSlotUi } from '../../components/ProductPicker/slotUi';
@@ -59,6 +59,8 @@ import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import { navBus } from '../../state/navBus';
 import { modelNameOf } from '../../components/ProductCascader/tree';
 import { buildSeries, defaultPlatformAnchorOf, lifecycleDeltaOf, tierOf, tierOrderOf } from '../../dataModel/aggregate';
+import { canAccessAdmin } from '../../access/role';
+import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import { flatSelections } from '../../state/mainSelection';
 import usePageViewState from '../../state/usePageViewState';
 import { dimPromo, dimProduct, dimRegion, dimTime } from '../../data';
@@ -71,17 +73,16 @@ import type {
 } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
 import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
-import Chart, { tipTopBandHeightOf } from './Chart';
+import Chart from './Chart';
 // 区间量尺（2026-11-06 Eason 拍板）：读数方式类型与默认值
 import { brushInWindow, type RangeMode } from './rangeRuler';
 import ChartToolbar from './ChartToolbar';
 import XBrush from './XBrush';
-import SplitTimeTrack, { normalizePanelWindow, SPLIT_TRACK_H } from './SplitTimeTrack';
+import SplitTimeTrack, { normalizePanelWindow } from './SplitTimeTrack';
 import DrillModal, { type DrillInfo } from './DrillModal';
 import {
   buildPriceSummary,
   buildPromoBands,
-  collectTierValues,
   curveNameOf,
   dedupeSpecText,
   nameZonePlan,
@@ -90,7 +91,6 @@ import {
   type LineShapeChoice,
   type PromoBand,
 } from './chartModel';
-import SplitAxisColumn from './SplitAxisColumn';
 import type { YLimitState } from './YLimitInputs';
 import { contentSignature } from '../../components/ProductPicker/combos';
 import {
@@ -103,6 +103,7 @@ import {
   bucketLatestWeekLabel,
   bucketSpans,
   computeYAxis,
+  padYScaleToHeight,
   convertWindowIds,
   dataBucketRange,
   enumerateBuckets,
@@ -111,7 +112,6 @@ import {
   NARROW_DEFAULT_BUCKETS,
   perUsdOf,
   seriesSpanRange,
-  splitAxisWidth,
   bucketIdOfWeek,
   bucketAnchorDate,
   tailWindowIds,
@@ -133,6 +133,7 @@ import PlatformCompareView from './PlatformCompareView';
 import PointPanel from './PointPanel';
 import { compareKeysOfGroups, groupsOfCards, onlyMainState, seriesKeyMatches, seriesKeyOf, type DetailBucket, type LegendGroup, type TableGroup } from './tableModel';
 import SplitScrollBar from './SplitScrollBar';
+import { PanelToolBtn } from './PanelTools';
 import BrandLegendStrip from './BrandLegendStrip';
 import LegendTools from './LegendTools';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
@@ -306,8 +307,9 @@ export default function PriceTrend(props: {
   // 上方「销毛率」迷你卡显隐；默认开 = 保持既有可见行为。会话态与量开关同约定
   const [marginOn, setMarginOn] = usePageViewState<boolean>('dashboard.marginOn', () => true);
   const [volumeMode, setVolumeMode] = usePageViewState<'bar' | 'area'>('dashboard.volumeMode', () => 'bar');
-  // 第一百一十四轮：分离模式横向虚线（跨面板共享悬停纵向位置；与 splitHoverIdx 同机制）
-  const [splitCrossY, setSplitCrossY] = useState<number | null>(null);
+  // 纠错模式（第六轮整改10）：开发中入口，仅管理员可见；进入后图上实采价格点可点击
+  const [fixMode, setFixMode] = useState(false);
+  const [fixBtnHot, setFixBtnHot] = useState(false);
   // 第一百一十五轮：顶部图例带悬停的产品——合并图单键；分离模式记录面板 + 系列
   //（悬停只作用于本图：高亮该系列 + 对标映射，其余降透明，图内起点画指引虚线）
   const [legendHoverKey, setLegendHoverKey] = useState<string | null>(null);
@@ -601,8 +603,11 @@ export default function PriceTrend(props: {
   // 2026-11-12 Eason：价格走势默认不开启「Y 轴自动压缩」——第192轮的多卡自动
   // 开启闩（multiCards 首现强制 setYCompress(true)）退役；yCompress 保持默认关，
   // 需要时在 Y 轴设置里手动开。
-  // 面板顺序（第七十九轮：卡片上边线拖移把手拖拽换位，取代已移除的箭头调序）
-  const [panelOrder, setPanelOrder] = useState<string[]>([]); // 面板 key 序；空 = own 序
+  // 面板顺序（第七十九轮：卡片上边线拖移把手拖拽换位；2026-12-02 第六轮 E6：补常显
+  // 「‹ ›」换位按钮。顺序改会话态跨页保留、可重置——与显隐同一机制）
+  const [panelOrder, setPanelOrder] = usePageViewState<string[]>('dashboard.panelOrder', () => []); // 面板 key 序；空 = own 序
+  // 面板显隐（第六轮 E6）：每张面板可一键隐藏 / 恢复；至少保留一张可见（最后一张不可隐藏）
+  const [hiddenPanels, setHiddenPanels] = usePageViewState<string[]>('dashboard.panelHidden', () => []);
   const [draggingPanel, setDraggingPanel] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const panelData = useMemo(() => {
@@ -727,6 +732,37 @@ export default function PriceTrend(props: {
     const to = keys.indexOf(targetKey);
     if (from < 0 || to < 0) return;
     keys.splice(to, 0, keys.splice(from, 1)[0]);
+    setPanelOrder(keys);
+  };
+  // ---- 面板显隐 / ‹ › 换位（2026-12-02 第六轮 E6）：每张面板可一键隐藏与恢复，
+  //      至少保留一张可见（最后一张不可隐藏）；有隐藏时工具行出「显示全部」。
+  //      换位 = 与相邻（可见）面板交换顺序；显隐 / 顺序都会话态，可重置 ----
+  const visOrderedPanels = useMemo(() => {
+    const hidden = new Set(hiddenPanels);
+    const list = orderedPanels.filter((p) => !hidden.has(p.key));
+    return list.length > 0 ? list : orderedPanels.slice(0, 1); // 兜底：至少一张
+  }, [orderedPanels, hiddenPanels]);
+  const togglePanelHidden = (key: string): void => {
+    setHiddenPanels((prev) => {
+      const set = new Set(prev);
+      if (set.has(key)) {
+        set.delete(key);
+        return [...set];
+      }
+      // 至少保留一张可见：只剩一张时不再隐藏
+      const visibleCount = orderedPanels.filter((p) => !set.has(p.key)).length;
+      if (visibleCount <= 1) return prev;
+      set.add(key);
+      return [...set];
+    });
+  };
+  const showAllPanels = (): void => setHiddenPanels([]);
+  const movePanelDir = (key: string, dir: -1 | 1): void => {
+    const keys = orderedPanels.map((p) => p.key);
+    const i = keys.indexOf(key);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= keys.length) return;
+    [keys[i], keys[j]] = [keys[j], keys[i]];
     setPanelOrder(keys);
   };
 
@@ -1153,6 +1189,10 @@ export default function PriceTrend(props: {
     volumeOn, // 第196轮整改5：量层开合 = 价格区高度变化 → 步长冻结解冻重适配
     // 第196轮复检整改3：全局平台变化 = 价格线口径真实变化 → 解冻重适配
     stablePlatform,
+    // 第六轮 E8①：自适应触发键包含显示模式（合并/分图）与可见图集合——切换显示模式、
+    // 隐藏/恢复面板立即解冻重适配，不再复用上一模式的冻结步长（串档根因）
+    splitActive,
+    [...hiddenPanels].sort().join(','),
   ]);
   const yBaseRef = useRef<{ key: string; intervalUsd: number } | null>(null);
   const yCfg = useMemo(() => {
@@ -1185,14 +1225,11 @@ export default function PriceTrend(props: {
   // 2026-11-07 稳定版三轮（Eason「标题还是不好」）：图层标题改 head 版式——价格标题独占图顶一行，
   // gridTop 计入 PANE_HEAD_H（分离共享轴列按同一 panelGridTop 对齐，不错位）
   const panelGridTop = (yAxisVisible ? Y_AXIS_TOP_BAND : 8) + PANE_HEAD_H;
-  // 列顶固定悬停带推广到产品组模式（Eason 2026-12-02：鼠标放入浮窗的修改要应用到所有显示模式）：
-  // 合并图 = 全部系列一行一款；分离面板 = 各面板最大系列数（全部面板同高，绘图区顶边对齐）。上限 8 行
-  const tipBandRows = Math.min(8, Math.max(1, splitActive ? Math.max(0, ...panelViews.map((p) => p.vis.length)) : chartSeries.length));
-  const tipBandH = tipTopBandHeightOf(tipBandRows);
+  // 列顶固定悬停带（2026-12-02 第六轮 E5 撤出产品组模式，Eason「合并图与分图都改回
+  // 跟随鼠标的图内浮卡」）：合并图 / 分离面板不再钉顶带——tipBandRows / tipBandH 随之
+  // 退役；列顶带只保留在分列视图（ColumnsView，可见列 ≥ 2 时）。
   // 面板头行实际高度（共享轴列 paddingTop 与面板头行同源，2026-11-07 修轴列错位）：
-  // 面板头不出药丸带（2026-11-07 采纳 A），只留拖柄呼吸位 10px——此前面板头收到 30
-  // 而轴列仍按 54 垫，共享刻度整列比面板绘图区低 24px。10 + 图顶标题行 20 ≈ 原 30，
-  // 绘图区纵向位置基本不变
+  // 面板头不出药丸带（2026-11-07 采纳 A），只留拖柄呼吸位 10px
   const panelHeadRowH = 10;
   // ---- 第196轮整改5（量层）：量带高度规划——量带 = 压缩前总高 × 30%（Eason 口径
   //      28~32%，以视觉舒适为准），价格绘图区以有效 sliderScale 等比压缩：
@@ -1267,112 +1304,105 @@ export default function PriceTrend(props: {
   // nameZoneW / gridLeft 移至 splitYFinal 之后（2026-11-18 审计：降级单行的带宽
   // 预留要与 buildLabelPlan 的降级判定同一条件、同一口径——需要 zoneScale.plotHeight）
 
-  // 分离显示共享 Y 轴：全面板 series 并集算一次（各面板受控传入同一 yScale，刻度逐像素一致）。
-  // 第五十四轮追补②：补上步长滞回 prev——此前缺 prev，季粒度把促销低谷平均掉后
-  // rawSpan 收窄 706→662、跨过 niceStep 的 150 档界，步长 200→100、格数 5→9，
-  // 图高 +68%（用户：切到季度 Y 轴高度显著拉高）。带 prev 后季沿用 200（5 格 ∈ 滞回区间），
-  // 图高与周完全一致。splitScaleRef 与主图 scaleRef 各自独立（两模式互不串档）
-  const splitScaleRef = useRef<YScale | null>(null);
-  // 分离共享轴与合并图同一套自适应触发键（第一百六十八轮）：非触发时机冻结步长
-  const splitYBaseRef = useRef<{ key: string; intervalUsd: number } | null>(null);
-  const splitYCfg = useMemo(() => {
-    if (!splitActive || panelViews.length === 0) return null;
-    // 第一百二十五轮：刷选拖动中冻结共享 Y 轴（与上面合并图 yCfg 同款）——
-    // 调节过程只做横向重采样，松手统一重算一次
-    if (adjusting && splitScaleRef.current) return splitScaleRef.current;
-    const frozen =
-      splitYBaseRef.current && splitYBaseRef.current.key === yAdaptKey
-        ? { intervalUsd: splitYBaseRef.current.intervalUsd }
-        : undefined;
-    return computeYAxis({
-      series: panelViews.flatMap((p) => p.vis),
-      priceTypes: state.priceTypes,
-      sliderScale,
-      allowBreak: yCompress,
-      perUsd: perUsdOf(state.currency),
-      prev: splitScaleRef.current,
-      yMin: yLimitLive.min,
-      yMax: yLimitLive.max,
-      freeze: frozen, // 非触发时机冻结步长（格数随范围自然伸缩，第一百六十九轮）
-    });
-  }, [splitActive, panelViews, state.priceTypes, sliderScale, adjusting, yCompress, state.currency, yLimitLive, yAdaptKey]);
-  // 第196轮整改5：分离共享轴的量带规划（与合并图 volPlan 同一算法同一比例）——
-  // 全部面板共用同一压缩模型（共享轴逐像素一致）与同一条量带高度
-  const splitVolPlan = useMemo<{ scale: YScale; volH: number } | null>(() => {
-    if (!splitActive || !volumeOn || !splitYCfg) return null;
-    const breaks = splitYCfg.breaks.length * BREAK_PX;
-    const unit = splitYCfg.plotHeight - breaks;
-    const totalH0 = panelGridTop + splitYCfg.plotHeight + GRID.bottom;
-    const volH = Math.max(40, Math.round(totalH0 * VOL_BAND_RATIO));
-    if (unit <= 0) return { scale: splitYCfg, volH };
-    const targetPlot = Math.max(breaks + TICK_PX, splitYCfg.plotHeight - volH);
-    const sEff = Math.min(3, Math.max(0.5, ((targetPlot - breaks) / unit) * sliderScale));
-    const frozen =
-      splitYBaseRef.current && splitYBaseRef.current.key === yAdaptKey
-        ? { intervalUsd: splitYBaseRef.current.intervalUsd }
-        : undefined;
-    return {
-      volH,
-      scale: computeYAxis({
-        series: panelViews.flatMap((p) => p.vis),
+  // ---- 分离显示 Y 轴（2026-12-02 第六轮 E8②，Eason「分图每张面板按自己的数据自适应」）：
+  //      产品组分图不再取全面板并集——每张面板按自己的可见系列独立 computeYAxis，
+  //      面板自带刻度（axisChrome 默认开，与合并图 Y 轴同语言）；共享轴列随之退役，
+  //      「轴同步」开关挪到常驻工具行。上下限（yLimit）只作用于合并图（各面板数据
+  //      域不同，同一限位会误裁别人的轴）。滞回 prev / 冻结步长基线按面板 key 存
+  //      （与合并图互不串档；yAdaptKey 已含显示模式与可见面板集合，切换即重适配）。
+  //      步长滞回动机（第五十四轮追补②历史）：季粒度无 prev 会翻细档、图高 +68% ----
+  const splitScalePrevRef = useRef<Record<string, YScale>>({});
+  const splitBaseRef = useRef<{ key: string; intervalUsd: Record<string, number> } | null>(null);
+  const panelScalePlans = useMemo(() => {
+    const m: Record<string, { scale: YScale; volH: number }> = {};
+    if (!splitActive) return m;
+    for (const p of visOrderedPanels) {
+      if (p.vis.length === 0) continue;
+      const frozen =
+        splitBaseRef.current && splitBaseRef.current.key === yAdaptKey && splitBaseRef.current.intervalUsd[p.key] != null
+          ? { intervalUsd: splitBaseRef.current.intervalUsd[p.key] }
+          : undefined;
+      let scale = computeYAxis({
+        series: p.vis,
         priceTypes: state.priceTypes,
-        sliderScale: sEff,
+        sliderScale,
         allowBreak: yCompress,
         perUsd: perUsdOf(state.currency),
-        prev: splitScaleRef.current,
-        yMin: yLimitLive.min,
-        yMax: yLimitLive.max,
-        freeze: frozen,
-      }),
-    };
-  }, [splitActive, volumeOn, splitYCfg, panelGridTop, sliderScale, panelViews, state.priceTypes, yCompress, state.currency, yLimitLive, yAdaptKey]);
-  // 量层开启 = 面板与共享轴列都吃压缩后的模型（关闭 = 原模型，行为不变）
-  const splitYFinal = splitVolPlan && volumeOn ? splitVolPlan.scale : splitYCfg;
+        prev: splitScalePrevRef.current[p.key],
+        freeze: frozen, // 非触发时机冻结步长（格数随范围自然伸缩）
+      });
+      let volH = 0;
+      if (volumeOn) {
+        // 量带规划逐面板同算法同比例（与合并图 volPlan 一致）：量带 = 压缩前总高 × 30%
+        const breaks = scale.breaks.length * BREAK_PX;
+        const unit = scale.plotHeight - breaks;
+        const totalH0 = panelGridTop + scale.plotHeight + GRID.bottom;
+        volH = Math.max(40, Math.round(totalH0 * VOL_BAND_RATIO));
+        if (unit > 0) {
+          const targetPlot = Math.max(breaks + TICK_PX, scale.plotHeight - volH);
+          const sEff = Math.min(3, Math.max(0.5, ((targetPlot - breaks) / unit) * sliderScale));
+          scale = computeYAxis({
+            series: p.vis,
+            priceTypes: state.priceTypes,
+            sliderScale: sEff,
+            allowBreak: yCompress,
+            perUsd: perUsdOf(state.currency),
+            prev: splitScalePrevRef.current[p.key],
+            freeze: frozen,
+          });
+        }
+      }
+      m[p.key] = { scale, volH };
+    }
+    // 一排面板的绘图区等高（时间轴同一水平线）：各自范围不变、步长不变，矮的往上 / 下补整格
+    const targetH = Math.max(0, ...Object.values(m).map((x) => x.scale.plotHeight));
+    for (const k of Object.keys(m)) m[k] = { ...m[k], scale: padYScaleToHeight(m[k].scale, targetH) };
+    return m;
+  }, [splitActive, visOrderedPanels, state.priceTypes, sliderScale, yCompress, state.currency, volumeOn, panelGridTop, yAdaptKey]);
+  // 基线在渲染提交后写入（渲染期写 ref 会被并发渲染污染）；刷选拖动中不更新
+  useEffect(() => {
+    if (adjusting) return;
+    if (!splitActive) {
+      splitBaseRef.current = null;
+      splitScalePrevRef.current = {};
+      return;
+    }
+    const intervalUsd: Record<string, number> = {};
+    const prev: Record<string, YScale> = {};
+    for (const [k, plan] of Object.entries(panelScalePlans)) {
+      intervalUsd[k] = plan.scale.intervalUsd;
+      prev[k] = plan.scale;
+    }
+    splitBaseRef.current = { key: yAdaptKey, intervalUsd };
+    splitScalePrevRef.current = prev;
+  }, [splitActive, panelScalePlans, adjusting, yAdaptKey]);
   // 名称带宽预留与「两行降级单行」判定同源（2026-11-18 审计：降级后单行全文
   // 「名称 + 配置」比两行的任一行都宽——带宽仍按两行预留会横向溢出名称带压进
   // 绘图区）。2026-11-19 起判定走共享函数 nameZoneTwoRowDegraded（与
   // buildLabelPlan 同一函数同一条件，含生命周期行精确计高，原 18px 保守余量
   // 退役）。分离模式按面板独立判定（候选 = p.vis，仅可见产品参与布局；
-  // 面板共享同一 plotH），带宽取面板最大 = 每个面板都装得下。
+  // 带宽取面板最大 = 每个面板都装得下；分图逐面板 Y 后绘图区高也逐面板独立，
+  // 降级判定取各面板自己的 plotHeight）。
   // 2026-11-28（Eason「显示全名」）：带宽、降级、折行统一走 nameZonePlan——名称按药丸
   // 真实字体量宽，上限内单行放得下全名；超出上限的折行（行高计入降级判定）。
   const nameZoneW = useMemo(() => {
-    const zoneScale = splitActive ? splitYFinal : yFinal;
-    const zonePlotH = zoneScale?.plotHeight ?? Number.POSITIVE_INFINITY;
     const quarter = state.granularity === 'quarter';
-    const widthOf = (list: Series[]): number =>
+    const widthOf = (list: Series[], plotH: number): number =>
       nameZonePlan(
         list.map((s) => seriesPillMetaOf(s)),
-        zonePlotH,
+        plotH,
         (i) => quarter && lifecycleDeltaOf(list[i].skuIds) != null,
       ).width;
-    return Math.max(...(splitActive ? panelViews.map((p) => widthOf(p.vis)) : [widthOf(chartSeries)]));
-  }, [splitActive, panelViews, chartSeries, splitYFinal, yFinal, state.granularity]);
-  const gridLeft = estGridLeft(state.currency, showYTicks, showTiers, yAxisTickTexts, nameZoneW);
-
-  const splitVolH = splitVolPlan && volumeOn ? splitVolPlan.volH : 0;
-  useEffect(() => {
-    if (splitYFinal) splitYBaseRef.current = { key: yAdaptKey, intervalUsd: splitYFinal.intervalUsd };
-  }, [yAdaptKey, splitYFinal]);
-  // 滞回基线提交后写入；分离模式退出时清档（与主图 scaleRef 各自独立，两模式互不串档）
-  useEffect(() => {
-    if (!splitActive || panelViews.length === 0) {
-      splitScaleRef.current = null;
-      return;
+    if (splitActive) {
+      let w = 0;
+      for (const p of visOrderedPanels) {
+        w = Math.max(w, widthOf(p.vis, panelScalePlans[p.key]?.scale.plotHeight ?? Number.POSITIVE_INFINITY));
+      }
+      return w;
     }
-    if (!(adjusting && splitScaleRef.current)) splitScaleRef.current = splitYFinal;
-  }, [splitActive, panelViews.length, splitYFinal, adjusting]);
-  // 第196轮整改2：共享轴列宽随当前刻度文案自适应（与 SplitAxisColumn tickTexts 同源）
-  const splitTickTexts = useMemo(() => (splitYFinal ? axisTickTextsOf(splitYFinal) : []), [splitYFinal]);
-  const splitGridLeft = useMemo(
-    () => (splitYFinal ? splitAxisWidth(state.currency, showYTicks, showTiers, splitTickTexts) : gridLeft),
-    [splitYFinal, state.currency, showYTicks, showTiers, splitTickTexts, gridLeft],
-  );
-  // 共享轴列的档位带数据（第五十四轮追补⑤）：与面板同一份并集判定「档内有无数据」
-  const splitTierValues = useMemo(
-    () => collectTierValues(panelViews.flatMap((p) => p.vis), state.priceTypes),
-    [panelViews, state.priceTypes],
-  );
+    return widthOf(chartSeries, yFinal.plotHeight);
+  }, [splitActive, visOrderedPanels, panelScalePlans, chartSeries, yFinal, state.granularity]);
+  const gridLeft = estGridLeft(state.currency, showYTicks, showTiers, yAxisTickTexts, nameZoneW);
   // 面板头行高（追补⑤重排）：轴列用同一偏移对齐面板绘图区顶。
   // 第七十九轮：卡片顶部预留拖移把手行（PANEL_GRIP_H），滚动容器再垫 SCROLL_PAD_TOP
   // 容纳把手凸出上边线的上半——轴列偏移同步 = 各段之和。
@@ -1382,7 +1412,9 @@ export default function PriceTrend(props: {
 
   // 分离卡片横向轨道的滚动引用；溢出滑块由 SplitScrollBar 自行测量渲染。
   const splitScrollRef = useRef<HTMLDivElement | null>(null);
-  const slotNavigation = useSlotNavigation(orderedPanels.length, splitScrollRef);
+  // 分图每排张数：面板最窄 440（第六轮复核：默认 280 在 900px 视口会排 2 张 396px 的面板，扣掉名称带 / 刻度后
+  // 绘图区只剩 110px；440 让 1440 仍排 3 张、900 排 1 张——窄视口少排而不是把图挤扁）
+  const slotNavigation = useSlotNavigation(orderedPanels.length, splitScrollRef, { minSlideWidth: 440 });
   const splitColumns = Math.min(slotNavigation.capacity, Math.max(1, orderedPanels.length));
 
   // ---- 下钻（§6.3）：seriesKey → 取数组，单组重查 ----
@@ -1393,6 +1425,28 @@ export default function PriceTrend(props: {
     }
     return m;
   }, [mainSels, compareSels]);
+
+  // ---- 纠错模式（第六轮整改10，开发中）：图上实采价格点 → 管理台「价格明细」。
+  //      入口与 TrendTables 的「去处理 / adminHref」同一口径：仅管理员可见
+  //      （canAccessAdmin）；参数映射同源（cc / industry 中文 / brand / model=model_name），
+  //      另带该点周（week：周粒度 = 2026Wxx，月/季 = 桶 id 原样，管理台按周核对价格） ----
+  const canFix = canAccessAdmin();
+  const fixHrefOf = (seriesKey: string, bucketId: string): string => {
+    const s = allSeries.find((x) => x.key === seriesKey)
+      ?? panelData.flatMap((p) => p.series).find((x) => x.key === seriesKey)
+      ?? null;
+    const row = s && s.skuIds.length > 0 ? dimProduct.find((p) => p.sku_id === s.skuIds[0]) : undefined;
+    const params = new URLSearchParams({ p: 'config', s: 'price', cc: state.countryCode });
+    if (row?.industry) params.set('industry', INDUSTRY_LABELS[row.industry] ?? row.industry);
+    if (s) params.set('brand', s.brand);
+    if (row) params.set('model', row.model_name);
+    params.set('week', state.granularity === 'week' && /^\d{6}$/.test(bucketId) ? `${bucketId.slice(0, 4)}W${bucketId.slice(4)}` : bucketId);
+    return `?${params.toString()}`;
+  };
+  const onFixPointClick = (seriesKey: string, bucketId: string): void => {
+    window.location.href = fixHrefOf(seriesKey, bucketId);
+  };
+  const exitFixMode = (): void => setFixMode(false);
 
   const onDrill = (seriesKey: string, bucketId: string): void => {
     const s = allSeries.find((x) => x.key === seriesKey);
@@ -1526,10 +1580,37 @@ export default function PriceTrend(props: {
               compactLeft // 2026-11-05 Eason：左簇（隐藏对比产品/Y 轴范围）收进设置齿轮
               yLimit={yLimitLive} // A1 收口：显示画面实际生效值（范围过期时呈现自动）
               onYLimit={commitYLimit}
-              yRangeScale={splitActive ? splitYFinal : yFinal}
+              yRangeScale={splitActive ? null : yFinal} // 第六轮 E8②：分图逐面板 Y 轴，上下限编辑器不适用（隐藏）
             />
           </div>
           {splitActive && <SlotNavButtons navigation={slotNavigation} />}
+          {/* 第六轮 E8②：分图共享轴列退役，「轴同步」开关挪到常驻工具行（同一份状态）；
+              第六轮 E6：有隐藏面板时出「显示全部」一键恢复 */}
+          {splitActive && syncToggle}
+          {splitActive && hiddenPanels.length > 0 && (
+            <button
+              type="button"
+              data-testid="panels-show-all"
+              onClick={showAllPanels}
+              style={{
+                height: 24,
+                padding: '0 10px',
+                borderRadius: radius.control,
+                border: `1px solid ${color.hairline}`,
+                background: color.canvas,
+                color: color.body,
+                font: 'inherit',
+                fontSize: fontSize.caption,
+                fontWeight: 600,
+                lineHeight: '13px',
+                cursor: 'pointer',
+                flexShrink: 0,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              显示全部（{hiddenPanels.length} 张已隐藏）
+            </button>
+          )}
           {/* 卡头的「对标 / 价格 / 手动」来源标签已删（Eason 2026-12-01 深夜第四轮：「这里的这个图标也不用显示了」） */}
           <div style={{ marginLeft: 'auto', flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
             {/* 图例工具（2026-11-27 取消折线条数上限后的可读性手段）：搜索 / 隔离 /
@@ -1624,7 +1705,85 @@ export default function PriceTrend(props: {
           第五十四轮追补：工具行不再随面板重复——面板网格上方常驻一条（ChartToolbar），
           面板 chrome=false，全部视图开关由常驻行统一控制 */}
       <div style={{ display: 'flex', gap: 10, alignItems: 'stretch' }}>
-        <div style={{ flex: '1 1 0', minWidth: 0 }}>
+        <div
+          style={{ flex: '1 1 0', minWidth: 0, position: 'relative' }}
+          onMouseEnter={() => setFixBtnHot(true)}
+          onMouseLeave={() => setFixBtnHot(false)}
+        >
+          {/* 纠错模式（第六轮整改10，开发中）：合并图卡片右上角一枚悬停淡入的小按钮
+              （仅管理员可见，与 TrendTables「去处理」同一口径）；进入后顶部出窄状态条，
+              Esc 或「退出」结束。分图同样生效（按钮覆盖整个图区） */}
+          {canFix && !compareTab && !fixMode && (
+            <button
+              type="button"
+              data-testid="fix-mode-enter"
+              onClick={() => setFixMode(true)}
+              style={{
+                position: 'absolute',
+                top: 4,
+                right: 4,
+                zIndex: 40,
+                height: 22,
+                padding: '0 9px',
+                borderRadius: radius.control,
+                border: `1px solid ${fixBtnHot ? selectAccent : color.hairline}`,
+                background: color.canvas,
+                color: fixBtnHot ? selectSoftInk : color.mute,
+                font: 'inherit',
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                opacity: fixBtnHot ? 1 : 0,
+                pointerEvents: fixBtnHot ? 'auto' : 'none',
+                transition: 'opacity 160ms ease',
+              }}
+            >
+              纠错模式（开发中）
+            </button>
+          )}
+          {canFix && !compareTab && fixMode && (
+            <div
+              data-testid="fix-mode-bar"
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                zIndex: 40,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                padding: '4px 12px',
+                background: color.canvas,
+                borderBottom: `1px solid ${color.hairline}`,
+                fontSize: 12,
+                color: color.body,
+              }}
+            >
+              <span>纠错模式（开发中）：点击图上价格点去价格明细处理</span>
+              <button
+                type="button"
+                data-testid="fix-mode-exit"
+                onClick={exitFixMode}
+                style={{
+                  marginLeft: 'auto',
+                  height: 20,
+                  padding: '0 8px',
+                  borderRadius: radius.control,
+                  border: `1px solid ${color.hairline}`,
+                  background: color.canvas,
+                  color: color.body,
+                  font: 'inherit',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                退出
+              </button>
+            </div>
+          )}
           {/* 多平台对比页签（第一百六十四轮）：次级界面 = 单产品筛选器 + 店铺
               chips + 主界面同款 Chart；时间窗/视图开关与主图共用，页签互切不重置 */}
           {compareTab ? (
@@ -1663,9 +1822,11 @@ export default function PriceTrend(props: {
             />
           ) : splitActive ? (
         <div className="lpl-fade-in">
-          {/* 分离面板：所有卡片固定在同一横向轨道；共享 Y 轴固定在左侧，轨道超出视口时横向滚动。
+          {/* 分离面板：所有卡片固定在同一横向轨道，轨道超出视口时横向滚动。
               每行最多 3 个，按所选面板数自适应，卡片保持最小宽度以避免图表与系列名拥挤。
-              （189 定版：多产品/多平台互切用轻微淡入——分支根挂 lpl-fade-in，重挂即重放） */}
+              （189 定版：多产品/多平台互切用轻微淡入——分支根挂 lpl-fade-in，重挂即重放）
+              第六轮 E8②：每张面板自带 Y 轴（按自己数据自适应），共享轴列退役；
+              第六轮 E6：面板显隐 / ‹ › 换位按钮在卡片左上角（内容上方） */}
           <div
             style={{
               display: 'flex',
@@ -1674,35 +1835,6 @@ export default function PriceTrend(props: {
               marginBottom: space.sm,
             }}
           >
-            <div style={{ flex: `0 0 ${splitAxisWidth(state.currency, showYTicks, showTiers, splitTickTexts)}px`, paddingTop: SCROLL_PAD_TOP + PANEL_GRIP_H + panelHeadRowH, display: 'flex', flexDirection: 'column' }}>
-              {splitYFinal && (
-                <SplitAxisColumn
-                  yScale={splitYFinal}
-                  currency={state.currency}
-                  industry={state.industry}
-                  gridLeft={splitGridLeft}
-                  panelGridTop={panelGridTop + tipBandH} // 轴列跟着列顶带一起下移（图内 gridTop 已自带这段）
-                  showYTicks={showYTicks}
-                  showTiers={showTiers}
-                  tickTexts={splitTickTexts} // 第196轮整改2：轴列宽随刻度内容自适应
-                  tierValues={splitTierValues}
-                />
-              )}
-              {/* 量带让位（2026-11-07 审计修）：量层开启时面板图在价格绘图区下多出量带，
-                  轴列体只到价格绘图区底——此前「时间轴同步」比各面板时间轴高出一个量带 */}
-              {splitYCfg && splitVolH > 0 && <div aria-hidden style={{ height: splitVolH, flexShrink: 0 }} />}
-              {/* 「时间轴同步」开关（与各面板时间轴同一水平线）：轴列体与面板绘图区同高，
-                  其下正是各面板的时间轴行——按钮与时间轴拖柄（轨道带，高 20）中心对齐，
-                  不含下方日期字（第一百四十九轮澄清口径）。top -2 = 轨道带居中（-5）再补偿
-                  SplitAxisColumn 与面板轨道行的实测 3px 恒差（面板卡 1px 边框 + chartH 取整） */}
-              {splitYCfg && (
-                <div style={{ height: SPLIT_TRACK_H, position: 'relative', flexShrink: 0 }}>
-                  <div style={{ position: 'absolute', left: 0, right: 0, top: -2, display: 'flex', justifyContent: 'center' }}>
-                    {syncToggle}
-                  </div>
-                </div>
-              )}
-            </div>
             <div style={{ flex: '1 1 0', minWidth: 0 }}>
               <div
                 ref={slotNavigation.setTrackRef}
@@ -1721,12 +1853,19 @@ export default function PriceTrend(props: {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'stretch', gap: space.md, width: '100%', minWidth: 0 }}>
-                  {orderedPanels.map((p) => {
+                  {visOrderedPanels.map((p, pi) => {
                   const isDragging = draggingPanel === p.key;
                   const isDropTarget = dropTarget === p.key && !isDragging;
                   // 本面板生效窗口（同步 = 共享窗口；独立 = 面板自己的窗口）
                   const pw = effWins[p.key] ?? ([win.s, win.e] as [number, number]);
                   const diffBaseOfPanel = panelExtra[p.key]?.diffBaseKey ?? null;
+                  // 第六轮 E8②：本面板自己的 Y 轴模型（量层开启 = 压缩后模型）
+                  const plan = panelScalePlans[p.key] ?? null;
+                  const scale = plan?.scale;
+                  const panelTickTexts = scale ? axisTickTextsOf(scale) : [];
+                  const panelGridLeft = estGridLeft(state.currency, showYTicks, showTiers, panelTickTexts, nameZoneW);
+                  const panelHidden = hiddenPanels.includes(p.key);
+                  const lastGuard = visOrderedPanels.length <= 1;
                   return (
                     <div
                       key={p.key}
@@ -1801,7 +1940,34 @@ export default function PriceTrend(props: {
                           药丸带（拖柄保留，行高收窄为 10px），品牌由名称带 / 悬停卡承接——
                           图例条以空组挂载。2026-11-27 演进版退场：原迭代通道在面板头出
                           药丸 + 每线渠道 chip / 店铺同步的分支随之删除 */}
-                      <div style={{ height: panelHeadRowH, padding: '0 4px 2px', display: 'flex', alignItems: 'center', minWidth: 0 }}>
+                      <div style={{ height: panelHeadRowH, padding: '0 4px 2px', display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+                        {/* 第六轮 E6：面板一键显隐（眼睛，贴卡片左缘、内容上方；至少保留
+                            一张可见——最后一张不可隐藏）+ 常显「‹ ›」换位按钮（拖移把手保留） */}
+                        <PanelToolBtn
+                          testid={`panel-hide-${p.key}`}
+                          label={panelHidden ? '显示该面板' : '隐藏该面板'}
+                          onClick={() => togglePanelHidden(p.key)}
+                          disabled={lastGuard}
+                          active={false}
+                        >
+                          <EyeOutlined style={{ fontSize: 11 }} />
+                        </PanelToolBtn>
+                        <PanelToolBtn
+                          testid={`panel-move-prev-${p.key}`}
+                          label="向前换位"
+                          onClick={() => movePanelDir(p.key, -1)}
+                          disabled={pi === 0}
+                        >
+                          <LeftOutlined style={{ fontSize: 9 }} />
+                        </PanelToolBtn>
+                        <PanelToolBtn
+                          testid={`panel-move-next-${p.key}`}
+                          label="向后换位"
+                          onClick={() => movePanelDir(p.key, 1)}
+                          disabled={pi === visOrderedPanels.length - 1}
+                        >
+                          <RightOutlined style={{ fontSize: 9 }} />
+                        </PanelToolBtn>
                         <BrandLegendStrip
                           groups={[]}
                           hiddenKeys={hiddenKeys}
@@ -1810,14 +1976,13 @@ export default function PriceTrend(props: {
                         />
                       </div>
                       <Chart
-                        tipBand="top"
-                        tipBandRows={tipBandRows}
                         series={brushInWindow(brushRange, pw[0], pw[1])
                           ? p.vis.filter((v) => (diffBaseOfPanel ? seriesKeyMatches(v.key, diffBaseOfPanel) : false) || v.key === (panelLegendHover?.panel === p.key ? panelLegendHover.key : null))
                           : p.vis}
                         hiddenKeys={hiddenKeys}
                         nameSeries={p.all}
                         onToggleHidden={toggleLegend}
+                        hidePillBrand // 第六轮 E7：产品组分图侧边药丸也不显示品牌词（与合并图 / 分列一致）
                         brush={brushInWindow(brushRange, pw[0], pw[1])}
                         onBrushChange={(r) => setBrushRange(r ? [r[0] + pw[0], r[1] + pw[0]] : null)}
                         rangeMode={rangeMode}
@@ -1827,18 +1992,18 @@ export default function PriceTrend(props: {
                         currency={state.currency}
                         priceTypes={state.priceTypes}
                         tipMode={tipMode}
-                        gridLeft={nameZoneW // 第196轮整改3：面板内恢复名称预留带（宽随产品名自适应，与合并图同宽）
+                        gridLeft={panelGridLeft // 第六轮 E8②：面板自带 Y 轴（刻度/档位带在面板内），左缘 = 自家轴列 + 名称带
                         }
                         gridTop={panelGridTop}
                         chrome={false} // 面板不渲染设置行（第五十四轮追补）：统管权在上方常驻行
-                        axisChrome={false} // 面板不画轴（追补⑤）：档位带/刻度/断轴号在共享轴列
+                        axisTickTexts={panelTickTexts} // 第六轮 E8②：面板自带轴列宽随自家刻度文案自适应
                         showYTicks={showYTicks}
                         showTiers={showTiers}
                         enableDrill={state.granularity !== 'week'}
                         enableOffer={state.granularity === 'week' && offersOn}
                         onDrill={makePanelDrill(p)}
                         windowKey={`${pw[0]}:${pw[1]}:${p.key}`}
-                        yScale={splitYFinal ?? undefined}
+                        yScale={scale ?? undefined}
                         nameZoneWidth={nameZoneW} // 第196轮整改3（复检定版）：名称带恢复（刻度右→绘图区左、线位对齐）
                         paneLabels // 2026-11-06：图层标注
                         paneLabelLayout="head" // 2026-11-07 稳定版三轮：标题独占行（2026-11-27 起唯一口径）
@@ -1849,7 +2014,7 @@ export default function PriceTrend(props: {
                         volumeMode={volumeMode}
                         volumeColor={panelExtra[p.key]?.volumeColor}
                         volumes={panelExtra[p.key]?.volumes ?? undefined}
-                        volumeHeight={splitVolH}
+                        volumeHeight={plan?.volH ?? 0}
                         volumeOwner={panelExtra[p.key]?.volumeOwner ?? null} // 复检五件套：面板各自主品
                         legendHoverKey={panelLegendHover?.panel === p.key ? panelLegendHover.key : null}
                         lineShape={lineShape}
@@ -1863,9 +2028,12 @@ export default function PriceTrend(props: {
                         // 同口径——周 YYYYWxx、axisTickPlan 抽稀；下方 SplitTimeTrack 保留
                         // 拖柄调整与首尾/跨年标注）
                         crosshairIdx={synced ? splitHoverIdx : panelHoverIdxs[p.key] ?? null}
+                        tipOnOwnHoverOnly // 第六轮：浮卡只跟鼠标所在面板，联动面板只留竖线
                         onCrosshairMove={onPanelHoverOf(p.key)}
-                        crosshairY={splitCrossY} // 第一百一十四轮：横向虚线跨全部面板
-                        onCrosshairYMove={setSplitCrossY}
+                        // 第六轮 E8②：分图逐面板 Y 轴，跨面板横向虚线（同一像素 = 不同价格）失去意义，撤除
+                        fixMode={fixMode}
+                        onFixPointClick={onFixPointClick}
+                        onExitFixMode={exitFixMode}
                         emptyHint={p.failed ? LOAD_ERROR_HINT : '该配置在所选时间范围内无数据'}
                       />
                       {/* 本图时间轴：每张分离面板底部各自一条（同步 = 拖任一条全面板
@@ -1898,11 +2066,11 @@ export default function PriceTrend(props: {
         </div>
       ) : (
         <div className="lpl-fade-in">
-          {/* 产品药丸与工具行已在图主体外统一渲染；图表本身只保留绘图区。 */}
+          {/* 产品药丸与工具行已在图主体外统一渲染；图表本身只保留绘图区。
+              第六轮 E5：合并图回到跟随鼠标的图内浮卡（列顶固定带只在分列视图 ≥2 列时用） */}
           <Chart
             chrome={false}
-            tipBand="top" // 合并图也有列顶固定悬停带（Eason 2026-12-02）
-            tipBandRows={tipBandRows}
+            hidePillBrand // 第六轮 E7：产品组合并图侧边药丸不显示品牌词
             tipMode={tipMode}
             onTipMode={setTipMode}
             onLabelMode={setLabelMode}
@@ -1928,7 +2096,10 @@ export default function PriceTrend(props: {
             paneLabels // 2026-11-06：名称带列顶部写「价格 USD」「销量 台 模拟」
             paneLabelLayout="head" // 2026-11-07 稳定版三轮：标题独占行、左缘对齐轴列（2026-11-27 起唯一口径）
             axisTickTexts={yAxisTickTexts} // 第196轮整改2：仅刻度场景轴列宽随内容自适应
-            tipDiffBaseKey={ownMainKey} // 第196轮整改1：价差列基准 = 第一组主品
+            tipDiffBaseKey={ownMainKey} // 第196轮整改1：价差列基准 = 第一组主品（第六轮 E2：合并图全局基准默认 = 第一组主品）
+            fixMode={fixMode} // 第六轮整改10：纠错模式（开发中），图上实采价格点可点击
+            onFixPointClick={onFixPointClick}
+            onExitFixMode={exitFixMode}
             margins={mergedMargins ?? undefined} // 第196轮整改4：销毛迷你卡（我司主品）
             marginMiniOn={marginOn} // 2026-11-17 Eason：销毛率小卡开关（量旁按钮控制）
             volumeOn={volumeOn} // 第196轮整改5：量层（柱|面积 + 右轴）

@@ -25,8 +25,8 @@ import {
   type RowResult,
   type TableRow,
 } from '../../data/adminApi';
-import { color, fontSize, radius, space } from '../../theme/tokens';
-import { AdminCard, StatusTag, formatInt, type TagTone } from './adminUi';
+import { color, radius, space } from '../../theme/tokens';
+import { AdminCard, StatusTag, adminFont, formatInt, type TagTone } from './adminUi';
 import { isServiceMode } from '../../data/serviceMode';
 
 const STATUS: Record<RowResult['status'], { label: string; tone: TagTone }> = {
@@ -175,7 +175,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
   }, [result]);
 
   if (!canEdit || !isServiceMode()) {
-    return <p style={{ margin: 0, fontSize: fontSize.bodySm, color: color.body }}>静态只读版不能导入；请使用服务器版。</p>;
+    return <p style={{ margin: 0, fontSize: adminFont.body, color: color.body }}>静态只读版不能导入；请使用服务器版。</p>;
   }
 
   const body = (
@@ -183,7 +183,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
       <Space wrap size={space.base} align="center" style={{ marginBottom: space.md }}>
         {tables.length > 1 && (
           <Space size={space.sm}>
-            <span style={{ fontSize: fontSize.bodySm, color: color.body }}>表</span>
+            <span style={{ fontSize: adminFont.body, color: color.body }}>表</span>
             <Select
               value={table}
               onChange={(v) => {
@@ -227,8 +227,8 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
           <p style={{ margin: 0, color: color.mute }}>
             <InboxOutlined style={{ fontSize: 24 }} />
           </p>
-          <p style={{ margin: `${space.xs}px 0 0`, fontSize: fontSize.bodySm, color: color.ink }}>{fileName || '把导出的模板改好后拖到这里，或点击选择 xlsx / csv'}</p>
-          <p style={{ margin: `${space.xs}px 0 0`, fontSize: fontSize.caption, color: color.mute }}>先校验、不入库；看完校验结果再决定入库</p>
+          <p style={{ margin: `${space.xs}px 0 0`, fontSize: adminFont.body, color: color.ink }}>{fileName || '把导出的模板改好后拖到这里，或点击选择 xlsx / csv'}</p>
+          <p style={{ margin: `${space.xs}px 0 0`, fontSize: adminFont.note, color: color.mute }}>先校验、不入库；看完校验结果再决定入库</p>
         </Upload.Dragger>
       </div>
 
@@ -252,14 +252,14 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
       {result && summary && (
         <div data-testid="import-result" className="lpl-admin-fade-in" style={{ marginTop: space.md }}>
           <div style={{ display: 'flex', gap: space.lg, alignItems: 'baseline', padding: `${space.sm}px 0`, borderBottom: `1px solid ${color.hairline}`, marginBottom: space.md }}>
-            <span style={{ fontSize: fontSize.bodySm, fontWeight: 600, color: color.ink }}>校验结果</span>
-            <span className="tnum" style={{ fontSize: fontSize.bodySm }}>更新 {formatInt(summary.update)}</span>
-            <span className="tnum" style={{ fontSize: fontSize.bodySm }}>新增 {formatInt(summary.new)}</span>
-            <span className="tnum" style={{ fontSize: fontSize.bodySm }}>未变 {formatInt(summary.unchanged)}</span>
-            <span className="tnum" style={{ fontSize: fontSize.bodySm, color: errors ? color.error : color.body, fontWeight: errors ? 600 : 400 }}>错误 {formatInt(errors)}</span>
+            <span style={{ fontSize: adminFont.body, fontWeight: 600, color: color.ink }}>校验结果</span>
+            <span className="tnum" style={{ fontSize: adminFont.body }}>更新 {formatInt(summary.update)}</span>
+            <span className="tnum" style={{ fontSize: adminFont.body }}>新增 {formatInt(summary.new)}</span>
+            <span className="tnum" style={{ fontSize: adminFont.body }}>未变 {formatInt(summary.unchanged)}</span>
+            <span className="tnum" style={{ fontSize: adminFont.body, color: errors ? color.error : color.body, fontWeight: errors ? 600 : 400 }}>错误 {formatInt(errors)}</span>
           </div>
           {mode === 'replace' && (
-            <div role="alert" style={{ padding: `${space.sm}px ${space.md}px`, marginBottom: space.md, border: `1px solid ${color.error}`, borderRadius: radius.control, color: color.error, fontSize: fontSize.bodySm }}>
+            <div role="alert" style={{ padding: `${space.sm}px ${space.md}px`, marginBottom: space.md, border: `1px solid ${color.error}`, borderRadius: radius.control, color: color.error, fontSize: adminFont.body }}>
               整表替换：表里没在文件中出现的 <b className="tnum">{formatInt(willDelete)}</b> 行会被删除。
               <div style={{ marginTop: space.xs }}>
                 <Checkbox checked={replaceConfirmed} onChange={(e) => setReplaceConfirmed(e.target.checked)}>
@@ -288,7 +288,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
               {
                 title: '原因',
                 dataIndex: 'reasons',
-                render: (v: string[]) => (v.length ? <ul style={{ margin: 0, paddingLeft: 16, fontSize: fontSize.caption, color: color.body }}>{v.map((x) => <li key={x}>{x}</li>)}</ul> : <span style={{ color: color.mute }}>—</span>),
+                render: (v: string[]) => (v.length ? <ul style={{ margin: 0, paddingLeft: 16, fontSize: adminFont.note, color: color.body }}>{v.map((x) => <li key={x}>{x}</li>)}</ul> : <span style={{ color: color.mute }}>—</span>),
               },
               {
                 title: '建议',
@@ -341,12 +341,12 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
 function OtherTablesExport({ tables }: { tables: AdminTable[] }) {
   const [table, setTable] = useState<AdminTable>(tables[0]);
   if (!isServiceMode()) {
-    return <p style={{ margin: 0, fontSize: fontSize.bodySm, color: color.body }}>静态只读版没有服务器，不提供模板导出；请使用服务器版。</p>;
+    return <p style={{ margin: 0, fontSize: adminFont.body, color: color.body }}>静态只读版没有服务器，不提供模板导出；请使用服务器版。</p>;
   }
   return (
     <div>
       <Space wrap size={space.sm} align="center">
-        <span style={{ fontSize: fontSize.bodySm, color: color.body }}>表</span>
+        <span style={{ fontSize: adminFont.body, color: color.body }}>表</span>
         <Select value={table} onChange={setTable} options={tables.map((t) => ({ value: t, label: t }))} style={{ width: 160 }} aria-label="导出表" />
         <Button type="primary" icon={<DownloadOutlined />} href={exportUrl(table, 'xlsx')} data-testid="export-other-tables">
           下载 xlsx 模板
@@ -355,7 +355,7 @@ function OtherTablesExport({ tables }: { tables: AdminTable[] }) {
           csv
         </Button>
       </Space>
-      <p style={{ margin: `${space.sm}px 0 0`, fontSize: fontSize.caption, color: color.mute }}>
+      <p style={{ margin: `${space.sm}px 0 0`, fontSize: adminFont.note, color: color.mute }}>
         价格主表的模板导出在工具行「导出」里。模板单元格全部是文本（12+512GB、2026-11-25 不会被 Excel 改格式）。
       </p>
     </div>

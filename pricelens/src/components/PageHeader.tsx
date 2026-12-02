@@ -18,6 +18,10 @@
 // 第一百八十五轮（外部 UX 审计落地）：管理页返回入口从「仅站点徽标可点」补上
 // 可见的「返回看板」轻量文字按钮——徽标自身不表意，纯图标/文字化名不可发现；
 // 文字按钮紧随徽标、同行为（回看板），分析页不显示。
+// 2026-12-02（第六轮④，Eason）：上述左侧「返回看板」文字按钮删除——进入管理台后
+// 右上角「数据管理」pill 原位替换成「返回看板」（点击回看板，同样 24 高 pill、
+// 当前态描边），返回动作不再左右横跳；站点徽标仍可点回看板。
+// （第六轮①④）「数据管理」按钮 hover / 聚焦时预热管理台全部 chunk，降低首次点击延迟。
 // ============================================================
 import { useState, type ReactNode } from 'react';
 import { Tooltip } from 'antd';
@@ -32,6 +36,7 @@ import ComingSoonEntry from './ComingSoonEntry';
 import { color, fontSize, radius, shadow, space } from '../theme/tokens';
 import { canAccessAdmin } from '../access/role';
 import { logout, useAuthSession } from '../auth/session';
+import { prefetchAdminSections } from '../pages/admin/adminChunks';
 
 /** 页头只留管理页签。图表内容的切换在筛选栏下方（ChartContentBar）。
  *  量价预测页签已退役（WP6 集成 8.1 Step 3）：预测页入分析壳后，其入口
@@ -67,56 +72,33 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
     >
       <div className="lpl-page-header-main" style={{ display: 'flex', alignItems: 'center', gap: space.md, minWidth: 0 }}>
         {managementPage ? (
-          // 管理页的返回入口：分析页签已移至图表卡页签行（ChartContentBar），
-          // 这里以站点徽标承担「回看板」（悬停变蓝给出可点反馈）
-          <>
-            <button
-              type="button"
-              onClick={() => go('dashboard')}
-              title="返回价格走势"
-              aria-label="返回价格走势"
-              className="lpl-logo-home"
-              style={{
-                padding: 0,
-                border: 'none',
-                background: 'transparent',
-                font: 'inherit',
-                fontSize: fontSize.bodyMd,
-                fontWeight: 600,
-                color: color.ink,
-                cursor: 'pointer',
-                transition: 'color 160ms ease',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 8,
-              }}
-            >
-              <PriceAgentMark size={22} />
-              {BRAND_NAME}
-            </button>
-            {/* 第一百八十五轮（外部 UX 审计落地）：可见的返回文字——徽标可点但
-                不表意，补一枚轻量文字按钮（与徽标同行为）；文字本身即可访问名，
-                悬停变蓝走 .lpl-back-home（与徽标悬停同语言） */}
-            <button
-              type="button"
-              onClick={() => go('dashboard')}
-              title="返回价格走势"
-              className="lpl-back-home"
-              style={{
-                padding: 0,
-                border: 'none',
-                background: 'transparent',
-                font: 'inherit',
-                fontSize: 12,
-                color: color.mute,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                transition: 'color 160ms ease',
-              }}
-            >
-              返回看板
-            </button>
-          </>
+          // 管理页的返回入口：站点徽标承担「回看板」（悬停变蓝给出可点反馈）。
+          // 第六轮④：右侧「数据管理」pill 已原位替换成「返回看板」（见下方 header-admin），
+          // 左侧的轻量文字按钮删除——返回动作只在一处，不再左右横跳。
+          <button
+            type="button"
+            onClick={() => go('dashboard')}
+            title="返回价格走势"
+            aria-label="返回价格走势"
+            className="lpl-logo-home"
+            style={{
+              padding: 0,
+              border: 'none',
+              background: 'transparent',
+              font: 'inherit',
+              fontSize: fontSize.bodyMd,
+              fontWeight: 600,
+              color: color.ink,
+              cursor: 'pointer',
+              transition: 'color 160ms ease',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+            }}
+          >
+            <PriceAgentMark size={22} />
+            {BRAND_NAME}
+          </button>
         ) : (
           <span
             style={{
@@ -187,14 +169,18 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
           </button>
         </Tooltip>
         {session && canAccessAdmin(session.role ?? null) && (
+          // 第六轮④：管理台内同一枚 pill 原位变「返回看板」（点击回看板，当前态描边不变）；
+          // 看板上仍是「数据管理」。hover / 聚焦预热管理台 chunk（第六轮①④）。
           <button
             type="button"
             data-testid="header-admin"
-            aria-current={managementPage ? 'page' : undefined}
-            onClick={() => go('config')}
+            onMouseEnter={prefetchAdminSections}
+            onFocus={prefetchAdminSections}
+            onClick={() => go(managementPage ? 'dashboard' : 'config')}
+            title={managementPage ? '返回价格走势' : '数据管理'}
             style={{ height: 24, padding: '0 10px', border: `1px solid ${managementPage ? color.ink : color.hairline}`, borderRadius: radius.pill, background: color.canvas, color: managementPage ? color.ink : color.body, font: 'inherit', fontSize: fontSize.caption, fontWeight: managementPage ? 600 : 400, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
           >
-            数据管理
+            {managementPage ? '返回看板' : '数据管理'}
           </button>
         )}
         {session && (

@@ -12,6 +12,7 @@ import { ArrowDownOutlined, ArrowUpOutlined, CloseOutlined, PlusOutlined } from 
 import { dimProduct } from '../../data';
 import { fetchAllRows, type TableRow } from '../../data/adminApi';
 import { color, radius, space } from '../../theme/tokens';
+import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import { AdminCard, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf, countryOptions, dirtyRowClass, errorRowClass } from './adminUi';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
 
@@ -90,7 +91,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
 
   const orderCell = (v: unknown, r: TableRow) => {
     const list = parse(v);
-    if (!canEdit) return list.length ? list.join(SEP) : '（空）';
+    if (!canEdit) return list.length ? list.map((b) => brandLabelOf(b)).join(SEP) : '（空）';
     return (
       <Space size={space.xs} wrap>
         {list.map((b, i) => (
@@ -108,10 +109,12 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
               color: color.ink,
             }}
           >
-            <span>{b}</span>
-            {iconBtn(`上移 ${b}`, <ArrowUpOutlined />, i === 0, () => move(r, i, -1))}
-            {iconBtn(`下移 ${b}`, <ArrowDownOutlined />, i === list.length - 1, () => move(r, i, 1))}
-            {iconBtn(`移除 ${b}`, <CloseOutlined />, false, () => setOrder(r, list.filter((x) => x !== b)))}
+            {/* 品牌一律显示名（Huawei），表键（HUAWEI）只进 aria-label / title */}
+            <BrandDot brand={b} />
+            <span title={b}>{brandLabelOf(b)}</span>
+            {iconBtn(`上移 ${brandLabelOf(b)}`, <ArrowUpOutlined />, i === 0, () => move(r, i, -1))}
+            {iconBtn(`下移 ${brandLabelOf(b)}`, <ArrowDownOutlined />, i === list.length - 1, () => move(r, i, 1))}
+            {iconBtn(`移除 ${brandLabelOf(b)}`, <CloseOutlined />, false, () => setOrder(r, list.filter((x) => x !== b)))}
           </span>
         ))}
         <Select
@@ -120,7 +123,8 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
           placeholder="+ 品牌"
           aria-label="添加品牌"
           showSearch
-          options={brands.filter((b) => !list.includes(b)).map((b) => ({ value: b, label: b }))}
+          optionFilterProp="label"
+          options={brands.filter((b) => !list.includes(b)).map((b) => ({ value: b, label: brandLabelOf(b), title: b }))}
           onChange={(b: string) => setOrder(r, [...list, b])}
           style={{ width: 112 }}
           popupMatchSelectWidth={160}
@@ -143,9 +147,8 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
           </Space>
         }
       >
-        <div style={{ marginBottom: space.md, fontSize: adminFont.body, color: color.body }} data-testid="brand-order-hint">
-          产品树、选品器、总览竞品列的品牌顺序都读这张表。国家、产业留空 = 通配；取用时最具体的规则生效（国家+产业 → 国家 → 产业 → 全部）；
-          没写进规则的品牌排在后面按字母序。初值是 2026-12-01 之前写死在前端的顺序，等 Eason 给出各国各产业的配置值后在这里改，或整表导入。
+        <div style={{ marginBottom: space.md, fontSize: adminFont.note, color: color.mute }} data-testid="brand-order-hint">
+          产品树、选品器、总览竞品列的品牌顺序读这张表；国家 / 产业留空 = 通配，最具体的规则生效，没进规则的品牌按字母序排后。
         </div>
         {canEdit && <DirtyBar count={draft.count} saving={draft.saving} onSave={() => void onSave()} onDiscard={draft.discard} />}
         {draft.error && <Alert type="error" showIcon message={draft.error} style={{ marginBottom: space.md }} />}

@@ -309,6 +309,12 @@ class Handler(BaseHTTPRequestHandler):
         if not target.startswith(os.path.abspath(WEB_DIR)):
             return self._send_json({"error": "forbidden"}, 403)
         if not os.path.isfile(target):
+            # 构建产物（带哈希的 chunk / 样式 / 字体）不存在 = 浏览器还开着上一版页面：给干净的 404，
+            # 前端据此自动刷新一次（Eason 2026-12-02「首次点击进入数据管理经常失效，必须刷新页面才行」——
+            # 此前回 index.html + 200，模块加载器报「Failed to fetch dynamically imported module」）。
+            # 只有非资源路径（深链 / 刷新带参数的地址）才回落 index.html（SPA 路由）
+            if rel.startswith("assets/") or os.path.splitext(rel)[1].lower() in (".js", ".mjs", ".css", ".map", ".woff", ".woff2", ".ttf", ".json"):
+                return self._send(404, b"not found", "text/plain; charset=utf-8")
             target = os.path.join(WEB_DIR, "index.html")
             if not os.path.isfile(target):
                 return self._send_json({"error": "web/ 缺少 index.html（先构建前端并组装部署目录）"}, 500)

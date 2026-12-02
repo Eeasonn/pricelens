@@ -10,6 +10,7 @@
 import type { EChartsOption } from 'echarts';
 import type { CurrencyMode, DimPromo, Granularity, Industry, OfferDetail, OfferInfo, OfferKind, Series, SeriesPoint } from '../../dataModel/types';
 import { tierBandsOf } from '../../dataModel/aggregate';
+import { hasMarketingName, productDisplayName } from '../../dataModel/displayName';
 import { productRowBySku } from '../../data';
 import { brandLabelOf, modelNameWithoutBrand } from '../../components/BrandMark';
 import { color, font, fontSize } from '../../theme/tokens';
@@ -116,13 +117,13 @@ const ZONE_BRAND_FONT = 11; // C5：品牌显示名与 Chart.tsx ZONE_BRAND_WORD
 const ZONE_CFG_FONT = 10;
 /** 行2 多配置下拉箭头（7px 图标）与其前间距 3；单配置静态文案没有 */
 const ZONE_CFG_ARROW_W = 10;
-const ZONE_PILL_PAD_X = 8;
+const ZONE_PILL_PAD_X = 5; // 2026-12-02 第六轮（Eason「药丸位置空间进一步压缩留给图表」）：8→6→5
 const ZONE_PILL_BORDER = 1;
 const ZONE_PILL_DOT_W = 8;
 const ZONE_PILL_GAP = 4;
-/** 药丸横向 chrome：左右内边距 + 描边 + 品牌色点 + 色点到文字的 gap（32），再加
+/** 药丸横向 chrome：左右内边距 + 描边 + 品牌色点 + 色点到文字的 gap，再加
  *  量带归属药丸每侧多出的 1px 内边距（2）——同一条名称带要同时装下两种药丸 */
-const ZONE_PILL_CHROME_W = 30; // 2026-12-02：药丸左右内边距 8→6（Chart.NAME_PILL_BOX 同步）
+const ZONE_PILL_CHROME_W = 24; // 2026-12-02 第六轮：内边距 8→5（Chart.NAME_PILL_BOX 同步 5px）
 /** canvas 量宽与浏览器排版之间的亚像素余量（每个文字段 1px）：估宽宁可偏宽，不可偏窄 */
 const ZONE_TEXT_SAFETY = 1;
 /** 带内左右各留 4（buildLabelPlan：盒宽 = 带宽 − 8） */
@@ -308,6 +309,23 @@ export function nameZonePlan(
   return planAt(merged, true);
 }
 
+// ---------------- 列顶悬停带（58-A；2026-12-02 第六轮 E4：带高随产品名折行行数变化） ----------------
+
+/** 列顶带内产品行统一字号（E3：带内所有数字 / 文字与产品名同字号 11） */
+export const TIP_BAND_FS = 11;
+/** 列顶带产品名列的固定让位（布局层估可用宽用）：卡内边距 20 + 色点与间距 14 +
+ *  右侧数值列区（RRP / 折后价 / 环比 / 价差 + 竖线，右对齐）。估窄可用宽只会多算
+ *  折行行数（带略高），不会截名 */
+export const TIP_BAND_NAME_FIXED_W = 300;
+/** 列顶带产品名折行行数估算（E4）：量宽用药丸真实字体（measurePillText）；折行模型
+ *  与名称带药丸同一套（CJK 逐字可断、其余按空格分词、单 token 超宽任意断）。
+ *  availW ≤ 0（布局层未量到列宽）= 按 1 行兜底。行数 ≥ 1。 */
+export function tipBandLinesOf(spec: NameZonePillSpec, availW: number): number {
+  const text = [spec.name, spec.cfg].filter(Boolean).join(' ');
+  if (!text || availW <= 0) return 1;
+  return pillWrapLines(pillTokens(text, TIP_BAND_FS), Math.max(24, availW));
+}
+
 /** 曲线上的系列名（第十轮）：去品牌前缀（品牌由色点/图例卡表达）+ 去容量后缀 GB。
  *  第一百一十五轮：TB 场景保留单位（"16+1 TB" 不缩成 "16+1"，否则容量读歧义）。 */
 export function curveNameOf(s: Series): string {
@@ -327,6 +345,12 @@ export function curveNameOf(s: Series): string {
 export function seriesPillMetaOf(s: Series): NameZonePillSpec {
   const row = s.skuIds.length ? productRowBySku(s.skuIds[0]) : undefined;
   if (!row) return { name: curveNameOf(s), brandWord: null, cfg: '' };
+  // 传播名（2026-12-02 Eason）：型号维护了传播名 = 药丸/悬停卡用传播名原文、不再叠品牌词
+  //（品牌已在传播名里，任何显示模式都不做去品牌词处理）；没维护维持「去品牌词型号 + 品牌词」
+  if (hasMarketingName(row)) {
+    const romRaw = (row.romram ?? '').trim();
+    return { name: productDisplayName(row), brandWord: null, cfg: romRaw === '—' ? '' : romRaw };
+  }
   // C5：型号名一律取数据包 model_name（= 产品树标准名），不再从系列 label 去前缀猜
   const romRaw = (row.romram ?? '').trim();
   return {
@@ -943,8 +967,9 @@ export function buildOption(p: {
             lineHeight: LABEL_LINE_HEIGHT,
             formatter: pt.price != null ? fmtInt(pt.price) : '',
             // 第一百一十四轮精简标签白底描边胶囊 → 第一百二十三轮退役：只留数字，
-            // 以细白描边保住压线处可读（无框）
-            ...(compact ? COMPACT_LABEL_HALO : {}),
+            // 以细白描边保住压线处可读（无框）。2026-12-02 第六轮（E9）：白描边 halo
+            // 推广到全部价格标签（详细 / 精简两口径）——折线不再穿过数字
+            ...COMPACT_LABEL_HALO,
           },
         };
       });
@@ -1008,7 +1033,7 @@ export function buildOption(p: {
           fontFamily: font.family,
           lineHeight: LABEL_LINE_HEIGHT,
           formatter: pt.rrp != null ? fmtInt(pt.rrp) : '',
-          ...(compact ? COMPACT_LABEL_HALO : {}),
+          ...COMPACT_LABEL_HALO,
         },
       }));
       sArr.push({

@@ -12,6 +12,7 @@
 // ============================================================
 import type { DimChannel, DimProduct, DimRegion, FactPriceWeekly } from '../../dataModel/types';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
+import { productDisplayName } from '../../dataModel/displayName';
 import type { TableRow } from '../../data/adminApi';
 
 export const TREE_LEVELS = ['国家', '产业', '品牌', '系列', '型号', '配置'] as const;
@@ -230,6 +231,8 @@ export interface CoverageUnit {
   brand: string;
   series: string;
   model: string;
+  /** 显示名 = 传播名 ‖ 型号（Eason 2026-12-02 第六轮⑥；匹配键仍是 model） */
+  modelDisplay: string;
   /** configKeyOf（cat1 / cat2 / cat3 以「 / 」连接）；型号无配置 = '' */
   config: string;
   /** 是否我司品牌（产品树「是否我司 = 是」，通用规则不写品牌名） */
@@ -250,6 +253,8 @@ export interface CoverageRow {
   key: string;
   level: '品牌' | '系列' | '型号';
   name: string;
+  /** 显示名：品牌 = 品牌显示名；型号 = 传播名 ‖ 型号（第六轮⑥）；系列原样 */
+  display: string;
   own: boolean;
   cells: Map<string, CoverageCell>;
   children: CoverageRow[];
@@ -274,6 +279,13 @@ export function buildCoverageMatrix(input: {
   const productBy = new Map(input.products.map((p) => [p.sku_id, p]));
   const platformBy = new Map(input.channels.map((c) => [c.channel_id, c.platform]));
   const ownBrands = new Set(input.products.filter((p) => p.is_own).map((p) => p.brand));
+  // 型号显示名（传播名 ‖ 型号，第六轮⑥）：brand|series|model → display；品牌显示名由页面 brandLabelOf 承担
+  const modelDisplay = new Map<string, string>();
+  for (const p of input.products) {
+    const k = [p.brand, p.series, p.model_name].join(SEP);
+    if (!modelDisplay.has(k)) modelDisplay.set(k, productDisplayName(p));
+  }
+  const displayOf = (brand: string, series: string, name: string): string => modelDisplay.get([brand, series, name].join(SEP)) ?? name;
 
   // 型号 × 配置 单元（只收有价或链接的）
   const unitKeyOf = (brand: string, series: string, model: string, config: string): string => [brand, series, model, config].join(SEP);
@@ -282,7 +294,7 @@ export function buildCoverageMatrix(input: {
     const k = unitKeyOf(brand, series, model, config);
     let u = units.get(k);
     if (!u) {
-      u = { brand, series, model, config, own, cells: new Map() };
+      u = { brand, series, model, modelDisplay: displayOf(brand, series, model), config, own, cells: new Map() };
       units.set(k, u);
     }
     return u;
@@ -386,6 +398,7 @@ export function buildCoverageMatrix(input: {
       key: brand,
       level: '品牌' as const,
       name: brand,
+      display: brand,
       own: ownBrands.has(brand),
       cells: cellsOf(brandAgg, brand),
       children: [...(seriesByBrand.get(brand) ?? [])].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map((series) => {
@@ -394,11 +407,12 @@ export function buildCoverageMatrix(input: {
           key: sk,
           level: '系列' as const,
           name: series,
+          display: series,
           own: ownBrands.has(brand),
           cells: cellsOf(seriesAgg, sk),
           children: [...(modelsBySeries.get(sk) ?? [])].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map((model) => {
             const mk = [brand, series, model].join(SEP);
-            return { key: mk, level: '型号' as const, name: model, own: modelOwn.get(mk) ?? false, cells: cellsOf(modelAgg, mk), children: [] as CoverageRow[] };
+            return { key: mk, level: '型号' as const, name: model, display: displayOf(brand, series, model), own: modelOwn.get(mk) ?? false, cells: cellsOf(modelAgg, mk), children: [] as CoverageRow[] };
           }),
         };
       }),
@@ -447,4 +461,208 @@ export function searchCoverage(matrix: CoverageMatrix, query: string, limit = 30
     }
   }
   return out;
+}
+
+// ============================================================
+// 按国家视角（2026-12-02 第六轮②，Eason）：先选国家（地区部 → 国家双层筛选器）再看产品——
+// 主体 = 该国（该产业）的品牌产品树：品牌（我司置顶 + 我司标）→ 系列 → 型号
+// （显示名 = 传播名 ‖ 型号）→ 配置，配置行 = 该国的采集链接 + 价格行数 / 最新有价周 +
+// 最新价（本币，最新有价周内最低一条，与主图取最低同口径）。纯函数、可单测；
+// 通用规则不按品牌 / 国家分支。
+// ============================================================
+
+/** 一条「型号 × 配置」在指定国家的采集事实 */
+export interface CountryUnit {
+  brand: string;
+  series: string;
+  model: string;
+  /** 显示名 = 传播名 ‖ 型号（第六轮⑥） */
+  modelDisplay: string;
+  /** configKeyOf；型号无配置 = '' */
+  config: string;
+  /** 产品树表的产业中文（传播名写回 / 链接表对齐用） */
+  industry: string;
+  priceRows: number;
+  platforms: string[];
+  latestWeek: string;
+  /** 最新有价周内的最低本币价；该单元无价 = null */
+  latestPrice: number | null;
+  links: { platform: string; url: string }[];
+}
+
+export interface CountryNode {
+  key: string;
+  level: '品牌' | '系列' | '型号';
+  name: string;
+  /** 显示名：品牌 = 品牌键（页面再翻显示名）；型号 = 传播名 ‖ 型号 */
+  display: string;
+  own: boolean;
+  /** 产品树表的产业中文（型号级；品牌 / 系列级取首个子节点的） */
+  industry: string;
+  priceRows: number;
+  latestWeek: string;
+  /** 有价格数据的型号 / 配置数（只有链接的单元不占计数，与覆盖矩阵同口径） */
+  models: number;
+  configs: number;
+  children: CountryNode[];
+  /** 型号行挂该国的全部单元（配置行数据） */
+  units: CountryUnit[];
+}
+
+export interface CountryTree {
+  country: string;
+  countryName: string;
+  brands: CountryNode[];
+  /** 展平（型号 × 配置，按 名称 → 配置 排序），明细 / 计数用 */
+  units: CountryUnit[];
+}
+
+/** 该国（可再限产业）的品牌产品树 */
+export function buildCountryTree(input: {
+  country: string;
+  /** 中文产业名（'' = 全部产业） */
+  industry: string;
+  regions: DimRegion[];
+  products: DimProduct[];
+  channels: DimChannel[];
+  facts: FactPriceWeekly[];
+  linkRows: TableRow[];
+}): CountryTree {
+  const productBy = new Map(input.products.map((p) => [p.sku_id, p]));
+  const platformBy = new Map(input.channels.map((c) => [c.channel_id, c.platform]));
+  const ownBrands = new Set(input.products.filter((p) => p.is_own).map((p) => p.brand));
+  const modelDisplay = new Map<string, string>();
+  for (const p of input.products) {
+    const k = [p.brand, p.series, p.model_name].join(SEP);
+    if (!modelDisplay.has(k)) modelDisplay.set(k, productDisplayName(p));
+  }
+
+  const units = new Map<string, CountryUnit>();
+  const unitOf = (brand: string, series: string, model: string, config: string, industry: string): CountryUnit => {
+    const k = [brand, series, model, config].join(SEP);
+    let u = units.get(k);
+    if (!u) {
+      u = {
+        brand,
+        series,
+        model,
+        modelDisplay: modelDisplay.get([brand, series, model].join(SEP)) ?? model,
+        config,
+        industry,
+        priceRows: 0,
+        platforms: [],
+        latestWeek: '',
+        latestPrice: null,
+        links: [],
+      };
+      units.set(k, u);
+    }
+    return u;
+  };
+
+  for (const f of input.facts) {
+    if (f.country_code !== input.country || f.price_local == null) continue;
+    const p = productBy.get(f.sku_id);
+    if (!p) continue;
+    const industryLabel = INDUSTRY_LABELS[p.industry] ?? p.industry;
+    if (input.industry && industryLabel !== input.industry) continue;
+    const u = unitOf(p.brand, p.series, p.model_name, configKeyOf([p.cat1, p.cat2, p.cat3]), industryLabel);
+    u.priceRows += 1;
+    const platform = platformBy.get(f.channel_id) ?? '';
+    if (platform && !u.platforms.includes(platform)) u.platforms.push(platform);
+    if (f.week_id > u.latestWeek) {
+      u.latestWeek = f.week_id;
+      u.latestPrice = f.price_local;
+    } else if (f.week_id === u.latestWeek && (u.latestPrice == null || f.price_local < u.latestPrice)) {
+      u.latestPrice = f.price_local;
+    }
+  }
+
+  for (const r of input.linkRows) {
+    if ((r['国家'] ?? '') !== input.country) continue;
+    if (input.industry && (r['产业'] ?? '') !== input.industry) continue;
+    const path = linkPathOf(r);
+    for (const col of LINK_COLS) {
+      const url = (r[col] ?? '').trim();
+      if (!url) continue;
+      // 不去重：链接口径 = 链接运营表「链接1–12」非空单元格数（与覆盖矩阵一致）
+      unitOf(path[2], path[3], path[4], path[5], path[1]).links.push({ platform: r['平台'] ?? '', url });
+    }
+  }
+
+  // 节点树（品牌 → 系列 → 型号），单元上卷计数
+  interface Draft {
+    key: string;
+    level: '品牌' | '系列' | '型号';
+    name: string;
+    display: string;
+    own: boolean;
+    industry: string;
+    priceRows: number;
+    latestWeek: string;
+    models: Set<string>;
+    configs: Set<string>;
+    children: Map<string, Draft>;
+    units: CountryUnit[];
+  }
+  const newDraft = (level: Draft['level'], key: string, name: string, display: string, own: boolean, industry: string): Draft => ({
+    key,
+    level,
+    name,
+    display,
+    own,
+    industry,
+    priceRows: 0,
+    latestWeek: '',
+    models: new Set(),
+    configs: new Set(),
+    children: new Map(),
+    units: [],
+  });
+  const brandDrafts = new Map<string, Draft>();
+  for (const u of units.values()) {
+    const modelKey = [u.brand, u.series, u.model].join(SEP);
+    const priced = u.priceRows > 0;
+    const roll = (d: Draft): void => {
+      d.priceRows += u.priceRows;
+      if (u.latestWeek > d.latestWeek) d.latestWeek = u.latestWeek;
+      if (priced) {
+        d.models.add(modelKey);
+        d.configs.add(modelKey + SEP + (u.config || '—'));
+      }
+    };
+    let brand = brandDrafts.get(u.brand);
+    if (!brand) brandDrafts.set(u.brand, (brand = newDraft('品牌', u.brand, u.brand, u.brand, ownBrands.has(u.brand), u.industry)));
+    roll(brand);
+    let series = brand.children.get(u.series);
+    if (!series) series = brand.children.set(u.series, newDraft('系列', [u.brand, u.series].join(SEP), u.series, u.series, brand.own, u.industry)).get(u.series)!;
+    roll(series);
+    let model = series.children.get(u.model);
+    if (!model) model = series.children.set(u.model, newDraft('型号', modelKey, u.model, u.modelDisplay, brand.own, u.industry)).get(u.model)!;
+    roll(model);
+    model.units.push(u);
+  }
+
+  const finalize = (d: Draft): CountryNode => ({
+    key: d.key,
+    level: d.level,
+    name: d.name,
+    display: d.display,
+    own: d.own,
+    industry: d.industry,
+    priceRows: d.priceRows,
+    latestWeek: d.latestWeek,
+    models: d.models.size,
+    configs: d.configs.size,
+    children: [...d.children.values()].sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true })).map(finalize),
+    units: [...d.units].sort((a, b) => a.config.localeCompare(b.config, 'en', { numeric: true })),
+  });
+  const countryName = input.regions.find((r) => r.country_code === input.country)?.country_name ?? input.country;
+  const brands = [...brandDrafts.values()]
+    .sort((a, b) => Number(ownBrands.has(b.name)) - Number(ownBrands.has(a.name)) || a.name.localeCompare(b.name, 'en', { numeric: true }))
+    .map(finalize);
+  const flatUnits = [...units.values()].sort(
+    (a, b) => a.brand.localeCompare(b.brand, 'en', { numeric: true }) || a.model.localeCompare(b.model, 'en', { numeric: true }) || a.config.localeCompare(b.config, 'en', { numeric: true }),
+  );
+  return { country: input.country, countryName, brands, units: flatUnits };
 }
