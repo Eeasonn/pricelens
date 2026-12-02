@@ -58,16 +58,23 @@ vi.mock('../Chart', async (importOriginal) => {
   };
 });
 
-// 工具行换成捕获桩：暴露一个按钮直接调 onYLimit，绕开齿轮弹层
+// 工具行换成捕获桩：暴露按钮直接调 onYLimit，绕开齿轮弹层
 vi.mock('../ChartToolbar', () => ({
   __esModule: true,
   default: (p: Record<string, unknown>) => {
     harness.toolbarProps.push(p);
     if (!p.onYLimit) return null;
+    const onYLimit = p.onYLimit as (k: 'min' | 'max', v: number | null) => void;
     return (
-      <button type="button" data-testid="stub-set-max" onClick={() => (p.onYLimit as (k: 'max', v: number) => void)('max', Number((window as unknown as { __max?: string }).__max ?? 1500))}>
-        set max
-      </button>
+      <>
+        <button type="button" data-testid="stub-set-max" onClick={() => onYLimit('max', Number((window as unknown as { __max?: string }).__max ?? 1500))}>
+          set max
+        </button>
+        {/* 与 YLimitInputs「自适应」按钮同一次序：先交回上限、再交回下限 */}
+        <button type="button" data-testid="stub-reset" onClick={() => { onYLimit('max', null); onYLimit('min', null); }}>
+          reset
+        </button>
+      </>
     );
   },
 }));
@@ -78,7 +85,7 @@ const panelCard = (id: string, modelId: string): MainProduct => ({
   compares: [],
 });
 
-/** 带 Y 轴范围编辑器的那条工具行（分图态另有一条只放「轴同步」的簇行） */
+/** 带 Y 轴范围编辑器的那条工具行（「轴同步」不在这条行里：它停在时间轨一侧的停靠位 AxisSyncDock） */
 const mainToolbar = (): Record<string, unknown> => {
   for (let i = harness.toolbarProps.length - 1; i >= 0; i--) if (harness.toolbarProps[i].onYLimit) return harness.toolbarProps[i];
   throw new Error('no main toolbar');
@@ -129,5 +136,17 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
     expect(lastScaleOf('c2')!.max).toBe(1500);
     expect(lastScaleOf('c1')!.max).not.toBe(1500);
     expect(lastScaleOf('c1')!.max).toBeGreaterThanOrEqual(before1);
+  });
+
+  it('「自适应」恢复（2026-12-02 修复）：同一次点击先后交回上限、下限 → 两侧都回自动，对侧不被旧值写回', () => {
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    const before1 = lastScaleOf('c1')!;
+    fireEvent.click(screen.getByTestId('stub-set-max'));
+    expect(lastScaleOf('c1')!.max).toBe(1500);
+    fireEvent.click(screen.getByTestId('stub-reset'));
+    const after = lastScaleOf('c1')!;
+    expect(after.max).toBeLessThan(1500);
+    expect(after.max).toBeCloseTo(before1.max, 6);
+    expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.yLimitByPanel') ?? '{}').c1).toEqual({ min: null, max: null, sig: expect.any(String) });
   });
 });

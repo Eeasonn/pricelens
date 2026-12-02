@@ -54,7 +54,7 @@ import { EyeInvisibleOutlined, EyeOutlined, HolderOutlined, LeftOutlined, RightO
 import { useFilters } from '../../state/FiltersContext';
 import { useChartContent } from '../../state/chartContent';
 import { useSlotUi } from '../../components/ProductPicker/slotUi';
-import { useSlotNavigation } from '../../components/ProductPicker/useSlotNavigation';
+import { slotTrackFlush, useSlotNavigation } from '../../components/ProductPicker/useSlotNavigation';
 import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import { navBus } from '../../state/navBus';
 import { modelNameOf } from '../../components/ProductCascader/tree';
@@ -73,7 +73,7 @@ import type {
   SkuGroupQuery,
 } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
-import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, fontSize, motion, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import Chart from './Chart';
 // 区间量尺（2026-11-06 Eason 拍板）：读数方式类型与默认值
 import { brushInWindow, type RangeMode } from './rangeRuler';
@@ -138,10 +138,12 @@ import PlatformCompareView from './PlatformCompareView';
 import PointPanel from './PointPanel';
 import { compareKeysOfGroups, groupsOfCards, onlyMainState, seriesKeyMatches, seriesKeyOf, type DetailBucket, type LegendGroup, type TableGroup } from './tableModel';
 import SplitScrollBar from './SplitScrollBar';
-import { AxisSyncToggle, PanelToolBtn } from './PanelTools';
+import { PanelToolBtn } from './PanelTools';
+import AxisSyncDock from './AxisSyncDock';
 import BrandLegendStrip from './BrandLegendStrip';
 import LegendTools from './LegendTools';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
+import ChartToolRow from './ChartToolRow';
 
 /** 面板头/无障碍文案：面板 = 主分析卡；卡未选主品（空对）时以对比产品组示之。
  *  空对组名分工：图表面板/图例保留「对比产品」（组名仍有内容），宽表组头用
@@ -267,11 +269,17 @@ export default function PriceTrend(props: {
   };
   const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set()); // 图例取消选中的系列（折线隐藏）
   const [drill, setDrill] = useState<DrillInfo | null>(null);
-  const [promoBandsOn, setPromoBandsOn] = useState(false); // 大促档期（第七十七轮起默认关）
+  // 大促档期（第七十七轮起默认关）。2026-12-02 起会话态：品牌分列视图的 ⋮ 菜单也有这一项、
+  // 读同一个键——两种显示模式的工具行是同一套功能（Eason），切显示模式时开着的设置跟着走
+  const [promoBandsOn, setPromoBandsOn] = usePageViewState<boolean>('dashboard.promoBandsOn', () => false);
   const [offersOn, setOffersOn] = useState(false); // offer 权益显隐：关 = 不画徽章、浮窗不出权益行（第七十七轮起默认关）
   // 价格变化提醒（最高/最低价标注已删，本轮 Eason）：null=关；阈值=小数
-  //（0.05=5%），滑杆 0~15% 连贯可调（0.5 步进）；启用时 ⋯ 按钮带蓝点提示
-  const [changeThreshold, setChangeThreshold] = useState<number | null>(null);
+  //（0.05=5%），滑杆 0~15% 连贯可调（0.5 步进）；启用时 ⋯ 按钮带蓝点提示。
+  // 2026-12-02 起会话态（品牌分列视图共用同一份）；usePageViewState 的 null 默认值只放行
+  // 对象，阈值包在 { at } 里存
+  const [changeMarkState, setChangeMarkState] = usePageViewState<{ at: number | null }>('dashboard.changeThreshold', () => ({ at: null }));
+  const changeThreshold = changeMarkState.at;
+  const setChangeThreshold = (v: number | null): void => setChangeMarkState({ at: v });
   // 多平台对比由筛选栏下方的呈现切换驱动（chartContent，会话保留）。
   // 进入该视图时默认落在已选产品里的主品上（compareInit）。
   const { priceSubview, setPriceSubview } = useChartContent();
@@ -1290,7 +1298,6 @@ export default function PriceTrend(props: {
     if (splitActive && activePanel) {
       // 分图：只改当前面板自己的限位（第六轮待办②）
       const key = activePanel.key;
-      const cur = panelLimitOf(key);
       let next: number | null = null;
       if (v != null && Number.isFinite(v)) {
         const scale = panelScalePlans[key]?.scale;
@@ -1302,7 +1309,13 @@ export default function PriceTrend(props: {
           else next = Math.min(Math.max(next, 0), Math.max(0, scale.max - step));
         }
       }
-      setPanelLimits((p) => ({ ...p, [key]: { min: kind === 'min' ? next : cur.min, max: kind === 'max' ? next : cur.max, sig: panelLimitSig } }));
+      // 对侧在 updater 里读上一份状态（2026-12-02 修复）：「自适应」= 同一次点击里先后交回
+      // 上限、下限，两次调用拿到的是同一份渲染闭包——用闭包里的旧值会把先清掉的一侧又写回去
+      setPanelLimits((p) => {
+        const e = p[key];
+        const live = e && e.sig === panelLimitSig ? e : null;
+        return { ...p, [key]: { min: kind === 'min' ? next : live?.min ?? null, max: kind === 'max' ? next : live?.max ?? null, sig: panelLimitSig } };
+      });
       return;
     }
     if (v == null || !Number.isFinite(v)) {
@@ -1452,6 +1465,11 @@ export default function PriceTrend(props: {
   // PANEL_HEAD_H 已随面板头删除退役（第一百四十六轮，与药丸信息重复）
   const PANEL_GRIP_H = 14;
   const SCROLL_PAD_TOP = 10;
+  // 分图卡片左右内边距、时间轨下方留白、滚动容器底部留白：轨道左下角停「轴同步」要贴到
+  // 时间轨同一行，纵向 = 容器底部留白 + 卡片时间轨下方留白 + 卡片边框，横向 = 卡片边框 + 内边距
+  const PANEL_PAD_X = 8;
+  const SPLIT_TRACK_MARGIN_BELOW = 6;
+  const SPLIT_TRACK_PAD_BOTTOM = 6;
 
   // 分离卡片横向轨道的滚动引用；溢出滑块由 SplitScrollBar 自行测量渲染。
   const splitScrollRef = useRef<HTMLDivElement | null>(null);
@@ -1459,6 +1477,15 @@ export default function PriceTrend(props: {
   // 绘图区只剩 110px；440 让 1440 仍排 3 张、900 排 1 张——窄视口少排而不是把图挤扁）
   const slotNavigation = useSlotNavigation(orderedPanels.length, splitScrollRef, { minSlideWidth: 440 });
   const splitColumns = Math.min(slotNavigation.capacity, Math.max(1, orderedPanels.length));
+  // 轨道左下角停的「轴同步」：轨道恰好停在「某张卡片贴左缘」时才有空白可站；滚动途中 / 手动滚到
+  // 两张卡片之间会压住时间轨 → 淡出，停稳后淡入（翻页钩子的范围文字也在这同一个滚动回调里跟着走）
+  const [splitFlush, setSplitFlush] = useState(true);
+  const onSlotScroll = slotNavigation.onScroll;
+  const onSplitTrackScroll = useCallback(() => {
+    onSlotScroll();
+    const track = splitScrollRef.current;
+    if (track) setSplitFlush(slotTrackFlush(track));
+  }, [onSlotScroll]);
 
   // ---- 下钻（§6.3）：seriesKey → 取数组，单组重查 ----
   const selByKey = useMemo(() => {
@@ -1551,15 +1578,25 @@ export default function PriceTrend(props: {
     else setPanelHoverIdxs((prev) => (prev[key] === v ? prev : { ...prev, [key]: v }));
   };
 
-  /** 「轴同步」开关：开 = 各面板查看同一段时间，拖任一面板的时间轴全部联动；关 = 各面板
-      时间范围独立调整（用于对齐不同上市节奏产品的可比区间）。2026-12-02 Eason「产品组和品牌的
-      位置不一样，需要归位」：与分列视图共用 AxisSyncToggle，都紧跟「显示」分段之后 */
-  const syncToggle = (
-    <AxisSyncToggle
+  /** 「轴同步」开关（开 = 各面板查看同一段时间，拖任一面板的时间轴全部联动；关 = 各面板时间范围
+      独立调整，用于对齐不同上市节奏产品的可比区间）。2026-12-02 Eason「轴同步还是放在轴旁边比较
+      合理」——不在工具行；分图没有共享轴列（每张面板自带 Y 轴，第六轮 E8②），停在横向轨道左下角 =
+      最左一张卡片自己的 Y 轴下方、时间轨同一行，与品牌分列共用停靠位组件 AxisSyncDock（按钮中线
+      对轨道线中线）。轨道没停在卡片贴左缘的位置时淡出（splitFlush），免得压住卡片的时间轨 */
+  const syncDock = (
+    <AxisSyncDock
       synced={synced}
       onClick={toggleSynced}
       titleOn="同步：各面板共用一段查看时间，拖任一时间轨全部联动"
       titleOff="独立：各面板分别调整查看时间"
+      style={{
+        position: 'absolute',
+        left: 1 + PANEL_PAD_X, // 卡片边框 + 卡片内边距 = 卡片内容左缘（自家 Y 轴刻度区左缘）
+        bottom: SPLIT_TRACK_PAD_BOTTOM + SPLIT_TRACK_MARGIN_BELOW + 1, // 容器底部留白 + 卡片时间轨下方留白 + 卡片边框
+        opacity: splitFlush ? 1 : 0,
+        pointerEvents: splitFlush ? 'auto' : 'none',
+        transition: `opacity ${motion.fast}ms`,
+      }}
     />
   );
 
@@ -1568,128 +1605,116 @@ export default function PriceTrend(props: {
   // 「← 返回多产品对比」仍在 PlatformCompareView 顶部行尾原位可见。
   return (
     <div>
-      {/* 工具行（本轮拍板定版）：左簇 = 齿轮 + 隐藏对比产品（其后 = 分图/合并 +
-          月/季汇总），右侧 = 大促/权益/⋯。合并模式在其下保留一条药丸行（药丸居中）；
-          分离模式药丸带回归各面板内（见下），不再有共享药丸行。 */}
+      {/* 工具行：与品牌分列视图共用同一条工具行的同一套槽位（ChartToolRow，2026-12-02 Eason：
+          「现在不同显示模式下这一栏的功能完全不一样，位置也不一样；这是不合理的」）——
+          显示 → 设置（齿轮 + 阶梯｜平滑）‖ 右簇（靠右）：显示全部 → 翻页 → 图例 → ⋮
+          （翻页紧挨图例左边：「这个居右，放在图例左边」）。「轴同步」不在工具行 → 时间轨左侧（syncDock）；
+          合并图没有翻页；药丸带在各面板内（见下），不再有共享药丸行 */}
       {!compareTab && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            columnGap: space.md,
-            rowGap: 6,
-            minHeight: 32,
-            marginBottom: space.sm,
-            padding: '0 6px',
-          }}
-        >
-          {/* 分图切换放在主图左上角（Eason 2026-12-01 深夜 57④：与选品浮窗顶行同一个控件、同一份状态） */}
-          <DisplayBasisSwitch testId="chart-display-basis" />
-          {/* 「轴同步」紧跟「显示」分段（2026-12-02 Eason：产品组和品牌的位置要一样——分列视图同一位置） */}
-          {splitActive && syncToggle}
-          <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
-            <ChartToolbar
-              mode="cluster"
-              currency={state.currency}
-              sliderScale={sliderScale}
-              onSliderScale={setSliderScale}
-              showYTicks={showYTicks}
-              showTiers={showTiers}
-              onShowTiers={setShowTiers}
-              onShowYTicks={setShowYTicks}
-              tiersDefault={false} // 第196轮整改2：本页档位默认关，蓝点按偏离默认判断
-              yCompress={yCompress}
-              onYCompress={setYCompress}
-              lineShape={lineShape}
-              onLineShape={setLineShape}
-              priceTypesAfter={onlyMainCtl}
-              compactLeft // 2026-11-05 Eason：左簇（隐藏对比产品/Y 轴范围）收进设置齿轮
-              yLimit={activePanelLimit} // A1 收口：显示画面实际生效值（范围过期时呈现自动）；分图 = 当前面板的限位
-              onYLimit={commitYLimit}
-              yRangeScale={splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? null) : yFinal} // 分图逐面板 Y：编辑器作用于当前面板（第六轮待办②）
-              yLimitScopeLabel={splitActive && activePanel?.card.main ? modelNameOf(activePanel.card.main.modelId) : undefined}
-            />
-          </div>
-          {splitActive && <SlotNavButtons navigation={slotNavigation} />}
-          {/* 卡头的「对标 / 价格 / 手动」来源标签已删（Eason 2026-12-01 深夜第四轮：「这里的这个图标也不用显示了」） */}
-          <div style={{ marginLeft: 'auto', flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-            {/* 第六轮 E6：有隐藏面板时出「显示全部」一键恢复（右侧簇第一位；轴同步已归到「显示」之后） */}
-            {splitActive && hiddenPanels.length > 0 && (
-            <button
-              type="button"
-              data-testid="panels-show-all"
-              onClick={showAllPanels}
-              style={{
-                height: 24,
-                padding: '0 10px',
-                borderRadius: radius.control,
-                border: `1px solid ${color.hairline}`,
-                background: color.canvas,
-                color: color.body,
-                font: 'inherit',
-                fontSize: fontSize.caption,
-                fontWeight: 600,
-                lineHeight: '13px',
-                cursor: 'pointer',
-                flexShrink: 0,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              显示全部（{hiddenPanels.length} 张已隐藏）
-            </button>
-          )}
-            {/* 图例工具（2026-11-27 取消折线条数上限后的可读性手段）：搜索 / 隔离 /
-                主动隐藏；折线较多时入口旁给非阻断提示。图上系列（含被隐藏者）全量进清单 */}
-            {legendSeries.length > 0 && (
-              <LegendTools
-                series={legendSeries}
-                hiddenKeys={hiddenKeys}
-                onSetHidden={setHiddenKeys}
-                onHover={legendHover}
-              />
-            )}
-            <ChartToolbar
-              mode="actions"
-              currency={state.currency}
-              sliderScale={sliderScale}
-              onSliderScale={setSliderScale}
-              showYTicks={showYTicks}
-              showTiers={showTiers}
-              onShowTiers={setShowTiers}
-              onShowYTicks={setShowYTicks}
-              tiersDefault={false} // 第196轮整改2：本页档位默认关，蓝点按偏离默认判断
-              yCompress={yCompress}
-              onYCompress={setYCompress}
-              priceTypes={state.priceTypes}
-              onPriceTypeToggle={setPriceType}
-              tipMode={tipMode}
-              onTipMode={setTipMode}
-              labelMode={labelMode}
-              onLabelMode={setLabelMode}
-              pointPanelOpen={pointPanelOpen}
-              onPointPanelToggle={() => setPointPanelOpen((v) => !v)}
-              volumeOn={volumeOn} // 组框只剩「量」（2026-11-28：大促档期/促销权益收回 ⋯）
-              onVolumeOn={setVolumeOn}
-              marginOn={marginOn} // 2026-11-17 Eason：销毛率小卡开关
-              onMarginOn={setMarginOn}
-              volumeMode={volumeMode}
-              onVolumeMode={setVolumeMode}
-              promoBandsOn={promoBandsOn} // 2026-11-28：大促档期 / 促销权益 / 缺周沿用都在 ⋯ 菜单
-              onPromoBandsOn={setPromoBandsOn}
-              offersOn={offersOn}
-              onOffersOn={setOffersOn}
-              offersAvailable={state.granularity === 'week'} // 月 / 季粒度不画促销徽章：菜单项禁用（2026-11-29 审计修复 P2-25）
-              carryGapOn={carryGapOn}
-              onCarryGapOn={setCarryGapOn}
-              changeThreshold={changeThreshold}
-              onChangeThreshold={setChangeThreshold}
-              // 2026-11-12 Eason：多平台对比进稳定版（第196轮曾随全局平台化隐藏
-              // 入口，现恢复；PlatformCompareView 本就无通道门禁）
-              onOpenPlatformCompare={() => setPriceSubview('platforms')} // 2026-12-01 C1-2：多平台对比入口收进 ⋯「视图」组
-            />
-          </div>
-        </div>
+        <ChartToolRow
+          // 「显示」= 产品组｜品牌｜合并：与选品浮窗顶行同一个控件、同一份状态（Eason 2026-12-01 深夜 57④）
+          display={<DisplayBasisSwitch testId="chart-display-basis" />}
+          settings={
+                <ChartToolbar
+                  mode="cluster"
+                  currency={state.currency}
+                  sliderScale={sliderScale}
+                  onSliderScale={setSliderScale}
+                  showYTicks={showYTicks}
+                  showTiers={showTiers}
+                  onShowTiers={setShowTiers}
+                  onShowYTicks={setShowYTicks}
+                  tiersDefault={false} // 第196轮整改2：本页档位默认关，蓝点按偏离默认判断
+                  yCompress={yCompress}
+                  onYCompress={setYCompress}
+                  lineShape={lineShape}
+                  onLineShape={setLineShape}
+                  priceTypesAfter={onlyMainCtl}
+                  compactLeft // 2026-11-05 Eason：左簇（隐藏对比产品/Y 轴范围）收进设置齿轮
+                  yLimit={activePanelLimit} // A1 收口：显示画面实际生效值（范围过期时呈现自动）；分图 = 当前面板的限位
+                  onYLimit={commitYLimit}
+                  yRangeScale={splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? null) : yFinal} // 分图逐面板 Y：编辑器作用于当前面板（第六轮待办②）
+                  yLimitScopeLabel={splitActive && activePanel?.card.main ? modelNameOf(activePanel.card.main.modelId) : undefined}
+                />
+          }
+          pager={splitActive ? <SlotNavButtons navigation={slotNavigation} /> : undefined}
+          // 第六轮 E6：有隐藏面板时出「显示全部」一键恢复（右簇第一位）
+          showAll={splitActive && hiddenPanels.length > 0 ? (
+                <button
+                  type="button"
+                  data-testid="panels-show-all"
+                  onClick={showAllPanels}
+                  style={{
+                    height: 24,
+                    padding: '0 10px',
+                    borderRadius: radius.control,
+                    border: `1px solid ${color.hairline}`,
+                    background: color.canvas,
+                    color: color.body,
+                    font: 'inherit',
+                    fontSize: fontSize.caption,
+                    fontWeight: 600,
+                    lineHeight: '13px',
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  显示全部（{hiddenPanels.length} 张已隐藏）
+                </button>
+          ) : undefined}
+          // 图例工具（2026-11-27 取消折线条数上限后的可读性手段）：搜索 / 隔离 / 主动隐藏；
+          // 折线较多时入口旁给非阻断提示。图上系列（含被隐藏者）全量进清单
+          legend={legendSeries.length > 0 ? (
+                <LegendTools
+                  series={legendSeries}
+                  hiddenKeys={hiddenKeys}
+                  onSetHidden={setHiddenKeys}
+                  onHover={legendHover}
+                />
+          ) : undefined}
+          more={
+                <ChartToolbar
+                  mode="actions"
+                  currency={state.currency}
+                  sliderScale={sliderScale}
+                  onSliderScale={setSliderScale}
+                  showYTicks={showYTicks}
+                  showTiers={showTiers}
+                  onShowTiers={setShowTiers}
+                  onShowYTicks={setShowYTicks}
+                  tiersDefault={false} // 第196轮整改2：本页档位默认关，蓝点按偏离默认判断
+                  yCompress={yCompress}
+                  onYCompress={setYCompress}
+                  priceTypes={state.priceTypes}
+                  onPriceTypeToggle={setPriceType}
+                  tipMode={tipMode}
+                  onTipMode={setTipMode}
+                  labelMode={labelMode}
+                  onLabelMode={setLabelMode}
+                  pointPanelOpen={pointPanelOpen}
+                  onPointPanelToggle={() => setPointPanelOpen((v) => !v)}
+                  volumeOn={volumeOn} // 组框只剩「量」（2026-11-28：大促档期/促销权益收回 ⋯）
+                  onVolumeOn={setVolumeOn}
+                  marginOn={marginOn} // 2026-11-17 Eason：销毛率小卡开关
+                  onMarginOn={setMarginOn}
+                  volumeMode={volumeMode}
+                  onVolumeMode={setVolumeMode}
+                  promoBandsOn={promoBandsOn} // 2026-11-28：大促档期 / 促销权益 / 缺周沿用都在 ⋯ 菜单
+                  onPromoBandsOn={setPromoBandsOn}
+                  offersOn={offersOn}
+                  onOffersOn={setOffersOn}
+                  offersAvailable={state.granularity === 'week'} // 月 / 季粒度不画促销徽章：菜单项禁用（2026-11-29 审计修复 P2-25）
+                  carryGapOn={carryGapOn}
+                  onCarryGapOn={setCarryGapOn}
+                  changeThreshold={changeThreshold}
+                  onChangeThreshold={setChangeThreshold}
+                  // 2026-11-12 Eason：多平台对比进稳定版（第196轮曾随全局平台化隐藏
+                  // 入口，现恢复；PlatformCompareView 本就无通道门禁）
+                  onOpenPlatformCompare={() => setPriceSubview('platforms')} // 2026-12-01 C1-2：多平台对比入口收进 ⋯「视图」组
+                />
+          }
+        />
       )}
       {/* 合并模式没有顶排药丸带（2026-11-07 Eason 采纳 A）：品牌信息由名称带（悬停展开）
           与悬停明细卡（产品名前品牌）承接；分离模式的药丸在各面板头内 */}
@@ -1787,226 +1812,234 @@ export default function PriceTrend(props: {
             }}
           >
             <div style={{ flex: '1 1 0', minWidth: 0 }}>
-              <div
-                ref={slotNavigation.setTrackRef}
-                className="price-trend-split-scroll"
-                role="region"
-                aria-label="分离走势面板，可横向滚动"
-                tabIndex={0}
-                onScroll={slotNavigation.onScroll}
-                style={{
-                  overflowX: 'auto',
-                  overflowY: 'hidden',
-                  scrollbarGutter: 'stable',
-                  // 顶部垫高容纳拖移把手凸出上边线的上半；原生滚动条已隐藏，
-                  // 溢出提示由下方常驻滑动块（SplitScrollBar）承担
-                  padding: `${SCROLL_PAD_TOP}px 0 6px`,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'stretch', gap: space.md, width: '100%', minWidth: 0 }}>
-                  {visOrderedPanels.map((p, pi) => {
-                  const isDragging = draggingPanel === p.key;
-                  const isDropTarget = dropTarget === p.key && !isDragging;
-                  // 本面板生效窗口（同步 = 共享窗口；独立 = 面板自己的窗口）
-                  const pw = effWins[p.key] ?? ([win.s, win.e] as [number, number]);
-                  const diffBaseOfPanel = panelExtra[p.key]?.diffBaseKey ?? null;
-                  // 第六轮 E8②：本面板自己的 Y 轴模型（量层开启 = 压缩后模型）
-                  const plan = panelScalePlans[p.key] ?? null;
-                  const scale = plan?.scale;
-                  const panelTickTexts = scale ? axisTickTextsOf(scale) : [];
-                  const panelGridLeft = estGridLeft(state.currency, showYTicks, showTiers, panelTickTexts, nameZoneW);
-                  const panelHidden = hiddenPanels.includes(p.key);
-                  const lastGuard = visOrderedPanels.length <= 1;
-                  return (
-                    <div
-                      key={p.key}
-                      onMouseEnter={() => setActivePanelKey(p.key)}
-                      onDragOver={(e) => {
-                        if (!draggingPanel || draggingPanel === p.key) return;
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = 'move';
-                        setDropTarget(p.key);
-                      }}
-                      onDragLeave={() => setDropTarget((t) => (t === p.key ? null : t))}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        if (draggingPanel) movePanelTo(draggingPanel, p.key);
-                        setDraggingPanel(null);
-                        setDropTarget(null);
-                      }}
-                      style={{
-                        flex: `0 0 calc((100% - ${(splitColumns - 1) * Number(space.md)}px) / ${splitColumns})`,
-                        minWidth: 0,
-                        position: 'relative',
-                        border: `1px solid ${isDropTarget ? color.link : color.hairline}`,
-                        boxShadow: isDropTarget ? 'inset 0 0 0 2px rgba(0, 112, 243, 0.35)' : undefined,
-                        borderRadius: radius.card,
-                        padding: `${PANEL_GRIP_H}px 8px 0`, // 顶部预留把手行（第七十九轮）
-                        background: color.canvas,
-                        boxSizing: 'border-box',
-                        opacity: isDragging ? 0.45 : undefined,
-                      }}
-                    >
-                      {/* 拖移把手（第七十九轮）：骑在上边线居中处，拖到目标卡片上松手即换位 */}
-                      <span
-                        draggable
-                        onDragStart={(e) => {
-                          setDraggingPanel(p.key);
-                          e.dataTransfer.effectAllowed = 'move';
-                          e.dataTransfer.setData('text/plain', p.key);
+              {/* 滚动容器就是卡片的父级（卡片是它的直接子元素）：翻页钩子 useSlotNavigation 按「滚动
+                  容器的直接子元素 = 一张张卡片」定位目标卡片——卡片外不能再包一层（此前包了一层，
+                  分图翻页只改范围文字、轨道不滚）。外层这枚 relative 盒给轨道左下角的「轴同步」定位 */}
+              <div style={{ position: 'relative' }}>
+                <div
+                  ref={slotNavigation.setTrackRef}
+                  className="price-trend-split-scroll"
+                  role="region"
+                  aria-label="分离走势面板，可横向滚动"
+                  tabIndex={0}
+                  onScroll={onSplitTrackScroll}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'stretch',
+                    gap: space.md,
+                    overflowX: 'auto',
+                    overflowY: 'hidden',
+                    scrollbarGutter: 'stable',
+                    // 顶部垫高容纳拖移把手凸出上边线的上半；原生滚动条已隐藏，
+                    // 溢出提示由下方常驻滑动块（SplitScrollBar）承担
+                    padding: `${SCROLL_PAD_TOP}px 0 ${SPLIT_TRACK_PAD_BOTTOM}px`,
+                  }}
+                >
+                    {visOrderedPanels.map((p, pi) => {
+                    const isDragging = draggingPanel === p.key;
+                    const isDropTarget = dropTarget === p.key && !isDragging;
+                    // 本面板生效窗口（同步 = 共享窗口；独立 = 面板自己的窗口）
+                    const pw = effWins[p.key] ?? ([win.s, win.e] as [number, number]);
+                    const diffBaseOfPanel = panelExtra[p.key]?.diffBaseKey ?? null;
+                    // 第六轮 E8②：本面板自己的 Y 轴模型（量层开启 = 压缩后模型）
+                    const plan = panelScalePlans[p.key] ?? null;
+                    const scale = plan?.scale;
+                    const panelTickTexts = scale ? axisTickTextsOf(scale) : [];
+                    const panelGridLeft = estGridLeft(state.currency, showYTicks, showTiers, panelTickTexts, nameZoneW);
+                    const panelHidden = hiddenPanels.includes(p.key);
+                    const lastGuard = visOrderedPanels.length <= 1;
+                    return (
+                      <div
+                        key={p.key}
+                        onMouseEnter={() => setActivePanelKey(p.key)}
+                        onDragOver={(e) => {
+                          if (!draggingPanel || draggingPanel === p.key) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          setDropTarget(p.key);
                         }}
-                        onDragEnd={() => {
+                        onDragLeave={() => setDropTarget((t) => (t === p.key ? null : t))}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (draggingPanel) movePanelTo(draggingPanel, p.key);
                           setDraggingPanel(null);
                           setDropTarget(null);
                         }}
-                        role="button"
-                        aria-label={`拖动调整 ${panelLabelOf(p.card)} 面板位置`}
-                        title="拖动调整面板顺序"
                         style={{
-                          position: 'absolute',
-                          top: 0,
-                          left: '50%',
-                          transform: 'translate(-50%, -50%)',
-                          zIndex: 10,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          padding: '0 9px',
-                          height: 18,
+                          flex: `0 0 calc((100% - ${(splitColumns - 1) * Number(space.md)}px) / ${splitColumns})`,
+                          minWidth: 0,
+                          position: 'relative',
+                          border: `1px solid ${isDropTarget ? color.link : color.hairline}`,
+                          boxShadow: isDropTarget ? 'inset 0 0 0 2px rgba(0, 112, 243, 0.35)' : undefined,
+                          borderRadius: radius.card,
+                          padding: `${PANEL_GRIP_H}px ${PANEL_PAD_X}px 0`, // 顶部预留把手行（第七十九轮）
                           background: color.canvas,
-                          border: `1px solid ${draggingPanel === p.key ? color.link : color.hairline}`,
-                          borderRadius: radius.pill,
-                          boxShadow: '0 1px 2px rgba(0, 0, 0, 0.06)',
-                          cursor: 'grab',
-                          color: color.mute,
-                          lineHeight: '16px',
+                          boxSizing: 'border-box',
+                          opacity: isDragging ? 0.45 : undefined,
                         }}
                       >
-                        <HolderOutlined style={{ fontSize: 10 }} />
-                      </span>
-                      {/* C2（2026-12-01）：组标题处标明竞品来源（对标 / 自动 / 手动），切换方式在选品器里 */}
-                      <span style={{ position: 'absolute', top: 0, left: 10, transform: 'translateY(-50%)', zIndex: 10, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 4px', background: color.canvas, fontSize: 11, color: color.body, maxWidth: '40%' }}>
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{panelLabelOf(p.card)}</span>
-                      </span>
-                      {/* 组/角色图例带（本轮拍板回归面板内，Eason：药丸在面板框里，
-                          不在共享行加小框）。2026-11-07（Eason 采纳 A）：分离面板头不再出
-                          药丸带（拖柄保留，行高收窄为 10px），品牌由名称带 / 悬停卡承接——
-                          图例条以空组挂载。2026-11-27 演进版退场：原迭代通道在面板头出
-                          药丸 + 每线渠道 chip / 店铺同步的分支随之删除 */}
-                      <div style={{ height: panelHeadRowH, padding: '0 4px 2px', display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
-                        {/* 第六轮 E6：面板一键显隐（眼睛，贴卡片左缘、内容上方；至少保留
-                            一张可见——最后一张不可隐藏）+ 常显「‹ ›」换位按钮（拖移把手保留） */}
-                        <PanelToolBtn
-                          testid={`panel-hide-${p.key}`}
-                          label={panelHidden ? '显示该面板' : '隐藏该面板'}
-                          onClick={() => togglePanelHidden(p.key)}
-                          disabled={lastGuard}
-                          active={false}
+                        {/* 拖移把手（第七十九轮）：骑在上边线居中处，拖到目标卡片上松手即换位 */}
+                        <span
+                          draggable
+                          onDragStart={(e) => {
+                            setDraggingPanel(p.key);
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', p.key);
+                          }}
+                          onDragEnd={() => {
+                            setDraggingPanel(null);
+                            setDropTarget(null);
+                          }}
+                          role="button"
+                          aria-label={`拖动调整 ${panelLabelOf(p.card)} 面板位置`}
+                          title="拖动调整面板顺序"
+                          style={{
+                            position: 'absolute',
+                            top: 0,
+                            left: '50%',
+                            transform: 'translate(-50%, -50%)',
+                            zIndex: 10,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            padding: '0 9px',
+                            height: 18,
+                            background: color.canvas,
+                            border: `1px solid ${draggingPanel === p.key ? color.link : color.hairline}`,
+                            borderRadius: radius.pill,
+                            boxShadow: '0 1px 2px rgba(0, 0, 0, 0.06)',
+                            cursor: 'grab',
+                            color: color.mute,
+                            lineHeight: '16px',
+                          }}
                         >
-                          <EyeOutlined style={{ fontSize: 11 }} />
-                        </PanelToolBtn>
-                        <PanelToolBtn
-                          testid={`panel-move-prev-${p.key}`}
-                          label="向前换位"
-                          onClick={() => movePanelDir(p.key, -1)}
-                          disabled={pi === 0}
-                        >
-                          <LeftOutlined style={{ fontSize: 9 }} />
-                        </PanelToolBtn>
-                        <PanelToolBtn
-                          testid={`panel-move-next-${p.key}`}
-                          label="向后换位"
-                          onClick={() => movePanelDir(p.key, 1)}
-                          disabled={pi === visOrderedPanels.length - 1}
-                        >
-                          <RightOutlined style={{ fontSize: 9 }} />
-                        </PanelToolBtn>
-                        <BrandLegendStrip
-                          groups={[]}
+                          <HolderOutlined style={{ fontSize: 10 }} />
+                        </span>
+                        {/* C2（2026-12-01）：组标题处标明竞品来源（对标 / 自动 / 手动），切换方式在选品器里 */}
+                        <span style={{ position: 'absolute', top: 0, left: 10, transform: 'translateY(-50%)', zIndex: 10, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 4px', background: color.canvas, fontSize: 11, color: color.body, maxWidth: '40%' }}>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{panelLabelOf(p.card)}</span>
+                        </span>
+                        {/* 组/角色图例带（本轮拍板回归面板内，Eason：药丸在面板框里，
+                            不在共享行加小框）。2026-11-07（Eason 采纳 A）：分离面板头不再出
+                            药丸带（拖柄保留，行高收窄为 10px），品牌由名称带 / 悬停卡承接——
+                            图例条以空组挂载。2026-11-27 演进版退场：原迭代通道在面板头出
+                            药丸 + 每线渠道 chip / 店铺同步的分支随之删除 */}
+                        <div style={{ height: panelHeadRowH, padding: '0 4px 2px', display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+                          {/* 第六轮 E6：面板一键显隐（眼睛，贴卡片左缘、内容上方；至少保留
+                              一张可见——最后一张不可隐藏）+ 常显「‹ ›」换位按钮（拖移把手保留） */}
+                          <PanelToolBtn
+                            testid={`panel-hide-${p.key}`}
+                            label={panelHidden ? '显示该面板' : '隐藏该面板'}
+                            onClick={() => togglePanelHidden(p.key)}
+                            disabled={lastGuard}
+                            active={false}
+                          >
+                            <EyeOutlined style={{ fontSize: 11 }} />
+                          </PanelToolBtn>
+                          <PanelToolBtn
+                            testid={`panel-move-prev-${p.key}`}
+                            label="向前换位"
+                            onClick={() => movePanelDir(p.key, -1)}
+                            disabled={pi === 0}
+                          >
+                            <LeftOutlined style={{ fontSize: 9 }} />
+                          </PanelToolBtn>
+                          <PanelToolBtn
+                            testid={`panel-move-next-${p.key}`}
+                            label="向后换位"
+                            onClick={() => movePanelDir(p.key, 1)}
+                            disabled={pi === visOrderedPanels.length - 1}
+                          >
+                            <RightOutlined style={{ fontSize: 9 }} />
+                          </PanelToolBtn>
+                          <BrandLegendStrip
+                            groups={[]}
+                            hiddenKeys={hiddenKeys}
+                            onToggleHidden={toggleLegend}
+                            onHover={(key) => setPanelLegendHover(key == null ? null : { panel: p.key, key })}
+                          />
+                        </div>
+                        <Chart
+                          series={brushInWindow(brushRange, pw[0], pw[1])
+                            ? p.vis.filter((v) => (diffBaseOfPanel ? seriesKeyMatches(v.key, diffBaseOfPanel) : false) || v.key === (panelLegendHover?.panel === p.key ? panelLegendHover.key : null))
+                            : p.vis}
                           hiddenKeys={hiddenKeys}
+                          nameSeries={p.all}
                           onToggleHidden={toggleLegend}
-                          onHover={(key) => setPanelLegendHover(key == null ? null : { panel: p.key, key })}
-                        />
-                      </div>
-                      <Chart
-                        series={brushInWindow(brushRange, pw[0], pw[1])
-                          ? p.vis.filter((v) => (diffBaseOfPanel ? seriesKeyMatches(v.key, diffBaseOfPanel) : false) || v.key === (panelLegendHover?.panel === p.key ? panelLegendHover.key : null))
-                          : p.vis}
-                        hiddenKeys={hiddenKeys}
-                        nameSeries={p.all}
-                        onToggleHidden={toggleLegend}
-                        hidePillBrand // 第六轮 E7：产品组分图侧边药丸也不显示品牌词（与合并图 / 分列一致）
-                        brush={brushInWindow(brushRange, pw[0], pw[1])}
-                        onBrushChange={(r) => setBrushRange(r ? [r[0] + pw[0], r[1] + pw[0]] : null)}
-                        rangeMode={rangeMode}
-                        onRangeMode={setRangeMode}
-                        rulerKey={panelExtra[p.key]?.diffBaseKey ?? null}
-                        granularity={state.granularity}
-                        currency={state.currency}
-                        priceTypes={state.priceTypes}
-                        tipMode={tipMode}
-                        gridLeft={panelGridLeft // 第六轮 E8②：面板自带 Y 轴（刻度/档位带在面板内），左缘 = 自家轴列 + 名称带
-                        }
-                        gridTop={panelGridTop}
-                        chrome={false} // 面板不渲染设置行（第五十四轮追补）：统管权在上方常驻行
-                        axisTickTexts={panelTickTexts} // 第六轮 E8②：面板自带轴列宽随自家刻度文案自适应
-                        showYTicks={showYTicks}
-                        showTiers={showTiers}
-                        enableDrill={state.granularity !== 'week'}
-                        enableOffer={state.granularity === 'week' && offersOn}
-                        onDrill={makePanelDrill(p)}
-                        windowKey={`${pw[0]}:${pw[1]}:${p.key}`}
-                        yScale={scale ?? undefined}
-                        nameZoneWidth={nameZoneW} // 第196轮整改3（复检定版）：名称带恢复（刻度右→绘图区左、线位对齐）
-                        paneLabels // 2026-11-06：图层标注
-                        paneLabelLayout="head" // 2026-11-07 稳定版三轮：标题独占行（2026-11-27 起唯一口径）
-                        tipDiffBaseKey={panelExtra[p.key]?.diffBaseKey ?? null} // 第196轮整改1：价差列基准 = 本卡主品
-                        margins={panelExtra[p.key]?.margins ?? undefined} // 第196轮整改4：销毛迷你卡（我司主品）
-                        marginMiniOn={marginOn} // 2026-11-17：销毛率小卡开关（与合并图同开关）
-                        volumeOn={volumeOn} // 第196轮整改5：量层（面板各自主品销量）
-                        volumeMode={volumeMode}
-                        volumeColor={panelExtra[p.key]?.volumeColor}
-                        volumes={panelExtra[p.key]?.volumes ?? undefined}
-                        volumeHeight={plan?.volH ?? 0}
-                        volumeOwner={panelExtra[p.key]?.volumeOwner ?? null} // 复检五件套：面板各自主品
-                        legendHoverKey={panelLegendHover?.panel === p.key ? panelLegendHover.key : null}
-                        lineShape={lineShape}
-                        carrySingleGap={carryGapOn} // 缺周沿用（2026-11-28）：分离面板与合并图同开关
-                        labelMode={labelMode} // 第一百一十四轮：价格显示 详细/精简
-                        promoBandsOn={promoBandsOn}
-                        promoBands={panelPromoBands[p.key] ?? []}
-                        focusBand={panelFocusBands[p.key] ?? null} // 预警触发周（第一百九十轮）：覆盖该周的面板画焦点带
-                        changeThreshold={changeThreshold}
-                        showXLabels // 第一百五十二轮追补：分离面板同恢复图内时间轴（与合并主图
-                        // 同口径——周 YYYYWxx、axisTickPlan 抽稀；下方 SplitTimeTrack 保留
-                        // 拖柄调整与首尾/跨年标注）
-                        crosshairIdx={synced ? splitHoverIdx : panelHoverIdxs[p.key] ?? null}
-                        tipOnOwnHoverOnly // 第六轮：浮卡只跟鼠标所在面板，联动面板只留竖线
-                        onCrosshairMove={onPanelHoverOf(p.key)}
-                        // 第六轮 E8②：分图逐面板 Y 轴，跨面板横向虚线（同一像素 = 不同价格）失去意义，撤除
-                        fixMode={fixMode}
-                        onFixPointClick={onFixPointClick}
-                        onExitFixMode={exitFixMode}
-                        emptyHint={p.failed ? LOAD_ERROR_HINT : '该配置在所选时间范围内无数据'}
-                      />
-                      {/* 本图时间轴：每张分离面板底部各自一条（同步 = 拖任一条全面板
-                          联动；独立 = 只调本图）。左右缘对齐绘图区 = 卡片内边距 + 图内
-                          名称带 / 右留白；拖动中冻结共享 Y 轴（onAdjusting） */}
-                      <div style={{ margin: `0 ${8 + GRID.right}px 6px ${8 + nameZoneW}px` }}>
-                        <SplitTimeTrack
-                          ids={bucketIds}
-                          lo={filterBounds[0]}
-                          hi={filterBounds[1]}
-                          s={synced ? win.s : pw[0]}
-                          e={synced ? win.e : pw[1]}
+                          hidePillBrand // 第六轮 E7：产品组分图侧边药丸也不显示品牌词（与合并图 / 分列一致）
+                          brush={brushInWindow(brushRange, pw[0], pw[1])}
+                          onBrushChange={(r) => setBrushRange(r ? [r[0] + pw[0], r[1] + pw[0]] : null)}
+                          rangeMode={rangeMode}
+                          onRangeMode={setRangeMode}
+                          rulerKey={panelExtra[p.key]?.diffBaseKey ?? null}
                           granularity={state.granularity}
-                          onChange={synced ? onWindowChange : onPanelWindowChange(p.key)}
-                          onAdjusting={setAdjusting}
+                          currency={state.currency}
+                          priceTypes={state.priceTypes}
+                          tipMode={tipMode}
+                          gridLeft={panelGridLeft // 第六轮 E8②：面板自带 Y 轴（刻度/档位带在面板内），左缘 = 自家轴列 + 名称带
+                          }
+                          gridTop={panelGridTop}
+                          chrome={false} // 面板不渲染设置行（第五十四轮追补）：统管权在上方常驻行
+                          axisTickTexts={panelTickTexts} // 第六轮 E8②：面板自带轴列宽随自家刻度文案自适应
+                          showYTicks={showYTicks}
+                          showTiers={showTiers}
+                          enableDrill={state.granularity !== 'week'}
+                          enableOffer={state.granularity === 'week' && offersOn}
+                          onDrill={makePanelDrill(p)}
+                          windowKey={`${pw[0]}:${pw[1]}:${p.key}`}
+                          yScale={scale ?? undefined}
+                          nameZoneWidth={nameZoneW} // 第196轮整改3（复检定版）：名称带恢复（刻度右→绘图区左、线位对齐）
+                          paneLabels // 2026-11-06：图层标注
+                          paneLabelLayout="head" // 2026-11-07 稳定版三轮：标题独占行（2026-11-27 起唯一口径）
+                          tipDiffBaseKey={panelExtra[p.key]?.diffBaseKey ?? null} // 第196轮整改1：价差列基准 = 本卡主品
+                          margins={panelExtra[p.key]?.margins ?? undefined} // 第196轮整改4：销毛迷你卡（我司主品）
+                          marginMiniOn={marginOn} // 2026-11-17：销毛率小卡开关（与合并图同开关）
+                          volumeOn={volumeOn} // 第196轮整改5：量层（面板各自主品销量）
+                          volumeMode={volumeMode}
+                          volumeColor={panelExtra[p.key]?.volumeColor}
+                          volumes={panelExtra[p.key]?.volumes ?? undefined}
+                          volumeHeight={plan?.volH ?? 0}
+                          volumeOwner={panelExtra[p.key]?.volumeOwner ?? null} // 复检五件套：面板各自主品
+                          legendHoverKey={panelLegendHover?.panel === p.key ? panelLegendHover.key : null}
+                          lineShape={lineShape}
+                          carrySingleGap={carryGapOn} // 缺周沿用（2026-11-28）：分离面板与合并图同开关
+                          labelMode={labelMode} // 第一百一十四轮：价格显示 详细/精简
+                          promoBandsOn={promoBandsOn}
+                          promoBands={panelPromoBands[p.key] ?? []}
+                          focusBand={panelFocusBands[p.key] ?? null} // 预警触发周（第一百九十轮）：覆盖该周的面板画焦点带
+                          changeThreshold={changeThreshold}
+                          showXLabels // 第一百五十二轮追补：分离面板同恢复图内时间轴（与合并主图
+                          // 同口径——周 YYYYWxx、axisTickPlan 抽稀；下方 SplitTimeTrack 保留
+                          // 拖柄调整与首尾/跨年标注）
+                          crosshairIdx={synced ? splitHoverIdx : panelHoverIdxs[p.key] ?? null}
+                          tipOnOwnHoverOnly // 第六轮：浮卡只跟鼠标所在面板，联动面板只留竖线
+                          onCrosshairMove={onPanelHoverOf(p.key)}
+                          // 第六轮 E8②：分图逐面板 Y 轴，跨面板横向虚线（同一像素 = 不同价格）失去意义，撤除
+                          fixMode={fixMode}
+                          onFixPointClick={onFixPointClick}
+                          onExitFixMode={exitFixMode}
+                          emptyHint={p.failed ? LOAD_ERROR_HINT : '该配置在所选时间范围内无数据'}
                         />
+                        {/* 本图时间轴：每张分离面板底部各自一条（同步 = 拖任一条全面板
+                            联动；独立 = 只调本图）。左右缘对齐绘图区 = 卡片内边距 + 图内
+                            名称带 / 右留白；拖动中冻结共享 Y 轴（onAdjusting） */}
+                        <div style={{ margin: `0 ${PANEL_PAD_X + GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px ${PANEL_PAD_X + nameZoneW}px` }}>
+                          <SplitTimeTrack
+                            ids={bucketIds}
+                            lo={filterBounds[0]}
+                            hi={filterBounds[1]}
+                            s={synced ? win.s : pw[0]}
+                            e={synced ? win.e : pw[1]}
+                            granularity={state.granularity}
+                            onChange={synced ? onWindowChange : onPanelWindowChange(p.key)}
+                            onAdjusting={setAdjusting}
+                          />
+                        </div>
                       </div>
-                    </div>
-                  );
-                  })}
+                    );
+                    })}
                 </div>
+                {/* 「轴同步」停在轨道左下角（最左一张卡片自己的 Y 轴下方、时间轨同一行）；滚动途中淡出 */}
+                {visOrderedPanels.length > 0 && syncDock}
               </div>
               {/* 常驻横向滑动块（第七十九轮）：轨道溢出时出现，拖拽/点按均可移动查看 */}
               <SplitScrollBar trackRef={splitScrollRef} />

@@ -5,7 +5,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import PlacementPanel, { placementAriaOf } from '../PlacementPanel';
+import PlacementPanel, { placementAriaOf, placementMissingTitle } from '../PlacementPanel';
 import type { PlacementItem, PlacementPanelModel } from '../columnsModel';
 
 afterEach(cleanup);
@@ -28,7 +28,7 @@ const panel: PlacementPanelModel = {
   ],
 };
 
-function renderPanel(onToggle = vi.fn()) {
+function renderPanel(onToggle = vi.fn(), over: { lastPricedOn?: boolean } = {}) {
   render(
     <PlacementPanel
       label="BrandX"
@@ -40,6 +40,7 @@ function renderPanel(onToggle = vi.fn()) {
       currency="usd"
       hiddenKeys={new Set()}
       onToggleHidden={onToggle}
+      {...over}
     />,
   );
   return onToggle;
@@ -76,6 +77,21 @@ describe('PlacementPanel', () => {
     expect(miss.textContent).toContain('$1,100');
     expect(miss.querySelector('.tnum')?.textContent).toBe('2026W46');
     expect(miss.querySelector('.mono')).toBeNull();
+  });
+
+  it('缺采清单标题随「按最近有价显示」切换（2026-12-02 Eason）：关 =「该时点无价」；开 =「所有时点无数据」，aria 同源', () => {
+    renderPanel();
+    expect(screen.getByTestId('placement-missing-title').textContent).toBe('该时点无价');
+    cleanup();
+    renderPanel(vi.fn(), { lastPricedOn: true });
+    expect(screen.getByTestId('placement-missing-title').textContent).toBe('所有时点无数据');
+    expect(screen.getByTestId('placement-missing').textContent).not.toContain('该时点无价');
+    expect(placementMissingTitle()).toBe('该时点无价');
+    expect(placementMissingTitle(false)).toBe('该时点无价');
+    expect(placementMissingTitle(true)).toBe('所有时点无数据');
+    // 不传开关 = 关（既有调用方的 aria 文案不变）
+    expect(placementAriaOf('BrandX', '2026W48', panel)).toContain('Gamma 8+256GB 该时点无价');
+    expect(placementAriaOf('BrandX', '2026W48', panel, undefined, placementMissingTitle(true))).toContain('Gamma 8+256GB 所有时点无数据');
   });
 
   it('点击框 = 隐藏该产品（与趋势图药丸同一行为）；悬停出悬停卡', () => {

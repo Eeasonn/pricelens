@@ -8,7 +8,7 @@
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 
 import * as ChartModule from '../Chart';
@@ -189,6 +189,8 @@ const harness = vi.hoisted(() => ({
   mains: [] as unknown[] as MainProduct[],
   chartProps: [] as Record<string, unknown>[],
   noop: vi.fn(),
+  /** 覆盖 useFilters 的 state 字段（如 columns.layout = 摆位）；每个用例前清空 */
+  stateOver: {} as Record<string, unknown>,
 }));
 
 vi.mock('../../../dataModel/aggregate', async (importOriginal) => {
@@ -213,7 +215,7 @@ vi.mock('../../../state/FiltersContext', async (importOriginal) => {
   const actions = new Proxy({}, { get: () => harness.noop });
   return {
     ...actual,
-    useFilters: () => ({ state: { ...actual.defaultFilters, mains: harness.mains as MainProduct[] }, actions }),
+    useFilters: () => ({ state: { ...actual.defaultFilters, ...harness.stateOver, mains: harness.mains as MainProduct[] }, actions }),
   };
 });
 
@@ -292,10 +294,16 @@ describe('第六轮 E6：分离面板显隐 / 换位', () => {
 
 // ---------- E6 + E2：分列视图（ColumnsView 接线） ----------
 
-vi.mock('../../../components/ProductPicker/useSlotNavigation', () => ({
-  useSlotNavigation: () => ({
-    trackRef: { current: null },
-    setTrackRef: vi.fn(),
+// 只替换翻页钩子（jsdom 没有布局）；slotTrackFlush「轨道是否停在卡片贴左缘」用真的——
+// 分图「轴同步」停靠位的显隐靠它，下面按 scrollLeft 逐档断言
+vi.mock('../../../components/ProductPicker/useSlotNavigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../components/ProductPicker/useSlotNavigation')>()),
+  useSlotNavigation: (_count: number, externalRef?: { current: HTMLDivElement | null }) => ({
+    trackRef: externalRef ?? { current: null },
+    // 真钩子的 setTrackRef 会把轨道节点写回调用方的引用；分图的滚动回调靠这个引用判断「是否停在卡片贴左缘」
+    setTrackRef: (node: HTMLDivElement | null): void => {
+      if (externalRef) externalRef.current = node;
+    },
     offset: 0,
     capacity: 3,
     canPrevious: false,
@@ -354,5 +362,161 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
     expect(orderOf()).toEqual(['column-move-prev-brand|HUAWEI', 'column-move-prev-brand|APPLE']);
     fireEvent.click(screen.getByTestId('column-move-prev-brand|APPLE'));
     await waitFor(() => expect(orderOf()).toEqual(['column-move-prev-brand|APPLE', 'column-move-prev-brand|HUAWEI']));
+  });
+});
+
+// ---------- 2026-12-02 工具行归一（Eason：不同显示模式下这一栏的功能、位置要一致） ----------
+
+describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同一套槽位', () => {
+  const groups: ColumnGroup[] = [
+    { key: 'brand|HUAWEI', label: 'Huawei', brand: 'HUAWEI', sels: [{ modelId: 'm-huawei-a', romram: '12GB+256GB', skuIds: [], platform: null }] },
+    { key: 'brand|APPLE', label: 'Apple', brand: 'APPLE', sels: [{ modelId: 'm-apple-b', romram: '12GB+256GB', skuIds: [], platform: null }] },
+  ];
+  /** jsdom 没有布局：「同一套位置」按工具行内的 DOM 先后断言 */
+  const lastChart = (): Record<string, unknown> => [...harness.chartProps].reverse().find((p) => p.yScale) ?? {};
+  const menuGroups = (): (string | null)[] =>
+    screen.getAllByRole('group').map((g) => g.getAttribute('aria-label')).filter((n) => n === '图层' || n === '标注' || n === '视图');
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    harness.chartProps = [];
+    harness.stateOver = {};
+    harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B')];
+  });
+
+  it('两种模式槽位同序：显示 →（品牌：展示）→ 齿轮 + 阶梯平滑 ‖ 右簇（靠右）显示全部 → 翻页 → 图例 → ⋮；「轴同步」不在工具行，停在时间轨一侧', async () => {
+    // 每次调用时取当前工具行（两个视图先后各渲染一次）
+    const before = (a: Element, b: Element): void => {
+      const all = Array.from(screen.getByTestId('chart-tool-row').querySelectorAll('*'));
+      expect(all.indexOf(a)).toBeGreaterThanOrEqual(0);
+      expect(all.indexOf(b)).toBeGreaterThanOrEqual(0);
+      expect(all.indexOf(a)).toBeLessThan(all.indexOf(b));
+    };
+    /** 右簇里一项叫什么：自己的 testid → 内部第一个 testid → 自己 / 内部的 aria-label */
+    const tag = (el: Element): string | null =>
+      el.getAttribute('data-testid') ?? el.querySelector('[data-testid]')?.getAttribute('data-testid') ?? el.getAttribute('aria-label') ?? el.querySelector('[aria-label]')?.getAttribute('aria-label') ?? null;
+    const rightTags = (): (string | null)[] => Array.from(screen.getByTestId('chart-tool-right').children).map(tag);
+
+    // 产品组（分图）
+    const pg = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    await waitFor(() => expect(screen.getByTestId('chart-tool-row')).toBeTruthy());
+    const pgRow = within(screen.getByTestId('chart-tool-row'));
+    before(screen.getByTestId('chart-display-basis'), screen.getByRole('button', { name: '图表显示设置' }));
+    before(screen.getByRole('button', { name: '图表显示设置' }), pgRow.getByText('平滑', { exact: true }));
+    expect(pgRow.queryByText('趋势', { exact: true })).toBeNull(); // 「展示」是品牌形态自己的控件
+    // 右簇（靠右）：翻页 → 图例 → ⋮（没有「显示全部」时翻页是右簇第一项；2026-12-02 Eason「这个居右，放在图例左边」）
+    expect(rightTags()).toEqual(['slot-previous', 'legend-tools', '更多显示选项']);
+    // 「轴同步」不在工具行（2026-12-02 Eason「轴同步还是放在轴旁边比较合理」）：分图没有共享轴列 →
+    // 停在横向轨道左下角的停靠位里 = 最左一张卡片自己的 Y 轴下方、时间轨同一行；点一下 = 开 / 关
+    const pgSync = screen.getByRole('button', { name: '轴同步' });
+    expect(screen.getByTestId('chart-tool-row').contains(pgSync)).toBe(false);
+    const pgDock = screen.getByTestId('axis-sync-dock');
+    expect(pgDock.contains(pgSync)).toBe(true);
+    expect(pgDock.style.position).toBe('absolute');
+    expect(pgDock.style.left).toBe('9px'); // 卡片边框 1 + 卡片内边距 8 = 卡片内容左缘
+    expect(pgDock.style.bottom).toBe('13px'); // 轨道底部留白 6 + 卡片时间轨下方留白 6 + 卡片边框 1
+    expect(pgDock.style.opacity).toBe('1'); // 轨道停在第 1 张贴左缘 → 显示
+    const pressedBefore = pgSync.getAttribute('aria-pressed');
+    fireEvent.click(pgSync);
+    expect(screen.getByRole('button', { name: '轴同步' }).getAttribute('aria-pressed')).not.toBe(pressedBefore);
+    // 翻页钩子按「滚动容器的直接子元素 = 卡片」定位目标：卡片外面不能再包一层
+    // （12-01 翻页进分图起卡片外多包了一层 → 点 › 只改范围文字、轨道不滚；第九轮修）
+    const track = pg.container.querySelector('.price-trend-split-scroll') as HTMLElement;
+    const kids = Array.from(track.children);
+    expect(kids.length).toBe(2);
+    for (const k of kids) expect(k.querySelector('[data-testid^="panel-hide-"]')).toBeTruthy();
+    // 轨道滚离「卡片贴左缘」→ 停靠位淡出、不可点（免得压住卡片的时间轨）；滚回 → 淡入
+    track.scrollLeft = 300;
+    fireEvent.scroll(track);
+    await waitFor(() => expect(screen.getByTestId('axis-sync-dock').style.opacity).toBe('0'));
+    expect(screen.getByTestId('axis-sync-dock').style.pointerEvents).toBe('none');
+    track.scrollLeft = 0;
+    fireEvent.scroll(track);
+    await waitFor(() => expect(screen.getByTestId('axis-sync-dock').style.opacity).toBe('1'));
+    expect(screen.getByTestId('axis-sync-dock').style.pointerEvents).toBe('auto');
+    cleanup();
+    harness.chartProps = [];
+
+    // 品牌（分列）
+    render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
+    await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
+    const row = within(screen.getByTestId('chart-tool-row'));
+    before(screen.getByTestId('chart-display-basis'), row.getByText('趋势', { exact: true }));
+    before(row.getByText('趋势', { exact: true }), screen.getByRole('button', { name: '图表显示设置' }));
+    before(screen.getByRole('button', { name: '图表显示设置' }), row.getByText('平滑', { exact: true }));
+    expect(rightTags()).toEqual(['slot-previous', 'legend-tools', '更多显示选项']);
+    // 隐藏一列 → 「显示全部」是右簇第一项：翻页之前、图例之前
+    fireEvent.click(screen.getByTestId('column-hide-brand|HUAWEI'));
+    await waitFor(() => expect(screen.getByTestId('columns-show-all')).toBeTruthy());
+    expect(rightTags()).toEqual(['columns-show-all', 'slot-previous', 'legend-tools', '更多显示选项']);
+    // 「轴同步」：不在工具行；全页只出一枚，停在共享 Y 轴列里、轴的正下方（轴列的最后一个孩子）
+    const syncs = screen.getAllByRole('button', { name: '轴同步' });
+    expect(syncs.length).toBe(1);
+    expect(screen.getByTestId('chart-tool-row').contains(syncs[0])).toBe(false);
+    const brandDock = screen.getByTestId('axis-sync-dock');
+    expect(brandDock.contains(syncs[0])).toBe(true);
+    expect(brandDock.style.position).toBe('relative');
+    expect(brandDock.parentElement!.lastElementChild).toBe(brandDock);
+    expect(brandDock.parentElement!.firstElementChild).not.toBe(brandDock);
+  });
+
+  it('品牌视图：齿轮 = 产品组同一颗（Y 轴范围 / 每格高度 / Y 刻度线 / 价格档位 / 自动压缩），改了就作用到品牌图', async () => {
+    render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
+    await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
+    fireEvent.click(screen.getByRole('button', { name: '图表显示设置' }));
+    for (const t of ['Y 轴范围', '每格高度', 'Y 刻度线', '价格档位', 'Y 轴自动压缩']) expect(screen.getByText(t)).toBeTruthy();
+    // 阶梯 → 品牌图线形跟着变
+    fireEvent.click(within(screen.getByTestId('chart-tool-row')).getByText('阶梯', { exact: true }));
+    await waitFor(() => expect(lastChart().lineShape).toBe('step'));
+    // 上限 +100 → 共享 Y 轴上沿抬高（两端各自吸附整格，下沿只可能更靠外、不会把数据挤出图）；「自适应」恢复
+    const auto = lastChart().yScale as { min: number; max: number };
+    fireEvent.click(screen.getByRole('button', { name: '上限增加 100' }));
+    await waitFor(() => expect((lastChart().yScale as { max: number }).max).toBeGreaterThan(auto.max));
+    const raised = lastChart().yScale as { min: number; max: number };
+    expect(raised.min).toBeLessThanOrEqual(auto.min);
+    expect(screen.getByRole('button', { name: '恢复 Y 轴自适应' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '恢复 Y 轴自适应' }));
+    await waitFor(() => expect((lastChart().yScale as { max: number }).max).toBeLessThan(raised.max));
+  });
+
+  it('品牌视图 ⋮：只列对品牌图生效的项；开关与产品组同一份会话态、真的作用到品牌图', async () => {
+    render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
+    await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
+    fireEvent.click(screen.getByRole('button', { name: '更多显示选项' }));
+    expect(menuGroups()).toEqual(['图层', '标注']); // 没有「视图」组：多平台对比 / 呈现方式品牌图没有
+    const layer = screen.getByRole('group', { name: '图层' });
+    expect(Array.from(layer.querySelectorAll('label')).map((el) => el.textContent)[0]).toBe('大促档期'); // 「量」不在
+    for (const t of ['折后价', 'RRP', '缺周沿用']) expect(layer.textContent).toContain(t);
+    for (const t of ['量', '促销权益', '销毛率', '时点摘要', '多平台对比 →']) expect(screen.queryByText(t)).toBeNull();
+    const mark = screen.getByRole('group', { name: '标注' });
+    for (const t of ['价格显示', '价格变化提醒', '悬停比率']) expect(mark.textContent).toContain(t);
+    fireEvent.click(screen.getByText('大促档期'));
+    await waitFor(() => expect(lastChart().promoBandsOn).toBe(true));
+    fireEvent.click(screen.getByText('缺周沿用'));
+    await waitFor(() => expect(lastChart().carrySingleGap).toBe(true));
+    // 与产品组共用同一批会话态键（切显示模式时设置跟着走）
+    expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.promoBandsOn') ?? 'null')).toBe(true);
+    expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.carryGap') ?? 'null')).toBe(true);
+  });
+
+  it('摆位：轴同步不出（没有时间轨，也没有停靠位）；阶梯平滑不出；齿轮只剩对摆位生效的项；右簇翻页 → 图例 → ⋮ 同序', async () => {
+    harness.stateOver = { columns: { groupBy: 'brand', baselineKey: null, layout: 'placement' } };
+    render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
+    await waitFor(() => expect(screen.getAllByTestId('placement-panel').length).toBe(2));
+    expect(screen.queryByRole('button', { name: '轴同步' })).toBeNull();
+    expect(screen.queryByTestId('axis-sync-dock')).toBeNull();
+    const row = within(screen.getByTestId('chart-tool-row'));
+    expect(row.queryByText('平滑', { exact: true })).toBeNull();
+    const all = Array.from(screen.getByTestId('chart-tool-row').querySelectorAll('*'));
+    const pos = (el: Element): number => all.indexOf(el);
+    for (const el of [screen.getByRole('button', { name: '图表显示设置' }), screen.getByTestId('slot-previous'), screen.getByTestId('legend-tools'), screen.getByRole('button', { name: '更多显示选项' })]) {
+      expect(pos(el)).toBeGreaterThanOrEqual(0);
+    }
+    expect(pos(screen.getByRole('button', { name: '图表显示设置' }))).toBeLessThan(pos(screen.getByTestId('slot-previous')));
+    expect(pos(screen.getByTestId('slot-previous'))).toBeLessThan(pos(screen.getByTestId('legend-tools')));
+    expect(pos(screen.getByTestId('legend-tools'))).toBeLessThan(pos(screen.getByRole('button', { name: '更多显示选项' })));
+    fireEvent.click(screen.getByRole('button', { name: '图表显示设置' }));
+    for (const t of ['Y 刻度线', '价格档位']) expect(screen.getByText(t)).toBeTruthy();
+    for (const t of ['Y 轴范围', '每格高度', 'Y 轴自动压缩']) expect(screen.queryByText(t)).toBeNull();
   });
 });

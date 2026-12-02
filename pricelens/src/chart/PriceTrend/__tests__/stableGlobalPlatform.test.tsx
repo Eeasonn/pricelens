@@ -174,7 +174,7 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     expect(last.gridTop).toBe(36);
   });
 
-  it('分图：面板同版式 + 每面板自带 Y 轴（第六轮 E8②逐面板自适应，不再共享轴列）；「轴同步」在工具行', () => {
+  it('分图：面板同版式 + 每面板自带 Y 轴（第六轮 E8②逐面板自适应，不再共享轴列）；「轴同步」停在轨道左下角的停靠位（不在工具行）', () => {
     const second: MainProduct = {
       id: 'card-stable-second',
       main: { modelId: 'HUA-Second', romram: '12GB+256GB', skuIds: ['sku-second'], platform: null },
@@ -200,8 +200,10 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     // 面板头行（拖柄下、图上）：10px，每面板一条
     const headRows = divs.filter((d) => d.style.height === '10px' && d.style.padding === '0px 4px 2px');
     expect(headRows.length).toBe(2);
-    // 共享轴列退役：「轴同步」开关挪到常驻工具行（同一份状态，更显性）
-    expect(screen.getByRole('button', { name: '轴同步' })).toBeTruthy();
+    // 共享轴列退役：「轴同步」开关不在常驻工具行——停在横向轨道左下角的停靠位里（同一份状态）
+    const sync = screen.getByRole('button', { name: '轴同步' });
+    expect(screen.getByTestId('chart-tool-row').contains(sync)).toBe(false);
+    expect(sync.closest('[data-testid="axis-sync-dock"]')).toBeTruthy();
   });
 });
 

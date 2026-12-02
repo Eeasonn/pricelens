@@ -76,8 +76,10 @@ function useFontsReadyTick(): number {
   return tick;
 }
 
-/** 分离面板时间轴轨道行高（共享轴列下的同步开关行按此对齐垂直居中） */
+/** 分离面板时间轴轨道行高（「轴同步」停靠位 AxisSyncDock 按此占同一行） */
 export const SPLIT_TRACK_H = 52;
+/** 轨道行顶部那条可拖动轨道的高：轨道线中线 = 顶缘 + 此值 / 2（停靠的按钮按它垂直居中） */
+export const SPLIT_TRACK_RAIL_H = 20;
 
 export default function SplitTimeTrack(props: {
   /** 可调全域的桶 id（与上方筛选范围一致）。 */
@@ -210,12 +212,12 @@ export default function SplitTimeTrack(props: {
       }}
       style={{ position: 'relative', height: SPLIT_TRACK_H, minWidth: 0 }}
     >
-      <div style={{ position: 'absolute', left: 0, right: 0, top: 0, height: 20, borderRadius: 5, background: trackColors.rail, boxShadow: `inset 0 0 0 1px ${color.hairline}` }} />
+      <div style={{ position: 'absolute', left: 0, right: 0, top: 0, height: SPLIT_TRACK_RAIL_H, borderRadius: 5, background: trackColors.rail, boxShadow: `inset 0 0 0 1px ${color.hairline}` }} />
       <div
         title="拖动调整查看窗口，不改变筛选范围"
         aria-label="平移本图时间段"
         style={{
-          position: 'absolute', left: `${pct(s)}%`, width: `${pct(e + 1) - pct(s)}%`, top: 0, height: 20,
+          position: 'absolute', left: `${pct(s)}%`, width: `${pct(e + 1) - pct(s)}%`, top: 0, height: SPLIT_TRACK_RAIL_H,
           borderRadius: 5, background: panning ? trackColors.fillStrong : trackColors.fill,
           boxShadow: `inset 0 0 0 1px ${trackColors.handleSoft}`, cursor: panning ? 'grabbing' : 'grab', touchAction: 'none', zIndex: 1,
         }}

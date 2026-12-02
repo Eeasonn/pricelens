@@ -4,7 +4,7 @@
 // ② 组内线型循环（首条实线、其后虚线节律两两可辨、按表长循环）；
 // ③ 线型接线：buildOption 主线 lineStyle.type = 系列线型（缺省实线不带 type）、
 //    缺采跨接桥恒为 [4, 4] 不受线型影响；名称带名称项仅在线型存在时携带 lineDash；
-// ④ 图例搜索命中规则（品牌 / 产品名 / 配置，忽略大小写与空白）与「折线较多」阈值。
+// ④ 图例搜索命中规则（品牌 / 产品名 / 配置，忽略大小写与空白）。
 // 最小手造 fixture，逐条断言语义，不做大快照。
 // ============================================================
 // @vitest-environment jsdom
@@ -29,7 +29,7 @@ vi.mock('echarts/components', () => ({
 vi.mock('echarts/renderers', () => ({ CanvasRenderer: {} }));
 
 import { COLUMNS_GRID, COLUMNS_DASH_PATTERNS, dashPatternAt, columnsGridOf } from '../ColumnsView';
-import { MANY_LINES_HINT_AT, legendSearchMatch } from '../LegendTools';
+import { legendSearchMatch } from '../LegendTools';
 
 describe('columnsGridOf（三列网格）', () => {
   it('≤3 组 = 每组一列；三组默认三列', () => {
@@ -140,8 +140,5 @@ describe('legendSearchMatch（图例搜索）', () => {
     expect(legendSearchMatch(s, '  s26   12+512 ')).toBe(false);
     expect(legendSearchMatch(s, 'apple')).toBe(false);
   });
-
-  it('「折线较多」非阻断提示阈值 = 12 条', () => {
-    expect(MANY_LINES_HINT_AT).toBe(12);
-  });
+  // 「折线较多（N 条）」提示 2026-12-02 Eason「删除这个提示」→ 入口旁不再出（legendTools.test.tsx）
 });

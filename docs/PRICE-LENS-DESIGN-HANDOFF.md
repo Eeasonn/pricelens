@@ -49,8 +49,8 @@ PriceLens 是克制、高密度、可扫描、证据优先的企业级工作台�
 
 ### 字体与数字
 
-- UI、中文文案、图表标签和价格使用 Inter-first 系统字体栈。
-- 技术标识（周 ID、数据版本、fingerprint、批次 ID）使用 Geist Mono 或等宽字体。
+- UI、中文文案、图表标签和价格使用 Inter-first 系统字体栈；周次、日期、时点等是内容，同样用界面字体（对齐时配 tabular numerals），不用等宽字体。
+- 技术标识（管理台行 ID、数据版本 fingerprint、备份编号）使用 Geist Mono 或等宽字体。
 - 默认层级是 20px 标题、16px 正文、14px 控件 / 表格、12px 元数据。
 - 对齐比较数字时使用 tabular numerals；货币、正负号和单位保持可见。
 - 不增加第二套 display 字体，不用 tracked uppercase 代替层级。

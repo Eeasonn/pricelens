@@ -220,7 +220,9 @@ export function placementModelOf(
     /** 图例隐藏的系列 key：整条剔除（不进框、不进缺采列、不进轴域） */
     hidden?: ReadonlySet<string>;
     /** 第六轮 E11「按最近有价显示」：true = 该时点无价的产品按各自最近有价周的价格
-     *  摆到图上（stale 标记，空心点 / 虚线区分、旁注周次），不强求拉齐时间 */
+     *  摆到图上（stale 标记，空心点 / 虚线区分、旁注周次），不强求拉齐时间。
+     *  「最近」= 时点之前最近一个有价点；之前从没有价的取时点之后最近一个有价点
+     *  （2026-12-02 Eason：开着时清单里只剩「所有时点无数据」的产品） */
     placeMissingAtLastPrice?: boolean;
   } = {},
 ): PlacementModel {
@@ -257,27 +259,42 @@ export function placementModelOf(
             }
           }
         }
+        // 「按最近有价显示」开着、时点之前从没有过价（如时点之后才上市）→ 取时点之后最近一个
+        // 有价点。这样开关开着时仍留在清单里的，一定是任何时点都没有价格的产品——清单标题
+        // 才能如实写「所有时点无数据」（2026-12-02 Eason）
+        let next: { bucketId: string; price: number } | null = null;
+        if (price == null && opts.placeMissingAtLastPrice === true && prev == null && endBucket != null) {
+          for (const q of s.points) {
+            if (q.bucketId <= endBucket) continue;
+            const v = priceOf(q);
+            if (v != null) {
+              next = { bucketId: q.bucketId, price: v };
+              break;
+            }
+          }
+        }
         // 同一选择命中多条（融资期数变体）时型号名改用系列全名（去品牌前缀）以资区分
         const lbl = matched.length > 1
           ? { ...label, model: s.label.startsWith(`${s.brand} `) ? s.label.slice(s.brand.length + 1) : s.label, config: '' }
           : label;
         // 「按最近有价显示」（第六轮 E11）：该时点无价但有最近有价 → 按最近价摆位（stale）
-        const stale = price == null && opts.placeMissingAtLastPrice === true && prev != null;
+        const nearest = prev ?? next;
+        const stale = price == null && opts.placeMissingAtLastPrice === true && nearest != null;
         items.push({
           selKey: selKey(sel),
           seriesKey: s.key,
           brand: s.brand || brand,
           isOwn: s.isOwn,
           label: lbl,
-          price: stale ? prev!.price : price,
+          price: stale ? nearest!.price : price,
           rrp: pt?.rrp ?? null,
           change: price != null && prev != null && prev.price > 0 ? price / prev.price - 1 : null,
           missing: price == null && !stale,
           lastPriced: price == null ? prev : null,
           stale,
-          staleWeek: stale ? prev!.bucketId : null,
+          staleWeek: stale ? nearest!.bucketId : null,
           y: null,
-          yLabel: formatPrice(stale ? prev!.price : price, currency),
+          yLabel: formatPrice(stale ? nearest!.price : price, currency),
         });
       }
     }

@@ -33,13 +33,20 @@ export function placementLineOf(it: Pick<PlacementItem, 'label'>): string {
   return [it.label.brand, it.label.model, it.label.config].filter(Boolean).join(' ');
 }
 
+/** 缺采清单标题（2026-12-02 Eason：「当勾选按最近有价显示时，该时点无价应该变成所有时点无数据了」）：
+ *  开关关着 = 该时点没有价格的产品；开着 = 有价的都已按最近有价周摆进图，清单里只剩任何时点
+ *  都没有价格的产品。标题与 aria 同源 */
+export function placementMissingTitle(lastPricedOn?: boolean): string {
+  return lastPricedOn ? '所有时点无数据' : '该时点无价';
+}
+
 /** 小图文字替代：按价格降序「品牌：型号 配置 价格」，缺采单列 */
-export function placementAriaOf(panelLabel: string, timeLabel: string, panel: PlacementPanelModel, hidden?: ReadonlySet<string>): string {
+export function placementAriaOf(panelLabel: string, timeLabel: string, panel: PlacementPanelModel, hidden?: ReadonlySet<string>, missingLabel = '该时点无价'): string {
   const visible = panel.items.filter((it) => !(it.seriesKey && hidden?.has(it.seriesKey)));
   const priced = [...visible]
     .sort((a, b) => (b.price ?? 0) - (a.price ?? 0))
     .map((it) => `${it.label.brand}：${[it.label.model, it.label.config].filter(Boolean).join(' ')} ${it.yLabel}`);
-  const missing = panel.missing.map((it) => `${it.label.brand}：${[it.label.model, it.label.config].filter(Boolean).join(' ')} 该时点无价`);
+  const missing = panel.missing.map((it) => `${it.label.brand}：${[it.label.model, it.label.config].filter(Boolean).join(' ')} ${missingLabel}`);
   return `${panelLabel} 摆位，时点 ${timeLabel}；${[...priced, ...missing].join('；') || '无产品'}`;
 }
 
@@ -215,11 +222,12 @@ export default function PlacementPanel(props: {
         )}
       </div>
       {/* 该时点无价：单列在小图底部，不进轴、不造点。「按最近有价显示」的开关在工具行时点旁
-          （2026-12-02 Eason：从每张小图底部挪到上面、一个按钮管全部）；开启后有最近有价的
-          缺采产品摆到图上、从本清单退出，之前也从没有过价的仍留在清单里（不会凭空消失） */}
+          （2026-12-02 Eason：从每张小图底部挪到上面、一个按钮管全部）；开启后有价的缺采产品摆到图上、
+          从本清单退出，清单里只剩任何时点都没有价格的产品——标题随之写成「所有时点无数据」
+          （2026-12-02 Eason），与 aria 同源（placementMissingTitle） */}
       {panel.missing.length > 0 && (
         <div data-testid="placement-missing" style={{ borderTop: `1px solid ${color.hairline}`, margin: `0 4px`, padding: `${space.sm - 2}px 0 ${space.sm}px`, display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <span style={{ fontSize: fontSize.caption, lineHeight: '16px', fontWeight: 600, color: color.body }}>该时点无价</span>
+          <span data-testid="placement-missing-title" style={{ fontSize: fontSize.caption, lineHeight: '16px', fontWeight: 600, color: color.body }}>{placementMissingTitle(props.lastPricedOn)}</span>
           {panel.missing.map((it) => (
             <div key={`${it.seriesKey ?? it.selKey}`} style={{ ...textBase, fontSize: fontSize.caption, lineHeight: '16px' }}>
               <span style={{ color: color.body }}>{[it.label.model, it.label.config].filter(Boolean).join(' ')}</span>

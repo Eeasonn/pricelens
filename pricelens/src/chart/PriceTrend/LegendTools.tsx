@@ -6,7 +6,8 @@
 // · 搜索：按品牌 / 产品名 / 配置筛图例清单；输入后可一键「只看匹配」= 隔离匹配项；
 // · 隔离：单条「隔离」= 只留这一条；品牌行「只看本品牌」= 只留该品牌全部产品；
 // · 隐藏 / 显示：逐条切换，或「全部显示」整批恢复；
-// · 折线达到 MANY_LINES_HINT_AT 条时入口旁给一句非阻断提示（纯文字，可忽略）。
+// · 入口旁不挂任何提示（「折线较多（N 条）」提示 2026-12-02 Eason：「删除这个提示」——
+//   折线多少由用户自己看图例，系统不出说明文字）。
 // 隐藏即 PriceTrend 既有的 hiddenKeys（图例取消选中同一份状态），不新增状态源；
 // 悬停行 = 图内高亮该系列（与图例药丸悬停同效）。键盘可达：全部为原生按钮 / 输入框。
 // ============================================================
@@ -18,9 +19,6 @@ import type { Series } from '../../dataModel/types';
 import { curveNameOf, seriesPillMetaOf } from './chartModel';
 import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import { useTopEscClose } from '../../components/ProductPicker/pickerBits';
-
-/** 折线数达到此值即出「折线较多」非阻断提示 */
-export const MANY_LINES_HINT_AT = 12;
 
 const compact = (s: string): string => s.toLowerCase().replace(/\s+/g, '');
 
@@ -111,15 +109,6 @@ export default function LegendTools({
 
   return (
     <span data-testid="legend-tools" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-      {series.length >= MANY_LINES_HINT_AT && (
-        <span
-          role="note"
-          style={{ fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}
-          title="折线较多：可在图例里搜索、隔离或主动隐藏；系统不会自动减少折线，也不会强制切图。"
-        >
-          折线较多（{series.length} 条）
-        </span>
-      )}
       <Popover
         trigger="click"
         open={open}

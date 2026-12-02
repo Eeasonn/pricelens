@@ -47,9 +47,14 @@ export function PanelToolBtn(props: {
   );
 }
 
+/** 「轴同步」按钮的高（停靠位 AxisSyncDock 按它把按钮中线对到轨道线中线） */
+export const AXIS_SYNC_TOGGLE_H = 24;
+/** 「轴同步」按钮的标称宽（3 个汉字 × 12 + 左右内边距 20 + 边框 2）：停靠位比它窄时按钮贴右缘 */
+export const AXIS_SYNC_TOGGLE_MIN_W = 36 + 20 + 2;
+
 /** 「轴同步」开关（2026-12-02 Eason：「现在在产品组和品牌的位置不一样，需要归位」）：
  *  分图（产品组）与分列（品牌）两种多图模式共用同一枚——同一个组件、同一尺寸字号，
- *  都紧跟在「显示」分段之后（「显示」是同一个控件、宽度恒定 → 两种模式下坐标完全相同）。
+ *  都停在各自时间轨的左侧（AxisSyncDock：「轴同步还是放在轴旁边比较合理」）。
  *  开 = 各图共用一段查看时间（拖任一时间轨全部联动）；关 = 各图分别调整。 */
 export function AxisSyncToggle({ synced, onClick, titleOn, titleOff }: { synced: boolean; onClick: () => void; titleOn: string; titleOff: string }) {
   return (
@@ -60,7 +65,7 @@ export function AxisSyncToggle({ synced, onClick, titleOn, titleOff }: { synced:
       title={synced ? titleOn : titleOff}
       onClick={onClick}
       style={{
-        height: 24, padding: '0 10px', borderRadius: radius.control,
+        height: AXIS_SYNC_TOGGLE_H, padding: '0 10px', borderRadius: radius.control,
         border: `1px solid ${synced ? selectAccent : color.hairlineStrong}`,
         background: synced ? selectSoft : color.canvas,
         color: synced ? selectSoftInk : color.body,

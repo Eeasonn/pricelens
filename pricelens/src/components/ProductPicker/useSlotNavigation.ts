@@ -23,6 +23,13 @@ const slideScrollLeft = (track: HTMLDivElement, slide: HTMLElement): number => {
   return Math.max(0, slide.offsetLeft - track.offsetLeft - paddingLeft);
 };
 
+/** 轨道是否恰好停在「某一张的左缘 = 轨道内容左缘」的位置（滚动途中、手动滚到两张之间 = false）。
+ *  停在轨道左下角的控件（分图「轴同步」）据此决定显隐，免得压住卡片内容。 */
+export function slotTrackFlush(track: HTMLDivElement): boolean {
+  const slides = [...track.children] as HTMLElement[];
+  return slides.some((slide) => Math.abs(slideScrollLeft(track, slide) - track.scrollLeft) <= 1);
+}
+
 export function useSlotNavigation(count: number, externalRef?: MutableRefObject<HTMLDivElement | null>, options: { sync?: boolean; minSlideWidth?: number; maxCapacity?: number } = {}): SlotNavigation {
   const { sync = true, minSlideWidth, maxCapacity = 3 } = options;
   const ownRef = useRef<HTMLDivElement | null>(null);

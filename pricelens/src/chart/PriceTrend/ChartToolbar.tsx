@@ -310,8 +310,11 @@ export default function ChartToolbar(props: ChartToolbarProps) {
   const showCompressCtl = featureOn('yCompress');
   const showShapeCtl = featureOn('lineShape');
   // 大促档期 / 促销权益（2026-11-26 Eason：销毛率收进去，大促权益放出来；2026-11-28 Eason：
-  // 大促档期/促销权益作为次要信息收回 ⋯ 菜单，组框只剩「量」）
-  const showPromo = props.onPromoBandsOn != null && props.onOffersOn != null;
+  // 大促档期/促销权益作为次要信息收回 ⋯ 菜单，组框只剩「量」）。
+  // 2026-12-02：两项各自独立成项——品牌分列视图只接大促档期（品牌图不画促销徽章），
+  // 只传一个回调时菜单里只出那一项
+  const showPromoBands = props.onPromoBandsOn != null;
+  const showOffers = props.onOffersOn != null;
   // 促销权益的生效态 = 开着 且 当前图能画（月 / 季粒度画不了）：勾选显示与 ⋯ 蓝点都看它
   const offersAvailable = props.offersAvailable !== false;
   const offersEffective = props.offersOn === true && offersAvailable;
@@ -323,15 +326,15 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     props.onTipMode != null ||
     props.onLabelMode != null ||
     props.onPointPanelToggle != null;
-  const hasLayer = props.onVolumeOn != null || showPromo || (props.onPriceTypeToggle != null && props.priceTypes != null) || showCarry || showMargin;
+  const hasLayer = props.onVolumeOn != null || showPromoBands || showOffers || (props.onPriceTypeToggle != null && props.priceTypes != null) || showCarry || showMargin;
   const hasMark = props.onLabelMode != null || showMarks || props.onPointPanelToggle != null || props.onTipMode != null;
   const hasView = props.onOpenPlatformCompare != null || props.presentationSlot != null;
   const showMore = hasDisplay || showMarks || hasLayer || hasView;
   // ⋯ 按钮 title 随实际收进的项生成（预测页等复用方只收部分项时不再罗列无关词）
   const moreItems = [
     props.onVolumeOn != null ? '量' : null,
-    showPromo ? '大促档期' : null,
-    showPromo ? '促销权益' : null,
+    showPromoBands ? '大促档期' : null,
+    showOffers ? '促销权益' : null,
     showMargin ? '销毛率' : null,
     showCarry ? '缺周沿用' : null,
     props.onPriceTypeToggle != null ? '折后价' : null,
@@ -345,7 +348,8 @@ export default function ChartToolbar(props: ChartToolbarProps) {
   // 收进 ⋯ 的项离开默认值，或标注开关打开 = 按钮右上角蓝点
   const secondaryActive =
     props.volumeOn === true ||
-    (showPromo && (props.promoBandsOn === true || offersEffective)) ||
+    (showPromoBands && props.promoBandsOn === true) ||
+    (showOffers && offersEffective) ||
     (showCarry && props.carryGapOn === true) ||
     (props.onPriceTypeToggle != null && props.priceTypes != null && (!props.priceTypes.discounted || props.priceTypes.rrp)) ||
     (props.onTipMode != null && props.tipMode === 'discount') ||
@@ -544,14 +548,14 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                         </Checkbox>
                       </MenuItem>
                     )}
-                    {showPromo && (
+                    {showPromoBands && (
                       <MenuItem icon={<CalendarOutlined />} tip="在图上用浅色背景带标出该国大促档期（来自数据管理 → 大促档期）">
                         <Checkbox checked={props.promoBandsOn} onChange={(e) => props.onPromoBandsOn!(e.target.checked)}>
                           <span style={ITEM_TEXT}>大促档期</span>
                         </Checkbox>
                       </MenuItem>
                     )}
-                    {showPromo && (
+                    {showOffers && (
                       <MenuItem
                         icon={<GiftOutlined />}
                         tip={offersAvailable ? '在价格点上标出赠品 / 分期 / 平台券等促销权益（不改价格线）' : '仅周粒度：促销权益标在周级价格点上'}

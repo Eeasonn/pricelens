@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { normalizeSlotOffset, slotCapacity } from '../slotNavigation';
-import { useSlotNavigation } from '../useSlotNavigation';
+import { slotTrackFlush, useSlotNavigation } from '../useSlotNavigation';
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class {
@@ -55,5 +55,64 @@ describe('A2 图位滚动', () => {
     track.scrollLeft = 300;
     fireEvent.click(screen.getByRole('button', { name: '第一页' }));
     await waitFor(() => expect(track.scrollLeft).toBe(0));
+  });
+
+  /** 三张卡片 = 滚动容器的直接子元素，各距轨道左缘 0 / 660 / 1320（jsdom 没有布局，手工给 offsetLeft） */
+  function ThreeSlides(): ReturnType<typeof createElement> {
+    const navigation = useSlotNavigation(3, undefined, { sync: false, maxCapacity: 2 }); // 一屏两张：可翻到第 2 张
+    const setTrack = (track: HTMLDivElement | null): void => {
+      if (!track) return;
+      Object.defineProperty(track, 'offsetLeft', { configurable: true, value: 100 });
+      Array.from(track.children).forEach((slide, i) => Object.defineProperty(slide, 'offsetLeft', { configurable: true, value: 100 + i * 660 }));
+      Object.defineProperty(track, 'scrollTo', { configurable: true, value: ({ left = 0 }: ScrollToOptions): void => { track.scrollLeft = left; } });
+      navigation.setTrackRef(track);
+    };
+    return createElement('div', null,
+      createElement('button', { type: 'button', onClick: () => navigation.go(1) }, '到第二张'),
+      createElement('div', { ref: setTrack, 'data-testid': 'three-slides' },
+        createElement('div', null, 'A'), createElement('div', null, 'B'), createElement('div', null, 'C')));
+  }
+
+  it('翻页 › 真的滚到目标卡片：目标 = 滚动容器的直接子元素（卡片外多包一层就找不到卡片，只改范围文字不滚）', async () => {
+    render(createElement(ThreeSlides));
+    const track = screen.getByTestId('three-slides') as HTMLDivElement;
+    expect(slotTrackFlush(track)).toBe(true); // 停在第 1 张贴左缘
+    fireEvent.click(screen.getByRole('button', { name: '到第二张' }));
+    await waitFor(() => expect(track.scrollLeft).toBe(660));
+    expect(slotTrackFlush(track)).toBe(true);
+    // 对照：同样的卡片外面多包一层 → 钩子找不到第 2 张，轨道不滚（分图 12-01～12-02 的老 bug 就是这个结构）
+    function Wrapped(): ReturnType<typeof createElement> {
+      const navigation = useSlotNavigation(3, undefined, { sync: false });
+      const setTrack = (track: HTMLDivElement | null): void => {
+        if (!track) return;
+        const calls: number[] = [];
+        Object.defineProperty(track, 'scrollTo', { configurable: true, value: ({ left = 0 }: ScrollToOptions): void => { calls.push(left); } });
+        (track as HTMLDivElement & { __calls: number[] }).__calls = calls;
+        navigation.setTrackRef(track);
+      };
+      return createElement('div', null,
+        createElement('button', { type: 'button', onClick: () => navigation.go(1) }, '到第二张'),
+        createElement('div', { ref: setTrack, 'data-testid': 'wrapped-slides' },
+          createElement('div', null, createElement('div', null, 'A'), createElement('div', null, 'B'), createElement('div', null, 'C'))));
+    }
+    cleanup();
+    render(createElement(Wrapped));
+    const wrapped = screen.getByTestId('wrapped-slides') as HTMLDivElement & { __calls: number[] };
+    fireEvent.click(screen.getByRole('button', { name: '到第二张' }));
+    expect(wrapped.__calls).toEqual([]);
+    expect(wrapped.children.length).toBe(1); // 外面那层包装 = 轨道的唯一孩子，卡片成了孙子
+  });
+
+  it('slotTrackFlush：只有恰好停在「某一张左缘 = 轨道内容左缘」才算停稳；滚动途中 / 两张之间 = false', () => {
+    render(createElement(ThreeSlides));
+    const track = screen.getByTestId('three-slides') as HTMLDivElement;
+    for (const left of [0, 660, 1320, 660.6]) {
+      track.scrollLeft = left;
+      expect(slotTrackFlush(track)).toBe(true);
+    }
+    for (const left of [1.2, 300, 658, 661.2, 900, 1500]) { // 658 / 661.2 离第 2 张左缘 2px / 1.2px，超出 1px 容差
+      track.scrollLeft = left;
+      expect(slotTrackFlush(track)).toBe(false);
+    }
   });
 });
