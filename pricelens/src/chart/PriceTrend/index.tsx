@@ -1958,7 +1958,6 @@ export default function PriceTrend(props: {
                     const isDropTarget = dropTarget === p.key && !isDragging;
                     // 本面板生效窗口（同步 = 共享窗口；独立 = 面板自己的窗口）
                     const pw = effWins[p.key] ?? ([win.s, win.e] as [number, number]);
-                    const diffBaseOfPanel = panelExtra[p.key]?.diffBaseKey ?? null;
                     // 第六轮 E8②：本面板自己的 Y 轴模型（量层开启 = 压缩后模型）
                     const plan = panelScalePlans[p.key] ?? null;
                     const scale = plan?.scale;
@@ -2077,9 +2076,9 @@ export default function PriceTrend(props: {
                           />
                         </div>
                         <Chart
-                          series={brushInWindow(brushRange, pw[0], pw[1])
-                            ? p.vis.filter((v) => (diffBaseOfPanel ? seriesKeyMatches(v.key, diffBaseOfPanel) : false) || v.key === (panelLegendHover?.panel === p.key ? panelLegendHover.key : null))
-                            : p.vis}
+                          /* 选区态所有线都留着（与合并图同规则），竞品自身的变化靠线末标注体现——
+                             2026-12-03 追补：此前分图一进选区就只剩本卡主品，竞品线整体消失 */
+                          series={p.vis}
                           hiddenKeys={hiddenKeys}
                           nameSeries={p.all}
                           onToggleHidden={toggleLegend}

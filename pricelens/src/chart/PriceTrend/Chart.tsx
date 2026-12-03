@@ -1042,7 +1042,8 @@ export default function Chart(props: ChartProps) {
   }, [updateRectCache]);
 
   // ---- ECharts 实例 ----
-  useEffect(() => {
+  // 2026-12-03：改 layout effect——须排在下方同步 option 的 layout effect 之前（同一次提交内先有实例）
+  useLayoutEffect(() => {
     const el = chartDivRef.current;
     if (!el) return;
     const chart = echarts.init(el, null, { renderer: 'canvas' });
@@ -1354,16 +1355,27 @@ export default function Chart(props: ChartProps) {
   );
 
   // ---- setOption / resize ----
-  useEffect(() => {
+  // 2026-12-03 真机（分图拖选区间）踩到的坑：此前写成依赖 [option, geom] 的副作用（先 useEffect、
+  // 换 useLayoutEffect 也一样），被拖的那张卡在多数加载里 React 判定依赖没变而整段跳过（同页其它
+  // 卡都同步了）——选区态 React 侧已关掉数值标签，ECharts 实例却还是旧 option，画布上旧价签
+  // 残留、和线末标注叠字。改为不带依赖的 layout effect + 自己比对「上次已应用 option / geom」：
+  // 每次提交都核对一遍实例是否落后，不等调度；相同则直接返回，不多调 setOption。
+  const appliedRef = useRef<{ option: ReturnType<typeof buildOption> | null; geom: Geom | null }>({ option: null, geom: null });
+  useLayoutEffect(() => {
     const c = chartRef.current;
     if (!c) return;
-    if (geom && option) {
+    const nextOption = geom && option ? option : null;
+    const applied = appliedRef.current;
+    if (applied.option === nextOption && applied.geom === geom) return;
+    applied.option = nextOption;
+    applied.geom = geom;
+    if (nextOption) {
       c.resize();
-      c.setOption(option, { notMerge: true });
+      c.setOption(nextOption, { notMerge: true });
     } else {
       c.clear();
     }
-  }, [option, geom]);
+  });
 
   // ---- 悬停定位（鼠标 x → 桶下标；点左右各占一半区间的命中语义由取整保证） ----
   const locate = (e: ReactMouseEvent<HTMLDivElement>): { idx: number; mx: number; my: number } | null => {

@@ -138,8 +138,11 @@ export function volumeBandMaxOf(maxValue: number): number {
 export const RANGE_CHANGE_MIN_PCT = 1;
 
 export interface RangeChange {
-  /** ok = 幅度 ≥ 1%，出标注；none = 选区内不足两个有效点，或没变价 */
+  /** ok = 选区内有两个以上有效点，出标注（没变价也标，见 flat）；none = 不足两个有效点 */
   state: 'none' | 'ok';
+  /** 没变价（幅度 < 1%）：标注降为灰色、不加粗——2026-12-03 Eason：「竞品自身价格的变化还是没
+   *  实现标出来呀」，此前没变价的线不标，他选的区间里竞品全没动价，于是一个数都看不到 */
+  flat: boolean;
   /** 百分比（涨跌 = 期末相对期初，带符号；极差 = 最高减最低相对最低，恒 ≥ 0） */
   rate: number;
   dir: -1 | 0 | 1;
@@ -161,7 +164,7 @@ export function rangeChangeOf(
   const hi = Math.min(values.length - 1, Math.max(start, end));
   const idx: number[] = [];
   for (let i = lo; i <= hi; i += 1) if (valid(values[i], i)) idx.push(i);
-  if (idx.length < 2) return { state: 'none', rate: 0, dir: 0, lastIndex: idx[idx.length - 1] ?? -1, changes: [] };
+  if (idx.length < 2) return { state: 'none', flat: true, rate: 0, dir: 0, lastIndex: idx[idx.length - 1] ?? -1, changes: [] };
   const changes: number[] = [];
   for (let k = 1; k < idx.length; k += 1) {
     const a = values[idx[k - 1]] as number;
@@ -185,10 +188,10 @@ export function rangeChangeOf(
     }
     rate = min > 0 ? ((max - min) / min) * 100 : 0;
   }
-  return { state: Math.abs(rate) >= RANGE_CHANGE_MIN_PCT ? 'ok' : 'none', rate, dir, lastIndex: idx[idx.length - 1], changes };
+  return { state: 'ok', flat: Math.abs(rate) < RANGE_CHANGE_MIN_PCT, rate, dir, lastIndex: idx[idx.length - 1], changes };
 }
 
-/** 线末标注文案：只带数字（涨跌的方向由图层画的小三角表达，极差不带方向） */
+/** 线末标注文案：只带数字（涨跌的方向由图层画的小三角表达，极差不带方向）；没变价 = 0.0% */
 export function rangeChangeText(c: RangeChange): string {
   return `${Math.abs(c.rate).toFixed(1)}%`;
 }
@@ -210,6 +213,8 @@ export interface RulerEndMark {
   color: string;
   text: string;
   dir: -1 | 0 | 1;
+  /** 没变价（< 1%）：灰字、常规字重 */
+  flat: boolean;
   /** 标签右缘 x（= 最后一个有效桶的右缘内收 6px，不出选区） */
   x: number;
   /** 文字基线 y */
@@ -219,9 +224,11 @@ export interface RulerEndMark {
 }
 
 /** 线末标注之间、与上下边界的最小间距 */
-const END_MARK_PITCH = 15;
+const END_MARK_PITCH = 16;
 const END_MARK_TOP_PAD = 12;
 const END_MARK_RIGHT_PAD = 6;
+/** 幅度框落进选区内部时，标注列排在幅度框左侧、与框左缘的间距 */
+const END_MARK_INSIDE_GAP = 8;
 
 // ---------------- 量尺图层几何（纯计算；绘制在 RangeRulerLayer） ----------------
 
@@ -272,7 +279,8 @@ export interface RulerLayerModel {
   side: 'right' | 'left' | 'inside';
   chipW: number;
   parts: RulerLayerPart[];
-  /** 线末标注（2026-12-03）：量尺之外的系列在选区段末端的变化数；单桶选区 / 幅度框落进选区内时不画 */
+  /** 线末标注（2026-12-03）：量尺之外的系列在选区段末端的变化数；单桶选区不画；幅度框落进选区内
+   *  （选区几乎占满绘图区）时标注改排在幅度框左侧一列 */
   endMarks: RulerEndMark[];
 }
 
@@ -322,9 +330,11 @@ export function rulerLayerOf(p: {
   const bandLeft = p.plotLeft + lo * p.colW;
   const bandRight = p.plotLeft + (hi + 1) * p.colW;
   const col = rulerColumnOf({ bandLeft, bandRight, plotLeft: p.plotLeft, plotRight: p.plotRight, chipW });
-  // 线末标注：标签挂在各线选区段的末端；幅度框只能落进选区内部时（两侧都没空）说明选区很窄，不出
+  // 线末标注：标签挂在各线选区段的末端。幅度框只能落进选区内部时（两侧都没空 = 选区几乎占满绘图区）
+  // 标签改排在幅度框左侧一列——2026-12-03 追补：此前这种情况整体不画，全选一个窗口就看不到任何变化数
   const endMarks: RulerEndMark[] = [];
-  if (lo < hi && col.side !== 'inside') {
+  if (lo < hi) {
+    const labelRight = col.side === 'inside' ? col.x - chipW / 2 - END_MARK_INSIDE_GAP : bandRight - END_MARK_RIGHT_PAD;
     for (const o of p.others ?? []) {
       const c = rangeChangeOf(o.values, lo, hi, p.mode, o.valid);
       if (c.state !== 'ok' || c.lastIndex < 0) continue;
@@ -334,7 +344,8 @@ export function rulerLayerOf(p: {
         color: o.color,
         text: rangeChangeText(c),
         dir: c.dir,
-        x: Math.min(xOf(c.lastIndex) + p.colW / 2, bandRight) - END_MARK_RIGHT_PAD,
+        flat: c.flat,
+        x: col.side === 'inside' ? labelRight : Math.min(xOf(c.lastIndex) + p.colW / 2, labelRight),
         labelY: o.yOf(last) - 8,
         changes: c.changes.map((i) => ({ x: xOf(i), y: o.yOf(o.values[i] as number) })),
       });
