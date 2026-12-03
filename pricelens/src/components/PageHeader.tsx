@@ -34,6 +34,7 @@ import { canAccessAdmin, ROLE_LABELS } from '../access/role';
 import { changeOwnPassword, logout, useAuthSession } from '../auth/session';
 import { isServiceMode } from '../data/serviceMode';
 import { prefetchAdminSections } from '../pages/admin/adminChunks';
+import ShareViewCapsule from './leibox/ShareViewCapsule';
 
 /** 页头只留管理页签。图表内容的切换在筛选栏下方（ChartContentBar）。
  *  量价预测页签已退役（WP6 集成 8.1 Step 3）：预测页入分析壳后，其入口
@@ -185,6 +186,19 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
             <QuestionCircleOutlined style={{ fontSize: 13 }} />
           </button>
         </Tooltip>
+        {session && (
+          <ShareViewCapsule
+            user={session.user}
+            role={session.role}
+            viewLabel={
+              page === 'coverage'
+                ? '覆盖总览'
+                : page === 'config'
+                  ? '数据管理台'
+                  : '价格走势看板'
+            }
+          />
+        )}
         {session && canAccessAdmin(session.role ?? null) && (
           // 第六轮④：管理台内同一枚 pill 原位变「返回看板」（点击回看板，当前态描边不变）；
           // 看板上仍是「数据管理」。hover / 聚焦预热管理台 chunk（第六轮①④）。

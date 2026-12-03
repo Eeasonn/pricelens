@@ -4,11 +4,14 @@
 // 100% 由当前生效 DataPack 动态聚合（零硬编码，导入新国家/平台/品牌后热更新），
 // 点击任意国家、产业热力格或品牌产品均可一键直达对应的「价格走势」看板。
 // ============================================================
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Input, Segmented, Tooltip } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import PageHeader from '../components/PageHeader';
 import BrandDot from '../components/BrandMark';
+import StackedPlatformPills from '../components/leibox/StackedPlatformPills';
+import ElasticSplitPane from '../components/leibox/ElasticSplitPane';
+import { useFlipLayout } from '../components/leibox/useFlipLayout';
 import { usePage } from '../state/PageContext';
 import { useFilters } from '../state/FiltersContext';
 import { useConfigVersion } from '../state/benchmark';
@@ -136,7 +139,9 @@ export default function CoverageOverview() {
   const [industryFilter, setIndustryFilter] = useState<Industry | 'ALL'>('ALL');
   const [query, setQuery] = useState('');
   const [countryView, setCountryView] = useState<'matrix' | 'cards'>('matrix');
+  const [platformFlat, setPlatformFlat] = useState(false);
   const [selectedBrandKey, setSelectedBrandKey] = useState<string | null>(null);
+  const cardsWrapRef = useRef<HTMLDivElement | null>(null);
 
   const q = query.trim().toLowerCase();
 
@@ -262,6 +267,7 @@ export default function CoverageOverview() {
     (n, r) => n + r.countries.reduce((m, c) => m + c.platforms.length, 0),
     0,
   );
+  useFlipLayout(cardsWrapRef, [countryView, regionFilter, industryFilter, q]);
 
   const renderCountryRow = (c: CountryCoverage) => (
     <tr
@@ -293,34 +299,16 @@ export default function CoverageOverview() {
         </button>
       </td>
       <td style={{ padding: '6px 10px', verticalAlign: 'middle' }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-          {c.platforms.map((pf) => (
-            <Tooltip
-              key={pf.name}
-              title={`${pf.name}${pf.isDefault ? '（默认主力平台）' : ''} · ${pf.modelCount} 款型号 · ${fmtInt(pf.rowCount)} 条价格${pf.latestWeek ? ` · 最新 ${pf.latestWeek}` : ''}`}
-            >
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  padding: '1px 7px',
-                  borderRadius: radius.pill,
-                  fontSize: 11,
-                  lineHeight: '18px',
-                  border: `1px solid ${pf.isDefault ? '#93c5fd' : color.hairline}`,
-                  background: pf.isDefault ? selectSoft : color.canvasSoft,
-                  color: pf.isDefault ? selectSoftInk : color.body,
-                  fontWeight: pf.isDefault ? 600 : 400,
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {pf.name}
-                <span className="tnum" style={{ fontSize: 10, opacity: 0.72 }}>{pf.modelCount}</span>
-              </span>
-            </Tooltip>
-          ))}
-        </div>
+        <StackedPlatformPills
+          testId={`coverage-platforms-${c.countryCode}`}
+          flat={platformFlat}
+          items={c.platforms.map((pf) => ({
+            name: pf.name,
+            isDefault: pf.isDefault,
+            modelCount: pf.modelCount,
+            tooltip: `${pf.name}${pf.isDefault ? '（默认主力平台）' : ''} · ${pf.modelCount} 款型号 · ${fmtInt(pf.rowCount)} 条价格${pf.latestWeek ? ` · 最新 ${pf.latestWeek}` : ''}`,
+          }))}
+        />
       </td>
       {COVERAGE_INDUSTRIES.map((ind) => {
         const cell = c.byIndustry[ind];
@@ -522,9 +510,30 @@ export default function CoverageOverview() {
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
                 <h2 style={{ margin: 0, fontSize: 14, fontWeight: 600, color: color.ink }}>国家与电商平台覆盖</h2>
                 <span className="tnum" style={{ fontSize: 12, color: color.mute }}>
-                  {shownCountriesCount} 国 · {shownPlatformsCount} 渠道（蓝色标签 = 默认主力平台，点击国家或产业格直达走势）
+                  {shownCountriesCount} 国 · {shownPlatformsCount} 渠道（蓝色标签 = 默认主力平台，悬停多平台行展开，点击国家或产业格直达走势）
                 </span>
               </div>
+              {countryView === 'matrix' && (
+                <button
+                  type="button"
+                  data-testid="coverage-platform-stack-toggle"
+                  onClick={() => setPlatformFlat((v) => !v)}
+                  style={{
+                    height: 24,
+                    padding: '0 9px',
+                    borderRadius: radius.pill,
+                    border: `1px solid ${color.hairline}`,
+                    background: color.canvasSoft,
+                    color: color.body,
+                    font: 'inherit',
+                    fontSize: 11,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {platformFlat ? '收拢多平台标签' : '全部展开平台'}
+                </button>
+              )}
             </div>
 
             {filteredRegions.length === 0 ? (
@@ -554,7 +563,7 @@ export default function CoverageOverview() {
                 </table>
               </div>
             ) : (
-              <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div ref={cardsWrapRef} style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 16 }}>
                 {filteredRegions.map((rg) => (
                   <div key={rg.regionCode}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
@@ -565,6 +574,7 @@ export default function CoverageOverview() {
                       {rg.countries.map((c) => (
                         <div
                           key={c.countryCode}
+                          data-flip-key={c.countryCode}
                           onClick={() => jumpToDashboard(c.countryCode, industryFilter === 'ALL' ? undefined : industryFilter)}
                           role="button"
                           tabIndex={0}
@@ -622,16 +632,15 @@ export default function CoverageOverview() {
             )}
           </section>
 
-          {/* 4. 覆盖品牌 & 产品生态全景（双栏） */}
-          <section
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'minmax(320px, 42%) minmax(0, 1fr)',
-              gap: space.md,
-              alignItems: 'start',
-            }}
-          >
-            {/* 左栏：品牌覆盖榜单 */}
+          {/* 4. 覆盖品牌 & 产品生态全景（弹性双栏分屏，中缝把手自由拖拽） */}
+          <section aria-label="覆盖品牌与产品目录">
+            <ElasticSplitPane
+              initialRatio={0.42}
+              minRatio={0.28}
+              maxRatio={0.6}
+              storageKey="LPL3.coverage.brandSplit"
+              ariaLabel="拖拽调整品牌榜单与产品目录宽度"
+              left={
             <div
               data-testid="coverage-brand-list"
               style={{
@@ -739,8 +748,8 @@ export default function CoverageOverview() {
                 )}
               </div>
             </div>
-
-            {/* 右栏：选中品牌的产品与配置覆盖目录 */}
+              }
+              right={
             <div
               data-testid="coverage-brand-detail"
               style={{
@@ -849,6 +858,8 @@ export default function CoverageOverview() {
                 </>
               )}
             </div>
+              }
+            />
           </section>
         </div>
       </div>

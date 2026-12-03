@@ -7,8 +7,9 @@
 // 保留 ?s= URL 同步、confirmLeave 离开守卫、lazyAdmin 自愈加载、ADMIN_SECTIONS 导出。
 // operator 可访问日常维护与基础配置，运营与安全组仅对 admin 展示。
 // ============================================================
-import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ConfigProvider, Spin, Tooltip } from 'antd';
+import FluidRailTooltip from '../components/leibox/FluidRailTooltip';
 import {
   AppstoreOutlined,
   BarChartOutlined,
@@ -130,6 +131,41 @@ export default function Config() {
   const allowUsers = canManageUsers(role);
   const allowBackups = canRestoreBackups(role);
   const [railCollapsed, setRailCollapsed] = useState<boolean>(readRailCollapsed);
+  const [fluidIndex, setFluidIndex] = useState<number>(-1);
+  const [fluidVisible, setFluidVisible] = useState<boolean>(false);
+  const [fluidRects, setFluidRects] = useState<{ top: number; left: number; height: number }[]>([]);
+  const railBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const hideTipTimer = useRef<number>(0);
+
+  const measureFluidRects = (): void => {
+    const rects = visibleSections.map((s) => {
+      const el = railBtnRefs.current.get(s.key);
+      if (!el) return { top: 0, left: 0, height: 32 };
+      const r = el.getBoundingClientRect();
+      return { top: r.top, left: r.left, height: r.height };
+    });
+    setFluidRects(rects);
+  };
+
+  const showFluidTip = (key: AdminSection): void => {
+    if (!railCollapsed) return;
+    window.clearTimeout(hideTipTimer.current);
+    const idx = visibleSections.findIndex((x) => x.key === key);
+    if (idx < 0) return;
+    measureFluidRects();
+    setFluidIndex(idx);
+    setFluidVisible(true);
+  };
+
+  const leaveFluidTip = (): void => {
+    window.clearTimeout(hideTipTimer.current);
+    hideTipTimer.current = window.setTimeout(() => setFluidVisible(false), 90);
+  };
+
+  useEffect(() => {
+    if (!railCollapsed) setFluidVisible(false);
+    return () => window.clearTimeout(hideTipTimer.current);
+  }, [railCollapsed]);
 
   const toggleRail = (): void => {
     setRailCollapsed((prev) => {
@@ -215,15 +251,23 @@ export default function Config() {
               <div className="lpl-admin-rail-heading">{g.label}</div>
               {g.items.map((s) => {
                 const on = s.key === activeSection;
-                const btn = (
+                return (
                   <button
                     key={s.key}
+                    ref={(el) => {
+                      if (el) railBtnRefs.current.set(s.key, el);
+                      else railBtnRefs.current.delete(s.key);
+                    }}
                     type="button"
                     role="tab"
                     aria-selected={on}
                     aria-label={s.label}
                     data-testid={`admin-nav-${s.key}`}
                     className="lpl-admin-rail-item"
+                    onMouseEnter={() => showFluidTip(s.key)}
+                    onMouseLeave={leaveFluidTip}
+                    onFocus={() => showFluidTip(s.key)}
+                    onBlur={leaveFluidTip}
                     onClick={() => {
                       if (!on && confirmLeave()) setSection(s.key);
                     }}
@@ -234,16 +278,17 @@ export default function Config() {
                     <span className="lpl-admin-rail-label">{s.label}</span>
                   </button>
                 );
-                return railCollapsed ? (
-                  <Tooltip key={s.key} title={s.label} placement="right">
-                    {btn}
-                  </Tooltip>
-                ) : (
-                  btn
-                );
               })}
             </div>
           ))}
+          {railCollapsed && (
+            <FluidRailTooltip
+              items={visibleSections.map((s) => ({ key: s.key, label: s.label }))}
+              activeIndex={fluidIndex}
+              anchorRects={fluidRects}
+              visible={fluidVisible}
+            />
+          )}
         </nav>
 
         <main className="lpl-admin-main">

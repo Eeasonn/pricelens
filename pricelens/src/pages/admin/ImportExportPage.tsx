@@ -28,6 +28,7 @@ import {
 import { color, radius, space } from '../../theme/tokens';
 import { AdminCard, StatusTag, adminFont, formatInt, type TagTone } from './adminUi';
 import { isServiceMode } from '../../data/serviceMode';
+import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 
 const STATUS: Record<RowResult['status'], { label: string; tone: TagTone }> = {
   update: { label: '更新', tone: 'ok' },
@@ -209,7 +210,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
           ]}
         />
       </Space>
-      <div style={{ display: 'flow-root', height: 140 }}>
+      <BorderBeamBox active={busy} testId="import-upload-beam" style={{ display: 'flow-root', height: 142 }}>
         <Upload.Dragger
           accept=".xlsx,.csv"
           multiple={false}
@@ -222,15 +223,15 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
             return false;
           }}
           disabled={busy}
-          style={{ background: color.canvasSoft, borderRadius: radius.card }}
+          style={{ background: color.canvasSoft, borderRadius: radius.card, border: 'none' }}
         >
           <p style={{ margin: 0, color: color.mute }}>
             <InboxOutlined style={{ fontSize: 24 }} />
           </p>
           <p style={{ margin: `${space.xs}px 0 0`, fontSize: adminFont.body, color: color.ink }}>{fileName || '把导出的模板改好后拖到这里，或点击选择 xlsx / csv'}</p>
-          <p style={{ margin: `${space.xs}px 0 0`, fontSize: adminFont.note, color: color.mute }}>先校验、不入库；看完校验结果再决定入库</p>
+          <p style={{ margin: `${space.xs}px 0 0`, fontSize: adminFont.note, color: color.mute }}>{busy ? '正在校验与处理数据…' : '先校验、不入库；看完校验结果再决定入库'}</p>
         </Upload.Dragger>
-      </div>
+      </BorderBeamBox>
 
       {error && <Alert type="error" showIcon message={error} style={{ marginTop: space.md }} />}
 

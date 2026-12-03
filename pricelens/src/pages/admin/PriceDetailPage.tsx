@@ -28,6 +28,7 @@ import {
   type CleanConfig, type CleanIssue, type CleanKind, type QueryParams, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
 import { color, font, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 import { brandLabelOf } from '../../components/BrandMark';
 import { AdminCard, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf, dirtyRowClass, errorRowClass, numStyle, weekLabel } from './adminUi';
 import { productOptionsFor } from './productOptions';
@@ -1210,8 +1211,13 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         title={<span style={{ fontSize: adminFont.title }}>价格明细</span>}
         extra={<span style={{ fontSize: adminFont.note, color: color.mute }}>价格 / 导入导出 / 异常处理合一；改动写备份，前台取价立即刷新</span>}
       >
-        {/* 顶部筛选行 */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginBottom: space.sm, alignItems: 'center' }}>
+        {/* 顶部筛选与异常检测栏（阈值重算 / 批量处理中亮起单色浅蓝流光，平时静默） */}
+        <BorderBeamBox
+          active={thresholdBusy || batchBusy != null}
+          testId="price-clean-beam"
+          style={{ padding: `${space.sm}px ${space.md}px`, marginBottom: space.sm }}
+        >
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, alignItems: 'center' }}>
           <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="国家" value={filters.国家编码} onChange={(v) => set({ 国家编码: v, 平台: undefined, 品牌: undefined, 型号: undefined })} options={countries} style={{ width: 98 }} showSearch optionFilterProp="label" aria-label="国家" />
           <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="产业" value={filters.产业} onChange={(v) => set({ 产业: v })} options={INDUSTRIES.map((x) => ({ value: x, label: x }))} style={{ width: 78 }} aria-label="产业" />
           <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="品牌" value={filters.品牌} onChange={(v) => set({ 品牌: v, 型号: undefined })} options={brandOpts.map((b) => ({ value: b.value, label: brandLabelOf(b.value), title: b.value }))} style={{ width: 106 }} showSearch aria-label="品牌" />
@@ -1287,6 +1293,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
             </Button>
           )}
         </div>
+        </BorderBeamBox>
 
         {/* 工具行 */}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginBottom: space.md, alignItems: 'center' }}>

@@ -1,0 +1,229 @@
+/* ============================================================
+ * LeiBox 轻量化动效原语样式（PriceLens DESIGN.md 亮色令牌适配）
+ * 零第三方依赖；严格尊重 prefers-reduced-motion。
+ * ============================================================ */
+
+@property --lpl-beam-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+/* 4. BorderBeamBox：静态时纯 1px hairline，仅 active 时亮起单色浅蓝细流光 */
+.lpl-beam-box {
+  position: relative;
+  border-radius: 8px;
+  border: 1px solid #ebebeb;
+  background: #ffffff;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.lpl-beam-box[data-active='true'] {
+  border: 1.5px solid transparent;
+  background:
+    linear-gradient(#ffffff, #ffffff) padding-box,
+    conic-gradient(
+      from var(--lpl-beam-angle),
+      #ebebeb 0deg,
+      #ebebeb 255deg,
+      #6bb0ff 305deg,
+      #0070f3 340deg,
+      #ebebeb 360deg
+    ) border-box;
+  animation: lpl-beam-spin 1.9s linear infinite;
+  box-shadow: 0 2px 12px rgba(0, 112, 243, 0.08);
+}
+
+@keyframes lpl-beam-spin {
+  from { --lpl-beam-angle: 0deg; }
+  to { --lpl-beam-angle: 360deg; }
+}
+
+/* 1. StackedPlatformPills：次级药丸折叠态隐藏内部文字防重叠，展开态完整露出 */
+.lpl-stacked-pills {
+  position: relative;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.lpl-stacked-pills[data-flat='true'] {
+  position: static;
+  height: auto;
+  flex-wrap: wrap;
+  gap: 4px;
+  cursor: default;
+}
+
+.lpl-stacked-pill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  font-size: 11px;
+  line-height: 20px;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  will-change: transform, opacity;
+}
+
+.lpl-stacked-pills[data-flat='true'] .lpl-stacked-pill {
+  position: static;
+  transform: none !important;
+  opacity: 1 !important;
+}
+
+.lpl-stacked-pill-txt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lpl-stacked-pills[data-open='false'][data-flat='false'] .lpl-stacked-pill[data-secondary='true'] .lpl-stacked-pill-txt {
+  visibility: hidden;
+}
+
+.lpl-stacked-more {
+  position: absolute;
+  top: 0;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  background: #f5f5f5;
+  border: 1px solid #ebebeb;
+  color: #4d4d4d;
+  font-size: 11px;
+  line-height: 20px;
+  display: inline-flex;
+  align-items: center;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+  z-index: 12;
+  white-space: nowrap;
+}
+
+.lpl-stacked-pills[data-open='true'] .lpl-stacked-more,
+.lpl-stacked-pills[data-flat='true'] .lpl-stacked-more {
+  opacity: 0;
+  visibility: hidden;
+}
+
+/* 2. FluidRailTooltip：收起态侧栏右侧滑行墨色胶囊 */
+.lpl-fluid-tip {
+  position: fixed;
+  height: 30px;
+  border-radius: 9999px;
+  background: #171717;
+  color: #ffffff;
+  overflow: hidden;
+  pointer-events: none;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.16);
+  z-index: 80;
+  will-change: transform, width, opacity;
+}
+
+.lpl-fluid-tip-track {
+  position: relative;
+  width: 100%;
+  will-change: transform;
+}
+
+.lpl-fluid-tip-row {
+  position: absolute;
+  left: 0;
+  height: 30px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* 3. ElasticSplitPane：响应式双栏 + 弹性贝塞尔中缝把手 */
+.lpl-elastic-split {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+}
+
+.lpl-elastic-handle {
+  position: relative;
+  width: 14px;
+  flex: 0 0 14px;
+  cursor: ew-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  outline: none;
+}
+
+.lpl-elastic-handle:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 20% 2px;
+  border: 2px solid #0070f3;
+  border-radius: 8px;
+}
+
+@media (max-width: 960px) {
+  .lpl-elastic-split {
+    flex-direction: column;
+    gap: 12px;
+  }
+  .lpl-elastic-handle {
+    display: none;
+  }
+  .lpl-elastic-pane-left,
+  .lpl-elastic-pane-right {
+    width: 100% !important;
+    flex: 1 1 auto !important;
+  }
+}
+
+/* 6. ShareViewCapsule：页头右上角双轴错峰弹簧分享面板 */
+.lpl-share-popover {
+  position: absolute;
+  top: 32px;
+  right: 0;
+  z-index: 70;
+  background: #ffffff;
+  border: 1px solid #dcdcdc;
+  border-radius: 12px;
+  box-shadow: 0 10px 24px -6px rgba(0, 0, 0, 0.1), 0 2px 6px rgba(0, 0, 0, 0.04), inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+  overflow: hidden;
+  transform-origin: top right;
+  animation: lpl-share-open 240ms cubic-bezier(0.22, 1.12, 0.36, 1);
+}
+
+@keyframes lpl-share-open {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lpl-beam-box[data-active='true'] {
+    animation: none;
+    border: 1.5px solid #0070f3;
+    background: #ffffff;
+  }
+  .lpl-share-popover {
+    animation: none;
+  }
+}
