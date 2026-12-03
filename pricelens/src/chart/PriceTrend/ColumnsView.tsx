@@ -400,11 +400,14 @@ export default function ColumnsView(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [groupSig, allSeries, allSeriesRes.failed],
   );
+  // 2026-12-03 Eason「条的左边界应该是最早周」：时间轨可调全域 = 数据全集（不再是筛选范围）——
+  // 独立态的品牌窗口可以拉到筛选范围之前，不被钳回 rangeStart
+  const fullBounds = useMemo<[number, number]>(() => [0, Math.max(0, buckets.length - 1)], [buckets.length]);
   const effWins = useMemo(() => {
     const m: Record<string, [number, number]> = {};
-    for (const p of panelData) m[p.key] = normalizePanelWindow(brandWins[p.key] ?? null, win.s, win.e, filterBounds[0], filterBounds[1]);
+    for (const p of panelData) m[p.key] = normalizePanelWindow(brandWins[p.key] ?? null, win.s, win.e, fullBounds[0], fullBounds[1]);
     return m;
-  }, [panelData, brandWins, win.s, win.e, filterBounds]);
+  }, [panelData, brandWins, win.s, win.e, fullBounds]);
   const panelViews = useMemo(
     () =>
       panelData.map((p) => {
@@ -578,9 +581,11 @@ export default function ColumnsView(props: {
   );
 
   // ---- 交互 ----
-  const onWindowChange = (s: number, e: number): void => {
+  // 同步态拖时间轨（2026-12-03）：轨道全域 = 数据全集，两端直接写筛选范围（与合并图底部拖块、
+  // 产品组分图同语义）——不再只动共享查看窗口，最晚时间选择器 / 地址栏 rs、re 与图面一致
+  const onFilterRangeChange = (s: number, e: number): void => {
     if (!buckets[s] || !buckets[e]) return;
-    commitWindowIds([buckets[s].id, buckets[e].id]);
+    actions.set({ adaptive: false, rangeStart: buckets[s].id, rangeEnd: buckets[e].id });
   };
   const onGroupWindowChange = (groupKey: string) => (s: number, e: number): void => {
     if (!buckets[s] || !buckets[e]) return;
@@ -1033,14 +1038,15 @@ export default function ColumnsView(props: {
                           emptyHint={p.failed ? LOAD_ERROR_HINT : '该组已选产品在所选时间范围内无数据'}
                         />
                         <div style={{ margin: `0 ${8 + GRID.right}px 6px ${8 + nameZoneW}px` }}>
+                          {/* 时间轨全域 = 数据全集（2026-12-03 Eason：左边界 = 最早周，要能往前拉） */}
                           <SplitTimeTrack
                             ids={bucketIds}
-                            lo={filterBounds[0]}
-                            hi={filterBounds[1]}
+                            lo={fullBounds[0]}
+                            hi={fullBounds[1]}
                             s={pw[0]}
                             e={pw[1]}
                             granularity={state.granularity}
-                            onChange={synced ? onWindowChange : onGroupWindowChange(p.key)}
+                            onChange={synced ? onFilterRangeChange : onGroupWindowChange(p.key)}
                             onAdjusting={setAdjusting}
                           />
                         </div>

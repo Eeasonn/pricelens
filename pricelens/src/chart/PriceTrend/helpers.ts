@@ -987,8 +987,9 @@ export function convertWindowIds(
   return lo != null && hi != null ? [lo, hi] : null;
 }
 
-/** 数据全集的桶范围（当前粒度）。brush 轨道 = 全时间轴：窗口可越出筛选范围平移，
- *  越出时上层把筛选范围极值扩展到窗口端点（§6.5 第三轮口径）。 */
+/** 数据全集的桶范围（当前粒度）。时间轨（合并图底部拖块、分图 / 品牌分列的面板时间轨）
+ *  的轨道都 = 全时间轴：窗口可越出筛选范围平移（面板轨 2026-12-03 起同样全域，此前限定为
+ *  筛选范围），越出时上层把筛选范围极值扩展到窗口端点（§6.5 第三轮口径）。 */
 export function dataBucketRange(g: Granularity): [string, string] {
   const f = bucketField(g);
   let lo: string | null = null;
@@ -1003,7 +1004,7 @@ export function dataBucketRange(g: Granularity): [string, string] {
 
 /**
  * §6.5(新) 窗口整体平移（拖动中间蓝色窗口）：delta=平移桶数（右正左负），
- * clamp 在轨道 [lo, hi]（第十九轮起轨道 = 筛选范围；窗口 ⊆ 轨道、宽度不变）。
+ * clamp 在轨道 [lo, hi]（轨道 = 数据全集，窗口 ⊆ 轨道、宽度不变）。
  */
 export function panWindow(s: number, e: number, lo: number, hi: number, delta: number): { s: number; e: number } {
   const len = e - s + 1;

@@ -59,7 +59,7 @@ export const defaultFilters: FiltersState = {
   columns: { groupBy: 'brand', baselineKey: null }, // 分列：按品牌、Y 轴恒共享、无默认基准
   platform: DEFAULT_PLATFORM_SELECTION, // null = 该国默认电渠
   granularity: 'week', // 第四十二轮：默认周（迪总「时间默认取周」）
-  adaptive: true, // 2026-11-13 时间筛选单值化：true = 默认近段窗口（周12/月6/季4）跟产品；手动改时间置 false 固定。「自动时间」按钮已退役，字段仅作状态壳（旧持久化/Agent 补丁兼容）
+  adaptive: true, // 2026-11-13 时间筛选单值化：true = 默认近段窗口（周8/月6/季4，defaultTailBuckets）跟产品；手动改时间置 false 固定。「自动时间」按钮已退役，字段仅作状态壳（旧持久化/Agent 补丁兼容）
   rangeStart: firstWeek, // 与周粒度自洽的默认范围（跟随态会被默认近段窗口覆盖）
   rangeEnd: lastWeek,
   currency: 'usd', // 默认 USD（真实数据按行内汇率折算）

@@ -1,0 +1,207 @@
+// ============================================================
+// 时间轨全域 = 数据全集（2026-12-03 Eason：「不能往前拉这是个问题，应该这个条的左边界是最早周才行」）
+// 产品组分图 / 品牌分列的面板时间轨（SplitTimeTrack）此前把可调全域限定成筛选范围——默认只看
+// 近 8 周时轨道只有 8 格，起点拉不到更早的周。契约：
+//  · 两种多图视图的时间轨 lo / hi = 数据全集（左边界 = 最早周），筛选范围只是窗口的默认落点；
+//  · 同步态拖两端 = 直接写筛选范围（adaptive:false + rangeStart / rangeEnd，与合并图底部拖块同语义）；
+//  · 独立态只动本图窗口，且可以拉到筛选范围之前（不再被钳回 rangeStart），筛选范围不变。
+// Chart 用桩捕获 props（ECharts 在 jsdom 无 canvas）；断言落在时间轨拖柄的 aria 值 / 会话态 / set 调用上。
+// ============================================================
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import PriceTrend from '../index';
+import ColumnsView from '../ColumnsView';
+import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
+import { dataBucketRange, enumerateBuckets } from '../helpers';
+import type { ColumnGroup } from '../columnsModel';
+import type { FiltersActions, MainProduct } from '../../../state/filtersTypes';
+
+const harness = vi.hoisted(() => ({
+  mains: [] as unknown[] as MainProduct[],
+  /** 筛选范围（周桶 id）；每个用例前设成「全集后半段」——前面的周不在筛选范围内 */
+  range: ['', ''] as [string, string],
+  set: vi.fn(),
+  noop: vi.fn(),
+}));
+
+vi.mock('../../../dataModel/aggregate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../dataModel/aggregate')>();
+  const stubBuildSeries = (q: { groups: { modelId: string; romram: string; platform?: unknown }[] }) =>
+    q.groups.map((g, i) => ({
+      key: `${g.modelId}__${g.romram.replace(/\s+/g, '')}`,
+      isOwn: i === 0,
+      brand: 'X',
+      label: `${g.modelId} ${g.romram}`,
+      skuIds: ['sku'],
+      color: '#4C6EF5',
+      points: Array.from({ length: 60 }, (_, k) => ({
+        bucketId: `2026${String(k + 1).padStart(2, '0')}`,
+        xLabel: '12-31',
+        anchorDate: '2026-12-30',
+        rrp: 1000,
+        price: 900,
+        missing: false,
+        offer: null,
+        url: '',
+        shopName: null,
+      })),
+      platform: g.platform as never,
+      channelBadge: null,
+    }));
+  return { ...actual, buildSeries: stubBuildSeries };
+});
+
+vi.mock('../../../state/FiltersContext', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../state/FiltersContext')>();
+  const actions = new Proxy({}, { get: (_t, prop) => (prop === 'set' ? harness.set : harness.noop) }) as FiltersActions;
+  return {
+    ...actual,
+    useFilters: () => ({
+      state: {
+        ...actual.defaultFilters,
+        mains: harness.mains as MainProduct[],
+        adaptive: false,
+        rangeStart: harness.range[0],
+        rangeEnd: harness.range[1],
+      },
+      actions,
+    }),
+  };
+});
+
+vi.mock('../Chart', () => ({
+  // 2026-12-02：页面层从 Chart 导入列顶悬停带高度（桩里补上，保持真实公式）
+  tipTopBandHeightOf: (rows: number) => 44 + 18 * Math.max(1, rows),
+  default: () => null,
+}));
+
+// 只替换翻页钩子（jsdom 没有布局）；与 round6.agentA 同款桩
+vi.mock('../../../components/ProductPicker/useSlotNavigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../components/ProductPicker/useSlotNavigation')>()),
+  useSlotNavigation: (_count: number, externalRef?: { current: HTMLDivElement | null }) => ({
+    trackRef: externalRef ?? { current: null },
+    setTrackRef: (node: HTMLDivElement | null): void => {
+      if (externalRef) externalRef.current = node;
+    },
+    offset: 0,
+    capacity: 3,
+    canPrevious: false,
+    canNext: false,
+    rangeText: '',
+    go: vi.fn(),
+    onScroll: vi.fn(),
+  }),
+}));
+
+class ResizeObserverStub {
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+}
+if (typeof (globalThis as { ResizeObserver?: unknown }).ResizeObserver === 'undefined') {
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = ResizeObserverStub;
+}
+
+// 数据全集（周桶）与筛选范围落点：范围 = 全集后半段 → 范围起点下标 S_IDX > 0
+const [dataStart, dataEnd] = dataBucketRange('week');
+const ALL = enumerateBuckets('week', dataStart, dataEnd);
+const S_IDX = Math.floor(ALL.length / 2);
+const E_IDX = ALL.length - 1;
+
+const card = (id: string, modelId: string): MainProduct => ({
+  id,
+  main: { modelId, romram: '12GB+256GB', skuIds: ['sku'], platform: null },
+  compares: [],
+});
+
+const groups: ColumnGroup[] = [
+  { key: 'brand|HUAWEI', label: 'Huawei', brand: 'HUAWEI', sels: [{ modelId: 'm-huawei-a', romram: '12GB+256GB', skuIds: [], platform: null }] },
+  { key: 'brand|APPLE', label: 'Apple', brand: 'APPLE', sels: [{ modelId: 'm-apple-b', romram: '12GB+256GB', skuIds: [], platform: null }] },
+];
+
+const startHandles = (): HTMLElement[] => screen.getAllByRole('slider', { name: '本图时间起点' });
+const endHandles = (): HTMLElement[] => screen.getAllByRole('slider', { name: '本图时间终点' });
+const viewState = (key: string): unknown => JSON.parse(sessionStorage.getItem(`LPL3.view.${key}`) ?? 'null');
+/** 左移一格后同步态应写出的筛选范围 */
+const rangeAfterLeft = { adaptive: false, rangeStart: ALL[S_IDX - 1].id, rangeEnd: ALL[E_IDX].id };
+
+/** 左边界 = 最早周：起点拖柄的最小值是全集第 0 桶（不是筛选范围起点），当前值 = 范围起点 */
+const expectLeftBoundaryIsEarliest = (): void => {
+  const starts = startHandles();
+  expect(starts.length).toBeGreaterThanOrEqual(2);
+  expect(S_IDX).toBeGreaterThan(0); // 前置：筛选范围确实晚于最早周
+  for (const h of starts) {
+    expect(h.getAttribute('aria-valuemin')).toBe('0');
+    expect(h.getAttribute('aria-valuenow')).toBe(String(S_IDX));
+  }
+  for (const h of endHandles()) {
+    expect(h.getAttribute('aria-valuemax')).toBe(String(E_IDX));
+    expect(h.getAttribute('aria-valuenow')).toBe(String(E_IDX));
+  }
+};
+
+beforeEach(() => {
+  sessionStorage.clear();
+  vi.clearAllMocks();
+  harness.mains = [card('c1', 'HUA-A'), card('c2', 'HUA-B')]; // 两张卡 → 产品组分图
+  harness.range = [ALL[S_IDX].id, ALL[E_IDX].id];
+  window.history.replaceState(null, '', '/');
+});
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+  window.history.replaceState(null, '', '/');
+});
+
+describe('产品组分图 · 时间轨全域 = 数据全集', () => {
+  it('左边界 = 最早周（不是筛选范围起点）', () => {
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    expectLeftBoundaryIsEarliest();
+  });
+
+  it('同步态：起点左移 → 直接写筛选范围（adaptive:false + rangeStart / rangeEnd），与合并图底部拖块同语义', () => {
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.keyDown(startHandles()[0], { key: 'ArrowLeft' });
+    expect(harness.set).toHaveBeenCalledWith(rangeAfterLeft);
+  });
+
+  it('独立态：起点左移只动本图窗口，窗口到了筛选范围之前（不被钳回范围起点），筛选范围不变', () => {
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getAllByRole('button', { name: '轴同步' })[0]); // 关同步：各面板以当前窗口为起点
+    harness.set.mockClear();
+    fireEvent.keyDown(startHandles()[0], { key: 'ArrowLeft' });
+    expect(harness.set).not.toHaveBeenCalled();
+    expect(viewState('dashboard.panelWins')).toEqual({ c1: [S_IDX - 1, E_IDX], c2: [S_IDX, E_IDX] });
+    expect(startHandles()[0].getAttribute('aria-valuenow')).toBe(String(S_IDX - 1));
+    expect(startHandles()[1].getAttribute('aria-valuenow')).toBe(String(S_IDX));
+    expect(startHandles()[0].getAttribute('aria-valuemin')).toBe('0');
+  });
+});
+
+describe('品牌分列 · 时间轨全域 = 数据全集', () => {
+  it('左边界 = 最早周；同步态起点左移 → 直接写筛选范围', async () => {
+    render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
+    await waitFor(() => expect(startHandles().length).toBeGreaterThan(0));
+    expectLeftBoundaryIsEarliest();
+    fireEvent.keyDown(startHandles()[0], { key: 'ArrowLeft' });
+    expect(harness.set).toHaveBeenCalledWith(rangeAfterLeft);
+  });
+
+  it('独立态：起点左移只动本列窗口，可以到筛选范围之前，筛选范围不变', async () => {
+    render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
+    await waitFor(() => expect(startHandles().length).toBeGreaterThan(0));
+    fireEvent.click(screen.getAllByRole('button', { name: '轴同步' })[0]);
+    harness.set.mockClear();
+    fireEvent.keyDown(startHandles()[0], { key: 'ArrowLeft' });
+    expect(harness.set).not.toHaveBeenCalled();
+    const wins = viewState('columns.groupWins') as Record<string, [number, number]>;
+    expect(Object.values(wins)).toEqual(
+      expect.arrayContaining([
+        [S_IDX - 1, E_IDX], // 被拖的那列：到了筛选范围之前
+        [S_IDX, E_IDX], // 另一列不动
+      ]),
+    );
+    expect(startHandles()[0].getAttribute('aria-valuenow')).toBe(String(S_IDX - 1));
+  });
+});

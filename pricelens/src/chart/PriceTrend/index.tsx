@@ -664,14 +664,17 @@ export default function PriceTrend(props: {
   }, [splitActive, effMains, stablePlatform, state.platform, state.granularity, dataStart, dataEnd, state.currency, state.agg, state.countryCode, state.industry, configVersion]);
 
   // 各面板生效窗口：同步 = 全面板共用共享窗口；独立 = 面板自己的窗口
-  //（未单独调整过回落共享窗口，越界钳回可调全域并保住最小窗口跨度）
+  //（未单独调整过回落共享窗口，越界钳回可调全域并保住最小窗口跨度）。
+  // 2026-12-03 Eason「条的左边界应该是最早周」：可调全域 = 数据全集（不再是筛选范围）——独立态的
+  // 面板窗口可以拉到筛选范围之前，不被钳回 rangeStart
+  const fullBounds = useMemo<[number, number]>(() => [0, Math.max(0, buckets.length - 1)], [buckets.length]);
   const effWins = useMemo(() => {
     const m: Record<string, [number, number]> = {};
     for (const p of panelData) {
-      m[p.key] = normalizePanelWindow(panelWins[p.key] ?? null, win.s, win.e, filterBounds[0], filterBounds[1]);
+      m[p.key] = normalizePanelWindow(panelWins[p.key] ?? null, win.s, win.e, fullBounds[0], fullBounds[1]);
     }
     return m;
-  }, [panelData, panelWins, win.s, win.e, filterBounds]);
+  }, [panelData, panelWins, win.s, win.e, fullBounds]);
 
   // 「同步」开关：开→关 = 各面板以当前共享窗口为起点（此后可各自调整）；
   // 关→开 = 全部回落共享窗口。联动行为切换后跨面板参考线的时间列下标失义，一并清空
@@ -1621,7 +1624,9 @@ export default function PriceTrend(props: {
     actions.set({ priceTypes: next });
   };
 
-  /** Bottom brush is the time filter: any move becomes a custom analysis range. */
+  /** 多平台对比视图的底部拖块：只动查看窗口、不改筛选范围（2026-11-29 审计 P2-28）。
+   *  2026-12-03 起产品组分图 / 品牌分列的时间轨不再走这里——同步态直接写筛选范围
+   *  （onFilterRangeChange，与合并图底部拖块同语义），独立态只动本图窗口。 */
   const onWindowChange = (s: number, e: number): void => {
     if (!buckets[s] || !buckets[e]) return;
     setFocusWeekId(null); // 用户主动刷选 = 焦点带完成使命（第一百九十轮）
@@ -2143,14 +2148,17 @@ export default function PriceTrend(props: {
                             联动；独立 = 只调本图）。左右缘对齐绘图区 = 卡片内边距 + 图内
                             名称带 / 右留白；拖动中冻结共享 Y 轴（onAdjusting） */}
                         <div style={{ margin: `0 ${PANEL_PAD_X + GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px ${PANEL_PAD_X + nameZoneW}px` }}>
+                          {/* 时间轨全域 = 数据全集（2026-12-03 Eason：左边界 = 最早周，要能往前拉）；
+                              同步态拖两端 = 直接写筛选范围（与合并图底部拖块同语义，越出现有范围时范围随之伸缩），
+                              独立态 = 只动本图窗口（可拉到筛选范围之前） */}
                           <SplitTimeTrack
                             ids={bucketIds}
-                            lo={filterBounds[0]}
-                            hi={filterBounds[1]}
+                            lo={fullBounds[0]}
+                            hi={fullBounds[1]}
                             s={synced ? win.s : pw[0]}
                             e={synced ? win.e : pw[1]}
                             granularity={state.granularity}
-                            onChange={synced ? onWindowChange : onPanelWindowChange(p.key)}
+                            onChange={synced ? onFilterRangeChange : onPanelWindowChange(p.key)}
                             onAdjusting={setAdjusting}
                           />
                         </div>

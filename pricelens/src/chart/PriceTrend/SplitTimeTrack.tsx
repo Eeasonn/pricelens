@@ -82,7 +82,7 @@ export const SPLIT_TRACK_H = 52;
 export const SPLIT_TRACK_RAIL_H = 20;
 
 export default function SplitTimeTrack(props: {
-  /** 可调全域的桶 id（与上方筛选范围一致）。 */
+  /** 可调全域的桶 id（= 数据全集：轨道左边界是最早周；2026-12-03 Eason 起，此前限定为筛选范围导致往前拉不动）。 */
   ids: string[];
   lo: number;
   hi: number;
@@ -113,21 +113,38 @@ export default function SplitTimeTrack(props: {
   // （含 4px 间距）的中间刻度标签与刻度线整组隐藏。轨道实宽未知（首帧）时先全显示，
   // ResizeObserver 回调宽度后重算。
   const EDGE_PAD = 3;
+  /** 两端标签之间、标签与窗口之间的最小间距 */
+  const EDGE_GAP = 4;
   const textWOf = (idx: number): number => {
     const year = plan.yearText(idx);
     return Math.max(measureTickText(plan.dateText(idx), 12), year ? measureTickText(year, 12) : 0);
   };
+  // 两端标签盒（文字 + 左右各 EDGE_PAD 白底）的左缘像素位。默认各自向窗口内侧缩 12%
+  // （标签略探出窗口外缘）。2026-12-03：轨道全域改为数据全集后窗口可以很窄（默认近 8 周
+  // ≈ 轨道的 1/4），两端标签会叠成一团——相撞时把起点标签挪到窗口左缘外；左缘外放不下
+  // （窗口贴着轨道最左）改把终点标签挪到右缘外，且不出轨道。轨道实宽未知（首帧）时
+  // 仍走原百分比定位
+  const boxS = textWOf(markS) + EDGE_PAD * 2;
+  const boxE = textWOf(markE) + EDGE_PAD * 2;
+  const winL = (markS / n) * trackW;
+  const winR = ((markE + 1) / n) * trackW;
+  let startBoxLeft = winL - 0.12 * boxS;
+  let endBoxLeft = winR + 0.12 * boxE - boxE;
+  if (trackW > 0 && startBoxLeft + boxS + EDGE_GAP > endBoxLeft) {
+    const outsideStart = winL - EDGE_GAP - boxS;
+    if (outsideStart >= 0) startBoxLeft = outsideStart;
+    else endBoxLeft = Math.min(winR + EDGE_GAP, trackW - boxE);
+  }
   const midIdxAll = plan.indexes.filter((i) => !plan.isEdge(i));
   // 第一百五十二轮：中间刻度只画线不标日期，仅换年刻度带标签（拖柄首尾另由
   // edge 标签恒标）；像素让位只在带标签的刻度间判定
   const labeledMids = midIdxAll.filter((i) => plan.yearText(i) !== null);
-  const edgeBoxes =
-    trackW > 0
-      ? [
-          { x: (markS / n) * trackW + 0.38 * (textWOf(markS) + EDGE_PAD * 2), w: textWOf(markS) + EDGE_PAD * 2 },
-          { x: ((markE + 1) / n) * trackW - 0.38 * (textWOf(markE) + EDGE_PAD * 2), w: textWOf(markE) + EDGE_PAD * 2 },
-        ]
-      : [];
+  const edgeBoxes = trackW > 0
+    ? [
+        { x: startBoxLeft + boxS / 2, w: boxS },
+        { x: endBoxLeft + boxE / 2, w: boxE },
+      ]
+    : [];
   const midHidden =
     trackW > 0
       ? hideOverlappingTicks(
@@ -194,8 +211,11 @@ export default function SplitTimeTrack(props: {
     color: color.mute, whiteSpace: 'nowrap', pointerEvents: 'none',
   });
 
-  const edgeLabelStyle = (translate: string): CSSProperties => ({
-    position: 'absolute', top: 26, transform: `translateX(${translate})`,
+  /** 两端标签：轨道实宽已知时按上面算好的像素左缘定位；首帧（实宽未知）按百分比 + 向内偏移 */
+  const edgeLabelStyle = (boxLeft: number, pctLeft: number, firstFrameTranslate: string): CSSProperties => ({
+    position: 'absolute', top: 26,
+    left: trackW > 0 ? `${boxLeft}px` : `${pctLeft}%`,
+    transform: trackW > 0 ? undefined : `translateX(${firstFrameTranslate})`,
     display: 'flex', flexDirection: 'column', alignItems: 'center',
     fontSize: 12, lineHeight: '14px', fontFamily: font.family, fontVariantNumeric: 'tabular-nums',
     color: color.body, fontWeight: 600, whiteSpace: 'nowrap', pointerEvents: 'none',
@@ -233,11 +253,11 @@ export default function SplitTimeTrack(props: {
       {/* 两端拖柄标签：短格式 + 年份第二行（2026-11-17 Eason：周短文案改 Wxx，
           年行由 yearText 决定——只在跨年处出现；月/季最左恒带保持原口径）。
           向轨道内侧偏移避免顶到轨道边缘裁切 */}
-      <span aria-hidden="true" style={{ ...edgeLabelStyle('-12%'), left: `${pct(markS + lo)}%` }}>
+      <span data-testid="track-edge-start" aria-hidden="true" style={edgeLabelStyle(startBoxLeft, pct(markS + lo), '-12%')}>
         <span>{plan.dateText(markS)}</span>
         {plan.yearText(markS) && <em style={{ fontStyle: 'italic', color: color.mute }}>{plan.yearText(markS)}</em>}
       </span>
-      <span aria-hidden="true" style={{ ...edgeLabelStyle('-88%'), left: `${pct(markE + lo + 1)}%` }}>
+      <span data-testid="track-edge-end" aria-hidden="true" style={edgeLabelStyle(endBoxLeft, pct(markE + lo + 1), '-88%')}>
         <span>{plan.dateText(markE)}</span>
         {plan.yearText(markE) && <em style={{ fontStyle: 'italic', color: color.mute }}>{plan.yearText(markE)}</em>}
       </span>
