@@ -7,6 +7,8 @@ import { buildProductTree } from '../components/ProductCascader/tree';
 import TrendTables, { type DetailBucket, type TableGroup } from '../chart/PriceTrend/TrendTables';
 import { color, radius, shadow, space } from '../theme/tokens';
 import { useSlotUi } from '../components/ProductPicker/slotUi';
+import FloatingQuickMenu from '../components/FloatingQuickMenu';
+import { effectiveColumnsLayout } from '../chart/PriceTrend/columnsModel';
 
 /** 价格走势页主体。产品组与分列共享 state.mains；图位切换只改变展示投影。
  *  横向分图按真实宽度自适应 1–3 列，其余图表保留既有局部横向滚动。
@@ -28,6 +30,9 @@ export default function Dashboard() {
   );
   // 图上可见窗口的同源快照（图下宽表据此取数）
   const [trendWindow, setTrendWindow] = useState<{ groups: TableGroup[]; buckets: DetailBucket[] }>({ groups: [], buckets: [] });
+  // 纠错模式（2026-12-03：由右侧液态融合悬浮球控制，跨产品组 / 品牌分列共享）
+  const [fixMode, setFixMode] = useState(false);
+  const placementActive = columnsMode && effectiveColumnsLayout(state.columns) === 'placement';
 
   return (
     <>
@@ -54,10 +59,14 @@ export default function Dashboard() {
                 <ColumnsView
                   groups={columnGroups}
                   onSeriesWindow={(groups, buckets) => setTrendWindow({ groups, buckets })}
+                  fixMode={fixMode}
+                  onExitFixMode={() => setFixMode(false)}
                 />
               ) : (
                 <PriceTrend
                   onSeriesWindow={(groups, buckets) => setTrendWindow({ groups, buckets })}
+                  fixMode={fixMode}
+                  onExitFixMode={() => setFixMode(false)}
                 />
               )}
             </div>
@@ -96,6 +105,11 @@ export default function Dashboard() {
           </section>
         )}
       </div>
+      <FloatingQuickMenu
+        fixMode={fixMode && !placementActive}
+        fixAvailable={!placementActive}
+        onToggleFixMode={() => setFixMode((v) => !v)}
+      />
     </>
   );
 }

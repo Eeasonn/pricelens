@@ -263,6 +263,14 @@ export interface ChartProps {
    *  空心点、悬停卡该行标「沿用」。只作用于折后价线的画线层与悬停卡；series.points
    *  保持 price=null，标签 / 极值 / 区间量尺 / 明细表 / Agent 读不到沿用值。缺省 false */
   carrySingleGap?: boolean;
+  // ---- 纠错模式（2026-12-03 回归：由右侧悬浮球触发，不占图面宽度）----
+  /** true = 图上全部实采价格点变为可点击（命中直径 22px、点放大一号，cursor pointer）；
+   *  点击经 onFixPointClick 跳管理台价格明细 */
+  fixMode?: boolean;
+  /** 纠错模式点按价格点（seriesKey + 该点 bucketId）；页面层据此跳管理台 */
+  onFixPointClick?: (seriesKey: string, bucketId: string) => void;
+  /** 纠错模式 Esc 退出 */
+  onExitFixMode?: () => void;
   /** 缺周沿用开关提交：图内自带工具行（多平台对比等）时 ⋯ 菜单出这一项；不传 = 菜单里
    *  不出（开关在页面的常驻工具行，如价格走势主图 / 分离面板） */
   onCarryGapOn?: (v: boolean) => void;
@@ -395,6 +403,9 @@ const HIT_PX = 12; // 圈点点击/悬停命中半径
 const SMALL_PLOT_W = 300;
 const NARROW_PLOT_W = 150;
 const NARROW_CONTAINER_W = 230;
+/** 纠错模式价格点命中直径（≥10px 半径 → 22px 直径）与可见点直径 */
+const FIX_HIT_D = 22;
+const FIX_DOT_D = 9;
 /** 第一百一十四轮：图下方居中明细预留框高度（tipBox 模式；日期行+一产品行+销量行 + 内边距） */
 const TIP_BOX_H = 84;
 /** 列顶固定悬停带的基础高（卡头 18 + 表头 13 + 上下内边距 13；每行 20 另计）。
@@ -830,6 +841,19 @@ export default function Chart(props: ChartProps) {
   }, [props.windowKey]);
   // 第一百一十五轮：顶部品牌图例带悬停的产品（受控入站）——与图内药丸悬停同语义
   const legendHoverKey = props.legendHoverKey ?? null;
+  // 纠错模式：Esc 退出
+  useEffect(() => {
+    if (!props.fixMode) return undefined;
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key !== 'Escape') return;
+      const t = ev.target as HTMLElement | null;
+      if (t != null && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      props.onExitFixMode?.();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.fixMode]);
   // 第一百一十六轮 联动高亮集合：悬停名称药丸/图例药丸时 = 仅该系列自身
   //（不再联动其对标竞品/我司）；折线悬停聚焦时 = 单系列。非空时集合外的一切
   //（线/药丸/徽标）降透明。
@@ -3661,6 +3685,59 @@ export default function Chart(props: ChartProps) {
                 />
               );
             })}
+          {/* 纠错模式：全部实采价格点变为可点击（命中直径 22px、可见点 9px）；点击跳管理台价格明细 */}
+          {props.fixMode &&
+            geom &&
+            series.map((s) =>
+              s.points.map((pt, i) => {
+                if (i >= geom.n) return null;
+                const v = primaryPriceOf(pt, priceTypes);
+                if (v == null) return null;
+                return (
+                  <button
+                    key={`fix-${s.key}|${i}`}
+                    type="button"
+                    data-testid="fix-point"
+                    aria-label={`到价格明细处理 ${tipNameOf(s)} 在 ${pt.xLabel} 的价格`}
+                    title="点击去价格明细处理这条价格"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onFixPointClick?.(s.key, pt.bucketId);
+                    }}
+                    style={{
+                      position: 'absolute',
+                      left: xPxOf(geom, i),
+                      top: yPxOf(geom, v),
+                      width: FIX_HIT_D,
+                      height: FIX_HIT_D,
+                      transform: 'translate(-50%, -50%)',
+                      borderRadius: '50%',
+                      background: 'transparent',
+                      border: 'none',
+                      padding: 0,
+                      cursor: 'pointer',
+                      display: 'grid',
+                      placeItems: 'center',
+                      zIndex: 30,
+                    }}
+                  >
+                    <span
+                      aria-hidden
+                      style={{
+                        width: FIX_DOT_D,
+                        height: FIX_DOT_D,
+                        borderRadius: '50%',
+                        boxSizing: 'border-box',
+                        background: s.color,
+                        border: '1.5px solid #fff',
+                        boxShadow: '0 0 0 1px rgba(0,0,0,0.08)',
+                        pointerEvents: 'none',
+                      }}
+                    />
+                  </button>
+                );
+              }),
+            )}
           {/* 端点徽标（第十四轮引入；第五十四轮追补④改版）：数据点圆点取消后 S/E 无需
               再用字母承载——S=起点 / E=截止改为品牌色实心小圆点（直径 8px = 原徽标一半，
               白描边浮在折线端点上方即可表达「开始/结束」）；‹/›=窗口边缘续接点维持

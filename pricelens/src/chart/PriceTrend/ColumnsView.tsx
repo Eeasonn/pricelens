@@ -96,6 +96,7 @@ import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import { useSlotNavigation } from '../../components/ProductPicker/useSlotNavigation';
 import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
+import { FixModeBar, fixHrefOf } from './fixMode';
 
 export const COLUMNS_DASH_PATTERNS: readonly (readonly number[])[] = [[]];
 /** 没有逐列基准时的空表（模块级常量：引用稳定，否则每次渲染都是新对象 → 明细组重算 → 上报 → 父组件重渲染的死循环） */
@@ -154,6 +155,9 @@ export default function ColumnsView(props: {
   groups: ColumnGroup[];
   /** 图下「分列价格明细」取数口（与 PriceTrend.onSeriesWindow 同契约，Dashboard 渲染） */
   onSeriesWindow?: (groups: TableGroup[], buckets: DetailBucket[]) => void;
+  /** 纠错模式（由看板右侧悬浮球统一控制；摆位视图无价格点时不生效） */
+  fixMode?: boolean;
+  onExitFixMode?: () => void;
 }) {
   const { state, actions } = useFilters();
   const configVersion = useConfigVersion();
@@ -866,6 +870,7 @@ export default function ColumnsView(props: {
           />
         }
       />
+      {!placement && props.fixMode && <FixModeBar onExit={() => props.onExitFixMode?.()} />}
 
       {groups.length === 0 ? (
         <div role="status" data-testid="columns-empty" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 220, border: `1px dashed ${color.hairlineStrong}`, borderRadius: radius.card, background: color.canvas, color: color.mute, fontSize: 13, textAlign: 'center', padding: space.lg }}>
@@ -1016,6 +1021,12 @@ export default function ColumnsView(props: {
                           promoBands={promoBandsOf(p)}
                           showXLabels
                           crosshairIdx={synced ? crossIdx : brandCross[p.key] ?? null}
+                          fixMode={!placement && props.fixMode}
+                          onFixPointClick={(seriesKey, bucketId) => {
+                            const srs = p.all.find((x) => x.key === seriesKey) ?? null;
+                            window.location.href = fixHrefOf({ seriesKey, skuId: srs?.skuIds[0] ?? null, brand: srs?.brand ?? null, bucketId }, state.countryCode, state.granularity);
+                          }}
+                          onExitFixMode={props.onExitFixMode}
                           onCrosshairMove={onCrossOf(p.key)}
                           crosshairY={synced ? crossY : null}
                           onCrosshairYMove={setCrossY}

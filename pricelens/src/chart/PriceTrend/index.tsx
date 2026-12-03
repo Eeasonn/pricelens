@@ -60,6 +60,7 @@ import { navBus } from '../../state/navBus';
 import { modelNameOf } from '../../components/ProductCascader/tree';
 import { buildSeries, defaultPlatformAnchorOf, lifecycleDeltaOf, tierOf, tierOrderOf } from '../../dataModel/aggregate';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
+import { FixModeBar, fixHrefOf } from './fixMode';
 import { flatSelections } from '../../state/mainSelection';
 import usePageViewState from '../../state/usePageViewState';
 import { dimPromo, dimProduct, dimRegion, dimTime } from '../../data';
@@ -164,6 +165,9 @@ export default function PriceTrend(props: {
    *  图例屏蔽者）× 图上可见时间段，每次变化上报一次；页面层据此在图卡下方渲染
    *  同源宽表（币种/平台/粒度/时间段随图联动）。 */
   onSeriesWindow?: (groups: TableGroup[], buckets: DetailBucket[]) => void;
+  /** 纠错模式（2026-12-03：由看板右侧悬浮球统一控制） */
+  fixMode?: boolean;
+  onExitFixMode?: () => void;
 } = {}) {
   const { state, actions } = useFilters();
   // 配置版本：任何配置保存（默认店铺等）后 buildSeries 立即重算——版本号进下方各取数 memo 依赖
@@ -1731,6 +1735,9 @@ export default function PriceTrend(props: {
         </div>
       )}
 
+      {/* 纠错模式状态条：通过右侧悬浮球开启后出现，不占图表宽度 */}
+      {!compareTab && props.fixMode && <FixModeBar onExit={() => props.onExitFixMode?.()} />}
+
       {/* 图主体 + 图右侧时点面板（第112轮）：flex 行 = [图列 flex1][时点面板 336px]。
           时点摘要仅由标题行「时点摘要」按钮手动展开，收起时面板不渲染、图占满整行。
           （Y 轴纯自适应；合并模式的系列页签仍在工具行居中承载）。
@@ -1994,6 +2001,12 @@ export default function PriceTrend(props: {
                           crosshairIdx={synced ? splitHoverIdx : panelHoverIdxs[p.key] ?? null}
                           tipOnOwnHoverOnly // 第六轮：浮卡只跟鼠标所在面板，联动面板只留竖线
                           onCrosshairMove={onPanelHoverOf(p.key)}
+                          fixMode={props.fixMode}
+                          onFixPointClick={(seriesKey, bucketId) => {
+                            const s = p.series.find((x) => x.key === seriesKey) ?? null;
+                            window.location.href = fixHrefOf({ seriesKey, skuId: s?.skuIds[0] ?? null, brand: s?.brand ?? null, bucketId }, state.countryCode, state.granularity);
+                          }}
+                          onExitFixMode={props.onExitFixMode}
                           // 第六轮 E8②：分图逐面板 Y 轴，跨面板横向虚线（同一像素 = 不同价格）失去意义，撤除
                           emptyHint={p.failed ? LOAD_ERROR_HINT : '该配置在所选时间范围内无数据'}
                         />
@@ -2060,6 +2073,12 @@ export default function PriceTrend(props: {
             paneLabelLayout="head" // 2026-11-07 稳定版三轮：标题独占行、左缘对齐轴列（2026-11-27 起唯一口径）
             axisTickTexts={yAxisTickTexts} // 第196轮整改2：仅刻度场景轴列宽随内容自适应
             tipDiffBaseKey={ownMainKey} // 第196轮整改1：价差列基准 = 第一组主品（第六轮 E2：合并图全局基准默认 = 第一组主品）
+            fixMode={props.fixMode}
+            onFixPointClick={(seriesKey, bucketId) => {
+              const s = allSeries.find((x) => x.key === seriesKey) ?? null;
+              window.location.href = fixHrefOf({ seriesKey, skuId: s?.skuIds[0] ?? null, brand: s?.brand ?? null, bucketId }, state.countryCode, state.granularity);
+            }}
+            onExitFixMode={props.onExitFixMode}
             margins={mergedMargins ?? undefined} // 第196轮整改4：销毛迷你卡（我司主品）
             marginMiniOn={marginOn} // 2026-11-17 Eason：销毛率小卡开关（量旁按钮控制）
             volumeOn={volumeOn} // 第196轮整改5：量层（柱|面积 + 右轴）
