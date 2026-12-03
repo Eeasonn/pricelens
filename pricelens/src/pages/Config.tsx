@@ -8,7 +8,7 @@
 // operator 可访问日常维护与基础配置，运营与安全组仅对 admin 展示。
 // ============================================================
 import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ConfigProvider, Spin } from 'antd';
+import { ConfigProvider, Spin, Tooltip } from 'antd';
 import {
   AppstoreOutlined,
   BarChartOutlined,
@@ -99,6 +99,29 @@ function initialSection(): AdminSection {
   }
 }
 
+const RAIL_COLLAPSED_KEY = 'LPL3.admin.railCollapsed';
+
+function readRailCollapsed(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(RAIL_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** 侧边栏伸缩图标（常见面板收起/展开造型；内部箭头随折叠态平滑旋转 180°） */
+function SidebarToggleIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" strokeWidth="1.25" />
+      <line x1="5.5" y1="2.5" x2="5.5" y2="13.5" stroke="currentColor" strokeWidth="1.25" />
+      <g className="lpl-admin-rail-toggle-arrow" style={{ transformOrigin: '10.25px 8px' }}>
+        <path d="M11.2 5.8L8.9 8L11.2 10.2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+      </g>
+    </svg>
+  );
+}
+
 export default function Config() {
   const role = useRole();
   const canEdit = canEditConfig(role);
@@ -106,6 +129,19 @@ export default function Config() {
   const allowAnalytics = canViewAnalytics(role);
   const allowUsers = canManageUsers(role);
   const allowBackups = canRestoreBackups(role);
+  const [railCollapsed, setRailCollapsed] = useState<boolean>(readRailCollapsed);
+
+  const toggleRail = (): void => {
+    setRailCollapsed((prev) => {
+      const next = !prev;
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(RAIL_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {
+        /* 忽略存储异常 */
+      }
+      return next;
+    });
+  };
 
   const visibleSections = useMemo(
     () =>
@@ -153,29 +189,57 @@ export default function Config() {
     <div style={{ height: '100%', overflowY: 'auto', background: color.canvasSoft }} data-lpl-scroll>
       <PageHeader />
       <div className="lpl-admin-shell">
-        <nav aria-label="数据管理分区" role="tablist" className="lpl-admin-rail" data-testid="admin-nav-rail">
+        <nav
+          aria-label="数据管理分区"
+          role="tablist"
+          className="lpl-admin-rail"
+          data-testid="admin-nav-rail"
+          data-collapsed={railCollapsed ? 'true' : 'false'}
+        >
+          <div className="lpl-admin-rail-top">
+            <Tooltip title={railCollapsed ? '展开侧边栏' : '收起侧边栏'} placement="right">
+              <button
+                type="button"
+                className="lpl-admin-rail-toggle"
+                data-testid="admin-rail-toggle"
+                aria-label={railCollapsed ? '展开侧边栏' : '收起侧边栏'}
+                aria-expanded={!railCollapsed}
+                onClick={toggleRail}
+              >
+                <SidebarToggleIcon />
+              </button>
+            </Tooltip>
+          </div>
           {grouped.map((g) => (
             <div key={g.key} className="lpl-admin-rail-group">
               <div className="lpl-admin-rail-heading">{g.label}</div>
               {g.items.map((s) => {
                 const on = s.key === activeSection;
-                return (
+                const btn = (
                   <button
                     key={s.key}
                     type="button"
                     role="tab"
                     aria-selected={on}
+                    aria-label={s.label}
                     data-testid={`admin-nav-${s.key}`}
                     className="lpl-admin-rail-item"
                     onClick={() => {
                       if (!on && confirmLeave()) setSection(s.key);
                     }}
                   >
-                    <span aria-hidden style={{ display: 'inline-flex', alignItems: 'center', color: on ? color.ink : color.mute }}>
+                    <span aria-hidden style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0, color: on ? color.ink : color.mute }}>
                       {SECTION_ICONS[s.key]}
                     </span>
-                    <span>{s.label}</span>
+                    <span className="lpl-admin-rail-label">{s.label}</span>
                   </button>
+                );
+                return railCollapsed ? (
+                  <Tooltip key={s.key} title={s.label} placement="right">
+                    {btn}
+                  </Tooltip>
+                ) : (
+                  btn
                 );
               })}
             </div>

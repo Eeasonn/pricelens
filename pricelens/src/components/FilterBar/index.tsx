@@ -157,7 +157,7 @@ export default function FilterBar({
             </div>
             {/* 全局平台筛选器：单层下拉，只列平台名，默认 = 价格最多的平台 */}
             <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
-            <div style={{ flexShrink: 0, width: 188 }}><PlatformSelect /></div>
+            <div style={{ flexShrink: 0, width: 144 }}><PlatformSelect /></div>
             <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
             <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
               <CurrencyBox />

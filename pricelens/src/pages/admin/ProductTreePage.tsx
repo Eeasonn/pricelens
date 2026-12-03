@@ -32,6 +32,7 @@ import {
   nk,
   searchCoverage,
   type CountryNode,
+  type CountryPlatformEntry,
   type CountryUnit,
   type CoverageMatrix,
   type CoverageRow,
@@ -99,18 +100,36 @@ const displayName = (u: { level: string; name: string; display: string }): strin
 interface CountryFlatRow {
   node: CountryNode;
   depth: number;
-  /** 配置行（型号展开后的叶子） */
+  /** 配置行（型号展开后的配置节点） */
   unit?: CountryUnit;
+  /** 平台行（Eason 2026-12-03：平台作为独立重要字段，直接拆行显示在产品/配置下方） */
+  plat?: CountryPlatformEntry;
 }
 
-function flattenCountry(brands: readonly CountryNode[], expanded: ReadonlySet<string>, out: CountryFlatRow[], depth = 0): void {
+const unitRowKey = (nodeKey: string, config: string): string => `${nodeKey}\u001f${config}`;
+
+function flattenCountry(
+  brands: readonly CountryNode[],
+  expanded: ReadonlySet<string>,
+  collapsedUnits: ReadonlySet<string>,
+  out: CountryFlatRow[],
+  depth = 0,
+): void {
   for (const node of brands) {
     out.push({ node, depth });
     if (!expanded.has(node.key)) continue;
     if (node.level === '型号') {
-      for (const unit of node.units) out.push({ node, depth: depth + 1, unit });
+      for (const unit of node.units) {
+        out.push({ node, depth: depth + 1, unit });
+        const uk = unitRowKey(node.key, unit.config);
+        if (!collapsedUnits.has(uk)) {
+          for (const plat of unit.platformEntries) {
+            out.push({ node, depth: depth + 2, unit, plat });
+          }
+        }
+      }
     } else if (node.children.length) {
-      flattenCountry(node.children, expanded, out, depth + 1);
+      flattenCountry(node.children, expanded, collapsedUnits, out, depth + 1);
     }
   }
 }
@@ -130,12 +149,14 @@ interface CountryProps {
   country: string;
   industry: string;
   brandFilter: string;
+  platformFilter: string;
   linkFilter: 'all' | 'nolink';
   searchQuery: string;
   /** 产品树表行（服务器模式才取；传播名写回要提交整行） */
   treeRows: TableRow[] | null;
   onSaved: () => void;
   onBrandsReady: (brands: string[]) => void;
+  onPlatformsReady: (platforms: string[]) => void;
 }
 
 /** 型号行名称 + 传播名就地编辑（铅笔 / 双击 → 小输入框 → 保存 = upsert 产品树整行） */
@@ -203,16 +224,19 @@ function CountryTreeView({
   country,
   industry,
   brandFilter,
+  platformFilter,
   linkFilter,
   searchQuery,
   linkRows,
   treeRows,
   onSaved,
   onBrandsReady,
+  onPlatformsReady,
 }: CountryProps & { linkRows: TableRow[] }): React.ReactNode {
   const { message } = App.useApp();
   const [epoch, setEpoch] = useState(0); // 传播名保存后 refreshPack 原位置换 dimProduct，靠 epoch 重建树
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [collapsedUnits, setCollapsedUnits] = useState<ReadonlySet<string>>(new Set());
   const [editing, setEditing] = useState<{ key: string; brand: string; model: string; industry: string; value: string; orig: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const handledRef = useRef(false); // 回车 + 失焦连发去重
@@ -226,13 +250,18 @@ function CountryTreeView({
 
   useEffect(() => {
     onBrandsReady(tree.brands.map((b) => b.name));
-  }, [tree, onBrandsReady]);
+    const platSet = new Set<string>();
+    for (const u of tree.units) {
+      for (const pe of u.platformEntries) platSet.add(pe.platform);
+    }
+    onPlatformsReady([...platSet].sort((a, b) => a.localeCompare(b, 'en')));
+  }, [tree, onBrandsReady, onPlatformsReady]);
 
-  /** 按品牌 / 缺链接 / 搜索词过滤后的品牌树 */
+  /** 按品牌 / 平台 / 缺链接 / 搜索词过滤后的品牌树（平台级精确过滤） */
   const filteredBrands = useMemo(() => {
     const q = searchQuery.trim() ? nk(searchQuery) : '';
     const onlyMissing = linkFilter === 'nolink';
-    if (!brandFilter && !q && !onlyMissing) return tree.brands;
+    if (!brandFilter && !platformFilter && !q && !onlyMissing) return tree.brands;
     const out: CountryNode[] = [];
     for (const b of tree.brands) {
       if (brandFilter && b.name !== brandFilter) continue;
@@ -243,12 +272,32 @@ function CountryTreeView({
         const nextModels: CountryNode[] = [];
         for (const m of s.children) {
           const modelHit = seriesHit || (!!q && (nk(m.name).includes(q) || nk(m.display).includes(q)));
-          const units = m.units.filter((u) => {
-            if (onlyMissing && u.links.length > 0) return false;
-            if (!q || modelHit) return true;
-            return nk(u.config).includes(q) || u.platforms.some((pl) => nk(pl).includes(q));
-          });
-          if (!units.length && (onlyMissing || (q && !modelHit))) continue;
+          const units: CountryUnit[] = [];
+          for (const u of m.units) {
+            const cfgHit = modelHit || (!!q && nk(u.config).includes(q));
+            const nextPlats = u.platformEntries.filter((pe) => {
+              if (platformFilter && pe.platform !== platformFilter) return false;
+              if (onlyMissing && pe.links.length > 0) return false;
+              if (!q || cfgHit) return true;
+              return nk(pe.platform).includes(q);
+            });
+            if (!nextPlats.length) continue;
+            const latestWeek = nextPlats.reduce((w, pe) => (pe.latestWeek > w ? pe.latestWeek : w), '');
+            const latestPrice = nextPlats.reduce<number | null>((best, pe) => {
+              if (pe.latestWeek !== latestWeek || pe.latestPrice == null) return best;
+              return best == null || pe.latestPrice < best ? pe.latestPrice : best;
+            }, null);
+            units.push({
+              ...u,
+              platformEntries: nextPlats,
+              platforms: nextPlats.map((pe) => pe.platform),
+              priceRows: nextPlats.reduce((acc, pe) => acc + pe.priceRows, 0),
+              latestWeek,
+              latestPrice,
+              links: nextPlats.flatMap((pe) => pe.links.map((url) => ({ platform: pe.platform, url }))),
+            });
+          }
+          if (!units.length) continue;
           nextModels.push({
             ...m,
             units,
@@ -270,19 +319,20 @@ function CountryTreeView({
       });
     }
     return out;
-  }, [tree, brandFilter, linkFilter, searchQuery]);
+  }, [tree, brandFilter, platformFilter, linkFilter, searchQuery]);
 
   // 换国家 / 产业：展开状态回到默认（展开到系列层）
   useEffect(() => {
     const s = new Set<string>();
     defaultExpand(tree.brands, s);
     setExpanded(s);
+    setCollapsedUnits(new Set());
     setEditing(null);
   }, [tree]);
 
-  // 筛选缺链接或搜索时自动展开命中型号以便直接查看配置与链接
+  // 筛选平台 / 缺链接 / 搜索时自动展开命中型号以便直接查看下方平台行
   const effectiveExpanded = useMemo(() => {
-    if (!searchQuery.trim() && linkFilter === 'all') return expanded;
+    if (!searchQuery.trim() && !platformFilter && linkFilter === 'all') return expanded;
     const next = new Set(expanded);
     for (const b of filteredBrands) {
       next.add(b.key);
@@ -292,13 +342,21 @@ function CountryTreeView({
       }
     }
     return next;
-  }, [expanded, filteredBrands, searchQuery, linkFilter]);
+  }, [expanded, filteredBrands, searchQuery, platformFilter, linkFilter]);
 
   const toggle = (key: string): void =>
     setExpanded((prev) => {
       const n = new Set(prev);
       if (n.has(key)) n.delete(key);
       else n.add(key);
+      return n;
+    });
+
+  const toggleUnit = (uk: string): void =>
+    setCollapsedUnits((prev) => {
+      const n = new Set(prev);
+      if (n.has(uk)) n.delete(uk);
+      else n.add(uk);
       return n;
     });
 
@@ -340,29 +398,75 @@ function CountryTreeView({
 
   const flat = useMemo(() => {
     const out: CountryFlatRow[] = [];
-    flattenCountry(filteredBrands, effectiveExpanded, out);
+    flattenCountry(filteredBrands, effectiveExpanded, collapsedUnits, out);
     return out;
-  }, [filteredBrands, effectiveExpanded]);
+  }, [filteredBrands, effectiveExpanded, collapsedUnits]);
 
   const columns: ColumnsType<CountryFlatRow> = [
     {
-      title: '品牌 / 系列 / 型号',
+      title: '品牌 / 系列 / 型号 / 平台',
       key: 'node',
       fixed: 'left',
-      width: 300,
-      onCell: (r) => ({
-        'data-testid': 'country-node',
-        'data-node-key': r.node.key,
-        'data-level': r.node.level,
-        onClick: r.unit ? undefined : () => toggle(r.node.key),
-        style: { cursor: r.unit ? 'default' : 'pointer' },
-      } as React.HTMLAttributes<HTMLElement>),
+      width: 340,
+      onCell: (r) => {
+        const uk = r.unit ? unitRowKey(r.node.key, r.unit.config) : '';
+        return {
+          'data-testid': r.plat ? 'country-platform-row' : 'country-node',
+          'data-node-key': r.node.key,
+          'data-level': r.plat ? '平台' : r.unit ? '配置' : r.node.level,
+          onClick: r.plat ? undefined : r.unit ? () => toggleUnit(uk) : () => toggle(r.node.key),
+          style: { cursor: r.plat ? 'default' : 'pointer' },
+        } as React.HTMLAttributes<HTMLElement>;
+      },
       render: (_: unknown, r) => {
-        const { node, depth, unit } = r;
-        if (unit) {
+        const { node, depth, unit, plat } = r;
+        if (plat && unit) {
           return (
-            <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, paddingLeft: depth * 16 + 22, color: color.mute }}>
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{unit.config || '（无配置）'}</span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, paddingLeft: depth * 16 + 18 }}>
+              <span
+                style={{
+                  fontSize: adminFont.note,
+                  lineHeight: '16px',
+                  padding: '0 6px',
+                  borderRadius: radius.control,
+                  background: color.canvasSoft2,
+                  border: `1px solid ${color.hairline}`,
+                  color: color.ink,
+                  fontWeight: 500,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {plat.platform}
+              </span>
+            </span>
+          );
+        }
+        if (unit) {
+          const uk = unitRowKey(node.key, unit.config);
+          const isOpen = !collapsedUnits.has(uk);
+          return (
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, paddingLeft: depth * 16 }}>
+              {unit.platformEntries.length > 0 ? (
+                <button
+                  type="button"
+                  aria-label={isOpen ? `收起 ${unit.config || '配置'} 平台` : `展开 ${unit.config || '配置'} 平台`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleUnit(uk);
+                  }}
+                  style={{ width: 16, height: 16, border: 'none', background: 'transparent', padding: 0, color: color.mute, cursor: 'pointer', display: 'grid', placeItems: 'center', flexShrink: 0 }}
+                >
+                  {isOpen ? <DownOutlined style={{ fontSize: 9 }} /> : <RightOutlined style={{ fontSize: 9 }} />}
+                </button>
+              ) : (
+                <span style={{ width: 16, flexShrink: 0 }} />
+              )}
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: color.body, fontWeight: 500 }}>
+                {unit.config || '（无配置）'}
+              </span>
+              <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute, flexShrink: 0 }}>
+                {unit.platformEntries.length} 平台
+              </span>
             </span>
           );
         }
@@ -409,52 +513,64 @@ function CountryTreeView({
         );
       },
     },
-    { title: '配置', key: 'cfg', width: 150, ellipsis: true, render: (_: unknown, r) => (r.unit ? <span title={r.unit.config}>{r.unit.config || '—'}</span> : null) },
-    { title: '在采平台', key: 'plat', width: 130, ellipsis: true, render: (_: unknown, r) => (r.unit?.platforms.length ? <span title={r.unit.platforms.join('、')}>{r.unit.platforms.join('、')}</span> : null) },
     {
       title: '监控链接',
       key: 'links',
-      render: (_: unknown, r) =>
-        r.unit ? (
-          r.unit.links.length ? (
-            <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-              {r.unit.links.map((l) => (
-                <ExtLink key={l.url} href={l.url} title={`${l.platform ? `${l.platform} · ` : ''}${l.url}`}>
-                  {l.platform || '链接'}
+      render: (_: unknown, r) => {
+        if (r.plat) {
+          return r.plat.links.length ? (
+            <span style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 10px', minWidth: 0 }}>
+              {r.plat.links.map((url, idx) => (
+                <ExtLink key={`${url}-${idx}`} href={url} title={`${r.plat!.platform} · ${url}`}>
+                  {r.plat!.links.length > 1 ? `监控链接 ${idx + 1}` : '商品链接'}
                 </ExtLink>
               ))}
             </span>
           ) : (
             <span style={{ color: color.mute }}>没有链接</span>
-          )
-        ) : null,
+          );
+        }
+        if (r.unit) {
+          return (
+            <span className="tnum" style={{ fontSize: adminFont.note, color: r.unit.links.length ? color.mute : color.warningInk }}>
+              {r.unit.links.length ? `${r.unit.links.length} 条链接` : '缺链接'}
+            </span>
+          );
+        }
+        return null;
+      },
     },
     {
       title: '价格行数',
       key: 'priceRows',
-      width: 92,
+      width: 96,
       align: 'right',
-      render: (_: unknown, r) => <span className="tnum" style={numStyle}>{r.unit ? formatInt(r.unit.priceRows) : r.node.priceRows ? formatInt(r.node.priceRows) : null}</span>,
+      render: (_: unknown, r) => {
+        const n = r.plat ? r.plat.priceRows : r.unit ? r.unit.priceRows : r.node.priceRows;
+        return <span className="tnum" style={numStyle}>{n ? formatInt(n) : r.plat ? '0' : null}</span>;
+      },
     },
     {
       title: '最新价',
       key: 'latest',
-      width: 128,
+      width: 144,
       align: 'right',
       render: (_: unknown, r) => {
-        if (r.unit) {
-          if (r.unit.latestPrice == null) return <span className="tnum" style={{ ...numStyle, color: color.mute }}>{weekLabel(r.unit.latestWeek)}</span>;
+        const lp = r.plat ? r.plat.latestPrice : r.unit ? r.unit.latestPrice : null;
+        const lw = r.plat ? r.plat.latestWeek : r.unit ? r.unit.latestWeek : r.node.latestWeek;
+        if (r.plat || r.unit) {
+          if (lp == null) return <span className="tnum" style={{ ...numStyle, color: color.mute }}>{weekLabel(lw)}</span>;
           return (
-            <Tooltip title={`最新有价周 ${weekLabel(r.unit.latestWeek)}（本币，周内最低）`}>
+            <Tooltip title={r.plat ? `${r.plat.platform} · 最新有价周 ${weekLabel(lw)}` : `最新有价周 ${weekLabel(lw)}（全平台最低）`}>
               <span className="tnum" style={{ ...numStyle, textAlign: 'right' }} data-testid="country-latest-price">
                 {currencySymbol(currency)}
-                {Math.round(r.unit.latestPrice).toLocaleString('en-US')}
-                <span style={{ color: color.mute, marginLeft: 6, fontVariantNumeric: 'tabular-nums' }}>{weekLabel(r.unit.latestWeek)}</span>
+                {Math.round(lp).toLocaleString('en-US')}
+                <span style={{ color: color.mute, marginLeft: 6, fontVariantNumeric: 'tabular-nums' }}>{weekLabel(lw)}</span>
               </span>
             </Tooltip>
           );
         }
-        return r.node.latestWeek ? <span className="tnum" style={{ ...numStyle, textAlign: 'right', color: color.mute }}>{weekLabel(r.node.latestWeek)}</span> : null;
+        return lw ? <span className="tnum" style={{ ...numStyle, textAlign: 'right', color: color.mute }}>{weekLabel(lw)}</span> : null;
       },
     },
   ];
@@ -472,7 +588,7 @@ function CountryTreeView({
       <Table<CountryFlatRow>
         className="lpl-admin-table"
         size="small"
-        rowKey={(r) => (r.unit ? `${r.node.key}\u001f${r.unit.config}` : r.node.key)}
+        rowKey={(r) => (r.plat && r.unit ? `${r.node.key}\u001f${r.unit.config}\u001f${r.plat.platform}` : r.unit ? `${r.node.key}\u001f${r.unit.config}` : r.node.key)}
         dataSource={flat}
         scroll={{ y: 560 }}
         pagination={false}
@@ -480,7 +596,7 @@ function CountryTreeView({
         columns={columns}
       />
       <p style={{ margin: `${space.sm}px 0 0`, fontSize: adminFont.note, color: color.mute }}>
-        型号灰字 = 传播名未维护（脱离品牌看不懂时可就地补：铅笔 / 双击编辑，保存后前台产品名一起更新）；配置行 = 该国的采集链接与最新价。
+        型号灰字 = 传播名未维护（铅笔 / 双击就地编辑，保存后前台产品名同步更新）；展开型号后按「配置 → 平台」逐行展示各平台监控链接、价格行数与最新价。
       </p>
     </AdminCard>
   );
@@ -502,8 +618,10 @@ export default function ProductTreePage() {
   const [industry, setIndustry] = useState<string>('');
   const [query, setQuery] = useState('');
   const [countryBrandFilter, setCountryBrandFilter] = useState<string>('');
+  const [countryPlatformFilter, setCountryPlatformFilter] = useState<string>('');
   const [countryLinkFilter, setCountryLinkFilter] = useState<'all' | 'nolink'>('all');
   const [countryBrands, setCountryBrands] = useState<string[]>([]);
+  const [countryPlatforms, setCountryPlatforms] = useState<string[]>([]);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [cell, setCell] = useState<CellRef | null>(null);
   const [onlyNoLink, setOnlyNoLink] = useState(false);
@@ -747,7 +865,7 @@ export default function ProductTreePage() {
           {view === 'country' && (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs }}>
               <span style={{ fontSize: adminFont.body, color: color.mute }}>国家</span>
-              <span style={{ width: 168 }} data-testid="coverage-country-box">
+              <span style={{ width: 134 }} data-testid="coverage-country-box">
                 <RegionCountrySelect
                   size="small"
                   ariaLabel="国家"
@@ -758,6 +876,7 @@ export default function ProductTreePage() {
                     if (typeof code === 'string') {
                       setCountry(code);
                       setCountryBrandFilter('');
+                      setCountryPlatformFilter('');
                     }
                   }}
                 />
@@ -774,6 +893,7 @@ export default function ProductTreePage() {
                 setIndustry(String(v));
                 setCell(null);
                 setCountryBrandFilter('');
+                setCountryPlatformFilter('');
               }}
               options={COVERAGE_INDUSTRIES.map((x) => ({ label: x || '全部', value: x }))}
             />
@@ -783,10 +903,22 @@ export default function ProductTreePage() {
               <Select
                 size="small"
                 aria-label="品牌筛选"
+                popupMatchSelectWidth={false}
                 value={countryBrandFilter}
                 onChange={setCountryBrandFilter}
-                style={{ width: 132 }}
+                style={{ width: 104 }}
                 options={[{ value: '', label: '全部品牌' }, ...countryBrands.map((b) => ({ value: b, label: brandLabelOf(b) }))]}
+                showSearch
+                optionFilterProp="label"
+              />
+              <Select
+                size="small"
+                aria-label="平台筛选"
+                popupMatchSelectWidth={false}
+                value={countryPlatformFilter}
+                onChange={setCountryPlatformFilter}
+                style={{ width: 108 }}
+                options={[{ value: '', label: '全部平台' }, ...countryPlatforms.map((p) => ({ value: p, label: p }))]}
                 showSearch
                 optionFilterProp="label"
               />
@@ -806,11 +938,11 @@ export default function ProductTreePage() {
             allowClear
             size="small"
             prefix={<SearchOutlined style={{ color: color.mute }} />}
-            placeholder={view === 'country' ? '搜索品牌 / 系列 / 型号 / 配置' : '搜索型号（忽略大小写、空格与标点）'}
+            placeholder={view === 'country' ? '搜索品牌 / 型号 / 平台' : '搜索型号'}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             aria-label="搜索型号"
-            style={{ width: 220 }}
+            style={{ width: 190 }}
           />
         </div>
 
@@ -819,12 +951,14 @@ export default function ProductTreePage() {
             country={country}
             industry={industry}
             brandFilter={countryBrandFilter}
+            platformFilter={countryPlatformFilter}
             linkFilter={countryLinkFilter}
             searchQuery={query}
             linkRows={linkRows}
             treeRows={treeRows}
             onSaved={() => setEpoch((n) => n + 1)}
             onBrandsReady={setCountryBrands}
+            onPlatformsReady={setCountryPlatforms}
           />
         ) : (
           <>
@@ -947,9 +1081,23 @@ function DetailPanel({
   onOnlyNoLink: (v: boolean) => void;
   noLinkCount: number;
 }): React.ReactNode {
-  const rows = units.map((u) => {
+  const rows = units.flatMap((u) => {
     const c = cell ? u.cells.get(cell.country) : undefined;
-    return { u, c };
+    const platNames = new Set<string>([
+      ...(c?.platforms ?? []),
+      ...(c?.links ?? []).map((l) => l.platform || '未标注平台'),
+    ]);
+    if (platNames.size === 0) {
+      return [{ key: `${u.brand}|${u.series}|${u.model}|${u.config}|_`, u, platform: '', links: [] as string[], priceRows: c?.priceRows ?? 0, latestWeek: c?.latestWeek ?? '' }];
+    }
+    return [...platNames].sort((a, b) => a.localeCompare(b, 'en')).map((plat) => ({
+      key: `${u.brand}|${u.series}|${u.model}|${u.config}|${plat}`,
+      u,
+      platform: plat,
+      links: (c?.links ?? []).filter((l) => (l.platform || '未标注平台') === plat).map((l) => l.url),
+      priceRows: c?.priceRows ?? 0,
+      latestWeek: c?.latestWeek ?? '',
+    }));
   });
   return (
     <AdminCard
@@ -974,20 +1122,20 @@ function DetailPanel({
       {!cell ? (
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="点击上方矩阵的格子，查看该范围的产品明细与监控链接" />
       ) : (
-        <Table<{ u: CoverageUnit; c?: { priceRows: number; platforms: string[]; latestWeek: string; links: { platform: string; url: string }[] } }>
+        <Table<{ key: string; u: CoverageUnit; platform: string; links: string[]; priceRows: number; latestWeek: string }>
           className="lpl-admin-table"
           size="small"
-          rowKey={(r) => `${r.u.brand}|${r.u.series}|${r.u.model}|${r.u.config}`}
+          rowKey="key"
           dataSource={rows}
           pagination={rows.length > 50 ? { pageSize: 50, showSizeChanger: false, showTotal: (t) => <span className="tnum">共 {t} 行</span> } : false}
           locale={{ emptyText: onlyNoLink ? '该范围的产品都有监控链接' : '该范围内没有产品' }}
           columns={[
-            { title: '品牌', key: 'brand', width: 110, ellipsis: true, render: (_: unknown, r) => <span title={r.u.brand}>{brandLabelOf(r.u.brand)}</span> },
+            { title: '品牌', key: 'brand', width: 104, ellipsis: true, render: (_: unknown, r) => <span title={r.u.brand}>{brandLabelOf(r.u.brand)}</span> },
             // 第六轮⑥：型号显示名 = 传播名 ‖ 型号；未维护（display = 型号原文）灰字
             {
               title: '型号',
               key: 'model',
-              width: 200,
+              width: 196,
               ellipsis: true,
               render: (_: unknown, r) => (
                 <span style={{ fontWeight: 500, color: r.u.modelDisplay !== r.u.model ? color.ink : color.mute }} title={r.u.modelDisplay !== r.u.model ? `${r.u.modelDisplay}（传播名）· ${r.u.model}` : r.u.model}>
@@ -995,17 +1143,29 @@ function DetailPanel({
                 </span>
               ),
             },
-            { title: '配置', key: 'config', width: 140, ellipsis: true, render: (_: unknown, r) => r.u.config || '—' },
-            { title: '在采平台', key: 'platforms', width: 160, render: (_: unknown, r) => (r.c?.platforms.length ? r.c.platforms.join('、') : '—') },
+            { title: '配置', key: 'config', width: 132, ellipsis: true, render: (_: unknown, r) => r.u.config || '—' },
+            {
+              title: '平台',
+              key: 'platform',
+              width: 124,
+              render: (_: unknown, r) =>
+                r.platform ? (
+                  <span style={{ fontSize: adminFont.note, padding: '0 6px', borderRadius: radius.control, background: color.canvasSoft2, border: `1px solid ${color.hairline}`, color: color.ink }}>
+                    {r.platform}
+                  </span>
+                ) : (
+                  '—'
+                ),
+            },
             {
               title: '监控链接',
               key: 'links',
               render: (_: unknown, r) =>
-                r.c?.links.length ? (
-                  <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                    {r.c.links.map((l) => (
-                      <ExtLink key={l.url} href={l.url} title={`${l.platform ? `${l.platform} · ` : ''}${l.url}`}>
-                        {l.platform || '链接'}
+                r.links.length ? (
+                  <span style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 10px', minWidth: 0 }}>
+                    {r.links.map((url, idx) => (
+                      <ExtLink key={`${url}-${idx}`} href={url} title={`${r.platform ? `${r.platform} · ` : ''}${url}`}>
+                        {r.links.length > 1 ? `监控链接 ${idx + 1}` : '商品链接'}
                       </ExtLink>
                     ))}
                   </span>
@@ -1013,8 +1173,8 @@ function DetailPanel({
                   <span style={{ color: color.mute }}>没有链接</span>
                 ),
             },
-            { title: '价格行数', key: 'priceRows', width: 92, align: 'right', render: (_: unknown, r) => <span className="tnum" style={numStyle}>{formatInt(r.c?.priceRows ?? 0)}</span> },
-            { title: '最近有价周', key: 'week', width: 104, align: 'right', render: (_: unknown, r) => <span className="tnum" style={{ ...numStyle, textAlign: 'right' }}>{weekLabel(r.c?.latestWeek ?? '')}</span> },
+            { title: '价格行数', key: 'priceRows', width: 88, align: 'right', render: (_: unknown, r) => <span className="tnum" style={numStyle}>{formatInt(r.priceRows)}</span> },
+            { title: '最近有价周', key: 'week', width: 100, align: 'right', render: (_: unknown, r) => <span className="tnum" style={{ ...numStyle, textAlign: 'right' }}>{weekLabel(r.latestWeek)}</span> },
           ]}
         />
       )}

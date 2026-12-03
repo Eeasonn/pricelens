@@ -395,11 +395,12 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
           {view === 'gantt' && (
             <Select
               size="small"
+              popupMatchSelectWidth={false}
               aria-label="年份"
               value={year}
               onChange={setYear}
               options={yearOptions}
-              style={{ width: 92 }}
+              style={{ width: 84 }}
             />
           )}
           <Input
@@ -410,7 +411,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
             placeholder="搜索国家 / 促销名 / 平台"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            style={{ width: 196 }}
+            style={{ width: 180 }}
           />
           <span className="tnum" style={{ marginLeft: 'auto', fontSize: adminFont.note, color: color.mute }}>
             已配 {formatInt(configuredCountryCount)}/{formatInt(dimRegion.length)} 国 · 共 {formatInt(draft.rows.length)} 条档期
@@ -441,15 +442,15 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
             </Button>
             <Select
               size="small"
+              popupMatchSelectWidth={false}
               value={null}
               placeholder="从某国复制档期…"
-              style={{ width: 164 }}
+              style={{ width: 140 }}
               options={countriesWithPromos}
               onChange={(fromCc: string) => {
                 copyPromosToCountries(fromCc, [...selectedCountries]);
                 setSelectedCountries(new Set());
               }}
-              popupMatchSelectWidth={200}
             />
             <Button size="small" type="text" onClick={() => setSelectedCountries(new Set())}>
               取消选择

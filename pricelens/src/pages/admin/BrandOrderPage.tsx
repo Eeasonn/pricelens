@@ -186,20 +186,22 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
         >
           <Select
             size="small"
+            popupMatchSelectWidth={false}
             aria-label="按国家筛选"
             value={countryFilter}
             onChange={setCountryFilter}
-            style={{ width: 152 }}
+            style={{ width: 128 }}
             showSearch
             optionFilterProp="label"
-            options={[{ value: '__all', label: '全部规则（含通配）' }, { value: '__wildcard', label: '仅国家通配' }, ...countries]}
+            options={[{ value: '__all', label: '全部国家（含通配）' }, { value: '__wildcard', label: '仅国家通配' }, ...countries]}
           />
           <Select
             size="small"
+            popupMatchSelectWidth={false}
             aria-label="按产业筛选"
             value={industryFilter}
             onChange={setIndustryFilter}
-            style={{ width: 136 }}
+            style={{ width: 96 }}
             options={[{ value: '__all', label: '全部产业' }, { value: '__wildcard', label: '仅产业通配' }, ...INDUSTRY_OPTIONS]}
           />
           <Input
@@ -210,7 +212,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
             placeholder="搜索国家 / 品牌 / 备注"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            style={{ width: 204 }}
+            style={{ width: 184 }}
           />
           <span className="tnum" style={{ marginLeft: 'auto', fontSize: adminFont.note, color: color.mute }}>
             共 {formatInt(shownRows.length)} / {formatInt(draft.rows.length)} 条规则

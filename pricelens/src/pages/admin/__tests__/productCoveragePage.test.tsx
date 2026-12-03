@@ -152,7 +152,13 @@ describe('产品覆盖页 · 按国家视角（第六轮②）', () => {
     const unit = model!.units[0];
     const unitRow = document.querySelector<HTMLElement>(`[data-testid="country-node"][data-node-key="${CSS.escape(model!.key)}"]`)!.closest('tr')!.nextSibling as HTMLElement;
     expect(unitRow).toBeTruthy();
-    if (unit.links.length) expect(unitRow.textContent).toContain(unit.links[0].platform || '链接');
+    expect(unitRow.textContent).toContain(`${unit.platformEntries.length} 平台`);
+    // 平台在配置下方拆行显示（Eason 2026-12-03）
+    const platRows = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="country-platform-row"]'));
+    expect(platRows.length).toBeGreaterThanOrEqual(unit.platformEntries.length);
+    if (unit.platformEntries.length) {
+      expect(platRows.map((el) => el.closest('tr')?.textContent ?? '').join(' ')).toContain(unit.platformEntries[0].platform);
+    }
   });
 
   itPage('传播名就地编辑：铅笔 → 输入 → 回车 = upsert 产品树整行 + refreshPack', async () => {

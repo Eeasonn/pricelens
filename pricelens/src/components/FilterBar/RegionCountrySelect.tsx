@@ -122,6 +122,7 @@ export default function RegionCountrySelect({ value, onChange, size, placeholder
       value={value}
       placeholder={placeholder}
       optionRender={options.length ? optionRender : undefined}
+      popupClassName="lpl-country-cascader-popup"
       popupRender={(menus) => <CountryDropdown>{menus}</CountryDropdown>}
       allowClear={allowClear}
       size={size}

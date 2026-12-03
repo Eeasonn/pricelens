@@ -127,10 +127,11 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap', marginBottom: space.md }}>
         <Select
           size="small"
+          popupMatchSelectWidth={false}
           aria-label="区域筛选"
           value={regionFilter}
           onChange={setRegionFilter}
-          style={{ width: 140 }}
+          style={{ width: 98 }}
           options={[{ value: '', label: '全部区域' }, ...regions.map((x) => ({ value: x, label: x }))]}
         />
         <Input
@@ -141,7 +142,7 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
           placeholder="搜索国家编码 / 国家名 / 平台 / 默认主品"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          style={{ width: 248 }}
+          style={{ width: 220 }}
         />
         <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
           共 {formatInt(shown.length)} / {formatInt(draft.rows.length)} 国
@@ -397,10 +398,11 @@ function TimeMappingTab({ canEdit }: { canEdit: boolean }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap', marginBottom: space.md }}>
         <Select
           size="small"
+          popupMatchSelectWidth={false}
           aria-label="年份筛选"
           value={yearFilter}
           onChange={setYearFilter}
-          style={{ width: 112 }}
+          style={{ width: 92 }}
           options={[{ value: '', label: '全部年份' }, ...years.map((y) => ({ value: y, label: `${y} 年` }))]}
         />
         <Input
@@ -411,7 +413,7 @@ function TimeMappingTab({ canEdit }: { canEdit: boolean }) {
           placeholder="搜索周次（如 2026W48）/ 月 / 季 / 日期"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          style={{ width: 240 }}
+          style={{ width: 220 }}
         />
         <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
           共 {formatInt(shown.length)} 周
@@ -520,26 +522,28 @@ function LinkOpsTab({ canEdit }: { canEdit: boolean }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap', marginBottom: space.md }}>
         <Select
           size="small"
+          popupMatchSelectWidth={false}
           aria-label="国家筛选"
           value={country}
           onChange={(v) => {
             setCountry(v);
             setPage(1);
           }}
-          style={{ width: 140 }}
+          style={{ width: 104 }}
           showSearch
           optionFilterProp="label"
           options={[{ value: '', label: '全部国家' }, ...countries]}
         />
         <Select
           size="small"
+          popupMatchSelectWidth={false}
           aria-label="产业筛选"
           value={industry}
           onChange={(v) => {
             setIndustry(v);
             setPage(1);
           }}
-          style={{ width: 112 }}
+          style={{ width: 86 }}
           options={[{ value: '', label: '全部产业' }, ...INDUSTRIES.map((x) => ({ value: x, label: x }))]}
         />
         <Input
@@ -552,7 +556,7 @@ function LinkOpsTab({ canEdit }: { canEdit: boolean }) {
             setPlatform(e.target.value);
             setPage(1);
           }}
-          style={{ width: 132 }}
+          style={{ width: 112 }}
         />
         <Input
           allowClear
@@ -565,7 +569,7 @@ function LinkOpsTab({ canEdit }: { canEdit: boolean }) {
             setQ(e.target.value);
             setPage(1);
           }}
-          style={{ width: 208 }}
+          style={{ width: 186 }}
         />
         <span style={{ flex: 1 }} />
         <TableQuickIO table="链接运营表" canEdit={canEdit} filteredQuery={queryParams} onImported={load} />
@@ -685,26 +689,28 @@ function SalesTab({ canEdit }: { canEdit: boolean }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap', marginBottom: space.md }}>
         <Select
           size="small"
+          popupMatchSelectWidth={false}
           aria-label="国家筛选"
           value={country}
           onChange={(v) => {
             setCountry(v);
             setPage(1);
           }}
-          style={{ width: 140 }}
+          style={{ width: 104 }}
           showSearch
           optionFilterProp="label"
           options={[{ value: '', label: '全部国家' }, ...countries]}
         />
         <Select
           size="small"
+          popupMatchSelectWidth={false}
           aria-label="产业筛选"
           value={industry}
           onChange={(v) => {
             setIndustry(v);
             setPage(1);
           }}
-          style={{ width: 112 }}
+          style={{ width: 86 }}
           options={[{ value: '', label: '全部产业' }, ...INDUSTRIES.map((x) => ({ value: x, label: x }))]}
         />
         <Input

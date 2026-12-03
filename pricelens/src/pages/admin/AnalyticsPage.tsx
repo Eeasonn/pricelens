@@ -391,10 +391,11 @@ export default function AnalyticsPage() {
             <Space size={space.xs}>
               <Select
                 size="small"
+                popupMatchSelectWidth={false}
                 aria-label="角色筛选"
                 value={userRoleFilter}
                 onChange={setUserRoleFilter}
-                style={{ width: 100 }}
+                style={{ width: 92 }}
                 options={[
                   { value: '', label: '全部角色' },
                   { value: 'admin', label: ROLE_LABELS.admin },

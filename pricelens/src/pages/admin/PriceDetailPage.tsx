@@ -1110,14 +1110,14 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       >
         {/* 顶部筛选行 */}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginBottom: space.sm, alignItems: 'center' }}>
-          <Select allowClear size="small" placeholder="国家" value={filters.国家编码} onChange={(v) => set({ 国家编码: v, 平台: undefined, 品牌: undefined, 型号: undefined })} options={countries} style={{ width: 120 }} showSearch optionFilterProp="label" aria-label="国家" />
-          <Select allowClear size="small" placeholder="产业" value={filters.产业} onChange={(v) => set({ 产业: v })} options={INDUSTRIES.map((x) => ({ value: x, label: x }))} style={{ width: 90 }} aria-label="产业" />
-          <Select allowClear size="small" placeholder="品牌" value={filters.品牌} onChange={(v) => set({ 品牌: v, 型号: undefined })} options={brandOpts.map((b) => ({ value: b.value, label: brandLabelOf(b.value), title: b.value }))} style={{ width: 130 }} showSearch aria-label="品牌" />
-          <Select allowClear size="small" placeholder={filters.品牌 ? '型号' : '型号（先选品牌）'} disabled={!filters.品牌} value={filters.型号} onChange={(v) => set({ 型号: v })} options={modelOpts.map((m) => ({ value: m.value, label: m.label }))} style={{ width: 190 }} showSearch aria-label="型号" />
-          <Select allowClear size="small" placeholder="起始周" value={filters.weekFrom} onChange={(v) => set({ weekFrom: v })} options={weeks} style={{ width: 104 }} aria-label="起始周" />
+          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="国家" value={filters.国家编码} onChange={(v) => set({ 国家编码: v, 平台: undefined, 品牌: undefined, 型号: undefined })} options={countries} style={{ width: 98 }} showSearch optionFilterProp="label" aria-label="国家" />
+          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="产业" value={filters.产业} onChange={(v) => set({ 产业: v })} options={INDUSTRIES.map((x) => ({ value: x, label: x }))} style={{ width: 78 }} aria-label="产业" />
+          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="品牌" value={filters.品牌} onChange={(v) => set({ 品牌: v, 型号: undefined })} options={brandOpts.map((b) => ({ value: b.value, label: brandLabelOf(b.value), title: b.value }))} style={{ width: 106 }} showSearch aria-label="品牌" />
+          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder={filters.品牌 ? '型号' : '型号（先选品牌）'} disabled={!filters.品牌} value={filters.型号} onChange={(v) => set({ 型号: v })} options={modelOpts.map((m) => ({ value: m.value, label: m.label }))} style={{ width: 156 }} showSearch aria-label="型号" />
+          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="起始周" value={filters.weekFrom} onChange={(v) => set({ weekFrom: v })} options={weeks} style={{ width: 96 }} aria-label="起始周" />
           <span style={{ color: color.mute }}>–</span>
-          <Select allowClear size="small" placeholder="结束周" value={filters.weekTo} onChange={(v) => set({ weekTo: v })} options={weeks} style={{ width: 104 }} aria-label="结束周" />
-          <Select allowClear size="small" placeholder="平台" value={filters.平台} onChange={(v) => set({ 平台: v })} options={platformOpts} style={{ width: 130 }} showSearch aria-label="平台" />
+          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="结束周" value={filters.weekTo} onChange={(v) => set({ weekTo: v })} options={weeks} style={{ width: 96 }} aria-label="结束周" />
+          <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="平台" value={filters.平台} onChange={(v) => set({ 平台: v })} options={platformOpts} style={{ width: 108 }} showSearch aria-label="平台" />
           <Input
             allowClear
             size="small"
@@ -1129,7 +1129,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
               if (!e.target.value) set({ q: undefined });
             }}
             onPressEnter={() => set({ q: qInput || undefined })}
-            style={{ width: 200 }}
+            style={{ width: 176 }}
             aria-label="全文搜索"
           />
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>

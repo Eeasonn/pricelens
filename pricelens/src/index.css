@@ -77,6 +77,20 @@ button {
   color: #0070f3;
   text-decoration: underline;
 }
+
+/* 地区部 → 国家双层下拉：去掉 antd 默认 111px min-width，按内容贴合收窄、不留大片右侧空白 */
+.lpl-country-cascader-popup .ant-cascader-menu {
+  min-width: 0 !important;
+  width: max-content;
+  padding: 4px;
+}
+.lpl-country-cascader-popup .ant-cascader-menu-item {
+  padding: 4px 10px;
+  gap: 8px;
+}
+.lpl-country-cascader-popup .ant-cascader-menu-item-expand-icon {
+  margin-left: 6px;
+}
 .tt-prod-link:focus-visible {
   color: #0070f3;
 }

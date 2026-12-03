@@ -88,16 +88,18 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
         <Space wrap size={8} style={{ marginBottom: space.sm }}>
           <Select
             allowClear
+            popupMatchSelectWidth={false}
             placeholder="涉及表"
-            style={{ width: 150 }}
+            style={{ width: 118 }}
             value={tableFilter}
             onChange={setTableFilter}
             options={tableOptions}
           />
           <Select
             allowClear
+            popupMatchSelectWidth={false}
             placeholder="操作者"
-            style={{ width: 130 }}
+            style={{ width: 96 }}
             value={opFilter}
             onChange={setOpFilter}
             options={operatorOptions}
@@ -106,7 +108,7 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
             allowClear
             prefix={<SearchOutlined style={{ color: color.mute }} />}
             placeholder="搜原因 / 时间 / 操作者"
-            style={{ width: 220 }}
+            style={{ width: 196 }}
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />

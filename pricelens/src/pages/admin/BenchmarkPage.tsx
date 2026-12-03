@@ -701,7 +701,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
             borderBottom: `1px solid ${color.hairline}`,
           }}
         >
-          <span style={{ width: 168 }} data-testid="bench-country-box">
+          <span style={{ width: 134 }} data-testid="bench-country-box">
             <RegionCountrySelect
               size="small"
               ariaLabel="国家"
@@ -725,10 +725,11 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
           />
           <Select
             size="small"
+            popupMatchSelectWidth={false}
             value={seriesFilter}
             onChange={setSeriesFilter}
             aria-label="系列筛选"
-            style={{ width: 132 }}
+            style={{ width: 104 }}
             options={[{ value: '', label: '全部系列' }, ...unitsBySeries.seriesKeys.map((s) => ({ value: s, label: s || '未分系列' }))]}
           />
           <Segmented
@@ -750,7 +751,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
             placeholder="搜索型号 / 规格 / 竞品"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            style={{ width: 196 }}
+            style={{ width: 176 }}
           />
           <span className="tnum" style={{ marginLeft: 'auto', fontSize: adminFont.note, color: color.mute }}>
             {checked.size > 0 ? `已勾 ${formatInt(checked.size)} 个规格 · ` : ''}

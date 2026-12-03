@@ -471,6 +471,15 @@ export function searchCoverage(matrix: CoverageMatrix, query: string, limit = 30
 // 通用规则不按品牌 / 国家分支。
 // ============================================================
 
+/** 单个平台在指定「型号 × 配置」下的独立行事实（Eason 2026-12-03：平台作为独立字段在产品下方拆行显示） */
+export interface CountryPlatformEntry {
+  platform: string;
+  priceRows: number;
+  latestWeek: string;
+  latestPrice: number | null;
+  links: string[];
+}
+
 /** 一条「型号 × 配置」在指定国家的采集事实 */
 export interface CountryUnit {
   brand: string;
@@ -488,6 +497,8 @@ export interface CountryUnit {
   /** 最新有价周内的最低本币价；该单元无价 = null */
   latestPrice: number | null;
   links: { platform: string; url: string }[];
+  /** 按平台拆开的独立明细（按价格行数降序、名称升序） */
+  platformEntries: CountryPlatformEntry[];
 }
 
 export interface CountryNode {
@@ -538,6 +549,7 @@ export function buildCountryTree(input: {
   }
 
   const units = new Map<string, CountryUnit>();
+  const platMapByUnit = new Map<string, Map<string, CountryPlatformEntry>>();
   const unitOf = (brand: string, series: string, model: string, config: string, industry: string): CountryUnit => {
     const k = [brand, series, model, config].join(SEP);
     let u = units.get(k);
@@ -554,10 +566,23 @@ export function buildCountryTree(input: {
         latestWeek: '',
         latestPrice: null,
         links: [],
+        platformEntries: [],
       };
       units.set(k, u);
+      platMapByUnit.set(k, new Map());
     }
     return u;
+  };
+  const platEntryOf = (u: CountryUnit, rawPlat: string): CountryPlatformEntry => {
+    const k = [u.brand, u.series, u.model, u.config].join(SEP);
+    const plat = rawPlat.trim() || '未标注平台';
+    const pm = platMapByUnit.get(k)!;
+    let pe = pm.get(plat);
+    if (!pe) {
+      pe = { platform: plat, priceRows: 0, latestWeek: '', latestPrice: null, links: [] };
+      pm.set(plat, pe);
+    }
+    return pe;
   };
 
   for (const f of input.facts) {
@@ -576,18 +601,36 @@ export function buildCountryTree(input: {
     } else if (f.week_id === u.latestWeek && (u.latestPrice == null || f.price_local < u.latestPrice)) {
       u.latestPrice = f.price_local;
     }
+    const pe = platEntryOf(u, platform);
+    pe.priceRows += 1;
+    if (f.week_id > pe.latestWeek) {
+      pe.latestWeek = f.week_id;
+      pe.latestPrice = f.price_local;
+    } else if (f.week_id === pe.latestWeek && (pe.latestPrice == null || f.price_local < pe.latestPrice)) {
+      pe.latestPrice = f.price_local;
+    }
   }
 
   for (const r of input.linkRows) {
     if ((r['国家'] ?? '') !== input.country) continue;
     if (input.industry && (r['产业'] ?? '') !== input.industry) continue;
     const path = linkPathOf(r);
+    const plat = (r['平台'] ?? '').trim();
     for (const col of LINK_COLS) {
       const url = (r[col] ?? '').trim();
       if (!url) continue;
       // 不去重：链接口径 = 链接运营表「链接1–12」非空单元格数（与覆盖矩阵一致）
-      unitOf(path[2], path[3], path[4], path[5], path[1]).links.push({ platform: r['平台'] ?? '', url });
+      const u = unitOf(path[2], path[3], path[4], path[5], path[1]);
+      u.links.push({ platform: plat, url });
+      platEntryOf(u, plat).links.push(url);
     }
+  }
+
+  for (const [k, u] of units) {
+    const pm = platMapByUnit.get(k);
+    u.platformEntries = pm
+      ? [...pm.values()].sort((a, b) => b.priceRows - a.priceRows || a.platform.localeCompare(b.platform, 'en', { numeric: true }))
+      : [];
   }
 
   // 节点树（品牌 → 系列 → 型号），单元上卷计数
