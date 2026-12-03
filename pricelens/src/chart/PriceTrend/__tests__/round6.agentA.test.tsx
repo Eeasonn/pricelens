@@ -332,8 +332,11 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
     const bandProps = harness.chartProps.filter((p) => p.tipBand === 'top');
     expect(bandProps.length).toBeGreaterThanOrEqual(2);
     for (const p of bandProps) expect(p.tipBandRows as number).toBeGreaterThanOrEqual(1);
-    // 品牌显示下图上只有价格：不传价差基准 → 卡片不出价差列、没有基准线量尺
-    expect(bandProps.every((p) => p.tipDiffBaseKey == null && p.rulerKey == null && p.rangeMode == null)).toBe(true);
+    // 品牌显示下图上只有价格：不传价差基准 → 卡片不出价差列、没有基准线量尺。2026-12-03 Eason
+    // 「区间模式在产品组 / 品牌 / 合并都要生效」：读数方式照传（三种模式共用会话态），
+    // 量尺用 rangeRuler=false 显式关掉（每条线的变化写进各自名称药丸）
+    expect(bandProps.every((p) => p.tipDiffBaseKey == null && p.rulerKey == null)).toBe(true);
+    expect(bandProps.every((p) => p.rangeMode === 'extreme' && typeof p.onRangeMode === 'function' && p.rangeRuler === false)).toBe(true);
     // E2：明细每列默认基准 = 该列（可见）第一个产品
     await waitFor(() => expect(tableGroups.length).toBe(2));
     expect(tableGroups.find((g) => g.key === 'columns-brand|HUAWEI')?.mainKey).toBe('m-huawei-a__12GB+256GB');

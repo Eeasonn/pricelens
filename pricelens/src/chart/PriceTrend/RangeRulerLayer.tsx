@@ -6,6 +6,8 @@
 // 本组件只负责画。
 // 2026-12-03 Eason 选定「线末标注」：区间模式里选区内所有线都留着，量尺仍只量主品；其它每条线
 // 在选区段末端挂自己的变化数（涨跌带小三角；没变价的标灰色 0.0%），选区内的变价点画空心圆。
+// 同日三轮（Eason「还是看不清，需要重新设计」）：数字不再挂图上线尾，改写进各线名称带药丸
+// 第 2 行（Chart.ZoneNamePill）；本图层只画变价点。
 // ============================================================
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { CloseOutlined } from '@ant-design/icons';
@@ -199,36 +201,22 @@ export default function RangeRulerLayer(props: {
           <rect x={m.bandRight} y={props.plotTop} width={props.plotRight - m.bandRight} height={bandH} fill={rangeRuler.outside} />
         )}
       </svg>
-      {/* 量尺 + 极值点 + 线末标注 */}
+      {/* 量尺 + 极值点 + 其它线变价点 */}
       <svg aria-hidden data-testid="range-ruler" style={{ ...svgStyle, ...fontStyle, zIndex: 16 }}>
-        {m.endMarks.map((mk) => {
-          const tw = props.measure(mk.text, 12, 600);
-          const triX = mk.x - tw - 7;
-          const triY = mk.labelY;
-          return (
-            <g key={`end-mark-${mk.key}`} data-testid="range-end-mark" data-dir={mk.dir} data-flat={mk.flat ? '1' : '0'}>
-              {mk.changes.map((c) => (
-                <circle key={`chg-${c.x}`} cx={c.x} cy={c.y} r={3} fill={color.canvas} stroke={mk.color} strokeWidth={1.6} />
-              ))}
-              {mk.dir > 0 && <path d={`M${triX - 2.5} ${triY - 4.5}l2.5 -5 2.5 5z`} fill={mk.color} />}
-              {mk.dir < 0 && <path d={`M${triX - 2.5} ${triY - 9.5}l2.5 5 2.5 -5z`} fill={mk.color} />}
-              <text
-                x={mk.x}
-                y={mk.labelY}
-                textAnchor="end"
-                fontSize={12}
-                fontWeight={mk.flat ? 500 : 600}
-                fill={mk.flat ? color.mute : mk.color}
-                stroke={color.canvas}
-                strokeWidth={3}
-                paintOrder="stroke"
-                strokeLinejoin="round"
-              >
-                {mk.text}
-              </text>
-            </g>
-          );
-        })}
+        {/* 其它线的变价点：数字在各自名称药丸的第 2 行（2026-12-03 三轮：线末标注在线密时
+            互相压、压量尺，看不清）——图上只留「哪里变的价」 */}
+        {m.lineChanges.map((lc) => lc.changes.map((c, i) => (
+          <circle
+            key={`chg-${lc.key}-${i}`}
+            data-testid="range-change-dot"
+            cx={c.x}
+            cy={c.y}
+            r={3}
+            fill={color.canvas}
+            stroke={lc.color}
+            strokeWidth={1.6}
+          />
+        )))}
         {!m.single && m.parts.map((part) => (
           <g key={`ruler-${part.kind}`} data-testid={`range-ruler-${part.kind}`}>
             {part.chipY != null && part.a && guide(part.a.x, part.a.y)}

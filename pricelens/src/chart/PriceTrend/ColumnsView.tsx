@@ -54,10 +54,11 @@ import ChartToolRow from './ChartToolRow';
 import type { YLimitState } from './YLimitInputs';
 import SplitAxisColumn from './SplitAxisColumn';
 import SplitTimeTrack, { normalizePanelWindow, SPLIT_TRACK_H } from './SplitTimeTrack';
+import SplitScrollBar from './SplitScrollBar';
 import LegendTools from './LegendTools';
 import { AXIS_SYNC_TOGGLE_MIN_W, PanelToolBtn } from './PanelTools';
 import AxisSyncDock from './AxisSyncDock';
-import { brushInWindow } from './rangeRuler';
+import { brushInWindow, type RangeMode } from './rangeRuler';
 import {
   GRID,
   PANE_HEAD_H,
@@ -212,6 +213,9 @@ export default function ColumnsView(props: {
   const [hoverKey, setHoverKey] = useState<string | null>(null);
   const [adjusting, setAdjusting] = useState(false);
   const [brushRange, setBrushRange] = useState<[number, number] | null>(null);
+  // 区间读数方式与产品组 / 合并图同一份会话态（2026-12-03 Eason：区间模式的改动在产品组 / 品牌 / 合并
+  // 三种显示模式下都要生效）
+  const [rangeMode, setRangeMode] = usePageViewState<RangeMode>('dashboard.rangeMode', () => 'extreme');
   const [crossIdx, setCrossIdx] = useState<number | null>(null);
   const [brandCross, setBrandCross] = useState<Record<string, number | null>>({});
   const [crossY, setCrossY] = useState<number | null>(null);
@@ -884,7 +888,9 @@ export default function ColumnsView(props: {
         </div>
       ) : (
         <div style={{ display: 'flex', alignItems: 'stretch', gap: space.xs }}>
-          <div className="lpl-card-scroll" style={{ flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', gap: space.md }}>
+          {/* price-trend-split-body = 卡片滚动区 + 底部滑动块的共同父级：滑动块「鼠标在分列区域内」
+              （加重档）的判定范围（index.css .price-trend-split-body:hover），与产品组同一套 */}
+          <div className="lpl-card-scroll price-trend-split-body" style={{ flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', gap: space.md }}>
             {rows.map((row, ri) => (
               <div key={`row-${ri}`} style={{ display: 'flex', alignItems: 'flex-start', gap: space.md }}>
                 {placementScale
@@ -893,6 +899,7 @@ export default function ColumnsView(props: {
                 <div
                   ref={trackAndGridRef}
                   onScroll={columnsNavigation.onScroll}
+                  className="price-trend-split-scroll"
                   style={{
                     flex: '1 1 0', minWidth: 0, display: 'grid', gap: space.md,
                     gridAutoFlow: 'column',
@@ -992,14 +999,19 @@ export default function ColumnsView(props: {
                           // 各列按折行后的最大行数统一带高，绘图区顶边对齐。
                           // 第六轮 E6：只在可见列 ≥ 2 时用带——只剩 1 列 = 跟随鼠标的图内浮卡
                           {...(bandOn ? { tipBand: 'top' as const, tipBandRows } : {})}
-                          // 品牌显示下图上只有价格（2026-12-02 Eason：价差在品牌显示下删除）——不出价差列、
-                          // 没有基准线量尺；区间刷选 = 普通高亮，全部折线保留
+                          // 品牌显示下图上只有价格（2026-12-02 Eason：价差在品牌显示下删除）——不出价差列；
+                          // 一列里混着我司和竞品、没有基准线 → 不出量尺幅度框（rangeRuler=false），
+                          // 选区内每条线的变化写进各自名称药丸（2026-12-03 Eason：区间模式三种显示模式
+                          // 都要生效），全部折线保留
                           series={p.vis}
                           hiddenKeys={hiddenKeys}
                           nameSeries={p.all}
                           onToggleHidden={toggleHidden}
                           brush={ownBrush}
                           onBrushChange={(r) => setBrushRange(r ? [r[0] + pw[0], r[1] + pw[0]] : null)}
+                          rangeMode={rangeMode}
+                          onRangeMode={setRangeMode}
+                          rangeRuler={false}
                           granularity={state.granularity}
                           currency={state.currency}
                           priceTypes={state.priceTypes}
@@ -1057,6 +1069,9 @@ export default function ColumnsView(props: {
                 </div>
               </div>
             ))}
+            {/* 横向滑动块（2026-12-03 Eason：滑动条的调整在所有显示模式下都生效）——与产品组同一条；
+                容器原生滚动条已隐藏（index.css .price-trend-split-scroll） */}
+            <SplitScrollBar trackRef={gridRef} />
           </div>
         </div>
       )}

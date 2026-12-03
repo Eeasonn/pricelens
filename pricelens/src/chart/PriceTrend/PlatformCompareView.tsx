@@ -38,12 +38,13 @@ import { color, fontSize, formatPrice, radius, selectAccent, selectSoft, selectS
 import { DeleteX } from '../../components/ProductPicker/pickerBits';
 import { preferredSelectedProduct, selectedProductsOf, type SelectedProductPick } from './selectedProducts';
 import Chart from './Chart';
-import XBrush from './XBrush';
+import SplitTimeTrack, { TRACK_LABELS } from './SplitTimeTrack';
 import {
   bucketSpans,
   computeYAxis,
   dataBucketRange,
   estGridLeft,
+  GRID,
   perUsdOf,
   type Bucket,
   type YScale,
@@ -921,18 +922,21 @@ export default function PlatformCompareView(props: {
           显示的时间段，不动筛选范围）——与主图合并态的筛选范围编辑器外观相同，文案按
           semantics 区分（2026-11-29 审计修复 P2-28） */}
       {props.buckets.length > 0 && winSeries.length > 0 && (
-        <XBrush
-          buckets={props.buckets}
-          s={props.win.s}
-          e={props.win.e}
-          lo={props.filterBounds[0]}
-          hi={props.filterBounds[1]}
-          plotLeft={gridLeft}
-          granularity={state.granularity}
-          onChange={props.onWindowChange}
-          onAdjusting={props.onAdjusting}
-          semantics="window"
-        />
+        // 2026-12-03 Eason「时间轴的调整在所有模式下都生效」：与主图同一条 SplitTimeTrack，
+        // 左右缘对齐绘图区；语义仍是查看窗口（TRACK_LABELS.window）
+        <div style={{ margin: `0 ${GRID.right}px 6px ${gridLeft}px` }}>
+          <SplitTimeTrack
+            ids={props.buckets.map((b) => b.id)}
+            lo={props.filterBounds[0]}
+            hi={props.filterBounds[1]}
+            s={props.win.s}
+            e={props.win.e}
+            granularity={state.granularity}
+            onChange={props.onWindowChange}
+            onAdjusting={props.onAdjusting}
+            labels={TRACK_LABELS.window}
+          />
+        </div>
       )}
       {/* 口径注（业务语） */}
       <div style={{ fontSize: 11, color: color.mute, marginTop: 8, lineHeight: '17px' }}>

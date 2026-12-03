@@ -61,6 +61,26 @@ function useObservedWidth(): [MutableRefObject<HTMLDivElement | null>, number] {
   return [ref, w];
 }
 
+/** 轨道的可访问名与提示（随语义变化，审计 P2-28）：拖动它改的是什么，读屏与悬停提示要说对 */
+export interface TrackLabels {
+  /** 平移块的可访问名与悬停提示 */
+  pan: string;
+  panTitle: string;
+  /** 两端图钉的可访问名（读屏用全称）与悬停提示前缀（图上空间紧，用短称） */
+  start: string;
+  end: string;
+  startTitle: string;
+  endTitle: string;
+}
+export const TRACK_LABELS = {
+  /** 分图 / 分列的面板轨道（缺省） */
+  panel: { pan: '平移本图时间段', panTitle: '拖动调整查看窗口，不改变筛选范围', start: '本图时间起点', end: '本图时间终点', startTitle: '起点', endTitle: '终点' },
+  /** 合并图底部：两手柄 = 最早 / 最晚时间，直接落筛选器 */
+  filter: { pan: '平移时间范围', panTitle: '拖动调整时间范围：起点 = 最早时间，终点 = 最晚时间', start: '最早时间', end: '最晚时间', startTitle: '最早时间', endTitle: '最晚时间' },
+  /** 多平台对比底部：只改图上显示的时间段 */
+  window: { pan: '平移查看窗口', panTitle: '拖动调整查看窗口：只改变图上显示的时间段，不改变筛选范围', start: '查看窗口起点', end: '查看窗口终点', startTitle: '查看窗口起点', endTitle: '查看窗口终点' },
+} as const satisfies Record<string, TrackLabels>;
+
 export default function SplitTimeTrack(props: {
   /** 可调全域的桶 id（= 数据全集：轨道左边界是最早周；2026-12-03 Eason 起，此前限定为筛选范围导致往前拉不动）。 */
   ids: string[];
@@ -71,8 +91,13 @@ export default function SplitTimeTrack(props: {
   granularity: Granularity;
   onChange: (s: number, e: number) => void;
   onAdjusting?: (v: boolean) => void;
+  /** 可访问名与提示（缺省 = 面板口径 TRACK_LABELS.panel）。2026-12-03 起合并图 / 多平台对比的底部
+   *  轨道也换成这一条（Eason：时间轴的调整在所有显示模式下都生效），各自的语义沿用此前
+   *  XBrush 的两套说法（审计 P2-28）：编辑筛选范围 = 最早 / 最晚时间；编辑查看窗口 = 起点 / 终点 */
+  labels?: TrackLabels;
 }) {
   const { ids, lo, hi, s, e, granularity, onChange, onAdjusting } = props;
+  const labels = props.labels ?? TRACK_LABELS.panel;
   const [trackRef, trackW] = useObservedWidth();
   const dragRef = useRef<{ kind: DragKind; startX: number; startS: number; startE: number } | null>(null);
   const [panning, setPanning] = useState(false);
@@ -149,8 +174,8 @@ export default function SplitTimeTrack(props: {
         />
       ))}
       <div
-        title="拖动调整查看窗口，不改变筛选范围"
-        aria-label="平移本图时间段"
+        title={labels.panTitle}
+        aria-label={labels.pan}
         style={{
           position: 'absolute', left: `${pct(s)}%`, width: `${pct(e + 1) - pct(s)}%`, top: SPLIT_TRACK_RAIL_TOP, height: SPLIT_TRACK_RAIL_H,
           borderRadius: 12, background: panning ? trackColors.fillStrong : trackColors.fill,
@@ -163,10 +188,10 @@ export default function SplitTimeTrack(props: {
         style={{ ...handleStyle(), left: `${pct(s)}%` }}
         role="slider"
         tabIndex={0}
-        aria-label="本图时间起点"
+        aria-label={labels.start}
         aria-valuemin={lo} aria-valuemax={Math.max(lo, e - MIN_WINDOW + 1)} aria-valuenow={s}
         aria-valuetext={textOf(s)}
-        title={`起点 ${textOf(s)}`}
+        title={`${labels.startTitle} ${textOf(s)}`}
         onKeyDown={(event) => {
           if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
           event.preventDefault();
@@ -182,10 +207,10 @@ export default function SplitTimeTrack(props: {
         style={{ ...handleStyle(), left: `${pct(e + 1)}%` }}
         role="slider"
         tabIndex={0}
-        aria-label="本图时间终点"
+        aria-label={labels.end}
         aria-valuemin={Math.min(hi, s + MIN_WINDOW - 1)} aria-valuemax={hi} aria-valuenow={e}
         aria-valuetext={textOf(e)}
-        title={`终点 ${textOf(e)}`}
+        title={`${labels.endTitle} ${textOf(e)}`}
         onKeyDown={(event) => {
           if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
           event.preventDefault();

@@ -378,6 +378,10 @@ export interface ChartProps {
   onRangeMode?: (m: RangeMode) => void;
   /** 价格量尺量哪条线；缺省 = tipDiffBaseKey，再缺省 = 第一条 */
   rulerKey?: string | null;
+  /** 区间模式不出量尺幅度框（没有基准线的图，如品牌分列——每列混着多个我司产品和竞品，量谁都不对）：
+   *  false = 不量任何一条线，选区内每条线的变化都写进各自的名称药丸。缺省 = 出量尺，
+   *  量尺那条线（及其它线）的分工见 rangeRuler.rulerLayerOf */
+  rangeRuler?: boolean;
   /** 成本细线（与 points 同下标，显示币种；模拟成本）：价格层画成本细线、名称带出「成本 模拟」
    *  药丸、悬停主卡加「当月成本」脚行。Y 轴须由调用方把成本算进去 */
   costs?: readonly (number | null)[];
@@ -628,6 +632,26 @@ function NameMark({ brand, lineDash, style }: { brand: string; lineDash?: number
   );
 }
 
+/** 名称药丸里的区间读数：变了价 = 线色加粗（涨跌带正负号），没变价 = 灰色常规字重 */
+function RangeValueText({ value }: { value: { text: string; flat: boolean; color: string } }) {
+  return (
+    <span
+      data-testid="name-pill-range"
+      data-flat={value.flat ? '1' : '0'}
+      className="tnum"
+      style={{
+        fontSize: 11,
+        lineHeight: '11px',
+        fontWeight: value.flat ? 500 : 600,
+        color: value.flat ? color.mute : value.color,
+        whiteSpace: 'nowrap',
+      }}
+    >
+      {value.text}
+    </span>
+  );
+}
+
 function ZoneNamePill(props: {
   nm: SeriesNameItem;
   series: Series;
@@ -641,6 +665,8 @@ function ZoneNamePill(props: {
   onHover: (seriesKey: string | null) => void;
   /** 方案 B：本 pill 是当前量带归属（描强调边） */
   /** 本 pill 是量带归属候选（≥2 候选时显示「量」直切按钮） */
+  /** 区间模式下这条线在选区内的变化读数（选区失效 / 量尺量的那条线 = 不传） */
+  rangeValue?: { text: string; flat: boolean; color: string } | null;
 }) {
   const { nm } = props;
   // 品牌展开字（悬停 / 键盘聚焦时显示「Huawei ·」；2026-11-07 采纳 A）
@@ -650,6 +676,8 @@ function ZoneNamePill(props: {
   const pctLabel = props.deltaPct != null
     ? (pct < 0 ? '\u2212' : pct > 0 ? '+' : '\u00b1') + Math.abs(pct * 100).toFixed(1) + '%'
     : '';
+  // 区间读数只挂在名称带药丸上（锚定模式的药丸没有预留带，数字会压图）
+  const rangeValue = nm.zone ? props.rangeValue ?? null : null;
   return (
     <div
       style={{
@@ -748,7 +776,20 @@ function ZoneNamePill(props: {
           </span>
         </>
       </button>
-      {nm.cfgText && <Category1QuickSwitch series={props.series} nodes={props.romramByKey} />}
+      {/* 区间读数（2026-12-03 三轮）：有配置行 = 跟在配置 chip 后面（同一行，药丸高度不变）；
+          没有配置行 / 降级单行 = 挂在药丸右侧与名字同行（不加行——名称带的避让盒按原高度排好，
+          加行会压到下一条药丸）。行宽超出药丸时向右延展，名称带右缘到绘图区之间通常有余量 */}
+      {nm.cfgText && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Category1QuickSwitch series={props.series} nodes={props.romramByKey} />
+          {rangeValue && <RangeValueText value={rangeValue} />}
+        </div>
+      )}
+      {!nm.cfgText && rangeValue && (
+        <span style={{ position: 'absolute', left: '100%', top: 5, marginLeft: 6 }}>
+          <RangeValueText value={rangeValue} />
+        </span>
+      )}
       {/* 方案 B 切换入口迁移（2026-11-17 Eason）：名称带药丸不再外挂「量」直切按钮
           （多我司产品时一排「量」chip 视觉噪）；切换统一收敛到量带归属药丸的候选菜单 */}
       {delta && (
@@ -1594,9 +1635,10 @@ export default function Chart(props: ChartProps) {
     }));
   };
   const rulerTarget =
-    series.find((s) => props.rulerKey != null && seriesKeyMatches(s.key, props.rulerKey))
-    ?? series.find((s) => props.tipDiffBaseKey != null && seriesKeyMatches(s.key, props.tipDiffBaseKey))
-    ?? series[0] ?? null;
+    props.rangeRuler === false ? null
+    : series.find((s) => props.rulerKey != null && seriesKeyMatches(s.key, props.rulerKey))
+      ?? series.find((s) => props.tipDiffBaseKey != null && seriesKeyMatches(s.key, props.tipDiffBaseKey))
+      ?? series[0] ?? null;
   const rulerModel = useMemo(() => {
     if (!rangeActive || !geom) return null;
     const plotBottom = geom.plotTop + geom.plotHeight;
@@ -1642,10 +1684,18 @@ export default function Chart(props: ChartProps) {
       formatPrice: (v) => formatPrice(Math.round(v), currency),
       measure: measureAt,
       sides,
-      // 线末标注（2026-12-03 Eason）：量尺之外的线（竞品 / 我司其它版本）各挂在选区段末端
+      // 其它线的变化（2026-12-03 Eason）：量尺之外的线（竞品 / 我司其它版本）各出一个读数，
+      // 写进各自的名称药丸；不出量尺时（rangeRuler=false）= 全部线
       others: priceSideOfAll(series).filter((o) => o.key !== rulerTarget?.key),
     });
   }, [rangeActive, geom, rangeLo, rangeHi, rulerTarget, priceTypes, volOn, vMax, effVolumes, volBandH, volInlineH, props.volumeInline, effColor, props.rangeMode, unitNoun, currency, series]);
+  // 名称药丸里的区间读数（2026-12-03 三轮 Eason「线末标注还是看不清」）：数字跟着线名走——
+  // 名称带是唯一每条线都有自己位置的地方，线再多再密也不会互相压
+  const rangeValueOf = useMemo(() => {
+    const byKey = new Map<string, { text: string; flat: boolean; color: string }>();
+    for (const lc of rulerModel?.lineChanges ?? []) byKey.set(lc.key, lc);
+    return (key: string): { text: string; flat: boolean; color: string } | null => byKey.get(key) ?? null;
+  }, [rulerModel]);
   // 柱模式下量尺两端的柱加深（与悬停列同深度）
   const rulerBarIdx = useMemo(() => {
     const part = rulerModel?.parts.find((p) => p.kind === 'volume');
@@ -3875,6 +3925,7 @@ export default function Chart(props: ChartProps) {
                     deltaPct={lifecycleDeltas.get(nm.seriesKey) ?? null}
                     dimmed={litKeys != null && !litKeys.includes(nm.seriesKey)}
                     hideBrand={props.hidePillBrand}
+                    rangeValue={rangeActive ? rangeValueOf(nm.seriesKey) : null}
                     onToggle={(k) => props.onToggleHidden?.(k)}
                     onHover={setHoverNameKey}
                   />

@@ -46,3 +46,13 @@
 ## 验证（二轮）
 
 - 单测：`evenAxisTickPlan.test.ts`（等距 / 末刻度恒标 / 整除带首刻度 / 跨年 / 步长下限）；`SplitTimeTrack.test.tsx`（轨下无 Wxx 文本、图钉位置与 aria-valuetext、小圆点显隐 4 条）；`axisSyncDock.test.tsx`、`scrollbarTokens.test.ts`（滑动块三档透明灰与过渡、图钉几何与色值同 tokens）；`chartModel.golden.test.ts` 横轴用例改等距口径。
+
+## 2026-12-03 三轮：同一条时间轨 / 滑动块覆盖所有显示模式（Eason：「包括声明的横向滚动条，其调整也应该在所有模式下都生效。现在……滚动条又只有在产品组下生效，这是不对的」）
+
+- **合并图底部**：旧的 `XBrush` 通栏毛刷（灰轨 + 大蓝滑块 + 两端日期标签）退役，换成与产品组 / 品牌分列同一条 `SplitTimeTrack`（`index.tsx`，左右缘对齐绘图区：`margin: 0 GRID.right 6px gridLeft`）。语义不变 = 筛选范围编辑器（两手柄直接写最早 / 最晚时间，`onFilterRangeChange`）。
+- **多平台对比底部**（`PlatformCompareView.tsx`）：同样换成 `SplitTimeTrack`，语义仍是查看窗口（不动筛选范围）。
+- **品牌分列横向滑动块**：卡片滚动容器原先是原生横向滚动条 → 换成产品组同一条 `SplitScrollBar`（`ColumnsView.tsx`，`trackRef = gridRef`；容器加 `price-trend-split-scroll` 隐藏原生条、外层加 `price-trend-split-body` 作为「鼠标在区域内」的判定范围）。
+- **可访问名与提示随语义走**（`SplitTimeTrack.TRACK_LABELS`，审计 P2-28 的两套说法原样保留）：合并图 = `最早时间` / `最晚时间` / `平移时间范围`；多平台对比 = `查看窗口起点 / 终点` / `平移查看窗口`；面板轨道缺省文案不变。
+- `XBrush.tsx` 只剩 `TimeRangeCluster`（顶部筛选条的最晚时间选择器），默认导出已删。
+
+验证：`rangeModeConsistency.test.tsx`（合并图轨道 = 最早 / 最晚时间、品牌分列出滑动块）、`audit-P2-28.platformBrushSemantics.test.tsx`（两套语义原样）；真机见本轮截图。

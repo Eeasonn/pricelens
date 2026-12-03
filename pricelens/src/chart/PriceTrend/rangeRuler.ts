@@ -131,10 +131,11 @@ export function volumeBandMaxOf(maxValue: number): number {
   return Number((step * p).toPrecision(12));
 }
 
-// ---------------- 线末标注（2026-12-03 Eason 选定「线末标注」：区间模式要把竞品的价格变化
-// 体现出来，呈现务必简洁）----------------
+// ---------------- 其它线在选区内的变化（2026-12-03 Eason：区间模式要把竞品自身的价格变化
+// 体现出来，呈现务必简洁）。同日三轮：数字从图上线尾挪进名称带药丸（线挤在一起时线末标注
+// 互相压、压量尺，Eason「还是看不清，需要重新设计」）；图上只留变价点 ----------------
 
-/** 变价点 / 线末标注的最小幅度（%）：不足 1% 视为没变价——不标数字、不画变价点 */
+/** 变价点 / 读数的最小幅度（%）：不足 1% 视为没变价——读数降为灰色、不画变价点 */
 export const RANGE_CHANGE_MIN_PCT = 1;
 
 export interface RangeChange {
@@ -191,12 +192,13 @@ export function rangeChangeOf(
   return { state: 'ok', flat: Math.abs(rate) < RANGE_CHANGE_MIN_PCT, rate, dir, lastIndex: idx[idx.length - 1], changes };
 }
 
-/** 线末标注文案：只带数字（涨跌的方向由图层画的小三角表达，极差不带方向）；没变价 = 0.0% */
-export function rangeChangeText(c: RangeChange): string {
-  return `${Math.abs(c.rate).toFixed(1)}%`;
+/** 药丸里的读数：涨跌带符号（+7.6% / −7.5%，幅度为 0 写 ±0.0%），极差不带方向（7.6% / 0.0%）；
+ *  幅度不足 1% 仍写实际数字（0.9%），只是降为灰色——与量尺幅度框 rangeRulerTexts 同一套写法 */
+export function rangeChangeText(c: RangeChange, mode: RangeMode): string {
+  return `${mode === 'trend' ? signOf(c.rate) : ''}${Math.abs(c.rate).toFixed(1)}%`;
 }
 
-/** 线末标注的数据源：量尺之外的一条线（竞品 / 我司其他版本） */
+/** 读数的数据源：量尺之外的一条线（竞品 / 我司其他版本） */
 export interface RulerEndSource {
   key: string;
   color: string;
@@ -207,28 +209,18 @@ export interface RulerEndSource {
   bottom: number;
 }
 
-/** 画好的线末标注：标签右缘锚在该线选区段的末端，默认在线上方 8px，相撞则逐个下推 */
-export interface RulerEndMark {
+/** 量尺之外一条线在选区内的变化：读数写在该线名称带药丸的第 2 行（Chart.ZoneNamePill），
+ *  变价点画在图上（RangeRulerLayer）。各线各占自己的药丸，不存在相撞，不需要避让几何 */
+export interface RulerLineChange {
   key: string;
   color: string;
   text: string;
   dir: -1 | 0 | 1;
   /** 没变价（< 1%）：灰字、常规字重 */
   flat: boolean;
-  /** 标签右缘 x（= 最后一个有效桶的右缘内收 6px，不出选区） */
-  x: number;
-  /** 文字基线 y */
-  labelY: number;
-  /** 变价点（像素） */
+  /** 选区内的变价点（像素） */
   changes: { x: number; y: number }[];
 }
-
-/** 线末标注之间、与上下边界的最小间距 */
-const END_MARK_PITCH = 16;
-const END_MARK_TOP_PAD = 12;
-const END_MARK_RIGHT_PAD = 6;
-/** 幅度框落进选区内部时，标注列排在幅度框左侧、与框左缘的间距 */
-const END_MARK_INSIDE_GAP = 8;
 
 // ---------------- 量尺图层几何（纯计算；绘制在 RangeRulerLayer） ----------------
 
@@ -279,9 +271,8 @@ export interface RulerLayerModel {
   side: 'right' | 'left' | 'inside';
   chipW: number;
   parts: RulerLayerPart[];
-  /** 线末标注（2026-12-03）：量尺之外的系列在选区段末端的变化数；单桶选区不画；幅度框落进选区内
-   *  （选区几乎占满绘图区）时标注改排在幅度框左侧一列 */
-  endMarks: RulerEndMark[];
+  /** 其它线的变化（2026-12-03）：量尺之外的系列各一条（读数进药丸 + 变价点）；单桶选区不出 */
+  lineChanges: RulerLineChange[];
 }
 
 export function rulerLayerOf(p: {
@@ -296,7 +287,7 @@ export function rulerLayerOf(p: {
   /** (文本, 字号, 字重) → 像素宽 */
   measure: (text: string, size: number, weight: number) => number;
   sides: RulerLayerSide[];
-  /** 线末标注的数据源 = 量尺之外的系列（不传 = 只画量尺） */
+  /** 其它线变化的数据源 = 量尺之外的系列（不传 = 只画量尺） */
   others?: RulerEndSource[];
 }): RulerLayerModel {
   const lo = Math.min(p.start, p.end);
@@ -330,36 +321,23 @@ export function rulerLayerOf(p: {
   const bandLeft = p.plotLeft + lo * p.colW;
   const bandRight = p.plotLeft + (hi + 1) * p.colW;
   const col = rulerColumnOf({ bandLeft, bandRight, plotLeft: p.plotLeft, plotRight: p.plotRight, chipW });
-  // 线末标注：标签挂在各线选区段的末端。幅度框只能落进选区内部时（两侧都没空 = 选区几乎占满绘图区）
-  // 标签改排在幅度框左侧一列——2026-12-03 追补：此前这种情况整体不画，全选一个窗口就看不到任何变化数
-  const endMarks: RulerEndMark[] = [];
+  // 其它线的变化：选区内有两个以上有效点的线各一条（没变价也出，读数 0.0% 灰字）
+  const lineChanges: RulerLineChange[] = [];
   if (lo < hi) {
-    const labelRight = col.side === 'inside' ? col.x - chipW / 2 - END_MARK_INSIDE_GAP : bandRight - END_MARK_RIGHT_PAD;
     for (const o of p.others ?? []) {
       const c = rangeChangeOf(o.values, lo, hi, p.mode, o.valid);
-      if (c.state !== 'ok' || c.lastIndex < 0) continue;
-      const last = o.values[c.lastIndex] as number;
-      endMarks.push({
+      if (c.state !== 'ok') continue;
+      lineChanges.push({
         key: o.key,
         color: o.color,
-        text: rangeChangeText(c),
+        text: rangeChangeText(c, p.mode),
         dir: c.dir,
         flat: c.flat,
-        x: col.side === 'inside' ? labelRight : Math.min(xOf(c.lastIndex) + p.colW / 2, labelRight),
-        labelY: o.yOf(last) - 8,
         changes: c.changes.map((i) => ({ x: xOf(i), y: o.yOf(o.values[i] as number) })),
       });
     }
-    endMarks.sort((a, b) => a.labelY - b.labelY);
-    const top = (p.others ?? []).reduce((t, o) => Math.min(t, o.top), Infinity);
-    const bottom = (p.others ?? []).reduce((b, o) => Math.max(b, o.bottom), -Infinity);
-    let prev = -Infinity;
-    for (const mk of endMarks) {
-      mk.labelY = Math.min(bottom - 4, Math.max(top + END_MARK_TOP_PAD, mk.labelY, prev + END_MARK_PITCH));
-      prev = mk.labelY;
-    }
   }
-  return { single: lo === hi, bandLeft, bandRight, columnX: col.x, side: col.side, chipW, parts, endMarks };
+  return { single: lo === hi, bandLeft, bandRight, columnX: col.x, side: col.side, chipW, parts, lineChanges };
 }
 
 /** 无障碍朗读：一句话说清选区读数。销量那一路的名称带口径（labels.volumeName，如

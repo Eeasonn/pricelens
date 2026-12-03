@@ -3,7 +3,8 @@
 // 第一行 = 左 [折后价|RRP 复选]；右 [汇总]（仅月/季，写回 state.agg）
 // ——每格高度伸缩滑杆（第十轮）收进图内币种符号旁的齿轮弹层（Popover），不占版面；
 //   倍率状态仍在本层（与刷选冻结共用 yCfg），经 yScale/sliderScale 受控传入 Chart
-// 下方 = Chart（ECharts+覆盖层）> XBrush（重采样窗口）。
+// 下方 = Chart（ECharts+覆盖层）> SplitTimeTrack（筛选范围编辑；2026-12-03 起与产品组 / 品牌分列同一条，
+// 此前合并模式底部是 XBrush 通栏毛刷）。
 // 第五十六轮（领导页面清洁要求）：最高/最低价与价格变化提醒等次级开关收进
 // 「⋯ 更多」二级菜单且默认关闭。再版（第112轮）：时点摘要（折扣率/
 // 现价/划线RRP/来源横排）唯一入口 = 标题行「时点摘要」按钮（打开态高亮），
@@ -77,9 +78,8 @@ import Chart from './Chart';
 // 区间量尺（2026-11-06 Eason 拍板）：读数方式类型与默认值
 import { brushInWindow, type RangeMode } from './rangeRuler';
 import ChartToolbar from './ChartToolbar';
-import XBrush from './XBrush';
 import SplitAxisColumn from './SplitAxisColumn';
-import SplitTimeTrack, { normalizePanelWindow } from './SplitTimeTrack';
+import SplitTimeTrack, { normalizePanelWindow, TRACK_LABELS } from './SplitTimeTrack';
 import DrillModal, { type DrillInfo } from './DrillModal';
 import {
   buildPriceSummary,
@@ -2264,21 +2264,25 @@ export default function PriceTrend(props: {
           />
         </div>
       )}
-      {/* X 刷选条（合并模式唯一底部时间轴；2026-11-13 起为筛选范围编辑器）：
+      {/* 合并模式唯一底部时间轴（合并模式唯一查看窗口调整轴；2026-11-13 起为筛选范围编辑器）：
           轨道全域 = 数据全集，两手柄 = 最早/最晚时间直接落筛选器；最晚时间单值
-          选择器在顶部筛选条。 */}
+          选择器在顶部筛选条。2026-12-03 Eason：「时间轴刻度的调整在所有模式下都生效」——
+          旧的 XBrush 通栏毛刷换成与产品组 / 品牌分列同一条 SplitTimeTrack（轨道 + 拖柄，
+          刻度自末周等距往前排），左右缘对齐绘图区 */}
           {!compareTab && !splitActive && buckets.length > 0 && visSeries.length > 0 && (
-            <XBrush
-              buckets={buckets}
-              s={filterBounds[0]}
-              e={filterBounds[1]}
-              lo={0}
-              hi={buckets.length - 1}
-              plotLeft={gridLeft}
-              granularity={state.granularity}
-              onChange={onFilterRangeChange}
-              onAdjusting={setAdjusting}
-            />
+            <div style={{ margin: `0 ${GRID.right}px 6px ${gridLeft}px` }}>
+              <SplitTimeTrack
+                ids={bucketIds}
+                lo={0}
+                hi={buckets.length - 1}
+                s={filterBounds[0]}
+                e={filterBounds[1]}
+                granularity={state.granularity}
+                onChange={onFilterRangeChange}
+                onAdjusting={setAdjusting}
+                labels={TRACK_LABELS.filter}
+              />
+            </div>
           )}
         </div>
         {/* 图右侧时点摘要面板（第112轮）：仅标题行按钮手动开合；收起/多平台对比
