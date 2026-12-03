@@ -502,6 +502,7 @@ class Store:
         cfg = self._clean_config
         rows = self.tables['价格主表']
         weeks = sorted((r.get('周') or '') for r in self.tables['时间匹配'])
+        week_idx = {w: idx for idx, w in enumerate(weeks)}
         issues = []
         price_of = self._local_price
 
@@ -557,11 +558,13 @@ class Store:
             for a, b in zip(ws, ws[1:]):
                 pa, pb = price_of(by_week[a]), price_of(by_week[b])
                 if pa and abs(pb / pa - 1) > cfg['mom_ratio']:
+                    skipped = (week_idx[b] - week_idx[a] - 1) if (a in week_idx and b in week_idx) else 0
+                    gap_note = f'，隔 {skipped} 缺采周' if skipped > 0 else ''
                     issues.append(self._issue(
                         'mom',
                         label + [f'{a}→{b}'],
                         [by_week[a]['行ID'], by_week[b]['行ID']],
-                        f'{a} {self._fmt_price(pa, ccy)} → {b} {self._fmt_price(pb, ccy)}（{(pb / pa - 1) * 100:+.0f}%）',
+                        f'{a} {self._fmt_price(pa, ccy)} → {b} {self._fmt_price(pb, ccy)}（{(pb / pa - 1) * 100:+.0f}%{gap_note}）',
                     ))
             if len(ws) >= 2 and weeks:
                 span = [w for w in weeks if ws[0] <= w <= ws[-1]]

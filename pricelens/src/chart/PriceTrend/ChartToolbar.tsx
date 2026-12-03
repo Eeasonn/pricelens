@@ -80,6 +80,10 @@ export interface ChartToolbarProps {
   tiersDefault?: boolean;
   yCompress?: boolean;
   onYCompress?: (v: boolean) => void;
+  /** 分图 Y 轴拉齐（2026-12-03 Eason：默认拉齐，可在设置齿轮取消勾选改为逐面板自适应）；
+   *  仅分图模式传入 onYAlign，合并图不渲染 */
+  yAlign?: boolean;
+  onYAlign?: (v: boolean) => void;
   /** 折线样式（2026-11-28 Eason：从齿轮弹层上移到工具行左簇主屏；自适应档退役）。
    *  两档：阶梯 = 方形折角；平滑 = 圆滑曲线（任何粒度的默认）。传 onLineShape 才渲染 */
   lineShape?: LineShapeChoice;
@@ -358,6 +362,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     // 第196轮整改2：档位「已修改」= 偏离本页默认值（价格页默认关 → 开 = 蓝点；
     // 缺省 true = 量价页等旧调用方语义不变）
     (showTiersCtl && props.currency === 'usd' && (props.showTiers ?? true) !== (props.tiersDefault ?? true)) ||
+    (props.onYAlign != null && props.yAlign === false) ||
     (showCompressCtl && props.yCompress === true);
   // 变化提醒阈值滑杆：拖动中仅本地跟随显示（滑杆/数值），松手才提交持久配置
   // ——与每格高度滑杆「松手生效」同一语言，避免拖动全程逐帧触发提醒重算
@@ -426,6 +431,16 @@ export default function ChartToolbar(props: ChartToolbarProps) {
               {props.currency === 'usd'
                 ? props.showTiersToggle === false ? '成本柱模式只显示价格刻度，不显示价格档位' : '数值刻度与价格档位可分别显示'
                 : '关闭后 Y 轴刻度与上下限一起收起'}
+            </div>
+          )}
+          {props.onYAlign != null && (
+            <div style={{ marginTop: 6 }}>
+              <Checkbox checked={props.yAlign ?? true} onChange={(e) => props.onYAlign?.(e.target.checked)}>
+                <span style={{ fontSize: 12 }}>分图 Y 轴拉齐</span>
+              </Checkbox>
+              <div style={{ fontSize: 11, color: color.mute, marginTop: 3, lineHeight: '16px' }}>
+                默认拉齐同一价格刻度；取消后每张分图按自身数据自适应
+              </div>
             </div>
           )}
           {showCompressCtl && (

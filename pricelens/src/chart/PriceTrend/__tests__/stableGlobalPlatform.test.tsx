@@ -192,10 +192,10 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     for (const p of panels) {
       expect(p.paneLabelLayout).toBe('head');
       expect(p.gridTop).toBe(36);
-      // 每张面板按自己的数据独立算 Y（两个面板的 yScale 不共享同一模型）
+      // 2026-12-03 Eason：分图 Y 轴默认拉齐（两张面板共用同一套 yScale，可在齿轮中取消拉齐）
       expect(p.yScale).toBeTruthy();
     }
-    expect(panels[0].yScale).not.toBe(panels[1].yScale);
+    expect(panels[0].yScale).toBe(panels[1].yScale);
     const divs = Array.from(container.querySelectorAll('div')) as HTMLDivElement[];
     // 面板头行（拖柄下、图上）：10px，每面板一条
     const headRows = divs.filter((d) => d.style.height === '10px' && d.style.padding === '0px 4px 2px');

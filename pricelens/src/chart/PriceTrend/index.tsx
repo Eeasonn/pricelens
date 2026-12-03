@@ -306,6 +306,9 @@ export default function PriceTrend(props: {
   // 价格档位带开关（第一百九十三轮，Eason）：与 Y 刻度线独立；第196轮整改2默认值
   // 翻转为关——Y 轴默认只显示刻度标签，档位带经齿轮「显示设置」打开（开关保留）
   const [showTiers, setShowTiers] = usePageViewState<boolean>('dashboard.showTiers', () => false);
+  // 分图 Y 轴拉齐（2026-12-03 Eason）：默认拉齐（各分图共用同一价格刻度，避免窄范围卡片把轻微波动放大成“暴涨”）；
+  // 可在设置齿轮中取消勾选改为逐面板独立自适应。会话态跨页保留
+  const [yAlign, setYAlign] = usePageViewState<boolean>('dashboard.yAlign', () => true);
   // 折线形态（第五十四轮追补③）：曾为 auto=按粒度自适应（周=阶梯 / 月季=平滑）。
   // 2026-11-26 Eason：默认改 smooth = 圆滑曲线（与量价页同默认）。
   // 2026-11-28 Eason：自适应档退役、切换上主屏——任何粒度缺省平滑；旧会话存着的 'auto'
@@ -1209,6 +1212,7 @@ export default function PriceTrend(props: {
     // 第六轮 E8①：自适应触发键包含显示模式（合并/分图）与可见图集合——切换显示模式、
     // 隐藏/恢复面板立即解冻重适配，不再复用上一模式的冻结步长（串档根因）
     splitActive,
+    yAlign,
     [...hiddenPanels].sort().join(','),
   ]);
   const yBaseRef = useRef<{ key: string; intervalUsd: number } | null>(null);
@@ -1294,8 +1298,8 @@ export default function PriceTrend(props: {
   // （上限向上取整格、下限向下取整格，与 computeYAxis.snapWith 外缘吸附同口径）——
   // aria 读数 = 吸附后的轴缘值，拖柄/轴缘不错位，下次拖动起点也不再跳变
   const commitYLimit = (kind: 'min' | 'max', v: number | null): void => {
-    if (splitActive && activePanel) {
-      // 分图：只改当前面板自己的限位（第六轮待办②）
+    if (splitActive && !yAlign && activePanel) {
+      // 分图（不拉齐）：只改当前面板自己的限位（第六轮待办②）
       const key = activePanel.key;
       let next: number | null = null;
       if (v != null && Number.isFinite(v)) {
@@ -1324,9 +1328,10 @@ export default function PriceTrend(props: {
     // 箭头和手输都按百位收口，不再吸附到整格刻度（整格会把 +100 吞掉）。
     const hundred = 100;
     let next = kind === 'max' ? Math.ceil(v / hundred) * hundred : Math.floor(v / hundred) * hundred;
-    const step = yCfg.interval;
-    if (kind === 'max') next = Math.max(next, yCfg.min + step);
-    else next = Math.min(Math.max(next, 0), Math.max(0, yCfg.max - step));
+    const baseScale = splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? yCfg) : yCfg;
+    const step = baseScale.interval;
+    if (kind === 'max') next = Math.max(next, baseScale.min + step);
+    else next = Math.min(Math.max(next, 0), Math.max(0, baseScale.max - step));
     setYLimit((p) => ({ ...p, [kind]: next }));
   };
   // 滞回基线在渲染提交后写入（渲染期写 ref 会被丢弃的并发渲染污染）
@@ -1344,13 +1349,10 @@ export default function PriceTrend(props: {
   // nameZoneW / gridLeft 移至 splitYFinal 之后（2026-11-18 审计：降级单行的带宽
   // 预留要与 buildLabelPlan 的降级判定同一条件、同一口径——需要 zoneScale.plotHeight）
 
-  // ---- 分离显示 Y 轴（2026-12-02 第六轮 E8②，Eason「分图每张面板按自己的数据自适应」）：
-  //      产品组分图不再取全面板并集——每张面板按自己的可见系列独立 computeYAxis，
-  //      面板自带刻度（axisChrome 默认开，与合并图 Y 轴同语言）；共享轴列随之退役，
-  //      「轴同步」开关挪到常驻工具行。上下限（yLimit）只作用于合并图（各面板数据
-  //      域不同，同一限位会误裁别人的轴）。滞回 prev / 冻结步长基线按面板 key 存
-  //      （与合并图互不串档；yAdaptKey 已含显示模式与可见面板集合，切换即重适配）。
-  //      步长滞回动机（第五十四轮追补②历史）：季粒度无 prev 会翻细档、图高 +68% ----
+  // ---- 分离显示 Y 轴（2026-12-03 Eason：默认拉齐，可在设置齿轮取消勾选改为逐面板自适应）：
+  //      · yAlign = true（默认）：全部可见分图共享同一套 computeYAxis（取所有可见面板系列的并集 + 共享 yLimitLive），
+  //        每张卡片自带同刻度 Y 轴，消除不同价格区间卡片因各自缩放导致的“假暴涨/假暴跌”视觉错觉；
+  //      · yAlign = false（齿轮取消勾选）：每张面板按自己的可见系列与面板限位独立 computeYAxis，再补齐同高。 ----
   // 当前面板（分图）：鼠标所在面板；没悬停 / 已被隐藏 → 第一张可见面板。限位按签名判有效（过期 = 自动）
   const activePanel = splitActive ? (visOrderedPanels.find((p) => p.key === activePanelKey) ?? visOrderedPanels[0] ?? null) : null;
   const panelLimitSig = `${limitScopeSig}#${yAdaptKey}`;
@@ -1358,12 +1360,62 @@ export default function PriceTrend(props: {
     const e = panelLimits[key];
     return e && e.sig === panelLimitSig && (e.min != null || e.max != null) ? { min: e.min, max: e.max } : AUTO_Y_LIMIT;
   }, [panelLimits, panelLimitSig]);
-  const activePanelLimit = useMemo(() => (activePanel ? panelLimitOf(activePanel.key) : yLimitLive), [activePanel, panelLimitOf, yLimitLive]);
+  const activePanelLimit = useMemo(
+    () => (splitActive && !yAlign && activePanel ? panelLimitOf(activePanel.key) : yLimitLive),
+    [splitActive, yAlign, activePanel, panelLimitOf, yLimitLive],
+  );
   const splitScalePrevRef = useRef<Record<string, YScale>>({});
   const splitBaseRef = useRef<{ key: string; intervalUsd: Record<string, number> } | null>(null);
   const panelScalePlans = useMemo(() => {
     const m: Record<string, { scale: YScale; volH: number }> = {};
     if (!splitActive) return m;
+    if (yAlign) {
+      const unionSeries = visOrderedPanels.flatMap((p) => p.vis);
+      if (unionSeries.length === 0) return m;
+      const ALIGN_KEY = '__aligned__';
+      const frozen =
+        splitBaseRef.current && splitBaseRef.current.key === yAdaptKey && splitBaseRef.current.intervalUsd[ALIGN_KEY] != null
+          ? { intervalUsd: splitBaseRef.current.intervalUsd[ALIGN_KEY] }
+          : undefined;
+      let scale = computeYAxis({
+        series: unionSeries,
+        priceTypes: state.priceTypes,
+        sliderScale,
+        allowBreak: yCompress,
+        perUsd: perUsdOf(state.currency),
+        prev: splitScalePrevRef.current[ALIGN_KEY],
+        freeze: frozen,
+        yMin: yLimitLive.min,
+        yMax: yLimitLive.max,
+      });
+      let volH = 0;
+      if (volumeOn) {
+        const breaks = scale.breaks.length * BREAK_PX;
+        const unit = scale.plotHeight - breaks;
+        const totalH0 = panelGridTop + scale.plotHeight + GRID.bottom;
+        volH = Math.max(40, Math.round(totalH0 * VOL_BAND_RATIO));
+        if (unit > 0) {
+          const targetPlot = Math.max(breaks + TICK_PX, scale.plotHeight - volH);
+          const sEff = Math.min(3, Math.max(0.5, ((targetPlot - breaks) / unit) * sliderScale));
+          scale = computeYAxis({
+            series: unionSeries,
+            priceTypes: state.priceTypes,
+            sliderScale: sEff,
+            allowBreak: yCompress,
+            perUsd: perUsdOf(state.currency),
+            prev: splitScalePrevRef.current[ALIGN_KEY],
+            freeze: frozen,
+            yMin: yLimitLive.min,
+            yMax: yLimitLive.max,
+          });
+        }
+      }
+      const sharedPlan = { scale, volH };
+      for (const p of visOrderedPanels) {
+        if (p.vis.length > 0) m[p.key] = sharedPlan;
+      }
+      return m;
+    }
     for (const p of visOrderedPanels) {
       if (p.vis.length === 0) continue;
       const frozen =
@@ -1413,7 +1465,7 @@ export default function PriceTrend(props: {
       if (limited.min == null && limited.max == null) m[k] = { ...m[k], scale: padYScaleToHeight(m[k].scale, targetH) };
     }
     return m;
-  }, [splitActive, visOrderedPanels, state.priceTypes, sliderScale, yCompress, state.currency, volumeOn, panelGridTop, yAdaptKey, panelLimitOf]);
+  }, [splitActive, yAlign, visOrderedPanels, state.priceTypes, sliderScale, yCompress, state.currency, volumeOn, panelGridTop, yAdaptKey, panelLimitOf, yLimitLive]);
   // 基线在渲染提交后写入（渲染期写 ref 会被并发渲染污染）；刷选拖动中不更新
   useEffect(() => {
     if (adjusting) return;
@@ -1424,13 +1476,21 @@ export default function PriceTrend(props: {
     }
     const intervalUsd: Record<string, number> = {};
     const prev: Record<string, YScale> = {};
-    for (const [k, plan] of Object.entries(panelScalePlans)) {
-      intervalUsd[k] = plan.scale.intervalUsd;
-      prev[k] = plan.scale;
+    if (yAlign) {
+      const first = Object.values(panelScalePlans)[0];
+      if (first) {
+        intervalUsd.__aligned__ = first.scale.intervalUsd;
+        prev.__aligned__ = first.scale;
+      }
+    } else {
+      for (const [k, plan] of Object.entries(panelScalePlans)) {
+        intervalUsd[k] = plan.scale.intervalUsd;
+        prev[k] = plan.scale;
+      }
     }
     splitBaseRef.current = { key: yAdaptKey, intervalUsd };
     splitScalePrevRef.current = prev;
-  }, [splitActive, panelScalePlans, adjusting, yAdaptKey]);
+  }, [splitActive, yAlign, panelScalePlans, adjusting, yAdaptKey]);
   // 名称带宽预留与「两行降级单行」判定同源（2026-11-18 审计：降级后单行全文
   // 「名称 + 配置」比两行的任一行都宽——带宽仍按两行预留会横向溢出名称带压进
   // 绘图区）。2026-11-19 起判定走共享函数 nameZoneTwoRowDegraded（与
@@ -1608,12 +1668,14 @@ export default function PriceTrend(props: {
                   tiersDefault={false} // 第196轮整改2：本页档位默认关，蓝点按偏离默认判断
                   yCompress={yCompress}
                   onYCompress={setYCompress}
+                  yAlign={yAlign}
+                  onYAlign={splitActive ? setYAlign : undefined}
                   priceTypesAfter={onlyMainCtl}
                   compactLeft // 2026-11-05 Eason：左簇（隐藏对比产品/Y 轴范围）收进设置齿轮
-                  yLimit={activePanelLimit} // A1 收口：显示画面实际生效值（范围过期时呈现自动）；分图 = 当前面板的限位
+                  yLimit={activePanelLimit} // A1 收口：显示画面实际生效值（范围过期时呈现自动）；分图不拉齐 = 当前面板限位，拉齐 = 全图共享限位
                   onYLimit={commitYLimit}
-                  yRangeScale={splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? null) : yFinal} // 分图逐面板 Y：编辑器作用于当前面板（第六轮待办②）
-                  yLimitScopeLabel={splitActive && activePanel?.card.main ? modelNameOf(activePanel.card.main.modelId) : undefined}
+                  yRangeScale={splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? null) : yFinal}
+                  yLimitScopeLabel={splitActive && !yAlign && activePanel?.card.main ? modelNameOf(activePanel.card.main.modelId) : undefined}
                 />
           }
           // 「显示」= 产品组｜品牌｜合并：与选品浮窗顶行同一个控件、同一份状态（Eason 2026-12-01 深夜 57④）

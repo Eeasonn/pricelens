@@ -65,6 +65,7 @@ vi.mock('../ChartToolbar', () => ({
     harness.toolbarProps.push(p);
     if (!p.onYLimit) return null;
     const onYLimit = p.onYLimit as (k: 'min' | 'max', v: number | null) => void;
+    const onYAlign = p.onYAlign as ((v: boolean) => void) | undefined;
     return (
       <>
         <button type="button" data-testid="stub-set-max" onClick={() => onYLimit('max', Number((window as unknown as { __max?: string }).__max ?? 1500))}>
@@ -74,6 +75,11 @@ vi.mock('../ChartToolbar', () => ({
         <button type="button" data-testid="stub-reset" onClick={() => { onYLimit('max', null); onYLimit('min', null); }}>
           reset
         </button>
+        {onYAlign && (
+          <button type="button" data-testid="stub-toggle-yalign" onClick={() => onYAlign(!(p.yAlign as boolean))}>
+            toggle yAlign
+          </button>
+        )}
       </>
     );
   },
@@ -107,9 +113,23 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
     harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B')];
   });
 
-  it('编辑器默认作用于第一张面板：改上限只影响它的轴，另一张不变；限位按面板记在会话态里', () => {
+  it('默认拉齐分图 Y 轴（2026-12-03）：全部面板共享同一套刻度，上限同步生效', () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const tb = mainToolbar();
+    expect(tb.yAlign).toBe(true);
+    expect(tb.yLimitScopeLabel).toBeUndefined();
+    expect(lastScaleOf('c1')).toBe(lastScaleOf('c2'));
+    fireEvent.click(screen.getByTestId('stub-set-max'));
+    expect(lastScaleOf('c1')!.max).toBe(1500);
+    expect(lastScaleOf('c2')!.max).toBe(1500);
+    expect(lastScaleOf('c1')).toBe(lastScaleOf('c2'));
+  });
+
+  it('在齿轮取消勾选「分图 Y 轴拉齐」后：编辑器作用于第一张面板，改上限只影响它的轴，另一张不变', () => {
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getByTestId('stub-toggle-yalign'));
+    const tb = mainToolbar();
+    expect(tb.yAlign).toBe(false);
     expect(tb.yLimitScopeLabel).toBe('HUA-A'); // 当前面板 = 第一张
     const before1 = lastScaleOf('c1')!;
     const before2 = lastScaleOf('c2')!;
@@ -126,8 +146,9 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
     expect(stored.c2).toBeUndefined();
   });
 
-  it('鼠标移到第二张面板后，编辑器作用于第二张（标题跟着换）', () => {
+  it('不拉齐模式下鼠标移到第二张面板后，编辑器作用于第二张（标题跟着换）', () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getByTestId('stub-toggle-yalign'));
     fireEvent.mouseOver(screen.getByTestId('panel-hide-c2'));
     const tb = mainToolbar();
     expect(tb.yLimitScopeLabel).toBe('HUA-B');
@@ -138,8 +159,9 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
     expect(lastScaleOf('c1')!.max).toBeGreaterThanOrEqual(before1);
   });
 
-  it('「自适应」恢复（2026-12-02 修复）：同一次点击先后交回上限、下限 → 两侧都回自动，对侧不被旧值写回', () => {
+  it('不拉齐模式下「自适应」恢复（2026-12-02 修复）：同一次点击先后交回上限、下限 → 两侧都回自动，对侧不被旧值写回', () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getByTestId('stub-toggle-yalign'));
     const before1 = lastScaleOf('c1')!;
     fireEvent.click(screen.getByTestId('stub-set-max'));
     expect(lastScaleOf('c1')!.max).toBe(1500);
