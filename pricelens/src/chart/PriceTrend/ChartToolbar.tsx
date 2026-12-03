@@ -374,7 +374,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   useTopEscClose(gearOpen, () => setGearOpen(false));
   useTopEscClose(moreOpen, () => setMoreOpen(false));
-  // 左区齿轮弹层（每格高度/刻度线/自动压缩）；pills 模式下与「隐藏对比品」
+  // 左区齿轮弹层（对比产品 / Y 轴范围 / 每格高度 / 显示开关）；pills 模式下与「隐藏对比品」
   // 按钮同簇渲染（下方分支），其余模式原地渲染
   const gearCtl = (
     <Popover
@@ -383,76 +383,89 @@ export default function ChartToolbar(props: ChartToolbarProps) {
       onOpenChange={setGearOpen}
       placement="bottomLeft"
       content={
+        // 2026-12-04（Eason「更合理的设计一下齿轮内内容，使其排列更整洁」）：三组内容统一节奏——
+        // ① 对比产品 ② Y 轴范围 + 每格高度 ③ 显示开关两列对齐；说明文字不再平铺在弹层里，
+        // 全部收进悬停提示（功能一项不减）
         <div style={{ width: props.compactLeft && props.onYLimit != null ? 288 : 236 }}>
-          {/* compactLeft（2026-11-05 Eason）：左簇两件收进弹层顶部，分区承载 */}
-          {props.compactLeft && (props.priceTypesAfter != null || (props.onYLimit != null && props.yRangeScale != null)) && (
-            <>
-              {props.priceTypesAfter != null && (
-                <div style={{ marginBottom: 10 }}>
-                  <div style={{ fontSize: 12, color: color.mute, marginBottom: 8 }}>对比产品</div>
-                  {props.priceTypesAfter}
-                </div>
-              )}
-              {props.onYLimit != null && props.yRangeScale != null && (
-                <>
-                  {props.priceTypesAfter != null && <div style={{ borderTop: `1px solid ${color.hairline}`, margin: '10px 0' }} />}
-                  <div style={{ fontSize: 12, color: color.mute, marginBottom: 8 }}>Y 轴范围{props.yLimitScopeLabel ? ` · ${props.yLimitScopeLabel}` : ''}</div>
-                  <YLimitInputs scale={props.yRangeScale} limit={props.yLimit ?? { min: null, max: null }} onLimit={props.onYLimit} />
-                </>
-              )}
-              <div style={{ borderTop: `1px solid ${color.hairline}`, margin: '10px 0' }} />
-            </>
-          )}
-          {/* featureVisibility（2026-11-04 WP6）：false 的功能整块不渲染；
-              分隔线按相邻可见块动态出删，避免留下孤立 hairline */}
-          {showScaleCtl && (
-            <>
-              <div style={{ fontSize: 12, color: color.mute, marginBottom: 8 }}>每格高度</div>
-              <ScaleSlider scale={props.sliderScale ?? 1} onCommit={props.onSliderScale ?? (() => {})} />
-              <div style={{ fontSize: 11, color: color.mute, marginTop: 8 }}>松手生效 · 双击复位</div>
-            </>
-          )}
-          {(showScaleCtl && (showYTicksCtl || showTiersCtl || showCompressCtl)) && (
-            <div style={{ borderTop: `1px solid ${color.hairline}`, margin: '10px 0' }} />
-          )}
-          {showYTicksCtl && (
-            <Checkbox checked={props.showYTicks ?? true} onChange={(e) => props.onShowYTicks?.(e.target.checked)}>
-              <span style={{ fontSize: 12 }}>Y 刻度线</span>
-            </Checkbox>
-          )}
-          {/* 价格档位只存在于 USD。本币没有这根轴，开关也不出现；成本柱模式强制不画档位，开关隐藏 */}
-          {showTiersCtl && (
-            <Checkbox checked={props.showTiers ?? true} onChange={(e) => props.onShowTiers?.(e.target.checked)}>
-              <span style={{ fontSize: 12 }}>价格档位</span>
-            </Checkbox>
-          )}
-          {(showYTicksCtl || showTiersCtl) && (
-            <div style={{ fontSize: 11, color: color.mute, marginTop: 3, lineHeight: '16px' }}>
-              {props.currency === 'usd'
-                ? props.showTiersToggle === false ? '成本柱模式只显示价格刻度，不显示价格档位' : '数值刻度与价格档位可分别显示'
-                : '关闭后 Y 轴刻度与上下限一起收起'}
-            </div>
-          )}
-          {props.onYAlign != null && (
-            <div style={{ marginTop: 6 }}>
-              <Checkbox checked={props.yAlign ?? true} onChange={(e) => props.onYAlign?.(e.target.checked)}>
-                <span style={{ fontSize: 12 }}>分图 Y 轴拉齐</span>
+          {(() => {
+            const compareOn = props.compactLeft && props.priceTypesAfter != null;
+            const limitOn = props.compactLeft && props.onYLimit != null && props.yRangeScale != null;
+            const scaleOn = showScaleCtl;
+            const ticksOn = showYTicksCtl;
+            const tiersOn = showTiersCtl;
+            const alignOn = props.onYAlign != null;
+            const compressOn = showCompressCtl;
+            const checksOn = ticksOn || tiersOn || alignOn || compressOn;
+            const divider = <div style={{ borderTop: `1px solid ${color.hairline}`, margin: '12px 0' }} />;
+            const title = (text: string, hint?: string) => (
+              <div title={hint} style={{ fontSize: 12, color: color.mute, marginBottom: 8 }}>{text}</div>
+            );
+            const check = (
+              checked: boolean,
+              text: string,
+              hint: string | undefined,
+              onChange: (next: boolean) => void,
+            ) => (
+              <Checkbox checked={checked} onChange={(e) => onChange(e.target.checked)}>
+                <span style={{ fontSize: 12 }} title={hint}>{text}</span>
               </Checkbox>
-              <div style={{ fontSize: 11, color: color.mute, marginTop: 3, lineHeight: '16px' }}>
-                默认拉齐同一价格刻度；取消后每张分图按自身数据自适应
-              </div>
-            </div>
-          )}
-          {showCompressCtl && (
-            <div style={{ marginTop: 6 }}>
-              <Checkbox checked={props.yCompress ?? false} onChange={(e) => props.onYCompress?.(e.target.checked)}>
-                <span style={{ fontSize: 12 }}>Y 轴自动压缩</span>
-              </Checkbox>
-              <div style={{ fontSize: 11, color: color.mute, marginTop: 4, lineHeight: '16px' }}>
-                差距悬殊的价格段之间自动压缩空白；默认关 = 完整连续展示
-              </div>
-            </div>
-          )}
+            );
+            return (
+              <>
+                {compareOn && (
+                  <>
+                    {title('对比产品')}
+                    {props.priceTypesAfter}
+                    {(limitOn || scaleOn || checksOn) && divider}
+                  </>
+                )}
+                {limitOn && (
+                  <>
+                    {title(`Y 轴范围${props.yLimitScopeLabel ? ` · ${props.yLimitScopeLabel}` : ''}`)}
+                    <YLimitInputs scale={props.yRangeScale as NonNullable<ChartToolbarProps['yRangeScale']>} limit={props.yLimit ?? { min: null, max: null }} onLimit={props.onYLimit as NonNullable<ChartToolbarProps['onYLimit']>} />
+                  </>
+                )}
+                {scaleOn && (
+                  <div style={{ marginTop: limitOn ? 14 : 0 }}>
+                    {title('每格高度', '拖动松手后生效，双击复位')}
+                    <ScaleSlider scale={props.sliderScale ?? 1} onCommit={props.onSliderScale ?? (() => {})} />
+                  </div>
+                )}
+                {checksOn && (
+                  <>
+                    {(compareOn || limitOn || scaleOn) && divider}
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', columnGap: 12, rowGap: 8 }}>
+                      {ticksOn && check(
+                        props.showYTicks ?? true,
+                        'Y 刻度线',
+                        props.currency === 'usd' ? '数值刻度与价格档位可分别显示' : '关闭后 Y 轴刻度与上下限一起收起',
+                        (next) => props.onShowYTicks?.(next),
+                      )}
+                      {/* 价格档位只存在于 USD。本币没有这根轴，开关也不出现；成本柱模式强制不画档位，开关隐藏 */}
+                      {tiersOn && check(
+                        props.showTiers ?? true,
+                        '价格档位',
+                        props.showTiersToggle === false ? '成本柱模式只显示价格刻度，不显示价格档位' : undefined,
+                        (next) => props.onShowTiers?.(next),
+                      )}
+                      {alignOn && check(
+                        props.yAlign ?? true,
+                        '分图 Y 轴拉齐',
+                        '默认拉齐同一价格刻度；取消后每张分图按自身数据自适应',
+                        (next) => props.onYAlign?.(next),
+                      )}
+                      {compressOn && check(
+                        props.yCompress ?? false,
+                        'Y 轴自动压缩',
+                        '差距悬殊的价格段之间自动压缩空白；默认关 = 完整连续展示',
+                        (next) => props.onYCompress?.(next),
+                      )}
+                    </div>
+                  </>
+                )}
+              </>
+            );
+          })()}
           {/* 折线样式 2026-11-28 起已上移工具行主屏（齿轮旁），不再占弹层 */}
         </div>
       }

@@ -9,6 +9,9 @@
 // 2026-12-01 深夜第四轮 Eason：④组栏左上角放组名（产品组模式 = 主品名）；⑤「我的价格」再居右——行尾不再给
 // 删除按钮留位，可删除的行悬停时行首色点换成 ×；⑥「显示」切到品牌 / 系列 / 档位时，列表按同一依据重排成
 // 小卡片、左上角写分组名，与底下的分列图一致；⑦「添加产品组」只推一个主按钮，多选缩成小框。
+// 2026-12-04 Eason（产品组卡）：主产品字体加粗；去掉 1 / 2 / 3 序号；产品组卡改成不规则圆角矩形——
+// 顶部只留一个小圆角的「耳」承载存为模板 / 删除，左缘用凹圆角自然拐下来接住主品所在的卡身，
+// 卡身左上角就是主品行（不再有整条组栏）。品牌卡不变（左上角仍写品牌名）。
 // ============================================================
 import { useState, type CSSProperties } from 'react';
 import { Popover, Tooltip } from 'antd';
@@ -21,7 +24,7 @@ import { color, font, formatPrice, radius, selectSoftInk } from '../../theme/tok
 import TemplateRow from './TemplateRow';
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { brandOfModel, configTextOf, defaultColorSkuIds, modelNameOf, referencePriceOf, type ModelNode } from '../ProductCascader/tree';
-import { ColorChip, EDITABLE_BORDER, GroupDeleteX, POPOVER_Z, useTreeData } from './pickerBits';
+import { ColorChip, EDITABLE_BORDER, POPOVER_Z, useTreeData } from './pickerBits';
 import { recordMainsChange } from './mainsUndo';
 import { G } from './pickerGeometry';
 import { MainsUndoBar } from './mainsUndo';
@@ -30,8 +33,6 @@ import type { DisplayBasis } from './DisplayBasisSwitch';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 export const GROUP_PAGE_SIZE = 3;
-/** 阻止冒泡到组卡（卡空白处点击 = 进入按档位） */
-const stop0 = (e: { stopPropagation: () => void }): void => e.stopPropagation();
 
 /** 配置 chip（可切换；多配置型号才显示） */
 function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: ModelNode; onChoose: (next: ProductSelection) => void }) {
@@ -87,6 +88,31 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
 const ROW_BOX: CSSProperties = { boxSizing: 'border-box', height: G.rowH + 2, border: `1px solid ${color.hairline}`, borderRadius: 6 };
 /** 行首槽位宽：平时是品牌色点；可删除的行悬停时色点换成 ×（位置相同、不占额外空间） */
 const LEAD_W = 14;
+/** 产品组卡顶部的「耳」（2026-12-04 Eason：小圆角、只放存为模板 / 删除）：宽定长（凹圆角要按它定位），
+ *  高 26；耳的下沿压住卡身顶边线 1px（耳不画底边），所以元素高 = TAB_H + 1 */
+const TAB_W = 76;
+const TAB_H = 26;
+const TAB_R = 6;
+/** 耳的左缘拐下来接卡身的凹圆角半径 */
+const TAB_NOTCH_R = 8;
+/** 耳内按钮（存为模板 / 删除同款纯图标——耳本身就是这一组动作的区域，图标不再各带方框） */
+const TAB_BTN: CSSProperties = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 22, padding: 0, border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 };
+/** 凹圆角：一个 (R+1)×R 的小块，径向渐变画 1px 弧线（半径 R~R+1，圆心在左上角）+ 弧线外侧填卡底色。
+ *  坐标相对卡身（section）内沿：卡身顶边线在 y ∈ [−1, 0]，耳的左边线在 x ∈ [耳左, 耳左+1]——
+ *  弧线的两端正好落在两条线上。先于「耳」渲染（耳的左边线压在它上面） */
+const notchStyle = (): CSSProperties => {
+  const R = TAB_NOTCH_R;
+  const edge = TAB_W + R - 1;
+  return {
+    position: 'absolute',
+    right: edge,
+    top: -1 - R,
+    width: R + 1,
+    height: R,
+    background: `radial-gradient(circle at 0 0, transparent ${R}px, ${color.hairline} ${R}px, ${color.hairline} ${R + 1}px, ${color.canvas} ${R + 1}px)`,
+    pointerEvents: 'none',
+  };
+};
 
 /** 产品行（圆角框）：isMain = 标题行（承载主品，浅蓝）；点行 → 进入该组的编辑态。
  *  deletable = 行首可换成 ×（竞品行；分卡模式下主品行也可移除） */
@@ -141,8 +167,8 @@ export function GroupRow({ card, sel, isMain, deletable, onOpen }: { card: MainP
         onClick={(event) => { event.stopPropagation(); onOpen(); }}
         style={{ display: 'inline-flex', alignItems: 'center', flex: '1 1 auto', gap: 6, minWidth: 0, height: '100%', padding: 0, border: 'none', background: 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
       >
-        <span style={{ flexShrink: 0, fontSize: 12, color: color.mute }}>{brandLabelOf(brand)}</span>
-        <span className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12, fontWeight: 500, color: color.ink }}>{modelNameOf(sel.modelId)}</span>
+        <span style={{ flexShrink: 0, fontSize: 12, fontWeight: isMain ? 600 : 400, color: color.mute }}>{brandLabelOf(brand)}</span>
+        <span data-testid={isMain ? 'group-main-name' : undefined} className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12, fontWeight: isMain ? 700 : 500, color: color.ink }}>{modelNameOf(sel.modelId)}</span>
       </button>
       <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 1000, minWidth: 40, maxWidth: 104 }}>
         <ConfigChip sel={sel} model={model} onChoose={(next) => write(selections().map((item) => (item === sel ? next : item)))} />
@@ -275,33 +301,55 @@ export default function GroupCardList({
                   if (t !== e.currentTarget && t.closest('button, [role="button"], input, a, .ant-popover')) return;
                   if (card) onOpenGroup(card.id, 'tier');
                 }}
-                style={{ flexShrink: 0, boxSizing: 'border-box', borderRadius: G.cardRadius, border: `1px solid ${color.hairline}`, background: color.canvas, padding: 4, display: 'flex', flexDirection: 'column', gap: 2 }}
+                style={{
+                  flexShrink: 0, position: 'relative', boxSizing: 'border-box',
+                  // 产品组卡的「耳」伸到卡身之上：每张卡上留出耳高（卡间距因此 = 耳高 + gap）
+                  marginTop: item.kind === 'compare' ? TAB_H : 0,
+                  borderRadius: item.kind === 'compare' ? `${G.cardRadius}px 0 0 ${G.cardRadius}px` : G.cardRadius,
+                  border: `1px solid ${color.hairline}`, background: color.canvas, padding: G.cardInset, display: 'flex', flexDirection: 'column', gap: 2,
+                }}
               >
-                {/* 组栏（Eason 2026-12-01 深夜「再增加一行」）：左上角 = 组名（产品组模式 = 主品名；分卡模式 = 分组名）；
-                    产品组模式下右侧承载存为模板 / 删除，标题行因此与竞品行的规格、价格纵向对齐 */}
-                <div data-testid="group-strip" style={{ height: 24, display: 'flex', alignItems: 'center', gap: 2, padding: `0 2px 0 ${G.rowPadX + G.cardInset + 1}px` }}>
-                  <span data-testid="group-title" className="lpl-ellipsis" style={{ flex: 1, minWidth: 0, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: color.ink }}>
-                    {item.brand && <BrandDot brand={item.brand} />}
-                    {item.kind === 'compare' ? (
-                      // 序号小徽标（1 / 2 / 3）
-                      <span className="tnum" aria-hidden style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 16, height: 16, padding: '0 4px', borderRadius: 999, background: color.canvasSoft2, fontSize: 11, fontWeight: 600, lineHeight: '16px' }}>{item.title}</span>
-                    ) : (
-                      <span className="lpl-ellipsis">{item.title}</span>
-                    )}
-                  </span>
-                  {card && (
+                {item.kind === 'compare' ? (
+                  card && (
                     <>
-                      <Tooltip title="存为模板" zIndex={1650}>
-                        <button type="button" aria-label="存为模板" data-testid="group-save-template" className="lpl-pk-ghost" onClick={(e) => { e.stopPropagation(); onSaveTemplate(card); }} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 22, padding: 0, border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 }}>
-                          <SaveOutlined aria-hidden style={{ fontSize: 12 }} />
-                        </button>
-                      </Tooltip>
-                      <span onClick={stop0} style={{ display: 'inline-flex' }}>
-                        <GroupDeleteX label={card.main ? `删除产品组 ${modelNameOf(card.main.modelId)}` : '删除产品组'} onClick={() => deleteGroup(card)} />
-                      </span>
+                      <span aria-hidden style={notchStyle()} />
+                      {/* 顶部小圆角「耳」：只放存为模板 / 删除（Eason 2026-12-04：去掉 1 / 2 / 3 序号，
+                          这个空间直接覆盖保存和删除区域，再自然拐下来包住主品） */}
+                      <div
+                        data-testid="group-strip"
+                        role="group"
+                        aria-label="产品组操作"
+                        style={{ position: 'absolute', top: -(TAB_H + 1), right: -1, width: TAB_W, height: TAB_H + 1, boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 2, padding: `1px 5px 0 10px`, border: `1px solid ${color.hairline}`, borderBottom: 'none', borderRadius: `${TAB_R}px ${TAB_R}px 0 0`, background: color.canvas }}
+                      >
+                        <Tooltip title="存为模板" zIndex={1650}>
+                          <button type="button" aria-label="存为模板" data-testid="group-save-template" className="lpl-pk-ghost" onClick={(e) => { e.stopPropagation(); onSaveTemplate(card); }} style={TAB_BTN}>
+                            <SaveOutlined aria-hidden style={{ fontSize: 12 }} />
+                          </button>
+                        </Tooltip>
+                        <Tooltip title="删除产品组" zIndex={1650}>
+                          <button
+                            type="button"
+                            aria-label={card.main ? `删除产品组 ${modelNameOf(card.main.modelId)}` : '删除产品组'}
+                            data-testid="group-delete"
+                            className="lpl-pk-ghost lpl-pk-del"
+                            onClick={(e) => { e.stopPropagation(); deleteGroup(card); }}
+                            style={TAB_BTN}
+                          >
+                            <CloseOutlined aria-hidden style={{ fontSize: 11 }} />
+                          </button>
+                        </Tooltip>
+                      </div>
                     </>
-                  )}
-                </div>
+                  )
+                ) : (
+                  // 品牌卡：组栏 = 品牌名（没有产品组级动作）
+                  <div data-testid="group-strip" style={{ height: 24, display: 'flex', alignItems: 'center', gap: 2, padding: `0 2px 0 ${G.rowPadX + G.cardInset + 1}px` }}>
+                    <span data-testid="group-title" className="lpl-ellipsis" style={{ flex: 1, minWidth: 0, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: color.ink }}>
+                      {item.brand && <BrandDot brand={item.brand} />}
+                      <span className="lpl-ellipsis">{item.title}</span>
+                    </span>
+                  </div>
+                )}
                 {/* 产品行：标题行 = 主关注品（圆角框、浅蓝）；分卡模式下同款若在某组是主品，那一行同样浅蓝 */}
                 {item.rows.length === 0 && card && (
                   <div style={{ ...ROW_BOX, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 12, color: color.mute }}>

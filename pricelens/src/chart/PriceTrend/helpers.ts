@@ -32,6 +32,12 @@ export function moneyPlain(v: number | null | undefined, currency: 'local' | 'us
 export function curCodeOf(currency: 'local' | 'usd'): string {
   return currency === 'usd' ? 'USD' : getLocalCurrency();
 }
+/** 带符号百分比读数（涨 + / 跌 − / 持平 ±，一位小数）。原住 Chart.tsx；
+ *  2026-12-04 列顶带行数精算（chartModel.tipBandPlanOf）要按同一格式量环比列宽，上提共享。 */
+export function fmtSignedPct(v: number): string {
+  const n = Math.round(Math.abs(v) * 1000) / 10;
+  return `${v > 0 ? '+' : v < 0 ? '−' : '±'}${n}%`;
+}
 
 // ---------------- 布局常量（Chart 的 grid 与 DOM 覆盖层共用） ----------------
 

@@ -27,7 +27,9 @@ import {
   estGridLeft,
   fmtAxisTick,
   fmtInt,
+  fmtSignedPct,
   gapRuns,
+  moneyPlain,
   resolveCollisions,
   segTicks,
   weekLabeledIdx,
@@ -314,10 +316,15 @@ export function nameZonePlan(
 
 /** 列顶带内产品行统一字号（E3：带内所有数字 / 文字与产品名同字号 11） */
 export const TIP_BAND_FS = 11;
-/** 列顶带产品名列的固定让位（布局层估可用宽用）：卡内边距 20 + 色点与间距 14 +
- *  右侧数值列区（RRP / 折后价 / 环比 / 价差 + 竖线，右对齐）。估窄可用宽只会多算
- *  折行行数（带略高），不会截名 */
-export const TIP_BAND_NAME_FIXED_W = 300;
+/** 带内排版常量——与 Chart.tsx 列顶带渲染逐项对应（改样式必须同步这里） */
+export const TIP_BAND_PAD_X = 10; // 卡片左右内边距
+export const TIP_BAND_GAP = 6; // 行内相邻格间距（色点 | 名称 | RRP | 竖线 | 折后价 | 竖线 | 环比 = 6 道）
+export const TIP_BAND_DOT_W = 8; // 行首品牌色点
+/** 带高行数上限：长名列不把绘图区挤没，超出截行并在卡底提示款数 */
+export const TIP_BAND_MAX_ROWS = 8;
+/** 产品名折行估算的安全余量（像素）：canvas 量宽与浏览器排版有 1–2px 出入——估可用宽时
+ *  先扣掉，宁多算一行（卡底留一行白）也不少算（少算 = 名字被卡片裁掉一行） */
+const TIP_BAND_NAME_SAFETY = 6;
 /** 列顶带产品名折行行数估算（E4）：量宽用药丸真实字体（measurePillText）；折行模型
  *  与名称带药丸同一套（CJK 逐字可断、其余按空格分词、单 token 超宽任意断）。
  *  availW ≤ 0（布局层未量到列宽）= 按 1 行兜底。行数 ≥ 1。 */
@@ -325,6 +332,67 @@ export function tipBandLinesOf(spec: NameZonePillSpec, availW: number): number {
   const text = [spec.name, spec.cfg].filter(Boolean).join(' ');
   if (!text || availW <= 0) return 1;
   return pillWrapLines(pillTokens(text, TIP_BAND_FS), Math.max(24, availW));
+}
+/** 小卡表头文字估宽（11px：中文全角 ≈11、拉丁 ≈6.5）——列宽取「表头文字」与「数值」较大者 */
+export function tipHeaderWOf(label: string): number {
+  let w = 0;
+  for (const ch of label) w += ch.charCodeAt(0) > 0x2e7f ? 11 : 6.5;
+  return Math.ceil(w) + 8;
+}
+/** 周环比 / 折扣率列宽：表头三个汉字与最长读数取大（读数 ≈6.6px/字符 + 左右余量 14），下限 52 */
+export function tipRateColWidth(label: string, maxTextLen: number): number {
+  return Math.max(52, label.length * 11 + 6, maxTextLen > 0 ? Math.round(maxTextLen * 6.6) + 14 : 0);
+}
+
+/** 列顶带行数精算结果（2026-12-04 Eason「卡片高度要自适应，可以再小一点」）：
+ *  此前布局层按「名称列只剩卡宽 − 300」估折行，估窄了 → 四行内容按六行留白；现由图表按
+ *  本卡真实宽度算：数值列宽取整个查看窗口里最宽的读数（列宽不随悬停周变），
+ *  产品名可用宽 = 卡宽 − 内边距 − 色点 − 数值区，逐个产品量折行行数后求和。 */
+export interface TipBandPlan {
+  rrpW: number;
+  priceW: number;
+  rateW: number;
+  /** 产品名列可用宽（像素） */
+  nameW: number;
+  /** 各系列产品名折行行数（与入参 series 同序） */
+  lines: number[];
+  /** 本列总行数（各系列行数之和，1 ～ TIP_BAND_MAX_ROWS） */
+  rows: number;
+}
+export function tipBandPlanOf(
+  series: readonly Series[],
+  cardW: number,
+  p: { currency: CurrencyMode; tipMode: 'discount' | 'wow'; priceTypes: PriceTypes },
+): TipBandPlan {
+  // 数值列：窗口内最宽的读数定列宽（悬停换周时列不抖，名称折行也就稳定）
+  let priceCh = 1;
+  let rrpCh = 2;
+  let rateLen = 0;
+  for (const s of series) {
+    let prev: number | null = null;
+    for (const pt of s.points) {
+      const v = primaryPriceOf(pt, p.priceTypes);
+      if (pt.rrp != null) rrpCh = Math.max(rrpCh, moneyPlain(Math.round(pt.rrp), p.currency).length);
+      if (v == null) continue;
+      priceCh = Math.max(priceCh, moneyPlain(Math.round(v), p.currency).length);
+      if (p.tipMode === 'discount') {
+        if (pt.rrp != null && pt.rrp > 0) {
+          const pct = Math.round(Math.abs(v / pt.rrp - 1) * 100);
+          rateLen = Math.max(rateLen, (pct === 0 ? '0%' : `${v / pt.rrp - 1 < 0 ? '−' : '+'}${pct}%`).length);
+        }
+      } else if (prev != null && prev > 0) {
+        rateLen = Math.max(rateLen, fmtSignedPct(v / prev - 1).length);
+      }
+      prev = v;
+    }
+  }
+  const priceW = Math.max(Math.round(priceCh * 7.4) + 8, tipHeaderWOf('折后价'));
+  const rrpW = Math.max(30, Math.round(rrpCh * 7.4) + 8, tipHeaderWOf('RRP'));
+  const rateW = tipRateColWidth(p.tipMode === 'discount' ? '折扣率' : '周环比', rateLen);
+  // 卡宽 − 描边 2 − 内边距 − 6 道间距 − 两根 1px 竖线占位 − 色点 − 数值区（RRP + 折后价 + 环比）
+  const nameW = cardW - 2 - TIP_BAND_PAD_X * 2 - TIP_BAND_GAP * 6 - 2 - TIP_BAND_DOT_W - (rrpW + priceW + rateW);
+  const lines = series.map((s) => tipBandLinesOf(seriesPillMetaOf(s), nameW - TIP_BAND_NAME_SAFETY));
+  return { rrpW, priceW, rateW, nameW, lines, rows: Math.max(1, Math.min(TIP_BAND_MAX_ROWS, lines.reduce((a, b) => a + b, 0))) };
 }
 
 /** 曲线上的系列名（第十轮）：去品牌前缀（品牌由色点/图例卡表达）+ 去容量后缀 GB。

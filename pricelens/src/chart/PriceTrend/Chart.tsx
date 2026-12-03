@@ -101,6 +101,7 @@ import {
   curCodeOf,
   diffPct,
   fmtInt,
+  fmtSignedPct,
   moneyPlain,
   perUsdOf,
   smoothAreaSegments,
@@ -134,6 +135,9 @@ import {
   scaleToDisplay,
   seriesPillMetaOf,
   thinTickRows,
+  tipBandPlanOf,
+  tipHeaderWOf,
+  tipRateColWidth,
   type LineShapeChoice,
   type NameZonePillSpec,
   type PromoBand,
@@ -302,8 +306,12 @@ export interface ChartProps {
    *  从高到低排；未悬停时显示窗口内最新一桶，鼠标在列内移动只更新数字——三张卡永远不重叠。
    *  'top' = 列顶预留一条带（不盖线），绘图区整体下移 */
   tipBand?: 'top';
-  /** 列顶带容纳的行数（分列视图按各列最大系列数统一传入，各列绘图区顶边对齐；缺省按本图系列数） */
+  /** 列顶带容纳的行数上限。2026-12-04 起行数由本图按真实卡宽精算（chartModel.tipBandPlanOf）并经
+   *  onTipBandRows 回传；这个值只在卡宽还没量到时（首帧 / 无布局环境）兜底 */
   tipBandRows?: number;
+  /** 列顶带行数回传（2026-12-04 Eason「卡片高度要自适应」）：行数随卡宽 / 产品名 / 币种变化时上报，
+   *  分列布局用它下移共享 Y 轴刻度——轴与各列绘图区顶边保持同一基准 */
+  onTipBandRows?: (rows: number) => void;
   /** 第一百一十四轮（评审）：'compact' = 精简标签——每系列只标最高/最低/最新三价
    *  （数字直标无框、位置避线），其余数值标签不画；缺省 'detail' = 现行全量标签口径 */
   labelMode?: 'detail' | 'compact';
@@ -412,11 +420,16 @@ const FIX_HIT_D = 22;
 const FIX_DOT_D = 9;
 /** 第一百一十四轮：图下方居中明细预留框高度（tipBox 模式；日期行+一产品行+销量行 + 内边距） */
 const TIP_BOX_H = 84;
-/** 列顶固定悬停带的基础高（卡头 18 + 表头 13 + 上下内边距 13；每行 20 另计）。
+/** 列顶固定悬停带的基础高：描边 2 + 内边距 4+5 + 卡头行 14 + 卡头下间距 2 + 表头行 17（行高 14 +
+ *  下留白 2 + 分界线 1）= 44；每行 18 另计。2026-12-04 Eason「卡片高度要自适应，可以再小一点」：
+ *  卡头行高 / 内边距在此钉死（此前卡头行高随级联 1.5 行高 = 16.5，内容比预留高出 2.5px）。
  *  分列视图的共享 Y 轴列要用同一份数字下移刻度，故导出 */
 export const TIP_TOP_BASE = 44;
 export const TIP_TOP_ROW_H = 18;
 export const tipTopBandHeightOf = (rows: number): number => TIP_TOP_BASE + TIP_TOP_ROW_H * Math.max(1, rows);
+/** 列顶带卡片内边距 / 卡头行高（与 TIP_TOP_BASE 的构成逐项对应；空态卡同款） */
+const TIP_BAND_CARD_PAD = '4px 10px 5px';
+const TIP_BAND_HEAD_LH = 14;
 /** 悬停数据点小圆点直径（第一百一十四轮：替代下钻悬停图标） */
 const HOVER_DOT_PX = 7;
 /** 预警事件焦点带小标签（第一百九十轮，外部 UX 审计）：预警页跳转带来的触发周，
@@ -578,17 +591,9 @@ const H_ANIM_MS = 280;
 
 /** 折后价/RRP 切换胶囊已迁 ChartToolbar（第五十四轮追补，随工具行整体抽离） */
 
-/** 周环比 / 折扣率徽章文案。列宽按它估算，避免「+12.5%」超出 38px 槽位。 */
-function fmtSignedPct(v: number): string {
-  const n = Math.round(Math.abs(v) * 1000) / 10;
-  return `${v > 0 ? '+' : v < 0 ? '−' : '±'}${n}%`;
-}
-
-/** 表头三个汉字与徽章里较长的一边，再加左右内边距。 */
+/** 周环比 / 折扣率列宽：表头与最长读数取大（公式在 chartModel.tipRateColWidth——列顶带行数精算同源） */
 function rateColWidth(label: string, values: string[]): number {
-  const labelW = label.length * 11 + 6;
-  const valueW = values.reduce((max, text) => Math.max(max, text ? Math.round(text.length * 6.6) + 14 : 0), 0);
-  return Math.max(52, labelW, valueW);
+  return tipRateColWidth(label, values.reduce((max, text) => Math.max(max, text.length), 0));
 }
 
 /** 悬停浮窗折扣率胶囊（第五十二轮）：时点卡 DiscountBadge 同语言——0% 中性蓝、
@@ -941,10 +946,25 @@ export default function Chart(props: ChartProps) {
 
   // 图顶预留（第三十五轮定版）：₽/$+齿轮（左）与图例 chips（右）单行 36px；
   // 第四十二轮：大促档期图标移到时间轴与图表之间的窄条，图顶不再随大促行数增高
-  // 列顶固定悬停带（58-A）：占位高 = 基础 44（卡头 + 表头 + 内边距）+ 每行 20；绘图区整体下移，不盖线
+  // 列顶固定悬停带（58-A）：占位高 = 基础 44（描边 + 内边距 + 卡头 + 表头）+ 每行 18；绘图区整体下移，不盖线
   const tipBandOn = props.tipBand === 'top';
-  const tipBandRows = Math.max(1, props.tipBandRows ?? series.length);
+  // 列顶带行数（2026-12-04 Eason「卡片高度要自适应」）：按本卡真实宽度精算产品名折行（数值列宽取
+  // 整个查看窗口里最宽的读数——列不随悬停周抖动，折行也就稳定）；卡宽没量到（首帧 / 无布局环境）时
+  // 用外部传入的 tipBandRows 兜底。带价差列时（分列视图不传）沿用外部行数
+  const bandPlan = useMemo(
+    () =>
+      tipBandOn && props.tipDiffBaseKey == null && width > 0
+        ? tipBandPlanOf(series, width, { currency, tipMode: props.tipMode ?? 'wow', priceTypes })
+        : null,
+    [tipBandOn, props.tipDiffBaseKey, width, series, currency, props.tipMode, priceTypes],
+  );
+  const tipBandRows = Math.max(1, bandPlan?.rows ?? props.tipBandRows ?? series.length);
   const tipTopBandH = tipBandOn ? tipTopBandHeightOf(tipBandRows) : 0;
+  // 行数回报分列布局：共享 Y 轴列的刻度按同一行数下移（同一次提交内完成，首帧不跳）
+  const onTipBandRows = props.onTipBandRows;
+  useLayoutEffect(() => {
+    if (tipBandOn && onTipBandRows) onTipBandRows(tipBandRows);
+  }, [tipBandOn, tipBandRows, onTipBandRows]);
   const gridTop = (props.gridTop ?? 36) + tipTopBandH;
   /* 第三十五轮：点击锁定列（lockedIdx）整体删除——悬停即更新摘要条，无常驻锁定态 */
 
@@ -2679,13 +2699,24 @@ export default function Chart(props: ChartProps) {
                 return held != null ? { s, v: held, carried: true } : null;
               })
               .filter((r): r is { s: (typeof series)[number]; v: number; carried: boolean } => r != null);
-            // 列顶带：列内产品按价格从高到低排（Eason 58-A）；超出带高的行截掉并提示款数
+            // 列顶带：列内产品按价格从高到低排（Eason 58-A）；超出带高的行截掉并提示款数。
+            // 2026-12-04：行数预算按「折行后的行」记（bandPlan.lines）——窄列里长名一个产品占
+            // 2～3 行，只数产品个数会让最后一个产品被卡片下沿裁掉半截
             let bandOverflow = 0;
             if (tipBandOn) {
               rows.sort((a, b) => b.v - a.v);
-              if (rows.length > tipBandRows) {
-                bandOverflow = rows.length - tipBandRows;
-                rows.length = tipBandRows;
+              const linesOf = bandPlan ? new Map(series.map((s, i) => [s.key, bandPlan.lines[i]] as const)) : null;
+              let used = 0;
+              let keep = 0;
+              for (const r of rows) {
+                const ln = linesOf?.get(r.s.key) ?? 1;
+                if (keep > 0 && used + ln > tipBandRows) break; // 第一行无论如何保留（预算再小也不出空卡）
+                used += ln;
+                keep += 1;
+              }
+              if (keep < rows.length) {
+                bandOverflow = rows.length - keep;
+                rows.length = keep;
               }
             }
             // tipBox 模式悬停列无采数（如后上市产品悬停到上市前时间）：框内出日期 +
@@ -2731,9 +2762,9 @@ export default function Chart(props: ChartProps) {
               // 列顶带是预留位：悬停到无采数的列也不能消失（真机发现悬停到上市前时间列整条带变空白）——改为出日期 + 说明
               return (
                 <div data-testid="tip-top-band" data-live={tipIdx != null ? 'true' : undefined} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: tipTopBandH, zIndex: 20, pointerEvents: 'none' }}>
-                  <div style={{ position: 'relative', boxSizing: 'border-box', width: '100%', height: '100%', overflow: 'hidden', background: color.canvas, border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`, borderRadius: radius.card, padding: '6px 10px 7px', transition: 'border-color 160ms ease' }}>
-                    <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, marginBottom: 3 }}>
-                      <div style={{ fontSize: 11, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
+                  <div data-testid="tip-top-card" style={{ position: 'relative', boxSizing: 'border-box', width: '100%', height: '100%', overflow: 'hidden', background: color.canvas, border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`, borderRadius: radius.card, padding: TIP_BAND_CARD_PAD, transition: 'border-color 160ms ease' }}>
+                    <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, marginBottom: 2 }}>
+                      <div style={{ fontSize: 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
                         {granularity === 'week' && <span style={{ marginRight: 6, whiteSpace: 'nowrap' }}>{rangeBucketLabel('week', series[0]?.points[ti]?.bucketId ?? '')} ·</span>}
                         {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
                       </div>
@@ -2795,19 +2826,14 @@ export default function Chart(props: ChartProps) {
                 return rr != null ? moneyPlain(Math.round(rr), currency).length : 0;
               }),
             );
-            /** 11px 表头文字估宽（中文全角 ≈11、拉丁/括号 ≈6.5）——列宽取「表头文字」与
-             *  「数值」较大者防表头溢出（第六轮 E3：币种移卡头后表头只是「RRP」「折后价」） */
-            const tipHeaderW = (label: string): number => {
-              let w = 0;
-              for (const ch of label) w += ch.charCodeAt(0) > 0x2e7f ? 11 : 6.5;
-              return Math.ceil(w) + 8;
-            };
             // 第六轮 E3：列标题去括号币种（币种在卡头右上角）；数字统一到与产品名同字号
             //（带内 11 / 浮卡 12）→ 数值列宽按 12px tabular（≈0.6em）估
             const rrpHeader = 'RRP';
             const priceHeader = '折后价';
-            const priceW = Math.max(Math.round(priceCh * 7.4) + 8, tipHeaderW(priceHeader)); // 数值 12px tabular
-            const rrpW = Math.max(30, Math.round(rrpCh * 7.4) + 8, tipHeaderW(rrpHeader));
+            // 列顶带（2026-12-04）：列宽用行数精算的同一份（窗口内最宽读数定宽、不随悬停周变）——
+            // 渲染出来的名称可用宽与估算折行时用的严格相等，不多留白也不截名
+            const priceW = bandPlan?.priceW ?? Math.max(Math.round(priceCh * 7.4) + 8, tipHeaderWOf(priceHeader)); // 数值 12px tabular
+            const rrpW = bandPlan?.rrpW ?? Math.max(30, Math.round(rrpCh * 7.4) + 8, tipHeaderWOf(rrpHeader));
             const rateLabel = props.tipMode === 'discount' ? '折扣率' : '周环比';
             // 环比基线 = 上一有价点（跳过缺价列；与 buildChangeMarks 的基线链同口径——
             // 否则悬停卡与图上 ↓/↑ 变化徽标的读数互相矛盾）
@@ -2832,7 +2858,7 @@ export default function Chart(props: ChartProps) {
               const wow = prevV != null && prevV > 0 && v != null ? v / prevV - 1 : null;
               return wow == null ? '' : fmtSignedPct(wow);
             });
-            const rateW = rateColWidth(rateLabel, rateValues);
+            const rateW = bandPlan?.rateW ?? rateColWidth(rateLabel, rateValues);
             // 第196轮整改1（价差列，Eason）：基准 = tipDiffBaseKey 指定的主分析产品
             // （index 层合并图传第一组主品、分离面板传各卡主品）；口径/格式/舍入与
             // TrendTables 宽表价差区完全同源——同一 helpers.diffPct(对比.price, 主品.price)，
@@ -2883,8 +2909,8 @@ export default function Chart(props: ChartProps) {
               <>
                 {/* 卡头一行（第六轮 E3）：左侧「2026W48 · 11-25」，右上角币种（mute 同字号）
                     ——列标题因此去掉括号币种，卡片宽度进一步收窄 */}
-                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, marginBottom: 3 }}>
-                  <div style={{ fontSize: FS_TITLE, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
+                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, marginBottom: tipBandOn ? 2 : 3 }}>
+                  <div style={{ fontSize: FS_TITLE, lineHeight: tipBandOn ? `${TIP_BAND_HEAD_LH}px` : undefined, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
                     {/* 2026-11-10 审计修：周粒度卡头补双标识「2026W35 · 08-26」。
                         2026-11-17（Eason）：两段字体/颜色/字号统一——周 ID 不再走等宽
                         mute 差异化，与右侧日期同 ink 600 同字号（读感为一句话标题） */}
@@ -2896,7 +2922,7 @@ export default function Chart(props: ChartProps) {
                     )}
                     {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
                   </div>
-                  <span className="tnum" style={{ fontSize: FS_TITLE, color: color.mute, flexShrink: 0 }}>{cur}</span>
+                  <span className="tnum" style={{ fontSize: FS_TITLE, lineHeight: tipBandOn ? `${TIP_BAND_HEAD_LH}px` : undefined, color: color.mute, flexShrink: 0 }}>{cur}</span>
                 </div>
                 <div data-testid="tip-table" style={{ position: 'relative' }}>
                   {ruleRights.map((r) => (
@@ -3165,7 +3191,7 @@ export default function Chart(props: ChartProps) {
             if (tipBandOn) {
               return (
                 <div data-testid="tip-top-band" data-live={tipIdx != null ? 'true' : undefined} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: tipTopBandH, zIndex: 20, pointerEvents: 'none' }}>
-                  <div data-testid="tip-top-card" style={{ position: 'relative', boxSizing: 'border-box', width: '100%', height: '100%', overflow: 'hidden', background: color.canvas, border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`, borderRadius: radius.card, padding: '6px 10px 7px', transition: 'border-color 160ms ease', fontSize: FS_ROW }}>
+                  <div data-testid="tip-top-card" style={{ position: 'relative', boxSizing: 'border-box', width: '100%', height: '100%', overflow: 'hidden', background: color.canvas, border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`, borderRadius: radius.card, padding: TIP_BAND_CARD_PAD, transition: 'border-color 160ms ease', fontSize: FS_ROW }}>
                     {body}
                     {bandOverflow > 0 && (
                       <span className="tnum" style={{ position: 'absolute', right: 8, bottom: 3, fontSize: 11, color: color.mute, background: color.canvas, padding: '0 3px' }}>+{bandOverflow} 款</span>
@@ -3223,12 +3249,17 @@ export default function Chart(props: ChartProps) {
             const mainW = W + TIP_MAIN_CHROME_W;
             const fitsRight = x0 + mainW <= geom.plotLeft + geom.plotWidth;
             const fitsLeftPlain = x0 - mainW >= geom.plotLeft;
+            // 两侧都放不下（分图窄面板、卡比绘图区宽）：留在十字交点上，往宽裕的一侧展开，
+            // 允许溢出绘图区（盖到名称带 / 相邻卡片上）。2026-12-04 Eason「产品小卡应该跟随
+            // 鼠标十字中心位置移动，最左边的图小卡可以跑到右边去」——此前这种情况一律左翻，
+            // 左翻再被视口钳制钉到页面左缘，卡片离十字线很远
+            const preferRight = geom.plotLeft + geom.plotWidth - x0 >= x0 - geom.plotLeft;
             // 量尺在右侧放得下就放左，不盖量尺。left 恒 = 十字交点 x0
             //（2026-11-17「挪到后面应该自适应卡片在左上角」——translate 自身完成左右定位，
             // 绝不再减 mainW 或钳回图左缘）
             const group: TipGroupPlacement = rulerModel && rulerModel.side !== 'left' && fitsLeftPlain
               ? { mainLeft: x0, side: 'left', edgeX: x0 }
-              : fitsRight
+              : fitsRight || (!fitsLeftPlain && preferRight)
                 ? { mainLeft: x0, side: 'right', edgeX: x0 }
                 : { mainLeft: x0, side: 'left', edgeX: x0 };
             const left = group.mainLeft;

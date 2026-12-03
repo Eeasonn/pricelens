@@ -169,7 +169,7 @@ describe('新名称与国家位置', () => {
     expect(document.querySelector('#scope-industry')).toBeNull();
     const entry = within(bar).getByRole('button', { name: '产业与产品' });
     expect(entry.textContent).toContain('手机'); // 产业在入口上可见
-    expect(entry.textContent).toMatch(/vs \d+ 款/); // 选择摘要（F1：品牌 + 型号 + 配置 + vs N 款）
+    expect(entry.textContent).toMatch(/vs \d+ 款/); // 选择摘要（品牌 + 型号 + vs N 款；2026-12-04 Eason：入口不带配置）
   });
 
   itApp('国家、平台、币种、粒度只保留控件，不再显示外部文字标题', () => {
@@ -307,18 +307,23 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(within(card).getByTestId('group-save-template')).toBeTruthy();
   });
 
-  itApp('入口触发器三态：1 组 = 品牌 + 型号 + 配置 + vs N 款；多组 = 只列各组主产品名（Eason 2026-12-02 第六轮）', async () => {
+  itApp('入口触发器三态：1 组 = 品牌 + 型号 + vs N 款；多组 = 只列各组主产品名（Eason 2026-12-02 第六轮）；入口文字不带配置（Eason 2026-12-04）', async () => {
     render(<App />);
     const entry = (): HTMLElement => screen.getByRole('button', { name: '产业与产品' });
     const main = persisted().mains[0].main!;
     expect(entry().textContent).toContain('手机');
     expect(entry().textContent).toContain(modelNameOf(main.modelId));
     expect(entry().textContent).toMatch(/vs \d+ 款/);
+    // 2026-12-04 Eason「上面这里显示的时候不要带规格」：入口可见文字只写到型号，配置（12+512GB）不上入口
+    const spec = /\d+\s*\+\s*\d+\s*(GB|TB)/i;
+    expect(main.romram).toMatch(spec); // 前置：这组主品确实带配置
+    expect(entry().textContent).not.toMatch(spec);
     await addMainGroup();
     const mains = persisted().mains;
     for (const m of mains) expect(entry().textContent).toContain(modelNameOf(m.main!.modelId));
     expect(entry().textContent).toContain('、');
     expect(entry().textContent).not.toMatch(/个产品组|共 \d+ 款/);
+    expect(entry().textContent).not.toMatch(spec);
   });
 
   itApp('点组卡空白进入编辑态·按档位；点产品行进入编辑态·按产品；「产品组」返回列表', async () => {
@@ -661,11 +666,19 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(within(panel).getByTestId('template-row').style.borderStyle).toBe('solid');
     const card = screen.getAllByTestId('group-card')[0];
     const main = persisted().mains[0].main!;
-    // 2026-12-02 Eason：左上角不写产品名（与标题行重复），改成序号
-    expect(within(card).getByTestId('group-title').textContent).toBe('1');
+    // 2026-12-04 Eason：去掉 1 / 2 / 3 序号——组卡顶部只留一个小圆角「耳」（存为模板 / 删除），
+    // 耳的左缘内凹弧线接到卡身顶边、右缘沿卡身拐下来包住产品行（卡身右上角不再单独圆角）
+    expect(within(card).queryByTestId('group-title')).toBeNull();
+    expect(within(card).getByTestId('group-strip').getAttribute('aria-label')).toBe('产品组操作');
+    expect(within(card).getByTestId('group-save-template')).toBeTruthy();
+    expect(within(card).getByRole('button', { name: /删除产品组/ })).toBeTruthy();
+    expect(card.style.borderRadius).toBe('8px 0 0 8px');
     expect(card.getAttribute('aria-label')).toBe(modelNameOf(main.modelId));
     void main;
     const rows = within(card).getAllByTestId('product-group-row');
+    // 主产品字体加粗（2026-12-04 Eason）
+    expect(within(rows[0]).getByTestId('group-main-name').style.fontWeight).toBe('700');
+    expect(within(rows[1]).queryByTestId('group-main-name')).toBeNull();
     for (const row of rows) expect(row.lastElementChild).toBe(within(row).getByTestId('product-group-price'));
     // 标题行（主品）不可删；竞品行的 × 在行首槽位里（悬停时替换色点），行尾不再留位
     expect(rows[0].firstElementChild!.querySelector('.lpl-row-delete')).toBeNull();

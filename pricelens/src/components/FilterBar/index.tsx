@@ -32,7 +32,8 @@ export const filterBarTheme: ThemeConfig = {
 
 // ---------------- 统一产品选择入口（产品对摘要） ----------------
 
-/** 型号 + 配置（无配置层级的产品 romram '—' 不带配置段）：入口摘要 / 悬停全量摘要共用 */
+/** 型号 + 配置（无配置层级的产品 romram '—' 不带配置段）：悬停全量摘要用（入口上的可见文字
+ *  2026-12-04 Eason 起「不要带规格」，只写型号） */
 const withConfigLabel = (modelId: string, romram: string): string => {
   const cfg = configTextOf(romram);
   return cfg ? `${modelNameOf(modelId)}（${cfg}）` : modelNameOf(modelId);
@@ -51,8 +52,9 @@ const groupSummaryLine = (m: MainProduct, i: number): string => {
 };
 
 /** 「产业与产品」入口（2026-12-01 Figma 方案 A v3 F1）：触发器单行 36 高——
- *  产业（13/600）｜品牌色点 + 品牌（mute）+ 型号（13/500）+ 配置 + vs N 款，与平台、币种等控件同高同基线。
- *  0 组：未选择产品 · 点此添加产品组；多组：组数 + 各组主品色点 + 主品型号串 + 总款数（超长省略，完整内容在浮窗）。 */
+ *  产业（13/600）｜品牌色点 + 品牌（mute）+ 型号（13/500）+ vs N 款，与平台、币种等控件同高同基线。
+ *  0 组：未选择产品 · 点此添加产品组；多组：各组主品型号串（超长省略）。
+ *  2026-12-04 Eason「上面这里显示的时候不要带规格」：入口上的可见文字只写到型号，配置只在悬停全量摘要里。 */
 function ProductPickerEntry() {
   const { state } = useFilters();
   const { open, onOpenChange: setOpen } = useSlotUi();
@@ -64,7 +66,7 @@ function ProductPickerEntry() {
   const hoverTitle = mains.length
     ? [`${industryLabel} · 产品对标`, ...mains.map(groupSummaryLine)].join('\n')
     : `${industryLabel} · 尚未选择主分析产品与对比产品`;
-  const mainNames = mains.filter((m) => m.main).map((m) => withConfigLabel(m.main!.modelId, m.main!.romram));
+  const mainNames = mains.filter((m) => m.main).map((m) => modelNameOf(m.main!.modelId));
   const ellipsis: CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
   return (
     <ProductPickerFlyout open={open} onOpenChange={setOpen}>
@@ -93,7 +95,6 @@ function ProductPickerEntry() {
               <BrandDot brand={brandOfModel(single.main.modelId)} />
               <span style={{ ...ellipsis, flexShrink: 0, maxWidth: 96, fontSize: 13, color: color.mute }}>{brandLabelOf(brandOfModel(single.main.modelId))}</span>
               <span style={{ ...ellipsis, fontSize: 13, fontWeight: 500, color: color.ink }}>{modelNameOf(single.main.modelId)}</span>
-              {configTextOf(single.main.romram) && <span className="tnum" style={{ fontSize: 13, color: color.mute, flexShrink: 0 }}>{configTextOf(single.main.romram)}</span>}
               <span className="tnum" style={{ fontSize: 13, color: single.compares.length ? color.body : color.mute, flexShrink: 0 }}>vs {single.compares.length} 款</span>
             </span>
           ) : (

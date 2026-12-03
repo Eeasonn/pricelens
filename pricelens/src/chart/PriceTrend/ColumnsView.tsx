@@ -85,8 +85,6 @@ import {
   nameZonePlan,
   normalizeLineShape,
   seriesPillMetaOf,
-  TIP_BAND_NAME_FIXED_W,
-  tipBandLinesOf,
   type LineShapeChoice,
   type PromoBand,
 } from './chartModel';
@@ -674,10 +672,11 @@ export default function ColumnsView(props: {
   const cols = Math.min(columnsGridOf(visPanels.length), columnsNavigation.capacity);
   const rows: typeof visPanels[] = visPanels.length ? [visPanels] : [];
   // ---- 列顶固定悬停带（第六轮 E6 门控）：只在可见列 ≥ 2 时使用；只剩 1 列 = 图内
-  //      跟随鼠标浮卡（与合并图 / 分图一致）。行数（第六轮 E4）不再是产品数——产品名
-  //      放不下要折行，带高随折行后的实际行数变化：布局层按「名字长度 vs 可用宽」
-  //      估算每列总行数（tipBandLinesOf，真实字体量宽），取各列最大、上限 8 行，
-  //      轴列 / gridTop 同步下移 ----
+  //      跟随鼠标浮卡（与合并图 / 分图一致）。带高随产品名折行后的实际行数变化：
+  //      2026-12-04（Eason「卡片高度要自适应，可以再小一点」）行数改由每张图按自己
+  //      真实卡宽精算（chartModel.tipBandPlanOf）并经 onTipBandRows 回传——此前布局层
+  //      不知道卡片内边距，按「名称列 = 列宽 − 300」估折行，估窄了，四行内容按六行留白。
+  //      这里取各列最大值，轴列 / gridTop 同步下移（上报在 layout effect 里，首帧即对齐） ----
   const bandOn = !placement && visPanels.length >= 2;
   const gridRef = useRef<HTMLDivElement | null>(null);
   // 轨道 ref + 带宽测量 ref 合一：必须用稳定 identity 的 ref 回调（useCallback）——
@@ -702,10 +701,8 @@ export default function ColumnsView(props: {
     return () => ro?.disconnect();
   }, []);
   const colWEst = gridW > 0 && cols > 0 ? Math.max(280, (gridW - (cols - 1) * Number(space.md)) / cols) : 0;
-  const bandNameAvailW = Math.max(48, colWEst - TIP_BAND_NAME_FIXED_W);
-  const tipBandRows = bandOn
-    ? Math.max(1, Math.min(8, Math.max(0, ...visPanels.map((p) => p.vis.reduce((acc, s) => acc + tipBandLinesOf(seriesPillMetaOf(s), bandNameAvailW), 0)))))
-    : 0;
+  const [bandRowsBy, setBandRowsBy] = useState<Record<string, number>>({});
+  const tipBandRows = Math.max(0, ...visPanels.map((p) => bandRowsBy[p.key] ?? 0));
   /** 共享 Y 轴列的刻度要跟着列顶带一起下移（图内 gridTop 已自带这段，轴列这里补同样的位移） */
   const axisGridTop = panelGridTop + (placement || !bandOn ? 0 : tipTopBandHeightOf(tipBandRows));
 
@@ -998,7 +995,9 @@ export default function ColumnsView(props: {
                           // 列顶固定悬停卡（2026-12-01 深夜 Eason 58-A）：每列一张卡钉在该列顶部、不跟鼠标；
                           // 各列按折行后的最大行数统一带高，绘图区顶边对齐。
                           // 第六轮 E6：只在可见列 ≥ 2 时用带——只剩 1 列 = 跟随鼠标的图内浮卡
-                          {...(bandOn ? { tipBand: 'top' as const, tipBandRows } : {})}
+                          {...(bandOn
+                            ? { tipBand: 'top' as const, onTipBandRows: (r: number) => setBandRowsBy((m) => (m[p.key] === r ? m : { ...m, [p.key]: r })) }
+                            : {})}
                           // 品牌显示下图上只有价格（2026-12-02 Eason：价差在品牌显示下删除）——不出价差列；
                           // 一列里混着我司和竞品、没有基准线 → 不出量尺幅度框（rangeRuler=false），
                           // 选区内每条线的变化写进各自名称药丸（2026-12-03 Eason：区间模式三种显示模式

@@ -8,7 +8,7 @@
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 
 import * as ChartModule from '../Chart';
@@ -188,6 +188,8 @@ describe('第六轮 E9：小图 / 窄图', () => {
 const harness = vi.hoisted(() => ({
   mains: [] as unknown[] as MainProduct[],
   chartProps: [] as Record<string, unknown>[],
+  /** 共享 Y 轴列每轮 props（列顶带行数回传后轴刻度下移的断言用） */
+  axisProps: [] as Record<string, unknown>[],
   noop: vi.fn(),
   /** 覆盖 useFilters 的 state 字段（如 columns.layout = 摆位）；每个用例前清空 */
   stateOver: {} as Record<string, unknown>,
@@ -233,6 +235,18 @@ vi.mock('../Chart', async (importOriginal) => {
   };
 });
 const RealChart = (ChartModule as unknown as { __RealChart__: typeof import('../Chart').default }).__RealChart__;
+
+vi.mock('../SplitAxisColumn', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../SplitAxisColumn')>();
+  return {
+    ...real,
+    // 真组件照常渲染，只记一份 props
+    default: (p: Record<string, unknown>) => {
+      harness.axisProps.push(p);
+      return real.default(p as never);
+    },
+  };
+});
 
 const panelCard = (id: string, modelId: string): MainProduct => ({
   id,
@@ -331,7 +345,27 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
     await waitFor(() => expect(harness.chartProps.length).toBeGreaterThan(0));
     const bandProps = harness.chartProps.filter((p) => p.tipBand === 'top');
     expect(bandProps.length).toBeGreaterThanOrEqual(2);
-    for (const p of bandProps) expect(p.tipBandRows as number).toBeGreaterThanOrEqual(1);
+    // 2026-12-04（Eason「卡片高度要自适应，可以再小一点」）：行数不再由布局层按「列宽 − 300」
+    // 估折行后传入，而是每张图按真实卡宽精算后经 onTipBandRows 回传
+    for (const p of bandProps) {
+      expect(p.tipBandRows).toBeUndefined();
+      expect(typeof p.onTipBandRows).toBe('function');
+    }
+    // 共享 Y 轴刻度跟着回传的最大行数下移：两列分别报 2 行 / 5 行 → 轴按 5 行（44 + 18×5）
+    const axisTopBefore = harness.axisProps[harness.axisProps.length - 1]?.panelGridTop as number;
+    const [colA, colB] = bandProps;
+    act(() => {
+      (colA.onTipBandRows as (r: number) => void)(2);
+      (colB.onTipBandRows as (r: number) => void)(5);
+    });
+    const axisTopAfter = harness.axisProps[harness.axisProps.length - 1]?.panelGridTop as number;
+    // 回传前按 0 行兜底（44 + 18×1）；回传后 = 44 + 18×5
+    expect(axisTopAfter - axisTopBefore).toBe(18 * 4);
+    act(() => {
+      (colB.onTipBandRows as (r: number) => void)(1);
+    });
+    const axisTopMin = harness.axisProps[harness.axisProps.length - 1]?.panelGridTop as number;
+    expect(axisTopMin - axisTopBefore).toBe(18 * (2 - 1)); // 取各列最大：2 行
     // 品牌显示下图上只有价格：不传价差基准 → 卡片不出价差列、没有基准线量尺。2026-12-03 Eason
     // 「区间模式在产品组 / 品牌 / 合并都要生效」：读数方式照传（三种模式共用会话态），
     // 量尺用 rangeRuler=false 显式关掉（每条线的变化写进各自名称药丸）
