@@ -49,9 +49,9 @@ const ORB_ACTIONS: readonly {
   y: number;
   icon: ReactNode;
 }[] = [
-  { id: 'fix', x: -38, y: -56, icon: <EditOutlined style={{ fontSize: 16 }} aria-hidden /> },
-  { id: 'dev', x: -62, y: 0, icon: <CodeOutlined style={{ fontSize: 16 }} aria-hidden /> },
-  { id: 'data', x: -38, y: 56, icon: <DatabaseOutlined style={{ fontSize: 16 }} aria-hidden /> },
+  { id: 'fix', x: -28, y: -42, icon: <EditOutlined style={{ fontSize: 13 }} aria-hidden /> },
+  { id: 'dev', x: -46, y: 0, icon: <CodeOutlined style={{ fontSize: 13 }} aria-hidden /> },
+  { id: 'data', x: -28, y: 42, icon: <DatabaseOutlined style={{ fontSize: 13 }} aria-hidden /> },
 ];
 
 const offsetStyle = (x: number, y: number): CSSProperties =>
@@ -139,19 +139,19 @@ export default function FloatingQuickMenu({
           }
         }}
       >
-        <svg className="lpl-mb-shapes" width="128" height="184" viewBox="-96 -92 128 184" aria-hidden="true">
+        <svg className="lpl-mb-shapes" width="96" height="140" viewBox="-72 -70 96 140" aria-hidden="true">
           <defs>
-            <filter id={filterId} filterUnits="userSpaceOnUse" x="-96" y="-92" width="128" height="184">
-              <feGaussianBlur in="SourceAlpha" stdDeviation="6.5" result="blurred" />
-              <feColorMatrix in="blurred" type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 28 -11" result="silhouette" />
+            <filter id={filterId} filterUnits="userSpaceOnUse" x="-72" y="-70" width="96" height="140">
+              <feGaussianBlur in="SourceAlpha" stdDeviation="4.8" result="blurred" />
+              <feColorMatrix in="blurred" type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -9" result="silhouette" />
               <feFlood className="lpl-mb-flood" result="ink" />
               <feComposite in="ink" in2="silhouette" operator="in" />
             </filter>
           </defs>
           <g filter={`url(#${filterId})`}>
-            <circle cx="0" cy="0" r="24" />
+            <circle cx="0" cy="0" r="17" />
             {ORB_ACTIONS.map((a) => (
-              <circle key={a.id} className="lpl-mb-move" style={offsetStyle(a.x, a.y)} cx="0" cy="0" r="20" />
+              <circle key={a.id} className="lpl-mb-move" style={offsetStyle(a.x, a.y)} cx="0" cy="0" r="15" />
             ))}
           </g>
         </svg>
@@ -172,7 +172,7 @@ export default function FloatingQuickMenu({
             onClick={() => setOpen((v) => !v)}
           >
             <span className="lpl-mb-plus" aria-hidden="true">
-              <PlusOutlined style={{ fontSize: 19 }} />
+              <PlusOutlined style={{ fontSize: 14 }} />
             </span>
             {fixMode && <span className="lpl-mb-active-dot" aria-hidden="true" />}
           </button>

@@ -674,8 +674,18 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   const [kinds, setKinds] = useState<CleanKind[]>([]);
   const loadIssues = useCallback(async (): Promise<void> => {
     try {
-      const d = await fetchCleanCheck('', 0, 5000);
-      setIssues(d.issues);
+      // 全量翻页拉齐全部异常（此前单页 limit=5000 会把超过 5000 的异常整段截丢，
+      // 导致划线价比例异常与靠后国家的大批环比/单周异常在列表里不标 ⚠）
+      const pageSize = 5000;
+      const all: CleanIssue[] = [];
+      let offset = 0;
+      for (let guard = 0; guard < 50; guard += 1) {
+        const d = await fetchCleanCheck('', offset, pageSize);
+        all.push(...d.issues);
+        offset += d.issues.length;
+        if (!d.issues.length || offset >= d.total) break;
+      }
+      setIssues(all);
     } catch {
       setIssues([]);
     }

@@ -6,6 +6,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App as AntApp } from 'antd';
+import * as adminApi from '../../../data/adminApi';
 import type { QueryParams } from '../../../data/adminApi';
 import type { PriceFilters } from '../PriceDetailPage';
 
@@ -336,6 +337,30 @@ describe('价格明细合并页', () => {
     // 当周该产品其它平台价（DNS 71990）
     expect(panel.textContent).toContain('DNS');
     expect(panel.textContent).toContain('71,990');
+  });
+
+  it('异常清单超过单页上限时自动翻页拉全，不截断靠后异常（如划线价比例异常）', async () => {
+    const mockFetch = vi.mocked(adminApi.fetchCleanCheck);
+    mockFetch.mockClear();
+    const page1 = {
+      total: 2,
+      counts: { mom: 1, rrp_ratio: 1 },
+      issues: [{ id: 'iss-p1', kind: 'mom' as const, kindLabel: '环比异常', key: ['RU', 'OZON'], rowIds: ['P0000001'], detail: 'p1' }],
+    };
+    const page2 = {
+      total: 2,
+      counts: { mom: 1, rrp_ratio: 1 },
+      issues: [{ id: 'iss-p2', kind: 'rrp_ratio' as const, kindLabel: '划线价比例异常', key: ['RU', 'DNS'], rowIds: ['P0000003'], detail: 'p2' }],
+    };
+    mockFetch.mockResolvedValueOnce(page1).mockResolvedValueOnce(page2);
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    await waitFor(() => {
+      const rrpChip = screen.getByTestId('kind-chip-rrp_ratio');
+      expect(rrpChip.textContent).toContain('1');
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch.mock.calls[1]?.[1]).toBe(1);
   });
 });
 

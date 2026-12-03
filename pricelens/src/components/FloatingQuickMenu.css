@@ -7,17 +7,26 @@
 
 .lpl-metaball-dock {
   position: fixed;
-  right: 8px;
+  right: 4px;
   top: 52%;
   transform: translateY(-50%);
   z-index: 65;
-  width: 128px;
-  height: 184px;
+  width: 96px;
+  height: 140px;
   pointer-events: none;
   isolation: isolate;
+  opacity: 0.78;
+  transition: opacity 180ms ease;
   --metaball-duration: 550ms;
   --metaball-fill: #171717;
   --metaball-ink: #ffffff;
+}
+
+.lpl-metaball-dock:hover,
+.lpl-metaball-dock:focus-within,
+.lpl-metaball-dock[data-open='true'],
+.lpl-metaball-dock[data-fix-active='true'] {
+  opacity: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -66,22 +75,22 @@
   outline-offset: 4px;
 }
 
-/* 触发主球：中心对应 SVG (0, 0) → (96px, 92px)，直径 48px */
+/* 触发主球：中心对应 SVG (0, 0) → (72px, 70px)，直径 34px */
 .lpl-metaball-dock .lpl-mb-trigger {
   z-index: 2;
-  width: 48px;
-  height: 48px;
-  left: 72px;
-  top: 68px;
+  width: 34px;
+  height: 34px;
+  left: 55px;
+  top: 53px;
 }
 
-/* 3 枚操作球：中心对应 SVG (0, 0) → (96px, 92px)，直径 40px */
+/* 3 枚操作球：中心对应 SVG (0, 0) → (72px, 70px)，直径 30px */
 .lpl-metaball-dock .lpl-mb-action {
   z-index: 1;
-  width: 40px;
-  height: 40px;
-  left: 76px;
-  top: 72px;
+  width: 30px;
+  height: 30px;
+  left: 57px;
+  top: 55px;
   opacity: 0;
   transition:
     transform var(--metaball-duration) cubic-bezier(0.25, 0.8, 0.25, 1),
@@ -111,12 +120,12 @@
 /* 纠错模式激活时，主球右上角一枚清晰蓝点提示 */
 .lpl-mb-active-dot {
   position: absolute;
-  right: 4px;
-  top: 4px;
-  width: 9px;
-  height: 9px;
+  right: 2px;
+  top: 2px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: #0070f3;
-  border: 2px solid #ffffff;
+  border: 1.5px solid #ffffff;
   pointer-events: none;
 }
