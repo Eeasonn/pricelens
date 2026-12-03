@@ -10,7 +10,7 @@ import { writeUrlPatch } from './urlSync';
 // 情报中心（intelligence）三页下线，页类型与白名单同步收敛。
 // 2026-12-01（C1-4）：预警（alerts）/ 量价走势（volume）/ 定价推演（pricing）实现移除，页 id 收敛；
 // 老链接 ?p=alerts|volume|pricing 由 resolvePage 静默落回价格走势。
-export type Page = 'overview' | 'dashboard' | 'config';
+export type Page = 'overview' | 'dashboard' | 'coverage' | 'config';
 
 interface PageCtx {
   page: Page;
@@ -19,7 +19,7 @@ interface PageCtx {
 
 const Ctx = createContext<PageCtx>({ page: 'dashboard', go: () => {} });
 
-const PAGES: readonly Page[] = ['overview', 'dashboard', 'config'];
+const PAGES: readonly Page[] = ['overview', 'dashboard', 'coverage', 'config'];
 
 /** 页 id 收敛：本文件是页状态的唯一写入口（?p= 启动解析 + 全站一切 go() 调用，含
  *  Agent 面板跳转、页内按钮）。已下线三页的老分享链接（?p=forecast 等）与残留的

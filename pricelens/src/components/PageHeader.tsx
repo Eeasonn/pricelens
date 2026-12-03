@@ -40,8 +40,11 @@ import { prefetchAdminSections } from '../pages/admin/adminChunks';
  *  与当前标识统一在 ChartContentBar——同一页面只允许一处 aria-current。
  *  2026-11-27（演进版退场）：「情报中心」页下线，页签入口随之删除
  *  （稳定版此前即不渲染该入口，DOM 不变）。 */
-// 2026-12-01 深夜 Eason：「数据管理」从页签挪到右上角、放在账号名（admin）左边
-const TABS: { page: Page; label: string; admin?: boolean }[] = [];
+// 2026-12-03 Eason：页头恢复「覆盖总览」与「价格走势」双主视图轻量文字页签；「数据管理」留在右上角
+const TABS: { page: Page; label: string; admin?: boolean }[] = [
+  { page: 'coverage', label: '覆盖总览' },
+  { page: 'dashboard', label: '价格走势' },
+];
 
 export default function PageHeader({ extra }: { title?: string; extra?: ReactNode }) {
   const { go, page } = usePage();
@@ -130,33 +133,36 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
             {BRAND_NAME}
           </span>
         )}
-      </div>
-      <div className="lpl-page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
         {tabs.length > 0 && (
-          <nav className="lpl-page-nav" aria-label="页面" style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+          <nav className="lpl-page-nav" aria-label="主视图" style={{ display: 'flex', alignItems: 'center', gap: 16, marginLeft: 8, flexWrap: 'wrap' }}>
             {tabs.map((t) => (
-              <span key={t.page} style={{ display: 'inline-flex', alignItems: 'center', gap: 14 }}>
-                <button
-                  type="button"
-                  aria-current={page === t.page ? 'page' : undefined}
-                  onClick={page === t.page ? undefined : () => go(t.page)}
-                  style={{
-                    height: 30,
-                    padding: '0 2px',
-                    borderBottom: `2px solid ${page === t.page ? color.ink : 'transparent'}`,
-                    fontSize: 13,
-                    fontWeight: page === t.page ? 600 : 400,
-                    color: page === t.page ? color.ink : color.body,
-                    cursor: page === t.page ? 'default' : 'pointer',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {t.label}
-                </button>
-              </span>
+              <button
+                key={t.page}
+                type="button"
+                data-testid={`header-tab-${t.page}`}
+                aria-current={page === t.page ? 'page' : undefined}
+                onClick={page === t.page ? undefined : () => go(t.page)}
+                style={{
+                  height: 32,
+                  padding: '0 2px',
+                  border: 'none',
+                  borderBottom: `2px solid ${page === t.page ? color.ink : 'transparent'}`,
+                  background: 'transparent',
+                  font: 'inherit',
+                  fontSize: 13,
+                  fontWeight: page === t.page ? 600 : 400,
+                  color: page === t.page ? color.ink : color.body,
+                  cursor: page === t.page ? 'default' : 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {t.label}
+              </button>
             ))}
           </nav>
         )}
+      </div>
+      <div className="lpl-page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
         {extra}
         <Tooltip title="数据口径说明">
           <button
