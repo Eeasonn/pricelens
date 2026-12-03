@@ -810,6 +810,33 @@ export function axisTickPlan(g: Granularity, ids: string[], step: number, marks:
   for (let i = 0; i < n; i += Math.max(1, step)) raw.push(i);
   const candidates = [...new Set([...raw, ...markSet])].sort((a, b) => a - b);
   const indexes = candidates.filter((i) => markSet.has(i) || ![...markSet].some((m) => Math.abs(m - i) <= 1));
+  return finishTickPlan(g, ids, indexes, markSet);
+}
+
+/** 图内横轴专用（2026-12-03 Eason：「底部这个时间轴刻度必须要时刻保持等分，现在存在非等分
+ *  场景，很奇怪」）：不再把首末刻度并进抽稀序列——此前「每隔 step 个 + 末周必标」，末周离上一个
+ *  刻度不足 step 时就挤上去（W38 W42 W46 W48）。改为自末桶起按 step 等距往前排，末桶恒标
+ *  （最新一周），首桶只在整除时才轮到；年份副行口径同 axisTickPlan。 */
+export function evenAxisTickPlan(g: Granularity, ids: string[], step: number): AxisTickPlan {
+  const n = ids.length;
+  const st = Math.max(1, step);
+  const indexes: number[] = [];
+  for (let i = n - 1; i >= 0; i -= st) indexes.push(i);
+  indexes.reverse();
+  return finishTickPlan(g, ids, indexes, new Set<number>());
+}
+
+/** 横轴相邻刻度的最小像素间距（周刻度 Wxx 在 13px 下约 27px 宽 + 7px 安全间隙）：
+ *  低于它 ECharts hideOverlap 会自行藏标签——它从左往右藏，末桶反而留得住，又变回不等分。 */
+export const AXIS_TICK_MIN_PITCH = 34;
+
+/** 图内横轴刻度步长：目标约 9 个刻度，且不小于像素间距下限（窄图自动跳更稀） */
+export function evenAxisTickStep(n: number, plotWidth: number): number {
+  const px = n > 0 && plotWidth > 0 ? plotWidth / n : Infinity;
+  return Math.max(1, Math.ceil(n / 9), Math.ceil(AXIS_TICK_MIN_PITCH / px));
+}
+
+function finishTickPlan(g: Granularity, ids: string[], indexes: number[], markSet: Set<number>): AxisTickPlan {
   const yearOf = (i: number): string => bucketYearOf(g, ids[i]);
   return {
     indexes,

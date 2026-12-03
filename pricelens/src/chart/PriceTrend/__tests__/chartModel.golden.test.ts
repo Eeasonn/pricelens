@@ -350,7 +350,7 @@ describe('buildOption', () => {
     expect((option.grid as { top: number }).top).toBe(96);
   });
 
-  it('图轴时间标签（第一百二十三轮口径）：主行恒短格式，年份独立第二行——最左刻度恒带年份、换年刻度带年份，边界不再完整格式', () => {
+  it('图轴时间标签：主行恒短格式，年份独立第二行；刻度自末刻度等距往前排（2026-12-03 Eason：时刻保持等分）', () => {
     const ids = ['202509', '202510', '202511', '202512', '202601', '202602', '202603', '202604', '202605', '202606', '202607', '202608'];
     const pts = ids.map((bucketId, i) => PT({ price: 100 + i, bucketId, xLabel: bucketId }));
     const s = mkSeries({ points: pts });
@@ -361,17 +361,18 @@ describe('buildOption', () => {
       labelPlan: { dy: {}, names: [] }, gridTop: 96, endpointMarks: new Map(), xLabels: true,
     })!;
     const axisLabel = ((option.xAxis as unknown as { axisLabel: { formatter: (v: string, i: number) => string; interval: (i: number) => boolean } }).axisLabel);
-    // 自控抽稀（step=2 + 首末 marks，末段相邻让位）：显示 0/2/4/6/8/11
-    expect(axisLabel.interval(0)).toBe(true);
-    expect(axisLabel.interval(1)).toBe(false);
-    expect(axisLabel.interval(11)).toBe(true);
-    // 边界不再完整格式：首刻度主行 '09' + 年份行（最左恒带）
-    expect(axisLabel.formatter('x', 0)).toBe('09\n2025');
-    // 换年刻度（202601，与上一显示刻度 202511 之间换年）
-    expect(axisLabel.formatter('x', 4)).toBe('01\n2026');
+    // 自末刻度起 step=2 等距往前排：显示 1/3/5/7/9/11——首刻度不再恒显示（此前 0/2/4/6/8/11，
+    // 末段 8→11 不等距）。任何相邻显示刻度的下标差恒为 2
+    const shown = ids.map((_, i) => i).filter((i) => axisLabel.interval(i));
+    expect(shown).toEqual([1, 3, 5, 7, 9, 11]);
+    for (let k = 1; k < shown.length; k += 1) expect(shown[k] - shown[k - 1]).toBe(2);
+    // 最左显示刻度（202510）恒带年份（月粒度）；主行短格式
+    expect(axisLabel.formatter('x', 1)).toBe('10\n2025');
+    // 换年刻度：上一显示刻度 202512 与 202602 之间换年 → 带年份行
+    expect(axisLabel.formatter('x', 5)).toBe('02\n2026');
     // 同年中间刻度只有主行
-    expect(axisLabel.formatter('x', 6)).toBe('03');
-    // 末刻度（边界）：主行短格式、无年份行
+    expect(axisLabel.formatter('x', 7)).toBe('04');
+    // 末刻度：主行短格式、无年份行
     expect(axisLabel.formatter('x', 11)).toBe('08');
   });
 

@@ -1151,16 +1151,11 @@ export default function PriceTrend(props: {
     [win.s],
   );
 
-  // 选区态只留主品（2026-11-06 Eason）：主品 = 第一组主品；悬停图顶对比品药丸可临时带出
+  // 选区态（2026-12-03 Eason 选定「线末标注」，推翻 2026-11-06 的「只留主品」）：所有线都留着
+  //（选区外仍被白幕盖住，只在选区段可见），量尺量主品——主品 = 第一组主品；悬停图顶对比品
+  // 药丸可临时把量尺切到那条线；变过价的其它线在选区段末端挂变化数（见 RangeRulerLayer）
   const rangeMainKey = ownMainKey ?? chartSeries[0]?.key ?? null;
   const rangeFocusKey = legendHoverKey != null && mergedBrush ? legendHoverKey : null;
-  const chartSeriesForRange = useMemo(
-    () =>
-      !mergedBrush || rangeMainKey == null
-        ? chartSeries
-        : chartSeries.filter((s) => s.key === rangeMainKey || s.key === rangeFocusKey),
-    [chartSeries, mergedBrush, rangeMainKey, rangeFocusKey],
-  );
 
   const mergedVolumeOwner = useMemo(
     () => (mergedOwnerSeries ? { key: mergedOwnerSeries.key, brand: mergedOwnerSeries.brand, text: curveNameOf(mergedOwnerSeries), name: seriesPillMetaOf(mergedOwnerSeries).name, cfg: seriesPillMetaOf(mergedOwnerSeries).cfg ?? '' } : null),
@@ -1932,7 +1927,9 @@ export default function PriceTrend(props: {
                 />
               </div>
             )}
-            <div style={{ flex: '1 1 0', minWidth: 0 }}>
+            {/* price-trend-split-body = 面板滚动区 + 底部滑动块的共同父级：滑动块「鼠标在分图区域内」
+                （加重档）的判定范围（index.css .price-trend-split-body:hover） */}
+            <div className="price-trend-split-body" style={{ flex: '1 1 0', minWidth: 0 }}>
               {/* 滚动容器就是卡片的父级（卡片是它的直接子元素）：翻页钩子 useSlotNavigation 按「滚动
                   容器的直接子元素 = 一张张卡片」定位目标卡片——卡片外不能再包一层（此前包了一层，
                   分图翻页只改范围文字、轨道不滚）。外层这枚 relative 盒给轨道左下角的「轴同步」定位 */}
@@ -2145,9 +2142,10 @@ export default function PriceTrend(props: {
                           emptyHint={p.failed ? LOAD_ERROR_HINT : '该配置在所选时间范围内无数据'}
                         />
                         {/* 本图时间轴：每张分离面板底部各自一条（同步 = 拖任一条全面板
-                            联动；独立 = 只调本图）。左右缘对齐绘图区 = 卡片内边距 + 图内
-                            名称带 / 右留白；拖动中冻结共享 Y 轴（onAdjusting） */}
-                        <div style={{ margin: `0 ${PANEL_PAD_X + GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px ${PANEL_PAD_X + nameZoneW}px` }}>
+                            联动；独立 = 只调本图）。左右缘对齐绘图区 = 图内名称带 / 右留白
+                            （2026-12-03「同族细条」：此前多算了卡片内边距，比绘图区两侧各窄 8px）；
+                            拖动中冻结共享 Y 轴（onAdjusting） */}
+                        <div style={{ margin: `0 ${GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px ${yAlign ? nameZoneW : panelGridLeft}px` }}>
                           {/* 时间轨全域 = 数据全集（2026-12-03 Eason：左边界 = 最早周，要能往前拉）；
                               同步态拖两端 = 直接写筛选范围（与合并图底部拖块同语义，越出现有范围时范围随之伸缩），
                               独立态 = 只动本图窗口（可拉到筛选范围之前） */}
@@ -2189,7 +2187,7 @@ export default function PriceTrend(props: {
             onLabelMode={setLabelMode}
             pointPanelOpen={pointPanelOpen}
             onPointPanelToggle={() => setPointPanelOpen((v) => !v)}
-            series={mergedBrush ? chartSeriesForRange : chartSeries}
+            series={chartSeries}
             hiddenKeys={hiddenKeys}
             nameSeries={visSeries}
             onToggleHidden={toggleLegend}

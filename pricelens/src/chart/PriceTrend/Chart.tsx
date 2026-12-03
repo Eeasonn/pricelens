@@ -1565,6 +1565,22 @@ export default function Chart(props: ChartProps) {
   );
   // ---- 区间量尺几何（2026-11-06）：价格层量 rulerKey 那条线，销量层量量带 ----
   const unitNoun = granularity === 'week' ? '周' : granularity === 'month' ? '月' : '季';
+  // 每条线一路「价格层」数据（量尺与线末标注共用同一套有效价判定与 y 映射）
+  const priceSideOfAll = (list: typeof series): (RulerLayerSide & { key: string })[] => {
+    if (!geom) return [];
+    const plotBottom = geom.plotTop + geom.plotHeight;
+    return list.map((s) => ({
+      key: s.key,
+      kind: 'price' as const,
+      values: s.points.map((pt) => primaryPriceOf(pt, priceTypes)),
+      // 价格有效 = 有价且 > 0
+      valid: ((v): v is number => v != null && v > 0) as (v: number | null | undefined, index: number) => v is number,
+      yOf: (v: number) => yPxOf(geom, v),
+      top: geom.plotTop,
+      bottom: plotBottom,
+      color: s.color,
+    }));
+  };
   const rulerTarget =
     series.find((s) => props.rulerKey != null && seriesKeyMatches(s.key, props.rulerKey))
     ?? series.find((s) => props.tipDiffBaseKey != null && seriesKeyMatches(s.key, props.tipDiffBaseKey))
@@ -1614,8 +1630,10 @@ export default function Chart(props: ChartProps) {
       formatPrice: (v) => formatPrice(Math.round(v), currency),
       measure: measureAt,
       sides,
+      // 线末标注（2026-12-03 Eason）：量尺之外的线（竞品 / 我司其它版本）各挂在选区段末端
+      others: priceSideOfAll(series).filter((o) => o.key !== rulerTarget?.key),
     });
-  }, [rangeActive, geom, rangeLo, rangeHi, rulerTarget, priceTypes, volOn, vMax, effVolumes, volBandH, volInlineH, props.volumeInline, effColor, props.rangeMode, unitNoun, currency]);
+  }, [rangeActive, geom, rangeLo, rangeHi, rulerTarget, priceTypes, volOn, vMax, effVolumes, volBandH, volInlineH, props.volumeInline, effColor, props.rangeMode, unitNoun, currency, series]);
   // 柱模式下量尺两端的柱加深（与悬停列同深度）
   const rulerBarIdx = useMemo(() => {
     const part = rulerModel?.parts.find((p) => p.kind === 'volume');

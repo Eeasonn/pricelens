@@ -339,37 +339,38 @@ button:hover .lpl-group-chip {
   display: none;
 }
 
-/* 分图横向滑动块（SplitScrollBar，2026-12-03 重设计）：与全站滚动条同族的「轨 + 胶囊滑块」
-   ——浅轨贯通整条（看得出两边还有多少），滑块骑在轨上，中间三点握柄提示可拖；
-   静止 / 悬停 / 拖动逐级加深（与 tokens.scrollbar 同值，锁测同上）。
-   此前是 12px 淡底 + 大块浅灰条，读起来像进度条。 */
+/* 分图横向滑动块（SplitScrollBar，2026-12-03 Eason 选「同族细条」，二轮：「底下的黑色线太过于
+   明显，换一个极浅的透明灰色，鼠标离开该区域更浅，有加重 / 偏隐身的切换动效」）：轨 = 2px 细线
+   贯通整条；滑块 = 10px 胶囊 + 三点握柄，三档透明灰——鼠标离开分图区域（偏隐身）/ 鼠标在分图
+   区域或滑动块上（加重）/ 拖动；档位切换 240ms 过渡。数值与 tokens.scrollbar 同值（锁测
+   theme/__tests__/scrollbarTokens.test.ts）。 */
 .lpl-split-bar-rail {
   position: absolute;
   left: 0;
   right: 0;
   top: 50%;
-  height: 8px;
+  height: 2px;
   transform: translateY(-50%);
   border-radius: 999px;
-  background: #edf0f4;
+  background: #e3e3e3;
 }
 .lpl-split-bar-thumb {
   position: absolute;
   top: 50%;
-  height: 8px;
+  height: 10px;
   transform: translateY(-50%);
   border-radius: 999px;
-  background: #bdbdbd;
+  background: rgba(23, 23, 23, 0.08);
   cursor: grab;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 160ms ease;
+  transition: background 240ms cubic-bezier(0.25, 0.8, 0.3, 1);
 }
-.lpl-split-bar:hover .lpl-split-bar-thumb { background: #a8a8a8; }
-.lpl-split-bar-thumb:active,
-.lpl-split-bar-thumb.is-dragging {
-  background: #8c8c8c;
+.price-trend-split-body:hover .lpl-split-bar-thumb { background: rgba(23, 23, 23, 0.2); }
+.price-trend-split-body .lpl-split-bar-thumb:active,
+.price-trend-split-body .lpl-split-bar-thumb.is-dragging {
+  background: rgba(23, 23, 23, 0.32);
   cursor: grabbing;
 }
 .lpl-split-bar-grip {
@@ -378,13 +379,69 @@ button:hover .lpl-group-chip {
   pointer-events: none;
 }
 .lpl-split-bar-grip i {
-  width: 3px;
-  height: 3px;
+  width: 2.5px;
+  height: 2.5px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.8);
+  background: rgba(23, 23, 23, 0.28);
+}
+
+/* 分图时间轨图钉（SplitTimeTrack，2026-12-03「同族细条」）：热区 18×轨高；图钉 8×16 白底蓝边
+   蓝芯，悬停 / 拖动变实心并放大一档。几何与色值同 SplitTimeTrack 常量 / tokens.trackColors
+   （锁测同上） */
+.lpl-split-track-handle {
+  position: absolute;
+  top: 4px;
+  width: 18px;
+  height: 24px;
+  transform: translateX(-50%);
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+  transition: transform 160ms ease;
+}
+.lpl-split-track-handle:hover,
+.lpl-split-track-handle.is-active {
+  transform: translateX(-50%) scale(1.15);
+}
+.lpl-split-track-handle:focus-visible {
+  outline: 2px solid #0070f3;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.lpl-split-track-pin {
+  width: 8px;
+  height: 16px;
+  border-radius: 4px;
+  box-sizing: border-box;
+  border: 1.5px solid #4f8fe8;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 160ms ease;
+}
+.lpl-split-track-pin i {
+  width: 2px;
+  height: 8px;
+  border-radius: 1px;
+  background: #4f8fe8;
+  transition: background 160ms ease;
+}
+.lpl-split-track-handle:hover .lpl-split-track-pin,
+.lpl-split-track-handle.is-active .lpl-split-track-pin {
+  background: #4f8fe8;
+}
+.lpl-split-track-handle:hover .lpl-split-track-pin i,
+.lpl-split-track-handle.is-active .lpl-split-track-pin i {
+  background: #fff;
 }
 @media (prefers-reduced-motion: reduce) {
-  .lpl-split-bar-thumb { transition: none; }
+  .lpl-split-bar-thumb,
+  .lpl-split-track-handle,
+  .lpl-split-track-pin,
+  .lpl-split-track-pin i { transition: none; }
 }
 
 /* 市场摆位概要产品小卡（第八十三轮）：白底描边卡片；我司可点的卡片悬停亮蓝描边 */

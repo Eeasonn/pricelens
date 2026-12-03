@@ -3,7 +3,7 @@
 // Chart：rangeMode + brush + onBrushChange → RangeRulerLayer（选区带/白幕/量尺/
 //   极值点/时间胶囊/区间极差|区间涨跌切换/单周提示）；选区态撤全局价格标签与
 //   销量三点标注；选区外单桶点击不产生选区；选区态只渲染主品+悬停带出线由
-//   index 层过滤（chartSeriesForRange）。
+//   2026-12-03 起选区态不再过滤系列（线末标注：所有线都留着，量尺仍量主品）。
 // RangeRulerLayer：区间极差双向箭头/区间涨跌单向箭头；两层幅度框同宽同列；
 //   单周提示；箭头短于框高 + 12 不画箭头。
 // 量带上限：volumeBandMaxOf 细档（volumeLayer.test 已覆盖）。

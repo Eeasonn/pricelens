@@ -9,7 +9,8 @@
 // 动态取 node:fs 读取（运行在 Node；类型断言成用到的最小形状）。
 // ============================================================
 import { beforeAll, describe, expect, it } from 'vitest';
-import { scrollbar, trackColors } from '../tokens';
+import { motion, scrollbar, trackColors } from '../tokens';
+import { SPLIT_TRACK_PIN_H, SPLIT_TRACK_PIN_W, SPLIT_TRACK_RAIL_H, SPLIT_TRACK_RAIL_TOP } from '../../chart/PriceTrend/SplitTimeTrack';
 
 interface DirentLike {
   name: string;
@@ -87,19 +88,39 @@ describe('原生滚动条：index.css 与 tokens.scrollbar 同值', () => {
 });
 
 describe('分图横向滑动块：index.css 与 tokens 同值', () => {
-  it('轨道条 = 时间轨同色、厚度与滑块一致；滑块三档颜色比原生深一档起步', () => {
+  it('轨 = 2px 细线；滑块三档透明灰（鼠标离开 / 在分图区域 / 拖动），档位切换 240ms 过渡', () => {
     const rail = blockOf('.lpl-split-bar-rail');
-    expect(decl(rail, 'height')).toBe(`${scrollbar.barThumbH}px`);
-    expect(decl(rail, 'background')).toBe(trackColors.rail);
+    expect(decl(rail, 'height')).toBe(`${scrollbar.barRailH}px`);
+    expect(decl(rail, 'background')).toBe(scrollbar.barRail);
     const thumb = blockOf('.lpl-split-bar-thumb');
     expect(decl(thumb, 'height')).toBe(`${scrollbar.barThumbH}px`);
     expect(decl(thumb, 'background')).toBe(scrollbar.barThumb);
     expect(decl(thumb, 'border-radius')).toBe('999px');
     expect(decl(thumb, 'cursor')).toBe('grab');
-    expect(decl(blockOf('.lpl-split-bar:hover .lpl-split-bar-thumb'), 'background')).toBe(scrollbar.thumbHover);
-    const active = blockOf('.lpl-split-bar-thumb:active,\n.lpl-split-bar-thumb.is-dragging');
-    expect(decl(active, 'background')).toBe(scrollbar.thumbActive);
+    expect(decl(thumb, 'transition')).toContain(`${motion.base}ms`);
+    expect(decl(blockOf('.price-trend-split-body:hover .lpl-split-bar-thumb'), 'background')).toBe(scrollbar.barThumbNear);
+    const active = blockOf('.price-trend-split-body .lpl-split-bar-thumb:active,\n.price-trend-split-body .lpl-split-bar-thumb.is-dragging');
+    expect(decl(active, 'background')).toBe(scrollbar.barThumbActive);
     expect(decl(active, 'cursor')).toBe('grabbing');
+    expect(decl(blockOf('.lpl-split-bar-grip i'), 'background')).toBe(scrollbar.barGrip);
+  });
+  it('三档递进：离开 < 在分图区域 < 拖动，且都是透明灰（不是实色）', () => {
+    const alpha = (c: string): number => Number(/rgba\(\s*23\s*,\s*23\s*,\s*23\s*,\s*([\d.]+)\s*\)/.exec(c)?.[1] ?? NaN);
+    expect(alpha(scrollbar.barThumb)).toBeLessThan(alpha(scrollbar.barThumbNear));
+    expect(alpha(scrollbar.barThumbNear)).toBeLessThan(alpha(scrollbar.barThumbActive));
+    expect(alpha(scrollbar.barThumb)).toBeLessThanOrEqual(0.12); // 偏隐身
+    expect(alpha(scrollbar.barThumbActive)).toBeLessThanOrEqual(0.4); // 任何时候都不是「黑线」
+  });
+  it('时间轨图钉：几何同 SplitTimeTrack 常量、色值同 trackColors', () => {
+    const h = blockOf('.lpl-split-track-handle');
+    expect(decl(h, 'top')).toBe(`${SPLIT_TRACK_RAIL_TOP}px`);
+    expect(decl(h, 'height')).toBe(`${SPLIT_TRACK_RAIL_H}px`);
+    const pin = blockOf('.lpl-split-track-pin');
+    expect(decl(pin, 'width')).toBe(`${SPLIT_TRACK_PIN_W}px`);
+    expect(decl(pin, 'height')).toBe(`${SPLIT_TRACK_PIN_H}px`);
+    expect(decl(pin, 'border')).toBe(`1.5px solid ${trackColors.handle}`);
+    expect(decl(blockOf('.lpl-split-track-pin i'), 'background')).toBe(trackColors.handle);
+    expect(decl(blockOf('.lpl-split-track-handle.is-active .lpl-split-track-pin'), 'background')).toBe(trackColors.handle);
   });
 });
 

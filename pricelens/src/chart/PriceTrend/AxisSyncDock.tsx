@@ -1,6 +1,7 @@
 // ============================================================
 // 「轴同步」停靠位（2026-12-02 Eason：「轴同步还是放在轴旁边比较合理」）：开关不放
-// 工具行，放在时间轨那一行的左侧——按钮垂直居中于轨道线（时间轨顶部那条可拖动轨）。
+// 工具行，放在时间轨那一行的左侧——按钮垂直居中于轨道线（时间轨顶部那条可拖动轨；
+// 2026-12-03「同族细条」起轨顶另有 SPLIT_TRACK_RAIL_TOP 留白）。
 // 两种多图模式同一条对齐规则，「轴旁边」在本布局里落在哪由调用方给：
 // · 品牌分列：共享 Y 轴列正下方——轴列内水平居中；轴列比按钮窄（只开刻度时约 40px）
 //   改贴右缘，只向页面左边的空白出血，不压第一张卡片；
@@ -10,7 +11,7 @@
 // ============================================================
 import type { CSSProperties } from 'react';
 import { AXIS_SYNC_TOGGLE_H, AxisSyncToggle } from './PanelTools';
-import { SPLIT_TRACK_H, SPLIT_TRACK_RAIL_H } from './SplitTimeTrack';
+import { SPLIT_TRACK_H, SPLIT_TRACK_RAIL_H, SPLIT_TRACK_RAIL_TOP } from './SplitTimeTrack';
 
 export default function AxisSyncDock(props: {
   synced: boolean;
@@ -25,7 +26,7 @@ export default function AxisSyncDock(props: {
   const justify = props.align === 'center' ? 'center' : props.align === 'right' ? 'flex-end' : 'flex-start';
   return (
     <div data-testid="axis-sync-dock" style={{ position: 'relative', height: SPLIT_TRACK_H, flexShrink: 0, ...props.style }}>
-      <div style={{ position: 'absolute', left: 0, right: 0, top: SPLIT_TRACK_RAIL_H / 2 - AXIS_SYNC_TOGGLE_H / 2, display: 'flex', justifyContent: justify }}>
+      <div style={{ position: 'absolute', left: 0, right: 0, top: SPLIT_TRACK_RAIL_TOP + SPLIT_TRACK_RAIL_H / 2 - AXIS_SYNC_TOGGLE_H / 2, display: 'flex', justifyContent: justify }}>
         <AxisSyncToggle synced={props.synced} onClick={props.onClick} titleOn={props.titleOn} titleOff={props.titleOff} />
       </div>
     </div>

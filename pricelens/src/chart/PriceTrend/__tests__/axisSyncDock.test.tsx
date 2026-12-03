@@ -11,23 +11,24 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import AxisSyncDock from '../AxisSyncDock';
 import { AXIS_SYNC_TOGGLE_H, AXIS_SYNC_TOGGLE_MIN_W } from '../PanelTools';
-import { SPLIT_TRACK_H, SPLIT_TRACK_RAIL_H } from '../SplitTimeTrack';
+import { SPLIT_TRACK_H, SPLIT_TRACK_RAIL_H, SPLIT_TRACK_RAIL_TOP } from '../SplitTimeTrack';
 
 afterEach(cleanup);
 
 describe('AxisSyncDock：按钮中线 = 轨道线中线', () => {
-  it('停靠位高 = 时间轨行高；按钮上缘 = 轨中线 − 按钮半高（高出轨道行 2px，与轨道 20px 高对齐）', () => {
+  it('停靠位高 = 时间轨行高；按钮上缘 = 轨中线 − 按钮半高（与轨道 24px 高对齐）', () => {
     render(<AxisSyncDock synced onClick={() => {}} titleOn="on" titleOff="off" />);
     const dock = screen.getByTestId('axis-sync-dock');
     expect(dock.style.position).toBe('relative');
     expect(dock.style.height).toBe(`${SPLIT_TRACK_H}px`);
     const inner = dock.firstElementChild as HTMLElement;
     expect(inner.style.position).toBe('absolute');
-    expect(inner.style.top).toBe(`${SPLIT_TRACK_RAIL_H / 2 - AXIS_SYNC_TOGGLE_H / 2}px`);
+    expect(inner.style.top).toBe(`${SPLIT_TRACK_RAIL_TOP + SPLIT_TRACK_RAIL_H / 2 - AXIS_SYNC_TOGGLE_H / 2}px`);
     // 时间轨的轨道 = 行顶 0..20；按钮 24px，中线同在 10px
-    expect(SPLIT_TRACK_RAIL_H).toBe(20);
+    expect(SPLIT_TRACK_RAIL_H).toBe(24); // 2026-12-03「同族细条」：20 → 24
+    expect(SPLIT_TRACK_RAIL_TOP).toBe(4);
     expect(AXIS_SYNC_TOGGLE_H).toBe(24);
-    expect(inner.style.top).toBe('-2px');
+    expect(inner.style.top).toBe('4px'); // 2026-12-03「同族细条」：轨中线 = 4 + 24/2 = 16 → 按钮落在轨道行内（4–28px）
     const btn = screen.getByRole('button', { name: '轴同步' });
     expect(btn).toBe(inner.firstElementChild);
     expect(btn.getAttribute('aria-pressed')).toBe('true');

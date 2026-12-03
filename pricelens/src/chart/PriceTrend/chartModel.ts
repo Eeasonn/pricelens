@@ -20,7 +20,8 @@ import {
   NAME_BAND_MIN_W,
   NAME_BAND_W,
   NAME_ZONE_W,
-  axisTickPlan,
+  evenAxisTickPlan,
+  evenAxisTickStep,
   carriedWeekIdxs,
   collectVisibleValues,
   estGridLeft,
@@ -928,11 +929,13 @@ export function buildOption(p: {
   const isLit = (key: string): boolean =>
     p.focusKeys != null && p.focusKeys.length > 0 ? p.focusKeys.includes(key) : key === p.focusKey;
   const xLabels = first.points.map((pt) => pt.xLabel);
-  // 第一百一十九轮自控抽稀（首末刻度恒显示，不交给 auto）；第一百二十三轮改口径：
-  // 刻度主行恒短格式（周=MM-DD/月=MM/季=Qn，边界也不例外），年份独立第二行——
-  // 最左显示刻度恒带年份、换年刻度带年份（见 axisTickPlan）
+  // 自控抽稀（不交给 auto）；第一百二十三轮改口径：刻度主行恒短格式（周=Wxx/月=MM/季=Qn），
+  // 年份独立第二行——最左显示刻度恒带年份、换年刻度带年份。
+  // 2026-12-03 Eason：「底部这个时间轴刻度必须要时刻保持等分」——此前首末刻度恒显示并进抽稀
+  // 序列，末周离上一刻度不足一步时挤上去（W38 W42 W46 W48）；改自末周起等距往前排，
+  // 步长同时受像素间距下限约束（窄图跳更稀，不靠 hideOverlap 从左往右藏）
   const xIds = first.points.map((pt) => pt.bucketId);
-  const axisPlan = axisTickPlan(granularity, xIds, Math.max(1, Math.ceil(xIds.length / 9)), xIds.length > 1 ? [0, xIds.length - 1] : [0]);
+  const axisPlan = evenAxisTickPlan(granularity, xIds, evenAxisTickStep(xIds.length, geom.plotWidth));
   const axisShown = new Set(axisPlan.indexes);
   // 第一百一十五轮（评审）：自有产品线不再加粗——全部系列同宽（粗细只表达「主价/参照」层级）
   const shape = p.lineShape === 'smooth'

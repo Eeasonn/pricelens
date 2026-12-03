@@ -131,6 +131,98 @@ export function volumeBandMaxOf(maxValue: number): number {
   return Number((step * p).toPrecision(12));
 }
 
+// ---------------- 线末标注（2026-12-03 Eason 选定「线末标注」：区间模式要把竞品的价格变化
+// 体现出来，呈现务必简洁）----------------
+
+/** 变价点 / 线末标注的最小幅度（%）：不足 1% 视为没变价——不标数字、不画变价点 */
+export const RANGE_CHANGE_MIN_PCT = 1;
+
+export interface RangeChange {
+  /** ok = 幅度 ≥ 1%，出标注；none = 选区内不足两个有效点，或没变价 */
+  state: 'none' | 'ok';
+  /** 百分比（涨跌 = 期末相对期初，带符号；极差 = 最高减最低相对最低，恒 ≥ 0） */
+  rate: number;
+  dir: -1 | 0 | 1;
+  /** 选区内最后一个有效点的全序列下标（-1 = 没有） */
+  lastIndex: number;
+  /** 选区内的变价点（较上一有效点变动 ≥ 1%）的全序列下标，升序 */
+  changes: number[];
+}
+
+/** 一条线在选区内的变化：口径与 rangeRulerOf 同源（同样的有效点判定、极差取最早的最高 / 最低） */
+export function rangeChangeOf(
+  values: readonly (number | null | undefined)[],
+  start: number,
+  end: number,
+  mode: RangeMode,
+  valid: (v: number | null | undefined, index: number) => v is number,
+): RangeChange {
+  const lo = Math.max(0, Math.min(start, end));
+  const hi = Math.min(values.length - 1, Math.max(start, end));
+  const idx: number[] = [];
+  for (let i = lo; i <= hi; i += 1) if (valid(values[i], i)) idx.push(i);
+  if (idx.length < 2) return { state: 'none', rate: 0, dir: 0, lastIndex: idx[idx.length - 1] ?? -1, changes: [] };
+  const changes: number[] = [];
+  for (let k = 1; k < idx.length; k += 1) {
+    const a = values[idx[k - 1]] as number;
+    const b = values[idx[k]] as number;
+    if (a > 0 && (Math.abs(b - a) / a) * 100 >= RANGE_CHANGE_MIN_PCT) changes.push(idx[k]);
+  }
+  let rate: number;
+  let dir: -1 | 0 | 1 = 0;
+  if (mode === 'trend') {
+    const a = values[idx[0]] as number;
+    const b = values[idx[idx.length - 1]] as number;
+    rate = a > 0 ? ((b - a) / a) * 100 : 0;
+    dir = rate > 0 ? 1 : rate < 0 ? -1 : 0;
+  } else {
+    let max = values[idx[0]] as number;
+    let min = max;
+    for (const i of idx) {
+      const v = values[i] as number;
+      if (v > max) max = v;
+      if (v < min) min = v;
+    }
+    rate = min > 0 ? ((max - min) / min) * 100 : 0;
+  }
+  return { state: Math.abs(rate) >= RANGE_CHANGE_MIN_PCT ? 'ok' : 'none', rate, dir, lastIndex: idx[idx.length - 1], changes };
+}
+
+/** 线末标注文案：只带数字（涨跌的方向由图层画的小三角表达，极差不带方向） */
+export function rangeChangeText(c: RangeChange): string {
+  return `${Math.abs(c.rate).toFixed(1)}%`;
+}
+
+/** 线末标注的数据源：量尺之外的一条线（竞品 / 我司其他版本） */
+export interface RulerEndSource {
+  key: string;
+  color: string;
+  values: readonly (number | null | undefined)[];
+  valid: (v: number | null | undefined, index: number) => v is number;
+  yOf: (v: number) => number;
+  top: number;
+  bottom: number;
+}
+
+/** 画好的线末标注：标签右缘锚在该线选区段的末端，默认在线上方 8px，相撞则逐个下推 */
+export interface RulerEndMark {
+  key: string;
+  color: string;
+  text: string;
+  dir: -1 | 0 | 1;
+  /** 标签右缘 x（= 最后一个有效桶的右缘内收 6px，不出选区） */
+  x: number;
+  /** 文字基线 y */
+  labelY: number;
+  /** 变价点（像素） */
+  changes: { x: number; y: number }[];
+}
+
+/** 线末标注之间、与上下边界的最小间距 */
+const END_MARK_PITCH = 15;
+const END_MARK_TOP_PAD = 12;
+const END_MARK_RIGHT_PAD = 6;
+
 // ---------------- 量尺图层几何（纯计算；绘制在 RangeRulerLayer） ----------------
 
 /** 幅度框固定高（两行：13px 率 行高 16 + 11px 数量 行高 14 = 30）。2026-11-07 改产品卡同款容器后
@@ -180,6 +272,8 @@ export interface RulerLayerModel {
   side: 'right' | 'left' | 'inside';
   chipW: number;
   parts: RulerLayerPart[];
+  /** 线末标注（2026-12-03）：量尺之外的系列在选区段末端的变化数；单桶选区 / 幅度框落进选区内时不画 */
+  endMarks: RulerEndMark[];
 }
 
 export function rulerLayerOf(p: {
@@ -194,6 +288,8 @@ export function rulerLayerOf(p: {
   /** (文本, 字号, 字重) → 像素宽 */
   measure: (text: string, size: number, weight: number) => number;
   sides: RulerLayerSide[];
+  /** 线末标注的数据源 = 量尺之外的系列（不传 = 只画量尺） */
+  others?: RulerEndSource[];
 }): RulerLayerModel {
   const lo = Math.min(p.start, p.end);
   const hi = Math.max(p.start, p.end);
@@ -226,7 +322,33 @@ export function rulerLayerOf(p: {
   const bandLeft = p.plotLeft + lo * p.colW;
   const bandRight = p.plotLeft + (hi + 1) * p.colW;
   const col = rulerColumnOf({ bandLeft, bandRight, plotLeft: p.plotLeft, plotRight: p.plotRight, chipW });
-  return { single: lo === hi, bandLeft, bandRight, columnX: col.x, side: col.side, chipW, parts };
+  // 线末标注：标签挂在各线选区段的末端；幅度框只能落进选区内部时（两侧都没空）说明选区很窄，不出
+  const endMarks: RulerEndMark[] = [];
+  if (lo < hi && col.side !== 'inside') {
+    for (const o of p.others ?? []) {
+      const c = rangeChangeOf(o.values, lo, hi, p.mode, o.valid);
+      if (c.state !== 'ok' || c.lastIndex < 0) continue;
+      const last = o.values[c.lastIndex] as number;
+      endMarks.push({
+        key: o.key,
+        color: o.color,
+        text: rangeChangeText(c),
+        dir: c.dir,
+        x: Math.min(xOf(c.lastIndex) + p.colW / 2, bandRight) - END_MARK_RIGHT_PAD,
+        labelY: o.yOf(last) - 8,
+        changes: c.changes.map((i) => ({ x: xOf(i), y: o.yOf(o.values[i] as number) })),
+      });
+    }
+    endMarks.sort((a, b) => a.labelY - b.labelY);
+    const top = (p.others ?? []).reduce((t, o) => Math.min(t, o.top), Infinity);
+    const bottom = (p.others ?? []).reduce((b, o) => Math.max(b, o.bottom), -Infinity);
+    let prev = -Infinity;
+    for (const mk of endMarks) {
+      mk.labelY = Math.min(bottom - 4, Math.max(top + END_MARK_TOP_PAD, mk.labelY, prev + END_MARK_PITCH));
+      prev = mk.labelY;
+    }
+  }
+  return { single: lo === hi, bandLeft, bandRight, columnX: col.x, side: col.side, chipW, parts, endMarks };
 }
 
 /** 无障碍朗读：一句话说清选区读数。销量那一路的名称带口径（labels.volumeName，如

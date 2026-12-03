@@ -4,6 +4,8 @@
 // 每层一列量尺（极值虚线、箭头、两行幅度框）+ 极值小实心圆 + 选区上方的时间
 // 胶囊与读数方式切换（只选一个桶时换成提示）。几何全部来自 rangeRuler.rulerLayerOf，
 // 本组件只负责画。
+// 2026-12-03 Eason 选定「线末标注」：区间模式里选区内所有线都留着，量尺仍只量主品；变过价
+// （幅度 ≥ 1%）的其它线在选区段末端挂一个变化数（涨跌带小三角），选区内的变价点画空心圆。
 // ============================================================
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { CloseOutlined } from '@ant-design/icons';
@@ -197,8 +199,36 @@ export default function RangeRulerLayer(props: {
           <rect x={m.bandRight} y={props.plotTop} width={props.plotRight - m.bandRight} height={bandH} fill={rangeRuler.outside} />
         )}
       </svg>
-      {/* 量尺 + 极值点 */}
+      {/* 量尺 + 极值点 + 线末标注 */}
       <svg aria-hidden data-testid="range-ruler" style={{ ...svgStyle, ...fontStyle, zIndex: 16 }}>
+        {m.endMarks.map((mk) => {
+          const tw = props.measure(mk.text, 12, 600);
+          const triX = mk.x - tw - 7;
+          const triY = mk.labelY;
+          return (
+            <g key={`end-mark-${mk.key}`} data-testid="range-end-mark" data-dir={mk.dir}>
+              {mk.changes.map((c) => (
+                <circle key={`chg-${c.x}`} cx={c.x} cy={c.y} r={3} fill={color.canvas} stroke={mk.color} strokeWidth={1.6} />
+              ))}
+              {mk.dir > 0 && <path d={`M${triX - 2.5} ${triY - 4.5}l2.5 -5 2.5 5z`} fill={mk.color} />}
+              {mk.dir < 0 && <path d={`M${triX - 2.5} ${triY - 9.5}l2.5 5 2.5 -5z`} fill={mk.color} />}
+              <text
+                x={mk.x}
+                y={mk.labelY}
+                textAnchor="end"
+                fontSize={12}
+                fontWeight={600}
+                fill={mk.color}
+                stroke={color.canvas}
+                strokeWidth={3}
+                paintOrder="stroke"
+                strokeLinejoin="round"
+              >
+                {mk.text}
+              </text>
+            </g>
+          );
+        })}
         {!m.single && m.parts.map((part) => (
           <g key={`ruler-${part.kind}`} data-testid={`range-ruler-${part.kind}`}>
             {part.chipY != null && part.a && guide(part.a.x, part.a.y)}
