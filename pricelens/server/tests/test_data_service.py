@@ -639,6 +639,39 @@ class CleanCheckTest(TempDataTest):
         self.assertEqual(len(self.store.clean_log()), 3)
         self.assertEqual({e['备注'] for e in self.store.clean_log()}, {'批量验证'})
 
+    def test_cross_platform_version_diff_and_custom_thresholds(self):
+        # 在同周追加跨平台高价行与同平台高价第二版本，验证新规则与阈值持久化/重置
+        rows = list(self.store.tables['价格主表'])
+        base = dict(next(r for r in rows if r['型号'] == 'Mate 70' and r['周'] == '2026W46'))
+        # 1) 同周新增两个平台（原平台 4500，平台B 4500，平台C 7000 → 中位 4500，平台C +56% 触发跨平台偏离）
+        pf_b = dict(base, 行ID='P0009001', 平台='Extra', 平台成交价='4500', **{'平台成交价(美元)': '1200.00'})
+        pf_c = dict(base, 行ID='P0009002', 平台='Jarir', 平台成交价='7000', **{'平台成交价(美元)': '1866.67'})
+        # 2) 同周同平台新增第 2 版本（4500 vs 6500 → +44% 触发版本价差）
+        ver2 = dict(base, 行ID='P0009003', 版本='2', 平台成交价='6500', **{'平台成交价(美元)': '1733.33'})
+        T.save_table(self.dir, '价格主表', PRICE_COLS, rows + [pf_b, pf_c, ver2])
+        self.store = Store(self.dir)
+        issues = self.store.clean_issues()
+        cp = [i for i in issues if i['kind'] == 'cross_platform' and 'P0009002' in i['rowIds']]
+        vd = [i for i in issues if i['kind'] == 'version_diff' and 'P0009003' in i['rowIds']]
+        self.assertEqual(len(cp), 1)
+        self.assertEqual(len(vd), 1)
+        # 放宽跨平台与版本价差阈值到 100% → 两条消失；重启 Store 仍保持持久化配置
+        cfg = self.store.set_clean_config({'cross_platform_ratio': 1.0, 'version_diff_ratio': 1.0})
+        self.assertEqual((cfg['cross_platform_ratio'], cfg['version_diff_ratio']), (1.0, 1.0))
+        self.assertFalse(any(i['kind'] == 'cross_platform' and 'P0009002' in i['rowIds'] for i in self.store.clean_issues()))
+        self.assertFalse(any(i['kind'] == 'version_diff' and 'P0009003' in i['rowIds'] for i in self.store.clean_issues()))
+        reloaded = Store(self.dir)
+        self.assertEqual(reloaded.clean_config()['cross_platform_ratio'], 1.0)
+        # 非法阈值被拒
+        with self.assertRaises(ValueError):
+            reloaded.set_clean_config({'outlier_factor': 0.5})
+        with self.assertRaises(ValueError):
+            reloaded.set_clean_config({'rrp_ratio_low': 3.0, 'rrp_ratio_high': 2.0})
+        # 重置回默认 → 重新检出
+        reloaded.set_clean_config(reset=True)
+        self.assertEqual(reloaded.clean_config()['cross_platform_ratio'], 0.25)
+        self.assertTrue(any(i['kind'] == 'cross_platform' and 'P0009002' in i['rowIds'] for i in reloaded.clean_issues()))
+
 
 # ---------------- 服务器：账号 / 401 / 接口 ----------------
 
@@ -777,6 +810,19 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((status, body['ignored'], body['missing']), (200, 0, ['nope']))
         status, _, _ = self.req('POST', '/api/clean-check/batch-ignore', {'ids': ['nope'], 'note': 'x'})
         self.assertEqual(status, 401)
+        # 阈值配置接口：GET/POST + 校验 + 重置 + viewer 403
+        st, cfg_body, _ = self.req('GET', '/api/clean-check/config', cookie=cookie)
+        self.assertEqual(st, 200)
+        self.assertIn('mom_ratio', cfg_body['config'])
+        st, up_body, _ = self.req('POST', '/api/clean-check/config', {'config': {'mom_ratio': 0.15, 'outlier_factor': 1.6}}, cookie=cookie)
+        self.assertEqual((st, up_body['ok'], up_body['config']['mom_ratio']), (200, True, 0.15))
+        st, bad_body, _ = self.req('POST', '/api/clean-check/config', {'config': {'outlier_factor': 0.8}}, cookie=cookie)
+        self.assertEqual(st, 400)
+        self.assertIn('error', bad_body)
+        st, rst_body, _ = self.req('POST', '/api/clean-check/config', {'reset': True}, cookie=cookie)
+        self.assertEqual((st, rst_body['config']['mom_ratio']), (200, 0.2))
+        viewer_c = self.login('viewer', '123456')
+        self.assertEqual(self.req('POST', '/api/clean-check/config', {'reset': True}, cookie=viewer_c)[0], 403)
 
     def test_viewer_and_operator_strict_rbac(self):
         # viewer：/api/tables 与 /api/clean-check 读写一律 403，/api/users & /api/backups 一律 403

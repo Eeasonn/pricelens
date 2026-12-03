@@ -81,7 +81,25 @@ export interface CleanIssue {
   detail: string;
 }
 
-export type CleanKind = 'outlier' | 'mom' | 'gap' | 'rrp_ratio' | 'single_week';
+export type CleanKind = 'outlier' | 'mom' | 'cross_platform' | 'version_diff' | 'gap' | 'rrp_ratio' | 'single_week';
+
+export interface CleanConfig {
+  outlier_factor: number;
+  mom_ratio: number;
+  cross_platform_ratio: number;
+  version_diff_ratio: number;
+  rrp_ratio_low: number;
+  rrp_ratio_high: number;
+}
+
+export const DEFAULT_CLEAN_CONFIG: CleanConfig = {
+  outlier_factor: 1.8,
+  mom_ratio: 0.2,
+  cross_platform_ratio: 0.25,
+  version_diff_ratio: 0.25,
+  rrp_ratio_low: 1.0,
+  rrp_ratio_high: 2.0,
+};
 
 export interface CleanLogEntry {
   时间: string;
@@ -235,9 +253,30 @@ export async function restoreBackup(id: string): Promise<{ restored: string[]; p
   return call(`/api/backups/${enc(id)}/restore`, { method: 'POST' });
 }
 
-export async function fetchCleanCheck(kind: CleanKind | '', offset = 0, limit = 200): Promise<{ total: number; counts: Partial<Record<CleanKind, number>>; issues: CleanIssue[] }> {
-  if (!isServiceMode()) return { total: 0, counts: {}, issues: [] };
-  return call(`/api/clean-check?${kind ? `kind=${kind}&` : ''}offset=${offset}&limit=${limit}`);
+export async function fetchCleanCheck(
+  kind: CleanKind | '',
+  offset = 0,
+  limit = 200,
+  opts?: { hasRows?: boolean },
+): Promise<{
+  total: number;
+  counts: Partial<Record<CleanKind, number>>;
+  issues: CleanIssue[];
+  config?: CleanConfig;
+  defaults?: CleanConfig;
+}> {
+  if (!isServiceMode()) return { total: 0, counts: {}, issues: [], config: { ...DEFAULT_CLEAN_CONFIG }, defaults: { ...DEFAULT_CLEAN_CONFIG } };
+  const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  if (kind) params.set('kind', kind);
+  if (opts?.hasRows) params.set('has_rows', '1');
+  return call(`/api/clean-check?${params.toString()}`);
+}
+
+export async function updateCleanConfig(
+  body: { config?: Partial<CleanConfig>; reset?: boolean },
+): Promise<{ ok: boolean; config: CleanConfig; defaults: CleanConfig; total: number; counts: Partial<Record<CleanKind, number>> }> {
+  requireServer();
+  return call('/api/clean-check/config', json(body));
 }
 
 export async function fetchCleanLog(): Promise<CleanLogEntry[]> {

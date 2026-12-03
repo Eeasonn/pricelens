@@ -86,7 +86,20 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
       const { total, rows } = applyQuery(table, { ...params, offset: 0, limit: 5000 });
       return { total, rows, columns: actual.PRICE_COLUMNS };
     }),
-    fetchCleanCheck: vi.fn(async () => ({ total: ISSUES.length, counts: { outlier: 1, mom: 1 }, issues: ISSUES })),
+    fetchCleanCheck: vi.fn(async () => ({
+      total: ISSUES.length,
+      counts: { outlier: 1, mom: 1 },
+      issues: ISSUES,
+      config: { ...actual.DEFAULT_CLEAN_CONFIG },
+      defaults: { ...actual.DEFAULT_CLEAN_CONFIG },
+    })),
+    updateCleanConfig: vi.fn(async (body: { config?: Partial<typeof actual.DEFAULT_CLEAN_CONFIG>; reset?: boolean }) => ({
+      ok: true,
+      config: body.reset ? { ...actual.DEFAULT_CLEAN_CONFIG } : { ...actual.DEFAULT_CLEAN_CONFIG, ...body.config },
+      defaults: { ...actual.DEFAULT_CLEAN_CONFIG },
+      total: ISSUES.length,
+      counts: { outlier: 1, mom: 1 },
+    })),
     writeRows: vi.fn(async () => ({ results: [], summary: { update: 0, new: 0, unchanged: 0, error: 0 }, backupId: 'BK-1', deleted: 0 })),
     refreshPack: vi.fn(async () => true),
     resolveIssue: vi.fn(async () => ({ ok: true, backupId: 'BK-2' })),
@@ -361,6 +374,27 @@ describe('价格明细合并页', () => {
     });
     expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(mockFetch.mock.calls[1]?.[1]).toBe(1);
+  });
+
+  it('阈值设置弹窗：可调整异常阈值保存并重算，也支持一键恢复默认', async () => {
+    const mockUpdate = vi.mocked(adminApi.updateCleanConfig);
+    mockUpdate.mockClear();
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    fireEvent.click(screen.getByTestId('clean-threshold-btn'));
+    await screen.findByTestId('clean-threshold-modal');
+    const momInput = screen.getByLabelText('环比波动') as HTMLInputElement;
+    fireEvent.change(momInput, { target: { value: '15' } });
+    fireEvent.click(screen.getByTestId('clean-threshold-save'));
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+    expect(mockUpdate.mock.calls[0]?.[0]).toMatchObject({ config: expect.objectContaining({ mom_ratio: 0.15 }) });
+
+    // 再打开并点恢复默认
+    fireEvent.click(screen.getByTestId('clean-threshold-btn'));
+    await screen.findByTestId('clean-threshold-modal');
+    fireEvent.click(screen.getByTestId('clean-threshold-reset'));
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(2));
+    expect(mockUpdate.mock.calls[1]?.[0]).toEqual({ reset: true });
   });
 });
 

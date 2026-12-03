@@ -19,12 +19,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   Alert, App, Button, Dropdown, Form, Input, InputNumber, Modal, Popconfirm, Select, Space,
   Segmented, Spin, Switch, Table, Tooltip } from 'antd';
-import { DeleteOutlined, DownloadOutlined, DownOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { DeleteOutlined, DownloadOutlined, DownOutlined, PlusOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
 import type { SorterResult } from 'antd/es/table/interface';
 import { dimChannel, dimRegion, dimTime } from '../../data';
 import {
-  exportUrl, fetchAllRows, fetchCleanCheck, ignoreIssuesBatch, queryTable, refreshPack, resolveIssue, writeRows,
-  type CleanIssue, type CleanKind, type QueryParams, type TableRow } from '../../data/adminApi';
+  DEFAULT_CLEAN_CONFIG, exportUrl, fetchAllRows, fetchCleanCheck, ignoreIssuesBatch, queryTable, refreshPack, resolveIssue,
+  updateCleanConfig, writeRows,
+  type CleanConfig, type CleanIssue, type CleanKind, type QueryParams, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
 import { color, font, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { brandLabelOf } from '../../components/BrandMark';
@@ -33,7 +34,8 @@ import { productOptionsFor } from './productOptions';
 import OtherTablesIO, { ImportPanel } from './ImportExportPage';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
 import {
-  gapCalendarOf, momSeriesOf, otherPlatformsAtWeek, percentileRank, priceStatsOf, pricedWeeksOf, rrpSeriesOf, weeklySeriesOf,
+  allPlatformsAtWeek, gapCalendarOf, momSeriesOf, otherPlatformsAtWeek, percentileRank, priceStatsOf, pricedWeeksOf,
+  rrpSeriesOf, versionsAtWeek, weeklySeriesOf,
 } from './priceReference';
 import './adminPrice.css';
 
@@ -51,6 +53,8 @@ const EDITABLE = ['周', '版本', '版本说明', '采集日期', '国家编码
 const CLEAN_TYPES: { key: CleanKind; label: string }[] = [
   { key: 'outlier', label: '极值' },
   { key: 'mom', label: '环比异常' },
+  { key: 'cross_platform', label: '跨平台偏离' },
+  { key: 'version_diff', label: '版本价差' },
   { key: 'gap', label: '缺周' },
   { key: 'rrp_ratio', label: '划线价比例' },
   { key: 'single_week', label: '单周' },
@@ -575,6 +579,53 @@ function ReferencePanel({ row, issues }: { row: TableRow; issues: CleanIssue[] }
     );
   }
 
+  if (kinds.includes('cross_platform')) {
+    const pfs = allPlatformsAtWeek(rows, week);
+    const med = pfs[0]?.median ?? null;
+    sections.push(
+      <div key="cross_platform" data-testid="ref-cross-platform">
+        <SectionTitle>当周各平台本币价对比（{weekLabel(week)}{med != null ? ` · 中位 ${fmtMoney(med)}` : ''}）</SectionTitle>
+        <MiniTable head={['平台', '本币成交价', '偏离中位']}>
+          {pfs.map((x) => {
+            const hl = x.platform === platform;
+            return (
+              <tr key={x.platform}>
+                <td style={miniTd({ first: true, highlight: hl })}>{x.platform}</td>
+                <td style={miniTd({ highlight: hl })}>{fmtMoney(x.price)}</td>
+                <td style={{ ...miniTd({ highlight: hl }), color: x.diffPct != null && Math.abs(x.diffPct) >= 25 ? color.warningInk : color.body }}>{fmtPct(x.diffPct)}</td>
+              </tr>
+            );
+          })}
+        </MiniTable>
+      </div>,
+    );
+  }
+
+  if (kinds.includes('version_diff')) {
+    const vers = versionsAtWeek(rows, platform, week);
+    sections.push(
+      <div key="version_diff" data-testid="ref-version-diff">
+        <SectionTitle>当周同平台各版本（{platform} · {weekLabel(week)}）</SectionTitle>
+        <MiniTable head={['版本', '本币成交价', '较最低版本', '采信', '说明']}>
+          {vers.map((x) => {
+            const hl = x.rowId === row['行ID'];
+            return (
+              <tr key={x.rowId || `${x.version}-${x.price}`}>
+                <td style={miniTd({ first: true, highlight: hl })}>v{x.version}</td>
+                <td style={miniTd({ highlight: hl })}>{fmtMoney(x.price)}</td>
+                <td style={{ ...miniTd({ highlight: hl }), color: x.diffFromMinPct != null && x.diffFromMinPct >= 25 ? color.warningInk : color.body }}>
+                  {x.diffFromMinPct === 0 ? '最低' : fmtPct(x.diffFromMinPct)}
+                </td>
+                <td style={miniTd({ highlight: hl })}>{x.trusted ? '已采信' : '—'}</td>
+                <td style={{ ...miniTd({ highlight: hl }), textAlign: 'left', color: color.mute }}>{x.note || '—'}</td>
+              </tr>
+            );
+          })}
+        </MiniTable>
+      </div>,
+    );
+  }
+
   if (kinds.includes('gap')) {
     const cal = gapCalendarOf(rows, platform, week, dimWeeks);
     sections.push(
@@ -667,27 +718,40 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   const [qInput, setQInput] = useState(filters.q ?? '');
   const draft = useDraftRows('价格主表');
 
-  // ---- 异常清单（clean_issues；⚠ 标记 + 只看异常 + 类型筛选共用） ----
+  // ---- 异常清单（clean_issues；⚠ 标记 + 只看异常 + 类型筛选 + 阈值设置共用） ----
   const [issues, setIssues] = useState<CleanIssue[]>([]);
+  const [serverCounts, setServerCounts] = useState<Partial<Record<CleanKind, number>> | null>(null);
+  const [cleanConfig, setCleanConfig] = useState<CleanConfig>({ ...DEFAULT_CLEAN_CONFIG });
+  const [cleanDefaults, setCleanDefaults] = useState<CleanConfig>({ ...DEFAULT_CLEAN_CONFIG });
+  const [thresholdOpen, setThresholdOpen] = useState(false);
+  const [thresholdDraft, setThresholdDraft] = useState<CleanConfig>({ ...DEFAULT_CLEAN_CONFIG });
+  const [thresholdBusy, setThresholdBusy] = useState(false);
   const [issuesEpoch, setIssuesEpoch] = useState(0);
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [kinds, setKinds] = useState<CleanKind[]>([]);
   const loadIssues = useCallback(async (): Promise<void> => {
     try {
-      // 全量翻页拉齐全部异常（此前单页 limit=5000 会把超过 5000 的异常整段截丢，
-      // 导致划线价比例异常与靠后国家的大批环比/单周异常在列表里不标 ⚠）
+      // 全量翻页拉齐全部挂行异常（hasRows=true 跳过无行ID的缺周载荷，服务端 counts 仍返回全 7 类精确计数）
       const pageSize = 5000;
       const all: CleanIssue[] = [];
       let offset = 0;
+      let countsFromServer: Partial<Record<CleanKind, number>> | null = null;
       for (let guard = 0; guard < 50; guard += 1) {
-        const d = await fetchCleanCheck('', offset, pageSize);
+        const d = await fetchCleanCheck('', offset, pageSize, { hasRows: true });
+        if (offset === 0) {
+          if (d.counts && Object.keys(d.counts).length > 0) countsFromServer = d.counts;
+          if (d.config) setCleanConfig(d.config);
+          if (d.defaults) setCleanDefaults(d.defaults);
+        }
         all.push(...d.issues);
         offset += d.issues.length;
         if (!d.issues.length || offset >= d.total) break;
       }
       setIssues(all);
+      setServerCounts(countsFromServer);
     } catch {
       setIssues([]);
+      setServerCounts(null);
     }
     setIssuesEpoch((n) => n + 1);
   }, []);
@@ -707,9 +771,37 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   kindsRef.current = kinds;
   const kindCounts = useMemo(() => {
     const c = new Map<CleanKind, number>();
+    if (serverCounts) {
+      for (const [k, v] of Object.entries(serverCounts)) {
+        if (typeof v === 'number') c.set(k as CleanKind, v);
+      }
+      return c;
+    }
     for (const i of issues) c.set(i.kind, (c.get(i.kind) ?? 0) + 1);
     return c;
-  }, [issues]);
+  }, [issues, serverCounts]);
+
+  const openThresholdModal = (): void => {
+    setThresholdDraft({ ...cleanConfig });
+    setThresholdOpen(true);
+  };
+
+  const saveThresholds = async (reset = false): Promise<void> => {
+    setThresholdBusy(true);
+    try {
+      const res = await updateCleanConfig(reset ? { reset: true } : { config: thresholdDraft });
+      setCleanConfig(res.config);
+      setCleanDefaults(res.defaults);
+      setThresholdDraft(res.config);
+      setThresholdOpen(false);
+      await loadIssues();
+      message.success(reset ? '已恢复默认异常阈值并重算' : '异常阈值已保存并重算');
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '保存阈值失败');
+    } finally {
+      setThresholdBusy(false);
+    }
+  };
 
   // ---- 批量处理（异常模式，第六轮⑤③）：勾选行（默认全选当前筛选结果）→ 批量忽略 / 补采 / 删该周 ----
   const [checkedRows, setCheckedRows] = useState<string[] | null>(null); // null = 全选当前筛选结果
@@ -1184,6 +1276,16 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
               );
             })}
           </span>
+          {canEdit && isServiceMode() && (
+            <Button
+              size="small"
+              icon={<SettingOutlined />}
+              data-testid="clean-threshold-btn"
+              onClick={openThresholdModal}
+            >
+              阈值设置
+            </Button>
+          )}
         </div>
 
         {/* 工具行 */}
@@ -1541,6 +1643,154 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           将按 周 × 产品 × 平台 × 配置 分组，删除每组在价格主表的<b>全部版本行</b>。删除写备份，可在「备份恢复」恢复。
         </p>
         <Input value={batchDeleteConfirm} onChange={(e) => setBatchDeleteConfirm(e.target.value)} placeholder='输入「删除」确认' aria-label="删除确认输入" />
+      </Modal>
+
+      {/* 异常检测阈值设置（持久化至服务器 clean-config.json，保存后立即全表重算） */}
+      <Modal
+        title="异常检测阈值设置"
+        open={thresholdOpen}
+        width={480}
+        onCancel={() => !thresholdBusy && setThresholdOpen(false)}
+        destroyOnHidden
+        footer={(
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Button
+              size="small"
+              data-testid="clean-threshold-reset"
+              disabled={thresholdBusy}
+              onClick={() => void saveThresholds(true)}
+            >
+              恢复默认
+            </Button>
+            <Space>
+              <Button size="small" disabled={thresholdBusy} onClick={() => setThresholdOpen(false)}>取消</Button>
+              <Button
+                size="small"
+                type="primary"
+                loading={thresholdBusy}
+                data-testid="clean-threshold-save"
+                onClick={() => void saveThresholds(false)}
+              >
+                保存并重算
+              </Button>
+            </Space>
+          </div>
+        )}
+      >
+        <div data-testid="clean-threshold-modal" style={{ display: 'flex', flexDirection: 'column', gap: space.md, paddingTop: space.xs }}>
+          <div style={{ fontSize: 12, color: color.mute }}>
+            极值、环比、跨平台与同周版本价差均按本币成交价判定，保存后立即重算全表异常。
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px', rowGap: 12, columnGap: 12, alignItems: 'center', fontSize: 12 }}>
+            <div>
+              <div style={{ fontWeight: 500, color: color.ink }}>极值倍率</div>
+              <div style={{ fontSize: 11, color: color.mute }}>偏离同国同配置历史中位超过此倍率或低于其倒数（默认 {cleanDefaults.outlier_factor} 倍）</div>
+            </div>
+            <InputNumber
+              size="small"
+              aria-label="极值倍率"
+              data-testid="threshold-outlier"
+              min={1.05}
+              max={20}
+              step={0.1}
+              precision={2}
+              addonAfter="倍"
+              style={{ width: '100%' }}
+              value={thresholdDraft.outlier_factor}
+              onChange={(v) => typeof v === 'number' && setThresholdDraft((d) => ({ ...d, outlier_factor: v }))}
+            />
+
+            <div>
+              <div style={{ fontWeight: 500, color: color.ink }}>环比波动</div>
+              <div style={{ fontSize: 11, color: color.mute }}>同平台相邻有价周本币涨跌幅超过此比例（默认 {Math.round(cleanDefaults.mom_ratio * 100)}%）</div>
+            </div>
+            <InputNumber
+              size="small"
+              aria-label="环比波动"
+              data-testid="threshold-mom"
+              min={1}
+              max={500}
+              step={1}
+              precision={0}
+              addonAfter="%"
+              style={{ width: '100%' }}
+              value={Math.round(thresholdDraft.mom_ratio * 100)}
+              onChange={(v) => typeof v === 'number' && setThresholdDraft((d) => ({ ...d, mom_ratio: Math.round(v) / 100 }))}
+            />
+
+            <div>
+              <div style={{ fontWeight: 500, color: color.ink }}>跨平台偏离</div>
+              <div style={{ fontSize: 11, color: color.mute }}>同周多平台本币价偏离当周中位超过此比例（默认 {Math.round(cleanDefaults.cross_platform_ratio * 100)}%）</div>
+            </div>
+            <InputNumber
+              size="small"
+              aria-label="跨平台偏离"
+              data-testid="threshold-cross-platform"
+              min={1}
+              max={500}
+              step={1}
+              precision={0}
+              addonAfter="%"
+              style={{ width: '100%' }}
+              value={Math.round(thresholdDraft.cross_platform_ratio * 100)}
+              onChange={(v) => typeof v === 'number' && setThresholdDraft((d) => ({ ...d, cross_platform_ratio: Math.round(v) / 100 }))}
+            />
+
+            <div>
+              <div style={{ fontWeight: 500, color: color.ink }}>同周版本价差</div>
+              <div style={{ fontSize: 11, color: color.mute }}>同周同平台多版本最高较最低高出此比例（默认 {Math.round(cleanDefaults.version_diff_ratio * 100)}%）</div>
+            </div>
+            <InputNumber
+              size="small"
+              aria-label="同周版本价差"
+              data-testid="threshold-version-diff"
+              min={1}
+              max={500}
+              step={1}
+              precision={0}
+              addonAfter="%"
+              style={{ width: '100%' }}
+              value={Math.round(thresholdDraft.version_diff_ratio * 100)}
+              onChange={(v) => typeof v === 'number' && setThresholdDraft((d) => ({ ...d, version_diff_ratio: Math.round(v) / 100 }))}
+            />
+
+            <div>
+              <div style={{ fontWeight: 500, color: color.ink }}>划线价比例下限</div>
+              <div style={{ fontSize: 11, color: color.mute }}>划线价 ÷ 成交价低于此值（默认 {cleanDefaults.rrp_ratio_low} 倍）</div>
+            </div>
+            <InputNumber
+              size="small"
+              aria-label="划线价比例下限"
+              data-testid="threshold-rrp-low"
+              min={0.1}
+              max={5}
+              step={0.1}
+              precision={2}
+              addonAfter="倍"
+              style={{ width: '100%' }}
+              value={thresholdDraft.rrp_ratio_low}
+              onChange={(v) => typeof v === 'number' && setThresholdDraft((d) => ({ ...d, rrp_ratio_low: v }))}
+            />
+
+            <div>
+              <div style={{ fontWeight: 500, color: color.ink }}>划线价比例上限</div>
+              <div style={{ fontSize: 11, color: color.mute }}>划线价 ÷ 成交价高于此值（默认 {cleanDefaults.rrp_ratio_high} 倍）</div>
+            </div>
+            <InputNumber
+              size="small"
+              aria-label="划线价比例上限"
+              data-testid="threshold-rrp-high"
+              min={1}
+              max={20}
+              step={0.1}
+              precision={2}
+              addonAfter="倍"
+              style={{ width: '100%' }}
+              value={thresholdDraft.rrp_ratio_high}
+              onChange={(v) => typeof v === 'number' && setThresholdDraft((d) => ({ ...d, rrp_ratio_high: v }))}
+            />
+          </div>
+        </div>
       </Modal>
     </AdminProvider>
   );

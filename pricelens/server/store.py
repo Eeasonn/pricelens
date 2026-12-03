@@ -21,14 +21,25 @@ from tables import (COLUMN_ALIASES, CONFIG_COLS, MINOR_COLS, RECRAWL_DONE, RECRA
 
 # 价格主表导入模板末尾的四列（不落表）：新型号 / 新平台 / 新国家声明
 EXTRA_PRICE_COLS = ['新增型号', '系列', '新增平台', '新增国家']
-# 清洁检查阈值（只在这一处定义）
-CLEAN = {
-    'outlier_factor': 3.0,      # 同 国家×品牌×型号×配置1-2 成交价(美元) 偏离中位 >×3 或 <÷3
-    'mom_ratio': 0.40,          # 同键相邻有价周变化 > ±40%
-    'rrp_ratio_high': 2.0,      # 划线价 / 成交价 > 2
-    'rrp_ratio_low': 1.0,       # 划线价 / 成交价 < 1
+# 清洁检查默认阈值（可通过 clean-config.json 与管理台「阈值设置」调整并持久化）
+DEFAULT_CLEAN = {
+    'outlier_factor': 1.8,        # 极值：同国×币种×品牌×型号×配置1-2 本币成交价偏离历史中位 >×1.8 或 <÷1.8
+    'mom_ratio': 0.20,            # 环比异常：同平台相邻有价周本币成交价变化 > ±20%
+    'cross_platform_ratio': 0.25, # 跨平台偏离：同国同品同配置同周多平台，本币成交价偏离当周中位 > ±25%
+    'version_diff_ratio': 0.25,   # 同周版本价差：同周同平台多版本本币成交价（最高/最低 - 1）> 25%
+    'rrp_ratio_high': 2.0,        # 划线价 / 成交价 > 2.0
+    'rrp_ratio_low': 1.0,         # 划线价 / 成交价 < 1.0
 }
-CLEAN_KINDS = {'outlier': '极值', 'mom': '环比异常', 'gap': '缺周', 'rrp_ratio': '划线价比例异常', 'single_week': '只剩单周'}
+CLEAN = DEFAULT_CLEAN
+CLEAN_KINDS = {
+    'outlier': '极值',
+    'mom': '环比异常',
+    'cross_platform': '跨平台偏离',
+    'version_diff': '版本价差',
+    'gap': '缺周',
+    'rrp_ratio': '划线价比例异常',
+    'single_week': '只剩单周',
+}
 CLEAN_LOG_COLS = ['时间', '操作者', '问题ID', '类型', '动作', '行ID', '改动', '备注']
 
 
@@ -50,6 +61,8 @@ class Store:
         self._clean_cache = None
         self.pack_path = os.path.join(data_dir, 'latest-pack.json')
         self.log_path = os.path.join(data_dir, 'clean-log.csv')
+        self.clean_config_path = os.path.join(data_dir, 'clean-config.json')
+        self._clean_config = self._load_clean_config()
         self.reload()
 
     # ---------------- 读 ----------------
@@ -402,7 +415,82 @@ class Store:
             self.reload()
             return {'restored': names, 'preRestoreBackupId': pre, 'packVersion': self.pack and self.pack['tablesVersion']}
 
-    # ---------------- 清洁检查（只提示、不改写） ----------------
+    # ---------------- 清洁检查（只提示、不改写；阈值可配置） ----------------
+
+    def _load_clean_config(self):
+        cfg = dict(DEFAULT_CLEAN)
+        if not os.path.exists(self.clean_config_path):
+            return cfg
+        try:
+            with open(self.clean_config_path, encoding='utf-8') as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                for k in DEFAULT_CLEAN:
+                    if k in raw:
+                        v = V.parse_float(raw[k])
+                        if v is not None and v > 0:
+                            cfg[k] = round(v, 4)
+        except Exception:
+            pass
+        return cfg
+
+    def clean_config(self):
+        return dict(self._clean_config)
+
+    def set_clean_config(self, patch=None, reset=False):
+        with self.lock:
+            if reset:
+                nxt = dict(DEFAULT_CLEAN)
+            else:
+                if not isinstance(patch, dict):
+                    raise ValueError('配置参数应为对象')
+                nxt = dict(self._clean_config)
+                bounds = {
+                    'outlier_factor': (1.05, 20.0, '极值倍率'),
+                    'mom_ratio': (0.01, 5.0, '环比波动阈值'),
+                    'cross_platform_ratio': (0.01, 5.0, '跨平台偏离阈值'),
+                    'version_diff_ratio': (0.01, 5.0, '同周版本价差阈值'),
+                    'rrp_ratio_low': (0.1, 5.0, '划线价比例下限'),
+                    'rrp_ratio_high': (1.0, 20.0, '划线价比例上限'),
+                }
+                for k, (lo, hi, label) in bounds.items():
+                    if k not in patch or patch[k] is None or patch[k] == '':
+                        continue
+                    v = V.parse_float(patch[k])
+                    if v is None or v < lo or v > hi:
+                        raise ValueError(f'{label}应在 {lo:g}–{hi:g} 之间')
+                    nxt[k] = round(v, 4)
+                if nxt['rrp_ratio_high'] <= nxt['rrp_ratio_low']:
+                    raise ValueError('划线价比例上限须大于下限')
+            os.makedirs(self.data_dir, exist_ok=True)
+            tmp = self.clean_config_path + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(nxt, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.clean_config_path)
+            self._clean_config = nxt
+            self._clean_cache = None
+            return dict(nxt)
+
+    @staticmethod
+    def _local_price(r):
+        v = V.parse_float(r.get('平台成交价'))
+        if v is not None and v > 0:
+            return v
+        u = V.parse_float(r.get('平台成交价(美元)'))
+        return u if (u is not None and u > 0) else None
+
+    @classmethod
+    def _pick_week_row(cls, rs):
+        trusted = [r for r in rs if (r.get('采信') or '').strip() == '是' and cls._local_price(r) is not None]
+        pool = trusted or [r for r in rs if cls._local_price(r) is not None]
+        return min(pool, key=cls._local_price) if pool else None
+
+    @staticmethod
+    def _fmt_price(v, ccy):
+        if v is None:
+            return '—'
+        num_str = f'{v:,.0f}' if abs(v - round(v)) < 0.005 else f'{v:,.2f}'
+        return f'{num_str} {ccy}'.strip() if ccy else num_str
 
     def _issue(self, kind, key, row_ids, detail):
         iid = hashlib.sha1(json.dumps([kind, key, sorted(row_ids)], ensure_ascii=False).encode('utf-8')).hexdigest()[:12]
@@ -411,51 +499,110 @@ class Store:
     def clean_issues(self):
         if self._clean_cache is not None:
             return self._clean_cache
+        cfg = self._clean_config
         rows = self.tables['价格主表']
         weeks = sorted((r.get('周') or '') for r in self.tables['时间匹配'])
         issues = []
-        usd = lambda r: V.parse_float(r.get('平台成交价(美元)'))
+        price_of = self._local_price
+
+        # 1. 极值（同 国家×币种×品牌×型号×配置1-2 本币成交价偏离历史中位）
         groups = defaultdict(list)
         for r in rows:
-            groups[(r['国家编码'], r['品牌'], r['型号'], r['配置1'], r['配置2'])].append(r)
-        f = CLEAN['outlier_factor']
+            groups[(r['国家编码'], r.get('币种') or '', r['品牌'], r['型号'], r['配置1'], r['配置2'])].append(r)
+        f = cfg['outlier_factor']
         for k, rs in groups.items():
-            med = V.median([usd(r) for r in rs])
+            med = V.median([price_of(r) for r in rs])
             if not med:
                 continue
+            ccy = k[1]
             for r in rs:
-                v = usd(r)
+                v = price_of(r)
                 if v is not None and (v > med * f or v < med / f):
-                    issues.append(self._issue('outlier', list(k) + [r['周'], r['平台']], [r['行ID']],
-                                              f'成交价 ${v:,.2f}，同产品同国家中位 ${med:,.2f}（{v / med:.2f} 倍）'))
+                    issues.append(self._issue(
+                        'outlier',
+                        [k[0], k[2], k[3], k[4], k[5], r['周'], r['平台']],
+                        [r['行ID']],
+                        f'成交价 {self._fmt_price(v, ccy)}，同国同配置历史中位 {self._fmt_price(med, ccy)}（{v / med:.2f} 倍）',
+                    ))
+
+        # 2. 单平台时序：环比异常（本币）+ 同周多版本价差 + 单周 + 缺周
         series = defaultdict(list)
         for r in rows:
-            series[(r['国家编码'], r['平台'], r['品牌'], r['型号'], *[r[c] for c in CONFIG_COLS], *[r[c] for c in MINOR_COLS])].append(r)
+            series[(r['国家编码'], r.get('币种') or '', r['平台'], r['品牌'], r['型号'], *[r[c] for c in CONFIG_COLS], *[r[c] for c in MINOR_COLS])].append(r)
         for k, rs in series.items():
-            by_week = {}
+            ccy = k[1]
+            by_w_rows = defaultdict(list)
             for r in rs:
-                v = usd(r)
-                if v is not None and (r['周'] not in by_week or v < usd(by_week[r['周']])):
-                    by_week[r['周']] = r
+                if price_of(r) is not None:
+                    by_w_rows[r['周']].append(r)
+            by_week = {}
+            label = [x for x in (k[0], *k[2:]) if x]
+            for w, wrs in sorted(by_w_rows.items()):
+                picked = self._pick_week_row(wrs)
+                if picked:
+                    by_week[w] = picked
+                if len(wrs) >= 2:
+                    ordered = sorted(wrs, key=price_of)
+                    lo, hi = price_of(ordered[0]), price_of(ordered[-1])
+                    if lo and (hi / lo - 1) > cfg['version_diff_ratio']:
+                        issues.append(self._issue(
+                            'version_diff',
+                            label + [w],
+                            [x['行ID'] for x in ordered],
+                            f'{w} 同平台 {len(ordered)} 个版本价差 +{(hi / lo - 1) * 100:.0f}%（最低 {self._fmt_price(lo, ccy)} / 最高 {self._fmt_price(hi, ccy)}）',
+                        ))
             ws = sorted(by_week)
-            label = [x for x in k if x]
             if len(ws) == 1:
                 issues.append(self._issue('single_week', label, [by_week[ws[0]]['行ID']], f'只有 {ws[0]} 一周有价'))
             for a, b in zip(ws, ws[1:]):
-                pa, pb = usd(by_week[a]), usd(by_week[b])
-                if pa and abs(pb / pa - 1) > CLEAN['mom_ratio']:
-                    issues.append(self._issue('mom', label + [f'{a}→{b}'], [by_week[a]['行ID'], by_week[b]['行ID']],
-                                              f'{a} ${pa:,.2f} → {b} ${pb:,.2f}（{(pb / pa - 1) * 100:+.0f}%）'))
+                pa, pb = price_of(by_week[a]), price_of(by_week[b])
+                if pa and abs(pb / pa - 1) > cfg['mom_ratio']:
+                    issues.append(self._issue(
+                        'mom',
+                        label + [f'{a}→{b}'],
+                        [by_week[a]['行ID'], by_week[b]['行ID']],
+                        f'{a} {self._fmt_price(pa, ccy)} → {b} {self._fmt_price(pb, ccy)}（{(pb / pa - 1) * 100:+.0f}%）',
+                    ))
             if len(ws) >= 2 and weeks:
                 span = [w for w in weeks if ws[0] <= w <= ws[-1]]
                 gap = [w for w in span if w not in by_week]
                 if gap:
                     issues.append(self._issue('gap', label, [], f'{ws[0]}–{ws[-1]} 之间缺 {len(gap)} 周：{"、".join(gap[:8])}{"…" if len(gap) > 8 else ""}'))
+
+        # 3. 跨平台偏离（同 国家×币种×周×品牌×型号×配置×次要配置，多平台间本币偏离当周中位）
+        cp_groups = defaultdict(lambda: defaultdict(list))
+        for r in rows:
+            if price_of(r) is not None:
+                gk = (r['国家编码'], r.get('币种') or '', r['周'], r['品牌'], r['型号'], *[r[c] for c in CONFIG_COLS], *[r[c] for c in MINOR_COLS])
+                cp_groups[gk][r['平台']].append(r)
+        for gk, pf_map in cp_groups.items():
+            if len(pf_map) < 2:
+                continue
+            ccy = gk[1]
+            pf_rep = {pf: self._pick_week_row(wrs) for pf, wrs in pf_map.items()}
+            vals = [price_of(r) for r in pf_rep.values() if r]
+            med = V.median(vals)
+            if not med:
+                continue
+            base_label = [x for x in (gk[0], *gk[2:]) if x]
+            for pf, r in sorted(pf_rep.items()):
+                if not r:
+                    continue
+                v = price_of(r)
+                if v is not None and abs(v / med - 1) > cfg['cross_platform_ratio']:
+                    issues.append(self._issue(
+                        'cross_platform',
+                        base_label + [pf],
+                        [r['行ID']],
+                        f'{pf} {self._fmt_price(v, ccy)}，当周 {len(pf_rep)} 平台中位 {self._fmt_price(med, ccy)}（{(v / med - 1) * 100:+.0f}%）',
+                    ))
+
+        # 4. 划线价比例异常
         for r in rows:
             p, rrp = V.parse_float(r.get('平台成交价')), V.parse_float(r.get('平台划线价'))
             if p and rrp:
                 ratio = rrp / p
-                if ratio > CLEAN['rrp_ratio_high'] or ratio < CLEAN['rrp_ratio_low']:
+                if ratio > cfg['rrp_ratio_high'] or ratio < cfg['rrp_ratio_low']:
                     issues.append(self._issue('rrp_ratio', [r['国家编码'], r['品牌'], r['型号'], r['周'], r['平台']], [r['行ID']],
                                               f'划线价 {rrp:,.2f} / 成交价 {p:,.2f} = {ratio:.2f}'))
         handled = {e['问题ID'] for e in self.clean_log()}

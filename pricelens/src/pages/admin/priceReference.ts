@@ -161,3 +161,60 @@ export function rrpSeriesOf(
 export function pricedWeeksOf(rows: TableRow[], platform: string): WeekPrice[] {
   return weeklySeriesOf(rows, platform);
 }
+
+/** 同周全平台对比（跨平台偏离参考；每平台取采信最低或全量最低 + 相对当周中位偏离%） */
+export function allPlatformsAtWeek(
+  rows: TableRow[],
+  week: string,
+): { platform: string; price: number; diffPct: number | null; median: number | null }[] {
+  const byPf = new Map<string, TableRow[]>();
+  for (const r of rows) {
+    if ((r['周'] ?? '') !== week) continue;
+    const pf = r['平台'] ?? '';
+    if (!pf || num(r['平台成交价']) == null) continue;
+    byPf.set(pf, [...(byPf.get(pf) ?? []), r]);
+  }
+  const picked: { platform: string; price: number }[] = [];
+  for (const [pf, list] of byPf) {
+    const trusted = list.filter((r) => (r['采信'] ?? '').trim() === '是');
+    const pool = trusted.length ? trusted : list;
+    let best: number | null = null;
+    for (const r of pool) {
+      const p = num(r['平台成交价']);
+      if (p != null && (best == null || p < best)) best = p;
+    }
+    if (best != null) picked.push({ platform: pf, price: best });
+  }
+  picked.sort((a, b) => a.price - b.price);
+  const stats = priceStatsOf(picked.map((x) => x.price));
+  const med = stats?.median ?? null;
+  return picked.map((x) => ({
+    platform: x.platform,
+    price: x.price,
+    median: med,
+    diffPct: med && med > 0 ? Math.round(((x.price - med) / med) * 1000) / 10 : null,
+  }));
+}
+
+/** 同周同平台全部版本（同周版本价差参考；按价升序 + 相对最低版本%） */
+export function versionsAtWeek(
+  rows: TableRow[],
+  platform: string,
+  week: string,
+): { rowId: string; version: string; note: string; trusted: boolean; price: number; diffFromMinPct: number | null }[] {
+  const list = rows
+    .filter((r) => (r['平台'] ?? '') === platform && (r['周'] ?? '') === week && num(r['平台成交价']) != null)
+    .map((r) => ({
+      rowId: r['行ID'] ?? '',
+      version: (r['版本'] ?? '').trim() || '1',
+      note: (r['版本说明'] ?? '').trim(),
+      trusted: (r['采信'] ?? '').trim() === '是',
+      price: num(r['平台成交价'])!,
+    }))
+    .sort((a, b) => a.price - b.price);
+  const lo = list[0]?.price ?? null;
+  return list.map((x) => ({
+    ...x,
+    diffFromMinPct: lo && lo > 0 ? Math.round(((x.price - lo) / lo) * 1000) / 10 : null,
+  }));
+}

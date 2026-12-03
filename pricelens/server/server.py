@@ -59,7 +59,7 @@ sys.path.insert(0, HERE)
 import analytics  # noqa: E402
 import auth  # noqa: E402
 import xlsx_io  # noqa: E402
-from store import Store, WriteRejected  # noqa: E402
+from store import DEFAULT_CLEAN, Store, WriteRejected  # noqa: E402
 from tables import TABLES  # noqa: E402
 
 HOST = os.environ.get("PRICLENS_HOST", "127.0.0.1").strip() or "127.0.0.1"
@@ -202,6 +202,7 @@ def _is_known_protected_path(path):
             "/api/tables",
             "/api/backups",
             "/api/clean-check",
+            "/api/clean-check/config",
             "/api/clean-check/batch-ignore",
             "/api/clean-check/log",
         )
@@ -541,12 +542,42 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/clean-check" and method == "GET":
             issues = store.clean_issues()
             kind = qs.get("kind")
-            shown = [i for i in issues if not kind or i["kind"] == kind]
+            has_rows = qs.get("has_rows") in ("1", "true")
+            shown = [i for i in issues if (not kind or i["kind"] == kind) and (not has_rows or bool(i.get("rowIds")))]
             counts = {}
             for i in issues:
                 counts[i["kind"]] = counts.get(i["kind"], 0) + 1
-            offset, limit = int(qs.get("offset") or 0), min(int(qs.get("limit") or 200), 5000)
-            return self._send_json({"total": len(shown), "counts": counts, "issues": shown[offset:offset + limit]})
+            offset, limit = int(qs.get("offset") or 0), min(int(qs.get("limit") or 200), 20000)
+            return self._send_json({
+                "total": len(shown),
+                "counts": counts,
+                "issues": shown[offset:offset + limit],
+                "config": store.clean_config(),
+                "defaults": dict(DEFAULT_CLEAN),
+            })
+        if path == "/api/clean-check/config":
+            if method == "GET":
+                return self._send_json({"config": store.clean_config(), "defaults": dict(DEFAULT_CLEAN)})
+            if method == "POST":
+                body = self._json_body()
+                try:
+                    cfg = store.set_clean_config(body.get("config") if isinstance(body.get("config"), dict) else body,
+                                                 reset=bool(body.get("reset")))
+                except ValueError as e:
+                    return self._send_json({"error": str(e)}, 400)
+                issues = store.clean_issues()
+                counts = {}
+                for i in issues:
+                    counts[i["kind"]] = counts.get(i["kind"], 0) + 1
+                self._record_event("write", user=op, role=role, page="config", section="price",
+                                   detail="重置异常检测阈值" if body.get("reset") else "更新异常检测阈值")
+                return self._send_json({
+                    "ok": True,
+                    "config": cfg,
+                    "defaults": dict(DEFAULT_CLEAN),
+                    "total": len(issues),
+                    "counts": counts,
+                })
         if path == "/api/clean-check/batch-ignore" and method == "POST":
             body = self._json_body()
             ids = [str(x) for x in (body.get("ids") or []) if x]
