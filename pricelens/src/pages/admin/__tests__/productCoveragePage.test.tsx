@@ -57,6 +57,7 @@ import { brandLabelOf } from '../../../components/BrandMark';
 import { buildCoverageMatrix, buildCountryTree, coverageDetail } from '../productTreeModel';
 import { dimChannel, dimProduct, dimRegion, factPriceWeekly } from '../../../data';
 import { refreshPack, writeRows } from '../../../data/adminApi';
+import { buildIndustryCountryPlatforms } from '../../../dataModel/coverageOverview';
 
 const itPage = (name: string, fn: () => void | Promise<void>): void => it(name, fn, 30000);
 
@@ -122,7 +123,7 @@ describe('产品覆盖页 · 按国家视角（第六轮②）', () => {
   const firstCc = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? '';
   const countryTree = (industry = '手机') => buildCountryTree({ country: firstCc, industry, regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows });
 
-  itPage('默认按国家：无「全部产业」选项，顶部呈现国家×平台覆盖卡片并与下方品牌树联动', async () => {
+  itPage('默认按国家：无「全部产业」选项，顶部只显示当前选中单国家的平台小卡片（不出各国家矩阵）', async () => {
     await renderPage();
     // 顶部：视角 Segmented 默认按国家，国家选择器与产业 Segmented 在位且不含「全部」
     expect(screen.getByLabelText('查看视角').textContent).toContain('按国家');
@@ -130,10 +131,27 @@ describe('产品覆盖页 · 按国家视角（第六轮②）', () => {
     const indSeg = screen.getByLabelText('产业');
     expect(indSeg.textContent).toContain('手机');
     expect(indSeg.textContent).not.toContain('全部');
-    // 顶部国家×平台覆盖小卡片区存在并可与下方联动
+    // 顶部平台小卡片：只有当前国家的一行（全部平台 + 该国每个有价平台各一张）；
+    // 2026-12-03 Eason：上面已经选了国家，下面不出各国家 / 地区部矩阵，也没有展开 / 收起开关
     expect(screen.getByTestId('country-platform-overview')).toBeTruthy();
     expect(screen.getByTestId('active-country-platforms')).toBeTruthy();
-    expect(screen.getByTestId('all-countries-platform-strip')).toBeTruthy();
+    expect(screen.queryByTestId('all-countries-platform-strip')).toBeNull();
+    expect(screen.queryByTestId('toggle-all-country-platforms')).toBeNull();
+    expect(screen.queryByTestId(/^country-plat-card-/)).toBeNull();
+    const overview = buildIndustryCountryPlatforms('手机').find((c) => c.countryCode === firstCc)!;
+    expect(overview.platforms.length).toBeGreaterThan(0);
+    const allCard = screen.getByTestId('country-platform-card-all');
+    expect(allCard.getAttribute('aria-pressed')).toBe('true');
+    expect(allCard.textContent).toContain(`${overview.platforms.length} 个平台`);
+    expect(allCard.textContent).toContain(`${overview.modelCount.toLocaleString('en-US')} 款型号`);
+    expect(screen.getAllByTestId(/^country-platform-card-/)).toHaveLength(overview.platforms.length + 1);
+    for (const pf of overview.platforms) {
+      const card = screen.getByTestId(`country-platform-card-${pf.name}`);
+      expect(card.textContent).toContain(pf.name);
+      expect(card.textContent).toContain(`${pf.modelCount.toLocaleString('en-US')} 款型号`);
+      // 默认主力平台带「默认」标，其余没有
+      expect(card.textContent.includes('默认')).toBe(pf.isDefault);
+    }
     // 树：默认展开到系列层（品牌 + 系列可见，型号收起）
     const tree = countryTree();
     expect(tree.brands.length).toBeGreaterThan(0);
@@ -166,6 +184,35 @@ describe('产品覆盖页 · 按国家视角（第六轮②）', () => {
     if (unit.platformEntries.length) {
       expect(platRows.map((el) => el.closest('tr')?.textContent ?? '').join(' ')).toContain(unit.platformEntries[0].platform);
     }
+  });
+
+  itPage('平台小卡片与下方树联动：点平台卡片 → 树只看该平台（筛选条「平台筛选」同步），再点一次恢复全部', async () => {
+    await renderPage();
+    const overview = buildIndustryCountryPlatforms('手机').find((c) => c.countryCode === firstCc)!;
+    const pf = overview.platforms.find((p) => !p.isDefault) ?? overview.platforms[0];
+    const others = overview.platforms.filter((p) => p.name !== pf.name).map((p) => p.name);
+    const card = screen.getByTestId(`country-platform-card-${pf.name}`);
+    fireEvent.click(card);
+    // 选中态：该平台卡片按下、「全部平台」弹起，筛选条「平台筛选」同步成同一平台
+    await waitFor(() => expect(card.getAttribute('aria-pressed')).toBe('true'));
+    expect(screen.getByTestId('country-platform-card-all').getAttribute('aria-pressed')).toBe('false');
+    await waitFor(() => {
+      expect(document.querySelector('.ant-select[aria-label="平台筛选"] .ant-select-selection-item')?.getAttribute('title')).toBe(pf.name);
+    });
+    // 树自动展开到型号，平台行只剩该平台
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-testid="country-platform-row"]').length).toBeGreaterThan(0);
+    });
+    const rowText = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="country-platform-row"]')).map((el) => el.textContent ?? '');
+    expect(rowText.every((t) => t.includes(pf.name))).toBe(true);
+    for (const other of others) expect(rowText.some((t) => t.includes(other))).toBe(false);
+    // 再点一次：恢复全部平台（筛选条回「全部平台」，树回到默认展开层级——型号收起、平台行随之收起）
+    fireEvent.click(card);
+    await waitFor(() => expect(screen.getByTestId('country-platform-card-all').getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => {
+      expect(document.querySelector('.ant-select[aria-label="平台筛选"] .ant-select-selection-item')?.getAttribute('title')).toBe('全部平台');
+      expect(document.querySelectorAll('[data-testid="country-platform-row"]').length).toBe(0);
+    });
   });
 
   itPage('传播名就地编辑：铅笔 → 输入 → 回车 = upsert 产品树整行 + refreshPack', async () => {

@@ -138,6 +138,39 @@ button[aria-disabled='true'] {
   border-color: rgba(0, 112, 243, 0.45) !important;
 }
 
+/* ============================================================
+   滚动条（2026-12-03 Eason：「新设计一下滚动条，现在都不太好看」）
+   全站统一「细轨圆角滑块」：轨道占位 12、轨道透明、滑块可见 6（两侧 3px 透明留白，
+   background-clip 只画内衬）、胶囊圆角、静止 #c8c8c8 → 悬停 #a8a8a8 → 拖动 #8c8c8c；
+   不画两端箭头、直角处透明。与 tokens.ts `scrollbar` 同值（锁测
+   theme/__tests__/scrollbarTokens.test.ts）。
+   · macOS 触控板原本是悬浮自动隐藏的原生条：自定义后各平台一律常驻细条（Mac / Windows /
+     内置浏览器同款，也避免「看不见右边还有内容」）。
+   · 不在任何元素上写 scrollbar-width / scrollbar-color（Chrome 121+ 一旦出现非 auto 值就会
+     整体忽略 ::-webkit-scrollbar 规则；例外 = 隐藏滚动条的 none）；Firefox 走下方 @supports 回退。
+   ============================================================ */
+*::-webkit-scrollbar { width: 12px; height: 12px; }
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background-color: #c8c8c8;
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:vertical { min-height: 36px; }
+*::-webkit-scrollbar-thumb:horizontal { min-width: 36px; }
+*::-webkit-scrollbar-thumb:hover { background-color: #a8a8a8; }
+*::-webkit-scrollbar-thumb:active { background-color: #8c8c8c; }
+*::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+/* antd 5.29 的表格自带标准属性 scrollbar-color（滑块 25% 黑 / 轨 8% 黑）：Chrome 121+ 一旦出现
+   非 auto 值就整体忽略 ::-webkit-scrollbar，表格里的滚动条会脱离全站规则——归零回 auto */
+.ant-table-wrapper .ant-table.ant-table { scrollbar-color: auto; }
+@supports not selector(::-webkit-scrollbar) {
+  /* Firefox：不认 ::-webkit-scrollbar，用标准属性给同一组颜色（两项可继承，写在根上） */
+  html { scrollbar-width: thin; scrollbar-color: #c8c8c8 transparent; }
+}
+
 /* 页头在桌面保持一行；窄屏将品牌/范围与操作区拆成两行，导航在自己的
    可横向滚动带中保留完整标签，避免把内容区挤出视口。 */
 @media (max-width: 720px) {
@@ -305,8 +338,53 @@ button:hover .lpl-group-chip {
 .price-trend-split-scroll::-webkit-scrollbar {
   display: none;
 }
-.lpl-split-bar:hover div {
-  background: #8f939c;
+
+/* 分图横向滑动块（SplitScrollBar，2026-12-03 重设计）：与全站滚动条同族的「轨 + 胶囊滑块」
+   ——浅轨贯通整条（看得出两边还有多少），滑块骑在轨上，中间三点握柄提示可拖；
+   静止 / 悬停 / 拖动逐级加深（与 tokens.scrollbar 同值，锁测同上）。
+   此前是 12px 淡底 + 大块浅灰条，读起来像进度条。 */
+.lpl-split-bar-rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 8px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: #edf0f4;
+}
+.lpl-split-bar-thumb {
+  position: absolute;
+  top: 50%;
+  height: 8px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: #bdbdbd;
+  cursor: grab;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 160ms ease;
+}
+.lpl-split-bar:hover .lpl-split-bar-thumb { background: #a8a8a8; }
+.lpl-split-bar-thumb:active,
+.lpl-split-bar-thumb.is-dragging {
+  background: #8c8c8c;
+  cursor: grabbing;
+}
+.lpl-split-bar-grip {
+  display: inline-flex;
+  gap: 4px;
+  pointer-events: none;
+}
+.lpl-split-bar-grip i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.8);
+}
+@media (prefers-reduced-motion: reduce) {
+  .lpl-split-bar-thumb { transition: none; }
 }
 
 /* 市场摆位概要产品小卡（第八十三轮）：白底描边卡片；我司可点的卡片悬停亮蓝描边 */
@@ -415,11 +493,6 @@ button.lpl-map-card:hover {
 
 /* 第三十八轮：竞品小表行间横向分隔线（包裹格子一体性的骨架） */
 .lpl-ov-comp-row + .lpl-ov-comp-row { border-top: 1px solid #ebebeb; }
-
-/* 第九十四轮：分离轨道滑块 hover 加深一档（默认 #d6d9de 极浅） */
-.lpl-split-bar:hover > div[role='presentation'] {
-  background: #c3c7ce;
-}
 
 /* 摆位概要双模式切换淡入（在售产品 ⇄ 竞品对比）。第一百九十轮：原 lplFadeIn
    与 315 行纯淡入版重名、后者覆盖前者致位移入场失效——改名 lplFadeInRise，
@@ -618,13 +691,8 @@ button.lpl-map-card:hover {
 .lpl-text-entry { transition: color 160ms ease; }
 .lpl-text-entry:hover { color: #171717; }
 
-/* 卡内横向滚动容器默认保留细滚动条；产品组轨道由顶部箭头分页，例外隐藏。 */
-.lpl-card-scroll { scrollbar-width: thin; scrollbar-color: #c8c8c8 transparent; }
-.lpl-card-scroll::-webkit-scrollbar { height: 8px; }
-.lpl-card-scroll::-webkit-scrollbar-track { background: transparent; }
-.lpl-card-scroll::-webkit-scrollbar-thumb { background: #d6d6d6; border-radius: 4px; }
-.lpl-card-scroll::-webkit-scrollbar-thumb:hover { background: #bdbdbd; }
-.lpl-tier-board-track::-webkit-scrollbar { width: 8px; }
+/* 卡内横向滚动容器：滚动条样式走全站统一规则（文件头「滚动条」节）；
+   产品组轨道由顶部箭头分页，例外隐藏。 */
 .lpl-group-slot-track { scrollbar-width: none; }
 .lpl-group-slot-track::-webkit-scrollbar { display: none; }
 
@@ -683,17 +751,20 @@ button.lpl-map-card:hover {
 @media (prefers-reduced-motion: reduce) {
   .lpl-rec-pop { animation: none; }
 }
-/* 按档位看板体：6px 滚动槽，不占列宽 */
-.lpl-tier-scroll { scrollbar-width: thin; scrollbar-color: #d6d6d6 transparent; }
-.lpl-tier-scroll::-webkit-scrollbar { width: 6px; }
-.lpl-tier-scroll::-webkit-scrollbar-thumb { background: #d6d6d6; border-radius: 3px; }
-
 /* 配置 chip 自适应（看板已选行）：槽位放不下「文字 + ⌄」时只留 ⌄（配置文字进 title / aria-label），
    槽位先于型号名收缩（flex-shrink 1000），型号名因此拿到完整宽度 */
 @container (max-width: 52px) {
   .lpl-adaptive-chip .lpl-chip-text { display: none; }
 }
-/* 按档位竞品列的横向轨：细横向滚动条（触控板 / 横向滚轮可滚，翻页按钮平滑滚动两列） */
-.lpl-tier-scroll-h { scrollbar-width: thin; scrollbar-color: #d6d6d6 transparent; scroll-behavior: auto; }
-.lpl-tier-scroll-h::-webkit-scrollbar { height: 6px; }
-.lpl-tier-scroll-h::-webkit-scrollbar-thumb { background: #d6d6d6; border-radius: 3px; }
+/* 按档位看板体（.lpl-tier-scroll）与竞品列横向轨：滚动条样式走全站统一规则（文件头「滚动条」节）；
+   横向轨触控板 / 横向滚轮可滚，翻页按钮自行平滑滚动两列（容器本身不做 smooth） */
+.lpl-tier-scroll-h { scroll-behavior: auto; }
+
+/* 产品覆盖 · 当前国家平台小卡片（2026-12-03 Eason）：未选中卡片悬停只动描边与底色 */
+.lpl-pf-card {
+  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+.lpl-pf-card:not([aria-pressed='true']):hover {
+  border-color: #d4d4d4;
+  background: #fafafa;
+}

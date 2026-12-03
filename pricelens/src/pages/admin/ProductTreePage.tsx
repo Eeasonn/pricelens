@@ -10,6 +10,8 @@
 // 数据：价格行数取数据包事实行（与主表 1:1）；链接取链接运营表（服务器 / 内置表）；
 // 传播名写回走 POST /api/tables/产品树/rows（upsert 整行，键 = 产业 / 品牌 / 型号 / 配置1–4），
 // 保存后 refreshPack()（dimProduct 原位置换）+ 提示，与 BenchmarkPage 同一刷新机制。
+// 顶部平台小卡片（2026-12-03 Eason）：按国家视角只显示当前选中这一国有价格的平台（默认主力平台
+// 带「默认」标），点卡片 = 下方树只看该平台（与筛选条「平台筛选」同一状态）；不出各国家矩阵。
 // 决策见 .impeccable/surfaces/admin-product-tree.md。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -39,8 +41,6 @@ import {
   type CoverageUnit,
 } from './productTreeModel';
 import { buildIndustryCountryPlatforms } from '../../dataModel/coverageOverview';
-import StackedPlatformPills from '../../components/leibox/StackedPlatformPills';
-import { useFlipLayout } from '../../components/leibox/useFlipLayout';
 import TableQuickIO from './TableQuickIO';
 
 interface FlatRow {
@@ -556,7 +556,8 @@ function CountryTreeView({
     {
       title: '最新价',
       key: 'latest',
-      width: 144,
+      // 2026-12-03：平台行「AED3,699 2026W48」在 144 下周次被折成两行——加宽并禁止折行
+      width: 172,
       align: 'right',
       render: (_: unknown, r) => {
         const lp = r.plat ? r.plat.latestPrice : r.unit ? r.unit.latestPrice : null;
@@ -565,7 +566,7 @@ function CountryTreeView({
           if (lp == null) return <span className="tnum" style={{ ...numStyle, color: color.mute }}>{weekLabel(lw)}</span>;
           return (
             <Tooltip title={r.plat ? `${r.plat.platform} · 最新有价周 ${weekLabel(lw)}` : `最新有价周 ${weekLabel(lw)}（全平台最低）`}>
-              <span className="tnum" style={{ ...numStyle, textAlign: 'right' }} data-testid="country-latest-price">
+              <span className="tnum" style={{ ...numStyle, textAlign: 'right', whiteSpace: 'nowrap' }} data-testid="country-latest-price">
                 {currencySymbol(currency)}
                 {Math.round(lp).toLocaleString('en-US')}
                 <span style={{ color: color.mute, marginLeft: 6, fontVariantNumeric: 'tabular-nums' }}>{weekLabel(lw)}</span>
@@ -610,6 +611,65 @@ const firstCountry = (): string => [...dimRegion].filter((r) => r.enabled).sort(
 
 const PRODUCT_INDUSTRIES = COVERAGE_INDUSTRIES.filter(Boolean);
 
+/** 平台小卡片（产品覆盖顶部）：第一行 = 平台名（+「默认」标），第二行 = 型号数 / 价格行数（tnum）。
+ *  选中态 = 浅蓝底 + link 描边（与筛选条同一套选中语言）；未选中悬停只动描边与底色（index.css .lpl-pf-card）。 */
+function PlatformCard({
+  testId,
+  name,
+  tag,
+  active,
+  sub,
+  title,
+  onClick,
+}: {
+  testId: string;
+  name: string;
+  tag?: string;
+  active: boolean;
+  sub: string;
+  title: string;
+  onClick: () => void;
+}): React.ReactNode {
+  return (
+    <Tooltip title={title}>
+      <button
+        type="button"
+        data-testid={testId}
+        aria-pressed={active}
+        className="lpl-pf-card"
+        onClick={onClick}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-start',
+          gap: 2,
+          minWidth: 156,
+          padding: '8px 12px 9px',
+          textAlign: 'left',
+          font: 'inherit',
+          borderRadius: radius.card,
+          border: `1px solid ${active ? color.link : color.hairline}`,
+          background: active ? selectSoft : color.canvas,
+          boxShadow: active ? '0 0 0 1px rgba(0, 112, 243, 0.14)' : undefined,
+          cursor: 'pointer',
+        }}
+      >
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: adminFont.title, fontWeight: 600, color: active ? selectSoftInk : color.ink, whiteSpace: 'nowrap' }}>
+          {name}
+          {tag && (
+            <span style={{ fontSize: adminFont.note, fontWeight: 400, lineHeight: '14px', color: color.mute, background: active ? 'rgba(255, 255, 255, 0.72)' : color.canvasSoft2, borderRadius: radius.pill, padding: '0 6px' }}>
+              {tag}
+            </span>
+          )}
+        </span>
+        <span className="tnum" style={{ fontSize: adminFont.body, color: active ? selectSoftInk : color.mute, whiteSpace: 'nowrap' }}>
+          {sub}
+        </span>
+      </button>
+    </Tooltip>
+  );
+}
+
 export default function ProductTreePage() {
   const { message } = App.useApp();
   const role = useRole();
@@ -625,8 +685,6 @@ export default function ProductTreePage() {
   const [countryLinkFilter, setCountryLinkFilter] = useState<'all' | 'nolink'>('all');
   const [countryBrands, setCountryBrands] = useState<string[]>([]);
   const [countryPlatforms, setCountryPlatforms] = useState<string[]>([]);
-  const [overviewOpen, setOverviewOpen] = useState(true);
-  const overviewCardsRef = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [cell, setCell] = useState<CellRef | null>(null);
   const [onlyNoLink, setOnlyNoLink] = useState(false);
@@ -748,24 +806,17 @@ export default function ProductTreePage() {
     [linkRows, industry, epoch],
   );
 
-  // 当前产业下的「国家 × 平台」覆盖总览（用于顶部国家平台小卡片区与下方产品树双向联动）
+  // 当前产业下各国的「平台覆盖」；顶部只用当前选中的这一国（2026-12-03 Eason：上面已经选了国家，
+  // 下面只显示单国家的内容，不出各国家 / 地区部矩阵——暂时没有「全选一个地区部」的选项）
   const industryCountryPlatforms = useMemo(() => {
     void epoch;
     return buildIndustryCountryPlatforms(industry);
   }, [industry, epoch]);
-  const coveredCountries = useMemo(
-    () => industryCountryPlatforms.filter((c) => c.platforms.length > 0),
-    [industryCountryPlatforms],
-  );
   const activeCountryOverview = useMemo(
     () => industryCountryPlatforms.find((c) => c.countryCode === country) ?? null,
     [industryCountryPlatforms, country],
   );
-  const totalIndustryChannels = useMemo(
-    () => coveredCountries.reduce((sum, c) => sum + c.platforms.length, 0),
-    [coveredCountries],
-  );
-  useFlipLayout(overviewCardsRef, [industry, overviewOpen, country]);
+  const activePlatforms = activeCountryOverview?.platforms ?? [];
 
   const hits = useMemo(() => (query.trim() ? searchCoverage(matrix, query) : null), [matrix, query]);
   const effectiveExpanded = useMemo(() => (hits ? new Set([...expanded, ...hits]) : expanded), [expanded, hits]);
@@ -972,195 +1023,37 @@ export default function ProductTreePage() {
 
         {view === 'country' ? (
           <>
-            {/* 国家 × 平台覆盖小卡片区（与下方品牌产品树双向联动：点国家切国，点平台过滤该平台产品） */}
-            <div
-              data-testid="country-platform-overview"
-              style={{
-                marginBottom: space.md,
-                border: `1px solid ${color.hairline}`,
-                borderRadius: radius.card,
-                background: color.canvasSoft,
-                padding: '10px 12px',
-              }}
-            >
-              {/* 第一行：当前国家监控平台快捷过滤条 + 全量国家平台卡片展开开关 */}
-              <div
-                data-testid="active-country-platforms"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: 8,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, minWidth: 0 }}>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
-                    {activeCountryOverview?.countryName ?? countryNameOf(country)} · {industry} 覆盖平台
-                  </span>
-                  <span className="tnum" style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap' }}>
-                    （{activeCountryOverview?.platforms.length ?? 0} 个平台 · {activeCountryOverview?.modelCount ?? 0} 款型号）
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="country-platform-chip-all"
+            {/* 当前国家的平台小卡片（2026-12-03 Eason：只显示当前选中的单国家，不出各国家 / 地区部矩阵）：
+                与下方品牌产品树、筛选条「平台筛选」同一状态——点平台卡片 = 树只看该平台，再点一次恢复全部 */}
+            {activePlatforms.length > 0 && (
+              <div data-testid="country-platform-overview" style={{ marginBottom: space.md }}>
+                <div data-testid="active-country-platforms" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <PlatformCard
+                    testId="country-platform-card-all"
+                    name="全部平台"
+                    active={!countryPlatformFilter}
+                    sub={`${activePlatforms.length} 个平台 · ${formatInt(activeCountryOverview?.modelCount ?? 0)} 款型号`}
+                    title={`${activeCountryOverview?.countryName ?? country} · ${industry}：共 ${activePlatforms.length} 个平台`}
                     onClick={() => setCountryPlatformFilter('')}
-                    style={{
-                      height: 22,
-                      padding: '0 8px',
-                      borderRadius: radius.pill,
-                      border: `1px solid ${!countryPlatformFilter ? color.link : color.hairline}`,
-                      background: !countryPlatformFilter ? selectSoft : color.canvas,
-                      color: !countryPlatformFilter ? selectSoftInk : color.body,
-                      font: 'inherit',
-                      fontSize: 11,
-                      fontWeight: !countryPlatformFilter ? 600 : 400,
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    全部平台
-                  </button>
-                  {(activeCountryOverview?.platforms ?? []).map((pf) => {
+                  />
+                  {activePlatforms.map((pf) => {
                     const active = countryPlatformFilter === pf.name;
                     return (
-                      <Tooltip
+                      <PlatformCard
                         key={pf.name}
-                        title={`${pf.name}${pf.isDefault ? '（默认主力平台）' : ''} · ${pf.modelCount} 款型号 · ${formatInt(pf.rowCount)} 条价${pf.latestWeek ? ` · 最新 ${pf.latestWeek}` : ''}`}
-                      >
-                        <button
-                          type="button"
-                          data-testid={`country-platform-chip-${pf.name}`}
-                          onClick={() => setCountryPlatformFilter(active ? '' : pf.name)}
-                          style={{
-                            height: 22,
-                            padding: '0 8px',
-                            borderRadius: radius.pill,
-                            border: `1px solid ${active ? color.link : pf.isDefault ? '#93c5fd' : color.hairline}`,
-                            background: active ? color.link : pf.isDefault ? selectSoft : color.canvas,
-                            color: active ? color.onPrimary : pf.isDefault ? selectSoftInk : color.body,
-                            font: 'inherit',
-                            fontSize: 11,
-                            fontWeight: active || pf.isDefault ? 600 : 400,
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          <span>{pf.name}</span>
-                          <span className="tnum" style={{ fontSize: 10, opacity: active ? 0.92 : 0.8 }}>{pf.modelCount}</span>
-                        </button>
-                      </Tooltip>
+                        testId={`country-platform-card-${pf.name}`}
+                        name={pf.name}
+                        tag={pf.isDefault ? '默认' : ''}
+                        active={active}
+                        sub={`${formatInt(pf.modelCount)} 款型号 · ${formatInt(pf.rowCount)} 条价格行`}
+                        title={`${activeCountryOverview?.countryName ?? country} · ${pf.name}${pf.isDefault ? '（默认主力平台）' : ''} · ${formatInt(pf.modelCount)} 款型号${pf.latestWeek ? ` · 最新 ${weekLabel(pf.latestWeek)}` : ''}`}
+                        onClick={() => setCountryPlatformFilter(active ? '' : pf.name)}
+                      />
                     );
                   })}
                 </div>
-                <button
-                  type="button"
-                  data-testid="toggle-all-country-platforms"
-                  onClick={() => setOverviewOpen((v) => !v)}
-                  style={{
-                    height: 22,
-                    padding: '0 8px',
-                    borderRadius: radius.pill,
-                    border: `1px solid ${color.hairline}`,
-                    background: color.canvas,
-                    color: color.body,
-                    font: 'inherit',
-                    fontSize: 11,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                  }}
-                >
-                  <span className="tnum">
-                    {overviewOpen ? `收起各国家平台（${coveredCountries.length} 国 · ${totalIndustryChannels} 渠道）` : `展开各国家平台（${coveredCountries.length} 国 · ${totalIndustryChannels} 渠道）`}
-                  </span>
-                </button>
               </div>
-
-              {/* 第二行：各国家 × 平台小卡片网格（多平台叠放展开，点国家或平台直接联动下方产品树） */}
-              {overviewOpen && coveredCountries.length > 0 && (
-                <div
-                  ref={overviewCardsRef}
-                  data-testid="all-countries-platform-strip"
-                  style={{
-                    marginTop: 10,
-                    paddingTop: 10,
-                    borderTop: `1px solid ${color.hairline}`,
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fill, minmax(232px, 1fr))',
-                    gap: 8,
-                    maxHeight: 204,
-                    overflowY: 'auto',
-                  }}
-                >
-                  {coveredCountries.map((c) => {
-                    const isCur = c.countryCode === country;
-                    return (
-                      <div
-                        key={c.countryCode}
-                        data-flip-key={c.countryCode}
-                        data-testid={`country-plat-card-${c.countryCode}`}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => {
-                          setCountry(c.countryCode);
-                          setCountryBrandFilter('');
-                          setCountryPlatformFilter('');
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setCountry(c.countryCode);
-                            setCountryBrandFilter('');
-                            setCountryPlatformFilter('');
-                          }
-                        }}
-                        style={{
-                          background: color.canvas,
-                          border: `1px solid ${isCur ? color.link : color.hairline}`,
-                          borderRadius: radius.control,
-                          padding: '7px 9px',
-                          cursor: 'pointer',
-                          boxShadow: isCur ? '0 0 0 1px rgba(0, 112, 243, 0.14)' : undefined,
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 5,
-                          minWidth: 0,
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 6 }}>
-                          <span style={{ fontSize: 12, fontWeight: 600, color: isCur ? selectSoftInk : color.ink, whiteSpace: 'nowrap' }}>
-                            {c.countryName}
-                            <span style={{ fontSize: 11, fontWeight: 400, color: color.mute, marginLeft: 4 }}>{c.platforms.length} 平台</span>
-                          </span>
-                          <span className="tnum" style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap' }}>
-                            {c.modelCount} 款
-                          </span>
-                        </div>
-                        <StackedPlatformPills
-                          testId={`coverage-platforms-${c.countryCode}`}
-                          activePlatform={isCur ? countryPlatformFilter : undefined}
-                          onSelect={(pfName) => {
-                            setCountry(c.countryCode);
-                            setCountryBrandFilter('');
-                            setCountryPlatformFilter((prev) => (c.countryCode === country && prev === pfName ? '' : pfName));
-                          }}
-                          items={c.platforms.map((pf) => ({
-                            name: pf.name,
-                            isDefault: pf.isDefault,
-                            modelCount: pf.modelCount,
-                            tooltip: `${c.countryName} · ${pf.name}${pf.isDefault ? '（默认主力）' : ''} · ${pf.modelCount} 款型号 · 点击筛选下方产品`,
-                          }))}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            )}
 
             <CountryTreeView
               country={country}
