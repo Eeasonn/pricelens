@@ -35,11 +35,20 @@ class AuthUnitTest(unittest.TestCase):
     def test_seed_accounts_and_legacy_4key_compat(self):
         mgr = A.Auth(self.dir)
         users = mgr.list_users()
-        self.assertEqual([u['username'] for u in users], ['dickson', 'admin', 'editor', 'viewer'])
+        self.assertEqual(
+            [u['username'] for u in users],
+            ['dickson', 'admin', 'editor', 'viewer', 'priceagent@agent.com', 'priceagent'],
+        )
         for u in users:
             self.assertNotIn('salt', u)
             self.assertNotIn('hash', u)
             self.assertEqual(set(u.keys()), {'username', 'displayName', 'role', 'disabled', 'createdAt', 'lastLoginAt'})
+        # 两位新增业务访客账号均可正常登录且角色为 viewer
+        for uname, pwd in (('priceagent@agent.com', 'priceagent'), ('priceagent', '123')):
+            hit = mgr.login(uname, pwd, ip='127.0.0.1')
+            self.assertIsNotNone(hit)
+            _, user_info = hit
+            self.assertEqual(user_info['role'], 'viewer')
 
         # 兼容旧 4 键 accounts.json（无 displayName / disabled / createdAt / lastLoginAt）
         legacy_dir = tempfile.mkdtemp(prefix='pl-auth-legacy-')

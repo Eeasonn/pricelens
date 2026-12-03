@@ -113,7 +113,9 @@ describe('静态账号表：只存摘要，不存明文', () => {
     expect(verifyStaticCredentials(' admin ', '123')).toEqual({ user: 'admin', role: 'admin' });
     expect(verifyStaticCredentials('admin', '1234')).toBeNull();
     expect(verifyStaticCredentials('Admin', '123')).toBeNull();
-    expect(verifyStaticCredentials('priceagent@agent.com', 'priceagent')).toBeNull();
+    expect(verifyStaticCredentials('priceagent@agent.com', 'priceagent')).toEqual({ user: 'priceagent@agent.com', role: 'viewer' });
+    expect(verifyStaticCredentials('priceagent', '123')).toEqual({ user: 'priceagent', role: 'viewer' });
+    expect(verifyStaticCredentials('nobody', '123')).toBeNull();
   });
   it('账号表条目只有 username/salt/hash/role 四个字段，hash 是 64 位十六进制', () => {
     for (const a of STATIC_ACCOUNTS) {
@@ -246,8 +248,11 @@ describe('App 接线', () => {
     fireEvent.click(userBtn);
     await waitFor(() => expect(screen.getByText('退出登录')).toBeTruthy());
   });
-  it('viewer 会话：页头不显示「数据管理」', async () => {
-    startAuthSession(Date.now(), { user: 'guest', role: 'viewer', mode: 'static' });
+  it('viewer 会话：页头不显示「数据管理」，两位新增业务访客账号静态校验通过且角色为 viewer', async () => {
+    expect(verifyStaticCredentials('priceagent@agent.com', 'priceagent')).toEqual({ user: 'priceagent@agent.com', role: 'viewer' });
+    expect(verifyStaticCredentials('priceagent', '123')).toEqual({ user: 'priceagent', role: 'viewer' });
+    expect(verifyStaticCredentials('priceagent@agent.com', 'wrong')).toBeNull();
+    startAuthSession(Date.now(), { user: 'priceagent', role: 'viewer', mode: 'static' });
     render(<App /> as ReactElement);
     await waitFor(() => expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(1));
     expect(screen.queryByRole('button', { name: '数据管理' })).toBeNull();

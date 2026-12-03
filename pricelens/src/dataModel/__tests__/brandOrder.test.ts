@@ -11,10 +11,14 @@ afterEach(() => {
 });
 
 describe('brandOrderFor：最具体的规则生效', () => {
-  it('内置包里有全局初值：任何国家任何产业都命中它', () => {
+  it('内置包里既有全局初值，也有分国家×产业规则（未配置国家回落全局）', () => {
     restore = snapshot();
-    expect(brandOrderFor('SA', 'phone')).toEqual(['APPLE', 'SAMSUNG', 'HONOR', 'XIAOMI']);
     expect(brandOrderFor(undefined, undefined)).toEqual(['APPLE', 'SAMSUNG', 'HONOR', 'XIAOMI']);
+    expect(brandOrderFor('ZZ', 'phone')).toEqual(['APPLE', 'SAMSUNG', 'HONOR', 'XIAOMI']);
+    const saPhone = brandOrderFor('SA', 'phone');
+    expect(saPhone.length).toBeGreaterThanOrEqual(3);
+    expect(saPhone).toContain('SAMSUNG');
+    expect(saPhone).toContain('APPLE');
   });
 
   it('国家+产业 → 国家 → 产业 → 全部，逐级回落', () => {

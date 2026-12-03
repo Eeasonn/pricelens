@@ -31,9 +31,11 @@ DEFAULT_ACCOUNTS = (
     ('admin', '123', 'admin', '系统管理员'),
     ('editor', '123456', 'operator', '数据维护员'),
     ('viewer', '123456', 'viewer', '业务访客'),
+    ('priceagent@agent.com', 'priceagent', 'viewer', '业务访客（PriceAgent）'),
+    ('priceagent', '123', 'viewer', '业务访客'),
 )
 
-USERNAME_RE = re.compile(r'^[A-Za-z0-9_.-]{2,32}$')
+USERNAME_RE = re.compile(r'^[A-Za-z0-9_.@-]{2,64}$')
 MIN_PASSWORD_LEN = 6
 RATE_LIMIT_MAX_FAILS = 10
 RATE_LIMIT_WINDOW_SEC = 300

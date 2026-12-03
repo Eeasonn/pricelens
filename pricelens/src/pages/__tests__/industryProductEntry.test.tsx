@@ -380,14 +380,18 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     const mainRows = within(cols[0]).getAllByTestId('tier-row');
     const other = mainRows.find((row) => row.getAttribute('aria-selected') !== 'true')!;
     const pickedLabel = other.getAttribute('aria-label')!;
-    const pickedModel = [...buildProductTree('phone', 'RU')].flatMap((b) => b.series).flatMap((sr) => sr.models).find((m) => pickedLabel.startsWith(m.label))!;
+    const allRuModels = [...buildProductTree('phone', 'RU')]
+      .flatMap((b) => b.series)
+      .flatMap((sr) => sr.models)
+      .sort((a, b) => b.label.length - a.label.length);
+    const pickedModel = allRuModels.find((m) => pickedLabel.startsWith(m.label))!;
     fireEvent.click(other);
     await waitFor(() => expect(screen.getAllByTestId('draft-chip')[0].textContent).toContain(pickedModel.label));
     expect(persisted().mains[0]).toEqual(before);
     // 后 2 列勾一个竞品：草稿多一条，应用后写进对比区
     const compRow = within(cols[1]).getAllByTestId('tier-row').find((row) => row.getAttribute('aria-selected') !== 'true')!;
     const compLabel = compRow.getAttribute('aria-label')!;
-    const compModel = [...buildProductTree('phone', 'RU')].flatMap((b) => b.series).flatMap((sr) => sr.models).find((m) => compLabel.startsWith(m.label))!;
+    const compModel = allRuModels.find((m) => compLabel.startsWith(m.label))!;
     const chipsBefore = screen.getAllByTestId('draft-chip').length;
     fireEvent.click(compRow);
     await waitFor(() => expect(screen.getAllByTestId('draft-chip').length).toBe(chipsBefore + 1));

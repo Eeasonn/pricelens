@@ -170,9 +170,21 @@ class Store:
                 seen_new_ccs = set()
                 existing_weeks = {(r.get('周') or '').strip() for r in (self.tables.get('时间匹配') or [])} - {''}
                 seen_new_weeks = set()
+                existing_tree_keys = {row_key_of('产品树', r) for r in (self.tables.get('产品树') or [])}
+                batch_series_by_model = {}
                 for _, row in ok_rows:
+                    key_m = ((row.get('产业') or '').strip(), (row.get('品牌') or '').strip(), (row.get('型号') or '').strip())
+                    ser = (row.get('系列') or '').strip()
+                    if ser and key_m not in batch_series_by_model:
+                        batch_series_by_model[key_m] = ser
                     if (row.get('新增型号') or '').strip() == '是':
                         new_models.append(row)
+                    elif key_m in batch_series_by_model:
+                        # 同批前面行已声明新增该型号，后续行若带了不同配置也一并补进产品树
+                        probe = {'产业': key_m[0], '品牌': key_m[1], '型号': key_m[2],
+                                 **{c: (row.get(c) or '').strip() for c in CONFIG_COLS}}
+                        if row_key_of('产品树', probe) not in existing_tree_keys:
+                            new_models.append({**row, '系列': ser or batch_series_by_model[key_m]})
                     cc = (row.get('国家编码') or '').strip()
                     if cc and cc not in existing_ccs and cc not in seen_new_ccs:
                         seen_new_ccs.add(cc)
@@ -206,6 +218,18 @@ class Store:
             rows = [dict(r) for r in self.tables[table] if (r.get('行ID') or '').strip() not in delete_ids]
             by_id = {(r.get('行ID') or '').strip(): r for r in rows}
             catalogs = self._catalogs()
+            # 把本批新登记的国家元数据并入 catalogs，供同批后续行 autofill 国家名/区域/币种
+            if table == '价格主表' and new_countries:
+                cinfo = dict(catalogs['country_info'])
+                for r in new_countries:
+                    cc = (r.get('国家编码') or '').strip()
+                    if cc and cc not in cinfo:
+                        cinfo[cc] = {
+                            '国家名': (r.get('国家名') or '').strip(),
+                            '区域': (r.get('区域') or '').strip(),
+                            '币种': (r.get('币种') or '').strip(),
+                        }
+                catalogs = {**catalogs, 'country_info': cinfo}
             cols = self.columns[table]
             new_rows = []
             for _, row in ok_rows:

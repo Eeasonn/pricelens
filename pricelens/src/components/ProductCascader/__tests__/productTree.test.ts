@@ -5,6 +5,7 @@
 // 与档位选项（该国该产业实际存在的档位，阶梯序高→低）。
 // ============================================================
 import { describe, expect, it } from 'vitest';
+import { brandOrderFor } from '../../../dataModel/brandOrder';
 import { dimProduct } from '../../../data';
 import { tierOrderOf, tierOf } from '../../../dataModel/aggregate';
 import {
@@ -57,11 +58,11 @@ describe('产品默认配置', () => {
 describe('buildProductTree（统一产品树）', () => {
   const tree = buildProductTree('phone', 'RU');
 
-  it('华为品牌置顶，其后按矩阵列序（APPLE、SAMSUNG…）', () => {
+  it('华为品牌置顶，其后按当前国家×产业的对比品牌配置顺序排列', () => {
     expect(tree[0].key).toBe(ownBrand());
-    const brands = tree.slice(1, 3).map((b) => b.key);
-    expect(brands).toContain('APPLE');
-    expect(brands).toContain('SAMSUNG');
+    const configured = brandOrderFor('RU', 'phone').filter((b) => tree.some((n) => n.key === b));
+    const actual = tree.slice(1, 1 + configured.length).map((b) => b.key);
+    expect(actual).toEqual(configured);
   });
 
   it('竞品有系列层：三星按产品线成组（Galaxy S 含 S24 FE～S26 全家）、苹果按代际', () => {

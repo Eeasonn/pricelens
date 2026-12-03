@@ -457,6 +457,27 @@ class ImportScenarioTest(TempDataTest):
         self.assertEqual(self.rows[0]['采集日期'], '2026-11-11')
         self.assertEqual(self.rows[0]['行ID'], 'P0000001')
         self.assertEqual(len(self.rows), 27)
+
+    def test_batch_incremental_new_country_platform_model(self):
+        """同批导入新国家/新平台/新型号：首行声明后，后续行无需重复填新增标记，且不同配置自动入产品树。"""
+        base = {c: '' for c in self.store.template_columns('价格主表')}
+        row1 = dict(base, 周='2026W36', 版本='1', 采集日期='2026/9/1', 国家编码='CN', 国家名='中国', 区域='中国区',
+                    币种='CNY', 产业='PC', 品牌='HUAWEI', 型号='MateBook Pro S', 配置1='16+512GB',
+                    平台='JD', 平台成交价='7788', 平台划线价='7999', 是否套装='否',
+                    **{'汇率(本币/美元)': '7.1', '新增国家': '是', '新增平台': '是', '新增型号': '是', '系列': 'MateBook Pro'})
+        row2 = dict(base, 周='2026W37', 版本='1', 采集日期='2026/9/8', 国家编码='CN',
+                    币种='CNY', 产业='PC', 品牌='HUAWEI', 型号='MateBook Pro S', 配置1='32+1TB',
+                    平台='JD', 平台成交价='9299', 平台划线价='9999', 是否套装='否',
+                    **{'汇率(本币/美元)': '7.1'})
+        out = self.store.apply('价格主表', [(2, row1), (3, row2)], reason='批内增量测试', operator='admin')
+        self.assertEqual(out['summary']['error'], 0)
+        self.assertEqual(out['summary']['new'], 2)
+        added_cn = [r for r in self.store.tables['价格主表'] if r['国家编码'] == 'CN']
+        self.assertEqual(len(added_cn), 2)
+        self.assertEqual(added_cn[1]['国家名'], '中国')
+        self.assertEqual(added_cn[1]['区域'], '中国区')
+        tree_cfgs = {r['配置1'] for r in self.store.tables['产品树'] if r['型号'] == 'MateBook Pro S'}
+        self.assertEqual(tree_cfgs, {'16+512GB', '32+1TB'})
         self.assertIn('新增型号', self.store.template_columns('价格主表'))
 
     def test_dry_run_two_pass_three_rejected_with_distinct_reasons(self):
@@ -758,7 +779,7 @@ class ServerTest(unittest.TestCase):
             cookie = self.login(user)
             status, me, _ = self.req('GET', '/api/auth/me', cookie=cookie)
             self.assertEqual((status, me), (200, {'user': user, 'role': 'admin'}))
-        for user, pw in (('dickson', '1234'), ('priceagent@agent.com', 'priceagent'), ('nobody', '123')):
+        for user, pw in (('dickson', '1234'), ('priceagent@agent.com', 'wrong'), ('nobody', '123')):
             status, body, headers = self.req('POST', '/api/auth/login', {'username': user, 'password': pw})
             self.assertEqual((status, body['error']), (401, '账号或密码错误'))
             self.assertNotIn('Set-Cookie', headers)
@@ -770,7 +791,10 @@ class ServerTest(unittest.TestCase):
             self.assertIn(attr, cookie)
         with open(os.path.join(self.dir, 'accounts.json'), encoding='utf-8') as f:
             accts = json.load(f)
-        self.assertEqual(sorted(a['username'] for a in accts), ['admin', 'dickson', 'editor', 'viewer'])
+        self.assertEqual(
+            sorted(a['username'] for a in accts),
+            ['admin', 'dickson', 'editor', 'priceagent', 'priceagent@agent.com', 'viewer'],
+        )
         # 明文密码不落盘：不含 password 字段，且任何字段都不等于明文
         expected_keys = {'username', 'salt', 'hash', 'role', 'displayName', 'disabled', 'createdAt', 'lastLoginAt'}
         self.assertTrue(all('password' not in a for a in accts))

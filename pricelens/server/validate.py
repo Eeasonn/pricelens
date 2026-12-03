@@ -428,6 +428,22 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
     batch_keys = {}
     seen_ids = {}
     results = []
+    # 批内增量名录副本：同一导入文件里前一行已通过校验并声明了新国家/新平台/新型号时，
+    # 同批后续行无需逐行重复填「新增国家=是 / 新增平台=是 / 新增型号=是」，dryRun 也不污染主缓存。
+    work_catalogs = catalogs
+    if table == '价格主表':
+        work_catalogs = {
+            **catalogs,
+            'countries': set(catalogs['countries']),
+            'platforms': set(catalogs['platforms']),
+            'platform_by_nk': dict(catalogs['platform_by_nk']),
+            'brands': set(catalogs['brands']),
+            'country_info': {k: dict(v) for k, v in catalogs['country_info'].items()},
+            'tree_exact': set(catalogs['tree_exact']),
+            'tree_models': set(catalogs['tree_models']),
+            'tree_by_nk': dict(catalogs['tree_by_nk']),
+            'tree_is_own_by_brand': dict(catalogs['tree_is_own_by_brand']),
+        }
     for line, row in rows_with_line:
         rid = (row.get('行ID') or '').strip()
         if rid and rid in seen_ids:
@@ -453,9 +469,31 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
                                 'suggestions': []})
                 continue
         if table == '价格主表':
-            res = validate_price_row(row, line, catalogs, existing_keys, batch_keys)
+            res = validate_price_row(row, line, work_catalogs, existing_keys, batch_keys)
+            if res['status'] != 'error':
+                cc = (row.get('国家编码') or '').strip()
+                if cc and cc not in work_catalogs['countries']:
+                    work_catalogs['countries'].add(cc)
+                    work_catalogs['country_info'][cc] = {
+                        '国家名': (row.get('国家名') or '').strip(),
+                        '区域': (row.get('区域') or '').strip(),
+                        '币种': (row.get('币种') or '').strip(),
+                    }
+                pf = (row.get('平台') or '').strip()
+                if pf and pf not in work_catalogs['platforms']:
+                    work_catalogs['platforms'].add(pf)
+                    work_catalogs['platform_by_nk'].setdefault(nk(pf), pf)
+                br = (row.get('品牌') or '').strip()
+                md = (row.get('型号') or '').strip()
+                ind = (row.get('产业') or '').strip()
+                if br and br not in work_catalogs['brands']:
+                    work_catalogs['brands'].add(br)
+                if ind and br and md and (ind, br, md) not in work_catalogs['tree_exact']:
+                    work_catalogs['tree_exact'].add((ind, br, md))
+                    work_catalogs['tree_models'].add((br, md))
+                    work_catalogs['tree_by_nk'].setdefault((br, nk(md)), md)
         else:
-            res = validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, price_index)
+            res = validate_simple_row(table, row, line, work_catalogs, existing_keys, batch_keys, price_index)
         if preserve and res['status'] != 'error':
             res['status'] = 'new'
         results.append(res)
