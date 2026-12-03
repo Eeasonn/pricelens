@@ -28,7 +28,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [countryFilter, setCountryFilter] = useState<string>('__all');
-  const [industryFilter, setIndustryFilter] = useState<string>('__all');
+  const [industryFilter, setIndustryFilter] = useState<string>('手机');
   const [searchQuery, setSearchQuery] = useState('');
   const draft = useDraftRows('对比品牌配置');
   const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), []);
@@ -202,7 +202,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
             value={industryFilter}
             onChange={setIndustryFilter}
             style={{ width: 96 }}
-            options={[{ value: '__all', label: '全部产业' }, { value: '__wildcard', label: '仅产业通配' }, ...INDUSTRY_OPTIONS]}
+            options={[...INDUSTRY_OPTIONS, { value: '__wildcard', label: '默认通配' }]}
           />
           <Input
             allowClear
@@ -265,14 +265,14 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
                   <Select
                     size="small"
                     value={v}
-                    options={[{ value: '', label: '全部产业' }, ...INDUSTRY_OPTIONS]}
+                    options={[{ value: '', label: '默认通配' }, ...INDUSTRY_OPTIONS]}
                     onChange={(x) => draft.edit(rowKeyOf(r), { 产业: x })}
                     style={{ width: 104 }}
                     aria-label="产业"
                     popupMatchSelectWidth={140}
                   />
                 ) : (
-                  v || '全部产业'
+                  v || '默认通配'
                 ),
             },
             { title: '品牌顺序', dataIndex: '品牌顺序', render: (v: unknown, r) => orderCell(v, r) },

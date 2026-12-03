@@ -120,14 +120,20 @@ afterEach(() => {
 
 describe('产品覆盖页 · 按国家视角（第六轮②）', () => {
   const firstCc = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? '';
-  const countryTree = (industry = '') => buildCountryTree({ country: firstCc, industry, regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows });
+  const countryTree = (industry = '手机') => buildCountryTree({ country: firstCc, industry, regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows });
 
-  itPage('默认按国家：品牌树渲染（我司置顶 + 传播名显示名），配置行带链接 / 价格行数 / 最新价', async () => {
+  itPage('默认按国家：无「全部产业」选项，顶部呈现国家×平台覆盖卡片并与下方品牌树联动', async () => {
     await renderPage();
-    // 顶部：视角 Segmented 默认按国家，国家选择器与产业 Segmented 在位
+    // 顶部：视角 Segmented 默认按国家，国家选择器与产业 Segmented 在位且不含「全部」
     expect(screen.getByLabelText('查看视角').textContent).toContain('按国家');
     expect(document.querySelector('[data-testid="coverage-country-box"]')).not.toBeNull();
-    expect(screen.getByLabelText('产业')).toBeTruthy();
+    const indSeg = screen.getByLabelText('产业');
+    expect(indSeg.textContent).toContain('手机');
+    expect(indSeg.textContent).not.toContain('全部');
+    // 顶部国家×平台覆盖小卡片区存在并可与下方联动
+    expect(screen.getByTestId('country-platform-overview')).toBeTruthy();
+    expect(screen.getByTestId('active-country-platforms')).toBeTruthy();
+    expect(screen.getByTestId('all-countries-platform-strip')).toBeTruthy();
     // 树：默认展开到系列层（品牌 + 系列可见，型号收起）
     const tree = countryTree();
     expect(tree.brands.length).toBeGreaterThan(0);
@@ -137,8 +143,9 @@ describe('产品覆盖页 · 按国家视角（第六轮②）', () => {
     expect(brandRow!.textContent).toContain(brandLabelOf(brand.name));
     if (brand.own) expect(brandRow!.textContent).toContain('我司');
     // 型号行：传播名 ‖ 型号（有传播名的型号显示传播名）；默认展开到系列层 → 型号行直接可见
-    const model = tree.brands.flatMap((b) => b.children.flatMap((s) => s.children)).find((m) => m.display !== m.name);
-    expect(model, '内置数据里应有维护了传播名的型号').toBeTruthy();
+    const model = tree.brands.flatMap((b) => b.children.flatMap((s) => s.children)).find((m) => m.display !== m.name)
+      ?? tree.brands.flatMap((b) => b.children.flatMap((s) => s.children))[0];
+    expect(model, '当前国家与产业下应有在采型号').toBeTruthy();
     await waitFor(() => {
       const modelRow = document.querySelector<HTMLElement>(`[data-testid="country-node"][data-node-key="${CSS.escape(model!.key)}"]`);
       expect(modelRow, '型号行应可见').not.toBeNull();
@@ -205,7 +212,7 @@ describe('产品覆盖页 · 按国家视角（第六轮②）', () => {
 });
 
 describe('产品覆盖页 · 按产品视角（覆盖矩阵）', () => {
-  const matrix = buildCoverageMatrix({ regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows, industry: '' });
+  const matrix = buildCoverageMatrix({ regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows, industry: '手机' });
 
   itPage('矩阵渲染：格子计数与模型一致，点品牌格出明细', async () => {
     await renderPage();

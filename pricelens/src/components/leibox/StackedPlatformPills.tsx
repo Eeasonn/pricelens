@@ -54,10 +54,14 @@ export default function StackedPlatformPills({
   items,
   flat = false,
   testId,
+  activePlatform,
+  onSelect,
 }: {
   items: StackedPlatformItem[];
   flat?: boolean;
   testId?: string;
+  activePlatform?: string;
+  onSelect?: (platformName: string) => void;
 }) {
   const stackable = items.length > 1 && !flat;
   const [hovered, setHovered] = useState(false);
@@ -148,8 +152,10 @@ export default function StackedPlatformPills({
       onBlur={() => { if (stackable) setHovered(false); }}
       onClick={(e) => {
         if (!stackable) return;
-        e.stopPropagation();
-        setPinned((v) => !v);
+        if (!onSelect) {
+          e.stopPropagation();
+          setPinned((v) => !v);
+        }
       }}
       onKeyDown={(e) => {
         if (!stackable) return;
@@ -159,27 +165,39 @@ export default function StackedPlatformPills({
         }
       }}
     >
-      {items.map((pf, i) => (
-        <Tooltip key={pf.name} title={pf.tooltip}>
-          <span
-            ref={(el) => { pillRefs.current[i] = el; }}
-            className="lpl-stacked-pill"
-            data-secondary={i > 0 ? 'true' : 'false'}
-            style={{
-              zIndex: items.length - i,
-              border: `1px solid ${pf.isDefault ? '#93c5fd' : color.hairline}`,
-              background: pf.isDefault ? selectSoft : color.canvas,
-              color: pf.isDefault ? selectSoftInk : color.body,
-              fontWeight: pf.isDefault ? 600 : 400,
-            }}
-          >
-            <span className="lpl-stacked-pill-txt">
-              <span>{pf.name}</span>
-              <span className="tnum" style={{ fontSize: 10, opacity: 0.82 }}>{pf.modelCount}</span>
+      {items.map((pf, i) => {
+        const picked = !!activePlatform && activePlatform === pf.name;
+        return (
+          <Tooltip key={pf.name} title={pf.tooltip}>
+            <span
+              ref={(el) => { pillRefs.current[i] = el; }}
+              className="lpl-stacked-pill"
+              data-secondary={i > 0 ? 'true' : 'false'}
+              onClick={
+                onSelect && (open || i === 0)
+                  ? (e) => {
+                      e.stopPropagation();
+                      onSelect(pf.name);
+                    }
+                  : undefined
+              }
+              style={{
+                zIndex: items.length - i,
+                border: `1px solid ${picked ? color.link : pf.isDefault ? '#93c5fd' : color.hairline}`,
+                background: picked ? color.link : pf.isDefault ? selectSoft : color.canvas,
+                color: picked ? color.onPrimary : pf.isDefault ? selectSoftInk : color.body,
+                fontWeight: picked || pf.isDefault ? 600 : 400,
+                cursor: onSelect ? 'pointer' : undefined,
+              }}
+            >
+              <span className="lpl-stacked-pill-txt">
+                <span>{pf.name}</span>
+                <span className="tnum" style={{ fontSize: 10, opacity: picked ? 0.92 : 0.82 }}>{pf.modelCount}</span>
+              </span>
             </span>
-          </span>
-        </Tooltip>
-      ))}
+          </Tooltip>
+        );
+      })}
       {stackable && (
         <span ref={moreRef} className="lpl-stacked-more tnum" aria-hidden>
           +{items.length - 1}

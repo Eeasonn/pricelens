@@ -142,6 +142,89 @@ const emptyBrandIndMap = (): Record<Industry, number> => ({
   pc: 0,
 });
 
+export interface IndustryCountryPlatforms {
+  countryCode: string;
+  countryName: string;
+  regionName: string;
+  currency: string;
+  defaultPlatform: string;
+  modelCount: number;
+  platforms: PlatformCoverage[];
+}
+
+const ZH_TO_INDUSTRY: Record<string, Industry> = {
+  手机: 'phone',
+  平板: 'tablet',
+  穿戴: 'wearable',
+  音频: 'audio',
+  IoT: 'iot',
+  PC: 'pc',
+};
+
+/**
+ * 按单个产业（如「手机」）实时聚合每个国家覆盖了多少电商平台、各平台下有多少款产品。
+ * 专供「数据管理 → 产品覆盖」顶部国家×平台联动卡片区使用（不含「全部产业」混算）。
+ */
+export function buildIndustryCountryPlatforms(industryZh: string): IndustryCountryPlatforms[] {
+  const ind = ZH_TO_INDUSTRY[industryZh] ?? (COVERAGE_INDUSTRIES.includes(industryZh as Industry) ? (industryZh as Industry) : 'phone');
+  const prodBySku = new Map(dimProduct.map((p) => [p.sku_id, p]));
+  const chanById = new Map(dimChannel.map((c) => [c.channel_id, c]));
+
+  type PfAcc = { models: Set<string>; skus: Set<string>; rows: number; latestWeek: string | null };
+  type CcAcc = { models: Set<string>; platforms: Map<string, PfAcc> };
+  const byCc = new Map<string, CcAcc>();
+
+  for (const row of factPriceWeekly) {
+    const prod = prodBySku.get(row.sku_id);
+    if (!prod || prod.industry !== ind) continue;
+    const ch = chanById.get(row.channel_id);
+    if (!ch) continue;
+    let ca = byCc.get(ch.country_code);
+    if (!ca) {
+      ca = { models: new Set(), platforms: new Map() };
+      byCc.set(ch.country_code, ca);
+    }
+    ca.models.add(prod.model_id);
+    let pa = ca.platforms.get(ch.platform);
+    if (!pa) {
+      pa = { models: new Set(), skus: new Set(), rows: 0, latestWeek: null };
+      ca.platforms.set(ch.platform, pa);
+    }
+    pa.models.add(prod.model_id);
+    pa.skus.add(prod.sku_id);
+    pa.rows += 1;
+    if (!pa.latestWeek || row.week_id > pa.latestWeek) pa.latestWeek = row.week_id;
+  }
+
+  return [...dimRegion]
+    .filter((r) => r.enabled)
+    .sort((a, b) => a.sort - b.sort)
+    .map((reg) => {
+      const ca = byCc.get(reg.country_code);
+      const platforms: PlatformCoverage[] = ca
+        ? [...ca.platforms.entries()]
+            .map(([name, pa]) => ({
+              name,
+              isDefault: name === reg.default_platform,
+              modelCount: pa.models.size,
+              skuCount: pa.skus.size,
+              rowCount: pa.rows,
+              latestWeek: formatWeek(pa.latestWeek),
+            }))
+            .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || b.modelCount - a.modelCount || a.name.localeCompare(b.name))
+        : [];
+      return {
+        countryCode: reg.country_code,
+        countryName: reg.country_name,
+        regionName: reg.region_name,
+        currency: reg.currency ?? '',
+        defaultPlatform: reg.default_platform ?? '',
+        modelCount: ca?.models.size ?? 0,
+        platforms,
+      };
+    });
+}
+
 export function buildCoverageSnapshot(): CoverageSnapshot {
   const prodBySku = new Map(dimProduct.map((p) => [p.sku_id, p]));
   const chanById = new Map(dimChannel.map((c) => [c.channel_id, c]));

@@ -148,9 +148,10 @@ afterEach(() => {
 describe('价格明细合并页', () => {
   it('渲染筛选行 / 工具行 / 表格头；国家列显示中文名；没有行ID列；不用等宽字体', async () => {
     renderPage();
-    // 筛选行（antd Select 的占位文字）
+    // 筛选行（antd Select 的占位文字；产业默认锁定「手机」不再提供空/全部产业）
     const placeholders = () => [...document.querySelectorAll('.ant-select-selection-placeholder')].map((el) => el.textContent);
-    expect(placeholders()).toEqual(expect.arrayContaining(['国家', '产业', '品牌', '起始周', '结束周', '平台']));
+    expect(placeholders()).toEqual(expect.arrayContaining(['国家', '品牌', '起始周', '结束周', '平台']));
+    expect(document.querySelector('.ant-select[aria-label="产业"]')).not.toBeNull();
     expect(screen.getByPlaceholderText('全文搜索（任一列包含）')).toBeTruthy();
     expect(screen.getByTestId('only-issues')).toBeTruthy();
     // 工具行

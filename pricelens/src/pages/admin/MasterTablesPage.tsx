@@ -472,7 +472,7 @@ function TimeMappingTab({ canEdit }: { canEdit: boolean }) {
 /** 4. 链接运营表（分页筛选浏览 + 快捷导入导出） */
 function LinkOpsTab({ canEdit }: { canEdit: boolean }) {
   const [country, setCountry] = useState('');
-  const [industry, setIndustry] = useState('');
+  const [industry, setIndustry] = useState<string>(INDUSTRIES[0]);
   const [platform, setPlatform] = useState('');
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
@@ -544,7 +544,7 @@ function LinkOpsTab({ canEdit }: { canEdit: boolean }) {
             setPage(1);
           }}
           style={{ width: 86 }}
-          options={[{ value: '', label: '全部产业' }, ...INDUSTRIES.map((x) => ({ value: x, label: x }))]}
+          options={INDUSTRIES.map((x) => ({ value: x, label: x }))}
         />
         <Input
           allowClear
@@ -639,7 +639,7 @@ function LinkOpsTab({ canEdit }: { canEdit: boolean }) {
 /** 5. 销量表（分页筛选浏览 + 快捷导入导出） */
 function SalesTab({ canEdit }: { canEdit: boolean }) {
   const [country, setCountry] = useState('');
-  const [industry, setIndustry] = useState('');
+  const [industry, setIndustry] = useState<string>(INDUSTRIES[0]);
   const [week, setWeek] = useState('');
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
@@ -711,7 +711,7 @@ function SalesTab({ canEdit }: { canEdit: boolean }) {
             setPage(1);
           }}
           style={{ width: 86 }}
-          options={[{ value: '', label: '全部产业' }, ...INDUSTRIES.map((x) => ({ value: x, label: x }))]}
+          options={INDUSTRIES.map((x) => ({ value: x, label: x }))}
         />
         <Input
           allowClear

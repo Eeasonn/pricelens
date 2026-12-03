@@ -24,8 +24,8 @@
 // （第六轮①④）「数据管理」按钮 hover / 聚焦时预热管理台全部 chunk，降低首次点击延迟。
 // ============================================================
 import { useState, type ReactNode } from 'react';
-import { App, Form, Input, Modal, Tooltip } from 'antd';
-import { QuestionCircleOutlined } from '@ant-design/icons';
+import { App, Dropdown, Form, Input, Modal, Tooltip, type MenuProps } from 'antd';
+import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import { usePage, type Page } from '../state/PageContext';
 import DataHelpModal from './DataHelpModal';
 import PriceAgentMark, { BRAND_NAME } from './PriceAgentMark';
@@ -41,11 +41,8 @@ import ShareViewCapsule from './leibox/ShareViewCapsule';
  *  与当前标识统一在 ChartContentBar——同一页面只允许一处 aria-current。
  *  2026-11-27（演进版退场）：「情报中心」页下线，页签入口随之删除
  *  （稳定版此前即不渲染该入口，DOM 不变）。 */
-// 2026-12-03 Eason：页头恢复「覆盖总览」与「价格走势」双主视图轻量文字页签；「数据管理」留在右上角
-const TABS: { page: Page; label: string; admin?: boolean }[] = [
-  { page: 'coverage', label: '覆盖总览' },
-  { page: 'dashboard', label: '价格走势' },
-];
+// 2026-12-03（Eason）：外部不增设额外主导航页签；覆盖总览能力融合进「数据管理 → 产品覆盖」顶部联动区
+const TABS: { page: Page; label: string; admin?: boolean }[] = [];
 
 export default function PageHeader({ extra }: { title?: string; extra?: ReactNode }) {
   const { go, page } = usePage();
@@ -190,13 +187,7 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
           <ShareViewCapsule
             user={session.user}
             role={session.role}
-            viewLabel={
-              page === 'coverage'
-                ? '覆盖总览'
-                : page === 'config'
-                  ? '数据管理台'
-                  : '价格走势看板'
-            }
+            viewLabel={page === 'config' ? '数据管理台' : '价格走势看板'}
           />
         )}
         {session && canAccessAdmin(session.role ?? null) && (
@@ -215,30 +206,67 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
           </button>
         )}
         {session && (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm, fontSize: fontSize.caption, color: color.mute }}>
-            <span data-testid="header-user" title={`角色：${ROLE_LABELS[session.role]}`} style={{ whiteSpace: 'nowrap' }}>
-              {session.user}
-            </span>
-            {serverMode && (
-              <button
-                type="button"
-                data-testid="header-change-pwd"
-                onClick={() => setPwdOpen(true)}
-                className="lpl-back-home"
-                style={{ padding: 0, border: 'none', background: 'transparent', font: 'inherit', fontSize: fontSize.caption, color: color.mute, cursor: 'pointer', whiteSpace: 'nowrap' }}
-              >
-                改密
-              </button>
-            )}
+          <Dropdown
+            trigger={['click']}
+            placement="bottomRight"
+            menu={{
+              items: [
+                {
+                  key: 'role',
+                  disabled: true,
+                  label: (
+                    <span style={{ fontSize: 12, color: color.mute }}>
+                      {session.user} · {ROLE_LABELS[session.role]}
+                    </span>
+                  ),
+                },
+                { type: 'divider' },
+                ...(serverMode
+                  ? [
+                      {
+                        key: 'password',
+                        icon: <KeyOutlined style={{ fontSize: 12 }} />,
+                        label: <span data-testid="header-change-pwd">修改密码</span>,
+                        onClick: () => setPwdOpen(true),
+                      },
+                    ]
+                  : []),
+                {
+                  key: 'logout',
+                  icon: <LogoutOutlined style={{ fontSize: 12 }} />,
+                  danger: true,
+                  label: '退出登录',
+                  onClick: () => void logout(),
+                },
+              ] as MenuProps['items'],
+            }}
+          >
             <button
               type="button"
-              onClick={() => void logout()}
-              className="lpl-back-home"
-              style={{ padding: 0, border: 'none', background: 'transparent', font: 'inherit', fontSize: fontSize.caption, color: color.mute, cursor: 'pointer', whiteSpace: 'nowrap' }}
+              data-testid="header-user"
+              aria-label={`当前账号 ${session.user}`}
+              title={`角色：${ROLE_LABELS[session.role]}`}
+              style={{
+                height: 24,
+                padding: '0 8px',
+                border: `1px solid ${color.hairline}`,
+                borderRadius: radius.pill,
+                background: color.canvas,
+                color: color.body,
+                font: 'inherit',
+                fontSize: fontSize.caption,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                flexShrink: 0,
+              }}
             >
-              退出
+              <span>{session.user}</span>
+              <DownOutlined style={{ fontSize: 9, color: color.mute }} />
             </button>
-          </span>
+          </Dropdown>
         )}
       </div>
       <DataHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />

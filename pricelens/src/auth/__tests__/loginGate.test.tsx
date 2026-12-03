@@ -231,14 +231,20 @@ describe('服务器模式', () => {
 });
 
 describe('App 接线', () => {
-  it('未登录渲染 <App /> 只有登录页；admin 登录后页头出现且有「数据管理」与「退出」', async () => {
+  it('未登录渲染 <App /> 只有登录页；admin 登录后页头出现「数据管理」与可下拉的账号菜单（无独立改密/退出键）', async () => {
     render(<App /> as ReactElement);
     expect(screen.getByTestId('login-card')).toBeTruthy();
     expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(0);
     fillAndSubmit('admin', '123');
     await waitFor(() => expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(1));
     expect(screen.getByRole('button', { name: '数据管理' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '退出' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '改密' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '退出' })).toBeNull();
+    // 点开账号下拉可见「退出登录」
+    const userBtn = screen.getByTestId('header-user');
+    expect(userBtn.textContent).toContain('admin');
+    fireEvent.click(userBtn);
+    await waitFor(() => expect(screen.getByText('退出登录')).toBeTruthy());
   });
   it('viewer 会话：页头不显示「数据管理」', async () => {
     startAuthSession(Date.now(), { user: 'guest', role: 'viewer', mode: 'static' });

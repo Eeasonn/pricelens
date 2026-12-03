@@ -7,7 +7,6 @@ import { FiltersProvider, useFilters } from './state/FiltersContext';
 import { OverviewViewProvider } from './state/OverviewViewContext';
 import { scopeLabels } from './dataModel/scope';
 import Overview from './pages/Overview';
-import CoverageOverview from './pages/CoverageOverview';
 import Dashboard from './pages/Dashboard';
 import Config from './pages/Config';
 import PageHeader from './components/PageHeader';
@@ -77,7 +76,6 @@ function AppBody() {
   const { region, country } = scopeLabels(state);
   const pageLabel: Record<string, string> = {
     overview: '国家总览',
-    coverage: '覆盖总览',
     dashboard: '价格走势',
     config: '数据管理',
   };
@@ -124,8 +122,6 @@ function AppBody() {
       <div key={analysis ? 'analysis' : page} id="lpl-main-content" tabIndex={-1} className="lpl-page-fade">
         {page === 'overview' ? (
           <Overview />
-        ) : page === 'coverage' ? (
-          <CoverageOverview />
         ) : analysis ? (
           <AnalysisShell>
             <Dashboard />

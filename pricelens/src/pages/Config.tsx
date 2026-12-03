@@ -191,7 +191,7 @@ export default function Config() {
   );
 
   const [section, setSectionRaw] = useState<AdminSection>(initialSection);
-  const [priceFilters, setPriceFilters] = useState<PriceFilters>({});
+  const [priceFilters, setPriceFilters] = useState<PriceFilters>({ 产业: '手机' });
 
   // 当前角色无权访问 URL 指定分区时，自动落回首个可见分区
   const activeSection: AdminSection = visibleSections.some((s) => s.key === section) ? section : visibleSections[0]?.key ?? 'tree';
