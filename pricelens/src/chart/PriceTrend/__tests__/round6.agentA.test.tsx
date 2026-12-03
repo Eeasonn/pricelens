@@ -410,16 +410,13 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(screen.queryByTestId('fix-mode-bar')).toBeNull();
     // 右簇（靠右）：翻页 → 图例 → ⋮（没有「显示全部」时翻页是右簇第一项；2026-12-02 Eason「这个居右，放在图例左边」）
     expect(rightTags()).toEqual(['slot-previous', 'legend-tools', '更多显示选项']);
-    // 「轴同步」不在工具行（2026-12-02 Eason「轴同步还是放在轴旁边比较合理」）：分图没有共享轴列 →
-    // 停在横向轨道左下角的停靠位里 = 最左一张卡片自己的 Y 轴下方、时间轨同一行；点一下 = 开 / 关
+    // 「轴同步」不在工具行（2026-12-03 Eason：拉齐模式与品牌分列同版式，最左侧唯一共享 Y 轴，
+    // 「轴同步」停在左轴列底部、时间轨同一行；点一下 = 开 / 关）
     const pgSync = screen.getByRole('button', { name: '轴同步' });
     expect(screen.getByTestId('chart-tool-row').contains(pgSync)).toBe(false);
     const pgDock = screen.getByTestId('axis-sync-dock');
     expect(pgDock.contains(pgSync)).toBe(true);
-    expect(pgDock.style.position).toBe('absolute');
-    expect(pgDock.style.left).toBe('9px'); // 卡片边框 1 + 卡片内边距 8 = 卡片内容左缘
-    expect(pgDock.style.bottom).toBe('13px'); // 轨道底部留白 6 + 卡片时间轨下方留白 6 + 卡片边框 1
-    expect(pgDock.style.opacity).toBe('1'); // 轨道停在第 1 张贴左缘 → 显示
+    expect(screen.getByTestId('split-shared-y-axis').contains(pgDock)).toBe(true);
     const pressedBefore = pgSync.getAttribute('aria-pressed');
     fireEvent.click(pgSync);
     expect(screen.getByRole('button', { name: '轴同步' }).getAttribute('aria-pressed')).not.toBe(pressedBefore);
@@ -429,7 +426,12 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     const kids = Array.from(track.children);
     expect(kids.length).toBe(2);
     for (const k of kids) expect(k.querySelector('[data-testid^="panel-hide-"]')).toBeTruthy();
-    // 轨道滚离「卡片贴左缘」→ 停靠位淡出、不可点（免得压住卡片的时间轨）；滚回 → 淡入
+    // 在齿轮取消「分图 Y 轴拉齐」后，左共享轴列隐藏，「轴同步」切回轨道左下角浮动停靠位：
+    // 滚离卡片贴左缘 → 淡出不可点，滚回 → 淡入
+    fireEvent.click(screen.getByRole('button', { name: '图表显示设置' }));
+    const yAlignCb = await screen.findByLabelText('分图 Y 轴拉齐');
+    fireEvent.click(yAlignCb);
+    await waitFor(() => expect(screen.queryByTestId('split-shared-y-axis')).toBeNull());
     track.scrollLeft = 300;
     fireEvent.scroll(track);
     await waitFor(() => expect(screen.getByTestId('axis-sync-dock').style.opacity).toBe('0'));

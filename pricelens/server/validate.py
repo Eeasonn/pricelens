@@ -12,6 +12,7 @@ from tables import RECRAWL_STATUS, TABLES, INDUSTRIES, ROW_ID_RE, row_key_of, sp
 
 WEEK_RE = re.compile(r'^(\d{4})W(\d{2})$')
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+DATE_FLEX_RE = re.compile(r'^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$')
 MEMSTORE_RE = re.compile(r'^\d+\+\d+(GB|TB)$|^\d+(GB|TB)$')
 WATCH_SIZE_RE = re.compile(r'^\d+(\.\d+)?mm$')
 
@@ -23,15 +24,25 @@ def nk(s):
     return NK_STRIP_RE.sub('', unicodedata.normalize('NFKC', str(s or '')).lower().replace('英寸', '').replace("'", ''))
 
 
-def iso_week_of(date_str):
-    """ISO 周编号 'YYYYWww'；非法日期返回 None。"""
-    if not DATE_RE.match(date_str or ''):
+def normalize_date(date_str):
+    """兼容 Excel 常见斜杠/单数字日期（2026/9/1、2026-9-1、2026.09.01）→ YYYY-MM-DD；非法返回 None。"""
+    raw = (date_str or '').strip()
+    m = DATE_FLEX_RE.match(raw)
+    if not m:
         return None
     try:
-        y, m, d = (int(x) for x in date_str.split('-'))
-        iso = date(y, m, d).isocalendar()
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
     except ValueError:
         return None
+
+
+def iso_week_of(date_str):
+    """ISO 周编号 'YYYYWww'；非法日期返回 None。"""
+    norm = normalize_date(date_str)
+    if not norm:
+        return None
+    y, m, d = (int(x) for x in norm.split('-'))
+    iso = date(y, m, d).isocalendar()
     return f'{iso[0]}W{iso[1]:02d}'
 
 
@@ -132,19 +143,20 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
         if not (row.get(col) or '').strip():
             reasons.append(f'必填列「{col}」为空')
 
-    # 4. 格式：周
+    # 4. 格式：周与采集日期（兼容 Excel 自动转换的 2026/9/1 等斜杠日期）
     week = (row.get('周') or '').strip()
     crawl_date = (row.get('采集日期') or '').strip()
+    norm_date = normalize_date(crawl_date) if crawl_date else None
     if week:
         m = WEEK_RE.match(week)
         if not m:
             reasons.append(f'周「{week}」格式应为 2026W48')
-        elif crawl_date and DATE_RE.match(crawl_date):
-            iso = iso_week_of(crawl_date)
+        elif norm_date:
+            iso = iso_week_of(norm_date)
             if iso and iso != week:
                 reasons.append(f'周「{week}」与采集日期「{crawl_date}」的 ISO 周（{iso}）不一致')
-    if crawl_date and not DATE_RE.match(crawl_date):
-        reasons.append(f'采集日期「{crawl_date}」格式应为 YYYY-MM-DD')
+    if crawl_date and not norm_date:
+        reasons.append(f'采集日期「{crawl_date}」格式应为 YYYY-MM-DD（或 2026/9/1）')
 
     # 版本（原「采集批次」，Eason 2026-12-01 深夜 59）：同一周同一产品可以有几个版本——同一天内的补采、或来自不同
     # 店铺（说明写进「版本说明」，不必填）；正整数，缺省 1。前台取哪个版本 = 默认最低价（可采信，见 59 方案）
@@ -298,9 +310,12 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
 # ---------------- 补齐（提交前的通用补全） ----------------
 
 def autofill_price_row(row, catalogs):
-    """国家名/区域/币种为空时按该国已有行补齐；两个美元价为空时按 价格÷汇率 算（2 位）。
-    返回新 dict（不改原行）。"""
+    """国家名/区域/币种为空时按该国已有行补齐；采集日期规范化为 YYYY-MM-DD；
+    两个美元价为空时按 价格÷汇率 算（2 位）。返回新 dict（不改原行）。"""
     out = dict(row)
+    norm_d = normalize_date(out.get('采集日期'))
+    if norm_d:
+        out['采集日期'] = norm_d
     cc = (out.get('国家编码') or '').strip()
     info = catalogs['country_info'].get(cc) or {}
     for col in ('国家名', '区域', '币种'):
@@ -342,10 +357,12 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
     elif table == '大促表':
         start = (row.get('开始') or '').strip()
         end = (row.get('结束') or '').strip()
-        for label, val in (('开始', start), ('结束', end)):
-            if val and not DATE_RE.match(val):
-                reasons.append(f'{label}日期「{val}」格式应为 YYYY-MM-DD')
-        if start and end and DATE_RE.match(start) and DATE_RE.match(end) and start > end:
+        ns = normalize_date(start) if start else None
+        ne = normalize_date(end) if end else None
+        for label, val, nv in (('开始', start, ns), ('结束', end, ne)):
+            if val and not nv:
+                reasons.append(f'{label}日期「{val}」格式应为 YYYY-MM-DD（或 2026/9/1）')
+        if ns and ne and ns > ne:
             reasons.append('开始日期应不晚于结束日期')
     elif table == '销量表':
         qty = parse_float(row.get('销量'))

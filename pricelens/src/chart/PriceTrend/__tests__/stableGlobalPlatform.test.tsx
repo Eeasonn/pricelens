@@ -174,7 +174,7 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     expect(last.gridTop).toBe(36);
   });
 
-  it('分图：面板同版式 + 每面板自带 Y 轴（第六轮 E8②逐面板自适应，不再共享轴列）；「轴同步」停在轨道左下角的停靠位（不在工具行）', () => {
+  it('分图默认拉齐：最左侧唯一共享 Y 轴（与品牌分列同版式，卡片 axisChrome=false）；「轴同步」停在左轴列底部（不在工具行）', () => {
     const second: MainProduct = {
       id: 'card-stable-second',
       main: { modelId: 'HUA-Second', romram: '12GB+256GB', skuIds: ['sku-second'], platform: null },
@@ -182,9 +182,8 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     };
     harness.mains = [cardOf(), second];
     const { container } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    // 面板 = 自带轴（axisChrome 不再是 false）+ 顶层 gridTop 36 的 Chart 实例；
-    // chartProps 是全部渲染的累积，按 windowKey（面板三元组）取每个面板最后一轮
-    const allPanels = harness.chartProps.filter((p) => p.axisChrome !== false && p.chrome === false && p.paneLabelLayout === 'head');
+    // 拉齐模式下，卡片不自画 Y 轴（axisChrome === false），唯一 Y 轴在左侧 split-shared-y-axis
+    const allPanels = harness.chartProps.filter((p) => p.axisChrome === false && p.chrome === false && p.paneLabelLayout === 'head');
     const byWin = new Map<string, Record<string, unknown>>();
     for (const p of allPanels) byWin.set(String(p.windowKey), p);
     const panels = [...byWin.values()];
@@ -192,18 +191,19 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     for (const p of panels) {
       expect(p.paneLabelLayout).toBe('head');
       expect(p.gridTop).toBe(36);
-      // 2026-12-03 Eason：分图 Y 轴默认拉齐（两张面板共用同一套 yScale，可在齿轮中取消拉齐）
       expect(p.yScale).toBeTruthy();
     }
     expect(panels[0].yScale).toBe(panels[1].yScale);
+    expect(screen.getByTestId('split-shared-y-axis')).toBeTruthy();
     const divs = Array.from(container.querySelectorAll('div')) as HTMLDivElement[];
     // 面板头行（拖柄下、图上）：10px，每面板一条
     const headRows = divs.filter((d) => d.style.height === '10px' && d.style.padding === '0px 4px 2px');
     expect(headRows.length).toBe(2);
-    // 共享轴列退役：「轴同步」开关不在常驻工具行——停在横向轨道左下角的停靠位里（同一份状态）
+    // 「轴同步」开关不在常驻工具行——停在左侧共享轴列底部的停靠位里
     const sync = screen.getByRole('button', { name: '轴同步' });
     expect(screen.getByTestId('chart-tool-row').contains(sync)).toBe(false);
     expect(sync.closest('[data-testid="axis-sync-dock"]')).toBeTruthy();
+    expect(screen.getByTestId('split-shared-y-axis').contains(sync)).toBe(true);
   });
 });
 

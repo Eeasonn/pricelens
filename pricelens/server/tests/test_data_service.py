@@ -186,7 +186,10 @@ class ValidateTest(TempDataTest):
     def test_week_and_date_format(self):
         self.assertReason(self.one(self.base(周='2026-49')), '格式应为 2026W48')
         self.assertReason(self.one(self.base(周='2026W48')), 'ISO 周（2026W49）不一致')
-        self.assertReason(self.one(self.base(采集日期='2026/12/02')), 'YYYY-MM-DD')
+        # 兼容 Excel 自动转换的斜杠/单数字日期（2026/12/2 → 2026-12-02），并仍校验 ISO 周一致；非法文本照常拒
+        self.assertEqual(self.one(self.base(采集日期='2026/12/2'))['status'], 'new')
+        self.assertReason(self.one(self.base(周='2026W48', 采集日期='2026/12/2')), 'ISO 周（2026W49）不一致')
+        self.assertReason(self.one(self.base(采集日期='2026年12月2日')), 'YYYY-MM-DD')
         self.assertReason(self.one(self.base(版本='0')), '版本「0」应为正整数')
         self.assertEqual(self.one(self.base(版本=''))['status'], 'new')   # 版本缺省 1
 

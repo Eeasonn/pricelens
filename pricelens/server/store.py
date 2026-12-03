@@ -386,6 +386,13 @@ class Store:
             rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
             cols = [rename.get(c, c) for c in cols]
             rows = [{rename.get(k, k): v for k, v in r.items()} for r in rows]
+        # 兼容 Excel 常见斜杠/单数字日期（2026/9/1 → 2026-09-01），落盘统一 ISO 格式
+        for r in rows:
+            for dcol in ('采集日期', '开始', '结束', '起始日'):
+                if dcol in r and r[dcol]:
+                    nd = V.normalize_date(r[dcol])
+                    if nd:
+                        r[dcol] = nd
         known = set(self.template_columns(table))
         missing = [c for c in TABLES[table]['required'] if c not in cols]
         if missing:
