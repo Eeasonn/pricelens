@@ -25,10 +25,13 @@
 // ============================================================
 import { useState, type ReactNode } from 'react';
 import { App, Dropdown, Form, Input, Modal, Tooltip, type MenuProps } from 'antd';
-import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined, RobotOutlined } from '@ant-design/icons';
 import { usePage, type Page } from '../state/PageContext';
 import DataHelpModal from './DataHelpModal';
 import PriceAgentMark, { BRAND_NAME } from './PriceAgentMark';
+// 2026-12-01（C1-1 / C1-4）：「问 PriceAgent」「预警」入口保留位置、置灰并标「2.0 功能」
+// （实现代码已移除，见 ComingSoonEntry）。
+import ComingSoonEntry from './ComingSoonEntry';
 import { color, fontSize, radius, shadow, space } from '../theme/tokens';
 import { canAccessAdmin, ROLE_LABELS } from '../access/role';
 import { changeOwnPassword, logout, useAuthSession } from '../auth/session';
@@ -161,6 +164,12 @@ export default function PageHeader({ extra }: { title?: string; extra?: ReactNod
         )}
       </div>
       <div className="lpl-page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
+        <ComingSoonEntry
+          label={`问 ${BRAND_NAME}`}
+          icon={<RobotOutlined />}
+          style={{ height: 30, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, fontSize: 12 }}
+        />
+        <ComingSoonEntry label="预警" />
         {extra}
         <Tooltip title="数据口径说明">
           <button

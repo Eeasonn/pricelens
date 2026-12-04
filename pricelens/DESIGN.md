@@ -156,7 +156,7 @@ Brand chart colors are a separate vocabulary. Huawei stays `brand-huawei` and re
 
 The forecast reference card adds one scoped chart palette: `referenceEventPalette` in `tokens.ts` (eight colors). The first three and the fallback reuse the existing semantic colors (`color.link`, `color.warning`, `color.mute`); cannibalization (挤兑) uses `#be123c` from the established extended chart palette (pressure/risk family). Since 2026-11-06, `color.ink` is no longer used as an event color — ink stays reserved for the single primary CTA — and the main chart's `PRODUCT_EVENT_COLOR.cannibalization` keeps the same `#be123c` so both surfaces stay in one color family. This palette is the default and restore-default source for reference-card event **types** only. Custom type colors are a local display configuration of the reference card: they never rewrite the main chart's `PRODUCT_EVENT_COLOR`, never enter model inputs, and never act as UI state colors. Event colors are always accompanied by a text type label; color never carries the type or status alone.
 
-The alert palette and the alert center were retired on 2026-12-01 (C1-4) together with PriceAgent and the volume-price page. On 2026-12-03, the disabled 「2.0 功能」 header/tab placeholders (`问 PriceAgent`, `预警`, `量价走势`) and the single-tab `ChartContentBar` in `Dashboard` were removed to eliminate dead chrome and recover vertical canvas height, and the visible brand name was unified to **PriceLens** (`BRAND_NAME = 'PriceLens'`).
+The alert palette and the alert center were retired on 2026-12-01 (C1-4) together with PriceAgent and the volume-price page; their entries in the header and chart tabs remain as greyed-out 「2.0 功能」 placeholders (`components/ComingSoonEntry.tsx`: `hairline-strong` text, `aria-disabled`, a neutral `canvas-soft-2` pill with `mute` text, Tooltip 「将在 2.0 版本开放」), and the visible brand name stays **PriceAgent** (`BRAND_NAME = 'PriceAgent'`).
 
 Use no gradient, glow, or AI-specific accent color in the formal product shell. Historical roadshow pages and exploratory proposals are separate surfaces and do not define these tokens.
 
@@ -236,7 +236,7 @@ The range ruler is the shared reading for a dragged period on the price trend an
 
 ### AgentShell and alerts
 
-Retired on 2026-12-01 (C1-4): the Agent panel, header quick search (⌘K), alert center, detail insight strip, and volume-price page were removed from the code. On 2026-12-03 their disabled 「2.0 功能」 placeholders were also removed from the header and chart card so the shell stays compact and free of dead controls. When they return in 2.0, reuse the page tokens and card language; do not reintroduce a separate chat visual system.
+Retired on 2026-12-01 (C1-4): the Agent panel, header quick search (⌘K), alert center, detail insight strip, and volume-price page were removed from the code. Their entry points stay in place as disabled 「2.0 功能」 placeholders (`问 PriceAgent`, `预警` in the header; `量价走势` in `ChartContentBar`). When they return in 2.0, reuse the page tokens and card language; do not reintroduce a separate chat visual system.
 
 ### Product picker (2026-12-01)
 

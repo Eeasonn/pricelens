@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useFilters } from '../state/FiltersContext';
+import ChartContentBar from '../components/ChartContentBar';
 import PriceTrend from '../chart/PriceTrend';
 import ColumnsView from '../chart/PriceTrend/ColumnsView';
 import { columnsOf } from '../chart/PriceTrend/columnsModel';
@@ -50,6 +51,7 @@ export default function Dashboard() {
             overflow: 'hidden',
           }}
         >
+          <ChartContentBar />
           {/* 图表全家桶（§6：标题+价格类型/汇总 + 图主体 + 刷选 + 下钻）；
               内层 minWidth 保住图表可读下限，窄视口卡内横向拖动
               （lpl-card-scroll = 189 轮：恒显横向滚动条，窄屏不误以为内容被裁） */}

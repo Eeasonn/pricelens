@@ -144,16 +144,18 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('新名称与国家位置', () => {
-  itApp('页头与标题是 PriceLens（带 P 标），52px 紧凑顶栏，无 2.0 置灰占位与单国家分析徽标', () => {
+  itApp('页头与标题是 PriceAgent（带 P 标），52px 紧凑顶栏，2.0 置灰占位在位、无单国家分析徽标', () => {
     render(<App />);
     const header = document.querySelector('header.lpl-page-header') as HTMLElement;
     expect(header.querySelector('svg')).not.toBeNull(); // 墨色圆角方块 + 白 P
     expect(header.style.minHeight).toBe('52px');
-    expect(header.textContent).toContain('PriceLens');
-    expect(header.querySelector('[data-coming-soon]')).toBeNull();
-    expect(document.title.startsWith('PriceLens')).toBe(true);
+    expect(header.textContent).toContain('PriceAgent');
+    // 「问 PriceAgent」与「预警」入口保留但置灰为 2.0 功能（2026-12-01 C1-4）
+    expect(header.querySelector('[data-coming-soon="问 PriceAgent"]')?.getAttribute('aria-disabled')).toBe('true');
+    expect(header.querySelector('[data-coming-soon="预警"]')?.getAttribute('aria-disabled')).toBe('true');
+    expect(document.title.startsWith('PriceAgent')).toBe(true);
     expect(document.body.textContent).not.toContain('单国家分析');
-    expect(document.body.textContent).not.toContain('PriceAgent');
+    expect(document.body.textContent).not.toContain('PriceLens');
   });
 
   itApp('国家选择器在筛选条首槽，产业不再作为独立筛选控件；入口 chip 显示产业 + 选择摘要', () => {
