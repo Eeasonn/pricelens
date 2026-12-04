@@ -32,11 +32,35 @@ export function moneyPlain(v: number | null | undefined, currency: 'local' | 'us
 export function curCodeOf(currency: 'local' | 'usd'): string {
   return currency === 'usd' ? 'USD' : getLocalCurrency();
 }
+/** 桶的完整读数（2026-11-17 Eason 起住在 Chart.tsx，2026-12-04 上提共享：明细导出的周列表头同用）：
+ *  周 = YYYYWww（withYear=false 只写 Wxx——区间胶囊两端同年时用）；月 = YYYY-MM；季原样 */
+export function rangeBucketLabel(g: Granularity, id: string, withYear = true): string {
+  if (g === 'week') {
+    if (!/^\d{6}$/.test(id)) return id;
+    return withYear ? `${id.slice(0, 4)}W${id.slice(4)}` : `W${id.slice(4)}`;
+  }
+  if (g === 'month') return /^\d{6}$/.test(id) ? `${id.slice(0, 4)}-${id.slice(4)}` : id;
+  return id;
+}
+/** 深折扣阈值（整数百分比读数 ≥ 15% 需要留意） */
+export const DEEP_DISCOUNT_PCT = 15;
+/** 折扣徽章的读数与预警色（时点卡 DiscountBadge / 悬停卡 MiniDiscountBadge / 明细表折扣率共用）。
+ *  2026-12-04 审计 B-14 / B-25：预警按**取整后的读数**判，三处同一口径——此前文案是整数百分比、
+ *  阈值却按原值判：14.9% 与 15.0% 都显示「−15%」却一蓝一琥珀，溢价 0.5% 显示「+1%」却是蓝的；
+ *  明细表又只认深折扣、不认溢价。 */
+export function discountBadgeOf(discount: number): { pct: number; label: string; warn: boolean; premium: boolean } {
+  const pct = Math.round(Math.abs(discount) * 100);
+  const premium = discount > 0 && pct > 0;
+  const label = pct === 0 ? '0%' : `${discount < 0 ? '−' : '+'}${pct}%`;
+  return { pct, label, premium, warn: premium || (discount < 0 && pct >= DEEP_DISCOUNT_PCT) };
+}
 /** 带符号百分比读数（涨 + / 跌 − / 持平 ±，一位小数）。原住 Chart.tsx；
  *  2026-12-04 列顶带行数精算（chartModel.tipBandPlanOf）要按同一格式量环比列宽，上提共享。 */
 export function fmtSignedPct(v: number): string {
+  // 固定一位小数（2026-12-04 审计 B-30）：此前 1% 写「+1%」、1.5% 写「+1.5%」并列时数字列参差；
+  // 与名称药丸 / 量尺读数同一写法（+1.0% / −23.4% / ±0.0%）
   const n = Math.round(Math.abs(v) * 1000) / 10;
-  return `${v > 0 ? '+' : v < 0 ? '−' : '±'}${n}%`;
+  return `${v > 0 ? '+' : v < 0 ? '−' : '±'}${n.toFixed(1)}%`;
 }
 
 // ---------------- 布局常量（Chart 的 grid 与 DOM 覆盖层共用） ----------------
@@ -1281,6 +1305,10 @@ export interface AvoidItem {
   /** 线型样例（2026-11-27 分列视图）：名称药丸前的线段样条按此虚线节律画——同品牌
    *  多条线同色，靠线型辨认；仅系列带 lineDash 时携带（金测序列化不受影响） */
   lineDash?: number[];
+  /** 必放项的落位次序（2026-12-04 审计 A-14）：大的先按期望位落定，其余绕着它推挤；缺省 0 */
+  pinPriority?: number;
+  /** 传了 bottom 且这一项被底界吸收（放不下）时不输出——按「冲突即隐藏」处理；缺省照常输出 */
+  dropSaturated?: boolean;
 }
 
 export interface AvoidResult {
@@ -1324,17 +1352,22 @@ export interface AvoidResult {
  * 最终落位都钳在绘图区内。此前无底界，多系列两行药丸总高超界时会一路下推溢出
  * 绘图区、落进量带与量带归属药丸叠置（真机复现）。
  */
+/** 避让器强制的盒间纵向间隙（px）。名称带「整带降级」判定必须用同一个数（2026-12-04 审计 A-04）：
+ *  此前判定按 1px 算「装得下」，避让器却按 4px 推开——临界高度下药丸被推到底界后相互叠住 */
+export const AVOID_GAP = 4;
+
 export function resolveCollisions(items: AvoidItem[], plotTop: number, bottom?: number): AvoidResult {
   const dy: Record<string, Record<number, number>> = {};
   const names: AvoidResult['names'] = [];
-  const GAP = 4;
+  const GAP = AVOID_GAP;
   const placed: { left: number; right: number; top: number; h: number; saturated?: boolean }[] = [];
   const collides = (l: number, r: number, t: number, h: number): boolean =>
     placed.some((q) => l < q.right && q.left < r && t < q.top + q.h + GAP && t + h + GAP > q.top);
   // 第一遍：必放项
   const pinned = items
     .filter((it) => it.pinned)
-    .sort((a, b) => b.top - a.top || a.left - b.left); // 自下而上；同高左先（确定序）
+    // 落位次序大的先（A-14，缺省 0 = 不参与）；其后自下而上；同高左先（确定序）
+    .sort((a, b) => (b.pinPriority ?? 0) - (a.pinPriority ?? 0) || b.top - a.top || a.left - b.left);
   for (const it of pinned) {
     let top = it.top;
     for (const q of placed) {
@@ -1349,8 +1382,8 @@ export function resolveCollisions(items: AvoidItem[], plotTop: number, bottom?: 
     // 底界钳制（2026-11-18）：仅 zone 药丸与价格标签——下推不得越过绘图区底
     // （bottom − 盒高），极端放不下时停在底界（zone 由调用方先做「降级单行」保证
     // 装得下，此处只是兜底防线）。锚定模式名称塔保持旧语义（互不相交优先，
-    // 金测「盒互不相交」钉此契约）
-    const clampBottom = bottom != null && (it.kind === 'price' || it.zone === true);
+    // 金测「盒互不相交」钉此契约）；显式声明 dropSaturated 的项同样受底界约束（A-14）
+    const clampBottom = bottom != null && (it.kind === 'price' || it.zone === true || it.dropSaturated === true);
     let saturated = false;
     // 向下找位的步数上限随已放置盒数走（2026-11-27）：原固定 64 步在几十条系列 +
     // 价格标签同带时不够走完堆叠，药丸会叠在一起；步数 ≥ 已放置盒数即保证能找到空位
@@ -1370,6 +1403,7 @@ export function resolveCollisions(items: AvoidItem[], plotTop: number, bottom?: 
       if (capped < top) saturated = true;
       top = capped;
     }
+    if (saturated && it.dropSaturated) continue; // 放不下的标注不画，也不占位（位子留给后面放得下的）
     placed.push({ left: it.left, right: it.right, top, h: it.h, ...(saturated ? { saturated: true } : {}) });
     if (it.kind === 'price') {
       (dy[it.seriesKey] ??= {})[it.pointIdx] = top - it.top;

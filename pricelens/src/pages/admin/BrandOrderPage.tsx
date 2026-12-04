@@ -6,38 +6,43 @@
 // 风格同 2026-12-02 管理台整改：AdminProvider（filterBarTheme）、size="small"、国家显示中文名
 // （表里存国家编码）、行ID 不作为列内容。决策见 .impeccable/surfaces/admin-brand-order.md。
 // ============================================================
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, App, Button, Input, Select, Space, Table, Tooltip } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, CloseOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { dimProduct } from '../../data';
-import { fetchAllRows, type TableRow } from '../../data/adminApi';
+import { apiErrorText, fetchAllRows, refreshNote, type TableRow } from '../../data/adminApi';
 import { color, radius, space } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import { AdminCard, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf, countryOptions, dirtyRowClass, errorRowClass, formatInt } from './adminUi';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
 import TableQuickIO from './TableQuickIO';
+// 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33）
+import { ADMIN_INDUSTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
 
 /** 表里的分隔符；读时容忍导入文件里的英文逗号 / 分号 / 竖线（与服务器 split_brands 同一口径） */
 const SEP = '、';
 const parse = (v: unknown): string[] => String(v ?? '').split(/[、,，;；/|]+/).map((x) => x.trim()).filter(Boolean);
 
-const INDUSTRY_OPTIONS = ['手机', '平板', '穿戴', '音频', 'IoT', 'PC'].map((x) => ({ value: x, label: x }));
+const INDUSTRY_OPTIONS = ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }));
 
 export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
   const { message } = App.useApp();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [countryFilter, setCountryFilter] = useState<string>('__all');
-  const [industryFilter, setIndustryFilter] = useState<string>('手机');
+  const [industryFilter, setIndustryFilter] = useState<string>(DEFAULT_ADMIN_INDUSTRY);
   const [searchQuery, setSearchQuery] = useState('');
   const draft = useDraftRows('对比品牌配置');
   const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), []);
+  const reqIdRef = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++reqIdRef.current;
     setLoading(true);
     setLoadError(null);
     try {
       const r = await fetchAllRows('对比品牌配置');
+      if (seq !== reqIdRef.current) return;
       draft.setBase(
         [...r.rows].sort((a, b) => {
           const ca = a['国家编码'] ? co.get(a['国家编码']) ?? 1e9 : -1;
@@ -46,9 +51,10 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
         }),
       );
     } catch (e) {
-      setLoadError(e instanceof Error ? e.message : String(e));
+      if (seq !== reqIdRef.current) return;
+      setLoadError(apiErrorText(e));
     } finally {
-      setLoading(false);
+      if (seq === reqIdRef.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -63,12 +69,25 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
   const onSave = async (): Promise<void> => {
     const r = await draft.save(`管理台-对比品牌配置（${draft.count} 处）`);
     if (r.ok) {
-      message.success(`已保存，备份编号 ${r.backupId ?? '—'}；产品树、选品器与总览的品牌顺序已刷新`);
+      const refreshed = r.refreshed;
+      const tail = refreshed ? (refreshed.ok ? '；产品树、选品器与总览的品牌顺序已刷新' : refreshNote(refreshed)) : '';
+      const text = `已保存，备份编号 ${r.backupId ?? '—'}${tail}`;
+      if (refreshed && !refreshed.ok) message.warning(text);
+      else message.success(text);
       await load();
     }
   };
+  const onImported = async (): Promise<void> => {
+    if (draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;
+    await load();
+  };
   const addRow = (): void => {
-    draft.add({ 国家编码: '', 产业: '', 品牌顺序: '', 备注: '' });
+    // 新增行默认继承当前国家/产业筛选，避免在默认筛选（如「手机」）下新行被立刻滤掉（C-60）
+    const nextCountry = countryFilter !== '__all' && countryFilter !== '__wildcard' ? countryFilter : '';
+    // 产业筛选只有「具体产业 / 默认通配」两种值（下拉里没有「全部产业」，C-58 待 Eason 定）
+    const nextIndustry = industryFilter !== '__wildcard' ? industryFilter : '';
+    draft.add({ 国家编码: nextCountry, 产业: nextIndustry, 品牌顺序: '', 备注: '' });
+    if (searchQuery.trim()) setSearchQuery('');
   };
 
   const setOrder = (r: TableRow, list: string[]): void => draft.edit(rowKeyOf(r), { 品牌顺序: list.join(SEP) });
@@ -143,7 +162,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
       if (countryFilter === '__wildcard' && (r['国家编码'] ?? '') !== '') return false;
       if (countryFilter !== '__all' && countryFilter !== '__wildcard' && (r['国家编码'] ?? '') !== countryFilter) return false;
       if (industryFilter === '__wildcard' && (r['产业'] ?? '') !== '') return false;
-      if (industryFilter !== '__all' && industryFilter !== '__wildcard' && (r['产业'] ?? '') !== industryFilter) return false;
+      if (industryFilter !== '__wildcard' && (r['产业'] ?? '') !== industryFilter) return false;
       if (!q) return true;
       const ccName = r['国家编码'] ? countryNameOf(r['国家编码']) : '全部国家';
       const brandsText = parse(r['品牌顺序']).map((b) => `${b} ${brandLabelOf(b)}`).join(' ');
@@ -168,7 +187,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
                 新增规则
               </Button>
             )}
-            <TableQuickIO table="对比品牌配置" canEdit={canEdit} onImported={load} />
+            <TableQuickIO table="对比品牌配置" canEdit={canEdit} unsavedCount={draft.count} onImported={onImported} />
           </Space>
         }
       >

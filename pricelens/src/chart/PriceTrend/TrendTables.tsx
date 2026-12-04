@@ -26,7 +26,8 @@ import type { CurrencyMode, Granularity, Series, SeriesPoint } from '../../dataM
 import { color, fontSize, motion, radius, selectSoft } from '../../theme/tokens';
 import { EMPTY_MAIN_LABEL } from '../../state/mainSelection';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
-import { curCodeOf, diffPct, moneyPlain } from './helpers';
+import { curCodeOf, diffPct, discountBadgeOf, moneyPlain, rangeBucketLabel } from './helpers';
+import { safeHttpUrl } from '../../dataModel/safeUrl';
 import { dedupeSpecText } from './chartModel';
 import { downloadXlsx, type XlsxCell } from '../../dataModel/xlsx';
 import { trackAnalyticsEvent } from '../../data/adminApi';
@@ -110,6 +111,14 @@ function configCellText(romram: string | undefined, skuIds: readonly string[] | 
   return [configTextOf(romram), versionTextOf({ skuIds: [...(skuIds ?? [])] })].filter(Boolean).join(' · ');
 }
 
+/** 产品显示名（2026-12-04 审计 B-17：界面与导出同用一个函数——此前导出写的是系列原始标签
+ *  「品牌代码 + 型号 + 配置」，与界面「传播名 / 品牌 + 型号」不同，配置还和「配置」列重复出现）：
+ *  传播名（维护了 = 原文，品牌已在传播名里）；没维护回落「品牌 + 型号」（C5 同口径）；
+ *  型号不在产品树 → 系列标签 */
+function productNameOf(s: Series, sp: Spec | undefined): string {
+  return sp ? (sp.displayName !== sp.model_name ? sp.displayName : fullModelName(s.brand, sp.model_name)) : dedupeSpecText(s.label);
+}
+
 /** 一个分块的派生数据：基准（主分析产品）、价差行、名称拆解 */
 interface Block {
   g: TableGroup;
@@ -123,7 +132,7 @@ interface Block {
 function blockTitle(b: Block): string {
   if (b.base) {
     const sp = b.specByKey.get(b.base.key);
-    return sp ? [sp.displayName, configCellText(sp.romram, b.base.skuIds)].filter(Boolean).join(' ') : dedupeSpecText(b.base.label);
+    return sp ? [productNameOf(b.base, sp), configCellText(sp.romram, b.base.skuIds)].filter(Boolean).join(' ') : dedupeSpecText(b.base.label);
   }
   return b.g.mainKey == null ? '对比产品' : '主分析产品无数据';
 }
@@ -180,7 +189,17 @@ export default function TrendTables(props: {
   const viewBlocks = useMemo(() => blocks.filter((b) => b.g.series.length > 0), [blocks]);
   // 页签当前组：activeGid 失配（换品/删组）时回落第一组
   const active = viewBlocks.find((b) => b.g.id === activeGid) ?? viewBlocks[0] ?? null;
-  const dates = useMemo(() => buckets.map((b) => bucketDateText(granularity, b.xLabel)), [buckets, granularity]);
+  // 时间列头（2026-12-04 审计 B-15）：周粒度写「2026W45 · 11-04」（与悬停卡头同一写法）——此前只有
+  // 「11-04」，跨年数据、或两份导出之间分不清是哪一年第几周；月粒度已是 YYYY-MM
+  const dates = useMemo(
+    () => buckets.map((b) => (granularity === 'week' ? `${rangeBucketLabel('week', b.id)} · ${bucketDateText('week', b.xLabel)}` : bucketDateText(granularity, b.xLabel))),
+    [buckets, granularity],
+  );
+  /** 文件名里的时间戳：周 = 2026W45，月 / 季同列头 */
+  const fileStamps = useMemo(
+    () => buckets.map((b) => (granularity === 'week' ? rangeBucketLabel('week', b.id) : bucketDateText(granularity, b.xLabel))),
+    [buckets, granularity],
+  );
   // 时间列正序（第一百九十三轮，Eason）：早→晚从左到右，与图上时间轴同向；
   // ci.i = 升序内容下标（points 对位）
   const cols = useMemo(() => buckets.map((b, i) => ({ bk: b, i })), [buckets]);
@@ -211,7 +230,7 @@ export default function TrendTables(props: {
           // 与图上价差文案同一口径：一位小数（0.05% 以内按 0）
           return pa != null && pb != null && pb > 0 ? pctCell(Math.round(((pa - pb) / pb) * 1000) / 1000) : '—';
         });
-        rows.push([...groupCell(b), groupTitle(b), dedupeSpecText(s.label), configCellText(b.specByKey.get(s.key)?.romram, s.skuIds), ...cells]);
+        rows.push([...groupCell(b), groupTitle(b), productNameOf(s, b.specByKey.get(s.key)), configCellText(b.specByKey.get(s.key)?.romram, s.skuIds), ...cells]);
       }
     }
     return rows;
@@ -234,7 +253,7 @@ export default function TrendTables(props: {
             const pt = s.points[i];
             return pt ? get(pt) : '—';
           });
-          rows.push([...groupCell(b), dedupeSpecText(s.label), configCellText(b.specByKey.get(s.key)?.romram, s.skuIds), ty, ...cells]);
+          rows.push([...groupCell(b), productNameOf(s, b.specByKey.get(s.key)), configCellText(b.specByKey.get(s.key)?.romram, s.skuIds), ty, ...cells]);
         }
       }
     }
@@ -242,10 +261,14 @@ export default function TrendTables(props: {
   };
   const onExport = (): void => {
     const gran = granularity === 'week' ? '周' : granularity === 'month' ? '月' : '季';
-    const name = `价差与明细-${getCurrentCountry()}-${gran}-${dates[0]}_${dates[dates.length - 1]}.xlsx`;
+    // 2026-12-04 审计 B-25：文件名随卡片标题（分列视图导出的是「分列价格明细」）；
+    // 所有页签都选了「无基准（只看价格）」时不输出只有表头的空「价差」sheet
+    const name = `${title}-${getCurrentCountry()}-${gran}-${fileStamps[0]}_${fileStamps[fileStamps.length - 1]}.xlsx`;
+    const diffRows = diffTable();
+    const hasDiff = diffRows.length > 1;
     downloadXlsx(
       [
-        { name: '价差', rows: diffTable(), widths: [...(multi ? [14] : []), 34, 34, 14, ...dates.map(() => 12)] },
+        ...(hasDiff ? [{ name: '价差', rows: diffRows, widths: [...(multi ? [14] : []), 34, 34, 14, ...dates.map(() => 12)] }] : []),
         { name: '明细', rows: detailTable(), widths: [...(multi ? [14] : []), 34, 14, 18, ...dates.map(() => 16)] },
       ],
       name,
@@ -311,13 +334,12 @@ export default function TrendTables(props: {
     const bg = main ? MAIN_TINT : color.canvas;
     const sp = specByKey.get(s.key);
     // 展示名 = 传播名（维护了 = 原文，品牌已在传播名里）；没维护回落「品牌 + 型号」（C5 同口径）
-    const name = sp
-      ? (sp.displayName !== sp.model_name ? sp.displayName : fullModelName(s.brand, sp.model_name))
-      : dedupeSpecText(s.label);
+    const name = productNameOf(s, sp);
     // 产品链接（第一百九十三轮立：名称后外链小图标；2026-11-01 晚 Eason 反馈升级：
     // 整个产品名可点（价差区与核心明细两区同为此入口，不再只有小图标），图标
     // 收进链接内作视觉提示；无取数时点不出链接
-    const prodUrl = s.points[latestIdxOf(s, s.points.length)]?.url ?? '';
+    // 2026-12-04 审计 B-16：只放行 http(s)——导入表里的非 URL 文字不再变成站内相对路径
+    const prodUrl = safeHttpUrl(s.points[latestIdxOf(s, s.points.length)]?.url);
     return [
       <div key={`${keyPrefix}-prod`} role="rowheader" aria-rowspan={span} style={{ ...cell(0), ...frozen(0, bg), gridRow: `span ${span}`, gap: 6 }}>
         <BrandDot brand={s.brand} />
@@ -406,9 +428,7 @@ export default function TrendTables(props: {
       { value: '__none__', label: '无（只看价格）' },
       ...b.g.series.map((s) => {
         const sp = b.specByKey.get(s.key);
-        const name = sp
-          ? (sp.displayName !== sp.model_name ? sp.displayName : fullModelName(s.brand, sp.model_name))
-          : dedupeSpecText(s.label);
+        const name = productNameOf(s, sp);
         return { value: s.key, label: [name, configCellText(sp?.romram, s.skuIds)].filter(Boolean).join(' ') };
       }),
     ];
@@ -633,7 +653,8 @@ export default function TrendTables(props: {
               return (
                 <div key={`${p}-disc-${bk.id}`} role="cell" style={{ ...cell(3 + ri), gridColumn: String(4 + ri), justifyContent: 'flex-end', background: bg }}>
                   {disc != null ? (
-                    <span className="tnum" style={{ fontSize: 12, color: disc <= -0.15 ? '#b45309' : color.body, whiteSpace: 'nowrap' }}>
+                    // 「需要留意」= 深折扣 ≥ 15% 或高于 RRP——与徽章 / 悬停卡同一口径（2026-12-04 审计 B-25）
+                    <span className="tnum" style={{ fontSize: 12, color: discountBadgeOf(disc).warn ? color.attentionInk : color.body, whiteSpace: 'nowrap' }}>
                       {fmtPct(disc)}
                     </span>
                   ) : (
@@ -710,7 +731,7 @@ export default function TrendTables(props: {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
         <h2 style={{ margin: 0, fontSize: fontSize.displaySm, fontWeight: 600, color: color.ink }}>{title}</h2>
         <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-          <Tooltip title="导出 Excel：两个 sheet（价差、明细），含全部产品组与当前时间范围">
+          <Tooltip title="导出 Excel（价差、明细两个 sheet），含全部产品组与当前时间范围">
             <Button size="small" icon={<DownloadOutlined />} onClick={onExport} data-testid="export-detail-xlsx">
               {exported ? '已导出' : '导出 Excel'}
             </Button>
@@ -729,7 +750,7 @@ export default function TrendTables(props: {
       {/* 组别页签（本轮，Eason）：一次看一组，替代原纵向堆叠；风格 = 图表卡页签
           （文字 + 当前组墨色下划线）。单组不渲染页签 */}
       {viewBlocks.length >= 2 && active != null && (
-        <div role="tablist" aria-label="产品组" style={{ display: 'flex', alignItems: 'flex-end', gap: 18, marginBottom: 12, borderBottom: `1px solid ${color.hairline}` }}>
+        <div role="tablist" aria-label={props.title ?? '产品组'} style={{ display: 'flex', alignItems: 'flex-end', gap: 18, marginBottom: 12, borderBottom: `1px solid ${color.hairline}` }}>
           {viewBlocks.map((b) => {
             const on = b.g.id === active.g.id;
             return (

@@ -80,6 +80,8 @@ export function effectiveColumnsLayout(c: Pick<ColumnsView, 'layout'>): ColumnsL
 
 /** 摆位图轴域外扩比例（两端各 8%） */
 export const PLACEMENT_DOMAIN_PAD = 0.08;
+/** 近同值最小轴宽 = max(1, 2% 量级)（主图 computeYAxis 的 minSpan 同口径） */
+export const PLACEMENT_MIN_SPAN_RATIO = 0.02;
 /** 摆位图绘图区最小高度（px）与单框估高（两行 + 内边距；折行时由渲染层实测覆盖） */
 export const PLACEMENT_MIN_PLOT_H = 320;
 export const PLACEMENT_BOX_EST_H = 44;
@@ -168,13 +170,22 @@ export interface PlacementPanelInput {
   series: readonly Series[];
 }
 
-/** 共享轴域：min/max 外扩 8%；单值 / 同值按值的 8% 外扩（值为 0 时 ±1） */
+/** 共享轴域：min/max 外扩 8%；近同值（价差小于「1 与 2% 量级取大」，含单值 / 同值）按值的 8%
+ *  以中点对称外扩（值为 0 时 ±1）。近同值分支（2026-12-04 审计 B-04）：此前只有 span = 0 才走这条路，
+ *  价差 1～几个单位时轴域只有 1 点几宽，刻度步长取到 0.25 / 0.5，文案取整后连续几个刻度显示同一个数
+ *  （499 / 499 / 500 / 500），≥1000 时出现「1.2993K」 */
 export function placementDomainOf(prices: readonly number[]): { min: number; max: number } | null {
   if (!prices.length) return null;
   const lo = Math.min(...prices);
   const hi = Math.max(...prices);
   const span = hi - lo;
-  const pad = span > 0 ? span * PLACEMENT_DOMAIN_PAD : Math.max(1, Math.abs(hi) * PLACEMENT_DOMAIN_PAD);
+  const minSpan = Math.max(1, Math.abs(hi) * PLACEMENT_MIN_SPAN_RATIO);
+  if (span < minSpan) {
+    const mid = (lo + hi) / 2;
+    const pad = Math.max(1, Math.abs(mid) * PLACEMENT_DOMAIN_PAD);
+    return { min: mid - pad, max: mid + pad };
+  }
+  const pad = span * PLACEMENT_DOMAIN_PAD;
   return { min: lo - pad, max: hi + pad };
 }
 
@@ -187,7 +198,8 @@ export function placementYOf(domain: { min: number; max: number }, plotHeight: n
 /** 摆位图共享轴 → SplitAxisColumn 可读的单段 YScale（无断轴；步长 = nice(跨度/5)） */
 export function placementScaleOf(domain: { min: number; max: number } | null, plotHeight: number, perUsd = 1): YScale {
   const d = domain ?? { min: 0, max: 100 };
-  const interval = niceStep((d.max - d.min) / 5);
+  // 步长不小于 1：价格读数取整到个位（<1000），步长小于 1 的刻度文案会重复（2026-12-04 审计 B-04）
+  const interval = Math.max(1, niceStep((d.max - d.min) / 5));
   return {
     min: d.min,
     max: d.max,
@@ -325,6 +337,21 @@ export function placementModelOf(
  * 整体回压（自上而下把顶框压回、逐框下推保距）。空间不足以容纳全部框时以不越顶为先、
  * 底部可能越出（调用方按估高留足绘图区）。boxHeight 可为单值或逐项数组。
  */
+/** 「‹ ›」换位（2026-12-04 审计 B-01）：在**当前显示顺序**里与同方向相邻的可见项交换——被隐藏的
+ *  项原地不动（越过它们找邻居）。返回新顺序；已到头 / 找不到可见邻居 = null（调用方不写状态）。
+ *  此前分列按「基础序 + 一次交换」整体覆盖顺序表：同一列连点两次第二次没变化、排好的顺序被重置；
+ *  邻居是隐藏列时按钮可点、点了没动。 */
+export function swapWithVisible<T>(ordered: readonly T[], isHidden: (item: T) => boolean, item: T, dir: -1 | 1): T[] | null {
+  const i = ordered.indexOf(item);
+  if (i < 0) return null;
+  let j = i + dir;
+  while (j >= 0 && j < ordered.length && isHidden(ordered[j])) j += dir;
+  if (j < 0 || j >= ordered.length) return null;
+  const next = ordered.slice();
+  [next[i], next[j]] = [next[j], next[i]];
+  return next;
+}
+
 export function layoutPlacement(
   items: readonly { y: number }[],
   plotHeight: number,

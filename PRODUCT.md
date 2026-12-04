@@ -91,9 +91,9 @@ PriceLens 面向品牌方内部的价格操盘和经营分析，不是面向公�
 
 ### 数据范围
 
-- 国家维表 29 国，当前启用 25 国；产业覆盖手机、平板、穿戴、音频、PC、IoT。
-- 当前批次覆盖 557 个型号、1,253 个 SKU，时间范围为 2026-W19 至 2026-W45，共 27 周。
-- 事实表包含 95,946 行周度平台价；默认产品、国家、平台和时间范围以应用当前状态为准。
+- 国家维表 29 国，当前启用 25 国（后接入的 7 国历史很短：智利、阿根廷、哥伦比亚、巴西、秘鲁、南非、日本，只有 5～12 周）；产业覆盖手机、平板、穿戴、音频、PC、IoT。
+- 当前批次覆盖 689 个型号、1,124 个 SKU，时间范围为 2026-W19 至 2026-W48，共 30 周登记、29 周有数据（2026-W43 整周缺）。
+- 事实表包含 97,735 行周度平台价；默认产品、国家、平台和时间范围以应用当前状态为准。
 
 ### 产品显示名 = 传播名 ‖ 型号（2026-12-02，Eason）
 
@@ -104,7 +104,7 @@ PriceLens 面向品牌方内部的价格操盘和经营分析，不是面向公�
 ## Evidence on Hand
 
 - The repository contains the current React and TypeScript implementation, shared runtime tokens, chart models, tests, and the generated web build (`pricelens/dist`) deployed to GitHub Pages.
-- The current data batch contains 29 countries in the dimension table, 25 enabled countries, 1,253 SKUs, and 95,946 weekly platform-price facts spanning 2026-W19 to 2026-W45.
+- The current data batch contains 29 countries in the dimension table, 25 enabled countries, 689 models, 1,124 SKUs, and 97,735 weekly platform-price facts spanning 2026-W19 to 2026-W48 (30 weeks registered, 29 weeks with data; 2026-W43 has no data).
 - Existing product, UX, roadshow, and research documents are available as historical decision records. Roadshow and recording assets are evidence of exploration, not formal product entry points or visual authority.
 - Evidence quality is incomplete by design: the Agent's demonstration forecast is simulated and must carry an explicit status label. There are no approved customer testimonials or public consumer research materials in the current product evidence set.
 

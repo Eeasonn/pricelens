@@ -194,7 +194,7 @@ function PriceTypePill(props: { on: boolean; thick?: boolean; label: string; tit
     >
       <span
         aria-hidden
-        style={{ width: 14, height: 0, borderTop: props.thick ? '3px solid #171717' : '1.5px solid #6b6b6b', borderRadius: 2 }}
+        style={{ width: 14, height: 0, borderTop: props.thick ? `3px solid ${color.ink}` : `1.5px solid ${color.mute}`, borderRadius: 2 }}
       />
       <span style={{ color: color.body }}>{props.label}</span>
     </button>
@@ -281,7 +281,7 @@ const RoundIconButton = forwardRef<HTMLButtonElement, {
             width: 6,
             height: 6,
             borderRadius: radius.pill,
-            background: '#0070f3',
+            background: color.link,
             boxShadow: `0 0 0 1.5px ${color.canvas}`,
           }}
         />

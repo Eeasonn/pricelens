@@ -18,6 +18,7 @@ export const color = {
   warning: '#f5a623', // offer 图标/浮窗强调（琥珀）
   warningInk: '#805b00', // warningSoft 上的文字/徽标文字
   warningSoft: '#ffefcf', // offer 浮窗内衬
+  attentionInk: '#b45309', // 白底上「需要留意」的读数文字：环比下跌 / 深折扣 / 溢价（原散落在图表组件里的字面量，2026-12-04 收进令牌）
   onPrimary: '#ffffff', // ink 表面上的文字
   // 预警类型 / 状态色板（alert）随预警中心退役（2026-12-01 C1-4）删除
 } as const;

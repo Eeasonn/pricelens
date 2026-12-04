@@ -713,7 +713,8 @@ function loadBaseState(): FiltersState {
 /** 启动时才应用 URL；reset 直接从默认态重建，不经此处（避免 URL 覆写锁死重置结果）。 */
 function applyUrlOverrides(base: FiltersState): FiltersState {
   // 追补⑩（建议③）：URL 覆写最后应用——分享链接 > 持久化 > 默认视图
-  const url = readUrlOverrides();
+  // 链接没带 g= 时时间键按启动后的粒度读（2026-12-04 审计修复 E-25）
+  const url = readUrlOverrides({ granularity: base.granularity });
   let restored = base;
   // 先把数据层缺省国家切到链接指定国家（后续矩阵查询按它取分国对标）
   syncScopeRegistries(url.filters.countryCode ?? base.countryCode);
@@ -852,14 +853,18 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
     state.columns,
   ]);
 
-  // §13：对标配置保存（CONFIG_CHANGED_EVENT，入口 = 总览「＋添加竞品」浮窗 / 配置页）。
+  // §13：对标配置保存（CONFIG_CHANGED_EVENT；2026-12-01 起浏览器里不再有人工对标层，入口 = 数据管理台
+  // 「竞品对标」保存后重取数据包）。
   // 开启「自动匹配竞品」的组随新矩阵重算（开关的「开」= 矩阵驱动）；其余组不动，
   // 经「自动匹配竞品 / 全部自动匹配」按需取回。同时重建 state 让图表侧重读配置，
-  // 并失效产品树现价索引（默认店铺口径变化后行尾现价须重建，与图上折线同步）。
+  // 并失效产品树现价索引（取价口径变化后行尾现价须重建，与图上折线同步）。
   useEffect(() => {
     const handler = () => {
       invalidateLatestPriceCache();
-      setState((s) => ({ ...s, mains: s.mains.map((c) => (c.auto ? withAutoOn(c) : c)) }));
+      // 换包后与启动 / 切口径走同一套合法化（2026-12-04 审计 E-26）：此前只重算自动匹配的对比区，
+      // 被删掉的型号仍留在卡里（图上那条线静默消失）、平台口径不按新渠道表归一、失效的基准不收口。
+      // force=false：用户显式选的主品尽量保留，只有型号在新包里缺席才回落默认卡。
+      setState((s) => applyScopeDefaults(s, false));
     };
     window.addEventListener(CONFIG_CHANGED_EVENT, handler);
     return () => window.removeEventListener(CONFIG_CHANGED_EVENT, handler);

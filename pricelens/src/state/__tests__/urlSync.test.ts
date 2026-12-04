@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { dimProduct } from '../../data';
-import { lowestPriceColorSku } from '../../dataModel/aggregate';
+import { dimProduct, dimTime } from '../../data';
+import { lowestPriceColorSku, lowestPriceColorSkuAnyChannel } from '../../dataModel/aggregate';
+import { representativeSkuOf } from '../mainSelection';
 import { normalizePlatformSelection, platformUrlParamsOf, productSelectionOfSeriesKey, readUrlOverrides } from '../urlSync';
 import { setCurrentCountry } from '../currentScope';
 import type { PlatformSelection } from '../filtersTypes';
@@ -196,9 +197,10 @@ describe('range / priceTypes / agg url params', () => {
     expect(out.filters.adaptive).toBe(false);
   });
 
-  it('季桶 id（YYYYQn）可读；范围倒挂 / 形状非法静默忽略（不写 adaptive）', () => {
+  it('季桶 id（YYYYQn）可读（数据之外的端点收进数据全集）；范围倒挂 / 形状非法静默忽略（不写 adaptive）', () => {
     const ok = withWindowSearch('?rs=2026Q1&re=2026Q3', () => readUrlOverrides());
-    expect(ok.filters.rangeStart).toBe('2026Q1');
+    // 2026-12-04 审计修复 E-25：数据全集从 2026 年第 2 季开始，第 1 季收不进来 → 起点收到 2026Q2
+    expect(ok.filters.rangeStart).toBe('2026Q2');
     expect(ok.filters.rangeEnd).toBe('2026Q3');
     const inverted = withWindowSearch('?rs=202640&re=202610', () => readUrlOverrides());
     expect(inverted.filters.rangeStart).toBeUndefined();
@@ -280,5 +282,98 @@ describe('retired pages url entry', () => {
     expect(withWindowSearch('?p=intelligence', () => readUrlOverrides()).page).toBeUndefined();
     expect(withWindowSearch('?p=forecast', () => readUrlOverrides()).page).toBeUndefined();
     expect(withWindowSearch('?p=marketboard', () => readUrlOverrides()).page).toBeUndefined();
+  });
+});
+
+// ---------------- 2026-12-04 审计修复 E-25：链接里的时间键与配置名校验 ----------------
+// 此前只查形状：13 月、第 0 周、与链接粒度不符的桶、数据之外的时间都能读进状态，
+// 图上找不到桶又回落全集——「状态里是固定范围、图上却是全集」。
+describe('E-25 时间键按取值 / 粒度 / 数据全集校验', () => {
+  // 链接没带 g= 时按启动后的粒度读（与 FiltersContext 的调用一致）
+  const rangeOf = (search: string, granularity: 'week' | 'month' | 'quarter' = 'week') => {
+    const out = withWindowSearch(search, () => readUrlOverrides({ granularity })).filters;
+    return out.rangeStart == null ? null : [out.rangeStart, out.rangeEnd];
+  };
+
+  it('不存在的桶（13 月、第 0 周）与粒度不符的桶不读入', () => {
+    expect(rangeOf('?c=RU&g=month&rs=202613&re=202614')).toBeNull();
+    expect(rangeOf('?c=RU&g=week&rs=202600&re=202648')).toBeNull();
+    // 链接说看月，桶却是周 id
+    expect(rangeOf('?c=RU&g=month&rs=202619&re=202636')).toBeNull();
+    // 链接说看周，桶却是季 id
+    expect(rangeOf('?c=RU&g=week&rs=2026Q2&re=2026Q4')).toBeNull();
+  });
+
+  it('落在数据之外的端点收进数据全集；整个范围都在数据之外 = 不带时间键', () => {
+    const first = dimTime[0].week_id;
+    expect(rangeOf(`?c=RU&rs=202601&re=${first}`)).toEqual([first, first]);
+    expect(rangeOf('?c=RU&rs=202601&re=202610')).toBeNull();
+    expect(rangeOf('?c=RU&rs=202649&re=202652')).toBeNull();
+    // 同一对 id 在月粒度下是合法的 1–10 月 → 收进数据全集的 5–10 月
+    expect(rangeOf('?c=RU&rs=202601&re=202610', 'month')).toEqual(['202605', '202610']);
+  });
+
+  it('全库缺采的周不是桶：端点收到最近的现存周；只选这一周 = 不带时间键', () => {
+    const weeks = dimTime.map((r) => r.week_id);
+    const gapIndex = weeks.findIndex((w, i) => i > 0 && Number(w) > Number(weeks[i - 1]) + 1);
+    if (gapIndex < 0) return;
+    const before = weeks[gapIndex - 1];
+    const after = weeks[gapIndex];
+    const missing = String(Number(before) + 1);
+    expect(rangeOf(`?c=RU&rs=${missing}&re=${missing}`)).toBeNull();
+    expect(rangeOf(`?c=RU&rs=${missing}&re=${after}`)).toEqual([after, after]);
+    expect(rangeOf(`?c=RU&rs=${before}&re=${after}`)).toEqual([before, after]);
+  });
+
+  it('非法时间键不写 adaptive：带 ad=1 仍按跟随态读入', () => {
+    const out = withWindowSearch('?c=RU&g=month&rs=202613&re=202614&ad=1', () => readUrlOverrides()).filters;
+    expect(out.rangeStart).toBeUndefined();
+    expect(out.adaptive).toBe(true);
+  });
+});
+
+// ---------------- 2026-12-04 审计修复 E-25：链接里的配置名 ----------------
+describe('E-25 链接里的配置名', () => {
+  it('配置名里的 + 没编码（被读成空格）：仍对上原配置，不落到同型号的另一个配置', () => {
+    // 找一个带 + 的配置，且链接写错时同型号在该国会落到配置名排在前面的另一个配置
+    let found: { modelId: string; romram: string; cc: string; other: string } | null = null;
+    outer: for (const p of dimProduct) {
+      if (!/\d+\+\d+/.test(p.romram)) continue;
+      const modelId = p.sku_id.split('__')[0];
+      for (const cc of p.countries) {
+        const good = productSelectionOfSeriesKey(`${modelId}__${p.romram}`, cc);
+        const other = productSelectionOfSeriesKey(`${modelId}__不存在的配置`, cc)?.romram;
+        if (good?.romram === p.romram && other != null && other !== p.romram) {
+          found = { modelId, romram: p.romram, cc, other };
+          break outer;
+        }
+      }
+    }
+    expect(found, '内置产品树里应存在这样的（型号， 配置， 国家）').toBeTruthy();
+    const key = `${found!.modelId}__${found!.romram}`;
+    const plusAsSpace = productSelectionOfSeriesKey(`${found!.modelId}__${found!.romram.replace(/\+/g, ' ')}`, found!.cc);
+    expect(plusAsSpace?.romram).toBe(found!.romram);
+    expect(plusAsSpace?.skuIds).toEqual(productSelectionOfSeriesKey(key, found!.cc)?.skuIds);
+  });
+
+  it('配置在目标国有行、只是默认平台池里没有价：保留链接点名的配置（不换成同型号另一个配置）', () => {
+    let found: { modelId: string; romram: string; cc: string; sku: string | null } | null = null;
+    outer: for (const p of dimProduct) {
+      const modelId = p.sku_id.split('__')[0];
+      for (const cc of p.countries) {
+        if (representativeSkuOf(modelId, p.romram, cc) != null) continue;
+        const sku = lowestPriceColorSkuAnyChannel(modelId, p.romram, cc);
+        if (sku) {
+          found = { modelId, romram: p.romram, cc, sku };
+          break outer;
+        }
+      }
+    }
+    expect(found, '内置数据里应存在「该国有行、默认平台池无价」的配置').toBeTruthy();
+    expect(productSelectionOfSeriesKey(`${found!.modelId}__${found!.romram}`, found!.cc)).toEqual({
+      modelId: found!.modelId,
+      romram: found!.romram,
+      skuIds: [found!.sku],
+    });
   });
 });

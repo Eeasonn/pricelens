@@ -94,4 +94,27 @@ describe('采信取价规则（minPriceOfRows 唯一入口）', () => {
     const bundleOnly = [frow('a', 100, { bundle: true, trusted: true }), frow('b', 90, { bundle: true })];
     expect(minPriceOfRows(bundleOnly, priceOf)?.row.id).toBe('a'); // 有采信行时套装兜底也只看采信行
   });
+
+  // 2026-12-04 审计 E-01：采信只在「当前口径的候选行」里判（渠道 / 卖家过滤写在 priceOf 里）
+  describe('采信判定在渠道 / 卖家过滤之后（E-01）', () => {
+    type R = { id: string; ch: string; price: number | null; bundle: boolean; trusted?: boolean };
+    const r = (id: string, ch: string, price: number, trusted = false): R => ({ id, ch, price, bundle: false, ...(trusted ? { trusted: true } : {}) });
+    /** 只看 DNS 平台的行 */
+    const dnsPriceOf = (x: R): number | null => (x.ch === 'DNS' ? x.price : null);
+
+    it('别的平台有采信行：当前平台仍取自己的最低价，不变成缺采', () => {
+      const rows = [r('a', 'DNS', 100), r('b', 'OZON', 80, true)];
+      expect(minPriceOfRows(rows, dnsPriceOf)?.row.id).toBe('a');
+    });
+
+    it('当前平台里有采信行：仍只在采信行里取最低', () => {
+      const rows = [r('a', 'DNS', 100), r('b', 'DNS', 80), r('c', 'DNS', 120, true), r('d', 'OZON', 50)];
+      expect(minPriceOfRows(rows, dnsPriceOf)?.row.id).toBe('c');
+    });
+
+    it('当前平台里没有采信行时，别的平台的采信行不影响：取当前平台最低价', () => {
+      const rows = [r('a', 'DNS', 100), r('b', 'DNS', 95), r('c', 'OZON', 50, true)];
+      expect(minPriceOfRows(rows, dnsPriceOf)?.row.id).toBe('b');
+    });
+  });
 });

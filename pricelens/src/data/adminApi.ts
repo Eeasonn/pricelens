@@ -9,7 +9,7 @@
 // 系统里只有通用规则：不按具体型号 / 品牌 / 国家分支。
 // ============================================================
 import { applyDataPack, dimChannel, dimProduct, dimRegion, factPriceWeekly } from './index';
-import { isServiceMode, setWatchedPackBaseline } from './serviceMode';
+import { fetchWithTimeout, isAbortError, isServiceMode, setWatchedPackBaseline } from './serviceMode';
 import { clearAuthSession } from '../auth/session';
 import { INDUSTRY_LABELS } from '../dataModel/scope';
 
@@ -125,6 +125,19 @@ export class AdminApiError extends Error {
   }
 }
 
+/** 接口错误 → 给人看的一句话（2026-12-04 审计 C-05）：写入被拒时服务端会在 results 里带逐行原因
+ *  （「行键与表内 P0001234 重复」「必填列「平台」为空」…），此前多数调用点只取 e.message，
+ *  用户只看到「有不通过的行，整批未库」，不知道错在哪一列。 */
+export function apiErrorText(e: unknown, maxRows = 4): string {
+  const base = e instanceof Error ? e.message : String(e);
+  const bad = (e instanceof AdminApiError ? e.results : []).filter((r) => r.status === 'error' && r.reasons.length > 0);
+  if (!bad.length) return base;
+  const where = (r: RowResult): string => (r.rowId ? `${r.rowId}（第 ${r.line ?? '?'} 行）` : `第 ${r.line ?? '?'} 行`);
+  const parts = bad.slice(0, maxRows).map((r) => `${where(r)}：${r.reasons.join('；')}`);
+  if (bad.length > maxRows) parts.push(`另有 ${bad.length - maxRows} 行未通过`);
+  return `${base.replace(/[。.]$/, '')}：${parts.join('；')}`;
+}
+
 const enc = encodeURIComponent;
 
 function queryString(p: QueryParams = {}, extra: Record<string, string> = {}): string {
@@ -141,12 +154,17 @@ function queryString(p: QueryParams = {}, extra: Record<string, string> = {}): s
   return parts.length ? `?${parts.join('&')}` : '';
 }
 
-async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** 普通接口的超时（2026-12-04 审计修复 E-34）；导出下载 / 重取数据包 / 整表导入各自放宽，见调用处 */
+const CALL_TIMEOUT_MS = 30_000;
+const SLOW_TIMEOUT_MS = 180_000;
+const TIMEOUT_TEXT = '服务器响应超时，请稍后重试';
+
+async function call<T>(path: string, init: RequestInit = {}, timeoutMs: number = CALL_TIMEOUT_MS): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...init });
-  } catch {
-    throw new AdminApiError(0, '无法连接服务器');
+    res = await fetchWithTimeout(path, timeoutMs, { credentials: 'same-origin', ...init });
+  } catch (e) {
+    throw new AdminApiError(0, isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器');
   }
   let body: unknown = null;
   try {
@@ -182,17 +200,105 @@ export async function queryTable(table: AdminTable, params: QueryParams = {}): P
   return call<QueryResult>(`/api/tables/${enc(table)}${queryString({ ...params, limit: params.limit ?? 100 })}`);
 }
 
-/** 整表读取（分页 5000 拉齐）：对标 / 大促 / 链接运营 / 产品树这类千行级表用 */
-export async function fetchAllRows(table: AdminTable, params: Omit<QueryParams, 'offset' | 'limit'> = {}): Promise<QueryResult> {
-  const PAGE = 5000;
-  const first = await queryTable(table, { ...params, offset: 0, limit: PAGE });
-  const rows = [...first.rows];
-  while (rows.length < first.total) {
-    const next = await queryTable(table, { ...params, offset: rows.length, limit: PAGE });
-    if (!next.rows.length) break;
-    rows.push(...next.rows);
+/** 整表读取的快照标识（2026-12-04 审计 C-31 前端半）：数据包版本（9 张表内容的哈希，写入后重打包才变）
+ *  + 目标表行数。「补采任务」「链接运营表」不参与数据包版本，只能靠行数发现增删。
+ *  读不到（接口失败 / 旧服务端）= null：不做比对，退回原来的行为；401 原样抛出（会话失效回登录页）。 */
+async function fetchSnapshotStamp(table: AdminTable): Promise<string | null> {
+  try {
+    const r = await call<{ tables?: { name: string; rows: number }[]; meta?: { tablesVersion?: string | null } }>('/api/tables');
+    return JSON.stringify({ v: r.meta?.tablesVersion ?? null, n: r.tables?.find((t) => t.name === table)?.rows ?? null });
+  } catch (e) {
+    if (e instanceof AdminApiError && e.status === 401) throw e;
+    return null;
   }
-  return { total: first.total, rows, columns: first.columns };
+}
+
+/** 整表读取：对标 / 大促 / 链接运营 / 产品树这类千行级表用（分页 5000 拉齐）。
+ *  一致性（2026-12-04 审计 C-31）：此前按 offset = 已取行数逐页拉、不带任何快照标识，期间有人写入会重复或漏行，
+ *  调用方拿到的是撕裂的快照。现在——
+ *  · 翻页前后各读一次快照标识，不一致 = 期间有写入，整体重读（最多 3 轮；仍不一致就报错让用户重试，不返回撕裂的结果）；
+ *  · 不替调用方决定顺序（时间匹配 / 国家默认平台这些表在文件里是按业务顺序排的，强行按行ID 排会变成插入顺序）；
+ *    服务端的写入只在末尾追加或原地改，不会中间插入，再按行ID 去重兜住「删除后前移」造成的重复行。
+ *  彻底的解法（一次性导出全表的接口、或每页响应带版本号）在服务端，见修复日志。 */
+export async function fetchAllRows(table: AdminTable, params: Omit<QueryParams, 'offset' | 'limit'> = {}): Promise<QueryResult> {
+  if (!isServiceMode()) {
+    // 静态只读版没有并发写入：一次拿全（此前经 queryTable 的默认分页，只拿到前 5000 行）
+    return applyQuery(await staticRows(table), { ...params, limit: Number.MAX_SAFE_INTEGER });
+  }
+  const base = { ...params, limit: FETCH_PAGE };
+  for (let round = 1; ; round += 1) {
+    const before = await fetchSnapshotStamp(table);
+    const first = await queryTable(table, { ...base, offset: 0 });
+    const seen = new Set<string>();
+    const rows: TableRow[] = [];
+    const take = (page: TableRow[]): void => {
+      for (const r of page) {
+        const id = r['行ID'] ?? '';
+        if (id && seen.has(id)) continue; // 分页期间有删除、后面的行前移：同一行会在两页里各出现一次
+        if (id) seen.add(id);
+        rows.push(r);
+      }
+    };
+    take(first.rows);
+    let got = first.rows.length;
+    while (got < first.total) {
+      const next = await queryTable(table, { ...base, offset: got });
+      if (!next.rows.length) break;
+      take(next.rows);
+      got += next.rows.length;
+    }
+    const after = await fetchSnapshotStamp(table);
+    if (before == null || after == null || before === after) return { total: first.total, rows, columns: first.columns };
+    if (round >= FETCH_MAX_ROUNDS) throw new AdminApiError(0, '读取期间数据有改动，请重试');
+  }
+}
+const FETCH_PAGE = 5000;
+const FETCH_MAX_ROUNDS = 3;
+
+/** 导出下载（2026-12-04 审计 C-17）：此前导出入口直接把接口地址写进 <a href>——会话失效时
+ *  当前页签会整页跳到一段 JSON（管理台连同未保存的输入一起丢），服务端 5xx 时下载到打不开的文件，
+ *  两种都没有任何提示。现在统一 fetch（带登录态）：失败与其它请求同样抛 AdminApiError
+ *  （401 清会话回登录页），成功才用 blob 触发下载；文件名取响应头，取不到用 fallbackName。 */
+export async function downloadExport(url: string, fallbackName = '导出'): Promise<string> {
+  let res: Response;
+  try {
+    // 价格主表整表导出（近十万行）服务端要现打包：放宽到 3 分钟
+    res = await fetchWithTimeout(url, SLOW_TIMEOUT_MS, { credentials: 'same-origin' });
+  } catch (e) {
+    throw new AdminApiError(0, isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器');
+  }
+  if (!res.ok) {
+    let body: { error?: string } | null = null;
+    try {
+      body = (await res.json()) as { error?: string };
+    } catch {
+      body = null;
+    }
+    if (res.status === 401) clearAuthSession();
+    throw new AdminApiError(res.status, body?.error ?? `导出失败（${res.status}）`);
+  }
+  const blob = await res.blob();
+  const cd = res.headers.get('Content-Disposition') ?? '';
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+  const plain = /filename="?([^";]+)"?/i.exec(cd);
+  let name = fallbackName;
+  if (star) {
+    try {
+      name = decodeURIComponent(star[1]);
+    } catch {
+      name = fallbackName;
+    }
+  } else if (plain && plain[1] !== 'table.xlsx' && plain[1] !== 'table.csv') name = plain[1];
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = name;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+  return name;
 }
 
 /** 导出地址（xlsx / csv 模板）；filtered = 只导出当前筛选结果 */
@@ -236,16 +342,29 @@ export function rowsToCsv(columns: string[], rows: TableRow[]): Blob {
 export async function importFile(table: AdminTable, body: Blob | ArrayBuffer | Uint8Array, opts: ImportOptions): Promise<ImportResult> {
   requireServer();
   const qs = `?mode=${opts.mode}&dryRun=${opts.dryRun ? 1 : 0}&partial=${opts.partial ? 1 : 0}${opts.echo ? '&echo=1' : ''}`;
+  // 整表导入服务端要逐行校验：放宽到 3 分钟
   return call<ImportResult>(`/api/tables/${enc(table)}/import${qs}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/octet-stream' },
     body: body as BodyInit,
-  });
+  }, SLOW_TIMEOUT_MS);
 }
 
 export async function listBackups(): Promise<BackupInfo[]> {
   if (!isServiceMode()) return [];
   return (await call<{ backups: BackupInfo[] }>('/api/backups')).backups;
+}
+
+/** 各表当前行数（2026-12-04 审计 C-67：恢复备份的确认框里与快照行数对照）。
+ *  读不到（接口失败 / 旧服务端）= null：确认框里不显示对照；401 原样抛出（会话失效回登录页）。 */
+export async function listTableCounts(): Promise<Record<string, number> | null> {
+  try {
+    const r = await call<{ tables?: { name: string; rows: number }[] }>('/api/tables');
+    return Object.fromEntries((r.tables ?? []).map((t) => [t.name, t.rows]));
+  } catch (e) {
+    if (e instanceof AdminApiError && e.status === 401) throw e;
+    return null;
+  }
 }
 
 export async function restoreBackup(id: string): Promise<{ restored: string[]; preRestoreBackupId: string }> {
@@ -396,19 +515,38 @@ export function trackAnalyticsEvent(ev: { type: 'pageview' | 'export'; page?: st
   }
 }
 
+/** refreshPack 的结果（2026-12-04 审计 C-18）：此前折叠成一个 boolean 且所有调用点都不看——重取失败时
+ *  界面照常提示「价格走势已刷新」，图表其实还是旧数据；401 也不像其它接口那样清会话。 */
+export interface RefreshPackResult {
+  ok: boolean;
+  /** 失败原因（给界面提示用；ok 时为 null） */
+  reason: string | null;
+}
+
 /** 保存后重取数据包并应用：图表立即反映（applyDataPack 广播 CONFIG_CHANGED_EVENT） */
-export async function refreshPack(): Promise<boolean> {
-  if (!isServiceMode()) return false;
+export async function refreshPack(): Promise<RefreshPackResult> {
+  if (!isServiceMode()) return { ok: false, reason: '静态只读版没有实时数据包' };
   try {
-    const res = await fetch('/api/pack', { credentials: 'same-origin', cache: 'no-store' });
-    if (!res.ok) return false;
+    const res = await fetchWithTimeout('/api/pack', SLOW_TIMEOUT_MS, { credentials: 'same-origin' });
+    if (res.status === 401) {
+      clearAuthSession();
+      return { ok: false, reason: '登录已失效，请重新登录' };
+    }
+    if (!res.ok) return { ok: false, reason: `数据包接口返回 ${res.status}` };
     const pack = (await res.json()) as { generatedAt?: string };
     const applied = applyDataPack(pack);
-    if (applied.ok) setWatchedPackBaseline(typeof pack.generatedAt === 'string' ? pack.generatedAt : null);
-    return applied.ok;
-  } catch {
-    return false;
+    if (!applied.ok) return { ok: false, reason: '数据包校验未通过' };
+    setWatchedPackBaseline(typeof pack.generatedAt === 'string' ? pack.generatedAt : null);
+    return { ok: true, reason: null };
+  } catch (e) {
+    return { ok: false, reason: isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器' };
   }
+}
+
+/** 写入成功后的提示尾句：数据包刷新成功「…；价格走势已刷新」，失败「已保存，但图表数据刷新失败，请刷新页面」
+ *  （调用方：`message.success(\`已保存${refreshNote(r)}\`)`，r = refreshPack() 的返回值） */
+export function refreshNote(r: RefreshPackResult): string {
+  return r.ok ? '；价格走势已刷新' : '；但图表数据刷新失败，请稍后刷新页面';
 }
 
 // ---------------- 静态模式：只读还原 ----------------
@@ -421,14 +559,19 @@ interface StaticTables {
 
 let staticCache: Promise<StaticTables> | null = null;
 
-/** 内置表懒加载（gzip + base64，按需 import 进独立 chunk） */
+/** 内置表懒加载（gzip + base64，按需 import 进独立 chunk）。
+ *  2026-12-04 审计修复 E-34：加载失败（网络抖动、chunk 拉取失败）不再把失败的 Promise 留在
+ *  缓存里——此前这一次会话里再也不会重试，静态只读版整页一直读不出表。 */
 export function loadStaticTables(): Promise<StaticTables> {
   if (!staticCache) {
     staticCache = Promise.all([import('./tables_static_gzip.b64.txt?raw'), import('fflate')]).then(([mod, fflate]) => {
       const bin = atob(mod.default.trim());
       const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
       return JSON.parse(fflate.strFromU8(fflate.gunzipSync(bytes))) as StaticTables;
+    }).catch((e: unknown) => {
+      staticCache = null;
+      throw e;
     });
   }
   return staticCache;
@@ -467,7 +610,7 @@ export function priceRowsFromFacts(): TableRow[] {
     return {
       行ID: f.row_id ?? '',
       周: `${f.week_id.slice(0, 4)}W${f.week_id.slice(4)}`,
-      版本: '1',
+      版本: '—', // 事实包不带版本列（2026-12-04 审计 E-31：此前一律写 1，多版本的行看起来像重复行）
       版本说明: '',
       采信: f.trusted ? '是' : '',
       采集日期: (f.crawled_at ?? '').slice(0, 10),

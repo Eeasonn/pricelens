@@ -8,6 +8,7 @@
 import csv
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -32,6 +33,37 @@ def normalize_header(columns):
 
 CONFIG_COLS = ['配置1', '配置2', '配置3', '配置4']
 MINOR_COLS = ['网络制式', '材质']
+
+# 日期列（全部表）：写入口径统一规范化成 YYYY-MM-DD（文件导入与行内编辑同一条路，见 store.Store._merge_rows）
+DATE_COLUMNS = ('采集日期', '开始', '结束', '起始日(周一)', '结束日(周日)')
+
+# 链接列：值应当是 http(s) URL（入库校验与 xlsx 超链接读取共用这一份；「截图」列是文件名，不在此列）
+LINK_COLUMNS = {
+    '价格主表': ['链接'],
+    '链接运营表': [f'链接{i}' for i in range(1, 13)],
+}
+# 入库时启用链接格式校验的表。链接运营表暂不启用：存量里有 852 个单元格是「打开链接」占位文本
+# （超链接目标在旧导入里丢了），启用后这些行一编辑就会被拒——先由 Eason 定怎么清（2026-12-04 审计 F-20）。
+URL_VALIDATED_TABLES = ('价格主表',)
+
+
+def parse_number(s):
+    """数值解析（校验的 parse_float 与打包的 fnum 共用这一口径）：float 认、且是有限数才返回，否则 None。
+    下划线分隔（1_000）与非 ASCII 字符（全角数字１２３、全角负号）一律不认——Python 的 float() 认，
+    前端的 Number() 不认，两边会对同一个值算出不同的结果（2026-12-04 审计 F-22）。"""
+    if s is None:
+        return None
+    try:
+        text = str(s).strip()
+    except Exception:  # noqa: BLE001 —— str() 都转不了的对象一律当不是数字
+        return None
+    if not text or '_' in text or not text.isascii():
+        return None
+    try:
+        v = float(text)
+    except ValueError:
+        return None
+    return v if math.isfinite(v) else None
 
 # 「对比品牌配置」里多个品牌的分隔符（管理台多选框写入、打包与校验读取，同一口径）
 BRAND_SEP = '、'
@@ -144,9 +176,10 @@ def schema_of(table):
 
 
 def row_key_of(table, row):
-    """行键 = 行键列值的原样拼接（空 = 空串）。通用规则，对任何表同一口径。"""
+    """行键 = 行键列值去首尾空白后的拼接（空 = 空串）。通用规则，对任何表同一口径。
+    校验、落盘、产品树键比较三处都用这一个函数：键列只差首尾空白的两行 = 同一行键（2026-12-04 审计 F-18 / F-23）。"""
     key_cols = TABLES[table]['key']
-    return '\x1f'.join((row.get(c) or '') for c in key_cols)
+    return '\x1f'.join((row.get(c) or '').strip() for c in key_cols)
 
 
 # 补采任务的状态取值（通用，不按型号 / 品牌 / 国家分支）
@@ -180,13 +213,17 @@ def _read_text(path):
 
 
 def read_table(path):
-    """读 csv → (columns, rows)。rows = list[dict]，全部字符串、缺列补空、空保持空。"""
+    """读 csv → (columns, rows)。rows = list[dict]，全部字符串、缺列补空、空保持空。
+    表头出现重复列名时抛 ValueError：以前静默折叠、丢掉一列，后面所有行都跟着错位（2026-12-04 审计 F-04）。"""
     text = _read_text(path)
     reader = csv.reader(io.StringIO(text))
     rows = list(reader)
     if not rows:
         return [], []
     columns = rows[0]
+    dup = sorted({c for c in columns if columns.count(c) > 1})
+    if dup:
+        raise ValueError(f'表头有重复的列名：{"、".join(dup)}（{os.path.basename(path)}）')
     out = []
     for line in rows[1:]:
         if not any(cell.strip() for cell in line):
@@ -211,21 +248,37 @@ def serialize_table(columns, rows):
     return buf.getvalue()
 
 
-def write_table(path, columns, rows):
-    """原子写：tmp + rename。utf-8-sig。"""
-    text = serialize_table(columns, rows)
-    data = text.encode('utf-8-sig')
-    dir_name = os.path.dirname(path)
-    fd, tmp = tempfile.mkstemp(dir=dir_name, suffix='.tmp')
+def _unlink_quiet(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def write_tmp(path, data):
+    """原子写的第一步：数据写进同目录的 tmp 文件并落盘（flush + fsync），返回 tmp 路径；失败时清掉 tmp 再抛。
+    多表写入先各自写 tmp、全部成功后再依次 os.replace（见 store.Store._commit）。"""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix='.tmp')
     try:
         with os.fdopen(fd, 'wb') as f:
             f.write(data)
+            f.flush()
+            os.fsync(f.fileno())  # 掉电 / 强杀时 tmp 里已经是完整内容，不会换上去半个文件
+        # mkstemp 建出来的文件是 0600；表文件按常规 0644 落盘，换一个系统用户启动服务器也读得了
+        os.chmod(tmp, 0o644)
+    except BaseException:
+        _unlink_quiet(tmp)
+        raise
+    return tmp
+
+
+def write_table(path, columns, rows):
+    """原子写：tmp + rename。utf-8-sig。"""
+    tmp = write_tmp(path, serialize_table(columns, rows).encode('utf-8-sig'))
+    try:
         os.replace(tmp, path)
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        _unlink_quiet(tmp)
         raise
 
 
@@ -276,9 +329,20 @@ def backup_tables(data_dir, table_names, reason, operator='system'):
     """把指定表复制进 data/backups/<时间戳>-<原因>/，写 manifest.json。返回 backupId（目录名）。"""
     ts = datetime.now().strftime('%Y%m%d-%H%M%S')
     safe_reason = re.sub(r'[\\/:*?"<>|\s]+', '-', reason)[:40] or 'backup'
-    backup_id = f'{ts}-{safe_reason}'
-    dest = os.path.join(data_dir, 'backups', backup_id)
-    os.makedirs(dest, exist_ok=True)
+    base = f'{ts}-{safe_reason}'
+    root = os.path.join(data_dir, 'backups')
+    dest = os.path.join(root, base)
+    # 目录名是秒级时间戳：同一秒、同一原因再来一次时追加序号，两次备份各占一个目录
+    # （此前 exist_ok=True 会落进同一个目录，后一份把前一份盖掉，第一次写入前的状态找不回来）
+    n = 1
+    while True:
+        try:
+            os.makedirs(dest, exist_ok=False)
+            break
+        except FileExistsError:
+            n += 1
+            dest = os.path.join(root, f'{base}-{n}')
+    backup_id = os.path.basename(dest)
     tables_dir = os.path.join(data_dir, 'tables')
     manifest = {'reason': reason, 'operator': operator, 'time': datetime.now().isoformat(timespec='seconds'),
                 'tables': {}}

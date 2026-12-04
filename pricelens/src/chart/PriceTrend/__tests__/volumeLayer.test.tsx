@@ -470,6 +470,43 @@ describe('量层五件套（归属药丸 / 悬停小卡 / 三点标注 / 联动�
     }
   });
 
+  it('④b窄图 + 最矮量带：销量标注不出带、不互压——放不下的不画，不再各自钳回带底叠成一团（2026-12-04 审计 A-14）', () => {
+    const boxesApart = (marks: ReturnType<typeof buildVolumeMarks>): void => {
+      for (const a of marks) {
+        for (const b of marks) {
+          if (a.idx >= b.idx) continue;
+          const xHit = a.x < b.x + b.w && b.x < a.x + a.w;
+          const yHit = a.y < b.y + b.h && b.y < a.y + a.h;
+          expect(xHit && yHit, `${a.text} 与 ${b.text} 应不相交`).toBe(false);
+        }
+      }
+    };
+    const values = [2000, 2100, 1900, 2050, 1950];
+    // 量带下限 40px + 每列 24px（标签 33px，相邻必然横向搭上）+ 相近的矮柱：各自贴柱顶的自然位
+    // 上下都差几像素、放不下——改按行距贴行错开，五枚全留住
+    const tiny = { vMax: niceCeil(6100), plotLeft: 100, plotWidth: 120, n: 5, bandTop: 400, bandH: 40 };
+    const squeezed = buildVolumeMarks({ ...tiny, values });
+    expect(squeezed.map((m) => m.text)).toEqual(['2,000', '2,100', '1,900', '2,050', '1,950']);
+    for (const m of squeezed) {
+      expect(m.y).toBeGreaterThanOrEqual(tiny.bandTop);
+      expect(m.y + m.h).toBeLessThanOrEqual(tiny.bandTop + tiny.bandH);
+    }
+    boxesApart(squeezed);
+    // 真放不下（每列 12px，五枚横向全搭在一起，带里只有两行）：宁缺毋叠，最高那枚一定在
+    const hopeless = buildVolumeMarks({ ...tiny, plotWidth: 60, values });
+    expect(hopeless.length).toBeLessThan(values.length);
+    expect(hopeless.some((m) => m.kind === 'max')).toBe(true);
+    for (const m of hopeless) {
+      expect(m.y).toBeGreaterThanOrEqual(tiny.bandTop);
+      expect(m.y + m.h).toBeLessThanOrEqual(tiny.bandTop + tiny.bandH);
+    }
+    boxesApart(hopeless);
+    // 带高回到常规（80px）：自然位就放得下，位置不变（不需要贴行）
+    const roomy = buildVolumeMarks({ ...tiny, bandH: 80, values });
+    expect(roomy.length).toBe(values.length);
+    boxesApart(roomy);
+  });
+
   it('⑤悬停量带：只留主品线，对比品线在 ECharts option 里真实降淡；离开恢复', async () => {
     const { container } = render(<Chart {...props} /> as ReactElement);
     await waitForGeom(container);

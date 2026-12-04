@@ -3,18 +3,29 @@
 # 所有规则与具体型号 / 品牌 / 国家无关：名录来自表自身，格式按产业口径，
 # 行键唯一按表 schema。返回逐行结果：
 #   {line, rowId, status: 'update'|'new'|'error', reasons: [...], suggestions: [...]}
+# 「未变」行（与表内同行ID 的行逐列相同）不重跑规则——历史脏行导出再导入照常通过，
+# 存量格式问题的出口是清洁检查，不在这里拦（2026-12-04 审计 F-26，口径待 Eason 定）。
 # ============================================================
 import re
 import unicodedata
-from datetime import date
+from datetime import date, timedelta
 
-from tables import RECRAWL_STATUS, TABLES, INDUSTRIES, ROW_ID_RE, row_key_of, split_brands, valid_row_id
+import tables
+from tables import (INDUSTRIES, LINK_COLUMNS, RECRAWL_STATUS, ROW_ID_RE, TABLES, parse_number, row_key_of, split_brands,
+                    valid_row_id)
 
-WEEK_RE = re.compile(r'^(\d{4})W(\d{2})$')
-DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
-DATE_FLEX_RE = re.compile(r'^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$')
+# 数字一律写 [0-9]：\d 在 Python 里连全角数字也认，而前端 / 文件名 / 字符串比较都只认 ASCII
+WEEK_RE = re.compile(r'^([0-9]{4})W([0-9]{2})$')
+DATE_RE = re.compile(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+DATE_FLEX_RE = re.compile(r'^([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})$')
 MEMSTORE_RE = re.compile(r'^\d+\+\d+(GB|TB)$|^\d+(GB|TB)$')
 WATCH_SIZE_RE = re.compile(r'^\d+(\.\d+)?mm$')
+# 版本 / 对标次序：ASCII 正整数、不带前导零、最多 6 位。不能用 isdigit 判——'²'.isdigit() 为真而 int('²') 抛错，
+# 会让整批校验被打断（2026-12-04 审计 F-22）
+POS_INT_RE = re.compile(r'[1-9][0-9]{0,5}')
+MONTH_RE = re.compile(r'^[0-9]{4}(0[1-9]|1[0-2])$')
+QUARTER_RE = re.compile(r'^[0-9]{4}Q[1-4]$')
+URL_RE = re.compile(r'^https?://', re.I)
 
 # 变体检查的规范化键：NFKC → 小写 → 去空白与标点；+ 号保留（S25 与 S25+ 是两个型号）
 NK_STRIP_RE = re.compile(r'[\s–—/\\()（）\[\]【】"\'“”‘’,，.。·:：;；|、\-_`]+')
@@ -46,11 +57,21 @@ def iso_week_of(date_str):
     return f'{iso[0]}W{iso[1]:02d}'
 
 
-def parse_float(s):
-    try:
-        return float(str(s).strip())
-    except (TypeError, ValueError):
+def iso_week_bounds(week):
+    """'2026W49' → (周一, 周日, 周三) 三个 date；周格式不对或不是合法 ISO 周（如 2026W54）返回 None。"""
+    m = WEEK_RE.fullmatch((week or '').strip())
+    if not m:
         return None
+    try:
+        mon = date.fromisocalendar(int(m.group(1)), int(m.group(2)), 1)
+    except ValueError:
+        return None
+    return mon, mon + timedelta(days=6), mon + timedelta(days=2)
+
+
+def parse_float(s):
+    """与 pack_builder.fnum 同一实现（tables.parse_number）：非有限数、下划线、非 ASCII 数字一律返回 None。"""
+    return parse_number(s)
 
 
 def median(values):
@@ -131,9 +152,20 @@ def build_catalogs(tables_rows):
 
 # ---------------- 主表逐行校验 ----------------
 
-def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
+def check_links(row, cols, reasons):
+    """链接列格式规则：为空，或以 http:// / https:// 开头。javascript: / data: 等伪协议不能进表（2026-12-04 审计 F-20）。
+    哪些表启用见 tables.URL_VALIDATED_TABLES。"""
+    for col in cols:
+        v = (row.get(col) or '').strip()
+        if v and not URL_RE.match(v):
+            reasons.append(f'{col}「{v[:40]}」不是链接：应留空，或以 http:// / https:// 开头')
+
+
+def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=None):
     """row = 提交行（含模板列；行ID 可空）。existing_keys: {行键: 行ID}（表内已有）。
-    batch_keys: {行键: line}（本批已见）。返回结果 dict。"""
+    batch_keys: {行键: line}（本批已通过校验的行）。
+    old_row = 表内同行ID 的原行（没有 = None）：美元价「没跟着本币价改」与「用户给了一个对不上的值」靠它区分。
+    返回结果 dict。"""
     reasons = []
     suggestions = []
     suggest_fields = []  # 与 suggestions 一一对应：建议值要替换到哪一列（管理台「一键替换」用）
@@ -161,7 +193,7 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
     # 版本（原「采集批次」，Eason 2026-12-01 深夜 59）：同一周同一产品可以有几个版本——同一天内的补采、或来自不同
     # 店铺（说明写进「版本说明」，不必填）；正整数，缺省 1。前台取哪个版本 = 默认最低价（可采信，见 59 方案）
     batch = (row.get('版本') or row.get('采集批次') or '').strip() or '1'
-    if batch and (not batch.isdigit() or int(batch) < 1):
+    if not POS_INT_RE.fullmatch(batch):
         reasons.append(f'版本「{batch}」应为正整数（同一周同一产品有几个版本就填 1、2、3；只采一次留空）')
 
     # 3. 名录
@@ -227,6 +259,30 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
     if bundle and bundle not in ('是', '否'):
         reasons.append('是否套装应为 是 / 否')
 
+    # 两个美元价列：填了就得与「本币 ÷ 汇率」对得上（相对误差 ≤ 1%，另留出 2 位小数的舍入余量）。
+    # 对不上报错并给「改成计算值」的建议，不静默覆盖用户给的值（2026-12-04 审计 F-24）。
+    # 例外：改了本币价 / 汇率而美元价还是原行的旧值 = 没跟着改，写入时按汇率重算，不算用户给错
+    for usd_col, local_col in (('平台成交价(美元)', '平台成交价'), ('平台划线价(美元)', '平台划线价')):
+        usd_raw = (row.get(usd_col) or '').strip()
+        if not usd_raw:
+            continue
+        usd = parse_float(usd_raw)
+        if usd is None or usd <= 0:
+            reasons.append(f'{usd_col}应为空或正数')
+            continue
+        local = parse_float(row.get(local_col))
+        rate = parse_float(row.get('汇率(本币/美元)'))
+        if local is None or local <= 0 or rate is None or rate <= 0:
+            continue  # 本币价 / 汇率自己的错误已在上面报过
+        expect = local / rate
+        untouched = (old_row is not None and usd_raw == (old_row.get(usd_col) or '').strip()
+                     and ((row.get(local_col) or '').strip() != (old_row.get(local_col) or '').strip()
+                          or (row.get('汇率(本币/美元)') or '').strip() != (old_row.get('汇率(本币/美元)') or '').strip()))
+        if not untouched and abs(usd - expect) > max(expect * 0.01, 0.0051):
+            reasons.append(f'{usd_col}「{usd_raw}」与 {local_col} ÷ 汇率（{expect:.2f}）相差超过 1%')
+            suggestions.append(f'{expect:.2f}')
+            suggest_fields.append(usd_col)
+
     # 采信（待办 61）：「是」= 人工采信该版本（前台取价只在采信行里取最低）；空 = 未采信
     trust = (row.get('采信') or '').strip()
     if trust and trust not in ('是',):
@@ -283,16 +339,19 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
             else:
                 reasons.append('型号未在产品树定义：如果是新型号，请在『新增型号』填『是』并填写『系列』')
 
+    # 链接列：为空，或以 http:// / https:// 开头（javascript: / data: 等伪协议不能进表，审计 F-20）
+    if '价格主表' in tables.URL_VALIDATED_TABLES:
+        check_links(row, LINK_COLUMNS['价格主表'], reasons)
+
     # 8. 行键唯一
     key = row_key_of('价格主表', {**row, '版本': batch})
-    if key in batch_keys and not reasons:
+    if key in batch_keys:
         reasons.append(f'行键与第 {batch_keys[key]} 行重复（周×版本×国家×平台×品牌×型号×配置×次要配置）')
     elif key in existing_keys:
         hit = existing_keys[key]
         own_id = (row.get('行ID') or '').strip()
         if hit != own_id:
             reasons.append(f'行键与表内 {hit} 重复')
-    batch_keys.setdefault(key, line)
 
     # 9. 行ID 状态
     row_id = (row.get('行ID') or '').strip()
@@ -302,6 +361,8 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys):
         status = 'update'
     else:
         status = 'new'
+    if not reasons:
+        batch_keys.setdefault(key, line)  # 只登记通过校验的行：出错行的键不占坑（审计 F-25）
 
     return {'line': line, 'rowId': row_id, 'status': status, 'reasons': reasons, 'suggestions': suggestions,
             'suggestFields': suggest_fields}
@@ -333,9 +394,67 @@ def autofill_price_row(row, catalogs):
 
 # ---------------- 其余 8 张表的通用校验 ----------------
 
+def check_week(row, reasons):
+    """「周」列：YYYYWww，且是合法的 ISO 周。"""
+    week = (row.get('周') or '').strip()
+    if week and not WEEK_RE.fullmatch(week):
+        reasons.append(f'周「{week}」格式应为 2026W48')
+    elif week and iso_week_bounds(week) is None:
+        reasons.append(f'周「{week}」不是合法的 ISO 周')
+
+
+def check_time_row(row, reasons):
+    """时间匹配表：周格式、日期可解析；起始日必须是该 ISO 周的周一（结束日是周日）；
+    月 / 季必须等于按该周周三派生的自然月 / 自然季度（与 iso_week_info、自动登记新周同一口径）。
+    现网出过 9 行「6 月的周写成 Q3」并进了数据包（2026-12-04 审计 F-27 / F-66）。"""
+    week = (row.get('周') or '').strip()
+    bounds = iso_week_bounds(week)
+    check_week(row, reasons)
+    start = (row.get('起始日(周一)') or '').strip()
+    end = (row.get('结束日(周日)') or '').strip()
+    ns = normalize_date(start) if start else None
+    ne = normalize_date(end) if end else None
+    for label, val, nv in (('起始日(周一)', start, ns), ('结束日(周日)', end, ne)):
+        if val and not nv:
+            reasons.append(f'{label}「{val}」格式应为 YYYY-MM-DD（或 2026/11/30）')
+    if bounds:
+        if ns and ns != bounds[0].isoformat():
+            reasons.append(f'起始日(周一)「{start}」不是 {week} 的周一（应为 {bounds[0].isoformat()}）')
+        if ne and ne != bounds[1].isoformat():
+            reasons.append(f'结束日(周日)「{end}」不是 {week} 的周日（应为 {bounds[1].isoformat()}）')
+    wed = bounds[2] if bounds else None
+    month = (row.get('月') or '').strip()
+    if month and not MONTH_RE.fullmatch(month):
+        reasons.append(f'月「{month}」格式应为 YYYYMM（如 202611）')
+    elif month and wed and month != f'{wed.year}{wed.month:02d}':
+        reasons.append(f'月「{month}」与 {week} 不符：该周周三在 {wed.year} 年 {wed.month} 月，应为 {wed.year}{wed.month:02d}')
+    quarter = (row.get('季') or '').strip()
+    if quarter and not QUARTER_RE.fullmatch(quarter):
+        reasons.append(f'季「{quarter}」格式应为 YYYYQn（如 2026Q4）')
+    elif quarter and wed and quarter != f'{wed.year}Q{(wed.month - 1) // 3 + 1}':
+        reasons.append(f'季「{quarter}」与 {week} 不符：该周周三在 {wed.year} 年第 {(wed.month - 1) // 3 + 1} 季度，应为 {wed.year}Q{(wed.month - 1) // 3 + 1}')
+
+
+def check_ladder_row(row, reasons):
+    """档位阶梯：产业在名录；分界点全是数字且从小到大递增，个数 = 档位个数 − 1（与 parse_ladders 同口径）。"""
+    ind = (row.get('产业') or '').strip()
+    if ind and ind not in INDUSTRIES:
+        reasons.append(f'产业「{ind}」不在名录（{_fmt_list(INDUSTRIES)}）')
+    codes = [x.strip() for x in (row.get('档位') or '').split('/') if x.strip()]
+    raw = [x.strip() for x in (row.get('分界点(美元)') or '').split('/') if x.strip()]
+    bounds = [parse_float(x) for x in raw]
+    bad = [x for x, b in zip(raw, bounds) if b is None]
+    if bad:
+        reasons.append(f'分界点(美元)里有不是数字的值：{"、".join(bad[:5])}')
+    elif any(later <= earlier for earlier, later in zip(bounds, bounds[1:])):
+        reasons.append('分界点(美元)应从小到大递增')
+    if codes and not bad and len(bounds) != len(codes) - 1:
+        reasons.append(f'分界点应有 {len(codes) - 1} 个（比档位个数少 1），现在是 {len(bounds)} 个')
+
+
 def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, price_index=None):
     """价格主表以外的各表：必填 + 行键唯一 + 表专属通用规则。
-    price_index: { (国家, 品牌, 型号, 配置1, 配置2): True } 主表价格行索引（对标表两侧存在性检查用）。"""
+    price_index: build_price_index 的结果，主表价格行索引（对标表两侧存在性检查用）。"""
     schema = TABLES[table]
     reasons = []
     for col in schema['required']:
@@ -344,15 +463,19 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
 
     if table == '对标表':
         order = (row.get('对标次序') or '').strip()
-        if order and (not order.isdigit() or int(order) < 1):
+        if order and not POS_INT_RE.fullmatch(order):
             reasons.append('对标次序应为正整数')
         if price_index is not None and not reasons:
             for side, cols in (('主品', ('主品牌', '主型号', '主配置1', '主配置2')), ('竞品', ('竞品品牌', '竞品型号', '竞品配置1', '竞品配置2'))):
                 cc = (row.get('国家') or '').strip()
-                key = (cc, (row.get(cols[0]) or '').strip(), (row.get(cols[1]) or '').strip(),
-                       (row.get(cols[2]) or '').strip(), (row.get(cols[3]) or '').strip())
-                wildcard_key = ('', *key[1:])
-                if key not in price_index and wildcard_key not in price_index:
+                prod = ((row.get(cols[0]) or '').strip(), (row.get(cols[1]) or '').strip(),
+                        (row.get(cols[2]) or '').strip(), (row.get(cols[3]) or '').strip())
+                if not cc:
+                    # 「国家」留空 = 对所有国家生效的通配行：任意国家下有这个（品牌, 型号, 配置1, 配置2）即可。
+                    # 以前拿空国家编码去主表里查，永远查不到，通配行必定被拒（2026-12-04 审计 F-21）
+                    if prod not in price_index['any']:
+                        reasons.append(f'{side}侧（品牌+型号+配置1+配置2）在主表任何国家都没有价格行')
+                elif (cc, *prod) not in price_index['cc']:
                     reasons.append(f'{side}侧（国家+品牌+型号+配置1+配置2）在主表没有价格行')
     elif table == '大促表':
         start = (row.get('开始') or '').strip()
@@ -392,6 +515,22 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         status = (row.get('状态') or '').strip()
         if status and status not in RECRAWL_STATUS:
             reasons.append(f'状态「{status}」应为 {" / ".join(RECRAWL_STATUS)}')
+        ind = (row.get('产业') or '').strip()
+        if ind and ind not in INDUSTRIES:
+            reasons.append(f'产业「{ind}」不在名录（{_fmt_list(INDUSTRIES)}）')
+        check_week(row, reasons)
+    elif table == '产品树':
+        ind = (row.get('产业') or '').strip()
+        if ind and ind not in INDUSTRIES:
+            reasons.append(f'产业「{ind}」不在名录（{_fmt_list(INDUSTRIES)}）')
+    elif table == '时间匹配':
+        check_time_row(row, reasons)
+    elif table == '档位阶梯':
+        check_ladder_row(row, reasons)
+
+    # 链接列：为空，或以 http:// / https:// 开头（只在启用的表上查，见 tables.URL_VALIDATED_TABLES；审计 F-20）
+    if table in tables.URL_VALIDATED_TABLES:
+        check_links(row, LINK_COLUMNS.get(table, ()), reasons)
 
     key = row_key_of(table, row)
     if key in batch_keys:
@@ -401,7 +540,6 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         own_id = (row.get('行ID') or '').strip()
         if hit != own_id:
             reasons.append(f'行键与表内 {hit} 重复')
-    batch_keys.setdefault(key, line)
 
     row_id = (row.get('行ID') or '').strip()
     if reasons:
@@ -410,6 +548,8 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         status = 'update'
     else:
         status = 'new'
+    if not reasons:
+        batch_keys.setdefault(key, line)  # 只登记通过校验的行：出错行的键不占坑（审计 F-25）
     return {'line': line, 'rowId': row_id, 'status': status, 'reasons': reasons, 'suggestions': []}
 
 
@@ -469,7 +609,7 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
                                 'suggestions': []})
                 continue
         if table == '价格主表':
-            res = validate_price_row(row, line, work_catalogs, existing_keys, batch_keys)
+            res = validate_price_row(row, line, work_catalogs, existing_keys, batch_keys, old_row=old)
             if res['status'] != 'error':
                 cc = (row.get('国家编码') or '').strip()
                 if cc and cc not in work_catalogs['countries']:
@@ -508,9 +648,12 @@ def summarize(results):
 
 
 def build_price_index(price_rows):
-    """{(国家, 品牌, 型号, 配置1, 配置2)} 主表价格行索引（对标存在性检查用）。"""
-    idx = set()
+    """主表价格行索引（对标表两侧存在性检查用）：
+    {'cc': {(国家, 品牌, 型号, 配置1, 配置2)}, 'any': {(品牌, 型号, 配置1, 配置2)}（任意国家）}。"""
+    by_cc, any_cc = set(), set()
     for row in price_rows:
-        idx.add(((row.get('国家编码') or '').strip(), (row.get('品牌') or '').strip(), (row.get('型号') or '').strip(),
-                 (row.get('配置1') or '').strip(), (row.get('配置2') or '').strip()))
-    return idx
+        prod = ((row.get('品牌') or '').strip(), (row.get('型号') or '').strip(),
+                (row.get('配置1') or '').strip(), (row.get('配置2') or '').strip())
+        by_cc.add(((row.get('国家编码') or '').strip(), *prod))
+        any_cc.add(prod)
+    return {'cc': by_cc, 'any': any_cc}

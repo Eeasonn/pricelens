@@ -168,9 +168,9 @@ function compareModel(a: ModelNode, b: ModelNode): number {
     || a.label.localeCompare(b.label, undefined, { numeric: true });
 }
 
-/** 型号入门信息（选择产品浮窗型号行尾「档位 · 现价」）：现价 = 各配置默认
- *  （最低价）颜色 SKU 最新价的最低值（入门配置口径，币种随筛选）；档位 =
- *  该入门配置的配置级档位代码。无任何有价配置 → price 为 null。 */
+/** 型号入门信息（选择产品浮窗型号行尾「档位 · 现价」）：现价 = 各配置默认版本
+ *  （有价周数最多的颜色，defaultColorSkuIds）最新价的最低值（入门配置口径，币种随筛选）；
+ *  档位 = 该入门配置的配置级档位代码。无任何有价配置 → price 为 null。 */
 export function modelEntryInfo(m: ModelNode, currency: 'usd' | 'local' = 'usd'): { tierCode: string; price: number | null } {
   let price: number | null = null;
   let tierCode = '';
@@ -381,7 +381,7 @@ export function defaultConfigOfModel(model: ModelNode): RomramNode | null {
   return model.romrams.find((item) => item.romram !== '—' || model.romrams.length === 1) ?? null;
 }
 
-/** 配置节点默认（最低价）颜色的最新折后价；缺省色无价时回退到配置内最低有色价。 */
+/** 配置节点默认版本（有价周数最多的颜色）的最新折后价；缺省色无价时回退到配置内最低有色价。 */
 export function referencePriceOf(node: RomramNode | undefined, currency: 'usd' | 'local'): number | null {
   if (!node) return null;
   const valueOf = (skuId: string): number | null => {

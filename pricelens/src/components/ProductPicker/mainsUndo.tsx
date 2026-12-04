@@ -1,32 +1,26 @@
 // ============================================================
 // 选品撤销（2026-12-01 C0 · Kimi 第 2 条「添加 / 删除都能撤销」）：产品组的新增、删除、组内产品移除、
-// 应用整组改动、清空全部——每次写入前记下写入前的 mains，选品面板上出现一条「已 × · 撤销」，
+// 应用整组改动、套用模板——每次写入前记下写入前的 mains，选品面板上出现一条「已 × · 撤销」，
 // 8 秒后自动消失；点撤销 = 原样写回写入前的 mains。只保留最近一步（不是撤销栈），不跨刷新存活。
-// 此前（2026-11-28 定版）「应用、新建与组级删除均无撤销」——按 Kimi 最新反馈改为可撤销。
+// 2026-12-04 审计修复 D-19：8 秒计时与「是否还能撤销」的判定都在 mainsUndoStore——撤销条只是展示；
+// 期间别处改过选品 / 口径变了，条目作废、本条不显示。
 // ============================================================
-import { useEffect, useState } from 'react';
 import { UndoOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { color, fontSize, radius, space } from '../../theme/tokens';
 
-import { UNDO_TTL_MS, clearMainsUndo, getMainsUndo, recordMainsChange, useMainsUndoEntry } from './mainsUndoStore';
+import { isMainsUndoValid, undoMains, useMainsUndoEntry } from './mainsUndoStore';
 
-export { UNDO_TTL_MS, clearMainsUndo, recordMainsChange, useMainsUndoEntry };
+export { UNDO_TTL_MS, clearMainsUndo, isMainsUndoValid, recordMainsChange, undoMains, useMainsUndoEntry } from './mainsUndoStore';
 
-/** 撤销条：选品面板内一行，文字说明做了什么 + 「撤销」；8 秒后自动消失 */
+/** 撤销条：选品面板内一行，文字说明做了什么 + 「撤销」；8 秒后自动消失（计时在 store） */
 export function MainsUndoBar() {
   const entry = useMainsUndoEntry();
-  const { actions } = useFilters();
-  const [, tick] = useState(0);
-  useEffect(() => {
-    if (!entry) return undefined;
-    const t = window.setTimeout(() => {
-      if (getMainsUndo()?.id === entry.id) clearMainsUndo();
-      tick((n) => n + 1);
-    }, UNDO_TTL_MS);
-    return () => window.clearTimeout(t);
-  }, [entry]);
+  const { state, actions } = useFilters();
   if (!entry) return null;
+  const scope = { countryCode: state.countryCode, industry: state.industry };
+  // 期间被别的入口改过选品、或已换了国家 / 产业：这一步不能再撤销，不显示
+  if (!isMainsUndoValid(entry, state.mains, scope)) return null;
   return (
     <div
       role="status"
@@ -49,8 +43,8 @@ export function MainsUndoBar() {
         type="button"
         aria-label="撤销"
         onClick={() => {
-          actions.setMains(entry.previous);
-          clearMainsUndo();
+          const previous = undoMains(state.mains, scope);
+          if (previous) actions.setMains(previous);
         }}
         style={{
           display: 'inline-flex',

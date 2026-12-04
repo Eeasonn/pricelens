@@ -115,14 +115,20 @@ describe('buildOverviewMatrix 金测', () => {
   });
 
   it('生命周期（模型全 SKU 口径）：等于 lifecycleDeltaOf 独立计算；真实数据口径为「首销季 → 末季季均折后价(本币)」', () => {
-    // 9 表数据：Pura 90s Pro Max 在 RU 默认平台只有末季有价（跨不了季）→ 无生命周期；取有跨季数据的我司型号
+    // 取有跨季数据的我司型号逐个对账
     const own = flatModels.filter((m) => m.isOwn && m.lifecyclePct != null);
     expect(own.length).toBeGreaterThan(0);
     for (const m of own) {
       const allSkuIds = dimProduct.filter((p) => p.model_id === m.modelId).map((p) => p.sku_id);
       expect(m.lifecyclePct).toBe(lifecycleDeltaOf(allSkuIds, CC)!.pct);
     }
-    expect(findModel('own-huawei-pura-90s-pro-max').lifecyclePct).toBeNull();
+    // 2026-12-04 审计 F-66：此前这里断言 Pura 90s Pro Max「没有生命周期」，那是时间匹配表「季」列
+    // 9 行错位（W36–W40 被记成 Q4）造成的假象——它在 RU 默认平台从 W39 起有价，W39 / W40 属
+    // Q3、之后属 Q4，跨季成立。季列改正后它有了生命周期，且季度取值须与周三日期一致。
+    const pura = findModel('own-huawei-pura-90s-pro-max');
+    expect(pura.lifecyclePct).toBeGreaterThan(0);
+    expect(dimTime.find((w) => w.week_id === '202639')!.quarter_id).toBe('2026Q3');
+    expect(dimTime.find((w) => w.week_id === '202641')!.quarter_id).toBe('2026Q4');
     // 竞品型号不出生命周期
     expect(findModel('cmp-apple-iphone-17-pro').lifecyclePct).toBeNull();
   });

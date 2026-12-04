@@ -132,6 +132,9 @@ afterEach(() => {
 describe('稳定版价格页：每线渠道/店铺 UI 不渲染', () => {
   it('渠道选择 chip（取价平台小药丸）不存在', () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    // 触发器的无障碍名 2026-12-04 随取价平台浮层收敛（审计 D-12）改为「…点击改选平台」；
+    // 这里锁的是「不渲染」，正则跟随现文案，避免因为文案改了而永远空通过
+    expect(screen.queryByLabelText(/点击改选平台/)).toBeNull();
     expect(screen.queryByLabelText(/点击筛选平台-店铺/)).toBeNull();
   });
 

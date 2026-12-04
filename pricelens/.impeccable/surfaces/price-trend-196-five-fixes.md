@@ -103,3 +103,15 @@
 | 销毛小卡 | `__tests__/marginMiniCard.test.tsx` |
 | 量开关/两模式/右轴 | `__tests__/volumeLayer.test.tsx` |
 | 档位默认关 | `__tests__/tiersDefaultOff.test.tsx` |
+
+## 2026-12-04 审计修复 → 平台口径收敛为单层（D 批 D-10 / D-11 / D-12 / D-13）
+
+- **前提**：2026-12-01 数据重构后 `dim_channel` 一个国家每个平台只有一条渠道（显示名 = 平台名），事实行 `seller` 恒为「—」。12-01 晚 Eason 已把筛选条平台选择器定为纯下拉（`industry-product-picker-v3.md`「2026-12-01 晚」第 1 条）；本次把同一口径补齐到其余三处。
+- **取价平台浮层 `ChannelSelectPopover`**：「平台 → 渠道 → 卖家」三级级联收敛为平台单层——顶部搜索行（按平台名过滤，无命中显示「没有匹配的平台」+「清除搜索」），点平台行 = 固定到该平台，默认平台行带「默认」徽标；底部「自动」胶囊只在产品级入口出现（`withAuto`），说明统一为「自动 = 国家默认平台的最低在架价」。多平台对比的 chip 改选入口没有「自动」口径。原「自动」胶囊右侧的平台名小注取消（与「默认」徽标是同一信息，同屏不出现两遍）。
+- **图例平台小药丸**（`BrandLegendStrip` → `ChannelSelectPopover`）：稳定版自 2026-11-05 起不渲染该入口（见本文复检补充 ③，`stableGlobalPlatform.test` 锁定）；代码路径随新接口更新文案（「点击改选平台」），锁测正则跟随。
+- **多平台对比 `PlatformCompareView`**：线只按平台（`ShopLine` 只剩 platform 一种）；「＋ 添加店铺」改为「＋ 添加平台」，面板 = 平台单层 + 搜索（行尾 ＋/✓ 即加即撤、连点不关），底部「恢复默认」= 该国全部平台；chip 行尾筛选图标 = 改选该线的平台；「· N 店铺 / · N 周」小注、卖家线、店铺线、搜索截断与「共 N 个匹配」提示全部退役；口径注改为「平台 chip = 该平台的最低在架价」。
+- **国家总览页（`?p=overview`）**：平台筛选改用与价格页同一个 `PlatformSelect`（纯下拉，筛选格标签「平台」），三级级联 `PlatformBox.tsx` 不再被引用。
+- **搜索 `shopSearch.ts`**：只按平台名匹配、全量返回（一国平台只有个位数到二十几个，旧 50 条上限与「渠道命中挤占卖家命中」的截断口径一并退役）。
+- **验收**：`components/__tests__/audit-20261204.platformPicker.test.tsx`、`audit-20261204.platformSearch.test.ts`、`chart/PriceTrend/__tests__/audit-20261204.platformOnlyCompare.test.tsx`、`pages/__tests__/audit-20261204.overviewPlatform.test.tsx`。
+- **待办（留给主控 / Eason）**：① `components/FilterBar/PlatformBox.tsx` 已无使用方，删除属删除类未做；② `shopSearch.ts` 文件名已不准确（只搜平台），可改名 `platformSearch.ts`；③ 多平台对比里 chip 的两条无障碍名仍是「取数店铺 / 修改取数店铺」（`platformCompareSession.test.tsx` 锁着），可见文案已改成平台，建议一并改名。
+- **2026-12-04 主控续**：上条待办 ③ 已做——多平台对比 chip 的两条无障碍名改为「取数平台：<平台>，点击隐藏/恢复折线」「改选平台：<平台>」（`platformCompareSession.test.tsx` / `audit-20261204.platformOnlyCompare.test.tsx` 的断言同步）；D-18 的同款在场判定补到走势图 `Chart.tsx` 的 Esc 分层（关闭后的 Modal 只留隐藏节点，不再挡住「Esc 清选区」，回归在 `audit-20261204.brushGuards.test.tsx`）。待办 ①（删除已无引用的 `PlatformBox.tsx`）与 ②（`shopSearch.ts` 改名）属删除 / 改名类，留给 Eason 定（见《待你确认》E-44 一类）。

@@ -6,10 +6,10 @@
 // 静态模式隐藏导入，导出置灰提示。
 // ============================================================
 import { useState } from 'react';
-import { Button, Dropdown, Modal, Space, Tooltip } from 'antd';
+import { Alert, App, Button, Dropdown, Modal, Space, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import { DownloadOutlined, DownOutlined, UploadOutlined } from '@ant-design/icons';
-import { exportUrl, trackAnalyticsEvent, type AdminTable, type QueryParams } from '../../data/adminApi';
+import { apiErrorText, downloadExport, exportUrl, trackAnalyticsEvent, type AdminTable, type QueryParams } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
 import { space } from '../../theme/tokens';
 import { ImportPanel } from './ImportExportPage';
@@ -19,35 +19,38 @@ export interface TableQuickIOProps {
   extraTables?: AdminTable[];
   canEdit: boolean;
   filteredQuery?: QueryParams;
+  /** 当前页面未保存草稿数（>0 时在导入弹窗内提前提示） */
+  unsavedCount?: number;
   onImported?: () => void | Promise<void>;
+  /** 页面上有服务端导出不认识的前端筛选时，由页面自己按屏幕上的结果生成「仅导出当前筛选」的文件
+   *  （2026-12-04 审计 C-45：此前对标页的 系列 / 配对状态 / 搜索 不在导出里）。不传 = 走服务端 filteredQuery */
+  onExportFiltered?: (format: 'xlsx' | 'csv') => void;
 }
 
-function triggerDownload(url: string, detail: string): void {
-  trackAnalyticsEvent({ type: 'export', page: 'config', detail });
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = '';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-}
-
-export default function TableQuickIO({ table, extraTables, canEdit, filteredQuery, onImported }: TableQuickIOProps) {
+export default function TableQuickIO({ table, extraTables, canEdit, filteredQuery, unsavedCount = 0, onImported, onExportFiltered }: TableQuickIOProps) {
+  const { message } = App.useApp();
   const [importOpen, setImportOpen] = useState(false);
   const service = isServiceMode();
 
   const tables: AdminTable[] = [table, ...(extraTables ?? []).filter((t) => t !== table)];
 
+  const triggerDownload = (url: string, fallbackName: string, detail: string): void => {
+    trackAnalyticsEvent({ type: 'export', page: 'config', detail });
+    void downloadExport(url, fallbackName).catch((e) => {
+      message.error(apiErrorText(e));
+    });
+  };
+
   const menuItems: MenuProps['items'] = [
     {
       key: 'xlsx',
       label: '导出 xlsx 模板',
-      onClick: () => triggerDownload(exportUrl(table, 'xlsx'), `${table}:xlsx`),
+      onClick: () => triggerDownload(exportUrl(table, 'xlsx'), `${table}.xlsx`, `${table}:xlsx`),
     },
     {
       key: 'csv',
       label: '导出 csv',
-      onClick: () => triggerDownload(exportUrl(table, 'csv'), `${table}:csv`),
+      onClick: () => triggerDownload(exportUrl(table, 'csv'), `${table}.csv`, `${table}:csv`),
     },
     ...(filteredQuery
       ? [
@@ -55,12 +58,12 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
           {
             key: 'filtered-xlsx',
             label: '仅导出当前筛选（xlsx）',
-            onClick: () => triggerDownload(exportUrl(table, 'xlsx', filteredQuery), `${table}:filtered-xlsx`),
+            onClick: () => (onExportFiltered ? onExportFiltered('xlsx') : triggerDownload(exportUrl(table, 'xlsx', filteredQuery), `${table}-筛选.xlsx`, `${table}:filtered-xlsx`)),
           },
           {
             key: 'filtered-csv',
             label: '仅导出当前筛选（csv）',
-            onClick: () => triggerDownload(exportUrl(table, 'csv', filteredQuery), `${table}:filtered-csv`),
+            onClick: () => (onExportFiltered ? onExportFiltered('csv') : triggerDownload(exportUrl(table, 'csv', filteredQuery), `${table}-筛选.csv`, `${table}:filtered-csv`)),
           },
         ]
       : []),
@@ -101,6 +104,14 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
           destroyOnHidden
         >
           <div style={{ maxHeight: '72vh', overflowY: 'auto' }}>
+            {unsavedCount > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                message={`当前页面有 ${unsavedCount} 处未保存修改，导入完成刷新列表前将再次确认是否丢弃草稿`}
+                style={{ marginBottom: space.md }}
+              />
+            )}
             <ImportPanel
               tables={tables}
               defaultTable={table}

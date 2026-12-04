@@ -2,7 +2,8 @@
 // 模板（产品对组合）存储与纯计算 —— 「选择产品」浮窗与模板编辑浮窗共用。
 // 持久化 = localStorage LPL3.ui.mainCombos（第一百三十轮起显式保存：
 // 不再随浮窗收起自动记录；单模板 = 一个产品对，多对 = 模板组，上限 8 淘汰最旧）。
-// 无副作用（读写在 try 内兜底）；不持有 React 状态。
+// 读写在 try 内兜底。2026-12-04 审计修复 D-28：补「模板变更通知」——写入后通知订阅方
+// 重读（模板行经 useSyncExternalStore 订阅，见文末）；模块加载时不触碰 window / localStorage。
 // ============================================================
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import { LPL } from '../../state/lplKeys';
@@ -66,16 +67,21 @@ export function readCombos(): StoredCombo[] {
   }
 }
 
-/** 模板持久化（写入失败静默忽略，仅内存生效） */
+/** 模板持久化（写入失败静默忽略，仅内存生效）；写入后通知订阅方（模板行随即刷新） */
 export function writeCombos(combos: StoredCombo[]): void {
   try {
-    localStorage.setItem(LPL.uiMainCombos, JSON.stringify(combos));
+    const raw = JSON.stringify(combos);
+    localStorage.setItem(LPL.uiMainCombos, raw);
+    cachedRaw = raw;
+    cacheByIndustry.clear();
   } catch {
     /* 存储不可用忽略 */
   }
+  emitCombosChange();
 }
 
-/** 模板数上限（放不下的收进「更多」下拉；超限淘汰最旧） */
+/** 模板数上限：存满后再存新的 = 替换最旧的（保存前在弹窗里提示，
+ *  2026-12-04 审计修复 D-29；此前注释写的「放不下的收进『更多』下拉」在实现里不存在） */
 export const TEMPLATE_CAP = 8;
 
 /** 主品集合签名（去重口径：只看主品，不看对比区/颜色） */
@@ -144,4 +150,50 @@ export function planAppend(
     // 只产出确有新增对比的合并项（零新增的卡不进计划 → tooltip 如实）
     merges: [...mergeMap.entries()].flatMap(([cardId, m]) => (m.adds.length ? [{ cardId, compares: m.adds }] : [])),
   };
+}
+
+// ---------------- 模板变更通知（2026-12-04 审计修复 D-28） ----------------
+// 模板行此前是本地 state、只在换产业时重读：同一屏点「存为模板」成功后模板行里没有新 chip，
+// 要关掉浮窗重开或切一次产业才出现。这里做一个最小的外部 store：writeCombos 之后通知订阅方
+// 重读；别的标签页改了同一个键（storage 事件）也通知。订阅方 = TemplateRow（useSyncExternalStore）。
+
+const listeners = new Set<() => void>();
+const emitCombosChange = (): void => listeners.forEach((l) => l());
+
+/** 订阅模板变更；返回退订函数（useSyncExternalStore 的 subscribe） */
+export function subscribeCombos(listener: () => void): () => void {
+  listeners.add(listener);
+  // localStorage.clear() 触发的 storage 事件 key 为 null：一律当作「可能变了」
+  const onStorage = (e: StorageEvent): void => {
+    if (e.key == null || e.key === LPL.uiMainCombos) listener();
+  };
+  window.addEventListener('storage', onStorage);
+  return () => {
+    listeners.delete(listener);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+let cachedRaw: string | null | undefined;
+const cacheByIndustry = new Map<string, StoredCombo[]>();
+
+/** 模板行的快照读取（useSyncExternalStore 的 getSnapshot）：存储里的原始串没变就返回同一个数组
+ *  引用——快照引用稳定是 useSyncExternalStore 的契约；存储被本页写过的，writeCombos 已同步缓存。 */
+export function readCombosSnapshot(industry: string): StoredCombo[] {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(LPL.uiMainCombos);
+  } catch {
+    /* 存储不可用：按空处理 */
+  }
+  if (raw !== cachedRaw) {
+    cachedRaw = raw;
+    cacheByIndustry.clear();
+  }
+  let list = cacheByIndustry.get(industry);
+  if (!list) {
+    list = readCombosOf(industry);
+    cacheByIndustry.set(industry, list);
+  }
+  return list;
 }

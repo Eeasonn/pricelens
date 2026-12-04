@@ -6,11 +6,13 @@
 //  · 双栏排行：左 = 按访客统计（谁在看），右 = 按国家（中文名）与按页面模块热度。
 //  · 底部：最近访问明细表（按事件类型与关键词筛选）。
 // ============================================================
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Empty, Input, Segmented, Select, Space, Spin, Table, Tooltip } from 'antd';
 import { CopyOutlined, DownloadOutlined, GlobalOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import {
   analyticsExportUrl,
+  apiErrorText,
+  downloadExport,
   fetchAnalyticsSummary,
   fetchServerInfo,
   type AnalyticsSummary,
@@ -18,7 +20,7 @@ import {
 } from '../../data/adminApi';
 import { ROLE_LABELS, type AccessRole } from '../../access/role';
 import { color, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
-import { AdminCard, AdminProvider, StatusTag, adminFont, countryNameOf, formatInt, numStyle, type TagTone } from './adminUi';
+import { AdminCard, AdminProvider, StatusTag, adminFont, countryNameOf, formatInt, formatTs, numStyle, roleLabelOf, type TagTone } from './adminUi';
 
 const EVENT_TYPE_META: Record<string, { label: string; tone: TagTone }> = {
   pageview: { label: '页面访问', tone: 'neutral' },
@@ -27,9 +29,6 @@ const EVENT_TYPE_META: Record<string, { label: string; tone: TagTone }> = {
   export: { label: '数据导出', tone: 'new' },
   write: { label: '数据修改', tone: 'warn' },
 };
-
-const roleLabelOf = (r: string): string => ROLE_LABELS[r as AccessRole] ?? (r || '—');
-const formatTs = (ts: string): string => (ts ? ts.replace('T', ' ').slice(0, 19) : '—');
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -58,6 +57,8 @@ async function copyText(text: string): Promise<boolean> {
 /** 轻量 SVG 每日 PV（柱）+ UV（折线）趋势图 */
 function DailyTrendSvg({ data }: { data: AnalyticsSummary['daily'] }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  // 「逐日明细」：触屏与读屏用户没有悬停，给出一张可展开的逐日小表（2026-12-04 审计 C-65）
+  const [showTable, setShowTable] = useState(false);
   if (!data.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该时间范围内暂无访问记录" />;
 
   const W = 820;
@@ -72,7 +73,7 @@ function DailyTrendSvg({ data }: { data: AnalyticsSummary['daily'] }) {
   const maxPv = Math.max(1, ...data.map((d) => d.views));
   const maxUv = Math.max(1, ...data.map((d) => d.uniqueUsers));
   const maxVal = Math.max(maxPv, maxUv);
-  const yTicks = [0, Math.round(maxVal / 2), maxVal];
+  const yTicks = maxVal <= 1 ? [0, maxVal] : [...new Set([0, Math.round(maxVal / 2), maxVal])];
   const stepX = plotW / Math.max(1, data.length);
   const barW = Math.max(4, Math.min(20, stepX * 0.56));
 
@@ -106,9 +107,21 @@ function DailyTrendSvg({ data }: { data: AnalyticsSummary['daily'] }) {
       </div>
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        style={{ width: '100%', height: 180, display: 'block', fontVariantNumeric: 'tabular-nums' }}
+        style={{ width: '100%', height: 180, display: 'block', fontVariantNumeric: 'tabular-nums', outline: 'none' }}
         role="img"
-        aria-label="每日访问量与独立访客趋势图"
+        // 图可聚焦：聚焦落到最后一天，← / → 逐日移动，读数与悬停同一处（审计 C-65）
+        tabIndex={0}
+        aria-label={`${hovered ? `${hovered.date}，访问量 ${formatInt(hovered.views)}，独立访客 ${formatInt(hovered.uniqueUsers)}，登录 ${formatInt(hovered.logins)}，导出 ${formatInt(hovered.exports)}。` : ''}每日访问量与独立访客趋势图，共 ${data.length} 天；聚焦后用左右方向键逐日查看`}
+        onFocus={() => setHoverIdx((i) => i ?? data.length - 1)}
+        onBlur={() => setHoverIdx(null)}
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+          e.preventDefault();
+          setHoverIdx((i) => {
+            const cur = i ?? data.length - 1;
+            return e.key === 'ArrowLeft' ? Math.max(0, cur - 1) : Math.min(data.length - 1, cur + 1);
+          });
+        }}
         onMouseLeave={() => setHoverIdx(null)}
       >
         {/* 水平参考线与刻度 */}
@@ -167,6 +180,37 @@ function DailyTrendSvg({ data }: { data: AnalyticsSummary['daily'] }) {
           />
         ))}
       </svg>
+      <button
+        type="button"
+        aria-expanded={showTable}
+        onClick={() => setShowTable((v) => !v)}
+        style={{ marginTop: 4, border: 'none', background: 'transparent', padding: 0, fontSize: adminFont.note, color: color.link, cursor: 'pointer' }}
+      >
+        {showTable ? '收起逐日明细' : '逐日明细'}
+      </button>
+      {showTable && (
+        <table data-testid="analytics-daily-table" style={{ marginTop: 4, borderCollapse: 'collapse', fontSize: adminFont.note }}>
+          <caption style={{ textAlign: 'left', color: color.mute, padding: '2px 0' }}>每日访问量与独立访客</caption>
+          <thead>
+            <tr>
+              {['日期', '访问量', '独立访客', '登录', '导出'].map((h) => (
+                <th key={h} scope="col" style={{ textAlign: 'left', padding: '2px 8px 2px 0', fontWeight: 500, color: color.mute, borderBottom: `1px solid ${color.hairline}` }}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {data.map((d) => (
+              <tr key={d.date} style={{ borderBottom: `1px solid ${color.hairline}` }}>
+                <th scope="row" className="tnum" style={{ textAlign: 'left', padding: '2px 8px 2px 0', fontWeight: 500, color: color.ink }}>{d.date}</th>
+                <td className="tnum" style={{ padding: '2px 8px 2px 0' }}>{formatInt(d.views)}</td>
+                <td className="tnum" style={{ padding: '2px 8px 2px 0' }}>{formatInt(d.uniqueUsers)}</td>
+                <td className="tnum" style={{ padding: '2px 8px 2px 0' }}>{formatInt(d.logins)}</td>
+                <td className="tnum" style={{ padding: '2px 8px 2px 0' }}>{formatInt(d.exports)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }
@@ -186,24 +230,45 @@ export default function AnalyticsPage() {
   // 明细表筛选
   const [eventTypeFilter, setEventTypeFilter] = useState<string>('');
   const [eventSearch, setEventSearch] = useState('');
+  const reqIdRef = useRef(0);
 
   const load = useCallback(async (rangeDays: number) => {
+    const seq = ++reqIdRef.current;
     setLoading(true);
     setError(null);
+    // 切换统计范围时先清掉旧范围数据，避免加载中或失败时「旧数字配新范围说明」（C-63）
+    setSummary((prev) => (prev && prev.days === rangeDays ? prev : null));
     try {
-      const [sum, info] = await Promise.all([fetchAnalyticsSummary(rangeDays), fetchServerInfo()]);
+      const sum = await fetchAnalyticsSummary(rangeDays);
+      if (seq !== reqIdRef.current) return;
       setSummary(sum);
-      setServerInfo(info);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (seq !== reqIdRef.current) return;
+      setSummary(null);
+      setError(apiErrorText(e));
     } finally {
-      setLoading(false);
+      if (seq === reqIdRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load(days);
   }, [days, load]);
+
+  // 服务器信息与时间范围无关：只取一次（此前每换一次范围都重新请求，审计 C-65）
+  useEffect(() => {
+    let alive = true;
+    fetchServerInfo()
+      .then((info) => {
+        if (alive) setServerInfo(info);
+      })
+      .catch(() => {
+        /* 局域网地址条读不到不影响统计 */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const handleCopy = async (url: string): Promise<void> => {
     const ok = await copyText(url);
@@ -243,6 +308,7 @@ export default function AnalyticsPage() {
   }, [summary, eventTypeFilter, eventSearch]);
 
   const totals = summary?.totals;
+  const loadedDays = summary?.days ?? null;
   const kpis = [
     {
       label: '总访问量 PV',
@@ -252,7 +318,7 @@ export default function AnalyticsPage() {
     {
       label: '独立访客 UV',
       value: totals ? formatInt(totals.uniqueUsers) : '—',
-      sub: `近 ${days} 天去重账号`,
+      sub: loadedDays != null ? `近 ${loadedDays} 天去重账号` : '',
     },
     {
       label: '今日访问 / 访客',
@@ -296,7 +362,16 @@ export default function AnalyticsPage() {
               <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load(days)}>
                 刷新
               </Button>
-              <Button size="small" icon={<DownloadOutlined />} href={analyticsExportUrl(days)}>
+              <Button
+                size="small"
+                icon={<DownloadOutlined />}
+                disabled={!!error || loading}
+                onClick={() => {
+                  void downloadExport(analyticsExportUrl(days), `访问记录-近${days}天.csv`).catch((e) => {
+                    message.error(apiErrorText(e));
+                  });
+                }}
+              >
                 导出访问记录 CSV
               </Button>
             </Space>
@@ -408,6 +483,7 @@ export default function AnalyticsPage() {
                 size="small"
                 prefix={<SearchOutlined style={{ color: color.mute }} />}
                 placeholder="账号 / 姓名 / IP"
+                aria-label="搜索访客"
                 value={userSearch}
                 onChange={(e) => setUserSearch(e.target.value)}
                 style={{ width: 148 }}
@@ -521,6 +597,7 @@ export default function AnalyticsPage() {
                 size="small"
                 prefix={<SearchOutlined style={{ color: color.mute }} />}
                 placeholder="搜索账号 / 国家 / IP / 详情"
+                aria-label="搜索访问明细"
                 value={eventSearch}
                 onChange={(e) => setEventSearch(e.target.value)}
                 style={{ width: 204 }}

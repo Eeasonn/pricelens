@@ -1,11 +1,11 @@
 // ============================================================
 // 服务器部署包装配（11 张表 + 三层 RBAC + 局域网共享 + 访问运营统计）
-// npm run server:bundle -- [--no-build] [--no-smoke] [--with-wheels]
+// npm run server:bundle -- [--no-build] [--no-smoke] [--with-wheels] [--force]
 // 产出 PriceLens-Server-<日期>/
 //   ├─ server.py / store.py / tables.py / validate.py / pack_builder.py / auth.py / analytics.py / xlsx_io.py …
 //   ├─ web/                           前端静态文件（= dist）
-//   ├─ data/tables/                   11 张表（权威数据，取本机 server/data/tables 现货）
-//   ├─ data/latest-pack.json          打包结果（包内 server.py --rebuild 生成）
+//   ├─ data/tables/                   11 张表（权威数据，取本机 server/data/tables 现货；缺表时补空表头）
+//   ├─ data/latest-pack.json          最近一次打包的落盘副本（无读取方；服务器启动时从 data/tables/*.csv 现打进内存）
 //   ├─ 启动PriceLens（局域网共享）.bat
 //   ├─ 启动PriceLens（仅本机）.bat
 //   ├─ 开放Windows防火墙端口8321.bat
@@ -27,6 +27,7 @@ const liveData = join(serverDir, 'data'); // 本机数据文件夹（现货 = �
 const noBuild = process.argv.includes('--no-build');
 const noSmoke = process.argv.includes('--no-smoke');
 const withWheels = process.argv.includes('--with-wheels');
+const forceOverwrite = process.argv.includes('--force');
 
 const die = (msg) => {
   console.error(`[server-bundle] ${msg}`);
@@ -51,6 +52,11 @@ const ymd = `${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, '0
 const outDir = join(repoRoot, 'PriceLens-Server', `PriceLens-Server-${ymd}`);
 const dataDir = join(outDir, 'data');
 
+// F-73：删除输出目录前检查是否已有运行时数据（accounts.json / backups/），避免静默清空已使用目录
+if (!forceOverwrite && (existsSync(join(dataDir, 'accounts.json')) || existsSync(join(dataDir, 'backups')))) {
+  die(`输出目录已存在运行时数据（data/accounts.json 或 data/backups/）：${outDir}\n请先备份或更换输出目录；如确认覆盖请显式传入 --force。`);
+}
+
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(dataDir, { recursive: true });
 
@@ -62,38 +68,50 @@ const serverPy = readdirSync(serverDir)
 for (const f of serverPy) copyFileSync(join(serverDir, f), join(outDir, f));
 cpSync(distDir, join(outDir, 'web'), { recursive: true });
 
-// ---- 11 张表（权威数据，必带）----
+// ---- 11 张表（权威数据；构建机缺某张表时按 server/tables.py 列定义补空表头）----
 const liveTables = join(liveData, 'tables');
-const TABLE_NAMES = [
-  '价格主表',
-  '销量表',
-  '对标表',
-  '大促表',
-  '档位阶梯',
-  '时间匹配',
-  '产品树',
-  '链接运营表',
-  '国家默认平台',
-  '对比品牌配置',
-  '补采任务',
-];
-const missingTables = TABLE_NAMES.filter((t) => !existsSync(join(liveTables, `${t}.csv`)));
-if (missingTables.length) die(`本机 server/data/tables 缺表：${missingTables.join('、')}`);
+const tableColumns = JSON.parse(
+  execFileSync(
+    'python3',
+    [
+      '-X',
+      'utf8',
+      '-c',
+      'import json, sys; sys.path.insert(0, sys.argv[1]); from tables import TABLES; print(json.dumps({k: v["columns"] for k, v in TABLES.items()}, ensure_ascii=False))',
+      serverDir,
+    ],
+    { encoding: 'utf8' },
+  ),
+);
+const TABLE_NAMES = Object.keys(tableColumns);
 mkdirSync(join(dataDir, 'tables'), { recursive: true });
-const inventory = { tables: [] };
+const emptyCreated = [];
 for (const t of TABLE_NAMES) {
   const src = join(liveTables, `${t}.csv`);
-  copyFileSync(src, join(dataDir, 'tables', `${t}.csv`));
-  const rows = readFileSync(src, 'utf8').split('\n').filter((l) => l.trim()).length - 1;
-  inventory.tables.push(`${t} ${rows} 行`);
+  const dst = join(dataDir, 'tables', `${t}.csv`);
+  if (existsSync(src)) {
+    copyFileSync(src, dst);
+  } else {
+    // 缺表时写仅含 UTF-8 BOM 表头的空表，避免例如尚未生成「补采任务.csv」的机器无法装配
+    writeFileSync(dst, `\uFEFF${tableColumns[t].join(',')}\n`, 'utf8');
+    emptyCreated.push(t);
+  }
 }
-console.log(`[server-bundle] data/tables ← 本机现货：${inventory.tables.join(' · ')}`);
+if (emptyCreated.length) {
+  console.warn(`[server-bundle] 本机缺表，已按 TABLES 列定义写入空表头：${emptyCreated.join('、')}`);
+}
 
-// ---- 包内干净重建：打包结果只由包内 11 张表生成 ----
+// ---- 包内验证打包（产出 latest-pack.json 落盘副本，并提取精确表行数）----
 console.log('[server-bundle] 包内打包（server.py --rebuild）…');
 const rb = spawnSync('python3', ['-X', 'utf8', 'server.py', '--rebuild'], { cwd: outDir, stdio: 'inherit' });
 if (rb.status !== 0) die('包内打包失败');
-if (!existsSync(join(dataDir, 'latest-pack.json'))) die('包内打包后缺 data/latest-pack.json');
+const latestPackPath = join(dataDir, 'latest-pack.json');
+if (!existsSync(latestPackPath)) die('包内打包后缺 data/latest-pack.json');
+const packCounts = JSON.parse(readFileSync(latestPackPath, 'utf8'))?.meta?.counts || {};
+const inventory = {
+  tables: TABLE_NAMES.map((t) => `${t} ${typeof packCounts[t] === 'number' ? packCounts[t] : 0} 行`),
+};
+console.log(`[server-bundle] data/tables ← 本机现货：${inventory.tables.join(' · ')}`);
 // --rebuild 会生成账号文件；账号与统计日志不随包（首次启动在内部机器上生成）
 rmSync(join(dataDir, 'accounts.json'), { force: true });
 rmSync(join(dataDir, 'analytics-events.jsonl'), { force: true });
@@ -110,10 +128,11 @@ writeFileSync(
     '  销量表.csv / 对标表.csv / 大促表.csv / 档位阶梯.csv / 时间匹配.csv',
     '  产品树.csv / 链接运营表.csv / 国家默认平台.csv / 对比品牌配置.csv / 补采任务.csv',
     '  每张表首列「行ID」由系统分配，不要手改。',
-    '  服务器停机时也可以直接编辑这些 csv（UTF-8 或 GBK 均可），再双击上一级的「重建数据.bat」。',
+    '  服务器停机时也可以直接编辑这些 csv（UTF-8 或 GBK 均可），改完直接重启服务器即可生效',
+    '  （服务器启动时会自动从 data/tables/*.csv 重新打包进内存；也可运行上一级「重建数据.bat」预先验证）。',
     '',
     '【系统文件 · 不要手编】',
-    '  latest-pack.json        打包结果（服务器发给前端的那一份）',
+    '  latest-pack.json        最近一次打包的落盘副本（无读取方；服务器启动时从 tables/*.csv 现打进内存）',
     '  accounts.json           账号与角色（密码只存加盐哈希）；首次启动自动生成，请在应用内管理',
     '  analytics-events.jsonl  访问运营与操作日志（JSONL，自动滚动保留）',
     '  backups/                每次写入前的自动备份（管理员可在数据管理台一键恢复）',
@@ -139,6 +158,31 @@ const pyCheckLines = [
   ')',
 ];
 
+// F-70：服务器就绪后再打开浏览器——后台起一个轻量 Python 探测循环（每 1 秒测 /api/ping，上限 60 秒）
+// 写成独立小脚本文件放入包内，供两个启动 bat 调用，避免 bat 引号转义踩坑
+const openBrowserScript = [
+  'import os, time, urllib.request, webbrowser',
+  'p = os.environ.get("PRICLENS_PORT", "8321")',
+  'u = f"http://localhost:{p}"',
+  // 本机回环请求不走系统代理：公司电脑若配了全局代理且没有 localhost 例外，探测会一直失败
+  'opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))',
+  'ready = False',
+  'for _ in range(60):',
+  '    time.sleep(1)',
+  '    try:',
+  '        if opener.open(u + "/api/ping", timeout=2).status == 200:',
+  '            ready = True',
+  '            break',
+  '    except Exception:',
+  '        pass',
+  'if ready:',
+  '    webbrowser.open(u)',
+  'else:',
+  '    print(f"[提示] 等待服务器就绪超时，请手动打开 {u}")',
+  '',
+].join('\n');
+writeFileSync(join(outDir, '_open_browser_when_ready.py'), openBrowserScript, 'utf8');
+
 writeFileSync(
   join(outDir, '启动PriceLens（局域网共享）.bat'),
   CRLF([
@@ -150,13 +194,13 @@ writeFileSync(
     'if "%PRICLENS_PORT%"=="" set PRICLENS_PORT=8321',
     'echo ============================================================',
     'echo   PriceLens 内网服务器（局域网共享模式）',
-    'echo   1. 本机浏览器会自动打开 http://localhost:%PRICLENS_PORT%',
+    'echo   1. 服务器就绪后，本机浏览器会自动打开 http://localhost:%PRICLENS_PORT%',
     'echo   2. 请把下方显示的 http://192.168.x.x:%PRICLENS_PORT% 发给同 WiFi 同事',
     'echo   3. 若同事打不开，请右键「以管理员身份运行」一次：开放Windows防火墙端口8321.bat',
     'echo   4. 使用期间请保持本窗口开启，关闭窗口即停止服务',
     'echo ============================================================',
     'echo.',
-    'start "" http://localhost:%PRICLENS_PORT%',
+    'start "" /b python -X utf8 _open_browser_when_ready.py',
     'python -X utf8 server.py',
     'pause',
     '',
@@ -178,7 +222,7 @@ writeFileSync(
     'echo   只有当前电脑可以访问；需要给同 WiFi 同事使用时请改用「启动PriceLens（局域网共享）.bat」',
     'echo ============================================================',
     'echo.',
-    'start "" http://localhost:%PRICLENS_PORT%',
+    'start "" /b python -X utf8 _open_browser_when_ready.py',
     'python -X utf8 server.py',
     'pause',
     '',
@@ -186,6 +230,10 @@ writeFileSync(
   'utf8',
 );
 
+// F-72 现状说明（暂不改动，待 Eason 定）：
+// 当前 profile=any 会对域 / 专用 / 公用（含咖啡馆、机场等公共 Wi-Fi）全部放行 TCP 8321，
+// 存在明文 HTTP 暴露风险；但收紧到 profile=private,domain 会挡住使用公共 Wi-Fi 的同事，
+// 故保持现状，后续由 Eason 拍板是否收紧。
 writeFileSync(
   join(outDir, '开放Windows防火墙端口8321.bat'),
   CRLF([
@@ -221,16 +269,23 @@ writeFileSync(
     '@echo off',
     'chcp 65001 >nul',
     'cd /d "%~dp0"',
-    'netstat -ano | findstr /R /C:":8321 .*LISTENING" >nul',
+    'if "%PRICLENS_PORT%"=="" set PRICLENS_PORT=8321',
+    'netstat -ano | findstr /R /C:":%PRICLENS_PORT% .*LISTENING" >nul',
     'if not errorlevel 1 (',
-    '  echo [!] PriceLens 服务器正在运行：请在「数据管理」里改数据（保存即生效）；要直接改 csv 请先关掉服务器再重建。',
+    '  echo [!] 检测到端口 %PRICLENS_PORT% 上 PriceLens 服务器正在运行：请在「数据管理」里改数据（保存即生效）；要直接改 csv 请先关掉服务器再操作。',
     '  pause',
     '  exit /b 0',
     ')',
-    'echo 正在按 data/tables 的 11 张表重新打包（约 10 秒，请勿关闭窗口）…',
+    'echo 正在按 data/tables 的 11 张表校验并重新打包（约 10 秒，请勿关闭窗口）…',
     'python -X utf8 server.py --rebuild',
+    'if errorlevel 1 (',
+    '  echo.',
+    '  echo [!] 重建失败，请检查上方错误信息。',
+    '  pause',
+    '  exit /b 1',
+    ')',
     'echo.',
-    'echo 重建完成。重启服务器并刷新浏览器即可看到新数据。',
+    'echo 重建完成（已生成 latest-pack.json 落盘副本）。重启服务器并刷新浏览器即可看到新数据。',
     'pause',
     '',
   ]),
@@ -434,7 +489,7 @@ const usage = `# PriceLens 内网服务器版（局域网共享部署）· ${ymd
 
 - 在线：管理员或数据维护员进入「数据管理」——查看、改单元格、导出模板、导入（逐行校验，有错默认整批不入库）、数据清洁检查、补采任务管理。保存即重新打包，全员刷新即刻生效。
 - 备份恢复：每次写入前自动备份至 \`data/backups/\`，管理员可在「备份恢复」一键回滚。
-- 离线：服务器停机时可直接改 \`data/tables/*.csv\`，再双击 \`重建数据.bat\`。
+- 离线：服务器停机时可直接改 \`data/tables/*.csv\`，改完重启服务器即可生效（服务器启动时会自动从 csv 重新打包进内存；也可运行 \`重建数据.bat\` 预先验证）。
 
 ## 6. 部署后验证清单
 

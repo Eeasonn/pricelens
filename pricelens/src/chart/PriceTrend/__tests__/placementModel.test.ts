@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import type { Series, SeriesPoint } from '../../../dataModel/types';
 import type { ProductSelection } from '../../../state/filtersTypes';
 import { dimTime } from '../../../data';
-import { enumerateBuckets, dataBucketRange } from '../helpers';
+import { enumerateBuckets, dataBucketRange, fmtAxisTick, segTicks } from '../helpers';
 import {
   PLACEMENT_DOMAIN_PAD,
   effectiveColumnsLayout,
@@ -16,6 +16,8 @@ import {
   placementBucketLabel,
   placementDateOf,
   placementModelOf,
+  placementDomainOf,
+  placementScaleOf,
 } from '../columnsModel';
 
 const pt = (bucketId: string, price: number | null, rrp: number | null = null): SeriesPoint => ({
@@ -188,5 +190,31 @@ describe('effectiveColumnsLayout', () => {
     expect(effectiveColumnsLayout({ layout: 'placement' })).toBe('placement');
     expect(effectiveColumnsLayout({})).toBe('trend');
     expect(effectiveColumnsLayout({ layout: 'trend' })).toBe('trend');
+  });
+});
+
+describe('共享轴域 · 近同值退化保护（2026-12-04 审计 B-04）', () => {
+  const tickTexts = (prices: number[]): string[] => {
+    const scale = placementScaleOf(placementDomainOf(prices), 320);
+    return segTicks(scale.segs[0], scale.interval).map((t) => fmtAxisTick(t, scale.interval));
+  };
+
+  it('可见价差只有 1 个单位（499 / 500）：按值的 8% 对称外扩，刻度文案互不重复', () => {
+    const texts = tickTexts([499, 500]);
+    expect(texts.length).toBeGreaterThan(1);
+    expect(new Set(texts).size).toBe(texts.length); // 此前「499 / 499 / 500 / 500」
+    expect(placementScaleOf(placementDomainOf([499, 500]), 320).interval).toBeGreaterThanOrEqual(1);
+  });
+
+  it('≥1000 的窄价差（1,299 / 1,301）：不再出现「1.2993K」这类四五位小数的刻度', () => {
+    const texts = tickTexts([1299, 1301]);
+    expect(new Set(texts).size).toBe(texts.length);
+    for (const t of texts) expect(t.split('.')[1]?.replace('K', '')?.length ?? 0).toBeLessThanOrEqual(2);
+  });
+
+  it('正常价差仍按跨度 8% 外扩；近同值 / 同值都按值的 8% 以中点对称外扩', () => {
+    expect(placementDomainOf([1000, 2000])).toEqual({ min: 1000 - 1000 * PLACEMENT_DOMAIN_PAD, max: 2000 + 1000 * PLACEMENT_DOMAIN_PAD });
+    expect(placementDomainOf([500, 500])).toEqual(placementDomainOf([499.5, 500.5]));
+    expect(placementDomainOf([500, 500])).toEqual({ min: 460, max: 540 });
   });
 });

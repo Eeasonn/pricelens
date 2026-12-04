@@ -70,6 +70,29 @@ describe('normalizeSalesRows', () => {
   });
 
   it('空维表：全部 unmatched', () => {
-    expect(normalizeSalesRows([row()], { regions, products: [] })).toEqual({ facts: [], unmatched: 1, skipped: 0 });
+    expect(normalizeSalesRows([row()], { regions, products: [] })).toEqual({ facts: [], unmatched: 1, skipped: 0, configUnmatched: 0 });
+  });
+
+  // 2026-12-04 审计修复 E-02：真实销量表里有 725 行型号对得上、配置列与产品树对不上，取数时一行也匹配不上，
+  // 此前不计任何数（Watch GT 6 Pro 全国家全周期不出量，界面没有任何提示）
+  it('E-02：型号与国家对得上、配置与产品树对不上 → 计入 configUnmatched；事实行照旧保留（只计数，不改取数）', () => {
+    const { facts, unmatched, skipped, configUnmatched } = normalizeSalesRows([
+      row(), // 配置对得上
+      row({ category1: '' }), // 配置1 为空，产品树里该型号只有 12+256GB
+      row({ category1: '16+512GB', qty: 4 }), // 产品树里没有的配置
+      // 事实行带了配置3，产品树该配置的配置3 为空 → 三项不全等
+      row({ modelId: 'cmp-samsung-galaxy-tab-s10', category1: '8+256GB', category2: '柔光屏', category3: 'PaperMatte', qty: 2 }),
+    ], { regions, products });
+    expect(unmatched).toBe(0);
+    expect(skipped).toBe(0);
+    expect(configUnmatched).toBe(3);
+    expect(facts).toHaveLength(4);
+  });
+
+  it('E-02：事实行不带配置3 = 通配，算对得上', () => {
+    const { configUnmatched } = normalizeSalesRows([
+      row({ modelId: 'cmp-samsung-galaxy-tab-s10', category1: '8+256GB', category2: '柔光屏' }),
+    ], { regions, products });
+    expect(configUnmatched).toBe(0);
   });
 });

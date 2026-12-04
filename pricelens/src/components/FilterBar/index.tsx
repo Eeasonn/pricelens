@@ -11,7 +11,6 @@ import TimeBox from './TimeBox';
 import GranularityBox from './GranularityBox';
 import ProductPickerFlyout from '../ProductPicker/ProductPickerModal';
 import { useFilters } from '../../state/FiltersContext';
-import { usePage } from '../../state/PageContext';
 import { useSlotUi } from '../ProductPicker/slotUi';
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
 import BrandDot, { brandLabelOf } from '../BrandMark';
@@ -53,12 +52,11 @@ const groupSummaryLine = (m: MainProduct, i: number): string => {
 
 /** 「产业与产品」入口（2026-12-01 Figma 方案 A v3 F1）：触发器单行 36 高——
  *  产业（13/600）｜品牌色点 + 品牌（mute）+ 型号（13/500）+ vs N 款，与平台、币种等控件同高同基线。
- *  0 组：未选择产品 · 点此添加产品组；多组：各组主品型号串（超长省略）。
+ *  0 组：未选择产品 · 点此添加产品组；多组：各组主品型号串（超长省略；没有主品的组写「未选主分析产品」）。
  *  2026-12-04 Eason「上面这里显示的时候不要带规格」：入口上的可见文字只写到型号，配置只在悬停全量摘要里。 */
 function ProductPickerEntry() {
   const { state } = useFilters();
   const { open, onOpenChange: setOpen } = useSlotUi();
-  const { page } = usePage();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const mains = state.mains;
   const single = mains.length === 1 ? mains[0] : null;
@@ -66,7 +64,9 @@ function ProductPickerEntry() {
   const hoverTitle = mains.length
     ? [`${industryLabel} · 产品对标`, ...mains.map(groupSummaryLine)].join('\n')
     : `${industryLabel} · 尚未选择主分析产品与对比产品`;
-  const mainNames = mains.filter((m) => m.main).map((m) => modelNameOf(m.main!.modelId));
+  // 每组都如实列出：没有主品的组写「未选主分析产品」（2026-12-04 审计修复 D-15：此前没有主品的组被静默丢弃，
+  //  全是空对时入口文字为空）
+  const mainNames = mains.map((m) => (m.main ? modelNameOf(m.main.modelId) : EMPTY_MAIN_LABEL));
   const ellipsis: CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
   return (
     <ProductPickerFlyout open={open} onOpenChange={setOpen}>

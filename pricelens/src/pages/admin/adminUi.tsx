@@ -14,8 +14,10 @@ import type { CSSProperties, ReactNode } from 'react';
 import { Button, ConfigProvider } from 'antd';
 import { ExportOutlined } from '@ant-design/icons';
 import { dimRegion } from '../../data';
+import { safeHttpUrl } from '../../dataModel/safeUrl';
 import { filterBarTheme } from '../../components/FilterBar';
 import { color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow, space } from '../../theme/tokens';
+import { ROLE_LABELS, type AccessRole } from '../../access/role';
 
 export const cardStyle: CSSProperties = {
   background: color.canvas,
@@ -153,12 +155,22 @@ export function StaticNotice() {
 
 /** 外链：蓝色下划线 + 外链图标；默认文字 = 平台名（title 放完整 URL，行ID 这类键值不再作为内容展示） */
 export function ExtLink({ href, children, title }: { href: string; children?: ReactNode; title?: string }) {
+  // 2026-12-04 审计 C-20：只放行 http(s)——链接运营表里有「打开链接」这类非 URL 文字，
+  // 此前原样进 href 变成站内相对路径；现在退化为不可点的文字（title 保留原值便于排查）
+  const safe = safeHttpUrl(href);
+  if (!safe) {
+    return (
+      <span title={title ?? href} style={{ color: color.body, display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%', minWidth: 0 }}>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{children ?? '链接'}</span>
+      </span>
+    );
+  }
   return (
     <a
-      href={href}
+      href={safe}
       target="_blank"
       rel="noreferrer noopener"
-      title={title ?? href}
+      title={title ?? safe}
       style={{ color: color.link, textDecoration: 'underline', textUnderlineOffset: 2, display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%', minWidth: 0 }}
     >
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{children ?? '链接'}</span>
@@ -175,3 +187,30 @@ export const formatInt = (n: number): string => n.toLocaleString('en-US');
 
 /** YYYYWW → 2026W48（可见内容：界面字体 + tnum，不是技术标记） */
 export const weekLabel = (w: string): string => (w && /^\d{6}$/.test(w) ? `${w.slice(0, 4)}W${w.slice(4)}` : w || '—');
+
+/** 服务器时间戳（ISO）→ YYYY-MM-DD HH:mm:ss；空值显示 empty（账号页写「从未登录」，其余「—」） */
+export const formatTs = (ts: string | null | undefined, empty = '—'): string => (ts ? ts.replace('T', ' ').slice(0, 19) : empty);
+
+/** 角色代码 → 中文名；未知 / 空值显示「—」 */
+export const roleLabelOf = (r: string): string => ROLE_LABELS[r as AccessRole] ?? (r || '—');
+
+/** 本机时间戳 YYYY-MM-DD HH:mm:ss（任务创建时间 / 导出文件名用）。此前用 toISOString 写的是 UTC，
+ *  补采任务的创建时间比本机慢 8 小时——第六轮复核 */
+export const localStamp = (): string => {
+  const d = new Date();
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
+
+/** 浏览器端生成文件并保存（前端按屏幕上的筛选结果生成导出文件时用） */
+export const saveBlob = (blob: Blob, name: string): void => {
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = name;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+};

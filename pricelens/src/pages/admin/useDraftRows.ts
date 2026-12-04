@@ -4,7 +4,16 @@
 // 保存 = writeRows(upserts, deletes, reason) → 成功后 refreshPack()（图表立即反映）。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { refreshPack, writeRows, AdminApiError, type AdminTable, type RowResult, type TableRow } from '../../data/adminApi';
+import {
+  AdminApiError,
+  apiErrorText,
+  refreshPack,
+  writeRows,
+  type AdminTable,
+  type RefreshPackResult,
+  type RowResult,
+  type TableRow,
+} from '../../data/adminApi';
 import { setLeaveGuard } from '../../state/PageContext';
 
 let tmpSeq = 0;
@@ -13,6 +22,66 @@ export const newTmpKey = (): string => `__new_${++tmpSeq}`;
 export const TMP_KEY = '__tmp';
 
 export const rowKeyOf = (r: TableRow): string => r['行ID'] || r[TMP_KEY] || '';
+
+/** 行的可读摘要（给「第 N 行」的括注用）：默认取行里前 2 个非空列的值；页面可传入更贴切的写法（如 品牌 型号 · 平台 · 周） */
+const defaultRowLabel = (row: TableRow): string =>
+  Object.entries(row)
+    .filter(([k, v]) => k !== '行ID' && k !== TMP_KEY && (v ?? '').trim() !== '')
+    .slice(0, 2)
+    .map(([, v]) => v)
+    .join(' · ');
+
+const LINE_REF = /第\s*(\d+)\s*行/g;
+/** 括注片段（全角括号，内部不再套括号）：切出来是为了不改写括注里的文字 */
+const PAREN = /(（[^（）]*）)/;
+
+/** 把校验原因里的「第 N 行」补上用户能定位的说明（2026-12-04 审计 C-27 前端半）。
+ *  服务端文案里的 N 是「提交给它的第几个」：行内保存 = 第几处改动，导入 = 当前提交文件的行号——
+ *  界面上都没有这个行号（表格没有行号列；点过「替换建议值」后文件也换了）。noteOf 返回 null 时保持原文。
+ *  可重复调用：已带括注的「第 N 行」与括注里的文字都不会再改写。 */
+export function localizeReason(text: string, noteOf: (n: number) => string | null | undefined): string {
+  const parts = text.split(PAREN);
+  let out = '';
+  for (let i = 0; i < parts.length; i += 1) {
+    const seg = parts[i];
+    if (i % 2 === 1) {
+      out += seg; // 括注内部原样
+      continue;
+    }
+    const followedByParen = i + 1 < parts.length;
+    out += seg.replace(LINE_REF, (raw: string, n: string, offset: number) => {
+      if (followedByParen && offset + raw.length === seg.length) return raw; // 这一处已经带括注
+      const note = noteOf(Number(n));
+      return note ? `${raw}（${note}）` : raw;
+    });
+  }
+  return out;
+}
+
+function rowsEqual(a: TableRow, b: TableRow): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const k of keys) {
+    if (k === TMP_KEY) continue;
+    if ((a[k] ?? '') !== (b[k] ?? '')) return false;
+  }
+  return true;
+}
+
+interface CoreDraft {
+  base: TableRow[];
+  baseMap: Map<string, TableRow>;
+  rows: TableRow[];
+  dirtyKeys: Set<string>;
+  deleted: Set<string>;
+}
+
+const EMPTY_CORE: CoreDraft = {
+  base: [],
+  baseMap: new Map(),
+  rows: [],
+  dirtyKeys: new Set(),
+  deleted: new Set(),
+};
 
 export interface DraftState {
   rows: TableRow[];
@@ -28,18 +97,24 @@ export interface DraftState {
   remove: (key: string) => void;
   reorder: (rows: TableRow[], changedKeys: string[]) => void;
   discard: () => void;
-  save: (reason: string) => Promise<{ ok: boolean; backupId?: string | null }>;
+  save: (reason: string) => Promise<{ ok: boolean; backupId?: string | null; refreshed?: RefreshPackResult }>;
 }
 
-export function useDraftRows(table: AdminTable, opts: { onSaved?: () => void } = {}): DraftState {
-  const [base, setBaseRows] = useState<TableRow[]>([]);
-  const [rows, setRows] = useState<TableRow[]>([]);
-  const [dirtyKeys, setDirty] = useState<Set<string>>(new Set());
-  const [deleted, setDeleted] = useState<Set<string>>(new Set());
+export function useDraftRows(
+  table: AdminTable,
+  opts: { onSaved?: () => void; rowLabelOf?: (row: TableRow) => string } = {},
+): DraftState {
+  const [core, setCore] = useState<CoreDraft>(EMPTY_CORE);
   const [results, setResults] = useState<Map<string, RowResult>>(new Map());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const onSavedRef = useRef(opts.onSaved);
+  onSavedRef.current = opts.onSaved;
+  const rowLabelOfRef = useRef(opts.rowLabelOf);
+  rowLabelOfRef.current = opts.rowLabelOf;
+
+  const { rows, dirtyKeys, deleted } = core;
   const count = dirtyKeys.size + deleted.size;
   const countRef = useRef(count);
   countRef.current = count;
@@ -60,51 +135,84 @@ export function useDraftRows(table: AdminTable, opts: { onSaved?: () => void } =
   }, []);
 
   const setBase = useCallback((next: TableRow[]) => {
-    setBaseRows(next);
-    setRows(next);
-    setDirty(new Set());
-    setDeleted(new Set());
+    const baseMap = new Map<string, TableRow>();
+    for (const r of next) baseMap.set(rowKeyOf(r), r);
+    setCore({
+      base: next,
+      baseMap,
+      rows: next,
+      dirtyKeys: new Set(),
+      deleted: new Set(),
+    });
     setResults(new Map());
     setError(null);
   }, []);
 
   const edit = useCallback((key: string, patch: TableRow) => {
-    setRows((rs) => rs.map((r) => (rowKeyOf(r) === key ? { ...r, ...patch } : r)));
-    setDirty((d) => new Set(d).add(key));
+    setCore((prev) => {
+      let updated: TableRow | null = null;
+      const nextRows = prev.rows.map((r) => {
+        if (rowKeyOf(r) !== key) return r;
+        updated = { ...r, ...patch };
+        return updated;
+      });
+      if (!updated) return prev;
+      const nextDirty = new Set(prev.dirtyKeys);
+      const orig = prev.baseMap.get(key);
+      if (orig && rowsEqual(updated, orig)) nextDirty.delete(key);
+      else nextDirty.add(key);
+      return { ...prev, rows: nextRows, dirtyKeys: nextDirty };
+    });
   }, []);
 
   const add = useCallback((row: TableRow, afterKey?: string) => {
     const k = newTmpKey();
     const fresh = { ...row, 行ID: '', [TMP_KEY]: k };
-    setRows((rs) => {
-      const i = afterKey ? rs.findIndex((r) => rowKeyOf(r) === afterKey) : -1;
-      if (i < 0) return [fresh, ...rs];
-      return [...rs.slice(0, i + 1), fresh, ...rs.slice(i + 1)];
+    setCore((prev) => {
+      const i = afterKey ? prev.rows.findIndex((r) => rowKeyOf(r) === afterKey) : -1;
+      const nextRows = i < 0 ? [fresh, ...prev.rows] : [...prev.rows.slice(0, i + 1), fresh, ...prev.rows.slice(i + 1)];
+      const nextDirty = new Set(prev.dirtyKeys);
+      nextDirty.add(k);
+      return { ...prev, rows: nextRows, dirtyKeys: nextDirty };
     });
-    setDirty((d) => new Set(d).add(k));
     return k;
   }, []);
 
   const remove = useCallback((key: string) => {
-    setRows((rs) => rs.filter((r) => rowKeyOf(r) !== key));
-    setDirty((d) => {
-      const n = new Set(d);
-      n.delete(key);
-      return n;
+    setCore((prev) => {
+      const nextRows = prev.rows.filter((r) => rowKeyOf(r) !== key);
+      const nextDirty = new Set(prev.dirtyKeys);
+      nextDirty.delete(key);
+      const nextDeleted = new Set(prev.deleted);
+      if (!key.startsWith('__new_')) nextDeleted.add(key);
+      return { ...prev, rows: nextRows, dirtyKeys: nextDirty, deleted: nextDeleted };
     });
-    if (!key.startsWith('__new_')) setDeleted((d) => new Set(d).add(key));
   }, []);
 
   const reorder = useCallback((next: TableRow[], changedKeys: string[]) => {
-    setRows(next);
-    setDirty((d) => {
-      const n = new Set(d);
-      for (const k of changedKeys) n.add(k);
-      return n;
+    setCore((prev) => {
+      const byKey = new Map(next.map((r) => [rowKeyOf(r), r]));
+      const nextDirty = new Set(prev.dirtyKeys);
+      for (const k of changedKeys) {
+        const cur = byKey.get(k);
+        const orig = prev.baseMap.get(k);
+        if (cur && orig && rowsEqual(cur, orig)) nextDirty.delete(k);
+        else nextDirty.add(k);
+      }
+      return { ...prev, rows: next, dirtyKeys: nextDirty };
     });
   }, []);
 
-  const discard = useCallback(() => setBase(base), [base, setBase]);
+  const discard = useCallback(() => {
+    setCore((prev) => ({
+      ...prev,
+      rows: prev.base,
+      dirtyKeys: new Set(),
+      deleted: new Set(),
+    }));
+    setResults(new Map());
+    setError(null);
+  }, []);
 
   const save = useCallback(
     async (reason: string) => {
@@ -119,26 +227,49 @@ export function useDraftRows(table: AdminTable, opts: { onSaved?: () => void } =
       setError(null);
       try {
         const out = await writeRows(table, upserts, [...deleted], reason);
-        await refreshPack();
-        opts.onSaved?.();
-        return { ok: true, backupId: out.backupId };
+        // 写入成功后钩子内先清空草稿，避免调用方漏调 onSaved/setBase 时二次保存重复提交
+        setCore((prev) => {
+          const baseMap = new Map<string, TableRow>();
+          for (const r of prev.rows) baseMap.set(rowKeyOf(r), r);
+          return {
+            base: prev.rows,
+            baseMap,
+            rows: prev.rows,
+            dirtyKeys: new Set(),
+            deleted: new Set(),
+          };
+        });
+        setResults(new Map());
+        const refreshed = await refreshPack();
+        onSavedRef.current?.();
+        return { ok: true, backupId: out.backupId, refreshed };
       } catch (e) {
+        // 原因里的「第 N 行」：N 是本次提交的第 N 处改动（表格没有行号列），换成那一行的可读摘要（审计 C-27）
+        const describeLine = (n: number): string | null => {
+          const k = keysInOrder[n - 1];
+          if (!k) return null;
+          const target = rows.find((r) => rowKeyOf(r) === k);
+          if (!target) return null;
+          const label = rowLabelOfRef.current ? rowLabelOfRef.current(target) : defaultRowLabel(target);
+          return k.startsWith('__new_') ? `新增行${label ? ` ${label}` : ''}` : label || `本次第 ${n} 处改动`;
+        };
         if (e instanceof AdminApiError && e.results.length) {
           // 逐行校验结果回显：results 与 upserts 同序（line = 序号 1 起）；删除行的错误 line = null
           const m = new Map<string, RowResult>();
           for (const r of e.results) {
-            if (r.line != null && keysInOrder[r.line - 1]) m.set(keysInOrder[r.line - 1], r);
-            else if (r.rowId) m.set(r.rowId, r);
+            const localized: RowResult = { ...r, reasons: r.reasons.map((t) => localizeReason(t, describeLine)) };
+            if (r.line != null && keysInOrder[r.line - 1]) m.set(keysInOrder[r.line - 1], localized);
+            else if (r.rowId) m.set(r.rowId, localized);
           }
           setResults(m);
         }
-        setError(e instanceof Error ? e.message : String(e));
+        setError(localizeReason(apiErrorText(e), describeLine));
         return { ok: false };
       } finally {
         setSaving(false);
       }
     },
-    [rows, dirtyKeys, deleted, table, opts],
+    [rows, dirtyKeys, deleted, table],
   );
 
   return useMemo(

@@ -120,6 +120,21 @@ describe('量带归属接线', () => {
     for (const p of panels) expect(p.margins).toBeUndefined();
   });
 
+  it('量带归属落会话态：带归属重挂载读得回（2026-12-04 审计 B-10）；旧版存成裸字符串的值读不回、不报错', () => {
+    harness.mains = [card('c1', 'HUA-A'), card('c2', 'HUA-B')];
+    sessionStorage.setItem('LPL3.view.dashboard.mergeView', 'true');
+    sessionStorage.setItem('LPL3.view.dashboard.volumeOn', 'true');
+    sessionStorage.setItem('LPL3.view.dashboard.volumeOwnerKey', JSON.stringify({ key: 'HUA-B__12GB+256GB' }));
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    expect(harness.chartProps[harness.chartProps.length - 1].volumeActiveKey).toBe('HUA-B__12GB+256GB');
+    cleanup();
+    harness.chartProps = [];
+    sessionStorage.setItem('LPL3.view.dashboard.volumeOwnerKey', JSON.stringify('HUA-B__12GB+256GB')); // 旧版存储形状
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    // 裸字符串过不了形状校验 → 回落默认归属（最新价最低的我司候选 = 第一组），不会读成别的组
+    expect(harness.chartProps[harness.chartProps.length - 1].volumeActiveKey).toBe('HUA-A__12GB+256GB');
+  });
+
   it('我司主品 + 竞品主品混组：合并图量带只归我司主品（竞品主品不出「量」候选）', () => {
     harness.mains = [card('c1', 'IPHONE'), card('c2', 'HUA-A')];
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);

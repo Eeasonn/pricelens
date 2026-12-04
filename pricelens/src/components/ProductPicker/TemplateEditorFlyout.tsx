@@ -15,7 +15,7 @@
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Input, message, Popconfirm, Popover, Tooltip } from 'antd';
+import { Input, Popconfirm, Popover, Tooltip } from 'antd';
 import { DeleteOutlined, SearchOutlined, CheckOutlined, PlusOutlined } from '@ant-design/icons';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
 import { cascadeFrameOf, cascadePlacementOf } from './pickerBits';
@@ -50,6 +50,7 @@ import {
   TIP_Z,
   EDITOR_Z,
   PAIR_LIST_MAX_H,
+  useTopEscClose,
   useTreeData,
   mainTitleOf,
 } from './pickerBits';
@@ -98,6 +99,13 @@ function PickPopover({
   const narrow = useNarrowViewport();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
+  // Esc 与焦点在哪无关地关掉本浮层（2026-12-04 审计修复 D-26：在树里用方向键移动后按 Esc，
+  // 此前外层编辑浮窗让位给它、它自己只在焦点落在触发按钮上时才接，谁都不关）。
+  // 直接 setOpen(false)、不经过 onOpenChange 的「误关守卫」——Esc 是明确的关闭意图
+  useTopEscClose(open, () => {
+    setOpen(false);
+    setSearch('');
+  });
   const tree = useMemo(() => searchProductTree(fullTree, search), [fullTree, search]);
   // 固定骨架（2026-11-27，与主浮窗 LevelSwitchPopover 同口径）：外框宽 / 落位 / 四列列宽
   // 按未过滤全量树在打开时刻量一次，不随品牌 / 系列 / 型号 / 勾选 / 搜索变化；仅视口变化重算
@@ -218,7 +226,8 @@ function PickPopover({
         const disabled = !checked && sameAsMain;
         return {
           key: r.key,
-          label: r.romram,
+          // 配置列标签与主浮窗同口径：无配置层级的产品写「无配置」，不留原始的「—」（2026-12-04 审计修复 D-40）
+          label: configTextOf(r.romram) || '无配置',
           checkState: checked ? 'checked' : 'none',
           onCheckChange: () => {
             if (checked || !disabled) pick(r);
@@ -267,7 +276,7 @@ function PickPopover({
       const blocked = blockedKeys?.has(k) ?? false;
       return {
         key: r.key,
-        label: r.romram,
+        label: configTextOf(r.romram) || '无配置',
         onLabelClick: () => {
           if (!isCurrent && !blocked) pick(r);
         },
@@ -391,7 +400,6 @@ function PickPopover({
 
 function PairCard({
   card,
-  index,
   total,
   cards,
   templateName,
@@ -399,7 +407,6 @@ function PairCard({
   onDeleteCard,
 }: {
   card: MainProduct;
-  index: number;
   total: number;
   cards: MainProduct[];
   /** 模板名（第一百八十五轮：删最后一组 = 删整个模板，确认文案要写明） */
@@ -411,6 +418,9 @@ function PairCard({
   const narrow = useNarrowViewport();
   const { romramByKey } = useTreeData();
   const nodeOf = (sel: ProductSelection): RomramNode | undefined => romramByKey.get(`${sel.modelId}|${sel.romram}`);
+  /** 删除确认气泡受控 + Esc 关闭（2026-12-04 审计修复 D-26：气泡开着、焦点不在 ✕ 上时按 Esc 此前谁都不关） */
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  useTopEscClose(confirmOpen, () => setConfirmOpen(false));
   const takenMainKeys = useMemo(
     () => new Set(cards.filter((c) => c.id !== card.id && c.main).map((c) => selKey(c.main!))),
     [cards, card.id],
@@ -475,6 +485,8 @@ function PairCard({
           <span style={{ marginLeft: 'auto', display: 'inline-flex' }}>
             <Popconfirm
               zIndex={POPOVER_Z}
+              open={confirmOpen}
+              onOpenChange={setConfirmOpen}
               /* 第一百八十五轮：最后一组的确认文案 = 删整个模板（行为本就如此，
                * 此前「删除该组」文案与实际后果不符） */
               title={isLastGroup ? '删除该模板？' : '删除该组？'}
@@ -698,11 +710,14 @@ function PairCard({
 
 export default function TemplateEditorFlyout({
   combo,
+  isDupName,
   onPatch,
   onDelete,
   onClose,
 }: {
   combo: StoredCombo;
+  /** 名字是否与同一产业里别的模板相同（2026-12-04 审计修复 D-27：同一产业内模板名唯一） */
+  isDupName: (label: string) => boolean;
   /** 改动即存：写回模板原位置 */
   onPatch: (next: StoredCombo) => void;
   onDelete: () => void;
@@ -714,6 +729,9 @@ export default function TemplateEditorFlyout({
   // closing 态播 140ms 淡出（lpl-fade-out-o），播完才回调 onClose 让父级卸载；
   // 入场 lpl-fade-in-o 与退场对称。开启减少动态效果时等待归零（瞬时卸载）。
   const [closing, setClosing] = useState(false);
+  /** 顶栏「删除模板」的确认气泡：受控 + Esc 关闭（审计 D-26，同产品对卡的删除确认） */
+  const [delConfirmOpen, setDelConfirmOpen] = useState(false);
+  useTopEscClose(delConfirmOpen, () => setDelConfirmOpen(false));
   const requestClose = useCallback((): void => setClosing(true), []);
   useEffect(() => {
     if (!closing) return;
@@ -734,12 +752,21 @@ export default function TemplateEditorFlyout({
     onPatch(next);
   };
 
+  // 2026-12-04 审计修复 D-27：改成的名字与别的模板重名 → 不写入，输入框标红并在下方提示；
+  // 失焦 / 回车时仍重名 → 退回原名（与「存为模板」弹窗的重名拦截是同一条规则）
+  const trimmedName = name.trim();
+  const dupName = trimmedName !== '' && isDupName(trimmedName);
   const changeName = (v: string): void => {
     setName(v);
-    if (v.trim()) patch({ ...combo, label: v.trim() });
+    if (v.trim() && !isDupName(v.trim())) patch({ ...combo, label: v.trim() });
   };
   const commitName = (): void => {
-    if (name.trim()) return;
+    // 清空后回默认名；默认名也与别的模板重名 → 同样退回原名（不写入重名）
+    if (dupName || (!trimmedName && isDupName(defaultTemplateName(combo.cards)))) {
+      setName(combo.label);
+      return;
+    }
+    if (trimmedName) return;
     const d = defaultTemplateName(combo.cards);
     setName(d);
     patch({ ...combo, label: d });
@@ -838,24 +865,38 @@ export default function TemplateEditorFlyout({
       }}
     >
       {/* 顶栏：模板名（可改）· 组数 · 删除模板 · 关闭 */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, minHeight: 26 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: dupName ? 30 : 10, minHeight: 26 }}>
         <span style={{ fontSize: 12, color: color.mute, flexShrink: 0 }}>模板</span>
-        <Input
-          size="small"
-          value={name}
-          maxLength={40}
-          aria-label="模板名称"
-          onChange={(e) => changeName(e.target.value)}
-          onBlur={commitName}
-          onPressEnter={commitName}
-          style={{ width: 264 }}
-        />
+        <span style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}>
+          <Input
+            size="small"
+            value={name}
+            maxLength={40}
+            aria-label="模板名称"
+            status={dupName ? 'error' : undefined}
+            onChange={(e) => changeName(e.target.value)}
+            onBlur={commitName}
+            onPressEnter={commitName}
+            style={{ width: 264 }}
+          />
+          {/* 重名提示：压在输入框正下方（行底距同步让出，不盖住下面的产品对） */}
+          {dupName && (
+            <span
+              role="alert"
+              style={{ position: 'absolute', top: '100%', left: 0, marginTop: 4, fontSize: 11, lineHeight: '14px', color: color.error, whiteSpace: 'nowrap' }}
+            >
+              已有同名模板「{trimmedName}」
+            </span>
+          )}
+        </span>
         <span className="tnum" style={{ fontSize: 11, color: color.mute, flexShrink: 0 }}>
           {combo.cards.length} 组
         </span>
         <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <Popconfirm
             zIndex={POPOVER_Z}
+            open={delConfirmOpen}
+            onOpenChange={setDelConfirmOpen}
             title="删除该模板？"
             description="删除后不可恢复"
             okText="删除"
@@ -913,11 +954,10 @@ export default function TemplateEditorFlyout({
             模板暂无内容，在下方新增一组
           </div>
         )}
-        {combo.cards.map((card, idx) => (
+        {combo.cards.map((card) => (
           <PairCard
             key={card.id}
             card={card}
-            index={idx}
             total={combo.cards.length}
             cards={combo.cards}
             templateName={combo.label}

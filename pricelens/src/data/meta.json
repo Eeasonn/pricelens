@@ -1,0 +1,30 @@
+{
+  "generatedAt": "2026-12-04T10:33:12+08:00",
+  "tablesVersion": "e17359446cb4",
+  "gitHead": "25956d1e7ea574bae352d2a6b117072bcde4071e",
+  "meta": {
+    "tablesVersion": "e17359446cb4",
+    "counts": {
+      "价格主表": 97735,
+      "销量表": 94221,
+      "对标表": 926,
+      "大促表": 170,
+      "档位阶梯": 6,
+      "时间匹配": 30,
+      "产品树": 1036,
+      "链接运营表": 7361,
+      "国家默认平台": 25,
+      "对比品牌配置": 151,
+      "补采任务": 1
+    },
+    "factRows": 97735,
+    "unresolvedDefaults": [],
+    "unresolvedBenchmark": [],
+    "salesUnmatched": 0,
+    "prevGenFailed": 0,
+    "invalidUrls": [],
+    "badFxRows": [],
+    "ladderErrors": [],
+    "timeTableErrors": []
+  }
+}

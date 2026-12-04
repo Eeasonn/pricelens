@@ -23,12 +23,15 @@ export function isoWeekIdOf(date: Date): string {
   return `${isoYear}${pad2(week)}`;
 }
 
-/** ISO 周 (year, week) 的周三日期 */
+/** ISO 周 (year, week) 的周三日期（本地零点——与月 / 季分支、数据窗口边界同一口径）。
+ *  2026-12-04 审计修复 D-17：此前返回 UTC 零点，在 UTC 负时区对应的本地日期是周二；
+ *  周三恰为月初 1 号时，周 → 月的降级换算会落到上个月。 */
 export function wednesdayOfISOWeek(year: number, week: number): Date {
   const jan4 = new Date(Date.UTC(year, 0, 4));
   const day = (jan4.getUTCDay() + 6) % 7;
   const week1MonMs = jan4.getTime() - day * 86400000; // 第 1 周周一
-  return new Date(week1MonMs + ((week - 1) * 7 + 2) * 86400000); // +2 天 = 周三
+  const t = new Date(week1MonMs + ((week - 1) * 7 + 2) * 86400000); // +2 天 = 周三
+  return new Date(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate());
 }
 
 /** 日期 → 桶 id（按粒度） */

@@ -711,6 +711,39 @@ describe('remapMainsForScope（R4-m1：映射合并按 selKey 去重 / 对比区
     const mains: MainProduct[] = [{ id: 'card-a', main: ruSel, compares: [] }];
     expect(remapMainsForScope(mains, 'DE', 'phone')).toBeNull();
   });
+
+  it('2026-12-04 审计 E-27：两张卡合并时后到那张的手动对比与来源登记并入，不整卡丢弃', () => {
+    // 第二张卡带一条 ID 合法的第三方型号作手动对比；此前「合并」= 整卡丢弃，这条对比随之丢失
+    const legalThird = dimProduct.find((p) => p.model_id !== mateX6 && p.industry === 'phone' && p.countries.includes('ID'))!;
+    const thirdSel: ProductSelection = { modelId: legalThird.model_id, romram: legalThird.romram, skuIds: [legalThird.sku_id] };
+    const fourth = dimProduct.find((p) => p.model_id !== mateX6 && p.model_id !== legalThird.model_id && p.industry === 'phone' && p.countries.includes('ID'))!;
+    const fourthSel: ProductSelection = { modelId: fourth.model_id, romram: fourth.romram, skuIds: [fourth.sku_id] };
+    const mains: MainProduct[] = [
+      { id: 'card-a', main: ruSel, compares: [], compareSources: {} },
+      { id: 'card-b', main: { ...ruSel, skuIds: [ru12.sku_id] }, compares: [thirdSel], compareSources: { [selKey(thirdSel)]: 'tier' }, excluded: [selKey(fourthSel)] },
+    ];
+    const out = remapMainsForScope(mains, 'ID', 'phone')!;
+    expect(out.length).toBe(1);
+    expect(out[0].id).toBe('card-a'); // 卡身份以先到的那张为准
+    expect(out[0].compares.map((c) => selKey(c))).toEqual([selKey(thirdSel)]);
+    expect(out[0].compareSources?.[selKey(thirdSel)]).toBe('tier');
+    expect(out[0].excluded).toEqual([selKey(fourthSel)]);
+  });
+});
+
+describe('2026-12-04 审计 E-27 · tidyMains：同主品的重复卡合并取并集', () => {
+  it('后到那张卡的对比区 / 来源登记 / 排除清单并入前一张，卡序不变', () => {
+    const comps = distinctComps(4);
+    const [a, b, c, d] = comps;
+    const first: MainProduct = { id: 'a', main: a, compares: [b], compareSources: { [selKey(b)]: 'manual' } };
+    const second: MainProduct = { id: 'b', main: { ...a, skuIds: [...a.skuIds] }, compares: [c, b], compareSources: { [selKey(c)]: 'tier' }, excluded: [selKey(d)] };
+    const out = tidyMains([second, first]);
+    expect(out.length).toBe(1);
+    expect(out[0].id).toBe('b'); // 卡身份以先到的那张为准
+    expect(out[0].compares.map(selKey)).toEqual([selKey(c), selKey(b)]); // 先到的条目在前
+    expect(out[0].compareSources).toEqual({ [selKey(b)]: 'manual', [selKey(c)]: 'tier' });
+    expect(out[0].excluded).toEqual([selKey(d)]);
+  });
 });
 
 // ------------------------------------------------------------

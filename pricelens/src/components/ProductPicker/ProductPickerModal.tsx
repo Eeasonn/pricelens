@@ -1,21 +1,23 @@
 // ============================================================
 // 「产业与产品」选品浮窗（2026-12-01 按 Figma 方案 A v3 重做，设计交付包
 // ~/lpl-sandbox/figma-return-20261201/handoff/）：
-// · 浮窗宽 800、锚在触发器下方 +4、无遮罩、点外面关闭；圆角 12、L5 阴影、左右内边距 16（内容 768）
+// · 浮窗宽 = max(744, 四列内容宽 + 32)（pickerGeometry G.panelW；2026-12-01 晚由 800 收窄）、锚在触发器下方 +4、
+//   无遮罩、点外面关闭；圆角 12、L5 阴影、左右内边距 16
 // · 两态：列表态（产品组卡全宽、每页 3 组、翻页在顶行）⇄ 编辑态（五条定高横带：
 //   顶行 48 / 编辑对象 40 / 工具行 44 / 内容区 H / 间距 8 / 底栏 52；来源说明行 2026-12-01 晚按 Eason 删除）
 // · 按档位（TierBoard）与按产品（ProductCascade）渲染在同一个内容区容器里，内容区顶边恒为
-//   面板顶 + 156，切模式、搜索、勾选都不移动任何横带；推荐浮框（RecommendPopover）是面板级浮层
+//   面板顶 + 84（编辑对象 40 + 工具行 44；pickerGeometry CONTENT_TOP），切模式、搜索、勾选都不移动任何横带；
+//   推荐浮框（RecommendPopover）是面板级浮层
 // · 编辑草稿 = { main, comps, src }（recommend.ts）；应用时经 cardFromDraft 写回产品卡
 //   （换主品走 withMain、对比区走 withCompares、价格项登记 tier——被移除的矩阵项自动进 excluded）
 // · 撤销：MainsUndoBar（8 秒 / ⌘Z，一级）；删除组 / 删除行不再二次确认
 // 已删（按设计）：按档位推荐框与跟随动效（useTierFrames / gsapChunk / tierMotion）、底栏分裂按钮
-//   「选最近 N 个品牌」、44px 竖排「添加产品组」轨道、组级来源标签、模板 chip 行（此前只在
-//   非价格走势页渲染，而筛选条只在价格走势页挂载——本就是不可达路径；「存为模板」保留在 ⋮ 菜单）
+//   「选最近 N 个品牌」、44px 竖排「添加产品组」轨道、组级来源标签
+//   （模板 chip 行 2026-12-01 深夜第四轮回到列表态面板顶部，见 GroupCardList 的 <TemplateRow />；「存为模板」在组卡「耳」上）
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ConfigProvider, Input, Modal, Segmented, Select, Tooltip, message } from 'antd';
+import { App, ConfigProvider, Input, Modal, Segmented, Select, Tooltip } from 'antd';
 import { CloseOutlined, LeftOutlined, RightOutlined, SearchOutlined, StarFilled } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { INDUSTRY_LABELS, INDUSTRY_ORDER, industriesOfCountry } from '../../dataModel/scope';
@@ -25,10 +27,10 @@ import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf, ownBrand } from '../ProductCascader/tree';
 import { filterBarTheme } from '../FilterBar';
-import { PANEL_Z, PICKER_EDGE, captureFocusRestore, innerLayerOpen, useTreeData } from './pickerBits';
+import { PANEL_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTreeData } from './pickerBits';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
 import { color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
-import { TEMPLATE_CAP, comboSignature, defaultTemplateName, readCombosOf, writeCombosOf, type StoredCombo } from './combos';
+import { TEMPLATE_CAP, comboSignature, defaultTemplateName, readCombosOf, readCombosSnapshot, writeCombosOf, type StoredCombo } from './combos';
 import MultiTrail, { type MultiComps } from './MultiTrail';
 import { canEditConfig } from '../../access/role';
 import { groupsFromBenchmark } from '../../state/benchmark';
@@ -37,7 +39,7 @@ import { selKey, selectionValidFor } from '../../state/mainSelection';
 import { useSlotUi } from './slotUi';
 import usePageViewState from '../../state/usePageViewState';
 import { clearMainsUndo, recordMainsChange } from './mainsUndo';
-import { getMainsUndo } from './mainsUndoStore';
+import { getMainsUndo, undoMains } from './mainsUndoStore';
 import GroupCardList, { GROUP_PAGE_SIZE, cardUnitOf, listCardsOf } from './GroupCardList';
 import DisplayBasisSwitch, { displayBasisOf, type DisplayBasis } from './DisplayBasisSwitch';
 import { cascadeFrameOf } from './ProductCascade';
@@ -56,6 +58,7 @@ import {
   priceMatches,
   readPriceTolerance,
   recsFor,
+  removeDraftComps,
   swapDraftConfig,
   toggleDraftComp,
   toggleDraftProduct,
@@ -67,6 +70,14 @@ import {
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 type Mode = 'tier' | 'product';
+
+/** 事件目标是否落在文本输入控件里（⌘Z / Ctrl+Z 在这些控件里是「撤销打字」，不归选品撤销） */
+export function isTextEntryTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  // 浏览器里 contenteditable 子树内的元素 isContentEditable 均为 true；closest 一句兜住不支持的宿主（jsdom）
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  return target.closest('input, textarea, select, [contenteditable="true"]') != null;
+}
 
 // ---------------- 外壳：定位 / 关闭 / 焦点 ----------------
 
@@ -85,7 +96,7 @@ export default function ProductPickerFlyout({
   /** 特殊编辑状态（Eason 2026-12-01 深夜 57④）：按品牌分列时，整块浮窗带一圈淡蓝描边（合并开着时图是一张合并图，不算） */
   const splitBasis = filterState.viewMode === 'columns' && !mergeView ? filterState.columns.groupBy : undefined;
   /** 面板宽 = 列表态最小宽 vs 四列内容宽（2026-12-01 深夜 Eason：下拉窗口各栏宽度自适应，不要显示不下） */
-  const panelW = useMemo(() => Math.max(G.panelW, cascadeFrameOf(flyTree).total + 2 * G.panelPadX), [flyTree]);
+  const panelW = useMemo(() => Math.max(G.panelW, cascadeFrameOf(flyTree, filterState.currency).total + 2 * G.panelPadX), [flyTree, filterState.currency]);
   const anchorRef = useRef<HTMLSpanElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [host, setHost] = useState<HTMLElement | null>(null);
@@ -115,16 +126,16 @@ export default function ProductPickerFlyout({
   // 落位：触发器左下 + 4，不纵向翻转；只横向钳制在视口 24 内。内容区高按视口算一次（打开 / resize）
   useEffect(() => {
     if (!open) return;
-    const measure = (): void => {
+    const measure = (ev?: Event): void => {
+      // 面板是 fixed 定位：面板内部的滚动（列表、级联列、面板自身）不改变触发器位置，不必重定位——
+      // 否则滚一帧就重算一次落位、整棵面板跟着重渲染（2026-12-04 审计修复 D-40）
+      const target = ev?.target;
+      if (target instanceof Node && panelRef.current?.contains(target)) return;
       setHost(document.body);
       const rect = anchorRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const width = Math.min(panelW, vw - 48);
-      const left = Math.min(Math.max(rect.left, PICKER_EDGE), Math.max(PICKER_EDGE, vw - PICKER_EDGE - width));
-      const top = Math.min(Math.max(rect.bottom + 4, PICKER_EDGE), Math.max(PICKER_EDGE, vh - 120));
-      setPos({ left, top, maxH: Math.max(160, vh - top - PICKER_EDGE), contentH: contentHeightOf(top, vh) });
+      const box = panelBoxOf(rect.left, rect.bottom, window.innerWidth, window.innerHeight, panelW);
+      setPos({ ...box, contentH: contentHeightOf(box.top, window.innerHeight) });
     };
     measure();
     window.addEventListener('resize', measure);
@@ -174,10 +185,12 @@ export default function ProductPickerFlyout({
         return;
       }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
-        const entry = getMainsUndo();
-        if (!entry) return;
+        // 焦点在搜索框 / 模板名这类文本输入控件里：⌘Z 是撤销打字，归输入框，不抢（2026-12-04 审计 D-30）
+        if (isTextEntryTarget(e.target)) return;
+        if (!getMainsUndo()) return;
         e.preventDefault();
-        // 撤销条自带写回；这里只触发一次点击语义（MainsUndoBar 监听同一入口）
+        // 撤销条自带写回；这里只触发一次点击语义（MainsUndoBar 监听同一入口）。
+        // 条目是否仍有效（8 秒内、期间没被别处改过）由 undoMains 判定，见 PickerPanel
         undoRef.current?.();
       }
     };
@@ -229,15 +242,28 @@ export default function ProductPickerFlyout({
 
 // ---------------- 「存为模板」名称弹窗（卸载式） ----------------
 
+interface SaveDialogState {
+  value: string;
+  cards: MainProduct[];
+  updating: boolean;
+  /** 新存且模板已存满：保存会替换掉的最旧模板的名字（打开弹窗时说明，2026-12-04 审计修复 D-29） */
+  evictLabel?: string;
+}
+
 function SaveTemplateDialog({
-  dialog, onChangeValue, onOk, onCancel,
+  dialog, nameTaken, onChangeValue, onOk, onCancel,
 }: {
-  dialog: { value: string; cards: MainProduct[]; updating: boolean } | null;
+  dialog: SaveDialogState | null;
+  /** 名字是否已被同一产业里别的模板占用（2026-12-04 审计修复 D-27：同一产业内模板名唯一） */
+  nameTaken: (name: string) => boolean;
   onChangeValue: (v: string) => void;
   onOk: () => void;
   onCancel: () => void;
 }) {
   if (dialog == null) return null;
+  const name = dialog.value.trim();
+  // 提示放在弹窗里而不是 toast：弹层层级（1600）高于消息条，toast 会被遮罩压在下面
+  const dup = name !== '' && nameTaken(name);
   return (
     <Modal
       open
@@ -246,10 +272,18 @@ function SaveTemplateDialog({
       cancelText="取消"
       zIndex={1600}
       width={420}
-      okButtonProps={{ disabled: !dialog.value.trim() }}
+      okButtonProps={{ disabled: !name || dup }}
       onOk={onOk}
       onCancel={onCancel}
     >
+      {dialog.evictLabel != null && (
+        <div
+          role="alert"
+          style={{ fontSize: 12, color: color.warningInk, background: color.warningSoft, borderRadius: radius.control, padding: '4px 8px', marginBottom: 10 }}
+        >
+          模板已满，保存将替换最旧的「{dialog.evictLabel}」
+        </div>
+      )}
       <div style={{ fontSize: 12, color: color.mute, marginBottom: 10 }}>
         {dialog.cards.length > 1
           ? `将保存当前全部 ${dialog.cards.length} 组产品对`
@@ -257,7 +291,12 @@ function SaveTemplateDialog({
             ? `将保存该组：${[modelNameOf(dialog.cards[0].main.modelId), configTextOf(dialog.cards[0].main.romram)].filter(Boolean).join(' ')}`
             : '将保存该组'}
       </div>
-      <Input value={dialog.value} placeholder="模板名称" maxLength={40} autoFocus onChange={(e) => onChangeValue(e.target.value)} onPressEnter={onOk} />
+      <Input value={dialog.value} placeholder="模板名称" maxLength={40} autoFocus status={dup ? 'error' : undefined} onChange={(e) => onChangeValue(e.target.value)} onPressEnter={onOk} />
+      {dup && (
+        <div role="alert" style={{ fontSize: 12, color: color.error, marginTop: 6 }}>
+          已有同名模板「{name}」，请换个名称
+        </div>
+      )}
     </Modal>
   );
 }
@@ -346,40 +385,46 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   const [recOpen, setRecOpen] = useState(false);
   const [removed, setRemoved] = useState(0);
   const [page, setPage] = useState(0);
-  const [saveDialog, setSaveDialog] = useState<{ value: string; cards: MainProduct[]; updating: boolean } | null>(null);
+  const [saveDialog, setSaveDialog] = useState<SaveDialogState | null>(null);
   const recEntryRef = useRef<HTMLButtonElement>(null);
   const targetCard = target != null && target !== 'new' ? mains.find((c) => c.id === target) ?? null : null;
   /** 组名 = 主关注品名称（2026-12-01 晚 Eason：不再写「产品组 N」）；新建 / 未选主品 = 「产品组」 */
   const targetName = draft.main ? modelNameOf(draft.main.modelId) : '产品组';
   const count = draftCount(draft);
 
-  // 换产业 / 换国 → 回列表（草稿随旧范围失效）
+  // 换产业 / 换国 → 回列表（草稿随旧范围失效），旧口径的撤销条目作废。
+  // 只在口径真的变了时执行（本面板随浮窗每次打开重新挂载：挂载时不清——8 秒内关掉再打开浮窗仍可撤销）
+  const scopeSeenRef = useRef(`${countryCode}|${industry}`);
   useEffect(() => {
+    const key = `${countryCode}|${industry}`;
+    if (scopeSeenRef.current === key) return;
+    scopeSeenRef.current = key;
     setView('list');
     setRecOpen(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    clearMainsUndo();
   }, [industry, countryCode]);
 
   const recCtx = useMemo(() => ({ industry, countryCode, byGroup }), [industry, countryCode, byGroup]);
   const recs = useMemo<Recs>(() => recsFor(draft, tol, recCtx), [draft, tol, recCtx]);
-  const mainUsd = draft.main ? byGroup.get(`${draft.main.modelId}|${draft.main.romram.replace(/\s+/g, '')}`)?.price.usd ?? null : null;
 
-  // ⌘Z：撤销上一步选品写入（与撤销条同一入口）
+  // ⌘Z：撤销上一步选品写入（与撤销条同一入口）。读最新的选品与口径来判定条目是否仍有效
+  //（8 秒内、期间没被别处改过）——失效则什么都不写，不拿旧快照覆盖（审计 D-19）
+  const liveRef = useRef({ mains, countryCode, industry, actions });
+  liveRef.current = { mains, countryCode, industry, actions };
   useEffect(() => {
     undoRef.current = () => {
-      const entry = getMainsUndo();
-      if (!entry) return;
-      actions.setMains(entry.previous);
-      clearMainsUndo();
+      const live = liveRef.current;
+      const previous = undoMains(live.mains, { countryCode: live.countryCode, industry: live.industry });
+      if (previous) live.actions.setMains(previous);
     };
-  }, [actions, undoRef]);
+  }, [undoRef]);
 
   const compsBrandsCount = colBrands.filter((b) => b !== colBrands[0]).length;
-  const cascadeFrame = useMemo(() => cascadeFrameOf(fullTree), [fullTree]);
+  // 列宽按当前币种的价格串留足（审计 D-23）：本币价更长时型号 / 配置两列随之放宽
+  const cascadeFrame = useMemo(() => cascadeFrameOf(fullTree, state.currency), [fullTree, state.currency]);
   const multiMain = target === 'new' && addKind === 'multi';
   const combos = useMemo(() => readCombosOf(industry), [industry, target, view]);
-  /** 多选添加时每个主品自动带出的竞品：存过的模板里有同主品的组 → 按模板（与矩阵冲突以模板为主）；
-   *  否则按对标矩阵（矩阵没有就空）——Eason 2026-12-01 深夜规则 3；点了「按价格相近」的主品走价格相近 */
+  /** 存过的模板里有同主品的组 → 该卡的对比区（多选添加时按模板带出） */
   const templateCardOf = (sel: ProductSelection): { compares: ProductSelection[] } | null => {
     const key = selKey(sel);
     for (const c of combos) {
@@ -388,13 +433,25 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
     }
     return null;
   };
-  const compsForMulti = (sel: ProductSelection): MultiComps => {
-    if (priceFallback.has(selKey(sel))) {
+  /** 某个主品自动带出的竞品（多选添加；2026-12-04 审计修复 D-20 / D-21 抽出来，预览小框与草稿共用同一份）：
+   *  点了「按价格相近」的主品走价格相近；否则存过的模板里有同主品的组 → 按模板（与矩阵冲突以模板为主）；
+   *  否则按对标矩阵（矩阵没有就空）——Eason 2026-12-01 深夜规则 3 */
+  const multiCompsOf = (sel: ProductSelection, fallbackSet: ReadonlySet<string>): MultiComps => {
+    if (fallbackSet.has(selKey(sel))) {
       return { comps: priceMatches(sel, tol, recCtx).slice(0, PRICE_REC_N).map((c) => ({ ...c.sel })), viaPrice: true };
     }
     const card = templateCardOf(sel);
     if (card) return { comps: card.compares.filter((x) => selectionValidFor(x, countryCode, industry)).map((x) => ({ ...x })), viaPrice: false };
     return { comps: groupsFromBenchmark([sel], countryCode).map((x) => ({ ...x })), viaPrice: false };
+  };
+  const compsForMulti = (sel: ProductSelection): MultiComps => multiCompsOf(sel, priceFallback);
+  /** 多选添加时当前主品的整份草稿 = 它自己的带出（价格相近项登记 tier，与 apply 里其余各组同一写法）。
+   *  不从上一个主品的草稿演变：模板 / 矩阵竞品没有来源登记，会被 withDraftMain 当成手动项留下，
+   *  写入的组就串入了别的 main 的竞品（D-20）。fallbackSet 由调用方给「此刻的集合」——
+   *  切换「按价格相近」时要传切换后的，否则草稿落后于预览（D-21）。 */
+  const multiDraftOf = (sel: ProductSelection, fallbackSet: ReadonlySet<string>): Draft => {
+    const { comps, viaPrice } = multiCompsOf(sel, fallbackSet);
+    return { main: { ...sel }, comps, src: viaPrice ? Object.fromEntries(comps.map((c) => [selKey(c), 'tier' as const])) : {} };
   };
   const pendingMainsSet = useMemo(() => new Set(pendingMains.map(selKey)), [pendingMains]);
   // ---- 列表态：卡片随「显示」档重排（产品组 / 合并 = 每组一卡；品牌 = 分列图同一依据的小卡片）----
@@ -402,6 +459,10 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   const brandOrder = useMemo(() => fullTree.map((b) => b.key), [fullTree]);
   const cards = useMemo(() => listCardsOf(mains, basisValue, { industry, countryCode, brandOrder }), [mains, basisValue, industry, countryCode, brandOrder]);
   const pages = Math.max(1, Math.ceil(cards.length / GROUP_PAGE_SIZE));
+  /** 实际显示的页：卡片数变少（删组 / 行首 × / 撤销 / 模板追加）时页码会越界——停在没有卡片的页上，
+   *  列表显示空态、翻页器也不见（2026-12-04 审计修复 D-22）。渲染时夹到最后一页；不改写 page 本身——
+   *  删掉末页唯一的一组后点撤销，仍回到那一页，被恢复的组就在眼前 */
+  const safePage = Math.min(page, pages - 1);
   useEffect(() => {
     setPage(0);
   }, [basisValue]);
@@ -486,15 +547,22 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
 
   // ---- 编辑态动作 ----
   const pickMain = (sel: ProductSelection): void => {
-    if (!multiMain && draft.main && selKey(draft.main) === selKey(sel)) return;
+    if (draft.main && selKey(draft.main) === selKey(sel)) return;
+    if (multiMain) {
+      // 多选：当前主品的草稿整份换成它自己的带出，不从上一个主品的草稿演变（2026-12-04 审计修复 D-20）
+      setDraft(multiDraftOf(sel, priceFallback));
+      setRemoved(0);
+      setPendingMains((list) => (list.some((m) => selKey(m) === selKey(sel)) ? list : [...list, { ...sel }]));
+      return;
+    }
+    if (draft.main && selKey(draft.main) === selKey(sel)) return;
     const r = withDraftMain(draft, sel, countryCode);
-    const matrix = multiMain ? compsForMulti(sel).comps : autoBring ? groupsFromBenchmark([sel], countryCode) : [];
+    const matrix = autoBring ? groupsFromBenchmark([sel], countryCode) : [];
     const next: Draft = { ...r.draft, comps: [...r.draft.comps, ...matrix.filter((m) => !r.draft.comps.some((c) => selKey(c) === selKey(m)))] };
     setDraft(next);
     setRemoved(r.removed);
-    if (multiMain) setPendingMains((list) => (list.some((m) => selKey(m) === selKey(sel)) ? list : [...list, { ...sel }]));
     // 自动带出：有矩阵就不再弹浮框；没有矩阵（或选了「每次确认」）才弹推荐浮框
-    setRecOpen(!multiMain && recsFor(next, tol, recCtx).pending.length > 0 && !(autoBring && matrix.length > 0));
+    setRecOpen(recsFor(next, tol, recCtx).pending.length > 0 && !(autoBring && matrix.length > 0));
   };
   /** 多选主品模式下勾 / 取消一个主品 */
   const toggleMain = (sel: ProductSelection): void => {
@@ -503,8 +571,8 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
       const rest = pendingMains.filter((m) => selKey(m) !== selKey(sel));
       setPendingMains(rest);
       if (draft.main && selKey(draft.main) === selKey(sel)) {
-        // 取消的是当前主品：退到最近勾选的另一个，没有就清空
-        setDraft(rest.length ? withDraftMain(draft, rest[rest.length - 1], countryCode).draft : emptyDraft());
+        // 取消的是当前主品：退到最近勾选的另一个，没有就清空。递补的主品同样只带自己的竞品（D-20）
+        setDraft(rest.length ? multiDraftOf(rest[rest.length - 1], priceFallback) : emptyDraft());
         setRecOpen(false);
       }
       return;
@@ -519,7 +587,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
         const rest = pendingMains.filter((m) => !keys.has(selKey(m)));
         setPendingMains(rest);
         if (draft.main && keys.has(selKey(draft.main))) {
-          setDraft(rest.length ? withDraftMain(draft, rest[rest.length - 1], countryCode).draft : emptyDraft());
+          setDraft(rest.length ? multiDraftOf(rest[rest.length - 1], priceFallback) : emptyDraft());
           setRecOpen(false);
         }
       } else {
@@ -533,11 +601,9 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
       if (!allowed.length) return;
       const added = allowed.filter((sel) => !pendingMains.some((m) => selKey(m) === selKey(sel)));
       setPendingMains((list) => [...list, ...added.map((sel) => ({ ...sel }))]);
-      // 当前主品 = 最后一个勾选的；各组带各自的（模板 > 对标矩阵）
-      const last = allowed[allowed.length - 1];
-      const r = withDraftMain(draft, last, countryCode);
-      const { comps: matrix } = compsForMulti(last);
-      setDraft({ ...r.draft, comps: [...r.draft.comps, ...matrix.filter((m) => !r.draft.comps.some((c) => selKey(c) === selKey(m)))] });
+      // 当前主品 = 最后一个勾选的；草稿 = 它自己的带出（各组带各自的：价格相近 > 模板 > 对标矩阵）
+      setDraft(multiDraftOf(allowed[allowed.length - 1], priceFallback));
+      setRemoved(0);
       setRecOpen(false);
       return;
     }
@@ -548,7 +614,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
     }
     setDraft((d) => ({ ...d, comps: [...d.comps, ...sels.filter((c) => !d.comps.some((x) => selKey(x) === selKey(c)))] }));
   };
-  const toggleComp = (sel: ProductSelection): void => setDraft((d) => toggleDraftComp(d, sel));
+  const toggleComp = (sel: ProductSelection): void => setDraft((d) => toggleDraftComp(d, sel, countryCode));
   const toggleProduct = (sel: ProductSelection): void => {
     if (!draft.main) {
       pickMain(sel);
@@ -556,7 +622,26 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
     }
     toggleComp(sel);
   };
-  const swapConfig = (from: ProductSelection, to: ProductSelection): void => setDraft((d) => swapDraftConfig(d, from, to));
+  /** 已选行换配置。多选模式下勾选清单才是写入依据，要连清单一起换（2026-12-04 审计修复：此前只改草稿，
+   *  清单里还是旧配置，添加出来的组仍是旧配置）；当前主品的草稿随之按新配置重算，「按价格相近」跟着主品走 */
+  const swapConfig = (from: ProductSelection, to: ProductSelection): void => {
+    if (!multiMain) {
+      setDraft((d) => swapDraftConfig(d, from, to));
+      return;
+    }
+    const fromKey = selKey(from);
+    const toKey = selKey(to);
+    setPendingMains((list) => list.filter((m) => selKey(m) !== toKey).map((m) => (selKey(m) === fromKey ? { ...to } : m)));
+    let fallback: ReadonlySet<string> = priceFallback;
+    if (priceFallback.has(fromKey)) {
+      const next = new Set(priceFallback);
+      next.delete(fromKey);
+      next.add(toKey);
+      fallback = next;
+      setPriceFallback(next);
+    }
+    if (draft.main && selKey(draft.main) === fromKey) setDraft(multiDraftOf(to, fallback));
+  };
   const applyRecs = (items: ProductSelection[], priceKeys: Set<string>): void => {
     setDraft((d) => applyRecsToDraft(d, items, priceKeys));
     setRemoved(0);
@@ -567,6 +652,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
     const currentMain = draft.main;
     if (!currentMain) return;
     const card = target === 'new' ? null : targetCard;
+    const scope = { countryCode, industry };
     if (target === 'new') {
       // 多选主品：每个各成一组；当前主品用草稿（含手动挑的竞品），其余各组只带各自的对标矩阵 / 模板 / 价格相近
       const mainsToCreate = pendingMains.length ? pendingMains : [currentMain];
@@ -577,15 +663,17 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
         return cardFromDraft(null, d, countryCode);
       }).filter((g): g is MainProduct => g != null);
       if (!groups.length) return;
-      recordMainsChange(groups.length > 1 ? `已添加 ${groups.length} 个产品组` : `已添加 ${modelNameOf(currentMain.modelId)}`, mains);
-      actions.setMains([...mains, ...groups]);
+      const nextMains = [...mains, ...groups];
+      recordMainsChange(groups.length > 1 ? `已添加 ${groups.length} 个产品组` : `已添加 ${modelNameOf(currentMain.modelId)}`, mains, nextMains, scope);
+      actions.setMains(nextMains);
       setPage(Math.floor(mains.length / GROUP_PAGE_SIZE));
     } else if (card) {
-      const next = cardFromDraft(card, draft, countryCode);
-      if (!next) return;
-      recordMainsChange(`已更新 ${modelNameOf(currentMain.modelId)}`, mains);
-      actions.setMains(mains.map((c) => (c.id === card.id ? next : c)));
-      setTargetGroupId(next.id);
+      const updated = cardFromDraft(card, draft, countryCode);
+      if (!updated) return;
+      const nextMains = mains.map((c) => (c.id === card.id ? updated : c));
+      recordMainsChange(`已更新 ${modelNameOf(currentMain.modelId)}`, mains, nextMains, scope);
+      actions.setMains(nextMains);
+      setTargetGroupId(updated.id);
     }
     setView('list');
     setRecOpen(false);
@@ -607,14 +695,25 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
     const combos = readCombosOf(industry);
     const sig = comboSignature(cards);
     const existing = combos.find((x) => comboSignature(x.cards) === sig);
-    setSaveDialog({ value: existing ? existing.label : defaultTemplateName(cards), cards, updating: existing != null });
+    // 新存且已存满：保存会替换最旧的一条（列表最后一条，新模板排在前）——打开弹窗时就说明白（D-29）
+    const evictLabel = !existing && combos.length >= TEMPLATE_CAP ? combos[combos.length - 1].label : undefined;
+    setSaveDialog({ value: existing ? existing.label : defaultTemplateName(cards), cards, updating: existing != null, evictLabel });
+  };
+  const { message } = App.useApp();
+  /** 同一产业内模板名唯一（D-27）：名字已被「别的模板」占用才算重名——更新已有模板时原名不算 */
+  const templateNameTaken = (name: string): boolean => {
+    if (!saveDialog) return false;
+    const sig = comboSignature(saveDialog.cards);
+    return readCombosSnapshot(industry).some((c) => c.label === name && comboSignature(c.cards) !== sig);
   };
   const confirmSave = (): void => {
     if (!saveDialog || !saveDialog.value.trim()) return;
     const name = saveDialog.value.trim();
-    const entry: StoredCombo = { label: name, cards: saveDialog.cards.map((c) => ({ ...c })) };
     const combos = readCombosOf(industry);
     const idx = combos.findIndex((c) => comboSignature(c.cards) === comboSignature(saveDialog.cards));
+    // 保存按钮在重名时已禁用；回车仍可触发 onOk，这里再拦一次（提示已在输入框下方）
+    if (combos.some((c, i) => i !== idx && c.label === name)) return;
+    const entry: StoredCombo = { label: name, cards: saveDialog.cards.map((c) => ({ ...c })) };
     writeCombosOf(industry, (idx >= 0 ? combos.map((c, i) => (i === idx ? entry : c)) : [entry, ...combos]).slice(0, TEMPLATE_CAP));
     message.success(`${idx >= 0 ? '已更新模板' : '已存为模板'}「${name}」`);
     setSaveDialog(null);
@@ -645,7 +744,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
         </span>
         <span style={{ flex: 1 }} />
         {view === 'list' && pages > 1 && (
-          <Pager label={`${page * GROUP_PAGE_SIZE + 1}–${Math.min(cards.length, (page + 1) * GROUP_PAGE_SIZE)} / ${cards.length} ${cardUnitOf(basisValue)}`} onPrev={page > 0 ? () => setPage(page - 1) : undefined} onNext={page < pages - 1 ? () => setPage(page + 1) : undefined} ariaPrefix="产品组" />
+          <Pager label={`${safePage * GROUP_PAGE_SIZE + 1}–${Math.min(cards.length, (safePage + 1) * GROUP_PAGE_SIZE)} / ${cards.length} ${cardUnitOf(basisValue)}`} onPrev={safePage > 0 ? () => setPage(safePage - 1) : undefined} onNext={safePage < pages - 1 ? () => setPage(safePage + 1) : undefined} ariaPrefix="产品组" />
         )}
         <button type="button" aria-label="关闭产业与产品" title="关闭（Esc）" className="lpl-pk-ghost" onClick={onClose} style={{ width: 28, height: 28, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0, padding: 0 }}>
           <CloseOutlined aria-hidden style={{ fontSize: 13 }} />
@@ -655,7 +754,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   );
 
   const body = view === 'list' ? (
-    <GroupCardList cards={cards} page={page} basis={basisValue} onOpenGroup={openWorkspace} onCreateGroup={openCreate} onSaveTemplate={openSaveDialog} />
+    <GroupCardList cards={cards} page={safePage} basis={basisValue} onOpenGroup={openWorkspace} onCreateGroup={openCreate} onSaveTemplate={openSaveDialog} />
   ) : (
     <>
       {/* 编辑对象行 */}
@@ -718,12 +817,15 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
                 pendingMains={pendingMains}
                 compsOf={compsForMulti}
                 currency={state.currency}
-                onPriceFallback={(sel) => setPriceFallback((prev) => {
-                  // 可再点一次取消（Eason 2026-12-02 第六轮：按价格相近选了还应能取消）
-                  const next = new Set(prev);
+                onPriceFallback={(sel) => {
+                  // 可再点一次取消（Eason 2026-12-02 第六轮：按价格相近选了还应能取消）。
+                  // 命中当前主品时草稿同步重算——此前只改了预览用的集合，草稿没变，
+                  // 小框里有竞品、添加出来的这一组却是空的（2026-12-04 审计修复 D-21）
+                  const next = new Set(priceFallback);
                   if (!next.delete(selKey(sel))) next.add(selKey(sel));
-                  return next;
-                })}
+                  setPriceFallback(next);
+                  if (draft.main && selKey(draft.main) === selKey(sel)) setDraft(multiDraftOf(sel, next));
+                }}
                 canEditBenchmark={isAdmin}
               />
             ) : undefined}
@@ -778,12 +880,11 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
           recs={recs}
           tol={tol}
           onTol={(next) => { setTol(next); writePriceTolerance(next); }}
-          mainUsd={mainUsd}
           currency={state.currency}
           industry={industry}
           countryCode={countryCode}
           onApply={applyRecs}
-          onRemove={(items) => setDraft((d) => ({ ...d, comps: d.comps.filter((c) => !items.some((x) => selKey(x) === selKey(c))) }))}
+          onRemove={(items) => setDraft((d) => removeDraftComps(d, items))}
           onClose={() => { setRecOpen(false); recEntryRef.current?.focus(); }}
           isAdmin={isAdmin}
         />
@@ -795,7 +896,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
     <div style={{ position: 'relative', minWidth: 0 }}>
       {header}
       {body}
-      <SaveTemplateDialog dialog={saveDialog} onChangeValue={(v) => setSaveDialog((d) => (d ? { ...d, value: v } : d))} onOk={confirmSave} onCancel={() => setSaveDialog(null)} />
+      <SaveTemplateDialog dialog={saveDialog} nameTaken={templateNameTaken} onChangeValue={(v) => setSaveDialog((d) => (d ? { ...d, value: v } : d))} onOk={confirmSave} onCancel={() => setSaveDialog(null)} />
     </div>
   );
 }

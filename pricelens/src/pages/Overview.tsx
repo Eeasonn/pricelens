@@ -30,7 +30,7 @@ import { scopeLabels } from '../dataModel/scope';
 import type { DimBenchmark } from '../dataModel/types';
 import { filterBarTheme } from '../components/FilterBar';
 import ScopeFields from '../components/FilterBar/ScopeFields';
-import PlatformBox from '../components/FilterBar/PlatformBox';
+import PlatformSelect from '../components/FilterBar/PlatformSelect';
 import PlatformScopeNotice from '../components/FilterBar/PlatformScopeNotice';
 import CurrencyBox from '../components/FilterBar/CurrencyBox';
 import { OwnProductControl } from '../components/FilterBar/ProductBox';
@@ -156,7 +156,7 @@ export default function Overview() {
     >
       <div style={{ minHeight: '100%', display: 'flex', flexDirection: 'column' }}>
         {/* 顶栏 64px（共享 PageHeader，预警中心重构统一四页铬架） */}
-        <PageHeader title="国家总览" />
+        <PageHeader />
 
         {/* 筛选条（第六十八轮与看板拉齐）：独立白卡 + .lpl-fb 同类名 + 同宽度同序——
             国家｜产业｜本品牌产品｜平台｜价格档位；控件 30px/字号 13 走 filterBarTheme。
@@ -198,9 +198,11 @@ export default function Overview() {
                     />
                   )}
                 </FilterCell>
-                {/* 平台（第五十一轮）：看板同款级联（平台→店铺），共享 state.platform 双页联动 */}
-                <FilterCell label="平台 / 店铺" width={200}>
-                  <PlatformBox />
+                {/* 平台：与价格页筛选条同款的纯下拉（2026-12-04 审计修复 D-12 / D-13：原三级级联
+                    PlatformBox 在数据重构后只剩平台一层，按 DESIGN.md「平台选择器 = 纯下拉」收敛）；
+                    共享 state.platform，两页联动 */}
+                <FilterCell label="平台" width={200}>
+                  <PlatformSelect />
                 </FilterCell>
                 <FilterCell label="币种" width={150}>
                   <CurrencyBox />

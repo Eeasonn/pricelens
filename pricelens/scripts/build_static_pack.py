@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""静态模式内置数据（GitHub Pages 没有服务器）：server/data/tables/ 的 10 张表 → src/data/ 内置文件。
+"""静态模式内置数据（GitHub Pages 没有服务器）：server/data/tables/ 的系统表 → src/data/ 内置文件。
 打包规则与服务器同一份（server/pack_builder.py），所以静态版与服务器版看到的是同一份数据。
 
 产出（全部覆盖写）：
@@ -9,12 +9,15 @@
   sales_prevgen_gzip.b64.txt     销量（列式）+ 上一代映射
   tables_static_gzip.b64.txt     管理台只读查看用的原表行（产品树 / 对标 / 大促 / 链接运营 / 国家默认平台 /
                                  对比品牌配置 / 档位阶梯 / 时间匹配；前端按需 import，不进首屏）
+  meta.json                      生成时间（带时区）、tablesVersion、来源提交与 PackBuilder meta 全量
 用法：python3 -X utf8 scripts/build_static_pack.py [表目录]
 """
 import base64
+from datetime import datetime
 import gzip
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -60,6 +63,20 @@ def write(path, text):
     os.replace(tmp, path)
 
 
+def git_head():
+    try:
+        res = subprocess.run(
+            ['git', 'rev-parse', 'HEAD'],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip() or None
+    except Exception:
+        return None
+
+
 def main():
     tables_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'server', 'data', 'tables')
     data_dir = os.path.dirname(tables_dir)
@@ -78,8 +95,15 @@ def main():
                      for t in STATIC_TABLES}
     write(os.path.join(out, 'tables_static_gzip.b64.txt'),
           gz_b64({'tablesVersion': pack['tablesVersion'], 'counts': pack['meta']['counts'], 'tables': static_tables}) + '\n')
+    meta_doc = {
+        'generatedAt': datetime.now().astimezone().isoformat(timespec='seconds'),
+        'tablesVersion': pack['tablesVersion'],
+        'gitHead': git_head(),
+        'meta': pack['meta'],
+    }
+    write(os.path.join(out, 'meta.json'), json.dumps(meta_doc, ensure_ascii=False, indent=2) + '\n')
     sizes = {n: os.path.getsize(os.path.join(out, n)) for n in sorted(os.listdir(out))
-             if n.startswith(('dim_', 'fact_pack', 'sales_prevgen', 'tables_static'))}
+             if n.startswith(('dim_', 'fact_pack', 'sales_prevgen', 'tables_static')) or n == 'meta.json'}
     print(f'内置数据已生成（{time.time() - t0:.1f}s，tablesVersion={pack["tablesVersion"]}）')
     for n, s in sizes.items():
         print(f'  {n:32s} {s / 1024:9.1f} KB')

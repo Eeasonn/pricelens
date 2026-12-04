@@ -1,13 +1,14 @@
 // ============================================================
-// offer 徽章 + 详情卡（第四十八轮重构）：图上每枚徽章 = 白底琥珀描边圆片 +
-// 按权益类型的图标（折扣券=Tag / 分期=CreditCard / 赠品=Gift），落在线上点中心；
+// offer 徽章 + 详情卡（第四十八轮重构）：图上每枚徽章 = 白底琥珀描边圆片，落在线上点中心；
+// 徽章图标统一为礼物（c64ebb6 定：三类权益在图上同一枚徽章，不按类型分图标），
+// 按类型的图标（折扣券=Tag / 分期=CreditCard / 赠品=Gift）只出现在点击后的详情卡各区；
 // 悬停出摘要（headline 合并一行），点击出结构化三区卡（折扣（含优惠券）/分期/赠品，
 // 只渲染存在的区）：区 = headline+类别 → 权益说明 → 至日期·剩余天数，
 // 分期区附银行价/关税估算。offer 是文本权益不计价（§3.1），绝不画线。
 // 口径不变：同一系列「同档期+同权益组合」只标首周（buildOfferMarkers 去重）。
-// 历史口径：第十五轮弃「票签+%」；第四十二轮图标缩小落线上；本轮按类型分图标+白底圆片。
+// 历史口径：第十五轮弃「票签+%」；第四十二轮图标缩小落线上；本轮白底圆片。
 // ============================================================
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Popover } from 'antd';
 import { CreditCardOutlined, GiftOutlined, TagOutlined } from '@ant-design/icons';
 import type { OfferDetail, OfferInfo } from '../../dataModel/types';
@@ -53,10 +54,23 @@ export default function OfferPopover({ x, y, offer }: { x: number; y: number; of
   // 悬停摘要用自绘小气泡（antd Tooltip 与 Popover 同触发点嵌套时会吞掉注入的
   // 点击事件，导致卡片弹不出来——故 Tooltip 弃用）
   const [hover, setHover] = useState(false);
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
+  // 悬停气泡横向钳入图容器（2026-12-04 审计 A-21：绘图区左右缘的权益点，气泡会伸出图外）。
+  // 气泡宽度要渲染后才知道，所以先按锚点画、绘制前（layout effect）再按实宽挪；留 4px 边距
+  useLayoutEffect(() => {
+    const el = bubbleRef.current;
+    if (!el || !hover) return;
+    const half = el.offsetWidth / 2 + 4;
+    const hostW = (el.offsetParent as HTMLElement | null)?.clientWidth ?? 0;
+    if (hostW <= 0 || half * 2 >= hostW) return;
+    el.style.left = `${Math.min(Math.max(x, half), hostW - half)}px`;
+  }, [hover, x, offer]);
   return (
     <>
       {hover && (
         <div
+          ref={bubbleRef}
+          data-testid="offer-hover-bubble"
           style={{
             position: 'absolute',
             left: x,

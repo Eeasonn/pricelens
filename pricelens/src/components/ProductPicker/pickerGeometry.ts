@@ -23,14 +23,16 @@ export const G = {
   rowRadius: 4,
   rowPadX: 8,
   cardHeadH: 36,
-  priceW: 56,
+  // 价格格 = 最小宽 + 不折行（2026-12-04 审计修复 D-23）：美元价与「暂无价格」在最小宽内，
+  // 更长的本币价（如「IDR 45,249,000」）把格子撑开、挤压前面的名称（名称有省略号与悬停全称）
+  priceMinW: 56,
   priceFont: 11,
   // 按档位：主品牌列 + 2 个竞品品牌列，档位分行
   tierCols: 3,
   tierGap: 8,
   brandHeadH: 32,
   tierDivH: 24,
-  tierPriceW: 40,
+  tierPriceMinW: 40,
   // 推荐浮框（两种模式共用，面板级浮层）
   recCardW: 320, // 2026-12-01 晚 Eason「整体宽度可以再缩小一点」（原 360）
   recHeadH: 36,

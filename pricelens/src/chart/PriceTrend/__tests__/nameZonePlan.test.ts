@@ -14,6 +14,7 @@ import {
   NAME_BAND_W,
   computeYAxis,
   yPxOf,
+  AVOID_GAP,
 } from '../helpers';
 import {
   LIFECYCLE_ROW_H,
@@ -21,6 +22,7 @@ import {
   ZONE_CFG_ROW_H,
   ZONE_LINE_H,
   ZONE_PILL_PAD_V,
+  ZONE_PILL_BORDER_V,
   buildLabelPlan,
   measurePillText,
   nameZoneNameLines,
@@ -58,7 +60,7 @@ const mk = (key: string, label: string, prices: number[]): Series => ({
 
 const priceTypes = { discounted: true, rrp: false };
 const marks = new Map();
-const PILL_H = ZONE_LINE_H + ZONE_PILL_PAD_V; // 名称药丸盒高（单行 + 内边距；2026-11-19 收紧 6→4）
+const PILL_H = ZONE_LINE_H + (ZONE_PILL_PAD_V + ZONE_PILL_BORDER_V); // 名称药丸盒高（单行 + 内边距 + 描边 2；2026-12-04 审计 A-04 起计划盒含描边）
 
 describe('第196轮整改3：名称带位置（刻度标签右侧、绘图区左缘之间）', () => {
   // 合并图布局：gridLeft = 轴列 70 + 带 188，plotLeft = 258 —— 带必须落在
@@ -190,7 +192,7 @@ describe('第196轮整改3：名称带对齐（折线首桶 y + 最小位移避�
       nameZone: { width: ZONE_W },
     });
     for (const nm of qPlan.names) {
-      expect(nm.h).toBe(ZONE_LINE_H + ZONE_PILL_PAD_V + LIFECYCLE_ROW_H); // 药丸行 + 生命周期行
+      expect(nm.h).toBe(ZONE_LINE_H + (ZONE_PILL_PAD_V + ZONE_PILL_BORDER_V) + LIFECYCLE_ROW_H); // 药丸行 + 生命周期行
     }
   });
 
@@ -270,7 +272,7 @@ describe('名称带两行药丸（2026-11-13 Eason）：pillSpecOf 注入', () =
     expect(nm.nameText).toBe('Mate 70');
     expect(nm.brandWord).toBe('Huawei');
     expect(nm.cfgText).toBe('12+256 GB');
-    expect(nm.h).toBe(ZONE_LINE_H + ZONE_CFG_ROW_H + ZONE_PILL_PAD_V); // 行1 + chip 行 + 内边距
+    expect(nm.h).toBe(ZONE_LINE_H + ZONE_CFG_ROW_H + (ZONE_PILL_PAD_V + ZONE_PILL_BORDER_V)); // 行1 + chip 行 + 内边距
   });
 
   it('无配置层级（cfg 空）：不出 cfgText 字段、盒高回落单行，brandWord 照带', () => {
@@ -289,7 +291,7 @@ describe('名称带两行药丸（2026-11-13 Eason）：pillSpecOf 注入', () =
     expect(nm.cfgText).toBeUndefined();
     expect(nm.brandWord).toBeNull();
     expect(nm.nameText).toBe('Watch 4');
-    expect(nm.h).toBe(ZONE_LINE_H + ZONE_PILL_PAD_V);
+    expect(nm.h).toBe(ZONE_LINE_H + (ZONE_PILL_PAD_V + ZONE_PILL_BORDER_V));
   });
 
   it('不传 pillSpecOf：zone 项无两行字段、几何与旧版一致（金测不受影响）', () => {
@@ -300,7 +302,7 @@ describe('名称带两行药丸（2026-11-13 Eason）：pillSpecOf 注入', () =
     expect(nm.nameText).toBeUndefined();
     expect(nm.brandWord).toBeUndefined();
     expect(nm.cfgText).toBeUndefined();
-    expect(nm.h).toBe(ZONE_LINE_H + ZONE_PILL_PAD_V);
+    expect(nm.h).toBe(ZONE_LINE_H + (ZONE_PILL_PAD_V + ZONE_PILL_BORDER_V));
   });
 });
 
@@ -371,9 +373,9 @@ describe('2026-11-18 Eason「不能出现卡片重叠」：两行药丸放不下
 describe('2026-11-19 同源化：降级判定唯一入口 nameZoneTwoRowDegraded（buildLabelPlan 与带宽 memo 共用）', () => {
   const cfgs = ['12+256 GB', '12+512 GB', '8+128 GB', '8+256 GB', '12+256 GB', '8+512 GB'];
   it('盒高唯一算法 nameZonePillH（两行/单行/生命周期）', () => {
-    expect(nameZonePillH('12+256 GB', false)).toBe(ZONE_LINE_H + ZONE_CFG_ROW_H + ZONE_PILL_PAD_V);
-    expect(nameZonePillH('', false)).toBe(ZONE_LINE_H + ZONE_PILL_PAD_V);
-    expect(nameZonePillH('12+256 GB', true)).toBe(ZONE_LINE_H + ZONE_CFG_ROW_H + ZONE_PILL_PAD_V + LIFECYCLE_ROW_H);
+    expect(nameZonePillH('12+256 GB', false)).toBe(ZONE_LINE_H + ZONE_CFG_ROW_H + (ZONE_PILL_PAD_V + ZONE_PILL_BORDER_V));
+    expect(nameZonePillH('', false)).toBe(ZONE_LINE_H + (ZONE_PILL_PAD_V + ZONE_PILL_BORDER_V));
+    expect(nameZonePillH('12+256 GB', true)).toBe(ZONE_LINE_H + ZONE_CFG_ROW_H + (ZONE_PILL_PAD_V + ZONE_PILL_BORDER_V) + LIFECYCLE_ROW_H);
   });
   it('判定与 buildLabelPlan 同条件（放得下=两行、放不下=降级），临界一致', () => {
     const total = cfgs.reduce((acc, c) => acc + nameZonePillH(c, false), 0) + NAME_ZONE_STACK_GAP * (cfgs.length - 1);
@@ -558,7 +560,7 @@ describe('2026-11-28 名称药丸显示全名：buildLabelPlan 避让盒按折�
     const nm = plan.names[0];
     const lines = nameZoneNameLines({ name: longName }, NAME_BAND_MAX_W - 8);
     expect(lines).toBeGreaterThan(1);
-    expect(nm.h).toBe(ZONE_LINE_H * lines + ZONE_CFG_ROW_H + ZONE_PILL_PAD_V);
+    expect(nm.h).toBe(ZONE_LINE_H * lines + ZONE_CFG_ROW_H + (ZONE_PILL_PAD_V + ZONE_PILL_BORDER_V));
     expect(nm.maxW).toBe(NAME_BAND_MAX_W - 8);
   });
 
@@ -581,7 +583,7 @@ describe('2026-11-28 名称药丸显示全名：buildLabelPlan 避让盒按折�
     });
     expect(plan.names).toHaveLength(3);
     for (const nm of plan.names) {
-      expect(nm.h).toBeGreaterThan(ZONE_LINE_H + ZONE_PILL_PAD_V); // 确实按折行加高了
+      expect(nm.h).toBeGreaterThan(ZONE_LINE_H + (ZONE_PILL_PAD_V + ZONE_PILL_BORDER_V)); // 确实按折行加高了
       expect(nm.y).toBeGreaterThanOrEqual(g.plotTop);
       expect(nm.y + nm.h).toBeLessThanOrEqual(g.plotTop + g.plotHeight + 1e-6);
     }
@@ -598,7 +600,66 @@ describe('2026-11-28 名称药丸显示全名：buildLabelPlan 避让盒按折�
     const nm = plan.names[0];
     expect(nm.nameText).toBeUndefined();
     expect(nm.cfgText).toBeUndefined();
-    expect(nm.h).toBe(ZONE_LINE_H * nameZoneNameLines({ name: 'A'.repeat(120) }, 152) + ZONE_PILL_PAD_V);
+    expect(nm.h).toBe(ZONE_LINE_H * nameZoneNameLines({ name: 'A'.repeat(120) }, 152) + (ZONE_PILL_PAD_V + ZONE_PILL_BORDER_V));
   });
 });
 
+
+describe('2026-12-04 审计 A-04：降级判定与避让器同一个间隙、计划盒 = 渲染盒', () => {
+  // 六条两行药丸首点 y 接近：判定放行的高度区间里避让器推不开 → 此前（间隙 1 vs 4、盒高少 2px）
+  // 195 ≤ H < 210 时六枚药丸相互叠住。现在两处同源：两行装不下（含 4px 间隙）就整带降级单行。
+  const many = (n: number): Series[] =>
+    Array.from({ length: n }, (_, k) => mk(`OWN__${k}`, `HUAWEI Model ${k} 12GB`, [800 + k * 2, 802 + k * 2, 804 + k * 2]));
+  const six = many(6);
+  const pillOf = (): { name: string; brandWord: string | null; cfg: string } => ({ name: 'Model', brandWord: null, cfg: '12+256 GB' });
+  const twoRowTotal = 6 * nameZonePillH('12+256 GB', false) + NAME_ZONE_STACK_GAP * 5;
+
+  it('常量同源：堆叠间隙 = 避让器间隙；单行 21 / 两行 33（含描边）', () => {
+    expect(NAME_ZONE_STACK_GAP).toBe(AVOID_GAP);
+    expect(nameZonePillH('', false)).toBe(21);
+    expect(nameZonePillH('12+256 GB', false)).toBe(33);
+  });
+
+  it.each([201, 209])('绘图区高 %ipx、六条两行药丸：降级单行（两行总高 %i 装不下）', (plotHeight) => {
+    expect(twoRowTotal).toBeGreaterThan(plotHeight - 4);
+    expect(nameZoneTwoRowDegraded(six.map(() => '12+256 GB'), plotHeight)).toBe(true);
+    const scale = computeYAxis({ series: six, priceTypes, sliderScale: 1, allowBreak: false, perUsd: 1 });
+    const plan = buildLabelPlan({
+      geom: { gridLeft: 258, plotLeft: 258, plotTop: 36, plotWidth: 600, plotHeight, scale: { ...scale, plotHeight }, n: 3 },
+      series: six, granularity: 'week', priceTypes, endpointMarks: marks, nameZone: { width: 188 }, pillSpecOf: pillOf,
+    });
+    for (const nm of plan.names) expect(nm.cfgText).toBeUndefined();
+    const bottom = 36 + plotHeight;
+    for (const nm of plan.names) expect(nm.y + nm.h).toBeLessThanOrEqual(bottom + 1e-6);
+    for (let i = 0; i < plan.names.length; i++) {
+      for (let j = i + 1; j < plan.names.length; j++) {
+        const a = plan.names[i];
+        const b = plan.names[j];
+        expect(a.y + a.h + AVOID_GAP <= b.y + 1e-6 || b.y + b.h + AVOID_GAP <= a.y + 1e-6).toBe(true);
+      }
+    }
+  });
+
+  it('刚好装下两行（Σ + 间隙 ≤ 绘图区高 − 4）：不降级，且六枚药丸按 4px 间隙两两不相交、都在绘图区内', () => {
+    const plotHeight = twoRowTotal + 4;
+    expect(nameZoneTwoRowDegraded(six.map(() => '12+256 GB'), plotHeight)).toBe(false);
+    const scale = computeYAxis({ series: six, priceTypes, sliderScale: 1, allowBreak: false, perUsd: 1 });
+    const plan = buildLabelPlan({
+      geom: { gridLeft: 258, plotLeft: 258, plotTop: 36, plotWidth: 600, plotHeight, scale: { ...scale, plotHeight }, n: 3 },
+      series: six, granularity: 'week', priceTypes, endpointMarks: marks, nameZone: { width: 188 }, pillSpecOf: pillOf,
+    });
+    expect(plan.names.every((nm) => nm.cfgText === '12+256 GB')).toBe(true);
+    const bottom = 36 + plotHeight;
+    for (const nm of plan.names) {
+      expect(nm.h).toBe(33);
+      expect(nm.y + nm.h).toBeLessThanOrEqual(bottom + 1e-6);
+    }
+    for (let i = 0; i < plan.names.length; i++) {
+      for (let j = i + 1; j < plan.names.length; j++) {
+        const a = plan.names[i];
+        const b = plan.names[j];
+        expect(a.y + a.h + AVOID_GAP <= b.y + 1e-6 || b.y + b.h + AVOID_GAP <= a.y + 1e-6).toBe(true);
+      }
+    }
+  });
+});

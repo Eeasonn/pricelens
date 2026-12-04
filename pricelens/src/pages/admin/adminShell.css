@@ -6,6 +6,7 @@
 .lpl-admin-shell {
   display: flex;
   align-items: stretch;
+  /* 64px = 页头高度（PageHeader 的固定高度；页头目前没有导出高度 token，这里跟着它走） */
   min-height: calc(100% - 64px);
   background: #fafafa;
 }
@@ -75,6 +76,11 @@
 
 .lpl-admin-rail[data-collapsed='true'] .lpl-admin-rail-toggle-arrow {
   transform: rotate(180deg);
+}
+
+/* 分区标签的容器（role=tablist）：只是语义上的一层，布局仍由导航轨直接排各个分组 */
+.lpl-admin-rail-tabs {
+  display: contents;
 }
 
 .lpl-admin-rail-group {
@@ -212,7 +218,8 @@
     padding: 0 10px;
     gap: 8px;
   }
-  .lpl-admin-rail[data-collapsed='true'] .lpl-admin-rail-heading {
+  .lpl-admin-rail[data-collapsed='true'] .lpl-admin-rail-heading,
+  .lpl-admin-rail[data-collapsed='true'] .lpl-admin-rail-group:first-of-type .lpl-admin-rail-heading {
     height: auto;
     margin: 0;
     padding: 0 4px 0 0;
@@ -274,8 +281,14 @@
   background: #fafafa;
 }
 
+/* 系统开了「减弱动态效果」：管理台里所有过渡都关（此前只关了导航项 / 对标格 / 甘特行，
+   侧栏宽度、箭头旋转、分组标题、标签宽度的动画还在——2026-12-04 审计 C-69） */
 @media (prefers-reduced-motion: reduce) {
+  .lpl-admin-rail,
   .lpl-admin-rail-item,
+  .lpl-admin-rail-toggle-arrow,
+  .lpl-admin-rail-heading,
+  .lpl-admin-rail-label,
   .lpl-bench-cell,
   .lpl-gantt-row {
     transition: none;

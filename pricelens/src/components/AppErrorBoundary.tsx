@@ -1,7 +1,8 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
-import { Button, Spin } from 'antd';
+import { Button, Popconfirm, Spin } from 'antd';
 import { color, fontSize, radius, shadow, space } from '../theme/tokens';
 import { isChunkLoadError, isSelfHealPending, selfHealReload } from './chunkSelfHeal';
+import { LPL } from '../state/lplKeys';
 
 interface Props {
   children: ReactNode;
@@ -17,7 +18,24 @@ interface State {
  * 2026-12-02（第六轮①，Eason）：chunk 加载失败类错误（旧标签页 × 新构建 hash）显示
  * 「页面已更新，正在为你刷新…」并自动整页刷新（与 Config.lazyAdmin 同一套 sessionStorage
  * 守卫，10 秒最多一次）；守卫拦下（刚自动刷新过又失败 = 真故障）时维持原错误卡。
+ * 2026-12-04 审计修复 D-09：「重试」只重置边界状态——崩溃若由持久化的视图状态或地址参数引起，
+ * 「重试」与「刷新页面」都会回到同一张错误卡。增加「重置视图状态后重试」的出口；错误卡上显示当前地址参数。
  */
+
+/** 重置视图状态后整页重载：清掉会话里的视图快照（本应用的 LPL3.* 键）与持久化的筛选状态，去掉地址里的查询串。
+ *  登录会话、配置表、模板等业务数据不动。 */
+function resetViewStateAndReload(): void {
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const key = sessionStorage.key(i);
+      if (key && /^lpl3\./i.test(key)) sessionStorage.removeItem(key);
+    }
+    localStorage.removeItem(LPL.filters);
+  } catch {
+    /* 存储不可用：照常重载 */
+  }
+  window.location.replace(`${window.location.origin}${window.location.pathname}`);
+}
 export default class AppErrorBoundary extends Component<Props, State> {
   state: State = { error: null };
   private healing = false;
@@ -122,9 +140,23 @@ export default class AppErrorBoundary extends Component<Props, State> {
           >
             {error.message || 'Unknown render error'}
           </code>
-          <div style={{ display: 'flex', gap: space.sm, marginTop: space.lg }}>
+          {/* 报障时说得清是哪条链接：有地址参数才显示（审计 D-09） */}
+          {window.location.search && (
+            <p data-testid="error-boundary-search" style={{ margin: `${space.sm}px 0 0`, color: color.mute, fontSize: fontSize.caption, wordBreak: 'break-all' }}>
+              地址参数 {window.location.search}
+            </p>
+          )}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginTop: space.lg }}>
             <Button type="primary" onClick={this.retry}>重试</Button>
             <Button onClick={() => window.location.reload()}>刷新页面</Button>
+            <Popconfirm
+              title="将清除已保存的筛选与产品选择"
+              okText="重置"
+              cancelText="取消"
+              onConfirm={resetViewStateAndReload}
+            >
+              <Button>重置视图状态后重试</Button>
+            </Popconfirm>
           </div>
         </section>
       </main>

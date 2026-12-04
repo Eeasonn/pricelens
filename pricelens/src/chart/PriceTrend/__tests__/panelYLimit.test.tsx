@@ -15,6 +15,8 @@ const harness = vi.hoisted(() => ({
   chartProps: [] as Record<string, unknown>[],
   toolbarProps: [] as Record<string, unknown>[],
   noop: vi.fn(),
+  /** 覆盖 useFilters 的 state 字段（换国家用例） */
+  stateOver: {} as Record<string, unknown>,
 }));
 
 vi.mock('../../../dataModel/aggregate', async (importOriginal) => {
@@ -42,7 +44,7 @@ vi.mock('../../../state/FiltersContext', async (importOriginal) => {
   const actions = new Proxy({}, { get: () => harness.noop });
   return {
     ...actual,
-    useFilters: () => ({ state: { ...actual.defaultFilters, mains: harness.mains as MainProduct[] }, actions }),
+    useFilters: () => ({ state: { ...actual.defaultFilters, ...harness.stateOver, mains: harness.mains as MainProduct[] }, actions }),
   };
 });
 
@@ -110,6 +112,7 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
     sessionStorage.clear();
     harness.chartProps = [];
     harness.toolbarProps = [];
+    harness.stateOver = {};
     harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B')];
   });
 
@@ -157,6 +160,24 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
     expect(lastScaleOf('c2')!.max).toBe(1500);
     expect(lastScaleOf('c1')!.max).not.toBe(1500);
     expect(lastScaleOf('c1')!.max).toBeGreaterThanOrEqual(before1);
+  });
+
+  it('不拉齐 + 量层开启：开「量」只压缩绘图区高度，该面板的上下限不丢（2026-12-04 审计 B-09）', () => {
+    sessionStorage.setItem('LPL3.view.dashboard.volumeOn', JSON.stringify(true));
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getByTestId('stub-toggle-yalign'));
+    fireEvent.click(screen.getByTestId('stub-set-max'));
+    expect(lastScaleOf('c1')!.max).toBe(1500);
+  });
+
+  it('换国家后旧限位不再生效：限位作用域签名含国家（2026-12-04 审计 B-20）', () => {
+    const { rerender } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getByTestId('stub-set-max'));
+    expect(lastScaleOf('c1')!.max).toBe(1500);
+    harness.stateOver = { countryCode: 'ZZ' };
+    rerender(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    expect(lastScaleOf('c1')!.max).not.toBe(1500);
+    expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.yLimit') ?? '{}')).toEqual({ min: null, max: null });
   });
 
   it('不拉齐模式下「自适应」恢复（2026-12-02 修复）：同一次点击先后交回上限、下限 → 两侧都回自动，对侧不被旧值写回', () => {

@@ -110,6 +110,20 @@ export default function PlacementPanel(props: {
 
   const [hover, setHover] = useState<{ i: number; rect: DOMRect } | null>(null);
   const hoverItem = hover ? items[hover.i] : null;
+  // 悬停卡高度量出来做纵向钳制（2026-12-04 审计 B-30）：框靠近视口底部时卡片会被裁掉——
+  // 下方放不下就翻到框的上方，两边都放不下就贴着视口边（趋势图浮卡同一做法）
+  const tipRef = useRef<HTMLDivElement | null>(null);
+  const [tipH, setTipH] = useState(0);
+  useLayoutEffect(() => {
+    const h = tipRef.current?.offsetHeight ?? 0;
+    if (h !== tipH) setTipH(h);
+  }, [tipH, hoverItem]);
+  const tipTop = (() => {
+    if (!hover) return 0;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 9999;
+    if (hover.rect.top + tipH > vh - 8 && hover.rect.bottom - tipH >= 8) return hover.rect.bottom - tipH;
+    return Math.max(8, Math.min(hover.rect.top, vh - 8 - tipH));
+  })();
   const timeTag = props.endBucket ? placementBucketLabel(granularity, props.endBucket) : '—';
   const timeDate = props.endBucket ? placementDateOf(granularity, props.endBucket) : null;
   const cur = curCodeOf(currency);
@@ -163,7 +177,7 @@ export default function PlacementPanel(props: {
               type="button"
               data-testid="placement-box"
               data-own={own ? 'true' : undefined}
-              aria-label={`${placementLineOf(it)}，${it.yLabel}；点击隐藏该产品`}
+              aria-label={`${placementLineOf(it)}，${it.yLabel}${it.stale && it.staleWeek ? `（按最近有价：${placementBucketLabel(granularity, it.staleWeek)}）` : ''}；点击隐藏该产品`}
               title="点击隐藏该产品"
               onClick={() => { if (it.seriesKey) props.onToggleHidden(it.seriesKey); setHover(null); }}
               onMouseEnter={(e) => setHover({ i, rect: e.currentTarget.getBoundingClientRect() })}
@@ -243,12 +257,13 @@ export default function PlacementPanel(props: {
           产品名折行不截断）。portal + fixed，不被横滑容器裁剪 */}
       {hoverItem && hover && typeof document !== 'undefined' && createPortal(
         <div
+          ref={tipRef}
           role="tooltip"
           data-testid="placement-tip"
           style={{
             position: 'fixed',
             left: Math.max(8, Math.min(hover.rect.right + 8, (typeof window !== 'undefined' ? window.innerWidth : 9999) - 348)),
-            top: hover.rect.top,
+            top: tipTop,
             zIndex: 46,
             pointerEvents: 'none',
             width: 340,
@@ -295,7 +310,7 @@ export default function PlacementPanel(props: {
             <span aria-hidden style={{ width: 1, height: 18, background: color.hairlineStrong, flexShrink: 0 }} />
             <span
               className="tnum"
-              style={{ width: 56, textAlign: 'right', fontWeight: 600, color: hoverItem.change == null ? color.mute : hoverItem.change > 0.005 ? color.link : hoverItem.change < -0.005 ? '#b45309' : color.body }}
+              style={{ width: 56, textAlign: 'right', fontWeight: 600, color: hoverItem.change == null ? color.mute : hoverItem.change > 0.005 ? color.link : hoverItem.change < -0.005 ? color.attentionInk : color.body }}
             >
               {hoverItem.change != null ? fmtSignedPct(hoverItem.change) : '—'}
             </span>

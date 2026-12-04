@@ -63,7 +63,11 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
   ];
   const applyQuery = (table: string, params: QueryParams): { total: number; rows: Record<string, string>[] } => {
     let rs = table === '补采任务' ? TASK_ROWS : PRICE_ROWS;
-    for (const [k, v] of Object.entries(params.filters ?? {})) rs = rs.filter((r) => (r[k] ?? '') === v);
+    // 与真实链路同口径（2026-12-04 审计 C-01）：空值筛选不生效（queryString 丢空值、服务器 parse_qs 不留空值）
+    for (const [k, v] of Object.entries(params.filters ?? {})) {
+      if (v === '' || v == null) continue;
+      rs = rs.filter((r) => (r[k] ?? '') === v);
+    }
     if (params.weekFrom || params.weekTo) {
       const lo = params.weekFrom ?? '';
       const hi = params.weekTo ?? '￭';
@@ -101,7 +105,7 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
       counts: { outlier: 1, mom: 1 },
     })),
     writeRows: vi.fn(async () => ({ results: [], summary: { update: 0, new: 0, unchanged: 0, error: 0 }, backupId: 'BK-1', deleted: 0 })),
-    refreshPack: vi.fn(async () => true),
+    refreshPack: vi.fn(async () => ({ ok: true, reason: null })),
     resolveIssue: vi.fn(async () => ({ ok: true, backupId: 'BK-2' })),
     ignoreIssuesBatch: vi.fn(async (ids: string[]) => ({ ok: true, ignored: ids.length, missing: [] })),
   };
@@ -143,6 +147,16 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   window.history.replaceState(null, '', '/');
+  // 阈值用例会临时改写异常清单的返回（换一份现值阈值）：每条用例结束后还原，不串到下一条
+  vi.mocked(adminApi.fetchCleanCheck).mockImplementation(async () => ({
+    total: 2, counts: { outlier: 1, mom: 1 },
+    issues: [
+      { id: 'iss1', kind: 'outlier' as const, kindLabel: '极值', key: ['RU', 'HUAWEI', 'Pura 90s Pro Max', '2026W48', 'DNS'], rowIds: ['P0000002'], detail: '' },
+      { id: 'iss2', kind: 'mom' as const, kindLabel: '环比异常', key: ['RU', 'DNS'], rowIds: ['P0000001', 'P0000002'], detail: '' },
+    ],
+    config: { ...adminApi.DEFAULT_CLEAN_CONFIG },
+    defaults: { ...adminApi.DEFAULT_CLEAN_CONFIG },
+  }));
 });
 
 describe('价格明细合并页', () => {
@@ -228,7 +242,21 @@ describe('价格明细合并页', () => {
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog as HTMLElement).findByText('该周价格缺失')).toBeTruthy();
     expect(within(dialog as HTMLElement).getByText('待补采')).toBeTruthy();
-    expect(within(dialog as HTMLElement).getByTestId('export-recrawl').getAttribute('href')).toContain('export');
+    // 导出改走 fetch 下载（2026-12-04 审计 C-17：<a href> 遇到登录失效 / 服务器报错没有任何提示）
+    const fetchMock = vi.fn(async (_url: unknown) => new Response(new Blob(['x']), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:export') });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+      const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      fireEvent.click(within(dialog as HTMLElement).getByTestId('export-recrawl'));
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/export?');
+      expect(String(fetchMock.mock.calls[0]?.[0])).toContain(encodeURIComponent('状态'));
+    } finally {
+      clickSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('深链 ?cc=&industry=&brand=&model=&week=&row= 预设筛选并高亮目标行', async () => {
@@ -268,12 +296,67 @@ describe('价格明细合并页', () => {
     expect(mark.getAttribute('aria-label')).toContain('环比异常');
   });
 
+  it('异常类型 chip 的数字按行去重：多个环比问题共用一行时不重复计；缺周类标「无具体行」（审计 C-25）', async () => {
+    // 两个环比问题：m1 挂 [P1, P2]、m2 挂 [P2, P3]（中间周既是上一对的 b 又是下一对的 a）→ 3 行，不是 2 个问题
+    const issue = (id: string, kind: 'mom' | 'gap', rowIds: string[]): { id: string; kind: 'mom' | 'gap'; kindLabel: string; key: string[]; rowIds: string[]; detail: string } =>
+      ({ id, kind, kindLabel: kind === 'mom' ? '环比异常' : '缺周', key: ['RU', 'OZON'], rowIds, detail: '' });
+    vi.mocked(adminApi.fetchCleanCheck).mockResolvedValue({
+      total: 2, counts: { mom: 2, gap: 4, outlier: 1 },
+      issues: [issue('m1', 'mom', ['P0000001', 'P0000002']), issue('m2', 'mom', ['P0000002', 'P0000003']), issue('o1', 'mom', ['P0000001'])],
+      config: { ...adminApi.DEFAULT_CLEAN_CONFIG },
+      defaults: { ...adminApi.DEFAULT_CLEAN_CONFIG },
+    });
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    await waitFor(() => expect(screen.getByTestId('kind-chip-mom').textContent).toMatch(/环比异常\s*3/));
+    // 服务端按问题计是 3（m1 / m2 / o1 都记在 mom 下），chip 上是去重后的 3 行；这里 o1 与 m1 共用 P1，不重复计
+    expect(screen.getByTestId('kind-chip-mom').getAttribute('aria-label')).toBe('mom：3 行'.replace('mom', '环比异常'));
+    // 缺周类没有具体行：数字取服务端的问题数，并标注清楚
+    const gapChip = screen.getByTestId('kind-chip-gap');
+    expect(gapChip.textContent).toMatch(/缺周\s*4/);
+    expect(gapChip.getAttribute('aria-label'), '缺周 chip 要标明数字是问题数、无具体行').toBe('缺周：4 个问题，无具体行');
+    expect(gapChip.getAttribute('title')).toBe('缺周：4 个问题，无具体行');
+    // 点缺周：没有行可看，空态说明原因
+    fireEvent.click(gapChip);
+    await waitFor(() => expect(document.querySelector('.ant-table-placeholder')?.textContent).toContain('缺周类问题没有具体行'));
+  });
+
+  it('环比参考展开前一周（a 行）也看得到被标记的 a→b 跳变（审计 C-24）', async () => {
+    vi.mocked(adminApi.fetchCleanCheck).mockResolvedValue({
+      total: 1, counts: { mom: 1 },
+      issues: [{
+        id: 'm46', kind: 'mom', kindLabel: '环比异常',
+        key: ['RU', 'RUB', 'OZON', 'HUAWEI', 'Pura 90s Pro Max', '12+256GB', '2026W46→2026W47'],
+        rowIds: ['P0000006', 'P0000005'], detail: '2026W46 61,990 → 2026W47 61,450（-0.9%）',
+      }],
+      config: { ...adminApi.DEFAULT_CLEAN_CONFIG },
+      defaults: { ...adminApi.DEFAULT_CLEAN_CONFIG },
+    });
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    // 展开 a 行（W46）：此前窗口「截至本行周」，表格只有 W46 一行
+    const rowA = document.querySelector('tr[data-row-key="P0000006"]')!;
+    const expand = rowA.querySelector('.ant-table-row-expand-icon') as HTMLElement | null;
+    expect(expand, '环比问题的前一周那一行也应可展开').not.toBeNull();
+    fireEvent.click(expand!);
+    const panel = await screen.findByTestId('ref-mom');
+    const weeks = within(panel).getAllByRole('row').map((tr) => tr.textContent ?? '');
+    expect(weeks.join('|')).toContain('2026W46');
+    expect(weeks.join('|'), 'a 行展开后参考应延伸到 b 周').toContain('2026W47');
+    // 跳变那一周（W47）带 ⚠ 并给出环比
+    const w47 = within(panel).getByText(/2026W47/).closest('tr')!;
+    expect(w47.textContent).toContain('⚠');
+    expect(within(w47 as HTMLElement).getByText('-0.9%')).toBeTruthy();
+  });
+
   it('异常类型 chip：带各类计数，点 chip = 只看该类（多选叠加 / 再点恢复）', async () => {
     renderPage();
     await screen.findAllByText('Pura 90s Pro Max');
     const momChip = screen.getByTestId('kind-chip-mom');
     expect(momChip.textContent).toContain('环比异常');
-    expect(momChip.textContent).toMatch(/1/); // 环比异常 1 类问题
+    // 数字是「点下去能看到的行数」而不是问题数（2026-12-04 审计 C-25）：iss2 一个问题挂两行
+    expect(momChip.textContent).toMatch(/环比异常\s*2/);
+    expect(momChip.getAttribute('aria-label')).toBe('环比异常：2 行');
     const rowCount = () => document.querySelectorAll('.ant-table-tbody tr[data-row-key]').length;
     // 点「环比异常」→ 只剩带环比问题的两行（P0000001 / P0000002）
     fireEvent.click(momChip);
@@ -377,25 +460,121 @@ describe('价格明细合并页', () => {
     expect(mockFetch.mock.calls[1]?.[1]).toBe(1);
   });
 
-  it('阈值设置弹窗：可调整异常阈值保存并重算，也支持一键恢复默认', async () => {
-    const mockUpdate = vi.mocked(adminApi.updateCleanConfig);
-    mockUpdate.mockClear();
+  // ---- 阈值设置弹窗（2026-12-04 审计 C-23）：百分比一位小数 / 没改的字段沿用现值 / 清空被拦 / 保存失败弹层不关 / 恢复默认先确认 ----
+  const openThreshold = async (config: Record<string, number>): Promise<void> => {
+    vi.mocked(adminApi.fetchCleanCheck).mockResolvedValue({
+      total: 0, counts: {}, issues: [],
+      config: { ...adminApi.DEFAULT_CLEAN_CONFIG, ...config },
+      defaults: { ...adminApi.DEFAULT_CLEAN_CONFIG },
+    });
     renderPage();
     await screen.findAllByText('Pura 90s Pro Max');
     fireEvent.click(screen.getByTestId('clean-threshold-btn'));
     await screen.findByTestId('clean-threshold-modal');
+  };
+  const messageText = (): string => [...document.querySelectorAll('.ant-message-notice-content')].map((el) => el.textContent ?? '').join('|');
+  // jsdom 里关闭动画不会结束、关掉的弹层 DOM 会留着（带 leave 类名）：isClosing = 已进入关闭态
+  const isClosing = (el: Element | null): boolean => !!el?.closest('.ant-fade-leave, .ant-zoom-leave');
+  // 只数「没在关闭中」的确认框
+  const liveConfirms = (): HTMLElement[] =>
+    [...document.querySelectorAll('.ant-modal-confirm')].filter((el) => !isClosing(el)) as HTMLElement[];
+  const confirmDialog = (): HTMLElement => liveConfirms()[liveConfirms().length - 1];
+
+  it('阈值弹窗：百分比保留一位小数（0.205 显示 20.5 而不是 21）；没改的字段提交时沿用服务端现值', async () => {
+    const mockUpdate = vi.mocked(adminApi.updateCleanConfig);
+    mockUpdate.mockClear();
+    await openThreshold({ mom_ratio: 0.205, cross_platform_ratio: 0.3333 });
     const momInput = screen.getByLabelText('环比波动') as HTMLInputElement;
+    expect(momInput.value, '百分比字段应保留一位小数').toBe('20.5');
+    expect((screen.getByLabelText('跨平台偏离') as HTMLInputElement).value).toBe('33.3');
     fireEvent.change(momInput, { target: { value: '15' } });
     fireEvent.click(screen.getByTestId('clean-threshold-save'));
     await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
-    expect(mockUpdate.mock.calls[0]?.[0]).toMatchObject({ config: expect.objectContaining({ mom_ratio: 0.15 }) });
+    // 只改了环比：跨平台仍提交服务端现值 0.3333（不被界面显示精度改写成 0.333）
+    expect(mockUpdate.mock.calls[0]?.[0]).toEqual({ config: { ...adminApi.DEFAULT_CLEAN_CONFIG, mom_ratio: 0.15, cross_platform_ratio: 0.3333 } });
+    await waitFor(() => expect(isClosing(screen.getByTestId('clean-threshold-modal')), '保存成功后弹层关闭').toBe(true));
+    await waitFor(() => expect(messageText()).toContain('异常阈值已保存并重算'));
+  });
 
-    // 再打开并点恢复默认
-    fireEvent.click(screen.getByTestId('clean-threshold-btn'));
-    await screen.findByTestId('clean-threshold-modal');
+  it('阈值弹窗：清空输入后保存被拦——不发请求、指明哪一项没填（此前显示空却把旧值提交上去）', async () => {
+    const mockUpdate = vi.mocked(adminApi.updateCleanConfig);
+    mockUpdate.mockClear();
+    await openThreshold({});
+    const momInput = screen.getByLabelText('环比波动') as HTMLInputElement;
+    fireEvent.change(momInput, { target: { value: '' } });
+    expect(momInput.value).toBe('');
+    const alert = screen.getByTestId('clean-threshold-error');
+    expect(alert.textContent).toBe('环比波动未填写');
+    expect(alert.getAttribute('role')).toBe('alert');
+    const save = screen.getByTestId('clean-threshold-save');
+    expect((save as HTMLButtonElement).disabled, '有未填写项时保存置灰').toBe(true);
+    fireEvent.click(save);
+    expect(mockUpdate, '清空后不得发请求').not.toHaveBeenCalled();
+    expect(screen.getByTestId('clean-threshold-modal')).toBeTruthy();
+    // 重新填上后提示消失、保存恢复可用
+    fireEvent.change(momInput, { target: { value: '30' } });
+    expect(screen.queryByTestId('clean-threshold-error')).toBeNull();
+    expect((screen.getByTestId('clean-threshold-save') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('阈值弹窗：划线价上限不大于下限时拦住并提示；越界值在提交前校验', async () => {
+    const mockUpdate = vi.mocked(adminApi.updateCleanConfig);
+    mockUpdate.mockClear();
+    await openThreshold({ rrp_ratio_low: 1.0, rrp_ratio_high: 2.0 });
+    fireEvent.change(screen.getByLabelText('划线价比例下限'), { target: { value: '3' } });
+    expect(screen.getByTestId('clean-threshold-error').textContent).toBe('划线价比例上限须大于下限');
+    expect((screen.getByTestId('threshold-rrp-high') as HTMLInputElement).closest('.ant-input-number')?.classList.contains('ant-input-number-status-error'), '不合法的那一项标红').toBe(true);
+    expect((screen.getByTestId('clean-threshold-save') as HTMLButtonElement).disabled).toBe(true);
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it('阈值弹窗：保存被服务端拒绝时弹层不关、输入保留，并提示服务端原因', async () => {
+    vi.mocked(adminApi.updateCleanConfig).mockRejectedValueOnce(new adminApi.AdminApiError(400, '环比波动阈值应在 0.01–5 之间'));
+    await openThreshold({});
+    fireEvent.change(screen.getByLabelText('环比波动'), { target: { value: '15' } });
+    fireEvent.click(screen.getByTestId('clean-threshold-save'));
+    await waitFor(() => expect(messageText()).toContain('环比波动阈值应在 0.01–5 之间'));
+    expect(screen.getByTestId('clean-threshold-modal'), '失败后弹层应保留').toBeTruthy();
+    expect((screen.getByLabelText('环比波动') as HTMLInputElement).value, '失败后输入应保留').toBe('15.0');
+  });
+
+  it('阈值弹窗：现值已等于默认值时「恢复默认」置灰', async () => {
+    await openThreshold({});
+    expect((screen.getByTestId('clean-threshold-reset') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId('clean-threshold-undo')).toBeNull();
+  });
+
+  it('恢复默认先确认：列出会被改掉的现值与默认值；取消不发请求；确认后成功提示带旧值，并可一步撤销', async () => {
+    const mockUpdate = vi.mocked(adminApi.updateCleanConfig);
+    mockUpdate.mockClear();
+    const custom = { ...adminApi.DEFAULT_CLEAN_CONFIG, mom_ratio: 0.3, outlier_factor: 2 };
+    await openThreshold({ mom_ratio: 0.3, outlier_factor: 2 });
     fireEvent.click(screen.getByTestId('clean-threshold-reset'));
+    const dlg = await waitFor(() => { const d = confirmDialog(); expect(d, '应弹出恢复默认确认框').toBeTruthy(); return d; });
+    // 只列与默认值不同的项；现值在前、默认值在后
+    expect(dlg.textContent).toContain('恢复默认阈值？');
+    expect(dlg.textContent).toContain('当前：极值倍率 2倍 · 环比波动 30%');
+    expect(dlg.textContent).toContain('恢复为：极值倍率 1.8倍 · 环比波动 20%');
+    expect(dlg.textContent).not.toContain('跨平台偏离');
+    // 取消：不发请求
+    fireEvent.click(within(dlg).getByRole('button', { name: /取\s*消/ }));
+    await waitFor(() => expect(liveConfirms()).toHaveLength(0));
+    expect(mockUpdate, '取消不得发请求').not.toHaveBeenCalled();
+    // 确认：发 reset，成功提示带旧值
+    fireEvent.click(screen.getByTestId('clean-threshold-reset'));
+    const dlg2 = await waitFor(() => { const d = confirmDialog(); expect(d, '再次点击应重新弹出确认框').toBeTruthy(); return d; });
+    fireEvent.click(within(dlg2).getByRole('button', { name: /恢复默认/ }));
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+    expect(mockUpdate.mock.calls[0]?.[0]).toEqual({ reset: true });
+    await waitFor(() => expect(messageText()).toContain('已恢复默认并重算；此前为 极值倍率 2倍 · 环比波动 30%'));
+    expect(screen.getByTestId('clean-threshold-modal')).toBeTruthy(); // 外层阈值弹层仍开着
+    // 撤销恢复：把之前那份阈值原样写回
+    const undo = await screen.findByTestId('clean-threshold-undo');
+    fireEvent.click(undo);
     await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(2));
-    expect(mockUpdate.mock.calls[1]?.[0]).toEqual({ reset: true });
+    expect(mockUpdate.mock.calls[1]?.[0]).toEqual({ config: custom });
+    await waitFor(() => expect(screen.queryByTestId('clean-threshold-undo')).toBeNull());
+    await waitFor(() => expect(messageText()).toContain('已撤销恢复并重算'));
   });
 });
 
@@ -418,5 +597,19 @@ describe('Config 分区与 ?s= 深链', () => {
     fireEvent.click(screen.getByRole('tab', { name: '备份恢复' }));
     await waitFor(() => expect(selectedTab()).toBe('备份恢复'));
     expect(window.location.search).toContain('s=backups');
+  });
+
+  // 2026-12-04 审计修复 E-48：未知 / 无权的 ?s= 回落到首个可见分区后，地址栏要跟着改
+  it('?s=abc（未知分区）回落到首个可见分区后地址栏同步；旧链接 ?s=io 与「价格明细」同义，不改写', async () => {
+    window.history.replaceState(null, '', '/?p=config&s=abc');
+    render(<Config />);
+    await waitFor(() => expect(selectedTab()).toBe('产品覆盖'));
+    await waitFor(() => expect(window.location.search).toBe('?p=config&s=tree'));
+    cleanup();
+
+    window.history.replaceState(null, '', '/?p=config&s=io');
+    render(<Config />);
+    await waitFor(() => expect(selectedTab()).toBe('价格明细'));
+    expect(window.location.search).toBe('?p=config&s=io');
   });
 });

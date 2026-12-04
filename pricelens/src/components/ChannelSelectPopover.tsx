@@ -1,100 +1,81 @@
 // ============================================================
-// ChannelSelectPopover（第一百六十一轮立三层级联；第一百六十二轮改自动语义；
-// 第一百六十四轮搜索改全局、加平台域模式；第一百八十五轮统一自动口径文案；
-// 第一百九十一轮（Eason 五点）每颗「自动」胶囊右侧显示语境小注——渠道名 /
-// 解析到的平台名，多颗「自动」并排时分得清谁是谁）
-// ——「平台→渠道→卖家」三级级联
-// （与全局 PlatformBox 同构，复用 CascadePanel），单选：
-//   点平台行 = 只切换右列渠道列表；点渠道行 = 展开该渠道卖家列；提交在第三列。
-// 两颗「自动」胶囊（Eason：类似匹配竞品的开关胶囊 + 问号说明）：
-//   底部「自动」= 产品级每周最低在架价：优先取默认店铺；未设置时取预填主店；
-//   仍无则取默认平台（第一百八十五轮与数据口径说明弹窗统一同句，问号同文）；
-//   第三列顶部「自动」= 该渠道内不锁卖家，显示每周最低价店铺（替代原
-//   「全部店铺 · 最低价」选项行）。
-// 顶部固定搜索行（第一百六十四轮，Eason：像产品筛选一样固定一行，且能搜到
-// 任何平台下的任何店铺，不再只能在某个渠道内搜）——输入即跨全部平台匹配渠道
-// 显示名 / 平台名 / 卖家店铺名，点结果行直接落为该渠道（或渠道内该卖家）口径。
-// scope='platform'（第一百六十四轮，多平台对比页签的店铺 chip 修改入口）：
-//   底部「自动」改指「该平台内每周最低价店铺」（scopePlatform），产品级自动
-//   不出现。入口 = 图例每款产品药丸上方的平台小药丸（BrandLegendStrip）。
+// 取价平台选择浮层（2026-12-04 审计修复 D-12 / D-10 / D-13）：
+// 2026-12-01 数据重构后一个国家每个平台只有一条渠道（渠道名 = 平台名），事实行没有
+// 店铺 / 卖家。原「平台 → 渠道 → 卖家」三级级联里，后两列一列与平台同名、一列只有一行
+// 「—」，这里收敛成平台单层：
+//   顶部搜索行（按平台名过滤；无命中给「没有匹配的平台」和「清除搜索」）；
+//   点平台行 = 固定到该平台（onPick({ platforms: [p], shopIds: [] })），当前平台行高亮；
+//   withAuto 时底部有「自动」胶囊 = 国家默认平台的最低在架价（onPick(null)），
+//   默认平台行带「默认」小徽标。
+// 入口：① 图例产品药丸上方的平台小药丸（BrandLegendStrip，产品级，带「自动」）——稳定版
+//   价格页自 2026-11-05 起不渲染该入口（见 stableGlobalPlatform.test）；
+//   ② 多平台对比里平台 chip 行尾的筛选小图标（PlatformCompareView，改选该线的平台，无「自动」）。
 // ============================================================
 import { useEffect, useMemo, useState } from 'react';
 import { Input, Tooltip } from 'antd';
 import { QuestionCircleOutlined, SearchOutlined } from '@ant-design/icons';
-import { sellersOfChannel } from '../dataModel/aggregate';
+import { defaultPlatformOf } from '../dataModel/aggregate';
 import { dimChannel } from '../data';
-import type { DimChannel } from '../dataModel/types';
 import { color, fontSize, radius, selectSoft, selectSoftInk, space } from '../theme/tokens';
 import { autoColumnWidth, CascadePanel, measureText } from './ProductCascader';
 import type { CascadeRowItem } from './ProductCascader';
 import type { PlatformSelection } from '../state/filtersTypes';
 import { useNarrowViewport } from '../state/useNarrowViewport';
-import { searchShopCatalog, SHOP_SEARCH_CAP } from './shopSearch';
+import { searchPlatforms } from './shopSearch';
 
-/** 行尾小注（「· N 店铺」/「· N 周」） */
-function RowTrailing({ note }: { note: string }) {
+/** 「自动」的说明（与口径说明弹窗第二节同一句） */
+const AUTO_HINT = '自动 = 国家默认平台的最低在架价';
+
+/** 「默认」小徽标（selectSoft 浅蓝底）：标出国家默认平台——「自动」取的就是它 */
+function DefaultBadge() {
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs, flexShrink: 0 }}>
-      <span style={{ fontSize: fontSize.caption, color: color.mute }}>{note}</span>
+    <span
+      style={{
+        fontSize: fontSize.caption,
+        lineHeight: '16px',
+        padding: '0 5px',
+        borderRadius: radius.pill,
+        background: selectSoft,
+        color: selectSoftInk,
+        flexShrink: 0,
+      }}
+    >
+      默认
     </span>
   );
 }
 
-/** 「自动」开关胶囊（第一百六十二轮，Eason：类似匹配竞品的胶囊 + 问号说明） */
-function AutoTogglePill({
-  pressed,
-  hint,
-  onClick,
-  disabled,
-  context,
-  label,
-  tall,
-}: {
-  pressed: boolean;
-  hint: string;
-  onClick: () => void;
-  disabled?: boolean;
-  /** 胶囊右侧语境小注（第一百九十一轮，Eason 五点）：这颗「自动」当前对应的
-   *  渠道名 / 解析到的平台名；不传不渲染 */
-  context?: string;
-  /** 作用域名称：自动取价 / 平台自动 / 渠道自动 */
-  label: string;
-  tall?: boolean;
-}) {
+/** 「自动」开关胶囊 + 问号说明（Eason：类似匹配竞品的胶囊 + 问号说明） */
+function AutoTogglePill({ pressed, onClick }: { pressed: boolean; onClick: () => void }) {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
       <button
         type="button"
         aria-pressed={pressed}
-        aria-label={`${label}：${hint}`}
-        onClick={() => !disabled && onClick()}
+        aria-label={`自动取价：${AUTO_HINT}`}
+        onClick={() => !pressed && onClick()}
         className="lpl-hit"
         style={{
           position: 'relative',
           display: 'inline-flex',
           alignItems: 'center',
           justifyContent: 'center',
-          height: tall ? 44 : 20,
-          padding: tall ? '0 14px' : '0 10px',
+          height: 20,
+          padding: '0 10px',
           borderRadius: radius.pill,
           fontSize: 11,
           fontWeight: 600,
           color: pressed ? selectSoftInk : color.body,
           background: pressed ? selectSoft : color.canvas,
           border: `1px solid ${pressed ? 'rgba(0, 112, 243, 0.35)' : color.hairline}`,
-          cursor: disabled ? 'default' : 'pointer',
+          cursor: pressed ? 'default' : 'pointer',
           whiteSpace: 'nowrap',
           flexShrink: 0,
         }}
       >
-        {label}
+        自动
       </button>
-      {/* 语境小注（第一百九十一轮，Eason 五点）：自动按钮旁显示对应的平台-分类-
-          店铺语境，否则多颗「自动」分不清谁是谁 */}
-      {context ? (
-        <span style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap', flexShrink: 0 }}>· {context}</span>
-      ) : null}
-      <Tooltip title={hint} trigger="click">
+      <Tooltip title={AUTO_HINT} trigger="click">
         <button
           type="button"
           aria-label="口径说明"
@@ -113,234 +94,86 @@ export default function ChannelSelectPopover({
   skuIds,
   current,
   onPick,
-  scope = 'product',
-  scopePlatform,
-  autoLabel,
+  withAuto = false,
 }: {
   cc: string;
   skuIds: string[];
-  /** 当前口径：null = 自动 */
+  /** 当前口径：null = 自动（只有带「自动」胶囊的入口会出现） */
   current: PlatformSelection | null;
   onPick: (sel: PlatformSelection | null) => void;
-  /** product（缺省）= 底部「自动」= 产品级每周最低在架价（默认店铺 → 预填主店
-   *  → 默认平台，见底部胶囊说明）；platform = 底部「自动」= scopePlatform 平台内
-   *  每周最低价店铺（店铺 chip 修改入口） */
-  scope?: 'product' | 'platform';
-  scopePlatform?: string;
-  /** 产品级自动当前解析到的平台名（第一百九十一轮，Eason 五点：自动态才传；
-   *  调用方见 BrandLegendStrip channelCtl.autoLabel）——底部「自动」胶囊旁的语境 */
-  autoLabel?: string;
+  /** 是否显示底部「自动」胶囊；缺省不显示（多平台对比的 chip 改选没有「自动」口径） */
+  withAuto?: boolean;
 }) {
   const narrow = useNarrowViewport();
-  // 平台 → 渠道（仅当前国家）：组内渠道保持维表序，组序 = 平台首次出现序
-  const rows = useMemo<{ platform: string; shops: DimChannel[] }[]>(() => {
-    const byPlatform = new Map<string, DimChannel[]>();
-    for (const c of dimChannel) {
-      if (c.country_code !== cc) continue;
-      const arr = byPlatform.get(c.platform) ?? [];
-      arr.push(c);
-      byPlatform.set(c.platform, arr);
-    }
-    return [...byPlatform.entries()].map(([platform, shops]) => ({ platform, shops }));
-  }, [cc]);
+  const defaultPlatform = useMemo(() => (withAuto ? defaultPlatformOf(cc) : null), [withAuto, cc]);
 
   const isAuto = current == null || ((current.platforms?.length ?? 0) === 0 && (current.shopIds?.length ?? 0) === 0);
-  // platform 域：底部「自动」= 该平台内每周最低价店铺（chip 已是平台自动时置灰）
-  const isPlatformAuto =
-    scope === 'platform'
-      ? (current?.platforms?.length ?? 0) === 1
-        && (current?.shopIds?.length ?? 0) === 0
-        && current?.platforms[0] === scopePlatform
-      : false;
+  // 当前固定的平台：平台级口径取 platforms[0]；旧链接带的店铺级口径（shopIds）折算到所属平台，只用于高亮
+  const selectedPlatform = useMemo(() => {
+    if (isAuto || !current) return null;
+    const shopId = current.shopIds?.[0];
+    if (shopId) return dimChannel.find((c) => c.channel_id === shopId)?.platform ?? null;
+    return current.platforms?.[0] ?? null;
+  }, [current, isAuto]);
 
-  // 左列展开的平台（null = 跟随解析：已选渠道 → 首个）；切国家/产品重置
-  const [active, setActive] = useState<string | null>(null);
-  // 第三列展开的渠道（null = 不显示卖家列）。第一百七十轮（Eason）：浮层打开即
-  // 展开全部层级——默认回落首个渠道，不再需要点一次渠道才出卖家列；手动点选
-  // 其它渠道后跟随手选；切平台时手选渠道若不属于新平台则回落新平台首渠道
-  const [sellerPanePicked, setSellerPane] = useState<string | null>(null);
-  // 全局搜索词（第一百六十四轮：固定首行，跨平台搜渠道/店铺）
+  // 搜索词。重置依赖按内容签名而非数组引用：skuIds 若来自内联数组（每次渲染新引用），
+  // 弹层打开期间父组件任何 re-render 都会触发重置、清空用户已输入的搜索词；内容真变（切产品）才重置
   const [query, setQuery] = useState('');
-  // 重置依赖按内容签名而非数组引用：skuIds 若来自内联数组（每次渲染新引用），
-  // 弹层打开期间父组件任何 re-render（如 chip 悬停高亮 setState）都会触发重置，
-  // 清空用户已输入的搜索词与已展开的平台/卖家列；内容真变（切产品）才重置
   const skuKey = skuIds.join('|');
   useEffect(() => {
-    setActive(null);
-    setSellerPane(null);
     setQuery('');
   }, [cc, skuKey]);
 
-  const selectedShopId = current?.shopIds[0] ?? null;
-  const selectedSeller = selectedShopId != null ? current?.seller ?? null : null;
-  const selectedShop = selectedShopId ? dimChannel.find((c) => c.channel_id === selectedShopId) ?? null : null;
-  const selectedPlatformOnly = selectedShop ? null : (current?.platforms[0] ?? null);
-
-  const activePlatform = active ?? selectedShop?.platform ?? selectedPlatformOnly ?? rows[0]?.platform ?? null;
-  const activeRow = rows.find((r) => r.platform === activePlatform) ?? null;
-  // 第三列展开的渠道：手选优先（且须属于当前展开平台），否则默认当前平台首渠道
-  // ——打开浮层即三列全展开（第一百七十轮）
-  const sellerPane =
-    sellerPanePicked != null && activeRow?.shops.some((s) => s.channel_id === sellerPanePicked)
-      ? sellerPanePicked
-      : activeRow?.shops[0]?.channel_id ?? null;
-  // 右列高亮：仅显式选中（自动 = 不锁渠道/卖家，无高亮行）
-
-  const commitSeller = (channelId: string, seller: string | null): void => {
-    onPick({ platforms: [], shopIds: [channelId], seller });
-  };
-
-  const shopTotalOf = (r: { shops: DimChannel[] }): number => r.shops.reduce((a, c) => a + c.shops, 0);
-  const noteW = (n: number): number => measureText(`· ${n} 店铺`) * (fontSize.caption / 13);
-
-  // 跨平台搜索：渠道显示名 / 平台名 / 卖家名。修改店铺单选，点结果即替换。
-  const q = query.trim();
-  const found = useMemo(() => searchShopCatalog(cc, q), [cc, q]);
-  const hits = found.hits;
-  const hitTotal = found.total;
-
-  const hitItems: CascadeRowItem[] = hits.map((h) => ({
-    key: h.key,
-    label: h.label,
-    active: selectedShopId === h.channelId && selectedSeller === h.seller,
-    onLabelClick: () => commitSeller(h.channelId, h.seller),
-    trailing: <RowTrailing note={h.note} />,
+  const shown = useMemo(() => searchPlatforms(cc, query), [cc, query]);
+  const badgeW = measureText('默认') * (fontSize.caption / 13) + 10 + space.xs; // 0 5px 左右 padding + gap
+  const items: CascadeRowItem[] = shown.map((p) => ({
+    key: p,
+    label: p,
+    active: selectedPlatform === p,
+    onLabelClick: () => onPick({ platforms: [p], shopIds: [] }),
+    trailing: p === defaultPlatform ? <DefaultBadge /> : undefined,
   }));
-  const hitColWidth = useMemo(
-    () =>
-      autoColumnWidth(
-        hits.map((h) => ({ key: h.key, label: h.label })),
-        {
-          extraW:
-            Math.max(0, ...hits.map((h) => measureText(h.note) * (fontSize.caption / 13))) +
-            space.xs,
-          min: 240,
-          max: 460,
-        },
-      ),
-    [hits],
-  );
-
-  const platformItems: CascadeRowItem[] = rows.map((r) => ({
-    key: r.platform,
-    label: r.platform,
-    active: activePlatform === r.platform,
-    onActivate: () => setActive(r.platform),
-    trailing: <RowTrailing note={`· ${shopTotalOf(r)} 店铺`} />,
-  }));
-  const platformExtraW = Math.max(0, ...rows.map((r) => noteW(shopTotalOf(r)))) + space.xs;
-
-  // 第三列 = 展开渠道的卖家清单（按覆盖周数降序）；渠道内口径由列顶「自动」胶囊
-  // 承担（第一百六十二轮：替代原「全部店铺 · 最低价」选项行）；渠道内搜索随
-  // 第一百六十四轮收进顶部全局搜索行
-  const paneSellers = useMemo(() => (sellerPane ? sellersOfChannel(cc, sellerPane) : []), [cc, sellerPane]);
-  const paneChannel = sellerPane ? dimChannel.find((c) => c.channel_id === sellerPane) ?? null : null;
-  const sellerItems: CascadeRowItem[] = paneChannel
-    ? paneSellers.map((x) => ({
-        key: x.seller,
-        label: x.seller,
-        active: selectedShopId === paneChannel.channel_id && selectedSeller === x.seller,
-        onLabelClick: () => commitSeller(paneChannel.channel_id, x.seller),
-        trailing: <RowTrailing note={`· ${x.weeks} 周`} />,
-      }))
-    : [];
-  const sellerColWidth = useMemo(() => {
-    if (!paneChannel) return 0;
-    const full: CascadeRowItem[] = paneSellers.map((x) => ({ key: x.seller, label: x.seller }));
-    return autoColumnWidth(full, { extraW: measureText('· 24 周') * (fontSize.caption / 13) + space.xs, min: 200, max: 380 });
-  }, [paneChannel, paneSellers]);
-
-  // 右列渠道行：整行点击 = 下钻卖家列；未展开时回落选中/自动渠道高亮
-  const shopItems: CascadeRowItem[] = (activeRow?.shops ?? []).map((s) => {
-    const paneOpenHere = sellerPane === s.channel_id;
-    const fallbackActive = sellerPane == null && selectedShopId === s.channel_id;
-    return {
-      key: s.channel_id,
-      label: s.display_name,
-      active: paneOpenHere || fallbackActive,
-      onActivate: () => setSellerPane(s.channel_id),
-      trailing: <RowTrailing note={`· ${s.shops} 店铺`} />,
-    };
-  });
-  const shopExtraW = Math.max(0, ...(activeRow?.shops ?? []).map((s) => noteW(s.shops))) + space.xs;
 
   const panelWidth = narrow ? 'min(420px, calc(100vw - 48px))' : undefined;
   return (
     <div style={{ width: panelWidth, maxWidth: '100%', minWidth: 0 }}>
-      <div style={{ display: 'flex', flexDirection: narrow ? 'column' : 'row', alignItems: narrow ? 'stretch' : 'center', gap: 8, padding: `8px ${space.md}px 6px`, borderBottom: `1px solid ${color.hairline}` }}>
+      <div style={{ padding: `8px ${space.md}px 6px`, borderBottom: `1px solid ${color.hairline}` }}>
         <Input
           size={narrow ? 'middle' : 'small'}
           allowClear
           prefix={<SearchOutlined style={{ color: color.mute }} />}
-          placeholder="搜索平台 / 渠道 / 卖家"
-          aria-label="搜索平台、渠道或卖家"
+          placeholder="搜索平台"
+          aria-label="搜索平台"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          style={{ height: narrow ? 44 : 24, fontSize: narrow ? fontSize.bodySm : fontSize.caption, width: narrow ? '100%' : 232 }}
+          style={{ height: narrow ? 44 : 24, fontSize: narrow ? fontSize.bodySm : fontSize.caption }}
         />
       </div>
-      {q ? (
-        <>
-          <CascadePanel open fill={narrow} rowHeight={narrow ? 44 : undefined} columns={[{ items: hitItems, width: narrow ? undefined : hitColWidth }]} />
-          {hitTotal > hits.length && (
-            <div style={{ padding: `5px ${space.md}px 2px`, fontSize: fontSize.caption, color: color.mute }}>
-              共 {hitTotal} 个匹配，仅显示前 {SHOP_SEARCH_CAP} 个，可继续输入缩小范围
-            </div>
-          )}
-        </>
-      ) : null}
-      <div style={{ display: q ? 'none' : undefined }}>
+      {items.length > 0 ? (
         <CascadePanel
           open
-          stepped={narrow}
-          levelLabels={['平台', '渠道', '卖家']}
-          columns={[
-            { items: platformItems, extraW: platformExtraW },
-            { items: shopItems, extraW: shopExtraW },
-            ...(sellerPane != null && sellerColWidth > 0
-              ? [{
-                  items: sellerItems,
-                  width: sellerColWidth,
-                  header: (
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.xs, width: '100%' }}>
-                      <AutoTogglePill
-                        label="渠道自动"
-                        tall={narrow}
-                        pressed={selectedShopId === sellerPane && selectedSeller == null}
-                        hint="显示该渠道内每周最低价卖家"
-                        context={paneChannel?.display_name ?? undefined}
-                        onClick={() => commitSeller(sellerPane, null)}
-                      />
-                    </div>
-                  ),
-                }]
-              : []),
-          ]}
+          fill={narrow}
+          rowHeight={narrow ? 44 : undefined}
+          columns={[{ items, width: narrow ? undefined : autoColumnWidth(items, { extraW: badgeW, min: 160, max: 320 }) }]}
         />
-      </div>
-      <div style={{ padding: `6px ${space.md}px`, borderTop: `1px solid ${color.hairline}` }}>
-        {scope === 'platform' ? (
-          <AutoTogglePill
-            label="平台自动"
-            tall={narrow}
-            pressed={isPlatformAuto}
-            hint="该平台内每周最低价店铺"
-            disabled={isPlatformAuto}
-            context={scopePlatform}
-            onClick={() => onPick({ platforms: [scopePlatform ?? ''], shopIds: [] })}
-          />
-        ) : (
-          <AutoTogglePill
-            label="自动取价"
-            tall={narrow}
-            pressed={isAuto}
-            hint="每周最低在架价：设了默认店铺就只取该店铺；没设则在国家默认平台的全部渠道内取最低。"
-            disabled={isAuto}
-            context={autoLabel}
-            onClick={() => onPick(null)}
-          />
-        )}
-      </div>
+      ) : (
+        // 搜索无命中：说明「没有匹配的平台」并给清除入口（此前只有通用的「暂无数据」）
+        <div role="status" style={{ display: 'flex', alignItems: 'center', gap: space.sm, padding: space.md, fontSize: fontSize.caption, color: color.mute }}>
+          没有匹配的平台
+          <button
+            type="button"
+            onClick={() => setQuery('')}
+            style={{ display: 'inline-flex', alignItems: 'center', height: 20, padding: '0 6px', border: 'none', borderRadius: radius.control, background: 'transparent', color: color.link, fontSize: fontSize.caption, cursor: 'pointer' }}
+          >
+            清除搜索
+          </button>
+        </div>
+      )}
+      {withAuto && (
+        <div style={{ padding: `6px ${space.md}px`, borderTop: `1px solid ${color.hairline}` }}>
+          <AutoTogglePill pressed={isAuto} onClick={() => onPick(null)} />
+        </div>
+      )}
     </div>
   );
 }

@@ -86,7 +86,7 @@ const model = rulerLayerOf({
 describe('P2-29 · rulerSummaryOf：销量那一路的名称随口径变化', () => {
   it('PSI 真实销量 → 「销量（PSI）」，摘要里不再出现「模拟」', () => {
     const summary = rulerSummaryOf(model, labels('销量（PSI）'));
-    expect(summary).toContain('销量（PSI）最高 2,000（W1）');
+    expect(summary).toContain('销量（PSI）最高 2,000 台（W1）'); // 2026-12-04 审计 A-28：销量数值带单位
     expect(summary).not.toContain('模拟');
     expect(summary).toContain('价格最高 $678（W1）'); // 价格那一路不受影响
   });
@@ -98,7 +98,7 @@ describe('P2-29 · rulerSummaryOf：销量那一路的名称随口径变化', ()
   });
 
   it('未传 volumeName：沿用「销量（模拟）」（既有调用方不变）', () => {
-    expect(rulerSummaryOf(model, labels())).toContain('销量（模拟）最高 2,000（W1）');
+    expect(rulerSummaryOf(model, labels())).toContain('销量（模拟）最高 2,000 台（W1）');
   });
 });
 

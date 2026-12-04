@@ -40,6 +40,7 @@ import {
   type AvoidResult,
   type Geom,
   type YScale,
+  AVOID_GAP,
 } from './helpers';
 
 // ---------------- 共享类型与排版常量（Chart 渲染层也用） ----------------
@@ -71,14 +72,17 @@ export const LIFECYCLE_ROW_H = 14;
 export const ZONE_CFG_ROW_H = 12;
 /** 名称药丸纵向内边距（2026-11-19 收紧：NAME_PILL_BOX 上下 3px→2px） */
 export const ZONE_PILL_PAD_V = 4;
-/** 带内相邻药丸堆叠间隙（2026-11-19 收紧：4→1，与上行同因——真机实测绘图区
- *  201px：盒高 31×6 + 间隙 1×5 = 191 ≤ 197 预算，六系列两行不再触发整带降级） */
-export const NAME_ZONE_STACK_GAP = 1;
+/** 带内相邻药丸堆叠间隙 = 避让器强制的间隙（2026-12-04 审计 A-04：此前判定按 1px、避让器按
+ *  4px 各算各的——绘图区 195～209px、六条两行药丸时判定放行、避让器把药丸推到底界后相互叠住。
+ *  Eason 2026-11-18 底线「不能出现卡片重叠」优先：这种高度下整带降级单行（21×6 + 4×5 = 154 装得下） */
+export const NAME_ZONE_STACK_GAP = AVOID_GAP;
+/** 药丸上下描边共 2px：渲染盒含描边，计划盒此前漏算（A-04 同批修正，计划盒 = 渲染盒） */
+export const ZONE_PILL_BORDER_V = 2;
 /** 名称药丸计划盒高（2026-11-19 与 index.tsx 带宽 memo 共享的唯一算法）。
  *  extraLines = 行1 产品名折行后多出的行数（2026-11-28 全名显示：带宽封顶时折行不截断，
- *  每多一行加一行 ZONE_LINE_H）。 */
+ *  每多一行加一行 ZONE_LINE_H）。单行 21 / 两行 33（含描边 2）。 */
 export function nameZonePillH(cfgText: string, lifecycle: boolean, extraLines = 0): number {
-  return ZONE_LINE_H * (1 + Math.max(0, extraLines)) + (cfgText ? ZONE_CFG_ROW_H : 0) + ZONE_PILL_PAD_V + (lifecycle ? LIFECYCLE_ROW_H : 0);
+  return ZONE_LINE_H * (1 + Math.max(0, extraLines)) + (cfgText ? ZONE_CFG_ROW_H : 0) + ZONE_PILL_PAD_V + ZONE_PILL_BORDER_V + (lifecycle ? LIFECYCLE_ROW_H : 0);
 }
 /** 名称带「整带降级单行」判定（2026-11-19 同源化，原 buildLabelPlan 内联 +
  *  index memo 带 18px 保守余量的两套口径合并）：Σ盒高 + 间隙 ×(n−1) > 绘图区高 − 4
@@ -116,8 +120,9 @@ export const Y_TICK_FONT = 12;
 export const ZONE_NAME_FONT = 11;
 /** 行1 内联品牌词字号 */
 const ZONE_BRAND_FONT = 11; // C5：品牌显示名与 Chart.tsx ZONE_BRAND_WORD 同字号
-/** 行2 配置文案字号 */
-const ZONE_CFG_FONT = 10;
+/** 行2 配置文案字号（Category1QuickSwitch 的静态文案与多配置触发器都从这里取——
+ *  2026-12-04 审计 A-13：触发器曾按 12px 渲染、这里按 10px 量宽，计划盒比渲染盒窄） */
+export const ZONE_CFG_FONT = 10;
 /** 行2 多配置下拉箭头（7px 图标）与其前间距 3；单配置静态文案没有 */
 const ZONE_CFG_ARROW_W = 10;
 const ZONE_PILL_PAD_X = 5; // 2026-12-02 第六轮（Eason「药丸位置空间进一步压缩留给图表」）：8→6→5
@@ -264,6 +269,7 @@ const nameZoneBandW = (need: number): number =>
 /** 名称带自适应宽（第196轮整改3）：以「名称完整」为准——取最长药丸实宽（单行不折行），
  *  钳 [NAME_BAND_MIN_W, NAME_BAND_MAX_W]；旧版（987da34^）为固定 188px 基准。
  *  2026-11-28 Eason「显示全名」：按药丸真实字体量宽（见 measurePillText）、上限 320 → 360
+ *  （2026-12-02 第六轮起带宽钳 [96, 256]，现行上限以 helpers.NAME_BAND_MAX_W 为准）
  *  （现有 1084 个产品名最长 299px 文字 + chrome 全部单行放得下）；仍超上限的名字由
  *  ZoneNamePill 折行显示、不再省略号截断（行数见 nameZoneNameLines）。
  *  两行药丸取行1 与行2 的较宽者；字符串入参按单行。names 传空 = 回落基准
@@ -376,7 +382,7 @@ export function tipBandPlanOf(
       if (v == null) continue;
       priceCh = Math.max(priceCh, moneyPlain(Math.round(v), p.currency).length);
       if (p.tipMode === 'discount') {
-        if (pt.rrp != null && pt.rrp > 0) {
+        if (p.priceTypes.discounted && pt.rrp != null && pt.rrp > 0) {
           const pct = Math.round(Math.abs(v / pt.rrp - 1) * 100);
           rateLen = Math.max(rateLen, (pct === 0 ? '0%' : `${v / pt.rrp - 1 < 0 ? '−' : '+'}${pct}%`).length);
         }
@@ -386,11 +392,13 @@ export function tipBandPlanOf(
       prev = v;
     }
   }
-  const priceW = Math.max(Math.round(priceCh * 7.4) + 8, tipHeaderWOf('折后价'));
   const rrpW = Math.max(30, Math.round(rrpCh * 7.4) + 8, tipHeaderWOf('RRP'));
   const rateW = tipRateColWidth(p.tipMode === 'discount' ? '折扣率' : '周环比', rateLen);
-  // 卡宽 − 描边 2 − 内边距 − 6 道间距 − 两根 1px 竖线占位 − 色点 − 数值区（RRP + 折后价 + 环比）
-  const nameW = cardW - 2 - TIP_BAND_PAD_X * 2 - TIP_BAND_GAP * 6 - 2 - TIP_BAND_DOT_W - (rrpW + priceW + rateW);
+  // 仅勾 RRP 时不出「折后价」列（2026-12-04 审计 A-01）：它和 RRP 列是同一个数——列宽 0，
+  // 少一道竖线与两道间距，名称列相应变宽
+  const priceW = p.priceTypes.discounted ? Math.max(Math.round(priceCh * 7.4) + 8, tipHeaderWOf('折后价')) : 0;
+  // 卡宽 − 描边 2 − 内边距 − 间距（6 道 / 无折后价列 4 道）− 竖线占位（2 / 1）− 色点 − 数值区（RRP + 折后价 + 环比）
+  const nameW = cardW - 2 - TIP_BAND_PAD_X * 2 - TIP_BAND_GAP * (priceW > 0 ? 6 : 4) - (priceW > 0 ? 2 : 1) - TIP_BAND_DOT_W - (rrpW + priceW + rateW);
   const lines = series.map((s) => tipBandLinesOf(seriesPillMetaOf(s), nameW - TIP_BAND_NAME_SAFETY));
   return { rrpW, priceW, rateW, nameW, lines, rows: Math.max(1, Math.min(TIP_BAND_MAX_ROWS, lines.reduce((a, b) => a + b, 0))) };
 }
@@ -727,7 +735,10 @@ export function buildLabelPlan(p: {
   // 天然分离的假设只对单系列成立），相邻系列的终点价相近时右缘标签字面相触（实拍
   // 「1 115」与「1 042」）。轻量防碰：两标签横向重叠且期望位纵向间距 < 一行高时，
   // 上标上移半行、下标下移半行（dy ∓ 半行，ECharts offset 同轴）；无碰撞 dy 恒 0，
-  // 常规布局分毫不变。三枚以上连撞时按 y 序逐对让位（确定性序：上标先处理）
+  // 常规布局分毫不变。三枚以上连撞时按 y 序逐对让位（确定性序：上标先处理）。
+  // 2026-12-04 审计 A-06：让位后的位置回写到盒（此前只累加 dy、盒的 top 不动——三枚同高时
+  // A −半行、B +半行、C +半行，B 与 C 位移完全相同仍然相叠）；且「都还没动过」才对半让，
+  // 否则后来者整行下移到不与已放置的盒相交
   if (compact) {
     const half = LABEL_LINE_HEIGHT / 2;
     const dist = 6; // 与 buildOption compact 标签 distance 同值
@@ -743,11 +754,14 @@ export function buildLabelPlan(p: {
         const cx = xPxOf(geom, i);
         const w = priceW(fmtInt(v));
         const y = yPxOf(geom, v);
+        // 盒按渲染实位算：靠绘图区右缘的标签渲染时会左翻（flipLabelDxOf），此前一律按居中算，
+        // 桶距在 1～1.5 倍标签宽之间时会漏判（2026-12-04 审计 A-32）
+        const dx = flipLabelDxOf({ v, i, geom });
         boxes.push({
           key: s.key,
           i,
-          left: cx - w / 2,
-          right: cx + w / 2,
+          left: cx - w / 2 + dx,
+          right: cx + w / 2 + dx,
           top: pos === 'bottom' ? y + dist : y - dist - LABEL_LINE_HEIGHT,
         });
       }
@@ -758,9 +772,20 @@ export function buildLabelPlan(p: {
         const A = boxes[a];
         const B = boxes[b];
         const xOverlap = A.left < B.right && B.left < A.right;
-        if (!xOverlap || Math.abs(A.top - B.top) >= LABEL_LINE_HEIGHT) continue;
-        (compactDy[A.key] ??= {})[A.i] = (compactDy[A.key][A.i] ?? 0) - half;
-        (compactDy[B.key] ??= {})[B.i] = (compactDy[B.key][B.i] ?? 0) + half;
+        // 有序遍历保证 B 不在 A 上方：只需看 B.top − A.top 是否不足一行高
+        if (!xOverlap || B.top - A.top >= LABEL_LINE_HEIGHT) continue;
+        const dyA = compactDy[A.key]?.[A.i] ?? 0;
+        const dyB = compactDy[B.key]?.[B.i] ?? 0;
+        if (dyA === 0 && dyB === 0) {
+          A.top -= half;
+          B.top += half;
+          (compactDy[A.key] ??= {})[A.i] = -half;
+          (compactDy[B.key] ??= {})[B.i] = half;
+        } else {
+          const need = A.top + LABEL_LINE_HEIGHT - B.top;
+          B.top += need;
+          (compactDy[B.key] ??= {})[B.i] = dyB + need;
+        }
       }
     }
   }
@@ -1248,9 +1273,10 @@ export function buildEndpointBadges(p: {
 
 // ---------------- 量带（2026-11-05 复检五件套） ----------------
 
-/** 销量 → 量带内柱高/面积高 px：非零至少 1px 可见，超上限贴顶；vMax 无效 = 0 */
+/** 销量 → 量带内柱高/面积高 px：非零至少 1px 可见，超上限贴顶；vMax 无效或销量 ≤ 0 = 0
+ *  （0 与柱层「v ≤ 0 不画」同口径——2026-12-04 审计 A-32：此前 0 也给 1px） */
 export function volumeBarHeightOf(v: number, vMax: number, bandH: number): number {
-  return vMax > 0 ? Math.max(1, Math.min(bandH, (v / vMax) * bandH)) : 0;
+  return vMax > 0 && v > 0 ? Math.max(1, Math.min(bandH, (v / vMax) * bandH)) : 0;
 }
 
 /** 量带三点标注行高（10px 纯数字，无框） */
@@ -1273,7 +1299,7 @@ export interface VolumeMark {
  *  时全部柱标注（普通柱贴自己柱顶上方），> 8 沿用三点规则——最高点标上方、最低点标
  *  下方、最新点看来向（较前一有值桶回落标下、否则标上，与价格精简标签 posOf 同规则）；
  *  同一桶身兼多职只出一枚（最高 > 最低 > 最新）。null = 无数据不参与；0 是真实值
- *  （退市后估算为 0）参与最低/最新。文案走 fmtInt（图上裸数惯例，空格千分位）。
+ *  （退市后估算为 0）参与最低/最新。文案走 en-US 逗号千分位（与量轴刻度 / 悬停量卡同源）。
  *  横向钳入绘图区（最新点常在最右桶，不钳会压到右轴刻度）；带内独立走 resolveCollisions，
  *  与价格标签互不影响。 */
 export function buildVolumeMarks(p: {
@@ -1312,41 +1338,62 @@ export function buildVolumeMarks(p: {
   };
   const colW = p.plotWidth / p.n;
   const bandBottom = p.bandTop + p.bandH;
-  const items: AvoidItem[] = labeled.map((i) => {
-    // 销量标注走 en-US 逗号千分位（与量轴刻度/悬停量卡同源；fmtInt 是价格侧
-    // ru-RU 空格千分位——同一根柱图上标「4 582」轴上读「4,582」的混排不再）
-    const text = Math.round(val(i)).toLocaleString('en-US');
-    const w = Math.round(text.length * 6.2) + 2; // 10px 等宽数字（无框，只留描边余量）
-    const left = Math.max(p.plotLeft, Math.min(p.plotLeft + colW * (i + 0.5) - w / 2, p.plotLeft + p.plotWidth - w));
-    const pointY = bandBottom - volumeBarHeightOf(val(i), p.vMax, p.bandH);
-    const wanted = below(i) ? pointY + 2 : pointY - VOL_MARK_H - 2;
-    return {
-      kind: 'name',
-      seriesKey: String(i),
-      pointIdx: i,
-      pinned: true,
-      left,
-      right: left + w,
-      top: Math.max(p.bandTop + 2, Math.min(wanted, bandBottom - VOL_MARK_H - 1)),
-      h: VOL_MARK_H,
-      text,
-      color: '',
-    };
-  });
-  return resolveCollisions(items, p.bandTop).names
-    .map((nm) => {
-      const idx = Number(nm.seriesKey);
+  // 落位次序：最高 > 最低 > 最新 > 普通柱，先落定的按期望位放，其余绕着它推挤；带内放不下的
+  // 标注不画（放不下还画 = 两枚数字叠在一起，两枚都读不出来）。
+  // 2026-12-04 审计 A-14：此前避让不带底界、事后各自钳回带底——窄图里相近柱的数字落在同一处
+  const priorityOf = (kind: VolumeMarkKind): number => (kind === 'max' ? 3 : kind === 'min' ? 2 : kind === 'latest' ? 1 : 0);
+  const base = p.bandTop + 2;
+  const floorTop = bandBottom - VOL_MARK_H - 1;
+  const rowStep = VOL_MARK_H + AVOID_GAP; // 错行堆叠的行距 = 避让器的推挤步长
+  /** snap=false：各枚贴自己柱顶的期望位。snap=true：期望位对齐到行距网格——矮量带里「先落的
+   *  那枚停在带子中间、上下都差几像素」的死局只有贴行才解得开，所以只在自然位放不下时兜底 */
+  const place = (snap: boolean): VolumeMark[] => {
+    const items: AvoidItem[] = labeled.map((i) => {
+      // 销量标注走 en-US 逗号千分位（与量轴刻度/悬停量卡同源；fmtInt 是价格侧
+      // ru-RU 空格千分位——同一根柱图上标「4 582」轴上读「4,582」的混排不再）
+      const text = Math.round(val(i)).toLocaleString('en-US');
+      const w = Math.round(text.length * 6.2) + 2; // 10px 等宽数字（无框，只留描边余量）
+      const left = Math.max(p.plotLeft, Math.min(p.plotLeft + colW * (i + 0.5) - w / 2, p.plotLeft + p.plotWidth - w));
+      const pointY = bandBottom - volumeBarHeightOf(val(i), p.vMax, p.bandH);
+      const wanted = below(i) ? pointY + 2 : pointY - VOL_MARK_H - 2;
+      const kind = kindOf(i);
+      // 上方标签落「不压柱顶」的最低一行，下方标签落「不压柱顶」的最高一行（都朝柱子贴）
+      const rowsFromBase = (wanted - base) / rowStep;
+      const aligned = base + (below(i) ? Math.ceil(rowsFromBase) : Math.floor(rowsFromBase)) * rowStep;
       return {
-        idx,
-        kind: kindOf(idx),
-        text: nm.text,
-        x: nm.x,
-        y: Math.min(nm.y, bandBottom - VOL_MARK_H - 1),
-        w: nm.w,
+        kind: 'name',
+        seriesKey: String(i),
+        pointIdx: i,
+        pinned: true,
+        pinPriority: priorityOf(kind),
+        dropSaturated: true,
+        left,
+        right: left + w,
+        top: Math.max(base, Math.min(snap ? aligned : wanted, floorTop)),
         h: VOL_MARK_H,
+        text,
+        color: '',
       };
-    })
-    .sort((a, b) => a.idx - b.idx);
+    });
+    return resolveCollisions(items, p.bandTop, bandBottom - 1).names
+      .map((nm) => {
+        const idx = Number(nm.seriesKey);
+        return {
+          idx,
+          kind: kindOf(idx),
+          text: nm.text,
+          x: nm.x,
+          y: nm.y,
+          w: nm.w,
+          h: VOL_MARK_H,
+        };
+      })
+      .sort((a, b) => a.idx - b.idx);
+  };
+  const natural = place(false);
+  if (natural.length === labeled.length) return natural;
+  const aligned = place(true);
+  return aligned.length > natural.length ? aligned : natural;
 }
 
 /** DOM 刻度线行：各段的 interval 整数倍刻度 + 绝对 y 像素 + 步长感知缩写文案
@@ -1559,8 +1606,19 @@ export function buildPromoBands(p: {
       startFrac,
       endFrac,
       weeks: endIdx - startIdx + 1,
-      dateText: `${promo.start_date.slice(5).replace('-', '.')}–${promo.end_date.slice(5).replace('-', '.')}`,
+      // 跨年档期起止各带年份（2026-12-04 审计 A-20：此前「11.25 ~ 01.05」看不出是哪两年）
+      dateText:
+        promo.start_date.slice(0, 4) === promo.end_date.slice(0, 4)
+          ? `${promo.start_date.slice(5).replace('-', '.')}–${promo.end_date.slice(5).replace('-', '.')}`
+          : `${promo.start_date.replace(/-/g, '.')}–${promo.end_date.replace(/-/g, '.')}`,
     });
+  }
+  // promo_id 重复时给后续同 id 的带加序号：它直接作 React key 与锚点 id，重号会撞（审计 A-20）
+  const seen = new Map<string, number>();
+  for (const band of out) {
+    const before = seen.get(band.key) ?? 0;
+    seen.set(band.key, before + 1);
+    if (before > 0) band.key = `${band.key}#${before + 1}`;
   }
   return out.sort((a, b) => a.startIdx - b.startIdx || a.endIdx - b.endIdx);
 }
@@ -1585,22 +1643,40 @@ export const DROP_THRESHOLD = 0.05;
  * 真实变化——价格未动的点仍不标，关闭语义由调用方传负值/null 承担）：相较前一有值点
  * |Δ| ≥ threshold 的点返回带符号变化率（负=降、正=升），渲染层据此出 ↓/↑ 徽标。
  * epsilon 兜浮点边界（90/100−1 = −0.0999…98）。
+ * 主价口径（2026-12-04 审计 A-01）：按 priceTypes 取主价——徽标贴在主价线上（仅 RRP 视图贴
+ * RRP 线），变化率必须也是同一条线的；此前恒按折后价比较。
  */
-export function buildChangeMarks(series: Series[], threshold: number = DROP_THRESHOLD): Map<string, number> {
+export function buildChangeMarks(
+  series: Series[],
+  threshold: number = DROP_THRESHOLD,
+  priceTypes: PriceTypes = { discounted: true, rrp: false },
+): Map<string, number> {
   const out = new Map<string, number>();
   if (!(threshold >= 0)) return out;
   for (const s of series) {
     let prev: number | null = null;
     s.points.forEach((pt, i) => {
-      if (pt.price == null) return;
+      const v = primaryPriceOf(pt, priceTypes);
+      if (v == null) return;
       if (prev != null && prev > 0) {
-        const chg = pt.price / prev - 1;
+        const chg = v / prev - 1;
         if (Math.abs(chg) > 1e-9 && Math.abs(chg) >= threshold - 1e-9) out.set(`${s.key}|${i}`, chg);
       }
-      prev = pt.price;
+      prev = v;
     });
   }
   return out;
+}
+
+/** 价格变化徽标的百分比读数（2026-12-04 审计 A-10 / A-25）：整数百分比；整数位是 0 时保留一位小数——
+ *  阈值拉到 0 时 1000 → 1003（+0.3%）此前四舍五入成「↑0%」（箭头说有涨跌、数字说没有）。
+ *  一位小数仍是 0.0（< 0.05%）返回空串 = 不出徽标。 */
+export function changePctText(chg: number): string {
+  const abs = Math.abs(chg) * 100;
+  const whole = Math.round(abs);
+  if (whole > 0) return String(whole);
+  const tenth = Math.round(abs * 10) / 10;
+  return tenth > 0 ? tenth.toFixed(1) : '';
 }
 
  // 最高/最低价点标记（buildExtremeMarks）已随功能删除（本轮，Eason）。

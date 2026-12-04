@@ -178,9 +178,18 @@ describe('全局「仅查看主产品」（第一百七十四轮上移标题行�
     compares: compares.map(sel),
   });
 
-  it('compareKeysOfGroups：全部组的对比系列并集，不含各卡主品', () => {
+  it('compareKeysOfGroups：全部组的对比系列并集，不含各卡主品；同一对比被多卡引用只出一个 key（2026-12-04 审计 B-03）', () => {
     const gs = groupsOfCards([card('c1', 'a', ['b', 'c']), card('c2', 'd', ['b'])], [mk(K('a')), mk(K('b')), mk(K('c')), mk(K('d'))]);
-    expect(compareKeysOfGroups(gs)).toEqual([K('b'), K('c'), K('b')]);
+    expect(compareKeysOfGroups(gs)).toEqual([K('b'), K('c')]);
+  });
+
+  it('交叉对标：同一型号在一张卡是主品、另一张卡是对比 → 不算对比产品（「隐藏对比产品」不能把别组主品藏掉）', () => {
+    const gs = groupsOfCards([card('c1', 'a', ['b']), card('c2', 'b', ['a', 'c'])], [mk(K('a')), mk(K('b')), mk(K('c'))]);
+    expect(compareKeysOfGroups(gs)).toEqual([K('c')]);
+    // 全部藏起来后，a / b 两条主品线都还在
+    const hidden = new Set(compareKeysOfGroups(gs));
+    expect([...hidden]).toEqual([K('c')]);
+    expect(onlyMainState(gs, hidden).active).toBe(true);
   });
 
   it('空对（mainKey null）组内系列全部算对比', () => {
@@ -195,5 +204,25 @@ describe('全局「仅查看主产品」（第一百七十四轮上移标题行�
     expect(onlyMainState(gs, new Set([K('b'), K('c')]))).toEqual({ hasCompares: true, active: true });
     const noCmp = groupsOfCards([card('c1', 'a')], [mk(K('a'))]);
     expect(onlyMainState(noCmp, new Set())).toEqual({ hasCompares: false, active: false });
+  });
+});
+
+describe('groupSummaryByCards：时点摘要按卡归组（2026-12-04 审计 B-29）', () => {
+  const row = (key: string, price: number) => ({ key, price });
+  const items = [row('own-a__12GB', 100), row('cmp-x__12GB', 200), row('own-b__12GB', 300), row('cmp-y__12GB', 400), row('cmp-zzz__12GB', 500)];
+
+  it('多卡共用的产品每张所属卡各出一行（此前只落在最后一张卡里）', () => {
+    const cards = [['own-a__12GB', 'cmp-x__12GB'], ['own-b__12GB', 'cmp-x__12GB', 'cmp-y__12GB']];
+    const grouped = tableModel.groupSummaryByCards(items, cards);
+    expect(grouped.map((g) => g.map((x) => x.key))).toEqual([
+      ['own-a__12GB', 'cmp-x__12GB'],
+      ['cmp-x__12GB', 'own-b__12GB', 'cmp-y__12GB'],
+    ]);
+  });
+
+  it('不属于任何卡的行不输出；空卡（全隐藏）不出框；卡序 = 输入顺序', () => {
+    expect(tableModel.groupSummaryByCards(items, [['own-b__12GB']]).map((g) => g.map((x) => x.key))).toEqual([['own-b__12GB']]);
+    expect(tableModel.groupSummaryByCards(items, [[], ['cmp-zzz__12GB']]).map((g) => g.map((x) => x.key))).toEqual([['cmp-zzz__12GB']]);
+    expect(tableModel.groupSummaryByCards([], [['own-a__12GB']])).toEqual([]);
   });
 });

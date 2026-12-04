@@ -10,7 +10,7 @@
 // 键：localStorage `LPL3.auth.session`（浏览器级，多页签共享）。
 // ============================================================
 import { useEffect, useState } from 'react';
-import { isServiceMode } from '../data/serviceMode';
+import { fetchWithTimeout, isAbortError, isServiceMode } from '../data/serviceMode';
 import { sha256Hex } from './sha256';
 import { STATIC_ACCOUNTS } from './staticAccounts';
 
@@ -18,6 +18,11 @@ export const AUTH_SESSION_KEY = 'LPL3.auth.session';
 
 /** 静态模式会话时长：24 小时 */
 export const AUTH_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** 服务器模式会话时长：与服务端 Cookie 一致（server/auth.py 的 SESSION_TTL = 12 小时）。
+ *  2026-12-04 审计 E-37：此前前端本地也按 24 小时算，Cookie 12 小时到期后最长 5 分钟里
+ *  界面仍像已登录、操作才报 401。 */
+export const AUTH_SERVER_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 /** 服务器模式会话复核间隔：5 分钟 */
 export const AUTH_RECHECK_MS = 5 * 60 * 1000;
@@ -92,12 +97,13 @@ export function startAuthSession(
   now: number = Date.now(),
   who: { user: string; role: AuthRole; mode?: AuthMode } = { user: 'admin', role: 'admin' },
 ): AuthSession {
+  const mode = who.mode ?? (isServiceMode() ? 'server' : 'static');
   const session: AuthSession = {
     user: who.user,
     role: who.role,
-    mode: who.mode ?? (isServiceMode() ? 'server' : 'static'),
+    mode,
     signedInAt: now,
-    expiresAt: now + AUTH_SESSION_TTL_MS,
+    expiresAt: now + (mode === 'server' ? AUTH_SERVER_SESSION_TTL_MS : AUTH_SESSION_TTL_MS),
   };
   memorySession = session;
   try {
@@ -133,13 +139,19 @@ export type LoginResult = { ok: true; session: AuthSession } | { ok: false; erro
 
 const WRONG = '账号或密码错误';
 
+/** 登录态请求的超时（2026-12-04 审计修复 E-34）：登录 / 改密 / 会话复核 / 退出此前都没有超时，
+ *  服务器半死（连得上但不回包）时登录按钮一直转。 */
+const AUTH_TIMEOUT_MS = 15_000;
+const TIMEOUT_TEXT = '服务器响应超时，请稍后重试';
+const authFetch = (url: string, init: RequestInit = {}, ms: number = AUTH_TIMEOUT_MS): Promise<Response> =>
+  fetchWithTimeout(url, ms, { credentials: 'same-origin', ...init });
+
 /** 登录：服务器模式走 /api/auth/login；静态模式走内置摘要表 */
 export async function login(username: string, password: string): Promise<LoginResult> {
   if (isServiceMode()) {
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await authFetch('/api/auth/login', {
         method: 'POST',
-        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: username.trim(), password }),
       });
@@ -156,8 +168,8 @@ export async function login(username: string, password: string): Promise<LoginRe
       const info = (await res.json()) as { user?: unknown; role?: unknown };
       if (typeof info.user !== 'string' || !isRole(info.role)) return { ok: false, error: '登录失败（服务器响应无效）' };
       return { ok: true, session: startAuthSession(Date.now(), { user: info.user, role: info.role, mode: 'server' }) };
-    } catch {
-      return { ok: false, error: '无法连接服务器，请稍后重试' };
+    } catch (e) {
+      return { ok: false, error: isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器，请稍后重试' };
     }
   }
   const hit = verifyStaticCredentials(username, password);
@@ -169,7 +181,7 @@ export async function login(username: string, password: string): Promise<LoginRe
 export async function logout(): Promise<void> {
   if (isServiceMode()) {
     try {
-      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      await authFetch('/api/auth/logout', { method: 'POST' }, 5_000);
     } catch {
       /* 服务器不可达：本地照样退出 */
     }
@@ -185,7 +197,7 @@ export async function recheckServerSession(): Promise<boolean> {
   const s = readAuthSession();
   if (!s) return false;
   try {
-    const res = await fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' });
+    const res = await authFetch('/api/auth/me', {}, 10_000);
     if (res.status === 401) {
       clearAuthSession();
       return false;
@@ -206,17 +218,16 @@ export async function recheckServerSession(): Promise<boolean> {
 export async function changeOwnPassword(oldPassword: string, newPassword: string): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!isServiceMode()) return { ok: false, error: '静态只读版不支持在线改密' };
   try {
-    const res = await fetch('/api/auth/change-password', {
+    const res = await authFetch('/api/auth/change-password', {
       method: 'POST',
-      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ oldPassword, newPassword }),
     });
     if (res.ok) return { ok: true };
     const b = (await res.json().catch(() => ({}))) as { error?: string };
     return { ok: false, error: b.error ?? `修改失败（${res.status}）` };
-  } catch {
-    return { ok: false, error: '无法连接服务器' };
+  } catch (e) {
+    return { ok: false, error: isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器' };
   }
 }
 

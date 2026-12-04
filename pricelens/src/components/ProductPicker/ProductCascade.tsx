@@ -37,9 +37,15 @@ const norm = (s: string): string => s.replace(/\s+/g, '');
 const nodeSelKey = (r: RomramNode): string => `${r.modelId}|${norm(r.romram)}`;
 const textW = (s: string, px: number): number => measureText(s) * (px / 13);
 
-/** 右对齐价格（11 号 mute tnum；永不截断） */
+/** 价格格最小宽（11 号；「—」与六位数以内的美元价都在这个宽内，更长的本币价把格子撑开） */
+export const PRICE_MIN_W = 40;
+/** 价格串在价格格里要占的宽：11 号测宽 + 余量（tnum 数字比测宽用的系统字体略宽），不低于最小宽 */
+export const priceCellW = (text: string): number => Math.max(PRICE_MIN_W, Math.ceil(textW(text, G.priceFont)) + 6);
+
+/** 右对齐价格（11 号 mute tnum）：最小宽 + 不折行——价格单行、完整，放不下时挤压的是名称，不是价格
+ *  （2026-12-04 审计修复 D-23；列宽由 cascadeFrameOf 按同一币种的价格串留足） */
 const Price = ({ value, currency }: { value: number | null; currency: 'usd' | 'local' }) => (
-  <span className="tnum" style={{ ...NUM, width: 40, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: value == null ? color.hairlineStrong : color.mute }}>
+  <span data-testid="cascade-price" className="tnum" style={{ ...NUM, minWidth: PRICE_MIN_W, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: value == null ? color.hairlineStrong : color.mute, whiteSpace: 'nowrap' }}>
     {value == null ? '—' : formatPrice(Math.round(value), currency)}
   </span>
 );
@@ -70,8 +76,10 @@ const lowestConfigOf = (m: ModelNode): RomramNode => usableRomrams(m.romrams)[0]
 
 export interface CascadeFrame { brand: number; series: number; model: number; romram: number; total: number }
 
-/** 各列内容宽（纯函数，按全量树算一次）：行内控件 = 勾选 16 + 色点 8 + 已选点 14 + 箭头 9 + 价格 40 + 版本标 36 + 间距 6 */
-export function cascadeFrameOf(tree: readonly BrandNode[]): CascadeFrame {
+/** 各列内容宽（纯函数，按全量树算一次）：行内控件 = 勾选 16 + 色点 8 + 已选点 14 + 箭头 9 + 价格格（按币种量）+ 版本标 36 + 间距 6。
+ *  价格格宽 = 当前币种下全树最高的现价格式化后的宽：型号 / 配置两列显示的都是各配置默认版本的现价，不会高于它，
+ *  所以一定够；不逐个配置去查默认版本，免得每次打开都对全树跑一遍有价周数统计。 */
+export function cascadeFrameOf(tree: readonly BrandNode[], currency: 'usd' | 'local' = 'usd'): CascadeFrame {
   const seriesAll = tree.flatMap((b) => b.series);
   const modelsAll = seriesAll.flatMap((s) => s.models);
   const romramsAll = modelsAll.flatMap((m) => m.romrams).filter((r) => r.romram !== '—');
@@ -79,10 +87,16 @@ export function cascadeFrameOf(tree: readonly BrandNode[]): CascadeFrame {
   const PAD = 12;
   const EOL = 30;
   const widest = (texts: readonly string[], px: number): number => Math.ceil(texts.reduce((w, t) => Math.max(w, textW(t, px)), 0));
+  let topPrice = 0;
+  for (const m of modelsAll) for (const r of m.romrams) for (const c of r.colors) {
+    const v = currency === 'usd' ? c.latestUsd : c.latestLocal;
+    if (v != null && v > topPrice) topPrice = v;
+  }
+  const priceW = topPrice > 0 ? priceCellW(formatPrice(Math.round(topPrice), currency)) : PRICE_MIN_W;
   const brand = Math.max(120, widest(tree.map((b) => brandLabelOf(b.key)), 13) + 16 + 8 + 14 + 9 + GAP * 4 + PAD + 6);
   const series = Math.max(120, widest(seriesAll.map((s) => s.title), 12) + 16 + 14 + 9 + GAP * 3 + PAD + (seriesAll.some((s) => s.eol) ? EOL + GAP : 0) + 6);
-  const model = Math.ceil(widest(modelsAll.map((m) => m.label), 12) + 16 + 8 + 40 + 14 + 9 + GAP * 5 + PAD + (modelsAll.some((m) => m.eol) ? EOL + GAP : 0) + 6);
-  const romram = Math.max(150, widest(romramsAll.map((r) => configTextOf(r.romram)), 12) + 16 + 36 + 40 + GAP * 3 + PAD + 6);
+  const model = Math.ceil(widest(modelsAll.map((m) => m.label), 12) + 16 + 8 + priceW + 14 + 9 + GAP * 5 + PAD + (modelsAll.some((m) => m.eol) ? EOL + GAP : 0) + 6);
+  const romram = Math.max(150, widest(romramsAll.map((r) => configTextOf(r.romram)), 12) + 16 + 36 + priceW + GAP * 3 + PAD + 6);
   return { brand, series, model, romram, total: brand + series + model + romram };
 }
 

@@ -295,23 +295,25 @@ export function PlatformRow({
           classNames={{ root: 'lpl-cascade-popover' }}
           styles={{ body: { padding: 0 } }}
           content={
+            // 取价平台浮层 2026-12-04 审计修复 D-12：收敛为平台单层（数据重构后一平台一渠道、
+            // 无店铺 / 卖家）；产品级入口带「自动」= 国家默认平台的最低在架价
             <ChannelSelectPopover
               cc={pill.channelCtl.cc}
               skuIds={pill.channelCtl.skuIds}
               current={pill.channelCtl.current}
               onPick={pill.channelCtl.onPick}
-              autoLabel={pill.channelCtl.autoLabel}
+              withAuto
             />
           }
         >
           <button
             type="button"
             aria-pressed={!pill.channel.auto}
-            aria-label={`取价平台：${pill.channel.label}，点击筛选平台-店铺`}
+            aria-label={`取价平台：${pill.channel.label}，点击改选平台`}
             title={
               pill.channel.auto
-                ? `自动取价。当前主要来源平台：${pill.channel.label}。点击修改平台、店铺或卖家`
-                : `取价平台：${pill.channel.label}。点击修改平台、店铺或卖家`
+                ? `自动取价。当前主要来源平台：${pill.channel.label}。点击改选平台`
+                : `取价平台：${pill.channel.label}。点击改选平台`
             }
             onClick={(e) => e.stopPropagation()}
             className="lpl-platform-entry"

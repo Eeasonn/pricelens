@@ -1,8 +1,11 @@
 # PriceLens 在线发布 · /pro 预览线（2026-12-02 Eason：「新开一个 github 在线链接发布，在现有稳定版链接后面加上 /pro」）。
+# 注意事项（F-78）：
+# 1. 下方触发分支名 zcode/data-restructure-20261130 为临时任务分支，合入 main 收口时须一并处理本工作流。
+# 2. 本工作流与 deploy.yml 共用 concurrency group（pages）：deploy.yml 发布 main 时只上传根路径，
+#    会导致线上 /pro 消失（404），直到本预览分支下一次推送才会恢复。
 # push 到 zcode/data-restructure-20261130 即构建并部署，产物是一个合并站点：
 # - 根路径 /        = 稳定版：从 main 构建（与 deploy.yml 同一套检查与构建参数，内容不变）
 # - 子路径 /pro/    = 本分支构建（vite base './' 相对路径，两份 dist 各自独立目录互不干扰）
-# 与 deploy.yml 共用 concurrency group（同一站点不能并行部署；进行中的旧部署会被新的取代）。
 name: Deploy /pro preview to GitHub Pages
 
 on:
@@ -22,6 +25,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: true
       matrix:
@@ -47,19 +51,20 @@ jobs:
         run: npm run design:check
       - name: Design system lint
         working-directory: pricelens
-        run: npm run design:lint
+        run: npm run design:lint -- --strict
       - name: Typecheck
         working-directory: pricelens
         run: npm run typecheck
       - name: Tests
         working-directory: pricelens
-        run: npm run test -- --run
+        run: npm run test
       - name: Build online version
         working-directory: pricelens
-        env:
-          # 与 deploy.yml 同一变量：未配置时为空串 = 不注入预设网关，向后兼容
-          VITE_AGENT_API_BASE_URL: ${{ vars.AGENT_GATEWAY_URL }}
         run: npm run build
+      # 服务器测试里有用例读构建产物 dist（缓存头 / 静态路径 / SPA 回落），必须排在构建之后
+      - name: Server tests
+        working-directory: pricelens
+        run: npm run server:test
       - name: Verify data and contracts
         working-directory: pricelens
         run: npm run verify
@@ -73,6 +78,7 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

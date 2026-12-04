@@ -351,7 +351,8 @@ export function rulerSummaryOf(
   if (model.single) return `已选 ${labels.range}。请选择${labels.unitNoun}范围，才能看到变化幅度。`;
   const parts = model.parts.map((part) => {
     const name = part.kind === 'price' ? '价格' : (labels.volumeName ?? '销量（模拟）');
-    const fmt = (v: number): string => (part.kind === 'price' ? labels.formatPrice(v) : Math.round(v).toLocaleString('en-US'));
+    // 销量数值带单位「台」（2026-12-04 审计 A-28：图上量带标题写「销量 台」，读屏摘要只有裸数）
+    const fmt = (v: number): string => (part.kind === 'price' ? labels.formatPrice(v) : `${Math.round(v).toLocaleString('en-US')} 台`);
     const r = part.ruler;
     if (r.state === 'empty') return `${name}区间内无数据。`;
     if (r.state === 'single') return `${name}仅 1 个有效${labels.unitNoun}。`;

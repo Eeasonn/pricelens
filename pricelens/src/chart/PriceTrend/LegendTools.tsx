@@ -121,6 +121,9 @@ export default function LegendTools({
         }}
         placement="bottomRight"
         arrow={false}
+        // 关闭即卸载内容（2026-12-04 审计 B-30）：搜索框的 autoFocus 只在挂载时生效，
+        // 弹层内容不卸载的话第二次打开就不再聚焦
+        destroyOnHidden
         styles={{ body: { padding: 10, width: 340 } }}
         content={
           <div role="group" aria-label="图例">
@@ -193,6 +196,11 @@ export default function LegendTools({
                         data-testid="legend-row"
                         onMouseEnter={() => onHover(s.key)}
                         onMouseLeave={() => onHover(null)}
+                        // 键盘聚焦到行内按钮时同样高亮图上对应折线（与鼠标悬停一致）
+                        onFocus={() => onHover(s.key)}
+                        onBlur={(e) => {
+                          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onHover(null);
+                        }}
                         style={{
                           display: 'flex',
                           alignItems: 'center',

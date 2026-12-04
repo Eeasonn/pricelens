@@ -6,11 +6,13 @@ PriceLens 内网服务器（11 张表 → 数据包 + 三层 RBAC + 局域网共
 纯标准库（http.server + csv/json/gzip/zipfile/socket）——零第三方依赖。目录形态：
   开发态：pricelens/server/ —— web = pricelens/dist，data = server/data
   部署态：PriceLens-Server/ —— server.py 与 web/、data/ 同级
-数据：data/tables/<表名>.csv（11 张表，唯一数据源）→ data/latest-pack.json（打包结果）。
+数据：data/tables/<表名>.csv（11 张表，唯一数据源）。数据包在启动和每次写入后由表重新打包、放在内存里提供
+      （/api/pack）；data/latest-pack.json 只是最近一次成功打包的落盘副本，服务器不读它——启动时永远从表重新
+      打包，「包内打包」「重建数据」并不会让服务器直接加载这个文件（2026-12-04 审计 F-71）。
 
 公开接口（看图用）：
-  GET  /api/ping                     → {ok, mode:'server', hasPack, meta}
-  GET  /api/pack                     → v2 数据包（no-store；无表 404）
+  GET  /api/ping                     → {ok, mode:'server', hasPack, meta, lastRebuildError, lastRebuildErrorAt}
+  GET  /api/pack                     → v2 数据包（no-store；无表 / 首打包失败 404）
 账号与会话：
   POST /api/auth/login  {username,password} → 200 {user,role} + Set-Cookie；错 401；停用 403；限流 429
   POST /api/auth/logout                     → 会话立即作废
@@ -40,6 +42,10 @@ PriceLens 内网服务器（11 张表 → 数据包 + 三层 RBAC + 局域网共
   GET  /api/analytics/export?days=30          → 访问运营明细 CSV（UTF-8 BOM）
 写接口（POST）校验来源：带 Origin 且既非回环也非同源（含同局域网 Host == Origin）、或
   Sec-Fetch-Site: cross-site → 403；curl / 本机脚本不带 Origin 照常。见 _post_origin_rejected。
+请求体上限（2026-12-04 审计 F-30 / F-50）：导入接口 MAX_UPLOAD（64 MB，文件字节），其它接口 MAX_JSON_BODY；
+  Content-Length 必须是 0 ≤ n ≤ 上限 的整数，不支持 chunked；无效 → 400、超限 → 413，并关掉这条连接。
+错误响应（审计 F-51）：400 带原因；500 只回「处理失败，请查看服务器日志」+ 短 id（异常消息可能带本机路径，
+  只进 stderr）；写入中途失败（WriteFailed）回哪张表写了、哪张没写。
 """
 import csv
 import io
@@ -48,8 +54,11 @@ import os
 import re
 import socket
 import sys
+import time
 import traceback
+import uuid
 from datetime import datetime
+from email.utils import formatdate, parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
@@ -59,7 +68,7 @@ sys.path.insert(0, HERE)
 import analytics  # noqa: E402
 import auth  # noqa: E402
 import xlsx_io  # noqa: E402
-from store import DEFAULT_CLEAN, Store, WriteRejected  # noqa: E402
+from store import DEFAULT_CLEAN, Store, WriteFailed, WriteRejected  # noqa: E402
 from tables import TABLES  # noqa: E402
 
 HOST = os.environ.get("PRICLENS_HOST", "127.0.0.1").strip() or "127.0.0.1"
@@ -67,7 +76,61 @@ PORT = int(os.environ.get("PRICLENS_PORT", "8321"))
 _DEV = os.path.basename(os.path.dirname(HERE)) == "pricelens"
 WEB_DIR = os.path.join(os.path.dirname(HERE), "dist") if _DEV else os.path.join(HERE, "web")
 DATA_DIR = os.environ.get("PRICLENS_DATA_DIR") or os.path.join(HERE, "data")
-MAX_UPLOAD = 64 * 1024 * 1024
+MAX_UPLOAD = 64 * 1024 * 1024          # 导入接口的请求体上限（文件字节）
+MAX_JSON_BODY = 8 * 1024 * 1024        # 其它 JSON 接口的上限（整批保存几百行也够；导入接口单独放宽）
+MAX_DRAIN_BYTES = 128 * 1024 * 1024    # 请求被拒时最多替对端读掉多少请求体
+DRAIN_DEADLINE_SEC = 10                # ……以及最多读多久
+BODY_DEADLINE_SEC = 300                # 读一个请求体总共最多等多久（慢速连接不能无限占着线程）
+REASON_MAX_LEN = 200                   # 写入原因 / 备注落盘前的长度上限
+SECURITY_HEADERS = (("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"))
+
+
+class BodyError(ValueError):
+    """请求体读不了（Content-Length 无效 / 超限 / 不支持的传输编码）。status 给接口层用；
+    drain = 拒绝时还需要替对端读掉的字节数（声明长度有效但超限时才有）。"""
+
+    def __init__(self, message, status=400, drain=0):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.drain = drain
+
+
+def _limit_message(limit):
+    return f"上传内容超过 {limit // (1024 * 1024)}MB"
+
+
+def _as_text(value, default="", limit=200):
+    """请求里的自由文本字段（reason / note）：强制成字符串并限长。
+    以前传数组 / 对象会一路写进备份清单与操作日志，抛 TypeError → 500（审计 F-51）。
+    None、空串、纯空白回落 default。"""
+    if value is None:
+        return default
+    text = value if isinstance(value, str) else str(value)
+    text = text.strip()
+    return text[:limit] if text else default
+
+
+_STATIC_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_\-./\u4e00-\u9fff]")
+
+
+def static_rel(path):
+    """URL 路径 → web 目录下的相对路径：解引用 %xx、去掉开头的 /、非安全字符换成 _。
+    '.' 与 '/' 保留，能不能落在 web 目录里交给 resolve_static 判定（审计 F-49）。"""
+    return _STATIC_UNSAFE_RE.sub("_", unquote(path).lstrip("/"))
+
+
+def resolve_static(rel, web_dir):
+    """静态文件的真实路径；落在 web 目录之外（含同名前缀的兄弟目录，如 web → web2）→ None。
+    以前是 target.startswith(WEB_DIR)，少了路径分隔符，/x/web2/… 能通过 /x/web 的前缀检查（审计 F-49）。"""
+    root = os.path.realpath(web_dir)
+    target = os.path.realpath(os.path.join(root, rel))
+    try:
+        # 等于 web 目录本身（rel = "." / "assets/.."）也不是文件，一并拒绝
+        inside = target != root and os.path.commonpath([root, target]) == root
+    except ValueError:  # Windows 上跨盘符
+        inside = False
+    return target if inside else None
 
 MIME = {
     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -216,9 +279,16 @@ def _is_known_protected_path(path):
 class Handler(BaseHTTPRequestHandler):
     server_version = "PriceLensServer/2.1"
     protocol_version = "HTTP/1.1"
+    timeout = 60  # 空闲 / 慢速连接最多占一个线程 60 秒（每个连接一个线程，未登录即可建立）
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[%s] %s\n" % (datetime.now().strftime("%H:%M:%S"), fmt % args))
+
+    def send_response(self, *args, **kwargs):
+        """所有响应（接口 / 静态 / 标准库自己的错误页）统一带安全头（审计 F-50）。"""
+        super().send_response(*args, **kwargs)
+        for k, v in SECURITY_HEADERS:
+            self.send_header(k, v)
 
     # ---------- 基础 ----------
     def _send(self, status, body, ctype, headers=None):
@@ -228,17 +298,67 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
     def _send_json(self, obj, status=200, headers=None):
         self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", headers)
 
-    def _read_body(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_UPLOAD:
-            raise ValueError("上传内容超过 64MB")
-        return self.rfile.read(length) if length > 0 else b""
+    def _declared_length(self, limit):
+        """Content-Length → 字节数。必须是 0 ≤ n ≤ limit 的整数；不支持 chunked（审计 F-50）。
+        拒绝时这条连接不再复用：长度读不懂时请求体没按长度读走；超限时先把请求体读掉再回 413
+        （对端才读得到响应，而不是只看到连接被重置）。"""
+        if (self.headers.get("Transfer-Encoding") or "").strip():
+            self.close_connection = True
+            raise BodyError("不支持 Transfer-Encoding，请用 Content-Length 上传")
+        # 不先 strip：标准库解析请求头时已经去过首尾空白，这里再遇到空白就是畸形值
+        raw = self.headers.get("Content-Length") or ""
+        if not raw:
+            return 0
+        if not re.fullmatch(r"[0-9]{1,12}", raw):
+            self.close_connection = True
+            raise BodyError("请求头 Content-Length 无效")  # 以前：负数会一直读到对端关闭，非数字抛 ValueError 后请求体没读走
+        length = int(raw)
+        if length > limit:
+            self._discard_body(length)
+            raise BodyError(_limit_message(limit), 413)
+        return length
+
+    def _read_body(self, limit=None):
+        """请求体字节。导入接口传 MAX_UPLOAD，其它接口用 MAX_JSON_BODY。读不了 → BodyError。"""
+        length = self._declared_length(MAX_JSON_BODY if limit is None else limit)
+        if not length:
+            return b""
+        chunks, got = [], 0
+        deadline = time.monotonic() + BODY_DEADLINE_SEC
+        while got < length:
+            if time.monotonic() > deadline:
+                raise BodyError("读取请求体超时", 408)
+            chunk = self.rfile.read(min(length - got, 1024 * 1024))
+            if not chunk:
+                break  # 对端提前关了：按已有的算（后面会因为是坏 JSON / 坏文件回 400）
+            chunks.append(chunk)
+            got += len(chunk)
+        return b"".join(chunks)
+
+    def _discard_body(self, length):
+        """请求被拒（413）时替对端把请求体读掉——有上限、有时限——对端才读得到我们的响应，而不是只看到连接被重置。
+        这条连接之后不再复用。"""
+        self.close_connection = True
+        if length <= 0:
+            return
+        left = min(length, MAX_DRAIN_BYTES)
+        deadline = time.monotonic() + DRAIN_DEADLINE_SEC
+        try:
+            while left > 0 and time.monotonic() < deadline:
+                chunk = self.rfile.read(min(65536, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except OSError:
+            pass
 
     def _json_body(self):
         raw = self._read_body()
@@ -248,6 +368,14 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(obj, dict):
             raise ValueError("请求体必须是 JSON 对象")
         return obj
+
+    def _server_error(self, error, payload):
+        """500：响应里不回显异常消息（FileNotFoundError 之类会带本机绝对路径），只给一句提示 + 短 id；
+        完整消息和堆栈只进 stderr，并带上同一个短 id 便于对照（审计 F-51）。"""
+        error_id = uuid.uuid4().hex[:8]
+        sys.stderr.write("[%s] 服务器错误 %s：%s: %s\n" % (datetime.now().strftime("%H:%M:%S"), error_id, type(error).__name__, error))
+        traceback.print_exc()
+        return self._send_json({**payload, "error": payload.get("error") or "处理失败，请查看服务器日志", "errorId": error_id}, 500)
 
     def _token(self):
         return auth.token_from_cookie(self.headers.get("Cookie"))
@@ -294,9 +422,12 @@ class Handler(BaseHTTPRequestHandler):
 
         # ---- 公开接口 ----
         if method == "GET" and path == "/api/ping":
+            # 重打包失败不瞒着：启动首打包失败（pack 为空）或写入后重打包失败（内存维持旧包）都从这里报出
+            rebuild_error = store.last_repack_error
             return self._send_json({"ok": True, "service": "pricelens-server", "mode": "server",
                                     "hasPack": store.pack is not None, "rebuilding": False,
-                                    "lastRebuildError": None, "lastRebuildErrorAt": None,
+                                    "lastRebuildError": rebuild_error["message"] if rebuild_error else None,
+                                    "lastRebuildErrorAt": rebuild_error["at"] if rebuild_error else None,
                                     "meta": store.pack_meta()})
         if method == "GET" and path == "/api/pack":
             if store.pack_bytes is None:
@@ -357,13 +488,15 @@ class Handler(BaseHTTPRequestHandler):
             ev_type = str(body.get("type") or "").strip()
             if ev_type not in ("pageview", "export"):
                 return self._send_json({"error": "仅允许上报 pageview 或 export 事件"}, 400)
+            # page / section / country 只认名录里的值：以前任意登录用户都能往「按国家访问分布」里写任意文本（审计 F-45）
+            dims = analytics.sanitize_event(body.get("page"), body.get("section"), body.get("country"), store.country_codes())
             self._record_event(
                 ev_type,
                 user=op,
                 role=role,
-                page=body.get("page") or "",
-                section=body.get("section") or "",
-                country=body.get("country") or "",
+                page=dims["page"],
+                section=dims["section"],
+                country=dims["country"],
                 industry=body.get("industry") or "",
                 detail=body.get("detail") or "",
             )
@@ -421,16 +554,17 @@ class Handler(BaseHTTPRequestHandler):
                 if action is None:
                     body = self._json_body()
                     kw = {}
-                    if "role" in body and body["role"] is not None:
+                    if body.get("role") is not None:
                         kw["role"] = body["role"]
-                    if "displayName" in body and body["displayName"] is not None:
+                    if body.get("displayName") is not None:
                         kw["display_name"] = body["displayName"]
-                    if "disabled" in body and body["disabled"] is not None:
-                        kw["disabled"] = bool(body["disabled"])
-                    if "password" in body and body["password"] is not None:
+                    if body.get("disabled") is not None:
+                        kw["disabled"] = body["disabled"] is True  # 只认布尔：字符串 "false" 不能被当成 true
+                    if body.get("password") is not None:
                         kw["password"] = body["password"]
                     try:
-                        user = App.auth.update_user(target_user, **kw)
+                        # actor = 操作者：不能改自己的角色 / 停用自己 / 给自己重置口令（审计 F-42）
+                        user = App.auth.update_user(target_user, actor=op, **kw)
                     except auth.AuthError as e:
                         return self._send_json({"error": e.message}, e.status)
                     except ValueError as e:
@@ -480,10 +614,18 @@ class Handler(BaseHTTPRequestHandler):
                                                    qs.get("weekFrom"), qs.get("weekTo")))
             if action == "rows" and method == "POST":
                 body = self._json_body()
-                upserts = [(i + 1, {k: "" if v is None else str(v) for k, v in r.items()})
-                           for i, r in enumerate(body.get("upserts") or []) if isinstance(r, dict)]
-                deletes = [str(x) for x in body.get("deletes") or []]
-                reason = body.get("reason") or "管理台编辑"
+                upserts_raw, deletes_raw = body.get("upserts"), body.get("deletes")
+                upserts_raw = [] if upserts_raw is None else upserts_raw
+                deletes_raw = [] if deletes_raw is None else deletes_raw
+                # 类型不对就 400：以前传字符串会把每个字符当成一个行 ID（审计 F-51）
+                if not isinstance(upserts_raw, list) or not isinstance(deletes_raw, list):
+                    return self._send_json({"error": "upserts / deletes 必须是数组"}, 400)
+                if not all(isinstance(r, dict) for r in upserts_raw):
+                    return self._send_json({"error": "upserts 里的每一行都必须是对象"}, 400)
+                upserts = [(i + 1, {k: "" if v is None else str(v) for k, v in r.items()}) for i, r in enumerate(upserts_raw)]
+                deletes = [str(x) for x in deletes_raw]
+                # reason 强制成字符串并限长：以前传数组 / 对象会在写备份清单时抛 TypeError → 500（审计 F-51）
+                reason = _as_text(body.get("reason"), "管理台编辑")
                 return self._write(
                     lambda: store.apply(table, upserts, deletes, reason, op),
                     on_ok=lambda _: self._record_event(
@@ -514,8 +656,10 @@ class Handler(BaseHTTPRequestHandler):
                     "Content-Disposition": f"attachment; filename=\"table.{ext}\"; filename*=UTF-8''{quote(name)}"})
             if action == "import" and method == "POST":
                 try:
-                    rows = store.parse_upload(table, self._read_body())
-                except ValueError as e:
+                    rows = store.parse_upload(table, self._read_body(MAX_UPLOAD))
+                except BodyError:
+                    raise  # 超限 / 读不了不是「文件有问题」：交给 _guarded 按请求体自己的状态码回（413 等）
+                except ValueError as e:  # 坏 xlsx 也是 ValueError 的子类（xlsx_io.XlsxError）→ 400，不落成 500（审计 F-32）
                     return self._send_json({"error": str(e)}, 400)
                 mode = qs.get("mode", "upsert")
                 if mode not in ("upsert", "replace"):
@@ -561,8 +705,9 @@ class Handler(BaseHTTPRequestHandler):
             if method == "POST":
                 body = self._json_body()
                 try:
+                    # reset 只认布尔 true：以前 bool("false") 也为真，传个字符串 "false" 照样把阈值重置成默认（审计 F-19）
                     cfg = store.set_clean_config(body.get("config") if isinstance(body.get("config"), dict) else body,
-                                                 reset=bool(body.get("reset")))
+                                                 reset=body.get("reset") is True)
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
                 issues = store.clean_issues()
@@ -570,7 +715,7 @@ class Handler(BaseHTTPRequestHandler):
                 for i in issues:
                     counts[i["kind"]] = counts.get(i["kind"], 0) + 1
                 self._record_event("write", user=op, role=role, page="config", section="price",
-                                   detail="重置异常检测阈值" if body.get("reset") else "更新异常检测阈值")
+                                   detail="重置异常检测阈值" if body.get("reset") is True else "更新异常检测阈值")
                 return self._send_json({
                     "ok": True,
                     "config": cfg,
@@ -580,8 +725,10 @@ class Handler(BaseHTTPRequestHandler):
                 })
         if path == "/api/clean-check/batch-ignore" and method == "POST":
             body = self._json_body()
+            if not isinstance(body.get("ids"), list):
+                return self._send_json({"error": "ids 必须是数组"}, 400)
             ids = [str(x) for x in (body.get("ids") or []) if x]
-            note = (body.get("note") or "").strip()
+            note = _as_text(body.get("note"), "").strip()
             if not note:
                 return self._send_json({"error": "忽略必须写备注"}, 400)
             out = store.ignore_issues(ids, note, op)
@@ -593,9 +740,11 @@ class Handler(BaseHTTPRequestHandler):
         m = CLEAN_RE.match(path)
         if m and method == "POST":
             body = self._json_body()
+            if not isinstance(body.get("action"), str) or not (body.get("changes") is None or isinstance(body.get("changes"), dict)):
+                return self._send_json({"error": "action 必须是字符串，changes 必须是对象"}, 400)
             try:
                 out = store.resolve_issue(m.group(1), body.get("action"), body.get("rowId"),
-                                          body.get("changes"), body.get("note") or "", op)
+                                          body.get("changes"), _as_text(body.get("note"), ""), op)
                 self._record_event("write", user=op, role=role, page="config", section="price",
                                    detail=f"处理异常 {m.group(1)} ({body.get('action')})")
                 return self._send_json(out)
@@ -619,41 +768,75 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- 静态 ----------
     def _static(self):
+        """web 目录里的静态文件（审计 F-49 / F-50）。
+        路径清洗后必须落在 web 目录里，否则 403——不再用 startswith(WEB_DIR)（同名前缀的兄弟目录能通过）。
+        缓存：assets/ 下的文件名带内容哈希 → 长缓存；入口页（.html）与 .json 不缓存；
+        其余文件每次向服务器确认（Last-Modified 协商，未改动回 304）。"""
         path = urlparse(self.path).path
         if path == "/":
             path = "/index.html"
-        rel = unquote(path).lstrip("/")
-        rel = re.sub(r"[^A-Za-z0-9_\-./\u4e00-\u9fff]", "_", rel)
-        target = os.path.normpath(os.path.join(WEB_DIR, rel))
-        if not target.startswith(os.path.abspath(WEB_DIR)):
+        rel = static_rel(path)
+        target = resolve_static(rel, WEB_DIR)
+        if target is None:
             return self._send_json({"error": "forbidden"}, 403)
+        ext = os.path.splitext(target)[1].lower()
         if not os.path.isfile(target):
-            if rel.startswith("assets/") or os.path.splitext(rel)[1].lower() in (".js", ".mjs", ".css", ".map", ".woff", ".woff2", ".ttf", ".json"):
+            if rel.startswith("assets/") or ext in (".js", ".mjs", ".css", ".map", ".woff", ".woff2", ".ttf", ".json"):
                 return self._send(404, b"not found", "text/plain; charset=utf-8")
             target = os.path.join(WEB_DIR, "index.html")
             if not os.path.isfile(target):
                 return self._send_json({"error": "web/ 缺少 index.html（先构建前端并组装部署目录）"}, 500)
-        ext = os.path.splitext(target)[1].lower()
-        with open(target, "rb") as f:
-            body = f.read()
+            rel, ext = "index.html", ".html"
+        try:
+            mtime = os.path.getmtime(target)
+            with open(target, "rb") as f:
+                body = f.read()
+        except OSError:
+            return self._send(404, b"not found", "text/plain; charset=utf-8")
+        if rel.startswith("assets/") or ext in (".woff", ".woff2"):
+            cache = "public, max-age=31536000, immutable"
+        elif ext in (".html", ".json"):
+            cache = "no-store"
+        else:
+            cache = "no-cache"
+        last_modified = formatdate(mtime, usegmt=True)
+        if cache == "no-cache":
+            since = None
+            try:
+                since = parsedate_to_datetime(self.headers.get("If-Modified-Since") or "")
+            except (TypeError, ValueError):
+                pass
+            if since is not None and since.tzinfo is not None and int(mtime) <= since.timestamp():
+                self.send_response(304)
+                self.send_header("Last-Modified", last_modified)
+                self.send_header("Cache-Control", cache)
+                if self.close_connection:
+                    self.send_header("Connection", "close")
+                self.end_headers()
+                return
         self.send_response(200)
         self.send_header("Content-Type", MIME.get(ext, "application/octet-stream"))
         self.send_header("Content-Length", str(len(body)))
-        if ext in (".html", ".json"):
-            self.send_header("Cache-Control", "no-store")
-        elif ext in (".woff", ".woff2"):
-            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        self.send_header("Cache-Control", cache)
+        if cache != "no-store":
+            self.send_header("Last-Modified", last_modified)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
     def _guarded(self, method):
         try:
             return self._api(method)
+        except BodyError as e:  # 请求体读不了：用它自己的状态码（400 / 408 / 413），不混进「请求无效」
+            return self._send_json({"error": e.message}, e.status)
         except (ValueError, json.JSONDecodeError) as e:
             return self._send_json({"error": f"请求无效：{e}"}, 400)
-        except Exception as e:  # noqa: BLE001 —— 服务端兜底：完整栈进日志
-            traceback.print_exc()
-            return self._send_json({"error": f"处理失败：{e}"}, 500)
+        except WriteFailed as e:
+            # 写到一半失败：哪张表写了、哪张没写必须告诉管理台（回滚 / 重试要靠它）；完整异常进日志（审计 F-51）
+            return self._server_error(e, {"error": str(e), "written": e.written, "notWritten": e.not_written})
+        except Exception as e:  # noqa: BLE001 —— 服务端兜底：完整栈只进日志，响应里不带异常消息
+            return self._server_error(e, {})
 
     def do_GET(self):
         if self.path.startswith("/api/"):

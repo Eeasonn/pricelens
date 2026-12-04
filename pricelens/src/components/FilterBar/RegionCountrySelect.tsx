@@ -3,8 +3,8 @@
 // 从主图筛选条的 CountryBox 抽出可复用部分——主图 CountryBox 与数据管理台
 // （竞品对标 / 产品覆盖）共用同一个下拉：同一份 dimRegion 分组、置灰国家带锁、
 // 下拉菜单自适应展开高度与动效。value = [region_code, country_code] 路径，
-// onChange 回完整路径（末位是国家编码）。仅欧亚 → R国 可选、其余 27 国
-// 置灰（🔒，可见不可点）——与主图同一规则，不按国家写任何特判。
+// onChange 回完整路径（末位是国家编码）。未启用的国家置灰（🔒，可见不可点）——
+// 按维表的启用标记，与主图同一规则，不按国家写任何特判。
 // ============================================================
 import { useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
 import { Cascader } from 'antd';

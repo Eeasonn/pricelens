@@ -10,6 +10,7 @@
 // 具体品牌 / 国家的逻辑）。hash01 保留给 dataModel/marginCost 的确定性微扰用。
 // ============================================================
 import { dimProduct, dimTime, factSalesWeekly } from '../data';
+import { salesSourceTally } from './salesIngest';
 import type { DimProduct, Granularity } from './types';
 import { effectiveCat3Of, effectiveCatsOf } from './salesIngest';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
@@ -54,6 +55,14 @@ export function isSimulatedPsiType(psiType?: string | null): boolean {
 
 export function salesSourceOf(): SalesSource {
   if (factSalesWeekly.length === 0) return 'none';
+  // 归一层（normalizeSalesRows）已经把来源数过：行数与首末行都对得上就直接用（2026-12-04 审计 E-16：
+  // 图每次渲染都调本函数，此前每次扫全表 9 万多行）；对不上（有人直接改了事实表）才现算
+  const tally = salesSourceTally();
+  if (tally && tally.rows === factSalesWeekly.length
+    && tally.first === (factSalesWeekly[0]?.psiType ?? null) && tally.last === (factSalesWeekly[factSalesWeekly.length - 1]?.psiType ?? null)) {
+    if (tally.tainted === 0) return 'psi-weekly';
+    return tally.pureSimulated === factSalesWeekly.length ? 'simulated' : 'mixed';
+  }
   // 「沾了模拟」= 纯模拟行，或真实与模拟并进同一行的 mixed 行；两者都不是才算真实。
   // 只有全部是纯模拟行才标 simulated——否则一律 mixed，绝不把沾了模拟的数据标成 PSI 真实
   let tainted = 0;

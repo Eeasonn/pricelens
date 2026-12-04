@@ -17,7 +17,17 @@ export interface XlsxSheet {
 }
 
 const XML_ESCAPE: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
-const escapeXml = (value: string): string => value.replace(/[&<>"']/g, (char) => XML_ESCAPE[char]);
+/** XML 1.0 不允许的字符（2026-12-04 审计）：U+0000–0008、000B、000C、000E–001F、U+FFFE/FFFF 与
+ *  孤立的 UTF-16 代理项。导入的促销文案 / 店铺名里若带这类字符（采集导出常见 \u0001、\u0007），
+ *  写进 sheet 会让整个文件损坏、Excel 打不开——导出前剔除（制表 / 换行 / 回车是合法的，保留） */
+const XML_ILLEGAL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+/** 孤立代理项：合法的代理对（emoji 等增补平面字符）原样保留，只剔除落单的高 / 低代理 */
+const XML_LONE_SURROGATES = /([\uD800-\uDBFF][\uDC00-\uDFFF])|[\uD800-\uDBFF]|[\uDC00-\uDFFF]/g;
+const escapeXml = (value: string): string =>
+  value
+    .replace(XML_ILLEGAL_CHARS, '')
+    .replace(XML_LONE_SURROGATES, (_m, pair: string | undefined) => pair ?? '')
+    .replace(/[&<>"']/g, (char) => XML_ESCAPE[char]);
 
 /** sheet 名收敛到 Excel 允许的范围 */
 export function safeSheetName(name: string): string {

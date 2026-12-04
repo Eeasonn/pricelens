@@ -4,7 +4,7 @@ exports[`真实数据快照（ingest 2026-10-20） > labelPlan + option + 刻度
 {
   "dy": {
     "own-huawei-matepad-11-5-s-2026__12+256GB": {
-      "0": -1.5,
+      "0": -2.5,
       "1": 0,
       "2": 0,
       "3": 0,
@@ -17,13 +17,13 @@ exports[`真实数据快照（ingest 2026-10-20） > labelPlan + option + 刻度
       "anchorY": 231.68,
       "color": "#c7000b",
       "dy": 0,
-      "h": 19,
+      "h": 21,
       "maxW": undefined,
       "seriesKey": "own-huawei-matepad-11-5-s-2026__12+256GB",
       "text": "MatePad 11.5 S 2026 12+256",
       "w": 195.32,
       "x": 2,
-      "y": 222.18,
+      "y": 221.18,
     },
   ],
 }

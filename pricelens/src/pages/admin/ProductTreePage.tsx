@@ -19,7 +19,7 @@ import { Alert, App, Button, Checkbox, Empty, Input, Modal, Segmented, Select, S
 import { DownOutlined, EditOutlined, PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { currencyOfCountry, dimChannel, dimProduct, dimRegion, factPriceWeekly } from '../../data';
-import { fetchAllRows, refreshPack, writeRows, type TableRow } from '../../data/adminApi';
+import { apiErrorText, fetchAllRows, refreshNote, refreshPack, writeRows, type TableRow } from '../../data/adminApi';
 import { brandLabelOf } from '../../components/BrandMark';
 import RegionCountrySelect from '../../components/FilterBar/RegionCountrySelect';
 import { color, currencySymbol, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
@@ -27,7 +27,6 @@ import { AdminCard, AdminProvider, ExtLink, adminFont, countryNameOf, countryOpt
 import { canEditConfig, useRole } from '../../access/role';
 import { isServiceMode } from '../../data/serviceMode';
 import {
-  COVERAGE_INDUSTRIES,
   buildCoverageMatrix,
   buildCountryTree,
   coverageDetail,
@@ -41,6 +40,8 @@ import {
   type CoverageUnit,
 } from './productTreeModel';
 import { buildIndustryCountryPlatforms } from '../../dataModel/coverageOverview';
+// 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33；原来的 COVERAGE_INDUSTRIES 带一个 '' = 全部产业，已删）
+import { ADMIN_INDUSTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
 import TableQuickIO from './TableQuickIO';
 
 interface FlatRow {
@@ -374,13 +375,17 @@ function CountryTreeView({
     try {
       const value = edit.value.trim();
       await writeRows('产品树', targets.map((r) => ({ ...r, 传播名: value })), [], `管理台-传播名（${brandLabelOf(edit.brand)} ${edit.model}）`);
-      await refreshPack();
-      message.success(`已保存传播名「${value || '（空）'}」，前台产品名已刷新`);
+      const refreshed = await refreshPack();
+      const msg = refreshed.ok
+        ? `已保存传播名「${value || '（空）'}」，前台产品名已刷新`
+        : `已保存传播名「${value || '（空）'}」${refreshNote(refreshed)}`;
+      if (refreshed.ok) message.success(msg);
+      else message.warning(msg);
       setEditing(null);
       setEpoch((n) => n + 1);
       onSaved();
     } catch (e) {
-      message.error(e instanceof Error ? e.message : String(e));
+      message.error(apiErrorText(e));
     } finally {
       setSaving(false);
     }
@@ -596,7 +601,11 @@ function CountryTreeView({
         dataSource={flat}
         scroll={{ y: 560 }}
         pagination={false}
-        locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该国没有价格或链接数据" /> }}
+        locale={{
+          emptyText: (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={brandFilter || platformFilter || linkFilter || searchQuery.trim() ? '当前筛选条件下没有数据' : '该国没有价格或链接数据'} />
+          ),
+        }}
         columns={columns}
       />
       <p style={{ margin: `${space.sm}px 0 0`, fontSize: adminFont.note, color: color.mute }}>
@@ -608,8 +617,6 @@ function CountryTreeView({
 
 /** 初始国家 = 第一个启用国家（默认平台表序，与竞品对标同口径） */
 const firstCountry = (): string => [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? '';
-
-const PRODUCT_INDUSTRIES = COVERAGE_INDUSTRIES.filter(Boolean);
 
 /** 平台小卡片（产品覆盖顶部）：第一行 = 平台名（+「默认」标），第二行 = 型号数 / 价格行数（tnum）。
  *  选中态 = 浅蓝底 + link 描边（与筛选条同一套选中语言）；未选中悬停只动描边与底色（index.css .lpl-pf-card）。 */
@@ -676,9 +683,10 @@ export default function ProductTreePage() {
   const canEdit = canEditConfig(role);
   const [linkRows, setLinkRows] = useState<TableRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [treeError, setTreeError] = useState<string | null>(null);
   const [view, setView] = useState<'country' | 'product'>('country'); // 第六轮②：默认按国家
   const [country, setCountry] = useState<string>(firstCountry);
-  const [industry, setIndustry] = useState<string>(PRODUCT_INDUSTRIES[0] || '手机');
+  const [industry, setIndustry] = useState<string>(DEFAULT_ADMIN_INDUSTRY);
   const [query, setQuery] = useState('');
   const [countryBrandFilter, setCountryBrandFilter] = useState<string>('');
   const [countryPlatformFilter, setCountryPlatformFilter] = useState<string>('');
@@ -697,7 +705,7 @@ export default function ProductTreePage() {
   const [addOpen, setAddOpen] = useState(false);
   const [addBusy, setAddBusy] = useState(false);
   const [addForm, setAddForm] = useState({
-    产业: '手机',
+    产业: DEFAULT_ADMIN_INDUSTRY,
     品牌: '',
     系列: '',
     型号: '',
@@ -709,24 +717,39 @@ export default function ProductTreePage() {
   });
 
   const reloadAll = useCallback(async () => {
+    setError(null);
+    setTreeError(null);
     try {
       const l = await fetchAllRows('链接运营表');
       setLinkRows(l.rows);
-      if (isServiceMode() && canEdit) {
+    } catch (e) {
+      setError(apiErrorText(e));
+      return;
+    }
+    if (isServiceMode() && canEdit) {
+      try {
         const t = await fetchAllRows('产品树');
         setTreeRows(t.rows);
+      } catch (e) {
+        setTreeRows(null);
+        setTreeError(apiErrorText(e));
       }
-      setEpoch((n) => n + 1);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
     }
+    setEpoch((n) => n + 1);
   }, [canEdit]);
 
   useEffect(() => {
     let alive = true;
+    setError(null);
     fetchAllRows('链接运营表')
-      .then((r) => alive && setLinkRows(r.rows))
-      .catch((e: Error) => alive && setError(e.message));
+      .then((r) => {
+        if (!alive) return;
+        setError(null);
+        setLinkRows(r.rows);
+      })
+      .catch((e: unknown) => {
+        if (alive) setError(apiErrorText(e));
+      });
     return () => {
       alive = false;
     };
@@ -735,9 +758,18 @@ export default function ProductTreePage() {
   useEffect(() => {
     if (!isServiceMode() || !canEdit) return;
     let alive = true;
+    setTreeError(null);
     fetchAllRows('产品树')
-      .then((r) => alive && setTreeRows(r.rows))
-      .catch(() => alive && setTreeRows([]));
+      .then((r) => {
+        if (!alive) return;
+        setTreeError(null);
+        setTreeRows(r.rows);
+      })
+      .catch((e: unknown) => {
+        if (!alive) return;
+        setTreeRows(null);
+        setTreeError(apiErrorText(e));
+      });
     return () => {
       alive = false;
     };
@@ -749,16 +781,25 @@ export default function ProductTreePage() {
     [epoch],
   );
 
+  /** 品牌在产品树里是不是我司（同品牌取已有型号的判定；新品牌 = undefined） */
+  const brandIsOwn = (brand: string): boolean | undefined => {
+    const b = brand.trim().toLowerCase();
+    if (!b) return undefined;
+    return dimProduct.find((p) => p.brand.toLowerCase() === b)?.is_own;
+  };
+
   const openAddModal = (): void => {
+    const brand = countryBrandFilter || '';
     setAddForm({
-      产业: industry || PRODUCT_INDUSTRIES[0] || '手机',
-      品牌: countryBrandFilter || '',
+      产业: industry || DEFAULT_ADMIN_INDUSTRY,
+      品牌: brand,
       系列: '',
       型号: '',
       传播名: '',
       配置1: '',
       配置2: '',
-      是否我司: false,
+      // 「是否我司」按品牌带出默认值——全站判定我司是按产品树行读、服务端导入补树时按品牌沿用（审计 C-39）
+      是否我司: brandIsOwn(brand) ?? false,
       在采国家: country,
     });
     setAddOpen(true);
@@ -769,6 +810,16 @@ export default function ProductTreePage() {
     const model = addForm.型号.trim();
     if (!addForm.产业 || !brand || !model) {
       message.warning('请填写产业、品牌与型号');
+      return;
+    }
+    // 同 产业 × 品牌 × 型号 × 配置 的变体（只差大小写 / 空格 / 标点）也拦住——此前只有服务端那句笼统的行键重复报错（审计 C-39）
+    const cat1 = addForm.配置1.trim();
+    const cat2 = addForm.配置2.trim();
+    const dup = dimProduct.find(
+      (p) => p.brand.toLowerCase() === brand.toLowerCase() && nk(p.model_name) === nk(model) && (p.cat1 ?? '').trim() === cat1 && (p.cat2 ?? '').trim() === cat2,
+    );
+    if (dup) {
+      message.warning(`产品树里已有「${brandLabelOf(dup.brand)} ${dup.model_name}」${[dup.cat1, dup.cat2].filter(Boolean).join(' · ') ? `（${[dup.cat1, dup.cat2].filter(Boolean).join(' · ')}）` : ''}，型号写法只差大小写 / 空格 / 标点`);
       return;
     }
     setAddBusy(true);
@@ -789,12 +840,16 @@ export default function ProductTreePage() {
         价格行数: '0',
       };
       await writeRows('产品树', [row], [], `管理台-新增产品（${brand} ${model}）`);
-      await refreshPack();
-      message.success(`已新增产品「${brandLabelOf(brand)} ${model}」，数据包已刷新`);
+      const refreshed = await refreshPack();
+      const msg = refreshed.ok
+        ? `已新增产品「${brandLabelOf(brand)} ${model}」，数据包已刷新`
+        : `已新增产品「${brandLabelOf(brand)} ${model}」${refreshNote(refreshed)}`;
+      if (refreshed.ok) message.success(msg);
+      else message.warning(msg);
       setAddOpen(false);
       await reloadAll();
     } catch (e) {
-      message.error(e instanceof Error ? e.message : String(e));
+      message.error(apiErrorText(e));
     } finally {
       setAddBusy(false);
     }
@@ -864,12 +919,25 @@ export default function ProductTreePage() {
       onCell: (r: FlatRow): React.HTMLAttributes<HTMLElement> => {
         const n = cellCount(r.row, code);
         const on = !!cell && cell.rowKey === r.row.key && cell.country === code;
+        // 有数的格子是键盘可达的按钮：Tab 到格子上回车 / 空格选中看明细（审计 C-40）
         return {
           'data-testid': 'coverage-cell',
           'data-node-key': r.row.key,
           'data-country': code,
           'data-count': n,
+          role: n > 0 ? 'button' : undefined,
+          tabIndex: n > 0 ? 0 : undefined,
+          'aria-pressed': n > 0 ? on : undefined,
+          'aria-label': n > 0 ? `${displayName(r.row)} · ${name}，${n} 个，查看明细` : undefined,
           onClick: n > 0 ? () => setCell({ rowKey: r.row.key, country: code }) : undefined,
+          onKeyDown: n > 0
+            ? (e: React.KeyboardEvent<HTMLElement>) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setCell({ rowKey: r.row.key, country: code });
+                }
+              }
+            : undefined,
           style: { cursor: n > 0 ? 'pointer' : 'default', background: on ? selectSoft : undefined, color: on ? selectSoftInk : undefined },
         } as React.HTMLAttributes<HTMLElement>;
       },
@@ -896,7 +964,20 @@ export default function ProductTreePage() {
     ? `${cellRow ? `${cellRow.level}「${displayName(cellRow)}」` : ''} · ${countryNameOf(cell.country)}`
     : '';
 
-  if (error) return <Alert type="error" showIcon message={`链接运营表读取失败：${error}`} />;
+  if (error && linkRows == null) {
+    return (
+      <Alert
+        type="error"
+        showIcon
+        message={`链接运营表读取失败：${error}`}
+        action={
+          <Button size="small" onClick={() => void reloadAll()}>
+            重试
+          </Button>
+        }
+      />
+    );
+  }
   if (linkRows == null) return <Spin style={{ display: 'block', margin: `${space.xl}px auto` }} tip="正在读取链接运营表…"><div style={{ height: 80 }} /></Spin>;
 
   const current = dimRegion.find((r) => r.country_code === country);
@@ -913,7 +994,11 @@ export default function ProductTreePage() {
               aria-label="查看视角"
               data-testid="coverage-view"
               value={view}
-              onChange={(v) => setView(v as 'country' | 'product')}
+              // 两个视角的搜索口径不同（按国家能搜平台，按产品只搜型号）：切视角时清空搜索词，避免带着旧词看到「没有匹配」（审计 C-40）
+              onChange={(v) => {
+                setView(v as 'country' | 'product');
+                setQuery('');
+              }}
               options={[{ label: '按国家', value: 'country' }, { label: '按产品', value: 'product' }]}
             />
             {canEdit && isServiceMode() && (
@@ -925,6 +1010,32 @@ export default function ProductTreePage() {
           </Space>
         }
       >
+        {error && (
+          <Alert
+            type="error"
+            showIcon
+            message={`链接运营表读取失败：${error}`}
+            action={
+              <Button size="small" onClick={() => void reloadAll()}>
+                重试
+              </Button>
+            }
+            style={{ marginBottom: space.md }}
+          />
+        )}
+        {treeError && (
+          <Alert
+            type="warning"
+            showIcon
+            message={`产品树读取失败（暂不可编辑传播名）：${treeError}`}
+            action={
+              <Button size="small" onClick={() => void reloadAll()}>
+                重试
+              </Button>
+            }
+            style={{ marginBottom: space.md }}
+          />
+        )}
         {/* 统一筛选条（按国家与按产品两视角均配完整筛选器） */}
         <div
           style={{
@@ -970,7 +1081,7 @@ export default function ProductTreePage() {
                 setCountryBrandFilter('');
                 setCountryPlatformFilter('');
               }}
-              options={PRODUCT_INDUSTRIES.map((x) => ({ label: x, value: x }))}
+              options={ADMIN_INDUSTRIES.map((x) => ({ label: x, value: x }))}
             />
           </span>
           {view === 'country' && (
@@ -1114,7 +1225,7 @@ export default function ProductTreePage() {
               style={{ width: '100%' }}
               value={addForm.产业}
               onChange={(v) => setAddForm((f) => ({ ...f, 产业: v }))}
-              options={PRODUCT_INDUSTRIES.map((x) => ({ value: x, label: x }))}
+              options={ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }))}
             />
           </div>
           <div>
@@ -1122,8 +1233,13 @@ export default function ProductTreePage() {
             <Input
               size="small"
               value={addForm.品牌}
-              onChange={(e) => setAddForm((f) => ({ ...f, 品牌: e.target.value }))}
-              placeholder="如 HUAWEI / APPLE / 新品牌"
+              onChange={(e) => {
+                const nextBrand = e.target.value;
+                // 已有品牌：跟着品牌的既有判定走
+                const own = brandIsOwn(nextBrand);
+                setAddForm((f) => ({ ...f, 品牌: nextBrand, 是否我司: own ?? f.是否我司 }));
+              }}
+              placeholder="品牌"
               list="lpl-known-brands"
             />
             <datalist id="lpl-known-brands">
@@ -1134,11 +1250,11 @@ export default function ProductTreePage() {
           </div>
           <div>
             <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>系列</div>
-            <Input size="small" value={addForm.系列} onChange={(e) => setAddForm((f) => ({ ...f, 系列: e.target.value }))} placeholder="如 Mate / iPhone / Galaxy S" />
+            <Input size="small" value={addForm.系列} onChange={(e) => setAddForm((f) => ({ ...f, 系列: e.target.value }))} placeholder="系列" />
           </div>
           <div>
             <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>型号 *</div>
-            <Input size="small" value={addForm.型号} onChange={(e) => setAddForm((f) => ({ ...f, 型号: e.target.value }))} placeholder="如 Mate 80 Pro" />
+            <Input size="small" value={addForm.型号} onChange={(e) => setAddForm((f) => ({ ...f, 型号: e.target.value }))} placeholder="型号" />
           </div>
           <div>
             <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>传播名（可选）</div>
@@ -1166,8 +1282,13 @@ export default function ProductTreePage() {
             <Input size="small" value={addForm.配置2} onChange={(e) => setAddForm((f) => ({ ...f, 配置2: e.target.value }))} placeholder="如 46mm / Pro" />
           </div>
           <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: space.sm }}>
-            <Switch size="small" checked={addForm.是否我司} onChange={(v) => setAddForm((f) => ({ ...f, 是否我司: v }))} />
+            <Switch size="small" checked={addForm.是否我司} onChange={(v) => setAddForm((f) => ({ ...f, 是否我司: v }))} aria-label="是否我司产品" />
             <span style={{ fontSize: adminFont.body, color: color.body }}>是否我司产品</span>
+            {brandIsOwn(addForm.品牌) != null && brandIsOwn(addForm.品牌) !== addForm.是否我司 && (
+              <span role="alert" data-testid="add-product-own-mismatch" style={{ fontSize: adminFont.note, color: color.warning }}>
+                该品牌的其它型号都标为「{brandIsOwn(addForm.品牌) ? '我司' : '竞品'}」，这里不一致会让前台把这个型号当竞品
+              </span>
+            )}
           </div>
         </div>
       </Modal>
@@ -1194,19 +1315,23 @@ function DetailPanel({
     const c = cell ? u.cells.get(cell.country) : undefined;
     const platNames = new Set<string>([
       ...(c?.platforms ?? []),
-      ...(c?.links ?? []).map((l) => l.platform || '未标注平台'),
+      ...(c ? [...c.platformStats.keys()] : []),
+      ...(c?.links ?? []).map((l) => l.platform.trim() || '未标注平台'),
     ]);
     if (platNames.size === 0) {
       return [{ key: `${u.brand}|${u.series}|${u.model}|${u.config}|_`, u, platform: '', links: [] as string[], priceRows: c?.priceRows ?? 0, latestWeek: c?.latestWeek ?? '' }];
     }
-    return [...platNames].sort((a, b) => a.localeCompare(b, 'en')).map((plat) => ({
-      key: `${u.brand}|${u.series}|${u.model}|${u.config}|${plat}`,
-      u,
-      platform: plat,
-      links: (c?.links ?? []).filter((l) => (l.platform || '未标注平台') === plat).map((l) => l.url),
-      priceRows: c?.priceRows ?? 0,
-      latestWeek: c?.latestWeek ?? '',
-    }));
+    return [...platNames].sort((a, b) => a.localeCompare(b, 'en')).map((plat) => {
+      const ps = c?.platformStats.get(plat);
+      return {
+        key: `${u.brand}|${u.series}|${u.model}|${u.config}|${plat}`,
+        u,
+        platform: plat,
+        links: (c?.links ?? []).filter((l) => (l.platform.trim() || '未标注平台') === plat).map((l) => l.url),
+        priceRows: ps?.priceRows ?? 0,
+        latestWeek: ps?.latestWeek ?? '',
+      };
+    });
   });
   return (
     <AdminCard

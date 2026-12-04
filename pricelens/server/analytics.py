@@ -4,6 +4,9 @@
 # - 事件类型：login_ok / login_fail / logout / pageview / export / write / import
 # - 超过 50,000 行时自动裁剪，保留最新 40,000 行（原子替换）。
 # - summary(days, users_map) 输出与前端 AnalyticsSummary 精确对齐。
+# - Analytics(data_dir, now=…)：时钟可注入（2026-12-04 审计 F-57），「今天」不再依赖真实时钟。
+# - 客户端上报的 page / section / country 只认名录里的值（sanitize_event，F-45）；CSV 导出对
+#   以 = + - @ 开头的文本加前导 '（F-46）。
 # ============================================================
 import csv
 import io
@@ -26,14 +29,20 @@ PAGE_LABELS = {
     'config:promo': '大促档期',
     'config:brands': '对比品牌顺序',
     'config:price': '价格明细',
+    'config:master': '国家与基础表',
     'config:backups': '备份恢复',
     'config:users': '账号与权限',
     'config:analytics': '访问运营',
 }
+# 客户端能上报的页面键（与前端 App.tsx 的 page、Config.tsx 的 ADMIN_SECTIONS 一致）
+PAGE_KEYS = tuple(k for k in PAGE_LABELS if ':' not in k)
+CONFIG_SECTIONS = tuple(k.split(':', 1)[1] for k in PAGE_LABELS if k.startswith('config:'))
+# Excel 会当公式求值的前导字符
+FORMULA_PREFIXES = ('=', '+', '-', '@')
 
 
-def _now_iso():
-    return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+def _now_iso(now=None):
+    return (now or datetime.now()).strftime('%Y-%m-%d %H:%M:%S')
 
 
 def _clean_str(val, max_len=200):
@@ -41,6 +50,27 @@ def _clean_str(val, max_len=200):
         return ''
     s = str(val).replace('\r', ' ').replace('\n', ' ').strip()
     return s[:max_len]
+
+
+def excel_safe(text):
+    """CSV 单元格防公式注入（审计 F-46）：以 = + - @ 开头的文本加一个前导 '，Excel 当文本显示、不求值；
+    其它值原样。只用于文本列——数值列（如 -0.1 的折扣率）不能加。"""
+    s = str(text if text is not None else '')
+    return f"'{s}" if s.startswith(FORMULA_PREFIXES) else s
+
+
+def sanitize_event(page, section, country, countries):
+    """客户端上报的维度只认名录（审计 F-45：以前任意登录用户都能往「按国家访问分布」「最近记录」里
+    写任意文本）。page ∈ PAGE_KEYS；section 只在 page 是管理台（config）时保留，且必须是其下的已知页签；
+    country 必须是国家编码名录成员（区分大小写）。不认识的值丢弃成空串。"""
+    page = _clean_str(page, 64)
+    section = _clean_str(section, 64)
+    country = _clean_str(country, 32)
+    return {
+        'page': page if page in PAGE_KEYS else '',
+        'section': section if page == 'config' and section in CONFIG_SECTIONS else '',
+        'country': country if country in (countries or ()) else '',
+    }
 
 
 def _page_key(ev):
@@ -52,10 +82,12 @@ def _page_key(ev):
 
 
 class Analytics:
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, now=None):
+        """now: 返回 datetime 的可调用对象；不传用真实时钟。"""
         os.makedirs(data_dir, exist_ok=True)
         self.path = os.path.join(data_dir, 'analytics-events.jsonl')
         self.lock = threading.Lock()
+        self.now = now or datetime.now
         self._line_count = self._count_lines()
 
     def _count_lines(self):
@@ -74,7 +106,7 @@ class Analytics:
         if ev_type not in EVENT_TYPES:
             raise ValueError(f'未知事件类型：{ev_type}')
         row = {
-            'ts': _clean_str(ev.get('ts'), 32) or _now_iso(),
+            'ts': _clean_str(ev.get('ts'), 32) or _now_iso(self.now()),
             'type': ev_type,
             'user': _clean_str(ev.get('user'), 64),
             'role': _clean_str(ev.get('role'), 32),
@@ -142,7 +174,7 @@ class Analytics:
         days = max(1, min(days, 365))
         users_map = users_map or {}
 
-        today = datetime.now().date()
+        today = self.now().date()
         dates = [(today - timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]
         start_date = dates[0]
         today_str = today.isoformat()
@@ -221,8 +253,6 @@ class Analytics:
                     us['lastSeen'] = ts
                     if ip:
                         us['lastIp'] = ip
-                if not us['role'] and role:
-                    us['role'] = role
                 if country:
                     us['countries'][country] += 1
 
@@ -344,7 +374,7 @@ class Analytics:
             days = 30
         days = max(1, min(days, 365))
 
-        today = datetime.now().date()
+        today = self.now().date()
         start_date = (today - timedelta(days=days - 1)).isoformat()
         today_str = today.isoformat()
 
@@ -356,14 +386,17 @@ class Analytics:
         w = csv.writer(buf, lineterminator='\r\n')
         w.writerow(['时间', '事件类型', '账号', '角色', 'IP', '页面', '国家', '详情'])
         for ev in reversed(events):
+            # 「账号」列原样（账号名由 USERNAME_RE 约束，且要与账号列表对得上）；其余列都可能是客户端自报的文本，
+            # 以 = + - @ 开头的加前导 '（审计 F-46）
+            user = str(ev.get('user', ''))
             w.writerow([
-                ev.get('ts', ''),
-                ev.get('type', ''),
-                ev.get('user', ''),
-                ev.get('role', ''),
-                ev.get('ip', ''),
-                _page_key(ev),
-                ev.get('country', ''),
-                ev.get('detail', ''),
+                excel_safe(ev.get('ts', '')),
+                excel_safe(ev.get('type', '')),
+                user,
+                excel_safe(ev.get('role', '')),
+                excel_safe(ev.get('ip', '')),
+                excel_safe(_page_key(ev)),
+                excel_safe(ev.get('country', '')),
+                excel_safe(ev.get('detail', '')),
             ])
         return buf.getvalue().encode('utf-8-sig')

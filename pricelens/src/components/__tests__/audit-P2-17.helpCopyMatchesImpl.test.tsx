@@ -33,16 +33,18 @@ afterEach(() => {
 const helpText = (): string => document.body.textContent ?? "";
 
 describe('P2-17 · 口径说明与实现一致', () => {
-  it('取价链：说明与 effectiveChannelIds 的实际结果一致——默认口径 = 国家默认平台的全部渠道', () => {
+  it('取价链：说明与 effectiveChannelIds 的实际结果一致——默认口径 = 国家默认平台', () => {
     render(<DataHelpModal open onClose={() => undefined} />);
-    // 默认口径 = 国家默认平台的全部渠道（2026-12-01：渠道 = 国家 × 平台，一个平台一个渠道）
+    // 默认口径 = 国家默认平台（2026-12-01：渠道 = 国家 × 平台，一个平台一个渠道；
+    // 2026-12-04 审计 D-12：说明按真实层级写——「国家默认平台的最低在架价」，不再提「全部渠道 / 默认店铺」）
     const mx = effectiveChannelIds('MX', null);
     expect(mx.length).toBeGreaterThanOrEqual(1);
     expect(new Set(mx.map((id) => id.split(':')[1])).size).toBe(1);
     const text = helpText();
     expect(text).toContain('默认平台');
-    expect(text).toContain('全部渠道');
+    expect(text).toContain('国家默认平台的最低在架价');
     expect(text).not.toContain('预填主店');
+    expect(text).not.toContain('默认店铺');
   });
 
   it('不再描述已退役的「已固定时间范围」提示条与「回自动」按钮', () => {

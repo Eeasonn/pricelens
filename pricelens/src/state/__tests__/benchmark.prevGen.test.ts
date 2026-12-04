@@ -9,8 +9,9 @@
 // - 空配置：包内配置组为 —、主数据 romram 为空串，两侧归一后命中，带出用主数据原值
 // - 数据包没有 prevGen 段（内置静态包 / 老包）= 全部 missing
 // 手法：applyDataPack 换入一套最小的 dims.product + prevGen 段（模块单例，例后重放
-// 内置快照恢复）；lowestPriceColorSku 用桩（只验证「最低价色 → 无价回退首个产品行」
-// 的取法衔接，取价本身由 aggregate 自己的单测覆盖）。
+// 内置快照恢复）；代表色 representativeColorSku 用桩（只验证「有代表色 → 无价回退首个产品行」
+// 的取法衔接，取法本身由 aggregate 自己的单测覆盖；2026-12-04 审计修复 E-07 起带出的上一代
+// 与主品默认卡同一规则，不再单独取「最低价色」）。
 // ============================================================
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,7 +21,7 @@ vi.mock('../../dataModel/aggregate', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../dataModel/aggregate')>();
   return {
     ...actual,
-    lowestPriceColorSku: (modelId: string, romram: string): string | null => priceStub.lowest[`${modelId}|${romram}`] ?? null,
+    representativeColorSku: (modelId: string, romram: string): string | null => priceStub.lowest[`${modelId}|${romram}`] ?? null,
   };
 });
 

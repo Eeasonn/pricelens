@@ -19,7 +19,7 @@ export type { MainProduct, ProductSelection };
 import { groupsFromBenchmark } from './benchmark';
 import { getCurrentCountry } from './currentScope';
 import { defaultColorSkuIds, modelIdOf, type RomramNode } from '../components/ProductCascader/tree';
-import { lowestPriceColorSku, mostDataColorSku } from '../dataModel/aggregate';
+import { representativeColorSku } from '../dataModel/aggregate';
 
 /** 空对（main=null）在入口 chip / 浮窗卡标 / 宽表组头的统一叫法；面板头作为图标题另用「对比产品」 */
 export const EMPTY_MAIN_LABEL = '未选主分析产品';
@@ -58,6 +58,22 @@ function withMeta(card: MainProduct, sources: Record<string, CompareSource>, exc
   if (Object.keys(keptSources).length) next.compareSources = keptSources;
   if (keptExcluded.length) next.excluded = keptExcluded;
   return next;
+}
+
+/** 两张卡落到同型号同配置时合并为一卡（2026-12-04 审计 E-27：此前注释与用例名都写「合并」，
+ *  实现是整卡丢弃后到的那张——它带的手动对比、来源登记、排除清单一并丢失）。
+ *  对比区 / 用户补充登记 / 排除清单取并集（先到的卡在前，保持既有条目顺序）；
+ *  卡的 id 与自动匹配开关以先到的那张为准。 */
+function mergeDuplicateCards(first: MainProduct, second: MainProduct): MainProduct {
+  const sources: Record<string, CompareSource> = { ...userCompareSourcesOf(first), ...userCompareSourcesOf(second) };
+  const seen = new Set(first.compares.map(selKey));
+  const extra = second.compares.filter((c) => {
+    const k = selKey(c);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  return withMeta({ ...first, compares: [...first.compares, ...extra] }, sources, [...(first.excluded ?? []), ...(second.excluded ?? [])]);
 }
 
 /** 自动匹配开时当前对标矩阵对本卡的产出键集（矩阵分国；非华为主品 / 空对 = 空集） */
@@ -138,9 +154,10 @@ export function mainsValidFor(
  * 渠道判有价）与 R3 M3（勾选组每线口径逐线归一）随迭代通道一并删除。 */
 
 /** 型号 × 配置的代表 SKU（系列键解析 / 同型号首个合法配置用）= 该配置下有价周数最多的
- *  颜色 SKU（2026-12-01 Eason：次级配置默认选数据最多的那个；与 defaultColorSkuIds 同口径） */
+ *  颜色 SKU（2026-12-01 Eason：次级配置默认选数据最多的那个；与 defaultColorSkuIds 同口径）。
+ *  规则本体在 aggregate.representativeColorSku（全站唯一出处，2026-12-04 审计修复 E-07），这里只是转调。 */
 export function representativeSkuOf(modelId: string, romram: string, countryCode: string): string | null {
-  return mostDataColorSku(modelId, romram, countryCode) ?? lowestPriceColorSku(modelId, romram, countryCode);
+  return representativeColorSku(modelId, romram, countryCode);
 }
 
 /** 型号在目标国的首个合法配置：配置名升序遍历，取该国「最新有价周最低折后价
@@ -184,7 +201,7 @@ export function remapSelectionForCountry(sel: ProductSelection, countryCode: str
         return oldRow?.color && oldRow.color !== '—' && oldRow.color.toLowerCase() === p.color!.toLowerCase();
       }),
     );
-    const skuId = sameColor?.sku_id ?? mostDataColorSku(sel.modelId, sel.romram, countryCode) ?? lowestPriceColorSku(sel.modelId, sel.romram, countryCode) ?? configRows[0].sku_id;
+    const skuId = sameColor?.sku_id ?? representativeColorSku(sel.modelId, sel.romram, countryCode) ?? configRows[0].sku_id;
     return { ...sel, skuIds: [skuId] };
   }
   const modelInCountry = dimProduct.some(
@@ -201,7 +218,7 @@ export function remapSelectionForCountry(sel: ProductSelection, countryCode: str
     (p) => modelIdOf(p) === sel.modelId && norm(p.romram) === norm(romram)
       && p.countries.includes(countryCode) && p.color && p.color !== '—' && oldColors.has(p.color.toLowerCase()),
   );
-  const skuId = sameColor?.sku_id ?? mostDataColorSku(sel.modelId, romram, countryCode) ?? lowestPriceColorSku(sel.modelId, romram, countryCode);
+  const skuId = sameColor?.sku_id ?? representativeColorSku(sel.modelId, romram, countryCode);
   return skuId ? { modelId: sel.modelId, romram, skuIds: [skuId] } : null;
 }
 
@@ -221,7 +238,6 @@ function remapMainsWith(
   industry: DimProduct['industry'],
 ): MainProduct[] | null {
   const out: MainProduct[] = [];
-  const seen = new Set<string>();
   /** 排除清单键随配置漂移重映射：型号已不在维表 → 原样保留（不会命中任何矩阵项）；
    *  型号在目标国缺席 → 丢弃 */
   const remapExcludedKey = (key: string): string | null => {
@@ -255,18 +271,26 @@ function remapMainsWith(
       .filter((k): k is string => k != null && !seenCompare.has(k) && k !== mainKey);
     return withMeta({ ...card, compares }, nextSources, [...new Set(excluded)]);
   };
+  // 同键的卡先归并，对比区等出循环时统一合法化（保持原卡序；空对卡原位保留）
+  const pending: { card: MainProduct; key: string | null }[] = [];
+  const slotOf = new Map<string, number>();
   for (const card of mains) {
     if (!card.main) {
-      out.push(sidesOf(card, null));
+      pending.push({ card, key: null });
       continue;
     }
     const main = remapSel(card.main, countryCode, industry);
     if (!main) continue;
     const key = selKey(main);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(sidesOf({ ...card, main }, key));
+    const slot = slotOf.get(key);
+    if (slot != null) {
+      pending[slot] = { card: mergeDuplicateCards(pending[slot].card, { ...card, main }), key };
+      continue;
+    }
+    slotOf.set(key, pending.length);
+    pending.push({ card: { ...card, main }, key });
   }
+  for (const p of pending) out.push(sidesOf(p.card, p.key));
   return out.length ? out : null;
 }
 
@@ -517,32 +541,38 @@ export function flatSelections(mains: MainProduct[]): { mainSels: ProductSelecti
   return { mainSels, compareSels };
 }
 
-/** 读档 / 迁移 / URL 入口的兜底整理（2026-11-27 起无数量上限，原 clampMains 的截断退役）：
- *  只做结构收口——同型号同配置的卡去重（保序）；对比区内去重、剔除与所在卡主品
- *  同组的项；登记与排除清单同对比区对齐。卡数与对比区条数一律不截断。 */
+/** 读档 / 迁移 / URL 入口的兜底整理（2026-12-04 审计 E-27 起同型号同配置的卡合并为一卡，
+ *  对比区取并集）；对比区内去重、剔除与所在卡主品同组的项；登记与排除清单同对比区对齐。
+ *  卡数与对比区条数一律不截断。 */
 export function tidyMains(mains: MainProduct[]): MainProduct[] {
-  const seenCard = new Set<string>();
   const out: MainProduct[] = [];
+  const slotOf = new Map<string, number>();
   for (const card of mains) {
     const own = card.main ? selKey(card.main) : null;
     if (own) {
-      if (seenCard.has(own)) continue;
-      seenCard.add(own);
+      const slot = slotOf.get(own);
+      if (slot != null) {
+        out[slot] = tidyCard(mergeDuplicateCards(out[slot], card), own);
+        continue;
+      }
+      slotOf.set(own, out.length);
     }
-    const seen = new Set<string>();
-    const compares = card.compares.filter((c) => {
-      const k = selKey(c);
-      if (k === own || seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    });
-    if (compares.length === card.compares.length && !card.compareSources && !card.excluded) {
-      out.push(card);
-      continue;
-    }
-    out.push(withMeta({ ...card, compares }, userCompareSourcesOf(card), card.excluded ?? []));
+    out.push(tidyCard(card, own));
   }
   return out;
+}
+
+/** 单卡结构收口：对比区去重、剔除与本卡主品同组的项；登记与排除清单同对比区对齐。 */
+function tidyCard(card: MainProduct, own: string | null): MainProduct {
+  const seen = new Set<string>();
+  const compares = card.compares.filter((c) => {
+    const k = selKey(c);
+    if (k === own || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  if (compares.length === card.compares.length && !card.compareSources && !card.excluded) return card;
+  return withMeta({ ...card, compares }, userCompareSourcesOf(card), card.excluded ?? []);
 }
 
 /** 换配置/换产品落地：颜色尽量映射同色 SKU，缺失回默认最低价色。

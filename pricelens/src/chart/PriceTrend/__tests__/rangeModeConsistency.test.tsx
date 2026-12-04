@@ -191,7 +191,7 @@ describe('横向滑动块在多图模式下生效', () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);
     vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(1700);
     const { container } = render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
-    await waitFor(() => expect(screen.getAllByRole('slider', { name: '本图时间起点' }).length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getAllByRole('slider', { name: '最早时间' }).length).toBeGreaterThan(0)); // 同步态 = 筛选范围语义（2026-12-04 审计 B-11）
     expect(container.querySelector('.lpl-split-bar')).toBeTruthy();
     expect(container.querySelector('[role="scrollbar"]')).toBeTruthy();
     // 卡片滚动容器的原生滚动条隐藏（与产品组共用同一个类）

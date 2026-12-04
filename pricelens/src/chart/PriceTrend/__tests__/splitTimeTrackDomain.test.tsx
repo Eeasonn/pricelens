@@ -120,8 +120,12 @@ const groups: ColumnGroup[] = [
   { key: 'brand|APPLE', label: 'Apple', brand: 'APPLE', sels: [{ modelId: 'm-apple-b', romram: '12GB+256GB', skuIds: [], platform: null }] },
 ];
 
-const startHandles = (): HTMLElement[] => screen.getAllByRole('slider', { name: '本图时间起点' });
-const endHandles = (): HTMLElement[] => screen.getAllByRole('slider', { name: '本图时间终点' });
+/** 时间轨拖柄。可访问名随语义走（2026-12-04 审计 B-11）：轴同步开 = 直接改筛选范围 → 「最早 / 最晚时间」
+ *  （与合并图底部同措辞）；轴同步关 = 只动本图窗口 → 「本图时间起点 / 终点」 */
+const trackHandles = (names: string[]): HTMLElement[] =>
+  screen.getAllByRole('slider').filter((el) => names.includes(el.getAttribute('aria-label') ?? ''));
+const startHandles = (): HTMLElement[] => trackHandles(['最早时间', '本图时间起点']);
+const endHandles = (): HTMLElement[] => trackHandles(['最晚时间', '本图时间终点']);
 const viewState = (key: string): unknown => JSON.parse(sessionStorage.getItem(`LPL3.view.${key}`) ?? 'null');
 /** 左移一格后同步态应写出的筛选范围 */
 const rangeAfterLeft = { adaptive: false, rangeStart: ALL[S_IDX - 1].id, rangeEnd: ALL[E_IDX].id };
@@ -160,6 +164,13 @@ describe('产品组分图 · 时间轨全域 = 数据全集', () => {
     expectLeftBoundaryIsEarliest();
   });
 
+  it('同步态：拖柄 = 「最早 / 最晚时间」、提示写明直接落筛选器（文案与行为一致）', () => {
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    expect(screen.getAllByRole('slider', { name: '最早时间' })).toHaveLength(2);
+    expect(screen.queryByRole('slider', { name: '本图时间起点' })).toBeNull();
+    for (const pan of screen.getAllByLabelText('平移时间范围')) expect(pan.getAttribute('title')).toContain('起点 = 最早时间');
+  });
+
   it('同步态：起点左移 → 直接写筛选范围（adaptive:false + rangeStart / rangeEnd），与合并图底部拖块同语义', () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     fireEvent.keyDown(startHandles()[0], { key: 'ArrowLeft' });
@@ -170,6 +181,9 @@ describe('产品组分图 · 时间轨全域 = 数据全集', () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     fireEvent.click(screen.getAllByRole('button', { name: '轴同步' })[0]); // 关同步：各面板以当前窗口为起点
     harness.set.mockClear();
+    // 独立态才叫「本图时间起点」、提示才是「不改变筛选范围」
+    expect(screen.getAllByRole('slider', { name: '本图时间起点' })).toHaveLength(2);
+    expect(screen.getAllByLabelText('平移本图时间段')[0].getAttribute('title')).toContain('不改变筛选范围');
     fireEvent.keyDown(startHandles()[0], { key: 'ArrowLeft' });
     expect(harness.set).not.toHaveBeenCalled();
     expect(viewState('dashboard.panelWins')).toEqual({ c1: [S_IDX - 1, E_IDX], c2: [S_IDX, E_IDX] });
@@ -179,10 +193,23 @@ describe('产品组分图 · 时间轨全域 = 数据全集', () => {
   });
 });
 
+describe('分图独立窗口是会话态', () => {
+  it('带着独立窗口重挂载（切页 / 切显示档再回来）窗口仍在（2026-12-04 审计 B-06：此前挂载即被清空）', () => {
+    sessionStorage.setItem('LPL3.view.dashboard.synced', JSON.stringify(false));
+    const stored = { c1: [S_IDX - 1, E_IDX], c2: [S_IDX, E_IDX] };
+    sessionStorage.setItem('LPL3.view.dashboard.panelWins', JSON.stringify(stored));
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    expect(startHandles()[0].getAttribute('aria-valuenow')).toBe(String(S_IDX - 1));
+    expect(startHandles()[1].getAttribute('aria-valuenow')).toBe(String(S_IDX));
+    expect(viewState('dashboard.panelWins')).toEqual(stored);
+  });
+});
+
 describe('品牌分列 · 时间轨全域 = 数据全集', () => {
-  it('左边界 = 最早周；同步态起点左移 → 直接写筛选范围', async () => {
+  it('左边界 = 最早周；同步态起点左移 → 直接写筛选范围（拖柄文案 = 最早 / 最晚时间）', async () => {
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(startHandles().length).toBeGreaterThan(0));
+    expect(screen.queryByRole('slider', { name: '本图时间起点' })).toBeNull();
     expectLeftBoundaryIsEarliest();
     fireEvent.keyDown(startHandles()[0], { key: 'ArrowLeft' });
     expect(harness.set).toHaveBeenCalledWith(rangeAfterLeft);

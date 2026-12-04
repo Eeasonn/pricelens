@@ -283,6 +283,24 @@ describe('buildLabelPlan compact（每系列仅 最高/最低/最新 三价，�
     expect(plan.dy['s2']?.[4]).toBe(-LABEL_LINE_HEIGHT / 2);
     expect(plan.dy['s1']?.[4]).toBe(LABEL_LINE_HEIGHT / 2);
   });
+
+  it('2026-12-04 审计 A-06：三枚终点价相近的精简标签——任意两枚纵向间距 ≥ 一行高（此前第三枚与第二枚同位相叠）', () => {
+    // 三条线都从高位（1400 一带）落到 1020 / 1025 / 1030：值域拉开后三枚终点在图上挤在同一行高内
+    const mk3 = (key: string, end: number) => mkSeries({ key, points: [1400, 1390, 1380, 1370, end].map((v, i) => PT({ price: v, bucketId: `w${i}` })) });
+    const ends: Record<string, number> = { s1: 1020, s2: 1025, s3: 1030 };
+    const series3 = [mk3('s1', 1020), mk3('s2', 1025), mk3('s3', 1030)];
+    const scale3 = computeYAxis({ series: series3, priceTypes: DISC_ONLY, sliderScale: 1 });
+    const geom3 = mkGeom(scale3, 1200, 5, scale3.plotHeight + 96 + GRID.bottom);
+    expect(Math.abs(yPxOf(geom3, 1020) - yPxOf(geom3, 1030))).toBeLessThan(LABEL_LINE_HEIGHT); // 三枚同高
+    const plan3 = buildLabelPlan({ geom: geom3, series: series3, granularity: 'week', priceTypes: DISC_ONLY, endpointMarks: new Map(), labelMode: 'compact', markExtremes: false });
+    // 标签盒顶 = 原位（按价格，都标在点上方 6px）+ 位移；两两纵向间距 ≥ 一行高
+    const tops = series3.map((s) => yPxOf(geom3, ends[s.key]) - 6 - LABEL_LINE_HEIGHT + (plan3.dy[s.key]?.[4] ?? 0)).sort((a, b) => a - b);
+    for (let k = 0; k + 1 < tops.length; k++) expect(tops[k + 1] - tops[k]).toBeGreaterThanOrEqual(LABEL_LINE_HEIGHT - 1e-6);
+    // 最上一枚仍只上移半行（与两枚的情形一致）；越靠下的让得越多
+    expect(plan3.dy['s3']?.[4]).toBe(-LABEL_LINE_HEIGHT / 2);
+    expect(plan3.dy['s2']?.[4]).toBeGreaterThan(0);
+    expect(plan3.dy['s1']?.[4]).toBeGreaterThan(plan3.dy['s2']?.[4] ?? 0);
+  });
 });
 
 // ---------------- buildOption（option 形状金测） ----------------
@@ -1170,6 +1188,25 @@ describe('buildPromoBands（大促背景带）', () => {
     });
     expect(bands.map((b) => b.key)).toEqual(['early', 'late']);
     expect(bands[0].shortName).toBe('11.11');
+  });
+
+  it('跨年档期的起止各带年份；promo_id 重号时 key 不撞（2026-12-04 审计 A-20）', () => {
+    const same = buildPromoBands({ promos: [P({})], spans: SPANS });
+    expect(same[0].dateText).toBe('11.20–12.01');
+    const crossYear = buildPromoBands({
+      promos: [P({ promo_id: 'ny', start_date: '2025-12-29', end_date: '2026-01-05' })],
+      spans: [...SPANS, { start: '2025-12-29', end: '2026-01-04' }, { start: '2026-01-05', end: '2026-01-11' }],
+    });
+    expect(crossYear[0].dateText).toBe('2025.12.29–2026.01.05');
+    const dup = buildPromoBands({
+      promos: [
+        P({ promo_id: 'same', start_date: '2025-11-11', end_date: '2025-11-12' }),
+        P({ promo_id: 'same', start_date: '2025-11-20', end_date: '2025-11-21' }),
+        P({ promo_id: 'same', start_date: '2025-11-25', end_date: '2025-11-26' }),
+      ],
+      spans: SPANS,
+    });
+    expect(dup.map((b) => b.key)).toEqual(['same', 'same#2', 'same#3']);
   });
 });
 

@@ -10,6 +10,7 @@ import Overview from './pages/Overview';
 import Dashboard from './pages/Dashboard';
 import Config from './pages/Config';
 import PageHeader from './components/PageHeader';
+import DataFallbackNotice from './components/DataFallbackNotice';
 import FilterBar from './components/FilterBar';
 import { SlotUiProvider } from './components/ProductPicker/slotUi';
 import { ChartContentProvider } from './state/chartContent';
@@ -119,6 +120,8 @@ function AppBody() {
       >
         跳转到主要内容
       </a>
+      {/* 回落到内置数据时的常驻提示（2026-12-04 审计修复 E-21）；没有回落时不渲染任何东西 */}
+      <DataFallbackNotice />
       <div key={analysis ? 'analysis' : page} id="lpl-main-content" tabIndex={-1} className="lpl-page-fade">
         {page === 'overview' ? (
           <Overview />

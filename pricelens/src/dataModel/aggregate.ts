@@ -349,23 +349,23 @@ export function minPriceOfRows<R extends { bundle: boolean }>(
   // 「采信」行（价格主表「采信」= 是，事实行 trusted）时只在采信行里取最低；
   // 没有采信行时维持原口径。取最低价的多条路径（看板 / 预警 / 总览 / 平台价差等）
   // 都经本函数，天然同受益；不按具体型号 / 品牌 / 国家分支。
-  let trustedOnly = false;
+  // 候选 = priceOf 给出价格的行（渠道 / 卖家口径的过滤写在 priceOf 里）且不是异常价行；
+  // 采信只在候选行里判（2026-12-04 审计 E-01：此前对传入的全部行判采信——同一 SKU 同一周
+  // 只要在别的平台 / 卖家有一条采信行，当前口径里的非采信行就全被跳过，该周变成缺采）
+  const candidates: { row: R; price: number }[] = [];
   for (const row of rows) {
-    if ((row as Partial<FactPriceWeekly>).trusted === true) {
-      trustedOnly = true;
-      break;
-    }
-  }
-  let best: { row: R; price: number } | null = null;
-  let bestBundle: { row: R; price: number } | null = null;
-  for (const row of rows) {
-    if (trustedOnly && (row as Partial<FactPriceWeekly>).trusted !== true) continue;
     const v = priceOf(row);
     if (v == null) continue;
     // 异常价行整行剔除（含套装兜底路径），取最低的多条路径同受益
     if (implausiblyLowRow(row as Partial<FactPriceWeekly>)) continue;
-    const cand = { row, price: v };
-    if (row.bundle) {
+    candidates.push({ row, price: v });
+  }
+  const trustedOnly = candidates.some((c) => (c.row as Partial<FactPriceWeekly>).trusted === true);
+  let best: { row: R; price: number } | null = null;
+  let bestBundle: { row: R; price: number } | null = null;
+  for (const cand of candidates) {
+    if (trustedOnly && (cand.row as Partial<FactPriceWeekly>).trusted !== true) continue;
+    if (cand.row.bundle) {
       if (!bestBundle || prefer(cand, bestBundle)) bestBundle = cand;
     } else if (!best || prefer(cand, best)) {
       best = cand;
@@ -923,6 +923,19 @@ export function mostDataColorSku(
   return best;
 }
 
+/** 配置（型号 × romram）的代表颜色 SKU——全站唯一的「这个配置默认看哪个颜色」：
+ *  默认平台池内有价周数最多的颜色，全无价退到最新有价周最低价色。
+ *  2026-12-04 审计修复 E-07：此前总览矩阵 / 上一代带出 / 国家总览跳看板用「最新周最低价」，默认卡 /
+ *  链接用「有价周数最多」，同一配置两套规则（真实数据 4,850 组里 36 组选出不同版本：总览行的价与
+ *  点进走势图后最新一点对不上）。现在默认卡、链接、总览、上一代、国家总览都走这里。 */
+export function representativeColorSku(
+  modelId: string,
+  romram: string,
+  countryCode: string = getCurrentCountry(),
+): string | null {
+  return mostDataColorSku(modelId, romram, countryCode) ?? lowestPriceColorSku(modelId, romram, countryCode);
+}
+
 /**
  * R3（M2 · 型号在架判定的渠道回退，与 lowestPriceColorSku 同源规则）：某型号+
  * 配置在目标国「全部在架渠道」范围内，从最新周向前回溯第一个有价周内取最低折后价
@@ -1107,7 +1120,7 @@ export interface OverviewColorOpt {
 }
 
 export interface OverviewRow {
-  skuId: string; // 代表色 SKU（默认渠道最低价色）
+  skuId: string; // 代表色 SKU（representativeColorSku：与默认卡 / 链接同一规则）
   brand: string;
   modelName: string;
   romram: string;
@@ -1258,7 +1271,7 @@ function extremes(points: OverviewSparkPoint[]): { maxV: number | null; maxIdx: 
 
 /**
  * 国家总览矩阵。确定性纯函数。
- * - 我司 ROM 行代表色 = lowestPriceColorSku（默认渠道最低价色，与看板默认视图同源）
+ * - 我司 ROM 行代表色 = representativeColorSku（与看板默认卡 / 链接同一规则，见该函数注释）
  * - 竞品行 = benchmark（分国）对该型号全部配置的映射并集；主竞品在前
  */
 export function buildOverviewMatrix(
@@ -1284,7 +1297,7 @@ export function buildOverviewMatrix(
     const romrams = [...new Set(prows.map((p) => p.romram))];
     const rows: OverviewRow[] = [];
     for (const rom of romrams) {
-      const repSku = lowestPriceColorSku(modelId, rom, cc);
+      const repSku = representativeColorSku(modelId, rom, cc);
       const romRows = prows.filter((p) => normRom(p.romram) === normRom(rom));
       const skuId = repSku ?? [...romRows].sort((a, b) => a.sku_id.localeCompare(b.sku_id))[0].sku_id;
       const lat = latestOf(skuId, cc, currency, channels);
@@ -1314,7 +1327,9 @@ export function buildOverviewMatrix(
     const compMap = new Map<string, { romrams: Set<string>; primary: boolean }>();
     if (head.is_own) {
       for (const b of bench) {
-        if (b.country_code !== cc || b.own_model_id !== modelId) continue;
+        // 国家留空 = 对所有国家生效（打包层 pack_builder 支持；与 state/benchmark.benchmarkSkuIdsFor 同一匹配。
+        // 2026-12-04 审计 E-14：此前总览整行跳过这种行，走势页却带得出来）
+        if ((b.country_code != null && b.country_code !== cc) || b.own_model_id !== modelId) continue;
         const e = compMap.get(b.competitor_sku_id);
         if (e) {
           e.romrams.add(b.own_romram);

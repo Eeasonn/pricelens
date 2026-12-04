@@ -144,8 +144,10 @@ describe('时间范围/自动态按 国家.产业 隔离（swapRangeSnapshot）'
     freshStorage();
     window.localStorage.setItem(LPL.filters, JSON.stringify({ ...defaultFilters, countryCode: 'DE', adaptive: false, rangeStart: '2026W41', rangeEnd: '2026W45', v: 12 }));
     window.sessionStorage.setItem(`${LPL.filters}.rangeOf.RU.phone`, JSON.stringify({ adaptive: false, rangeStart: '2026W25', rangeEnd: '2026W32' }));
-    window.history.replaceState(null, '', '?c=RU&rs=202610&re=202614');
+    // 2026-12-04 审计修复 E-25：时间键必须是数据里真有的桶（此前这里用 202610–202614 当任意值，
+    // 把「13、14 月也能读进来」钉成了契约）——换成数据集内的两周
+    window.history.replaceState(null, '', '?c=RU&rs=202622&re=202626');
     const view = render(<FiltersProvider><RangeProbe /></FiltersProvider>);
-    expect(rangeOf(view)).toMatchObject({ cc: 'RU', adaptive: false, rs: '202610', re: '202614' });
+    expect(rangeOf(view)).toMatchObject({ cc: 'RU', adaptive: false, rs: '202622', re: '202626' });
   });
 });

@@ -33,6 +33,31 @@ export interface LegendGroup extends TableGroup {
   ordinal: number; // 1 起 = 选择浮窗卡序（与宽表 groupOrdinal 同源）
 }
 
+/** 时点摘要按产品卡归组（2026-12-04 审计 B-29）：cardKeys = 每张卡自己的系列 key（主品 + 对比品）。
+ *  一个产品同时在多张卡里（A 卡的对比品、C 卡也选了它）→ 每张所属卡各出一行，与分图面板、
+ *  明细表「各组各出一条」同口径；此前按 key 单值映射，后写的卡覆盖先写的，前一张卡的摘要框里缺这一行。
+ *  不属于任何卡的行不输出。 */
+export function groupSummaryByCards<T extends { key: string }>(items: T[], cardKeys: string[][]): T[][] {
+  const keyToCards = new Map<string, number[]>();
+  cardKeys.forEach((keys, i) => {
+    for (const k of keys) {
+      const arr = keyToCards.get(k);
+      if (arr) arr.push(i);
+      else keyToCards.set(k, [i]);
+    }
+  });
+  const byCard = new Map<number, T[]>();
+  for (const it of items) {
+    const cards = keyToCards.get(it.key) ?? [];
+    for (const card of cards) {
+      const arr = byCard.get(card);
+      if (arr) arr.push(it);
+      else byCard.set(card, [it]);
+    }
+  }
+  return [...byCard.entries()].sort((a, b) => a[0] - b[0]).map(([, list]) => list);
+}
+
 /** 选择键 ↔ 系列 key 匹配：两者同为 `modelId__配置去空格`，相等即命中。
  *  （2026-12-01：南非月度期数后缀随册子口径退场，不再做前缀匹配） */
 export function seriesKeyMatches(seriesKey: string, selectionKey: string): boolean {
@@ -134,10 +159,15 @@ export function groupNumText(index: number): string {
 /** 全局「仅查看主产品」的对比系列 key（第一百七十四轮，Eason：按钮上移标题行、
  *  跨组同时生效）——全部组（各卡）的对比系列并集，不含各卡主品 */
 export function compareKeysOfGroups(groups: LegendGroup[]): string[] {
+  // 任一组的主品都不算「对比产品」：交叉对标（同一型号在一张卡是主品、另一张卡是对比）时，
+  // 只排除本组主品会把别组的主品一起藏掉——按钮写的是「只看主产品」，结果主品线也没了
+  //（2026-12-04 审计 B-03）；同一对比被多卡引用时只出一个 key
+  const mains = groups.map((g) => g.mainKey).filter((k): k is string => k != null);
   const out: string[] = [];
   for (const g of groups) {
     for (const s of g.series) {
-      if (g.mainKey == null || !seriesKeyMatches(s.key, g.mainKey)) out.push(s.key);
+      if (mains.some((m) => seriesKeyMatches(s.key, m))) continue;
+      if (!out.includes(s.key)) out.push(s.key);
     }
   }
   return out;

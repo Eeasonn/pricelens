@@ -102,6 +102,20 @@ export default function SplitTimeTrack(props: {
   const dragRef = useRef<{ kind: DragKind; startX: number; startS: number; startE: number } | null>(null);
   const [panning, setPanning] = useState(false);
   const [activeDrag, setActiveDrag] = useState<DragKind | null>(null);
+  // 回调放 ref（2026-12-04 审计 A-18）：卸载清理只跑一次，不能用挂载那一刻的旧闭包
+  const onAdjustingRef = useRef(onAdjusting);
+  onAdjustingRef.current = onAdjusting;
+  useEffect(
+    () => () => {
+      // 拖动中卸载（数据包切换 / 显示模式切换恰好发生在拖动中）也要把「调整中」收尾——
+      // 否则页面的 Y 轴会停在拖动前的模型，直到再完整拖一次
+      if (dragRef.current) {
+        dragRef.current = null;
+        onAdjustingRef.current?.(false);
+      }
+    },
+    [],
+  );
   const n = hi - lo + 1;
   if (n <= 0 || ids.length === 0) return null;
 
@@ -117,7 +131,11 @@ export default function SplitTimeTrack(props: {
     setActiveDrag(kind);
     if (kind === 'pan') setPanning(true);
     onAdjusting?.(true);
-    ev.currentTarget.setPointerCapture(ev.pointerId);
+    try {
+      ev.currentTarget.setPointerCapture?.(ev.pointerId); // jsdom 下可能不存在：可选调用
+    } catch {
+      /* 指针已抬起等情况下会抛错：捕获不到也不中断本次拖动 */
+    }
   };
   const onDragMove = (ev: ReactPointerEvent<HTMLDivElement>) => {
     const d = dragRef.current;
@@ -130,11 +148,14 @@ export default function SplitTimeTrack(props: {
       return;
     }
     const i = clamp(Math.floor(((ev.clientX - rect.left) / rect.width) * n) + lo, lo, hi);
-    // 与键盘微调同钳法：起点 ≤ 终点−(MIN_WINDOW−1)、终点 ≥ 起点+MIN_WINDOW−1
+    // 与键盘微调同钳法：起点 ≤ 终点−(MIN_WINDOW−1)、终点 ≥ 起点+MIN_WINDOW−1；
+    // 值没变就不回调（2026-12-04 审计 A-24：同步态下每次回调都会写一次全局筛选状态 → 整页重渲）
     if (d.kind === 'start') {
-      onChange(clamp(i, lo, Math.max(lo, d.startE - (MIN_WINDOW - 1))), d.startE);
+      const next = clamp(i, lo, Math.max(lo, d.startE - (MIN_WINDOW - 1)));
+      if (next !== s) onChange(next, d.startE);
     } else {
-      onChange(d.startS, clamp(i, Math.min(hi, d.startS + MIN_WINDOW - 1), hi));
+      const next = clamp(i, Math.min(hi, d.startS + MIN_WINDOW - 1), hi);
+      if (next !== e) onChange(d.startS, next);
     }
   };
   const onDragUp = (ev: ReactPointerEvent<HTMLDivElement>) => {
@@ -143,7 +164,8 @@ export default function SplitTimeTrack(props: {
     setPanning(false);
     setActiveDrag(null);
     onAdjusting?.(false);
-    ev.currentTarget.releasePointerCapture(ev.pointerId);
+    // pointercancel 之后指针已不是 active，直接 release 会抛 NotFoundError：先判断再释放
+    if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) ev.currentTarget.releasePointerCapture(ev.pointerId);
   };
 
   const handleStyle = (): CSSProperties => ({ cursor: 'ew-resize' });
@@ -176,12 +198,25 @@ export default function SplitTimeTrack(props: {
       <div
         title={labels.panTitle}
         aria-label={labels.pan}
+        role="slider"
+        tabIndex={0}
+        aria-valuemin={lo}
+        aria-valuemax={Math.max(lo, hi - (e - s))}
+        aria-valuenow={s}
+        aria-valuetext={`${textOf(s)}–${textOf(e)}`}
         style={{
           position: 'absolute', left: `${pct(s)}%`, width: `${pct(e + 1) - pct(s)}%`, top: SPLIT_TRACK_RAIL_TOP, height: SPLIT_TRACK_RAIL_H,
           borderRadius: 12, background: panning ? trackColors.fillStrong : trackColors.fill,
           boxShadow: `inset 0 0 0 1px ${trackColors.handleSoft}`, cursor: panning ? 'grabbing' : 'grab', touchAction: 'none', zIndex: 1,
         }}
-        onPointerDown={onDragDown('pan')} onPointerMove={onDragMove} onPointerUp={onDragUp} onPointerCancel={onDragUp}
+        /* 键盘入口（2026-12-04 审计 A-24）：平移块 = 整段窗口的滑块，方向键整体挪一格 */
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          const w = panWindow(s, e, lo, hi, event.key === 'ArrowRight' ? 1 : -1);
+          if (w.s !== s || w.e !== e) onChange(w.s, w.e);
+        }}
+        onPointerDown={onDragDown('pan')} onPointerMove={onDragMove} onPointerUp={onDragUp} onPointerCancel={onDragUp} onLostPointerCapture={onDragUp}
       />
       <div
         className={handleClass('start')}
@@ -198,7 +233,7 @@ export default function SplitTimeTrack(props: {
           const next = clamp(s + (event.key === 'ArrowRight' ? 1 : -1), lo, Math.max(lo, e - MIN_WINDOW + 1));
           if (next !== s) onChange(next, e);
         }}
-        onPointerDown={onDragDown('start')} onPointerMove={onDragMove} onPointerUp={onDragUp} onPointerCancel={onDragUp}
+        onPointerDown={onDragDown('start')} onPointerMove={onDragMove} onPointerUp={onDragUp} onPointerCancel={onDragUp} onLostPointerCapture={onDragUp}
       >
         <span className="lpl-split-track-pin"><i /></span>
       </div>
@@ -217,7 +252,7 @@ export default function SplitTimeTrack(props: {
           const next = clamp(e + (event.key === 'ArrowRight' ? 1 : -1), Math.min(hi, s + MIN_WINDOW - 1), hi);
           if (next !== e) onChange(s, next);
         }}
-        onPointerDown={onDragDown('end')} onPointerMove={onDragMove} onPointerUp={onDragUp} onPointerCancel={onDragUp}
+        onPointerDown={onDragDown('end')} onPointerMove={onDragMove} onPointerUp={onDragUp} onPointerCancel={onDragUp} onLostPointerCapture={onDragUp}
       >
         <span className="lpl-split-track-pin"><i /></span>
       </div>

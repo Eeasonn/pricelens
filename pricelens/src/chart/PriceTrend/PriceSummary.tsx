@@ -12,10 +12,9 @@ import { ExportOutlined } from '@ant-design/icons';
 import BrandDot from '../../components/BrandMark';
 import { color, fontSize, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, shadow, space } from '../../theme/tokens';
 import type { PriceSummaryItem } from './chartModel';
-import { bucketLatestWeekLabel } from './helpers';
+import { bucketLatestWeekLabel, discountBadgeOf } from './helpers';
+import { safeHttpUrl } from '../../dataModel/safeUrl';
 
-/** 深折扣预警阈值：≥15% 折扣徽章从品牌蓝转琥珀（B 端中性色原则） */
-const DEEP_DISCOUNT = 0.15;
 
 function fmtAsOf(gran: Granularity, x: string | null): string {
   if (!x) return '';
@@ -35,12 +34,11 @@ export function fmtPointDate(gran: Granularity, x: string | null): string {
 /** 折扣徽章（第四十六轮起恒显）：−X% 圆角胶囊；0% 中性；溢价 +X% 转琥珀。
  *  第五十三轮导出：总览「当前售价」列复用同一组件（用户：完全参考页签显示方式） */
 export function DiscountBadge({ discount }: { discount: number }) {
-  const pct = Math.round(Math.abs(discount) * 100);
-  const warn = discount <= -DEEP_DISCOUNT || discount > 0.005;
-  const label = pct === 0 ? '0%' : `${discount < 0 ? '−' : '+'}${pct}%`;
+  // 读数与预警色按取整后的整数判（2026-12-04 审计 B-14，discountBadgeOf）
+  const { pct, label, warn, premium } = discountBadgeOf(discount);
   return (
     <span
-      title={discount > 0.005 ? `较 RRP 高 ${pct}%（溢价）` : `较 RRP 低 ${pct}%`}
+      title={premium ? `较 RRP 高 ${pct}%（溢价）` : `较 RRP 低 ${pct}%`}
       style={{
         flexShrink: 0,
         padding: '1px 7px',
@@ -48,7 +46,7 @@ export function DiscountBadge({ discount }: { discount: number }) {
         fontWeight: 700,
         lineHeight: '16px',
         borderRadius: radius.pill,
-        color: warn ? '#b45309' : selectSoftInk,
+        color: warn ? color.attentionInk : selectSoftInk,
         background: warn ? color.warningSoft : selectSoft,
       }}
     >
@@ -117,22 +115,26 @@ export default function PriceSummary({
   // 店铺来源（取证超链接）——三区横排与窄栏两行两版共用
   const shopNode = it.shop && (
     <span style={{ fontSize: 10, lineHeight: '14px', whiteSpace: 'nowrap', flexShrink: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-      {it.url ? (
-        <a
-          href={it.url}
-          target="_blank"
-          rel="noreferrer"
-          title={`来源取证 · ${it.shop}（点击跳转）`}
-          style={{ color: color.link, textDecoration: 'none' }}
-          onMouseEnter={(e) => (e.currentTarget.style.textDecoration = 'underline')}
-          onMouseLeave={(e) => (e.currentTarget.style.textDecoration = 'none')}
-        >
-          {it.shop}
-          <ExportOutlined style={{ fontSize: 11, marginLeft: 2 }} />
-        </a>
-      ) : (
-        <span style={{ color: color.mute }}>{it.shop}</span>
-      )}
+      {(() => {
+        // 2026-12-04 审计 B-16：只放行 http(s)，导入表里的非 URL 文字不渲染成链接
+        const link = safeHttpUrl(it.url);
+        return link ? (
+          <a
+            href={link}
+            target="_blank"
+            rel="noreferrer"
+            title={`来源取证 · ${it.shop}（点击跳转）`}
+            style={{ color: color.link, textDecoration: 'none' }}
+            onMouseEnter={(e) => (e.currentTarget.style.textDecoration = 'underline')}
+            onMouseLeave={(e) => (e.currentTarget.style.textDecoration = 'none')}
+          >
+            {it.shop}
+            <ExportOutlined style={{ fontSize: 11, marginLeft: 2 }} />
+          </a>
+        ) : (
+          <span style={{ color: color.mute }}>{it.shop}</span>
+        );
+      })()}
     </span>
   );
 

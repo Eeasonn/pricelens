@@ -3,17 +3,21 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "verify": "node scripts/verify.mjs",
+    "server:test": "python3 -X utf8 -m unittest discover -s server/tests",
     "test": "vitest run",
     "design:check": "node scripts/design-check.mjs",
     "design:lint": "node scripts/design-lint.mjs",
     "design:detect": "node scripts/impeccable-detect.mjs",
-    "check": "npm run design:check && npm run design:lint && npm run typecheck && npm run verify && npm run test && npm run build",
+    "check": "npm run design:check && npm run design:lint && npm run typecheck && npm run verify && npm run test && npm run build && npm run server:test",
     "server": "python3 -X utf8 server/server.py",
     "server:bundle": "node scripts/build_server_bundle.mjs",
     "pack:static": "python3 -X utf8 scripts/build_static_pack.py"

@@ -9,7 +9,7 @@
 // 取消 = 从草稿移除。
 // 2026-12-02 Eason 第五轮：图标换星标；段头勾选框与行内勾选框左缘对齐；数字区降噪（细竖线分隔、价差按方向着色）。
 // ============================================================
-import { useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Checkbox, Dropdown, Tooltip } from 'antd';
 import { CloseOutlined, DownOutlined, EditOutlined, StarFilled } from '@ant-design/icons';
 import BrandDot, { brandLabelOf } from '../BrandMark';
@@ -32,13 +32,14 @@ const MAX_ROWS = 9;
 const pctText = (pct: number): string => `${pct >= 0 ? '+' : '−'}${(Math.abs(pct) * 100).toFixed(1)}%`;
 
 export default function RecommendPopover({
-  draft, recs, tol, onTol, mainUsd, currency, industry, countryCode, onApply, onRemove, onClose, isAdmin,
+  draft, recs, tol, onTol, currency, industry, countryCode, onApply, onRemove, onClose, isAdmin,
 }: {
   draft: Draft;
   recs: Recs;
   tol: number;
   onTol: (next: number) => void;
-  mainUsd: number | null;
+  /** 显示币种：价格格与悬停提示里的金额跟着它走（2026-12-04 审计修复 D-37：此前本币模式下
+   *  显示的是 USD 数值套本币代码）；价差百分比仍按 USD 算，与候选筛选同一口径 */
   currency: 'usd' | 'local';
   industry: Industry;
   countryCode: string;
@@ -56,9 +57,17 @@ export default function RecommendPopover({
   });
   const rootRef = useRef<HTMLDivElement>(null);
   const main = draft.main;
-  const byGroup = currentPricesByGroup(industry, countryCode);
+  // 现价表只在产业 / 国家变化时算一次（此前浮框每次渲染——改一次勾选、悬停一行——都全量扫一遍事实表；审计 D-40）
+  const byGroup = useMemo(() => currentPricesByGroup(industry, countryCode), [industry, countryCode]);
+  /** 勾选组在显示币种下的现价：USD 模式取 usd、本币模式取 local（与同一浮窗的看板 / 四列 / 列表同一规则） */
+  const shownPriceOf = (sel: ProductSelection): number | null => {
+    const price = byGroup.get(groupKeyOf(sel.modelId, sel.romram))?.price;
+    const value = currency === 'usd' ? price?.usd : price?.local;
+    return value == null ? null : value;
+  };
   const inDraft = new Set(draft.comps.map(selKey));
   const priceKeys = new Set(recs.price.map((c) => c.key));
+  const mainUsd = main ? byGroup.get(groupKeyOf(main.modelId, main.romram))?.price.usd ?? null : null;
   const deltaOf = (sel: ProductSelection): number | null => {
     if (mainUsd == null) return null;
     const usd = byGroup.get(groupKeyOf(sel.modelId, sel.romram))?.price.usd;
@@ -78,6 +87,12 @@ export default function RecommendPopover({
     const done = inDraft.has(key);
     const pct = price ? price.deltaPct : deltaOf(sel);
     const brand = price?.brand ?? brandOfModel(sel.modelId);
+    // 价格格与悬停提示里的金额按显示币种（Δ = 本行 − 基准，基准 = 主品；单位写在数字里）
+    const shown = shownPriceOf(sel);
+    const mainShown = main ? shownPriceOf(main) : null;
+    const tip = pct == null || shown == null || mainShown == null
+      ? undefined
+      : `Δ ${formatPrice(Math.round(Math.abs(shown - mainShown)), currency)} · 基准 ${formatPrice(Math.round(mainShown), currency)}`;
     return (
       <div
         key={key}
@@ -87,7 +102,7 @@ export default function RecommendPopover({
         style={{ height: G.rowH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: G.rowRadius, color: color.ink }}
       >
         <Checkbox
-          aria-label={`推荐加入 ${brandLabelOf(brand)} ${modelNameOf(sel.modelId)}`}
+          aria-label={`${done ? '移除' : '推荐加入'} ${brandLabelOf(brand)} ${modelNameOf(sel.modelId)}`}
           checked={isChecked(key)}
           onChange={(e) => toggle(sel, e.target.checked)}
           style={{ flexShrink: 0 }}
@@ -100,11 +115,11 @@ export default function RecommendPopover({
         {/* 数字区（Eason 2026-12-02：价格和价差这块太多数字很乱）：名称与数字之间一条细竖线分开；价格用 mute、价差按方向着色
             （对齐 DESIGN.md：竞品更贵有利 = 蓝、竞品更便宜/我司更贵 = 红、±0.5% 内 = 中性加粗），两列定宽右对齐 */}
         <span aria-hidden style={{ width: 1, height: 16, background: color.hairline, flexShrink: 0, marginRight: 2 }} />
-        <span className="tnum" style={{ ...NUM, width: 48, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: color.mute }}>
-          {price ? formatPrice(Math.round(price.usd), currency) : formatPrice(Math.round(byGroup.get(key)?.price.usd ?? 0) || null, currency)}
+        <span data-testid="recommend-price" className="tnum" style={{ ...NUM, minWidth: 48, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: color.mute, whiteSpace: 'nowrap' }}>
+          {formatPrice(shown == null ? null : Math.round(shown), currency)}
         </span>
-        <Tooltip title={pct == null ? undefined : `Δ$ ${price ? formatPrice(Math.round(Math.abs(price.delta)), currency) : ''} · 基准 ${formatPrice(Math.round(mainUsd ?? 0), currency)}`}>
-          <span className="tnum" data-testid="recommend-delta" style={{ ...NUM, width: 52, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: pct == null ? color.hairlineStrong : Math.abs(pct) <= 0.005 ? color.ink : pct > 0 ? color.link : color.error, fontWeight: pct != null && Math.abs(pct) <= 0.005 ? 600 : 500 }}>
+        <Tooltip title={tip}>
+          <span className="tnum" data-testid="recommend-delta" style={{ ...NUM, minWidth: 52, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, whiteSpace: 'nowrap', color: pct == null ? color.hairlineStrong : Math.abs(pct) <= 0.005 ? color.ink : pct > 0 ? color.link : color.error, fontWeight: pct != null && Math.abs(pct) <= 0.005 ? 600 : 500 }}>
             {pct == null ? '—' : pctText(pct)}
           </span>
         </Tooltip>

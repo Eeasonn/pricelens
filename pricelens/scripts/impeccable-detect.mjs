@@ -40,7 +40,12 @@ const result = spawnSync('npx', ['--no-install', 'impeccable', 'detect', ...targ
 if (result.stderr) process.stderr.write(result.stderr);
 if (result.status === 0 || result.status === 2) process.exit(result.status);
 
-const unavailable = /missing packages|no packages|could not determine executable|canceled due to missing/i.test(result.stderr || '');
+// 按退出码判断工具是否不可用（ENOENT / 127 command not found / 126 not executable / Windows 9009），
+// 不再靠匹配 stderr 文本来猜。
+const unavailable = result.error?.code === 'ENOENT'
+  || result.status === 127
+  || result.status === 126
+  || result.status === 9009;
 if (!unavailable) process.exit(result.status ?? 1);
 
 if (strict) {

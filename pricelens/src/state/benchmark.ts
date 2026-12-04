@@ -8,7 +8,7 @@ import { CONFIG_CHANGED_EVENT } from './lplKeys';
 import { dimBenchmark, dimProduct, prevGenRomramKey, prevGenTargetsFor } from '../data';
 import { productDisplayName } from '../dataModel/displayName';
 import type { DimBenchmark, DimProduct } from '../dataModel/types';
-import { lowestPriceColorSku } from '../dataModel/aggregate';
+import { representativeColorSku } from '../dataModel/aggregate';
 import type { ProductSelection } from './filtersTypes';
 import { modelIdOf } from '../components/ProductCascader/tree';
 import { getCurrentCountry } from './currentScope';
@@ -84,7 +84,8 @@ export interface PrevGenMatchResult {
 /**
  * 「匹配上一代」：对每个已选组，用 (modelId, romram) 查包内 prevGen 映射拿上一代配置组并带出。
  * - 配置组以包内映射为准，不做任何猜测；
- * - SKU = 该组最低价 SKU（lowestPriceColorSku），无价数据回退该配置组首个产品行；
+ * - SKU = 该配置组的代表颜色（representativeColorSku，与主品默认卡同一规则；2026-12-04 审计修复 E-07
+ *   此前取「最新周最低价」，带出的上一代版本与主品不是同一套规则），无价数据回退该配置组首个产品行；
  * - 已在 own 里或已带出的上一代组不重复（幂等）；包内无映射的型号进 missing。
  */
 export function groupsFromPrevGeneration(own: ProductSelection[]): PrevGenMatchResult {
@@ -112,7 +113,7 @@ export function groupsFromPrevGeneration(own: ProductSelection[]): PrevGenMatchR
       const key = `${prevMid}|${prevGenRomramKey(row.romram)}`;
       if (selected.has(key)) continue;
       selected.add(key);
-      added.push({ modelId: prevMid, romram: row.romram, skuIds: [lowestPriceColorSku(prevMid, row.romram) ?? row.sku_id] });
+      added.push({ modelId: prevMid, romram: row.romram, skuIds: [representativeColorSku(prevMid, row.romram, getCurrentCountry()) ?? row.sku_id] });
     }
     if (!matched) {
       const name = modelNameById.get(sel.modelId) ?? sel.modelId;

@@ -6,8 +6,9 @@
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import SplitTimeTrack, { SPLIT_TRACK_H, SPLIT_TRACK_RAIL_H, SPLIT_TRACK_RAIL_TOP } from '../SplitTimeTrack';
+import { MIN_WINDOW } from '../helpers';
 
 // jsdom 无 ResizeObserver(轨道宽度观测)——stub 成空观测,首帧 trackW=0 分支已可渲染
 if (typeof globalThis.ResizeObserver === 'undefined') {
@@ -109,5 +110,58 @@ describe('SplitTimeTrack · 窗口外四等分小圆点', () => {
     expect(opacityOf(0.25)).toBe('0');
     expect(opacityOf(0.5)).toBe('0');
     expect(opacityOf(0.75)).toBe('0');
+  });
+});
+
+describe('SplitTimeTrack · 拖动收尾与键盘（2026-12-04 审计 A-18 / A-24）', () => {
+  /** 轨道实宽 300px → 每格 10px；jsdom 的 getBoundingClientRect 全 0，拖动会被直接忽略，这里给真实矩形 */
+  const renderDraggable = (s: number, e: number) => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, right: 300, bottom: 28, width: 300, height: 28, x: 0, y: 0, toJSON: () => ({}) });
+    const onChange = vi.fn();
+    const onAdjusting = vi.fn();
+    const view = render(<SplitTimeTrack ids={WEEKS30} lo={0} hi={29} s={s} e={e} granularity="week" onChange={onChange} onAdjusting={onAdjusting} />);
+    return { ...view, onChange, onAdjusting };
+  };
+
+  it('A-24 拖柄：指针没挪出当前格不回调（同步态下每次回调都会写一次全局筛选状态）', () => {
+    const { onChange } = renderDraggable(22, 29);
+    const start = screen.getByRole('slider', { name: '本图时间起点' });
+    fireEvent.pointerDown(start, { pointerId: 7, clientX: 225, button: 0 });
+    fireEvent.pointerMove(start, { pointerId: 7, clientX: 226 });
+    fireEvent.pointerMove(start, { pointerId: 7, clientX: 229 });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.pointerMove(start, { pointerId: 7, clientX: 236 }); // 第 23 格
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith(23, 29);
+  });
+
+  it('A-24 平移块是滑块：方向键整体挪一格，挪到头不再回调', () => {
+    const { onChange } = renderDraggable(22, 29);
+    const pan = screen.getByRole('slider', { name: '平移本图时间段' });
+    expect(pan.tabIndex).toBe(0);
+    expect(pan.getAttribute('aria-valuetext')).toBe('W41–W48');
+    fireEvent.keyDown(pan, { key: 'ArrowRight' }); // 窗口已贴最右
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(pan, { key: 'ArrowLeft' });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith(21, 28);
+    expect(MIN_WINDOW).toBeGreaterThan(1);
+  });
+
+  it('A-18 拖动中卸载也要收尾「调整中」，否则页面 Y 轴停在拖动前的模型', () => {
+    const { onAdjusting, unmount } = renderDraggable(22, 29);
+    const start = screen.getByRole('slider', { name: '本图时间起点' });
+    fireEvent.pointerDown(start, { pointerId: 7, clientX: 225, button: 0 });
+    expect(onAdjusting).toHaveBeenCalledTimes(1);
+    expect(onAdjusting).toHaveBeenLastCalledWith(true);
+    unmount();
+    expect(onAdjusting).toHaveBeenCalledTimes(2);
+    expect(onAdjusting).toHaveBeenLastCalledWith(false);
+  });
+
+  it('没在拖动时卸载不多调一次（避免把别处正在进行的调整关掉）', () => {
+    const { onAdjusting, unmount } = renderDraggable(22, 29);
+    unmount();
+    expect(onAdjusting).not.toHaveBeenCalled();
   });
 });

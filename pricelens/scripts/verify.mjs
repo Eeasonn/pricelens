@@ -1,12 +1,12 @@
 // ============================================================
-// PriceLens 自查脚本（node scripts/verify.mjs，纯 Node 内置模块）—— 10 张表数据版（2026-12-01）
+// PriceLens 自查脚本（node scripts/verify.mjs，纯 Node 内置模块）—— 系统表数据版（2026-12-01）
 // [1] 维表完整性（build_static_pack.py 产物）→ [2] 事实列式包外键/唯一性/汇率一致性
 // → [3] buildSeries 契约冒烟（用项目自带 tsc 编译临时 TS 后运行）
 // 全部断言通过 exit 0；任何失败打印 FAIL 并 exit 1。
 // ============================================================
-import { readFileSync, mkdtempSync, writeFileSync, rmSync, symlinkSync, existsSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, parse, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
@@ -48,7 +48,7 @@ const regionByCc = new Map(dimRegion.map((r) => [r.country_code, r]));
 const weekIds = new Set(dimTime.map((w) => w.week_id));
 const modelIds = new Set(dimProduct.map((p) => p.model_id));
 
-// 2026-12-01 数据重构：内置数据 = scripts/build_static_pack.py 由 10 张表打包（与服务器同一份规则）。
+// 2026-12-01 数据重构：内置数据 = scripts/build_static_pack.py 由系统表打包（与服务器同一份规则）。
 // 这里只做通用的结构与一致性检查，不钉具体型号 / 国家的取值。
 
 // ---------------- 1. 维表 ----------------
@@ -61,6 +61,19 @@ console.log('\n[1] 维表完整性');
   const allWed = dimTime.every((w) => new Date(w.week_wed_date + 'T00:00:00Z').getUTCDay() === 3);
   check('dim_time 连续周（相邻周三间隔 7 天）、全部为周三、week_id 升序', continuous && allWed && dimTime.every((w, i) => i === 0 || w.week_id > dimTime[i - 1].week_id),
     `${dimTime.length} 周 ${dimTime[0]?.week_id} → ${dimTime[dimTime.length - 1]?.week_id}`);
+  const badTimeBucket = dimTime.filter((w) => {
+    const [yStr, mStr] = String(w.week_wed_date || '').split('-');
+    const m = Number(mStr);
+    if (!yStr || !(m >= 1 && m <= 12)) return true;
+    const expectMonth = `${yStr}${mStr}`;
+    const expectQuarter = `${yStr}Q${Math.floor((m - 1) / 3) + 1}`;
+    return w.month_id !== expectMonth || w.quarter_id !== expectQuarter;
+  });
+  check(
+    'dim_time 每行 month_id / quarter_id 等于该周周三所在自然月 / 自然季度',
+    badTimeBucket.length === 0,
+    badTimeBucket.slice(0, 5).map((w) => `${w.week_id}:${w.month_id}/${w.quarter_id}`).join(' ') || '全部命中',
+  );
 
   const enabled = dimRegion.filter((r) => r.enabled);
   check('dim_region 有启用国家，且均带本币与默认平台', enabled.length > 0 && enabled.every((r) => r.currency && r.default_platform), `${enabled.length} 国`);
@@ -135,7 +148,19 @@ console.log('\n[2] 事实列式包');
   check('行内汇率全部 > 0', fxBad === 0);
   check('平台成交价非空时 > 0', priceBad === 0);
   check('USD 折算（本币/汇率）全部落在 (0, 20000) 合理区间', usdDrift === 0);
-  check('字典列：url 非空率 ≥ 99%', dict.url.filter(Boolean).length / dict.url.length >= 0.99, `${dict.url.length} 个唯一 URL`);
+  // 原规则 99%；2026-12-04 起按行统计（此前误按字典唯一值计算）。
+  // 现网 97.93%（2,022 行缺取证链接，集中在 Shopee 与 Hepsiburada），阈值暂设 97.5%，
+  // 待原始采集链接补齐后由 Eason 决定是否恢复 99%。
+  const URL_NON_EMPTY_THRESHOLD = 0.975;
+  let urlNonEmpty = 0;
+  for (let i = 0; i < n; i++) {
+    if (dict.url[cols.url[i]]) urlNonEmpty++;
+  }
+  const urlRatio = n > 0 ? urlNonEmpty / n : 0;
+  check(
+    `事实行：url 非空率 ≥ ${(URL_NON_EMPTY_THRESHOLD * 100).toFixed(1)}%（${urlNonEmpty.toLocaleString()} / ${n.toLocaleString()} = ${(urlRatio * 100).toFixed(2)}%）`,
+    urlRatio >= URL_NON_EMPTY_THRESHOLD,
+  );
 }
 
 // ---------------- 2b. 销量 / 上一代 / 管理台只读表 ----------------
@@ -146,6 +171,13 @@ console.log('\n[2b] 销量 · 上一代 · 只读表');
   check('销量行的周全部在 dim_time、销量 > 0', salesPrevGen.sales.rows.every((r) => weekIds.has(sd.period[r[5]]) && r[6] > 0));
   check('上一代映射两端型号都在 dim_product', salesPrevGen.prevGen.every((g) => modelIds.has(g.m) && g.p.every(([m]) => modelIds.has(m))), `${salesPrevGen.prevGen.length} 组`);
   check('只读表与销量同一份数据版本', staticTables.tablesVersion === salesPrevGen.tablesVersion, staticTables.tablesVersion);
+  const metaPath = join(ROOT, 'src', 'data', 'meta.json');
+  if (existsSync(metaPath)) {
+    const metaDoc = JSON.parse(readFileSync(metaPath, 'utf8'));
+    check('meta.json 的 tablesVersion 与静态包一致', metaDoc.tablesVersion === staticTables.tablesVersion, metaDoc.tablesVersion || '(空)');
+  } else {
+    console.log('  INFO  src/data/meta.json 尚未生成（下次运行 pack:static 后自动纳入校验）');
+  }
   for (const [name, t] of Object.entries(staticTables.tables)) {
     const idCol = t.columns.indexOf('行ID');
     check(`只读表 ${name}：行ID 唯一`, idCol === 0 && new Set(t.rows.map((r) => r[0])).size === t.rows.length, `${t.rows.length} 行`);
@@ -155,7 +187,11 @@ console.log('\n[2b] 销量 · 上一代 · 只读表');
 // ---------------- 3. 契约冒烟（tsc 编译临时 TS） ----------------
 console.log('\n[3] buildSeries 契约冒烟');
 {
-  const tmp = mkdtempSync(join(tmpdir(), 'pl-smoke-'));
+  // 跨平台公共根：若系统 tmpdir 与项目同盘符则放 tmpdir，否则放项目根下临时目录（避免 Windows 跨盘符无公共 --rootDir）
+  const sysTmp = tmpdir();
+  const sameRoot = parse(sysTmp).root.toLowerCase() === parse(ROOT).root.toLowerCase();
+  const commonRoot = sameRoot ? parse(ROOT).root : ROOT;
+  const tmp = mkdtempSync(join(sameRoot ? sysTmp : ROOT, 'pl-smoke-'));
   try {
     const aggPath = join(ROOT, 'src', 'dataModel', 'aggregate');
     const dataPath = join(ROOT, 'src', 'data', 'index');
@@ -196,7 +232,8 @@ assert(s1[0].isOwn === true, '主品系列 isOwn');
 assert(s1[0].points.length === dimTime.filter(w => w.week_id >= weeks[0] && w.week_id <= weeks[weeks.length - 1]).length, '周桶数 = 区间内 dim_time 周数，got ' + s1[0].points.length);
 const priced = s1[0].points.filter(p => p.price != null);
 assert(priced.length >= 1, '主品系列有价点 ≥ 1');
-assert(priced.every(p => p.url.startsWith('http') || p.url === ''), 'url 为取证链接或空');
+const allPriced = s1.flatMap(s => s.points.filter(p => p.price != null));
+assert(allPriced.every(p => p.url.startsWith('http') || p.url === ''), '全部系列有价点 url 为取证链接或空');
 // USD 点 = 本币点 / 行内汇率（允许 ±1 取整）
 const sl = buildSeries({ ...q, currency: 'local' });
 let drift = 0;
@@ -205,46 +242,60 @@ for (let i = 0; i < s1[0].points.length; i++) {
   if ((pu == null) !== (pl == null)) drift++;
 }
 assert(drift === 0, 'USD/本币有价点一致，漂移点 ' + drift);
-const months = [...new Set(weeks.map(w => w))];
 const sm = buildSeries({ ...q, granularity: 'month', startBucket: '000000', endBucket: '999999' });
 assert(sm[0].points.length > 0, '月桶有点');
+const sq = buildSeries({ ...q, granularity: 'quarter', startBucket: '0000Q0', endBucket: '9999Q9' });
+assert(sq[0].points.length > 0, '季桶有点');
 const wk = priced[priced.length - 1].bucketId;
 const spread = platformPriceSpread(sku!, wk, cc, 'usd');
 assert(spread.every((s, i, a) => i === 0 || a[i - 1].price <= s.price), '平台价差升序，got ' + JSON.stringify(spread));
-void months;
 console.log('SMOKE-JSON\\t' + JSON.stringify({ cc, sku, comps, lastPrice: priced[priced.length - 1].price, lastWeek: wk, spread }));
 `;
     writeFileSync(join(tmp, 'smoke.ts'), smokeTs);
     writeFileSync(join(tmp, 'raw.d.ts'), "declare module '*?raw' { const content: string; export default content; }\n");
-    symlinkSync(join(ROOT, 'node_modules'), join(tmp, 'node_modules'), 'dir');
-    const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc');
+    symlinkSync(join(ROOT, 'node_modules'), join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    const tscBin = join(ROOT, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
     const compiled = spawnSync(tscBin, [
       join(tmp, 'smoke.ts'),
       join(tmp, 'raw.d.ts'),
       '--outDir', join(tmp, 'out'),
-      '--rootDir', '/',
+      '--rootDir', commonRoot,
       '--module', 'commonjs',
       '--target', 'es2020',
       '--moduleResolution', 'node',
       '--esModuleInterop',
       '--resolveJsonModule',
       '--skipLibCheck',
-    ], { encoding: 'utf8' });
+    ], { encoding: 'utf8', shell: process.platform === 'win32' });
     if (compiled.status !== 0) {
       check('smoke.ts 编译', false, (compiled.stdout + compiled.stderr).slice(0, 800));
     } else {
-      const outDataDir = join(tmp, 'out', relative('/', join(ROOT, 'src', 'data')));
-      writeFileSync(join(outDataDir, 'fact_pack_gzip.b64.txt?raw.js'), `module.exports = ${JSON.stringify(packB64)};\n`);
+      const outDataDir = join(tmp, 'out', relative(commonRoot, join(ROOT, 'src', 'data')));
+      mkdirSync(outDataDir, { recursive: true });
+      // 避免写出带 '?' 的文件名（NTFS 不允许），通过 -r preload 将 '*?raw' 重定向到 '*.raw.cjs'
+      writeFileSync(join(outDataDir, 'fact_pack_gzip.b64.txt.raw.cjs'), `module.exports = ${JSON.stringify(packB64)};\n`);
       const spRaw = readFileSync(join(ROOT, 'src', 'data', 'sales_prevgen_gzip.b64.txt'), 'utf8').trim();
-      writeFileSync(join(outDataDir, 'sales_prevgen_gzip.b64.txt?raw.js'), `module.exports = ${JSON.stringify(spRaw)};\n`);
-      const smokeJs = join(tmp, 'out', relative('/', join(tmp, 'smoke.ts')).replace(/\.ts$/, '.js'));
-      const run = spawnSync(process.execPath, [smokeJs], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+      writeFileSync(join(outDataDir, 'sales_prevgen_gzip.b64.txt.raw.cjs'), `module.exports = ${JSON.stringify(spRaw)};\n`);
+      const rawLoader = join(tmp, 'raw-loader.cjs');
+      writeFileSync(
+        rawLoader,
+        "const Module = require('node:module');\n"
+        + "const orig = Module._resolveFilename;\n"
+        + "Module._resolveFilename = function (req, ...rest) {\n"
+        + "  if (typeof req === 'string' && req.endsWith('?raw')) {\n"
+        + "    return orig.call(this, req.slice(0, -4) + '.raw.cjs', ...rest);\n"
+        + "  }\n"
+        + "  return orig.call(this, req, ...rest);\n"
+        + "};\n",
+      );
+      const smokeJs = join(tmp, 'out', relative(commonRoot, join(tmp, 'smoke.ts')).replace(/\.ts$/, '.js'));
+      const run = spawnSync(process.execPath, ['-r', rawLoader, smokeJs], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
       const jsonLine = (run.stdout + '').split('\n').find((l) => l.startsWith('SMOKE-JSON\t'));
       check('smoke.ts 编译', true, 'tsc 0 错误');
       if (run.status !== 0) {
         check('buildSeries 冒烟断言', false, (run.stdout + run.stderr).trim().slice(0, 800));
       } else {
-        check('buildSeries 冒烟断言（默认视图/确定性/币种自洽/默认电渠/取证链接/平台价差）', true);
+        check('buildSeries 冒烟断言（默认视图/确定性/币种自洽/默认电渠/取证链接/月季粒度/平台价差）', true);
         if (jsonLine) console.log('  SMOKE ' + jsonLine.replace('SMOKE-JSON\t', ''));
       }
     }

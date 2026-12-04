@@ -1,175 +1,86 @@
-# PriceLens · 统一版开发说明
+# PriceLens · 开发与运行说明
 
-PriceLens 只有一个统一产品版本：价格看板、量价走势、预警中心与 PriceLens Agent 同在 `src/App.tsx` 一个应用内，不维护「Copilot 版 / 非 Copilot 版」两套前端或两个站点。产品口径基线：`../PriceLens-产品说明.md`（v0.4 统一版）；`../PriceLens-单国打样-自包含落地方案.md` 为单国打样期历史稿。
+PriceLens（前端可见品牌名 **PriceAgent**）是华为海外终端品牌方使用的多国、多产业价格情报内部看板。产品口径、数据边界与可信度约束以仓库根 [`PRODUCT.md`](../PRODUCT.md) 为准。
 
-本轮 Agent、预警、UI/UX 与缺陷优化的规划、验收口径和已落地项见：[`../docs/PriceLens-platform-optimization-roadmap-2026-11.md`](../docs/PriceLens-platform-optimization-roadmap-2026-11.md)。
+## 环境与安装
 
-## Agent 入口
+- Node.js `>=18`（见 `package.json` `engines`）
+- Python `3.10+`（仅使用标准库，用于本地数据服务器、服务端测试与静态包生成）
 
-`http://localhost:5174/` 是唯一产品入口：完整看板和 PriceLens Agent 在同一页，页头的「问 PriceAgent」按钮会打开 Agent 面板。Agent 请求通过 Vite 的 `/api/agent` 代理转发到本地 Agent 服务，密钥只在服务端读取，不写入前端或仓库。
-
-启动开发环境：
-
-```bash
-# 终端 1：真实看板
-npm run dev -- --port 5174 --strictPort
-
-# 终端 2：Agent 服务（使用你自己的密钥）
-ARK_API_KEY="<your-ark-api-key>" npm run agent-server
-```
-
-旧的 `price-agent-demo.html` 和 `price-agent-recorder.html` 是录制阶段的独立模拟页，已不再作为产品入口；录制素材仍保留在 `src/roadshowDemo` 和 `src/roadshowRecorder`。
+在 `pricelens/` 目录安装前端依赖（或在仓库根使用 `--prefix pricelens`）：
 
 ```bash
-npm install        # 安装依赖（已执行过则跳过）
-npm run ingest     # 真实数据接入：scripts/ingest_real.py（数据再生须连跑 patch_comp_series.py + prefill_default_shops.py）
-python3 scripts/reemit_benchmark.py   # 只重生对标行：改竞品配对规则（ingest_real.pair_configs）后用，不重跑全链；读最终维表重发手机/平板对标，其余行原样保留（幂等；--dry-run 只看差异），随后重跑 build_handoff_config.py
-npm run dev        # 本地开发
-npm run build      # 产出在线版（GitHub Pages）构建产物 dist/：index.html + assets/ 下分离的 js / css
-npm run typecheck  # tsc --noEmit
-npm run verify     # 聚合契约断言（scripts/verify.mjs，57 项，含竞品配对五条规则守卫）
-npm run test       # vitest 金测（快照钉住图表行为）
-npm run design:check # 设计契约、产品上下文、token 和 Impeccable 配置
-npm run design:lint  # Google DESIGN.md linter
-npm run design:detect # Impeccable detector（未安装时安全跳过）
-npm run check      # design + typecheck + verify + test + build 全链路
+npm --prefix pricelens ci
 ```
 
-## 在线版（单一稳定版）
+## 本地运行
 
-push main 后 GitHub Actions 构建 `dist/` 并部署到 GitHub Pages（`.github/workflows/deploy.yml`）：
+- **本地数据服务器**（端口 8321，读 `server/data/tables/*.csv`，托管 `dist/` 或配合 Vite 代理）：
 
-| 网址 | 构建 | 内容 |
+```bash
+npm --prefix pricelens run server
+# 浏览器打开 http://127.0.0.1:8321/
+```
+
+- **前端开发服务器**（Vite，`/api/*` 自动代理到 `http://127.0.0.1:8321`）：
+
+```bash
+npm --prefix pricelens run dev
+```
+
+## 构建与打包
+
+| 命令 | 作用 | 读取 / 产出 |
 | --- | --- | --- |
-| `https://eeasonn.github.io/pricelens/` | `npm run build` | 稳定版：与本地 dev 同一份源码 |
+| `npm --prefix pricelens run build` | 构建在线版（GitHub Pages / 服务器托管通用，`base: './'`） | 产出 `pricelens/dist/`（`index.html` + `assets/`；离线单文件已于 2026-11-27 退役） |
+| `npm --prefix pricelens run server:bundle` | 装配内网 Windows 服务器部署包（`scripts/build_server_bundle.mjs`） | 读 `dist/`、`server/*.py` 与本机 `server/data/tables/*.csv`；产出仓库根 `PriceLens-Server/PriceLens-Server-<日期>/` |
+| `npm --prefix pricelens run pack:static` | 从本机服务器表生成在线版静态内置数据（`scripts/build_static_pack.py`） | 读 `server/data/tables/*.csv`，用 `server/pack_builder.py` 打包；覆写 `src/data/` 下的 `dim_*.json`、`fact_pack_gzip.b64.txt`、`sales_prevgen_gzip.b64.txt`、`tables_static_gzip.b64.txt`、`meta.json` |
 
-2026-11-27 负责人决策：只对稳定版持续迭代，演进版（大盘走势 / 量价预测 / 情报中心三页、迭代版 Agent 与 `/iterate/` 在线版）退场，不再有第二通道。同日决定离线单文件（仓库根目录 `PriceLens.html`，含 `npm run portable` 便携版）退场：交付只保留在线版，本地开发用 `npm run dev`。
+## 系统数据（11 张表）
 
-## 设计执行
+服务器与静态包共用同一套 11 张系统表（定义见 `server/tables.py`，默认存放于 `server/data/tables/*.csv`，不随 git 跟踪）：
 
-正式页面遵循 [`DESIGN.md`](./DESIGN.md)，运行时 token 统一来自 `src/theme/tokens.ts`。新增页面先阅读根目录 [`PRODUCT.md`](../PRODUCT.md)、[`AGENTS.md`](../AGENTS.md) 和 [`设计执行交接文档`](../docs/PRICE-LENS-DESIGN-HANDOFF.md)，再按页面在 `.impeccable/surfaces/` 记录局部决策；历史 roadshow 和录制面不反向定义正式产品视觉。提交前至少运行 `npm run design:check`、`npm run design:lint` 和 `npm run typecheck`。
+1. `价格主表`
+2. `销量表`
+3. `对标表`
+4. `大促表`
+5. `档位阶梯`
+6. `时间匹配`
+7. `产品树`
+8. `链接运营表`
+9. `国家默认平台`
+10. `对比品牌配置`
+11. `补采任务`
 
-## 提交前防线（pre-commit hook）
+## 质量门禁（`npm run check`）
 
-hook 已随仓库提交（`scripts/hooks/pre-commit`），克隆后在本仓库根目录执行一次即启用：
+`npm --prefix pricelens run check` 按顺序执行以下 7 步，任一失败即中止：
+
+1. `design:check` — 设计契约、产品上下文、`tokens.ts` 导出、`.impeccable/config.json` 与等宽字体扫描（`scripts/design-check.mjs`）
+2. `design:lint` — Google `DESIGN.md` linter（`scripts/design-lint.mjs`，CI 使用 `--strict`）
+3. `typecheck` — `tsc --noEmit`
+4. `verify` — 静态数据包维表/事实包/只读表与 `buildSeries` 冒烟校验（`scripts/verify.mjs`）
+5. `test` — 前端单元测试与金测（`vitest run`）
+6. `build` — 生产构建（`vite build`）
+7. `server:test` — Python 服务端单元测试（`python3 -X utf8 -m unittest discover -s server/tests`）；有用例读上一步的构建产物 `dist`（缓存头 / 静态路径 / SPA 回落），所以排在 `build` 之后——单独跑 `server:test` 前要先 `build`
+
+另有可选检测命令 `npm --prefix pricelens run design:detect`（Impeccable 检测器，未纳入 `check`）。
+
+## 提交前钩子（pre-commit）
+
+钩子脚本位于 `pricelens/scripts/hooks/pre-commit`，在仓库根目录执行一次即可启用：
 
 ```bash
 git config core.hooksPath pricelens/scripts/hooks
 ```
 
-每次 commit 自动串跑 `typecheck → verify → test → build`，任一失败即拒绝提交；
-纯文档/注释类提交可 `SKIP_CHECK=1 git commit …` 临时跳过。
+每次 `git commit` 自动运行 `npm run check`。仅限纯文档 / 注释类提交时，可临时跳过：
 
-## 当前默认视图：周 · USD · 我司 + 配置竞品
+```bash
+SKIP_CHECK=1 git commit -m "…"
+```
 
-- `defaultFilters` 当前默认粒度为 `week`，币种为 `usd`，自适应跟随开启；默认范围 = 数据跨度
-  `202619→202645`（27 周），华为默认选中 Pura 80 · 12+256（取自 `dim_region`
-  的 `default_own_models`），竞品由配置矩阵自动匹配带出（当前 R国 = iPhone 16 · 256、
-  Galaxy S25 · 12+256、小米 15T · 12+256）。
-- 时间筛选器采用 Ant Design RangePicker 风格：自动跟随按钮与自定义范围输入并排，
-  周/月/季粒度集中在弹层顶部；手动调整范围会关闭自动跟随，切换粒度保留当前可见跨度。
-- 下方 XBrush 只负责窗口平移和双端拖柄调整，轨道与绘图区左右边界对齐；时间刻度使用
-  `MM-DD`，跨年年份放到第二行并以斜体显示。
-- 当前视觉基线：正文 14px / 行高 1.5，筛选控件 30px、小型控件 24px；时间值使用 11px
-  等宽数字；选中态沿用顶部筛选器的浅蓝色（`#e8f1ff` / `#0053c2`），外层间距按
-  4 / 8 / 12 / 16px 节奏收敛。
-- 持久化默认版本当前为 `DEFAULTS_V=12`，并包含四类预警开关/阈值与预警订阅状态；铃铛入口
-  位于看板时点摘要页签尾部。
+## 设计与排版约束
 
-## 默认视图历史：月 · USD · 我司 + 配置竞品（第二十五轮）
-
-- `defaultFilters` 改：粒度 `month`、币种 `usd`（参考汇率 80 折算）、默认范围
-  `202607→202610`（月桶，与粒度自洽；自适应开时仍被数据跨度覆盖）。
-- 数据默认勾选带出**配置竞品**：我司 = Pura 90s Pro · 12+256（最低价颜色）不变，
-  `computeDataDefaults` 追加 `competitors = groupsFromBenchmark(own)`（主竞品在前，
-  当前矩阵 = iPhone 17 · 8+256 → Galaxy S26 · 12+256）。切换我司仍不自动带出
-  （反馈第 8 条不变），「匹配竞品」照旧重匹配。
-- 持久化载荷加默认视图版本号 `v`（`DEFAULTS_V=2`）：旧版持久化（无 `v` 或版本旧）
-  视为过期，本次启动直接落新默认视图；其后用户改动照常留存。`reset()` 同步回新默认。
-
-## 缺采仅虚线跨接 + 币种档位锚定 USD + 断轴刻度修复（第二十二~二十四轮）
-
-- **缺采呈现（第二十四轮）**：周价格未抓取（`crawl_status=missing`）不再画空心插值点，
-  仅保留跨接虚线桥（`gapRuns` 桥接段不变，`hollowPoints` 已删除）；缺采点本就无
-  跳转/下钻图标，交互零影响。**追加（同轮用户复核）：孤立有值周一并吸收**——
-  两侧缺采夹一个有价周（如 iPhone 17 8+256 @202620）不再画点/放数值标签，两段短桥
-  合并为一条整桥直连越过（`gapAbsorbedIdx` + `gapRuns` 合并；首末有值点不吸收，
-  ≤2 有值点的短系列不会整条消失；悬停明细/跳转仍可看真实值）。
-- **币种档位锚定（第二十三轮）**：`computeYAxis` 全链路（断轴阈值/内缘呼吸/整格吸附/
-  格数/像素分配）在 USD 等值空间计算（÷perUsd），出口段域 ×perUsd、步长
-  `niceStep(USD档×perUsd)` 吸附本币 nice 档——同一数据 ₽ 与 USD 格数/图高/断轴形态
-  逐位一致（USD 100 一档 ↔ ₽ 10K 一档），未来加币种只需在 `helpers.perUsdOf` 登记
-  对 USD 参考比价（`data/index.ts#localPerUsd` = dim_fx 终值）。`YScale.intervalUsd`
-  供步长滞回跨币种复现。
-- **断轴刻度两连修（第二十二轮）**：① `fmtAxisTick(v, interval)` 步长感知缩写——K 级
-  50 步长的 1050/1100/1150 不再全部显示 1.1K；② 断轴时步长不细于连续轴档位，压缩
-  只回收空白像素、图高不再反增（392 < 460）。
-
-## 时间自适应 + 刷选轨道收编（第十九轮）
-
-- **离线单文件退场（2026-11-27）**：原「铁律」（`npm run build` / `check` 的最后一步把
-  `dist/index.html` 覆盖到仓库根 `PriceLens.html`）随单文件版一并退役；`npm run build`
-  现在只产出 `dist/`（GitHub Pages 在线版），仓库根不再有 `PriceLens.html`。
-- **自适应按钮**（时间格，季/月/周之后，默认开）：开 = 时间范围自动 = 所选产品数据跨度
-  ±2 个时间间隔（左缘钳数据起点、右缘钳数据末端 = 当前时间，如跨度 202603–202608 →
-  可选 202601–202610），RangePicker 冻结不可选；关 = 回手动。范围推导是纯函数
-  `helpers.ts#seriesSpanRange/adaptiveRangeOf`（金测覆盖）。
-- **刷选轨道 = 所选范围**（修 bug）：XBrush 轨道不再 = 数据全集，而是上方 RangePicker
-  所选的 [rangeStart, rangeEnd]；窗口平移/双端拖柄一律钳在轨道内——下面的时间范围
-  必须按上面所选限制。**例外 = ‹ › 箭头**：点击让窗口越出轨道一步，越出的那一侧把
-  rangeStart/End 极值扩展到窗口端点（RangePicker 最小/最大值随之变化，grow-only）；
-  自适应开 = 范围冻结，箭头顶到轨道边界即置灰。
-- 筛选条宽度重排：时间格 352→428（容纳自适应按钮）；币种 96→140（修复 radio 组溢出
-  被右缘裁切的旧账）；华为/竞品 226→190、国家 112→104、平台 124→108；分隔线呼吸 8→6。
-
-## RRP 覆盖 S..E 且 ≥ 实际价 + 单产品轨迹内不断轴（第二十一轮）
-
-- **RRP ≥ 实际价（用户口径）**：gen 撤「上市供应紧张溢价」台阶（曾 +5%/+2%，使折后价高于
-  RRP）——上市段 = 首销原价 = RRP，此后全为折扣（坚挺/大促/清库）。verify 新增全表逐行
-  不变量 `折后价 ≤ RRP`（₽ 与 USD）；促销力度带上市月 0%（不再出现溢价琥珀格）。
-- **RRP 覆盖 S..E**：aggregate 的 RRP 原按「桶锚周」取值——上市/退市落在月中时锚周无行，
-  RRP 留洞（折后价有值而 RRP 为 null）。改桶内扫描取最后一个有值周：折后价聚合全桶有值
-  周，RRP 同样扫全桶 → 有价必有 RRP，虚线从 S 贯通到 E。verify 新增「每行都有 RRP」。
-- **单产品曲线内不断轴**：computeYAxis 断轴判定从「值点集合的相邻空隙」改为**系列占用
-  区间合并**——平滑曲线连续经过自身两点间的全部中间值，每系列占其 [min,max]，合并后
-  区间之间的空隙（真正的跨产品无人区）才是候选断点。单产品自身涨跌（如 66800→65210）
-  不再压出断轴；多产品值域不相交时断轴保留。金测：双系列断轴 / 单系列不断轴 /
-  allowBreak 关 / scaleToDisplay（改双系列 fixture）。
-- verify 45→47 项；金测 34→35 项。
-
-## S/E 数值 + 月/季下钻图标 + USD 阶梯稳定 + Y 轴自动压缩（第二十轮）
-
-- **S/E 端点数值标签**：端点标记点（S/E/‹›）此前 `symbol:'none'`——ECharts 的 line 标签
-  画在符号元素上，符号没了标签一起被吞（S 点无数值；仅 RRP 视图更是一个标签都不剩）。
-  改 `symbolSize: 0`（隐符号不吞标签）+ S/E 并入标签避让 P0 必放集（段中截止的 E 未必是
-  首末/极值），端点徽标旁恒有数值；徽标点的标签距离让出徽标半径（12/10px）。
-- **月/季悬停下钻图标**：月/季视图悬停时间竖线时，有值数据点变白底黑「放大镜+」图标
-  （`DrillIcon.tsx`，同周视图跳转图标款式），点击 = 下钻该期间（与圈点点击同一 onDrill）。
-- **USD 阶梯稳定（RRP 合理性）**：USD 折算弃周汇率（±1.5% 噪声让 RRP/折后价每周微抖，
-  用户反馈「RRP ≤2 次涨价、不得频繁变化」），改固定参考汇率 80（§A8，与 launch_price_usd/
-  tier_code 同源）——USD 与 ₽ 同阶梯，只在真实事件变价；`dim_fx` 保留供口径参考。
-  verify 新增不变量：`usd = round(₽/80)` 全表一致、RRP 两币种各自「恒定 + 至多一次上调」。
-- **Y 轴自动压缩**（齿轮弹层改名，替代第十六轮「断轴处显示省略号」）：开 = 值簇空白 ≥
-  阈值处断轴压缩（灰带/虚线边/⋮ 随断轴出现）；关 = 跳过断轴检测（`computeYAxis allowBreak`），
-  Y 轴完全连续展示。开关穿透主图（index 受控）与迷你图（Chart 内部缺省）。
-- 连带修复：**单值退化轴**（RRP 稳定后仅 RRP 视图 = 恒定价一条线，此前整轴刻度显示同一
-  数值）——轴跨度至少撑到量级 2%；**端点徽标跟随主价口径**（仅 RRP 时徽标贴 RRP 虚线，
-  不再按折后价钳在轴外）。
-
-## 单文件交付瘦身（第十八轮）
-
-- `fact_price_weekly.json`（5.7MB）不再进 bundle：`gen-data.mjs` 同步产出
-  `fact_price_weekly_gzip.b64.txt`（~268KB），`src/data/index.ts` 模块加载时用
-  fflate 同步解压；`.json` 原件仅供 `verify.mjs` 与人工核对。
-- ECharts 按需注册（`echarts/core` + Line/Scatter + Grid + Canvas）。
-- 效果：`dist/index.html` 7.33MB → ~1.7MB（-77%）。
-
-## 分工（并行）
-
-| 模块 | 负责人 | 主要文件 |
-| --- | --- | --- |
-| 造数 + §7.3 聚合契约 | Agent A | `data/master/*.json`、`scripts/gen-data.mjs`、`src/data/*`、`src/dataModel/aggregate.ts` |
-| 筛选条五框 + 配置页 | Agent B | `src/state/FiltersContext.tsx`、`src/components/FilterBar/*`、`src/components/ProductCascader/*`、`src/pages/Config.tsx` |
-| 价格走势图全家桶 | Agent C | `src/chart/PriceTrend/*`、`src/pages/Dashboard.tsx`（纯计算层 `chartModel.ts` 与金测 `__tests__/`） |
-
-公共冻结文件（不许改）：`src/theme/tokens.ts`、`src/dataModel/types.ts`、`src/state/filtersTypes.ts`（B 仅可追加字段）、`src/state/lplKeys.ts`、`src/App.tsx`、`src/main.tsx`、构建配置。
+- 正式页面遵循 [`DESIGN.md`](./DESIGN.md)，运行时视觉令牌唯一来源为 `src/theme/tokens.ts`。
+- **可见数字一律使用界面字体 + `tabular-nums`**，禁止使用等宽字体（`monospace` / `font-mono`）；等宽字体仅允许用于管理台行 ID 等例外（与 `scripts/design-check.mjs` 强制规则一致）。

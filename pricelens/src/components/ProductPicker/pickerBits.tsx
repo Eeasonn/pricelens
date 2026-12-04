@@ -130,12 +130,27 @@ export const EDITABLE_BORDER = 'rgba(0, 112, 243, 0.35)';
  *  document 监听上（外层原有的 innerLayerOpen 让位机制继续兜底非本栈浮层）。 */
 const escLayerStack: symbol[] = [];
 
+/** 可见的 Modal 在场才算「在场」：antd Modal 关闭后 .ant-modal-root 仍留在文档里（rc-dialog 的
+ *  Portal 不销毁），只是 .ant-modal-wrap 被置 display: none。2026-12-04 审计 D-18：此前按「节点存在」
+ *  判定，打开过一次「数据口径说明」再关掉，选品浮窗与全部内层浮层的 Esc 都被这个隐藏节点挡住，
+ *  刷新才恢复。退场动画播完之前 wrap 尚未隐藏，仍算在场（Esc 不落到外层）。 */
+function visibleModalOpen(): boolean {
+  const roots = document.querySelectorAll<HTMLElement>('.ant-modal-root');
+  for (const root of Array.from(roots)) {
+    // 没有 wrap（自定义结构）时看根节点本身
+    const probe = root.querySelector<HTMLElement>('.ant-modal-wrap') ?? root;
+    if (getComputedStyle(probe).display !== 'none') return true;
+  }
+  return false;
+}
+
 /** antd 自管 Esc 的弹层在场则让位：Modal / Select 下拉 / Dropdown 自己响应
  *  Escape，本次 Esc 先关它们，下一次再关本层（避免一次 Esc 连关两层）。 */
 function antdEscLayerOpen(): boolean {
   if (typeof document === 'undefined') return false;
-  return !!document.querySelector(
-    '.ant-modal-root, .ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden)',
+  return (
+    visibleModalOpen()
+    || !!document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden)')
   );
 }
 
@@ -210,13 +225,26 @@ export function cascadePlacementOf(
   return triggerLeft + bodyW + PICKER_EDGE <= vw ? 'bottomLeft' : 'bottomRight';
 }
 
+/** 主浮窗落位（纯函数）：锚在触发器下方 +4、左缘钳在视口 24 内；maxH = 面板顶之下、离视口下缘 24 的高。
+ *  2026-12-04 审计修复 D-40：此前 maxH 有 160 的下限——触发器落在视口底部 120px 内时面板底边 = 视口高 + 40，
+ *  面板自身滚动区最下面一截永远看不到。现在可用高不足 160 就随可用高走（面板内部滚动），底边不出视口。 */
+export function panelBoxOf(anchorLeft: number, anchorBottom: number, vw: number, vh: number, panelW: number): { left: number; top: number; maxH: number } {
+  const width = Math.min(panelW, vw - 48);
+  const left = Math.min(Math.max(anchorLeft, PICKER_EDGE), Math.max(PICKER_EDGE, vw - PICKER_EDGE - width));
+  const top = Math.min(Math.max(anchorBottom + 4, PICKER_EDGE), Math.max(PICKER_EDGE, vh - 120));
+  const maxH = Math.max(0, vh - top - PICKER_EDGE);
+  return { left, top, maxH };
+}
+
 /** Esc 让位判定（主浮窗/模板编辑浮窗共用）：页面存在可见的内层弹层
  *  （Modal / Popover / 轻确认 / 下拉）时为真——外层浮窗的 Esc 关闭先让
- *  内层弹层自行处理，不连带收起外层 */
+ *  内层弹层自行处理，不连带收起外层。Modal 按可见性判定（见 visibleModalOpen，
+ *  2026-12-04 审计 D-18：关闭后残留的隐藏根节点不算在场） */
 export function innerLayerOpen(): boolean {
   if (typeof document === 'undefined') return false;
-  return !!document.querySelector(
-    '.ant-modal-root, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden)',
+  return (
+    visibleModalOpen()
+    || !!document.querySelector('.ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden)')
   );
 }
 

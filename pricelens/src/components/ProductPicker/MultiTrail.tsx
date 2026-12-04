@@ -36,7 +36,7 @@ export default function MultiTrail({ pendingMains, compsOf, currency, onPriceFal
         <span style={{ fontSize: 11, color: color.mute, flexShrink: 0 }}>{brandLabelOf(brandOfModel(sel.modelId))}</span>
         <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: lead ? 500 : 400, color: color.ink, minWidth: 0 }}>{modelNameOf(sel.modelId)}</span>
         <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0 }}>{configTextOf(sel.romram)}</span>
-        <span className="tnum" style={{ ...NUM, width: 52, flexShrink: 0, textAlign: 'right', fontSize: 11, color: color.mute, marginLeft: 'auto' }}>{price == null ? '暂无价格' : formatPrice(Math.round(price), currency)}</span>
+        <span data-testid="multi-trail-price-cell" className="tnum" style={{ ...NUM, minWidth: 52, flexShrink: 0, textAlign: 'right', fontSize: 11, color: color.mute, marginLeft: 'auto', whiteSpace: 'nowrap' }}>{price == null ? '暂无价格' : formatPrice(Math.round(price), currency)}</span>
       </div>
     );
   };

@@ -10,12 +10,12 @@
 //    （支持整地区部一键勾选 / 只选未配国家）→ 一次写入草稿，统一保存刷新。
 //  · 明细列表视图：传统全表筛选编辑，与甘特共用同一份 useDraftRows('大促表') 草稿。
 // ============================================================
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Checkbox, DatePicker, Drawer, Empty, Input, Segmented, Select, Space, Table, Tooltip } from 'antd';
 import { CalendarOutlined, CopyOutlined, DeleteOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { dimChannel, dimRegion } from '../../data';
-import { fetchAllRows, type TableRow } from '../../data/adminApi';
+import { apiErrorText, fetchAllRows, refreshNote, type TableRow } from '../../data/adminApi';
 import { color, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { AdminCard, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf, countryOptions, dirtyRowClass, errorRowClass, formatInt } from './adminUi';
 import { platformsOf } from './productOptions';
@@ -28,17 +28,18 @@ const MONTHS = Array.from({ length: 12 }, (_, i) => i + 1);
 interface FestivalPreset {
   label: string;
   name: string;
-  startMD: string;
-  endMD: string;
+  /** 仅公历固定日期的档期预填月日；伊斯兰历 / 跨年浮动节日留空由用户按当年日历填写（C-50） */
+  startMD?: string;
+  endMD?: string;
 }
 
 const FESTIVAL_PRESETS: FestivalPreset[] = [
-  { label: '黑五 Black Friday', name: 'Black Friday', startMD: '11-20', endMD: '11-30' },
+  { label: '黑五 Black Friday', name: 'Black Friday' },
   { label: '圣诞季', name: '圣诞季', startMD: '12-15', endMD: '12-26' },
   { label: '返校季', name: '返校季', startMD: '08-15', endMD: '09-10' },
-  { label: '斋月 Ramadan', name: '斋月 Ramadan', startMD: '02-18', endMD: '03-19' },
-  { label: '开斋节', name: '开斋节', startMD: '03-20', endMD: '03-25' },
-  { label: '亚马逊 Prime Day', name: 'Prime Day', startMD: '07-14', endMD: '07-17' },
+  { label: '斋月 Ramadan', name: '斋月 Ramadan' },
+  { label: '开斋节', name: '开斋节' },
+  { label: '亚马逊 Prime Day', name: 'Prime Day' },
   { label: '双十一 11.11', name: '11.11 大促', startMD: '11-01', endMD: '11-12' },
 ];
 
@@ -51,17 +52,36 @@ interface GanttBar {
   dirty: boolean;
 }
 
+/** 档期日期（YYYY-MM-DD，兼容 2026/9/1 这种斜杠写法）→ dayjs。日历上不存在的日期（2026-02-30）回 null——
+ *  dayjs 自己会把它顺延成 3 月 2 日而不报错 */
+export function parsePromoDate(raw: string | undefined): dayjs.Dayjs | null {
+  const m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec((raw ?? '').trim());
+  if (!m) return null;
+  const d = dayjs(`${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`);
+  return d.isValid() && d.year() === Number(m[1]) && d.month() + 1 === Number(m[2]) && d.date() === Number(m[3]) ? d : null;
+}
+
+/** 这条档期是否落在某一年内（跨年档期两年都算）——甘特的档数、已配 / 未配筛选、批量下发的「未配」都按它算 */
+export function promoTouchesYear(r: TableRow, year: number): boolean {
+  const s = parsePromoDate(r['开始']);
+  const e = parsePromoDate(r['结束'] || r['开始']);
+  if (!s || !e) return false;
+  const y0 = dayjs(`${year}-01-01`).valueOf();
+  const y1 = dayjs(`${year}-12-31`).endOf('day').valueOf();
+  return e.endOf('day').valueOf() >= y0 && s.startOf('day').valueOf() <= y1;
+}
+
 /** 把某国在指定年份内的促销行排成不重叠的横向子轨 */
-function layoutGanttBars(rows: TableRow[], year: number, dirtyKeys: ReadonlySet<string>): { bars: GanttBar[]; tracks: number } {
+export function layoutGanttBars(rows: TableRow[], year: number, dirtyKeys: ReadonlySet<string>): { bars: GanttBar[]; tracks: number } {
   const yearStart = dayjs(`${year}-01-01`).valueOf();
   const yearEnd = dayjs(`${year}-12-31`).endOf('day').valueOf();
   const span = Math.max(1, yearEnd - yearStart);
 
   const items: { row: TableRow; key: string; startMs: number; endMs: number; leftPct: number; widthPct: number }[] = [];
   for (const r of rows) {
-    const s = dayjs(r['开始']);
-    const e = dayjs(r['结束'] || r['开始']);
-    if (!s.isValid() || !e.isValid()) continue;
+    const s = parsePromoDate(r['开始']);
+    const e = parsePromoDate(r['结束'] || r['开始']);
+    if (!s || !e) continue;
     const sMs = s.startOf('day').valueOf();
     const eMs = e.endOf('day').valueOf();
     if (eMs < yearStart || sMs > yearEnd) continue;
@@ -102,7 +122,9 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
   const [query, setQuery] = useState('');
   const [view, setView] = useState<'gantt' | 'list'>('gantt');
   const [year, setYear] = useState<number>(() => new Date().getFullYear());
-  const [yearInited, setYearInited] = useState(false);
+  /** 仅首次加载按数据初始化年份，避免每次保存/导入重置用户选中的年份（C-49） */
+  const yearInitedRef = useRef(false);
+  const reqIdRef = useRef(0);
 
   const [selectedCountries, setSelectedCountries] = useState<ReadonlySet<string>>(new Set());
   const [drawerCountry, setDrawerCountry] = useState<string | null>(null);
@@ -121,15 +143,17 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
   const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), []);
 
   const load = useCallback(async () => {
+    const seq = ++reqIdRef.current;
     setLoading(true);
     setLoadError(null);
     try {
       const r = await fetchAllRows('大促表');
+      if (seq !== reqIdRef.current) return;
       const sorted = [...r.rows].sort(
         (a, b) => (co.get(a['国家']) ?? 1e9) - (co.get(b['国家']) ?? 1e9) || (a['开始'] < b['开始'] ? -1 : a['开始'] > b['开始'] ? 1 : 0),
       );
       draft.setBase(sorted);
-      if (!yearInited && sorted.length) {
+      if (!yearInitedRef.current && sorted.length) {
         const yearCounts = new Map<number, number>();
         for (const row of sorted) {
           const y = Number((row['开始'] ?? '').slice(0, 4));
@@ -137,12 +161,13 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
         }
         const topYear = [...yearCounts.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]?.[0];
         if (topYear) setYear(topYear);
-        setYearInited(true);
+        yearInitedRef.current = true;
       }
     } catch (e) {
-      setLoadError(e instanceof Error ? e.message : String(e));
+      if (seq !== reqIdRef.current) return;
+      setLoadError(apiErrorText(e));
     } finally {
-      setLoading(false);
+      if (seq === reqIdRef.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -166,6 +191,8 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
 
   const regionNames = useMemo(() => ['全部', ...regionGroups.map((g) => g.name)], [regionGroups]);
   const countries = useMemo(() => countryOptions(), []);
+  /** 启用国家（批量下发的「全选 / 只选未配国家」只取这些；停用国家在前台筛选器里选不到，给它配档期没有意义） */
+  const enabledCountries = useMemo(() => [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort), []);
 
   /** 按国家代码聚合的促销行 */
   const rowsByCountry = useMemo(() => {
@@ -188,7 +215,8 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
     return [...set].sort((a, b) => a - b).map((y) => ({ value: y, label: `${y} 年` }));
   }, [draft.rows, year]);
 
-  /** 过滤后的地区部 × 国家（用于全景甘特） */
+  /** 过滤后的地区部 × 国家（用于全景甘特）。已配 / 未配按当前年份算——此前按全部年份：
+   *  只有 2026 年档期的国家在 2027 年甘特里仍显示「N 档」、筛「未配」找不到明年还没排的国家（审计 C-52） */
   const filteredGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
     return regionGroups
@@ -196,8 +224,9 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
       .map((g) => {
         const list = g.countries.filter((c) => {
           const promos = rowsByCountry.get(c.country_code) ?? [];
-          if (configFilter === 'configured' && promos.length === 0) return false;
-          if (configFilter === 'empty' && promos.length > 0) return false;
+          const n = view === 'gantt' ? promos.filter((p) => promoTouchesYear(p, year)).length : promos.length;
+          if (configFilter === 'configured' && n === 0) return false;
+          if (configFilter === 'empty' && n > 0) return false;
           if (!q) return true;
           if (c.country_name.toLowerCase().includes(q) || c.country_code.toLowerCase().includes(q)) return true;
           return promos.some(
@@ -207,12 +236,13 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
         return { ...g, countries: list };
       })
       .filter((g) => g.countries.length > 0);
-  }, [regionGroups, regionFilter, configFilter, query, rowsByCountry]);
+  }, [regionGroups, regionFilter, configFilter, query, rowsByCountry, view, year]);
 
   const visibleCountryCodes = useMemo(() => filteredGroups.flatMap((g) => g.countries.map((c) => c.country_code)), [filteredGroups]);
+  /** 顶部「已配 N 国」：甘特视图按当前年份算（与下面的行、筛选同一口径），明细列表按全部年份 */
   const configuredCountryCount = useMemo(
-    () => dimRegion.filter((c) => (rowsByCountry.get(c.country_code)?.length ?? 0) > 0).length,
-    [rowsByCountry],
+    () => dimRegion.filter((c) => (rowsByCountry.get(c.country_code) ?? []).some((r) => (view === 'gantt' ? promoTouchesYear(r, year) : true))).length,
+    [rowsByCountry, view, year],
   );
 
   /** 明细列表视图过滤后的行 */
@@ -233,23 +263,46 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
   const onSave = async (): Promise<void> => {
     const r = await draft.save(`管理台-大促表（${draft.count} 处）`);
     if (r.ok) {
-      message.success(`已保存，备份编号 ${r.backupId ?? '—'}；价格走势的档期带已刷新`);
+      const refreshed = r.refreshed;
+      const tail = refreshed ? (refreshed.ok ? '；价格走势的档期带已刷新' : refreshNote(refreshed)) : '';
+      const text = `已保存，备份编号 ${r.backupId ?? '—'}${tail}`;
+      if (refreshed && !refreshed.ok) message.warning(text);
+      else message.success(text);
       await load();
     }
   };
 
-  /** 复制某国档期到目标国家列表（跳过同促销名+同开始日期的已有行，清空跨国不通用平台） */
+  const onImported = async (): Promise<void> => {
+    if (draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;
+    await load();
+  };
+
+  /** 明细列表新增一行：优先取当前可见国家并消除会隐藏新行的筛选（C-51），日期留空由用户填（C-50） */
+  const addListRow = (): void => {
+    const regionFallback = regionGroups.find((g) => regionFilter === '全部' || g.name === regionFilter)?.countries[0]?.country_code;
+    const targetCc = visibleCountryCodes[0] ?? regionFallback ?? countries[0]?.value ?? '';
+    if (configFilter === 'empty') setConfigFilter('all');
+    const q = query.trim().toLowerCase();
+    if (q && !countryNameOf(targetCc).toLowerCase().includes(q)) setQuery('');
+    draft.add({ 国家: targetCc, 促销名: '', 开始: '', 结束: '', 关联平台: '' });
+  };
+
+  /** 复制某国档期到目标国家列表（跳过同促销名+同开始日期的已有行，清空跨国不通用平台）。
+   *  源国家里还没填完的新行（促销名 / 开始日期为空或日期不合法）不复制——此前只按「促销名 + 开始」去重，
+   *  会把校验不过的空白行一起带到别的国家（审计 C-52） */
   const copyPromosToCountries = (fromCc: string, targets: string[]): void => {
     const sourceRows = rowsByCountry.get(fromCc) ?? [];
     if (!sourceRows.length) {
       message.info(`${countryNameOf(fromCc)} 暂无档期可复制`);
       return;
     }
+    const copyable = sourceRows.filter((r) => (r['促销名'] ?? '').trim() && parsePromoDate(r['开始']) != null && parsePromoDate(r['结束'] || r['开始']) != null);
+    const skippedBlank = sourceRows.length - copyable.length;
     let added = 0;
     for (const targetCc of targets) {
       if (targetCc === fromCc) continue;
       const existing = new Set((rowsByCountry.get(targetCc) ?? []).map((r) => `${r['促销名']}\u001f${r['开始']}`));
-      for (const s of sourceRows) {
+      for (const s of copyable) {
         const k = `${s['促销名']}\u001f${s['开始']}`;
         if (existing.has(k)) continue;
         existing.add(k);
@@ -257,21 +310,30 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
         added += 1;
       }
     }
-    if (added > 0) message.success(`已从 ${countryNameOf(fromCc)} 复制 ${added} 条档期到草稿`);
-    else message.info('目标国家均已包含相同档期，未新增');
+    const tail = skippedBlank > 0 ? `（源国家有 ${skippedBlank} 条未填完的新行未复制）` : '';
+    if (added > 0) message.success(`已从 ${countryNameOf(fromCc)} 复制 ${added} 条档期到草稿${tail}`);
+    else message.info(copyable.length ? `目标国家均已包含相同档期，未新增${tail}` : `源国家的档期都还没填完，无可复制${tail}`);
   };
 
   /** 打开「按节日批量配多国」Drawer */
   const openBatchDrawer = (presetCountries?: ReadonlySet<string>): void => {
     setBatchCountries(presetCountries && presetCountries.size ? new Set(presetCountries) : new Set());
-    if (!batchName && !batchStart) {
-      const p = FESTIVAL_PRESETS[0];
-      setBatchName(p.name);
-      setBatchStart(`${year}-${p.startMD}`);
-      setBatchEnd(`${year}-${p.endMD}`);
-    }
     setBatchOpen(true);
   };
+
+  /** 批量下发：所选国家里已有相同档期（促销名 + 开始日期）的会被跳过——页脚按实际会写入的数量显示（审计 C-52） */
+  const batchDup = (cc: string): boolean => {
+    const name = batchName.trim();
+    return !!name && !!batchStart && (rowsByCountry.get(cc) ?? []).some((r) => (r['促销名'] ?? '').trim() === name && (r['开始'] ?? '') === batchStart);
+  };
+  const batchWriteCount = useMemo(() => {
+    const name = batchName.trim();
+    const hasDup = (cc: string): boolean => (rowsByCountry.get(cc) ?? []).some((r) => (r['促销名'] ?? '').trim() === name && (r['开始'] ?? '') === batchStart);
+    return [...batchCountries].filter((cc) => !(name && batchStart && hasDup(cc))).length;
+  }, [batchCountries, batchName, batchStart, rowsByCountry]);
+  const batchSkipCount = batchCountries.size - batchWriteCount;
+  const batchDateOrderBad = !!batchStart && !!batchEnd && batchStart > batchEnd;
+  const batchReady = !!batchName.trim() && !!batchStart && !!batchEnd && !batchDateOrderBad && batchWriteCount > 0;
 
   const applyBatchFestival = (): void => {
     const name = batchName.trim();
@@ -279,15 +341,22 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
       message.warning('请填写促销名与起止日期');
       return;
     }
+    if (batchStart > batchEnd) {
+      message.warning('开始日期不能晚于结束日期');
+      return;
+    }
     if (batchCountries.size === 0) {
       message.warning('请至少勾选一个国家');
+      return;
+    }
+    if (batchWriteCount === 0) {
+      message.info('所选国家均已存在该档期，未新增');
       return;
     }
     let added = 0;
     let skipped = 0;
     for (const cc of batchCountries) {
-      const exists = (rowsByCountry.get(cc) ?? []).some((r) => (r['促销名'] ?? '').trim() === name && (r['开始'] ?? '') === batchStart);
-      if (exists) {
+      if (batchDup(cc)) {
         skipped += 1;
         continue;
       }
@@ -324,7 +393,11 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
     );
 
   const drawerRows = useMemo(
-    () => (drawerCountry ? [...(rowsByCountry.get(drawerCountry) ?? [])].sort((a, b) => (a['开始'] < b['开始'] ? -1 : 1)) : []),
+    // 比较函数相等时回 0（此前回 1，同一天开始的多条档期顺序不稳定——审计 C-52）
+    () =>
+      drawerCountry
+        ? [...(rowsByCountry.get(drawerCountry) ?? [])].sort((a, b) => (a['开始'] < b['开始'] ? -1 : a['开始'] > b['开始'] ? 1 : (a['促销名'] ?? '') < (b['促销名'] ?? '') ? -1 : (a['促销名'] ?? '') > (b['促销名'] ?? '') ? 1 : 0))
+        : [],
     [drawerCountry, rowsByCountry],
   );
 
@@ -358,7 +431,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                 按节日批量配多国
               </Button>
             )}
-            <TableQuickIO table="大促表" canEdit={canEdit} onImported={load} />
+            <TableQuickIO table="大促表" canEdit={canEdit} unsavedCount={draft.count} onImported={onImported} />
           </Space>
         }
       >
@@ -557,12 +630,23 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                       const trackHeight = 22;
                       const rowHeight = Math.max(30, tracks * trackHeight + 8);
                       const checked = selectedCountries.has(c.country_code);
+                      const rowLabel = `${c.country_name}${c.enabled ? '' : '（停用）'}，${year} 年 ${bars.length} 档，打开档期维护`;
                       return (
+                        // 国家行是键盘可达的按钮：回车 / 空格打开单国维护抽屉（审计 C-52）
                         <div
                           key={c.country_code}
                           className="lpl-gantt-row"
                           data-testid={`promo-country-row-${c.country_code}`}
+                          role="button"
+                          tabIndex={0}
+                          aria-label={rowLabel}
                           onClick={() => setDrawerCountry(c.country_code)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setDrawerCountry(c.country_code);
+                            }
+                          }}
                           style={{
                             display: 'grid',
                             gridTemplateColumns: '204px 1fr',
@@ -587,6 +671,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                                 checked={checked}
                                 aria-label={`选择国家 ${c.country_name}`}
                                 onClick={(e) => e.stopPropagation()}
+                                onKeyDown={(e) => e.stopPropagation()}
                                 onChange={(e) => {
                                   setSelectedCountries((prev) => {
                                     const next = new Set(prev);
@@ -600,9 +685,11 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                             <span style={{ fontSize: adminFont.body, fontWeight: 500, color: color.ink, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
                               {c.country_name}
                             </span>
-                            {promos.length > 0 ? (
-                              <span className="tnum" style={{ fontSize: adminFont.note, color: selectSoftInk, background: selectSoft, borderRadius: radius.pill, padding: '0 6px', lineHeight: '18px', flexShrink: 0 }}>
-                                {promos.length} 档
+                            {/* 档数按当前年份算（此前按全部年份，审计 C-52）；停用国家带标记 */}
+                            {!c.enabled && <span style={{ fontSize: adminFont.note, color: color.mute, flexShrink: 0 }}>停用</span>}
+                            {bars.length > 0 ? (
+                              <span className="tnum" data-testid="promo-year-count" style={{ fontSize: adminFont.note, color: selectSoftInk, background: selectSoft, borderRadius: radius.pill, padding: '0 6px', lineHeight: '18px', flexShrink: 0 }}>
+                                {bars.length} 档
                               </span>
                             ) : (
                               <span style={{ fontSize: adminFont.note, color: color.mute, flexShrink: 0 }}>未配</span>
@@ -635,7 +722,8 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                                   <div style={{ fontSize: adminFont.note }}>
                                     <div style={{ fontWeight: 600 }}>{b.row['促销名'] || '（未命名）'}</div>
                                     <div className="tnum">
-                                      {b.row['开始']} ~ {b.row['结束']}
+                                      {/* 单日档期 / 还没填结束日：只写一个日期，不留「~ 」空尾（审计 C-52） */}
+                                      {b.row['结束'] && b.row['结束'] !== b.row['开始'] ? `${b.row['开始']} ~ ${b.row['结束']}` : b.row['开始']}
                                     </div>
                                     <div>平台：{b.row['关联平台'] || '全部平台'}</div>
                                   </div>
@@ -678,11 +766,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
           <>
             {canEdit && (
               <div style={{ marginBottom: space.sm, display: 'flex', justifyContent: 'flex-end' }}>
-                <Button
-                  size="small"
-                  icon={<PlusOutlined />}
-                  onClick={() => draft.add({ 国家: countries[0]?.value ?? '', 促销名: '', 开始: `${year}-11-20`, 结束: `${year}-11-30`, 关联平台: '' })}
-                >
+                <Button size="small" icon={<PlusOutlined />} onClick={addListRow}>
                   新增一条档期
                 </Button>
               </div>
@@ -783,7 +867,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
               size="small"
               type="primary"
               icon={<PlusOutlined />}
-              onClick={() => draft.add({ 国家: drawerCountry, 促销名: '', 开始: `${year}-11-20`, 结束: `${year}-11-30`, 关联平台: '' })}
+              onClick={() => draft.add({ 国家: drawerCountry, 促销名: '', 开始: '', 结束: '', 关联平台: '' })}
             >
               新增一条档期
             </Button>
@@ -910,14 +994,16 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
         title="按节日批量配多国"
         footer={
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span className="tnum" style={{ fontSize: adminFont.body, color: color.mute }}>
-              将写入 {formatInt(batchCountries.size)} 个国家到草稿
+            <span className="tnum" data-testid="promo-batch-count" style={{ fontSize: adminFont.body, color: color.mute }}>
+              {batchSkipCount > 0
+                ? `将写入 ${formatInt(batchWriteCount)} 个国家到草稿（跳过 ${formatInt(batchSkipCount)} 个已有相同档期）`
+                : `将写入 ${formatInt(batchCountries.size)} 个国家到草稿`}
             </span>
             <Space size={space.sm}>
               <Button size="small" onClick={() => setBatchOpen(false)}>
                 取消
               </Button>
-              <Button size="small" type="primary" onClick={applyBatchFestival} disabled={!batchName.trim() || !batchStart || !batchEnd || batchCountries.size === 0}>
+              <Button size="small" type="primary" onClick={applyBatchFestival} disabled={!batchReady} data-testid="promo-batch-apply">
                 写入草稿
               </Button>
             </Space>
@@ -926,7 +1012,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
           <div>
-            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 6 }}>常用节日模板（点击自动填充名称与日期）</div>
+            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 6 }}>常用节日模板（公历固定档期自动填日期，浮动节日请按当年日历确认日期）</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {FESTIVAL_PRESETS.map((p) => {
                 const active = batchName === p.name;
@@ -936,8 +1022,8 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                     type="button"
                     onClick={() => {
                       setBatchName(p.name);
-                      setBatchStart(`${year}-${p.startMD}`);
-                      setBatchEnd(`${year}-${p.endMD}`);
+                      setBatchStart(p.startMD ? `${year}-${p.startMD}` : '');
+                      setBatchEnd(p.endMD ? `${year}-${p.endMD}` : '');
                     }}
                     style={{
                       height: 24,
@@ -968,6 +1054,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
               <DatePicker
                 size="small"
                 style={{ width: '100%' }}
+                aria-label="开始日期"
                 value={batchStart ? dayjs(batchStart) : null}
                 onChange={(d) => setBatchStart(d ? d.format('YYYY-MM-DD') : '')}
               />
@@ -977,24 +1064,35 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
               <DatePicker
                 size="small"
                 style={{ width: '100%' }}
+                aria-label="结束日期"
                 value={batchEnd ? dayjs(batchEnd) : null}
                 onChange={(d) => setBatchEnd(d ? d.format('YYYY-MM-DD') : '')}
               />
             </div>
           </div>
+          {/* 起止顺序在填的时候就指出来，不等写入被服务器打回（审计 C-52） */}
+          {batchDateOrderBad && (
+            <div role="alert" data-testid="promo-batch-order-error" style={{ fontSize: adminFont.note, color: color.error }}>
+              开始日期不能晚于结束日期
+            </div>
+          )}
 
           <div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
               <span style={{ fontSize: adminFont.note, color: color.mute }}>选择下发国家（按地区部分组）</span>
               <Space size={4}>
-                <Button size="small" type="link" style={{ padding: '0 4px', fontSize: adminFont.note }} onClick={() => setBatchCountries(new Set(dimRegion.map((r) => r.country_code)))}>
+                <Button size="small" type="link" style={{ padding: '0 4px', fontSize: adminFont.note }} onClick={() => setBatchCountries(new Set(enabledCountries.map((c) => c.country_code)))}>
                   全选
                 </Button>
                 <Button
                   size="small"
                   type="link"
                   style={{ padding: '0 4px', fontSize: adminFont.note }}
-                  onClick={() => setBatchCountries(new Set(dimRegion.filter((r) => (rowsByCountry.get(r.country_code)?.length ?? 0) === 0).map((r) => r.country_code)))}
+                  onClick={() =>
+                    setBatchCountries(
+                      new Set(enabledCountries.filter((c) => !(rowsByCountry.get(c.country_code) ?? []).some((r) => promoTouchesYear(r, year))).map((c) => c.country_code)),
+                    )
+                  }
                 >
                   只选未配国家
                 </Button>
@@ -1041,11 +1139,15 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                       {g.countries.map((c) => {
                         const on = batchCountries.has(c.country_code);
-                        const empty = (rowsByCountry.get(c.country_code)?.length ?? 0) === 0;
+                        // 「未配」按当前年份算；停用国家不能下发（前台筛选器里选不到它）
+                        const empty = !(rowsByCountry.get(c.country_code) ?? []).some((r) => promoTouchesYear(r, year));
+                        const off = !c.enabled;
                         return (
                           <button
                             key={c.country_code}
                             type="button"
+                            disabled={off}
+                            aria-pressed={on}
                             onClick={() => {
                               setBatchCountries((prev) => {
                                 const next = new Set(prev);
@@ -1060,13 +1162,14 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                               borderRadius: radius.control,
                               border: `1px solid ${on ? selectAccent : color.hairline}`,
                               background: on ? selectSoft : color.canvas,
-                              color: on ? selectSoftInk : color.ink,
+                              color: on ? selectSoftInk : off ? color.mute : color.ink,
                               fontSize: adminFont.note,
-                              cursor: 'pointer',
+                              cursor: off ? 'default' : 'pointer',
+                              opacity: off ? 0.7 : 1,
                             }}
                           >
                             {c.country_name}
-                            {empty ? <span style={{ color: color.mute, marginLeft: 3 }}>未配</span> : null}
+                            {off ? <span style={{ color: color.mute, marginLeft: 3 }}>停用</span> : empty ? <span style={{ color: color.mute, marginLeft: 3 }}>未配</span> : null}
                           </button>
                         );
                       })}

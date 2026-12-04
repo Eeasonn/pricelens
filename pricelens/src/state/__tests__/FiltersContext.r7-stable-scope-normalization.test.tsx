@@ -187,8 +187,10 @@ describe('t428u R7-M1 · v12 旧持久化：原始完整输入直达共享归一
     const notice2 = handle2.state().platformScopeNotice;
     expect(notice2).toBeTruthy();
     expect(notice2!.note).toContain('没有渠道');
-    expect(notice2!.note).toContain('自动');
-    expect(screen.getByRole('status').textContent).toContain('自动');
+    // 2026-12-04 审计 E-03：未选平台 = 国家默认平台口径（不是全平台最低），说明不再写「自动（全平台）」
+    expect(notice2!.note).toContain('默认口径');
+    expect(notice2!.note).not.toContain('全平台');
+    expect(screen.getByRole('status').textContent).toContain('默认口径');
   });
 
   it('店铺级跨刷新保留（provenance 无说明噪音，platform 原样）', () => {

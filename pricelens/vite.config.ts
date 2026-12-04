@@ -14,18 +14,14 @@ const dataVersion = (kind: 'weekly', files: string[]): string => {
 };
 const sharedDataFiles = ['dim_product.json', 'dim_channel.json', 'dim_benchmark.json', 'dim_region.json', 'dim_promo.json', 'sales_prevgen_gzip.b64.txt'];
 
-// 单文件离线交付：数据 JSON 构建时内嵌（§1 / §14.1）
+// 离线单文件已于 2026-11-27 退役；当前产物为 index.html + assets/ 下分离的 js / css。
 export default defineConfig({
-  // 相对 base（2026-11-27，离线单文件退役）：产物是 index.html + 分离的 js / css，同一份 dist
-  // 既要落在 GitHub Pages 项目子路径（/pricelens/），也要被本机 Python 服务器在根路径直接托管；
-  // 应用状态全在查询串里、没有路径路由，相对引用没有副作用。dev 下 Vite 把相对 base 当 '/' 处理。
+  // 相对 base './' 让同一份 dist 既可落在 GitHub Pages 子路径（/pricelens/），
+  // 也可被本机 Python 服务器在根路径直接托管；应用状态全在查询串里，无路径路由副作用。
   base: './',
   plugins: [react()],
   define: {
     __PRICE_WEEKLY_DATA_VERSION__: JSON.stringify(dataVersion('weekly', ['fact_pack_gzip.b64.txt', 'dim_time.json', ...sharedDataFiles])),
-    // 构建墙钟时间（2026-11-17）：数据版本哈希只随数据变，代码变了哈希不变——
-    // 配置页显示构建时间用于分辨「两台机器打开的是不是同一份单文件」（Windows 缓存旧 HTML 类问题）
-    __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
   },
   build: {
     target: 'es2020',

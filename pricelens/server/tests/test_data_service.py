@@ -9,6 +9,7 @@ import http.client
 import io
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -21,6 +22,7 @@ import urllib.parse
 SERVER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SERVER)
 
+import auth as A  # noqa: E402
 import pack_builder  # noqa: E402
 import tables as T  # noqa: E402
 import validate as V  # noqa: E402
@@ -196,8 +198,8 @@ class ValidateTest(TempDataTest):
     def test_version_axis_and_optional_note(self):
         """Eason 2026-12-01 深夜 59：一周下面可以有多个版本（补采 / 不同来源），「版本说明」不必填、不进行键。"""
         self.assertEqual(self.one(self.base(版本='1', 版本说明='首次采集'))['status'], 'new')
-        # 同一周同一产品第二个版本 → 另一行（行键含版本）
-        res = self.store.validate('价格主表', [(2, self.base(版本='1')), (3, self.base(版本='2', 平台成交价='3000'))])
+        # 同一周同一产品第二个版本 → 另一行（行键含版本）；美元价跟着本币价改（审计 F-24：两列要对得上）
+        res = self.store.validate('价格主表', [(2, self.base(版本='1')), (3, self.base(版本='2', 平台成交价='3000', **{'平台成交价(美元)': '800.00'}))])
         self.assertEqual([r['status'] for r in res], ['new', 'new'])
         # 版本相同、说明不同 → 仍是同一行键（说明不进行键）
         res = self.store.validate('价格主表', [(2, self.base(版本='1', 版本说明='a')), (3, self.base(版本='1', 版本说明='b'))])
@@ -214,7 +216,8 @@ class ValidateTest(TempDataTest):
         self.assertReason(self.one(self.base(平台成交价='-1')), '平台成交价应为正数')
         self.assertReason(self.one(self.base(平台划线价='abc')), '平台划线价')
         self.assertReason(self.one(self.base(**{'汇率(本币/美元)': '37.5'})), '汇率不合理')
-        self.assertEqual(self.one(self.base(**{'汇率(本币/美元)': '3.70'}))['status'], 'new')
+        # 2026-12-04 审计 F-24：美元价列填了值就要与「本币 ÷ 汇率」一致——改汇率时把夹具里按 3.75 算的美元价清掉
+        self.assertEqual(self.one(self.base(**{'汇率(本币/美元)': '3.70', '平台成交价(美元)': ''}))['status'], 'new')
         self.assertReason(self.one(self.base(是否套装='Y')), '是否套装')
 
     def test_config_by_industry(self):
@@ -344,7 +347,8 @@ class PackBuilderTest(TempDataTest):
         self.assertEqual(regions['SA']['default_platform'], 'Amazon')
         self.assertEqual(regions['DE']['default_platform'], 'Amazon')
         self.assertEqual([r['country_code'] for r in pack['dims']['region']], ['SA', 'DE'])
-        # 默认主品置空 → 该国我司该产业成交价(美元)中位最高的型号（Mate 70 > Pura 80）
+        # 待 Eason 定（审计 F-37）：默认主品置空时的兜底 = 该国我司该产业成交价(美元)中位最高的型号（Mate 70 > Pura 80）。
+        # 这里只锁现状；兜底该是「最贵 / 价格行数最多 / 留空让前端不预选」由 Eason 定，定之前不改口径。
         self.assertEqual(regions['SA']['default_own_models']['phone'], 'own-huawei-mate-70')
         rows = fixture_tables()['国家默认平台']
         rows[0]['默认主品·手机'] = 'Pura 80'
@@ -628,13 +632,31 @@ class CleanCheckTest(TempDataTest):
         row = next(r for r in self.store.tables['价格主表'] if r['行ID'] == 'P0000012')
         self.assertEqual((row['平台成交价'], row['平台成交价(美元)']), ('4500', '1200.00'))
         self.assertFalse(any(i['kind'] == 'outlier' for i in self.store.clean_issues()))
-        single = [i for i in self.store.clean_issues() if i['kind'] == 'rrp_ratio' or i['kind'] == 'single_week']
         mom_left = [i for i in self.store.clean_issues() if i['kind'] == 'mom']
         self.assertEqual(mom_left, [])  # 改值后环比恢复正常
         log = self.store.clean_log()
         self.assertEqual([(e['动作'], e['行ID'], e['操作者']) for e in log], [('改值', 'P0000012', 'admin')])
         self.assertIn('45000 → 4500', log[0]['改动'])
-        del single
+
+    def test_rrp_ratio_and_single_week_rules(self):
+        """划线价比例异常、只剩单周两类规则（审计 F-60：以前这个文件里算完即删、没有任何断言）。"""
+        rows = self.store.tables['价格主表']
+        high = price_row('P0000090', '2026W47', '2026-11-18', 'SA', '手机', 'HUAWEI', 'Mate 70', 4500, c1='12+512GB', rrp='13500')  # 3.0 > 2.0
+        low = price_row('P0000091', '2026W47', '2026-11-18', 'SA', '手机', 'HUAWEI', 'Mate 70', 4500, c1='12+512GB', rrp='4000')   # 0.89 < 1.0
+        single = price_row('P0000092', '2026W47', '2026-11-18', 'SA', '手机', 'HUAWEI', 'Pura 90', 3000, c1='12+256GB')            # 只有一周有价
+        normal = price_row('P0000093', '2026W47', '2026-11-18', 'SA', '手机', 'HUAWEI', 'Mate 70', 4500, c1='12+512GB', rrp='4900')  # 1.09 正常
+        rows.extend([high, low, single, normal])
+        self.store._clean_cache = None
+        kinds = {}
+        for i in self.store.clean_issues():
+            kinds.setdefault(i['kind'], []).append(i)
+        rrp_ids = {tuple(i['rowIds']) for i in kinds['rrp_ratio']}
+        self.assertEqual(rrp_ids, {('P0000090',), ('P0000091',)})  # 夹具里其余行的划线价比例都在 1.0–2.0 之间
+        self.assertTrue(any(i['detail'].endswith('= 3.00') for i in kinds['rrp_ratio']), kinds['rrp_ratio'])
+        self.assertEqual([(i['rowIds'], i['detail']) for i in kinds['single_week']], [(['P0000092'], '只有 2026W47 一周有价')])
+        # 阈值可调：上限放到 3.0 → 3.00 那行不再报（下限 1.0 不动，0.89 照报）
+        self.store.set_clean_config({'rrp_ratio_high': 3.0})
+        self.assertEqual({tuple(i['rowIds']) for i in self.store.clean_issues() if i['kind'] == 'rrp_ratio'}, {('P0000091',)})
 
     def test_ignore_and_delete(self):
         issues = [i for i in self.store.clean_issues() if i['kind'] == 'mom']
@@ -647,7 +669,12 @@ class CleanCheckTest(TempDataTest):
         self.assertEqual([e['动作'] for e in self.store.clean_log()], ['忽略', '删除'])
         # 删掉 W47 后 Mate 70 出现缺周；缺周没有具体行，不能拿别的行去删
         gap = next(i for i in self.store.clean_issues() if i['kind'] == 'gap')
-        self.assertEqual(gap['rowIds'], [])
+        self.assertEqual(gap['rowIds'], [])  # 缺周本身没有「行」（有意为之，见审计 F-58）
+        # 审计 F-10：结构化字段——带列名的序列、缺口是哪几周、缺口两侧最近的有价行；前端不用解析中文 detail
+        self.assertEqual(gap['missingWeeks'], ['2026W47'])
+        self.assertEqual((gap['beforeRowId'], gap['afterRowId']), ('P0000003', 'P0000021'))
+        self.assertEqual((gap['series']['国家编码'], gap['series']['平台'], gap['series']['品牌'], gap['series']['型号']),
+                         ('SA', 'Amazon', 'HUAWEI', 'Mate 70'))
         with self.assertRaises(ValueError):
             self.store.resolve_issue(gap['id'], 'delete', 'P0000001')
 
@@ -705,11 +732,32 @@ def free_port():
         return s.getsockname()[1]
 
 
+# 测试里现建账号的默认名单：(用户名, 角色)。root / root2 两个管理员，「最后一个管理员」保护不干扰各自的用例
+TEST_ACCOUNTS = (('root', 'admin'), ('root2', 'admin'), ('op', 'operator'), ('guest', 'viewer'))
+
+
+def seed_accounts(data_dir, specs=TEST_ACCOUNTS):
+    """在临时数据目录里预置账号（口令随机生成），返回 {用户名: 口令}。
+    accounts.json 已存在 → 服务器启动时不再生成默认账号：测试不依赖 6 个默认账号和源码里的
+    默认口令（2026-12-04 审计 F-54 / F-60）。"""
+    creds = {}
+    accounts = []
+    for name, role in specs:
+        creds[name] = secrets.token_urlsafe(12)
+        accounts.append(A.make_account(name, creds[name], role, display_name=f'测试-{role}'))
+    with open(os.path.join(data_dir, 'accounts.json'), 'w', encoding='utf-8') as f:
+        json.dump(accounts, f, ensure_ascii=False)
+    return creds
+
+
 class ServerTest(unittest.TestCase):
+    """回环起真实服务器（临时目录 + 现建账号，见 seed_accounts）。只监听 127.0.0.1（审计 F-56）。"""
+
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp(prefix='pl-srv-test-')
         write_fixture(cls.dir)
+        cls.creds = seed_accounts(cls.dir)  # 现建账号 + 随机口令，不依赖默认账号（审计 F-54）
         cls.port = free_port()
         env = dict(os.environ, PRICLENS_PORT=str(cls.port), PRICLENS_DATA_DIR=cls.dir)
         cls.log = open(os.path.join(cls.dir, 'server.log'), 'w', encoding='utf-8')
@@ -753,12 +801,15 @@ class ServerTest(unittest.TestCase):
             return res.status, payload, out_headers
         return res.status, (json.loads(payload) if payload else None), out_headers
 
-    def login(self, user='dickson', pw='123'):
-        status, body, headers = self.req('POST', '/api/auth/login', {'username': user, 'password': pw})
+    def login(self, user='root', pw=None):
+        """用现建账号登录（口令来自 seed_accounts 的返回值）。"""
+        status, body, headers = self.req('POST', '/api/auth/login', {'username': user, 'password': pw or self.creds[user]})
         self.assertEqual(status, 200, body)
         return headers['Set-Cookie'].split(';')[0]
 
     def test_ping_and_pack_public(self):
+        # 待 Eason 定（审计 F-47）：/api/ping 与 /api/pack 不要求会话——「登录只拦界面、不拦数据」是写进测试的
+        # 现状（服务器版看图用公开接口）。这里只锁现状；要不要改成登录后才能拉包由 Eason 定。
         status, body, _ = self.req('GET', '/api/ping')
         self.assertEqual((status, body['mode'], body['hasPack']), (200, 'server', True))
         status, pack, _ = self.req('GET', '/api/pack')
@@ -766,6 +817,9 @@ class ServerTest(unittest.TestCase):
 
     def test_stale_chunk_404_but_spa_routes_fall_back(self):
         # 旧构建的哈希 chunk 不存在 → 404（前端据此自动刷新一次）；深链 / 带参数地址仍回落 index.html（SPA 路由）
+        # 这条读的是真实构建产物：全新检出上没有 dist 就先 build（check 与流水线里构建排在服务器测试之前）
+        if not os.path.exists(os.path.join(os.path.dirname(SERVER), 'dist', 'index.html')):
+            self.fail('没有构建产物 pricelens/dist（先用 npm run build 生成）：这条用例要 dist/index.html')
         status, _, _ = self.req('GET', '/assets/ProductTreePage-staleHash.js', raw=True)
         self.assertEqual(status, 404)
         for path in ('/?p=config&s=price', '/some/deep/link'):
@@ -774,32 +828,31 @@ class ServerTest(unittest.TestCase):
             self.assertIn(b'<html', body.lower())
             self.assertEqual(headers.get('Cache-Control'), 'no-store')
 
-    def test_both_admins_login_and_wrong_password_rejected(self):
-        for user in ('dickson', 'admin'):
+    def test_admins_login_and_wrong_password_rejected(self):
+        for user in ('root', 'root2'):
             cookie = self.login(user)
             status, me, _ = self.req('GET', '/api/auth/me', cookie=cookie)
             self.assertEqual((status, me), (200, {'user': user, 'role': 'admin'}))
-        for user, pw in (('dickson', '1234'), ('priceagent@agent.com', 'wrong'), ('nobody', '123')):
+        # 错口令 / 不存在的账号：一律 401、不下发 Cookie（文案相同，不泄露账号是否存在）
+        for user, pw in (('root', 'wrong-password'), ('guest', 'wrong-password'), ('nobody', 'whatever')):
             status, body, headers = self.req('POST', '/api/auth/login', {'username': user, 'password': pw})
             self.assertEqual((status, body['error']), (401, '账号或密码错误'))
             self.assertNotIn('Set-Cookie', headers)
 
     def test_cookie_attributes_and_no_password_on_disk(self):
-        _, _, headers = self.req('POST', '/api/auth/login', {'username': 'admin', 'password': '123'})
+        """Cookie 属性；账号文件里只有盐 + 哈希，任何字段都不等于本测试自己账号的明文口令。"""
+        _, _, headers = self.req('POST', '/api/auth/login', {'username': 'root', 'password': self.creds['root']})
         cookie = headers['Set-Cookie']
         for attr in ('HttpOnly', 'SameSite=Strict', 'Path=/'):
             self.assertIn(attr, cookie)
+        self.assertNotIn('Secure', cookie)  # 明文 HTTP：不加 Secure（审计 F-44，待定是否上 HTTPS）
         with open(os.path.join(self.dir, 'accounts.json'), encoding='utf-8') as f:
             accts = json.load(f)
-        self.assertEqual(
-            sorted(a['username'] for a in accts),
-            ['admin', 'dickson', 'editor', 'priceagent', 'priceagent@agent.com', 'viewer'],
-        )
-        # 明文密码不落盘：不含 password 字段，且任何字段都不等于明文
-        expected_keys = {'username', 'salt', 'hash', 'role', 'displayName', 'disabled', 'createdAt', 'lastLoginAt'}
+        self.assertEqual(sorted(a['username'] for a in accts), ['guest', 'op', 'root', 'root2'])  # 没有生成默认账号
         self.assertTrue(all('password' not in a for a in accts))
-        self.assertTrue(all(v not in ('123', '123456') for a in accts for v in a.values()))
-        self.assertTrue(all(set(a) == expected_keys for a in accts))
+        self.assertTrue(all(v not in self.creds.values() for a in accts for v in a.values()))
+        # 账号记录必有的字段（不锁死字段集合：将来加「须改密」等字段不该被测试挡住——审计 F-60）
+        self.assertTrue(all({'username', 'salt', 'hash', 'role'} <= set(a) for a in accts))
 
     def test_logout_invalidates_immediately(self):
         cookie = self.login()
@@ -824,13 +877,13 @@ class ServerTest(unittest.TestCase):
         status, _, _ = self.req('POST', f'/api/tables/{urllib.parse.quote("大促表")}/rows', {'upserts': []}, cookie=cookie,
                                 headers={'Origin': 'https://evil.example', 'Host': f'127.0.0.1:{self.port}'})
         self.assertEqual(status, 403)
-        status, _, _ = self.req('POST', '/api/auth/login', {'username': 'admin', 'password': '123'},
+        status, _, _ = self.req('POST', '/api/auth/login', {'username': 'root', 'password': self.creds['root']},
                                 headers={'Sec-Fetch-Site': 'cross-site'})
         self.assertEqual(status, 403)
 
     def test_batch_ignore_endpoint(self):
         # 接口层：备注必填 → 400；不认识的 ID 原样回报 missing；没有会话 → 401（真正批量忽略的语义在 CleanCheckTest.test_batch_ignore_once）
-        cookie = self.login('admin')
+        cookie = self.login('root')
         status, body, _ = self.req('POST', '/api/clean-check/batch-ignore', {'ids': ['nope'], 'note': ''}, cookie=cookie)
         self.assertEqual((status, body['error']), (400, '忽略必须写备注'))
         status, body, _ = self.req('POST', '/api/clean-check/batch-ignore', {'ids': ['nope', ''], 'note': '批量接口验证'}, cookie=cookie)
@@ -848,27 +901,33 @@ class ServerTest(unittest.TestCase):
         self.assertIn('error', bad_body)
         st, rst_body, _ = self.req('POST', '/api/clean-check/config', {'reset': True}, cookie=cookie)
         self.assertEqual((st, rst_body['config']['mom_ratio']), (200, 0.2))
-        viewer_c = self.login('viewer', '123456')
+        # 审计 F-19：reset 只认布尔 true——以前 bool('false') 也为真，传字符串 "false" 照样把阈值重置成默认
+        st, keep_body, _ = self.req('POST', '/api/clean-check/config', {'config': {'mom_ratio': 0.3}, 'reset': 'false'}, cookie=cookie)
+        self.assertEqual((st, keep_body['config']['mom_ratio']), (200, 0.3))
+        viewer_c = self.login('guest')
         self.assertEqual(self.req('POST', '/api/clean-check/config', {'reset': True}, cookie=viewer_c)[0], 403)
 
     def test_viewer_and_operator_strict_rbac(self):
         # viewer：/api/tables 与 /api/clean-check 读写一律 403，/api/users & /api/backups 一律 403
-        viewer_cookie = self.login('viewer', '123456')
+        viewer_cookie = self.login('guest')
         self.assertEqual(self.req('GET', '/api/tables', cookie=viewer_cookie)[0], 403)
         self.assertEqual(self.req('POST', f'/api/tables/{urllib.parse.quote("大促表")}/rows', {'upserts': []}, cookie=viewer_cookie)[0], 403)
         self.assertEqual(self.req('GET', '/api/clean-check', cookie=viewer_cookie)[0], 403)
         self.assertEqual(self.req('GET', '/api/backups', cookie=viewer_cookie)[0], 403)
         self.assertEqual(self.req('GET', '/api/users', cookie=viewer_cookie)[0], 403)
-        # operator：可读写 /api/tables 与 /api/clean-check，但 /api/users & /api/backups & /api/analytics/summary 一律 403
-        op_cookie = self.login('editor', '123456')
+        # operator：可读写 /api/tables 与 /api/clean-check；/api/users & /api/backups & /api/analytics/* 一律 403
+        op_cookie = self.login('op')
         self.assertEqual(self.req('GET', '/api/tables', cookie=op_cookie)[0], 200)
         self.assertEqual(self.req('GET', '/api/clean-check', cookie=op_cookie)[0], 200)
         self.assertEqual(self.req('POST', f'/api/tables/{urllib.parse.quote("大促表")}/rows', {'upserts': []}, cookie=op_cookie)[0], 200)
+        # 待 Eason 定（审计 F-48 / Q-2）：operator 能导入 / 整表替换，但备份列表与恢复是 admin 专属——
+        # 「operator 可写不可撤」。下面两条只锁现状（2026-12-04 维持 403），Eason 定了 operator 的写权限边界再改。
         self.assertEqual(self.req('GET', '/api/backups', cookie=op_cookie)[0], 403)
+        self.assertEqual(self.req('POST', '/api/backups/nope/restore', {}, cookie=op_cookie)[0], 403)
         self.assertEqual(self.req('GET', '/api/users', cookie=op_cookie)[0], 403)
         self.assertEqual(self.req('GET', '/api/analytics/summary', cookie=op_cookie)[0], 403)
         # admin：全部放行
-        admin_cookie = self.login('admin', '123')
+        admin_cookie = self.login('root2')
         self.assertEqual(self.req('GET', '/api/tables', cookie=admin_cookie)[0], 200)
         self.assertEqual(self.req('GET', '/api/backups', cookie=admin_cookie)[0], 200)
         self.assertEqual(self.req('GET', '/api/users', cookie=admin_cookie)[0], 200)
@@ -928,15 +987,20 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(out['parsedRows'], [])  # 原样导回：没有非「未变」行
         self.assertIn('新增型号', out['columns'])
-        lines = data.decode('utf-8-sig').splitlines()
-        cols = next(csv.reader([lines[0]]))
-        first = next(csv.reader([lines[1]]))
-        first[cols.index('型号')] = 'pura80'
-        edited = '\ufeff' + '\r\n'.join([lines[0], ','.join(first)] + lines[2:])
+        # 用 csv 模块改单元格再写回去（审计 F-60：以前手工 splitlines + ','.join，单元格里有逗号 / 引号就会把一行拆成两行）。
+        # 顺手让被改的单元格里带上逗号和引号，证明改写与重新解析都不怕这些字符。
+        records = list(csv.reader(io.StringIO(data.decode('utf-8-sig'))))
+        cols = records[0]
+        records[1][cols.index('型号')] = 'pura80'
+        records[1][cols.index('促销权益')] = '赠品, 一年"延保"'
+        buf = io.StringIO()
+        csv.writer(buf, lineterminator='\r\n').writerows(records)
+        edited = '\ufeff' + buf.getvalue()
         status, out, _ = self.req('POST', f'/api/tables/{qp}/import?dryRun=1&echo=1', edited.encode('utf-8'), cookie=cookie,
                                   headers={'Content-Type': 'application/octet-stream'})
         self.assertEqual([x['line'] for x in out['parsedRows']], [2])
         self.assertEqual(out['parsedRows'][0]['row']['型号'], 'pura80')
+        self.assertEqual(out['parsedRows'][0]['row']['促销权益'], '赠品, 一年"延保"')
         status, out, _ = self.req('POST', f'/api/tables/{qp}/import?dryRun=1', data, cookie=cookie,
                                   headers={'Content-Type': 'application/octet-stream'})
         self.assertNotIn('parsedRows', out)

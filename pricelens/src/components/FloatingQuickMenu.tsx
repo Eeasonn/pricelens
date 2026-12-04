@@ -9,7 +9,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { App, Button, Modal, Tooltip } from 'antd';
 import { CodeOutlined, CopyOutlined, DatabaseOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
-import { canAccessAdmin } from '../access/role';
+import { canAccessAdmin, useRole } from '../access/role';
 import { color, fontSize, radius, selectSoft, selectSoftInk, space } from '../theme/tokens';
 import './FloatingQuickMenu.css';
 
@@ -73,7 +73,9 @@ export default function FloatingQuickMenu({
   const [open, setOpen] = useState(false);
   const [contactKey, setContactKey] = useState<'dev' | 'data' | null>(null);
   const { message } = App.useApp();
-  const canFix = canAccessAdmin();
+  // 角色取响应式来源（useRole 订阅会话变化）：菜单展开期间会话被改写，点「纠错模式」时用的是当前角色，
+  // 不是上一次渲染时读到的 localStorage（2026-12-04 审计修复 D-06）
+  const canFix = canAccessAdmin(useRole());
 
   // 点外部自动收起
   useEffect(() => {
@@ -95,6 +97,11 @@ export default function FloatingQuickMenu({
     if (id === 'fix') {
       if (!canFix) {
         message.info('业务访客无修改权限，可联系价格获取专家安卓（60118213）反馈异常');
+        return;
+      }
+      // 已开启时任何视图下都能退出；标签「退出纠错模式」与真实状态一致（审计 D-07）
+      if (fixMode) {
+        onToggleFixMode();
         return;
       }
       if (!fixAvailable) {

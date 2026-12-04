@@ -20,7 +20,10 @@ function median(values: readonly number[]): number {
 
 function monthOf(point: SeriesPoint): string | null {
   if (!point.anchorDate) return null;
-  const date = new Date(point.anchorDate);
+  // 'YYYY-MM-DD' 按本地日期构造（2026-12-04 审计 E-04）：new Date('YYYY-MM-DD') 按 UTC 零点解析，
+  // UTC 以西的时区（拉美各国）落到前一天——周三 7 月 1 号被算进 6 月，销毛的月份归属随浏览器时区变
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(point.anchorDate);
+  const date = ymd ? new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3])) : new Date(point.anchorDate);
   if (Number.isNaN(date.getTime())) return null;
   return bucketIdOfDate(date, 'month');
 }

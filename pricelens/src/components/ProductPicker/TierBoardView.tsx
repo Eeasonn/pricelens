@@ -11,7 +11,7 @@
 // 2026-12-01 深夜第四轮 Eason：①档位标签加回来（每段一行 18 高的紧凑小标，非首段上方 hairline 分段线；不补位）；
 // ②栏头与列体之间不留缝（各画三边）；③多选模式 = 左侧已勾主品小框列 + 右侧主品列。
 // ============================================================
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Checkbox, Popover, Radio, Tooltip } from 'antd';
 import { CheckOutlined, DownOutlined } from '@ant-design/icons';
 import { dimProduct } from '../../data';
@@ -169,12 +169,18 @@ function ConfigChip({ model, shown, currency, onChoose }: { model: BoardModel; s
                 disabled={config.usd == null}
                 data-testid="tier-board-config-option"
                 className="lpl-pk-ghost"
-                onClick={() => { onChoose(config); setOpen(false); }}
+                onClick={(e) => {
+                  // 选项是行的 React 子节点：不拦的话这次点击会冒泡到行的 onClick（onPickMain），
+                  // 换完配置又把旧配置当成主品点一遍（2026-12-04 审计修复 D-20 同处）
+                  e.stopPropagation();
+                  onChoose(config);
+                  setOpen(false);
+                }}
                 style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 8px', border: 'none', borderRadius: radius.control, background: active ? '#e8f1ff' : 'transparent', color: config.usd == null ? color.mute : active ? selectSoftInk : color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: config.usd == null ? 'not-allowed' : 'pointer' }}
               >
                 <span style={{ width: 14, flexShrink: 0, color: selectAccent }}>{active ? <CheckOutlined aria-hidden /> : null}</span>
                 <span className="tnum" style={{ ...NUM, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{configTextOf(config.sel.romram) || '默认配置'}</span>
-                <span className="tnum" style={{ ...NUM, width: 72, flexShrink: 0, fontSize: 12 }}>{config.usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? config.usd : config.local!), currency)}</span>
+                <span data-testid="tier-board-config-price" className="tnum" style={{ ...NUM, minWidth: 72, flexShrink: 0, fontSize: 12, whiteSpace: 'nowrap' }}>{config.usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? config.usd : config.local!), currency)}</span>
               </button>
             );
           })}
@@ -358,6 +364,12 @@ export default function TierBoardView({
   const rowNode = (row: BoardRow, isMainCol: boolean, names: string[], colIndex: number) => {
     const key = row.shown.selKey;
     const toggle = (): void => (isMainCol ? onPickMain(row.shown.sel) : onToggleComp(row.shown.sel));
+    /** 行内勾选框自己的按键：空格走原生切换；回车原生不切换，沿用此前的行为 = 切换这一行 */
+    const boxKeys = (e: ReactKeyboardEvent): void => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      toggle();
+    };
     return (
       <div
         key={key}
@@ -371,6 +383,9 @@ export default function TierBoardView({
         className="lpl-picker-row"
         onClick={toggle}
         onKeyDown={(e) => {
+          // 只处理行自己的按键：行内嵌套的勾选框 / 配置 chip 各自响应自己的（焦点在 chip 上按回车是
+          // 打开浮层，不是取消勾选——2026-12-04 审计修复 D-38）
+          if (e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
         }}
         style={{
@@ -379,11 +394,11 @@ export default function TierBoardView({
         }}
       >
         {isMainCol && multiMain ? (
-          <Checkbox checked={!!selectedMains?.has(key)} aria-label={`主品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onChange={() => onToggleMain?.(row.shown.sel)} style={{ flexShrink: 0, marginRight: 0 }} />
+          <Checkbox checked={!!selectedMains?.has(key)} aria-label={`主品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={() => onToggleMain?.(row.shown.sel)} style={{ flexShrink: 0, marginRight: 0 }} />
         ) : isMainCol ? (
-          <Radio checked={row.isMain} aria-label={`主关注品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
+          <Radio checked={row.isMain} aria-label={`主关注品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
         ) : (
-          <Checkbox checked={row.selected} aria-label={`竞品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
+          <Checkbox checked={row.selected} aria-label={`竞品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
         )}
         <Tooltip title={`${row.model.name}${configTextOf(row.shown.sel.romram) ? ` ${configTextOf(row.shown.sel.romram)}` : ''}`} mouseEnterDelay={0.5}>
           <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, color: color.ink }}>{displayNameOf(row.model.name, names)}</span>
@@ -398,7 +413,7 @@ export default function TierBoardView({
             />
           </span>
         )}
-        <span className="tnum" data-testid="tier-row-price" style={{ ...NUM, width: G.tierPriceW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: color.mute }}>
+        <span className="tnum" data-testid="tier-row-price" style={{ ...NUM, minWidth: G.tierPriceMinW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: color.mute, whiteSpace: 'nowrap' }}>
           {priceText(row.shown.usd, row.shown.local)}
         </span>
       </div>

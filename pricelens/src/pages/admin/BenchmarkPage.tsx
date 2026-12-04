@@ -6,8 +6,8 @@
 //      行 = 我司主品（按系列分组，逐行一个「型号 × 规格」，含多选框、规格标、美元现价、已配数）
 //      列 = 纯竞品品牌列（严格按后台 brandOrderFor(cc, industry) 排序，彻底排除我司品牌！）
 //      格 = 该我司规格 × 该竞品品牌已配置的竞品芯片（传播名 + 规格 + 美元价 + 价差 + ×移除）。
-//  · 点击任一矩阵单元格 → 右侧 440px Drawer，仅列出该竞品品牌在当前国家 × 产业下的有价规格，
-//    按 |Δ$| 升序排，支持搜索与「只看同档位」过滤，勾选即实时写入草稿并亮起保存条。
+//  · 点击任一矩阵单元格 → 右侧 440px Drawer，列出该竞品品牌在当前国家 × 产业下的全部规格
+//    （含当前没有现价的，价格列显示「—」），按 |Δ$| 升序排，支持搜索与「只看同档位」过滤，勾选即实时写入草稿并亮起保存条。
 //  · 保留全部已导出的纯函数与类型，按 (国家, 主品牌, 主型号, 主配置1, 主配置2) 粒度精准写回对标表。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -15,10 +15,11 @@ import { Alert, App, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Se
 import type { MenuProps } from 'antd';
 import { CloseOutlined, DownOutlined, PlusOutlined, SaveOutlined, SearchOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { dimProduct, dimRegion } from '../../data';
-import { AdminApiError, fetchAllRows, refreshPack, writeRows, type TableRow } from '../../data/adminApi';
+import { AdminApiError, apiErrorText, fetchAllRows, refreshNote, refreshPack, rowsToCsv, trackAnalyticsEvent, writeRows, type RowResult, type TableRow } from '../../data/adminApi';
 import { brandOrderFor, sortBrandsByOrder } from '../../dataModel/brandOrder';
 import { currentPricesByGroup, groupKeyOf, type GroupPriceEntry } from '../../dataModel/tierPrice';
 import { productDisplayName } from '../../dataModel/displayName';
+import { downloadXlsx } from '../../dataModel/xlsx';
 import type { Industry } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
 import { setLeaveGuard } from '../../state/PageContext';
@@ -28,9 +29,11 @@ import { brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand } from
 import RegionCountrySelect from '../../components/FilterBar/RegionCountrySelect';
 import { priceMatches } from '../../components/ProductPicker/recommend';
 import { selKey } from '../../state/mainSelection';
-import { AdminCard, AdminProvider, adminFont, formatInt } from './adminUi';
+import { AdminCard, AdminProvider, adminFont, formatInt, localStamp, saveBlob } from './adminUi';
 import { nk } from './productTreeModel';
 import TableQuickIO from './TableQuickIO';
+// 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33）
+import { ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY_CODE } from './adminIndustries';
 
 /** 国家编码 → dimRegion 行（双层筛选器的路径用） */
 const dimRegionOf = (cc: string): (typeof dimRegion)[number] | undefined => dimRegion.find((r) => r.country_code === cc);
@@ -178,6 +181,32 @@ export function compDisplayOf(c: Pick<BenchComp, 'brand' | 'model' | 'cat1' | 'c
   return p ? productDisplayName(p) : c.model;
 }
 
+/** 对标表的列（「仅导出当前筛选」由前端生成文件时用；与服务端 tables.py 的列序一致） */
+export const BENCH_TABLE_COLUMNS: string[] = [
+  '行ID', '国家', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4', '对标次序',
+  '竞品品牌', '竞品型号', '竞品配置1', '竞品配置2', '竞品配置3', '竞品配置4',
+];
+
+/** 保存被拒的行里，原因是「竞品侧在主表没有价格行」的竞品 → 对应到主品规格与竞品键
+ *  （2026-12-04 审计 C-45）。服务端对「竞品侧」逐行要求在该国有价格行，配好的竞品一旦在主表里
+ *  没了价格行，整批都会被拒；results 的 line = 本次提交批内序号（1 起）。主品侧被拒的不在此列。 */
+export function staleCompsOf(
+  results: readonly RowResult[],
+  upserts: readonly TableRow[],
+  units: readonly { unitKey: string; model: string; group: { cat1: string; cat2: string } }[],
+): { unitKey: string; compKey: string }[] {
+  const out: { unitKey: string; compKey: string }[] = [];
+  for (const r of results) {
+    if (r.status !== 'error' || !r.reasons.some((x) => x.startsWith('竞品侧') && x.includes('没有价格行'))) continue;
+    const row = upserts[(r.line ?? 0) - 1];
+    if (!row) continue;
+    const u = units.find((x) => x.model === (row['主型号'] ?? '').trim() && x.group.cat1 === (row['主配置1'] ?? '').trim() && x.group.cat2 === (row['主配置2'] ?? '').trim());
+    if (!u) continue;
+    out.push({ unitKey: u.unitKey, compKey: compKeyOf({ brand: row['竞品品牌'] ?? '', model: row['竞品型号'] ?? '', cat1: row['竞品配置1'] ?? '', cat2: row['竞品配置2'] ?? '' }) });
+  }
+  return out;
+}
+
 // ---------------- 模板（localStorage，按国家 × 产业分） ----------------
 
 export interface BenchTemplate {
@@ -186,35 +215,57 @@ export interface BenchTemplate {
 }
 
 export const BENCH_TPL_KEY = 'LPL3.admin.benchTemplates';
+/** 每个范围（国家 × 产业）最多保留的模板数；超出时最旧的被挤出（存之前在弹窗里提示是哪一个） */
+export const BENCH_TPL_MAX = 20;
 export const benchTplScopeKey = (cc: string, industry: string): string => `${cc}|${industry}`;
 
+const isText = (v: unknown): v is string => typeof v === 'string';
+
+/** 单个模板的结构校验：name 非空字符串 + comps 里每款四个字段都是字符串；不合格返回 null */
+function parseTemplate(raw: unknown): BenchTemplate | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const t = raw as Record<string, unknown>;
+  if (!isText(t.name) || !t.name.trim() || !Array.isArray(t.comps)) return null;
+  const comps: BenchTemplate['comps'] = [];
+  for (const c of t.comps as unknown[]) {
+    if (!c || typeof c !== 'object') return null;
+    const o = c as Record<string, unknown>;
+    const { brand, model, cat1, cat2 } = o;
+    if (!isText(brand) || !isText(model) || !isText(cat1) || !isText(cat2)) return null;
+    comps.push({ brand, model, cat1, cat2 });
+  }
+  return { name: t.name, comps };
+}
+
+/** 读全部模板（2026-12-04 审计 C-45）：逐个做结构校验——此前只判 typeof raw === 'object'，
+ *  旧结构 / 损坏数据会在渲染 t.comps.length 时抛错。坏的那一条跳过，不连累同范围的其它模板。 */
 export function readBenchTemplates(): Record<string, BenchTemplate[]> {
   try {
-    const raw = JSON.parse(window.localStorage.getItem(BENCH_TPL_KEY) ?? '{}') as Record<string, BenchTemplate[]>;
-    return raw && typeof raw === 'object' ? raw : {};
+    const raw = JSON.parse(window.localStorage.getItem(BENCH_TPL_KEY) ?? '{}') as unknown;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, BenchTemplate[]> = {};
+    for (const [scope, list] of Object.entries(raw as Record<string, unknown>)) {
+      if (!Array.isArray(list)) continue;
+      const ok = list.map(parseTemplate).filter((t): t is BenchTemplate => t != null);
+      if (ok.length) out[scope] = ok;
+    }
+    return out;
   } catch {
     return {};
   }
 }
 
-export function writeBenchTemplates(all: Record<string, BenchTemplate[]>): void {
+/** 写全部模板；返回是否真的写进去了（隐私模式 / 配额满时 localStorage 会抛错） */
+export function writeBenchTemplates(all: Record<string, BenchTemplate[]>): boolean {
   try {
     window.localStorage.setItem(BENCH_TPL_KEY, JSON.stringify(all));
+    return true;
   } catch {
-    /* 隐私模式等：记忆失败不影响使用 */
+    return false;
   }
 }
 
 // ---------------- 产业与内部类型 ----------------
-
-const INDUSTRIES: [Industry, string][] = [
-  ['phone', '手机'],
-  ['tablet', '平板'],
-  ['wearable', '穿戴'],
-  ['audio', '音频'],
-  ['iot', 'IoT'],
-  ['pc', 'PC'],
-];
 
 interface MainUnit {
   unitKey: string;
@@ -236,7 +287,7 @@ type PairStatus = 'all' | 'empty' | 'paired';
 /** 初始范围：第一个启用国家 + 该国有我司产品的第一档产业 */
 function initialScope(): { cc: string; industry: Industry } {
   const cc = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? '';
-  const industry = INDUSTRIES.find(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc)))?.[0] ?? 'phone';
+  const industry = ADMIN_INDUSTRY_ENTRIES.find(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc)))?.[0] ?? DEFAULT_ADMIN_INDUSTRY_CODE;
   return { cc, industry };
 }
 
@@ -250,7 +301,7 @@ function formatDelta(compUsd: number | null, mainUsd: number | null): { text: st
 }
 
 export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const init = useMemo(() => initialScope(), []);
   const [cc, setCc] = useState<string>(init.cc);
   const [industry, setIndustry] = useState<Industry>(init.industry);
@@ -285,16 +336,22 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
   const ob = ownBrand();
   const idx = useMemo(() => productIndexes(), []);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const reqIdRef = useRef(0);
+
+  /** silent = 保存后原位重读（不出「正在读取」——那会让整个矩阵重挂、滚动位置回到顶部，审计 C-45） */
+  const load = useCallback(async (silent = false): Promise<void> => {
+    const seq = ++reqIdRef.current;
+    if (!silent) setLoading(true);
     setLoadError(null);
     try {
       const r = await fetchAllRows('对标表');
+      if (seq !== reqIdRef.current) return;
       setBaseRows(r.rows);
     } catch (e) {
-      setLoadError(e instanceof Error ? e.message : String(e));
+      if (seq !== reqIdRef.current) return;
+      setLoadError(apiErrorText(e));
     } finally {
-      setLoading(false);
+      if (seq === reqIdRef.current) setLoading(false);
     }
   }, []);
 
@@ -304,15 +361,29 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
 
   useEffect(() => {
     setLeaveGuard(() => editsRef.current.size === 0 || window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，离开后将丢失。确定离开？`));
-    return () => setLeaveGuard(null);
+    const onUnload = (e: BeforeUnloadEvent): void => {
+      if (editsRef.current.size > 0) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      setLeaveGuard(null);
+      window.removeEventListener('beforeunload', onUnload);
+    };
   }, []);
 
   const byGroup = useMemo(() => currentPricesByGroup(industry, cc), [industry, cc]);
 
   const switchScope = (nextCc: string, nextIndustry: Industry): void => {
-    const supported = INDUSTRIES.filter(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(nextCc))).map(([code]) => code);
+    const supported = ADMIN_INDUSTRY_ENTRIES.filter(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(nextCc))).map(([code]) => code);
     const ind = supported.includes(nextIndustry) ? nextIndustry : supported[0];
-    if (ind == null) return;
+    // 目标国家没有任何我司产品时不切换——此前静默返回，国家选择框弹回原值、没有任何说明（审计 C-45）
+    if (ind == null) {
+      message.warning(`该国没有我司产品价格数据，未切换`);
+      return;
+    }
     if (editsRef.current.size > 0 && !window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，切换国家 / 产业将丢弃。确定切换？`)) return;
     if (nextCc !== cc) setCc(nextCc);
     if (ind !== industry) setIndustry(ind);
@@ -466,51 +537,88 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
 
   const fillBlankCellsByPrice = (): void => {
     if (!batchTargets.length) return;
+    // 先在 updater 外面把结果算好，再一次性写入（2026-12-04 审计 C-45）：此前计数在 setEdits 的
+    // updater 里累加——updater 必须是纯函数，开发模式（StrictMode 双调用）下提示数字翻倍。
+    const n = new Map(editsRef.current);
     let filledCells = 0;
     let touchedRows = 0;
-    setEdits((m) => {
-      const n = new Map(m);
-      for (const u of batchTargets) {
-        const cur = n.get(u.unitKey) ?? u.baseComps;
-        const coveredBrands = new Set(cur.map((c) => c.brand));
-        const matches = priceMatches(u.sel, 15, { industry, countryCode: cc, byGroup });
-        const additions: BenchComp[] = [];
-        for (const match of matches) {
-          const c = selToComp(match.sel, idx, byGroup);
-          if (c.brand === ob || coveredBrands.has(c.brand)) continue;
-          coveredBrands.add(c.brand);
-          additions.push(c);
-          filledCells += 1;
-        }
-        if (additions.length) {
-          touchedRows += 1;
-          const merged = [...cur, ...additions];
-          const sameAsBase = merged.length === u.baseComps.length && merged.every((c, i) => compKeyOf(c) === compKeyOf(u.baseComps[i]));
-          if (sameAsBase) n.delete(u.unitKey);
-          else n.set(u.unitKey, merged);
-        }
+    for (const u of batchTargets) {
+      const cur = n.get(u.unitKey) ?? u.baseComps;
+      const coveredBrands = new Set(cur.map((c) => c.brand));
+      const matches = priceMatches(u.sel, 15, { industry, countryCode: cc, byGroup });
+      const additions: BenchComp[] = [];
+      for (const match of matches) {
+        const c = selToComp(match.sel, idx, byGroup);
+        if (c.brand === ob || coveredBrands.has(c.brand)) continue;
+        coveredBrands.add(c.brand);
+        additions.push(c);
+        filledCells += 1;
       }
-      return n;
-    });
+      if (additions.length) {
+        touchedRows += 1;
+        const merged = [...cur, ...additions];
+        const sameAsBase = merged.length === u.baseComps.length && merged.every((c, i) => compKeyOf(c) === compKeyOf(u.baseComps[i]));
+        if (sameAsBase) n.delete(u.unitKey);
+        else n.set(u.unitKey, merged);
+      }
+    }
+    setEdits(n);
     if (filledCells > 0) message.success(`已按近价（±15%）为 ${touchedRows} 个主品规格补齐 ${filledCells} 个空白品牌格`);
     else message.info('所选主品规格没有符合 ±15% 近价条件的空白品牌格');
   };
 
   const applyTierMatches = (): void => {
     if (!batchTargets.length) return;
-    setEdits((m) => {
-      const n = new Map(m);
-      for (const u of batchTargets) {
-        const comps = tierNearestMatches(u.sel, byGroup)
-          .map((sel) => selToComp(sel, idx, byGroup))
-          .filter((c) => c.brand !== ob);
-        const sameAsBase = comps.length === u.baseComps.length && comps.every((c, i) => compKeyOf(c) === compKeyOf(u.baseComps[i]));
-        if (sameAsBase) n.delete(u.unitKey);
-        else n.set(u.unitKey, comps);
+    // 无现价 / 无档位 / 同档无竞品的主品跳过，绝不清空其已有竞品配置（C-42）
+    const planned: { u: MainUnit; comps: BenchComp[]; hadExisting: boolean }[] = [];
+    let skipped = 0;
+    for (const u of batchTargets) {
+      if (u.usd == null || u.tier == null) {
+        skipped += 1;
+        continue;
       }
-      return n;
-    });
-    message.success(`已按同档位近价给 ${batchTargets.length} 个主品规格自动配竞品`);
+      const comps = tierNearestMatches(u.sel, byGroup)
+        .map((sel) => selToComp(sel, idx, byGroup))
+        .filter((c) => c.brand !== ob);
+      if (comps.length === 0) {
+        skipped += 1;
+        continue;
+      }
+      planned.push({ u, comps, hadExisting: compsOf(u).length > 0 });
+    }
+    if (!planned.length) {
+      message.info('所选主品规格暂无可按同档位近价自动匹配的竞品，已保持原配置');
+      return;
+    }
+    const newCount = planned.filter((x) => !x.hadExisting).length;
+    const overwriteCount = planned.filter((x) => x.hadExisting).length;
+    const commitPlanned = (): void => {
+      setEdits((m) => {
+        const n = new Map(m);
+        for (const { u, comps } of planned) {
+          const sameAsBase = comps.length === u.baseComps.length && comps.every((c, i) => compKeyOf(c) === compKeyOf(u.baseComps[i]));
+          if (sameAsBase) n.delete(u.unitKey);
+          else n.set(u.unitKey, comps);
+        }
+        return n;
+      });
+      const parts: string[] = [];
+      if (newCount > 0) parts.push(`新配 ${newCount} 个`);
+      if (overwriteCount > 0) parts.push(`覆盖 ${overwriteCount} 个`);
+      if (skipped > 0) parts.push(`跳过无可配 ${skipped} 个（保持原样）`);
+      message.success(`已按同档位近价自动配竞品：${parts.join('，')}`);
+    };
+    if (overwriteCount > 0) {
+      modal.confirm({
+        title: '覆盖已有竞品配置？',
+        content: `将覆盖 ${overwriteCount} 个已有配置的主品规格${newCount > 0 ? `，并新配 ${newCount} 个` : ''}${skipped > 0 ? `；另有 ${skipped} 个无现价/无同档竞品将保持原样` : ''}。`,
+        okText: '确认覆盖',
+        cancelText: '取消',
+        onOk: commitPlanned,
+      });
+      return;
+    }
+    commitPlanned();
   };
 
   // ---- 模板 ----
@@ -529,6 +637,12 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
     setTplName(`模板 ${templates.length + 1}`);
   };
 
+  /** 保存模板前给弹窗看的两句提示：同名会被覆盖 / 已满时最旧的会被挤出（此前都是静默发生，审计 C-45） */
+  const tplSaveNote = (name: string): { overwrite: boolean; evicted: string | null } => {
+    const rest = templates.filter((t) => t.name !== name);
+    return { overwrite: templates.some((t) => t.name === name), evicted: rest.length >= BENCH_TPL_MAX ? (rest[rest.length - 1]?.name ?? null) : null };
+  };
+
   const saveTemplate = (name: string): void => {
     const u = tplTargetKey ? unitMap.get(tplTargetKey) : null;
     if (!u) return;
@@ -536,8 +650,12 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
     const all = readBenchTemplates();
     const key = benchTplScopeKey(cc, industry);
     const list = (all[key] ?? []).filter((t) => t.name !== name);
-    all[key] = [{ name, comps: comps.map((c) => ({ brand: c.brand, model: c.model, cat1: c.cat1, cat2: c.cat2 })) }, ...list].slice(0, 20);
-    writeBenchTemplates(all);
+    all[key] = [{ name, comps: comps.map((c) => ({ brand: c.brand, model: c.model, cat1: c.cat1, cat2: c.cat2 })) }, ...list].slice(0, BENCH_TPL_MAX);
+    // 没写进去（隐私模式 / 配额满）就不关弹窗、不报成功——此前写入失败被吞掉，界面仍提示「已存为模板」
+    if (!writeBenchTemplates(all)) {
+      message.error('模板没能写入本机浏览器存储（隐私模式或存储已满），未保存');
+      return;
+    }
     setTplTargetKey(null);
     setTplEpoch((n) => n + 1);
     message.success(`已存为模板「${name}」`);
@@ -548,16 +666,31 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
     const comps = t.comps
       .map((c) => compOfRow({ 竞品品牌: c.brand, 竞品型号: c.model, 竞品配置1: c.cat1, 竞品配置2: c.cat2 }, idx, byGroup))
       .filter((c) => c.brand !== ob);
-    setEdits((m) => {
-      const n = new Map(m);
-      for (const u of batchTargets) {
-        const sameAsBase = comps.length === u.baseComps.length && comps.every((c, i) => compKeyOf(c) === compKeyOf(u.baseComps[i]));
-        if (sameAsBase) n.delete(u.unitKey);
-        else n.set(u.unitKey, comps.map((c) => ({ ...c })));
-      }
-      return n;
-    });
-    message.success(`已套用模板「${t.name}」到 ${batchTargets.length} 个主品规格`);
+    const commit = (): void => {
+      setEdits((m) => {
+        const n = new Map(m);
+        for (const u of batchTargets) {
+          const sameAsBase = comps.length === u.baseComps.length && comps.every((c, i) => compKeyOf(c) === compKeyOf(u.baseComps[i]));
+          if (sameAsBase) n.delete(u.unitKey);
+          else n.set(u.unitKey, comps.map((c) => ({ ...c })));
+        }
+        return n;
+      });
+      message.success(`已套用模板「${t.name}」到 ${batchTargets.length} 个主品规格`);
+    };
+    // 整行替换已有配置前先确认（与「按档位自动配」同一规则；此前直接覆盖，审计 C-45）
+    const overwriteCount = batchTargets.filter((u) => compsOf(u).length > 0).length;
+    if (overwriteCount > 0) {
+      modal.confirm({
+        title: '覆盖已有竞品配置？',
+        content: `将把模板「${t.name}」套用到 ${batchTargets.length} 个主品规格，其中 ${overwriteCount} 个已有配置会被整行替换。`,
+        okText: '确认套用',
+        cancelText: '取消',
+        onOk: commit,
+      });
+      return;
+    }
+    commit();
   };
 
   const templateMenuItems: MenuProps['items'] = [
@@ -576,14 +709,18 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
 
   // ---- 保存 ----
   const discard = (): void => setEdits(new Map());
-  const onSave = async (): Promise<void> => {
-    if (!edits.size) return;
+  /** 保存被拒且原因是「竞品侧在主表没有价格行」的竞品：报错条上给一键移除重存 */
+  const [staleRejected, setStaleRejected] = useState<{ unitKey: string; compKey: string }[]>([]);
+  const onSave = async (draft: Map<string, BenchComp[]> = edits): Promise<void> => {
+    if (!draft.size) return;
     setSaving(true);
     setSaveError(null);
+    setStaleRejected([]);
+    const savedKeys = [...draft.keys()];
     const brandRank = new Map(compBrands.map((b, i) => [b, i]));
     const upserts: TableRow[] = [];
     const deletes: string[] = [];
-    for (const [unitKey, comps] of edits) {
+    for (const [unitKey, comps] of draft) {
       const u = unitMap.get(unitKey);
       if (!u) continue;
       for (const r of mainRowsOf(baseRows, cc, u.brand, u.model, u.group.cat1, u.group.cat2)) {
@@ -598,19 +735,68 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
       upserts.push(...compsToRows(cc, u.brand, u.model, u.group.cat1, u.group.cat2, ordered));
     }
     try {
-      await writeRows('对标表', upserts, deletes, `管理台-对标表（${edits.size} 个主品规格）`);
-      await refreshPack();
-      message.success(`已保存 ${edits.size} 个主品规格的竞品配置；价格走势「按产品」的竞品已刷新`);
-      setEdits(new Map());
-      await load();
+      await writeRows('对标表', upserts, deletes, `管理台-对标表（${draft.size} 个主品规格）`);
+      const refreshed = await refreshPack();
+      const msg = refreshed.ok
+        ? `已保存 ${draft.size} 个主品规格的竞品配置；价格走势「按产品」的竞品已刷新`
+        : `已保存 ${draft.size} 个主品规格的竞品配置${refreshNote(refreshed)}`;
+      if (refreshed.ok) message.success(msg);
+      else message.warning(msg);
+      // 只清掉这次保存过的那些规格——保存期间在矩阵 / 抽屉里新做的改动留着（此前整体清空，审计 C-45）
+      setEdits((m) => {
+        const cur = [...m.keys()];
+        if (cur.length === savedKeys.length && savedKeys.every((k, i) => cur[i] === k)) return new Map();
+        const n = new Map(m);
+        for (const k of savedKeys) n.delete(k);
+        return n;
+      });
+      await load(true);
     } catch (e) {
-      setSaveError(e instanceof AdminApiError && e.results.length ? `${e.message}（${e.results.filter((r) => r.status === 'error').length} 行未通过校验）` : e instanceof Error ? e.message : String(e));
+      setSaveError(apiErrorText(e));
+      setStaleRejected(e instanceof AdminApiError ? staleCompsOf(e.results, upserts, allUnits) : []);
     } finally {
       setSaving(false);
     }
   };
 
-  // ---- 抽屉候选列表：仅限 (drawerCell.brand) 在当前国家 × 产业下的有价规格，按 |Δ$| 升序 ----
+  /** 把被拒的「已无价格行」竞品从草稿里拿掉，再保存一次 */
+  const retryWithoutStale = (): void => {
+    const drop = new Map<string, Set<string>>();
+    for (const { unitKey, compKey } of staleRejected) {
+      const s = drop.get(unitKey) ?? new Set<string>();
+      s.add(compKey);
+      drop.set(unitKey, s);
+    }
+    const n = new Map(editsRef.current);
+    for (const [unitKey, keys] of drop) {
+      const comps = n.get(unitKey);
+      const u = unitMap.get(unitKey);
+      if (!comps || !u) continue;
+      const left = comps.filter((c) => !keys.has(compKeyOf(c)));
+      const sameAsBase = left.length === u.baseComps.length && left.every((c, i) => compKeyOf(c) === compKeyOf(u.baseComps[i]));
+      if (sameAsBase) n.delete(unitKey);
+      else n.set(unitKey, left);
+    }
+    setEdits(n);
+    setSaveError(null);
+    setStaleRejected([]);
+    void onSave(n);
+  };
+
+  /** 「仅导出当前筛选」：页面上的 系列 / 配对状态 / 搜索 是前端筛选，服务端导出不认识；
+   *  有这类筛选时由前端按屏幕上可见的规格生成文件（与价格明细的 C-04 同一做法） */
+  const pageFiltered = seriesFilter !== '' || pairFilter !== 'all' || query.trim() !== '';
+  const exportFiltered = (format: 'xlsx' | 'csv'): void => {
+    const keys = new Set(visibleUnits.map((u) => `${u.brand}\u001f${u.model}\u001f${u.group.cat1}\u001f${u.group.cat2}`));
+    const rows = baseRows.filter((r) => r['国家'] === cc && keys.has([r['主品牌'] ?? '', r['主型号'] ?? '', (r['主配置1'] ?? '').trim(), (r['主配置2'] ?? '').trim()].join('\u001f')));
+    const stamp = localStamp().slice(0, 10);
+    const name = `对标表-当前筛选-${stamp}`;
+    if (format === 'xlsx') downloadXlsx([{ name: '对标表', rows: [BENCH_TABLE_COLUMNS, ...rows.map((r) => BENCH_TABLE_COLUMNS.map((c) => r[c] ?? ''))] }], `${name}.xlsx`);
+    else saveBlob(rowsToCsv(BENCH_TABLE_COLUMNS, rows), `${name}.csv`);
+    trackAnalyticsEvent({ type: 'export', page: 'config', detail: '对标表:page-filtered-' + format });
+  };
+
+  // ---- 抽屉候选列表：该竞品品牌在当前国家 × 产业下的全部规格（含当前没有现价的），按 |Δ$| 升序 ----
   const drawerUnit = drawerCell ? unitMap.get(drawerCell.unitKey) ?? null : null;
   const drawerBrand = drawerCell?.brand ?? null;
   const drawerComps = useMemo(() => {
@@ -619,30 +805,38 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
   }, [drawerUnit, drawerBrand, compsOf]);
   const drawerSelectedKeys = useMemo(() => new Set(drawerComps.map((c) => compKeyOf(c))), [drawerComps]);
 
-  const drawerCandidates = useMemo(() => {
+  /** 该品牌在当前国家 × 产业下的全部候选（不带搜索 / 同档过滤，供孤儿判定使用，C-43） */
+  const drawerAllBrandCandidates = useMemo(() => {
     if (!drawerUnit || !drawerBrand) return [];
-    const k = drawerSearch.trim() ? nk(drawerSearch) : '';
     const list: { entry: GroupPriceEntry; comp: BenchComp; display: string; config: string; gap: number }[] = [];
     for (const entry of byGroup.values()) {
       if (brandOfModel(entry.sel.modelId) !== drawerBrand) continue;
-      if (drawerSameTier && drawerUnit.tier != null && entry.tier !== drawerUnit.tier) continue;
       const comp = selToComp(entry.sel, idx, byGroup);
       const display = compDisplayOf(comp, idx);
       const config = configTextOf(entry.sel.romram);
-      if (k && !nk(comp.model).includes(k) && !nk(display).includes(k) && !nk(config).includes(k)) continue;
       const gap = entry.price.usd != null && drawerUnit.usd != null ? Math.abs(entry.price.usd - drawerUnit.usd) : Number.POSITIVE_INFINITY;
       list.push({ entry, comp, display, config, gap });
     }
     list.sort((a, b) => a.gap - b.gap || a.display.localeCompare(b.display, 'en', { numeric: true }) || compareRomram(a.entry.sel.romram, b.entry.sel.romram));
     return list;
-  }, [drawerUnit, drawerBrand, byGroup, drawerSearch, drawerSameTier, idx]);
+  }, [drawerUnit, drawerBrand, byGroup, idx]);
 
-  /** 已配置但当前不在有价候选中的历史规格（仍允许查看与取消） */
+  const drawerCandidates = useMemo(() => {
+    if (!drawerUnit || !drawerBrand) return [];
+    const k = drawerSearch.trim() ? nk(drawerSearch) : '';
+    return drawerAllBrandCandidates.filter(({ entry, comp, display, config }) => {
+      if (drawerSameTier && drawerUnit.tier != null && entry.tier !== drawerUnit.tier) return false;
+      if (k && !nk(comp.model).includes(k) && !nk(display).includes(k) && !nk(config).includes(k)) return false;
+      return true;
+    });
+  }, [drawerUnit, drawerBrand, drawerAllBrandCandidates, drawerSearch, drawerSameTier]);
+
+  /** 已配置但当前不在该品牌候选全集中的历史规格（不被搜索/同档过滤误判，C-43） */
   const drawerOrphanComps = useMemo(() => {
     if (!drawerComps.length) return [];
-    const candKeys = new Set(drawerCandidates.map((x) => compKeyOf(x.comp)));
+    const candKeys = new Set(drawerAllBrandCandidates.map((x) => compKeyOf(x.comp)));
     return drawerComps.filter((c) => !candKeys.has(compKeyOf(c)));
-  }, [drawerComps, drawerCandidates]);
+  }, [drawerComps, drawerAllBrandCandidates]);
 
   const allVisibleChecked = visibleUnits.length > 0 && visibleUnits.every((u) => checked.has(u.unitKey));
   const someVisibleChecked = visibleUnits.some((u) => checked.has(u.unitKey));
@@ -672,10 +866,10 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
           <Space size={space.xs} wrap>
             {canEdit && (
               <>
-                <Button size="small" icon={<ThunderboltOutlined />} onClick={fillBlankCellsByPrice} disabled={!batchTargets.length} aria-label="一键近价补齐空白格">
+                <Button size="small" icon={<ThunderboltOutlined />} onClick={fillBlankCellsByPrice} disabled={saving || !batchTargets.length} aria-label="一键近价补齐空白格">
                   一键近价补齐空白格
                 </Button>
-                <Button size="small" onClick={applyTierMatches} disabled={!batchTargets.length} aria-label="按档位自动配">
+                <Button size="small" onClick={applyTierMatches} disabled={saving || !batchTargets.length} aria-label="按档位自动配">
                   按档位自动配
                 </Button>
                 <Dropdown menu={{ items: templateMenuItems }} trigger={['click']}>
@@ -685,7 +879,18 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                 </Dropdown>
               </>
             )}
-            <TableQuickIO table="对标表" canEdit={canEdit} filteredQuery={cc ? { filters: { 国家: cc } } : undefined} onImported={load} />
+            <TableQuickIO
+              table="对标表"
+              canEdit={canEdit}
+              filteredQuery={cc ? { filters: { 国家: cc } } : undefined}
+              onExportFiltered={pageFiltered ? exportFiltered : undefined}
+              unsavedCount={edits.size}
+              onImported={async () => {
+                if (editsRef.current.size > 0 && !window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，刷新将丢弃。确定刷新？`)) return;
+                setEdits(new Map());
+                await load();
+              }}
+            />
           </Space>
         }
       >
@@ -718,7 +923,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
             aria-label="产业"
             value={industry}
             onChange={(v) => switchScope(cc, v as Industry)}
-            options={INDUSTRIES.map(([code, label]) => {
+            options={ADMIN_INDUSTRY_ENTRIES.map(([code, label]) => {
               const supported = dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc));
               return { label, value: code, disabled: !supported };
             })}
@@ -788,7 +993,21 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
             </Button>
           </div>
         )}
-        {saveError && <Alert type="error" showIcon message={`保存失败：${saveError}`} style={{ marginBottom: space.md }} />}
+        {saveError && (
+          <Alert
+            type="error"
+            showIcon
+            message={`保存失败：${saveError}`}
+            description={
+              staleRejected.length > 0 ? (
+                <Button size="small" danger disabled={saving} onClick={retryWithoutStale} data-testid="bench-retry-without-stale">
+                  移除 {formatInt(staleRejected.length)} 个已无价格行的竞品并重新保存
+                </Button>
+              ) : undefined
+            }
+            style={{ marginBottom: space.md }}
+          />
+        )}
         {loadError && <Alert type="error" showIcon message={`对标表读取失败：${loadError}`} style={{ marginBottom: space.md }} />}
 
         {/* 二维规格对标矩阵 */}
@@ -875,7 +1094,11 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                           <BrandDot brand={brand} />
                           <span title={brand}>{brandLabelOf(brand)}</span>
-                          <span className="tnum" style={{ marginLeft: 'auto', fontSize: adminFont.note, fontWeight: 400, color: color.mute }}>
+                          <span
+                            className="tnum"
+                            title={`已配 ${brandLabelOf(brand)} 竞品的我司规格数 / 当前我司规格数`}
+                            style={{ marginLeft: 'auto', fontSize: adminFont.note, fontWeight: 400, color: color.mute }}
+                          >
                             {formatInt(pairedRows)}/{formatInt(visibleUnits.length)}
                           </span>
                         </div>
@@ -1008,7 +1231,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                       {canEdit && <Checkbox checked onChange={() => toggleCompForUnit(drawerUnit.unitKey, c)} />}
                       <span style={{ flex: 1, color: color.ink }}>{compDisplayOf(c, idx)}</span>
                       {configTextOf(c.romram) && <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>{configTextOf(c.romram)}</span>}
-                      <span style={{ fontSize: adminFont.note, color: color.mute }}>暂无价格</span>
+                      <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>{c.usd == null ? '暂无价格' : formatPrice(Math.round(c.usd), 'usd')}</span>
                     </label>
                   );
                 })}
@@ -1017,22 +1240,22 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
 
             {/* 该竞品品牌有价规格候选（按 |Δ$| 升序） */}
             {drawerCandidates.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`${brandLabelOf(drawerBrand)} 在当前条件下没有有价规格`} />
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`${brandLabelOf(drawerBrand)} 在当前条件下没有可选规格`} />
             ) : (
+              // 可编辑时整行是 <label>：点行内任意位置 = 勾选 / 取消，Tab 只在多选框上停一次（审计 C-46）
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }} data-testid="bench-drawer-list">
                 {drawerCandidates.map(({ entry, comp, display, config }) => {
                   const k = compKeyOf(comp);
                   const selected = drawerSelectedKeys.has(k);
                   const delta = formatDelta(entry.price.usd, drawerUnit.usd);
                   const sameTier = drawerUnit.tier != null && entry.tier === drawerUnit.tier;
+                  const Row = canEdit ? 'label' : 'div';
                   return (
-                    <div
+                    <Row
                       key={k}
                       data-testid="bench-drawer-candidate"
                       data-comp-key={k}
-                      onClick={() => {
-                        if (canEdit) toggleCompForUnit(drawerUnit.unitKey, comp);
-                      }}
+                      data-selected={selected || undefined}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
@@ -1078,7 +1301,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                           {delta.text}
                         </span>
                       )}
-                    </div>
+                    </Row>
                   );
                 })}
               </div>
@@ -1102,10 +1325,23 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
         {(() => {
           const u = tplTargetKey ? unitMap.get(tplTargetKey) : null;
           const cnt = u ? compsOf(u).length : 0;
+          const note = tplName.trim() ? tplSaveNote(tplName.trim()) : null;
           return (
-            <div style={{ fontSize: adminFont.body, color: color.mute, marginBottom: 10 }}>
-              将保存主品（{u?.display}{u?.config ? ` · ${u.config}` : ''}）的 <span className="tnum">{cnt}</span> 款竞品；模板按 国家 × 产业 存储，可套用到所选主品规格。
-            </div>
+            <>
+              <div style={{ fontSize: adminFont.body, color: color.mute, marginBottom: 10 }}>
+                将保存主品（{u?.display}{u?.config ? ` · ${u?.config}` : ''}）的 <span className="tnum">{cnt}</span> 款竞品；模板按 国家 × 产业 存储，可套用到所选主品规格。
+              </div>
+              {note?.overwrite && (
+                <div role="alert" data-testid="bench-tpl-overwrite-note" style={{ fontSize: adminFont.note, color: color.error, marginBottom: 6 }}>
+                  已有同名模板，保存将覆盖它。
+                </div>
+              )}
+              {note?.evicted && (
+                <div role="alert" data-testid="bench-tpl-evict-note" style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 6 }}>
+                  模板已满（<span className="tnum">{BENCH_TPL_MAX}</span> 个），保存后将移除最旧的「{note?.evicted}」。
+                </div>
+              )}
+            </>
           );
         })()}
         <Input
@@ -1229,7 +1465,7 @@ function SeriesBlock({
                     <span className="tnum" style={{ color: color.ink, fontWeight: 500 }}>
                       {u.usd == null ? '—' : formatPrice(Math.round(u.usd), 'usd')}
                     </span>
-                    <span className="tnum" data-testid="bench-main-compcount">
+                    <span className="tnum" data-testid="bench-main-compcount" title="该规格已配置的竞品款数">
                       已配 {formatInt(comps.length)}
                     </span>
                     {dirty && (
@@ -1312,6 +1548,8 @@ function SeriesBlock({
                                   e.stopPropagation();
                                   onRemoveComp(u.unitKey, c);
                                 }}
+                                /* 键盘按在「移除」上回车 / 空格只做移除，不再冒泡到外层格子把抽屉也打开（审计 C-46） */
+                                onKeyDown={(e) => e.stopPropagation()}
                                 style={{
                                   width: 18,
                                   height: 18,

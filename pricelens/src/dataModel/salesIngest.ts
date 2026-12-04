@@ -60,15 +60,40 @@ export interface NormalizedSales {
   unmatched: number;
   /** 周期间非法 / 销量非正数的行数 */
   skipped: number;
+  /** 国家与型号都对得上、但配置1–3 与该型号在产品树里的任何配置都不相等的行数——取数时一行也匹配不上，
+   *  量带恒为空（2026-12-04 审计修复 E-02：此前这类行不计任何数，管理员无从发现「某型号没有销量」
+   *  其实是销量表的配置列没对上） */
+  configUnmatched: number;
+}
+
+/** 最近一次归一的来源统计（行数 / 沾了模拟的行 / 纯模拟行 / 首末行的来源原文）：
+ *  volume.salesSourceOf 据此免扫描（2026-12-04 审计 E-16——图每次渲染都调它，此前每次扫全表） */
+let lastTally: { rows: number; tainted: number; pureSimulated: number; first: string | null; last: string | null } | null = null;
+export function salesSourceTally(): typeof lastTally {
+  return lastTally;
 }
 
 /** 销量行归一 + 同键（国家 × 型号 × cat1 × cat2 × cat3 × 周）求和。纯函数：不改输入。 */
 export function normalizeSalesRows(rows: SalesSourceRow[], ctx: { regions: DimRegion[]; products: DimProduct[] }): NormalizedSales {
-  if (ctx.products.length === 0) return { facts: [], unmatched: rows.length, skipped: 0 };
+  if (ctx.products.length === 0) {
+    lastTally = { rows: 0, tainted: 0, pureSimulated: 0, first: null, last: null };
+    return { facts: [], unmatched: rows.length, skipped: 0, configUnmatched: 0 };
+  }
   const models = new Set(ctx.products.map((p) => p.model_id));
+  // 各型号在产品树里的配置（与取数侧 volume.salesOf 的匹配条件同口径）：keys = 配置1|配置2，
+  // keys3 = 配置1|配置2|配置3（事实行带了配置3 的必须三项全等）
+  const configs = new Map<string, { keys: Set<string>; keys3: Set<string> }>();
+  for (const p of ctx.products) {
+    let cfg = configs.get(p.model_id);
+    if (!cfg) configs.set(p.model_id, (cfg = { keys: new Set<string>(), keys3: new Set<string>() }));
+    const k2 = `${p.cat1 ?? ''}|${p.cat2 ?? ''}`;
+    cfg.keys.add(k2);
+    cfg.keys3.add(`${k2}|${p.cat3 ?? ''}`);
+  }
   const summed = new Map<string, NormalizedSales['facts'][number]>();
   let skipped = 0;
   let bad = 0;
+  let configUnmatched = 0;
   for (const row of rows) {
     const qty = Number(row?.qty);
     const week = normalizePeriodId(row?.periodId);
@@ -85,6 +110,10 @@ export function normalizeSalesRows(rows: SalesSourceRow[], ctx: { regions: DimRe
     const cat1 = row.category1 ?? '';
     const cat2 = row.category2 ?? '';
     const cat3 = row.category3 ?? '';
+    // 与该型号的任何配置都对不上 = 取数时一行也匹配不上。这里只计数、行为不变（要不要对「销量行配置为空
+    // 且该型号只有一个配置」做通用回落，属产品口径，待 Eason 定）
+    const cfg = configs.get(modelId)!;
+    if (cat3 ? !cfg.keys3.has(`${cat1}|${cat2}|${cat3}`) : !cfg.keys.has(`${cat1}|${cat2}`)) configUnmatched += 1;
     const key = `${cc}|${modelId}|${cat1}|${cat2}|${cat3}|${week}`;
     // 来源类型随行保留：同键并入来源不同的行记成 mixed，页面按「混合」标注
     const psiType = typeof row.psiType === 'string' && row.psiType.trim() ? row.psiType.trim() : undefined;
@@ -101,5 +130,17 @@ export function normalizeSalesRows(rows: SalesSourceRow[], ctx: { regions: DimRe
     a.week_id.localeCompare(b.week_id) || a.country_code.localeCompare(b.country_code)
       || a.model_id.localeCompare(b.model_id) || a.cat1.localeCompare(b.cat1) || a.cat2.localeCompare(b.cat2)
       || (a.cat3 ?? '').localeCompare(b.cat3 ?? ''));
-  return { facts, unmatched: bad, skipped };
+  // 来源统计与 volume.salesSourceOf 同口径（sim / mock / 模拟 = 模拟；mixed = 混合）
+  let tainted = 0;
+  let pureSimulated = 0;
+  for (const f of facts) {
+    const t = (f.psiType || '').trim().toLowerCase();
+    if (t === 'mixed') tainted += 1;
+    else if (t.includes('sim') || t.includes('mock') || t.includes('模拟')) {
+      tainted += 1;
+      pureSimulated += 1;
+    }
+  }
+  lastTally = { rows: facts.length, tainted, pureSimulated, first: facts[0]?.psiType ?? null, last: facts[facts.length - 1]?.psiType ?? null };
+  return { facts, unmatched: bad, skipped, configUnmatched };
 }

@@ -12,7 +12,7 @@ import { createUser, deleteUser, listUsers, updateUser, type UserAccount } from 
 import { ROLE_LABELS, type AccessRole } from '../../access/role';
 import { useAuthSession } from '../../auth/session';
 import { color, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
-import { AdminCard, AdminProvider, StatusTag, adminFont, formatInt } from './adminUi';
+import { AdminCard, AdminProvider, StatusTag, adminFont, formatInt, formatTs } from './adminUi';
 
 const ROLE_OPTIONS: { value: AccessRole; label: string }[] = [
   { value: 'admin', label: ROLE_LABELS.admin },
@@ -26,7 +26,17 @@ const ROLE_MATRIX: { role: AccessRole; board: string; data: string; ops: string 
   { role: 'viewer', board: '看板浏览与报表导出', data: '无数据管理台入口（只读业务视图）', ops: '不可见' },
 ];
 
-const formatTs = (ts: string | null): string => (ts ? ts.replace('T', ' ').slice(0, 19) : '从未登录');
+/** 账号名规则与服务端 auth.py 的 USERNAME_RE 一致（2026-12-04 审计 C-62：此前页面提示「字母 / 数字 / 下划线」，
+ *  服务端其实还允许 . @ -、长度 2–64） */
+export const USERNAME_RULE = /^[A-Za-z0-9_.@-]{2,64}$/;
+export const USERNAME_RULE_TEXT = '2–64 位，可用字母 / 数字 / . _ - @';
+
+/** 密码与账号相同的拦截口径（新建与重置共用） */
+const passwordProblem = (username: string, password: string): string | null => {
+  if (password.length < 6) return '密码至少 6 位';
+  if (password === username) return '密码不能与账号名相同';
+  return null;
+};
 
 export default function UsersPage() {
   const { message, modal } = App.useApp();
@@ -36,7 +46,15 @@ export default function UsersPage() {
   const [users, setUsers] = useState<UserAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [busyUser, setBusyUser] = useState<string | null>(null);
+  // 在途账号集合（此前只记一个：两个账号同时在途时后一个会解除前一个的禁用态——审计 C-62）
+  const [busyUsers, setBusyUsers] = useState<ReadonlySet<string>>(new Set());
+  const setBusy = (username: string, on: boolean): void =>
+    setBusyUsers((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(username);
+      else next.delete(username);
+      return next;
+    });
 
   // 筛选
   const [roleFilter, setRoleFilter] = useState<string>('');
@@ -93,30 +111,55 @@ export default function UsersPage() {
     });
   }, [users, roleFilter, statusFilter, query]);
 
-  const handleRoleChange = async (u: UserAccount, nextRole: AccessRole): Promise<void> => {
-    setBusyUser(u.username);
-    try {
-      await updateUser(u.username, { role: nextRole });
-      message.success(`已将 ${u.username} 的角色更新为「${ROLE_LABELS[nextRole]}」`);
-      await load();
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyUser(null);
-    }
+  const handleRoleChange = (u: UserAccount, nextRole: AccessRole): void => {
+    if (nextRole === u.role) return;
+    // 改角色会踢掉对方的登录、且一步到位——先确认（下拉是受控的，取消前界面仍是原角色；审计 C-62）
+    modal.confirm({
+      title: `把 ${u.username} 的角色改为「${ROLE_LABELS[nextRole]}」？`,
+      content: <span style={{ fontSize: adminFont.body }}>该账号的权限立即按新角色生效，正在登录的会话会失效、需要重新登录。</span>,
+      okText: '确认修改',
+      cancelText: '取消',
+      onOk: async () => {
+        setBusy(u.username, true);
+        try {
+          await updateUser(u.username, { role: nextRole });
+          message.success(`已将 ${u.username} 的角色更新为「${ROLE_LABELS[nextRole]}」`);
+          await load();
+        } catch (e) {
+          message.error(e instanceof Error ? e.message : String(e));
+        } finally {
+          setBusy(u.username, false);
+        }
+      },
+    });
   };
 
-  const handleToggleDisabled = async (u: UserAccount, enabled: boolean): Promise<void> => {
-    setBusyUser(u.username);
-    try {
-      await updateUser(u.username, { disabled: !enabled });
-      message.success(enabled ? `已启用账号 ${u.username}` : `已停用账号 ${u.username}`);
-      await load();
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyUser(null);
+  const handleToggleDisabled = (u: UserAccount, enabled: boolean): void => {
+    const apply = async (): Promise<void> => {
+      setBusy(u.username, true);
+      try {
+        await updateUser(u.username, { disabled: !enabled });
+        message.success(enabled ? `已启用账号 ${u.username}` : `已停用账号 ${u.username}`);
+        await load();
+      } catch (e) {
+        message.error(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy(u.username, false);
+      }
+    };
+    // 停用会立即踢掉对方的登录——先确认；启用不需要
+    if (enabled) {
+      void apply();
+      return;
     }
+    modal.confirm({
+      title: `停用账号 ${u.username}？`,
+      content: <span style={{ fontSize: adminFont.body }}>停用后该账号立即无法登录，正在登录的会话会失效。</span>,
+      okText: '确认停用',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: apply,
+    });
   };
 
   const handleDelete = (u: UserAccount): void => {
@@ -145,8 +188,13 @@ export default function UsersPage() {
       message.warning('请输入账号名');
       return;
     }
-    if (password.length < 6) {
-      message.warning('初始密码至少 6 位');
+    if (!USERNAME_RULE.test(username)) {
+      message.warning(`账号名需为${USERNAME_RULE_TEXT}`);
+      return;
+    }
+    const pwdProblem = passwordProblem(username, password);
+    if (pwdProblem) {
+      message.warning(pwdProblem.startsWith('密码至少') ? `初始密码至少 6 位` : pwdProblem);
       return;
     }
     setCreateBusy(true);
@@ -170,8 +218,9 @@ export default function UsersPage() {
 
   const handleResetPassword = async (): Promise<void> => {
     if (!resetTarget) return;
-    if (resetPwd.length < 6) {
-      message.warning('新密码至少 6 位');
+    const pwdProblem = passwordProblem(resetTarget.username, resetPwd);
+    if (pwdProblem) {
+      message.warning(pwdProblem);
       return;
     }
     if (resetPwd !== resetPwd2) {
@@ -342,9 +391,9 @@ export default function UsersPage() {
                       <Select
                         size="small"
                         value={v}
-                        disabled={locked || busyUser === u.username}
+                        disabled={locked || busyUsers.has(u.username)}
                         options={ROLE_OPTIONS}
-                        onChange={(next) => void handleRoleChange(u, next)}
+                        onChange={(next) => handleRoleChange(u, next)}
                         style={{ width: 112 }}
                         aria-label={`修改 ${u.username} 角色`}
                       />
@@ -367,8 +416,8 @@ export default function UsersPage() {
                         <Switch
                           size="small"
                           checked={!disabled}
-                          disabled={locked || busyUser === u.username}
-                          onChange={(checked) => void handleToggleDisabled(u, checked)}
+                          disabled={locked || busyUsers.has(u.username)}
+                          onChange={(checked) => handleToggleDisabled(u, checked)}
                           aria-label={`切换 ${u.username} 启用状态`}
                         />
                         <StatusTag tone={disabled ? 'neutral' : 'ok'}>{disabled ? '已停用' : '启用'}</StatusTag>
@@ -381,7 +430,7 @@ export default function UsersPage() {
                 title: '最近登录',
                 dataIndex: 'lastLoginAt',
                 width: 156,
-                render: (v: string | null) => <span className="tnum" style={{ color: v ? color.body : color.mute }}>{formatTs(v)}</span>,
+                render: (v: string | null) => <span className="tnum" style={{ color: v ? color.body : color.mute }}>{formatTs(v, '从未登录')}</span>,
               },
               {
                 title: '创建时间',
@@ -449,19 +498,25 @@ export default function UsersPage() {
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, fontSize: adminFont.body }}>
           <div>
-            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>登录账号 *（字母 / 数字 / 下划线）</div>
+            <label htmlFor="users-create-username" style={{ display: 'block', fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>
+              登录账号 *（{USERNAME_RULE_TEXT}）
+            </label>
             <Input
               size="small"
               autoFocus
+              id="users-create-username"
               value={createForm.username}
               onChange={(e) => setCreateForm((f) => ({ ...f, username: e.target.value }))}
               placeholder="如 zhangsan"
             />
           </div>
           <div>
-            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>姓名 / 备注（可选）</div>
+            <label htmlFor="users-create-display-name" style={{ display: 'block', fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>
+              姓名 / 备注（可选）
+            </label>
             <Input
               size="small"
+              id="users-create-display-name"
               value={createForm.displayName}
               onChange={(e) => setCreateForm((f) => ({ ...f, displayName: e.target.value }))}
               placeholder="如 张三 · 中东区 GTM"
@@ -472,15 +527,19 @@ export default function UsersPage() {
             <Select
               size="small"
               style={{ width: '100%' }}
+              aria-label="角色"
               value={createForm.role}
               onChange={(role) => setCreateForm((f) => ({ ...f, role }))}
               options={ROLE_OPTIONS}
             />
           </div>
           <div>
-            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>初始密码 *（至少 6 位）</div>
+            <label htmlFor="users-create-password" style={{ display: 'block', fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>
+              初始密码 *（至少 6 位）
+            </label>
             <Input.Password
               size="small"
+              id="users-create-password"
               value={createForm.password}
               onChange={(e) => setCreateForm((f) => ({ ...f, password: e.target.value }))}
               placeholder="输入初始密码"
@@ -504,19 +563,25 @@ export default function UsersPage() {
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, fontSize: adminFont.body }}>
           <div>
-            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>新密码 *（至少 6 位）</div>
+            <label htmlFor="users-reset-password" style={{ display: 'block', fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>
+              新密码 *（至少 6 位）
+            </label>
             <Input.Password
               size="small"
               autoFocus
+              id="users-reset-password"
               value={resetPwd}
               onChange={(e) => setResetPwd(e.target.value)}
               placeholder="输入新密码"
             />
           </div>
           <div>
-            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>再次输入新密码 *</div>
+            <label htmlFor="users-reset-password2" style={{ display: 'block', fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>
+              再次输入新密码 *
+            </label>
             <Input.Password
               size="small"
+              id="users-reset-password2"
               value={resetPwd2}
               onChange={(e) => setResetPwd2(e.target.value)}
               placeholder="再次输入确认"

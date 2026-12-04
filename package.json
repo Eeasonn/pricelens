@@ -1,13 +1,12 @@
 {
   "name": "price-intelligence",
   "version": "1.0.0",
-  "description": "华为 vs 竞品的价格走势、量价分析与预警订阅看板，内建 **PriceLens Agent**（自然语言查价、比价、解释预警）。数据为多国真实电渠爬取价格：国家维表 29 国（启用 25 国）× 六产业（手机/平板/穿戴/音频/PC/IoT）× 557 型号、1,253 SKU，时间 2026-W19 → 2026-W45（2026-05-06 → 2026-11-04，共 27 周 95,946 行）。纯前端单文件交付：数据构建时内嵌（列式 gzip+base64），双击 `PriceLens.html` 即可离线打开，也可访问在线版。",
+  "description": "PriceLens（前端品牌名 PriceAgent）——华为海外终端多国多产业价格情报内部看板。国家维表 29 国（启用 25 国）× 六产业（手机/平板/穿戴/音频/PC/IoT）× 689 型号、1,124 SKU，2026-W19 → 2026-W48（30 周登记 / 29 周有数据 / 97,735 行）。在线版部署于 GitHub Pages（pricelens/dist），内网服务器版由 pricelens/server 提供数据管理与本地托管。",
   "main": "index.js",
   "directories": {
     "doc": "docs"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
     "gateway:typecheck": "npm --prefix gateway run typecheck",
     "gateway:test": "npm --prefix gateway run test"
   },

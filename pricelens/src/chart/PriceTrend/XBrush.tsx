@@ -27,7 +27,7 @@ export interface TimeRangeClusterProps {
   /** 当前最晚桶（筛选范围右端 = 单值选择器的值）。 */
   endId: string;
   granularity: Granularity;
-  /** 改最晚时间（2026-11-13 单值化：最早时间由看板底部时间拖块控制）。
+  /** 改最晚时间（2026-11-13 单值化：最早时间由看板底部时间轨的最早时间拖柄控制）。
    *  手动选定 = 固定时间范围（退出跟随产品的默认窗口）。 */
   onEndChange: (endId: string) => void;
   /** 月/季聚合。周粒度不展示；不传则面板里不出现聚合方式。 */
@@ -40,7 +40,7 @@ export interface TimeRangeClusterProps {
 }
 
 /** 时间筛选簇 = 最晚时间单值选择器（2026-11-13 Eason：自动时间按钮退役、
- *  区间选择改单值——最早时间由看板底部时间拖块控制）。
+ *  区间选择改单值——最早时间由看板底部时间轨的最早时间拖柄控制）。
  *  独立导出：顶部筛选条 TimeBox 在用。
  *  弹层交互契约沿用：①弹层显隐不依赖 CSS 过渡（transitionName 置空，即时开关）；
  *  ②外点/Escape 关闭改由本组件直接 setState（rc-picker 把关闭延迟一帧 raf，
@@ -76,7 +76,12 @@ export function TimeRangeCluster(props: TimeRangeClusterProps) {
       setRangeOpen(false);
     };
     const onDocKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setRangeOpen(false);
+      if (e.key !== 'Escape') return;
+      // 面板开着时这次 Esc 归面板（一次 Esc 只关最上层，2026-12-04 审计 A-03）：不再冒泡到
+      // window 上的区间量尺监听——那会把已提交的选区一并清掉
+      e.preventDefault();
+      e.stopPropagation();
+      setRangeOpen(false);
     };
     document.addEventListener('pointerdown', onDocPointerDown, true);
     document.addEventListener('keydown', onDocKeyDown, true);
@@ -109,7 +114,9 @@ export function TimeRangeCluster(props: TimeRangeClusterProps) {
   };
   const granularityLabel: Record<Granularity, string> = { week: '周', month: '月', quarter: '季' };
   const pickerMode: 'week' | 'month' | 'quarter' = granularity;
-  const pickerValue = dayjs(dateOfBucket(endId, granularity) ?? new Date());
+  // endId 解析不出日期时回落到最晚一桶（2026-12-04 审计 A-27：此前回落到「今天」——数据是历史周，
+  // 选择器会跳到一个数据里不存在的周）
+  const pickerValue = dayjs(dateOfBucket(endId, granularity) ?? dateOfBucket(buckets[n - 1].id, granularity) ?? new Date());
   const pickerFormat = (value: Dayjs): string => formatId(bucketIdOfDate(value.toDate(), granularity));
   const disabledDate = (value: Dayjs): boolean => {
     const id = bucketIdOfDate(value.toDate(), granularity);
@@ -155,7 +162,7 @@ export function TimeRangeCluster(props: TimeRangeClusterProps) {
           </div>
         )}
         <div style={{ color: color.mute, fontSize: 11, lineHeight: '16px' }}>
-          选最晚时间；更早范围用看板底部时间拖块向左拉
+          选最晚时间；更早范围用看板底部时间轨的最早时间拖柄向左拉
         </div>
       </div>
       {panel}

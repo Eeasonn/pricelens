@@ -158,6 +158,34 @@ describe('applyDataPack 校验缺口（2026-11-29 审计修复 P2-6）', () => {
   });
 });
 
+describe('被全站直接读取的维表字段形状（2026-12-04 审计 E-33）', () => {
+  it('product.countries 不是数组 → 装载时拒收并点名维表 / 行 / 字段（此前要到渲染期 .includes 才抛错，而包已经置换进去）', () => {
+    const pack = tinyPack();
+    pack.dims = { ...pack.dims, product: [{ ...pack.dims.product[0], countries: 'RU' }, ...pack.dims.product.slice(1)] as unknown as typeof pack.dims.product };
+    expectRejected(pack, /维表 product 第 1 行的 countries 应为字符串数组/, 'countries=字符串');
+  });
+
+  it('region.default_own_models 不是对象 / fx.per_usd 不是正数 / time.week_wed_date 不是日期 → 同样拒收', () => {
+    const cases: Array<[string, (p: PricelensDataPack) => void, RegExp]> = [
+      ['default_own_models', (p) => { p.dims = { ...p.dims, region: [{ ...p.dims.region[0], default_own_models: null }, ...p.dims.region.slice(1)] as unknown as typeof p.dims.region }; }, /维表 region 第 1 行的 default_own_models 应为对象/],
+      ['per_usd=0', (p) => { p.dims = { ...p.dims, fx: [{ ...p.dims.fx[0], per_usd: 0 }, ...p.dims.fx.slice(1)] }; }, /维表 fx 第 1 行的 per_usd 应为正数/],
+      ['per_usd=NaN 形态 null', (p) => { p.dims = { ...p.dims, fx: [{ ...p.dims.fx[0], per_usd: null }, ...p.dims.fx.slice(1)] as unknown as typeof p.dims.fx }; }, /维表 fx 第 1 行的 per_usd 应为正数/],
+      ['week_wed_date', (p) => { p.dims = { ...p.dims, time: [{ ...p.dims.time[0], week_wed_date: 20260506 }, ...p.dims.time.slice(1)] as unknown as typeof p.dims.time }; }, /维表 time 第 1 行的 week_wed_date 应为YYYY-MM-DD 日期/],
+    ];
+    for (const [why, mutate, error] of cases) {
+      const pack = tinyPack();
+      mutate(pack);
+      expectRejected(pack, error, why);
+    }
+  });
+
+  it('dim_tier 的 labels 不是按产业分组的对象 → 拒收', () => {
+    const pack = tinyPack();
+    pack.dims = { ...pack.dims, tier: { ...pack.dims.tier, labels: ['x'] } as unknown as typeof pack.dims.tier };
+    expectRejected(pack, /维表 tier 的 labels 应为对象/, 'labels=数组');
+  });
+});
+
 describe('applyDataPack 原子性：销量归一先于置换（2026-11-29 审计修复 P2-6）', () => {
   it('销量归一抛错 → ok:false，事实 / 销量 / 元信息一项都不动（此前维表与事实已先置换，留半套状态）', () => {
     const before = memoryState();

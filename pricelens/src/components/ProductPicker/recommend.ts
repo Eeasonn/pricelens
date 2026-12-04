@@ -241,17 +241,48 @@ export function withDraftMain(d: Draft, main: ProductSelection, countryCode: str
   return { draft: { main, comps: keep, src }, removed: d.comps.length - keep.length };
 }
 
-/** 手动勾选 / 取消一条竞品（同型号只保留一个配置） */
-export function toggleDraftComp(d: Draft, sel: ProductSelection): Draft {
+/** 来源登记只保留还在草稿里的竞品——被取消勾选 / 被替换 / 随主品递补一起走的项不留键。
+ *  （2026-12-04 审计修复 D-36：此前键留在草稿里，再手动勾回来仍被当成价格项——来源标错、
+ *  换主品时被误删） */
+function srcOf(src: Draft['src'], comps: readonly ProductSelection[]): Draft['src'] {
+  const out: Draft['src'] = {};
+  for (const x of comps) {
+    const v = src[selKey(x)];
+    if (v) out[selKey(x)] = v;
+  }
+  return out;
+}
+
+/** 手动勾选 / 取消一条竞品（同型号只保留一个配置；换配置 = 来源不变）。
+ *  countryCode：取消主品、首位竞品递补时按「换主关注品」处理（旧主品的对标 / 价格项随之移除）需要它；
+ *  不传时只移除价格项（对标项按矩阵判定，没有国家就无从判定）。 */
+export function toggleDraftComp(d: Draft, sel: ProductSelection, countryCode?: string): Draft {
   const k = selKey(sel);
   if (d.main && selKey(d.main) === k) {
-    // 取消主品：首位竞品递补为主品
+    // 取消主品：首位竞品递补为主品 = 换主关注品——相对旧主品算出的对标 / 价格项随之移除，手动项保留
     const [next, ...rest] = d.comps;
-    return next ? { ...d, main: next, comps: rest } : { ...d, main: null, comps: [] };
+    if (!next) return { ...d, main: null, comps: [], src: {} };
+    if (countryCode) return withDraftMain(d, next, countryCode).draft;
+    const kept = rest.filter((x) => d.src[selKey(x)] !== 'tier');
+    return { ...d, main: next, comps: kept, src: srcOf(d.src, kept) };
   }
-  if (d.comps.some((x) => selKey(x) === k)) return { ...d, comps: d.comps.filter((x) => selKey(x) !== k) };
+  if (d.comps.some((x) => selKey(x) === k)) {
+    const comps = d.comps.filter((x) => selKey(x) !== k);
+    return { ...d, comps, src: srcOf(d.src, comps) };
+  }
+  const same = d.comps.find((x) => x.modelId === sel.modelId);
   const comps = d.comps.filter((x) => x.modelId !== sel.modelId);
-  return { ...d, comps: [...comps, { ...sel }] };
+  const src = srcOf(d.src, comps);
+  const carried = same ? d.src[selKey(same)] : undefined;
+  if (carried) src[k] = carried;
+  return { ...d, comps: [...comps, { ...sel }], src };
+}
+
+/** 推荐浮框里取消勾选已在组内的行 = 从草稿移除；来源键一并清掉（审计 D-36） */
+export function removeDraftComps(d: Draft, items: readonly ProductSelection[]): Draft {
+  const gone = new Set(items.map(selKey));
+  const comps = d.comps.filter((x) => !gone.has(selKey(x)));
+  return { ...d, comps, src: srcOf(d.src, comps) };
 }
 
 /** 勾选一条：没有主品 → 成为主品；否则作为竞品 */
@@ -267,7 +298,10 @@ export function swapDraftConfig(d: Draft, from: ProductSelection, to: ProductSel
   const fromSrc = src[selKey(from)];
   delete src[selKey(from)];
   if (fromSrc) src[selKey(to)] = fromSrc;
-  return { ...d, comps: d.comps.map((x) => (selKey(x) === selKey(from) ? { ...to } : x)), src };
+  const swapped = d.comps.map((x) => (selKey(x) === selKey(from) ? { ...to } : x));
+  // 组里已有目标配置时合并成一条（同键只留换过来的这条），不出两条同键竞品（审计 D-36 ④）
+  const comps = swapped.filter((x, i) => swapped.findIndex((y) => selKey(y) === selKey(x)) === i);
+  return { ...d, comps, src };
 }
 
 /** 推荐浮框「加入 N 款」：勾选项写入草稿（价格段登记 tier；对标段按矩阵判定，不登记） */

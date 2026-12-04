@@ -1,9 +1,11 @@
 # ============================================================
-# 10 张表 → 前端 v2 数据包（数据重构 2026-12-01，替换旧派生引擎）。
+# PACK_TABLES 里的 9 张表 → 前端 v2 数据包（数据重构 2026-12-01，替换旧派生引擎）。
 # 形状 = src/data/index.ts 的 PricelensDataPack v2，前端字段名不变。
 # 全部映射都是通用规则（ID 生成、配置拼接、中位数、档位归档、众数），
 # 没有任何针对具体型号 / 品牌 / 国家的分支。
 # 增量重打包：按「部件」缓存，部件的输入表内容没变就复用上一次的结果。
+# 2026-12-04 审计后的口径：时间维（月 / 季 / 周三）按 ISO 周历派生；链接入包只认 http(s)；
+# 「采信」只认「是」；档位阶梯 / 时间匹配里用不了或填错的行记进 meta（ladderErrors / timeTableErrors）。
 # ============================================================
 import base64
 import gzip
@@ -15,12 +17,16 @@ import unicodedata
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
-from tables import CONFIG_COLS, MINOR_COLS, TABLES, load_table, split_brands
+from tables import CONFIG_COLS, MINOR_COLS, TABLES, load_table, parse_number, split_brands
 
 INDUSTRY_CODE = {'手机': 'phone', '平板': 'tablet', '穿戴': 'wearable', '音频': 'audio', 'IoT': 'iot', 'PC': 'pc'}
 # 参考价：划线价 ≥ 同 SKU 同国成交价中位 × 该倍数 = 虚高 / 占位，不进参考价（与前端「不可信划线价」同阈值）
 INFLATED_RRP_FACTOR = 3
 EMPTY = '—'
+# 链接入包的白名单：只认 http / https（审计 F-34；入库侧的规则见 validate.check_links）。
+# 「截图」列现在是文件名，语义待定（Q-4），不做协议校验。
+URL_OK_RE = re.compile(r'^https?://', re.I)
+WEEK_ID_RE = re.compile(r'^([0-9]{4})([0-9]{2})$')
 
 
 # ---------------- 通用小工具 ----------------
@@ -56,11 +62,8 @@ def parts_slug(parts):
 
 
 def fnum(s):
-    try:
-        v = float(str(s).strip())
-    except (TypeError, ValueError):
-        return None
-    return v if math.isfinite(v) else None
+    """数值解析，与校验的 parse_float 同一实现（tables.parse_number）：非有限数、下划线、非 ASCII 数字 → None。"""
+    return parse_number(s)
 
 
 def median(values):
@@ -80,9 +83,17 @@ def week_id(week):
     return str(week or '').replace('W', '')
 
 
+def week_label(wk):
+    """'202648' → '2026W48'（week_id → 周）；不是这个格式返回 ''。"""
+    m = WEEK_ID_RE.fullmatch(str(wk or ''))
+    return f'{m.group(1)}W{m.group(2)}' if m else ''
+
+
 def iso_week_info(week):
-    """'2026W49' → {week_id, start, end, wed, month, quarter}；非法周返回 None。"""
-    m = re.match(r'^(\d{4})W(\d{2})$', str(week or '').strip())
+    """'2026W49' → {week_id, start, end, wed, month, quarter}；非法周返回 None。
+    月 / 季 = 该周周三所在的月 / 季度（跨年的周也按周三算，与进料校验、自动登记新周同一口径）。
+    只认 ASCII 数字：\\d 和 int() 都认全角数字（2026-12-04 审计 F-22 同理）。"""
+    m = re.match(r'^([0-9]{4})W([0-9]{2})$', str(week or '').strip())
     if not m:
         return None
     try:
@@ -128,17 +139,38 @@ def digest(*objs):
 
 # ---------------- 档位 ----------------
 
-def parse_ladders(rows):
-    """档位阶梯表 → {产业码: {'codes': [...], 'bounds': [...]}}"""
+def parse_ladders(rows, errors=None):
+    """档位阶梯表 → {产业码: {'codes': [...], 'bounds': [...]}}。
+    用不了的行（产业不在名录 / 档位为空 / 分界点不是数字 / 分界点个数 ≠ 档位个数 − 1）整行跳过——该产业全部产品
+    落成「—」。以前是静默丢弃；传了 errors（list）就把每一行的原因记进去，进 meta.ladderErrors（审计 F-38）。
+    分界点不是从小到大时照常入包（不改现有取价结果），但也记一笔。口径与进料校验 check_ladder_row 一致。"""
     out = {}
     for r in rows:
-        ind = INDUSTRY_CODE.get((r.get('产业') or '').strip())
-        if not ind:
-            continue
+        ind_zh = (r.get('产业') or '').strip()
+        ind = INDUSTRY_CODE.get(ind_zh)
         codes = [x.strip() for x in (r.get('档位') or '').split('/') if x.strip()]
-        bounds = [fnum(x) for x in (r.get('分界点(美元)') or '').split('/') if x.strip()]
-        if codes and len(codes) == len(bounds) + 1 and all(b is not None for b in bounds):
-            out[ind] = {'codes': codes, 'bounds': bounds}
+        raw = [x.strip() for x in (r.get('分界点(美元)') or '').split('/') if x.strip()]
+        bounds = [fnum(x) for x in raw]
+        reasons = []
+        if not ind:
+            reasons.append(f'产业「{ind_zh}」不在名录')
+        if not codes:
+            reasons.append('档位为空')
+        bad = [x for x, b in zip(raw, bounds) if b is None]
+        if bad:
+            reasons.append(f'分界点(美元)里有不是数字的值：{"、".join(bad[:5])}')
+        elif codes and len(bounds) != len(codes) - 1:
+            reasons.append(f'分界点应有 {len(codes) - 1} 个（比档位个数少 1），现在是 {len(bounds)} 个')
+        usable = ind and codes and not bad and len(bounds) == len(codes) - 1
+        if not usable:
+            if errors is not None:
+                errors.append({'rowId': (r.get('行ID') or '').strip(), 'industry': ind_zh, 'reasons': reasons})
+            continue
+        if any(later <= earlier for earlier, later in zip(bounds, bounds[1:])):
+            reasons.append('分界点(美元)应从小到大递增（这一行照常入包）')
+        if reasons and errors is not None:
+            errors.append({'rowId': (r.get('行ID') or '').strip(), 'industry': ind_zh, 'reasons': reasons})
+        out[ind] = {'codes': codes, 'bounds': bounds}
     return out
 
 
@@ -220,25 +252,24 @@ class Index:
         """传播名（只管显示；空 = 未维护，前端回落型号）。"""
         return self.marketing_by_model.get(model_key, '')
 
-    def model_key_by_name(self, brand, model):
+    def model_key_by_name(self, brand, model, industry=None):
+        """(品牌, 型号) → 型号键 (产业, 品牌, 型号)。
+        同名型号出现在多个产业时：给了 industry 就取该产业下的那个；没给且有歧义 → None。
+        以前一律取排序在前的产业，对标行落错产业且不留记录（2026-12-04 审计 F-40）。"""
         keys = self.model_of_name.get((brand, model)) or []
-        return keys[0] if len(keys) == 1 else (keys[0] if keys else None)
+        if industry is not None:
+            keys = [k for k in keys if k[0] == industry]
+        return keys[0] if keys and (industry is not None or len(keys) == 1) else None
 
 
-def build_products_and_facts(price_rows, idx, ladders, time_rows):
+def build_products_and_facts(price_rows, idx, ladders):
     """主表 → dim_product（SKU 级）+ dim_channel + 事实列式包。"""
-    wed_of = {}
-    for r in time_rows:
-        start = (r.get('起始日(周一)') or '').strip()
-        try:
-            wed_of[week_id(r.get('周'))] = (date.fromisoformat(start) + timedelta(days=2)).isoformat()
-        except ValueError:
-            pass
-
     sku_meta = {}
     fact_rows = []
     channels = {}
     channel_rows = Counter()
+    invalid_urls = []
+    bad_fx = []
     for r in price_rows:
         ind = (r.get('产业') or '').strip()
         brand = (r.get('品牌') or '').strip()
@@ -266,16 +297,26 @@ def build_products_and_facts(price_rows, idx, ladders, time_rows):
         rrp = fnum(r.get('平台划线价'))
         fx = fnum(r.get('汇率(本币/美元)'))
         rid = (r.get('行ID') or '').strip()
+        # 链接白名单：不是 http(s) 的（javascript: / data: / 占位文字）置空，行 ID 记进 meta.invalidUrls（审计 F-34）
+        raw_url = (r.get('链接') or '').strip()
+        url = raw_url if URL_OK_RE.match(raw_url) else ''
+        if raw_url and not url:
+            invalid_urls.append(rid)
+        # 有价但汇率缺失 / 非正的行进不了包：以前静默按 1.0 打包，本币价被当成美元价进图（审计 F-40）。
+        # 校验要求汇率为正数，只可能是绕过校验直接改 CSV 造成的；行 ID 记进 meta.badFxRows
+        if price is not None and not (fx and fx > 0):
+            bad_fx.append(rid)
+            continue
         fact_rows.append({
             'w': wk, 's': sku_id, 'h': ch, 'p': price, 'rrp': rrp, 'fx': fx if fx and fx > 0 else 1.0,
             'dd': fnum(r.get('折扣率')),
             'da': (round(price / rrp - 1, 6) if price is not None and rrp else None),
             'b': 1 if (r.get('是否套装') or '').strip() == '是' else 0,
-            # 采信（待办 61）：「采信」列非空 = 人工采信版本；前台同组有采信行时只在采信行里取最低
-            'tr': 1 if (r.get('采信') or '').strip() else 0,
+            # 采信（待办 61）：只认「是」，与异常检测的取价同一口径（审计 F-35；以前是非空即采信）
+            'tr': 1 if (r.get('采信') or '').strip() == '是' else 0,
             'inst': (r.get('分期') or '').strip() or None,
             'promo': (r.get('促销权益') or '').strip() or None,
-            'url': (r.get('链接') or '').strip(),
+            'url': url,
             'shot': (r.get('截图') or '').strip(),
             't': (r.get('采集日期') or '').strip(),
             'rid': int(rid[1:]) if re.match(r'^P\d+$', rid) else 0,
@@ -316,6 +357,15 @@ def build_products_and_facts(price_rows, idx, ladders, time_rows):
         # 众数；并列取更高档
         tier_glob[mid] = max(counts, key=lambda c: (counts[c], codes.index(c) if c in codes else -1))
 
+    # launch_date 字段名沿用（前端在用），实际含义是「该 SKU 首个有价周的周三」：按 ISO 周历派生，
+    # 不是上市日期，也不取时间匹配表里手填的起始日（审计 F-59）。周不是合法 ISO 周时留空。
+    launch_of = {}
+    for m in sku_meta.values():
+        wk = min(m['weeks'])
+        if wk not in launch_of:
+            info = iso_week_info(week_label(wk))
+            launch_of[wk] = info['wed'] if info else ''
+
     products = []
     for sku_id in sorted(sku_meta):
         m = sku_meta[sku_id]
@@ -335,7 +385,7 @@ def build_products_and_facts(price_rows, idx, ladders, time_rows):
             'tier_code': tier_glob.get(m['mid'], EMPTY),
             'tier_by_country': dict(sorted(tier_cc.get(m['mid'], {}).items())),
             'ref_price_usd': ref_by_model.get(m['mid']),
-            'launch_date': wed_of.get(weeks[0], ''),
+            'launch_date': launch_of.get(weeks[0], ''),
             'eol_date': None,
             'first_week': weeks[0],
             'last_week': weeks[-1],
@@ -397,6 +447,8 @@ def build_products_and_facts(price_rows, idx, ladders, time_rows):
     return {
         'products': products, 'channels': dim_channel, 'factPackB64': fact_b64,
         'factRows': len(fact_rows),
+        'invalidUrls': invalid_urls,
+        'badFxRows': bad_fx,
         'sku_rows_cc': {f'{s}|{cc}': n for (s, cc), n in sku_rows_cc.items()},
         'channel_rows': dict(channel_rows),
         'model_med_usd_cc': {f'{mid}|{cc}': median(v) for (mid, cc), v in model_usd_cc.items()},
@@ -405,19 +457,51 @@ def build_products_and_facts(price_rows, idx, ladders, time_rows):
 
 
 def build_time_fx(time_rows, price_rows):
+    """时间匹配表 + 价格主表 → {time, fx, errors}。
+    时间维的周一 / 周日 / 周三 / 月 / 季一律按该周的 ISO 周历派生（月 / 季 = 周三所在的月 / 季度），不信表里手填的
+    值；表里填的对不上就以派生为准，并记进 errors（→ meta.timeTableErrors）。现网出过 9 行「6 月的周写成 Q3」
+    并进了数据包，就是因为以前直接拿表里的值（2026-12-04 审计 F-66 / F-59 / F-38）。
+    周本身不是合法的 ISO 周时派生不了：表里的起始日能解析就照它进包（保持原行为），同样记一笔；都解析不了才丢弃。"""
     dim_time = []
     month_of = {}
+    errors = []
     for r in sorted(time_rows, key=lambda x: week_id(x.get('周'))):
-        wk = week_id(r.get('周'))
+        raw_wk = (r.get('周') or '').strip()
+        wk = week_id(raw_wk)
+        rid = (r.get('行ID') or '').strip()
+        info = iso_week_info(raw_wk)
         start = (r.get('起始日(周一)') or '').strip()
-        try:
-            wed = (date.fromisoformat(start) + timedelta(days=2)).isoformat()
-        except ValueError:
-            continue
         month = (r.get('月') or '').strip()
+        quarter = (r.get('季') or '').strip()
+        reasons = []
+        if info:
+            try:
+                date.fromisoformat(start)
+                parsed = True
+            except ValueError:
+                parsed = False
+            if not parsed:
+                reasons.append(f'起始日(周一)「{start}」无法解析，已按 ISO 周历取 {info["start"]}')
+            elif start != info['start']:
+                reasons.append(f'起始日(周一)「{start}」不是 {raw_wk} 的周一，已按 ISO 周历取 {info["start"]}')
+            if month != info['month']:
+                reasons.append(f'月「{month}」与 {raw_wk} 不符，已按周三所在的月取 {info["month"]}')
+            if quarter != info['quarter']:
+                reasons.append(f'季「{quarter}」与 {raw_wk} 不符，已按周三所在的季度取 {info["quarter"]}')
+            start, month, quarter, wed = info['start'], info['month'], info['quarter'], info['wed']
+        else:
+            reasons.append(f'周「{raw_wk}」不是合法的 ISO 周（格式 2026W48），没法按周历核对月 / 季')
+            try:
+                wed = (date.fromisoformat(start) + timedelta(days=2)).isoformat()
+            except ValueError:
+                reasons.append(f'起始日(周一)「{start}」无法解析，这一行没有进包')
+                errors.append({'rowId': rid, 'week': raw_wk, 'reasons': reasons})
+                continue
+        if reasons:
+            errors.append({'rowId': rid, 'week': raw_wk, 'reasons': reasons})
         month_of[wk] = month
         dim_time.append({'week_id': wk, 'week_wed_date': wed, 'month_id': month,
-                         'quarter_id': (r.get('季') or '').strip(), 'week_start_date': start})
+                         'quarter_id': quarter, 'week_start_date': start})
     # 价格主表出现时间匹配表尚未登记的合法 ISO 周时自动派生，避免 dim_time / dim_fx 静默漏周或漏币种
     for r in price_rows:
         raw_wk = (r.get('周') or '').strip()
@@ -439,7 +523,7 @@ def build_time_fx(time_rows, price_rows):
         if ccy and v and v > 0 and month:
             fx[(ccy, month)].append(v)
     dim_fx = [{'currency': c, 'month_id': m, 'per_usd': round(median(v), 6)} for (c, m), v in sorted(fx.items())]
-    return {'time': dim_time, 'fx': dim_fx}
+    return {'time': dim_time, 'fx': dim_fx, 'errors': errors}
 
 
 def build_regions(country_rows, price_rows, idx, products_part):
@@ -524,7 +608,9 @@ def build_benchmark(bench_rows, idx, products_part):
                                                 cfg_of(x, '主'), int(fnum(x.get('对标次序')) or 0), x.get('行ID') or '')):
         cc = (r.get('国家') or '').strip()
         own_key = idx.model_key_by_name((r.get('主品牌') or '').strip(), (r.get('主型号') or '').strip())
-        cmp_key = idx.model_key_by_name((r.get('竞品品牌') or '').strip(), (r.get('竞品型号') or '').strip())
+        # 竞品型号按主型号所在的产业解析：同名型号跨产业时不落错产业（审计 F-40）
+        cmp_key = idx.model_key_by_name((r.get('竞品品牌') or '').strip(), (r.get('竞品型号') or '').strip(),
+                                        industry=own_key[0] if own_key else None)
         if not own_key or not cmp_key:
             unresolved.append(r.get('行ID'))
             continue
@@ -622,9 +708,10 @@ def build_prev_gen(tree_rows, idx, products_part):
 # 部件 → 输入表（只要这些表的内容没变，部件就复用缓存）。
 # 「补采任务」不在这份清单里：它只服务管理台补采流程，不产出数据包的任何部件
 # （PACK_TABLES 不含它 → 打包 / 增量缓存 / tablesVersion 都不看它）。
+# 产品 / 事实部件不再依赖「时间匹配」：launch_date 按 ISO 周历派生（F-59），时间表只进时间维。
 PART_INPUTS = {
     'index': ('产品树', '价格主表'),
-    'facts': ('价格主表', '产品树', '档位阶梯', '时间匹配'),
+    'facts': ('价格主表', '产品树', '档位阶梯'),
     'timefx': ('时间匹配', '价格主表'),
     'regions': ('国家默认平台', '价格主表', '产品树'),
     'benchmark': ('对标表', '价格主表', '产品树'),
@@ -657,8 +744,9 @@ class PackBuilder:
         hashes = {t: digest(tables_rows.get(t, [])) for t in PACK_TABLES}
         T = lambda n: tables_rows.get(n, [])
         idx = self._part('index', hashes, lambda: Index(T('产品树'), T('价格主表')))
-        ladders = parse_ladders(T('档位阶梯'))
-        facts = self._part('facts', hashes, lambda: build_products_and_facts(T('价格主表'), idx, ladders, T('时间匹配')))
+        ladder_errors = []
+        ladders = parse_ladders(T('档位阶梯'), ladder_errors)
+        facts = self._part('facts', hashes, lambda: build_products_and_facts(T('价格主表'), idx, ladders))
         timefx = self._part('timefx', hashes, lambda: build_time_fx(T('时间匹配'), T('价格主表')))
         regions = self._part('regions', hashes, lambda: build_regions(T('国家默认平台'), T('价格主表'), idx, facts))
         bench = self._part('benchmark', hashes, lambda: build_benchmark(T('对标表'), idx, facts))
@@ -670,7 +758,8 @@ class PackBuilder:
         return {
             'kind': 'pricelens-data-pack',
             'v': 2,
-            'generatedAt': datetime.now().strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3],
+            # 带时区偏移的 ISO 时间：浏览器在别的时区也能算对「数据生成时间」（审计 F-36）
+            'generatedAt': datetime.now().astimezone().isoformat(timespec='milliseconds'),
             'tablesVersion': version,
             'dims': {
                 'region': regions['region'],
@@ -696,6 +785,11 @@ class PackBuilder:
                 'unresolvedBenchmark': bench['unresolvedBenchmark'],
                 'salesUnmatched': sales['salesUnmatched'],
                 'prevGenFailed': prev['prevGenFailed'],
+                # 2026-12-04 审计：三个「数据里有问题但不影响出包」的清单，恒在（没有就是空列表），供管理台展示
+                'invalidUrls': facts['invalidUrls'],          # 链接不是 http(s)、已置空的价格行 ID（F-34）
+                'badFxRows': facts['badFxRows'],              # 有价但汇率缺失 / 非正、没进包的价格行 ID（F-40）
+                'ladderErrors': ladder_errors,                # 档位阶梯里用不了 / 填错的行（F-38）
+                'timeTableErrors': timefx['errors'],          # 时间匹配里与 ISO 周历对不上的行（F-66 / F-38）
             },
         }
 

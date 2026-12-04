@@ -149,7 +149,10 @@ describe('TierBoardView 组件', () => {
     const price = within(cols[1]).getAllByTestId('tier-row-price')[0];
     expect(price.style.textAlign).toBe('right');
     expect(price.style.fontSize).toBe('11px');
-    expect(price.style.width).toBe('40px');
+    // 价格格 = 最小宽 40 + 不折行（2026-12-04 审计修复 D-23：不再定宽，本币价与「暂无价格」都单行完整）
+    expect(price.style.minWidth).toBe('40px');
+    expect(price.style.width).toBe('');
+    expect(price.style.whiteSpace).toBe('nowrap');
   });
 
   it('点第 1 列行 → onPickMain(该行显示配置)；点后 2 列行 → onToggleComp；已选行出现配置 chip（多配置型号）', () => {

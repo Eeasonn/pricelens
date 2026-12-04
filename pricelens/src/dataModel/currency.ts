@@ -87,8 +87,11 @@ export function rrpTrustedOf(row: Partial<Pick<FactPriceWeekly, 'country_code' |
   if (row.rrp_local == null && row.rrp_usd == null) return true;
   const median = dealMedianOf(row.country_code, row.sku_id);
   if (!median) return true;
-  if (row.rrp_usd != null && median.usd != null) return row.rrp_usd < median.usd * RRP_UNTRUSTED_MULTIPLE;
+  // 本币优先比较（2026-12-04 审计 E-08）：此前 USD 优先——rrp_usd 按当周汇率折算，汇率漂移近 20% 的
+  // 币种（卢布 / 比索）上，同一个划线价原值会在某些周越过阈值、另一些周不越过，RRP 线断续出现、
+  // 折扣率忽有忽无；本币对中位不随汇率走，同一 SKU 同一划线价各周判定一致（与服务端虚高判据同样本币比）
   if (row.rrp_local != null && median.local != null) return row.rrp_local < median.local * RRP_UNTRUSTED_MULTIPLE;
+  if (row.rrp_usd != null && median.usd != null) return row.rrp_usd < median.usd * RRP_UNTRUSTED_MULTIPLE;
   return true;
 }
 

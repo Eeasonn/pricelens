@@ -1,28 +1,20 @@
 #!/bin/sh
 # ============================================================
-# PriceLens 提交前防线（第十八轮）：typecheck → verify → test → build。
+# PriceLens 提交前防线：直接运行 npm run check（design:check → design:lint →
+# typecheck → verify → test → build → server:test；服务器测试要读构建产物 dist，所以排在 build 之后）。
 # build = 在线版（GitHub Pages）构建产物 pricelens/dist；离线单文件已退役（2026-11-27）。
 # 启用（仓库根目录执行一次）：git config core.hooksPath pricelens/scripts/hooks
-# 临时跳过：SKIP_CHECK=1 git commit …（仅限纯文档/注释类提交）
+# 临时跳过：SKIP_CHECK=1 git commit …（仅限纯文档 / 注释类提交）
 # ============================================================
 if [ -n "$SKIP_CHECK" ]; then
-  echo "[pre-commit] SKIP_CHECK=1，跳过校验"
+  echo "[pre-commit] SKIP_CHECK=1，跳过校验（仅限纯文档 / 注释类提交）"
   exit 0
 fi
 
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT/pricelens" || exit 1
 
-echo "[pre-commit] 1/4 typecheck"
-npm run --silent typecheck || exit 1
-
-echo "[pre-commit] 2/4 verify（造数与聚合契约断言）"
-npm run --silent verify || exit 1
-
-echo "[pre-commit] 3/4 test（chartModel 金测）"
-npm run --silent test || exit 1
-
-echo "[pre-commit] 4/4 build（GitHub Pages 在线版构建产物 dist/）"
-npm run --silent build || exit 1
+echo "[pre-commit] 运行 npm run check"
+npm run --silent check || exit 1
 
 echo "[pre-commit] 全部通过 ✓"

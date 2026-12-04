@@ -39,6 +39,7 @@ import {
   placementBucketLabel,
   placementModelOf,
   placementScaleOf,
+  swapWithVisible,
   type ColumnGroup,
 } from './columnsModel';
 import PlacementPanel, { placementAriaOf, placementMissingTitle } from './PlacementPanel';
@@ -51,9 +52,9 @@ import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space
 import Chart, { tipTopBandHeightOf } from './Chart';
 import ChartToolbar from './ChartToolbar';
 import ChartToolRow from './ChartToolRow';
-import type { YLimitState } from './YLimitInputs';
+import { Y_LIMIT_STEP, type YLimitState } from './YLimitInputs';
 import SplitAxisColumn from './SplitAxisColumn';
-import SplitTimeTrack, { normalizePanelWindow, SPLIT_TRACK_H } from './SplitTimeTrack';
+import SplitTimeTrack, { normalizePanelWindow, SPLIT_TRACK_H, TRACK_LABELS } from './SplitTimeTrack';
 import SplitScrollBar from './SplitScrollBar';
 import LegendTools from './LegendTools';
 import { AXIS_SYNC_TOGGLE_MIN_W, PanelToolBtn } from './PanelTools';
@@ -258,7 +259,7 @@ export default function ColumnsView(props: {
   const selectedProductKey = JSON.stringify(sels.map((g) => `${g.modelId}|${g.romram}`).sort());
   // 共享 Y 轴限位：签名与当前作用域一致才生效，否则按自动。必须按值记忆——每渲染新建对象会让
   // scaleFor 换新 → scales 重算 → effect 回写，等于无限重渲染
-  const yLimitSig = JSON.stringify([selectedProductKey, stablePlatform, state.currency]);
+  const yLimitSig = JSON.stringify([selectedProductKey, stablePlatform, state.currency, state.countryCode, state.industry]); // 国家 / 产业进签名：换国家价格水平不同（2026-12-04 审计 B-20）
   const colYLimitLive = useMemo<YLimitState>(
     () => (colYLimitRaw.sig === yLimitSig && (colYLimitRaw.min != null || colYLimitRaw.max != null) ? { min: colYLimitRaw.min, max: colYLimitRaw.max } : AUTO_Y_LIMIT),
     [colYLimitRaw, yLimitSig],
@@ -273,6 +274,9 @@ export default function ColumnsView(props: {
     setWindowIdsRaw(v);
     setWindowIdsGran(state.granularity);
   };
+  // 挂载首跑若范围已与默认窗口一致，保留会话里的查看窗口（2026-12-04 审计 B-28，与产品组视图同一规则）：
+  // 此前每次挂载都把查看窗口写回整段——从多平台对比收窄的窗口经一次「品牌」就丢了
+  const tailMountedRef = useRef(false);
   useLayoutEffect(() => {
     if (!tailBounds) {
       tailAppliedRef.current = '';
@@ -280,11 +284,13 @@ export default function ColumnsView(props: {
     }
     if (tailAppliedRef.current === tailKey) return;
     tailAppliedRef.current = tailKey;
-    if (state.rangeStart !== tailBounds[0] || state.rangeEnd !== tailBounds[1]) {
-      actions.set({ rangeStart: tailBounds[0], rangeEnd: tailBounds[1] });
+    const rangeUnchanged = state.rangeStart === tailBounds[0] && state.rangeEnd === tailBounds[1];
+    if (!rangeUnchanged) actions.set({ rangeStart: tailBounds[0], rangeEnd: tailBounds[1] });
+    if (tailMountedRef.current || !rangeUnchanged) {
+      commitWindowIds(null);
+      commitBrandWins({});
     }
-    commitWindowIds(null);
-    commitBrandWins({});
+    tailMountedRef.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tailKey]);
   // 粒度切换：窗口端点换算到新粒度桶边界；独立窗口失义回落共享窗口
@@ -302,11 +308,15 @@ export default function ColumnsView(props: {
     setBrandWins({});
     setBrandWinsGran(state.granularity);
   }, [brandWinsGran, state.granularity, setBrandWins, setBrandWinsGran]);
+  // 仅挂载期判定一次（2026-12-04 审计 B-12，与 index.tsx 2026-11-29 的修复对齐）：此前依赖是全量的，
+  // 页内切粒度时本 effect 与上方换算 effect 在同一次提交里先后执行——拿到旧闭包里的戳，把刚换算好
+  // 的窗口复位成整段（从多平台对比带着收窄窗口进来再切粒度，窗口变回整个筛选范围）
   useLayoutEffect(() => {
     if (windowIdsGran === state.granularity) return;
     setWindowIdsRaw(null);
     setWindowIdsGran(state.granularity);
-  }, [windowIdsGran, state.granularity, setWindowIdsRaw, setWindowIdsGran]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // 时间筛选器在图外改范围 → 查看窗口复位为新范围
   const rangeWatchRef = useRef({ gran: state.granularity, key: `${state.rangeStart}|${state.rangeEnd}` });
   useEffect(() => {
@@ -330,6 +340,19 @@ export default function ColumnsView(props: {
     setHiddenKeys(new Set());
     setHoverKey(null);
   }, [selSig]);
+  // 换主品 / 价格类型 / 币种 → 滑杆倍率复位 ×1（2026-12-04 审计 B-28，与产品组视图同一规则）：两个视图
+  // 共用同一份会话态，此前只有产品组视图复位——在品牌视图调到 ×2 后换产品仍是 ×2，切回产品组却变回 ×1。
+  // 只在键相对「上次见到的值」变化时复位，挂载首跑不动会话里恢复的倍率
+  const yAxisResetKey = JSON.stringify([state.mains, state.priceTypes, state.currency]);
+  const yAxisResetSeenRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (yAxisResetSeenRef.current === null || yAxisResetSeenRef.current === yAxisResetKey) {
+      yAxisResetSeenRef.current = yAxisResetKey;
+      return;
+    }
+    yAxisResetSeenRef.current = yAxisResetKey;
+    setSliderScale(1);
+  }, [yAxisResetKey]);
 
   const filterBounds = useMemo<[number, number]>(() => {
     const indexOf = (id: string, fallback: number): number => {
@@ -422,15 +445,36 @@ export default function ColumnsView(props: {
   // 第六轮 E6：可见列 = 未被一键隐藏的列（colOrder 本地换位保序）；至少保留一列
   // （最后一张不可隐藏由 toggle 阻止，这里再兜底）。隐藏列 = 整列退出布局：
   // Y 并集 / 名称带宽 / 档位判定 / 摆位轴域都按可见列算
+  const orderedPanels = useMemo(() => {
+    if (colOrder.length === 0) return panelViews;
+    const rank = new Map(colOrder.map((k, i) => [k, i] as const));
+    return [...panelViews].sort((a, b) => (rank.get(a.key) ?? 999) - (rank.get(b.key) ?? 999));
+  }, [panelViews, colOrder]);
   const visPanels = useMemo(() => {
     const hidden = new Set(hiddenCols);
-    const rank = new Map(colOrder.map((k, i) => [k, i] as const));
-    const ordered = colOrder.length === 0
-      ? panelViews
-      : [...panelViews].sort((a, b) => (rank.get(a.key) ?? 999) - (rank.get(b.key) ?? 999));
-    const list = ordered.filter((p) => !hidden.has(p.key));
-    return list.length > 0 ? list : ordered.slice(0, 1);
-  }, [panelViews, colOrder, hiddenCols]);
+    const list = orderedPanels.filter((p) => !hidden.has(p.key));
+    return list.length > 0 ? list : orderedPanels.slice(0, 1);
+  }, [orderedPanels, hiddenCols]);
+  // 列集合变化（换选品）后，隐藏记录与顺序表只保留当前还存在的列键（2026-12-04 审计 B-05）：
+  // 此前会话里的旧品牌键仍被计进「显示全部（N 列已隐藏）」；新选品只有那一列时会被旧记录判成
+  // 「已隐藏」——靠兜底才显示出来，眼睛按钮因「只剩一列」被禁用
+  const panelKeysSig = JSON.stringify(panelViews.map((p) => p.key));
+  useEffect(() => {
+    const live = new Set(JSON.parse(panelKeysSig) as string[]);
+    setHiddenCols((prev) => (prev.every((k) => live.has(k)) ? prev : prev.filter((k) => live.has(k))));
+    setColOrder((prev) => (prev.every((k) => live.has(k)) ? prev : prev.filter((k) => live.has(k))));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panelKeysSig]);
+  // 至少一列可见与状态对齐（2026-12-04 审计 B-07）：只剩的那一列正好带着旧隐藏记录时，此前靠
+  //「全隐藏兜底显示第一列」才看得见，状态里它仍是「已隐藏」——「显示全部（1 列已隐藏）」常驻、
+  // 眼睛按钮禁用；摆位模型只收未隐藏列 → 整列「均无价格」。现在直接去掉第一列的隐藏记录
+  const allColsHidden = orderedPanels.length > 0 && orderedPanels.every((p) => hiddenCols.includes(p.key));
+  useEffect(() => {
+    if (!allColsHidden) return;
+    const first = orderedPanels[0]?.key;
+    setHiddenCols((prev) => prev.filter((k) => k !== first));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allColsHidden]);
   const toggleColHidden = (key: string): void => {
     setHiddenCols((prev) => {
       const set = new Set(prev);
@@ -451,8 +495,7 @@ export default function ColumnsView(props: {
     let next: number | null = null;
     if (v != null && Number.isFinite(v)) {
       const scale = visPanels[0] ? scales[visPanels[0].key] : null;
-      const hundred = 100;
-      next = kind === 'max' ? Math.ceil(v / hundred) * hundred : Math.floor(v / hundred) * hundred;
+      next = kind === 'max' ? Math.ceil(v / Y_LIMIT_STEP) * Y_LIMIT_STEP : Math.floor(v / Y_LIMIT_STEP) * Y_LIMIT_STEP;
       if (scale) {
         const step = scale.interval;
         if (kind === 'max') next = Math.max(next, scale.min + step);
@@ -472,13 +515,12 @@ export default function ColumnsView(props: {
     if (!next.discounted && !next.rrp) return;
     actions.set({ priceTypes: next });
   };
+  // ‹ › 换位 = 在当前显示顺序里与相邻的可见列交换（2026-12-04 审计 B-01：此前按「基础序 +
+  // 一次交换」整体覆盖顺序表，同一列连点两次第二次没变化、排好的顺序被重置）
   const moveColDir = (key: string, dir: -1 | 1): void => {
-    const keys = panelViews.map((p) => p.key);
-    const i = keys.indexOf(key);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= keys.length) return;
-    [keys[i], keys[j]] = [keys[j], keys[i]];
-    setColOrder(keys);
+    const hidden = new Set(hiddenCols);
+    const next = swapWithVisible(orderedPanels.map((p) => p.key), (k) => hidden.has(k), key, dir);
+    if (next) setColOrder(next);
   };
 
   // ---- Y 轴：全部品牌可见系列并集算一次，全部图受控传入同一模型（刻度逐像素一致）。
@@ -678,10 +720,12 @@ export default function ColumnsView(props: {
   //      不知道卡片内边距，按「名称列 = 列宽 − 300」估折行，估窄了，四行内容按六行留白。
   //      这里取各列最大值，轴列 / gridTop 同步下移（上报在 layout effect 里，首帧即对齐） ----
   const bandOn = !placement && visPanels.length >= 2;
-  const gridRef = useRef<HTMLDivElement | null>(null);
-  // 轨道 ref + 带宽测量 ref 合一：必须用稳定 identity 的 ref 回调（useCallback）——
-  // 内联箭头每次渲染换新 identity，React 逐渲染 detach/attach，会反复触发
-  // useSlotNavigation 的 setTrackNode → scrollTo → setOffset 重渲染循环（真机死循环根因）
+  const gridRef = useRef<HTMLDivElement | null>(null); // 滚动容器（底部横向滑动块观察它）
+  // 轨道 ref + 滚动容器 ref 合一：必须用稳定 identity 的 ref 回调（useCallback）——内联箭头每次
+  // 渲染换新 identity，React 逐渲染 detach/attach，会反复触发 useSlotNavigation 的 setTrackNode →
+  // scrollTo → setOffset 重渲染循环（真机死循环根因）。（2026-12-04 审计 B-13：原先这里还挂一个
+  // 只在挂载时跑一次的轨道宽度测量，空选品挂载后再选品它不会重跑——带高已改由各图按自身卡宽精算，
+  // 测量随之删除）
   const trackAndGridRef = useCallback(
     (el: HTMLDivElement | null) => {
       gridRef.current = el;
@@ -689,18 +733,6 @@ export default function ColumnsView(props: {
     },
     [columnsNavigation.setTrackRef],
   );
-  const [gridW, setGridW] = useState(0);
-  useEffect(() => {
-    const el = gridRef.current;
-    if (!el) return;
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver((entries) => {
-      for (const en of entries) setGridW(en.contentRect.width);
-    }) : null;
-    ro?.observe(el);
-    setGridW(el.clientWidth);
-    return () => ro?.disconnect();
-  }, []);
-  const colWEst = gridW > 0 && cols > 0 ? Math.max(280, (gridW - (cols - 1) * Number(space.md)) / cols) : 0;
   const [bandRowsBy, setBandRowsBy] = useState<Record<string, number>>({});
   const tipBandRows = Math.max(0, ...visPanels.map((p) => bandRowsBy[p.key] ?? 0));
   /** 共享 Y 轴列的刻度要跟着列顶带一起下移（图内 gridTop 已自带这段，轴列这里补同样的位移） */
@@ -993,10 +1025,16 @@ export default function ColumnsView(props: {
                         <Chart
                           hidePillBrand={hidePillBrand}
                           // 列顶固定悬停卡（2026-12-01 深夜 Eason 58-A）：每列一张卡钉在该列顶部、不跟鼠标；
-                          // 各列按折行后的最大行数统一带高，绘图区顶边对齐。
+                          // 带位统一、卡片自适应（2026-12-04 审计 B-13）：每列卡片按各自行数定高（Eason
+                          //「卡片高度自适应」）并回传行数；各列最大行数经 tipBandRows 传回每张图定带位
+                          // 高——绘图区顶边各列对齐、与共享 Y 轴刻度逐像素对上。
                           // 第六轮 E6：只在可见列 ≥ 2 时用带——只剩 1 列 = 跟随鼠标的图内浮卡
                           {...(bandOn
-                            ? { tipBand: 'top' as const, onTipBandRows: (r: number) => setBandRowsBy((m) => (m[p.key] === r ? m : { ...m, [p.key]: r })) }
+                            ? {
+                                tipBand: 'top' as const,
+                                tipBandRows,
+                                onTipBandRows: (r: number) => setBandRowsBy((m) => (m[p.key] === r ? m : { ...m, [p.key]: r })),
+                              }
                             : {})}
                           // 品牌显示下图上只有价格（2026-12-02 Eason：价差在品牌显示下删除）——不出价差列；
                           // 一列里混着我司和竞品、没有基准线 → 不出量尺幅度框（rangeRuler=false），
@@ -1059,6 +1097,8 @@ export default function ColumnsView(props: {
                             granularity={state.granularity}
                             onChange={synced ? onFilterRangeChange : onGroupWindowChange(p.key)}
                             onAdjusting={setAdjusting}
+                            // 文案随语义走（2026-12-04 审计 B-11）：同步态拖动 = 直接改筛选范围，与合并图底部同措辞
+                            labels={synced ? TRACK_LABELS.filter : TRACK_LABELS.panel}
                           />
                         </div>
                         </>)}

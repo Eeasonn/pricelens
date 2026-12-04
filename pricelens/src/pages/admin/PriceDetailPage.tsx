@@ -23,31 +23,35 @@ import { DeleteOutlined, DownloadOutlined, DownOutlined, PlusOutlined, SearchOut
 import type { SorterResult } from 'antd/es/table/interface';
 import { dimChannel, dimRegion, dimTime } from '../../data';
 import {
-  DEFAULT_CLEAN_CONFIG, exportUrl, fetchAllRows, fetchCleanCheck, ignoreIssuesBatch, queryTable, refreshPack, resolveIssue,
-  updateCleanConfig, writeRows,
+  DEFAULT_CLEAN_CONFIG, PRICE_COLUMNS, apiErrorText, downloadExport, exportUrl, fetchAllRows, fetchCleanCheck, ignoreIssuesBatch,
+  queryTable, refreshPack, refreshNote, resolveIssue, rowsToCsv, updateCleanConfig, writeRows,
   type CleanConfig, type CleanIssue, type CleanKind, type QueryParams, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
+import { downloadXlsx } from '../../dataModel/xlsx';
+import { writeUrlPatch } from '../../state/urlSync';
 import { color, font, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 import { brandLabelOf } from '../../components/BrandMark';
-import { AdminCard, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf, dirtyRowClass, errorRowClass, numStyle, weekLabel } from './adminUi';
+import { AdminCard, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf, dirtyRowClass, errorRowClass, localStamp, numStyle, saveBlob, weekLabel } from './adminUi';
 import { productOptionsFor } from './productOptions';
 import OtherTablesIO, { ImportPanel } from './ImportExportPage';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
+// 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33）
+import { ADMIN_INDUSTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
+// 补采定位键（2026-12-04 审计 C-06）：同一 周 × 国家 × 产业 × 品牌 × 型号 × 配置 × 次要配置 × 平台 已有「待补采」任务
+// 就不再重复生成——与导入入库时「出现新的价格行自动置已补录」用同一个函数（只有这一份定义）
+import { recrawlKeyOf as taskLocateKey } from './importSideEffects';
 import {
-  allPlatformsAtWeek, gapCalendarOf, momSeriesOf, otherPlatformsAtWeek, percentileRank, priceStatsOf, pricedWeeksOf,
+  formatThresholds, isDefaultThresholds, mergeThresholdDraft, thresholdDiffKeys, thresholdDisplayValue,
+  thresholdInputBounds, thresholdStoredValue, thresholdText, validateThresholdDraft, THRESHOLD_FIELDS, type ThresholdDraft,
+} from './cleanThresholds';
+import {
+  allPlatformsAtWeek, gapCalendarOf, momSeriesOf, momWindowOf, otherPlatformsAtWeek, percentileRank, priceStatsOf, pricedWeeksOf,
   rrpSeriesOf, versionsAtWeek, weeklySeriesOf,
 } from './priceReference';
 import './adminPrice.css';
 
 const PAGE = 100;
-const INDUSTRIES = ['手机', '平板', '穿戴', '音频', 'IoT', 'PC'];
-/** 本地时间戳 YYYY-MM-DD HH:MM:SS（此前用 toISOString 写的是 UTC，补采任务的创建时间比本机慢 8 小时——第六轮复核） */
-const localStamp = (): string => {
-  const d = new Date();
-  const p = (n: number): string => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-};
 const NUM_COLS = new Set(['平台成交价', '平台划线价', '平台成交价(美元)', '平台划线价(美元)', '汇率(本币/美元)']);
 const EDITABLE = ['周', '版本', '版本说明', '采集日期', '国家编码', '产业', '品牌', '型号', '配置1', '配置2', '网络制式', '材质', '平台', '平台成交价', '平台划线价', '汇率(本币/美元)', '是否套装', '促销权益', '链接'];
 /** 异常类型（复用服务器 clean_issues 的 kind，不另造一套） */
@@ -60,8 +64,43 @@ const CLEAN_TYPES: { key: CleanKind; label: string }[] = [
   { key: 'rrp_ratio', label: '划线价比例' },
   { key: 'single_week', label: '单周' },
 ];
+/** 表格空态文案：只选了「缺周」时说明它没有具体行、去哪看（审计 C-25：此前只点缺周 chip 时写的是「没有符合筛选条件的价格行」） */
+const priceEmptyText = (onlyIssues: boolean, kinds: CleanKind[]): string => {
+  if (kinds.length === 1 && kinds[0] === 'gap') return '缺周类问题没有具体行，见「缺周清单」';
+  return onlyIssues ? '这一类异常没有涉及的价格行（缺周类问题没有具体行）' : '没有符合筛选条件的价格行';
+};
+
+/** chip 上数字的含义（审计 C-25）：有行的类型是涉及的价格行数；缺周类没有具体行，是问题数 */
+const kindChipLabel = (kind: CleanKind, n: number): string =>
+  `${(CLEAN_TYPES.find((t) => t.key === kind)?.label) ?? kind}：${n}${kind === 'gap' ? ' 个问题，无具体行' : ' 行'}`;
+
 /** 补采任务从价格行带出的列 */
 const RECRAWL_COPY_COLS = ['国家编码', '国家名', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '平台', '周'] as const;
+
+/** 行的可读摘要（批量结果、保存被拒的原因里定位到行）：品牌显示名 型号 · 平台 · 周 */
+const rowLabelOf = (r: TableRow): string => `${brandLabelOf(r['品牌'])} ${r['型号']} · ${r['平台']} · ${weekLabel(r['周'])}`;
+
+/** 组内精确匹配（2026-12-04 审计 C-01）：查询链路把空值筛选当作「不筛」（queryString 丢空值、服务器
+ *  parse_qs 不留空值），配置 / 次要配置留空的行会被同型号其它配置的行混进「同组」——删该周 / 改版本 /
+ *  批量删除 / 参考数据都是按组取用的，取回后必须再按全部列（含空列）逐列比一遍 */
+export const exactRowsOf = (rows: TableRow[], filters: Record<string, string>): TableRow[] =>
+  rows.filter((r) => Object.entries(filters).every(([k, v]) => (r[k] ?? '') === v));
+
+/** 服务器异常清单的系列键（clean_issues.key：国家 × 平台 × 品牌 × 型号 × 非空配置 × 非空次要配置） */
+const SERIES_COLS = ['国家编码', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质'] as const;
+const seriesLabelOf = (r: TableRow): string[] => SERIES_COLS.map((c) => r[c] ?? '').filter(Boolean);
+
+type MessageApi = ReturnType<typeof App.useApp>['message'];
+
+/** 服务端导出统一走 fetch 下载（2026-12-04 审计 C-17）：把接口地址直接写进 <a href> 时，登录失效会整页
+ *  跳到一段 JSON（连同未保存的输入一起丢），服务器报错只会下到一个打不开的文件，两种都没有提示 */
+const exportVia = async (message: MessageApi, url: string, name: string): Promise<void> => {
+  try {
+    await downloadExport(url, name);
+  } catch (e) {
+    message.error(apiErrorText(e));
+  }
+};
 
 /** 参考数据的产品键筛选（同 国家 × 产业 × 品牌 × 型号 × 配置 × 次要配置，跨周跨平台） */
 export const productFiltersOf = (r: TableRow): Record<string, string> => {
@@ -124,11 +163,16 @@ function EditableCell({ value, col, onCommit, display }: { value: string; col: s
   useEffect(() => setV(value), [value]);
   const isNum = NUM_COLS.has(col);
   const tnum = isNum || col === '周' || col === '采集日期';
+  /** 进入编辑时从当前值起（2026-12-04 审计 C-09：上次按 Esc 放弃的半截输入留在本地状态里，下次双击会接着显示） */
+  const begin = (): void => {
+    setV(value);
+    setEditing(true);
+  };
   if (!editing) {
     return (
       <div
-        onDoubleClick={() => setEditing(true)}
-        onKeyDown={(e) => e.key === 'Enter' && setEditing(true)}
+        onDoubleClick={begin}
+        onKeyDown={(e) => e.key === 'Enter' && begin()}
         tabIndex={0}
         role="button"
         aria-label={`${col}：${value || '空'}，回车或双击编辑`}
@@ -185,6 +229,8 @@ const groupFiltersOf = (r: TableRow): Record<string, string> => {
 function VersionModal({ base, onClose, onDone }: { base: TableRow; onClose: () => void; onDone: () => void }) {
   const { message } = App.useApp();
   const [rows, setRows] = useState<TableRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
   const [busy, setBusy] = useState(false);
   const [ver, setVer] = useState(base['版本'] || '1');
   const [note, setNote] = useState(base['版本说明'] ?? '');
@@ -192,21 +238,28 @@ function VersionModal({ base, onClose, onDone }: { base: TableRow; onClose: () =
 
   useEffect(() => {
     let alive = true;
+    setRows(null);
+    setError(null);
     (async () => {
       try {
-        const r = await queryTable('价格主表', { filters: groupFiltersOf(base), sort: '版本', desc: false, limit: 200 });
-        if (alive) setRows(r.rows);
-      } catch {
-        if (alive) setRows([]);
+        // 取回后再按全部列（含空列）精确比一遍（审计 C-01）：空值筛选不生效，会把同型号其它配置的行带进「同组」
+        const f = groupFiltersOf(base);
+        const r = await queryTable('价格主表', { filters: f, sort: '版本', desc: false, limit: 5000 });
+        if (alive) setRows(exactRowsOf(r.rows, f));
+      } catch (e) {
+        // 读取失败如实报出来，不显示成「没有别的版本」（2026-12-04 审计 C-14）
+        if (alive) setError(apiErrorText(e));
       }
     })();
     return () => {
       alive = false;
     };
-  }, [base]);
+  }, [base, reloadSeq]);
 
-  const finish = (text: string): void => {
-    message.success(`${text}；价格走势已刷新`);
+  /** 写入后页内重取数据包，成败都如实提示（2026-12-04 审计 C-18：此前不看结果，一律说「已刷新」） */
+  const finish = async (text: string): Promise<void> => {
+    const r = await refreshPack();
+    message.success(`${text}${refreshNote(r)}`);
     onDone();
     onClose();
   };
@@ -218,10 +271,9 @@ function VersionModal({ base, onClose, onDone }: { base: TableRow; onClose: () =
     setBusy(true);
     try {
       await writeRows('价格主表', [{ ...row, 采信: '是' }, ...others], [], `采信版本-${row['行ID']}`);
-      await refreshPack();
-      finish(`已采信版本 ${row['版本'] || '1'}（前台取价只在这条采信行里取最低）`);
+      await finish(`已采信版本 ${row['版本'] || '1'}（前台取价只在这条采信行里取最低）`);
     } catch (e) {
-      message.error(e instanceof Error ? e.message : String(e));
+      message.error(apiErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -240,10 +292,9 @@ function VersionModal({ base, onClose, onDone }: { base: TableRow; onClose: () =
     setBusy(true);
     try {
       await writeRows('价格主表', [{ ...base, ...changes }], [], `改版本-${base['行ID']}`);
-      await refreshPack();
-      finish('已保存本行');
+      await finish('已保存本行');
     } catch (e) {
-      message.error(e instanceof Error ? e.message : String(e));
+      message.error(apiErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -255,6 +306,15 @@ function VersionModal({ base, onClose, onDone }: { base: TableRow; onClose: () =
         {[countryNameOf(base['国家编码']), base['平台'], brandLabelOf(base['品牌']), base['型号'], [base['配置1'], base['配置2'], base['网络制式'], base['材质']].filter(Boolean).join(' · ')].filter(Boolean).join(' · ')} · 周 <span className="tnum">{base['周']}</span>
         ——采信的版本优先于「取最低」（没有采信行时仍取最低价）。
       </p>
+      {error && (
+        <Alert
+          type="error"
+          showIcon
+          message={`同组版本读取失败：${error}`}
+          action={<Button size="small" onClick={() => setReloadSeq((n) => n + 1)}>重试</Button>}
+          style={{ marginBottom: space.sm }}
+        />
+      )}
       <Table<TableRow>
         className="lpl-admin-table lpl-admin-price-table"
         size="small"
@@ -262,7 +322,7 @@ function VersionModal({ base, onClose, onDone }: { base: TableRow; onClose: () =
         loading={!rows}
         dataSource={rows ?? []}
         pagination={false}
-        locale={{ emptyText: '读取同组版本…' }}
+        locale={{ emptyText: error ? '同组版本没有读出来' : '读取同组版本…' }}
         columns={[
           { title: '版本', dataIndex: '版本', width: 64, render: (v: string) => <span className="tnum">{v || '1'}</span> },
           { title: '版本说明', dataIndex: '版本说明', ellipsis: true, render: (v: string) => <span title={v}>{v || '—'}</span> },
@@ -311,21 +371,33 @@ function RecrawlModal({ row, defaultReason, onClose, onDone }: { row: TableRow; 
   const [form] = Form.useForm();
   const [busy, setBusy] = useState(false);
   const create = async (): Promise<void> => {
-    const v = await form.validateFields() as { reason: string };
+    // 校验不过时 validateFields 会 reject：这里吞掉（表单上已就地提示），不再抛成未处理的 Promise
+    const v = await form.validateFields().catch(() => null) as { reason?: string } | null;
+    if (!v) return;
+    const reason = (v.reason ?? '').trim();
+    if (!reason) return;
     const task: TableRow = { 备注: '' };
     for (const c of RECRAWL_COPY_COLS) task[c] = row[c] ?? '';
     task['创建时间'] = localStamp();
     task['状态'] = '待补采';
-    task['原因'] = v.reason.trim();
+    task['原因'] = reason;
     task['关联行ID'] = row['行ID'] ?? '';
     setBusy(true);
     try {
+      // 同一周已有待补采任务就不再重复生成（2026-12-04 审计 C-06）
+      const pending = await fetchAllRows('补采任务', { filters: { 状态: '待补采' } });
+      if (pending.rows.some((t) => taskLocateKey(t) === taskLocateKey(task))) {
+        message.warning('这一周已有待补采任务，可在「补采任务」面板查看');
+        onClose();
+        return;
+      }
       await writeRows('补采任务', [task], [], `补采任务-${row['行ID']}`);
       message.success('已生成补采任务；可在「补采任务」面板导出清单');
       onDone();
       onClose();
     } catch (e) {
-      message.error(e instanceof Error ? e.message : String(e));
+      message.error(apiErrorText(e));
+    } finally {
       setBusy(false);
     }
   };
@@ -353,14 +425,17 @@ function RecrawlModal({ row, defaultReason, onClose, onDone }: { row: TableRow; 
 }
 
 /** 补采任务面板：待补采 N 条，可导出清单 xlsx 给采集同学，可取消任务 */
-function TaskPanel({ open, onClose, canEdit, onChanged }: { open: boolean; onClose: () => void; canEdit: boolean; onChanged: () => void }) {
+function TaskPanel({ open, onClose, canEdit, onChanged, guard }: { open: boolean; onClose: () => void; canEdit: boolean; onChanged: () => void; guard: () => boolean }) {
   const { message, modal } = App.useApp();
   const [rows, setRows] = useState<TableRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const load = useCallback(async (): Promise<void> => {
+    setError(null);
     try {
       setRows((await fetchAllRows('补采任务', { sort: '创建时间', desc: true })).rows);
-    } catch {
-      setRows([]);
+    } catch (e) {
+      // 读取失败如实报出来，不显示成「没有补采任务」（2026-12-04 审计 C-14）
+      setError(apiErrorText(e));
     }
   }, []);
   useEffect(() => {
@@ -368,6 +443,8 @@ function TaskPanel({ open, onClose, canEdit, onChanged }: { open: boolean; onClo
   }, [open, load]);
 
   const cancel = (r: TableRow): void => {
+    // 取消后要重读表，未保存的改动会丢——先确认（2026-12-04 审计 C-02）
+    if (!guard()) return;
     modal.confirm({
       title: '取消这条补采任务？',
       content: `${r['国家名'] || r['国家编码']} · ${brandLabelOf(r['品牌'])} ${r['型号']} · ${r['平台']} · 周 ${r['周']}`,
@@ -380,7 +457,7 @@ function TaskPanel({ open, onClose, canEdit, onChanged }: { open: boolean; onClo
           await load();
           onChanged();
         } catch (e) {
-          message.error(e instanceof Error ? e.message : String(e));
+          message.error(apiErrorText(e));
         }
       },
     });
@@ -392,11 +469,25 @@ function TaskPanel({ open, onClose, canEdit, onChanged }: { open: boolean; onClo
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: space.sm, marginBottom: space.md }}>
         <span style={{ fontSize: 11, color: color.mute }}>同一 周 × 产品 × 平台 出现新的价格行时自动置为「已补录」。</span>
         {isServiceMode() && (
-          <Button size="small" icon={<DownloadOutlined />} href={exportUrl('补采任务', 'xlsx', { filters: { 状态: '待补采' } })} data-testid="export-recrawl">
+          <Button
+            size="small"
+            icon={<DownloadOutlined />}
+            data-testid="export-recrawl"
+            onClick={() => void exportVia(message, exportUrl('补采任务', 'xlsx', { filters: { 状态: '待补采' } }), '补采任务-待补采.xlsx')}
+          >
             导出待补采清单（xlsx）
           </Button>
         )}
       </div>
+      {error && (
+        <Alert
+          type="error"
+          showIcon
+          message={`补采任务读取失败：${error}`}
+          action={<Button size="small" onClick={() => void load()}>重试</Button>}
+          style={{ marginBottom: space.sm }}
+        />
+      )}
       <Table<TableRow>
         className="lpl-admin-table lpl-admin-price-table"
         size="small"
@@ -495,17 +586,19 @@ function OtherPlatforms({ rows, week, platform }: { rows: TableRow[]; week: stri
   );
 }
 
-function ReferencePanel({ row, issues }: { row: TableRow; issues: CleanIssue[] }): ReactNode {
+function ReferencePanel({ row, issues, config }: { row: TableRow; issues: CleanIssue[]; config: CleanConfig }): ReactNode {
   const [rows, setRows] = useState<TableRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
-        const r = await fetchAllRows('价格主表', { filters: productFiltersOf(row), sort: '周', desc: false });
-        if (alive) setRows(r.rows);
+        // 取回后按全部列（含空列）精确比一遍（审计 C-01）：空值筛选不生效时，同型号其它配置的行会混进参考
+        const f = productFiltersOf(row);
+        const r = await fetchAllRows('价格主表', { filters: f, sort: '周', desc: false });
+        if (alive) setRows(exactRowsOf(r.rows, f));
       } catch (e) {
-        if (alive) setError(e instanceof Error ? e.message : String(e));
+        if (alive) setError(apiErrorText(e));
       }
     })();
     return () => {
@@ -529,18 +622,25 @@ function ReferencePanel({ row, issues }: { row: TableRow; issues: CleanIssue[] }
   const sections: ReactNode[] = [];
 
   if (kinds.includes('mom')) {
-    const mom = momSeriesOf(rows, platform, week);
+    // 窗口对齐到被标记的那次跳变（审计 C-24）：展开前一周（a 行）时也看得到 a→b，跳变那一周标出环比
+    const win = momWindowOf(issues, row['行ID'] ?? '', week);
+    const mom = momSeriesOf(rows, platform, win.upto);
+    const isJump = (w: string): boolean => win.jumps.some((j) => j.to === w);
     sections.push(
       <div key="mom" data-testid="ref-mom">
         <SectionTitle>最近 8 周价格（本平台）与环比</SectionTitle>
         <MiniTable head={['周', '价格', '环比']}>
-          {mom.map((x) => (
-            <tr key={x.week}>
-              <td style={miniTd({ first: true, highlight: x.week === week })}>{weekLabel(x.week)}{x.week === week ? ' ⚠' : ''}</td>
-              <td style={miniTd({ highlight: x.week === week })}>{fmtMoney(x.price)}</td>
-              <td style={{ ...miniTd({ highlight: x.week === week }), color: x.mom == null ? color.mute : color.body }}>{fmtPct(x.mom)}</td>
-            </tr>
-          ))}
+          {mom.map((x) => {
+            const mine = x.week === week;
+            const jump = isJump(x.week);
+            return (
+              <tr key={x.week}>
+                <td style={miniTd({ first: true, highlight: mine || jump })}>{weekLabel(x.week)}{mine || jump ? ' ⚠' : ''}</td>
+                <td style={miniTd({ highlight: mine || jump })}>{fmtMoney(x.price)}</td>
+                <td style={{ ...miniTd({ highlight: mine || jump }), color: jump ? color.warningInk : x.mom == null ? color.mute : color.body }}>{fmtPct(x.mom)}</td>
+              </tr>
+            );
+          })}
         </MiniTable>
         <div style={{ marginTop: 4 }}>
           <OtherPlatforms rows={rows} week={week} platform={platform} />
@@ -583,9 +683,11 @@ function ReferencePanel({ row, issues }: { row: TableRow; issues: CleanIssue[] }
   if (kinds.includes('cross_platform')) {
     const pfs = allPlatformsAtWeek(rows, week);
     const med = pfs[0]?.median ?? null;
+    // 标红门槛跟随阈值设置（2026-12-04 审计 C-12：此前写死 25%，调了阈值这里不变）
+    const crossLimit = config.cross_platform_ratio * 100;
     sections.push(
       <div key="cross_platform" data-testid="ref-cross-platform">
-        <SectionTitle>当周各平台本币价对比（{weekLabel(week)}{med != null ? ` · 中位 ${fmtMoney(med)}` : ''}）</SectionTitle>
+        <SectionTitle>当周各平台本币价对比（{weekLabel(week)}{med != null ? ` · 中位 ${fmtMoney(med)}` : ''} · 阈值 ±{Math.round(crossLimit)}%）</SectionTitle>
         <MiniTable head={['平台', '本币成交价', '偏离中位']}>
           {pfs.map((x) => {
             const hl = x.platform === platform;
@@ -593,7 +695,7 @@ function ReferencePanel({ row, issues }: { row: TableRow; issues: CleanIssue[] }
               <tr key={x.platform}>
                 <td style={miniTd({ first: true, highlight: hl })}>{x.platform}</td>
                 <td style={miniTd({ highlight: hl })}>{fmtMoney(x.price)}</td>
-                <td style={{ ...miniTd({ highlight: hl }), color: x.diffPct != null && Math.abs(x.diffPct) >= 25 ? color.warningInk : color.body }}>{fmtPct(x.diffPct)}</td>
+                <td style={{ ...miniTd({ highlight: hl }), color: x.diffPct != null && Math.abs(x.diffPct) >= crossLimit ? color.warningInk : color.body }}>{fmtPct(x.diffPct)}</td>
               </tr>
             );
           })}
@@ -604,9 +706,10 @@ function ReferencePanel({ row, issues }: { row: TableRow; issues: CleanIssue[] }
 
   if (kinds.includes('version_diff')) {
     const vers = versionsAtWeek(rows, platform, week);
+    const verLimit = config.version_diff_ratio * 100;
     sections.push(
       <div key="version_diff" data-testid="ref-version-diff">
-        <SectionTitle>当周同平台各版本（{platform} · {weekLabel(week)}）</SectionTitle>
+        <SectionTitle>当周同平台各版本（{platform} · {weekLabel(week)} · 阈值 {Math.round(verLimit)}%）</SectionTitle>
         <MiniTable head={['版本', '本币成交价', '较最低版本', '采信', '说明']}>
           {vers.map((x) => {
             const hl = x.rowId === row['行ID'];
@@ -614,7 +717,7 @@ function ReferencePanel({ row, issues }: { row: TableRow; issues: CleanIssue[] }
               <tr key={x.rowId || `${x.version}-${x.price}`}>
                 <td style={miniTd({ first: true, highlight: hl })}>v{x.version}</td>
                 <td style={miniTd({ highlight: hl })}>{fmtMoney(x.price)}</td>
-                <td style={{ ...miniTd({ highlight: hl }), color: x.diffFromMinPct != null && x.diffFromMinPct >= 25 ? color.warningInk : color.body }}>
+                <td style={{ ...miniTd({ highlight: hl }), color: x.diffFromMinPct != null && x.diffFromMinPct >= verLimit ? color.warningInk : color.body }}>
                   {x.diffFromMinPct === 0 ? '最低' : fmtPct(x.diffFromMinPct)}
                 </td>
                 <td style={miniTd({ highlight: hl })}>{x.trusted ? '已采信' : '—'}</td>
@@ -708,8 +811,145 @@ function ReferencePanel({ row, issues }: { row: TableRow; issues: CleanIssue[] }
   );
 }
 
+/** 缺周清单（2026-12-04 审计 C-03）：缺周类问题不落在具体行上（某产品在某平台两个有价周之间没有采集），
+ *  「只看异常」筛不出它、也无处处理——单独列出每一处缺口，可按缺口把缺的周逐周生成补采任务。 */
+function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClose: () => void; onChanged: () => void }): ReactNode {
+  const { message } = App.useApp();
+  const [rows, setRows] = useState<CleanIssue[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const dimWeeks = useMemo(
+    () => dimTime.map((t) => `${t.week_id.slice(0, 4)}W${t.week_id.slice(4)}`).sort(),
+    [],
+  );
+
+  const load = useCallback(async (): Promise<void> => {
+    setError(null);
+    setRows(null);
+    try {
+      const all: CleanIssue[] = [];
+      let offset = 0;
+      for (let guard = 0; guard < 50; guard += 1) {
+        const d = await fetchCleanCheck('gap', offset, 5000);
+        all.push(...d.issues);
+        offset += d.issues.length;
+        if (!d.issues.length || offset >= d.total) break;
+      }
+      setRows(all);
+    } catch (e) {
+      setError(apiErrorText(e));
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  /** 缺的周按数据重算（清单说明只列前 8 个）：该系列首尾有价周之间的日历周，去掉有价的 */
+  const gapOf = async (issue: CleanIssue): Promise<{ template: TableRow; weeks: string[] } | null> => {
+    const f = { 国家编码: issue.key[0] ?? '', 平台: issue.key[1] ?? '', 品牌: issue.key[2] ?? '', 型号: issue.key[3] ?? '' };
+    const r = await fetchAllRows('价格主表', { filters: f });
+    const series = r.rows.filter((x) => JSON.stringify(seriesLabelOf(x)) === JSON.stringify(issue.key));
+    if (!series.length) return null;
+    const hasPrice = (x: TableRow): boolean => {
+      const v = (x['平台成交价'] ?? '').trim();
+      return v !== '' && Number.isFinite(Number(v));
+    };
+    const priced = series.filter(hasPrice).map((x) => x['周'] ?? '').sort();
+    if (priced.length < 2) return { template: series[0], weeks: [] };
+    return { template: series[0], weeks: dimWeeks.filter((w) => priced[0] <= w && w <= priced[priced.length - 1] && !priced.includes(w)) };
+  };
+
+  /** 把这一处缺口缺的周各生成一条补采任务（已有待补采任务的周跳过） */
+  const makeTasks = async (issue: CleanIssue): Promise<void> => {
+    setBusyKey(issue.id);
+    try {
+      const found = await gapOf(issue);
+      if (!found) throw new Error('价格主表里找不到这个产品的行，无法生成任务');
+      const pending = new Set((await fetchAllRows('补采任务', { filters: { 状态: '待补采' } })).rows.map(taskLocateKey));
+      const tasks: TableRow[] = [];
+      for (const w of found.weeks) {
+        const task: TableRow = { 备注: '' };
+        for (const c of RECRAWL_COPY_COLS) task[c] = found.template[c] ?? '';
+        task['周'] = w;
+        task['创建时间'] = localStamp();
+        task['状态'] = '待补采';
+        task['原因'] = `缺周补采：${issue.detail}`;
+        task['关联行ID'] = '';
+        if (pending.has(taskLocateKey(task))) continue;
+        pending.add(taskLocateKey(task));
+        tasks.push(task);
+      }
+      if (!tasks.length) {
+        message.info(found.weeks.length ? '这一处缺口缺的周都已有待补采任务' : '这一处缺口已经不存在（缺的周现在有价了）');
+        return;
+      }
+      await writeRows('补采任务', tasks, [], `缺周补采-${tasks.length}周`);
+      message.success(`已生成 ${tasks.length} 条补采任务`);
+      onChanged();
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  return (
+    <Modal title="缺周清单" open onCancel={onClose} footer={null} width={980} destroyOnHidden>
+      <div data-testid="gap-list-modal">
+      {error && (
+        <Alert
+          type="error"
+          showIcon
+          message={`缺周清单读取失败：${error}`}
+          action={<Button size="small" onClick={() => void load()}>重试</Button>}
+          style={{ marginBottom: space.sm }}
+        />
+      )}
+      <Table<CleanIssue>
+        className="lpl-admin-table lpl-admin-price-table"
+        size="small"
+        rowKey="id"
+        loading={!rows}
+        dataSource={rows ?? []}
+        pagination={{ current: page, pageSize: 50, onChange: setPage, showSizeChanger: false, showTotal: (t) => <span className="tnum">共 {t} 处</span> }}
+        scroll={{ y: 420 }}
+        locale={{ emptyText: '没有缺周' }}
+        columns={[
+          { title: '国家', key: 'cc', width: 88, render: (_: unknown, i) => <span>{countryNameOf(i.key[0])}</span> },
+          { title: '平台', key: 'pf', width: 100, render: (_: unknown, i) => <span>{i.key[1]}</span> },
+          { title: '品牌', key: 'brand', width: 90, render: (_: unknown, i) => <span>{brandLabelOf(i.key[2] ?? '')}</span> },
+          { title: '型号', key: 'model', width: 170, ellipsis: true, render: (_: unknown, i) => <span>{i.key[3]}</span> },
+          { title: '配置', key: 'cfg', width: 180, ellipsis: true, render: (_: unknown, i) => <span>{i.key.slice(4).join(' · ') || '—'}</span> },
+          { title: '说明', dataIndex: 'detail' },
+          ...(canEdit
+            ? [
+                {
+                  title: '操作',
+                  key: 'op',
+                  width: 132,
+                  render: (_: unknown, i: CleanIssue) => (
+                    <Button size="small" loading={busyKey === i.id} disabled={busyKey != null && busyKey !== i.id} onClick={() => void makeTasks(i)} data-testid="gap-make-tasks">
+                      生成补采任务
+                    </Button>
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      />
+      </div>
+    </Modal>
+  );
+}
+
+import { canRestoreBackups, useRole } from '../../access/role';
+
 export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: { canEdit: boolean; filters: PriceFilters; onFiltersChange: (f: PriceFilters) => void }) {
   const { message, modal } = App.useApp();
+  // 「备份恢复」分区只对管理员开放：数据维护角色看到的提示不能把他往一个进不去的地方指（2026-12-04 审计 C-22）
+  const role = useRole();
+  const restoreNote = canRestoreBackups(role) ? '写备份，可在「备份恢复」恢复。' : '写入前服务器会自动备份。';
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [sort, setSort] = useState<{ col?: string; desc?: boolean }>({});
@@ -717,7 +957,8 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [qInput, setQInput] = useState(filters.q ?? '');
-  const draft = useDraftRows('价格主表');
+  // rowLabelOf：保存被拒时，原因里的「第 N 行」换成那一行的可读摘要（审计 C-27）
+  const draft = useDraftRows('价格主表', { rowLabelOf });
 
   // ---- 异常清单（clean_issues；⚠ 标记 + 只看异常 + 类型筛选 + 阈值设置共用） ----
   const [issues, setIssues] = useState<CleanIssue[]>([]);
@@ -725,12 +966,19 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   const [cleanConfig, setCleanConfig] = useState<CleanConfig>({ ...DEFAULT_CLEAN_CONFIG });
   const [cleanDefaults, setCleanDefaults] = useState<CleanConfig>({ ...DEFAULT_CLEAN_CONFIG });
   const [thresholdOpen, setThresholdOpen] = useState(false);
-  const [thresholdDraft, setThresholdDraft] = useState<CleanConfig>({ ...DEFAULT_CLEAN_CONFIG });
+  // 草稿只存用户动过的字段，提交时其余沿用服务端现值（审计 C-23）
+  const [thresholdDraft, setThresholdDraft] = useState<ThresholdDraft>({});
   const [thresholdBusy, setThresholdBusy] = useState(false);
+  /** 「恢复默认」之前的那份阈值：留作单步撤销（审计 C-23：PRODUCT.md 要求写阈值可撤销） */
+  const [undoReset, setUndoReset] = useState<CleanConfig | null>(null);
+  const thresholdIsDefault = isDefaultThresholds(cleanConfig, cleanDefaults);
+  /** 提交前校验的结果（实时显示在弹窗里；null = 可以保存） */
+  const thresholdError = useMemo(() => validateThresholdDraft(cleanConfig, thresholdDraft), [cleanConfig, thresholdDraft]);
   const [issuesEpoch, setIssuesEpoch] = useState(0);
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [kinds, setKinds] = useState<CleanKind[]>([]);
   const loadIssues = useCallback(async (): Promise<void> => {
+    setIssuesError(null);
     try {
       // 全量翻页拉齐全部挂行异常（hasRows=true 跳过无行ID的缺周载荷，服务端 counts 仍返回全 7 类精确计数）
       const pageSize = 5000;
@@ -750,9 +998,11 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       }
       setIssues(all);
       setServerCounts(countsFromServer);
-    } catch {
+    } catch (e) {
+      // 读取失败如实报出来（2026-12-04 审计 C-14）：此前清空成「没有异常」，⚠ 标记与计数一起消失
       setIssues([]);
       setServerCounts(null);
+      setIssuesError(apiErrorText(e));
     }
     setIssuesEpoch((n) => n + 1);
   }, []);
@@ -770,35 +1020,99 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   issueMapRef.current = issueMap;
   const kindsRef = useRef(kinds);
   kindsRef.current = kinds;
+  /** chip 上的数字 = 点下去能看到的行数（2026-12-04 审计 C-25）：此前取服务端按「问题」的计数——一个环比问题
+   *  挂两行、一行又可挂多个同类问题，「环比异常 40」点下去可能是 58 行。有行的问题按行去重；
+   *  没有具体行的类型（缺周）不在 issues 里，只能取服务端的问题数另计，界面标注「无具体行」。 */
   const kindCounts = useMemo(() => {
-    const c = new Map<CleanKind, number>();
-    if (serverCounts) {
-      for (const [k, v] of Object.entries(serverCounts)) {
-        if (typeof v === 'number') c.set(k as CleanKind, v);
-      }
-      return c;
+    const rowsByKind = new Map<CleanKind, Set<string>>();
+    for (const i of issues) {
+      if (!i.rowIds.length) continue;
+      let s = rowsByKind.get(i.kind);
+      if (!s) rowsByKind.set(i.kind, (s = new Set<string>()));
+      for (const id of i.rowIds) s.add(id);
     }
-    for (const i of issues) c.set(i.kind, (c.get(i.kind) ?? 0) + 1);
+    const c = new Map<CleanKind, number>();
+    for (const t of CLEAN_TYPES) c.set(t.key, rowsByKind.get(t.key)?.size ?? 0);
+    for (const [k, v] of Object.entries(serverCounts ?? {})) {
+      if (typeof v === 'number' && !rowsByKind.has(k as CleanKind)) c.set(k as CleanKind, v);
+    }
     return c;
   }, [issues, serverCounts]);
 
+  /** 有未保存改动时先确认（2026-12-04 审计 C-02）：带确认的这些入口做完都要重读表，重读会清掉未保存的改动 */
+  const draftGuard = (): boolean =>
+    draft.count === 0 || window.confirm(`有 ${draft.count} 处未保存的修改，继续后将丢失。确定继续？`);
+
   const openThresholdModal = (): void => {
-    setThresholdDraft({ ...cleanConfig });
+    if (!draftGuard()) return;
+    setThresholdDraft({});
     setThresholdOpen(true);
   };
 
   const saveThresholds = async (reset = false): Promise<void> => {
+    if (!reset) {
+      // 清空 / 越界在提交前拦住（审计 C-23）：此前清空输入后界面显示空、提交上去的却还是旧值
+      if (thresholdError) return;
+    }
     setThresholdBusy(true);
     try {
-      const res = await updateCleanConfig(reset ? { reset: true } : { config: thresholdDraft });
+      const prev = cleanConfig;
+      const res = await updateCleanConfig(reset ? { reset: true } : { config: mergeThresholdDraft(cleanConfig, thresholdDraft) });
       setCleanConfig(res.config);
       setCleanDefaults(res.defaults);
-      setThresholdDraft(res.config);
+      setThresholdDraft({});
       setThresholdOpen(false);
       await loadIssues();
-      message.success(reset ? '已恢复默认异常阈值并重算' : '异常阈值已保存并重算');
+      if (reset) {
+        // 旧阈值留在成功提示里，并可在「撤销恢复」里一步写回（审计 C-23）
+        const changed = thresholdDiffKeys(prev, res.config);
+        setUndoReset(changed.length ? prev : null);
+        message.success(`已恢复默认并重算${changed.length ? `；此前为 ${formatThresholds(prev, changed)}` : ''}`);
+      } else {
+        setUndoReset(null);
+        message.success('异常阈值已保存并重算');
+      }
     } catch (e) {
-      message.error(e instanceof Error ? e.message : '保存阈值失败');
+      // 失败时弹层不关、草稿保留，原因直接提示（审计 C-23：保存失败后弹层是否关闭）
+      message.error(apiErrorText(e));
+    } finally {
+      setThresholdBusy(false);
+    }
+  };
+
+  /** 恢复默认先确认：列出会被改掉的那几项的现值与默认值（审计 C-23） */
+  const confirmResetThresholds = (): void => {
+    const changed = thresholdDiffKeys(cleanConfig, cleanDefaults);
+    if (!changed.length) return;
+    modal.confirm({
+      title: '恢复默认阈值？',
+      width: 520,
+      content: (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+          <span>当前：<span className="tnum">{formatThresholds(cleanConfig, changed)}</span></span>
+          <span>恢复为：<span className="tnum">{formatThresholds(cleanDefaults, changed)}</span></span>
+          <span style={{ color: color.mute }}>保存后立即全表重算</span>
+        </div>
+      ),
+      okText: '恢复默认',
+      cancelText: '取消',
+      onOk: () => saveThresholds(true),
+    });
+  };
+
+  /** 撤销上一次「恢复默认」：把之前那份阈值原样写回并重算 */
+  const undoResetThresholds = async (): Promise<void> => {
+    if (!undoReset) return;
+    setThresholdBusy(true);
+    try {
+      const res = await updateCleanConfig({ config: undoReset });
+      setCleanConfig(res.config);
+      setCleanDefaults(res.defaults);
+      setUndoReset(null);
+      await loadIssues();
+      message.success('已撤销恢复并重算');
+    } catch (e) {
+      message.error(apiErrorText(e));
     } finally {
       setThresholdBusy(false);
     }
@@ -828,8 +1142,11 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     try {
       const r = await queryTable('补采任务', { filters: { 状态: '待补采' }, limit: 1 });
       setTaskCount(r.total);
+      setTaskCountError(false);
     } catch {
+      // 读不到计数不冒充 0（2026-12-04 审计 C-14）
       setTaskCount(null);
+      setTaskCountError(true);
     }
   }, []);
   useEffect(() => {
@@ -844,6 +1161,16 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   const [ignoring, setIgnoring] = useState<CleanIssue | null>(null);
   const [ignoreNote, setIgnoreNote] = useState('');
   const [ignoreBusy, setIgnoreBusy] = useState(false);
+  const [gapListOpen, setGapListOpen] = useState(false);
+  const [issuesError, setIssuesError] = useState<string | null>(null);
+  const [taskCountError, setTaskCountError] = useState(false);
+  /** 最近一次读到的已保存行与列顺序：处理菜单按已保存的值定位（不用页面上还没保存的改动），导出按表头顺序出列 */
+  const baseRowsRef = useRef<TableRow[]>([]);
+  const columnsRef = useRef<string[]>(PRICE_COLUMNS);
+  /** 只认最后一次发起的读取（审计 C-07） */
+  const loadSeq = useRef(0);
+  /** 这次操作改了价格行：刷新后页内重取数据包 */
+  const packDirtyRef = useRef(false);
 
   // ---- 深链（只应用一次）：预设筛选 + 高亮目标行 ----
   const [targetRow, setTargetRow] = useState<string | null>(null);
@@ -857,11 +1184,24 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     const patch = Object.fromEntries(Object.entries(dl.filters).filter(([, v]) => v != null && v !== '')) as PriceFilters;
     if (Object.keys(patch).length) onFiltersChange({ ...filtersRef.current, ...patch });
     if (dl.row) setTargetRow(dl.row);
+    // 参数用完即从地址栏摘掉（2026-12-04 审计 C-08）：切到别的分区再切回来会重新挂载本页，
+    // 留着的话又会按深链那一次的条件把用户后来选的筛选盖掉
+    writeUrlPatch({ cc: null, industry: null, brand: null, model: null, week: null, weekFrom: null, weekTo: null, row: null });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** 当前页已经超出数据范围（批量删除删光了最后一页、或改筛选后行数变少）：退到最后一页有数据的页，不停在空页上（2026-12-04 审计 C-22） */
+  const pageOutOfData = (count: number): boolean => {
+    const last = Math.max(1, Math.ceil(count / PAGE));
+    if (page <= last) return false;
+    setPage(last);
+    return true;
+  };
+
   // ---- 读表：「只看异常」或选了异常类型 = 拉全量 + 按异常行客户端过滤分页；否则服务端分页 ----
   const load = useCallback(async (): Promise<void> => {
+    // 只认最后一次发起的读取（2026-12-04 审计 C-07）：连续换筛选时，先发的慢请求后到会把结果盖回去
+    const seq = ++loadSeq.current;
     setLoading(true);
     setLoadError(null);
     try {
@@ -870,6 +1210,8 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       const clientMode = onlyIssues || ks.length > 0;
       if (clientMode) {
         const all = await fetchAllRows('价格主表', { ...qp, sort: sort.col, desc: sort.desc });
+        if (seq !== loadSeq.current) return;
+        if (all.columns.length) columnsRef.current = all.columns;
         const m = issueMapRef.current;
         const rows = all.rows.filter((r) => {
           const list = m.get(rowKeyOf(r)) ?? [];
@@ -877,38 +1219,55 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           if (ks.length && !list.some((i) => ks.includes(i.kind))) return false;
           return true;
         });
+        if (pageOutOfData(rows.length)) return;
         filteredRowsRef.current = rows;
         setCheckedRows(null); // 默认全选当前筛选结果
         setTotal(rows.length);
+        baseRowsRef.current = rows;
         draft.setBase(rows.slice((page - 1) * PAGE, page * PAGE));
       } else {
         filteredRowsRef.current = [];
         setCheckedRows(null);
         const r = await queryTable('价格主表', { ...qp, sort: sort.col, desc: sort.desc, offset: (page - 1) * PAGE, limit: PAGE });
+        if (seq !== loadSeq.current) return;
+        if (r.columns.length) columnsRef.current = r.columns;
+        if (pageOutOfData(r.total)) return;
         setTotal(r.total);
+        baseRowsRef.current = r.rows;
         draft.setBase(r.rows);
       }
     } catch (e) {
-      setLoadError(e instanceof Error ? e.message : String(e));
+      if (seq === loadSeq.current) setLoadError(apiErrorText(e));
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters, sort, page, onlyIssues, kinds]);
   useEffect(() => {
     void load();
   }, [load]);
+  // 翻页 / 排序 / 换筛选后，上一页选中的行已不在表里——选中态跟着清掉，「复制选中行」才不会对着一行不在眼前的数据说话（2026-12-04 审计 C-22）
+  useEffect(() => {
+    setSelectedKey(null);
+  }, [page, sort, filters]);
   // 异常清单就绪 / 刷新后，客户端过滤模式重算（缺周问题没有具体行，不参与行标记）
   useEffect(() => {
     if ((onlyIssues || kinds.length > 0) && issuesEpoch > 0) void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [issuesEpoch, kinds]);
 
-  /** 任何写操作之后：刷新表、异常清单与补采任务计数 */
+  /** 任何写操作之后：刷新表、异常清单与补采任务计数；改过价格行的再页内重取数据包 */
   const afterMutation = useCallback(async (): Promise<void> => {
     await Promise.all([loadIssues(), loadTaskCount()]);
     await load();
-  }, [load, loadIssues, loadTaskCount]);
+    if (packDirtyRef.current) {
+      packDirtyRef.current = false;
+      // 写入时服务器已重新派生数据包：页内重取并同步看门狗基线（不取的话十几秒后整页自动刷新）；
+      // 取失败如实提示（2026-12-04 审计 C-18）
+      const r = await refreshPack();
+      if (!r.ok) message.warning(`数据已写入${refreshNote(r)}`);
+    }
+  }, [load, loadIssues, loadTaskCount, message]);
 
   const set = (patch: Partial<PriceFilters>): void => {
     if (draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，换筛选后将丢失。确定继续？`)) return;
@@ -936,13 +1295,17 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   const onSave = async (): Promise<void> => {
     const r = await draft.save(`管理台-价格明细（${draft.count} 处）`);
     if (r.ok) {
-      message.success(`已保存，备份编号 ${r.backupId ?? '—'}；价格走势已刷新`);
+      // 数据包重取的结果如实带进提示（2026-12-04 审计 C-18）
+      message.success(`已保存，备份编号 ${r.backupId ?? '—'}${r.refreshed ? refreshNote(r.refreshed) : ''}`);
       await afterMutation();
     }
   };
 
+  // 「复制选中行」只能复制当前页里的行：按钮文案按「选中行是否还在表里」说，不按选中态本身说（2026-12-04 审计 C-22）
+  const selectedInView = selectedKey != null && draft.rows.some((r) => rowKeyOf(r) === selectedKey);
+
   const addRow = (): void => {
-    const src = selectedKey ? draft.rows.find((r) => rowKeyOf(r) === selectedKey) : null;
+    const src = selectedInView ? draft.rows.find((r) => rowKeyOf(r) === selectedKey) : null;
     const blank: TableRow = Object.fromEntries(Object.keys(draft.rows[0] ?? { 行ID: '' }).map((k) => [k, '']));
     const k = draft.add(src ? { ...src, 平台成交价: '', '平台成交价(美元)': '', '平台划线价(美元)': '' } : { ...blank, 版本: '1', 是否套装: '否' }, src ? rowKeyOf(src) : undefined);
     setSelectedKey(k);
@@ -963,9 +1326,16 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   const deleteWeek = async (r: TableRow): Promise<void> => {
     let group: TableRow[];
     try {
-      group = (await queryTable('价格主表', { filters: groupFiltersOf(r), limit: 200 })).rows;
+      // 取回后按全部列（含空列）精确比一遍（审计 C-01）：查询把空值筛选当「不筛」，配置留空的行
+      // 会把同型号其它配置的行带进「同组」，不比就会多删
+      group = exactRowsOf((await queryTable('价格主表', { filters: groupFiltersOf(r), limit: 5000 })).rows, groupFiltersOf(r));
     } catch (e) {
-      message.error(e instanceof Error ? e.message : String(e));
+      message.error(apiErrorText(e));
+      return;
+    }
+    if (!group.length) {
+      message.warning('没有找到这一组的行（可能已被删除）');
+      void load();
       return;
     }
     modal.confirm({
@@ -973,7 +1343,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       content: (
         <span style={{ fontSize: 12 }}>
           将删除 {brandLabelOf(r['品牌'])} {r['型号']} · {r['平台']} · 周 <span className="tnum">{r['周']}</span> 的全部 <b className="tnum">{group.length}</b> 行（含所有版本）。
-          写备份，可在「备份恢复」恢复。
+          {restoreNote}
         </span>
       ),
       okText: '删除',
@@ -983,9 +1353,10 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         try {
           const out = await writeRows('价格主表', [], group.map((g) => g['行ID']).filter(Boolean), `删除该周-${r['行ID']}`);
           message.success(`已删除 ${out.deleted ?? group.length} 行，备份编号 ${out.backupId ?? '—'}`);
+          packDirtyRef.current = true;
           await afterMutation();
         } catch (e) {
-          message.error(e instanceof Error ? e.message : String(e));
+          message.error(apiErrorText(e));
         }
       },
     });
@@ -997,20 +1368,29 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     setIgnoreBusy(true);
     try {
       const r = await resolveIssue(ignoring.id, { action: 'ignore', rowId: ignoring.rowIds[0], note: ignoreNote.trim() });
-      message.success(`已忽略，备份编号 ${r.backupId ?? '—'}`);
+      message.success('已忽略'); // 忽略只写处理记录、不动表、没有备份——此前提示里带着「备份编号 —」
       setIgnoring(null);
       await loadIssues();
     } catch (e) {
-      message.error(e instanceof Error ? e.message : String(e));
+      message.error(apiErrorText(e));
     } finally {
       setIgnoreBusy(false);
     }
   };
 
   const onRowMenu = (key: string, r: TableRow): void => {
-    if (key === 'version') setVersionBase(r);
-    else if (key === 'deleteweek') void deleteWeek(r);
-    else if (key === 'recrawl') setRecrawlRow(r);
+    if (rowKeyOf(r).startsWith('__new_')) {
+      // 新增行还没入库、没有行ID：改版本 / 删该周 / 补采都定位不到（2026-12-04 审计 C-01）
+      message.warning('新增行保存后才能处理');
+      return;
+    }
+    // 这四个动作做完都要重读表，未保存的改动会丢——先确认（2026-12-04 审计 C-02）
+    if (!draftGuard()) return;
+    // 按已保存的值定位：页面上改了还没保存的列（比如平台）不能拿来决定改删哪一组
+    const saved = savedOf(r);
+    if (key === 'version') setVersionBase(saved);
+    else if (key === 'deleteweek') void deleteWeek(saved);
+    else if (key === 'recrawl') setRecrawlRow(saved);
     else if (key === 'ignore') {
       const list = issueMap.get(rowKeyOf(r)) ?? [];
       if (list.length) {
@@ -1022,7 +1402,8 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
 
   // ---- 批量处理（第六轮⑤③）：逐条调现有接口，显示进度与结果汇总，失败项列出 ----
 
-  const rowLabelOf = (r: TableRow): string => `${brandLabelOf(r['品牌'])} ${r['型号']} · ${r['平台']} · ${weekLabel(r['周'])}`;
+  /** 行的已保存版本（页面上没保存的改动不参与定位） */
+  const savedOf = (r: TableRow): TableRow => baseRowsRef.current.find((x) => rowKeyOf(x) === rowKeyOf(r)) ?? r;
 
   /** 批量目标：手动勾选行（跨页）；没勾 = 按选择范围（全部筛选结果 ｜ 当前页 draft.rows） */
   const batchTargets = useMemo(() => {
@@ -1049,7 +1430,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         try {
           await job.run();
         } catch (e) {
-          fails.push({ label: job.label, reason: e instanceof Error ? e.message : String(e) });
+          fails.push({ label: job.label, reason: apiErrorText(e) });
         }
         done += 1;
         setBatchBusy({ label, done, total: jobs.length });
@@ -1073,7 +1454,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     try {
       await run();
     } catch (e) {
-      fails.push({ label: `${count} 项`, reason: e instanceof Error ? e.message : String(e) });
+      fails.push({ label: `${count} 项`, reason: apiErrorText(e) });
     }
     setBatchBusy(null);
     setBatchFails(fails);
@@ -1116,18 +1497,41 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       return;
     }
     setBatchRecrawlOpen(false);
-    // 一次写入全部任务（每行一条；同一原因）——此前逐行写入，每行都要走一遍写入口
-    const tasks: TableRow[] = batchTargets.map((r) => {
+    // 同一 周 × 产品 × 平台 只生成一条：批内去重 + 已有「待补采」任务的跳过（2026-12-04 审计 C-06：
+    // 此前同组多个版本行各生成一条，重复点一次还会再堆一批）
+    let existing: Set<string> | null = null;
+    try {
+      existing = new Set((await fetchAllRows('补采任务', { filters: { 状态: '待补采' } })).rows.map(taskLocateKey));
+    } catch {
+      // 已有任务读不到就不按已有任务去重（批内仍去重），交给写入校验
+    }
+    const seen = new Set<string>();
+    const tasks: TableRow[] = [];
+    const already = new Set<string>();
+    for (const r0 of batchTargets) {
+      const r = savedOf(r0);
       const task: TableRow = { 备注: '' };
       for (const c of RECRAWL_COPY_COLS) task[c] = r[c] ?? '';
       task['创建时间'] = localStamp();
       task['状态'] = '待补采';
       task['原因'] = reason;
       task['关联行ID'] = r['行ID'] ?? '';
-      return task;
-    });
-    if (!tasks.length) return;
+      const k = taskLocateKey(task);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      if (existing?.has(k)) {
+        already.add(k);
+        continue;
+      }
+      tasks.push(task);
+    }
+    if (!tasks.length) {
+      message.info(already.size ? '这些行都已有待补采任务' : '没有需要生成任务的行');
+      return;
+    }
+    // 一次写入全部任务（同一原因）——此前逐行写入，每行都要走一遍写入口
     await runOne('批量重新采集并补录', tasks.length, async () => { await writeRows('补采任务', tasks, [], `批量补采-${tasks.length}行`); });
+    if (already.size) message.info(`另有 ${already.size} 处已有待补采任务，未重复生成`);
   };
 
   /** 批量删除该周数据：按 周 × 产品 × 平台 × 配置 分组，逐组删除全部版本行 */
@@ -1138,7 +1542,8 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     }
     setBatchDeleteOpen(false);
     const groups = new Map<string, TableRow>();
-    for (const r of batchTargets) {
+    for (const r0 of batchTargets) {
+      const r = savedOf(r0);
       const k = JSON.stringify(groupFiltersOf(r));
       if (!groups.has(k)) groups.set(k, r);
     }
@@ -1149,15 +1554,18 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     await runJobs('批量删除该周数据', list.map((r) => ({
       label: rowLabelOf(r),
       run: async (): Promise<void> => {
-        const group = (await queryTable('价格主表', { filters: groupFiltersOf(r), limit: 200 })).rows;
+        // 取回后按全部列（含空列）精确比一遍（审计 C-01），不把同型号其它配置的行删掉
+        const group = exactRowsOf((await queryTable('价格主表', { filters: groupFiltersOf(r), limit: 5000 })).rows, groupFiltersOf(r));
         for (const g of group) if (g['行ID']) allIds.add(g['行ID']);
       },
     })));
     if (!allIds.size) return;
+    packDirtyRef.current = true;
     await runOne('批量删除该周数据', allIds.size, async () => { await writeRows('价格主表', [], [...allIds], `批量删除该周-${allIds.size}行`); });
   };
 
   const batchMenu = (key: string): void => {
+    if (!draftGuard()) return;
     if (key === 'ignore') {
       setBatchIgnoreNote('');
       setBatchIgnoreOpen(true);
@@ -1173,8 +1581,9 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   // ---- 深链目标行高亮 + 滚动 ----
   useEffect(() => {
     if (loading || !targetRow) return;
-    const el = document.querySelector(`tr[data-row-key="${targetRow}"]`);
-    if (el) el.scrollIntoView({ block: 'center' });
+    // 按 data-row-key 逐行比对（2026-12-04 审计 C-10）：行ID 里带引号 / 反斜杠时拼进选择器会直接抛错
+    const el = Array.from(document.querySelectorAll<HTMLTableRowElement>('tr[data-row-key]')).find((n) => n.dataset.rowKey === targetRow);
+    el?.scrollIntoView({ block: 'center' });
   }, [loading, targetRow, draft.rows]);
 
   const col = (name: string, width: number, opts: { num?: boolean; text?: boolean } = {}) => ({
@@ -1202,6 +1611,23 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       ),
   });
 
+  /** 导出（2026-12-04 审计 C-04 / C-17）：服务端导出不认识「只看异常 / 异常类型」——异常模式下「当前筛选」
+   *  导出的是不带异常条件的全量，改由前端按当前异常筛选结果生成文件；其余仍走服务端，但改为 fetch 下载 */
+  const doExport = async (key: string): Promise<void> => {
+    const format: 'xlsx' | 'csv' = key.endsWith('x') ? 'xlsx' : 'csv';
+    const filtered = key.startsWith('f');
+    const stamp = localStamp().slice(0, 10);
+    if (filtered && (onlyIssues || kinds.length > 0)) {
+      const cols = columnsRef.current;
+      const rows = filteredRowsRef.current;
+      const name = `价格明细-异常筛选-${stamp}`;
+      if (format === 'xlsx') downloadXlsx([{ name: '价格明细', rows: [cols, ...rows.map((r) => cols.map((c) => r[c] ?? ''))] }], `${name}.xlsx`);
+      else saveBlob(rowsToCsv(cols, rows), `${name}.csv`);
+      return;
+    }
+    await exportVia(message, exportUrl('价格主表', format, filtered ? priceQueryOf(filters) : undefined), `价格主表-${filtered ? '当前筛选' : '全表'}-${stamp}.${format}`);
+  };
+
   const serverOn = isServiceMode();
   const errorsShown = [...draft.results.values()].filter((r) => r.status === 'error');
 
@@ -1219,7 +1645,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         >
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, alignItems: 'center' }}>
           <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="国家" value={filters.国家编码} onChange={(v) => set({ 国家编码: v, 平台: undefined, 品牌: undefined, 型号: undefined })} options={countries} style={{ width: 98 }} showSearch optionFilterProp="label" aria-label="国家" />
-          <Select size="small" popupMatchSelectWidth={false} placeholder="产业" value={filters.产业 || '手机'} onChange={(v) => set({ 产业: v })} options={INDUSTRIES.map((x) => ({ value: x, label: x }))} style={{ width: 78 }} aria-label="产业" />
+          <Select size="small" popupMatchSelectWidth={false} placeholder="产业" value={filters.产业 || DEFAULT_ADMIN_INDUSTRY} onChange={(v) => set({ 产业: v })} options={ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }))} style={{ width: 78 }} aria-label="产业" />
           <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="品牌" value={filters.品牌} onChange={(v) => set({ 品牌: v, 型号: undefined })} options={brandOpts.map((b) => ({ value: b.value, label: brandLabelOf(b.value), title: b.value }))} style={{ width: 106 }} showSearch aria-label="品牌" />
           <Select allowClear size="small" popupMatchSelectWidth={false} placeholder={filters.品牌 ? '型号' : '型号（先选品牌）'} disabled={!filters.品牌} value={filters.型号} onChange={(v) => set({ 型号: v })} options={modelOpts.map((m) => ({ value: m.value, label: m.label }))} style={{ width: 156 }} showSearch aria-label="型号" />
           <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="起始周" value={filters.weekFrom} onChange={(v) => set({ weekFrom: v })} options={weeks} style={{ width: 96 }} aria-label="起始周" />
@@ -1240,8 +1666,12 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
             style={{ width: 176 }}
             aria-label="全文搜索"
           />
+          {/* 只看异常 / 异常类型 / 缺周清单依赖服务器的异常检测：静态只读版没有，不摆出来（2026-12-04 审计 C-21） */}
+          {serverOn && (
+            <>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <Switch size="small" checked={onlyIssues} onChange={(on) => {
+              if (!draftGuard()) return;
               setOnlyIssues(on);
               setCheckedRows(null);
               setBatchFails([]);
@@ -1259,8 +1689,11 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
                   key={t.key}
                   type="button"
                   aria-pressed={on}
+                  aria-label={kindChipLabel(t.key, c)}
+                  title={kindChipLabel(t.key, c)}
                   data-testid={`kind-chip-${t.key}`}
                   onClick={() => {
+                    if (!draftGuard()) return;
                     setKinds(on ? kinds.filter((k) => k !== t.key) : [...kinds, t.key]);
                     setPage(1);
                   }}
@@ -1282,15 +1715,30 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
               );
             })}
           </span>
-          {canEdit && isServiceMode() && (
-            <Button
-              size="small"
-              icon={<SettingOutlined />}
-              data-testid="clean-threshold-btn"
-              onClick={openThresholdModal}
-            >
-              阈值设置
+          {(kindCounts.get('gap') ?? 0) > 0 && (
+            <Button size="small" data-testid="gap-list-open" onClick={() => setGapListOpen(true)}>
+              缺周清单
             </Button>
+          )}
+            </>
+          )}
+          {canEdit && isServiceMode() && (
+            <>
+              <Button
+                size="small"
+                icon={<SettingOutlined />}
+                data-testid="clean-threshold-btn"
+                onClick={openThresholdModal}
+              >
+                阈值设置
+              </Button>
+              {/* 恢复默认之后才出现：把之前那份阈值写回（审计 C-23） */}
+              {undoReset && (
+                <Button size="small" data-testid="clean-threshold-undo" disabled={thresholdBusy} onClick={() => void undoResetThresholds()}>
+                  撤销恢复
+                </Button>
+              )}
+            </>
           )}
         </div>
         </BorderBeamBox>
@@ -1300,22 +1748,24 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           {canEdit && serverOn && (
             <>
               <Button size="small" icon={<PlusOutlined />} onClick={addRow} data-testid="add-row">
-                {selectedKey ? '新增一行（复制选中行）' : '新增一行'}
+                {selectedInView ? '新增一行（复制选中行）' : '新增一行'}
               </Button>
-              <Button size="small" onClick={() => setImportOpen(true)} data-testid="open-import">导入</Button>
+              <Button size="small" onClick={() => draftGuard() && setImportOpen(true)} data-testid="open-import">导入</Button>
             </>
           )}
           {serverOn && (
             <Dropdown
               menu={{
                 items: [
-                  { key: 'fx', label: <a href={exportUrl('价格主表', 'xlsx', priceQueryOf(filters))} data-testid="export-price-filtered">当前筛选 · Excel</a> },
-                  { key: 'fc', label: <a href={exportUrl('价格主表', 'csv', priceQueryOf(filters))}>当前筛选 · csv</a> },
+                  { key: 'fx', label: <span data-testid="export-price-filtered">当前筛选 · Excel</span> },
+                  { key: 'fc', label: <span data-testid="export-price-csv">当前筛选 · csv</span> },
                   { type: 'divider' },
-                  { key: 'ax', label: <a href={exportUrl('价格主表', 'xlsx')}>全表 · Excel</a> },
-                  { key: 'ac', label: <a href={exportUrl('价格主表', 'csv')}>全表 · csv</a> },
+                  { key: 'ax', label: <span data-testid="export-all-xlsx">全表 · Excel</span> },
+                  { key: 'ac', label: '全表 · csv' },
                 ],
+                onClick: ({ key }) => void doExport(String(key)),
               }}
+              trigger={['click']}
             >
               <Button size="small" icon={<DownloadOutlined />} data-testid="open-export">
                 导出 <DownOutlined />
@@ -1324,7 +1774,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           )}
           {serverOn && (
             <Button size="small" onClick={() => setTasksOpen(true)} data-testid="open-tasks">
-              补采任务{taskCount != null && taskCount > 0 ? `（${taskCount}）` : ''}
+              补采任务{taskCountError ? '（读取失败）' : taskCount != null && taskCount > 0 ? `（${taskCount}）` : ''}
             </Button>
           )}
           {/* 第六轮⑤③：异常模式批量处理（勾选行 / 默认全选当前筛选结果） */}
@@ -1378,6 +1828,15 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           />
         )}
         {loadError && <Alert type="error" showIcon message={`价格主表读取失败：${loadError}`} style={{ marginBottom: space.md }} />}
+        {issuesError && (
+          <Alert
+            type="error"
+            showIcon
+            message={`异常清单读取失败：${issuesError}`}
+            action={<Button size="small" onClick={() => void loadIssues()}>重试</Button>}
+            style={{ marginBottom: space.md }}
+          />
+        )}
         {/* 批量进度 / 结果汇总（第六轮⑤③） */}
         {(batchBusy || batchFails.length > 0 || batchDone) && (
           <div
@@ -1426,7 +1885,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           expandable={{
             // 第六轮⑤④：异常行的「参考」展开（按异常类型给决策参考）
             rowExpandable: (r) => (issueMap.get(rowKeyOf(r))?.length ?? 0) > 0,
-            expandedRowRender: (r) => <ReferencePanel row={r} issues={issueMap.get(rowKeyOf(r)) ?? []} />,
+            expandedRowRender: (r) => <ReferencePanel row={r} issues={issueMap.get(rowKeyOf(r)) ?? []} config={cleanConfig} />,
             columnWidth: 32,
           }}
           rowClassName={(r) => {
@@ -1444,7 +1903,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
             setPage(pg.current ?? 1);
           }}
           pagination={{ current: page, pageSize: PAGE, total, showSizeChanger: false, showTotal: (t) => <span className="tnum">共 {t.toLocaleString('en-US')} 行 · 每页 {PAGE}</span> }}
-          locale={{ emptyText: onlyIssues ? '这一类异常没有涉及的价格行（缺周类问题没有具体行）' : '没有符合筛选条件的价格行' }}
+          locale={{ emptyText: priceEmptyText(onlyIssues, kinds) }}
           columns={[
             { title: '状态', key: 'st', width: 72, fixed: 'left', render: (_: unknown, r) => statusOf(r) },
             {
@@ -1472,7 +1931,8 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
             {
               title: '国家',
               dataIndex: '国家编码',
-              key: '国家',
+              // 排序按列的 field 回传（2026-12-04 审计 C-11：此前 key 写成「国家」，服务端没有这一列，点了排序没反应）
+              key: '国家编码',
               width: 88,
               sorter: true,
               sortOrder: sort.col === '国家编码' ? (sort.desc ? ('descend' as const) : ('ascend' as const)) : null,
@@ -1500,16 +1960,16 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
                 const on = (v || '').trim() === '是';
                 if (!canEdit) return on ? <StatusTag tone="new">采信</StatusTag> : null;
                 return (
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    aria-label={on ? '已采信，双击取消采信' : '未采信，双击采信此版本'}
-                    title="双击切换「采信」；同组只应采信一个版本（前台取价优先采信行）"
+                  <button
+                    type="button"
+                    aria-pressed={on}
+                    aria-label={on ? '取消采信此版本' : '采信此版本'}
+                    title="点击切换「采信」；同组只应采信一个版本（前台取价优先采信行）"
                     onClick={() => draft.edit(rowKeyOf(r), { 采信: on ? '' : '是' })}
-                    style={{ cursor: 'pointer' }}
+                    style={{ padding: 0, border: 'none', background: 'transparent', font: 'inherit', lineHeight: 1, cursor: 'pointer' }}
                   >
                     {on ? <StatusTag tone="new">采信</StatusTag> : <span style={{ color: color.hairlineStrong }}>—</span>}
-                  </span>
+                  </button>
                 );
               },
             },
@@ -1575,7 +2035,10 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       <OtherTablesIO open={otherIOOpen} onClose={() => setOtherIOOpen(false)} canEdit={canEdit} />
 
       {/* 补采任务面板 */}
-      <TaskPanel open={tasksOpen} onClose={() => setTasksOpen(false)} canEdit={canEdit} onChanged={afterMutation} />
+      <TaskPanel open={tasksOpen} onClose={() => setTasksOpen(false)} canEdit={canEdit} onChanged={afterMutation} guard={draftGuard} />
+
+      {/* 缺周清单（缺周类问题没有具体行，单独列出并可按缺口生成补采任务） */}
+      {gapListOpen && <GapListModal canEdit={canEdit} onClose={() => setGapListOpen(false)} onChanged={() => void afterMutation()} />}
 
       {/* 改版本弹层 */}
       {versionBase && <VersionModal base={versionBase} onClose={() => setVersionBase(null)} onDone={afterMutation} />}
@@ -1598,6 +2061,8 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         okText="忽略"
         cancelText="取消"
         confirmLoading={ignoreBusy}
+        /* 备注必填：没写备注时「忽略」按钮不可点，与批量忽略弹窗同一规则（2026-12-04 审计 C-22） */
+        okButtonProps={{ disabled: !ignoreNote.trim() }}
         onOk={() => void ignoreIssue()}
       >
         {ignoring && (
@@ -1647,7 +2112,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         onOk={() => void runBatchDelete()}
       >
         <p style={{ margin: `0 0 ${space.md}px`, fontSize: 12, color: color.body }}>
-          将按 周 × 产品 × 平台 × 配置 分组，删除每组在价格主表的<b>全部版本行</b>。删除写备份，可在「备份恢复」恢复。
+          将按 周 × 产品 × 平台 × 配置 分组，删除每组在价格主表的<b>全部版本行</b>。删除{restoreNote}
         </p>
         <Input value={batchDeleteConfirm} onChange={(e) => setBatchDeleteConfirm(e.target.value)} placeholder='输入「删除」确认' aria-label="删除确认输入" />
       </Modal>
@@ -1661,11 +2126,12 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         destroyOnHidden
         footer={(
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            {/* 恢复默认走二次确认；现值已等于默认值时没有可恢复的内容，置灰 */}
             <Button
               size="small"
               data-testid="clean-threshold-reset"
-              disabled={thresholdBusy}
-              onClick={() => void saveThresholds(true)}
+              disabled={thresholdBusy || thresholdIsDefault}
+              onClick={confirmResetThresholds}
             >
               恢复默认
             </Button>
@@ -1675,6 +2141,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
                 size="small"
                 type="primary"
                 loading={thresholdBusy}
+                disabled={!!thresholdError}
                 data-testid="clean-threshold-save"
                 onClick={() => void saveThresholds(false)}
               >
@@ -1689,114 +2156,44 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
             极值、环比、跨平台与同周版本价差均按本币成交价判定，保存后立即重算全表异常。
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px', rowGap: 12, columnGap: 12, alignItems: 'center', fontSize: 12 }}>
-            <div>
-              <div style={{ fontWeight: 500, color: color.ink }}>极值倍率</div>
-              <div style={{ fontSize: 11, color: color.mute }}>偏离同国同配置历史中位超过此倍率或低于其倒数（默认 {cleanDefaults.outlier_factor} 倍）</div>
-            </div>
-            <InputNumber
-              size="small"
-              aria-label="极值倍率"
-              data-testid="threshold-outlier"
-              min={1.05}
-              max={20}
-              step={0.1}
-              precision={2}
-              addonAfter="倍"
-              style={{ width: '100%' }}
-              value={thresholdDraft.outlier_factor}
-              onChange={(v) => typeof v === 'number' && setThresholdDraft((d) => ({ ...d, outlier_factor: v }))}
-            />
-
-            <div>
-              <div style={{ fontWeight: 500, color: color.ink }}>环比波动</div>
-              <div style={{ fontSize: 11, color: color.mute }}>同平台相邻有价周本币涨跌幅超过此比例（默认 {Math.round(cleanDefaults.mom_ratio * 100)}%）</div>
-            </div>
-            <InputNumber
-              size="small"
-              aria-label="环比波动"
-              data-testid="threshold-mom"
-              min={1}
-              max={500}
-              step={1}
-              precision={0}
-              addonAfter="%"
-              style={{ width: '100%' }}
-              value={Math.round(thresholdDraft.mom_ratio * 100)}
-              onChange={(v) => typeof v === 'number' && setThresholdDraft((d) => ({ ...d, mom_ratio: Math.round(v) / 100 }))}
-            />
-
-            <div>
-              <div style={{ fontWeight: 500, color: color.ink }}>跨平台偏离</div>
-              <div style={{ fontSize: 11, color: color.mute }}>同周多平台本币价偏离当周中位超过此比例（默认 {Math.round(cleanDefaults.cross_platform_ratio * 100)}%）</div>
-            </div>
-            <InputNumber
-              size="small"
-              aria-label="跨平台偏离"
-              data-testid="threshold-cross-platform"
-              min={1}
-              max={500}
-              step={1}
-              precision={0}
-              addonAfter="%"
-              style={{ width: '100%' }}
-              value={Math.round(thresholdDraft.cross_platform_ratio * 100)}
-              onChange={(v) => typeof v === 'number' && setThresholdDraft((d) => ({ ...d, cross_platform_ratio: Math.round(v) / 100 }))}
-            />
-
-            <div>
-              <div style={{ fontWeight: 500, color: color.ink }}>同周版本价差</div>
-              <div style={{ fontSize: 11, color: color.mute }}>同周同平台多版本最高较最低高出此比例（默认 {Math.round(cleanDefaults.version_diff_ratio * 100)}%）</div>
-            </div>
-            <InputNumber
-              size="small"
-              aria-label="同周版本价差"
-              data-testid="threshold-version-diff"
-              min={1}
-              max={500}
-              step={1}
-              precision={0}
-              addonAfter="%"
-              style={{ width: '100%' }}
-              value={Math.round(thresholdDraft.version_diff_ratio * 100)}
-              onChange={(v) => typeof v === 'number' && setThresholdDraft((d) => ({ ...d, version_diff_ratio: Math.round(v) / 100 }))}
-            />
-
-            <div>
-              <div style={{ fontWeight: 500, color: color.ink }}>划线价比例下限</div>
-              <div style={{ fontSize: 11, color: color.mute }}>划线价 ÷ 成交价低于此值（默认 {cleanDefaults.rrp_ratio_low} 倍）</div>
-            </div>
-            <InputNumber
-              size="small"
-              aria-label="划线价比例下限"
-              data-testid="threshold-rrp-low"
-              min={0.1}
-              max={5}
-              step={0.1}
-              precision={2}
-              addonAfter="倍"
-              style={{ width: '100%' }}
-              value={thresholdDraft.rrp_ratio_low}
-              onChange={(v) => typeof v === 'number' && setThresholdDraft((d) => ({ ...d, rrp_ratio_low: v }))}
-            />
-
-            <div>
-              <div style={{ fontWeight: 500, color: color.ink }}>划线价比例上限</div>
-              <div style={{ fontSize: 11, color: color.mute }}>划线价 ÷ 成交价高于此值（默认 {cleanDefaults.rrp_ratio_high} 倍）</div>
-            </div>
-            <InputNumber
-              size="small"
-              aria-label="划线价比例上限"
-              data-testid="threshold-rrp-high"
-              min={1}
-              max={20}
-              step={0.1}
-              precision={2}
-              addonAfter="倍"
-              style={{ width: '100%' }}
-              value={thresholdDraft.rrp_ratio_high}
-              onChange={(v) => typeof v === 'number' && setThresholdDraft((d) => ({ ...d, rrp_ratio_high: v }))}
-            />
+            {THRESHOLD_FIELDS.map((f) => {
+              // 动过的字段显示草稿（清空 = undefined → 输入框为空），其余显示服务端现值
+              const touched = f.key in thresholdDraft;
+              const stored = touched ? thresholdDraft[f.key] : cleanConfig[f.key];
+              const bad = thresholdError?.field === f.key;
+              const bounds = thresholdInputBounds(f);
+              return (
+                <div key={f.key} style={{ display: 'contents' }}>
+                  <div>
+                    <div style={{ fontWeight: 500, color: color.ink }}>{f.label}</div>
+                    <div style={{ fontSize: 11, color: color.mute }}>
+                      {f.hint}（默认 <span className="tnum">{thresholdText(f, cleanDefaults[f.key])}</span>）
+                    </div>
+                  </div>
+                  <InputNumber
+                    size="small"
+                    aria-label={f.label}
+                    data-testid={f.testId}
+                    min={bounds.min}
+                    max={bounds.max}
+                    step={bounds.step}
+                    precision={f.precision}
+                    addonAfter={f.unit}
+                    status={bad ? 'error' : undefined}
+                    style={{ width: '100%', fontFamily: font.family, fontVariantNumeric: 'tabular-nums' }}
+                    value={stored == null ? undefined : thresholdDisplayValue(f, stored)}
+                    onChange={(v) => setThresholdDraft((d) => ({ ...d, [f.key]: v == null ? undefined : thresholdStoredValue(f, v) }))}
+                  />
+                </div>
+              );
+            })}
           </div>
+          {/* 校验提示（清空 / 越界 / 上限不大于下限）：有提示时保存按钮置灰 */}
+          {thresholdError && (
+            <div role="alert" data-testid="clean-threshold-error" style={{ fontSize: 12, color: color.error }}>
+              {thresholdError.text}
+            </div>
+          )}
         </div>
       </Modal>
     </AdminProvider>

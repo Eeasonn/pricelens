@@ -24,7 +24,7 @@ import { color, font, formatPrice, radius, selectSoftInk } from '../../theme/tok
 import TemplateRow from './TemplateRow';
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { brandOfModel, configTextOf, defaultColorSkuIds, modelNameOf, referencePriceOf, type ModelNode } from '../ProductCascader/tree';
-import { ColorChip, EDITABLE_BORDER, POPOVER_Z, useTreeData } from './pickerBits';
+import { ColorChip, EDITABLE_BORDER, POPOVER_Z, useTopEscClose, useTreeData } from './pickerBits';
 import { recordMainsChange } from './mainsUndo';
 import { G } from './pickerGeometry';
 import { MainsUndoBar } from './mainsUndo';
@@ -37,6 +37,9 @@ export const GROUP_PAGE_SIZE = 3;
 /** 配置 chip（可切换；多配置型号才显示） */
 function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: ModelNode; onChoose: (next: ProductSelection) => void }) {
   const [open, setOpen] = useState(false);
+  // Esc 与焦点在哪无关地关掉本下拉（与看板里的同名 chip 同一机制；2026-12-04 审计修复 D-26：
+  // antd 只在焦点落在触发按钮上时处理 Esc，Safari 鼠标点击不聚焦 / 焦点在选项上时此前谁都不关）
+  useTopEscClose(open, () => setOpen(false));
   const label = configTextOf(sel.romram);
   if (!model || model.romrams.length <= 1) return label ? <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.body, flexShrink: 0, whiteSpace: 'nowrap' }}>{label}</span> : null;
   return (
@@ -124,8 +127,16 @@ export function GroupRow({ card, sel, isMain, deletable, onOpen }: { card: MainP
   const model = fullTree.flatMap((item) => item.series).flatMap((series) => series.models).find((item) => item.modelId === sel.modelId);
   const fullName = [brandLabelOf(brand), modelNameOf(sel.modelId), configTextOf(sel.romram)].filter(Boolean).join(' ');
   const selections = (): ProductSelection[] => [card.main, ...card.compares].filter((item): item is ProductSelection => item != null);
-  const write = (next: ProductSelection[]): void => {
-    actions.setMains(state.mains.map((item) => (item.id === card.id ? withGroupSelections(item, next, state.countryCode) : item)));
+  /** 本行所在卡换成给定选择后的整份选品（换配置 / 换色 / 移除共用；不写状态） */
+  const mainsAfter = (next: ProductSelection[]): MainProduct[] =>
+    state.mains.map((item) => (item.id === card.id ? withGroupSelections(item, next, state.countryCode) : item));
+  const write = (next: ProductSelection[]): void => actions.setMains(mainsAfter(next));
+  /** 移除本行：撤销登记带上「即将写入的选品」与口径——期间别处改过选品 / 换了口径，
+   *  这一步不再可撤销（审计 D-19）。换配置 / 换色不记撤销（与此前一致）。 */
+  const remove = (): void => {
+    const nextMains = mainsAfter(selections().filter((item) => item !== sel));
+    recordMainsChange(`已从产品组移除 ${modelNameOf(sel.modelId)}`, state.mains, nextMains, { countryCode: state.countryCode, industry: state.industry });
+    actions.setMains(nextMains);
   };
   const price = referencePriceOf(node, state.currency);
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
@@ -150,8 +161,7 @@ export function GroupRow({ card, sel, isMain, deletable, onOpen }: { card: MainP
             title={`移除 ${fullName}`}
             onClick={(event) => {
               event.stopPropagation();
-              recordMainsChange(`已从产品组移除 ${modelNameOf(sel.modelId)}`, state.mains);
-              write(selections().filter((item) => item !== sel));
+              remove();
             }}
             style={{ position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)', width: 18, height: 18, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: 999, background: 'transparent', color: color.mute, cursor: 'pointer', padding: 0 }}
           >
@@ -187,7 +197,7 @@ export function GroupRow({ card, sel, isMain, deletable, onOpen }: { card: MainP
         />
       </span>
       {/* 价格贴右缘：行尾不再给删除按钮留位（Eason 2026-12-01 深夜第四轮） */}
-      <span data-testid="product-group-price" className="tnum" style={{ ...NUM, width: G.priceW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: price == null ? color.mute : color.mute, whiteSpace: 'nowrap' }}>
+      <span data-testid="product-group-price" className="tnum" style={{ ...NUM, minWidth: G.priceMinW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: price == null ? color.mute : color.mute, whiteSpace: 'nowrap' }}>
         {price == null ? '暂无价格' : formatPrice(Math.round(price), state.currency)}
       </span>
     </div>
@@ -264,8 +274,9 @@ export default function GroupCardList({
   const mains = state.mains;
   const shown = cards.slice(page * GROUP_PAGE_SIZE, page * GROUP_PAGE_SIZE + GROUP_PAGE_SIZE);
   const deleteGroup = (card: MainProduct): void => {
-    recordMainsChange(`已删除产品组 ${card.main ? modelNameOf(card.main.modelId) : ''}`.trim(), mains);
-    actions.setMains(mains.filter((c) => c.id !== card.id));
+    const next = mains.filter((c) => c.id !== card.id);
+    recordMainsChange(`已删除产品组 ${card.main ? modelNameOf(card.main.modelId) : ''}`.trim(), mains, next, { countryCode: state.countryCode, industry: state.industry });
+    actions.setMains(next);
   };
   const addButtons = (compact: boolean) => (
     <>

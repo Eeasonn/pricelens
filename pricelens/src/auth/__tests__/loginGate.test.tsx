@@ -1,6 +1,7 @@
 // ============================================================
 // 登录门（2026-12-01 B0）测试：静态摘要账号 + 服务器会话两种模式。
-// 覆盖：静态凭据校验（dickson / admin，密码 123）、会话存取与防篡改、LoginGate 未登录 / 登录 /
+// 覆盖：静态凭据校验（dickson / admin，密码 123）、会话存取与到期不可延长（静态会话是无签名 JSON，
+// 界面门禁不防手改——2026-12-04 审计 E-36 改正此处原写的「防篡改」）、LoginGate 未登录 / 登录 /
 // 错误 / 到期、服务器模式（login / me 401 落回 / logout 调接口）、App 级接线。
 // 全局 setup 默认已登录（browserSetup.ts）；本文件每个用例先 clearAuthSession()。
 // ============================================================
@@ -10,6 +11,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ReactElement } from 'react';
 import LoginGate from '../LoginGate';
 import {
+  AUTH_SERVER_SESSION_TTL_MS,
   AUTH_SESSION_KEY,
   AUTH_SESSION_TTL_MS,
   clearAuthSession,
@@ -134,10 +136,10 @@ describe('会话存取', () => {
     window.localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify({ ...s, expiresAt: T0 + 365 * 24 * HOUR }));
     expect(isSignedIn(T0 + 25 * HOUR)).toBe(false);
   });
-  it('只缓存 {user, role, mode, 时刻}，不含密码', () => {
+  it('只缓存 {user, role, mode, 时刻}，不含密码（服务器会话时长与服务端 Cookie 一致 = 12 小时）', () => {
     startAuthSession(T0, { user: 'dickson', role: 'admin', mode: 'server' });
     const raw = window.localStorage.getItem(AUTH_SESSION_KEY) ?? '';
-    expect(JSON.parse(raw)).toEqual({ user: 'dickson', role: 'admin', mode: 'server', signedInAt: T0, expiresAt: T0 + AUTH_SESSION_TTL_MS });
+    expect(JSON.parse(raw)).toEqual({ user: 'dickson', role: 'admin', mode: 'server', signedInAt: T0, expiresAt: T0 + AUTH_SERVER_SESSION_TTL_MS });
     expect(raw).not.toContain('123');
     clearAuthSession();
     expect(readAuthSession()).toBeNull();

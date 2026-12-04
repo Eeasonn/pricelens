@@ -127,7 +127,9 @@ export function lawfulPlatformScope(countryCode: string, platform: PlatformQuery
       droppedPlatforms,
       droppedShopIds,
       changed: true,
-      note: `已选 ${droppedLabel} 在${countryName}没有渠道，已改按${countryName}未选平台的自动（全平台）口径计算。`,
+      // 2026-12-04 审计 E-03：未选平台时取的是国家默认平台的价（aggregate.effectiveChannelIds），
+      // 不是全平台最低——原文「自动（全平台）口径」与实际不符
+      note: `已选 ${droppedLabel} 在${countryName}没有渠道，已改按${countryName}未选平台时的默认口径计算。`,
     };
   }
   const seller = platform.seller != null

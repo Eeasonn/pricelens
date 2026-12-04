@@ -28,7 +28,10 @@ export function setWatchedPackBaseline(generatedAt: string | null): void {
   watchedGen = generatedAt;
 }
 
-const fetchWithTimeout = async (url: string, ms: number, init?: RequestInit): Promise<Response> => {
+/** 带超时的 fetch：探测 / 取包 / 轮询，以及管理台读写、导出下载、登录与会话复核共用
+ *  （2026-12-04 审计修复 E-34：后几处此前没有超时——服务器半死（连得上但不回包）时
+ *  管理台页面一直停在加载态、登录按钮一直转）。超时 = 中止请求，抛 AbortError。 */
+export const fetchWithTimeout = async (url: string, ms: number, init?: RequestInit): Promise<Response> => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
@@ -37,6 +40,11 @@ const fetchWithTimeout = async (url: string, ms: number, init?: RequestInit): Pr
     clearTimeout(timer);
   }
 };
+
+/** 请求被超时中止（与「连不上」区分开：提示文案不同）。按 name 判断而不看 instanceof Error——
+ *  AbortError 是 DOMException，各运行环境里它不一定挂在 Error 原型链上。 */
+export const isAbortError = (e: unknown): boolean =>
+  typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'AbortError';
 
 /** 启动探测：/api/ping 2.5s 超时；任何失败（含 file:// 协议拒载）= 离线模式。
  *  结果仅作本次会话初值——离线模式下 watchServerPack 会持续重探（服务器中途
@@ -235,7 +243,8 @@ export function watchServerPack(
     // counted = 这一类刷新有次数上限，超限同样改横幅
     if (hasBlockingOverlay()) showRefreshBanner(message);
     else if (counted && !noteAwaitReload()) {
-      showRefreshBanner(`服务器数据已就绪，但本页已自动刷新 ${AWAIT_RELOADS_LIMIT} 次仍未载入——请点击刷新；若仍然如此，请检查本机 PriceAgent 服务器`);
+      // 不写品牌名（2026-12-04 审计 E-51：页头 / 标题与这句横幅曾是两套品牌名；品牌名以页头常量为准）
+      showRefreshBanner(`服务器数据已就绪，但本页已自动刷新 ${AWAIT_RELOADS_LIMIT} 次仍未载入——请点击刷新；若仍然如此，请检查本机数据服务是否已启动`);
     } else window.location.reload();
   };
   const poll = async (): Promise<void> => {
@@ -244,8 +253,9 @@ export function watchServerPack(
       const info = await fetchPing();
       if (info?.ok !== true) return;
       if (serviceModeDetected !== true) {
-        // 离线模式自愈：服务器出现了（有数据源即值得切入服务模式）→ 重载
-        if (info.hasPack === true) window.location.reload();
+        // 离线模式自愈：服务器出现了（有数据源即值得切入服务模式）→ 重载。
+        // 2026-12-04 审计修复 E-34：有浮层打开时同样走横幅协商，不再绕过「浮层打开中不强制 reload」
+        if (info.hasPack === true) refresh('服务器已启动，刷新后载入实时数据', false);
         return;
       }
       if (info.rebuilding === true) return; // 后台重建中：等完成，不比对旧包

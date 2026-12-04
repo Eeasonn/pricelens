@@ -27,6 +27,8 @@ import type {
 import { normalizeSalesRows } from '../dataModel/salesIngest';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import regionJson from './dim_region.json';
+// 内置包的元信息（scripts/build_static_pack.py 写出：生成时间 / 表版本 / PackBuilder meta）
+import builtinPackMeta from './meta.json';
 import productJson from './dim_product.json';
 import channelJson from './dim_channel.json';
 import timeJson from './dim_time.json';
@@ -111,6 +113,64 @@ function validateDims(dims: PricelensDataPack['dims']): string | null {
   const weeks = dims.time.map((t) => t.week_id);
   for (let i = 1; i < weeks.length; i++) {
     if (weeks[i] < weeks[i - 1]) return `维表 time 未按 week_id 升序（第 ${i + 1} 行 ${weeks[i]} 排在 ${weeks[i - 1]} 之后）`;
+  }
+  return validateDimFields(dims);
+}
+
+const isStr = (v: unknown): v is string => typeof v === 'string';
+const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+const isStrArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isPlainObject = (v: unknown): v is Record<string, unknown> => v != null && typeof v === 'object' && !Array.isArray(v);
+
+/** 被全站直接读取的维表字段的最小形状（2026-12-04 审计 E-33）。此前只查「是不是对象」和三个键列，
+ *  `product.countries` 这类字段形状不对要到渲染期才抛 TypeError——而包已经置换进去、applyDataPack
+ *  已经回了 ok:true。现在装载时就拒收并点名维表 / 行 / 字段。region 的键列仍不设约束（P2-6 既定）。 */
+const DIM_FIELD_RULES: Array<{ name: keyof PricelensDataPack['dims']; field: string; ok: (v: unknown) => boolean; expect: string }> = [
+  { name: 'product', field: 'model_id', ok: isNonEmptyStr, expect: '非空字符串' },
+  { name: 'product', field: 'industry', ok: isNonEmptyStr, expect: '非空字符串' },
+  { name: 'product', field: 'romram', ok: isStr, expect: '字符串' },
+  { name: 'product', field: 'countries', ok: isStrArray, expect: '字符串数组' },
+  { name: 'product', field: 'tier_by_country', ok: isPlainObject, expect: '对象' },
+  { name: 'product', field: 'ref_price_usd', ok: (v) => v == null || isFiniteNum(v), expect: '数值或 null' },
+  { name: 'region', field: 'enabled', ok: (v) => typeof v === 'boolean', expect: '布尔值' },
+  { name: 'region', field: 'core_platforms', ok: isStrArray, expect: '字符串数组' },
+  { name: 'region', field: 'default_own_models', ok: isPlainObject, expect: '对象' },
+  { name: 'region', field: 'currency', ok: (v) => v == null || isNonEmptyStr(v), expect: '非空字符串或 null' },
+  { name: 'region', field: 'default_platform', ok: (v) => v == null || isNonEmptyStr(v), expect: '非空字符串或 null' },
+  { name: 'channel', field: 'country_code', ok: isNonEmptyStr, expect: '非空字符串' },
+  { name: 'time', field: 'week_wed_date', ok: (v) => isStr(v) && /^\d{4}-\d{2}-\d{2}$/.test(v), expect: 'YYYY-MM-DD 日期' },
+  { name: 'time', field: 'month_id', ok: isNonEmptyStr, expect: '非空字符串' },
+  { name: 'time', field: 'quarter_id', ok: isNonEmptyStr, expect: '非空字符串' },
+  { name: 'fx', field: 'currency', ok: isNonEmptyStr, expect: '非空字符串' },
+  { name: 'fx', field: 'month_id', ok: isNonEmptyStr, expect: '非空字符串' },
+  { name: 'fx', field: 'per_usd', ok: (v) => isFiniteNum(v) && v > 0, expect: '正数' },
+  { name: 'benchmark', field: 'own_model_id', ok: isNonEmptyStr, expect: '非空字符串' },
+  { name: 'benchmark', field: 'competitor_sku_id', ok: isNonEmptyStr, expect: '非空字符串' },
+  { name: 'benchmark', field: 'sort', ok: isFiniteNum, expect: '数值' },
+  { name: 'promo', field: 'promo_id', ok: isNonEmptyStr, expect: '非空字符串' },
+];
+
+function validateDimFields(dims: PricelensDataPack['dims']): string | null {
+  for (const rule of DIM_FIELD_RULES) {
+    const rows = dims[rule.name] as unknown as Record<string, unknown>[];
+    for (let i = 0; i < rows.length; i++) {
+      if (!rule.ok(rows[i][rule.field])) return `维表 ${rule.name} 第 ${i + 1} 行的 ${rule.field} 应为${rule.expect}`;
+    }
+  }
+  // dim_tier：两个按产业分组的映射（ladders = 各产业档位序列，labels = 各产业档位显示名）
+  for (const field of ['ladders', 'labels'] as const) {
+    const group = (dims.tier as unknown as Record<string, unknown>)[field];
+    if (!isPlainObject(group)) return `维表 tier 的 ${field} 应为对象`;
+    for (const [industry, value] of Object.entries(group)) {
+      if (!isPlainObject(value) && !isStrArray(value)) return `维表 tier 的 ${field}.${industry} 应为对象或字符串数组`;
+    }
+  }
+  if (dims.brandOrder != null) {
+    for (let i = 0; i < dims.brandOrder.length; i++) {
+      const row = dims.brandOrder[i] as unknown as Record<string, unknown>;
+      if (!isStrArray(row.brands)) return `维表 brandOrder 第 ${i + 1} 行的 brands 应为字符串数组`;
+    }
   }
   return null;
 }
@@ -220,9 +280,10 @@ function expandStaticSales(s: StaticSalesPrevGen['sales']): SalesSourceRow[] {
 const builtinSalesPrevGen = gunzipJson<StaticSalesPrevGen>(salesPrevGenB64);
 
 /** 已解析销量事实（销量表）；数据包置换时原位置换（引用不变） */
-export const factSalesWeekly: FactSalesWeekly[] = normalizeSalesRows(expandStaticSales(builtinSalesPrevGen.sales), {
+const builtinSales = normalizeSalesRows(expandStaticSales(builtinSalesPrevGen.sales), {
   regions: dimRegion, products: dimProduct,
-}).facts;
+});
+export const factSalesWeekly: FactSalesWeekly[] = builtinSales.facts;
 
 // ---------------- 数据包 ----------------
 
@@ -254,7 +315,7 @@ export interface PricelensDataPack {
 
 export interface DataPackMeta {
   source: 'builtin' | 'server';
-  /** 数据包生成时间；内置 = null */
+  /** 数据包生成时间；内置包 = 打包时间（meta.json 的 generatedAt），读不到 = null */
   generatedAt: string | null;
   /** 应用时间；内置 = null */
   appliedAt: string | null;
@@ -271,6 +332,8 @@ export interface DataPackMeta {
   /** 销量行里型号不在当前维表 / 周期间非法被跳过的行数 */
   salesUnmatched: number;
   salesSkipped: number;
+  /** 销量行配置与产品树对不上、取不到数的行数（2026-12-04 审计修复 E-02 / E-21） */
+  salesConfigUnmatched: number;
 }
 
 const countsNow = (): DataPackMeta['counts'] => ({
@@ -284,12 +347,15 @@ const countsNow = (): DataPackMeta['counts'] => ({
 
 let dataMetaState: DataPackMeta = {
   source: 'builtin',
-  generatedAt: null,
+  // 内置包的生成时间取自 meta.json——此前恒为 null，管理台「数据状态」卡的生成时间只能写「—」（2026-12-04 审计 E-34）
+  generatedAt: typeof builtinPackMeta.generatedAt === 'string' && builtinPackMeta.generatedAt ? builtinPackMeta.generatedAt : null,
   appliedAt: null,
   tablesVersion: (gunzipJson<{ tablesVersion?: string }>(salesPrevGenB64).tablesVersion) ?? null,
   counts: countsNow(),
-  salesUnmatched: 0,
-  salesSkipped: 0,
+  // 内置包的销量归一计数同样留底（此前静态路径直接丢弃，界面无从得知销量丢行）
+  salesUnmatched: builtinSales.unmatched,
+  salesSkipped: builtinSales.skipped,
+  salesConfigUnmatched: builtinSales.configUnmatched,
 };
 export function dataMeta(): DataPackMeta {
   return { ...dataMetaState, counts: { ...dataMetaState.counts } };
@@ -424,6 +490,7 @@ export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['
       counts,
       salesUnmatched: resolvedSales.unmatched,
       salesSkipped: resolvedSales.skipped,
+      salesConfigUnmatched: resolvedSales.configUnmatched,
     };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };

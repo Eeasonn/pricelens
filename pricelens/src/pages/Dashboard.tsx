@@ -108,7 +108,7 @@ export default function Dashboard() {
         )}
       </div>
       <FloatingQuickMenu
-        fixMode={fixMode && !placementActive}
+        fixMode={fixMode} // 传真实状态：纠错开着时任何视图都能退出，球的标签与实际一致（审计 D-07）
         fixAvailable={!placementActive}
         onToggleFixMode={() => setFixMode((v) => !v)}
       />

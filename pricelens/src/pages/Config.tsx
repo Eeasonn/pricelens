@@ -7,7 +7,7 @@
 // 保留 ?s= URL 同步、confirmLeave 离开守卫、lazyAdmin 自愈加载、ADMIN_SECTIONS 导出。
 // operator 可访问日常维护与基础配置，运营与安全组仅对 admin 展示。
 // ============================================================
-import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ConfigProvider, Spin, Tooltip } from 'antd';
 import FluidRailTooltip from '../components/leibox/FluidRailTooltip';
 import {
@@ -34,6 +34,7 @@ import {
 import { trackAnalyticsEvent } from '../data/adminApi';
 import { color, space } from '../theme/tokens';
 import { StaticNotice } from './admin/adminUi';
+import { DEFAULT_ADMIN_INDUSTRY } from './admin/adminIndustries';
 import { lazyAdmin } from './admin/adminChunks';
 import type { PriceFilters } from './admin/PriceDetailPage';
 import { confirmLeave } from '../state/PageContext';
@@ -191,14 +192,48 @@ export default function Config() {
   );
 
   const [section, setSectionRaw] = useState<AdminSection>(initialSection);
-  const [priceFilters, setPriceFilters] = useState<PriceFilters>({ 产业: '手机' });
+  const [priceFilters, setPriceFilters] = useState<PriceFilters>({ 产业: DEFAULT_ADMIN_INDUSTRY });
 
   // 当前角色无权访问 URL 指定分区时，自动落回首个可见分区
   const activeSection: AdminSection = visibleSections.some((s) => s.key === section) ? section : visibleSections[0]?.key ?? 'tree';
+  // 地址栏与实际显示的分区对不上时同步（2026-12-04 审计修复 E-48：?s=abc / ?s=users（无权）回落之后，
+  // 地址栏仍写着原值）。旧链接的 ?s=io / clean 与「价格明细」同义，不改写
+  useEffect(() => {
+    if (visibleSections.length === 0) return;
+    try {
+      const raw = new URLSearchParams(window.location.search).get('s');
+      if (raw && resolveSection(raw) !== activeSection) writeUrlPatch({ s: activeSection });
+    } catch {
+      /* 无 window（测试）忽略 */
+    }
+  }, [activeSection, visibleSections]);
 
   const setSection = (key: AdminSection): void => {
     setSectionRaw(key);
     writeUrlPatch({ s: key });
+  };
+
+  /** 分区标签的键盘切换（2026-12-04 审计 C-32，WAI-ARIA tabs 模式）：← → ↑ ↓ 在可见分区里循环，Home / End 到首尾。
+   *  焦点移到哪个标签就切到哪个分区——和鼠标点它走同一个入口（先过离开守卫，再切换并写回 ?s=）；
+   *  守卫没过（用户取消离开）时焦点也不动。 */
+  const onTablistKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
+    const target = e.target as HTMLElement | null;
+    if (target?.getAttribute('role') !== 'tab') return;
+    const keys = visibleSections.map((s) => s.key);
+    const cur = keys.indexOf(activeSection);
+    if (cur < 0 || keys.length === 0) return;
+    let next = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (cur + 1) % keys.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (cur - 1 + keys.length) % keys.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = keys.length - 1;
+    else return;
+    e.preventDefault();
+    if (next === cur) return;
+    if (!confirmLeave()) return;
+    const key = keys[next];
+    setSection(key);
+    railBtnRefs.current.get(key)?.focus();
   };
 
   useEffect(() => {
@@ -227,7 +262,6 @@ export default function Config() {
       <div className="lpl-admin-shell">
         <nav
           aria-label="数据管理分区"
-          role="tablist"
           className="lpl-admin-rail"
           data-testid="admin-nav-rail"
           data-collapsed={railCollapsed ? 'true' : 'false'}
@@ -246,9 +280,12 @@ export default function Config() {
               </button>
             </Tooltip>
           </div>
+          {/* tablist 里只有分区标签（折叠按钮、分组标题都在 role=group / tablist 之外或对读屏隐藏）：
+              结构与 <main> 里的 tabpanel 通过 id / aria-controls / aria-labelledby 互相关联 */}
+          <div role="tablist" aria-label="数据管理分区" className="lpl-admin-rail-tabs" onKeyDown={onTablistKeyDown}>
           {grouped.map((g) => (
-            <div key={g.key} className="lpl-admin-rail-group">
-              <div className="lpl-admin-rail-heading">{g.label}</div>
+            <div key={g.key} role="group" aria-label={g.label} className="lpl-admin-rail-group">
+              <div className="lpl-admin-rail-heading" aria-hidden>{g.label}</div>
               {g.items.map((s) => {
                 const on = s.key === activeSection;
                 return (
@@ -260,8 +297,10 @@ export default function Config() {
                     }}
                     type="button"
                     role="tab"
+                    id={`admin-tab-${s.key}`}
                     aria-selected={on}
-                    aria-label={s.label}
+                    aria-controls="admin-tabpanel"
+                    tabIndex={on ? 0 : -1}
                     data-testid={`admin-nav-${s.key}`}
                     className="lpl-admin-rail-item"
                     onMouseEnter={() => showFluidTip(s.key)}
@@ -281,6 +320,7 @@ export default function Config() {
               })}
             </div>
           ))}
+          </div>
           {railCollapsed && (
             <FluidRailTooltip
               items={visibleSections.map((s) => ({ key: s.key, label: s.label }))}
@@ -293,19 +333,22 @@ export default function Config() {
 
         <main className="lpl-admin-main">
           {staticRO && <StaticNotice />}
-          <ConfigProvider button={{ autoInsertSpace: false }}>
-            <Suspense fallback={<Spin style={{ display: 'block', margin: `${space.xl}px auto` }} />}>
-              {activeSection === 'tree' && <ProductTreePage />}
-              {activeSection === 'benchmark' && <BenchmarkPage canEdit={canEdit} />}
-              {activeSection === 'promo' && <PromoPage canEdit={canEdit} />}
-              {activeSection === 'price' && <PriceDetailPage canEdit={canEdit} filters={priceFilters} onFiltersChange={setPriceFilters} />}
-              {activeSection === 'master' && <MasterTablesPage canEdit={canEdit} />}
-              {activeSection === 'brands' && <BrandOrderPage canEdit={canEdit} />}
-              {activeSection === 'analytics' && allowAnalytics && <AnalyticsPage />}
-              {activeSection === 'users' && allowUsers && <UsersPage />}
-              {activeSection === 'backups' && allowBackups && <BackupsPage canEdit={canEdit} />}
-            </Suspense>
-          </ConfigProvider>
+          {/* 当前分区的面板：aria-labelledby 指向选中的那个标签；可聚焦，分区内容里没有可聚焦元素时键盘也进得来 */}
+          <div role="tabpanel" id="admin-tabpanel" aria-labelledby={`admin-tab-${activeSection}`} tabIndex={0}>
+            <ConfigProvider button={{ autoInsertSpace: false }}>
+              <Suspense fallback={<Spin style={{ display: 'block', margin: `${space.xl}px auto` }} />}>
+                {activeSection === 'tree' && <ProductTreePage />}
+                {activeSection === 'benchmark' && <BenchmarkPage canEdit={canEdit} />}
+                {activeSection === 'promo' && <PromoPage canEdit={canEdit} />}
+                {activeSection === 'price' && <PriceDetailPage canEdit={canEdit} filters={priceFilters} onFiltersChange={setPriceFilters} />}
+                {activeSection === 'master' && <MasterTablesPage canEdit={canEdit} />}
+                {activeSection === 'brands' && <BrandOrderPage canEdit={canEdit} />}
+                {activeSection === 'analytics' && allowAnalytics && <AnalyticsPage />}
+                {activeSection === 'users' && allowUsers && <UsersPage />}
+                {activeSection === 'backups' && allowBackups && <BackupsPage canEdit={canEdit} />}
+              </Suspense>
+            </ConfigProvider>
+          </div>
         </main>
       </div>
     </div>

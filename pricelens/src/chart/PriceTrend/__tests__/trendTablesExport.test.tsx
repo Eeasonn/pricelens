@@ -43,10 +43,12 @@ describe('TrendTables · 导出 Excel', () => {
     expect(calls.length).toBe(1);
     const { sheets, file } = calls[0];
     expect(sheets.map((s) => s.name)).toEqual(['价差', '明细']);
-    expect(file).toMatch(/^价差与明细-[A-Z]{2}-周-.+_.+\.xlsx$/);
+    expect(file).toMatch(/^价差与明细-[A-Z]{2}-周-2026W21_2026W24\.xlsx$/); // 2026-12-04 审计 B-15：文件名带年周
     // 价差：表头 = 基准 / 产品 / 配置 / 时间（正序）；只有对比产品行；第 1 周 1200 vs 1000 = +20%
     const diff = sheets[0].rows;
-    expect(diff[0].slice(0, 4)).toEqual(['主分析产品', '产品', '配置', expect.any(String)]);
+    // 时间列头 = 年周 · 周内日期（2026-12-04 审计 B-15：此前只有「01-15」，跨年 / 两份导出之间分不清是哪年第几周）
+    expect(diff[0].slice(0, 4)).toEqual(['主分析产品', '产品', '配置', '2026W21 · 01-15']);
+    expect(diff[0][6]).toBe('2026W24 · 04-15');
     expect(diff).toHaveLength(2);
     expect(diff[1][1]).toBe('iPhone 17 Pro 12+256'); // 测试夹具的型号不在产品树里，产品名保留原样（真实数据会拆成 品牌+型号 / 配置两列）
     expect(diff[1][3]).toEqual({ v: 0.2, f: 'pct' }); // 第 1 周：1200 vs 1000
@@ -54,7 +56,7 @@ describe('TrendTables · 导出 Excel', () => {
     expect(diff[1][6]).toBe('—'); // 对比产品第 4 周无价
     // 明细：每个产品 5 行；价格为数值单元格；平台 / offer 为文本（2026-12-01 Eason：近 4 周环比列已删除）
     const detail = sheets[1].rows;
-    expect(detail[0].slice(0, 4)).toEqual(['产品', '配置', '类型', expect.any(String)]);
+    expect(detail[0].slice(0, 4)).toEqual(['产品', '配置', '类型', '2026W21 · 01-15']);
     expect(detail[0].some((c) => String(c).includes('近4周'))).toBe(false);
     expect(detail).toHaveLength(1 + 10);
     // 列序：产品(0) 配置(1) 类型(2) 时间列从 3 起
@@ -70,6 +72,18 @@ describe('TrendTables · 导出 Excel', () => {
     expect(detail[5][2]).toBe('offer');
     expect(detail[5][4]).toBe('赠品');
     expect(detail[5][3]).toBe('—');
+  });
+});
+
+describe('TrendTables · 导出口径（2026-12-04 审计 B-17 / B-25）', () => {
+  it('文件名随卡片标题；无价差基准（只看价格）时不输出只有表头的空「价差」sheet', () => {
+    const noBase: TableGroup[] = [{ id: 'g1', mainKey: null, series: [own, cmp] }];
+    render(<TrendTables groups={noBase} buckets={buckets} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} title="分列价格明细" baseCaption="价差基准" />);
+    fireEvent.click(screen.getByTestId('export-detail-xlsx'));
+    expect(calls[0].file).toBe('分列价格明细-XX-周-2026W21_2026W24.xlsx'.replace('XX', calls[0].file.split('-')[1]));
+    expect(calls[0].sheets.map((s) => s.name)).toEqual(['明细']);
+    // 产品名与界面同一个函数（productNameOf）：型号不在产品树 → 与界面一样保留系列标签原样
+    expect(calls[0].sheets[0].rows[1].slice(0, 3)).toEqual(['Pura 90s Pro Max 12+256', expect.any(String), 'RRP（USD）']);
   });
 });
 
@@ -94,6 +108,18 @@ describe('dataModel/xlsx · 最小 OOXML 写出器', () => {
     expect(s1).not.toContain('<c r="C3"'); // 空单元格不输出
     expect(dec(files['xl/worksheets/sheet2.xml'])).toContain('只有文本');
     expect(files['[Content_Types].xml']).toBeDefined();
+  });
+  it('2026-12-04 审计：单元格里的 XML 非法字符（控制字符 / 孤立代理项 / U+FFFF）被剔除，文件不损坏；制表换行与 emoji 保留', () => {
+    const bytes = buildXlsx([{ name: 'S', rows: [['\u0001赠品\u0007\u000B一\u0000', `孤立代理\uD83D`, `emoji 😀 正常`, 'a\tb\nc\rd', '\uFFFF']] }]);
+    const s1 = dec(unzipSync(bytes)['xl/worksheets/sheet1.xml']);
+    expect(s1).toContain('<t xml:space="preserve">赠品一</t></is></c>');
+    expect(s1).toContain('孤立代理</t>');
+    expect(s1).toContain('emoji 😀 正常');
+    expect(s1).toContain('a\tb\nc\rd');
+    expect(s1).toContain('<t xml:space="preserve"></t></is></c>');
+    // 整个 sheet 里不再有 XML 非法字符
+    // eslint-disable-next-line no-control-regex
+    expect(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/.test(s1)).toBe(false);
   });
   it('sheet 名 / 文件名收敛', () => {
     expect(safeSheetName('a:b\\c/d?e*f[g]')).toBe('a b c d e f g');

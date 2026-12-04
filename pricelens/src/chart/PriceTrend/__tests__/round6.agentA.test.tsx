@@ -20,7 +20,7 @@ import { waitForGeom } from './chartTestUtils';
 import { lastSetOption } from './echartsStub';
 import type { Series, SeriesPoint } from '../../../dataModel/types';
 import type { ColumnGroup } from '../columnsModel';
-import type { MainProduct } from '../../../state/filtersTypes';
+import type { MainProduct, ProductSelection } from '../../../state/filtersTypes';
 
 vi.mock('echarts/core', async () => await import('./echartsStub'));
 vi.mock('echarts/charts', () => ({ LineChart: class {}, ScatterChart: class {} }));
@@ -304,6 +304,65 @@ describe('第六轮 E6：分离面板显隐 / 换位', () => {
     fireEvent.click(screen.getByTestId('panel-move-prev-c2'));
     expect(orderOf()).toEqual(['panel-hide-c2', 'panel-hide-c1']);
   });
+
+  it('‹ › 连续换位按当前显示顺序累计；邻居是隐藏面板时越过它交换（2026-12-04 审计 B-01）', () => {
+    harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B'), panelCard('c3', 'HUA-C')];
+    const { container } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    const orderOf = (): string[] =>
+      Array.from(container.querySelectorAll('[data-testid^="panel-hide-"]')).map((el) => el.getAttribute('data-testid')!.replace('panel-hide-', ''));
+    expect(orderOf()).toEqual(['c1', 'c2', 'c3']);
+    // 同一张连点两次 ›：持续右移（此前第二次从基础序重算 = 没变化）
+    fireEvent.click(screen.getByTestId('panel-move-next-c1'));
+    expect(orderOf()).toEqual(['c2', 'c1', 'c3']);
+    fireEvent.click(screen.getByTestId('panel-move-next-c1'));
+    expect(orderOf()).toEqual(['c2', 'c3', 'c1']);
+    // 已到最右：按钮禁用
+    expect(screen.getByTestId('panel-move-next-c1')).toHaveProperty('disabled', true);
+    // 隐藏中间一张后，c1 的 › 越过隐藏的 c2 与 c3 交换（此前邻居是隐藏面板时点了没动）
+    fireEvent.click(screen.getByTestId('panel-move-prev-c1'));
+    fireEvent.click(screen.getByTestId('panel-hide-c3'));
+    expect(orderOf()).toEqual(['c2', 'c1']);
+    fireEvent.click(screen.getByTestId('panel-move-next-c2'));
+    expect(orderOf()).toEqual(['c1', 'c2']);
+  });
+
+  it('分图图例按系列去重：两张卡共用同一竞品时清单里只出一行、计数按产品数（2026-12-04 审计 B-02）', async () => {
+    const shared: ProductSelection = { modelId: 'APPLE-X', romram: '12GB+256GB', skuIds: [], platform: null };
+    harness.mains = [
+      { ...panelCard('c1', 'HUA-A'), compares: [shared] },
+      { ...panelCard('c2', 'HUA-B'), compares: [shared] },
+    ];
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(within(screen.getAllByTestId('legend-tools')[0]).getAllByRole('button')[0]);
+    const rows = await screen.findAllByTestId('legend-row');
+    expect(rows).toHaveLength(3); // HUA-A / HUA-B / APPLE-X（此前 4 行：APPLE-X 重复）
+    expect(screen.getByText(/共 3 条/)).toBeTruthy();
+  });
+
+  it('隐藏后删掉那张面板 / 换选品：「显示全部」与计数只算当前还存在的卡，旧隐藏记录被裁掉（2026-12-04 审计 B-05）', async () => {
+    harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B'), panelCard('c3', 'HUA-C')];
+    const { rerender } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getByTestId('panel-hide-c2'));
+    expect(screen.getByTestId('panels-show-all').textContent).toContain('1 张已隐藏');
+    // 删掉被隐藏的 c2：没有隐藏的面板了 → 按钮消失（此前仍写「1 张已隐藏」）
+    harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c3', 'HUA-C')];
+    rerender(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    await waitFor(() => expect(screen.queryByTestId('panels-show-all')).toBeNull());
+    expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.panelHidden') ?? '[]')).toEqual([]);
+  });
+
+  it('只剩的那张正好带着旧隐藏记录：隐藏记录自动去掉——不再靠「全隐藏兜底」显示（2026-12-04 审计 B-07）', async () => {
+    harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B'), panelCard('c3', 'HUA-C')];
+    const { rerender } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getByTestId('panel-hide-c1'));
+    fireEvent.click(screen.getByTestId('panel-hide-c2'));
+    expect(screen.getByTestId('panels-show-all').textContent).toContain('2 张已隐藏');
+    // 换选品：只剩 c1（它的隐藏记录还在）——此前它靠兜底显示、状态仍是「已隐藏」
+    harness.mains = [panelCard('c1', 'HUA-A')];
+    rerender(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    await waitFor(() => expect(screen.queryByTestId('panels-show-all')).toBeNull());
+    expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.panelHidden') ?? '[]')).toEqual([]);
+  });
 });
 
 // ---------- E6 + E2：分列视图（ColumnsView 接线） ----------
@@ -345,10 +404,11 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
     await waitFor(() => expect(harness.chartProps.length).toBeGreaterThan(0));
     const bandProps = harness.chartProps.filter((p) => p.tipBand === 'top');
     expect(bandProps.length).toBeGreaterThanOrEqual(2);
-    // 2026-12-04（Eason「卡片高度要自适应，可以再小一点」）：行数不再由布局层按「列宽 − 300」
-    // 估折行后传入，而是每张图按真实卡宽精算后经 onTipBandRows 回传
+    // 2026-12-04（Eason「卡片高度要自适应，可以再小一点」）：卡片行数不再由布局层按「列宽 − 300」
+    // 估折行后传入，而是每张图按真实卡宽精算后经 onTipBandRows 回传；tipBandRows 是回传的最大值
+    //（带位行数，首帧还没有列回传 = 0）——2026-12-04 审计 B-13：带位各列统一、卡片各自定高
     for (const p of bandProps) {
-      expect(p.tipBandRows).toBeUndefined();
+      expect(p.tipBandRows).toBe(0);
       expect(typeof p.onTipBandRows).toBe('function');
     }
     // 共享 Y 轴刻度跟着回传的最大行数下移：两列分别报 2 行 / 5 行 → 轴按 5 行（44 + 18×5）
@@ -361,6 +421,10 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
     const axisTopAfter = harness.axisProps[harness.axisProps.length - 1]?.panelGridTop as number;
     // 回传前按 0 行兜底（44 + 18×1）；回传后 = 44 + 18×5
     expect(axisTopAfter - axisTopBefore).toBe(18 * 4);
+    // B-13（25956d1 回归）：两列回传 2 / 5 行后，两列拿到的带位行数都是 5——绘图区顶边与共享 Y 轴
+    // 刻度逐像素对上；此前每列只按自己的行数定占位高，2 行的那列比轴高出 18 × 3 = 54px
+    const tail = harness.chartProps.filter((p) => p.tipBand === 'top').slice(-2);
+    expect(tail.map((p) => p.tipBandRows)).toEqual([5, 5]);
     act(() => {
       (colB.onTipBandRows as (r: number) => void)(1);
     });
@@ -375,6 +439,43 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
     await waitFor(() => expect(tableGroups.length).toBe(2));
     expect(tableGroups.find((g) => g.key === 'columns-brand|HUAWEI')?.mainKey).toBe('m-huawei-a__12GB+256GB');
     expect(tableGroups.find((g) => g.key === 'columns-brand|APPLE')?.mainKey).toBe('m-apple-b__12GB+256GB');
+  });
+
+  it('分列 ‹ › 换位按当前显示顺序累计、越过隐藏列（2026-12-04 审计 B-01）', async () => {
+    const three: ColumnGroup[] = [...groups, { key: 'brand|SAMSUNG', label: 'Samsung', brand: 'SAMSUNG', sels: [{ modelId: 'm-samsung-c', romram: '12GB+256GB', skuIds: [], platform: null }] }];
+    const { container } = render(<SlotUiProvider><ColumnsView groups={three} /></SlotUiProvider>);
+    await waitFor(() => expect(harness.chartProps.length).toBeGreaterThan(0));
+    const orderOf = (): string[] =>
+      Array.from(container.querySelectorAll('[data-testid^="column-hide-"]')).map((el) => el.getAttribute('data-testid')!.replace('column-hide-', ''));
+    expect(orderOf()).toEqual(['brand|HUAWEI', 'brand|APPLE', 'brand|SAMSUNG']);
+    fireEvent.click(screen.getByTestId('column-move-next-brand|HUAWEI'));
+    expect(orderOf()).toEqual(['brand|APPLE', 'brand|HUAWEI', 'brand|SAMSUNG']);
+    // 此前第二次从「基础序 + 一次交换」重算 → 顺序不变
+    fireEvent.click(screen.getByTestId('column-move-next-brand|HUAWEI'));
+    expect(orderOf()).toEqual(['brand|APPLE', 'brand|SAMSUNG', 'brand|HUAWEI']);
+    fireEvent.click(screen.getByTestId('column-hide-brand|SAMSUNG'));
+    expect(orderOf()).toEqual(['brand|APPLE', 'brand|HUAWEI']);
+    // APPLE 的 ›：下一个是隐藏的 SAMSUNG，越过它换到最右（此前点了没动）
+    fireEvent.click(screen.getByTestId('column-move-next-brand|APPLE'));
+    expect(orderOf()).toEqual(['brand|HUAWEI', 'brand|APPLE']);
+  });
+
+  it('换选品后，会话里旧列的隐藏记录不再计数、被裁掉（2026-12-04 审计 B-05）', async () => {
+    sessionStorage.setItem('LPL3.view.columns.hiddenCols', JSON.stringify(['brand|GONE']));
+    render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
+    // 此前：按钮常驻「显示全部（1 列已隐藏）」，但没有任何列被隐藏
+    await waitFor(() => expect(screen.queryByTestId('columns-show-all')).toBeNull());
+    expect(JSON.parse(sessionStorage.getItem('LPL3.view.columns.hiddenCols') ?? 'null')).toEqual([]);
+  });
+
+  it('只剩的那一列正好带着旧隐藏记录（换选品后）：记录自动去掉，不靠兜底显示（2026-12-04 审计 B-07）', async () => {
+    sessionStorage.setItem('LPL3.view.columns.hiddenCols', JSON.stringify(['brand|HUAWEI']));
+    render(<SlotUiProvider><ColumnsView groups={[groups[0]]} /></SlotUiProvider>);
+    // 此前：这一列靠「全隐藏兜底」显示，「显示全部（1 列已隐藏）」常驻、眼睛按钮禁用、摆位下整列无价格
+    await waitFor(() => expect(screen.queryByTestId('columns-show-all')).toBeNull());
+    expect(JSON.parse(sessionStorage.getItem('LPL3.view.columns.hiddenCols') ?? 'null')).toEqual([]);
+    // 状态与界面一致：眼睛按钮的提示是「隐藏该列」（只剩一列时按既有规则禁用，不是「显示该列」）
+    expect(screen.getByTestId('column-hide-brand|HUAWEI').getAttribute('aria-label')).toBe('隐藏该列');
   });
 
   it('隐藏到只剩 1 列：该列改为图内跟随鼠标浮卡（tipBand 撤销）；出「显示全部」；最后一张隐藏按钮禁用', async () => {

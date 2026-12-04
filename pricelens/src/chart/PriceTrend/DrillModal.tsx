@@ -3,7 +3,7 @@
 // - 季视图点某季 → 该季内月度趋势（同数据汇总口径）→ 点某月 → 该月周度趋势（套娃一层为止）
 // - 月视图点某月 → 直接该月周度趋势
 // - 居中 Modal（L5 阴影、12px 圆角），标题=产品名 · 期间，面包屑逐级返回（2026Q3 → 202608 → 周）
-// - 迷你图同编码（平滑+圈点+价格标签+悬停附框）；周视图层不再响应点击下钻
+// - 迷你图同编码（平滑+圈点+价格标签+悬停卡）；周视图层不再响应点击下钻
 // 数据口径：用 buildSeries 以对应粒度重查单组（agg/currency/platform 与主页一致），保证口径一致。
 // ============================================================
 import { useMemo, useState } from 'react';
@@ -146,6 +146,7 @@ function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
           currency={currency}
           priceTypes={priceTypes}
           gridTop={36}
+          tipZIndex={1010}
           enableDrill={cur.gran === 'month'}
           enableOffer={false}
           onDrill={onMiniDrill}

@@ -11,7 +11,9 @@
 // 通用规则：不按具体型号 / 品牌 / 国家分支；国家顺序 = 国家默认平台表行序（dimRegion.sort）。
 // ============================================================
 import type { DimChannel, DimProduct, DimRegion, FactPriceWeekly } from '../../dataModel/types';
+import { minPriceOfRows } from '../../dataModel/aggregate';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
+import { ADMIN_INDUSTRIES } from './adminIndustries';
 import { productDisplayName } from '../../dataModel/displayName';
 import type { TableRow } from '../../data/adminApi';
 
@@ -169,11 +171,10 @@ export function buildProductTree(input: {
   return { roots, byKey, linkItems };
 }
 
-/** 子节点排序：产业按产业固定顺序，其余按名称 */
-const INDUSTRY_SEQ = ['手机', '平板', '穿戴', '音频', 'IoT', 'PC'];
+/** 子节点排序：产业按管理台产业名录的固定顺序（adminIndustries），其余按名称 */
 export function sortedChildren(n: TreeNode): TreeNode[] {
   const kids = [...n.children.values()];
-  if (n.level === '国家') return kids.sort((a, b) => (INDUSTRY_SEQ.indexOf(a.name) + 99) % 99 - (INDUSTRY_SEQ.indexOf(b.name) + 99) % 99 || a.name.localeCompare(b.name));
+  if (n.level === '国家') return kids.sort((a, b) => (ADMIN_INDUSTRIES.indexOf(a.name) + 99) % 99 - (ADMIN_INDUSTRIES.indexOf(b.name) + 99) % 99 || a.name.localeCompare(b.name));
   return kids.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
 }
 
@@ -215,8 +216,11 @@ export const TREE_KEY_SEP = SEP;
 // 在采平台、监控链接、价格行数、最近有价周）。纯函数、可单测；通用规则不按品牌 / 国家分支。
 // ============================================================
 
-/** 覆盖页产业段（与产品树一致：手机 / 平板 / 穿戴 / 音频 / IoT / PC；'' = 全部） */
-export const COVERAGE_INDUSTRIES = ['', '手机', '平板', '穿戴', '音频', 'IoT', 'PC'] as const;
+/** 一个平台在指定「型号 × 配置 × 国家」下的统计（C-34：避免明细拆平台行重复显示整款合计） */
+export interface CoveragePlatformStat {
+  priceRows: number;
+  latestWeek: string;
+}
 
 /** 一个「型号 × 配置」在一个国家的事实（价格行 + 链接） */
 export interface CoverageUnitCell {
@@ -224,6 +228,7 @@ export interface CoverageUnitCell {
   platforms: string[];
   latestWeek: string;
   links: { platform: string; url: string }[];
+  platformStats: Map<string, CoveragePlatformStat>;
 }
 
 /** 明细单元：型号 × 配置（该国） */
@@ -302,7 +307,7 @@ export function buildCoverageMatrix(input: {
   const cellOf = (u: CoverageUnit, cc: string): CoverageUnitCell => {
     let c = u.cells.get(cc);
     if (!c) {
-      c = { priceRows: 0, platforms: [], latestWeek: '', links: [] };
+      c = { priceRows: 0, platforms: [], latestWeek: '', links: [], platformStats: new Map() };
       u.cells.set(cc, c);
     }
     return c;
@@ -314,11 +319,19 @@ export function buildCoverageMatrix(input: {
     const industryLabel = INDUSTRY_LABELS[p.industry] ?? p.industry;
     if (input.industry && industryLabel !== input.industry) continue;
     const platform = platformBy.get(f.channel_id) ?? '';
+    const platKey = platform.trim() || '未标注平台';
     const u = unitOf(p.brand, p.series, p.model_name, configKeyOf([p.cat1, p.cat2, p.cat3]), ownBrands.has(p.brand));
     const c = cellOf(u, f.country_code);
     c.priceRows += 1;
     if (platform && !c.platforms.includes(platform)) c.platforms.push(platform);
     if (f.price_local != null && f.week_id > c.latestWeek) c.latestWeek = f.week_id;
+    let ps = c.platformStats.get(platKey);
+    if (!ps) {
+      ps = { priceRows: 0, latestWeek: '' };
+      c.platformStats.set(platKey, ps);
+    }
+    ps.priceRows += 1;
+    if (f.price_local != null && f.week_id > ps.latestWeek) ps.latestWeek = f.week_id;
   }
 
   for (const r of input.linkRows) {
@@ -452,7 +465,7 @@ export function searchCoverage(matrix: CoverageMatrix, query: string, limit = 30
   for (const brand of matrix.rows) {
     for (const series of brand.children) {
       for (const model of series.children) {
-        if (!nk(model.name).includes(q)) continue;
+        if (!nk(model.name).includes(q) && !nk(model.display).includes(q)) continue;
         out.add(brand.key);
         out.add(series.key);
         out.add(model.key);
@@ -585,6 +598,9 @@ export function buildCountryTree(input: {
     return pe;
   };
 
+  const unitLatestFacts = new Map<string, FactPriceWeekly[]>();
+  const platLatestFacts = new Map<string, FactPriceWeekly[]>();
+
   for (const f of input.facts) {
     if (f.country_code !== input.country || f.price_local == null) continue;
     const p = productBy.get(f.sku_id);
@@ -592,22 +608,37 @@ export function buildCountryTree(input: {
     const industryLabel = INDUSTRY_LABELS[p.industry] ?? p.industry;
     if (input.industry && industryLabel !== input.industry) continue;
     const u = unitOf(p.brand, p.series, p.model_name, configKeyOf([p.cat1, p.cat2, p.cat3]), industryLabel);
+    const uk = [u.brand, u.series, u.model, u.config].join(SEP);
     u.priceRows += 1;
     const platform = platformBy.get(f.channel_id) ?? '';
     if (platform && !u.platforms.includes(platform)) u.platforms.push(platform);
     if (f.week_id > u.latestWeek) {
       u.latestWeek = f.week_id;
-      u.latestPrice = f.price_local;
-    } else if (f.week_id === u.latestWeek && (u.latestPrice == null || f.price_local < u.latestPrice)) {
-      u.latestPrice = f.price_local;
+      unitLatestFacts.set(uk, [f]);
+    } else if (f.week_id === u.latestWeek) {
+      unitLatestFacts.get(uk)?.push(f);
     }
     const pe = platEntryOf(u, platform);
+    const pk = `${uk}${SEP}${pe.platform}`;
     pe.priceRows += 1;
     if (f.week_id > pe.latestWeek) {
       pe.latestWeek = f.week_id;
-      pe.latestPrice = f.price_local;
-    } else if (f.week_id === pe.latestWeek && (pe.latestPrice == null || f.price_local < pe.latestPrice)) {
-      pe.latestPrice = f.price_local;
+      platLatestFacts.set(pk, [f]);
+    } else if (f.week_id === pe.latestWeek) {
+      platLatestFacts.get(pk)?.push(f);
+    }
+  }
+
+  // 与主图同一取价口径（minPriceOfRows：采信优先 → 非套装优先 → 低价守卫，C-38）
+  for (const [uk, u] of units) {
+    const uFacts = unitLatestFacts.get(uk);
+    u.latestPrice = uFacts?.length ? (minPriceOfRows(uFacts, (f) => f.price_local)?.price ?? null) : null;
+    const pm = platMapByUnit.get(uk);
+    if (pm) {
+      for (const pe of pm.values()) {
+        const pFacts = platLatestFacts.get(`${uk}${SEP}${pe.platform}`);
+        pe.latestPrice = pFacts?.length ? (minPriceOfRows(pFacts, (f) => f.price_local)?.price ?? null) : null;
+      }
     }
   }
 

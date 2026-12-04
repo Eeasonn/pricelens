@@ -5,8 +5,8 @@
 //   保持高亮、其余置灰；我司卡片后三分之一滑入「查看详情」→ 对比浮窗
 //   （我司各型号 vs 竞品各型号：型号/RRP/折后价/折扣四列横向对齐），浮窗右侧
 //   通栏「查看价格走势」→ 内容右收动画后跳看板并展开时点摘要。
-// 【在售产品】= 零间距表格：一行一产品（首列浅蓝底：产品名+RRP区间+折后价区间+
-//   采集时间），后续列 = 该产品各型号从小到大（型号+RRP+折后价+折扣），
+// 【在售产品】= 零间距表格：一行一产品（首列浅蓝底：产品名 + 采集周 + 现价），
+//   后续列 = 该产品各配置从小到大（配置名 + 现价 + 折扣 + 划线价），
 //   仍按价格档位分段带纵向分组。
 // 轴：USD = 档位分段带（带高随档内产品数伸缩，摆位与档位必然对齐）；
 //     本币 = 线性刻度轴（仅竞品模式）。
@@ -16,7 +16,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent as ReactDragEvent, ReactNode } from 'react';
 import { Segmented, Tooltip } from 'antd';
 import type { CurrencyMode, Industry } from '../../dataModel/types';
-import { lowestPriceColorSku, tierBandsOf, type OverviewModel, type OverviewRow } from '../../dataModel/aggregate';
+import { tierBandsOf, type OverviewModel, type OverviewRow } from '../../dataModel/aggregate';
 import { bucketLatestWeekLabel, diffPct, tierLabelShort } from '../../chart/PriceTrend/helpers';
 import { DiscountBadge } from '../../chart/PriceTrend/PriceSummary';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
@@ -25,8 +25,9 @@ import { brandOrderFor, brandRankOf } from '../../dataModel/brandOrder';
 import { useFilters } from '../../state/FiltersContext';
 import { usePage } from '../../state/PageContext';
 import type { ProductSelection } from '../../state/filtersTypes';
-import { buildCards } from '../../state/mainSelection';
-import { brandColorOf, color, motion, radius, selectSoft, selectSoftInk, space, localCurrencySymbol } from '../../theme/tokens';
+import { buildCards, representativeSkuOf } from '../../state/mainSelection';
+import { getCurrentCountry } from '../../state/currentScope';
+import { brandColorOf, color, font, formatPrice, motion, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 
 export interface MarketMapProps {
   /** 全市场型号（我司+竞品矩阵全量）：摆位只看真实现价，不依赖竞品匹配关系（第七十七轮）。 */
@@ -46,7 +47,8 @@ function brandFullName(brand: string, modelName: string): string {
   return modelName.toLowerCase().startsWith(`${label.toLowerCase()} `) ? modelName : `${label} ${modelName}`;
 }
 
-/** 型号现价：现价 = 最新采集周的代表配置价；另留区间与采集周（YYYYWW）供悬浮提示。 */
+/** 型号现价：current = 型号最新有价周里价格最高的那个配置的价（多配置型号取最贵配置）；
+ *  min / max / mid = 各配置各自最新价的区间与中点（落档与本币刻度摆位用 mid）；asOf = 最新有价周（YYYYWW）。 */
 function modelPrice(model: OverviewModel): {
   min: number | null;
   max: number | null;
@@ -75,8 +77,9 @@ function modelOnly(brand: string, modelName: string): string {
 /** 用户开启「减少动态效果」时退化为瞬时滚动 */
 const scrollBehavior = (): ScrollBehavior => (window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
 
-const fmtPrice = (value: number, currency: CurrencyMode): string =>
-  `${currency === 'usd' ? '$' : localCurrencySymbol()}${Math.round(value).toLocaleString('en-US')}`;
+/** 金额一律走全站统一格式（tokens.formatPrice：RUB「74 990 ₽」、其余本币「MXN 10,499」、USD「$1,234」）。
+ *  2026-12-04 审计修复 E-38：此前本币一律「符号前置 + 逗号千分位」（₽74,990 / MXN10,499），与走势图对不上。 */
+const fmtPrice = (value: number, currency: CurrencyMode): string => formatPrice(Math.round(value), currency);
 
 /** 型号从小到大排序键：容量为主（1TB=1024）、RAM 为辅 */
 function romramSizeKey(romram: string): number {
@@ -92,6 +95,19 @@ function brandKeyOf(brand: string): string {
   return brand.trim().toUpperCase();
 }
 
+/** 某口径（国家.产业）下手动拖出来的竞品列序的存储键 */
+const manualOrderKeyOf = (scope: string): string => `LPL3.map.brandOrder.${scope}`;
+
+/** 某口径下手动拖出来的竞品列序（没拖过 = 空数组 = 用「对比品牌顺序」表的顺序） */
+function readManualOrder(scope: string): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(manualOrderKeyOf(scope)) ?? '[]');
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 /** 表头品牌名 = 品牌显示名（统一规则，不按品牌开例外） */
 function brandHeaderLabel(brand: string): string {
   return brandLabelOf(brand);
@@ -100,8 +116,8 @@ function brandHeaderLabel(brand: string): string {
 /** 走势跳转小图标（用户定版：每块左上角灰色折线小图标，点击跳看板只看该产品） */
 function TrendDot({ onClick, title, right }: { onClick: () => void; title: string; right?: boolean }) {
   return (
-    <span
-      role="button"
+    <button
+      type="button"
       aria-label={title}
       title={title}
       onClick={(e) => {
@@ -109,6 +125,11 @@ function TrendDot({ onClick, title, right }: { onClick: () => void; title: strin
         onClick();
       }}
       style={{
+        appearance: 'none',
+        border: 0,
+        background: 'transparent',
+        padding: 0,
+        font: 'inherit',
         position: 'absolute',
         top: 3,
         ...(right ? { right: 4 } : { left: 4 }),
@@ -121,7 +142,7 @@ function TrendDot({ onClick, title, right }: { onClick: () => void; title: strin
       onMouseLeave={(e) => (e.currentTarget.style.color = color.hairlineStrong)}
     >
       <LineChartOutlined style={{ fontSize: 10 }} />
-    </span>
+    </button>
   );
 }
 
@@ -155,6 +176,9 @@ function OwnChip({
       title={`${model.modelName} · 现价 ${priceText}${dateText ? `（${dateText} 采集）` : ''} · 悬停查看对标竞品`}
       onMouseEnter={() => onHover(model.modelId)}
       onMouseLeave={() => onHover(null)}
+      /* 键盘：焦点进到卡片里的按钮（走势图标 / 查看详情）时与悬停同态，「查看详情」才会滑出来 */
+      onFocus={() => onHover(model.modelId)}
+      onBlur={() => onHover(null)}
       style={{
         position: 'relative',
         display: 'flex',
@@ -190,14 +214,18 @@ function OwnChip({
         </span>
       )}
       {/* 后三分之一滑入「查看详情」（从右到左；不透明浅蓝，避免与底下文字叠影） */}
-      <span
-        role="button"
+      <button
+        type="button"
         aria-label={`查看 ${model.modelName} 的竞品对比详情`}
         onClick={(e) => {
           e.stopPropagation();
           onOpenDetail();
         }}
         style={{
+          appearance: 'none',
+          padding: 0,
+          border: 0,
+          font: 'inherit',
           position: 'absolute',
           top: 0,
           right: 0,
@@ -217,7 +245,7 @@ function OwnChip({
         }}
       >
         查看详情
-      </span>
+      </button>
     </span>
   );
 }
@@ -279,11 +307,13 @@ function CompChip({
   );
 }
 
-const selOf = (modelId: string, romram: string): ProductSelection => ({
-  modelId,
-  romram,
-  skuIds: [lowestPriceColorSku(modelId, romram) ?? ''],
-});
+/** 配置 → 跳看板用的选品：代表色 = 全站同一规则（representativeSkuOf，2026-12-04 审计修复 E-07）；
+ *  该配置在默认平台池里没有价 = 整配置口径（skuIds 为空）。此前写 skuIds: ['']——走势层把它当「查不到的
+ *  SKU」滤掉按整配置解析，合法性校验却判它非法，同一个哨兵两套解释（E-41）。 */
+const selOf = (modelId: string, romram: string): ProductSelection => {
+  const skuId = representativeSkuOf(modelId, romram, getCurrentCountry());
+  return { modelId, romram, skuIds: skuId ? [skuId] : [] };
+};
 
 /** 对比明细浮层（用户定版：不再弹窗）——锚定我司卡片，浮层在卡片**正下方、与卡片
  *  左对齐**（下方放不下自动上翻）；打开后触发一次位置自适应：卡片+浮层整体平滑
@@ -376,9 +406,9 @@ function DetailFloat({
         seenComp.add(key);
         compSels.push({ modelId: c.skuId.split('__')[0], romram: c.romram, skuIds: [c.skuId] });
       }
-      // 第一百二十轮：整组进看板 = 每配置一张主分析卡（唯一主品卡形）；自动匹配开 =
-      // setMains 触发各卡按各自配置的矩阵带出对比区；手动模式 = 首卡继承浮层里的
-      // 对标并集（firstCompares），其余卡对比区保持空
+      // 第一百二十轮：整组进看板 = 每配置一张主分析卡（唯一主品卡形）。落地时各卡都是「手动、
+      // 对比区空」：首卡继承浮层里的对标并集（firstCompares），其余卡对比区保持空；刷新后持久化
+      // 恢复才会把华为主品卡翻成自动匹配——落地是否就该自动匹配，见 2026-12-04 审计 E-40（待 Eason 定）
       actions.setMains(
         buildCards(
           model.rows.map((r) => selOf(model.modelId, r.romram)),
@@ -400,7 +430,8 @@ function DetailFloat({
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.font = '700 14px system-ui, -apple-system, "Segoe UI", "PingFang SC", sans-serif';
+    // 量宽的字体必须与实际渲染一致（界面字体），否则列宽量偏（E-43）
+    ctx.font = `700 14px ${font.family}`;
     const nameW = (text: string): number => Math.ceil(ctx.measureText(text).width);
     const colPad = 12 * 2 + 7 + 6 + 2; // 左右 padding + 色点 + 间距 + 余量
     const ownW = Math.max(210, nameW(brandFullName(model.brand, model.modelName)) + colPad);
@@ -471,12 +502,16 @@ function DetailFloat({
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
           <span style={{ fontSize: 11, color: color.mute }}>型号从小到大 · 价差方向可在下方切换</span>
           <span style={{ flex: 1 }} />
-          <span
-            role="button"
+          <button
+            type="button"
             aria-label="收起对比明细"
             title="收起"
             onClick={onClose}
             style={{
+              appearance: 'none',
+              border: 0,
+              padding: 0,
+              font: 'inherit',
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -490,7 +525,7 @@ function DetailFloat({
             onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
           >
             <CloseOutlined style={{ fontSize: 11 }} />
-          </span>
+          </button>
         </div>
         <div style={{ border: `1px solid ${color.hairline}`, borderRadius: radius.card, overflow: 'hidden' }}>
           {/* 细表：最左公共标签列（整表一份）+ 每行指标一条贯穿行线 + 产品列竖线加重区隔 */}
@@ -625,12 +660,16 @@ function DetailFloat({
           })}
         </div>
       </div>
-      <div
-        role="button"
+      <button
+        type="button"
         aria-label="查看价格走势"
-        title="跳转价格看板并展开时点摘要"
+        title="跳转价格看板"
         onClick={collapseAndGo}
         style={{
+          appearance: 'none',
+          border: 0,
+          padding: 0,
+          font: 'inherit',
           width: 54,
           flexShrink: 0,
           display: 'flex',
@@ -647,7 +686,7 @@ function DetailFloat({
       >
         <LineChartOutlined style={{ fontSize: 17, color: selectSoftInk }} />
         <span style={{ fontSize: 12, fontWeight: 700, color: selectSoftInk, writingMode: 'vertical-rl', letterSpacing: 3 }}>查看价格走势</span>
-      </div>
+      </button>
     </div>
   );
 }
@@ -814,22 +853,22 @@ export default function MarketMap({ models, currency, industryLabel, industry }:
   // 竞品列默认顺序 = 「对比品牌配置」表里当前国家 × 产业的规则（2026-12-01 Eason：前端不写死品牌名）
   const DEFAULT_BRAND_ORDER = useMemo(() => brandOrderFor(state.countryCode, industry), [industry, state.countryCode]);
   const MAX_VISIBLE_BRAND_COLUMNS = 4;
-  const BRAND_ORDER_STORAGE_KEY = 'LPL3.map.brandOrder';
-  const [manualOrder, setManualOrder] = useState<string[]>(() => {
-    try {
-      const raw = JSON.parse(localStorage.getItem(BRAND_ORDER_STORAGE_KEY) ?? '[]');
-      return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
-    } catch {
-      return [];
-    }
-  });
+  // 手动拖出来的列序按「国家 × 产业」各存各的（2026-12-04 审计修复 E-46：此前存一个全局键，在一个口径
+  // 拖一次，其它所有口径的「对比品牌顺序」配置都不再生效）。旧的全局键不再读。
+  const orderScope = `${state.countryCode}.${industry}`;
+  const [manualState, setManualState] = useState<{ scope: string; order: string[] }>(() => ({ scope: orderScope, order: readManualOrder(orderScope) }));
+  // 当前口径的手动序：换国家 / 产业后按新口径重新读
+  const manualOrder = useMemo(
+    () => (manualState.scope === orderScope ? manualState.order : readManualOrder(orderScope)),
+    [manualState, orderScope],
+  );
   useEffect(() => {
     try {
-      localStorage.setItem(BRAND_ORDER_STORAGE_KEY, JSON.stringify(manualOrder));
+      localStorage.setItem(manualOrderKeyOf(orderScope), JSON.stringify(manualOrder));
     } catch {
       /* 隐私模式等场景写入失败不阻塞 */
     }
-  }, [manualOrder]);
+  }, [manualOrder, orderScope]);
   const brandColumns = useMemo(() => {
     const rank = (brand: string): number => {
       const index = DEFAULT_BRAND_ORDER.indexOf(brand);
@@ -844,7 +883,7 @@ export default function MarketMap({ models, currency, industryLabel, industry }:
       return i >= 0 ? i : manualOrder.length;
     };
     return [...base].sort((a, b) => pos(a.key) - pos(b.key));
-  }, [compBrands, manualOrder]);
+  }, [compBrands, manualOrder, DEFAULT_BRAND_ORDER]);
   const flipPrevRef = useRef<Map<string, number> | null>(null);
   const [draggingBrand, setDraggingBrand] = useState<string | null>(null);
   const [dropBrand, setDropBrand] = useState<string | null>(null);
@@ -862,7 +901,7 @@ export default function MarketMap({ models, currency, industryLabel, industry }:
     });
     flipPrevRef.current = prev;
     keys.splice(to, 0, keys.splice(from, 1)[0]);
-    setManualOrder(keys);
+    setManualState({ scope: orderScope, order: keys });
   };
   // FLIP 后半段：换序渲染完成后把位移差平移动画回位（同步 FLIP，不依赖 rAF）
   useLayoutEffect(() => {
@@ -912,7 +951,9 @@ export default function MarketMap({ models, currency, industryLabel, industry }:
       // 坐标系 = 连线 SVG 所在的内容层（data-map-content，左缘已含轴宽偏移）；
       // 若误用外层模式容器，所有线会整体右移一个轴宽
       const layer = scroller.querySelector('[data-map-content]') as HTMLElement | null;
-      const ownEl = layer?.querySelector(`[data-own-chip="${hoverOwnId}"]`);
+      // 按数据属性比对，不把型号 id 拼进选择器（id 含引号 / 反斜杠时 querySelector 会抛错，E-50）
+      const ownEl = Array.from(layer?.querySelectorAll<HTMLElement>('[data-own-chip]') ?? [])
+        .find((el) => el.getAttribute('data-own-chip') === hoverOwnId);
       if (!layer || !ownEl) return;
       const cRect = layer.getBoundingClientRect();
       const own = ownEl.getBoundingClientRect();
@@ -920,7 +961,7 @@ export default function MarketMap({ models, currency, industryLabel, industry }:
       const ids = [...new Set((model?.comps ?? []).map((c) => c.skuId.split('__')[0]))];
       const next: { d: string; x1: number; y1: number; x2: number; y2: number }[] = [];
       for (const id of ids) {
-        const el = layer.querySelector(`[data-comp-chip="${id}"]`);
+        const el = Array.from(layer.querySelectorAll<HTMLElement>('[data-comp-chip]')).find((node) => node.getAttribute('data-comp-chip') === id);
         if (!el) continue;
         const r = el.getBoundingClientRect();
         const x1 = own.right - cRect.left;
@@ -1011,7 +1052,7 @@ export default function MarketMap({ models, currency, industryLabel, industry }:
         </h2>
         {/* 操作提示收进警示图标（用户反馈：两行常驻文案太吵） */}
         <Tooltip title={<span>拖动列头调整品牌顺序（自动记住）<br />每屏最多 {MAX_VISIBLE_BRAND_COLUMNS + 1} 列，更多可横向滚动<br />左上角折线图标跳转该产品走势</span>}>
-          <ExclamationCircleFilled style={{ color: '#faad14', fontSize: 14, cursor: 'help', transform: 'translateY(-1px)' }} />
+          <ExclamationCircleFilled style={{ color: color.warning, fontSize: 14, cursor: 'help', transform: 'translateY(-1px)' }} />
         </Tooltip>
         <span style={{ flex: 1 }} />
         {/* 视角切换（用户定版）：圆角分段控件，与币种切换同语言 */}
@@ -1102,7 +1143,9 @@ export default function MarketMap({ models, currency, industryLabel, industry }:
                         <div key={i} style={{ position: 'relative', height: '100%', boxSizing: 'border-box', padding: '5px 10px 5px 20px', borderRight: i === maxConfigCols - 1 ? 0 : `1px solid ${color.hairline}`, overflow: 'hidden' }}>
                           {row && (
                             <>
-                              <TrendDot right title={`只看 ${model.modelName} ${row.romram} 的价格走势`} onClick={() => openTrend(model, row)} />
+                              {row.price != null && (
+                                <TrendDot right title={`只看 ${model.modelName} ${row.romram} 的价格走势`} onClick={() => openTrend(model, row)} />
+                              )}
                               <div style={{ fontSize: 12, lineHeight: '17px', fontWeight: 650, color: color.ink, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{row.romram}</div>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                                 <span className="tnum" style={{ fontSize: 12, lineHeight: '17px', fontWeight: 700, color: color.ink, whiteSpace: 'nowrap' }}>{row.price != null ? fmtPrice(row.price, currency) : '—'}</span>
@@ -1148,7 +1191,15 @@ export default function MarketMap({ models, currency, industryLabel, industry }:
                     key={brand.key}
                     data-brand-flip={brand.key}
                     draggable
-                    title="拖动调整品牌列顺序"
+                    title="拖动调整品牌列顺序（键盘：聚焦后按 ← / →）"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      const delta = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+                      const neighbor = brandColumns[index + delta];
+                      if (delta === 0 || !neighbor) return;
+                      e.preventDefault();
+                      moveBrandTo(brand.key, neighbor.key);
+                    }}
                     onDragStart={(e: ReactDragEvent<HTMLDivElement>) => {
                       setDraggingBrand(brand.key);
                       e.dataTransfer.effectAllowed = 'move';

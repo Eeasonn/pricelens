@@ -16,6 +16,7 @@ import { color } from '../../theme/tokens';
 import { brandOfModel } from '../ProductCascader/tree';
 import { filterBarTheme } from '../FilterBar';
 import { useSlotUi } from './slotUi';
+import { useChartContent } from '../../state/chartContent';
 
 export type DisplayBasis = 'compare' | 'brand' | 'merge';
 
@@ -34,8 +35,10 @@ export function displayBasisOf(state: Pick<FiltersState, 'viewMode' | 'columns'>
 export default function DisplayBasisSwitch({ testId = 'display-basis-switch' }: { testId?: string }) {
   const { state, actions } = useFilters();
   const { activeId, targetGroupId, setActiveId, mergeView, setMergeView } = useSlotUi();
+  const { priceSubview, setPriceSubview } = useChartContent();
   const mains = state.mains;
-  const value = displayBasisOf(state, mergeView);
+  // 多平台对比不属于这三档：此时不高亮任何档（点任一档都会触发 onChange——已选中的档再点不发事件）
+  const value: DisplayBasis | 'platforms' = priceSubview === 'platforms' ? 'platforms' : displayBasisOf(state, mergeView);
   const mergeDisabled = mains.length <= 1 && value !== 'merge';
   const options = DISPLAY_BASIS_OPTIONS.map((opt) =>
     opt.value === 'merge' && mergeDisabled
@@ -48,8 +51,12 @@ export default function DisplayBasisSwitch({ testId = 'display-basis-switch' }: 
       : opt,
   );
   const selectView = (next: DisplayBasis): void => {
+    // 在多平台对比里点任一档 = 退出多平台对比、落到所选的图（2026-12-04 审计 B-02）。此前只写
+    // viewMode / mergeView、不碰子视图：「产品组」与当前值相同直接 return，主图区仍是多平台对比；
+    // 经「品牌」切出去、再切回「产品组 / 合并」还会重新落回多平台对比
     if (next === value) return;
     if (next === 'merge' && mergeDisabled) return;
+    if (priceSubview === 'platforms') setPriceSubview('products');
     if (next === 'merge') {
       // 合并 = 对标视图 + 合并开关：视图字段归到对标，选品浮窗列表回到产品组卡
       actions.setViewMode('compare');

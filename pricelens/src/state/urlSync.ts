@@ -14,11 +14,12 @@
 // - 时间键（rs/re + ad，2026-11-29 审计修复 P2-1）：筛选口径同步到地址栏（见
 //   readUrlOverrides / FiltersContext 写侧）；跟随态带 ad=1，固定范围只带 rs/re。
 // ============================================================
-import { dimChannel, dimProduct } from '../data';
+import { dimChannel, dimProduct, dimTime } from '../data';
 import type { ColumnsView, FiltersState, PlatformSelection, ProductSelection } from './filtersTypes';
-import type { StoreType } from '../dataModel/types';
+import type { Granularity, StoreType } from '../dataModel/types';
 import type { Page } from './PageContext';
 import { cardsFromSelections, firstLegalSelectionOfModel, representativeSkuOf, tidyMains } from './mainSelection';
+import { lowestPriceColorSkuAnyChannel } from '../dataModel/aggregate';
 import { getCurrentCountry } from './currentScope';
 
 const norm = (s: string): string => s.replace(/\s+/g, '');
@@ -33,8 +34,51 @@ const PAGES: readonly Page[] = ['overview', 'dashboard', 'config'];
 const listParam = (q: URLSearchParams, name: string): string[] =>
   (q.get(name) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
-/** 桶 id 形状（周 YYYYWW / 月 YYYYMM / 季 YYYYQn）；字典序 = 时间序 */
-const isBucketId = (s: string | null): s is string => !!s && /^\d{4}(\d{2}|Q[1-4])$/.test(s);
+/** 桶 id 形状 + 取值（周 YYYYWW 01–53 / 月 YYYYMM 01–12 / 季 YYYYQn）；字典序 = 时间序。
+ *  2026-12-04 审计修复 E-25：此前只查形状，`202613`（13 月）、`202600` 这类不存在的桶
+ *   也会被读进状态、原样写回地址栏。给了粒度就按粒度查取值范围与桶类型。 */
+export function isBucketId(s: string | null | undefined, g?: Granularity | null): s is string {
+  if (!s) return false;
+  if (/^\d{4}Q[1-4]$/.test(s)) return g == null || g === 'quarter';
+  const m = /^(\d{4})(\d{2})$/.exec(s);
+  if (!m) return false;
+  if (g != null && g !== 'week' && g !== 'month') return false;
+  const n = Number(m[2]);
+  // 没给粒度时分不清周 / 月：取值范围按宽的认，是不是数据里真有的桶交给 clampRangeToData
+  return n >= 1 && n <= (g === 'month' ? 12 : 53);
+}
+
+/** 数据全集在该粒度下的首尾桶（时间维表为空 = 数据未就绪，返回 null 不拦） */
+function dataRangeOf(g: Granularity): [string, string] | null {
+  const field = g === 'month' ? 'month_id' : g === 'quarter' ? 'quarter_id' : 'week_id';
+  let lo: string | null = null;
+  let hi: string | null = null;
+  for (const r of dimTime) {
+    const v = r[field];
+    if (lo == null || v < lo) lo = v;
+    if (hi == null || v > hi) hi = v;
+  }
+  return lo != null && hi != null ? [lo, hi] : null;
+}
+
+/** 把链接 / 快照里的时间范围收进数据全集（2026-12-04 审计修复 E-25）：落在数据之外的端点
+ *  收到最近的现存桶（周按周表逐周对齐——全库缺采的周不是桶；月 / 季按日历连续），
+ *  整个范围都在数据之外、或形状取值不合法 → null（当作没带时间键，不再出现
+ *  「状态里是固定范围、图上却是全集」）。 */
+export function clampRangeToData(rs: string, re: string, g: Granularity): [string, string] | null {
+  if (!isBucketId(rs, g) || !isBucketId(re, g) || rs > re) return null;
+  const range = dataRangeOf(g);
+  if (range == null) return [rs, re];
+  if (g === 'week') {
+    const weeks = dimTime.map((r) => r.week_id);
+    const start = weeks.find((w) => w >= rs);
+    const end = [...weeks].reverse().find((w) => w <= re);
+    return start != null && end != null && start <= end ? [start, end] : null;
+  }
+  const start = rs < range[0] ? range[0] : rs;
+  const end = re > range[1] ? range[1] : re;
+  return start <= end ? [start, end] : null;
+}
 
 /** 渠道 id → 所属平台（维表反查为主，id 三段式「国家:平台:店铺类型」兜底） */
 function platformOfShopId(shopId: string): string {
@@ -128,9 +172,17 @@ export function productSelectionOfSeriesKey(key: string, countryCode: string = g
   if (sep < 0) return null;
   const modelId = key.slice(0, sep);
   const rom = key.slice(sep + 2);
-  const row = dimProduct.find((p) => p.sku_id.startsWith(modelId + '__') && norm(p.romram) === rom);
-  const skuId = row ? representativeSkuOf(modelId, row.romram, countryCode) : null;
-  if (row && skuId) return { modelId, romram: row.romram, skuIds: [skuId] };
+  // 查询串里没编码的 + 会被读成空格（手敲 / 被中间环节解码过的链接）：'12 256GB' 也按 '12+256GB' 去对，
+  // 否则对不上就落到该型号的另一个配置（2026-12-04 审计 E-25）
+  const romVariants = new Set([norm(rom), norm(rom.replace(/\s+/g, '+'))]);
+  const row = dimProduct.find((p) => p.sku_id.startsWith(modelId + '__') && romVariants.has(norm(p.romram)));
+  if (row && row.countries.includes(countryCode)) {
+    // 2026-12-04 审计：配置在目标国确有其行、只是国家默认平台池里没有价（真实数据里 77 个
+    //「国家 × 配置」的链接，如 MX 的 iPad Air M4 8+128GB）——此前会被下面的回落换成同型号的
+    // 另一个配置。链接点名了配置就保留它：代表色按任意平台取，都取不到 = 整配置口径。
+    const skuId = representativeSkuOf(modelId, row.romram, countryCode) ?? lowestPriceColorSkuAnyChannel(modelId, row.romram, countryCode);
+    return { modelId, romram: row.romram, skuIds: skuId ? [skuId] : [] };
+  }
   return firstLegalSelectionOfModel(modelId, countryCode);
 }
 
@@ -143,7 +195,7 @@ export const productSelectionOfAnySeriesKey = productSelectionOfSeriesKey;
 export type UrlFilterOverrides = Partial<Omit<FiltersState, 'columns'>> & { columns?: Partial<ColumnsView> };
 
 /** 启动时读取 URL 覆写（在持久化/默认视图之后应用） */
-export function readUrlOverrides(): { page?: Page; filters: UrlFilterOverrides } {
+export function readUrlOverrides(base: { granularity?: Granularity } = {}): { page?: Page; filters: UrlFilterOverrides } {
   const out: { page?: Page; filters: UrlFilterOverrides } = { filters: {} };
   try {
     const q = new URLSearchParams(window.location.search);
@@ -201,11 +253,28 @@ export function readUrlOverrides(): { page?: Page; filters: UrlFilterOverrides }
     // 2026-11-29 审计修复 P2-1：跟随态下筛选条照样把当前生效窗口写进 rs/re（图表把近段
     // 窗口写回状态），所以 rs/re 本身不再等于「手动固定」——写侧跟随态额外带 ad=1。
     // 读侧：ad=1 → 跟随（范围照读入）；只有 rs/re 没有 ad → 固定范围（老链接语义不变）。
+    // 2026-12-04 审计修复 E-25：不存在的桶（13 月）、与链接粒度不符的桶、数据之外的时间
+    // 不再读进状态。链接没带 g= 时读不到持久化粒度：周 / 月两种粒度各收一次，收得进的那种算数。
     const rs = q.get('rs');
     const re = q.get('re');
-    if (isBucketId(rs) && isBucketId(re) && rs <= re) {
-      out.filters.rangeStart = rs;
-      out.filters.rangeEnd = re;
+    const gParam = out.filters.granularity ?? null;
+    const baseGran = base.granularity ?? null;
+    // 季桶 id 一眼可辨：没带 g= 也按季收
+    const quarterShaped = (v: string | null): boolean => v != null && /^\d{4}Q[1-4]$/.test(v);
+    const candidates: Granularity[] = gParam
+      ? [gParam]
+      : quarterShaped(rs) || quarterShaped(re)
+        ? ['quarter']
+        : baseGran
+          // 没带 g=（手敲 / 老链接）：按启动后的粒度读，免得周 id 被当成月、写进周粒度的状态里
+          ? [baseGran]
+          : ['week', 'month'];
+    const clamped = candidates
+      .map((g) => (rs && re ? clampRangeToData(rs, re, g) : null))
+      .find((x): x is [string, string] => x != null);
+    if (clamped) {
+      out.filters.rangeStart = clamped[0];
+      out.filters.rangeEnd = clamped[1];
       out.filters.adaptive = q.get('ad') === '1';
     } else if (q.get('ad') === '1') {
       out.filters.adaptive = true;

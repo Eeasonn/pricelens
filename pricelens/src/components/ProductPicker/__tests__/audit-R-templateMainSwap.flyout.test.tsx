@@ -93,7 +93,7 @@ describe('P2-14 · 模板编辑浮窗换主品（真实 TemplateEditorFlyout）'
     const onPatch = vi.fn();
     render(
       <FiltersProvider>
-        <TemplateEditorFlyout combo={combo} onPatch={onPatch} onDelete={() => {}} onClose={() => {}} />
+        <TemplateEditorFlyout combo={combo} isDupName={() => false} onPatch={onPatch} onDelete={() => {}} onClose={() => {}} />
       </FiltersProvider>,
     );
 

@@ -7,7 +7,8 @@ import { useFilters } from '../../state/FiltersContext';
 import { remapSelection, selKey, withCompares, withMain } from '../../state/mainSelection';
 import { seriesKeyMatches, seriesKeyOf } from './tableModel';
 import { compareRomram, defaultColorSkuIds, modelNameOf, referencePriceOf, type RomramNode } from '../../components/ProductCascader/tree';
-import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { ZONE_CFG_FONT } from './chartModel';
 
 export interface Category1Option {
   selection: ProductSelection;
@@ -91,13 +92,15 @@ export default function Category1QuickSwitch({ series, nodes }: { series: Series
   }, [open]);
 
   if (!target || options.length <= 1) {
-    return <span className="tnum" style={{ fontSize: 10, lineHeight: '11px', color: color.mute, whiteSpace: 'nowrap' }}>{target?.romram ?? ''}</span>;
+    return <span className="tnum" style={{ fontSize: ZONE_CFG_FONT, lineHeight: '11px', color: color.mute, whiteSpace: 'nowrap' }}>{target?.romram ?? ''}</span>;
   }
 
   const oldNode = nodes.get(`${target.modelId}|${target.romram}`);
   const onKeyDown = (event: React.KeyboardEvent): void => {
     if (event.key === 'Escape') {
+      // 菜单开着时这次 Esc 归菜单（一次 Esc 只关最上层，2026-12-04 审计 A-03）：不再冒泡到 window
       event.preventDefault();
+      event.stopPropagation();
       setOpen(false);
       triggerRef.current?.focus();
       return;
@@ -176,7 +179,7 @@ export default function Category1QuickSwitch({ series, nodes }: { series: Series
         style={{
           display: 'inline-flex', alignItems: 'center', gap: 3, padding: 0,
           border: 'none', background: 'transparent', color: open ? selectSoftInk : color.mute,
-          font: 'inherit', fontSize: fontSize.caption, lineHeight: '11px', cursor: 'pointer', whiteSpace: 'nowrap',
+          font: 'inherit', fontSize: ZONE_CFG_FONT, lineHeight: '11px', cursor: 'pointer', whiteSpace: 'nowrap',
         }}
       >
         {target.romram}

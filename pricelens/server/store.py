@@ -1,7 +1,10 @@
 # ============================================================
 # 数据服务（2026-12-01）：10 张表的内存镜像 + 写入流水线 + 打包 + 清洁检查。
 # 写入流水线（行编辑、整表导入、清洁检查处理、备份恢复共用）：
-#   校验 → 有错默认整批拒（partial 只写通过的行）→ 写前备份 → 原子写表 → 增量重打包。
+#   校验 → 有错默认整批拒（partial 只写通过的行）→ 写前备份 → 各表先写 tmp、全部成功后依次原子替换
+#   → 最后才换内存引用 → 增量重打包。
+# 落盘中途失败：内存拉回磁盘状态并抛 WriteFailed（说明哪些表已写入 / 未写入）；
+# 重打包失败：数据不回退，维持旧包并在包的 meta 里记下错误（2026-12-04 审计 F-06 / F-07）。
 # 全部规则通用：没有针对具体型号 / 品牌 / 国家的逻辑。
 # ============================================================
 import csv
@@ -9,15 +12,17 @@ import hashlib
 import io
 import json
 import os
-import shutil
+import sys
 import threading
+import traceback
 from collections import defaultdict
 from datetime import datetime
 
 import pack_builder
 import validate as V
-from tables import (COLUMN_ALIASES, CONFIG_COLS, MINOR_COLS, RECRAWL_DONE, RECRAWL_OPEN, TABLES, alloc_row_ids,
-                    backup_tables, list_backups, load_table, recrawl_key_of, row_key_of, save_table, table_path)
+from tables import (COLUMN_ALIASES, CONFIG_COLS, DATE_COLUMNS, LINK_COLUMNS, MINOR_COLS, RECRAWL_DONE, RECRAWL_OPEN, TABLES,
+                    _unlink_quiet, alloc_row_ids, backup_tables, list_backups, load_table, recrawl_key_of, row_key_of,
+                    serialize_table, table_path, write_tmp)
 
 # 价格主表导入模板末尾的四列（不落表）：新型号 / 新平台 / 新国家声明
 EXTRA_PRICE_COLS = ['新增型号', '系列', '新增平台', '新增国家']
@@ -41,12 +46,51 @@ CLEAN_KINDS = {
     'single_week': '只剩单周',
 }
 CLEAN_LOG_COLS = ['时间', '操作者', '问题ID', '类型', '动作', '行ID', '改动', '备注']
+# 单平台时序的序列键列（国家 × 币种 × 平台 × 品牌 × 型号 × 配置 × 次要配置）：缺周问题的 series 字段按它带列名
+SERIES_COLS = ('国家编码', '币种', '平台', '品牌', '型号', *CONFIG_COLS, *MINOR_COLS)
+# 阈值范围（键 → (下限, 上限, 中文名)）：读盘与 set_clean_config 共用这一份校验（2026-12-04 审计 F-19）
+CLEAN_BOUNDS = {
+    'outlier_factor': (1.05, 20.0, '极值倍率'),
+    'mom_ratio': (0.01, 5.0, '环比波动阈值'),
+    'cross_platform_ratio': (0.01, 5.0, '跨平台偏离阈值'),
+    'version_diff_ratio': (0.01, 5.0, '同周版本价差阈值'),
+    'rrp_ratio_low': (0.1, 5.0, '划线价比例下限'),
+    'rrp_ratio_high': (1.0, 20.0, '划线价比例上限'),
+}
+
+
+def check_clean_config(values):
+    """一份完整阈值的范围校验：每个键落在各自范围内，且划线价比例上限 > 下限。不合法抛 ValueError。"""
+    parsed = {}
+    for k, (lo, hi, label) in CLEAN_BOUNDS.items():
+        v = V.parse_float(values.get(k, DEFAULT_CLEAN[k]))
+        if v is None or v < lo or v > hi:
+            raise ValueError(f'{label}应在 {lo:g}–{hi:g} 之间')
+        parsed[k] = v
+    if parsed['rrp_ratio_high'] <= parsed['rrp_ratio_low']:
+        raise ValueError('划线价比例上限须大于下限')
 
 
 class WriteRejected(Exception):
     def __init__(self, results, message='有不通过的行，整批未入库'):
         super().__init__(message)
         self.results = results
+
+
+class WriteFailed(Exception):
+    """落盘阶段失败（磁盘满 / 文件被占用等）。written / not_written = 本次涉及的表里哪些已经换成新内容、哪些没有。
+    文案里不带本机路径（原因只用系统错误码对应的文字），接口原样返回给管理台。"""
+
+    def __init__(self, written=(), not_written=(), cause=''):
+        self.written = list(written)
+        self.not_written = list(not_written)
+        why = f'（{cause}）' if cause else ''
+        if not self.written:
+            msg = f'写入失败{why}：本次修改没有写入任何表，数据与修改前一致'
+        else:
+            msg = (f'写入中断{why}：已写入 {"、".join(self.written)}；未写入 {"、".join(self.not_written) or "无"}。'
+                   f'可从本次写前备份恢复到修改前')
+        super().__init__(msg)
 
 
 class Store:
@@ -58,6 +102,7 @@ class Store:
         self.columns = {}
         self.pack = None
         self.pack_bytes = None
+        self.last_repack_error = None  # 最近一次重打包失败 {message, at}；下一次打包成功即清空
         self._clean_cache = None
         self.pack_path = os.path.join(data_dir, 'latest-pack.json')
         self.log_path = os.path.join(data_dir, 'clean-log.csv')
@@ -83,16 +128,42 @@ class Store:
         return bool(self.tables.get('价格主表'))
 
     def _repack(self):
+        """从内存里的表重打包。打包抛错（例如 SKU id 冲突）不再让进程退出：维持旧包、在包的 meta 里记下错误、
+        完整堆栈打进 stderr（2026-12-04 审计 F-07）。此前启动时这里一抛，服务器就起不来，要手工去 CSV 里删坏行。
+        latest-pack.json 只是最近一次成功打包的落盘副本，服务器不读它（F-71）。"""
         self._clean_cache = None
         if not self.has_tables():
             self.pack, self.pack_bytes = None, None
             return
-        self.pack = self.builder.build(self.tables)
-        self.pack_bytes = json.dumps(self.pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-        tmp = self.pack_path + '.tmp'
-        with open(tmp, 'wb') as f:
-            f.write(self.pack_bytes)
-        os.replace(tmp, self.pack_path)
+        try:
+            pack = self.builder.build(self.tables)
+            pack_bytes = json.dumps(pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        except Exception as e:  # noqa: BLE001 —— 打包失败只降级，不上抛
+            self._note_repack_failure(e)
+            return
+        self.pack, self.pack_bytes = pack, pack_bytes
+        self.last_repack_error = None
+        try:
+            os.replace(write_tmp(self.pack_path, self.pack_bytes), self.pack_path)
+        except OSError:
+            # 数据包在内存里已经是新的，只是落盘副本写不了（磁盘满等）；下次打包会再写
+            traceback.print_exc()
+
+    def _note_repack_failure(self, error):
+        """重打包失败后的降级：记下错误、堆栈进 stderr、内存里维持旧包并在 meta 里标注。"""
+        self.last_repack_error = {'message': f'{type(error).__name__}: {error}'[:300],
+                                  'at': datetime.now().astimezone().isoformat(timespec='seconds')}
+        traceback.print_exc()
+        if self.pack is not None:
+            # generatedAt 不动：前端看门狗拿它比对「包有没有变」，旧包就该继续被认成旧包
+            self.pack = {**self.pack, 'meta': {**self.pack.get('meta', {}), 'repackError': self.last_repack_error}}
+            self.pack_bytes = json.dumps(self.pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+
+    def _pack_error(self, prefix):
+        """写入 / 恢复已落盘但数据包没生成出来时的如实提示（正常为 None）。"""
+        if not self.last_repack_error:
+            return None
+        return {'message': prefix, 'detail': self.last_repack_error['message'], 'at': self.last_repack_error['at']}
 
     def pack_meta(self):
         if not self.pack:
@@ -101,6 +172,11 @@ class Store:
         return {'generatedAt': self.pack['generatedAt'], 'tablesVersion': self.pack['tablesVersion'],
                 'weeks': len(dims['time']), 'skus': len(dims['product']), 'sales': len(self.pack['sales']),
                 'rebuilt': list(self.builder.last_rebuilt)}
+
+    def country_codes(self):
+        """国家编码名录（国家默认平台表）。访问统计上报的 country 维度按它校验。"""
+        with self.lock:
+            return {(r.get('国家编码') or '').strip() for r in (self.tables.get('国家默认平台') or [])} - {''}
 
     def schema(self):
         return [{'name': t, 'prefix': s['prefix'], 'columns': self.columns.get(t) or s['columns'], 'key': s['key'],
@@ -143,7 +219,8 @@ class Store:
 
     def apply(self, table, upserts, deletes=(), reason='编辑', operator='system', partial=False, replace=False):
         """写入流水线。upserts = [(line, row)]；deletes = [行ID]。
-        返回 {results, summary, backupId, packVersion, deleted}。有错且非 partial → 抛 WriteRejected。"""
+        返回 {results, summary, backupId, packVersion, deleted, packError}。有错且非 partial → 抛 WriteRejected；
+        落盘中途失败 → 抛 WriteFailed（内存已拉回磁盘状态）；重打包失败不抛，由 packError 如实带回。"""
         with self.lock:
             results = self.validate(table, upserts)
             existing_ids = {(r.get('行ID') or '').strip() for r in self.tables[table]}
@@ -154,121 +231,203 @@ class Store:
             errors = [r for r in results if r['status'] == 'error']
             if errors and not partial:
                 raise WriteRejected(results)
-            ok_lines = {r['line'] for r in results if r['status'] in ('update', 'new') and r['line'] is not None}
-            ok_rows = [(line, row) for line, row in upserts if line in ok_lines]
-            present_ids = {r['rowId'] for r in results if r['status'] != 'error' and r['rowId']}
+            # 出现在本批里的行ID 都算「文件里有这一行」，校验失败的行也算：整表替换 + 只导入通过的行时，
+            # 这些行原样保留，不能当成「文件里没出现」删掉（2026-12-04 审计 F-05）
+            present_ids = {r['rowId'] for r in results if r['rowId']}
             delete_ids = {rid for rid in deletes if rid in existing_ids}
             if replace:
                 delete_ids |= existing_ids - present_ids - {''}
-            touched = [table]
-            new_models = []
-            new_countries = []
-            new_weeks = []
-            recrawl_touch = False
-            if table == '价格主表':
-                existing_ccs = {(r.get('国家编码') or '').strip() for r in (self.tables.get('国家默认平台') or [])} - {''}
-                seen_new_ccs = set()
-                existing_weeks = {(r.get('周') or '').strip() for r in (self.tables.get('时间匹配') or [])} - {''}
-                seen_new_weeks = set()
-                existing_tree_keys = {row_key_of('产品树', r) for r in (self.tables.get('产品树') or [])}
-                batch_series_by_model = {}
-                for _, row in ok_rows:
-                    key_m = ((row.get('产业') or '').strip(), (row.get('品牌') or '').strip(), (row.get('型号') or '').strip())
-                    ser = (row.get('系列') or '').strip()
-                    if ser and key_m not in batch_series_by_model:
-                        batch_series_by_model[key_m] = ser
-                    if (row.get('新增型号') or '').strip() == '是':
-                        new_models.append(row)
-                    elif key_m in batch_series_by_model:
-                        # 同批前面行已声明新增该型号，后续行若带了不同配置也一并补进产品树
-                        probe = {'产业': key_m[0], '品牌': key_m[1], '型号': key_m[2],
-                                 **{c: (row.get(c) or '').strip() for c in CONFIG_COLS}}
-                        if row_key_of('产品树', probe) not in existing_tree_keys:
-                            new_models.append({**row, '系列': ser or batch_series_by_model[key_m]})
-                    cc = (row.get('国家编码') or '').strip()
-                    if cc and cc not in existing_ccs and cc not in seen_new_ccs:
-                        seen_new_ccs.add(cc)
-                        new_countries.append(row)
-                    wk = (row.get('周') or '').strip()
-                    if wk and wk not in existing_weeks and wk not in seen_new_weeks and pack_builder.iso_week_info(wk):
-                        seen_new_weeks.add(wk)
-                        new_weeks.append(wk)
-                if new_models:
-                    touched.append('产品树')
-                if new_countries:
-                    touched.append('国家默认平台')
-                if new_weeks:
-                    touched.append('时间匹配')
-                # 新价格行（新插入，行ID 原不在表内）命中「待补采」任务的定位键时，
-                # 补采任务表随本次写入一起备份并自动置「已补录」（通用规则）
-                open_keys = {recrawl_key_of(t) for t in (self.tables.get('补采任务') or [])
-                             if (t.get('状态') or '').strip() == RECRAWL_OPEN}
-                if open_keys:
-                    existing_before = {(r.get('行ID') or '').strip() for r in self.tables[table]}
-                    recrawl_touch = any(
-                        (row.get('行ID') or '').strip() not in existing_before and recrawl_key_of(row) in open_keys
-                        for _, row in ok_rows
-                    )
-                if recrawl_touch:
-                    touched.append('补采任务')
+            ok_rows = self._ok_rows(upserts, results)
+            plan = self._plan_write(table, ok_rows, delete_ids, replace)
+            if plan['conflicts']:
+                # 增量更新的行是「原行 + 输入里出现的列」合并出来的，校验时看的是输入行本身：合并后的行键
+                # 可能撞上表里另一行。这里兜住，不让行键唯一被破坏
+                for r in results:
+                    if r['line'] in plan['conflicts']:
+                        r['status'] = 'error'
+                        r['reasons'].append(
+                            f'更新后行键与表内 {plan["conflicts"][r["line"]]} 重复'
+                            f'（增量更新只覆盖文件里出现的列、缺失列保留原值，合并后与它撞键）')
+                if not partial:
+                    raise WriteRejected(results)
+                ok_rows = self._ok_rows(upserts, results)
+                plan = self._plan_write(table, ok_rows, delete_ids, replace)
             if not ok_rows and not delete_ids:
                 return {'results': results, 'summary': V.summarize(results), 'backupId': None,
-                        'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': 0}
+                        'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': 0, 'packError': None}
+            touched = [table]
+            for name, flag in (('产品树', 'newModels'), ('国家默认平台', 'newCountries'), ('时间匹配', 'newWeeks'),
+                               ('补采任务', 'recrawlTouch')):
+                if plan[flag]:
+                    touched.append(name)
             backup_id = backup_tables(self.data_dir, touched, reason, operator)
-            rows = [dict(r) for r in self.tables[table] if (r.get('行ID') or '').strip() not in delete_ids]
-            by_id = {(r.get('行ID') or '').strip(): r for r in rows}
-            catalogs = self._catalogs()
-            # 把本批新登记的国家元数据并入 catalogs，供同批后续行 autofill 国家名/区域/币种
-            if table == '价格主表' and new_countries:
-                cinfo = dict(catalogs['country_info'])
-                for r in new_countries:
-                    cc = (r.get('国家编码') or '').strip()
-                    if cc and cc not in cinfo:
-                        cinfo[cc] = {
-                            '国家名': (r.get('国家名') or '').strip(),
-                            '区域': (r.get('区域') or '').strip(),
-                            '币种': (r.get('币种') or '').strip(),
-                        }
-                catalogs = {**catalogs, 'country_info': cinfo}
-            cols = self.columns[table]
-            new_rows = []
+            # 各表的新内容先全部落盘成功，才换内存引用、再重打包：中途任何一步失败都不会留下
+            # 「内存是新数据、磁盘还是旧数据」的半状态（2026-12-04 审计 F-06）
+            staged = {table: (self.columns[table], plan['rows'])}
+            if plan['recrawlTouch'] and plan['newRows']:
+                tasks = self._resolve_recrawl_tasks(plan['newRows'])
+                if tasks is not self.tables.get('补采任务'):
+                    staged['补采任务'] = (self.columns['补采任务'], tasks)
+            if plan['newModels']:
+                staged['产品树'] = (self.columns['产品树'], self._add_tree_rows(plan['newModels']))
+            if plan['newCountries']:
+                staged['国家默认平台'] = (self.columns['国家默认平台'], self._add_country_rows(plan['newCountries']))
+            if plan['newWeeks']:
+                staged['时间匹配'] = (self.columns['时间匹配'], self._add_time_rows(plan['newWeeks']))
+            self._commit(staged)
+            for name, payload in staged.items():
+                self.tables[name] = payload[1]
+            self._repack()
+            return {'results': results, 'summary': V.summarize(results), 'backupId': backup_id,
+                    'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': len(delete_ids),
+                    'packError': self._pack_error('数据已写入，但数据包生成失败（图表可能不是最新，请查看服务器日志）')}
+
+    @staticmethod
+    def _ok_rows(upserts, results):
+        ok_lines = {r['line'] for r in results if r['status'] in ('update', 'new') and r['line'] is not None}
+        return [(line, row) for line, row in upserts if line in ok_lines]
+
+    def _plan_write(self, table, ok_rows, delete_ids, replace):
+        """按通过校验的行算出主表的新内容，以及价格主表写入时各联动表要补什么。
+        只读现有内存状态、不改任何东西。返回 {rows, newRows, conflicts, newModels, newCountries, newWeeks, recrawlTouch}。"""
+        new_models = []
+        new_countries = []
+        new_weeks = []
+        recrawl_touch = False
+        if table == '价格主表':
+            existing_ccs = {(r.get('国家编码') or '').strip() for r in (self.tables.get('国家默认平台') or [])} - {''}
+            seen_new_ccs = set()
+            existing_weeks = {(r.get('周') or '').strip() for r in (self.tables.get('时间匹配') or [])} - {''}
+            seen_new_weeks = set()
+            existing_tree_keys = {row_key_of('产品树', r) for r in (self.tables.get('产品树') or [])}
+            batch_series_by_model = {}
             for _, row in ok_rows:
+                key_m = ((row.get('产业') or '').strip(), (row.get('品牌') or '').strip(), (row.get('型号') or '').strip())
+                ser = (row.get('系列') or '').strip()
+                if ser and key_m not in batch_series_by_model:
+                    batch_series_by_model[key_m] = ser
+                if (row.get('新增型号') or '').strip() == '是':
+                    new_models.append(row)
+                elif key_m in batch_series_by_model:
+                    # 同批前面行已声明新增该型号，后续行若带了不同配置也一并补进产品树
+                    probe = {'产业': key_m[0], '品牌': key_m[1], '型号': key_m[2],
+                             **{c: (row.get(c) or '').strip() for c in CONFIG_COLS}}
+                    if row_key_of('产品树', probe) not in existing_tree_keys:
+                        new_models.append({**row, '系列': ser or batch_series_by_model[key_m]})
+                cc = (row.get('国家编码') or '').strip()
+                if cc and cc not in existing_ccs and cc not in seen_new_ccs:
+                    seen_new_ccs.add(cc)
+                    new_countries.append(row)
+                wk = (row.get('周') or '').strip()
+                if wk and wk not in existing_weeks and wk not in seen_new_weeks and pack_builder.iso_week_info(wk):
+                    seen_new_weeks.add(wk)
+                    new_weeks.append(wk)
+            # 新价格行（新插入，行ID 原不在表内）命中「待补采」任务的定位键时，
+            # 补采任务表随本次写入一起备份并自动置「已补录」（通用规则）
+            open_keys = {recrawl_key_of(t) for t in (self.tables.get('补采任务') or [])
+                         if (t.get('状态') or '').strip() == RECRAWL_OPEN}
+            if open_keys:
+                existing_before = {(r.get('行ID') or '').strip() for r in self.tables[table]}
+                recrawl_touch = any(
+                    (row.get('行ID') or '').strip() not in existing_before and recrawl_key_of(row) in open_keys
+                    for _, row in ok_rows
+                )
+        rows, new_rows, conflicts = self._merge_rows(table, ok_rows, delete_ids, replace, new_countries)
+        return {'rows': rows, 'newRows': new_rows, 'conflicts': conflicts, 'newModels': new_models,
+                'newCountries': new_countries, 'newWeeks': new_weeks, 'recrawlTouch': recrawl_touch}
+
+    def _merge_rows(self, table, ok_rows, delete_ids, replace, new_countries):
+        """主表的新内容 = 去掉要删的行，再合入通过校验的行。返回 (rows, newRows, conflicts)，不改现有内存状态。
+        - 增量（upsert）模式：行ID 已在表内的行只覆盖输入里出现的列，缺失列保留原值（2026-12-04 审计 F-12）；
+        - 整表替换（replace）模式：文件即全表，没出现的列就是空；
+        - 新行一律按整行（缺的列 = 空）。
+        日期列统一规范化成 YYYY-MM-DD（文件导入与行内编辑同一条路，审计 F-29）。
+        conflicts = {line: 表内另一行的行ID}：合并出来的行键撞上了别的行（见 apply）。"""
+        cols = self.columns[table]
+        rows = [dict(r) for r in self.tables[table] if (r.get('行ID') or '').strip() not in delete_ids]
+        pos = {(r.get('行ID') or '').strip(): i for i, r in enumerate(rows)}
+        catalogs = self._catalogs()
+        # 把本批新登记的国家元数据并入 catalogs，供同批后续行 autofill 国家名/区域/币种
+        if table == '价格主表' and new_countries:
+            cinfo = dict(catalogs['country_info'])
+            for r in new_countries:
+                cc = (r.get('国家编码') or '').strip()
+                if cc and cc not in cinfo:
+                    cinfo[cc] = {
+                        '国家名': (r.get('国家名') or '').strip(),
+                        '区域': (r.get('区域') or '').strip(),
+                        '币种': (r.get('币种') or '').strip(),
+                    }
+            catalogs = {**catalogs, 'country_info': cinfo}
+        new_rows = []
+        entries = []  # (line, 合并后的行)：行ID 分配完后用来把撞键的原因写回对应行
+        for line, row in ok_rows:
+            rid = (row.get('行ID') or '').strip()
+            old = rows[pos[rid]] if rid in pos else None
+            if old is not None and not replace:
+                clean = dict(old)
+                for c in cols:
+                    if c in row:
+                        clean[c] = (row.get(c) or '').strip()
+            else:
                 clean = {c: (row.get(c) or '').strip() for c in cols}
-                if table == '价格主表':
-                    clean['版本'] = clean['版本'] or '1'
-                    clean = V.autofill_price_row(clean, catalogs)
-                rid = clean.get('行ID')
-                old = by_id.get(rid) if rid else None
-                if table == '价格主表' and old is not None:
+            for dcol in DATE_COLUMNS:
+                if dcol in cols and clean[dcol]:
+                    nd = V.normalize_date(clean[dcol])
+                    if nd:
+                        clean[dcol] = nd
+            if table == '价格主表':
+                clean['版本'] = clean['版本'] or '1'
+                clean = V.autofill_price_row(clean, catalogs)
+                if old is not None:
                     # 本币价或汇率改了、美元价没跟着改：美元价按 价格 ÷ 汇率 重算
                     for usd_col, local_col in (('平台成交价(美元)', '平台成交价'), ('平台划线价(美元)', '平台划线价')):
                         moved = clean[local_col] != old.get(local_col, '') or clean['汇率(本币/美元)'] != old.get('汇率(本币/美元)', '')
                         if moved and clean[usd_col] == old.get(usd_col, ''):
                             clean[usd_col] = ''
                     clean = V.autofill_price_row(clean, catalogs)
-                if old is not None:
-                    old.update(clean)
-                else:
-                    new_rows.append(clean)
-            need_ids = [r for r in new_rows if not r.get('行ID')]
-            for r, rid in zip(need_ids, alloc_row_ids(table, rows + new_rows, len(need_ids))):
-                r['行ID'] = rid
-            rows.extend(new_rows)
-            self.tables[table] = rows
-            save_table(self.data_dir, table, cols, rows)
-            if recrawl_touch and new_rows:
-                self._resolve_recrawl_tasks(new_rows)
-            if new_models:
-                self._add_tree_rows(new_models)
-            if new_countries:
-                self._add_country_rows(new_countries)
-            if new_weeks:
-                self._add_time_rows(new_weeks)
-            self._repack()
-            return {'results': results, 'summary': V.summarize(results), 'backupId': backup_id,
-                    'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': len(delete_ids)}
+            if old is not None:
+                rows[pos[rid]] = clean
+            else:
+                new_rows.append(clean)
+            entries.append((line, clean))
+        need_ids = [r for r in new_rows if not r.get('行ID')]
+        for r, rid in zip(need_ids, alloc_row_ids(table, rows + new_rows, len(need_ids))):
+            r['行ID'] = rid
+        rows.extend(new_rows)
+        # 合并出来的行与校验时看到的输入行不是同一份内容：行键可能撞上表里另一行，这里兜住
+        line_of = {(c.get('行ID') or '').strip(): line for line, c in entries}
+        dup_before = self._dup_keys(table, self.tables[table])
+        owner = {}
+        conflicts = {}
+        for r in rows:
+            rid = (r.get('行ID') or '').strip()
+            if not rid:
+                continue
+            k = row_key_of(table, r)
+            hit = owner.get(k)
+            if hit is not None and hit != rid and k not in dup_before:
+                if rid in line_of:
+                    conflicts[line_of[rid]] = hit
+                if hit in line_of:
+                    conflicts.setdefault(line_of[hit], rid)
+            owner.setdefault(k, rid)
+        return rows, new_rows, conflicts
+
+    @staticmethod
+    def _dup_keys(table, rows):
+        """表里原本就被 ≥ 2 个不同行ID 占用的行键（存量问题，不算到本次写入头上）。"""
+        owners = defaultdict(set)
+        for r in rows:
+            rid = (r.get('行ID') or '').strip()
+            if rid:
+                owners[row_key_of(table, r)].add(rid)
+        return {k for k, ids in owners.items() if len(ids) > 1}
+
 
     def _add_tree_rows(self, price_rows):
+        """按价格行补产品树行（行键 = 去空白后的 产业 × 品牌 × 型号 × 配置）。返回产品树的新内容
+        （没有新增 = 原列表）；落盘由 _commit 统一做。"""
         tree = self.tables['产品树']
         keys = {row_key_of('产品树', r) for r in tree}
         own_of_brand = {}
@@ -288,10 +447,11 @@ class Store:
             add.append(row)
         for r, rid in zip(add, alloc_row_ids('产品树', tree, len(add))):
             r['行ID'] = rid
-        tree.extend(add)
-        save_table(self.data_dir, '产品树', self.columns['产品树'], tree)
+        return tree + add if add else tree
 
     def _add_country_rows(self, price_rows):
+        """价格行里出现没登记过的国家编码时自动登记。返回国家默认平台的新内容（没有新增 = 原列表）；
+        落盘由 _commit 统一做。「默认平台」取本批第一条该国家行的平台——行序决定结果，口径待 Eason 定（审计 F-53）。"""
         countries = self.tables['国家默认平台']
         existing = {(r.get('国家编码') or '').strip() for r in countries} - {''}
         cols = self.columns.get('国家默认平台') or list(TABLES['国家默认平台']['columns'])
@@ -311,14 +471,14 @@ class Store:
             })
             add.append(row)
         if not add:
-            return
+            return countries
         for r, rid in zip(add, alloc_row_ids('国家默认平台', countries, len(add))):
             r['行ID'] = rid
-        countries.extend(add)
-        self.tables['国家默认平台'] = countries
-        save_table(self.data_dir, '国家默认平台', cols, countries)
+        return countries + add
 
     def _add_time_rows(self, weeks):
+        """价格行里出现没登记过的 ISO 周时自动登记（月 / 季 = 该周周三所在的自然月 / 自然季度）。
+        返回时间匹配的新内容（没有新增 = 原列表）；落盘由 _commit 统一做。"""
         time_rows = self.tables['时间匹配']
         existing = {(r.get('周') or '').strip() for r in time_rows} - {''}
         cols = self.columns.get('时间匹配') or list(TABLES['时间匹配']['columns'])
@@ -340,22 +500,19 @@ class Store:
             })
             add.append(row)
         if not add:
-            return
+            return time_rows
         for r, rid in zip(add, alloc_row_ids('时间匹配', time_rows, len(add))):
             r['行ID'] = rid
-        time_rows.extend(add)
-        time_rows.sort(key=lambda r: (r.get('周') or '').strip())
-        self.tables['时间匹配'] = time_rows
-        save_table(self.data_dir, '时间匹配', cols, time_rows)
+        return sorted(time_rows + add, key=lambda r: (r.get('周') or '').strip())
 
     def _resolve_recrawl_tasks(self, new_price_rows):
         """通用规则（2026-12-02 待办 61）：同一 周 × 产品 × 平台 出现新的价格行时，
         对应「待补采」任务自动置为「已补录」，关联行ID 记下命中的价格行。只按补采定位键
         （国家 × 产业 × 品牌 × 型号 × 配置 × 次要配置 × 平台 × 周）匹配，不按具体
-        型号 / 品牌 / 国家分支。"""
+        型号 / 品牌 / 国家分支。返回补采任务表的新内容（没有变化 = 原列表）；落盘由 _commit 统一做。"""
         tasks = self.tables.get('补采任务') or []
         if not tasks:
-            return
+            return tasks
         hit_ids = {}
         for r in new_price_rows:
             rid = (r.get('行ID') or '').strip()
@@ -363,18 +520,43 @@ class Store:
             if rid and k not in hit_ids:
                 hit_ids[k] = rid
         if not hit_ids:
-            return
+            return tasks
+        out = list(tasks)
         changed = False
-        for t in tasks:
+        for i, t in enumerate(out):
             if (t.get('状态') or '').strip() != RECRAWL_OPEN:
                 continue
             if recrawl_key_of(t) in hit_ids:
-                t['状态'] = RECRAWL_DONE
-                t['关联行ID'] = hit_ids[recrawl_key_of(t)]
+                out[i] = {**t, '状态': RECRAWL_DONE, '关联行ID': hit_ids[recrawl_key_of(t)]}
                 changed = True
-        if changed:
-            self.tables['补采任务'] = tasks
-            save_table(self.data_dir, '补采任务', self.columns.get('补采任务') or list(TABLES['补采任务']['columns']), tasks)
+        return out if changed else tasks
+
+    def _commit(self, staged):
+        """把若干张表的新内容落盘：先各自写成 tmp，全部成功后依次 os.replace；调用方在成功后才换内存引用。
+        staged = {表名: (columns, rows) 或 文件字节}。任何一步失败都清掉 tmp、把内存拉回磁盘状态，
+        并抛 WriteFailed 说明哪些表已写入、哪些没有（2026-12-04 审计 F-06）。"""
+        tmps = []
+        written = []
+        try:
+            for name, payload in staged.items():
+                path = table_path(self.data_dir, name)
+                data = payload if isinstance(payload, bytes) else serialize_table(*payload).encode('utf-8-sig')
+                tmps.append((write_tmp(path, data), name))
+            while tmps:
+                tmp, name = tmps[0]
+                os.replace(tmp, table_path(self.data_dir, name))
+                tmps.pop(0)
+                written.append(name)
+        except BaseException as e:
+            for tmp, _ in tmps:
+                _unlink_quiet(tmp)
+            try:
+                self.reload()  # 内存拉回磁盘状态：换到一半的表也如实反映出来
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+            if not isinstance(e, OSError):
+                raise
+            raise WriteFailed(written, [n for n in staged if n not in written], e.strerror or '写入失败') from e
 
     # ---------------- 导入 / 导出 ----------------
 
@@ -386,10 +568,21 @@ class Store:
         return self.template_columns(table), self.tables[table] if rows is None else rows
 
     def parse_upload(self, table, data):
-        """上传文件字节 → [(line, row)]。按魔数判断 xlsx / csv。缺必填列 → ValueError。"""
+        """上传文件字节 → [(line, row)]。按魔数判断 xlsx / csv。缺必填列 → ValueError。
+        line = 文件里的真实行号：csv 的空行、Excel 省掉的空行都占号（2026-12-04 审计 F-14）；
+        坏 xlsx → xlsx_io.XlsxError（ValueError 的子类，接口层同样回 400）。"""
         import xlsx_io
+        link_cols = LINK_COLUMNS.get(table, ())
         if xlsx_io.is_xlsx(data):
-            cols, rows = xlsx_io.read_xlsx(data)
+            cols, numbered, hrefs = xlsx_io.read_xlsx_rows(data)
+            numbered = [(line, dict(r)) for line, r in numbered]
+            if hrefs:
+                # 超链接单元格取目标地址：显示文字是「打开链接」这类占位时，链接只存在于目标里（审计 F-31）。
+                # 只对链接列替换，别的列（例如带超链接的促销名）保留显示文字
+                for line, r in numbered:
+                    for c, target in hrefs.get(line, {}).items():
+                        if c in link_cols and c in cols:
+                            r[c] = target
         else:
             text = None
             for enc in ('utf-8-sig', 'gb18030'):
@@ -400,19 +593,39 @@ class Store:
                     continue
             if text is None:
                 raise ValueError('文件既不是 xlsx，也不是 UTF-8 / GBK 编码的 csv')
+            # 流式逐条读（不先把整个文件读成一个列表）：空行跳过但占行号，报错行号 = 文件里的真实行号
+            # （带换行的单元格占多行，csv.reader.line_num 给的是物理行号）；行数与 xlsx 同一个上限——
+            # 64 MB 的空行文件能撑出三千万条记录（审计 F-30 / F-14）
             reader = csv.reader(io.StringIO(text))
-            grid = list(reader)
-            cols = [c.strip() for c in grid[0]] if grid else []
-            rows = [{c: (line[i] if i < len(line) else '') for i, c in enumerate(cols) if c}
-                    for line in grid[1:] if any(x.strip() for x in line)]
+            it = iter(reader)
+            numbered = []
+            last = 0  # 上一条记录结束的物理行号
+            try:
+                head = next(it, None)
+                cols = [c.strip() for c in head] if head else []
+                last = reader.line_num
+                for line in it:
+                    first = last + 1  # 这条记录的第一行在文件里的行号
+                    last = reader.line_num
+                    if first - 1 > xlsx_io.MAX_ROWS:
+                        raise ValueError(xlsx_io.row_limit_message())
+                    if not any(x.strip() for x in line):
+                        continue
+                    numbered.append((first, {c: (line[i] if i < len(line) else '') for i, c in enumerate(cols) if c}))
+            except csv.Error as e:
+                raise ValueError(f'csv 文件读不了（单元格超长或引号没有闭合）：{e}') from e
+        rows = [r for _, r in numbered]
         # 旧模板的列名别名 → 现名（价格主表「采集批次」→「版本」；旧模板照样能导）
         if table == '价格主表':
             rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
             cols = [rename.get(c, c) for c in cols]
-            rows = [{rename.get(k, k): v for k, v in r.items()} for r in rows]
-        # 兼容 Excel 常见斜杠/单数字日期（2026/9/1 → 2026-09-01），落盘统一 ISO 格式
+            for r in rows:
+                for k in [k for k in r if k in rename]:
+                    r[rename[k]] = r.pop(k)
+        # 兼容 Excel 常见斜杠/单数字日期（2026/9/1 → 2026-09-01），落盘统一 ISO 格式。
+        # 按列名匹配全部日期列，含时间匹配表的「起始日(周一)」「结束日(周日)」（审计 F-14 / F-33）
         for r in rows:
-            for dcol in ('采集日期', '开始', '结束', '起始日'):
+            for dcol in DATE_COLUMNS:
                 if dcol in r and r[dcol]:
                     nd = V.normalize_date(r[dcol])
                     if nd:
@@ -424,7 +637,7 @@ class Store:
         unknown = [c for c in cols if c and c not in known]
         if unknown:
             raise ValueError(f'有不认识的列：{"、".join(unknown[:10])}（请用导出的模板）')
-        return [(i + 2, r) for i, r in enumerate(rows)]
+        return numbered
 
     # ---------------- 备份 ----------------
 
@@ -441,10 +654,16 @@ class Store:
                 manifest = json.load(f)
             names = [t for t in manifest.get('tables', {}) if t in TABLES and os.path.exists(os.path.join(src, f'{t}.csv'))]
             pre = backup_tables(self.data_dir, names, f'恢复前-{backup_id}'[:40], operator)
+            staged = {}
             for t in names:
-                shutil.copy2(os.path.join(src, f'{t}.csv'), table_path(self.data_dir, t))
+                with open(os.path.join(src, f'{t}.csv'), 'rb') as f:
+                    staged[t] = f.read()
+            # 备份文件原样写回（字节级一致），走 tmp + 原子替换，不再 copy2 直写在线表文件；
+            # 多张表先全部写好 tmp 再依次替换（2026-12-04 审计 F-08）
+            self._commit(staged)
             self.reload()
-            return {'restored': names, 'preRestoreBackupId': pre, 'packVersion': self.pack and self.pack['tablesVersion']}
+            return {'restored': names, 'preRestoreBackupId': pre, 'packVersion': self.pack and self.pack['tablesVersion'],
+                    'packError': self._pack_error('数据已恢复，但数据包生成失败（请查看服务器日志）')}
 
     # ---------------- 清洁检查（只提示、不改写；阈值可配置） ----------------
 
@@ -456,11 +675,15 @@ class Store:
             with open(self.clean_config_path, encoding='utf-8') as f:
                 raw = json.load(f)
             if isinstance(raw, dict):
+                cand = dict(DEFAULT_CLEAN)
+                cand.update({k: raw[k] for k in DEFAULT_CLEAN if k in raw})
+                try:
+                    check_clean_config(cand)  # 与 set_clean_config 同一份范围校验（审计 F-19）
+                except ValueError as e:
+                    sys.stderr.write(f'[pricelens-server] clean-config.json 不合法（{e}），改用默认阈值\n')
+                    return cfg
                 for k in DEFAULT_CLEAN:
-                    if k in raw:
-                        v = V.parse_float(raw[k])
-                        if v is not None and v > 0:
-                            cfg[k] = round(v, 4)
+                    cfg[k] = round(V.parse_float(cand[k]), 4)
         except Exception:
             pass
         return cfg
@@ -475,45 +698,38 @@ class Store:
             else:
                 if not isinstance(patch, dict):
                     raise ValueError('配置参数应为对象')
-                nxt = dict(self._clean_config)
-                bounds = {
-                    'outlier_factor': (1.05, 20.0, '极值倍率'),
-                    'mom_ratio': (0.01, 5.0, '环比波动阈值'),
-                    'cross_platform_ratio': (0.01, 5.0, '跨平台偏离阈值'),
-                    'version_diff_ratio': (0.01, 5.0, '同周版本价差阈值'),
-                    'rrp_ratio_low': (0.1, 5.0, '划线价比例下限'),
-                    'rrp_ratio_high': (1.0, 20.0, '划线价比例上限'),
-                }
-                for k, (lo, hi, label) in bounds.items():
-                    if k not in patch or patch[k] is None or patch[k] == '':
-                        continue
-                    v = V.parse_float(patch[k])
-                    if v is None or v < lo or v > hi:
-                        raise ValueError(f'{label}应在 {lo:g}–{hi:g} 之间')
-                    nxt[k] = round(v, 4)
-                if nxt['rrp_ratio_high'] <= nxt['rrp_ratio_low']:
-                    raise ValueError('划线价比例上限须大于下限')
+                nxt = {**self._clean_config,
+                       **{k: patch[k] for k in CLEAN_BOUNDS if k in patch and patch[k] is not None and patch[k] != ''}}
+                check_clean_config(nxt)
             os.makedirs(self.data_dir, exist_ok=True)
-            tmp = self.clean_config_path + '.tmp'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(nxt, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.clean_config_path)
+            os.replace(write_tmp(self.clean_config_path, json.dumps(nxt, ensure_ascii=False, indent=2).encode('utf-8')),
+                       self.clean_config_path)
             self._clean_config = nxt
             self._clean_cache = None
             return dict(nxt)
 
     @staticmethod
     def _local_price(r):
+        """本币成交价（> 0）。本币价缺失 / 非法时不拿美元价冒充本币价（两者差一个汇率，混在一起比会出错）：
+        兜底 = 美元价 × 该行汇率，汇率也没有就返回 None（2026-12-04 审计 F-13）。"""
         v = V.parse_float(r.get('平台成交价'))
         if v is not None and v > 0:
             return v
         u = V.parse_float(r.get('平台成交价(美元)'))
-        return u if (u is not None and u > 0) else None
+        fx = V.parse_float(r.get('汇率(本币/美元)'))
+        if u is not None and u > 0 and fx is not None and fx > 0:
+            return u * fx
+        return None
 
     @classmethod
     def _pick_week_row(cls, rs):
+        """同一 周 × 产品 × 平台 有多行时，取哪一行当该周的价格——与前台取价（aggregate.minPriceOfRows）同序：
+        采信优先 → 裸机优先（全是套装才回退套装）→ 多个版本取最低（2026-12-04 审计 F-09）。
+        前台的「超低价守卫」这里不同步，是否同步待 Eason 定（Q-1）。"""
         trusted = [r for r in rs if (r.get('采信') or '').strip() == '是' and cls._local_price(r) is not None]
         pool = trusted or [r for r in rs if cls._local_price(r) is not None]
+        bare = [r for r in pool if (r.get('是否套装') or '').strip() != '是']
+        pool = bare or pool
         return min(pool, key=cls._local_price) if pool else None
 
     @staticmethod
@@ -523,9 +739,12 @@ class Store:
         num_str = f'{v:,.0f}' if abs(v - round(v)) < 0.005 else f'{v:,.2f}'
         return f'{num_str} {ccy}'.strip() if ccy else num_str
 
-    def _issue(self, kind, key, row_ids, detail):
+    def _issue(self, kind, key, row_ids, detail, extra=None):
         iid = hashlib.sha1(json.dumps([kind, key, sorted(row_ids)], ensure_ascii=False).encode('utf-8')).hexdigest()[:12]
-        return {'id': iid, 'kind': kind, 'kindLabel': CLEAN_KINDS[kind], 'key': key, 'rowIds': row_ids, 'detail': detail}
+        issue = {'id': iid, 'kind': kind, 'kindLabel': CLEAN_KINDS[kind], 'key': key, 'rowIds': row_ids, 'detail': detail}
+        if extra:
+            issue.update(extra)  # 结构化的补充字段（不进行 ID 计算，老问题不会因为加字段而换 ID）
+        return issue
 
     def clean_issues(self):
         if self._clean_cache is not None:
@@ -601,7 +820,20 @@ class Store:
                 span = [w for w in weeks if ws[0] <= w <= ws[-1]]
                 gap = [w for w in span if w not in by_week]
                 if gap:
-                    issues.append(self._issue('gap', label, [], f'{ws[0]}–{ws[-1]} 之间缺 {len(gap)} 周：{"、".join(gap[:8])}{"…" if len(gap) > 8 else ""}'))
+                    before = [w for w in ws if w < gap[0]]
+                    after = [w for w in ws if w > gap[-1]]
+                    issues.append(self._issue(
+                        'gap', label, [],
+                        f'{ws[0]}–{ws[-1]} 之间缺 {len(gap)} 周：{"、".join(gap[:8])}{"…" if len(gap) > 8 else ""}',
+                        extra={
+                            # 缺周没有「行」：带列名的序列 + 缺口两侧最近的有价行，前端不用解析中文 detail
+                            # 或按 key 的下标猜列（2026-12-04 审计 F-10）
+                            'series': dict(zip(SERIES_COLS, k)),
+                            'missingWeeks': gap,
+                            'beforeRowId': by_week[before[-1]]['行ID'] if before else None,
+                            'afterRowId': by_week[after[0]]['行ID'] if after else None,
+                        },
+                    ))
 
         # 3. 跨平台偏离（同 国家×币种×周×品牌×型号×配置×次要配置，多平台间本币偏离当周中位）
         cp_groups = defaultdict(lambda: defaultdict(list))

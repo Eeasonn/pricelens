@@ -96,10 +96,15 @@ export default function ColorFlyout({
           color: color.mute,
         }}
       >
-        默认勾选价格最低的一项；多选时折后价取所选各项的均价。
-        <a onClick={onReset} style={{ fontSize: 11, marginLeft: 4 }}>
+        默认勾选有价周数最多的一项；多选时折后价取所选各项的均价。
+        {/* 原生按钮（2026-12-04 审计 D-40）：此前是无 href 的 <a>，Tab 到不了 */}
+        <button
+          type="button"
+          onClick={onReset}
+          style={{ fontSize: 11, marginLeft: 4, padding: 0, border: 'none', background: 'transparent', color: color.link, cursor: 'pointer' }}
+        >
           恢复默认
-        </a>
+        </button>
       </div>
     </div>
   );
