@@ -1,9 +1,12 @@
 // ============================================================
 // 「产业与产品」选品浮窗（2026-12-01 按 Figma 方案 A v3 重做，设计交付包
 // ~/lpl-sandbox/figma-return-20261201/handoff/）：
-// · 浮窗宽 = max(744, 四列内容宽 + 32)（pickerGeometry G.panelW；2026-12-01 晚由 800 收窄）、锚在触发器下方 +4、
-//   无遮罩、点外面关闭；圆角 12、L5 阴影、左右内边距 16
-// · 两态：列表态（产品组卡全宽、每页 3 组、翻页在顶行）⇄ 编辑态（五条定高横带：
+// · 浮窗宽：列表态 = 顶栏内容的宽（2026-12-04 Eason：「整个产品筛选器宽度可以收缩，使其能刚好能容纳顶部
+//   筛选空间即可」——面板 width: max-content，列表区不参与撑宽，布局后按实测宽再钳一次横向落位）；
+//   编辑态 = max(744, 四列内容宽 + 32)（pickerGeometry G.panelW；2026-12-01 晚由 800 收窄）。
+//   锚在触发器下方 +4、无遮罩、点外面关闭；圆角 12、L5 阴影、左右内边距 16
+// · 两态：列表态（产品组卡全宽、全量纵向滚动——2026-12-04 Eason 删掉顶行翻页器与「每页 3 组」，
+//   列表上下滑动，右侧是与分图横向滑动块同款的纵向滑动块）⇄ 编辑态（五条定高横带：
 //   顶行 48 / 编辑对象 40 / 工具行 44 / 内容区 H / 间距 8 / 底栏 52；来源说明行 2026-12-01 晚按 Eason 删除）
 // · 按档位（TierBoard）与按产品（ProductCascade）渲染在同一个内容区容器里，内容区顶边恒为
 //   面板顶 + 84（编辑对象 40 + 工具行 44；pickerGeometry CONTENT_TOP），切模式、搜索、勾选都不移动任何横带；
@@ -15,9 +18,9 @@
 //   「选最近 N 个品牌」、44px 竖排「添加产品组」轨道、组级来源标签
 //   （模板 chip 行 2026-12-01 深夜第四轮回到列表态面板顶部，见 GroupCardList 的 <TemplateRow />；「存为模板」在组卡「耳」上）
 // ============================================================
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { App, ConfigProvider, Input, Modal, Segmented, Select, Tooltip } from 'antd';
+import { App, Checkbox, ConfigProvider, Input, Modal, Segmented, Select, Tooltip } from 'antd';
 import { CloseOutlined, LeftOutlined, RightOutlined, SearchOutlined, StarFilled } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { INDUSTRY_LABELS, INDUSTRY_ORDER, industriesOfCountry } from '../../dataModel/scope';
@@ -40,7 +43,7 @@ import { useSlotUi } from './slotUi';
 import usePageViewState from '../../state/usePageViewState';
 import { clearMainsUndo, recordMainsChange } from './mainsUndo';
 import { getMainsUndo, undoMains } from './mainsUndoStore';
-import GroupCardList, { GROUP_PAGE_SIZE, cardUnitOf, listCardsOf } from './GroupCardList';
+import GroupCardList, { listCardsOf } from './GroupCardList';
 import DisplayBasisSwitch, { displayBasisOf, type DisplayBasis } from './DisplayBasisSwitch';
 import { cascadeFrameOf } from './ProductCascade';
 import TierBoardView, { COMP_PAGE_SIZE } from './TierBoardView';
@@ -70,6 +73,8 @@ import {
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 type Mode = 'tier' | 'product';
+/** 列表态面板最小宽：顶栏放不下（极窄视口）时的兜底——中段裁切、关闭按钮始终可见 */
+const LIST_MIN_W = 320;
 
 /** 事件目标是否落在文本输入控件里（⌘Z / Ctrl+Z 在这些控件里是「撤销打字」，不归选品撤销） */
 export function isTextEntryTarget(target: EventTarget | null): boolean {
@@ -95,12 +100,14 @@ export default function ProductPickerFlyout({
   const { mergeView } = useSlotUi();
   /** 特殊编辑状态（Eason 2026-12-01 深夜 57④）：按品牌分列时，整块浮窗带一圈淡蓝描边（合并开着时图是一张合并图，不算） */
   const splitBasis = filterState.viewMode === 'columns' && !mergeView ? filterState.columns.groupBy : undefined;
-  /** 面板宽 = 列表态最小宽 vs 四列内容宽（2026-12-01 深夜 Eason：下拉窗口各栏宽度自适应，不要显示不下） */
+  /** 编辑态面板宽 = 最小宽 744 vs 四列内容宽（2026-12-01 深夜 Eason：下拉窗口各栏宽度自适应，不要显示不下） */
   const panelW = useMemo(() => Math.max(G.panelW, cascadeFrameOf(flyTree, filterState.currency).total + 2 * G.panelPadX), [flyTree, filterState.currency]);
   const anchorRef = useRef<HTMLSpanElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [host, setHost] = useState<HTMLElement | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; maxH: number; contentH: number } | null>(null);
+  /** 面板当前是列表态还是编辑态放在外壳：两态定宽规则不同（列表态随顶栏内容收缩），落位要知道现在是哪一态 */
+  const [view, setView] = useState<'list' | 'ws'>('list');
+  const [pos, setPos] = useState<{ left: number; top: number; maxH: number; contentH: number; width?: number } | null>(null);
   const didFocusRef = useRef(false);
   // 退场动画：open 变假先挂 .lpl-fade-out 播 140ms 淡出再卸载；减少动态效果时瞬时
   const [renderState, setRenderState] = useState<'closed' | 'open' | 'closing'>('closed');
@@ -120,8 +127,41 @@ export default function ProductPickerFlyout({
     if (renderState !== 'closed') return;
     setHost(null);
     setPos(null);
+    setView('list');
     didFocusRef.current = false;
   }, [renderState]);
+
+  // 列表态面板宽 = 顶栏内容的 max-content 宽，落位（panelBoxOf）那一刻还量不到——布局完成后按实测宽
+  // 再钳一次横向位置（layout effect 里完成，绘制前生效，不闪）；列表 ⇄ 编辑切换、顶栏内容变化带来的
+  // 宽度变化由 ResizeObserver 再触发同一件事。jsdom 量不到宽（offsetWidth = 0）时跳过。
+  // 写法上两条纪律（2026-12-04 真机踩坑：进编辑态整页崩 React #185「更新深度超限」，jsdom 量不到宽测不出）：
+  //  ① 不在这里用函数式 setPos——React 重放队列里的更新时，函数式更新每次产出新对象，「更新 → 提交 →
+  //     再钳 → 更新」成环；② 自校 effect 不把 pos 放进依赖、每次提交后跑，拿 ref 里的最新位置比对，
+  //     只有真的变了才派发一次。
+  const posRef = useRef(pos);
+  posRef.current = pos;
+  const reclamp = useCallback((): void => {
+    const el = panelRef.current;
+    const rect = anchorRef.current?.getBoundingClientRect();
+    const p = posRef.current;
+    if (!el || !rect || !p) return;
+    const width = el.offsetWidth;
+    if (!width) return;
+    const box = panelBoxOf(rect.left, rect.bottom, window.innerWidth, window.innerHeight, width);
+    if (p.width === width && p.left === box.left) return;
+    setPos({ ...p, left: box.left, width });
+  }, []);
+  useLayoutEffect(() => {
+    if (renderState === 'open') reclamp();
+  });
+  useEffect(() => {
+    if (renderState !== 'open' || typeof ResizeObserver === 'undefined') return;
+    const el = panelRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(reclamp);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [renderState, reclamp]);
 
   // 落位：触发器左下 + 4，不纵向翻转；只横向钳制在视口 24 内。内容区高按视口算一次（打开 / resize）
   useEffect(() => {
@@ -219,7 +259,9 @@ export default function ProductPickerFlyout({
             position: 'fixed',
             left: pos?.left,
             top: pos?.top,
-            width: `min(${panelW}px, calc(100vw - 48px))`,
+            // 列表态：宽 = 顶栏内容宽（max-content），窄视口让位给 100vw − 48；编辑态：max(744, 四列内容宽 + 32) 同样让位
+            width: view === 'list' ? 'max-content' : `min(${panelW}px, calc(100vw - 48px))`,
+            minWidth: view === 'list' ? LIST_MIN_W : undefined,
             maxHeight: pos?.maxH,
             overflowY: 'auto',
             overflowX: 'hidden',
@@ -232,7 +274,7 @@ export default function ProductPickerFlyout({
             transformOrigin: 'top left',
           }}
         >
-          <PickerPanel contentH={pos?.contentH ?? G.contentH} onClose={() => onOpenChange(false)} undoRef={undoRef} />
+          <PickerPanel contentH={pos?.contentH ?? G.contentH} onClose={() => onOpenChange(false)} undoRef={undoRef} view={view} onViewChange={setView} />
         </div>,
         host,
       )}
@@ -303,7 +345,7 @@ function SaveTemplateDialog({
 
 // ---------------- 面板 ----------------
 
-/** 翻页器（顶行：组翻页；工具行右槽：竞品品牌翻页） */
+/** 翻页器（工具行右槽：竞品品牌翻页；顶行的组翻页 2026-12-04 Eason 删除，列表改为上下滑动） */
 function Pager({ label, onPrev, onNext, ariaPrefix }: { label: string; onPrev?: () => void; onNext?: () => void; ariaPrefix: string }) {
   const btn = (dir: 'prev' | 'next', handler?: () => void): ReactNode => (
     <button
@@ -351,7 +393,16 @@ function DraftChips({ draft, onRemove }: { draft: Draft; onRemove: (sel: Product
 const FOOTER_BTN: React.CSSProperties = { height: 28, padding: '0 12px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, color: color.ink, font: 'inherit', fontSize: 12, fontWeight: 500, cursor: 'pointer', whiteSpace: 'nowrap' };
 const FOOTER_PRIMARY: React.CSSProperties = { ...FOOTER_BTN, border: `1px solid ${color.ink}`, background: color.ink, color: color.onPrimary, fontWeight: 600 };
 
-export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; onClose: () => void; undoRef: React.MutableRefObject<(() => void) | null> }) {
+export function PickerPanel({
+  contentH, onClose, undoRef, view, onViewChange,
+}: {
+  contentH: number;
+  onClose: () => void;
+  undoRef: React.MutableRefObject<(() => void) | null>;
+  /** 列表 / 编辑态（状态在外壳 ProductPickerFlyout：两态定宽规则不同） */
+  view: 'list' | 'ws';
+  onViewChange: (v: 'list' | 'ws') => void;
+}) {
   const { state, actions } = useFilters();
   const { fullTree } = useTreeData();
   const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView } = useSlotUi();
@@ -361,8 +412,8 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   const byGroup = useMemo(() => currentPricesByGroup(industry, countryCode), [industry, countryCode]);
   const mains = state.mains;
 
-  // ---- 视图状态 ----
-  const [view, setView] = useState<'list' | 'ws'>('list');
+  // ---- 视图状态（列表 / 编辑在外壳；setView 只是传入函数的别名）----
+  const setView = onViewChange;
   const [target, setTarget] = useState<string | 'new' | null>(null);
   /** 添加产品组的方式：单选（一个主品 + 手挑竞品）/ 多选（单品牌多主品，自动带出）——Eason 2026-12-01 深夜 */
   const [addKind, setAddKind] = useState<'single' | 'multi'>('single');
@@ -376,7 +427,8 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   /** 每一列的品牌（第 1 列 = 主关注品列），每一列都能换 */
   const [colBrands, setColBrands] = useState<string[]>(() => [ownBrand(), ...fullTree.map((b) => b.key).filter((b) => b !== ownBrand())]);
   const [compPage, setCompPage] = useState(0);
-  /** 顶栏「对标矩阵」：自动带出（选主品即带入已配置竞品，不再二次确认）| 每次确认（推荐浮框） */
+  /** 顶栏「竞品对标矩阵 · 自动」勾选框（2026-12-04 Eason：原「自动带出 | 每次确认」分段器 → 可勾选 / 取消的「自动」）：
+   *  勾选 = 自动带出（选主品即带入已配置竞品，不再二次确认）；取消 = 每次确认（推荐浮框） */
   const [autoBring, setAutoBring] = usePageViewState<boolean>('picker.autoBring', () => true);
   /** 新建产品组时多选的主品（每个各成一组）；草稿里的主品 = 当前编辑竞品的那一个 */
   const [pendingMains, setPendingMains] = useState<ProductSelection[]>([]);
@@ -384,7 +436,8 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   const [priceFallback, setPriceFallback] = useState<ReadonlySet<string>>(() => new Set());
   const [recOpen, setRecOpen] = useState(false);
   const [removed, setRemoved] = useState(0);
-  const [page, setPage] = useState(0);
+  /** 新建产品组后 +1：列表滚到底，让加在末尾的新组入眼（顶行翻页器 2026-12-04 退役后的替代） */
+  const [revealSeq, setRevealSeq] = useState(0);
   const [saveDialog, setSaveDialog] = useState<SaveDialogState | null>(null);
   const recEntryRef = useRef<HTMLButtonElement>(null);
   const targetCard = target != null && target !== 'new' ? mains.find((c) => c.id === target) ?? null : null;
@@ -458,14 +511,8 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   const basisValue: DisplayBasis = displayBasisOf(state, mergeView);
   const brandOrder = useMemo(() => fullTree.map((b) => b.key), [fullTree]);
   const cards = useMemo(() => listCardsOf(mains, basisValue, { industry, countryCode, brandOrder }), [mains, basisValue, industry, countryCode, brandOrder]);
-  const pages = Math.max(1, Math.ceil(cards.length / GROUP_PAGE_SIZE));
-  /** 实际显示的页：卡片数变少（删组 / 行首 × / 撤销 / 模板追加）时页码会越界——停在没有卡片的页上，
-   *  列表显示空态、翻页器也不见（2026-12-04 审计修复 D-22）。渲染时夹到最后一页；不改写 page 本身——
-   *  删掉末页唯一的一组后点撤销，仍回到那一页，被恢复的组就在眼前 */
-  const safePage = Math.min(page, pages - 1);
-  useEffect(() => {
-    setPage(0);
-  }, [basisValue]);
+  // 2026-12-04 Eason：列表不再分页（原每页 3 组 + 顶行翻页器，含审计修复 D-22 的页码回落）——
+  // 全部卡片渲染在同一张列表里，上下滑动查看更多
 
   // Esc 分层：弹窗 → 推荐浮框 → 编辑态返回列表 → 关浮窗（外壳处理）
   useEffect(() => {
@@ -666,7 +713,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
       const nextMains = [...mains, ...groups];
       recordMainsChange(groups.length > 1 ? `已添加 ${groups.length} 个产品组` : `已添加 ${modelNameOf(currentMain.modelId)}`, mains, nextMains, scope);
       actions.setMains(nextMains);
-      setPage(Math.floor(mains.length / GROUP_PAGE_SIZE));
+      setRevealSeq((n) => n + 1);
     } else if (card) {
       const updated = cardFromDraft(card, draft, countryCode);
       if (!updated) return;
@@ -720,32 +767,28 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   };
 
   // 2026-12-01 深夜 Eason：编辑产品组时顶栏（产业 / 分图依据 / 对标矩阵）不显示——此时切换没有意义
+  // 2026-12-01 深夜 Eason：编辑产品组时顶栏（产业 / 显示 / 竞品对标矩阵）不显示——此时切换没有意义
   const header = view === 'list' && (
     <div data-testid="view-switch-row" style={{ boxSizing: 'border-box', height: G.headerH, display: 'flex', alignItems: 'center', gap: 16, padding: `0 12px 0 ${G.panelPadX}px`, borderBottom: `1px solid ${color.hairline}`, position: 'relative', flexShrink: 0 }}>
       <ConfigProvider theme={filterBarTheme}>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <span id="lpl-picker-industry-label" style={{ fontSize: 12, color: color.mute }}>产业</span>
-          <Segmented aria-labelledby="lpl-picker-industry-label" value={industry} onChange={(v) => actions.set({ industry: v as Industry })} options={industryOptions} size="small" />
-        </span>
-        {/* 显示（Eason 2026-12-01 深夜：合并分图依据 + 分列依据，头部太挤）：产品组 = 对标分图；品牌 = 分列；
-            合并 = 一张合并图（2026-12-02：原顶行独立的「合并展示 / 恢复分图」按钮并入这一档）；
-            同一个控件也放在主图左上角（DisplayBasisSwitch） */}
-        <DisplayBasisSwitch testId="slot-basis-switch" />
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <span id="lpl-picker-autobring-label" style={{ fontSize: 12, color: color.mute }}>对标矩阵</span>
-          <Segmented
-            size="small"
-            aria-labelledby="lpl-picker-autobring-label"
-            data-testid="auto-bring"
-            value={autoBring ? 'auto' : 'confirm'}
-            onChange={(v) => setAutoBring(v === 'auto')}
-            options={[{ label: '自动带出', value: 'auto' }, { label: '每次确认', value: 'confirm' }]}
-          />
-        </span>
+        {/* 中段三件控件：面板宽 = 这一段内容的宽（2026-12-04 Eason：整个产品筛选器宽度收缩到刚好容纳顶部筛选空间；
+            左上角「产业」二字去掉，分段器本身保留）。窄视口放不下时在这一段里裁切，右侧关闭按钮始终可见 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16, minWidth: 0, overflow: 'hidden' }}>
+          <Segmented aria-label="产业" value={industry} onChange={(v) => actions.set({ industry: v as Industry })} options={industryOptions} size="small" />
+          {/* 显示（Eason 2026-12-01 深夜：合并分图依据 + 分列依据，头部太挤）：产品组 = 对标分图；品牌 = 分列；
+              合并 = 一张合并图（2026-12-02：原顶行独立的「合并展示 / 恢复分图」按钮并入这一档）；
+              同一个控件也放在主图左上角（DisplayBasisSwitch） */}
+          <DisplayBasisSwitch testId="slot-basis-switch" />
+          {/* 竞品对标矩阵 · 自动（2026-12-04 Eason：原「对标矩阵：自动带出 | 每次确认」分段器 → 「竞品对标矩阵」
+              后面跟一个可勾选 / 取消的「自动」；勾选 = 选主品即带入已配置竞品，取消 = 每次确认） */}
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <span style={{ fontSize: 12, color: color.mute }}>竞品对标矩阵</span>
+            <Checkbox checked={autoBring} onChange={(e) => setAutoBring(e.target.checked)} data-testid="auto-bring">
+              <span style={{ fontSize: 12, color: color.body }}>自动</span>
+            </Checkbox>
+          </span>
+        </div>
         <span style={{ flex: 1 }} />
-        {view === 'list' && pages > 1 && (
-          <Pager label={`${safePage * GROUP_PAGE_SIZE + 1}–${Math.min(cards.length, (safePage + 1) * GROUP_PAGE_SIZE)} / ${cards.length} ${cardUnitOf(basisValue)}`} onPrev={safePage > 0 ? () => setPage(safePage - 1) : undefined} onNext={safePage < pages - 1 ? () => setPage(safePage + 1) : undefined} ariaPrefix="产品组" />
-        )}
         <button type="button" aria-label="关闭产业与产品" title="关闭（Esc）" className="lpl-pk-ghost" onClick={onClose} style={{ width: 28, height: 28, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0, padding: 0 }}>
           <CloseOutlined aria-hidden style={{ fontSize: 13 }} />
         </button>
@@ -754,7 +797,7 @@ export function PickerPanel({ contentH, onClose, undoRef }: { contentH: number; 
   );
 
   const body = view === 'list' ? (
-    <GroupCardList cards={cards} page={safePage} basis={basisValue} onOpenGroup={openWorkspace} onCreateGroup={openCreate} onSaveTemplate={openSaveDialog} />
+    <GroupCardList cards={cards} basis={basisValue} scrollToEndKey={revealSeq} onOpenGroup={openWorkspace} onCreateGroup={openCreate} onSaveTemplate={openSaveDialog} />
   ) : (
     <>
       {/* 编辑对象行 */}

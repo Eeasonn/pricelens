@@ -385,6 +385,65 @@ button:hover .lpl-group-chip {
   background: rgba(23, 23, 23, 0.28);
 }
 
+/* 选品浮窗列表的纵向滑动块（PickerListScrollBar，2026-12-04 Eason：「纵向上要出现和主图横向滚动条
+   风格一致的滚动条」）：分图横向滑动块转九十度的同款——轨 = 2px 细线贯通整条；滑块 = 10px 胶囊 +
+   竖排三点握柄，三档透明灰——鼠标离开列表（偏隐身）/ 在列表或滑动块上（加重）/ 拖动；档位切换 240ms
+   过渡。列表自身的原生滚动条隐藏（.lpl-picker-list），滚动全靠触控板 / 滚轮 / 这条滑动块。
+   数值与 tokens.scrollbar 同值（锁测 theme/__tests__/scrollbarTokens.test.ts）。 */
+.lpl-picker-list {
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+}
+.lpl-picker-list::-webkit-scrollbar {
+  display: none;
+}
+.lpl-vbar-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+.lpl-vbar-rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: #e3e3e3;
+}
+.lpl-vbar-thumb {
+  position: absolute;
+  left: 50%;
+  width: 10px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: rgba(23, 23, 23, 0.08);
+  cursor: grab;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 240ms cubic-bezier(0.25, 0.8, 0.3, 1);
+}
+.lpl-vbar-row:hover .lpl-vbar-thumb { background: rgba(23, 23, 23, 0.2); }
+.lpl-vbar-row .lpl-vbar-thumb:active,
+.lpl-vbar-thumb.is-dragging {
+  background: rgba(23, 23, 23, 0.32);
+  cursor: grabbing;
+}
+.lpl-vbar-grip {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: none;
+}
+.lpl-vbar-grip i {
+  width: 2.5px;
+  height: 2.5px;
+  border-radius: 50%;
+  background: rgba(23, 23, 23, 0.28);
+}
+
 /* 分图时间轨图钉（SplitTimeTrack，2026-12-03「同族细条」）：热区 18×轨高；图钉 8×16 白底蓝边
    蓝芯，悬停 / 拖动变实心并放大一档。几何与色值同 SplitTimeTrack 常量 / tokens.trackColors
    （锁测同上） */
@@ -592,6 +651,8 @@ button.lpl-map-card:hover {
    ============================================================ */
 .lpl-pk-ghost:not([aria-disabled='true']):hover { background: #f5f5f5 !important; }
 .lpl-pk-del:hover { color: #ff4d4f; border-color: rgba(255, 77, 79, 0.45) !important; background: #fff1f0; }
+/* 选品浮窗「添加产品组」主按钮：底色同主品行的浅蓝（Eason 2026-12-04：不要深灰），悬停加深一档、不回到灰 */
+.lpl-pk-add.lpl-pk-ghost:not([aria-disabled='true']):hover { background: #e8f1ff !important; }
 
 /* ============================================================
    第一百五十四轮：卡片主品框 / 对比条整区点击编辑——移入显示选中样式

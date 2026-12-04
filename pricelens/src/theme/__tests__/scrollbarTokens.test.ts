@@ -124,6 +124,28 @@ describe('分图横向滑动块：index.css 与 tokens 同值', () => {
   });
 });
 
+describe('选品浮窗列表的纵向滑动块：与分图横向滑动块同一组 token', () => {
+  it('轨 = 2px 细线；滑块 = 10px 胶囊，三档透明灰 + 240ms 过渡；握柄同色；列表原生滚动条隐藏', () => {
+    const rail = blockOf('.lpl-vbar-rail');
+    expect(decl(rail, 'width')).toBe(`${scrollbar.barRailH}px`);
+    expect(decl(rail, 'background')).toBe(scrollbar.barRail);
+    const thumb = blockOf('.lpl-vbar-thumb');
+    expect(decl(thumb, 'width')).toBe(`${scrollbar.barThumbH}px`);
+    expect(decl(thumb, 'background')).toBe(scrollbar.barThumb);
+    expect(decl(thumb, 'border-radius')).toBe('999px');
+    expect(decl(thumb, 'cursor')).toBe('grab');
+    expect(decl(thumb, 'transition')).toContain(`${motion.base}ms`);
+    expect(decl(blockOf('.lpl-vbar-row:hover .lpl-vbar-thumb'), 'background')).toBe(scrollbar.barThumbNear);
+    const active = blockOf('.lpl-vbar-row .lpl-vbar-thumb:active,\n.lpl-vbar-thumb.is-dragging');
+    expect(decl(active, 'background')).toBe(scrollbar.barThumbActive);
+    expect(decl(active, 'cursor')).toBe('grabbing');
+    expect(decl(blockOf('.lpl-vbar-grip i'), 'background')).toBe(scrollbar.barGrip);
+    // 列表自身的原生滚动条隐藏（滚动条只留这一条同款滑动块）
+    expect(decl(blockOf('.lpl-picker-list'), 'scrollbar-width')).toBe('none');
+    expect(decl(blockOf('.lpl-picker-list::-webkit-scrollbar'), 'display')).toBe('none');
+  });
+});
+
 describe('Chrome 121+ 守卫：不让标准属性顶掉 ::-webkit-scrollbar 规则', () => {
   // describe 体在收集阶段执行（早于 beforeAll），所以要在用例里现算
   const withoutFirefoxFallback = (): string => css.replace(/@supports not selector\(::-webkit-scrollbar\)\s*\{[\s\S]*?\n\}/, '');

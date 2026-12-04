@@ -1,0 +1,121 @@
+// ============================================================
+// 产品组卡「耳」的左缘连接 + 「添加产品组」底色（2026-12-04 Eason）：
+// · 「这个地方左侧连接应该也是圆角自然链接」——凹圆角块此前整体向左多偏了一个半径：弧线悬空，
+//   耳的左边线与卡身顶边线仍直角相接。锁：块贴着耳的左边线（右缘再过去 1px）、下缘压过卡身顶边线 1px、
+//   左缘到耳左边线 = 凹圆角半径，并且排在「耳」之后渲染才盖得住耳的左边线；
+// · 「添加产品组的颜色应该和主产品蓝底色一样，不要深灰色」——锁：按钮底色 = 主品行底色、不是灰，字色 ink，
+//   悬停不再是 ghost 的灰底。「多选」保持白底。
+// jsdom 没有布局，几何全部按内联样式里的定值比对（耳 / 块的坐标都相对卡身内沿）。
+// ============================================================
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { App as AntdApp } from 'antd';
+import { FiltersProvider } from '../../../state/FiltersContext';
+import { selectSoft } from '../../../theme/tokens';
+import ProductPickerFlyout from '../ProductPickerModal';
+import { SlotUiProvider } from '../slotUi';
+
+const TAB_W = 76; // 耳宽（GroupCardList TAB_W）
+const TAB_H = 26; // 耳高（元素比它高 1px：下沿压住卡身顶边线）
+const R = 8; // 凹圆角半径（TAB_NOTCH_R）
+
+beforeEach(() => {
+  window.history.replaceState(null, '', '/?p=dashboard');
+  sessionStorage.clear();
+});
+afterEach(cleanup);
+
+const mountFlyout = async (): Promise<HTMLElement> => {
+  render(
+    <AntdApp>
+      <FiltersProvider>
+        <SlotUiProvider>
+          <ProductPickerFlyout open onOpenChange={() => undefined}>
+            <button type="button">产业与产品</button>
+          </ProductPickerFlyout>
+        </SlotUiProvider>
+      </FiltersProvider>
+    </AntdApp>,
+  );
+  await screen.findByTestId('group-card-list');
+  return screen.getAllByTestId('group-card')[0];
+};
+
+const num = (value: string): number => Number.parseFloat(value);
+const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+describe('产品组卡「耳」的左缘连接', () => {
+  it('凹圆角块贴着耳的左边线、压过卡身顶边线，排在「耳」之后渲染', async () => {
+    const card = await mountFlyout();
+    expect(card.getAttribute('data-basis')).toBe('compare'); // 产品组卡才有耳
+    const strip = within(card).getByTestId('group-strip');
+    const notch = within(card).getByTestId('group-notch');
+
+    // 耳：right: −1（右缘伸到卡身外沿）、宽 76 → 左边线外沿在卡身内沿右缘往左 75 处
+    expect(num(strip.style.right)).toBe(-1);
+    expect(num(strip.style.width)).toBe(TAB_W);
+    const earLeft = num(strip.style.width) + num(strip.style.right);
+    expect(earLeft).toBe(TAB_W - 1);
+
+    // 块：右缘比耳的左边线再过去 1px（盖住那条线）、左缘到耳左边线 = 半径（弧的圆心）、宽 = 半径 + 2
+    expect(num(notch.style.right)).toBe(earLeft - 2);
+    expect(num(notch.style.right) + num(notch.style.width)).toBe(earLeft + R);
+    expect(num(notch.style.width)).toBe(R + 2);
+    expect(num(notch.style.height)).toBe(R + 1);
+
+    // 纵向：耳与块的下沿都落在卡身内沿顶（盖住卡身顶边线 y ∈ [−1, 0]），块的上沿 = 顶边线往上一个半径
+    expect(num(strip.style.height)).toBe(TAB_H + 1);
+    expect(num(strip.style.top) + num(strip.style.height)).toBe(0);
+    expect(num(notch.style.top)).toBe(-1 - R);
+    expect(num(notch.style.top) + num(notch.style.height)).toBe(0);
+
+    // 画的是弧：圆心在块的左上角；不接指针事件
+    expect(notch.getAttribute('style')).toContain(`radial-gradient(circle at 0 0, transparent ${R}px`);
+    expect(notch.style.pointerEvents).toBe('none');
+    expect(notch.getAttribute('aria-hidden')).toBe('true');
+
+    // 先「耳」后「块」：块画在耳上面，才盖得住耳左边线的最下一小段
+    expect(strip.compareDocumentPosition(notch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('切到「品牌」：品牌卡没有耳、也没有凹圆角', async () => {
+    await mountFlyout();
+    const panel = within(screen.getByTestId('product-picker-dropdown'));
+    const item = panel.getByText('品牌').closest('.ant-segmented-item');
+    fireEvent.click(within(item as HTMLElement).getByRole('radio'));
+    await waitFor(() => {
+      if (screen.queryByTestId('group-notch') !== null) throw new Error('品牌卡上还有凹圆角');
+    });
+    for (const card of screen.getAllByTestId('group-card')) {
+      expect(card.getAttribute('data-basis')).toBe('brand');
+      expect(within(card).queryByTestId('group-notch')).toBeNull();
+    }
+  });
+});
+
+describe('「添加产品组」底色', () => {
+  it('底色 = 主品行的浅蓝（不是灰）、字色 ink；悬停规则给的是选中浅蓝而不是 ghost 的灰', async () => {
+    const card = await mountFlyout();
+    const mainRow = card.querySelector('[data-testid="product-group-row"][data-main="true"]') as HTMLElement;
+    const add = screen.getByRole('button', { name: '添加产品组' });
+    const multi = screen.getByTestId('picker-add-group-multi');
+
+    expect(mainRow.style.backgroundColor).toBe('rgb(243, 248, 255)');
+    expect(add.style.backgroundColor).toBe(mainRow.style.backgroundColor);
+    expect(add.style.backgroundColor).not.toBe('rgb(245, 245, 245)'); // canvasSoft2
+    expect(add.style.color).toBe('rgb(23, 23, 23)'); // ink
+    expect(add.className.split(/\s+/)).toContain('lpl-pk-add');
+
+    // 「多选」不受影响：白底
+    expect(multi.style.backgroundColor).toBe('rgb(255, 255, 255)');
+
+    // 悬停：ghost 的 #f5f5f5 灰底被 .lpl-pk-add 的选中浅蓝顶掉（选择器多一个类，压得住 ghost 的 !important）
+    const fs = (await import(/* @vite-ignore */ 'node:fs' as string)) as { readFileSync(path: string, encoding: 'utf8'): string };
+    // vitest（jsdom）里 import.meta.url 是 '/src/…' 形态，解析不成磁盘路径——按进程工作目录（pricelens/）读
+    const cwd = (globalThis as unknown as { process: { cwd: () => string } }).process.cwd();
+    const css = fs.readFileSync(`${cwd}/src/index.css`, 'utf8');
+    const rule = new RegExp(`${escapeRe(".lpl-pk-add.lpl-pk-ghost:not([aria-disabled='true']):hover")}\\s*\\{\\s*background:\\s*${escapeRe(selectSoft)}\\s*!important;\\s*\\}`);
+    expect(css).toMatch(rule);
+  });
+});

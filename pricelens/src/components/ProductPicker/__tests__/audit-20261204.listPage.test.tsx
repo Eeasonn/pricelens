@@ -2,8 +2,11 @@
 // 2026-12-04 审计修复 D-22 · 列表态翻页越界（真实选品浮窗 + 真实数据）。
 // 修复前：4 组时翻到第 2 页（只显示第 4 组），删掉它 → 列表显示虚线框「该显示依据下没有可列的产品」，
 // 翻页器也不见了（只剩一页时不渲染）——实际还有 3 组，只是页码停在第 2 页。
-// 根因：页码只在「显示」档切换与新建后写入；卡片数变少（删除 / 行首 × / 撤销 / 模板追加）时不校正。
-// 期望：页码回落到最后一页；空态文案只在真的没有产品时出现。
+// 同日 Eason 删掉顶行翻页器：「删除这个位置，直接在筛选器中上下滑动即可查看更多产品」——列表不再分页
+// （原每页 3 组），D-22 的「页码越界 → 空态文案」随之失去成因。这里改锁新契约：
+// · 4 组全部渲染在同一张列表里，没有「产品组上一页 / 下一页」，也没有「1–3 / 4 组」；
+// · 删组、撤销：卡片数随 mains 增减，只要还有产品组就不出现空态文案。
+// 纵向滑动块本身的交互锁测见 __tests__/pickerListScroll.test.tsx。
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -42,54 +45,47 @@ const mountFlyout = () =>
     </AntdApp>,
   );
 
-/** 把默认的第一组复制成 4 组（内容相同、id 不同）→ 列表 2 页 */
+/** 把默认的第一组复制成 4 组（内容相同、id 不同）——原设计里是「列表 2 页」的量 */
 const seedFourGroups = async (): Promise<void> => {
   await screen.findByTestId('group-card-list');
   const first = latest!.mains[0];
   actions!.setMains([0, 1, 2, 3].map((i) => ({ ...first, id: `${first.id}#copy-${i}` })));
   await waitFor(() => {
-    if (screen.getAllByTestId('group-card').length !== 3) throw new Error('还没渲染成第一页的 3 组');
+    if (screen.getAllByTestId('group-card').length !== 4) throw new Error('还没渲染成 4 组');
   });
 };
 
-describe('D-22 · 列表态翻页越界', () => {
-  it('末页唯一的一组被删掉后，页码回落到最后一页：不再显示空态文案，卡片还在', async () => {
+describe('列表态不分页（原 D-22 · 翻页越界）', () => {
+  it('4 组全部在列表里：没有翻页器，也没有「1–3 / 4 组」', async () => {
     mountFlyout();
     await seedFourGroups();
-    expect(screen.getByText('1–3 / 4 组')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '产品组下一页' }));
-    expect(screen.getByText('4–4 / 4 组')).toBeTruthy();
-    expect(screen.getAllByTestId('group-card')).toHaveLength(1);
+    expect(screen.getAllByTestId('group-card')).toHaveLength(4);
+    expect(screen.queryByRole('button', { name: '产品组下一页' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '产品组上一页' })).toBeNull();
+    expect(screen.queryByText(/–\d+ \/ \d+ 组$/)).toBeNull();
+    // 列表全量渲染在一块上下滚动的区域里（原生滚动条隐藏，溢出时右侧是同款纵向滑动块）
+    const list = document.querySelector('.lpl-picker-list') as HTMLElement;
+    expect(list.style.overflowY).toBe('auto');
+    expect(list.parentElement!.className).toBe('lpl-vbar-row'); // 溢出时右侧是同款纵向滑动块的那一栏
+  });
 
+  it('删掉一组再撤销：卡片数随之减、增，只要还有产品组就不出现空态文案', async () => {
+    mountFlyout();
+    await seedFourGroups();
     fireEvent.click(screen.getAllByTestId('group-delete')[0]);
     await waitFor(() => {
       if (latest!.mains.length !== 3) throw new Error('没有删掉');
     });
-    // 修复前：列表是空的，显示「该显示依据下没有可列的产品」
     await waitFor(() => {
-      if (screen.queryAllByTestId('group-card').length !== 3) throw new Error(`页码没有回落：列表上有 ${screen.queryAllByTestId('group-card').length} 张卡（应为 3）`);
+      if (screen.getAllByTestId('group-card').length !== 3) throw new Error(`列表上有 ${screen.getAllByTestId('group-card').length} 张卡（应为 3）`);
     });
     expect(screen.queryByText('该显示依据下没有可列的产品')).toBeNull();
-    expect(screen.queryByText('4–4 / 4 组')).toBeNull();
-    // 只剩一页：不出翻页器（与一贯的行为一致）
-    expect(screen.queryByRole('button', { name: '产品组下一页' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '产品组上一页' })).toBeNull();
-  });
-
-  it('删掉末页唯一的一组后点撤销：回到那一页，被恢复的组就在眼前', async () => {
-    mountFlyout();
-    await seedFourGroups();
-    fireEvent.click(screen.getByRole('button', { name: '产品组下一页' }));
-    fireEvent.click(screen.getAllByTestId('group-delete')[0]);
-    await waitFor(() => {
-      if (screen.queryAllByTestId('group-card').length !== 3) throw new Error(`页码没有回落：列表上有 ${screen.queryAllByTestId('group-card').length} 张卡（应为 3）`);
-    });
 
     fireEvent.click(within(screen.getByTestId('mains-undo')).getByRole('button', { name: '撤销' }));
     await waitFor(() => {
       if (latest!.mains.length !== 4) throw new Error('没有撤销');
     });
-    expect(screen.getByText('4–4 / 4 组')).toBeTruthy();
-    expect(screen.getAllByTestId('group-card')).toHaveLength(1);
+    expect(screen.getAllByTestId('group-card')).toHaveLength(4);
+    expect(screen.queryByText('该显示依据下没有可列的产品')).toBeNull();
   });
 });

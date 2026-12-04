@@ -224,7 +224,9 @@ describe('统一入口：选择方式（2026-11-27 二轮：「分析结构」�
   itApp('面板顶栏保留产业选择；全局选择方式退场，按产品展示当前组编辑区', async () => {
     render(<App />);
     const panel = await openEntry();
-    expect(within(panel).getByText('产业')).toBeTruthy();
+    // 2026-12-04 Eason：顶栏左上角「产业」二字去掉（面板宽收缩到刚好容纳顶部筛选空间），产业分段器本身保留
+    expect(within(panel).queryByText('产业')).toBeNull();
+    expect(within(screen.getByTestId('view-switch-row')).getByRole('radiogroup', { name: '产业' })).toBeTruthy();
     expect(within(panel).queryByText('选择方式')).toBeNull();
     expect(within(panel).queryByText('按产品')).toBeNull();
     expect(within(panel).queryByText('按档位')).toBeNull();
@@ -282,10 +284,12 @@ describe('视图往返不丢选择', () => {
   });
 });
 describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
-  itApp('浮窗骨架：宽 800、顶行 48；列表态只有产品组卡与添加入口，没有竖排轨道、没有编辑态横带', async () => {
+  itApp('浮窗骨架：宽 = 顶栏内容宽、顶行 48；列表态只有产品组卡与添加入口，没有竖排轨道、没有编辑态横带', async () => {
     render(<App />);
     const panel = await openEntry();
-    expect(panel.style.width).toMatch(/^min\(\d+px, /); // 下拉窗口宽 = max(744, 四列内容宽)，窄视口让位给 100vw − 48（Eason 12-01 深夜：宽度指下拉窗口）
+    // 列表态下拉窗口宽 = 顶栏内容的宽（2026-12-04 Eason：整个产品筛选器宽度收缩到刚好容纳顶部筛选空间）；
+    // 编辑态仍是 max(744, 四列内容宽)，窄视口一律让位给 100vw − 48（Eason 12-01 深夜：宽度指下拉窗口）
+    expect(panel.style.width).toBe('max-content');
     expect(screen.getByTestId('view-switch-row').style.height).toBe('48px');
     expect(screen.getAllByTestId('group-card').length).toBe(persisted().mains.length);
     expect(screen.queryByTestId('slot-add-rail')).toBeNull();
@@ -479,11 +483,20 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(screen.getByRole('button', { name: '关闭产业与产品' })).toBeTruthy();
   });
 
-  itApp('顶栏「对标矩阵：自动带出 | 每次确认」；自动带出时换主品直接带入矩阵竞品、不弹浮框', async () => {
+  itApp('顶栏「竞品对标矩阵」+ 可勾选 / 取消的「自动」（2026-12-04 Eason）；勾选时换主品直接带入矩阵竞品、不弹浮框', async () => {
     render(<App />);
     await openEntry();
-    const toggle = screen.getByTestId('auto-bring');
-    expect(within(toggle).getByText('自动带出').closest('.ant-segmented-item')!.className).toContain('ant-segmented-item-selected'); // 默认自动
+    const row = screen.getByTestId('view-switch-row');
+    expect(within(row).getByText('竞品对标矩阵')).toBeTruthy();
+    for (const gone of ['自动带出', '每次确认']) expect(within(row).queryByText(gone)).toBeNull(); // 原分段器退役
+    const auto = within(row).getByRole('checkbox', { name: '自动' });
+    expect(auto).toHaveProperty('checked', true); // 默认自动
+    fireEvent.click(auto);
+    expect(auto).toHaveProperty('checked', false); // 可取消
+    expect(sessionStorage.getItem('LPL3.view.picker.autoBring')).toBe('false');
+    fireEvent.click(auto);
+    expect(auto).toHaveProperty('checked', true); // 可再勾选
+    expect(sessionStorage.getItem('LPL3.view.picker.autoBring')).toBe('true');
     await openTierBoardAt();
     const board = screen.getByTestId('tier-board');
     const cols = within(board).getAllByTestId('tier-col');

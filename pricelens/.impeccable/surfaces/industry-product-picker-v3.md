@@ -184,3 +184,22 @@
 | D-23 | 价格格写死宽度：按档位行 40（无 nowrap）本币价折成两行、「暂无价格」折行；按产品四列被列裁掉；列表 56 / 多选预览 52 / 推荐浮框 48 溢出或折行 | **价格格 = 最小宽 + 不折行**（原数值作下限：看板行 40 / 四列 40 / 列表行 56 / 多选预览 52 / 推荐浮框 48 / 配置切换浮层 72），格子宽 = max(下限, 文字宽)，空间不够时挤压名称与 chip，价格永远单行完整贴右缘。四列的型号 / 配置列宽按当前币种的真实价格串留足（`cascadeFrameOf(tree, currency)`），浮窗随之变宽。价差格、配置切换浮层里的价格格报告未列，同处一并修 |
 
 验收：`components/__tests__/audit-20261204.escLayer.test.tsx`、`components/ProductPicker/__tests__/audit-20261204.mainsUndo.test.tsx`、`audit-20261204.templateRow.test.tsx`、`audit-20261204.multiAdd.test.tsx`、`audit-20261204.recommendCurrency.test.tsx`、`audit-20261204.priceCell.test.tsx`。
+
+## 2026-12-04 Eason 三条（列表滚动 / 宽度收缩 / 竞品对标矩阵 · 自动）→ 落实
+
+| 原话 | 落实 |
+| --- | --- |
+| 「删除这个位置，直接在筛选器中上下滑动即可查看更多产品；纵向上要出现和主图横向滚动条风格一致的滚动条」（这个位置 = 顶行的组翻页器） | 顶行组翻页器与「每页 3 组」退役（`GROUP_PAGE_SIZE` / `page` / `safePage` 删除；审计修复 D-22 的页码回落随之失去成因，测试改锁「4 组全在列表里」）；全部卡片渲染在同一张列表里，可见高度上限不变 min(468px, 100vh − 300px)。列表原生滚动条隐藏（`.lpl-picker-list`），溢出时右侧渲染 `PickerListScrollBar`——分图横向滑动块 `SplitScrollBar` 转九十度的同款（2px 细轨 + 10px 胶囊 + 竖排三点握柄，三档透明灰 + 240ms 过渡，`tokens.scrollbar` 同一组值）；拖拽滑块（滑块跟着指针走）、点轨跳转、滚轮、键盘（方向键 / PageUp·Down / Home·End）。新建产品组后列表滚到底（`scrollToEndKey`），替代原来「翻到新组所在页」。工具行右槽的竞品品牌翻页器不动 |
+| 「整个产品筛选器宽度可以收缩，使其能刚好能容纳顶部筛选空间即可（顶部筛选空间左上角“产业”二字可以去除）」 | 列表态面板 `width: max-content`（下限 320、上限 100vw − 48），列表区 `contain: inline-size` 不参与撑宽 → 面板宽 = 顶栏内容宽；编辑态仍 = max(744, 四列内容宽 + 32)。面板 / 编辑两态的状态提到外壳 `ProductPickerFlyout`（两态定宽规则不同）；落位时还量不到 max-content 宽 → 布局后按实测宽再钳一次横向位置（layout effect + ResizeObserver，绘制前生效不闪）。顶栏「产业」文字标签删除（分段器保留，`aria-label="产业"`）；窄视口下顶栏中段裁切、关闭按钮始终可见 |
+| 「对标矩阵可以减换成 竞品对标矩阵 后面跟一个 自动；可选中和取消选中即可」 | 顶栏第三组 = 「竞品对标矩阵」+ antd `Checkbox`「自动」，绑定原状态 `picker.autoBring`（勾选 = 自动带出，取消 = 每次确认）；「自动带出 / 每次确认」分段器删除 |
+
+验收：`components/ProductPicker/__tests__/pickerListScroll.test.tsx`（滑动块交互）、`theme/__tests__/scrollbarTokens.test.ts`（样式 ↔ token）、`audit-20261204.listPage.test.tsx`（不分页）、`pages/__tests__/industryProductEntry.test.tsx`（面板宽 / 顶栏 / 自动勾选）。
+
+## 2026-12-04 Eason 两条（耳的左缘连接 / 「添加产品组」底色）→ 落实
+
+| 原话 | 落实 |
+| --- | --- |
+| 「这个地方左侧连接应该也是圆角自然链接」（点的是产品组卡「耳」的左缘） | `notchStyle` 的凹圆角块此前整体向左多偏了一个半径（`right: TAB_W + R − 1`），弧线悬在离耳 8px 的半空；耳的左边线、卡身顶边线又都直着画到交角——看到的是「一条孤弧 + 一个直角」。改为：块左缘 = 耳左缘 − R（弧的圆心；`right: TAB_W − 3`、宽 R + 2、高 R + 1），右缘压过耳的左边线 1px、下缘压过卡身顶边线 1px，并排在「耳」之后渲染（`data-testid="group-notch"`）——弧的两端正好接上两条线，弧内那一小段直线由卡底色盖掉，轮廓成为「卡身顶边 → 凹弧 → 耳左缘」一条连续线 |
+| 「添加产品组的颜色应该和主产品蓝底色一样，不要深灰色」 | `ADD_MAIN` 底色 canvasSoft2 → 主品行的 `#f3f8ff`（同文件常量 `MAIN_TINT`，主品行与按钮共用一处）、字色 body → ink；悬停由 `.lpl-pk-add` 给 `#e8f1ff`（ghost 悬停的 `#f5f5f5` 灰底不再出现）。空态里的紧凑版同款；「多选」保持白底与原字色 |
+
+验收：`components/ProductPicker/__tests__/groupCardEar.test.tsx`。
