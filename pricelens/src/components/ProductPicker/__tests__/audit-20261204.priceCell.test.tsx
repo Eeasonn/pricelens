@@ -23,6 +23,13 @@ import { SlotUiProvider } from '../slotUi';
 beforeEach(() => {
   window.history.replaceState(null, '', '/?p=dashboard');
   sessionStorage.clear();
+  // 持久化的筛选状态（LPL3.filters）也要清：同文件「按档位看板行」那条会切到本币，不清的话后面的用例
+  // 从本币起步。测试环境不一定有 localStorage（CI 的 Node 22 有、本机 Node 26 没有）：有就清，没有等同已清。
+  try {
+    (window as { localStorage?: Storage }).localStorage?.clear();
+  } catch {
+    /* 存储不可用：等同已清空 */
+  }
 });
 afterEach(cleanup);
 
@@ -138,6 +145,8 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
 
   it('按产品四列：价格格最小宽 40、不定宽、不折行；配置列宽与面板宽按当前币种的真实价格串留足', async () => {
     mountFlyout();
+    // 前置：从美元起步。同文件前面的用例切过本币，这里显式切回，不依赖「存储里没留下状态」
+    actions!.set({ currency: 'usd' });
     await openList();
     const triggers = screen.getAllByTestId('product-group-select-trigger');
     expect(triggers.length).toBeGreaterThan(1); // 前置：第一张卡有竞品行
