@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import 'dayjs/locale/zh-cn'; // antd DatePicker 周/月/季面板的 weekStart(周一)与 ISO 周号依赖 dayjs 语言包
+import './assets/fonts/fonts.css';
 import './index.css';
 import { applyPersistedDataPack } from './data/bootstrap';
 import { selfHealReload } from './components/chunkSelfHeal';

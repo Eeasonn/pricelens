@@ -1109,7 +1109,18 @@ export default function Chart(props: ChartProps) {
     if (!el) return;
     const chart = echarts.init(el, null, { renderer: 'canvas' });
     chartRef.current = chart;
+    // 2026-12-04（Windows 自托管字体）：WebFont（Inter Variable / HarmonyOS Sans SC）加载完成后
+    // Canvas 不会自动重绘；监听 fonts.ready / loadingdone 触发一次幂等重绘，避免首帧停在微软雅黑。
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+    const onFonts = (): void => {
+      if (chartRef.current === chart && appliedRef.current.option) {
+        chart.setOption(appliedRef.current.option, { notMerge: true });
+      }
+    };
+    fonts?.ready?.then(onFonts, () => {});
+    fonts?.addEventListener?.('loadingdone', onFonts);
     return () => {
+      fonts?.removeEventListener?.('loadingdone', onFonts);
       chart.dispose();
       chartRef.current = null;
     };
