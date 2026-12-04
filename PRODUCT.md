@@ -62,7 +62,7 @@ PriceLens 的核心任务包括：
 1. **价格走势**：多产品与多平台视图、折后价 / RRP、促销带、时间刷选、时点摘要和取证外链。
 2. **数据管理**（管理员与数据维护人员）：产品覆盖、竞品对标、大促档期、对比品牌顺序、价格明细、备份恢复——11 张系统表在服务器上维护，保存即重打包。「价格明细」是合一页（2026-12-02，2026-12-04 升级价格候选模型）：价格主表浏览与行内编辑 + 导入 / 导出（含 `颜色`、`店铺` 可选列及其他表导入导出）+ 智能识别异常行（极值 / 环比异常 / 跨平台偏离 / 候选价差 / 缺周 / 划线价比例 / 单周）+ 对候选与异常的处理（当周候选对比与采信、删除此候选、删除该周数据、重新采集并补录 = 生成补采任务）；前台图下明细表向所有用户展示取价来源（`颜色 · 店铺 · 采集日期`），并对有权编辑者在多候选周提供「N 个候选」直达该组候选对比面板（`?p=config&s=price&…&openCandidates=1`）。价格主表同一 周 × 国家 × 平台 × SKU 下可并存多条「候选」（自然键扩展至含 `采集日期 / 店铺 / 颜色 / 版本`），前台默认按统一规则取裸机最低价（同价按 `采集日期` 较新 → `行ID` 较小平局裁定，含 `< 5%` 超低价守卫），同组内由服务端强约束最多人工「采信」1 条候选，被采信的候选优先作为该周取价；采信仅影响取价，不自动改写异常状态，且可从备份恢复。异常在表里是固定一列（⚠ + 类型），可按类型筛选并支持「只看多候选」开关，异常模式下可勾选批量采信（同组多选直接阻断）/ 批量忽略 / 补采 / 删该周；行展开给分类型参考（「候选价差」支持在面板内直接采信）。产品覆盖默认「按国家」视角（先选国家再选产业，看各品牌产品树），可切「按产品」覆盖矩阵；型号的传播名在这里就地编辑。
 
-「问 PriceAgent」「预警」「量价走势」三个入口保留位置但置灰，标「2.0 功能」（实现代码已移除，2.0 版本再开放）；「定价推演」（量价推演）同属迭代版，Eason 2026-12-01 定义为 **3.0 功能**，页签同样置灰标「3.0 功能」；页头快速筛选（⌘K）与明细「分析提示」已删除。老链接 `?p=alerts|volume|pricing` 静默落回价格走势。
+「问 PriceAgent」「预警」「量价走势」三个入口保留位置但置灰，标「2.0 功能」（实现代码与旧 `gateway/` 均已归档，2.0 版本再开放）；「定价推演」（量价推演）已取消页签显示；页头快速筛选（⌘K）、明细「分析提示」与旧「国家总览」首页（`overview`）均已移除。老链接 `?p=overview|alerts|volume|pricing` 静默落回价格走势。
 
 正式交付只有在线版，另有本地开发版，两者共享同一源码和产品口径：
 
@@ -92,8 +92,8 @@ PriceLens 面向品牌方内部的价格操盘和经营分析，不是面向公�
 ### 数据范围
 
 - 国家维表 29 国，当前启用 25 国（后接入的 7 国历史很短：智利、阿根廷、哥伦比亚、巴西、秘鲁、南非、日本，只有 5～12 周）；产业覆盖手机、平板、穿戴、音频、PC、IoT。
-- 当前批次覆盖 689 个型号、1,124 个 SKU，时间范围为 2026-W19 至 2026-W48，共 30 周登记、29 周有数据（2026-W43 整周缺）。
-- 事实表包含 97,735 行周度平台价；默认产品、国家、平台和时间范围以应用当前状态为准。
+- 当前批次覆盖 689 个型号、1,126 个 SKU，时间范围为 2026-W19 至 2026-W48，共 30 周登记、29 周有数据（2026-W43 整周缺）。
+- 事实表包含 115,005 行周度平台价格候选（含同周多颜色 / 多店铺候选与人工采信标记）；默认产品、国家、平台和时间范围以应用当前状态为准。
 
 ### 产品显示名 = 传播名 ‖ 型号（2026-12-02，Eason）
 
@@ -104,7 +104,7 @@ PriceLens 面向品牌方内部的价格操盘和经营分析，不是面向公�
 ## Evidence on Hand
 
 - The repository contains the current React and TypeScript implementation, shared runtime tokens, chart models, tests, and the generated web build (`pricelens/dist`) deployed to GitHub Pages.
-- The current data batch contains 29 countries in the dimension table, 25 enabled countries, 689 models, 1,124 SKUs, and 97,735 weekly platform-price facts spanning 2026-W19 to 2026-W48 (30 weeks registered, 29 weeks with data; 2026-W43 has no data).
+- The current data batch contains 29 countries in the dimension table, 25 enabled countries, 689 models, 1,126 SKUs, and 115,005 weekly platform-price candidate facts spanning 2026-W19 to 2026-W48 (30 weeks registered, 29 weeks with data; 2026-W43 has no data).
 - Existing product, UX, roadshow, and research documents are available as historical decision records. Roadshow and recording assets are evidence of exploration, not formal product entry points or visual authority.
 - Evidence quality is incomplete by design: the Agent's demonstration forecast is simulated and must carry an explicit status label. There are no approved customer testimonials or public consumer research materials in the current product evidence set.
 

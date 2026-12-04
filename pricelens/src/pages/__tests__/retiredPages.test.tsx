@@ -49,8 +49,8 @@ import { readUrlOverrides } from '../../state/urlSync';
 
 afterEach(cleanup);
 
-/** 2026-11-27 下线的三页页 id：老分享链接与残留的运行期跳转都可能携带 */
-const RETIRED_PAGES = ['forecast', 'marketboard', 'intelligence', 'alerts', 'volume', 'pricing'] as const;
+/** 下线页页 id（含 2026-12-04 明确移除的 overview 首页）：老分享链接与残留跳转均静默落回价格走势 */
+const RETIRED_PAGES = ['overview', 'forecast', 'marketboard', 'intelligence', 'alerts', 'volume', 'pricing'] as const;
 
 function resetTo(path: string): void {
   window.history.replaceState(null, '', path);
@@ -183,7 +183,8 @@ describe('下线三页：go() 残留页 id 同样落回（PageContext 唯一写�
 });
 
 describe('下线三页：urlSync 页参数白名单收敛', () => {
-  it('readUrlOverrides 不解析三页页 id（?p= 静默忽略 → 默认页）', () => {
+  it('readUrlOverrides 不解析已下线页 id（?p= 静默忽略 → 默认页）', () => {
+    expect(readUrlOverridesVia('?p=overview').page).toBeUndefined();
     expect(readUrlOverridesVia('?p=forecast').page).toBeUndefined();
     expect(readUrlOverridesVia('?p=marketboard').page).toBeUndefined();
     expect(readUrlOverridesVia('?p=intelligence').page).toBeUndefined();
@@ -192,9 +193,8 @@ describe('下线三页：urlSync 页参数白名单收敛', () => {
     expect(readUrlOverridesVia('?p=pricing').page).toBeUndefined();
   });
 
-  it('白名单其余页不受影响（?p=config / ?p=overview 照常解析）', () => {
+  it('白名单其余页不受影响（?p=config 照常解析）', () => {
     expect(readUrlOverridesVia('?p=config').page).toBe('config');
-    expect(readUrlOverridesVia('?p=overview').page).toBe('overview');
   });
 });
 

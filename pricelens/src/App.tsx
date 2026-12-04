@@ -4,9 +4,7 @@ import zhCN from 'antd/locale/zh_CN';
 import { ArrowUpOutlined } from '@ant-design/icons';
 import { usePage, PageProvider } from './state/PageContext';
 import { FiltersProvider, useFilters } from './state/FiltersContext';
-import { OverviewViewProvider } from './state/OverviewViewContext';
 import { scopeLabels } from './dataModel/scope';
-import Overview from './pages/Overview';
 import Dashboard from './pages/Dashboard';
 import Config from './pages/Config';
 import PageHeader from './components/PageHeader';
@@ -56,11 +54,9 @@ export default function App() {
           <LoginGate>
             <PageProvider>
               <FiltersProvider>
-                <OverviewViewProvider>
-                  <ChartContentProvider>
-                    <AppBody />
-                  </ChartContentProvider>
-                </OverviewViewProvider>
+                <ChartContentProvider>
+                  <AppBody />
+                </ChartContentProvider>
               </FiltersProvider>
             </PageProvider>
           </LoginGate>
@@ -76,7 +72,6 @@ function AppBody() {
   // 标签页标题随当前国家（index.html 的静态标题只是首帧占位；多国接入后不再是单一 R国）
   const { region, country } = scopeLabels(state);
   const pageLabel: Record<string, string> = {
-    overview: '国家总览',
     dashboard: '价格走势',
     config: '数据管理',
   };
@@ -123,9 +118,7 @@ function AppBody() {
       {/* 回落到内置数据时的常驻提示（2026-12-04 审计修复 E-21）；没有回落时不渲染任何东西 */}
       <DataFallbackNotice />
       <div key={analysis ? 'analysis' : page} id="lpl-main-content" tabIndex={-1} className="lpl-page-fade">
-        {page === 'overview' ? (
-          <Overview />
-        ) : analysis ? (
+        {analysis ? (
           <AnalysisShell>
             <Dashboard />
           </AnalysisShell>

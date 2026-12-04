@@ -24,11 +24,9 @@ import { getCurrentCountry } from './currentScope';
 
 const norm = (s: string): string => s.replace(/\s+/g, '');
 
-// ?p= 页参数白名单（与 PageContext 的页清单一致）。2026-11-27 演进版退场：
-// 大盘走势 / 量价预测 / 情报中心三页下线——老分享链接直达三页时静默忽略
-// （不解析 page，回退默认页）；运行期页 id 的统一落回在 PageContext（resolvePage），
-// 此处保证 readUrlOverrides 的 page 解析与之一致。
-const PAGES: readonly Page[] = ['overview', 'dashboard', 'config'];
+// ?p= 页参数白名单（与 PageContext 的页清单一致）。已下线页（含 2026-12-04 移除的
+// overview 首页及历史演进/2.0 页）老链接静默忽略并回退默认价格走势页。
+const PAGES: readonly Page[] = ['dashboard', 'config'];
 
 /** 逗号列表参数 → 去空白、去空项 */
 const listParam = (q: URLSearchParams, name: string): string[] =>

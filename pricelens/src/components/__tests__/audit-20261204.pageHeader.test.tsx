@@ -121,10 +121,10 @@ describe('D-04 · 修改密码弹窗', () => {
 });
 
 describe('D-05 · 分享胶囊里的视图名', () => {
-  it('?p=overview 时写「国家总览」，看板写「价格走势看板」，管理台写「数据管理台」', () => {
+  it('看板与已下线 ?p=overview 落回均写「价格走势看板」，管理台写「数据管理台」', () => {
     renderAt('/?p=overview');
     fireEvent.click(screen.getByTestId('header-share-btn'));
-    expect(within(screen.getByTestId('header-share-popover')).getByText('国家总览')).toBeTruthy();
+    expect(within(screen.getByTestId('header-share-popover')).getByText('价格走势看板')).toBeTruthy();
     cleanup();
 
     renderAt('/');

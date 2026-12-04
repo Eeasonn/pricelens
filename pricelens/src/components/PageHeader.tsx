@@ -47,8 +47,8 @@ import ShareViewCapsule from './leibox/ShareViewCapsule';
 // 2026-12-03（Eason）：外部不增设额外主导航页签；覆盖总览能力融合进「数据管理 → 产品覆盖」顶部联动区
 const TABS: { page: Page; label: string; admin?: boolean }[] = [];
 
-/** 分享胶囊里的视图名：与 `?p=` 的页面一一对应（审计 D-05：此前除管理台外一律写「价格走势看板」） */
-const VIEW_LABELS: Record<Page, string> = { dashboard: '价格走势看板', overview: '国家总览', config: '数据管理台' };
+/** 分享胶囊里的视图名：与 `?p=` 的页面一一对应 */
+const VIEW_LABELS: Record<Page, string> = { dashboard: '价格走势看板', config: '数据管理台' };
 
 export default function PageHeader({ extra }: { extra?: ReactNode }) {
   const { go, page } = usePage();

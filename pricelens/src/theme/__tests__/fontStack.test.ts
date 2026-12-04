@@ -15,6 +15,8 @@ interface FsLike {
   existsSync(path: string): boolean;
 }
 const fsOf = async (): Promise<FsLike> => (await import(/* @vite-ignore */ 'node:fs' as string)) as FsLike;
+const urlOf = async (): Promise<{ fileURLToPath(u: URL): string }> =>
+  (await import(/* @vite-ignore */ 'node:url' as string)) as { fileURLToPath(u: URL): string };
 
 let fs: FsLike;
 let srcRoot = '';
@@ -24,7 +26,8 @@ let fontsCss = '';
 
 beforeAll(async () => {
   fs = await fsOf();
-  srcRoot = new URL('../../', import.meta.url).pathname;
+  const { fileURLToPath } = await urlOf();
+  srcRoot = fileURLToPath(new URL('../../', import.meta.url));
   indexCss = fs.readFileSync(`${srcRoot}index.css`, 'utf8');
   mainTsx = fs.readFileSync(`${srcRoot}main.tsx`, 'utf8');
   fontsCss = fs.readFileSync(`${srcRoot}assets/fonts/fonts.css`, 'utf8');

@@ -1,5 +1,13 @@
 # PriceLens Agent instructions
 
+## 开工核对（防踩旧分支 / 错目录坑，2026-12-04）
+
+开始设计审视、需求讨论或代码改动前，先确认 3 件事：
+
+1. **分支与真源位置**：确认 `git status --short` 与 `git log -1 --oneline` 已对齐最新 `main`（或 Eason 指定的工位分支）。唯一应用源码在 `pricelens/`，唯一 11 张表正式运行数据在 `pricelens/server/data/tables/`。
+2. **实机预览口径**：完整功能（含登录、数据管理台、价格候选对比与采信）须通过 `python3 -X utf8 pricelens/server/server.py`（默认 `http://127.0.0.1:8321`）验证；静态 `vite build` / GitHub Pages 只提供只读看板。
+3. **当前 1.0 生效模块边界**：现行产品仅包含 **价格走势看板（`dashboard`）** 与 **数据管理台（`config`）** 两页；旧「国家总览」首页（`overview`）已明确移除；预警、PriceAgent 网关（`gateway/`）、大盘走势、量价预测与定价推演已归档（界面仅保留 3 处「2.0 功能」置灰入口，不要误把历史文档或归档设计当成当前页面）。
+
 When a task changes a user-facing page, component, chart, layout, style, token, AgentShell, alert, or interaction, read these files before editing:
 
 1. [`PRODUCT.md`](./PRODUCT.md) for product context, data boundaries, evidence rules, and Agent behavior.

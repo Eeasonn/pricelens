@@ -1,14 +1,15 @@
 {
   "name": "price-intelligence",
   "version": "1.0.0",
-  "description": "PriceLens（前端品牌名 PriceAgent）——华为海外终端多国多产业价格情报内部看板。国家维表 29 国（启用 25 国）× 六产业（手机/平板/穿戴/音频/PC/IoT）× 689 型号、1,124 SKU，2026-W19 → 2026-W48（30 周登记 / 29 周有数据 / 97,735 行）。在线版部署于 GitHub Pages（pricelens/dist），内网服务器版由 pricelens/server 提供数据管理与本地托管。",
+  "description": "PriceLens（前端品牌名 PriceAgent）——华为海外终端多国多产业价格情报内部看板。国家维表 29 国（启用 25 国）× 六产业（手机/平板/穿戴/音频/PC/IoT）× 689 型号、1,126 SKU，2026-W19 → 2026-W48（30 周登记 / 115,005 行，支持同周多色/多店铺候选与人工采信）。在线只读版部署于 GitHub Pages（pricelens/dist），内网服务器版由 pricelens/server 提供 11 张表数据管理与本地托管。",
   "main": "index.js",
   "directories": {
     "doc": "docs"
   },
   "scripts": {
-    "gateway:typecheck": "npm --prefix gateway run typecheck",
-    "gateway:test": "npm --prefix gateway run test"
+    "check": "npm --prefix pricelens run check",
+    "dev": "npm --prefix pricelens run dev",
+    "build": "npm --prefix pricelens run build"
   },
   "repository": {
     "type": "git",

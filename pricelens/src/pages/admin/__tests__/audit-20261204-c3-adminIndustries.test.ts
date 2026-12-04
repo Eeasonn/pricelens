@@ -18,11 +18,14 @@ interface FsLike {
   readdirSync(path: string, options: { withFileTypes: true }): DirentLike[];
 }
 const fsOf = async (): Promise<FsLike> => (await import(/* @vite-ignore */ 'node:fs' as string)) as FsLike;
+const urlOf = async (): Promise<{ fileURLToPath(u: URL): string }> =>
+  (await import(/* @vite-ignore */ 'node:url' as string)) as { fileURLToPath(u: URL): string };
 
 let sources: [string, string][] = [];
 beforeAll(async () => {
   const fs = await fsOf();
-  const dir = new URL('../', import.meta.url).pathname;
+  const { fileURLToPath } = await urlOf();
+  const dir = fileURLToPath(new URL('../', import.meta.url));
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.isDirectory() || !/\.(tsx|ts)$/.test(entry.name) || /\.test\./.test(entry.name)) continue;
     const full = `${dir}${entry.name}`;

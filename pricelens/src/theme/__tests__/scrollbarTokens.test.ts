@@ -21,12 +21,15 @@ interface FsLike {
   readdirSync(path: string, options: { withFileTypes: true }): DirentLike[];
 }
 const fsOf = async (): Promise<FsLike> => (await import(/* @vite-ignore */ 'node:fs' as string)) as FsLike;
+const urlOf = async (): Promise<{ fileURLToPath(u: URL): string }> =>
+  (await import(/* @vite-ignore */ 'node:url' as string)) as { fileURLToPath(u: URL): string };
 
 let css = '';
 let sources: [string, string][] = [];
 beforeAll(async () => {
   const fs = await fsOf();
-  const srcRoot = new URL('../../', import.meta.url).pathname;
+  const { fileURLToPath } = await urlOf();
+  const srcRoot = fileURLToPath(new URL('../../', import.meta.url));
   css = fs.readFileSync(`${srcRoot}index.css`, 'utf8');
   // 正式源码原文：跳过测试与路演 demo
   const walk = (dir: string): void => {
