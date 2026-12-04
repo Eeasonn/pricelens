@@ -11,7 +11,7 @@
 //   ├─ 开放Windows防火墙端口8321.bat
 //   ├─ 重建数据.bat / 安装依赖.bat
 //   └─ 使用说明.md / VERSION.txt / SHA256SUMS.txt
-// 账号文件 data/accounts.json 不随包：首次启动自动生成 4 个初始账号（见使用说明）。
+// 账号文件 data/accounts.json 不随包：首次启动自动生成 6 个初始账号（见使用说明）。
 // ============================================================
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -197,7 +197,8 @@ writeFileSync(
     'echo   1. 服务器就绪后，本机浏览器会自动打开 http://localhost:%PRICLENS_PORT%',
     'echo   2. 请把下方显示的 http://192.168.x.x:%PRICLENS_PORT% 发给同 WiFi 同事',
     'echo   3. 若同事打不开，请右键「以管理员身份运行」一次：开放Windows防火墙端口8321.bat',
-    'echo   4. 使用期间请保持本窗口开启，关闭窗口即停止服务',
+    'echo   4. 若弹出「Windows 安全中心警报」，请点「允许访问」；点「取消」会被记成拦截，同事连不上',
+    'echo   5. 使用期间请保持本窗口开启，关闭窗口即停止服务',
     'echo ============================================================',
     'echo.',
     'start "" /b python -X utf8 _open_browser_when_ready.py',
@@ -233,7 +234,13 @@ writeFileSync(
 // F-72 现状说明（暂不改动，待 Eason 定）：
 // 当前 profile=any 会对域 / 专用 / 公用（含咖啡馆、机场等公共 Wi-Fi）全部放行 TCP 8321，
 // 存在明文 HTTP 暴露风险；但收紧到 profile=private,domain 会挡住使用公共 Wi-Fi 的同事，
-// 故保持现状，后续由 Eason 拍板是否收紧。
+// 故保持现状，后续由 Eason 拍板是否收紧（下面给 python.exe 补的那条规则同此口径）。
+//
+// 2026-12-04 补：程序第一次对外监听时，Windows 会弹「Windows 安全中心警报」问是否放行该程序；
+// 按微软文档，点「取消」（或非管理员账号只能点取消）会给这个程序建一条**拦截**规则，
+// 且拦截规则优先于放行规则——端口规则加得再对，同事也连不上，之后也不再弹窗。
+// 所以除了端口规则，再给 where python 找到的每个 python.exe 建一条「同端口」放行规则，让它不弹窗。
+// 已点过取消的机器：拦截规则还在，要手动删（见使用说明「常见问题」）。
 writeFileSync(
   join(outDir, '开放Windows防火墙端口8321.bat'),
   CRLF([
@@ -257,6 +264,19 @@ writeFileSync(
     'echo.',
     'echo [OK] 已开放 TCP 8321 入站端口（规则名：PriceLens 8321）。',
     'echo      现在可以双击「启动PriceLens（局域网共享）.bat」，同 WiFi 同事即可访问。',
+    'echo.',
+    'echo [补充] 正在为本机 Python 再加一条同端口的放行规则（规则名：PriceLens Python 8321）…',
+    'echo        Python 第一次对外监听时 Windows 会弹「Windows 安全中心警报」，点「取消」会被记成拦截规则，',
+    'echo        端口开了同事也连不上；先在这里放行，之后就不会再弹。',
+    'netsh advfirewall firewall delete rule name="PriceLens Python 8321" >nul 2>&1',
+    'set /a PYN=0',
+    'for /f "delims=" %%P in (\'where python 2^>nul\') do (',
+    '  netsh advfirewall firewall add rule name="PriceLens Python 8321" dir=in action=allow protocol=TCP localport=8321 profile=any program="%%P" >nul 2>&1',
+    '  set /a PYN+=1',
+    ')',
+    'if "%PYN%"=="0" echo [提示] 没有找到 python.exe：装好 Python 3.10+ 并勾选 Add Python to PATH 后，请再以管理员运行一次本脚本。',
+    'echo.',
+    'echo [OK] 防火墙配置完成。若之后启动时仍弹出「Windows 安全中心警报」，请点「允许访问」。',
     'pause',
     '',
   ]),
@@ -449,11 +469,14 @@ const usage = `# PriceLens 内网服务器版（局域网共享部署）· ${ymd
 
 环境要求：**Python 3.10+**（安装时勾选 **Add Python to PATH**）。服务器纯标准库实现，**无需安装任何第三方依赖**。
 
-1. **放行防火墙端口（仅首次需要）**：右键 \`开放Windows防火墙端口8321.bat\` → 选择 **以管理员身份运行**，看到 \`[OK]\` 即可关闭。
+1. **放行防火墙端口（仅首次需要）**：右键 \`开放Windows防火墙端口8321.bat\` → 选择 **以管理员身份运行**，看到 \`[OK]\` 即可关闭。脚本放行 TCP 8321 端口，并给本机的 Python 补一条同端口的放行规则（原因见下方提示）。
 2. **启动局域网共享**：双击 \`启动PriceLens（局域网共享）.bat\`。本机浏览器会自动打开 \`http://localhost:8321\`，同时黑色控制台窗口会打印本机的局域网地址（例如 \`http://192.168.1.23:8321\`）。
 3. **分享给同事**：把黑窗显示的 \`http://192.168.x.x:8321\` 发给连接**同一 WiFi / 局域网**的同事，对方在浏览器直接打开并登录即可使用。
 
 > 若只需在本机单独使用、不想开放给局域网，请双击 \`启动PriceLens（仅本机）.bat\`（仅监听 \`127.0.0.1:8321\`）。
+
+> **首次启动若弹出「Windows 安全中心警报」（问是否允许 Python 通信）：请点「允许访问」。**
+> 点「取消」会被 Windows 记成一条针对 Python 的**拦截**规则（拦截优先于放行），之后不再弹窗，同事也连不上。第 1 步的脚本已给本机 Python 预先放行，正常不会再弹。
 
 ## 2. 默认账号与三层权限
 
@@ -502,7 +525,8 @@ const usage = `# PriceLens 内网服务器版（局域网共享部署）· ${ymd
 ## 7. 常见问题
 
 - **端口 8321 被占用**：设置环境变量后启动（\`set PRICLENS_PORT=8322\` 后再运行 bat）。
-- **同事打不开局域网地址**：①确认两台设备连同一 WiFi/网段（访客 WiFi 常开 AP 隔离）；②确认已管理员运行 \`开放Windows防火墙端口8321.bat\`；③确认启动黑窗没有被关闭。
+- **同事打不开局域网地址**：①确认两台设备连同一 WiFi/网段（访客 WiFi 常开 AP 隔离）；②确认已管理员运行 \`开放Windows防火墙端口8321.bat\`；③确认启动黑窗没有被关闭；④若之前在「Windows 安全中心警报」里点过「取消」：Windows 留了一条拦截 Python 的规则，需要管理员到「控制面板 → 系统和安全 → Windows Defender 防火墙 → 允许应用通过防火墙 → 更改设置」勾上 Python 后确定（或在「高级设置 → 入站规则」里删掉针对 Python 的「阻止」规则），再重启局域网共享 bat。
+- **双击 bat 一闪就关 / 中文乱码 / 提示找不到命令**：在包文件夹的地址栏输入 \`cmd\` 回车，手动启动：\`python -X utf8 server.py --lan\`（仅本机用则去掉 \`--lan\`）。防火墙可在「高级安全 Windows Defender 防火墙 → 入站规则 → 新建规则 → 端口 → TCP 8321 → 允许连接」手动放行。
 - web/ 前端静态文件共 ${distMb} MB（index.html + assets/ 下的 js / css）。
 `;
 writeFileSync(join(outDir, '使用说明.md'), usage, 'utf8');
