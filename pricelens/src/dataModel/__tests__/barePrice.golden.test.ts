@@ -39,9 +39,8 @@ describe('minPriceOfRows（裸机口径纯函数）', () => {
 });
 
 // ---- 真实数据：「既有非套装行又有更便宜套装行」的 (国家, SKU, 周) ----
-// 套装行集中在非默认平台（默认电渠渠道内不存在此类周），所以分叉只在
-// 平台价差（全渠道）、总览显式多选平台、量价折扣因子（全渠道）三处显形——
-// 本组按「该国全部平台」显式勾选构造查询，才能命中。
+// 阶段 B 恢复历史候选后，同一平台（含默认电渠）内也会并存裸机与更便宜的套装候选；
+// 裸机优先口径在默认电渠、全平台勾选、总览矩阵与平台价差四处都必须一致生效。
 interface Group {
   cc: string;
   skuId: string;
@@ -76,14 +75,20 @@ const cheaperBundleGroups: Group[] = (() => {
 })();
 
 describe('真实数据：看板单点取价 / 总览现价 / 平台价差 同一裸机口径', () => {
-  it('数据里确有「套装比非套装便宜」的周（否则本组测试无意义）；默认电渠内没有', () => {
+  it('数据里确有「套装比非套装便宜」的周（含默认电渠同平台多候选），且默认电渠也优先取裸机', () => {
     expect(cheaperBundleGroups.length).toBeGreaterThan(0);
     const inDefault = cheaperBundleGroups.filter((g) => {
       const set = new Set(effectiveChannelIds(g.cc, null));
-      const rows = factPriceWeekly.filter((x) => x.country_code === g.cc && x.sku_id === g.skuId && x.week_id === g.weekId && set.has(x.channel_id));
-      return rows.some((x) => x.bundle) && rows.some((x) => !x.bundle);
+      const rows = factPriceWeekly.filter((x) => x.country_code === g.cc && x.sku_id === g.skuId && x.week_id === g.weekId && set.has(x.channel_id) && x.price_usd != null);
+      const bare = rows.filter((x) => !x.bundle).map((x) => x.price_usd!);
+      const bund = rows.filter((x) => x.bundle).map((x) => x.price_usd!);
+      return bare.length > 0 && bund.length > 0 && Math.min(...bund) < Math.min(...bare);
     });
-    expect(inDefault).toHaveLength(0);
+    expect(inDefault.length).toBeGreaterThan(0);
+    for (const g of inDefault) {
+      const hit = priceForSelection(g.skuId, g.weekId, g.cc, null, 'usd');
+      expect(hit?.row.bundle).toBe(false);
+    }
   });
 
   it('priceForSelection（全平台勾选）：取非套装最低，不被更便宜的套装行拉低', () => {

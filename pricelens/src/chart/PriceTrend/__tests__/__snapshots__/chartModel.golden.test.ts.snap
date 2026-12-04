@@ -14,7 +14,7 @@ exports[`真实数据快照（ingest 2026-10-20） > labelPlan + option + 刻度
   "names": [
     {
       "anchorX": 200.3,
-      "anchorY": 231.68,
+      "anchorY": 239.36,
       "color": "#c7000b",
       "dy": 0,
       "h": 21,
@@ -23,7 +23,7 @@ exports[`真实数据快照（ingest 2026-10-20） > labelPlan + option + 刻度
       "text": "MatePad 11.5 S 2026 12+256",
       "w": 195.32,
       "x": 2,
-      "y": 221.18,
+      "y": 228.86,
     },
   ],
 }
