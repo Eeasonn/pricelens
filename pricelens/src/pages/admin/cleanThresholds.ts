@@ -35,7 +35,7 @@ export const THRESHOLD_FIELDS: ThresholdFieldDef[] = [
   { key: 'outlier_factor', label: '极值倍率', hint: '偏离同国同配置历史中位超过此倍率或低于其倒数', min: 1.05, max: 20, step: 0.1, precision: 2, percent: false, unit: '倍', testId: 'threshold-outlier' },
   { key: 'mom_ratio', label: '环比波动', hint: '同平台相邻有价周本币涨跌幅超过此比例', min: 0.01, max: 5, step: 0.1, precision: 1, percent: true, unit: '%', testId: 'threshold-mom' },
   { key: 'cross_platform_ratio', label: '跨平台偏离', hint: '同周多平台本币价偏离当周中位超过此比例', min: 0.01, max: 5, step: 0.1, precision: 1, percent: true, unit: '%', testId: 'threshold-cross-platform' },
-  { key: 'version_diff_ratio', label: '同周版本价差', hint: '同周同平台多版本最高较最低高出此比例', min: 0.01, max: 5, step: 0.1, precision: 1, percent: true, unit: '%', testId: 'threshold-version-diff' },
+  { key: 'version_diff_ratio', label: '同周候选价差', hint: '同周同平台多候选最高较最低高出此比例', min: 0.01, max: 5, step: 0.1, precision: 1, percent: true, unit: '%', testId: 'threshold-version-diff' },
   { key: 'rrp_ratio_low', label: '划线价比例下限', hint: '划线价 ÷ 成交价低于此值', min: 0.1, max: 5, step: 0.1, precision: 2, percent: false, unit: '倍', testId: 'threshold-rrp-low' },
   { key: 'rrp_ratio_high', label: '划线价比例上限', hint: '划线价 ÷ 成交价高于此值', min: 1, max: 20, step: 0.1, precision: 2, percent: false, unit: '倍', testId: 'threshold-rrp-high' },
 ];

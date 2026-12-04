@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 import threading
 import traceback
@@ -20,9 +21,9 @@ from datetime import datetime
 
 import pack_builder
 import validate as V
-from tables import (COLUMN_ALIASES, CONFIG_COLS, DATE_COLUMNS, LINK_COLUMNS, MINOR_COLS, RECRAWL_DONE, RECRAWL_OPEN, TABLES,
-                    _unlink_quiet, alloc_row_ids, backup_tables, list_backups, load_table, recrawl_key_of, row_key_of,
-                    serialize_table, table_path, write_tmp)
+from tables import (CANDIDATE_GROUP_COLS, COLUMN_ALIASES, CONFIG_COLS, DATE_COLUMNS, LINK_COLUMNS, MINOR_COLS, RECRAWL_DONE,
+                    RECRAWL_OPEN, TABLES, _unlink_quiet, alloc_row_ids, backup_tables, candidate_group_key_of, list_backups,
+                    load_table, recrawl_key_of, row_key_of, serialize_table, table_path, write_tmp)
 
 # 价格主表导入模板末尾的四列（不落表）：新型号 / 新平台 / 新国家声明
 EXTRA_PRICE_COLS = ['新增型号', '系列', '新增平台', '新增国家']
@@ -31,7 +32,7 @@ DEFAULT_CLEAN = {
     'outlier_factor': 1.8,        # 极值：同国×币种×品牌×型号×配置1-2 本币成交价偏离历史中位 >×1.8 或 <÷1.8
     'mom_ratio': 0.20,            # 环比异常：同平台相邻有价周本币成交价变化 > ±20%
     'cross_platform_ratio': 0.25, # 跨平台偏离：同国同品同配置同周多平台，本币成交价偏离当周中位 > ±25%
-    'version_diff_ratio': 0.25,   # 同周版本价差：同周同平台多版本本币成交价（最高/最低 - 1）> 25%
+    'version_diff_ratio': 0.25,   # 同周候选价差：同周同平台多候选本币成交价（最高/最低 - 1）> 25%
     'rrp_ratio_high': 2.0,        # 划线价 / 成交价 > 2.0
     'rrp_ratio_low': 1.0,         # 划线价 / 成交价 < 1.0
 }
@@ -40,7 +41,7 @@ CLEAN_KINDS = {
     'outlier': '极值',
     'mom': '环比异常',
     'cross_platform': '跨平台偏离',
-    'version_diff': '版本价差',
+    'version_diff': '候选价差',
     'gap': '缺周',
     'rrp_ratio': '划线价比例异常',
     'single_week': '只剩单周',
@@ -53,7 +54,7 @@ CLEAN_BOUNDS = {
     'outlier_factor': (1.05, 20.0, '极值倍率'),
     'mom_ratio': (0.01, 5.0, '环比波动阈值'),
     'cross_platform_ratio': (0.01, 5.0, '跨平台偏离阈值'),
-    'version_diff_ratio': (0.01, 5.0, '同周版本价差阈值'),
+    'version_diff_ratio': (0.01, 5.0, '同周候选价差阈值'),
     'rrp_ratio_low': (0.1, 5.0, '划线价比例下限'),
     'rrp_ratio_high': (1.0, 20.0, '划线价比例上限'),
 }
@@ -213,7 +214,17 @@ class Store:
     def validate(self, table, rows_with_line):
         catalogs = self._catalogs()
         price_index = V.build_price_index(self.tables['价格主表']) if table == '对标表' else None
-        return V.validate_rows(table, rows_with_line, catalogs, self.tables[table], price_index)
+        results = V.validate_rows(table, rows_with_line, catalogs, self.tables[table], price_index)
+        if table == '价格主表':
+            ok_rows = self._ok_rows(rows_with_line, results)
+            if ok_rows:
+                plan = self._plan_write(table, ok_rows, set(), False)
+                for r in results:
+                    tc = plan['trustConflicts'].get(r['line'])
+                    if tc:
+                        r['status'] = 'error'
+                        r['reasons'].append(tc)
+        return results
 
     # ---------------- 写 ----------------
 
@@ -222,7 +233,9 @@ class Store:
         返回 {results, summary, backupId, packVersion, deleted, packError}。有错且非 partial → 抛 WriteRejected；
         落盘中途失败 → 抛 WriteFailed（内存已拉回磁盘状态）；重打包失败不抛，由 packError 如实带回。"""
         with self.lock:
-            results = self.validate(table, upserts)
+            catalogs = self._catalogs()
+            price_index = V.build_price_index(self.tables['价格主表']) if table == '对标表' else None
+            results = V.validate_rows(table, upserts, catalogs, self.tables[table], price_index)
             existing_ids = {(r.get('行ID') or '').strip() for r in self.tables[table]}
             for rid in deletes:
                 if rid not in existing_ids:
@@ -239,17 +252,21 @@ class Store:
                 delete_ids |= existing_ids - present_ids - {''}
             ok_rows = self._ok_rows(upserts, results)
             plan = self._plan_write(table, ok_rows, delete_ids, replace)
-            if plan['conflicts']:
+            if plan['conflicts'] or plan['trustConflicts']:
                 # 增量更新的行是「原行 + 输入里出现的列」合并出来的，校验时看的是输入行本身：合并后的行键
-                # 可能撞上表里另一行。这里兜住，不让行键唯一被破坏
+                # 可能撞上表里另一行，或同一候选组出现 ≥2 条采信行。这里统一兜住。
                 for r in results:
                     if r['line'] in plan['conflicts']:
                         r['status'] = 'error'
                         r['reasons'].append(
                             f'更新后行键与表内 {plan["conflicts"][r["line"]]} 重复'
                             f'（增量更新只覆盖文件里出现的列、缺失列保留原值，合并后与它撞键）')
+                    if r['line'] in plan['trustConflicts']:
+                        r['status'] = 'error'
+                        r['reasons'].append(plan['trustConflicts'][r['line']])
                 if not partial:
-                    raise WriteRejected(results)
+                    msg = '同一候选组不能同时采信多条候选，整批未入库' if plan['trustConflicts'] and not plan['conflicts'] else '有不通过的行，整批未入库'
+                    raise WriteRejected(results, msg)
                 ok_rows = self._ok_rows(upserts, results)
                 plan = self._plan_write(table, ok_rows, delete_ids, replace)
             if not ok_rows and not delete_ids:
@@ -332,9 +349,9 @@ class Store:
                     (row.get('行ID') or '').strip() not in existing_before and recrawl_key_of(row) in open_keys
                     for _, row in ok_rows
                 )
-        rows, new_rows, conflicts = self._merge_rows(table, ok_rows, delete_ids, replace, new_countries)
-        return {'rows': rows, 'newRows': new_rows, 'conflicts': conflicts, 'newModels': new_models,
-                'newCountries': new_countries, 'newWeeks': new_weeks, 'recrawlTouch': recrawl_touch}
+        rows, new_rows, conflicts, trust_conflicts = self._merge_rows(table, ok_rows, delete_ids, replace, new_countries)
+        return {'rows': rows, 'newRows': new_rows, 'conflicts': conflicts, 'trustConflicts': trust_conflicts,
+                'newModels': new_models, 'newCountries': new_countries, 'newWeeks': new_weeks, 'recrawlTouch': recrawl_touch}
 
     def _merge_rows(self, table, ok_rows, delete_ids, replace, new_countries):
         """主表的新内容 = 去掉要删的行，再合入通过校验的行。返回 (rows, newRows, conflicts)，不改现有内存状态。
@@ -412,7 +429,29 @@ class Store:
                 if hit in line_of:
                     conflicts.setdefault(line_of[hit], rid)
             owner.setdefault(k, rid)
-        return rows, new_rows, conflicts
+        # 服务端强约束（REQ-08）：同一候选组（周×国家×平台×型号×配置×网络制式×材质）在落盘后
+        # 只能有 ≤ 1 行「采信 = 是」；同一批内原子切换（原采信行置空 + 新行置「是」）正常通过。
+        trust_conflicts = {}
+        if table == '价格主表':
+            by_group = defaultdict(list)
+            for r in rows:
+                if (r.get('采信') or '').strip() == '是':
+                    by_group[candidate_group_key_of(r)].append(r)
+            for gk, trs in by_group.items():
+                if len(trs) < 2:
+                    continue
+                touched_trs = [r for r in trs if (r.get('行ID') or '').strip() in line_of]
+                if not touched_trs:
+                    continue
+                group_label = ' / '.join(x for x in (gk[0], gk[1], gk[2], gk[3], gk[4], gk[5]) if x)
+                for r in touched_trs:
+                    rid = (r.get('行ID') or '').strip()
+                    others = [((x.get('行ID') or '').strip() or '新行') for x in trs if x is not r]
+                    trust_conflicts[line_of[rid]] = (
+                        f'同一候选组（{group_label}）只能采信 1 条候选，与 {"、".join(others)} 冲突；'
+                        f'如需切换采信，请同时取消原采信行'
+                    )
+        return rows, new_rows, conflicts, trust_conflicts
 
     @staticmethod
     def _dup_keys(table, rows):
@@ -721,16 +760,68 @@ class Store:
             return u * fx
         return None
 
+    MIN_PLAUSIBLE_PRICE_FRACTION = 0.05
+    RRP_UNTRUSTED_MULTIPLE = 3.0
+    _ROW_ID_NUM_RE = re.compile(r'^[A-Za-z]?(\d+)$')
+
     @classmethod
-    def _pick_week_row(cls, rs):
-        """同一 周 × 产品 × 平台 有多行时，取哪一行当该周的价格——与前台取价（aggregate.minPriceOfRows）同序：
-        采信优先 → 裸机优先（全是套装才回退套装）→ 多个版本取最低（2026-12-04 审计 F-09）。
-        前台的「超低价守卫」这里不同步，是否同步待 Eason 定（Q-1）。"""
-        trusted = [r for r in rs if (r.get('采信') or '').strip() == '是' and cls._local_price(r) is not None]
-        pool = trusted or [r for r in rs if cls._local_price(r) is not None]
-        bare = [r for r in pool if (r.get('是否套装') or '').strip() != '是']
+    def _row_id_sort_key(cls, raw_id):
+        s = (raw_id or '').strip()
+        if not s:
+            return (2, 0, '')
+        m = cls._ROW_ID_NUM_RE.match(s)
+        return (0, int(m.group(1)), s) if m else (1, 0, s)
+
+    @classmethod
+    def _is_better_candidate(cls, cand_price, cand_row, best_price, best_row):
+        if cand_price != best_price:
+            return cand_price < best_price
+        cd = (cand_row.get('采集日期') or '').strip()[:10]
+        bd = (best_row.get('采集日期') or '').strip()[:10]
+        if cd != bd:
+            return cd > bd
+        return cls._row_id_sort_key(cand_row.get('行ID')) < cls._row_id_sort_key(best_row.get('行ID'))
+
+    @classmethod
+    def _implausibly_low(cls, r, price, median_deal=None, ref_price_usd=None):
+        if price is None or price <= 0:
+            return True
+        rrp = V.parse_float(r.get('平台划线价'))
+        if rrp is not None and rrp > 0:
+            rrp_trusted = median_deal is None or rrp < median_deal * cls.RRP_UNTRUSTED_MULTIPLE
+            if rrp_trusted and price < rrp * cls.MIN_PLAUSIBLE_PRICE_FRACTION:
+                return True
+        if ref_price_usd is not None and ref_price_usd > 0:
+            p_usd = V.parse_float(r.get('平台成交价(美元)'))
+            if p_usd is not None and p_usd < ref_price_usd * cls.MIN_PLAUSIBLE_PRICE_FRACTION:
+                return True
+        return False
+
+    @classmethod
+    def _pick_week_row(cls, rs, *, median_deal=None, ref_price_usd=None):
+        """同一 周 × 产品 × 平台 有多候选时，取哪一行当该周的价格——与前台取价（aggregate.minPriceOfRows）
+        及管理台参考（priceReference.pickWeekRow）完全同一口径（REQ-07 共享向量锁死）：
+        过滤缺失/非正/超低脏价 → 采信优先 → 裸机优先（全是套装才回退套装）→
+        最低价优先 → 同价按采集日期较新优先 → 同日期按行ID 较小优先。"""
+        valid = []
+        for r in rs:
+            p = cls._local_price(r)
+            if p is None or p <= 0:
+                continue
+            if cls._implausibly_low(r, p, median_deal=median_deal, ref_price_usd=ref_price_usd):
+                continue
+            valid.append((p, r))
+        if not valid:
+            return None
+        trusted = [item for item in valid if (item[1].get('采信') or '').strip() == '是']
+        pool = trusted or valid
+        bare = [item for item in pool if (item[1].get('是否套装') or '').strip() != '是']
         pool = bare or pool
-        return min(pool, key=cls._local_price) if pool else None
+        best_p, best_r = pool[0]
+        for p, r in pool[1:]:
+            if cls._is_better_candidate(p, r, best_p, best_r):
+                best_p, best_r = p, r
+        return best_r
 
     @staticmethod
     def _fmt_price(v, ccy):
@@ -782,6 +873,7 @@ class Store:
             series[(r['国家编码'], r.get('币种') or '', r['平台'], r['品牌'], r['型号'], *[r[c] for c in CONFIG_COLS], *[r[c] for c in MINOR_COLS])].append(r)
         for k, rs in series.items():
             ccy = k[1]
+            series_med = V.median([price_of(r) for r in rs])
             by_w_rows = defaultdict(list)
             for r in rs:
                 if price_of(r) is not None:
@@ -789,7 +881,7 @@ class Store:
             by_week = {}
             label = [x for x in (k[0], *k[2:]) if x]
             for w, wrs in sorted(by_w_rows.items()):
-                picked = self._pick_week_row(wrs)
+                picked = self._pick_week_row(wrs, median_deal=series_med)
                 if picked:
                     by_week[w] = picked
                 if len(wrs) >= 2:
@@ -800,7 +892,7 @@ class Store:
                             'version_diff',
                             label + [w],
                             [x['行ID'] for x in ordered],
-                            f'{w} 同平台 {len(ordered)} 个版本价差 +{(hi / lo - 1) * 100:.0f}%（最低 {self._fmt_price(lo, ccy)} / 最高 {self._fmt_price(hi, ccy)}）',
+                            f'{w} 同平台 {len(ordered)} 个候选价差 +{(hi / lo - 1) * 100:.0f}%（最低 {self._fmt_price(lo, ccy)} / 最高 {self._fmt_price(hi, ccy)}）',
                         ))
             ws = sorted(by_week)
             if len(ws) == 1:
@@ -845,7 +937,8 @@ class Store:
             if len(pf_map) < 2:
                 continue
             ccy = gk[1]
-            pf_rep = {pf: self._pick_week_row(wrs) for pf, wrs in pf_map.items()}
+            cp_med = V.median([price_of(r) for wrs in pf_map.values() for r in wrs])
+            pf_rep = {pf: self._pick_week_row(wrs, median_deal=cp_med) for pf, wrs in pf_map.items()}
             vals = [price_of(r) for r in pf_rep.values() if r]
             med = V.median(vals)
             if not med:

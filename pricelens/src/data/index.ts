@@ -55,7 +55,17 @@ interface FactPack {
   weeks: string[];
   skus: string[];
   channels: string[];
-  dict: { url: string[]; shot: string[]; inst: (string | null)[]; promo: (string | null)[]; seller: string[] };
+  dict: {
+    url: string[];
+    shot: string[];
+    inst: (string | null)[];
+    promo: (string | null)[];
+    seller: string[];
+    /** 候选颜色字典（可选，旧数据包无此字段） */
+    candColor?: string[];
+    /** 候选店铺字典（可选，旧数据包无此字段） */
+    candStore?: string[];
+  };
   cols: {
     w: number[]; s: number[]; h: number[];
     rrp: (number | null)[]; p: (number | null)[];
@@ -65,6 +75,10 @@ interface FactPack {
     rid?: number[];
     /** 采信版本（价格主表「采信」=是 → 1）；缺列 = 全部未采信（旧数据包兼容） */
     tr?: number[];
+    /** 候选颜色字典索引（可选，旧数据包兼容） */
+    ccol?: number[];
+    /** 候选店铺字典索引（可选，旧数据包兼容） */
+    cstore?: number[];
   };
 }
 
@@ -195,6 +209,14 @@ function validateFactPack(pack: FactPack): void {
   }
   if (cols.rid != null && (!Array.isArray(cols.rid) || cols.rid.length !== n)) fail(`列 rid 长度 (${cols.rid?.length}) 与行数 (${n}) 不一致`);
   if (cols.tr != null && (!Array.isArray(cols.tr) || cols.tr.length !== n)) fail(`列 tr 长度 (${cols.tr?.length}) 与行数 (${n}) 不一致`);
+  if (cols.ccol != null) {
+    if (!Array.isArray(dict.candColor)) fail('字典 candColor 缺失');
+    if (!Array.isArray(cols.ccol) || cols.ccol.length !== n) fail(`列 ccol 长度 (${cols.ccol?.length}) 与行数 (${n}) 不一致`);
+  }
+  if (cols.cstore != null) {
+    if (!Array.isArray(dict.candStore)) fail('字典 candStore 缺失');
+    if (!Array.isArray(cols.cstore) || cols.cstore.length !== n) fail(`列 cstore 长度 (${cols.cstore?.length}) 与行数 (${n}) 不一致`);
+  }
   for (let i = 0; i < n; i++) {
     for (const key of FACT_INDEX_COLS) {
       const v = cols[key][i];
@@ -213,6 +235,18 @@ function validateFactPack(pack: FactPack): void {
       || cols.shot[i] < 0 || cols.shot[i] >= dict.shot.length
       || cols.seller[i] < 0 || cols.seller[i] >= dict.seller.length) {
       fail(`行 ${i} 的字典索引越界`);
+    }
+    if (cols.ccol != null) {
+      const ci = cols.ccol[i];
+      if (typeof ci !== 'number' || !Number.isInteger(ci) || ci < 0 || ci >= dict.candColor!.length) {
+        fail(`行 ${i} 的 ccol 索引越界（${shown(ci)}）`);
+      }
+    }
+    if (cols.cstore != null) {
+      const si = cols.cstore[i];
+      if (typeof si !== 'number' || !Number.isInteger(si) || si < 0 || si >= dict.candStore!.length) {
+        fail(`行 ${i} 的 cstore 索引越界（${shown(si)}）`);
+      }
     }
   }
 }
@@ -252,6 +286,8 @@ function decodePack(pack: FactPack): FactPriceWeekly[] {
       crawl_status: 'ok',
       ...(rowId ? { row_id: rowId } : {}),
       ...(cols.tr?.[i] === 1 ? { trusted: true } : {}),
+      ...(cols.ccol != null && dict.candColor?.[cols.ccol[i]] ? { cand_color: dict.candColor[cols.ccol[i]] } : {}),
+      ...(cols.cstore != null && dict.candStore?.[cols.cstore[i]] ? { cand_store: dict.candStore[cols.cstore[i]] } : {}),
     };
   }
   return out;

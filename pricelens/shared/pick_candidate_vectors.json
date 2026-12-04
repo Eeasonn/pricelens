@@ -1,0 +1,145 @@
+{
+  "description": "Shared tri-end candidate picking vectors locked by aggregate.ts::minPriceOfRows, priceReference.ts::pickWeekRow, and server/store.py::Store._pick_week_row.",
+  "cases": [
+    {
+      "name": "no_trust_picks_lowest_bare",
+      "rows": [
+        { "rowId": "P0000001", "price": 1000, "priceUsd": 250, "crawledAt": "2026-11-25", "bundle": false, "trusted": false },
+        { "rowId": "P0000002", "price": 920, "priceUsd": 230, "crawledAt": "2026-11-25", "bundle": false, "trusted": false },
+        { "rowId": "P0000003", "price": 980, "priceUsd": 245, "crawledAt": "2026-11-25", "bundle": false, "trusted": false }
+      ],
+      "expectedRowId": "P0000002"
+    },
+    {
+      "name": "trusted_higher_price_wins_over_cheaper_untrusted",
+      "rows": [
+        { "rowId": "P0000001", "price": 900, "priceUsd": 225, "crawledAt": "2026-11-25", "bundle": false, "trusted": false },
+        { "rowId": "P0000002", "price": 1050, "priceUsd": 262.5, "crawledAt": "2026-11-25", "bundle": false, "trusted": true }
+      ],
+      "expectedRowId": "P0000002"
+    },
+    {
+      "name": "trusted_bundle_wins_over_untrusted_bare",
+      "rows": [
+        { "rowId": "P0000001", "price": 900, "priceUsd": 225, "crawledAt": "2026-11-25", "bundle": false, "trusted": false },
+        { "rowId": "P0000002", "price": 1100, "priceUsd": 275, "crawledAt": "2026-11-25", "bundle": true, "trusted": true }
+      ],
+      "expectedRowId": "P0000002"
+    },
+    {
+      "name": "untrusted_bare_wins_over_cheaper_untrusted_bundle",
+      "rows": [
+        { "rowId": "P0000001", "price": 800, "priceUsd": 200, "crawledAt": "2026-11-25", "bundle": true, "trusted": false },
+        { "rowId": "P0000002", "price": 950, "priceUsd": 237.5, "crawledAt": "2026-11-25", "bundle": false, "trusted": false }
+      ],
+      "expectedRowId": "P0000002"
+    },
+    {
+      "name": "all_bundles_fallback_picks_lowest_bundle",
+      "rows": [
+        { "rowId": "P0000001", "price": 850, "priceUsd": 212.5, "crawledAt": "2026-11-25", "bundle": true, "trusted": false },
+        { "rowId": "P0000002", "price": 780, "priceUsd": 195, "crawledAt": "2026-11-25", "bundle": true, "trusted": false }
+      ],
+      "expectedRowId": "P0000002"
+    },
+    {
+      "name": "missing_or_zero_price_skipped_even_when_trusted",
+      "rows": [
+        { "rowId": "P0000001", "price": null, "priceUsd": null, "crawledAt": "2026-11-25", "bundle": false, "trusted": true },
+        { "rowId": "P0000002", "price": 0, "priceUsd": 0, "crawledAt": "2026-11-25", "bundle": false, "trusted": true },
+        { "rowId": "P0000003", "price": 950, "priceUsd": 237.5, "crawledAt": "2026-11-25", "bundle": false, "trusted": false }
+      ],
+      "expectedRowId": "P0000003"
+    },
+    {
+      "name": "multi_trust_fallback_picks_bare_lowest_among_trusted",
+      "rows": [
+        { "rowId": "P0000001", "price": 800, "priceUsd": 200, "crawledAt": "2026-11-25", "bundle": false, "trusted": false },
+        { "rowId": "P0000002", "price": 900, "priceUsd": 225, "crawledAt": "2026-11-25", "bundle": true, "trusted": true },
+        { "rowId": "P0000003", "price": 1000, "priceUsd": 250, "crawledAt": "2026-11-25", "bundle": false, "trusted": true },
+        { "rowId": "P0000004", "price": 960, "priceUsd": 240, "crawledAt": "2026-11-25", "bundle": false, "trusted": true }
+      ],
+      "expectedRowId": "P0000004"
+    },
+    {
+      "name": "tie_break_newer_crawled_date_wins_forward_order",
+      "rows": [
+        { "rowId": "P0000001", "price": 900, "priceUsd": 225, "crawledAt": "2026-11-24", "bundle": false, "trusted": false },
+        { "rowId": "P0000099", "price": 900, "priceUsd": 225, "crawledAt": "2026-11-26", "bundle": false, "trusted": false }
+      ],
+      "expectedRowId": "P0000099"
+    },
+    {
+      "name": "tie_break_newer_crawled_date_wins_reverse_order",
+      "rows": [
+        { "rowId": "P0000099", "price": 900, "priceUsd": 225, "crawledAt": "2026-11-26", "bundle": false, "trusted": false },
+        { "rowId": "P0000001", "price": 900, "priceUsd": 225, "crawledAt": "2026-11-24", "bundle": false, "trusted": false }
+      ],
+      "expectedRowId": "P0000099"
+    },
+    {
+      "name": "tie_break_same_date_smaller_row_id_wins_reverse_order",
+      "rows": [
+        { "rowId": "P0000020", "price": 900, "priceUsd": 225, "crawledAt": "2026-11-25", "bundle": false, "trusted": false },
+        { "rowId": "P0000005", "price": 900, "priceUsd": 225, "crawledAt": "2026-11-25", "bundle": false, "trusted": false }
+      ],
+      "expectedRowId": "P0000005"
+    },
+    {
+      "name": "tie_break_same_date_smaller_row_id_wins_forward_order",
+      "rows": [
+        { "rowId": "P0000005", "price": 900, "priceUsd": 225, "crawledAt": "2026-11-25", "bundle": false, "trusted": false },
+        { "rowId": "P0000020", "price": 900, "priceUsd": 225, "crawledAt": "2026-11-25", "bundle": false, "trusted": false }
+      ],
+      "expectedRowId": "P0000005"
+    },
+    {
+      "name": "ultralow_excluded_against_trusted_rrp",
+      "medianDealLocal": 950,
+      "rows": [
+        { "rowId": "P0000001", "price": 10, "priceUsd": 2.5, "rrp": 1000, "rrpUsd": 250, "crawledAt": "2026-11-25", "bundle": false, "trusted": false },
+        { "rowId": "P0000002", "price": 920, "priceUsd": 230, "rrp": 1000, "rrpUsd": 250, "crawledAt": "2026-11-25", "bundle": false, "trusted": false }
+      ],
+      "expectedRowId": "P0000002"
+    },
+    {
+      "name": "placeholder_rrp_99999_does_not_exclude_normal_price",
+      "medianDealLocal": 420,
+      "rows": [
+        { "rowId": "P0000001", "price": 412, "priceUsd": 103, "rrp": 99999, "rrpUsd": 24999.75, "crawledAt": "2026-11-25", "bundle": false, "trusted": false },
+        { "rowId": "P0000002", "price": 450, "priceUsd": 112.5, "rrp": 500, "rrpUsd": 125, "crawledAt": "2026-11-25", "bundle": false, "trusted": false }
+      ],
+      "expectedRowId": "P0000001"
+    },
+    {
+      "name": "ultralow_excluded_against_ref_price_usd_when_rrp_also_corrupted",
+      "refPriceUsd": 500,
+      "rows": [
+        { "rowId": "P0000001", "price": 20, "priceUsd": 5, "rrp": 20, "rrpUsd": 5, "crawledAt": "2026-11-25", "bundle": false, "trusted": false },
+        { "rowId": "P0000002", "price": 1920, "priceUsd": 480, "rrp": 2000, "rrpUsd": 500, "crawledAt": "2026-11-25", "bundle": false, "trusted": false }
+      ],
+      "expectedRowId": "P0000002"
+    },
+    {
+      "name": "all_rows_ultralow_returns_null",
+      "refPriceUsd": 500,
+      "rows": [
+        { "rowId": "P0000001", "price": 20, "priceUsd": 5, "rrp": 20, "rrpUsd": 5, "crawledAt": "2026-11-25", "bundle": false, "trusted": false }
+      ],
+      "expectedRowId": null
+    },
+    {
+      "name": "out_of_scope_trusted_row_does_not_suppress_in_scope_candidates",
+      "rows": [
+        { "rowId": "P0000001", "price": 999, "priceUsd": 250, "crawledAt": "2026-11-25", "bundle": false, "trusted": true, "inScope": false },
+        { "rowId": "P0000002", "price": 920, "priceUsd": 230, "crawledAt": "2026-11-25", "bundle": false, "trusted": false, "inScope": true }
+      ],
+      "expectedRowId": "P0000002"
+    },
+    {
+      "name": "empty_rows_returns_null",
+      "rows": [],
+      "expectedRowId": null
+    }
+  ]
+}

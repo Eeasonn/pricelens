@@ -69,7 +69,7 @@ describe('C-23 异常阈值草稿：保存前校验与换算', () => {
   it('旧值文案：只列指定的字段、去掉多余的 0；与默认值的差异按定义顺序', () => {
     const cur = { ...DEFAULT_CLEAN_CONFIG, mom_ratio: 0.3, outlier_factor: 2 };
     expect(formatThresholds(cur, thresholdDiffKeys(cur, DEFAULT_CLEAN_CONFIG))).toBe('极值倍率 2倍 · 环比波动 30%');
-    expect(formatThresholds(DEFAULT_CLEAN_CONFIG)).toBe('极值倍率 1.8倍 · 环比波动 20% · 跨平台偏离 25% · 同周版本价差 25% · 划线价比例下限 1倍 · 划线价比例上限 2倍');
+    expect(formatThresholds(DEFAULT_CLEAN_CONFIG)).toBe('极值倍率 1.8倍 · 环比波动 20% · 跨平台偏离 25% · 同周候选价差 25% · 划线价比例下限 1倍 · 划线价比例上限 2倍');
     expect(thresholdText(field('rrp_ratio_high'), undefined)).toBe('');
     expect(isDefaultThresholds(cur, DEFAULT_CLEAN_CONFIG)).toBe(false);
     expect(isDefaultThresholds(DEFAULT_CLEAN_CONFIG, DEFAULT_CLEAN_CONFIG)).toBe(true);

@@ -7,10 +7,19 @@
 // 只在采信行里取最低，没有采信行取最低，套装行只在没有非套装行时兜底；周 = 2026W48 形态。
 // ============================================================
 import type { TableRow } from '../../data/adminApi';
+import { isBetterCandidateRow, MIN_PLAUSIBLE_PRICE_FRACTION, rowIdSortKey } from '../../dataModel/aggregate';
+import { RRP_UNTRUSTED_MULTIPLE } from '../../dataModel/currency';
 
 export interface WeekPrice {
   week: string;
   price: number | null;
+}
+
+export interface PickWeekContext {
+  /** 同 SKU × 国家本币成交价中位（用于识别占位划线价 99999，与前台 currency.rrpTrustedOf 同口径） */
+  medianDealLocal?: number | null;
+  /** 型号美元基准价（用于识别价格与划线价同时脏的超低价） */
+  refPriceUsd?: number | null;
 }
 
 const num = (v: string | undefined): number | null => {
@@ -21,32 +30,71 @@ const num = (v: string | undefined): number | null => {
 const isTrusted = (r: TableRow): boolean => (r['采信'] ?? '').trim() === '是';
 const isBundle = (r: TableRow): boolean => (r['是否套装'] ?? '').trim() === '是';
 
-/** 同一 周 × 平台 的多版本行取哪一行——与主图取价同规则（dataModel/aggregate.minPriceOfRows）：
- *  有「采信」行时只在采信行里取最低；没有采信行取最低；套装行只在没有非套装行时兜底。
- *  （2026-12-04 审计 C-13：此前一律取全量最低，采信了较高价的版本之后，参考数据仍按没采信的低价算） */
-export function pickWeekRow(rows: TableRow[]): TableRow | null {
-  const priced = rows.filter((r) => num(r['平台成交价']) != null);
-  if (!priced.length) return null;
-  const trusted = priced.filter(isTrusted);
-  const pool = trusted.length ? trusted : priced;
-  const main = pool.filter((r) => !isBundle(r));
+function isImplausiblyLowTableRow(r: TableRow, price: number, ctx?: PickWeekContext): boolean {
+  if (price <= 0) return true;
+  const rrp = num(r['平台划线价']);
+  if (rrp != null && rrp > 0) {
+    const rrpTrusted = ctx?.medianDealLocal == null || rrp < ctx.medianDealLocal * RRP_UNTRUSTED_MULTIPLE;
+    if (rrpTrusted && price < rrp * MIN_PLAUSIBLE_PRICE_FRACTION) return true;
+  }
+  const refUsd = ctx?.refPriceUsd;
+  const pUsd = num(r['平台成交价(美元)']);
+  if (refUsd != null && refUsd > 0 && pUsd != null && pUsd < refUsd * MIN_PLAUSIBLE_PRICE_FRACTION) return true;
+  return false;
+}
+
+function medianLocalOfRows(rows: readonly TableRow[]): number | null {
+  const vals = rows
+    .map((r) => num(r['平台成交价']))
+    .filter((v): v is number => v != null && v > 0)
+    .sort((a, b) => a - b);
+  if (!vals.length) return null;
+  const mid = vals.length >> 1;
+  return vals.length % 2 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
+}
+
+/** 同一 周 × 平台 的多候选行取哪一行——与主图取价（aggregate.minPriceOfRows）与服务端（Store._pick_week_row）同规则：
+ *  过滤缺失/非正/超低脏价 → 有「采信」行时只在采信行里取 → 裸机优先（全是套装才回退套装）→
+ *  最低价优先 → 同价按采集日期较新优先 → 同日期按行ID 较小优先。 */
+export function pickWeekRow(rows: TableRow[], ctx?: PickWeekContext): TableRow | null {
+  const valid: { row: TableRow; price: number }[] = [];
+  for (const r of rows) {
+    const p = num(r['平台成交价']);
+    if (p == null || p <= 0) continue;
+    if (isImplausiblyLowTableRow(r, p, ctx)) continue;
+    valid.push({ row: r, price: p });
+  }
+  if (!valid.length) return null;
+  const trusted = valid.filter((x) => isTrusted(x.row));
+  const pool = trusted.length ? trusted : valid;
+  const main = pool.filter((x) => !isBundle(x.row));
   const cand = main.length ? main : pool;
   let best = cand[0];
-  for (const r of cand) if (num(r['平台成交价'])! < num(best['平台成交价'])!) best = r;
-  return best;
+  for (let i = 1; i < cand.length; i += 1) {
+    const cur = cand[i];
+    if (isBetterCandidateRow(cur.price, cur.row['采集日期'], cur.row['行ID'], best.price, best.row['采集日期'], best.row['行ID'])) {
+      best = cur;
+    }
+  }
+  return best.row;
 }
 
 /** 同平台每周价格序列（按周升序；只含有价周；每周取哪一行见 pickWeekRow） */
 export function weeklySeriesOf(rows: TableRow[], platform: string): WeekPrice[] {
+  const med = medianLocalOfRows(rows);
   const byWeek = new Map<string, TableRow[]>();
   for (const r of rows) {
     if ((r['平台'] ?? '') !== platform || num(r['平台成交价']) == null) continue;
     const w = r['周'] ?? '';
     byWeek.set(w, [...(byWeek.get(w) ?? []), r]);
   }
-  return [...byWeek.entries()]
-    .map(([week, list]) => ({ week, price: num(pickWeekRow(list)!['平台成交价'])! }))
-    .sort((a, b) => (a.week < b.week ? -1 : a.week > b.week ? 1 : 0));
+  const out: WeekPrice[] = [];
+  for (const [week, list] of byWeek.entries()) {
+    const picked = pickWeekRow(list, { medianDealLocal: med });
+    const p = picked ? num(picked['平台成交价']) : null;
+    if (p != null) out.push({ week, price: p });
+  }
+  return out.sort((a, b) => (a.week < b.week ? -1 : a.week > b.week ? 1 : 0));
 }
 
 /** 环比参考：截至 week 的最近 limit 个有价周，环比相对上一条有价周（%） */
@@ -88,6 +136,7 @@ export function momWindowOf(
 
 /** 当周该产品其它平台价（同产品键、异平台；每平台一行，取法见 pickWeekRow） */
 export function otherPlatformsAtWeek(rows: TableRow[], week: string, exceptPlatform: string): { platform: string; price: number | null }[] {
+  const med = medianLocalOfRows(rows);
   const byPlatform = new Map<string, TableRow[]>();
   for (const r of rows) {
     if ((r['周'] ?? '') !== week || num(r['平台成交价']) == null) continue;
@@ -95,9 +144,13 @@ export function otherPlatformsAtWeek(rows: TableRow[], week: string, exceptPlatf
     if (pf === exceptPlatform) continue;
     byPlatform.set(pf, [...(byPlatform.get(pf) ?? []), r]);
   }
-  return [...byPlatform.entries()]
-    .map(([platform, list]) => ({ platform, price: num(pickWeekRow(list)!['平台成交价'])! }))
-    .sort((a, b) => (a.platform < b.platform ? -1 : 1));
+  const out: { platform: string; price: number | null }[] = [];
+  for (const [platform, list] of byPlatform.entries()) {
+    const picked = pickWeekRow(list, { medianDealLocal: med });
+    const p = picked ? num(picked['平台成交价']) : null;
+    if (p != null) out.push({ platform, price: p });
+  }
+  return out.sort((a, b) => (a.platform < b.platform ? -1 : 1));
 }
 
 export interface PriceStats {
@@ -156,6 +209,7 @@ export function rrpSeriesOf(
   week: string,
   limit = 8,
 ): { week: string; price: number | null; rrp: number | null; discount: number | null }[] {
+  const med = medianLocalOfRows(rows);
   const byWeek = new Map<string, TableRow[]>();
   for (const r of rows) {
     if ((r['平台'] ?? '') !== platform) continue;
@@ -166,7 +220,7 @@ export function rrpSeriesOf(
   return [...byWeek.entries()]
     .map(([w, list]) => {
       // 折后价取选中的那一行（采信优先 → 非套装优先 → 最低）；该行没填划线价时退回同周其它行里最高的划线价
-      const pick = pickWeekRow(list);
+      const pick = pickWeekRow(list, { medianDealLocal: med });
       const price = pick ? num(pick['平台成交价']) : null;
       let rrp = pick ? num(pick['平台划线价']) : null;
       if (rrp == null) {
@@ -196,6 +250,7 @@ export function allPlatformsAtWeek(
   rows: TableRow[],
   week: string,
 ): { platform: string; price: number; diffPct: number | null; median: number | null }[] {
+  const medAll = medianLocalOfRows(rows);
   const byPf = new Map<string, TableRow[]>();
   for (const r of rows) {
     if ((r['周'] ?? '') !== week) continue;
@@ -205,7 +260,7 @@ export function allPlatformsAtWeek(
   }
   const picked: { platform: string; price: number }[] = [];
   for (const [pf, list] of byPf) {
-    const pick = pickWeekRow(list);
+    const pick = pickWeekRow(list, { medianDealLocal: medAll });
     if (pick) picked.push({ platform: pf, price: num(pick['平台成交价'])! });
   }
   picked.sort((a, b) => a.price - b.price);
@@ -219,7 +274,85 @@ export function allPlatformsAtWeek(
   }));
 }
 
-/** 同周同平台全部版本（同周版本价差参考；按价升序 + 相对最低版本%） */
+/** 候选组展示排序（REQ-03）：(采集日期, 颜色, 店铺, 版本说明, 行ID)，不依赖「版本」列 */
+export function sortCandidateRows(rows: readonly TableRow[]): TableRow[] {
+  const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  return [...rows].sort((a, b) => {
+    const c1 = cmpStr((a['采集日期'] ?? '').trim(), (b['采集日期'] ?? '').trim());
+    if (c1 !== 0) return c1;
+    const c2 = cmpStr((a['颜色'] ?? '').trim(), (b['颜色'] ?? '').trim());
+    if (c2 !== 0) return c2;
+    const c3 = cmpStr((a['店铺'] ?? '').trim(), (b['店铺'] ?? '').trim());
+    if (c3 !== 0) return c3;
+    const c4 = cmpStr((a['版本说明'] ?? '').trim(), (b['版本说明'] ?? '').trim());
+    if (c4 !== 0) return c4;
+    const [ak0, ak1, ak2] = rowIdSortKey(a['行ID']);
+    const [bk0, bk1, bk2] = rowIdSortKey(b['行ID']);
+    return ak0 - bk0 || ak1 - bk1 || cmpStr(ak2, bk2);
+  });
+}
+
+export interface CandidateComparisonItem {
+  row: TableRow;
+  ordinal: number;
+  rowId: string;
+  color: string;
+  store: string;
+  crawledAt: string;
+  version: string;
+  note: string;
+  trusted: boolean;
+  bundle: boolean;
+  price: number | null;
+  rrp: number | null;
+  url: string;
+  screenshot: string;
+  isPicked: boolean;
+  diffFromPickedPct: number | null;
+}
+
+/** 同周同平台全部候选（候选弹层与异常展开面板共用）：按业务序排号，标出当前取价候选及相对取价候选价差% */
+export function candidatesAtWeek(
+  rows: TableRow[],
+  platform: string,
+  week: string,
+  ctx?: PickWeekContext,
+): CandidateComparisonItem[] {
+  const group = sortCandidateRows(
+    rows.filter((r) => (r['平台'] ?? '') === platform && (r['周'] ?? '') === week),
+  );
+  const picked = pickWeekRow(group, ctx ?? { medianDealLocal: medianLocalOfRows(rows) });
+  const pickedId = picked?.['行ID'] ?? null;
+  const pickedPrice = picked ? num(picked['平台成交价']) : null;
+  return group.map((r, idx) => {
+    const price = num(r['平台成交价']);
+    const isPicked = picked != null && (pickedId ? r['行ID'] === pickedId : r === picked);
+    const diffFromPickedPct =
+      price != null && pickedPrice != null && pickedPrice > 0
+        ? Math.round(((price - pickedPrice) / pickedPrice) * 1000) / 10
+        : null;
+    return {
+      row: r,
+      ordinal: idx + 1,
+      rowId: r['行ID'] ?? '',
+      color: (r['颜色'] ?? '').trim(),
+      store: (r['店铺'] ?? '').trim(),
+      crawledAt: (r['采集日期'] ?? '').trim(),
+      version: (r['版本'] ?? '').trim() || '1',
+      note: (r['版本说明'] ?? '').trim(),
+      trusted: isTrusted(r),
+      bundle: isBundle(r),
+      price,
+      rrp: num(r['平台划线价']),
+      url: (r['链接'] ?? '').trim(),
+      screenshot: (r['截图'] ?? '').trim(),
+      isPicked,
+      diffFromPickedPct,
+    };
+  });
+}
+
+/** 同周同平台全部版本（兼容旧调用与单测；按价升序 + 相对最低%） */
 export function versionsAtWeek(
   rows: TableRow[],
   platform: string,

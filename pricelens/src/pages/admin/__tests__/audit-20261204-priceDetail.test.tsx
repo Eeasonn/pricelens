@@ -215,7 +215,7 @@ describe('C-01 同组精确匹配（查询链路把空值筛选当「不筛」�
     expect(callsOf(adminApi.refreshPack).length).toBe(1);
   });
 
-  it('改版本弹层：只列同组版本（采信时不会被别组的采信行牵连）', async () => {
+  it('候选对比弹层：只列同组候选（采信时不会被别组的采信行牵连）', async () => {
     h.rows = [
       ...baseRows(),
       row('P8', '2026W48', '1', '12+512GB', '', 'OZON', '74990', { 采信: '是' }),
@@ -223,10 +223,10 @@ describe('C-01 同组精确匹配（查询链路把空值筛选当「不筛」�
     renderPage();
     await screen.findAllByText('M1');
     await openRowMenu('P1');
-    fireEvent.click(await screen.findByText('改版本（当周各版本 / 采信）'));
+    fireEvent.click(await screen.findByText('候选（当周各候选 / 采信）'));
     const dialog = await screen.findByRole('dialog');
-    await within(dialog as HTMLElement).findAllByTestId('trust-version');
-    expect(within(dialog as HTMLElement).getAllByTestId('trust-version').length).toBe(2);
+    await within(dialog as HTMLElement).findAllByTestId('trust-candidate');
+    expect(within(dialog as HTMLElement).getAllByTestId('trust-candidate').length).toBe(2);
   });
 
   it('新增行还没入库：处理菜单不执行，提示先保存', async () => {
@@ -236,7 +236,7 @@ describe('C-01 同组精确匹配（查询链路把空值筛选当「不筛」�
     const fresh = document.querySelector('tr[data-row-key^="__new_"]');
     expect(fresh).toBeTruthy();
     fireEvent.click(within(fresh as HTMLElement).getByTestId('row-actions'));
-    fireEvent.click(await screen.findByText('改版本（当周各版本 / 采信）'));
+    fireEvent.click(await screen.findByText('候选（当周各候选 / 采信）'));
     expect(await screen.findByText('新增行保存后才能处理')).toBeTruthy();
     expect(document.querySelector('.ant-modal')).toBeNull();
     expect(priceWrites().length).toBe(0);
@@ -553,7 +553,7 @@ function normalized(css: string): string {
 
 describe('C-22 价格明细页状态与文案', () => {
   const trustBtn = (id: string): HTMLButtonElement => {
-    const btn = rowEl(id).querySelector<HTMLButtonElement>('button[aria-label="采信此版本"], button[aria-label="取消采信此版本"]');
+    const btn = rowEl(id).querySelector<HTMLButtonElement>('button[aria-label="采信此候选"], button[aria-label="取消采信此候选"]');
     if (!btn) throw new Error(`行 ${id} 没有采信按钮`);
     return btn;
   };
@@ -571,11 +571,11 @@ describe('C-22 价格明细页状态与文案', () => {
     expect(trustBtn('P1').tabIndex).toBe(0);
     expect(trustBtn('P1').getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(trustBtn('P1'));
-    await waitFor(() => expect(trustBtn('P1').getAttribute('aria-label')).toBe('取消采信此版本'));
+    await waitFor(() => expect(trustBtn('P1').getAttribute('aria-label')).toBe('取消采信此候选'));
     expect(trustBtn('P1').getAttribute('aria-pressed')).toBe('true');
     expect(trustBtn('P1').textContent).toBe('采信');
     fireEvent.click(trustBtn('P1'));
-    await waitFor(() => expect(trustBtn('P1').getAttribute('aria-label')).toBe('采信此版本'));
+    await waitFor(() => expect(trustBtn('P1').getAttribute('aria-label')).toBe('采信此候选'));
   });
 
   it('删除确认里的备份提示按角色：数据维护角色没有被指向他进不去的「备份恢复」', async () => {

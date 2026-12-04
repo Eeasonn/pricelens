@@ -318,20 +318,50 @@ def build_products_and_facts(price_rows, idx, ladders):
             'promo': (r.get('促销权益') or '').strip() or None,
             'url': url,
             'shot': (r.get('截图') or '').strip(),
+            'cand_color': (r.get('颜色') or '').strip(),
+            'cand_store': (r.get('店铺') or '').strip(),
             't': (r.get('采集日期') or '').strip(),
             'rid': int(rid[1:]) if re.match(r'^P\d+$', rid) else 0,
             'cc': cc, 'usd': (price / fx if price is not None and fx else None),
             'rrp_usd': (rrp / fx if rrp is not None and fx else None),
         })
 
-    # ---- 参考价 / 档位（型号级；虚高划线价不进参考价） ----
+    # ---- 参考价 / 档位（型号级；每 周 × SKU × 渠道 组只投 1 票，避免同组多颜色候选拉偏中位数与档位） ----
+    def _pick_fact_group(rs):
+        valid = [x for x in rs if x['usd'] is not None and x['usd'] > 0]
+        if not valid:
+            return None
+        trusted = [x for x in valid if x['tr'] == 1]
+        pool = trusted or valid
+        bare = [x for x in pool if x['b'] == 0]
+        pool = bare or pool
+        best = pool[0]
+        for cur in pool[1:]:
+            if cur['usd'] != best['usd']:
+                if cur['usd'] < best['usd']:
+                    best = cur
+            elif (cur['t'] or '')[:10] != (best['t'] or '')[:10]:
+                if (cur['t'] or '')[:10] > (best['t'] or '')[:10]:
+                    best = cur
+            else:
+                cr = (0, cur['rid']) if cur['rid'] else (1, 0)
+                br = (0, best['rid']) if best['rid'] else (1, 0)
+                if cr < br:
+                    best = cur
+        return best
+
+    by_wsh = defaultdict(list)
+    for f in fact_rows:
+        by_wsh[(f['w'], f['s'], f['h'])].append(f)
+    picked_facts = [p for rs in by_wsh.values() if (p := _pick_fact_group(rs)) is not None]
+
     ind_of_mid = {m['mid']: INDUSTRY_CODE.get(m['mkey'][0], '') for m in sku_meta.values()}
     sku_cc_prices = defaultdict(list)
-    for f in fact_rows:
+    for f in picked_facts:
         sku_cc_prices[(f['s'], f['cc'])].append(f['usd'])
     sku_cc_med = {k: median(v) for k, v in sku_cc_prices.items()}
     rrp_m, prc_m, rrp_cc, prc_cc = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list)
-    for f in fact_rows:
+    for f in picked_facts:
         mid = sku_meta[f['s']]['mid']
         if f['usd'] is not None:
             prc_m[mid].append(f['usd'])
@@ -405,7 +435,7 @@ def build_products_and_facts(price_rows, idx, ladders):
     wi = {w: i for i, w in enumerate(weeks)}
     si = {s: i for i, s in enumerate(skus)}
     hi = {c: i for i, c in enumerate(chs)}
-    dicts = {k: [] for k in ('url', 'shot', 'inst', 'promo', 'seller')}
+    dicts = {k: [] for k in ('url', 'shot', 'inst', 'promo', 'seller', 'candColor', 'candStore')}
     dpos = {k: {} for k in dicts}
 
     def didx(kind, val):
@@ -416,7 +446,7 @@ def build_products_and_facts(price_rows, idx, ladders):
             dicts[kind].append(val)
         return pos[key]
 
-    cols = {k: [] for k in ('w', 's', 'h', 'rrp', 'p', 'fx', 'dd', 'da', 'b', 'tr', 'inst', 'promo', 'url', 'shot', 'seller', 't', 'rid')}
+    cols = {k: [] for k in ('w', 's', 'h', 'rrp', 'p', 'fx', 'dd', 'da', 'b', 'tr', 'inst', 'promo', 'url', 'shot', 'seller', 'ccol', 'cstore', 't', 'rid')}
     for f in fact_rows:
         cols['w'].append(wi[f['w']])
         cols['s'].append(si[f['s']])
@@ -433,16 +463,18 @@ def build_products_and_facts(price_rows, idx, ladders):
         cols['url'].append(didx('url', f['url']))
         cols['shot'].append(didx('shot', f['shot']))
         cols['seller'].append(didx('seller', EMPTY))
+        cols['ccol'].append(didx('candColor', f['cand_color']))
+        cols['cstore'].append(didx('candStore', f['cand_store']))
         cols['t'].append(f['t'])
         cols['rid'].append(f['rid'])
     fact_pack = {'v': 2, 'weeks': weeks, 'skus': skus, 'channels': chs, 'dict': dicts, 'cols': cols}
     raw = json.dumps(fact_pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     fact_b64 = base64.b64encode(gzip.compress(raw, compresslevel=6, mtime=0)).decode('ascii')
 
-    # 给其它部件用的索引：SKU 行数（按国家）、国家 × 平台行数、我司型号成交价
+    # 给其它部件用的索引：SKU 行数（按国家）、国家 × 平台行数、我司型号成交价（按组取价中位数）
     sku_rows_cc = Counter((f['s'], f['cc']) for f in fact_rows)
     model_usd_cc = defaultdict(list)
-    for f in fact_rows:
+    for f in picked_facts:
         model_usd_cc[(sku_meta[f['s']]['mid'], f['cc'])].append(f['usd'])
     return {
         'products': products, 'channels': dim_channel, 'factPackB64': fact_b64,

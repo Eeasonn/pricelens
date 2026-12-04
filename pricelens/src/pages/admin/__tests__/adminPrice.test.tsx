@@ -206,23 +206,24 @@ describe('价格明细合并页', () => {
     const row4 = document.querySelector('tr[data-row-key="P0000004"]');
     expect(row4?.querySelector('[data-testid="anomaly-mark"]')).toBeNull();
     fireEvent.click(within(row2 as HTMLElement).getByTestId('row-actions'));
-    expect(await screen.findByText('改版本（当周各版本 / 采信）')).toBeTruthy();
+    expect(await screen.findByText('候选（当周各候选 / 采信）')).toBeTruthy();
+    expect(screen.getByText('删除此候选')).toBeTruthy();
     expect(screen.getByText('删除该周数据')).toBeTruthy();
     expect(screen.getByText('重新采集并补录')).toBeTruthy();
     expect(screen.getByText('忽略此异常')).toBeTruthy();
   });
 
-  it('改版本弹层列出该周×产品×平台×配置的全部版本行，可采信任一行', async () => {
+  it('候选对比弹层列出该周×产品×平台×配置的全部候选行，可采信任一行', async () => {
     renderPage();
     await screen.findAllByText('Pura 90s Pro Max');
     const row1 = document.querySelector('tr[data-row-key="P0000001"]')!;
     fireEvent.click(within(row1 as HTMLElement).getByTestId('row-actions'));
-    fireEvent.click(await screen.findByText('改版本（当周各版本 / 采信）'));
+    fireEvent.click(await screen.findByText('候选（当周各候选 / 采信）'));
     const dialog = await screen.findByRole('dialog');
-    expect(await within(dialog as HTMLElement).findByText('补采')).toBeTruthy(); // 版本 2 的版本说明
-    const trustButtons = await within(dialog as HTMLElement).findAllByTestId('trust-version');
+    expect(await within(dialog as HTMLElement).findByText('补采')).toBeTruthy(); // 候选 2 的版本说明
+    const trustButtons = await within(dialog as HTMLElement).findAllByTestId('trust-candidate');
     expect(trustButtons.length).toBe(2);
-    fireEvent.click(trustButtons[1]); // 采信版本 2
+    fireEvent.click(trustButtons[1]); // 采信第 2 条候选
     await waitFor(() => expect(callsOf(writeRows).length).toBeGreaterThan(0));
     const [table, upserts] = callsOf(writeRows)[0] as [string, Record<string, string>[]];
     expect(table).toBe('价格主表');

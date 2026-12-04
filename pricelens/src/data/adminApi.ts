@@ -579,8 +579,8 @@ export function loadStaticTables(): Promise<StaticTables> {
 
 export const PRICE_COLUMNS = [
   '行ID', '周', '版本', '版本说明', '采信', '采集日期', '国家编码', '国家名', '区域', '币种', '汇率(本币/美元)',
-  '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质',
-  '平台', '平台成交价', '平台划线价', '折扣率', '平台成交价(美元)', '平台划线价(美元)',
+  '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '颜色',
+  '平台', '店铺', '平台成交价', '平台划线价', '折扣率', '平台成交价(美元)', '平台划线价(美元)',
   '是否套装', '分期', '促销权益', '链接', '截图',
 ];
 
@@ -628,7 +628,9 @@ export function priceRowsFromFacts(): TableRow[] {
       配置4: '',
       网络制式: minor.网络制式,
       材质: minor.材质,
+      颜色: f.cand_color ?? '',
       平台: channelBy.get(f.channel_id)?.platform ?? '',
+      店铺: f.cand_store ?? '',
       平台成交价: num(f.price_local),
       平台划线价: num(f.rrp_local),
       折扣率: num(f.discount_actual),

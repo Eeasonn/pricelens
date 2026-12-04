@@ -172,6 +172,10 @@ export interface FactPriceWeekly {
   /** 采信版本（价格主表「采信」= 是，2026-12-02 待办 61）：同 SKU 同周候选里有采信行时，
    *  前台取价只在采信行里取最低；缺省 / false = 未采信（旧数据包没有 tr 列 = 全部未采信）。 */
   trusted?: boolean;
+  /** 价格候选的颜色属性（价格主表「颜色」列，2026-12-04；独立于 DimProduct.color 的次要配置语义） */
+  cand_color?: string;
+  /** 价格候选的店铺属性（价格主表「店铺」列，2026-12-04；独立于已退役的 seller 筛选列） */
+  cand_store?: string;
 }
 
 // ---------------- 真实销量（PSI 周表，2026-11-17 Eason 契约） ----------------
@@ -284,6 +288,15 @@ export interface SeriesPoint {
   /** 取数渠道（平台-店铺显示名，如 OZON 3P；自动口径每周随最低价来源变化） */
   channelName?: string | null;
   platform?: string | null; // 取价平台（dim_channel.platform，随最低价行带出；明细表平台列）
+  /** 取价候选来源信息（REQ-16）：颜色 / 店铺 / 采集日期 / 行ID / 所在周 / 同组候选数 / SKU / 是否采信 */
+  candColor?: string;
+  candStore?: string;
+  crawledAt?: string;
+  rowId?: string;
+  candWeek?: string;
+  candidateCount?: number;
+  candSkuId?: string;
+  candTrusted?: boolean;
 }
 
 /** 一条系列 = 一个"产品名+配置"聚合（多颜色 SKU 已按均值聚合） */

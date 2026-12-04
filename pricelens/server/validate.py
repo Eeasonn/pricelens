@@ -283,10 +283,10 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
             suggestions.append(f'{expect:.2f}')
             suggest_fields.append(usd_col)
 
-    # 采信（待办 61）：「是」= 人工采信该版本（前台取价只在采信行里取最低）；空 = 未采信
+    # 采信（待办 61）：「是」= 人工采信该候选（前台取价只在采信行里取最低）；空 = 未采信
     trust = (row.get('采信') or '').strip()
     if trust and trust not in ('是',):
-        reasons.append('采信应为空或「是」（同组只采信一个版本）')
+        reasons.append('采信应为空或「是」（同组只采信一个候选）')
 
     # 5. 配置口径（按产业）
     c1 = (row.get('配置1') or '').strip()
@@ -343,15 +343,21 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
     if '价格主表' in tables.URL_VALIDATED_TABLES:
         check_links(row, LINK_COLUMNS['价格主表'], reasons)
 
-    # 8. 行键唯一
-    key = row_key_of('价格主表', {**row, '版本': batch})
+    # 8. 行键唯一（周 × 版本 × 采集日期 × 国家编码 × 平台 × 店铺 × 品牌 × 型号 × 配置1–4 × 网络制式 × 材质 × 颜色）
+    key = row_key_of('价格主表', {**row, '版本': batch, '采集日期': norm_date or crawl_date})
     if key in batch_keys:
-        reasons.append(f'行键与第 {batch_keys[key]} 行重复（周×版本×国家×平台×品牌×型号×配置×次要配置）')
+        reasons.append(
+            f'行键与第 {batch_keys[key]} 行重复'
+            f'（同一周、同一采集日期、同一店铺、同一颜色已有一行；如确实是另一条观测，把『版本』填 2）'
+        )
     elif key in existing_keys:
         hit = existing_keys[key]
         own_id = (row.get('行ID') or '').strip()
         if hit != own_id:
-            reasons.append(f'行键与表内 {hit} 重复')
+            reasons.append(
+                f'行键与表内 {hit} 重复'
+                f'（同一周、同一采集日期、同一店铺、同一颜色已有一行；如确实是另一条观测，把『版本』填 2）'
+            )
 
     # 9. 行ID 状态
     row_id = (row.get('行ID') or '').strip()
@@ -371,12 +377,15 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
 # ---------------- 补齐（提交前的通用补全） ----------------
 
 def autofill_price_row(row, catalogs):
-    """国家名/区域/币种为空时按该国已有行补齐；采集日期规范化为 YYYY-MM-DD；
+    """国家名/区域/币种为空时按该国已有行补齐；采集日期规范化为 YYYY-MM-DD；颜色/店铺去首尾空白；
     两个美元价为空时按 价格÷汇率 算（2 位）。返回新 dict（不改原行）。"""
     out = dict(row)
     norm_d = normalize_date(out.get('采集日期'))
     if norm_d:
         out['采集日期'] = norm_d
+    for col in ('颜色', '店铺'):
+        if col in out and isinstance(out[col], str):
+            out[col] = out[col].strip()
     cc = (out.get('国家编码') or '').strip()
     info = catalogs['country_info'].get(cc) or {}
     for col in ('国家名', '区域', '币种'):

@@ -15,7 +15,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Button, ConfigProvider, Select, Tooltip } from 'antd';
 import { DownloadOutlined, ExportOutlined, QuestionCircleOutlined, ToolOutlined } from '@ant-design/icons';
 import { filterBarTheme } from '../../components/FilterBar';
-import { canAccessAdmin } from '../../access/role';
+import { canAccessAdmin, canEditConfig } from '../../access/role';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import { getCurrentCountry } from '../../state/currentScope';
 import BrandDot, { fullModelName } from '../../components/BrandMark';
@@ -453,8 +453,9 @@ export default function TrendTables(props: {
   };
 
   /** 前台 → 管理台「价格明细」的入口（2026-12-02 Eason：发现数据点异常时能简单跳过去确认修复，不喧宾夺主）：
-   *  只对管理员显示；参数 cc / industry / brand / model 由管理台合并页预设筛选 */
-  const adminHref = (s?: Series): string => {
+   *  只对管理员/维护人员显示；参数 cc / industry / brand / model 由管理台合并页预设筛选；
+   *  传入 point 时补充 platform / week / row / openCandidates=1，直达该组候选对比面板（REQ-16）。 */
+  const adminHref = (s?: Series, pt?: SeriesPoint): string => {
     const sp = s ? specByKeyOf(s) : null;
     const params = new URLSearchParams({ p: 'config', s: 'price', cc: getCurrentCountry() });
     if (s) {
@@ -462,6 +463,12 @@ export default function TrendTables(props: {
       params.set('brand', s.brand);
       // 管理台按型号原始名（model_name）预设筛选；传播名只是呈现层
       if (sp?.model_name) params.set('model', sp.model_name);
+    }
+    if (pt) {
+      if (pt.platform) params.set('platform', pt.platform);
+      if (pt.candWeek) params.set('week', pt.candWeek);
+      if (pt.rowId) params.set('row', pt.rowId);
+      params.set('openCandidates', '1');
     }
     return `?${params.toString()}`;
   };
@@ -472,6 +479,7 @@ export default function TrendTables(props: {
     return ind ? INDUSTRY_LABELS[ind] ?? ind : '';
   };
   const canFix = canAccessAdmin();
+  const canEditCandidates = canEditConfig();
 
   /** 整行区块（组头 / 区块标题）：外层整行占位（阻断自动排布补位，底色/分隔线满行），
    *  内层内容盒钉在左缘、横向滚动始终可见。ARIA：外层 = row、内层 = 跨全列的列头 */
@@ -664,18 +672,56 @@ export default function TrendTables(props: {
               );
             }),
           )
-          // 平台-店铺行（第一百六十二轮，Eason）：该时点取数来源；自动口径每周可随
-          // 最低价来源变化，逐列说明
+          // 平台-店铺行（第一百六十二轮 + REQ-16 价格候选来源）：展示取数渠道与候选来源
+          // （颜色 · 店铺 · 采集日期，所有用户含静态只读版均可见）；多候选且有权编辑时展示「N 个候选」入口
           rows.push(typeCell('平台-店铺', main, `${p}-chan`));
           rows.push(
             ...cols.map(({ bk, i }, ri) => {
-              const chan = s.points[i]?.channelName ?? null;
+              const pt = s.points[i];
+              const chan = pt?.channelName ?? null;
+              const candSource = pt ? [pt.candColor, pt.candStore, pt.crawledAt].filter(Boolean).join(' · ') : '';
+              const candCnt = pt?.candidateCount ?? 0;
+              const showCandLink = canEditCandidates && candCnt > 1 && Boolean(pt);
+              const tipParts = [
+                chan ? `取数渠道：${chan}` : '',
+                candSource ? `取价来源：${candSource}` : '',
+                pt?.candTrusted ? '已人工采信' : '',
+                candCnt > 1 ? `当周同平台共 ${candCnt} 条候选` : '',
+              ].filter(Boolean);
               return (
                 <div key={`${p}-chan-${bk.id}`} role="cell" style={{ ...cell(3 + ri), gridColumn: String(4 + ri), background: bg }}>
                   {chan ? (
-                    <span title={`该时点取数渠道：${chan}`} style={{ fontSize: 11, color: color.body, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {chan}
-                    </span>
+                    <div
+                      title={tipParts.join('；')}
+                      style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0, width: '100%' }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                        <span style={{ fontSize: 11, color: color.body, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {chan}
+                        </span>
+                        {showCandLink && (
+                          <a
+                            href={adminHref(s, pt)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-testid="detail-candidates-link"
+                            aria-label={`查看当周 ${candCnt} 个价格候选`}
+                            style={{ fontSize: 10, color: color.link, whiteSpace: 'nowrap', flexShrink: 0, textDecoration: 'underline', textUnderlineOffset: 2 }}
+                          >
+                            <span className="tnum">{candCnt}</span> 个候选
+                          </a>
+                        )}
+                      </span>
+                      {candSource && (
+                        <span
+                          className="tnum"
+                          data-testid="detail-candidate-source"
+                          style={{ fontSize: 10, lineHeight: '13px', color: color.mute, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                        >
+                          {candSource}
+                        </span>
+                      )}
+                    </div>
                   ) : (
                     emptyCell
                   )}

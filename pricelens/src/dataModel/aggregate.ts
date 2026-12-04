@@ -316,48 +316,98 @@ function shopLabelOf(row: FactPriceWeekly): string {
  *  全部走此函数——此前仅看板排除套装，同一 SKU 同一周跨页面出现两个价格。 */
 
 /** 低侧异常价判定阈值：价格低于参照价 5% 视为采集脏点、不参与最低价比较 */
-const MIN_PLAUSIBLE_PRICE_FRACTION = 0.05;
+export const MIN_PLAUSIBLE_PRICE_FRACTION = 0.05;
+
+export interface ImplausibleContext {
+  /** 可选覆盖：用于脱离全局包的单测或管理台参考（本币成交价中位） */
+  medianDealLocal?: number | null;
+  /** 可选覆盖：用于脱离全局包的单测或管理台参考（型号美元基准价） */
+  refPriceUsd?: number | null;
+}
+
+/** 行ID 比较键：P0000012 → [0, 12, 'P0000012']，确保数字序与字符串序在三端完全一致；空 ID 排最后 */
+export function rowIdSortKey(id: string | undefined): [number, number, string] {
+  const s = (id ?? '').trim();
+  if (!s) return [2, 0, ''];
+  const m = /^[A-Za-z]?(\d+)$/.exec(s);
+  return m ? [0, Number(m[1]), s] : [1, 0, s];
+}
+
+/** 同价平局确定性规则（REQ-07）：先比价格低；同价时采集日期较新优先；同日期再按行ID 较小优先。
+ *  若两行都无日期且无行ID，保持先出现者优先（兼容旧合成单测）。 */
+export function isBetterCandidateRow(
+  candPrice: number,
+  candDate: string | undefined,
+  candRowId: string | undefined,
+  bestPrice: number,
+  bestDate: string | undefined,
+  bestRowId: string | undefined,
+): boolean {
+  if (candPrice !== bestPrice) return candPrice < bestPrice;
+  const cd = (candDate ?? '').trim().slice(0, 10);
+  const bd = (bestDate ?? '').trim().slice(0, 10);
+  if (cd !== bd) return cd > bd;
+  const [ck0, ck1, ck2] = rowIdSortKey(candRowId);
+  const [bk0, bk1, bk2] = rowIdSortKey(bestRowId);
+  if (ck0 !== bk0) return ck0 < bk0;
+  if (ck1 !== bk1) return ck1 < bk1;
+  return ck2 < bk2;
+}
+
+function defaultPreferRow<R>(cand: { row: R; price: number }, best: { row: R; price: number }): boolean {
+  const cr = cand.row as Partial<FactPriceWeekly>;
+  const br = best.row as Partial<FactPriceWeekly>;
+  return isBetterCandidateRow(cand.price, cr.crawled_at, cr.row_id, best.price, br.crawled_at, br.row_id);
+}
 
 /**
  * 低侧异常价守卫（数据正确性）：零/负价与「低于参照价 5%」的超低价不参与取最低——
  * 脏点直插最低价线会拉穿看板 / 总览 / 预警等全部取价路径（已知脏点：RU W19 批量
  * iPhone 折后 $6.76、Amazfit $1.83；PH/TH Shopee 十几美元的名表）。参照分两层：
- * ① 行内 rrp_usd——抓 RRP 正常、仅价格列脏的行；仅当行内 RRP 可信时生效
+ * ① 行内 rrp_usd（或本币缺失 USD 时用 rrp_local）——抓 RRP 正常、仅价格列脏的行；仅当行内 RRP 可信时生效
  *    （2026-11-29 审计修复 P1-7：占位划线价 999 / 9999 / 99999 时方向相反——脏的是 RRP
  *    列、价格是正常价，如 MY FreeBuds Neo 412 MYR 对 rrp=9999，此前被本规则整行剔除
  *    成缺采；可信判定见 currency.rrpTrustedOf）；
  * ② 该 SKU 的 ref_price_usd（跨国官网 RRP 中位数）——W19 脏批整行自洽（rrp 与
  *    price 同被污染、rrp_usd == price_usd），行内参照失效，只能靠跨行参照识别。
- * price_usd 缺失（无法判定，部分本币行）不拦，维持原口径。
+ * 价格缺失无法判定时不拦，维持原口径。
  */
-function implausiblyLowRow(row: Partial<FactPriceWeekly>): boolean {
-  const p = row.price_usd;
-  if (p == null) return false;
-  if (p <= 0) return true;
-  // 规则 ① 的前提 = 行内 RRP 可信（P1-7）；短路在价格比较之后，热路径只在候选脏行上多一次查表
-  if (row.rrp_usd != null && p < row.rrp_usd * MIN_PLAUSIBLE_PRICE_FRACTION && rrpTrustedOf(row)) return true;
-  const ref = productRowBySku(row.sku_id ?? '')?.ref_price_usd;
-  return ref != null && p < ref * MIN_PLAUSIBLE_PRICE_FRACTION;
+function implausiblyLowRow(row: Partial<FactPriceWeekly>, ctx?: ImplausibleContext): boolean {
+  const pUsd = row.price_usd;
+  const pLoc = row.price_local;
+  if (pUsd != null && pUsd <= 0) return true;
+  if (pLoc != null && pLoc <= 0) return true;
+  const rrpTrusted = (): boolean => {
+    if (ctx && ctx.medianDealLocal != null && row.rrp_local != null) {
+      return row.rrp_local < ctx.medianDealLocal * 3;
+    }
+    return rrpTrustedOf(row);
+  };
+  if (pUsd != null && row.rrp_usd != null && pUsd < row.rrp_usd * MIN_PLAUSIBLE_PRICE_FRACTION && rrpTrusted()) return true;
+  if (pUsd == null && pLoc != null && row.rrp_local != null && pLoc < row.rrp_local * MIN_PLAUSIBLE_PRICE_FRACTION && rrpTrusted()) return true;
+  const ref = ctx && ctx.refPriceUsd !== undefined ? ctx.refPriceUsd : productRowBySku(row.sku_id ?? '')?.ref_price_usd;
+  return pUsd != null && ref != null && pUsd < ref * MIN_PLAUSIBLE_PRICE_FRACTION;
 }
 
 export function minPriceOfRows<R extends { bundle: boolean }>(
   rows: Iterable<R>,
   priceOf: (row: R) => number | null,
-  prefer: (cand: { row: R; price: number }, best: { row: R; price: number }) => boolean = (c, b) => c.price < b.price,
+  prefer: (cand: { row: R; price: number }, best: { row: R; price: number }) => boolean = defaultPreferRow,
+  ctx?: ImplausibleContext,
 ): { row: R; price: number } | null {
   // 采信版本规则（2026-12-02 待办 61，唯一一处新取价规则、全站通用）：候选行里有
   // 「采信」行（价格主表「采信」= 是，事实行 trusted）时只在采信行里取最低；
   // 没有采信行时维持原口径。取最低价的多条路径（看板 / 预警 / 总览 / 平台价差等）
   // 都经本函数，天然同受益；不按具体型号 / 品牌 / 国家分支。
-  // 候选 = priceOf 给出价格的行（渠道 / 卖家口径的过滤写在 priceOf 里）且不是异常价行；
+  // 候选 = priceOf 给出正价格的行（渠道 / 卖家口径的过滤写在 priceOf 里）且不是异常价行；
   // 采信只在候选行里判（2026-12-04 审计 E-01：此前对传入的全部行判采信——同一 SKU 同一周
   // 只要在别的平台 / 卖家有一条采信行，当前口径里的非采信行就全被跳过，该周变成缺采）
   const candidates: { row: R; price: number }[] = [];
   for (const row of rows) {
     const v = priceOf(row);
-    if (v == null) continue;
+    if (v == null || v <= 0) continue;
     // 异常价行整行剔除（含套装兜底路径），取最低的多条路径同受益
-    if (implausiblyLowRow(row as Partial<FactPriceWeekly>)) continue;
+    if (implausiblyLowRow(row as Partial<FactPriceWeekly>, ctx)) continue;
     candidates.push({ row, price: v });
   }
   const trustedOnly = candidates.some((c) => (c.row as Partial<FactPriceWeekly>).trusted === true);
@@ -783,18 +833,39 @@ export function buildSeries(q: SeriesQuery): Series[] {
         }
       }
 
-      // url / 取价店铺 / offer / 平台：周 = 该周最低价所在行；月/季 = 桶内首个有值周。
+      // url / 取价店铺 / offer / 平台 / 取价候选来源：周 = 该周最低价所在行；月/季 = 桶内首个有值周。
       // 渠道名（平台-店铺）逐列独立：自动口径每周来源可变，明细表按列说明取数来源
       let url = '';
       let shopName: string | null = null;
       let platform: string | null = null;
       let offer: OfferInfo | null = null;
+      let candColor: string | undefined;
+      let candStore: string | undefined;
+      let crawledAt: string | undefined;
+      let rowId: string | undefined;
+      let candWeek: string | undefined;
+      let candidateCount: number | undefined;
+      let candSkuId: string | undefined;
+      let candTrusted: boolean | undefined;
       const firstBest = weeklyBest.find((best): best is { row: FactPriceWeekly; price: number } => best != null);
       if (firstBest) {
-        url = firstBest.row.url || '';
-        shopName = shopLabelOf(firstBest.row);
-        platform = channelById.get(firstBest.row.channel_id)?.platform ?? null;
-        offer = toOfferInfo(firstBest.row, cc, bucket.anchorDate);
+        const br = firstBest.row;
+        url = br.url || '';
+        shopName = shopLabelOf(br);
+        platform = channelById.get(br.channel_id)?.platform ?? null;
+        offer = toOfferInfo(br, cc, bucket.anchorDate);
+        candColor = br.cand_color || undefined;
+        candStore = br.cand_store || undefined;
+        crawledAt = (br.crawled_at || '').slice(0, 10) || undefined;
+        rowId = br.row_id || undefined;
+        candWeek = br.week_id && /^\d{6}$/.test(br.week_id) ? `${br.week_id.slice(0, 4)}W${br.week_id.slice(4)}` : undefined;
+        candSkuId = br.sku_id || undefined;
+        candTrusted = br.trusted === true ? true : undefined;
+        let candCnt = 0;
+        for (const r of factRows(cc, br.sku_id, br.week_id)) {
+          if (r.channel_id === br.channel_id && displayPriceOf(r, q.currency) != null) candCnt += 1;
+        }
+        candidateCount = candCnt > 0 ? candCnt : 1;
       }
       const channelName = firstBest ? (channelById.get(firstBest.row.channel_id)?.display_name ?? null) : null;
       // 自动态平台小药丸显示具体平台名（第一百六十二轮，Eason）：取最新有价周的实际
@@ -823,6 +894,14 @@ export function buildSeries(q: SeriesQuery): Series[] {
         shopName,
         channelName,
         platform,
+        ...(candColor ? { candColor } : {}),
+        ...(candStore ? { candStore } : {}),
+        ...(crawledAt ? { crawledAt } : {}),
+        ...(rowId ? { rowId } : {}),
+        ...(candWeek ? { candWeek } : {}),
+        ...(candidateCount != null ? { candidateCount } : {}),
+        ...(candSkuId ? { candSkuId } : {}),
+        ...(candTrusted ? { candTrusted } : {}),
       });
     }
     out.push({
