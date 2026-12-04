@@ -30,6 +30,11 @@ export default defineConfig({
   test: {
     setupFiles: ['./src/test/browserSetup.ts'],
     exclude: ['**/node_modules/**', '**/dist/**', '**/.consolidation-backup-*/**'],
+    // 单条用例 / 钩子的上限从默认 5 秒 / 10 秒放宽到 30 秒（2026-12-04）。跑真实数据整页的用例本机 1 秒出头，
+    // 云端机器要 4–5 秒，且同一套代码两轮 CI 的快慢差了约 1.5 倍——默认值会把「慢机器」误判成用例失败。
+    // 通过的用例不会因此变慢，只是不再被机器快慢误杀。
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
   },
   server: {
     proxy: {
