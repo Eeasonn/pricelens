@@ -75,19 +75,21 @@ const renderPage = async (): Promise<void> => {
 describe('C-61 · 对比品牌顺序页', () => {
   it('默认只看手机规则；切到「默认通配」才出现全局规则', async () => {
     await renderPage();
-    expect(screen.queryByDisplayValue('全局兜底')).toBeNull();
-    expect(screen.getByRole('button', { name: `上移 ${brandLabelOf(b2)}` })).toBeTruthy();
-    expect(screen.getByRole('button', { name: `上移 ${brandLabelOf(b1)}` }).hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByText('全局兜底')).toBeNull();
+    // 芯片不再常驻 3 图标，支持拖拽与键盘方向键调序
+    expect(screen.getByRole('listitem', { name: new RegExp(`^${brandLabelOf(b2)}，`) })).toBeTruthy();
+    expect(screen.getByRole('listitem', { name: new RegExp(`^${brandLabelOf(b1)}，`) })).toBeTruthy();
 
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '按产业筛选' }));
     fireEvent.click(await screen.findByTitle('默认通配'));
-    await screen.findByDisplayValue('全局兜底');
+    await screen.findByText('全局兜底');
     expect(screen.getByText('共 1 / 3 条规则')).toBeTruthy();
   });
 
-  it('上移只改草稿并标未保存；保存时写回的是调好顺序的字符串', async () => {
+  it('芯片调序只改草稿并标未保存；保存时写回的是调好顺序的字符串', async () => {
     await renderPage();
-    fireEvent.click(screen.getByRole('button', { name: `上移 ${brandLabelOf(b2)}` }));
+    const chipB2 = screen.getByRole('listitem', { name: new RegExp(`^${brandLabelOf(b2)}，`) });
+    fireEvent.keyDown(chipB2, { key: 'ArrowLeft' });
     await screen.findByTestId('admin-dirty-bar');
     expect(screen.getByText('未保存')).toBeTruthy();
     expect(writeRows).not.toHaveBeenCalled();

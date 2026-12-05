@@ -10,9 +10,9 @@
 //    与主界面筛选条同一套控件主题），对齐控件高 24 / 字号 13 / 选中浅蓝。
 // 全部取 tokens；决策见 DESIGN.md「Data admin console」与 .impeccable/surfaces/admin-*.md。
 // ============================================================
-import type { CSSProperties, ReactNode } from 'react';
-import { Button, ConfigProvider } from 'antd';
-import { ExportOutlined } from '@ant-design/icons';
+import { useState, type CSSProperties, type ReactNode } from 'react';
+import { Button, ConfigProvider, Input } from 'antd';
+import { EditOutlined, ExportOutlined } from '@ant-design/icons';
 import { dimRegion } from '../../data';
 import { safeHttpUrl } from '../../dataModel/safeUrl';
 import { filterBarTheme } from '../../components/FilterBar';
@@ -26,6 +26,184 @@ export const cardStyle: CSSProperties = {
   padding: space.base,
   minWidth: 0,
 };
+
+/** 侧栏角标实时刷新事件（价格明细裁决 / 竞品对标配对变动时触发） */
+export const ADMIN_BADGE_EVENT = 'lpl:admin-badges';
+export interface AdminBadgePatch {
+  priceSpread?: number | null;
+  benchUnpaired?: number | null;
+}
+export type AdminBadgeCounts = AdminBadgePatch;
+export function emitAdminBadges(patch: AdminBadgePatch): void {
+  try {
+    window.dispatchEvent(new CustomEvent<AdminBadgePatch>(ADMIN_BADGE_EVENT, { detail: patch }));
+  } catch {
+    /* 非浏览器测试环境忽略 */
+  }
+}
+
+/** 价格表数值显示：整数去掉 .0 并加千分位，美元带 $（编辑态仍取原始值） */
+export function formatTablePrice(raw: string | undefined, opts: { usd?: boolean } = {}): string {
+  const s = (raw ?? '').trim();
+  if (!s) return '';
+  const n = Number(s);
+  if (!Number.isFinite(n)) return s;
+  const rounded = Math.round(n);
+  const txt = Math.abs(n - rounded) < 0.005 ? rounded.toLocaleString('en-US') : n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  return opts.usd ? `$${txt}` : txt;
+}
+
+/** 汇率统一显示精度：去尾部多余 0，最多保留 4 位小数 */
+export function formatTableFx(raw: string | undefined): string {
+  const s = (raw ?? '').trim();
+  if (!s) return '';
+  const n = Number(s);
+  if (!Number.isFinite(n)) return s;
+  return n.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 4 });
+}
+
+/** 管理台无外层卡片的平铺页头（一行：标题 13/600 + 统计 12/mute + 右侧动作） */
+export function AdminPageHeader({
+  title,
+  meta,
+  extra,
+}: {
+  title: ReactNode;
+  meta?: ReactNode;
+  extra?: ReactNode;
+}) {
+  return (
+    <header className="lpl-admin-phead">
+      <div className="lpl-admin-phead-left">
+        <h1 className="lpl-admin-phead-title">{title}</h1>
+        {meta && <span className="lpl-admin-phead-meta tnum">{meta}</span>}
+      </div>
+      {extra && <div className="lpl-admin-phead-right">{extra}</div>}
+    </header>
+  );
+}
+
+/** 默认只读纯文本单元格：双击或点悬停 ✎ 进入编辑，失焦/回车提交、Esc 取消；新建行可直接处于编辑态 */
+export function ReadOnlyEditCell({
+  value,
+  canEdit,
+  ariaLabel,
+  placeholder = '',
+  emptyText = '未设置',
+  bold = false,
+  tnum = false,
+  title,
+  initialEditing = false,
+  onChange,
+}: {
+  value: string;
+  canEdit: boolean;
+  ariaLabel: string;
+  placeholder?: string;
+  emptyText?: string;
+  bold?: boolean;
+  tnum?: boolean;
+  title?: string;
+  initialEditing?: boolean;
+  onChange: (next: string) => void;
+}) {
+  const [editing, setEditing] = useState(initialEditing);
+  const [draftVal, setDraftVal] = useState(value);
+
+  const start = (): void => {
+    if (!canEdit) return;
+    setDraftVal(value);
+    setEditing(true);
+  };
+
+  const commit = (): void => {
+    setEditing(false);
+    if (draftVal !== value) onChange(draftVal);
+  };
+
+  if (canEdit && (editing || initialEditing)) {
+    return (
+      <Input
+        size="small"
+        autoFocus={editing && !initialEditing}
+        value={initialEditing ? value : draftVal}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        onChange={(e) => {
+          const v = e.target.value;
+          if (initialEditing) onChange(v);
+          else setDraftVal(v);
+        }}
+        onBlur={initialEditing ? undefined : commit}
+        onPressEnter={initialEditing ? undefined : commit}
+        onKeyDown={
+          initialEditing
+            ? undefined
+            : (e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  setDraftVal(value);
+                  setEditing(false);
+                }
+              }
+        }
+      />
+    );
+  }
+
+  const trimmed = (value ?? '').trim();
+  const display = trimmed || (canEdit ? emptyText : '—');
+
+  if (!canEdit) {
+    return (
+      <span
+        className={tnum ? 'tnum' : undefined}
+        title={title ?? (trimmed || undefined)}
+        style={{ color: trimmed ? color.ink : color.mute, fontWeight: bold ? 600 : undefined }}
+      >
+        {display}
+      </span>
+    );
+  }
+
+  return (
+    <div
+      className="lpl-ro-cell"
+      title={title ?? (trimmed || undefined)}
+      onDoubleClick={start}
+    >
+      <span
+        className={`lpl-ro-cell-text${tnum ? ' tnum' : ''}`}
+        style={{
+          color: trimmed ? color.ink : color.mute,
+          fontWeight: bold && trimmed ? 600 : undefined,
+        }}
+      >
+        {display}
+      </span>
+      <button
+        type="button"
+        className="lpl-ro-cell-edit"
+        aria-label={`编辑${ariaLabel}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          start();
+        }}
+      >
+        <EditOutlined />
+      </button>
+    </div>
+  );
+}
+
+/** 管理台全宽筛选条（页头之下、内容之上，1px 底分隔线） */
+export function AdminFilterBar({ children, style }: { children: ReactNode; style?: CSSProperties }) {
+  return (
+    <div className="lpl-admin-fbar" style={style}>
+      {children}
+    </div>
+  );
+}
 
 /** 管理台字号（2026-12-02 Eason）：正文 12 / 标题 13（600）/ 说明 11，没有 14 以上的正文 */
 export const adminFont = { body: 12, title: 13, note: 11 } as const;

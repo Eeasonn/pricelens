@@ -1,9 +1,10 @@
 # Surface Decision: Price Detail · 候选对比与采信 (`admin-price-candidates`)
 
 ## Scope
-Covers the candidate comparison & adoption workflow across:
-- `PriceDetailPage.tsx` (「候选」对比与采信弹层、`颜色`/`店铺` 列、「只看多候选」筛选、异常模式「批量采信」、行尾菜单与行内采信交互)
-- `ReferencePanel` inside `PriceDetailPage.tsx` (`version_diff`「当周同平台各候选」表与面板内直接采信；`outlier`/`mom`/`cross_platform` 多候选提示)
+Covers the candidate comparison, adjudication workbench, and adoption workflow across:
+- `PriceAdjudicationView.tsx` + `/api/price-adjudication` & `/api/price-adjudication/<id>`（服务器模式默认分栏裁决台：队列聚焦「候选有价差」、折叠「同价候选」、多周 SVG 轨迹图、候选单选卡、`J`/`K`/`1`–`N`/`A` 快捷键、自动推进与底部即时撤销）
+- `PriceDetailPage.tsx`（顶栏 `裁决 | 表格` 视图切换、表格降噪、颜色/店铺列、「只看多候选」筛选、异常模式「批量采信」）
+- `CandidateModal.tsx`（表格视图与前台深链的候选对比弹层；`删除整组` 收进底部 `更多 ▾`）
 - `TrendTables.tsx`（前台趋势表取价来源 `颜色 · 店铺 · 采集日期` 与有权限用户的 `N 个候选` 跳转入口）
 
 ## Aesthetic & Token Contract (`DESIGN.md` + `src/theme/tokens.ts`)
@@ -24,7 +25,7 @@ Covers the candidate comparison & adoption workflow across:
    - **Comparison table** sorted deterministically by `(采集日期, 颜色, 店铺, 版本说明, 行ID)` with display-only ordinal `#1, #2...` (never relies on `版本` column):
      - Columns: `#` (ordinal, hover shows `行ID`), `颜色`, `店铺`, `采集日期`, `成交价` (with `较取价候选 +X%` secondary note), `划线价`, `类型` (`裸机` / `套装` tag), `说明` (`版本说明`), `证据` (clickable `ExtLink` or honest `—` + `截图` tag/tooltip), `状态` (`取价中` / `已采信`), `操作` (`采信此候选` / `取消采信此候选` with dynamic `aria-label`, `编辑`, `删除`).
    - **Inline candidate editor**: Clicking `编辑` opens a compact collapsible edit strip right below the table for the selected candidate (`颜色`, `店铺`, `平台成交价`, `平台划线价`, `版本说明`, plus collapsed/secondary `版本` fallback seq with helper text explaining it is only needed when date+store+color collide).
-   - **Group actions**: Footer has `删除整组` (danger confirm listing all candidate rows to delete) and `关闭`.
+   - **Group actions**: Destructive `删除整组` is tucked inside a bottom-left `更多 ▾` menu (with confirm listing all candidate rows to delete), keeping `关闭` clean on the right.
    - **Atomic adoption**: Clicking `采信此候选` builds one single `writeRows` call clearing any other `采信=是` row in the same group and setting the chosen row to `采信=是`, with reason `采信-<行ID>` (REQ-08, REQ-10).
    - **Edge cases**: 1 candidate (still shows full info & edit/delete, calmly notes「当周该平台仅此 1 条候选」); all bundles (clearly notes「当周均为套装，按规则取最低套装价」); concurrent conflict (displays server rejection message and refreshes group immediately); deleting adopted candidate (confirm warns that chart price will fall back to rule-based lowest remaining candidate).
 

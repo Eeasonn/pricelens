@@ -23,7 +23,7 @@ import { apiErrorText, fetchAllRows, refreshNote, refreshPack, writeRows, type T
 import { brandLabelOf } from '../../components/BrandMark';
 import RegionCountrySelect from '../../components/FilterBar/RegionCountrySelect';
 import { color, currencySymbol, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
-import { AdminCard, AdminProvider, ExtLink, adminFont, countryNameOf, countryOptions, formatInt, numStyle, weekLabel } from './adminUi';
+import { AdminFilterBar, AdminPageHeader, AdminProvider, ExtLink, adminFont, countryNameOf, countryOptions, formatInt, numStyle, weekLabel } from './adminUi';
 import { canEditConfig, useRole } from '../../access/role';
 import { isServiceMode } from '../../data/serviceMode';
 import {
@@ -155,6 +155,7 @@ interface CountryProps {
   brandFilter: string;
   platformFilter: string;
   linkFilter: 'all' | 'nolink';
+  unmaintainedOnly: boolean;
   searchQuery: string;
   /** 产品树表行（服务器模式才取；传播名写回要提交整行） */
   treeRows: TableRow[] | null;
@@ -212,6 +213,7 @@ function CountryModelName({
       {editable && (
         <button
           type="button"
+          className="lpl-row-hover-reveal"
           aria-label={`编辑传播名 ${node.name}`}
           data-testid="marketing-edit"
           onClick={onStart}
@@ -230,6 +232,7 @@ function CountryTreeView({
   brandFilter,
   platformFilter,
   linkFilter,
+  unmaintainedOnly,
   searchQuery,
   linkRows,
   treeRows,
@@ -261,11 +264,11 @@ function CountryTreeView({
     onPlatformsReady([...platSet].sort((a, b) => a.localeCompare(b, 'en')));
   }, [tree, onBrandsReady, onPlatformsReady]);
 
-  /** 按品牌 / 平台 / 缺链接 / 搜索词过滤后的品牌树（平台级精确过滤） */
+  /** 按品牌 / 平台 / 缺链接 / 未维护传播名 / 搜索词过滤后的品牌树（平台级精确过滤） */
   const filteredBrands = useMemo(() => {
     const q = searchQuery.trim() ? nk(searchQuery) : '';
     const onlyMissing = linkFilter === 'nolink';
-    if (!brandFilter && !platformFilter && !q && !onlyMissing) return tree.brands;
+    if (!brandFilter && !platformFilter && !q && !onlyMissing && !unmaintainedOnly) return tree.brands;
     const out: CountryNode[] = [];
     for (const b of tree.brands) {
       if (brandFilter && b.name !== brandFilter) continue;
@@ -275,6 +278,7 @@ function CountryTreeView({
         const seriesHit = brandHit || (!!q && nk(s.name).includes(q));
         const nextModels: CountryNode[] = [];
         for (const m of s.children) {
+          if (unmaintainedOnly && marketingMaintained(m)) continue;
           const modelHit = seriesHit || (!!q && (nk(m.name).includes(q) || nk(m.display).includes(q)));
           const units: CountryUnit[] = [];
           for (const u of m.units) {
@@ -323,7 +327,7 @@ function CountryTreeView({
       });
     }
     return out;
-  }, [tree, brandFilter, platformFilter, linkFilter, searchQuery]);
+  }, [tree, brandFilter, platformFilter, linkFilter, unmaintainedOnly, searchQuery]);
 
   // 换国家 / 产业：展开状态回到默认（展开到系列层）
   useEffect(() => {
@@ -334,19 +338,21 @@ function CountryTreeView({
     setEditing(null);
   }, [tree]);
 
-  // 筛选平台 / 缺链接 / 搜索时自动展开命中型号以便直接查看下方平台行
+  // 筛选平台 / 缺链接 / 未维护传播名 / 搜索时自动展开命中型号以便直接查看
   const effectiveExpanded = useMemo(() => {
-    if (!searchQuery.trim() && !platformFilter && linkFilter === 'all') return expanded;
+    if (!searchQuery.trim() && !platformFilter && linkFilter === 'all' && !unmaintainedOnly) return expanded;
     const next = new Set(expanded);
     for (const b of filteredBrands) {
       next.add(b.key);
       for (const s of b.children) {
         next.add(s.key);
-        for (const m of s.children) next.add(m.key);
+        if (searchQuery.trim() || platformFilter || linkFilter === 'nolink') {
+          for (const m of s.children) next.add(m.key);
+        }
       }
     }
     return next;
-  }, [expanded, filteredBrands, searchQuery, platformFilter, linkFilter]);
+  }, [expanded, filteredBrands, searchQuery, platformFilter, linkFilter, unmaintainedOnly]);
 
   const toggle = (key: string): void =>
     setExpanded((prev) => {
@@ -586,14 +592,23 @@ function CountryTreeView({
 
   const modelCount = useMemo(() => filteredBrands.reduce((sum, b) => sum + b.children.reduce((s2, ser) => s2 + ser.children.reduce((s3, m) => s3 + m.units.length, 0), 0), 0), [filteredBrands]);
   return (
-    <AdminCard
-      title={`品牌产品树 · ${tree.countryName}`}
-      extra={
-        <span className="tnum" style={{ fontSize: adminFont.body, color: color.mute }} data-testid="country-tree-count">
+    <div style={{ border: `1px solid ${color.hairline}`, borderRadius: radius.control, overflow: 'hidden', background: color.canvas }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: space.sm,
+          padding: `7px ${space.md}px`,
+          borderBottom: `1px solid ${color.hairline}`,
+          background: color.canvasSoft,
+        }}
+      >
+        <span style={{ fontSize: adminFont.body, fontWeight: 600, color: color.ink }}>品牌产品树 · {tree.countryName}</span>
+        <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }} data-testid="country-tree-count">
           {formatInt(filteredBrands.length)} 个品牌 · {formatInt(modelCount)} 个配置单元
         </span>
-      }
-    >
+      </div>
       <Table<CountryFlatRow>
         className="lpl-admin-table"
         size="small"
@@ -603,15 +618,12 @@ function CountryTreeView({
         pagination={false}
         locale={{
           emptyText: (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={brandFilter || platformFilter || linkFilter || searchQuery.trim() ? '当前筛选条件下没有数据' : '该国没有价格或链接数据'} />
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={brandFilter || platformFilter || linkFilter === 'nolink' || unmaintainedOnly || searchQuery.trim() ? '当前筛选条件下没有数据' : '该国没有价格或链接数据'} />
           ),
         }}
         columns={columns}
       />
-      <p style={{ margin: `${space.sm}px 0 0`, fontSize: adminFont.note, color: color.mute }}>
-        型号灰字 = 传播名未维护（铅笔 / 双击就地编辑，保存后前台产品名同步更新）；展开型号后按「配置 → 平台」逐行展示各平台监控链接、价格行数与最新价。
-      </p>
-    </AdminCard>
+    </div>
   );
 }
 
@@ -691,6 +703,7 @@ export default function ProductTreePage() {
   const [countryBrandFilter, setCountryBrandFilter] = useState<string>('');
   const [countryPlatformFilter, setCountryPlatformFilter] = useState<string>('');
   const [countryLinkFilter, setCountryLinkFilter] = useState<'all' | 'nolink'>('all');
+  const [countryUnmaintainedOnly, setCountryUnmaintainedOnly] = useState(false);
   const [countryBrands, setCountryBrands] = useState<string[]>([]);
   const [countryPlatforms, setCountryPlatforms] = useState<string[]>([]);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -985,69 +998,36 @@ export default function ProductTreePage() {
 
   return (
     <AdminProvider>
-      <AdminCard
-        title="产品覆盖"
-        extra={
-          <Space size={space.xs} wrap>
-            <Segmented
-              size="small"
-              aria-label="查看视角"
-              data-testid="coverage-view"
-              value={view}
-              // 两个视角的搜索口径不同（按国家能搜平台，按产品只搜型号）：切视角时清空搜索词，避免带着旧词看到「没有匹配」（审计 C-40）
-              onChange={(v) => {
-                setView(v as 'country' | 'product');
-                setQuery('');
-              }}
-              options={[{ label: '按国家', value: 'country' }, { label: '按产品', value: 'product' }]}
-            />
-            {canEdit && isServiceMode() && (
-              <Button size="small" type="primary" icon={<PlusOutlined />} onClick={openAddModal}>
-                新增产品
-              </Button>
-            )}
-            <TableQuickIO table="产品树" extraTables={['链接运营表']} canEdit={canEdit} onImported={reloadAll} />
-          </Space>
-        }
-      >
-        {error && (
-          <Alert
-            type="error"
-            showIcon
-            message={`链接运营表读取失败：${error}`}
-            action={
-              <Button size="small" onClick={() => void reloadAll()}>
-                重试
-              </Button>
-            }
-            style={{ marginBottom: space.md }}
-          />
-        )}
-        {treeError && (
-          <Alert
-            type="warning"
-            showIcon
-            message={`产品树读取失败（暂不可编辑传播名）：${treeError}`}
-            action={
-              <Button size="small" onClick={() => void reloadAll()}>
-                重试
-              </Button>
-            }
-            style={{ marginBottom: space.md }}
-          />
-        )}
+      <div className="lpl-admin-page">
+        <AdminPageHeader
+          title="产品覆盖"
+          meta={view === 'country' ? `${countryNameOf(country)} · ${industry}` : `${industry} · ${formatInt(matrix.countries.length)} 国`}
+          extra={
+            <Space size={space.xs} wrap>
+              <Segmented
+                size="small"
+                aria-label="查看视角"
+                data-testid="coverage-view"
+                value={view}
+                // 两个视角的搜索口径不同（按国家能搜平台，按产品只搜型号）：切视角时清空搜索词，避免带着旧词看到「没有匹配」（审计 C-40）
+                onChange={(v) => {
+                  setView(v as 'country' | 'product');
+                  setQuery('');
+                }}
+                options={[{ label: '按国家', value: 'country' }, { label: '按产品', value: 'product' }]}
+              />
+              {canEdit && isServiceMode() && (
+                <Button size="small" type="primary" icon={<PlusOutlined />} onClick={openAddModal}>
+                  新增产品
+                </Button>
+              )}
+              <TableQuickIO table="产品树" extraTables={['链接运营表']} canEdit={canEdit} onImported={reloadAll} />
+            </Space>
+          }
+        />
+
         {/* 统一筛选条（按国家与按产品两视角均配完整筛选器） */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: space.sm,
-            flexWrap: 'wrap',
-            paddingBottom: space.md,
-            marginBottom: space.md,
-            borderBottom: `1px solid ${color.hairline}`,
-          }}
-        >
+        <AdminFilterBar>
           {view === 'country' && (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs }}>
               <span style={{ fontSize: adminFont.body, color: color.mute }}>国家</span>
@@ -1118,6 +1098,13 @@ export default function ProductTreePage() {
                   { label: '缺链接', value: 'nolink' },
                 ]}
               />
+              <Checkbox
+                checked={countryUnmaintainedOnly}
+                onChange={(e) => setCountryUnmaintainedOnly(e.target.checked)}
+                data-testid="coverage-unmaintained-toggle"
+              >
+                <span style={{ fontSize: adminFont.body }}>只看未维护传播名</span>
+              </Checkbox>
             </>
           )}
           <Input
@@ -1130,58 +1117,85 @@ export default function ProductTreePage() {
             aria-label="搜索型号"
             style={{ width: 190 }}
           />
-        </div>
+        </AdminFilterBar>
 
-        {view === 'country' ? (
-          <>
-            {/* 当前国家的平台小卡片（2026-12-03 Eason：只显示当前选中的单国家，不出各国家 / 地区部矩阵）：
-                与下方品牌产品树、筛选条「平台筛选」同一状态——点平台卡片 = 树只看该平台，再点一次恢复全部 */}
-            {activePlatforms.length > 0 && (
-              <div data-testid="country-platform-overview" style={{ marginBottom: space.md }}>
-                <div data-testid="active-country-platforms" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                  <PlatformCard
-                    testId="country-platform-card-all"
-                    name="全部平台"
-                    active={!countryPlatformFilter}
-                    sub={`${activePlatforms.length} 个平台 · ${formatInt(activeCountryOverview?.modelCount ?? 0)} 款型号`}
-                    title={`${activeCountryOverview?.countryName ?? country} · ${industry}：共 ${activePlatforms.length} 个平台`}
-                    onClick={() => setCountryPlatformFilter('')}
-                  />
-                  {activePlatforms.map((pf) => {
-                    const active = countryPlatformFilter === pf.name;
-                    return (
-                      <PlatformCard
-                        key={pf.name}
-                        testId={`country-platform-card-${pf.name}`}
-                        name={pf.name}
-                        tag={pf.isDefault ? '默认' : ''}
-                        active={active}
-                        sub={`${formatInt(pf.modelCount)} 款型号 · ${formatInt(pf.rowCount)} 条价格行`}
-                        title={`${activeCountryOverview?.countryName ?? country} · ${pf.name}${pf.isDefault ? '（默认主力平台）' : ''} · ${formatInt(pf.modelCount)} 款型号${pf.latestWeek ? ` · 最新 ${weekLabel(pf.latestWeek)}` : ''}`}
-                        onClick={() => setCountryPlatformFilter(active ? '' : pf.name)}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <CountryTreeView
-              country={country}
-              industry={industry}
-              brandFilter={countryBrandFilter}
-              platformFilter={countryPlatformFilter}
-              linkFilter={countryLinkFilter}
-              searchQuery={query}
-              linkRows={linkRows}
-              treeRows={treeRows}
-              onSaved={() => setEpoch((n) => n + 1)}
-              onBrandsReady={setCountryBrands}
-              onPlatformsReady={setCountryPlatforms}
+        <div className="lpl-admin-content-pad">
+          {error && (
+            <Alert
+              type="error"
+              showIcon
+              message={`链接运营表读取失败：${error}`}
+              action={
+                <Button size="small" onClick={() => void reloadAll()}>
+                  重试
+                </Button>
+              }
+              style={{ marginBottom: space.md }}
             />
-          </>
-        ) : (
-          <>
+          )}
+          {treeError && (
+            <Alert
+              type="warning"
+              showIcon
+              message={`产品树读取失败（暂不可编辑传播名）：${treeError}`}
+              action={
+                <Button size="small" onClick={() => void reloadAll()}>
+                  重试
+                </Button>
+              }
+              style={{ marginBottom: space.md }}
+            />
+          )}
+
+          {view === 'country' ? (
+            <>
+              {/* 当前国家的平台小卡片 */}
+              {activePlatforms.length > 0 && (
+                <div data-testid="country-platform-overview" style={{ marginBottom: space.md }}>
+                  <div data-testid="active-country-platforms" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    <PlatformCard
+                      testId="country-platform-card-all"
+                      name="全部平台"
+                      active={!countryPlatformFilter}
+                      sub={`${activePlatforms.length} 个平台 · ${formatInt(activeCountryOverview?.modelCount ?? 0)} 款型号`}
+                      title={`${activeCountryOverview?.countryName ?? country} · ${industry}：共 ${activePlatforms.length} 个平台`}
+                      onClick={() => setCountryPlatformFilter('')}
+                    />
+                    {activePlatforms.map((pf) => {
+                      const active = countryPlatformFilter === pf.name;
+                      return (
+                        <PlatformCard
+                          key={pf.name}
+                          testId={`country-platform-card-${pf.name}`}
+                          name={pf.name}
+                          tag={pf.isDefault ? '默认' : ''}
+                          active={active}
+                          sub={`${formatInt(pf.modelCount)} 款型号 · ${formatInt(pf.rowCount)} 条价格行`}
+                          title={`${activeCountryOverview?.countryName ?? country} · ${pf.name}${pf.isDefault ? '（默认主力平台）' : ''} · ${formatInt(pf.modelCount)} 款型号${pf.latestWeek ? ` · 最新 ${weekLabel(pf.latestWeek)}` : ''}`}
+                          onClick={() => setCountryPlatformFilter(active ? '' : pf.name)}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <CountryTreeView
+                country={country}
+                industry={industry}
+                brandFilter={countryBrandFilter}
+                platformFilter={countryPlatformFilter}
+                linkFilter={countryLinkFilter}
+                unmaintainedOnly={countryUnmaintainedOnly}
+                searchQuery={query}
+                linkRows={linkRows}
+                treeRows={treeRows}
+                onSaved={() => setEpoch((n) => n + 1)}
+                onBrandsReady={setCountryBrands}
+                onPlatformsReady={setCountryPlatforms}
+              />
+            </>
+          ) : (
             <Table<FlatRow>
               className="lpl-admin-table"
               size="small"
@@ -1192,18 +1206,13 @@ export default function ProductTreePage() {
               locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={query ? '没有匹配的型号' : '没有数据'} /> }}
               columns={columns}
             />
-            <p style={{ margin: `${space.sm}px 0 0`, fontSize: adminFont.note, color: color.mute }}>
-              格子 = 该品牌 / 系列 / 型号在该国有价格数据的型号数（型号行 = 配置数）；点格子查看产品明细。国家按默认平台表顺序，空白 = 没有价格数据。
-            </p>
-          </>
-        )}
-      </AdminCard>
-      {view === 'product' && (
-        <>
-          <div style={{ height: space.base }} />
+          )}
+        </div>
+
+        {view === 'product' && (
           <DetailPanel cell={cell} title={cellTitle} units={detail} onlyNoLink={onlyNoLink} onOnlyNoLink={setOnlyNoLink} noLinkCount={noLinkCount} />
-        </>
-      )}
+        )}
+      </div>
 
       {/* 新增产品弹窗（直接写入产品树表） */}
       <Modal
@@ -1334,11 +1343,11 @@ function DetailPanel({
     });
   });
   return (
-    <AdminCard
-      title={cell ? `产品明细 · ${title}` : '产品明细'}
-      extra={
-        cell && (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.md }}>
+    <section className="lpl-admin-section" style={{ borderTop: `1px solid ${color.hairline}`, borderBottom: 'none' }}>
+      <div className="lpl-admin-section-title">
+        <h2 style={{ margin: 0, fontSize: adminFont.body, fontWeight: 600, color: color.ink }}>{cell ? `产品明细 · ${title}` : '产品明细'}</h2>
+        {cell && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.md, fontWeight: 400 }}>
             <Checkbox
               checked={onlyNoLink}
               onChange={(e) => onOnlyNoLink(e.target.checked)}
@@ -1350,9 +1359,8 @@ function DetailPanel({
               {formatInt(units.length)} 个产品 · {noLinkCount} 个没有链接
             </span>
           </span>
-        )
-      }
-    >
+        )}
+      </div>
       {!cell ? (
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="点击上方矩阵的格子，查看该范围的产品明细与监控链接" />
       ) : (
@@ -1412,6 +1420,6 @@ function DetailPanel({
           ]}
         />
       )}
-    </AdminCard>
+    </section>
   );
 }

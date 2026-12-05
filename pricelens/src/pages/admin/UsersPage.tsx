@@ -12,7 +12,7 @@ import { createUser, deleteUser, listUsers, updateUser, type UserAccount } from 
 import { ROLE_LABELS, type AccessRole } from '../../access/role';
 import { useAuthSession } from '../../auth/session';
 import { color, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
-import { AdminCard, AdminProvider, StatusTag, adminFont, formatInt, formatTs } from './adminUi';
+import { AdminFilterBar, AdminPageHeader, AdminProvider, StatusTag, adminFont, formatInt, formatTs } from './adminUi';
 
 const ROLE_OPTIONS: { value: AccessRole; label: string }[] = [
   { value: 'admin', label: ROLE_LABELS.admin },
@@ -243,9 +243,57 @@ export default function UsersPage() {
 
   return (
     <AdminProvider>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: space.base }}>
-        {/* 紧凑角色权限说明卡 */}
-        <AdminCard title="角色权限说明">
+      <div className="lpl-admin-page">
+        <AdminPageHeader
+          title="账号与权限"
+          meta={`共 ${formatInt(filtered.length)} / ${formatInt(users.length)} 个账号`}
+          extra={
+            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+              新建账号
+            </Button>
+          }
+        />
+
+        {/* 筛选条 */}
+        <AdminFilterBar>
+          <Segmented
+            size="small"
+            aria-label="角色筛选"
+            value={roleFilter}
+            onChange={(v) => setRoleFilter(String(v))}
+            options={[
+              { label: '全部', value: '' },
+              { label: ROLE_LABELS.admin, value: 'admin' },
+              { label: ROLE_LABELS.operator, value: 'operator' },
+              { label: ROLE_LABELS.viewer, value: 'viewer' },
+            ]}
+          />
+          <Segmented
+            size="small"
+            aria-label="状态筛选"
+            value={statusFilter}
+            onChange={(v) => setStatusFilter(v as 'all' | 'active' | 'disabled')}
+            options={[
+              { label: '全部', value: 'all' },
+              { label: '启用', value: 'active' },
+              { label: '已停用', value: 'disabled' },
+            ]}
+          />
+          <Input
+            allowClear
+            size="small"
+            aria-label="搜索账号"
+            prefix={<SearchOutlined style={{ color: color.mute }} />}
+            placeholder="搜索账号 / 姓名备注"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            style={{ width: 196 }}
+          />
+        </AdminFilterBar>
+
+        {/* 紧凑角色权限对照表（平铺分隔，无卡包卡） */}
+        <section className="lpl-admin-section" aria-label="角色权限说明">
+          <div className="lpl-admin-section-title">角色权限说明</div>
           <div style={{ display: 'grid', gridTemplateColumns: '112px 1fr 1.3fr 1.4fr', gap: 0, border: `1px solid ${color.hairline}`, borderRadius: radius.control, overflow: 'hidden', fontSize: adminFont.body }}>
             {['角色', '价格看板', '数据管理维护', '运营与安全'].map((h, i) => (
               <div
@@ -283,67 +331,9 @@ export default function UsersPage() {
               );
             })}
           </div>
-        </AdminCard>
+        </section>
 
-        {/* 账号管理主卡 */}
-        <AdminCard
-          title="账号与权限"
-          extra={
-            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-              新建账号
-            </Button>
-          }
-        >
-          {/* 筛选条 */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: space.sm,
-              flexWrap: 'wrap',
-              paddingBottom: space.md,
-              marginBottom: space.md,
-              borderBottom: `1px solid ${color.hairline}`,
-            }}
-          >
-            <Segmented
-              size="small"
-              aria-label="角色筛选"
-              value={roleFilter}
-              onChange={(v) => setRoleFilter(String(v))}
-              options={[
-                { label: '全部', value: '' },
-                { label: ROLE_LABELS.admin, value: 'admin' },
-                { label: ROLE_LABELS.operator, value: 'operator' },
-                { label: ROLE_LABELS.viewer, value: 'viewer' },
-              ]}
-            />
-            <Segmented
-              size="small"
-              aria-label="状态筛选"
-              value={statusFilter}
-              onChange={(v) => setStatusFilter(v as 'all' | 'active' | 'disabled')}
-              options={[
-                { label: '全部', value: 'all' },
-                { label: '启用', value: 'active' },
-                { label: '已停用', value: 'disabled' },
-              ]}
-            />
-            <Input
-              allowClear
-              size="small"
-              aria-label="搜索账号"
-              prefix={<SearchOutlined style={{ color: color.mute }} />}
-              placeholder="搜索账号 / 姓名备注"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              style={{ width: 196 }}
-            />
-            <span className="tnum" style={{ marginLeft: 'auto', fontSize: adminFont.note, color: color.mute }}>
-              共 {formatInt(filtered.length)} / {formatInt(users.length)} 个账号
-            </span>
-          </div>
-
+        <div className="lpl-admin-content-pad">
           {error && <Alert type="error" showIcon message={`账号列表读取失败：${error}`} style={{ marginBottom: space.md }} />}
 
           <Table<UserAccount>
@@ -467,7 +457,7 @@ export default function UsersPage() {
                           <Button
                             size="small"
                             type="text"
-                            danger
+                            className="lpl-admin-quiet-danger"
                             disabled={lockDel}
                             icon={<DeleteOutlined />}
                             aria-label={`删除 ${u.username}`}
@@ -481,7 +471,7 @@ export default function UsersPage() {
               },
             ]}
           />
-        </AdminCard>
+        </div>
       </div>
 
       {/* 新建账号弹窗 */}

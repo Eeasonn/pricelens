@@ -57,7 +57,7 @@ const summaryOf = (days: number): AnalyticsSummary => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(fetchAnalyticsSummary).mockImplementation(async (days = 30) => summaryOf(days));
+  vi.mocked(fetchAnalyticsSummary).mockImplementation(async (days = 7) => summaryOf(days));
   vi.mocked(fetchServerInfo).mockResolvedValue({ host: '0.0.0.0', port: 8395, lanUrls: ['http://192.168.1.8:8395'], localUrl: 'http://127.0.0.1:8395', tablesVersion: 'abc' });
 });
 
@@ -81,18 +81,19 @@ describe('C-65 · 访问运营页', () => {
     expect(screen.queryByTestId('analytics-daily-table')).toBeNull();
 
     svg.focus();
-    await waitFor(() => expect(svg.getAttribute('aria-label')).toContain('2026-11-30，访问量 39'));
+    // 默认看近 7 天：第 7 天为 2026-11-07（views = 10 + 6 = 16）
+    await waitFor(() => expect(svg.getAttribute('aria-label')).toContain('2026-11-07，访问量 16'));
     fireEvent.keyDown(svg, { key: 'ArrowLeft' });
-    await waitFor(() => expect(svg.getAttribute('aria-label')).toContain('2026-11-29，访问量 38'));
+    await waitFor(() => expect(svg.getAttribute('aria-label')).toContain('2026-11-06，访问量 15'));
     fireEvent.keyDown(svg, { key: 'ArrowLeft' });
     fireEvent.keyDown(svg, { key: 'ArrowLeft' });
     fireEvent.keyDown(svg, { key: 'ArrowLeft' });
-    await waitFor(() => expect(svg.getAttribute('aria-label')).toContain('2026-11-26，访问量 35'));
-    expect(screen.getByText(/2026-11-26 · PV 35/)).toBeTruthy();
+    await waitFor(() => expect(svg.getAttribute('aria-label')).toContain('2026-11-03，访问量 12'));
+    expect(screen.getByText(/2026-11-03 · PV 12/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '逐日明细' }));
     const table = screen.getByTestId('analytics-daily-table');
-    expect(within(table).getAllByRole('row')).toHaveLength(31);
+    expect(within(table).getAllByRole('row')).toHaveLength(8);
     expect(within(table).getByRole('columnheader', { name: '独立访客' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '收起逐日明细' }));
     expect(screen.queryByTestId('analytics-daily-table')).toBeNull();
@@ -104,9 +105,9 @@ describe('C-65 · 访问运营页', () => {
     expect(screen.getByLabelText('搜索访客')).toBeTruthy();
     expect(screen.getByLabelText('搜索访问明细')).toBeTruthy();
 
-    fireEvent.click(within(screen.getByLabelText('统计范围')).getByText('近 7 天', { selector: '.ant-segmented-item-label' }));
-    await waitFor(() => expect(fetchAnalyticsSummary).toHaveBeenCalledWith(7));
+    fireEvent.click(within(screen.getByLabelText('统计范围')).getByText('近 30 天', { selector: '.ant-segmented-item-label' }));
+    await waitFor(() => expect(fetchAnalyticsSummary).toHaveBeenCalledWith(30));
     expect(fetchServerInfo).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.getByRole('img', { name: /共 7 天/ })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('img', { name: /共 30 天/ })).toBeTruthy());
   });
 });

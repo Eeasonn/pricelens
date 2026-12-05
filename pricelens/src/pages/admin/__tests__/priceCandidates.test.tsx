@@ -134,7 +134,8 @@ describe('价格候选与采信 UI（REQ-13..16）', () => {
     vi.clearAllMocks();
     mockState.serviceMode = true;
     startAuthSession(Date.now(), { user: 'admin', role: 'admin' });
-    window.history.replaceState(null, '', '/');
+    // 表格视图回归：通过 ?view=table 进入明细表格（保留裁决工作台作为服务器默认视角）
+    window.history.replaceState(null, '', '/?p=config&s=price&view=table');
     mockState.rows = [
       makeRow('P0000001', { 颜色: 'Obsidian Black', 店铺: 'Amazon.sa', 平台成交价: '3000', 采集日期: '2026-11-25' }),
       makeRow('P0000002', { 颜色: 'Pearl White', 店铺: 'ThirdParty', 平台成交价: '4200', 采集日期: '2026-11-26', 版本说明: '高价白款' }),

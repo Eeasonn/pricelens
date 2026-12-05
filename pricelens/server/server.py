@@ -250,6 +250,7 @@ class App:
 TABLE_PATH_RE = re.compile(r"^/api/tables/([^/]+)(?:/(rows|export|import))?$")
 BACKUP_RE = re.compile(r"^/api/backups/([^/]+)/restore$")
 CLEAN_RE = re.compile(r"^/api/clean-check/([0-9a-f]+)/resolve$")
+ADJ_DETAIL_RE = re.compile(r"^/api/price-adjudication/([0-9a-f]+)$")
 USER_PATH_RE = re.compile(r"^/api/users/([^/]+)(?:/(delete))?$")
 
 
@@ -268,10 +269,12 @@ def _is_known_protected_path(path):
             "/api/clean-check/config",
             "/api/clean-check/batch-ignore",
             "/api/clean-check/log",
+            "/api/price-adjudication",
         )
         or TABLE_PATH_RE.match(path) is not None
         or BACKUP_RE.match(path) is not None
         or CLEAN_RE.match(path) is not None
+        or ADJ_DETAIL_RE.match(path) is not None
         or USER_PATH_RE.match(path) is not None
     )
 
@@ -682,6 +685,27 @@ class Handler(BaseHTTPRequestHandler):
                     ),
                 )
             return self._send_json({"error": f"未知 API：{method} {path}"}, 404)
+
+        if path == "/api/price-adjudication" and method == "GET":
+            offset = max(0, int(qs.get("offset") or 0))
+            limit = min(max(1, int(qs.get("limit") or 50)), 500)
+            return self._send_json(store.adjudication_queue(
+                queue=qs.get("queue") or "spread",
+                cc=qs.get("cc") or "",
+                industry=qs.get("industry") or "",
+                brand=qs.get("brand") or "",
+                model=qs.get("model") or "",
+                platform=qs.get("platform") or "",
+                q=qs.get("q") or "",
+                offset=offset,
+                limit=limit,
+            ))
+        m_adj = ADJ_DETAIL_RE.match(path)
+        if m_adj and method == "GET":
+            try:
+                return self._send_json(store.adjudication_detail(m_adj.group(1)))
+            except KeyError:
+                return self._send_json({"error": "找不到这个取价组（可能已被删除或改动）"}, 404)
 
         if path == "/api/clean-check" and method == "GET":
             issues = store.clean_issues()

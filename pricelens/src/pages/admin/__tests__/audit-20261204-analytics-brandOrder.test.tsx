@@ -83,9 +83,9 @@ afterEach(() => {
 });
 
 describe('AnalyticsPage 审计回归', () => {
-  it('C-63: 切换到近 90 天失败时清掉旧 30 天数据，不出现「近 90 天」配旧数字，且禁用导出', async () => {
+  it('C-63: 切换到近 90 天失败时清掉旧 7 天数据，不出现「近 90 天」配旧数字，且禁用导出', async () => {
     vi.mocked(fetchAnalyticsSummary)
-      .mockResolvedValueOnce(makeSummary(30, 1234))
+      .mockResolvedValueOnce(makeSummary(7, 1234))
       .mockRejectedValueOnce(new Error('接口超时'));
 
     render(
@@ -96,7 +96,7 @@ describe('AnalyticsPage 审计回归', () => {
 
     await waitFor(() => {
       expect(screen.getByText('1,234')).toBeTruthy();
-      expect(screen.getByText('近 30 天去重账号')).toBeTruthy();
+      expect(screen.getByText('近 7 天去重账号')).toBeTruthy();
     });
 
     fireEvent.click(screen.getByText('近 90 天'));
@@ -128,11 +128,11 @@ describe('AnalyticsPage 审计回归', () => {
   });
 
   it('C-07: 先发的慢范围请求后到达时不会覆盖后选范围的数据', async () => {
-    let resolve7!: (v: AnalyticsSummary) => void;
+    let resolve30!: (v: AnalyticsSummary) => void;
     let resolve90!: (v: AnalyticsSummary) => void;
     vi.mocked(fetchAnalyticsSummary)
-      .mockResolvedValueOnce(makeSummary(30, 300))
-      .mockImplementationOnce(() => new Promise((r) => { resolve7 = r; }))
+      .mockResolvedValueOnce(makeSummary(7, 300))
+      .mockImplementationOnce(() => new Promise((r) => { resolve30 = r; }))
       .mockImplementationOnce(() => new Promise((r) => { resolve90 = r; }));
 
     render(
@@ -142,14 +142,14 @@ describe('AnalyticsPage 审计回归', () => {
     );
     await waitFor(() => expect(screen.getByText('300')).toBeTruthy());
 
-    fireEvent.click(screen.getByText('近 7 天'));
+    fireEvent.click(screen.getByText('近 30 天'));
     fireEvent.click(screen.getByText('近 90 天'));
 
-    // 90 天先返回，7 天后返回
+    // 90 天先返回，30 天后返回
     resolve90(makeSummary(90, 9000));
     await waitFor(() => expect(screen.getByText('9,000')).toBeTruthy());
 
-    resolve7(makeSummary(7, 77));
+    resolve30(makeSummary(30, 77));
     await waitFor(() => {
       expect(screen.getByText('9,000')).toBeTruthy();
       expect(screen.queryByText('77')).toBeNull();
@@ -157,7 +157,7 @@ describe('AnalyticsPage 审计回归', () => {
   });
 
   it('C-17: 导出访问记录 CSV 走 downloadExport，401 时给出登录失效提示', async () => {
-    vi.mocked(fetchAnalyticsSummary).mockResolvedValueOnce(makeSummary(30, 50));
+    vi.mocked(fetchAnalyticsSummary).mockResolvedValueOnce(makeSummary(7, 50));
     vi.mocked(downloadExport).mockRejectedValueOnce(new AdminApiError(401, '登录已失效，请重新登录'));
 
     render(
@@ -172,7 +172,7 @@ describe('AnalyticsPage 审计回归', () => {
     fireEvent.click(exportBtn);
 
     await waitFor(() => {
-      expect(downloadExport).toHaveBeenCalledWith('/api/analytics/export?days=30', '访问记录-近30天.csv');
+      expect(downloadExport).toHaveBeenCalledWith('/api/analytics/export?days=7', '访问记录-近7天.csv');
     });
     await waitFor(() => {
       expect(document.body.textContent).toContain('登录已失效，请重新登录');
@@ -218,8 +218,10 @@ describe('BrandOrderPage 审计回归（C-60 / C-02 / C-18）', () => {
       </AntdApp>,
     );
 
+    fireEvent.click(await screen.findByRole('button', { name: '编辑备注' }));
     const remarkInput = await screen.findByLabelText('备注');
     fireEvent.change(remarkInput, { target: { value: '新备注' } });
+    fireEvent.blur(remarkInput);
 
     const dirtyBar = await screen.findByTestId('admin-dirty-bar');
     fireEvent.click(within(dirtyBar).getByRole('button', { name: /保\s*存/ }));
@@ -256,8 +258,10 @@ describe('BrandOrderPage 审计回归（C-60 / C-02 / C-18）', () => {
       </AntdApp>,
     );
 
+    fireEvent.click(await screen.findByRole('button', { name: '编辑备注' }));
     const remarkInput = await screen.findByLabelText('备注');
     fireEvent.change(remarkInput, { target: { value: '未保存备注' } });
+    fireEvent.blur(remarkInput);
     await screen.findByTestId('admin-dirty-bar');
 
     // 打开快捷导入并完成导入
@@ -273,7 +277,7 @@ describe('BrandOrderPage 审计回归（C-60 / C-02 / C-18）', () => {
       expect(confirmSpy).toHaveBeenCalled();
     });
     // 取消刷新后草稿仍在
-    expect((screen.getByLabelText('备注') as HTMLInputElement).value).toBe('未保存备注');
+    expect(screen.getByText('未保存备注')).toBeTruthy();
     expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
     confirmSpy.mockRestore();
   });

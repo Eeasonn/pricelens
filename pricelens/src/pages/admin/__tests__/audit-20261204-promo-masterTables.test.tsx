@@ -227,17 +227,20 @@ describe('MasterTablesPage 校验与组件回归（C-54 / C-55 / C-57 / C-07 / C
     );
 
     fireEvent.click(screen.getByText('档位阶梯'));
-    await waitFor(() => expect(screen.getByDisplayValue('200 / 400')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('200 / 400')).toBeTruthy());
 
     // 点「新增档位」：往已有手机行追加一档（仍是 1 行，不重复建行）
     fireEvent.click(screen.getByRole('button', { name: /新增档位/ }));
     await waitFor(() => {
-      expect(screen.getByDisplayValue('200 / 400 / 600')).toBeTruthy();
-      expect(screen.getAllByLabelText('档位')).toHaveLength(1);
+      expect(screen.getByText('200 / 400 / 600')).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: '编辑档位' })).toHaveLength(1);
     });
 
     // 改成错误格式（标签数 != 分界点数 + 1）点保存 → 被拦住，不发 writeRows
-    fireEvent.change(screen.getByLabelText('分界点(美元)'), { target: { value: '200 / 400' } });
+    fireEvent.click(screen.getByRole('button', { name: '编辑分界点(美元)' }));
+    const boundInput1 = await screen.findByLabelText('分界点(美元)');
+    fireEvent.change(boundInput1, { target: { value: '200 / 400' } });
+    fireEvent.blur(boundInput1);
     fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ }));
 
     await waitFor(() => {
@@ -246,7 +249,10 @@ describe('MasterTablesPage 校验与组件回归（C-54 / C-55 / C-57 / C-07 / C
     expect(writeRows).not.toHaveBeenCalled();
 
     // 改回合法值再保存（同时验证 C-18 refreshPack 失败提示）
-    fireEvent.change(screen.getByLabelText('分界点(美元)'), { target: { value: '200 / 400 / 600' } });
+    fireEvent.click(screen.getByRole('button', { name: '编辑分界点(美元)' }));
+    const boundInput2 = await screen.findByLabelText('分界点(美元)');
+    fireEvent.change(boundInput2, { target: { value: '200 / 400 / 600' } });
+    fireEvent.blur(boundInput2);
     vi.mocked(refreshPack).mockResolvedValueOnce({ ok: false, reason: '500' });
     fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ }));
 
@@ -280,14 +286,16 @@ describe('MasterTablesPage 校验与组件回归（C-54 / C-55 / C-57 / C-07 / C
     );
 
     fireEvent.click(screen.getByText('时间匹配'));
-    await waitFor(() => expect(screen.getByDisplayValue('2026W48')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('2026W48')).toBeTruthy());
 
     // 「共 2 周」全屏仅出现一次
     expect(screen.getAllByText('共 2 周')).toHaveLength(1);
 
     // 改起始日为周二 → 保存被拦
-    const startInput = screen.getAllByLabelText('起始日(周一)')[0];
+    fireEvent.click(screen.getAllByRole('button', { name: '编辑起始日(周一)' })[0]);
+    const startInput = await screen.findByLabelText('起始日(周一)');
     fireEvent.change(startInput, { target: { value: '2026-11-24' } });
+    fireEvent.blur(startInput);
     fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ }));
 
     await waitFor(() => expect(screen.getByText(/不是周一/)).toBeTruthy());
@@ -367,8 +375,11 @@ describe('MasterTablesPage 校验与组件回归（C-54 / C-55 / C-57 / C-07 / C
       </AntdApp>,
     );
 
-    const platInput = await screen.findByDisplayValue('Amazon');
+    await screen.findByText('Amazon');
+    fireEvent.click(screen.getByRole('button', { name: '编辑默认平台' }));
+    const platInput = await screen.findByLabelText('默认平台');
     fireEvent.change(platInput, { target: { value: 'Noon' } });
+    fireEvent.blur(platInput);
     await screen.findByTestId('admin-dirty-bar');
 
     fireEvent.click(screen.getByRole('button', { name: '导入 国家默认平台' }));
@@ -377,7 +388,7 @@ describe('MasterTablesPage 校验与组件回归（C-54 / C-55 / C-57 / C-07 / C
     fireEvent.click(await screen.findByRole('button', { name: /全部入库/ }));
 
     await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
-    expect((screen.getByDisplayValue('Noon') as HTMLInputElement).value).toBe('Noon');
+    expect(screen.getByText('Noon')).toBeTruthy();
     expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
     confirmSpy.mockRestore();
   });

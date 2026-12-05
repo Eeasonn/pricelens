@@ -20,7 +20,7 @@ import {
 } from '../../data/adminApi';
 import { ROLE_LABELS, type AccessRole } from '../../access/role';
 import { color, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
-import { AdminCard, AdminProvider, StatusTag, adminFont, countryNameOf, formatInt, formatTs, numStyle, roleLabelOf, type TagTone } from './adminUi';
+import { AdminPageHeader, AdminProvider, StatusTag, adminFont, countryNameOf, formatInt, formatTs, numStyle, roleLabelOf, type TagTone } from './adminUi';
 
 const EVENT_TYPE_META: Record<string, { label: string; tone: TagTone }> = {
   pageview: { label: '页面访问', tone: 'neutral' },
@@ -217,7 +217,8 @@ function DailyTrendSvg({ data }: { data: AnalyticsSummary['daily'] }) {
 
 export default function AnalyticsPage() {
   const { message } = App.useApp();
-  const [days, setDays] = useState<number>(30);
+  // 默认看最近 7 天，避免 30 天空窗大面积归零
+  const [days, setDays] = useState<number>(7);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
@@ -342,10 +343,10 @@ export default function AnalyticsPage() {
 
   return (
     <AdminProvider>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: space.base }}>
-        {/* 顶栏 + 局域网共享地址条 + 5 枚 KPI */}
-        <AdminCard
+      <div className="lpl-admin-page">
+        <AdminPageHeader
           title="访问运营"
+          meta={`近 ${days} 天`}
           extra={
             <Space size={space.xs} wrap>
               <Segmented
@@ -376,8 +377,10 @@ export default function AnalyticsPage() {
               </Button>
             </Space>
           }
-        >
-          {/* 局域网共享地址条 */}
+        />
+
+        {/* 内网共享地址 + 5 枚 KPI + 每日趋势 */}
+        <section className="lpl-admin-section">
           {serverInfo && (
             <div
               data-testid="analytics-lan-bar"
@@ -423,12 +426,11 @@ export default function AnalyticsPage() {
             <Spin style={{ display: 'block', margin: `${space.xl}px auto` }} />
           ) : (
             <>
-              {/* 5 枚紧凑 KPI 卡 */}
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(168px, 1fr))',
-                  gap: space.md,
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(132px, 1fr))',
+                  gap: space.sm,
                   marginBottom: space.base,
                 }}
               >
@@ -453,16 +455,15 @@ export default function AnalyticsPage() {
                 ))}
               </div>
 
-              {/* 每日访问趋势 SVG */}
               <DailyTrendSvg data={summary?.daily ?? []} />
             </>
           )}
-        </AdminCard>
+        </section>
 
-        {/* 全宽访客排行（谁在看）：确保 9 列完整可读不裁切 */}
-        <AdminCard
-          title="按访客统计（谁在看）"
-          extra={
+        {/* 全宽访客排行 */}
+        <section className="lpl-admin-section">
+          <div className="lpl-admin-section-title">
+            <span>按访客统计（谁在看）</span>
             <Space size={space.xs}>
               <Select
                 size="small"
@@ -489,8 +490,7 @@ export default function AnalyticsPage() {
                 style={{ width: 148 }}
               />
             </Space>
-          }
-        >
+          </div>
           <Table<AnalyticsSummary['byUser'][number]>
             className="lpl-admin-table"
             size="small"
@@ -512,11 +512,13 @@ export default function AnalyticsPage() {
               { title: '最近 IP', dataIndex: 'lastIp', width: 128, render: (v: string) => <span className="tnum" style={{ color: color.mute }}>{v || '—'}</span> },
             ]}
           />
-        </AdminCard>
+        </section>
 
         {/* 并排热度：按国家 + 按页面模块 */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: space.base, alignItems: 'start' }}>
-          <AdminCard title="按国家热度">
+        <section className="lpl-admin-section">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: space.lg, alignItems: 'start' }}>
+            <div>
+              <div className="lpl-admin-section-title">按国家热度</div>
               <Table<AnalyticsSummary['byCountry'][number]>
                 className="lpl-admin-table"
                 size="small"
@@ -542,9 +544,10 @@ export default function AnalyticsPage() {
                   { title: '访客', dataIndex: 'uniqueUsers', width: 64, align: 'right', render: (v: number) => <span className="tnum" style={numStyle}>{formatInt(v)}</span> },
                 ]}
               />
-            </AdminCard>
+            </div>
 
-            <AdminCard title="按页面模块热度">
+            <div>
+              <div className="lpl-admin-section-title">按页面模块热度</div>
               <Table<AnalyticsSummary['byPage'][number]>
                 className="lpl-admin-table"
                 size="small"
@@ -570,13 +573,14 @@ export default function AnalyticsPage() {
                   { title: '访客', dataIndex: 'uniqueUsers', width: 64, align: 'right', render: (v: number) => <span className="tnum" style={numStyle}>{formatInt(v)}</span> },
                 ]}
               />
-            </AdminCard>
-        </div>
+            </div>
+          </div>
+        </section>
 
         {/* 底部：最近访问明细 */}
-        <AdminCard
-          title="最近访问明细"
-          extra={
+        <section className="lpl-admin-section" style={{ borderBottom: 'none' }}>
+          <div className="lpl-admin-section-title">
+            <span>最近访问明细</span>
             <Space size={space.xs} wrap>
               <Segmented
                 size="small"
@@ -603,8 +607,7 @@ export default function AnalyticsPage() {
                 style={{ width: 204 }}
               />
             </Space>
-          }
-        >
+          </div>
           <Table<AnalyticsSummary['recent'][number]>
             className="lpl-admin-table"
             size="small"
@@ -637,7 +640,7 @@ export default function AnalyticsPage() {
               },
             ]}
           />
-        </AdminCard>
+        </section>
       </div>
     </AdminProvider>
   );

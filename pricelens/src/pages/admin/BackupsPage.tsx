@@ -4,14 +4,14 @@
 // 风格同 2026-12-02 管理台整改：备份编号不作为列内容（放时间悬停），AdminProvider、小字号。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, App, Button, Input, Select, Space, Table, Tooltip } from 'antd';
+import { Alert, App, Button, Input, Select, Table, Tooltip } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import { apiErrorText, listBackups, listTableCounts, refreshNote, refreshPack, restoreBackup, type BackupInfo } from '../../data/adminApi';
 import { dataMeta, type DataPackMeta } from '../../data';
 import { isServiceMode } from '../../data/serviceMode';
 import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { color, space } from '../../theme/tokens';
-import { AdminCard, AdminProvider, StatusTag, adminFont, formatInt, numStyle } from './adminUi';
+import { AdminFilterBar, AdminPageHeader, AdminProvider, StatusTag, adminFont, formatInt, numStyle } from './adminUi';
 
 const pad2 = (n: number): string => String(n).padStart(2, '0');
 /** ISO 时间 → 本地「2026-12-04 14:52」 */
@@ -38,20 +38,19 @@ function DataStatusCard(): ReactNode {
     </div>
   );
   return (
-    <section style={{ marginBottom: space.md }} data-testid="admin-data-status">
-      <AdminCard
-        title="数据状态"
-        extra={issues > 0 ? <StatusTag tone="warn">销量表有 {formatInt(issues)} 行未进图</StatusTag> : undefined}
-      >
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.lg }}>
-          {serverOn && item('数据来源', meta.source === 'server' ? '服务器数据' : '内置数据')}
-          {item('数据版本', meta.tablesVersion ? meta.tablesVersion.slice(0, 8) : '—', meta.tablesVersion ?? undefined)}
-          {item('生成时间', meta.generatedAt ? fmtMinute(meta.generatedAt) : '—')}
-          {item('销量表 · 型号或国家对不上', formatInt(meta.salesUnmatched))}
-          {item('销量表 · 配置对不上', formatInt(meta.salesConfigUnmatched))}
-          {item('销量表 · 期间非法', formatInt(meta.salesSkipped))}
-        </div>
-      </AdminCard>
+    <section className="lpl-admin-section" data-testid="admin-data-status">
+      <div className="lpl-admin-section-title">
+        <span>数据状态</span>
+        {issues > 0 && <StatusTag tone="warn">销量表有 {formatInt(issues)} 行未进图</StatusTag>}
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.lg }}>
+        {serverOn && item('数据来源', meta.source === 'server' ? '服务器数据' : '内置数据')}
+        {item('数据版本', meta.tablesVersion ? meta.tablesVersion.slice(0, 8) : '—', meta.tablesVersion ?? undefined)}
+        {item('生成时间', meta.generatedAt ? fmtMinute(meta.generatedAt) : '—')}
+        {item('销量表 · 型号或国家对不上', formatInt(meta.salesUnmatched))}
+        {item('销量表 · 配置对不上', formatInt(meta.salesConfigUnmatched))}
+        {item('销量表 · 期间非法', formatInt(meta.salesSkipped))}
+      </div>
     </section>
   );
 }
@@ -154,11 +153,17 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
 
   return (
     <AdminProvider>
-      <DataStatusCard />
-      <AdminCard title="备份恢复" extra={<span style={{ fontSize: adminFont.note, color: color.mute }}>每次保存 / 导入 / 清洁处理 / 恢复前都会自动备份</span>}>
-        <Space wrap size={8} style={{ marginBottom: space.sm }}>
+      <div className="lpl-admin-page">
+        <AdminPageHeader
+          title="备份恢复"
+          meta="每次保存 / 导入 / 清洁处理 / 恢复前都会自动备份"
+          extra={<Button size="small" onClick={() => void load()}>刷新</Button>}
+        />
+        <DataStatusCard />
+        <AdminFilterBar>
           <Select
             allowClear
+            size="small"
             popupMatchSelectWidth={false}
             placeholder="涉及表"
             aria-label="按涉及表筛选"
@@ -169,6 +174,7 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
           />
           <Select
             allowClear
+            size="small"
             popupMatchSelectWidth={false}
             placeholder="操作者"
             aria-label="按操作者筛选"
@@ -179,6 +185,7 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
           />
           <Input
             allowClear
+            size="small"
             prefix={<SearchOutlined style={{ color: color.mute }} />}
             placeholder="搜操作 / 时间 / 操作者"
             aria-label="搜索备份"
@@ -186,52 +193,56 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
-          <Button onClick={() => void load()}>刷新</Button>
-        </Space>
-        {error && (
-          <Alert
-            type="error"
-            showIcon
-            message={error}
-            action={<Button size="small" onClick={() => void load()}>重试</Button>}
-            style={{ marginBottom: space.md }}
+          <span className="tnum" style={{ marginLeft: 'auto', fontSize: adminFont.note, color: color.mute }}>
+            共 {formatInt(filtered.length)} 条备份
+          </span>
+        </AdminFilterBar>
+        <div className="lpl-admin-content-pad">
+          {error && (
+            <Alert
+              type="error"
+              showIcon
+              message={error}
+              action={<Button size="small" onClick={() => void load()}>重试</Button>}
+              style={{ marginBottom: space.md }}
+            />
+          )}
+          <Table<BackupInfo>
+            className="lpl-admin-table"
+            size="small"
+            rowKey="id"
+            loading={loading}
+            dataSource={filtered}
+            pagination={filtered.length > 30 ? { pageSize: 30, showSizeChanger: false } : false}
+            locale={{ emptyText: error ? '读取失败，请点击重试' : canEdit ? '还没有备份' : '静态只读版没有备份' }}
+            columns={[
+              {
+                title: '时间',
+                dataIndex: 'time',
+                width: 168,
+                render: (v: string, b) => (
+                  <Tooltip title={`备份编号 ${b.id}`}>
+                    <span className="tnum" data-testid="backup-time">{(v ?? '').replace('T', ' ')}</span>
+                  </Tooltip>
+                ),
+              },
+              // 列值是触发那次备份的操作；备份本身是那次操作之前的状态（审计 C-67）
+              { title: '触发操作', dataIndex: 'reason' },
+              { title: '操作者', dataIndex: 'operator', width: 96 },
+              { title: '涉及表', dataIndex: 'tables', width: 220, render: (v: Record<string, number>) => Object.keys(v).join('、') },
+              {
+                title: '行数',
+                dataIndex: 'tables',
+                key: 'rows',
+                width: 100,
+                align: 'right',
+                render: (v: Record<string, number>) => <span className="tnum" style={numStyle}>{formatInt(Object.values(v).reduce((a, b) => a + b, 0))}</span>,
+              },
+              ...(canEdit ? [{ title: '操作', key: 'op', width: 96, render: (_: unknown, b: BackupInfo) => <Button size="small" onClick={() => restore(b)}>恢复到此</Button> }] : []),
+            ]}
           />
-        )}
-        <Table<BackupInfo>
-          className="lpl-admin-table"
-          size="small"
-          rowKey="id"
-          loading={loading}
-          dataSource={filtered}
-          pagination={filtered.length > 30 ? { pageSize: 30, showSizeChanger: false } : false}
-          locale={{ emptyText: error ? '读取失败，请点击重试' : canEdit ? '还没有备份' : '静态只读版没有备份' }}
-          columns={[
-            {
-              title: '时间',
-              dataIndex: 'time',
-              width: 168,
-              render: (v: string, b) => (
-                <Tooltip title={`备份编号 ${b.id}`}>
-                  <span className="tnum" data-testid="backup-time">{(v ?? '').replace('T', ' ')}</span>
-                </Tooltip>
-              ),
-            },
-            // 列值是触发那次备份的操作；备份本身是那次操作之前的状态（审计 C-67）
-            { title: '触发操作', dataIndex: 'reason' },
-            { title: '操作者', dataIndex: 'operator', width: 96 },
-            { title: '涉及表', dataIndex: 'tables', width: 220, render: (v: Record<string, number>) => Object.keys(v).join('、') },
-            {
-              title: '行数',
-              dataIndex: 'tables',
-              key: 'rows',
-              width: 100,
-              align: 'right',
-              render: (v: Record<string, number>) => <span className="tnum" style={numStyle}>{formatInt(Object.values(v).reduce((a, b) => a + b, 0))}</span>,
-            },
-            ...(canEdit ? [{ title: '操作', key: 'op', width: 96, render: (_: unknown, b: BackupInfo) => <Button size="small" onClick={() => restore(b)}>恢复到此</Button> }] : []),
-          ]}
-        />
-      </AdminCard>
+        </div>
+      </div>
     </AdminProvider>
   );
 }

@@ -141,6 +141,8 @@ const renderPage = (): void => {
 
 beforeEach(() => {
   onFiltersChange.mockClear();
+  // 表格视图回归：通过 ?view=table 打开表格模式（服务器默认视角为裁决工作台）
+  window.history.replaceState(null, '', '/?p=config&s=price&view=table');
   if (!Element.prototype.scrollIntoView) (Element.prototype as unknown as { scrollIntoView: () => void }).scrollIntoView = () => {};
 });
 
@@ -184,10 +186,10 @@ describe('价格明细合并页', () => {
     const cells = screen.getAllByTitle('R国（RU）');
     expect(cells.length).toBeGreaterThanOrEqual(1);
     expect(cells[0].textContent).toBe('R国');
-    // 数字列：界面字体 + tabular-nums（tnum class），全页无等宽字体
+    // 数字列：界面字体 + tabular-nums（tnum class），全页无等宽字体；整数去 .0 并加千分位
     expect(document.body.innerHTML).not.toContain('Geist Mono');
     expect(document.body.innerHTML).not.toContain('ui-monospace');
-    expect(screen.getByText('69990').closest('.tnum')).toBeTruthy();
+    expect(screen.getByText('69,990').closest('.tnum')).toBeTruthy();
     // 补采任务计数（待补采 1 条）
     await waitFor(() => expect(screen.getByTestId('open-tasks').textContent).toContain('1'));
     // 品牌列显示品牌显示名（Huawei），键只进 title（第六轮复核：可编辑态此前只显 HUAWEI）

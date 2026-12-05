@@ -105,6 +105,7 @@ class Store:
         self.pack_bytes = None
         self.last_repack_error = None  # 最近一次重打包失败 {message, at}；下一次打包成功即清空
         self._clean_cache = None
+        self._adj_cache = None
         self.pack_path = os.path.join(data_dir, 'latest-pack.json')
         self.log_path = os.path.join(data_dir, 'clean-log.csv')
         self.clean_config_path = os.path.join(data_dir, 'clean-config.json')
@@ -133,6 +134,7 @@ class Store:
         完整堆栈打进 stderr（2026-12-04 审计 F-07）。此前启动时这里一抛，服务器就起不来，要手工去 CSV 里删坏行。
         latest-pack.json 只是最近一次成功打包的落盘副本，服务器不读它（F-71）。"""
         self._clean_cache = None
+        self._adj_cache = None
         if not self.has_tables():
             self.pack, self.pack_bytes = None, None
             return
@@ -745,6 +747,7 @@ class Store:
                        self.clean_config_path)
             self._clean_config = nxt
             self._clean_cache = None
+            self._adj_cache = None
             return dict(nxt)
 
     @staticmethod
@@ -998,6 +1001,7 @@ class Store:
                                   '行ID': issue['rowIds'][0] if issue['rowIds'] else '', '改动': '', '备注': note or ''})
                 ignored += 1
             self._clean_cache = None
+            self._adj_cache = None
             return {'ok': True, 'ignored': ignored, 'missing': missing}
 
     def resolve_issue(self, issue_id, action, row_id, changes=None, note='', operator='system'):
@@ -1030,4 +1034,428 @@ class Store:
                               '类型': issue['kindLabel'], '动作': {'edit': '改值', 'delete': '删除', 'ignore': '忽略'}[action],
                               '行ID': row_id or '', '改动': diff, '备注': note or ''})
             self._clean_cache = None
+            self._adj_cache = None
             return {'ok': True, 'backupId': out.get('backupId')}
+
+    # ---------------- 价格候选裁决台（2026-12-05：分组聚合 + 同价收起 + 多周走势） ----------------
+
+    @classmethod
+    def _sort_candidate_rows(cls, rows):
+        return sorted(
+            rows,
+            key=lambda r: (
+                (r.get('采集日期') or '').strip(),
+                (r.get('颜色') or '').strip(),
+                (r.get('店铺') or '').strip(),
+                (r.get('版本说明') or '').strip(),
+                cls._row_id_sort_key(r.get('行ID')),
+            ),
+        )
+
+    def _build_adjudication_index(self):
+        if self._adj_cache is not None:
+            return self._adj_cache
+        rows = self.tables.get('价格主表') or []
+        issues = self.clean_issues()
+        issues_by_row = defaultdict(list)
+        gap_issues = []
+        for iss in issues:
+            if iss['kind'] == 'gap':
+                gap_issues.append(iss)
+            for rid in iss.get('rowIds') or ():
+                issues_by_row[rid].append(iss)
+
+        country_names = {}
+        for r in self.tables.get('国家默认平台') or ():
+            cc = (r.get('国家编码') or '').strip()
+            nm = (r.get('国家名') or '').strip()
+            if cc and nm:
+                country_names[cc] = nm
+
+        marketing_names = {}
+        for r in self.tables.get('产品树') or ():
+            mk = (r.get('传播名') or '').strip()
+            if mk:
+                key = ((r.get('产业') or '').strip(), (r.get('品牌') or '').strip(), (r.get('型号') or '').strip())
+                marketing_names.setdefault(key, mk)
+
+        by_group = defaultdict(list)
+        by_series = defaultdict(list)
+        by_week_sku = defaultdict(list)
+        for r in rows:
+            gk = candidate_group_key_of(r)
+            by_group[gk].append(r)
+            # 同一 SKU × 国家 × 平台 跨周序列
+            sk = gk[1:]
+            by_series[sk].append(r)
+            # 同周同 SKU 跨平台（国家编码, 周, 品牌, 型号, 配置1-4, 网络制式, 材质）
+            wk_sku = (gk[1], gk[0], *gk[3:])
+            by_week_sku[wk_sku].append(r)
+
+        groups_by_id = {}
+        group_rows_by_id = {}
+        group_series_key = {}
+        group_week_sku_key = {}
+        all_items = []
+        multi_groups = 0
+        spread_groups = 0
+        same_price_groups = 0
+        adopted_groups = 0
+
+        for gk, g_rows in by_group.items():
+            gid = hashlib.sha1(json.dumps(list(gk), ensure_ascii=False).encode('utf-8')).hexdigest()[:12]
+            week, cc, platform, brand, model = gk[0], gk[1], gk[2], gk[3], gk[4]
+            c1, c2, c3, c4, net, mat = gk[5], gk[6], gk[7], gk[8], gk[9], gk[10]
+            first = g_rows[0]
+            industry = (first.get('产业') or '').strip()
+            currency = (first.get('币种') or '').strip()
+            country_name = country_names.get(cc) or (first.get('国家名') or '').strip() or cc
+            display_name = marketing_names.get((industry, brand, model)) or model
+            config = ' · '.join(x for x in (c1, c2, c3, c4, net, mat) if x)
+
+            prices = [p for r in g_rows if (p := self._local_price(r)) is not None and p > 0]
+            min_p = min(prices) if prices else None
+            max_p = max(prices) if prices else None
+            is_multi = len(prices) >= 2
+            is_same_price = is_multi and min_p is not None and max_p is not None and abs(max_p - min_p) < 1e-6
+            has_spread = is_multi and min_p is not None and max_p is not None and (max_p - min_p) > 1e-6
+            spread_pct = round(((max_p - min_p) / min_p) * 100.0, 1) if (has_spread and min_p and min_p > 0) else 0.0
+
+            if is_multi:
+                multi_groups += 1
+            if has_spread:
+                spread_groups += 1
+            if is_same_price:
+                same_price_groups += 1
+
+            adopted_row = next((r for r in g_rows if (r.get('采信') or '').strip() == '是'), None)
+            has_adopted = adopted_row is not None
+            if has_adopted:
+                adopted_groups += 1
+
+            # 组内按现行规则（忽略人工采信）与实际取价（含人工采信）
+            sk = gk[1:]
+            series_prices = [p for r in by_series[sk] if (p := self._local_price(r)) is not None and p > 0]
+            med = V.median(series_prices) if series_prices else None
+            actual_picked = self._pick_week_row(g_rows, median_deal=med)
+            rule_picked = self._pick_week_row([{**r, '采信': ''} for r in g_rows], median_deal=med)
+
+            seen_kinds = []
+            seen_labels = []
+            group_issues = []
+            seen_issue_ids = set()
+            for r in g_rows:
+                rid = (r.get('行ID') or '').strip()
+                for iss in issues_by_row.get(rid, ()):
+                    if iss['id'] not in seen_issue_ids:
+                        seen_issue_ids.add(iss['id'])
+                        group_issues.append(iss)
+                    if iss['kind'] not in seen_kinds:
+                        seen_kinds.append(iss['kind'])
+                        seen_labels.append(CLEAN_KINDS.get(iss['kind'], iss['kindLabel']))
+
+            item = {
+                'id': gid,
+                'week': week,
+                'cc': cc,
+                'countryName': country_name,
+                'industry': industry,
+                'brand': brand,
+                'model': model,
+                'displayName': display_name,
+                'config': config,
+                'platform': platform,
+                'currency': currency,
+                'candidateCount': len(g_rows),
+                'pricedCount': len(prices),
+                'minPrice': min_p,
+                'maxPrice': max_p,
+                'spreadPct': spread_pct,
+                'isMulti': is_multi,
+                'isSamePrice': is_same_price,
+                'hasSpread': has_spread,
+                'hasAdopted': has_adopted,
+                'adoptedRowId': (adopted_row.get('行ID') or '') if adopted_row else '',
+                'pickedRowId': (actual_picked.get('行ID') or '') if actual_picked else '',
+                'rulePickedRowId': (rule_picked.get('行ID') or '') if rule_picked else '',
+                'anomalyKinds': seen_kinds,
+                'anomalyLabels': seen_labels,
+                'groupFilters': {col: val for col, val in zip(CANDIDATE_GROUP_COLS, gk)},
+            }
+            all_items.append(item)
+            groups_by_id[gid] = (item, group_issues, med)
+            group_rows_by_id[gid] = g_rows
+            group_series_key[gid] = sk
+            group_week_sku_key[gid] = (cc, week, *gk[3:])
+
+        stats = {
+            'totalRows': len(rows),
+            'totalGroups': len(all_items),
+            'multiGroups': multi_groups,
+            'spreadGroups': spread_groups,
+            'samePriceGroups': same_price_groups,
+            'adoptedGroups': adopted_groups,
+            'gapIssues': len(gap_issues),
+        }
+        self._adj_cache = {
+            'stats': stats,
+            'items': all_items,
+            'gap_issues': gap_issues,
+            'groups_by_id': groups_by_id,
+            'group_rows_by_id': group_rows_by_id,
+            'group_series_key': group_series_key,
+            'group_week_sku_key': group_week_sku_key,
+            'by_series': by_series,
+            'by_week_sku': by_week_sku,
+        }
+        return self._adj_cache
+
+    def adjudication_queue(self, queue='spread', cc='', industry='', brand='', model='', platform='', q='', offset=0, limit=50):
+        idx = self._build_adjudication_index()
+        needle = (q or '').strip().lower()
+
+        def match_scope(it):
+            if cc and it['cc'] != cc:
+                return False
+            if industry and it['industry'] != industry:
+                return False
+            if brand and it['brand'] != brand:
+                return False
+            if model and it['model'] != model:
+                return False
+            if platform and it['platform'] != platform:
+                return False
+            if needle:
+                hay = f"{it['week']} {it['countryName']} {it['cc']} {it['platform']} {it['brand']} {it['model']} {it['displayName']} {it['config']}".lower()
+                if needle not in hay:
+                    return False
+            return True
+
+        # 缺周计数跟随国家 / 平台 / 品牌 / 型号 / 搜索条件
+        def match_gap(iss):
+            ser = iss.get('series') or {}
+            if cc and (ser.get('国家编码') or (iss['key'][0] if iss['key'] else '')) != cc:
+                return False
+            if platform and (ser.get('平台') or (iss['key'][1] if len(iss['key']) > 1 else '')) != platform:
+                return False
+            if brand and (ser.get('品牌') or (iss['key'][2] if len(iss['key']) > 2 else '')) != brand:
+                return False
+            if model and (ser.get('型号') or (iss['key'][3] if len(iss['key']) > 3 else '')) != model:
+                return False
+            if needle:
+                hay = f"{' '.join(iss.get('key') or ())} {iss.get('detail') or ''}".lower()
+                if needle not in hay:
+                    return False
+            return True
+
+        scoped = [it for it in idx['items'] if match_scope(it)]
+        q_counts = {
+            'spread': 0,
+            'same_price': 0,
+            'mom': 0,
+            'cross_platform': 0,
+            'outlier': 0,
+            'rrp_ratio': 0,
+            'single_week': 0,
+            'version_diff': 0,
+            'gap': sum(1 for iss in idx['gap_issues'] if match_gap(iss)),
+        }
+        for it in scoped:
+            if it['hasSpread']:
+                q_counts['spread'] += 1
+            elif it['isSamePrice']:
+                q_counts['same_price'] += 1
+            for k in it['anomalyKinds']:
+                if k in q_counts:
+                    q_counts[k] += 1
+
+        if queue == 'spread':
+            picked = [it for it in scoped if it['hasSpread']]
+            picked.sort(key=lambda it: (-it['spreadPct'], -int(re.sub(r'\D', '', it['week']) or 0), it['id']))
+        elif queue == 'same_price':
+            picked = [it for it in scoped if it['isSamePrice']]
+            picked.sort(key=lambda it: (-int(re.sub(r'\D', '', it['week']) or 0), -it['candidateCount'], it['id']))
+        elif queue in ('mom', 'cross_platform', 'outlier', 'rrp_ratio', 'single_week', 'version_diff'):
+            picked = [it for it in scoped if queue in it['anomalyKinds']]
+            picked.sort(key=lambda it: (-it['spreadPct'], -int(re.sub(r'\D', '', it['week']) or 0), it['id']))
+        else:
+            picked = [it for it in scoped if it['hasSpread']]
+            picked.sort(key=lambda it: (-it['spreadPct'], -int(re.sub(r'\D', '', it['week']) or 0), it['id']))
+
+        total = len(picked)
+        page = picked[offset:offset + limit] if limit is not None else picked[offset:]
+        return {
+            'stats': idx['stats'],
+            'queueCounts': q_counts,
+            'queue': queue,
+            'total': total,
+            'items': page,
+        }
+
+    def adjudication_detail(self, group_id):
+        idx = self._build_adjudication_index()
+        entry = idx['groups_by_id'].get(group_id)
+        if entry is None:
+            raise KeyError(group_id)
+        item, group_issues, med = entry
+        g_rows = self._sort_candidate_rows(idx['group_rows_by_id'][group_id])
+        picked_id = item['pickedRowId']
+        rule_id = item['rulePickedRowId']
+        min_p = item['minPrice']
+
+        candidates = []
+        for ordinal, r in enumerate(g_rows, start=1):
+            rid = (r.get('行ID') or '').strip()
+            price = self._local_price(r)
+            rrp = V.parse_float(r.get('平台划线价'))
+            p_usd = V.parse_float(r.get('平台成交价(美元)'))
+            diff_pct = (
+                round(((price - min_p) / min_p) * 100.0, 1)
+                if (price is not None and min_p is not None and min_p > 0)
+                else None
+            )
+            candidates.append({
+                'ordinal': ordinal,
+                'rowId': rid,
+                'color': (r.get('颜色') or '').strip(),
+                'store': (r.get('店铺') or '').strip(),
+                'crawledAt': (r.get('采集日期') or '').strip(),
+                'version': (r.get('版本') or '').strip() or '1',
+                'note': (r.get('版本说明') or '').strip(),
+                'price': price,
+                'rrp': rrp,
+                'priceUsd': p_usd,
+                'currency': (r.get('币种') or '').strip(),
+                'bundle': (r.get('是否套装') or '').strip() == '是',
+                'trusted': (r.get('采信') or '').strip() == '是',
+                'isPicked': bool(picked_id and rid == picked_id),
+                'isRulePicked': bool(rule_id and rid == rule_id),
+                'diffFromMinPct': diff_pct,
+                'url': (r.get('链接') or '').strip(),
+                'screenshot': (r.get('截图') or '').strip(),
+                'row': dict(r),
+            })
+
+        # 多周候选走势：取同 SKU × 平台在当前周前后的周边有价周（最多 8 周，覆盖缺失中间周）
+        sk = idx['group_series_key'][group_id]
+        series_rows = idx['by_series'].get(sk) or []
+        all_dim_weeks = sorted((r.get('周') or '').strip() for r in (self.tables.get('时间匹配') or []) if (r.get('周') or '').strip())
+        cur_w = item['week']
+        priced_weeks = sorted({(r.get('周') or '').strip() for r in series_rows if self._local_price(r) is not None and (r.get('周') or '').strip()})
+        if cur_w not in priced_weeks and cur_w:
+            priced_weeks = sorted(set(priced_weeks) | {cur_w})
+
+        # 选出包含 cur_w 的连续日历窗口（尽量前 2 周 + 后 4 周，最多 7 周）
+        if cur_w in all_dim_weeks:
+            ci = all_dim_weeks.index(cur_w)
+            lo_w = priced_weeks[0] if priced_weeks else cur_w
+            hi_w = priced_weeks[-1] if priced_weeks else cur_w
+            lo_i = all_dim_weeks.index(lo_w) if lo_w in all_dim_weeks else ci
+            hi_i = all_dim_weeks.index(hi_w) if hi_w in all_dim_weeks else ci
+            start_i = max(lo_i, ci - 2)
+            end_i = min(hi_i, start_i + 6)
+            start_i = max(lo_i, end_i - 6)
+            window_weeks = all_dim_weeks[start_i:end_i + 1]
+        else:
+            ci = priced_weeks.index(cur_w) if cur_w in priced_weeks else 0
+            start_i = max(0, ci - 2)
+            end_i = min(len(priced_weeks) - 1, start_i + 6)
+            start_i = max(0, end_i - 6)
+            window_weeks = priced_weeks[start_i:end_i + 1]
+
+        # 按候选自然属性给每条序列起稳定身份：优先颜色，其次店铺，其次颜色·店铺，其次版本说明，最后按排号
+        colors_in_group = [c['color'] for c in candidates if c['color']]
+        stores_in_group = [c['store'] for c in candidates if c['store']]
+        use_color = len(set(colors_in_group)) >= 2
+        use_store = len(set(stores_in_group)) >= 2
+
+        def cand_key_of(r, fallback_idx=1):
+            col = (r.get('颜色') or '').strip()
+            st = (r.get('店铺') or '').strip()
+            nt = (r.get('版本说明') or '').strip()
+            if use_color and use_store:
+                parts = [x for x in (col, st) if x]
+                return ' · '.join(parts) if parts else f'候选 #{fallback_idx}'
+            if use_color and col:
+                return col
+            if use_store and st:
+                return st
+            if col and st:
+                return f'{col} · {st}'
+            if col:
+                return col
+            if st:
+                return st
+            if nt:
+                return nt
+            return f'候选 #{fallback_idx}'
+
+        # 为当前周的每个候选先记录其系列键，供前端高亮对应折线与点
+        for c in candidates:
+            c['seriesKey'] = cand_key_of(c['row'], c['ordinal'])
+
+        week_set = set(window_weeks)
+        by_w_series = defaultdict(list)
+        for r in series_rows:
+            w = (r.get('周') or '').strip()
+            if w in week_set:
+                by_w_series[w].append(r)
+
+        series_map = {}
+        series_order = []
+        # 保证当前周候选的系列排在最前
+        for c in candidates:
+            k = c['seriesKey']
+            if k not in series_map:
+                series_map[k] = {}
+                series_order.append(k)
+
+        for w in window_weeks:
+            w_rows = self._sort_candidate_rows(by_w_series.get(w, ()))
+            for i_row, r in enumerate(w_rows, start=1):
+                p = self._local_price(r)
+                if p is None:
+                    continue
+                k = cand_key_of(r, i_row)
+                if k not in series_map:
+                    series_map[k] = {}
+                    series_order.append(k)
+                # 同周同系列若有多行取较低价
+                prev = series_map[k].get(w)
+                if prev is None or p < prev['price']:
+                    series_map[k][w] = {'week': w, 'price': p, 'rowId': (r.get('行ID') or '').strip()}
+
+        history_series = []
+        for k in series_order[:8]:
+            pts = []
+            for w in window_weeks:
+                hit = series_map[k].get(w)
+                pts.append({'week': w, 'price': hit['price'] if hit else None, 'rowId': hit['rowId'] if hit else ''})
+            history_series.append({'key': k, 'label': k, 'points': pts})
+
+        # 同周其它平台参考价（供跨平台偏离参考）
+        wk_sku = idx['group_week_sku_key'][group_id]
+        peer_rows = idx['by_week_sku'].get(wk_sku) or []
+        by_pf = defaultdict(list)
+        for r in peer_rows:
+            pf = (r.get('平台') or '').strip()
+            if pf and pf != item['platform'] and self._local_price(r) is not None:
+                by_pf[pf].append(r)
+        other_platforms = []
+        for pf, prs in sorted(by_pf.items()):
+            pk = self._pick_week_row(prs, median_deal=med)
+            p = self._local_price(pk) if pk else None
+            if p is not None:
+                other_platforms.append({'platform': pf, 'price': p})
+
+        return {
+            'group': item,
+            'candidates': candidates,
+            'history': {
+                'weeks': window_weeks,
+                'currentWeek': cur_w,
+                'series': history_series,
+                'otherPlatforms': other_platforms,
+            },
+            'issues': group_issues,
+        }

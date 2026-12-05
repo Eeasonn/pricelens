@@ -6,8 +6,8 @@
 // 删除单候选与删除整组。所有视觉取自 tokens.ts 与 adminUi.tsx。
 // ============================================================
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, App, Button, Input, InputNumber, Modal, Popconfirm, Space, Table, Tooltip } from 'antd';
-import { DeleteOutlined, EditOutlined, PictureOutlined } from '@ant-design/icons';
+import { Alert, App, Button, Dropdown, Input, InputNumber, Modal, Popconfirm, Space, Table, Tooltip } from 'antd';
+import { DeleteOutlined, DownOutlined, EditOutlined, PictureOutlined } from '@ant-design/icons';
 import {
   apiErrorText,
   queryTable,
@@ -236,9 +236,23 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
             {canEdit && rows && rows.length > 0 && (
-              <Button size="small" danger disabled={busy} onClick={deleteGroup} data-testid="delete-candidate-group">
-                删除整组（{rows.length} 条）
-              </Button>
+              <Dropdown
+                trigger={['click']}
+                menu={{
+                  items: [
+                    {
+                      key: 'delete-group',
+                      label: <span data-testid="delete-candidate-group">删除整组（{rows.length} 条）</span>,
+                      danger: true,
+                      onClick: deleteGroup,
+                    },
+                  ],
+                }}
+              >
+                <Button size="small" type="text" disabled={busy} data-testid="candidate-modal-more">
+                  更多 <DownOutlined style={{ fontSize: 10 }} />
+                </Button>
+              </Dropdown>
             )}
           </div>
           <Button size="small" onClick={onClose}>
@@ -344,7 +358,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
           {
             title: '采集日期',
             dataIndex: 'crawledAt',
-            width: 96,
+            width: 108,
             render: (v: string) => <span className="tnum" style={{ whiteSpace: 'nowrap' }}>{v || '—'}</span>,
           },
           {
@@ -464,7 +478,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
                         <Button
                           size="small"
                           type="text"
-                          danger
+                          className="lpl-admin-quiet-danger"
                           icon={<DeleteOutlined />}
                           aria-label={`删除候选 #${x.ordinal}`}
                           disabled={busy}

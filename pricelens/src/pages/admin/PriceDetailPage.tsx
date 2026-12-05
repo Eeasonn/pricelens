@@ -17,23 +17,27 @@
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Alert, App, Button, Dropdown, Form, Input, InputNumber, Modal, Popconfirm, Select, Space,
+  Alert, App, Button, Dropdown, Form, Input, InputNumber, Modal, Select, Space,
   Segmented, Spin, Switch, Table, Tooltip } from 'antd';
-import { DeleteOutlined, DownloadOutlined, DownOutlined, PlusOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
+import { DownloadOutlined, DownOutlined, PlusOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
 import type { SorterResult } from 'antd/es/table/interface';
 import { dimChannel, dimRegion, dimTime } from '../../data';
 import {
   DEFAULT_CLEAN_CONFIG, PRICE_COLUMNS, apiErrorText, downloadExport, exportUrl, fetchAllRows, fetchCleanCheck, ignoreIssuesBatch,
   queryTable, refreshPack, refreshNote, resolveIssue, rowsToCsv, updateCleanConfig, writeRows,
-  type CleanConfig, type CleanIssue, type CleanKind, type QueryParams, type TableRow } from '../../data/adminApi';
+  type AdjudicationStats, type CleanConfig, type CleanIssue, type CleanKind, type QueryParams, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
 import { downloadXlsx } from '../../dataModel/xlsx';
 import { writeUrlPatch } from '../../state/urlSync';
 import { color, font, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 import { brandLabelOf } from '../../components/BrandMark';
-import { AdminCard, AdminProvider, DirtyBar, ExtLink, StatusTag, adminFont, countryNameOf, dirtyRowClass, errorRowClass, localStamp, numStyle, saveBlob, weekLabel } from './adminUi';
+import {
+  AdminFilterBar, AdminPageHeader, AdminProvider, DirtyBar, ExtLink, StatusTag, adminFont, countryNameOf,
+  dirtyRowClass, emitAdminBadges, errorRowClass, formatInt, formatTableFx, formatTablePrice, localStamp, numStyle, saveBlob, weekLabel,
+} from './adminUi';
 import CandidateModal from './CandidateModal';
+import PriceAdjudicationView from './PriceAdjudicationView';
 import { productOptionsFor } from './productOptions';
 import OtherTablesIO, { ImportPanel } from './ImportExportPage';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
@@ -944,6 +948,21 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   // 「备份恢复」分区只对管理员开放：数据维护角色看到的提示不能把他往一个进不去的地方指（2026-12-04 审计 C-22）
   const role = useRole();
   const restoreNote = canRestoreBackups(role) ? '写备份，可在「备份恢复」恢复。' : '写入前服务器会自动备份。';
+  const serverOn = isServiceMode();
+  const [viewMode, setViewMode] = useState<'judge' | 'table'>(() => {
+    if (!isServiceMode()) return 'table';
+    try {
+      const q = new URLSearchParams(window.location.search);
+      if (q.get('view') === 'table') return 'table';
+      if (q.get('row') && q.get('openCandidates') !== '1') return 'table';
+    } catch {
+      /* 测试环境忽略 */
+    }
+    return 'judge';
+  });
+  const [adjStats, setAdjStats] = useState<AdjudicationStats | null>(null);
+  const [adjFilters, setAdjFilters] = useState<PriceFilters>({});
+  const [adjReloadToken, setAdjReloadToken] = useState(0);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [sort, setSort] = useState<{ col?: string; desc?: boolean }>({});
@@ -1267,6 +1286,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
 
   /** 任何写操作之后：刷新表、异常清单与补采任务计数；改过价格行的再页内重取数据包 */
   const afterMutation = useCallback(async (): Promise<void> => {
+    setAdjReloadToken((n) => n + 1);
     await Promise.all([loadIssues(), loadTaskCount()]);
     await load();
     if (packDirtyRef.current) {
@@ -1696,7 +1716,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     }
   }, [loading, targetRow, draft.rows]);
 
-  const col = (name: string, width: number, opts: { num?: boolean; text?: boolean } = {}) => ({
+  const col = (name: string, width: number, opts: { num?: boolean; text?: boolean; price?: boolean; usd?: boolean; fx?: boolean; nowrap?: boolean } = {}) => ({
     title: name,
     dataIndex: name,
     key: name,
@@ -1704,21 +1724,38 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     sorter: true,
     sortOrder: sort.col === name ? (sort.desc ? ('descend' as const) : ('ascend' as const)) : null,
     align: opts.num ? ('right' as const) : undefined,
-    ellipsis: true,
-    render: (v: string, r: TableRow) =>
-      canEdit && EDITABLE.includes(name) ? (
-        // 品牌列可编辑态也要显示品牌显示名（表里是键 HUAWEI）——第六轮复核发现只有只读态走了 brandLabelOf
-        <EditableCell value={v ?? ''} col={name} display={name === '品牌' && v ? brandLabelOf(v) : undefined} onCommit={(nv) => draft.edit(rowKeyOf(r), { [name]: nv })} />
-      ) : name === '品牌' && v ? (
-        // 品牌显示名（Huawei），不是表里的键（HUAWEI）——Eason 2026-12-02：不要 IT 键值
-        <span title={v}>{brandLabelOf(v)}</span>
-      ) : opts.num ? (
-        <span className="tnum" style={numStyle}>{v}</span>
-      ) : opts.text ? (
-        <span className="tnum" title={v}>{v}</span>
-      ) : (
-        <span title={v}>{v}</span>
-      ),
+    ellipsis: opts.nowrap ? false : true,
+    render: (v: string, r: TableRow) => {
+      const formatted =
+        name === '品牌' && v
+          ? brandLabelOf(v)
+          : opts.price
+            ? formatTablePrice(v, { usd: opts.usd })
+            : opts.fx
+              ? formatTableFx(v)
+              : undefined;
+      if (canEdit && EDITABLE.includes(name)) {
+        return <EditableCell value={v ?? ''} col={name} display={formatted} onCommit={(nv) => draft.edit(rowKeyOf(r), { [name]: nv })} />;
+      }
+      if (name === '品牌' && v) {
+        return <span title={v}>{brandLabelOf(v)}</span>;
+      }
+      if (opts.num) {
+        return (
+          <span className="tnum" style={numStyle} title={v}>
+            {formatted ?? v}
+          </span>
+        );
+      }
+      if (opts.text) {
+        return (
+          <span className="tnum" style={opts.nowrap ? { whiteSpace: 'nowrap' } : undefined} title={v}>
+            {v}
+          </span>
+        );
+      }
+      return <span title={v}>{v}</span>;
+    },
   });
 
   /** 导出（2026-12-04 审计 C-04 / C-17）：服务端导出不认识「只看异常 / 异常类型」——异常模式下「当前筛选」
@@ -1738,20 +1775,105 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     await exportVia(message, exportUrl('价格主表', format, filtered ? priceQueryOf(filters) : undefined), `价格主表-${filtered ? '当前筛选' : '全表'}-${stamp}.${format}`);
   };
 
-  const serverOn = isServiceMode();
   const errorsShown = [...draft.results.values()].filter((r) => r.status === 'error');
+  const effectiveView: 'judge' | 'table' = serverOn ? viewMode : 'table';
+
+  const handleStatsReady = useCallback((stats: AdjudicationStats): void => {
+    setAdjStats(stats);
+    emitAdminBadges({ priceSpread: stats.spreadGroups });
+  }, []);
+
+  const headerMeta = adjStats
+    ? `${formatInt(adjStats.totalRows)} 行 · ${formatInt(adjStats.totalGroups)} 个取价组`
+    : total > 0
+      ? `${formatInt(total)} 行`
+      : undefined;
 
   return (
     <AdminProvider>
-      <AdminCard
-        title={<span style={{ fontSize: adminFont.title }}>价格明细</span>}
-        extra={<span style={{ fontSize: adminFont.note, color: color.mute }}>价格 / 导入导出 / 异常处理合一；改动写备份，前台取价立即刷新</span>}
-      >
+      <div className="lpl-admin-page">
+        <AdminPageHeader
+          title="价格明细"
+          meta={headerMeta}
+          extra={
+            <Space size={space.xs} wrap>
+              {serverOn && (
+                <Segmented
+                  size="small"
+                  aria-label="视图切换"
+                  data-testid="price-view-switch"
+                  value={effectiveView}
+                  onChange={(v) => {
+                    if (v === 'judge' && !draftGuard()) return;
+                    setViewMode(v as 'judge' | 'table');
+                  }}
+                  options={[
+                    { label: '裁决', value: 'judge' },
+                    { label: '表格', value: 'table' },
+                  ]}
+                />
+              )}
+              {serverOn && (
+                <Button size="small" onClick={() => setTasksOpen(true)} data-testid="open-tasks">
+                  补采任务{taskCountError ? ' · 读取失败' : taskCount != null && taskCount > 0 ? ` · ${taskCount}` : ''}
+                </Button>
+              )}
+              {canEdit && serverOn && (
+                <Button size="small" onClick={() => draftGuard() && setImportOpen(true)} data-testid="open-import">
+                  导入
+                </Button>
+              )}
+              {serverOn && (
+                <Dropdown
+                  menu={{
+                    items: [
+                      { key: 'fx', label: <span data-testid="export-price-filtered">当前筛选 · Excel</span> },
+                      { key: 'fc', label: <span data-testid="export-price-csv">当前筛选 · csv</span> },
+                      { type: 'divider' },
+                      { key: 'ax', label: <span data-testid="export-all-xlsx">全表 · Excel</span> },
+                      { key: 'ac', label: '全表 · csv' },
+                    ],
+                    onClick: ({ key }) => void doExport(String(key)),
+                  }}
+                  trigger={['click']}
+                >
+                  <Button size="small" icon={<DownloadOutlined />} data-testid="open-export">
+                    导出 <DownOutlined />
+                  </Button>
+                </Dropdown>
+              )}
+            </Space>
+          }
+        />
+
+        {effectiveView === 'judge' ? (
+          <PriceAdjudicationView
+            canEdit={canEdit}
+            filters={adjFilters}
+            onFiltersChange={(patch) => setAdjFilters((prev) => ({ ...prev, ...patch }))}
+            onOpenRecrawl={(r) => setRecrawlRow(r)}
+            onOpenIgnore={(iss) => {
+              setIgnoreNote(iss.detail);
+              setIgnoring(iss);
+            }}
+            onOpenGapList={() => setGapListOpen(true)}
+            onOpenThresholds={openThresholdModal}
+            onOpenCandidateModal={(r) => setVersionBase(r)}
+            onDeleteCandidate={deleteSingleCandidate}
+            onDeleteWeek={(r) => void deleteWeek(r)}
+            onStatsReady={handleStatsReady}
+            onMutated={() => void afterMutation()}
+            onSwitchToTable={() => setViewMode('table')}
+            reloadToken={adjReloadToken}
+          />
+        ) : (
+          <div className="lpl-admin-body-flat">
         {/* 顶部筛选与异常检测栏（阈值重算 / 批量处理中亮起单色浅蓝流光，平时静默） */}
+        <AdminFilterBar style={{ padding: 0, borderBottom: 'none' }}>
         <BorderBeamBox
           active={thresholdBusy || batchBusy != null}
           testId="price-clean-beam"
-          style={{ padding: `${space.sm}px ${space.md}px`, marginBottom: space.sm }}
+          style={{ width: '100%', padding: `${space.sm}px ${space.lg}px`, borderRadius: 0, border: 'none', borderBottom: `1px solid ${color.hairline}` }}
         >
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, alignItems: 'center' }}>
           <Select allowClear size="small" popupMatchSelectWidth={false} placeholder="国家" value={filters.国家编码} onChange={(v) => set({ 国家编码: v, 平台: undefined, 品牌: undefined, 型号: undefined })} options={countries} style={{ width: 98 }} showSearch optionFilterProp="label" aria-label="国家" />
@@ -1865,39 +1987,14 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           )}
         </div>
         </BorderBeamBox>
+        </AdminFilterBar>
 
-        {/* 工具行 */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginBottom: space.md, alignItems: 'center' }}>
+        <div className="lpl-admin-content-pad">
+        {/* 表格视图子工具行 */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginBottom: space.sm, alignItems: 'center' }}>
           {canEdit && serverOn && (
-            <>
-              <Button size="small" icon={<PlusOutlined />} onClick={addRow} data-testid="add-row">
-                {selectedInView ? '新增一行（复制选中行）' : '新增一行'}
-              </Button>
-              <Button size="small" onClick={() => draftGuard() && setImportOpen(true)} data-testid="open-import">导入</Button>
-            </>
-          )}
-          {serverOn && (
-            <Dropdown
-              menu={{
-                items: [
-                  { key: 'fx', label: <span data-testid="export-price-filtered">当前筛选 · Excel</span> },
-                  { key: 'fc', label: <span data-testid="export-price-csv">当前筛选 · csv</span> },
-                  { type: 'divider' },
-                  { key: 'ax', label: <span data-testid="export-all-xlsx">全表 · Excel</span> },
-                  { key: 'ac', label: '全表 · csv' },
-                ],
-                onClick: ({ key }) => void doExport(String(key)),
-              }}
-              trigger={['click']}
-            >
-              <Button size="small" icon={<DownloadOutlined />} data-testid="open-export">
-                导出 <DownOutlined />
-              </Button>
-            </Dropdown>
-          )}
-          {serverOn && (
-            <Button size="small" onClick={() => setTasksOpen(true)} data-testid="open-tasks">
-              补采任务{taskCountError ? '（读取失败）' : taskCount != null && taskCount > 0 ? `（${taskCount}）` : ''}
+            <Button size="small" icon={<PlusOutlined />} onClick={addRow} data-testid="add-row">
+              {selectedInView ? '新增一行（复制选中行）' : '新增一行'}
             </Button>
           )}
           {/* 第六轮⑤③：异常模式批量处理（勾选行 / 默认全选当前筛选结果） */}
@@ -1994,17 +2091,22 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           rowKey={rowKeyOf}
           dataSource={draft.rows}
           scroll={{ x: 2620, y: 560 }}
+          onRow={(r) => ({
+            onClick: () => {
+              if (!canEdit || onlyIssues) return;
+              const k = rowKeyOf(r);
+              setSelectedKey((prev) => (prev === k ? null : k));
+            },
+          })}
           rowSelection={
-            canEdit
-              ? onlyIssues
-                ? {
-                    // 第六轮⑤③：异常模式 = 多选（默认全选当前筛选结果），供批量处理
-                    type: 'checkbox',
-                    columnWidth: 32,
-                    selectedRowKeys: checkedRows ?? draft.rows.map(rowKeyOf),
-                    onChange: (keys) => setCheckedRows(keys.map(String)),
-                  }
-                : { type: 'radio', selectedRowKeys: selectedKey ? [selectedKey] : [], onChange: (keys) => setSelectedKey((keys[0] as string) ?? null), columnWidth: 32 }
+            canEdit && onlyIssues
+              ? {
+                  // 仅异常模式显示多选勾选列（移除普通态整列空心圆单选框）
+                  type: 'checkbox',
+                  columnWidth: 32,
+                  selectedRowKeys: checkedRows ?? draft.rows.map(rowKeyOf),
+                  onChange: (keys) => setCheckedRows(keys.map(String)),
+                }
               : undefined
           }
           expandable={{
@@ -2029,6 +2131,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
             if (draft.results.get(k)?.status === 'error') return errorRowClass;
             if (draft.dirtyKeys.has(k)) return dirtyRowClass;
             if (k === targetRow) return 'lpl-admin-price-target';
+            if (k === selectedKey) return 'lpl-admin-price-selected';
             return '';
           }}
           onChange={(pg, _f, sorter) => {
@@ -2041,7 +2144,9 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           pagination={{ current: page, pageSize: PAGE, total, showSizeChanger: false, showTotal: (t) => <span className="tnum">共 {t.toLocaleString('en-US')} 行 · 每页 {PAGE}</span> }}
           locale={{ emptyText: priceEmptyText(onlyIssues, kinds, onlyMultiCandidates) }}
           columns={[
-            { title: '状态', key: 'st', width: 72, fixed: 'left', render: (_: unknown, r) => statusOf(r) },
+            ...(draft.count > 0 || errorsShown.length > 0
+              ? [{ title: '状态', key: 'st', width: 72, fixed: 'left' as const, render: (_: unknown, r: TableRow) => statusOf(r) }]
+              : []),
             {
               // 第六轮⑤①：固定「异常」列——⚠ + 类型短名，悬停出说明；非「只看异常」模式同样显示
               title: '异常',
@@ -2052,27 +2157,26 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
               render: (_: unknown, r: TableRow) => {
                 const list = issueMap.get(rowKeyOf(r)) ?? [];
                 if (!list.length) return null;
-                // 列里的类型短名与筛选 chips 同一套文案（CLEAN_TYPES）；悬停说明仍用服务器的完整 kindLabel
                 const labels = [...new Set(list.map((i) => CLEAN_TYPES.find((t) => t.key === i.kind)?.label ?? i.kindLabel))];
+                const hasOutlier = list.some((i) => i.kind === 'outlier');
                 return (
                   <Tooltip title={<div>{list.map((i) => <div key={i.id} style={{ maxWidth: 320 }}>{i.kindLabel}：{i.detail}</div>)}</div>}>
                     <span
                       data-testid="anomaly-mark"
-                      style={{ color: color.warning, cursor: 'default', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'inline-block', maxWidth: '100%', verticalAlign: 'bottom' }}
+                      style={{ color: hasOutlier ? color.error : color.warning, cursor: 'default', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'inline-block', maxWidth: '100%', verticalAlign: 'bottom' }}
                       aria-label={`该行有异常：${labels.join('、')}`}
                     >
-                      ⚠ <span style={{ color: color.warningInk }}>{labels.join('、')}</span>
+                      ⚠ <span style={{ color: hasOutlier ? color.error : color.warningInk }}>{labels.join('、')}</span>
                     </span>
                   </Tooltip>
                 );
               },
             },
-            col('周', 88, { text: true }), // 周次是可见内容：界面字体 + tabular-nums（不用等宽）
-            col('采集日期', 96, { text: true }),
+            col('周', 88, { text: true, nowrap: true }),
+            col('采集日期', 110, { text: true, nowrap: true }),
             {
               title: '国家',
               dataIndex: '国家编码',
-              // 排序按列的 field 回传（2026-12-04 审计 C-11：此前 key 写成「国家」，服务端没有这一列，点了排序没反应）
               key: '国家编码',
               width: 88,
               sorter: true,
@@ -2108,7 +2212,8 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
                     aria-pressed={on}
                     aria-label={on ? '取消采信此候选' : '采信此候选'}
                     title="点击切换「采信」；同组只采信一个候选（前台取价优先采信行）"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       const k = rowKeyOf(r);
                       if (!on) {
                         const gk = JSON.stringify(groupFiltersOf(r));
@@ -2128,11 +2233,11 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
                 );
               },
             },
-            col('平台成交价', 100, { num: true }),
-            col('平台划线价', 100, { num: true }),
+            col('平台成交价', 104, { num: true, price: true }),
+            col('平台划线价', 104, { num: true, price: true }),
             col('币种', 52),
-            col('汇率(本币/美元)', 108, { num: true }),
-            col('平台成交价(美元)', 116, { num: true }),
+            col('汇率(本币/美元)', 108, { num: true, fx: true }),
+            col('平台成交价(美元)', 116, { num: true, price: true, usd: true }),
             col('是否套装', 68),
             col('促销权益', 180),
             col('链接', 180),
@@ -2141,32 +2246,27 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
                   {
                     title: '操作',
                     key: 'op',
-                    width: 128,
+                    width: 84,
                     fixed: 'right' as const,
                     render: (_: unknown, r: TableRow) => {
                       const hasIssue = (issueMap.get(rowKeyOf(r)) ?? []).length > 0;
                       return (
-                        <Space size={4}>
-                          <Dropdown
-                            menu={{
-                              items: [
-                                { key: 'version', label: '候选（当周各候选 / 采信）' },
-                                { key: 'deleteone', label: '删除此候选', danger: true },
-                                { key: 'deleteweek', label: '删除该周数据', danger: true },
-                                { key: 'recrawl', label: '重新采集并补录' },
-                                { type: 'divider' },
-                                { key: 'ignore', label: '忽略此异常', disabled: !hasIssue },
-                              ],
-                              onClick: ({ key }) => onRowMenu(String(key), r),
-                            }}
-                            trigger={['click']}
-                          >
-                            <Button size="small" data-testid="row-actions">处理</Button>
-                          </Dropdown>
-                          <Popconfirm title="删除这一行？" description="保存后才会真正删除；保存前可「放弃」恢复。" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => draft.remove(rowKeyOf(r))}>
-                            <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label="删除" />
-                          </Popconfirm>
-                        </Space>
+                        <Dropdown
+                          menu={{
+                            items: [
+                              { key: 'version', label: '候选（当周各候选 / 采信）' },
+                              { key: 'recrawl', label: '重新采集并补录' },
+                              { key: 'ignore', label: '忽略此异常', disabled: !hasIssue },
+                              { type: 'divider' },
+                              { key: 'deleteone', label: '删除此候选', danger: true },
+                              { key: 'deleteweek', label: '删除该周数据', danger: true },
+                            ],
+                            onClick: ({ key }) => onRowMenu(String(key), r),
+                          }}
+                          trigger={['click']}
+                        >
+                          <Button size="small" data-testid="row-actions" onClick={(e) => e.stopPropagation()}>处理</Button>
+                        </Dropdown>
                       );
                     },
                   },
@@ -2174,10 +2274,10 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
               : []),
           ]}
         />
-        <p style={{ margin: `${space.sm}px 0 0`, fontSize: 11, color: color.mute }}>
-          双击单元格编辑（回车确认、Esc 取消）；⚠ = 异常行（悬停看说明，点行首箭头看参考），行尾「处理」可打开当周候选对比 / 采信 / 删单候选 / 删该周 / 补采；异常模式可勾选行批量处理。保存时美元价按「价格 ÷ 汇率」自动重算。
-        </p>
-      </AdminCard>
+        </div>
+          </div>
+        )}
+      </div>
 
       {/* 导入弹层（价格主表） */}
       <Modal title="导入价格主表" open={importOpen} onCancel={() => setImportOpen(false)} footer={null} width={920} destroyOnHidden>

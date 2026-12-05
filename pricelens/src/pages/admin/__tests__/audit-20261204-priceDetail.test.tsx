@@ -181,6 +181,8 @@ beforeEach(() => {
   h.refresh = { ok: true, reason: null };
   h.server = true;
   h.queryImpl = null;
+  // 表格视图回归：显式通过 ?view=table 打开表格视图
+  window.history.replaceState(null, '', '/?p=config&s=price&view=table');
   vi.clearAllMocks();
   if (!Element.prototype.scrollIntoView) (Element.prototype as unknown as { scrollIntoView: () => void }).scrollIntoView = () => {};
 });
@@ -603,9 +605,9 @@ describe('C-22 价格明细页状态与文案', () => {
     h.rows = manyRows(250);
     renderPage();
     await screen.findAllByText('M1');
-    const radio = rowEl('R1').querySelector<HTMLInputElement>('input[type="radio"]');
-    expect(radio, '非异常模式的选择列应是单选').not.toBeNull();
-    fireEvent.click(radio!);
+    // 移除了常驻单选圆圈列：单击行任意非交互处即可选中复制
+    expect(rowEl('R1').querySelector('input[type="radio"]')).toBeNull();
+    fireEvent.click(rowEl('R1'));
     await waitFor(() => expect(screen.getByTestId('add-row').textContent).toBe('新增一行（复制选中行）'));
     fireEvent.click(pagerItem(3));
     await waitFor(() => expect(rowEl('R200')).toBeTruthy());

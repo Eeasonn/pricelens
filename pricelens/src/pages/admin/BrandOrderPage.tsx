@@ -6,14 +6,14 @@
 // 风格同 2026-12-02 管理台整改：AdminProvider（filterBarTheme）、size="small"、国家显示中文名
 // （表里存国家编码）、行ID 不作为列内容。决策见 .impeccable/surfaces/admin-brand-order.md。
 // ============================================================
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Input, Select, Space, Table, Tooltip } from 'antd';
-import { ArrowDownOutlined, ArrowUpOutlined, CloseOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { CloseOutlined, HolderOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { dimProduct } from '../../data';
 import { apiErrorText, fetchAllRows, refreshNote, type TableRow } from '../../data/adminApi';
-import { color, radius, space } from '../../theme/tokens';
+import { color, space } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
-import { AdminCard, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf, countryOptions, dirtyRowClass, errorRowClass, formatInt } from './adminUi';
+import { AdminFilterBar, AdminPageHeader, AdminProvider, DirtyBar, ReadOnlyEditCell, StatusTag, adminFont, countryNameOf, countryOptions, dirtyRowClass, errorRowClass, formatInt } from './adminUi';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
 import TableQuickIO from './TableQuickIO';
 // 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33）
@@ -98,6 +98,16 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
     [list[i], list[j]] = [list[j], list[i]];
     setOrder(r, list);
   };
+  const reorder = (r: TableRow, fromIdx: number, toIdx: number): void => {
+    if (fromIdx === toIdx) return;
+    const list = parse(r['品牌顺序']);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= list.length || toIdx >= list.length) return;
+    const [picked] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, picked);
+    setOrder(r, list);
+  };
+
+  const [dragState, setDragState] = useState<{ rowKey: string; fromIdx: number; overIdx: number } | null>(null);
 
   const statusOf = (r: TableRow) => {
     const k = rowKeyOf(r);
@@ -108,38 +118,67 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
     return null;
   };
 
-  const iconBtn = (label: string, icon: ReactNode, disabled: boolean, onClick: () => void) => (
-    <Button type="text" size="small" disabled={disabled} icon={icon} aria-label={label} onClick={onClick} style={{ minWidth: 0, width: 20, height: 20 }} />
-  );
-
   const orderCell = (v: unknown, r: TableRow) => {
     const list = parse(v);
     if (!canEdit) return list.length ? list.map((b) => brandLabelOf(b)).join(SEP) : '（空）';
+    const rk = rowKeyOf(r);
     return (
       <Space size={space.xs} wrap>
-        {list.map((b, i) => (
-          <span
-            key={b}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              height: 24,
-              padding: `0 ${space.xs}px 0 ${space.sm}px`,
-              borderRadius: radius.pill,
-              border: `1px solid ${color.hairline}`,
-              background: color.canvasSoft2,
-              fontSize: adminFont.body,
-              color: color.ink,
-            }}
-          >
-            {/* 品牌一律显示名（Huawei），表键（HUAWEI）只进 aria-label / title */}
-            <BrandDot brand={b} />
-            <span title={b}>{brandLabelOf(b)}</span>
-            {iconBtn(`上移 ${brandLabelOf(b)}`, <ArrowUpOutlined />, i === 0, () => move(r, i, -1))}
-            {iconBtn(`下移 ${brandLabelOf(b)}`, <ArrowDownOutlined />, i === list.length - 1, () => move(r, i, 1))}
-            {iconBtn(`移除 ${brandLabelOf(b)}`, <CloseOutlined />, false, () => setOrder(r, list.filter((x) => x !== b)))}
-          </span>
-        ))}
+        {list.map((b, i) => {
+          const isOver = dragState?.rowKey === rk && dragState.overIdx === i && dragState.fromIdx !== i;
+          return (
+            <span
+              key={b}
+              className={`lpl-brand-chip${isOver ? ' is-drag-over' : ''}`}
+              draggable
+              tabIndex={0}
+              role="listitem"
+              aria-label={`${brandLabelOf(b)}，拖动或按左右方向键调序`}
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', String(i));
+                setDragState({ rowKey: rk, fromIdx: i, overIdx: i });
+              }}
+              onDragOver={(e) => {
+                if (dragState?.rowKey !== rk) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dragState.overIdx !== i) setDragState({ ...dragState, overIdx: i });
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (dragState?.rowKey === rk) reorder(r, dragState.fromIdx, i);
+                setDragState(null);
+              }}
+              onDragEnd={() => setDragState(null)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  move(r, i, -1);
+                } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  move(r, i, 1);
+                }
+              }}
+            >
+              <HolderOutlined aria-hidden style={{ fontSize: 10, color: color.mute }} />
+              {/* 品牌一律显示名（Huawei），表键（HUAWEI）只进 title */}
+              <BrandDot brand={b} />
+              <span title={b}>{brandLabelOf(b)}</span>
+              <button
+                type="button"
+                className="lpl-brand-chip-del"
+                aria-label={`移除 ${brandLabelOf(b)}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOrder(r, list.filter((x) => x !== b));
+                }}
+              >
+                <CloseOutlined />
+              </button>
+            </span>
+          );
+        })}
         <Select
           size="small"
           value={null}
@@ -149,7 +188,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
           optionFilterProp="label"
           options={brands.filter((b) => !list.includes(b)).map((b) => ({ value: b, label: brandLabelOf(b), title: b }))}
           onChange={(b: string) => setOrder(r, [...list, b])}
-          style={{ width: 112 }}
+          style={{ width: 104 }}
           popupMatchSelectWidth={160}
         />
       </Space>
@@ -176,40 +215,35 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
     });
   }, [draft.rows, countryFilter, industryFilter, searchQuery]);
 
+  const showStatusCol = draft.count > 0 || draft.results.size > 0;
+
   return (
     <AdminProvider>
-      <AdminCard
-        title="对比品牌顺序"
-        extra={
-          <Space size={space.xs} wrap>
-            {canEdit && (
-              <Button size="small" type="primary" icon={<PlusOutlined />} onClick={addRow}>
-                新增规则
-              </Button>
-            )}
-            <TableQuickIO table="对比品牌配置" canEdit={canEdit} unsavedCount={draft.count} onImported={onImported} />
-          </Space>
-        }
-      >
+      <div className="lpl-admin-page">
+        <AdminPageHeader
+          title="对比品牌顺序"
+          meta={`共 ${formatInt(shownRows.length)} / ${formatInt(draft.rows.length)} 条规则`}
+          extra={
+            <Space size={space.xs} wrap>
+              {canEdit && (
+                <Button size="small" type="primary" icon={<PlusOutlined />} onClick={addRow}>
+                  新增规则
+                </Button>
+              )}
+              <TableQuickIO table="对比品牌配置" canEdit={canEdit} unsavedCount={draft.count} onImported={onImported} />
+            </Space>
+          }
+        />
+
         {/* 筛选条 */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: space.sm,
-            flexWrap: 'wrap',
-            paddingBottom: space.md,
-            marginBottom: space.md,
-            borderBottom: `1px solid ${color.hairline}`,
-          }}
-        >
+        <AdminFilterBar>
           <Select
             size="small"
             popupMatchSelectWidth={false}
             aria-label="按国家筛选"
             value={countryFilter}
             onChange={setCountryFilter}
-            style={{ width: 128 }}
+            style={{ width: 158 }}
             showSearch
             optionFilterProp="label"
             options={[{ value: '__all', label: '全部国家（含通配）' }, { value: '__wildcard', label: '仅国家通配' }, ...countries]}
@@ -233,88 +267,104 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
             onChange={(e) => setSearchQuery(e.target.value)}
             style={{ width: 184 }}
           />
-          <span className="tnum" style={{ marginLeft: 'auto', fontSize: adminFont.note, color: color.mute }}>
-            共 {formatInt(shownRows.length)} / {formatInt(draft.rows.length)} 条规则
-          </span>
-        </div>
+        </AdminFilterBar>
 
-        <div style={{ marginBottom: space.md, fontSize: adminFont.note, color: color.mute }} data-testid="brand-order-hint">
-          产品树、选品器、总览竞品列的品牌顺序读这张表；国家 / 产业留空 = 通配，最具体的规则生效，没进规则的品牌按字母序排后。
+        <div className="lpl-admin-content-pad">
+          {canEdit && <DirtyBar count={draft.count} saving={draft.saving} onSave={() => void onSave()} onDiscard={draft.discard} />}
+          {draft.error && <Alert type="error" showIcon message={draft.error} style={{ marginBottom: space.md }} />}
+          {loadError && <Alert type="error" showIcon message={`对比品牌配置读取失败：${loadError}`} style={{ marginBottom: space.md }} />}
+          <Table<TableRow>
+            className="lpl-admin-table"
+            size="small"
+            tableLayout="fixed"
+            loading={loading}
+            rowKey={rowKeyOf}
+            dataSource={shownRows}
+            pagination={false}
+            rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
+            locale={{ emptyText: '没有配置：所有品牌按字母序' }}
+            columns={[
+              {
+                title: '国家',
+                dataIndex: '国家编码',
+                width: 128,
+                render: (v: string, r) =>
+                  canEdit ? (
+                    <Select
+                      size="small"
+                      value={v}
+                      options={[{ value: '', label: '全部国家' }, ...countries]}
+                      onChange={(cc) => draft.edit(rowKeyOf(r), { 国家编码: cc })}
+                      style={{ width: 112 }}
+                      aria-label="国家"
+                      popupMatchSelectWidth={160}
+                      showSearch
+                      optionFilterProp="label"
+                    />
+                  ) : (
+                    v ? countryNameOf(v) : '全部国家'
+                  ),
+              },
+              {
+                title: '产业',
+                dataIndex: '产业',
+                width: 96,
+                render: (v: string, r) =>
+                  canEdit ? (
+                    <Select
+                      size="small"
+                      value={v}
+                      options={[{ value: '', label: '默认通配' }, ...INDUSTRY_OPTIONS]}
+                      onChange={(x) => draft.edit(rowKeyOf(r), { 产业: x })}
+                      style={{ width: 82 }}
+                      aria-label="产业"
+                      popupMatchSelectWidth={140}
+                    />
+                  ) : (
+                    v || '默认通配'
+                  ),
+              },
+              { title: '品牌顺序', dataIndex: '品牌顺序', render: (v: unknown, r) => orderCell(v, r) },
+              {
+                title: '备注',
+                dataIndex: '备注',
+                width: 168,
+                ellipsis: true,
+                render: (v: string, r) => (
+                  <ReadOnlyEditCell
+                    value={v ?? ''}
+                    canEdit={canEdit}
+                    ariaLabel="备注"
+                    emptyText="—"
+                    initialEditing={rowKeyOf(r).startsWith('__new_')}
+                    onChange={(next) => draft.edit(rowKeyOf(r), { 备注: next })}
+                  />
+                ),
+              },
+              ...(showStatusCol ? [{ title: '状态', key: 'st', width: 76, render: (_: unknown, r: TableRow) => statusOf(r) }] : []),
+              ...(canEdit
+                ? [
+                    {
+                      title: '操作',
+                      key: 'op',
+                      width: 56,
+                      render: (_: unknown, r: TableRow) => (
+                        <Button
+                          size="small"
+                          type="text"
+                          className="lpl-admin-quiet-danger lpl-row-hover-reveal"
+                          icon={<CloseOutlined />}
+                          aria-label="删除"
+                          onClick={() => draft.remove(rowKeyOf(r))}
+                        />
+                      ),
+                    },
+                  ]
+                : []),
+            ]}
+          />
         </div>
-        {canEdit && <DirtyBar count={draft.count} saving={draft.saving} onSave={() => void onSave()} onDiscard={draft.discard} />}
-        {draft.error && <Alert type="error" showIcon message={draft.error} style={{ marginBottom: space.md }} />}
-        {loadError && <Alert type="error" showIcon message={`对比品牌配置读取失败：${loadError}`} style={{ marginBottom: space.md }} />}
-        <Table<TableRow>
-          className="lpl-admin-table"
-          size="small"
-          loading={loading}
-          rowKey={rowKeyOf}
-          dataSource={shownRows}
-          pagination={false}
-          rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
-          locale={{ emptyText: '没有配置：所有品牌按字母序' }}
-          columns={[
-            {
-              title: '国家',
-              dataIndex: '国家编码',
-              width: 160,
-              render: (v: string, r) =>
-                canEdit ? (
-                  <Select
-                    size="small"
-                    value={v}
-                    options={[{ value: '', label: '全部国家' }, ...countries]}
-                    onChange={(cc) => draft.edit(rowKeyOf(r), { 国家编码: cc })}
-                    style={{ width: 140 }}
-                    aria-label="国家"
-                    popupMatchSelectWidth={160}
-                    showSearch
-                    optionFilterProp="label"
-                  />
-                ) : (
-                  v ? countryNameOf(v) : '全部国家'
-                ),
-            },
-            {
-              title: '产业',
-              dataIndex: '产业',
-              width: 120,
-              render: (v: string, r) =>
-                canEdit ? (
-                  <Select
-                    size="small"
-                    value={v}
-                    options={[{ value: '', label: '默认通配' }, ...INDUSTRY_OPTIONS]}
-                    onChange={(x) => draft.edit(rowKeyOf(r), { 产业: x })}
-                    style={{ width: 104 }}
-                    aria-label="产业"
-                    popupMatchSelectWidth={140}
-                  />
-                ) : (
-                  v || '默认通配'
-                ),
-            },
-            { title: '品牌顺序', dataIndex: '品牌顺序', render: (v: unknown, r) => orderCell(v, r) },
-            {
-              title: '备注',
-              dataIndex: '备注',
-              width: 260,
-              render: (v: string, r) => (canEdit ? <Input size="small" value={v} onChange={(e) => draft.edit(rowKeyOf(r), { 备注: e.target.value })} aria-label="备注" /> : v),
-            },
-            { title: '状态', key: 'st', width: 76, render: (_: unknown, r) => statusOf(r) },
-            ...(canEdit
-              ? [
-                  {
-                    title: '操作',
-                    key: 'op',
-                    width: 60,
-                    render: (_: unknown, r: TableRow) => <Button size="small" type="text" danger icon={<CloseOutlined />} aria-label="删除" onClick={() => draft.remove(rowKeyOf(r))} />,
-                  },
-                ]
-              : []),
-          ]}
-        />
-      </AdminCard>
+      </div>
     </AdminProvider>
   );
 }

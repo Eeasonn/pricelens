@@ -31,10 +31,13 @@ import {
   isStaticReadOnly,
   useRole,
 } from '../access/role';
-import { trackAnalyticsEvent } from '../data/adminApi';
-import { color, space } from '../theme/tokens';
-import { StaticNotice } from './admin/adminUi';
-import { DEFAULT_ADMIN_INDUSTRY } from './admin/adminIndustries';
+import { fetchAdjudicationQueue, fetchAllRows, trackAnalyticsEvent } from '../data/adminApi';
+import { dimProduct, dimRegion } from '../data';
+import { currentPricesByGroup } from '../dataModel/tierPrice';
+import { brandOfModel, ownBrand } from '../components/ProductCascader/tree';
+import { color, selectSoftInk, space } from '../theme/tokens';
+import { ADMIN_BADGE_EVENT, StaticNotice, formatInt, type AdminBadgeCounts } from './admin/adminUi';
+import { ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY, DEFAULT_ADMIN_INDUSTRY_CODE } from './admin/adminIndustries';
 import { lazyAdmin } from './admin/adminChunks';
 import type { PriceFilters } from './admin/PriceDetailPage';
 import { confirmLeave } from '../state/PageContext';
@@ -193,6 +196,71 @@ export default function Config() {
 
   const [section, setSectionRaw] = useState<AdminSection>(initialSection);
   const [priceFilters, setPriceFilters] = useState<PriceFilters>({ 产业: DEFAULT_ADMIN_INDUSTRY });
+  const [badges, setBadges] = useState<AdminBadgeCounts>({});
+
+  // 监听子页（价格裁决台 / 竞品对标矩阵）发出的实时待办计数更新
+  useEffect(() => {
+    const onBadge = (e: Event): void => {
+      const detail = (e as CustomEvent<AdminBadgeCounts>).detail;
+      if (detail && typeof detail === 'object') {
+        setBadges((prev) => ({ ...prev, ...detail }));
+      }
+    };
+    window.addEventListener(ADMIN_BADGE_EVENT, onBadge);
+    return () => window.removeEventListener(ADMIN_BADGE_EVENT, onBadge);
+  }, []);
+
+  // 服务器模式首次挂载拉取轻量待办计数：价格明细候选价差组数 + 默认范围竞品对标未配数
+  useEffect(() => {
+    if (staticRO || !canAccessAdmin(role)) return;
+    let cancelled = false;
+    void Promise.resolve()
+      .then(() => fetchAdjudicationQueue({ queue: 'spread', limit: 1 }))
+      .then((res) => {
+        if (!cancelled && res?.stats) {
+          setBadges((prev) => ({ ...prev, priceSpread: res.stats.spreadGroups }));
+        }
+      })
+      .catch(() => {});
+
+    void Promise.resolve()
+      .then(() => fetchAllRows('对标表'))
+      .then((r) => {
+        if (cancelled || !r?.rows) return;
+        const cc = [...dimRegion].filter((x) => x.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? '';
+        const ind =
+          ADMIN_INDUSTRY_ENTRIES.find(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc)))?.[0] ??
+          DEFAULT_ADMIN_INDUSTRY_CODE;
+        if (!cc) return;
+        const ob = ownBrand();
+        const byGroup = currentPricesByGroup(ind, cc);
+        const norm = (s: string): string => (s ?? '').replace(/\s+/g, '');
+        const byRomram = new Map<string, (typeof dimProduct)[number]>();
+        for (const p of dimProduct) {
+          const k = `${p.model_id}|${norm(p.romram)}`;
+          if (!byRomram.has(k)) byRomram.set(k, p);
+        }
+        const paired = new Set<string>();
+        for (const row of r.rows) {
+          if (row['国家'] === cc && (row['主品牌'] ?? '') === ob) {
+            paired.add(`${row['主型号'] ?? ''}\u001f${(row['主配置1'] ?? '').trim()}\u001f${(row['主配置2'] ?? '').trim()}`);
+          }
+        }
+        let unpaired = 0;
+        for (const entry of byGroup.values()) {
+          if (brandOfModel(entry.sel.modelId) !== ob) continue;
+          const p = byRomram.get(`${entry.sel.modelId}|${norm(entry.sel.romram)}`);
+          const key = `${p?.model_name ?? ''}\u001f${(p?.cat1 ?? '').trim()}\u001f${(p?.cat2 ?? '').trim()}`;
+          if (!paired.has(key)) unpaired += 1;
+        }
+        setBadges((prev) => (prev.benchUnpaired === undefined ? { ...prev, benchUnpaired: unpaired } : prev));
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [staticRO, role]);
 
   // 当前角色无权访问 URL 指定分区时，自动落回首个可见分区
   const activeSection: AdminSection = visibleSections.some((s) => s.key === section) ? section : visibleSections[0]?.key ?? 'tree';
@@ -257,7 +325,7 @@ export default function Config() {
   })).filter((g) => g.items.length > 0);
 
   return (
-    <div style={{ height: '100%', overflowY: 'auto', background: color.canvasSoft }} data-lpl-scroll>
+    <div style={{ height: '100%', overflowY: 'auto', background: color.canvas }} data-lpl-scroll>
       <PageHeader />
       <div className="lpl-admin-shell">
         <nav
@@ -311,10 +379,20 @@ export default function Config() {
                       if (!on && confirmLeave()) setSection(s.key);
                     }}
                   >
-                    <span aria-hidden style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0, color: on ? color.ink : color.mute }}>
+                    <span aria-hidden style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0, color: on ? selectSoftInk : color.mute }}>
                       {SECTION_ICONS[s.key]}
                     </span>
                     <span className="lpl-admin-rail-label">{s.label}</span>
+                    {s.key === 'price' && badges.priceSpread != null && badges.priceSpread > 0 && (
+                      <span className="lpl-admin-rail-badge is-err" data-testid="admin-badge-price">
+                        {formatInt(badges.priceSpread)}
+                      </span>
+                    )}
+                    {s.key === 'benchmark' && badges.benchUnpaired != null && badges.benchUnpaired > 0 && (
+                      <span className="lpl-admin-rail-badge" data-testid="admin-badge-benchmark">
+                        未配 {formatInt(badges.benchUnpaired)}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -334,7 +412,7 @@ export default function Config() {
         <main className="lpl-admin-main">
           {staticRO && <StaticNotice />}
           {/* 当前分区的面板：aria-labelledby 指向选中的那个标签；可聚焦，分区内容里没有可聚焦元素时键盘也进得来 */}
-          <div role="tabpanel" id="admin-tabpanel" aria-labelledby={`admin-tab-${activeSection}`} tabIndex={0}>
+          <div role="tabpanel" id="admin-tabpanel" className="lpl-admin-tabpanel" aria-labelledby={`admin-tab-${activeSection}`} tabIndex={0}>
             <ConfigProvider button={{ autoInsertSpace: false }}>
               <Suspense fallback={<Spin style={{ display: 'block', margin: `${space.xl}px auto` }} />}>
                 {activeSection === 'tree' && <ProductTreePage />}

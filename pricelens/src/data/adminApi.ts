@@ -112,6 +112,99 @@ export interface CleanLogEntry {
   备注: string;
 }
 
+export type AdjudicationQueueKind =
+  | 'spread'
+  | 'same_price'
+  | 'mom'
+  | 'cross_platform'
+  | 'outlier'
+  | 'rrp_ratio'
+  | 'single_week'
+  | 'version_diff'
+  | 'gap';
+
+export interface AdjudicationStats {
+  totalRows: number;
+  totalGroups: number;
+  multiGroups: number;
+  spreadGroups: number;
+  samePriceGroups: number;
+  adoptedGroups: number;
+  gapIssues: number;
+}
+
+export interface AdjudicationQueueItem {
+  id: string;
+  week: string;
+  cc: string;
+  countryName: string;
+  industry: string;
+  brand: string;
+  model: string;
+  displayName: string;
+  config: string;
+  platform: string;
+  currency: string;
+  candidateCount: number;
+  pricedCount: number;
+  minPrice: number | null;
+  maxPrice: number | null;
+  spreadPct: number;
+  isMulti: boolean;
+  isSamePrice: boolean;
+  hasSpread: boolean;
+  hasAdopted: boolean;
+  adoptedRowId: string;
+  pickedRowId: string;
+  rulePickedRowId: string;
+  anomalyKinds: CleanKind[];
+  anomalyLabels: string[];
+  groupFilters: Record<string, string>;
+}
+
+export interface AdjudicationQueueResult {
+  stats: AdjudicationStats;
+  queueCounts: Record<AdjudicationQueueKind, number>;
+  queue: AdjudicationQueueKind;
+  total: number;
+  items: AdjudicationQueueItem[];
+}
+
+export interface AdjudicationCandidate {
+  ordinal: number;
+  rowId: string;
+  color: string;
+  store: string;
+  crawledAt: string;
+  version: string;
+  note: string;
+  price: number | null;
+  rrp: number | null;
+  priceUsd: number | null;
+  currency: string;
+  bundle: boolean;
+  trusted: boolean;
+  isPicked: boolean;
+  isRulePicked: boolean;
+  diffFromMinPct: number | null;
+  url: string;
+  screenshot: string;
+  seriesKey: string;
+  row: TableRow;
+}
+
+export interface AdjudicationDetailResult {
+  group: AdjudicationQueueItem;
+  candidates: AdjudicationCandidate[];
+  history: {
+    weeks: string[];
+    currentWeek: string;
+    series: { key: string; label: string; points: { week: string; price: number | null; rowId: string }[] }[];
+    otherPlatforms: { platform: string; price: number }[];
+  };
+  issues: CleanIssue[];
+}
+
 /** 接口错误：status = HTTP 状态；results = 逐行校验结果（写入被拒时） */
 export class AdminApiError extends Error {
   status: number;
@@ -415,6 +508,57 @@ export async function resolveIssue(
 export async function ignoreIssuesBatch(ids: string[], note: string): Promise<{ ok: boolean; ignored: number; missing: string[] }> {
   requireServer();
   return call('/api/clean-check/batch-ignore', json({ ids, note }));
+}
+
+const EMPTY_ADJ_COUNTS: Record<AdjudicationQueueKind, number> = {
+  spread: 0,
+  same_price: 0,
+  mom: 0,
+  cross_platform: 0,
+  outlier: 0,
+  rrp_ratio: 0,
+  single_week: 0,
+  version_diff: 0,
+  gap: 0,
+};
+
+export async function fetchAdjudicationQueue(params: {
+  queue?: AdjudicationQueueKind;
+  cc?: string;
+  industry?: string;
+  brand?: string;
+  model?: string;
+  platform?: string;
+  q?: string;
+  offset?: number;
+  limit?: number;
+} = {}): Promise<AdjudicationQueueResult> {
+  if (!isServiceMode()) {
+    return {
+      stats: { totalRows: 0, totalGroups: 0, multiGroups: 0, spreadGroups: 0, samePriceGroups: 0, adoptedGroups: 0, gapIssues: 0 },
+      queueCounts: { ...EMPTY_ADJ_COUNTS },
+      queue: params.queue ?? 'spread',
+      total: 0,
+      items: [],
+    };
+  }
+  const sp = new URLSearchParams();
+  if (params.queue) sp.set('queue', params.queue);
+  if (params.cc) sp.set('cc', params.cc);
+  if (params.industry) sp.set('industry', params.industry);
+  if (params.brand) sp.set('brand', params.brand);
+  if (params.model) sp.set('model', params.model);
+  if (params.platform) sp.set('platform', params.platform);
+  if (params.q) sp.set('q', params.q);
+  if (params.offset) sp.set('offset', String(params.offset));
+  if (params.limit) sp.set('limit', String(params.limit));
+  const qs = sp.toString();
+  return call<AdjudicationQueueResult>(`/api/price-adjudication${qs ? `?${qs}` : ''}`);
+}
+
+export async function fetchAdjudicationDetail(groupId: string): Promise<AdjudicationDetailResult> {
+  requireServer();
+  return call<AdjudicationDetailResult>(`/api/price-adjudication/${enc(groupId)}`);
 }
 
 // ---------------- 账号与权限（admin 专属） ----------------

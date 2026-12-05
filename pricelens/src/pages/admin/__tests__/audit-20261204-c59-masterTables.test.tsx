@@ -113,7 +113,8 @@ const renderPage = async (): Promise<void> => {
       <MasterTablesPage canEdit />
     </AntdApp>,
   );
-  await screen.findByDisplayValue(firstCc, undefined, { timeout: 8000 });
+  // 国家列默认只读显示中文国名（ISO 编码放悬停）
+  await screen.findByText('测试国', undefined, { timeout: 8000 });
 };
 
 const clickTab = async (label: string): Promise<void> => {
@@ -127,14 +128,17 @@ describe('C-56 · 国家默认平台的保护与提示', () => {
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
     await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
     expect(confirmSpy.mock.calls[0][0]).toContain('价格主表里有 1,234 行数据');
-    expect(screen.getByDisplayValue(firstCc)).toBeTruthy();
+    expect(screen.getByText('测试国')).toBeTruthy();
     expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
   });
 
   it('默认主品不是产品树里的型号：保存前提示，确认后才写表', async () => {
     await renderPage();
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
-    fireEvent.change(screen.getByLabelText('主品·手机'), { target: { value: '不存在的型号 X' } });
+    fireEvent.click(screen.getByRole('button', { name: '编辑主品·手机' }));
+    const mainInput = await screen.findByLabelText('主品·手机');
+    fireEvent.change(mainInput, { target: { value: '不存在的型号 X' } });
+    fireEvent.blur(mainInput);
     fireEvent.click(within(await screen.findByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ }));
     await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
     expect(confirmSpy.mock.calls[0][0]).toContain('不是产品树里的型号');
@@ -148,7 +152,9 @@ describe('C-56 · 国家默认平台的保护与提示', () => {
   it('改已有国家的编码：保存前提示受影响行数', async () => {
     await renderPage();
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
-    fireEvent.change(screen.getByLabelText('国家编码'), { target: { value: 'ZZ' } });
+    fireEvent.click(screen.getByRole('button', { name: '编辑国家 测试国' }));
+    const codeInput = await screen.findByLabelText('国家编码');
+    fireEvent.change(codeInput, { target: { value: 'ZZ' } });
     fireEvent.click(within(await screen.findByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ }));
     await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
     expect(confirmSpy.mock.calls[0][0]).toContain(`国家编码「${firstCc}」被改成「ZZ」`);
