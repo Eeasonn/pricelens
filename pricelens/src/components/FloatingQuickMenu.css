@@ -7,17 +7,16 @@
 
 .lpl-metaball-dock {
   position: fixed;
-  right: 4px;
-  top: 52%;
-  transform: translateY(-50%);
-  z-index: 65;
-  width: 96px;
-  height: 140px;
-  pointer-events: none;
-  isolation: isolate;
-  opacity: 0.78;
+  right: 23px;
+  top: calc(52vh - 17px);
+  z-index: 200;
+  width: 34px;
+  height: 34px;
+  pointer-events: auto;
+  overflow: visible;
+  opacity: 0.86;
   transition: opacity 180ms ease;
-  --metaball-duration: 550ms;
+  --metaball-duration: 280ms;
   --metaball-fill: #171717;
   --metaball-ink: #ffffff;
 }
@@ -32,12 +31,22 @@
 @media (prefers-reduced-motion: reduce) {
   .lpl-metaball-dock {
     --metaball-duration: 0ms;
+    transition: none;
+  }
+  .lpl-metaball-dock .lpl-mb-action,
+  .lpl-metaball-dock .lpl-mb-move,
+  .lpl-metaball-dock .lpl-mb-plus {
+    transition: none;
   }
 }
 
 .lpl-mb-shapes {
   position: absolute;
-  inset: 0;
+  left: -55px;
+  top: -53px;
+  width: 96px;
+  height: 140px;
+  z-index: 1;
   display: block;
   pointer-events: none;
   filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.14));
@@ -49,7 +58,7 @@
 
 .lpl-metaball-dock .lpl-mb-move {
   transform: translate(0, 0);
-  transition: transform var(--metaball-duration) cubic-bezier(0.25, 0.8, 0.25, 1);
+  transition: transform var(--metaball-duration) cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .lpl-metaball-dock[data-open='true'] .lpl-mb-move {
@@ -63,7 +72,7 @@
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: transparent;
+  background: var(--metaball-fill, #171717);
   color: var(--metaball-ink, #ffffff);
   cursor: pointer;
   pointer-events: auto;
@@ -75,30 +84,48 @@
   outline-offset: 4px;
 }
 
-/* 触发主球：中心对应 SVG (0, 0) → (72px, 70px)，直径 34px */
+.lpl-mb-actions {
+  position: absolute;
+  left: -55px;
+  top: -53px;
+  width: 96px;
+  height: 140px;
+  z-index: 5;
+  pointer-events: auto;
+}
+
+.lpl-metaball-dock[data-open='false'] .lpl-mb-actions,
+.lpl-metaball-dock[data-open='false'] .lpl-mb-actions * {
+  pointer-events: none !important;
+  visibility: hidden;
+}
+
+/* 触发主球：中心对应宿主 (17px, 17px) 与 SVG (0, 0) 重合，直径 34px */
 .lpl-metaball-dock .lpl-mb-trigger {
-  z-index: 2;
+  z-index: 10;
   width: 34px;
   height: 34px;
-  left: 55px;
-  top: 53px;
+  left: 0;
+  top: 0;
+  pointer-events: auto;
 }
 
 /* 3 枚操作球：中心对应 SVG (0, 0) → (72px, 70px)，直径 30px */
 .lpl-metaball-dock .lpl-mb-action {
-  z-index: 1;
+  z-index: 5;
   width: 30px;
   height: 30px;
   left: 57px;
   top: 55px;
   opacity: 0;
   transition:
-    transform var(--metaball-duration) cubic-bezier(0.25, 0.8, 0.25, 1),
-    opacity 220ms ease;
+    transform var(--metaball-duration) cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms cubic-bezier(0.25, 0.8, 0.3, 1);
 }
 
 .lpl-metaball-dock[data-open='true'] .lpl-mb-action {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .lpl-metaball-dock .lpl-mb-action[disabled] {
@@ -110,7 +137,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: transform var(--metaball-duration) cubic-bezier(0.25, 0.8, 0.25, 1);
+  transition: transform var(--metaball-duration) cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .lpl-metaball-dock[data-open='true'] .lpl-mb-plus {

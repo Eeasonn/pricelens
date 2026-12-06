@@ -11,6 +11,7 @@ import { useMemo } from 'react';
 import { TimeRangeCluster } from '../../chart/PriceTrend/XBrush';
 import { dataBucketRange, enumerateBuckets, type Bucket } from '../../chart/PriceTrend/helpers';
 import { useFilters } from '../../state/FiltersContext';
+import { useConfigVersion } from '../../state/benchmark';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 
 /** 单值选定的状态机（纯函数，测试锁定）：起点保持（由拖块控制）；起点越界
@@ -32,11 +33,12 @@ export function endChangePatch(
 
 export default function TimeBox() {
   const { state, actions } = useFilters();
+  const configVersion = useConfigVersion();
   // 全集桶 = 枚举基准（与看板同款：dataBucketRange 定全集、enumerateBuckets 出序列）
-  const [dataStart, dataEnd] = useMemo(() => dataBucketRange(state.granularity), [state.granularity]);
+  const [dataStart, dataEnd] = useMemo(() => dataBucketRange(state.granularity), [state.granularity, configVersion]);
   const buckets: Bucket[] = useMemo(
     () => enumerateBuckets(state.granularity, dataStart, dataEnd),
-    [state.granularity, dataStart, dataEnd],
+    [state.granularity, dataStart, dataEnd, configVersion],
   );
   // 当前最晚桶（选择器的值）；持久化/链接携带的坏 id 回落数据末端
   const endId = useMemo(() => {

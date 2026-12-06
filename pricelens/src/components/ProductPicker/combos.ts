@@ -34,20 +34,47 @@ export function writeCombosOf(industry: string, list: StoredCombo[]): void {
   writeCombos([...rest, ...list.map((c) => ({ ...c, industry }))]);
 }
 
+function isChannelTypes(v: unknown): boolean {
+  return v === undefined || (Array.isArray(v) && v.every((t) => t === '1P' || t === '3P' || t === '独立站'));
+}
+
+function isPlatformOk(v: unknown): boolean {
+  if (v === undefined || v === null) return true;
+  if (typeof v !== 'object') return false;
+  const p = v as { platforms?: unknown; shopIds?: unknown; seller?: unknown; types?: unknown };
+  return Array.isArray(p.platforms)
+    && p.platforms.every((x) => typeof x === 'string')
+    && Array.isArray(p.shopIds)
+    && p.shopIds.every((x) => typeof x === 'string')
+    && (p.seller === undefined || p.seller === null || typeof p.seller === 'string')
+    && isChannelTypes(p.types);
+}
+
 function isSelection(v: unknown): v is ProductSelection {
   return typeof v === 'object' && v !== null
     && typeof (v as ProductSelection).modelId === 'string'
     && typeof (v as ProductSelection).romram === 'string'
-    && Array.isArray((v as ProductSelection).skuIds);
+    && Array.isArray((v as ProductSelection).skuIds)
+    && (v as ProductSelection).skuIds.every((s) => typeof s === 'string')
+    && isPlatformOk((v as ProductSelection).platform);
 }
 
 function isStoredCard(v: unknown): v is MainProduct {
   if (typeof v !== 'object' || v === null) return false;
   const c = v as MainProduct;
+  const sourcesOk = c.compareSources === undefined
+    || (typeof c.compareSources === 'object' && c.compareSources !== null && !Array.isArray(c.compareSources)
+      && Object.values(c.compareSources).every((s) => s === 'manual' || s === 'tier'));
+  const excludedOk = c.excluded === undefined
+    || (Array.isArray(c.excluded) && c.excluded.every((x) => typeof x === 'string'));
+  const autoOk = c.auto === undefined || typeof c.auto === 'boolean';
   return typeof c.id === 'string'
     && (c.main === null || isSelection(c.main))
     && Array.isArray(c.compares)
-    && c.compares.every(isSelection);
+    && c.compares.every(isSelection)
+    && autoOk
+    && sourcesOk
+    && excludedOk;
 }
 
 export function readCombos(): StoredCombo[] {

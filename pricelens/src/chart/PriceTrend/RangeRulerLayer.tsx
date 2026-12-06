@@ -22,6 +22,8 @@ const MARKER_R = 3.5;
 
 const stop = (e: ReactMouseEvent): void => e.stopPropagation();
 
+const clampBetween = (v: number, lo: number, hi: number): number => (lo >= hi ? (lo + hi) / 2 : Math.min(Math.max(v, lo), hi));
+
 export default function RangeRulerLayer(props: {
   model: RulerLayerModel;
   mode: RangeMode;
@@ -44,7 +46,7 @@ export default function RangeRulerLayer(props: {
   const m = props.model;
   const bandH = props.bandBottom - props.plotTop;
   const crisp = (v: number): number => Math.round(v) + 0.5;
-  const center = Math.min(Math.max((m.bandLeft + m.bandRight) / 2, props.plotLeft + 96), props.plotRight - 96);
+  const center = clampBetween((m.bandLeft + m.bandRight) / 2, props.plotLeft + 96, props.plotRight - 96);
   const barTop = props.plotTop - RANGE_BAR_OFFSET;
   const barW = m.single
     ? 110
@@ -128,7 +130,7 @@ export default function RangeRulerLayer(props: {
 
   const markers = (part: RulerLayerPart): JSX.Element[] => {
     const out: JSX.Element[] = [];
-    const pts = [part.a, part.b].filter((p, i, arr): p is NonNullable<typeof p> => p != null && arr.indexOf(p) === i);
+    const pts = [part.a, part.b].filter((p, i, arr): p is NonNullable<typeof p> => p != null && arr.findIndex((q) => q?.index === p.index) === i);
     if (pts.length === 0) return out;
     const higher = pts.reduce((h, p) => (p.value > h.value ? p : h), pts[0]);
     pts.forEach((p, k) => {
@@ -137,7 +139,7 @@ export default function RangeRulerLayer(props: {
       const size = isPrice ? 13 : 11;
       const text = props.formatMarker(part.kind, p.value);
       const tw = props.measure(text, size, 500);
-      let tx = Math.min(Math.max(p.x, props.plotLeft + tw / 2 + 2), props.plotRight - tw / 2 - 2);
+      let tx = clampBetween(p.x, props.plotLeft + tw / 2 + 2, props.plotRight - tw / 2 - 2);
       let ty = up ? p.y - (isPrice ? 9 : 8) : p.y + 18;
       if (isPrice) ty = Math.max(ty, props.plotTop + 5);
       // 撞上时间胶囊 / 切换：挪到点的侧面（避开虚线拉出的那一边）
@@ -220,7 +222,7 @@ export default function RangeRulerLayer(props: {
         {!m.single && m.parts.map((part) => (
           <g key={`ruler-${part.kind}`} data-testid={`range-ruler-${part.kind}`}>
             {part.chipY != null && part.a && guide(part.a.x, part.a.y)}
-            {part.chipY != null && part.b && part.b !== part.a && guide(part.b.x, part.b.y)}
+            {part.chipY != null && part.b && part.b.index !== part.a?.index && guide(part.b.x, part.b.y)}
             {arrow(part)}
           </g>
         ))}

@@ -86,14 +86,14 @@ TABLES = {
                     '平台', '店铺', '平台成交价', '平台划线价', '折扣率', '平台成交价(美元)', '平台划线价(美元)',
                     '是否套装', '分期', '促销权益', '链接', '截图'],
         'required': ['周', '采集日期', '国家编码', '产业', '品牌', '型号', '平台', '平台成交价', '币种', '汇率(本币/美元)'],
-        'key': ['周', '版本', '采集日期', '国家编码', '平台', '店铺', '品牌', '型号', '配置1', '配置2', '配置3', '配置4',
+        'key': ['周', '版本', '采集日期', '国家编码', '产业', '平台', '店铺', '品牌', '型号', '配置1', '配置2', '配置3', '配置4',
                 '网络制式', '材质', '颜色'],
     },
     '销量表': {
         'prefix': 'S',
         'columns': ['行ID', '周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '销量', '来源'],
         'required': ['周', '国家', '产业', '品牌', '型号', '销量'],
-        'key': ['周', '国家', '品牌', '型号', '配置1', '配置2', '配置3', '配置4'],
+        'key': ['周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4'],
     },
     '对标表': {
         'prefix': 'B',
@@ -176,12 +176,12 @@ def schema_of(table):
     return TABLES[table]
 
 
-# 同一 周 × 国家 × 平台 × SKU 的候选组键（同组内只能采信 1 条候选；不按具体颜色/店铺/版本/采集日期拆分）
+# 同一 周 × 国家 × 平台 × SKU × 产业 的候选组键（同组内只能采信 1 条候选；不按具体颜色/店铺/版本/采集日期拆分）
 CANDIDATE_GROUP_COLS = (
-    '周', '国家编码', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质',
+    '周', '国家编码', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '产业',
 )
 
-_SLASH_DATE_RE = re.compile(r'^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$')
+_SLASH_DATE_RE = re.compile(r'^([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})$')
 
 
 def _norm_key_date(raw):
@@ -193,24 +193,22 @@ def _norm_key_date(raw):
 
 
 def candidate_group_key_of(row):
-    """价格主表候选组键（周 × 国家 × 平台 × 型号 × 配置1–4 × 网络制式 × 材质）。"""
+    """价格主表候选组键（周 × 国家 × 平台 × 型号 × 配置1–4 × 网络制式 × 材质 × 产业）。"""
     return tuple((row.get(c) or '').strip() for c in CANDIDATE_GROUP_COLS)
 
 
 def row_key_of(table, row):
     """行键 = 行键列值去首尾空白后的拼接（空 = 空串）。通用规则，对任何表同一口径。
-    价格主表的「版本」空值按 '1'、「采集日期」斜杠写法规范成 YYYY-MM-DD 后再拼键，
-    避免 2026/9/1 与 2026-09-01 或留空版本与 '1' 绕过唯一键。
+    价格主表的「版本」空值按 '1'、全部表的日期列斜杠/点号写法规范成 YYYY-MM-DD 后再拼键，
+    避免 2026/9/1 / 2026.9.1 与 2026-09-01 或留空版本与 '1' 绕过唯一键。
     校验、落盘、产品树键比较三处都用这一个函数：键列只差首尾空白的两行 = 同一行键（2026-12-04 审计 F-18 / F-23）。"""
     key_cols = TABLES[table]['key']
-    if table != '价格主表':
-        return '\x1f'.join((row.get(c) or '').strip() for c in key_cols)
     parts = []
     for c in key_cols:
-        if c == '版本':
+        if table == '价格主表' and c == '版本':
             parts.append((row.get('版本') or row.get('采集批次') or '').strip() or '1')
-        elif c == '采集日期':
-            parts.append(_norm_key_date(row.get('采集日期')))
+        elif c in DATE_COLUMNS:
+            parts.append(_norm_key_date(row.get(c)))
         else:
             parts.append((row.get(c) or '').strip())
     return '\x1f'.join(parts)
@@ -359,7 +357,7 @@ def valid_row_id(table, row_id):
 
 # ---------------- 备份 ----------------
 
-def backup_tables(data_dir, table_names, reason, operator='system'):
+def backup_tables(data_dir, table_names, reason, operator='system', row_counts=None):
     """把指定表复制进 data/backups/<时间戳>-<原因>/，写 manifest.json。返回 backupId（目录名）。"""
     ts = datetime.now().strftime('%Y%m%d-%H%M%S')
     safe_reason = re.sub(r'[\\/:*?"<>|\s]+', '-', reason)[:40] or 'backup'
@@ -385,10 +383,23 @@ def backup_tables(data_dir, table_names, reason, operator='system'):
         if not os.path.exists(src):
             continue
         shutil.copy2(src, os.path.join(dest, f'{name}.csv'))
-        _, rows = read_table(src)
-        manifest['tables'][name] = len(rows)
-    with open(os.path.join(dest, 'manifest.json'), 'w', encoding='utf-8') as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=1)
+        if row_counts is not None and name in row_counts:
+            manifest['tables'][name] = int(row_counts[name])
+        else:
+            _, rows = read_table(src)
+            manifest['tables'][name] = len(rows)
+    manifest_path = os.path.join(dest, 'manifest.json')
+    data = json.dumps(manifest, ensure_ascii=False, indent=1).encode('utf-8')
+    fd, tmp = tempfile.mkstemp(dir=dest, suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+            f.flush()
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, manifest_path)
+    except BaseException:
+        _unlink_quiet(tmp)
+        raise
     return backup_id
 
 

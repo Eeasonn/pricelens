@@ -120,8 +120,7 @@ export function normalizeSalesRows(rows: SalesSourceRow[], ctx: { regions: DimRe
     const cur = summed.get(key);
     if (cur) {
       cur.qty += qty;
-      if (psiType && cur.psiType === undefined) cur.psiType = psiType;
-      else if (psiType && cur.psiType !== psiType) cur.psiType = 'mixed';
+      if (cur.psiType !== psiType) cur.psiType = 'mixed';
     } else {
       summed.set(key, { week_id: week, country_code: cc, model_id: modelId, cat1, cat2, qty, ...(psiType ? { psiType } : {}), ...(cat3 ? { cat3 } : {}) });
     }

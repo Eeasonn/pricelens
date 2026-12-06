@@ -173,8 +173,10 @@ export function productSelectionOfSeriesKey(key: string, countryCode: string = g
   // 查询串里没编码的 + 会被读成空格（手敲 / 被中间环节解码过的链接）：'12 256GB' 也按 '12+256GB' 去对，
   // 否则对不上就落到该型号的另一个配置（2026-12-04 审计 E-25）
   const romVariants = new Set([norm(rom), norm(rom.replace(/\s+/g, '+'))]);
-  const row = dimProduct.find((p) => p.sku_id.startsWith(modelId + '__') && romVariants.has(norm(p.romram)));
-  if (row && row.countries.includes(countryCode)) {
+  const row = dimProduct.find(
+    (p) => p.sku_id.startsWith(modelId + '__') && romVariants.has(norm(p.romram)) && p.countries.includes(countryCode),
+  );
+  if (row) {
     // 2026-12-04 审计：配置在目标国确有其行、只是国家默认平台池里没有价（真实数据里 77 个
     //「国家 × 配置」的链接，如 MX 的 iPad Air M4 8+128GB）——此前会被下面的回落换成同型号的
     // 另一个配置。链接点名了配置就保留它：代表色按任意平台取，都取不到 = 整配置口径。

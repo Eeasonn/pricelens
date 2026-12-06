@@ -53,10 +53,10 @@ def _clean_str(val, max_len=200):
 
 
 def excel_safe(text):
-    """CSV 单元格防公式注入（审计 F-46）：以 = + - @ 开头的文本加一个前导 '，Excel 当文本显示、不求值；
+    """CSV 单元格防公式注入（审计 F-46）：以 = + - @ \\t \\r 开头的文本加一个前导 '，Excel 当文本显示、不求值；
     其它值原样。只用于文本列——数值列（如 -0.1 的折扣率）不能加。"""
     s = str(text if text is not None else '')
-    return f"'{s}" if s.startswith(FORMULA_PREFIXES) else s
+    return f"'{s}" if s.startswith(FORMULA_PREFIXES) or s.startswith(('\t', '\r')) else s
 
 
 def sanitize_event(page, section, country, countries):
@@ -139,9 +139,17 @@ class Analytics:
             return
         kept = lines[-KEEP_LINES:]
         tmp = self.path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            f.writelines(kept)
-        os.replace(tmp, self.path)
+        try:
+            with open(tmp, 'w', encoding='utf-8') as f:
+                f.writelines(kept)
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         self._line_count = len(kept)
 
     def _read_events(self):
@@ -386,13 +394,18 @@ class Analytics:
         w = csv.writer(buf, lineterminator='\r\n')
         w.writerow(['时间', '事件类型', '账号', '角色', 'IP', '页面', '国家', '详情'])
         for ev in reversed(events):
-            # 「账号」列原样（账号名由 USERNAME_RE 约束，且要与账号列表对得上）；其余列都可能是客户端自报的文本，
-            # 以 = + - @ 开头的加前导 '（审计 F-46）
+            # 已鉴权事件的合法账号保留原样（如 USERNAME_RE 内的 @bot 需与账号列表对齐）；
+            # 未鉴权 login_fail 或以 =/+/-/\t/\r 开头的账号按公式注入防护转义（审计 F-46 + P1-1）
             user = str(ev.get('user', ''))
+            safe_user = (
+                excel_safe(user)
+                if (ev.get('type') == 'login_fail' or user.lstrip()[:1] in ('=', '+', '-', '\t', '\r'))
+                else user
+            )
             w.writerow([
                 excel_safe(ev.get('ts', '')),
                 excel_safe(ev.get('type', '')),
-                user,
+                safe_user,
                 excel_safe(ev.get('role', '')),
                 excel_safe(ev.get('ip', '')),
                 excel_safe(_page_key(ev)),

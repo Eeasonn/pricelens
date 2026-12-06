@@ -74,11 +74,11 @@ export interface TrackLabels {
 }
 export const TRACK_LABELS = {
   /** 分图 / 分列的面板轨道（缺省） */
-  panel: { pan: '平移本图时间段', panTitle: '拖动调整查看窗口，不改变筛选范围', start: '本图时间起点', end: '本图时间终点', startTitle: '起点', endTitle: '终点' },
+  panel: { pan: '平移本图时间段', panTitle: '拖动调整显示时段，不改变筛选范围', start: '本图时间起点', end: '本图时间终点', startTitle: '起点', endTitle: '终点' },
   /** 合并图底部：两手柄 = 最早 / 最晚时间，直接落筛选器 */
   filter: { pan: '平移时间范围', panTitle: '拖动调整时间范围：起点 = 最早时间，终点 = 最晚时间', start: '最早时间', end: '最晚时间', startTitle: '最早时间', endTitle: '最晚时间' },
   /** 多平台对比底部：只改图上显示的时间段 */
-  window: { pan: '平移查看窗口', panTitle: '拖动调整查看窗口：只改变图上显示的时间段，不改变筛选范围', start: '查看窗口起点', end: '查看窗口终点', startTitle: '查看窗口起点', endTitle: '查看窗口终点' },
+  window: { pan: '平移显示时段', panTitle: '拖动调整显示时段：只改变图上显示的时间段，不改变筛选范围', start: '显示时段起点', end: '显示时段终点', startTitle: '显示时段起点', endTitle: '显示时段终点' },
 } as const satisfies Record<string, TrackLabels>;
 
 export default function SplitTimeTrack(props: {

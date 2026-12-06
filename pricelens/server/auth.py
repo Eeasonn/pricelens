@@ -26,6 +26,7 @@ import re
 import secrets
 import threading
 import time
+from collections import Counter
 from datetime import datetime
 
 ITERATIONS = 200_000
@@ -99,13 +100,14 @@ def _normalize_account(raw):
         'role': role,
         'displayName': str(raw.get('displayName') or ''),
         'disabled': bool(raw.get('disabled', False)),
+        'mustChangePassword': bool(raw.get('mustChangePassword', False)),
         'createdAt': str(raw.get('createdAt') or ''),
         'lastLoginAt': str(last_login) if last_login else None,
     }
 
 
 def _public_user(acct):
-    return {
+    out = {
         'username': acct['username'],
         'displayName': acct.get('displayName') or '',
         'role': acct['role'],
@@ -113,9 +115,12 @@ def _public_user(acct):
         'createdAt': acct.get('createdAt') or '',
         'lastLoginAt': acct.get('lastLoginAt') or None,
     }
+    if acct.get('mustChangePassword'):
+        out['mustChangePassword'] = True
+    return out
 
 
-def make_account(username, password, role='admin', display_name='', disabled=False, created_at=None, last_login_at=None):
+def make_account(username, password, role='admin', display_name='', disabled=False, created_at=None, last_login_at=None, must_change_password=False):
     if role not in ROLES:
         raise ValueError(f'未知角色：{role}')
     salt = secrets.token_hex(16)
@@ -126,34 +131,65 @@ def make_account(username, password, role='admin', display_name='', disabled=Fal
         'role': role,
         'displayName': str(display_name or '').strip(),
         'disabled': bool(disabled),
+        'mustChangePassword': bool(must_change_password),
         'createdAt': created_at or _now_iso(),
         'lastLoginAt': last_login_at,
     }
 
 
 class Auth:
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, lan_mode=False):
         self.path = os.path.join(data_dir, 'accounts.json')
+        self.lan_mode = bool(lan_mode)
+        self.generated_passwords = []
         self.sessions = {}
         self._fail_attempts = {}  # (ip, username) -> [epoch_seconds, ...]
+        self._inflight_fails = Counter()  # 锁外跑 PBKDF2 期间占住限流名额，防并发突发绕过
         self.lock = threading.Lock()
         if not os.path.exists(self.path):
             os.makedirs(data_dir, exist_ok=True)
-            self._write([make_account(u, p, r, dn) for u, p, r, dn in DEFAULT_ACCOUNTS])
+            use_random = os.environ.get('PRICLENS_RANDOM_INIT_PASSWORD') == '1'
+            seeded = []
+            for u, p, r, dn in DEFAULT_ACCOUNTS:
+                if use_random:
+                    pwd = secrets.token_urlsafe(9)
+                    self.generated_passwords.append((u, r, pwd))
+                    seeded.append(make_account(u, pwd, r, dn, must_change_password=True))
+                else:
+                    seeded.append(make_account(u, p, r, dn, must_change_password=self.lan_mode))
+            self._write(seeded)
 
     def _write(self, accounts):
-        tmp = self.path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(accounts, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, self.path)
+        import tempfile
+        parent = os.path.dirname(self.path) or '.'
+        fd, tmp = tempfile.mkstemp(dir=parent, suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(accounts, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
-    def _accounts(self):
+    def _accounts(self, strict=False):
+        if not os.path.exists(self.path):
+            return []
         try:
             with open(self.path, encoding='utf-8') as f:
                 rows = json.load(f)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as e:
+            if strict:
+                raise AuthError('accounts_corrupt', '账号配置文件损坏或不可读，拒绝覆盖写入', 500) from e
             return []
         if not isinstance(rows, list):
+            if strict:
+                raise AuthError('accounts_corrupt', '账号配置文件格式异常，拒绝覆盖写入', 500)
             return []
         out = []
         for r in rows:
@@ -197,45 +233,72 @@ class Auth:
         """
         username = str(username or '').strip()
         password = str(password or '')
-        rate_key = (str(ip or ''), username)
-        ip_key = ('ip', ip_bucket(ip))
+        bucket = ip_bucket(ip)
+        rate_key = (bucket, username)
+        ip_key = ('ip', bucket)
         now = time.time()
 
         with self.lock:
             recent = self._prune_fails_locked(rate_key, now)
             ip_recent = self._prune_fails_locked(ip_key, now)
-            if len(recent) >= RATE_LIMIT_MAX_FAILS or len(ip_recent) >= RATE_LIMIT_IP_MAX_FAILS:
+            if (len(recent) + self._inflight_fails[rate_key] >= RATE_LIMIT_MAX_FAILS
+                    or len(ip_recent) + self._inflight_fails[ip_key] >= RATE_LIMIT_IP_MAX_FAILS):
                 raise AuthError('rate_limited', '登录失败次数过多，请 5 分钟后再试', 429)
+            self._inflight_fails[rate_key] += 1
+            self._inflight_fails[ip_key] += 1
             accounts = self._accounts()
             acct = next((a for a in accounts if a['username'] == username), None)
 
-        if acct is None:
-            _hash(password, secrets.token_hex(16))  # 等时：不让响应时间暴露账号是否存在
-            with self.lock:
-                self._record_fail_locked((rate_key, ip_key), time.time())
-            return None
-
-        pw_ok = hmac.compare_digest(_hash(password, acct['salt']), acct['hash'])
-        if not pw_ok:
-            with self.lock:
-                self._record_fail_locked((rate_key, ip_key), time.time())
-            return None
-
-        with self.lock:
-            accounts = self._accounts()
-            fresh = next((a for a in accounts if a['username'] == username), None)
-            if fresh is None:
+        try:
+            if acct is None:
+                _hash(password, secrets.token_hex(16))  # 等时：不让响应时间暴露账号是否存在
+                with self.lock:
+                    self._record_fail_locked((rate_key, ip_key), time.time())
                 return None
-            if fresh['disabled']:
-                raise AuthError('disabled', '账号已停用，请联系管理员', 403)
-            # 登录成功只清自己这个键；同 IP 的总量计数不清（否则换着正确口令的账号登录就能把计数洗掉）
-            self._fail_attempts.pop(rate_key, None)
-            fresh['lastLoginAt'] = _now_iso()
-            self._write(accounts)
-            token = secrets.token_urlsafe(32)
-            info = {'user': fresh['username'], 'role': fresh['role']}
-            self.sessions[token] = {**info, 'expires': time.time() + SESSION_TTL}
-        return token, info
+
+            pw_ok = hmac.compare_digest(_hash(password, acct['salt']), acct['hash'])
+            if not pw_ok:
+                with self.lock:
+                    self._record_fail_locked((rate_key, ip_key), time.time())
+                return None
+
+            with self.lock:
+                accounts = self._accounts(strict=True)
+                fresh = next((a for a in accounts if a['username'] == username), None)
+                if fresh is None:
+                    return None
+                if fresh['disabled']:
+                    raise AuthError('disabled', '账号已停用，请联系管理员', 403)
+                # 登录成功只清自己这个键；同 IP 的总量计数不清（否则换着正确口令的账号登录就能把计数洗掉）
+                self._fail_attempts.pop(rate_key, None)
+                now_ts = time.time()
+                expired = [tok for tok, s in self.sessions.items() if s['expires'] < now_ts]
+                for tok in expired:
+                    self.sessions.pop(tok, None)
+                user_toks = [tok for tok, s in self.sessions.items() if s['user'] == fresh['username']]
+                if len(user_toks) >= 50:
+                    user_toks.sort(key=lambda t: self.sessions[t].get('createdAt', 0))
+                    for tok in user_toks[:len(user_toks) - 49]:
+                        self.sessions.pop(tok, None)
+                if len(self.sessions) >= 2000:
+                    oldest_toks = sorted(self.sessions, key=lambda t: self.sessions[t].get('createdAt', 0))
+                    for tok in oldest_toks[:len(self.sessions) - 1999]:
+                        self.sessions.pop(tok, None)
+                fresh['lastLoginAt'] = _now_iso()
+                self._write(accounts)
+                token = secrets.token_urlsafe(32)
+                info = {'user': fresh['username'], 'role': fresh['role']}
+                if fresh.get('mustChangePassword'):
+                    info['mustChangePassword'] = True
+                self.sessions[token] = {**info, 'expires': now_ts + SESSION_TTL, 'createdAt': now_ts}
+            return token, info
+        finally:
+            with self.lock:
+                for k in (rate_key, ip_key):
+                    if self._inflight_fails[k] <= 1:
+                        self._inflight_fails.pop(k, None)
+                    else:
+                        self._inflight_fails[k] -= 1
 
     def session(self, token):
         if not token:
@@ -247,7 +310,10 @@ class Auth:
             if s['expires'] < time.time():
                 self.sessions.pop(token, None)
                 return None
-            return {'user': s['user'], 'role': s['role']}
+            out = {'user': s['user'], 'role': s['role']}
+            if s.get('mustChangePassword'):
+                out['mustChangePassword'] = True
+            return out
 
     def logout(self, token):
         with self.lock:
@@ -261,25 +327,26 @@ class Auth:
         with self.lock:
             return {a['username']: _public_user(a) for a in self._accounts()}
 
-    def create_user(self, username, password, role, display_name=''):
+    def create_user(self, username, password, role, display_name='', must_change_password=False):
         username = str(username or '').strip()
-        password = str(password or '')
+        if not isinstance(password, str) or not password.strip():
+            raise ValueError('密码不能全为空白字符')
         if not USERNAME_RE.match(username):
             raise ValueError('账号名需为 2-64 位字母、数字或 . _ - @')
         if len(password) < MIN_PASSWORD_LEN:
             raise ValueError(f'密码长度不能少于 {MIN_PASSWORD_LEN} 位')
         if role not in ROLES:
             raise ValueError(f'未知角色：{role}')
-        new_acct = make_account(username, password, role=role, display_name=display_name)
+        new_acct = make_account(username, password, role=role, display_name=display_name, must_change_password=must_change_password)
         with self.lock:
-            accounts = self._accounts()
+            accounts = self._accounts(strict=True)
             if any(a['username'] == username for a in accounts):
                 raise AuthError('duplicate', f'账号「{username}」已存在', 409)
             accounts.append(new_acct)
             self._write(accounts)
         return _public_user(new_acct)
 
-    def update_user(self, username, role=None, display_name=None, disabled=None, password=None, actor=None):
+    def update_user(self, username, role=None, display_name=None, disabled=None, password=None, actor=None, must_change_password=None):
         """管理员编辑账号。actor = 操作者（2026-12-04 审计 F-42）：操作者不能改自己的角色、停用自己、
         给自己重置口令——前两个会立刻吊销自己的会话，之后再想恢复只能找另一个管理员；改自己口令走
         change_own_password。值没变的字段（管理台整行提交时带着原样的角色 / 状态）不算「改」。"""
@@ -288,7 +355,8 @@ class Auth:
             raise ValueError(f'未知角色：{role}')
         new_salt = new_hash = None
         if password is not None:
-            password = str(password)
+            if not isinstance(password, str) or not password.strip():
+                raise ValueError('密码不能全为空白字符')
             if len(password) < MIN_PASSWORD_LEN:
                 raise ValueError(f'密码长度不能少于 {MIN_PASSWORD_LEN} 位')
             new_salt = secrets.token_hex(16)
@@ -298,7 +366,7 @@ class Auth:
         is_self = actor is not None and str(actor or '').strip() == username
 
         with self.lock:
-            accounts = self._accounts()
+            accounts = self._accounts(strict=True)
             acct = next((a for a in accounts if a['username'] == username), None)
             if acct is None:
                 raise AuthError('not_found', f'账号「{username}」不存在', 404)
@@ -335,6 +403,8 @@ class Auth:
                 acct['salt'] = new_salt
                 acct['hash'] = new_hash
                 revoke = True
+            if must_change_password is not None:
+                acct['mustChangePassword'] = bool(must_change_password)
 
             self._write(accounts)
             if revoke:
@@ -346,7 +416,7 @@ class Auth:
         if username == str(actor or '').strip():
             raise AuthError('self_delete', '不能删除当前登录的账号', 400)
         with self.lock:
-            accounts = self._accounts()
+            accounts = self._accounts(strict=True)
             acct = next((a for a in accounts if a['username'] == username), None)
             if acct is None:
                 raise AuthError('not_found', f'账号「{username}」不存在', 404)
@@ -362,7 +432,8 @@ class Auth:
     def change_own_password(self, username, old_password, new_password, keep_token=None):
         username = str(username or '').strip()
         old_password = str(old_password or '')
-        new_password = str(new_password or '')
+        if not isinstance(new_password, str) or not new_password.strip():
+            raise ValueError('新密码不能全为空白字符')
         if len(new_password) < MIN_PASSWORD_LEN:
             raise ValueError(f'新密码长度不能少于 {MIN_PASSWORD_LEN} 位')
         if new_password == old_password:
@@ -380,14 +451,17 @@ class Auth:
         new_salt = secrets.token_hex(16)
         new_hash = _hash(new_password, new_salt)
         with self.lock:
-            accounts = self._accounts()
+            accounts = self._accounts(strict=True)
             fresh = next((a for a in accounts if a['username'] == username), None)
             if fresh is None:
                 raise AuthError('not_found', '账号不存在', 404)
             fresh['salt'] = new_salt
             fresh['hash'] = new_hash
+            fresh['mustChangePassword'] = False
             self._write(accounts)
             self._revoke_user_sessions_locked(username, except_token=keep_token)
+            if keep_token and keep_token in self.sessions:
+                self.sessions[keep_token].pop('mustChangePassword', None)
         return True
 
 
@@ -399,10 +473,12 @@ def token_from_cookie(header):
     return None
 
 
-def set_cookie(token, max_age=SESSION_TTL):
-    """会话 Cookie。不带 Secure：服务器只有明文 HTTP，加了浏览器就不会回传（审计 F-44）。"""
-    return f'{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}'
+def set_cookie(token, max_age=SESSION_TTL, secure=False):
+    """会话 Cookie。HTTPS 代理或启用 Secure 开关时附加 Secure；明文 HTTP 内网不强制以免浏览器拒存。"""
+    sec = '; Secure' if secure else ''
+    return f'{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{sec}'
 
 
-def clear_cookie():
-    return f'{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'
+def clear_cookie(secure=False):
+    sec = '; Secure' if secure else ''
+    return f'{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{sec}'

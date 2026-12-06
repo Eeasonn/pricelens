@@ -40,8 +40,10 @@ import {
   type CoverageUnit,
 } from './productTreeModel';
 import { buildIndustryCountryPlatforms } from '../../dataModel/coverageOverview';
+import { INDUSTRY_LABELS } from '../../dataModel/scope';
 // 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33；原来的 COVERAGE_INDUSTRIES 带一个 '' = 全部产业，已删）
 import { ADMIN_INDUSTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
+import { CanonicalCountrySelect, CanonicalModelSelect } from './CanonicalFieldControls';
 import TableQuickIO from './TableQuickIO';
 
 interface FlatRow {
@@ -86,7 +88,7 @@ function RowName({ flat, expanded, onToggle, hit }: { flat: FlatRow; expanded: b
       )}
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: row.level === '品牌' ? 600 : hit ? 600 : 400 }}>{displayName(row) || '（空）'}</span>
       {row.own && row.level === '品牌' && (
-        <span style={{ flexShrink: 0, fontSize: adminFont.note, lineHeight: '14px', color: selectSoftInk, background: selectSoft, borderRadius: radius.pill, padding: '0 6px' }}>我司</span>
+        <span style={{ flexShrink: 0, fontSize: adminFont.note, lineHeight: '14px', color: selectSoftInk, background: selectSoft, borderRadius: radius.pill, padding: '0 6px' }}>主品牌</span>
       )}
     </span>
   );
@@ -329,14 +331,19 @@ function CountryTreeView({
     return out;
   }, [tree, brandFilter, platformFilter, linkFilter, unmaintainedOnly, searchQuery]);
 
-  // 换国家 / 产业：展开状态回到默认（展开到系列层）
+  // 仅在国家 / 产业切换时重置展开态；同 scope 下刷新（如保存传播名）保留用户已展开节点（AUD-D6）
+  const treeScopeRef = useRef('');
   useEffect(() => {
-    const s = new Set<string>();
-    defaultExpand(tree.brands, s);
-    setExpanded(s);
-    setCollapsedUnits(new Set());
-    setEditing(null);
-  }, [tree]);
+    const scopeKey = `${country}|${industry}`;
+    if (treeScopeRef.current !== scopeKey) {
+      treeScopeRef.current = scopeKey;
+      const s = new Set<string>();
+      defaultExpand(tree.brands, s);
+      setExpanded(s);
+      setCollapsedUnits(new Set());
+      setEditing(null);
+    }
+  }, [tree, country, industry]);
 
   // 筛选平台 / 缺链接 / 未维护传播名 / 搜索时自动展开命中型号以便直接查看
   const effectiveExpanded = useMemo(() => {
@@ -400,9 +407,11 @@ function CountryTreeView({
   const onEditDone = (edit: NonNullable<typeof editing>, save: boolean): void => {
     // 回车后再失焦会连发两次 done：同一次编辑只处理一次
     if (handledRef.current) return;
+    if (!save || edit.value.trim() === edit.orig.trim()) {
+      setEditing(null);
+      return;
+    }
     handledRef.current = true;
-    setEditing(null);
-    if (!save || edit.value.trim() === edit.orig.trim()) return;
     void commit(edit).finally(() => {
       handledRef.current = false;
     });
@@ -521,7 +530,7 @@ function CountryTreeView({
               </span>
             )}
             {node.own && node.level === '品牌' && (
-              <span style={{ flexShrink: 0, fontSize: adminFont.note, lineHeight: '14px', color: selectSoftInk, background: selectSoft, borderRadius: radius.pill, padding: '0 6px' }}>我司</span>
+              <span style={{ flexShrink: 0, fontSize: adminFont.note, lineHeight: '14px', color: selectSoftInk, background: selectSoft, borderRadius: radius.pill, padding: '0 6px' }}>主品牌</span>
             )}
           </span>
         );
@@ -561,7 +570,7 @@ function CountryTreeView({
       align: 'right',
       render: (_: unknown, r) => {
         const n = r.plat ? r.plat.priceRows : r.unit ? r.unit.priceRows : r.node.priceRows;
-        return <span className="tnum" style={numStyle}>{n ? formatInt(n) : r.plat ? '0' : null}</span>;
+        return <span className="tnum" style={numStyle}>{n ? formatInt(n) : r.plat || r.unit ? '0' : null}</span>;
       },
     },
     {
@@ -676,7 +685,7 @@ function PlatformCard({
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: adminFont.title, fontWeight: 600, color: active ? selectSoftInk : color.ink, whiteSpace: 'nowrap' }}>
           {name}
           {tag && (
-            <span style={{ fontSize: adminFont.note, fontWeight: 400, lineHeight: '14px', color: color.mute, background: active ? 'rgba(255, 255, 255, 0.72)' : color.canvasSoft2, borderRadius: radius.pill, padding: '0 6px' }}>
+            <span style={{ fontSize: adminFont.note, fontWeight: 400, lineHeight: '14px', color: color.body, background: active ? 'rgba(255, 255, 255, 0.72)' : color.canvasSoft2, borderRadius: radius.pill, padding: '0 6px' }}>
               {tag}
             </span>
           )}
@@ -829,10 +838,27 @@ export default function ProductTreePage() {
     const cat1 = addForm.配置1.trim();
     const cat2 = addForm.配置2.trim();
     const dup = dimProduct.find(
-      (p) => p.brand.toLowerCase() === brand.toLowerCase() && nk(p.model_name) === nk(model) && (p.cat1 ?? '').trim() === cat1 && (p.cat2 ?? '').trim() === cat2,
+      (p) =>
+        (INDUSTRY_LABELS[p.industry] ?? p.industry) === addForm.产业 &&
+        p.brand.toLowerCase() === brand.toLowerCase() &&
+        nk(p.model_name) === nk(model) &&
+        (p.cat1 ?? '').trim() === cat1 &&
+        (p.cat2 ?? '').trim() === cat2,
     );
     if (dup) {
       message.warning(`产品树里已有「${brandLabelOf(dup.brand)} ${dup.model_name}」${[dup.cat1, dup.cat2].filter(Boolean).join(' · ') ? `（${[dup.cat1, dup.cat2].filter(Boolean).join(' · ')}）` : ''}，型号写法只差大小写 / 空格 / 标点`);
+      return;
+    }
+    const rowDup = (treeRows ?? []).find(
+      (r) =>
+        (r['产业'] ?? '').trim() === addForm.产业 &&
+        (r['品牌'] ?? '').trim().toLowerCase() === brand.toLowerCase() &&
+        nk(r['型号'] ?? '') === nk(model) &&
+        (r['配置1'] ?? '').trim() === cat1 &&
+        (r['配置2'] ?? '').trim() === cat2,
+    );
+    if (rowDup) {
+      message.warning(`产品树里已有「${brandLabelOf(rowDup['品牌'] ?? brand)} ${rowDup['型号'] ?? model}」${[rowDup['配置1'], rowDup['配置2']].filter(Boolean).join(' · ') ? `（${[rowDup['配置1'], rowDup['配置2']].filter(Boolean).join(' · ')}）` : ''}`);
       return;
     }
     setAddBusy(true);
@@ -1262,24 +1288,39 @@ export default function ProductTreePage() {
             <Input size="small" value={addForm.系列} onChange={(e) => setAddForm((f) => ({ ...f, 系列: e.target.value }))} placeholder="系列" />
           </div>
           <div>
-            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>型号 *</div>
-            <Input size="small" value={addForm.型号} onChange={(e) => setAddForm((f) => ({ ...f, 型号: e.target.value }))} placeholder="型号" />
+            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>型号 *（优先从已有标准名选取）</div>
+            <CanonicalModelSelect
+              value={addForm.型号}
+              onChange={(next) => setAddForm((f) => ({ ...f, 型号: next }))}
+              onAdopt={(opt) =>
+                setAddForm((f) => ({
+                  ...f,
+                  品牌: f.品牌 || opt.brand,
+                  型号: opt.model,
+                  传播名: opt.marketingName || f.传播名,
+                  系列: opt.series || f.系列,
+                  是否我司: opt.brand ? (brandIsOwn(opt.brand) ?? opt.isOwn) : f.是否我司,
+                }))
+              }
+              industry={addForm.产业}
+              brand={addForm.品牌}
+              treeRows={treeRows ?? undefined}
+              placeholder="型号"
+              ariaLabel="型号"
+            />
           </div>
           <div>
             <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>传播名（可选）</div>
             <Input size="small" value={addForm.传播名} onChange={(e) => setAddForm((f) => ({ ...f, 传播名: e.target.value }))} placeholder="脱离品牌易混淆时填写" />
           </div>
           <div>
-            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>在采国家（逗号分隔编码）</div>
-            <Select
-              size="small"
+            <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>在采国家（可多选 / 搜索）</div>
+            <CanonicalCountrySelect
               mode="multiple"
-              style={{ width: '100%' }}
               value={addForm.在采国家 ? addForm.在采国家.split(/[,、\s]+/).filter(Boolean) : []}
-              onChange={(vals: string[]) => setAddForm((f) => ({ ...f, 在采国家: vals.join(',') }))}
-              options={countryOptions()}
+              onChange={(vals) => setAddForm((f) => ({ ...f, 在采国家: Array.isArray(vals) ? vals.join(',') : vals }))}
               placeholder="选择国家"
-              optionFilterProp="label"
+              ariaLabel="在采国家"
             />
           </div>
           <div>
@@ -1291,11 +1332,11 @@ export default function ProductTreePage() {
             <Input size="small" value={addForm.配置2} onChange={(e) => setAddForm((f) => ({ ...f, 配置2: e.target.value }))} placeholder="如 46mm / Pro" />
           </div>
           <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: space.sm }}>
-            <Switch size="small" checked={addForm.是否我司} onChange={(v) => setAddForm((f) => ({ ...f, 是否我司: v }))} aria-label="是否我司产品" />
-            <span style={{ fontSize: adminFont.body, color: color.body }}>是否我司产品</span>
+            <Switch size="small" checked={addForm.是否我司} onChange={(v) => setAddForm((f) => ({ ...f, 是否我司: v }))} aria-label="是否自有主品牌" />
+            <span style={{ fontSize: adminFont.body, color: color.body }}>是否自有主品牌</span>
             {brandIsOwn(addForm.品牌) != null && brandIsOwn(addForm.品牌) !== addForm.是否我司 && (
-              <span role="alert" data-testid="add-product-own-mismatch" style={{ fontSize: adminFont.note, color: color.warning }}>
-                该品牌的其它型号都标为「{brandIsOwn(addForm.品牌) ? '我司' : '竞品'}」，这里不一致会让前台把这个型号当竞品
+              <span role="alert" data-testid="add-product-own-mismatch" style={{ fontSize: adminFont.note, color: color.warningInk }}>
+                该品牌的其它型号都标为「{brandIsOwn(addForm.品牌) ? '主品牌' : '竞品'}」，这里不一致会让前台把这个型号当竞品
               </span>
             )}
           </div>

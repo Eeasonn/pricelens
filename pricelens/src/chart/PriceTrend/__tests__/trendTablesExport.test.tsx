@@ -67,7 +67,7 @@ describe('TrendTables · 导出 Excel', () => {
     expect(detail[2][4]).toEqual({ v: 1100, f: 'num' });
     expect(detail[3][2]).toBe('折扣率');
     expect(detail[3][3]).toEqual({ v: 1000 / 1200 - 1, f: 'pct' });
-    expect(detail[4][2]).toBe('平台-店铺');
+    expect(detail[4][2]).toBe('平台');
     expect(detail[4][3]).toBe('DNS');
     expect(detail[5][2]).toBe('offer');
     expect(detail[5][4]).toBe('赠品');

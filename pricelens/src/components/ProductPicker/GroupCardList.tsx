@@ -24,7 +24,7 @@ import type { Industry } from '../../dataModel/types';
 import { remapSelection, selKey, withGroupSelections } from '../../state/mainSelection';
 import { color, font, formatPrice, radius, selectSoftInk } from '../../theme/tokens';
 import TemplateRow from './TemplateRow';
-import BrandDot, { brandLabelOf } from '../BrandMark';
+import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, configTextOf, defaultColorSkuIds, modelNameOf, referencePriceOf, type ModelNode } from '../ProductCascader/tree';
 import { ColorChip, EDITABLE_BORDER, POPOVER_Z, useTopEscClose, useTreeData } from './pickerBits';
 import { recordMainsChange } from './mainsUndo';
@@ -131,7 +131,7 @@ export function GroupRow({ card, sel, isMain, deletable, onOpen }: { card: MainP
   const brand = brandOfModel(sel.modelId);
   const node = romramByKey.get(`${sel.modelId}|${sel.romram}`);
   const model = fullTree.flatMap((item) => item.series).flatMap((series) => series.models).find((item) => item.modelId === sel.modelId);
-  const fullName = [brandLabelOf(brand), modelNameOf(sel.modelId), configTextOf(sel.romram)].filter(Boolean).join(' ');
+  const fullName = [fullModelName(brand, modelNameOf(sel.modelId)), configTextOf(sel.romram)].filter(Boolean).join(' ');
   const selections = (): ProductSelection[] => [card.main, ...card.compares].filter((item): item is ProductSelection => item != null);
   /** 本行所在卡换成给定选择后的整份选品（换配置 / 换色 / 移除共用；不写状态） */
   const mainsAfter = (next: ProductSelection[]): MainProduct[] =>
@@ -140,7 +140,8 @@ export function GroupRow({ card, sel, isMain, deletable, onOpen }: { card: MainP
   /** 移除本行：撤销登记带上「即将写入的选品」与口径——期间别处改过选品 / 换了口径，
    *  这一步不再可撤销（审计 D-19）。换配置 / 换色不记撤销（与此前一致）。 */
   const remove = (): void => {
-    const nextMains = mainsAfter(selections().filter((item) => item !== sel));
+    const k = selKey(sel);
+    const nextMains = mainsAfter(selections().filter((item) => selKey(item) !== k));
     recordMainsChange(`已从产品组移除 ${modelNameOf(sel.modelId)}`, state.mains, nextMains, { countryCode: state.countryCode, industry: state.industry });
     actions.setMains(nextMains);
   };
@@ -184,10 +185,10 @@ export function GroupRow({ card, sel, isMain, deletable, onOpen }: { card: MainP
         style={{ display: 'inline-flex', alignItems: 'center', flex: '1 1 auto', gap: 6, minWidth: 0, height: '100%', padding: 0, border: 'none', background: 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
       >
         <span style={{ flexShrink: 0, fontSize: 12, fontWeight: isMain ? 600 : 400, color: color.mute }}>{brandLabelOf(brand)}</span>
-        <span data-testid={isMain ? 'group-main-name' : undefined} className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12, fontWeight: isMain ? 700 : 500, color: color.ink }}>{modelNameOf(sel.modelId)}</span>
+        <span data-testid={isMain ? 'group-main-name' : undefined} className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12, fontWeight: isMain ? 700 : 500, color: color.ink }}>{modelNameWithoutBrand(brand, modelNameOf(sel.modelId))}</span>
       </button>
       <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 1000, minWidth: 40, maxWidth: 104 }}>
-        <ConfigChip sel={sel} model={model} onChoose={(next) => write(selections().map((item) => (item === sel ? next : item)))} />
+        <ConfigChip sel={sel} model={model} onChoose={(next) => { const k = selKey(sel); write(selections().map((item) => (selKey(item) === k ? next : item))); }} />
       </span>
       <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 1000 }}>
         <ColorChip
@@ -197,9 +198,12 @@ export function GroupRow({ card, sel, isMain, deletable, onOpen }: { card: MainP
           currency={state.currency}
           onToggle={(skuId, next) => {
             const skuIds = next ? [...new Set([...sel.skuIds, skuId])] : sel.skuIds.filter((id) => id !== skuId);
-            if (skuIds.length) write(selections().map((item) => (item === sel ? { ...sel, skuIds } : item)));
+            if (skuIds.length) {
+              const k = selKey(sel);
+              write(selections().map((item) => (selKey(item) === k ? { ...sel, skuIds } : item)));
+            }
           }}
-          onReset={() => { if (node) write(selections().map((item) => (item === sel ? { ...sel, skuIds: defaultColorSkuIds(node) } : item))); }}
+          onReset={() => { if (node) { const k = selKey(sel); write(selections().map((item) => (selKey(item) === k ? { ...sel, skuIds: defaultColorSkuIds(node) } : item))); } }}
         />
       </span>
       {/* 价格贴右缘：行尾不再给删除按钮留位（Eason 2026-12-01 深夜第四轮） */}
@@ -241,9 +245,10 @@ export function listCardsOf(
   const ownerOf = (sel: ProductSelection): CardRow => {
     const k = selKey(sel);
     const own = mains.find((m) => m.main && selKey(m.main) === k);
-    if (own && own.main) return { sel, card: own, isMain: true };
+    if (own && own.main) return { sel: own.main, card: own, isMain: true };
     const holder = mains.find((m) => m.compares.some((c) => selKey(c) === k)) ?? mains[0];
-    return { sel, card: holder, isMain: false };
+    const match = holder?.compares.find((c) => selKey(c) === k) ?? sel;
+    return { sel: match, card: holder, isMain: false };
   };
   return columnsOf(mains, ctx).map((g) => ({
     key: g.key,

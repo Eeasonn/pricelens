@@ -13,7 +13,7 @@ import ProductPickerFlyout from '../ProductPicker/ProductPickerModal';
 import { useFilters } from '../../state/FiltersContext';
 import { useSlotUi } from '../ProductPicker/slotUi';
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
-import BrandDot, { brandLabelOf } from '../BrandMark';
+import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
 import { EMPTY_MAIN_LABEL } from '../../state/mainSelection';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import type { MainProduct } from '../../state/filtersTypes';
@@ -79,8 +79,9 @@ function ProductPickerEntry() {
         title={hoverTitle}
         ref={buttonRef}
         data-testid="product-picker-entry"
+        className="lpl-picker-entry-btn"
         onClick={() => setOpen(!open)}
-        style={{ minHeight: 36, height: 36, display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', border: `1px solid ${open ? color.ink : color.hairline}`, borderRadius: radius.control, background: color.canvas, cursor: 'pointer', minWidth: 240, flex: '1 1 auto', overflow: 'hidden', textAlign: 'left', font: 'inherit' }}
+        style={{ minHeight: 36, height: 36, display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', border: `1px solid ${open ? color.ink : color.hairline}`, borderRadius: radius.control, background: color.canvas, cursor: 'pointer', minWidth: 240, maxWidth: '100%', width: '100%', flex: '1 1 auto', overflow: 'hidden', textAlign: 'left', font: 'inherit' }}
       >
         {/* 产业前缀：面板的全局范围开关在关闭态也要一眼可见 */}
         <span data-testid="entry-industry" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0, fontSize: 13, fontWeight: 600, color: color.ink }}>
@@ -94,7 +95,7 @@ function ProductPickerEntry() {
             <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }} data-testid="entry-single">
               <BrandDot brand={brandOfModel(single.main.modelId)} />
               <span style={{ ...ellipsis, flexShrink: 0, maxWidth: 96, fontSize: 13, color: color.mute }}>{brandLabelOf(brandOfModel(single.main.modelId))}</span>
-              <span style={{ ...ellipsis, fontSize: 13, fontWeight: 500, color: color.ink }}>{modelNameOf(single.main.modelId)}</span>
+              <span style={{ ...ellipsis, fontSize: 13, fontWeight: 500, color: color.ink }}>{modelNameWithoutBrand(brandOfModel(single.main.modelId), modelNameOf(single.main.modelId))}</span>
               <span className="tnum" style={{ fontSize: 13, color: single.compares.length ? color.body : color.mute, flexShrink: 0 }}>vs {single.compares.length} 款</span>
             </span>
           ) : (
@@ -141,36 +142,36 @@ export default function FilterBar({
   showPlatform?: boolean;
 } = {}) {
   return (
-    <div style={{ padding: `${space.sm}px ${space.lg}px 0` }}>
+    <div className="lpl-fb-outer">
       <ConfigProvider theme={filterBarTheme}>
         {/* 时间范围弹层锚定在其筛选簇自身（第一百四十二轮对齐修复），卡片根不再是定位容器 */}
-        <section className="lpl-fb" data-lpl-filter-bar style={{ background: color.canvas, boxShadow: shadow.l1, borderRadius: radius.card, padding: `8px ${space.lg}px` }}>
+        <section className="lpl-fb" data-lpl-filter-bar style={{ background: color.canvas, boxShadow: shadow.l1, borderRadius: radius.card }}>
           {/* 第一百八十二轮：行允许换行（rowGap 8）——≥1280 视口仍单行不变；
               窄视口筛选簇折行而非把整页撑出横向裁切。
               2026-11-13（Eason）：时间簇定宽 132、不再 flex-grow 抢位——唯一弹性列
               回归「选择产品」（chip 内部省略号兜底），其余筛选器全部定宽保一行 */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, rowGap: 8, minHeight: 30, flexWrap: 'wrap' }}>
+          <div className="lpl-fb-row" style={{ display: 'flex', alignItems: 'center', gap: 10, rowGap: 8, minHeight: 30, flexWrap: 'wrap' }}>
             {/* 分析范围 = 国家（原产业槽位）；产业在「产业与产品」面板内切换 */}
             <ScopeFields />
-            {/* 入口列弹性让位：minWidth 260 避免 1024px 视口把产品名压碎，放不下时干净折行 */}
-            <div style={{ flex: '1 1 280px', minWidth: 260, display: 'flex', alignItems: 'center' }}>
+            {/* 入口列弹性让位：minWidth min(260px, 100%) + maxWidth 100% 避免窄屏撑破外卡 */}
+            <div style={{ flex: '1 1 260px', minWidth: 'min(260px, 100%)', maxWidth: '100%', display: 'flex', alignItems: 'center' }}>
               <ProductPickerEntry />
             </div>
             {/* 全局平台筛选器：单层下拉，只列平台名，默认 = 价格最多的平台 */}
-            <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
+            <span className="lpl-fb-sep" aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
             <div style={{ flexShrink: 0, width: 144 }}><PlatformSelect /></div>
-            <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
+            <span className="lpl-fb-sep" aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
             <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
               <CurrencyBox />
             </div>
             {showTime && (
               <>
-                <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
+                <span className="lpl-fb-sep" aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
                 {/* 粒度常驻（2026-11-04 Eason）：币种右侧直接可切，时间簇收窄让位 */}
                 <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
                   <GranularityBox />
                 </div>
-                <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
+                <span className="lpl-fb-sep" aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
                 <TimeBox />
               </>
             )}

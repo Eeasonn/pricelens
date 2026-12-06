@@ -134,9 +134,9 @@ class WriteOriginCheckTest(ServerCase):
             self.assertEqual(self.write(headers, cookie)[0], 403, headers)
 
     def test_reads_are_not_affected(self):
-        for path in ("/api/ping", "/api/pack"):
-            status, _, _ = self.call("GET", path, None, {"Origin": EVIL, "Sec-Fetch-Site": "cross-site"})
-            self.assertEqual(status, 200, path)
+        cookie = self.login()
+        self.assertEqual(self.call("GET", "/api/ping", None, {"Origin": EVIL, "Sec-Fetch-Site": "cross-site"})[0], 200)
+        self.assertEqual(self.call("GET", "/api/pack", None, {"Origin": EVIL, "Sec-Fetch-Site": "cross-site", "Cookie": cookie})[0], 200)
 
 
 class EmptyDataDirTest(ServerCase):
@@ -146,9 +146,11 @@ class EmptyDataDirTest(ServerCase):
     def test_empty(self):
         status, body, _ = self.call("GET", "/api/ping")
         self.assertEqual((status, body["hasPack"], body["mode"]), (200, False, "server"))
-        self.assertEqual(self.call("GET", "/api/pack")[0], 404)
+        self.assertEqual(self.call("GET", "/api/pack")[0], 401)
+        cookie = self.login()
+        self.assertEqual(self.call("GET", "/api/pack", headers={"Cookie": cookie})[0], 404)
         self.assertEqual(self.call("GET", "/api/tables")[0], 401)
-        self.assertEqual(self.call("GET", "/api/tables", headers={"Cookie": self.login()})[0], 200)
+        self.assertEqual(self.call("GET", "/api/tables", headers={"Cookie": cookie})[0], 200)
 
     def test_unknown_api_404_and_bad_json_400(self):
         self.assertEqual(self.call("GET", "/api/nope")[0], 404)

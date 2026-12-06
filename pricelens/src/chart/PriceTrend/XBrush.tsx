@@ -131,7 +131,8 @@ export function TimeRangeCluster(props: TimeRangeClusterProps) {
     // 之后再选全部卡死」（2026-11-17 Eason 报：面板内选 45 后改选 46 回不去）。
     // 焦点在，重开请求就在；blur 断根，短窗口守卫拦已排队的那一次。
     justPickedAtRef.current = Date.now();
-    (document.activeElement as HTMLElement | null)?.blur?.();
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && rootRef.current?.contains(active)) active.blur();
     setRangeOpen(false);
   };
   // 选择后的重开拉扯守卫：同上，onOpenChange(true) 在完成选择后的短窗口内

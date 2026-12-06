@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Input, Select, Space, Table, Tooltip } from 'antd';
 import { CloseOutlined, HolderOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { dimProduct } from '../../data';
+import { useConfigVersion } from '../../state/benchmark';
 import { apiErrorText, fetchAllRows, refreshNote, type TableRow } from '../../data/adminApi';
 import { color, space } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
@@ -33,7 +34,8 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
   const [industryFilter, setIndustryFilter] = useState<string>(DEFAULT_ADMIN_INDUSTRY);
   const [searchQuery, setSearchQuery] = useState('');
   const draft = useDraftRows('对比品牌配置');
-  const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), []);
+  const configVersion = useConfigVersion();
+  const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), [configVersion]);
   const reqIdRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -62,9 +64,9 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
     void load();
   }, [load]);
 
-  const countries = useMemo(() => countryOptions(), []);
+  const countries = useMemo(() => countryOptions(), [configVersion]);
   /** 可选品牌 = 产品树里的竞品品牌（我司品牌在产品树里恒排最前，不参与排序） */
-  const brands = useMemo(() => [...new Set(dimProduct.filter((p) => !p.is_own).map((p) => p.brand))].sort((a, b) => a.localeCompare(b, 'en')), []);
+  const brands = useMemo(() => [...new Set(dimProduct.filter((p) => !p.is_own).map((p) => p.brand))].sort((a, b) => a.localeCompare(b, 'en')), [configVersion]);
 
   const onSave = async (): Promise<void> => {
     const r = await draft.save(`管理台-对比品牌配置（${draft.count} 处）`);

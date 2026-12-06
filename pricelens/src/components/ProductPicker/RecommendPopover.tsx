@@ -12,13 +12,14 @@
 import { useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Checkbox, Dropdown, Tooltip } from 'antd';
 import { CloseOutlined, DownOutlined, EditOutlined, StarFilled } from '@ant-design/icons';
-import BrandDot, { brandLabelOf } from '../BrandMark';
+import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
 import { color, font, formatPrice, radius, selectAccent, shadow } from '../../theme/tokens';
 import { G } from './pickerGeometry';
 import { displayNameOf } from './displayName';
 import { PRICE_TOLERANCES, type Draft, type PriceCandidate, type Recs } from './recommend';
 import { currentPricesByGroup, groupKeyOf } from '../../dataModel/tierPrice';
+import { useConfigVersion } from '../../state/benchmark';
 import type { Industry } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
 import { isHuaweiModel, selKey } from '../../state/mainSelection';
@@ -55,10 +56,11 @@ export default function RecommendPopover({
     for (const k of recs.preset) keys.add(k);
     return [...keys];
   });
+  const configVersion = useConfigVersion();
   const rootRef = useRef<HTMLDivElement>(null);
   const main = draft.main;
   // 现价表只在产业 / 国家变化时算一次（此前浮框每次渲染——改一次勾选、悬停一行——都全量扫一遍事实表；审计 D-40）
-  const byGroup = useMemo(() => currentPricesByGroup(industry, countryCode), [industry, countryCode]);
+  const byGroup = useMemo(() => currentPricesByGroup(industry, countryCode), [industry, countryCode, configVersion]);
   /** 勾选组在显示币种下的现价：USD 模式取 usd、本币模式取 local（与同一浮窗的看板 / 四列 / 列表同一规则） */
   const shownPriceOf = (sel: ProductSelection): number | null => {
     const price = byGroup.get(groupKeyOf(sel.modelId, sel.romram))?.price;
@@ -69,7 +71,7 @@ export default function RecommendPopover({
   const priceKeys = new Set(recs.price.map((c) => c.key));
   const mainUsd = main ? byGroup.get(groupKeyOf(main.modelId, main.romram))?.price.usd ?? null : null;
   const deltaOf = (sel: ProductSelection): number | null => {
-    if (mainUsd == null) return null;
+    if (mainUsd == null || !(mainUsd > 0)) return null;
     const usd = byGroup.get(groupKeyOf(sel.modelId, sel.romram))?.price.usd;
     return usd == null ? null : (usd - mainUsd) / mainUsd;
   };
@@ -102,15 +104,15 @@ export default function RecommendPopover({
         style={{ height: G.rowH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: G.rowRadius, color: color.ink }}
       >
         <Checkbox
-          aria-label={`${done ? '移除' : '推荐加入'} ${brandLabelOf(brand)} ${modelNameOf(sel.modelId)}`}
+          aria-label={`${done ? '移除' : '推荐加入'} ${fullModelName(brand, modelNameOf(sel.modelId))}`}
           checked={isChecked(key)}
           onChange={(e) => toggle(sel, e.target.checked)}
           style={{ flexShrink: 0 }}
         />
         <BrandDot brand={brand} size={6} />
         <span style={{ fontSize: FS, color: color.mute, flexShrink: 0 }}>{brandLabelOf(brand)}</span>
-        <Tooltip title={`${brandLabelOf(brand)} ${modelNameOf(sel.modelId)} ${configTextOf(sel.romram)}`} mouseEnterDelay={0.5}>
-          <span className="lpl-ellipsis" data-testid="recommend-name" data-full-name={modelNameOf(sel.modelId)} style={{ flex: '1 1 auto', minWidth: 0, fontSize: FS }}>{displayNameOf(modelNameOf(sel.modelId), siblingsOf(sel))}</span>
+        <Tooltip title={`${fullModelName(brand, modelNameOf(sel.modelId))} ${configTextOf(sel.romram)}`} mouseEnterDelay={0.5}>
+          <span className="lpl-ellipsis" data-testid="recommend-name" data-full-name={modelNameWithoutBrand(brand, modelNameOf(sel.modelId))} style={{ flex: '1 1 auto', minWidth: 0, fontSize: FS }}>{displayNameOf(modelNameWithoutBrand(brand, modelNameOf(sel.modelId)), siblingsOf(sel).map((s) => modelNameWithoutBrand(brand, s)))}</span>
         </Tooltip>
         {/* 数字区（Eason 2026-12-02：价格和价差这块太多数字很乱）：名称与数字之间一条细竖线分开；价格用 mute、价差按方向着色
             （对齐 DESIGN.md：竞品更贵有利 = 蓝、竞品更便宜/我司更贵 = 红、±0.5% 内 = 中性加粗），两列定宽右对齐 */}

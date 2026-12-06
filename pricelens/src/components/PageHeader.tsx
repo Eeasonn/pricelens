@@ -25,7 +25,7 @@
 // ============================================================
 import { useState, type ReactNode } from 'react';
 import { App, Dropdown, Form, Input, Modal, Tooltip, type MenuProps } from 'antd';
-import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined, RobotOutlined } from '@ant-design/icons';
+import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import { usePage, type Page } from '../state/PageContext';
 import DataHelpModal from './DataHelpModal';
 import PriceAgentMark, { BRAND_NAME } from './PriceAgentMark';
@@ -177,7 +177,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
       <div className="lpl-page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
         <ComingSoonEntry
           label={`问 ${BRAND_NAME}`}
-          icon={<RobotOutlined />}
+          icon={<PriceAgentMark size={14} />}
           style={{ height: 30, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, fontSize: 12 }}
         />
         <ComingSoonEntry label="预警" />
@@ -294,6 +294,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
         <Modal
           title="修改登录密码"
           open={pwdOpen}
+          destroyOnHidden
           width={380}
           confirmLoading={pwdBusy}
           okText="确认修改"

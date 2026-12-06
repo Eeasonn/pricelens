@@ -15,6 +15,7 @@ import {
   type TableRow,
 } from '../../data/adminApi';
 import { setLeaveGuard } from '../../state/PageContext';
+import { setReloadDirtyCheck } from '../../data/serviceMode';
 
 let tmpSeq = 0;
 /** 新增行的临时键（不进表；保存时行ID 留空由服务器分配） */
@@ -97,7 +98,7 @@ export interface DraftState {
   remove: (key: string) => void;
   reorder: (rows: TableRow[], changedKeys: string[]) => void;
   discard: () => void;
-  save: (reason: string) => Promise<{ ok: boolean; backupId?: string | null; refreshed?: RefreshPackResult }>;
+  save: (reason: string, saveOpts?: { extraUpserts?: TableRow[] }) => Promise<{ ok: boolean; backupId?: string | null; refreshed?: RefreshPackResult }>;
 }
 
 export function useDraftRows(
@@ -121,6 +122,7 @@ export function useDraftRows(
 
   useEffect(() => {
     setLeaveGuard(() => countRef.current === 0 || window.confirm(`有 ${countRef.current} 处未保存的修改，离开后将丢失。确定离开？`));
+    setReloadDirtyCheck(() => countRef.current > 0);
     const onUnload = (e: BeforeUnloadEvent): void => {
       if (countRef.current > 0) {
         e.preventDefault();
@@ -130,6 +132,7 @@ export function useDraftRows(
     window.addEventListener('beforeunload', onUnload);
     return () => {
       setLeaveGuard(null);
+      setReloadDirtyCheck(null);
       window.removeEventListener('beforeunload', onUnload);
     };
   }, []);
@@ -215,28 +218,67 @@ export function useDraftRows(
   }, []);
 
   const save = useCallback(
-    async (reason: string) => {
-      const upserts = rows
+    async (reason: string, saveOpts?: { extraUpserts?: TableRow[] }) => {
+      const submittedPairs = rows
         .filter((r) => dirtyKeys.has(rowKeyOf(r)))
         .map((r) => {
           const { [TMP_KEY]: _tmp, ...clean } = r;
-          return clean;
+          return { key: rowKeyOf(r), row: clean };
         });
-      const keysInOrder = rows.filter((r) => dirtyKeys.has(rowKeyOf(r))).map(rowKeyOf);
+      const keysInOrder = submittedPairs.map((x) => x.key);
+      const submittedByKey = new Map(submittedPairs.map((x) => [x.key, x.row]));
+      const submittedDeleted = new Set(deleted);
+      const upserts = [...submittedPairs.map((x) => x.row), ...(saveOpts?.extraUpserts ?? [])];
       setSaving(true);
       setError(null);
       try {
-        const out = await writeRows(table, upserts, [...deleted], reason);
-        // 写入成功后钩子内先清空草稿，避免调用方漏调 onSaved/setBase 时二次保存重复提交
+        const out = await writeRows(table, upserts, [...submittedDeleted], reason);
+        const allocByKey = new Map<string, string>();
+        for (const res of out.results ?? []) {
+          if (res.line != null && res.rowId && res.line <= keysInOrder.length) {
+            const origKey = keysInOrder[res.line - 1];
+            if (origKey && origKey.startsWith('__new_')) allocByKey.set(origKey, res.rowId);
+          }
+        }
+        // 只清除本次实际提交且期间未被二次修改的草稿，并把服务端新分配的行ID 回填到表行上
         setCore((prev) => {
-          const baseMap = new Map<string, TableRow>();
-          for (const r of prev.rows) baseMap.set(rowKeyOf(r), r);
+          const nextBaseMap = new Map(prev.baseMap);
+          const nextDirtyKeys = new Set(prev.dirtyKeys);
+          const nextDeleted = new Set(prev.deleted);
+          for (const delKey of submittedDeleted) nextDeleted.delete(delKey);
+
+          const stripTmp = (r: TableRow): TableRow => {
+            const { [TMP_KEY]: _t, ...rest } = r;
+            return rest;
+          };
+          const nextRows = prev.rows.map((r) => {
+            const k = rowKeyOf(r);
+            const submitted = submittedByKey.get(k);
+            if (!submitted) return r;
+            const newId = allocByKey.get(k);
+            const committed: TableRow = newId ? { ...submitted, 行ID: newId } : submitted;
+            const commKey = newId || k;
+            const currentClean = stripTmp(r);
+            nextBaseMap.delete(k);
+            nextBaseMap.set(commKey, committed);
+            if (rowsEqual(currentClean, submitted)) {
+              nextDirtyKeys.delete(k);
+              return committed;
+            }
+            // 提交期间又被改过：保留当前修改，但把基线 / 行ID 同步到最新已提交版本
+            if (newId) {
+              nextDirtyKeys.delete(k);
+              nextDirtyKeys.add(commKey);
+              return { ...currentClean, 行ID: newId };
+            }
+            return r;
+          });
           return {
-            base: prev.rows,
-            baseMap,
-            rows: prev.rows,
-            dirtyKeys: new Set(),
-            deleted: new Set(),
+            base: nextRows.filter((r) => !rowKeyOf(r).startsWith('__new_')),
+            baseMap: nextBaseMap,
+            rows: nextRows,
+            dirtyKeys: nextDirtyKeys,
+            deleted: nextDeleted,
           };
         });
         setResults(new Map());

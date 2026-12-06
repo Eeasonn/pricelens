@@ -7,7 +7,8 @@
 //  3. 增加数据 → 联系价格获取专家 安卓 60118213（弹窗卡片 + 一键复制）
 // ============================================================
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { App, Button, Modal, Tooltip } from 'antd';
+import { createPortal } from 'react-dom';
+import { App, Button, Modal } from 'antd';
 import { CodeOutlined, CopyOutlined, DatabaseOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
 import { canAccessAdmin, useRole } from '../access/role';
 import { color, fontSize, radius, selectSoft, selectSoftInk, space } from '../theme/tokens';
@@ -131,82 +132,92 @@ export default function FloatingQuickMenu({
 
   const contact = contactKey ? CONTACTS[contactKey] : null;
 
-  return (
-    <>
+  const triggerTitle = fixMode ? '纠错模式进行中 · 点击展开工具' : '快捷工具：纠错 / 联系开发 / 增加数据';
+  const dockNode = (
+    <div
+      ref={hostRef}
+      className="lpl-metaball-dock"
+      data-testid="floating-quick-menu"
+      data-open={open ? 'true' : 'false'}
+      data-fix-active={fixMode ? 'true' : 'false'}
+      onKeyDown={(ev) => {
+        if (open && ev.key === 'Escape') {
+          ev.stopPropagation();
+          closeMenu();
+        }
+      }}
+    >
+      <svg className="lpl-mb-shapes" width="96" height="140" viewBox="-72 -70 96 140" aria-hidden="true">
+        <defs>
+          <filter id={filterId} filterUnits="userSpaceOnUse" x="-72" y="-70" width="96" height="140">
+            <feGaussianBlur in="SourceAlpha" stdDeviation="4.8" result="blurred" />
+            <feColorMatrix in="blurred" type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -9" result="silhouette" />
+            <feFlood className="lpl-mb-flood" result="ink" />
+            <feComposite in="ink" in2="silhouette" operator="in" />
+          </filter>
+        </defs>
+        <g filter={`url(#${filterId})`}>
+          <circle cx="0" cy="0" r="17" />
+          {ORB_ACTIONS.map((a) => (
+            <circle key={a.id} className="lpl-mb-move" style={offsetStyle(a.x, a.y)} cx="0" cy="0" r="15" />
+          ))}
+        </g>
+      </svg>
+
+      <button
+        ref={triggerRef}
+        type="button"
+        className="lpl-mb-btn lpl-mb-trigger"
+        data-testid="floating-quick-trigger"
+        title={open ? undefined : triggerTitle}
+        aria-label={open ? '收起快捷工具' : '展开快捷工具'}
+        aria-controls={`${filterId}-actions`}
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="lpl-mb-plus" aria-hidden="true">
+          <PlusOutlined style={{ fontSize: 14 }} />
+        </span>
+        {fixMode && <span className="lpl-mb-active-dot" aria-hidden="true" />}
+      </button>
+
       <div
-        ref={hostRef}
-        className="lpl-metaball-dock"
-        data-testid="floating-quick-menu"
-        data-open={open ? 'true' : 'false'}
-        data-fix-active={fixMode ? 'true' : 'false'}
-        onKeyDown={(ev) => {
-          if (open && ev.key === 'Escape') {
-            ev.stopPropagation();
-            closeMenu();
-          }
+        id={`${filterId}-actions`}
+        className="lpl-mb-actions"
+        role="group"
+        aria-label="快捷工具"
+        aria-hidden={!open}
+        onClick={(ev) => {
+          if (ev.target === ev.currentTarget) closeMenu();
         }}
       >
-        <svg className="lpl-mb-shapes" width="96" height="140" viewBox="-72 -70 96 140" aria-hidden="true">
-          <defs>
-            <filter id={filterId} filterUnits="userSpaceOnUse" x="-72" y="-70" width="96" height="140">
-              <feGaussianBlur in="SourceAlpha" stdDeviation="4.8" result="blurred" />
-              <feColorMatrix in="blurred" type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -9" result="silhouette" />
-              <feFlood className="lpl-mb-flood" result="ink" />
-              <feComposite in="ink" in2="silhouette" operator="in" />
-            </filter>
-          </defs>
-          <g filter={`url(#${filterId})`}>
-            <circle cx="0" cy="0" r="17" />
-            {ORB_ACTIONS.map((a) => (
-              <circle key={a.id} className="lpl-mb-move" style={offsetStyle(a.x, a.y)} cx="0" cy="0" r="15" />
-            ))}
-          </g>
-        </svg>
-
-        <Tooltip
-          title={fixMode ? '纠错模式进行中 · 点击展开工具' : '快捷工具：纠错 / 联系开发 / 增加数据'}
-          placement="left"
-          open={open ? false : undefined}
-        >
-          <button
-            ref={triggerRef}
-            type="button"
-            className="lpl-mb-btn lpl-mb-trigger"
-            data-testid="floating-quick-trigger"
-            aria-label={open ? '收起快捷工具' : '展开快捷工具'}
-            aria-controls={`${filterId}-actions`}
-            aria-expanded={open}
-            onClick={() => setOpen((v) => !v)}
-          >
-            <span className="lpl-mb-plus" aria-hidden="true">
-              <PlusOutlined style={{ fontSize: 14 }} />
-            </span>
-            {fixMode && <span className="lpl-mb-active-dot" aria-hidden="true" />}
-          </button>
-        </Tooltip>
-
-        <div id={`${filterId}-actions`} role="group" aria-label="快捷工具" aria-hidden={!open}>
-          {ORB_ACTIONS.map((a) => {
-            const activeFix = a.id === 'fix' && fixMode;
-            return (
-              <Tooltip key={a.id} title={labelOf(a.id)} placement="left" open={open ? undefined : false}>
-                <button
-                  type="button"
-                  className="lpl-mb-btn lpl-mb-move lpl-mb-action"
-                  data-testid={`floating-quick-${a.id}`}
-                  style={{ ...offsetStyle(a.x, a.y), color: activeFix ? '#60a5fa' : '#ffffff' }}
-                  aria-label={labelOf(a.id)}
-                  aria-pressed={a.id === 'fix' ? fixMode : undefined}
-                  disabled={!open}
-                  onClick={() => handleAction(a.id)}
-                >
-                  {a.icon}
-                </button>
-              </Tooltip>
-            );
-          })}
-        </div>
+        {ORB_ACTIONS.map((a) => {
+          const activeFix = a.id === 'fix' && fixMode;
+          const actionLabel = labelOf(a.id);
+          return (
+            <button
+              key={a.id}
+              type="button"
+              className="lpl-mb-btn lpl-mb-move lpl-mb-action"
+              data-testid={`floating-quick-${a.id}`}
+              style={{ ...offsetStyle(a.x, a.y), color: activeFix ? '#60a5fa' : '#ffffff' }}
+              title={actionLabel}
+              aria-label={actionLabel}
+              aria-pressed={a.id === 'fix' ? fixMode : undefined}
+              disabled={!open}
+              onClick={() => handleAction(a.id)}
+            >
+              {a.icon}
+            </button>
+          );
+        })}
       </div>
+    </div>
+  );
+
+  return (
+    <>
+      {typeof document !== 'undefined' && document.body ? createPortal(dockNode, document.body) : dockNode}
 
       <Modal
         open={contact != null}

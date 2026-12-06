@@ -28,7 +28,7 @@ export function ComingSoonPill({ version = '2.0' }: { version?: string } = {}) {
         borderRadius: radius.pill,
         border: `1px solid ${color.hairline}`,
         background: color.canvasSoft2,
-        color: color.mute,
+        color: color.body,
         fontSize: 10,
         fontWeight: 400,
         lineHeight: '14px',

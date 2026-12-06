@@ -16,8 +16,9 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Popover } from 'antd';
 import { CloseOutlined, PlusOutlined, SwapOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
+import { useConfigVersion } from '../../state/benchmark';
 import ColorFlyout from '../ProductCascader/ColorFlyout';
-import { brandLabelOf } from '../BrandMark';
+import { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
 import { color, formatPrice, radius, selectSoftInk } from '../../theme/tokens';
 import { frameColumnWidth } from '../ProductCascader/CascadePanel';
 import {
@@ -337,9 +338,10 @@ export function ColorChip({
  *  romramByKey：全量配置节点索引（key = `modelId|romram`）。 */
 export function useTreeData() {
   const { state } = useFilters();
+  const configVersion = useConfigVersion();
   const fullTree = useMemo(
     () => buildProductTree(state.industry, state.countryCode),
-    [state.industry, state.countryCode],
+    [state.industry, state.countryCode, configVersion],
   );
   const romramByKey = useMemo(() => {
     const m = new Map<string, RomramNode>();
@@ -586,8 +588,9 @@ export function mainTitleOf(main: { modelId: string; romram: string }): {
   full: string;
 } {
   const brand = brandOfModel(main.modelId);
-  const model = modelNameOf(main.modelId);
-  return { brand, brandLabel: brandLabelOf(brand), model, full: [brandLabelOf(brand), model, configTextOf(main.romram)].filter(Boolean).join(' ') };
+  const raw = modelNameOf(main.modelId);
+  const model = modelNameWithoutBrand(brand, raw);
+  return { brand, brandLabel: brandLabelOf(brand), model, full: [fullModelName(brand, raw), configTextOf(main.romram)].filter(Boolean).join(' ') };
 }
 
 /** 供类型引用（编辑浮窗条目形与主卡一致） */

@@ -57,13 +57,13 @@ import { useChartContent } from '../../state/chartContent';
 import { useSlotUi } from '../../components/ProductPicker/slotUi';
 import { slotTrackFlush, useSlotNavigation } from '../../components/ProductPicker/useSlotNavigation';
 import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
-import { navBus } from '../../state/navBus';
+import { navBus, subscribeNavBus } from '../../state/navBus';
 import { modelNameOf } from '../../components/ProductCascader/tree';
 import { buildSeries, defaultPlatformAnchorOf, lifecycleDeltaOf, tierOf, tierOrderOf } from '../../dataModel/aggregate';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import { FixModeBar, fixHrefOf } from './fixMode';
 import { flatSelections } from '../../state/mainSelection';
-import usePageViewState from '../../state/usePageViewState';
+import usePageViewState, { isStringPair } from '../../state/usePageViewState';
 import { dimPromo, dimProduct, dimRegion, dimTime } from '../../data';
 import type {
   Granularity,
@@ -241,7 +241,7 @@ export default function PriceTrend(props: {
   }, [limitScopeSig]);
   // 查看窗口（null = 整个筛选范围）：会话态跨页保留（P1-5）——切页返回恢复；
   // 粒度切换换算 / 范围改动复位（rangeWatch）等失义路径不变
-  const [windowIds, setWindowIdsRaw] = usePageViewState<[string, string] | null>('dashboard.windowIds', () => null);
+  const [windowIds, setWindowIdsRaw] = usePageViewState<[string, string] | null>('dashboard.windowIds', () => null, (v): v is [string, string] | null => v === null || isStringPair(v));
   // 查看窗口的粒度戳（2026-11-01 审查 P1）：windowIds 存桶 id，只在写入时的粒度下
   // 有意义——用户在别的页面换了粒度再回来，旧 id 会被字符串序兜底错读（周/月/季
   // id 字典序不可比，落到错误桶或被钳到端点）。写入一律走 commitWindowIds 盖当前
@@ -400,7 +400,7 @@ export default function PriceTrend(props: {
   // ---- 取数：useFilters().state → SeriesQuery → buildSeries（§7.3 唯一口径） ----
   // 按数据全集取数（内存小数据集，成本可忽略）：跨度/自适应范围、窗口边缘续接
   // 都要看范围外的邻点；当前选区决定图上可见的数据段。
-  const [dataStart, dataEnd] = useMemo(() => dataBucketRange(state.granularity), [state.granularity]);
+  const [dataStart, dataEnd] = useMemo(() => dataBucketRange(state.granularity), [state.granularity, configVersion]);
 
   const query: SeriesQuery = useMemo(
     () => ({
@@ -433,7 +433,7 @@ export default function PriceTrend(props: {
   // 全集桶 = 桶枚举基准（自适应跨度、窗口下标、边缘续接都基于全集下标空间）
   const buckets: Bucket[] = useMemo(
     () => enumerateBuckets(state.granularity, dataStart, dataEnd),
-    [state.granularity, dataStart, dataEnd],
+    [state.granularity, dataStart, dataEnd, configVersion],
   );
   // 桶 id 序（面板时间轴的全域刻度输入，与 buckets 同序）
   const bucketIds = useMemo(() => buckets.map((b) => b.id), [buckets]);
@@ -506,18 +506,25 @@ export default function PriceTrend(props: {
   // 「这个低价是怎么发生的」。声明在自适应 effect 之后：挂载首帧自适应先落范围，
   // 这里再聚焦（最终窗口以焦点为准）；normalizeWindow 渲染期会把窗口钳入筛选范围。
   // 焦点周经 bucketIdOfWeek 跨粒度换算（总览给周 id，看板可能停在月/季）。navBus 一次性消费
+  const focusWeekRef = useRef({ gran: state.granularity, buckets, commitWindowIds });
+  focusWeekRef.current = { gran: state.granularity, buckets, commitWindowIds };
   useEffect(() => {
-    const wk = navBus.dashboardFocusWeekId;
-    if (!wk) return;
-    navBus.dashboardFocusWeekId = null;
-    const id = bucketIdOfWeek(state.granularity, wk);
-    const i = id != null ? buckets.findIndex((b) => b.id === id) : -1;
-    if (i < 0) return;
-    // 本轮起留存焦点周（第一百九十轮）：图上画「预警触发周」焦点带，直到用户
-    // 主动改动查看窗口（窗口本身仍按 ±8 周/±2 月/±1 季对准该周，逻辑不变）
-    setFocusWeekId(wk);
-    const half = state.granularity === 'week' ? 8 : state.granularity === 'month' ? 2 : 1;
-    commitWindowIds([buckets[Math.max(0, i - half)].id, buckets[Math.min(buckets.length - 1, i + half)].id]);
+    const applyFocus = (): void => {
+      const wk = navBus.dashboardFocusWeekId;
+      if (!wk) return;
+      navBus.dashboardFocusWeekId = null;
+      const { gran, buckets: curBuckets, commitWindowIds: commit } = focusWeekRef.current;
+      const id = bucketIdOfWeek(gran, wk);
+      const i = id != null ? curBuckets.findIndex((b) => b.id === id) : -1;
+      if (i < 0) return;
+      // 本轮起留存焦点周（第一百九十轮）：图上画「预警触发周」焦点带，直到用户
+      // 主动改动查看窗口（窗口本身仍按 ±8 周/±2 月/±1 季对准该周，逻辑不变）
+      setFocusWeekId(wk);
+      const half = gran === 'week' ? 8 : gran === 'month' ? 2 : 1;
+      commit([curBuckets[Math.max(0, i - half)].id, curBuckets[Math.min(curBuckets.length - 1, i + half)].id]);
+    };
+    applyFocus();
+    return subscribeNavBus(applyFocus);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -559,12 +566,12 @@ export default function PriceTrend(props: {
       normalizeWindow(
         buckets,
         windowIds ??
-          (narrowViewport && state.granularity === 'week'
+          (narrowViewport && state.granularity === 'week' && state.adaptive
             ? tailWindowIds(bucketIds.slice(filterBounds[0], filterBounds[1] + 1), NARROW_DEFAULT_BUCKETS)
             : null),
         [state.rangeStart, state.rangeEnd],
       ),
-    [buckets, windowIds, narrowViewport, state.granularity, bucketIds, filterBounds, state.rangeStart, state.rangeEnd],
+    [buckets, windowIds, narrowViewport, state.granularity, state.adaptive, bucketIds, filterBounds, state.rangeStart, state.rangeEnd],
   );
   // 预警事件焦点周 → 当前粒度桶下标（第一百九十轮）：跨粒度换算后对位全集桶，
   // 切换粒度自动跟随（换算天然生效）；找不到（不在数据范围）= -1 视为无焦点
@@ -777,13 +784,16 @@ export default function PriceTrend(props: {
   // 面板集合变化（删卡 / 换选品）后，隐藏记录与顺序表只保留当前还存在的面板键（2026-12-04 审计 B-05）：
   // 此前删掉的卡仍被计进「显示全部（N 张已隐藏）」；换选品后旧键残留，新选品只有那一列时会被旧记录
   // 判成「已隐藏」——靠兜底才显示出来，眼睛按钮因「只剩一列」被禁用
-  const panelKeysSig = JSON.stringify(panelViews.map((p) => p.key));
+  const panelKeysSig = JSON.stringify(splitActive ? panelViews.map((p) => p.key) : effMains.map((c) => c.id));
   useEffect(() => {
+    if (mergeView) return;
     const live = new Set(JSON.parse(panelKeysSig) as string[]);
-    setHiddenPanels((prev) => (prev.every((k) => live.has(k)) ? prev : prev.filter((k) => live.has(k))));
+    setHiddenPanels((prev) =>
+      live.size <= 1 ? (prev.length ? [] : prev) : prev.every((k) => live.has(k)) ? prev : prev.filter((k) => live.has(k)),
+    );
     setPanelOrder((prev) => (prev.every((k) => live.has(k)) ? prev : prev.filter((k) => live.has(k))));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [panelKeysSig]);
+  }, [mergeView, panelKeysSig]);
   // 至少一张可见与状态对齐（2026-12-04 审计 B-07）：换选品后只剩的那张正好带着旧隐藏记录时，
   // 此前靠「全隐藏兜底显示第一张」才看得见，但状态里它仍是「已隐藏」——按钮写「显示该面板」
   // 且禁用。现在直接去掉第一张的隐藏记录，兜底分支不再被走到
@@ -1043,7 +1053,7 @@ export default function PriceTrend(props: {
       (p) => p.country_code === state.countryCode
         && (p.platforms == null || p.platforms.some((pl) => selectedLower.has(pl.toLowerCase().replace(/[^a-z0-9]/g, '')))),
     );
-  }, [state.countryCode, allSeries]);
+  }, [state.countryCode, allSeries, configVersion]);
   const promoBands = useMemo(
     () => (promoBandsOn ? buildPromoBands({ promos: scopedPromos, spans: winSpans }) : []),
     [promoBandsOn, winSpans, scopedPromos],
@@ -1260,6 +1270,7 @@ export default function PriceTrend(props: {
   // 上下限拖动、每格高度伸缩沿用既有步长与格数（图高与每格值跨度恒定）
   const yAdaptKey = JSON.stringify([
     contentSignature(effMains),
+    state.countryCode, state.industry,
     [...hiddenKeys].sort().join(','),
     state.priceTypes.discounted, state.priceTypes.rrp,
     state.currency, state.granularity, state.rangeStart, state.rangeEnd,
@@ -1861,8 +1872,8 @@ export default function PriceTrend(props: {
         </div>
       )}
 
-      {/* 纠错模式状态条：通过右侧悬浮球开启后出现，不占图表宽度 */}
-      {!compareTab && props.fixMode && <FixModeBar onExit={() => props.onExitFixMode?.()} />}
+      {/* 纠错模式状态条：通过右侧悬浮球开启后出现，不占图表宽度（含多平台对比视图） */}
+      {props.fixMode && <FixModeBar onExit={() => props.onExitFixMode?.()} />}
 
       {/* 图主体 + 图右侧时点面板（第112轮）：flex 行 = [图列 flex1][时点面板 336px]。
           时点摘要仅由标题行「时点摘要」按钮手动展开，收起时面板不渲染、图占满整行。
@@ -1909,6 +1920,8 @@ export default function PriceTrend(props: {
               onOffersOn={setOffersOn}
               changeThreshold={changeThreshold}
               onChangeThreshold={setChangeThreshold}
+              fixMode={props.fixMode}
+              onExitFixMode={props.onExitFixMode}
             />
           ) : splitActive ? (
         <div className="lpl-fade-in">
@@ -2312,8 +2325,8 @@ export default function PriceTrend(props: {
                 ids={bucketIds}
                 lo={0}
                 hi={buckets.length - 1}
-                s={filterBounds[0]}
-                e={filterBounds[1]}
+                s={win.s}
+                e={win.e}
                 granularity={state.granularity}
                 onChange={onFilterRangeChange}
                 onAdjusting={setAdjusting}
@@ -2324,16 +2337,20 @@ export default function PriceTrend(props: {
         </div>
         {/* 图右侧时点摘要面板（第112轮）：仅标题行按钮手动开合；收起/多平台对比
             页签下不渲染 */}
-        {!compareTab && (
-          <PointPanel
-            open={pointPanelOpen}
-            onCollapse={() => setPointPanelOpen(false)}
-            items={summary}
-            groups={summaryGroups}
-            currency={state.currency}
-            granularity={state.granularity}
-            pointDate={pointDate}
-          />
+        {!compareTab && pointPanelOpen && (
+          <div style={{ width: 336, flexShrink: 0, position: 'relative' }}>
+            <div style={{ position: 'absolute', inset: 0, display: 'flex' }}>
+              <PointPanel
+                open={pointPanelOpen}
+                onCollapse={() => setPointPanelOpen(false)}
+                items={summary}
+                groups={summaryGroups}
+                currency={state.currency}
+                granularity={state.granularity}
+                pointDate={pointDate}
+              />
+            </div>
+          </div>
         )}
       </div>
 

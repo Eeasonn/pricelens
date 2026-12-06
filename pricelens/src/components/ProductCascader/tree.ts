@@ -7,7 +7,7 @@
 // ============================================================
 import { dimProduct, factPriceWeekly } from '../../data';
 import type { DimProduct, Industry } from '../../dataModel/types';
-import { effectiveChannelIds, mostDataColorSku, tierOf, tierOrderOf } from '../../dataModel/aggregate';
+import { effectiveChannelIds, minPriceOfRows, mostDataColorSku, tierOf, tierOrderOf } from '../../dataModel/aggregate';
 import { productDisplayName } from '../../dataModel/displayName';
 import { brandOrderFor, brandRankOf } from '../../dataModel/brandOrder';
 import { getCurrentCountry } from '../../state/currentScope';
@@ -67,6 +67,7 @@ export function resetProductTreeCaches(): void {
   ownBrandCache = null;
   modelBrandCache = null;
   modelNameCache = null;
+  latestCache = null;
 }
 if (typeof window !== 'undefined') {
   window.addEventListener(CONFIG_CHANGED_EVENT, resetProductTreeCaches);
@@ -219,16 +220,14 @@ export function invalidateLatestPriceCache(): void {
 }
 
 /** 当前国家默认电渠口径下各 SKU 最新有值周的最低折后价（本币/USD）；
- *  裸机口径与 aggregate.minPriceOfRows 同规则（套装行仅在该周无非套装行时才用） */
-function latestPrices(): Map<string, { local: number | null; usd: number | null }> {
-  const cc = getCurrentCountry();
+ *  与 aggregate.minPriceOfRows 同规则（采信优先 → 非套装优先 → 5% 低价守卫） */
+function latestPrices(cc: string = getCurrentCountry()): Map<string, { local: number | null; usd: number | null }> {
   if (latestCache?.cc === cc) return latestCache.values;
-  type Px = { local: number; usd: number | null };
-  const best = new Map<string, { weekId: string; bare: Px | null; bundle: Px | null }>();
+  const bySkuWeek = new Map<string, Map<string, (typeof factPriceWeekly)[number][]>>();
   const modelBySku = new Map(dimProduct.map((p) => [p.sku_id, p.model_id]));
   const channelsByModel = new Map<string, Set<string>>();
   for (const row of factPriceWeekly) {
-    if (row.country_code !== cc || row.price_local == null) continue;
+    if (row.country_code !== cc || row.price_local == null || row.price_local <= 0) continue;
     const modelId = modelBySku.get(row.sku_id);
     let channels = modelId ? channelsByModel.get(modelId) : undefined;
     if (!channels) {
@@ -236,24 +235,28 @@ function latestPrices(): Map<string, { local: number | null; usd: number | null 
       if (modelId) channelsByModel.set(modelId, channels);
     }
     if (!channels.has(row.channel_id)) continue;
-    let cur = best.get(row.sku_id);
-    if (!cur || row.week_id > cur.weekId) {
-      cur = { weekId: row.week_id, bare: null, bundle: null };
-      best.set(row.sku_id, cur);
-    } else if (row.week_id < cur.weekId) {
-      continue;
+    let weeks = bySkuWeek.get(row.sku_id);
+    if (!weeks) {
+      weeks = new Map();
+      bySkuWeek.set(row.sku_id, weeks);
     }
-    const px: Px = { local: row.price_local, usd: row.price_usd };
-    if (row.bundle) {
-      if (!cur.bundle || px.local < cur.bundle.local) cur.bundle = px;
-    } else if (!cur.bare || px.local < cur.bare.local) {
-      cur.bare = px;
+    let arr = weeks.get(row.week_id);
+    if (!arr) {
+      arr = [];
+      weeks.set(row.week_id, arr);
     }
+    arr.push(row);
   }
   const values = new Map<string, { local: number | null; usd: number | null }>();
-  for (const [skuId, v] of best) {
-    const pick = v.bare ?? v.bundle;
-    if (pick) values.set(skuId, { local: pick.local, usd: pick.usd });
+  for (const [skuId, weeks] of bySkuWeek) {
+    const descWeeks = [...weeks.keys()].sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+    for (const wk of descWeeks) {
+      const hit = minPriceOfRows(weeks.get(wk)!, (r) => (r.price_local != null && r.price_local > 0 ? r.price_local : null));
+      if (hit) {
+        values.set(skuId, { local: hit.row.price_local, usd: hit.row.price_usd });
+        break;
+      }
+    }
   }
   latestCache = { cc, values };
   return values;
@@ -264,8 +267,9 @@ function buildRomramNode(
   modelId: string,
   modelName: string,
   romram: string,
+  countryCode: string = getCurrentCountry(),
 ): RomramNode {
-  const lp = latestPrices();
+  const lp = latestPrices(countryCode);
   const colors: ColorInfo[] = skus.map((s) => ({
     skuId: s.sku_id,
     color: s.color,
@@ -296,13 +300,13 @@ function groupBy<T>(rows: T[], keyOf: (row: T) => string): Map<string, T[]> {
   return m;
 }
 
-function groupModels(skus: DimProduct[]): ModelNode[] {
+function groupModels(skus: DimProduct[], countryCode: string = getCurrentCountry()): ModelNode[] {
   // 分组键仍是 model_name（配置行归并）；节点显示名 = 传播名 ‖ 型号（Eason 2026-12-02）
   return [...groupBy(skus, (s) => s.model_name).entries()].map(([model, modelSkus]) => {
     const modelId = modelIdOf(modelSkus[0]);
     const shown = productDisplayName(modelSkus[0]);
     const romrams = [...groupBy(modelSkus, (s) => s.romram).entries()]
-      .map(([rom, romSkus]) => buildRomramNode(romSkus, modelId, shown, rom))
+      .map(([rom, romSkus]) => buildRomramNode(romSkus, modelId, shown, rom, countryCode))
       .sort((a, b) => compareRomram(a.romram, b.romram));
     const head = modelSkus[0];
     return {
@@ -325,7 +329,7 @@ export function buildOwnTree(
   return [...groupBy(dimProduct.filter((p) => p.is_own && p.industry === industry && productHasDataInCountry(p, countryCode)), (p) => p.series).entries()].map(([series, skus]) => ({
     key: series,
     title: series,
-    models: groupModels(skus),
+    models: groupModels(skus, countryCode),
   }));
 }
 
@@ -338,7 +342,7 @@ export function buildCompetitorTree(
   const brandRank = brandRankOf(competitorOrder(industry, countryCode));
   return [...groupBy(comp, (p) => p.brand).entries()]
     .sort((a, b) => brandRank(a[0]) - brandRank(b[0]) || a[0].localeCompare(b[0]))
-    .map(([brand, skus]) => ({ key: brand, title: brand, models: groupModels(skus) }));
+    .map(([brand, skus]) => ({ key: brand, title: brand, models: groupModels(skus, countryCode) }));
 }
 
 /** SKU 选项（品牌内按产品分组，供 Select group 用；配置页矩阵单元格复用） */
@@ -473,7 +477,7 @@ export function buildProductTree(
   const configuredRank = brandRankOf(competitorOrder(industry, countryCode));
   const brandRank = (b: string): number => (b === ob ? -1 : configuredRank(b));
   const brands = [...groupBy(rows, (p) => p.brand).entries()].map(([brand, skus]) => {
-    const models = groupModels(skus);
+    const models = groupModels(skus, countryCode);
     const seriesMap = new Map<string, SeriesNode>();
     for (const m of models) {
       const seriesTitle = (() => {

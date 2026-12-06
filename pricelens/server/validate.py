@@ -18,8 +18,8 @@ from tables import (INDUSTRIES, LINK_COLUMNS, RECRAWL_STATUS, ROW_ID_RE, TABLES,
 WEEK_RE = re.compile(r'^([0-9]{4})W([0-9]{2})$')
 DATE_RE = re.compile(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
 DATE_FLEX_RE = re.compile(r'^([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})$')
-MEMSTORE_RE = re.compile(r'^\d+\+\d+(GB|TB)$|^\d+(GB|TB)$')
-WATCH_SIZE_RE = re.compile(r'^\d+(\.\d+)?mm$')
+MEMSTORE_RE = re.compile(r'^[0-9]+\+[0-9]+(GB|TB)$|^[0-9]+(GB|TB)$')
+WATCH_SIZE_RE = re.compile(r'^[0-9]+(\.[0-9]+)?mm$')
 # 版本 / 对标次序：ASCII 正整数、不带前导零、最多 6 位。不能用 isdigit 判——'²'.isdigit() 为真而 int('²') 抛错，
 # 会让整批校验被打断（2026-12-04 审计 F-22）
 POS_INT_RE = re.compile(r'[1-9][0-9]{0,5}')
@@ -340,20 +340,28 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
                 reasons.append('型号未在产品树定义：如果是新型号，请在『新增型号』填『是』并填写『系列』')
 
     # 链接列：为空，或以 http:// / https:// 开头（javascript: / data: 等伪协议不能进表，审计 F-20）
+    # 存量历史占位文本（如「打开链接」）若本行未改动该链接列，不阻塞采信或价格修正
     if '价格主表' in tables.URL_VALIDATED_TABLES:
-        check_links(row, LINK_COLUMNS['价格主表'], reasons)
+        changed_link_cols = [
+            col for col in LINK_COLUMNS['价格主表']
+            if old_row is None or (row.get(col) or '').strip() != (old_row.get(col) or '').strip()
+        ]
+        if changed_link_cols:
+            check_links(row, changed_link_cols, reasons)
 
-    # 8. 行键唯一（周 × 版本 × 采集日期 × 国家编码 × 平台 × 店铺 × 品牌 × 型号 × 配置1–4 × 网络制式 × 材质 × 颜色）
+    # 8. 行键唯一（周 × 版本 × 采集日期 × 国家编码 × 产业 × 平台 × 店铺 × 品牌 × 型号 × 配置1–4 × 网络制式 × 材质 × 颜色）
     key = row_key_of('价格主表', {**row, '版本': batch, '采集日期': norm_date or crawl_date})
+    own_id = (row.get('行ID') or '').strip()
     if key in batch_keys:
         reasons.append(
             f'行键与第 {batch_keys[key]} 行重复'
             f'（同一周、同一采集日期、同一店铺、同一颜色已有一行；如确实是另一条观测，把『版本』填 2）'
         )
     elif key in existing_keys:
-        hit = existing_keys[key]
-        own_id = (row.get('行ID') or '').strip()
-        if hit != own_id:
+        owners = existing_keys[key]
+        other_ids = sorted(x for x in owners if x != own_id)
+        if other_ids:
+            hit = other_ids[0]
             reasons.append(
                 f'行键与表内 {hit} 重复'
                 f'（同一周、同一采集日期、同一店铺、同一颜色已有一行；如确实是另一条观测，把『版本』填 2）'
@@ -445,20 +453,28 @@ def check_time_row(row, reasons):
 
 
 def check_ladder_row(row, reasons):
-    """档位阶梯：产业在名录；分界点全是数字且从小到大递增，个数 = 档位个数 − 1（与 parse_ladders 同口径）。"""
+    """档位阶梯：产业在名录；档位非空；分界点全是数字、非负且从小到大递增，个数 = 档位个数 − 1（与 parse_ladders 同口径）。"""
     ind = (row.get('产业') or '').strip()
     if ind and ind not in INDUSTRIES:
         reasons.append(f'产业「{ind}」不在名录（{_fmt_list(INDUSTRIES)}）')
     codes = [x.strip() for x in (row.get('档位') or '').split('/') if x.strip()]
     raw = [x.strip() for x in (row.get('分界点(美元)') or '').split('/') if x.strip()]
+    if (row.get('档位') or '').strip() and not codes:
+        reasons.append('档位不能为空（多个档位用 / 分隔）')
     bounds = [parse_float(x) for x in raw]
     bad = [x for x, b in zip(raw, bounds) if b is None]
     if bad:
         reasons.append(f'分界点(美元)里有不是数字的值：{"、".join(bad[:5])}')
+    elif any(b < 0 for b in bounds):
+        reasons.append('分界点(美元)不能为负数')
     elif any(later <= earlier for earlier, later in zip(bounds, bounds[1:])):
         reasons.append('分界点(美元)应从小到大递增')
     if codes and not bad and len(bounds) != len(codes) - 1:
         reasons.append(f'分界点应有 {len(codes) - 1} 个（比档位个数少 1），现在是 {len(bounds)} 个')
+
+
+def _price_cfg_match(want_cfgs, cand_set):
+    return any(all(not w or w == c for w, c in zip(want_cfgs, cand)) for cand in cand_set)
 
 
 def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, price_index=None):
@@ -475,18 +491,23 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         if order and not POS_INT_RE.fullmatch(order):
             reasons.append('对标次序应为正整数')
         if price_index is not None and not reasons:
-            for side, cols in (('主品', ('主品牌', '主型号', '主配置1', '主配置2')), ('竞品', ('竞品品牌', '竞品型号', '竞品配置1', '竞品配置2'))):
+            for side, prefix in (('主品', '主'), ('竞品', '竞品')):
                 cc = (row.get('国家') or '').strip()
-                prod = ((row.get(cols[0]) or '').strip(), (row.get(cols[1]) or '').strip(),
-                        (row.get(cols[2]) or '').strip(), (row.get(cols[3]) or '').strip())
+                brand = (row.get(f'{prefix}品牌') or '').strip()
+                model = (row.get(f'{prefix}型号') or '').strip()
+                cfgs = tuple((row.get(f'{prefix}配置{i}') or '').strip() for i in range(1, 5))
                 if not cc:
-                    # 「国家」留空 = 对所有国家生效的通配行：任意国家下有这个（品牌, 型号, 配置1, 配置2）即可。
-                    # 以前拿空国家编码去主表里查，永远查不到，通配行必定被拒（2026-12-04 审计 F-21）
-                    if prod not in price_index['any']:
-                        reasons.append(f'{side}侧（品牌+型号+配置1+配置2）在主表任何国家都没有价格行')
-                elif (cc, *prod) not in price_index['cc']:
-                    reasons.append(f'{side}侧（国家+品牌+型号+配置1+配置2）在主表没有价格行')
+                    cands = price_index['any'].get((brand, model))
+                    if not cands or not _price_cfg_match(cfgs, cands):
+                        reasons.append(f'{side}侧（品牌+型号+配置）在主表任何国家都没有匹配的价格行')
+                else:
+                    cands = price_index['cc'].get((cc, brand, model))
+                    if not cands or not _price_cfg_match(cfgs, cands):
+                        reasons.append(f'{side}侧（国家+品牌+型号+配置）在主表没有匹配的价格行')
     elif table == '大促表':
+        cc = (row.get('国家') or '').strip()
+        if cc and cc not in catalogs['countries']:
+            reasons.append(f'国家「{cc}」不在名录（{_fmt_list(catalogs["countries"])}）')
         start = (row.get('开始') or '').strip()
         end = (row.get('结束') or '').strip()
         ns = normalize_date(start) if start else None
@@ -497,9 +518,16 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         if ns and ne and ns > ne:
             reasons.append('开始日期应不晚于结束日期')
     elif table == '销量表':
+        check_week(row, reasons)
+        cc = (row.get('国家') or '').strip()
+        if cc and cc not in catalogs['countries']:
+            reasons.append(f'国家「{cc}」不在名录（{_fmt_list(catalogs["countries"])}）')
+        ind = (row.get('产业') or '').strip()
+        if ind and ind not in INDUSTRIES:
+            reasons.append(f'产业「{ind}」不在名录（{_fmt_list(INDUSTRIES)}）')
         qty = parse_float(row.get('销量'))
-        if (row.get('销量') or '').strip() and (qty is None or qty < 0):
-            reasons.append('销量应为非负数')
+        if (row.get('销量') or '').strip() and (qty is None or qty <= 0):
+            reasons.append('销量应为正数')
         src = (row.get('来源') or '').strip()
         if src and src not in ('模拟', 'PSI'):
             reasons.append('来源应为 模拟 / PSI')
@@ -532,6 +560,9 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         ind = (row.get('产业') or '').strip()
         if ind and ind not in INDUSTRIES:
             reasons.append(f'产业「{ind}」不在名录（{_fmt_list(INDUSTRIES)}）')
+        own_flag = (row.get('是否我司') or '').strip()
+        if own_flag and own_flag not in ('是', '否'):
+            reasons.append('是否我司应为空、是 或 否')
     elif table == '时间匹配':
         check_time_row(row, reasons)
     elif table == '档位阶梯':
@@ -542,13 +573,13 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         check_links(row, LINK_COLUMNS.get(table, ()), reasons)
 
     key = row_key_of(table, row)
+    own_id = (row.get('行ID') or '').strip()
     if key in batch_keys:
         reasons.append(f'行键与第 {batch_keys[key]} 行重复')
     elif key in existing_keys:
-        hit = existing_keys[key]
-        own_id = (row.get('行ID') or '').strip()
-        if hit != own_id:
-            reasons.append(f'行键与表内 {hit} 重复')
+        other_ids = sorted(x for x in existing_keys[key] if x != own_id)
+        if other_ids:
+            reasons.append(f'行键与表内 {other_ids[0]} 重复')
 
     row_id = (row.get('行ID') or '').strip()
     if reasons:
@@ -562,16 +593,18 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
     return {'line': line, 'rowId': row_id, 'status': status, 'reasons': reasons, 'suggestions': []}
 
 
-def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=None):
+def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=None, ignored_ids=None):
     """整批校验入口。rows_with_line = [(line_no, row_dict), ...]。
-    existing_rows = 表内现有行。返回逐行结果列表。"""
+    existing_rows = 表内现有行。ignored_ids = 本批要删除 / 整表替换被覆盖掉的行ID（不参与行键冲突判定）。"""
+    ignored = set(ignored_ids or ())
     existing_keys = {}
     existing_ids = set()
     for row in existing_rows:
         rid = (row.get('行ID') or '').strip()
         if rid:
             existing_ids.add(rid)
-        existing_keys[row_key_of(table, row)] = rid
+        if rid not in ignored:
+            existing_keys.setdefault(row_key_of(table, row), set()).add(rid)
     by_id = {(r.get('行ID') or '').strip(): r for r in existing_rows}
     columns = TABLES[table]['columns']
     batch_keys = {}
@@ -658,11 +691,12 @@ def summarize(results):
 
 def build_price_index(price_rows):
     """主表价格行索引（对标表两侧存在性检查用）：
-    {'cc': {(国家, 品牌, 型号, 配置1, 配置2)}, 'any': {(品牌, 型号, 配置1, 配置2)}（任意国家）}。"""
-    by_cc, any_cc = set(), set()
+    {'cc': {(国家, 品牌, 型号): {(配置1..4)}}, 'any': {(品牌, 型号): {(配置1..4)}}（任意国家）}。"""
+    from collections import defaultdict
+    by_cc, any_cc = defaultdict(set), defaultdict(set)
     for row in price_rows:
-        prod = ((row.get('品牌') or '').strip(), (row.get('型号') or '').strip(),
-                (row.get('配置1') or '').strip(), (row.get('配置2') or '').strip())
-        by_cc.add(((row.get('国家编码') or '').strip(), *prod))
-        any_cc.add(prod)
+        bm = ((row.get('品牌') or '').strip(), (row.get('型号') or '').strip())
+        cfgs = tuple((row.get(c) or '').strip() for c in tables.CONFIG_COLS)
+        by_cc[((row.get('国家编码') or '').strip(), *bm)].add(cfgs)
+        any_cc[bm].add(cfgs)
     return {'cc': by_cc, 'any': any_cc}

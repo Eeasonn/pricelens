@@ -36,6 +36,7 @@ export const candidateGroupFiltersOf = (r: TableRow): Record<string, string> => 
   const f: Record<string, string> = {
     周: r['周'] ?? '',
     国家编码: r['国家编码'] ?? '',
+    产业: r['产业'] ?? '',
     品牌: r['品牌'] ?? '',
     型号: r['型号'] ?? '',
     平台: r['平台'] ?? '',
@@ -148,10 +149,14 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
 
   const saveEdit = async (): Promise<void> => {
     if (!editingRow) return;
+    if (!editPrice.trim()) {
+      message.warning('平台成交价不能为空（如需移除该候选，请使用删除候选）');
+      return;
+    }
     const changes: TableRow = {};
     if (editColor.trim() !== (editingRow['颜色'] ?? '').trim()) changes['颜色'] = editColor.trim();
     if (editStore.trim() !== (editingRow['店铺'] ?? '').trim()) changes['店铺'] = editStore.trim();
-    if (editPrice.trim() && editPrice.trim() !== (editingRow['平台成交价'] ?? '').trim()) changes['平台成交价'] = editPrice.trim();
+    if (editPrice.trim() !== (editingRow['平台成交价'] ?? '').trim()) changes['平台成交价'] = editPrice.trim();
     if (editRrp.trim() !== (editingRow['平台划线价'] ?? '').trim()) changes['平台划线价'] = editRrp.trim();
     if (editNote !== (editingRow['版本说明'] ?? '')) changes['版本说明'] = editNote;
     if ((editVer.trim() || '1') !== ((editingRow['版本'] ?? '').trim() || '1')) changes['版本'] = editVer.trim() || '1';
@@ -229,6 +234,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
     <Modal
       title="当周候选对比与采信"
       open
+      zIndex={1060}
       onCancel={onClose}
       width={1120}
       destroyOnHidden
@@ -325,7 +331,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
         loading={!rows && !error}
         dataSource={items}
         pagination={false}
-        scroll={{ x: 1020, y: 360 }}
+        scroll={{ x: 1068, y: 360 }}
         locale={{ emptyText: error ? '同组候选没有读出来' : '当周暂无候选行' }}
         onRow={(x) => ({
           style: x.isPicked ? { background: selectSoft } : undefined,
@@ -336,7 +342,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
             dataIndex: 'ordinal',
             width: 38,
             render: (v: number, x) => (
-              <span className="tnum" title={x.rowId ? `行ID：${x.rowId} · 序号：${x.version}` : undefined} style={{ color: color.mute }}>
+              <span className="tnum" title={x.rowId ? `行ID：${x.rowId} · 序号：${x.version}` : undefined} style={{ color: x.isPicked ? color.body : color.mute }}>
                 #{v}
               </span>
             ),
@@ -351,7 +357,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
           {
             title: '店铺',
             dataIndex: 'store',
-            width: 108,
+            width: 156,
             ellipsis: true,
             render: (v: string) => <span title={v}>{v || <span style={{ color: color.hairlineStrong }}>—</span>}</span>,
           },
@@ -409,10 +415,10 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
               if (!hasUrl && !hasShot) return <span style={{ color: color.hairlineStrong }}>—</span>;
               return (
                 <Space size={6} style={{ whiteSpace: 'nowrap' }}>
-                  {hasUrl && <ExtLink href={x.url}>链接</ExtLink>}
+                  {hasUrl && <ExtLink href={x.url} style={x.isPicked ? { color: selectSoftInk } : undefined}>链接</ExtLink>}
                   {hasShot && (
                     <Tooltip title={`截图：${x.screenshot}`}>
-                      <span style={{ color: color.mute, fontSize: adminFont.note, display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}>
+                      <span style={{ color: x.isPicked ? color.body : color.mute, fontSize: adminFont.note, display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}>
                         <PictureOutlined aria-hidden />
                         截图
                       </span>
@@ -504,7 +510,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
             borderRadius: radius.control,
           }}
         >
-          <p style={{ margin: `0 0 ${space.sm}px`, fontSize: adminFont.note, color: color.mute }}>
+          <p style={{ margin: `0 0 ${space.sm}px`, fontSize: adminFont.note, color: color.body }}>
             编辑所选候选（{editingRow['采集日期'] || '无日期'} · {[editingRow['颜色'], editingRow['店铺']].filter(Boolean).join(' / ') || '无颜色店铺'}）；保存后立即生效并写备份。
           </p>
           <Space wrap size={space.sm} align="end">
@@ -543,7 +549,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
               <Input size="small" value={editNote} onChange={(e) => setEditNote(e.target.value)} placeholder="备注来源或原因（纯注释）" style={{ width: 168, display: 'block' }} aria-label="候选说明" />
             </label>
             <Tooltip title="兜底序号（版本列）：仅在同一周、同一采集日期、同一店铺、同一颜色下需要保留多条观测时才需修改">
-              <label style={{ fontSize: adminFont.note, color: color.mute }}>
+              <label style={{ fontSize: adminFont.note, color: color.body }}>
                 兜底序号
                 <InputNumber
                   size="small"

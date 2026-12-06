@@ -27,6 +27,9 @@ export function SlotUiProvider({ children }: { children: ReactNode }) {
     setTargetGroupId(firstId);
   }, [state.mains, targetGroupId, firstId]);
   useEffect(() => {
+    if (state.viewMode === 'columns' && mergeView) setMergeView(false);
+  }, [state.viewMode, mergeView, setMergeView]);
+  useEffect(() => {
     if (state.viewMode !== 'compare') return;
     if (activeId && state.mains.some((card) => card.id === activeId)) return;
     setActiveId(targetGroupId && state.mains.some((card) => card.id === targetGroupId) ? targetGroupId : firstId);

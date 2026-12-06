@@ -58,7 +58,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
   };
 
   useEffect(() => {
-    writeUrlPatch({ p: page === 'dashboard' ? null : page });
+    writeUrlPatch({ p: page === 'dashboard' ? null : page, ...(page === 'dashboard' ? { s: null } : {}) });
   }, [page]);
 
   return <Ctx.Provider value={{ page, go: setPage }}>{children}</Ctx.Provider>;

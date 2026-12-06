@@ -125,7 +125,10 @@
   pointer-events: none;
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.16);
   z-index: 80;
-  will-change: transform, width, opacity;
+}
+
+.lpl-fluid-tip[aria-hidden='false'] {
+  will-change: transform, opacity;
 }
 
 .lpl-fluid-tip-track {
@@ -225,5 +228,8 @@
   }
   .lpl-share-popover {
     animation: none;
+  }
+  .lpl-stacked-more {
+    transition: none;
   }
 }

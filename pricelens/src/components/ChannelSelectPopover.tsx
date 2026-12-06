@@ -21,6 +21,7 @@ import { autoColumnWidth, CascadePanel, measureText } from './ProductCascader';
 import type { CascadeRowItem } from './ProductCascader';
 import type { PlatformSelection } from '../state/filtersTypes';
 import { useNarrowViewport } from '../state/useNarrowViewport';
+import { useConfigVersion } from '../state/benchmark';
 import { searchPlatforms } from './shopSearch';
 
 /** 「自动」的说明（与口径说明弹窗第二节同一句） */
@@ -105,7 +106,8 @@ export default function ChannelSelectPopover({
   withAuto?: boolean;
 }) {
   const narrow = useNarrowViewport();
-  const defaultPlatform = useMemo(() => (withAuto ? defaultPlatformOf(cc) : null), [withAuto, cc]);
+  const configVersion = useConfigVersion();
+  const defaultPlatform = useMemo(() => (withAuto ? defaultPlatformOf(cc) : null), [withAuto, cc, configVersion]);
 
   const isAuto = current == null || ((current.platforms?.length ?? 0) === 0 && (current.shopIds?.length ?? 0) === 0);
   // 当前固定的平台：平台级口径取 platforms[0]；旧链接带的店铺级口径（shopIds）折算到所属平台，只用于高亮
@@ -114,7 +116,7 @@ export default function ChannelSelectPopover({
     const shopId = current.shopIds?.[0];
     if (shopId) return dimChannel.find((c) => c.channel_id === shopId)?.platform ?? null;
     return current.platforms?.[0] ?? null;
-  }, [current, isAuto]);
+  }, [current, isAuto, configVersion]);
 
   // 搜索词。重置依赖按内容签名而非数组引用：skuIds 若来自内联数组（每次渲染新引用），
   // 弹层打开期间父组件任何 re-render 都会触发重置、清空用户已输入的搜索词；内容真变（切产品）才重置
@@ -124,7 +126,7 @@ export default function ChannelSelectPopover({
     setQuery('');
   }, [cc, skuKey]);
 
-  const shown = useMemo(() => searchPlatforms(cc, query), [cc, query]);
+  const shown = useMemo(() => searchPlatforms(cc, query), [cc, query, configVersion]);
   const badgeW = measureText('默认') * (fontSize.caption / 13) + 10 + space.xs; // 0 5px 左右 padding + gap
   const items: CascadeRowItem[] = shown.map((p) => ({
     key: p,

@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Alert, App, Button, Dropdown, Empty, Input, Select, Spin, Tooltip } from 'antd';
 import { DownOutlined, PictureOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
 import { dimRegion } from '../../data';
+import { useConfigVersion } from '../../state/benchmark';
 import {
   apiErrorText,
   fetchAdjudicationDetail,
@@ -26,8 +27,8 @@ import {
   type CleanIssue,
   type TableRow,
 } from '../../data/adminApi';
-import { brandLabelOf } from '../../components/BrandMark';
-import { color, formatLocalMoney, selectAccent, space } from '../../theme/tokens';
+import { fullModelName } from '../../components/BrandMark';
+import { color, errorSoftInk, formatLocalMoney, selectAccent, space } from '../../theme/tokens';
 import { ADMIN_INDUSTRIES } from './adminIndustries';
 import { ExtLink, StatusTag, adminFont, formatInt, weekLabel } from './adminUi';
 import type { PriceFilters } from './PriceDetailPage';
@@ -324,18 +325,24 @@ export default function PriceAdjudicationView({
   const onStatsReadyRef = useRef(onStatsReady);
   onStatsReadyRef.current = onStatsReady;
 
+  const configVersion = useConfigVersion();
   const countries = useMemo(
     () =>
       [...dimRegion]
         .filter((r) => r.enabled)
         .sort((a, b) => a.sort - b.sort)
         .map((r) => ({ value: r.country_code, label: r.country_name })),
-    [],
+    [configVersion],
   );
+
+  const loadedCountRef = useRef(0);
+  loadedCountRef.current = items.length;
+  const filterSig = `${queue}|${filters.国家编码 ?? ''}|${filters.产业 ?? ''}|${filters.品牌 ?? ''}|${filters.型号 ?? ''}|${filters.平台 ?? ''}|${filters.q ?? ''}`;
+  const prevFilterSigRef = useRef(filterSig);
 
   // 拉队列
   const loadQueue = useCallback(
-    async (offset = 0, append = false): Promise<void> => {
+    async (offset = 0, append = false, limit = QUEUE_PAGE_SIZE): Promise<void> => {
       const seq = ++queueReqRef.current;
       if (append) setLoadingMore(true);
       else setQueueLoading(true);
@@ -350,7 +357,7 @@ export default function PriceAdjudicationView({
           platform: filters.平台,
           q: filters.q,
           offset,
-          limit: QUEUE_PAGE_SIZE,
+          limit,
         });
         if (seq !== queueReqRef.current) return;
         setCounts(res.queueCounts);
@@ -376,12 +383,17 @@ export default function PriceAdjudicationView({
   );
 
   useEffect(() => {
-    void loadQueue(0, false);
-  }, [loadQueue, reloadToken]);
+    const filterChanged = prevFilterSigRef.current !== filterSig;
+    prevFilterSigRef.current = filterSig;
+    const keepLimit = filterChanged ? QUEUE_PAGE_SIZE : Math.max(QUEUE_PAGE_SIZE, loadedCountRef.current);
+    void loadQueue(0, false, keepLimit);
+  }, [loadQueue, filterSig, reloadToken]);
 
   // 拉选中组详情
   const loadDetail = useCallback(async (groupId: string): Promise<void> => {
     const seq = ++detailReqRef.current;
+    setDetail(null);
+    setPickedCandIdx(0);
     setDetailLoading(true);
     setDetailError(null);
     try {
@@ -424,34 +436,38 @@ export default function PriceAdjudicationView({
 
   /** 采信 / 确认规则取价 / 取消采信 */
   const handleAdopt = useCallback(async (): Promise<void> => {
-    if (!canEdit || !detail || !selectedCand || busy) return;
+    if (!canEdit || !detail || !selectedCand || busy || detailLoading || detail.group.id !== selectedId) return;
     setBusy(true);
     const gid = detail.group.id;
     const prevRowsSnapshot = detail.candidates.map((c) => ({ ...c.row }));
     try {
       if (selectedCand.trusted) {
-        await writeRows('价格主表', [{ ...selectedCand.row, 采信: '' }], [], `取消采信-${selectedCand.rowId}`);
+        await writeRows('价格主表', [{ 行ID: selectedCand.rowId, 采信: '' }], [], `取消采信-${selectedCand.rowId}`, { patch: true });
         const refreshed = await refreshPack();
         setSessionDone((prev) => {
           const next = new Set(prev);
           next.delete(gid);
           return next;
         });
-        setItems((prev) => prev.map((it) => (it.id === gid ? { ...it, hasAdopted: false, adoptedRowId: '' } : it)));
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === gid ? { ...it, hasAdopted: false, adoptedRowId: '', pickedRowId: it.rulePickedRowId } : it,
+          ),
+        );
         message.success(`已取消采信${refreshNote(refreshed)}`);
         await loadDetail(gid);
         onMutated();
       } else {
         const cleared: TableRow[] = detail.candidates
           .filter((c) => c.rowId !== selectedCand.rowId && c.trusted)
-          .map((c) => ({ ...c.row, 采信: '' }));
-        await writeRows('价格主表', [{ ...selectedCand.row, 采信: '是' }, ...cleared], [], `采信-${selectedCand.rowId}`);
+          .map((c) => ({ 行ID: c.rowId, 采信: '' }));
+        await writeRows('价格主表', [{ 行ID: selectedCand.rowId, 采信: '是' }, ...cleared], [], `采信-${selectedCand.rowId}`, { patch: true });
         const refreshed = await refreshPack();
 
-        // 仅保存受影响行的原采信态供即时撤销
-        const restoreRows = prevRowsSnapshot.filter(
-          (r) => r['行ID'] === selectedCand.rowId || cleared.some((c) => c['行ID'] === r['行ID']),
-        );
+        // 仅保存受影响行的原采信态供即时撤销（局部补丁）
+        const restoreRows = prevRowsSnapshot
+          .filter((r) => r['行ID'] === selectedCand.rowId || cleared.some((c) => c['行ID'] === r['行ID']))
+          .map((r) => ({ 行ID: r['行ID'], 采信: r['采信'] ?? '' }));
         const priceTxt = fmtLocalInt(selectedCand.price, detail.group.currency);
         const toastLabel = `已采信 ${shortWeek(detail.group.week)} · ${candDisplayLabel(selectedCand)} · ${priceTxt}${refreshed.ok ? '，前台取价已刷新' : '（图表刷新失败）'}`;
         showUndoToast({ groupId: gid, label: toastLabel, restoreRows });
@@ -480,7 +496,7 @@ export default function PriceAdjudicationView({
     } finally {
       setBusy(false);
     }
-  }, [canEdit, detail, selectedCand, busy, items, sessionDone, loadDetail, onMutated, message]);
+  }, [canEdit, detail, selectedCand, busy, detailLoading, selectedId, items, sessionDone, loadDetail, onMutated, message]);
 
   const handleUndo = useCallback(async (): Promise<void> => {
     if (!undoToast || busy) return;
@@ -489,7 +505,7 @@ export default function PriceAdjudicationView({
     setUndoToast(null);
     setBusy(true);
     try {
-      await writeRows('价格主表', rec.restoreRows, [], `撤销采信-${rec.groupId}`);
+      await writeRows('价格主表', rec.restoreRows, [], `撤销采信-${rec.groupId}`, { patch: true });
       const refreshed = await refreshPack();
       const restoredAdopted = rec.restoreRows.find((r) => (r['采信'] || '').trim() === '是');
       setSessionDone((prev) => {
@@ -500,7 +516,12 @@ export default function PriceAdjudicationView({
       setItems((prev) =>
         prev.map((it) =>
           it.id === rec.groupId
-            ? { ...it, hasAdopted: Boolean(restoredAdopted), adoptedRowId: restoredAdopted?.['行ID'] ?? '' }
+            ? {
+                ...it,
+                hasAdopted: Boolean(restoredAdopted),
+                adoptedRowId: restoredAdopted?.['行ID'] ?? '',
+                pickedRowId: restoredAdopted?.['行ID'] ?? it.rulePickedRowId,
+              }
             : it,
         ),
       );
@@ -529,7 +550,18 @@ export default function PriceAdjudicationView({
       ) {
         return;
       }
-      if (document.querySelector('.ant-modal-wrap, .ant-drawer-open')) return;
+      const hasVisibleOverlay = (): boolean => {
+        for (const el of document.querySelectorAll<HTMLElement>('.ant-modal-wrap, .ant-drawer-open')) {
+          if (el.style.display !== 'none' && window.getComputedStyle(el).display !== 'none') return true;
+        }
+        if (target instanceof Element && target.closest('[role="combobox"], .ant-select')) return true;
+        if (document.querySelector('[role="combobox"][aria-expanded="true"]')) return true;
+        for (const el of document.querySelectorAll<HTMLElement>('.ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden)')) {
+          if (el.style.display !== 'none' && window.getComputedStyle(el).display !== 'none') return true;
+        }
+        return false;
+      };
+      if (hasVisibleOverlay()) return;
 
       if (e.key === 'j' || e.key === 'J') {
         if (!items.length) return;
@@ -710,13 +742,13 @@ export default function PriceAdjudicationView({
                     onClick={() => setSelectedId(it.id)}
                   >
                     <span className="lpl-adj-wk tnum" title={it.week}>{shortWeek(it.week)}</span>
-                    <span className="lpl-adj-title" title={`${it.displayName} ${it.config}`}>
-                      {it.displayName}
+                    <span className="lpl-adj-title" title={`${fullModelName(it.brand, it.displayName)} ${it.config}`}>
+                      {fullModelName(it.brand, it.displayName)}
                       {it.config ? <span style={{ fontWeight: 400, color: color.body }}> {it.config}</span> : null}
                     </span>
                     <span
                       className="lpl-adj-sp tnum"
-                      style={{ color: done ? color.mute : highSpread ? color.error : color.ink }}
+                      style={{ color: done ? color.mute : highSpread ? (active ? errorSoftInk : color.error) : color.ink }}
                     >
                       {done ? '✓ 已采信' : it.spreadPct > 0 ? `±${it.spreadPct.toFixed(1)}%` : `${it.candidateCount} 候选`}
                     </span>
@@ -761,7 +793,7 @@ export default function PriceAdjudicationView({
               {/* 裁决卡头 */}
               <div className="lpl-adj-jh">
                 <div className="lpl-adj-jtitle">
-                  <span>{brandLabelOf(detail.group.brand)} {detail.group.displayName}</span>
+                  <span>{fullModelName(detail.group.brand, detail.group.displayName)}</span>
                   {detail.group.config && <span style={{ fontWeight: 400, color: color.mute }}>{detail.group.config}</span>}
                   <span className="lpl-adj-tag tnum">{detail.group.week}</span>
                   {detail.group.anomalyLabels.map((lb) => (
@@ -863,8 +895,15 @@ export default function PriceAdjudicationView({
               {/* 底部操作栏（唯一墨色主按钮；危险操作收进「更多」） */}
               <div className="lpl-adj-foot">
                 <span style={{ fontSize: adminFont.note, color: color.mute, whiteSpace: 'nowrap' }}>
-                  <kbd className="lpl-kbd">1</kbd>–<kbd className="lpl-kbd">{detail.candidates.length}</kbd> 选 ·{' '}
-                  <kbd className="lpl-kbd">A</kbd> 采信
+                  <kbd className="lpl-kbd">1</kbd>–<kbd className="lpl-kbd">{detail.candidates.length}</kbd> 选
+                  {canEdit ? (
+                    <>
+                      {' '}
+                      · <kbd className="lpl-kbd">A</kbd> 采信
+                    </>
+                  ) : (
+                    '（只读）'
+                  )}
                 </span>
                 <span style={{ flex: 1 }} />
                 {canEdit && selectedCand && (

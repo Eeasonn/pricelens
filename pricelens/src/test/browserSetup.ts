@@ -21,6 +21,22 @@ beforeEach(() => {
       disconnect() {}
     };
   }
+  if (typeof window.matchMedia !== 'function') {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+  }
   if (!HTMLElement.prototype.scrollTo) {
     HTMLElement.prototype.scrollTo = function (options: ScrollToOptions | number = {}, y?: number) {
       this.scrollTop = typeof options === 'number' ? y ?? 0 : options.top ?? this.scrollTop;

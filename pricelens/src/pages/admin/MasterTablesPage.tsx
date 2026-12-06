@@ -12,9 +12,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Input, Segmented, Select, Space, Table, Tooltip } from 'antd';
 import { DeleteOutlined, EditOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { apiErrorText, fetchAllRows, queryTable, refreshNote, type QueryParams, type TableRow } from '../../data/adminApi';
+import { isStaticReadOnly } from '../../access/role';
 import { dimProduct } from '../../data';
 import { brandLabelOf } from '../../components/BrandMark';
 import { confirmLeave } from '../../state/PageContext';
+import { useConfigVersion } from '../../state/benchmark';
 import { color, space } from '../../theme/tokens';
 import {
   AdminFilterBar,
@@ -34,6 +36,7 @@ import {
   weekLabel,
 } from './adminUi';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
+import { CanonicalModelSelect } from './CanonicalFieldControls';
 import TableQuickIO from './TableQuickIO';
 // 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33）
 import { ADMIN_INDUSTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
@@ -43,6 +46,14 @@ type MasterTab = '国家默认平台' | '档位阶梯' | '时间匹配' | '链�
 const MASTER_TABS: MasterTab[] = ['国家默认平台', '档位阶梯', '时间匹配', '链接运营表', '销量表'];
 /** 「国家默认平台」表的「默认主品·<产业>」列：跟着管理台产业名录走（新增产业不用再抄一遍） */
 const MAIN_MODEL_COLS: readonly string[] = ADMIN_INDUSTRIES.map((x) => `默认主品·${x}`);
+const MAIN_MODEL_WIDTHS: Record<string, number> = {
+  '默认主品·手机': 124,
+  '默认主品·平板': 124,
+  '默认主品·穿戴': 120,
+  '默认主品·音频': 96,
+  '默认主品·IoT': 76,
+  '默认主品·PC': 76,
+};
 
 /** 校验「档位阶梯」单行：档位标签数 = 分界点数 + 1，分界点均为正数且严格递增（C-55） */
 export function validateTierLadderRow(r: TableRow): string | null {
@@ -201,7 +212,7 @@ function CountryIdentityCell({
           value={row['国家名']}
           placeholder="国家名"
           aria-label="国家名"
-          style={{ width: 88 }}
+          style={{ width: 58 }}
           onChange={(e) => onEdit({ 国家名: e.target.value })}
           onPressEnter={() => !isNew && setEditing(false)}
           onKeyDown={(e) => !isNew && e.key === 'Escape' && setEditing(false)}
@@ -211,7 +222,7 @@ function CountryIdentityCell({
           value={row['国家编码']}
           placeholder="编码"
           aria-label="国家编码"
-          style={{ width: 52 }}
+          style={{ width: 36 }}
           onChange={(e) => onEdit({ 国家编码: e.target.value })}
           onPressEnter={() => !isNew && setEditing(false)}
           onKeyDown={(e) => !isNew && e.key === 'Escape' && setEditing(false)}
@@ -303,7 +314,7 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
     }
     if (unknown.length) {
       const shown = unknown.slice(0, 3).join('、');
-      if (!window.confirm(`有 ${unknown.length} 个默认主品不是产品树里的型号（${shown}${unknown.length > 3 ? '…' : ''}），保存后会回落到该产业价格中位最高的我司型号。仍要保存？`)) return false;
+      if (!window.confirm(`有 ${unknown.length} 个默认主品不是产品树里的型号（${shown}${unknown.length > 3 ? '…' : ''}），保存后会回落到该产业价格中位最高的品牌型号。仍要保存？`)) return false;
     }
     return true;
   };
@@ -380,10 +391,47 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
         canEdit={canEdit}
         ariaLabel={title}
         placeholder={placeholder}
-        emptyText={opts?.emptyText ?? '未设置'}
+        emptyText={opts?.emptyText ?? '—'}
         tnum={opts?.tnum}
         initialEditing={rowKeyOf(r).startsWith('__new_')}
         onChange={(next) => draft.edit(rowKeyOf(r), { [col]: next })}
+      />
+    ),
+  });
+
+  const modelCol = (title: string, col: string, width: number) => ({
+    title,
+    dataIndex: col,
+    width,
+    render: (v: string, r: TableRow) => (
+      <ReadOnlyEditCell
+        value={v ?? ''}
+        canEdit={canEdit}
+        ariaLabel={title}
+        placeholder="输入或选取产品型号"
+        emptyText="—"
+        initialEditing={rowKeyOf(r).startsWith('__new_')}
+        onChange={(next) => draft.edit(rowKeyOf(r), { [col]: next })}
+        renderEditor={({ value, setValue, commitNow, cancel, autoFocus, ariaLabel, placeholder }) => (
+          <CanonicalModelSelect
+            value={value}
+            onChange={setValue}
+            onAdopt={(opt) => commitNow(opt.model)}
+            industry={col.replace('默认主品·', '')}
+            placeholder={placeholder}
+            ariaLabel={ariaLabel}
+            autoFocus={autoFocus}
+            inlineHint={false}
+            onBlur={() => commitNow()}
+            onPressEnter={() => commitNow()}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                cancel();
+              }
+            }}
+          />
+        )}
       />
     ),
   });
@@ -437,14 +485,14 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
           loading={loading}
           rowKey={rowKeyOf}
           dataSource={shown}
-          scroll={{ x: 1420 }}
+          scroll={{ x: showStatusCol ? 1068 : 996 }}
           pagination={false}
           rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
           columns={[
             {
               title: '国家',
               dataIndex: '国家名',
-              width: 158,
+              width: 92,
               fixed: 'left' as const,
               render: (_: string, r: TableRow) => (
                 <CountryIdentityCell
@@ -455,23 +503,23 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
                 />
               ),
             },
-            textCol('区域', '区域', 108, '区域'),
-            textCol('币种', '币种', 96, '币种', { tnum: true }),
-            textCol('默认平台', '默认平台', 136, '平台名'),
-            ...MAIN_MODEL_COLS.map((c) => textCol(c.replace('默认主品·', '主品·'), c, 138)),
+            textCol('区域', '区域', 62, '区域'),
+            textCol('币种', '币种', 54, '币种', { tnum: true }),
+            textCol('默认平台', '默认平台', 124, '平台名'),
+            ...MAIN_MODEL_COLS.map((c) => modelCol(c.replace('默认主品·', '主品·'), c, MAIN_MODEL_WIDTHS[c] ?? 96)),
             ...(showStatusCol ? [{ title: '状态', key: 'st', width: 72, render: (_: unknown, r: TableRow) => statusTagOf(draft, r) }] : []),
             ...(canEdit
               ? [
                   {
                     title: '操作',
                     key: 'op',
-                    width: 56,
+                    width: 48,
                     fixed: 'right' as const,
                     render: (_: unknown, r: TableRow) => (
                       <Button
                         size="small"
                         type="text"
-                        className="lpl-admin-quiet-danger lpl-row-hover-reveal"
+                        className="lpl-admin-quiet-danger lpl-row-quiet-action"
                         icon={<DeleteOutlined />}
                         aria-label="删除"
                         onClick={() => void removeCountry(r)}
@@ -573,6 +621,43 @@ function TierLadderTab({ canEdit }: { canEdit: boolean }) {
     if (draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;
     await load();
   };
+
+  const modelCol = (title: string, col: string, width: number) => ({
+    title,
+    dataIndex: col,
+    width,
+    render: (v: string, r: TableRow) => (
+      <ReadOnlyEditCell
+        value={v ?? ''}
+        canEdit={canEdit}
+        ariaLabel={title}
+        placeholder="输入或选取产品型号"
+        emptyText="—"
+        initialEditing={rowKeyOf(r).startsWith('__new_')}
+        onChange={(next) => draft.edit(rowKeyOf(r), { [col]: next })}
+        renderEditor={({ value, setValue, commitNow, cancel, autoFocus, ariaLabel, placeholder }) => (
+          <CanonicalModelSelect
+            value={value}
+            onChange={setValue}
+            onAdopt={(opt) => commitNow(opt.model)}
+            industry={col.replace('默认主品·', '')}
+            placeholder={placeholder}
+            ariaLabel={ariaLabel}
+            autoFocus={autoFocus}
+            inlineHint={false}
+            onBlur={() => commitNow()}
+            onPressEnter={() => commitNow()}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                cancel();
+              }
+            }}
+          />
+        )}
+      />
+    ),
+  });
 
   const showStatusCol = draft.count > 0 || draft.results.size > 0;
 
@@ -814,8 +899,46 @@ function TimeMappingTab({ canEdit }: { canEdit: boolean }) {
         initialEditing={rowKeyOf(r).startsWith('__new_')}
         onChange={(next) => {
           setValidationError(null);
-          draft.edit(rowKeyOf(r), { [col]: next });
+          const norm = col === '月' ? next.trim().replace(/^(\d{4})-(\d{2})$/, '$1$2') : next;
+          draft.edit(rowKeyOf(r), { [col]: norm });
         }}
+      />
+    ),
+  });
+
+  const modelCol = (title: string, col: string, width: number) => ({
+    title,
+    dataIndex: col,
+    width,
+    render: (v: string, r: TableRow) => (
+      <ReadOnlyEditCell
+        value={v ?? ''}
+        canEdit={canEdit}
+        ariaLabel={title}
+        placeholder="输入或选取产品型号"
+        emptyText="—"
+        initialEditing={rowKeyOf(r).startsWith('__new_')}
+        onChange={(next) => draft.edit(rowKeyOf(r), { [col]: next })}
+        renderEditor={({ value, setValue, commitNow, cancel, autoFocus, ariaLabel, placeholder }) => (
+          <CanonicalModelSelect
+            value={value}
+            onChange={setValue}
+            onAdopt={(opt) => commitNow(opt.model)}
+            industry={col.replace('默认主品·', '')}
+            placeholder={placeholder}
+            ariaLabel={ariaLabel}
+            autoFocus={autoFocus}
+            inlineHint={false}
+            onBlur={() => commitNow()}
+            onPressEnter={() => commitNow()}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                cancel();
+              }
+            }}
+          />
+        )}
       />
     ),
   });
@@ -892,7 +1015,7 @@ function TimeMappingTab({ canEdit }: { canEdit: boolean }) {
             editCell('周', 120, 'YYYYWW'),
             editCell('起始日(周一)', 140, 'YYYY-MM-DD'),
             editCell('结束日(周日)', 140, 'YYYY-MM-DD'),
-            editCell('月', 110, 'YYYY-MM'),
+            editCell('月', 110, 'YYYYMM'),
             editCell('季', 110, 'YYYYQn'),
             ...(showStatusCol ? [{ title: '状态', key: 'st', width: 72, render: (_: unknown, r: TableRow) => statusTagOf(draft, r) }] : []),
             ...(canEdit
@@ -933,7 +1056,8 @@ function LinkOpsTab({ canEdit }: { canEdit: boolean }) {
   const [rows, setRows] = useState<TableRow[]>([]);
   const [total, setTotal] = useState(0);
 
-  const countries = useMemo(() => countryOptions(), []);
+  const configVersion = useConfigVersion();
+  const countries = useMemo(() => countryOptions(), [configVersion]);
   const pageSize = 50;
 
   const queryParams: QueryParams = useMemo(() => {
@@ -1100,7 +1224,8 @@ function SalesTab({ canEdit }: { canEdit: boolean }) {
   const [rows, setRows] = useState<TableRow[]>([]);
   const [total, setTotal] = useState(0);
 
-  const countries = useMemo(() => countryOptions(), []);
+  const configVersion = useConfigVersion();
+  const countries = useMemo(() => countryOptions(), [configVersion]);
   const pageSize = 50;
 
   const queryParams: QueryParams = useMemo(() => {
@@ -1200,6 +1325,15 @@ function SalesTab({ canEdit }: { canEdit: boolean }) {
       </AdminFilterBar>
 
       <div className="lpl-admin-content-pad">
+        {isStaticReadOnly() && (
+          <Alert
+            type="info"
+            showIcon
+            data-testid="sales-static-readonly-notice"
+            message="静态预览包仅包含基础配置与价格快照，不含销量原表；完整销量表与编辑功能请在服务器模式使用。"
+            style={{ marginBottom: space.md }}
+          />
+        )}
         {error && <Alert type="error" showIcon message={`销量表读取失败：${error}`} style={{ marginBottom: space.md }} />}
 
         <Table<TableRow>

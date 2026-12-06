@@ -15,6 +15,7 @@ export interface FixTarget {
   /** 系列首个 SKU（多条 SKU 聚合的系列取第一条定位产品键） */
   skuId?: string | null;
   brand?: string | null;
+  platform?: string | null;
   bucketId: string;
 }
 
@@ -45,6 +46,7 @@ export function fixHrefOf(target: FixTarget, cc: string, granularity: Granularit
   if (brand) params.set('brand', brand);
   const model = row?.model_name;
   if (model) params.set('model', model);
+  if (target.platform) params.set('platform', target.platform);
   const wk = fixWeekParams(target.bucketId, granularity);
   if (wk.week) params.set('week', wk.week);
   if (wk.weekFrom) params.set('weekFrom', wk.weekFrom);
@@ -71,7 +73,7 @@ export function FixModeBar({ onExit }: { onExit: () => void }): JSX.Element {
       }}
     >
       <span style={{ fontWeight: 500 }}>纠错模式已开启：点击图上任意价格点直接跳转价格明细修复</span>
-      <span style={{ marginLeft: 'auto', fontSize: 11, color: selectSoftInk, opacity: 0.78, whiteSpace: 'nowrap' }}>按 Esc 退出</span>
+      <span style={{ marginLeft: 'auto', fontSize: 11, color: selectSoftInk, whiteSpace: 'nowrap' }}>按 Esc 退出</span>
       <button
         type="button"
         data-testid="fix-mode-exit"

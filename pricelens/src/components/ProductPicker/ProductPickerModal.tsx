@@ -23,11 +23,12 @@ import { createPortal } from 'react-dom';
 import { App, Checkbox, ConfigProvider, Input, Modal, Segmented, Select, Tooltip } from 'antd';
 import { CloseOutlined, LeftOutlined, RightOutlined, SearchOutlined, StarFilled } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
+import { useConfigVersion } from '../../state/benchmark';
 import { INDUSTRY_LABELS, INDUSTRY_ORDER, industriesOfCountry } from '../../dataModel/scope';
 import { currentPricesByGroup } from '../../dataModel/tierPrice';
 import type { Industry } from '../../dataModel/types';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
-import BrandDot, { brandLabelOf } from '../BrandMark';
+import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf, ownBrand } from '../ProductCascader/tree';
 import { filterBarTheme } from '../FilterBar';
 import { PANEL_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTreeData } from './pickerBits';
@@ -38,7 +39,7 @@ import MultiTrail, { type MultiComps } from './MultiTrail';
 import { canEditConfig } from '../../access/role';
 import { groupsFromBenchmark } from '../../state/benchmark';
 import { columnsOf } from '../../chart/PriceTrend/columnsModel';
-import { selKey, selectionValidFor } from '../../state/mainSelection';
+import { selKey, selectionValidFor, tidyMains } from '../../state/mainSelection';
 import { useSlotUi } from './slotUi';
 import usePageViewState from '../../state/usePageViewState';
 import { clearMainsUndo, recordMainsChange } from './mainsUndo';
@@ -261,7 +262,8 @@ export default function ProductPickerFlyout({
             top: pos?.top,
             // 列表态：宽 = 顶栏内容宽（max-content），窄视口让位给 100vw − 48；编辑态：max(744, 四列内容宽 + 32) 同样让位
             width: view === 'list' ? 'max-content' : `min(${panelW}px, calc(100vw - 48px))`,
-            minWidth: view === 'list' ? LIST_MIN_W : undefined,
+            maxWidth: 'calc(100vw - 48px)',
+            minWidth: view === 'list' ? `min(${LIST_MIN_W}px, calc(100vw - 48px))` : undefined,
             maxHeight: pos?.maxH,
             overflowY: 'auto',
             overflowX: 'hidden',
@@ -379,7 +381,7 @@ function DraftChips({ draft, onRemove }: { draft: Draft; onRemove: (sel: Product
         <span key={selKey(s)} data-testid="draft-chip" style={{ height: 22, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 2px 0 8px', borderRadius: 999, background: i === 0 ? '#f3f8ff' : color.canvasSoft2, boxShadow: i === 0 ? 'inset 0 0 0 1px rgba(0,112,243,.25)' : 'none', minWidth: 0, flex: '0 1 auto', maxWidth: 200 }}>
           <BrandDot brand={brandOfModel(s.modelId)} size={6} />
           <span style={{ fontSize: 11, color: color.mute, flexShrink: 0 }}>{brandLabelOf(brandOfModel(s.modelId))}</span>
-          <span title={`${modelNameOf(s.modelId)} ${configTextOf(s.romram)}`} className="lpl-ellipsis" style={{ fontSize: 11, color: color.ink }}>{modelNameOf(s.modelId)}</span>
+          <span title={`${modelNameWithoutBrand(brandOfModel(s.modelId), modelNameOf(s.modelId))} ${configTextOf(s.romram)}`} className="lpl-ellipsis" style={{ fontSize: 11, color: color.ink }}>{modelNameWithoutBrand(brandOfModel(s.modelId), modelNameOf(s.modelId))}</span>
           <button type="button" aria-label={`从草稿移除 ${modelNameOf(s.modelId)}`} className="lpl-pk-ghost" onClick={() => onRemove(s)} style={{ width: 16, height: 16, flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: 999, color: color.mute, cursor: 'pointer', border: 'none', background: 'transparent', padding: 0 }}>
             <CloseOutlined aria-hidden style={{ fontSize: 9 }} />
           </button>
@@ -404,12 +406,13 @@ export function PickerPanel({
   onViewChange: (v: 'list' | 'ws') => void;
 }) {
   const { state, actions } = useFilters();
+  const configVersion = useConfigVersion();
   const { fullTree } = useTreeData();
   const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView } = useSlotUi();
   const industry = state.industry;
   const countryCode = state.countryCode;
   const isAdmin = canEditConfig();
-  const byGroup = useMemo(() => currentPricesByGroup(industry, countryCode), [industry, countryCode]);
+  const byGroup = useMemo(() => currentPricesByGroup(industry, countryCode), [industry, countryCode, configVersion]);
   const mains = state.mains;
 
   // ---- 视图状态（列表 / 编辑在外壳；setView 只是传入函数的别名）----
@@ -546,7 +549,7 @@ export function PickerPanel({
     setActiveId(next);
   }, [mains, state.viewMode, state.columns.groupBy, mergeView, activeId, targetGroupId, setActiveId, countryCode, fullTree]);
 
-  const available = useMemo(() => new Set<Industry>(industriesOfCountry(countryCode)), [countryCode]);
+  const available = useMemo(() => new Set<Industry>(industriesOfCountry(countryCode)), [countryCode, configVersion]);
   const industryOptions = INDUSTRY_ORDER.map((ind) => ({ label: INDUSTRY_LABELS[ind], value: ind, disabled: !available.has(ind) }));
 
   // ---- 列表态动作 ----
@@ -638,7 +641,13 @@ export function PickerPanel({
           setRecOpen(false);
         }
       } else {
-        setDraft((d) => ({ ...d, comps: d.comps.filter((c) => !keys.has(selKey(c))) }));
+        setDraft((d) => {
+          const nextComps = d.comps.filter((c) => !keys.has(selKey(c)));
+          if (d.main && keys.has(selKey(d.main))) {
+            return { ...d, main: nextComps[0] ?? null, comps: nextComps.slice(1) };
+          }
+          return { ...d, comps: nextComps };
+        });
       }
       return;
     }
@@ -654,12 +663,26 @@ export function PickerPanel({
       setRecOpen(false);
       return;
     }
+    const dedup = (items: readonly ProductSelection[], init: readonly (ProductSelection | null)[]): ProductSelection[] => {
+      const seen = new Set(init.filter((x): x is ProductSelection => x != null).map(selKey));
+      const out: ProductSelection[] = [];
+      for (const item of items) {
+        const k = selKey(item);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push(item);
+      }
+      return out;
+    };
     if (!draft.main) {
+      if (!sels.length) return;
       pickMain(sels[0]);
-      if (sels.length > 1) setDraft((d) => ({ ...d, comps: [...d.comps, ...sels.slice(1).filter((c) => selKey(c) !== selKey(sels[0]))] }));
+      if (sels.length > 1) {
+        setDraft((d) => ({ ...d, comps: [...d.comps, ...dedup(sels.slice(1), [d.main, sels[0], ...d.comps])] }));
+      }
       return;
     }
-    setDraft((d) => ({ ...d, comps: [...d.comps, ...sels.filter((c) => !d.comps.some((x) => selKey(x) === selKey(c)))] }));
+    setDraft((d) => ({ ...d, comps: [...d.comps, ...dedup(sels, [d.main, ...d.comps])] }));
   };
   const toggleComp = (sel: ProductSelection): void => setDraft((d) => toggleDraftComp(d, sel, countryCode));
   const toggleProduct = (sel: ProductSelection): void => {
@@ -710,7 +733,7 @@ export function PickerPanel({
         return cardFromDraft(null, d, countryCode);
       }).filter((g): g is MainProduct => g != null);
       if (!groups.length) return;
-      const nextMains = [...mains, ...groups];
+      const nextMains = tidyMains([...mains, ...groups]);
       recordMainsChange(groups.length > 1 ? `已添加 ${groups.length} 个产品组` : `已添加 ${modelNameOf(currentMain.modelId)}`, mains, nextMains, scope);
       actions.setMains(nextMains);
       setRevealSeq((n) => n + 1);
@@ -773,7 +796,7 @@ export function PickerPanel({
       <ConfigProvider theme={filterBarTheme}>
         {/* 中段三件控件：面板宽 = 这一段内容的宽（2026-12-04 Eason：整个产品筛选器宽度收缩到刚好容纳顶部筛选空间；
             左上角「产业」二字去掉，分段器本身保留）。窄视口放不下时在这一段里裁切，右侧关闭按钮始终可见 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16, minWidth: 0, overflow: 'hidden' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16, minWidth: 0, overflowX: 'auto', scrollbarWidth: 'none' }}>
           <Segmented aria-label="产业" value={industry} onChange={(v) => actions.set({ industry: v as Industry })} options={industryOptions} size="small" />
           {/* 显示（Eason 2026-12-01 深夜：合并分图依据 + 分列依据，头部太挤）：产品组 = 对标分图；品牌 = 分列；
               合并 = 一张合并图（2026-12-02：原顶行独立的「合并展示 / 恢复分图」按钮并入这一档）；
@@ -807,13 +830,13 @@ export function PickerPanel({
         </button>
         <span aria-hidden style={{ width: 1, height: 16, background: color.hairline, flexShrink: 0 }} />
         <strong data-testid="picker-title" style={{ fontSize: 12, fontWeight: 600, color: color.ink, flexShrink: 0 }}>{multiMain ? '添加产品组 · 多选' : target === 'new' ? '新建产品组' : `编辑 ${targetName}`}</strong>
-        <DraftChips draft={draft} onRemove={(sel) => { if (draft.main && selKey(draft.main) === selKey(sel)) toggleProduct(sel); else toggleComp(sel); }} />
+        <DraftChips draft={draft} onRemove={(sel) => { if (draft.main && selKey(draft.main) === selKey(sel)) { if (multiMain) toggleMain(sel); else toggleProduct(sel); } else toggleComp(sel); }} />
         <button type="button" aria-label="关闭产业与产品" title="关闭（Esc）" className="lpl-pk-ghost" onClick={onClose} style={{ width: 28, height: 28, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0, padding: 0, marginLeft: 'auto' }}>
           <CloseOutlined aria-hidden style={{ fontSize: 13 }} />
         </button>
       </div>
       {/* 工具行 */}
-      <div data-testid="selector-toolbar" style={{ height: G.toolbarH, display: 'flex', alignItems: 'center', gap: 12, padding: `0 ${G.panelPadX}px`, position: 'relative', flexShrink: 0 }}>
+      <div data-testid="selector-toolbar" style={{ height: G.toolbarH, display: 'flex', alignItems: 'center', gap: 12, padding: `0 ${G.panelPadX}px`, position: 'relative', flexShrink: 0, overflowX: 'auto', scrollbarWidth: 'none', boxSizing: 'border-box' }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <span style={{ fontSize: 12, color: color.mute }}>筛选方式</span>
           <Segmented size="small" aria-label="筛选方式" value={mode} onChange={(v) => setMode(v as Mode)} options={[{ label: '按档位', value: 'tier' }, { label: '按产品', value: 'product' }]} />
@@ -832,7 +855,7 @@ export function PickerPanel({
         </div>
       </div>
       {/* 内容区：两种模式同高、同一容器 */}
-      <div style={{ padding: `0 ${G.panelPadX}px`, marginBottom: G.contentGapB, position: 'relative', flexShrink: 0 }}>
+      <div style={{ padding: `0 ${G.panelPadX}px`, marginBottom: G.contentGapB, position: 'relative', flexShrink: 0, maxWidth: '100%', overflowX: 'auto', boxSizing: 'border-box' }}>
         {mode === 'tier' ? (
           <TierBoardView
             byGroup={byGroup}

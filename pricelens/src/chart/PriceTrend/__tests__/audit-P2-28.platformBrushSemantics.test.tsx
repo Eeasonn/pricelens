@@ -135,11 +135,11 @@ const backToProducts = (): void => {
 };
 /** 在多平台对比的拖块上把查看窗口终点左移一格 */
 const narrowPlatformWindow = (): void => {
-  fireEvent.keyDown(screen.getByRole('slider', { name: '查看窗口终点' }), { key: 'ArrowLeft' });
+  fireEvent.keyDown(screen.getByRole('slider', { name: '显示时段终点' }), { key: 'ArrowLeft' });
 };
 
 describe('P2-28 · 多平台对比底部拖块的语义', () => {
-  it('多平台对比的拖块用「查看窗口」语义：手柄 = 查看窗口起点 / 终点，提示写明不改变筛选范围；主图拖块仍是「最早 / 最晚时间」', () => {
+  it('多平台对比的拖块用「显示时段」语义：手柄 = 显示时段起点 / 终点，提示写明不改变筛选范围；主图拖块仍是「最早 / 最晚时间」', () => {
     render(<Shell />);
     expect(screen.getByRole('slider', { name: '最早时间' })).toBeTruthy();
     expect(screen.getByRole('slider', { name: '最晚时间' })).toBeTruthy();
@@ -147,11 +147,11 @@ describe('P2-28 · 多平台对比底部拖块的语义', () => {
 
     enterPlatformView();
 
-    expect(screen.getByRole('slider', { name: '查看窗口起点' })).toBeTruthy();
-    expect(screen.getByRole('slider', { name: '查看窗口终点' })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: '显示时段起点' })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: '显示时段终点' })).toBeTruthy();
     expect(screen.queryByRole('slider', { name: '最早时间' })).toBeNull();
     expect(screen.queryByRole('slider', { name: '最晚时间' })).toBeNull();
-    expect(screen.getByLabelText('平移查看窗口').getAttribute('title')).toContain('不改变筛选范围');
+    expect(screen.getByLabelText('平移显示时段').getAttribute('title')).toContain('不改变筛选范围');
     expect(screen.queryByLabelText('平移时间范围')).toBeNull();
   });
 });

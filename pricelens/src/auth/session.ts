@@ -39,6 +39,7 @@ export interface AuthSession {
   mode: AuthMode;
   signedInAt: number;
   expiresAt: number;
+  mustChangePassword?: boolean;
 }
 
 const isRole = (v: unknown): v is AuthRole => v === 'admin' || v === 'operator' || v === 'viewer';
@@ -49,7 +50,8 @@ function isSession(v: unknown): v is AuthSession {
   return (
     typeof s.user === 'string' && !!s.user && isRole(s.role) && (s.mode === 'server' || s.mode === 'static') &&
     typeof s.signedInAt === 'number' && Number.isFinite(s.signedInAt) &&
-    typeof s.expiresAt === 'number' && Number.isFinite(s.expiresAt)
+    typeof s.expiresAt === 'number' && Number.isFinite(s.expiresAt) &&
+    (s.mustChangePassword === undefined || typeof s.mustChangePassword === 'boolean')
   );
 }
 
@@ -77,6 +79,16 @@ function broadcast(): void {
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT));
 }
 
+if (typeof window !== 'undefined') {
+  // 跨标签页登录 / 退出 / 账号切换：经原生 storage 事件同步本页内存会话，不误伤单页测试对 localStorage 的无事件置换
+  window.addEventListener('storage', (e: StorageEvent) => {
+    if (e.key === null || e.key === AUTH_SESSION_KEY) {
+      memorySession = readStored();
+      broadcast();
+    }
+  });
+}
+
 /** 当前会话（存储优先，其次内存副本）；无 / 坏数据 = null */
 export function readAuthSession(): AuthSession | null {
   return readStored() ?? memorySession;
@@ -95,7 +107,7 @@ export function isSignedIn(now: number = Date.now()): boolean {
 /** 写会话（登录成功后由 login() 调；测试 setup 也直接调它造登录态） */
 export function startAuthSession(
   now: number = Date.now(),
-  who: { user: string; role: AuthRole; mode?: AuthMode } = { user: 'admin', role: 'admin' },
+  who: { user: string; role: AuthRole; mode?: AuthMode; mustChangePassword?: boolean } = { user: 'admin', role: 'admin' },
 ): AuthSession {
   const mode = who.mode ?? (isServiceMode() ? 'server' : 'static');
   const session: AuthSession = {
@@ -104,6 +116,7 @@ export function startAuthSession(
     mode,
     signedInAt: now,
     expiresAt: now + (mode === 'server' ? AUTH_SERVER_SESSION_TTL_MS : AUTH_SESSION_TTL_MS),
+    ...(who.mustChangePassword === true ? { mustChangePassword: true } : {}),
   };
   memorySession = session;
   try {
@@ -165,9 +178,17 @@ export async function login(username: string, password: string): Promise<LoginRe
         return { ok: false, error: b.error ?? '登录尝试过于频繁，请稍后再试' };
       }
       if (!res.ok) return { ok: false, error: `登录失败（服务器返回 ${res.status}）` };
-      const info = (await res.json()) as { user?: unknown; role?: unknown };
+      const info = (await res.json()) as { user?: unknown; role?: unknown; mustChangePassword?: unknown };
       if (typeof info.user !== 'string' || !isRole(info.role)) return { ok: false, error: '登录失败（服务器响应无效）' };
-      return { ok: true, session: startAuthSession(Date.now(), { user: info.user, role: info.role, mode: 'server' }) };
+      return {
+        ok: true,
+        session: startAuthSession(Date.now(), {
+          user: info.user,
+          role: info.role,
+          mode: 'server',
+          mustChangePassword: info.mustChangePassword === true,
+        }),
+      };
     } catch (e) {
       return { ok: false, error: isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器，请稍后重试' };
     }
@@ -203,9 +224,10 @@ export async function recheckServerSession(): Promise<boolean> {
       return false;
     }
     if (res.ok) {
-      const info = (await res.json()) as { user?: unknown; role?: unknown };
-      if (typeof info.user === 'string' && isRole(info.role) && (info.user !== s.user || info.role !== s.role)) {
-        startAuthSession(Date.now(), { user: info.user, role: info.role, mode: 'server' });
+      const info = (await res.json()) as { user?: unknown; role?: unknown; mustChangePassword?: unknown };
+      const mustChg = info.mustChangePassword === true;
+      if (typeof info.user === 'string' && isRole(info.role) && (info.user !== s.user || info.role !== s.role || mustChg !== Boolean(s.mustChangePassword))) {
+        startAuthSession(Date.now(), { user: info.user, role: info.role, mode: 'server', mustChangePassword: mustChg });
       }
     }
   } catch {
@@ -223,7 +245,25 @@ export async function changeOwnPassword(oldPassword: string, newPassword: string
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ oldPassword, newPassword }),
     });
-    if (res.ok) return { ok: true };
+    if (res.ok) {
+      const cur = readAuthSession();
+      if (cur && cur.mustChangePassword) {
+        const next: AuthSession = { ...cur };
+        delete next.mustChangePassword;
+        memorySession = next;
+        try {
+          if (typeof localStorage !== 'undefined') localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(next));
+        } catch {
+          /* 存储不可用：仅内存会话 */
+        }
+        broadcast();
+      }
+      return { ok: true };
+    }
+    if (res.status === 401) {
+      clearAuthSession();
+      return { ok: false, error: '登录状态已失效，请重新登录' };
+    }
     const b = (await res.json().catch(() => ({}))) as { error?: string };
     return { ok: false, error: b.error ?? `修改失败（${res.status}）` };
   } catch (e) {

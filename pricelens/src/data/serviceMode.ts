@@ -23,9 +23,16 @@ let watcherStarted = false;
 /** 看门狗当前基线（已装载包的 generatedAt）。管理台保存后在页内重取并应用新包时，经
  *  setWatchedPackBaseline 同步基线——否则下一拍会把「自己刚应用的新包」当成外部变更而整页刷新。 */
 let watchedGen: string | null = null;
+let awaitingPackFlag = false;
 
 export function setWatchedPackBaseline(generatedAt: string | null): void {
   watchedGen = generatedAt;
+  awaitingPackFlag = false;
+}
+
+export function markAwaitingServerPack(): void {
+  watchedGen = null;
+  awaitingPackFlag = true;
 }
 
 /** 带超时的 fetch：探测 / 取包 / 轮询，以及管理台读写、导出下载、登录与会话复核共用
@@ -91,21 +98,30 @@ const fetchPing = async (): Promise<PingInfo | null> => {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** 服务器包的三种结果（2026-11-29 审计修复 P1-4） */
+/** 服务器包的四态结果（2026-11-29 P1-4；2026-12-06 第 II 批补 unauthorized） */
 export type ServerPackResult =
   | { ok: true; pack: unknown }
   | { ok: false; reason: 'rebuilding' } // 503：服务器正在重新派生，等它完成再取就有
   | { ok: false; reason: 'none' } // 404：服务器尚无数据包
+  | { ok: false; reason: 'unauthorized' } // 401：/api/pack 需要先登录会话
   | { ok: false; reason: 'error' }; // 请求失败 / 其它状态码 / 响应不是 JSON
 
+let lastServerPackEtag: string | null = null;
+export function consumeServerPackEtag(): string | null {
+  const v = lastServerPackEtag;
+  lastServerPackEtag = null;
+  return v;
+}
 
 /** 服务器最新 v2 包（服务模式启动装载用）。取不到时不折叠成 null，带原因返回——
- *  「重建中」要等、「无包 / 失败」才回落，两者的后续动作完全不同 */
+ *  「重建中」要等、「无包 / 失败 / 未登录」各自处理 */
 export async function fetchServerPack(): Promise<ServerPackResult> {
   try {
-    const res = await fetchWithTimeout('/api/pack', 4000);
+    const res = await fetchWithTimeout('/api/pack', 15000, { credentials: 'same-origin' });
+    if (res.status === 401) return { ok: false, reason: 'unauthorized' };
     if (res.status === 503) return { ok: false, reason: 'rebuilding' };
     if (!res.ok) return { ok: false, reason: res.status === 404 ? 'none' : 'error' };
+    lastServerPackEtag = res.headers?.get?.('ETag') ?? null;
     return { ok: true, pack: await res.json() };
   } catch {
     return { ok: false, reason: 'error' };
@@ -229,6 +245,12 @@ function clearAwaitReloads(): void {
   }
 }
 
+let reloadDirtyCheck: (() => boolean) | null = null;
+/** 管理台存在未保存编辑时登记脏检查，避免后台轮询强刷冲掉用户输入 */
+export function setReloadDirtyCheck(fn: (() => boolean) | null): void {
+  reloadDirtyCheck = fn;
+}
+
 export function watchServerPack(
   baselineGeneratedAt: string | null,
   opts: { intervalMs?: number; awaitingPack?: boolean } = {},
@@ -236,12 +258,12 @@ export function watchServerPack(
   if (typeof window === 'undefined' || watcherStarted) return;
   watcherStarted = true;
   watchedGen = baselineGeneratedAt ?? null;
-  let awaiting = opts.awaitingPack === true;
-  if (!awaiting && watchedGen != null) clearAwaitReloads(); // 本会话已装载服务器包：自动刷新计数归零
+  if (!awaitingPackFlag && opts.awaitingPack === true) awaitingPackFlag = true;
+  if (!awaitingPackFlag && watchedGen != null) clearAwaitReloads(); // 本会话已装载服务器包：自动刷新计数归零
   const refresh = (message: string, counted: boolean): void => {
     // 浮层打开中不强制 reload（销毁进行中的预览/编辑）→ 横幅协商；
     // counted = 这一类刷新有次数上限，超限同样改横幅
-    if (hasBlockingOverlay()) showRefreshBanner(message);
+    if (hasBlockingOverlay() || reloadDirtyCheck?.()) showRefreshBanner(message);
     else if (counted && !noteAwaitReload()) {
       // 不写品牌名（2026-12-04 审计 E-51：页头 / 标题与这句横幅曾是两套品牌名；品牌名以页头常量为准）
       showRefreshBanner(`服务器数据已就绪，但本页已自动刷新 ${AWAIT_RELOADS_LIMIT} 次仍未载入——请点击刷新；若仍然如此，请检查本机数据服务是否已启动`);
@@ -260,9 +282,9 @@ export function watchServerPack(
       }
       if (info.rebuilding === true) return; // 后台重建中：等完成，不比对旧包
       if (info.hasPack !== true) return;
-      if (awaiting) {
-        // 启动未取到服务器包 → 现在就绪了：刷新一次载入，再把这一拍记成基线
-        awaiting = false;
+      if (awaitingPackFlag) {
+        // 启动或登录后未取到服务器包 → 现在就绪了：刷新一次载入，再把这一拍记成基线
+        awaitingPackFlag = false;
         watchedGen = info.meta?.generatedAt ?? null;
         refresh('服务器数据包已就绪，刷新后载入', true);
         return;

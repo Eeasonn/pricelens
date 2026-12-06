@@ -10,14 +10,14 @@ PriceLens 内网服务器（11 张表 → 数据包 + 三层 RBAC + 局域网共
       （/api/pack）；data/latest-pack.json 只是最近一次成功打包的落盘副本，服务器不读它——启动时永远从表重新
       打包，「包内打包」「重建数据」并不会让服务器直接加载这个文件（2026-12-04 审计 F-71）。
 
-公开接口（看图用）：
+公开接口（仅服务探测与元信息）：
   GET  /api/ping                     → {ok, mode:'server', hasPack, meta, lastRebuildError, lastRebuildErrorAt}
-  GET  /api/pack                     → v2 数据包（no-store；无表 / 首打包失败 404）
 账号与会话：
   POST /api/auth/login  {username,password} → 200 {user,role} + Set-Cookie；错 401；停用 403；限流 429
   POST /api/auth/logout                     → 会话立即作废
   GET  /api/auth/me                         → 200 {user,role} / 401
 已登录全员接口（admin / operator / viewer）：
+  GET  /api/pack                            → v2 数据包（gzip + ETag；no-store；需登录；无表 404）
   POST /api/auth/change-password {oldPassword,newPassword} → 改自己密码
   POST /api/analytics/event {type,page,section,country,industry,detail} → 上报访问/导出事件
   GET  /api/server-info → {host,port,lanUrls,localUrl,tablesVersion}
@@ -47,6 +47,7 @@ PriceLens 内网服务器（11 张表 → 数据包 + 三层 RBAC + 局域网共
 错误响应（审计 F-51）：400 带原因；500 只回「处理失败，请查看服务器日志」+ 短 id（异常消息可能带本机路径，
   只进 stderr）；写入中途失败（WriteFailed）回哪张表写了、哪张没写。
 """
+import base64
 import csv
 import io
 import json
@@ -54,6 +55,7 @@ import os
 import re
 import socket
 import sys
+import threading
 import time
 import traceback
 import uuid
@@ -67,8 +69,9 @@ sys.path.insert(0, HERE)
 
 import analytics  # noqa: E402
 import auth  # noqa: E402
+import raw_cleaner  # noqa: E402
 import xlsx_io  # noqa: E402
-from store import DEFAULT_CLEAN, Store, WriteFailed, WriteRejected  # noqa: E402
+from store import DEFAULT_CLEAN, Store, VersionConflict, WriteFailed, WriteRejected  # noqa: E402
 from tables import TABLES  # noqa: E402
 
 HOST = os.environ.get("PRICLENS_HOST", "127.0.0.1").strip() or "127.0.0.1"
@@ -188,11 +191,22 @@ def get_lan_ipv4s():
     return found
 
 
-def _post_origin_rejected(headers):
+def _norm_host_port(netloc, scheme=''):
+    s = (netloc or '').strip().lower()
+    if s.endswith(':80') and scheme in ('', 'http'):
+        return s[:-3]
+    if s.endswith(':443') and scheme in ('', 'https'):
+        return s[:-4]
+    return s
+
+
+def _post_origin_rejected(headers, allow_loopback_cross_port=True):
     """写接口的来源校验：
       · Sec-Fetch-Site: cross-site → 拒；
-      · 带 Origin 且「主机:端口」既不是回环（localhost / 127.0.0.1 / ::1），也不等于本请求
-        的 Host（同源局域网如 http://192.168.1.10:8321 访问同 Host 可通过）→ 拒；
+      · Origin: null → 拒（沙箱 iframe / 本地 file:// 不能冒充同源）；
+      · 带 Origin 且「主机:端口」不等于本请求的 Host：
+        - 非 --lan 本地开发模式允许同机回环跨端口（Vite dev proxy）；
+        - --lan 模式或关闭开发开关时要求严格同源（不放行跨端口回环）→ 拒；
       · 不带 Origin（curl / 本机脚本 / 计划任务）→ 照常。
     会话 Cookie 是 SameSite=Strict，跨站请求本来就不带；来源校验是第二道。"""
     if (headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
@@ -200,14 +214,55 @@ def _post_origin_rejected(headers):
     origin = (headers.get("Origin") or "").strip()
     if not origin:
         return False
+    if origin.lower() == "null":
+        return True
     try:
         parts = urlparse(origin)
     except ValueError:
         return True
     host = (parts.hostname or "").lower()
-    if host in _LOOPBACK_HOSTS:
+    if allow_loopback_cross_port and host in _LOOPBACK_HOSTS:
         return False
-    return (parts.netloc or "").lower() != (headers.get("Host") or "").strip().lower()
+    scheme = (parts.scheme or "").lower()
+    return _norm_host_port(parts.netloc, scheme) != _norm_host_port(headers.get("Host"), scheme)
+
+
+_SIMPLE_FORM_TYPES = ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data")
+_SIGNED_NUM_RE = re.compile(r"^[+-][0-9]+(?:\.[0-9]+)?$")
+
+
+def _csv_cell_safe(val):
+    """主表 CSV 导出防公式注入（F-46）：保留合法有符号数值（如 -0.1），对 =/+/-/@/\\t/\\r 开头文本加前导 '。"""
+    s = "" if val is None else str(val)
+    if not s:
+        return s
+    if _SIGNED_NUM_RE.fullmatch(s.strip()):
+        return s
+    if s.startswith(("\t", "\r")):
+        return f"'{s}"
+    return analytics.excel_safe(s)
+
+
+def _if_match_version(headers):
+    raw = (headers.get("If-Match") or "").strip()
+    if not raw or raw == "*":
+        return None
+    if raw.startswith("W/"):
+        raw = raw[2:].strip()
+    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+        raw = raw[1:-1]
+    return raw.strip() or None
+
+
+def _is_https_request(headers):
+    if os.environ.get("PRICLENS_COOKIE_SECURE") == "1":
+        return True
+    proto = (headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+    return proto == "https"
+
+
+def _etag_headers(ver):
+    return {"ETag": f'"{ver}"'} if ver else None
 
 
 class App:
@@ -217,17 +272,40 @@ class App:
     analytics = None
     host = HOST
     port = PORT
+    lan_mode = False
+    analytics_lock = threading.Lock()
+    analytics_rate = {}
 
     @classmethod
     def init(cls, data_dir, host=None, port=None):
-        os.makedirs(os.path.join(data_dir, "tables"), exist_ok=True)
-        cls.store = Store(data_dir)
-        cls.auth = auth.Auth(data_dir)
-        cls.analytics = analytics.Analytics(data_dir)
         if host is not None:
             cls.host = host
         if port is not None:
             cls.port = port
+        cls.lan_mode = (cls.host or "127.0.0.1").strip() not in _LOOPBACK_HOSTS
+        with cls.analytics_lock:
+            cls.analytics_rate = {}
+        os.makedirs(os.path.join(data_dir, "tables"), exist_ok=True)
+        cls.store = Store(data_dir)
+        cls.auth = auth.Auth(data_dir, lan_mode=cls.lan_mode)
+        cls.analytics = analytics.Analytics(data_dir)
+
+    @classmethod
+    def allow_analytics_event(cls, username, limit=120, window=60.0):
+        now = time.monotonic()
+        with cls.analytics_lock:
+            cutoff = now - window
+            recent = [t for t in cls.analytics_rate.get(username, ()) if t >= cutoff]
+            if len(recent) >= limit:
+                cls.analytics_rate[username] = recent
+                return False
+            recent.append(now)
+            cls.analytics_rate[username] = recent
+            if len(cls.analytics_rate) > 1000:
+                dead = [u for u, ts in cls.analytics_rate.items() if not ts or ts[-1] < cutoff]
+                for u in dead:
+                    cls.analytics_rate.pop(u, None)
+            return True
 
     @classmethod
     def server_info(cls):
@@ -237,13 +315,14 @@ class App:
             lan_urls = [f"http://{cls.host}:{cls.port}"]
         else:
             lan_urls = []
+        ver = cls.store.tables_version() if cls.store else None
         meta = cls.store.pack_meta() if cls.store else None
         return {
             "host": cls.host,
             "port": cls.port,
             "lanUrls": lan_urls,
             "localUrl": f"http://127.0.0.1:{cls.port}",
-            "tablesVersion": meta.get("tablesVersion") if isinstance(meta, dict) else None,
+            "tablesVersion": ver or (meta.get("tablesVersion") if isinstance(meta, dict) else None),
         }
 
 
@@ -257,6 +336,7 @@ USER_PATH_RE = re.compile(r"^/api/users/([^/]+)(?:/(delete))?$")
 def _is_known_protected_path(path):
     return (
         path in (
+            "/api/pack",
             "/api/auth/change-password",
             "/api/analytics/event",
             "/api/analytics/summary",
@@ -270,6 +350,9 @@ def _is_known_protected_path(path):
             "/api/clean-check/batch-ignore",
             "/api/clean-check/log",
             "/api/price-adjudication",
+            "/api/tables/raw-clean/preview",
+            "/api/tables/raw-clean/apply",
+            "/api/tables/raw-clean/export",
         )
         or TABLE_PATH_RE.match(path) is not None
         or BACKUP_RE.match(path) is not None
@@ -295,6 +378,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- 基础 ----------
     def _send(self, status, body, ctype, headers=None):
+        if (self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding")) and not getattr(self, "_body_consumed", False):
+            self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -317,7 +402,14 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise BodyError("不支持 Transfer-Encoding，请用 Content-Length 上传")
         # 不先 strip：标准库解析请求头时已经去过首尾空白，这里再遇到空白就是畸形值
-        raw = self.headers.get("Content-Length") or ""
+        get_all = getattr(self.headers, "get_all", None)
+        cl_headers = (get_all("Content-Length") or []) if callable(get_all) else (
+            [self.headers["Content-Length"]] if "Content-Length" in self.headers else []
+        )
+        if len(cl_headers) > 1:
+            self.close_connection = True
+            raise BodyError("请求头包含多个 Content-Length")
+        raw = cl_headers[0] if cl_headers else ""
         if not raw:
             return 0
         if not re.fullmatch(r"[0-9]{1,12}", raw):
@@ -333,6 +425,7 @@ class Handler(BaseHTTPRequestHandler):
         """请求体字节。导入接口传 MAX_UPLOAD，其它接口用 MAX_JSON_BODY。读不了 → BodyError。"""
         length = self._declared_length(MAX_JSON_BODY if limit is None else limit)
         if not length:
+            self._body_consumed = True
             return b""
         chunks, got = [], 0
         deadline = time.monotonic() + BODY_DEADLINE_SEC
@@ -344,6 +437,10 @@ class Handler(BaseHTTPRequestHandler):
                 break  # 对端提前关了：按已有的算（后面会因为是坏 JSON / 坏文件回 400）
             chunks.append(chunk)
             got += len(chunk)
+        if got < length:
+            self.close_connection = True
+            raise BodyError("请求体未传输完整（连接提前中断）", 400)
+        self._body_consumed = True
         return b"".join(chunks)
 
     def _discard_body(self, length):
@@ -363,14 +460,34 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def _json_body(self):
-        raw = self._read_body()
+    def _json_body(self, limit=MAX_JSON_BODY):
+        raw = self._read_body(limit)
         if not raw:
             return {}
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype in _SIMPLE_FORM_TYPES or (App.lan_mode and ctype != "application/json"):
+            raise BodyError("写接口仅接受 application/json 请求体", 415)
         obj = json.loads(raw.decode("utf-8"))
         if not isinstance(obj, dict):
             raise ValueError("请求体必须是 JSON 对象")
         return obj
+
+    def _parse_raw_clean_body(self):
+        limit = int(MAX_UPLOAD * 4 // 3) + 65536
+        body = self._json_body(limit)
+        b64 = body.get("fileBase64")
+        if not isinstance(b64, str) or not b64.strip():
+            raise ValueError("缺少 fileBase64 文件内容")
+        try:
+            data = base64.b64decode(b64.strip(), validate=True)
+        except Exception as e:
+            raise ValueError("fileBase64 不是有效的 Base64 编码") from e
+        if len(data) > MAX_UPLOAD:
+            raise BodyError(_limit_message(MAX_UPLOAD), 413)
+        decisions = body.get("decisions")
+        if decisions is not None and not isinstance(decisions, dict):
+            raise ValueError("decisions 必须是对象")
+        return body, data, decisions or {}
 
     def _server_error(self, error, payload):
         """500：响应里不回显异常消息（FileNotFoundError 之类会带本机绝对路径），只给一句提示 + 短 id；
@@ -416,26 +533,25 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- API ----------
     def _api(self, method):
+        self._body_consumed = False
         url = urlparse(self.path)
         path = url.path
         qs = {k: v[-1] for k, v in parse_qs(url.query).items()}
-        if method == "POST" and _post_origin_rejected(self.headers):
+        allow_lb = not App.lan_mode or os.environ.get("PRICLENS_ALLOW_LOOPBACK_ORIGINS") == "1"
+        if method == "POST" and _post_origin_rejected(self.headers, allow_loopback_cross_port=allow_lb):
             return self._send_json({"error": "已拒绝跨站写请求：服务器写接口只接受同源或本机来源"}, 403)
         store = App.store
 
-        # ---- 公开接口 ----
+        # ---- 公开接口（仅服务探测与元信息，不含事实/竞品数据集） ----
         if method == "GET" and path == "/api/ping":
             # 重打包失败不瞒着：启动首打包失败（pack 为空）或写入后重打包失败（内存维持旧包）都从这里报出
-            rebuild_error = store.last_repack_error
+            snap = store.ping_snapshot()
+            rebuild_error = snap["rebuildError"]
             return self._send_json({"ok": True, "service": "pricelens-server", "mode": "server",
-                                    "hasPack": store.pack is not None, "rebuilding": False,
+                                    "hasPack": snap["hasPack"], "rebuilding": False,
                                     "lastRebuildError": rebuild_error["message"] if rebuild_error else None,
                                     "lastRebuildErrorAt": rebuild_error["at"] if rebuild_error else None,
-                                    "meta": store.pack_meta()})
-        if method == "GET" and path == "/api/pack":
-            if store.pack_bytes is None:
-                return self._send_json({"error": "尚无数据（data/tables/ 下没有价格主表）"}, 404)
-            return self._send(200, store.pack_bytes, "application/json; charset=utf-8")
+                                    "meta": snap["meta"]})
 
         # ---- 认证接口 ----
         if path == "/api/auth/login" and method == "POST":
@@ -451,14 +567,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"error": "账号或密码错误"}, 401)
             token, info = hit
             self._record_event("login_ok", user=info["user"], role=info["role"])
-            return self._send_json(info, 200, {"Set-Cookie": auth.set_cookie(token)})
+            return self._send_json(info, 200, {"Set-Cookie": auth.set_cookie(token, secure=_is_https_request(self.headers))})
 
         if path == "/api/auth/logout" and method == "POST":
+            self._read_body()
             prev = self._session()
             App.auth.logout(self._token())
             if prev:
                 self._record_event("logout", user=prev["user"], role=prev["role"])
-            return self._send_json({"ok": True}, 200, {"Set-Cookie": auth.clear_cookie()})
+            return self._send_json({"ok": True}, 200, {"Set-Cookie": auth.clear_cookie(secure=_is_https_request(self.headers))})
 
         if path == "/api/auth/me" and method == "GET":
             s = self._session()
@@ -474,8 +591,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"error": "未登录或会话已失效"}, 401)
         op = session["user"]
         role = session["role"]
+        if session.get("mustChangePassword") and path != "/api/auth/change-password":
+            return self._send_json({"error": "首次登录须先修改密码", "code": "must_change_password"}, 403)
 
         # ---- 全员已登录接口（admin / operator / viewer） ----
+        if method == "GET" and path == "/api/pack":
+            ver, pack_bytes, pack_gzip_bytes = store.pack_snapshot()
+            if pack_bytes is None:
+                return self._send_json({"error": "尚无数据（data/tables/ 下没有价格主表）"}, 404)
+            hdrs = {"Vary": "Accept-Encoding"}
+            if ver:
+                hdrs["ETag"] = f'"{ver}"'
+            accept_enc = (self.headers.get("Accept-Encoding") or "").lower()
+            if "gzip" in accept_enc and pack_gzip_bytes is not None:
+                hdrs["Content-Encoding"] = "gzip"
+                return self._send(200, pack_gzip_bytes, "application/json; charset=utf-8", hdrs)
+            return self._send(200, pack_bytes, "application/json; charset=utf-8", hdrs)
         if path == "/api/auth/change-password" and method == "POST":
             body = self._json_body()
             try:
@@ -491,6 +622,8 @@ class Handler(BaseHTTPRequestHandler):
             ev_type = str(body.get("type") or "").strip()
             if ev_type not in ("pageview", "export"):
                 return self._send_json({"error": "仅允许上报 pageview 或 export 事件"}, 400)
+            if not App.allow_analytics_event(op):
+                return self._send_json({"error": "操作上报过于频繁，请稍后再试"}, 429)
             # page / section / country 只认名录里的值：以前任意登录用户都能往「按国家访问分布」里写任意文本（审计 F-45）
             dims = analytics.sanitize_event(body.get("page"), body.get("section"), body.get("country"), store.country_codes())
             self._record_event(
@@ -500,13 +633,14 @@ class Handler(BaseHTTPRequestHandler):
                 page=dims["page"],
                 section=dims["section"],
                 country=dims["country"],
-                industry=body.get("industry") or "",
-                detail=body.get("detail") or "",
+                industry=_as_text(body.get("industry"), "", limit=32),
+                detail=_as_text(body.get("detail"), "", limit=200),
             )
             return self._send_json({"ok": True})
 
         if path == "/api/server-info" and method == "GET":
-            return self._send_json(App.server_info())
+            info = App.server_info()
+            return self._send_json(info, headers=_etag_headers(info.get("tablesVersion")))
 
         # ---- 管理员专属接口：备份 / 账号 / 访问运营（仅 admin） ----
         if path.startswith("/api/backups") or path.startswith("/api/users") or path.startswith("/api/analytics/"):
@@ -517,11 +651,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"backups": store.backups()})
             m = BACKUP_RE.match(path)
             if m and method == "POST":
+                self._read_body()
                 bid = unquote(m.group(1))
                 try:
-                    out = store.restore(bid, op)
+                    out = store.restore(bid, op, expected_version=_if_match_version(self.headers))
                     self._record_event("write", user=op, role=role, page="config", section="backups", detail=f"恢复备份 {bid}")
-                    return self._send_json(out)
+                    return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
                 except KeyError:
                     return self._send_json({"error": "没有这个备份"}, 404)
 
@@ -535,6 +670,7 @@ class Handler(BaseHTTPRequestHandler):
                         body.get("password"),
                         body.get("role"),
                         display_name=body.get("displayName", ""),
+                        must_change_password=body.get("mustChangePassword") is True,
                     )
                 except auth.AuthError as e:
                     return self._send_json({"error": e.message}, e.status)
@@ -547,6 +683,7 @@ class Handler(BaseHTTPRequestHandler):
             if m and method == "POST":
                 target_user, action = unquote(m.group(1)), m.group(2)
                 if action == "delete":
+                    self._read_body()
                     try:
                         App.auth.delete_user(target_user, actor=op)
                     except auth.AuthError as e:
@@ -565,6 +702,8 @@ class Handler(BaseHTTPRequestHandler):
                         kw["disabled"] = body["disabled"] is True  # 只认布尔：字符串 "false" 不能被当成 true
                     if body.get("password") is not None:
                         kw["password"] = body["password"]
+                    if body.get("mustChangePassword") is not None:
+                        kw["must_change_password"] = body["mustChangePassword"] is True
                     try:
                         # actor = 操作者：不能改自己的角色 / 停用自己 / 给自己重置口令（审计 F-42）
                         user = App.auth.update_user(target_user, actor=op, **kw)
@@ -603,7 +742,44 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"error": "访客账号无权访问数据管理功能"}, 403)
 
         if path == "/api/tables" and method == "GET":
-            return self._send_json({"tables": store.schema(), "meta": store.pack_meta()})
+            tables_meta, pack_meta, ver = store.schema_snapshot()
+            return self._send_json({"tables": tables_meta, "meta": pack_meta, "tablesVersion": ver}, headers=_etag_headers(ver))
+        if path in ("/api/tables/raw-clean/preview", "/api/tables/raw-clean/apply", "/api/tables/raw-clean/export") and method == "POST":
+            body, data, decisions = self._parse_raw_clean_body()
+            if path == "/api/tables/raw-clean/preview":
+                out = store.preview_raw_upload(data, decisions)
+                return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
+            if path == "/api/tables/raw-clean/apply":
+                mode = str(body.get("mode") or "upsert")
+                if mode not in ("upsert", "replace"):
+                    return self._send_json({"error": "mode 只能是 upsert / replace"}, 400)
+                return self._write(
+                    lambda: store.apply_raw_clean(
+                        data,
+                        decisions,
+                        mode=mode,
+                        partial=body.get("partial") is True,
+                        operator=op,
+                        expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                    ),
+                    reject_status=409,
+                    on_ok=lambda out: self._record_event(
+                        "import",
+                        user=op,
+                        role=role,
+                        page="config",
+                        detail=f"原始全量表清洗入库（{mode}，清洗 {out.get('summary', {})}）",
+                    ),
+                )
+            kind = "review" if body.get("kind") == "review" else "cleaned"
+            xlsx_bytes, fname = store.export_raw_clean(data, decisions, kind=kind)
+            self._record_event("export", user=op, role=role, page="config", detail=f"导出清洗结果 {fname}")
+            return self._send(
+                200,
+                xlsx_bytes,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                {"Content-Disposition": f"attachment; filename=\"raw-clean.xlsx\"; filename*=UTF-8''{quote(fname)}"},
+            )
         m = TABLE_PATH_RE.match(path)
         if m:
             table, action = unquote(m.group(1)), m.group(2)
@@ -612,9 +788,10 @@ class Handler(BaseHTTPRequestHandler):
             reserved = {"q", "sort", "desc", "offset", "limit", "weekFrom", "weekTo", "format", "filtered"}
             filters = {k: v for k, v in qs.items() if k not in reserved}
             if action is None and method == "GET":
+                offset = max(0, int(qs.get("offset") or 0))
+                limit = min(max(1, int(qs.get("limit") or 100)), 5000)
                 return self._send_json(store.query(table, filters, qs.get("q", ""), qs.get("sort"), qs.get("desc") == "1",
-                                                   int(qs.get("offset") or 0), min(int(qs.get("limit") or 100), 5000),
-                                                   qs.get("weekFrom"), qs.get("weekTo")))
+                                                   offset, limit, qs.get("weekFrom"), qs.get("weekTo")))
             if action == "rows" and method == "POST":
                 body = self._json_body()
                 upserts_raw, deletes_raw = body.get("upserts"), body.get("deletes")
@@ -629,8 +806,10 @@ class Handler(BaseHTTPRequestHandler):
                 deletes = [str(x) for x in deletes_raw]
                 # reason 强制成字符串并限长：以前传数组 / 对象会在写备份清单时抛 TypeError → 500（审计 F-51）
                 reason = _as_text(body.get("reason"), "管理台编辑")
+                expected_v = _if_match_version(self.headers) or body.get("expectedVersion")
+                is_patch = body.get("patch") is True
                 return self._write(
-                    lambda: store.apply(table, upserts, deletes, reason, op),
+                    lambda: store.apply(table, upserts, deletes, reason, op, expected_version=expected_v, patch=is_patch),
                     on_ok=lambda _: self._record_event(
                         "write", user=op, role=role, page="config", detail=f"{table}：{reason}（写入 {len(upserts)} / 删除 {len(deletes)}）"
                     ),
@@ -647,7 +826,7 @@ class Handler(BaseHTTPRequestHandler):
                     w = csv.writer(buf, lineterminator="\r\n")
                     w.writerow(cols)
                     for r in rows:
-                        w.writerow([r.get(c, "") for c in cols])
+                        w.writerow([_csv_cell_safe(r.get(c, "")) for c in cols])
                     body, ext, ctype = buf.getvalue().encode("utf-8-sig"), "csv", "text/csv; charset=utf-8"
                 else:
                     body, ext = xlsx_io.write_xlsx(cols, rows, table), "xlsx"
@@ -662,6 +841,13 @@ class Handler(BaseHTTPRequestHandler):
                     rows = store.parse_upload(table, self._read_body(MAX_UPLOAD))
                 except BodyError:
                     raise  # 超限 / 读不了不是「文件有问题」：交给 _guarded 按请求体自己的状态码回（413 等）
+                except raw_cleaner.RawFullTableDetected as e:
+                    return self._send_json({
+                        "error": str(e),
+                        "code": "raw_full_table_detected",
+                        "sheet": e.sheet,
+                        "matchedColumns": e.matched_columns,
+                    }, 400)
                 except ValueError as e:  # 坏 xlsx 也是 ValueError 的子类（xlsx_io.XlsxError）→ 400，不落成 500（审计 F-32）
                     return self._send_json({"error": str(e)}, 400)
                 mode = qs.get("mode", "upsert")
@@ -669,8 +855,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "mode 只能是 upsert / replace"}, 400)
                 if qs.get("dryRun") == "1":
                     from validate import summarize
-                    results = store.validate(table, rows)
-                    out = {"dryRun": True, "results": results, "summary": summarize(results), "rows": len(rows)}
+                    results = store.validate(table, rows, replace=(mode == "replace"))
+                    out = {
+                        "dryRun": True,
+                        "results": results,
+                        "summary": summarize(results),
+                        "rows": len(rows),
+                        "entityCheck": store.entity_check(table, rows),
+                    }
                     if qs.get("echo") == "1":
                         out["columns"] = store.template_columns(table)
                         keep = {r["line"] for r in results if r["status"] != "unchanged"}
@@ -678,7 +870,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json(out)
                 return self._write(
                     lambda: store.apply(table, rows, (), f"导入-{table}", op,
-                                        partial=qs.get("partial") == "1", replace=mode == "replace"),
+                                        partial=qs.get("partial") == "1", replace=mode == "replace",
+                                        expected_version=_if_match_version(self.headers)),
                     reject_status=409,
                     on_ok=lambda _: self._record_event(
                         "import", user=op, role=role, page="config", detail=f"导入 {table}（{mode}，{len(rows)} 行）"
@@ -689,21 +882,26 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/price-adjudication" and method == "GET":
             offset = max(0, int(qs.get("offset") or 0))
             limit = min(max(1, int(qs.get("limit") or 50)), 500)
-            return self._send_json(store.adjudication_queue(
-                queue=qs.get("queue") or "spread",
-                cc=qs.get("cc") or "",
-                industry=qs.get("industry") or "",
-                brand=qs.get("brand") or "",
-                model=qs.get("model") or "",
-                platform=qs.get("platform") or "",
-                q=qs.get("q") or "",
-                offset=offset,
-                limit=limit,
-            ))
+            try:
+                res = store.adjudication_queue(
+                    queue=qs.get("queue") or "spread",
+                    cc=qs.get("cc") or "",
+                    industry=qs.get("industry") or "",
+                    brand=qs.get("brand") or "",
+                    model=qs.get("model") or "",
+                    platform=qs.get("platform") or "",
+                    q=qs.get("q") or "",
+                    offset=offset,
+                    limit=limit,
+                )
+                return self._send_json(res, headers=_etag_headers(res.get("tablesVersion")))
+            except ValueError as e:
+                return self._send_json({"error": str(e)}, 400)
         m_adj = ADJ_DETAIL_RE.match(path)
         if m_adj and method == "GET":
             try:
-                return self._send_json(store.adjudication_detail(m_adj.group(1)))
+                res = store.adjudication_detail(m_adj.group(1))
+                return self._send_json(res, headers=_etag_headers(res.get("tablesVersion")))
             except KeyError:
                 return self._send_json({"error": "找不到这个取价组（可能已被删除或改动）"}, 404)
 
@@ -715,7 +913,8 @@ class Handler(BaseHTTPRequestHandler):
             counts = {}
             for i in issues:
                 counts[i["kind"]] = counts.get(i["kind"], 0) + 1
-            offset, limit = int(qs.get("offset") or 0), min(int(qs.get("limit") or 200), 20000)
+            offset = max(0, int(qs.get("offset") or 0))
+            limit = min(max(1, int(qs.get("limit") or 200)), 20000)
             return self._send_json({
                 "total": len(shown),
                 "counts": counts,
@@ -768,10 +967,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"error": "action 必须是字符串，changes 必须是对象"}, 400)
             try:
                 out = store.resolve_issue(m.group(1), body.get("action"), body.get("rowId"),
-                                          body.get("changes"), _as_text(body.get("note"), ""), op)
+                                          body.get("changes"), _as_text(body.get("note"), ""), op,
+                                          expected_version=_if_match_version(self.headers) or body.get("expectedVersion"))
                 self._record_event("write", user=op, role=role, page="config", section="price",
                                    detail=f"处理异常 {m.group(1)} ({body.get('action')})")
-                return self._send_json(out)
+                return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
             except KeyError:
                 return self._send_json({"error": "这条问题不存在或已处理"}, 404)
             except ValueError as e:
@@ -785,7 +985,7 @@ class Handler(BaseHTTPRequestHandler):
             out = fn()
             if on_ok is not None:
                 on_ok(out)
-            return self._send_json(out)
+            return self._send_json(out, headers=_etag_headers(out.get("tablesVersion") if isinstance(out, dict) else None))
         except WriteRejected as e:
             from validate import summarize
             return self._send_json({"error": str(e), "results": e.results, "summary": summarize(e.results)}, reject_status)
@@ -852,8 +1052,15 @@ class Handler(BaseHTTPRequestHandler):
     def _guarded(self, method):
         try:
             return self._api(method)
-        except BodyError as e:  # 请求体读不了：用它自己的状态码（400 / 408 / 413），不混进「请求无效」
+        except BodyError as e:  # 请求体读不了：用它自己的状态码（400 / 408 / 413 / 415），不混进「请求无效」
             return self._send_json({"error": e.message}, e.status)
+        except VersionConflict as e:
+            return self._send_json({
+                "error": str(e),
+                "code": "version_conflict",
+                "expectedVersion": e.expected,
+                "currentVersion": e.current,
+            }, 409)
         except (ValueError, json.JSONDecodeError) as e:
             return self._send_json({"error": f"请求无效：{e}"}, 400)
         except WriteFailed as e:
@@ -900,6 +1107,7 @@ def _parse_args(argv):
 
 class _Server(ThreadingHTTPServer):
     allow_reuse_address = True
+    daemon_threads = True
 
     def server_bind(self):
         # 绕过 HTTPServer.server_bind 里的 socket.getfqdn()（离线/局域网 DNS 反向查询常卡 30 秒+）
@@ -946,6 +1154,12 @@ def main():
         print(f"[pricelens-server] 监听地址：http://{host}:{port}")
     print(f"[pricelens-server] web={WEB_DIR}  data={DATA_DIR}")
     print(f"[pricelens-server] 数据：{'data/tables/（11 张表）' if App.store.pack else '无（data/tables/ 为空，前端用内置数据）'}")
+    if App.auth.generated_passwords:
+        print("[pricelens-server] 已生成随机初始口令（首次登录后须修改密码）：")
+        for uname, role_name, pwd in App.auth.generated_passwords:
+            print(f"[pricelens-server]   · {uname} ({role_name}): {pwd}")
+    if App.lan_mode:
+        print("[pricelens-server] 安全：已启用 --lan 严格模式（/api/pack 需登录；写接口严格同源 + JSON）。局域网分发建议前置 HTTPS 代理（X-Forwarded-Proto: https 或 PRICLENS_COOKIE_SECURE=1）")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

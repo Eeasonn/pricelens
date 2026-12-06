@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useFilters } from '../state/FiltersContext';
+import { useConfigVersion } from '../state/benchmark';
 import ChartContentBar from '../components/ChartContentBar';
 import PriceTrend from '../chart/PriceTrend';
 import ColumnsView from '../chart/PriceTrend/ColumnsView';
@@ -8,6 +9,7 @@ import { buildProductTree } from '../components/ProductCascader/tree';
 import TrendTables, { type DetailBucket, type TableGroup } from '../chart/PriceTrend/TrendTables';
 import { color, radius, shadow, space } from '../theme/tokens';
 import { useSlotUi } from '../components/ProductPicker/slotUi';
+import { useChartContent } from '../state/chartContent';
 import FloatingQuickMenu from '../components/FloatingQuickMenu';
 import { effectiveColumnsLayout } from '../chart/PriceTrend/columnsModel';
 
@@ -16,14 +18,16 @@ import { effectiveColumnsLayout } from '../chart/PriceTrend/columnsModel';
  *  图下明细与主图共用可见时间窗口和产品系列。 */
 export default function Dashboard() {
   const { state, actions } = useFilters();
+  const configVersion = useConfigVersion();
   const { mergeView } = useSlotUi();
+  const { priceSubview } = useChartContent();
   // 分列视图（显示 = 品牌）：合并开着时图是一张合并图，走 PriceTrend（旧会话可能存着 columns + 合并）
   const columnsMode = state.viewMode === 'columns' && !mergeView;
   const horizontalSlots = !mergeView && ((state.viewMode === 'compare' && state.mains.length >= 2) || columnsMode);
   // 分列视图的列组（columnsOf：选择 = mains 在册选择全集，按品牌分组；品牌序 = 产品树序）
   const brandOrder = useMemo(
     () => buildProductTree(state.industry, state.countryCode).map((b) => b.key),
-    [state.industry, state.countryCode],
+    [state.industry, state.countryCode, configVersion],
   );
   const columnGroups = useMemo(
     () => (columnsMode ? columnsOf(state.mains, { countryCode: state.countryCode, brandOrder }) : []),
@@ -55,8 +59,8 @@ export default function Dashboard() {
           {/* 图表全家桶（§6：标题+价格类型/汇总 + 图主体 + 刷选 + 下钻）；
               内层 minWidth 保住图表可读下限，窄视口卡内横向拖动
               （lpl-card-scroll = 189 轮：恒显横向滚动条，窄屏不误以为内容被裁） */}
-          <div className="lpl-card-scroll" style={{ padding: space.lg, overflowX: 'auto' }}>
-            <div style={{ minWidth: horizontalSlots ? 0 : 880 }}>
+          <div className="lpl-card-scroll lpl-card-body-pad" style={{ overflowX: 'auto' }}>
+            <div className={horizontalSlots ? undefined : 'lpl-chart-inner'}>
               {columnsMode ? (
                 <ColumnsView
                   groups={columnGroups}
@@ -76,14 +80,14 @@ export default function Dashboard() {
         </section>
         {/* 价差与明细（第118轮合并宽表；第一百二十三轮按主分析组分块）：
             与图上同一可见时间段同源取数 */}
-        {trendWindow.groups.some((g) => g.series.length > 0) && (
+        {priceSubview !== 'platforms' && trendWindow.groups.some((g) => g.series.length > 0) && (
           <section
+            className="lpl-card-body-pad"
             style={{
               marginTop: space.md,
               background: color.canvas,
               boxShadow: shadow.l1,
               borderRadius: radius.card,
-              padding: space.lg,
             }}
           >
             <TrendTables

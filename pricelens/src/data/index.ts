@@ -343,6 +343,8 @@ export interface PricelensDataPack {
     brandOrder?: DimBrandOrder[];
   };
   factPackB64: string;
+  /** 销量表列式 gzip 包（服务端 v2.1 起与静态包同构，优先于明文 sales 对象） */
+  salesPackB64?: string;
   /** 销量表行（已解析：带 modelId）；空 / 缺省 = 销量走估算 */
   sales?: SalesSourceRow[];
   /** 上一代配置映射（当前「型号 × 配置组」→ 上一代配置组列表）；缺省 = 无上一代关系 */
@@ -488,7 +490,12 @@ export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['
     const dimsError = validateDims(dims);
     if (dimsError) return { ok: false, error: dimsError };
     if (typeof p.factPackB64 !== 'string' || !p.factPackB64.trim()) return { ok: false, error: '数据包缺少事实包' };
-    const sales = Array.isArray(p.sales) ? p.sales : [];
+    const sales: SalesSourceRow[] =
+      typeof p.salesPackB64 === 'string' && p.salesPackB64.trim()
+        ? expandStaticSales(gunzipJson<StaticSalesPrevGen['sales']>(p.salesPackB64))
+        : Array.isArray(p.sales)
+          ? p.sales
+          : [];
     const raw = gunzipJson<FactPack>(p.factPackB64);
     validateFactPack(raw);
     const decoded = decodePack(raw);

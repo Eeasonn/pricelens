@@ -117,7 +117,10 @@ export function rulerColumnOf(p: {
   const half = p.chipW / 2;
   if (p.bandRight + GAP + p.chipW + EDGE <= p.plotRight) return { x: p.bandRight + GAP + half, side: 'right' };
   if (p.bandLeft - GAP - p.chipW - EDGE >= p.plotLeft) return { x: p.bandLeft - GAP - half, side: 'left' };
-  return { x: p.bandRight - 10 - half, side: 'inside' };
+  const lo = p.plotLeft + half + EDGE;
+  const hi = p.plotRight - half - EDGE;
+  const raw = p.bandRight - 10 - half;
+  return { x: lo >= hi ? (p.plotLeft + p.plotRight) / 2 : Math.min(Math.max(raw, lo), hi), side: 'inside' };
 }
 
 const BAND_STEPS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10] as const;
@@ -300,7 +303,11 @@ export function rulerLayerOf(p: {
     const a = ruler.state === 'empty' ? null : px(side, ruler.a);
     const b = ruler.state === 'ok' || ruler.state === 'flat' ? px(side, ruler.b) : null;
     const half = RULER_CHIP_H / 2;
-    const clampY = (y: number): number => Math.min(side.bottom - half, Math.max(side.top + half, y));
+    const clampY = (y: number): number => {
+      const lo = side.top + half;
+      const hi = side.bottom - half;
+      return lo >= hi ? (side.top + side.bottom) / 2 : Math.min(hi, Math.max(lo, y));
+    };
     let chipY: number | null = null;
     let drawArrow = false;
     if (ruler.state === 'ok' && a && b) {

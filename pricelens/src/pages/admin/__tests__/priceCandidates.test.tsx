@@ -16,9 +16,13 @@ const mockState = vi.hoisted(() => ({
   issues: [] as CleanIssue[],
 }));
 
-vi.mock('../../../data/serviceMode', () => ({
-  isServiceMode: () => mockState.serviceMode,
-}));
+vi.mock('../../../data/serviceMode', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../data/serviceMode')>();
+  return {
+    ...actual,
+    isServiceMode: () => mockState.serviceMode,
+  };
+});
 
 vi.mock('../../../data/adminApi', async (orig) => {
   const actual = await orig<typeof import('../../../data/adminApi')>();
@@ -221,7 +225,7 @@ describe('价格候选与采信 UI（REQ-13..16）', () => {
     expect(reason).toContain('采信');
   });
 
-  it('TrendTables 展示取价来源（颜色·店铺·采集日期），仅服务器有权用户看到「N 个候选」链接', () => {
+  it('前台 TrendTables 只显示平台粒度，不再显示店铺或「N 个候选」', () => {
     const series: Series = {
       key: 'own-huawei-pura-80__12+256GB',
       isOwn: true,
@@ -258,20 +262,19 @@ describe('价格候选与采信 UI（REQ-13..16）', () => {
       granularity: 'week' as const,
     };
 
-    // 服务器模式 + admin：既见取价来源，也见「3 个候选」直达链接
     mockState.serviceMode = true;
     startAuthSession(Date.now(), { user: 'admin', role: 'admin' });
     const { rerender } = render(<TrendTables {...props} />);
-    expect(screen.getByTestId('detail-candidate-source').textContent).toBe('Obsidian Black · Amazon.sa · 2026-11-25');
-    const link = screen.getByTestId('detail-candidates-link') as HTMLAnchorElement;
-    expect(link.textContent).toContain('3 个候选');
-    expect(link.getAttribute('href')).toContain('openCandidates=1');
-    expect(link.getAttribute('href')).toContain('row=P0000001');
+    expect(screen.getByText('平台')).toBeTruthy();
+    expect(screen.queryByText('平台-店铺')).toBeNull();
+    expect(screen.getByText('Amazon')).toBeTruthy();
+    expect(screen.queryByTestId('detail-candidate-source')).toBeNull();
+    expect(screen.queryByTestId('detail-candidates-link')).toBeNull();
 
-    // 静态只读模式：取价来源照常展示给所有用户，不显示「N 个候选」跳转入口
     mockState.serviceMode = false;
     rerender(<TrendTables {...props} />);
-    expect(screen.getByTestId('detail-candidate-source').textContent).toBe('Obsidian Black · Amazon.sa · 2026-11-25');
+    expect(screen.getByText('Amazon')).toBeTruthy();
+    expect(screen.queryByTestId('detail-candidate-source')).toBeNull();
     expect(screen.queryByTestId('detail-candidates-link')).toBeNull();
   });
 });

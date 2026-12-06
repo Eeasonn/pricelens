@@ -157,7 +157,7 @@ function recentWeekFloor(): string | null {
 /** 价格相近（7 步规则，纯函数）：按 |Δ$| 升序的品牌推荐款；窗口内一个都没有 = [] */
 export function priceMatches(main: ProductSelection, tolPct: number, ctx: RecommendContext): PriceCandidate[] {
   const base = ctx.byGroup.get(groupKeyOf(main.modelId, main.romram));
-  if (!base || base.price.usd == null) return [];
+  if (!base || base.price.usd == null || !(base.price.usd > 0)) return [];
   const baseUsd = base.price.usd;
   const mainBrand = brandOfModel(main.modelId);
   const floor = recentWeekFloor();

@@ -33,6 +33,7 @@ import { setLocalCurrencyByCountry } from './fx';
 import type { Industry } from '../dataModel/types';
 import { convertRangeBuckets } from '../components/FilterBar/timeUtils';
 import { modelIdOf, invalidateLatestPriceCache, productHasDataInCountry, brandOfModel, ownBrand } from '../components/ProductCascader/tree';
+import { seriesKeyMatches, seriesKeyOf } from '../chart/PriceTrend/tableModel';
 import { autoComparesFor, expandV11Cards, migrateV10, mainsValidFor, newCardId, remapMainsForScope, restoreAutoOn, selKey, tidyMains, toggleAllAuto, toggleCardAuto, withAutoOn, withCompares, withComparesAdded } from './mainSelection';
 import { readUrlOverrides, writeUrlPatch, platformUrlParamsOf, platformLevelForChannel } from './urlSync';
 import { normalizeDataScope } from '../dataModel/scope';
@@ -102,12 +103,17 @@ function isStringArray(value: unknown): value is string[] {
  *  显式对象必须 platforms/shopIds 双字符串数组 + seller 字符串|null。本文件
  *  自述威胁模型含「手工编辑过的存储」——坏 platform（如 shopIds 非数组）此前
  *  直通状态树，在 aggregate.effectiveChannelIds 的 .includes 处崩渲染。 */
+function isChannelTypes(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every((t) => t === '1P' || t === '3P' || t === '独立站'));
+}
+
 function isPlatformSelectionShape(value: unknown): boolean {
   if (value === undefined || value === null) return true;
   if (!isRecord(value)) return false;
   return isStringArray(value.platforms)
     && isStringArray(value.shopIds)
-    && (value.seller === undefined || value.seller === null || typeof value.seller === 'string');
+    && (value.seller === undefined || value.seller === null || typeof value.seller === 'string')
+    && isChannelTypes(value.types);
 }
 
 function isProductSelection(value: unknown): value is ProductSelection {
@@ -156,7 +162,8 @@ function isPlatformSelection(value: unknown): value is PlatformSelection | null 
     isRecord(value) &&
     isStringArray(value.platforms) &&
     isStringArray(value.shopIds) &&
-    (value.seller === undefined || value.seller === null || typeof value.seller === 'string')
+    (value.seller === undefined || value.seller === null || typeof value.seller === 'string') &&
+    isChannelTypes(value.types)
   );
 }
 
@@ -537,9 +544,9 @@ function applyScopeDefaults(s: FiltersState, force: boolean): FiltersState {
   return sanitizeBaseline(applyScopeDefaultsStable(s, force));
 }
 
-function switchScope(prev: FiltersState, next: FiltersState, explicitMains = false, explicitTime = false): FiltersState {
+function switchScope(prev: FiltersState, next: FiltersState, explicitMains = false, explicitTime = false, explicitGranularity = false, explicitRange = false): FiltersState {
   const scoped = switchScopeStable(prev, next, explicitMains);
-  return swapRangeSnapshot(prev, scoped, explicitTime);
+  return swapRangeSnapshot(prev, scoped, explicitTime, explicitGranularity, explicitRange);
 }
 
 // 2026-11-09 用户反馈「自动时间不按逻辑来」根因②：手动范围/自动态此前是全局
@@ -548,7 +555,7 @@ function switchScope(prev: FiltersState, next: FiltersState, explicitMains = fal
 // 目标口径无快照（首次到访）= 回自动重算，杜绝串扰。sessionStorage = 标签页各自
 // 持有，双开标签互不污染。
 const rangeSnapKeyOf = (cc: string, industry: string) => `${LPL.filters}.rangeOf.${cc}.${industry}`;
-function swapRangeSnapshot(prev: FiltersState, scoped: FiltersState, explicitTime: boolean): FiltersState {
+function swapRangeSnapshot(prev: FiltersState, scoped: FiltersState, explicitTime: boolean, explicitGranularity = false, explicitRange = false): FiltersState {
   try {
     sessionStorage.setItem(rangeSnapKeyOf(prev.countryCode, prev.industry), JSON.stringify({
       adaptive: prev.adaptive, rangeStart: prev.rangeStart, rangeEnd: prev.rangeEnd,
@@ -559,8 +566,13 @@ function swapRangeSnapshot(prev: FiltersState, scoped: FiltersState, explicitTim
   } catch {
     /* 存储不可用时跳过快照 */
   }
-  // 补丁显式带了时间（Agent 定位固定单周、链接 rs/re）= 以补丁为准，不做快照回填
-  if (explicitTime) return scoped;
+  const convertScopedGranularity = (state: FiltersState): FiltersState => {
+    if (explicitRange || state.granularity === prev.granularity) return state;
+    const conv = convertRangeBuckets(state.rangeStart, state.rangeEnd, prev.granularity, state.granularity);
+    return { ...state, rangeStart: conv.start, rangeEnd: conv.end };
+  };
+  // 补丁显式带了时间（Agent 定位固定单周、链接 rs/re）= 以补丁为准，不做快照回填；但跨口径只切粒度而未传 rs/re 时仍须换算桶 ID
+  if (explicitTime) return convertScopedGranularity(scoped);
   try {
     const raw = sessionStorage.getItem(rangeSnapKeyOf(scoped.countryCode, scoped.industry));
     if (raw) {
@@ -571,8 +583,15 @@ function swapRangeSnapshot(prev: FiltersState, scoped: FiltersState, explicitTim
         let rangeEnd = typeof snap.rangeEnd === 'string' ? snap.rangeEnd : scoped.rangeEnd;
         const snapGran = snap.granularity;
         const isGranularity = (v: unknown): v is Granularity => v === 'week' || v === 'month' || v === 'quarter';
-        // 快照粒度与目标态不一致：恢复快照粒度（桶 id 与粒度同对还原）
-        if (isGranularity(snapGran) && snapGran !== granularity) granularity = snapGran;
+        if (isGranularity(snapGran) && snapGran !== granularity) {
+          if (explicitGranularity) {
+            const conv = convertRangeBuckets(rangeStart, rangeEnd, snapGran, granularity);
+            rangeStart = conv.start;
+            rangeEnd = conv.end;
+          } else {
+            granularity = snapGran;
+          }
+        }
         return {
           ...scoped,
           adaptive: snap.adaptive,
@@ -581,12 +600,13 @@ function swapRangeSnapshot(prev: FiltersState, scoped: FiltersState, explicitTim
           granularity,
         };
       }
-      return scoped;
+      return convertScopedGranularity(scoped);
     }
   } catch {
     /* 坏 JSON：保持现值 */
   }
-  return scoped.adaptive || explicitTime ? scoped : { ...scoped, adaptive: true };
+  const next = scoped.adaptive || explicitTime ? scoped : { ...scoped, adaptive: true };
+  return convertScopedGranularity(next);
 }
 
 /**
@@ -603,10 +623,45 @@ function swapRangeSnapshot(prev: FiltersState, scoped: FiltersState, explicitTim
  *  所有写 mains 的路径（setMains / setCardCompares / addCardCompares / autoMatch 开关 /
  *  set / 迁移 / scope 收口）统一过这里——基准只认「在册的选择」，不猜用户意图。 */
 function sanitizeBaseline(s: FiltersState): FiltersState {
+  const validKeys = new Set<string>();
+  const validSeriesKeys: string[] = [];
+  for (const c of s.mains) {
+    if (c.main != null) {
+      validKeys.add(selKey(c.main));
+      validSeriesKeys.push(seriesKeyOf(c.main));
+    }
+    for (const cmp of c.compares) {
+      validKeys.add(selKey(cmp));
+      validSeriesKeys.push(seriesKeyOf(cmp));
+    }
+  }
+  const hasValidBaselineKey = (k: string): boolean =>
+    validKeys.has(k) || validSeriesKeys.some((sk) => seriesKeyMatches(k, sk));
   const key = s.columns?.baselineKey;
-  if (key == null) return s;
-  const present = s.mains.some((c) => (c.main != null && selKey(c.main) === key) || c.compares.some((sel) => selKey(sel) === key));
-  return present ? s : { ...s, columns: { ...s.columns, baselineKey: null } };
+  const clearMain = key != null && !hasValidBaselineKey(key);
+  const byGroup = s.columns?.baselineByGroup;
+  let nextByGroup: Record<string, string | null> | undefined = byGroup;
+  let groupChanged = false;
+  if (byGroup) {
+    for (const [grp, gKey] of Object.entries(byGroup)) {
+      if (gKey != null && !hasValidBaselineKey(gKey)) {
+        if (!groupChanged) {
+          nextByGroup = { ...byGroup };
+          groupChanged = true;
+        }
+        delete nextByGroup![grp];
+      }
+    }
+  }
+  if (!clearMain && !groupChanged) return s;
+  return {
+    ...s,
+    columns: {
+      ...s.columns,
+      ...(clearMain ? { baselineKey: null } : {}),
+      ...(groupChanged ? { baselineByGroup: nextByGroup } : {}),
+    },
+  };
 }
 
 /**
@@ -732,8 +787,11 @@ function applyUrlOverrides(base: FiltersState): FiltersState {
     // 被移除的矩阵项复活；卡自己的 main（platform、多版本 skuIds）也被 URL 的新建空卡顶掉。
     // restoreAutoOn 兜住「链接直开、持久化里没有的华为主品卡」——自动匹配默认开
     //（2026-11-26 Eason）。
+    const sameScopeAsBase =
+      (urlRest.countryCode ?? base.countryCode) === base.countryCode &&
+      (urlRest.industry ?? base.industry) === base.industry;
     const persistedByKey = new Map(
-      base.mains.flatMap((c) => (c.main ? [[selKey(c.main), c] as const] : [])),
+      sameScopeAsBase ? base.mains.flatMap((c) => (c.main ? [[selKey(c.main), c] as const] : [])) : [],
     );
     const merged = restoreAutoOn(url.filters.mains.map((card) => {
       const prev = card.main ? persistedByKey.get(selKey(card.main)) : undefined;
@@ -759,8 +817,24 @@ function applyUrlOverrides(base: FiltersState): FiltersState {
   // 2026-11-29 审计修复 P2-1：「显式带时间键」= 链接写了 adaptive（rs/re → 固定，
   // 老链接语义不变；ad=1 → 跟随）——跟随态链接不得被目标口径的手动范围快照改成固定。
   const crossScope = withDefaults.countryCode !== base.countryCode || withDefaults.industry !== base.industry;
-  if (!crossScope) return withDefaults;
-  return swapRangeSnapshot(base, withDefaults, url.filters.adaptive !== undefined);
+  if (!crossScope) {
+    if (
+      withDefaults.granularity !== base.granularity &&
+      url.filters.rangeStart === undefined &&
+      url.filters.rangeEnd === undefined
+    ) {
+      const { start, end } = convertRangeBuckets(
+        withDefaults.rangeStart,
+        withDefaults.rangeEnd,
+        base.granularity,
+        withDefaults.granularity,
+      );
+      return { ...withDefaults, rangeStart: start, rangeEnd: end };
+    }
+    return withDefaults;
+  }
+  const explicitRange = url.filters.rangeStart !== undefined || url.filters.rangeEnd !== undefined;
+  return swapRangeSnapshot(base, withDefaults, url.filters.adaptive !== undefined, url.filters.granularity !== undefined, explicitRange);
 }
 
 function loadInitialState(): FiltersState {
@@ -936,6 +1010,19 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
             (clean.industry != null && clean.industry !== s.industry);
           const explicitMains = clean.mains !== undefined && Array.isArray(clean.mains);
           if (!scopeChanged) {
+            if (
+              next.granularity !== s.granularity &&
+              clean.rangeStart === undefined &&
+              clean.rangeEnd === undefined
+            ) {
+              const { start, end } = convertRangeBuckets(
+                next.rangeStart,
+                next.rangeEnd,
+                s.granularity,
+                next.granularity,
+              );
+              next = { ...next, rangeStart: start, rangeEnd: end };
+            }
             if (!explicitMains) return next;
             // R4-S4：同口径显式 mains 规范到当前口径——逐 SKU 过滤 / 同型号首个
             // 合法配置映射 / selKey 去重 / 对比区排重主品；显式空 = 清空态原样落地；
@@ -948,7 +1035,9 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
           // 显式时间键（adaptive/rangeStart/rangeEnd 任一出现在补丁）= Agent 跳转 /
           // 链接 / 用户手选在改时间——目标口径的时间以此为准，不做快照回填/回自动
           const explicitTime = clean.adaptive !== undefined || clean.rangeStart !== undefined || clean.rangeEnd !== undefined;
-          return switchScope(s, next, explicitMains, explicitTime);
+          const explicitRange = clean.rangeStart !== undefined || clean.rangeEnd !== undefined;
+          const explicitGranularity = clean.granularity !== undefined;
+          return switchScope(s, next, explicitMains, explicitTime, explicitGranularity, explicitRange);
         }),
 
       /** 回到默认视图（含数据默认主分析卡 + 其配置对比区）。直接从默认态重建，

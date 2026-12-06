@@ -14,6 +14,7 @@ import { dimRegion } from '../../data';
 import type { DimRegion } from '../../dataModel/types';
 import { motion } from '../../theme/tokens';
 import { prefersReducedMotion } from '../../theme/motion';
+import { useConfigVersion } from '../../state/benchmark';
 
 export interface RegionOption {
   value: string;
@@ -113,7 +114,8 @@ export interface RegionCountrySelectProps {
 }
 
 export default function RegionCountrySelect({ value, onChange, size, placeholder, ariaLabel, allowClear = false, id, style }: RegionCountrySelectProps): ReactNode {
-  const options = useMemo(() => buildRegionOptions(dimRegion), []);
+  const configVersion = useConfigVersion();
+  const options = useMemo(() => buildRegionOptions(dimRegion), [configVersion]);
   return (
     <Cascader
       id={id}

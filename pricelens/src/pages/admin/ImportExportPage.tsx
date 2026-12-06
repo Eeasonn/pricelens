@@ -9,31 +9,39 @@
 //    时间匹配 / 产品树 / 链接运营表 / 国家默认平台 / 对比品牌配置 / 补采任务 的模板导出与导入。
 // ============================================================
 import { useMemo, useRef, useState } from 'react';
-import { Alert, App, Button, Checkbox, Modal, Radio, Select, Space, Table, Upload } from 'antd';
+import { Alert, App, Button, Checkbox, Modal, Radio, Segmented, Select, Space, Table, Upload } from 'antd';
 import { DownloadOutlined, InboxOutlined, UndoOutlined } from '@ant-design/icons';
 import {
   ADMIN_TABLES,
   AdminApiError,
   apiErrorText,
+  applyRawPriceClean,
   downloadExport,
+  downloadRawCleanXlsx,
   exportUrl,
   importFile,
+  previewRawPriceFile,
   queryTable,
   refreshNote,
   refreshPack,
   restoreBackup,
   rowsToCsv,
   type AdminTable,
+  type EntityCheckSimilarCandidate,
+  type EntityCheckSimilarProduct,
   type ImportResult,
+  type RawCleanDecisions,
+  type RawCleanPreview,
   type RowResult,
   type TableRow,
 } from '../../data/adminApi';
 import { canRestoreBackups, useRole } from '../../access/role';
-import { color, radius, space } from '../../theme/tokens';
+import { color, errorSoftInk, radius, space } from '../../theme/tokens';
 import { AdminCard, StatusTag, adminFont, formatInt, weekLabel, type TagTone } from './adminUi';
 import { isServiceMode } from '../../data/serviceMode';
 import { estimateImportSideEffects, hasImportSideEffects, loadSideEffectTables, type SideEffectTables } from './importSideEffects';
 import { localizeReason } from './useDraftRows';
+import { EntityReconciliationCard, RawPriceCleanerPanel } from './RawCleanerPanel';
 import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 
 const STATUS: Record<RowResult['status'], { label: string; tone: TagTone }> = {
@@ -74,9 +82,15 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
   const canUndo = canRestoreBackups(role);
   const [table, setTable] = useState<AdminTable>(defaultTable ?? tables[0]);
   const [mode, setMode] = useState<'upsert' | 'replace'>('upsert');
+  const [cleanFlow, setCleanFlow] = useState<'standard' | 'raw'>('standard');
+  const [rawHandoff, setRawHandoff] = useState<{ sheet?: string; matchedColumns?: string[]; message: string } | null>(null);
+  const [rawPreview, setRawPreview] = useState<RawCleanPreview | null>(null);
+  const [rawDecisions, setRawDecisions] = useState<RawCleanDecisions>({ modelMap: {}, countryMap: {}, autoDeclareNew: false });
   const [replaceConfirmed, setReplaceConfirmed] = useState(false);
   const [file, setFile] = useState<Blob | null>(null);
   const [fileName, setFileName] = useState('');
+  const rawFileRef = useRef<Blob | null>(null);
+  const rawFileNameRef = useRef('');
   const [dryBusy, setDryBusy] = useState(false);
   const [committing, setCommitting] = useState(false);
   const busy = dryBusy || committing;
@@ -100,28 +114,59 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     setError(null);
     setFile(null);
     setFileName('');
+    rawFileRef.current = null;
+    rawFileNameRef.current = '';
     setDone(null);
     setLineMap(null);
     setTableRows(null);
     setSideTables(null);
+    setRawHandoff(null);
+    setRawPreview(null);
+    setRawDecisions({ modelMap: {}, countryMap: {}, autoDeclareNew: false });
     setReplaceConfirmed(false);
     parsed.current = null;
   };
 
-  const runDry = async (body: Blob, t: AdminTable = table, m: 'upsert' | 'replace' = mode): Promise<void> => {
+  const runRawPreview = async (body: Blob, decisions: RawCleanDecisions): Promise<void> => {
     const seq = ++drySeqRef.current;
     setDryBusy(true);
     setError(null);
+    setRawHandoff(null);
+    setDone(null);
+    try {
+      const prev = await previewRawPriceFile(body, decisions);
+      if (seq !== drySeqRef.current) return;
+      setRawPreview(prev);
+    } catch (e) {
+      if (seq !== drySeqRef.current) return;
+      setRawPreview(null);
+      setError(apiErrorText(e));
+    } finally {
+      if (seq === drySeqRef.current) setDryBusy(false);
+    }
+  };
+
+  const runDry = async (
+    body: Blob,
+    t: AdminTable = table,
+    m: 'upsert' | 'replace' = mode,
+    mapOverride: Map<number, number> | null = lineMap,
+  ): Promise<void> => {
+    const seq = ++drySeqRef.current;
+    setDryBusy(true);
+    setError(null);
+    setRawHandoff(null);
+    setRawPreview(null);
     setDone(null);
     try {
       const r = await importFile(t, body, { mode: m, dryRun: true, echo: true });
       if (seq !== drySeqRef.current) return;
       parsed.current =
         r.columns && r.parsedRows
-          ? { columns: r.columns, rows: r.parsedRows.map((x) => ({ ...x, origLine: x.line })) }
+          ? { columns: r.columns, rows: r.parsedRows.map((x) => ({ ...x, origLine: mapOverride?.get(x.line) ?? x.line })) }
           : null;
       // 原因里的「第 N 行」换成用户原文件的行号（审计 C-27）：只在数据入口做一次，渲染处不再重复处理
-      setResult({ ...r, results: localizeReasons(r.results, lineMap) });
+      setResult({ ...r, results: localizeReasons(r.results, mapOverride) });
       // 价格主表：顺手读出比对用的各表，估这次导入会连带往别的表写什么（审计 C-26）；读不到就不显示
       const sideP = t === '价格主表' ? loadSideEffectTables().catch(() => null) : Promise.resolve(null);
       const total = await queryTable(t, { limit: 1 });
@@ -131,6 +176,12 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     } catch (e) {
       if (seq !== drySeqRef.current) return;
       setResult(null);
+      if (e instanceof AdminApiError && e.code === 'raw_full_table_detected') {
+        const sheet = typeof e.meta?.sheet === 'string' ? e.meta.sheet : undefined;
+        const matched = Array.isArray(e.meta?.matchedColumns) ? e.meta.matchedColumns.map(String) : undefined;
+        setRawHandoff({ sheet, matchedColumns: matched, message: e.message });
+        return;
+      }
       setError(apiErrorText(e));
     } finally {
       if (seq === drySeqRef.current) setDryBusy(false);
@@ -189,6 +240,79 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     });
   };
 
+  const commitRaw = async (): Promise<void> => {
+    const srcFile = rawFileRef.current ?? file;
+    if (!srcFile) return;
+    setCommitting(true);
+    setError(null);
+    try {
+      const r = await applyRawPriceClean(srcFile, rawDecisions, { mode: 'upsert', partial: false });
+      const refreshed = await refreshPack();
+      setDone({ backupId: r.backupId, summary: r.summary });
+      setRawPreview(null);
+      const msg = `清洗入库完成，备份编号 ${r.backupId ?? '—'}${refreshNote(refreshed)}`;
+      if (refreshed.ok) message.success(msg);
+      else message.warning(msg);
+      await onDone?.();
+    } catch (e) {
+      setError(apiErrorText(e));
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const adoptSimilarEntity = async (sp: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate): Promise<void> => {
+    const p = parsed.current;
+    if (!p || mode === 'replace') return;
+    const rows = p.rows.map((x) => {
+      if (table === '对标表') {
+        const mb = (x.row['主品牌'] ?? '').trim();
+        const mm = (x.row['主型号'] ?? '').trim();
+        const cb = (x.row['竞品品牌'] ?? '').trim();
+        const cm = (x.row['竞品型号'] ?? '').trim();
+        const hitMain = (!sp.brand || mb === sp.brand) && mm === sp.rawModel;
+        const hitComp = (!sp.brand || cb === sp.brand) && cm === sp.rawModel;
+        if (!hitMain && !hitComp) return x.row;
+        return {
+          ...x.row,
+          ...(hitMain ? { ...(cand.brand ? { 主品牌: cand.brand } : {}), 主型号: cand.model } : {}),
+          ...(hitComp ? { ...(cand.brand ? { 竞品品牌: cand.brand } : {}), 竞品型号: cand.model } : {}),
+        };
+      }
+      const matchInd = !sp.industry || (x.row['产业'] ?? '').trim() === sp.industry;
+      const matchBrand = !sp.brand || (x.row['品牌'] ?? '').trim() === sp.brand;
+      const matchModel = (x.row['型号'] ?? '').trim() === sp.rawModel;
+      if (!matchInd || !matchBrand || !matchModel) return x.row;
+      return {
+        ...x.row,
+        ...(cand.brand ? { 品牌: cand.brand } : {}),
+        型号: cand.model,
+      };
+    });
+    const nextMap = new Map(p.rows.map((x, i) => [i + 2, x.origLine]));
+    const blob = rowsToCsv(p.columns, rows);
+    const seq = ++drySeqRef.current;
+    setDryBusy(true);
+    setError(null);
+    try {
+      const r = await importFile(table, blob, { mode, dryRun: true, echo: true });
+      if (seq !== drySeqRef.current) return;
+      setFile(blob);
+      setLineMap(nextMap);
+      setFileName(`${fileName.replace(/（已统一标准品名）$/, '')}（已统一标准品名）`);
+      parsed.current =
+        r.columns && r.parsedRows
+          ? { columns: r.columns, rows: r.parsedRows.map((x) => ({ ...x, origLine: nextMap.get(x.line) ?? x.line })) }
+          : null;
+      setResult({ ...r, results: localizeReasons(r.results, nextMap) });
+    } catch (e) {
+      if (seq !== drySeqRef.current) return;
+      setError(apiErrorText(e));
+    } finally {
+      if (seq === drySeqRef.current) setDryBusy(false);
+    }
+  };
+
   /** 一键替换建议值：把该行该列换成建议值，把文件里「有改动 / 有错」的行重新组成 csv 再校验
    *  （原样导回的未变行按行更新本来就不入库，不必重交）；之后入库也用这份 csv。
    *  整表替换模式下不可用——重交的 csv 只含改动行，会把其余行当成「文件里没有」而删除。 */
@@ -201,15 +325,15 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     const nextMap = new Map(p.rows.map((x, i) => [i + 2, x.origLine]));
     const blob = rowsToCsv(p.columns, rows);
     const seq = ++drySeqRef.current;
-    setFile(blob);
-    setLineMap(nextMap);
-    setFileName(`${fileName.replace(/（已替换建议值）$/, '')}（已替换建议值）`);
-    // runDry 读 lineMap 状态：本轮直接用新映射
+    // 先校验再替换当前文件与映射：校验失败时保留上一次已成功的校验状态（Batch 3）
     setDryBusy(true);
     setError(null);
     try {
       const r = await importFile(table, blob, { mode, dryRun: true, echo: true });
       if (seq !== drySeqRef.current) return;
+      setFile(blob);
+      setLineMap(nextMap);
+      setFileName(`${fileName.replace(/（已替换建议值）$/, '')}（已替换建议值）`);
       parsed.current = r.columns && r.parsedRows ? { columns: r.columns, rows: r.parsedRows.map((x) => ({ ...x, origLine: nextMap.get(x.line) ?? x.line })) } : null;
       setResult({ ...r, results: localizeReasons(r.results, nextMap) });
     } catch (e) {
@@ -226,7 +350,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
   const presentIds = useMemo(() => new Set((result?.results ?? []).filter((r) => r.status !== 'error' && r.rowId).map((r) => r.rowId)), [result]);
   const errorExistingIds = useMemo(() => new Set((result?.results ?? []).filter((r) => r.status === 'error' && r.rowId).map((r) => r.rowId)), [result]);
   const missingFromFile = mode === 'replace' && tableRows != null ? Math.max(0, tableRows - presentIds.size - errorExistingIds.size) : 0;
-  const willDelete = mode === 'replace' && tableRows != null ? Math.max(0, tableRows - presentIds.size) : 0;
+  const willDelete = mode === 'replace' && tableRows != null ? Math.max(0, tableRows - presentIds.size - errorExistingIds.size) : 0;
 
   const visibleResults = useMemo(() => {
     const rs = result?.results ?? [];
@@ -255,16 +379,18 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
   }
 
   const body = (
-    <div>
+    <div style={{ minWidth: 0, maxWidth: '100%' }}>
       <Space wrap size={space.base} align="center" style={{ marginBottom: space.md }}>
         {tables.length > 1 && (
           <Space size={space.sm}>
             <span style={{ fontSize: adminFont.body, color: color.body }}>表</span>
             <Select
+              size="small"
               value={table}
               disabled={committing}
               onChange={(v) => {
                 setTable(v);
+                if (v !== '价格主表') setCleanFlow('standard');
                 reset();
               }}
               options={tables.map((t) => ({ value: t, label: t }))}
@@ -273,21 +399,64 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
             />
           </Space>
         )}
-        <Radio.Group
-          value={mode}
-          disabled={committing}
-          onChange={(e) => {
-            const nextMode = e.target.value as 'upsert' | 'replace';
-            setMode(nextMode);
-            setReplaceConfirmed(false);
-            if (file) void runDry(file, table, nextMode);
-          }}
-          optionType="button"
-          options={[
-            { value: 'upsert', label: '按行更新（默认）' },
-            { value: 'replace', label: '整表替换' },
-          ]}
-        />
+        {table === '价格主表' && (
+          <Segmented
+            size="small"
+            aria-label="导入方式"
+            data-testid="import-flow-switch"
+            value={cleanFlow}
+            disabled={busy}
+            onChange={(v) => {
+              const nextFlow = v as 'standard' | 'raw';
+              setCleanFlow(nextFlow);
+              if (nextFlow === 'raw') {
+                setMode('upsert');
+                setReplaceConfirmed(false);
+              }
+              setError(null);
+              setRawHandoff(null);
+              const srcFile = rawFileRef.current ?? file;
+              if (nextFlow === 'raw' && srcFile) {
+                void runRawPreview(srcFile, rawDecisions);
+              } else if (nextFlow === 'standard' && srcFile) {
+                setRawPreview(null);
+                void runDry(srcFile, table, mode, null);
+              }
+            }}
+            options={[
+              { label: '标准模板导入', value: 'standard' },
+              { label: '原始全量表智能清洗', value: 'raw' },
+            ]}
+          />
+        )}
+        {cleanFlow === 'raw' ? (
+          <StatusTag tone="neutral">按行更新</StatusTag>
+        ) : (
+          <Radio.Group
+            size="small"
+            value={mode}
+            disabled={committing}
+            onChange={(e) => {
+              const nextMode = e.target.value as 'upsert' | 'replace';
+              setMode(nextMode);
+              setReplaceConfirmed(false);
+              if (nextMode === 'replace' && rawFileRef.current && rawFileRef.current !== file) {
+                const orig = rawFileRef.current;
+                setFile(orig);
+                setFileName(rawFileNameRef.current);
+                setLineMap(null);
+                void runDry(orig, table, nextMode, null);
+              } else if (file) {
+                void runDry(file, table, nextMode, lineMap);
+              }
+            }}
+            optionType="button"
+            options={[
+              { value: 'upsert', label: '按行更新（默认）' },
+              { value: 'replace', label: '整表替换' },
+            ]}
+          />
+        )}
       </Space>
       <BorderBeamBox active={busy} testId="import-upload-beam" style={{ display: 'flow-root', height: 142 }}>
         <Upload.Dragger
@@ -296,9 +465,15 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
           showUploadList={false}
           beforeUpload={(f) => {
             setLineMap(null);
+            rawFileRef.current = f;
+            rawFileNameRef.current = f.name;
             setFile(f);
             setFileName(f.name);
-            void runDry(f, table, mode);
+            if (table === '价格主表' && cleanFlow === 'raw') {
+              void runRawPreview(f, rawDecisions);
+            } else {
+              void runDry(f, table, mode, null);
+            }
             return false;
           }}
           disabled={busy}
@@ -307,10 +482,42 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
           <p style={{ margin: 0, color: color.mute }}>
             <InboxOutlined style={{ fontSize: 24 }} />
           </p>
-          <p style={{ margin: `${space.xs}px 0 0`, fontSize: adminFont.body, color: color.ink }}>{fileName || '把导出的模板改好后拖到这里，或点击选择 xlsx / csv'}</p>
-          <p style={{ margin: `${space.xs}px 0 0`, fontSize: adminFont.note, color: color.mute }}>{busy ? '正在校验与处理数据…' : '先校验、不入库；看完校验结果再决定入库'}</p>
+          <p style={{ margin: `${space.xs}px 0 0`, fontSize: adminFont.body, color: color.ink }}>
+            {fileName || (cleanFlow === 'raw' ? '把公司原始「全量表」xlsx / csv 拖到这里，或点击选择' : '把导出的模板改好后拖到这里，或点击选择 xlsx / csv')}
+          </p>
+          <p style={{ margin: `${space.xs}px 0 0`, fontSize: adminFont.note, color: color.mute }}>
+            {busy ? '正在校验与处理数据…' : cleanFlow === 'raw' ? '自动识别双语表头与型号规格、拆出标准价格表与待人工确认清单' : '先校验、不入库；看完校验结果再决定入库'}
+          </p>
         </Upload.Dragger>
       </BorderBeamBox>
+
+      {rawHandoff && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginTop: space.md }}
+          data-testid="raw-handoff-alert"
+          message={rawHandoff.sheet ? `检测到原始「全量表」（页签：${rawHandoff.sheet}）` : '检测到原始「全量表」格式'}
+          description={rawHandoff.message}
+          action={
+            <Button
+              size="small"
+              type="primary"
+              data-testid="switch-to-raw-cleaner"
+              onClick={() => {
+                const srcFile = rawFileRef.current ?? file;
+                setCleanFlow('raw');
+                setMode('upsert');
+                setReplaceConfirmed(false);
+                setRawHandoff(null);
+                if (srcFile) void runRawPreview(srcFile, rawDecisions);
+              }}
+            >
+              切换至智能清洗并预览
+            </Button>
+          }
+        />
+      )}
 
       {error && <Alert type="error" showIcon message={error} style={{ marginTop: space.md }} />}
 
@@ -339,6 +546,28 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
         />
       )}
 
+      {cleanFlow === 'raw' && rawPreview && (
+        <RawPriceCleanerPanel
+          preview={rawPreview}
+          decisions={rawDecisions}
+          busy={busy}
+          canEdit={canEdit}
+          onUpdateDecisions={(next) => {
+            setRawDecisions(next);
+            const srcFile = rawFileRef.current ?? file;
+            if (srcFile) void runRawPreview(srcFile, next);
+          }}
+          onExport={(kind) => {
+            const srcFile = rawFileRef.current ?? file;
+            if (!srcFile) return;
+            void downloadRawCleanXlsx(srcFile, rawDecisions, kind).catch((e) => {
+              message.error(apiErrorText(e));
+            });
+          }}
+          onCommit={() => void commitRaw()}
+        />
+      )}
+
       {result && summary && (
         <div data-testid="import-result" className="lpl-admin-fade-in" style={{ marginTop: space.md }}>
           <div style={{ display: 'flex', gap: space.lg, alignItems: 'baseline', padding: `${space.sm}px 0`, borderBottom: `1px solid ${color.hairline}`, marginBottom: space.md }}>
@@ -346,8 +575,13 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
             <span className="tnum" style={{ fontSize: adminFont.body }}>更新 {formatInt(summary.update)}</span>
             <span className="tnum" style={{ fontSize: adminFont.body }}>新增 {formatInt(summary.new)}</span>
             <span className="tnum" style={{ fontSize: adminFont.body }}>未变 {formatInt(summary.unchanged)}</span>
-            <span className="tnum" style={{ fontSize: adminFont.body, color: errors ? color.error : color.body, fontWeight: errors ? 600 : 400 }}>错误 {formatInt(errors)}</span>
+            <span className="tnum" style={{ fontSize: adminFont.body, color: errors ? errorSoftInk : color.body, fontWeight: errors ? 600 : 400 }}>错误 {formatInt(errors)}</span>
           </div>
+          <EntityReconciliationCard
+            entityCheck={result.entityCheck}
+            busy={busy}
+            onAdoptSimilar={mode === 'upsert' ? (sp, cand) => void adoptSimilarEntity(sp, cand) : undefined}
+          />
           {hasImportSideEffects(sideEffects) && (
             <div
               data-testid="import-side-effects"
@@ -381,55 +615,59 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
               )}
             </div>
           )}
-          <Table<RowResult>
-            className="lpl-admin-table"
-            size="small"
-            rowKey={(r, i) => `${r.line ?? 'x'}-${r.rowId}-${i}`}
-            dataSource={visibleResults}
-            pagination={visibleResults.length > 50 ? { pageSize: 50, showSizeChanger: false } : false}
-            locale={{ emptyText: '文件里的行与表内完全一致，没有要入库的改动' }}
-            columns={[
-              {
-                title: '行号',
-                dataIndex: 'line',
-                width: 64,
-                align: 'right',
-                render: (v: number | null) => <span className="tnum">{v == null ? '—' : lineMap?.get(v) ?? v}</span>,
-              },
-              { title: '行ID', dataIndex: 'rowId', width: 100, render: (v: string) => <span className="tnum">{v || '（新）'}</span> },
-              { title: '状态', dataIndex: 'status', width: 72, render: (v: RowResult['status']) => <StatusTag tone={STATUS[v].tone}>{STATUS[v].label}</StatusTag> },
-              {
-                title: '原因',
-                dataIndex: 'reasons',
-                render: (v: string[]) => (
-                  v.length ? (
-                    <ul style={{ margin: 0, paddingLeft: 16, fontSize: adminFont.note, color: color.body }}>
-                      {v.map((x) => <li key={x}>{x}</li>)}
-                    </ul>
-                  ) : (
-                    <span style={{ color: color.mute }}>—</span>
-                  )
-                ),
-              },
-              {
-                title: '建议',
-                key: 'sg',
-                width: 220,
-                render: (_: unknown, r) =>
-                  r.suggestions.length ? (
-                    <Space direction="vertical" size={2}>
-                      {r.suggestions.map((s, i) => (
-                        <Button key={s} size="small" disabled={busy || !r.suggestFields?.[i] || !parsed.current || mode === 'replace'} title={mode === 'replace' ? '整表替换模式下请改好文件后重新上传' : undefined} onClick={() => void applySuggestion(r, i)}>
-                          替换为「{s}」并重新校验
-                        </Button>
-                      ))}
-                    </Space>
-                  ) : null,
-              },
-            ]}
-          />
+          <div style={{ minWidth: 0, width: '100%', maxWidth: '100%', overflowX: 'auto' }}>
+            <Table<RowResult>
+              className="lpl-admin-table"
+              size="small"
+              rowKey={(r, i) => `${r.line ?? 'x'}-${r.rowId}-${i}`}
+              dataSource={visibleResults}
+              scroll={{ x: 640 }}
+              pagination={visibleResults.length > 50 ? { pageSize: 50, showSizeChanger: false } : false}
+              locale={{ emptyText: '文件里的行与表内完全一致，没有要入库的改动' }}
+              columns={[
+                {
+                  title: '行号',
+                  dataIndex: 'line',
+                  width: 64,
+                  align: 'right',
+                  render: (v: number | null) => <span className="tnum">{v == null ? '—' : lineMap?.get(v) ?? v}</span>,
+                },
+                { title: '行ID', dataIndex: 'rowId', width: 100, render: (v: string) => <span className="tnum">{v || '（新）'}</span> },
+                { title: '状态', dataIndex: 'status', width: 72, render: (v: RowResult['status']) => <StatusTag tone={STATUS[v].tone}>{STATUS[v].label}</StatusTag> },
+                {
+                  title: '原因',
+                  dataIndex: 'reasons',
+                  render: (v: string[]) => (
+                    v.length ? (
+                      <ul style={{ margin: 0, paddingLeft: 16, fontSize: adminFont.note, color: color.body }}>
+                        {v.map((x) => <li key={x}>{x}</li>)}
+                      </ul>
+                    ) : (
+                      <span style={{ color: color.mute }}>—</span>
+                    )
+                  ),
+                },
+                {
+                  title: '建议',
+                  key: 'sg',
+                  width: 220,
+                  render: (_: unknown, r) =>
+                    r.suggestions.length ? (
+                      <Space direction="vertical" size={2}>
+                        {r.suggestions.map((s, i) => (
+                          <Button key={s} size="small" disabled={busy || !r.suggestFields?.[i] || !parsed.current || mode === 'replace'} title={mode === 'replace' ? '整表替换模式下请改好文件后重新上传' : undefined} onClick={() => void applySuggestion(r, i)}>
+                            替换为「{s}」并重新校验
+                          </Button>
+                        ))}
+                      </Space>
+                    ) : null,
+                },
+              ]}
+            />
+          </div>
           <Space style={{ marginTop: space.md }}>
             <Button
+              size="small"
               type="primary"
               disabled={busy || errors > 0 || passing === 0 || (mode === 'replace' && !replaceConfirmed)}
               loading={committing}
@@ -439,6 +677,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
             </Button>
             {errors > 0 && (
               <Button
+                size="small"
                 disabled={busy || passing === 0 || mode === 'replace'}
                 title={mode === 'replace' ? '整表替换模式不支持只导入通过的行，请改好文件后整表导入' : undefined}
                 onClick={() => void commit(true)}
@@ -446,7 +685,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
                 只导入通过的 <span className="tnum">{passing}</span> 行
               </Button>
             )}
-            <Button onClick={reset} disabled={committing}>
+            <Button size="small" onClick={reset} disabled={committing}>
               取消
             </Button>
           </Space>
@@ -478,11 +717,11 @@ function OtherTablesExport({ tables }: { tables: AdminTable[] }) {
     <div>
       <Space wrap size={space.sm} align="center">
         <span style={{ fontSize: adminFont.body, color: color.body }}>表</span>
-        <Select value={table} onChange={setTable} options={tables.map((t) => ({ value: t, label: t }))} style={{ width: 160 }} aria-label="导出表" />
-        <Button type="primary" icon={<DownloadOutlined />} onClick={() => doExport('xlsx')} data-testid="export-other-tables">
+        <Select size="small" value={table} onChange={setTable} options={tables.map((t) => ({ value: t, label: t }))} style={{ width: 160 }} aria-label="导出表" />
+        <Button size="small" type="primary" icon={<DownloadOutlined />} onClick={() => doExport('xlsx')} data-testid="export-other-tables">
           下载 xlsx 模板
         </Button>
-        <Button icon={<DownloadOutlined />} onClick={() => doExport('csv')}>
+        <Button size="small" icon={<DownloadOutlined />} onClick={() => doExport('csv')}>
           csv
         </Button>
       </Space>
@@ -494,7 +733,7 @@ function OtherTablesExport({ tables }: { tables: AdminTable[] }) {
 }
 
 /** 「其他表导入导出」弹层（价格明细合并页的次级入口）：其他 10 张系统表的模板导出 + 导入 */
-export default function OtherTablesIO({ open, onClose, canEdit }: { open: boolean; onClose: () => void; canEdit: boolean }) {
+export default function OtherTablesIO({ open, onClose, canEdit, onDone }: { open: boolean; onClose: () => void; canEdit: boolean; onDone?: () => void | Promise<void> }) {
   return (
     <Modal
       title="其他表导入导出"
@@ -502,11 +741,12 @@ export default function OtherTablesIO({ open, onClose, canEdit }: { open: boolea
       onCancel={onClose}
       footer={null}
       width={920}
+      style={{ top: 24, maxWidth: 'calc(100vw - 32px)' }}
       destroyOnHidden
     >
-      <div style={{ display: 'grid', gap: space.base, maxHeight: '68vh', overflowY: 'auto' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: space.base, minWidth: 0, maxHeight: '72vh', overflowY: 'auto', overflowX: 'hidden' }}>
         <OtherTablesExport tables={OTHER_TABLES} />
-        <ImportPanel tables={OTHER_TABLES} canEdit={canEdit} />
+        <ImportPanel tables={OTHER_TABLES} canEdit={canEdit} onDone={onDone} />
       </div>
     </Modal>
   );

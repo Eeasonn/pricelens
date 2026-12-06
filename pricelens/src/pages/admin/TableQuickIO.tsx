@@ -9,7 +9,7 @@ import { useState } from 'react';
 import { Alert, App, Button, Dropdown, Modal, Space, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import { DownloadOutlined, DownOutlined, UploadOutlined } from '@ant-design/icons';
-import { apiErrorText, downloadExport, exportUrl, trackAnalyticsEvent, type AdminTable, type QueryParams } from '../../data/adminApi';
+import { apiErrorText, downloadExport, exportUrl, type AdminTable, type QueryParams } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
 import { space } from '../../theme/tokens';
 import { ImportPanel } from './ImportExportPage';
@@ -34,8 +34,7 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
 
   const tables: AdminTable[] = [table, ...(extraTables ?? []).filter((t) => t !== table)];
 
-  const triggerDownload = (url: string, fallbackName: string, detail: string): void => {
-    trackAnalyticsEvent({ type: 'export', page: 'config', detail });
+  const triggerDownload = (url: string, fallbackName: string): void => {
     void downloadExport(url, fallbackName).catch((e) => {
       message.error(apiErrorText(e));
     });
@@ -45,12 +44,12 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
     {
       key: 'xlsx',
       label: '导出 xlsx 模板',
-      onClick: () => triggerDownload(exportUrl(table, 'xlsx'), `${table}.xlsx`, `${table}:xlsx`),
+      onClick: () => triggerDownload(exportUrl(table, 'xlsx'), `${table}.xlsx`),
     },
     {
       key: 'csv',
       label: '导出 csv',
-      onClick: () => triggerDownload(exportUrl(table, 'csv'), `${table}.csv`, `${table}:csv`),
+      onClick: () => triggerDownload(exportUrl(table, 'csv'), `${table}.csv`),
     },
     ...(filteredQuery
       ? [
@@ -58,12 +57,12 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
           {
             key: 'filtered-xlsx',
             label: '仅导出当前筛选（xlsx）',
-            onClick: () => (onExportFiltered ? onExportFiltered('xlsx') : triggerDownload(exportUrl(table, 'xlsx', filteredQuery), `${table}-筛选.xlsx`, `${table}:filtered-xlsx`)),
+            onClick: () => (onExportFiltered ? onExportFiltered('xlsx') : triggerDownload(exportUrl(table, 'xlsx', filteredQuery), `${table}-筛选.xlsx`)),
           },
           {
             key: 'filtered-csv',
             label: '仅导出当前筛选（csv）',
-            onClick: () => (onExportFiltered ? onExportFiltered('csv') : triggerDownload(exportUrl(table, 'csv', filteredQuery), `${table}-筛选.csv`, `${table}:filtered-csv`)),
+            onClick: () => (onExportFiltered ? onExportFiltered('csv') : triggerDownload(exportUrl(table, 'csv', filteredQuery), `${table}-筛选.csv`)),
           },
         ]
       : []),
@@ -101,9 +100,10 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
           onCancel={() => setImportOpen(false)}
           footer={null}
           width={920}
+          style={{ top: 24, maxWidth: 'calc(100vw - 32px)' }}
           destroyOnHidden
         >
-          <div style={{ maxHeight: '72vh', overflowY: 'auto' }}>
+          <div style={{ maxHeight: '72vh', overflowY: 'auto', overflowX: 'hidden' }}>
             {unsavedCount > 0 && (
               <Alert
                 type="warning"

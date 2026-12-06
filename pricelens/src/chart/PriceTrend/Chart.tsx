@@ -1481,7 +1481,7 @@ export default function Chart(props: ChartProps) {
   useLayoutEffect(() => {
     const c = chartRef.current;
     if (!c) return;
-    const nextOption = geom && option ? option : null;
+    const nextOption = !empty && geom && option ? option : null;
     const applied = appliedRef.current;
     if (applied.option === nextOption && applied.geom === geom) return;
     applied.option = nextOption;
@@ -1499,6 +1499,7 @@ export default function Chart(props: ChartProps) {
     const el = wrapRef.current;
     if (!el || !geom) return null;
     const rect = el.getBoundingClientRect();
+    rectCacheRef.current = rect;
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
     if (mx < geom.plotLeft || mx > geom.plotLeft + geom.plotWidth) return null;
@@ -2464,6 +2465,7 @@ export default function Chart(props: ChartProps) {
           )}
           {/* 悬停小页签的比率口径（第一百八十轮，Eason）：discount=折扣率（vs RRP，
               缺省）；wow=周环比（vs 上一周期折后价）——由标题行「页签显示」开关控制 */}
+          {!empty && (<>
           {/* DOM 刻度标签（8px；ECharts 值轴已隐藏）。第九十一轮：随齿轮「Y 刻度线」
               开关显隐（关 = 只留档位带）；绘图区网格提示线已移除（第九十轮）；
               分离面板 axisChrome=false 时标签/短横线由共享轴列承担 */}
@@ -2596,8 +2598,8 @@ export default function Chart(props: ChartProps) {
                     title={`较前一有值点${down ? '下降' : '上涨'} ${pct}%`}
                     style={{
                       position: 'absolute',
-                      // 左右缘钳制（2026-11-17 全量审视 M6：translateX(-50%) 下端点胶囊半宽越界）
-                      left: Math.max(geom.plotLeft + 44, Math.min(xPxOf(geom, i), geom.plotLeft + geom.plotWidth - 44)),
+                      // 左右缘钳制（2026-11-17 全量审视 M6：translateX(-50%) 下端点胶囊半宽越界；窄图 lo >= hi 防反转）
+                      left: geom.plotWidth <= 88 ? geom.plotLeft + geom.plotWidth / 2 : Math.max(geom.plotLeft + 44, Math.min(xPxOf(geom, i), geom.plotLeft + geom.plotWidth - 44)),
                       top: yPxOf(geom, v) + 9,
                       transform: 'translateX(-50%)',
                       padding: '0 5px',
@@ -3720,7 +3722,9 @@ export default function Chart(props: ChartProps) {
             const bandLeft = geom.plotLeft + bs * colW;
             const bandW = (be - bs + 1) * colW;
             const plotRight = geom.plotLeft + geom.plotWidth;
-            const chipCenter = Math.min(Math.max(bandLeft + bandW / 2, geom.plotLeft + 96), plotRight - 96);
+            const loClamp = geom.plotLeft + 96;
+            const hiClamp = plotRight - 96;
+            const chipCenter = loClamp >= hiClamp ? (geom.plotLeft + plotRight) / 2 : Math.min(Math.max(bandLeft + bandW / 2, loClamp), hiClamp);
             return (
               <>
                 {/* 高亮带（绘图区全高，画在数据线之上、价格标记之下） */}
@@ -4140,7 +4144,7 @@ export default function Chart(props: ChartProps) {
           {offerMarkers.map((m) => (
             <OfferPopover
               key={m.key}
-              x={Math.max(geom.plotLeft + 44, Math.min(m.x, geom.plotLeft + geom.plotWidth - 44))}
+              x={geom.plotWidth <= 88 ? geom.plotLeft + geom.plotWidth / 2 : Math.max(geom.plotLeft + 44, Math.min(m.x, geom.plotLeft + geom.plotWidth - 44))}
               y={m.y}
               offer={m.offer}
             />
@@ -4149,6 +4153,7 @@ export default function Chart(props: ChartProps) {
               图标，第一百一十四轮撤图面悬停图标的原则不变）；图下明细表取证列
               仍各有一份入口，两路同弹窗 */} 
           {/* 悬停列上只画品牌色小圆点；月/季下钻仍由点击有值点（±HIT_PX）触发 */}
+          </>)}
         </>
       )}
     </div>

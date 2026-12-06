@@ -30,7 +30,7 @@ vi.mock('../../../data/tables_static_gzip.b64.txt?raw', async () => {
   return { default: btoa(bin) };
 });
 
-import { AdminApiError, applyQuery, fetchAllRows, loadStaticTables, queryTable, refreshPack, refreshNote, type TableRow } from '../../../data/adminApi';
+import { AdminApiError, applyQuery, fetchAllRows, loadStaticTables, queryTable, refreshPack, refreshNote, writeRows, type TableRow } from '../../../data/adminApi';
 
 const STATIC_ROWS = 7000;
 const jsonRes = (status: number, body: unknown): Response =>
@@ -279,5 +279,67 @@ describe('C-70 refreshPack：真实实现的各条分枝（此前所有页面用
     expect(refreshNote(r)).toBe('；但图表数据刷新失败，请稍后刷新页面');
     h.server = false;
     expect(await refreshPack()).toEqual({ ok: false, reason: '静态只读版没有实时数据包' });
+  });
+});
+
+describe('Batch 3 · HTTP 409 版本冲突不覆盖本地已知版本', () => {
+  it('收到 409 version_conflict（带 ETag 与 currentVersion）后，再次 writeRows 仍沿用原已知版本而不自动越权覆盖', async () => {
+    const sentIfMatch: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const u = decodeURIComponent(String(url));
+        if (u.startsWith('/api/tables/')) {
+          const hdrs = (init?.headers ?? {}) as Record<string, string>;
+          if (u.endsWith('/rows')) {
+            sentIfMatch.push(hdrs['If-Match'] ?? '');
+            return new Response(JSON.stringify({ error: 'conflict', code: 'version_conflict', currentVersion: 'ver-new-99' }), {
+              status: 409,
+              headers: { 'Content-Type': 'application/json', ETag: '"ver-new-99"' },
+            });
+          }
+          return new Response(JSON.stringify({ total: 1, rows: [row(1)], columns: ['行ID', '名称'] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ETag: '"ver-old-1"' },
+          });
+        }
+        return stamp('ver-old-1', { 大促表: 1 });
+      }),
+    );
+
+    await queryTable('大促表');
+    await expect(writeRows('大促表', [{ 行ID: 'T1', 促销名: 'A' }], [], '首次提交')).rejects.toMatchObject({ status: 409, code: 'version_conflict' });
+    await expect(writeRows('大促表', [{ 行ID: 'T1', 促销名: 'A' }], [], '盲目重试')).rejects.toMatchObject({ status: 409 });
+    expect(sentIfMatch).toEqual(['"ver-old-1"', '"ver-old-1"']);
+  });
+
+  it('P0-1: meta.tablesVersion 与 packVersion（9表包哈希）不再覆盖 ETag（11表哈希）', async () => {
+    const sentIfMatch: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const u = decodeURIComponent(String(url));
+        if (u === '/api/tables') {
+          return new Response(
+            JSON.stringify({ tables: [{ name: '大促表', rows: 1 }], meta: { tablesVersion: 'pack9-hash' }, tablesVersion: 'tables11-hash' }),
+            { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"tables11-hash"' } },
+          );
+        }
+        if (u.endsWith('/rows')) {
+          const hdrs = (init?.headers ?? {}) as Record<string, string>;
+          sentIfMatch.push(hdrs['If-Match'] ?? '');
+          return new Response(
+            JSON.stringify({ results: [], summary: { update: 1, new: 0, unchanged: 0, error: 0 }, packVersion: 'pack9-hash', tablesVersion: 'tables11-next' }),
+            { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"tables11-next"' } },
+          );
+        }
+        return page([row(1)], 1);
+      }),
+    );
+
+    await fetchAllRows('大促表');
+    await writeRows('大促表', [{ 行ID: 'T1', 促销名: 'A' }], [], '首次提交');
+    await writeRows('大促表', [{ 行ID: 'T1', 促销名: 'B' }], [], '二次提交');
+    expect(sentIfMatch).toEqual(['"tables11-hash"', '"tables11-next"']);
   });
 });

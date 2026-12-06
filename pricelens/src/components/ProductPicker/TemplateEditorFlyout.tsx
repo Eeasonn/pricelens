@@ -439,7 +439,7 @@ function PairCard({
       onPatchCard(ctx.cardId, (c) => {
         const next = buildSel(ctx.sel, r);
         const key = selKey(next);
-        if (c.compares.some((x) => x !== ctx.sel && selKey(x) === key)) return c; // 他条目已占同组
+        if ((c.main != null && selKey(c.main) === key) || c.compares.some((x) => x !== ctx.sel && selKey(x) === key)) return c; // 主品或他条目已占同组
         return { ...c, compares: c.compares.map((x) => (x === ctx.sel ? next : x)) };
       });
       return;
@@ -666,7 +666,7 @@ function PairCard({
                           ctx={{ kind: 'replace-compare', cardId: card.id, sel }}
                           currentKey={selKey(sel)}
                           // 本卡其他对比项标「已选」：撞重复在选择前列明，点选不再静默无效
-                          blockedKeys={new Set(card.compares.filter((x) => x !== sel).map(selKey))}
+                          blockedKeys={new Set([...(card.main ? [selKey(card.main)] : []), ...card.compares.filter((x) => x !== sel).map(selKey)])}
                           initialModelId={sel.modelId}
                           onPick={(r) => pickInCard({ kind: 'replace-compare', cardId: card.id, sel }, r)}
                         >
@@ -865,9 +865,9 @@ export default function TemplateEditorFlyout({
       }}
     >
       {/* 顶栏：模板名（可改）· 组数 · 删除模板 · 关闭 */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: dupName ? 30 : 10, minHeight: 26 }}>
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: dupName ? 30 : 10, minHeight: 26 }}>
         <span style={{ fontSize: 12, color: color.mute, flexShrink: 0 }}>模板</span>
-        <span style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}>
+        <span style={{ position: 'relative', display: 'inline-flex', flexShrink: 0, maxWidth: '100%' }}>
           <Input
             size="small"
             value={name}
@@ -877,7 +877,7 @@ export default function TemplateEditorFlyout({
             onChange={(e) => changeName(e.target.value)}
             onBlur={commitName}
             onPressEnter={commitName}
-            style={{ width: 264 }}
+            style={{ width: 264, maxWidth: '100%' }}
           />
           {/* 重名提示：压在输入框正下方（行底距同步让出，不盖住下面的产品对） */}
           {dupName && (

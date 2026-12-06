@@ -29,7 +29,7 @@ NS = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 NS_R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
 NS_PR = '{http://schemas.openxmlformats.org/package/2006/relationships}'
 XLSX_MAGIC = b'PK\x03\x04'
-DATE_COL_RE = re.compile(r'日期|开始|结束|起始日')
+DATE_COL_RE = re.compile(r'日期|采集时间|crawl\s*date|开始|结束|起始日', re.I)
 # XML 1.0 不允许的控制字符
 _BAD_XML = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f]')
 
@@ -38,10 +38,12 @@ _CELL = f'{NS}c'
 _SHEET_DATA = f'{NS}sheetData'
 _HYPERLINK = f'{NS}hyperlink'
 _SI = f'{NS}si'
+_R = f'{NS}r'
 _T = f'{NS}t'
 _V = f'{NS}v'
 _F = f'{NS}f'
 _IS = f'{NS}is'
+_WORKBOOK_PR = f'{NS}workbookPr'
 _RELATIONSHIP = f'{NS_PR}Relationship'
 # Excel 序列号：5 位整数，可带时间小数位（46321.5 = 那一天的中午）
 _DATE_SERIAL_RE = re.compile(r'[0-9]{5}(?:\.[0-9]+)?')
@@ -50,7 +52,9 @@ _HYPERLINK_RE = re.compile(r'^\s*=?\s*HYPERLINK\s*\(\s*"((?:[^"]|"")*)"', re.I)
 _CELL_REF_RE = re.compile(r'\$?([A-Za-z]+)\$?([0-9]+)')
 # 正常的工作簿不会带这些：DOCTYPE / 实体声明（防实体膨胀），包里也用不着上万个部件
 _FORBIDDEN_XML = (b'<!DOCTYPE', b'<!ENTITY')
+_FORBIDDEN_OVERLAP = max(len(t) for t in _FORBIDDEN_XML) - 1
 MAX_ENTRIES = 20_000
+MAX_COLS = 16_384                         # Excel 工作表最大列数（XFD）
 
 
 class XlsxError(ValueError):
@@ -77,6 +81,7 @@ class _CappedReader(io.RawIOBase):
     def __init__(self, fp, limit):
         super().__init__()
         self._fp, self._limit, self.count = fp, limit, 0
+        self._tail = b''
 
     def readable(self):
         return True
@@ -92,8 +97,11 @@ class _CappedReader(io.RawIOBase):
         if n:
             self.count += n
             chunk = bytes(view[:n])
-            if any(tok in chunk for tok in _FORBIDDEN_XML):
+            hay = self._tail + chunk
+            upper = hay.upper()
+            if any(tok in upper for tok in _FORBIDDEN_XML):
                 raise XlsxError('xlsx 内部文件带有不允许的 XML 声明（DOCTYPE / ENTITY），无法导入')
+            self._tail = hay[-_FORBIDDEN_OVERLAP:] if _FORBIDDEN_OVERLAP else b''
         return n
 
 
@@ -173,7 +181,7 @@ class _Reader:
                             container = elem
                         continue
                     if elem.tag == _SI:
-                        out.append(''.join(t.text or '' for t in elem.iter(_T)))
+                        out.append(_rich_text(elem))
                         elem.clear()
                         container.clear()
                 return out
@@ -236,6 +244,9 @@ class _Reader:
                     elif elem.tag == _HYPERLINK:
                         target = rels.get((elem.get(f'{NS_R}id') or '').strip())
                         if target:
+                            loc = (elem.get('location') or '').strip()
+                            if loc and '#' not in target:
+                                target = f'{target}#{loc}'
                             hrefs[elem.get('ref') or ''] = target
         except KeyError:
             raise XlsxError('不是有效的 xlsx 文件（工作簿指向的页签不在包里）：请用 Excel / WPS 另存为 .xlsx 后重新上传')
@@ -243,13 +254,38 @@ class _Reader:
             raise XlsxError('xlsx 内部文件损坏（页签 XML 解析失败）：请用 Excel / WPS 另存后重新上传') from e
         out = dict(formula_hrefs)
         for ref, target in hrefs.items():
-            # 引用可能是一个区域（C2:D2）：取左上角那一格
-            m = _CELL_REF_RE.fullmatch(ref.split(':')[0].split('!')[-1])
+            # 引用可能是区域：单列纵向区域（如 AE2:AE10）展开每一行；横向/矩形区域（如 C2:D2）取左上角那一格
+            clean_ref = ref.split('!')[-1]
+            if ':' in clean_ref:
+                left, right = clean_ref.split(':', 1)
+                ml = _CELL_REF_RE.fullmatch(left)
+                mr = _CELL_REF_RE.fullmatch(right)
+                if ml and mr and ml.group(1).upper() == mr.group(1).upper():
+                    col = _col_index(ml.group(1))
+                    r1, r2 = int(ml.group(2)), int(mr.group(2))
+                    if col is not None and 0 < r1 <= r2 and (r2 - r1) <= 10_000:
+                        for rn in range(r1, r2 + 1):
+                            out[(rn, col)] = target
+                        continue
+            m = _CELL_REF_RE.fullmatch(clean_ref.split(':')[0])
             if m:
                 col = _col_index(m.group(1))
                 if col is not None:
                     out[(int(m.group(2)), col)] = target
         return grid, out
+
+
+def _rich_text(el):
+    """提取 <si> 或 <is> 里的可见文本：只读直接 <t> 与 <r>/<t>，跳过 <rPh> 注音节点（防日文/中文拼音混入文本）。"""
+    parts = []
+    for child in el:
+        if child.tag == _T:
+            parts.append(child.text or '')
+        elif child.tag == _R:
+            for sub in child:
+                if sub.tag == _T:
+                    parts.append(sub.text or '')
+    return ''.join(parts)
 
 
 def _formula_href(f):
@@ -263,13 +299,14 @@ def _cell_text(c, shared):
     t = c.get('t')
     if t == 'inlineStr':
         el = c.find(_IS)
-        return ''.join(x.text or '' for x in el.iter(_T)) if el is not None else ''
+        return _rich_text(el) if el is not None else ''
     v = c.find(_V)
     raw = v.text if v is not None and v.text is not None else ''
     if t == 's':
         try:
-            return shared[int(raw)]
-        except (ValueError, IndexError):
+            idx = int(raw)
+            return shared[idx] if 0 <= idx < len(shared) else ''
+        except ValueError:
             return ''
     if t == 'b':
         return 'TRUE' if raw not in ('0', '') else 'FALSE'
@@ -354,6 +391,8 @@ def _col_index(ref):
     n = 0
     for ch in m.group(1).upper():
         n = n * 26 + (ord(ch) - 64)
+        if n > MAX_COLS:
+            raise XlsxError(f'xlsx 列索引超出 Excel 上限（最多 {MAX_COLS} 列）')
     return n - 1
 
 
@@ -367,8 +406,39 @@ def _num_text(raw):
     return repr(f) if 'e' in raw.lower() else raw
 
 
-def read_xlsx_rows(data):
+def _resolve_sheet_targets(rd, wb):
+    rels = rd.xml('xl/_rels/workbook.xml.rels')
+    rid_to_target = {}
+    if rels is not None:
+        for rel in rels.iter(_RELATIONSHIP):
+            rid = rel.get('Id')
+            if rid:
+                t = rel.get('Target') or ''
+                rid_to_target[rid] = posixpath.normpath(
+                    t.lstrip('/') if t.startswith('/') else (t if t.startswith('xl/') else 'xl/' + t)
+                )
+    out = []
+    for sh in wb.iter(f'{NS}sheet'):
+        name = (sh.get('name') or '').strip()
+        rid = sh.get(f'{NS_R}id')
+        target = rid_to_target.get(rid, 'xl/worksheets/sheet1.xml')
+        out.append((name, target))
+    return out
+
+
+def list_xlsx_sheets(data):
+    """xlsx 字节 → [(sheet_name, part_path), ...]。"""
+    rd = _Reader(data)
+    wb = rd.xml('xl/workbook.xml')
+    if wb is None:
+        raise XlsxError('不是有效的 xlsx 文件（里面没有工作表）：可能是 docx 等文件改了扩展名，'
+                        '请用 Excel / WPS 另存为 .xlsx 后重新上传')
+    return _resolve_sheet_targets(rd, wb)
+
+
+def read_xlsx_rows(data, sheet_name=None):
     """xlsx 字节 → (columns, [(line, row)], hrefs)。
+    sheet_name: 默认读取第一个工作表；若指定则优先匹配同名页签（找不到抛 XlsxError）。
     columns = 表头（已 strip，尾部空列已去掉）；line = Excel 里的真实行号（表头 = 1，空行照样占号）；
     row = {列名: 文本}；hrefs = {行号: {列名: 超链接目标}}（F-31）。
     读不了 / 超限 → XlsxError（ValueError 的子类）。"""
@@ -377,17 +447,19 @@ def read_xlsx_rows(data):
     if wb is None:
         raise XlsxError('不是有效的 xlsx 文件（里面没有工作表）：可能是 docx 等文件改了扩展名，'
                         '请用 Excel / WPS 另存为 .xlsx 后重新上传')
-    first = next(iter(wb.iter(f'{NS}sheet')), None)
-    if first is None:
+    sheets = _resolve_sheet_targets(rd, wb)
+    if not sheets:
         return [], [], {}
-    rid = first.get(f'{NS_R}id')
-    target = 'xl/worksheets/sheet1.xml'
-    rels = rd.xml('xl/_rels/workbook.xml.rels')
-    if rels is not None:
-        for rel in rels.iter(_RELATIONSHIP):
-            if rel.get('Id') == rid:
-                t = rel.get('Target') or ''
-                target = posixpath.normpath(t.lstrip('/') if t.startswith('/') else (t if t.startswith('xl/') else 'xl/' + t))
+    if sheet_name is not None:
+        hit = next((t for nm, t in sheets if nm == sheet_name), None)
+        if hit is None:
+            raise XlsxError(f'xlsx 里找不到工作表「{sheet_name}」')
+        target = hit
+    else:
+        target = sheets[0][1]
+    wb_pr = wb.find(f'.//{_WORKBOOK_PR}')
+    use_1904 = wb_pr is not None and (wb_pr.get('date1904') or '').strip().lower() in ('1', 'true')
+    serial_epoch = date(1904, 1, 1) if use_1904 else date(1899, 12, 30)
     shared = rd.shared_strings()
     grid, href_cells = rd.sheet(target, shared, rd.sheet_rels(target))
     if not grid:
@@ -395,6 +467,15 @@ def read_xlsx_rows(data):
     columns = [str(h).strip() for h in grid[0][1]]
     while columns and not columns[-1]:
         columns.pop()
+    seen_cols = set()
+    dup_cols = []
+    for col in columns:
+        if col:
+            if col in seen_cols and col not in dup_cols:
+                dup_cols.append(col)
+            seen_cols.add(col)
+    if dup_cols:
+        raise XlsxError(f'存在重复列名：{"、".join(dup_cols[:10])}（请合并或删除重复列后再导入）')
     date_cols = {i for i, c in enumerate(columns) if DATE_COL_RE.search(c)}
     rows = []
     hrefs = {}
@@ -407,7 +488,7 @@ def read_xlsx_rows(data):
                 continue
             v = line[i] if i < len(line) else ''
             if i in date_cols and _DATE_SERIAL_RE.fullmatch(v or ''):
-                v = (date(1899, 12, 30) + timedelta(days=int(float(v)))).isoformat()
+                v = (serial_epoch + timedelta(days=int(float(v)))).isoformat()
             row[col] = v
         rows.append((line_no, row))
     for (line_no, col), url in href_cells.items():

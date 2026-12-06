@@ -1,13 +1,18 @@
-import { dimProduct, factPriceWeekly } from '../data';
+import { dataMeta, dimProduct, factPriceWeekly } from '../data';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import type { DataProvenance } from './provenance';
 import type { DataScope, DimProduct, FactPriceWeekly } from './types';
 
 export const weeklyPriceDataVersion = __PRICE_WEEKLY_DATA_VERSION__;
 
-/** 当前数据版本（全部国家同一份周度数据） */
+const runtimePriceVersion = (): string => {
+  const m = dataMeta();
+  return m.source === 'server' && m.tablesVersion ? m.tablesVersion : weeklyPriceDataVersion;
+};
+
+/** 当前数据版本（全部国家同一份周度数据；切换服务端数据包后跟随 tablesVersion） */
 export function priceDataVersionOf(_scope: Pick<DataScope, 'countryCode'>): string {
-  return weeklyPriceDataVersion;
+  return runtimePriceVersion();
 }
 
 const weekLabel = (weekId: string): string => `${weekId.slice(0, 4)}-W${weekId.slice(4)}`;
@@ -64,7 +69,7 @@ export function createWeeklyPriceProvenanceLookup(
 // 算一次——换包后来源覆盖仍停在旧包的末周（新包更晚的周 asOf / coverage 全缺）。
 // 监听 CONFIG_CHANGED_EVENT（applyDataPack 末尾已派发）后按新包重建，与 aggregate /
 // volume 的装载索引同一通道。
-let weeklyPriceLookup = createWeeklyPriceProvenanceLookup(factPriceWeekly, dimProduct, weeklyPriceDataVersion);
+let weeklyPriceLookup = createWeeklyPriceProvenanceLookup(factPriceWeekly, dimProduct, runtimePriceVersion());
 
 export function weeklyPriceProvenanceOf(scope: DataScope): DataProvenance {
   return weeklyPriceLookup(scope);
@@ -72,6 +77,6 @@ export function weeklyPriceProvenanceOf(scope: DataScope): DataProvenance {
 
 if (typeof window !== 'undefined') {
   window.addEventListener(CONFIG_CHANGED_EVENT, () => {
-    weeklyPriceLookup = createWeeklyPriceProvenanceLookup(factPriceWeekly, dimProduct, weeklyPriceDataVersion);
+    weeklyPriceLookup = createWeeklyPriceProvenanceLookup(factPriceWeekly, dimProduct, runtimePriceVersion());
   });
 }

@@ -60,7 +60,7 @@ export function pickCurrentPrice(points: readonly PricePoint[], period: string |
 export function latestPricePoints(skuIds: readonly string[], countryCode: string): { period: string | null; points: PricePoint[] } {
   const skus = new Set(skuIds);
   const rows = factPriceWeekly.filter(
-    (row) => row.country_code === countryCode && skus.has(row.sku_id) && row.price_usd != null,
+    (row) => row.country_code === countryCode && skus.has(row.sku_id) && row.price_usd != null && row.price_usd > 0,
   );
   if (rows.length === 0) return { period: null, points: [] };
   const period = rows.reduce((max, row) => (row.week_id > max ? row.week_id : max), rows[0].week_id);
@@ -175,7 +175,7 @@ export function currentPricesByGroup(industry: Industry, countryCode: string): M
     else periods.set(period, [point]);
   };
   for (const row of factPriceWeekly) {
-    if (row.country_code !== countryCode || row.price_usd == null || !skuToGroup.has(row.sku_id)) continue;
+    if (row.country_code !== countryCode || row.price_usd == null || row.price_usd <= 0 || !skuToGroup.has(row.sku_id)) continue;
     push(row.sku_id, row.week_id, {
       usd: row.price_usd,
       local: row.price_local,

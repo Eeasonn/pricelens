@@ -8,12 +8,14 @@
 import { useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { useFilters } from '../../state/FiltersContext';
+import { useConfigVersion } from '../../state/benchmark';
 import { dimRegion } from '../../data';
 import RegionCountrySelect from './RegionCountrySelect';
 
 export default function CountryBox(): ReactNode {
   const { state, actions } = useFilters();
-  const current = useMemo(() => dimRegion.find((r) => r.country_code === state.countryCode), [state.countryCode]);
+  const configVersion = useConfigVersion();
+  const current = useMemo(() => dimRegion.find((r) => r.country_code === state.countryCode), [state.countryCode, configVersion]);
   // 数据未就绪（dimRegion 为空）时值为空，只显示通用占位符——不写死某个国家（2026-12-04 审计修复 D-14）
   const value = current ? [current.region_code, current.country_code] : undefined;
 

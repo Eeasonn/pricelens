@@ -45,7 +45,7 @@ import {
 import PlacementPanel, { placementAriaOf, placementMissingTitle } from './PlacementPanel';
 // 取数口径 = 顶部全局平台筛选器（与价格页同口径；2026-11-27 演进版退场后是唯一口径）
 import { platformLevelForChannel } from '../../state/urlSync';
-import usePageViewState from '../../state/usePageViewState';
+import usePageViewState, { isStringPair } from '../../state/usePageViewState';
 import { dimPromo } from '../../data';
 import type { Granularity, Series, SeriesPoint, SeriesQuery } from '../../dataModel/types';
 import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
@@ -220,7 +220,7 @@ export default function ColumnsView(props: {
   const [crossY, setCrossY] = useState<number | null>(null);
 
   // ---- 取数：列组选择 → SeriesQuery → buildSeries（与对标视图同口径）----
-  const [dataStart, dataEnd] = useMemo(() => dataBucketRange(state.granularity), [state.granularity]);
+  const [dataStart, dataEnd] = useMemo(() => dataBucketRange(state.granularity), [state.granularity, configVersion]);
   const stablePlatform = useMemo(() => platformLevelForChannel(state.platform), [state.platform]);
   const query: SeriesQuery = useMemo(
     () => ({
@@ -249,7 +249,7 @@ export default function ColumnsView(props: {
   // 产品辨识使用品牌色与直接标签，不再按组内序改变线型。
   const allSeries = useMemo<Series[]>(() => allSeriesRes.series, [allSeriesRes]);
   // ---- 全集桶 / 默认近段窗口 / 查看窗口（与 PriceTrend 同口径；视图态键共用）----
-  const buckets: Bucket[] = useMemo(() => enumerateBuckets(state.granularity, dataStart, dataEnd), [state.granularity, dataStart, dataEnd]);
+  const buckets: Bucket[] = useMemo(() => enumerateBuckets(state.granularity, dataStart, dataEnd), [state.granularity, dataStart, dataEnd, configVersion]);
   const bucketIds = useMemo(() => buckets.map((b) => b.id), [buckets]);
   const span = useMemo(() => seriesSpanRange(allSeries), [allSeries]);
   const tailBounds = useMemo(
@@ -268,7 +268,7 @@ export default function ColumnsView(props: {
   const tailAppliedRef = useRef('');
   const windowKey = 'dashboard.windowIds';
   const windowGranKey = 'dashboard.windowIdsGran';
-  const [windowIds, setWindowIdsRaw] = usePageViewState<[string, string] | null>(windowKey, () => null);
+  const [windowIds, setWindowIdsRaw] = usePageViewState<[string, string] | null>(windowKey, () => null, (v): v is [string, string] | null => v === null || isStringPair(v));
   const [windowIdsGran, setWindowIdsGran] = usePageViewState<string>(windowGranKey, () => state.granularity);
   const commitWindowIds = (v: [string, string] | null | ((p: [string, string] | null) => [string, string] | null)): void => {
     setWindowIdsRaw(v);
@@ -400,12 +400,12 @@ export default function ColumnsView(props: {
       normalizeWindow(
         buckets,
         windowIds ??
-          (narrowViewport && state.granularity === 'week'
+          (narrowViewport && state.granularity === 'week' && state.adaptive
             ? tailWindowIds(bucketIds.slice(filterBounds[0], filterBounds[1] + 1), NARROW_DEFAULT_BUCKETS)
             : null),
         [state.rangeStart, state.rangeEnd],
       ),
-    [buckets, windowIds, narrowViewport, state.granularity, bucketIds, filterBounds, state.rangeStart, state.rangeEnd],
+    [buckets, windowIds, narrowViewport, state.granularity, state.adaptive, bucketIds, filterBounds, state.rangeStart, state.rangeEnd],
   );
 
   // ---- 品牌图集合：系列归属 = 选择按 selKey 落到组（series.brand 只用于配色） ----
@@ -527,6 +527,7 @@ export default function ColumnsView(props: {
   //      第六轮 E8①：自适应触发键包含可见列集合（显隐 / 换位即重适配）----
   const adaptKey = JSON.stringify([
     selectedProductKey,
+    state.countryCode, state.industry,
     [...hiddenKeys].sort().join(','),
     [...hiddenCols].sort().join(','),
     state.priceTypes.discounted, state.priceTypes.rrp,
@@ -615,7 +616,7 @@ export default function ColumnsView(props: {
       (p) => p.country_code === state.countryCode
         && (p.platforms == null || p.platforms.some((pl) => lower.has(pl.toLowerCase().replace(/[^a-z0-9]/g, ''))) || fromSeries.size === 0),
     );
-  }, [state.countryCode, allSeries]);
+  }, [state.countryCode, allSeries, configVersion]);
   const promoBandsOf = useCallback(
     (p: { key: string; win: [number, number] }): PromoBand[] => {
       if (!promoBandsOn) return [];
@@ -922,9 +923,9 @@ export default function ColumnsView(props: {
           <div className="lpl-card-scroll price-trend-split-body" style={{ flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', gap: space.md }}>
             {rows.map((row, ri) => (
               <div key={`row-${ri}`} style={{ display: 'flex', alignItems: 'flex-start', gap: space.md }}>
-                {placementScale
+                {axisW > 0 && (placementScale
                   ? axisColumn(placementScale, { noTrack: true })
-                  : scales[row[0].key] && axisColumn(scales[row[0].key], { withToggle: ri === 0 })}
+                  : scales[row[0].key] && axisColumn(scales[row[0].key], { withToggle: ri === 0 }))}
                 <div
                   ref={trackAndGridRef}
                   onScroll={columnsNavigation.onScroll}
@@ -1013,6 +1014,7 @@ export default function ColumnsView(props: {
                               endBucket={endBucket}
                               granularity={state.granularity}
                               currency={state.currency}
+                              priceTypes={state.priceTypes}
                               hiddenKeys={hiddenKeys}
                               hoverKey={hoverHere}
                               onToggleHidden={toggleHidden}
@@ -1108,6 +1110,15 @@ export default function ColumnsView(props: {
                 </div>
               </div>
             ))}
+            {!placement && axisW === 0 && rows.length > 0 && (
+              <AxisSyncDock
+                align="left"
+                synced={synced}
+                onClick={toggleSynced}
+                titleOn="同步：各品牌图共用一段查看时间，拖任一时间轨全部联动"
+                titleOff="独立：各品牌图分别调整查看时间"
+              />
+            )}
             {/* 横向滑动块（2026-12-03 Eason：滑动条的调整在所有显示模式下都生效）——与产品组同一条；
                 容器原生滚动条已隐藏（index.css .price-trend-split-scroll） */}
             <SplitScrollBar trackRef={gridRef} />

@@ -60,6 +60,7 @@ import ChannelSelectPopover from '../../components/ChannelSelectPopover';
 import { DownOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../../components/BrandMark';
 import { dimProduct, productRowBySku } from '../../data';
+import { productDisplayName } from '../../dataModel/displayName';
 import { curveNameOf } from './chartModel';
 import type { LegendGroup } from './tableModel';
 import { color, radius, selectSoft, selectSoftInk } from '../../theme/tokens';
@@ -434,7 +435,7 @@ function GroupBlock({
       brandLabel: brandLabelOf(s.brand),
       text,
       nameText: firstRow
-        ? modelNameWithoutBrand(firstRow.brand, firstRow.model_name)
+        ? modelNameWithoutBrand(firstRow.brand, productDisplayName(firstRow))
         : rom && suffix && text.endsWith(suffix) ? text.slice(0, text.length - suffix.length).trim() : text,
       romText: rom,
       hidden: hiddenKeys.has(s.key),

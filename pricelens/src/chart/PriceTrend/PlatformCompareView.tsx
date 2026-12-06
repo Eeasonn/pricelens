@@ -21,12 +21,14 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Button, Input, Popover } from 'antd';
 import { CheckOutlined, DownOutlined, FilterOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
+import { fixHrefOf } from './fixMode';
 import { useConfigVersion } from '../../state/benchmark';
+import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { useChartContent } from '../../state/chartContent';
 import { dimChannel, dimPromo, dimProduct } from '../../data';
 import type { Series, SeriesPoint, SkuGroupQuery } from '../../dataModel/types';
 import { buildSeries, lowestPriceColorSku } from '../../dataModel/aggregate';
-import BrandDot, { brandLabelOf } from '../../components/BrandMark';
+import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../../components/BrandMark';
 import { brandOfModel, configTextOf, modelNameOf } from '../../components/ProductCascader/tree';
 import { autoColumnWidth, CascadePanel } from '../../components/ProductCascader';
 import { searchPlatforms } from '../../components/shopSearch';
@@ -49,7 +51,7 @@ import {
   type Bucket,
   type YScale,
 } from './helpers';
-import { buildPromoBands, type LineShapeChoice, type PromoBand } from './chartModel';
+import { buildPromoBands, primaryPriceOf, type LineShapeChoice, type PromoBand } from './chartModel';
 
 /** 店铺线色板（低饱和，原多平台比价弹窗六色沿用；超出循环取色）。
  *  2026-11-29 审计修复 P2-26：TR 有 7 个平台（内置包里 PL 也是），六色时第 7 条线与第 1 条
@@ -92,6 +94,11 @@ let pcSession: {
   shops: ShopLine[];
   hiddenIds: ReadonlySet<string>;
 } | null = null;
+if (typeof window !== 'undefined') {
+  window.addEventListener(CONFIG_CHANGED_EVENT, () => {
+    pcSession = null;
+  });
+}
 
 const normRom = (s: string): string => s.replace(/\s+/g, '');
 
@@ -126,7 +133,7 @@ function ProductIdentity({ value }: { value: SelectedProductPick }) {
       <BrandDot brand={brandOfModel(value.modelId)} />
       <span style={{ fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}>{brandLabelOf(brandOfModel(value.modelId))}</span>
       <span style={{ fontSize: fontSize.bodySm, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-        {modelNameOf(value.modelId)}
+        {modelNameWithoutBrand(brandOfModel(value.modelId), modelNameOf(value.modelId))}
       </span>
       {cfg && (
         <span style={{ fontSize: 10, lineHeight: '16px', padding: '0 6px', borderRadius: radius.pill, background: selectSoft, color: selectSoftInk, flexShrink: 0 }}>
@@ -216,7 +223,7 @@ function SelectedProductSwitch({
     >
       <button
         type="button"
-        aria-label={`对比产品：${[brandLabelOf(brandOfModel(value.modelId)), modelNameOf(value.modelId), configTextOf(value.romram)].filter(Boolean).join(' ')}，在已选产品间切换`}
+        aria-label={`对比产品：${[fullModelName(brandOfModel(value.modelId), modelNameOf(value.modelId)), configTextOf(value.romram)].filter(Boolean).join(' ')}，在已选产品间切换`}
         aria-haspopup="listbox"
         aria-expanded={open}
         title="在上方已选的产品间切换"
@@ -242,14 +249,15 @@ function AddShopPill({
   onRestoreDefault: () => void;
 }) {
   const narrow = useNarrowViewport();
+  const configVersion = useConfigVersion();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   useEffect(() => {
     setQuery('');
   }, [cc, open]);
 
-  const platforms = useMemo(() => searchPlatforms(cc, query), [cc, query]);
-  const defaults = useMemo(() => defaultShopsOf(cc), [cc]);
+  const platforms = useMemo(() => searchPlatforms(cc, query), [cc, query, configVersion]);
+  const defaults = useMemo(() => defaultShopsOf(cc), [cc, configVersion]);
 
   const has = (id: string): boolean => shops.some((s) => s.id === id);
   const addPillOf = (on: boolean): CSSProperties => ({
@@ -420,6 +428,9 @@ export default function PlatformCompareView(props: {
   onOffersOn: (v: boolean) => void;
   changeThreshold: number | null;
   onChangeThreshold: (v: number | null) => void;
+  /** 纠错模式（第 II 批放行：与主图共用右侧悬浮球控制） */
+  fixMode?: boolean;
+  onExitFixMode?: () => void;
 }) {
   const { state } = useFilters();
   // 配置版本：配置保存后店铺线重算
@@ -429,7 +440,7 @@ export default function PlatformCompareView(props: {
 
   // 产品只在顶部已选清单里切换。手选优先；否则用进入时带入的主品；再否则清单里的主品。
   // 手选跨卸载保留（189 定版：会话内再进恢复），初值从模块级快照取（同国家才有效）。
-  const options = useMemo(() => selectedProductsOf(state.mains), [state.mains]);
+  const options = useMemo(() => selectedProductsOf(state.mains), [state.mains, configVersion]);
   const [picked, setPicked] = useState<ProductPick | null>(() =>
     pcSession && pcSession.cc === cc ? pcSession.picked : null,
   );
@@ -456,10 +467,22 @@ export default function PlatformCompareView(props: {
   useEffect(() => {
     if (ccSeenRef.current === cc) return;
     ccSeenRef.current = cc;
+    setPicked(null);
     setShops(defaultShopsOf(cc));
     setEditId(null);
     setHiddenIds(new Set());
   }, [cc]);
+  const configSeenRef = useRef(configVersion);
+  useEffect(() => {
+    if (configSeenRef.current === configVersion) return;
+    configSeenRef.current = configVersion;
+    const valid = new Set(defaultShopsOf(cc).map((s) => s.id));
+    setShops((prev) => {
+      const kept = prev.filter((s) => valid.has(s.id));
+      return kept.length > 0 ? kept : defaultShopsOf(cc);
+    });
+    setEditId(null);
+  }, [cc, configVersion]);
   // 会话快照落盘：任何变更即写，切回多产品（组件卸载）后仍在
   useEffect(() => {
     pcSession = { cc, picked, shops, hiddenIds };
@@ -472,7 +495,16 @@ export default function PlatformCompareView(props: {
   }, [productKey]);
 
   const toggleShop = (line: ShopLine): void => {
+    const exists = shops.some((s) => s.id === line.id);
     setShops((prev) => (prev.some((s) => s.id === line.id) ? prev.filter((s) => s.id !== line.id) : [...prev, line]));
+    if (exists) {
+      setHiddenIds((prev) => {
+        if (!prev.has(line.id)) return prev;
+        const next = new Set(prev);
+        next.delete(line.id);
+        return next;
+      });
+    }
   };
   const restoreDefault = (): void => {
     setShops(defaultShopsOf(cc));
@@ -490,11 +522,19 @@ export default function PlatformCompareView(props: {
   const applyChipPick = (chip: ShopLine, sel: PlatformSelection | null): void => {
     const platform = sel?.platforms?.[0];
     if (!platform) return;
+    const nextId = `pf:${platform}`;
     setShops((prev) => {
       const seen = new Set<string>();
       return prev
-        .map((s) => (s.id === chip.id ? { id: `pf:${platform}`, kind: 'platform' as const, platform } : s))
+        .map((s) => (s.id === chip.id ? { id: nextId, kind: 'platform' as const, platform } : s))
         .filter((s) => (seen.has(s.id) ? false : (seen.add(s.id), true)));
+    });
+    setHiddenIds((prev) => {
+      if (!prev.has(chip.id) && !prev.has(nextId)) return prev;
+      const next = new Set(prev);
+      next.delete(chip.id);
+      next.delete(nextId);
+      return next;
     });
   };
 
@@ -506,7 +546,7 @@ export default function PlatformCompareView(props: {
       ?? dimProduct.find((p) => p.model_id === product.modelId && normRom(p.romram) === normRom(product.romram) && p.countries.includes(cc))?.sku_id
       ?? null
     );
-  }, [product, cc, state.currency]);
+  }, [product, cc, state.currency, configVersion]);
   // 取价平台浮层的 skuIds 必须是稳定引用（ChannelSelectPopover 以其为重置 effect 依赖）：
   // 内联 `[repSkuId]` 每次渲染新数组，弹层打开期间任何父渲染（如平台 chip 悬停
   // 高亮 setState）都会触发重置，清空用户已输入的搜索词
@@ -595,7 +635,7 @@ export default function PlatformCompareView(props: {
       (p) => p.country_code === cc
         && (p.platforms == null || p.platforms.some((pl) => lower.has(pl.toLowerCase().replace(/[^a-z0-9]/g, '')))),
     );
-  }, [shops, cc]);
+  }, [shops, cc, configVersion]);
   const winBuckets = useMemo(() => props.buckets.slice(props.win.s, props.win.e + 1), [props.buckets, props.win.s, props.win.e]);
   const promoBands = useMemo<PromoBand[]>(
     () => (props.promoBandsOn ? buildPromoBands({ promos: scopedPromos, spans: bucketSpans(state.granularity, winBuckets) }) : []),
@@ -608,7 +648,8 @@ export default function PlatformCompareView(props: {
   const gridLeft = estGridLeft(state.currency, props.showYTicks, props.showTiers);
   const latestOf = (s: Series): number | null => {
     for (let i = s.points.length - 1; i >= 0; i--) {
-      const v = s.points[i]?.price;
+      const pt = s.points[i];
+      const v = pt ? primaryPriceOf(pt, state.priceTypes) : null;
       if (v != null) return v;
     }
     return null;
@@ -640,7 +681,7 @@ export default function PlatformCompareView(props: {
             const off = hiddenIds.has(sh.id);
             const line = seriesById.get(sh.id);
             const latest = line ? latestOf(line) : null;
-            const hasData = shopSeries.some((s) => s.key === sh.id && s.points.some((p) => p.price != null));
+            const hasData = shopSeries.some((s) => s.key === sh.id && s.points.some((p) => primaryPriceOf(p, state.priceTypes) != null));
             return (
               <span
                 key={sh.id}
@@ -675,10 +716,10 @@ export default function PlatformCompareView(props: {
                   fontSize: 12,
                   whiteSpace: 'nowrap',
                   cursor: 'pointer',
-                  opacity: off ? 0.45 : hasData ? undefined : 0.6,
+                  opacity: off ? 0.45 : undefined,
                   background: color.canvas,
                   border: `1px ${off ? 'dashed' : 'solid'} ${off ? color.hairlineStrong : color.hairline}`,
-                  color: off ? color.mute : color.body,
+                  color: off || !hasData ? color.mute : color.body,
                 }}
               >
                 <i aria-hidden style={{ width: 12, height: 3, borderRadius: 2, background: platformColorOf(i), flexShrink: 0 }} />
@@ -686,7 +727,7 @@ export default function PlatformCompareView(props: {
                 {/* 整条无数据 = 只标「无数据」（第一百七十四轮，Eason：短划线去掉）；
                     有数据但所选时间窗内无价 = 仍以「—」占位 */}
                 {!hasData ? (
-                  <span style={{ fontSize: 10, color: color.mute }}>无数据</span>
+                  <span style={{ fontSize: 11, color: color.mute }}>无数据</span>
                 ) : (
                   <span className="tnum" style={{ fontWeight: 600, color: off ? color.mute : color.ink }}>
                     · {latest != null ? formatPrice(latest, state.currency) : '—'}
@@ -816,6 +857,24 @@ export default function PlatformCompareView(props: {
         // 促销徽章与主图同条件（2026-11-29 审计修复 P2-25：此前从不传，⋯ 里勾上后这个视图里不出现）
         enableOffer={state.granularity === 'week' && props.offersOn}
         onChangeThreshold={props.onChangeThreshold}
+        fixMode={props.fixMode}
+        onExitFixMode={props.onExitFixMode}
+        onFixPointClick={(seriesKey, bucketId) => {
+          if (!product) return;
+          const shop = shops.find((sh) => sh.id === seriesKey);
+          const s = seriesById.get(seriesKey);
+          window.location.href = fixHrefOf(
+            {
+              seriesKey,
+              skuId: s?.skuIds[0] ?? null,
+              brand: brandOfModel(product.modelId),
+              platform: shop?.platform ?? null,
+              bucketId,
+            },
+            cc,
+            state.granularity,
+          );
+        }}
         emptyHint={emptyHint}
       />
       {/* 查看窗口毛刷：与主图共用同一窗口（页签切换不重置）。语义 = 查看窗口（只改图上

@@ -8,7 +8,7 @@
 // 卡头时点、RRP / 折后价 / 环比三列）；点击框 = 与趋势图名称药丸相同（隐藏该产品，
 // 图例「已隐藏」恢复）。决策见 .impeccable/surfaces/placement-view.md。
 // ============================================================
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import type { CurrencyMode, Granularity } from '../../dataModel/types';
 import { brandColorOf, color, font, fontSize, formatPrice, radius, shadow, space } from '../../theme/tokens';
@@ -75,6 +75,7 @@ export default function PlacementPanel(props: {
   /** 第六轮 E11「按最近有价显示」：该时点无价的产品按最近有价周价格摆位（空心点 / 虚线）。
    *  开关在工具行时点旁（ColumnsView 一枚按钮管全部小图），本组件只读 */
   lastPricedOn?: boolean;
+  priceTypes?: { discounted: boolean; rrp: boolean };
 }) {
   const { panel, plotHeight, plotTop, granularity, currency } = props;
   const items = useMemo(
@@ -83,7 +84,7 @@ export default function PlacementPanel(props: {
   );
   const boxRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [heights, setHeights] = useState<number[]>([]);
-  const sig = items.map((it) => `${it.seriesKey ?? it.selKey}:${it.yLabel}`).join('|');
+  const sig = items.map((it) => `${it.seriesKey ?? it.selKey}:${it.yLabel}:${it.y ?? ''}`).join('|');
   // 实测框高（折行后变高）：jsdom 等无布局环境读到 0 → 回落估高
   useLayoutEffect(() => {
     const read = (): void => {
@@ -110,6 +111,15 @@ export default function PlacementPanel(props: {
 
   const [hover, setHover] = useState<{ i: number; rect: DOMRect } | null>(null);
   const hoverItem = hover ? items[hover.i] : null;
+  useEffect(() => {
+    setHover(null);
+  }, [sig]);
+  useEffect(() => {
+    if (!hover || typeof window === 'undefined') return;
+    const clear = (): void => setHover(null);
+    window.addEventListener('scroll', clear, { passive: true, capture: true });
+    return () => window.removeEventListener('scroll', clear, { capture: true });
+  }, [hover != null]);
   // 悬停卡高度量出来做纵向钳制（2026-12-04 审计 B-30）：框靠近视口底部时卡片会被裁掉——
   // 下方放不下就翻到框的上方，两边都放不下就贴着视口边（趋势图浮卡同一做法）
   const tipRef = useRef<HTMLDivElement | null>(null);
@@ -226,7 +236,13 @@ export default function PlacementPanel(props: {
         })}
         {items.length === 0 && (
           <div style={{ position: 'absolute', left: 0, right: 0, top: plotTop, height: plotHeight, display: 'flex', alignItems: 'center', justifyContent: 'center', color: color.mute, fontSize: 13, textAlign: 'center', padding: space.md }}>
-            {props.failed ? '数据加载异常，请刷新重试' : '该组已选产品在该时点均无价格'}
+            {props.failed
+              ? '数据加载异常，请刷新重试'
+              : panel.items.length > 0
+                ? '该组已选产品均已隐藏，点击顶部图例恢复'
+                : props.lastPricedOn
+                  ? '该组已选产品在所有时点均无价格'
+                  : '该组已选产品在该时点均无价格'}
           </div>
         )}
       </div>
@@ -262,7 +278,11 @@ export default function PlacementPanel(props: {
           data-testid="placement-tip"
           style={{
             position: 'fixed',
-            left: Math.max(8, Math.min(hover.rect.right + 8, (typeof window !== 'undefined' ? window.innerWidth : 9999) - 348)),
+            left: (() => {
+              const winW = typeof window !== 'undefined' ? window.innerWidth : 9999;
+              if (hover.rect.right + 8 + 340 <= winW - 8) return hover.rect.right + 8;
+              return Math.max(8, hover.rect.left - 348);
+            })(),
             top: tipTop,
             zIndex: 46,
             pointerEvents: 'none',
@@ -284,8 +304,12 @@ export default function PlacementPanel(props: {
             <span style={{ width: 8, flexShrink: 0 }} />
             <span style={{ flex: '1 1 0', minWidth: 0 }}>产品</span>
             <span className="tnum" style={{ width: 56, textAlign: 'right' }}>RRP</span>
-            <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />
-            <span style={{ width: 64, textAlign: 'right' }}>折后价</span>
+            {(!props.priceTypes || props.priceTypes.discounted) && (
+              <>
+                <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />
+                <span style={{ width: 64, textAlign: 'right' }}>折后价</span>
+              </>
+            )}
             <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />
             <span style={{ width: 56, textAlign: 'right' }}>{changeLabel}</span>
           </div>
@@ -303,10 +327,14 @@ export default function PlacementPanel(props: {
             <span className="tnum" style={{ width: 56, textAlign: 'right', color: hoverItem.rrp != null ? color.body : color.mute }}>
               {hoverItem.rrp != null ? moneyPlain(Math.round(hoverItem.rrp), currency) : '—'}
             </span>
-            <span aria-hidden style={{ width: 1, height: 18, background: color.hairlineStrong, flexShrink: 0 }} />
-            <span className="tnum" style={{ width: 64, textAlign: 'right', fontWeight: 600, color: hoverItem.price != null ? color.ink : color.mute }}>
-              {hoverItem.price != null ? moneyPlain(Math.round(hoverItem.price), currency) : '—'}
-            </span>
+            {(!props.priceTypes || props.priceTypes.discounted) && (
+              <>
+                <span aria-hidden style={{ width: 1, height: 18, background: color.hairlineStrong, flexShrink: 0 }} />
+                <span className="tnum" style={{ width: 64, textAlign: 'right', fontWeight: 600, color: hoverItem.price != null ? color.ink : color.mute }}>
+                  {hoverItem.price != null ? moneyPlain(Math.round(hoverItem.price), currency) : '—'}
+                </span>
+              </>
+            )}
             <span aria-hidden style={{ width: 1, height: 18, background: color.hairlineStrong, flexShrink: 0 }} />
             <span
               className="tnum"

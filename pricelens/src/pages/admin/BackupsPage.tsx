@@ -11,7 +11,7 @@ import { dataMeta, type DataPackMeta } from '../../data';
 import { isServiceMode } from '../../data/serviceMode';
 import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { color, space } from '../../theme/tokens';
-import { AdminFilterBar, AdminPageHeader, AdminProvider, StatusTag, adminFont, formatInt, numStyle } from './adminUi';
+import { AdminFilterBar, AdminPageHeader, AdminProvider, StatusTag, adminFont, emitAdminBadges, formatInt, numStyle } from './adminUi';
 
 const pad2 = (n: number): string => String(n).padStart(2, '0');
 /** ISO 时间 → 本地「2026-12-04 14:52」 */
@@ -140,6 +140,7 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
         try {
           const r = await restoreBackup(b.id);
           const refreshed = await refreshPack();
+          emitAdminBadges({ priceSpread: null, benchUnpaired: null });
           const text = `已恢复 ${r.restored.join('、')}；恢复前备份 ${r.preRestoreBackupId}${refreshNote(refreshed)}`;
           if (refreshed.ok) message.success(text);
           else message.warning(text);

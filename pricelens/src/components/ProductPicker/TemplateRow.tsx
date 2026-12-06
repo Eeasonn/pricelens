@@ -109,26 +109,25 @@ export default function TemplateRow() {
     return (
       <span
         key={keyOf(c)}
-        role="button"
-        tabIndex={0}
-        aria-label={`加入模板 ${c.label}`}
-        title={`把模板加入当前选择（新增不替换）：${summary}`}
-        className="lpl-pk-ghost"
-        onClick={() => appendCombo(c)}
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget) return;
-          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); appendCombo(c); }
-        }}
-        style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 6px 0 10px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, fontSize: 12, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap' }}
+        style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 6px 0 2px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, fontSize: 12, color: color.body, whiteSpace: 'nowrap' }}
       >
-        {c.cards[0]?.main && <BrandDot brand={brandOfModel(c.cards[0].main.modelId)} />}
-        {c.label}
+        <button
+          type="button"
+          aria-label={`加入模板 ${c.label}`}
+          title={`把模板加入当前选择（新增不替换）：${summary}`}
+          className="lpl-pk-ghost"
+          onClick={() => appendCombo(c)}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 2px 0 8px', border: 'none', borderRadius: radius.pill, background: 'transparent', font: 'inherit', fontSize: 12, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap' }}
+        >
+          {c.cards[0]?.main && <BrandDot brand={brandOfModel(c.cards[0].main.modelId)} />}
+          {c.label}
+        </button>
         <button
           type="button"
           aria-label={`编辑模板 ${c.label}`}
           title="编辑"
           className="lpl-pk-ghost"
-          onClick={(e) => { e.stopPropagation(); setEditing(c); }}
+          onClick={() => setEditing(c)}
           style={{ display: 'inline-flex', alignItems: 'center', padding: 2, border: 'none', background: 'transparent', color: color.mute, cursor: 'pointer' }}
         >
           <EditOutlined aria-hidden style={{ fontSize: 10 }} />
@@ -138,7 +137,7 @@ export default function TemplateRow() {
           aria-label={`把模板 ${c.label} 加入当前选择`}
           title="加入当前选择"
           className="lpl-pk-ghost"
-          onClick={(e) => { e.stopPropagation(); appendCombo(c); }}
+          onClick={() => appendCombo(c)}
           style={{ display: 'inline-flex', alignItems: 'center', padding: 2, border: 'none', borderLeft: `1px solid ${color.hairline}`, background: 'transparent', color: color.mute, cursor: 'pointer' }}
         >
           <PlusOutlined aria-hidden style={{ fontSize: 10 }} />

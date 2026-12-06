@@ -103,6 +103,8 @@ export const shadow = {
 export const selectSoft = '#e8f1ff'; // 选中/悬停底色（浅蓝）
 export const selectSoftInk = '#0053c2'; // 选中态文字（深蓝）
 export const selectAccent = '#0070f3'; // 聚焦边框/选中强调（浅蓝系）
+export const errorSoft = '#fef3f2'; // 错误/告警浅红底色
+export const errorSoftInk = '#c20000'; // 浅红/浅蓝底上的高对比告警文字（WCAG AA >= 5.8:1）
 export const selectAccentFaint = 'rgba(0, 112, 243, 0.32)'; // 相邻档提示框（按档位选择 ±1 档）
 export const selectSoftFaint = 'rgba(232, 241, 255, 0.45)'; // 按档位演示框内填充（select-soft 极淡，2026-12-01 C3）
 

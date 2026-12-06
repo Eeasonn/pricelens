@@ -8,6 +8,7 @@
 # 全部规则通用：没有针对具体型号 / 品牌 / 国家的逻辑。
 # ============================================================
 import csv
+import gzip
 import hashlib
 import io
 import json
@@ -16,10 +17,11 @@ import re
 import sys
 import threading
 import traceback
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 
 import pack_builder
+import raw_cleaner
 import validate as V
 from tables import (CANDIDATE_GROUP_COLS, COLUMN_ALIASES, CONFIG_COLS, DATE_COLUMNS, LINK_COLUMNS, MINOR_COLS, RECRAWL_DONE,
                     RECRAWL_OPEN, TABLES, _unlink_quiet, alloc_row_ids, backup_tables, candidate_group_key_of, list_backups,
@@ -61,15 +63,16 @@ CLEAN_BOUNDS = {
 
 
 def check_clean_config(values):
-    """一份完整阈值的范围校验：每个键落在各自范围内，且划线价比例上限 > 下限。不合法抛 ValueError。"""
+    """一份完整阈值的范围校验：每个键落在各自范围内，且划线价比例上限 > 下限。不合法抛 ValueError；返回数值化 dict。"""
     parsed = {}
     for k, (lo, hi, label) in CLEAN_BOUNDS.items():
         v = V.parse_float(values.get(k, DEFAULT_CLEAN[k]))
         if v is None or v < lo or v > hi:
             raise ValueError(f'{label}应在 {lo:g}–{hi:g} 之间')
-        parsed[k] = v
+        parsed[k] = round(v, 4)
     if parsed['rrp_ratio_high'] <= parsed['rrp_ratio_low']:
         raise ValueError('划线价比例上限须大于下限')
+    return parsed
 
 
 class WriteRejected(Exception):
@@ -94,6 +97,15 @@ class WriteFailed(Exception):
         super().__init__(msg)
 
 
+class VersionConflict(Exception):
+    """乐观并发版本冲突（If-Match tablesVersion 与服务端当前版本不一致）。"""
+
+    def __init__(self, expected, current):
+        self.expected = expected
+        self.current = current
+        super().__init__('数据已被其他用户更新，请刷新后重试')
+
+
 class Store:
     def __init__(self, data_dir):
         self.data_dir = data_dir
@@ -103,7 +115,9 @@ class Store:
         self.columns = {}
         self.pack = None
         self.pack_bytes = None
+        self.pack_gzip_bytes = None
         self.last_repack_error = None  # 最近一次重打包失败 {message, at}；下一次打包成功即清空
+        self._tables_version = None
         self._clean_cache = None
         self._adj_cache = None
         self.pack_path = os.path.join(data_dir, 'latest-pack.json')
@@ -113,6 +127,9 @@ class Store:
         self.reload()
 
     # ---------------- 读 ----------------
+
+    def _compute_tables_version_locked(self):
+        return pack_builder.digest([self.tables.get(t, []) for t in TABLES])[:12]
 
     def reload(self):
         with self.lock:
@@ -124,6 +141,7 @@ class Store:
                     cols, rows = list(TABLES[t]['columns']), []
                 self.columns[t] = cols or list(TABLES[t]['columns'])
                 self.tables[t] = rows
+            self._tables_version = self._compute_tables_version_locked()
             self._repack()
 
     def has_tables(self):
@@ -136,20 +154,29 @@ class Store:
         self._clean_cache = None
         self._adj_cache = None
         if not self.has_tables():
-            self.pack, self.pack_bytes = None, None
+            self.pack, self.pack_bytes, self.pack_gzip_bytes = None, None, None
             return
         try:
             pack = self.builder.build(self.tables)
-            pack_bytes = json.dumps(pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            wire_pack = {**pack, 'sales': []} if pack.get('salesPackB64') else pack
+            pack_bytes = json.dumps(wire_pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            pack_gzip_bytes = gzip.compress(pack_bytes, compresslevel=6, mtime=0)
         except Exception as e:  # noqa: BLE001 —— 打包失败只降级，不上抛
             self._note_repack_failure(e)
             return
-        self.pack, self.pack_bytes = pack, pack_bytes
+        self.pack, self.pack_bytes, self.pack_gzip_bytes = pack, pack_bytes, pack_gzip_bytes
         self.last_repack_error = None
+        tmp = None
         try:
-            os.replace(write_tmp(self.pack_path, self.pack_bytes), self.pack_path)
+            tmp = write_tmp(self.pack_path, self.pack_bytes)
+            os.replace(tmp, self.pack_path)
         except OSError:
             # 数据包在内存里已经是新的，只是落盘副本写不了（磁盘满等）；下次打包会再写
+            try:
+                if tmp and os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
             traceback.print_exc()
 
     def _note_repack_failure(self, error):
@@ -160,7 +187,9 @@ class Store:
         if self.pack is not None:
             # generatedAt 不动：前端看门狗拿它比对「包有没有变」，旧包就该继续被认成旧包
             self.pack = {**self.pack, 'meta': {**self.pack.get('meta', {}), 'repackError': self.last_repack_error}}
-            self.pack_bytes = json.dumps(self.pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            wire_pack = {**self.pack, 'sales': []} if self.pack.get('salesPackB64') else self.pack
+            self.pack_bytes = json.dumps(wire_pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            self.pack_gzip_bytes = gzip.compress(self.pack_bytes, compresslevel=6, mtime=0)
 
     def _pack_error(self, prefix):
         """写入 / 恢复已落盘但数据包没生成出来时的如实提示（正常为 None）。"""
@@ -168,13 +197,44 @@ class Store:
             return None
         return {'message': prefix, 'detail': self.last_repack_error['message'], 'at': self.last_repack_error['at']}
 
+    def tables_version(self):
+        with self.lock:
+            if self._tables_version:
+                return self._tables_version
+            return self.pack.get('tablesVersion') if isinstance(self.pack, dict) else None
+
+    def pack_snapshot(self):
+        with self.lock:
+            return self.tables_version(), self.pack_bytes, self.pack_gzip_bytes
+
+    def ping_snapshot(self):
+        with self.lock:
+            rebuild_error = dict(self.last_repack_error) if self.last_repack_error else None
+            return {
+                'hasPack': self.pack is not None,
+                'rebuildError': rebuild_error,
+                'meta': self.pack_meta(),
+            }
+
+    def schema_snapshot(self):
+        with self.lock:
+            return self.schema(), self.pack_meta(), self.tables_version()
+
+    def _check_expected_version_locked(self, expected_version):
+        if not expected_version or expected_version == '*':
+            return
+        current = self.tables_version()
+        if current and str(expected_version).strip() != str(current):
+            raise VersionConflict(str(expected_version).strip(), current)
+
     def pack_meta(self):
-        if not self.pack:
-            return None
-        dims = self.pack['dims']
-        return {'generatedAt': self.pack['generatedAt'], 'tablesVersion': self.pack['tablesVersion'],
-                'weeks': len(dims['time']), 'skus': len(dims['product']), 'sales': len(self.pack['sales']),
-                'rebuilt': list(self.builder.last_rebuilt)}
+        with self.lock:
+            if not self.pack:
+                return None
+            dims = self.pack['dims']
+            return {'generatedAt': self.pack['generatedAt'], 'tablesVersion': self.pack['tablesVersion'],
+                    'weeks': len(dims['time']), 'skus': len(dims['product']), 'sales': len(self.pack['sales']),
+                    'rebuilt': list(self.builder.last_rebuilt)}
 
     def country_codes(self):
         """国家编码名录（国家默认平台表）。访问统计上报的 country 维度按它校验。"""
@@ -182,77 +242,127 @@ class Store:
             return {(r.get('国家编码') or '').strip() for r in (self.tables.get('国家默认平台') or [])} - {''}
 
     def schema(self):
-        return [{'name': t, 'prefix': s['prefix'], 'columns': self.columns.get(t) or s['columns'], 'key': s['key'],
-                 'required': s['required'], 'rows': len(self.tables.get(t, []))} for t, s in TABLES.items()]
+        with self.lock:
+            return [{'name': t, 'prefix': s['prefix'], 'columns': self.columns.get(t) or s['columns'], 'key': s['key'],
+                     'required': s['required'], 'rows': len(self.tables.get(t, []))} for t, s in TABLES.items()]
 
     def query(self, table, filters=None, q='', sort=None, desc=False, offset=0, limit=100, week_from=None, week_to=None):
         """筛选（列 = 值，精确）+ 周区间（含两端，按「周」列字符串比较：2026W19 ≤ 周 ≤ 2026W48）
         + 全文（任一列包含，大小写不敏感）+ 排序 + 分页。limit=None = 全部（筛选导出用）。"""
-        rows = self.tables[table]
-        filters = {k: v for k, v in (filters or {}).items() if k in self.columns[table]}
-        if filters:
-            rows = [r for r in rows if all((r.get(k) or '') == v for k, v in filters.items())]
-        if (week_from or week_to) and '周' in self.columns[table]:
-            lo, hi = week_from or '', week_to or '\uffff'
-            rows = [r for r in rows if lo <= (r.get('周') or '') <= hi]
-        if q:
-            needle = q.lower()
-            rows = [r for r in rows if any(needle in (v or '').lower() for v in r.values())]
-        if sort and sort in self.columns[table]:
-            def sk(r):
-                v = r.get(sort) or ''
-                n = V.parse_float(v)
-                return (0, n, '') if n is not None else (1, 0, v)
-            rows = sorted(rows, key=sk, reverse=desc)
-        total = len(rows)
-        page = rows[offset:] if limit is None else rows[offset:offset + limit]
-        return {'total': total, 'rows': page, 'columns': self.columns[table]}
+        with self.lock:
+            rows = self.tables[table]
+            cols = self.columns[table]
+            filters = {k: v for k, v in (filters or {}).items() if k in cols}
+            if filters:
+                rows = [r for r in rows if all((r.get(k) or '') == v for k, v in filters.items())]
+            if (week_from or week_to) and '周' in cols:
+                lo, hi = week_from or '', week_to or '\uffff'
+                rows = [r for r in rows if lo <= (r.get('周') or '') <= hi]
+            if q:
+                needle = q.lower()
+                rows = [r for r in rows if any(needle in (v or '').lower() for v in r.values())]
+            if sort and sort in cols:
+                def sk(r):
+                    v = r.get(sort) or ''
+                    n = V.parse_float(v)
+                    return (0, n, '') if n is not None else (1, 0, v)
+                rows = sorted(rows, key=sk, reverse=desc)
+            total = len(rows)
+            offset = max(0, offset)
+            page = rows[offset:] if limit is None else rows[offset:offset + max(0, limit)]
+            return {'total': total, 'rows': page, 'columns': cols}
 
     # ---------------- 校验 ----------------
 
     def _catalogs(self):
         return V.build_catalogs(self.tables)
 
-    def validate(self, table, rows_with_line):
-        catalogs = self._catalogs()
-        price_index = V.build_price_index(self.tables['价格主表']) if table == '对标表' else None
-        results = V.validate_rows(table, rows_with_line, catalogs, self.tables[table], price_index)
-        if table == '价格主表':
-            ok_rows = self._ok_rows(rows_with_line, results)
+    def _val_rows_for(self, table, upserts, replace=False):
+        if replace:
+            return upserts
+        by_id = {(r.get('行ID') or '').strip(): r for r in self.tables[table] if (r.get('行ID') or '').strip()}
+        out = []
+        for line, row in upserts:
+            rid = (row.get('行ID') or '').strip()
+            old = by_id.get(rid)
+            out.append((line, {**old, **row} if old is not None else row))
+        return out
+
+    def _ignored_ids_for(self, table, upserts, deletes=(), replace=False):
+        existing_ids = {(r.get('行ID') or '').strip() for r in self.tables[table]} - {''}
+        ignored = {str(x).strip() for x in deletes if str(x).strip()}
+        if replace:
+            incoming_ids = {(row.get('行ID') or '').strip() for _, row in upserts if (row.get('行ID') or '').strip()}
+            ignored |= existing_ids - incoming_ids
+        return ignored
+
+    def validate(self, table, rows_with_line, replace=False):
+        with self.lock:
+            catalogs = self._catalogs()
+            price_index = V.build_price_index(self.tables['价格主表']) if table == '对标表' else None
+            val_rows = self._val_rows_for(table, rows_with_line, replace=replace)
+            ignored_ids = self._ignored_ids_for(table, val_rows, replace=replace)
+            results = V.validate_rows(table, val_rows, catalogs, self.tables[table], price_index, ignored_ids=ignored_ids)
+            ok_rows = self._ok_rows(val_rows, results)
             if ok_rows:
-                plan = self._plan_write(table, ok_rows, set(), False)
+                present_ids = {r['rowId'] for r in results if r.get('rowId')}
+                existing_ids = {(r.get('行ID') or '').strip() for r in self.tables[table]} - {''}
+                delete_ids = (existing_ids - present_ids) if replace else set()
+                plan = self._plan_write(table, ok_rows, delete_ids, replace)
                 for r in results:
+                    if r['line'] in plan['conflicts']:
+                        r['status'] = 'error'
+                        r['reasons'].append(
+                            f'更新后行键与表内 {plan["conflicts"][r["line"]]} 重复'
+                            f'（增量更新只覆盖文件里出现的列、缺失列保留原值，合并后与它撞键）'
+                        )
                     tc = plan['trustConflicts'].get(r['line'])
                     if tc:
                         r['status'] = 'error'
                         r['reasons'].append(tc)
-        return results
+            return results
 
     # ---------------- 写 ----------------
 
-    def apply(self, table, upserts, deletes=(), reason='编辑', operator='system', partial=False, replace=False):
+    def apply(self, table, upserts, deletes=(), reason='编辑', operator='system', partial=False, replace=False, expected_version=None, patch=False):
         """写入流水线。upserts = [(line, row)]；deletes = [行ID]。
         返回 {results, summary, backupId, packVersion, deleted, packError}。有错且非 partial → 抛 WriteRejected；
+        版本不匹配 → 抛 VersionConflict（409）；patch=True 时支持仅传改动列（如 {行ID, 采信}）与表内原行合并后校验。
         落盘中途失败 → 抛 WriteFailed（内存已拉回磁盘状态）；重打包失败不抛，由 packError 如实带回。"""
         with self.lock:
+            self._check_expected_version_locked(expected_version)
+            if patch and not replace:
+                upserts = self._val_rows_for(table, upserts, replace=False)
             catalogs = self._catalogs()
             price_index = V.build_price_index(self.tables['价格主表']) if table == '对标表' else None
-            results = V.validate_rows(table, upserts, catalogs, self.tables[table], price_index)
+            val_rows = self._val_rows_for(table, upserts, replace=replace)
+            ignored_ids = self._ignored_ids_for(table, val_rows, deletes=deletes, replace=replace)
+            results = V.validate_rows(table, val_rows, catalogs, self.tables[table], price_index, ignored_ids=ignored_ids)
             existing_ids = {(r.get('行ID') or '').strip() for r in self.tables[table]}
+            upsert_ids = {(row.get('行ID') or '').strip() for _, row in val_rows if (row.get('行ID') or '').strip()}
+            both_ids = {rid for rid in deletes if rid in existing_ids and rid in upsert_ids}
+            if both_ids:
+                for r in results:
+                    if r.get('rowId') in both_ids:
+                        r['status'] = 'error'
+                        r['reasons'].append('同批写入不能同时更新并删除同一行ID')
             for rid in deletes:
                 if rid not in existing_ids:
                     results.append({'line': None, 'rowId': rid, 'status': 'error', 'reasons': [f'要删除的行ID「{rid}」不存在'],
                                     'suggestions': []})
+                elif rid in both_ids:
+                    results.append({'line': None, 'rowId': rid, 'status': 'error',
+                                    'reasons': [f'行ID「{rid}」同时出现在更新和删除列表，拒绝处理'], 'suggestions': []})
             errors = [r for r in results if r['status'] == 'error']
             if errors and not partial:
                 raise WriteRejected(results)
             # 出现在本批里的行ID 都算「文件里有这一行」，校验失败的行也算：整表替换 + 只导入通过的行时，
             # 这些行原样保留，不能当成「文件里没出现」删掉（2026-12-04 审计 F-05）
             present_ids = {r['rowId'] for r in results if r['rowId']}
-            delete_ids = {rid for rid in deletes if rid in existing_ids}
+            delete_ids = {rid for rid in deletes if rid in existing_ids and rid not in both_ids}
             if replace:
                 delete_ids |= existing_ids - present_ids - {''}
-            ok_rows = self._ok_rows(upserts, results)
+            ok_rows = self._ok_rows(val_rows, results)
             plan = self._plan_write(table, ok_rows, delete_ids, replace)
             if plan['conflicts'] or plan['trustConflicts']:
                 # 增量更新的行是「原行 + 输入里出现的列」合并出来的，校验时看的是输入行本身：合并后的行键
@@ -269,17 +379,28 @@ class Store:
                 if not partial:
                     msg = '同一候选组不能同时采信多条候选，整批未入库' if plan['trustConflicts'] and not plan['conflicts'] else '有不通过的行，整批未入库'
                     raise WriteRejected(results, msg)
-                ok_rows = self._ok_rows(upserts, results)
+                # partial=True：若有行因碰撞 / 采信冲突被剔除，须对剩余行重跑一遍校验，确保「批内增量声明」依赖链不悬空
+                rejected_map = {r['line']: r for r in results if r['line'] is not None and r['status'] == 'error'}
+                delete_errs = [r for r in results if r['line'] is None]
+                remaining = [(l, r) for l, r in val_rows if l not in rejected_map]
+                re_results = V.validate_rows(table, remaining, catalogs, self.tables[table], price_index, ignored_ids=ignored_ids)
+                results = sorted([*re_results, *rejected_map.values()], key=lambda x: x['line']) + delete_errs
+                if replace:
+                    present_ids = {r['rowId'] for r in results if r['rowId']}
+                    delete_ids = {rid for rid in deletes if rid in existing_ids and rid not in both_ids} | (existing_ids - present_ids - {''})
+                ok_rows = self._ok_rows(val_rows, results)
                 plan = self._plan_write(table, ok_rows, delete_ids, replace)
             if not ok_rows and not delete_ids:
                 return {'results': results, 'summary': V.summarize(results), 'backupId': None,
+                        'tablesVersion': self.tables_version(),
                         'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': 0, 'packError': None}
             touched = [table]
             for name, flag in (('产品树', 'newModels'), ('国家默认平台', 'newCountries'), ('时间匹配', 'newWeeks'),
                                ('补采任务', 'recrawlTouch')):
                 if plan[flag]:
                     touched.append(name)
-            backup_id = backup_tables(self.data_dir, touched, reason, operator)
+            row_counts = {t: len(self.tables.get(t, [])) for t in touched}
+            backup_id = backup_tables(self.data_dir, touched, reason, operator, row_counts=row_counts)
             # 各表的新内容先全部落盘成功，才换内存引用、再重打包：中途任何一步失败都不会留下
             # 「内存是新数据、磁盘还是旧数据」的半状态（2026-12-04 审计 F-06）
             staged = {table: (self.columns[table], plan['rows'])}
@@ -296,8 +417,14 @@ class Store:
             self._commit(staged)
             for name, payload in staged.items():
                 self.tables[name] = payload[1]
+            self._tables_version = self._compute_tables_version_locked()
             self._repack()
+            alloc_ids = plan.get('allocatedIds') or {}
+            for r in results:
+                if r.get('status') == 'new' and not r.get('rowId') and r.get('line') in alloc_ids:
+                    r['rowId'] = alloc_ids[r['line']]
             return {'results': results, 'summary': V.summarize(results), 'backupId': backup_id,
+                    'tablesVersion': self.tables_version(),
                     'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': len(delete_ids),
                     'packError': self._pack_error('数据已写入，但数据包生成失败（图表可能不是最新，请查看服务器日志）')}
 
@@ -351,8 +478,9 @@ class Store:
                     (row.get('行ID') or '').strip() not in existing_before and recrawl_key_of(row) in open_keys
                     for _, row in ok_rows
                 )
-        rows, new_rows, conflicts, trust_conflicts = self._merge_rows(table, ok_rows, delete_ids, replace, new_countries)
+        rows, new_rows, conflicts, trust_conflicts, alloc_by_line = self._merge_rows(table, ok_rows, delete_ids, replace, new_countries)
         return {'rows': rows, 'newRows': new_rows, 'conflicts': conflicts, 'trustConflicts': trust_conflicts,
+                'allocatedIds': alloc_by_line,
                 'newModels': new_models, 'newCountries': new_countries, 'newWeeks': new_weeks, 'recrawlTouch': recrawl_touch}
 
     def _merge_rows(self, table, ok_rows, delete_ids, replace, new_countries):
@@ -379,6 +507,7 @@ class Store:
                     }
             catalogs = {**catalogs, 'country_info': cinfo}
         new_rows = []
+        new_lines = []
         entries = []  # (line, 合并后的行)：行ID 分配完后用来把撞键的原因写回对应行
         for line, row in ok_rows:
             rid = (row.get('行ID') or '').strip()
@@ -402,17 +531,21 @@ class Store:
                     # 本币价或汇率改了、美元价没跟着改：美元价按 价格 ÷ 汇率 重算
                     for usd_col, local_col in (('平台成交价(美元)', '平台成交价'), ('平台划线价(美元)', '平台划线价')):
                         moved = clean[local_col] != old.get(local_col, '') or clean['汇率(本币/美元)'] != old.get('汇率(本币/美元)', '')
-                        if moved and clean[usd_col] == old.get(usd_col, ''):
+                        if moved and clean[usd_col] == (old.get(usd_col) or '').strip():
                             clean[usd_col] = ''
                     clean = V.autofill_price_row(clean, catalogs)
             if old is not None:
                 rows[pos[rid]] = clean
             else:
                 new_rows.append(clean)
+                new_lines.append((line, clean))
             entries.append((line, clean))
-        need_ids = [r for r in new_rows if not r.get('行ID')]
-        for r, rid in zip(need_ids, alloc_row_ids(table, rows + new_rows, len(need_ids))):
+        need_pairs = [(line, r) for line, r in new_lines if not r.get('行ID')]
+        alloc_by_line = {}
+        for (line, r), rid in zip(need_pairs, alloc_row_ids(table, list(self.tables[table]) + new_rows, len(need_pairs))):
             r['行ID'] = rid
+            if line is not None:
+                alloc_by_line[line] = rid
         rows.extend(new_rows)
         # 合并出来的行与校验时看到的输入行不是同一份内容：行键可能撞上表里另一行，这里兜住
         line_of = {(c.get('行ID') or '').strip(): line for line, c in entries}
@@ -453,7 +586,7 @@ class Store:
                         f'同一候选组（{group_label}）只能采信 1 条候选，与 {"、".join(others)} 冲突；'
                         f'如需切换采信，请同时取消原采信行'
                     )
-        return rows, new_rows, conflicts, trust_conflicts
+        return rows, new_rows, conflicts, trust_conflicts, alloc_by_line
 
     @staticmethod
     def _dup_keys(table, rows):
@@ -602,11 +735,13 @@ class Store:
     # ---------------- 导入 / 导出 ----------------
 
     def template_columns(self, table):
-        cols = list(self.columns[table])
+        with self.lock:
+            cols = list(self.columns[table])
         return cols + EXTRA_PRICE_COLS if table == '价格主表' else cols
 
     def export_rows(self, table, rows=None):
-        return self.template_columns(table), self.tables[table] if rows is None else rows
+        with self.lock:
+            return self.template_columns(table), list(self.tables[table] if rows is None else rows)
 
     def parse_upload(self, table, data):
         """上传文件字节 → [(line, row)]。按魔数判断 xlsx / csv。缺必填列 → ValueError。
@@ -614,6 +749,7 @@ class Store:
         坏 xlsx → xlsx_io.XlsxError（ValueError 的子类，接口层同样回 400）。"""
         import xlsx_io
         link_cols = LINK_COLUMNS.get(table, ())
+        cols = []
         if xlsx_io.is_xlsx(data):
             cols, numbered, hrefs = xlsx_io.read_xlsx_rows(data)
             numbered = [(line, dict(r)) for line, r in numbered]
@@ -626,14 +762,15 @@ class Store:
                             r[c] = target
         else:
             text = None
-            for enc in ('utf-8-sig', 'gb18030'):
+            encs = ('utf-16', 'utf-8-sig', 'gb18030') if data[:2] in (b'\xff\xfe', b'\xfe\xff') else ('utf-8-sig', 'gb18030')
+            for enc in encs:
                 try:
                     text = data.decode(enc)
                     break
                 except UnicodeDecodeError:
                     continue
             if text is None:
-                raise ValueError('文件既不是 xlsx，也不是 UTF-8 / GBK 编码的 csv')
+                raise ValueError('文件既不是 xlsx，也不是 UTF-8 / UTF-16 / GBK 编码的 csv')
             # 流式逐条读（不先把整个文件读成一个列表）：空行跳过但占行号，报错行号 = 文件里的真实行号
             # （带换行的单元格占多行，csv.reader.line_num 给的是物理行号）；行数与 xlsx 同一个上限——
             # 64 MB 的空行文件能撑出三千万条记录（审计 F-30 / F-14）
@@ -644,7 +781,17 @@ class Store:
             try:
                 head = next(it, None)
                 cols = [c.strip() for c in head] if head else []
+                seen_cols = set()
+                dup_cols = []
+                for c in cols:
+                    if c:
+                        if c in seen_cols and c not in dup_cols:
+                            dup_cols.append(c)
+                        seen_cols.add(c)
+                if dup_cols:
+                    raise ValueError(f'存在重复列名：{"、".join(dup_cols[:10])}（请合并或删除重复列后再导入）')
                 last = reader.line_num
+                last_named_col = next((c for c in reversed(cols) if c), '')
                 for line in it:
                     first = last + 1  # 这条记录的第一行在文件里的行号
                     last = reader.line_num
@@ -652,13 +799,20 @@ class Store:
                         raise ValueError(xlsx_io.row_limit_message())
                     if not any(x.strip() for x in line):
                         continue
-                    numbered.append((first, {c: (line[i] if i < len(line) else '') for i, c in enumerate(cols) if c}))
+                    row_obj = {c: (line[i] if i < len(line) else '') for i, c in enumerate(cols) if c}
+                    if len(line) > len(cols) and last_named_col:
+                        row_obj[last_named_col] = row_obj.get(last_named_col, '') + ',' + ','.join(line[len(cols):])
+                    numbered.append((first, row_obj))
             except csv.Error as e:
                 raise ValueError(f'csv 文件读不了（单元格超长或引号没有闭合）：{e}') from e
         rows = [r for _, r in numbered]
-        # 旧模板的列名别名 → 现名（价格主表「采集批次」→「版本」；旧模板照样能导）
+        # 旧模板的列名别名 → 现名（价格主表「采集批次」→「版本」；旧模板照样能导；同时出现两列则拒绝防静默覆盖）
         if table == '价格主表':
             rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
+            col_set = set(cols)
+            for old, new in rename.items():
+                if old in col_set and new in col_set:
+                    raise ValueError(f'表头不能同时包含「{new}」与旧列名「{old}」')
             cols = [rename.get(c, c) for c in cols]
             for r in rows:
                 for k in [k for k in r if k in rename]:
@@ -673,9 +827,13 @@ class Store:
                         r[dcol] = nd
         known = set(self.template_columns(table))
         missing = [c for c in TABLES[table]['required'] if c not in cols]
+        unknown = [c for c in cols if c and c not in known]
+        if (missing or unknown) and table == '价格主表':
+            is_raw, sheet, matched = raw_cleaner.detect_raw_full_table(data)
+            if is_raw:
+                raise raw_cleaner.RawFullTableDetected(sheet=sheet, matched_columns=matched)
         if missing:
             raise ValueError(f'缺少必填列：{"、".join(missing)}（模板列见导出文件）')
-        unknown = [c for c in cols if c and c not in known]
         if unknown:
             raise ValueError(f'有不认识的列：{"、".join(unknown[:10])}（请用导出的模板）')
         return numbered
@@ -683,18 +841,26 @@ class Store:
     # ---------------- 备份 ----------------
 
     def backups(self):
-        return list_backups(self.data_dir)
-
-    def restore(self, backup_id, operator='system'):
         with self.lock:
-            src = os.path.join(self.data_dir, 'backups', os.path.basename(backup_id))
+            return list_backups(self.data_dir)
+
+    def restore(self, backup_id, operator='system', expected_version=None):
+        with self.lock:
+            self._check_expected_version_locked(expected_version)
+            bid = '' if backup_id is None else str(backup_id)
+            if not bid or bid in ('.', '..') or '/' in bid or '\\' in bid:
+                raise KeyError(backup_id)
+            src = os.path.join(self.data_dir, 'backups', bid)
             manifest_path = os.path.join(src, 'manifest.json')
             if not os.path.isfile(manifest_path):
                 raise KeyError(backup_id)
             with open(manifest_path, encoding='utf-8') as f:
                 manifest = json.load(f)
             names = [t for t in manifest.get('tables', {}) if t in TABLES and os.path.exists(os.path.join(src, f'{t}.csv'))]
-            pre = backup_tables(self.data_dir, names, f'恢复前-{backup_id}'[:40], operator)
+            if not names:
+                raise ValueError('该备份里没有可恢复的数据表')
+            row_counts = {t: len(self.tables.get(t, [])) for t in names}
+            pre = backup_tables(self.data_dir, names, f'恢复前-{bid}'[:40], operator, row_counts=row_counts)
             staged = {}
             for t in names:
                 with open(os.path.join(src, f'{t}.csv'), 'rb') as f:
@@ -703,7 +869,9 @@ class Store:
             # 多张表先全部写好 tmp 再依次替换（2026-12-04 审计 F-08）
             self._commit(staged)
             self.reload()
-            return {'restored': names, 'preRestoreBackupId': pre, 'packVersion': self.pack and self.pack['tablesVersion'],
+            return {'restored': names, 'preRestoreBackupId': pre,
+                    'tablesVersion': self.tables_version(),
+                    'packVersion': self.pack and self.pack['tablesVersion'],
                     'packError': self._pack_error('数据已恢复，但数据包生成失败（请查看服务器日志）')}
 
     # ---------------- 清洁检查（只提示、不改写；阈值可配置） ----------------
@@ -719,18 +887,17 @@ class Store:
                 cand = dict(DEFAULT_CLEAN)
                 cand.update({k: raw[k] for k in DEFAULT_CLEAN if k in raw})
                 try:
-                    check_clean_config(cand)  # 与 set_clean_config 同一份范围校验（审计 F-19）
+                    return check_clean_config(cand)  # 与 set_clean_config 同一份范围校验（审计 F-19）
                 except ValueError as e:
                     sys.stderr.write(f'[pricelens-server] clean-config.json 不合法（{e}），改用默认阈值\n')
                     return cfg
-                for k in DEFAULT_CLEAN:
-                    cfg[k] = round(V.parse_float(cand[k]), 4)
         except Exception:
             pass
         return cfg
 
     def clean_config(self):
-        return dict(self._clean_config)
+        with self.lock:
+            return dict(self._clean_config)
 
     def set_clean_config(self, patch=None, reset=False):
         with self.lock:
@@ -741,10 +908,18 @@ class Store:
                     raise ValueError('配置参数应为对象')
                 nxt = {**self._clean_config,
                        **{k: patch[k] for k in CLEAN_BOUNDS if k in patch and patch[k] is not None and patch[k] != ''}}
-                check_clean_config(nxt)
+                nxt = check_clean_config(nxt)
             os.makedirs(self.data_dir, exist_ok=True)
-            os.replace(write_tmp(self.clean_config_path, json.dumps(nxt, ensure_ascii=False, indent=2).encode('utf-8')),
-                       self.clean_config_path)
+            tmp = write_tmp(self.clean_config_path, json.dumps(nxt, ensure_ascii=False, indent=2).encode('utf-8'))
+            try:
+                os.replace(tmp, self.clean_config_path)
+            except BaseException:
+                try:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
             self._clean_config = nxt
             self._clean_cache = None
             self._adj_cache = None
@@ -840,145 +1015,159 @@ class Store:
             issue.update(extra)  # 结构化的补充字段（不进行 ID 计算，老问题不会因为加字段而换 ID）
         return issue
 
+    def _model_ref_price_map(self):
+        out = {}
+        for p in ((self.pack or {}).get('dims') or {}).get('product') or ():
+            ref = p.get('ref_price_usd')
+            if ref is not None and ref > 0:
+                key = ((p.get('brand') or '').strip(), (p.get('model_name') or '').strip())
+                out.setdefault(key, ref)
+        return out
+
     def clean_issues(self):
-        if self._clean_cache is not None:
-            return self._clean_cache
-        cfg = self._clean_config
-        rows = self.tables['价格主表']
-        weeks = sorted((r.get('周') or '') for r in self.tables['时间匹配'])
-        week_idx = {w: idx for idx, w in enumerate(weeks)}
-        issues = []
-        price_of = self._local_price
+        with self.lock:
+            if self._clean_cache is not None:
+                return self._clean_cache
+            cfg = self._clean_config
+            rows = self.tables['价格主表']
+            ref_by_bm = self._model_ref_price_map()
+            weeks = sorted((r.get('周') or '') for r in self.tables['时间匹配'])
+            week_idx = {w: idx for idx, w in enumerate(weeks)}
+            issues = []
+            price_of = self._local_price
 
-        # 1. 极值（同 国家×币种×品牌×型号×配置1-2 本币成交价偏离历史中位）
-        groups = defaultdict(list)
-        for r in rows:
-            groups[(r['国家编码'], r.get('币种') or '', r['品牌'], r['型号'], r['配置1'], r['配置2'])].append(r)
-        f = cfg['outlier_factor']
-        for k, rs in groups.items():
-            med = V.median([price_of(r) for r in rs])
-            if not med:
-                continue
-            ccy = k[1]
-            for r in rs:
-                v = price_of(r)
-                if v is not None and (v > med * f or v < med / f):
-                    issues.append(self._issue(
-                        'outlier',
-                        [k[0], k[2], k[3], k[4], k[5], r['周'], r['平台']],
-                        [r['行ID']],
-                        f'成交价 {self._fmt_price(v, ccy)}，同国同配置历史中位 {self._fmt_price(med, ccy)}（{v / med:.2f} 倍）',
-                    ))
-
-        # 2. 单平台时序：环比异常（本币）+ 同周多版本价差 + 单周 + 缺周
-        series = defaultdict(list)
-        for r in rows:
-            series[(r['国家编码'], r.get('币种') or '', r['平台'], r['品牌'], r['型号'], *[r[c] for c in CONFIG_COLS], *[r[c] for c in MINOR_COLS])].append(r)
-        for k, rs in series.items():
-            ccy = k[1]
-            series_med = V.median([price_of(r) for r in rs])
-            by_w_rows = defaultdict(list)
-            for r in rs:
-                if price_of(r) is not None:
-                    by_w_rows[r['周']].append(r)
-            by_week = {}
-            label = [x for x in (k[0], *k[2:]) if x]
-            for w, wrs in sorted(by_w_rows.items()):
-                picked = self._pick_week_row(wrs, median_deal=series_med)
-                if picked:
-                    by_week[w] = picked
-                if len(wrs) >= 2:
-                    ordered = sorted(wrs, key=price_of)
-                    lo, hi = price_of(ordered[0]), price_of(ordered[-1])
-                    if lo and (hi / lo - 1) > cfg['version_diff_ratio']:
-                        issues.append(self._issue(
-                            'version_diff',
-                            label + [w],
-                            [x['行ID'] for x in ordered],
-                            f'{w} 同平台 {len(ordered)} 个候选价差 +{(hi / lo - 1) * 100:.0f}%（最低 {self._fmt_price(lo, ccy)} / 最高 {self._fmt_price(hi, ccy)}）',
-                        ))
-            ws = sorted(by_week)
-            if len(ws) == 1:
-                issues.append(self._issue('single_week', label, [by_week[ws[0]]['行ID']], f'只有 {ws[0]} 一周有价'))
-            for a, b in zip(ws, ws[1:]):
-                pa, pb = price_of(by_week[a]), price_of(by_week[b])
-                if pa and abs(pb / pa - 1) > cfg['mom_ratio']:
-                    skipped = (week_idx[b] - week_idx[a] - 1) if (a in week_idx and b in week_idx) else 0
-                    gap_note = f'，隔 {skipped} 缺采周' if skipped > 0 else ''
-                    issues.append(self._issue(
-                        'mom',
-                        label + [f'{a}→{b}'],
-                        [by_week[a]['行ID'], by_week[b]['行ID']],
-                        f'{a} {self._fmt_price(pa, ccy)} → {b} {self._fmt_price(pb, ccy)}（{(pb / pa - 1) * 100:+.0f}%{gap_note}）',
-                    ))
-            if len(ws) >= 2 and weeks:
-                span = [w for w in weeks if ws[0] <= w <= ws[-1]]
-                gap = [w for w in span if w not in by_week]
-                if gap:
-                    before = [w for w in ws if w < gap[0]]
-                    after = [w for w in ws if w > gap[-1]]
-                    issues.append(self._issue(
-                        'gap', label, [],
-                        f'{ws[0]}–{ws[-1]} 之间缺 {len(gap)} 周：{"、".join(gap[:8])}{"…" if len(gap) > 8 else ""}',
-                        extra={
-                            # 缺周没有「行」：带列名的序列 + 缺口两侧最近的有价行，前端不用解析中文 detail
-                            # 或按 key 的下标猜列（2026-12-04 审计 F-10）
-                            'series': dict(zip(SERIES_COLS, k)),
-                            'missingWeeks': gap,
-                            'beforeRowId': by_week[before[-1]]['行ID'] if before else None,
-                            'afterRowId': by_week[after[0]]['行ID'] if after else None,
-                        },
-                    ))
-
-        # 3. 跨平台偏离（同 国家×币种×周×品牌×型号×配置×次要配置，多平台间本币偏离当周中位）
-        cp_groups = defaultdict(lambda: defaultdict(list))
-        for r in rows:
-            if price_of(r) is not None:
-                gk = (r['国家编码'], r.get('币种') or '', r['周'], r['品牌'], r['型号'], *[r[c] for c in CONFIG_COLS], *[r[c] for c in MINOR_COLS])
-                cp_groups[gk][r['平台']].append(r)
-        for gk, pf_map in cp_groups.items():
-            if len(pf_map) < 2:
-                continue
-            ccy = gk[1]
-            cp_med = V.median([price_of(r) for wrs in pf_map.values() for r in wrs])
-            pf_rep = {pf: self._pick_week_row(wrs, median_deal=cp_med) for pf, wrs in pf_map.items()}
-            vals = [price_of(r) for r in pf_rep.values() if r]
-            med = V.median(vals)
-            if not med:
-                continue
-            base_label = [x for x in (gk[0], *gk[2:]) if x]
-            for pf, r in sorted(pf_rep.items()):
-                if not r:
+            # 1. 极值（同 国家×币种×品牌×型号×配置1-2 本币成交价偏离历史中位）
+            groups = defaultdict(list)
+            for r in rows:
+                groups[(r['国家编码'], r.get('币种') or '', r['品牌'], r['型号'], r['配置1'], r['配置2'])].append(r)
+            f = cfg['outlier_factor']
+            for k, rs in groups.items():
+                med = V.median([price_of(r) for r in rs])
+                if not med:
                     continue
-                v = price_of(r)
-                if v is not None and abs(v / med - 1) > cfg['cross_platform_ratio']:
-                    issues.append(self._issue(
-                        'cross_platform',
-                        base_label + [pf],
-                        [r['行ID']],
-                        f'{pf} {self._fmt_price(v, ccy)}，当周 {len(pf_rep)} 平台中位 {self._fmt_price(med, ccy)}（{(v / med - 1) * 100:+.0f}%）',
-                    ))
+                ccy = k[1]
+                for r in rs:
+                    v = price_of(r)
+                    if v is not None and (v > med * f or v < med / f):
+                        issues.append(self._issue(
+                            'outlier',
+                            [k[0], k[2], k[3], k[4], k[5], r['周'], r['平台']],
+                            [r['行ID']],
+                            f'成交价 {self._fmt_price(v, ccy)}，同国同配置历史中位 {self._fmt_price(med, ccy)}（{v / med:.2f} 倍）',
+                        ))
 
-        # 4. 划线价比例异常
-        for r in rows:
-            p, rrp = V.parse_float(r.get('平台成交价')), V.parse_float(r.get('平台划线价'))
-            if p and rrp:
-                ratio = rrp / p
-                if ratio > cfg['rrp_ratio_high'] or ratio < cfg['rrp_ratio_low']:
-                    issues.append(self._issue('rrp_ratio', [r['国家编码'], r['品牌'], r['型号'], r['周'], r['平台']], [r['行ID']],
-                                              f'划线价 {rrp:,.2f} / 成交价 {p:,.2f} = {ratio:.2f}'))
-        handled = {e['问题ID'] for e in self.clean_log()}
-        self._clean_cache = [i for i in issues if i['id'] not in handled]
-        return self._clean_cache
+            # 2. 单平台时序：环比异常（本币）+ 同周多版本价差 + 单周 + 缺周
+            series = defaultdict(list)
+            for r in rows:
+                series[(r['国家编码'], r.get('币种') or '', r['平台'], r['品牌'], r['型号'], *[r[c] for c in CONFIG_COLS], *[r[c] for c in MINOR_COLS])].append(r)
+            for k, rs in series.items():
+                ccy = k[1]
+                series_med = V.median([price_of(r) for r in rs])
+                ref_usd = ref_by_bm.get((k[3], k[4]))
+                by_w_rows = defaultdict(list)
+                for r in rs:
+                    if price_of(r) is not None:
+                        by_w_rows[r['周']].append(r)
+                by_week = {}
+                label = [x for x in (k[0], *k[2:]) if x]
+                for w, wrs in sorted(by_w_rows.items()):
+                    picked = self._pick_week_row(wrs, median_deal=series_med, ref_price_usd=ref_usd)
+                    if picked:
+                        by_week[w] = picked
+                    if len(wrs) >= 2:
+                        ordered = sorted(wrs, key=price_of)
+                        lo, hi = price_of(ordered[0]), price_of(ordered[-1])
+                        if lo and (hi / lo - 1) > cfg['version_diff_ratio']:
+                            issues.append(self._issue(
+                                'version_diff',
+                                label + [w],
+                                [x['行ID'] for x in ordered],
+                                f'{w} 同平台 {len(ordered)} 个候选价差 +{(hi / lo - 1) * 100:.0f}%（最低 {self._fmt_price(lo, ccy)} / 最高 {self._fmt_price(hi, ccy)}）',
+                            ))
+                ws = sorted(by_week)
+                if len(ws) == 1:
+                    issues.append(self._issue('single_week', label, [by_week[ws[0]]['行ID']], f'只有 {ws[0]} 一周有价'))
+                for a, b in zip(ws, ws[1:]):
+                    pa, pb = price_of(by_week[a]), price_of(by_week[b])
+                    if pa and abs(pb / pa - 1) > cfg['mom_ratio']:
+                        skipped = (week_idx[b] - week_idx[a] - 1) if (a in week_idx and b in week_idx) else 0
+                        gap_note = f'，隔 {skipped} 缺采周' if skipped > 0 else ''
+                        issues.append(self._issue(
+                            'mom',
+                            label + [f'{a}→{b}'],
+                            [by_week[a]['行ID'], by_week[b]['行ID']],
+                            f'{a} {self._fmt_price(pa, ccy)} → {b} {self._fmt_price(pb, ccy)}（{(pb / pa - 1) * 100:+.0f}%{gap_note}）',
+                        ))
+                if len(ws) >= 2 and weeks:
+                    span = [w for w in weeks if ws[0] <= w <= ws[-1]]
+                    gap = [w for w in span if w not in by_week]
+                    if gap:
+                        before = [w for w in ws if w < gap[0]]
+                        after = [w for w in ws if w > gap[-1]]
+                        issues.append(self._issue(
+                            'gap', label, [],
+                            f'{ws[0]}–{ws[-1]} 之间缺 {len(gap)} 周：{"、".join(gap[:8])}{"…" if len(gap) > 8 else ""}',
+                            extra={
+                                # 缺周没有「行」：带列名的序列 + 缺口两侧最近的有价行，前端不用解析中文 detail
+                                # 或按 key 的下标猜列（2026-12-04 审计 F-10）
+                                'series': dict(zip(SERIES_COLS, k)),
+                                'missingWeeks': gap,
+                                'beforeRowId': by_week[before[-1]]['行ID'] if before else None,
+                                'afterRowId': by_week[after[0]]['行ID'] if after else None,
+                            },
+                        ))
+
+            # 3. 跨平台偏离（同 国家×币种×周×品牌×型号×配置×次要配置，多平台间本币偏离当周中位）
+            cp_groups = defaultdict(lambda: defaultdict(list))
+            for r in rows:
+                if price_of(r) is not None:
+                    gk = (r['国家编码'], r.get('币种') or '', r['周'], r['品牌'], r['型号'], *[r[c] for c in CONFIG_COLS], *[r[c] for c in MINOR_COLS])
+                    cp_groups[gk][r['平台']].append(r)
+            for gk, pf_map in cp_groups.items():
+                if len(pf_map) < 2:
+                    continue
+                ccy = gk[1]
+                ref_usd = ref_by_bm.get((gk[3], gk[4]))
+                cp_med = V.median([price_of(r) for wrs in pf_map.values() for r in wrs])
+                pf_rep = {pf: self._pick_week_row(wrs, median_deal=cp_med, ref_price_usd=ref_usd) for pf, wrs in pf_map.items()}
+                vals = [price_of(r) for r in pf_rep.values() if r]
+                med = V.median(vals)
+                if not med:
+                    continue
+                base_label = [x for x in (gk[0], *gk[2:]) if x]
+                for pf, r in sorted(pf_rep.items()):
+                    if not r:
+                        continue
+                    v = price_of(r)
+                    if v is not None and abs(v / med - 1) > cfg['cross_platform_ratio']:
+                        issues.append(self._issue(
+                            'cross_platform',
+                            base_label + [pf],
+                            [r['行ID']],
+                            f'{pf} {self._fmt_price(v, ccy)}，当周 {len(pf_rep)} 平台中位 {self._fmt_price(med, ccy)}（{(v / med - 1) * 100:+.0f}%）',
+                        ))
+
+            # 4. 划线价比例异常
+            for r in rows:
+                p, rrp = V.parse_float(r.get('平台成交价')), V.parse_float(r.get('平台划线价'))
+                if p and rrp:
+                    ratio = rrp / p
+                    if ratio > cfg['rrp_ratio_high'] or ratio < cfg['rrp_ratio_low']:
+                        issues.append(self._issue('rrp_ratio', [r['国家编码'], r['品牌'], r['型号'], r['周'], r['平台']], [r['行ID']],
+                                                  f'划线价 {rrp:,.2f} / 成交价 {p:,.2f} = {ratio:.2f}'))
+            handled = {e['问题ID'] for e in self.clean_log()}
+            self._clean_cache = [i for i in issues if i['id'] not in handled]
+            return self._clean_cache
 
     def clean_log(self):
-        if not os.path.exists(self.log_path):
-            return []
-        with open(self.log_path, encoding='utf-8-sig', newline='') as f:
-            return list(csv.DictReader(f))
+        with self.lock:
+            if not os.path.exists(self.log_path):
+                return []
+            with open(self.log_path, encoding='utf-8-sig', newline='') as f:
+                return list(csv.DictReader(f))
 
     def _append_log(self, entry):
-        new = not os.path.exists(self.log_path)
+        new = not os.path.exists(self.log_path) or os.path.getsize(self.log_path) == 0
         with open(self.log_path, 'a', encoding='utf-8-sig' if new else 'utf-8', newline='') as f:
             w = csv.DictWriter(f, fieldnames=CLEAN_LOG_COLS)
             if new:
@@ -1004,8 +1193,9 @@ class Store:
             self._adj_cache = None
             return {'ok': True, 'ignored': ignored, 'missing': missing}
 
-    def resolve_issue(self, issue_id, action, row_id, changes=None, note='', operator='system'):
+    def resolve_issue(self, issue_id, action, row_id, changes=None, note='', operator='system', expected_version=None):
         with self.lock:
+            self._check_expected_version_locked(expected_version)
             issue = next((i for i in self.clean_issues() if i['id'] == issue_id), None)
             if issue is None:
                 raise KeyError(issue_id)
@@ -1017,7 +1207,7 @@ class Store:
             out = {'backupId': None}
             if action == 'edit':
                 old = next((r for r in self.tables['价格主表'] if r['行ID'] == row_id), None)
-                changes = {k: str(v) for k, v in (changes or {}).items() if k in self.columns['价格主表'] and k != '行ID'}
+                changes = {k: ('' if v is None else str(v)) for k, v in (changes or {}).items() if k in self.columns['价格主表'] and k != '行ID'}
                 if old is None or not changes:
                     raise ValueError('没有要改的列')
                 # 改了本币价而没给美元价：美元价按汇率重算
@@ -1026,16 +1216,16 @@ class Store:
                 if '平台划线价' in changes and '平台划线价(美元)' not in changes:
                     changes['平台划线价(美元)'] = ''
                 diff = '；'.join(f'{k}: {old.get(k, "")} → {v}' for k, v in changes.items())
-                out = self.apply('价格主表', [(1, {**old, **changes})], reason=f'清洁检查-{issue_id}', operator=operator)
+                out = self.apply('价格主表', [(1, {**old, **changes})], reason=f'清洁检查-{issue_id}', operator=operator, expected_version=expected_version)
             elif action == 'delete':
-                out = self.apply('价格主表', [], deletes=[row_id], reason=f'清洁检查-{issue_id}', operator=operator)
+                out = self.apply('价格主表', [], deletes=[row_id], reason=f'清洁检查-{issue_id}', operator=operator, expected_version=expected_version)
                 diff = '整行删除'
             self._append_log({'时间': datetime.now().isoformat(timespec='seconds'), '操作者': operator, '问题ID': issue_id,
                               '类型': issue['kindLabel'], '动作': {'edit': '改值', 'delete': '删除', 'ignore': '忽略'}[action],
                               '行ID': row_id or '', '改动': diff, '备注': note or ''})
             self._clean_cache = None
             self._adj_cache = None
-            return {'ok': True, 'backupId': out.get('backupId')}
+            return {'ok': True, 'backupId': out.get('backupId'), 'tablesVersion': self.tables_version()}
 
     # ---------------- 价格候选裁决台（2026-12-05：分组聚合 + 同价收起 + 多周走势） ----------------
 
@@ -1053,252 +1243,274 @@ class Store:
         )
 
     def _build_adjudication_index(self):
-        if self._adj_cache is not None:
-            return self._adj_cache
-        rows = self.tables.get('价格主表') or []
-        issues = self.clean_issues()
-        issues_by_row = defaultdict(list)
-        gap_issues = []
-        for iss in issues:
-            if iss['kind'] == 'gap':
-                gap_issues.append(iss)
-            for rid in iss.get('rowIds') or ():
-                issues_by_row[rid].append(iss)
+        with self.lock:
+            if self._adj_cache is not None:
+                return self._adj_cache
+            rows = self.tables.get('价格主表') or []
+            ref_by_bm = self._model_ref_price_map()
+            issues = self.clean_issues()
+            issues_by_row = defaultdict(list)
+            gap_issues = []
+            for iss in issues:
+                if iss['kind'] == 'gap':
+                    gap_issues.append(iss)
+                for rid in iss.get('rowIds') or ():
+                    issues_by_row[rid].append(iss)
 
-        country_names = {}
-        for r in self.tables.get('国家默认平台') or ():
-            cc = (r.get('国家编码') or '').strip()
-            nm = (r.get('国家名') or '').strip()
-            if cc and nm:
-                country_names[cc] = nm
+            country_names = {}
+            for r in self.tables.get('国家默认平台') or ():
+                cc = (r.get('国家编码') or '').strip()
+                nm = (r.get('国家名') or '').strip()
+                if cc and nm:
+                    country_names[cc] = nm
 
-        marketing_names = {}
-        for r in self.tables.get('产品树') or ():
-            mk = (r.get('传播名') or '').strip()
-            if mk:
-                key = ((r.get('产业') or '').strip(), (r.get('品牌') or '').strip(), (r.get('型号') or '').strip())
-                marketing_names.setdefault(key, mk)
+            marketing_names = {}
+            for r in self.tables.get('产品树') or ():
+                mk = (r.get('传播名') or '').strip()
+                if mk:
+                    key = ((r.get('产业') or '').strip(), (r.get('品牌') or '').strip(), (r.get('型号') or '').strip())
+                    marketing_names.setdefault(key, mk)
 
-        by_group = defaultdict(list)
-        by_series = defaultdict(list)
-        by_week_sku = defaultdict(list)
-        for r in rows:
-            gk = candidate_group_key_of(r)
-            by_group[gk].append(r)
-            # 同一 SKU × 国家 × 平台 跨周序列
-            sk = gk[1:]
-            by_series[sk].append(r)
-            # 同周同 SKU 跨平台（国家编码, 周, 品牌, 型号, 配置1-4, 网络制式, 材质）
-            wk_sku = (gk[1], gk[0], *gk[3:])
-            by_week_sku[wk_sku].append(r)
+            by_group = defaultdict(list)
+            by_series = defaultdict(list)
+            by_week_sku = defaultdict(list)
+            industry_by_ser = {}
+            for r in rows:
+                gk = candidate_group_key_of(r)
+                by_group[gk].append(r)
+                sk = gk[1:]
+                by_series[sk].append(r)
+                wk_sku = (gk[1], gk[0], *gk[3:])
+                by_week_sku[wk_sku].append(r)
+                ind = (r.get('产业') or '').strip()
+                if ind:
+                    industry_by_ser.setdefault((gk[1], gk[2], gk[3], gk[4]), ind)
 
-        groups_by_id = {}
-        group_rows_by_id = {}
-        group_series_key = {}
-        group_week_sku_key = {}
-        all_items = []
-        multi_groups = 0
-        spread_groups = 0
-        same_price_groups = 0
-        adopted_groups = 0
+            groups_by_id = {}
+            group_rows_by_id = {}
+            group_series_key = {}
+            group_week_sku_key = {}
+            all_items = []
+            multi_groups = 0
+            spread_groups = 0
+            same_price_groups = 0
+            adopted_groups = 0
 
-        for gk, g_rows in by_group.items():
-            gid = hashlib.sha1(json.dumps(list(gk), ensure_ascii=False).encode('utf-8')).hexdigest()[:12]
-            week, cc, platform, brand, model = gk[0], gk[1], gk[2], gk[3], gk[4]
-            c1, c2, c3, c4, net, mat = gk[5], gk[6], gk[7], gk[8], gk[9], gk[10]
-            first = g_rows[0]
-            industry = (first.get('产业') or '').strip()
-            currency = (first.get('币种') or '').strip()
-            country_name = country_names.get(cc) or (first.get('国家名') or '').strip() or cc
-            display_name = marketing_names.get((industry, brand, model)) or model
-            config = ' · '.join(x for x in (c1, c2, c3, c4, net, mat) if x)
+            for gk, g_rows in by_group.items():
+                gid = hashlib.sha1(json.dumps(list(gk), ensure_ascii=False).encode('utf-8')).hexdigest()[:12]
+                week, cc, platform, brand, model = gk[0], gk[1], gk[2], gk[3], gk[4]
+                c1, c2, c3, c4, net, mat = gk[5], gk[6], gk[7], gk[8], gk[9], gk[10]
+                first = g_rows[0]
+                industry = (first.get('产业') or '').strip()
+                currency = (first.get('币种') or '').strip()
+                country_name = country_names.get(cc) or (first.get('国家名') or '').strip() or cc
+                has_mk = (industry, brand, model) in marketing_names
+                display_name = marketing_names.get((industry, brand, model)) or model
+                config = ' · '.join(x for x in (c1, c2, c3, c4, net, mat) if x)
 
-            prices = [p for r in g_rows if (p := self._local_price(r)) is not None and p > 0]
-            min_p = min(prices) if prices else None
-            max_p = max(prices) if prices else None
-            is_multi = len(prices) >= 2
-            is_same_price = is_multi and min_p is not None and max_p is not None and abs(max_p - min_p) < 1e-6
-            has_spread = is_multi and min_p is not None and max_p is not None and (max_p - min_p) > 1e-6
-            spread_pct = round(((max_p - min_p) / min_p) * 100.0, 1) if (has_spread and min_p and min_p > 0) else 0.0
+                prices = [p for r in g_rows if (p := self._local_price(r)) is not None and p > 0]
+                min_p = min(prices) if prices else None
+                max_p = max(prices) if prices else None
+                is_multi = len(prices) >= 2
+                is_same_price = is_multi and min_p is not None and max_p is not None and abs(max_p - min_p) < 1e-6
+                has_spread = is_multi and min_p is not None and max_p is not None and (max_p - min_p) > 1e-6
+                spread_pct = round(((max_p - min_p) / min_p) * 100.0, 1) if (has_spread and min_p and min_p > 0) else 0.0
 
-            if is_multi:
-                multi_groups += 1
-            if has_spread:
-                spread_groups += 1
-            if is_same_price:
-                same_price_groups += 1
+                if is_multi:
+                    multi_groups += 1
+                if has_spread:
+                    spread_groups += 1
+                if is_same_price:
+                    same_price_groups += 1
 
-            adopted_row = next((r for r in g_rows if (r.get('采信') or '').strip() == '是'), None)
-            has_adopted = adopted_row is not None
-            if has_adopted:
-                adopted_groups += 1
+                adopted_row = next((r for r in g_rows if (r.get('采信') or '').strip() == '是'), None)
+                has_adopted = adopted_row is not None
+                if has_adopted:
+                    adopted_groups += 1
 
-            # 组内按现行规则（忽略人工采信）与实际取价（含人工采信）
-            sk = gk[1:]
-            series_prices = [p for r in by_series[sk] if (p := self._local_price(r)) is not None and p > 0]
-            med = V.median(series_prices) if series_prices else None
-            actual_picked = self._pick_week_row(g_rows, median_deal=med)
-            rule_picked = self._pick_week_row([{**r, '采信': ''} for r in g_rows], median_deal=med)
+                sk = gk[1:]
+                series_prices = [p for r in by_series[sk] if (p := self._local_price(r)) is not None and p > 0]
+                med = V.median(series_prices) if series_prices else None
+                ref_usd = ref_by_bm.get((brand, model))
+                actual_picked = self._pick_week_row(g_rows, median_deal=med, ref_price_usd=ref_usd)
+                rule_picked = self._pick_week_row([{**r, '采信': ''} for r in g_rows], median_deal=med, ref_price_usd=ref_usd)
 
-            seen_kinds = []
-            seen_labels = []
-            group_issues = []
-            seen_issue_ids = set()
-            for r in g_rows:
-                rid = (r.get('行ID') or '').strip()
-                for iss in issues_by_row.get(rid, ()):
-                    if iss['id'] not in seen_issue_ids:
-                        seen_issue_ids.add(iss['id'])
-                        group_issues.append(iss)
-                    if iss['kind'] not in seen_kinds:
-                        seen_kinds.append(iss['kind'])
-                        seen_labels.append(CLEAN_KINDS.get(iss['kind'], iss['kindLabel']))
+                seen_kinds = []
+                seen_labels = []
+                group_issues = []
+                seen_issue_ids = set()
+                for r in g_rows:
+                    rid = (r.get('行ID') or '').strip()
+                    for iss in issues_by_row.get(rid, ()):
+                        if iss['id'] not in seen_issue_ids:
+                            seen_issue_ids.add(iss['id'])
+                            group_issues.append(iss)
+                        if iss['kind'] not in seen_kinds:
+                            seen_kinds.append(iss['kind'])
+                            seen_labels.append(CLEAN_KINDS.get(iss['kind'], iss['kindLabel']))
 
-            item = {
-                'id': gid,
-                'week': week,
-                'cc': cc,
-                'countryName': country_name,
-                'industry': industry,
-                'brand': brand,
-                'model': model,
-                'displayName': display_name,
-                'config': config,
-                'platform': platform,
-                'currency': currency,
-                'candidateCount': len(g_rows),
-                'pricedCount': len(prices),
-                'minPrice': min_p,
-                'maxPrice': max_p,
-                'spreadPct': spread_pct,
-                'isMulti': is_multi,
-                'isSamePrice': is_same_price,
-                'hasSpread': has_spread,
-                'hasAdopted': has_adopted,
-                'adoptedRowId': (adopted_row.get('行ID') or '') if adopted_row else '',
-                'pickedRowId': (actual_picked.get('行ID') or '') if actual_picked else '',
-                'rulePickedRowId': (rule_picked.get('行ID') or '') if rule_picked else '',
-                'anomalyKinds': seen_kinds,
-                'anomalyLabels': seen_labels,
-                'groupFilters': {col: val for col, val in zip(CANDIDATE_GROUP_COLS, gk)},
+                item = {
+                    'id': gid,
+                    'week': week,
+                    'cc': cc,
+                    'countryName': country_name,
+                    'industry': industry,
+                    'brand': brand,
+                    'model': model,
+                    'displayName': display_name,
+                    'hasMarketingName': has_mk,
+                    'config': config,
+                    'platform': platform,
+                    'currency': currency,
+                    'candidateCount': len(g_rows),
+                    'pricedCount': len(prices),
+                    'minPrice': min_p,
+                    'maxPrice': max_p,
+                    'spreadPct': spread_pct,
+                    'isMulti': is_multi,
+                    'isSamePrice': is_same_price,
+                    'hasSpread': has_spread,
+                    'hasAdopted': has_adopted,
+                    'adoptedRowId': (adopted_row.get('行ID') or '') if adopted_row else '',
+                    'pickedRowId': (actual_picked.get('行ID') or '') if actual_picked else '',
+                    'rulePickedRowId': (rule_picked.get('行ID') or '') if rule_picked else '',
+                    'anomalyKinds': seen_kinds,
+                    'anomalyLabels': seen_labels,
+                    'groupFilters': {col: val for col, val in zip(CANDIDATE_GROUP_COLS, gk)},
+                }
+                all_items.append(item)
+                groups_by_id[gid] = (item, group_issues, med)
+                group_rows_by_id[gid] = g_rows
+                group_series_key[gid] = sk
+                group_week_sku_key[gid] = (cc, week, *gk[3:])
+
+            stats = {
+                'totalRows': len(rows),
+                'totalGroups': len(all_items),
+                'multiGroups': multi_groups,
+                'spreadGroups': spread_groups,
+                'samePriceGroups': same_price_groups,
+                'adoptedGroups': adopted_groups,
+                'gapIssues': len(gap_issues),
             }
-            all_items.append(item)
-            groups_by_id[gid] = (item, group_issues, med)
-            group_rows_by_id[gid] = g_rows
-            group_series_key[gid] = sk
-            group_week_sku_key[gid] = (cc, week, *gk[3:])
-
-        stats = {
-            'totalRows': len(rows),
-            'totalGroups': len(all_items),
-            'multiGroups': multi_groups,
-            'spreadGroups': spread_groups,
-            'samePriceGroups': same_price_groups,
-            'adoptedGroups': adopted_groups,
-            'gapIssues': len(gap_issues),
-        }
-        self._adj_cache = {
-            'stats': stats,
-            'items': all_items,
-            'gap_issues': gap_issues,
-            'groups_by_id': groups_by_id,
-            'group_rows_by_id': group_rows_by_id,
-            'group_series_key': group_series_key,
-            'group_week_sku_key': group_week_sku_key,
-            'by_series': by_series,
-            'by_week_sku': by_week_sku,
-        }
-        return self._adj_cache
+            self._adj_cache = {
+                'stats': stats,
+                'items': all_items,
+                'gap_issues': gap_issues,
+                'industry_by_ser': industry_by_ser,
+                'groups_by_id': groups_by_id,
+                'group_rows_by_id': group_rows_by_id,
+                'group_series_key': group_series_key,
+                'group_week_sku_key': group_week_sku_key,
+                'by_series': by_series,
+                'by_week_sku': by_week_sku,
+            }
+            return self._adj_cache
 
     def adjudication_queue(self, queue='spread', cc='', industry='', brand='', model='', platform='', q='', offset=0, limit=50):
-        idx = self._build_adjudication_index()
-        needle = (q or '').strip().lower()
+        with self.lock:
+            idx = self._build_adjudication_index()
+            needle = (q or '').strip().lower()
 
-        def match_scope(it):
-            if cc and it['cc'] != cc:
-                return False
-            if industry and it['industry'] != industry:
-                return False
-            if brand and it['brand'] != brand:
-                return False
-            if model and it['model'] != model:
-                return False
-            if platform and it['platform'] != platform:
-                return False
-            if needle:
-                hay = f"{it['week']} {it['countryName']} {it['cc']} {it['platform']} {it['brand']} {it['model']} {it['displayName']} {it['config']}".lower()
-                if needle not in hay:
+            def match_scope(it):
+                if cc and it['cc'] != cc:
                     return False
-            return True
-
-        # 缺周计数跟随国家 / 平台 / 品牌 / 型号 / 搜索条件
-        def match_gap(iss):
-            ser = iss.get('series') or {}
-            if cc and (ser.get('国家编码') or (iss['key'][0] if iss['key'] else '')) != cc:
-                return False
-            if platform and (ser.get('平台') or (iss['key'][1] if len(iss['key']) > 1 else '')) != platform:
-                return False
-            if brand and (ser.get('品牌') or (iss['key'][2] if len(iss['key']) > 2 else '')) != brand:
-                return False
-            if model and (ser.get('型号') or (iss['key'][3] if len(iss['key']) > 3 else '')) != model:
-                return False
-            if needle:
-                hay = f"{' '.join(iss.get('key') or ())} {iss.get('detail') or ''}".lower()
-                if needle not in hay:
+                if industry and it['industry'] != industry:
                     return False
-            return True
+                if brand and it['brand'] != brand:
+                    return False
+                if model and it['model'] != model:
+                    return False
+                if platform and it['platform'] != platform:
+                    return False
+                if needle:
+                    hay = f"{it['week']} {it['countryName']} {it['cc']} {it['platform']} {it['brand']} {it['model']} {it['displayName']} {it['config']}".lower()
+                    if needle not in hay:
+                        return False
+                return True
 
-        scoped = [it for it in idx['items'] if match_scope(it)]
-        q_counts = {
-            'spread': 0,
-            'same_price': 0,
-            'mom': 0,
-            'cross_platform': 0,
-            'outlier': 0,
-            'rrp_ratio': 0,
-            'single_week': 0,
-            'version_diff': 0,
-            'gap': sum(1 for iss in idx['gap_issues'] if match_gap(iss)),
-        }
-        for it in scoped:
-            if it['hasSpread']:
-                q_counts['spread'] += 1
-            elif it['isSamePrice']:
-                q_counts['same_price'] += 1
-            for k in it['anomalyKinds']:
-                if k in q_counts:
-                    q_counts[k] += 1
+            # 缺周计数跟随国家 / 产业 / 平台 / 品牌 / 型号 / 搜索条件
+            ind_lookup = idx['industry_by_ser']
+            def match_gap(iss):
+                ser = iss.get('series') or {}
+                iss_cc = ser.get('国家编码') or (iss['key'][0] if iss['key'] else '')
+                iss_pf = ser.get('平台') or (iss['key'][1] if len(iss['key']) > 1 else '')
+                iss_brand = ser.get('品牌') or (iss['key'][2] if len(iss['key']) > 2 else '')
+                iss_model = ser.get('型号') or (iss['key'][3] if len(iss['key']) > 3 else '')
+                if cc and iss_cc != cc:
+                    return False
+                if industry and ind_lookup.get((iss_cc, iss_pf, iss_brand, iss_model)) != industry:
+                    return False
+                if platform and iss_pf != platform:
+                    return False
+                if brand and iss_brand != brand:
+                    return False
+                if model and iss_model != model:
+                    return False
+                if needle:
+                    hay = f"{' '.join(iss.get('key') or ())} {iss.get('detail') or ''}".lower()
+                    if needle not in hay:
+                        return False
+                return True
 
-        if queue == 'spread':
-            picked = [it for it in scoped if it['hasSpread']]
-            picked.sort(key=lambda it: (-it['spreadPct'], -int(re.sub(r'\D', '', it['week']) or 0), it['id']))
-        elif queue == 'same_price':
-            picked = [it for it in scoped if it['isSamePrice']]
-            picked.sort(key=lambda it: (-int(re.sub(r'\D', '', it['week']) or 0), -it['candidateCount'], it['id']))
-        elif queue in ('mom', 'cross_platform', 'outlier', 'rrp_ratio', 'single_week', 'version_diff'):
-            picked = [it for it in scoped if queue in it['anomalyKinds']]
-            picked.sort(key=lambda it: (-it['spreadPct'], -int(re.sub(r'\D', '', it['week']) or 0), it['id']))
-        else:
-            picked = [it for it in scoped if it['hasSpread']]
-            picked.sort(key=lambda it: (-it['spreadPct'], -int(re.sub(r'\D', '', it['week']) or 0), it['id']))
+            scoped = [it for it in idx['items'] if match_scope(it)]
+            q_counts = {
+                'spread': 0,
+                'same_price': 0,
+                'mom': 0,
+                'cross_platform': 0,
+                'outlier': 0,
+                'rrp_ratio': 0,
+                'single_week': 0,
+                'version_diff': 0,
+                'gap': sum(1 for iss in idx['gap_issues'] if match_gap(iss)),
+            }
+            for it in scoped:
+                if it['hasSpread']:
+                    q_counts['spread'] += 1
+                elif it['isSamePrice']:
+                    q_counts['same_price'] += 1
+                for k in it['anomalyKinds']:
+                    if k in q_counts:
+                        q_counts[k] += 1
 
-        total = len(picked)
-        page = picked[offset:offset + limit] if limit is not None else picked[offset:]
-        return {
-            'stats': idx['stats'],
-            'queueCounts': q_counts,
-            'queue': queue,
-            'total': total,
-            'items': page,
-        }
+            if queue == 'spread':
+                picked = [it for it in scoped if it['hasSpread']]
+                picked.sort(key=lambda it: (-it['spreadPct'], -int(re.sub(r'\D', '', it['week']) or 0), it['id']))
+            elif queue == 'same_price':
+                picked = [it for it in scoped if it['isSamePrice']]
+                picked.sort(key=lambda it: (-int(re.sub(r'\D', '', it['week']) or 0), -it['candidateCount'], it['id']))
+            elif queue in ('mom', 'cross_platform', 'outlier', 'rrp_ratio', 'single_week', 'version_diff'):
+                picked = [it for it in scoped if queue in it['anomalyKinds']]
+                picked.sort(key=lambda it: (-it['spreadPct'], -int(re.sub(r'\D', '', it['week']) or 0), it['id']))
+            elif queue == 'gap':
+                picked = []
+            else:
+                raise ValueError(f'未知的队列类型：{queue}')
+
+            total = len(picked)
+            offset = max(0, offset)
+            page = picked[offset:] if limit is None else picked[offset:offset + max(0, limit)]
+            return {
+                'stats': idx['stats'],
+                'queueCounts': q_counts,
+                'queue': queue,
+                'total': total,
+                'items': page,
+                'tablesVersion': self.tables_version(),
+            }
 
     def adjudication_detail(self, group_id):
-        idx = self._build_adjudication_index()
-        entry = idx['groups_by_id'].get(group_id)
-        if entry is None:
-            raise KeyError(group_id)
-        item, group_issues, med = entry
-        g_rows = self._sort_candidate_rows(idx['group_rows_by_id'][group_id])
+        with self.lock:
+            idx = self._build_adjudication_index()
+            entry = idx['groups_by_id'].get(group_id)
+            if entry is None:
+                raise KeyError(group_id)
+            item, group_issues, med = entry
+            g_rows = self._sort_candidate_rows(idx['group_rows_by_id'][group_id])
+            return self._build_adjudication_detail_locked(idx, group_id, item, group_issues, med, g_rows)
+
+    def _build_adjudication_detail_locked(self, idx, group_id, item, group_issues, med, g_rows):
         picked_id = item['pickedRowId']
         rule_id = item['rulePickedRowId']
         min_p = item['minPrice']
@@ -1390,9 +1602,23 @@ class Store:
                 return nt
             return f'候选 #{fallback_idx}'
 
-        # 为当前周的每个候选先记录其系列键，供前端高亮对应折线与点
-        for c in candidates:
-            c['seriesKey'] = cand_key_of(c['row'], c['ordinal'])
+        # 为当前周的每个候选先记录其系列键，同日同店多版本若基础键冲突则按版本说明/版本号/排号消歧
+        base_pairs = [(c, cand_key_of(c['row'], c['ordinal'])) for c in candidates]
+        base_counts = Counter(b for _, b in base_pairs)
+        colliding_bases = {b for b, cnt in base_counts.items() if cnt > 1}
+        seen_keys = set()
+        for c, base in base_pairs:
+            if base not in colliding_bases:
+                key = base
+            else:
+                suffix = (c['note'] or '').strip() or (f"v{c['version']}" if c['version'] else '') or f"#{c['ordinal']}"
+                key = f'{base} ({suffix})'
+                if key in seen_keys:
+                    dt = (c['crawledAt'] or '')[:10]
+                    alt = f'{base} ({suffix} · {dt})' if dt else f'{base} (#{c["ordinal"]})'
+                    key = alt if alt not in seen_keys else f'{base} (#{c["ordinal"]})'
+            seen_keys.add(key)
+            c['seriesKey'] = key
 
         week_set = set(window_weeks)
         by_w_series = defaultdict(list)
@@ -1401,8 +1627,19 @@ class Store:
             if w in week_set:
                 by_w_series[w].append(r)
 
+        def hist_key_of(r, fallback_idx=1):
+            base = cand_key_of(r, fallback_idx)
+            if base not in colliding_bases:
+                return base
+            nt = (r.get('版本说明') or '').strip()
+            ver = (r.get('版本') or '').strip() or '1'
+            suffix = nt or f'v{ver}'
+            cand = f'{base} ({suffix})'
+            return cand
+
         series_map = {}
         series_order = []
+        cur_key_by_rid = {c['rowId']: c['seriesKey'] for c in candidates if c.get('rowId')}
         # 保证当前周候选的系列排在最前
         for c in candidates:
             k = c['seriesKey']
@@ -1416,14 +1653,15 @@ class Store:
                 p = self._local_price(r)
                 if p is None:
                     continue
-                k = cand_key_of(r, i_row)
+                rid = (r.get('行ID') or '').strip()
+                k = (cur_key_by_rid.get(rid) if w == cur_w and rid in cur_key_by_rid else None) or hist_key_of(r, i_row)
                 if k not in series_map:
                     series_map[k] = {}
                     series_order.append(k)
                 # 同周同系列若有多行取较低价
                 prev = series_map[k].get(w)
                 if prev is None or p < prev['price']:
-                    series_map[k][w] = {'week': w, 'price': p, 'rowId': (r.get('行ID') or '').strip()}
+                    series_map[k][w] = {'week': w, 'price': p, 'rowId': rid}
 
         history_series = []
         for k in series_order[:8]:
@@ -1436,6 +1674,7 @@ class Store:
         # 同周其它平台参考价（供跨平台偏离参考）
         wk_sku = idx['group_week_sku_key'][group_id]
         peer_rows = idx['by_week_sku'].get(wk_sku) or []
+        ref_usd = self._model_ref_price_map().get((item['brand'], item['model']))
         by_pf = defaultdict(list)
         for r in peer_rows:
             pf = (r.get('平台') or '').strip()
@@ -1443,7 +1682,10 @@ class Store:
                 by_pf[pf].append(r)
         other_platforms = []
         for pf, prs in sorted(by_pf.items()):
-            pk = self._pick_week_row(prs, median_deal=med)
+            peer_sk = (item['cc'], pf, item['brand'], item['model'], *[item['groupFilters'].get(c, '') for c in CONFIG_COLS], *[item['groupFilters'].get(c, '') for c in MINOR_COLS], item['industry'])
+            peer_hist = [self._local_price(x) for x in (idx['by_series'].get(peer_sk) or ()) if self._local_price(x) is not None]
+            peer_med = V.median(peer_hist) if peer_hist else med
+            pk = self._pick_week_row(prs, median_deal=peer_med, ref_price_usd=ref_usd)
             p = self._local_price(pk) if pk else None
             if p is not None:
                 other_platforms.append({'platform': pf, 'price': p})
@@ -1458,4 +1700,73 @@ class Store:
                 'otherPlatforms': other_platforms,
             },
             'issues': group_issues,
+            'tablesVersion': self.tables_version(),
         }
+
+    # ---------------- 实体核对与原始「全量表」智能清洗 ----------------
+
+    def entity_check(self, table, rows_with_line):
+        with self.lock:
+            return raw_cleaner.build_entity_check(table, rows_with_line, self.tables)
+
+    def preview_raw_upload(self, data, decisions=None):
+        with self.lock:
+            cleaned = raw_cleaner.clean_raw_upload(data, self.tables, decisions)
+            cleaned_rows = cleaned['cleanedWithLine']
+            val_results = self.validate('价格主表', cleaned_rows) if cleaned_rows else []
+            val_errors = [
+                {
+                    'line': r.get('line'),
+                    'rowId': r.get('rowId') or '',
+                    'reasons': r.get('reasons') or [],
+                    'suggestions': r.get('suggestions') or [],
+                    'suggestFields': r.get('suggestFields') or [],
+                }
+                for r in val_results
+                if r.get('status') == 'error'
+            ]
+            return {
+                'sheet': cleaned['sheet'],
+                'columns': cleaned['columns'],
+                'columnMapping': cleaned['columnMapping'],
+                'totalRawRows': cleaned['totalRawRows'],
+                'cleanedCount': cleaned['cleanedCount'],
+                'reviewCount': cleaned['reviewCount'],
+                'entityCheck': cleaned['entityCheck'],
+                'validationSummary': V.summarize(val_results),
+                'validationErrors': val_errors[:50],
+                'cleanedSample': [r for _, r in cleaned_rows[:50]],
+                'reviewSample': cleaned['reviewRows'][:100],
+                'unresolvedCountries': cleaned.get('unresolvedCountries') or [],
+                'tablesVersion': self.tables_version(),
+            }
+
+    def apply_raw_clean(self, data, decisions=None, mode='upsert', partial=False, operator='system', expected_version=None):
+        with self.lock:
+            self._check_expected_version_locked(expected_version)
+            cleaned = raw_cleaner.clean_raw_upload(data, self.tables, decisions)
+            cleaned_rows = cleaned['cleanedWithLine']
+            out = self.apply(
+                '价格主表',
+                cleaned_rows,
+                (),
+                '原始全量表清洗导入',
+                operator,
+                partial=partial,
+                replace=(mode == 'replace'),
+                expected_version=expected_version,
+            )
+            out['reviewCount'] = cleaned['reviewCount']
+            out['entityCheck'] = cleaned['entityCheck']
+            out['sheet'] = cleaned['sheet']
+            return out
+
+    def export_raw_clean(self, data, decisions=None, kind='cleaned'):
+        with self.lock:
+            cleaned = raw_cleaner.clean_raw_upload(data, self.tables, decisions)
+            if kind == 'review':
+                return raw_cleaner.export_review_xlsx(cleaned['reviewRows']), '待人工确认清单.xlsx'
+            return (
+                raw_cleaner.export_cleaned_xlsx([r for _, r in cleaned['cleanedWithLine']], cleaned['columns']),
+                '价格主表-清洗标准版.xlsx',
+            )

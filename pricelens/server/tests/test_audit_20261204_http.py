@@ -518,8 +518,9 @@ class StartupPackFailureHttpTest(LoopbackServer):
         self.assertEqual((body['hasPack'], body['meta']), (False, None))
         self.assertIn('SKU id 冲突', body['lastRebuildError'])
         self.assertTrue(body['lastRebuildErrorAt'])
-        self.assertEqual(self.call('GET', '/api/pack')[0], 404)
+        self.assertEqual(self.call('GET', '/api/pack')[0], 401)
         cookie = self.login('root')
+        self.assertEqual(self.call('GET', '/api/pack', cookie=cookie)[0], 404)
         self.assertEqual(self.call('GET', '/api/tables', cookie=cookie)[1]['tables'][0]['rows'], 29)
         self.assertFalse(os.path.exists(os.path.join(self.dir, 'latest-pack.json')))  # 从没成功过：没有落盘副本
         # --rebuild 同样如实失败（非 0 退出码 + 错误原因），不写半截的包
@@ -536,15 +537,15 @@ class RepackFailureHttpTest(LoopbackServer):
 
     def test_write_that_breaks_the_pack_keeps_serving_the_old_pack(self):
         _, ping0, _ = self.call('GET', '/api/ping')
-        status, pack0, _ = self.call('GET', '/api/pack')
-        self.assertEqual(status, 200)
         cookie = self.login('root')
+        status, pack0, _ = self.call('GET', '/api/pack', cookie=cookie)
+        self.assertEqual(status, 200)
         a, b = conflict_pair()
         status, body, _ = self.call('POST', f'/api/tables/{PRICE}/rows', {'upserts': [a, b], 'reason': '制造 SKU 冲突'}, cookie=cookie)
         self.assertEqual((status, body['summary']['new']), (200, 2))
         self.assertIn('数据已写入', body['packError']['message'])  # 接口如实说：数据进了，图表可能不是最新
         self.assertIn('SKU id 冲突', body['packError']['detail'])
-        status, pack1, _ = self.call('GET', '/api/pack')
+        status, pack1, _ = self.call('GET', '/api/pack', cookie=cookie)
         self.assertEqual(status, 200)  # 旧的包还在
         self.assertEqual(pack1['tablesVersion'], pack0['tablesVersion'])
         self.assertEqual(pack1['generatedAt'], pack0['generatedAt'])  # 生成时间不变：前端看门狗不会误判「包更新了」

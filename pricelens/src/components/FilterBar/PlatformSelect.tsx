@@ -11,14 +11,16 @@
 import { useMemo } from 'react';
 import { Select, Tooltip } from 'antd';
 import { useFilters } from '../../state/FiltersContext';
+import { useConfigVersion } from '../../state/benchmark';
 import { dimChannel } from '../../data';
 import { defaultPlatformOf } from '../../dataModel/aggregate';
 
 export default function PlatformSelect() {
   const { state, actions } = useFilters();
+  const configVersion = useConfigVersion();
   const cc = state.countryCode;
-  const platforms = useMemo(() => [...new Set(dimChannel.filter((c) => c.country_code === cc).map((c) => c.platform))], [cc]);
-  const fallback = useMemo(() => defaultPlatformOf(cc), [cc]);
+  const platforms = useMemo(() => [...new Set(dimChannel.filter((c) => c.country_code === cc).map((c) => c.platform))], [cc, configVersion]);
+  const fallback = useMemo(() => defaultPlatformOf(cc), [cc, configVersion]);
   const selShop = state.platform?.shopIds[0] ? dimChannel.find((c) => c.channel_id === state.platform!.shopIds[0]) ?? null : null;
   const pinnedSeller = selShop ? state.platform?.seller ?? null : null;
   const multi = state.platform && state.platform.shopIds.length === 0 ? state.platform.platforms : [];

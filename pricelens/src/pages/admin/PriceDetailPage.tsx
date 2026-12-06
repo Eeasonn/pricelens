@@ -17,7 +17,7 @@
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Alert, App, Button, Dropdown, Form, Input, InputNumber, Modal, Select, Space,
+  Alert, App, AutoComplete, Button, Dropdown, Form, Input, InputNumber, Modal, Select, Space,
   Segmented, Spin, Switch, Table, Tooltip } from 'antd';
 import { DownloadOutlined, DownOutlined, PlusOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
 import type { SorterResult } from 'antd/es/table/interface';
@@ -29,6 +29,7 @@ import {
 import { isServiceMode } from '../../data/serviceMode';
 import { downloadXlsx } from '../../dataModel/xlsx';
 import { writeUrlPatch } from '../../state/urlSync';
+import { useConfigVersion } from '../../state/benchmark';
 import { color, font, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 import { brandLabelOf } from '../../components/BrandMark';
@@ -40,6 +41,7 @@ import CandidateModal from './CandidateModal';
 import PriceAdjudicationView from './PriceAdjudicationView';
 import { productOptionsFor } from './productOptions';
 import OtherTablesIO, { ImportPanel } from './ImportExportPage';
+import { CanonicalModelSelect, canonicalCountryOptions } from './CanonicalFieldControls';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
 // 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33）
 import { ADMIN_INDUSTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
@@ -165,7 +167,7 @@ export function readDeepLink(search: string = window.location.search): { filters
   }
 }
 
-function EditableCell({ value, col, onCommit, display }: { value: string; col: string; onCommit: (v: string) => void; display?: string }) {
+function EditableCell({ value, col, onCommit, display, row, title }: { value: string; col: string; onCommit: (v: string) => void; display?: string; row?: TableRow; title?: string }) {
   const [editing, setEditing] = useState(false);
   const [v, setV] = useState(value);
   useEffect(() => setV(value), [value]);
@@ -186,7 +188,7 @@ function EditableCell({ value, col, onCommit, display }: { value: string; col: s
         aria-label={`${col}：${value || '空'}，回车或双击编辑`}
         className={tnum ? 'tnum' : undefined}
         style={{ ...(isNum ? numStyle : { fontVariantNumeric: 'tabular-nums' }), minHeight: 20, cursor: 'text', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-        title={value}
+        title={title ?? value}
       >
         {display || value || <span style={{ color: color.hairlineStrong }}>—</span>}
       </div>
@@ -196,6 +198,55 @@ function EditableCell({ value, col, onCommit, display }: { value: string; col: s
     setEditing(false);
     if (next !== value) onCommit(next);
   };
+  if (col === '型号') {
+    return (
+      <CanonicalModelSelect
+        value={v}
+        onChange={setV}
+        onAdopt={(opt) => {
+          setV(opt.model);
+          commit(opt.model);
+        }}
+        industry={row?.['产业']}
+        brand={row?.['品牌']}
+        placeholder="标准型号"
+        ariaLabel={col}
+        autoFocus
+        inlineHint={false}
+        onBlur={() => commit(v)}
+        onPressEnter={() => commit(v)}
+        onKeyDown={(e) => e.key === 'Escape' && setEditing(false)}
+      />
+    );
+  }
+  if (col === '国家编码') {
+    const opts = canonicalCountryOptions().map((c) => ({ value: c.value, label: c.label }));
+    return (
+      <AutoComplete
+        size="small"
+        value={v}
+        popupMatchSelectWidth={false}
+        style={{ width: '100%' }}
+        options={opts}
+        filterOption={(input, opt) => String(opt?.label ?? opt?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())}
+        onChange={(next) => setV(String(next ?? ''))}
+        onSelect={(next) => {
+          const val = String(next ?? '');
+          setV(val);
+          commit(val);
+        }}
+      >
+        <Input
+          autoFocus
+          size="small"
+          aria-label={col}
+          onBlur={() => commit(v)}
+          onPressEnter={() => commit(v)}
+          onKeyDown={(e) => e.key === 'Escape' && setEditing(false)}
+        />
+      </AutoComplete>
+    );
+  }
   if (isNum) {
     return (
       <InputNumber
@@ -227,7 +278,7 @@ function EditableCell({ value, col, onCommit, display }: { value: string; col: s
 
 /** 候选组（同 周 × 国家 × 平台 × 品牌 × 型号 × 配置 × 次要配置）的行筛选 */
 const groupFiltersOf = (r: TableRow): Record<string, string> => {
-  const f: Record<string, string> = { 周: r['周'], 国家编码: r['国家编码'], 品牌: r['品牌'], 型号: r['型号'], 平台: r['平台'] };
+  const f: Record<string, string> = { 周: r['周'], 国家编码: r['国家编码'], 产业: r['产业'] ?? '', 品牌: r['品牌'], 型号: r['型号'], 平台: r['平台'] };
   for (const c of ['配置1', '配置2', '配置3', '配置4', '网络制式', '材质']) f[c] = r[c] ?? '';
   return f;
 };
@@ -549,7 +600,8 @@ function ReferencePanel({
 
   const platform = row['平台'] ?? '';
   const week = row['周'] ?? '';
-  const dimWeeks = useMemo(() => dimTime.map((t) => `${t.week_id.slice(0, 4)}W${t.week_id.slice(4)}`).sort(), []);
+  const configVersion = useConfigVersion();
+  const dimWeeks = useMemo(() => dimTime.map((t) => `${t.week_id.slice(0, 4)}W${t.week_id.slice(4)}`).sort(), [configVersion]);
   const kinds = useMemo(() => [...new Set(issues.map((i) => i.kind))], [issues]);
 
   const toggleCandidateTrust = async (target: TableRow, isTrustedNow: boolean): Promise<void> => {
@@ -766,7 +818,7 @@ function ReferencePanel({
               <td style={miniTd({ first: true, highlight: x.week === week })}>{weekLabel(x.week)}</td>
               <td style={miniTd({ highlight: x.week === week })}>{fmtMoney(x.price)}</td>
               <td style={miniTd({ highlight: x.week === week })}>{fmtMoney(x.rrp)}</td>
-              <td style={{ ...miniTd({ highlight: x.week === week }), color: x.discount == null ? color.mute : color.body }}>{fmtPct(x.discount == null ? null : 100 - x.discount)}</td>
+              <td style={{ ...miniTd({ highlight: x.week === week }), color: x.discount == null ? color.mute : color.body }}>{fmtPct(x.discount == null ? null : x.discount - 100)}</td>
             </tr>
           ))}
         </MiniTable>
@@ -817,9 +869,10 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const configVersion = useConfigVersion();
   const dimWeeks = useMemo(
     () => dimTime.map((t) => `${t.week_id.slice(0, 4)}W${t.week_id.slice(4)}`).sort(),
-    [],
+    [configVersion],
   );
 
   const load = useCallback(async (): Promise<void> => {
@@ -1183,6 +1236,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   const columnsRef = useRef<string[]>(PRICE_COLUMNS);
   /** 只认最后一次发起的读取（审计 C-07） */
   const loadSeq = useRef(0);
+  const loadedOnceRef = useRef(false);
   /** 这次操作改了价格行：刷新后页内重取数据包 */
   const packDirtyRef = useRef(false);
 
@@ -1197,7 +1251,10 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     deepApplied.current = true;
     const dl = readDeepLink();
     const patch = Object.fromEntries(Object.entries(dl.filters).filter(([, v]) => v != null && v !== '')) as PriceFilters;
-    if (Object.keys(patch).length) onFiltersChange({ ...filtersRef.current, ...patch });
+    if (Object.keys(patch).length) {
+      onFiltersChange({ ...filtersRef.current, ...patch });
+      setAdjFilters((prev) => ({ ...prev, ...patch }));
+    }
     if (dl.row) setTargetRow(dl.row);
     if (dl.openCandidates) pendingOpenCandidatesRef.current = true;
     // 参数用完即从地址栏摘掉（2026-12-04 审计 C-08）：切到别的分区再切回来会重新挂载本页，
@@ -1214,6 +1271,9 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     return true;
   };
 
+  const checkedFilterKey = `${JSON.stringify(filters)}|${onlyIssues}|${onlyMultiCandidates}|${kinds.join(',')}|${issuesEpoch}`;
+  const checkedFilterRef = useRef('');
+
   // ---- 读表：「只看异常」或选了异常类型 = 拉全量 + 按异常行客户端过滤分页；否则服务端分页 ----
   const load = useCallback(async (): Promise<void> => {
     // 只认最后一次发起的读取（2026-12-04 审计 C-07）：连续换筛选时，先发的慢请求后到会把结果盖回去
@@ -1227,6 +1287,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       if (clientMode) {
         const all = await fetchAllRows('价格主表', { ...qp, sort: sort.col, desc: sort.desc });
         if (seq !== loadSeq.current) return;
+        loadedOnceRef.current = true;
         if (all.columns.length) columnsRef.current = all.columns;
         const m = issueMapRef.current;
         let multiGroupKeys: Set<string> | null = null;
@@ -1249,15 +1310,20 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         });
         if (pageOutOfData(rows.length)) return;
         filteredRowsRef.current = rows;
-        setCheckedRows(null); // 默认全选当前筛选结果
+        if (checkedFilterRef.current !== checkedFilterKey) {
+          checkedFilterRef.current = checkedFilterKey;
+          setCheckedRows(null); // 仅筛选/异常集变化时重置跨页勾选，翻页/排序保留手选（AUD-D3）
+        }
         setTotal(rows.length);
         baseRowsRef.current = rows;
         draft.setBase(rows.slice((page - 1) * PAGE, page * PAGE));
       } else {
         filteredRowsRef.current = [];
+        checkedFilterRef.current = checkedFilterKey;
         setCheckedRows(null);
         const r = await queryTable('价格主表', { ...qp, sort: sort.col, desc: sort.desc, offset: (page - 1) * PAGE, limit: PAGE });
         if (seq !== loadSeq.current) return;
+        loadedOnceRef.current = true;
         if (r.columns.length) columnsRef.current = r.columns;
         if (pageOutOfData(r.total)) return;
         setTotal(r.total);
@@ -1304,22 +1370,23 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     onFiltersChange({ ...filters, ...patch });
   };
 
+  const configVersion = useConfigVersion();
   const countries = useMemo(
     () =>
       [...dimRegion]
         .filter((r) => r.enabled)
         .sort((a, b) => a.sort - b.sort)
         .map((r) => ({ value: r.country_code, label: r.country_name, title: `${r.country_name}（${r.country_code}）` })),
-    [],
+    [configVersion],
   );
-  const countryNameMap = useMemo(() => new Map(dimRegion.map((r) => [r.country_code, r.country_name])), []);
-  const brandOpts = useMemo(() => productOptionsFor(filters.国家编码 ?? ''), [filters.国家编码]);
+  const countryNameMap = useMemo(() => new Map(dimRegion.map((r) => [r.country_code, r.country_name])), [configVersion]);
+  const brandOpts = useMemo(() => productOptionsFor(filters.国家编码 ?? ''), [filters.国家编码, configVersion]);
   const modelOpts = useMemo(() => brandOpts.find((b) => b.value === filters.品牌)?.children ?? [], [brandOpts, filters.品牌]);
   const platformOpts = useMemo(
     () => [...new Set(dimChannel.filter((c) => !filters.国家编码 || c.country_code === filters.国家编码).map((c) => c.platform))].sort().map((p) => ({ value: p, label: p })),
-    [filters.国家编码],
+    [filters.国家编码, configVersion],
   );
-  const weeks = useMemo(weekOptions, []);
+  const weeks = useMemo(weekOptions, [configVersion]);
 
   const onSave = async (): Promise<void> => {
     const baseByKey = new Map(baseRowsRef.current.map((r) => [rowKeyOf(r), r]));
@@ -1327,7 +1394,29 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       (r) => draft.dirtyKeys.has(rowKeyOf(r)) && (r['采信'] ?? '') !== (baseByKey.get(rowKeyOf(r))?.['采信'] ?? ''),
     );
     const reason = touchedTrust ? `管理台-价格明细-采信（${draft.count} 处）` : `管理台-价格明细（${draft.count} 处）`;
-    const r = await draft.save(reason);
+    const extraUpserts: TableRow[] = [];
+    if (touchedTrust && isServiceMode()) {
+      const draftKeySet = new Set(draft.rows.map(rowKeyOf));
+      const seenClearIds = new Set<string>();
+      for (const r of draft.rows) {
+        if (!draft.dirtyKeys.has(rowKeyOf(r)) || (r['采信'] || '').trim() !== '是') continue;
+        try {
+          const gf = groupFiltersOf(r);
+          const group = exactRowsOf((await queryTable('价格主表', { filters: gf, limit: 5000 })).rows, gf);
+          for (const g of group) {
+            const gid = (g['行ID'] ?? '').trim();
+            if (!gid || draftKeySet.has(rowKeyOf(g)) || seenClearIds.has(gid)) continue;
+            if ((g['采信'] || '').trim() === '是') {
+              seenClearIds.add(gid);
+              extraUpserts.push({ ...g, 采信: '' });
+            }
+          }
+        } catch {
+          /* 服务端同组冲突校验兜底 */
+        }
+      }
+    }
+    const r = await draft.save(reason, extraUpserts.length ? { extraUpserts } : undefined);
     if (r.ok) {
       // 数据包重取的结果如实带进提示（2026-12-04 审计 C-18）
       message.success(`已保存，备份编号 ${r.backupId ?? '—'}${r.refreshed ? refreshNote(r.refreshed) : ''}`);
@@ -1340,8 +1429,29 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
 
   const addRow = (): void => {
     const src = selectedInView ? draft.rows.find((r) => rowKeyOf(r) === selectedKey) : null;
-    const blank: TableRow = Object.fromEntries(Object.keys(draft.rows[0] ?? { 行ID: '' }).map((k) => [k, '']));
-    const k = draft.add(src ? { ...src, 平台成交价: '', '平台成交价(美元)': '', '平台划线价(美元)': '' } : { ...blank, 版本: '1', 是否套装: '否' }, src ? rowKeyOf(src) : undefined);
+    const cols = draft.rows[0] ? Object.keys(draft.rows[0]) : columnsRef.current;
+    const blank: TableRow = Object.fromEntries(cols.map((k) => [k, '']));
+    if (!src) {
+      if (filters.国家编码) {
+        blank['国家编码'] = filters.国家编码;
+        const reg = dimRegion.find((x) => x.country_code === filters.国家编码);
+        if (reg) {
+          blank['国家名'] = reg.country_name;
+          blank['区域'] = reg.region_name;
+          blank['币种'] = reg.currency ?? '';
+        }
+      }
+      if (filters.产业) blank['产业'] = filters.产业;
+      if (filters.品牌) blank['品牌'] = filters.品牌;
+      if (filters.型号) blank['型号'] = filters.型号;
+      if (filters.平台) blank['平台'] = filters.平台;
+      const w = filters.weekTo || filters.weekFrom;
+      if (w) blank['周'] = w;
+    }
+    const k = draft.add(
+      src ? { ...src, 平台成交价: '', '平台成交价(美元)': '', '平台划线价(美元)': '', 采信: '' } : { ...blank, 版本: '1', 是否套装: '否', 采信: '' },
+      src ? rowKeyOf(src) : undefined,
+    );
     setSelectedKey(k);
   };
 
@@ -1433,7 +1543,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       const r = await resolveIssue(ignoring.id, { action: 'ignore', rowId: ignoring.rowIds[0], note: ignoreNote.trim() });
       message.success('已忽略'); // 忽略只写处理记录、不动表、没有备份——此前提示里带着「备份编号 —」
       setIgnoring(null);
-      await loadIssues();
+      await afterMutation();
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
@@ -1481,7 +1591,12 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
 
   /** 执行任务并记进度 / 失败清单；最多 4 个并发（第六轮待办④：此前逐条串行，千条级要跑很久）。
    *  单次大请求（批量忽略 / 补采 / 删除各合并成一次写入）走 runOne。 */
-  const runJobs = async (label: string, jobs: { label: string; run: () => Promise<void> }[], concurrency = 4): Promise<void> => {
+  const runJobs = async (
+    label: string,
+    jobs: { label: string; run: () => Promise<void> }[],
+    concurrency = 4,
+    opts: { refreshAfter?: boolean } = {},
+  ): Promise<{ ok: number; fail: number }> => {
     setBatchFails([]);
     setBatchDone(null);
     setBatchBusy({ label, done: 0, total: jobs.length });
@@ -1505,8 +1620,9 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     setBatchFails(fails);
     setBatchDone({ label, ok: jobs.length - fails.length, fail: fails.length });
     if (fails.length) message.warning(`${label}完成 ${jobs.length - fails.length}/${jobs.length}，失败项见下方清单`);
-    else message.success(`${label}完成 ${jobs.length} 项`);
-    await afterMutation();
+    else if (opts.refreshAfter !== false) message.success(`${label}完成 ${jobs.length} 项`);
+    if (opts.refreshAfter !== false) await afterMutation();
+    return { ok: jobs.length - fails.length, fail: fails.length };
   };
 
   /** 一次请求完成整批：进度条显示「处理中…」，完成后留结果汇总 */
@@ -1546,7 +1662,10 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         ids.push(issue.id);
       }
     }
-    if (!ids.length) return;
+    if (!ids.length) {
+      message.info('所选行没有可忽略的异常');
+      return;
+    }
     await runOne('批量忽略', ids.length, async () => {
       const out = await ignoreIssuesBatch(ids, note);
       if (out.missing.length) throw new Error(`${out.missing.length} 条问题已不存在（可能已被处理）`);
@@ -1615,14 +1734,18 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     if (!list.length) return;
     // 先并发查每组在库的全部版本行（只读），再一次性删除——此前逐组删除，每组都要备份整张价格主表 + 重打包
     const allIds = new Set<string>();
-    await runJobs('批量删除该周数据', list.map((r) => ({
+    const pre = await runJobs('批量删除该周数据', list.map((r) => ({
       label: rowLabelOf(r),
       run: async (): Promise<void> => {
         // 取回后按全部列（含空列）精确比一遍（审计 C-01），不把同型号其它配置的行删掉
         const group = exactRowsOf((await queryTable('价格主表', { filters: groupFiltersOf(r), limit: 5000 })).rows, groupFiltersOf(r));
         for (const g of group) if (g['行ID']) allIds.add(g['行ID']);
       },
-    })));
+    })), 4, { refreshAfter: false });
+    if (pre.fail > 0) {
+      message.error(`有 ${pre.fail} 组读取失败，已中止批量删除以免漏删或误删`);
+      return;
+    }
     if (!allIds.size) return;
     packDirtyRef.current = true;
     await runOne('批量删除该周数据', allIds.size, async () => { await writeRows('价格主表', [], [...allIds], `批量删除该周-${allIds.size}行`); });
@@ -1659,7 +1782,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     const targets = [...byGroup.values()].map((arr) => arr[0]);
     if (!targets.length) return;
     const clearedById = new Map<string, TableRow>();
-    await runJobs(
+    const pre = await runJobs(
       '核查同组原采信行',
       targets.map((r) => ({
         label: rowLabelOf(r),
@@ -1672,7 +1795,13 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           }
         },
       })),
+      4,
+      { refreshAfter: false },
     );
+    if (pre.fail > 0) {
+      message.error(`有 ${pre.fail} 组核查失败，已中止批量采信以免造成同组多行采信`);
+      return;
+    }
     const upserts: TableRow[] = [
       ...clearedById.values(),
       ...targets.map((r) => ({ ...r, 采信: '是' })),
@@ -1707,11 +1836,11 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       const el = Array.from(document.querySelectorAll<HTMLTableRowElement>('tr[data-row-key]')).find((n) => n.dataset.rowKey === targetRow);
       el?.scrollIntoView?.({ block: 'center' });
     }
-    if (pendingOpenCandidatesRef.current && draft.rows.length > 0) {
-      const hit = (targetRow ? draft.rows.find((r) => rowKeyOf(r) === targetRow) : null) ?? draft.rows[0];
-      if (hit) {
-        pendingOpenCandidatesRef.current = false;
-        setVersionBase(hit);
+    if (pendingOpenCandidatesRef.current && loadedOnceRef.current) {
+      pendingOpenCandidatesRef.current = false;
+      if (draft.rows.length > 0) {
+        const hit = (targetRow ? draft.rows.find((r) => rowKeyOf(r) === targetRow) : null) ?? draft.rows[0];
+        if (hit) setVersionBase(hit);
       }
     }
   }, [loading, targetRow, draft.rows]);
@@ -1735,7 +1864,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
               ? formatTableFx(v)
               : undefined;
       if (canEdit && EDITABLE.includes(name)) {
-        return <EditableCell value={v ?? ''} col={name} display={formatted} onCommit={(nv) => draft.edit(rowKeyOf(r), { [name]: nv })} />;
+        return <EditableCell value={v ?? ''} col={name} row={r} display={formatted} onCommit={(nv) => draft.edit(rowKeyOf(r), { [name]: nv })} />;
       }
       if (name === '品牌' && v) {
         return <span title={v}>{brandLabelOf(v)}</span>;
@@ -1764,15 +1893,16 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     const format: 'xlsx' | 'csv' = key.endsWith('x') ? 'xlsx' : 'csv';
     const filtered = key.startsWith('f');
     const stamp = localStamp().slice(0, 10);
-    if (filtered && (onlyIssues || kinds.length > 0)) {
+    const exportFilters = effectiveView === 'judge' ? adjFilters : filters;
+    if (filtered && effectiveView === 'table' && (onlyIssues || kinds.length > 0 || onlyMultiCandidates)) {
       const cols = columnsRef.current;
       const rows = filteredRowsRef.current;
       const name = `价格明细-异常筛选-${stamp}`;
       if (format === 'xlsx') downloadXlsx([{ name: '价格明细', rows: [cols, ...rows.map((r) => cols.map((c) => r[c] ?? ''))] }], `${name}.xlsx`);
-      else saveBlob(rowsToCsv(cols, rows), `${name}.csv`);
+      else saveBlob(rowsToCsv(cols, rows, { excelSafe: true }), `${name}.csv`);
       return;
     }
-    await exportVia(message, exportUrl('价格主表', format, filtered ? priceQueryOf(filters) : undefined), `价格主表-${filtered ? '当前筛选' : '全表'}-${stamp}.${format}`);
+    await exportVia(message, exportUrl('价格主表', format, filtered ? priceQueryOf(exportFilters) : undefined), `价格主表-${filtered ? '当前筛选' : '全表'}-${stamp}.${format}`);
   };
 
   const errorsShown = [...draft.results.values()].filter((r) => r.status === 'error');
@@ -1804,7 +1934,10 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
                   data-testid="price-view-switch"
                   value={effectiveView}
                   onChange={(v) => {
-                    if (v === 'judge' && !draftGuard()) return;
+                    if (v === 'judge') {
+                      if (!draftGuard()) return;
+                      draft.discard();
+                    }
                     setViewMode(v as 'judge' | 'table');
                   }}
                   options={[
@@ -2033,7 +2166,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           )}
           <span style={{ flex: 1 }} />
           {serverOn && (
-            <Button size="small" type="text" onClick={() => setOtherIOOpen(true)} data-testid="open-other-io">
+            <Button size="small" type="text" onClick={() => draftGuard() && setOtherIOOpen(true)} data-testid="open-other-io">
               其他表导入导出
             </Button>
           )}
@@ -2100,13 +2233,23 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           })}
           rowSelection={
             canEdit && onlyIssues
-              ? {
-                  // 仅异常模式显示多选勾选列（移除普通态整列空心圆单选框）
-                  type: 'checkbox',
-                  columnWidth: 32,
-                  selectedRowKeys: checkedRows ?? draft.rows.map(rowKeyOf),
-                  onChange: (keys) => setCheckedRows(keys.map(String)),
-                }
+              ? (() => {
+                  const pageKeys = draft.rows.map(rowKeyOf);
+                  const baseSelected = checkedRows ?? (batchScope === 'all' ? filteredRowsRef.current : draft.rows).map(rowKeyOf);
+                  const selectedSet = new Set(baseSelected);
+                  return {
+                    // 仅异常模式显示多选勾选列（移除普通态整列空心圆单选框）；翻页保留跨页勾选（AUD-D3）
+                    type: 'checkbox' as const,
+                    columnWidth: 32,
+                    selectedRowKeys: pageKeys.filter((k) => selectedSet.has(k)),
+                    onChange: (keys: React.Key[]) => {
+                      const nextOnPage = new Set(keys.map(String));
+                      const pageSet = new Set(pageKeys);
+                      const merged = [...baseSelected.filter((k) => !pageSet.has(k)), ...pageKeys.filter((k) => nextOnPage.has(k))];
+                      setCheckedRows(merged);
+                    },
+                  };
+                })()
               : undefined
           }
           expandable={{
@@ -2182,7 +2325,27 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
               sorter: true,
               sortOrder: sort.col === '国家编码' ? (sort.desc ? ('descend' as const) : ('ascend' as const)) : null,
               ellipsis: true,
-              render: (v: string) => <span title={`${countryNameMap.get(v) ?? v}（${v}）`}>{countryNameMap.get(v) ?? v}</span>,
+              render: (v: string, r: TableRow) =>
+                canEdit ? (
+                  <EditableCell
+                    value={v ?? ''}
+                    col="国家编码"
+                    row={r}
+                    title={v ? `${countryNameMap.get(v) ?? v}（${v}）` : undefined}
+                    display={countryNameMap.get(v) ?? v}
+                    onCommit={(nv) => {
+                      const reg = dimRegion.find((x) => x.country_code === nv);
+                      draft.edit(
+                        rowKeyOf(r),
+                        reg
+                          ? { 国家编码: nv, 国家名: reg.country_name, 区域: reg.region_name, 币种: reg.currency ?? '' }
+                          : { 国家编码: nv },
+                      );
+                    }}
+                  />
+                ) : (
+                  <span title={`${countryNameMap.get(v) ?? v}（${v}）`}>{countryNameMap.get(v) ?? v}</span>
+                ),
             },
             col('产业', 60),
             col('品牌', 96),
@@ -2280,7 +2443,16 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       </div>
 
       {/* 导入弹层（价格主表） */}
-      <Modal title="导入价格主表" open={importOpen} onCancel={() => setImportOpen(false)} footer={null} width={920} destroyOnHidden>
+      <Modal
+        title="导入价格主表"
+        open={importOpen}
+        onCancel={() => setImportOpen(false)}
+        footer={null}
+        width={920}
+        style={{ top: 24, maxWidth: 'calc(100vw - 32px)' }}
+        styles={{ body: { maxHeight: 'calc(100vh - 150px)', overflowY: 'auto', overflowX: 'hidden' } }}
+        destroyOnHidden
+      >
         <p style={{ margin: `0 0 ${space.md}px`, fontSize: 11, color: color.mute }}>
           模板从「导出」下载；列含 颜色 / 店铺 / 版本 / 版本说明 / 采信。「整表替换」会用文件内容替换整张表（红色警示需勾选确认）；导入完成可「撤销这次导入」。
         </p>
@@ -2288,7 +2460,15 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       </Modal>
 
       {/* 其他表导入导出 */}
-      <OtherTablesIO open={otherIOOpen} onClose={() => setOtherIOOpen(false)} canEdit={canEdit} />
+      <OtherTablesIO
+        open={otherIOOpen}
+        onClose={() => setOtherIOOpen(false)}
+        canEdit={canEdit}
+        onDone={() => {
+          packDirtyRef.current = true;
+          void afterMutation();
+        }}
+      />
 
       {/* 补采任务面板 */}
       <TaskPanel open={tasksOpen} onClose={() => setTasksOpen(false)} canEdit={canEdit} onChanged={afterMutation} guard={draftGuard} />
@@ -2320,6 +2500,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       <Modal
         title="忽略此异常"
         open={!!ignoring}
+        destroyOnHidden
         onCancel={() => setIgnoring(null)}
         okText="忽略"
         cancelText="取消"
@@ -2340,6 +2521,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       <Modal
         title={`批量忽略（${batchTargets.length} 行涉及的异常）`}
         open={batchIgnoreOpen}
+        destroyOnHidden
         onCancel={() => setBatchIgnoreOpen(false)}
         okText="批量忽略"
         cancelText="取消"
@@ -2354,6 +2536,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       <Modal
         title={`批量重新采集并补录（${batchTargets.length} 行）`}
         open={batchRecrawlOpen}
+        destroyOnHidden
         onCancel={() => setBatchRecrawlOpen(false)}
         okText="生成补采任务"
         cancelText="取消"
@@ -2368,6 +2551,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       <Modal
         title={`批量删除该周数据（${batchTargets.length} 行）`}
         open={batchDeleteOpen}
+        destroyOnHidden
         onCancel={() => setBatchDeleteOpen(false)}
         okText="删除"
         cancelText="取消"

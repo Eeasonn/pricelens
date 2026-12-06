@@ -140,6 +140,7 @@ export interface DimBenchmark {
 export interface DimTier {
   ladders: Record<Industry, string[]>; // 低 → 高的 tier_code 序
   labels: Record<Industry, Record<string, string>>;
+  bounds?: Partial<Record<Industry, number[]>>;
 }
 
 /** §7.2 事实表：一行 = 周 × SKU × 国家 × 渠道 × 店铺 的价格快照（真实采集） */

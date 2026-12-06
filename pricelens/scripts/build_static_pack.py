@@ -26,34 +26,30 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, 'server'))
 
 import pack_builder  # noqa: E402
-from tables import TABLES, load_table  # noqa: E402
+from tables import COLUMN_ALIASES, TABLES, read_table  # noqa: E402
 
 STATIC_TABLES = ('产品树', '对标表', '大促表', '链接运营表', '国家默认平台', '对比品牌配置', '档位阶梯', '时间匹配')
+
+
+def load_table_from_dir(tables_dir, table):
+    path = os.path.join(tables_dir, f'{table}.csv')
+    if not os.path.exists(path):
+        return []
+    _, rows = read_table(path)
+    schema = list(TABLES[table]['columns'])
+    rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
+    out = []
+    for row in rows:
+        r = {c: '' for c in schema}
+        for k, v in row.items():
+            r[rename.get(k, k)] = v
+        out.append(r)
+    return out
 
 
 def gz_b64(obj):
     raw = json.dumps(obj, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     return base64.b64encode(gzip.compress(raw, compresslevel=9, mtime=0)).decode('ascii')
-
-
-def columnar_sales(rows):
-    """SalesSourceRow[] → {dict:{...}, rows:[[cc, model, c1, c2, c3, period, qty, type], ...]}（字典下标）"""
-    keys = ('cc', 'model', 'cat', 'period', 'type')
-    dicts = {k: [] for k in keys}
-    pos = {k: {} for k in keys}
-
-    def idx(kind, v):
-        v = '' if v is None else v
-        if v not in pos[kind]:
-            pos[kind][v] = len(dicts[kind])
-            dicts[kind].append(v)
-        return pos[kind][v]
-
-    out = []
-    for r in rows:
-        out.append([idx('cc', r['country']), idx('model', r['modelId']), idx('cat', r['category1']), idx('cat', r['category2']),
-                    idx('cat', r['category3']), idx('period', r['periodId']), r['qty'], idx('type', r['psiType'])])
-    return {'dict': dicts, 'rows': out}
 
 
 def write(path, text):
@@ -78,10 +74,12 @@ def git_head():
 
 
 def main():
-    tables_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'server', 'data', 'tables')
-    data_dir = os.path.dirname(tables_dir)
+    raw_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'server', 'data', 'tables')
+    tables_dir = os.path.normpath(raw_dir)
+    if os.path.isdir(os.path.join(tables_dir, 'tables')) and not os.path.exists(os.path.join(tables_dir, '价格主表.csv')):
+        tables_dir = os.path.join(tables_dir, 'tables')
     t0 = time.time()
-    tables = {t: load_table(data_dir, t)[1] for t in TABLES}
+    tables = {t: load_table_from_dir(tables_dir, t) for t in TABLES}
     if not tables['价格主表']:
         sys.exit(f'{tables_dir} 下没有价格主表')
     pack = pack_builder.PackBuilder().build(tables)
@@ -90,7 +88,7 @@ def main():
         write(os.path.join(out, f'dim_{name}.json'), json.dumps(value, ensure_ascii=False, separators=(',', ':')))
     write(os.path.join(out, 'fact_pack_gzip.b64.txt'), pack['factPackB64'] + '\n')
     write(os.path.join(out, 'sales_prevgen_gzip.b64.txt'),
-          gz_b64({'tablesVersion': pack['tablesVersion'], 'sales': columnar_sales(pack['sales']), 'prevGen': pack['prevGen']}) + '\n')
+          gz_b64({'tablesVersion': pack['tablesVersion'], 'sales': pack_builder.columnar_sales(pack['sales']), 'prevGen': pack['prevGen']}) + '\n')
     static_tables = {t: {'columns': TABLES[t]['columns'], 'rows': [[r.get(c, '') for c in TABLES[t]['columns']] for r in tables[t]]}
                      for t in STATIC_TABLES}
     write(os.path.join(out, 'tables_static_gzip.b64.txt'),

@@ -196,11 +196,12 @@ def tier_label(code, is_first, is_last):
 
 
 def build_dim_tier(ladders):
-    out = {'ladders': {}, 'labels': {}}
+    out = {'ladders': {}, 'labels': {}, 'bounds': {}}
     for ind, lad in ladders.items():
         codes = lad['codes']
         out['ladders'][ind] = list(codes)
         out['labels'][ind] = {c: tier_label(c, i == 0, i == len(codes) - 1) for i, c in enumerate(codes)}
+        out['bounds'][ind] = list(lad['bounds'])
     return out
 
 
@@ -232,9 +233,13 @@ class Index:
             models.add(((r.get('产业') or '').strip(), (r.get('品牌') or '').strip(), (r.get('型号') or '').strip()))
         for key in sorted(models):
             ind, brand, model = key
-            mid = f"{'own' if self.is_own(key) else 'cmp'}-{slug(brand) or 'x'}-{model_slug(model) or 'x'}"
+            base_mid = f"{'own' if self.is_own(key) else 'cmp'}-{safe_slug(brand) or 'x'}-{model_slug(model) or 'x'}"
+            mid = base_mid
             if mid in taken:  # 同品牌同 slug 跨产业：加产业码区分（确定性）
-                mid = f'{mid}-{INDUSTRY_CODE.get(ind, "x")}'
+                mid = f'{base_mid}-{INDUSTRY_CODE.get(ind, "x")}'
+            if mid in taken:
+                tag = hashlib.sha1(repr(key).encode('utf-8')).hexdigest()[:6]
+                mid = f'{mid}-{tag}'
             taken[mid] = key
             self.model_ids[key] = mid
             self.model_of_name[(brand, model)].append(key)
@@ -283,6 +288,24 @@ def build_products_and_facts(price_rows, idx, ladders):
         cc = (r.get('国家编码') or '').strip()
         platform = (r.get('平台') or '').strip()
         ch = f'{cc}:{safe_slug(platform) or "x"}'
+        wk = week_id(r.get('周'))
+        price = fnum(r.get('平台成交价'))
+        rrp = fnum(r.get('平台划线价'))
+        if rrp is not None and rrp <= 0:
+            rrp = None
+        fx = fnum(r.get('汇率(本币/美元)'))
+        rid = (r.get('行ID') or '').strip()
+        # 有价但汇率缺失 / 非正，或非正成交价的行进不了包（不在 dim_product / dim_channel 留幽灵条目）
+        if price is not None and price <= 0:
+            continue
+        if price is not None and not (fx and fx > 0):
+            bad_fx.append(rid)
+            continue
+        # 链接白名单：不是 http(s) 的（javascript: / data: / 占位文字）置空，行 ID 记进 meta.invalidUrls（审计 F-34）
+        raw_url = (r.get('链接') or '').strip()
+        url = raw_url if URL_OK_RE.match(raw_url) else ''
+        if raw_url and not url:
+            invalid_urls.append(rid)
         channels.setdefault(ch, (cc, platform))
         channel_rows[ch] += 1
         meta = sku_meta.get(sku_id)
@@ -290,23 +313,8 @@ def build_products_and_facts(price_rows, idx, ladders):
             meta = sku_meta[sku_id] = {'mkey': mkey, 'mid': mid, 'cfg': cfg, 'minor': minor, 'weeks': set(), 'ccs': set()}
         elif meta['cfg'] != cfg or meta['minor'] != minor or meta['mkey'] != mkey:
             raise ValueError(f'SKU id 冲突：{sku_id}（{mkey} {cfg} {minor} 与 {meta["mkey"]} {meta["cfg"]} {meta["minor"]}）')
-        wk = week_id(r.get('周'))
         meta['weeks'].add(wk)
         meta['ccs'].add(cc)
-        price = fnum(r.get('平台成交价'))
-        rrp = fnum(r.get('平台划线价'))
-        fx = fnum(r.get('汇率(本币/美元)'))
-        rid = (r.get('行ID') or '').strip()
-        # 链接白名单：不是 http(s) 的（javascript: / data: / 占位文字）置空，行 ID 记进 meta.invalidUrls（审计 F-34）
-        raw_url = (r.get('链接') or '').strip()
-        url = raw_url if URL_OK_RE.match(raw_url) else ''
-        if raw_url and not url:
-            invalid_urls.append(rid)
-        # 有价但汇率缺失 / 非正的行进不了包：以前静默按 1.0 打包，本币价被当成美元价进图（审计 F-40）。
-        # 校验要求汇率为正数，只可能是绕过校验直接改 CSV 造成的；行 ID 记进 meta.badFxRows
-        if price is not None and not (fx and fx > 0):
-            bad_fx.append(rid)
-            continue
         fact_rows.append({
             'w': wk, 's': sku_id, 'h': ch, 'p': price, 'rrp': rrp, 'fx': fx if fx and fx > 0 else 1.0,
             'dd': fnum(r.get('折扣率')),
@@ -321,24 +329,33 @@ def build_products_and_facts(price_rows, idx, ladders):
             'cand_color': (r.get('颜色') or '').strip(),
             'cand_store': (r.get('店铺') or '').strip(),
             't': (r.get('采集日期') or '').strip(),
-            'rid': int(rid[1:]) if re.match(r'^P\d+$', rid) else 0,
+            'rid': int(rid[1:]) if re.match(r'^P[0-9]+$', rid) else 0,
             'cc': cc, 'usd': (price / fx if price is not None and fx else None),
-            'rrp_usd': (rrp / fx if rrp is not None and fx else None),
+            'rrp_usd': (rrp / fx if rrp is not None and rrp > 0 and fx else None),
         })
 
     # ---- 参考价 / 档位（型号级；每 周 × SKU × 渠道 组只投 1 票，避免同组多颜色候选拉偏中位数与档位） ----
-    def _pick_fact_group(rs):
-        valid = [x for x in rs if x['usd'] is not None and x['usd'] > 0]
-        if not valid:
+    def _pick_fact_group(rs, median_deal_local=None):
+        candidates = []
+        for x in rs:
+            p = x['p']
+            if p is None or p <= 0 or x['usd'] is None or x['usd'] <= 0:
+                continue
+            if x['rrp'] is not None and x['rrp'] > 0:
+                rrp_trusted = median_deal_local is None or x['rrp'] < median_deal_local * INFLATED_RRP_FACTOR
+                if rrp_trusted and p < x['rrp'] * 0.05:
+                    continue
+            candidates.append(x)
+        if not candidates:
             return None
-        trusted = [x for x in valid if x['tr'] == 1]
-        pool = trusted or valid
+        trusted = [x for x in candidates if x['tr'] == 1]
+        pool = trusted or candidates
         bare = [x for x in pool if x['b'] == 0]
         pool = bare or pool
         best = pool[0]
         for cur in pool[1:]:
-            if cur['usd'] != best['usd']:
-                if cur['usd'] < best['usd']:
+            if cur['p'] != best['p']:
+                if cur['p'] < best['p']:
                     best = cur
             elif (cur['t'] or '')[:10] != (best['t'] or '')[:10]:
                 if (cur['t'] or '')[:10] > (best['t'] or '')[:10]:
@@ -350,10 +367,15 @@ def build_products_and_facts(price_rows, idx, ladders):
                     best = cur
         return best
 
+    by_sh_local = defaultdict(list)
+    for f in fact_rows:
+        if f['p'] is not None and f['p'] > 0:
+            by_sh_local[(f['s'], f['h'])].append(f['p'])
+    sh_med_local = {k: median(v) for k, v in by_sh_local.items()}
     by_wsh = defaultdict(list)
     for f in fact_rows:
         by_wsh[(f['w'], f['s'], f['h'])].append(f)
-    picked_facts = [p for rs in by_wsh.values() if (p := _pick_fact_group(rs)) is not None]
+    picked_facts = [p for (w, s, h), rs in by_wsh.items() if (p := _pick_fact_group(rs, sh_med_local.get((s, h)))) is not None]
 
     ind_of_mid = {m['mid']: INDUSTRY_CODE.get(m['mkey'][0], '') for m in sku_meta.values()}
     sku_cc_prices = defaultdict(list)
@@ -524,11 +546,16 @@ def build_time_fx(time_rows, price_rows):
         else:
             reasons.append(f'周「{raw_wk}」不是合法的 ISO 周（格式 2026W48），没法按周历核对月 / 季')
             try:
-                wed = (date.fromisoformat(start) + timedelta(days=2)).isoformat()
+                wed_dt = date.fromisoformat(start) + timedelta(days=2)
+                wed = wed_dt.isoformat()
             except ValueError:
                 reasons.append(f'起始日(周一)「{start}」无法解析，这一行没有进包')
                 errors.append({'rowId': rid, 'week': raw_wk, 'reasons': reasons})
                 continue
+            if not month:
+                month = wed_dt.strftime('%Y%m')
+            if not quarter:
+                quarter = f'{wed_dt.year}Q{(wed_dt.month - 1) // 3 + 1}'
         if reasons:
             errors.append({'rowId': rid, 'week': raw_wk, 'reasons': reasons})
         month_of[wk] = month
@@ -585,7 +612,7 @@ def build_regions(country_rows, price_rows, idx, products_part):
             if name:
                 # 表里只写型号名：在该产业里找同名型号，优先我司、优先该国在采
                 cands = [idx.model_ids[k] for k in idx.keys_of_model_name.get(name, []) if k[0] == zh]
-                cands = [m for m in cands if m in own_models.get((cc, ind), set())] or cands
+                cands = [m for m in cands if m in own_models.get((cc, ind), set())]
                 mid = sorted(cands, key=lambda m: (not m.startswith('own-'), m))[0] if cands else None
                 if mid is None:
                     unresolved.append(f'{cc} {zh} {name}')
@@ -595,15 +622,15 @@ def build_regions(country_rows, price_rows, idx, products_part):
                     mid = max(sorted(pool), key=lambda m: med.get(f'{m}|{cc}') or 0)
             if mid:
                 defaults[ind] = mid
-        region_val = (src.get('区域') or r.get('区域') or '').strip() or '其他'
+        region_val = (r.get('区域') or src.get('区域') or '').strip() or '其他'
         regions.append({
             'region_code': region_val,
             'region_name': region_val,
             'country_code': cc,
-            'country_name': (src.get('国家名') or r.get('国家名') or cc).strip(),
+            'country_name': (r.get('国家名') or src.get('国家名') or cc).strip(),
             'enabled': cc in info,
             'sort': i + 1,
-            'currency': (src.get('币种') or r.get('币种') or '').strip() or None,
+            'currency': (r.get('币种') or src.get('币种') or '').strip() or None,
             'core_platforms': plats,
             'default_platform': default_platform,
             'default_own_models': defaults,
@@ -614,16 +641,18 @@ def build_regions(country_rows, price_rows, idx, products_part):
 def build_brand_order(order_rows, tree_rows):
     """「对比品牌配置」→ dims.brandOrder：[{country_code, industry, brands}]。
     country_code / industry 为 null = 通配；取用时最具体的规则生效（前端 dataModel/brandOrder.ts）。
-    只保留产品树里存在的品牌（改名 / 下架后不留悬空名字）；整条规则品牌全空则不进包。"""
+    只保留产品树里存在的品牌（改名 / 下架后不留悬空名字）；整条规则品牌全空或产业未知则不进包。"""
     known = {(r.get('品牌') or '').strip() for r in tree_rows} - {''}
     out = []
     for r in sorted(order_rows, key=lambda x: ((x.get('国家编码') or '').strip(), (x.get('产业') or '').strip())):
         zh = (r.get('产业') or '').strip()
+        if zh and zh not in INDUSTRY_CODE:
+            continue
         brands = [b for b in split_brands(r.get('品牌顺序')) if b in known]
         if not brands:
             continue
         out.append({'country_code': (r.get('国家编码') or '').strip() or None,
-                    'industry': INDUSTRY_CODE.get(zh) if zh else None,
+                    'industry': INDUSTRY_CODE[zh] if zh else None,
                     'brands': brands})
     return {'brandOrder': out}
 
@@ -634,15 +663,20 @@ def build_benchmark(bench_rows, idx, products_part):
     skus_of_model = defaultdict(list)
     for p in products_part['products']:
         skus_of_model[p['model_id']].append(p)
+    rows_by_sku = defaultdict(int)
+    for k, cnt in rows_cc.items():
+        sku_part = k.split('|', 1)[0]
+        rows_by_sku[sku_part] += cnt
     out = []
     unresolved = []
     for r in sorted(bench_rows, key=lambda x: ((x.get('国家') or ''), (x.get('主品牌') or ''), (x.get('主型号') or ''),
                                                 cfg_of(x, '主'), int(fnum(x.get('对标次序')) or 0), x.get('行ID') or '')):
         cc = (r.get('国家') or '').strip()
-        own_key = idx.model_key_by_name((r.get('主品牌') or '').strip(), (r.get('主型号') or '').strip())
-        # 竞品型号按主型号所在的产业解析：同名型号跨产业时不落错产业（审计 F-40）
+        row_ind = (r.get('产业') or '').strip() or None
+        own_key = idx.model_key_by_name((r.get('主品牌') or '').strip(), (r.get('主型号') or '').strip(), industry=row_ind)
+        # 竞品型号按显式产业或主型号所在的产业解析：同名型号跨产业时不落错产业（审计 F-40 / Batch 2）
         cmp_key = idx.model_key_by_name((r.get('竞品品牌') or '').strip(), (r.get('竞品型号') or '').strip(),
-                                        industry=own_key[0] if own_key else None)
+                                        industry=row_ind or (own_key[0] if own_key else None))
         if not own_key or not cmp_key:
             unresolved.append(r.get('行ID'))
             continue
@@ -654,7 +688,10 @@ def build_benchmark(bench_rows, idx, products_part):
         if not cands:
             unresolved.append(r.get('行ID'))
             continue
-        best = max(cands, key=lambda p: (rows_cc.get(f"{p['sku_id']}|{cc}", 0), [-ord(ch) for ch in p['sku_id']]))
+        best = max(cands, key=lambda p: (
+            rows_cc.get(f"{p['sku_id']}|{cc}", 0) if cc else rows_by_sku.get(p['sku_id'], 0),
+            [-ord(ch) for ch in p['sku_id']],
+        ))
         out.append({'country_code': cc or None, 'own_model_id': idx.model_ids[own_key],
                     'own_romram': romram_of(cfg_of(r, '主')), 'competitor_sku_id': best['sku_id'],
                     'sort': int(fnum(r.get('对标次序')) or 1), 'source': 'matrix'})
@@ -672,14 +709,14 @@ def build_promo(promo_rows):
     return {'promo': out}
 
 
-def build_sales(sales_rows, idx):
+def build_sales(sales_rows, idx, live_model_ids=None):
     out = []
     unmatched = 0
     for r in sales_rows:
         key = ((r.get('产业') or '').strip(), (r.get('品牌') or '').strip(), (r.get('型号') or '').strip())
         mid = idx.model_ids.get(key)
         qty = fnum(r.get('销量'))
-        if not mid or qty is None:
+        if not mid or (live_model_ids is not None and mid not in live_model_ids) or qty is None or qty <= 0:
             unmatched += 1
             continue
         src = (r.get('来源') or '').strip()
@@ -695,6 +732,7 @@ def build_prev_gen(tree_rows, idx, products_part):
     romrams_of_model = defaultdict(set)
     for p in products_part['products']:
         romrams_of_model[p['model_id']].add(p['romram'])
+    live_model_ids = set(romrams_of_model)
     groups = {}
     failed = 0
     for r in tree_rows:
@@ -703,7 +741,7 @@ def build_prev_gen(tree_rows, idx, products_part):
             continue
         ind, brand, model = (r.get('产业') or '').strip(), (r.get('品牌') or '').strip(), (r.get('型号') or '').strip()
         mid = idx.model_ids.get((ind, brand, model))
-        if not mid:
+        if not mid or mid not in live_model_ids:
             failed += 1
             continue
         cur_rom = romram_of(cfg_of(r))
@@ -720,6 +758,9 @@ def build_prev_gen(tree_rows, idx, products_part):
                 failed += 1
                 continue
             tmid = idx.model_ids[tkeys[0]]
+            if tmid not in live_model_ids:
+                failed += 1
+                continue
             troms = romrams_of_model.get(tmid, set())
             given = romram_of(tuple(parts[1:5]) + ('',) * (4 - len(parts[1:5])))
             if given != EMPTY:
@@ -755,6 +796,40 @@ PART_INPUTS = {
 PACK_TABLES = ('价格主表', '销量表', '对标表', '大促表', '档位阶梯', '时间匹配', '产品树', '国家默认平台', '对比品牌配置')
 
 
+def columnar_sales(rows):
+    """SalesSourceRow[] → {dict:{...}, rows:[[cc, model, c1, c2, c3, period, qty, type], ...]}。"""
+    keys = ('cc', 'model', 'cat', 'period', 'type')
+    dicts = {k: [] for k in keys}
+    pos = {k: {} for k in keys}
+
+    def _idx(kind, v):
+        v = '' if v is None else v
+        if v not in pos[kind]:
+            pos[kind][v] = len(dicts[kind])
+            dicts[kind].append(v)
+        return pos[kind][v]
+
+    out = []
+    for r in rows:
+        out.append([
+            _idx('cc', r['country']),
+            _idx('model', r['modelId']),
+            _idx('cat', r['category1']),
+            _idx('cat', r['category2']),
+            _idx('cat', r['category3']),
+            _idx('period', r['periodId']),
+            r['qty'],
+            _idx('type', r['psiType']),
+        ])
+    return {'dict': dicts, 'rows': out}
+
+
+def encode_sales_pack_b64(rows):
+    """列式销量 → gzip → base64（与静态包 sales_prevgen 同构，减少服务端 /api/pack 传输体积）。"""
+    raw = json.dumps(columnar_sales(rows), ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return base64.b64encode(gzip.compress(raw, compresslevel=6, mtime=0)).decode('ascii')
+
+
 class PackBuilder:
     def __init__(self):
         self._cache = {}  # part → (input_hash, result)
@@ -784,7 +859,7 @@ class PackBuilder:
         bench = self._part('benchmark', hashes, lambda: build_benchmark(T('对标表'), idx, facts))
         promo = self._part('promo', hashes, lambda: build_promo(T('大促表')))
         brand_order = self._part('brandOrder', hashes, lambda: build_brand_order(T('对比品牌配置'), T('产品树')))
-        sales = self._part('sales', hashes, lambda: build_sales(T('销量表'), idx))
+        sales = self._part('sales', hashes, lambda: build_sales(T('销量表'), idx, {p['model_id'] for p in facts['products']}))
         prev = self._part('prevGen', hashes, lambda: build_prev_gen(T('产品树'), idx, facts))
         version = digest([hashes[t] for t in PACK_TABLES])[:12]
         return {
@@ -805,6 +880,7 @@ class PackBuilder:
                 'brandOrder': brand_order['brandOrder'],
             },
             'factPackB64': facts['factPackB64'],
+            'salesPackB64': encode_sales_pack_b64(sales['sales']),
             'monthly': [],
             'sales': sales['sales'],
             'salesProductAliases': {},
@@ -813,6 +889,7 @@ class PackBuilder:
                 'tablesVersion': version,
                 'counts': {t: len(T(t)) for t in TABLES},
                 'factRows': facts['factRows'],
+                'salesCount': len(sales['sales']),
                 'unresolvedDefaults': regions['unresolvedDefaults'],
                 'unresolvedBenchmark': bench['unresolvedBenchmark'],
                 'salesUnmatched': sales['salesUnmatched'],

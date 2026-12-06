@@ -15,6 +15,7 @@ const TEXT: Record<ServerPackFallbackReason, string> = {
   invalid: '服务器数据包校验未通过，当前显示的是内置数据',
   none: '服务器上还没有数据，当前显示的是内置数据',
   rebuilding: '服务器数据正在重建，暂时显示内置数据，就绪后自动刷新',
+  unauthorized: '登录后将自动载入最新服务器数据',
   error: '没有取到服务器数据，当前显示的是内置数据',
 };
 

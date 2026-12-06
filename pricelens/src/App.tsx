@@ -48,10 +48,10 @@ export default function App() {
           的 context hook 消息 API，静态 message.success 会打
           「Static function can not consume context」console.error，Chrome 全场景
           双 0 不允许；component={false} 不引入额外 DOM 包裹。 */}
-      <AntdApp component={false}>
-        <AppErrorBoundary>
-          {/* 登录门在数据 Provider 之外：未登录 → 只有登录页；登录后 children 首次挂载 */}
-          <LoginGate>
+      {/* 登录门在 AntdApp 与数据 Provider 之外：未登录 → 只有登录页；401/退出时连带卸载全局消息与确认弹层 */}
+      <AppErrorBoundary>
+        <LoginGate>
+          <AntdApp component={false}>
             <PageProvider>
               <FiltersProvider>
                 <ChartContentProvider>
@@ -59,9 +59,9 @@ export default function App() {
                 </ChartContentProvider>
               </FiltersProvider>
             </PageProvider>
-          </LoginGate>
-        </AppErrorBoundary>
-      </AntdApp>
+          </AntdApp>
+        </LoginGate>
+      </AppErrorBoundary>
     </ConfigProvider>
   );
 }
@@ -184,7 +184,7 @@ function AnalysisShell({ children }: { children: ReactNode }) {
         <PageHeader />
         {/* 分析对象与当前对比口径；showTime = 时间筛选簇（第一百三十一轮波2上移） */}
         <FilterBar showTime showPlatform={false} />
-        <main style={{ flex: 1, padding: `${space.sm}px ${space.lg}px ${space.lg}px`, minWidth: 0 }}>{children}</main>
+        <main className="lpl-analysis-main">{children}</main>
       </div>
       </SlotUiProvider>
     </div>

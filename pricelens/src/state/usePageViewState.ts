@@ -22,15 +22,21 @@ function shapeMatches(defaultValue: unknown, value: unknown): boolean {
   return typeof value === typeof defaultValue;
 }
 
+/** Tuple 校验辅助：windowIds 等 [string, string] 可空键使用，拒绝 {} 等伪数组对象 */
+export const isStringPair = (v: unknown): v is [string, string] =>
+  Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && typeof v[1] === 'string';
+
 /** 读：无值/坏 JSON/结构不符 → initializer 兜底（全部静默，不抛错） */
-export function readPageViewState<T>(key: string, initializer: () => T): T {
+export function readPageViewState<T>(key: string, initializer: () => T, validate?: (v: unknown) => v is T): T {
   const fallback = initializer();
   try {
     if (typeof sessionStorage === 'undefined') return fallback;
     const raw = sessionStorage.getItem(VIEW_STATE_PREFIX + key);
     if (raw == null) return fallback;
     const parsed: unknown = JSON.parse(raw);
-    return shapeMatches(fallback, parsed) ? (parsed as T) : fallback;
+    if (!shapeMatches(fallback, parsed)) return fallback;
+    if (validate && !validate(parsed)) return fallback;
+    return parsed as T;
   } catch {
     return fallback;
   }
@@ -56,8 +62,9 @@ export function nextState<T>(prev: T, v: T | ((p: T) => T)): T {
 export default function usePageViewState<T>(
   key: string,
   initializer: () => T,
+  validate?: (v: unknown) => v is T,
 ): [T, (v: T | ((p: T) => T)) => void] {
-  const [value, setValue] = useState<T>(() => readPageViewState(key, initializer));
+  const [value, setValue] = useState<T>(() => readPageViewState(key, initializer, validate));
   const valueRef = useRef(value);
   valueRef.current = value;
   const set = useCallback(

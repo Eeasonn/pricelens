@@ -168,6 +168,7 @@ export interface AdjudicationQueueResult {
   queue: AdjudicationQueueKind;
   total: number;
   items: AdjudicationQueueItem[];
+  tablesVersion?: string | null;
 }
 
 export interface AdjudicationCandidate {
@@ -203,6 +204,18 @@ export interface AdjudicationDetailResult {
     otherPlatforms: { platform: string; price: number }[];
   };
   issues: CleanIssue[];
+  tablesVersion?: string | null;
+}
+
+/** 当前前端认知的最新服务端表版本（If-Match 乐观并发锁用） */
+let knownTablesVersion: string | null = null;
+function currentExpectedVersion(): string | null {
+  return knownTablesVersion;
+}
+export function noteTablesVersion(ver: unknown): void {
+  if (typeof ver !== 'string') return;
+  const trimmed = ver.replace(/^W\//, '').replace(/^"|"$/g, '').trim();
+  if (trimmed) knownTablesVersion = trimmed;
 }
 
 /** 接口错误：status = HTTP 状态；results = 逐行校验结果（写入被拒时） */
@@ -210,11 +223,25 @@ export class AdminApiError extends Error {
   status: number;
   results: RowResult[];
   summary: Summary | null;
-  constructor(status: number, message: string, results: RowResult[] = [], summary: Summary | null = null) {
+  code?: string;
+  currentVersion?: string;
+  meta?: Record<string, unknown>;
+  constructor(
+    status: number,
+    message: string,
+    results: RowResult[] = [],
+    summary: Summary | null = null,
+    code?: string,
+    currentVersion?: string,
+    meta?: Record<string, unknown>,
+  ) {
     super(message);
     this.status = status;
     this.results = results;
     this.summary = summary;
+    this.code = code;
+    this.currentVersion = currentVersion;
+    this.meta = meta;
   }
 }
 
@@ -222,6 +249,9 @@ export class AdminApiError extends Error {
  *  （「行键与表内 P0001234 重复」「必填列「平台」为空」…），此前多数调用点只取 e.message，
  *  用户只看到「有不通过的行，整批未库」，不知道错在哪一列。 */
 export function apiErrorText(e: unknown, maxRows = 4): string {
+  if (e instanceof AdminApiError && e.status === 409 && e.code === 'version_conflict') {
+    return '数据已被其他同事更新，请刷新页面或重新打开该条后重试';
+  }
   const base = e instanceof Error ? e.message : String(e);
   const bad = (e instanceof AdminApiError ? e.results : []).filter((r) => r.status === 'error' && r.reasons.length > 0);
   if (!bad.length) return base;
@@ -259,6 +289,7 @@ async function call<T>(path: string, init: RequestInit = {}, timeoutMs: number =
   } catch (e) {
     throw new AdminApiError(0, isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器');
   }
+  if (res.status !== 409) noteTablesVersion(res.headers?.get?.('ETag'));
   let body: unknown = null;
   try {
     body = await res.json();
@@ -270,17 +301,28 @@ async function call<T>(path: string, init: RequestInit = {}, timeoutMs: number =
     throw new AdminApiError(401, '登录已失效，请重新登录');
   }
   if (!res.ok) {
-    const b = (body ?? {}) as { error?: string; results?: RowResult[]; summary?: Summary };
-    throw new AdminApiError(res.status, b.error ?? `请求失败（${res.status}）`, b.results ?? [], b.summary ?? null);
+    const b = (body ?? {}) as Record<string, unknown> & { error?: string; results?: RowResult[]; summary?: Summary; code?: string; currentVersion?: string };
+    if (res.status !== 409 && b.currentVersion) noteTablesVersion(b.currentVersion);
+    throw new AdminApiError(res.status, b.error ?? `请求失败（${res.status}）`, b.results ?? [], b.summary ?? null, b.code, b.currentVersion, b);
+  }
+  if (body && typeof body === 'object') {
+    const rec = body as { tablesVersion?: unknown };
+    if (rec.tablesVersion !== undefined) noteTablesVersion(rec.tablesVersion);
   }
   return body as T;
 }
 
-const json = (payload: unknown): RequestInit => ({
+const json = (payload: unknown, extraHeaders?: Record<string, string>): RequestInit => ({
   method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
+  headers: { 'Content-Type': 'application/json', ...(extraHeaders ?? {}) },
   body: JSON.stringify(payload),
 });
+
+function ifMatchHeader(expectedVersion?: string | null): Record<string, string> {
+  if (expectedVersion === null) return {};
+  const v = expectedVersion ?? currentExpectedVersion();
+  return v ? { 'If-Match': `"${v}"` } : {};
+}
 
 function requireServer(): void {
   if (!isServiceMode()) throw new AdminApiError(0, '静态只读版不能修改数据');
@@ -404,9 +446,21 @@ export function exportUrl(table: AdminTable, format: 'xlsx' | 'csv', filtered?: 
 
 // ---------------- 写 ----------------
 
-export async function writeRows(table: AdminTable, upserts: TableRow[], deletes: string[], reason: string): Promise<WriteResult> {
+export interface WriteRowsOptions {
+  patch?: boolean;
+  expectedVersion?: string | null;
+}
+
+export async function writeRows(
+  table: AdminTable,
+  upserts: TableRow[],
+  deletes: string[],
+  reason: string,
+  opts?: WriteRowsOptions,
+): Promise<WriteResult> {
   requireServer();
-  return call<WriteResult>(`/api/tables/${enc(table)}/rows`, json({ upserts, deletes, reason }));
+  const payload = opts?.patch ? { upserts, deletes, reason, patch: true } : { upserts, deletes, reason };
+  return call<WriteResult>(`/api/tables/${enc(table)}/rows`, json(payload, ifMatchHeader(opts?.expectedVersion)));
 }
 
 export interface ImportOptions {
@@ -417,17 +471,114 @@ export interface ImportOptions {
   echo?: boolean;
 }
 
+export interface EntityCheckCountrySuggestion {
+  code: string;
+  name: string;
+  score: number;
+}
+
+export interface EntityCheckCountry {
+  code: string;
+  rawName: string;
+  currency: string;
+  rowCount: number;
+  sampleLines: number[];
+  suggestions: EntityCheckCountrySuggestion[];
+}
+
+export interface EntityCheckSimilarCandidate {
+  brand: string;
+  model: string;
+  marketingName: string;
+  series: string;
+  matchType: 'exact_nk' | 'marketing_name' | 'fuzzy';
+  score: number;
+}
+
+export interface EntityCheckSimilarProduct {
+  industry: string;
+  brand: string;
+  rawModel: string;
+  rowCount: number;
+  sampleLines: number[];
+  candidates: EntityCheckSimilarCandidate[];
+}
+
+export interface EntityCheckNewProduct {
+  industry: string;
+  brand: string;
+  model: string;
+  rowCount: number;
+  sampleLines: number[];
+}
+
+export interface EntityCheckNewPlatform {
+  country: string;
+  platform: string;
+  rowCount: number;
+}
+
+export interface EntityCheckResult {
+  newCountries: EntityCheckCountry[];
+  similarProducts: EntityCheckSimilarProduct[];
+  newProducts: EntityCheckNewProduct[];
+  newPlatforms: EntityCheckNewPlatform[];
+  summary: {
+    totalRows: number;
+    newCountryCount: number;
+    newProductCount: number;
+    similarProductCount: number;
+    newPlatformCount: number;
+  };
+}
+
 export interface ImportResult extends WriteResult {
   dryRun?: boolean;
   rows?: number;
   columns?: string[];
   /** 非「未变」行的原始内容（line = 文件行号，表头为第 1 行） */
   parsedRows?: { line: number; row: TableRow }[];
+  /** 实体核对摘要（dryRun=1 时由服务端附带） */
+  entityCheck?: EntityCheckResult;
 }
 
-/** 行 → csv 字节（utf-8 BOM；重交校验用，服务器按魔数识别 csv） */
-export function rowsToCsv(columns: string[], rows: TableRow[]): Blob {
-  const cell = (v: string): string => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+export interface RawCleanDecisions {
+  modelMap?: Record<string, { brand?: string; model: string }>;
+  countryMap?: Record<string, { code: string; name?: string; region?: string; currency?: string }>;
+  seriesMap?: Record<string, string>;
+  autoDeclareNew?: boolean;
+  skipLines?: number[];
+}
+
+export interface RawCleanPreview {
+  sheet: string;
+  columns: string[];
+  columnMapping: { source: string; target: string }[];
+  totalRawRows: number;
+  cleanedCount: number;
+  reviewCount: number;
+  entityCheck: EntityCheckResult;
+  validationSummary: Summary;
+  validationErrors: RowResult[];
+  cleanedSample: TableRow[];
+  reviewSample: TableRow[];
+  unresolvedCountries?: string[];
+  tablesVersion?: string | null;
+}
+
+const SIGNED_NUM_CSV_RE = /^[+-]?[0-9]+(?:\.[0-9]+)?$/;
+
+/** 行 → csv 字节（utf-8 BOM；重交校验用，服务器按魔数识别 csv；excelSafe 选项防公式注入） */
+export function rowsToCsv(columns: string[], rows: TableRow[], options?: { excelSafe?: boolean }): Blob {
+  const safeVal = (v: string): string => {
+    if (!options?.excelSafe || !v) return v;
+    if (SIGNED_NUM_CSV_RE.test(v.trim())) return v;
+    return /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+  };
+  const cell = (v: string): string => {
+    const s = safeVal(v);
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
   const lines = [columns.map(cell).join(','), ...rows.map((r) => columns.map((c) => cell(r[c] ?? '')).join(','))];
   return new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv' });
 }
@@ -438,9 +589,90 @@ export async function importFile(table: AdminTable, body: Blob | ArrayBuffer | U
   // 整表导入服务端要逐行校验：放宽到 3 分钟
   return call<ImportResult>(`/api/tables/${enc(table)}/import${qs}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/octet-stream' },
+    headers: { 'Content-Type': 'application/octet-stream', ...(opts.dryRun ? {} : ifMatchHeader()) },
     body: body as BodyInit,
   }, SLOW_TIMEOUT_MS);
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const chunk = 0x8000;
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+export async function previewRawPriceFile(file: Blob, decisions?: RawCleanDecisions): Promise<RawCleanPreview> {
+  requireServer();
+  const fileBase64 = await blobToBase64(file);
+  const res = await call<RawCleanPreview>('/api/tables/raw-clean/preview', json({ fileBase64, decisions: decisions ?? {} }), SLOW_TIMEOUT_MS);
+  if (res.tablesVersion) noteTablesVersion(res.tablesVersion);
+  return res;
+}
+
+export async function applyRawPriceClean(
+  file: Blob,
+  decisions: RawCleanDecisions,
+  opts: { mode?: 'upsert' | 'replace'; partial?: boolean } = {},
+): Promise<ImportResult> {
+  requireServer();
+  const fileBase64 = await blobToBase64(file);
+  return call<ImportResult>(
+    '/api/tables/raw-clean/apply',
+    json(
+      { fileBase64, decisions, mode: opts.mode ?? 'upsert', partial: opts.partial ?? false },
+      ifMatchHeader(),
+    ),
+    SLOW_TIMEOUT_MS,
+  );
+}
+
+export async function downloadRawCleanXlsx(file: Blob, decisions: RawCleanDecisions, kind: 'cleaned' | 'review'): Promise<string> {
+  requireServer();
+  const fileBase64 = await blobToBase64(file);
+  let res: Response;
+  try {
+    res = await fetchWithTimeout('/api/tables/raw-clean/export', SLOW_TIMEOUT_MS, {
+      credentials: 'same-origin',
+      ...json({ fileBase64, decisions, kind }),
+    });
+  } catch (e) {
+    throw new AdminApiError(0, isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器');
+  }
+  if (!res.ok) {
+    let body: { error?: string } | null = null;
+    try {
+      body = (await res.json()) as { error?: string };
+    } catch {
+      body = null;
+    }
+    if (res.status === 401) clearAuthSession();
+    throw new AdminApiError(res.status, body?.error ?? `导出失败（${res.status}）`);
+  }
+  const blob = await res.blob();
+  const cd = res.headers.get('Content-Disposition') ?? '';
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+  let name = kind === 'review' ? '待人工确认清单.xlsx' : '价格主表-清洗标准版.xlsx';
+  if (star) {
+    try {
+      name = decodeURIComponent(star[1]);
+    } catch {
+      /* 沿用默认文件名 */
+    }
+  }
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = name;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+  return name;
 }
 
 export async function listBackups(): Promise<BackupInfo[]> {
@@ -462,7 +694,7 @@ export async function listTableCounts(): Promise<Record<string, number> | null> 
 
 export async function restoreBackup(id: string): Promise<{ restored: string[]; preRestoreBackupId: string }> {
   requireServer();
-  return call(`/api/backups/${enc(id)}/restore`, { method: 'POST' });
+  return call(`/api/backups/${enc(id)}/restore`, { method: 'POST', headers: ifMatchHeader() });
 }
 
 export async function fetchCleanCheck(
@@ -501,7 +733,7 @@ export async function resolveIssue(
   body: { action: 'edit' | 'delete' | 'ignore'; rowId?: string; changes?: TableRow; note?: string },
 ): Promise<{ ok: boolean; backupId: string | null }> {
   requireServer();
-  return call(`/api/clean-check/${enc(id)}/resolve`, json(body));
+  return call(`/api/clean-check/${enc(id)}/resolve`, json(body, body.action === 'ignore' ? undefined : ifMatchHeader()));
 }
 
 /** 批量忽略异常（第六轮待办④）：一次请求忽略多条问题（服务器只算一遍全表异常）；备注必填 */
@@ -677,9 +909,10 @@ export async function refreshPack(): Promise<RefreshPackResult> {
       return { ok: false, reason: '登录已失效，请重新登录' };
     }
     if (!res.ok) return { ok: false, reason: `数据包接口返回 ${res.status}` };
-    const pack = (await res.json()) as { generatedAt?: string };
+    const pack = (await res.json()) as { generatedAt?: string; tablesVersion?: string };
     const applied = applyDataPack(pack);
     if (!applied.ok) return { ok: false, reason: '数据包校验未通过' };
+    noteTablesVersion(res.headers?.get?.('ETag'));
     setWatchedPackBaseline(typeof pack.generatedAt === 'string' ? pack.generatedAt : null);
     return { ok: true, reason: null };
   } catch (e) {
@@ -790,6 +1023,11 @@ export function priceRowsFromFacts(): TableRow[] {
 }
 
 let priceRowsCache: { len: number; rows: TableRow[] } | null = null;
+if (typeof window !== 'undefined') {
+  window.addEventListener('pl:config-changed', () => {
+    priceRowsCache = null;
+  });
+}
 
 async function staticRows(table: AdminTable): Promise<QueryResult> {
   if (table === '价格主表') {

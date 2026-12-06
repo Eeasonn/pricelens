@@ -46,10 +46,15 @@ export function benchmarkSkuIdsFor(modelId: string, romram: string, countryCode:
   );
   const want = romram.replace(/\s+/g, '');
   const exact = rows.filter((r) => (r.own_romram ?? '').replace(/\s+/g, '') === want);
-  return [...(exact.length ? exact : rows)]
-    .sort((a, b) => a.sort - b.sort)
-    .slice(0, BENCHMARK_CAP_PER_CONFIG)
-    .map((r) => r.competitor_sku_id);
+  const seen = new Set<string>();
+  const uniqueIds: string[] = [];
+  for (const r of [...(exact.length ? exact : rows)].sort((a, b) => a.sort - b.sort)) {
+    if (seen.has(r.competitor_sku_id)) continue;
+    seen.add(r.competitor_sku_id);
+    uniqueIds.push(r.competitor_sku_id);
+    if (uniqueIds.length >= BENCHMARK_CAP_PER_CONFIG) break;
+  }
+  return uniqueIds;
 }
 
 /** 我司勾选组 → 对标竞品勾选组（ProductSelection[]，sort 升序，多我司产品按其顺序拼接）。
@@ -61,7 +66,7 @@ export function groupsFromBenchmark(own: ProductSelection[], countryCode: string
   for (const sel of own) {
     for (const skuId of benchmarkSkuIdsFor(sel.modelId, sel.romram, countryCode)) {
       const p = bySku.get(skuId);
-      if (!p) continue;
+      if (!p || (p.countries.length > 0 && !p.countries.includes(countryCode))) continue;
       const mid = modelIdOf(p);
       const key = `${mid}|${p.romram}`;
       const group = out.get(key) ?? { modelId: mid, romram: p.romram, skuIds: [] };
@@ -92,11 +97,13 @@ export function groupsFromPrevGeneration(own: ProductSelection[]): PrevGenMatchR
   const added: ProductSelection[] = [];
   const missing: string[] = [];
   if (!own.length || !dimProduct.length) return { added, missing };
+  const cc = getCurrentCountry();
   const modelNameById = new Map<string, string>();
   const firstRowOfGroup = new Map<string, Map<string, DimProduct>>();
   for (const p of dimProduct) {
     const mid = modelIdOf(p);
     if (!modelNameById.has(mid)) modelNameById.set(mid, productDisplayName(p)); // 显示名 = 传播名 ‖ 型号
+    if (p.countries.length > 0 && !p.countries.includes(cc)) continue;
     let groups = firstRowOfGroup.get(mid);
     if (!groups) firstRowOfGroup.set(mid, (groups = new Map()));
     const groupKey = prevGenRomramKey(p.romram);
@@ -113,7 +120,7 @@ export function groupsFromPrevGeneration(own: ProductSelection[]): PrevGenMatchR
       const key = `${prevMid}|${prevGenRomramKey(row.romram)}`;
       if (selected.has(key)) continue;
       selected.add(key);
-      added.push({ modelId: prevMid, romram: row.romram, skuIds: [representativeColorSku(prevMid, row.romram, getCurrentCountry()) ?? row.sku_id] });
+      added.push({ modelId: prevMid, romram: row.romram, skuIds: [representativeColorSku(prevMid, row.romram, cc) ?? row.sku_id] });
     }
     if (!matched) {
       const name = modelNameById.get(sel.modelId) ?? sel.modelId;

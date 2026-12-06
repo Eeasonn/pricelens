@@ -78,7 +78,7 @@ describe('SplitTimeTrack · 同族细条：轨下不标周次，周次走无障�
     renderMeasured(22, 29);
     const pan = screen.getByLabelText('平移本图时间段');
     expect(parseFloat(pan.style.width)).toBeCloseTo((8 / 30) * 100, 9);
-    expect(pan.getAttribute('title')).toBe('拖动调整查看窗口，不改变筛选范围');
+    expect(pan.getAttribute('title')).toBe('拖动调整显示时段，不改变筛选范围');
   });
 });
 

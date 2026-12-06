@@ -159,7 +159,7 @@ describe('产品覆盖页 · 按国家视角（第六轮②）', () => {
     const brandRow = document.querySelector<HTMLElement>(`[data-testid="country-node"][data-node-key="${CSS.escape(brand.key)}"]`);
     expect(brandRow, '品牌行应可见').not.toBeNull();
     expect(brandRow!.textContent).toContain(brandLabelOf(brand.name));
-    if (brand.own) expect(brandRow!.textContent).toContain('我司');
+    if (brand.own) expect(brandRow!.textContent).toContain('主品牌');
     // 型号行：传播名 ‖ 型号（有传播名的型号显示传播名）；默认展开到系列层 → 型号行直接可见
     const model = tree.brands.flatMap((b) => b.children.flatMap((s) => s.children)).find((m) => m.display !== m.name)
       ?? tree.brands.flatMap((b) => b.children.flatMap((s) => s.children))[0];

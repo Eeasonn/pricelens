@@ -12,7 +12,7 @@ import type { CurrencyMode, Granularity, Series } from '../../dataModel/types';
 import type { ColumnsLayout, ColumnsView, MainProduct, ProductSelection } from '../../state/filtersTypes';
 import { selKey } from '../../state/mainSelection';
 import { brandOfModel, configTextOf, modelNameOf } from '../../components/ProductCascader/tree';
-import { brandLabelOf } from '../../components/BrandMark';
+import { brandLabelOf, modelNameWithoutBrand } from '../../components/BrandMark';
 import { formatPrice } from '../../theme/tokens';
 import { bucketLatestWeekLabel, niceStep, type Bucket, type YScale } from './helpers';
 import { seriesKeyMatches, seriesKeyOf } from './tableModel';
@@ -90,9 +90,10 @@ export const PLACEMENT_BOX_GAP = 6;
 /** 摆位框第一行命名（集中一处，分支 1 统一药丸命名合入时只换这里）：
  *  品牌显示名（mute）+ 标准型号名（ink）+ 配置（非 `—` 时） */
 export function placementLabelOf(sel: { modelId: string; romram: string }): { brand: string; model: string; config: string } {
+  const brand = brandOfModel(sel.modelId);
   return {
-    brand: brandLabelOf(brandOfModel(sel.modelId)),
-    model: modelNameOf(sel.modelId),
+    brand: brandLabelOf(brand),
+    model: modelNameWithoutBrand(brand, modelNameOf(sel.modelId)),
     config: configTextOf(sel.romram),
   };
 }
@@ -260,13 +261,13 @@ export function placementModelOf(
         const pt = idx >= 0 ? s.points[idx] : undefined;
         const price = priceOf(pt);
         // 上一有价桶 = 时点之前最近一个有价点（桶 id 字符串序 = 时间序）
-        let prev: { bucketId: string; price: number } | null = null;
+        let prev: { bucketId: string; price: number; rrp: number | null } | null = null;
         if (endBucket != null) {
           for (let i = s.points.length - 1; i >= 0; i--) {
             if (s.points[i].bucketId >= endBucket) continue;
             const v = priceOf(s.points[i]);
             if (v != null) {
-              prev = { bucketId: s.points[i].bucketId, price: v };
+              prev = { bucketId: s.points[i].bucketId, price: v, rrp: s.points[i].rrp ?? null };
               break;
             }
           }
@@ -274,13 +275,13 @@ export function placementModelOf(
         // 「按最近有价显示」开着、时点之前从没有过价（如时点之后才上市）→ 取时点之后最近一个
         // 有价点。这样开关开着时仍留在清单里的，一定是任何时点都没有价格的产品——清单标题
         // 才能如实写「所有时点无数据」（2026-12-02 Eason）
-        let next: { bucketId: string; price: number } | null = null;
+        let next: { bucketId: string; price: number; rrp: number | null } | null = null;
         if (price == null && opts.placeMissingAtLastPrice === true && prev == null && endBucket != null) {
           for (const q of s.points) {
             if (q.bucketId <= endBucket) continue;
             const v = priceOf(q);
             if (v != null) {
-              next = { bucketId: q.bucketId, price: v };
+              next = { bucketId: q.bucketId, price: v, rrp: q.rrp ?? null };
               break;
             }
           }
@@ -299,10 +300,10 @@ export function placementModelOf(
           isOwn: s.isOwn,
           label: lbl,
           price: stale ? nearest!.price : price,
-          rrp: pt?.rrp ?? null,
+          rrp: stale ? nearest!.rrp : (pt?.rrp ?? null),
           change: price != null && prev != null && prev.price > 0 ? price / prev.price - 1 : null,
           missing: price == null && !stale,
-          lastPriced: price == null ? prev : null,
+          lastPriced: price == null && prev != null ? { bucketId: prev.bucketId, price: prev.price } : null,
           stale,
           staleWeek: stale ? nearest!.bucketId : null,
           y: null,

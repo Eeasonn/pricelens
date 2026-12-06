@@ -5,7 +5,7 @@
 // + 一个按钮「按价格相近」（该主品改用价格相近的前 3 个品牌）+ 管理台「配置对标」入口。
 // ============================================================
 import { color, font, formatPrice } from '../../theme/tokens';
-import BrandDot, { brandLabelOf } from '../BrandMark';
+import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf, referencePriceOf } from '../ProductCascader/tree';
 import { useTreeData } from './pickerBits';
 import type { ProductSelection } from '../../state/filtersTypes';
@@ -34,7 +34,7 @@ export default function MultiTrail({ pendingMains, compsOf, currency, onPriceFal
       <div key={`${lead ? 'm' : 'c'}-${selKey(sel)}`} data-testid={lead ? 'multi-trail-main' : 'multi-trail-comp'} style={{ height: 24, display: 'flex', alignItems: 'center', gap: 6, padding: '0 6px 0 8px', borderRadius: 4, background: lead ? '#f3f8ff' : 'transparent', minWidth: 0 }}>
         <BrandDot brand={brandOfModel(sel.modelId)} />
         <span style={{ fontSize: 11, color: color.mute, flexShrink: 0 }}>{brandLabelOf(brandOfModel(sel.modelId))}</span>
-        <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: lead ? 500 : 400, color: color.ink, minWidth: 0 }}>{modelNameOf(sel.modelId)}</span>
+        <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: lead ? 500 : 400, color: color.ink, minWidth: 0 }}>{modelNameWithoutBrand(brandOfModel(sel.modelId), modelNameOf(sel.modelId))}</span>
         <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0 }}>{configTextOf(sel.romram)}</span>
         <span data-testid="multi-trail-price-cell" className="tnum" style={{ ...NUM, minWidth: 52, flexShrink: 0, textAlign: 'right', fontSize: 11, color: color.mute, marginLeft: 'auto', whiteSpace: 'nowrap' }}>{price == null ? '暂无价格' : formatPrice(Math.round(price), currency)}</span>
       </div>

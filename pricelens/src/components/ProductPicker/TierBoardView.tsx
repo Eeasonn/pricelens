@@ -18,6 +18,7 @@ import { dimProduct } from '../../data';
 import type { Industry } from '../../dataModel/types';
 import type { GroupPriceEntry } from '../../dataModel/tierPrice';
 import { tierBandsOf } from '../../dataModel/aggregate';
+import { useConfigVersion } from '../../state/benchmark';
 import { color, font, formatPrice, radius, selectAccent, selectSoftInk } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { brandOfModel, compareRomram, configTextOf, modelNameOf, productHasDataInCountry, searchProductTree, shortRomram, type BrandNode } from '../ProductCascader/tree';
@@ -221,7 +222,7 @@ function BrandSwitch({ brand, brands, onChoose, label }: { brand: string; brands
       getPopupContainer={(node) => node.closest<HTMLElement>('[data-lpl-picker-panel]') ?? document.body}
       styles={{ body: { padding: 4, width: 160 } }}
       content={(
-        <div role="listbox" aria-label="主关注品品牌" data-testid="tier-main-brand-list" style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <div role="listbox" aria-label={label ?? '列品牌'} data-testid="tier-main-brand-list" style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
           {brands.map((b) => (
             <button
               key={b}
@@ -283,7 +284,8 @@ export default function TierBoardView({
   onCompPageChange?: (page: number) => void;
   onClearSearch: () => void;
 }) {
-  const models = useMemo(() => boardModelsOf(byGroup, countryCode, industry), [byGroup, countryCode, industry]);
+  const configVersion = useConfigVersion();
+  const models = useMemo(() => boardModelsOf(byGroup, countryCode, industry), [byGroup, countryCode, industry, configVersion]);
   const brandOrder = useMemo(() => fullTree.map((b) => b.key), [fullTree]);
   const brandsWithModels = useMemo(() => brandOrder.filter((b) => models.some((m) => m.brand === b)), [brandOrder, models]);
   // 列品牌 = 调用方给定；没有数据的品牌剔除并保持顺序
@@ -309,7 +311,7 @@ export default function TierBoardView({
   const total = cols.reduce((n, col) => n + col.count, 0);
   const pages = Math.max(1, Math.ceil(compBrands.length / COMP_PAGE_SIZE));
   /** 档位标签文案（档位阶梯表的 label，如 1000+ / 800~1000）——Eason 2026-12-01 深夜第四轮：档位还是要加上 */
-  const bandLabel = useMemo(() => new Map(tierBandsOf(industry).map((b) => [b.code, b.label] as const)), [industry]);
+  const bandLabel = useMemo(() => new Map(tierBandsOf(industry).map((b) => [b.code, b.label] as const)), [industry, configVersion]);
   const bandText = (band: string | null): string => (band == null ? '暂无现价' : bandLabel.get(band) ?? band);
 
   // ---- 几何：列宽 = (看板宽 − 2 × 间距) / 3；两条横向轨（栏头 / 看板体）同步 ----

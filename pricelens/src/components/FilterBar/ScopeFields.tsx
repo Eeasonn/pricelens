@@ -14,7 +14,7 @@ export default function ScopeFields() {
   return (
     <div role="group" aria-label="分析范围" style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
       <div style={{ width: 168, minWidth: 0, flexShrink: 0 }}><CountryBox /></div>
-      <span aria-hidden style={{ width: 1, height: 20, background: color.hairline }} />
+      <span className="lpl-fb-sep" aria-hidden style={{ width: 1, height: 20, background: color.hairline }} />
     </div>
   );
 }

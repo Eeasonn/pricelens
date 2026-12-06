@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-04T22:43:20+08:00",
+  "generatedAt": "2026-12-06T23:55:07+08:00",
   "tablesVersion": "7b9924815890",
-  "gitHead": "9362881630c85e7fb31ed276ca7d32ee212d64d7",
+  "gitHead": "bd35630a3593287d5564e41e1ddfb7d0521141ae",
   "meta": {
     "tablesVersion": "7b9924815890",
     "counts": {
@@ -18,6 +18,7 @@
       "补采任务": 1
     },
     "factRows": 115005,
+    "salesCount": 94221,
     "unresolvedDefaults": [],
     "unresolvedBenchmark": [],
     "salesUnmatched": 0,

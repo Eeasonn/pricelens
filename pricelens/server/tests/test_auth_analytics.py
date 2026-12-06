@@ -202,6 +202,10 @@ class RbacAnalyticsLanHttpTest(unittest.TestCase):
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp(prefix='pl-rbac-e2e-')
         write_fixture(cls.dir)
+        # 显式预置已完成首登改密的测试账号（--lan 模式下未改密默认账号会被服务端 403 门禁拦在改密接口之外）
+        mgr = A.Auth(cls.dir, lan_mode=False)
+        accts = [A.make_account(u, pw, role, dn, must_change_password=False) for u, pw, role, dn in A.DEFAULT_ACCOUNTS]
+        mgr._write(accts)
         cls.port = free_port()
         env = dict(os.environ, PRICLENS_PORT=str(cls.port), PRICLENS_DATA_DIR=cls.dir)
         cls.log = open(os.path.join(cls.dir, 'server.log'), 'w', encoding='utf-8')

@@ -1,0 +1,484 @@
+"""原始全量表智能清洗、实体核对与服务端接口回归测试。
+运行：cd pricelens && python3 -X utf8 -m unittest server/tests/test_raw_cleaner.py
+"""
+import ast
+import base64
+import http.client
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.parse
+import zipfile
+from xml.sax.saxutils import escape
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SERVER = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.path.insert(0, SERVER)
+
+import raw_cleaner  # noqa: E402
+import xlsx_io  # noqa: E402
+from store import Store  # noqa: E402
+from test_data_service import free_port, write_fixture  # noqa: E402
+
+
+def _make_multisheet_xlsx(sheets):
+    """构造多页签 xlsx：sheets = [(name, columns, rows), ...]。"""
+    content_overrides = []
+    wb_sheets = []
+    wb_rels = []
+    files = {
+        '_rels/.rels': (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+            '</Relationships>'
+        ),
+        'xl/styles.xml': (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+            '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+            '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+            '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+            '<cellXfs count="1"><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>'
+            '</styleSheet>'
+        ),
+    }
+
+    def col_ref(idx):
+        s = ''
+        n = idx + 1
+        while n > 0:
+            n, rem = divmod(n - 1, 26)
+            s = chr(65 + rem) + s
+        return s
+
+    for idx, (sh_name, cols, rows) in enumerate(sheets, start=1):
+        out_rows = []
+        for r_i, values in enumerate([cols, *[[r.get(c, '') for c in cols] for r in rows]], start=1):
+            cells = ''.join(
+                f'<c r="{col_ref(c_i)}{r_i}" t="inlineStr"><is><t xml:space="preserve">{escape(str(v or ""))}</t></is></c>'
+                for c_i, v in enumerate(values)
+            )
+            out_rows.append(f'<row r="{r_i}">{cells}</row>')
+        files[f'xl/worksheets/sheet{idx}.xml'] = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f'<sheetData>{"".join(out_rows)}</sheetData></worksheet>'
+        )
+        content_overrides.append(
+            f'<Override PartName="/xl/worksheets/sheet{idx}.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        )
+        wb_sheets.append(f'<sheet name="{escape(sh_name)}" sheetId="{idx}" r:id="rId{idx}"/>')
+        wb_rels.append(
+            f'<Relationship Id="rId{idx}" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            f'Target="worksheets/sheet{idx}.xml"/>'
+        )
+
+    files['[Content_Types].xml'] = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.main+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        f'{"".join(content_overrides)}</Types>'
+    )
+    files['xl/workbook.xml'] = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        f'<sheets>{"".join(wb_sheets)}</sheets></workbook>'
+    )
+    files['xl/_rels/workbook.xml.rels'] = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        f'{"".join(wb_rels)}'
+        f'<Relationship Id="rId{len(sheets) + 1}" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '</Relationships>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for name, text in files.items():
+            zf.writestr(name, text.encode('utf-8'))
+    return buf.getvalue()
+
+
+RAW_BILINGUAL_COLS = [
+    '时间周期\nTime period',
+    '采集时间\nCrawl Date',
+    '国家/地区\nCountry/Region',
+    '货币\nCurrency',
+    '汇率\nExchange Rate',
+    '品类\nCategory',
+    '品牌\nBrand',
+    '型号\nModel',
+    '型号规格\nModel Spec',
+    '平台\nPlatform',
+    '显示店铺名称\nDisplayed Store',
+    '平台成交价-本币\nDeal Price Local',
+    '平台建议零售价-本币\nRRP Local',
+    '平台实际折扣率\nActual Discount',
+    '是否组合销售\nBundle',
+    '分期付款\nInstallment',
+    '促销政策\nPromo Policy',
+    '网址链接\nURL',
+    '截图命名\nScreenshot',
+]
+
+
+def _raw_row(**kw):
+    vals = {
+        '时间周期\nTime period': kw.get('week', '2026W48'),
+        '采集时间\nCrawl Date': kw.get('date', '2026/11/25'),
+        '国家/地区\nCountry/Region': kw.get('country', '沙特'),
+        '货币\nCurrency': kw.get('ccy', 'SAR'),
+        '汇率\nExchange Rate': kw.get('fx', '3.75'),
+        '品类\nCategory': kw.get('ind', 'Smartphone'),
+        '品牌\nBrand': kw.get('brand', 'HUAWEI'),
+        '型号\nModel': kw.get('model', 'Pura 80'),
+        '型号规格\nModel Spec': kw.get('spec', '12+512GB 钛金属 曜石黑 5G'),
+        '平台\nPlatform': kw.get('platform', 'Amazon'),
+        '显示店铺名称\nDisplayed Store': kw.get('store', 'Official Store'),
+        '平台成交价-本币\nDeal Price Local': kw.get('price', '3600'),
+        '平台建议零售价-本币\nRRP Local': kw.get('rrp', '4000'),
+        '平台实际折扣率\nActual Discount': kw.get('disc', '0.1'),
+        '是否组合销售\nBundle': kw.get('bundle', '否'),
+        '分期付款\nInstallment': '',
+        '促销政策\nPromo Policy': '限时立减',
+        '网址链接\nURL': kw.get('url', 'https://example.test/p/1'),
+        '截图命名\nScreenshot': 'cap1.png',
+    }
+    return vals
+
+
+class RawCleanerUnitTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='pl-raw-clean-')
+        write_fixture(self.tmp)
+        self.store = Store(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_ast_zero_hardcoded_entities(self):
+        """静态 AST 校验：raw_cleaner.py 源码字符串常量不包含任何硬编码品牌 / 型号 / 国家实体名。"""
+        with open(os.path.join(SERVER, 'raw_cleaner.py'), encoding='utf-8') as f:
+            tree = ast.parse(f.read())
+        lits = [
+            node.value.lower()
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        ]
+        forbidden = ('huawei', 'samsung', 'apple', 'xiaomi', 'pura', 'mate', 'galaxy', 'iphone', '沙特', '德国', '阿联酋', 'amazon', 'noon')
+        for word in forbidden:
+            for lit in lits:
+                self.assertNotIn(word, lit, f'发现硬编码实体词 {word!r} 出现在 {lit!r}')
+
+    def test_header_and_multisheet_detection(self):
+        self.assertEqual(raw_cleaner.normalize_raw_header('时间周期\nTime period'), '时间周期')
+        data = _make_multisheet_xlsx([
+            ('封面说明', ['说明'], [{'说明': '全量汇总'}]),
+            ('全量数据', RAW_BILINGUAL_COLS, [_raw_row()]),
+        ])
+        is_raw, sheet, matched = raw_cleaner.detect_raw_full_table(data)
+        self.assertTrue(is_raw)
+        self.assertEqual(sheet, '全量数据')
+        self.assertIn('型号规格', matched)
+
+        with self.assertRaises(raw_cleaner.RawFullTableDetected) as ctx:
+            self.store.parse_upload('价格主表', data)
+        self.assertEqual(ctx.exception.sheet, '全量数据')
+
+    def test_parse_spec_generic_across_industries(self):
+        ph = raw_cleaner.parse_spec_generic('12+512GB 钛金属 曜石黑 5G', '手机')
+        self.assertEqual(ph['配置1'], '12+512GB')
+        self.assertEqual(ph['材质'], '钛金属')
+        self.assertEqual(ph['网络制式'], '5G')
+        self.assertEqual(ph['颜色'], '曜石黑')
+
+        tab = raw_cleaner.parse_spec_generic('8+256GB 柔光屏 Wi-Fi 海岛蓝', '平板')
+        self.assertEqual(tab['配置1'], '8+256GB')
+        self.assertEqual(tab['配置2'], '柔光屏')
+        self.assertEqual(tab['网络制式'], 'WiFi')
+
+        watch = raw_cleaner.parse_spec_generic('46mm LTE 真皮 Obsidian Black', '穿戴')
+        self.assertEqual(watch['配置1'], '46mm')
+        self.assertEqual(watch['网络制式'], 'LTE')
+        self.assertEqual(watch['材质'], '真皮')
+
+    def test_clean_reconcile_review_and_export(self):
+        data = _make_multisheet_xlsx([
+            ('全量数据', RAW_BILINGUAL_COLS, [
+                # 1. 同款异名：传了 传播名 'Huawei Pura 80' 而不是标准型号 'Pura 80'
+                _raw_row(brand='HUAWEI', model='Huawei Pura 80', price='3550', store='Store A'),
+                # 2. 同款 nk 变体：'galaxy  s25' vs 'Galaxy S25'
+                _raw_row(brand='SAMSUNG', model='galaxy  s25', price='3180', store='Store B'),
+                # 3. 完全新产品（不在产品树，需要标 新增型号 或人工处理）
+                _raw_row(brand='NOVA_BRAND', model='Nova X99', price='1999', store='Store C'),
+                # 4. 价格无效 + 未识别国家 → 进入待人工确认清单
+                _raw_row(country='未知国XYZ', price='-10', model='Broken 1'),
+            ]),
+        ])
+        prev = self.store.preview_raw_upload(data)
+        self.assertEqual(prev['sheet'], '全量数据')
+        self.assertEqual(prev['cleanedCount'], 3)
+        self.assertEqual(prev['reviewCount'], 1)
+        self.assertIn('未识别国家/地区', prev['reviewSample'][0]['待确认原因'])
+        self.assertIn('平台成交价非正数', prev['reviewSample'][0]['待确认原因'])
+
+        ec = prev['entityCheck']
+        sim_models = {s['rawModel']: s['candidates'][0] for s in ec['similarProducts']}
+        self.assertEqual(sim_models['Huawei Pura 80']['model'], 'Pura 80')
+        self.assertEqual(sim_models['Huawei Pura 80']['matchType'], 'marketing_name')
+        self.assertEqual(sim_models['galaxy  s25']['model'], 'Galaxy S25')
+        self.assertEqual(sim_models['galaxy  s25']['matchType'], 'exact_nk')
+        self.assertEqual([p['model'] for p in ec['newProducts']], ['Nova X99'])
+
+        # 导出待人工确认与标准价格表 xlsx
+        cleaned_xlsx, _ = self.store.export_raw_clean(data, kind='cleaned')
+        review_xlsx, _ = self.store.export_raw_clean(data, kind='review')
+        c_cols, c_rows, _ = xlsx_io.read_xlsx_rows(cleaned_xlsx)
+        r_cols, r_rows, _ = xlsx_io.read_xlsx_rows(review_xlsx)
+        self.assertIn('平台成交价', c_cols)
+        self.assertEqual(len(c_rows), 3)
+        self.assertIn('待确认原因', r_cols)
+        self.assertEqual(len(r_rows), 1)
+
+        # 应用映射决策并开启 autoDeclareNew 直接入库
+        decisions = {
+            'modelMap': {
+                '手机|HUAWEI|Huawei Pura 80': {'brand': 'HUAWEI', 'model': 'Pura 80'},
+                '手机|SAMSUNG|galaxy  s25': {'brand': 'SAMSUNG', 'model': 'Galaxy S25'},
+            },
+            'seriesMap': {'手机|NOVA_BRAND|Nova X99': 'Nova'},
+            'autoDeclareNew': True,
+        }
+        res = self.store.apply_raw_clean(data, decisions=decisions, operator='admin')
+        self.assertEqual(res['summary']['new'], 3)
+        self.assertEqual(res['reviewCount'], 1)
+        q = self.store.query('价格主表', {'型号': 'Nova X99'})
+        self.assertEqual(q['total'], 1)
+        # P1-4: 折扣率存负数小数字符串，可被 pack_builder.fnum 正常解析
+        self.assertEqual(q['rows'][0]['折扣率'], '-0.1')
+
+    def test_audit_raw_cleaner_dates_malformed_and_edge_cases(self):
+        # P0-2: xlsx 数字序列日期在「采集时间\nCrawl Date」下可解析，CSV 时间戳后缀可解析
+        serial_46351 = 46351  # 2026-11-25
+        sh_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+            '<row r="1">'
+            + ''.join(
+                f'<c r="{chr(65 + i)}1" t="inlineStr"><is><t>{escape(c)}</t></is></c>'
+                for i, c in enumerate(RAW_BILINGUAL_COLS[:12])
+            )
+            + '</row>'
+            '<row r="2">'
+            '<c r="A2" t="inlineStr"><is><t>2026W48</t></is></c>'
+            f'<c r="B2"><v>{serial_46351}</v></c>'
+            '<c r="C2" t="inlineStr"><is><t>沙特</t></is></c>'
+            '<c r="D2" t="inlineStr"><is><t>SAR</t></is></c>'
+            '<c r="E2"><v>3.75</v></c>'
+            '<c r="F2" t="inlineStr"><is><t>手机</t></is></c>'
+            '<c r="G2" t="inlineStr"><is><t>HUAWEI</t></is></c>'
+            '<c r="H2" t="inlineStr"><is><t>Pura 80</t></is></c>'
+            '<c r="I2" t="inlineStr"><is><t>12+512GB</t></is></c>'
+            '<c r="J2" t="inlineStr"><is><t>amazon</t></is></c>'
+            '<c r="K2" t="inlineStr"><is><t>Store A</t></is></c>'
+            '<c r="L2"><v>3500</v></c>'
+            '</row></sheetData></worksheet>'
+        )
+        # Re-use _make_multisheet_xlsx skeleton replacing sheet1 xml
+        base_zip = _make_multisheet_xlsx([('全量数据', RAW_BILINGUAL_COLS[:12], [])])
+        buf = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(base_zip), 'r') as zin, zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                payload = sh_xml.encode('utf-8') if item.filename == 'xl/worksheets/sheet1.xml' else zin.read(item.filename)
+                zout.writestr(item, payload)
+        prev = self.store.preview_raw_upload(buf.getvalue())
+        self.assertEqual(prev['cleanedCount'], 1)
+        self.assertEqual(prev['cleanedSample'][0]['采集日期'], '2026-11-25')
+        # P1-6: platform nk 变体归一到已有标准名 'Amazon'
+        self.assertEqual(prev['cleanedSample'][0]['平台'], 'Amazon')
+
+        # CSV 时间戳 + 占位链接清理 + PC 无处理器进 review + 超过100行未知国家仍进 unresolvedCountries
+        import csv as _csv
+        cbuf = io.StringIO()
+        cw = _csv.writer(cbuf)
+        cw.writerow(['时间周期', '采集时间', '国家/地区', '货币', '汇率', '品类', '品牌', '型号', '型号规格', '平台', '平台成交价-本币', '平台实际折扣率', '网址链接'])
+        cw.writerow(['2026W48', '2026-11-25 14:30:00', 'SA', 'SAR', '3.75', '手机', 'HUAWEI', 'Pura 80', '12+512GB', 'Amazon', '3500', '15%', '打开链接'])
+        cw.writerow(['2026W48', '2026-11-25T09:15:00Z', 'SA', 'SAR', '3.75', 'PC', 'HUAWEI', 'MateBook X', '16+512GB', 'Amazon', '4500', '0.1', ''])
+        for idx in range(105):
+            cw.writerow(['2026W48', '2026-11-25', 'SA' if idx < 101 else '极远新国ZZ', 'SAR', '0', '手机', 'HUAWEI', 'Pura 80', '', 'Amazon', '0', '', ''])
+        prev_csv = self.store.preview_raw_upload(cbuf.getvalue().encode('utf-8-sig'))
+        self.assertEqual(prev_csv['cleanedCount'], 1)
+        self.assertEqual(prev_csv['cleanedSample'][0]['链接'], '')
+        self.assertEqual(prev_csv['cleanedSample'][0]['折扣率'], '-0.15')
+        self.assertIn('极远新国ZZ', prev_csv['unresolvedCountries'])
+        self.assertTrue(any('PC 缺少处理器' in r['待确认原因'] for r in prev_csv['reviewSample']))
+
+        # P1-5: 畸形 decisions / Unicode skipLines / 重复表头均报 ValueError (400)，不抛 500
+        with self.assertRaises(ValueError):
+            raw_cleaner.clean_raw_upload(cbuf.getvalue().encode('utf-8-sig'), self.store.tables, {'skipLines': 123})
+        with self.assertRaises(ValueError):
+            raw_cleaner.clean_raw_upload(cbuf.getvalue().encode('utf-8-sig'), self.store.tables, {'modelMap': ['bad']})
+        with self.assertRaises(ValueError):
+            raw_cleaner.clean_raw_upload('品牌,品牌\nA,B\n'.encode('utf-8-sig'), self.store.tables)
+
+
+class RawCleanerServerApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp(prefix='pl-raw-api-')
+        write_fixture(cls.dir)
+        cls.port = free_port()
+        env = dict(os.environ, PRICLENS_PORT=str(cls.port), PRICLENS_DATA_DIR=cls.dir)
+        cls.log = open(os.path.join(cls.dir, 'server.log'), 'w', encoding='utf-8')
+        cls.proc = subprocess.Popen(
+            [sys.executable, '-X', 'utf8', '-u', os.path.join(SERVER, 'server.py')],
+            env=env,
+            stdout=cls.log,
+            stderr=subprocess.STDOUT,
+        )
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            try:
+                st, _, _ = cls.call('GET', '/api/ping')
+                if st == 200:
+                    return
+            except OSError:
+                time.sleep(0.2)
+        raise RuntimeError('测试服务器未就绪')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        try:
+            cls.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            cls.proc.kill()
+        cls.log.close()
+        shutil.rmtree(cls.dir, ignore_errors=True)
+
+    @classmethod
+    def call(cls, method, path, payload=None, headers=None):
+        conn = http.client.HTTPConnection('127.0.0.1', cls.port, timeout=30)
+        body = None if payload is None else (payload if isinstance(payload, (bytes, str)) else json.dumps(payload))
+        if isinstance(body, str):
+            body = body.encode('utf-8')
+        h = {'Content-Type': 'application/json'} if isinstance(payload, dict) else {}
+        h.update(headers or {})
+        conn.request(method, path, body=body, headers=h)
+        res = conn.getresponse()
+        data = res.read()
+        conn.close()
+        try:
+            parsed = json.loads(data) if data else None
+        except ValueError:
+            parsed = data
+        return res.status, parsed, dict(res.getheaders())
+
+    def login(self, username, password):
+        st, _, hdrs = self.call('POST', '/api/auth/login', {'username': username, 'password': password})
+        self.assertEqual(st, 200)
+        return hdrs['Set-Cookie'].split(';')[0]
+
+    def test_raw_clean_endpoints_and_rbac(self):
+        admin_cookie = self.login('admin', '123')
+        st_u, _, _ = self.call(
+            'POST',
+            '/api/users',
+            {'username': 'viewer1', 'password': 'pw_viewer_1', 'role': 'viewer'},
+            {'Cookie': admin_cookie},
+        )
+        self.assertEqual(st_u, 200)
+        viewer_cookie = self.login('viewer1', 'pw_viewer_1')
+
+        raw_xlsx = _make_multisheet_xlsx([
+            ('全量数据', RAW_BILINGUAL_COLS, [
+                _raw_row(brand='HUAWEI', model='Huawei Pura 80', price='3520', store='CleanApiStore'),
+            ]),
+        ])
+        b64 = base64.b64encode(raw_xlsx).decode('ascii')
+
+        # 1. 标准导入端点识别原始全量表并返回 raw_full_table_detected
+        tbl_enc = urllib.parse.quote('价格主表')
+        st_imp, body_imp, _ = self.call(
+            'POST',
+            f'/api/tables/{tbl_enc}/import?mode=upsert&dryRun=1',
+            raw_xlsx,
+            {'Cookie': admin_cookie, 'Content-Type': 'application/octet-stream'},
+        )
+        self.assertEqual(st_imp, 400)
+        self.assertEqual(body_imp.get('code'), 'raw_full_table_detected')
+        self.assertEqual(body_imp.get('sheet'), '全量数据')
+
+        # 2. viewer 角色禁止调用 raw-clean 接口
+        st_v, _, _ = self.call(
+            'POST',
+            '/api/tables/raw-clean/preview',
+            {'fileBase64': b64, 'fileName': 'raw.xlsx'},
+            {'Cookie': viewer_cookie},
+        )
+        self.assertEqual(st_v, 403)
+
+        # 3. preview / export / apply 全链路
+        st_p, prev, _ = self.call(
+            'POST',
+            '/api/tables/raw-clean/preview',
+            {'fileBase64': b64, 'fileName': 'raw.xlsx'},
+            {'Cookie': admin_cookie},
+        )
+        self.assertEqual(st_p, 200)
+        self.assertEqual(prev['cleanedCount'], 1)
+        ver = prev['tablesVersion']
+
+        st_exp, exp_bytes, _ = self.call(
+            'POST',
+            '/api/tables/raw-clean/export',
+            {'fileBase64': b64, 'kind': 'cleaned'},
+            {'Cookie': admin_cookie},
+        )
+        self.assertEqual(st_exp, 200)
+        self.assertTrue(xlsx_io.is_xlsx(exp_bytes))
+
+        # 错误版本号触发 409
+        st_409, b409, _ = self.call(
+            'POST',
+            '/api/tables/raw-clean/apply',
+            {
+                'fileBase64': b64,
+                'decisions': {'modelMap': {'手机|HUAWEI|Huawei Pura 80': {'brand': 'HUAWEI', 'model': 'Pura 80'}}},
+            },
+            {'Cookie': admin_cookie, 'If-Match': '"stale-ver"'},
+        )
+        self.assertEqual(st_409, 409)
+        self.assertEqual(b409.get('code'), 'version_conflict')
+
+        # 正确版本号写入成功
+        st_ok, bok, _ = self.call(
+            'POST',
+            '/api/tables/raw-clean/apply',
+            {
+                'fileBase64': b64,
+                'decisions': {'modelMap': {'手机|HUAWEI|Huawei Pura 80': {'brand': 'HUAWEI', 'model': 'Pura 80'}}},
+            },
+            {'Cookie': admin_cookie, 'If-Match': f'"{ver}"'},
+        )
+        self.assertEqual(st_ok, 200)
+        self.assertEqual(bok['summary']['new'], 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

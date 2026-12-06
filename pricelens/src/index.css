@@ -1,3 +1,23 @@
+:root {
+  --pl-canvas: #ffffff;
+  --pl-canvas-soft: #fafafa;
+  --pl-canvas-soft-2: #f5f5f5;
+  --pl-hairline: #ebebeb;
+  --pl-hairline-strong: #a1a1a1;
+  --pl-ink: #171717;
+  --pl-body: #4d4d4d;
+  --pl-mute: #737373;
+  --pl-link: #0070f3;
+  --pl-select-soft: #e8f1ff;
+  --pl-select-ink: #0053c2;
+  --pl-error: #ee0000;
+  --pl-error-soft: #fef3f2;
+  --pl-error-ink: #c20000;
+  --pl-motion-fast: 160ms;
+  --pl-motion-base: 240ms;
+  --pl-ease-enter: cubic-bezier(0.25, 0.8, 0.3, 1);
+}
+
 html,
 body,
 #root {
@@ -225,7 +245,10 @@ input.lpl-raw-input:focus-visible {
   outline-offset: 1px;
 }
 
-/* 16~20px 高的小 pill 命中区扩展：::after 透明层外扩 6px（元素需 position:relative） */
+/* 16~20px 高的小 pill 命中区扩展：::after 透明层外扩 6px（:where 零权重兜底 position:relative，不覆盖行内 absolute） */
+:where(.lpl-hit) {
+  position: relative;
+}
 .lpl-hit::after {
   content: '';
   position: absolute;
@@ -650,7 +673,7 @@ button.lpl-map-card:hover {
    更换 / ＋添加 / 颜色 chip 共用 ghost 形态；inline 背景需 !important 覆盖）
    ============================================================ */
 .lpl-pk-ghost:not([aria-disabled='true']):hover { background: #f5f5f5 !important; }
-.lpl-pk-del:hover { color: #ff4d4f; border-color: rgba(255, 77, 79, 0.45) !important; background: #fff1f0; }
+.lpl-pk-del:hover { color: var(--pl-error-ink, #c20000); border-color: rgba(194, 0, 0, 0.35) !important; background: var(--pl-error-soft, #fef3f2); }
 /* 选品浮窗「添加产品组」主按钮：底色同主品行的浅蓝（Eason 2026-12-04：不要深灰），悬停加深一档、不回到灰 */
 .lpl-pk-add.lpl-pk-ghost:not([aria-disabled='true']):hover { background: #e8f1ff !important; }
 
@@ -685,7 +708,7 @@ button.lpl-map-card:hover {
   opacity: 0;
 }
 .lpl-product-row .lpl-row-lead .lpl-row-delete:hover {
-  color: #ff4d4f;
+  color: var(--pl-error-ink, #c20000);
 }
 @media (hover: none) {
   .lpl-product-row .lpl-row-lead.has-delete .lpl-row-delete { opacity: 1; }
@@ -885,4 +908,86 @@ button.lpl-map-card:hover {
 .lpl-pf-card:not([aria-pressed='true']):hover {
   border-color: #d4d4d4;
   background: #fafafa;
+}
+
+/* 看板主内容 / 筛选条响应式边距与图宽下限（DR-01 / DR-02 / DR-07） */
+.lpl-fb-outer {
+  padding: 8px 24px 0;
+}
+.lpl-fb {
+  padding: 8px 24px;
+}
+.lpl-fb-row {
+  container-type: inline-size;
+}
+.lpl-analysis-main {
+  flex: 1;
+  padding: 8px 24px 24px;
+  min-width: 0;
+}
+.lpl-card-body-pad {
+  padding: 24px;
+}
+.lpl-chart-inner {
+  min-width: 0;
+}
+@container (max-width: 1120px) {
+  .lpl-fb-sep {
+    display: none !important;
+  }
+}
+@container (max-width: 360px) {
+  .lpl-picker-entry-btn {
+    min-width: 0 !important;
+  }
+}
+@media (max-width: 1120px) {
+  .lpl-fb-sep {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
+  .lpl-fb-outer {
+    padding: 8px 12px 0;
+  }
+  .lpl-fb {
+    padding: 8px 14px;
+  }
+  .lpl-analysis-main {
+    padding: 8px 12px 16px;
+  }
+  .lpl-card-body-pad {
+    padding: 14px;
+  }
+}
+@media (max-width: 559.98px) {
+  .lpl-chart-inner {
+    min-width: 520px;
+  }
+}
+
+/* 明细表产品链接与纠错链接交互态（从 TrendTables.tsx 内联 <style> 迁入并接入 reduced-motion，DR-18） */
+.tt-prod-link.tt-prod-link-main {
+  color: var(--pl-select-ink, #0053c2) !important;
+}
+.tt-prod-link:hover {
+  text-decoration: underline;
+}
+.tt-fix-link {
+  opacity: 0;
+  transition: opacity var(--pl-motion-fast, 160ms) ease;
+}
+[role='rowheader']:hover .tt-fix-link,
+.tt-fix-link:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .tt-fix-link {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tt-fix-link {
+    transition: none;
+  }
 }

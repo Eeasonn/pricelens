@@ -104,7 +104,8 @@ describe('D-12 · 取价说明只描述真实存在的层级（平台）', () =>
     expect(text).not.toContain('卖家');
     expect(text).not.toContain('→ 渠道');
     expect(text).toContain('自动 = 国家默认平台的最低在架价');
-    // 明细表里那一行仍叫「平台-店铺」，说明里点名要与表格一致
-    expect(text).toContain('平台-店铺');
+    // 明细表只显示到「平台」粒度（不显示店铺与候选），说明里点名要与表格一致
+    expect(text).toContain('明细表「平台」');
+    expect(text).not.toContain('平台-店铺');
   });
 });

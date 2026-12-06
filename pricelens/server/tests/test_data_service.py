@@ -808,12 +808,16 @@ class ServerTest(unittest.TestCase):
         return headers['Set-Cookie'].split(';')[0]
 
     def test_ping_and_pack_public(self):
-        # 待 Eason 定（审计 F-47）：/api/ping 与 /api/pack 不要求会话——「登录只拦界面、不拦数据」是写进测试的
-        # 现状（服务器版看图用公开接口）。这里只锁现状；要不要改成登录后才能拉包由 Eason 定。
+        # F-47（第 II 批 Eason 拍板收紧）：/api/ping 保持公开健康探测；/api/pack 须持有有效 pl_session。
         status, body, _ = self.req('GET', '/api/ping')
         self.assertEqual((status, body['mode'], body['hasPack']), (200, 'server', True))
-        status, pack, _ = self.req('GET', '/api/pack')
+        self.assertEqual(self.req('GET', '/api/pack')[0], 401)
+        cookie = self.login('guest')
+        status, pack, hdrs = self.req('GET', '/api/pack', cookie=cookie)
         self.assertEqual((status, pack['kind'], pack['v']), (200, 'pricelens-data-pack', 2))
+        self.assertTrue(pack.get('salesPackB64'))
+        self.assertEqual(pack.get('sales'), [])
+        self.assertTrue(hdrs.get('ETag'))
 
     def test_stale_chunk_404_but_spa_routes_fall_back(self):
         # 旧构建的哈希 chunk 不存在 → 404（前端据此自动刷新一次）；深链 / 带参数地址仍回落 index.html（SPA 路由）
@@ -942,7 +946,7 @@ class ServerTest(unittest.TestCase):
         status, out, _ = self.req('POST', f'/api/tables/{q}/rows', {'upserts': [row], 'reason': '测试'}, cookie=cookie)
         self.assertEqual(status, 200, out)
         self.assertTrue(out['backupId'])
-        _, pack, _ = self.req('GET', '/api/pack')
+        _, pack, _ = self.req('GET', '/api/pack', cookie=cookie)
         self.assertEqual(pack['dims']['promo'][0]['promo_name'], '白五-改')
         bad = dict(row, 行ID='', 开始='2026-12-31', 结束='2026-12-01')
         status, out, _ = self.req('POST', f'/api/tables/{q}/rows', {'upserts': [bad]}, cookie=cookie)

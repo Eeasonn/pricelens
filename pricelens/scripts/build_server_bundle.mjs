@@ -52,9 +52,9 @@ const ymd = `${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, '0
 const outDir = join(repoRoot, 'PriceLens-Server', `PriceLens-Server-${ymd}`);
 const dataDir = join(outDir, 'data');
 
-// F-73：删除输出目录前检查是否已有运行时数据（accounts.json / backups/），避免静默清空已使用目录
-if (!forceOverwrite && (existsSync(join(dataDir, 'accounts.json')) || existsSync(join(dataDir, 'backups')))) {
-  die(`输出目录已存在运行时数据（data/accounts.json 或 data/backups/）：${outDir}\n请先备份或更换输出目录；如确认覆盖请显式传入 --force。`);
+// F-73：删除输出目录前检查是否已有运行时数据（accounts.json / backups/ / agent-providers.json），避免静默清空已使用目录
+if (!forceOverwrite && (existsSync(join(dataDir, 'accounts.json')) || existsSync(join(dataDir, 'backups')) || existsSync(join(dataDir, 'agent-providers.json')))) {
+  die(`输出目录已存在运行时数据（data/accounts.json、data/backups/ 或 data/agent-providers.json）：${outDir}\n请先备份或更换输出目录；如确认覆盖请显式传入 --force。`);
 }
 
 rmSync(outDir, { recursive: true, force: true });
@@ -102,8 +102,15 @@ if (emptyCreated.length) {
 }
 
 // ---- 包内验证打包（产出 latest-pack.json 落盘副本，并提取精确表行数）----
+const cleanBundleEnv = (extra = {}) => {
+  const env = { ...process.env, ...extra };
+  delete env.PRICLENS_RANDOM_INIT_PASSWORD;
+  env.PRICLENS_HOST = '127.0.0.1';
+  env.PRICLENS_DATA_DIR = dataDir;
+  return env;
+};
 console.log('[server-bundle] 包内打包（server.py --rebuild）…');
-const rb = spawnSync('python3', ['-X', 'utf8', 'server.py', '--rebuild'], { cwd: outDir, stdio: 'inherit' });
+const rb = spawnSync('python3', ['-X', 'utf8', 'server.py', '--rebuild'], { cwd: outDir, env: cleanBundleEnv(), stdio: 'inherit' });
 if (rb.status !== 0) die('包内打包失败');
 const latestPackPath = join(dataDir, 'latest-pack.json');
 if (!existsSync(latestPackPath)) die('包内打包后缺 data/latest-pack.json');
@@ -289,6 +296,7 @@ writeFileSync(
     '@echo off',
     'chcp 65001 >nul',
     'cd /d "%~dp0"',
+    ...pyCheckLines,
     'if "%PRICLENS_PORT%"=="" set PRICLENS_PORT=8321',
     'netstat -ano | findstr /R /C:":%PRICLENS_PORT% .*LISTENING" >nul',
     'if not errorlevel 1 (',
@@ -330,11 +338,11 @@ writeFileSync(
 
 // ---- 冒烟：从包里起一次服务器（独立端口），验证接口、数据、前端 ----
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function getJson(url, timeoutMs) {
+async function getJson(url, timeoutMs, headers = {}) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: ctl.signal });
+    const res = await fetch(url, { signal: ctl.signal, headers });
     return { status: res.status, json: res.ok ? await res.json() : null };
   } finally {
     clearTimeout(t);
@@ -344,7 +352,7 @@ async function smokeTest() {
   for (let attempt = 1; attempt <= 3; attempt++) {
     const port = 20000 + Math.floor(Math.random() * 20000);
     const child = spawn('python3', ['-X', 'utf8', 'server.py'], {
-      cwd: outDir, env: { ...process.env, PRICLENS_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: outDir, env: cleanBundleEnv({ PRICLENS_PORT: String(port) }), stdio: ['ignore', 'pipe', 'pipe'],
     });
     let log = '';
     child.stdout.on('data', (d) => { log += d; });
@@ -370,7 +378,14 @@ async function smokeTest() {
     }
     // 无论成功、断言失败还是中途抛错，都必须关掉冒烟用的服务器（finally）
     try {
-      const pack = await getJson(`http://127.0.0.1:${port}/api/pack`, 30000);
+      const pack401 = await fetch(`http://127.0.0.1:${port}/api/pack`).then((r) => r.status).catch(() => 0);
+      const loginRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'viewer', password: '123' + '456' }),
+      });
+      const cookie = (loginRes.headers.get('set-cookie') || '').split(';', 1)[0];
+      const pack = cookie ? await getJson(`http://127.0.0.1:${port}/api/pack`, 30000, { Cookie: cookie }) : { status: 0, json: null };
       const front = await fetch(`http://127.0.0.1:${port}/`).then(async (r) => ({ status: r.status, text: await r.text() })).catch(() => ({ status: 0, text: '' }));
       const entrySrc = /<script\b[^>]*\bsrc="([^"]+)"/.exec(front.text)?.[1] || '';
       const entry = entrySrc
@@ -381,7 +396,26 @@ async function smokeTest() {
         : { status: 0, type: '' };
       const tables401 = await fetch(`http://127.0.0.1:${port}/api/tables`).then((r) => r.status).catch(() => 0);
       const users401 = await fetch(`http://127.0.0.1:${port}/api/users`).then((r) => r.status).catch(() => 0);
-      return { port, ping, pack: pack.json, front, entry, entrySrc, tables401, users401 };
+      // 验证 ETag / tablesVersion 一致性（避免 P0-1 409 冲突回归）
+      const adminLogin = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: '123' }),
+      });
+      const adminCookie = (adminLogin.headers.get('set-cookie') || '').split(';', 1)[0];
+      let tablesEtag = '';
+      let tablesVer = '';
+      let serverInfoVer = '';
+      if (adminCookie) {
+        const tRes = await fetch(`http://127.0.0.1:${port}/api/tables`, { headers: { Cookie: adminCookie } });
+        tablesEtag = (tRes.headers.get('etag') || '').replace(/^"|"$/g, '');
+        const tJson = tRes.ok ? await tRes.json() : null;
+        tablesVer = tJson?.tablesVersion || '';
+        const iRes = await fetch(`http://127.0.0.1:${port}/api/server-info`, { headers: { Cookie: adminCookie } });
+        const iJson = iRes.ok ? await iRes.json() : null;
+        serverInfoVer = iJson?.tablesVersion || '';
+      }
+      return { port, ping, pack401, loginStatus: loginRes.status, pack: pack.json, front, entry, entrySrc, tables401, users401, tablesEtag, tablesVer, serverInfoVer };
     } finally {
       child.kill();
       await exited;
@@ -400,20 +434,27 @@ if (noSmoke) {
   const dims = smoke.pack?.dims || {};
   const problems = [];
   if (!smoke.ping?.hasPack || smoke.ping?.mode !== 'server') problems.push(`ping 异常：${JSON.stringify(smoke.ping)}`);
+  if (smoke.pack401 !== 401) problems.push(`数据包未登录应 401，实际 ${smoke.pack401}`);
+  if (smoke.loginStatus !== 200) problems.push(`包内登录失败（HTTP ${smoke.loginStatus}）`);
   if (smoke.pack?.kind !== 'pricelens-data-pack' || smoke.pack?.v !== 2) problems.push('数据包类型/版本不对');
   if (!(dims.product || []).length) problems.push('数据包无产品字典');
   if (!smoke.pack?.factPackB64) problems.push('数据包无事实包');
+  if (!smoke.pack?.salesPackB64) problems.push('数据包无列式销量包');
   if (smoke.front.status !== 200 || !smoke.front.text.includes('id="root"')) problems.push(`前端首页异常（HTTP ${smoke.front.status}）`);
   if (smoke.entry.status !== 200 || !/javascript/i.test(smoke.entry.type)) problems.push(`前端入口脚本取不到或不是 js（页面引用 ${smoke.entrySrc} → HTTP ${smoke.entry.status} ${smoke.entry.type || '无响应'}）：检查构建的资源路径（vite base）与服务器路由`);
   if (smoke.tables401 !== 401) problems.push(`管理台接口未登录应 401，实际 ${smoke.tables401}`);
   if (smoke.users401 !== 401) problems.push(`账号接口未登录应 401，实际 ${smoke.users401}`);
+  if (!smoke.tablesVer || smoke.tablesVer !== smoke.tablesEtag || smoke.tablesVer !== smoke.serverInfoVer) {
+    problems.push(`tablesVersion/ETag 不一致（tables=${smoke.tablesVer}, etag=${smoke.tablesEtag}, info=${smoke.serverInfoVer}）`);
+  }
   if (problems.length) die(`冒烟未通过：\n  - ${problems.join('\n  - ')}`);
-  console.log(`[server-bundle] 冒烟通过（端口 ${smoke.port}）：周 ${(dims.time || []).length} · SKU ${(dims.product || []).length} · 对标 ${(dims.benchmark || []).length} · 销量 ${(smoke.pack?.sales || []).length} 行 · 鉴权 401 正常`);
+  console.log(`[server-bundle] 冒烟通过（端口 ${smoke.port}）：周 ${(dims.time || []).length} · SKU ${(dims.product || []).length} · 对标 ${(dims.benchmark || []).length} · 销量 ${smoke.pack?.meta?.salesCount ?? 0} 行 · 鉴权 401 正常`);
 }
 
 // 冒烟启动会重新生成 data/accounts.json 等运行时文件——算校验和前清干净
 rmSync(join(dataDir, 'accounts.json'), { force: true });
 rmSync(join(dataDir, 'analytics-events.jsonl'), { force: true });
+rmSync(join(dataDir, 'agent-providers.json'), { force: true });
 
 // ---- 版本戳 ----
 const git = (args) => {
@@ -449,18 +490,10 @@ writeFileSync(
 // 包内重建与冒烟会让 Python 在包根生成 __pycache__ —— 算校验和之前清掉
 rmSync(join(outDir, '__pycache__'), { recursive: true, force: true });
 
-// ---- 校验和 ----
-const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
-const sums = walk(outDir)
-  .sort()
-  .map((p) => `${sha256(p)}  ${relative(outDir, p).split('\\').join('/')}`);
-writeFileSync(join(outDir, 'SHA256SUMS.txt'), `${sums.join('\n')}\n`, 'utf8');
-const totalMb = walk(outDir).reduce((n, p) => n + statSync(p).size, 0) / 1024 / 1024;
 const distMb = (walk(distDir).reduce((n, p) => n + statSync(p).size, 0) / 1024 / 1024).toFixed(1);
-const manifestHash = createHash('sha256').update(`${sums.join('\n')}\n`).digest('hex').slice(0, 16);
 
-// ---- 使用说明 ----
+// ---- 使用说明（须在 SHA256SUMS.txt 之前写入，使校验清单覆盖全部文件）----
 const usage = `# PriceLens 内网服务器版（局域网共享部署）· ${ymd}
 
 版本与数据清单见 \`VERSION.txt\`；文件校验见 \`SHA256SUMS.txt\`。
@@ -543,6 +576,16 @@ if (withWheels) {
   if (dl.status !== 0) console.warn('[server-bundle] wheels 下载失败（不影响主装配）');
   writeFileSync(join(outDir, 'requirements.txt'), ['openpyxl  # 当前引擎纯标准库；此文件为未来扩展预留', ''].join('\n'), 'utf8');
 }
+
+// ---- 校验和（所有文件写齐后再算，覆盖 使用说明.md 与可选 wheels/） ----
+const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+const sums = walk(outDir)
+  .filter((p) => relative(outDir, p).split('\\').join('/') !== 'SHA256SUMS.txt')
+  .sort()
+  .map((p) => `${sha256(p)}  ${relative(outDir, p).split('\\').join('/')}`);
+writeFileSync(join(outDir, 'SHA256SUMS.txt'), `${sums.join('\n')}\n`, 'utf8');
+const totalMb = walk(outDir).reduce((n, p) => n + statSync(p).size, 0) / 1024 / 1024;
+const manifestHash = createHash('sha256').update(`${sums.join('\n')}\n`).digest('hex').slice(0, 16);
 
 console.log(`[server-bundle] 装配完成 → ${outDir}`);
 console.log(`[server-bundle]   ${serverPy.join(' / ')}（纯 stdlib）`);

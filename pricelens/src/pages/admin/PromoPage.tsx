@@ -15,6 +15,7 @@ import { Alert, App, Button, Checkbox, DatePicker, Drawer, Empty, Input, Segment
 import { CalendarOutlined, CopyOutlined, DeleteOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { dimChannel, dimRegion } from '../../data';
+import { useConfigVersion } from '../../state/benchmark';
 import { apiErrorText, fetchAllRows, refreshNote, type TableRow } from '../../data/adminApi';
 import { color, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { AdminFilterBar, AdminPageHeader, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf, countryOptions, dirtyRowClass, errorRowClass, formatInt } from './adminUi';
@@ -177,7 +178,8 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const draft = useDraftRows('大促表');
-  const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), []);
+  const configVersion = useConfigVersion();
+  const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), [configVersion]);
 
   const load = useCallback(async () => {
     const seq = ++reqIdRef.current;
@@ -224,12 +226,12 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
       map.set(key, entry);
     }
     return [...map.values()].sort((a, b) => a.minSort - b.minSort);
-  }, []);
+  }, [configVersion]);
 
   const regionNames = useMemo(() => ['全部', ...regionGroups.map((g) => g.name)], [regionGroups]);
-  const countries = useMemo(() => countryOptions(), []);
+  const countries = useMemo(() => countryOptions(), [configVersion]);
   /** 启用国家（批量下发的「全选 / 只选未配国家」只取这些；停用国家在前台筛选器里选不到，给它配档期没有意义） */
-  const enabledCountries = useMemo(() => [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort), []);
+  const enabledCountries = useMemo(() => [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort), [configVersion]);
 
   /** 按国家代码聚合的促销行 */
   const rowsByCountry = useMemo(() => {
@@ -419,7 +421,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
     canEdit ? (
       <DatePicker
         size="small"
-        value={r[col] ? dayjs(r[col]) : null}
+        value={parsePromoDate(r[col])}
         onChange={(d) => draft.edit(rowKeyOf(r), { [col]: d ? d.format('YYYY-MM-DD') : '' })}
         aria-label={col}
         style={{ width: 124 }}
@@ -1220,7 +1222,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
               {regionGroups.map((g) => {
-                const codes = g.countries.map((c) => c.country_code);
+                const codes = g.countries.filter((c) => c.enabled).map((c) => c.country_code);
                 const allIn = codes.length > 0 && codes.every((c) => batchCountries.has(c));
                 return (
                   <div
@@ -1237,6 +1239,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                       <Button
                         size="small"
                         type="text"
+                        disabled={codes.length === 0}
                         style={{ fontSize: adminFont.note, height: 20, padding: '0 6px' }}
                         onClick={() => {
                           setBatchCountries((prev) => {

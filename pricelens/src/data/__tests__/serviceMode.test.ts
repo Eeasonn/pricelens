@@ -68,6 +68,11 @@ describe('服务器包拉取（fetchServerPack）——三态', () => {
     expect(await fetchServerPack()).toEqual({ ok: true, pack });
   });
 
+  it('401（未登录或会话失效）→ { ok: false, reason: "unauthorized" }', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 401, json: async () => ({ error: '未登录' }) })));
+    expect(await fetchServerPack()).toEqual({ ok: false, reason: 'unauthorized' });
+  });
+
   it('404（服务器尚无数据包）→ { ok: false, reason: "none" }', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404, json: async () => ({ error: 'no pack' }) })));
     expect(await fetchServerPack()).toEqual({ ok: false, reason: 'none' });

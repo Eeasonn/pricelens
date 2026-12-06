@@ -162,7 +162,10 @@ export default function UsersPage() {
     });
   };
 
+  const [deleteBusyUser, setDeleteBusyUser] = useState<string | null>(null);
+
   const handleDelete = (u: UserAccount): void => {
+    if (deleteBusyUser) return;
     modal.confirm({
       title: `删除账号「${u.username}」？`,
       content: <span style={{ fontSize: adminFont.body }}>删除后该账号立即无法登录，历史操作日志中的操作者记录仍保留。</span>,
@@ -170,12 +173,15 @@ export default function UsersPage() {
       cancelText: '取消',
       okButtonProps: { danger: true },
       onOk: async () => {
+        setDeleteBusyUser(u.username);
         try {
           await deleteUser(u.username);
           message.success(`已删除账号 ${u.username}`);
           await load();
         } catch (e) {
           message.error(e instanceof Error ? e.message : String(e));
+        } finally {
+          setDeleteBusyUser(null);
         }
       },
     });
@@ -342,6 +348,7 @@ export default function UsersPage() {
             loading={loading}
             rowKey="username"
             dataSource={filtered}
+            scroll={{ x: 'max-content' }}
             pagination={filtered.length > 30 ? { pageSize: 30, showSizeChanger: false } : false}
             locale={{ emptyText: '没有匹配的账号' }}
             columns={[
@@ -439,26 +446,32 @@ export default function UsersPage() {
                   const delTip = isSelf ? '不能删除当前登录账号' : lastAdmin ? '至少保留一个启用中的管理员' : undefined;
                   return (
                     <Space size={4}>
-                      <Button
-                        size="small"
-                        type="link"
-                        icon={<KeyOutlined />}
-                        style={{ padding: '0 4px', fontSize: adminFont.body }}
-                        onClick={() => {
-                          setResetTarget(u);
-                          setResetPwd('');
-                          setResetPwd2('');
-                        }}
-                      >
-                        重置密码
-                      </Button>
+                      <Tooltip title={isSelf ? '请通过顶栏账号菜单修改本人密码' : undefined}>
+                        <span>
+                          <Button
+                            size="small"
+                            type="link"
+                            icon={<KeyOutlined />}
+                            disabled={isSelf}
+                            style={{ padding: '0 4px', fontSize: adminFont.body }}
+                            onClick={() => {
+                              setResetTarget(u);
+                              setResetPwd('');
+                              setResetPwd2('');
+                            }}
+                          >
+                            重置密码
+                          </Button>
+                        </span>
+                      </Tooltip>
                       <Tooltip title={delTip}>
                         <span>
                           <Button
                             size="small"
                             type="text"
                             className="lpl-admin-quiet-danger"
-                            disabled={lockDel}
+                            disabled={lockDel || deleteBusyUser === u.username}
+                            loading={deleteBusyUser === u.username}
                             icon={<DeleteOutlined />}
                             aria-label={`删除 ${u.username}`}
                             onClick={() => handleDelete(u)}

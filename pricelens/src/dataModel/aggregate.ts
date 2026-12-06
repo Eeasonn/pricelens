@@ -33,13 +33,14 @@ import type {
   SeriesQuery,
   SkuGroupQuery,
 } from './types';
+import { calendarBucketIdsBetween } from './calendarBuckets';
 import { dimBenchmark, dimChannel, dimProduct, dimPromo, dimRegion, dimTier, dimTime, factPriceWeekly, productRowBySku } from '../data';
 import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 import { brandColorOf } from '../theme/tokens';
 import { DEFAULT_DATA_SCOPE, isDataScopeSupported } from './scope';
 import { displayPriceOf, displayRrpOf, rrpTrustedOf } from './currency';
 import { getCurrentCountry } from '../state/currentScope';
-import { productDisplayName } from './displayName';
+import { modelNameWithoutBrand, productDisplayName } from './displayName';
 
 // ---------------- 基础工具 ----------------
 const normRom = (s: string): string => s.replace(/\s+/g, '');
@@ -113,6 +114,17 @@ interface Bucket {
   anchorWeekId: string; // 代表周 week_id（fact 查询键）
   weekIds: string[]; // 桶内周（升序）
 }
+function calendarMidDate(g: 'month' | 'quarter', bucketId: string): string {
+  const m = g === 'month' ? /^(\d{4})(\d{2})$/.exec(bucketId) : /^(\d{4})Q([1-4])$/.exec(bucketId);
+  if (!m) return bucketId;
+  const year = Number(m[1]);
+  const n = Number(m[2]);
+  const firstMonth = g === 'month' ? n - 1 : (n - 1) * 3;
+  const lastMonth = g === 'month' ? firstMonth : firstMonth + 2;
+  const mid = Math.floor((Date.UTC(year, firstMonth, 1) + Date.UTC(year, lastMonth + 1, 0)) / 2);
+  return new Date(mid).toISOString().slice(0, 10);
+}
+
 function buildBuckets(q: SeriesQuery): Bucket[] {
   const inRange = (id: string) => q.startBucket <= id && id <= q.endBucket;
   if (q.granularity === 'week') {
@@ -122,23 +134,41 @@ function buildBuckets(q: SeriesQuery): Bucket[] {
   }
   const field = q.granularity === 'month' ? 'month_id' : 'quarter_id';
   const grouped = new Map<string, DimTime[]>();
+  let lo: string | null = null;
+  let hi: string | null = null;
   for (const w of timeRows) {
     const id = w[field];
+    if (lo == null || id < lo) lo = id;
+    if (hi == null || id > hi) hi = id;
     if (!inRange(id)) continue;
     const arr = grouped.get(id);
     if (arr) arr.push(w);
     else grouped.set(id, [w]);
   }
-  return [...grouped.entries()].map(([id, weeks]) => {
-    const mid = weeks[Math.floor(weeks.length / 2)];
-    return {
-      id,
-      xLabel: id,
-      anchorDate: mid.week_wed_date, // 桶中代表周周三
-      anchorWeekId: mid.week_id,
-      weekIds: weeks.map((w) => w.week_id),
-    };
-  });
+  if (!lo || !hi) return [];
+  const g = q.granularity;
+  return calendarBucketIdsBetween(g, lo, hi)
+    .filter(inRange)
+    .map((id) => {
+      const weeks = grouped.get(id) ?? [];
+      if (weeks.length > 0) {
+        const mid = weeks[Math.floor(weeks.length / 2)];
+        return {
+          id,
+          xLabel: id,
+          anchorDate: mid.week_wed_date,
+          anchorWeekId: mid.week_id,
+          weekIds: weeks.map((w) => w.week_id),
+        };
+      }
+      return {
+        id,
+        xLabel: id,
+        anchorDate: calendarMidDate(g, id),
+        anchorWeekId: '',
+        weekIds: [],
+      };
+    });
 }
 
 // ---------------- 组解析 ----------------
@@ -269,7 +299,7 @@ export function platformSelectionForCountry(platform: PlatformQuery | null | und
   if (!platforms.length && !shopIds.length) return null;
   if (platforms.length === platform.platforms.length && shopIds.length === platform.shopIds.length) return platform;
   const seller = platform.seller != null && shopIds.length === 1 && shopIds[0] === platform.shopIds[0] ? platform.seller : null;
-  return { platforms, shopIds, seller };
+  return { platforms, shopIds, seller, ...(platform.types !== undefined ? { types: platform.types } : {}) };
 }
 
 /** 平台口径项的用户可读标签：平台名原样（dim_channel.platform 即展示名，如
@@ -813,7 +843,8 @@ export function buildSeries(q: SeriesQuery): Series[] {
       let rrp: number | null = null;
       bucket.weekIds.forEach((wid) => {
         if (weekVal.get(wid) == null) return;
-        rrp = weekRrp.get(wid) ?? null;
+        const wr = weekRrp.get(wid);
+        if (wr != null) rrp = wr;
       });
       if (rrp == null) {
         for (let i = weeklyBest.length - 1; i >= 0 && rrp == null; i--) {
@@ -909,7 +940,7 @@ export function buildSeries(q: SeriesQuery): Series[] {
       isOwn: rg.isOwn,
       brand: rg.brand,
       // 无配置层级的产品（romram '—'，第一百五十三轮）系列名不带「—」尾缀
-      label: [rg.brand, rg.modelName, rg.romram === '—' ? '' : rg.romram].filter(Boolean).join(' '),
+      label: [rg.brand, modelNameWithoutBrand(rg.brand, rg.modelName), rg.romram === '—' ? '' : rg.romram].filter(Boolean).join(' '),
 
       skuIds: [...rg.skuIds],
       color,
@@ -973,9 +1004,11 @@ export function mostDataColorSku(
     let weeks = 0;
     let points = 0;
     for (const w of timeRows) {
+      const weekRows = factRows(countryCode, r.sku_id, w.week_id).filter((row) => channels.has(row.channel_id));
+      if (!minPriceOfRows(weekRows, (row) => displayPriceOf(row, 'usd'))) continue;
       let priced = 0;
-      for (const row of factRows(countryCode, r.sku_id, w.week_id)) {
-        if (channels.has(row.channel_id) && row.price_usd != null) priced += 1;
+      for (const row of weekRows) {
+        if (displayPriceOf(row, 'usd') != null) priced += 1;
       }
       if (priced > 0) {
         weeks += 1;
@@ -1270,10 +1303,21 @@ export function tierOrderOf(industry: Industry): string[] {
 /** 产业档位值域带（低 → 高）：`<200` → {0, 200}、`200-400` → {200, 400}、`1000+` → {1000, null}；
  *  label 与 Y 轴档位带同格式（'-' → '~'，tierLabelShort 继续适用） */
 export function tierBandsOf(industry: Industry): { code: string; label: string; min: number; max: number | null }[] {
-  return tierOrderOf(industry).map((code) => {
-    const open = /^<(\d+)$/.exec(code);
-    const range = /^(\d+)-(\d+)$/.exec(code);
-    const topOpen = /^(\d+)\+$/.exec(code);
+  const codes = tierOrderOf(industry);
+  const bounds = dimTier.bounds?.[industry];
+  const hasExplicitBounds = Array.isArray(bounds) && bounds.length === codes.length - 1;
+  return codes.map((code, idx) => {
+    if (hasExplicitBounds) {
+      return {
+        code,
+        label: code.replace('-', '~'),
+        min: idx === 0 ? 0 : bounds[idx - 1]!,
+        max: idx < bounds.length ? bounds[idx]! : null,
+      };
+    }
+    const open = /^<(\d+(?:\.\d+)?)$/.exec(code);
+    const range = /^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$/.exec(code);
+    const topOpen = /^(\d+(?:\.\d+)?)\+$/.exec(code);
     return {
       code,
       label: code.replace('-', '~'),

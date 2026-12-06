@@ -27,6 +27,7 @@ const EVENT_TYPE_META: Record<string, { label: string; tone: TagTone }> = {
   login_ok: { label: '登录成功', tone: 'ok' },
   login_fail: { label: '登录失败', tone: 'error' },
   export: { label: '数据导出', tone: 'new' },
+  import: { label: '数据导入', tone: 'new' },
   write: { label: '数据修改', tone: 'warn' },
 };
 
@@ -557,7 +558,7 @@ export default function AnalyticsPage() {
                 pagination={false}
                 locale={{ emptyText: '暂无页面访问记录' }}
                 columns={[
-                  { title: '页面模块', key: 'page', width: 132, ellipsis: true, render: (_: unknown, r) => r.label || r.page },
+                  { title: '页面模块', key: 'page', width: 132, ellipsis: true, render: (_: unknown, r) => r.label || (r.page === 'coverage' ? '产品覆盖（历史）' : r.page) },
                   {
                     title: '访问量 PV',
                     dataIndex: 'views',
@@ -593,6 +594,7 @@ export default function AnalyticsPage() {
                   { label: '登录成功', value: 'login_ok' },
                   { label: '登录失败', value: 'login_fail' },
                   { label: '数据导出', value: 'export' },
+                  { label: '数据导入', value: 'import' },
                   { label: '数据修改', value: 'write' },
                 ]}
               />

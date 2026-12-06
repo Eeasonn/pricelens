@@ -95,6 +95,7 @@ export function ReadOnlyEditCell({
   title,
   initialEditing = false,
   onChange,
+  renderEditor,
 }: {
   value: string;
   canEdit: boolean;
@@ -106,6 +107,15 @@ export function ReadOnlyEditCell({
   title?: string;
   initialEditing?: boolean;
   onChange: (next: string) => void;
+  renderEditor?: (opts: {
+    value: string;
+    setValue: (next: string) => void;
+    commitNow: (next?: string) => void;
+    cancel: () => void;
+    autoFocus: boolean;
+    ariaLabel: string;
+    placeholder: string;
+  }) => ReactNode;
 }) {
   const [editing, setEditing] = useState(initialEditing);
   const [draftVal, setDraftVal] = useState(value);
@@ -116,17 +126,45 @@ export function ReadOnlyEditCell({
     setEditing(true);
   };
 
-  const commit = (): void => {
+  const commit = (override?: string): void => {
+    const finalVal = override ?? draftVal;
     setEditing(false);
-    if (draftVal !== value) onChange(draftVal);
+    if (finalVal !== value) onChange(finalVal);
+  };
+
+  const cancel = (): void => {
+    setDraftVal(value);
+    setEditing(false);
   };
 
   if (canEdit && (editing || initialEditing)) {
+    const curVal = initialEditing ? value : draftVal;
+    if (renderEditor) {
+      return renderEditor({
+        value: curVal,
+        setValue: (next) => {
+          if (initialEditing) onChange(next);
+          else setDraftVal(next);
+        },
+        commitNow: (override) => {
+          const finalVal = override ?? curVal;
+          if (initialEditing) {
+            if (finalVal !== value) onChange(finalVal);
+          } else {
+            commit(finalVal);
+          }
+        },
+        cancel,
+        autoFocus: editing && !initialEditing,
+        ariaLabel,
+        placeholder,
+      });
+    }
     return (
       <Input
         size="small"
         autoFocus={editing && !initialEditing}
-        value={initialEditing ? value : draftVal}
+        value={curVal}
         placeholder={placeholder}
         aria-label={ariaLabel}
         onChange={(e) => {
@@ -134,16 +172,15 @@ export function ReadOnlyEditCell({
           if (initialEditing) onChange(v);
           else setDraftVal(v);
         }}
-        onBlur={initialEditing ? undefined : commit}
-        onPressEnter={initialEditing ? undefined : commit}
+        onBlur={initialEditing ? undefined : () => commit()}
+        onPressEnter={initialEditing ? undefined : () => commit()}
         onKeyDown={
           initialEditing
             ? undefined
             : (e) => {
                 if (e.key === 'Escape') {
                   e.stopPropagation();
-                  setDraftVal(value);
-                  setEditing(false);
+                  cancel();
                 }
               }
         }
@@ -169,7 +206,7 @@ export function ReadOnlyEditCell({
   return (
     <div
       className="lpl-ro-cell"
-      title={title ?? (trimmed || undefined)}
+      title={title ?? (trimmed || '未设置，双击编辑')}
       onDoubleClick={start}
     >
       <span
@@ -332,13 +369,13 @@ export function StaticNotice() {
 }
 
 /** 外链：蓝色下划线 + 外链图标；默认文字 = 平台名（title 放完整 URL，行ID 这类键值不再作为内容展示） */
-export function ExtLink({ href, children, title }: { href: string; children?: ReactNode; title?: string }) {
+export function ExtLink({ href, children, title, style }: { href: string; children?: ReactNode; title?: string; style?: CSSProperties }) {
   // 2026-12-04 审计 C-20：只放行 http(s)——链接运营表里有「打开链接」这类非 URL 文字，
   // 此前原样进 href 变成站内相对路径；现在退化为不可点的文字（title 保留原值便于排查）
   const safe = safeHttpUrl(href);
   if (!safe) {
     return (
-      <span title={title ?? href} style={{ color: color.body, display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%', minWidth: 0 }}>
+      <span title={title ?? href} style={{ color: color.body, display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%', minWidth: 0, ...style }}>
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{children ?? '链接'}</span>
       </span>
     );
@@ -349,7 +386,7 @@ export function ExtLink({ href, children, title }: { href: string; children?: Re
       target="_blank"
       rel="noreferrer noopener"
       title={title ?? safe}
-      style={{ color: color.link, textDecoration: 'underline', textUnderlineOffset: 2, display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%', minWidth: 0 }}
+      style={{ color: color.link, textDecoration: 'underline', textUnderlineOffset: 2, display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%', minWidth: 0, ...style }}
     >
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{children ?? '链接'}</span>
       <ExportOutlined aria-hidden style={{ fontSize: 11, flexShrink: 0 }} />

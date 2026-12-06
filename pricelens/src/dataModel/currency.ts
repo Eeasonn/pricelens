@@ -107,5 +107,7 @@ export function displayRrpOf(row: FactPriceWeekly, currency: CurrencyMode): numb
 /** 把一个本币数值按汇率折到显示币种（事实行外的衍生值用） */
 export function displayLocalValue(value: number | null, currency: CurrencyMode, perUsd: number): number | null {
   if (value == null) return null;
-  return currency === 'usd' ? Math.round(value / perUsd) : value;
+  if (currency !== 'usd') return value;
+  if (!Number.isFinite(perUsd) || perUsd <= 0) return null;
+  return Math.round(value / perUsd);
 }
