@@ -20,6 +20,9 @@ const R = 8; // 统一外圆角 & 凹圆角半径
 beforeEach(() => {
   window.history.replaceState(null, '', '/?p=dashboard');
   sessionStorage.clear();
+  try {
+    (window as { localStorage?: Storage }).localStorage?.clear();
+  } catch { /* Node 26 无 localStorage 时等同已清 */ }
 });
 afterEach(cleanup);
 
