@@ -21,7 +21,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { App, Checkbox, ConfigProvider, Input, Modal, Segmented, Select, Tooltip } from 'antd';
-import { CloseOutlined, LeftOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
+import { CloseOutlined, LeftOutlined, RightOutlined, SearchOutlined, UpOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
 import { INDUSTRY_LABELS, INDUSTRY_ORDER, industriesOfCountry } from '../../dataModel/scope';
@@ -604,6 +604,14 @@ export function PickerPanel({
   /** 多选添加：每张对标推荐卡内被用户取消勾选的竞品键集（mainKey → excluded compKeys[]） */
   const [multiExcluded, setMultiExcluded] = useState<Record<string, string[]>>({});
   const [recOpen, setRecOpen] = useState(false);
+  const panelBodyRef = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
+  const recTriggerRef = useRef<HTMLButtonElement>(null);
+  const [recAnchor, setRecAnchor] = useState<{ left: number; caretLeft: number; bottomOffset: number }>({
+    left: G.panelPadX,
+    caretLeft: 64,
+    bottomOffset: G.footerH + 8,
+  });
   /** 新建产品组后 +1：列表滚到底，让加在末尾的新组入眼（顶行翻页器 2026-12-04 退役后的替代） */
   const [revealSeq, setRevealSeq] = useState(0);
   const [saveDialog, setSaveDialog] = useState<SaveDialogState | null>(null);
@@ -642,6 +650,33 @@ export function PickerPanel({
       : { all: [], top2: [] }),
     [effectiveMode, multiMain, draft.main, compBrandPriority, recCtx],
   );
+  useEffect(() => {
+    if (recOpen && recs.matrix.length === 0) setRecOpen(false);
+  }, [recOpen, recs.matrix.length]);
+  useLayoutEffect(() => {
+    if (!recOpen || view !== 'ws' || multiMain || !draft.main || recs.matrix.length === 0) return;
+    const measure = () => {
+      const panel = panelBodyRef.current;
+      const btn = recTriggerRef.current;
+      if (!panel || !btn) return;
+      const pr = panel.getBoundingClientRect();
+      const br = btn.getBoundingClientRect();
+      if (pr.width <= 0 || br.width <= 0) return;
+      const btnCenterX = br.left + br.width / 2 - pr.left;
+      const left = Math.max(G.panelPadX, Math.min(pr.width - G.recCardW - G.panelPadX, btnCenterX - G.recCardW / 2));
+      const caretLeft = btnCenterX - left;
+      const fh = footerRef.current?.getBoundingClientRect().height ?? 0;
+      const bottomOffset = (fh > 0 ? Math.round(fh) : G.footerH) + 8;
+      setRecAnchor((prev) =>
+        Math.abs(prev.left - left) < 1 && Math.abs(prev.caretLeft - caretLeft) < 1 && prev.bottomOffset === bottomOffset
+          ? prev
+          : { left: Math.round(left), caretLeft: Math.round(caretLeft), bottomOffset },
+      );
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [recOpen, view, multiMain, effectiveMode, draft.main, recs.matrix.length, tierNearest.all.length]);
   const priceMatchByModelId = useMemo(() => {
     const map = new Map<string, PriceCandidate>();
     for (const c of priceMatchList) if (!map.has(c.sel.modelId)) map.set(c.sel.modelId, c);
@@ -1092,8 +1127,30 @@ export function PickerPanel({
     <>
       {/* 编辑对象行 */}
       <div style={{ boxSizing: 'border-box', height: G.contextH, display: 'flex', alignItems: 'center', gap: 8, padding: `0 ${G.panelPadX}px`, borderBottom: `1px solid ${color.hairline}`, minWidth: 0, position: 'relative', flexShrink: 0 }}>
-        <button type="button" onClick={() => setView('list')} className="lpl-pk-ghost" data-testid="picker-back" style={{ height: 28, padding: '0 8px 0 4px', border: 'none', background: 'transparent', color: color.body, font: 'inherit', fontSize: 12, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-          <LeftOutlined aria-hidden style={{ fontSize: 12 }} /> 产品组
+        <button
+          type="button"
+          onClick={() => setView('list')}
+          className="lpl-pk-back"
+          data-testid="picker-back"
+          style={{
+            height: 28,
+            padding: '0 10px 0 8px',
+            border: `1px solid ${color.hairlineStrong}`,
+            borderRadius: radius.control,
+            background: color.canvasSoft,
+            color: color.ink,
+            font: 'inherit',
+            fontSize: 12,
+            fontWeight: 500,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            flexShrink: 0,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <LeftOutlined aria-hidden style={{ fontSize: 11 }} /> 返回产品组
         </button>
         <span aria-hidden style={{ width: 1, height: 16, background: color.hairline, flexShrink: 0 }} />
         <strong data-testid="picker-title" style={{ fontSize: 12, fontWeight: 600, color: color.ink, flexShrink: 0 }}>{multiMain ? '添加产品组 · 多选' : target === 'new' ? '新建产品组' : `编辑 ${targetName}`}</strong>
@@ -1221,7 +1278,7 @@ export function PickerPanel({
         )}
       </div>
       {/* 底栏：一个容器、一条中线（控件统一 28 高；按档位单选模式下提供 ≤15% 最近价差快选） */}
-      <div data-testid="picker-footer" style={{ boxSizing: 'border-box', height: G.footerH, borderTop: `1px solid ${color.hairline}`, padding: `0 ${G.panelPadX}px`, display: 'flex', alignItems: 'center', gap: 10, position: 'relative', flexShrink: 0 }}>
+      <div ref={footerRef} data-testid="picker-footer" style={{ boxSizing: 'border-box', minHeight: G.footerH, borderTop: `1px solid ${color.hairline}`, padding: `8px ${G.panelPadX}px`, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, position: 'relative', flexShrink: 0 }}>
         <span className="tnum" data-testid="picker-count" style={{ ...NUM, fontSize: 12, color: color.body, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
           {multiMain ? (
             <span>已勾 <b style={{ color: color.ink, fontWeight: 600 }}>{pendingMains.length}</b> 个主品</span>
@@ -1229,6 +1286,35 @@ export function PickerPanel({
             <span>已选 <b style={{ color: color.ink, fontWeight: 600 }}>{count}</b> 款</span>
           )}
         </span>
+        {!multiMain && draft.main && recs.matrix.length > 0 && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <span aria-hidden style={{ width: 1, height: 14, background: color.hairline }} />
+            <button
+              ref={recTriggerRef}
+              type="button"
+              data-testid="picker-rec-toggle"
+              aria-expanded={recOpen}
+              aria-haspopup="dialog"
+              title={recOpen ? '收起官方对标竞品浮窗' : '展开官方对标竞品，一键勾选或移除矩阵竞品'}
+              className={recOpen ? undefined : 'lpl-pk-ghost'}
+              onClick={() => setRecOpen((v) => !v)}
+              style={{
+                ...FOOTER_BTN,
+                padding: '0 10px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                border: `1px solid ${recOpen ? selectAccent : color.hairline}`,
+                background: recOpen ? selectSoft : color.canvas,
+                color: recOpen ? selectSoftInk : color.body,
+                fontWeight: recOpen ? 600 : 500,
+              }}
+            >
+              <span>对标竞品<span className="tnum" style={{ ...NUM, marginLeft: 3 }}>({recs.matrix.length})</span></span>
+              <UpOutlined rotate={recOpen ? 180 : 0} aria-hidden style={{ fontSize: 9, transition: 'transform 160ms ease' }} />
+            </button>
+          </span>
+        )}
         {effectiveMode === 'tier' && !multiMain && (() => {
           const compSet = new Set(draft.comps.map(selKey));
           const allKeys = tierNearest.all.map((c) => c.key);
@@ -1250,35 +1336,35 @@ export function PickerPanel({
           return (
             <span data-testid="tier-nearest-quick" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
               <span aria-hidden style={{ width: 1, height: 14, background: color.hairline, marginRight: 2 }} />
-              <span style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap' }}>近价 ≤15%</span>
+              <span style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap' }}>快选近价(≤15%)</span>
               <button
                 type="button"
                 data-testid="tier-nearest-top2"
                 aria-pressed={top2Active}
                 disabled={!draft.main || tierNearest.top2.length === 0}
-                title={(!draft.main || tierNearest.top2.length === 0) ? noMatchTip : '按对比品牌顺位，快速勾选价差 15% 内顺位最高的 2 个竞品品牌各自最近价差产品'}
+                title={(!draft.main || tierNearest.top2.length === 0) ? noMatchTip : '按对比品牌顺位，快速勾选价差 ±15% 内顺位最高的 2 个竞品品牌各自最近价差产品'}
                 className={!draft.main || tierNearest.top2.length === 0 || top2Active ? undefined : 'lpl-pk-ghost'}
                 onClick={() => setDraft((d) => selectNearestCompsInDraft(d, tierNearest.all, tierNearest.top2))}
                 style={quickBtnStyle(!draft.main || tierNearest.top2.length === 0, top2Active)}
               >
-                前 2 顺位<span className="tnum" style={{ ...NUM, marginLeft: 3 }}>({tierNearest.top2.length})</span>
+                选前2品牌<span className="tnum" style={{ ...NUM, marginLeft: 3 }}>({tierNearest.top2.length})</span>
               </button>
               <button
                 type="button"
                 data-testid="tier-nearest-all"
                 aria-pressed={allActive}
                 disabled={!draft.main || tierNearest.all.length === 0}
-                title={(!draft.main || tierNearest.all.length === 0) ? noMatchTip : '快速勾选所有竞品品牌中价差 15% 内的最近价差竞品（每品牌 1 款）'}
+                title={(!draft.main || tierNearest.all.length === 0) ? noMatchTip : '快速勾选所有竞品品牌中价差 ±15% 内的最近价差竞品（每品牌 1 款）'}
                 className={!draft.main || tierNearest.all.length === 0 || allActive ? undefined : 'lpl-pk-ghost'}
                 onClick={() => setDraft((d) => selectNearestCompsInDraft(d, tierNearest.all, tierNearest.all))}
                 style={quickBtnStyle(!draft.main || tierNearest.all.length === 0, allActive)}
               >
-                全部品牌<span className="tnum" style={{ ...NUM, marginLeft: 3 }}>({tierNearest.all.length})</span>
+                选全部品牌<span className="tnum" style={{ ...NUM, marginLeft: 3 }}>({tierNearest.all.length})</span>
               </button>
             </span>
           );
         })()}
-        <span style={{ flex: 1 }} />
+        <span style={{ flex: '1 1 8px' }} />
         <button type="button" data-testid="picker-clear" onClick={clearDraft} disabled={multiMain ? pendingMains.length === 0 : !count} className="lpl-pk-ghost" style={{ ...FOOTER_BTN, opacity: multiMain ? (pendingMains.length ? 1 : 0.5) : count ? 1 : 0.5, cursor: multiMain ? (pendingMains.length ? 'pointer' : 'not-allowed') : count ? 'pointer' : 'not-allowed' }}>清空</button>
         <button type="button" data-testid="picker-apply" onClick={apply} disabled={!draft.main} title={draft.main ? undefined : '先选 1 个主关注品'} className={draft.main ? 'lpl-pk-primary' : undefined} style={{ ...FOOTER_PRIMARY, opacity: draft.main ? 1 : 0.5, cursor: draft.main ? 'pointer' : 'not-allowed' }}>
           {target === 'new' ? (pendingMains.length > 1 ? `添加 ${pendingMains.length} 个产品组` : '添加产品组') : '应用产品组'}
@@ -1292,8 +1378,10 @@ export function PickerPanel({
           currency={state.currency}
           industry={industry}
           countryCode={countryCode}
-          placement={effectiveMode === 'tier' ? 'side' : 'corner'}
-          leftOffset={Math.round(G.panelPadX + (G.innerW - 2 * G.tierGap) / G.tierCols + G.tierGap)}
+          placement="footer"
+          anchorLeft={recAnchor.left}
+          caretLeft={recAnchor.caretLeft}
+          bottomOffset={recAnchor.bottomOffset}
           onApply={applyRecs}
           onRemove={(items) => setDraft((d) => removeDraftComps(d, items))}
           onClose={() => { setRecOpen(false); }}
@@ -1304,7 +1392,7 @@ export function PickerPanel({
   );
 
   return (
-    <div style={{ position: 'relative', minWidth: 0 }}>
+    <div ref={panelBodyRef} style={{ position: 'relative', minWidth: 0 }}>
       {header}
       {body}
       <SaveTemplateDialog

@@ -78,29 +78,60 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     expect(badges.some((b) => /^(对标|近 [+\-−±]\d+(?:\.\d+)?%)$/.test(b.textContent ?? ''))).toBe(true);
   });
 
-  it('按档位底栏快选：≤15% 最近价差支持「前 2 顺位」与「全部品牌」一键多选与切换', async () => {
+  it('按档位底栏快选与对标开关：返回按钮显眼、≤15% 改名「快选近价 / 选前2品牌 / 选全部品牌」，叉掉对标弹窗可从底栏重开', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
     const board = await screen.findByTestId('tier-board');
+
+    // 返回按钮更显眼（带边框 + 返回产品组文案）
+    const backBtn = screen.getByTestId('picker-back');
+    expect(backBtn.textContent).toContain('返回产品组');
+    expect(backBtn.className).toContain('lpl-pk-back');
+    expect(backBtn.style.border).not.toBe('none');
+
+    // 底栏文案语义清晰
+    const quickBar = screen.getByTestId('tier-nearest-quick');
+    expect(quickBar.textContent).toContain('快选近价(≤15%)');
     const top2Btn = screen.getByTestId('tier-nearest-top2') as HTMLButtonElement;
     const allBtn = screen.getByTestId('tier-nearest-all') as HTMLButtonElement;
+    expect(top2Btn.textContent).toContain('选前2品牌');
+    expect(allBtn.textContent).toContain('选全部品牌');
     expect(top2Btn.disabled).toBe(true);
     expect(allBtn.disabled).toBe(true);
 
-    // 选第 1 个存在 >2 个 15% 竞品的华为产品（如无 >2 则退化验证 <=2），关闭自动对标浮窗后验证两个快选按钮
+    // 选第 1 个存在 >2 个 15% 竞品的华为产品（如无 >2 则退化验证 <=2），验证底栏对标开关（叉掉后可重开、底部锚定）与快选按钮
     const cols = within(board).getAllByTestId('tier-col');
     const mainRows = within(cols[0]).getAllByTestId('tier-row');
     let top2Count = 0;
     let allCount = 0;
+    let verifiedRecReopen = false;
     for (const row of mainRows) {
       fireEvent.click(row);
-      const closeBtn = screen.queryByRole('button', { name: '关闭推荐' });
-      if (closeBtn) fireEvent.click(closeBtn);
+      const pop = screen.queryByTestId('recommend-popover');
+      if (pop && !verifiedRecReopen) {
+        expect(pop.getAttribute('data-placement')).toBe('footer');
+        const recToggle = screen.getByTestId('picker-rec-toggle');
+        expect(recToggle.textContent).toContain('对标竞品');
+        expect(recToggle.getAttribute('aria-expanded')).toBe('true');
+        fireEvent.click(screen.getByRole('button', { name: '关闭推荐' }));
+        expect(screen.queryByTestId('recommend-popover')).toBeNull();
+        expect(recToggle.getAttribute('aria-expanded')).toBe('false');
+        fireEvent.click(recToggle);
+        expect(screen.getByTestId('recommend-popover').getAttribute('data-placement')).toBe('footer');
+        expect(recToggle.getAttribute('aria-expanded')).toBe('true');
+        fireEvent.click(recToggle);
+        expect(screen.queryByTestId('recommend-popover')).toBeNull();
+        verifiedRecReopen = true;
+      } else {
+        const closeBtn = screen.queryByRole('button', { name: '关闭推荐' });
+        if (closeBtn) fireEvent.click(closeBtn);
+      }
       top2Count = Number(top2Btn.textContent?.match(/\((\d+)\)/)?.[1] ?? 0);
       allCount = Number(allBtn.textContent?.match(/\((\d+)\)/)?.[1] ?? 0);
-      if (allCount > 2) break;
+      if (allCount > 2 && verifiedRecReopen) break;
     }
+    expect(verifiedRecReopen).toBe(true);
     expect(allCount).toBeGreaterThanOrEqual(top2Count);
     expect(top2Count).toBeGreaterThan(0);
     expect(top2Count).toBeLessThanOrEqual(2);

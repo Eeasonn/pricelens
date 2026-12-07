@@ -358,7 +358,7 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(back.parentElement!.style.height).toBe('40px');
     expect(toolbar.style.height).toBe('44px');
     expect(screen.queryByTestId('selector-source-note')).toBeNull(); // Eason 12-01 晚：不要提示信息
-    expect(footer.style.height).toBe('52px');
+    expect(footer.style.minHeight).toBe('52px');
     const host = screen.getByTestId('tier-board').parentElement!;
     clickSegmented(screen.getByRole('radiogroup', { name: '筛选方式' }), '按产品');
     const cascade = await screen.findByTestId('product-cascade');

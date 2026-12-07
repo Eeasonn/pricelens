@@ -5,7 +5,7 @@
 // · 不提供模板编辑入口（要调整时删除重存即可）。
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { App, Popconfirm, Tooltip } from 'antd';
+import { App, Popconfirm, Popover, Tooltip } from 'antd';
 import { DeleteOutlined, DownOutlined, SaveOutlined, UpOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { ProductSelection } from '../../state/filtersTypes';
@@ -88,6 +88,7 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
   const saveBtnRef = useRef<HTMLButtonElement | null>(null);
   const probeRef = useRef<HTMLDivElement | null>(null);
 
+  useTopEscClose(expanded, () => setExpanded(false));
   useTopEscClose(deleteTargetKey != null, () => setDeleteTargetKey(null));
 
   const measure = useCallback(() => {
@@ -188,10 +189,10 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
     if (showFeedback) message.success(`已删除模板「${target.label}」`);
   };
 
-  /** chip key：名字 + 完整内容（同名又同内容的重复条目按出现次序区分） */
+  /** chip key：容器前缀 + 名字 + 完整内容（避免顶部行与展开浮窗冲突） */
   const keyBaseCounts = new Map<string, number>();
-  const keyOf = (c: StoredCombo): string => {
-    const base = `${c.label}#${contentSignature(c.cards)}`;
+  const keyOf = (c: StoredCombo, prefix: 'bar' | 'dd'): string => {
+    const base = `${prefix}:${c.label}#${contentSignature(c.cards)}`;
     const n = keyBaseCounts.get(base) ?? 0;
     keyBaseCounts.set(base, n + 1);
     return n ? `${base}#${n}` : base;
@@ -199,23 +200,28 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
 
   const shownCount = Math.min(combos.length, Math.max(0, visibleCount));
   const hasOverflow = combos.length > shownCount;
-  const visibleCombos = hasOverflow && !expanded ? combos.slice(0, shownCount) : combos;
+  const visibleCombos = hasOverflow ? combos.slice(0, shownCount) : combos;
 
-  const chip = (c: StoredCombo): ReactNode => {
-    const k = keyOf(c);
+  useEffect(() => {
+    if (!hasOverflow && expanded) setExpanded(false);
+  }, [hasOverflow, expanded]);
+
+  const chip = (c: StoredCombo, keyPrefix: 'bar' | 'dd' = 'bar', onAfterApply?: () => void): ReactNode => {
+    const k = keyOf(c, keyPrefix);
+    const layerZ = keyPrefix === 'dd' ? POPOVER_Z + 10 : POPOVER_Z;
     const summary = c.cards.map((x) => (x.main ? [modelNameOf(x.main.modelId), configTextOf(x.main.romram)].filter(Boolean).join(' ') : '对比产品')).join('、');
     return (
       <span
         key={k}
         data-testid="template-chip"
-        style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 2px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, fontSize: 12, color: color.body, whiteSpace: 'nowrap', maxWidth: MAX_CHIP_W, flexShrink: 0 }}
+        style={{ boxSizing: 'border-box', height: 24, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 2px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, fontSize: 12, color: color.body, whiteSpace: 'nowrap', maxWidth: MAX_CHIP_W, flexShrink: 0 }}
       >
-        <Tooltip title={`「${c.label}」· 加入当前选择（${c.cards.length} 组）：${summary}`} mouseEnterDelay={0.5} zIndex={POPOVER_Z}>
+        <Tooltip title={`「${c.label}」· 加入当前选择（${c.cards.length} 组）：${summary}`} mouseEnterDelay={0.5} zIndex={layerZ}>
           <button
             type="button"
             aria-label={`加入模板 ${c.label}`}
             className="lpl-pk-ghost"
-            onClick={() => appendCombo(c)}
+            onClick={() => { appendCombo(c); onAfterApply?.(); }}
             style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 4px 0 7px', border: 'none', borderRadius: radius.pill, background: 'transparent', font: 'inherit', fontSize: 12, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap', minWidth: 0, maxWidth: 164 }}
           >
             {c.cards[0]?.main && <BrandDot brand={brandOfModel(c.cards[0].main.modelId)} />}
@@ -232,7 +238,7 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
           </button>
         </Tooltip>
         <Popconfirm
-          zIndex={POPOVER_Z}
+          zIndex={layerZ}
           open={deleteTargetKey === k}
           onOpenChange={(open) => setDeleteTargetKey(open ? k : null)}
           title={`删除模板「${c.label}」？`}
@@ -262,7 +268,7 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
     <div
       ref={rowRef}
       data-testid="template-row"
-      style={{ position: 'relative', boxSizing: 'border-box', display: 'flex', alignItems: 'flex-start', gap: TEMPLATE_CHIP_GAP, padding: combos.length === 0 ? '4px 10px 4px 14px' : '7px 10px 7px 14px', border: `1px solid ${color.hairline}`, borderRadius: G.cardRadius, background: color.canvas }}
+      style={{ position: 'relative', boxSizing: 'border-box', height: combos.length === 0 ? 34 : 38, display: 'flex', alignItems: 'center', gap: TEMPLATE_CHIP_GAP, padding: combos.length === 0 ? '4px 10px 4px 14px' : '0 10px 0 14px', border: `1px solid ${color.hairline}`, borderRadius: G.cardRadius, background: color.canvas }}
     >
       {/* 离屏镜像量测全部芯片单行宽（无交互角色 / 无 data-testid），不随展开收起产生尺寸回环 */}
       {combos.length > 0 && (
@@ -272,7 +278,7 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
               <span
                 key={idx}
                 data-probe-chip
-                style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 2px', borderRadius: radius.pill, border: '1px solid transparent', fontSize: 12, whiteSpace: 'nowrap', maxWidth: MAX_CHIP_W }}
+                style={{ boxSizing: 'border-box', height: 24, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 2px', borderRadius: radius.pill, border: '1px solid transparent', fontSize: 12, whiteSpace: 'nowrap', maxWidth: MAX_CHIP_W }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 4px 0 7px', minWidth: 0, maxWidth: 164 }}>
                   {c.cards[0]?.main && <span style={{ width: 6, height: 6, flexShrink: 0 }} />}
@@ -292,39 +298,65 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
 
       <span ref={labelRef} style={{ fontSize: 12, lineHeight: '24px', color: color.mute, flexShrink: 0 }}>模板</span>
       <div
-        className={expanded ? 'lpl-card-scroll' : undefined}
         style={{
           flex: '1 1 0',
           minWidth: 0,
+          height: 24,
           display: 'flex',
           alignItems: 'center',
           gap: TEMPLATE_CHIP_GAP,
-          flexWrap: expanded ? 'wrap' : 'nowrap',
-          overflow: expanded ? undefined : 'hidden',
-          maxHeight: expanded ? 140 : 24,
-          overflowY: expanded ? 'auto' : undefined,
+          flexWrap: 'nowrap',
+          overflow: 'hidden',
         }}
       >
         {combos.length === 0 && <span style={{ fontSize: 12, lineHeight: '24px', color: color.mute }}>暂无</span>}
-        {visibleCombos.map(chip)}
+        {visibleCombos.map((c) => chip(c, 'bar'))}
       </div>
       {(hasOverflow || onSaveCurrent) && (
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: TEMPLATE_CHIP_GAP, flexShrink: 0 }}>
           {hasOverflow && (
-            <button
-              type="button"
-              data-testid="template-row-toggle"
-              aria-expanded={expanded}
-              className="lpl-pk-ghost"
-              onClick={() => setExpanded((v) => !v)}
-              style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 8px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvasSoft, font: 'inherit', fontSize: 11, fontWeight: 500, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
-            >
-              {expanded ? (
-                <>收起 <UpOutlined aria-hidden style={{ fontSize: 9 }} /></>
-              ) : (
-                <>展开 <span className="tnum" style={NUM}>+{combos.length - shownCount}</span> <DownOutlined aria-hidden style={{ fontSize: 9 }} /></>
+            <Popover
+              trigger="click"
+              open={hasOverflow && expanded}
+              onOpenChange={(next) => {
+                if (!next && deleteTargetKey != null) return;
+                setExpanded(next);
+              }}
+              placement="bottomRight"
+              zIndex={POPOVER_Z}
+              arrow={false}
+              getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body}
+              styles={{ body: { padding: 10, width: 520, maxWidth: 'min(560px, calc(100vw - 48px))' } }}
+              content={(
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: color.mute }}>
+                    <span>全部模板（<span className="tnum" style={NUM}>{combos.length}</span>）</span>
+                    <span>点击加入 · 点图标删除</span>
+                  </div>
+                  <div
+                    data-testid="template-dropdown"
+                    className="lpl-tier-scroll"
+                    style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexWrap: 'wrap', gap: TEMPLATE_CHIP_GAP, alignItems: 'center' }}
+                  >
+                    {combos.map((c) => chip(c, 'dd', () => setExpanded(false)))}
+                  </div>
+                </div>
               )}
-            </button>
+            >
+              <button
+                type="button"
+                data-testid="template-row-toggle"
+                aria-expanded={expanded}
+                className="lpl-pk-ghost"
+                style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 8px', borderRadius: radius.pill, border: `1px solid ${expanded ? selectSoftInk : color.hairline}`, background: expanded ? selectSoft : color.canvasSoft, font: 'inherit', fontSize: 11, fontWeight: 500, color: expanded ? selectSoftInk : color.body, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
+              >
+                {expanded ? (
+                  <>收起 <UpOutlined aria-hidden style={{ fontSize: 9 }} /></>
+                ) : (
+                  <>展开 <span className="tnum" style={NUM}>+{combos.length - shownCount}</span> <DownOutlined aria-hidden style={{ fontSize: 9 }} /></>
+                )}
+              </button>
+            </Popover>
           )}
           {onSaveCurrent && (
             <button
@@ -334,7 +366,7 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
               aria-label="将当前产品组存为模板"
               title="将当前产品组存为模板（支持多组一起保存）"
               className="lpl-pk-ghost lpl-pk-add"
-              onClick={onSaveCurrent}
+              onClick={() => { setExpanded(false); onSaveCurrent(); }}
               style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 9px', borderRadius: radius.pill, border: '1px solid rgba(0, 112, 243, 0.25)', background: '#f3f8ff', font: 'inherit', fontSize: 11, fontWeight: 600, color: selectSoftInk, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
             >
               <SaveOutlined aria-hidden style={{ fontSize: 11 }} /> 存为模板

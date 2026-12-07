@@ -26,7 +26,7 @@ const MAX_ROWS = 9;
 const pctText = (pct: number): string => `${pct >= 0 ? '+' : '−'}${(Math.abs(pct) * 100).toFixed(1)}%`;
 
 export default function RecommendPopover({
-  draft, recs, currency, industry, countryCode, placement = 'corner', leftOffset, onApply, onRemove, onClose, isAdmin,
+  draft, recs, currency, industry, countryCode, placement = 'footer', anchorLeft, caretLeft, bottomOffset, onApply, onRemove, onClose, isAdmin,
 }: {
   draft: Draft;
   recs: Recs;
@@ -34,9 +34,11 @@ export default function RecommendPopover({
   currency: 'usd' | 'local';
   industry: Industry;
   countryCode: string;
-  /** 'side' = 按档位紧贴主品牌列右侧弹出；'corner' = 按产品面板右下角弹出 */
-  placement?: 'side' | 'corner';
-  leftOffset?: number;
+  /** 'footer' = 锚定在底栏「对标竞品」按钮上方；'corner' = 面板右下角 */
+  placement?: 'footer' | 'corner';
+  anchorLeft?: number;
+  caretLeft?: number;
+  bottomOffset?: number;
   onApply: (items: ProductSelection[]) => void;
   /** 取消勾选已在草稿里的行 → 从草稿移除 */
   onRemove: (items: ProductSelection[]) => void;
@@ -122,9 +124,9 @@ export default function RecommendPopover({
   const huawei = main ? isHuaweiModel(main.modelId) : false;
   const allMatrixKeys = matrixItems.map(selKey);
   const allChecked = allMatrixKeys.length > 0 && allMatrixKeys.every(isChecked);
-  const anchorStyle: CSSProperties = placement === 'side'
-    ? { position: 'absolute', left: leftOffset ?? 254, top: G.contextH + G.toolbarH + G.brandHeadH + 4, width: G.recCardW, zIndex: 8 }
-    : { position: 'absolute', right: G.panelPadX, bottom: G.footerH + 6, width: G.recCardW, zIndex: 8 };
+  const anchorStyle: CSSProperties = placement === 'corner'
+    ? { position: 'absolute', right: G.panelPadX, bottom: bottomOffset ?? G.footerH + 8, width: G.recCardW, zIndex: 8 }
+    : { position: 'absolute', left: anchorLeft ?? G.panelPadX, bottom: bottomOffset ?? G.footerH + 8, width: G.recCardW, zIndex: 8 };
 
   return (
     <div
@@ -133,14 +135,20 @@ export default function RecommendPopover({
       aria-label="对标竞品"
       data-testid="recommend-popover"
       data-placement={placement}
-      className={placement === 'side' ? 'lpl-rec-pop-side' : 'lpl-rec-pop'}
+      className="lpl-rec-pop"
       style={{
         ...anchorStyle,
-        background: color.canvas, borderRadius: radius.card, boxShadow: shadow.l5, border: `1px solid ${color.hairline}`,
-        padding: '10px 8px 8px', overflow: 'hidden', display: 'flex', flexDirection: 'column',
+        borderRadius: radius.card,
+        overflow: 'visible',
       }}
     >
-      <div style={{ height: 24, display: 'flex', alignItems: 'center', gap: 4, padding: '0 2px 0 6px' }} className="tnum">
+      <div
+        style={{
+          background: color.canvas, borderRadius: radius.card, boxShadow: shadow.l5, border: `1px solid ${color.hairline}`,
+          padding: '10px 8px 8px', overflow: 'hidden', display: 'flex', flexDirection: 'column',
+        }}
+      >
+        <div style={{ height: 24, display: 'flex', alignItems: 'center', gap: 4, padding: '0 2px 0 6px' }} className="tnum">
         <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: 600, color: color.ink, minWidth: 0 }}>
           {main ? `${modelNameOf(main.modelId)} 对标` : '对标竞品'}
         </span>
@@ -202,6 +210,25 @@ export default function RecommendPopover({
           加入 {checkedCount} 款
         </button>
       </div>
+      </div>
+      {placement === 'footer' && (
+        <span
+          aria-hidden
+          style={{
+            position: 'absolute',
+            left: Math.max(16, Math.min(G.recCardW - 26, (caretLeft ?? 48) - 5)),
+            bottom: -5,
+            width: 10,
+            height: 10,
+            background: color.canvas,
+            borderRight: `1px solid ${color.hairline}`,
+            borderBottom: `1px solid ${color.hairline}`,
+            transform: 'rotate(45deg)',
+            pointerEvents: 'none',
+            boxShadow: '2px 2px 4px rgba(0, 0, 0, 0.04)',
+          }}
+        />
+      )}
     </div>
   );
 }

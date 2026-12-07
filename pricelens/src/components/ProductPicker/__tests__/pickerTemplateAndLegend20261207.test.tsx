@@ -175,21 +175,30 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     await screen.findByTestId('group-card-list');
 
     expect(screen.queryByLabelText(/^编辑模板/)).toBeNull();
-    expect(within(screen.getByTestId('template-row')).getAllByTestId('template-chip')).toHaveLength(expectedCollapsed);
+    const rowEl = screen.getByTestId('template-row');
+    expect(rowEl.style.height).toBe('38px');
+    expect(within(rowEl).getAllByTestId('template-chip')).toHaveLength(expectedCollapsed);
     const toggle = screen.getByTestId('template-row-toggle');
     expect(toggle.textContent).toContain('展开');
     expect(toggle.textContent).toContain(`+${5 - expectedCollapsed}`);
+
+    // 点击展开：模板行本身维持单行定高且无滚动条，全部模板通过下拉浮窗展示
     fireEvent.click(toggle);
-    expect(within(screen.getByTestId('template-row')).getAllByTestId('template-chip')).toHaveLength(5);
+    const dropdown = await screen.findByTestId('template-dropdown');
+    expect(rowEl.style.height).toBe('38px');
+    expect(within(rowEl).getAllByTestId('template-chip')).toHaveLength(expectedCollapsed);
+    expect(within(dropdown).getAllByTestId('template-chip')).toHaveLength(5);
     expect(toggle.textContent).toContain('收起');
 
-    // 在模板行直接用芯片删除按钮删掉一个模板，随后重新存为新模板
-    const firstDeleteBtn = within(screen.getByTestId('template-row')).getAllByTestId('template-chip-delete')[0];
+    // 在展开下拉浮窗里直接用芯片删除按钮删掉一个模板，随后重新存为新模板
+    const firstDeleteBtn = within(dropdown).getAllByTestId('template-chip-delete')[0];
     const remainingBefore = storedCombos().length;
     fireEvent.click(firstDeleteBtn);
     fireEvent.click(await screen.findByRole('button', { name: /^删\s*除$/ }));
     await waitFor(() => expect(storedCombos().length).toBe(remainingBefore - 1));
 
+    // 收起浮窗后再存为新模板
+    if (screen.queryByTestId('template-dropdown')) fireEvent.click(toggle);
     fireEvent.click(screen.getByTestId('template-save-current'));
     fireEvent.change(await screen.findByPlaceholderText('模板名称'), { target: { value: '重存新版模板' } });
     fireEvent.click(screen.getByRole('button', { name: /保\s*存/ }));
