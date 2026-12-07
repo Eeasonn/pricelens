@@ -187,7 +187,7 @@ describe('D-27 · 同名模板', () => {
     expect(storedCombos().map((c) => c.label)).toEqual(['同名自查']);
   });
 
-  it('编辑浮窗里把模板改成别的模板的名字：不写入、标红提示，失焦退回原名', async () => {
+  it('模板不提供编辑入口（需调整时删除重存），保留点击加入与直接删除', async () => {
     mountFlyout();
     await openList();
     const used = new Set([selKey(latest!.mains[0].main!)]);
@@ -199,21 +199,13 @@ describe('D-27 · 同名模板', () => {
     mountFlyout();
     await openList();
 
-    fireEvent.click(screen.getByLabelText('编辑模板 模板甲'));
-    const editor = await screen.findByRole('dialog', { name: '编辑模板' });
-    const nameInput = within(editor).getByLabelText('模板名称') as HTMLInputElement;
-    expect(nameInput.value).toBe('模板甲');
+    expect(screen.queryByLabelText(/^编辑模板/)).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '编辑模板' })).toBeNull();
+    expect(templateLabels()).toEqual(['模板甲', '模板乙']);
 
-    fireEvent.change(nameInput, { target: { value: '模板乙' } });
-    expect((await within(editor).findByRole('alert')).textContent).toBe('已有同名模板「模板乙」');
-    expect(nameInput.className).toContain('ant-input-status-error');
-    // 修复前：每次击键即存，直接写出两个「模板乙」
-    expect(storedCombos().map((c) => c.label)).toEqual(['模板甲', '模板乙']);
-
-    fireEvent.blur(nameInput);
-    expect(nameInput.value).toBe('模板甲');
-    expect(storedCombos().map((c) => c.label)).toEqual(['模板甲', '模板乙']);
-    expect(within(editor).queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByLabelText('删除模板 模板甲'));
+    fireEvent.click(await screen.findByRole('button', { name: /^删\s*除$/ }));
+    await waitFor(() => expect(storedCombos().map((c) => c.label)).toEqual(['模板乙']));
   });
 });
 

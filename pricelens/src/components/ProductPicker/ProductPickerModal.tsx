@@ -211,7 +211,6 @@ export default function ProductPickerFlyout({
       if (!t) return;
       if (anchorRef.current?.contains(t)) return;
       if (t.closest('[data-lpl-picker-panel]')) return;
-      if (t.closest('[data-lpl-template-editor]')) return;
       if (t.closest('.ant-popover, .ant-select-dropdown, .ant-dropdown, .ant-modal, .ant-modal-mask')) return;
       onOpenChange(false);
     };
@@ -224,7 +223,6 @@ export default function ProductPickerFlyout({
     if (!open) return;
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
-        if (document.querySelector('[data-lpl-template-editor]')) return;
         if (innerLayerOpen()) return;
         onOpenChange(false);
         return;
@@ -626,21 +624,23 @@ export function PickerPanel({
     clearMainsUndo();
   }, [industry, countryCode]);
 
+  const multiMain = target === 'new' && addKind === 'multi';
+  const effectiveMode: Mode = multiMain ? 'tier' : mode;
   const recCtx = useMemo(() => ({ industry, countryCode, byGroup }), [industry, countryCode, byGroup]);
   const recs = useMemo<Recs>(() => recsFor(draft, tol, recCtx), [draft, tol, recCtx]);
   const priceMatchList = useMemo<PriceCandidate[]>(
-    () => (draft.main && !(target === 'new' && addKind === 'multi') ? priceMatches(draft.main, tol, recCtx) : []),
-    [draft.main, target, addKind, tol, recCtx],
+    () => (draft.main && !multiMain ? priceMatches(draft.main, tol, recCtx) : []),
+    [draft.main, multiMain, tol, recCtx],
   );
   const compBrandPriority = useMemo(() => {
     const mainBrand = draft.main ? brandOfModel(draft.main.modelId) : colBrands[0];
     return tierColumnBrands(fullTree.map((b) => b.key), mainBrand, ownBrand()).slice(1);
   }, [fullTree, draft.main, colBrands]);
   const tierNearest = useMemo(
-    () => (mode === 'tier' && !(target === 'new' && addKind === 'multi')
+    () => (effectiveMode === 'tier' && !multiMain
       ? tierNearestMatches(draft.main, compBrandPriority, recCtx)
       : { all: [], top2: [] }),
-    [mode, target, addKind, draft.main, compBrandPriority, recCtx],
+    [effectiveMode, multiMain, draft.main, compBrandPriority, recCtx],
   );
   const priceMatchByModelId = useMemo(() => {
     const map = new Map<string, PriceCandidate>();
@@ -667,7 +667,6 @@ export function PickerPanel({
   const compsBrandsCount = colBrands.filter((b) => b !== colBrands[0]).length;
   // 列宽按当前币种的价格串留足（审计 D-23）：本币价更长时型号 / 配置两列随之放宽
   const cascadeFrame = useMemo(() => cascadeFrameOf(fullTree, state.currency), [fullTree, state.currency]);
-  const multiMain = target === 'new' && addKind === 'multi';
   const combos = useMemo(() => readCombosOf(industry), [industry, target, view]);
   /** 存过的模板里有同主品的组 → 该卡的对比区（多选添加时按模板带出） */
   const templateCardOf = (sel: ProductSelection): { compares: ProductSelection[] } | null => {
@@ -800,6 +799,7 @@ export function PickerPanel({
     setCompPageSeq((n) => n + 1);
   };
   const switchMode = (nextMode: Mode): void => {
+    if (multiMain && nextMode !== 'tier') return;
     setMode(nextMode);
     if (nextMode === 'tier' && !multiMain && draft.main) {
       const mainBrand = brandOfModel(draft.main.modelId);
@@ -811,7 +811,7 @@ export function PickerPanel({
   const promoteMainInDraft = (sel: ProductSelection): void => {
     setDraft((d) => promoteDraftMain(d, sel));
     const mainBrand = brandOfModel(sel.modelId);
-    if (mode === 'tier' && !multiMain) {
+    if (effectiveMode === 'tier' && !multiMain) {
       setColBrands(tierColumnBrands(fullTree.map((b) => b.key), mainBrand, ownBrand()));
       setCompPage(0);
       setCompPageSeq((n) => n + 1);
@@ -1104,42 +1104,55 @@ export function PickerPanel({
       </div>
       {/* 工具行 */}
       <div data-testid="selector-toolbar" style={{ height: G.toolbarH, display: 'flex', alignItems: 'center', gap: 12, padding: `0 ${G.panelPadX}px`, position: 'relative', flexShrink: 0, overflowX: 'auto', scrollbarWidth: 'none', boxSizing: 'border-box' }}>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <span style={{ fontSize: 12, color: color.mute }}>筛选方式</span>
-          <Segmented
-            size="small"
-            aria-label="筛选方式"
-            value={mode}
-            onChange={(v) => switchMode(v as Mode)}
-            options={[
-              { label: <span title="左列单选 1 个主品，右侧跨品牌比价并高亮同价竞品">按档位</span>, value: 'tier' },
-              { label: <span title="自由多选（支持选多款同品牌产品），首项为主品，可在上方切换">按产品</span>, value: 'product' },
-            ]}
-          />
-        </span>
+        {!multiMain && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <span style={{ fontSize: 12, color: color.mute }}>筛选方式</span>
+            <Segmented
+              size="small"
+              aria-label="筛选方式"
+              value={effectiveMode}
+              onChange={(v) => switchMode(v as Mode)}
+              options={[
+                { label: <span title="左列单选 1 个主品，右侧跨品牌比价并高亮同价竞品">按档位</span>, value: 'tier' },
+                { label: <span title="自由多选（支持选多款同品牌产品），首项为主品，可在上方切换">按产品</span>, value: 'product' },
+              ]}
+            />
+          </span>
+        )}
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <span style={{ fontSize: 12, color: color.mute }}>排序方式</span>
           <Segmented size="small" aria-label="排序方式" value={sort} onChange={(v) => setSort(v as 'price' | 'name')} options={[{ label: '价格', value: 'price' }, { label: '名称', value: 'name' }]} />
         </span>
-        <Input allowClear size="small" prefix={<SearchOutlined style={{ color: color.mute }} />} placeholder={mode === 'tier' ? '搜索型号 / 容量' : '搜索品牌 / 系列 / 型号 / 容量'} aria-label="搜索品牌、系列、型号或容量" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: '1 1 150px', minWidth: 0 }} />
-        <div style={{ width: G.rightSlotW, flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
-          {mode === 'tier' && !multiMain ? (
-            <Pager
-              label={`竞品 ${compsBrandsCount ? compPage * COMP_PAGE_SIZE + 1 : 0}–${Math.min(compsBrandsCount, compPage * COMP_PAGE_SIZE + COMP_PAGE_SIZE)} / ${compsBrandsCount}`}
-              onPrev={compPage > 0 ? () => { setCompPage(compPage - 1); setCompPageSeq((n) => n + 1); } : undefined}
-              onNext={compPage < Math.ceil(compsBrandsCount / COMP_PAGE_SIZE) - 1 ? () => { setCompPage(compPage + 1); setCompPageSeq((n) => n + 1); } : undefined}
-              prevDot={pagerHintPrev}
-              nextDot={pagerHintNext}
-              ariaPrefix="竞品"
-            />
-          ) : mode === 'product' ? (
-            <Select size="small" aria-label="价格档位" value={tier} onChange={setTier} style={{ width: G.rightSlotW }} popupMatchSelectWidth={false} getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body} options={tierFilterOptions(industry, countryCode)} />
-          ) : null}
-        </div>
+        <Input
+          allowClear
+          size="small"
+          prefix={<SearchOutlined style={{ color: color.mute }} />}
+          placeholder={effectiveMode === 'tier' ? '搜索型号 / 容量' : '搜索品牌 / 系列 / 型号 / 容量'}
+          aria-label="搜索品牌、系列、型号或容量"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          style={multiMain ? { flex: '1 1 200px', minWidth: 0, maxWidth: 360 } : { flex: '1 1 150px', minWidth: 0 }}
+        />
+        {!multiMain && (
+          <div style={{ width: G.rightSlotW, flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
+            {effectiveMode === 'tier' ? (
+              <Pager
+                label={`竞品 ${compsBrandsCount ? compPage * COMP_PAGE_SIZE + 1 : 0}–${Math.min(compsBrandsCount, compPage * COMP_PAGE_SIZE + COMP_PAGE_SIZE)} / ${compsBrandsCount}`}
+                onPrev={compPage > 0 ? () => { setCompPage(compPage - 1); setCompPageSeq((n) => n + 1); } : undefined}
+                onNext={compPage < Math.ceil(compsBrandsCount / COMP_PAGE_SIZE) - 1 ? () => { setCompPage(compPage + 1); setCompPageSeq((n) => n + 1); } : undefined}
+                prevDot={pagerHintPrev}
+                nextDot={pagerHintNext}
+                ariaPrefix="竞品"
+              />
+            ) : (
+              <Select size="small" aria-label="价格档位" value={tier} onChange={setTier} style={{ width: G.rightSlotW }} popupMatchSelectWidth={false} getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body} options={tierFilterOptions(industry, countryCode)} />
+            )}
+          </div>
+        )}
       </div>
       {/* 内容区：两种模式同高、同一容器 */}
       <div style={{ padding: `0 ${G.panelPadX}px`, marginBottom: G.contentGapB, position: 'relative', flexShrink: 0, maxWidth: '100%', overflowX: 'auto', boxSizing: 'border-box' }}>
-        {mode === 'tier' ? (
+        {effectiveMode === 'tier' ? (
           <TierBoardView
             byGroup={byGroup}
             fullTree={fullTree}
@@ -1216,7 +1229,7 @@ export function PickerPanel({
             <span>已选 <b style={{ color: color.ink, fontWeight: 600 }}>{count}</b> 款</span>
           )}
         </span>
-        {mode === 'tier' && !multiMain && (() => {
+        {effectiveMode === 'tier' && !multiMain && (() => {
           const compSet = new Set(draft.comps.map(selKey));
           const allKeys = tierNearest.all.map((c) => c.key);
           const top2Keys = tierNearest.top2.map((c) => c.key);
@@ -1279,7 +1292,7 @@ export function PickerPanel({
           currency={state.currency}
           industry={industry}
           countryCode={countryCode}
-          placement={mode === 'tier' ? 'side' : 'corner'}
+          placement={effectiveMode === 'tier' ? 'side' : 'corner'}
           leftOffset={Math.round(G.panelPadX + (G.innerW - 2 * G.tierGap) / G.tierCols + G.tierGap)}
           onApply={applyRecs}
           onRemove={(items) => setDraft((d) => removeDraftComps(d, items))}

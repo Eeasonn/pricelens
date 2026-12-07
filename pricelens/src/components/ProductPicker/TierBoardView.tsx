@@ -370,6 +370,13 @@ export default function TierBoardView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageWidth, pages, compPage, onCompPageChange]);
 
+  const mainBrandKey = mainCol?.brand ?? '';
+  useEffect(() => {
+    if (!multiMain) return;
+    const el = multiScrollRef.current;
+    if (el) el.scrollTop = 0;
+  }, [multiMain, mainBrandKey]);
+
   const priceText = (usd: number | null, local: number | null): string =>
     usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? usd : local!), currency);
   const rowNode = (row: BoardRow, isMainCol: boolean, names: string[], colIndex: number) => {
@@ -480,8 +487,34 @@ export default function TierBoardView({
   for (const col of cols) for (const sec of col.sections) maxRowsByBand.set(sec.band ?? '', Math.max(maxRowsByBand.get(sec.band ?? '') ?? 0, sec.rows.length));
   const BAND_LABEL_H = 18;
   const bandSectionH = (band: string, si: number): number => (si > 0 ? 4 : 1) + BAND_LABEL_H + (maxRowsByBand.get(band) ?? 0) * G.rowH;
-  const headCell = (col: BoardCol, i: number, flex?: string) => (
-    <div key={`${i}-${col.brand}`} data-testid="tier-col-head" style={{ flex: flex ?? `0 0 ${colW}px`, height: G.brandHeadH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: HEAD_EDGE, borderBottom: 'none', boxSizing: 'border-box' }}>
+  const headCell = (col: BoardCol, i: number, flex?: string, borderless?: boolean) => (
+    <div
+      key={`${i}-${col.brand}`}
+      data-testid="tier-col-head"
+      style={borderless ? {
+        flex: flex ?? 'none',
+        height: G.brandHeadH,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 6,
+        padding: `0 ${G.rowPadX}px`,
+        background: col.main ? '#f3f8ff' : color.canvas,
+        borderBottom: `1px solid ${color.hairline}`,
+        boxSizing: 'border-box',
+      } : {
+        flex: flex ?? `0 0 ${colW}px`,
+        height: G.brandHeadH,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 6,
+        padding: `0 ${G.rowPadX}px`,
+        borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`,
+        background: col.main ? '#f3f8ff' : color.canvas,
+        boxShadow: HEAD_EDGE,
+        borderBottom: 'none',
+        boxSizing: 'border-box',
+      }}
+    >
       {col.main ? (
         <BrandSwitch brand={col.brand} brands={brandsWithModels} onChoose={(b) => onAssignBrand(0, b)} label="主关注品品牌" />
       ) : (
@@ -503,10 +536,33 @@ export default function TierBoardView({
       )}
     </div>
   );
-  const colBody = (col: BoardCol, i: number, flex?: string) => {
+  const colBody = (col: BoardCol, i: number, flex?: string, borderless?: boolean) => {
     const names = cols[i]?.sections.flatMap((s) => s.rows.map((r) => r.model.name)) ?? [];
     return (
-      <div key={col.brand} data-testid="tier-col" data-col={i} style={{ flex: flex ?? `0 0 ${colW}px`, boxSizing: 'border-box', borderRadius: `0 0 ${G.cardRadius}px ${G.cardRadius}px`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: BODY_EDGE, padding: 4, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+      <div
+        key={col.brand}
+        data-testid="tier-col"
+        data-col={i}
+        style={borderless ? {
+          flex: flex ?? 'none',
+          boxSizing: 'border-box',
+          background: col.main ? '#f3f8ff' : color.canvas,
+          padding: 4,
+          minWidth: 0,
+          display: 'flex',
+          flexDirection: 'column',
+        } : {
+          flex: flex ?? `0 0 ${colW}px`,
+          boxSizing: 'border-box',
+          borderRadius: `0 0 ${G.cardRadius}px ${G.cardRadius}px`,
+          background: col.main ? '#f3f8ff' : color.canvas,
+          boxShadow: BODY_EDGE,
+          padding: 4,
+          minWidth: 0,
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
         {col.count === 0 && <div style={{ height: G.rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 11, color: color.mute }}>该品牌没有匹配的型号</div>}
         {bandList.map((band, si) => {
           const rows = col.sections.find((sec) => (sec.band ?? '') === band)?.rows ?? [];
@@ -531,19 +587,33 @@ export default function TierBoardView({
     </div>
   );
   if (trail && mainCol) {
-    // 多选模式（Eason 2026-12-02：左右换个位置——选品区在左、收窄；已勾主品的小框在右、放大）
+    // 多选模式（左侧 44% 单卡片包住栏头与纵向滚动列表，滑动块置于卡片右侧齐高）
     return (
       <div ref={boardRef} data-testid="tier-board" style={{ display: 'flex', gap: G.tierGap, height, minWidth: 0 }} role="listbox" aria-label="按档位选品">
-        <div style={{ flex: '0 0 44%', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-          {headCell(mainCol, 0, 'none')}
-          <div className="lpl-vbar-row" style={{ flex: 1, minHeight: 0 }}>
-            <div ref={multiScrollRef} className="lpl-tier-scroll lpl-picker-list" style={{ flex: '1 1 0', minWidth: 0, overflowY: 'auto', overflowX: 'hidden', display: 'flex', flexDirection: 'column' }}>
-              {emptyCol ? emptyNode : colBody(mainCol, 0, '1 1 auto')}
+        <div className="lpl-vbar-row" style={{ flex: '0 0 44%', minWidth: 0, height: '100%' }}>
+          <div
+            data-testid="tier-multi-card"
+            style={{
+              flex: '1 1 0',
+              minWidth: 0,
+              height: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              borderRadius: G.cardRadius,
+              border: `1px solid ${color.hairline}`,
+              background: '#f3f8ff',
+              overflow: 'hidden',
+              boxSizing: 'border-box',
+            }}
+          >
+            {headCell(mainCol, 0, 'none', true)}
+            <div ref={multiScrollRef} className="lpl-tier-scroll lpl-picker-list" style={{ flex: '1 1 0', minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden' }}>
+              {emptyCol ? emptyNode : colBody(mainCol, 0, 'none', true)}
             </div>
-            <PickerListScrollBar listRef={multiScrollRef} ariaLabel="按档位主品列表纵向滑动块" />
           </div>
+          <PickerListScrollBar listRef={multiScrollRef} ariaLabel="按档位主品列表纵向滑动块" />
         </div>
-        <div data-testid="tier-trail-col" style={{ flex: '1 1 0', minWidth: 0, display: 'flex', paddingTop: G.brandHeadH }}>
+        <div data-testid="tier-trail-col" style={{ flex: '1 1 0', minWidth: 0, height: '100%', boxSizing: 'border-box', display: 'flex', paddingTop: G.brandHeadH }}>
           {trail}
         </div>
       </div>

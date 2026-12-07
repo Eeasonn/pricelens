@@ -15,6 +15,8 @@ const PAGE_SKIP = 0.9;
 export default function PickerListScrollBar({ listRef, ariaLabel = '产品组列表纵向滑动块' }: { listRef: RefObject<HTMLDivElement | null>; ariaLabel?: string }) {
   const barRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ pointerId: number; startY: number; startTop: number } | null>(null);
+  const roRef = useRef<ResizeObserver | null>(null);
+  const observedRef = useRef<{ child: Element | null; bar: Element | null }>({ child: null, bar: null });
   const [st, setSt] = useState({ frac: 0, ratio: 1, laneH: 0 });
   /** st 的最新值（含已派发未提交的）：scroll / ResizeObserver 回调在渲染之外调用 sync，靠它比对、去重 */
   const stRef = useRef(st);
@@ -37,8 +39,10 @@ export default function PickerListScrollBar({ listRef, ariaLabel = '产品组列
     setSt(next);
   };
 
-  // 与 SplitScrollBar 同一套监听：scroll / resize 事件 + 字体就绪 + ResizeObserver（列表、首张卡、本条）；
-  // 另加每渲染自校——卡片增减而列表已顶到最大高时，列表自身尺寸不变，只靠监听量不到内容变化。
+  const visible = st.ratio < 0.999;
+
+  // 与 SplitScrollBar 同一套监听：scroll / resize 事件 + 字体就绪 + ResizeObserver（列表、首子元素、本条）
+  // + MutationObserver（切换品牌替换 colBody 子树时重新挂接 ResizeObserver）；
   // 首次用 layout effect：滑块长度要量到轨高才准，赶在绘制前算完，不闪一帧错的。
   useLayoutEffect(() => {
     sync();
@@ -48,24 +52,57 @@ export default function PickerListScrollBar({ listRef, ariaLabel = '产品组列
     window.addEventListener('resize', sync);
     document.fonts?.ready?.then(sync).catch(() => {});
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
-    ro?.observe(el);
-    if (el.firstElementChild) ro?.observe(el.firstElementChild);
-    if (barRef.current) ro?.observe(barRef.current);
+    roRef.current = ro;
+    if (ro) {
+      ro.observe(el);
+      if (el.firstElementChild) {
+        ro.observe(el.firstElementChild);
+        observedRef.current.child = el.firstElementChild;
+      }
+      if (barRef.current) {
+        ro.observe(barRef.current);
+        observedRef.current.bar = barRef.current;
+      }
+    }
+    const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => {
+      const nextChild = el.firstElementChild;
+      if (ro && nextChild !== observedRef.current.child) {
+        if (observedRef.current.child) ro.unobserve(observedRef.current.child);
+        observedRef.current.child = nextChild;
+        if (nextChild) ro.observe(nextChild);
+      }
+      sync();
+    });
+    mo?.observe(el, { childList: true });
     return () => {
       el.removeEventListener('scroll', sync);
       window.removeEventListener('resize', sync);
+      mo?.disconnect();
       ro?.disconnect();
+      roRef.current = null;
+      observedRef.current = { child: null, bar: null };
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listRef]);
   useLayoutEffect(() => {
+    const ro = roRef.current;
+    const barEl = barRef.current;
+    if (ro && barEl !== observedRef.current.bar) {
+      if (observedRef.current.bar) ro.unobserve(observedRef.current.bar);
+      observedRef.current.bar = barEl;
+      if (barEl) ro.observe(barEl);
+    }
+    sync();
+  }, [visible]);
+  useLayoutEffect(() => {
     sync();
   });
 
-  if (st.ratio >= 0.999) return null; // 放得下就不出现
+  if (!visible) return null; // 放得下就不出现
   /** 滑块长 = 可见占比 × 轨高，内容很长时也不短于 minThumb */
-  const thumbHOf = (laneH: number): number => Math.max(scrollbar.minThumb, st.ratio * laneH);
-  const thumbH = thumbHOf(st.laneH);
+  const thumbHOf = (laneH: number): number => (laneH > 0 ? Math.min(laneH, Math.max(scrollbar.minThumb, st.ratio * laneH)) : 0);
+  const laneH = Math.max(0, st.laneH);
+  const thumbH = thumbHOf(laneH);
   const maxScroll = (): number => {
     const el = listRef.current;
     return el ? Math.max(0, el.scrollHeight - el.clientHeight) : 0;
@@ -120,7 +157,7 @@ export default function PickerListScrollBar({ listRef, ariaLabel = '产品组列
         if (el) el.scrollTop += e.deltaY;
       }}
       onKeyDown={onKeyDown}
-      style={{ position: 'relative', width: scrollbar.barLane, cursor: 'pointer' }}
+      style={{ position: 'relative', width: scrollbar.barLane, flexShrink: 0, cursor: 'pointer' }}
     >
       <span className="lpl-vbar-rail" aria-hidden="true" />
       <div
@@ -149,7 +186,7 @@ export default function PickerListScrollBar({ listRef, ariaLabel = '产品组列
           dragRef.current = null;
           setDragging(false);
         }}
-        style={{ top: st.frac * (st.laneH - thumbH), height: thumbH }}
+        style={{ top: laneH > 0 ? st.frac * Math.max(0, laneH - thumbH) : 0, height: thumbH }}
       >
         <span className="lpl-vbar-grip" aria-hidden="true">
           <i />

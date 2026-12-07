@@ -13,14 +13,34 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { App as AntdApp } from 'antd';
 import { FiltersProvider, useFilters } from '../../../state/FiltersContext';
 import type { FiltersState } from '../../../state/filtersTypes';
-import { modelNameOf } from '../../ProductCascader/tree';
+import { LPL } from '../../../state/lplKeys';
 import ProductPickerFlyout from '../ProductPickerModal';
-import TemplateEditorFlyout from '../TemplateEditorFlyout';
 import { SlotUiProvider } from '../slotUi';
 
+const installStorage = (): void => {
+  const w = window as unknown as { localStorage?: Storage };
+  if (w.localStorage && typeof w.localStorage.setItem === 'function' && (() => { try { w.localStorage.setItem('__probe', '1'); w.localStorage.removeItem('__probe'); return true; } catch { return false; } })()) return;
+  const mem = new Map<string, string>();
+  const shim: Storage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => void mem.set(k, String(v)),
+    removeItem: (k) => void mem.delete(k),
+    clear: () => void mem.clear(),
+    key: (i) => [...mem.keys()][i] ?? null,
+    get length() {
+      return mem.size;
+    },
+  };
+  Object.defineProperty(w, 'localStorage', { configurable: true, value: shim });
+};
+
 beforeEach(() => {
+  installStorage();
   window.history.replaceState(null, '', '/?p=dashboard');
   sessionStorage.clear();
+  try {
+    localStorage.clear();
+  } catch { /* ignore */ }
 });
 afterEach(() => {
   cleanup();
@@ -89,7 +109,8 @@ describe('D-26 · 点击型浮层与焦点无关地响应 Esc', () => {
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 
-  it('② 模板编辑浮窗的选品树：焦点在树的行上按 Esc → 选品树关、编辑浮窗不关', async () => {
+  it('② 模板删除确认气泡：焦点不在删除钮上按 Esc → 气泡关、模板保留、选品浮窗不关', async () => {
+    const onOpenChange = vi.fn();
     const probe = render(
       <FiltersProvider>
         <Probe />
@@ -97,68 +118,38 @@ describe('D-26 · 点击型浮层与焦点无关地响应 Esc', () => {
     );
     const st = latest!;
     probe.unmount();
-    const main = st.mains[0].main!;
-    const combo = { label: '测试模板', industry: st.industry, cards: [st.mains[0]] };
-    const onPatch = vi.fn();
-    const onDelete = vi.fn();
-    const onClose = vi.fn();
+    localStorage.setItem(
+      LPL.uiMainCombos,
+      JSON.stringify([{ label: '测试模板', industry: st.industry, cards: [st.mains[0]] }]),
+    );
+
     render(
-      <FiltersProvider>
-        <TemplateEditorFlyout combo={combo} isDupName={() => false} onPatch={onPatch} onDelete={onDelete} onClose={onClose} />
-      </FiltersProvider>,
+      <AntdApp>
+        <FiltersProvider>
+          <SlotUiProvider>
+            <Probe />
+            <ProductPickerFlyout open onOpenChange={onOpenChange}>
+              <button type="button">产业与产品</button>
+            </ProductPickerFlyout>
+          </SlotUiProvider>
+        </FiltersProvider>
+      </AntdApp>,
     );
+    await screen.findByTestId('group-card-list');
+    const delBtn = await screen.findByTestId('template-chip-delete');
+    fireEvent.click(delBtn);
+    await screen.findByText('删除模板「测试模板」？');
+    expect(visiblePopovers()).toBeGreaterThan(0);
 
-    fireEvent.click(screen.getByRole('button', { name: `更换主分析产品 ${modelNameOf(main.modelId)}` }));
-    const row = (await screen.findAllByRole('treeitem'))[0] as HTMLElement;
-    expect(visiblePopovers()).toBeGreaterThan(0); // 前置：选品树浮层开着
-    // 在树里用键盘移动过（焦点在树的行上，不在触发按钮上）
-    row.focus();
-    expect(document.activeElement).toBe(row);
+    document.body.focus();
+    expect(document.activeElement).not.toBe(delBtn);
 
-    pressEscape();
-
-    await expectNoPopover('选品树浮层没有关掉');
-    expect(onPatch).not.toHaveBeenCalled(); // Esc 不选任何东西
-    expect(onClose).not.toHaveBeenCalled(); // 编辑浮窗不连带关闭
-  });
-
-  it('③ 删除确认气泡：焦点不在 ✕ 按钮上按 Esc → 气泡关、不删除、编辑浮窗不关', async () => {
-    const probe = render(
-      <FiltersProvider>
-        <Probe />
-      </FiltersProvider>,
-    );
-    const st = latest!;
-    probe.unmount();
-    const first = st.mains[0];
-    const combo = { label: '测试模板', industry: st.industry, cards: [first, { ...first, id: `${first.id}#2` }] };
-    const onPatch = vi.fn();
-    const onDelete = vi.fn();
-    const onClose = vi.fn();
-    render(
-      <FiltersProvider>
-        <TemplateEditorFlyout combo={combo} isDupName={() => false} onPatch={onPatch} onDelete={onDelete} onClose={onClose} />
-      </FiltersProvider>,
-    );
-
-    // 组头的「删除该组」确认气泡（两张卡 → 文案是「删除该组」）
-    fireEvent.click(screen.getAllByRole('button', { name: /^删除该组 / })[0]);
-    await screen.findByText('删除该组？');
-    expect(document.activeElement).not.toBe(screen.getAllByRole('button', { name: /^删除该组 / })[0]); // 前置：焦点不在 ✕ 上
     pressEscape(document.body);
-    await expectNoPopover('「删除该组」确认气泡没有关掉');
 
-    // 顶栏「删除模板」确认气泡
-    fireEvent.click(screen.getByRole('button', { name: '删除模板' }));
-    await screen.findByText('删除后不可恢复');
-    pressEscape(document.body);
-    await expectNoPopover('「删除模板」确认气泡没有关掉');
-
-    expect(onDelete).not.toHaveBeenCalled(); // Esc 不等于确认删除
-    expect(onPatch).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled(); // 编辑浮窗不连带关闭
-    // 气泡关掉之后编辑浮窗还在：还能再点开
-    fireEvent.click(screen.getByRole('button', { name: '删除模板' }));
-    await screen.findByText('删除后不可恢复');
+    await expectNoPopover('删除模板确认气泡没有关掉');
+    expect(screen.getByTestId('product-picker-dropdown')).toBeTruthy();
+    expect(screen.getByLabelText('加入模板 测试模板')).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(LPL.uiMainCombos) ?? '[]')).toHaveLength(1);
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 });
