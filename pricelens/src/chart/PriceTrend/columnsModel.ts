@@ -147,10 +147,6 @@ export interface PlacementItem {
   y: number | null;
   /** 价格文案（formatPrice，随币种） */
   yLabel: string;
-  /** 双时点对照：对比时点价格、像素与变化率（可选） */
-  comparePrice?: number | null;
-  compareY?: number | null;
-  compareDeltaPct?: number | null;
   /** 划线价 → 成交价哑铃线顶端像素（可选） */
   rrpY?: number | null;
 }
@@ -240,18 +236,14 @@ export function placementModelOf(
     hidden?: ReadonlySet<string>;
     /** 第六轮 E11「按最近有价显示」：true = 该时点无价的产品按各自最近有价周的价格
      *  摆到图上（stale 标记，空心点 / 虚线区分、旁注周次），不强求拉齐时间。
-     *  「最近」= 时点之前最近一个有价点；之前从没有价的取时点之后最近一个有价点
-     *  （2026-12-02 Eason：开着时清单里只剩「所有时点无数据」的产品） */
+     *  「最近」= 时点之前最近一个有价点；之前从没有价的取时点之后最近一个有价点 */
     placeMissingAtLastPrice?: boolean;
-    /** 双时点对照桶（不传 = 单时点摆位） */
-    compareBucket?: string | null;
     /** 勾选「折后价 + RRP」时将 RRP 纳入轴域与 rrpY 哑铃定位 */
     includeRrp?: boolean;
   } = {},
 ): PlacementModel {
   const useRrp = opts.priceTypes ? !opts.priceTypes.discounted : false;
   const priceOf = (pt: Series['points'][number] | undefined): number | null => (pt ? (useRrp ? pt.rrp : pt.price) : null);
-  const cmpBucket = opts.compareBucket ?? null;
   const raw = panels.map((p) => {
     const items: PlacementItem[] = [];
     for (const sel of p.sels) {
@@ -271,10 +263,6 @@ export function placementModelOf(
         const idx = endBucket == null ? -1 : s.points.findIndex((pt) => pt.bucketId === endBucket);
         const pt = idx >= 0 ? s.points[idx] : undefined;
         const price = priceOf(pt);
-        const cmpPt = cmpBucket != null && cmpBucket !== endBucket
-          ? s.points.find((x) => x.bucketId === cmpBucket)
-          : undefined;
-        const comparePrice = priceOf(cmpPt);
         // 上一有价桶 = 时点之前最近一个有价点（桶 id 字符串序 = 时间序）
         let prev: { bucketId: string; price: number; rrp: number | null } | null = null;
         if (endBucket != null) {
@@ -325,7 +313,6 @@ export function placementModelOf(
           staleWeek: stale ? nearest!.bucketId : null,
           y: null,
           yLabel: formatPrice(resolvedPrice, currency),
-          ...(comparePrice != null ? { comparePrice } : {}),
         });
       }
     }
@@ -335,7 +322,6 @@ export function placementModelOf(
     const out: number[] = [];
     if (it.price != null) {
       out.push(it.price);
-      if (it.comparePrice != null) out.push(it.comparePrice);
       if (opts.includeRrp && it.rrp != null && it.rrp > it.price) out.push(it.rrp);
     }
     return out;
@@ -353,16 +339,10 @@ export function placementModelOf(
         .sort((a, b) => b.it.price! - a.it.price! || a.i - b.i)
         .map(({ it }) => {
           const itemPrice = it.price!;
-          const cmpPrice = it.comparePrice ?? null;
           const rrpVal = opts.includeRrp && it.rrp != null && it.rrp > itemPrice ? it.rrp : null;
           return {
             ...it,
             y: domain ? placementYOf(domain, plotHeight, itemPrice) : null,
-            ...(cmpPrice != null ? {
-              comparePrice: cmpPrice,
-              compareY: domain ? placementYOf(domain, plotHeight, cmpPrice) : null,
-              compareDeltaPct: cmpPrice > 0 ? (itemPrice - cmpPrice) / cmpPrice : null,
-            } : {}),
             ...(rrpVal != null ? {
               rrpY: domain ? placementYOf(domain, plotHeight, rrpVal) : null,
             } : {}),

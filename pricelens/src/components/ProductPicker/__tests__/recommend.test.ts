@@ -21,6 +21,9 @@ import {
   PRICE_PRESET_N,
   PRICE_REC_N,
   recsFor,
+  selectNearestCompsInDraft,
+  TIER_PRICE_TOLERANCE,
+  tierNearestMatches,
   toggleDraftComp,
   withDraftMain,
   type Draft,
@@ -195,6 +198,79 @@ describe('toggleDraftComp / applyRecsToDraft / cardFromDraft', () => {
     const card: MainProduct = { id: 'c', main: null, compares: [], compareSources: { 'a|b': 'tier' } };
     expect(draftOfCard(card).src).toEqual({ 'a|b': 'tier' });
     expect(draftOfCard(null)).toEqual(emptyDraft());
+  });
+});
+
+describe('tierNearestMatches / selectNearestCompsInDraft（按档位 ≤15% 顺位快选）', () => {
+  it('严格限制在 15% 价差内，并按对比品牌顺位排定 top2 与 all', () => {
+    const ctx = ctxOf('tablet', 'RU');
+    const main = findMain(ctx, (sel) => isHuaweiModel(sel.modelId));
+    const within15 = priceMatches(main, TIER_PRICE_TOLERANCE, ctx);
+    expect(within15.every((c) => Math.abs(c.deltaPct) <= 0.15 + 1e-9)).toBe(true);
+
+    const reversedBrands = [...within15.map((c) => c.brand)].reverse();
+    const res = tierNearestMatches(main, reversedBrands, ctx);
+    expect(res.all.map((c) => c.brand)).toEqual(reversedBrands);
+    expect(res.top2).toEqual(res.all.slice(0, 2));
+    expect(res.all.every((c) => Math.abs(c.deltaPct) <= 0.15 + 1e-9)).toBe(true);
+    expect(tierNearestMatches(null, reversedBrands, ctx)).toEqual({ all: [], top2: [] });
+  });
+
+  it('无 15% 价差内竞品时不匹配任何品牌', () => {
+    const fakeMain: ProductSelection = { modelId: 'own-huawei-extreme', romram: '12+256GB', skuIds: [] };
+    const mkEntry = (modelId: string, usd: number): GroupPriceEntry => ({
+      sel: { modelId, romram: '12+256GB', skuIds: [] },
+      price: { usd, local: usd, period: '202648', points: 1, dropped: [] },
+      tier: '1000+',
+    });
+    const byGroup = new Map<string, GroupPriceEntry>([
+      [groupKeyOf(fakeMain.modelId, fakeMain.romram), mkEntry(fakeMain.modelId, 1000)],
+      [groupKeyOf('cmp-samsung-far', '12+256GB'), mkEntry('cmp-samsung-far', 1160)], // +16% > 15%
+      [groupKeyOf('cmp-apple-far', '12+256GB'), mkEntry('cmp-apple-far', 840)], // -16% < -15%
+    ]);
+    const res = tierNearestMatches(fakeMain, ['SAMSUNG', 'APPLE'], { industry: 'phone', countryCode: 'RU', byGroup });
+    expect(res).toEqual({ all: [], top2: [] });
+  });
+
+  it('selectNearestCompsInDraft：支持切前 2 顺位 / 扩到全部 / 缩回前 2 / 再点取消，且保留非匹配项', () => {
+    const ctx = ctxOf('tablet', 'RU');
+    const main = findMain(ctx, (sel) => isHuaweiModel(sel.modelId));
+    const fakeMatch = (brand: string, modelId: string, delta: number) => ({
+      sel: { modelId, romram: '12+256GB', skuIds: [] },
+      key: `${modelId}|12+256GB`,
+      brand,
+      name: modelId,
+      usd: 1000 + delta,
+      delta,
+      deltaPct: delta / 1000,
+      weeks: 5,
+    });
+    const m1 = fakeMatch('SAMSUNG', 'cmp-samsung-a', 20);
+    const m2 = fakeMatch('APPLE', 'cmp-apple-b', 40);
+    const m3 = fakeMatch('HONOR', 'cmp-honor-c', -10);
+    const manualOutOfTol: ProductSelection = { modelId: 'cmp-xiaomi-far', romram: '8+256GB', skuIds: [] };
+    const all = [m1, m2, m3];
+    const top2 = [m1, m2];
+
+    const d0: Draft = { main, comps: [manualOutOfTol], src: {} };
+    // 1. 选前 2 顺位（保留 manualOutOfTol）
+    const d1 = selectNearestCompsInDraft(d0, all, top2);
+    expect(d1.comps.map(selKey)).toEqual([selKey(manualOutOfTol), m1.key, m2.key]);
+    expect(d1.src[m1.key]).toBe('tier');
+    expect(d1.src[m2.key]).toBe('tier');
+
+    // 2. 切全部品牌
+    const d2 = selectNearestCompsInDraft(d1, all, all);
+    expect(d2.comps.map(selKey)).toEqual([selKey(manualOutOfTol), m1.key, m2.key, m3.key]);
+
+    // 3. 缩回前 2 顺位
+    const d3 = selectNearestCompsInDraft(d2, all, top2);
+    expect(d3.comps.map(selKey)).toEqual([selKey(manualOutOfTol), m1.key, m2.key]);
+
+    // 4. 再点一次前 2 顺位 → 取消这 2 个（仍保留 manualOutOfTol）
+    const d4 = selectNearestCompsInDraft(d3, all, top2);
+    expect(d4.comps.map(selKey)).toEqual([selKey(manualOutOfTol)]);
+    expect(d4.src).toEqual({});
   });
 });
 

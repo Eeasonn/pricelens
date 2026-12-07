@@ -8,7 +8,7 @@
 // 卡头时点、RRP / 折后价 / 环比三列）；点击框 = 与趋势图名称药丸相同（隐藏该产品，
 // 图例「已隐藏」恢复）。决策见 .impeccable/surfaces/placement-view.md。
 // ============================================================
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { EyeInvisibleOutlined, LineChartOutlined } from '@ant-design/icons';
 import type { CurrencyMode, Granularity, Industry } from '../../dataModel/types';
@@ -37,21 +37,13 @@ export function placementLineOf(it: Pick<PlacementItem, 'label'>): string {
   return [it.label.brand, it.label.model, it.label.config].filter(Boolean).join(' ');
 }
 
-/** 缺采清单标题（2026-12-02 Eason：「当勾选按最近有价显示时，该时点无价应该变成所有时点无数据了」）：
- *  开关关着 = 该时点没有价格的产品；开着 = 有价的都已按最近有价周摆进图，清单里只剩任何时点
- *  都没有价格的产品。标题与 aria 同源 */
-export function placementMissingTitle(lastPricedOn?: boolean): string {
-  return lastPricedOn ? '所有时点无数据' : '该时点无价';
-}
-
-/** 小图文字替代：按价格降序「品牌：型号 配置 价格」，缺采单列 */
-export function placementAriaOf(panelLabel: string, timeLabel: string, panel: PlacementPanelModel, hidden?: ReadonlySet<string>, missingLabel = '该时点无价'): string {
+/** 小图文字替代：按价格降序「品牌：型号 配置 价格」（仅列已摆位产品） */
+export function placementAriaOf(panelLabel: string, timeLabel: string, panel: PlacementPanelModel, hidden?: ReadonlySet<string>): string {
   const visible = panel.items.filter((it) => !(it.seriesKey && hidden?.has(it.seriesKey)));
   const priced = [...visible]
     .sort((a, b) => (b.price ?? 0) - (a.price ?? 0))
     .map((it) => `${it.label.brand}：${[it.label.model, it.label.config].filter(Boolean).join(' ')} ${it.yLabel}`);
-  const missing = panel.missing.map((it) => `${it.label.brand}：${[it.label.model, it.label.config].filter(Boolean).join(' ')} ${missingLabel}`);
-  return `${panelLabel} 摆位，时点 ${timeLabel}；${[...priced, ...missing].join('；') || '无产品'}`;
+  return `${panelLabel} 摆位，时点 ${timeLabel}；${priced.join('；') || '无产品'}`;
 }
 
 const fmtSignedPct = (v: number): string => {
@@ -76,9 +68,6 @@ export default function PlacementPanel(props: {
   /** 实测框高后本图所需绘图区高（> plotHeight 时由父层统一加高，保持共享轴一致） */
   onNeedHeight?: (key: string, h: number) => void;
   failed?: boolean;
-  /** 第六轮 E11「按最近有价显示」：该时点无价的产品按最近有价周价格摆位（空心点 / 虚线）。
-   *  开关在工具行时点旁（ColumnsView 一枚按钮管全部小图），本组件只读 */
-  lastPricedOn?: boolean;
   priceTypes?: { discounted: boolean; rrp: boolean };
   /** 共享轴域与产业（供档位交替底纹使用） */
   domain?: { min: number; max: number } | null;
@@ -160,8 +149,6 @@ export default function PlacementPanel(props: {
   const timeDate = props.endBucket ? placementDateOf(granularity, props.endBucket) : null;
   const cur = curCodeOf(currency);
   const changeLabel = granularity === 'week' ? '周环比' : granularity === 'month' ? '月环比' : '季环比';
-
-  const textBase: CSSProperties = { fontFamily: font.family, whiteSpace: 'normal', overflowWrap: 'anywhere' };
   const tierBandRects = useMemo(() => {
     if (!props.showTiers || currency !== 'usd' || !props.domain || !props.industry) return [];
     const dom = props.domain;
@@ -218,7 +205,6 @@ export default function PlacementPanel(props: {
                 && Math.abs(it.price - refBench.price) / Math.max(1, refBench.price) > 0.05
                 && Math.abs(it.price - refBench.price) > 50 * perUsd);
             const stale = it.stale === true;
-            const cmpY = it.compareY ?? null;
             const rrpY = props.showRrpDumbbell ? (it.rrpY ?? null) : null;
             const bCol = brandColorOf(it.brand);
             return (
@@ -227,33 +213,6 @@ export default function PlacementPanel(props: {
                   <g data-testid="placement-rrp-dumbbell" opacity={0.55}>
                     <line x1={PLACEMENT_DOT_X} x2={PLACEMENT_DOT_X} y1={rrpY} y2={y} stroke={color.mute} strokeWidth={1.2} />
                     <line x1={PLACEMENT_DOT_X - 3} x2={PLACEMENT_DOT_X + 3} y1={rrpY} y2={rrpY} stroke={color.mute} strokeWidth={1.2} />
-                  </g>
-                )}
-                {cmpY != null && (
-                  <g data-testid="placement-ghost-shift">
-                    <line
-                      x1={PLACEMENT_DOT_X}
-                      x2={PLACEMENT_DOT_X}
-                      y1={cmpY}
-                      y2={y}
-                      stroke={bCol}
-                      strokeWidth={1.2}
-                      strokeDasharray="2 2"
-                      opacity={0.75}
-                    />
-                    {Math.abs(y - cmpY) >= 6 && (
-                      <path
-                        d={
-                          y < cmpY
-                            ? `M ${PLACEMENT_DOT_X - 2.5} ${y + 5} L ${PLACEMENT_DOT_X} ${y + 1.5} L ${PLACEMENT_DOT_X + 2.5} ${y + 5}`
-                            : `M ${PLACEMENT_DOT_X - 2.5} ${y - 5} L ${PLACEMENT_DOT_X} ${y - 1.5} L ${PLACEMENT_DOT_X + 2.5} ${y - 5}`
-                        }
-                        fill="none"
-                        stroke={bCol}
-                        strokeWidth={1.2}
-                      />
-                    )}
-                    <circle cx={PLACEMENT_DOT_X} cy={cmpY} r={3.5} fill={color.canvas} stroke={bCol} strokeWidth={1.4} opacity={0.75} />
                   </g>
                 )}
                 <path
@@ -297,8 +256,6 @@ export default function PlacementPanel(props: {
             : Math.abs(peerAbsDiff ?? 0) < 1
               ? '同价'
               : `${peerPctDiff > 0 ? '+' : '−'}${Math.round(Math.abs(peerPctDiff) * 100)}%`;
-          const shiftPct = it.compareDeltaPct ?? null;
-          const hasShift = shiftPct != null && Math.abs(shiftPct) >= 0.005;
           const pinMode = props.onPinBenchmark != null;
           const borderSide = isPinnedCard
             ? `2px solid ${color.ink}`
@@ -309,7 +266,7 @@ export default function PlacementPanel(props: {
                 : own
                   ? `1px solid ${trackColors.fillStrong}`
                   : `1px solid ${color.hairline}`;
-          const hasMetaBadges = Boolean((sameBandPeer && peerBadgeText) || (hasShift && shiftPct != null) || (it.stale && it.staleWeek));
+          const hasMetaBadges = Boolean((sameBandPeer && peerBadgeText) || (it.stale && it.staleWeek));
           return (
             <button
               key={itemId}
@@ -531,24 +488,6 @@ export default function PlacementPanel(props: {
                         {peerBadgeText}
                       </span>
                     )}
-                    {hasShift && shiftPct != null && (
-                      <span
-                        data-testid="placement-shift-badge"
-                        className="tnum"
-                        title={it.comparePrice != null ? `对比期 ${formatPrice(Math.round(it.comparePrice), currency)} → ${it.yLabel}` : undefined}
-                        style={{
-                          fontSize: 10,
-                          lineHeight: '14px',
-                          fontWeight: 600,
-                          padding: '0 4px',
-                          borderRadius: 4,
-                          background: shiftPct < 0 ? color.warningSoft : selectSoft,
-                          color: shiftPct < 0 ? color.attentionInk : selectSoftInk,
-                        }}
-                      >
-                        {fmtSignedPct(shiftPct)}
-                      </span>
-                    )}
                     {/* 按最近有价摆位：旁注周次，说明这个价取自哪一周（空心点 / 虚线同义） */}
                     {it.stale && it.staleWeek ? (
                       <span className="tnum" style={{ fontSize: 10, lineHeight: '14px', fontWeight: 400, color: color.mute, whiteSpace: 'nowrap' }}>
@@ -567,34 +506,10 @@ export default function PlacementPanel(props: {
               ? '数据加载异常，请刷新重试'
               : panel.items.length > 0
                 ? '该组已选产品均已隐藏，点击顶部图例恢复'
-                : props.lastPricedOn
-                  ? '该组已选产品在所有时点均无价格'
-                  : '该组已选产品在该时点均无价格'}
+                : '该组已选产品在所有时点均无价格'}
           </div>
         )}
       </div>
-      {/* 该时点无价：单列在小图底部，不进轴、不造点。「按最近有价显示」的开关在工具行时点旁
-          （2026-12-02 Eason：从每张小图底部挪到上面、一个按钮管全部）；开启后有价的缺采产品摆到图上、
-          从本清单退出，清单里只剩任何时点都没有价格的产品——标题随之写成「所有时点无数据」
-          （2026-12-02 Eason），与 aria 同源（placementMissingTitle） */}
-      {panel.missing.length > 0 && (
-        <div data-testid="placement-missing" style={{ borderTop: `1px solid ${color.hairline}`, margin: `0 4px`, padding: `${space.sm - 2}px 0 ${space.sm}px`, display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <span data-testid="placement-missing-title" style={{ fontSize: fontSize.caption, lineHeight: '16px', fontWeight: 600, color: color.body }}>{placementMissingTitle(props.lastPricedOn)}</span>
-          {panel.missing.map((it) => (
-            <div key={`${it.seriesKey ?? it.selKey}`} style={{ ...textBase, fontSize: fontSize.caption, lineHeight: '16px' }}>
-              <span style={{ color: color.body }}>{[it.label.model, it.label.config].filter(Boolean).join(' ')}</span>
-              {it.lastPriced && (
-                <span style={{ color: color.mute }}>
-                  {' · 最近有价 '}
-                  <span className="tnum">{placementBucketLabel(granularity, it.lastPriced.bucketId)}</span>
-                  {' · '}
-                  <span className="tnum" style={{ fontFamily: font.family }}>{formatPrice(Math.round(it.lastPriced.price), currency)}</span>
-                </span>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
       {/* 悬停卡：与趋势图浮卡同一卡片语言（第六轮：卡头时点在左、币种缩写右上角；表头不带括号币种；
           RRP / 折后价 / 环比 三列数值与表头一律居右、列间细竖线；环比只用文字色不带底色；字号 12 / 表头 11；
           产品名折行不截断）。portal + fixed，不被横滑容器裁剪 */}

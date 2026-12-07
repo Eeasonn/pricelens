@@ -30,6 +30,7 @@ import type { ProductSelection } from '../../state/filtersTypes';
 import { G } from './pickerGeometry';
 import { prefersReducedMotion } from '../../theme/motion';
 import { displayNameOf } from './displayName';
+import PickerListScrollBar from './PickerListScrollBar';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 export const COMP_PAGE_SIZE = G.tierCols - 1; // 竞品每页 2 列（主列固定占第 3 列）
@@ -323,6 +324,7 @@ export default function TierBoardView({
   // ---- 几何：单个二维滚动容器 + sticky 列/头，从 scrollEl.clientWidth 量取列宽（已扣滚动条），物理消除撕裂 ----
   const boardRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const multiScrollRef = useRef<HTMLDivElement>(null);
   const [colW, setColW] = useState((G.innerW - 2 * G.tierGap) / G.tierCols);
   useLayoutEffect(() => {
     const el = scrollRef.current ?? boardRef.current;
@@ -523,8 +525,11 @@ export default function TierBoardView({
       <div ref={boardRef} data-testid="tier-board" style={{ display: 'flex', gap: G.tierGap, height, minWidth: 0 }} role="listbox" aria-label="按档位选品">
         <div style={{ flex: '0 0 44%', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
           {headCell(mainCol, 0, 'none')}
-          <div className="lpl-tier-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', display: 'flex', flexDirection: 'column' }}>
-            {emptyCol ? emptyNode : colBody(mainCol, 0, '1 1 auto')}
+          <div className="lpl-vbar-row" style={{ flex: 1, minHeight: 0 }}>
+            <div ref={multiScrollRef} className="lpl-tier-scroll lpl-picker-list" style={{ flex: '1 1 0', minWidth: 0, overflowY: 'auto', overflowX: 'hidden', display: 'flex', flexDirection: 'column' }}>
+              {emptyCol ? emptyNode : colBody(mainCol, 0, '1 1 auto')}
+            </div>
+            <PickerListScrollBar listRef={multiScrollRef} ariaLabel="按档位主品列表纵向滑动块" />
           </div>
         </div>
         <div data-testid="tier-trail-col" style={{ flex: '1 1 0', minWidth: 0, display: 'flex', paddingTop: G.brandHeadH }}>
@@ -535,54 +540,61 @@ export default function TierBoardView({
   }
   return (
     <div
-      ref={scrollRef}
+      ref={boardRef}
       data-testid="tier-board"
-      className="lpl-tier-scroll lpl-tier-scroll-h"
-      style={{ height, overflowX: 'auto', overflowY: 'auto', position: 'relative', minWidth: 0 }}
+      className="lpl-vbar-row"
+      style={{ height, minWidth: 0 }}
       role="listbox"
       aria-label="按档位选品"
     >
-      {emptyCol ? emptyNode : (
-        <div style={{ display: 'flex', alignItems: 'stretch', width: 'max-content', minWidth: '100%' }}>
-          {mainCol && (
-            <div
-              style={{
-                position: 'sticky',
-                left: 0,
-                zIndex: 3,
-                flex: '0 0 auto',
-                width: colW + G.tierGap,
-                paddingRight: G.tierGap,
-                boxSizing: 'border-box',
-                background: color.canvas,
-                display: 'flex',
-                flexDirection: 'column',
-              }}
-            >
-              <div style={{ position: 'sticky', top: 0, zIndex: 2, background: color.canvas }}>
-                {headCell(mainCol, 0, 'none')}
-              </div>
-              {colBody(mainCol, 0, '1 1 auto')}
-            </div>
-          )}
-          <div
-            data-testid="tier-comp-track"
-            style={{ position: 'relative', zIndex: 1, display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}
-          >
-            {compCols.map((col, i) => (
+      <div
+        ref={scrollRef}
+        className="lpl-tier-scroll lpl-tier-scroll-h lpl-picker-list"
+        style={{ flex: '1 1 0', height: '100%', overflowX: 'auto', overflowY: 'auto', position: 'relative', minWidth: 0 }}
+      >
+        {emptyCol ? emptyNode : (
+          <div style={{ display: 'flex', alignItems: 'stretch', width: 'max-content', minWidth: '100%' }}>
+            {mainCol && (
               <div
-                key={col.brand}
-                style={{ flex: `0 0 ${colW}px`, display: 'flex', flexDirection: 'column', minWidth: 0 }}
+                style={{
+                  position: 'sticky',
+                  left: 0,
+                  zIndex: 3,
+                  flex: '0 0 auto',
+                  width: colW + G.tierGap,
+                  paddingRight: G.tierGap,
+                  boxSizing: 'border-box',
+                  background: color.canvas,
+                  display: 'flex',
+                  flexDirection: 'column',
+                }}
               >
                 <div style={{ position: 'sticky', top: 0, zIndex: 2, background: color.canvas }}>
-                  {headCell(col, i + 1, 'none')}
+                  {headCell(mainCol, 0, 'none')}
                 </div>
-                {colBody(col, i + 1, '1 1 auto')}
+                {colBody(mainCol, 0, '1 1 auto')}
               </div>
-            ))}
+            )}
+            <div
+              data-testid="tier-comp-track"
+              style={{ position: 'relative', zIndex: 1, display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}
+            >
+              {compCols.map((col, i) => (
+                <div
+                  key={col.brand}
+                  style={{ flex: `0 0 ${colW}px`, display: 'flex', flexDirection: 'column', minWidth: 0 }}
+                >
+                  <div style={{ position: 'sticky', top: 0, zIndex: 2, background: color.canvas }}>
+                    {headCell(col, i + 1, 'none')}
+                  </div>
+                  {colBody(col, i + 1, '1 1 auto')}
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
+      <PickerListScrollBar listRef={scrollRef} ariaLabel="按档位列表纵向滑动块" />
     </div>
   );
 }

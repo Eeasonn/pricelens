@@ -17,7 +17,7 @@
 // ============================================================
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Popover, Switch, Tooltip } from 'antd';
-import { CheckOutlined, CloseOutlined, DownOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
+import { CheckOutlined, CloseOutlined, DownOutlined, LockOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import type { Industry } from '../../dataModel/types';
@@ -27,7 +27,7 @@ import { color, font, formatPrice, radius, selectSoftInk } from '../../theme/tok
 import TemplateRow from './TemplateRow';
 import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, configTextOf, defaultColorSkuIds, modelNameOf, referencePriceOf, type ModelNode } from '../ProductCascader/tree';
-import { ColorChip, EDITABLE_BORDER, POPOVER_Z, useTopEscClose, useTreeData } from './pickerBits';
+import { ColorChip, colorLabelOf, EDITABLE_BORDER, POPOVER_Z, useTopEscClose, useTreeData } from './pickerBits';
 import { recordMainsChange } from './mainsUndo';
 import { G } from './pickerGeometry';
 import { MainsUndoBar } from './mainsUndo';
@@ -131,8 +131,8 @@ const NOTCH_BOX_STYLE: CSSProperties = {
 };
 
 /** 产品行（圆角框）：isMain = 标题行（承载主品，浅蓝）；点行 → 进入该组的编辑态。
- *  deletable = 行首可换成 ×（竞品行；分卡模式下主品行也可移除） */
-export function GroupRow({ card, sel, isMain, deletable, onOpen }: { card: MainProduct; sel: ProductSelection; isMain: boolean; deletable?: boolean; onOpen: () => void }) {
+ *  readOnly = 品牌 / 合并模式下只读展示，不允许原地编辑 / 删除；deletable = 行首可换成 × */
+export function GroupRow({ card, sel, isMain, deletable, readOnly, onOpen }: { card: MainProduct; sel: ProductSelection; isMain: boolean; deletable?: boolean; readOnly?: boolean; onOpen: () => void }) {
   const { state, actions } = useFilters();
   const { romramByKey, fullTree } = useTreeData();
   const [specSync] = useSpecSync();
@@ -155,20 +155,24 @@ export function GroupRow({ card, sel, isMain, deletable, onOpen }: { card: MainP
   };
   const price = referencePriceOf(node, state.currency);
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+  const canDelete = !readOnly && !!deletable;
+  const specLabel = configTextOf(sel.romram);
+  const colorText = readOnly ? colorLabelOf(node, sel.skuIds) : '';
   return (
     <div
       data-testid="product-group-row"
       data-main={isMain ? 'true' : undefined}
-      className="lpl-picker-row lpl-product-row"
-      onClick={(event) => { event.stopPropagation(); onOpen(); }}
-      style={{ position: 'relative', display: 'flex', alignItems: 'center', columnGap: 6, minWidth: 0, ...ROW_BOX, padding: `0 ${G.rowPadX}px`, background: isMain ? MAIN_TINT : color.canvas, cursor: 'pointer' }}
+      data-readonly={readOnly ? 'true' : undefined}
+      className={readOnly ? 'lpl-product-row' : 'lpl-picker-row lpl-product-row'}
+      onClick={readOnly ? undefined : (event) => { event.stopPropagation(); onOpen(); }}
+      style={{ position: 'relative', display: 'flex', alignItems: 'center', columnGap: 6, minWidth: 0, ...ROW_BOX, padding: `0 ${G.rowPadX}px`, background: isMain ? MAIN_TINT : color.canvas, cursor: readOnly ? 'default' : 'pointer' }}
     >
       <span
-        className={deletable ? 'lpl-row-lead has-delete' : 'lpl-row-lead'}
+        className={canDelete ? 'lpl-row-lead has-delete' : 'lpl-row-lead'}
         style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: LEAD_W, flexShrink: 0, alignSelf: 'stretch' }}
       >
         <span className="lpl-dot" style={{ display: 'inline-flex', transition: 'opacity 120ms ease' }}><BrandDot brand={brand} /></span>
-        {deletable && (
+        {canDelete && (
           <button
             type="button"
             className="lpl-row-delete lpl-hit"
@@ -184,58 +188,85 @@ export function GroupRow({ card, sel, isMain, deletable, onOpen }: { card: MainP
           </button>
         )}
       </span>
-      <button
-        type="button"
-        data-testid="product-group-select-trigger"
-        aria-label={`编辑产品组：${fullName}`}
-        title={`${fullName} · 点击编辑整个产品组`}
-        onClick={(event) => { event.stopPropagation(); onOpen(); }}
-        style={{ display: 'inline-flex', alignItems: 'center', flex: '1 1 auto', gap: 6, minWidth: 0, height: '100%', padding: 0, border: 'none', background: 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
-      >
-        <span style={{ flexShrink: 0, fontSize: 12, fontWeight: isMain ? 600 : 400, color: color.mute }}>{brandLabelOf(brand)}</span>
-        <span data-testid={isMain ? 'group-main-name' : undefined} className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12, fontWeight: isMain ? 700 : 500, color: color.ink }}>{modelNameWithoutBrand(brand, modelNameOf(sel.modelId))}</span>
-      </button>
-      <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 1000, minWidth: 40, maxWidth: 104 }}>
-        <ConfigChip
-          sel={sel}
-          model={model}
-          onChoose={(next) => {
-            if (!specSync) {
-              const k = selKey(sel);
-              write(selections().map((item) => (selKey(item) === k ? next : item)));
-              return;
-            }
-            const nodesByModel = groupNodesByModel(romramByKey.values());
-            let syncedTotal = 0;
-            const nextMains = state.mains.map((item) => {
-              if (item.id !== card.id) return item;
-              const res = syncGroupSpecs(item, sel, next, nodesByModel, state.currency, state.countryCode);
-              syncedTotal += res.syncedCount;
-              return res.card;
-            });
-            if (syncedTotal > 0) {
-              recordMainsChange(`已同步 ${modelNameOf(sel.modelId)} 及同组 ${syncedTotal} 款规格`, state.mains, nextMains, { countryCode: state.countryCode, industry: state.industry });
-            }
-            actions.setMains(nextMains);
-          }}
-        />
-      </span>
-      <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 1000 }}>
-        <ColorChip
-          node={node}
-          skuIds={sel.skuIds}
-          tone="soft"
-          currency={state.currency}
-          onToggle={(skuId, next) => {
-            const skuIds = next ? [...new Set([...sel.skuIds, skuId])] : sel.skuIds.filter((id) => id !== skuId);
-            if (skuIds.length) {
-              const k = selKey(sel);
-              write(selections().map((item) => (selKey(item) === k ? { ...sel, skuIds } : item)));
-            }
-          }}
-          onReset={() => { if (node) { const k = selKey(sel); write(selections().map((item) => (selKey(item) === k ? { ...sel, skuIds: defaultColorSkuIds(node) } : item))); } }}
-        />
-      </span>
+      {readOnly ? (
+        <span
+          title={`${fullName} · 仅预览，请在「产品组」编辑`}
+          style={{ display: 'inline-flex', alignItems: 'center', flex: '1 1 auto', gap: 6, minWidth: 0, height: '100%', textAlign: 'left' }}
+        >
+          <span style={{ flexShrink: 0, fontSize: 12, fontWeight: isMain ? 600 : 400, color: color.mute }}>{brandLabelOf(brand)}</span>
+          <span data-testid={isMain ? 'group-main-name' : undefined} className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12, fontWeight: isMain ? 700 : 500, color: color.ink }}>{modelNameWithoutBrand(brand, modelNameOf(sel.modelId))}</span>
+        </span>
+      ) : (
+        <button
+          type="button"
+          data-testid="product-group-select-trigger"
+          aria-label={`编辑产品组：${fullName}`}
+          title={`${fullName} · 点击编辑整个产品组`}
+          onClick={(event) => { event.stopPropagation(); onOpen(); }}
+          style={{ display: 'inline-flex', alignItems: 'center', flex: '1 1 auto', gap: 6, minWidth: 0, height: '100%', padding: 0, border: 'none', background: 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
+        >
+          <span style={{ flexShrink: 0, fontSize: 12, fontWeight: isMain ? 600 : 400, color: color.mute }}>{brandLabelOf(brand)}</span>
+          <span data-testid={isMain ? 'group-main-name' : undefined} className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12, fontWeight: isMain ? 700 : 500, color: color.ink }}>{modelNameWithoutBrand(brand, modelNameOf(sel.modelId))}</span>
+        </button>
+      )}
+      {readOnly ? (
+        <>
+          {specLabel && (
+            <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.body, flexShrink: 0, whiteSpace: 'nowrap', background: color.canvasSoft2, padding: '1px 7px', borderRadius: radius.pill }}>
+              {specLabel}
+            </span>
+          )}
+          {colorText && (
+            <span className="lpl-ellipsis" title={colorText} style={{ fontSize: 11, color: color.mute, flexShrink: 1000, maxWidth: 84, background: color.canvasSoft2, padding: '1px 7px', borderRadius: radius.pill, whiteSpace: 'nowrap' }}>
+              {colorText}
+            </span>
+          )}
+        </>
+      ) : (
+        <>
+          <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 1000, minWidth: 40, maxWidth: 104 }}>
+            <ConfigChip
+              sel={sel}
+              model={model}
+              onChoose={(next) => {
+                if (!specSync) {
+                  const k = selKey(sel);
+                  write(selections().map((item) => (selKey(item) === k ? next : item)));
+                  return;
+                }
+                const nodesByModel = groupNodesByModel(romramByKey.values());
+                let syncedTotal = 0;
+                const nextMains = state.mains.map((item) => {
+                  if (item.id !== card.id) return item;
+                  const res = syncGroupSpecs(item, sel, next, nodesByModel, state.currency, state.countryCode);
+                  syncedTotal += res.syncedCount;
+                  return res.card;
+                });
+                if (syncedTotal > 0) {
+                  recordMainsChange(`已同步 ${modelNameOf(sel.modelId)} 及同组 ${syncedTotal} 款规格`, state.mains, nextMains, { countryCode: state.countryCode, industry: state.industry });
+                }
+                actions.setMains(nextMains);
+              }}
+            />
+          </span>
+          <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 1000 }}>
+            <ColorChip
+              node={node}
+              skuIds={sel.skuIds}
+              tone="soft"
+              currency={state.currency}
+              onToggle={(skuId, next) => {
+                const skuIds = next ? [...new Set([...sel.skuIds, skuId])] : sel.skuIds.filter((id) => id !== skuId);
+                if (skuIds.length) {
+                  const k = selKey(sel);
+                  write(selections().map((item) => (selKey(item) === k ? { ...sel, skuIds } : item)));
+                }
+              }}
+              onReset={() => { if (node) { const k = selKey(sel); write(selections().map((item) => (selKey(item) === k ? { ...sel, skuIds: defaultColorSkuIds(node) } : item))); } }}
+            />
+          </span>
+        </>
+      )}
       {/* 价格贴右缘：行尾不再给删除按钮留位（Eason 2026-12-01 深夜第四轮） */}
       <span data-testid="product-group-price" className="tnum" style={{ ...NUM, minWidth: G.priceMinW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: price == null ? color.mute : color.mute, whiteSpace: 'nowrap' }}>
         {price == null ? '暂无价格' : formatPrice(Math.round(price), state.currency)}
@@ -250,17 +281,16 @@ export function cardTitle(card: MainProduct): string {
 }
 
 export interface CardRow { sel: ProductSelection; card: MainProduct; isMain: boolean }
-export interface ListCard { key: string; /** 卡左上角的标（产品组 / 合并 = 序号 1 / 2 / 3；品牌 = 品牌名） */ title: string; /** 无障碍名（产品组 = 主品名） */ ariaLabel: string; /** 卡的形态：产品组卡（合并档也是它）/ 品牌卡 */ kind: 'compare' | 'brand'; card: MainProduct | null; brand?: string; rows: CardRow[] }
+export interface ListCard { key: string; /** 卡左上角的标（产品组 = 序号 1 / 2 / 3；品牌 = 品牌名；合并 = 合并展示） */ title: string; /** 无障碍名（产品组 = 主品名） */ ariaLabel: string; /** 卡的形态：产品组卡（可编辑）/ 品牌卡（只读）/ 合并卡（只读） */ kind: 'compare' | 'brand' | 'merge'; card: MainProduct | null; brand?: string; rows: CardRow[] }
 
-/** 列表卡片（纯函数）：产品组 / 合并 = 每组一张卡（组名 = 主品名）；品牌 = 按分列图同一依据
- *  （columnsOf）重排成小卡片、左上角写品牌名——行 = 该品牌下的在册产品，记着它所属的产品组（点行进该组编辑、
- *  × 从该组移除；同款只在它当主品的那组，否则首次出现的那组） */
+/** 列表卡片（纯函数）：产品组 = 每组一张可编辑卡；品牌 = 按分列图同一依据重排（只读预览）；
+ *  合并 = 全部在册产品合并去重单卡（只读预览） */
 export function listCardsOf(
   mains: readonly MainProduct[],
   basis: DisplayBasis,
   ctx: { industry: Industry; countryCode: string; brandOrder: readonly string[] },
 ): ListCard[] {
-  if (basis !== 'brand') {
+  if (basis === 'compare') {
     // Eason 2026-12-02：卡左上角不写产品名（和标题行重复），改成序号 1 / 2 / 3
     return mains.map((card, index) => ({
       key: card.id,
@@ -271,6 +301,27 @@ export function listCardsOf(
       rows: [card.main ? { sel: card.main, card, isMain: true } : null, ...card.compares.map((sel) => ({ sel, card, isMain: false }))]
         .filter((r): r is CardRow => r != null),
     }));
+  }
+  if (basis === 'merge') {
+    if (!mains.length) return [];
+    const seen = new Set<string>();
+    const rows: CardRow[] = [];
+    for (const c of mains) {
+      if (!c.main) continue;
+      const k = selKey(c.main);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      rows.push({ sel: c.main, card: c, isMain: true });
+    }
+    for (const c of mains) {
+      for (const sel of c.compares) {
+        const k = selKey(sel);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        rows.push({ sel, card: c, isMain: false });
+      }
+    }
+    return [{ key: 'merge|all', title: '合并展示', ariaLabel: '合并展示', kind: 'merge', card: null, rows }];
   }
   const ownerOf = (sel: ProductSelection): CardRow => {
     const k = selKey(sel);
@@ -291,8 +342,8 @@ export function listCardsOf(
   }));
 }
 
-/** 卡片单位（产品组 / 合并 = 组，品牌 = 品牌） */
-export const cardUnitOf = (basis: DisplayBasis): string => (basis === 'brand' ? '品牌' : '组');
+/** 卡片单位（产品组 = 组，品牌 = 品牌，合并 = 合并） */
+export const cardUnitOf = (basis: DisplayBasis): string => (basis === 'brand' ? '品牌' : basis === 'merge' ? '合并' : '组');
 
 /** 「添加产品组」主按钮：底色同主品行的浅蓝、字色 ink（Eason 2026-12-04：不要深灰）；悬停由 .lpl-pk-add 再加深一档蓝 */
 const ADD_MAIN: CSSProperties = { height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: MAIN_TINT, color: color.ink, font: 'inherit', fontSize: 12, fontWeight: 500, cursor: 'pointer' };
@@ -300,7 +351,7 @@ const ADD_MAIN: CSSProperties = { height: 32, display: 'flex', alignItems: 'cent
 const ADD_MULTI: CSSProperties = { ...ADD_MAIN, padding: '0 14px', background: color.canvas, color: color.body };
 
 export default function GroupCardList({
-  cards, basis, scrollToEndKey, onOpenGroup, onCreateGroup, onSaveTemplate,
+  cards, basis, scrollToEndKey, onOpenGroup, onCreateGroup, onSaveTemplate, onSwitchToGroup,
 }: {
   /** listCardsOf 产出（全部卡片，已按当前显示依据排好；全量渲染，列表上下滚动） */
   cards: ListCard[];
@@ -312,9 +363,12 @@ export default function GroupCardList({
   /** 添加产品组：单选（一个主品 + 手挑竞品）/ 多选（单品牌多主品，自动带出；Eason 2026-12-01 深夜） */
   onCreateGroup: (kind: 'single' | 'multi') => void;
   onSaveTemplate: (card: MainProduct) => void;
+  /** 品牌 / 合并只读视图下点击「去产品组编辑」切回产品组模式 */
+  onSwitchToGroup?: () => void;
 }) {
   const { state, actions } = useFilters();
   const mains = state.mains;
+  const readOnly = basis !== 'compare';
   const listRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (!scrollToEndKey) return;
@@ -336,16 +390,49 @@ export default function GroupCardList({
       </button>
     </>
   );
+  const switchToGroupBtn = onSwitchToGroup && (
+    <button
+      type="button"
+      data-testid="picker-switch-to-group-edit"
+      onClick={onSwitchToGroup}
+      className="lpl-pk-ghost lpl-pk-add"
+      style={{
+        height: 26,
+        padding: '0 10px',
+        borderRadius: radius.control,
+        border: `1px solid ${EDITABLE_BORDER}`,
+        background: MAIN_TINT,
+        color: selectSoftInk,
+        font: 'inherit',
+        fontSize: 12,
+        fontWeight: 600,
+        cursor: 'pointer',
+        whiteSpace: 'nowrap',
+        flexShrink: 0,
+      }}
+    >
+      去产品组编辑
+    </button>
+  );
   // 列表区不参与撑宽面板（面板宽 = 顶栏内容宽，见 ProductPickerModal）：inline-size 容器把卡片的固有宽隔开，
   // 卡片随面板宽排布，放不下的名称照旧省略号
   return (
     <div data-testid="group-card-list" style={{ padding: `8px ${G.panelPadX}px ${G.panelPadX}px`, display: 'flex', flexDirection: 'column', gap: 8, contain: 'inline-size' }}>
-      <TemplateRow />
-      <MainsUndoBar />
+      {!readOnly && <TemplateRow />}
+      {!readOnly && <MainsUndoBar />}
       {mains.length === 0 ? (
         <div data-testid="picker-empty" style={{ borderRadius: G.cardRadius, border: `1px solid ${color.hairline}`, padding: 24, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-          <span style={{ fontSize: 12, color: color.mute }}>还没有产品组：先选 1 个主关注品，再挑 2–3 个竞品</span>
-          <span style={{ display: 'inline-flex', gap: 8 }}>{addButtons(true)}</span>
+          {readOnly ? (
+            <>
+              <span style={{ fontSize: 12, color: color.mute }}>还没有产品组，请前往「产品组」添加</span>
+              {switchToGroupBtn}
+            </>
+          ) : (
+            <>
+              <span style={{ fontSize: 12, color: color.mute }}>还没有产品组：先选 1 个主关注品，再挑 2–3 个竞品</span>
+              <span style={{ display: 'inline-flex', gap: 8 }}>{addButtons(true)}</span>
+            </>
+          )}
         </div>
       ) : (
         <div className="lpl-vbar-row">
@@ -359,7 +446,7 @@ export default function GroupCardList({
                   data-testid="group-card"
                   data-basis={item.kind}
                   aria-label={item.ariaLabel}
-                  onClick={(e) => {
+                  onClick={readOnly ? undefined : (e) => {
                     const t = e.target as Element;
                     if (t !== e.currentTarget && t.closest('button, [role="button"], input, a, .ant-popover')) return;
                     if (card) onOpenGroup(card.id, 'tier');
@@ -418,15 +505,16 @@ export default function GroupCardList({
                       </>
                     )
                   ) : (
-                    // 品牌卡：组栏 = 品牌名（没有产品组级动作）
-                    <div data-testid="group-strip" style={{ height: 24, display: 'flex', alignItems: 'center', gap: 2, padding: `0 2px 0 ${G.rowPadX + G.cardInset + 1}px` }}>
+                    // 品牌 / 合并只读卡：组栏 = 品牌名或「合并展示」+ 右侧款数
+                    <div data-testid="group-strip" style={{ height: 24, display: 'flex', alignItems: 'center', gap: 6, padding: `0 6px 0 ${G.rowPadX + G.cardInset + 1}px` }}>
                       <span data-testid="group-title" className="lpl-ellipsis" style={{ flex: 1, minWidth: 0, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: color.ink }}>
                         {item.brand && <BrandDot brand={item.brand} />}
                         <span className="lpl-ellipsis">{item.title}</span>
                       </span>
+                      <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0 }}>{item.rows.length} 款</span>
                     </div>
                   )}
-                  {/* 产品行：标题行 = 主关注品（圆角框、浅蓝）；分卡模式下同款若在某组是主品，那一行同样浅蓝 */}
+                  {/* 产品行：标题行 = 主关注品（圆角框、浅蓝）；只读视图仅展示，不可点编辑或删行 */}
                   {item.rows.length === 0 && card && (
                     <div style={{ ...ROW_BOX, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 12, color: color.mute }}>
                       <span style={{ width: LEAD_W, flexShrink: 0 }} />
@@ -439,7 +527,8 @@ export default function GroupCardList({
                       card={owner}
                       sel={sel}
                       isMain={isMain}
-                      deletable={item.kind !== 'compare' || !isMain}
+                      readOnly={readOnly}
+                      deletable={!readOnly && (item.kind !== 'compare' || !isMain)}
                       onOpen={() => onOpenGroup(owner.id, isMain ? 'tier' : 'product')}
                     />
                   ))}
@@ -456,9 +545,32 @@ export default function GroupCardList({
           <PickerListScrollBar listRef={listRef} />
         </div>
       )}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8 }} data-testid="picker-add-group">
-        {addButtons(false)}
-      </div>
+      {mains.length > 0 && (readOnly ? (
+        <div
+          data-testid="picker-readonly-bar"
+          style={{
+            boxSizing: 'border-box',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            padding: '6px 10px',
+            borderRadius: radius.control,
+            border: `1px solid ${color.hairline}`,
+            background: color.canvasSoft,
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: color.body, minWidth: 0 }}>
+            <LockOutlined aria-hidden style={{ fontSize: 12, color: color.mute, flexShrink: 0 }} />
+            <span className="lpl-ellipsis">{basis === 'brand' ? '品牌' : '合并'}视图仅预览，请在「产品组」编辑</span>
+          </span>
+          {switchToGroupBtn}
+        </div>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8 }} data-testid="picker-add-group">
+          {addButtons(false)}
+        </div>
+      ))}
     </div>
   );
 }

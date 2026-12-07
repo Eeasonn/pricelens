@@ -651,6 +651,10 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     await waitFor(() => expect(screen.getAllByTestId('placement-panel').length).toBe(2));
     expect(screen.queryByRole('button', { name: '轴同步' })).toBeNull();
     expect(screen.queryByTestId('axis-sync-dock')).toBeNull();
+    expect(screen.queryByTestId('placement-time')).toBeNull();
+    expect(screen.queryByTestId('placement-compare-select')).toBeNull();
+    expect(screen.queryByTestId('placement-lastpriced-toggle')).toBeNull();
+    expect(screen.queryByTestId('placement-missing')).toBeNull();
     const row = within(screen.getByTestId('chart-tool-row'));
     expect(row.queryByText('平滑', { exact: true })).toBeNull();
     const all = Array.from(screen.getByTestId('chart-tool-row').querySelectorAll('*'));

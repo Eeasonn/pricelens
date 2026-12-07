@@ -50,7 +50,7 @@ describe('摆位图增强（多列网格 / 锚定对标 / 双时点变化 / RRP 
     expect(placementGridOf(9)).toBe(6);
   });
 
-  it('placementModelOf：双时点 compareBucket + includeRrp 扩大共享域并输出 compareY / rrpY', () => {
+  it('placementModelOf：includeRrp 扩大共享域并输出 rrpY（已移除双时点对比字段）', () => {
     const hwSel = mkSel('hw-mate-80', '16+512GB');
     const apSel = mkSel('ap-ip-17', '12+256GB');
     const panels: PlacementPanelInput[] = [
@@ -77,12 +77,10 @@ describe('摆位图增强（多列网格 / 锚定对标 / 双时点变化 / RRP 
     ];
     const mNoRrp = placementModelOf(panels, '202648', 'usd', {
       plotHeight: 300,
-      compareBucket: '202644',
       includeRrp: false,
     });
     const m = placementModelOf(panels, '202648', 'usd', {
       plotHeight: 300,
-      compareBucket: '202644',
       includeRrp: true,
     });
     expect(m.domain).not.toBeNull();
@@ -90,13 +88,11 @@ describe('摆位图增强（多列网格 / 锚定对标 / 双时点变化 / RRP 
     expect(m.domain!.max).toBeGreaterThanOrEqual(1300);
     expect(m.domain!.max).toBeGreaterThan(mNoRrp.domain!.max);
     const hwItem = m.panels[0].items[0];
-    expect(hwItem.comparePrice).toBe(1100);
-    expect(hwItem.compareY).not.toBeNull();
-    expect(hwItem.compareDeltaPct).toBeCloseTo((1000 - 1100) / 1100, 6);
+    expect(hwItem.price).toBe(1000);
     expect(hwItem.rrpY).not.toBeNull();
   });
 
-  it('PlacementPanel：点击锚定对标线 + 同档差值徽标 + 双时点位移 + 悬停显隐/切趋势 + 轴基准价签', () => {
+  it('PlacementPanel：点击锚定对标线 + 同档差值徽标 + RRP 哑铃 + 悬停显隐/切趋势 + 轴基准价签', () => {
     const hwSel = mkSel('hw-mate-80', '16+512GB');
     const apSel = mkSel('ap-ip-17', '12+256GB');
     const model = placementModelOf(
@@ -118,7 +114,7 @@ describe('摆位图增强（多列网格 / 锚定对标 / 双时点变化 / RRP 
       ],
       '202648',
       'usd',
-      { plotHeight: 320, compareBucket: '202644', includeRrp: true },
+      { plotHeight: 320, includeRrp: true },
     );
 
     const onPin = vi.fn();
@@ -161,8 +157,8 @@ describe('摆位图增强（多列网格 / 锚定对标 / 双时点变化 / RRP 
 
     expect(screen.getByTestId('placement-ref-line')).toBeTruthy();
     expect(screen.getAllByTestId('placement-rrp-dumbbell').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByTestId('placement-ghost-shift').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByTestId('placement-shift-badge').textContent).toContain('9.1%');
+    expect(screen.queryByTestId('placement-ghost-shift')).toBeNull();
+    expect(screen.queryByTestId('placement-shift-badge')).toBeNull();
     // iPhone 17 ($1,030) is within ±5% / ±$50 of pinned Huawei ($1,000) -> same-band delta pill appears
     expect(screen.getByTestId('placement-peer-delta').textContent).toBe('+3%');
 

@@ -35,14 +35,17 @@ describe('listCardsOf', () => {
     expect(cardUnitOf('compare')).toBe('组');
   });
 
-  it('合并：列表与产品组同一套卡（合并只是图合成一张，选品列表不变）', () => {
+  it('合并：去重汇总成一张「合并展示」只读卡（主品优先在前）', () => {
     const a = modelOf(0, 0);
     const b = modelOf(1, 0);
     const mains = [card('g1', sel(a.modelId, a.romram), [sel(b.modelId, b.romram)]), card('g2', sel(b.modelId, b.romram), [])];
-    const ctx = { industry: 'phone' as const, countryCode: 'RU', brandOrder: tree.map((b) => b.key) };
+    const ctx = { industry: 'phone' as const, countryCode: 'RU', brandOrder: tree.map((x) => x.key) };
     const merged = listCardsOf(mains, 'merge', ctx);
-    expect(merged.map((c) => [c.key, c.title, c.kind])).toEqual(listCardsOf(mains, 'compare', ctx).map((c) => [c.key, c.title, c.kind]));
-    expect(cardUnitOf('merge')).toBe('组');
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({ key: 'merge|all', title: '合并展示', kind: 'merge', card: null });
+    expect(merged[0].rows.map((r) => selKey(r.sel))).toEqual([selKey(sel(a.modelId, a.romram)), selKey(sel(b.modelId, b.romram))]);
+    expect(merged[0].rows.every((r) => r.isMain)).toBe(true);
+    expect(cardUnitOf('merge')).toBe('合并');
   });
 
   it('品牌：卡片 = 分列图的品牌列（同序同名），行 = 该品牌在册产品，记着所属产品组（当主品的组优先）', () => {

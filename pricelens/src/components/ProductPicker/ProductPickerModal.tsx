@@ -33,7 +33,7 @@ import { brandOfModel, configTextOf, modelNameOf, ownBrand } from '../ProductCas
 import { filterBarTheme } from '../FilterBar';
 import { PANEL_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTreeData } from './pickerBits';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
-import { color, font, radius, selectSoftInk, shadow } from '../../theme/tokens';
+import { color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import { TEMPLATE_CAP, comboSignature, defaultTemplateName, readCombosOf, readCombosSnapshot, writeCombosOf, type StoredCombo } from './combos';
 import MultiTrail, { type MultiComps } from './MultiTrail';
 import { canEditConfig } from '../../access/role';
@@ -53,6 +53,7 @@ import RecommendPopover from './RecommendPopover';
 import { G, contentHeightOf } from './pickerGeometry';
 import {
   PRICE_REC_N,
+  TIER_PRICE_TOLERANCE,
   applyRecsToDraft,
   cardFromDraft,
   draftCount,
@@ -61,10 +62,11 @@ import {
   matrixKeysOf,
   priceMatches,
   promoteDraftMain,
-  readPriceTolerance,
   recsFor,
   removeDraftComps,
+  selectNearestCompsInDraft,
   swapDraftConfig,
+  tierNearestMatches,
   toggleDraftComp,
   toggleDraftProduct,
   withDraftMain,
@@ -472,7 +474,7 @@ export function PickerPanel({
   const { state, actions } = useFilters();
   const configVersion = useConfigVersion();
   const { fullTree } = useTreeData();
-  const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView } = useSlotUi();
+  const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView, setMergeView } = useSlotUi();
   const industry = state.industry;
   const countryCode = state.countryCode;
   const isAdmin = canEditConfig();
@@ -490,7 +492,7 @@ export function PickerPanel({
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<'price' | 'name'>('price');
   const [tier, setTier] = useState('');
-  const tol = readPriceTolerance();
+  const tol = TIER_PRICE_TOLERANCE;
   /** 每一列的品牌（第 1 列 = 主关注品列），每一列都能换 */
   const [colBrands, setColBrands] = useState<string[]>(() => [ownBrand(), ...fullTree.map((b) => b.key).filter((b) => b !== ownBrand())]);
   const [compPage, setCompPage] = useState(0);
@@ -529,6 +531,16 @@ export function PickerPanel({
   const priceMatchList = useMemo<PriceCandidate[]>(
     () => (draft.main && !(target === 'new' && addKind === 'multi') ? priceMatches(draft.main, tol, recCtx) : []),
     [draft.main, target, addKind, tol, recCtx],
+  );
+  const compBrandPriority = useMemo(() => {
+    const mainBrand = draft.main ? brandOfModel(draft.main.modelId) : colBrands[0];
+    return fullTree.map((b) => b.key).filter((b) => b !== mainBrand);
+  }, [fullTree, draft.main, colBrands]);
+  const tierNearest = useMemo(
+    () => (mode === 'tier' && !(target === 'new' && addKind === 'multi')
+      ? tierNearestMatches(draft.main, compBrandPriority, recCtx)
+      : { all: [], top2: [] }),
+    [mode, target, addKind, draft.main, compBrandPriority, recCtx],
   );
   const priceMatchByModelId = useMemo(() => {
     const map = new Map<string, PriceCandidate>();
@@ -937,8 +949,22 @@ export function PickerPanel({
     </div>
   );
 
+  const switchToGroupEdit = (): void => {
+    setMergeView(false);
+    actions.setViewMode('compare');
+    setActiveId(targetGroupId ?? mains[0]?.id ?? null);
+  };
+
   const body = view === 'list' ? (
-    <GroupCardList cards={cards} basis={basisValue} scrollToEndKey={revealSeq} onOpenGroup={openWorkspace} onCreateGroup={openCreate} onSaveTemplate={openSaveDialog} />
+    <GroupCardList
+      cards={cards}
+      basis={basisValue}
+      scrollToEndKey={revealSeq}
+      onOpenGroup={openWorkspace}
+      onCreateGroup={openCreate}
+      onSaveTemplate={openSaveDialog}
+      onSwitchToGroup={switchToGroupEdit}
+    />
   ) : (
     <>
       {/* 编辑对象行 */}
@@ -1058,9 +1084,8 @@ export function PickerPanel({
           />
         )}
       </div>
-      {/* 底栏：一个容器、一条中线（控件统一 28 高；右下角不再留冗余「推荐」入口） */}
-      <div data-testid="picker-footer" style={{ boxSizing: 'border-box', height: G.footerH, borderTop: `1px solid ${color.hairline}`, padding: `0 ${G.panelPadX}px`, display: 'flex', alignItems: 'center', gap: 12, position: 'relative', flexShrink: 0 }}>
-        {/* 底栏左侧只留「已选 N 款」（Eason 2026-12-01 深夜第四轮：其余都删掉） */}
+      {/* 底栏：一个容器、一条中线（控件统一 28 高；按档位单选模式下提供 ≤15% 最近价差快选） */}
+      <div data-testid="picker-footer" style={{ boxSizing: 'border-box', height: G.footerH, borderTop: `1px solid ${color.hairline}`, padding: `0 ${G.panelPadX}px`, display: 'flex', alignItems: 'center', gap: 10, position: 'relative', flexShrink: 0 }}>
         <span className="tnum" data-testid="picker-count" style={{ ...NUM, fontSize: 12, color: color.body, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
           {multiMain ? (
             <span>已勾 <b style={{ color: color.ink, fontWeight: 600 }}>{pendingMains.length}</b> 个主品</span>
@@ -1068,6 +1093,55 @@ export function PickerPanel({
             <span>已选 <b style={{ color: color.ink, fontWeight: 600 }}>{count}</b> 款</span>
           )}
         </span>
+        {mode === 'tier' && !multiMain && (() => {
+          const compSet = new Set(draft.comps.map(selKey));
+          const allKeys = tierNearest.all.map((c) => c.key);
+          const top2Keys = tierNearest.top2.map((c) => c.key);
+          const selectedMatched = allKeys.filter((k) => compSet.has(k));
+          const top2Active = top2Keys.length > 0 && selectedMatched.length === top2Keys.length && top2Keys.every((k) => compSet.has(k));
+          const allActive = allKeys.length > 0 && selectedMatched.length === allKeys.length && allKeys.every((k) => compSet.has(k));
+          const quickBtnStyle = (disabled: boolean, active: boolean): React.CSSProperties => ({
+            ...FOOTER_BTN,
+            padding: '0 10px',
+            border: `1px solid ${active ? selectAccent : color.hairline}`,
+            background: active ? selectSoft : color.canvas,
+            color: active ? selectSoftInk : color.body,
+            fontWeight: active ? 600 : 500,
+            opacity: disabled ? 0.45 : 1,
+            cursor: disabled ? 'not-allowed' : 'pointer',
+          });
+          const noMatchTip = !draft.main ? '先选 1 个主关注品' : '15% 价差内暂无匹配竞品';
+          return (
+            <span data-testid="tier-nearest-quick" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <span aria-hidden style={{ width: 1, height: 14, background: color.hairline, marginRight: 2 }} />
+              <span style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap' }}>近价 ≤15%</span>
+              <button
+                type="button"
+                data-testid="tier-nearest-top2"
+                aria-pressed={top2Active}
+                disabled={!draft.main || tierNearest.top2.length === 0}
+                title={(!draft.main || tierNearest.top2.length === 0) ? noMatchTip : '按对比品牌顺位，快速勾选价差 15% 内顺位最高的 2 个竞品品牌各自最近价差产品'}
+                className={!draft.main || tierNearest.top2.length === 0 || top2Active ? undefined : 'lpl-pk-ghost'}
+                onClick={() => setDraft((d) => selectNearestCompsInDraft(d, tierNearest.all, tierNearest.top2))}
+                style={quickBtnStyle(!draft.main || tierNearest.top2.length === 0, top2Active)}
+              >
+                前 2 顺位<span className="tnum" style={{ ...NUM, marginLeft: 3 }}>({tierNearest.top2.length})</span>
+              </button>
+              <button
+                type="button"
+                data-testid="tier-nearest-all"
+                aria-pressed={allActive}
+                disabled={!draft.main || tierNearest.all.length === 0}
+                title={(!draft.main || tierNearest.all.length === 0) ? noMatchTip : '快速勾选所有竞品品牌中价差 15% 内的最近价差竞品（每品牌 1 款）'}
+                className={!draft.main || tierNearest.all.length === 0 || allActive ? undefined : 'lpl-pk-ghost'}
+                onClick={() => setDraft((d) => selectNearestCompsInDraft(d, tierNearest.all, tierNearest.all))}
+                style={quickBtnStyle(!draft.main || tierNearest.all.length === 0, allActive)}
+              >
+                全部品牌<span className="tnum" style={{ ...NUM, marginLeft: 3 }}>({tierNearest.all.length})</span>
+              </button>
+            </span>
+          );
+        })()}
         <span style={{ flex: 1 }} />
         <button type="button" data-testid="picker-clear" onClick={clearDraft} disabled={multiMain ? pendingMains.length === 0 : !count} className="lpl-pk-ghost" style={{ ...FOOTER_BTN, opacity: multiMain ? (pendingMains.length ? 1 : 0.5) : count ? 1 : 0.5, cursor: multiMain ? (pendingMains.length ? 'pointer' : 'not-allowed') : count ? 'pointer' : 'not-allowed' }}>清空</button>
         <button type="button" data-testid="picker-apply" onClick={apply} disabled={!draft.main} title={draft.main ? undefined : '先选 1 个主关注品'} className={draft.main ? 'lpl-pk-primary' : undefined} style={{ ...FOOTER_PRIMARY, opacity: draft.main ? 1 : 0.5, cursor: draft.main ? 'pointer' : 'not-allowed' }}>

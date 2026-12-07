@@ -5,7 +5,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import PlacementPanel, { placementAriaOf, placementMissingTitle } from '../PlacementPanel';
+import PlacementPanel, { placementAriaOf } from '../PlacementPanel';
 import type { PlacementItem, PlacementPanelModel } from '../columnsModel';
 
 afterEach(cleanup);
@@ -70,30 +70,12 @@ describe('PlacementPanel', () => {
     expect(own.style.borderLeftWidth).toBe('3px');
   });
 
-  it('缺采单列在底部「该时点无价」，带最近有价灰字（周次用界面字体 tnum，不用等宽）', () => {
+  it('无数据时点不展示底部「该时点无价 / 所有时点无数据」说明区块（直接隐去）', () => {
     renderPanel();
-    const miss = screen.getByTestId('placement-missing');
-    expect(miss.textContent).toContain('该时点无价');
-    expect(miss.textContent).toContain('Gamma 8+256GB');
-    expect(miss.textContent).toContain('最近有价 2026W46');
-    expect(miss.textContent).toContain('$1,100');
-    expect(miss.querySelector('.tnum')?.textContent).toBe('2026W46');
-    expect(miss.querySelector('.mono')).toBeNull();
-  });
-
-  it('缺采清单标题随「按最近有价显示」切换（2026-12-02 Eason）：关 =「该时点无价」；开 =「所有时点无数据」，aria 同源', () => {
-    renderPanel();
-    expect(screen.getByTestId('placement-missing-title').textContent).toBe('该时点无价');
-    cleanup();
-    renderPanel(vi.fn(), { lastPricedOn: true });
-    expect(screen.getByTestId('placement-missing-title').textContent).toBe('所有时点无数据');
-    expect(screen.getByTestId('placement-missing').textContent).not.toContain('该时点无价');
-    expect(placementMissingTitle()).toBe('该时点无价');
-    expect(placementMissingTitle(false)).toBe('该时点无价');
-    expect(placementMissingTitle(true)).toBe('所有时点无数据');
-    // 不传开关 = 关（既有调用方的 aria 文案不变）
-    expect(placementAriaOf('BrandX', '2026W48', panel)).toContain('Gamma 8+256GB 该时点无价');
-    expect(placementAriaOf('BrandX', '2026W48', panel, undefined, placementMissingTitle(true))).toContain('Gamma 8+256GB 所有时点无数据');
+    expect(screen.queryByTestId('placement-missing')).toBeNull();
+    expect(screen.queryByTestId('placement-missing-title')).toBeNull();
+    expect(screen.getByTestId('placement-panel').textContent).not.toContain('所有时点无数据');
+    expect(screen.getByTestId('placement-panel').textContent).not.toContain('该时点无价');
   });
 
   it('点击框 = 隐藏该产品（与趋势图药丸同一行为）；悬停出悬停卡', () => {
@@ -112,9 +94,9 @@ describe('PlacementPanel', () => {
     expect(root.textContent).not.toContain('价格 USD');
   });
 
-  it('aria-label 按价格降序列出「品牌：型号 配置 价格」，缺采在后', () => {
+  it('aria-label 按价格降序列出「品牌：型号 配置 价格」（省略无数据项）', () => {
     const shuffled: PlacementPanelModel = { ...panel, items: [...panel.items].reverse() };
     const text = placementAriaOf('BrandX', '2026W48', shuffled);
-    expect(text).toBe('BrandX 摆位，时点 2026W48；BrandX：Alpha 12+512GB $1,500；BrandX：Beta $900；BrandX：Gamma 8+256GB 该时点无价');
+    expect(text).toBe('BrandX 摆位，时点 2026W48；BrandX：Alpha 12+512GB $1,500；BrandX：Beta $900');
   });
 });

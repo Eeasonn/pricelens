@@ -37,6 +37,8 @@ export interface TimeRangeClusterProps {
   placement?: 'topLeft' | 'bottomLeft' | 'bottomRight';
   /** 弹层挂载容器（缺省挂在组件自身根节点）。 */
   popupContainerRef?: RefObject<HTMLDivElement | null>;
+  /** 摆位单时点模式：顶栏改称「摆位时点」并隐去底部时间轨拖动提示 */
+  singlePoint?: boolean;
 }
 
 /** 时间筛选簇 = 最晚时间单值选择器（2026-11-13 Eason：自动时间按钮退役、
@@ -48,7 +50,7 @@ export interface TimeRangeClusterProps {
  *  （rc-picker 原生对输入框点击恒保持打开）；④弹层内点击经 xbrush-range-popup
  *  类白名单放行（选段/切聚合不收面板）。 */
 export function TimeRangeCluster(props: TimeRangeClusterProps) {
-  const { buckets, endId, granularity, onEndChange, agg, onAggChange, placement = 'topLeft', popupContainerRef } = props;
+  const { buckets, endId, granularity, onEndChange, agg, onAggChange, placement = 'topLeft', popupContainerRef, singlePoint = false } = props;
   const narrow = useNarrowViewport();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [rangeOpen, setRangeOpen] = useState(false);
@@ -146,7 +148,7 @@ export function TimeRangeCluster(props: TimeRangeClusterProps) {
       <div style={{ flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 10px 6px', borderBottom: `1px solid ${color.hairline}` }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
           <span style={{ color: color.body, fontSize: fontSize.caption, fontWeight: 600 }}>
-            最晚时间（{granularityLabel[granularity]}）
+            {singlePoint ? '摆位时点' : '最晚时间'}（{granularityLabel[granularity]}）
           </span>
         </div>
         {granularity !== 'week' && onAggChange && (
@@ -162,9 +164,11 @@ export function TimeRangeCluster(props: TimeRangeClusterProps) {
             <span style={{ color: color.mute, fontSize: 11 }}>按周聚合</span>
           </div>
         )}
-        <div style={{ color: color.mute, fontSize: 11, lineHeight: '16px' }}>
-          选最晚时间；更早范围用看板底部时间轨的最早时间拖柄向左拉
-        </div>
+        {!singlePoint && (
+          <div style={{ color: color.mute, fontSize: 11, lineHeight: '16px' }}>
+            选最晚时间；更早范围用看板底部时间轨的最早时间拖柄向左拉
+          </div>
+        )}
       </div>
       {panel}
     </div>
@@ -174,7 +178,7 @@ export function TimeRangeCluster(props: TimeRangeClusterProps) {
   useEffect(() => {
     const inputs = rootRef.current?.querySelectorAll<HTMLInputElement>('.xbrush-range-picker input');
     if (!inputs) return;
-    inputs[0]?.setAttribute('aria-label', `最晚时间（${granularityLabel[granularity]}）`);
+    inputs[0]?.setAttribute('aria-label', `${singlePoint ? '摆位时点' : '最晚时间'}（${granularityLabel[granularity]}）`);
   });
 
   return (

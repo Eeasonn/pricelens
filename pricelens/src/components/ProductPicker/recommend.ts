@@ -81,20 +81,20 @@ export function draftSourceOf(d: Draft, sel: ProductSelection, countryCode: stri
 // ---------------- 价格相近 ----------------
 
 export const PRICE_TOLERANCES = [5, 10, 15, 20, 30] as const;
-export const DEFAULT_TOLERANCE = 15;
+export const TIER_PRICE_TOLERANCE = 15;
 /** 多选添加「按价格相近」兜底时每个主品带几个品牌（价格相近列表本身已不再截断） */
 export const PRICE_REC_N = 3;
 export const PRICE_PRESET_N = 2;
 export const RECENT_WEEKS = 4;
 const TOLERANCE_KEY = 'LPL3.ui.priceTolerance';
 
-/** 价差容差按用户记忆（%）；非法 / 缺省 = 15 */
+/** 价差容差按用户记忆（%）；非法 / 缺省 = TIER_PRICE_TOLERANCE (15%) */
 export function readPriceTolerance(): number {
   try {
     const raw = Number(localStorage.getItem(TOLERANCE_KEY));
-    return (PRICE_TOLERANCES as readonly number[]).includes(raw) ? raw : DEFAULT_TOLERANCE;
+    return (PRICE_TOLERANCES as readonly number[]).includes(raw) ? raw : TIER_PRICE_TOLERANCE;
   } catch {
-    return DEFAULT_TOLERANCE;
+    return TIER_PRICE_TOLERANCE;
   }
 }
 
@@ -343,6 +343,64 @@ export function cardFromDraft(card: MainProduct | null, d: Draft, countryCode: s
     };
   }
   return next;
+}
+
+/** 按档位快速多选（严格 ≤15% 容差，按后台对比品牌顺位排）：返回「全部可用品牌（all）」与「前 2 顺位（top2）」 */
+export function tierNearestMatches(
+  main: ProductSelection | null,
+  brandOrder: readonly string[],
+  ctx: RecommendContext,
+): { all: PriceCandidate[]; top2: PriceCandidate[] } {
+  if (!main) return { all: [], top2: [] };
+  const matches = priceMatches(main, TIER_PRICE_TOLERANCE, ctx);
+  if (!matches.length) return { all: [], top2: [] };
+  const rank = new Map(brandOrder.map((b, i) => [b, i] as const));
+  const ordered = [...matches].sort((a, b) => {
+    const ra = rank.get(a.brand);
+    const rb = rank.get(b.brand);
+    if (ra != null && rb != null && ra !== rb) return ra - rb;
+    if (ra != null && rb == null) return -1;
+    if (ra == null && rb != null) return 1;
+    return Math.abs(a.delta) - Math.abs(b.delta) || a.brand.localeCompare(b.brand);
+  });
+  return { all: ordered, top2: ordered.slice(0, 2) };
+}
+
+/** 按档位快速切换近价（≤15%）竞品：
+ *  若当前已选中的近价竞品集合恰好等于 targetMatches（非空），则再点一次取消这组；
+ *  否则将草稿中的近价竞品（in allMatches）整体替换为 targetMatches，保留其余手动/对标项且不产生同型号重复。 */
+export function selectNearestCompsInDraft(
+  draft: Draft,
+  allMatches: readonly PriceCandidate[],
+  targetMatches: readonly PriceCandidate[],
+): Draft {
+  const allKeys = new Set(allMatches.map((c) => c.key));
+  const targetKeys = new Set(targetMatches.map((c) => c.key));
+  const compKeys = new Set(draft.comps.map(selKey));
+  const selectedFromAll = allMatches.filter((c) => compKeys.has(c.key)).map((c) => c.key);
+  const alreadyExact = targetMatches.length > 0
+    && selectedFromAll.length === targetMatches.length
+    && selectedFromAll.every((k) => targetKeys.has(k));
+  if (alreadyExact) {
+    const comps = draft.comps.filter((x) => !targetKeys.has(selKey(x)));
+    return { ...draft, comps, src: srcOf(draft.src, comps) };
+  }
+  const targetModels = new Set(targetMatches.map((c) => c.sel.modelId));
+  const mainKey = draft.main ? selKey(draft.main) : null;
+  const kept = draft.comps.filter((x) => {
+    const k = selKey(x);
+    if (allKeys.has(k)) return false;
+    if (targetModels.has(x.modelId)) return false;
+    return true;
+  });
+  const src = srcOf(draft.src, kept);
+  const added: ProductSelection[] = [];
+  for (const c of targetMatches) {
+    if (mainKey && c.key === mainKey) continue;
+    added.push({ ...c.sel });
+    src[c.key] = 'tier';
+  }
+  return { ...draft, comps: [...kept, ...added], src };
 }
 
 /** 将对比区中某一款提升为主品，原主品退入对比区（保留同一产品组内多款同品牌选品，不清手动/价格条目） */

@@ -62,6 +62,7 @@ export default function TimeBox() {
           const patch = endChangePatch(state.rangeStart, buckets, nextEnd);
           if (patch) actions.set(patch);
         }}
+        singlePoint={state.viewMode === 'columns' && state.columns.layout === 'placement'}
         placement="bottomRight"
       />
     </div>

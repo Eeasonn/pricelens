@@ -12,7 +12,7 @@ import { scrollbar } from '../../theme/tokens';
 /** PageUp / PageDown 翻过一屏的九成（留一截做上下文） */
 const PAGE_SKIP = 0.9;
 
-export default function PickerListScrollBar({ listRef }: { listRef: RefObject<HTMLDivElement | null> }) {
+export default function PickerListScrollBar({ listRef, ariaLabel = '产品组列表纵向滑动块' }: { listRef: RefObject<HTMLDivElement | null>; ariaLabel?: string }) {
   const barRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ pointerId: number; startY: number; startTop: number } | null>(null);
   const [st, setSt] = useState({ frac: 0, ratio: 1, laneH: 0 });
@@ -101,7 +101,7 @@ export default function PickerListScrollBar({ listRef }: { listRef: RefObject<HT
       ref={barRef}
       className="lpl-vbar"
       role="scrollbar"
-      aria-label="产品组列表纵向滑动块"
+      aria-label={ariaLabel}
       aria-orientation="vertical"
       aria-valuemin={0}
       aria-valuemax={100}

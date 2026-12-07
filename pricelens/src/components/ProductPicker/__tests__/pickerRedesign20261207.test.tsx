@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App as AntdApp } from 'antd';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { FiltersProvider } from '../../../state/FiltersContext';
@@ -12,7 +12,10 @@ beforeEach(() => {
   window.history.replaceState(null, '', '/?p=dashboard');
   sessionStorage.clear();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const mountFlyout = () =>
   render(
@@ -40,15 +43,24 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     expect(promoted.src[selKey(s26)]).toBe('tier');
   });
 
-  it('按档位：单一二维滚动容器消除快速滑屏撕裂；栏头与列体同列；右侧自动原位高亮同价/对标竞品', async () => {
+  it('按档位：单一二维滚动容器消除快速滑屏撕裂 + 同款 3 点自定义纵向滚动条；右侧自动原位高亮同价/对标竞品', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => 240);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('lpl-picker-list') ? 680 : 240;
+    });
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getAllByTestId('group-card')[0]);
     const board = await screen.findByTestId('tier-board');
 
-    // 单一二维滚动容器，不再拆上下双轨同步
-    expect(board.style.overflowX).toBe('auto');
-    expect(board.style.overflowY).toBe('auto');
+    // 外层 .lpl-vbar-row 包住单一二维滚动区 + 同款 3 点纵向滚动条
+    expect(board.className).toContain('lpl-vbar-row');
+    const scroller = board.querySelector<HTMLElement>('.lpl-tier-scroll-h.lpl-picker-list')!;
+    expect(scroller).toBeTruthy();
+    expect(scroller.style.overflowX).toBe('auto');
+    expect(scroller.style.overflowY).toBe('auto');
+    const vbar = within(board).getByRole('scrollbar', { name: '按档位列表纵向滑动块' });
+    expect(vbar.querySelectorAll('.lpl-vbar-grip i')).toHaveLength(3);
     const heads = within(board).getAllByTestId('tier-col-head');
     const cols = within(board).getAllByTestId('tier-col');
     expect(heads[1].parentElement?.parentElement).toBe(cols[1].parentElement);
@@ -61,6 +73,75 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     const badges = within(board).queryAllByTestId('tier-price-match-badge');
     expect(badges.length).toBeGreaterThan(0);
     expect(badges.some((b) => /^(对标|近 [+\-−±]\d+(?:\.\d+)?%)$/.test(b.textContent ?? ''))).toBe(true);
+  });
+
+  it('按档位底栏快选：≤15% 最近价差支持「前 2 顺位」与「全部品牌」一键多选与切换', async () => {
+    mountFlyout();
+    await screen.findByTestId('group-card-list');
+    fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
+    const board = await screen.findByTestId('tier-board');
+    const top2Btn = screen.getByTestId('tier-nearest-top2') as HTMLButtonElement;
+    const allBtn = screen.getByTestId('tier-nearest-all') as HTMLButtonElement;
+    expect(top2Btn.disabled).toBe(true);
+    expect(allBtn.disabled).toBe(true);
+
+    // 选第 1 个存在 >2 个 15% 竞品的华为产品（如无 >2 则退化验证 <=2），关闭自动对标浮窗后验证两个快选按钮
+    const cols = within(board).getAllByTestId('tier-col');
+    const mainRows = within(cols[0]).getAllByTestId('tier-row');
+    let top2Count = 0;
+    let allCount = 0;
+    for (const row of mainRows) {
+      fireEvent.click(row);
+      const closeBtn = screen.queryByRole('button', { name: '关闭推荐' });
+      if (closeBtn) fireEvent.click(closeBtn);
+      top2Count = Number(top2Btn.textContent?.match(/\((\d+)\)/)?.[1] ?? 0);
+      allCount = Number(allBtn.textContent?.match(/\((\d+)\)/)?.[1] ?? 0);
+      if (allCount > 2) break;
+    }
+    expect(allCount).toBeGreaterThanOrEqual(top2Count);
+    expect(top2Count).toBeGreaterThan(0);
+    expect(top2Count).toBeLessThanOrEqual(2);
+    fireEvent.click(top2Btn);
+    await waitFor(() => expect(top2Btn.getAttribute('aria-pressed')).toBe('true'));
+    expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + top2Count} 款`);
+    if (allCount > top2Count) {
+      expect(allBtn.getAttribute('aria-pressed')).toBe('false');
+      fireEvent.click(allBtn);
+      await waitFor(() => expect(allBtn.getAttribute('aria-pressed')).toBe('true'));
+      expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + allCount} 款`);
+      fireEvent.click(top2Btn);
+      await waitFor(() => expect(top2Btn.getAttribute('aria-pressed')).toBe('true'));
+      expect(allBtn.getAttribute('aria-pressed')).toBe('false');
+      fireEvent.click(top2Btn);
+      await waitFor(() => expect(top2Btn.getAttribute('aria-pressed')).toBe('false'));
+      expect(screen.getByTestId('picker-count').textContent).toContain('已选 1 款');
+    } else {
+      fireEvent.click(top2Btn);
+      await waitFor(() => expect(top2Btn.getAttribute('aria-pressed')).toBe('false'));
+      expect(screen.getByTestId('picker-count').textContent).toContain('已选 1 款');
+    }
+  });
+
+  it('列表态切「品牌 / 合并」只读展示（不可点改、无删行/耳/下拉边框），点击「去产品组编辑」切回可编辑产品组', async () => {
+    window.history.replaceState(null, '', '/?p=dashboard&view=columns&lay=placement');
+    mountFlyout();
+    const list = await screen.findByTestId('group-card-list');
+    // 切换显示到「品牌」
+    const basisSwitch = screen.getByTestId('slot-basis-switch');
+    fireEvent.click(within(basisSwitch).getByText('品牌'));
+    await screen.findByTestId('grouped-card-list');
+    expect(within(list).queryByTestId('template-row')).toBeNull();
+    expect(within(list).queryByTestId('picker-add-group')).toBeNull();
+    expect(within(list).queryByTestId('product-group-select-trigger')).toBeNull();
+    expect(within(list).queryByTestId('group-delete')).toBeNull();
+    expect(within(list).getByTestId('picker-readonly-bar').textContent).toContain('品牌视图仅预览，请在「产品组」编辑');
+
+    // 点「去产品组编辑」一键回到可编辑的产品组模式
+    fireEvent.click(within(list).getByTestId('picker-switch-to-group-edit'));
+    await screen.findByTestId('picker-add-group');
+    expect(within(list).queryByTestId('picker-readonly-bar')).toBeNull();
+    expect(within(list).getAllByTestId('product-group-select-trigger').length).toBeGreaterThan(0);
+    expect(within(list).getAllByTestId('group-save-template').length).toBeGreaterThan(0);
   });
 
   it('按产品支持多选华为 → 顶栏清晰标「主 vs」与互换 → 切回按档位后同品牌第二款保留为「对比」不混淆', async () => {

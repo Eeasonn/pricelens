@@ -85,7 +85,7 @@ describe('产品组卡「耳」与统一 R 角过渡', () => {
     expect(strip.compareDocumentPosition(notch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('切到「品牌」：品牌卡没有耳、也没有凹圆角', async () => {
+  it('切到「品牌」：品牌卡没有耳、也没有凹圆角，且列表只读并带「去产品组编辑」引导', async () => {
     await mountFlyout();
     const panel = within(screen.getByTestId('product-picker-dropdown'));
     const item = panel.getByText('品牌').closest('.ant-segmented-item');
@@ -96,7 +96,11 @@ describe('产品组卡「耳」与统一 R 角过渡', () => {
     for (const card of screen.getAllByTestId('group-card')) {
       expect(card.getAttribute('data-basis')).toBe('brand');
       expect(within(card).queryByTestId('group-notch')).toBeNull();
+      expect(within(card).queryByTestId('product-group-select-trigger')).toBeNull();
     }
+    expect(screen.queryByTestId('picker-add-group')).toBeNull();
+    expect(screen.getByTestId('picker-readonly-bar').textContent).toContain('品牌视图仅预览');
+    expect(screen.getByTestId('picker-switch-to-group-edit').textContent).toBe('去产品组编辑');
   });
 });
 
