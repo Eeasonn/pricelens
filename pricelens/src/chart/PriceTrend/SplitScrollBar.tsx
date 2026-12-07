@@ -73,18 +73,41 @@ export default function SplitScrollBar({ trackRef }: { trackRef: RefObject<HTMLD
       ref={barRef}
       className="lpl-split-bar"
       role="scrollbar"
+      tabIndex={0}
       aria-label="面板轨道横向滑动块"
       aria-orientation="horizontal"
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(st.frac * 100)}
-      title="拖动滑块或点击此处左右查看更多面板"
+      title="拖动滑块、点击轨道或使用左右方向键查看更多面板"
+      onKeyDown={(e) => {
+        const el = trackRef.current;
+        if (!el) return;
+        const max = Math.max(0, el.scrollWidth - el.clientWidth);
+        if (max <= 0) return;
+        const step = Math.max(40, Math.round(el.clientWidth * 0.25));
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          el.scrollLeft = Math.max(0, el.scrollLeft - step);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          el.scrollLeft = Math.min(max, el.scrollLeft + step);
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          el.scrollLeft = 0;
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          el.scrollLeft = max;
+        }
+      }}
       onPointerDown={(e) => {
-        // 点击轨道空白（轨道条或整条的留白）：滑块中心跳到点击处；滑块自己的按下在滑块层处理
+        // 点击轨道空白（轨道条或整条的留白）：滑块中心对准点击处，再按可移动行程 [0, 1 - thumbW/100] 换算比例
         const railOnly = e.target === e.currentTarget || (e.target as HTMLElement).classList?.contains('lpl-split-bar-rail');
         if (!railOnly) return;
         const rect = e.currentTarget.getBoundingClientRect();
-        scrollToFraction((e.clientX - rect.left) / rect.width - st.ratio / 2);
+        const thumbFrac = thumbW / 100;
+        const travel = Math.max(0.001, 1 - thumbFrac);
+        scrollToFraction(((e.clientX - rect.left) / Math.max(1, rect.width) - thumbFrac / 2) / travel);
       }}
       style={{ position: 'relative', height: scrollbar.barLane, marginTop: 4, cursor: 'pointer' }}
     >
@@ -105,7 +128,9 @@ export default function SplitScrollBar({ trackRef }: { trackRef: RefObject<HTMLD
           const d = dragRef.current;
           if (!el || !d) return;
           const barW = barRef.current?.clientWidth ?? 1;
-          el.scrollLeft = d.startLeft + ((e.clientX - d.startX) / Math.max(1, barW)) * el.scrollWidth;
+          const max = Math.max(0, el.scrollWidth - el.clientWidth);
+          const travelPx = Math.max(1, barW * (1 - thumbW / 100));
+          el.scrollLeft = Math.max(0, Math.min(max, d.startLeft + ((e.clientX - d.startX) / travelPx) * max));
         }}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}

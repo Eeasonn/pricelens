@@ -560,6 +560,8 @@ export function summaryCardRectOf(p: {
   bandBottom: number;
   rulerSide: 'right' | 'left' | 'inside';
   chipBottom: number | null;
+  rulerX?: number;
+  rulerChipW?: number;
   rowCount: number;
   hasSpreadShift: boolean;
   hasAskAi: boolean;
@@ -602,6 +604,18 @@ export function summaryCardRectOf(p: {
   } else {
     if (fitsRight) return { x: rightCandidateX, y: topY, w, h, side: 'right' };
     if (fitsLeft) return { x: leftCandidateX, y: topY, w, h, side: 'left' };
+    // 当量尺柱在选区内时，卡片横向避开 [rulerX - chipHalf - 8, rulerX + chipHalf + 8]
+    if (p.rulerX != null && p.rulerChipW != null && p.rulerChipW > 0) {
+      const chipHalf = p.rulerChipW / 2;
+      const avoidLeftEnd = p.rulerX - chipHalf - 8;
+      const avoidRightStart = p.rulerX + chipHalf + 8;
+      if (avoidLeftEnd - w >= minX) {
+        return { x: Math.min(maxX, avoidLeftEnd - w), y: topY, w, h, side: 'inside' };
+      }
+      if (avoidRightStart + w <= p.plotRight - 6) {
+        return { x: Math.max(minX, avoidRightStart), y: topY, w, h, side: 'inside' };
+      }
+    }
   }
 
   // Fallback inside plot avoiding chipBottom if possible

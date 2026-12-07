@@ -12,6 +12,7 @@ import { RightOutlined } from '@ant-design/icons';
 import type { AggMode, CurrencyMode, Granularity, PlatformQuery, Series, SeriesQuery, SkuGroupQuery } from '../../dataModel/types';
 import { color, font, fontSize, radius, shadow, space } from '../../theme/tokens';
 import Chart from './Chart';
+import type { LineShapeChoice } from './chartModel';
 import { monthWeeks, quarterMonths } from './helpers';
 import { bucketDateText } from './tableModel';
 
@@ -39,6 +40,10 @@ export interface DrillModalProps {
   platform: PlatformQuery | null; // 该组取价口径（随钻取组回显，与主页同口径）
   /** 以对应粒度重查单组（同 agg/币种/平台口径） */
   buildRange: (group: SkuGroupQuery, gran: Granularity, startBucket: string, endBucket: string) => Series[];
+  lineShape?: LineShapeChoice;
+  carrySingleGap?: boolean;
+  labelMode?: 'detail' | 'compact';
+  tipMode?: 'discount' | 'wow';
   onClose: () => void;
 }
 
@@ -81,6 +86,9 @@ function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
     return weeks ? buildRange(info.group, 'week', weeks[0], weeks[1]) : [];
   }, [cur, info.group, buildRange]);
   const s0 = series[0] ?? null;
+  const platformLabel = platform
+    ? [...platform.platforms, ...platform.shopIds, ...(platform.seller ? [platform.seller] : [])].filter(Boolean).join(' / ')
+    : '';
 
   // 面包屑：已点桶逐级 + 当前层类型（2026Q3 → 2026-08 → 周）
   // 期间标签（2026Q3 / 2026-08）是可见内容：界面字体 + tabular-nums，不用等宽（2026-12-01 Eason）
@@ -133,6 +141,12 @@ function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
               </span>
             );
           })}
+          {platformLabel && (
+            <>
+              <span aria-hidden style={{ color: color.hairlineStrong }}>·</span>
+              <span style={{ color: color.mute }}>口径：{platformLabel}</span>
+            </>
+          )}
         </div>
       </div>
       {/* 迷你走势图（同编码；月度层可点继续下钻，周度层不再响应）。
@@ -149,6 +163,10 @@ function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
           tipZIndex={1010}
           enableDrill={cur.gran === 'month'}
           enableOffer={false}
+          lineShape={props.lineShape}
+          carrySingleGap={props.carrySingleGap}
+          labelMode={props.labelMode}
+          tipMode={props.tipMode}
           onDrill={onMiniDrill}
           emptyHint="该期间无数据"
         />

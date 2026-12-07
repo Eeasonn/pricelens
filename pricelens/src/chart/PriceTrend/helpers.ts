@@ -68,6 +68,9 @@ export function fmtSignedPct(v: number): string {
 /** grid 固定边距：top 预留钉顶附框行（§6.2 附框钉在绘图区上方同一水平线） */
 export const GRID = { top: 78, bottom: 40, right: 24 } as const; // bottom 含大促图标专用行 22px + 轴标签（第四十七轮）
 
+/** 量层开启时的右侧量轴预留宽（Chart 与分图底部 SplitTimeTrack 右缘对齐同源） */
+export const VOL_AXIS_RIGHT_W = 56;
+
 /** 图层标题行高（2026-11-07 稳定版三轮，Eason「标题还是不好」）：标题版式 head 时，
  *  价格标题独占图顶一行——调用方把它计入 gridTop（共享轴列按同一 gridTop 对齐） */
 export const PANE_HEAD_H = 20;

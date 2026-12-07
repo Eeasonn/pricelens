@@ -19,6 +19,7 @@ export function PanelToolBtn(props: {
     <button
       type="button"
       data-testid={props.testid}
+      className="lpl-panel-tool-btn"
       aria-label={props.label}
       title={props.label}
       aria-pressed={props.active}
@@ -60,6 +61,7 @@ export function AxisSyncToggle({ synced, onClick, titleOn, titleOff }: { synced:
   return (
     <button
       type="button"
+      className="lpl-axis-sync-btn"
       aria-label="轴同步"
       aria-pressed={synced}
       title={synced ? titleOn : titleOff}

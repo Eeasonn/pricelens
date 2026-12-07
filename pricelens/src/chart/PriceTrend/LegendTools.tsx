@@ -65,6 +65,7 @@ export default function LegendTools({
   onToggleChartHidden,
   onIsolateChart,
   onShowAllCharts,
+  onUnhideCharts,
   onHover,
 }: {
   /** 图上（含被隐藏者）的全部系列；分离模式 = 各面板系列并集 */
@@ -81,6 +82,8 @@ export default function LegendTools({
   onIsolateChart?: (sectionKey: string) => void;
   /** 一键恢复全部被隐藏的图表 */
   onShowAllCharts?: () => void;
+  /** 匹配筛选高亮「只看匹配」时一并恢复对应被隐藏图表 */
+  onUnhideCharts?: (sectionKeys: string[]) => void;
   /** 悬停行 = 图内高亮该系列；null = 清除 */
   onHover: (key: string | null, sectionKey?: string | null) => void;
 }) {
@@ -192,10 +195,10 @@ export default function LegendTools({
       <div
         key={`${sec.key}::${s.key}`}
         data-testid="legend-row"
-        onMouseEnter={() => onHover(s.key, usingSections ? sec.key : null)}
-        onMouseLeave={() => onHover(null, null)}
-        onFocus={() => onHover(s.key, usingSections ? sec.key : null)}
-        onBlur={(e) => {
+        onMouseEnter={hidden ? undefined : () => onHover(s.key, usingSections ? sec.key : null)}
+        onMouseLeave={hidden ? undefined : () => onHover(null, null)}
+        onFocus={hidden ? undefined : () => onHover(s.key, usingSections ? sec.key : null)}
+        onBlur={hidden ? undefined : (e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onHover(null, null);
         }}
         style={{
@@ -210,7 +213,7 @@ export default function LegendTools({
       >
         <span
           aria-hidden
-          style={{ width: 14, height: 2, flexShrink: 0, background: s.color, textDecoration: hidden ? 'line-through' : undefined }}
+          style={{ width: 14, height: 2, flexShrink: 0, background: s.color }}
         />
         {isMainItem && (
           <span
@@ -220,7 +223,18 @@ export default function LegendTools({
             主
           </span>
         )}
-        <span title={curveNameOf(s)} style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: hidden ? color.mute : color.ink }}>
+        <span
+          title={curveNameOf(s)}
+          style={{
+            flex: '1 1 auto',
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            color: hidden ? color.mute : color.ink,
+            textDecoration: hidden ? 'line-through' : undefined,
+          }}
+        >
           {meta.name ?? curveNameOf(s)}
           {meta.cfg ? <span style={{ color: color.mute }}> {meta.cfg}</span> : null}
         </span>
@@ -338,7 +352,16 @@ export default function LegendTools({
                   type="button"
                   className="lpl-pk-ghost"
                   disabled={matchCount === 0}
-                  onClick={() => isolate(allMatchKeys)}
+                  onClick={() => {
+                    isolate(allMatchKeys);
+                    if (usingSections && onUnhideCharts) {
+                      const matched = new Set(allMatchKeys);
+                      const hiddenMatchingCharts = activeSections
+                        .filter((sec) => sec.chartHidden && sec.items.some((it) => matched.has(it.key)))
+                        .map((sec) => sec.key);
+                      if (hiddenMatchingCharts.length > 0) onUnhideCharts(hiddenMatchingCharts);
+                    }
+                  }}
                   style={{ height: 22, padding: '0 9px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, fontWeight: 600, color: matchCount ? selectSoftInk : color.mute, cursor: matchCount ? 'pointer' : 'not-allowed', whiteSpace: 'nowrap' }}
                 >
                   只看匹配（{matchCount}）

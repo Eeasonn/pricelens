@@ -131,26 +131,33 @@ export const EDITABLE_BORDER = 'rgba(0, 112, 243, 0.35)';
  *  document 监听上（外层原有的 innerLayerOpen 让位机制继续兜底非本栈浮层）。 */
 const escLayerStack: symbol[] = [];
 
-/** 可见的 Modal 在场才算「在场」：antd Modal 关闭后 .ant-modal-root 仍留在文档里（rc-dialog 的
+/** 可见的 Modal 数量：antd Modal 关闭后 .ant-modal-root 仍留在文档里（rc-dialog 的
  *  Portal 不销毁），只是 .ant-modal-wrap 被置 display: none。2026-12-04 审计 D-18：此前按「节点存在」
  *  判定，打开过一次「数据口径说明」再关掉，选品浮窗与全部内层浮层的 Esc 都被这个隐藏节点挡住，
- *  刷新才恢复。退场动画播完之前 wrap 尚未隐藏，仍算在场（Esc 不落到外层）。 */
-function visibleModalOpen(): boolean {
+ *  刷新才恢复。计数同时支持 Modal 内再开 Popover 时精准分层关闭（先关 Popover、再关 Modal）。 */
+function visibleModalCount(): number {
+  if (typeof document === 'undefined') return 0;
+  let count = 0;
   const roots = document.querySelectorAll<HTMLElement>('.ant-modal-root');
   for (const root of Array.from(roots)) {
     // 没有 wrap（自定义结构）时看根节点本身
     const probe = root.querySelector<HTMLElement>('.ant-modal-wrap') ?? root;
-    if (getComputedStyle(probe).display !== 'none') return true;
+    if (getComputedStyle(probe).display !== 'none') count += 1;
   }
-  return false;
+  return count;
 }
 
-/** antd 自管 Esc 的弹层在场则让位：Modal / Select 下拉 / Dropdown 自己响应
+/** 当前是否有自管 Esc 栈内浮层正在打开（供外层图画布 Esc 退让使用） */
+export function hasOpenEscLayers(): boolean {
+  return escLayerStack.length > 0;
+}
+
+/** antd 自管 Esc 的弹层在场则让位：新增 Modal（openedAfterBase）或 Select/Dropdown 自己响应
  *  Escape，本次 Esc 先关它们，下一次再关本层（避免一次 Esc 连关两层）。 */
-function antdEscLayerOpen(): boolean {
+export function antdEscLayerOpen(baseModalCount = 0): boolean {
   if (typeof document === 'undefined') return false;
   return (
-    visibleModalOpen()
+    visibleModalCount() > baseModalCount
     || !!document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden)')
   );
 }
@@ -184,6 +191,9 @@ export function useTopEscClose(open: boolean, onClose: () => void): void {
   useEffect(() => {
     if (!open) return;
     const id = Symbol('lpl-esc-layer');
+    // 记下开出本浮层时已在场的 Modal 数（例如 DrillModal 内部打开的浮层 baseModalCount=1），
+    // 仅当在其上方又新开了更内层 Modal 时才让位；否则本层先于外层 Modal 关闭
+    const baseModalCount = visibleModalCount();
     escLayerStack.push(id);
     const restore = (): void => {
       const prev = focusOwner;
@@ -192,7 +202,7 @@ export function useTopEscClose(open: boolean, onClose: () => void): void {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return;
       if (escLayerStack[escLayerStack.length - 1] !== id) return; // 只关最上层
-      if (antdEscLayerOpen()) return; // Modal/下拉自管 Esc：让位
+      if (antdEscLayerOpen(baseModalCount)) return; // 更内层 Modal/下拉自管 Esc：让位
       const target = e.target as Element | null;
       if (target?.closest?.(`[${ESC_SELF_ATTR}]`) != null) return; // 控件自管 Esc：让位
       e.preventDefault();
@@ -244,7 +254,7 @@ export function panelBoxOf(anchorLeft: number, anchorBottom: number, vw: number,
 export function innerLayerOpen(): boolean {
   if (typeof document === 'undefined') return false;
   return (
-    visibleModalOpen()
+    visibleModalCount() > 0
     || !!document.querySelector('.ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden)')
   );
 }

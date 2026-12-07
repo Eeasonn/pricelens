@@ -626,7 +626,7 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     await waitFor(() => expect(lastChart().lineShape).toBe('step'));
     // 上限 +100 → 共享 Y 轴上沿抬高（两端各自吸附整格，下沿只可能更靠外、不会把数据挤出图）；「自适应」恢复
     const auto = lastChart().yScale as { min: number; max: number };
-    fireEvent.click(screen.getByRole('button', { name: '上限增加 100' }));
+    fireEvent.click(screen.getByRole('button', { name: /^上限增加 \d+$/ }));
     await waitFor(() => expect((lastChart().yScale as { max: number }).max).toBeGreaterThan(auto.max));
     const raised = lastChart().yScale as { min: number; max: number };
     expect(raised.min).toBeLessThanOrEqual(auto.min);

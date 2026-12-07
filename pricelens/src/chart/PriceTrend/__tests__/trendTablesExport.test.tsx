@@ -49,11 +49,14 @@ describe('TrendTables · 导出 Excel', () => {
     // 时间列头 = 年周 · 周内日期（2026-12-04 审计 B-15：此前只有「01-15」，跨年 / 两份导出之间分不清是哪年第几周）
     expect(diff[0].slice(0, 4)).toEqual(['主分析产品', '产品', '配置', '2026W21 · 01-15']);
     expect(diff[0][6]).toBe('2026W24 · 04-15');
-    expect(diff).toHaveLength(2);
-    expect(diff[1][1]).toBe('iPhone 17 Pro 12+256'); // 测试夹具的型号不在产品树里，产品名保留原样（真实数据会拆成 品牌+型号 / 配置两列）
-    expect(diff[1][3]).toEqual({ v: 0.2, f: 'pct' }); // 第 1 周：1200 vs 1000
-    expect(diff[1][4]).toEqual({ v: 0.1, f: 'pct' }); // 第 2 周：1210 vs 1100
-    expect(diff[1][6]).toBe('—'); // 对比产品第 4 周无价
+    expect(diff).toHaveLength(3);
+    expect(diff[1][0]).toContain('Pura 90s Pro Max');
+    expect(diff[1][1]).toContain('基准折后价');
+    expect(diff[1][3]).toEqual({ v: 1000, f: 'num' });
+    expect(diff[2][1]).toBe('iPhone 17 Pro 12+256'); // 测试夹具的型号不在产品树里，产品名保留原样（真实数据会拆成 品牌+型号 / 配置两列）
+    expect(diff[2][3]).toEqual({ v: 0.2, f: 'pct' }); // 第 1 周：1200 vs 1000
+    expect(diff[2][4]).toEqual({ v: 0.1, f: 'pct' }); // 第 2 周：1210 vs 1100
+    expect(diff[2][6]).toBe('—'); // 对比产品第 4 周无价
     // 明细：每个产品 5 行；价格为数值单元格；平台 / offer 为文本（2026-12-01 Eason：近 4 周环比列已删除）
     const detail = sheets[1].rows;
     expect(detail[0].slice(0, 4)).toEqual(['产品', '配置', '类型', '2026W21 · 01-15']);
@@ -99,6 +102,7 @@ describe('dataModel/xlsx · 最小 OOXML 写出器', () => {
     expect(wb).toContain('<sheet name="价差 测试 一" sheetId="1"');
     expect(wb).toContain('<sheet name="价差 测试 一-2" sheetId="2"');
     expect(dec(files['xl/styles.xml'])).toContain('<numFmt numFmtId="164" formatCode="0.0%"/>');
+    expect(dec(files['xl/styles.xml'])).toContain('<xf numFmtId="3" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/>');
     const s1 = dec(files['xl/worksheets/sheet1.xml']);
     expect(s1).toContain('<c r="A1" t="inlineStr" s="3"><is><t xml:space="preserve">产品</t></is></c>');
     expect(s1).toContain('A &amp; B &lt;x&gt;');

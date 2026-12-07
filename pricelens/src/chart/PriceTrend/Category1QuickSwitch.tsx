@@ -11,6 +11,7 @@ import { seriesKeyMatches, seriesKeyOf } from './tableModel';
 import { compareRomram, defaultColorSkuIds, modelNameOf, referencePriceOf, type RomramNode } from '../../components/ProductCascader/tree';
 import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import { ZONE_CFG_FONT } from './chartModel';
+import { useTopEscClose } from '../../components/ProductPicker/pickerBits';
 
 export interface Category1Option {
   selection: ProductSelection;
@@ -95,6 +96,7 @@ export default function Category1QuickSwitch({ series, nodes }: { series: Series
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  useTopEscClose(open, () => setOpen(false));
   const target = selectionForSeries(state, series);
   const options = useMemo(
     () => (target ? category1OptionsOf(target, nodes, state.currency) : []),
@@ -148,7 +150,7 @@ export default function Category1QuickSwitch({ series, nodes }: { series: Series
       zIndex={1500}
       styles={{ body: { padding: 6, width: 'max-content', minWidth: 136, maxWidth: 260 } }}
       content={(
-        <div>
+        <div onMouseDown={(e) => e.stopPropagation()}>
           <div
             onClick={(e) => e.stopPropagation()}
             style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '2px 6px 6px', marginBottom: 4, borderBottom: `1px solid ${color.hairline}` }}
@@ -160,7 +162,7 @@ export default function Category1QuickSwitch({ series, nodes }: { series: Series
             </Tooltip>
             <Switch size="small" checked={specSync} onChange={setSpecSync} aria-label="同步同组规格" data-testid="spec-sync-switch" />
           </div>
-          <div ref={menuRef} role="menu" aria-label={`切换 ${modelNameOf(target.modelId)} 的 category1`} onKeyDown={onKeyDown}>
+          <div ref={menuRef} role="menu" aria-label={`切换 ${modelNameOf(target.modelId)} 的规格`} onKeyDown={onKeyDown}>
             {options.map((option) => (
               <button
                 key={selKey(option.selection)}

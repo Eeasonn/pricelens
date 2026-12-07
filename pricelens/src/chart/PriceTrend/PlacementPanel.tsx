@@ -8,7 +8,7 @@
 // 卡头时点、RRP / 折后价 / 环比三列）；点击框 = 与趋势图名称药丸相同（隐藏该产品，
 // 图例「已隐藏」恢复）。决策见 .impeccable/surfaces/placement-view.md。
 // ============================================================
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { EyeInvisibleOutlined, LineChartOutlined } from '@ant-design/icons';
 import type { CurrencyMode, Granularity, Industry } from '../../dataModel/types';
@@ -90,6 +90,7 @@ export default function PlacementPanel(props: {
     [panel.items, props.hiddenKeys],
   );
   const boxRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+  const pillRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const [heights, setHeights] = useState<number[]>([]);
   const sig = items.map((it) => `${it.seriesKey ?? it.selKey}:${it.yLabel}:${it.y ?? ''}`).join('|');
   const hoverResetSig = `${items.map((it) => `${it.seriesKey ?? it.selKey}:${it.price ?? ''}`).join('|')}|${props.endBucket ?? ''}`;
@@ -267,145 +268,74 @@ export default function PlacementPanel(props: {
                   ? `1px solid ${trackColors.fillStrong}`
                   : `1px solid ${color.hairline}`;
           const hasMetaBadges = Boolean((sameBandPeer && peerBadgeText) || (it.stale && it.staleWeek));
+          const enterHover = (): void => {
+            const rect = boxRefs.current.get(itemId)?.getBoundingClientRect();
+            if (rect) setHover({ i, rect });
+            if (props.onHoverRef && it.price != null && it.seriesKey) {
+              props.onHoverRef({ price: it.price, seriesKey: it.seriesKey, label: placementLineOf(it) });
+            }
+          };
+          const leaveHover = (related: EventTarget | null): void => {
+            const boxEl = boxRefs.current.get(itemId);
+            const pillEl = pillRefs.current.get(itemId);
+            if (related instanceof Node && (boxEl?.contains(related) || pillEl?.contains(related))) return;
+            setHover(null);
+            props.onHoverRef?.(null);
+          };
           return (
-            <button
-              key={itemId}
-              ref={(el) => { boxRefs.current.set(itemId, el); }}
-              type="button"
-              data-testid="placement-box"
-              data-own={own ? 'true' : undefined}
-              data-pinned={isPinnedCard ? 'true' : undefined}
-              data-same-band={sameBandPeer ? 'true' : undefined}
-              aria-label={
-                pinMode
-                  ? `${placementLineOf(it)}，${it.yLabel}；点击固定或取消对标基准`
-                  : `${placementLineOf(it)}，${it.yLabel}${it.stale && it.staleWeek ? `（按最近有价：${placementBucketLabel(granularity, it.staleWeek)}）` : ''}；点击隐藏该产品`
-              }
-              title={pinMode ? (isPinnedCard ? '点击取消固定对标基准' : '点击设为跨列对标基准') : '点击隐藏该产品'}
-              onClick={() => {
-                if (props.onPinBenchmark) {
-                  props.onPinBenchmark(it);
-                } else if (it.seriesKey) {
-                  props.onToggleHidden(it.seriesKey);
+            <Fragment key={itemId}>
+              <button
+                ref={(el) => { boxRefs.current.set(itemId, el); }}
+                type="button"
+                data-testid="placement-box"
+                data-own={own ? 'true' : undefined}
+                data-pinned={isPinnedCard ? 'true' : undefined}
+                data-same-band={sameBandPeer ? 'true' : undefined}
+                aria-label={
+                  pinMode
+                    ? `${placementLineOf(it)}，${it.yLabel}；点击固定或取消对标基准`
+                    : `${placementLineOf(it)}，${it.yLabel}${it.stale && it.staleWeek ? `（按最近有价：${placementBucketLabel(granularity, it.staleWeek)}）` : ''}；点击隐藏该产品`
                 }
-                setHover(null);
-              }}
-              onMouseEnter={(e) => {
-                setHover({ i, rect: e.currentTarget.getBoundingClientRect() });
-                if (props.onHoverRef && it.price != null && it.seriesKey) {
-                  props.onHoverRef({ price: it.price, seriesKey: it.seriesKey, label: placementLineOf(it) });
-                }
-              }}
-              onMouseLeave={() => {
-                setHover(null);
-                props.onHoverRef?.(null);
-              }}
-              onFocus={(e) => setHover({ i, rect: e.currentTarget.getBoundingClientRect() })}
-              onBlur={() => setHover(null)}
-              style={{
-                position: 'absolute',
-                left: props.compact ? PLACEMENT_BOX_LEFT - 2 : PLACEMENT_BOX_LEFT,
-                right: props.compact ? 2 : 4,
-                top: plotTop + cy - h / 2,
-                display: 'flex',
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: props.compact ? 6 : 8,
-                padding: props.compact ? '4px 6px 4px 7px' : '5px 8px 5px 9px',
-                boxSizing: 'border-box',
-                textAlign: 'left',
-                background: sameBandPeer ? selectSoft : own ? OWN_TINT : color.canvas,
-                borderTop: borderSide,
-                borderRight: borderSide,
-                borderBottom: borderSide,
-                borderLeft: `3px solid ${brandColorOf(it.brand)}`,
-                borderRadius: radius.control,
-                boxShadow: isHovered || isPinnedCard ? shadow.l2 : undefined,
-                transition: `box-shadow ${motion.fast}ms ease, border-color ${motion.fast}ms ease, background-color ${motion.fast}ms ease`,
-                cursor: 'pointer',
-                opacity: dim ? (dimByLegend ? 0.3 : 0.55) : 1,
-                font: 'inherit',
-                zIndex: isHovered || isPinnedCard ? 4 : 2,
-              }}
-            >
-              {pinMode && (isHovered || isPinnedCard) && (
-                <span
-                  style={{
-                    position: 'absolute',
-                    top: -11,
-                    right: 6,
-                    zIndex: 6,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 2,
-                    padding: '1px 3px',
-                    height: 20,
-                    background: color.canvas,
-                    border: `1px solid ${color.hairline}`,
-                    borderRadius: radius.control,
-                    boxShadow: shadow.l2,
-                  }}
-                >
-                  {props.onFocusTrend && it.seriesKey && (
-                    <span
-                      role="button"
-                      tabIndex={-1}
-                      className="lpl-placement-act-btn"
-                      data-testid="placement-focus-trend"
-                      title="切品牌趋势视图"
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        props.onFocusTrend?.(it);
-                      }}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        fontSize: 10,
-                        color: selectSoftInk,
-                        background: 'transparent',
-                        border: 'none',
-                        borderRadius: 4,
-                        width: 18,
-                        height: 16,
-                      }}
-                    >
-                      <LineChartOutlined style={{ fontSize: 10 }} />
-                    </span>
-                  )}
-                  {props.onFocusTrend && it.seriesKey && (
-                    <span aria-hidden style={{ width: 1, height: 10, background: color.hairline }} />
-                  )}
-                  {it.seriesKey && (
-                    <span
-                      role="button"
-                      tabIndex={-1}
-                      className="lpl-placement-act-btn"
-                      data-testid="placement-hide-btn"
-                      title="隐藏该产品"
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        if (it.seriesKey) props.onToggleHidden(it.seriesKey);
-                        setHover(null);
-                      }}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        width: 18,
-                        height: 16,
-                        color: color.mute,
-                        background: 'transparent',
-                        border: 'none',
-                        borderRadius: 4,
-                      }}
-                    >
-                      <EyeInvisibleOutlined style={{ fontSize: 10 }} />
-                    </span>
-                  )}
-                </span>
-              )}
+                title={pinMode ? (isPinnedCard ? '点击取消固定对标基准' : '点击设为跨列对标基准') : '点击隐藏该产品'}
+                onMouseEnter={enterHover}
+                onMouseLeave={(ev) => leaveHover(ev.relatedTarget)}
+                onFocus={enterHover}
+                onBlur={(ev) => leaveHover(ev.relatedTarget)}
+                onClick={() => {
+                  if (props.onPinBenchmark) {
+                    props.onPinBenchmark(it);
+                  } else if (it.seriesKey) {
+                    props.onToggleHidden(it.seriesKey);
+                  }
+                  setHover(null);
+                }}
+                style={{
+                  position: 'absolute',
+                  left: props.compact ? PLACEMENT_BOX_LEFT - 2 : PLACEMENT_BOX_LEFT,
+                  right: props.compact ? 2 : 4,
+                  top: plotTop + cy - h / 2,
+                  display: 'flex',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: props.compact ? 6 : 8,
+                  padding: props.compact ? '4px 6px 4px 7px' : '5px 8px 5px 9px',
+                  boxSizing: 'border-box',
+                  textAlign: 'left',
+                  background: sameBandPeer ? selectSoft : own ? OWN_TINT : color.canvas,
+                  borderTop: borderSide,
+                  borderRight: borderSide,
+                  borderBottom: borderSide,
+                  borderLeft: `3px solid ${brandColorOf(it.brand)}`,
+                  borderRadius: radius.control,
+                  boxShadow: isHovered || isPinnedCard ? shadow.l2 : undefined,
+                  transition: `box-shadow ${motion.fast}ms ease, border-color ${motion.fast}ms ease, background-color ${motion.fast}ms ease`,
+                  cursor: 'pointer',
+                  opacity: dim ? (dimByLegend ? 0.3 : 0.55) : 1,
+                  font: 'inherit',
+                  zIndex: isHovered || isPinnedCard ? 4 : 2,
+                }}
+              >
               <span
                 data-testid="placement-line1"
                 style={{
@@ -498,6 +428,100 @@ export default function PlacementPanel(props: {
                 )}
               </span>
             </button>
+            {pinMode && (isHovered || isPinnedCard) && (
+              <div
+                ref={(el) => { pillRefs.current.set(itemId, el); }}
+                onMouseEnter={enterHover}
+                onMouseLeave={(ev) => leaveHover(ev.relatedTarget)}
+                onFocus={enterHover}
+                onBlur={(ev) => leaveHover(ev.relatedTarget)}
+                style={{
+                  position: 'absolute',
+                  top: plotTop + cy - h / 2 - 22,
+                  right: props.compact ? 2 : 4,
+                  zIndex: 6,
+                  paddingBottom: 4,
+                  display: 'inline-flex',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 2,
+                    padding: '1px 3px',
+                    height: 20,
+                    background: color.canvas,
+                    border: `1px solid ${color.hairline}`,
+                    borderRadius: radius.control,
+                    boxShadow: shadow.l2,
+                  }}
+                >
+                  {props.onFocusTrend && it.seriesKey && (
+                    <button
+                      type="button"
+                      className="lpl-placement-act-btn"
+                      data-testid="placement-focus-trend"
+                      aria-label="切品牌趋势视图"
+                      title="切品牌趋势视图"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        props.onFocusTrend?.(it);
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: 10,
+                        color: selectSoftInk,
+                        background: 'transparent',
+                        border: 'none',
+                        borderRadius: 4,
+                        width: 18,
+                        height: 16,
+                        cursor: 'pointer',
+                        padding: 0,
+                      }}
+                    >
+                      <LineChartOutlined style={{ fontSize: 10 }} />
+                    </button>
+                  )}
+                  {props.onFocusTrend && it.seriesKey && (
+                    <span aria-hidden style={{ width: 1, alignSelf: 'stretch', background: color.hairline }} />
+                  )}
+                  {it.seriesKey && (
+                    <button
+                      type="button"
+                      className="lpl-placement-act-btn"
+                      data-testid="placement-hide-btn"
+                      aria-label="隐藏该产品"
+                      title="隐藏该产品"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        if (it.seriesKey) props.onToggleHidden(it.seriesKey);
+                        setHover(null);
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 18,
+                        height: 16,
+                        color: color.mute,
+                        background: 'transparent',
+                        border: 'none',
+                        borderRadius: 4,
+                        cursor: 'pointer',
+                        padding: 0,
+                      }}
+                    >
+                      <EyeInvisibleOutlined style={{ fontSize: 10 }} />
+                    </button>
+                  )}
+                </span>
+              </div>
+            )}
+          </Fragment>
           );
         })}
         {items.length === 0 && (
@@ -522,8 +546,10 @@ export default function PlacementPanel(props: {
             position: 'fixed',
             left: (() => {
               const winW = typeof window !== 'undefined' ? window.innerWidth : 9999;
-              if (hover.rect.right + 8 + 340 <= winW - 8) return hover.rect.right + 8;
-              return Math.max(8, hover.rect.left - 348);
+              const tipW = typeof window !== 'undefined' ? Math.min(340, Math.max(220, winW - 16)) : 340;
+              if (hover.rect.right + 8 + tipW <= winW - 8) return hover.rect.right + 8;
+              if (hover.rect.left - 8 - tipW >= 8) return hover.rect.left - 8 - tipW;
+              return Math.max(8, Math.min(hover.rect.right + 8, winW - 8 - tipW));
             })(),
             top: tipTop,
             zIndex: 46,
@@ -548,11 +574,11 @@ export default function PlacementPanel(props: {
             <span className="tnum" style={{ width: 56, textAlign: 'right' }}>RRP</span>
             {(!props.priceTypes || props.priceTypes.discounted) && (
               <>
-                <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />
+                <span aria-hidden style={{ width: 1, alignSelf: 'stretch', background: color.hairlineStrong, flexShrink: 0 }} />
                 <span style={{ width: 64, textAlign: 'right' }}>折后价</span>
               </>
             )}
-            <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />
+            <span aria-hidden style={{ width: 1, alignSelf: 'stretch', background: color.hairlineStrong, flexShrink: 0 }} />
             <span style={{ width: 56, textAlign: 'right' }}>{changeLabel}</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, lineHeight: '18px' }}>
@@ -571,13 +597,13 @@ export default function PlacementPanel(props: {
             </span>
             {(!props.priceTypes || props.priceTypes.discounted) && (
               <>
-                <span aria-hidden style={{ width: 1, height: 18, background: color.hairlineStrong, flexShrink: 0 }} />
+                <span aria-hidden style={{ width: 1, alignSelf: 'stretch', background: color.hairlineStrong, flexShrink: 0 }} />
                 <span className="tnum" style={{ width: 64, textAlign: 'right', fontWeight: 600, color: hoverItem.price != null ? color.ink : color.mute }}>
                   {hoverItem.price != null ? moneyPlain(Math.round(hoverItem.price), currency) : '—'}
                 </span>
               </>
             )}
-            <span aria-hidden style={{ width: 1, height: 18, background: color.hairlineStrong, flexShrink: 0 }} />
+            <span aria-hidden style={{ width: 1, alignSelf: 'stretch', background: color.hairlineStrong, flexShrink: 0 }} />
             <span
               className="tnum"
               style={{ width: 56, textAlign: 'right', fontWeight: 600, color: hoverItem.change == null ? color.mute : hoverItem.change > 0.005 ? color.link : hoverItem.change < -0.005 ? color.attentionInk : color.body }}

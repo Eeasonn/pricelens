@@ -114,7 +114,7 @@ export default function PriceSummary({
   const renderItem = (it: PriceSummaryItem): React.ReactElement => {
   // 店铺来源（取证超链接）——三区横排与窄栏两行两版共用
   const shopNode = it.shop && (
-    <span style={{ fontSize: 10, lineHeight: '14px', whiteSpace: 'nowrap', flexShrink: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+    <span style={{ fontSize: 10, lineHeight: '14px', minWidth: 0, flexShrink: 1, maxWidth: stack ? 116 : '100%', overflow: 'hidden', display: 'inline-flex', alignItems: 'center' }}>
       {(() => {
         // 2026-12-04 审计 B-16：只放行 http(s)，导入表里的非 URL 文字不渲染成链接
         const link = safeHttpUrl(it.url);
@@ -124,7 +124,7 @@ export default function PriceSummary({
             target="_blank"
             rel="noreferrer"
             title={`来源取证 · ${it.shop}（点击跳转）`}
-            style={{ color: color.link, textDecoration: 'none' }}
+            style={{ color: color.link, textDecoration: 'none', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block', maxWidth: '100%', verticalAlign: 'bottom' }}
             onMouseEnter={(e) => (e.currentTarget.style.textDecoration = 'underline')}
             onMouseLeave={(e) => (e.currentTarget.style.textDecoration = 'none')}
           >
@@ -132,7 +132,7 @@ export default function PriceSummary({
             <ExportOutlined style={{ fontSize: 11, marginLeft: 2 }} />
           </a>
         ) : (
-          <span style={{ color: color.mute }}>{it.shop}</span>
+          <span style={{ color: color.mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block', maxWidth: '100%', verticalAlign: 'bottom' }}>{it.shop}</span>
         );
       })()}
     </span>

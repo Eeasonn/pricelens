@@ -49,12 +49,13 @@ export default function RangeRulerLayer(props: {
   onHoverSeries?: (key: string | null) => void;
   onHandleMouseDown?: (kind: 'resize-left' | 'resize-right' | 'pan', e: ReactMouseEvent<HTMLElement>) => void;
   onAskAiRange?: () => void;
+  barMinTop?: number;
 }) {
   const m = props.model;
   const bandH = props.bandBottom - props.plotTop;
   const crisp = (v: number): number => Math.round(v) + 0.5;
   const center = clampBetween((m.bandLeft + m.bandRight) / 2, props.plotLeft + 96, props.plotRight - 96);
-  const barTop = props.plotTop - RANGE_BAR_OFFSET;
+  const barTop = Math.max(props.barMinTop ?? 4, props.plotTop - RANGE_BAR_OFFSET);
   const modeSwitchW = Math.ceil(props.measure(RANGE_MODE_LABEL.extreme, 11, 600) + props.measure(RANGE_MODE_LABEL.trend, 11, 600)) + 40;
   const barW = m.single
     ? 110

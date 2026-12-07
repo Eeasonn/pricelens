@@ -178,4 +178,37 @@ describe('OverflowTooltip 全局截断悬停提示', () => {
     });
     expect(screen.queryByTestId('overflow-tooltip')).toBeNull();
   });
+
+  it('截断内层 span 包在带 title 的祖先 <a> 中时，暂存并恢复祖先 title', () => {
+    vi.useFakeTimers();
+    render(
+      <div>
+        <OverflowTooltip />
+        <a
+          href="https://example.com/item"
+          data-testid="ancestor-link"
+          title="Huawei Mate XT Ultimate · 打开商城现页"
+          style={{ display: 'inline-flex', width: 100 }}
+        >
+          <span
+            data-testid="inner-span"
+            style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}
+          >
+            Huawei Mate XT Ultimate Design 16+1TB
+          </span>
+        </a>
+      </div>,
+    );
+    const link = screen.getByTestId('ancestor-link');
+    const inner = screen.getByTestId('inner-span');
+    mockBox(inner, { clientWidth: 80, scrollWidth: 220, clientHeight: 20, scrollHeight: 20 });
+    fireEvent.pointerOver(inner);
+    act(() => {
+      vi.advanceTimersByTime(170);
+    });
+    expect(screen.getByTestId('overflow-tooltip').textContent).toBe('Huawei Mate XT Ultimate Design 16+1TB');
+    expect(link.getAttribute('title')).toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(link.getAttribute('title')).toBe('Huawei Mate XT Ultimate · 打开商城现页');
+  });
 });

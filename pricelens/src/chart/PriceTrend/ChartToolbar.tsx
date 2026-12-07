@@ -35,7 +35,7 @@ import { forwardRef, useState, type CSSProperties, type MouseEvent as ReactMouse
 import type { CurrencyMode } from '../../dataModel/types';
 import { filterBarTheme } from '../../components/FilterBar';
 import { useTopEscClose } from '../../components/ProductPicker/pickerBits';
-import { color, fontSize, radius } from '../../theme/tokens';
+import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import type { LineShapeChoice } from './chartModel';
 import ScaleSlider from './ScaleSlider';
 import YLimitInputs, { type YLimitState } from './YLimitInputs';
@@ -102,6 +102,10 @@ export interface ChartToolbarProps {
   yRangeScale?: { min: number; max: number; interval: number } | null;
   /** Y 轴范围编辑器作用的对象（第六轮待办②）：分图逐面板 Y 时 = 当前面板主品名，弹层标题写「Y 轴范围 · <主品名>」 */
   yLimitScopeLabel?: string;
+  onlyMainActive?: boolean;
+  panelOptions?: { key: string; label: string }[];
+  activePanelKey?: string | null;
+  onSelectPanel?: (key: string) => void;
   /** 行尾次级入口插槽（第一百八十九轮定版）：多平台对比入口/返回钮——分隔线 +
       轻量文字钮，与大促/权益显示设置同排但不混入 ⋯ 菜单，保证可发现性 */
   compareEntry?: ReactNode;
@@ -356,7 +360,8 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     (showMargin && props.marginOn === false);
   // 折线样式 2026-11-28 起在主屏自显状态，不计入齿轮「已修改」
   const gearDirty =
-    (props.compactLeft === true && props.yLimit != null && (props.yLimit.min != null || props.yLimit.max != null)) ||
+    (props.compactLeft === true && props.onlyMainActive === true) ||
+    (props.compactLeft === true && props.yRangeScale != null && props.yLimit != null && (props.yLimit.min != null || props.yLimit.max != null)) ||
     (showScaleCtl && props.sliderScale != null && Math.abs(props.sliderScale - 1) > 0.001) ||
     (showYTicksCtl && props.showYTicks === false) ||
     // 第196轮整改2：档位「已修改」= 偏离本页默认值（价格页默认关 → 开 = 蓝点；
@@ -422,6 +427,39 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                 {limitOn && (
                   <>
                     {title(`Y 轴范围${props.yLimitScopeLabel ? ` · ${props.yLimitScopeLabel}` : ''}`)}
+                    {props.panelOptions && props.panelOptions.length > 1 && props.onSelectPanel && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
+                        {props.panelOptions.map((opt) => {
+                          const on = opt.key === props.activePanelKey;
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              aria-pressed={on}
+                              title={opt.label}
+                              onClick={() => props.onSelectPanel!(opt.key)}
+                              style={{
+                                height: 20,
+                                padding: '0 8px',
+                                borderRadius: radius.pill,
+                                border: `1px solid ${on ? selectAccent : color.hairline}`,
+                                background: on ? selectSoft : color.canvas,
+                                color: on ? selectSoftInk : color.body,
+                                fontSize: 11,
+                                fontWeight: on ? 600 : 400,
+                                cursor: 'pointer',
+                                maxWidth: 160,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                     <YLimitInputs scale={props.yRangeScale as NonNullable<ChartToolbarProps['yRangeScale']>} limit={props.yLimit ?? { min: null, max: null }} onLimit={props.onYLimit as NonNullable<ChartToolbarProps['onYLimit']>} />
                   </>
                 )}

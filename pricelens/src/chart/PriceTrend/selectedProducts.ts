@@ -6,6 +6,7 @@ import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 export interface SelectedProductPick {
   modelId: string;
   romram: string;
+  skuIds?: string[];
 }
 
 const pickKey = (s: { modelId: string; romram: string }): string => `${s.modelId}|${s.romram.replace(/\s+/g, '')}`;
@@ -18,7 +19,7 @@ export function selectedProductsOf(mains: MainProduct[]): SelectedProductPick[] 
     const key = pickKey(s);
     if (seen.has(key)) return;
     seen.add(key);
-    out.push({ modelId: s.modelId, romram: s.romram });
+    out.push({ modelId: s.modelId, romram: s.romram, skuIds: s.skuIds });
   };
   for (const card of mains) {
     push(card.main);

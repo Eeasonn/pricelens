@@ -83,6 +83,7 @@ export default function ScaleSlider({ scale, onCommit }: { scale: number; onComm
 
   const frac = (scale - SLIDER_MIN) / (SLIDER_MAX - SLIDER_MIN);
   const gripLeft = dragLeft ?? frac * (TRACK_W - GRIP_W);
+  const liveScale = dragLeft != null ? scaleOf(dragLeft / Math.max(1, TRACK_W - GRIP_W)) : scale;
 
   const pill = (active: boolean): CSSProperties => ({
     background: active ? color.link : color.canvas,
@@ -136,14 +137,15 @@ export default function ScaleSlider({ scale, onCommit }: { scale: number; onComm
           aria-label="每格高度倍率"
           aria-valuemin={SLIDER_MIN}
           aria-valuemax={SLIDER_MAX}
-          aria-valuenow={scale}
-          title={`×${scale.toFixed(2)}`}
-          aria-valuetext={`每格高度 ×${scale.toFixed(2)}`}
+          aria-valuenow={liveScale}
+          title={`×${liveScale.toFixed(2)}`}
+          aria-valuetext={`每格高度 ×${liveScale.toFixed(2)}`}
           tabIndex={0}
           onPointerDown={onDown}
           onPointerMove={onMove}
           onPointerUp={onUp}
           onPointerCancel={onCancel}
+          onLostPointerCapture={onCancel}
           onKeyDown={onKeyDown}
           onDoubleClick={() => onCommit(1)}
           onFocus={() => setLit(true)}
@@ -175,7 +177,7 @@ export default function ScaleSlider({ scale, onCommit }: { scale: number; onComm
         </div>
       </div>
       <span className="tnum" style={{ fontSize: fontSize.caption, color: color.body, whiteSpace: 'nowrap' }}>
-        ×{scale.toFixed(2)}
+        ×{liveScale.toFixed(2)}
       </span>
     </div>
   );

@@ -25,6 +25,8 @@ export interface TableGroup {
   /** 组展示名（2026-11-27 二轮分列视图 = 组名）：页签与复制表头的「组」列用它；
    *  缺省 = 主品 品牌+型号+配置（产品对标卡） */
   label?: string;
+  /** 独立时间窗口模式下，本组自己的时间列 */
+  buckets?: DetailBucket[];
 }
 
 /** 图例带组块（第一百二十三轮④）：与 TableGroup 同构 + 组序号——
@@ -37,7 +39,10 @@ export interface LegendGroup extends TableGroup {
  *  一个产品同时在多张卡里（A 卡的对比品、C 卡也选了它）→ 每张所属卡各出一行，与分图面板、
  *  明细表「各组各出一条」同口径；此前按 key 单值映射，后写的卡覆盖先写的，前一张卡的摘要框里缺这一行。
  *  不属于任何卡的行不输出。 */
-export function groupSummaryByCards<T extends { key: string }>(items: T[], cardKeys: string[][]): T[][] {
+export function groupSummaryByCardsWithIndex<T extends { key: string }>(
+  items: T[],
+  cardKeys: string[][],
+): Array<{ cardIndex: number; items: T[] }> {
   const keyToCards = new Map<string, number[]>();
   cardKeys.forEach((keys, i) => {
     for (const k of keys) {
@@ -55,7 +60,11 @@ export function groupSummaryByCards<T extends { key: string }>(items: T[], cardK
       else byCard.set(card, [it]);
     }
   }
-  return [...byCard.entries()].sort((a, b) => a[0] - b[0]).map(([, list]) => list);
+  return [...byCard.entries()].sort((a, b) => a[0] - b[0]).map(([cardIndex, list]) => ({ cardIndex, items: list }));
+}
+
+export function groupSummaryByCards<T extends { key: string }>(items: T[], cardKeys: string[][]): T[][] {
+  return groupSummaryByCardsWithIndex(items, cardKeys).map((entry) => entry.items);
 }
 
 /** 选择键 ↔ 系列 key 匹配：两者同为 `modelId__配置去空格`，相等即命中。

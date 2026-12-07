@@ -78,7 +78,7 @@ import type { CurrencyMode, Granularity, Series } from '../../dataModel/types';
 import { brandColorOf, color, currencyCodeOf, font, fontSize, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import { measureText } from '../../components/ProductCascader';
 import Category1QuickSwitch from './Category1QuickSwitch';
-import { useTreeData } from '../../components/ProductPicker/pickerBits';
+import { antdEscLayerOpen, hasOpenEscLayers, useTopEscClose, useTreeData } from '../../components/ProductPicker/pickerBits';
 import { lifecycleDeltaOf, type LifecycleDelta } from '../../dataModel/aggregate';
 // 区间量尺（2026-11-06 Eason 拍板）：读数 / 量尺几何 / 量带细档上限（纯计算见 rangeRuler）
 import { RULER_CHIP_H, buildRangeSummary, rulerLayerOf, rulerSummaryOf, summaryCardRectOf, volumeBandMaxOf, type RangeMode, type RulerLayerSide } from './rangeRuler';
@@ -95,6 +95,7 @@ import {
   GRID,
   TICK_PX,
   TICK_DASH_W,
+  VOL_AXIS_RIGHT_W,
   axisChrome,
   carriedWeekIdxs,
   computeYAxis,
@@ -443,9 +444,6 @@ const HOVER_DOT_PX = 7;
 /** 预警事件焦点带小标签（第一百九十轮，外部 UX 审计）：预警页跳转带来的触发周，
  *  图上焦点带顶缘的归属标注（业务语义，不带工程词） */
 const FOCUS_BAND_LABEL = '预警触发周';
-/** 第196轮整改5：量层开启时的右侧量轴预留宽（右轴线 +10、刻度标签随量层缩放；
- *  与量价页 gridRight=56 的销量轴列同宽） */
-const VOL_AXIS_RIGHT_W = 56;
 /** 第196轮整改4（2026-11-05 复检收敛）：销毛迷你卡高度——只留「销毛率 + 模拟
  *  徽标 + 大数字」单行（毛利/成本小字段随复检删除），高相应收窄 */
 const MARGIN_MINI_H = 30;
@@ -581,6 +579,27 @@ function PromoEventCard({ band }: { band: PromoBand }) {
     </div>
   );
 }
+
+/** 大促标志点击 Popover：受控开关 + useTopEscClose 分层关闭 + 阻止按压冒泡进入画布拖选 */
+function PromoMarkerPopover({ band, children }: { band: PromoBand; children: JSX.Element }) {
+  const [open, setOpen] = useState(false);
+  useTopEscClose(open, () => setOpen(false));
+  return (
+    <Popover
+      trigger="click"
+      placement="top"
+      open={open}
+      onOpenChange={setOpen}
+      content={(
+        <div data-testid="promo-event-card" onMouseDown={(e) => e.stopPropagation()}>
+          <PromoEventCard band={band} />
+        </div>
+      )}
+    >
+      {children}
+    </Popover>
+  );
+}
 /** 高度过渡动画（第十一轮）：高度变化超过 2 格（步长换档/换产品/伸缩大幅调整）时，
  *  以缓动缩放过渡而不是瞬跳；≤2 格的小步（整格吸附、断裂条）即时生效保持跟手 */
 const H_ANIM_THRESHOLD_PX = 2 * TICK_PX;
@@ -657,6 +676,9 @@ function RangeValueText({ value }: { value: { text: string; flat: boolean; color
         fontWeight: tone.fw,
         color: tone.fg,
         whiteSpace: 'nowrap',
+        maxWidth: '100%',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
       }}
     >
       {value.text}
@@ -671,6 +693,8 @@ function ZoneNamePill(props: {
   brand: string;
   deltaPct: { pct: number } | null;
   dimmed: boolean;
+  /** 名称带右边界像素（超过不溢出进绘图区） */
+  maxZoneRight?: number;
   /** 按品牌分图时不显示品牌名（整列同品牌） */
   hideBrand?: boolean;
   onToggle: (seriesKey: string) => void;
@@ -791,17 +815,24 @@ function ZoneNamePill(props: {
       {/* 区间读数（2026-12-03 三轮）：有配置行 = 跟在配置 chip 后面（同一行，药丸高度不变）；
           没有配置行 / 降级单行 = 挂在药丸右侧与名字同行（不加行——名称带的避让盒按原高度排好，
           加行会压到下一条药丸）。行宽超出药丸时向右延展，名称带右缘到绘图区之间通常有余量 */}
-      {nm.cfgText && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Category1QuickSwitch series={props.series} nodes={props.romramByKey} />
-          {rangeValue && <RangeValueText value={rangeValue} />}
-        </div>
-      )}
-      {!nm.cfgText && rangeValue && (
-        <span style={{ position: 'absolute', left: '100%', top: 4, marginLeft: 6 }}>
-          <RangeValueText value={rangeValue} />
-        </span>
-      )}
+      {nm.cfgText && (() => {
+        const zoneW = props.maxZoneRight != null ? Math.max(80, props.maxZoneRight - Math.max(2, nm.x)) : (nm.maxW ?? 220);
+        return (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, maxWidth: zoneW, overflow: 'hidden' }}>
+            <Category1QuickSwitch series={props.series} nodes={props.romramByKey} />
+            {rangeValue && <RangeValueText value={rangeValue} />}
+          </div>
+        );
+      })()}
+      {!nm.cfgText && rangeValue && (() => {
+        const zoneRight = props.maxZoneRight ?? (Math.max(2, nm.x) + (nm.maxW ?? 200));
+        const availRight = Math.max(40, zoneRight - Math.max(2, nm.x) - nm.w - 6);
+        return (
+          <span style={{ position: 'absolute', left: '100%', top: 4, marginLeft: 6, maxWidth: availRight, overflow: 'hidden' }}>
+            <RangeValueText value={rangeValue} />
+          </span>
+        );
+      })()}
       {/* 方案 B 切换入口迁移（2026-11-17 Eason）：名称带药丸不再外挂「量」直切按钮
           （多我司产品时一排「量」chip 视觉噪）；切换统一收敛到量带归属药丸的候选菜单 */}
       {delta && (
@@ -942,13 +973,15 @@ export default function Chart(props: ChartProps) {
   }, [props.windowKey]);
   // 第一百一十五轮：顶部品牌图例带悬停的产品（受控入站）——与图内药丸悬停同语义
   const legendHoverKey = props.legendHoverKey ?? null;
-  // 纠错模式：Esc 退出
+  // 纠错模式：Esc 退出（先让位于未关闭的内层弹出层与自管 Esc 栈）
   useEffect(() => {
     if (!props.fixMode) return undefined;
     const onKey = (ev: KeyboardEvent): void => {
       if (ev.key !== 'Escape') return;
       const t = ev.target as HTMLElement | null;
       if (t != null && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      if (ev.defaultPrevented || hasOpenEscLayers() || antdEscLayerOpen() || document.querySelector(OPEN_LAYER_SELECTOR) != null) return;
+      ev.preventDefault();
       onExitFixModeRef.current?.();
     };
     window.addEventListener('keydown', onKey);
@@ -1068,8 +1101,9 @@ export default function Chart(props: ChartProps) {
     const from = animHRef.current;
     if (from === to) return;
     // 第一百八十五轮（外部 UX 审计）：系统开启「减少动态效果」时跳过 280ms 缓动，
-    // 直接落终值（与 CSS 侧 prefers-reduced-motion 全局降级同语义）
-    if (prefersReducedMotion()) {
+    // 直接落终值（与 CSS 侧 prefers-reduced-motion 全局降级同语义）；
+    // axisChrome === false（外部共享轴列直接按 scale.plotHeight 对齐）同样跳过异步缓动，避免轴刻度与折线 280ms 错位
+    if (prefersReducedMotion() || props.axisChrome === false) {
       if (animRafRef.current != null) cancelAnimationFrame(animRafRef.current);
       animRafRef.current = null;
       animHRef.current = to;
@@ -1095,8 +1129,9 @@ export default function Chart(props: ChartProps) {
     return () => {
       if (animRafRef.current != null) cancelAnimationFrame(animRafRef.current);
     };
-  }, [scale.plotHeight]);
-  const k = scale.plotHeight > 0 ? animH / scale.plotHeight : 1;
+  }, [scale.plotHeight, props.axisChrome]);
+  const effectiveAnimH = props.axisChrome === false ? scale.plotHeight : animH;
+  const k = scale.plotHeight > 0 ? effectiveAnimH / scale.plotHeight : 1;
   const displayScale: YScale = useMemo(() => scaleToDisplay(scale, k), [scale, k]);
   // 容器高由 Y 模型派生：格数×TICK_PX + 断裂条 + 图顶卡片区 + 底边距（跨度大 → 自动变高）；
   // 用 animH（动画中）而非目标高度，大变化时整体缓动伸缩。
@@ -1121,7 +1156,7 @@ export default function Chart(props: ChartProps) {
     ? Math.max(40, Math.round(props.volumeHeight ?? scale.plotHeight * 0.3))
     : 0;
   const gridRight = props.gridRight ?? (volOn ? VOL_AXIS_RIGHT_W : GRID.right);
-  const chartH = gridTop + Math.round(animH) + GRID.bottom + volBandH;
+  const chartH = gridTop + Math.round(effectiveAnimH) + GRID.bottom + volBandH;
   const totalH = chartH + (tipBoxOn ? TIP_BOX_H : 0);
 
   // ---- 容器宽度（ResizeObserver）+ 视口 rect 缓存（2026-11-18 审计 #挂账-性能：
@@ -1261,7 +1296,7 @@ export default function Chart(props: ChartProps) {
       // 一次 Esc 只关最上层（2026-12-04 审计 A-03，同量带归属菜单的既定口径）：图内还有弹层开着
       //（档期 / 权益详情、配置切换菜单、最晚时间面板）或图内菜单自己已处理了这次 Esc 时，选区不动。
       // 此前弹层关了、选区也被连带清掉
-      if (ev.defaultPrevented || visibleModalOpen() || document.querySelector(OPEN_LAYER_SELECTOR) != null) return;
+      if (ev.defaultPrevented || hasOpenEscLayers() || visibleModalOpen() || document.querySelector(OPEN_LAYER_SELECTOR) != null) return;
       onBrushChangeRef.current?.(null, true);
     };
     window.addEventListener('keydown', onKey);
@@ -1549,8 +1584,9 @@ export default function Chart(props: ChartProps) {
   const locate = (e: { clientX: number; clientY: number }): { idx: number; mx: number; my: number } | null => {
     const el = wrapRef.current;
     if (!el || !geom) return null;
-    const rect = el.getBoundingClientRect();
-    rectCacheRef.current = rect;
+    const cached = rectCacheRef.current;
+    const rect = cached && cached.width > 0 ? cached : el.getBoundingClientRect();
+    if (!cached || cached.width <= 0) rectCacheRef.current = rect;
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
     if (mx < geom.plotLeft || mx > geom.plotLeft + geom.plotWidth) return null;
@@ -1660,7 +1696,7 @@ export default function Chart(props: ChartProps) {
     // 菜单项 / 名称药丸等按钮与链接）= 操作该控件，不是点空白图面。此前这两类按下再松开都会把
     // 已提交的选区清掉
     if (e.button !== 0) return;
-    if ((e.target as Element | null)?.closest?.('button, a, input, [role="menu"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [data-ruler-handle], [data-testid="range-summary-card"]')) return;
+    if ((e.target as Element | null)?.closest?.('button, a, input, [role="menu"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [data-ruler-handle], [data-testid="range-summary-card"], .ant-popover, [data-testid="offer-popover"], [data-testid="promo-event-card"]')) return;
     if (!brushEnabled || !geom) return;
     const hit = locate(e);
     if (!hit || hit.my < gridTop) return;
@@ -1873,7 +1909,7 @@ export default function Chart(props: ChartProps) {
   const activeSummaryKey = rulerTarget?.key ?? activeRulerKey ?? series[0]?.key ?? null;
   const rangeSummaryModel = useMemo(() => {
     if (!rangeActive || !geom || rangeHi <= rangeLo || series.length < 2) return null;
-    return buildRangeSummary({
+    const summary = buildRangeSummary({
       series: series.map((s) => ({
         key: s.key,
         label: curveNameOf(s),
@@ -1888,7 +1924,8 @@ export default function Chart(props: ChartProps) {
       mode: props.rangeMode ?? 'extreme',
       formatPrice: (v) => formatPrice(Math.round(v), currency),
     });
-  }, [rangeActive, geom, rangeLo, rangeHi, series, priceTypes, activeSummaryKey, props.rangeMode, currency]);
+    return props.rangeRuler === false ? { ...summary, spreadShift: null } : summary;
+  }, [rangeActive, geom, rangeLo, rangeHi, series, priceTypes, activeSummaryKey, props.rangeMode, currency, props.rangeRuler]);
   const rangeSummaryBox = useMemo(() => {
     if (!rangeActive || !geom || !rulerModel || rulerModel.single || !rangeSummaryModel || rangeSummaryModel.rows.length < 2) {
       return null;
@@ -1904,6 +1941,8 @@ export default function Chart(props: ChartProps) {
       bandBottom: geom.plotTop + geom.plotHeight + volBandH,
       rulerSide: rulerModel.side,
       chipBottom,
+      rulerX: rulerModel.columnX,
+      rulerChipW: rulerModel.chipW,
       rowCount: rangeSummaryModel.rows.length,
       hasSpreadShift: rangeSummaryModel.spreadShift != null,
       hasAskAi: props.onAskAiRange != null,
@@ -1980,24 +2019,38 @@ export default function Chart(props: ChartProps) {
     const estW = rows ? 118 + Math.min(estName, 132) : 150;
     const clampL = (l: number): number =>
       width > 0 ? Math.max(8, Math.min(l, Math.max(8, width - estW - 8))) : l;
-    const anchorStyle: CSSProperties = align
-      ? align.side === 'left'
-        ? // 右缘贴线（translateX(-100%)）：窄面板左缘越界时钳 left ≥ 8（右缘随
-          // 之右移——极窄下宁可偏离贴线也不出面板）
-          { left: width > 0 ? Math.max(8, align.x) : align.x, transform: 'translateX(-100%)' }
-        : { left: width > 0 ? Math.min(align.x, Math.max(8, width - estW - 8)) : align.x } // 左缘贴线（右放越面板右缘钳回）
-      : { left: width > 0 ? Math.max(estW / 2 + 8, Math.min(x0, Math.max(estW / 2 + 8, width - estW / 2 - 8))) : x0, transform: 'translateX(-50%)' };
+    const hostRect = rectCacheRef.current;
+    const usePortal = width > 0 && hostRect != null && hostRect.width > 0 && typeof document !== 'undefined';
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 0;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 0;
+    const anchorStyle: CSSProperties = usePortal
+      ? (() => {
+          const rawX = hostRect.left + (align ? align.x : x0);
+          const flipped = align?.side === 'left';
+          const centered = align == null;
+          const visualL = flipped ? rawX - estW : centered ? rawX - estW / 2 : rawX;
+          const clampedL = vw > 0 ? Math.max(8, Math.min(visualL, Math.max(8, vw - estW - 8))) : visualL;
+          return { left: clampedL };
+        })()
+      : align
+        ? align.side === 'left'
+          ? { left: width > 0 ? Math.max(estW + 8, Math.min(align.x, Math.max(estW + 8, width - 8))) : align.x, transform: 'translateX(-100%)' }
+          : { left: width > 0 ? Math.min(align.x, Math.max(8, width - estW - 8)) : align.x }
+        : { left: width > 0 ? Math.max(estW / 2 + 8, Math.min(x0, Math.max(estW / 2 + 8, width - estW / 2 - 8))) : x0, transform: 'translateX(-50%)' };
     // 卡顶 = 量带顶：独立量带在绘图区下方；inline（量柱并入绘图区底部）时量柱区顶 =
     // 绘图区底 − 量柱区高——仍按绘图区底放会压到 X 轴刻度行（P2-31）
     const volCardTop = props.volumeInline === true ? geom.plotTop + geom.plotHeight - volInlineH + 4 : geom.plotTop + geom.plotHeight + 4;
-    if (!rows) {
-      return (
+    const estCardH = rows ? 24 + rows.length * 20 : MARGIN_MINI_H;
+    const fixedTop = usePortal
+      ? (vh > 0 ? Math.max(8, Math.min(hostRect.top + volCardTop, Math.max(8, vh - estCardH - 8))) : hostRect.top + volCardTop)
+      : volCardTop;
+    const cardEl = !rows ? (
         <div
           data-testid="volume-hover-card"
           style={{
-            position: 'absolute',
+            position: usePortal ? 'fixed' : 'absolute',
             ...anchorStyle,
-            top: volCardTop,
+            top: fixedTop,
             height: MARGIN_MINI_H,
             boxSizing: 'border-box',
             display: 'flex',
@@ -2010,7 +2063,7 @@ export default function Chart(props: ChartProps) {
             padding: '0 10px',
             pointerEvents: 'none',
             whiteSpace: 'nowrap',
-            zIndex: 20,
+            zIndex: usePortal ? (props.tipZIndex ?? 46) : 20,
           }}
         >
           <span style={{ fontSize: 10, lineHeight: '13px', color: color.mute }}>销量</span>{' '}
@@ -2024,15 +2077,13 @@ export default function Chart(props: ChartProps) {
             </>
           )}
         </div>
-      );
-    }
-    return (
+    ) : (
       <div
         data-testid="volume-hover-card"
         style={{
-          position: 'absolute',
+          position: usePortal ? 'fixed' : 'absolute',
           ...anchorStyle,
-          top: volCardTop,
+          top: fixedTop,
           boxSizing: 'border-box',
           display: 'grid',
           gap: 3,
@@ -2043,7 +2094,7 @@ export default function Chart(props: ChartProps) {
           padding: '5px 10px 6px',
           pointerEvents: 'none',
           whiteSpace: 'nowrap',
-          zIndex: 20,
+          zIndex: usePortal ? (props.tipZIndex ?? 46) : 20,
         }}
       >
         <span style={{ fontSize: 10, lineHeight: '13px', color: color.mute }}>销量</span>
@@ -2059,6 +2110,7 @@ export default function Chart(props: ChartProps) {
         ))}
       </div>
     );
+    return usePortal ? createPortal(cardEl, document.body) : cardEl;
   };
 
   return (
@@ -2542,6 +2594,7 @@ export default function Chart(props: ChartProps) {
               <ChartToolbar
                 priceTypesAfter={props.priceTypesAfter}
                 currency={currency}
+                tiersDefault={false}
                 sliderScale={sliderScale}
                 onSliderScale={commitSliderScale}
                 showYTicks={showYTicks}
@@ -2821,7 +2874,7 @@ export default function Chart(props: ChartProps) {
                         zIndex: 9,
                       }}
                     >
-                      <Popover trigger="click" placement="top" content={<PromoEventCard band={b} />}>
+                      <PromoMarkerPopover band={b}>
                         <button
                           type="button"
                           aria-label={`${b.name} ${b.dateText}，点击看档期详情`}
@@ -2848,7 +2901,7 @@ export default function Chart(props: ChartProps) {
                             <span style={{ fontSize: 10, lineHeight: '12px', color: color.attentionInk, fontWeight: 500 }}>{b.name}</span>
                           )}
                         </button>
-                      </Popover>
+                      </PromoMarkerPopover>
                     </div>
                   </Fragment>
                 );
@@ -3361,7 +3414,7 @@ export default function Chart(props: ChartProps) {
                         <span
                           title={it.detail} // 2026-11-18 Eason「显示不下」：截断行悬停看源列全文
                           style={{
-                            color: color.warning,
+                            color: color.attentionInk,
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
@@ -3501,11 +3554,11 @@ export default function Chart(props: ChartProps) {
             // 交点 x0、top = hoverY 原值，translateY(-100%) 把左下角精确钉在十字上（零估算
             // 高度、右上展开）----
             const x0 = xPxOf(geom, ti);
-            const nameEst = Math.max(...rows.map((r) => tipNameOf(r.s).length)) * 6.2 + 14;
+            const nameEst = Math.min(260, Math.max(96, Math.max(...rows.map((r) => measureText(tipNameOf(r.s)) * (12 / 13))) + 14));
             // 这 16px 原是给已退役的页面快照入口留的位；入口删了之后它实际成了有价列的右侧余量，
             // 卡宽 / 定侧都按它在算——保留宽度，只把名字改回它真正判断的东西（2026-12-04 审计 A-27）
             const hasPrice = rows.some((r) => r.s.points[ti]?.price != null);
-            const W = Math.ceil(20 + 6 * 6 + 2 + rateW + Math.max(priceW, priceCh * 8.5) + Math.max(rrpW, rrpCh * 7.3) + Math.max(96, nameEst)) + (hasPrice ? 16 : 0) + (showDiffCol ? diffW + 7 : 0);
+            const W = Math.ceil(20 + 6 * 6 + 2 + rateW + Math.max(priceW, priceCh * 8.5) + Math.max(rrpW, rrpCh * 7.3) + nameEst) + (hasPrice ? 16 : 0) + (showDiffCol ? diffW + 7 : 0);
             // 2026-11-05 Eason 看真机：销毛 / 销量 / 主卡一组，主卡定侧，小卡贴主卡的贴线边对齐
             const mainW = W + TIP_MAIN_CHROME_W;
             const fitsRight = x0 + mainW <= geom.plotLeft + geom.plotWidth;
@@ -3577,6 +3630,8 @@ export default function Chart(props: ChartProps) {
                   // → 底缘取 [8 + stackH, vh − 8] 内离交点最近的位置（卡比视口还高时贴视口底）
                   top = Math.min(Math.max(8 + stackH, Math.min(anchorV, vh - 8)), vh - 8) - hostTop;
                 }
+              } else if (anchorV > vh - 8) {
+                top = Math.max(8 + stackH, vh - 8) - hostTop;
               }
             }
             // 第196轮整改4（2026-11-05 复检收敛，Eason：只留销毛率）：悬停浮层上方
@@ -3868,9 +3923,10 @@ export default function Chart(props: ChartProps) {
                 measure={measureAt}
                 summaryModel={rangeSummaryModel}
                 summaryBox={rangeSummaryBox}
-                onSelectRulerKey={(key) => setActiveRulerKey(key)}
+                onSelectRulerKey={props.rangeRuler === false ? undefined : (key) => setActiveRulerKey(key)}
                 onHoverSeries={setHoverNameKey}
                 onHandleMouseDown={startRangeHandleDrag}
+                barMinTop={tipBandOn ? tipTopBandH + 4 : 4}
                 onAskAiRange={props.onAskAiRange ? () => props.onAskAiRange?.(buildAskAiPrompt()) : undefined}
               />
             );
@@ -4283,6 +4339,7 @@ export default function Chart(props: ChartProps) {
                     brand={brandByKey.get(nm.seriesKey) ?? ''}
                     deltaPct={lifecycleDeltas.get(nm.seriesKey) ?? null}
                     dimmed={litKeys != null && !litKeys.includes(nm.seriesKey)}
+                    maxZoneRight={geom.plotLeft - 4}
                     hideBrand={props.hidePillBrand}
                     rangeValue={rangeActive ? rangeValueOf(nm.seriesKey) : null}
                     onToggle={(k) => props.onToggleHidden?.(k)}
@@ -4343,7 +4400,7 @@ export default function Chart(props: ChartProps) {
           {offerMarkers.map((m) => (
             <OfferPopover
               key={m.key}
-              x={geom.plotWidth <= 88 ? geom.plotLeft + geom.plotWidth / 2 : Math.max(geom.plotLeft + 44, Math.min(m.x, geom.plotLeft + geom.plotWidth - 44))}
+              x={geom.plotWidth <= 16 ? geom.plotLeft + geom.plotWidth / 2 : Math.max(geom.plotLeft + 8, Math.min(m.x, geom.plotLeft + geom.plotWidth - 8))}
               y={m.y}
               offer={m.offer}
             />

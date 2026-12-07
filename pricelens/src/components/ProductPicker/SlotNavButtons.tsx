@@ -14,12 +14,13 @@ export default function SlotNavButtons({ navigation }: { navigation: SlotNavigat
         <button
           key={kind}
           type="button"
+          className="lpl-slot-nav-btn"
           data-testid={`slot-${kind}`}
           aria-label={label}
           disabled={!enabled}
           onClick={() => navigation.go(target)}
           style={{
-            display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28,
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 24,
             padding: 0, border: `1px solid ${color.hairline}`, borderRadius: radius.control,
             background: enabled ? color.canvas : color.canvasSoft2, color: enabled ? color.ink : color.hairlineStrong,
             cursor: enabled ? 'pointer' : 'not-allowed',

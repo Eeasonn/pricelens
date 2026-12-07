@@ -25,7 +25,7 @@
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ConfigProvider, Segmented } from 'antd';
-import { EyeOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
+import { EyeInvisibleOutlined, HolderOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { filterBarTheme } from '../../components/FilterBar';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
@@ -55,7 +55,7 @@ import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space
 import Chart, { tipTopBandHeightOf } from './Chart';
 import ChartToolbar from './ChartToolbar';
 import ChartToolRow from './ChartToolRow';
-import { Y_LIMIT_STEP, type YLimitState } from './YLimitInputs';
+import { type YLimitState } from './YLimitInputs';
 import SplitAxisColumn from './SplitAxisColumn';
 import SplitTimeTrack, { normalizePanelWindow, SPLIT_TRACK_H, TRACK_LABELS } from './SplitTimeTrack';
 import SplitScrollBar from './SplitScrollBar';
@@ -99,6 +99,7 @@ import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import { useSlotNavigation } from '../../components/ProductPicker/useSlotNavigation';
 import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
+import { useCardDragReorder } from './useCardDragReorder';
 import { FixModeBar, fixHrefOf } from './fixMode';
 
 export const COLUMNS_DASH_PATTERNS: readonly (readonly number[])[] = [[]];
@@ -161,7 +162,7 @@ export default function ColumnsView(props: {
   /** 品牌列组（columnsOf 产出）；组件只管摆放与交互 */
   groups: ColumnGroup[];
   /** 图下「分列价格明细」取数口（与 PriceTrend.onSeriesWindow 同契约，Dashboard 渲染） */
-  onSeriesWindow?: (groups: TableGroup[], buckets: DetailBucket[]) => void;
+  onSeriesWindow?: (groups: TableGroup[], buckets: DetailBucket[], highlightBucketIds?: string[]) => void;
   /** 纠错模式（由看板右侧悬浮球统一控制；摆位视图无价格点时不生效） */
   fixMode?: boolean;
   onExitFixMode?: () => void;
@@ -537,11 +538,11 @@ export default function ColumnsView(props: {
     let next: number | null = null;
     if (v != null && Number.isFinite(v)) {
       const scale = visPanels[0] ? scales[visPanels[0].key] : null;
-      next = kind === 'max' ? Math.ceil(v / Y_LIMIT_STEP) * Y_LIMIT_STEP : Math.floor(v / Y_LIMIT_STEP) * Y_LIMIT_STEP;
+      next = Math.max(0, v);
       if (scale) {
         const step = scale.interval;
         if (kind === 'max') next = Math.max(next, scale.min + step);
-        else next = Math.min(Math.max(next, 0), Math.max(0, scale.max - step));
+        else next = Math.min(next, Math.max(0, scale.max - step));
       }
     }
     // 对侧在 updater 里读上一份状态：「自适应」= 同一次点击里先后交回上限、下限，用渲染闭包里的
@@ -559,10 +560,23 @@ export default function ColumnsView(props: {
   };
   // ‹ › 换位 = 在当前显示顺序里与相邻的可见列交换（2026-12-04 审计 B-01：此前按「基础序 +
   // 一次交换」整体覆盖顺序表，同一列连点两次第二次没变化、排好的顺序被重置）
+  const moveColTo = (dragKey: string, targetKey: string): void => {
+    if (dragKey === targetKey) return;
+    const keys = orderedPanels.map((p) => p.key);
+    const from = keys.indexOf(dragKey);
+    const to = keys.indexOf(targetKey);
+    if (from < 0 || to < 0) return;
+    keys.splice(to, 0, keys.splice(from, 1)[0]);
+    setColOrder(keys);
+  };
+  const cardDragRef = useRef<(() => void) | null>(null);
   const moveColDir = (key: string, dir: -1 | 1): void => {
     const hidden = new Set(hiddenCols);
     const next = swapWithVisible(orderedPanels.map((p) => p.key), (k) => hidden.has(k), key, dir);
-    if (next) setColOrder(next);
+    if (next) {
+      cardDragRef.current?.();
+      setColOrder(next);
+    }
   };
 
   // ---- Y 轴：全部品牌可见系列并集算一次，全部图受控传入同一模型（刻度逐像素一致）。
@@ -740,17 +754,30 @@ export default function ColumnsView(props: {
       }),
     [visPanels, panelData, win.s, win.e],
   );
-  const tableGroups: TableGroup[] = useMemo(
-    () =>
-      sharedSlice.map((p, i) => {
-        const base = baselineKeyOfPanel(p);
+  const tableGroups: TableGroup[] = useMemo(() => {
+    if (!placement && !synced) {
+      return visPanels.map((p) => {
+        const [ps, pe] = p.win;
+        const panelBuckets: DetailBucket[] = buckets.slice(ps, pe + 1).map((b) => ({
+          id: b.id,
+          xLabel: b.xLabel,
+          anchorDate: bucketAnchorDate(state.granularity, b.id) ?? '',
+        }));
+        const base = baselineKeyOfPanel({ key: p.key, vis: p.all });
         const series = base
-          ? [...p.vis].sort((a, b) => (seriesKeyMatches(a.key, base) ? -1 : seriesKeyMatches(b.key, base) ? 1 : 0))
-          : p.vis;
-        return { id: `columns-${p.key}`, ordinal: i + 1, mainKey: base, series, label: p.label };
-      }),
-    [sharedSlice, baselineKeyOfPanel],
-  );
+          ? [...p.all].sort((a, b) => (seriesKeyMatches(a.key, base) ? -1 : seriesKeyMatches(b.key, base) ? 1 : 0))
+          : p.all;
+        return { id: `columns-${p.key}`, mainKey: base, series, label: p.label, buckets: panelBuckets };
+      });
+    }
+    return sharedSlice.map((p) => {
+      const base = baselineKeyOfPanel(p);
+      const series = base
+        ? [...p.vis].sort((a, b) => (seriesKeyMatches(a.key, base) ? -1 : seriesKeyMatches(b.key, base) ? 1 : 0))
+        : p.vis;
+      return { id: `columns-${p.key}`, mainKey: base, series, label: p.label };
+    });
+  }, [placement, synced, visPanels, buckets, state.granularity, sharedSlice, baselineKeyOfPanel]);
   const tableBuckets = useMemo<DetailBucket[]>(
     () =>
       buckets.slice(win.s, win.e + 1).map((b) => ({
@@ -760,11 +787,15 @@ export default function ColumnsView(props: {
       })),
     [buckets, win.s, win.e, state.granularity],
   );
+  const highlightBucketIds = useMemo(() => {
+    if (placement) return endBucket ? [endBucket] : undefined;
+    return brushRange ? buckets.slice(brushRange[0], brushRange[1] + 1).map((b) => b.id) : undefined;
+  }, [placement, endBucket, brushRange, buckets]);
   const onSeriesWindowRef = useRef(props.onSeriesWindow);
   onSeriesWindowRef.current = props.onSeriesWindow;
   useEffect(() => {
-    onSeriesWindowRef.current?.(tableGroups, tableBuckets);
-  }, [tableGroups, tableBuckets]);
+    onSeriesWindowRef.current?.(tableGroups, tableBuckets, highlightBucketIds);
+  }, [tableGroups, tableBuckets, highlightBucketIds]);
 
   // ---- 渲染 ----
   const navOpts = useMemo(() => (placement ? { maxCapacity: PLACEMENT_COLUMNS_GRID, minSlideWidth: 192 } : {}), [placement]);
@@ -794,6 +825,22 @@ export default function ColumnsView(props: {
     [columnsNavigation.setTrackRef],
   );
   const [bandRowsBy, setBandRowsBy] = useState<Record<string, number>>({});
+  const tipBandCbRef = useRef<Record<string, (r: number) => void>>({});
+  const getTipBandCb = useCallback((key: string) => {
+    if (!tipBandCbRef.current[key]) {
+      tipBandCbRef.current[key] = (r: number) => setBandRowsBy((m) => (m[key] === r ? m : { ...m, [key]: r }));
+    }
+    return tipBandCbRef.current[key];
+  }, []);
+  const visColKeys = useMemo(() => visPanels.map((p) => p.key), [visPanels]);
+  const colDrag = useCardDragReorder({
+    keys: visColKeys,
+    onReorder: moveColTo,
+    onRestoreOrder: setColOrder,
+    scrollerRef: gridRef,
+    disabled: visPanels.length <= 1,
+  });
+  cardDragRef.current = colDrag.captureRects;
   const tipBandRows = Math.max(0, ...visPanels.map((p) => bandRowsBy[p.key] ?? 0));
   /** 共享 Y 轴列的刻度要跟着列顶带一起下移（图内 gridTop 已自带这段，轴列这里补同样的位移） */
   const axisGridTop = panelGridTop + (placement || !bandOn ? 0 : tipTopBandHeightOf(tipBandRows));
@@ -801,41 +848,43 @@ export default function ColumnsView(props: {
   /** 共享 Y 轴列（同一 yScale）。第一行的轴列在时间轨那一行停「轴同步」开关（withToggle）——
    *  2026-12-02 Eason：「轴同步还是放在轴旁边比较合理」；与产品组分图共用 AxisSyncDock，
    *  按钮中线对轨道线中线。摆位没有时间轨（noTrack），不出开关 */
-  const axisColumn = (scale: YScale, opts: { noTrack?: boolean; withToggle?: boolean } = {}) => (
-    <div style={{ flex: `0 0 ${axisW}px`, paddingTop: PANEL_HEAD_H, display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
-      <SplitAxisColumn
-        yScale={scale}
-        currency={state.currency}
-        industry={state.industry}
-        gridLeft={axisW}
-        panelGridTop={axisGridTop}
-        showYTicks={showYTicks}
-        showTiers={showTiers}
-        showPriceHeader
-        tickTexts={tickTexts}
-        tierValues={tierValues}
-        refPriceMark={
-          placement && activePlacementRef
-            ? { y: activePlacementRef.y, text: formatPrice(Math.round(activePlacementRef.price), state.currency), pinned: activePlacementRef.pinned }
-            : null
-        }
-      />
-      {!opts.noTrack && (opts.withToggle ? (
-        <AxisSyncDock
-          // 轴列比按钮窄（只开刻度 ≈ 40px）时贴右缘：只向页面左边空白出血，不压第一张卡片
-          align={axisW >= AXIS_SYNC_TOGGLE_MIN_W ? 'center' : 'right'}
-          // 卡片有 1px 上边框、轴列没有：轴列里的内容比卡片内容高 1px，停靠位补回来才和卡片时间轨同一行
-          style={{ marginTop: 1 }}
-          synced={synced}
-          onClick={toggleSynced}
-          titleOn="同步：各品牌图共用一段查看时间，拖任一时间轨全部联动"
-          titleOff="独立：各品牌图分别调整查看时间"
+  const axisColumn = (scale: YScale, opts: { noTrack?: boolean; withToggle?: boolean } = {}) => {
+    const colW = !opts.noTrack ? Math.max(axisW, AXIS_SYNC_TOGGLE_MIN_W) : axisW;
+    return (
+      <div style={{ flex: `0 0 ${colW}px`, paddingTop: PANEL_HEAD_H + 1, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', flexShrink: 0 }}>
+        <SplitAxisColumn
+          yScale={scale}
+          currency={state.currency}
+          industry={state.industry}
+          gridLeft={axisW}
+          panelGridTop={axisGridTop}
+          showYTicks={showYTicks}
+          showTiers={showTiers}
+          showPriceHeader
+          tickTexts={tickTexts}
+          tierValues={tierValues}
+          refPriceMark={
+            placement && activePlacementRef
+              ? { y: activePlacementRef.y, text: formatPrice(Math.round(activePlacementRef.price), state.currency), pinned: activePlacementRef.pinned }
+              : null
+          }
         />
-      ) : (
-        <div style={{ height: SPLIT_TRACK_H, flexShrink: 0 }} />
-      ))}
-    </div>
-  );
+        {!opts.noTrack && (opts.withToggle ? (
+          <AxisSyncDock
+            // 窄轴列外包至 >= AXIS_SYNC_TOGGLE_MIN_W 后右对齐，杜绝向左负溢被 overflow 裁切
+            align={axisW >= AXIS_SYNC_TOGGLE_MIN_W ? 'center' : 'right'}
+            style={{ width: '100%' }}
+            synced={synced}
+            onClick={toggleSynced}
+            titleOn="同步：各品牌图共用一段查看时间，拖任一时间轨全部联动"
+            titleOff="独立：各品牌图分别调整查看时间"
+          />
+        ) : (
+          <div style={{ height: SPLIT_TRACK_H, flexShrink: 0 }} />
+        ))}
+      </div>
+    );
+  };
 
   /** 共享 Y 轴当前模型（全部品牌图同一份）：齿轮弹层「Y 轴范围」的自动值与刻度缩写来源 */
   const sharedScale = visPanels[0] ? scales[visPanels[0].key] : null;
@@ -907,6 +956,7 @@ export default function ColumnsView(props: {
             onToggleChartHidden={orderedPanels.length > 1 ? toggleColHidden : undefined}
             onIsolateChart={orderedPanels.length > 1 ? isolateCol : undefined}
             onShowAllCharts={orderedPanels.length > 1 ? showAllCols : undefined}
+            onUnhideCharts={orderedPanels.length > 1 ? (keys) => setHiddenCols((prev) => prev.filter((k) => !keys.includes(k))) : undefined}
             onHover={setHoverKey}
           />
         ) : undefined}
@@ -917,16 +967,20 @@ export default function ColumnsView(props: {
             currency={state.currency}
             priceTypes={state.priceTypes}
             onPriceTypeToggle={setPriceType}
-            promoBandsOn={promoBandsOn}
-            onPromoBandsOn={setPromoBandsOn}
-            carryGapOn={carryGapOn}
-            onCarryGapOn={setCarryGapOn}
-            changeThreshold={changeThreshold}
-            onChangeThreshold={setChangeThreshold}
-            tipMode={tipMode}
-            onTipMode={setTipMode}
-            labelMode={labelMode}
-            onLabelMode={setLabelMode}
+            {...(placement
+              ? {}
+              : {
+                  promoBandsOn,
+                  onPromoBandsOn: setPromoBandsOn,
+                  carryGapOn,
+                  onCarryGapOn: setCarryGapOn,
+                  changeThreshold,
+                  onChangeThreshold: setChangeThreshold,
+                  tipMode,
+                  onTipMode: setTipMode,
+                  labelMode,
+                  onLabelMode: setLabelMode,
+                })}
           />
         }
       />
@@ -953,7 +1007,7 @@ export default function ColumnsView(props: {
             <span>基准对标：</span>
             <strong>{brandLabelOf(placementPin.brand)} {placementPin.label}</strong>
             <span style={{ color: selectSoftInk, fontWeight: 600 }}>{formatPrice(Math.round(placementPin.price), state.currency)}</span>
-            <span style={{ color: color.mute }}>（已高亮 ±5% / ±$50 同档竞品）</span>
+            <span style={{ color: color.mute }}>（已高亮 ±5% / ±{formatPrice(Math.round(50 * perUsdOf(state.currency)), state.currency)} 同档竞品）</span>
           </span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <button
@@ -993,8 +1047,8 @@ export default function ColumnsView(props: {
           <div className="lpl-card-scroll price-trend-split-body" style={{ flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', gap: space.md }}>
             {rows.map((row, ri) => (
               <div key={`row-${ri}`} style={{ display: 'flex', alignItems: 'flex-start', gap: space.md }}>
-                {axisW > 0 && (placementScale
-                  ? axisColumn(placementScale, { noTrack: true })
+                {(placementScale
+                  ? axisW > 0 && axisColumn(placementScale, { noTrack: true })
                   : scales[row[0].key] && axisColumn(scales[row[0].key], { withToggle: ri === 0 }))}
                 <div
                   ref={trackAndGridRef}
@@ -1015,9 +1069,12 @@ export default function ColumnsView(props: {
                     const pw = p.win;
                     const ownBrush = brushInWindow(brushRange, pw[0], pw[1]);
                     const hoverHere = hoverKey != null && p.all.some((x) => x.key === hoverKey) ? hoverKey : null;
+                    const isDraggingCol = colDrag.isDraggingCard(p.key);
+                    const colHandleProps = colDrag.dragHandleProps(p.key);
                     return (
                       <div
                         key={p.key}
+                        ref={colDrag.setCardRef(p.key)}
                         role="figure"
                         aria-label={placementModel
                           ? placementAriaOf(
@@ -1027,17 +1084,29 @@ export default function ColumnsView(props: {
                           )
                           : `${p.label} 价格走势`}
                         data-testid="columns-card"
+                        data-column-key={p.key}
                         style={{
                           position: 'relative',
                           minWidth: 0,
-                          border: `1px solid ${color.hairline}`,
+                          border: `1px solid ${isDraggingCol ? color.link : color.hairline}`,
                           borderRadius: radius.card,
                           padding: '0 8px',
                           background: color.canvas,
                           boxSizing: 'border-box',
                         }}
                       >
-                        <div style={{ height: PANEL_HEAD_H, display: 'flex', alignItems: 'center', gap: 4, padding: '0 4px', minWidth: 0 }}>
+                        <div
+                          onPointerDown={colHandleProps.onPointerDown}
+                          style={{
+                            height: PANEL_HEAD_H,
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            padding: '0 4px',
+                            minWidth: 0,
+                            ...colHandleProps.style,
+                          }}
+                        >
                           {/* 第六轮 E6：列级显隐（眼睛，贴卡片左缘、内容上方；至少留一列）+
                               「‹ ›」换位（本地顺序，会话态保留）——交互显性化 */}
                           <PanelToolBtn
@@ -1046,7 +1115,7 @@ export default function ColumnsView(props: {
                             onClick={() => toggleColHidden(p.key)}
                             disabled={visPanels.length <= 1}
                           >
-                            <EyeOutlined style={{ fontSize: 11 }} />
+                            <EyeInvisibleOutlined style={{ fontSize: 10 }} />
                           </PanelToolBtn>
                           <PanelToolBtn
                             testid={`column-move-prev-${p.key}`}
@@ -1065,10 +1134,13 @@ export default function ColumnsView(props: {
                             <RightOutlined style={{ fontSize: 9 }} />
                           </PanelToolBtn>
                           {p.brand ? <BrandDot brand={p.brand} /> : null}
-                          <span style={{ fontSize: 13, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>{p.label}</span>
-                          <span className="tnum" style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap' }}>
+                          <span style={{ fontSize: 13, fontWeight: 600, color: color.ink, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.label}</span>
+                          <span className="tnum" style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap', flexShrink: 0 }}>
                             {p.series.length} 款
                           </span>
+                          {visPanels.length > 1 && (
+                            <HolderOutlined style={{ fontSize: 10, color: color.mute, marginLeft: 'auto', flexShrink: 0 }} />
+                          )}
                         </div>
                         {placementModel ? (() => {
                           const pm = placementModel.panels.find((x) => x.key === p.key) ?? { key: p.key, items: [], missing: [] };
@@ -1095,7 +1167,15 @@ export default function ColumnsView(props: {
                               refBenchmark={activePlacementRef}
                               onHoverRef={setPlacementHoverRef}
                               onPinBenchmark={togglePinBenchmark}
-                              onFocusTrend={() => actions.setColumns({ layout: 'trend' })}
+                              onFocusTrend={() => {
+                                actions.setColumns({ layout: 'trend' });
+                                if (typeof document !== 'undefined') {
+                                  window.requestAnimationFrame(() => {
+                                    const safeKey = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(p.key) : p.key.replace(/"/g, '\\"');
+                                    document.querySelector(`[data-testid="columns-card"][data-column-key="${safeKey}"]`)?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+                                  });
+                                }
+                              }}
                               compact={cols >= 4}
                             />
                           );
@@ -1111,7 +1191,7 @@ export default function ColumnsView(props: {
                             ? {
                                 tipBand: 'top' as const,
                                 tipBandRows,
-                                onTipBandRows: (r: number) => setBandRowsBy((m) => (m[p.key] === r ? m : { ...m, [p.key]: r })),
+                                onTipBandRows: getTipBandCb(p.key),
                               }
                             : {})}
                           // 品牌显示下图上只有价格（2026-12-02 Eason：价差在品牌显示下删除）——不出价差列；
@@ -1161,10 +1241,16 @@ export default function ColumnsView(props: {
                           onExitFixMode={props.onExitFixMode}
                           onCrosshairMove={onCrossOf(p.key)}
                           crosshairY={synced ? crossY : null}
-                          onCrosshairYMove={setCrossY}
-                          emptyHint={p.failed ? LOAD_ERROR_HINT : '该组已选产品在所选时间范围内无数据'}
+                          onCrosshairYMove={synced ? setCrossY : undefined}
+                          emptyHint={
+                            p.failed
+                              ? LOAD_ERROR_HINT
+                              : p.vis.length > 0 && p.vis.every((s) => hiddenKeys.has(s.key))
+                                ? '该列已选产品均已隐藏，点击顶部图例恢复'
+                                : '该组已选产品在所选时间范围内无数据'
+                          }
                         />
-                        <div style={{ margin: `0 ${8 + GRID.right}px 6px ${8 + nameZoneW}px` }}>
+                        <div style={{ margin: `0 ${GRID.right}px 6px ${nameZoneW}px` }}>
                           {/* 时间轨全域 = 数据全集（2026-12-03 Eason：左边界 = 最早周，要能往前拉） */}
                           <SplitTimeTrack
                             ids={bucketIds}
@@ -1186,15 +1272,6 @@ export default function ColumnsView(props: {
                 </div>
               </div>
             ))}
-            {!placement && axisW === 0 && rows.length > 0 && (
-              <AxisSyncDock
-                align="left"
-                synced={synced}
-                onClick={toggleSynced}
-                titleOn="同步：各品牌图共用一段查看时间，拖任一时间轨全部联动"
-                titleOff="独立：各品牌图分别调整查看时间"
-              />
-            )}
             {/* 横向滑动块（2026-12-03 Eason：滑动条的调整在所有显示模式下都生效）——与产品组同一条；
                 容器原生滚动条已隐藏（index.css .price-trend-split-scroll） */}
             <SplitScrollBar trackRef={gridRef} />

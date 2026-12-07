@@ -126,15 +126,17 @@ export default function OverflowTooltip() {
   const tipRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<number | null>(null);
   const pendingElRef = useRef<HTMLElement | null>(null);
-  const savedTitleRef = useRef<{ el: HTMLElement; title: string } | null>(null);
+  const savedTitlesRef = useRef<Array<{ el: HTMLElement; title: string }>>([]);
 
   const restoreTitle = (): void => {
-    const saved = savedTitleRef.current;
-    if (saved) {
-      if (saved.el.isConnected && !saved.el.hasAttribute('title')) {
-        saved.el.setAttribute('title', saved.title);
+    const saved = savedTitlesRef.current;
+    if (saved.length > 0) {
+      for (const item of saved) {
+        if (item.el.isConnected && !item.el.hasAttribute('title')) {
+          item.el.setAttribute('title', item.title);
+        }
       }
-      savedTitleRef.current = null;
+      savedTitlesRef.current = [];
     }
   };
 
@@ -169,11 +171,19 @@ export default function OverflowTooltip() {
         if (hasOpenAntdTooltip(hit.el)) return;
         const rect = hit.el.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) return;
-        if (hit.el.hasAttribute('title')) {
-          const titleVal = hit.el.getAttribute('title') ?? '';
-          savedTitleRef.current = { el: hit.el, title: titleVal };
-          hit.el.removeAttribute('title');
+        const stashed: Array<{ el: HTMLElement; title: string }> = [];
+        const stashTitle = (node: HTMLElement): void => {
+          if (!node.hasAttribute('title')) return;
+          stashed.push({ el: node, title: node.getAttribute('title') ?? '' });
+          node.removeAttribute('title');
+        };
+        let cur: HTMLElement | null = hit.el;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          stashTitle(cur);
+          cur = cur.parentElement;
         }
+        hit.el.querySelectorAll<HTMLElement>('[title]').forEach(stashTitle);
+        savedTitlesRef.current = stashed;
         setTip({ el: hit.el, text: hit.text, rect });
       }, DWELL_MS);
     };

@@ -19,7 +19,7 @@
 // ============================================================
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Button, Input, Popover } from 'antd';
-import { CheckOutlined, DownOutlined, FilterOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { CheckOutlined, DownloadOutlined, DownOutlined, FilterOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { fixHrefOf } from './fixMode';
 import { useConfigVersion } from '../../state/benchmark';
@@ -37,20 +37,26 @@ import type { CascadeRowItem } from '../../components/ProductCascader';
 import ChannelSelectPopover from '../../components/ChannelSelectPopover';
 import type { PlatformSelection } from '../../state/filtersTypes';
 import { color, fontSize, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
-import { DeleteX } from '../../components/ProductPicker/pickerBits';
+import { DeleteX, useTopEscClose } from '../../components/ProductPicker/pickerBits';
 import { preferredSelectedProduct, selectedProductsOf, type SelectedProductPick } from './selectedProducts';
 import Chart from './Chart';
 import SplitTimeTrack, { TRACK_LABELS } from './SplitTimeTrack';
 import {
   bucketSpans,
   computeYAxis,
+  curCodeOf,
   dataBucketRange,
   estGridLeft,
   GRID,
+  moneyPlain,
   perUsdOf,
+  rangeBucketLabel,
   type Bucket,
   type YScale,
 } from './helpers';
+import { bucketDateText } from './tableModel';
+import { downloadXlsx, type XlsxCell } from '../../dataModel/xlsx';
+import { trackAnalyticsEvent } from '../../data/adminApi';
 import { buildPromoBands, primaryPriceOf, type LineShapeChoice, type PromoBand } from './chartModel';
 
 /** 店铺线色板（低饱和，原多平台比价弹窗六色沿用；超出循环取色）。
@@ -154,6 +160,7 @@ function SelectedProductSwitch({
   onChange: (p: SelectedProductPick) => void;
 }) {
   const [open, setOpen] = useState(false);
+  useTopEscClose(open, () => setOpen(false));
   if (options.length === 0 || !value) {
     return <span style={{ fontSize: fontSize.bodySm, color: color.mute }}>请先在上方选择产品</span>;
   }
@@ -252,6 +259,10 @@ function AddShopPill({
   const configVersion = useConfigVersion();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  useTopEscClose(open, () => {
+    setOpen(false);
+    setQuery('');
+  });
   useEffect(() => {
     setQuery('');
   }, [cc, open]);
@@ -457,6 +468,7 @@ export default function PlatformCompareView(props: {
     pcSession && pcSession.cc === cc ? pcSession.shops : defaultShopsOf(cc),
   );
   const [editId, setEditId] = useState<string | null>(null); // 正在改选的店铺 chip
+  useTopEscClose(editId != null, () => setEditId(null));
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(
     () => (pcSession && pcSession.cc === cc ? new Set(pcSession.hiddenIds) : new Set()), // 屏蔽中的线（chip 虚线置灰）
   );
@@ -541,6 +553,10 @@ export default function PlatformCompareView(props: {
   // 代表色 = 最低价颜色 SKU（与主图代表色口径一致）；无价数据回退该配置首个 SKU
   const repSkuId = useMemo<string | null>(() => {
     if (!product) return null;
+    if (product.skuIds?.length) {
+      const match = dimProduct.find((p) => p.sku_id === product.skuIds![0] && p.countries.includes(cc));
+      if (match) return match.sku_id;
+    }
     return (
       lowestPriceColorSku(product.modelId, product.romram, cc, state.currency)
       ?? dimProduct.find((p) => p.model_id === product.modelId && normRom(p.romram) === normRom(product.romram) && p.countries.includes(cc))?.sku_id
@@ -676,7 +692,7 @@ export default function PlatformCompareView(props: {
         <span style={{ fontSize: 12, color: color.mute, flexShrink: 0 }}>产品</span>
         <SelectedProductSwitch options={options} value={product} onChange={setPicked} />
         <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
+        <div style={{ flex: '1 1 280px', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
           {shops.map((sh, i) => {
             const off = hiddenIds.has(sh.id);
             const line = seriesById.get(sh.id);
@@ -791,29 +807,28 @@ export default function PlatformCompareView(props: {
             );
           })}
           <AddShopPill cc={cc} shops={shops} onToggle={toggleShop} onRestoreDefault={restoreDefault} />
-          {/* 返回入口（189 定版）：进入多平台后，工具行原位入口在此变为返回钮——
-              主导航仍只有「价格走势」选中，不出现第二处页签高亮 */}
-          <span style={{ marginLeft: 'auto', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <button
-              type="button"
-              className="lpl-text-entry"
-              title="回到多产品对比（多产品 × 主品基准）"
-              onClick={() => setPriceSubview('products')}
-              style={{
-                border: 'none',
-                background: 'transparent',
-                font: 'inherit',
-                fontSize: 12,
-                color: color.body,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                padding: '4px 2px',
-              }}
-            >
-              ← 返回多产品对比
-            </button>
-          </span>
         </div>
+        {/* 返回入口（189 定版）：外层顶部右侧对齐产品选择器，不因平台 chip 换行被拖下去 */}
+        <span style={{ marginLeft: 'auto', alignSelf: 'flex-start', height: 32, flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          <button
+            type="button"
+            className="lpl-text-entry"
+            title="回到多产品对比（多产品 × 主品基准）"
+            onClick={() => setPriceSubview('products')}
+            style={{
+              border: 'none',
+              background: 'transparent',
+              font: 'inherit',
+              fontSize: 12,
+              color: color.body,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              padding: '4px 2px',
+            }}
+          >
+            ← 返回多产品对比
+          </button>
+        </span>
       </div>
 
       {/* ③ 图表 = 主界面完全同款（工具行随 Chart chrome 渲染，开关与主图共用；
@@ -886,8 +901,8 @@ export default function PlatformCompareView(props: {
         <div style={{ margin: `0 ${GRID.right}px 6px ${gridLeft}px` }}>
           <SplitTimeTrack
             ids={props.buckets.map((b) => b.id)}
-            lo={props.filterBounds[0]}
-            hi={props.filterBounds[1]}
+            lo={0}
+            hi={Math.max(0, props.buckets.length - 1)}
             s={props.win.s}
             e={props.win.e}
             granularity={state.granularity}
@@ -902,6 +917,160 @@ export default function PlatformCompareView(props: {
       <div style={{ fontSize: 11, color: color.mute, marginTop: 8, lineHeight: '17px' }}>
         平台 chip = 该平台的最低在架价；点 chip 本体（竖线以左）隐藏/恢复折线，行尾筛选图标改选该线的平台，「＋ 添加平台」增减对比线，✕ 移除。{[state.priceTypes.discounted ? '折后价' : null, state.priceTypes.rrp ? 'RRP' : null].filter(Boolean).join(' 与 ') || '折后价'}口径，取所选配置的最低价颜色 SKU；时间范围随看板筛选，图内底色 = 大促档期。
       </div>
+      {shownSeries.length > 0 && winBuckets.length > 0 && (() => {
+        const curCode = curCodeOf(state.currency);
+        const rrpOnly = !state.priceTypes.discounted && state.priceTypes.rrp;
+        const showBoth = state.priceTypes.discounted && state.priceTypes.rrp;
+        const prodTitle = product
+          ? [fullModelName(brandOfModel(product.modelId), modelNameOf(product.modelId)), configTextOf(product.romram)].filter(Boolean).join(' ')
+          : '';
+        const colHeaders = winBuckets.map((b, ri) => {
+          const prev = ri > 0 ? winBuckets[ri - 1].id : null;
+          const spansMultiYear = state.granularity === 'week' && winBuckets.length >= 2 && winBuckets[0].id.slice(0, 4) !== winBuckets[winBuckets.length - 1].id.slice(0, 4);
+          const showYear = state.granularity === 'week' && ((prev != null && b.id.slice(0, 4) !== prev.slice(0, 4)) || Number(b.id.slice(4)) === 1 || (ri === 0 && spansMultiYear));
+          return {
+            top: state.granularity === 'week' ? rangeBucketLabel('week', b.id, showYear) : bucketDateText(state.granularity, b.xLabel),
+            sub: state.granularity === 'week' ? bucketDateText('week', b.xLabel) : '',
+            full: state.granularity === 'week' ? `${rangeBucketLabel('week', b.id, true)} · ${bucketDateText('week', b.xLabel)}` : bucketDateText(state.granularity, b.xLabel),
+          };
+        });
+        const onExportPlatform = (): void => {
+          const gran = state.granularity === 'week' ? '周' : state.granularity === 'month' ? '月' : '季';
+          const numOrDash = (v: number | null | undefined): XlsxCell => (v == null || !Number.isFinite(v) ? '—' : { v, f: 'num' });
+          const header: XlsxCell[] = ['平台', '价格类型', ...colHeaders.map((h) => h.full)];
+          const rows: XlsxCell[][] = [header];
+          for (const s of shownSeries) {
+            if (state.priceTypes.discounted) {
+              rows.push([s.label, `折后价（${curCode}）`, ...s.points.map((pt) => numOrDash(pt.price))]);
+            }
+            if (state.priceTypes.rrp) {
+              rows.push([s.label, `RRP（${curCode}）`, ...s.points.map((pt) => numOrDash(pt.rrp))]);
+            }
+          }
+          const stamps = winBuckets.map((b) => (state.granularity === 'week' ? rangeBucketLabel('week', b.id, true) : bucketDateText(state.granularity, b.xLabel)));
+          const fileName = `多平台对比-${prodTitle || '产品'}-${cc}-${gran}-${stamps[0]}_${stamps[stamps.length - 1]}.xlsx`;
+          downloadXlsx([{ name: '平台价格对比', rows, widths: [22, 16, ...winBuckets.map(() => 14)] }], fileName);
+          trackAnalyticsEvent({ type: 'export', page: 'dashboard', country: cc, detail: fileName });
+        };
+        return (
+          <div data-testid="platform-compare-table" style={{ marginTop: 14, paddingTop: 12, borderTop: `1px solid ${color.hairline}` }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 13, fontWeight: 600, color: color.ink }}>平台价格明细（{curCode}）</span>
+              {prodTitle && <span style={{ fontSize: 12, color: color.mute }}>{prodTitle}</span>}
+              <Button size="small" icon={<DownloadOutlined />} onClick={onExportPlatform} data-testid="export-platform-xlsx" style={{ marginLeft: 'auto' }}>
+                导出 Excel
+              </Button>
+            </div>
+            <div style={{ overflowX: 'auto', border: `1px solid ${color.hairline}`, borderRadius: radius.control }}>
+              <div
+                role="table"
+                aria-label="多平台价格明细"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: `150px repeat(${winBuckets.length}, minmax(88px, 1fr))`,
+                  minWidth: 150 + winBuckets.length * 88,
+                }}
+              >
+                <div
+                  role="columnheader"
+                  style={{
+                    position: 'sticky',
+                    left: 0,
+                    zIndex: 2,
+                    background: color.canvas,
+                    padding: '6px 10px',
+                    borderBottom: `1px solid ${color.hairlineStrong}`,
+                    fontSize: 11,
+                    color: color.mute,
+                    display: 'flex',
+                    alignItems: 'center',
+                  }}
+                >
+                  平台 · {curCode}
+                </div>
+                {colHeaders.map((h, ci) => {
+                  const isLatest = ci === colHeaders.length - 1;
+                  return (
+                    <div
+                      key={winBuckets[ci].id}
+                      role="columnheader"
+                      title={h.full}
+                      className="tnum"
+                      style={{
+                        padding: '5px 8px',
+                        borderLeft: `1px solid ${isLatest ? 'rgba(0, 112, 243, 0.18)' : color.hairline}`,
+                        borderBottom: isLatest ? `2px solid ${selectAccent}` : `1px solid ${color.hairlineStrong}`,
+                        background: isLatest ? '#f5f9ff' : color.canvas,
+                        textAlign: 'center',
+                        fontSize: 11,
+                        lineHeight: '14px',
+                        color: isLatest ? color.ink : color.body,
+                        fontWeight: isLatest ? 600 : 500,
+                      }}
+                    >
+                      <div>{h.top}</div>
+                      {h.sub && <div style={{ color: isLatest ? selectSoftInk : color.mute, fontWeight: 400 }}>{h.sub}</div>}
+                    </div>
+                  );
+                })}
+                {shownSeries.map((s) => (
+                  <div key={`pft-${s.key}`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
+                    <div
+                      role="rowheader"
+                      title={s.label}
+                      style={{
+                        position: 'sticky',
+                        left: 0,
+                        zIndex: 1,
+                        background: color.canvas,
+                        padding: '6px 10px',
+                        borderBottom: `1px solid ${color.hairline}`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        minWidth: 0,
+                      }}
+                    >
+                      <i aria-hidden style={{ width: 10, height: 3, borderRadius: 2, background: s.color, flexShrink: 0 }} />
+                      <span style={{ fontSize: 12, fontWeight: 600, color: color.ink, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.label}</span>
+                    </div>
+                    {winBuckets.map((bk, ci) => {
+                      const pt = s.points[ci];
+                      const primary = rrpOnly ? pt?.rrp ?? null : pt?.price ?? null;
+                      const isLatest = ci === winBuckets.length - 1;
+                      return (
+                        <div
+                          key={`pft-${s.key}-${bk.id}`}
+                          role="cell"
+                          className="tnum"
+                          style={{
+                            padding: '6px 8px',
+                            borderLeft: `1px solid ${isLatest ? 'rgba(0, 112, 243, 0.14)' : color.hairline}`,
+                            borderBottom: `1px solid ${color.hairline}`,
+                            background: isLatest ? '#fafcff' : color.canvas,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'flex-end',
+                            justifyContent: 'center',
+                            fontSize: 12,
+                            color: primary != null ? color.ink : color.hairlineStrong,
+                            fontWeight: primary != null ? 600 : 400,
+                          }}
+                        >
+                          <span>{primary != null ? moneyPlain(primary, state.currency) : '—'}</span>
+                          {showBoth && pt?.rrp != null && (
+                            <span style={{ fontSize: 10, fontWeight: 400, color: color.mute }}>RRP {moneyPlain(pt.rrp, state.currency)}</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

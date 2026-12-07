@@ -6,7 +6,7 @@
 // 展开态不持久化——每次进页面默认收起；开促销明细抽屉时上层自动收起
 // （右侧空间冲突）。
 // ============================================================
-import { LeftOutlined } from '@ant-design/icons';
+import { RightOutlined } from '@ant-design/icons';
 import type { CurrencyMode, Granularity } from '../../dataModel/types';
 import { color, fontSize, radius } from '../../theme/tokens';
 import PriceSummary, { POINT_DATE_TITLE, fmtPointDate } from './PriceSummary';
@@ -21,6 +21,7 @@ interface PointPanelProps {
   currency: CurrencyMode;
   granularity: Granularity;
   pointDate?: string | null;
+  stacked?: boolean;
   /** ≥2 张产品卡时按卡分组（第一百四十二轮）：每卡一个小框，组序 = 卡序、
    *  组内沿用档位/现价排序；mainKey = 该卡主品系列（组内置顶 + 浅蓝强调行）；
    *  单卡/缺省 = 平铺不分组 */
@@ -33,7 +34,8 @@ export default function PointPanel(props: PointPanelProps) {
   return (
     <div
       style={{
-        width: 336,
+        width: props.stacked ? '100%' : 336,
+        maxHeight: props.stacked ? 380 : undefined,
         flexShrink: 0,
         alignSelf: 'stretch',
         display: 'flex',
@@ -61,9 +63,11 @@ export default function PointPanel(props: PointPanelProps) {
             cursor: 'pointer',
             whiteSpace: 'nowrap',
             padding: '2px 4px',
+            border: 'none',
+            background: 'transparent',
           }}
         >
-          <LeftOutlined style={{ fontSize: 10 }} />
+          <RightOutlined style={{ fontSize: 10 }} />
           收起
         </button>
         {/* 头部日期 = 查看窗口最新一周；行内价格是各产品自己的最后有价点，二者不同的行在

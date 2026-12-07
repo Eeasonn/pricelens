@@ -225,4 +225,13 @@ describe('groupSummaryByCards：时点摘要按卡归组（2026-12-04 审计 B-2
     expect(tableModel.groupSummaryByCards(items, [[], ['cmp-zzz__12GB']]).map((g) => g.map((x) => x.key))).toEqual([['cmp-zzz__12GB']]);
     expect(tableModel.groupSummaryByCards([], [['own-a__12GB']])).toEqual([]);
   });
+
+  it('groupSummaryByCardsWithIndex：跳过空卡或隐藏卡时保留原始 cardIndex（组序号不串位）', () => {
+    const cards = [['own-a__12GB'], [], ['cmp-zzz__12GB']];
+    const withIdx = tableModel.groupSummaryByCardsWithIndex(items, cards);
+    expect(withIdx.map((g) => ({ cardIndex: g.cardIndex, keys: g.items.map((x) => x.key) }))).toEqual([
+      { cardIndex: 0, keys: ['own-a__12GB'] },
+      { cardIndex: 2, keys: ['cmp-zzz__12GB'] },
+    ]);
+  });
 });

@@ -51,7 +51,7 @@
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Tooltip } from 'antd';
-import { EyeInvisibleOutlined, EyeOutlined, HolderOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
+import { EyeInvisibleOutlined, HolderOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useChartContent } from '../../state/chartContent';
 import { useSlotUi } from '../../components/ProductPicker/slotUi';
@@ -93,7 +93,7 @@ import {
   type LineShapeChoice,
   type PromoBand,
 } from './chartModel';
-import { Y_LIMIT_STEP, type YLimitState } from './YLimitInputs';
+import { type YLimitState } from './YLimitInputs';
 /** 分图逐面板限位条目：sig = 写入时的作用域签名，签名变了就当没设过 */
 type PanelYLimit = { min: number | null; max: number | null; sig: string | null };
 const EMPTY_PANEL_LIMITS: Record<string, PanelYLimit> = {};
@@ -104,6 +104,7 @@ import {
   GRID,
   PANE_HEAD_H,
   TICK_PX,
+  VOL_AXIS_RIGHT_W,
   tailDefaultRange,
   axisTickTextsOf,
   bucketLatestWeekLabel,
@@ -138,13 +139,13 @@ import { useConfigVersion } from '../../state/benchmark';
 import { platformLevelForChannel } from '../../state/urlSync';
 import PlatformCompareView from './PlatformCompareView';
 import PointPanel from './PointPanel';
-import { compareKeysOfGroups, groupSummaryByCards, groupsOfCards, onlyMainState, seriesKeyMatches, seriesKeyOf, type DetailBucket, type LegendGroup, type TableGroup } from './tableModel';
+import { compareKeysOfGroups, groupSummaryByCardsWithIndex, groupsOfCards, onlyMainState, seriesKeyMatches, seriesKeyOf, type DetailBucket, type LegendGroup, type TableGroup } from './tableModel';
 import { swapWithVisible } from './columnsModel';
 import SplitScrollBar from './SplitScrollBar';
 import { AXIS_SYNC_TOGGLE_MIN_W, PanelToolBtn } from './PanelTools';
 import AxisSyncDock from './AxisSyncDock';
-import BrandLegendStrip from './BrandLegendStrip';
 import LegendTools, { type LegendSection } from './LegendTools';
+import { useCardDragReorder } from './useCardDragReorder';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
 import ChartToolRow from './ChartToolRow';
 
@@ -168,7 +169,7 @@ export default function PriceTrend(props: {
    *  （选择浮窗卡序）上报各组 = 卡 id + 主品系列 key + 本卡全部系列（主品在前，含被
    *  图例屏蔽者）× 图上可见时间段，每次变化上报一次；页面层据此在图卡下方渲染
    *  同源宽表（币种/平台/粒度/时间段随图联动）。 */
-  onSeriesWindow?: (groups: TableGroup[], buckets: DetailBucket[]) => void;
+  onSeriesWindow?: (groups: TableGroup[], buckets: DetailBucket[], highlightBucketIds?: string[]) => void;
   /** 纠错模式（2026-12-03：由看板右侧悬浮球统一控制） */
   fixMode?: boolean;
   onExitFixMode?: () => void;
@@ -561,6 +562,19 @@ export default function PriceTrend(props: {
   // 先看最近一段；宽屏 / 月季粒度 / 手动窗口行为与现状完全一致（windowIds 不因此
   // 落库，纯渲染期默认值，拖动刷选才真正写入）
   const narrowViewport = useNarrowViewport();
+  const [stackPointPanel, setStackPointPanel] = useState(
+    () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && (window.matchMedia('(max-width: 900px)')?.matches ?? false),
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 900px)');
+    if (!mq || typeof mq.addEventListener !== 'function') return;
+    const onChange = (): void => setStackPointPanel(mq.matches);
+    setStackPointPanel(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  const pointPanelStacked = narrowViewport || stackPointPanel;
   const win = useMemo(
     () =>
       normalizeWindow(
@@ -569,9 +583,9 @@ export default function PriceTrend(props: {
           (narrowViewport && state.granularity === 'week' && state.adaptive
             ? tailWindowIds(bucketIds.slice(filterBounds[0], filterBounds[1] + 1), NARROW_DEFAULT_BUCKETS)
             : null),
-        [state.rangeStart, state.rangeEnd],
+        compareTab && windowIds ? undefined : [state.rangeStart, state.rangeEnd],
       ),
-    [buckets, windowIds, narrowViewport, state.granularity, state.adaptive, bucketIds, filterBounds, state.rangeStart, state.rangeEnd],
+    [buckets, windowIds, narrowViewport, state.granularity, state.adaptive, bucketIds, filterBounds, compareTab, state.rangeStart, state.rangeEnd],
   );
   // 预警事件焦点周 → 当前粒度桶下标（第一百九十轮）：跨粒度换算后对位全集桶，
   // 切换粒度自动跟随（换算天然生效）；找不到（不在数据范围）= -1 视为无焦点
@@ -651,8 +665,6 @@ export default function PriceTrend(props: {
   const [panelOrder, setPanelOrder] = usePageViewState<string[]>('dashboard.panelOrder', () => []); // 面板 key 序；空 = own 序
   // 面板显隐（第六轮 E6）：每张面板可一键隐藏 / 恢复；至少保留一张可见（最后一张不可隐藏）
   const [hiddenPanels, setHiddenPanels] = usePageViewState<string[]>('dashboard.panelHidden', () => []);
-  const [draggingPanel, setDraggingPanel] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const panelData = useMemo(() => {
     if (!splitActive) return [];
     // 第一百一十七轮：面板 = 主分析卡直接展开（配置线 + 本卡对比线）——
@@ -831,20 +843,47 @@ export default function PriceTrend(props: {
   const splitScrollRef = useRef<HTMLDivElement | null>(null);
   const slotNavigation = useSlotNavigation(visOrderedPanels.length, splitScrollRef, { minSlideWidth: yAlign ? 380 : 440 });
   const splitColumns = Math.min(slotNavigation.capacity, Math.max(1, visOrderedPanels.length));
+  // 横向滚动静止结算后再重算当前可见面板的共享 Y 轴，避免滚动期间每帧重算/重绘 ECharts
+  const [settledSlotOffset, setSettledSlotOffset] = useState(slotNavigation.offset);
+  const scrollSettleTimerRef = useRef<number | null>(null);
+  const scrollingRef = useRef(false);
+  const slotOffsetRef = useRef(slotNavigation.offset);
+  slotOffsetRef.current = slotNavigation.offset;
+  if (!scrollingRef.current && settledSlotOffset !== slotNavigation.offset) {
+    setSettledSlotOffset(slotNavigation.offset);
+  }
+  useEffect(() => () => {
+    if (scrollSettleTimerRef.current != null) window.clearTimeout(scrollSettleTimerRef.current);
+  }, []);
   const visibleSlotPanels = useMemo(() => {
     if (!splitActive || !yAlign) return visOrderedPanels;
-    const start = Math.max(0, Math.min(slotNavigation.offset, Math.max(0, visOrderedPanels.length - 1)));
+    const start = Math.max(0, Math.min(settledSlotOffset, Math.max(0, visOrderedPanels.length - 1)));
     const end = Math.min(visOrderedPanels.length, start + Math.max(1, slotNavigation.capacity));
     const slice = visOrderedPanels.slice(start, end);
     return slice.length > 0 ? slice : visOrderedPanels;
-  }, [splitActive, yAlign, visOrderedPanels, slotNavigation.offset, slotNavigation.capacity]);
+  }, [splitActive, yAlign, visOrderedPanels, settledSlotOffset, slotNavigation.capacity]);
+  // 整卡指针拖拽重排 + 邻卡 FLIP 滑移动画
+  const visPanelKeys = useMemo(() => visOrderedPanels.map((p) => p.key), [visOrderedPanels]);
+  const cardDrag = useCardDragReorder({
+    keys: visPanelKeys,
+    onReorder: movePanelTo,
+    onRestoreOrder: setPanelOrder,
+    scrollerRef: splitScrollRef,
+    disabled: !splitActive || visOrderedPanels.length <= 1,
+  });
   // 轨道左下角停的「轴同步」（仅不拉齐模式使用）：停稳在卡片贴左缘时显示，滚动途中淡出
   const [splitFlush, setSplitFlush] = useState(true);
   const onSlotScroll = slotNavigation.onScroll;
   const onSplitTrackScroll = useCallback(() => {
+    scrollingRef.current = true;
     onSlotScroll();
     const track = splitScrollRef.current;
     if (track) setSplitFlush(slotTrackFlush(track));
+    if (scrollSettleTimerRef.current != null) window.clearTimeout(scrollSettleTimerRef.current);
+    scrollSettleTimerRef.current = window.setTimeout(() => {
+      scrollingRef.current = false;
+      setSettledSlotOffset(slotOffsetRef.current);
+    }, 120);
   }, [onSlotScroll]);
   // 拉齐分图的跨面板横向价格参考线（同一像素 = 同一价格）
   const [splitHoverY, setSplitHoverY] = useState<number | null>(null);
@@ -910,7 +949,10 @@ export default function PriceTrend(props: {
   const movePanelDir = (key: string, dir: -1 | 1): void => {
     const hidden = new Set(hiddenPanels);
     const next = swapWithVisible(orderedPanels.map((p) => p.key), (k) => hidden.has(k), key, dir);
-    if (next) setPanelOrder(next);
+    if (next) {
+      cardDrag.captureRects();
+      setPanelOrder(next);
+    }
   };
 
   // 共享 Y 轴：全面板 series 并集算一次（各面板受控传入同一 yScale，刻度逐像素一致）。
@@ -965,32 +1007,50 @@ export default function PriceTrend(props: {
   // 组序 = 选择浮窗卡序；组内沿用上面的档位/现价排序
   const summaryGroups = useMemo(() => {
     if (effMains.length < 2) return null;
-    // 归组口径见 groupSummaryByCards（B-29：多卡共用的产品每张卡各出一行）
-    return groupSummaryByCards(
+    const hiddenSet = splitActive ? new Set(hiddenPanels) : null;
+    // 归组口径见 groupSummaryByCardsWithIndex（保留原卡序号，跳过隐藏面板且跳过空卡时不串号）
+    return groupSummaryByCardsWithIndex(
       summary,
       effMains.map((card) => [card.main, ...card.compares].filter((sel): sel is NonNullable<typeof sel> => sel != null).map((sel) => seriesKeyOf(sel))),
-    ).map((items, card) => ({
-        ordinal: card + 1,
-        mainKey: effMains[card]?.main ? seriesKeyOf(effMains[card].main!) : null,
+    )
+      .filter(({ cardIndex }) => !hiddenSet || !hiddenSet.has(effMains[cardIndex]?.id ?? ''))
+      .map(({ cardIndex, items }) => ({
+        ordinal: cardIndex + 1,
+        mainKey: effMains[cardIndex]?.main ? seriesKeyOf(effMains[cardIndex].main!) : null,
         items,
       }));
-  }, [summary, effMains]);
+  }, [summary, effMains, splitActive, hiddenPanels]);
 
   // ---- 大促背景带（第三十四轮）：dim_promo ∩ 窗口桶覆盖区间；随窗口联动 ----
   const winBuckets = useMemo(() => buckets.slice(win.s, win.e + 1), [buckets, win]);
 
-  // ---- 图下「价差与明细」同源取数（第110轮立，第一百二十三轮按组）：按主分析卡
-  // 上报各组，组序 = 卡序（选择浮窗排列；页内面板拖拽只换图位，不改表序）。
-  // 分图/合并（含单组）同口径：合并多组 = 并集系列按卡归组（不再只取第一组），
-  // 分图 = 各面板全部系列（含被图例屏蔽者——宽表有自己的组筛选，屏蔽只管折线）。
-  // 同款对比产品被多卡对标时在各组各自出现（组内语义完整）。
-  // 行集 = 组 × 可见时间段，经 onSeriesWindow 上报页面层渲染（与图共享粒度/币种/平台/时间段）
-  const tableGroups: LegendGroup[] = useMemo(
-    // 宽表列头 = 共享窗口桶；独立窗口模式下各组系列也按共享窗口切片对齐——
-    // 原按各面板独立窗口切片，points[i] 与列头 buckets[i] 错位（数据错列）
-    () => groupsOfCards(effMains, splitActive ? panelData.flatMap((p) => sliceVis(p.series, win.s, win.e)) : visSeries),
-    [effMains, splitActive, panelData, win.s, win.e, visSeries],
-  );
+  // ---- 图下「价差与明细」同源取数：分图下随可见顺序（隐藏/拖拽同步）及独立窗口对齐 ----
+  const tableGroups: LegendGroup[] = useMemo(() => {
+    if (!splitActive) {
+      return groupsOfCards(effMains, visSeries);
+    }
+    if (synced) {
+      return groupsOfCards(
+        visOrderedPanels.map((p) => p.card),
+        visOrderedPanels.flatMap((p) => sliceVis(p.series, win.s, win.e)),
+      );
+    }
+    return visOrderedPanels.map((p, idx) => {
+      const [ps, pe] = effWins[p.key] ?? [win.s, win.e];
+      const panelBuckets: DetailBucket[] = buckets.slice(ps, pe + 1).map((b) => ({
+        id: b.id,
+        xLabel: b.xLabel,
+        anchorDate: bucketAnchorDate(state.granularity, b.id) ?? '',
+      }));
+      const grp = groupsOfCards([p.card], p.all)[0] ?? {
+        id: p.card.id,
+        ordinal: idx + 1,
+        mainKey: p.card.main ? seriesKeyOf(p.card.main) : null,
+        series: [],
+      };
+      return { ...grp, ordinal: idx + 1, buckets: panelBuckets };
+    });
+  }, [splitActive, effMains, visSeries, synced, visOrderedPanels, win.s, win.e, effWins, buckets, state.granularity]);
   const tableBuckets = useMemo<DetailBucket[]>(
     () =>
       winBuckets.map((b) => ({
@@ -1000,11 +1060,15 @@ export default function PriceTrend(props: {
       })),
     [winBuckets, state.granularity],
   );
+  const highlightBucketIds = useMemo(
+    () => (brushRange ? buckets.slice(brushRange[0], brushRange[1] + 1).map((b) => b.id) : undefined),
+    [brushRange, buckets],
+  );
   const onSeriesWindowRef = useRef(props.onSeriesWindow);
   onSeriesWindowRef.current = props.onSeriesWindow;
   useEffect(() => {
-    onSeriesWindowRef.current?.(tableGroups, tableBuckets);
-  }, [tableGroups, tableBuckets]);
+    onSeriesWindowRef.current?.(tableGroups, tableBuckets, highlightBucketIds);
+  }, [tableGroups, tableBuckets, highlightBucketIds]);
 
   // 全局「隐藏对比品」（原「仅查看主产品」，第一百八十三轮改名，Eason；第一百七十
   // 四轮立、第一百七十八轮挪入工具行）：跨组同时生效——隐藏/恢复全部组（各卡）的
@@ -1364,7 +1428,7 @@ export default function PriceTrend(props: {
   // 退役；列顶带只保留在分列视图（ColumnsView，可见列 ≥ 2 时）。
   // 面板头行实际高度（共享轴列 paddingTop 与面板头行同源，2026-11-07 修轴列错位）：
   // 面板头不出药丸带（2026-11-07 采纳 A），只留拖柄呼吸位 10px
-  const panelHeadRowH = 10;
+  const panelHeadRowH = 18;
   // ---- 第196轮整改5（量层）：量带高度规划——量带 = 压缩前总高 × 30%（Eason 口径
   //      28~32%，以视觉舒适为准），价格绘图区以有效 sliderScale 等比压缩：
   //      plot' = plot0 − volH ⇔ sEff = (plot' − 断裂条) / (cells×TICK_PX / s0)。格值与
@@ -1417,12 +1481,11 @@ export default function PriceTrend(props: {
       let next: number | null = null;
       if (v != null && Number.isFinite(v)) {
         const scale = panelScalePlans[key]?.scale;
-        const hundred = Y_LIMIT_STEP; // 与输入框箭头 / 方向键同一常量（2026-12-04 审计 B-27）
-        next = kind === 'max' ? Math.ceil(v / hundred) * hundred : Math.floor(v / hundred) * hundred;
+        next = Math.max(0, v);
         if (scale) {
           const step = scale.interval;
           if (kind === 'max') next = Math.max(next, scale.min + step);
-          else next = Math.min(Math.max(next, 0), Math.max(0, scale.max - step));
+          else next = Math.min(next, Math.max(0, scale.max - step));
         }
       }
       // 对侧在 updater 里读上一份状态（2026-12-02 修复）：「自适应」= 同一次点击里先后交回
@@ -1438,13 +1501,11 @@ export default function PriceTrend(props: {
       setYLimit((p) => ({ ...p, [kind]: null }));
       return;
     }
-    // 箭头和手输都按百位收口，不再吸附到整格刻度（整格会把 +100 吞掉）。
-    const hundred = Y_LIMIT_STEP;
-    let next = kind === 'max' ? Math.ceil(v / hundred) * hundred : Math.floor(v / hundred) * hundred;
+    let next = Math.max(0, v);
     const baseScale = splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? yCfg) : yCfg;
     const step = baseScale.interval;
     if (kind === 'max') next = Math.max(next, baseScale.min + step);
-    else next = Math.min(Math.max(next, 0), Math.max(0, baseScale.max - step));
+    else next = Math.min(next, Math.max(0, baseScale.max - step));
     setYLimit((p) => ({ ...p, [kind]: next }));
   };
   // 滞回基线在渲染提交后写入（渲染期写 ref 会被丢弃的并发渲染污染）
@@ -1480,9 +1541,11 @@ export default function PriceTrend(props: {
   );
   const splitScalePrevRef = useRef<Record<string, YScale>>({});
   const splitBaseRef = useRef<{ key: string; intervalUsd: Record<string, number> } | null>(null);
+  const frozenPanelPlansRef = useRef<Record<string, { scale: YScale; volH: number }> | null>(null);
   const panelScalePlans = useMemo(() => {
     const m: Record<string, { scale: YScale; volH: number }> = {};
     if (!splitActive) return m;
+    if (adjusting && frozenPanelPlansRef.current) return frozenPanelPlansRef.current;
     if (yAlign) {
       const unionSeries = visibleSlotPanels.flatMap((p) => p.vis);
       const fallbackSeries = unionSeries.length > 0 ? unionSeries : visOrderedPanels.flatMap((p) => p.vis);
@@ -1582,15 +1645,17 @@ export default function PriceTrend(props: {
       if (limited.min == null && limited.max == null) m[k] = { ...m[k], scale: padYScaleToHeight(m[k].scale, targetH) };
     }
     return m;
-  }, [splitActive, yAlign, visibleSlotPanels, visOrderedPanels, state.priceTypes, sliderScale, yCompress, state.currency, volumeOn, panelGridTop, yAdaptKey, panelLimitOf, yLimitLive]);
+  }, [splitActive, yAlign, adjusting, visibleSlotPanels, visOrderedPanels, state.priceTypes, sliderScale, yCompress, state.currency, volumeOn, panelGridTop, yAdaptKey, panelLimitOf, yLimitLive]);
   // 基线在渲染提交后写入（渲染期写 ref 会被并发渲染污染）；刷选拖动中不更新
   useEffect(() => {
     if (adjusting) return;
     if (!splitActive) {
+      frozenPanelPlansRef.current = null;
       splitBaseRef.current = null;
       splitScalePrevRef.current = {};
       return;
     }
+    frozenPanelPlansRef.current = panelScalePlans;
     const intervalUsd: Record<string, number> = {};
     const prev: Record<string, YScale> = {};
     if (yAlign) {
@@ -1794,6 +1859,10 @@ export default function PriceTrend(props: {
                   onYLimit={commitYLimit}
                   yRangeScale={splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? null) : yFinal}
                   yLimitScopeLabel={splitActive && !yAlign && activePanel?.card.main ? modelNameOf(activePanel.card.main.modelId) : undefined}
+                  onlyMainActive={onlyMain.active}
+                  panelOptions={splitActive && !yAlign ? visOrderedPanels.map((p) => ({ key: p.key, label: panelLabelOf(p.card) })) : undefined}
+                  activePanelKey={activePanel?.key ?? null}
+                  onSelectPanel={setActivePanelKey}
                 />
           }
           // 「显示」= 产品组｜品牌｜合并：与选品浮窗顶行同一个控件、同一份状态（Eason 2026-12-01 深夜 57④）
@@ -1817,6 +1886,7 @@ export default function PriceTrend(props: {
                   onToggleChartHidden={splitActive ? togglePanelHidden : undefined}
                   onIsolateChart={splitActive ? isolatePanel : undefined}
                   onShowAllCharts={splitActive ? showAllPanels : undefined}
+                  onUnhideCharts={splitActive ? (keys) => setHiddenPanels((prev) => prev.filter((k) => !keys.includes(k))) : undefined}
                   onHover={legendHover}
                 />
           ) : undefined}
@@ -1905,8 +1975,8 @@ export default function PriceTrend(props: {
           共享刷选条联动全部面板；系列页签按面板拆开、放各卡片顶部居中（第七十五轮）。
           第五十四轮追补：工具行不再随面板重复——面板网格上方常驻一条（ChartToolbar），
           面板 chrome=false，全部视图开关由常驻行统一控制 */}
-      <div style={{ display: 'flex', gap: 10, alignItems: 'stretch' }}>
-        <div style={{ flex: '1 1 0', minWidth: 0, position: 'relative' }}>
+      <div style={{ display: 'flex', flexDirection: pointPanelStacked ? 'column' : 'row', gap: 10, alignItems: 'stretch' }}>
+        <div style={{ flex: pointPanelStacked ? '0 0 auto' : '1 1 0', minWidth: 0, position: 'relative' }}>
           {/* 多平台对比页签（第一百六十四轮）：次级界面 = 单产品筛选器 + 店铺
               chips + 主界面同款 Chart；时间窗/视图开关与主图共用，页签互切不重置 */}
           {compareTab ? (
@@ -1966,10 +2036,11 @@ export default function PriceTrend(props: {
               <div
                 data-testid="split-shared-y-axis"
                 style={{
-                  flex: `0 0 ${alignedAxisW}px`,
-                  paddingTop: SCROLL_PAD_TOP + 1 + PANEL_GRIP_H + panelHeadRowH + 2,
+                  flex: `0 0 ${Math.max(alignedAxisW, AXIS_SYNC_TOGGLE_MIN_W)}px`,
+                  paddingTop: SCROLL_PAD_TOP + 1 + PANEL_GRIP_H + panelHeadRowH,
                   display: 'flex',
                   flexDirection: 'column',
+                  alignItems: 'flex-end',
                   flexShrink: 0,
                 }}
               >
@@ -1988,7 +2059,7 @@ export default function PriceTrend(props: {
                 {volumeOn && alignedPlan.volH > 0 && <div style={{ height: alignedPlan.volH, flexShrink: 0 }} />}
                 <AxisSyncDock
                   align={alignedAxisW >= AXIS_SYNC_TOGGLE_MIN_W ? 'center' : 'right'}
-                  style={{ marginTop: 0 }}
+                  style={{ width: '100%', marginTop: 0 }}
                   synced={synced}
                   onClick={toggleSynced}
                   titleOn="同步：各面板共用一段查看时间，拖任一时间轨全部联动"
@@ -2023,8 +2094,8 @@ export default function PriceTrend(props: {
                   }}
                 >
                     {visOrderedPanels.map((p, pi) => {
-                    const isDragging = draggingPanel === p.key;
-                    const isDropTarget = dropTarget === p.key && !isDragging;
+                    const isDragging = cardDrag.isDraggingCard(p.key);
+                    const handleProps = cardDrag.dragHandleProps(p.key);
                     // 本面板生效窗口（同步 = 共享窗口；独立 = 面板自己的窗口）
                     const pw = effWins[p.key] ?? ([win.s, win.e] as [number, number]);
                     // 第六轮 E8②：本面板自己的 Y 轴模型（量层开启 = 压缩后模型）
@@ -2037,48 +2108,26 @@ export default function PriceTrend(props: {
                     return (
                       <div
                         key={p.key}
+                        ref={cardDrag.setCardRef(p.key)}
                         onMouseEnter={() => setActivePanelKey(p.key)}
-                        onDragOver={(e) => {
-                          if (!draggingPanel || draggingPanel === p.key) return;
-                          e.preventDefault();
-                          e.dataTransfer.dropEffect = 'move';
-                          setDropTarget(p.key);
-                        }}
-                        onDragLeave={() => setDropTarget((t) => (t === p.key ? null : t))}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          if (draggingPanel) movePanelTo(draggingPanel, p.key);
-                          setDraggingPanel(null);
-                          setDropTarget(null);
-                        }}
                         style={{
                           flex: `0 0 calc((100% - ${(splitColumns - 1) * Number(space.md)}px) / ${splitColumns})`,
                           minWidth: 0,
                           position: 'relative',
-                          border: `1px solid ${isDropTarget ? color.link : color.hairline}`,
-                          boxShadow: isDropTarget ? 'inset 0 0 0 2px rgba(0, 112, 243, 0.35)' : undefined,
+                          border: `1px solid ${isDragging ? color.link : color.hairline}`,
                           borderRadius: radius.card,
                           padding: `${PANEL_GRIP_H}px ${PANEL_PAD_X}px 0`, // 顶部预留把手行（第七十九轮）
                           background: color.canvas,
                           boxSizing: 'border-box',
-                          opacity: isDragging ? 0.45 : undefined,
                         }}
                       >
-                        {/* 拖移把手（第七十九轮）：骑在上边线居中处，拖到目标卡片上松手即换位 */}
+                        {/* 拖移把手（第七十九轮）：整卡实时跟手拖移 + 邻卡 FLIP 滑移 */}
                         <span
-                          draggable
-                          onDragStart={(e) => {
-                            setDraggingPanel(p.key);
-                            e.dataTransfer.effectAllowed = 'move';
-                            e.dataTransfer.setData('text/plain', p.key);
-                          }}
-                          onDragEnd={() => {
-                            setDraggingPanel(null);
-                            setDropTarget(null);
-                          }}
                           role="button"
+                          data-drag-grip="true"
                           aria-label={`拖动调整 ${panelLabelOf(p.card)} 面板位置`}
                           title="拖动调整面板顺序"
+                          onPointerDown={handleProps.onPointerDown}
                           style={{
                             position: 'absolute',
                             top: 0,
@@ -2090,26 +2139,51 @@ export default function PriceTrend(props: {
                             padding: '0 9px',
                             height: 18,
                             background: color.canvas,
-                            border: `1px solid ${draggingPanel === p.key ? color.link : color.hairline}`,
+                            border: `1px solid ${isDragging ? color.link : color.hairline}`,
                             borderRadius: radius.pill,
                             boxShadow: '0 1px 2px rgba(0, 0, 0, 0.06)',
-                            cursor: 'grab',
-                            color: color.mute,
+                            color: isDragging ? color.link : color.mute,
                             lineHeight: '16px',
+                            ...handleProps.style,
                           }}
                         >
                           <HolderOutlined style={{ fontSize: 10 }} />
                         </span>
-                        {/* C2（2026-12-01）：组标题处标明竞品来源（对标 / 自动 / 手动），切换方式在选品器里 */}
-                        <span style={{ position: 'absolute', top: 0, left: 10, transform: 'translateY(-50%)', zIndex: 10, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 4px', background: color.canvas, fontSize: 11, color: color.body, maxWidth: '40%' }}>
+                        {/* C2（2026-12-01）：组标题（支持溢出省略 tooltip；同为拖拽热区） */}
+                        <span
+                          onPointerDown={handleProps.onPointerDown}
+                          style={{
+                            position: 'absolute',
+                            top: 0,
+                            left: 10,
+                            transform: 'translateY(-50%)',
+                            zIndex: 10,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            padding: '0 4px',
+                            background: color.canvas,
+                            fontSize: 11,
+                            color: color.body,
+                            maxWidth: '40%',
+                            ...handleProps.style,
+                          }}
+                        >
                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{panelLabelOf(p.card)}</span>
                         </span>
-                        {/* 组/角色图例带（本轮拍板回归面板内，Eason：药丸在面板框里，
-                            不在共享行加小框）。2026-11-07（Eason 采纳 A）：分离面板头不再出
-                            药丸带（拖柄保留，行高收窄为 10px），品牌由名称带 / 悬停卡承接——
-                            图例条以空组挂载。2026-11-27 演进版退场：原迭代通道在面板头出
-                            药丸 + 每线渠道 chip / 店铺同步的分支随之删除 */}
-                        <div style={{ height: panelHeadRowH, padding: '0 4px 2px', display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+                        <div
+                          onPointerDown={handleProps.onPointerDown}
+                          style={{
+                            height: panelHeadRowH,
+                            boxSizing: 'border-box',
+                            padding: '0 4px 2px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 2,
+                            minWidth: 0,
+                            ...handleProps.style,
+                          }}
+                        >
                           {/* 第六轮 E6：面板一键显隐（眼睛，贴卡片左缘、内容上方；至少保留
                               一张可见——最后一张不可隐藏）+ 常显「‹ ›」换位按钮（拖移把手保留） */}
                           <PanelToolBtn
@@ -2119,7 +2193,7 @@ export default function PriceTrend(props: {
                             disabled={lastGuard}
                             active={false}
                           >
-                            <EyeOutlined style={{ fontSize: 11 }} />
+                            <EyeInvisibleOutlined style={{ fontSize: 10 }} />
                           </PanelToolBtn>
                           <PanelToolBtn
                             testid={`panel-move-prev-${p.key}`}
@@ -2137,12 +2211,6 @@ export default function PriceTrend(props: {
                           >
                             <RightOutlined style={{ fontSize: 9 }} />
                           </PanelToolBtn>
-                          <BrandLegendStrip
-                            groups={[]}
-                            hiddenKeys={hiddenKeys}
-                            onToggleHidden={toggleLegend}
-                            onHover={(key) => setPanelLegendHover(key == null ? null : { panel: p.key, key })}
-                          />
                         </div>
                         <Chart
                           /* 选区态所有线都留着（与合并图同规则），竞品自身的变化靠线末标注体现——
@@ -2200,20 +2268,26 @@ export default function PriceTrend(props: {
                           tipOnOwnHoverOnly // 第六轮：浮卡只跟鼠标所在面板，联动面板只留竖线
                           onCrosshairMove={onPanelHoverOf(p.key)}
                           crosshairY={yAlign && synced ? splitHoverY : null}
-                          onCrosshairYMove={yAlign ? setSplitHoverY : undefined}
+                          onCrosshairYMove={yAlign && synced ? setSplitHoverY : undefined}
                           fixMode={props.fixMode}
                           onFixPointClick={(seriesKey, bucketId) => {
                             const s = p.series.find((x) => x.key === seriesKey) ?? null;
                             window.location.href = fixHrefOf({ seriesKey, skuId: s?.skuIds[0] ?? null, brand: s?.brand ?? null, bucketId }, state.countryCode, state.granularity);
                           }}
                           onExitFixMode={props.onExitFixMode}
-                          emptyHint={p.failed ? LOAD_ERROR_HINT : '该配置在所选时间范围内无数据'}
+                          emptyHint={
+                            p.failed
+                              ? LOAD_ERROR_HINT
+                              : p.vis.length > 0 && p.vis.every((s) => hiddenKeys.has(s.key))
+                                ? '该组已选产品均已隐藏，点击顶部图例恢复'
+                                : '该配置在所选时间范围内无数据'
+                          }
                         />
                         {/* 本图时间轴：每张分离面板底部各自一条（同步 = 拖任一条全面板
                             联动；独立 = 只调本图）。左右缘对齐绘图区 = 图内名称带 / 右留白
                             （2026-12-03「同族细条」：此前多算了卡片内边距，比绘图区两侧各窄 8px）；
                             拖动中冻结共享 Y 轴（onAdjusting） */}
-                        <div style={{ margin: `0 ${GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px ${yAlign ? nameZoneW : panelGridLeft}px` }}>
+                        <div style={{ margin: `0 ${volumeOn ? VOL_AXIS_RIGHT_W : GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px ${yAlign ? nameZoneW : panelGridLeft}px` }}>
                           {/* 时间轨全域 = 数据全集（2026-12-03 Eason：左边界 = 最早周，要能往前拉）；
                               同步态拖两端 = 直接写筛选范围（与合并图底部拖块同语义，越出现有范围时范围随之伸缩），
                               独立态 = 只动本图窗口（可拉到筛选范围之前） */}
@@ -2342,7 +2416,7 @@ export default function PriceTrend(props: {
           旧的 XBrush 通栏毛刷换成与产品组 / 品牌分列同一条 SplitTimeTrack（轨道 + 拖柄，
           刻度自末周等距往前排），左右缘对齐绘图区 */}
           {!compareTab && !splitActive && buckets.length > 0 && visSeries.length > 0 && (
-            <div style={{ margin: `0 ${GRID.right}px 6px ${gridLeft}px` }}>
+            <div style={{ margin: `0 ${volumeOn ? VOL_AXIS_RIGHT_W : GRID.right}px 6px ${gridLeft}px` }}>
               <SplitTimeTrack
                 ids={bucketIds}
                 lo={0}
@@ -2360,10 +2434,11 @@ export default function PriceTrend(props: {
         {/* 图右侧时点摘要面板（第112轮）：仅标题行按钮手动开合；收起/多平台对比
             页签下不渲染 */}
         {!compareTab && pointPanelOpen && (
-          <div style={{ width: 336, flexShrink: 0, position: 'relative' }}>
-            <div style={{ position: 'absolute', inset: 0, display: 'flex' }}>
+          pointPanelStacked ? (
+            <div style={{ width: '100%' }}>
               <PointPanel
                 open={pointPanelOpen}
+                stacked
                 onCollapse={() => setPointPanelOpen(false)}
                 items={summary}
                 groups={summaryGroups}
@@ -2372,7 +2447,21 @@ export default function PriceTrend(props: {
                 pointDate={pointDate}
               />
             </div>
-          </div>
+          ) : (
+            <div style={{ width: 336, flexShrink: 0, position: 'relative' }}>
+              <div style={{ position: 'absolute', inset: 0, display: 'flex' }}>
+                <PointPanel
+                  open={pointPanelOpen}
+                  onCollapse={() => setPointPanelOpen(false)}
+                  items={summary}
+                  groups={summaryGroups}
+                  currency={state.currency}
+                  granularity={state.granularity}
+                  pointDate={pointDate}
+                />
+              </div>
+            </div>
+          )
         )}
       </div>
 
@@ -2387,6 +2476,10 @@ export default function PriceTrend(props: {
         priceTypes={state.priceTypes}
         platform={drill?.group.platform ?? null}
         buildRange={buildRange}
+        lineShape={lineShape}
+        carrySingleGap={carryGapOn}
+        labelMode={labelMode}
+        tipMode={tipMode}
         onClose={() => setDrill(null)}
       />
     </div>

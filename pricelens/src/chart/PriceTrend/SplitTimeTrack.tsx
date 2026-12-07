@@ -141,21 +141,19 @@ export default function SplitTimeTrack(props: {
     const d = dragRef.current;
     const rect = trackRef.current?.getBoundingClientRect();
     if (!d || !rect || rect.width <= 0) return;
+    const delta = Math.round(((ev.clientX - d.startX) / rect.width) * n);
     if (d.kind === 'pan') {
-      const delta = Math.round(((ev.clientX - d.startX) / rect.width) * n);
       const w = panWindow(d.startS, d.startE, lo, hi, delta);
       if (w.s !== s || w.e !== e) onChange(w.s, w.e);
       return;
     }
-    const i = clamp(Math.floor(((ev.clientX - rect.left) / rect.width) * n) + lo, lo, hi);
-    // 与键盘微调同钳法：起点 ≤ 终点−(MIN_WINDOW−1)、终点 ≥ 起点+MIN_WINDOW−1；
-    // 值没变就不回调（2026-12-04 审计 A-24：同步态下每次回调都会写一次全局筛选状态 → 整页重渲）
+    // 两侧手柄同样按相对起点的位移对称换算，值没变时不回调（2026-12-04 审计 A-24）
     if (d.kind === 'start') {
-      const next = clamp(i, lo, Math.max(lo, d.startE - (MIN_WINDOW - 1)));
-      if (next !== s) onChange(next, d.startE);
+      const i = clamp(d.startS + delta, lo, Math.max(lo, d.startE - (MIN_WINDOW - 1)));
+      if (i !== s) onChange(i, d.startE);
     } else {
-      const next = clamp(i, Math.min(hi, d.startS + MIN_WINDOW - 1), hi);
-      if (next !== e) onChange(d.startS, next);
+      const i = clamp(d.startE + delta, Math.min(hi, d.startS + MIN_WINDOW - 1), hi);
+      if (i !== e) onChange(d.startS, i);
     }
   };
   const onDragUp = (ev: ReactPointerEvent<HTMLDivElement>) => {
@@ -168,13 +166,18 @@ export default function SplitTimeTrack(props: {
     if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) ev.currentTarget.releasePointerCapture(ev.pointerId);
   };
 
-  const handleStyle = (): CSSProperties => ({ cursor: 'ew-resize' });
-  const handleClass = (kind: DragKind): string => `lpl-split-track-handle${activeDrag === kind ? ' is-active' : ''}`;
-
   // 窗口外四等分点：离窗口边缘不足 7px 的不画（免得贴在图钉上）。轨道实宽未知（首帧）先全画
   const winLpx = (markS / n) * trackW;
   const winRpx = ((markE + 1) / n) * trackW;
+  const narrowWindow = trackW > 0 && winRpx - winLpx < 28;
   const dotShown = (x: number): boolean => trackW <= 0 || x < winLpx - 7 || x > winRpx + 7;
+
+  const handleStyle = (): CSSProperties => ({ cursor: 'ew-resize' });
+  const handleClass = (kind: 'start' | 'end'): string => {
+    const active = activeDrag === kind ? ' is-active' : '';
+    const narrow = narrowWindow ? (kind === 'start' ? ' is-narrow-start' : ' is-narrow-end') : '';
+    return `lpl-split-track-handle${active}${narrow}`;
+  };
 
   return (
     <div ref={trackRef} style={{ position: 'relative', height: SPLIT_TRACK_H, minWidth: 0 }}>

@@ -32,6 +32,8 @@ export default function RangeSummaryCard(props: {
         left: box.x,
         top: box.y,
         width: box.w,
+        maxHeight: Math.max(80, box.h),
+        overflowY: 'auto',
         boxSizing: 'border-box',
         background: color.canvas,
         border: `1px solid ${color.hairline}`,
@@ -58,7 +60,7 @@ export default function RangeSummaryCard(props: {
               data-testid="range-summary-row"
               data-series-key={row.key}
               data-active={row.active ? '1' : '0'}
-              title={`点击切换量尺基准为 ${row.label}`}
+              title={props.onSelectKey ? `点击切换量尺基准为 ${row.label}` : undefined}
               onClick={() => props.onSelectKey?.(row.key)}
               onMouseEnter={() => props.onHoverKey?.(row.key)}
               onMouseLeave={() => props.onHoverKey?.(null)}

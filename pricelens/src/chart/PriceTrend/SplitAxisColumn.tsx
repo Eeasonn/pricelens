@@ -185,7 +185,8 @@ export default function SplitAxisColumn(props: {
           className="tnum"
           style={{
             position: 'absolute',
-            right: showYTicks ? TICK_DASH_W + 2 : 2,
+            // 轴列较窄时从 left:0 起摆，防止 right 定位向左负溢出被外层 overflow:auto 裁切
+            ...(axisW < 68 ? { left: 0 } : { right: showYTicks ? TICK_DASH_W + 2 : 2 }),
             top: Math.max(0, Math.min(plotBottom - 8, panelGridTop + props.refPriceMark.y)),
             transform: 'translateY(-50%)',
             padding: '1px 5px',

@@ -14,6 +14,7 @@ import { CreditCardOutlined, GiftOutlined, TagOutlined } from '@ant-design/icons
 import type { OfferDetail, OfferInfo } from '../../dataModel/types';
 import { offerList, offerSummary } from './chartModel';
 import { color, formatPrice, radius, shadow, space } from '../../theme/tokens';
+import { useTopEscClose } from '../../components/ProductPicker/pickerBits';
 
 const KIND_META: Record<OfferDetail['kind'], { label: string; icon: JSX.Element }> = {
   discount: { label: '折扣 · 券', icon: <TagOutlined /> },
@@ -52,9 +53,12 @@ function OfferCard({ offer }: { offer: OfferInfo }) {
 
 export default function OfferPopover({ x, y, offer }: { x: number; y: number; offer: OfferInfo }) {
   // 悬停摘要用自绘小气泡（antd Tooltip 与 Popover 同触发点嵌套时会吞掉注入的
-  // 点击事件，导致卡片弹不出来——故 Tooltip 弃用）
+  // 点击事件，导致卡片弹不出来——故 Tooltip 弃用）；点击卡受控 + useTopEscClose 分层关闭
   const [hover, setHover] = useState(false);
+  const [open, setOpen] = useState(false);
+  useTopEscClose(open, () => setOpen(false));
   const bubbleRef = useRef<HTMLDivElement | null>(null);
+  const flipBelow = y < 180;
   // 悬停气泡横向钳入图容器（2026-12-04 审计 A-21：绘图区左右缘的权益点，气泡会伸出图外）。
   // 气泡宽度要渲染后才知道，所以先按锚点画、绘制前（layout effect）再按实宽挪；留 4px 边距
   useLayoutEffect(() => {
@@ -67,14 +71,14 @@ export default function OfferPopover({ x, y, offer }: { x: number; y: number; of
   }, [hover, x, offer]);
   return (
     <>
-      {hover && (
+      {hover && !open && (
         <div
           ref={bubbleRef}
           data-testid="offer-hover-bubble"
           style={{
             position: 'absolute',
             left: x,
-            top: y - 38, // 徽章上移后气泡随迁
+            top: flipBelow ? y + 4 : y - 38, // 靠近顶边时气泡向下避让
             transform: 'translateX(-50%)',
             background: 'rgba(31, 31, 31, 0.92)',
             color: '#fff',
@@ -92,13 +96,23 @@ export default function OfferPopover({ x, y, offer }: { x: number; y: number; of
       )}
       <Popover
         trigger="click"
-        placement="top"
+        open={open}
+        onOpenChange={(o) => {
+          setOpen(o);
+          if (o) setHover(false);
+        }}
+        placement={flipBelow ? 'bottom' : 'top'}
         styles={{ body: { padding: space.md, background: color.canvas, boxShadow: shadow.l5, borderRadius: radius.modal } }}
-        content={<OfferCard offer={offer} />}
+        content={(
+          <div data-testid="offer-popover" onMouseDown={(e) => e.stopPropagation()}>
+            <OfferCard offer={offer} />
+          </div>
+        )}
       >
         <button
           type="button"
-          title="查看促销权益"
+          aria-label="查看促销权益"
+          title={hover || open ? undefined : '查看促销权益'}
           onMouseEnter={() => setHover(true)}
           onMouseLeave={() => setHover(false)}
           onClick={(e) => e.stopPropagation()}

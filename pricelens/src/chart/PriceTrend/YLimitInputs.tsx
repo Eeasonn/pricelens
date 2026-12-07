@@ -19,8 +19,9 @@ export interface YLimitState {
 
 type LimitKind = 'min' | 'max';
 
-/** 上下限箭头的步长：每次 100。 */
+/** 上下限箭头的默认步长：100；按当前刻度间隔自适应时最小 10。 */
 export const Y_LIMIT_STEP = 100;
+export const yLimitStepOf = (interval: number): number => Math.max(10, Math.round(interval) || Y_LIMIT_STEP);
 
 const INPUT_H = 24;
 const STEPPER_W = 12;
@@ -52,6 +53,7 @@ function LimitInput(props: {
   onCommit: (value: number | null) => void;
 }) {
   const { kind, value, autoValue, interval, onCommit } = props;
+  const step = yLimitStepOf(interval);
   const effective = value ?? autoValue;
   const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState(() => formatLimit(effective, interval));
@@ -88,7 +90,7 @@ function LimitInput(props: {
     const parsed = parseLimitText(draft);
     const base = dirtyRef.current && parsed != null && Number.isFinite(parsed) ? parsed : effective;
     const raw = Math.max(0, base + delta);
-    const next = kind === 'max' ? Math.ceil(raw / Y_LIMIT_STEP) * Y_LIMIT_STEP : Math.floor(raw / Y_LIMIT_STEP) * Y_LIMIT_STEP;
+    const next = kind === 'max' ? Math.ceil(raw / step) * step : Math.floor(raw / step) * step;
     dirtyRef.current = false;
     onCommit(next);
     setDraft(focused ? String(next) : formatLimit(next, interval));
@@ -106,10 +108,10 @@ function LimitInput(props: {
       event.currentTarget.blur();
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      nudge(Y_LIMIT_STEP);
+      nudge(step);
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
-      nudge(-Y_LIMIT_STEP);
+      nudge(-step);
     }
   };
 
@@ -127,6 +129,7 @@ function LimitInput(props: {
     >
       <span style={{ color: color.mute, fontSize: 11, lineHeight: '16px', whiteSpace: 'nowrap' }}>{label}</span>
       <span
+        className="lpl-ylimit-box"
         style={{
           display: 'inline-flex',
           alignItems: 'stretch',
@@ -137,7 +140,7 @@ function LimitInput(props: {
           background: color.canvas,
           overflow: 'hidden',
         }}
-        title={`价格${label}：输入后按 Enter 或离开输入框生效；清空恢复自动。箭头每次调整 ${Y_LIMIT_STEP}`}
+        title={`价格${label}：输入后按 Enter 或离开输入框生效；清空恢复自动。箭头每次调整 ${step}`}
       >
         <input
           className="tnum"
@@ -165,7 +168,7 @@ function LimitInput(props: {
           }}
           onKeyDown={onKeyDown}
           style={{
-            width: 46,
+            width: 58,
             border: 'none',
             background: 'transparent',
             color: color.body,
@@ -182,12 +185,12 @@ function LimitInput(props: {
         <span style={{ display: 'flex', flexDirection: 'column', flex: `0 0 ${STEPPER_W}px`, height: '100%' }}>
           <button
             type="button"
-            aria-label={`${label}增加 ${Y_LIMIT_STEP}`}
+            aria-label={`${label}增加 ${step}`}
             tabIndex={-1}
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
               event.stopPropagation();
-              nudge(Y_LIMIT_STEP);
+              nudge(step);
             }}
             style={stepButtonStyle}
           >
@@ -195,12 +198,12 @@ function LimitInput(props: {
           </button>
           <button
             type="button"
-            aria-label={`${label}减少 ${Y_LIMIT_STEP}`}
+            aria-label={`${label}减少 ${step}`}
             tabIndex={-1}
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
               event.stopPropagation();
-              nudge(-Y_LIMIT_STEP);
+              nudge(-step);
             }}
             style={stepButtonStyle}
           >

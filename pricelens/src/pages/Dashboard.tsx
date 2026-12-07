@@ -33,8 +33,13 @@ export default function Dashboard() {
     () => (columnsMode ? columnsOf(state.mains, { countryCode: state.countryCode, brandOrder }) : []),
     [columnsMode, state.mains, state.countryCode, brandOrder],
   );
-  // 图上可见窗口的同源快照（图下宽表据此取数）
-  const [trendWindow, setTrendWindow] = useState<{ groups: TableGroup[]; buckets: DetailBucket[] }>({ groups: [], buckets: [] });
+  // 图上可见窗口的同源快照（图下宽表据此取数，带模式来源标签防止切列瞬间错配）
+  const [trendWindow, setTrendWindow] = useState<{
+    mode: 'columns' | 'compare';
+    groups: TableGroup[];
+    buckets: DetailBucket[];
+    highlightBucketIds?: string[];
+  }>({ mode: 'compare', groups: [], buckets: [] });
   // 纠错模式（2026-12-03：由右侧液态融合悬浮球控制，跨产品组 / 品牌分列共享）
   const [fixMode, setFixMode] = useState(false);
   const placementActive = columnsMode && effectiveColumnsLayout(state.columns) === 'placement';
@@ -64,13 +69,17 @@ export default function Dashboard() {
               {columnsMode ? (
                 <ColumnsView
                   groups={columnGroups}
-                  onSeriesWindow={(groups, buckets) => setTrendWindow({ groups, buckets })}
+                  onSeriesWindow={(groups, buckets, highlightBucketIds) =>
+                    setTrendWindow({ mode: 'columns', groups, buckets, highlightBucketIds })
+                  }
                   fixMode={fixMode}
                   onExitFixMode={() => setFixMode(false)}
                 />
               ) : (
                 <PriceTrend
-                  onSeriesWindow={(groups, buckets) => setTrendWindow({ groups, buckets })}
+                  onSeriesWindow={(groups, buckets, highlightBucketIds) =>
+                    setTrendWindow({ mode: 'compare', groups, buckets, highlightBucketIds })
+                  }
                   fixMode={fixMode}
                   onExitFixMode={() => setFixMode(false)}
                 />
@@ -80,7 +89,9 @@ export default function Dashboard() {
         </section>
         {/* 价差与明细（第118轮合并宽表；第一百二十三轮按主分析组分块）：
             与图上同一可见时间段同源取数 */}
-        {priceSubview !== 'platforms' && trendWindow.groups.some((g) => g.series.length > 0) && (
+        {!(!columnsMode && priceSubview === 'platforms') &&
+          trendWindow.mode === (columnsMode ? 'columns' : 'compare') &&
+          trendWindow.groups.some((g) => g.series.length > 0) && (
           <section
             className="lpl-card-body-pad"
             style={{
@@ -95,6 +106,8 @@ export default function Dashboard() {
               buckets={trendWindow.buckets}
               currency={state.currency}
               granularity={state.granularity}
+              priceTypes={state.priceTypes}
+              highlightBucketIds={trendWindow.highlightBucketIds}
               // 分列视图：图下是「分列价格明细」——按列组分组；价差区只在用户显式选了
               // 临时基准后出现，基准列头如实写「价差基准」（无默认主品）
               {...(columnsMode
