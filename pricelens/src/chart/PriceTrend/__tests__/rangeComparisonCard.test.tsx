@@ -104,6 +104,10 @@ describe('区间选择升级（多系列汇总卡 / 切换基准线 / 拖拽句�
 
     const card = screen.getByTestId('range-summary-card');
     expect(card).toBeTruthy();
+    expect(screen.getByTestId('range-summary-title').textContent).toBe('区间涨跌');
+    expect(card.textContent).not.toContain('区间对比');
+    expect(card.textContent).not.toContain('涨跌 · 绝对差');
+    expect(card.textContent).not.toContain('极差 · 波动幅');
 
     const rows = screen.getAllByTestId('range-summary-row');
     expect(rows).toHaveLength(2);
@@ -186,5 +190,24 @@ describe('区间选择升级（多系列汇总卡 / 切换基准线 / 拖拽句�
     expect(btn.textContent).toContain('黑五');
     fireEvent.click(btn);
     expect(onBrushChange).toHaveBeenCalledWith([1, 3], true);
+  });
+
+  it('区间极差模式下标题直接显示「区间极差」，不显示冗余副标题', async () => {
+    const { container } = render(
+      <Chart
+        {...baseProps}
+        rangeMode="extreme"
+        brush={[1, 3]}
+        onBrushChange={() => {}}
+        onRangeMode={() => {}}
+      /> as ReactElement,
+    );
+    await waitForGeom(container);
+
+    const card = screen.getByTestId('range-summary-card');
+    expect(screen.getByTestId('range-summary-title').textContent).toBe('区间极差');
+    expect(card.textContent).not.toContain('区间对比');
+    expect(card.textContent).not.toContain('极差 · 波动幅');
+    expect(card.textContent).not.toContain('涨跌 · 绝对差');
   });
 });

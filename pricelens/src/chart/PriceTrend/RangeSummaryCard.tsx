@@ -42,10 +42,9 @@ export default function RangeSummaryCard(props: {
         zIndex: 18,
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-        <span style={{ fontSize: 11, fontWeight: 600, color: color.ink, lineHeight: '14px' }}>区间对比</span>
-        <span style={{ fontSize: 10, fontWeight: 500, color: color.mute, lineHeight: '12px' }}>
-          {props.mode === 'trend' ? '涨跌 · 绝对差' : '极差 · 波动幅'}
+      <div style={{ display: 'flex', alignItems: 'center', marginBottom: 4 }}>
+        <span data-testid="range-summary-title" style={{ fontSize: 11, fontWeight: 600, color: color.ink, lineHeight: '14px' }}>
+          {props.mode === 'trend' ? '区间涨跌' : '区间极差'}
         </span>
       </div>
 

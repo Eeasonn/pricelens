@@ -61,6 +61,8 @@ const cheaperBundleGroups: Group[] = (() => {
   }
   const out: Group[] = [];
   for (const [k, rows] of byKey) {
+    // 人工「采信」（trusted: true）按待办 61 优先级高于自动裸机兜底，本金测只验无采信覆盖时的自动裸机规则
+    if (rows.some((x) => x.trusted)) continue;
     const bare = rows.filter((x) => !x.bundle).map((x) => x.price_usd!);
     const bundle = rows.filter((x) => x.bundle).map((x) => x.price_usd!);
     if (!bare.length || !bundle.length) continue;
