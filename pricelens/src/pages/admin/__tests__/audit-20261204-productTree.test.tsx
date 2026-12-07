@@ -473,4 +473,47 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
     );
     expect(refreshPack).toHaveBeenCalled();
   });
+
+  it('明细表格视图支持全选与批量删除，经 DirtyBar 保存提交 writeRows(deletes)', async () => {
+    vi.mocked(fetchAllRows).mockImplementation(async (table) => {
+      if (table === '链接运营表') return { total: mockLinkRows.length, rows: mockLinkRows.map((r) => ({ ...r })), columns: [] };
+      if (table === '产品树') return { total: allPhoneModels.length, rows: makeMockTreeRows(), columns: [] };
+      return { total: 0, rows: [], columns: [] };
+    });
+
+    render(
+      <AntdApp>
+        <ProductTreePage />
+      </AntdApp>,
+    );
+
+    const viewSeg = await screen.findByTestId('coverage-view-mode');
+    fireEvent.click(within(viewSeg).getByText('明细表格'));
+    await screen.findByTestId('coverage-link-detail-table');
+
+    const batchDelBtn = screen.getByTestId('link-detail-batch-delete') as HTMLButtonElement;
+    expect(batchDelBtn.disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId('link-detail-select-page'));
+    await waitFor(() => expect(batchDelBtn.disabled).toBe(false));
+    expect(batchDelBtn.textContent).toContain('2');
+
+    fireEvent.click(batchDelBtn);
+    await screen.findByTestId('link-detail-batch-delete-modal');
+    fireEvent.click(screen.getByTestId('link-detail-batch-delete-confirm'));
+
+    const dirtyBar = await screen.findByTestId('admin-dirty-bar');
+    expect(dirtyBar.textContent).toContain('2 处未保存');
+    fireEvent.click(within(dirtyBar).getByRole('button', { name: /保\s*存/ }));
+
+    await waitFor(() =>
+      expect(writeRows).toHaveBeenCalledWith(
+        '链接运营表',
+        [],
+        ['L0000001', 'L0000002'],
+        expect.any(String),
+      ),
+    );
+    expect(refreshPack).toHaveBeenCalled();
+  });
 });

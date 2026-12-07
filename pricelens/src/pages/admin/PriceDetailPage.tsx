@@ -19,7 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   Alert, App, AutoComplete, Button, Checkbox, Dropdown, Form, Input, InputNumber, Modal, Select, Space,
   Segmented, Spin, Switch, Table, Tooltip } from 'antd';
-import { DownloadOutlined, DownOutlined, PlusOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
+import { DeleteOutlined, DownloadOutlined, DownOutlined, PlusOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
 import type { SorterResult } from 'antd/es/table/interface';
 import { dimChannel, dimRegion, dimTime } from '../../data';
 import {
@@ -1334,6 +1334,8 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   const [batchRecrawlReason, setBatchRecrawlReason] = useState('');
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [batchDeleteConfirm, setBatchDeleteConfirm] = useState('');
+  const [batchDeleteRowsOpen, setBatchDeleteRowsOpen] = useState(false);
+  const [batchDeleteRowsConfirm, setBatchDeleteRowsConfirm] = useState('');
   /** 「只看异常 / 异常类型」或「全选全部筛选」缓存的全量行 */
   const filteredRowsRef = useRef<TableRow[]>([]);
   const knownRowsByKeyRef = useRef<Map<string, TableRow>>(new Map());
@@ -2110,7 +2112,61 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     });
   };
 
+  const openBatchDeleteRows = (): void => {
+    if (!batchTargets.length) return;
+    const hasSaved = batchTargets.some((r) => Boolean((savedOf(r)['行ID'] ?? '').trim()) && !rowKeyOf(r).startsWith('__new_'));
+    if (hasSaved && !draftGuard()) return;
+    setBatchDeleteRowsConfirm('');
+    setBatchDeleteRowsOpen(true);
+  };
+
+  /** 批量删除所选行：仅删除勾选的具体行（同候选组未勾选的其他版本保留）；未保存的新增行从草稿直接移除。 */
+  const runBatchDeleteSelectedRows = async (): Promise<void> => {
+    if (batchDeleteRowsConfirm.trim() !== '删除') {
+      message.error('请输入「删除」确认');
+      return;
+    }
+    setBatchDeleteRowsOpen(false);
+    const unsavedKeys: string[] = [];
+    const savedIds: string[] = [];
+    const savedKeySet = new Set<string>();
+    const seenIds = new Set<string>();
+    for (const r0 of batchTargets) {
+      const k = rowKeyOf(r0);
+      if (k.startsWith('__new_')) {
+        unsavedKeys.push(k);
+        continue;
+      }
+      const id = (savedOf(r0)['行ID'] ?? '').trim();
+      if (id) {
+        savedKeySet.add(k);
+        if (!seenIds.has(id)) {
+          seenIds.add(id);
+          savedIds.push(id);
+        }
+      }
+    }
+    if (unsavedKeys.length > 0) {
+      const unsavedSet = new Set(unsavedKeys);
+      draft.removeMany(unsavedKeys);
+      setCheckedRows((prev) => (prev === null ? null : prev.filter((k) => !unsavedSet.has(k))));
+    }
+    if (!savedIds.length) {
+      if (unsavedKeys.length > 0) message.success(`已移除 ${unsavedKeys.length} 条新增草稿行`);
+      return;
+    }
+    packDirtyRef.current = true;
+    await runOne('批量删除所选行', savedIds.length, async () => {
+      await writeRows('价格主表', [], savedIds, `批量删除所选行-${savedIds.length}行`);
+      setCheckedRows((prev) => (prev === null ? null : prev.filter((k) => !savedKeySet.has(k))));
+    });
+  };
+
   const batchMenu = (key: string): void => {
+    if (key === 'deleteRows') {
+      openBatchDeleteRows();
+      return;
+    }
     if (!draftGuard()) return;
     if (key === 'adopt') {
       void runBatchAdopt();
@@ -2465,6 +2521,16 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
               >
                 批量改价 / 编辑{savedBatchTargets.length > 0 ? `（${savedBatchTargets.length}）` : ''}
               </Button>
+              <Button
+                size="small"
+                danger
+                icon={<DeleteOutlined />}
+                data-testid="table-batch-delete-btn"
+                disabled={batchTargets.length === 0 || !!batchBusy}
+                onClick={openBatchDeleteRows}
+              >
+                批量删除{batchTargets.length > 0 ? `（${batchTargets.length}）` : ''}
+              </Button>
               <Dropdown
                 menu={{
                   items: [
@@ -2473,6 +2539,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
                     { type: 'divider' },
                     { key: 'ignore', label: '批量忽略（必填备注）' },
                     { key: 'recrawl', label: '批量重新采集并补录' },
+                    { key: 'deleteRows', label: '批量删除所选行', danger: true },
                     { key: 'delete', label: '批量删除该周数据', danger: true },
                   ],
                   onClick: ({ key }) => batchMenu(String(key)),
@@ -2888,6 +2955,39 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           将按 周 × 产品 × 平台 × 配置 分组，删除每组在价格主表的<b>全部候选行</b>。删除{restoreNote}
         </p>
         <Input value={batchDeleteConfirm} onChange={(e) => setBatchDeleteConfirm(e.target.value)} placeholder='输入「删除」确认' aria-label="删除确认输入" />
+      </Modal>
+
+      {/* 批量删除所选行（仅删勾选行，不波及同组未勾选候选；二次确认 + 输入确认） */}
+      <Modal
+        data-testid="table-batch-delete-modal"
+        title={`批量删除所选行（${batchTargets.length} 行）`}
+        open={batchDeleteRowsOpen}
+        destroyOnHidden
+        onCancel={() => setBatchDeleteRowsOpen(false)}
+        footer={[
+          <Button key="cancel" onClick={() => setBatchDeleteRowsOpen(false)}>取消</Button>,
+          <Button
+            key="submit"
+            type="primary"
+            danger
+            data-testid="table-batch-delete-submit"
+            disabled={batchDeleteRowsConfirm.trim() !== '删除'}
+            onClick={() => void runBatchDeleteSelectedRows()}
+          >
+            删除所选
+          </Button>,
+        ]}
+      >
+        <p style={{ margin: `0 0 ${space.md}px`, fontSize: 12, color: color.body }}>
+          仅删除当前勾选的 <b>{batchTargets.length}</b> 条价格行，同候选组未勾选的其他版本行保留。删除{restoreNote}
+        </p>
+        <Input
+          data-testid="table-batch-delete-confirm-input"
+          value={batchDeleteRowsConfirm}
+          onChange={(e) => setBatchDeleteRowsConfirm(e.target.value)}
+          placeholder='输入「删除」确认'
+          aria-label="删除所选行确认输入"
+        />
       </Modal>
 
       {/* 批量改价 / 编辑 */}

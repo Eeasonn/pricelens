@@ -656,4 +656,32 @@ describe('C-22 价格明细页状态与文案', () => {
     const shown = (await screen.findByText('已忽略')).textContent ?? '';
     expect(shown).not.toContain('备份编号');
   });
+
+  it('批量删除所选行：只删除勾选的 rowId，不波及同候选组未勾选的其他版本', async () => {
+    renderPage();
+    await screen.findAllByText('M1');
+    const delBtn = screen.getByTestId('table-batch-delete-btn') as HTMLButtonElement;
+    expect(delBtn.disabled).toBe(true);
+
+    const p1Box = document.querySelector('tr[data-row-key="P1"] td.ant-table-selection-column .ant-checkbox-input')!;
+    const p3Box = document.querySelector('tr[data-row-key="P3"] td.ant-table-selection-column .ant-checkbox-input')!;
+    fireEvent.click(p1Box);
+    fireEvent.click(p3Box);
+    await waitFor(() => expect(delBtn.disabled).toBe(false));
+    expect(delBtn.textContent).toContain('2');
+
+    fireEvent.click(delBtn);
+    await screen.findByTestId('table-batch-delete-modal');
+    const submitBtn = screen.getByTestId('table-batch-delete-submit') as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+    fireEvent.change(screen.getByTestId('table-batch-delete-confirm-input'), { target: { value: '删除' } });
+    await waitFor(() => expect(submitBtn.disabled).toBe(false));
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => expect(priceWrites().length).toBe(1));
+    const [table, upserts, deletes] = priceWrites()[0] as [string, TableRow[], string[], string];
+    expect(table).toBe('价格主表');
+    expect(upserts).toEqual([]);
+    expect(deletes).toEqual(['P1', 'P3']);
+  });
 });

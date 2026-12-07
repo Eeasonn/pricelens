@@ -12,7 +12,7 @@ import { Alert, App, Button, Empty, Input, Modal, Select, Space, Table, Tooltip 
 import { DeleteOutlined, EditOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { dimProduct, dimTime, factSalesWeekly } from '../../data';
-import { apiErrorText, queryTable, refreshNote, type QueryParams, type TableRow } from '../../data/adminApi';
+import { apiErrorText, fetchAllRows, queryTable, refreshNote, refreshPack, writeRows, type QueryParams, type TableRow } from '../../data/adminApi';
 import { brandLabelOf } from '../../components/BrandMark';
 import { canEditConfig, isStaticReadOnly, useRole } from '../../access/role';
 import { isServiceMode } from '../../data/serviceMode';
@@ -260,6 +260,10 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [serverTotal, setServerTotal] = useState(0);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [selectAllBusy, setSelectAllBusy] = useState(false);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  const [batchDeleteBusy, setBatchDeleteBusy] = useState(false);
 
   const [addOpen, setAddOpen] = useState(false);
   const [addForm, setAddForm] = useState({
@@ -485,6 +489,11 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
     setAddOpen(false);
   };
 
+  const onDiscard = (): void => {
+    draft.discard();
+    setSelectedKeys((prev) => prev.filter((k) => !k.startsWith('__new_')));
+  };
+
   const onSave = async (): Promise<void> => {
     for (const r of draft.rows) {
       if (!draft.dirtyKeys.has(rowKeyOf(r))) continue;
@@ -500,6 +509,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
       const msg = `已保存销量表${r.backupId ? `，备份编号 ${r.backupId}` : ''}${tail}`;
       if (r.refreshed && !r.refreshed.ok) message.warning(msg);
       else message.success(msg);
+      setSelectedKeys([]);
       await load();
     }
   };
@@ -507,6 +517,122 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
   const showStatusCol = draft.count > 0 || draft.results.size > 0;
   const effectivePageSize = isMultiGapWeeks ? PAGE_SIZE : Math.max(PAGE_SIZE, page === 1 ? displayedRows.length : PAGE_SIZE);
   const paginationTotal = isMultiGapWeeks ? displayedRows.length : summaryStats.totalCount;
+
+  const filterSig = useMemo(() => JSON.stringify({ country, industry, brand, weeks, q }), [country, industry, brand, weeks, q]);
+  useEffect(() => {
+    setSelectedKeys([]);
+  }, [filterSig]);
+
+  useEffect(() => {
+    if (draft.deleted.size === 0) return;
+    setSelectedKeys((prev) => {
+      const next = prev.filter((k) => !draft.deleted.has(k));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [draft.deleted]);
+
+  const pageRows = useMemo(
+    () => (isMultiGapWeeks ? displayedRows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) : displayedRows),
+    [displayedRows, isMultiGapWeeks, page],
+  );
+  const draftRowKeySet = useMemo(() => new Set(draft.rows.map(rowKeyOf)), [draft.rows]);
+  const hasOffPageSelection = useMemo(() => selectedKeys.some((k) => !draftRowKeySet.has(k)), [selectedKeys, draftRowKeySet]);
+
+  const selectCurrentPage = (): void => {
+    const next = new Set(selectedKeys);
+    for (const r of pageRows) next.add(rowKeyOf(r));
+    setSelectedKeys([...next]);
+  };
+
+  const selectAllFiltered = async (): Promise<void> => {
+    if (isMultiGapWeeks || (page === 1 && serverTotal <= PAGE_SIZE)) {
+      setSelectedKeys(displayedRows.map(rowKeyOf));
+      return;
+    }
+    setSelectAllBusy(true);
+    try {
+      const all = await fetchAllRows('销量表', {
+        filters: queryParams.filters,
+        weekFrom: queryParams.weekFrom,
+        weekTo: queryParams.weekTo,
+        q: queryParams.q,
+        sort: queryParams.sort,
+        desc: queryParams.desc,
+      });
+      const merged: string[] = [];
+      const seen = new Set<string>();
+      for (const r of displayedRows) {
+        const k = rowKeyOf(r);
+        if (k.startsWith('__new_') && !seen.has(k)) {
+          seen.add(k);
+          merged.push(k);
+        }
+      }
+      for (const r of all.rows) {
+        const k = rowKeyOf(r);
+        if (k && !draft.deleted.has(k) && !seen.has(k)) {
+          seen.add(k);
+          merged.push(k);
+        }
+      }
+      setSelectedKeys(merged);
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setSelectAllBusy(false);
+    }
+  };
+
+  const openBatchDeleteModal = (): void => {
+    if (selectedKeys.length === 0) return;
+    if (hasOffPageSelection && !confirmDiscardIfDirty()) return;
+    setBatchDeleteOpen(true);
+  };
+
+  const confirmBatchDelete = async (): Promise<void> => {
+    const keys = [...selectedKeys];
+    if (!keys.length) {
+      setBatchDeleteOpen(false);
+      return;
+    }
+    if (!hasOffPageSelection) {
+      const remaining = Math.max(0, paginationTotal - keys.length);
+      draft.removeMany(keys);
+      setSelectedKeys([]);
+      setBatchDeleteOpen(false);
+      if (page > 1 && remaining <= (page - 1) * PAGE_SIZE) {
+        setPage(Math.max(1, Math.ceil(remaining / PAGE_SIZE)));
+      }
+      return;
+    }
+    const unsavedKeys = keys.filter((k) => k.startsWith('__new_'));
+    const savedIds = keys.filter((k) => !k.startsWith('__new_'));
+    setBatchDeleteBusy(true);
+    try {
+      if (unsavedKeys.length > 0) draft.removeMany(unsavedKeys);
+      if (savedIds.length > 0) {
+        await writeRows('销量表', [], savedIds, `批量删除销量-${savedIds.length}行`);
+        const ref = await refreshPack();
+        const msg = `已批量删除 ${savedIds.length} 条销量记录${refreshNote(ref)}`;
+        if (!ref.ok) message.warning(msg);
+        else message.success(msg);
+      } else if (unsavedKeys.length > 0) {
+        message.success(`已移除 ${unsavedKeys.length} 条新增草稿行`);
+      }
+      setSelectedKeys([]);
+      setBatchDeleteOpen(false);
+      const remaining = Math.max(0, serverTotal - savedIds.length);
+      if (page > 1 && remaining <= (page - 1) * PAGE_SIZE) {
+        setPage(Math.max(1, Math.ceil(remaining / PAGE_SIZE)));
+      } else {
+        await load();
+      }
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBatchDeleteBusy(false);
+    }
+  };
 
   const columns: ColumnsType<TableRow> = [
     ...(showStatusCol
@@ -731,7 +857,11 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
                 className="lpl-admin-quiet-danger"
                 icon={<DeleteOutlined />}
                 aria-label="删除销量行"
-                onClick={() => draft.remove(rowKeyOf(r))}
+                onClick={() => {
+                  const k = rowKeyOf(r);
+                  draft.remove(k);
+                  setSelectedKeys((prev) => prev.filter((x) => x !== k));
+                }}
               />
             ),
           },
@@ -876,7 +1006,52 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
             />
           )}
           {draft.error && <Alert type="error" showIcon message={draft.error} style={{ marginBottom: space.md }} />}
-          {editable && <DirtyBar count={draft.count} saving={draft.saving} onSave={() => void onSave()} onDiscard={draft.discard} />}
+          {editable && <DirtyBar count={draft.count} saving={draft.saving} onSave={() => void onSave()} onDiscard={onDiscard} />}
+          {editable && (
+            <div
+              data-testid="sales-batch-bar"
+              style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: space.sm, marginBottom: space.sm }}
+            >
+              <Button
+                size="small"
+                data-testid="sales-select-page"
+                disabled={pageRows.length === 0 || loading || draft.saving || batchDeleteBusy}
+                onClick={selectCurrentPage}
+              >
+                全选当前页
+              </Button>
+              <Button
+                size="small"
+                data-testid="sales-select-all"
+                loading={selectAllBusy}
+                disabled={paginationTotal === 0 || loading || draft.saving || batchDeleteBusy}
+                onClick={() => void selectAllFiltered()}
+              >
+                全选全部筛选（{formatInt(paginationTotal)}）
+              </Button>
+              {selectedKeys.length > 0 && (
+                <Button
+                  size="small"
+                  type="text"
+                  data-testid="sales-clear-selection"
+                  disabled={draft.saving || batchDeleteBusy}
+                  onClick={() => setSelectedKeys([])}
+                >
+                  清空选择
+                </Button>
+              )}
+              <Button
+                size="small"
+                danger
+                icon={<DeleteOutlined />}
+                data-testid="sales-batch-delete"
+                disabled={selectedKeys.length === 0 || draft.saving || batchDeleteBusy}
+                onClick={openBatchDeleteModal}
+              >
+                批量删除{selectedKeys.length > 0 ? `（${selectedKeys.length}）` : ''}
+              </Button>
+            </div>
+          )}
 
           <Table<TableRow>
             data-testid="sales-detail-table"
@@ -886,6 +1061,23 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
             rowKey={rowKeyOf}
             dataSource={displayedRows}
             scroll={{ x: 1180 }}
+            rowSelection={
+              editable
+                ? {
+                    columnWidth: 32,
+                    selectedRowKeys: selectedKeys,
+                    onChange: (keys) => {
+                      const pageKeys = pageRows.map(rowKeyOf);
+                      const pageSet = new Set(pageKeys);
+                      const nextOnPage = new Set(keys.map(String));
+                      setSelectedKeys((prev) => [
+                        ...prev.filter((k) => !pageSet.has(k)),
+                        ...pageKeys.filter((k) => nextOnPage.has(k)),
+                      ]);
+                    },
+                  }
+                : undefined
+            }
             rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选条件下没有销量数据" /> }}
             pagination={{
@@ -1028,6 +1220,39 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
               </div>
             ))}
           </div>
+        </Modal>
+
+        <Modal
+          data-testid="sales-batch-delete-modal"
+          title={`批量删除销量记录（${selectedKeys.length} 行）`}
+          open={batchDeleteOpen}
+          destroyOnHidden
+          onCancel={() => !batchDeleteBusy && setBatchDeleteOpen(false)}
+          footer={[
+            <Button key="cancel" disabled={batchDeleteBusy} onClick={() => setBatchDeleteOpen(false)}>取消</Button>,
+            <Button
+              key="confirm"
+              type="primary"
+              danger
+              loading={batchDeleteBusy}
+              data-testid="sales-batch-delete-confirm"
+              onClick={() => void confirmBatchDelete()}
+            >
+              {hasOffPageSelection ? '立即删除' : '移入待删除'}
+            </Button>,
+          ]}
+        >
+          <p style={{ margin: 0, fontSize: 12, color: color.body }}>
+            {hasOffPageSelection ? (
+              <>
+                当前勾选包含跨页记录，确认后将立即从销量表删除共 <b>{selectedKeys.length}</b> 条记录（写入前服务器会自动备份）。
+              </>
+            ) : (
+              <>
+                将把当前勾选的 <b>{selectedKeys.length}</b> 条销量记录标记为删除；点击上方「保存修改」后生效，保存前可随时「放弃修改」撤销。
+              </>
+            )}
+          </p>
         </Modal>
       </div>
     </AdminProvider>

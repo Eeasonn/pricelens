@@ -132,6 +132,7 @@ describe('SalesDetailPage 组件回归', () => {
     expect(await screen.findByTestId('sales-static-readonly-notice')).toBeTruthy();
     expect(screen.queryByTestId('add-sales-btn')).toBeNull();
     expect(screen.queryByRole('button', { name: '删除销量行' })).toBeNull();
+    expect(screen.queryByTestId('sales-batch-delete')).toBeNull();
 
     cleanup();
     h.serviceMode = true;
@@ -144,6 +145,7 @@ describe('SalesDetailPage 组件回归', () => {
     expect(screen.queryByTestId('sales-static-readonly-notice')).toBeNull();
     expect(screen.queryByTestId('add-sales-btn')).toBeNull();
     expect(screen.queryByRole('button', { name: '删除销量行' })).toBeNull();
+    expect(screen.queryByTestId('sales-batch-delete')).toBeNull();
   });
 
   it('行内编辑（销量 / 配置 / 来源 / 周）+ 新增销量弹窗 + 删除行 → DirtyBar 原子保存 writeRows + refreshPack', async () => {
@@ -263,5 +265,39 @@ describe('SalesDetailPage 组件回归', () => {
       expect(screen.getByText('FAST_MODEL')).toBeTruthy();
       expect(screen.queryByText('STALE_SLOW_MODEL')).toBeNull();
     });
+  });
+
+  it('销量明细支持全选与批量删除，经 DirtyBar 保存提交 writeRows(deletes)', async () => {
+    render(
+      <AntdApp>
+        <SalesDetailPage canEdit />
+      </AntdApp>,
+    );
+    await screen.findByText('Mate 80 Pro');
+
+    const batchDelBtn = screen.getByTestId('sales-batch-delete') as HTMLButtonElement;
+    expect(batchDelBtn.disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId('sales-select-page'));
+    await waitFor(() => expect(batchDelBtn.disabled).toBe(false));
+    expect(batchDelBtn.textContent).toContain('2');
+
+    fireEvent.click(batchDelBtn);
+    await screen.findByTestId('sales-batch-delete-modal');
+    fireEvent.click(screen.getByTestId('sales-batch-delete-confirm'));
+
+    const dirtyBar = await screen.findByTestId('admin-dirty-bar');
+    expect(dirtyBar.textContent).toContain('2 处未保存');
+    fireEvent.click(within(dirtyBar).getByRole('button', { name: /保\s*存/ }));
+
+    await waitFor(() =>
+      expect(writeRows).toHaveBeenCalledWith(
+        '销量表',
+        [],
+        ['S0000001', 'S0000002'],
+        expect.any(String),
+      ),
+    );
+    expect(refreshPack).toHaveBeenCalled();
   });
 });

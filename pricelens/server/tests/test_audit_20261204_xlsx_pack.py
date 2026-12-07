@@ -119,8 +119,16 @@ class XlsxAuditTest(unittest.TestCase):
 
     # F-30
     def test_limits_are_declared(self):
-        self.assertEqual(xlsx_io.MAX_UNPACKED_BYTES, 256 * 1024 * 1024)
+        self.assertEqual(xlsx_io.MAX_UNPACKED_BYTES, 1024 * 1024 * 1024)
         self.assertEqual(xlsx_io.MAX_ROWS, 2_000_000)
+
+    def test_unread_extra_sheet_does_not_trip_unpacked_limit(self):
+        xml = sheet(str_cells(1, ['促销名']) + str_cells(2, ['黑五']))
+        data = make_xlsx(xml, {'xl/worksheets/sheet2.xml': '<worksheet>' + ('x' * 80_000) + '</worksheet>'})
+        with mock.patch.object(xlsx_io, 'MAX_UNPACKED_BYTES', 50_000):
+            cols, rows = xlsx_io.read_xlsx(data)
+        self.assertEqual(cols, ['促销名'])
+        self.assertEqual(rows, [{'促销名': '黑五'}])
 
     def test_unpacked_size_over_limit_is_rejected_before_decompressing(self):
         big = 'a' * 500_000

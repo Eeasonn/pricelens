@@ -61,7 +61,7 @@ class XlsxError(ValueError):
     """不是有效的 / 读不了的 xlsx，或超过导入上限。是 ValueError 的子类：接口层回 400。"""
 
 
-MAX_UNPACKED_BYTES = 256 * 1024 * 1024   # 解压后所有部件的总大小（请求体上限只挡得住压缩后的大小）
+MAX_UNPACKED_BYTES = 1024 * 1024 * 1024  # 流式实际解压读取字节上限（避免未读取部件提前触发整包拦截）
 MAX_ROWS = 2_000_000                      # 单个文件的数据行数（csv 导入用同一个上限）
 
 
@@ -126,15 +126,11 @@ class _Reader:
             infos = self.zf.infolist()
         except Exception as e:  # 任何打不开的情况对用户都是同一句话
             raise XlsxError('不是有效的 xlsx 文件（打不开这个 zip 包）：请用 Excel / WPS 另存为 .xlsx 后重新上传') from e
-        total = 0
         for info in infos:
             if info.flag_bits & 0x1:
                 raise XlsxError('xlsx 里有加密的内容，无法读取：请另存为不带密码的文件后重新上传')
-            total += info.file_size
         if len(infos) > MAX_ENTRIES:
             raise XlsxError('不是有效的 xlsx 文件（包内部件数量异常）')
-        if total > MAX_UNPACKED_BYTES:
-            raise XlsxError(_too_big_message())
         self.left = MAX_UNPACKED_BYTES
 
     @contextlib.contextmanager

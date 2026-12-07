@@ -2117,9 +2117,22 @@ function LinkDetailView({
 }): React.ReactNode {
   const [linksModal, setLinksModal] = useState<{ key: string; title: string; values: Record<string, string> } | null>(null);
   const [cfgModal, setCfgModal] = useState<{ key: string; title: string; values: Record<string, string> } | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
 
   const showStatusCol = draft.count > 0 || draft.results.size > 0;
   const pageSize = 50;
+
+  const rowKeySet = useMemo(() => new Set(rows.map(rowKeyOf)), [rows]);
+  useEffect(() => {
+    setSelectedKeys((prev) => {
+      const next = prev.filter((k) => rowKeySet.has(k));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [rowKeySet]);
+
+  const pageRows = useMemo(() => rows.slice((page - 1) * pageSize, page * pageSize), [rows, page, pageSize]);
+  const selectedCount = selectedKeys.length;
 
   const lookupPrice = (r: TableRow): LatestPriceEntry | undefined => {
     const cc = (r['国家'] ?? '').trim();
@@ -2495,6 +2508,54 @@ function LinkDetailView({
       </datalist>
       {canEdit && <DirtyBar count={draft.count} saving={draft.saving} onSave={onSave} onDiscard={draft.discard} />}
       {draft.error && <Alert type="error" showIcon message={draft.error} style={{ marginBottom: space.md }} />}
+      {canEdit && (
+        <div
+          data-testid="link-detail-batch-bar"
+          style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: space.sm, marginBottom: space.sm }}
+        >
+          <Button
+            size="small"
+            data-testid="link-detail-select-page"
+            disabled={pageRows.length === 0 || draft.saving}
+            onClick={() => {
+              const next = new Set(selectedKeys);
+              for (const r of pageRows) next.add(rowKeyOf(r));
+              setSelectedKeys([...next]);
+            }}
+          >
+            全选当前页
+          </Button>
+          <Button
+            size="small"
+            data-testid="link-detail-select-all"
+            disabled={rows.length === 0 || draft.saving}
+            onClick={() => setSelectedKeys(rows.map(rowKeyOf))}
+          >
+            全选全部筛选（{formatInt(rows.length)}）
+          </Button>
+          {selectedCount > 0 && (
+            <Button
+              size="small"
+              type="text"
+              data-testid="link-detail-clear-selection"
+              disabled={draft.saving}
+              onClick={() => setSelectedKeys([])}
+            >
+              清空选择
+            </Button>
+          )}
+          <Button
+            size="small"
+            danger
+            icon={<DeleteOutlined />}
+            data-testid="link-detail-batch-delete"
+            disabled={selectedCount === 0 || draft.saving}
+            onClick={() => setBatchDeleteOpen(true)}
+          >
+            批量删除{selectedCount > 0 ? `（${selectedCount}）` : ''}
+          </Button>
+        </div>
+      )}
       <Table<TableRow>
         data-testid="coverage-link-detail-table"
         className="lpl-admin-table"
@@ -2502,6 +2563,23 @@ function LinkDetailView({
         rowKey={rowKeyOf}
         dataSource={rows}
         scroll={{ x: 1620 }}
+        rowSelection={
+          canEdit
+            ? {
+                columnWidth: 32,
+                selectedRowKeys: selectedKeys,
+                onChange: (keys) => {
+                  const pageKeys = pageRows.map(rowKeyOf);
+                  const pageSet = new Set(pageKeys);
+                  const nextOnPage = new Set(keys.map(String));
+                  setSelectedKeys((prev) => [
+                    ...prev.filter((k) => !pageSet.has(k)),
+                    ...pageKeys.filter((k) => nextOnPage.has(k)),
+                  ]);
+                },
+              }
+            : undefined
+        }
         rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
         pagination={{
           current: page,
@@ -2575,6 +2653,38 @@ function LinkDetailView({
             ))}
           </div>
         )}
+      </Modal>
+      <Modal
+        data-testid="link-detail-batch-delete-modal"
+        title={`批量删除所选记录（${selectedCount} 行）`}
+        open={batchDeleteOpen}
+        destroyOnHidden
+        onCancel={() => setBatchDeleteOpen(false)}
+        footer={[
+          <Button key="cancel" onClick={() => setBatchDeleteOpen(false)}>取消</Button>,
+          <Button
+            key="confirm"
+            type="primary"
+            danger
+            data-testid="link-detail-batch-delete-confirm"
+            onClick={() => {
+              const keys = [...selectedKeys];
+              const remaining = Math.max(0, rows.length - keys.length);
+              draft.removeMany(keys);
+              setSelectedKeys([]);
+              setBatchDeleteOpen(false);
+              if (page > 1 && remaining <= (page - 1) * pageSize) {
+                onPageChange(Math.max(1, Math.ceil(remaining / pageSize)));
+              }
+            }}
+          >
+            移入待删除
+          </Button>,
+        ]}
+      >
+        <p style={{ margin: 0, fontSize: 12, color: color.body }}>
+          将把当前勾选的 <b>{selectedCount}</b> 条链接运营记录标记为删除；点击上方「保存修改」后生效，保存前可随时「放弃修改」撤销。
+        </p>
       </Modal>
     </>
   );

@@ -96,6 +96,7 @@ export interface DraftState {
   edit: (key: string, patch: TableRow) => void;
   add: (row: TableRow, afterKey?: string) => string;
   remove: (key: string) => void;
+  removeMany: (keys: readonly string[]) => void;
   reorder: (rows: TableRow[], changedKeys: string[]) => void;
   discard: () => void;
   save: (reason: string, saveOpts?: { extraUpserts?: TableRow[] }) => Promise<{ ok: boolean; backupId?: string | null; refreshed?: RefreshPackResult }>;
@@ -181,16 +182,22 @@ export function useDraftRows(
     return k;
   }, []);
 
-  const remove = useCallback((key: string) => {
+  const removeMany = useCallback((keys: readonly string[]) => {
+    const targetSet = new Set(keys);
+    if (targetSet.size === 0) return;
     setCore((prev) => {
-      const nextRows = prev.rows.filter((r) => rowKeyOf(r) !== key);
+      const nextRows = prev.rows.filter((r) => !targetSet.has(rowKeyOf(r)));
       const nextDirty = new Set(prev.dirtyKeys);
-      nextDirty.delete(key);
       const nextDeleted = new Set(prev.deleted);
-      if (!key.startsWith('__new_')) nextDeleted.add(key);
+      for (const k of targetSet) {
+        nextDirty.delete(k);
+        if (!k.startsWith('__new_')) nextDeleted.add(k);
+      }
       return { ...prev, rows: nextRows, dirtyKeys: nextDirty, deleted: nextDeleted };
     });
   }, []);
+
+  const remove = useCallback((key: string) => removeMany([key]), [removeMany]);
 
   const reorder = useCallback((next: TableRow[], changedKeys: string[]) => {
     setCore((prev) => {
@@ -315,7 +322,7 @@ export function useDraftRows(
   );
 
   return useMemo(
-    () => ({ rows, dirtyKeys, deleted, count, results, saving, error, setBase, edit, add, remove, reorder, discard, save }),
-    [rows, dirtyKeys, deleted, count, results, saving, error, setBase, edit, add, remove, reorder, discard, save],
+    () => ({ rows, dirtyKeys, deleted, count, results, saving, error, setBase, edit, add, remove, removeMany, reorder, discard, save }),
+    [rows, dirtyKeys, deleted, count, results, saving, error, setBase, edit, add, remove, removeMany, reorder, discard, save],
   );
 }
