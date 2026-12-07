@@ -21,7 +21,7 @@ import { brandLabelOf } from '../../components/BrandMark';
 import { color, font, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { canRestoreBackups } from '../../access/role';
 import { ExtLink, StatusTag, adminFont, countryNameOf, numStyle, weekLabel } from './adminUi';
-import { candidatesAtWeek, type CandidateComparisonItem } from './priceReference';
+import { candidatesAtWeek, refPriceUsdForRow, type CandidateComparisonItem } from './priceReference';
 import { rowKeyOf } from './useDraftRows';
 
 const fmtMoney = (v: number | null): string => (v == null ? '—' : Math.round(v).toLocaleString('en-US'));
@@ -96,7 +96,7 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
 
   const items: CandidateComparisonItem[] = useMemo(() => {
     if (!rows) return [];
-    return candidatesAtWeek(rows, base['平台'] ?? '', base['周'] ?? '');
+    return candidatesAtWeek(rows, base['平台'] ?? '', base['周'] ?? '', { refPriceUsd: refPriceUsdForRow(base) });
   }, [rows, base]);
 
   const pickedItem = useMemo(() => items.find((x) => x.isPicked) ?? null, [items]);
@@ -431,12 +431,13 @@ export default function CandidateModal({ base, canEdit, onClose, onDone }: Candi
           {
             title: '状态',
             key: 'status',
-            width: 112,
+            width: 128,
             render: (_: unknown, x) => (
               <Space size={4} wrap>
                 {x.isPicked && <StatusTag tone="new">取价中</StatusTag>}
                 {x.trusted && <StatusTag tone="ok">已采信</StatusTag>}
-                {!x.isPicked && !x.trusted && <span style={{ color: color.hairlineStrong }}>—</span>}
+                {x.isImplausiblyLow && <StatusTag tone="warn">超低脏价已排除</StatusTag>}
+                {!x.isPicked && !x.trusted && !x.isImplausiblyLow && <span style={{ color: color.hairlineStrong }}>—</span>}
               </Space>
             ),
           },

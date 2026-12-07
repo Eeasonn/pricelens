@@ -54,7 +54,7 @@ import {
 } from './cleanThresholds';
 import {
   allPlatformsAtWeek, candidatesAtWeek, gapCalendarOf, momSeriesOf, momWindowOf, otherPlatformsAtWeek, percentileRank, priceStatsOf, pricedWeeksOf,
-  rrpSeriesOf, weeklySeriesOf,
+  refPriceUsdForRow, rrpSeriesOf, weeklySeriesOf,
 } from './priceReference';
 import { safeHttpUrl } from '../../dataModel/safeUrl';
 import './adminPrice.css';
@@ -530,7 +530,7 @@ function WeekCandidatesHint({
   onOpenCandidates?: (r: TableRow) => void;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
-  const cands = useMemo(() => candidatesAtWeek(rows, platform, week), [rows, platform, week]);
+  const cands = useMemo(() => candidatesAtWeek(rows, platform, week, { refPriceUsd: refPriceUsdForRow(baseRow) }), [rows, platform, week, baseRow]);
   if (cands.length < 2) return null;
   const picked = cands.find((x) => x.isPicked);
   return (
@@ -739,7 +739,7 @@ function ReferencePanel({
   }
 
   if (kinds.includes('version_diff')) {
-    const cands = candidatesAtWeek(rows, platform, week);
+    const cands = candidatesAtWeek(rows, platform, week, { refPriceUsd: refPriceUsdForRow(row) });
     const verLimit = config.version_diff_ratio * 100;
     const headCols = ['#', '颜色', '店铺', '采集日期', '本币成交价', '较取价候选', '划线价', '类型', '证据', '状态', ...(canEdit ? ['操作'] : [])];
     const headAlign: ('left' | 'right')[] = ['left', 'left', 'left', 'right', 'right', 'right', 'right', 'left', 'left', 'left', ...(canEdit ? (['left'] as const) : [])];
@@ -766,7 +766,7 @@ function ReferencePanel({
                   {hasUrl ? <ExtLink href={x.url}>链接</ExtLink> : x.screenshot ? <span title={x.screenshot}>截图</span> : '—'}
                 </td>
                 <td style={{ ...miniTd({ highlight: hl }), textAlign: 'left' }}>
-                  {[x.isPicked ? '取价中' : '', x.trusted ? '已采信' : ''].filter(Boolean).join(' · ') || '—'}
+                  {[x.isPicked ? '取价中' : '', x.trusted ? '已采信' : '', x.isImplausiblyLow ? '超低脏价已排除' : ''].filter(Boolean).join(' · ') || '—'}
                 </td>
                 {canEdit && (
                   <td style={{ ...miniTd({ highlight: hl }), textAlign: 'left' }}>

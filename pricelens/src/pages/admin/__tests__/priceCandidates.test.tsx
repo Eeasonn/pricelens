@@ -189,6 +189,34 @@ describe('价格候选与采信 UI（REQ-13..16）', () => {
     expect(within(dialog).getByText('取价中')).toBeTruthy();
   });
 
+  it('CandidateModal 使用 ref_price_usd 超低价守卫：1409 配件误抓标为「超低脏价已排除」，30591 保持「取价中」', async () => {
+    mockState.rows = [
+      {
+        行ID: 'P0090514', 周: '2026W28', 版本: '1', 采信: '', 采集日期: '2026-07-08',
+        国家编码: 'TH', 产业: '穿戴', 品牌: 'HUAWEI', 型号: 'Watch Ultimate 2',
+        配置1: '', 配置2: '', 配置3: '', 配置4: '', 网络制式: '', 材质: '',
+        颜色: 'Black', 平台: 'Shopee', 店铺: 'Shopee 3P', 币种: 'THB',
+        平台成交价: '1409', 平台划线价: '2199', '平台成交价(美元)': '41.97', 是否套装: '否', 版本说明: '',
+      },
+      {
+        行ID: 'P0101449', 周: '2026W28', 版本: '1', 采信: '', 采集日期: '2026-07-15',
+        国家编码: 'TH', 产业: '穿戴', 品牌: 'HUAWEI', 型号: 'Watch Ultimate 2',
+        配置1: '', 配置2: '', 配置3: '', 配置4: '', 网络制式: '', 材质: '',
+        颜色: 'Blue', 平台: 'Shopee', 店铺: 'Shopee 3P', 币种: 'THB',
+        平台成交价: '30591', 平台划线价: '33990', '平台成交价(美元)': '911.26', 是否套装: '否', 版本说明: '',
+      },
+    ];
+    mockState.issues = [];
+    window.history.replaceState(null, '', '/?p=config&s=price&cc=TH&platform=Shopee&week=2026W28&row=P0090514&openCandidates=1');
+    renderPricePage();
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('当周候选对比与采信')).toBeTruthy();
+    expect(within(dialog).getByTestId('candidate-picked-summary').textContent).toContain('30,591');
+    expect(within(dialog).getByTestId('candidate-picked-summary').textContent).toContain('Blue');
+    expect(within(dialog).getByText('超低脏价已排除')).toBeTruthy();
+    expect(within(dialog).getByText('取价中')).toBeTruthy();
+  });
+
   it('异常模式「批量采信」选中同组两行时直接阻断并列出冲突组', async () => {
     renderPricePage();
     await screen.findAllByText('Obsidian Black');

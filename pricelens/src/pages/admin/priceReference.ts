@@ -6,9 +6,25 @@
 // 口径：同一 平台 × 周 有多版本行时取哪一行，与主图取价同规则（pickWeekRow，待办 61）——有「采信」行
 // 只在采信行里取最低，没有采信行取最低，套装行只在没有非套装行时兜底；周 = 2026W48 形态。
 // ============================================================
+import { dimProduct } from '../../data';
 import type { TableRow } from '../../data/adminApi';
 import { isBetterCandidateRow, MIN_PLAUSIBLE_PRICE_FRACTION, rowIdSortKey } from '../../dataModel/aggregate';
 import { RRP_UNTRUSTED_MULTIPLE } from '../../dataModel/currency';
+
+/** 取同型号（大小写无关匹配品牌）在主数据 dimProduct 中的上市/官网参考价（美元中位数），与后端 Store._model_ref_price_map 同口径。 */
+export function refPriceUsdForRow(row: TableRow | undefined | null): number | null {
+  if (!row) return null;
+  const brand = (row['品牌'] ?? '').trim().toLowerCase();
+  const model = (row['型号'] ?? '').trim();
+  if (!brand || !model) return null;
+  const refs = dimProduct
+    .filter((p) => p.brand.trim().toLowerCase() === brand && p.model_name.trim() === model && p.ref_price_usd != null && p.ref_price_usd > 0)
+    .map((p) => p.ref_price_usd!)
+    .sort((a, b) => a - b);
+  if (!refs.length) return null;
+  const mid = refs.length >> 1;
+  return refs.length % 2 ? refs[mid] : (refs[mid - 1] + refs[mid]) / 2;
+}
 
 export interface WeekPrice {
   week: string;
@@ -308,10 +324,11 @@ export interface CandidateComparisonItem {
   url: string;
   screenshot: string;
   isPicked: boolean;
+  isImplausiblyLow: boolean;
   diffFromPickedPct: number | null;
 }
 
-/** 同周同平台全部候选（候选弹层与异常展开面板共用）：按业务序排号，标出当前取价候选及相对取价候选价差% */
+/** 同周同平台全部候选（候选弹层与异常展开面板共用）：按业务序排号，标出当前取价候选、超低脏价剔除与相对取价候选价差% */
 export function candidatesAtWeek(
   rows: TableRow[],
   platform: string,
@@ -321,12 +338,17 @@ export function candidatesAtWeek(
   const group = sortCandidateRows(
     rows.filter((r) => (r['平台'] ?? '') === platform && (r['周'] ?? '') === week),
   );
-  const picked = pickWeekRow(group, ctx ?? { medianDealLocal: medianLocalOfRows(rows) });
+  const effCtx: PickWeekContext = {
+    medianDealLocal: ctx?.medianDealLocal ?? medianLocalOfRows(rows),
+    refPriceUsd: ctx?.refPriceUsd,
+  };
+  const picked = pickWeekRow(group, effCtx);
   const pickedId = picked?.['行ID'] ?? null;
   const pickedPrice = picked ? num(picked['平台成交价']) : null;
   return group.map((r, idx) => {
     const price = num(r['平台成交价']);
     const isPicked = picked != null && (pickedId ? r['行ID'] === pickedId : r === picked);
+    const isImplausiblyLow = price != null && isImplausiblyLowTableRow(r, price, effCtx);
     const diffFromPickedPct =
       price != null && pickedPrice != null && pickedPrice > 0
         ? Math.round(((price - pickedPrice) / pickedPrice) * 1000) / 10
@@ -347,6 +369,7 @@ export function candidatesAtWeek(
       url: (r['链接'] ?? '').trim(),
       screenshot: (r['截图'] ?? '').trim(),
       isPicked,
+      isImplausiblyLow,
       diffFromPickedPct,
     };
   });
