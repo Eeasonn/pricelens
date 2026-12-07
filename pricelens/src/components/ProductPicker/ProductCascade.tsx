@@ -7,7 +7,7 @@
 // 四列之和不够面板内容宽时，余量给型号列；型号无配置时没有第四列。
 // ============================================================
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { color, font, formatPrice } from '../../theme/tokens';
+import { color, font, formatPrice, selectSoft, selectSoftInk } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { CascadePanel, measureText, type CascadeColumnSpec, type CascadeRowItem } from '../ProductCascader';
 import {
@@ -27,7 +27,7 @@ import { colorLabelOf } from './pickerBits';
 import { selKey } from '../../state/mainSelection';
 import type { Industry } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
-import type { Draft } from './recommend';
+import type { Draft, PriceCandidate } from './recommend';
 import { G } from './pickerGeometry';
 import { tierLabelShort } from '../../chart/PriceTrend/helpers';
 import { TIER_LABELS } from '../../dataModel/aggregate';
@@ -103,7 +103,7 @@ export function cascadeFrameOf(tree: readonly BrandNode[], currency: 'usd' | 'lo
 type Path = [string, string, string];
 
 export default function ProductCascade({
-  fullTree, draft, countryCode, industry, currency, query, sort, tier, height, onToggle, onToggleMany, onClearSearch, frame,
+  fullTree, draft, countryCode, industry, currency, query, sort, tier, height, priceMatchByModelId, matrixModelIds, onToggle, onToggleMany, onClearSearch, frame,
 }: {
   fullTree: BrandNode[];
   draft: Draft;
@@ -115,6 +115,10 @@ export default function ProductCascade({
   tier: string;
   /** 内容区高 H（含列头 24） */
   height: number;
+  /** 相对当前主品的价格相近推荐（按 modelId 索引） */
+  priceMatchByModelId?: ReadonlyMap<string, PriceCandidate>;
+  /** 当前主品对标矩阵竞品型号 ID */
+  matrixModelIds?: ReadonlySet<string>;
   /** 勾选 / 取消一个配置（或无配置型号） */
   onToggle: (sel: ProductSelection) => void;
   /** 层级多选：品牌 / 系列 / 型号行首勾选框（勾 = 规则展开的一组配置；取消 = 整组移出） */
@@ -127,6 +131,7 @@ export default function ProductCascade({
   const scopedTree = useMemo(() => (tier ? filterProductTreeByTier(fullTree, tier, countryCode) : fullTree), [fullTree, tier, countryCode]);
   const tree = useMemo(() => searchProductTree(scopedTree, query), [scopedTree, query]);
   const mainModelId = draft.main?.modelId;
+  const mainSelKey = draft.main ? selKey(draft.main) : null;
 
   // 当前路径：打开时定位到草稿主品的型号；搜索 / 档位只在该路径失效时才重定位（各列滚动位置不动）
   const [path, setPath] = useState<Path | null>(null);
@@ -224,8 +229,27 @@ export default function ProductCascade({
         ),
       };
     });
+    const mainTag = <span data-testid="cascade-main-badge" style={{ fontSize: 10, fontWeight: 600, lineHeight: '14px', padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0 }}>主</span>;
+    const matchBadgeOf = (modelId: string): ReactNode => {
+      if (modelId === mainModelId) return null;
+      if (matrixModelIds?.has(modelId)) {
+        return <span data-testid="cascade-match-badge" style={{ fontSize: 10, fontWeight: 600, lineHeight: '14px', padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}>对标</span>;
+      }
+      const pm = priceMatchByModelId?.get(modelId);
+      if (!pm) return null;
+      const pct = pm.deltaPct * 100;
+      const sign = pct > 0.05 ? '+' : pct < -0.05 ? '−' : '±';
+      const mag = Math.abs(pct) < 1 && Math.abs(pct) > 0.05 ? Math.abs(pct).toFixed(1) : String(Math.round(Math.abs(pct)));
+      return (
+        <span data-testid="cascade-match-badge" className="tnum" style={{ ...NUM, fontSize: 10, fontWeight: 600, lineHeight: '14px', padding: '0 4px', borderRadius: 4, background: color.warningSoft, color: color.warningInk, flexShrink: 0, whiteSpace: 'nowrap' }}>
+          近 {sign}{mag}%
+        </span>
+      );
+    };
     const leaf = (r: RomramNode): CascadeRowItem => {
-      const selected = picked.has(nodeSelKey(r));
+      const key = nodeSelKey(r);
+      const selected = picked.has(key);
+      const isMain = mainSelKey === key;
       return {
         key: r.key,
         label: configTextOf(r.romram) || '无配置',
@@ -234,13 +258,14 @@ export default function ProductCascade({
         checkState: selected ? 'checked' : 'none',
         onCheckChange: () => onToggle(selOf(r)),
         onLabelClick: () => onToggle(selOf(r)),
-        trailing: <><VersionTag node={r} /><Price value={priceOf(r)} currency={currency} /></>,
+        trailing: <>{isMain && mainTag}<VersionTag node={r} /><Price value={priceOf(r)} currency={currency} /></>,
       };
     };
     const modelItems: CascadeRowItem[] = sortedModels.map((m) => {
       const usable = usableRomrams(m.romrams);
       const direct = usable.length === 1 && usable[0].romram === '—' ? usable[0] : null;
       const n = m.romrams.filter((r) => picked.has(nodeSelKey(r))).length;
+      const isMainModel = mainModelId === m.modelId;
       if (direct) {
         const l = leaf(direct);
         return {
@@ -251,7 +276,7 @@ export default function ProductCascade({
           checkState: l.checkState,
           onCheckChange: l.onCheckChange,
           onLabelClick: l.onLabelClick,
-          trailing: <>{m.eol && eolTag()}<Price value={priceOf(direct)} currency={currency} /></>,
+          trailing: <>{isMainModel && mainTag}{matchBadgeOf(m.modelId)}{m.eol && eolTag()}<Price value={priceOf(direct)} currency={currency} /></>,
         };
       }
       return {
@@ -262,7 +287,7 @@ export default function ProductCascade({
         onCheckChange: () => toggleMany(allPicksOf(m)),
         active: model?.modelId === m.modelId,
         onActivate: () => setPath([brand.key, series.key, m.modelId]),
-        trailing: <>{m.eol && eolTag()}{n ? <SelectedDot count={n} /> : null}<Price value={modelEntryInfo(m, currency).price} currency={currency} /></>,
+        trailing: <>{isMainModel && mainTag}{matchBadgeOf(m.modelId)}{m.eol && eolTag()}{n ? <SelectedDot count={n} /> : null}<Price value={modelEntryInfo(m, currency).price} currency={currency} /></>,
       };
     });
     const configItems: CascadeRowItem[] = model && !degenerate ? usableRomrams(model.romrams).map(leaf) : [];
@@ -273,7 +298,7 @@ export default function ProductCascade({
       ...(degenerate ? [] : [{ items: configItems, header: head(`配置 ${model ? usableRomrams(model.romrams).length : 0}`), emptyText: '该型号暂无可选配置' }]),
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tree, brand, series, model, sortedModels, currency, picked, onToggle, onToggleMany, degenerate]);
+  }, [tree, brand, series, model, sortedModels, currency, picked, mainSelKey, mainModelId, priceMatchByModelId, matrixModelIds, onToggle, onToggleMany, degenerate]);
 
   // 列模板：给定的列宽之和 < 内容宽时余量给型号列；超出时型号列收缩（min-width 0）
   const innerW = Math.max(frame.total, G.innerW);

@@ -386,6 +386,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
             <span style={{ fontSize: adminFont.body, color: color.body }}>表</span>
             <Select
               size="small"
+              popupMatchSelectWidth={false}
               value={table}
               disabled={committing}
               onChange={(v) => {
@@ -717,7 +718,7 @@ function OtherTablesExport({ tables }: { tables: AdminTable[] }) {
     <div>
       <Space wrap size={space.sm} align="center">
         <span style={{ fontSize: adminFont.body, color: color.body }}>表</span>
-        <Select size="small" value={table} onChange={setTable} options={tables.map((t) => ({ value: t, label: t }))} style={{ width: 160 }} aria-label="导出表" />
+        <Select size="small" popupMatchSelectWidth={false} value={table} onChange={setTable} options={tables.map((t) => ({ value: t, label: t }))} style={{ width: 160 }} aria-label="导出表" />
         <Button size="small" type="primary" icon={<DownloadOutlined />} onClick={() => doExport('xlsx')} data-testid="export-other-tables">
           下载 xlsx 模板
         </Button>

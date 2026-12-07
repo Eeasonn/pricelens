@@ -17,6 +17,7 @@ import { ChartContentProvider } from './state/chartContent';
 // ?p=alerts|volume|pricing 静默落回价格走势。
 import { color, font, shadow, space } from './theme/tokens';
 import AppErrorBoundary from './components/AppErrorBoundary';
+import OverflowTooltip from './components/OverflowTooltip';
 import { BRAND_NAME } from './components/PriceAgentMark';
 import { trackAnalyticsEvent } from './data/adminApi';
 // 登录门（2026-11-28 Eason）：固定账号密码 + 浏览器不关 24 小时免登录；未登录时整棵
@@ -51,6 +52,7 @@ export default function App() {
       {/* 登录门在 AntdApp 与数据 Provider 之外：未登录 → 只有登录页；401/退出时连带卸载全局消息与确认弹层 */}
       <AppErrorBoundary>
         <LoginGate>
+          <OverflowTooltip />
           <AntdApp component={false}>
             <PageProvider>
               <FiltersProvider>

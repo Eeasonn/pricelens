@@ -116,12 +116,19 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
     for (const option of options) expectPriceCell(within(option).getByTestId('tier-board-config-price'), 72, null);
   });
 
-  it('推荐竞品浮框：价格格最小宽 48、价差格最小宽 52，都不定宽、不折行', async () => {
+  it('对标竞品浮窗：价格格最小宽 48、价差格最小宽 52，都不定宽、不折行', async () => {
     mountFlyout();
-    await openTierBoard();
-    fireEvent.click(screen.getByTestId('recommend-entry'));
-    const pop = await screen.findByTestId('recommend-popover');
-    const rows = within(pop).getAllByTestId('recommend-row');
+    const board = await openTierBoard();
+    const mainCol = within(board).getAllByTestId('tier-col')[0];
+    let pop: HTMLElement | null = null;
+    for (const row of within(mainCol).getAllByTestId('tier-row')) {
+      if (row.getAttribute('aria-selected') === 'true') continue;
+      fireEvent.click(within(row).getByRole('radio'));
+      pop = screen.queryByTestId('recommend-popover');
+      if (pop) break;
+    }
+    expect(pop).not.toBeNull();
+    const rows = within(pop!).getAllByTestId('recommend-row');
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
       expectPriceCell(within(row).getByTestId('recommend-price'), 48);

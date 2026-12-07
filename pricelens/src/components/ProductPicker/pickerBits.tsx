@@ -291,7 +291,7 @@ export function ColorChip({
       onOpenChange={setOpen}
       placement="bottomLeft"
       zIndex={POPOVER_Z}
-      styles={{ body: { padding: 0, width: 272 } }}
+      styles={{ body: { padding: 0, width: 'max-content', minWidth: 196, maxWidth: 256 } }}
       content={
         <ColorFlyout
           node={node}

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Popover } from 'antd';
+import { Popover, Switch, Tooltip } from 'antd';
 import { CheckOutlined, DownOutlined } from '@ant-design/icons';
 import type { Series } from '../../dataModel/types';
 import type { FiltersState, ProductSelection } from '../../state/filtersTypes';
 import { useFilters } from '../../state/FiltersContext';
 import { remapSelection, selKey, withCompares, withMain } from '../../state/mainSelection';
+import { groupNodesByModel, syncGroupSpecs, useSpecSync } from '../../state/specSync';
+import { recordMainsChange } from '../../components/ProductPicker/mainsUndo';
 import { seriesKeyMatches, seriesKeyOf } from './tableModel';
 import { compareRomram, defaultColorSkuIds, modelNameOf, referencePriceOf, type RomramNode } from '../../components/ProductCascader/tree';
 import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
@@ -35,29 +37,46 @@ export function category1OptionsOf(
     });
 }
 
+export interface Category1SyncContext {
+  nodesByModel: ReadonlyMap<string, readonly RomramNode[]>;
+  currency: 'usd' | 'local';
+  countryCode: string;
+}
+
 export function applyCategory1Selection(
   state: FiltersState,
   target: ProductSelection,
   next: ProductSelection,
+  sync?: Category1SyncContext,
 ): FiltersState {
   const nextSel = next.platform === undefined && target.platform !== undefined ? { ...next, platform: target.platform } : next;
   // 2026-11-27 二轮：品牌全景结构退场——选择草稿恒为 mains，切换配置恒写 mains；
   // 被切换的选择若是分列视图的临时基准，基准键随新配置改写（仍在册，不清空）
   const oldKey = selKey(target);
+  const keyMap = new Map<string, string>([[oldKey, selKey(nextSel)]]);
   let changed = false;
   const mains = state.mains.map((card) => {
-    if (card.main && selKey(card.main) === selKey(target)) {
-      changed = true;
-      return withMain(card, nextSel);
-    }
-    if (!card.compares.some((sel) => selKey(sel) === selKey(target))) return card;
+    const inCard = (card.main && selKey(card.main) === oldKey) || card.compares.some((sel) => selKey(sel) === oldKey);
+    if (!inCard) return card;
     changed = true;
-    return withCompares(card, card.compares.map((sel) => (selKey(sel) === selKey(target) ? nextSel : sel)));
+    if (sync) {
+      const res = syncGroupSpecs(card, target, nextSel, sync.nodesByModel, sync.currency, sync.countryCode);
+      for (const [k, v] of res.keyMap) keyMap.set(k, v);
+      return res.card;
+    }
+    if (card.main && selKey(card.main) === oldKey) return withMain(card, nextSel);
+    return withCompares(card, card.compares.map((sel) => (selKey(sel) === oldKey ? nextSel : sel)));
   });
   if (!changed) return state;
-  const columns = state.columns.baselineKey === oldKey
-    ? { ...state.columns, baselineKey: selKey(nextSel) }
-    : state.columns;
+  const nextBaselineKey = state.columns.baselineKey ? (keyMap.get(state.columns.baselineKey) ?? state.columns.baselineKey) : state.columns.baselineKey;
+  const nextByGroup = state.columns.baselineByGroup
+    ? Object.fromEntries(Object.entries(state.columns.baselineByGroup).map(([gk, v]) => [gk, v ? (keyMap.get(v) ?? v) : v]))
+    : undefined;
+  const columns = {
+    ...state.columns,
+    baselineKey: nextBaselineKey,
+    ...(nextByGroup ? { baselineByGroup: nextByGroup } : {}),
+  };
   return { ...state, mains, columns };
 }
 
@@ -72,6 +91,7 @@ function selectionForSeries(state: FiltersState, series: Series): ProductSelecti
 
 export default function Category1QuickSwitch({ series, nodes }: { series: Series; nodes: ReadonlyMap<string, RomramNode> }) {
   const { state, actions } = useFilters();
+  const [specSync, setSpecSync] = useSpecSync();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -126,42 +146,61 @@ export default function Category1QuickSwitch({ series, nodes }: { series: Series
       trigger="click"
       placement="bottomLeft"
       zIndex={1500}
-      styles={{ body: { padding: 6, width: 188 } }}
-      content={
-        <div ref={menuRef} role="menu" aria-label={`切换 ${modelNameOf(target.modelId)} 的 category1`} onKeyDown={onKeyDown}>
-          {options.map((option) => (
-            <button
-              key={selKey(option.selection)}
-              type="button"
-              role="menuitemradio"
-              aria-checked={option.current}
-              disabled={option.disabled}
-              onClick={(event) => {
-                event.stopPropagation();
-                const node = nodes.get(`${option.selection.modelId}|${option.selection.romram}`);
-                if (!node) return;
-                const next = remapSelection(target, oldNode, node);
-                const nextState = applyCategory1Selection(state, target, next);
-                // 原子写入（actions.set 同补丁携带 mains + columns）：分两次写会让
-                // setMains 的基准收口先把「暂时失指」的基准清掉，再写 columns 已来不及
-                actions.set({ mains: nextState.mains, columns: nextState.columns });
-                setOpen(false);
-                triggerRef.current?.focus();
-              }}
-              style={{
-                display: 'flex', alignItems: 'center', gap: 8, width: '100%', minHeight: 30,
-                padding: '4px 8px', border: 'none', borderRadius: radius.control,
-                background: option.current ? selectSoft : color.canvas,
-                color: option.disabled ? color.mute : option.current ? selectSoftInk : color.body,
-                font: 'inherit', fontSize: 12, textAlign: 'left', cursor: option.disabled ? 'not-allowed' : 'pointer',
-              }}
-            >
-              <span style={{ width: 14, flexShrink: 0, color: selectAccent }}>{option.current ? <CheckOutlined aria-hidden /> : null}</span>
-              <span className="tnum" style={{ flex: 1 }}>{option.selection.romram}</span>
-            </button>
-          ))}
+      styles={{ body: { padding: 6, width: 'max-content', minWidth: 136, maxWidth: 260 } }}
+      content={(
+        <div>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '2px 6px 6px', marginBottom: 4, borderBottom: `1px solid ${color.hairline}` }}
+          >
+            <Tooltip title="开启后，切换规格时同组其余产品同步最匹配版本（RAM+ROM → ROM → RAM → 最近）" mouseEnterDelay={0.4} zIndex={1550}>
+              <span style={{ fontSize: 11, fontWeight: specSync ? 600 : 400, color: specSync ? selectSoftInk : color.body, whiteSpace: 'nowrap' }}>
+                同步同组规格
+              </span>
+            </Tooltip>
+            <Switch size="small" checked={specSync} onChange={setSpecSync} aria-label="同步同组规格" data-testid="spec-sync-switch" />
+          </div>
+          <div ref={menuRef} role="menu" aria-label={`切换 ${modelNameOf(target.modelId)} 的 category1`} onKeyDown={onKeyDown}>
+            {options.map((option) => (
+              <button
+                key={selKey(option.selection)}
+                type="button"
+                role="menuitemradio"
+                aria-checked={option.current}
+                disabled={option.disabled}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const node = nodes.get(`${option.selection.modelId}|${option.selection.romram}`);
+                  if (!node) return;
+                  const next = remapSelection(target, oldNode, node);
+                  const syncCtx = specSync
+                    ? { nodesByModel: groupNodesByModel(nodes.values()), currency: state.currency, countryCode: state.countryCode }
+                    : undefined;
+                  const nextState = applyCategory1Selection(state, target, next, syncCtx);
+                  if (syncCtx && nextState.mains !== state.mains) {
+                    recordMainsChange(`已同步 ${modelNameOf(target.modelId)} 同组规格`, state.mains, nextState.mains, { countryCode: state.countryCode, industry: state.industry });
+                  }
+                  // 原子写入（actions.set 同补丁携带 mains + columns）：分两次写会让
+                  // setMains 的基准收口先把「暂时失指」的基准清掉，再写 columns 已来不及
+                  actions.set({ mains: nextState.mains, columns: nextState.columns });
+                  setOpen(false);
+                  triggerRef.current?.focus();
+                }}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', minHeight: 30,
+                  padding: '4px 8px', border: 'none', borderRadius: radius.control,
+                  background: option.current ? selectSoft : color.canvas,
+                  color: option.disabled ? color.mute : option.current ? selectSoftInk : color.body,
+                  font: 'inherit', fontSize: 12, textAlign: 'left', cursor: option.disabled ? 'not-allowed' : 'pointer',
+                }}
+              >
+                <span style={{ width: 14, flexShrink: 0, color: selectAccent }}>{option.current ? <CheckOutlined aria-hidden /> : null}</span>
+                <span className="tnum" style={{ flex: 1, whiteSpace: 'nowrap' }}>{option.selection.romram}</span>
+              </button>
+            ))}
+          </div>
         </div>
-      }
+      )}
     >
       <button
         ref={triggerRef}

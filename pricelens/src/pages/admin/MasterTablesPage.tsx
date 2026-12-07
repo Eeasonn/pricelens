@@ -715,6 +715,7 @@ function TierLadderTab({ canEdit }: { canEdit: boolean }) {
                 canEdit && rowKeyOf(r).startsWith('__new_') ? (
                   <Select
                     size="small"
+                    popupMatchSelectWidth={false}
                     value={v}
                     options={ADMIN_INDUSTRIES.filter((x) => x === v || !usedIndustries.has(x)).map((x) => ({ value: x, label: x }))}
                     onChange={(val) => {

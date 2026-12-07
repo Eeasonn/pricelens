@@ -901,6 +901,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                       canEdit ? (
                         <Select
                           size="small"
+                          popupMatchSelectWidth={false}
                           value={v}
                           options={countries}
                           onChange={(cc) => draft.edit(rowKeyOf(r), { 国家: cc, 关联平台: '' })}
@@ -931,6 +932,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                       return (
                         <Select
                           size="small"
+                          popupMatchSelectWidth={false}
                           mode="multiple"
                           value={list}
                           options={opts}
@@ -1009,6 +1011,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                 <CopyOutlined style={{ color: color.mute }} />
                 <Select
                   size="small"
+                  popupMatchSelectWidth={false}
                   value={copyFromCountry}
                   onChange={setCopyFromCountry}
                   placeholder="从其他国家复制档期…"
@@ -1084,6 +1087,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                       {canEdit ? (
                         <Select
                           size="small"
+                          popupMatchSelectWidth={false}
                           mode="multiple"
                           value={list}
                           options={platOpts}

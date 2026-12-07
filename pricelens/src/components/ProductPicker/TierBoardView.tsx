@@ -19,12 +19,12 @@ import type { Industry } from '../../dataModel/types';
 import type { GroupPriceEntry } from '../../dataModel/tierPrice';
 import { tierBandsOf } from '../../dataModel/aggregate';
 import { useConfigVersion } from '../../state/benchmark';
-import { color, font, formatPrice, radius, selectAccent, selectSoftInk } from '../../theme/tokens';
+import { color, font, formatPrice, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../BrandMark';
 import { brandOfModel, compareRomram, configTextOf, modelNameOf, productHasDataInCountry, searchProductTree, shortRomram, type BrandNode } from '../ProductCascader/tree';
-import { POPOVER_Z, TIP_Z, useTopEscClose } from './pickerBits';
+import { POPOVER_Z, useTopEscClose } from './pickerBits';
 import { startConfigOf, type BoardConfig, type BoardModel } from './tierBoard';
-import type { Draft } from './recommend';
+import type { Draft, PriceCandidate } from './recommend';
 import { selKey } from '../../state/mainSelection';
 import type { ProductSelection } from '../../state/filtersTypes';
 import { G } from './pickerGeometry';
@@ -156,7 +156,7 @@ function ConfigChip({ model, shown, currency, onChoose }: { model: BoardModel; s
       destroyOnHidden
       zIndex={POPOVER_Z}
       getPopupContainer={(node) => node.closest<HTMLElement>('[data-lpl-picker-panel]') ?? document.body}
-      styles={{ body: { padding: 4, width: 208 } }}
+      styles={{ body: { padding: 4, width: 'max-content', minWidth: 152, maxWidth: 280 } }}
       content={(
         <div role="listbox" aria-label={`${model.name} 的配置`} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
           {options.map((config) => {
@@ -180,8 +180,8 @@ function ConfigChip({ model, shown, currency, onChoose }: { model: BoardModel; s
                 style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 8px', border: 'none', borderRadius: radius.control, background: active ? '#e8f1ff' : 'transparent', color: config.usd == null ? color.mute : active ? selectSoftInk : color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: config.usd == null ? 'not-allowed' : 'pointer' }}
               >
                 <span style={{ width: 14, flexShrink: 0, color: selectAccent }}>{active ? <CheckOutlined aria-hidden /> : null}</span>
-                <span className="tnum" style={{ ...NUM, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{configTextOf(config.sel.romram) || '默认配置'}</span>
-                <span data-testid="tier-board-config-price" className="tnum" style={{ ...NUM, minWidth: 72, flexShrink: 0, fontSize: 12, whiteSpace: 'nowrap' }}>{config.usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? config.usd : config.local!), currency)}</span>
+                <span className="tnum" style={{ ...NUM, flex: '1 1 auto', minWidth: 0, whiteSpace: 'nowrap' }}>{configTextOf(config.sel.romram) || '默认配置'}</span>
+                <span data-testid="tier-board-config-price" className="tnum" style={{ ...NUM, minWidth: 72, flexShrink: 0, textAlign: 'right', fontSize: 12, whiteSpace: 'nowrap' }}>{config.usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? config.usd : config.local!), currency)}</span>
               </button>
             );
           })}
@@ -220,7 +220,7 @@ function BrandSwitch({ brand, brands, onChoose, label }: { brand: string; brands
       destroyOnHidden
       zIndex={POPOVER_Z}
       getPopupContainer={(node) => node.closest<HTMLElement>('[data-lpl-picker-panel]') ?? document.body}
-      styles={{ body: { padding: 4, width: 160 } }}
+      styles={{ body: { padding: 4, width: 'max-content', minWidth: 112, maxWidth: 200 } }}
       content={(
         <div role="listbox" aria-label={label ?? '列品牌'} data-testid="tier-main-brand-list" style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
           {brands.map((b) => (
@@ -231,7 +231,7 @@ function BrandSwitch({ brand, brands, onChoose, label }: { brand: string; brands
               aria-selected={b === brand}
               className="lpl-pk-ghost"
               onClick={() => { onChoose(b); setOpen(false); }}
-              style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 8px', border: 'none', borderRadius: radius.control, background: b === brand ? '#e8f1ff' : 'transparent', color: b === brand ? selectSoftInk : color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
+              style={{ display: 'flex', alignItems: 'center', gap: 8, height: 28, padding: '0 8px', border: 'none', borderRadius: radius.control, background: b === brand ? '#e8f1ff' : 'transparent', color: b === brand ? selectSoftInk : color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer', whiteSpace: 'nowrap' }}
             >
               <BrandDot brand={b} />
               <span className="lpl-ellipsis">{brandLabelOf(b)}</span>
@@ -251,8 +251,8 @@ function BrandSwitch({ brand, brands, onChoose, label }: { brand: string; brands
 }
 
 export default function TierBoardView({
-  byGroup, fullTree, draft, countryCode, industry, currency, colBrands, compPage, query, sort, height, multiMain, selectedMains, trail,
-  onPickMain, onToggleMain, onToggleComp, onSwapConfig, onAssignBrand, onCompPageChange, onClearSearch,
+  byGroup, fullTree, draft, countryCode, industry, currency, colBrands, compPage, compPageSeq, query, sort, height, multiMain, selectedMains, trail,
+  priceMatchByModelId, matrixModelIds, onPickMain, onToggleMain, onToggleComp, onSwapConfig, onAssignBrand, onCompPageChange, onClearSearch,
 }: {
   byGroup: ReadonlyMap<string, GroupPriceEntry>;
   fullTree: BrandNode[];
@@ -270,6 +270,12 @@ export default function TierBoardView({
   trail?: ReactNode;
   /** 竞品当前页（每页 2 个品牌）；工具行翻页器写入，横向滚动时由看板回写 */
   compPage: number;
+  /** 翻页按钮或栏头换品牌触发的显式翻页序号（只在点击时 scrollTo，避免手滑反打） */
+  compPageSeq?: number;
+  /** 相对当前主品的价格相近推荐（按 modelId 索引，右侧竞品列自动原位高亮） */
+  priceMatchByModelId?: ReadonlyMap<string, PriceCandidate>;
+  /** 当前主品在对标矩阵里的竞品型号 ID（标「对标」） */
+  matrixModelIds?: ReadonlySet<string>;
   query: string;
   sort: 'price' | 'name';
   /** 内容区高 H（含品牌栏头 32） */
@@ -314,13 +320,12 @@ export default function TierBoardView({
   const bandLabel = useMemo(() => new Map(tierBandsOf(industry).map((b) => [b.code, b.label] as const)), [industry, configVersion]);
   const bandText = (band: string | null): string => (band == null ? '暂无现价' : bandLabel.get(band) ?? band);
 
-  // ---- 几何：列宽 = (看板宽 − 2 × 间距) / 3；两条横向轨（栏头 / 看板体）同步 ----
+  // ---- 几何：单个二维滚动容器 + sticky 列/头，从 scrollEl.clientWidth 量取列宽（已扣滚动条），物理消除撕裂 ----
   const boardRef = useRef<HTMLDivElement>(null);
-  const headerTrackRef = useRef<HTMLDivElement>(null);
-  const bodyTrackRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const [colW, setColW] = useState((G.innerW - 2 * G.tierGap) / G.tierCols);
   useLayoutEffect(() => {
-    const el = boardRef.current;
+    const el = scrollRef.current ?? boardRef.current;
     if (!el) return;
     const measure = (): void => {
       const w = el.clientWidth;
@@ -331,25 +336,26 @@ export default function TierBoardView({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [multiMain]);
   const pageWidth = COMP_PAGE_SIZE * (colW + G.tierGap);
-  const pageOf = (scrollLeft: number): number => Math.min(pages - 1, Math.max(0, Math.round(scrollLeft / pageWidth)));
+  const pageOf = (scrollLeft: number): number => (pageWidth > 0 ? Math.min(pages - 1, Math.max(0, Math.round(scrollLeft / pageWidth))) : 0);
   const programmaticPageRef = useRef<number | null>(null);
-  // 翻页器 → 平滑滚到目标页（减少动态效果时直接跳）
+  const lastSeqRef = useRef(compPageSeq ?? 0);
+  // 仅显式点翻页器 / 换品牌时滚到目标页，绝不打断触控板手滑
   useEffect(() => {
-    const track = bodyTrackRef.current;
+    const seq = compPageSeq ?? 0;
+    if (seq === lastSeqRef.current) return;
+    lastSeqRef.current = seq;
+    const track = scrollRef.current;
     if (!track) return;
-    if (pageOf(track.scrollLeft) === compPage) return;
     programmaticPageRef.current = compPage;
     track.scrollTo({ left: compPage * pageWidth, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [compPage, pageWidth]);
-  // 触控板 / 横向滚轮：栏头轨跟随；落定到哪一页回写给翻页器
+  }, [compPageSeq, compPage, pageWidth]);
+  // 触控板 / 横向滚轮：栏头与列体同列物理锁定，只单向回写当前页码
   useEffect(() => {
-    const track = bodyTrackRef.current;
+    const track = scrollRef.current;
     if (!track) return;
     const onScroll = (): void => {
-      if (headerTrackRef.current) headerTrackRef.current.scrollLeft = track.scrollLeft;
       const page = pageOf(track.scrollLeft);
       if (programmaticPageRef.current != null) {
         if (page === programmaticPageRef.current) programmaticPageRef.current = null;
@@ -359,13 +365,37 @@ export default function TierBoardView({
     };
     track.addEventListener('scroll', onScroll, { passive: true });
     return () => track.removeEventListener('scroll', onScroll);
-  }); // 每次渲染重绑，读到最新的 compPage / pageWidth
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageWidth, pages, compPage, onCompPageChange]);
 
   const priceText = (usd: number | null, local: number | null): string =>
     usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? usd : local!), currency);
   const rowNode = (row: BoardRow, isMainCol: boolean, names: string[], colIndex: number) => {
-    const key = row.shown.selKey;
-    const toggle = (): void => (isMainCol ? onPickMain(row.shown.sel) : onToggleComp(row.shown.sel));
+    const priceMatch = !isMainCol && !multiMain ? priceMatchByModelId?.get(row.model.modelId) : undefined;
+    const isMatrix = !isMainCol && !multiMain && !!matrixModelIds?.has(row.model.modelId);
+    const displayShown = !row.selected && priceMatch
+      ? (row.model.configs.find((c) => c.selKey === priceMatch.key) ?? row.shown)
+      : row.shown;
+    const key = displayShown.selKey;
+    const toggle = (): void => (isMainCol ? onPickMain(displayShown.sel) : onToggleComp(displayShown.sel));
+    const isSameBrandComp = isMainCol && !multiMain && row.selected && !row.isMain;
+    const matchBadge = (() => {
+      if (isMatrix) return { text: '对标', bg: selectSoft, fg: selectSoftInk, isPrice: false };
+      if (!priceMatch) return null;
+      const pct = priceMatch.deltaPct * 100;
+      const sign = pct > 0.05 ? '+' : pct < -0.05 ? '−' : '±';
+      const mag = Math.abs(pct) < 1 && Math.abs(pct) > 0.05 ? Math.abs(pct).toFixed(1) : String(Math.round(Math.abs(pct)));
+      return { text: `近 ${sign}${mag}%`, bg: color.warningSoft, fg: color.warningInk, isPrice: true };
+    })();
+    const rowSelected = isMainCol && multiMain ? !!selectedMains?.has(key) : row.selected;
+    const rowShadow = isSameBrandComp
+      ? `inset 0 0 0 1px ${color.hairlineStrong}`
+      : rowSelected
+        ? `inset 0 0 0 1px ${selectAccent}`
+        : matchBadge?.isPrice
+          ? `inset 2px 0 0 ${color.warning}`
+          : undefined;
+    const rowBg = !rowSelected && matchBadge?.isPrice ? 'rgba(255, 239, 207, 0.36)' : undefined;
     /** 行内勾选框自己的按键：空格走原生切换；回车原生不切换，沿用此前的行为 = 切换这一行 */
     const boxKeys = (e: ReactKeyboardEvent): void => {
       if (e.key !== 'Enter') return;
@@ -374,12 +404,13 @@ export default function TierBoardView({
     };
     return (
       <div
-        key={key}
+        key={row.shown.selKey}
         role="option"
-        aria-selected={isMainCol && multiMain ? !!selectedMains?.has(key) : row.selected}
-        aria-label={`${row.model.name} ${configTextOf(row.shown.sel.romram)} ${priceText(row.shown.usd, row.shown.local)}`}
+        aria-selected={rowSelected}
+        aria-label={`${row.model.name} ${configTextOf(displayShown.sel.romram)} ${priceText(displayShown.usd, displayShown.local)}`}
         data-testid="tier-row"
         data-selected={row.selected ? 'true' : undefined}
+        data-price-match={priceMatch ? 'true' : undefined}
         data-col={colIndex}
         tabIndex={0}
         className="lpl-picker-row"
@@ -390,33 +421,48 @@ export default function TierBoardView({
           if (e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
         }}
+        title={isSameBrandComp ? '当前在对比区（从「按产品」带入；点击设为主品）' : undefined}
         style={{
-          height: G.rowH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: G.rowRadius,
-          boxShadow: (isMainCol && multiMain ? !!selectedMains?.has(key) : row.selected) ? `inset 0 0 0 1px ${selectAccent}` : undefined, outline: 'none',
+          height: G.rowH, display: 'flex', alignItems: 'center', gap: 5, padding: `0 ${G.rowPadX}px`, borderRadius: G.rowRadius,
+          background: rowBg, boxShadow: rowShadow, outline: 'none',
         }}
       >
         {isMainCol && multiMain ? (
-          <Checkbox checked={!!selectedMains?.has(key)} aria-label={`主品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={() => onToggleMain?.(row.shown.sel)} style={{ flexShrink: 0, marginRight: 0 }} />
+          <Checkbox checked={!!selectedMains?.has(key)} aria-label={`主品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={() => onToggleMain?.(displayShown.sel)} style={{ flexShrink: 0, marginRight: 0 }} />
         ) : isMainCol ? (
           <Radio checked={row.isMain} aria-label={`主关注品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
         ) : (
           <Checkbox checked={row.selected} aria-label={`竞品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
         )}
-        <Tooltip title={`${row.model.name}${configTextOf(row.shown.sel.romram) ? ` ${configTextOf(row.shown.sel.romram)}` : ''}`} mouseEnterDelay={0.5}>
+        <Tooltip title={`${row.model.name}${configTextOf(displayShown.sel.romram) ? ` ${configTextOf(displayShown.sel.romram)}` : ''}`} mouseEnterDelay={0.5}>
           <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, color: color.ink }}>{displayNameOf(row.model.name, names)}</span>
         </Tooltip>
-        {(isMainCol && multiMain ? selectedMains?.has(key) : row.selected) && row.model.configs.length > 1 && (
+        {isSameBrandComp && (
+          <span data-testid="tier-same-brand-comp" style={{ fontSize: 10, lineHeight: '14px', fontWeight: 500, padding: '1px 5px', borderRadius: 4, background: color.canvasSoft2, color: color.body, flexShrink: 0, whiteSpace: 'nowrap' }}>
+            对比
+          </span>
+        )}
+        {matchBadge && !isSameBrandComp && (
+          <span
+            data-testid="tier-price-match-badge"
+            className="tnum"
+            style={{ ...NUM, fontSize: 10, lineHeight: '14px', fontWeight: 600, padding: '1px 4px', borderRadius: 4, background: matchBadge.bg, color: matchBadge.fg, flexShrink: 0, whiteSpace: 'nowrap' }}
+          >
+            {matchBadge.text}
+          </span>
+        )}
+        {rowSelected && row.model.configs.length > 1 && (
           <span data-testid="tier-chip-slot" className="lpl-chip-slot" style={{ flex: '0 1 auto', flexShrink: 1000, minWidth: 20, maxWidth: 76, containerType: 'inline-size' }}>
             <ConfigChip
               model={row.model}
-              shown={row.shown}
+              shown={displayShown}
               currency={currency}
-              onChoose={(config) => onSwapConfig(row.shown.sel, config.sel)}
+              onChoose={(config) => onSwapConfig(displayShown.sel, config.sel)}
             />
           </span>
         )}
         <span className="tnum" data-testid="tier-row-price" style={{ ...NUM, minWidth: G.tierPriceMinW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: color.mute, whiteSpace: 'nowrap' }}>
-          {priceText(row.shown.usd, row.shown.local)}
+          {priceText(displayShown.usd, displayShown.local)}
         </span>
       </div>
     );
@@ -435,7 +481,10 @@ export default function TierBoardView({
   const headCell = (col: BoardCol, i: number, flex?: string) => (
     <div key={`${i}-${col.brand}`} data-testid="tier-col-head" style={{ flex: flex ?? `0 0 ${colW}px`, height: G.brandHeadH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: HEAD_EDGE, borderBottom: 'none', boxSizing: 'border-box' }}>
       <BrandSwitch brand={col.brand} brands={brandsWithModels} onChoose={(b) => onAssignBrand(i, b)} label={col.main ? '主关注品品牌' : '竞品品牌'} />
-      {/* 栏头只留「已选 N」这一个数（Eason 2026-12-02：删说明性用语——「主关注品 · 单选」「竞品 · 多选」不再写） */}
+      {/* 栏头左侧标清主品锚点角色（绝不写「单选/多选」等说明性用语） */}
+      {col.main && !multiMain && (
+        <span data-testid="tier-main-tag" style={{ marginLeft: 'auto', fontSize: 10, fontWeight: 600, lineHeight: '16px', padding: '0 6px', borderRadius: 4, background: selectSoft, color: selectSoftInk, whiteSpace: 'nowrap' }}>主品</span>
+      )}
       {!col.main && col.selectedCount > 0 && (
         <span className="tnum" data-testid="tier-col-status" style={{ marginLeft: 'auto', fontSize: 11, color: selectSoftInk, whiteSpace: 'nowrap' }}>已选 {col.selectedCount}</span>
       )}
@@ -485,25 +534,55 @@ export default function TierBoardView({
     );
   }
   return (
-    <div ref={boardRef} data-testid="tier-board" style={{ display: 'flex', flexDirection: 'column', height, minWidth: 0 }} role="listbox" aria-label="按档位选品">
-      {/* 品牌栏头 32：主列固定 + 竞品栏头轨（随看板体横向滚动同步） */}
-      <div style={{ display: 'flex', gap: G.tierGap, height: G.brandHeadH, flexShrink: 0, minWidth: 0 }}>
-        {mainCol && headCell(mainCol, 0)}
-        <div ref={headerTrackRef} style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
-          <div style={{ display: 'flex', gap: G.tierGap }}>{compCols.map((col, i) => headCell(col, i + 1))}</div>
-        </div>
-      </div>
-      {/* 看板体：共用一个纵向滚动容器；竞品列在横向轨上（触控板可横滚）；档位分隔跨列对齐 */}
-      <div className="lpl-tier-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', position: 'relative' }}>
-        {emptyCol ? emptyNode : (
-          <div style={{ display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}>
-            {mainCol && colBody(mainCol, 0)}
-            <div ref={bodyTrackRef} data-testid="tier-comp-track" className="lpl-tier-scroll-h" style={{ flex: 1, minWidth: 0, overflowX: 'auto', overflowY: 'hidden', paddingBottom: 6 }}>
-              <div style={{ display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}>{compCols.map((col, i) => colBody(col, i + 1))}</div>
+    <div
+      ref={scrollRef}
+      data-testid="tier-board"
+      className="lpl-tier-scroll lpl-tier-scroll-h"
+      style={{ height, overflowX: 'auto', overflowY: 'auto', position: 'relative', minWidth: 0 }}
+      role="listbox"
+      aria-label="按档位选品"
+    >
+      {emptyCol ? emptyNode : (
+        <div style={{ display: 'flex', alignItems: 'stretch', width: 'max-content', minWidth: '100%' }}>
+          {mainCol && (
+            <div
+              style={{
+                position: 'sticky',
+                left: 0,
+                zIndex: 3,
+                flex: '0 0 auto',
+                width: colW + G.tierGap,
+                paddingRight: G.tierGap,
+                boxSizing: 'border-box',
+                background: color.canvas,
+                display: 'flex',
+                flexDirection: 'column',
+              }}
+            >
+              <div style={{ position: 'sticky', top: 0, zIndex: 2, background: color.canvas }}>
+                {headCell(mainCol, 0, 'none')}
+              </div>
+              {colBody(mainCol, 0, '1 1 auto')}
             </div>
+          )}
+          <div
+            data-testid="tier-comp-track"
+            style={{ position: 'relative', zIndex: 1, display: 'flex', gap: G.tierGap, alignItems: 'stretch' }}
+          >
+            {compCols.map((col, i) => (
+              <div
+                key={col.brand}
+                style={{ flex: `0 0 ${colW}px`, display: 'flex', flexDirection: 'column', minWidth: 0 }}
+              >
+                <div style={{ position: 'sticky', top: 0, zIndex: 2, background: color.canvas }}>
+                  {headCell(col, i + 1, 'none')}
+                </div>
+                {colBody(col, i + 1, '1 1 auto')}
+              </div>
+            ))}
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

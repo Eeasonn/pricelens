@@ -412,48 +412,67 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(screen.queryByTestId('tier-board')).toBeNull(); // 应用后回列表
   });
 
-  itApp('推荐浮框：换主关注品且有未处理推荐时浮起；「加入」写进草稿，「忽略」只收起，底栏留「推荐 N」', async () => {
+  itApp('对标竞品浮窗：点选有对标配置的华为产品立即动画弹出确认，右下角无推荐按钮，关闭不改草稿，「加入」写进草稿', async () => {
     render(<App />);
     await openEntry();
     const board = await openTierBoardAt();
+    expect(screen.queryByTestId('recommend-entry')).toBeNull();
     const cols = within(board).getAllByTestId('tier-col');
-    const other = within(cols[0]).getAllByTestId('tier-row').find((row) => row.getAttribute('aria-selected') !== 'true')!;
+    const allRuModels = [...buildProductTree('phone', 'RU')]
+      .flatMap((b) => b.series)
+      .flatMap((sr) => sr.models)
+      .sort((a, b) => b.label.length - a.label.length);
+    const other = within(cols[0]).getAllByTestId('tier-row').find((row) => {
+      if (row.getAttribute('aria-selected') === 'true') return false;
+      const lbl = row.getAttribute('aria-label') ?? '';
+      const mod = allRuModels.find((m) => lbl.startsWith(m.label));
+      return mod != null && groupsFromBenchmark([{ modelId: mod.modelId, romram: mod.romrams[0].romram, skuIds: [] }], 'RU').length > 0;
+    })!;
+    expect(other).toBeTruthy();
     fireEvent.click(other);
-    const card = persisted().mains[0];
-    const entry = screen.queryByTestId('recommend-entry');
-    const popover = screen.queryByTestId('recommend-popover');
-    // 有未处理推荐 → 浮框浮起；没有 → 不弹、也没有入口（两者必居其一）
-    expect(!!popover).toBe(!!entry);
-    if (!popover) return;
-    const n = Number(entry!.textContent!.replace(/\D/g, ''));
-    expect(n).toBeGreaterThan(0);
+    const popover = await screen.findByTestId('recommend-popover');
+    expect(screen.queryByTestId('recommend-entry')).toBeNull();
     const chipsBefore = screen.getAllByTestId('draft-chip').length;
-    fireEvent.click(within(popover).getByRole('button', { name: '忽略' }));
+    fireEvent.click(within(popover).getByRole('button', { name: '关闭推荐' }));
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
-    expect(screen.getAllByTestId('draft-chip').length).toBe(chipsBefore); // 忽略不改草稿
-    fireEvent.click(screen.getByTestId('recommend-entry'));
+    expect(screen.getAllByTestId('draft-chip').length).toBe(chipsBefore); // 关闭不改草稿
+
+    // 再换另一款有对标矩阵的华为产品：浮窗再次立即弹出并可点击「加入」写进草稿
+    const another = within(cols[0]).getAllByTestId('tier-row').find((row) => {
+      if (row === other || row.getAttribute('aria-selected') === 'true') return false;
+      const lbl = row.getAttribute('aria-label') ?? '';
+      const mod = allRuModels.find((m) => lbl.startsWith(m.label));
+      return mod != null && groupsFromBenchmark([{ modelId: mod.modelId, romram: mod.romrams[0].romram, skuIds: [] }], 'RU').length > 0;
+    })!;
+    expect(another).toBeTruthy();
+    fireEvent.click(another);
     const again = await screen.findByTestId('recommend-popover');
+    const beforeSecond = screen.getAllByTestId('draft-chip').length;
     const applyBtn = within(again).getByTestId('recommend-apply');
     const addN = Number(applyBtn.textContent!.replace(/\D/g, ''));
     expect(addN).toBeGreaterThan(0);
     fireEvent.click(applyBtn);
-    await waitFor(() => expect(screen.getAllByTestId('draft-chip').length).toBe(chipsBefore + addN));
+    await waitFor(() => expect(screen.getAllByTestId('draft-chip').length).toBe(Math.min(3, beforeSecond + addN)));
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
-    void card;
   });
 
-  itApp('Esc 分层：推荐浮框开着时第一次 Esc 只关浮框，第二次回列表，第三次关浮窗', async () => {
+  itApp('Esc 分层：对标浮窗开着时第一次 Esc 只关浮窗，第二次回列表，第三次关浮窗', async () => {
     render(<App />);
     await openEntry();
     const board = await openTierBoardAt();
     const cols = within(board).getAllByTestId('tier-col');
-    const other = within(cols[0]).getAllByTestId('tier-row').find((row) => row.getAttribute('aria-selected') !== 'true')!;
+    const allRuModels = [...buildProductTree('phone', 'RU')].flatMap((b) => b.series).flatMap((sr) => sr.models);
+    const other = within(cols[0]).getAllByTestId('tier-row').find((row) => {
+      if (row.getAttribute('aria-selected') === 'true') return false;
+      const lbl = row.getAttribute('aria-label') ?? '';
+      const mod = allRuModels.find((m) => lbl.startsWith(m.label));
+      return mod != null && groupsFromBenchmark([{ modelId: mod.modelId, romram: mod.romrams[0].romram, skuIds: [] }], 'RU').length > 0;
+    })!;
     fireEvent.click(other);
-    if (screen.queryByTestId('recommend-popover')) {
-      fireEvent.keyDown(document, { key: 'Escape' });
-      await waitFor(() => expect(screen.queryByTestId('recommend-popover')).toBeNull());
-      expect(screen.getByTestId('tier-board')).toBeTruthy(); // 编辑态还在
-    }
+    await screen.findByTestId('recommend-popover');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('recommend-popover')).toBeNull());
+    expect(screen.getByTestId('tier-board')).toBeTruthy(); // 编辑态还在
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('tier-board')).toBeNull());
     expect(screen.getByTestId('group-card-list')).toBeTruthy(); // 回列表，浮窗未关
@@ -483,33 +502,35 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(screen.getByRole('button', { name: '关闭产业与产品' })).toBeTruthy();
   });
 
-  itApp('顶栏「竞品对标矩阵」+ 可勾选 / 取消的「自动」（2026-12-04 Eason）；勾选时换主品直接带入矩阵竞品、不弹浮框', async () => {
+  itApp('顶栏「竞品对标矩阵」+「自动」开关：默认关（每次选华为产品弹对标浮窗确认）；勾选后换主品直接带入矩阵竞品、不弹浮窗', async () => {
     render(<App />);
     await openEntry();
     const row = screen.getByTestId('view-switch-row');
     expect(within(row).getByText('竞品对标矩阵')).toBeTruthy();
     for (const gone of ['自动带出', '每次确认']) expect(within(row).queryByText(gone)).toBeNull(); // 原分段器退役
     const auto = within(row).getByRole('checkbox', { name: '自动' });
-    expect(auto).toHaveProperty('checked', true); // 默认自动
+    expect(auto).toHaveProperty('checked', false); // 默认关 = 每次点选主品弹浮窗确认
+    fireEvent.click(auto);
+    expect(auto).toHaveProperty('checked', true); // 可勾选开启自动带出
+    expect(sessionStorage.getItem('LPL3.view.picker.autoBring')).toBe('true');
     fireEvent.click(auto);
     expect(auto).toHaveProperty('checked', false); // 可取消
     expect(sessionStorage.getItem('LPL3.view.picker.autoBring')).toBe('false');
-    fireEvent.click(auto);
-    expect(auto).toHaveProperty('checked', true); // 可再勾选
-    expect(sessionStorage.getItem('LPL3.view.picker.autoBring')).toBe('true');
+    fireEvent.click(auto); // 再开启自动，测自动带出
+    expect(auto).toHaveProperty('checked', true);
     await openTierBoardAt();
     const board = screen.getByTestId('tier-board');
     const cols = within(board).getAllByTestId('tier-col');
-    const other = within(cols[0]).getAllByTestId('tier-row').find((row) => row.getAttribute('aria-selected') !== 'true')!;
-    const label = other.getAttribute('aria-label')!;
-    const picked = [...buildProductTree('phone', 'RU')].flatMap((b) => b.series).flatMap((sr) => sr.models).find((m) => label.startsWith(m.label))!;
+    const allRuModels = [...buildProductTree('phone', 'RU')].flatMap((b) => b.series).flatMap((sr) => sr.models);
+    const other = within(cols[0]).getAllByTestId('tier-row').find((r) => {
+      if (r.getAttribute('aria-selected') === 'true') return false;
+      const lbl = r.getAttribute('aria-label') ?? '';
+      const mod = allRuModels.find((m) => lbl.startsWith(m.label));
+      return mod != null && groupsFromBenchmark([{ modelId: mod.modelId, romram: mod.romrams[0].romram, skuIds: [] }], 'RU').length > 0;
+    })!;
     fireEvent.click(other);
-    const matrix = groupsFromBenchmark([{ modelId: picked.modelId, romram: picked.romrams[0].romram, skuIds: [] }], 'RU');
-    await waitFor(() => expect(screen.getAllByTestId('draft-chip').length).toBeGreaterThan(0));
-    if (matrix.length) {
-      expect(screen.queryByTestId('recommend-popover')).toBeNull(); // 有矩阵 → 不弹
-      expect(screen.getByTestId('picker-footer').textContent).toMatch(new RegExp(`对标 ${matrix.length}`));
-    }
+    await waitFor(() => expect(screen.getAllByTestId('draft-chip').length).toBeGreaterThan(1));
+    expect(screen.queryByTestId('recommend-popover')).toBeNull(); // 自动开 → 直接带入，不弹浮窗
   });
 });
 
@@ -687,7 +708,7 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(within(card).getByTestId('group-strip').getAttribute('aria-label')).toBe('产品组操作');
     expect(within(card).getByTestId('group-save-template')).toBeTruthy();
     expect(within(card).getByRole('button', { name: /删除产品组/ })).toBeTruthy();
-    expect(card.style.borderRadius).toBe('8px 0 0 8px');
+    expect(card.style.borderRadius).toBe('8px 0 8px 8px');
     expect(card.getAttribute('aria-label')).toBe(modelNameOf(main.modelId));
     void main;
     const rows = within(card).getAllByTestId('product-group-row');
@@ -725,39 +746,40 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(body.style.boxShadow).not.toMatch(/inset 0 1px/);
   });
 
-  itApp('推荐浮框：编辑态下已在组里的行只是打勾、可以取消（不置灰）；两段都能全选；价差居右、字号 11；列表可往下滚', async () => {
+  itApp('对标竞品浮窗（极简版）：去分段线/星标/重复计数，标题显示「型号 对标」，整行可点切换', async () => {
     render(<App />);
     await openEntry();
-    await openTierBoardAt();
-    fireEvent.click(screen.getByTestId('recommend-entry'));
+    const board = await openTierBoardAt();
+    const cols = within(board).getAllByTestId('tier-col');
+    const allRuModels = [...buildProductTree('phone', 'RU')].flatMap((b) => b.series).flatMap((sr) => sr.models);
+    const targetRow = within(cols[0]).getAllByTestId('tier-row').find((r) => {
+      if (r.getAttribute('aria-selected') === 'true') return false;
+      const lbl = r.getAttribute('aria-label') ?? '';
+      const mod = allRuModels.find((m) => lbl.startsWith(m.label));
+      return mod != null && groupsFromBenchmark([{ modelId: mod.modelId, romram: mod.romrams[0].romram, skuIds: [] }], 'RU').length > 0;
+    })!;
+    fireEvent.click(targetRow);
     const pop = await screen.findByTestId('recommend-popover');
+    expect(pop.style.borderRadius).toBe('8px');
     expect(within(pop).getByTestId('recommend-scroll').style.overflowY).toBe('auto');
-    const tol = within(pop).getByTestId('recommend-tol');
-    expect(tol.textContent).toContain('价差');
-    expect(tol.style.fontSize).toBe('11px');
-    expect(tol.parentElement!.lastElementChild).toBe(tol); // 段头最后一个元素 = 贴右
-    expect(within(pop).getByLabelText('全选对标矩阵')).toBeTruthy();
-    expect(within(pop).getByLabelText('全选价格相近')).toBeTruthy();
-    // 2026-12-02 Eason：左侧勾选框全部对齐（段头与行内同一左缘）；图标换成星标；数字区降噪（名称与数字之间细竖线、价差按方向着色）
-    const headBox = within(pop).getByLabelText('全选对标矩阵').closest('.ant-checkbox-wrapper')!.parentElement!;
-    const rowBox = within(pop).getAllByTestId('recommend-row')[0].querySelector('.ant-checkbox-wrapper')!.parentElement!;
-    expect(headBox.style.paddingLeft).toBe(rowBox.style.paddingLeft);
-    expect(pop.querySelector('.anticon-star')).toBeTruthy();
-    expect(pop.querySelector('.anticon-thunderbolt')).toBeNull();
-    const firstRow = within(pop).getAllByTestId('recommend-row')[0];
-    expect(firstRow.querySelectorAll('[aria-hidden][style*="width: 1px"]').length).toBe(1);
+    expect(within(pop).queryByTestId('recommend-tol')).toBeNull();
+    expect(within(pop).queryByLabelText('全选价格相近')).toBeNull();
+    expect(within(pop).queryByRole('button', { name: '跳过' })).toBeNull();
+    expect(pop.textContent).not.toContain('待加入');
+    expect(pop.textContent).toContain('对标');
+    expect(pop.querySelector('.anticon-star')).toBeNull();
+    const rows = within(pop).getAllByTestId('recommend-row');
+    const firstRow = rows[0];
+    expect(firstRow.querySelectorAll('[aria-hidden][style*="width: 1px"]').length).toBe(0);
     const delta = within(firstRow).getByTestId('recommend-delta');
-    expect(['rgb(238, 0, 0)', 'rgb(0, 112, 243)', 'rgb(23, 23, 17)'].includes(delta.style.color) || delta.style.color === '').toBe(true);
+    expect(['rgb(238, 0, 0)', 'rgb(0, 112, 243)', 'rgb(115, 115, 115)', 'rgb(23, 23, 23)'].includes(delta.style.color) || delta.style.color === '').toBe(true);
     expect(within(pop).getAllByTestId('recommend-name')[0].style.fontSize).toBe('11px');
-    const inDraftRows = within(pop).queryAllByTestId('recommend-row').filter((r) => r.getAttribute('data-in-draft') === 'true');
-    expect(inDraftRows.length).toBeGreaterThan(0); // 默认组的竞品按对标矩阵带出 → 在浮框里是已勾选态
-    const box = within(inDraftRows[0]).getByRole('checkbox') as HTMLInputElement;
-    expect(box.disabled).toBe(false);
+    const applyBefore = Number(within(pop).getByTestId('recommend-apply').textContent!.replace(/\D/g, ''));
+    expect(applyBefore).toBeGreaterThan(0);
+    const box = within(firstRow).getByRole('checkbox') as HTMLInputElement;
     expect(box.checked).toBe(true);
-    const before = pickedCount();
-    fireEvent.click(box);
-    await waitFor(() => expect(pickedCount()).toBe(before - 1));
-    expect(within(inDraftRows[0]).getByRole('checkbox')).toHaveProperty('checked', false);
+    fireEvent.click(firstRow); // 点整行即可切换勾选
+    expect(Number(within(pop).getByTestId('recommend-apply').textContent!.replace(/\D/g, ''))).toBe(applyBefore - 1);
   });
 
   itApp('多选模式：选品区在左、小框列在右；说明性用语已删；勾主品出小框；没配置的主品可一键「按价格相近」补竞品（可再点取消）；「清空」真的清空', async () => {

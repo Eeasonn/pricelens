@@ -81,7 +81,7 @@ import Category1QuickSwitch from './Category1QuickSwitch';
 import { useTreeData } from '../../components/ProductPicker/pickerBits';
 import { lifecycleDeltaOf, type LifecycleDelta } from '../../dataModel/aggregate';
 // 区间量尺（2026-11-06 Eason 拍板）：读数 / 量尺几何 / 量带细档上限（纯计算见 rangeRuler）
-import { rulerLayerOf, rulerSummaryOf, volumeBandMaxOf, type RangeMode, type RulerLayerSide } from './rangeRuler';
+import { RULER_CHIP_H, buildRangeSummary, rulerLayerOf, rulerSummaryOf, summaryCardRectOf, volumeBandMaxOf, type RangeMode, type RulerLayerSide } from './rangeRuler';
 import RangeRulerLayer from './RangeRulerLayer';
 import { buildSmoothPriceSegments } from './smoothPricePaths';
 // 第196轮整改4（销毛小卡）：只 import 量价侧销毛模型类型（数据由 index 层计算传入）
@@ -330,6 +330,8 @@ export interface ChartProps {
   /** 拖选上报：拖动中 committing=false 实时预览；松手 committing=true 提交或清除
    *  （拖距过小视为点击：已有高亮 = 清除，无高亮 = 忽略）。缺省 = 不启用拖选 */
   onBrushChange?: (r: [number, number] | null, committing: boolean) => void;
+  /** 多系列区间对比卡内的 AI 追问入口（传入选区摘要文本） */
+  onAskAiRange?: (summaryText: string) => void;
   /** 垂直定位线由面板统一绘制，图内不再另画一条。 */
   externalCrosshair?: boolean;
   /** 量价页用左右极差卡表达数值，不再在图中显示「拖动选择时间段」提示。缺省保留。 */
@@ -631,18 +633,29 @@ function NameMark({ brand, lineDash, style }: { brand: string; lineDash?: number
   );
 }
 
-/** 名称药丸里的区间读数：变了价 = 线色加粗（涨跌带正负号），没变价 = 灰色常规字重 */
-function RangeValueText({ value }: { value: { text: string; flat: boolean; color: string } }) {
+/** 名称药丸里的区间读数：语义柔底徽章（涨蓝 / 跌或波动琥珀 / 持平灰，常规数值表格对齐） */
+function RangeValueText({ value }: { value: { text: string; flat: boolean; color: string; dir?: -1 | 0 | 1 } }) {
+  const tone = value.flat
+    ? { bg: color.canvasSoft2, fg: color.mute, fw: 500 }
+    : value.dir === 1
+      ? { bg: selectSoft, fg: selectSoftInk, fw: 600 }
+      : { bg: color.warningSoft, fg: color.attentionInk, fw: 600 };
   return (
     <span
       data-testid="name-pill-range"
       data-flat={value.flat ? '1' : '0'}
+      data-dir={value.dir ?? 0}
       className="tnum"
       style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        padding: '2px 6px',
+        borderRadius: radius.control,
+        background: tone.bg,
         fontSize: 11,
-        lineHeight: '11px',
-        fontWeight: value.flat ? 500 : 600,
-        color: value.flat ? color.mute : value.color,
+        lineHeight: '12px',
+        fontWeight: tone.fw,
+        color: tone.fg,
         whiteSpace: 'nowrap',
       }}
     >
@@ -665,7 +678,7 @@ function ZoneNamePill(props: {
   /** 方案 B：本 pill 是当前量带归属（描强调边） */
   /** 本 pill 是量带归属候选（≥2 候选时显示「量」直切按钮） */
   /** 区间模式下这条线在选区内的变化读数（选区失效 / 量尺量的那条线 = 不传） */
-  rangeValue?: { text: string; flat: boolean; color: string } | null;
+  rangeValue?: { text: string; flat: boolean; color: string; dir?: -1 | 0 | 1 } | null;
 }) {
   const { nm } = props;
   // 品牌展开字（悬停 / 键盘聚焦时显示「Huawei ·」；2026-11-07 采纳 A）
@@ -785,7 +798,7 @@ function ZoneNamePill(props: {
         </div>
       )}
       {!nm.cfgText && rangeValue && (
-        <span style={{ position: 'absolute', left: '100%', top: 5, marginLeft: 6 }}>
+        <span style={{ position: 'absolute', left: '100%', top: 4, marginLeft: 6 }}>
           <RangeValueText value={rangeValue} />
         </span>
       )}
@@ -886,8 +899,21 @@ export default function Chart(props: ChartProps) {
   // dragging + brushTick 仅驱动重渲；松手提交或清除（见 window 监听 effect）
   const [brushDragging, setBrushDragging] = useState(false);
   const [, setBrushTick] = useState(0);
-  const brushDragRef = useRef<{ a: number; b: number; startX: number; moved: boolean } | null>(null);
+  const [activeRulerKey, setActiveRulerKey] = useState<string | null>(null);
+  const brushDragRef = useRef<{
+    a: number;
+    b: number;
+    origLo: number;
+    origHi: number;
+    anchorIdx: number;
+    kind: 'new' | 'resize-left' | 'resize-right' | 'pan';
+    startX: number;
+    moved: boolean;
+  } | null>(null);
   const brushEnabled = props.onBrushChange != null && series.length > 0;
+  useEffect(() => {
+    if (!props.brush) setActiveRulerKey(null);
+  }, [props.brush]);
   // 回调与已提交选区放 ref（2026-12-04 审计 A-29）：拖选 / Esc 的监听在建立的那一刻拿到的是当时的
   // 闭包，此后父级传入的新回调、新选区要能被读到
   const onBrushChangeRef = useRef(props.onBrushChange);
@@ -1258,14 +1284,38 @@ export default function Chart(props: ChartProps) {
     };
     const onMove = (ev: MouseEvent): void => {
       const st = brushDragRef.current;
-      if (!st) return;
+      const g = geomRef.current;
+      if (!st || !g || g.n === 0) return;
       if (Math.abs(ev.clientX - st.startX) > 4) st.moved = true;
-      const idx = idxAt(ev.clientX);
-      if (idx != null && idx !== st.b) {
-        st.b = idx;
+      let nextA = st.a;
+      let nextB = st.b;
+      if (st.kind === 'pan') {
+        const colW = g.plotWidth / g.n;
+        const deltaCols = colW > 0 ? Math.round((ev.clientX - st.startX) / colW) : 0;
+        const span = st.origHi - st.origLo;
+        const clampedLo = Math.min(Math.max(0, st.origLo + deltaCols), Math.max(0, g.n - 1 - span));
+        nextA = clampedLo;
+        nextB = clampedLo + span;
+      } else {
+        const idx = idxAt(ev.clientX);
+        if (idx != null) {
+          if (st.kind === 'new') {
+            nextB = idx;
+          } else if (st.kind === 'resize-left') {
+            nextA = idx;
+            nextB = st.origHi;
+          } else {
+            nextA = st.origLo;
+            nextB = idx;
+          }
+        }
+      }
+      if (nextA !== st.a || nextB !== st.b) {
+        st.a = nextA;
+        st.b = nextB;
         setBrushTick((t) => t + 1);
       }
-      if (wrapRef.current) wrapRef.current.style.cursor = 'ew-resize';
+      if (wrapRef.current) wrapRef.current.style.cursor = st.kind === 'pan' ? 'grabbing' : 'ew-resize';
     };
     const onUp = (): void => {
       const st = brushDragRef.current;
@@ -1274,15 +1324,15 @@ export default function Chart(props: ChartProps) {
       if (wrapRef.current) wrapRef.current.style.cursor = 'default';
       if (!st) return;
       // 拖完 / 点掉选区后紧跟的 click 不再当作下钻（月/季点击 = 下钻）
-      if (st.moved || committedBrushRef.current) {
+      if (st.moved || (st.kind === 'new' && committedBrushRef.current)) {
         suppressClickRef.current = true;
         window.setTimeout(() => {
           suppressClickRef.current = false;
         }, 0);
       }
       if (!st.moved) {
-        // 点击（未越过拖动阈值）：已有高亮 = 清除；无高亮 = 忽略，不产生单列高亮
-        if (committedBrushRef.current) onBrushChangeRef.current?.(null, true);
+        // 点击（未越过拖动阈值）：新建路径下已有高亮 = 清除；点拖柄/胶囊不动
+        if (st.kind === 'new' && committedBrushRef.current) onBrushChangeRef.current?.(null, true);
         return;
       }
       onBrushChangeRef.current?.([Math.min(st.a, st.b), Math.max(st.a, st.b)], true);
@@ -1297,6 +1347,7 @@ export default function Chart(props: ChartProps) {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       window.removeEventListener('blur', onBlur);
+      if (wrapRef.current) wrapRef.current.style.cursor = 'default';
     };
   }, [brushDragging]);
 
@@ -1495,7 +1546,7 @@ export default function Chart(props: ChartProps) {
   });
 
   // ---- 悬停定位（鼠标 x → 桶下标；点左右各占一半区间的命中语义由取整保证） ----
-  const locate = (e: ReactMouseEvent<HTMLDivElement>): { idx: number; mx: number; my: number } | null => {
+  const locate = (e: { clientX: number; clientY: number }): { idx: number; mx: number; my: number } | null => {
     const el = wrapRef.current;
     if (!el || !geom) return null;
     const rect = el.getBoundingClientRect();
@@ -1609,13 +1660,39 @@ export default function Chart(props: ChartProps) {
     // 菜单项 / 名称药丸等按钮与链接）= 操作该控件，不是点空白图面。此前这两类按下再松开都会把
     // 已提交的选区清掉
     if (e.button !== 0) return;
-    if ((e.target as Element | null)?.closest?.('button, a, input, [role="menu"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]')) return;
+    if ((e.target as Element | null)?.closest?.('button, a, input, [role="menu"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [data-ruler-handle], [data-testid="range-summary-card"]')) return;
     if (!brushEnabled || !geom) return;
     const hit = locate(e);
     if (!hit || hit.my < gridTop) return;
-    brushDragRef.current = { a: hit.idx, b: hit.idx, startX: e.clientX, moved: false };
+    brushDragRef.current = {
+      a: hit.idx,
+      b: hit.idx,
+      origLo: hit.idx,
+      origHi: hit.idx,
+      anchorIdx: hit.idx,
+      kind: 'new',
+      startX: e.clientX,
+      moved: false,
+    };
     setBrushDragging(true);
     if (wrapRef.current) wrapRef.current.style.cursor = 'ew-resize';
+  };
+
+  const startRangeHandleDrag = (kind: 'resize-left' | 'resize-right' | 'pan', e: ReactMouseEvent<HTMLElement>): void => {
+    if (e.button !== 0 || !brushEnabled || !geom || !rangeActive) return;
+    const hit = locate(e);
+    brushDragRef.current = {
+      a: rangeLo,
+      b: rangeHi,
+      origLo: rangeLo,
+      origHi: rangeHi,
+      anchorIdx: hit?.idx ?? rangeLo,
+      kind,
+      startX: e.clientX,
+      moved: false,
+    };
+    setBrushDragging(true);
+    if (wrapRef.current) wrapRef.current.style.cursor = kind === 'pan' ? 'grabbing' : 'ew-resize';
   };
 
   // ---- offer 图标与端点徽标的几何（纯构建见 chartModel） ----
@@ -1732,7 +1809,8 @@ export default function Chart(props: ChartProps) {
   };
   const rulerTarget =
     props.rangeRuler === false ? null
-    : series.find((s) => props.rulerKey != null && seriesKeyMatches(s.key, props.rulerKey))
+    : (activeRulerKey != null ? series.find((s) => s.key === activeRulerKey) : undefined)
+      ?? series.find((s) => props.rulerKey != null && seriesKeyMatches(s.key, props.rulerKey))
       ?? series.find((s) => props.tipDiffBaseKey != null && seriesKeyMatches(s.key, props.tipDiffBaseKey))
       ?? series[0] ?? null;
   const rulerModel = useMemo(() => {
@@ -1788,10 +1866,49 @@ export default function Chart(props: ChartProps) {
   // 名称药丸里的区间读数（2026-12-03 三轮 Eason「线末标注还是看不清」）：数字跟着线名走——
   // 名称带是唯一每条线都有自己位置的地方，线再多再密也不会互相压
   const rangeValueOf = useMemo(() => {
-    const byKey = new Map<string, { text: string; flat: boolean; color: string }>();
+    const byKey = new Map<string, { text: string; flat: boolean; color: string; dir: -1 | 0 | 1 }>();
     for (const lc of rulerModel?.lineChanges ?? []) byKey.set(lc.key, lc);
-    return (key: string): { text: string; flat: boolean; color: string } | null => byKey.get(key) ?? null;
+    return (key: string): { text: string; flat: boolean; color: string; dir: -1 | 0 | 1 } | null => byKey.get(key) ?? null;
   }, [rulerModel]);
+  const activeSummaryKey = rulerTarget?.key ?? activeRulerKey ?? series[0]?.key ?? null;
+  const rangeSummaryModel = useMemo(() => {
+    if (!rangeActive || !geom || rangeHi <= rangeLo || series.length < 2) return null;
+    return buildRangeSummary({
+      series: series.map((s) => ({
+        key: s.key,
+        label: curveNameOf(s),
+        brand: s.brand,
+        color: s.color,
+        isOwn: s.isOwn,
+        values: s.points.map((pt) => primaryPriceOf(pt, priceTypes)),
+      })),
+      activeKey: activeSummaryKey,
+      start: rangeLo,
+      end: rangeHi,
+      mode: props.rangeMode ?? 'extreme',
+      formatPrice: (v) => formatPrice(Math.round(v), currency),
+    });
+  }, [rangeActive, geom, rangeLo, rangeHi, series, priceTypes, activeSummaryKey, props.rangeMode, currency]);
+  const rangeSummaryBox = useMemo(() => {
+    if (!rangeActive || !geom || !rulerModel || rulerModel.single || !rangeSummaryModel || rangeSummaryModel.rows.length < 2) {
+      return null;
+    }
+    const chipYs = rulerModel.parts.map((pt) => pt.chipY).filter((y): y is number => y != null);
+    const chipBottom = chipYs.length > 0 ? Math.max(...chipYs) + RULER_CHIP_H / 2 : null;
+    return summaryCardRectOf({
+      bandLeft: rulerModel.bandLeft,
+      bandRight: rulerModel.bandRight,
+      plotLeft: geom.plotLeft,
+      plotRight: geom.plotLeft + geom.plotWidth,
+      plotTop: geom.plotTop,
+      bandBottom: geom.plotTop + geom.plotHeight + volBandH,
+      rulerSide: rulerModel.side,
+      chipBottom,
+      rowCount: rangeSummaryModel.rows.length,
+      hasSpreadShift: rangeSummaryModel.spreadShift != null,
+      hasAskAi: props.onAskAiRange != null,
+    });
+  }, [rangeActive, geom, rulerModel, rangeSummaryModel, volBandH, props.onAskAiRange]);
   // 柱模式下量尺两端的柱加深（与悬停列同深度）
   const rulerBarIdx = useMemo(() => {
     const part = rulerModel?.parts.find((p) => p.kind === 'volume');
@@ -2307,7 +2424,7 @@ export default function Chart(props: ChartProps) {
                         position: 'absolute', zIndex: 30,
                         left: pillLeft + (volumeOwnerPillRef.current?.offsetWidth ?? 120) + 10,
                         top: pillTop, transform: 'translateY(-50%)',
-                        minWidth: 176, padding: 4, background: color.canvas, border: `1px solid ${color.hairlineStrong}`,
+                        width: 'max-content', minWidth: 124, maxWidth: 260, padding: 4, background: color.canvas, border: `1px solid ${color.hairlineStrong}`,
                         borderRadius: radius.control, boxShadow: shadow.l2, display: 'flex', flexDirection: 'column', gap: 2,
                       }}
                     >
@@ -2630,63 +2747,110 @@ export default function Chart(props: ChartProps) {
             geom &&
             (() => {
               const items = promoBands
-                .map((b) => ({
-                  b,
-                  mid: geom.plotLeft + (((b.startIdx + b.startFrac + b.endIdx + b.endFrac) / 2 / geom.n) * geom.plotWidth),
-                }))
+                .map((b) => {
+                  const colW = geom.plotWidth / geom.n;
+                  const bandLeft = geom.plotLeft + (b.startIdx + b.startFrac) * colW;
+                  const bandRight = geom.plotLeft + (b.endIdx + b.endFrac) * colW;
+                  return {
+                    b,
+                    mid: (bandLeft + bandRight) / 2,
+                    bandW: Math.max(0, bandRight - bandLeft),
+                  };
+                })
                 .sort((x, y) => x.mid - y.mid);
               const ICON_W = 16;
               const labelW = (name: string): number => ICON_W + 4 + measureText(name) * (10 / 13) + 12;
               let lastRight = -Infinity;
-              return items.map(({ b, mid }, i) => {
+              return items.map(({ b, mid, bandW }, i) => {
                 const lo = i === 0 ? geom.plotLeft - 16 : lastRight + 8;
                 const hi = i + 1 < items.length ? items[i + 1].mid - 10 : geom.plotLeft + geom.plotWidth + 16;
                 const w = labelW(b.name);
                 const withLabel = mid - w / 2 >= lo && mid + w / 2 <= hi;
                 lastRight = mid + (withLabel ? w / 2 : ICON_W / 2);
+                const canQuickSelect = rulerOn && brushEnabled && !rangeActive && b.endIdx > b.startIdx && bandW >= 36;
+                const promoSelected = false;
                 return (
-                  <div
-                    key={`pm-${b.key}`}
-                    style={{
-                      position: 'absolute',
-                      left: mid,
-                      // 专用行（第四十七轮）：轴标签 margin 22 下推，图标带 +4~18 独占；
-                      // 第110轮：小图自带时间轴标签（占 +7~19）→ 档期标志下移让位（+24~38，
-                      // 仍在 GRID.bottom=40 留白内）。第196轮整改5：量带开启时整体下移到量带之下
-                      top: geom.plotTop + geom.plotHeight + volBandH + (props.showXLabels ? 24 : 4),
-                      transform: 'translateX(-50%)',
-                      zIndex: 9,
-                    }}
-                  >
-                    <Popover trigger="click" placement="top" content={<PromoEventCard band={b} />}>
+                  <Fragment key={`pm-${b.key}`}>
+                    {canQuickSelect && (
                       <button
                         type="button"
-                        aria-label={`${b.name} ${b.dateText}，点击看档期详情`}
-                        title={`${b.name} ${b.dateText} · 点击看档期详情`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="lpl-hit"
+                        data-testid="promo-band-select"
+                        data-promo-key={b.key}
+                        aria-pressed={promoSelected}
+                        title={promoSelected ? `取消${b.name}框选` : `一键框选${b.name}（${b.dateText}）`}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onBrushChange?.(promoSelected ? null : [b.startIdx, b.endIdx], true);
+                        }}
                         style={{
-                          position: 'relative',
+                          position: 'absolute',
+                          left: mid,
+                          top: geom.plotTop + 4,
+                          transform: 'translateX(-50%)',
+                          zIndex: 10,
                           pointerEvents: 'auto',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          height: 16,
-                          padding: withLabel ? '0 7px 0 5px' : '0 2px',
-                          borderRadius: radius.pill,
-                          border: withLabel ? '1px solid rgba(180, 83, 9, 0.3)' : undefined,
-                          background: withLabel ? color.canvas : undefined,
-                          cursor: 'pointer',
+                          maxWidth: Math.max(32, bandW - 6),
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
+                          height: 18,
+                          padding: '0 6px',
+                          borderRadius: radius.pill,
+                          border: `1px solid ${promoSelected ? selectAccent : 'rgba(235, 87, 87, 0.35)'}`,
+                          background: promoSelected ? selectSoft : 'rgba(255, 255, 255, 0.92)',
+                          color: promoSelected ? selectSoftInk : color.attentionInk,
+                          fontSize: 10,
+                          lineHeight: '16px',
+                          fontWeight: 600,
+                          cursor: 'pointer',
                         }}
                       >
-                        <TagOutlined style={{ fontSize: withLabel ? 10 : 12, color: color.attentionInk }} />
-                        {withLabel && (
-                          <span style={{ fontSize: 10, lineHeight: '12px', color: color.attentionInk, fontWeight: 500 }}>{b.name}</span>
-                        )}
+                        {b.shortName || b.name}
                       </button>
-                    </Popover>
-                  </div>
+                    )}
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: mid,
+                        // 专用行（第四十七轮）：轴标签 margin 22 下推，图标带 +4~18 独占；
+                        // 第110轮：小图自带时间轴标签（占 +7~19）→ 档期标志下移让位（+24~38，
+                        // 仍在 GRID.bottom=40 留白内）。第196轮整改5：量带开启时整体下移到量带之下
+                        top: geom.plotTop + geom.plotHeight + volBandH + (props.showXLabels ? 24 : 4),
+                        transform: 'translateX(-50%)',
+                        zIndex: 9,
+                      }}
+                    >
+                      <Popover trigger="click" placement="top" content={<PromoEventCard band={b} />}>
+                        <button
+                          type="button"
+                          aria-label={`${b.name} ${b.dateText}，点击看档期详情`}
+                          title={`${b.name} ${b.dateText} · 点击看档期详情`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="lpl-hit"
+                          style={{
+                            position: 'relative',
+                            pointerEvents: 'auto',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            height: 16,
+                            padding: withLabel ? '0 7px 0 5px' : '0 2px',
+                            borderRadius: radius.pill,
+                            border: withLabel ? '1px solid rgba(180, 83, 9, 0.3)' : undefined,
+                            background: withLabel ? color.canvas : undefined,
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          <TagOutlined style={{ fontSize: withLabel ? 10 : 12, color: color.attentionInk }} />
+                          {withLabel && (
+                            <span style={{ fontSize: 10, lineHeight: '12px', color: color.attentionInk, fontWeight: 500 }}>{b.name}</span>
+                          )}
+                        </button>
+                      </Popover>
+                    </div>
+                  </Fragment>
                 );
               });
             })()}
@@ -3354,11 +3518,27 @@ export default function Chart(props: ChartProps) {
             // 量尺在右侧放得下就放左，不盖量尺。left 恒 = 十字交点 x0
             //（2026-11-17「挪到后面应该自适应卡片在左上角」——translate 自身完成左右定位，
             // 绝不再减 mainW 或钳回图左缘）
-            const group: TipGroupPlacement = rulerModel && rulerModel.side !== 'left' && fitsLeftPlain
-              ? { mainLeft: x0, side: 'left', edgeX: x0 }
-              : fitsRight || (!fitsLeftPlain && preferRight)
-                ? { mainLeft: x0, side: 'right', edgeX: x0 }
-                : { mainLeft: x0, side: 'left', edgeX: x0 };
+            const summaryOverlapBox = !brushDragRef.current?.moved ? rangeSummaryBox : null;
+            const overlapsSummary = (side: 'left' | 'right'): boolean => {
+              if (!summaryOverlapBox) return false;
+              const tipL = side === 'left' ? x0 - mainW : x0;
+              const tipR = side === 'left' ? x0 : x0 + mainW;
+              return tipL < summaryOverlapBox.x + summaryOverlapBox.w + 8 && tipR > summaryOverlapBox.x - 8;
+            };
+            const rightClear = fitsRight && !overlapsSummary('right');
+            const leftClear = fitsLeftPlain && !overlapsSummary('left');
+            const group: TipGroupPlacement =
+              rulerModel && rulerModel.side !== 'left' && leftClear
+                ? { mainLeft: x0, side: 'left', edgeX: x0 }
+                : rightClear
+                  ? { mainLeft: x0, side: 'right', edgeX: x0 }
+                  : leftClear
+                    ? { mainLeft: x0, side: 'left', edgeX: x0 }
+                    : rulerModel && rulerModel.side !== 'left' && fitsLeftPlain
+                      ? { mainLeft: x0, side: 'left', edgeX: x0 }
+                      : fitsRight || (!fitsLeftPlain && preferRight)
+                        ? { mainLeft: x0, side: 'right', edgeX: x0 }
+                        : { mainLeft: x0, side: 'left', edgeX: x0 };
             const left = group.mainLeft;
             // 2026-11-17 Eason 终拍板「严格卡点在右上角」：top = hoverY 原值 + CSS
             // translateY(-100%) 把卡片**左下角精确钉在十字交点**（估算高度必有像素级
@@ -3651,6 +3831,19 @@ export default function Chart(props: ChartProps) {
             const labelOf = (i: number): string => rangeBucketLabel(granularity, ids[i] ?? '', withYear);
             const rangeText = rangeLo === rangeHi ? labelOf(rangeLo) : `${labelOf(rangeLo)} – ${labelOf(rangeHi)}`;
             const fmtPrice = (v: number): string => formatPrice(Math.round(v), currency);
+            const buildAskAiPrompt = (): string => {
+              if (!rangeSummaryModel || rangeSummaryModel.rows.length === 0) {
+                return `请结合实表解读 ${rangeText} 区间价格走势。`;
+              }
+              const rowDesc = rangeSummaryModel.rows
+                .slice(0, 5)
+                .map((r) => `${r.label} ${r.pctText} (${r.absText})`)
+                .join('，');
+              const shiftDesc = rangeSummaryModel.spreadShift
+                ? `；${rangeSummaryModel.spreadShift.baseLabel} vs ${rangeSummaryModel.spreadShift.compLabel} ${rangeSummaryModel.spreadShift.deltaText}`
+                : '';
+              return `分析 ${rangeText} 区间各机型价格变化：${rowDesc}${shiftDesc}。`;
+            };
             return (
               <RangeRulerLayer
                 model={rulerModel}
@@ -3673,6 +3866,12 @@ export default function Chart(props: ChartProps) {
                 })}
                 formatMarker={(kind, v) => (kind === 'price' ? fmtInt(v) : fmt_mm(Math.round(v)))}
                 measure={measureAt}
+                summaryModel={rangeSummaryModel}
+                summaryBox={rangeSummaryBox}
+                onSelectRulerKey={(key) => setActiveRulerKey(key)}
+                onHoverSeries={setHoverNameKey}
+                onHandleMouseDown={startRangeHandleDrag}
+                onAskAiRange={props.onAskAiRange ? () => props.onAskAiRange?.(buildAskAiPrompt()) : undefined}
               />
             );
           })()}

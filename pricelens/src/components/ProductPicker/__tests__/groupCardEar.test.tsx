@@ -1,24 +1,21 @@
 // ============================================================
-// 产品组卡「耳」的左缘连接 + 「添加产品组」底色（2026-12-04 Eason）：
-// · 「这个地方左侧连接应该也是圆角自然链接」——凹圆角块此前整体向左多偏了一个半径：弧线悬空，
-//   耳的左边线与卡身顶边线仍直角相接。锁：块贴着耳的左边线（右缘再过去 1px）、下缘压过卡身顶边线 1px、
-//   左缘到耳左边线 = 凹圆角半径，并且排在「耳」之后渲染才盖得住耳的左边线；
-// · 「添加产品组的颜色应该和主产品蓝底色一样，不要深灰色」——锁：按钮底色 = 主品行底色、不是灰，字色 ink，
-//   悬停不再是 ghost 的灰底。「多选」保持白底。
-// jsdom 没有布局，几何全部按内联样式里的定值比对（耳 / 块的坐标都相对卡身内沿）。
+// 产品组卡「耳」与外/内圆角统一 + 「添加产品组」底色（2026-12-07）：
+// · 外轮廓（卡身 5 处凸角含右下角 + 耳顶 2 角 + 凹圆角）全部统一 R = 8；
+// · 卡内产品行严格同心圆角 R = 8 - 4 = 4（G.rowRadius）；
+// · 凹圆角用精确 1px SVG 圆弧（中心线半径 8.5 → 内侧 8px）无缝衔接耳左边线与卡身顶边线。
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
 import { FiltersProvider } from '../../../state/FiltersContext';
-import { selectSoft } from '../../../theme/tokens';
+import { color, selectSoft } from '../../../theme/tokens';
 import ProductPickerFlyout from '../ProductPickerModal';
 import { SlotUiProvider } from '../slotUi';
 
 const TAB_W = 76; // 耳宽（GroupCardList TAB_W）
 const TAB_H = 26; // 耳高（元素比它高 1px：下沿压住卡身顶边线）
-const R = 8; // 凹圆角半径（TAB_NOTCH_R）
+const R = 8; // 统一外圆角 & 凹圆角半径
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/?p=dashboard');
@@ -45,11 +42,15 @@ const mountFlyout = async (): Promise<HTMLElement> => {
 const num = (value: string): number => Number.parseFloat(value);
 const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-describe('产品组卡「耳」的左缘连接', () => {
-  it('凹圆角块贴着耳的左边线、压过卡身顶边线，排在「耳」之后渲染', async () => {
+describe('产品组卡「耳」与统一 R 角过渡', () => {
+  it('外轮廓 5 凸角与耳顶角、SVG 凹圆角统一 R=8，卡内产品行同心 R=4', async () => {
     const card = await mountFlyout();
     expect(card.getAttribute('data-basis')).toBe('compare'); // 产品组卡才有耳
+    expect(card.style.borderRadius).toBe('8px 0 8px 8px');
     const strip = within(card).getByTestId('group-strip');
+    expect(strip.style.borderRadius).toBe('8px 8px 0 0');
+    const firstRow = within(card).getAllByTestId('product-group-row')[0];
+    expect(firstRow.style.borderRadius).toBe('4px');
     const notch = within(card).getByTestId('group-notch');
 
     // 耳：right: −1（右缘伸到卡身外沿）、宽 76 → 左边线外沿在卡身内沿右缘往左 75 处
@@ -70,8 +71,13 @@ describe('产品组卡「耳」的左缘连接', () => {
     expect(num(notch.style.top)).toBe(-1 - R);
     expect(num(notch.style.top) + num(notch.style.height)).toBe(0);
 
-    // 画的是弧：圆心在块的左上角；不接指针事件
-    expect(notch.getAttribute('style')).toContain(`radial-gradient(circle at 0 0, transparent ${R}px`);
+    // SVG 精确 1px 圆弧（R + 0.5 中心线 → 内缘净半径 R=8px），不接指针事件
+    const svg = notch.querySelector('svg');
+    expect(svg).toBeTruthy();
+    const paths = [...svg!.querySelectorAll('path')];
+    expect(paths.length).toBe(2);
+    expect(paths[1].getAttribute('d')).toContain(`A ${R + 0.5} ${R + 0.5}`);
+    expect(paths[1].getAttribute('stroke')).toBe(color.hairline);
     expect(notch.style.pointerEvents).toBe('none');
     expect(notch.getAttribute('aria-hidden')).toBe('true');
 

@@ -387,6 +387,7 @@ export default function UsersPage() {
                     <Tooltip title={reason}>
                       <Select
                         size="small"
+                        popupMatchSelectWidth={false}
                         value={v}
                         disabled={locked || busyUsers.has(u.username)}
                         options={ROLE_OPTIONS}
@@ -529,6 +530,7 @@ export default function UsersPage() {
             <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>角色 *</div>
             <Select
               size="small"
+              popupMatchSelectWidth={false}
               style={{ width: '100%' }}
               aria-label="角色"
               value={createForm.role}

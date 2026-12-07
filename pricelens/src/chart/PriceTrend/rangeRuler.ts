@@ -379,3 +379,235 @@ export function brushInWindow(range: readonly [number, number] | null, start: nu
   const hi = Math.min(Math.max(range[0], range[1]), end);
   return lo > hi ? null : [lo - start, hi - start];
 }
+
+// ---------------- 多系列区间对比摘要（2026-12-07 选区升级） ----------------
+
+export interface RangeSummarySeriesInput {
+  key: string;
+  label: string;
+  brand: string;
+  color: string;
+  isOwn: boolean;
+  values: readonly (number | null | undefined)[];
+}
+
+export interface RangeSummaryRow {
+  key: string;
+  label: string;
+  brand: string;
+  color: string;
+  isOwn: boolean;
+  active: boolean;
+  startVal: number;
+  endVal: number;
+  lowVal: number;
+  highVal: number;
+  pct: number;
+  pctText: string;
+  absText: string;
+  dir: -1 | 0 | 1;
+  flat: boolean;
+}
+
+export interface RangeSpreadShift {
+  baseLabel: string;
+  compLabel: string;
+  startDiffText: string;
+  endDiffText: string;
+  deltaText: string;
+  narrowed: boolean;
+}
+
+export interface RangeSummaryModel {
+  rows: RangeSummaryRow[];
+  spreadShift: RangeSpreadShift | null;
+}
+
+function fmtSignedAmount(delta: number, formatPrice: (v: number) => string): string {
+  const rounded = Math.round(Math.abs(delta));
+  if (rounded === 0) return `±${formatPrice(0)}`;
+  return `${delta > 0 ? '+' : '−'}${formatPrice(rounded)}`;
+}
+
+/** 计算选区内多系列区间变化摘要 + 基准线与主竞品价差演变 */
+export function buildRangeSummary(p: {
+  series: readonly RangeSummarySeriesInput[];
+  activeKey: string | null;
+  start: number;
+  end: number;
+  mode: RangeMode;
+  formatPrice: (v: number) => string;
+}): RangeSummaryModel {
+  const lo = Math.max(0, Math.min(p.start, p.end));
+  const hi = Math.max(p.start, p.end);
+  if (hi <= lo || p.series.length === 0) return { rows: [], spreadShift: null };
+
+  const valid = (v: number | null | undefined): v is number => v != null && Number.isFinite(v) && v > 0;
+  const rows: RangeSummaryRow[] = [];
+
+  for (const s of p.series) {
+    const bound = Math.min(s.values.length - 1, hi);
+    const idxs: number[] = [];
+    for (let i = lo; i <= bound; i += 1) {
+      if (valid(s.values[i])) idxs.push(i);
+    }
+    if (idxs.length < 2) continue;
+
+    const startVal = s.values[idxs[0]] as number;
+    const endVal = s.values[idxs[idxs.length - 1]] as number;
+    let lowVal = startVal;
+    let highVal = startVal;
+    for (const i of idxs) {
+      const v = s.values[i] as number;
+      if (v < lowVal) lowVal = v;
+      if (v > highVal) highVal = v;
+    }
+
+    if (p.mode === 'trend') {
+      const delta = endVal - startVal;
+      const pct = startVal > 0 ? (delta / startVal) * 100 : 0;
+      const dir: -1 | 0 | 1 = pct > 0 ? 1 : pct < 0 ? -1 : 0;
+      const flat = Math.abs(pct) < RANGE_CHANGE_MIN_PCT;
+      const pctSign = Math.abs(pct) < 0.05 ? (dir === 0 ? '±' : '') : pct > 0 ? '+' : '−';
+      rows.push({
+        key: s.key,
+        label: s.label,
+        brand: s.brand,
+        color: s.color,
+        isOwn: s.isOwn,
+        active: s.key === p.activeKey,
+        startVal,
+        endVal,
+        lowVal,
+        highVal,
+        pct,
+        pctText: `${pctSign}${Math.abs(pct).toFixed(1)}%`,
+        absText: fmtSignedAmount(delta, p.formatPrice),
+        dir,
+        flat,
+      });
+    } else {
+      const spread = highVal - lowVal;
+      const pct = lowVal > 0 ? (spread / lowVal) * 100 : 0;
+      const flat = Math.abs(pct) < RANGE_CHANGE_MIN_PCT;
+      rows.push({
+        key: s.key,
+        label: s.label,
+        brand: s.brand,
+        color: s.color,
+        isOwn: s.isOwn,
+        active: s.key === p.activeKey,
+        startVal,
+        endVal,
+        lowVal,
+        highVal,
+        pct,
+        pctText: `${Math.abs(pct).toFixed(1)}%`,
+        absText: p.formatPrice(Math.round(spread)),
+        dir: 0,
+        flat,
+      });
+    }
+  }
+
+  let spreadShift: RangeSpreadShift | null = null;
+  if (rows.length >= 2) {
+    const base = rows.find((r) => r.key === p.activeKey) ?? rows.find((r) => r.isOwn) ?? rows[0];
+    const comp =
+      (base.isOwn ? rows.find((r) => !r.isOwn) : rows.find((r) => r.isOwn))
+      ?? rows.find((r) => r.key !== base.key)
+      ?? null;
+    if (comp) {
+      const startGap = comp.startVal - base.startVal;
+      const endGap = comp.endVal - base.endVal;
+      const absStart = Math.abs(startGap);
+      const absEnd = Math.abs(endGap);
+      const shift = absEnd - absStart;
+      const roundedShift = Math.round(Math.abs(shift));
+      spreadShift = {
+        baseLabel: base.label,
+        compLabel: comp.label,
+        startDiffText: fmtSignedAmount(startGap, p.formatPrice),
+        endDiffText: fmtSignedAmount(endGap, p.formatPrice),
+        deltaText:
+          roundedShift < 1
+            ? '价差持平'
+            : shift < 0
+              ? `价差收窄 ${p.formatPrice(roundedShift)}`
+              : `价差扩大 ${p.formatPrice(roundedShift)}`,
+        narrowed: shift < -0.5,
+      };
+    }
+  }
+
+  return { rows, spreadShift };
+}
+
+export interface RangeSummaryBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  side: 'left' | 'right' | 'inside';
+}
+
+export function summaryCardRectOf(p: {
+  bandLeft: number;
+  bandRight: number;
+  plotLeft: number;
+  plotRight: number;
+  plotTop: number;
+  bandBottom: number;
+  rulerSide: 'right' | 'left' | 'inside';
+  chipBottom: number | null;
+  rowCount: number;
+  hasSpreadShift: boolean;
+  hasAskAi: boolean;
+}): RangeSummaryBox | null {
+  const plotW = p.plotRight - p.plotLeft;
+  const plotH = p.bandBottom - p.plotTop;
+  if (plotW < 180 || plotH < 90 || p.rowCount < 2) return null;
+  const w = Math.min(232, Math.max(176, plotW - 16));
+  const h = Math.min(
+    plotH - 36,
+    26 + Math.min(p.rowCount, 6) * 21 + (p.hasSpreadShift ? 24 : 0) + (p.hasAskAi ? 28 : 4),
+  );
+  const minY = p.plotTop + 32;
+  const maxY = Math.max(minY, p.bandBottom - h - 6);
+  const topY = Math.min(Math.max(minY, p.plotTop + 34), maxY);
+  const minX = p.plotLeft + 6;
+  const maxX = Math.max(minX, p.plotRight - w - 6);
+  const rightCandidateX = p.bandRight + 12;
+  const leftCandidateX = p.bandLeft - 12 - w;
+  const fitsRight = rightCandidateX + w <= p.plotRight - 6;
+  const fitsLeft = leftCandidateX >= p.plotLeft + 6;
+
+  // Prefer opposite side of ruler chip so they never overlap horizontally
+  if (p.rulerSide === 'right') {
+    if (fitsLeft) return { x: leftCandidateX, y: topY, w, h, side: 'left' };
+    if (fitsRight && p.chipBottom != null && p.chipBottom + 10 <= maxY) {
+      return { x: rightCandidateX, y: p.chipBottom + 10, w, h, side: 'right' };
+    }
+    if (fitsRight && p.chipBottom == null) {
+      return { x: rightCandidateX, y: topY, w, h, side: 'right' };
+    }
+  } else if (p.rulerSide === 'left') {
+    if (fitsRight) return { x: rightCandidateX, y: topY, w, h, side: 'right' };
+    if (fitsLeft && p.chipBottom != null && p.chipBottom + 10 <= maxY) {
+      return { x: leftCandidateX, y: p.chipBottom + 10, w, h, side: 'left' };
+    }
+    if (fitsLeft && p.chipBottom == null) {
+      return { x: leftCandidateX, y: topY, w, h, side: 'left' };
+    }
+  } else {
+    if (fitsRight) return { x: rightCandidateX, y: topY, w, h, side: 'right' };
+    if (fitsLeft) return { x: leftCandidateX, y: topY, w, h, side: 'left' };
+  }
+
+  // Fallback inside plot avoiding chipBottom if possible
+  const spaceRight = p.plotRight - p.bandRight;
+  const spaceLeft = p.bandLeft - p.plotLeft;
+  const x = spaceLeft > spaceRight ? minX : maxX;
+  const y = p.chipBottom != null && p.chipBottom + 10 <= maxY ? p.chipBottom + 10 : maxY;
+  return { x, y, w, h, side: 'inside' };
+}

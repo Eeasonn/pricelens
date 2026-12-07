@@ -110,6 +110,70 @@ describe('TrendTables · 页签价差基准', () => {
     expect(offerSpan.style.overflow).toBe('hidden');
     expect(offerSpan.style.webkitLineClamp || (offerSpan.style as unknown as Record<string, string>)['-webkit-line-clamp']).toBe('2');
   });
+
+  it('基准行显示主品各周实际折后价、表头带币种、自动折叠无 offer 产品的空 offer 行、支持精简/完整切换及最末周高亮', () => {
+    const withOffer: Series = {
+      ...own,
+      points: [
+        {
+          ...own.points[0],
+          offer: {
+            gift: {
+              kind: 'gift',
+              promoName: '平台促销',
+              headline: 'FreeBuds SE 3 赠品',
+              detail: 'FreeBuds SE 3 赠品',
+              endDate: '2026-01-15',
+              remainingDays: 0,
+            },
+          },
+        },
+        own.points[1],
+      ],
+    };
+    render(
+      <TrendTables
+        groups={[{ id: 'g1', mainKey: withOffer.key, series: [withOffer, cmp] }]}
+        buckets={buckets}
+        currency="usd"
+        granularity="week"
+        title="分列价格明细"
+        baselineEditable
+        onBaselineChange={() => {}}
+      />,
+    );
+    const table = screen.getByRole('table');
+    // 表头带币种（类型 · USD），明细类型列简化为 RRP / 折后价
+    expect(within(table).getAllByText('类型 · USD').length).toBe(2);
+    expect(within(table).getAllByText('RRP').length).toBe(2);
+    expect(within(table).getAllByText('折后价').length).toBe(2);
+    expect(within(table).queryByText('RRP（USD）')).toBeNull();
+
+    // 产品价差「基准」行不再留空，而是渲染主品实价（1,000 / 1,100）
+    const basePrices = within(table).getAllByTestId('diff-base-price').map((el) => el.textContent);
+    expect(basePrices).toEqual(['1,000', '1,100']);
+
+    // withOffer 有 offer，cmp 无 offer → 只渲染 1 行 offer（空 offer 行自动折叠）
+    expect(within(table).getAllByText('offer')).toHaveLength(1);
+
+    // 最末周列头标有 data-latest-col="true"
+    const latestHeaders = table.querySelectorAll('[data-latest-col="true"]');
+    expect(latestHeaders.length).toBe(2);
+
+    // 切换至「精简」模式 → 只留 折后价 + 折扣率，隐藏 RRP / 平台 / offer
+    fireEvent.click(within(screen.getByTestId('detail-density-toggle')).getByText('精简'));
+    expect(within(table).queryAllByText('RRP')).toHaveLength(0);
+    expect(within(table).queryAllByText('平台')).toHaveLength(0);
+    expect(within(table).queryAllByText('offer')).toHaveLength(0);
+    expect(within(table).getAllByText('折后价')).toHaveLength(2);
+    expect(within(table).getAllByText('折扣率')).toHaveLength(2);
+
+    // 切回「完整」模式恢复
+    fireEvent.click(within(screen.getByTestId('detail-density-toggle')).getByText('完整'));
+    expect(within(table).getAllByText('RRP')).toHaveLength(2);
+    expect(within(table).getAllByText('平台')).toHaveLength(2);
+    expect(within(table).getAllByText('offer')).toHaveLength(1);
+  });
 });
 
 describe('TrendTables · 去处理（前台 → 管理台价格明细）', () => {

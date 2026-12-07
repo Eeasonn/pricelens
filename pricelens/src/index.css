@@ -884,13 +884,19 @@ button.lpl-map-card:hover {
 .lpl-cascade-row { transition: background 160ms ease; }
 .lpl-cascade-row:hover { background: #f5f5f5; }
 .lpl-cascade-row[aria-selected='true']:hover { background: #e8f1ff; }
-.lpl-rec-pop { animation: lplRecIn 160ms ease; }
+.lpl-rec-pop { animation: lplRecIn 180ms cubic-bezier(0.25, 0.8, 0.3, 1); }
+.lpl-rec-pop-side { animation: lplRecInSide 180ms cubic-bezier(0.25, 0.8, 0.3, 1); }
 @keyframes lplRecIn {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes lplRecInSide {
+  from { opacity: 0; transform: translateX(-10px) scale(0.985); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .lpl-rec-pop { animation: none; }
+  .lpl-rec-pop,
+  .lpl-rec-pop-side { animation: none; }
 }
 /* 配置 chip 自适应（看板已选行）：槽位放不下「文字 + ⌄」时只留 ⌄（配置文字进 title / aria-label），
    槽位先于型号名收缩（flex-shrink 1000），型号名因此拿到完整宽度 */
@@ -990,4 +996,16 @@ button.lpl-map-card:hover {
   .tt-fix-link {
     transition: none;
   }
+}
+
+/* 摆位图悬停右上角外贴浮囊内操作按钮 + 价格明细行悬停弱化对比 */
+.lpl-placement-act-btn {
+  transition: background-color var(--pl-motion-fast, 160ms) ease;
+}
+.lpl-placement-act-btn:hover {
+  background: var(--pl-canvas-soft-2, #f5f5f5) !important;
+}
+.lpl-tt-row:hover > [role='cell'],
+.lpl-tt-row:hover > [role='rowheader'] {
+  background-image: linear-gradient(rgba(0, 0, 0, 0.028), rgba(0, 0, 0, 0.028));
 }

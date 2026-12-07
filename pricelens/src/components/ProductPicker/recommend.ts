@@ -344,3 +344,17 @@ export function cardFromDraft(card: MainProduct | null, d: Draft, countryCode: s
   }
   return next;
 }
+
+/** 将对比区中某一款提升为主品，原主品退入对比区（保留同一产品组内多款同品牌选品，不清手动/价格条目） */
+export function promoteDraftMain(d: Draft, nextMain: ProductSelection): Draft {
+  const nextKey = selKey(nextMain);
+  if (d.main && selKey(d.main) === nextKey) return d;
+  const oldMain = d.main ? [{ ...d.main }] : [];
+  const restComps = d.comps.filter((x) => selKey(x) !== nextKey);
+  const comps = [...oldMain, ...restComps];
+  return {
+    main: { ...nextMain },
+    comps,
+    src: srcOf(d.src, comps),
+  };
+}

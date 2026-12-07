@@ -191,7 +191,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
           options={brands.filter((b) => !list.includes(b)).map((b) => ({ value: b, label: brandLabelOf(b), title: b }))}
           onChange={(b: string) => setOrder(r, [...list, b])}
           style={{ width: 104 }}
-          popupMatchSelectWidth={160}
+          popupMatchSelectWidth={false}
         />
       </Space>
     );
@@ -299,7 +299,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
                       onChange={(cc) => draft.edit(rowKeyOf(r), { 国家编码: cc })}
                       style={{ width: 112 }}
                       aria-label="国家"
-                      popupMatchSelectWidth={160}
+                      popupMatchSelectWidth={false}
                       showSearch
                       optionFilterProp="label"
                     />
@@ -320,7 +320,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
                       onChange={(x) => draft.edit(rowKeyOf(r), { 产业: x })}
                       style={{ width: 82 }}
                       aria-label="产业"
-                      popupMatchSelectWidth={140}
+                      popupMatchSelectWidth={false}
                     />
                   ) : (
                     v || '默认通配'

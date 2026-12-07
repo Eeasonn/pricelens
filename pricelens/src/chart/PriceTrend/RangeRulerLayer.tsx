@@ -11,8 +11,9 @@
 // ============================================================
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { CloseOutlined } from '@ant-design/icons';
-import { color, font, radius, rangeRuler, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
-import { RANGE_MODE_HINT, RANGE_MODE_LABEL, RULER_CHIP_H, type RangeMode, type RulerLayerModel, type RulerLayerPart } from './rangeRuler';
+import { color, font, radius, rangeRuler, selectSoft, selectSoftInk, shadow, trackColors } from '../../theme/tokens';
+import { RANGE_MODE_HINT, RANGE_MODE_LABEL, RULER_CHIP_H, type RangeMode, type RangeSummaryBox, type RangeSummaryModel, type RulerLayerModel, type RulerLayerPart } from './rangeRuler';
+import RangeSummaryCard from './RangeSummaryCard';
 
 /** 时间胶囊 + 切换整条的顶端相对绘图区顶边的偏移（胶囊挂在绘图区上方） */
 const RANGE_BAR_OFFSET = 31;
@@ -42,15 +43,22 @@ export default function RangeRulerLayer(props: {
   /** 极值点旁的数字（价格 = 图上价标同款，销量 = 千分位） */
   formatMarker: (kind: 'price' | 'volume', v: number) => string;
   measure: (text: string, size: number, weight: number) => number;
+  summaryModel?: RangeSummaryModel | null;
+  summaryBox?: RangeSummaryBox | null;
+  onSelectRulerKey?: (key: string) => void;
+  onHoverSeries?: (key: string | null) => void;
+  onHandleMouseDown?: (kind: 'resize-left' | 'resize-right' | 'pan', e: ReactMouseEvent<HTMLElement>) => void;
+  onAskAiRange?: () => void;
 }) {
   const m = props.model;
   const bandH = props.bandBottom - props.plotTop;
   const crisp = (v: number): number => Math.round(v) + 0.5;
   const center = clampBetween((m.bandLeft + m.bandRight) / 2, props.plotLeft + 96, props.plotRight - 96);
   const barTop = props.plotTop - RANGE_BAR_OFFSET;
+  const modeSwitchW = Math.ceil(props.measure(RANGE_MODE_LABEL.extreme, 11, 600) + props.measure(RANGE_MODE_LABEL.trend, 11, 600)) + 40;
   const barW = m.single
     ? 110
-    : Math.ceil(props.measure(RANGE_MODE_LABEL.extreme, 11, 600) + props.measure(RANGE_MODE_LABEL.trend, 11, 600)) + 40;
+    : Math.max(modeSwitchW, Math.ceil(props.measure(props.rangeText, 11, 600)) + 34);
   const barBox = props.dragging ? null : { l: center - barW / 2 - 4, r: center + barW / 2 + 4, t: barTop, b: barTop + RANGE_BAR_H };
 
   const guide = (x: number, y: number): JSX.Element | null => {
@@ -229,8 +237,58 @@ export default function RangeRulerLayer(props: {
         {m.parts.map((part) => markers(part))}
         {m.parts.map((part) => emptyNote(part))}
       </svg>
+      {/* 选区左右边界手柄：拖动微调起止列，悬停不穿透点击背景 */}
+      {props.onHandleMouseDown && (['resize-left', 'resize-right'] as const).map((kind) => {
+        const edgeX = kind === 'resize-left' ? m.bandLeft : m.bandRight;
+        return (
+          <div
+            key={kind}
+            data-testid={kind === 'resize-left' ? 'range-handle-left' : 'range-handle-right'}
+            data-ruler-handle="1"
+            title="拖动调整区间边界"
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              props.onHandleMouseDown?.(kind, e);
+            }}
+            style={{
+              position: 'absolute',
+              left: edgeX - 5,
+              top: props.plotTop,
+              width: 10,
+              height: Math.max(20, props.bandBottom - props.plotTop),
+              cursor: 'ew-resize',
+              pointerEvents: 'auto',
+              zIndex: 17,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <div
+              style={{
+                width: 3,
+                height: 28,
+                borderRadius: radius.pill,
+                background: trackColors.handle,
+                boxShadow: `0 0 0 1px ${color.canvas}`,
+              }}
+            />
+          </div>
+        );
+      })}
       {/* 幅度框：HTML 叠层，DOM 顺序在量尺之后 = 盖住箭头中段（同 z 序后者在上），悬停卡（z20）仍在其上 */}
       {!m.single && m.parts.map((part) => chip(part))}
+      {!m.single && !props.dragging && props.summaryModel && props.summaryModel.rows.length >= 2 && props.summaryBox && (
+        <RangeSummaryCard
+          model={props.summaryModel}
+          box={props.summaryBox}
+          mode={props.mode}
+          onSelectKey={props.onSelectRulerKey}
+          onHoverKey={props.onHoverSeries}
+          onAskAiRange={props.onAskAiRange}
+        />
+      )}
       {/* 时间胶囊（× 清除）+ 读数方式切换；只选一个桶时换成提示 */}
       <div
         style={{
@@ -248,7 +306,17 @@ export default function RangeRulerLayer(props: {
       >
         <span
           className="tnum"
-          onMouseDown={stop}
+          data-testid="range-pill-pan"
+          data-ruler-handle={!m.single && props.onHandleMouseDown ? '1' : undefined}
+          title={!m.single && props.onHandleMouseDown ? '拖动平移区间' : undefined}
+          onMouseDown={(e) => {
+            if (!m.single && props.onHandleMouseDown && e.button === 0 && !(e.target as Element | null)?.closest?.('button')) {
+              e.stopPropagation();
+              props.onHandleMouseDown('pan', e);
+              return;
+            }
+            stop(e);
+          }}
           onClick={stop}
           style={{
             display: 'inline-flex',
@@ -265,6 +333,7 @@ export default function RangeRulerLayer(props: {
             whiteSpace: 'nowrap',
             userSelect: 'none',
             pointerEvents: 'auto',
+            cursor: !m.single && props.onHandleMouseDown ? (props.dragging ? 'grabbing' : 'grab') : undefined,
           }}
         >
           <span>{props.rangeText}</span>

@@ -55,11 +55,20 @@ describe('D-37 · 推荐竞品浮框的价格随显示币种', () => {
     const byGroup = currentPricesByGroup(industry, countryCode);
 
     fireEvent.click(screen.getAllByTestId('group-card')[0]);
-    await screen.findByTestId('tier-board');
-    fireEvent.click(screen.getByTestId('recommend-entry'));
-    const pop = await screen.findByTestId('recommend-popover');
-    const rows = (): HTMLElement[] => within(pop).getAllByTestId('recommend-row');
+    const board = await screen.findByTestId('tier-board');
+    const mainCol = within(board).getAllByTestId('tier-col')[0];
+    let pop: HTMLElement | null = null;
+    for (const r of within(mainCol).getAllByTestId('tier-row')) {
+      if (r.getAttribute('aria-selected') === 'true') continue;
+      fireEvent.click(within(r).getByRole('radio'));
+      pop = screen.queryByTestId('recommend-popover');
+      if (pop) break;
+    }
+    expect(pop).not.toBeNull();
+    const rows = (): HTMLElement[] => within(pop!).getAllByTestId('recommend-row');
     expect(rows().length).toBeGreaterThan(0);
+    const activeMainName = screen.getAllByTestId('draft-chip')[0].querySelector('span[title]')?.getAttribute('title') ?? '';
+    const mainEntry = [...byGroup.values()].find((e) => activeMainName.includes(modelNameOf(e.sel.modelId))) ?? byGroup.get(groupKeyOf(main.modelId, main.romram))!;
 
     // USD 模式：记下每行对应的勾选组（按型号名 + 显示的美元价在现价表里唯一定位），只留两种价都有且数值不同的
     const locate = (row: HTMLElement): PricedEntry | null => {
@@ -83,7 +92,7 @@ describe('D-37 · 推荐竞品浮框的价格随显示币种', () => {
 
     // 悬停提示：Δ 与基准都用本币金额，单位由 formatPrice 写在数字里
     const { row, entry } = seen[0];
-    const mainLocal = byGroup.get(groupKeyOf(main.modelId, main.romram))!.price.local!;
+    const mainLocal = mainEntry.price.local!;
     fireEvent.mouseEnter(within(row).getByTestId('recommend-delta'));
     const tip = (await screen.findByRole('tooltip')).textContent ?? '';
     expect(tip).toContain(`基准 ${formatPrice(Math.round(mainLocal), 'local')}`);

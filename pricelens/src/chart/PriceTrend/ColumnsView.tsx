@@ -24,7 +24,7 @@
 //   （Dashboard 经 onSeriesWindow 渲染 TrendTables）。
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ConfigProvider, Segmented } from 'antd';
+import { ConfigProvider, Segmented, Select } from 'antd';
 import { EyeOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { filterBarTheme } from '../../components/FilterBar';
@@ -39,9 +39,12 @@ import {
   placementBucketLabel,
   placementModelOf,
   placementScaleOf,
+  placementYOf,
   swapWithVisible,
   type ColumnGroup,
+  type PlacementItem,
 } from './columnsModel';
+import { formatPrice } from '../../theme/tokens';
 import PlacementPanel, { placementAriaOf, placementMissingTitle } from './PlacementPanel';
 // 取数口径 = 顶部全局平台筛选器（与价格页同口径；2026-11-27 演进版退场后是唯一口径）
 import { platformLevelForChannel } from '../../state/urlSync';
@@ -114,10 +117,14 @@ export function dashPatternAt(_i: number): number[] | undefined {
   return undefined;
 }
 
-/** 三列网格：≤3 组 = 每组一列；更多组每行最多 3 个、换行 */
+/** 三列网格（趋势模式）；品牌摆位采用更紧凑的 5~6 列并行对照 */
 export const COLUMNS_GRID = 3;
+export const PLACEMENT_COLUMNS_GRID = 6;
 export function columnsGridOf(groupCount: number): number {
   return Math.max(1, Math.min(COLUMNS_GRID, groupCount));
+}
+export function placementGridOf(groupCount: number): number {
+  return Math.max(1, Math.min(PLACEMENT_COLUMNS_GRID, groupCount));
 }
 
 const PANEL_HEAD_H = 30; // 分列图卡头行（组名 + 款数）
@@ -202,6 +209,9 @@ export default function ColumnsView(props: {
   // 有价周的价格摆到图上（空心点 / 虚线区分）；会话态。开关在工具行时点旁（Eason：放到上面、
   // 一个按钮），各品牌小图一起生效
   const [lastPricedOn, setLastPricedOn] = usePageViewState<boolean>('columns.placementLastPriced', () => false);
+  const [placementCompare, setPlacementCompare] = usePageViewState<'none' | 'prev1' | 'prev4' | 'prev8' | 'start'>('columns.placementCompare', () => 'none');
+  const [placementHoverRef, setPlacementHoverRef] = useState<{ price: number; seriesKey: string; label: string } | null>(null);
+  const [placementPin, setPlacementPin] = useState<{ seriesKey: string; selKey: string; brand: string; label: string; price: number } | null>(null);
   const commitBrandWins = (
     v: Record<string, [number, number] | null> | ((p: Record<string, [number, number] | null>) => Record<string, [number, number] | null>),
   ): void => {
@@ -365,20 +375,46 @@ export default function ColumnsView(props: {
   }, [buckets, state.rangeStart, state.rangeEnd]);
   // ---- 摆位图：时点 = 筛选器时间范围末端桶；全部品牌小图共享一根价格轴 ----
   const endBucket = useMemo(() => endBucketOfRange(buckets, state.rangeStart, state.rangeEnd), [buckets, state.rangeStart, state.rangeEnd]);
+  const endBucketIdx = useMemo(() => (endBucket ? buckets.findIndex((b) => b.id === endBucket) : -1), [buckets, endBucket]);
+  const compareBucket = useMemo(() => {
+    if (!placement || placementCompare === 'none' || endBucketIdx <= 0) return null;
+    if (placementCompare === 'prev1') return buckets[endBucketIdx - 1]?.id ?? null;
+    if (placementCompare === 'prev4') return buckets[Math.max(0, endBucketIdx - 4)]?.id ?? null;
+    if (placementCompare === 'prev8') return buckets[Math.max(0, endBucketIdx - 8)]?.id ?? null;
+    if (placementCompare === 'start') {
+      const sIdx = Math.min(filterBounds[0], endBucketIdx - 1);
+      return sIdx >= 0 ? buckets[sIdx]?.id ?? null : null;
+    }
+    return null;
+  }, [placement, placementCompare, endBucketIdx, buckets, filterBounds]);
   const [placementNeed, setPlacementNeed] = useState<Record<string, number>>({});
   const onPlacementNeed = useCallback((key: string, h: number) => {
     setPlacementNeed((prev) => (prev[key] === h ? prev : { ...prev, [key]: h }));
   }, []);
+  const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${placementCompare}|${hiddenCols.join(',')}`;
+  useEffect(() => {
+    setPlacementNeed({});
+    setPlacementPin(null);
+    setPlacementHoverRef(null);
+  }, [placementPruneSig]);
+  const includeRrpDumbbell = Boolean(state.priceTypes.discounted && state.priceTypes.rrp);
   const placementModel = useMemo(() => {
     if (!placement) return null;
     // 隐藏列不进摆位轴域（第六轮 E6：隐藏 = 整列退出布局）；「按最近有价显示」
     // 开启时缺采产品按各自最近有价周的价格入轴（第六轮 E11）
     const visGroups = groups.filter((g) => !hiddenCols.includes(g.key));
+    const opts = {
+      priceTypes: state.priceTypes,
+      hidden: hiddenKeys,
+      placeMissingAtLastPrice: lastPricedOn,
+      compareBucket,
+      includeRrp: includeRrpDumbbell,
+    };
     const base = placementModelOf(
       visGroups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
       endBucket,
       state.currency,
-      { priceTypes: state.priceTypes, hidden: hiddenKeys, placeMissingAtLastPrice: lastPricedOn },
+      opts,
     );
     const need = Math.max(0, ...visGroups.map((g) => placementNeed[g.key] ?? 0));
     return need > base.plotHeight
@@ -386,14 +422,44 @@ export default function ColumnsView(props: {
         visGroups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
         endBucket,
         state.currency,
-        { priceTypes: state.priceTypes, hidden: hiddenKeys, placeMissingAtLastPrice: lastPricedOn, plotHeight: need },
+        { ...opts, plotHeight: need },
       )
       : base;
-  }, [placement, groups, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, hiddenCols, lastPricedOn, placementNeed]);
+  }, [placement, groups, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, hiddenCols, lastPricedOn, placementNeed, compareBucket, includeRrpDumbbell]);
   const placementScale = useMemo(
     () => (placementModel ? placementScaleOf(placementModel.domain, placementModel.plotHeight, perUsdOf(state.currency)) : null),
     [placementModel, state.currency],
   );
+  const activePlacementRef = useMemo(() => {
+    if (!placement || !placementModel?.domain) return null;
+    const rawRef = placementHoverRef
+      ? { ...placementHoverRef, pinned: false }
+      : placementPin
+        ? { ...placementPin, pinned: true }
+        : null;
+    if (!rawRef) return null;
+    return {
+      ...rawRef,
+      y: placementYOf(placementModel.domain, placementModel.plotHeight, rawRef.price),
+    };
+  }, [placement, placementModel, placementHoverRef, placementPin]);
+  const stepPlacementBucket = (dir: -1 | 1): void => {
+    if (endBucketIdx < 0 || !buckets.length) return;
+    const nextIdx = Math.max(0, Math.min(buckets.length - 1, endBucketIdx + dir));
+    if (nextIdx === endBucketIdx || !buckets[nextIdx]) return;
+    const nextEndId = buckets[nextIdx].id;
+    const curStartIdx = filterBounds[0];
+    const nextStartId = nextIdx < curStartIdx ? nextEndId : (buckets[curStartIdx]?.id ?? state.rangeStart);
+    actions.set({ adaptive: false, rangeStart: nextStartId, rangeEnd: nextEndId });
+  };
+  const togglePinBenchmark = (it: PlacementItem): void => {
+    if (!it.seriesKey || it.price == null) return;
+    setPlacementPin((cur) => (
+      cur?.seriesKey === it.seriesKey
+        ? null
+        : { seriesKey: it.seriesKey!, selKey: it.selKey, brand: it.brand, label: `${it.label.model}${it.label.config ? ` ${it.label.config}` : ''}`, price: it.price! }
+    ));
+  };
 
   const win = useMemo(
     () =>
@@ -711,8 +777,11 @@ export default function ColumnsView(props: {
   }, [tableGroups, tableBuckets]);
 
   // ---- 渲染 ----
-  const columnsNavigation = useSlotNavigation(visPanels.length);
-  const cols = Math.min(columnsGridOf(visPanels.length), columnsNavigation.capacity);
+  const navOpts = useMemo(() => (placement ? { maxCapacity: PLACEMENT_COLUMNS_GRID, minSlideWidth: 192 } : {}), [placement]);
+  const columnsNavigation = useSlotNavigation(visPanels.length, undefined, navOpts);
+  const cols = placement
+    ? Math.min(placementGridOf(visPanels.length), columnsNavigation.capacity)
+    : Math.min(columnsGridOf(visPanels.length), columnsNavigation.capacity);
   const rows: typeof visPanels[] = visPanels.length ? [visPanels] : [];
   // ---- 列顶固定悬停带（第六轮 E6 门控）：只在可见列 ≥ 2 时使用；只剩 1 列 = 图内
   //      跟随鼠标浮卡（与合并图 / 分图一致）。带高随产品名折行后的实际行数变化：
@@ -755,6 +824,11 @@ export default function ColumnsView(props: {
         showPriceHeader
         tickTexts={tickTexts}
         tierValues={tierValues}
+        refPriceMark={
+          placement && activePlacementRef
+            ? { y: activePlacementRef.y, text: formatPrice(Math.round(activePlacementRef.price), state.currency), pinned: activePlacementRef.pinned }
+            : null
+        }
       />
       {!opts.noTrack && (opts.withToggle ? (
         <AxisSyncDock
@@ -823,9 +897,61 @@ export default function ColumnsView(props: {
                 ]}
               />
               {placement && (
-                <span data-testid="placement-time" style={{ fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}>
-                  时点 <span className="tnum" style={{ color: color.ink }}>{endBucket ? placementBucketLabel(state.granularity, endBucket) : '—'}</span>
-                </span>
+                <>
+                  <span data-testid="placement-time" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}>
+                    <span>时点</span>
+                    <button
+                      type="button"
+                      data-testid="placement-step-prev"
+                      aria-label="上一期"
+                      title="上一期"
+                      disabled={endBucketIdx <= 0}
+                      onClick={() => stepPlacementBucket(-1)}
+                      style={{
+                        width: 20, height: 22, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                        borderRadius: radius.control, border: `1px solid ${color.hairline}`, background: color.canvas,
+                        color: endBucketIdx <= 0 ? color.hairlineStrong : color.body, cursor: endBucketIdx <= 0 ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      <LeftOutlined style={{ fontSize: 9 }} />
+                    </button>
+                    <span className="tnum" style={{ color: color.ink, fontWeight: 600, minWidth: 52, textAlign: 'center' }}>
+                      {endBucket ? placementBucketLabel(state.granularity, endBucket) : '—'}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="placement-step-next"
+                      aria-label="下一期"
+                      title="下一期"
+                      disabled={endBucketIdx < 0 || endBucketIdx >= buckets.length - 1}
+                      onClick={() => stepPlacementBucket(1)}
+                      style={{
+                        width: 20, height: 22, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                        borderRadius: radius.control, border: `1px solid ${color.hairline}`, background: color.canvas,
+                        color: (endBucketIdx < 0 || endBucketIdx >= buckets.length - 1) ? color.hairlineStrong : color.body,
+                        cursor: (endBucketIdx < 0 || endBucketIdx >= buckets.length - 1) ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      <RightOutlined style={{ fontSize: 9 }} />
+                    </button>
+                  </span>
+                  <Select
+                    size="small"
+                    popupMatchSelectWidth={false}
+                    data-testid="placement-compare-select"
+                    aria-label="摆位对比基准"
+                    value={placementCompare}
+                    onChange={(v) => setPlacementCompare(v)}
+                    style={{ width: 96 }}
+                    options={[
+                      { value: 'none', label: '对比：无' },
+                      { value: 'prev1', label: 'vs 上 1 期' },
+                      { value: 'prev4', label: 'vs 4 期前' },
+                      { value: 'prev8', label: 'vs 8 期前' },
+                      { value: 'start', label: 'vs 起始期' },
+                    ]}
+                  />
+                </>
               )}
               {/* 按最近有价显示（2026-12-02 Eason：从各品牌小图底部挪到上面、时点旁边，一枚按钮管全部小图）：
                   开 = 该时点无价的产品按各自最近有价周的价格摆位（空心点 / 虚线、旁注周次）。
@@ -910,6 +1036,55 @@ export default function ColumnsView(props: {
         }
       />
       {!placement && props.fixMode && <FixModeBar onExit={() => props.onExitFixMode?.()} />}
+      {placement && placementPin && (
+        <div
+          data-testid="placement-pin-bar"
+          style={{
+            marginBottom: space.sm,
+            padding: '5px 10px',
+            borderRadius: radius.control,
+            border: `1px solid ${selectAccent}`,
+            background: selectSoft,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+            fontSize: 12,
+          }}
+        >
+          <span className="tnum" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: color.ink }}>
+            <BrandDot brand={placementPin.brand} />
+            <span>基准对标：</span>
+            <strong>{brandLabelOf(placementPin.brand)} {placementPin.label}</strong>
+            <span style={{ color: selectSoftInk, fontWeight: 600 }}>{formatPrice(Math.round(placementPin.price), state.currency)}</span>
+            <span style={{ color: color.mute }}>（已高亮 ±5% / ±$50 同档竞品）</span>
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              onClick={() => actions.setColumns({ layout: 'trend' })}
+              style={{
+                height: 22, padding: '0 8px', borderRadius: 4, border: `1px solid ${color.hairlineStrong}`,
+                background: color.canvas, color: color.ink, fontSize: 11, fontWeight: 600, cursor: 'pointer',
+              }}
+            >
+              切趋势查看走势
+            </button>
+            <button
+              type="button"
+              data-testid="placement-pin-clear"
+              onClick={() => setPlacementPin(null)}
+              style={{
+                height: 22, padding: '0 8px', borderRadius: 4, border: `1px solid ${color.hairlineStrong}`,
+                background: color.canvas, color: color.body, fontSize: 11, cursor: 'pointer',
+              }}
+            >
+              取消固定
+            </button>
+          </span>
+        </div>
+      )}
 
       {groups.length === 0 ? (
         <div role="status" data-testid="columns-empty" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 220, border: `1px dashed ${color.hairlineStrong}`, borderRadius: radius.card, background: color.canvas, color: color.mute, fontSize: 13, textAlign: 'center', padding: space.lg }}>
@@ -1021,6 +1196,16 @@ export default function ColumnsView(props: {
                               onNeedHeight={onPlacementNeed}
                               failed={p.failed}
                               lastPricedOn={lastPricedOn}
+                              domain={placementModel.domain}
+                              industry={state.industry}
+                              showTiers={showTiers}
+                              showRrpDumbbell={includeRrpDumbbell}
+                              perUsd={perUsdOf(state.currency)}
+                              refBenchmark={activePlacementRef}
+                              onHoverRef={setPlacementHoverRef}
+                              onPinBenchmark={togglePinBenchmark}
+                              onFocusTrend={() => actions.setColumns({ layout: 'trend' })}
+                              compact={cols >= 4}
                             />
                           );
                         })() : (<>

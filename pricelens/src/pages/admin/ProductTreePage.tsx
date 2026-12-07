@@ -1257,6 +1257,7 @@ export default function ProductTreePage() {
             <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>产业 *</div>
             <Select
               size="small"
+              popupMatchSelectWidth={false}
               style={{ width: '100%' }}
               value={addForm.产业}
               onChange={(v) => setAddForm((f) => ({ ...f, 产业: v }))}

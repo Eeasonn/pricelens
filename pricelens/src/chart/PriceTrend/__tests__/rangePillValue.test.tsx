@@ -91,16 +91,19 @@ describe('区间模式 · 其它线的变化读数写进名称药丸', () => {
     const { container } = render(<Chart {...baseProps} brush={[1, 3]} onBrushChange={() => {}} onRangeMode={() => {}} /> as ReactElement);
     await waitForGeom(container);
     expect(document.querySelector('[data-testid="range-ruler-chip-price"]')).toBeTruthy();
+    expect(document.querySelector('[data-testid="range-summary-card"]')).toBeTruthy();
     expect(pillValueOf(container, 'Mate 70')).toBeNull();
     const a = pillValueOf(container, 'iPhone 16');
     expect(a?.textContent).toBe('10.0%');
     expect(a?.getAttribute('data-flat')).toBe('0');
-    expect(a?.style.color).toBe('rgb(29, 29, 31)'); // 变了价 = 线色（jsdom 把 #1d1d1f 归一成 rgb）加粗
+    expect(a?.style.color).toBe('rgb(180, 83, 9)'); // 极差 ≥1% 波动 = color.attentionInk (#b45309) 语义柔底徽章
+    expect(a?.style.backgroundColor).toBe('rgb(255, 239, 207)'); // color.warningSoft (#ffefcf)
     expect(a?.style.fontWeight).toBe('600');
     const b = pillValueOf(container, 'Galaxy S24');
-    expect(b?.textContent).toBe('0.0%'); // 没变价也出读数 = 灰色
+    expect(b?.textContent).toBe('0.0%'); // 没变价也出读数 = 中性柔底灰徽章
     expect(b?.getAttribute('data-flat')).toBe('1');
-    expect(b?.style.color).toBe('rgb(115, 115, 115)'); // color.mute（jsdom 归一成 rgb）
+    expect(b?.style.color).toBe('rgb(115, 115, 115)'); // color.mute
+    expect(b?.style.backgroundColor).toBe('rgb(245, 245, 245)'); // color.canvasSoft2
     expect(b?.style.fontWeight).toBe('500');
     // 图上：竞品 A 的变价点（第 2 周）一颗，竞品 B 没有；不再有挂在图上的读数文字
     const dots = document.querySelectorAll('[data-testid="range-change-dot"]');
@@ -122,9 +125,16 @@ describe('区间模式 · 其它线的变化读数写进名称药丸', () => {
   it('读数方式与幅度框同一套写法：极差不带符号；涨跌带正负号，没变价写 ±0.0%', async () => {
     const trend = render(<Chart {...baseProps} brush={[1, 3]} onBrushChange={() => {}} rangeMode="trend" rangeRuler={false} /> as ReactElement);
     await waitForGeom(trend.container);
-    expect(pillValueOf(trend.container, 'iPhone 16')?.textContent).toBe('+10.0%');
-    expect(pillValueOf(trend.container, 'Mate 70')?.textContent).toBe('−2.0%');
-    expect(pillValueOf(trend.container, 'Galaxy S24')?.textContent).toBe('±0.0%');
+    const trendRise = pillValueOf(trend.container, 'iPhone 16');
+    const trendDrop = pillValueOf(trend.container, 'Mate 70');
+    const trendFlat = pillValueOf(trend.container, 'Galaxy S24');
+    expect(trendRise?.textContent).toBe('+10.0%');
+    expect(trendRise?.style.color).toBe('rgb(0, 83, 194)'); // selectSoftInk（涨蓝）
+    expect(trendRise?.style.backgroundColor).toBe('rgb(232, 241, 255)'); // selectSoft
+    expect(trendDrop?.textContent).toBe('−2.0%');
+    expect(trendDrop?.style.color).toBe('rgb(180, 83, 9)'); // attentionInk（跌琥珀）
+    expect(trendDrop?.style.backgroundColor).toBe('rgb(255, 239, 207)'); // warningSoft
+    expect(trendFlat?.textContent).toBe('±0.0%');
     trend.unmount();
     // 幅度不足 1% 但不为 0：写实际数字、仍是灰色
     const tiny = mk('CMP_T__12GB', false, 'XIAOMI', 'XIAOMI 14 12GB', '#ff6900', [800, 800, 803.2, 806.4, 806.4]);
@@ -135,6 +145,7 @@ describe('区间模式 · 其它线的变化读数写进名称药丸', () => {
     const tinyValue = values.find((el) => el.textContent === '+0.8%') as HTMLElement;
     expect(tinyValue.getAttribute('data-flat')).toBe('1');
     expect(tinyValue.style.color).toBe('rgb(115, 115, 115)');
+    expect(tinyValue.style.backgroundColor).toBe('rgb(245, 245, 245)');
   });
 
   it('没有配置行的药丸：读数挂在药丸右侧与名字同行（不另起一行——名称带避让盒按原高度排好）', async () => {

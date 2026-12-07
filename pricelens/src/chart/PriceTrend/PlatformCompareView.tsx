@@ -169,7 +169,7 @@ function SelectedProductSwitch({
         borderRadius: radius.control,
         border: `1px solid ${open ? selectAccent : color.hairline}`,
         background: color.canvas,
-        minWidth: 240,
+        minWidth: 180,
         maxWidth: 420,
       }}
     >
@@ -185,7 +185,7 @@ function SelectedProductSwitch({
       onOpenChange={setOpen}
       arrow={false}
       placement="bottomLeft"
-      styles={{ body: { padding: 6, width: 320 } }}
+      styles={{ body: { padding: 6, width: 'max-content', minWidth: 180, maxWidth: 320 } }}
       content={
         <div role="listbox" aria-label="已选产品" style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 320, overflowY: 'auto' }}>
           {options.map((opt) => {

@@ -88,19 +88,26 @@ describe('D-40 · 选品浮窗杂项', () => {
     expect(within(group).getByRole('button', { name: '向左浏览图位' })).toBeTruthy();
   });
 
-  it('④ 推荐浮框：已在组内的行，勾选框的无障碍名写「移除」；不在组里的写「推荐加入」', async () => {
+  it('④ 对标浮窗：点选我司主品立即弹出，勾选框无障碍名区分对标加入与移除', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getAllByTestId('group-card')[0]);
-    await screen.findByTestId('tier-board');
-    fireEvent.click(screen.getByTestId('recommend-entry'));
-    const pop = await screen.findByTestId('recommend-popover');
-    const rows = within(pop).getAllByTestId('recommend-row');
-    const inDraft = rows.filter((row) => row.getAttribute('data-in-draft') === 'true');
-    expect(inDraft.length).toBeGreaterThan(0); // 前置：有已在组内的推荐行
-    for (const row of inDraft) expect(within(row).getByRole('checkbox').getAttribute('aria-label')).toMatch(/^移除 /);
-    for (const row of rows.filter((r) => r.getAttribute('data-in-draft') !== 'true')) {
-      expect(within(row).getByRole('checkbox').getAttribute('aria-label')).toMatch(/^推荐加入 /);
+    const board = await screen.findByTestId('tier-board');
+    const mainCol = within(board).getAllByTestId('tier-col')[0];
+    let pop: HTMLElement | null = null;
+    for (const row of within(mainCol).getAllByTestId('tier-row')) {
+      if (row.getAttribute('aria-selected') === 'true') continue;
+      fireEvent.click(within(row).getByRole('radio'));
+      pop = screen.queryByTestId('recommend-popover');
+      if (pop) break;
+    }
+    expect(pop).not.toBeNull();
+    const rows = within(pop!).getAllByTestId('recommend-row');
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      const lbl = within(row).getByRole('checkbox').getAttribute('aria-label') ?? '';
+      if (row.getAttribute('data-in-draft') === 'true') expect(lbl).toMatch(/^移除 /);
+      else expect(lbl).toMatch(/^对标加入 /);
     }
   });
 });

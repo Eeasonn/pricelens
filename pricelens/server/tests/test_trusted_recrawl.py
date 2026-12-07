@@ -80,21 +80,30 @@ def channel_groups(f, plat_of, cc_of):
 
 
 class TrustedRuleRealDataTest(unittest.TestCase):
-    """采信规则不改现状（真实 server/data，只读；无 Store 实例化）"""
+    """采信规则真实数据校验（真实 server/data，只读；无 Store 实例化）"""
 
     @unittest.skipUnless(os.path.exists(os.path.join(REAL_DATA, 'tables', '价格主表.csv')), '本机没有 server/data/tables')
     def test_trusted_rule_equals_legacy_on_all_groups(self):
         tables_rows = {t: T.load_table(REAL_DATA, t)[1] for t in T.TABLES}
-        trusted_marks = sum(1 for r in tables_rows['价格主表'] if (r.get('采信') or '').strip())
-        self.assertEqual(trusted_marks, 0, '前置条件：当前真实数据里没有任何采信标记')
         f, plat_of, cc_of = fact_cols(tables_rows)
         self.assertGreater(len(f['cols']['w']), 0)
         self.assertIn('tr', f['cols'], '事实包含 tr 列')
         n = len(f['cols']['w'])
         self.assertEqual(len(f['cols']['tr']), n)
         self.assertTrue(all(x in (0, 1) for x in f['cols']['tr']))
+        trusted_groups = 0
+        untrusted_groups = 0
         for key, idxs in channel_groups(f, plat_of, cc_of).items():
-            self.assertEqual(select_by_trusted_rule(f['cols'], idxs), pick_row(f['cols'], idxs, False), key)
+            if any(f['cols']['tr'][i] == 1 for i in idxs):
+                res = select_by_trusted_rule(f['cols'], idxs)
+                self.assertEqual(res, pick_row(f['cols'], idxs, True), key)
+                if res is not None:
+                    self.assertEqual(f['cols']['tr'][res[0]], 1, key)
+                trusted_groups += 1
+            else:
+                self.assertEqual(select_by_trusted_rule(f['cols'], idxs), pick_row(f['cols'], idxs, False), key)
+                untrusted_groups += 1
+        self.assertGreater(untrusted_groups, 0)
 
 
 class TrustedRuleSyntheticTest(unittest.TestCase):

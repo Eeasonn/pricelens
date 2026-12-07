@@ -16,12 +16,13 @@
 // 卡身左上角就是主品行（不再有整条组栏）。品牌卡不变（左上角仍写品牌名）。
 // ============================================================
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { Popover, Tooltip } from 'antd';
+import { Popover, Switch, Tooltip } from 'antd';
 import { CheckOutlined, CloseOutlined, DownOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import type { Industry } from '../../dataModel/types';
 import { remapSelection, selKey, withGroupSelections } from '../../state/mainSelection';
+import { groupNodesByModel, syncGroupSpecs, useSpecSync } from '../../state/specSync';
 import { color, font, formatPrice, radius, selectSoftInk } from '../../theme/tokens';
 import TemplateRow from './TemplateRow';
 import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
@@ -36,9 +37,10 @@ import PickerListScrollBar from './PickerListScrollBar';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 
-/** 配置 chip（可切换；多配置型号才显示） */
+/** 配置 chip（可切换；多配置型号才显示；顶部内置「同步同组规格」开关） */
 function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: ModelNode; onChoose: (next: ProductSelection) => void }) {
   const [open, setOpen] = useState(false);
+  const [specSync, setSpecSync] = useSpecSync();
   // Esc 与焦点在哪无关地关掉本下拉（与看板里的同名 chip 同一机制；2026-12-04 审计修复 D-26：
   // antd 只在焦点落在触发按钮上时处理 Esc，Safari 鼠标点击不聚焦 / 焦点在选项上时此前谁都不关）
   useTopEscClose(open, () => setOpen(false));
@@ -52,26 +54,39 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
       placement="bottomLeft"
       zIndex={POPOVER_Z}
       getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body}
-      styles={{ body: { padding: 4, width: 176 } }}
+      styles={{ body: { padding: 4, width: 'max-content', minWidth: 132, maxWidth: 260 } }}
       content={(
-        <div role="listbox" aria-label={`配置 ${modelNameOf(sel.modelId)}`} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-          {model.romrams.map((option) => {
-            const selected = selKey(sel) === selKey({ modelId: option.modelId, romram: option.romram, skuIds: [] });
-            return (
-              <button
-                key={option.key}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                className="lpl-pk-ghost"
-                onClick={() => { onChoose(remapSelection(sel, undefined, option)); setOpen(false); }}
-                style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 8px', border: 'none', borderRadius: radius.control, background: selected ? '#e8f1ff' : 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
-              >
-                <span style={{ width: 14, color: selectSoftInk }}>{selected ? <CheckOutlined aria-hidden style={{ fontSize: 11 }} /> : null}</span>
-                <span>{configTextOf(option.romram) || '默认'}</span>
-              </button>
-            );
-          })}
+        <div>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '3px 6px 6px', marginBottom: 4, borderBottom: `1px solid ${color.hairline}` }}
+          >
+            <Tooltip title="开启后，切换规格时同组其余产品同步最匹配版本（RAM+ROM → ROM → RAM → 最近）" mouseEnterDelay={0.4} zIndex={POPOVER_Z + 10}>
+              <span style={{ fontSize: 11, fontWeight: specSync ? 600 : 400, color: specSync ? selectSoftInk : color.body, whiteSpace: 'nowrap' }}>
+                同步同组规格
+              </span>
+            </Tooltip>
+            <Switch size="small" checked={specSync} onChange={setSpecSync} aria-label="同步同组规格" data-testid="spec-sync-switch" />
+          </div>
+          <div role="listbox" aria-label={`配置 ${modelNameOf(sel.modelId)}`} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+            {model.romrams.map((option) => {
+              const selected = selKey(sel) === selKey({ modelId: option.modelId, romram: option.romram, skuIds: [] });
+              return (
+                <button
+                  key={option.key}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  className="lpl-pk-ghost"
+                  onClick={() => { onChoose(remapSelection(sel, undefined, option)); setOpen(false); }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 8px', border: 'none', borderRadius: radius.control, background: selected ? '#e8f1ff' : 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
+                >
+                  <span style={{ width: 14, color: selectSoftInk }}>{selected ? <CheckOutlined aria-hidden style={{ fontSize: 11 }} /> : null}</span>
+                  <span style={{ whiteSpace: 'nowrap' }}>{configTextOf(option.romram) || '默认'}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
     >
@@ -89,38 +104,30 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
   );
 }
 
-/** 行的圆角框样式（2026-12-01 深夜 Eason：产品之间不再画分割线，每个产品一个圆角框） */
-const ROW_BOX: CSSProperties = { boxSizing: 'border-box', height: G.rowH + 2, border: `1px solid ${color.hairline}`, borderRadius: 6 };
+/** 行的圆角框样式（2026-12-07：与外卡 cardRadius=8 + cardInset=4 严格同心，取 G.rowRadius=4） */
+const ROW_BOX: CSSProperties = { boxSizing: 'border-box', height: G.rowH + 2, border: `1px solid ${color.hairline}`, borderRadius: G.rowRadius };
 /** 主关注品行的浅蓝底；卡下方的「添加产品组」同色（Eason 2026-12-04：「添加产品组的颜色应该和主产品蓝底色一样，不要深灰色」） */
 const MAIN_TINT = '#f3f8ff';
 /** 行首槽位宽：平时是品牌色点；可删除的行悬停时色点换成 ×（位置相同、不占额外空间） */
 const LEAD_W = 14;
-/** 产品组卡顶部的「耳」（2026-12-04 Eason：小圆角、只放存为模板 / 删除）：宽定长（凹圆角要按它定位），
- *  高 26；耳的下沿压住卡身顶边线 1px（耳不画底边），所以元素高 = TAB_H + 1 */
+/** 产品组卡顶部的「耳」：与卡身、凹圆角统一 R = 8（G.cardRadius）；高 26；耳下沿压住卡身顶边线 1px */
 const TAB_W = 76;
 const TAB_H = 26;
-const TAB_R = 6;
-/** 耳的左缘拐下来接卡身的凹圆角半径 */
-const TAB_NOTCH_R = 8;
-/** 耳内按钮（存为模板 / 删除同款纯图标——耳本身就是这一组动作的区域，图标不再各带方框） */
-const TAB_BTN: CSSProperties = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 22, padding: 0, border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 };
-/** 凹圆角：一个 (R+2)×(R+1) 的小块，径向渐变画 1px 弧线（半径 R~R+1，圆心在左上角）+ 弧线右下侧填卡底色。
- *  坐标相对卡身（section）内沿：卡身顶边线在 y ∈ [−1, 0]；耳（right: −1、宽 TAB_W）的左边线外沿在 right: TAB_W − 1 处。
- *  块的左缘 = 耳左缘 − R（弧的圆心），右缘比耳的左边线再过去 1px、下缘比卡身顶边线再下去 1px——
- *  弧线的两端正好接上两条线，压在下面的那一小段直线由卡底色盖掉，轮廓连成「卡身顶边 → 弧 → 耳左缘」一条线。
- *  2026-12-04 Eason：「左侧连接应该也是圆角自然链接」——此前整块向左多偏了一个半径（弧线悬空、两条线仍直角相接），
- *  且画在「耳」之下盖不住耳的左边线；现在排在「耳」之后渲染。 */
-const notchStyle = (): CSSProperties => {
-  const R = TAB_NOTCH_R;
-  return {
-    position: 'absolute',
-    right: TAB_W - 3,
-    top: -1 - R,
-    width: R + 2,
-    height: R + 1,
-    background: `radial-gradient(circle at 0 0, transparent ${R}px, ${color.hairline} ${R}px, ${color.hairline} ${R + 1}px, ${color.canvas} ${R + 1}px)`,
-    pointerEvents: 'none',
-  };
+const TAB_R = G.cardRadius;
+/** 耳左缘拐下来接卡身的凹圆角半径：与外轮廓统一 R = 8 */
+const TAB_NOTCH_R = G.cardRadius;
+/** 耳内按钮：同心圆角 G.rowRadius = 4 */
+const TAB_BTN: CSSProperties = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 22, padding: 0, border: 'none', borderRadius: G.rowRadius, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 };
+/** 凹圆角容器：位于 (TAB_W - 3, -1 - R)，用精确 1px SVG 圆弧（中心线半径 R + 0.5 → 内侧 R = 8px）过渡，
+ *  白色衬底盖住耳左边线下半段与卡身顶边线右半段，圆弧两端与两条 1px 直线无缝相接。 */
+const NOTCH_BOX_STYLE: CSSProperties = {
+  position: 'absolute',
+  right: TAB_W - 3,
+  top: -1 - TAB_NOTCH_R,
+  width: TAB_NOTCH_R + 2,
+  height: TAB_NOTCH_R + 1,
+  pointerEvents: 'none',
+  lineHeight: 0,
 };
 
 /** 产品行（圆角框）：isMain = 标题行（承载主品，浅蓝）；点行 → 进入该组的编辑态。
@@ -128,6 +135,7 @@ const notchStyle = (): CSSProperties => {
 export function GroupRow({ card, sel, isMain, deletable, onOpen }: { card: MainProduct; sel: ProductSelection; isMain: boolean; deletable?: boolean; onOpen: () => void }) {
   const { state, actions } = useFilters();
   const { romramByKey, fullTree } = useTreeData();
+  const [specSync] = useSpecSync();
   const brand = brandOfModel(sel.modelId);
   const node = romramByKey.get(`${sel.modelId}|${sel.romram}`);
   const model = fullTree.flatMap((item) => item.series).flatMap((series) => series.models).find((item) => item.modelId === sel.modelId);
@@ -188,7 +196,29 @@ export function GroupRow({ card, sel, isMain, deletable, onOpen }: { card: MainP
         <span data-testid={isMain ? 'group-main-name' : undefined} className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12, fontWeight: isMain ? 700 : 500, color: color.ink }}>{modelNameWithoutBrand(brand, modelNameOf(sel.modelId))}</span>
       </button>
       <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 1000, minWidth: 40, maxWidth: 104 }}>
-        <ConfigChip sel={sel} model={model} onChoose={(next) => { const k = selKey(sel); write(selections().map((item) => (selKey(item) === k ? next : item))); }} />
+        <ConfigChip
+          sel={sel}
+          model={model}
+          onChoose={(next) => {
+            if (!specSync) {
+              const k = selKey(sel);
+              write(selections().map((item) => (selKey(item) === k ? next : item)));
+              return;
+            }
+            const nodesByModel = groupNodesByModel(romramByKey.values());
+            let syncedTotal = 0;
+            const nextMains = state.mains.map((item) => {
+              if (item.id !== card.id) return item;
+              const res = syncGroupSpecs(item, sel, next, nodesByModel, state.currency, state.countryCode);
+              syncedTotal += res.syncedCount;
+              return res.card;
+            });
+            if (syncedTotal > 0) {
+              recordMainsChange(`已同步 ${modelNameOf(sel.modelId)} 及同组 ${syncedTotal} 款规格`, state.mains, nextMains, { countryCode: state.countryCode, industry: state.industry });
+            }
+            actions.setMains(nextMains);
+          }}
+        />
       </span>
       <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 1000 }}>
         <ColorChip
@@ -336,22 +366,21 @@ export default function GroupCardList({
                   }}
                   style={{
                     flexShrink: 0, position: 'relative', boxSizing: 'border-box',
-                    // 产品组卡的「耳」伸到卡身之上：每张卡上留出耳高（卡间距因此 = 耳高 + gap）
+                    // 产品组卡的「耳」伸到卡身之上：外轮廓 5 个凸角（含右下角）与凹圆角全部统一 R = 8
                     marginTop: item.kind === 'compare' ? TAB_H : 0,
-                    borderRadius: item.kind === 'compare' ? `${G.cardRadius}px 0 0 ${G.cardRadius}px` : G.cardRadius,
+                    borderRadius: item.kind === 'compare' ? `${G.cardRadius}px 0 ${G.cardRadius}px ${G.cardRadius}px` : G.cardRadius,
                     border: `1px solid ${color.hairline}`, background: color.canvas, padding: G.cardInset, display: 'flex', flexDirection: 'column', gap: 2,
                   }}
                 >
                   {item.kind === 'compare' ? (
                     card && (
                       <>
-                        {/* 顶部小圆角「耳」：只放存为模板 / 删除（Eason 2026-12-04：去掉 1 / 2 / 3 序号，
-                            这个空间直接覆盖保存和删除区域，再自然拐下来包住主品） */}
+                        {/* 顶部圆角「耳」（R = 8）：只放存为模板 / 删除 */}
                         <div
                           data-testid="group-strip"
                           role="group"
                           aria-label="产品组操作"
-                          style={{ position: 'absolute', top: -(TAB_H + 1), right: -1, width: TAB_W, height: TAB_H + 1, boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 2, padding: `1px 5px 0 10px`, border: `1px solid ${color.hairline}`, borderBottom: 'none', borderRadius: `${TAB_R}px ${TAB_R}px 0 0`, background: color.canvas }}
+                          style={{ position: 'absolute', top: -(TAB_H + 1), right: -1, width: TAB_W, height: TAB_H + 1, boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 2, padding: '1px 6px 0 10px', border: `1px solid ${color.hairline}`, borderBottom: 'none', borderRadius: `${TAB_R}px ${TAB_R}px 0 0`, background: color.canvas }}
                         >
                           <Tooltip title="存为模板" zIndex={1650}>
                             <button type="button" aria-label="存为模板" data-testid="group-save-template" className="lpl-pk-ghost" onClick={(e) => { e.stopPropagation(); onSaveTemplate(card); }} style={TAB_BTN}>
@@ -371,8 +400,21 @@ export default function GroupCardList({
                             </button>
                           </Tooltip>
                         </div>
-                        {/* 凹圆角排在「耳」之后：盖住耳左边线的最下一小段、卡身顶边线在弧内的那一小段 */}
-                        <span aria-hidden data-testid="group-notch" style={notchStyle()} />
+                        {/* 凹圆角排在「耳」之后：精确 R = 8px SVG 圆弧衔接耳左边线与卡身顶边线 */}
+                        <span aria-hidden data-testid="group-notch" style={NOTCH_BOX_STYLE}>
+                          <svg width={TAB_NOTCH_R + 2} height={TAB_NOTCH_R + 1} viewBox={`0 0 ${TAB_NOTCH_R + 2} ${TAB_NOTCH_R + 1}`} style={{ display: 'block', overflow: 'visible' }}>
+                            <path
+                              d={`M ${TAB_NOTCH_R + 0.5} 0 A ${TAB_NOTCH_R + 0.5} ${TAB_NOTCH_R + 0.5} 0 0 1 0 ${TAB_NOTCH_R + 0.5} L 0 ${TAB_NOTCH_R + 1} L ${TAB_NOTCH_R + 2} ${TAB_NOTCH_R + 1} L ${TAB_NOTCH_R + 2} 0 Z`}
+                              fill={color.canvas}
+                            />
+                            <path
+                              d={`M ${TAB_NOTCH_R + 0.5} 0 A ${TAB_NOTCH_R + 0.5} ${TAB_NOTCH_R + 0.5} 0 0 1 0 ${TAB_NOTCH_R + 0.5}`}
+                              fill="none"
+                              stroke={color.hairline}
+                              strokeWidth={1}
+                            />
+                          </svg>
+                        </span>
                       </>
                     )
                   ) : (
