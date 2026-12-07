@@ -725,6 +725,93 @@ class CleanCheckTest(TempDataTest):
         self.assertEqual(reloaded.clean_config()['cross_platform_ratio'], 0.25)
         self.assertTrue(any(i['kind'] == 'cross_platform' and 'P0009002' in i['rowIds'] for i in reloaded.clean_issues()))
 
+    def test_unpicked_implausibly_low_candidate_does_not_trigger_outlier(self):
+        """同组里的超低脏价候选（如 Watch 配件误抓 <5% 参考价）已被规则排除时，不再误触发「极值/离均值差过大」。"""
+        rows = list(self.store.tables['价格主表'])
+        tree = list(self.store.tables['产品树']) + [
+            tree_row('T0000008', '穿戴', 'HUAWEI', 'Watch Ultimate 2', 'WATCH', '是'),
+        ]
+        for wk, dt, p, rid in (
+            ('2026W46', '2026-11-11', '30000', 'P0009101'),
+            ('2026W47', '2026-11-18', '30500', 'P0009102'),
+            ('2026W48', '2026-11-25', '30591', 'P0009103'),
+        ):
+            rows.append(dict(
+                price_row(rid, wk, dt, 'SA', '穿戴', 'HUAWEI', 'Watch Ultimate 2', p, c1='', rrp='33990', fx='1.0'),
+                颜色='Blue',
+                店铺='Official',
+            ))
+        # W48 同组混入一条超低配件误抓（1409 vs RRP 2199 & ref ~30000，低于 5%）
+        rows.append(dict(
+            price_row('P0009104', '2026W48', '2026-11-25', 'SA', '穿戴', 'HUAWEI', 'Watch Ultimate 2', '1409', c1='', rrp='2199', fx='1.0'),
+            颜色='Black',
+            店铺='Official',
+        ))
+        T.save_table(self.dir, '产品树', T.TABLES['产品树']['columns'], tree)
+        T.save_table(self.dir, '价格主表', PRICE_COLS, rows)
+        self.store = Store(self.dir)
+        outliers = [i for i in self.store.clean_issues() if i['kind'] == 'outlier' and 'Watch Ultimate 2' in i['key']]
+        self.assertEqual(outliers, [])
+        q = self.store.adjudication_queue(queue='spread', q='Watch Ultimate 2', limit=10)
+        self.assertEqual(len(q['items']), 1)
+        self.assertEqual(q['items'][0]['pickedRowId'], 'P0009103')
+        detail = self.store.adjudication_detail(q['items'][0]['id'])
+        by_rid = {c['rowId']: c for c in detail['candidates']}
+        self.assertTrue(by_rid['P0009104']['isImplausiblyLow'])
+        self.assertFalse(by_rid['P0009103']['isImplausiblyLow'])
+
+    def test_adjudication_batch_switch_normal_clears_outlier_and_mom(self):
+        """异常取价组批量切至最接近正常周基线的正常候选后，立即消除极值与环比异常并支持撤销。"""
+        rows = [dict(r) for r in self.store.tables['价格主表']]
+        # 2026W47 Pura 80 12+256GB 原行 P0000010 为 3000：在同组加入一条明显偏离均值且被误采信的异常候选 9000（并保留 W46=3000, W48=3000）
+        bad_row = dict(
+            price_row('P0009201', '2026W47', '2026-11-18', 'SA', '手机', 'HUAWEI', 'Pura 80', '9000', c1='12+256GB', fx='3.75'),
+            店铺='AbnormalShop',
+            颜色='Gold',
+            采信='是',
+        )
+        # 把 G2：Mate 70 W47 也造一条可切正常的多候选异常组，另造一个单候选极值组不可切
+        # CleanCheckTest.setUp 把 P0000012 改成了 45000，这里把 P0000012 恢复为正常候选 4500，同时加一条误采信的 12000 异常候选
+        m70_normal = next(r for r in rows if r['行ID'] == 'P0000012')
+        m70_normal['平台成交价'] = '4500'
+        m70_normal['平台成交价(美元)'] = '1200.00'
+        m70_normal['店铺'] = 'Official'
+        m70_bad = dict(
+            price_row('P0009202', '2026W47', '2026-11-18', 'SA', '手机', 'HUAWEI', 'Mate 70', '12000', c1='12+512GB', fx='3.75'),
+            店铺='ScalperShop',
+            颜色='Black',
+            采信='是',
+        )
+        single_bad = dict(
+            price_row('P0009203', '2026W47', '2026-11-18', 'SA', '手机', 'HUAWEI', 'Pura 80', '12000', c1='12+512GB', fx='3.75', platform='Noon'),
+            店铺='SingleAbnormal',
+        )
+        T.save_table(self.dir, '价格主表', PRICE_COLS, rows + [bad_row, m70_bad, single_bad])
+        self.store = Store(self.dir)
+        q_out = self.store.adjudication_queue(queue='outlier', limit=50)['items']
+        by_key = {(it['model'], it['config'], it['platform']): it for it in q_out}
+        p80_item = by_key[('Pura 80', '12+256GB', 'Amazon')]
+        m70_item = by_key[('Mate 70', '12+512GB', 'Amazon')]
+        self.assertEqual(p80_item['normalCandidateRowId'], 'P0000010')
+        self.assertEqual(m70_item['normalCandidateRowId'], 'P0000012')
+        if ('Pura 80', '12+512GB', 'Noon') in by_key:
+            self.assertEqual(by_key[('Pura 80', '12+512GB', 'Noon')]['normalCandidateRowId'], '')
+
+        # 同序列相邻正常周（2026W46/W48）若出现在环比队列，不应被误判为需要切候选
+        q_mom = self.store.adjudication_queue(queue='mom', limit=50)['items']
+        w46_p80 = next((it for it in q_mom if it['week'] == '2026W46' and it['model'] == 'Pura 80' and it['config'] == '12+256GB'), None)
+        if w46_p80 is not None:
+            self.assertEqual(w46_p80['normalCandidateRowId'], '')
+
+        res = self.store.adjudication_batch_switch_normal([p80_item['id'], m70_item['id'], 'nonexistent'], operator='admin')
+        self.assertEqual(res['switched'], 2)
+        self.assertEqual(res['noNormalCandidate'], 1)
+        by_rid = {r['行ID']: r for r in self.store.tables['价格主表']}
+        self.assertEqual((by_rid['P0000010']['采信'], by_rid['P0009201']['采信']), ('是', ''))
+        self.assertEqual((by_rid['P0000012']['采信'], by_rid['P0009202']['采信']), ('是', ''))
+        q_after = self.store.adjudication_queue(queue='outlier', limit=50)['items']
+        self.assertFalse(any(it['id'] in (p80_item['id'], m70_item['id']) for it in q_after))
+
 
 # ---------------- 服务器：账号 / 401 / 接口 ----------------
 
@@ -1010,6 +1097,17 @@ class ServerTest(unittest.TestCase):
         status, out, _ = self.req('POST', f'/api/tables/{qp}/import?dryRun=1', data, cookie=cookie,
                                   headers={'Content-Type': 'application/octet-stream'})
         self.assertNotIn('parsedRows', out)
+
+    def test_adjudication_batch_switch_normal_http_endpoint_and_rbac(self):
+        guest_cookie = self.login('guest')
+        admin_cookie = self.login('root')
+        st_403, _, _ = self.req('POST', '/api/price-adjudication/batch-switch-normal', {'groupIds': ['abc']}, cookie=guest_cookie)
+        self.assertEqual(st_403, 403)
+        st_400, _, _ = self.req('POST', '/api/price-adjudication/batch-switch-normal', {'groupIds': 'bad'}, cookie=admin_cookie)
+        self.assertEqual(st_400, 400)
+        st_200, body, _ = self.req('POST', '/api/price-adjudication/batch-switch-normal', {'groupIds': ['missing']}, cookie=admin_cookie)
+        self.assertEqual(st_200, 200)
+        self.assertEqual((body['ok'], body['switched'], body['noNormalCandidate']), (True, 0, 1))
 
 
 if __name__ == '__main__':

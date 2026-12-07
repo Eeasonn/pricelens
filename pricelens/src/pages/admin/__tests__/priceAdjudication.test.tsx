@@ -47,13 +47,22 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
       };
     }),
     ignoreIssuesBatch: vi.fn(async (ids: string[]) => ({ ok: true, ignored: ids.length, missing: [] })),
+    batchSwitchNormalCandidates: vi.fn(async (ids: string[]) => ({
+      ok: true,
+      switched: ids.includes('G2') ? 1 : 0,
+      alreadyNormal: 0,
+      noNormalCandidate: ids.includes('G1') ? 1 : 0,
+      switchedGroupIds: ids.includes('G2') ? ['G2'] : [],
+      restoreRows: ids.includes('G2') ? [{ 行ID: 'P2001', 采信: '' }, { 行ID: 'P2002', 采信: '是' }] : [],
+      backupId: 'BK-BATCH-NORM',
+    })),
     writeRows: vi.fn(async () => ({ results: [], summary: { update: 1, new: 0, unchanged: 0, error: 0 }, backupId: 'BK-ADJ-1', deleted: 4 })),
     refreshPack: vi.fn(async () => ({ ok: true, reason: null })),
   };
 });
 
 import PriceDetailPage from '../PriceDetailPage';
-import { fetchAdjudicationDetail, fetchAdjudicationQueue, ignoreIssuesBatch, refreshPack, writeRows } from '../../../data/adminApi';
+import { batchSwitchNormalCandidates, fetchAdjudicationDetail, fetchAdjudicationQueue, ignoreIssuesBatch, refreshPack, writeRows } from '../../../data/adminApi';
 
 if (typeof window !== 'undefined' && !window.matchMedia) {
   Object.defineProperty(window, 'matchMedia', {
@@ -194,6 +203,10 @@ beforeEach(() => {
     adoptedRowId: '',
     pickedRowId: 'P2002',
     rulePickedRowId: 'P2001',
+    normalCandidateRowId: 'P2001',
+    normalCandidatePrice: 4299,
+    normalCandidateLabel: 'Black',
+    baselinePrice: 4250,
     anomalyKinds: ['outlier'],
     anomalyLabels: ['极值'],
     groupFilters: { 国家编码: 'AE', 平台: 'Noon', 型号: 'Pura 80 Ultra', 周: '2026W48' },
@@ -326,6 +339,7 @@ beforeEach(() => {
             trusted: false,
             isPicked: false,
             isRulePicked: true,
+            isNormalRecommended: true,
             diffFromMinPct: 0,
             url: '',
             screenshot: '',
@@ -612,5 +626,36 @@ describe('价格裁决工作台（3 类核心异常 + 快选批量裁决 + 多�
       'Mate 80 Pro:2026W47',
       'Pura 80 Ultra:2026W47',
     ]);
+  });
+
+  it('全选可切正常项 + 批量切至正常候选：调用专用后端接口、支持一键撤销并在候选卡标出「推荐正常候选」', async () => {
+    renderPage();
+    await screen.findByTestId('adj-cand-0');
+
+    // G2 为唯一有 normalCandidateRowId 的组，点「全选可切正常项（1）」只选中 G2
+    const pickSwitchable = screen.getByTestId('adj-select-switchable');
+    expect(pickSwitchable.textContent).toContain('1');
+    fireEvent.click(pickSwitchable);
+
+    const batchBtn = await screen.findByTestId('adj-batch-normal-btn');
+    expect(batchBtn.textContent).toContain('批量切至正常候选（1）');
+    fireEvent.click(batchBtn);
+
+    await waitFor(() => expect(batchSwitchNormalCandidates).toHaveBeenCalledWith(['G2']));
+    expect(refreshPack).toHaveBeenCalledTimes(1);
+
+    // 验证撤销条可还原 restoreRows
+    const undoBtn = await screen.findByTestId('adj-undo-btn');
+    fireEvent.click(undoBtn);
+    await waitFor(() => expect(writeRows).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(writeRows).mock.calls[0][1]).toEqual([
+      { 行ID: 'P2001', 采信: '' },
+      { 行ID: 'P2002', 采信: '是' },
+    ]);
+
+    // 切到 G2 查看候选卡上的「推荐正常候选」标签
+    fireEvent.click(screen.getByTestId('adj-item-G2'));
+    const judge = await screen.findByTestId('adj-judge-pane');
+    await waitFor(() => expect(within(judge).getByText('推荐正常候选')).toBeTruthy());
   });
 });

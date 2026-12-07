@@ -14,6 +14,7 @@ import { dimChannel, dimRegion } from '../../data';
 import { useConfigVersion } from '../../state/benchmark';
 import {
   apiErrorText,
+  batchSwitchNormalCandidates,
   fetchAdjudicationDetail,
   fetchAdjudicationQueue,
   fetchAllRows,
@@ -853,6 +854,7 @@ export default function PriceAdjudicationView({
     try {
       await writeRows('价格主表', rec.restoreRows, [], `撤销采信-${rec.groupId}`, { patch: true });
       const refreshed = await refreshPack();
+      detailCacheRef.current.clear();
       const restoredAdopted = rec.restoreRows.find((r) => (r['采信'] || '').trim() === '是');
       setSessionDone((prev) => {
         const next = new Set(prev);
@@ -924,6 +926,43 @@ export default function PriceAdjudicationView({
   );
 
   const selectedIdList = useMemo(() => items.filter((it) => selectedGroupIds.has(it.id)).map((it) => it.id), [items, selectedGroupIds]);
+  const switchableLoadedIds = useMemo(() => items.filter((it) => Boolean(it.normalCandidateRowId)).map((it) => it.id), [items]);
+  const selectedSwitchableIds = useMemo(
+    () => items.filter((it) => selectedGroupIds.has(it.id) && Boolean(it.normalCandidateRowId)).map((it) => it.id),
+    [items, selectedGroupIds],
+  );
+
+  const handleBatchSwitchNormal = async (): Promise<void> => {
+    if (!canEdit || !selectedIdList.length || batchBusy) return;
+    setBatchBusy('normal');
+    try {
+      const res = await batchSwitchNormalCandidates(selectedIdList);
+      if (res.switched > 0) {
+        const refreshed = await refreshPack();
+        if (res.restoreRows?.length) {
+          showUndoToast({
+            groupId: res.switchedGroupIds?.[0] ?? selectedIdList[0],
+            label: `已切至正常候选 ${res.switched} 组${refreshed.ok ? '，前台取价已刷新' : ''}`,
+            restoreRows: res.restoreRows,
+          });
+        }
+        setSessionDone((prev) => new Set([...prev, ...(res.switchedGroupIds ?? [])]));
+        setSelectedGroupIds(new Set());
+        detailCacheRef.current.clear();
+        const skipCount = (res.noNormalCandidate ?? 0) + (res.alreadyNormal ?? 0);
+        message.success(
+          `已将 ${res.switched} 组切换为正常候选${skipCount > 0 ? `（已跳过 ${skipCount} 组无替代正常候选）` : ''}${refreshNote(refreshed)}`,
+        );
+        onMutated();
+      } else {
+        message.info('所选取价组暂无可切换的正常替代候选');
+      }
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBatchBusy(null);
+    }
+  };
 
   const handleBatchAdoptRule = async (): Promise<void> => {
     if (!canEdit || !selectedIdList.length || batchBusy) return;
@@ -1298,6 +1337,15 @@ export default function PriceAdjudicationView({
           <Button
             size="small"
             type="primary"
+            loading={batchBusy === 'normal'}
+            disabled={selectedSwitchableIds.length === 0 || !!batchBusy}
+            data-testid="adj-batch-normal-btn"
+            onClick={() => void handleBatchSwitchNormal()}
+          >
+            批量切至正常候选（<span className="tnum">{formatInt(selectedSwitchableIds.length)}</span>）
+          </Button>
+          <Button
+            size="small"
             loading={batchBusy === 'adopt'}
             disabled={!!batchBusy}
             data-testid="adj-batch-adopt-btn"
@@ -1411,6 +1459,16 @@ export default function PriceAdjudicationView({
                 >
                   <span style={{ fontSize: adminFont.body, color: color.body }}>全选当前已加载</span>
                 </Checkbox>
+                <Button
+                  size="small"
+                  type="link"
+                  data-testid="adj-select-switchable"
+                  disabled={switchableLoadedIds.length === 0 || !!batchBusy}
+                  style={{ padding: 0, height: 'auto', fontSize: adminFont.body }}
+                  onClick={() => setSelectedGroupIds(new Set(switchableLoadedIds))}
+                >
+                  全选可切正常项（<span className="tnum">{formatInt(switchableLoadedIds.length)}</span>）
+                </Button>
                 {selectedGroupIds.size > 0 && (
                   <Button
                     size="small"
@@ -1622,6 +1680,8 @@ export default function PriceAdjudicationView({
                       )}
 
                       <div className="lpl-adj-cbadge">
+                        {c.isNormalRecommended && <StatusTag tone="new">推荐正常候选</StatusTag>}
+                        {c.isImplausiblyLow && <StatusTag tone="warn">超低脏价已排除</StatusTag>}
                         {c.trusted && <StatusTag tone="new">已采信</StatusTag>}
                         {c.isRulePicked && <span className="lpl-adj-tag">规则取价</span>}
                       </div>

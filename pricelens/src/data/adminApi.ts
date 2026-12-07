@@ -157,6 +157,10 @@ export interface AdjudicationQueueItem {
   adoptedRowId: string;
   pickedRowId: string;
   rulePickedRowId: string;
+  normalCandidateRowId?: string;
+  normalCandidatePrice?: number | null;
+  normalCandidateLabel?: string;
+  baselinePrice?: number | null;
   anomalyKinds: CleanKind[];
   anomalyLabels: string[];
   groupFilters: Record<string, string>;
@@ -187,6 +191,8 @@ export interface AdjudicationCandidate {
   trusted: boolean;
   isPicked: boolean;
   isRulePicked: boolean;
+  isNormalRecommended?: boolean;
+  isImplausiblyLow?: boolean;
   diffFromMinPct: number | null;
   url: string;
   screenshot: string;
@@ -545,6 +551,7 @@ export interface RawIncrementalSummary {
   unchangedExisting: number;
   skippedExisting: number;
   duplicateInFile: number;
+  weekAlignedCount?: number;
 }
 
 export interface ImportResult extends WriteResult {
@@ -588,6 +595,7 @@ export interface RawCleanPreview {
   entityCheck: EntityCheckResult;
   updateMode?: RawUpdateMode;
   incrementalSummary?: RawIncrementalSummary;
+  savedAliasesApplied?: number;
   validationSummary: Summary;
   validationErrors: RowResult[];
   cleanedSample: TableRow[];
@@ -834,6 +842,22 @@ export async function fetchAdjudicationQueue(params: {
 export async function fetchAdjudicationDetail(groupId: string): Promise<AdjudicationDetailResult> {
   requireServer();
   return call<AdjudicationDetailResult>(`/api/price-adjudication/${enc(groupId)}`);
+}
+
+export interface BatchSwitchNormalResult {
+  ok: boolean;
+  switched: number;
+  alreadyNormal: number;
+  noNormalCandidate: number;
+  switchedGroupIds: string[];
+  restoreRows: TableRow[];
+  backupId: string | null;
+  tablesVersion?: string | null;
+}
+
+export async function batchSwitchNormalCandidates(groupIds: string[]): Promise<BatchSwitchNormalResult> {
+  requireServer();
+  return call<BatchSwitchNormalResult>('/api/price-adjudication/batch-switch-normal', json({ groupIds }, ifMatchHeader()));
 }
 
 // ---------------- 账号与权限（admin 专属） ----------------

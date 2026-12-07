@@ -193,6 +193,16 @@ export function RawPriceCleanerPanel({
           <StatusTag tone={inc.duplicateInFile > 0 ? 'warn' : 'neutral'}>
             <span className="tnum">重复剔除 {formatInt(inc.duplicateInFile)}</span>
           </StatusTag>
+          {(inc.weekAlignedCount ?? 0) > 0 && (
+            <StatusTag tone="neutral">
+              <span className="tnum">周次按采集日对齐 {formatInt(inc.weekAlignedCount ?? 0)}</span>
+            </StatusTag>
+          )}
+          {(preview.savedAliasesApplied ?? 0) > 0 && (
+            <StatusTag tone="ok">
+              <span className="tnum">已复用记忆映射 {formatInt(preview.savedAliasesApplied ?? 0)}</span>
+            </StatusTag>
+          )}
           <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
             新增 {formatInt(inc.insertedNew)} · 更新 {formatInt(inc.updatedExisting)} · 未变跳过{' '}
             {formatInt(inc.unchangedExisting)} · 重复剔除 {formatInt(inc.duplicateInFile)}

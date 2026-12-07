@@ -272,6 +272,17 @@ describe('Batch 4 · ImportPanel 实体核对与原始全量表自动接力', ()
       totalRawRows: 4,
       cleanedCount: 3,
       reviewCount: 1,
+      updateMode: 'incremental',
+      incrementalSummary: {
+        totalCleaned: 3,
+        insertedNew: 2,
+        updatedExisting: 1,
+        unchangedExisting: 0,
+        skippedExisting: 0,
+        duplicateInFile: 0,
+        weekAlignedCount: 2,
+      },
+      savedAliasesApplied: 1,
       entityCheck: {
         newCountries: [],
         newProducts: [{ industry: '手机', brand: 'B1', model: 'NewRaw1', rowCount: 1, sampleLines: [2] }],

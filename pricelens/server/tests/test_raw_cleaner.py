@@ -501,6 +501,75 @@ class RawCleanerUnitTest(unittest.TestCase):
             T.TABLES['国家默认平台']['columns'] = orig_cols
             self.store.columns['国家默认平台'] = orig_cols
 
+    def test_weekly_incremental_live_vocab_aliases_week_alignment_and_new_configs(self):
+        """每周仅传当周原始全量表：现网规格词典对齐、晚采周次自动对齐、新配置自动入树与记忆别名持久化复用。"""
+        import tables as T
+        # 为夹具增加穿戴 aluminium/polymer、音频、PC 处理器行，模拟真实线上表词汇特征
+        tree_ext = list(self.store.tables['产品树']) + [
+            {**self.store.tables['产品树'][0], '行ID': 'T0000010', '产业': '穿戴', '品牌': 'APPLE', '型号': 'Watch SERIES 11', '系列': 'Watch S', '传播名': '', '是否我司': '否', '配置1': '46mm', '配置2': ''},
+            {**self.store.tables['产品树'][0], '行ID': 'T0000011', '产业': '穿戴', '品牌': 'HUAWEI', '型号': 'Watch Fit 4', '系列': 'Watch Fit', '传播名': '', '是否我司': '是', '配置1': '42mm', '配置2': ''},
+            {**self.store.tables['产品树'][0], '行ID': 'T0000012', '产业': '音频', '品牌': 'HUAWEI', '型号': 'FreeBuds SE 2', '系列': 'FreeBuds', '传播名': '', '是否我司': '是', '配置1': '', '配置2': ''},
+            {**self.store.tables['产品树'][0], '行ID': 'T0000013', '产业': 'PC', '品牌': 'LENOVO', '型号': 'IdeaPad Slim 3', '系列': 'IdeaPad', '传播名': '', '是否我司': '否', '配置1': 'i5-13420H', '配置2': '16+512GB'},
+        ]
+        price_ext = list(self.store.tables['价格主表']) + [
+            {**self.store.tables['价格主表'][0], '行ID': 'P0000101', '产业': '穿戴', '品牌': 'APPLE', '型号': 'Watch SERIES 11', '配置1': '46mm', '配置2': '', '网络制式': '蓝牙', '材质': 'aluminium', '颜色': 'Silver'},
+            {**self.store.tables['价格主表'][0], '行ID': 'P0000102', '产业': '穿戴', '品牌': 'HUAWEI', '型号': 'Watch Fit 4', '配置1': '42mm', '配置2': '', '网络制式': '', '材质': 'polymer', '颜色': 'Black'},
+            {**self.store.tables['价格主表'][0], '行ID': 'P0000103', '产业': '音频', '品牌': 'HUAWEI', '型号': 'FreeBuds SE 2', '配置1': '', '配置2': '', '网络制式': '', '材质': '', '颜色': 'Ceramic White'},
+            {**self.store.tables['价格主表'][0], '行ID': 'P0000104', '产业': 'PC', '品牌': 'LENOVO', '型号': 'IdeaPad Slim 3', '配置1': 'i5-13420H', '配置2': '16+512GB', '网络制式': '', '材质': '', '颜色': ':16 STO:512'},
+        ]
+        T.save_table(self.tmp, '产品树', T.TABLES['产品树']['columns'], tree_ext)
+        T.save_table(self.tmp, '价格主表', T.TABLES['价格主表']['columns'], price_ext)
+        self.store = Store(self.tmp)
+
+        weekly_rows = [
+            # 1) 穿戴 aluminium & polymer（与现网穿戴材质口径完全一致，且周格式为 202649）
+            _raw_row(week='202649', date='2026-12-02', country='SA', ccy='SAR', fx='3.75', ind='穿戴', brand='APPLE', model='Watch SERIES 11', spec='46mm 蓝牙 aluminium Starlight', platform='Amazon', store='Official', price='1599'),
+            # 2) 音频 Ceramic White（音频现网不使用材质，保留在颜色列）
+            _raw_row(week='2026年第49周', date='2026-12-02', country='SA', ccy='SAR', fx='3.75', ind='音频', brand='HUAWEI', model='FreeBuds SE 2', spec='Ceramic White', platform='Amazon', store='Official', price='199'),
+            # 3) 手机 Shine Titanium + 晚采日期与周期偏差（W48 写成 W49 采集日期 2026-12-02 → 自动对齐 2026W49）
+            _raw_row(week='2026W48', date='2026-12-02', country='SA', ccy='SAR', fx='3.75', ind='手机', brand='HUAWEI', model='Huawei Pura 80', spec='16+1TB Shine Titanium', platform='Amazon', store='Official', price='3999'),
+            # 4) PC 多词颜色 ':16 STO:512' 不污染配置1 'i5-13420H'
+            _raw_row(week='W49', date='2026-12-02', country='SA', ccy='SAR', fx='3.75', ind='PC', brand='LENOVO', model='IdeaPad Slim 3', spec='i5-13420H 16+512GB :16 STO:512', platform='Amazon', store='Official', price='2499'),
+        ]
+        xlsx_bytes = _make_multisheet_xlsx([('全量数据', RAW_BILINGUAL_COLS, weekly_rows)])
+
+        prev = self.store.preview_raw_upload(xlsx_bytes, {'updateMode': 'incremental'})
+        self.assertEqual(prev['cleanedCount'], 4)
+        self.assertEqual(prev['incrementalSummary']['weekAlignedCount'], 1)
+        self.assertEqual([p['rawModel'] for p in prev['entityCheck']['similarProducts']], ['Huawei Pura 80'])
+        by_m = {r['型号']: r for r in prev['cleanedSample']}
+        self.assertEqual(by_m['Watch SERIES 11']['材质'], 'aluminium')
+        self.assertEqual(by_m['Watch SERIES 11']['周'], '2026W49')
+        self.assertEqual((by_m['FreeBuds SE 2']['材质'], by_m['FreeBuds SE 2']['颜色']), ('', 'Ceramic White'))
+        self.assertEqual((by_m['IdeaPad Slim 3']['配置1'], by_m['IdeaPad Slim 3']['配置2'], by_m['IdeaPad Slim 3']['颜色']), ('i5-13420H', '16+512GB', ':16 STO:512'))
+
+        decisions = {
+            'updateMode': 'incremental',
+            'modelMap': {'手机|HUAWEI|Huawei Pura 80': {'brand': 'HUAWEI', 'model': 'Pura 80'}},
+        }
+        prev_mapped = self.store.preview_raw_upload(xlsx_bytes, decisions)
+        self.assertEqual(prev_mapped['validationSummary']['error'], 0, prev_mapped['validationErrors'])
+        p80_mapped = next(r for r in prev_mapped['cleanedSample'] if r['型号'] == 'Pura 80')
+        self.assertEqual((p80_mapped['周'], p80_mapped['配置1'], p80_mapped['颜色']), ('2026W49', '16+1TB', 'Shine Titanium'))
+
+        # 确认别名映射并入库（仅传当周数据，保留历史 W46-W48，并新增 W49 到时间匹配 + 新配置 16+1TB 自动进产品树）
+        res_a = self.store.apply_raw_clean(xlsx_bytes, decisions=decisions, operator='admin')
+        self.assertEqual(res_a['summary']['new'], 4)
+
+        self.assertTrue(any(r['周'] == '2026W48' for r in self.store.tables['价格主表']))
+        self.assertTrue(any(r['周'] == '2026W49' and r['配置1'] == '16+1TB' and r['颜色'] == 'Shine Titanium' for r in self.store.tables['价格主表']))
+        self.assertTrue(any(r['周'] == '2026W49' for r in self.store.tables['时间匹配']))
+        self.assertTrue(any(r['型号'] == 'Pura 80' and r['配置1'] == '16+1TB' and r['传播名'] == 'Huawei Pura 80' for r in self.store.tables['产品树']))
+
+        # 下周不传 modelMap 也能自动复用持久化在 raw-aliases.json 的别名
+        next_week_rows = [_raw_row(week='2026W50', date='2026-12-09', country='SA', ccy='SAR', fx='3.75', ind='手机', brand='HUAWEI', model='Huawei Pura 80', spec='12+256GB', platform='Amazon', store='Official', price='3100')]
+        xlsx_w50 = _make_multisheet_xlsx([('全量数据', RAW_BILINGUAL_COLS, next_week_rows)])
+        prev_50 = self.store.preview_raw_upload(xlsx_w50, {'updateMode': 'incremental'})
+        self.assertEqual(prev_50['validationSummary']['error'], 0, prev_50['validationErrors'])
+        self.assertGreaterEqual(prev_50.get('savedAliasesApplied', 0), 1)
+        self.assertEqual(prev_50['cleanedSample'][0]['型号'], 'Pura 80')
+        self.assertEqual(prev_50['entityCheck']['similarProducts'], [])
+
 
 class RawCleanerServerApiTest(unittest.TestCase):
     @classmethod

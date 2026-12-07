@@ -1,10 +1,10 @@
 // ============================================================
-// 服务器部署包装配（11 张表 + 三层 RBAC + 局域网共享 + 访问运营统计）
+// 服务器部署包装配（12 张表 + 三层 RBAC + 局域网共享 + 访问运营统计）
 // npm run server:bundle -- [--no-build] [--no-smoke] [--with-wheels] [--force]
 // 产出 PriceLens-Server-<日期>/
-//   ├─ server.py / store.py / tables.py / validate.py / pack_builder.py / auth.py / analytics.py / xlsx_io.py …
+//   ├─ server.py / store.py / tables.py / validate.py / pack_builder.py / raw_cleaner.py / auth.py / analytics.py / xlsx_io.py …
 //   ├─ web/                           前端静态文件（= dist）
-//   ├─ data/tables/                   11 张表（权威数据，取本机 server/data/tables 现货；缺表时补空表头）
+//   ├─ data/tables/                   12 张表（权威数据，取本机 server/data/tables 现货；缺表时补空表头）
 //   ├─ data/latest-pack.json          最近一次打包的落盘副本（无读取方；服务器启动时从 data/tables/*.csv 现打进内存）
 //   ├─ 启动PriceLens（局域网共享）.bat
 //   ├─ 启动PriceLens（仅本机）.bat
@@ -68,7 +68,7 @@ const serverPy = readdirSync(serverDir)
 for (const f of serverPy) copyFileSync(join(serverDir, f), join(outDir, f));
 cpSync(distDir, join(outDir, 'web'), { recursive: true });
 
-// ---- 11 张表（权威数据；构建机缺某张表时按 server/tables.py 列定义补空表头）----
+// ---- 12 张表（权威数据；构建机缺某张表时按 server/tables.py 列定义补空表头）----
 const liveTables = join(liveData, 'tables');
 const tableColumns = JSON.parse(
   execFileSync(
@@ -130,10 +130,10 @@ writeFileSync(
     '本文件夹是服务器的数据。日常维护请用应用里的「数据管理」（需要管理员或数据维护员登录）：',
     '查看 / 改单元格 / 导出模板 / 导入 / 备份恢复 / 数据清洁检查都在那里完成，保存即生效。',
     '',
-    '【11 张表 · tables/】',
+    `【${TABLE_NAMES.length} 张表 · tables/】`,
     '  价格主表.csv   唯一价格真相：周 × 版本 × 国家 × 平台 × 品牌 × 型号 × 配置1-4 × 次要配置一行',
     '  销量表.csv / 对标表.csv / 大促表.csv / 档位阶梯.csv / 时间匹配.csv',
-    '  产品树.csv / 链接运营表.csv / 国家默认平台.csv / 对比品牌配置.csv / 补采任务.csv',
+    '  产品树.csv / 链接运营表.csv / 国家默认平台.csv / 国家产业默认呈现.csv / 对比品牌配置.csv / 补采任务.csv',
     '  每张表首列「行ID」由系统分配，不要手改。',
     '  服务器停机时也可以直接编辑这些 csv（UTF-8 或 GBK 均可），改完直接重启服务器即可生效',
     '  （服务器启动时会自动从 data/tables/*.csv 重新打包进内存；也可运行上一级「重建数据.bat」预先验证）。',
@@ -304,7 +304,7 @@ writeFileSync(
     '  pause',
     '  exit /b 0',
     ')',
-    'echo 正在按 data/tables 的 11 张表校验并重新打包（约 10 秒，请勿关闭窗口）…',
+    'echo 正在按 data/tables 的 ' + `${TABLE_NAMES.length}` + ' 张表校验并重新打包（约 10 秒，请勿关闭窗口）…',
     'python -X utf8 server.py --rebuild',
     'if errorlevel 1 (',
     '  echo.',
@@ -476,7 +476,7 @@ writeFileSync(
     `代码版本：${git(['rev-parse', 'HEAD']) || '未知'}（分支 ${git(['rev-parse', '--abbrev-ref', 'HEAD']) || '未知'}）`,
     versionDirtyNote(dirtyFiles),
     ``,
-    `数据（data/tables，11 张表）：`,
+    `数据（data/tables，${TABLE_NAMES.length} 张表）：`,
     ...inventory.tables.map((t) => `  ${t}`),
     smoke ? `  打包结果：周 ${(dims.time || []).length} · SKU ${(dims.product || []).length} · 对标 ${(dims.benchmark || []).length} · 打包时间 ${(smoke.pack?.generatedAt || '').slice(0, 19)}` : '  打包结果：（未冒烟）',
     ``,
@@ -539,13 +539,13 @@ const usage = `# PriceLens 内网服务器版（局域网共享部署）· ${ymd
 ## 4. 包里带了什么
 
 - **前端 + 服务器**：同一套代码构建，与 \`VERSION.txt\` 中的代码版本一致。
-- **11 张表**：\`data/tables/\`（${inventory.tables.join('、')}），已在包内打包，首次启动即可用。
+- **${TABLE_NAMES.length} 张表**：\`data/tables/\`（${inventory.tables.join('、')}），已在包内打包，首次启动即可用。
 
-## 5. 日常维护数据
+## 5. 日常维护与每周原始全量表增量导入
 
-- 在线：管理员或数据维护员进入「数据管理」——查看、改单元格、导出模板、导入（逐行校验，有错默认整批不入库）、数据清洁检查、补采任务管理。保存即重新打包，全员刷新即刻生效。
-- 备份恢复：每次写入前自动备份至 \`data/backups/\`，管理员可在「备份恢复」一键回滚。
-- 离线：服务器停机时可直接改 \`data/tables/*.csv\`，改完重启服务器即可生效（服务器启动时会自动从 csv 重新打包进内存；也可运行 \`重建数据.bat\` 预先验证）。
+- **每周原始全量表增量导入（推荐）**：管理员或数据维护员进入「数据管理 → **价格明细** → **导入** → **原始全量表智能清洗**」，只需上传**当周原始全量表 .xlsx / .csv**（不必带历史周次）。系统默认使用 **「增量更新（推荐）」** 模式：自动剥离双语表头、按现网各产业口径拆分规格、对齐晚采周次与品牌别名，仅新增新行与更新有变化的行，自动扩展 \`时间匹配.csv\` / \`产品树.csv\` 并保留历史周次与人工「采信」标记（还支持「仅追加新行」与「整表替换」）。
+- **在线维护与批量纠偏**：「价格明细 → 裁决」支持「全选可切正常项 + 批量切至正常候选」及批量改价/补采；保存即自动重建数据包，全员刷新即刻生效。
+- **备份恢复与离线编辑**：每次写入前自动备份至 \`data/backups/\`，管理员可在「备份恢复」一键回滚；服务器停机时也可直接改 \`data/tables/*.csv\`，重启服务器或运行 \`重建数据.bat\` 即生效。
 
 ## 6. 部署后验证清单
 

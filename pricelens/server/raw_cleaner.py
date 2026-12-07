@@ -8,7 +8,7 @@ import difflib
 import io
 import re
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 
 import tables
@@ -75,6 +75,9 @@ _GENERIC_INDUSTRY_MAP = {
 }
 
 _WEEK_FLEX_RE = re.compile(r'^\s*([0-9]{4})\s*[-_/]?\s*W?\s*([0-9]{1,2})\s*$', re.I)
+_WEEK_ZH_RE = re.compile(r'^\s*([0-9]{4})\s*年?\s*第?\s*([0-9]{1,2})\s*周\s*$')
+_WEEK_SHORT_RE = re.compile(r'^\s*W\s*([0-9]{1,2})\s*$', re.I)
+_WEEK_6DIG_RE = re.compile(r'^\s*([0-9]{4})([0-9]{2})\s*$')
 _TIME_SUFFIX_RE = re.compile(r'(?:[\sT]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:\.[0-9]+)?(?:\s*(?:Z|[+-][0-9]{2}:?[0-9]{2}))?)\s*$', re.I)
 _EXCEL_SERIAL_RE = re.compile(r'^[0-9]{5}(?:\.[0-9]+)?$')
 _ASCII_INT_RE = re.compile(r'^[0-9]+$')
@@ -238,7 +241,18 @@ _MATERIAL_RULES = (
     (re.compile(r'陶瓷|ceramic', re.I), '陶瓷'),
     (re.compile(r'真皮|皮革|leather', re.I), '真皮'),
     (re.compile(r'氟橡胶|硅胶|fluoroelastomer|silicone|rubber', re.I), '氟橡胶'),
+    (re.compile(r'聚合物|polymer', re.I), '聚合物'),
 )
+
+_MATERIAL_SYNONYMS = {
+    '钛金属': frozenset({'钛金属', '钛合金', 'titanium'}),
+    '不锈钢': frozenset({'不锈钢', 'stainless', 'stainlesssteel'}),
+    '铝合金': frozenset({'铝合金', '铝金属', 'aluminum', 'aluminium'}),
+    '陶瓷': frozenset({'陶瓷', 'ceramic'}),
+    '真皮': frozenset({'真皮', '皮革', 'leather'}),
+    '氟橡胶': frozenset({'氟橡胶', '硅胶', 'fluoroelastomer', 'silicone', 'rubber'}),
+    '聚合物': frozenset({'聚合物', 'polymer'}),
+}
 
 _TABLET_NET_RULES = (
     (re.compile(r'(?<![A-Za-z0-9])(?:wi-?fi|wlan|无线)(?![A-Za-z0-9])', re.I), 'WiFi'),
@@ -376,9 +390,17 @@ def _normalize_industry(raw_ind):
 def _normalize_week(raw_week, crawl_date):
     w = str(raw_week or '').strip()
     if w:
-        m = _WEEK_FLEX_RE.match(w)
-        if m and 'w' in w.lower():
-            norm = f'{int(m.group(1)):04d}W{int(m.group(2)):02d}'
+        for pat in (_WEEK_FLEX_RE, _WEEK_ZH_RE, _WEEK_6DIG_RE):
+            m = pat.match(w)
+            if m and ('w' in w.lower() or '周' in w or pat is _WEEK_6DIG_RE):
+                wk_num = int(m.group(2))
+                if 1 <= wk_num <= 53:
+                    norm = f'{int(m.group(1)):04d}W{wk_num:02d}'
+                    if V.iso_week_bounds(norm) is not None:
+                        return norm
+        ms = _WEEK_SHORT_RE.match(w)
+        if ms and crawl_date and len(crawl_date) >= 4 and crawl_date[:4].isdigit():
+            norm = f'{crawl_date[:4]}W{int(ms.group(1)):02d}'
             if V.iso_week_bounds(norm) is not None:
                 return norm
     if crawl_date:
@@ -395,8 +417,67 @@ def _normalize_bundle(raw_val):
     return '否'
 
 
-def parse_spec_generic(spec, industry=''):
-    """纯正则从合并「型号规格」文本拆解出标准配置列与颜色。零具体型号 / 品牌逻辑。"""
+def _live_spec_vocab(store_tables):
+    """从现有 价格主表 + 产品树 动态归纳各产业的材质/网络制式口径及 PC 处理器名录（零硬编码实体）。"""
+    industries_seen = set()
+    ind_uses_mat = set()
+    ind_uses_net = set()
+    mat_counts = defaultdict(Counter)
+    net_counts = defaultdict(Counter)
+    pc_cpus_bm = defaultdict(set)
+    pc_cpus_all = set()
+
+    for table_name in ('价格主表', '产品树'):
+        for r in (store_tables.get(table_name) or ()):
+            ind = (r.get('产业') or '').strip()
+            if not ind:
+                continue
+            industries_seen.add(ind)
+            mat = (r.get('材质') or '').strip()
+            net = (r.get('网络制式') or '').strip()
+            if mat:
+                ind_uses_mat.add(ind)
+                mat_counts[ind][mat] += 1
+            if net:
+                ind_uses_net.add(ind)
+                net_counts[ind][net] += 1
+            if ind == 'PC':
+                c1 = (r.get('配置1') or '').strip()
+                if c1:
+                    pc_cpus_all.add(c1)
+                    br = (r.get('品牌') or '').strip()
+                    mo = (r.get('型号') or '').strip()
+                    if br and mo:
+                        pc_cpus_bm[(br, mo)].add(c1)
+
+    mat_canon_by_ind = {}
+    raw_mats_by_ind = {}
+    for ind, cnt in mat_counts.items():
+        canon_map = {}
+        raw_list = []
+        for val, _ in cnt.most_common():
+            vnk = V.nk(val)
+            raw_list.append(val)
+            for zh_key, syns in _MATERIAL_SYNONYMS.items():
+                if val in syns or vnk in syns:
+                    canon_map.setdefault(zh_key, val)
+        mat_canon_by_ind[ind] = canon_map
+        raw_mats_by_ind[ind] = sorted(set(raw_list), key=len, reverse=True)
+
+    return {
+        'industries_seen': industries_seen,
+        'ind_uses_mat': ind_uses_mat,
+        'ind_uses_net': ind_uses_net,
+        'mat_canon_by_ind': mat_canon_by_ind,
+        'raw_mats_by_ind': raw_mats_by_ind,
+        'net_counts': net_counts,
+        'pc_cpus_bm': {k: sorted(v, key=len, reverse=True) for k, v in pc_cpus_bm.items()},
+        'pc_cpus_all': sorted(pc_cpus_all, key=len, reverse=True),
+    }
+
+
+def parse_spec_generic(spec, industry='', live_vocab=None, brand='', model=''):
+    """纯正则从合并「型号规格」文本拆解出标准配置列与颜色。传入 live_vocab 时自动对齐现网口径，零具体型号/品牌逻辑。"""
     text = re.sub(r'\s+', ' ', str(spec or '').strip())
     out = {'配置1': '', '配置2': '', '网络制式': '', '材质': '', '颜色': ''}
     if not text:
@@ -428,22 +509,40 @@ def parse_spec_generic(spec, industry=''):
             work = work.replace(token, ' ', 1).strip()
             break
 
+    allow_net = (live_vocab is None) or (industry not in live_vocab['industries_seen']) or (industry in live_vocab['ind_uses_net'])
     net = ''
-    net_rules = _TABLET_NET_RULES if industry == '平板' else _WEARABLE_NET_RULES if industry == '穿戴' else _GENERIC_NET_RULES
-    for pat, canon in net_rules:
-        if pat.search(work):
-            net = canon
-            work = pat.sub(' ', work).strip()
-            break
+    if allow_net:
+        net_rules = _TABLET_NET_RULES if industry == '平板' else _WEARABLE_NET_RULES if industry == '穿戴' else _GENERIC_NET_RULES
+        for pat, canon in net_rules:
+            if pat.search(work):
+                net = canon
+                work = pat.sub(' ', work).strip()
+                break
 
+    allow_mat = (live_vocab is None) or (industry not in live_vocab['industries_seen']) or (industry in live_vocab['ind_uses_mat'])
     material = ''
-    for pat, canon in _MATERIAL_RULES:
-        if pat.search(work):
-            material = canon
-            work = pat.sub(' ', work).strip()
-            break
+    if allow_mat:
+        for pat, canon in _MATERIAL_RULES:
+            if pat.search(work):
+                if live_vocab is not None:
+                    canon_map = live_vocab['mat_canon_by_ind'].get(industry) or {}
+                    material = canon_map.get(canon, canon)
+                else:
+                    material = canon
+                work = pat.sub(' ', work).strip()
+                break
+        if not material and live_vocab is not None:
+            for raw_m in (live_vocab['raw_mats_by_ind'].get(industry) or ()):
+                m_pat = re.compile(rf'(?<![A-Za-z0-9]){re.escape(raw_m)}(?![A-Za-z0-9])', re.I)
+                if m_pat.search(work):
+                    material = raw_m
+                    work = m_pat.sub(' ', work).strip()
+                    break
 
-    rem = re.sub(r'^[\s\-/,|、·]+|[\s\-/,|、·]+$', '', re.sub(r'[\s/,|]+', ' ', work)).strip()
+    def _clean_rem(s):
+        return re.sub(r'^[\s\-/,|、·]+|[\s\-/,|、·]+$', '', re.sub(r'[\s/,|]+', ' ', s)).strip()
+
+    rem = _clean_rem(work)
 
     if industry == '手机':
         out['配置1'] = mem
@@ -468,7 +567,23 @@ def parse_spec_generic(spec, industry=''):
     elif industry == 'PC':
         # PC 支持 配置1(处理器/规格首段) + 配置2(内存存储)
         out['配置2'] = mem
-        if watch_sz:
+        matched_cpu = ''
+        if live_vocab is not None and work:
+            cpu_cands = list(live_vocab['pc_cpus_bm'].get((brand, model)) or ()) + list(live_vocab['pc_cpus_all'] or ())
+            seen_cpu = set()
+            for cpu in cpu_cands:
+                if not cpu or cpu in seen_cpu:
+                    continue
+                seen_cpu.add(cpu)
+                pat_c = re.compile(rf'(?<![A-Za-z0-9]){re.escape(cpu)}(?![A-Za-z0-9])', re.I)
+                if pat_c.search(work):
+                    matched_cpu = cpu
+                    work = pat_c.sub(' ', work, count=1).strip()
+                    rem = _clean_rem(work)
+                    break
+        if matched_cpu:
+            out['配置1'] = matched_cpu
+        elif watch_sz:
             out['配置1'] = watch_sz
         elif screen:
             out['配置1'] = screen
@@ -494,6 +609,26 @@ def parse_spec_generic(spec, industry=''):
 
 def _country_index(store_tables):
     rows = store_tables.get('国家默认平台') or []
+    price_rows = store_tables.get('价格主表') or []
+    price_meta = {}
+    price_names_by_cc = defaultdict(set)
+    for pr in price_rows:
+        cc = (pr.get('国家编码') or '').strip().upper()
+        if not cc:
+            continue
+        p_name = (pr.get('国家名') or '').strip()
+        p_reg = (pr.get('区域') or '').strip()
+        p_ccy = (pr.get('币种') or '').strip()
+        if p_name:
+            price_names_by_cc[cc].add(p_name)
+        cur = price_meta.setdefault(cc, {'name': '', 'region': '', 'currency': ''})
+        if not cur['name'] and p_name:
+            cur['name'] = p_name
+        if not cur['region'] and p_reg:
+            cur['region'] = p_reg
+        if not cur['currency'] and p_ccy:
+            cur['currency'] = p_ccy
+
     by_code = {}
     by_name_nk = {}
     by_ccy = defaultdict(list)
@@ -502,17 +637,21 @@ def _country_index(store_tables):
         code = (r.get('国家编码') or '').strip()
         if not code:
             continue
+        pm = price_meta.get(code.upper(), {})
         rec = {
             'code': code,
-            'name': (r.get('国家名') or '').strip(),
-            'region': (r.get('区域') or '').strip(),
-            'currency': (r.get('币种') or '').strip(),
+            'name': (r.get('国家名') or '').strip() or pm.get('name', ''),
+            'region': (r.get('区域') or '').strip() or pm.get('region', ''),
+            'currency': (r.get('币种') or '').strip() or pm.get('currency', ''),
             'defaultPlatform': (r.get('默认平台') or '').strip(),
         }
         records.append(rec)
         by_code[code.upper()] = rec
         if rec['name']:
             by_name_nk[V.nk(rec['name'])] = rec
+        for alias_name in price_names_by_cc.get(code.upper(), ()):
+            if alias_name:
+                by_name_nk.setdefault(V.nk(alias_name), rec)
         if rec['currency']:
             by_ccy[rec['currency'].upper()].append(rec)
     return by_code, by_name_nk, by_ccy, records
@@ -949,6 +1088,7 @@ def clean_raw_upload(data, store_tables, decisions=None):
 
     by_code, by_name_nk, _, _ = _country_index(store_tables)
     exact_triple, _, _ = _product_index(store_tables)
+    live_vocab = _live_spec_vocab(store_tables)
     catalogs = V.build_catalogs(store_tables)
     known_platforms = catalogs.get('platforms') or set()
 
@@ -1014,6 +1154,7 @@ def clean_raw_upload(data, store_tables, decisions=None):
     )
     out_cols = list(PRICE_TEMPLATE_COLUMNS if need_extra_cols else PRICE_STD_COLUMNS)
     known_brands = catalogs.get('brands') or set()
+    week_aligned_count = 0
 
     for line_no, raw_r in numbered:
         if line_no in skip_lines:
@@ -1021,10 +1162,22 @@ def clean_raw_upload(data, store_tables, decisions=None):
 
         crawl_raw = cell(raw_r, '采集时间') or cell(raw_r, '采集日期')
         crawl_date = _normalize_crawl_date(crawl_raw) or ''
-        week_raw = cell(raw_r, '时间周期') or cell(raw_r, '周')
-        week = _normalize_week(week_raw, crawl_date)
+        week_raw = cell(raw_r, '时间周期') or cell(raw_r, '周') or cell(raw_r, '周次') or cell(raw_r, '周期')
+        week_explicit = _normalize_week(week_raw, '') if week_raw else ''
+        week_from_date = V.iso_week_of(crawl_date) if crawl_date else ''
+        if week_explicit and week_from_date and week_explicit != week_from_date:
+            week = week_from_date
+            week_aligned_count += 1
+        else:
+            week = _normalize_week(week_raw, crawl_date)
 
-        raw_country = cell(raw_r, '国家/地区') or cell(raw_r, '国家编码')
+        raw_country = (
+            cell(raw_r, '国家/地区')
+            or cell(raw_r, '国家编码')
+            or cell(raw_r, '国家')
+            or cell(raw_r, '地区')
+            or cell(raw_r, '国家名')
+        )
         raw_ccy = cell(raw_r, '货币') or cell(raw_r, '币种')
         country_info = _resolve_country_for_raw(raw_country, raw_ccy, by_code, by_name_nk, decisions)
 
@@ -1047,8 +1200,8 @@ def clean_raw_upload(data, store_tables, decisions=None):
         elif isinstance(mapped_model, str) and mapped_model.strip():
             model = mapped_model.strip()
 
-        spec_raw = cell(raw_r, '型号规格')
-        parsed_spec = parse_spec_generic(spec_raw, ind)
+        spec_raw = cell(raw_r, '型号规格') or cell(raw_r, '规格') or cell(raw_r, '配置')
+        parsed_spec = parse_spec_generic(spec_raw, ind, live_vocab=live_vocab, brand=brand, model=model)
         if not parsed_spec['颜色']:
             raw_color = cell(raw_r, '颜色')
             if raw_color:
@@ -1059,7 +1212,7 @@ def clean_raw_upload(data, store_tables, decisions=None):
             canon_plat = (catalogs.get('platform_by_nk') or {}).get(V.nk(platform))
             if canon_plat:
                 platform = canon_plat
-        store_name = cell(raw_r, '显示店铺名称') or cell(raw_r, '店铺名称') or cell(raw_r, '店铺')
+        store_name = cell(raw_r, '显示店铺名称') or cell(raw_r, '店铺名称') or cell(raw_r, '店铺') or cell(raw_r, '店铺名')
         fx_raw = cell(raw_r, '汇率') or cell(raw_r, '汇率(本币/美元)')
         cat_cinfo = (catalogs.get('country_info') or {}).get(country_info['code']) if country_info else {}
         ccy = (
@@ -1070,16 +1223,20 @@ def clean_raw_upload(data, store_tables, decisions=None):
         fx_val = V.parse_float(fx_raw)
         if (fx_val is None or fx_val <= 0) and ccy and ccy in catalogs.get('fx_median', {}):
             fx_val = catalogs['fx_median'][ccy]
-        price_raw = cell(raw_r, '平台成交价-本币') or cell(raw_r, '平台成交价')
+        price_raw = cell(raw_r, '平台成交价-本币') or cell(raw_r, '平台成交价') or cell(raw_r, '成交价') or cell(raw_r, '折后价')
         price_val = V.parse_float(price_raw)
-        rrp_raw = cell(raw_r, '平台建议零售价-本币') or cell(raw_r, '平台划线价')
+        rrp_raw = cell(raw_r, '平台建议零售价-本币') or cell(raw_r, '平台划线价') or cell(raw_r, '划线价') or cell(raw_r, '建议零售价')
         rrp_val = V.parse_float(rrp_raw)
 
-        disc_raw = cell(raw_r, '平台实际折扣率') or cell(raw_r, '平台显示折扣率') or cell(raw_r, '折扣率')
+        disc_raw = cell(raw_r, '平台实际折扣率') or cell(raw_r, '平台显示折扣率') or cell(raw_r, '折扣率') or cell(raw_r, '折扣')
         bundle = _normalize_bundle(cell(raw_r, '是否组合销售') or cell(raw_r, '是否套装'))
         installment = cell(raw_r, '分期付款') or cell(raw_r, '分期')
-        promo = cell(raw_r, '促销政策') or cell(raw_r, '促销权益')
-        url = cell(raw_r, '网址链接', line_no=line_no, prefer_href=True) or cell(raw_r, '链接', line_no=line_no, prefer_href=True)
+        promo = cell(raw_r, '促销政策') or cell(raw_r, '促销权益') or cell(raw_r, '促销')
+        url = (
+            cell(raw_r, '网址链接', line_no=line_no, prefer_href=True)
+            or cell(raw_r, '链接', line_no=line_no, prefer_href=True)
+            or cell(raw_r, '商品链接', line_no=line_no, prefer_href=True)
+        )
         if url and not V.URL_RE.match(url):
             url = ''
         screenshot = cell(raw_r, '截图命名') or cell(raw_r, '截图')
@@ -1257,6 +1414,7 @@ def clean_raw_upload(data, store_tables, decisions=None):
         'unchangedExisting': unchanged_existing,
         'skippedExisting': skipped_existing,
         'duplicateInFile': duplicate_in_file,
+        'weekAlignedCount': week_aligned_count,
     }
     entity_check = build_entity_check(
         '价格主表',

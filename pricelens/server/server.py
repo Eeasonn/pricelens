@@ -350,6 +350,7 @@ def _is_known_protected_path(path):
             "/api/clean-check/batch-ignore",
             "/api/clean-check/log",
             "/api/price-adjudication",
+            "/api/price-adjudication/batch-switch-normal",
             "/api/tables/raw-clean/preview",
             "/api/tables/raw-clean/apply",
             "/api/tables/raw-clean/export",
@@ -912,6 +913,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(res, headers=_etag_headers(res.get("tablesVersion")))
             except ValueError as e:
                 return self._send_json({"error": str(e)}, 400)
+        if path == "/api/price-adjudication/batch-switch-normal" and method == "POST":
+            body = self._json_body()
+            group_ids = body.get("groupIds")
+            if not isinstance(group_ids, list):
+                return self._send_json({"error": "groupIds 必须是数组"}, 400)
+            return self._write(
+                lambda: store.adjudication_batch_switch_normal(
+                    group_ids,
+                    operator=op,
+                    expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                ),
+                reject_status=409,
+                on_ok=lambda out: self._record_event(
+                    "write",
+                    user=op,
+                    role=role,
+                    page="config",
+                    section="price",
+                    detail=f"批量切至正常候选 {out.get('switched', 0)} 组",
+                ),
+            )
         m_adj = ADJ_DETAIL_RE.match(path)
         if m_adj and method == "GET":
             try:
