@@ -247,9 +247,6 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
       配置3: '',
       配置4: '',
       上一代产品: 'PrevModel-X',
-      是否我司: m.own ? '是' : '否',
-      在采国家: firstCc,
-      价格行数: String(m.priceRows),
     }));
 
   const sampleUnit = maintainedModel.units[0];
@@ -263,19 +260,15 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
       平台: samplePlat,
       品牌: maintainedModel.key.split('\u001f')[0] ?? '',
       型号: maintainedModel.name,
-      系列: maintainedModel.key.split('\u001f')[1] ?? '',
       配置1: sampleUnit.config.split(' / ')[0] ?? '',
       配置2: '',
       配置3: '',
       配置4: '',
-      '次要配置·网络制式': '',
-      '次要配置·材质': '',
-      链接1: 'https://example.test/p1',
-      链接2: 'https://example.test/p2',
-      链接3: 'https://example.test/p3',
-      链接4: 'https://example.test/p4',
-      链接5: 'https://example.test/p5',
-      采集行数: '12',
+      网络制式: '',
+      材质: '',
+      链接: 'https://example.test/p1',
+      链接来源: '自动',
+      备注: '',
     },
     {
       行ID: 'L0000002',
@@ -284,15 +277,15 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
       平台: 'Noon',
       品牌: unmaintainedModel.key.split('\u001f')[0] ?? '',
       型号: unmaintainedModel.name,
-      系列: unmaintainedModel.key.split('\u001f')[1] ?? '',
       配置1: unmaintainedModel.units[0]?.config.split(' / ')[0] ?? '',
       配置2: '',
       配置3: '',
       配置4: '',
-      '次要配置·网络制式': '',
-      '次要配置·材质': '',
-      链接1: '',
-      采集行数: '0',
+      网络制式: '',
+      材质: '',
+      链接: '',
+      链接来源: '',
+      备注: '',
     },
   ];
 
@@ -387,7 +380,7 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
     expect(screen.getAllByTestId('product-detail-latest-price').length).toBeGreaterThan(0);
   });
 
-  it('明细表格视图：合入链接运营表 CRUD、链接1..12弹窗、筛选项与 传播名 写回 产品树', async () => {
+  it('明细表格视图：合入链接运营表 CRUD、单链接编辑标人工、筛选项与 传播名 写回 产品树', async () => {
     vi.mocked(fetchAllRows).mockImplementation(async (table) => {
       if (table === '链接运营表') return { total: mockLinkRows.length, rows: mockLinkRows.map((r) => ({ ...r })), columns: [] };
       if (table === '产品树') return { total: allPhoneModels.length, rows: makeMockTreeRows(), columns: [] };
@@ -408,11 +401,11 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
     expect(table.textContent).toContain('L0000002');
     expect(screen.getByTestId('quick-io-链接运营表')).toBeTruthy();
     expect(screen.getByTestId('quick-io-产品树')).toBeTruthy();
+    expect(screen.getByTestId('sync-links-btn')).toBeTruthy();
 
-    // 链接超过 3 条可展开
-    expect(screen.getByText('展开其余 2 个')).toBeTruthy();
-    fireEvent.click(screen.getByText('展开其余 2 个'));
-    expect(screen.getByText('链接5')).toBeTruthy();
+    // 单链接展示「商品链接」与「自动」来源标签
+    expect(screen.getByText('商品链接')).toBeTruthy();
+    expect(screen.getByText('自动')).toBeTruthy();
 
     // 筛选「只看缺链接」：只剩 L0000002
     fireEvent.click(screen.getByTestId('detail-missing-link-toggle'));
@@ -441,12 +434,12 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
 
     vi.mocked(writeRows).mockClear();
 
-    // 监控链接弹窗编辑 L0000002 + 新增链接行 + 删除 L0000001 → DirtyBar 保存 链接运营表
+    // 监控链接行内编辑 L0000002 自动置「链接来源=人工」 + 新增链接行 + 删除 L0000001 → DirtyBar 保存 链接运营表
     const editLinksBtns = screen.getAllByTestId('edit-links-btn');
     fireEvent.click(editLinksBtns[1]);
-    const linksModal = await screen.findByTestId('link-ops-links-modal');
-    fireEvent.change(within(linksModal).getByLabelText('链接1'), { target: { value: 'https://example.test/added' } });
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /确\s*定/ }));
+    const urlInput = within(document.querySelector<HTMLElement>('tr[data-row-key="L0000002"]')!).getByLabelText('监控链接');
+    fireEvent.change(urlInput, { target: { value: 'https://example.test/added' } });
+    fireEvent.blur(urlInput);
 
     fireEvent.click(screen.getByTestId('add-link-row-btn'));
     const newRow = document.querySelector<HTMLElement>('tr[data-row-key^="__new_"]')!;
@@ -464,7 +457,7 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
       expect(writeRows).toHaveBeenCalledWith(
         '链接运营表',
         expect.arrayContaining([
-          expect.objectContaining({ 行ID: 'L0000002', 链接1: 'https://example.test/added' }),
+          expect.objectContaining({ 行ID: 'L0000002', 链接: 'https://example.test/added', 链接来源: '人工' }),
           expect.objectContaining({ 品牌: 'NEWBRAND', 型号: 'NewX1', 平台: 'Shopee' }),
         ]),
         ['L0000001'],

@@ -10,18 +10,19 @@ afterEach(() => {
   dimBrandOrder.splice(0, dimBrandOrder.length, ...restore);
 });
 
-describe('brandOrderFor：最具体的规则生效', () => {
-  it('内置包里既有全局初值，也有分国家×产业规则（未配置国家回落全局）', () => {
+describe('brandOrderFor：国家+产业优先，未配国家沿用产业默认', () => {
+  it('内置包分国家×产业规则生效；产业缺失返回空数组，未配置国家沿用同产业默认', () => {
     restore = snapshot();
-    expect(brandOrderFor(undefined, undefined)).toEqual(['APPLE', 'SAMSUNG', 'HONOR', 'XIAOMI']);
-    expect(brandOrderFor('ZZ', 'phone')).toEqual(['APPLE', 'SAMSUNG', 'HONOR', 'XIAOMI']);
+    expect(brandOrderFor(undefined, undefined)).toEqual([]);
     const saPhone = brandOrderFor('SA', 'phone');
     expect(saPhone.length).toBeGreaterThanOrEqual(3);
     expect(saPhone).toContain('SAMSUNG');
     expect(saPhone).toContain('APPLE');
+    const zzPhone = brandOrderFor('ZZ', 'phone');
+    expect(zzPhone.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('国家+产业 → 国家 → 产业 → 全部，逐级回落', () => {
+  it('国家+产业 → 产业默认（不跨产业通配）→ 空数组', () => {
     restore = snapshot();
     dimBrandOrder.splice(0, dimBrandOrder.length,
       { country_code: null, industry: null, brands: ['G'] },
@@ -30,11 +31,11 @@ describe('brandOrderFor：最具体的规则生效', () => {
       { country_code: 'SA', industry: 'phone', brands: ['SA-PHONE'] },
       { country_code: 'DE', industry: 'tablet', brands: ['DE-TABLET'] });
     expect(brandOrderFor('SA', 'phone')).toEqual(['SA-PHONE']);
-    expect(brandOrderFor('SA', 'tablet')).toEqual(['SA-ALL']);
+    expect(brandOrderFor('SA', 'tablet')).toEqual([]);
     expect(brandOrderFor('DE', 'phone')).toEqual(['PHONE-ALL']);
     expect(brandOrderFor('DE', 'tablet')).toEqual(['DE-TABLET']);
-    expect(brandOrderFor('FR', 'audio')).toEqual(['G']);
-    expect(brandOrderFor(null, null)).toEqual(['G']);
+    expect(brandOrderFor('FR', 'audio')).toEqual([]);
+    expect(brandOrderFor(null, null)).toEqual([]);
   });
 
   it('没有任何配置 = 空数组（调用方按字母序），不会冒出写死的品牌', () => {
@@ -62,8 +63,8 @@ describe('brandRankOf / sortBrandsByOrder / brandOrderScopeOf', () => {
   it('适用范围文字', () => {
     expect(brandOrderScopeOf({ country_code: 'SA', industry: 'phone' })).toBe('SA · phone');
     expect(brandOrderScopeOf({ country_code: 'SA', industry: null })).toBe('SA · 全部产业');
-    expect(brandOrderScopeOf({ country_code: null, industry: 'tablet' })).toBe('全部国家 · tablet');
-    expect(brandOrderScopeOf({ country_code: null, industry: null }, (i) => (i === 'tablet' ? '平板' : i))).toBe('全部国家 · 全部产业');
-    expect(brandOrderScopeOf({ country_code: null, industry: 'tablet' }, (i) => (i === 'tablet' ? '平板' : i))).toBe('全部国家 · 平板');
+    expect(brandOrderScopeOf({ country_code: null, industry: 'tablet' })).toBe('产业默认 · tablet');
+    expect(brandOrderScopeOf({ country_code: null, industry: null }, (i) => (i === 'tablet' ? '平板' : i))).toBe('产业默认');
+    expect(brandOrderScopeOf({ country_code: null, industry: 'tablet' }, (i) => (i === 'tablet' ? '平板' : i))).toBe('产业默认 · 平板');
   });
 });

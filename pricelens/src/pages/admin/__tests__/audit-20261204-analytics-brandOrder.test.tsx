@@ -181,11 +181,11 @@ describe('AnalyticsPage 审计回归', () => {
 });
 
 describe('BrandOrderPage 审计回归（C-60 / C-02 / C-18）', () => {
-  it('C-60: 默认筛选（产业=手机）下点「新增规则」立即在表格中显示新行', async () => {
+  it('C-60: 默认筛选（产业=手机）下点「新增顺位」立即在表格中显示新行', async () => {
     vi.mocked(fetchAllRows).mockResolvedValue({
       total: 1,
-      rows: [{ 行ID: 'D0000001', 国家编码: '', 产业: '', 品牌顺序: 'APPLE、SAMSUNG', 备注: '全局' }],
-      columns: ['行ID', '国家编码', '产业', '品牌顺序', '备注'],
+      rows: [{ 行ID: 'D0000001', 国家编码: '', 产业: '平板', 排序: '1', 品牌: 'APPLE', 备注: '平板顺位' }],
+      columns: ['行ID', '国家编码', '产业', '排序', '品牌', '备注'],
     });
 
     render(
@@ -195,8 +195,8 @@ describe('BrandOrderPage 审计回归（C-60 / C-02 / C-18）', () => {
     );
 
     await waitFor(() => expect(fetchAllRows).toHaveBeenCalledWith('对比品牌配置'));
-    // 默认产业筛选为「手机」，表里目前 0 条手机规则
-    fireEvent.click(screen.getByRole('button', { name: /新增规则/ }));
+    // 默认产业筛选为「手机」，表里目前 0 条手机配置
+    fireEvent.click(screen.getByRole('button', { name: /新增顺位/ }));
 
     await waitFor(() => {
       expect(screen.getByText('新增')).toBeTruthy();
@@ -207,8 +207,8 @@ describe('BrandOrderPage 审计回归（C-60 / C-02 / C-18）', () => {
   it('C-18: 保存成功但 refreshPack 失败时提示图表刷新失败，不含「已刷新」', async () => {
     vi.mocked(fetchAllRows).mockResolvedValue({
       total: 1,
-      rows: [{ 行ID: 'D0000002', 国家编码: 'AE', 产业: '手机', 品牌顺序: 'APPLE', 备注: '旧备注' }],
-      columns: ['行ID', '国家编码', '产业', '品牌顺序', '备注'],
+      rows: [{ 行ID: 'D0000002', 国家编码: 'AE', 产业: '手机', 排序: '1', 品牌: 'APPLE', 备注: '旧备注' }],
+      columns: ['行ID', '国家编码', '产业', '排序', '品牌', '备注'],
     });
     vi.mocked(refreshPack).mockResolvedValueOnce({ ok: false, reason: '数据包接口返回 500' });
 

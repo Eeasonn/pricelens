@@ -24,6 +24,24 @@ import { rowKeyOf, useDraftRows } from './useDraftRows';
 import TableQuickIO from './TableQuickIO';
 
 const PLAT_SEP = '、';
+const PROMO_ALL_TOKENS = new Set(['ALL', '全部', '全平台', '*']);
+const PROMO_INVALID_PLACEHOLDERS = new Set(['线下', '门店', '线下门店', '全渠道']);
+
+export function parsePromoPlatforms(raw: string | undefined): string[] {
+  const s = (raw ?? '').trim();
+  if (!s || PROMO_ALL_TOKENS.has(s.toUpperCase()) || PROMO_ALL_TOKENS.has(s)) return [];
+  return s
+    .split(/[、,，;；/|]+/)
+    .map((x) => x.trim())
+    .filter((x) => x && !PROMO_ALL_TOKENS.has(x.toUpperCase()) && !PROMO_ALL_TOKENS.has(x));
+}
+
+export function serializePromoPlatforms(vals: readonly string[]): string {
+  const clean = vals
+    .map((x) => x.trim())
+    .filter((x) => x && !PROMO_ALL_TOKENS.has(x.toUpperCase()) && !PROMO_ALL_TOKENS.has(x) && !PROMO_INVALID_PLACEHOLDERS.has(x));
+  return [...new Set(clean)].join(PLAT_SEP);
+}
 const MONTHS = Array.from({ length: 12 }, (_, i) => i + 1);
 
 interface FestivalPreset {
@@ -926,9 +944,9 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                     title: '关联平台',
                     dataIndex: '关联平台',
                     render: (v: string, r) => {
-                      const list = (v || '').split(PLAT_SEP).map((x) => x.trim()).filter(Boolean);
-                      if (!canEdit) return list.join('、') || '全部平台';
-                      const opts = [...new Set([...platformsOf(r['国家'], dimChannel), ...list])].map((p) => ({ value: p, label: p }));
+                      const list = parsePromoPlatforms(v);
+                      if (!canEdit) return list.join(PLAT_SEP) || '全部平台';
+                      const opts = [...new Set([...platformsOf(r['国家'], dimChannel), ...list.filter((p) => !PROMO_INVALID_PLACEHOLDERS.has(p))])].map((p) => ({ value: p, label: p }));
                       return (
                         <Select
                           size="small"
@@ -936,8 +954,8 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                           mode="multiple"
                           value={list}
                           options={opts}
-                          placeholder="不选 = 全部平台"
-                          onChange={(vals: string[]) => draft.edit(rowKeyOf(r), { 关联平台: vals.join(PLAT_SEP) })}
+                          placeholder="留空 = 全部平台"
+                          onChange={(vals: string[]) => draft.edit(rowKeyOf(r), { 关联平台: serializePromoPlatforms(vals) })}
                           style={{ width: '100%', minWidth: 180 }}
                           aria-label="关联平台"
                         />
@@ -1040,8 +1058,8 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
             ) : (
               drawerRows.map((r) => {
                 const k = rowKeyOf(r);
-                const list = (r['关联平台'] || '').split(PLAT_SEP).map((x) => x.trim()).filter(Boolean);
-                const platOpts = [...new Set([...platformsOf(drawerCountry, dimChannel), ...list])].map((p) => ({ value: p, label: p }));
+                const list = parsePromoPlatforms(r['关联平台']);
+                const platOpts = [...new Set([...platformsOf(drawerCountry, dimChannel), ...list.filter((p) => !PROMO_INVALID_PLACEHOLDERS.has(p))])].map((p) => ({ value: p, label: p }));
                 return (
                   <div
                     key={k}
@@ -1083,7 +1101,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                       </div>
                     </div>
                     <div>
-                      <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 2 }}>关联平台（留空 = 该国全部平台）</div>
+                      <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 2 }}>关联平台（留空 = 该国全部平台，或填具体绑定平台）</div>
                       {canEdit ? (
                         <Select
                           size="small"
@@ -1091,12 +1109,12 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                           mode="multiple"
                           value={list}
                           options={platOpts}
-                          placeholder="不选 = 全部平台"
-                          onChange={(vals: string[]) => draft.edit(k, { 关联平台: vals.join(PLAT_SEP) })}
+                          placeholder="留空 = 全部平台"
+                          onChange={(vals: string[]) => draft.edit(k, { 关联平台: serializePromoPlatforms(vals) })}
                           style={{ width: '100%' }}
                         />
                       ) : (
-                        <span style={{ fontSize: adminFont.body, color: color.body }}>{list.join('、') || '全部平台'}</span>
+                        <span style={{ fontSize: adminFont.body, color: color.body }}>{list.join(PLAT_SEP) || '全部平台'}</span>
                       )}
                     </div>
                   </div>

@@ -24,8 +24,6 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
 
 import DefaultPresentationPage, {
   computeAutoInitPresentation,
-  decodeCompItems,
-  encodeCompItem,
   ownSpecKeyOfRow,
 } from '../DefaultPresentationPage';
 import { ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY_CODE } from '../adminIndustries';
@@ -66,7 +64,7 @@ afterEach(() => {
 });
 
 describe('computeAutoInitPresentation · 按规则一键初始化算法', () => {
-  it('按华为系列聚合生成多系列默认组，组序 1..N 递增且每组至多 2 个竞品', () => {
+  it('按华为系列聚合生成多系列默认组，组序 1..N 递增且不含默认竞品列', () => {
     const rows = computeAutoInitPresentation('RU', 'phone');
     expect(rows.length).toBeGreaterThanOrEqual(2);
     expect(rows.map((r) => r['组序'])).toEqual(rows.map((_, i) => String(i + 1)));
@@ -76,27 +74,17 @@ describe('computeAutoInitPresentation · 按规则一键初始化算法', () => 
       expect(r['主品牌']).toBe('HUAWEI');
       expect(r['主型号'].trim()).not.toBe('');
       expect(ownSpecKeyOfRow(r)).toContain(r['主型号']);
-      const comps = decodeCompItems(r['默认竞品']);
-      expect(comps.length).toBeGreaterThan(0);
-      expect(comps.length).toBeLessThanOrEqual(2);
-      for (const c of comps) {
-        const parts = c.split('|');
-        expect(parts).toHaveLength(3);
-        expect(parts[0]).not.toBe('HUAWEI');
-      }
+      expect('默认竞品' in r).toBe(false);
     }
     // 同一华为系列只出现一次
     const seriesNotes = rows.map((r) => r['备注']);
     expect(new Set(seriesNotes).size).toBe(seriesNotes.length);
   });
 
-  it('encodeCompItem / decodeCompItems 编码与去重往返一致', () => {
-    const item = encodeCompItem('APPLE', 'iPhone 17 Pro', ['12+256GB', '']);
-    expect(item).toBe('APPLE|iPhone 17 Pro|12+256GB');
-    expect(decodeCompItems(` ${item} ; ${item} ; ; SAMSUNG|Galaxy S26|12+256GB `)).toEqual([
-      'APPLE|iPhone 17 Pro|12+256GB',
-      'SAMSUNG|Galaxy S26|12+256GB',
-    ]);
+  it('支持不带国家（国家编码为空）生成产业默认呈现', () => {
+    const rows = computeAutoInitPresentation('', 'phone');
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    expect(rows.every((r) => r['国家编码'] === '' && r['产业'] === '手机')).toBe(true);
   });
 });
 
@@ -116,11 +104,10 @@ describe('DefaultPresentationPage · 国家产业默认呈现管理台页', () =
       主配置2: own1?.cat2 ?? '',
       主配置3: own1?.cat3 ?? '',
       主配置4: '',
-      默认竞品: 'APPLE|iPhone 17 Pro|12+256GB',
       备注: '首推折叠旗舰',
     },
     {
-      行ID: 'DP000002',
+      行ID: 'V0000002',
       国家编码: firstCc,
       产业: firstIndZh,
       组序: '2',
@@ -130,11 +117,23 @@ describe('DefaultPresentationPage · 国家产业默认呈现管理台页', () =
       主配置2: own2?.cat2 ?? '',
       主配置3: own2?.cat3 ?? '',
       主配置4: '',
-      默认竞品: 'SAMSUNG|Galaxy S26 Ultra|12+512GB',
       备注: '主推影像旗舰',
     },
     {
-      行ID: 'DP000099',
+      行ID: 'V0000003',
+      国家编码: '',
+      产业: firstIndZh,
+      组序: '1',
+      主品牌: own1?.brand ?? 'HUAWEI',
+      主型号: own1?.model_name ?? 'Mate XT',
+      主配置1: own1?.cat1 ?? '16+1TB',
+      主配置2: own1?.cat2 ?? '',
+      主配置3: own1?.cat3 ?? '',
+      主配置4: '',
+      备注: '全产业默认旗舰',
+    },
+    {
+      行ID: 'V0000099',
       国家编码: 'XX_OTHER',
       产业: '手机',
       组序: '1',
@@ -144,7 +143,6 @@ describe('DefaultPresentationPage · 国家产业默认呈现管理台页', () =
       主配置2: '',
       主配置3: '',
       主配置4: '',
-      默认竞品: '',
       备注: '他国记录',
     },
   ];
@@ -161,7 +159,13 @@ describe('DefaultPresentationPage · 国家产业默认呈现管理台页', () =
     await waitFor(() => expect(fetchAllRows).toHaveBeenCalledWith('国家产业默认呈现'));
     await waitFor(() => expect(screen.getByText('首推折叠旗舰')).toBeTruthy());
     expect(screen.getByText('主推影像旗舰')).toBeTruthy();
+    expect(screen.getAllByTestId('defaults-auto-competitors').length).toBe(2);
     expect(screen.queryByText('他国记录')).toBeNull();
+
+    // 切换至「产业默认（不带国家）」显示国家编码为空的记录
+    fireEvent.click(screen.getByText('产业默认（不带国家）'));
+    await waitFor(() => expect(screen.getByText('全产业默认旗舰')).toBeTruthy());
+    expect(screen.queryByText('首推折叠旗舰')).toBeNull();
   });
 
   it('支持组序上移 / 下移重排并触发 DirtyBar 保存与刷新数据包', async () => {

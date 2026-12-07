@@ -30,23 +30,24 @@ export interface DimRegion {
   default_own_models: Partial<Record<Industry, string>>;
 }
 
-/** 对比品牌顺序配置（「对比品牌配置」表打包结果，2026-12-01）：country_code / industry 为 null = 通配；
- *  取用时最具体的规则生效（国家+产业 → 国家 → 产业 → 全部），见 dataModel/brandOrder.ts */
+/** 对比品牌顺序配置（「对比品牌配置」表打包结果，2026-12-07）：country_code 为 null = 产业默认；
+ *  取用时国家+产业 → 产业默认，见 dataModel/brandOrder.ts */
 export interface DimBrandOrder {
   country_code: string | null;
   industry: Industry | null;
   brands: string[];
 }
 
-/** 分国分产业默认呈现（「国家产业默认呈现」表打包结果，2026-12-07） */
+/** 分国分产业默认呈现（「国家产业默认呈现」表打包结果，2026-12-07）：
+ *  country_code 为 null = 产业默认；默认竞品由前端按对比品牌顺位前二 + 对标表动态带出 */
 export interface DimDefaultPresentation {
-  country_code: string;
+  country_code: string | null;
   industry: Industry;
   sort: number;
   own_model_id: string;
   own_romram: string;
   own_sku_ids: string[];
-  competitor_sku_ids: string[];
+  competitor_sku_ids?: string[];
   note?: string;
 }
 

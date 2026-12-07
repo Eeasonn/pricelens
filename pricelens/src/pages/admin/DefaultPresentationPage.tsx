@@ -1,8 +1,9 @@
 // ============================================================
-// 数据管理台 · 国家产业默认呈现（2026-12-07 新增）：
-//  · 按「地区部 → 国家」+「产业」维护前台默认呈现的多系列产品组顺序、主品型号与配置、默认竞品（前二品牌）。
-//  · 支持「按规则一键初始化本国本产业」：各华为系列旗舰最高价型号的最低价配置 + 对标矩阵/对比品牌顺序前二品牌。
-//  · 保存经 useDraftRows + DirtyBar 原子写回「国家产业默认呈现」并刷新前端数据包（CONFIG_CHANGED_EVENT）。
+// 数据管理台 · 国家产业默认呈现（2026-12-07 需求第 6 条重构）：
+//  · 表字段精简为 11 列（行ID, 国家编码[可空=产业默认], 产业, 组序, 主品牌, 主型号, 主配置1..4, 备注）：
+//    不再人工维护「默认竞品」，由前端依据对比品牌顺位前二 + 对标表动态带出；
+//  · 支持「按国家」与「产业默认（不带国家）」两级作用域（某国未配时自动沿用产业默认）；
+//  · 支持「按规则一键初始化本国本产业」：各华为系列旗舰最高价型号的最低价配置。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Empty, Input, Segmented, Select, Space, Table, Tooltip } from 'antd';
@@ -16,10 +17,10 @@ import { productDisplayName } from '../../dataModel/displayName';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import { currentPricesByGroup, groupKeyOf } from '../../dataModel/tierPrice';
 import type { DimProduct, Industry } from '../../dataModel/types';
-import { groupsFromBenchmark, useConfigVersion } from '../../state/benchmark';
+import { defaultAutoComparesFor, useConfigVersion } from '../../state/benchmark';
 import { brandLabelOf } from '../../components/BrandMark';
 import RegionCountrySelect from '../../components/FilterBar/RegionCountrySelect';
-import { compareRomram, configTextOf, modelIdOf, ownBrand } from '../../components/ProductCascader/tree';
+import { compareRomram, configTextOf, modelNameOf, ownBrand } from '../../components/ProductCascader/tree';
 import { color, formatPrice, space } from '../../theme/tokens';
 import { ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY, DEFAULT_ADMIN_INDUSTRY_CODE } from './adminIndustries';
 import {
@@ -42,7 +43,6 @@ import { rowKeyOf, useDraftRows } from './useDraftRows';
 const dimRegionOf = (cc: string): (typeof dimRegion)[number] | undefined =>
   dimRegion.find((r) => r.country_code === cc);
 
-/** 型号 × 配置的四段配置元组（与系统表 主配置1..4 一致） */
 type CfgTuple = [string, string, string, string];
 
 const cfgTupleOfProduct = (p: DimProduct): CfgTuple => [
@@ -69,23 +69,6 @@ export const ownSpecKeyOf = (brand: string, model: string, cfgs: readonly string
 export const ownSpecKeyOfRow = (r: TableRow): string =>
   ownSpecKeyOf(r['主品牌'] ?? '', r['主型号'] ?? '', cfgTupleOfRow(r, '主'));
 
-/** 默认竞品单项编码：BRAND|MODEL|CFG（与服务端 validate.py 一致） */
-export const encodeCompItem = (brand: string, model: string, cfgs: readonly string[]): string =>
-  `${brand.trim()}|${model.trim()}|${cfgSlashText(cfgs)}`;
-
-/** 解析「默认竞品」列为标准项数组（忽略空项，保留顺序去重） */
-export const decodeCompItems = (raw: string | undefined): string[] => {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const seg of (raw ?? '').split(';')) {
-    const item = seg.trim();
-    if (!item || seen.has(item)) continue;
-    seen.add(item);
-    out.push(item);
-  }
-  return out;
-};
-
 interface OwnSpecOption {
   key: string;
   brand: string;
@@ -101,149 +84,74 @@ interface OwnSpecOption {
   label: string;
 }
 
-interface CompSpecOption {
-  value: string;
-  brand: string;
-  modelId: string;
-  modelName: string;
-  displayName: string;
-  romram: string;
-  cfgs: CfgTuple;
-  usd: number | null;
-  label: string;
-}
-
 function buildScopeCatalog(cc: string, industry: Industry): {
   ownSpecs: OwnSpecOption[];
   ownByKey: Map<string, OwnSpecOption>;
-  compSpecs: CompSpecOption[];
-  compByValue: Map<string, CompSpecOption>;
 } {
-  const priceIndex = currentPricesByGroup(industry, cc);
+  const isIndustryDefault = !cc;
+  const enabledCountries = dimRegion.filter((r) => r.enabled).map((r) => r.country_code);
+  const sampleCountries = isIndustryDefault ? (enabledCountries.length ? enabledCountries : [dimRegion[0]?.country_code ?? 'SA']) : [cc];
+  const priceIndexes = sampleCountries.map((code) => ({ cc: code, idx: currentPricesByGroup(industry, code) }));
   const ownMap = new Map<string, OwnSpecOption>();
-  const compMap = new Map<string, CompSpecOption>();
 
   for (const p of dimProduct) {
-    if (p.industry !== industry || !p.countries.includes(cc)) continue;
+    if (!p.is_own || p.industry !== industry) continue;
+    if (!isIndustryDefault && !p.countries.includes(cc)) continue;
     const cfgs = cfgTupleOfProduct(p);
-    const priceEntry = priceIndex.get(groupKeyOf(p.model_id, p.romram));
-    const usd = priceEntry?.price.usd ?? null;
-    if (usd == null || usd <= 0) continue;
+    let bestUsd: number | null = null;
+    let defaultSku: string | null = null;
+    if (!isIndustryDefault) {
+      const priceEntry = priceIndexes[0]?.idx.get(groupKeyOf(p.model_id, p.romram));
+      bestUsd = priceEntry?.price.usd ?? null;
+      if (bestUsd == null || bestUsd <= 0) continue;
+      defaultSku = mostDataColorSku(p.model_id, p.romram, cc);
+    } else {
+      const usds: number[] = [];
+      for (const { cc: code, idx } of priceIndexes) {
+        const u = idx.get(groupKeyOf(p.model_id, p.romram))?.price.usd;
+        if (u != null && u > 0) {
+          usds.push(u);
+          if (!defaultSku) defaultSku = mostDataColorSku(p.model_id, p.romram, code);
+        }
+      }
+      bestUsd = usds.length ? Math.max(...usds) : p.ref_price_usd;
+      if (bestUsd == null || bestUsd <= 0) continue;
+    }
 
+    const k = ownSpecKeyOf(p.brand, p.model_name, cfgs);
+    if (ownMap.has(k)) continue;
     const disp = productDisplayName(p);
     const cfgLabel = configTextOf(p.romram);
-    const priceTag = ` (${formatPrice(Math.round(usd), 'usd')})`;
-
-    if (p.is_own) {
-      const k = ownSpecKeyOf(p.brand, p.model_name, cfgs);
-      if (ownMap.has(k)) continue;
-      const defaultSku = mostDataColorSku(p.model_id, p.romram, cc);
-      ownMap.set(k, {
-        key: k,
-        brand: p.brand,
-        modelId: p.model_id,
-        modelName: p.model_name,
-        displayName: disp,
-        series: (p.series ?? '').trim() || disp,
-        romram: p.romram,
-        cfgs,
-        skuId: defaultSku ?? p.sku_id,
-        usd,
-        hasDefaultPrice: defaultSku != null,
-        label: `${disp}${cfgLabel ? ` · ${cfgLabel}` : ''}${priceTag}`,
-      });
-    } else {
-      const val = encodeCompItem(p.brand, p.model_name, cfgs);
-      if (compMap.has(val)) continue;
-      compMap.set(val, {
-        value: val,
-        brand: p.brand,
-        modelId: p.model_id,
-        modelName: p.model_name,
-        displayName: disp,
-        romram: p.romram,
-        cfgs,
-        usd,
-        label: `${brandLabelOf(p.brand)} ${disp}${cfgLabel ? ` · ${cfgLabel}` : ''}${priceTag}`,
-      });
-    }
+    const priceTag = ` (${formatPrice(Math.round(bestUsd), 'usd')})`;
+    ownMap.set(k, {
+      key: k,
+      brand: p.brand,
+      modelId: p.model_id,
+      modelName: p.model_name,
+      displayName: disp,
+      series: (p.series ?? '').trim() || disp,
+      romram: p.romram,
+      cfgs,
+      skuId: defaultSku ?? p.sku_id,
+      usd: bestUsd,
+      hasDefaultPrice: defaultSku != null,
+      label: `${disp}${cfgLabel ? ` · ${cfgLabel}` : ''}${priceTag}`,
+    });
   }
 
-  const order = brandOrderFor(cc, industry);
-  const rank = brandRankOf(order);
   const ownSpecs = [...ownMap.values()].sort(
     (a, b) => (b.usd ?? 0) - (a.usd ?? 0) || a.modelName.localeCompare(b.modelName, 'en') || compareRomram(a.romram, b.romram),
   );
-  const compSpecs = [...compMap.values()].sort(
-    (a, b) =>
-      rank(a.brand) - rank(b.brand) ||
-      a.brand.localeCompare(b.brand, 'en') ||
-      (b.usd ?? 0) - (a.usd ?? 0) ||
-      a.modelName.localeCompare(b.modelName, 'en') ||
-      compareRomram(a.romram, b.romram),
-  );
-
-  return { ownSpecs, ownByKey: ownMap, compSpecs, compByValue: compMap };
-}
-
-/** 为某我司规格挑选默认竞品（最多 2 个，按对比品牌顺序优先、每品牌至多 1 款）：
- *  1) 优先从对标矩阵（dimBenchmark）匹配；2) 矩阵空时按前二品牌最接近价格兜底 */
-function defaultCompetitorsForOwn(
-  own: OwnSpecOption,
-  cc: string,
-  industry: Industry,
-  compSpecs: readonly CompSpecOption[],
-): string[] {
-  const order = brandOrderFor(cc, industry);
-  const rank = brandRankOf(order);
-  const compByModelCfg = new Map<string, CompSpecOption>();
-  for (const c of compSpecs) {
-    compByModelCfg.set(`${c.modelId}|${c.romram.replace(/\s+/g, '')}`, c);
-  }
-
-  const bmSels = groupsFromBenchmark([{ modelId: own.modelId, romram: own.romram, skuIds: [own.skuId] }], cc);
-  const bmCands = bmSels
-    .map((s) => compByModelCfg.get(`${s.modelId}|${s.romram.replace(/\s+/g, '')}`))
-    .filter((c): c is CompSpecOption => c != null);
-
-  if (bmCands.length > 0) {
-    const sorted = [...bmCands].sort(
-      (a, b) => rank(a.brand) - rank(b.brand) || a.brand.localeCompare(b.brand, 'en'),
-    );
-    const out: string[] = [];
-    const seenBrand = new Set<string>();
-    for (const c of sorted) {
-      if (seenBrand.has(c.brand)) continue;
-      seenBrand.add(c.brand);
-      out.push(c.value);
-      if (out.length >= 2) break;
-    }
-    return out;
-  }
-
-  if (own.usd == null || compSpecs.length === 0) return [];
-  const targetBrands = order.length > 0 ? order : [...new Set(compSpecs.map((c) => c.brand))].sort((a, b) => a.localeCompare(b, 'en'));
-  const out: string[] = [];
-  for (const b of targetBrands) {
-    const pool = compSpecs.filter((c) => c.brand === b && c.usd != null);
-    if (!pool.length) continue;
-    const closest = [...pool].sort(
-      (a, c) => Math.abs((a.usd ?? 0) - own.usd!) - Math.abs((c.usd ?? 0) - own.usd!) || a.modelName.localeCompare(c.modelName, 'en'),
-    )[0];
-    out.push(closest.value);
-    if (out.length >= 2) break;
-  }
-  return out;
+  return { ownSpecs, ownByKey: ownMap };
 }
 
 /**
- * 按规则计算某国某产业的一键初始化默认呈现行：
+ * 按规则计算某国（或 '' 产业默认）某产业的一键初始化默认呈现行（11 列，不含「默认竞品」）：
  *  · 按华为「系列」聚合，取旗舰（最高价）型号的最低价配置；
- *  · 按旗舰价降序排列（组序 1..N）；
- *  · 竞品取对标矩阵（或同品牌序最接近价）前 2 品牌。
+ *  · 按旗舰价降序排列（组序 1..N）。
  */
 export function computeAutoInitPresentation(cc: string, industry: Industry): TableRow[] {
-  const { ownSpecs, compSpecs } = buildScopeCatalog(cc, industry);
+  const { ownSpecs } = buildScopeCatalog(cc, industry);
   if (!ownSpecs.length) return [];
 
   const anyDefaultPriced = ownSpecs.some((o) => o.hasDefaultPrice);
@@ -282,22 +190,18 @@ export function computeAutoInitPresentation(cc: string, industry: Industry): Tab
   );
 
   const industryZh = INDUSTRY_LABELS[industry] ?? DEFAULT_ADMIN_INDUSTRY;
-  return pickedGroups.map(({ spec }, idx) => {
-    const comps = defaultCompetitorsForOwn(spec, cc, industry, compSpecs);
-    return {
-      国家编码: cc,
-      产业: industryZh,
-      组序: String(idx + 1),
-      主品牌: spec.brand,
-      主型号: spec.modelName,
-      主配置1: spec.cfgs[0],
-      主配置2: spec.cfgs[1],
-      主配置3: spec.cfgs[2],
-      主配置4: spec.cfgs[3],
-      默认竞品: comps.join(';'),
-      备注: spec.series,
-    };
-  });
+  return pickedGroups.map(({ spec }, idx) => ({
+    国家编码: cc,
+    产业: industryZh,
+    组序: String(idx + 1),
+    主品牌: spec.brand,
+    主型号: spec.modelName,
+    主配置1: spec.cfgs[0],
+    主配置2: spec.cfgs[1],
+    主配置3: spec.cfgs[2],
+    主配置4: spec.cfgs[3],
+    备注: spec.series,
+  }));
 }
 
 function statusTagOf(draft: ReturnType<typeof useDraftRows>, r: TableRow) {
@@ -315,6 +219,7 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
   const service = isServiceMode();
   const editable = canEdit && service;
 
+  const [scopeMode, setScopeMode] = useState<'country' | 'industry'>('country');
   const [cc, setCc] = useState<string>(() => countryOptions()[0]?.value ?? 'AE');
   const [industry, setIndustry] = useState<Industry>(() => {
     const firstCc = countryOptions()[0]?.value ?? 'AE';
@@ -328,7 +233,7 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const draft = useDraftRows('国家产业默认呈现', {
-    rowLabelOf: (r) => `${countryNameOf(r['国家编码'] ?? '')} · ${r['产业'] ?? ''} · ${r['主型号'] ?? ''}`,
+    rowLabelOf: (r) => `${(r['国家编码'] ?? '').trim() ? countryNameOf(r['国家编码'] ?? '') : '产业默认'} · ${r['产业'] ?? ''} · ${r['主型号'] ?? ''}`,
   });
   const reqIdRef = useRef(0);
 
@@ -353,23 +258,29 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
     void load();
   }, [load]);
 
+  const targetCc = scopeMode === 'industry' ? '' : cc;
+  const scopeLabel = targetCc ? countryNameOf(targetCc) : '产业默认（不带国家）';
   const industryZh = INDUSTRY_LABELS[industry] ?? DEFAULT_ADMIN_INDUSTRY;
   const region = dimRegionOf(cc);
   const countryPath = useMemo(() => (region ? [region.region_code, cc] : [cc]), [region, cc]);
 
-  const { ownSpecs, ownByKey, compSpecs, compByValue } = useMemo(
-    () => buildScopeCatalog(cc, industry),
+  const { ownSpecs, ownByKey } = useMemo(
+    () => buildScopeCatalog(targetCc, industry),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cc, industry, configVersion],
+    [targetCc, industry, configVersion],
   );
 
-  // 当前国家 × 产业按「组序」升序排列的默认呈现行
   const scopeRows = useMemo(
     () =>
       draft.rows
-        .filter((r) => (r['国家编码'] ?? '').trim() === cc && (r['产业'] ?? '').trim() === industryZh)
+        .filter((r) => (r['国家编码'] ?? '').trim() === targetCc && (r['产业'] ?? '').trim() === industryZh)
         .sort((a, b) => (Number(a['组序']) || 9999) - (Number(b['组序']) || 9999) || rowKeyOf(a).localeCompare(rowKeyOf(b))),
-    [draft.rows, cc, industryZh],
+    [draft.rows, targetCc, industryZh],
+  );
+
+  const industryDefaultCount = useMemo(
+    () => draft.rows.filter((r) => (r['国家编码'] ?? '').trim() === '' && (r['产业'] ?? '').trim() === industryZh).length,
+    [draft.rows, industryZh],
   );
 
   const shown = useMemo(() => {
@@ -381,7 +292,6 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
         (r['主型号'] ?? '').toLowerCase().includes(q) ||
         (spec?.displayName ?? '').toLowerCase().includes(q) ||
         (spec?.series ?? '').toLowerCase().includes(q) ||
-        (r['默认竞品'] ?? '').toLowerCase().includes(q) ||
         (r['备注'] ?? '').toLowerCase().includes(q)
       );
     });
@@ -425,9 +335,8 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
     const usedKeys = new Set(scopeRows.map(ownSpecKeyOfRow));
     const candidate = ownSpecs.find((o) => !usedKeys.has(o.key)) ?? ownSpecs[0];
     if (candidate) {
-      const comps = defaultCompetitorsForOwn(candidate, cc, industry, compSpecs);
       draft.add({
-        国家编码: cc,
+        国家编码: targetCc,
         产业: industryZh,
         组序: String(nextSort),
         主品牌: candidate.brand,
@@ -436,12 +345,11 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
         主配置2: candidate.cfgs[1],
         主配置3: candidate.cfgs[2],
         主配置4: candidate.cfgs[3],
-        默认竞品: comps.join(';'),
         备注: candidate.series,
       });
     } else {
       draft.add({
-        国家编码: cc,
+        国家编码: targetCc,
         产业: industryZh,
         组序: String(nextSort),
         主品牌: ownBrand(),
@@ -450,7 +358,6 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
         主配置2: '',
         主配置3: '',
         主配置4: '',
-        默认竞品: '',
         备注: '',
       });
     }
@@ -458,9 +365,9 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
   };
 
   const handleAutoInit = (): void => {
-    const generated = computeAutoInitPresentation(cc, industry);
+    const generated = computeAutoInitPresentation(targetCc, industry);
     if (!generated.length) {
-      message.info(`${countryNameOf(cc)} · ${industryZh} 下暂无有价的我司型号`);
+      message.info(`${scopeLabel} · ${industryZh} 下暂无有价的我司型号`);
       return;
     }
     const existingBySpec = new Map<string, TableRow>();
@@ -477,7 +384,6 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
         keptExistingKeys.add(rk);
         draft.edit(rk, {
           组序: g['组序'],
-          默认竞品: g['默认竞品'],
           备注: g['备注'],
         });
       } else {
@@ -509,10 +415,6 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
     });
   };
 
-  const handleChangeComps = (r: TableRow, vals: string[]): void => {
-    draft.edit(rowKeyOf(r), { 默认竞品: vals.slice(0, 2).join(';') });
-  };
-
   const onSave = async (): Promise<void> => {
     const res = await draft.save(`管理台-国家产业默认呈现（${draft.count} 处）`);
     if (res.ok) {
@@ -534,9 +436,39 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
     () => ownSpecs.map((o) => ({ value: o.key, label: o.label })),
     [ownSpecs],
   );
-  const compSelectOptions = useMemo(
-    () => compSpecs.map((c) => ({ value: c.value, label: c.label })),
-    [compSpecs],
+
+  const previewAutoCompetitors = useCallback(
+    (r: TableRow): string => {
+      const spec = ownByKey.get(ownSpecKeyOfRow(r));
+      if (!spec) return targetCc ? '主品暂无现价' : '按目标国家对比品牌顺位前二自动带出';
+      if (!targetCc) {
+        const order = brandOrderFor(null, industry);
+        return order.length
+          ? `随国家对标自动带出（产业顺位：${order.slice(0, 2).map((b) => brandLabelOf(b)).join('、')}）`
+          : '随目标国家对标矩阵前二品牌自动带出';
+      }
+      const order = brandOrderFor(targetCc, industry);
+      const rank = brandRankOf(order);
+      const autos = defaultAutoComparesFor({ modelId: spec.modelId, romram: spec.romram, skuIds: [spec.skuId] }, targetCc, industry);
+      if (autos.length > 0) {
+        const skuById = new Map(dimProduct.map((p) => [p.sku_id, p]));
+        return [...autos]
+          .sort((a, b) => {
+            const ba = skuById.get(a.skuIds[0])?.brand ?? '';
+            const bb = skuById.get(b.skuIds[0])?.brand ?? '';
+            return rank(ba) - rank(bb);
+          })
+          .map((a) => {
+            const p = skuById.get(a.skuIds[0]);
+            const brand = p ? brandLabelOf(p.brand) : '';
+            const cfg = configTextOf(a.romram);
+            return `${brand ? `${brand} ` : ''}${modelNameOf(a.modelId)}${cfg ? ` · ${cfg}` : ''}`;
+          })
+          .join('、');
+      }
+      return '对标表暂无匹配（前台不预填竞品）';
+    },
+    [ownByKey, targetCc, industry],
   );
 
   const showStatusCol = draft.count > 0 || draft.results.size > 0;
@@ -547,7 +479,7 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
       <div className="lpl-admin-page" data-testid="default-presentation-page">
         <AdminPageHeader
           title="国家产业默认呈现"
-          meta={`${countryNameOf(cc)} · ${industryZh} · 共 ${formatInt(scopeRows.length)} 组`}
+          meta={`${scopeLabel} · ${industryZh} · 共 ${formatInt(scopeRows.length)} 组`}
           extra={
             <Space size={space.xs} wrap>
               {editable && (
@@ -558,7 +490,7 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
                     data-testid="defaults-auto-init-btn"
                     onClick={handleAutoInit}
                   >
-                    按规则一键初始化本国本产业
+                    {targetCc ? '按规则一键初始化本国本产业' : '按规则一键初始化产业默认'}
                   </Button>
                   <Button
                     size="small"
@@ -574,7 +506,7 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
                 table="国家产业默认呈现"
                 canEdit={editable}
                 unsavedCount={draft.count}
-                filteredQuery={{ filters: { 国家编码: cc, 产业: industryZh } }}
+                filteredQuery={{ filters: { 国家编码: targetCc, 产业: industryZh } }}
                 onImported={onImported}
               />
             </Space>
@@ -582,18 +514,31 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
         />
 
         <AdminFilterBar>
-          <span style={{ width: 134 }} data-testid="defaults-country-box">
-            <RegionCountrySelect
-              size="small"
-              ariaLabel="国家"
-              value={countryPath}
-              placeholder="选择国家"
-              onChange={(path) => {
-                const code = path[path.length - 1];
-                if (typeof code === 'string') handleCountryChange(code);
-              }}
-            />
-          </span>
+          <Segmented
+            size="small"
+            aria-label="配置级别"
+            data-testid="defaults-scope-mode"
+            value={scopeMode}
+            onChange={(v) => setScopeMode(v as 'country' | 'industry')}
+            options={[
+              { label: '按国家配置', value: 'country' },
+              { label: '产业默认（不带国家）', value: 'industry' },
+            ]}
+          />
+          {scopeMode === 'country' && (
+            <span style={{ width: 134 }} data-testid="defaults-country-box">
+              <RegionCountrySelect
+                size="small"
+                ariaLabel="国家"
+                value={countryPath}
+                placeholder="选择国家"
+                onChange={(path) => {
+                  const code = path[path.length - 1];
+                  if (typeof code === 'string') handleCountryChange(code);
+                }}
+              />
+            </span>
+          )}
           <Segmented
             size="small"
             aria-label="产业"
@@ -603,7 +548,7 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
             options={ADMIN_INDUSTRY_ENTRIES.map(([code, label]) => ({
               label,
               value: code,
-              disabled: !dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc)),
+              disabled: scopeMode === 'country' && !dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc)),
             }))}
           />
           <Input
@@ -611,10 +556,10 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
             size="small"
             aria-label="搜索默认组"
             prefix={<SearchOutlined style={{ color: color.mute }} />}
-            placeholder="搜索系列 / 型号 / 竞品 / 备注"
+            placeholder="搜索系列 / 型号 / 备注"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            style={{ width: 200 }}
+            style={{ width: 196 }}
           />
           <span style={{ flex: 1 }} />
           {!editable && <StatusTag tone="neutral">只读查看</StatusTag>}
@@ -624,6 +569,15 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
           {editable && <DirtyBar count={draft.count} saving={draft.saving} onSave={() => void onSave()} onDiscard={draft.discard} />}
           {draft.error && <Alert type="error" showIcon message={draft.error} style={{ marginBottom: space.md }} />}
           {loadError && <Alert type="error" showIcon message={`国家产业默认呈现读取失败：${loadError}`} style={{ marginBottom: space.md }} />}
+          {scopeMode === 'country' && scopeRows.length === 0 && industryDefaultCount > 0 && (
+            <Alert
+              type="info"
+              showIcon
+              data-testid="defaults-industry-fallback-notice"
+              message={`${countryNameOf(cc)} · ${industryZh} 暂无国家专属配置，前台将自动沿用「产业默认（不带国家）」的 ${formatInt(industryDefaultCount)} 组默认呈现`}
+              style={{ marginBottom: space.md }}
+            />
+          )}
 
           <Table<TableRow>
             className="lpl-admin-table"
@@ -632,8 +586,8 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
             rowKey={rowKeyOf}
             dataSource={shown}
             pagination={false}
-            scroll={{ x: showStatusCol ? 1020 : 948 }}
-            locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`${countryNameOf(cc)} · ${industryZh} 暂无默认呈现配置`} /> }}
+            scroll={{ x: showStatusCol ? 980 : 908 }}
+            locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`${scopeLabel} · ${industryZh} 暂无默认呈现配置`} /> }}
             rowClassName={(r) =>
               draft.results.get(rowKeyOf(r))?.status === 'error'
                 ? errorRowClass
@@ -724,44 +678,23 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
                 },
               },
               {
-                title: '默认竞品（前二品牌）',
-                dataIndex: '默认竞品',
-                width: 340,
-                render: (v: string, r: TableRow) => {
-                  const items = decodeCompItems(v);
-                  if (!editable) {
-                    if (!items.length) return <span style={{ color: color.mute }}>—</span>;
-                    return (
-                      <span style={{ color: color.body }}>
-                        {items.map((it) => compByValue.get(it)?.label ?? it).join('、')}
-                      </span>
-                    );
-                  }
-                  const missingOpts = items
-                    .filter((it) => !compByValue.has(it))
-                    .map((it) => ({ value: it, label: `${it}（暂无现价）` }));
+                title: '自动带出竞品（前二品牌）',
+                key: 'autoCompetitors',
+                width: 280,
+                ellipsis: true,
+                render: (_: unknown, r: TableRow) => {
+                  const txt = previewAutoCompetitors(r);
                   return (
-                    <Select
-                      mode="multiple"
-                      size="small"
-                      popupMatchSelectWidth={false}
-                      showSearch
-                      optionFilterProp="label"
-                      maxCount={2}
-                      aria-label="默认竞品"
-                      placeholder="选择默认竞品（最多 2 个）"
-                      value={items}
-                      options={[...missingOpts, ...compSelectOptions]}
-                      style={{ width: '100%' }}
-                      onChange={(vals) => handleChangeComps(r, vals)}
-                    />
+                    <span style={{ fontSize: adminFont.note, color: color.body }} title={txt} data-testid="defaults-auto-competitors">
+                      {txt}
+                    </span>
                   );
                 },
               },
               {
                 title: '备注',
                 dataIndex: '备注',
-                width: 150,
+                width: 140,
                 render: (v: string, r: TableRow) => (
                   <ReadOnlyEditCell
                     value={v ?? ''}

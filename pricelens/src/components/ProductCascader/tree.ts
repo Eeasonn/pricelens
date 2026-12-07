@@ -23,8 +23,8 @@ export function ownBrand(): string {
   return ownBrandCache;
 }
 
-/** 竞品品牌列顺序：读「对比品牌配置」表（最具体的规则：国家+产业 → 国家 → 产业 → 全部）；
- *  没有配置 = 空表，全部按字母序（2026-12-01 Eason：前端不留品牌逻辑）。 */
+/** 竞品品牌列顺序：读「对比品牌配置」表（国家+产业 → 产业默认）；
+ *  没有配置 = 空表，全部按字母序（2026-12-07 Eason：未配品牌跟在配置品牌之后按首字母排列）。 */
 function competitorOrder(industry?: Industry, countryCode?: string): string[] {
   return brandOrderFor(countryCode, industry);
 }
@@ -462,9 +462,8 @@ export function selectionLabel(sel: ProductSelection): string {
 
 // ---------------- 统一产品树（第一百一十七轮，选择产品浮窗用） ----------------
 
-/** 统一产品树（全部品牌，含华为；当前国家有数据、可选传产业收窄）：
- *  品牌（华为置顶 → §13 矩阵列序 → 型号数降序）→ 系列（在售在前、
- *  上市新→旧；全退市置底）→ 型号（在售在前、新→旧）→ 配置（容量升序）。
+/** 统一产品树（全部品牌，含我司；当前国家有数据、可选传产业收窄）：
+ *  品牌（我司置顶 → 对比品牌配置顺序 → 其余品牌按首字母顺序排列）→ 系列 → 型号 → 配置（容量升序）。
  *  竞品系列来自维表 series（scripts/series_rules.py 的「代际+产品线」规则）。 */
 export function buildProductTree(
   industry?: Industry,
@@ -500,7 +499,7 @@ export function buildProductTree(
     return { key: brand, title: brand, series, modelCount: models.length } satisfies BrandNode;
   });
   return brands.sort(
-    (a, b) => brandRank(a.key) - brandRank(b.key) || b.modelCount - a.modelCount || a.key.localeCompare(b.key),
+    (a, b) => brandRank(a.key) - brandRank(b.key) || a.key.localeCompare(b.key, 'en'),
   );
 }
 

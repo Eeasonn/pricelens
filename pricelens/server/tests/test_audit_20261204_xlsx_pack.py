@@ -287,18 +287,18 @@ class ImportAuditTest(TempDataTest):
         """F-31：链接列的超链接取目标地址（显示文字「打开链接」只是占位）；别的列保留显示文字。"""
         cols = self.store.template_columns('链接运营表')
         row = dict(blank('链接运营表'), 国家='SA', 产业='手机', 平台='Shopee', 品牌='HUAWEI', 型号='Pura 80', 配置1='12+256GB',
-                   链接1='https://example.com/real', 链接2='打开链接', 采集行数='3')
-        i_l2, i_pf = cols.index('链接2'), cols.index('平台')
+                   链接='打开链接', 链接来源='人工')
+        i_link, i_pf = cols.index('链接'), cols.index('平台')
         xml = sheet_r(str_cells(1, cols) + str_cells(2, [row.get(c) for c in cols]),
-                      tail=hyperlinks_xml([(f'{xlsx_io.col_name(i_l2)}2', 'rId1'), (f'{xlsx_io.col_name(i_pf)}2', 'rId2')]))
+                      tail=hyperlinks_xml([(f'{xlsx_io.col_name(i_link)}2', 'rId1'), (f'{xlsx_io.col_name(i_pf)}2', 'rId2')]))
         data = make_xlsx(xml, {'xl/worksheets/_rels/sheet1.xml.rels': rels_part({
             'rId1': 'https://shopee.example/p/1?x=1', 'rId2': 'https://example.com/brand'})})
         parsed = self.store.parse_upload('链接运营表', data)
-        self.assertEqual(parsed[0][1]['链接2'], 'https://shopee.example/p/1?x=1')
+        self.assertEqual(parsed[0][1]['链接'], 'https://shopee.example/p/1?x=1')
         self.assertEqual(parsed[0][1]['平台'], 'Shopee')
         self.store.apply('链接运营表', parsed, reason='F-31 用例')
         saved = next(r for r in self.store.tables['链接运营表'] if r['平台'] == 'Shopee')
-        self.assertEqual((saved['链接2'], saved['平台']), ('https://shopee.example/p/1?x=1', 'Shopee'))
+        self.assertEqual((saved['链接'], saved['平台']), ('https://shopee.example/p/1?x=1', 'Shopee'))
 
     def test_import_rejects_javascript_hyperlink_in_price_table(self):
         """F-20 / F-31：读出目标地址之后，价格主表的链接规则才真正拦得住伪协议。"""

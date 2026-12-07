@@ -700,11 +700,15 @@ export function latestPricedWeekOfSelection(
   return null;
 }
 
+const normPromoPlatform = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
 // ---------------- offer 解析（真实分期/促销/组合三列 → 三类权益） ----------------
 function findPromoForDate(countryCode: string, anchorDate: string, platform?: string): DimPromo | undefined {
+  const platKey = platform ? normPromoPlatform(platform) : '';
   const hit = dimPromo.filter(
     (p) => p.country_code === countryCode && p.start_date <= anchorDate && anchorDate <= p.end_date
-      && (p.platforms == null || (platform != null && p.platforms.includes(platform))),
+      && (p.platforms == null || p.platforms.length === 0
+        || (platKey !== '' && p.platforms.some((pl) => normPromoPlatform(pl) === platKey))),
   );
   return hit[0];
 }

@@ -46,10 +46,11 @@ class ChinaJdE2ETest(TempDataTest):
         self.assertEqual(out['summary']['new'], 3)
         self.assertEqual(len(self.store.tables['价格主表']), before + 3)
 
-        # 1. 国家自动登记到 国家默认平台
+        # 1. 国家自动登记到 国家默认平台（4 列仅保留国家编码 / 国家名 / 默认平台）
         cn_rows = [r for r in self.store.tables['国家默认平台'] if r['国家编码'] == 'CN']
         self.assertEqual(len(cn_rows), 1)
-        self.assertEqual((cn_rows[0]['国家名'], cn_rows[0]['区域'], cn_rows[0]['币种']), ('中国', '中国区', 'CNY'))
+        self.assertEqual(cn_rows[0]['国家名'], '中国')
+        self.assertEqual(set(cn_rows[0].keys()), set(['行ID', '国家编码', '国家名', '默认平台']))
         # 待 Eason 定（审计 F-53）：现在登记新国家时「默认平台」= 本批该国家第一条价格行的平台（行序决定结果）。
         # 这里只断言它是本批出现过的平台之一，不把「京东」写死；Eason 定了规则（留空 / 行数最多的平台 / 第一条）再收紧。
         self.assertIn(cn_rows[0]['默认平台'], {'京东', '天猫'})

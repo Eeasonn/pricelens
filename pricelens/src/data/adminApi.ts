@@ -543,6 +543,8 @@ export interface EntityCheckResult {
 }
 
 export type RawUpdateMode = 'incremental' | 'append_only' | 'replace';
+export type RawWeekBasis = 'crawl' | 'explicit';
+export type RawDuplicatePolicy = 'last' | 'first' | 'review';
 
 export interface RawIncrementalSummary {
   totalCleaned: number;
@@ -551,7 +553,93 @@ export interface RawIncrementalSummary {
   unchangedExisting: number;
   skippedExisting: number;
   duplicateInFile: number;
+  duplicateSamePrice?: number;
+  duplicateDiffPrice?: number;
   weekAlignedCount?: number;
+  fxDerivedCount?: number;
+  fxInvertedCount?: number;
+  droppedReview?: number;
+}
+
+export interface RawCleanErrorGroup {
+  reason: string;
+  count: number;
+  sampleLines: number[];
+}
+
+export interface RawCleanVariantCandidate {
+  brand: string;
+  canonicalModel: string;
+  variants: string[];
+  count: number;
+  source: 'tree' | 'batch';
+}
+
+export interface RawCleanDuplicateSample {
+  key: string;
+  priceMin?: number | null;
+  priceMax?: number | null;
+  count: number;
+  lines?: number[];
+}
+
+export interface RawCleanWeekConflictSample {
+  line: number;
+  explicitWeek: string;
+  crawlWeek: string;
+  crawlDate: string;
+  country?: string;
+  model?: string;
+}
+
+export interface RawCleanSkippedRow {
+  line: number | null;
+  reasons: string[];
+  suggestions?: string[];
+  suggestFields?: string[];
+  country?: string;
+  platform?: string;
+  brand?: string;
+  model?: string;
+  price?: string;
+}
+
+export interface RawCleanJobStatus<TResult = RawCleanPreview | ImportResult> {
+  jobId: string;
+  kind: 'preview' | 'apply';
+  status: 'running' | 'done' | 'error';
+  stage: string;
+  progress: number;
+  etaSeconds?: number | null;
+  message?: string;
+  stages?: { stage: string; elapsedSec: number }[];
+  result?: TResult;
+  error?: string;
+  errorCode?: string;
+  missingColumns?: string[];
+}
+
+export interface ImportReviewBatch {
+  batchId: string;
+  createdAt: string;
+  operator: string;
+  sheet?: string;
+  updateMode?: RawUpdateMode;
+  summary?: Summary;
+  skippedCount?: number;
+  droppedReview?: number;
+  entityCheck?: EntityCheckResult;
+  variantsFixed?: string[];
+}
+
+export interface SyncLinksResult {
+  created: number;
+  updated: number;
+  preservedManual: number;
+  changed: number;
+  total: number;
+  backupId: string | null;
+  tablesVersion?: string | null;
 }
 
 export interface ImportResult extends WriteResult {
@@ -564,12 +652,24 @@ export interface ImportResult extends WriteResult {
   entityCheck?: EntityCheckResult;
   updateMode?: RawUpdateMode;
   incrementalSummary?: RawIncrementalSummary;
+  tablesVersion?: string | null;
+  errorGroups?: RawCleanErrorGroup[];
+  skippedRows?: { total: number; groups: RawCleanErrorGroup[]; rowsSample: RawCleanSkippedRow[] };
+  droppedReview?: number;
+  reviewCount?: number;
+  reviewDownloadable?: boolean;
+  variantsFixed?: string[];
+  sheet?: string;
+  sheetFallback?: boolean;
+  weekBasis?: RawWeekBasis;
+  reusedPreview?: boolean;
+  timing?: Record<string, number>;
 }
 
 export interface RawNewCountryDecl {
   code: string;
   name: string;
-  region: string;
+  region?: string;
   currency: string;
 }
 
@@ -581,12 +681,18 @@ export interface RawCleanDecisions {
   confirmedNewProducts?: string[];
   confirmedNewPlatforms?: string[];
   autoDeclareNew?: boolean;
+  autoFixVariants?: boolean;
+  allowPartialReplace?: boolean;
   skipLines?: number[];
   updateMode?: RawUpdateMode;
+  weekBasis?: RawWeekBasis;
+  duplicatePolicy?: RawDuplicatePolicy;
+  cacheKey?: string;
 }
 
 export interface RawCleanPreview {
   sheet: string;
+  sheetFallback?: boolean;
   columns: string[];
   columnMapping: { source: string; target: string }[];
   totalRawRows: number;
@@ -594,13 +700,22 @@ export interface RawCleanPreview {
   reviewCount: number;
   entityCheck: EntityCheckResult;
   updateMode?: RawUpdateMode;
+  weekBasis?: RawWeekBasis;
+  duplicatePolicy?: RawDuplicatePolicy;
+  duplicateSamples?: RawCleanDuplicateSample[];
+  weekConflictSamples?: RawCleanWeekConflictSample[];
+  variantCandidates?: RawCleanVariantCandidate[];
+  variantsFixed?: string[];
   incrementalSummary?: RawIncrementalSummary;
   savedAliasesApplied?: number;
   validationSummary: Summary;
   validationErrors: RowResult[];
+  errorGroups?: RawCleanErrorGroup[];
   cleanedSample: TableRow[];
   reviewSample: TableRow[];
   unresolvedCountries?: string[];
+  cacheKey?: string;
+  timing?: Record<string, number>;
   tablesVersion?: string | null;
 }
 
@@ -643,16 +758,67 @@ async function blobToBase64(blob: Blob): Promise<string> {
   return btoa(bin);
 }
 
+const RAW_JOB_POLL_MS = 350;
+
+async function runRawCleanJob<TResult>(
+  jobEndpoint: string,
+  payload: unknown,
+  headers: Record<string, string> | undefined,
+  onProgress: (job: RawCleanJobStatus<TResult>) => void,
+): Promise<TResult> {
+  const started = await call<RawCleanJobStatus<TResult>>(jobEndpoint, json(payload, headers), SLOW_TIMEOUT_MS);
+  onProgress(started);
+  if (started.status === 'done' && started.result !== undefined) return started.result;
+  if (started.status === 'error') {
+    throw new AdminApiError(
+      400,
+      started.error ?? '清洗任务失败',
+      [],
+      null,
+      started.errorCode,
+      undefined,
+      started.missingColumns ? { missingColumns: started.missingColumns } : undefined,
+    );
+  }
+  const jobId = started.jobId;
+  while (true) {
+    await new Promise<void>((r) => setTimeout(r, RAW_JOB_POLL_MS));
+    const st = await call<RawCleanJobStatus<TResult>>(`/api/tables/raw-clean/job/${enc(jobId)}`, {}, CALL_TIMEOUT_MS);
+    onProgress(st);
+    if (st.status === 'done' && st.result !== undefined) return st.result;
+    if (st.status === 'error') {
+      throw new AdminApiError(
+        400,
+        st.error ?? '清洗任务失败',
+        [],
+        null,
+        st.errorCode,
+        undefined,
+        st.missingColumns ? { missingColumns: st.missingColumns } : undefined,
+      );
+    }
+  }
+}
+
 export async function previewRawPriceFile(
   file: Blob,
   decisions?: RawCleanDecisions,
-  opts?: { updateMode?: RawUpdateMode },
+  opts?: { updateMode?: RawUpdateMode; onProgress?: (job: RawCleanJobStatus<RawCleanPreview>) => void },
 ): Promise<RawCleanPreview> {
   requireServer();
   const fileBase64 = await blobToBase64(file);
   const updateMode = opts?.updateMode ?? decisions?.updateMode;
   const effDecisions = updateMode ? { ...(decisions ?? {}), updateMode } : (decisions ?? {});
   const payload = updateMode ? { fileBase64, decisions: effDecisions, updateMode } : { fileBase64, decisions: effDecisions };
+  if (opts?.onProgress) {
+    try {
+      const res = await runRawCleanJob<RawCleanPreview>('/api/tables/raw-clean/preview-job', payload, undefined, opts.onProgress);
+      if (res.tablesVersion) noteTablesVersion(res.tablesVersion);
+      return res;
+    } catch (e) {
+      if (!(e instanceof AdminApiError && e.status === 404)) throw e;
+    }
+  }
   const res = await call<RawCleanPreview>('/api/tables/raw-clean/preview', json(payload), SLOW_TIMEOUT_MS);
   if (res.tablesVersion) noteTablesVersion(res.tablesVersion);
   return res;
@@ -661,19 +827,32 @@ export async function previewRawPriceFile(
 export async function applyRawPriceClean(
   file: Blob,
   decisions: RawCleanDecisions,
-  opts: { mode?: 'upsert' | 'replace'; updateMode?: RawUpdateMode; partial?: boolean } = {},
+  opts: {
+    mode?: 'upsert' | 'replace';
+    updateMode?: RawUpdateMode;
+    partial?: boolean;
+    onProgress?: (job: RawCleanJobStatus<ImportResult>) => void;
+  } = {},
 ): Promise<ImportResult> {
   requireServer();
   const fileBase64 = await blobToBase64(file);
   const updateMode = opts.updateMode ?? decisions?.updateMode ?? (opts.mode === 'replace' ? 'replace' : 'incremental');
   const mode = opts.mode ?? (updateMode === 'replace' ? 'replace' : 'upsert');
   const effDecisions = { ...(decisions ?? {}), updateMode };
+  const payload = { fileBase64, decisions: effDecisions, updateMode, mode, partial: opts.partial ?? false };
+  const headers = ifMatchHeader();
+  if (opts.onProgress) {
+    try {
+      const res = await runRawCleanJob<ImportResult>('/api/tables/raw-clean/apply-job', payload, headers, opts.onProgress);
+      if (res.tablesVersion) noteTablesVersion(res.tablesVersion);
+      return res;
+    } catch (e) {
+      if (!(e instanceof AdminApiError && e.status === 404)) throw e;
+    }
+  }
   return call<ImportResult>(
     '/api/tables/raw-clean/apply',
-    json(
-      { fileBase64, decisions: effDecisions, updateMode, mode, partial: opts.partial ?? false },
-      ifMatchHeader(),
-    ),
+    json(payload, headers),
     SLOW_TIMEOUT_MS,
   );
 }
@@ -681,14 +860,19 @@ export async function applyRawPriceClean(
 export const previewRawClean = previewRawPriceFile;
 export const applyRawClean = applyRawPriceClean;
 
-export async function downloadRawCleanXlsx(file: Blob, decisions: RawCleanDecisions, kind: 'cleaned' | 'review'): Promise<string> {
+export async function downloadRawCleanXlsx(
+  file: Blob,
+  decisions: RawCleanDecisions,
+  kind: 'cleaned' | 'review' | 'errors',
+  format: 'xlsx' | 'csv' = 'xlsx',
+): Promise<string> {
   requireServer();
   const fileBase64 = await blobToBase64(file);
   let res: Response;
   try {
     res = await fetchWithTimeout('/api/tables/raw-clean/export', SLOW_TIMEOUT_MS, {
       credentials: 'same-origin',
-      ...json({ fileBase64, decisions, kind }),
+      ...json({ fileBase64, decisions, kind, format }),
     });
   } catch (e) {
     throw new AdminApiError(0, isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器');
@@ -706,7 +890,12 @@ export async function downloadRawCleanXlsx(file: Blob, decisions: RawCleanDecisi
   const blob = await res.blob();
   const cd = res.headers.get('Content-Disposition') ?? '';
   const star = /filename\*=UTF-8''([^;]+)/i.exec(cd);
-  let name = kind === 'review' ? '待人工确认清单.xlsx' : '价格主表-清洗标准版.xlsx';
+  let name =
+    kind === 'errors'
+      ? `校验错误明细.${format}`
+      : kind === 'review'
+        ? `待人工确认清单.${format}`
+        : `价格主表-清洗标准版.${format}`;
   if (star) {
     try {
       name = decodeURIComponent(star[1]);
@@ -724,6 +913,27 @@ export async function downloadRawCleanXlsx(file: Blob, decisions: RawCleanDecisi
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(href), 1000);
   return name;
+}
+
+export async function syncLinksFromPrices(opts?: { forceResetManual?: boolean }): Promise<SyncLinksResult> {
+  requireServer();
+  return call<SyncLinksResult>(
+    '/api/links/sync',
+    json({ forceResetManual: Boolean(opts?.forceResetManual) }, ifMatchHeader()),
+    SLOW_TIMEOUT_MS,
+  );
+}
+
+export async function fetchImportReviewBatches(): Promise<ImportReviewBatch[]> {
+  if (!isServiceMode()) return [];
+  const res = await call<{ batches: ImportReviewBatch[] }>('/api/import-review-batches');
+  return res.batches ?? [];
+}
+
+export async function dismissImportReviewBatch(batchId: string): Promise<ImportReviewBatch[]> {
+  requireServer();
+  const res = await call<{ batches: ImportReviewBatch[] }>(`/api/import-review-batches/${enc(batchId)}/dismiss`, json({}));
+  return res.batches ?? [];
 }
 
 export async function listBackups(): Promise<BackupInfo[]> {
@@ -1098,24 +1308,17 @@ if (typeof window !== 'undefined') {
 
 const DEFAULT_PRESENTATION_COLUMNS = [
   '行ID', '国家编码', '产业', '组序', '主品牌', '主型号',
-  '主配置1', '主配置2', '主配置3', '主配置4', '默认竞品', '备注',
+  '主配置1', '主配置2', '主配置3', '主配置4', '备注',
 ];
 
 function defaultPresentationRowsFromDim(): TableRow[] {
   const bySku = new Map(dimProduct.map((p) => [p.sku_id, p]));
   const byModelRom = new Map(dimProduct.map((p) => [`${p.model_id}|${p.romram}`, p]));
-  const cfgSlash = (p: (typeof dimProduct)[number]): string =>
-    [p.cat1 ?? '', p.cat2 ?? '', p.cat3 ?? ''].map((x) => x.trim()).filter(Boolean).join(' / ');
   return dimDefaultPresentation.map((d, idx) => {
     const own = (d.own_sku_ids[0] ? bySku.get(d.own_sku_ids[0]) : undefined) ?? byModelRom.get(`${d.own_model_id}|${d.own_romram}`);
-    const comps = d.competitor_sku_ids
-      .map((id) => bySku.get(id))
-      .filter((p): p is NonNullable<typeof p> => p != null)
-      .map((p) => `${p.brand}|${p.model_name}|${cfgSlash(p)}`)
-      .join(';');
     return {
-      行ID: `DP${String(idx + 1).padStart(6, '0')}`,
-      国家编码: d.country_code,
+      行ID: `V${String(idx + 1).padStart(7, '0')}`,
+      国家编码: d.country_code ?? '',
       产业: INDUSTRY_LABELS[d.industry] ?? d.industry,
       组序: String(d.sort),
       主品牌: own?.brand ?? 'HUAWEI',
@@ -1124,7 +1327,6 @@ function defaultPresentationRowsFromDim(): TableRow[] {
       主配置2: own?.cat2 ?? '',
       主配置3: own?.cat3 ?? '',
       主配置4: '',
-      默认竞品: comps,
       备注: d.note ?? '',
     };
   });

@@ -7,13 +7,14 @@
 import { dimBrandOrder } from '../data';
 import type { DimBrandOrder, Industry } from './types';
 
-/** 某国某产业的对比品牌顺序：命中那条规则里的牌子（顺序即列序）；没有配置 = 空数组 */
+/** 某国某产业的对比品牌顺序：国家+产业 → 产业默认（国家为空）→ 空数组 */
 export function brandOrderFor(countryCode?: string | null, industry?: Industry | null): string[] {
   const cc = countryCode ?? null;
   const ind = industry ?? null;
+  if (!ind) return [];
   const hit = (ruleCc: string | null, ruleInd: Industry | null): string[] | undefined =>
     dimBrandOrder.find((r) => r.country_code === ruleCc && r.industry === ruleInd)?.brands;
-  return hit(cc, ind) ?? hit(cc, null) ?? hit(null, ind) ?? hit(null, null) ?? [];
+  return (cc ? hit(cc, ind) : undefined) ?? hit(null, ind) ?? [];
 }
 
 /** 顺序表 → 排名函数：表内按下标，表外一律排在后面（调用方再按字母序细分） */
@@ -28,12 +29,12 @@ export function sortBrandsByOrder<T>(items: T[], brandOf: (item: T) => string, o
   return [...items].sort((a, b) => rank(brandOf(a)) - rank(brandOf(b)) || brandOf(a).localeCompare(brandOf(b), 'en'));
 }
 
-/** 规则的适用范围文字（管理台列表用）：空 = 通配 */
+/** 规则的适用范围文字（管理台列表用）：空国家 = 产业默认 */
 export function brandOrderScopeOf(rule: Pick<DimBrandOrder, 'country_code' | 'industry'>, industryLabel?: (ind: Industry) => string): string {
   const cc = rule.country_code ?? '';
   const ind = rule.industry ? (industryLabel ? industryLabel(rule.industry) : rule.industry) : '';
   if (cc && ind) return `${cc} · ${ind}`;
+  if (ind) return `产业默认 · ${ind}`;
   if (cc) return `${cc} · 全部产业`;
-  if (ind) return `全部国家 · ${ind}`;
-  return '全部国家 · 全部产业';
+  return '产业默认';
 }

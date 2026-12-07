@@ -52,8 +52,8 @@ export function NewCountryInlineForm({
     const n = name.trim();
     const reg = region.trim();
     const ccy = currency.trim().toUpperCase();
-    if (!c || !n || !reg || !ccy) {
-      setFormErr('新增国家时，国家编码 / 国家名 / 区域 / 币种均为必填');
+    if (!c || !n || !ccy) {
+      setFormErr('新增国家时，国家编码 / 国家名 / 币种均为必填（区域可留空）');
       return;
     }
     setFormErr(null);
@@ -99,9 +99,9 @@ export function NewCountryInlineForm({
           value={region}
           disabled={disabled}
           onChange={(e) => setRegion(e.target.value)}
-          placeholder="区域（如 拉美）"
+          placeholder="区域（可选，如 拉美）"
           aria-label="区域"
-          style={{ width: 112 }}
+          style={{ width: 132 }}
         />
         <Input
           size="small"
@@ -240,6 +240,9 @@ function SimilarProductRow({
                 <span style={{ fontSize: adminFont.note, color: cand.isGenerationSibling ? color.warningInk : color.mute }}>
                   {matchHint}
                 </span>
+                {(cand.isCrossBrand || cand.matchType === 'cross_brand') && (
+                  <StatusTag tone="warn">跨品牌同名提醒</StatusTag>
+                )}
               </div>
               {onAdoptSimilar && (
                 <Button

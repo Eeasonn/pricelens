@@ -66,6 +66,9 @@ const serverPy = readdirSync(serverDir)
   .filter((n) => n.endsWith('.py') && !n.startsWith('test_'))
   .sort();
 for (const f of serverPy) copyFileSync(join(serverDir, f), join(outDir, f));
+if (existsSync(join(serverDir, 'import_offer_cli.py'))) {
+  copyFileSync(join(serverDir, 'import_offer_cli.py'), join(outDir, '导入Offer看板底数.py'));
+}
 cpSync(distDir, join(outDir, 'web'), { recursive: true });
 
 // ---- 12 张表（权威数据；构建机缺某张表时按 server/tables.py 列定义补空表头）----
@@ -122,6 +125,7 @@ console.log(`[server-bundle] data/tables ← 本机现货：${inventory.tables.j
 // --rebuild 会生成账号文件；账号与统计日志不随包（首次启动在内部机器上生成）
 rmSync(join(dataDir, 'accounts.json'), { force: true });
 rmSync(join(dataDir, 'analytics-events.jsonl'), { force: true });
+rmSync(join(dataDir, 'server.pid'), { force: true });
 
 // ---- 数据编辑说明 ----
 writeFileSync(
@@ -148,18 +152,35 @@ writeFileSync(
   'utf8',
 );
 
-// ---- Windows 启动 / 防火墙 / 重建 / 依赖 脚本 ----
+// ---- Windows 启动 / 防火墙 / 重建 / 依赖 脚本（P1-6 三级 Python 探测） ----
 const pyCheckLines = [
-  'where python >nul 2>nul',
-  'if errorlevel 1 (',
-  '  echo [!] 未找到 python——请先安装 Python 3.10+（安装时勾选 Add Python to PATH）。',
-  '  pause',
-  '  exit /b 1',
+  'set "PY_CMD="',
+  'py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul',
+  'if not errorlevel 1 set "PY_CMD=py -3"',
+  'if not defined PY_CMD (',
+  '  for /f "delims=" %%P in (\'where python 2^>nul\') do (',
+  '    echo %%P | findstr /I "WindowsApps" >nul',
+  '    if errorlevel 1 (',
+  '      "%%~P" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul',
+  '      if not errorlevel 1 if not defined PY_CMD set PY_CMD="%%~P"',
+  '    )',
+  '  )',
   ')',
-  'python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"',
-  'if errorlevel 1 (',
-  '  echo [!] 当前 Python 版本过低，请升级至 Python 3.10 及以上版本。',
-  '  python --version',
+  'if not defined PY_CMD (',
+  '  for /d %%D in ("%LocalAppData%\\Programs\\Python\\Python3*") do (',
+  '    if exist "%%~D\\python.exe" (',
+  '      "%%~D\\python.exe" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul',
+  '      if not errorlevel 1 if not defined PY_CMD set PY_CMD="%%~D\\python.exe"',
+  '    )',
+  '  )',
+  ')',
+  'if not defined PY_CMD (',
+  '  where python 2>nul | findstr /I "WindowsApps" >nul',
+  '  if not errorlevel 1 (',
+  '    echo [!] 检测到 Windows 应用商店 Python 占位符（WindowsApps\\python.exe），请关闭「设置 → 应用 → 高级应用设置 → 应用执行别名」中的 python/python3 开关，并安装 Python 3.10+。',
+  '  ) else (',
+  '    echo [!] 未找到 Python 3.10+——请先安装 Python 3.10 及以上版本（安装时勾选 Add Python to PATH）。',
+  '  )',
   '  pause',
   '  exit /b 1',
   ')',
@@ -208,8 +229,8 @@ writeFileSync(
     'echo   5. 使用期间请保持本窗口开启，关闭窗口即停止服务',
     'echo ============================================================',
     'echo.',
-    'start "" /b python -X utf8 _open_browser_when_ready.py',
-    'python -X utf8 server.py',
+    'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py',
+    '%PY_CMD% -X utf8 server.py',
     'pause',
     '',
   ]),
@@ -230,8 +251,8 @@ writeFileSync(
     'echo   只有当前电脑可以访问；需要给同 WiFi 同事使用时请改用「启动PriceLens（局域网共享）.bat」',
     'echo ============================================================',
     'echo.',
-    'start "" /b python -X utf8 _open_browser_when_ready.py',
-    'python -X utf8 server.py',
+    'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py',
+    '%PY_CMD% -X utf8 server.py',
     'pause',
     '',
   ]),
@@ -278,10 +299,19 @@ writeFileSync(
     'netsh advfirewall firewall delete rule name="PriceLens Python 8321" >nul 2>&1',
     'set /a PYN=0',
     'for /f "delims=" %%P in (\'where python 2^>nul\') do (',
-    '  netsh advfirewall firewall add rule name="PriceLens Python 8321" dir=in action=allow protocol=TCP localport=8321 profile=any program="%%P" >nul 2>&1',
-    '  set /a PYN+=1',
+    '  echo %%P | findstr /I "WindowsApps" >nul',
+    '  if errorlevel 1 (',
+    '    netsh advfirewall firewall add rule name="PriceLens Python 8321" dir=in action=allow protocol=TCP localport=8321 profile=any program="%%~P" >nul 2>&1',
+    '    set /a PYN+=1',
+    '  )',
     ')',
-    'if "%PYN%"=="0" echo [提示] 没有找到 python.exe：装好 Python 3.10+ 并勾选 Add Python to PATH 后，请再以管理员运行一次本脚本。',
+    'for /d %%D in ("%LocalAppData%\\Programs\\Python\\Python3*") do (',
+    '  if exist "%%~D\\python.exe" (',
+    '    netsh advfirewall firewall add rule name="PriceLens Python 8321" dir=in action=allow protocol=TCP localport=8321 profile=any program="%%~D\\python.exe" >nul 2>&1',
+    '    set /a PYN+=1',
+    '  )',
+    ')',
+    'if "%PYN%"=="0" echo [提示] 没有找到真实 python.exe：装好 Python 3.10+（若遇 WindowsApps 占位符请关闭应用执行别名）后，请再以管理员运行一次本脚本。',
     'echo.',
     'echo [OK] 防火墙配置完成。若之后启动时仍弹出「Windows 安全中心警报」，请点「允许访问」。',
     'pause',
@@ -305,7 +335,7 @@ writeFileSync(
     '  exit /b 0',
     ')',
     'echo 正在按 data/tables 的 ' + `${TABLE_NAMES.length}` + ' 张表校验并重新打包（约 10 秒，请勿关闭窗口）…',
-    'python -X utf8 server.py --rebuild',
+    '%PY_CMD% -X utf8 server.py --rebuild',
     'if errorlevel 1 (',
     '  echo.',
     '  echo [!] 重建失败，请检查上方错误信息。',
@@ -455,6 +485,7 @@ if (noSmoke) {
 rmSync(join(dataDir, 'accounts.json'), { force: true });
 rmSync(join(dataDir, 'analytics-events.jsonl'), { force: true });
 rmSync(join(dataDir, 'agent-providers.json'), { force: true });
+rmSync(join(dataDir, 'server.pid'), { force: true });
 
 // ---- 版本戳 ----
 const git = (args) => {
@@ -541,9 +572,14 @@ const usage = `# PriceLens 内网服务器版（局域网共享部署）· ${ymd
 - **前端 + 服务器**：同一套代码构建，与 \`VERSION.txt\` 中的代码版本一致。
 - **${TABLE_NAMES.length} 张表**：\`data/tables/\`（${inventory.tables.join('、')}），已在包内打包，首次启动即可用。
 
-## 5. 日常维护与每周原始全量表增量导入
+## 5. 日常维护、大文件直导与离线 CLI
 
-- **每周原始全量表增量导入（推荐）**：管理员或数据维护员进入「数据管理 → **价格明细** → **导入** → **原始全量表智能清洗**」，只需上传**当周原始全量表 .xlsx / .csv**（不必带历史周次）。系统默认使用 **「增量更新（推荐）」** 模式：自动剥离双语表头、按现网各产业口径拆分规格、对齐晚采周次与品牌别名，仅新增新行与更新有变化的行，自动扩展 \`时间匹配.csv\` / \`产品树.csv\` 并保留历史周次与人工「采信」标记（还支持「仅追加新行」与「整表替换」）。
+- **每周原始全量表增量导入（推荐）**：管理员或数据维护员进入「数据管理 → **价格明细** → **导入** → **原始全量表智能清洗**」，支持**中英文 Offer 表头直导**与大体积 `.xlsx`（默认解压上限 **1024 MB / 1 GB**，可通过环境变量 \`PRICLENS_MAX_UNPACKED_MB\` 调整，大文件自动走异步进度条并支持预览-入库缓存复用）。默认使用 **「增量更新（推荐）」** 模式：自动优先提取 \`店铺名称\`（原始店铺）、对齐 \`沿用源周次 / 按采集日重算\`、提供型号变体一键统一与 Top-20 错误归类/错误明细导出。
+- **链接自动同步与单链接维护**：「产品覆盖 → 明细表格」已升级为 15 列单链接台账，价格主表入库会自动同步每个 \`国家 × 产业 × 平台 × 型号 × 配置\` 的最新有效链接（保留\`人工\`链接不被覆盖），并支持一键「同步最新链接」。
+- **离线批处理 CLI 工具 \`导入Offer看板底数.py\`**：全量迁移或停服批处理可直接运行：
+  - \`python -X utf8 导入Offer看板底数.py 转换 Offer看板底数.xlsx -o cleaned.csv\`
+  - \`python -X utf8 导入Offer看板底数.py 预检 Offer看板底数.xlsx --mode replace\`
+  - \`python -X utf8 导入Offer看板底数.py 导入 Offer看板底数.xlsx --mode replace --yes\`（内置服务端口锁检查，防在线并发写冲突）。
 - **在线维护与批量纠偏**：「价格明细 → 裁决」支持「全选可切正常项 + 批量切至正常候选」及批量改价/补采；保存即自动重建数据包，全员刷新即刻生效。
 - **备份恢复与离线编辑**：每次写入前自动备份至 \`data/backups/\`，管理员可在「备份恢复」一键回滚；服务器停机时也可直接改 \`data/tables/*.csv\`，重启服务器或运行 \`重建数据.bat\` 即生效。
 
@@ -557,7 +593,9 @@ const usage = `# PriceLens 内网服务器版（局域网共享部署）· ${ymd
 
 ## 7. 常见问题
 
-- **端口 8321 被占用**：设置环境变量后启动（\`set PRICLENS_PORT=8322\` 后再运行 bat）。
+- **端口 8321 被占用 / 重复双击启动**：服务器已启用 \`data/server.pid\` 单实例 PID 锁与 Windows 独占端口绑定，若已有实例在运行会明确提示 PID；换端口请设环境变量后启动（\`set PRICLENS_PORT=8322\` 后再运行 bat）。
+- **提示 WindowsApps 占位符或找不到 Python**：到 Windows「设置 → 应用 → 高级应用设置 → 应用执行别名」关闭 \`python.exe\` / \`python3.exe\` 开关，或安装 Python 3.10+（启动脚本按 \`py -3\` → 非商店 \`python\` → \`%LocalAppData%\\Programs\\Python\\Python3*\` 三级自动探测）。
+- **超大 xlsx（>1GB 解压）需再放宽限制**：在启动 \`bat\` 前执行 \`set PRICLENS_MAX_UNPACKED_MB=2048\` 即可覆盖默认 1024 MB 上限。
 - **同事打不开局域网地址**：①确认两台设备连同一 WiFi/网段（访客 WiFi 常开 AP 隔离）；②确认已管理员运行 \`开放Windows防火墙端口8321.bat\`；③确认启动黑窗没有被关闭；④若之前在「Windows 安全中心警报」里点过「取消」：Windows 留了一条拦截 Python 的规则，需要管理员到「控制面板 → 系统和安全 → Windows Defender 防火墙 → 允许应用通过防火墙 → 更改设置」勾上 Python 后确定（或在「高级设置 → 入站规则」里删掉针对 Python 的「阻止」规则），再重启局域网共享 bat。
 - **双击 bat 一闪就关 / 中文乱码 / 提示找不到命令**：在包文件夹的地址栏输入 \`cmd\` 回车，手动启动：\`python -X utf8 server.py --lan\`（仅本机用则去掉 \`--lan\`）。防火墙可在「高级安全 Windows Defender 防火墙 → 入站规则 → 新建规则 → 端口 → TCP 8321 → 允许连接」手动放行。
 - web/ 前端静态文件共 ${distMb} MB（index.html + assets/ 下的 js / css）。

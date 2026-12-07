@@ -1,6 +1,6 @@
 // ============================================================
 // 数据管理台 · 国家与基础表（2026-12-07 精简为 3 个基础配置页签）：
-//  · 国家默认平台（默认）：新增国家、行内编辑国家编码/国家名/区域/币种/默认平台，保存即时刷新前端数据包。
+//  · 国家默认平台（默认）：新增国家、行内编辑国家编码/国家名/默认平台（不再存区域/币种），保存即时刷新前端数据包。
 //  · 档位阶梯：产业筛选 + 行内编辑档位与美元分界点 + 新增。
 //  · 时间匹配：年份筛选 + 搜索 + 只读查看（时间由价格主表自动推导）。
 // 严格遵循 DESIGN.md（12/13/11 字号、tnum 非等宽、中文国家名、无行ID列）。
@@ -218,7 +218,6 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
   const { message } = App.useApp();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [regionFilter, setRegionFilter] = useState<string>('');
   const [query, setQuery] = useState('');
   const draft = useDraftRows('国家默认平台');
   const reqIdRef = useRef(0);
@@ -282,16 +281,13 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
     void load();
   }, [load]);
 
-  const regions = useMemo(() => [...new Set(draft.rows.map((r) => (r['区域'] ?? '').trim()).filter(Boolean))], [draft.rows]);
-
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return draft.rows.filter((r) => {
-      if (regionFilter && (r['区域'] ?? '').trim() !== regionFilter) return false;
       if (!q) return true;
       return Object.entries(r).some(([k, v]) => k !== '行ID' && (v ?? '').toLowerCase().includes(q));
     });
-  }, [draft.rows, regionFilter, query]);
+  }, [draft.rows, query]);
 
   const onSave = async (): Promise<void> => {
     if (!(await preSaveCheck())) return;
@@ -315,8 +311,6 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
     draft.add({
       国家编码: '',
       国家名: '',
-      区域: regionFilter || '',
-      币种: '',
       默认平台: '',
     });
   };
@@ -344,24 +338,15 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
   return (
     <>
       <AdminFilterBar>
-        <Select
-          size="small"
-          popupMatchSelectWidth={false}
-          aria-label="区域筛选"
-          value={regionFilter}
-          onChange={setRegionFilter}
-          style={{ width: 98 }}
-          options={[{ value: '', label: '全部区域' }, ...regions.map((x) => ({ value: x, label: x }))]}
-        />
         <Input
           allowClear
           size="small"
           aria-label="搜索国家配置"
           prefix={<SearchOutlined style={{ color: color.mute }} />}
-          placeholder="搜索国家编码 / 国家名 / 区域 / 币种 / 默认平台"
+          placeholder="搜索国家编码 / 国家名 / 默认平台"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          style={{ width: 240 }}
+          style={{ width: 220 }}
         />
         <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
           共 {formatInt(shown.length)} / {formatInt(draft.rows.length)} 国
@@ -388,14 +373,14 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
           loading={loading}
           rowKey={rowKeyOf}
           dataSource={shown}
-          scroll={{ x: showStatusCol ? 680 : 600 }}
+          scroll={{ x: showStatusCol ? 520 : 440 }}
           pagination={false}
           rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
           columns={[
             {
               title: '国家',
               dataIndex: '国家名',
-              width: 140,
+              width: 156,
               fixed: 'left' as const,
               render: (_: string, r: TableRow) => (
                 <CountryIdentityCell
@@ -406,9 +391,7 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
                 />
               ),
             },
-            textCol('区域', '区域', 100, '区域'),
-            textCol('币种', '币种', 80, '币种', { tnum: true }),
-            textCol('默认平台', '默认平台', 180, '平台名'),
+            textCol('默认平台', '默认平台', 200, '平台名'),
             ...(showStatusCol ? [{ title: '状态', key: 'st', width: 72, render: (_: unknown, r: TableRow) => statusTagOf(draft, r) }] : []),
             ...(canEdit
               ? [

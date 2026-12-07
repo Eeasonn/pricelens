@@ -8,7 +8,7 @@
 //  · 默认导出 OtherTablesIO：「其他表导入导出」弹层——销量表 / 对标表 / 大促表 / 档位阶梯 /
 //    时间匹配 / 产品树 / 链接运营表 / 国家默认平台 / 对比品牌配置 / 补采任务 的模板导出与导入。
 // ============================================================
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Checkbox, Modal, Radio, Segmented, Select, Space, Table, Upload } from 'antd';
 import { DownloadOutlined, InboxOutlined, UndoOutlined } from '@ant-design/icons';
 import {
@@ -16,9 +16,11 @@ import {
   AdminApiError,
   apiErrorText,
   applyRawPriceClean,
+  dismissImportReviewBatch,
   downloadExport,
   downloadRawCleanXlsx,
   exportUrl,
+  fetchImportReviewBatches,
   importFile,
   previewRawPriceFile,
   queryTable,
@@ -32,7 +34,9 @@ import {
   type EntityCheckSimilarCandidate,
   type EntityCheckSimilarProduct,
   type ImportResult,
+  type ImportReviewBatch,
   type RawCleanDecisions,
+  type RawCleanJobStatus,
   type RawCleanPreview,
   type RawIncrementalSummary,
   type RowResult,
@@ -102,6 +106,8 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
   const [cleanFlow, setCleanFlow] = useState<'standard' | 'raw'>('standard');
   const [rawHandoff, setRawHandoff] = useState<{ sheet?: string; matchedColumns?: string[]; message: string } | null>(null);
   const [rawPreview, setRawPreview] = useState<RawCleanPreview | null>(null);
+  const [rawJobProgress, setRawJobProgress] = useState<RawCleanJobStatus | null>(null);
+  const [reviewBatches, setReviewBatches] = useState<ImportReviewBatch[]>([]);
   const [rawDecisions, setRawDecisions] = useState<RawCleanDecisions>(emptyRawDecisions);
   const [stdCountryMap, setStdCountryMap] = useState<RawCleanDecisions['countryMap']>({});
   const [stdNewCountries, setStdNewCountries] = useState<RawCleanDecisions['newCountries']>({});
@@ -121,6 +127,9 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     backupId: string | null;
     summary: ImportResult['summary'];
     incrementalSummary?: RawIncrementalSummary;
+    skippedCount?: number;
+    droppedReview?: number;
+    reusedPreview?: boolean;
     restored?: boolean;
   } | null>(null);
   const [tableRows, setTableRows] = useState<number | null>(null);
@@ -132,6 +141,19 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
   const [lineMap, setLineMap] = useState<Map<number, number> | null>(null);
   /** 在途校验序号：切表 / 重置 / 重新上传时递增，旧校验结果一律丢弃（C-19） */
   const drySeqRef = useRef(0);
+
+  useEffect(() => {
+    if (table !== '价格主表' || !isServiceMode() || typeof fetchImportReviewBatches !== 'function') return;
+    let alive = true;
+    void fetchImportReviewBatches()
+      .then((list) => {
+        if (alive) setReviewBatches(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [table]);
 
   const reset = (): void => {
     drySeqRef.current += 1;
@@ -148,6 +170,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     setSideTables(null);
     setRawHandoff(null);
     setRawPreview(null);
+    setRawJobProgress(null);
     setRawDecisions(emptyRawDecisions());
     setStdCountryMap({});
     setStdNewCountries({});
@@ -163,8 +186,13 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     setError(null);
     setRawHandoff(null);
     setDone(null);
+    setRawJobProgress(null);
     try {
-      const prev = await previewRawPriceFile(body, decisions);
+      const prev = await previewRawPriceFile(body, decisions, {
+        onProgress: (job) => {
+          if (seq === drySeqRef.current) setRawJobProgress(job);
+        },
+      });
       if (seq !== drySeqRef.current) return;
       setRawPreview(prev);
     } catch (e) {
@@ -172,7 +200,10 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
       setRawPreview(null);
       setError(apiErrorText(e));
     } finally {
-      if (seq === drySeqRef.current) setDryBusy(false);
+      if (seq === drySeqRef.current) {
+        setDryBusy(false);
+        setRawJobProgress(null);
+      }
     }
   };
 
@@ -277,15 +308,32 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     const apiMode = updateMode === 'replace' ? 'replace' : 'upsert';
     setCommitting(true);
     setError(null);
+    setRawJobProgress(null);
     try {
-      const r = await applyRawPriceClean(srcFile, { ...rawDecisions, updateMode }, {
+      const decisionsToSend: RawCleanDecisions = {
+        ...rawDecisions,
+        updateMode,
+        ...(rawPreview?.cacheKey ? { cacheKey: rawPreview.cacheKey } : {}),
+      };
+      const r = await applyRawPriceClean(srcFile, decisionsToSend, {
         mode: apiMode,
         updateMode,
-        partial: updateMode === 'replace' ? false : Boolean(opts?.partial),
+        partial: updateMode === 'replace' ? Boolean(rawDecisions.allowPartialReplace || opts?.partial) : Boolean(opts?.partial),
+        onProgress: (job) => setRawJobProgress(job),
       });
       const refreshed = await refreshPack();
-      setDone({ backupId: r.backupId, summary: r.summary, incrementalSummary: r.incrementalSummary });
+      setDone({
+        backupId: r.backupId,
+        summary: r.summary,
+        incrementalSummary: r.incrementalSummary,
+        skippedCount: r.skippedRows?.total,
+        droppedReview: r.droppedReview,
+        reusedPreview: r.reusedPreview,
+      });
       setRawPreview(null);
+      if (isServiceMode() && typeof fetchImportReviewBatches === 'function') {
+        void fetchImportReviewBatches().then(setReviewBatches).catch(() => undefined);
+      }
       const msg = `清洗入库完成，备份编号 ${r.backupId ?? '—'}${refreshNote(refreshed)}`;
       if (refreshed.ok) message.success(msg);
       else message.warning(msg);
@@ -294,6 +342,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
       setError(apiErrorText(e));
     } finally {
       setCommitting(false);
+      setRawJobProgress(null);
     }
   };
 
@@ -389,7 +438,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
         const patch: TableRow = { 国家编码: code };
         if (meta?.isNew) {
           patch['国家名'] = meta.name;
-          patch['区域'] = meta.region;
+          if (meta.region) patch['区域'] = meta.region;
           patch['币种'] = meta.currency;
           if (table === '价格主表') patch['新增国家'] = '是';
         } else {
@@ -692,6 +741,12 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
                   {' '}· 未变跳过 {formatInt(done.incrementalSummary.unchangedExisting)} · 重复剔除 {formatInt(done.incrementalSummary.duplicateInFile)}
                 </span>
               )}
+              {(done.skippedCount ?? 0) > 0 && (
+                <span className="tnum"> · 跳过校验失败 {formatInt(done.skippedCount ?? 0)} 行</span>
+              )}
+              {(done.droppedReview ?? 0) > 0 && (
+                <span className="tnum"> · 未入库待复核 {formatInt(done.droppedReview ?? 0)} 行</span>
+              )}
               {' '}· 备份编号 <span className="tnum">{done.backupId ?? '—'}</span>
             </span>
           }
@@ -709,11 +764,55 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
         />
       )}
 
+      {table === '价格主表' && reviewBatches.length > 0 && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginTop: space.md }}
+          data-testid="import-review-batches-card"
+          message={`有 ${formatInt(reviewBatches.length)} 批近期的自动新增 / 清洗入库记录待复核`}
+          description={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: adminFont.note }}>
+              {reviewBatches.slice(0, 5).map((b) => {
+                const np = b.entityCheck?.summary?.newProductCount ?? 0;
+                const nc = b.entityCheck?.summary?.newCountryCount ?? 0;
+                const sp = b.entityCheck?.summary?.similarProductCount ?? 0;
+                return (
+                  <div key={b.batchId} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span className="tnum">
+                      {b.createdAt} · {b.operator} · {b.updateMode ?? 'incremental'}
+                      {np > 0 ? ` · 新产品 ${np}` : ''}
+                      {nc > 0 ? ` · 新国家 ${nc}` : ''}
+                      {sp > 0 ? ` · 相似型号 ${sp}` : ''}
+                      {(b.skippedCount ?? 0) > 0 ? ` · 跳过 ${b.skippedCount} 行` : ''}
+                    </span>
+                    {canEdit && typeof dismissImportReviewBatch === 'function' && (
+                      <Button
+                        size="small"
+                        type="link"
+                        data-testid={`dismiss-batch-${b.batchId}`}
+                        style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
+                        onClick={() => {
+                          void dismissImportReviewBatch(b.batchId).then(setReviewBatches).catch((e) => message.error(apiErrorText(e)));
+                        }}
+                      >
+                        已核对归档
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          }
+        />
+      )}
+
       {cleanFlow === 'raw' && rawPreview && (
         <RawPriceCleanerPanel
           preview={rawPreview}
           decisions={rawDecisions}
           busy={busy}
+          jobProgress={rawJobProgress}
           canEdit={canEdit}
           onUpdateDecisions={(next) => {
             setRawDecisions(next);

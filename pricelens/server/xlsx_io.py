@@ -17,6 +17,7 @@
 import contextlib
 import io
 import lzma
+import os
 import posixpath
 import re
 import zipfile
@@ -29,7 +30,7 @@ NS = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 NS_R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
 NS_PR = '{http://schemas.openxmlformats.org/package/2006/relationships}'
 XLSX_MAGIC = b'PK\x03\x04'
-DATE_COL_RE = re.compile(r'日期|采集时间|crawl\s*date|开始|结束|起始日', re.I)
+DATE_COL_RE = re.compile(r'日期|采集时间|crawl[_\s]*(?:date|time)|collection[_\s]*time|开始|结束|起始日', re.I)
 # XML 1.0 不允许的控制字符
 _BAD_XML = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f]')
 
@@ -61,12 +62,36 @@ class XlsxError(ValueError):
     """不是有效的 / 读不了的 xlsx，或超过导入上限。是 ValueError 的子类：接口层回 400。"""
 
 
-MAX_UNPACKED_BYTES = 1024 * 1024 * 1024  # 流式实际解压读取字节上限（避免未读取部件提前触发整包拦截）
+def _env_max_unpacked_bytes():
+    raw = (os.environ.get('PRICLENS_MAX_UNPACKED_MB') or '').strip()
+    if raw:
+        try:
+            mb = int(raw)
+            if mb >= 16:
+                return mb * 1024 * 1024
+        except ValueError:
+            pass
+    return 1024 * 1024 * 1024
+
+
+MAX_UNPACKED_BYTES = _env_max_unpacked_bytes()  # 流式实际解压读取字节上限（默认 1GB；可设 PRICLENS_MAX_UNPACKED_MB 调整）
 MAX_ROWS = 2_000_000                      # 单个文件的数据行数（csv 导入用同一个上限）
 
 
-def _too_big_message():
-    return f'xlsx 解压后超过 {MAX_UNPACKED_BYTES // (1024 * 1024)} MB，文件太大，无法导入（请拆分后分批导入）'
+def max_unpacked_bytes():
+    env_raw = (os.environ.get('PRICLENS_MAX_UNPACKED_MB') or '').strip()
+    # 测试对 MAX_UNPACKED_BYTES 做 mock.patch.object 时优先尊重模块级属性；只有未被 patch 且设了环境变量时按环境变量取值
+    default_mb = 1024 * 1024 * 1024
+    if env_raw and MAX_UNPACKED_BYTES == default_mb:
+        return _env_max_unpacked_bytes()
+    return MAX_UNPACKED_BYTES
+
+
+def _too_big_message(limit=None):
+    cap = max_unpacked_bytes() if limit is None else limit
+    mb = max(1, cap // (1024 * 1024))
+    label = f'{mb // 1024} GB（{mb} MB）' if mb >= 1024 and mb % 1024 == 0 else f'{mb} MB'
+    return f'xlsx 解压后超过 {label}，文件太大，无法导入（请拆分后分批导入）'
 
 
 def row_limit_message():
@@ -91,7 +116,7 @@ class _CappedReader(io.RawIOBase):
         if room <= 0:
             if not self._fp.read(1):  # 正好在限额处读完
                 return 0
-            raise XlsxError(_too_big_message())
+            raise XlsxError(_too_big_message(getattr(self, '_limit_total', None)))
         view = memoryview(b)[:room]
         n = self._fp.readinto(view)
         if n:
@@ -131,18 +156,20 @@ class _Reader:
                 raise XlsxError('xlsx 里有加密的内容，无法读取：请另存为不带密码的文件后重新上传')
         if len(infos) > MAX_ENTRIES:
             raise XlsxError('不是有效的 xlsx 文件（包内部件数量异常）')
-        self.left = MAX_UNPACKED_BYTES
+        self.limit = max_unpacked_bytes()
+        self.left = self.limit
 
     @contextlib.contextmanager
     def part(self, name):
         """部件的解压流。部件不存在 → KeyError（调用方决定它是不是必需的）。"""
         info = self.zf.getinfo(name)
         if info.file_size > self.left:
-            raise XlsxError(_too_big_message())
+            raise XlsxError(_too_big_message(self.limit))
         raw = None
         try:
             fp = self.zf.open(info)
             raw = _CappedReader(fp, self.left)
+            raw._limit_total = self.limit
             yield io.BufferedReader(raw)
         except XlsxError:
             raise

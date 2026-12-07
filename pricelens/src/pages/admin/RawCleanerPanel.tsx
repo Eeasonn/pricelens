@@ -1,14 +1,17 @@
 // ============================================================
-// 公司原始「全量表」智能清洗面板（Batch 4 / 增量更新与实体对齐增强）：
+// 公司原始「全量表」智能清洗面板（Batch 4 / 增量更新、变体合并、异步进度与错误导出）：
 // 严格遵循 DESIGN.md 与 tokens.ts（全令牌，零裸色值，零硬编码实体）。
 // ============================================================
 import { useEffect, useState } from 'react';
-import { Alert, Button, Checkbox, Segmented, Space, Table, Tooltip } from 'antd';
+import { Alert, Button, Checkbox, Progress, Segmented, Space, Table, Tooltip } from 'antd';
 import { DownloadOutlined, SyncOutlined } from '@ant-design/icons';
 import type {
   RawCleanDecisions,
+  RawCleanJobStatus,
   RawCleanPreview,
+  RawDuplicatePolicy,
   RawUpdateMode,
+  RawWeekBasis,
 } from '../../data/adminApi';
 import { color, errorSoftInk, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { StatusTag, adminFont, formatInt } from './adminUi';
@@ -21,6 +24,7 @@ export function RawPriceCleanerPanel({
   preview,
   decisions,
   busy,
+  jobProgress,
   canEdit,
   onUpdateDecisions,
   onExport,
@@ -29,15 +33,22 @@ export function RawPriceCleanerPanel({
   preview: RawCleanPreview;
   decisions: RawCleanDecisions;
   busy: boolean;
+  jobProgress?: RawCleanJobStatus | null;
   canEdit: boolean;
   onUpdateDecisions: (next: RawCleanDecisions) => void;
-  onExport: (kind: 'cleaned' | 'review') => void;
+  onExport: (kind: 'cleaned' | 'review' | 'errors') => void;
   onCommit: (opts?: { partial?: boolean }) => void;
 }) {
   const [openUnresolvedDecl, setOpenUnresolvedDecl] = useState<string | null>(null);
   const [replaceConfirmed, setReplaceConfirmed] = useState(false);
+  const [dupExpanded, setDupExpanded] = useState(false);
+  const [weekExpanded, setWeekExpanded] = useState(false);
 
   const updateMode: RawUpdateMode = decisions.updateMode ?? preview.updateMode ?? 'incremental';
+  const weekBasis: RawWeekBasis = decisions.weekBasis ?? preview.weekBasis ?? 'explicit';
+  const dupPolicy: RawDuplicatePolicy = decisions.duplicatePolicy ?? preview.duplicatePolicy ?? 'last';
+  const allowPartialReplace = Boolean(decisions.allowPartialReplace);
+
   useEffect(() => {
     if (updateMode !== 'replace') setReplaceConfirmed(false);
   }, [updateMode]);
@@ -47,7 +58,9 @@ export function RawPriceCleanerPanel({
   const inc = preview.incrementalSummary;
   const writeCount = inc
     ? updateMode === 'replace'
-      ? inc.totalCleaned
+      ? valErrCount > 0 && allowPartialReplace
+        ? Math.max(0, inc.totalCleaned - valErrCount)
+        : inc.totalCleaned
       : updateMode === 'append_only'
         ? inc.insertedNew
         : inc.insertedNew + inc.updatedExisting
@@ -63,7 +76,6 @@ export function RawPriceCleanerPanel({
     onUpdateDecisions({ ...decisions, skipLines: [...next].sort((a, b) => a - b) });
   };
 
-  // 提取待人工确认里的未识别国家文本以便一步映射（优先使用服务端全量 reviewRows 汇总，避免超过前 100 行漏映射）
   const unresolvedCountryNames = Array.isArray(preview.unresolvedCountries)
     ? preview.unresolvedCountries
     : Array.from(
@@ -96,15 +108,23 @@ export function RawPriceCleanerPanel({
     onUpdateDecisions({ ...decisions, countryMap: nextMap, newCountries: nextNew });
   };
 
+  const replaceBlockingError = updateMode === 'replace' && valErrCount > 0 && !(allowPartialReplace && passingCount > 0);
   const commitBlockedByReplace = updateMode === 'replace' && !replaceConfirmed;
   const commitTooltip =
-    valErrCount > 0
-      ? '仍有标准校验待核对，请勾选跳过出错行、先局部入库或下载修改后再全量入库'
-      : writeCount === 0
-        ? '没有需要新增或更新的行'
-        : commitBlockedByReplace
-          ? '请先勾选确认整表替换风险提示'
-          : undefined;
+    replaceBlockingError
+      ? '整表替换仍有校验失败行：请下载错误明细修正，或勾选「允许跳过校验失败行」'
+      : updateMode !== 'replace' && valErrCount > 0
+        ? '仍有标准校验待核对，请勾选跳过出错行、先局部入库或下载修改后再全量入库'
+        : writeCount === 0
+          ? '没有需要新增或更新的行'
+          : commitBlockedByReplace
+            ? '请先勾选确认整表替换风险提示'
+            : undefined;
+
+  const duplicateSamples = preview.duplicateSamples ?? [];
+  const weekConflictSamples = preview.weekConflictSamples ?? [];
+  const variantCandidates = preview.variantCandidates ?? [];
+  const errorGroups = preview.errorGroups ?? [];
 
   return (
     <div
@@ -119,6 +139,36 @@ export function RawPriceCleanerPanel({
         maxWidth: '100%',
       }}
     >
+      {jobProgress && jobProgress.status === 'running' && (
+        <div
+          data-testid="raw-job-progress"
+          style={{
+            padding: `${space.sm}px ${space.md}px`,
+            background: selectSoft,
+            borderRadius: radius.control,
+            border: `1px solid ${selectAccent}`,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: adminFont.note, color: selectSoftInk, marginBottom: 4 }}>
+            <span>{jobProgress.message || `正在处理（${jobProgress.stage}）…`}</span>
+            <span className="tnum">
+              {Math.round((jobProgress.progress ?? 0) * 100)}%
+              {jobProgress.etaSeconds != null ? ` · 预计剩余 ${Math.max(1, Math.round(jobProgress.etaSeconds))}s` : ''}
+            </span>
+          </div>
+          <Progress percent={Math.round((jobProgress.progress ?? 0) * 100)} size="small" showInfo={false} strokeColor={selectAccent} />
+        </div>
+      )}
+
+      {preview.sheetFallback && (
+        <Alert
+          type="info"
+          showIcon
+          data-testid="raw-sheet-fallback-alert"
+          message={`未找到固定名称页签，已自动识别首张包含表头的工作表「${preview.sheet}」`}
+        />
+      )}
+
       <div
         style={{
           display: 'flex',
@@ -165,6 +215,106 @@ export function RawPriceCleanerPanel({
         />
       </div>
 
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: space.md,
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          fontSize: adminFont.note,
+          color: color.body,
+        }}
+      >
+        <Space size={space.xs} wrap align="center">
+          <span style={{ color: color.mute }}>周次口径：</span>
+          <Segmented
+            size="small"
+            aria-label="周次口径"
+            data-testid="raw-week-basis"
+            value={weekBasis}
+            disabled={busy}
+            onChange={(val) => onUpdateDecisions({ ...decisions, weekBasis: val as RawWeekBasis })}
+            options={[
+              { label: '沿用源周次（推荐）', value: 'explicit' },
+              { label: '按采集日重算', value: 'crawl' },
+            ]}
+          />
+          {weekConflictSamples.length > 0 && (
+            <Button
+              size="small"
+              type="link"
+              style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
+              onClick={() => setWeekExpanded((v) => !v)}
+            >
+              源周与采集周不一致示例（{weekConflictSamples.length}）
+            </Button>
+          )}
+        </Space>
+        <Space size={space.xs} wrap align="center">
+          <span style={{ color: color.mute }}>同键重复：</span>
+          <Segmented
+            size="small"
+            aria-label="同键重复策略"
+            data-testid="raw-dup-policy"
+            value={dupPolicy}
+            disabled={busy}
+            onChange={(val) => onUpdateDecisions({ ...decisions, duplicatePolicy: val as RawDuplicatePolicy })}
+            options={[
+              { label: '保留末行', value: 'last' },
+              { label: '保留首行', value: 'first' },
+              { label: '转人工确认', value: 'review' },
+            ]}
+          />
+          {duplicateSamples.length > 0 && (
+            <Button
+              size="small"
+              type="link"
+              style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
+              onClick={() => setDupExpanded((v) => !v)}
+            >
+              查看重复组（{duplicateSamples.length}）
+            </Button>
+          )}
+        </Space>
+      </div>
+
+      {weekExpanded && weekConflictSamples.length > 0 && (
+        <Alert
+          type="info"
+          showIcon
+          message="源周次 vs 采集日所属周差异抽样（已选「沿用源周次」时将保留原始周次）"
+          description={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: adminFont.note }}>
+              {weekConflictSamples.slice(0, 8).map((s, i) => (
+                <span key={`${s.line}-${i}`} className="tnum">
+                  第 {s.line} 行 · {[s.country, s.model].filter(Boolean).join(' ')}：源周 {s.explicitWeek} vs 采集日 {s.crawlDate}（{s.crawlWeek}）
+                </span>
+              ))}
+            </div>
+          }
+        />
+      )}
+
+      {dupExpanded && duplicateSamples.length > 0 && (
+        <Alert
+          type="info"
+          showIcon
+          message="文件内主键重复组抽样"
+          description={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: adminFont.note }}>
+              {duplicateSamples.slice(0, 8).map((d, i) => (
+                <span key={`${d.key}-${i}`} className="tnum">
+                  {d.key} · 重复 {d.count} 条
+                  {d.priceMin != null && d.priceMax != null && d.priceMin !== d.priceMax ? `（价格 ${d.priceMin}–${d.priceMax}）` : ''}
+                  {d.lines?.length ? ` · 行号 ${d.lines.slice(0, 5).join(', ')}` : ''}
+                </span>
+              ))}
+            </div>
+          }
+        />
+      )}
+
       {inc && (
         <div
           data-testid="raw-incremental-summary"
@@ -191,11 +341,24 @@ export function RawPriceCleanerPanel({
             </StatusTag>
           )}
           <StatusTag tone={inc.duplicateInFile > 0 ? 'warn' : 'neutral'}>
-            <span className="tnum">重复剔除 {formatInt(inc.duplicateInFile)}</span>
+            <span className="tnum">
+              重复剔除 {formatInt(inc.duplicateInFile)}
+              {(inc.duplicateDiffPrice ?? 0) > 0 ? `（含异价 ${formatInt(inc.duplicateDiffPrice ?? 0)}）` : ''}
+            </span>
           </StatusTag>
           {(inc.weekAlignedCount ?? 0) > 0 && (
             <StatusTag tone="neutral">
               <span className="tnum">周次按采集日对齐 {formatInt(inc.weekAlignedCount ?? 0)}</span>
+            </StatusTag>
+          )}
+          {(inc.fxDerivedCount ?? 0) > 0 && (
+            <StatusTag tone="neutral">
+              <span className="tnum">价差反推汇率 {formatInt(inc.fxDerivedCount ?? 0)}</span>
+            </StatusTag>
+          )}
+          {(inc.fxInvertedCount ?? 0) > 0 && (
+            <StatusTag tone="warn">
+              <span className="tnum">纠正倒数汇率 {formatInt(inc.fxInvertedCount ?? 0)}</span>
             </StatusTag>
           )}
           {(preview.savedAliasesApplied ?? 0) > 0 && (
@@ -203,11 +366,38 @@ export function RawPriceCleanerPanel({
               <span className="tnum">已复用记忆映射 {formatInt(preview.savedAliasesApplied ?? 0)}</span>
             </StatusTag>
           )}
+          {preview.cacheKey && (
+            <StatusTag tone="neutral">已缓存清洗结果（提交免重洗）</StatusTag>
+          )}
           <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
             新增 {formatInt(inc.insertedNew)} · 更新 {formatInt(inc.updatedExisting)} · 未变跳过{' '}
             {formatInt(inc.unchangedExisting)} · 重复剔除 {formatInt(inc.duplicateInFile)}
           </span>
         </div>
+      )}
+
+      {variantCandidates.length > 0 && (
+        <Alert
+          type="info"
+          showIcon
+          data-testid="raw-variant-candidates"
+          message={`发现 ${formatInt(variantCandidates.length)} 组型号书写变体（仅大小写 / 空格差异）`}
+          description={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ fontSize: adminFont.note, color: color.body }}>
+                {variantCandidates.slice(0, 6).map((v) => `${v.brand}「${v.variants.join(' / ')}」→ ${v.canonicalModel} (${formatInt(v.count)}行)`).join('；')}
+              </div>
+              <Checkbox
+                checked={Boolean(decisions.autoFixVariants)}
+                disabled={busy}
+                data-testid="raw-auto-fix-variants"
+                onChange={(e) => onUpdateDecisions({ ...decisions, autoFixVariants: e.target.checked })}
+              >
+                <span style={{ fontSize: adminFont.body }}>自动统一为标准型号拼写（优先匹配产品树，批内多数写法兜底）</span>
+              </Checkbox>
+            </div>
+          }
+        />
       )}
 
       {updateMode === 'replace' && (
@@ -223,8 +413,25 @@ export function RawPriceCleanerPanel({
           }}
         >
           <div>
-            整表替换警告：将使用本次清洗出的 <b className="tnum">{formatInt(preview.cleanedCount)}</b> 行覆盖整张价格主表，未出现在本清洗结果中的历史行将被删除（入库前仍会保留自动备份）。
+            整表替换警告：将使用本次清洗出的 <b className="tnum">{formatInt(writeCount)}</b> 行覆盖整张价格主表，未出现在本清洗结果中的历史行将被删除（入库前仍会保留自动备份）。
+            {preview.reviewCount > 0 && (
+              <span> 另外待人工确认的 <b className="tnum">{formatInt(preview.reviewCount)}</b> 行不会写入，请先下载保留复核。</span>
+            )}
           </div>
+          {valErrCount > 0 && passingCount > 0 && (
+            <div style={{ marginTop: space.xs }}>
+              <Checkbox
+                data-testid="raw-allow-partial-replace"
+                checked={allowPartialReplace}
+                disabled={busy}
+                onChange={(e) => onUpdateDecisions({ ...decisions, allowPartialReplace: e.target.checked })}
+              >
+                <span style={{ color: color.ink }}>
+                  整表替换时跳过校验失败的 <b className="tnum">{formatInt(valErrCount)}</b> 行，仅写入通过的 <b className="tnum">{formatInt(passingCount)}</b> 行
+                </span>
+              </Checkbox>
+            </div>
+          )}
           <div style={{ marginTop: space.xs }}>
             <Checkbox
               data-testid="raw-replace-confirm"
@@ -386,9 +593,32 @@ export function RawPriceCleanerPanel({
         <Alert
           type="warning"
           showIcon
+          data-testid="raw-validation-errors-alert"
           message={`标准校验仍有 ${formatInt(valErrCount)} 行待核对`}
           description={
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, wordBreak: 'break-word' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, wordBreak: 'break-word' }}>
+              {errorGroups.length > 0 && (
+                <div
+                  data-testid="raw-error-groups"
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 2,
+                    padding: `${space.xs}px ${space.sm}px`,
+                    background: color.canvas,
+                    borderRadius: radius.control,
+                    border: `1px solid ${color.hairline}`,
+                    fontSize: adminFont.note,
+                  }}
+                >
+                  <span style={{ fontWeight: 600, color: color.ink }}>错误归类汇总（Top {Math.min(10, errorGroups.length)}）：</span>
+                  {errorGroups.slice(0, 10).map((g, gi) => (
+                    <span key={`${g.reason}-${gi}`} className="tnum">
+                      • {g.reason}（{formatInt(g.count)} 行，示例：{g.sampleLines.slice(0, 5).join(', ')}）
+                    </span>
+                  ))}
+                </div>
+              )}
               {preview.validationErrors.slice(0, 10).map((e, idx) => {
                 const lineNum = typeof e.line === 'number' ? e.line : null;
                 return (
@@ -493,6 +723,17 @@ export function RawPriceCleanerPanel({
         >
           下载待人工确认清单 (.xlsx)
         </Button>
+        {valErrCount > 0 && (
+          <Button
+            size="small"
+            icon={<DownloadOutlined />}
+            disabled={busy}
+            data-testid="raw-download-errors"
+            onClick={() => onExport('errors')}
+          >
+            下载错误明细 (.xlsx)
+          </Button>
+        )}
         {canEdit && (
           <Tooltip title={commitTooltip}>
             <span>
@@ -500,9 +741,9 @@ export function RawPriceCleanerPanel({
                 size="small"
                 type="primary"
                 loading={busy}
-                disabled={preview.cleanedCount === 0 || valErrCount > 0 || writeCount === 0 || commitBlockedByReplace}
+                disabled={preview.cleanedCount === 0 || replaceBlockingError || (updateMode !== 'replace' && valErrCount > 0) || writeCount === 0 || commitBlockedByReplace}
                 data-testid="raw-apply-clean"
-                onClick={() => onCommit({ partial: false })}
+                onClick={() => onCommit({ partial: updateMode === 'replace' && allowPartialReplace && valErrCount > 0 })}
               >
                 应用清洗并入库（<span className="tnum">{formatInt(writeCount)}</span> 行）
               </Button>

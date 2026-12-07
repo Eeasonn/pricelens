@@ -11,14 +11,15 @@ import tablesB64 from '../../../data/tables_static_gzip.b64.txt?raw';
 import { dimChannel, dimProduct, dimRegion, factPriceWeekly } from '../../../data';
 import { INDUSTRY_LABELS } from '../../../dataModel/scope';
 import {
-  LINK_COLS,
   TREE_LEVELS,
   buildCoverageMatrix,
   buildProductTree,
+  buildSeriesLookup,
   configKeyOf,
   coverageDetail,
   findCoverageRow,
   linkRowMatches,
+  linkUrlsOf,
   nk,
   nodeLinkItems,
   searchCoverage,
@@ -31,11 +32,12 @@ const staticTables = JSON.parse(strFromU8(gunzipSync(unb64(tablesB64)))) as { ta
 const lt = staticTables.tables['链接运营表'];
 const linkRows = lt.rows.map((line) => Object.fromEntries(lt.columns.map((c, i) => [c, line[i] ?? ''])));
 
+const seriesByModel = buildSeriesLookup(dimProduct);
 const tree = buildProductTree({ regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows });
 
-/** 直接计数：链接运营表按节点过滤后，数链接1–12 非空单元格 */
+/** 直接计数：链接运营表按节点过滤后，数有效链接数 */
 const directLinks = (n: TreeNode): number =>
-  linkRows.filter((r) => linkRowMatches(r, n.filter)).reduce((s, r) => s + LINK_COLS.filter((c) => (r[c] ?? '').trim()).length, 0);
+  linkRows.filter((r) => linkRowMatches(r, n.filter, seriesByModel)).reduce((s, r) => s + linkUrlsOf(r).length, 0);
 
 /** 直接计数：事实行按节点过滤 */
 const productBy = new Map(dimProduct.map((p) => [p.sku_id, p]));
@@ -49,7 +51,7 @@ const directPrice = (n: TreeNode): number =>
 
 describe('产品树：链接数与链接运营表一致', () => {
   it('根节点（国家）链接数之和 = 链接运营表全部链接单元格数', () => {
-    const total = linkRows.reduce((s, r) => s + LINK_COLS.filter((c) => (r[c] ?? '').trim()).length, 0);
+    const total = linkRows.reduce((s, r) => s + linkUrlsOf(r).length, 0);
     expect(total).toBeGreaterThan(1000);
     expect(tree.roots.reduce((s, n) => s + n.links, 0)).toBe(total);
     expect(tree.linkItems.length).toBe(total);
@@ -176,7 +178,7 @@ describe('产品覆盖矩阵：计数', () => {
     for (const [cc, v] of [...brand.cells.entries()].slice(0, 3)) {
       const direct = linkRows
         .filter((r) => r['国家'] === cc && r['品牌'] === brand.name)
-        .reduce((s, r) => s + LINK_COLS.filter((c) => (r[c] ?? '').trim()).length, 0);
+        .reduce((s, r) => s + linkUrlsOf(r).length, 0);
       expect(v.links).toBe(direct);
     }
   });

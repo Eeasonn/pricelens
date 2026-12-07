@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { CONFIG_CHANGED_EVENT } from './lplKeys';
 import { dimBenchmark, dimProduct, prevGenRomramKey, prevGenTargetsFor } from '../data';
 import { productDisplayName } from '../dataModel/displayName';
+import { brandOrderFor, brandRankOf } from '../dataModel/brandOrder';
 import type { DimBenchmark, DimProduct } from '../dataModel/types';
 import { representativeColorSku } from '../dataModel/aggregate';
 import type { ProductSelection } from './filtersTypes';
@@ -75,6 +76,46 @@ export function groupsFromBenchmark(own: ProductSelection[], countryCode: string
     }
   }
   return [...out.values()];
+}
+
+/** 主品默认自动带出的竞品（2026-12-07 需求第 6 条）：按「对比品牌配置」前二竞品品牌，
+ *  各取该主品配置在「对标表」中的第 1 条有效竞品（若前二品牌某品牌无对标则顺延至下一顺位品牌；不足 2 品牌取实际数量）。 */
+export function defaultAutoComparesFor(
+  main: ProductSelection,
+  countryCode: string = getCurrentCountry(),
+  industry?: DimProduct['industry'],
+): ProductSelection[] {
+  if (!dimProduct.length) return [];
+  const bySku = new Map(dimProduct.map((p) => [p.sku_id, p]));
+  const sampleOwn = main.skuIds.map((id) => bySku.get(id)).find(Boolean)
+    ?? dimProduct.find((p) => modelIdOf(p) === main.modelId);
+  const ind = industry ?? sampleOwn?.industry;
+  const order = brandOrderFor(countryCode, ind);
+  const rank = brandRankOf(order);
+  const ownKey = `${main.modelId}|${main.romram}`;
+  const candidates: { sel: ProductSelection; brand: string; bmIdx: number }[] = [];
+  let bmIdx = 0;
+  for (const skuId of benchmarkSkuIdsFor(main.modelId, main.romram, countryCode)) {
+    const p = bySku.get(skuId);
+    if (!p || (p.countries.length > 0 && !p.countries.includes(countryCode))) continue;
+    const mid = modelIdOf(p);
+    if (`${mid}|${p.romram}` === ownKey) continue;
+    const repSku = representativeColorSku(mid, p.romram, countryCode) ?? skuId;
+    candidates.push({ sel: { modelId: mid, romram: p.romram, skuIds: [repSku] }, brand: p.brand, bmIdx });
+    bmIdx += 1;
+  }
+  candidates.sort(
+    (a, b) => rank(a.brand) - rank(b.brand) || a.brand.localeCompare(b.brand, 'en') || a.bmIdx - b.bmIdx,
+  );
+  const out: ProductSelection[] = [];
+  const seenBrand = new Set<string>();
+  for (const item of candidates) {
+    if (seenBrand.has(item.brand)) continue;
+    seenBrand.add(item.brand);
+    out.push(item.sel);
+    if (out.length >= 2) break;
+  }
+  return out;
 }
 
 // ---------------- 上一代配置（「匹配上一代」；数据源 = 数据包 prevGen 段） ----------------

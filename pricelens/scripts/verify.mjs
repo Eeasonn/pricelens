@@ -123,27 +123,27 @@ console.log('\n[1] 维表完整性');
   check('dim_benchmark 竞品 SKU 与主品型号都在维表、竞品在该国有数据、sort ≥ 1', badBench.length === 0,
     `${dimBenchmark.length} 条 / ${new Set(dimBenchmark.map((b) => b.country_code)).size} 国`);
   check('dim_benchmark 行数 = 对标表行数', dimBenchmark.length === staticTables.tables['对标表'].rows.length);
+  const dimBrandOrder = SRC('dim_brandOrder.json');
+  const badBrandOrder = dimBrandOrder.filter((r) => !INDUSTRIES.includes(r.industry) || !Array.isArray(r.brands) || r.brands.length === 0
+    || (r.country_code != null && !regionByCc.has(r.country_code)));
+  check('dim_brandOrder 产业必填（不允许国家与产业双空）、品牌列表非空', badBrandOrder.length === 0 && dimBrandOrder.length > 0,
+    `${dimBrandOrder.length} 组`);
   const badDefPres = dimDefaultPresentation.filter((d) => {
-    if (!regionByCc.has(d.country_code) || !INDUSTRIES.includes(d.industry)) return true;
+    if ((d.country_code && !regionByCc.has(d.country_code)) || !INDUSTRIES.includes(d.industry)) return true;
     if (!Number.isInteger(d.sort) || d.sort < 1) return true;
-    if (!dimProduct.some((p) => p.model_id === d.own_model_id && p.industry === d.industry && p.countries.includes(d.country_code))) return true;
+    if (!dimProduct.some((p) => p.model_id === d.own_model_id && p.industry === d.industry && (!d.country_code || p.countries.includes(d.country_code)))) return true;
     if (!Array.isArray(d.own_sku_ids) || d.own_sku_ids.length === 0) return true;
     for (const sid of d.own_sku_ids) {
       const sp = productById.get(sid);
-      if (!sp || sp.model_id !== d.own_model_id || !sp.countries.includes(d.country_code)) return true;
-    }
-    if (!Array.isArray(d.competitor_sku_ids)) return true;
-    for (const cid of d.competitor_sku_ids) {
-      const cp = productById.get(cid);
-      if (!cp || cp.is_own || cp.industry !== d.industry || !cp.countries.includes(d.country_code)) return true;
+      if (!sp || sp.model_id !== d.own_model_id || (d.country_code && !sp.countries.includes(d.country_code))) return true;
     }
     return false;
   });
   check(
-    'dim_default_presentation 主品型号/SKU 与竞品 SKU 均在维表对应国家、sort ≥ 1',
+    'dim_default_presentation 主品型号/SKU 合法且 sort ≥ 1',
     badDefPres.length === 0,
-    badDefPres.slice(0, 5).map((d) => `${d.country_code}:${d.industry}:${d.own_model_id}`).join(' ')
-      || `${dimDefaultPresentation.length} 组 / ${new Set(dimDefaultPresentation.map((d) => d.country_code)).size} 国`,
+    badDefPres.slice(0, 5).map((d) => `${d.country_code || '*'}:${d.industry}:${d.own_model_id}`).join(' ')
+      || `${dimDefaultPresentation.length} 组`,
   );
   check(
     'dim_default_presentation 行数 = 国家产业默认呈现行数',

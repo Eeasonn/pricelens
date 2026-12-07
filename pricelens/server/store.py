@@ -17,16 +17,19 @@ import os
 import re
 import sys
 import threading
+import time
 import traceback
+import uuid
 from collections import Counter, defaultdict
 from datetime import datetime
 
 import pack_builder
 import raw_cleaner
 import validate as V
-from tables import (CANDIDATE_GROUP_COLS, COLUMN_ALIASES, CONFIG_COLS, DATE_COLUMNS, LINK_COLUMNS, MINOR_COLS, RECRAWL_DONE,
-                    RECRAWL_OPEN, TABLES, _unlink_quiet, alloc_row_ids, backup_tables, candidate_group_key_of, list_backups,
-                    load_table, recrawl_key_of, row_key_of, serialize_table, table_path, write_tmp)
+from tables import (CANDIDATE_GROUP_COLS, COLUMN_ALIASES, CONFIG_COLS, DATE_COLUMNS, LINK_COLUMNS, LINK_SOURCE_AUTO,
+                    LINK_SOURCE_MANUAL, MINOR_COLS, RECRAWL_DONE, RECRAWL_OPEN, TABLES, _unlink_quiet, alloc_row_ids,
+                    backup_tables, candidate_group_key_of, expand_legacy_brand_order_rows, list_backups, load_table,
+                    normalize_promo_platforms, recrawl_key_of, row_key_of, serialize_table, table_path, write_tmp)
 
 # 价格主表导入模板末尾的四列（不落表）：新型号 / 新平台 / 新国家声明
 EXTRA_PRICE_COLS = ['新增型号', '系列', '新增平台', '新增国家']
@@ -107,6 +110,215 @@ class VersionConflict(Exception):
         super().__init__('数据已被其他用户更新，请刷新后重试')
 
 
+_URL_OK_RE = re.compile(r'^https?://', re.I)
+_ERR_PARAM_RE = re.compile(r'([0-9]+(?:\.[0-9]+)?|「[^」]{1,60}」|『[^』]{1,60}』|[A-Z]{2,6}\d{0,7})')
+
+
+def _link_unit_key(row):
+    return (
+        (row.get('国家') or row.get('国家编码') or '').strip(),
+        (row.get('产业') or '').strip(),
+        (row.get('平台') or '').strip(),
+        (row.get('品牌') or '').strip(),
+        (row.get('型号') or '').strip(),
+        *((row.get(c) or '').strip() for c in CONFIG_COLS),
+        (row.get('网络制式') or '').strip(),
+        (row.get('材质') or '').strip(),
+    )
+
+
+def sync_links_from_prices(price_rows, existing_link_rows, force_reset_manual=False):
+    """按 价格主表 每个监控单元「最新有价周的优胜候选（已采信 > 规则最低价）」同步精简单链接运营表。
+    链接来源 == '人工' 的行默认保留（不覆盖人工维护或新品预填链接，除非 force_reset_manual=True）。
+    返回 (next_rows, stats={'created', 'updated', 'preservedManual', 'changed'})。"""
+    cols = list(TABLES['链接运营表']['columns'])
+    by_unit_week = defaultdict(lambda: defaultdict(list))
+    for r in price_rows:
+        uk = _link_unit_key(r)
+        wk = (r.get('周') or '').strip()
+        if not uk[0] or not uk[2] or not uk[3] or not uk[4] or not wk:
+            continue
+        by_unit_week[uk][wk].append(r)
+
+    def _pick_url_in_week(rows_in_week):
+        trusted = [r for r in rows_in_week if (r.get('采信') or '').strip() == '是']
+        pool = trusted if trusted else rows_in_week
+        # 先按 Store._pick_week_row 规则择出优胜候选；若优胜候选无有效链接，再同周次选有链接且价最低候选
+        best = Store._pick_week_row(pool)
+        if best:
+            u = (best.get('链接') or '').strip()
+            if u and _URL_OK_RE.match(u):
+                return u
+        with_url = [r for r in pool if _URL_OK_RE.match((r.get('链接') or '').strip())]
+        if not with_url and trusted:
+            with_url = [r for r in rows_in_week if _URL_OK_RE.match((r.get('链接') or '').strip())]
+        picked = Store._pick_week_row(with_url) if with_url else None
+        return (picked.get('链接') or '').strip() if picked else ''
+
+    derived = {}
+    for uk, weeks_map in by_unit_week.items():
+        for wk in sorted(weeks_map.keys(), reverse=True):
+            url = _pick_url_in_week(weeks_map[wk])
+            if url:
+                derived[uk] = url
+                break
+
+    existing_by_key = {}
+    ordered_existing_keys = []
+    for r in existing_link_rows:
+        uk = _link_unit_key(r)
+        if uk not in existing_by_key:
+            existing_by_key[uk] = r
+            ordered_existing_keys.append(uk)
+
+    next_rows = []
+    created = 0
+    updated = 0
+    preserved_manual = 0
+    handled = set()
+    need_alloc = []
+
+    for uk in ordered_existing_keys:
+        handled.add(uk)
+        old = existing_by_key[uk]
+        src = (old.get('链接来源') or '').strip()
+        old_url = (old.get('链接') or '').strip()
+        if src == LINK_SOURCE_MANUAL and not force_reset_manual:
+            row = {c: (old.get(c) or '').strip() for c in cols}
+            next_rows.append(row)
+            preserved_manual += 1
+            continue
+        auto_url = derived.get(uk, '')
+        if not auto_url:
+            continue
+        row = {
+            '行ID': (old.get('行ID') or '').strip(),
+            '国家': uk[0],
+            '产业': uk[1],
+            '平台': uk[2],
+            '品牌': uk[3],
+            '型号': uk[4],
+            '配置1': uk[5],
+            '配置2': uk[6],
+            '配置3': uk[7],
+            '配置4': uk[8],
+            '网络制式': uk[9],
+            '材质': uk[10],
+            '链接': auto_url,
+            '链接来源': LINK_SOURCE_AUTO,
+            '备注': (old.get('备注') or '').strip(),
+        }
+        if not row['行ID']:
+            need_alloc.append(row)
+        if auto_url != old_url or src != LINK_SOURCE_AUTO:
+            updated += 1
+        next_rows.append(row)
+
+    for uk in sorted(k for k in derived if k not in handled):
+        auto_url = derived[uk]
+        row = {
+            '行ID': '',
+            '国家': uk[0],
+            '产业': uk[1],
+            '平台': uk[2],
+            '品牌': uk[3],
+            '型号': uk[4],
+            '配置1': uk[5],
+            '配置2': uk[6],
+            '配置3': uk[7],
+            '配置4': uk[8],
+            '网络制式': uk[9],
+            '材质': uk[10],
+            '链接': auto_url,
+            '链接来源': LINK_SOURCE_AUTO,
+            '备注': '',
+        }
+        need_alloc.append(row)
+        next_rows.append(row)
+        created += 1
+
+    if need_alloc:
+        for r, rid in zip(need_alloc, alloc_row_ids('链接运营表', existing_link_rows + next_rows, len(need_alloc))):
+            r['行ID'] = rid
+
+    changed = len(next_rows) != len(existing_link_rows) or any(
+        any((a.get(c) or '').strip() != (b.get(c) or '').strip() for c in cols)
+        for a, b in zip(next_rows, existing_link_rows)
+    )
+    return next_rows, {
+        'created': created,
+        'updated': updated,
+        'preservedManual': preserved_manual,
+        'changed': changed,
+        'total': len(next_rows),
+    }
+
+
+def _normalize_err_pattern(reason):
+    msg = str(reason or '').strip()
+    if not msg:
+        return '未知错误'
+    if '与该币种现有汇率中位数' in msg:
+        return '汇率不合理（与中位数相差超过 ±50%）'
+    if '只差大小写 / 空格 / 标点' in msg:
+        return '型号/平台名称仅差大小写、空格或标点变体'
+    if '不在名录' in msg and '国家编码' in msg:
+        return '国家编码未登记'
+    if '不在现有平台名录' in msg:
+        return '平台未登记'
+    if '型号未在产品树定义' in msg:
+        return '型号未在产品树定义'
+    if '行键与' in msg:
+        return '行键与已有行或文件内其他行重复'
+    if '相差超过 1%' in msg:
+        return '美元价与本币价 ÷ 汇率偏差超过 1%'
+    return _ERR_PARAM_RE.sub('*', msg)[:80]
+
+
+def build_error_groups(val_errors):
+    """P0-5：按归一化原因聚合校验错误，并生成每组代表性样本与前 20 组汇总。"""
+    groups = {}
+    for err in val_errors:
+        reasons = err.get('reasons') or []
+        first_reason = reasons[0] if reasons else '校验不通过'
+        key = _normalize_err_pattern(first_reason)
+        g = groups.get(key)
+        sugg = (err.get('suggestions') or [''])[0]
+        sfield = (err.get('suggestFields') or [''])[0]
+        if g is None:
+            g = {
+                'key': key,
+                'reason': key,
+                'count': 0,
+                'sampleLines': [],
+                'sampleDetails': [],
+                'suggestion': sugg,
+                'suggestField': sfield,
+                '_rep': err,
+            }
+            groups[key] = g
+        g['count'] += 1
+        ln = err.get('line')
+        if ln is not None and len(g['sampleLines']) < 5:
+            g['sampleLines'].append(ln)
+            g['sampleDetails'].append({'line': ln, 'message': first_reason, 'suggestion': sugg, 'suggestField': sfield})
+        if not g['suggestion'] and sugg:
+            g['suggestion'] = sugg
+            g['suggestField'] = sfield
+
+    ordered = sorted(groups.values(), key=lambda x: (-x['count'], x['key']))
+    rep_errors = [g['_rep'] for g in ordered[:50]]
+    seen_lines = {e.get('line') for e in rep_errors}
+    for err in val_errors:
+        if len(rep_errors) >= 50:
+            break
+        if err.get('line') not in seen_lines:
+            seen_lines.add(err.get('line'))
+            rep_errors.append(err)
+    public_groups = [{k: v for k, v in g.items() if k != '_rep'} for g in ordered[:20]]
+    return public_groups, rep_errors
+
+
 class Store:
     def __init__(self, data_dir):
         self.data_dir = data_dir
@@ -125,6 +337,10 @@ class Store:
         self.log_path = os.path.join(data_dir, 'clean-log.csv')
         self.clean_config_path = os.path.join(data_dir, 'clean-config.json')
         self.raw_aliases_path = os.path.join(data_dir, 'raw-aliases.json')
+        self.import_review_path = os.path.join(data_dir, 'import-review-batches.json')
+        self.raw_cache_dir = os.path.join(data_dir, 'tmp', 'raw-clean-cache')
+        self._jobs_lock = threading.Lock()
+        self._raw_jobs = {}
         self._clean_config = self._load_clean_config()
         self.reload()
 
@@ -298,13 +514,16 @@ class Store:
             ignored |= existing_ids - incoming_ids
         return ignored
 
-    def validate(self, table, rows_with_line, replace=False):
+    def validate(self, table, rows_with_line, replace=False, allow_week_mismatch=False):
         with self.lock:
             catalogs = self._catalogs()
-            price_index = V.build_price_index(self.tables['价格主表']) if table == '对标表' else None
+            price_index = V.build_price_index(self.tables['价格主表']) if table in ('对标表', '国家产业默认呈现') else None
             val_rows = self._val_rows_for(table, rows_with_line, replace=replace)
             ignored_ids = self._ignored_ids_for(table, val_rows, replace=replace)
-            results = V.validate_rows(table, val_rows, catalogs, self.tables[table], price_index, ignored_ids=ignored_ids)
+            results = V.validate_rows(
+                table, val_rows, catalogs, self.tables[table], price_index,
+                ignored_ids=ignored_ids, replace=replace, allow_week_mismatch=allow_week_mismatch,
+            )
             ok_rows = self._ok_rows(val_rows, results)
             if ok_rows:
                 present_ids = {r['rowId'] for r in results if r.get('rowId')}
@@ -326,7 +545,8 @@ class Store:
 
     # ---------------- 写 ----------------
 
-    def apply(self, table, upserts, deletes=(), reason='编辑', operator='system', partial=False, replace=False, expected_version=None, patch=False, register_new_configs=False):
+    def apply(self, table, upserts, deletes=(), reason='编辑', operator='system', partial=False, replace=False,
+              expected_version=None, patch=False, register_new_configs=False, allow_week_mismatch=False):
         """写入流水线。upserts = [(line, row)]；deletes = [行ID]。
         返回 {results, summary, backupId, packVersion, deleted, packError}。有错且非 partial → 抛 WriteRejected；
         版本不匹配 → 抛 VersionConflict（409）；patch=True 时支持仅传改动列（如 {行ID, 采信}）与表内原行合并后校验。
@@ -336,10 +556,13 @@ class Store:
             if patch and not replace:
                 upserts = self._val_rows_for(table, upserts, replace=False)
             catalogs = self._catalogs()
-            price_index = V.build_price_index(self.tables['价格主表']) if table == '对标表' else None
+            price_index = V.build_price_index(self.tables['价格主表']) if table in ('对标表', '国家产业默认呈现') else None
             val_rows = self._val_rows_for(table, upserts, replace=replace)
             ignored_ids = self._ignored_ids_for(table, val_rows, deletes=deletes, replace=replace)
-            results = V.validate_rows(table, val_rows, catalogs, self.tables[table], price_index, ignored_ids=ignored_ids)
+            results = V.validate_rows(
+                table, val_rows, catalogs, self.tables[table], price_index,
+                ignored_ids=ignored_ids, replace=replace, allow_week_mismatch=allow_week_mismatch,
+            )
             existing_ids = {(r.get('行ID') or '').strip() for r in self.tables[table]}
             upsert_ids = {(row.get('行ID') or '').strip() for _, row in val_rows if (row.get('行ID') or '').strip()}
             both_ids = {rid for rid in deletes if rid in existing_ids and rid in upsert_ids}
@@ -365,6 +588,8 @@ class Store:
             if replace:
                 delete_ids |= existing_ids - present_ids - {''}
             ok_rows = self._ok_rows(val_rows, results)
+            if replace and partial and not ok_rows and errors and existing_ids and delete_ids >= existing_ids:
+                raise WriteRejected(results, '整表替换模式下没有任何通过校验的行，已拒绝清空表')
             plan = self._plan_write(table, ok_rows, delete_ids, replace, register_new_configs=register_new_configs)
             if plan['conflicts'] or plan['trustConflicts']:
                 # 增量更新的行是「原行 + 输入里出现的列」合并出来的，校验时看的是输入行本身：合并后的行键
@@ -385,22 +610,36 @@ class Store:
                 rejected_map = {r['line']: r for r in results if r['line'] is not None and r['status'] == 'error'}
                 delete_errs = [r for r in results if r['line'] is None]
                 remaining = [(l, r) for l, r in val_rows if l not in rejected_map]
-                re_results = V.validate_rows(table, remaining, catalogs, self.tables[table], price_index, ignored_ids=ignored_ids)
+                re_results = V.validate_rows(
+                    table, remaining, catalogs, self.tables[table], price_index,
+                    ignored_ids=ignored_ids, replace=replace, allow_week_mismatch=allow_week_mismatch,
+                )
                 results = sorted([*re_results, *rejected_map.values()], key=lambda x: x['line']) + delete_errs
                 if replace:
                     present_ids = {r['rowId'] for r in results if r['rowId']}
                     delete_ids = {rid for rid in deletes if rid in existing_ids and rid not in both_ids} | (existing_ids - present_ids - {''})
                 ok_rows = self._ok_rows(val_rows, results)
+                if replace and partial and not ok_rows and existing_ids and delete_ids >= existing_ids:
+                    raise WriteRejected(results, '整表替换模式下没有任何通过校验的行，已拒绝清空表')
                 plan = self._plan_write(table, ok_rows, delete_ids, replace, register_new_configs=register_new_configs)
             if not ok_rows and not delete_ids:
                 return {'results': results, 'summary': V.summarize(results), 'backupId': None,
                         'tablesVersion': self.tables_version(),
                         'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': 0, 'packError': None}
+            link_sync = None
+            if table == '价格主表':
+                link_rows, link_stats = sync_links_from_prices(
+                    plan['rows'], self.tables.get('链接运营表') or [], force_reset_manual=False,
+                )
+                if link_stats.get('changed'):
+                    link_sync = (link_rows, link_stats)
             touched = [table]
             for name, flag in (('产品树', 'newModels'), ('国家默认平台', 'newCountries'), ('时间匹配', 'newWeeks'),
                                ('补采任务', 'recrawlTouch')):
                 if plan[flag]:
                     touched.append(name)
+            if link_sync is not None:
+                touched.append('链接运营表')
             row_counts = {t: len(self.tables.get(t, [])) for t in touched}
             backup_id = backup_tables(self.data_dir, touched, reason, operator, row_counts=row_counts)
             # 各表的新内容先全部落盘成功，才换内存引用、再重打包：中途任何一步失败都不会留下
@@ -411,13 +650,19 @@ class Store:
                 if tasks is not self.tables.get('补采任务'):
                     staged['补采任务'] = (self.columns['补采任务'], tasks)
             if plan['newModels']:
-                staged['产品树'] = (self.columns['产品树'], self._add_tree_rows(plan['newModels']))
+                tree_cols = list(TABLES['产品树']['columns'])
+                self.columns['产品树'] = tree_cols
+                staged['产品树'] = (tree_cols, self._add_tree_rows(plan['newModels']))
             if plan['newCountries']:
                 country_cols = list(TABLES['国家默认平台']['columns'])
                 self.columns['国家默认平台'] = country_cols
                 staged['国家默认平台'] = (country_cols, self._add_country_rows(plan['newCountries']))
             if plan['newWeeks']:
                 staged['时间匹配'] = (self.columns['时间匹配'], self._add_time_rows(plan['newWeeks']))
+            if link_sync is not None:
+                link_cols = list(TABLES['链接运营表']['columns'])
+                self.columns['链接运营表'] = link_cols
+                staged['链接运营表'] = (link_cols, link_sync[0])
             self._commit(staged)
             for name, payload in staged.items():
                 self.tables[name] = payload[1]
@@ -551,6 +796,8 @@ class Store:
                     nd = V.normalize_date(clean[dcol])
                     if nd:
                         clean[dcol] = nd
+            if table == '大促表':
+                clean['关联平台'] = normalize_promo_platforms(clean.get('关联平台'))
             if table == '价格主表':
                 clean['版本'] = clean['版本'] or '1'
                 clean = V.autofill_price_row(clean, catalogs)
@@ -631,14 +878,13 @@ class Store:
         （没有新增 = 原列表）；落盘由 _commit 统一做。"""
         tree = self.tables['产品树']
         keys = {row_key_of('产品树', r) for r in tree}
-        own_of_brand = {}
+        tree_cols = list(TABLES['产品树']['columns'])
         mkt_of_model = {}
         series_of_model = {}
         for r in tree:
             br = (r.get('品牌') or '').strip()
             ind = (r.get('产业') or '').strip()
             mod = (r.get('型号') or '').strip()
-            own_of_brand.setdefault(br, r.get('是否我司') or '否')
             if (r.get('传播名') or '').strip():
                 mkt_of_model.setdefault((ind, br, mod), (r.get('传播名') or '').strip())
             if (r.get('系列') or '').strip():
@@ -648,14 +894,13 @@ class Store:
             ind = (p.get('产业') or '').strip()
             br = (p.get('品牌') or '').strip()
             mod = (p.get('型号') or '').strip()
-            row = {c: '' for c in self.columns['产品树']}
+            row = {c: '' for c in tree_cols}
             row.update({
                 '产业': ind,
                 '品牌': br,
                 '型号': mod,
                 '系列': (p.get('系列') or '').strip() or series_of_model.get((ind, br, mod), ''),
                 '传播名': (p.get('传播名') or '').strip() or mkt_of_model.get((ind, br, mod), ''),
-                '是否我司': own_of_brand.get(br, '否'),
             })
             for c in CONFIG_COLS:
                 row[c] = (p.get(c) or '').strip()
@@ -664,9 +909,11 @@ class Store:
                 continue
             keys.add(k)
             add.append(row)
+        if not add:
+            return tree
         for r, rid in zip(add, alloc_row_ids('产品树', tree, len(add))):
             r['行ID'] = rid
-        return tree + add if add else tree
+        return [{c: r.get(c, '') for c in tree_cols} for r in (tree + add)]
 
     def _add_country_rows(self, price_rows):
         """价格行里出现没登记过的国家编码时自动登记。返回国家默认平台的新内容（没有新增 = 原列表）；
@@ -852,9 +1099,13 @@ class Store:
             except csv.Error as e:
                 raise ValueError(f'csv 文件读不了（单元格超长或引号没有闭合）：{e}') from e
         rows = [r for _, r in numbered]
-        # 旧模板的列名别名 → 现名（价格主表「采集批次」→「版本」；旧模板照样能导；同时出现两列则拒绝防静默覆盖）
-        if table == '价格主表':
+        # 旧模板的列名别名 → 现名（价格主表「采集批次」→「版本」、链接运营表旧列名→新列名；旧模板照样能导；同时出现两列则拒绝防静默覆盖）
+        if table in ('价格主表', '链接运营表'):
+            from tables import TABLE_COLUMN_ALIASES
             rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
+            for new, olds in TABLE_COLUMN_ALIASES.get(table, {}).items():
+                for old in olds:
+                    rename[old] = new
             col_set = set(cols)
             for old, new in rename.items():
                 if old in col_set and new in col_set:
@@ -863,6 +1114,17 @@ class Store:
             for r in rows:
                 for k in [k for k in r if k in rename]:
                     r[rename[k]] = r.pop(k)
+        # 兼容旧「对比品牌配置」含「品牌顺序」列的导入文件：自动展开成（国家编码, 产业, 排序, 品牌, 备注）
+        if table == '对比品牌配置' and '品牌顺序' in cols and '品牌' not in cols:
+            expanded_num = []
+            for ln, r in numbered:
+                ex = expand_legacy_brand_order_rows([{**r, '行ID': ''}])
+                for item in ex:
+                    item['行ID'] = ''
+                    expanded_num.append((ln if len(ex) == 1 else len(expanded_num) + 1, item))
+            numbered = expanded_num
+            rows = [r for _, r in numbered]
+            cols = list(TABLES['对比品牌配置']['columns'])
         # 兼容 Excel 常见斜杠/单数字日期（2026/9/1 → 2026-09-01），落盘统一 ISO 格式。
         # 按列名匹配全部日期列，含时间匹配表的「起始日(周一)」「结束日(周日)」（审计 F-14 / F-33）
         for r in rows:
@@ -2166,88 +2428,519 @@ class Store:
                 pass
             traceback.print_exc()
 
+    def sync_links(self, force_reset_manual=False, operator='system', expected_version=None):
+        """手动或全量按 价格主表 同步精简单链接运营表（保留 链接来源=人工，除非 force_reset_manual=True）。"""
+        with self.lock:
+            self._check_expected_version_locked(expected_version)
+            cur_links = self.tables.get('链接运营表') or []
+            next_links, stats = sync_links_from_prices(
+                self.tables.get('价格主表') or [], cur_links, force_reset_manual=force_reset_manual,
+            )
+            if not stats.get('changed'):
+                return {**stats, 'backupId': None, 'tablesVersion': self.tables_version()}
+            backup_id = backup_tables(
+                self.data_dir, ['链接运营表'], '同步最新链接', operator,
+                row_counts={'链接运营表': len(cur_links)},
+            )
+            cols = list(TABLES['链接运营表']['columns'])
+            self.columns['链接运营表'] = cols
+            self._commit({'链接运营表': (cols, next_links)})
+            self.tables['链接运营表'] = next_links
+            self._tables_version = self._compute_tables_version_locked()
+            return {**stats, 'backupId': backup_id, 'tablesVersion': self.tables_version()}
+
     def entity_check(self, table, rows_with_line):
         with self.lock:
             return raw_cleaner.build_entity_check(table, rows_with_line, self.tables)
 
-    def preview_raw_upload(self, data, decisions=None):
-        with self.lock:
-            merged_decisions, saved_applied = self._merge_raw_decisions_with_saved(decisions)
-            cleaned = raw_cleaner.clean_raw_upload(data, self.tables, merged_decisions)
-            cleaned_rows = cleaned['cleanedWithLine']
-            upsert_rows = cleaned.get('upsertWithLine') if 'upsertWithLine' in cleaned else cleaned_rows
-            is_replace = cleaned.get('updateMode') == 'replace'
-            val_results = self.validate('价格主表', upsert_rows, replace=is_replace) if upsert_rows else []
-            val_errors = [
-                {
-                    'line': r.get('line'),
-                    'rowId': r.get('rowId') or '',
-                    'reasons': r.get('reasons') or [],
-                    'suggestions': r.get('suggestions') or [],
-                    'suggestFields': r.get('suggestFields') or [],
-                }
-                for r in val_results
-                if r.get('status') == 'error'
-            ]
-            return {
-                'sheet': cleaned['sheet'],
-                'columns': cleaned['columns'],
-                'columnMapping': cleaned['columnMapping'],
-                'totalRawRows': cleaned['totalRawRows'],
-                'cleanedCount': cleaned['cleanedCount'],
-                'reviewCount': cleaned['reviewCount'],
-                'entityCheck': cleaned['entityCheck'],
-                'updateMode': cleaned.get('updateMode') or 'incremental',
-                'incrementalSummary': cleaned.get('incrementalSummary'),
-                'savedAliasesApplied': saved_applied,
-                'validationSummary': V.summarize(val_results),
-                'validationErrors': val_errors[:50],
-                'cleanedSample': [r for _, r in cleaned_rows[:50]],
-                'reviewSample': cleaned['reviewRows'][:100],
-                'unresolvedCountries': cleaned.get('unresolvedCountries') or [],
-                'tablesVersion': self.tables_version(),
-            }
+    def _raw_cache_key(self, data, eff_decisions, tables_version):
+        file_hash = hashlib.sha256(data).hexdigest()
+        canon_dec = {k: v for k, v in (eff_decisions or {}).items() if k != 'cacheKey'}
+        dec_json = json.dumps(canon_dec, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        raw = f'{file_hash}|{tables_version}|{dec_json}'.encode('utf-8')
+        return hashlib.sha256(raw).hexdigest()[:24], file_hash, dec_json
 
-    def apply_raw_clean(self, data, decisions=None, mode='upsert', partial=False, operator='system', expected_version=None):
+    def _prune_raw_cache(self, max_files=10, max_bytes=512 * 1024 * 1024, ttl_sec=1800):
+        try:
+            if not os.path.isdir(self.raw_cache_dir):
+                return
+            now = time.time()
+            entries = []
+            for fn in os.listdir(self.raw_cache_dir):
+                if not fn.endswith('.json.gz'):
+                    continue
+                fp = os.path.join(self.raw_cache_dir, fn)
+                try:
+                    st = os.stat(fp)
+                except OSError:
+                    continue
+                if now - st.st_mtime > ttl_sec:
+                    _unlink_quiet(fp)
+                    continue
+                entries.append((st.st_mtime, st.st_size, fp))
+            entries.sort(reverse=True)
+            total = 0
+            for idx, (_, sz, fp) in enumerate(entries):
+                total += sz
+                if idx >= max_files or total > max_bytes:
+                    _unlink_quiet(fp)
+        except OSError:
+            pass
+
+    def _save_raw_cache(self, key, file_hash, dec_json, tables_version, cleaned):
+        try:
+            os.makedirs(self.raw_cache_dir, exist_ok=True)
+            self._prune_raw_cache()
+            payload = {
+                'key': key,
+                'fileHash': file_hash,
+                'decisionsCanon': dec_json,
+                'tablesVersion': tables_version,
+                'cleaned': cleaned,
+            }
+            path = os.path.join(self.raw_cache_dir, f'{key}.json.gz')
+            raw = gzip.compress(json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8'), compresslevel=4)
+            tmp = write_tmp(path, raw)
+            try:
+                os.replace(tmp, path)
+            except BaseException:
+                _unlink_quiet(tmp)
+        except OSError:
+            pass
+
+    def _load_raw_cache(self, key, file_hash, dec_json, tables_version):
+        path = os.path.join(self.raw_cache_dir, f'{key}.json.gz')
+        if not os.path.isfile(path):
+            return None
+        try:
+            if time.time() - os.path.getmtime(path) > 1800:
+                _unlink_quiet(path)
+                return None
+            with gzip.open(path, 'rb') as f:
+                payload = json.load(f)
+            if (payload.get('fileHash') != file_hash
+                    or payload.get('tablesVersion') != tables_version
+                    or payload.get('decisionsCanon') != dec_json):
+                return None
+            cleaned = payload.get('cleaned')
+            if isinstance(cleaned, dict) and 'cleanedWithLine' in cleaned:
+                cleaned['cleanedWithLine'] = [(ln, r) for ln, r in cleaned['cleanedWithLine']]
+                cleaned['upsertWithLine'] = [(ln, r) for ln, r in cleaned.get('upsertWithLine', ())]
+                return cleaned
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+    def _validate_price_snapshot(self, snap_tables, upsert_rows, replace=False, allow_week_mismatch=False):
+        if not upsert_rows:
+            return []
+        existing = snap_tables.get('价格主表') or []
+        catalogs = V.build_catalogs(snap_tables)
+        if replace:
+            val_rows = upsert_rows
+        else:
+            by_id = {(r.get('行ID') or '').strip(): r for r in existing if (r.get('行ID') or '').strip()}
+            val_rows = [
+                (ln, {**by_id[(r.get('行ID') or '').strip()], **r} if (r.get('行ID') or '').strip() in by_id else r)
+                for ln, r in upsert_rows
+            ]
+        existing_ids = {(r.get('行ID') or '').strip() for r in existing} - {''}
+        incoming_ids = {(r.get('行ID') or '').strip() for _, r in val_rows if (r.get('行ID') or '').strip()}
+        ignored_ids = (existing_ids - incoming_ids) if replace else set()
+        return V.validate_rows(
+            '价格主表', val_rows, catalogs, existing,
+            ignored_ids=ignored_ids, replace=replace, allow_week_mismatch=allow_week_mismatch,
+        )
+
+    def _load_import_review_batches(self):
+        try:
+            with open(self.import_review_path, encoding='utf-8') as f:
+                raw = json.load(f)
+            return list(raw) if isinstance(raw, list) else []
+        except (OSError, ValueError):
+            return []
+
+    def list_import_review_batches(self):
+        with self.lock:
+            return self._load_import_review_batches()
+
+    def dismiss_import_review_batch(self, batch_id):
+        with self.lock:
+            items = self._load_import_review_batches()
+            nxt = [b for b in items if b.get('batchId') != batch_id]
+            os.makedirs(self.data_dir, exist_ok=True)
+            tmp = write_tmp(self.import_review_path, json.dumps(nxt, ensure_ascii=False, indent=1).encode('utf-8'))
+            try:
+                os.replace(tmp, self.import_review_path)
+            except BaseException:
+                _unlink_quiet(tmp)
+                raise
+            return {'ok': True, 'batches': nxt}
+
+    def _record_import_review_batch(self, record):
+        with self.lock:
+            items = self._load_import_review_batches()
+            items = [record, *[b for b in items if b.get('batchId') != record.get('batchId')]][:30]
+            try:
+                os.makedirs(self.data_dir, exist_ok=True)
+                tmp = write_tmp(self.import_review_path, json.dumps(items, ensure_ascii=False, indent=1).encode('utf-8'))
+                try:
+                    os.replace(tmp, self.import_review_path)
+                except BaseException:
+                    _unlink_quiet(tmp)
+            except OSError:
+                traceback.print_exc()
+
+    def preview_raw_upload(self, data, decisions=None, progress_cb=None):
+        t_start = time.monotonic()
+        with self.lock:
+            snap_tables = {k: list(v) for k, v in self.tables.items()}
+            ver_before = self.tables_version()
+            merged_decisions, saved_applied = self._merge_raw_decisions_with_saved(decisions)
+        cleaned = raw_cleaner.clean_raw_upload(data, snap_tables, merged_decisions, progress_cb=progress_cb)
+        cleaned_rows = cleaned['cleanedWithLine']
+        upsert_rows = cleaned.get('upsertWithLine') if 'upsertWithLine' in cleaned else cleaned_rows
+        is_replace = cleaned.get('updateMode') == 'replace'
+        week_basis = cleaned.get('weekBasis') or 'crawl'
+        if callable(progress_cb):
+            progress_cb('validate', 0.90, f'正在校验 {len(upsert_rows):,} 行…')
+        t_val0 = time.monotonic()
+        val_results = self._validate_price_snapshot(
+            snap_tables, upsert_rows, replace=is_replace, allow_week_mismatch=(week_basis == 'explicit'),
+        )
+        t_val = time.monotonic() - t_val0
+        val_errors = [
+            {
+                'line': r.get('line'),
+                'rowId': r.get('rowId') or '',
+                'reasons': r.get('reasons') or [],
+                'suggestions': r.get('suggestions') or [],
+                'suggestFields': r.get('suggestFields') or [],
+            }
+            for r in val_results
+            if r.get('status') == 'error'
+        ]
+        error_groups, rep_errors = build_error_groups(val_errors)
+        cache_key, file_hash, dec_json = self._raw_cache_key(data, merged_decisions, ver_before)
+        self._save_raw_cache(cache_key, file_hash, dec_json, ver_before, cleaned)
+        timing = {**(cleaned.get('timing') or {}), 'validateSec': round(t_val, 2), 'totalSec': round(time.monotonic() - t_start, 2)}
+        sys.stderr.write(
+            f"[raw-clean preview] rows={cleaned['totalRawRows']} cleaned={cleaned['cleanedCount']} "
+            f"err={len(val_errors)} parse={timing.get('parseSec', 0)}s clean={timing.get('cleanSec', 0)}s "
+            f"validate={timing['validateSec']}s total={timing['totalSec']}s\n"
+        )
+        return {
+            'sheet': cleaned['sheet'],
+            'sheetFallback': cleaned.get('sheetFallback', False),
+            'columns': cleaned['columns'],
+            'columnMapping': cleaned['columnMapping'],
+            'totalRawRows': cleaned['totalRawRows'],
+            'cleanedCount': cleaned['cleanedCount'],
+            'reviewCount': cleaned['reviewCount'],
+            'entityCheck': cleaned['entityCheck'],
+            'updateMode': cleaned.get('updateMode') or 'incremental',
+            'weekBasis': week_basis,
+            'duplicatePolicy': cleaned.get('duplicatePolicy') or 'last',
+            'duplicateSamples': cleaned.get('duplicateSamples') or [],
+            'weekConflictSamples': cleaned.get('weekConflictSamples') or [],
+            'variantCandidates': cleaned.get('variantCandidates') or [],
+            'variantsFixed': cleaned.get('variantsFixed') or [],
+            'incrementalSummary': cleaned.get('incrementalSummary'),
+            'savedAliasesApplied': saved_applied,
+            'validationSummary': V.summarize(val_results),
+            'validationErrors': rep_errors,
+            'errorGroups': error_groups,
+            'cleanedSample': [r for _, r in cleaned_rows[:50]],
+            'reviewSample': cleaned['reviewRows'][:100],
+            'unresolvedCountries': cleaned.get('unresolvedCountries') or [],
+            'cacheKey': cache_key,
+            'timing': timing,
+            'tablesVersion': ver_before,
+        }
+
+    def apply_raw_clean(self, data, decisions=None, mode='upsert', partial=False, operator='system',
+                        expected_version=None, progress_cb=None):
+        t_start = time.monotonic()
+        if decisions is not None and not isinstance(decisions, dict):
+            raise ValueError('decisions 必须是对象')
         with self.lock:
             self._check_expected_version_locked(expected_version)
-            if decisions is not None and not isinstance(decisions, dict):
-                raise ValueError('decisions 必须是对象')
+            snap_tables = {k: list(v) for k, v in self.tables.items()}
+            ver_snap = self.tables_version()
             merged_decisions, _ = self._merge_raw_decisions_with_saved(decisions)
-            eff_decisions = dict(merged_decisions or {})
-            if mode == 'replace' and not eff_decisions.get('updateMode'):
-                eff_decisions['updateMode'] = 'replace'
-            cleaned = raw_cleaner.clean_raw_upload(data, self.tables, eff_decisions)
-            upsert_rows = cleaned.get('upsertWithLine') if 'upsertWithLine' in cleaned else cleaned['cleanedWithLine']
-            is_replace = (mode == 'replace') or (cleaned.get('updateMode') == 'replace')
-            if is_replace and not upsert_rows:
-                raise ValueError('整表替换模式下没有可入库的标准行，已拒绝清空表')
+
+        eff_decisions = dict(merged_decisions or {})
+        if mode == 'replace' and not eff_decisions.get('updateMode'):
+            eff_decisions['updateMode'] = 'replace'
+
+        auto_key, file_hash, dec_json = self._raw_cache_key(data, eff_decisions, ver_snap)
+        req_key = str((eff_decisions.get('cacheKey') or auto_key)).strip()
+        cleaned = self._load_raw_cache(req_key, file_hash, dec_json, ver_snap)
+        reused_preview = cleaned is not None
+        if not reused_preview:
+            cleaned = raw_cleaner.clean_raw_upload(data, snap_tables, eff_decisions, progress_cb=progress_cb)
+        elif callable(progress_cb):
+            progress_cb('clean', 0.65, '已命中预览缓存，跳过重复清洗…')
+
+        upsert_rows = cleaned.get('upsertWithLine') if 'upsertWithLine' in cleaned else cleaned['cleanedWithLine']
+        is_replace = (mode == 'replace') or (cleaned.get('updateMode') == 'replace')
+        week_basis = cleaned.get('weekBasis') or 'crawl'
+        allow_partial_replace = bool(eff_decisions.get('allowPartialReplace', False))
+        if is_replace and not upsert_rows:
+            raise ValueError('整表替换模式下没有可入库的标准行，已拒绝清空表')
+
+        if callable(progress_cb):
+            progress_cb('commit', 0.85, f'正在校验并写入 {len(upsert_rows):,} 行（同步重建数据包）…')
+        t_commit0 = time.monotonic()
+        with self.lock:
+            self._check_expected_version_locked(expected_version)
+            if self.tables_version() != ver_snap:
+                # 并发写入使表状态已变：禁止复用旧快照/旧清洗缓存，按当前表状态重洗
+                merged_decisions, _ = self._merge_raw_decisions_with_saved(decisions)
+                eff_decisions = dict(merged_decisions or {})
+                if mode == 'replace' and not eff_decisions.get('updateMode'):
+                    eff_decisions['updateMode'] = 'replace'
+                cleaned = raw_cleaner.clean_raw_upload(data, self.tables, eff_decisions, progress_cb=progress_cb)
+                upsert_rows = cleaned.get('upsertWithLine') if 'upsertWithLine' in cleaned else cleaned['cleanedWithLine']
+                reused_preview = False
+            eff_partial = (partial or allow_partial_replace) if is_replace else partial
+            reason_tag = '原始全量表清洗导入'
+            if is_replace and cleaned['reviewCount']:
+                reason_tag = f'原始全量表清洗导入(复核{cleaned["reviewCount"]})'
             out = self.apply(
                 '价格主表',
                 upsert_rows,
                 (),
-                '原始全量表清洗导入',
+                reason_tag,
                 operator,
-                partial=(False if is_replace else partial),
+                partial=eff_partial,
                 replace=is_replace,
                 expected_version=expected_version,
                 register_new_configs=True,
+                allow_week_mismatch=(week_basis == 'explicit'),
             )
             self._save_raw_aliases(decisions)
-            out['reviewCount'] = cleaned['reviewCount']
-            out['entityCheck'] = cleaned['entityCheck']
-            out['sheet'] = cleaned['sheet']
-            out['updateMode'] = cleaned.get('updateMode') or ('replace' if is_replace else 'incremental')
-            out['incrementalSummary'] = cleaned.get('incrementalSummary')
-            return out
 
-    def export_raw_clean(self, data, decisions=None, kind='cleaned'):
+        t_commit = time.monotonic() - t_commit0
+        err_results = [r for r in (out.get('results') or ()) if r.get('status') == 'error']
+        skipped_groups, _ = build_error_groups(err_results)
+        by_line = {ln: r for ln, r in upsert_rows}
+        skipped_sample = []
+        for er in err_results[:50]:
+            ln = er.get('line')
+            row_src = by_line.get(ln) or {}
+            skipped_sample.append({
+                'line': ln,
+                'reasons': er.get('reasons') or [],
+                'suggestions': er.get('suggestions') or [],
+                'suggestFields': er.get('suggestFields') or [],
+                'country': row_src.get('国家编码', ''),
+                'platform': row_src.get('平台', ''),
+                'brand': row_src.get('品牌', ''),
+                'model': row_src.get('型号', ''),
+                'price': row_src.get('平台成交价', ''),
+            })
+
+        out['reviewCount'] = cleaned['reviewCount']
+        out['droppedReview'] = cleaned['reviewCount'] if is_replace else 0
+        out['reviewRows'] = (cleaned.get('reviewRows') or [])[:200]
+        out['reviewDownloadable'] = cleaned['reviewCount'] > 0
+        out['skippedRows'] = {'total': len(err_results), 'groups': skipped_groups, 'rowsSample': skipped_sample}
+        out['errorGroups'] = skipped_groups
+        out['entityCheck'] = cleaned['entityCheck']
+        out['variantsFixed'] = cleaned.get('variantsFixed') or []
+        out['sheet'] = cleaned['sheet']
+        out['sheetFallback'] = cleaned.get('sheetFallback', False)
+        out['updateMode'] = cleaned.get('updateMode') or ('replace' if is_replace else 'incremental')
+        out['weekBasis'] = week_basis
+        out['reusedPreview'] = reused_preview
+        out['incrementalSummary'] = cleaned.get('incrementalSummary')
+        out['timing'] = {
+            **(cleaned.get('timing') or {}),
+            'commitAndRepackSec': round(t_commit, 2),
+            'totalSec': round(time.monotonic() - t_start, 2),
+        }
+        sys.stderr.write(
+            f"[raw-clean apply] mode={out['updateMode']} reused={reused_preview} "
+            f"summary={out.get('summary')} skipped={len(err_results)} review={cleaned['reviewCount']} "
+            f"commit={out['timing']['commitAndRepackSec']}s total={out['timing']['totalSec']}s\n"
+        )
+        ec = cleaned.get('entityCheck') or {}
+        if out.get('backupId') or ec.get('newProducts') or ec.get('newCountries') or ec.get('newPlatforms') or ec.get('similarProducts') or out['variantsFixed']:
+            self._record_import_review_batch({
+                'batchId': out.get('backupId') or uuid.uuid4().hex[:10],
+                'createdAt': datetime.now().isoformat(timespec='seconds'),
+                'operator': operator,
+                'sheet': out['sheet'],
+                'updateMode': out['updateMode'],
+                'summary': out.get('summary'),
+                'skippedCount': len(err_results),
+                'droppedReview': out['droppedReview'],
+                'entityCheck': ec,
+                'variantsFixed': out['variantsFixed'],
+            })
+        return out
+
+    def export_raw_clean(self, data, decisions=None, kind='cleaned', fmt='xlsx'):
         with self.lock:
+            snap_tables = {k: list(v) for k, v in self.tables.items()}
             merged_decisions, _ = self._merge_raw_decisions_with_saved(decisions)
-            cleaned = raw_cleaner.clean_raw_upload(data, self.tables, merged_decisions)
-            if kind == 'review':
-                return raw_cleaner.export_review_xlsx(cleaned['reviewRows']), '待人工确认清单.xlsx'
-            return (
-                raw_cleaner.export_cleaned_xlsx([r for _, r in cleaned['cleanedWithLine']], cleaned['columns']),
-                '价格主表-清洗标准版.xlsx',
+        cleaned = raw_cleaner.clean_raw_upload(data, snap_tables, merged_decisions)
+        if kind == 'review':
+            rows = cleaned['reviewRows']
+            if fmt == 'csv':
+                cols = ['原始行号', '待确认原因', '建议处理', '时间周期', '采集日期', '国家/地区', '货币', '品类', '品牌', '型号', '型号规格', '平台', '平台成交价', '汇率']
+                return serialize_table(cols, rows).encode('utf-8-sig'), '待人工确认清单.csv'
+            return raw_cleaner.export_review_xlsx(rows), '待人工确认清单.xlsx'
+        if kind == 'errors':
+            upsert_rows = cleaned.get('upsertWithLine') if 'upsertWithLine' in cleaned else cleaned['cleanedWithLine']
+            is_replace = cleaned.get('updateMode') == 'replace'
+            week_basis = cleaned.get('weekBasis') or 'crawl'
+            val_results = self._validate_price_snapshot(
+                snap_tables, upsert_rows, replace=is_replace, allow_week_mismatch=(week_basis == 'explicit'),
             )
+            by_line = {ln: r for ln, r in upsert_rows}
+            err_rows = []
+            for vr in val_results:
+                if vr.get('status') != 'error':
+                    continue
+                ln = vr.get('line')
+                base = dict(by_line.get(ln) or {})
+                base['原始行号'] = str(ln or '')
+                base['错误原因'] = '；'.join(vr.get('reasons') or [])
+                base['建议值'] = '；'.join(vr.get('suggestions') or [])
+                base['建议字段'] = '；'.join(vr.get('suggestFields') or [])
+                err_rows.append(base)
+            if fmt == 'csv':
+                cols = ['原始行号', '错误原因', '建议值', '建议字段'] + [c for c in cleaned['columns'] if c not in ('原始行号', '错误原因', '建议值', '建议字段')]
+                return serialize_table(cols, err_rows).encode('utf-8-sig'), '校验未通过行清单.csv'
+            return raw_cleaner.export_errors_xlsx(err_rows, cleaned['columns']), '校验未通过行清单.xlsx'
+        return (
+            raw_cleaner.export_cleaned_xlsx([r for _, r in cleaned['cleanedWithLine']], cleaned['columns']),
+            '价格主表-清洗标准版.xlsx',
+        )
+
+    def start_raw_clean_job(self, kind, data, decisions=None, mode='upsert', partial=False, operator='system', expected_version=None):
+        if kind not in ('preview', 'apply'):
+            raise ValueError('job kind 只能是 preview / apply')
+        if decisions is not None and not isinstance(decisions, dict):
+            raise ValueError('decisions 必须是对象')
+        if kind == 'apply':
+            with self.lock:
+                self._check_expected_version_locked(expected_version)
+
+        job_id = uuid.uuid4().hex[:12]
+        t_started = time.monotonic()
+        job = {
+            'jobId': job_id,
+            'kind': kind,
+            'status': 'running',
+            'stage': 'parse',
+            'progress': 0.02,
+            'etaSeconds': None,
+            'message': '正在启动清洗任务…',
+            'stages': {'parse': 'running', 'clean': 'pending', 'validate': 'pending', 'commit': 'pending' if kind == 'apply' else 'skipped'},
+            'result': None,
+            'error': None,
+            'errorCode': None,
+            'missingColumns': None,
+            'results': None,
+            'summary': None,
+            'createdAt': time.time(),
+        }
+        with self._jobs_lock:
+            now = time.time()
+            stale = [jid for jid, j in self._raw_jobs.items() if now - j.get('createdAt', now) > 1800]
+            for jid in stale:
+                self._raw_jobs.pop(jid, None)
+            self._raw_jobs[job_id] = job
+
+        def _update(stage, frac, msg=''):
+            elapsed = max(0.01, time.monotonic() - t_started)
+            p = max(0.02, min(0.99, float(frac)))
+            eta = round(elapsed * (1.0 - p) / p, 1) if p > 0.06 and p < 0.99 else None
+            order = ('parse', 'clean', 'validate', 'commit')
+            cur_idx = order.index(stage) if stage in order else 0
+            with self._jobs_lock:
+                j = self._raw_jobs.get(job_id)
+                if not j or j['status'] != 'running':
+                    return
+                j['stage'] = stage
+                j['progress'] = round(p, 3)
+                j['etaSeconds'] = eta
+                j['message'] = msg
+                for i_s, st_name in enumerate(order):
+                    if st_name == 'commit' and kind != 'apply':
+                        j['stages'][st_name] = 'skipped'
+                    elif i_s < cur_idx:
+                        j['stages'][st_name] = 'done'
+                    elif i_s == cur_idx:
+                        j['stages'][st_name] = 'running'
+                    else:
+                        j['stages'][st_name] = 'pending'
+
+        def _run():
+            try:
+                if kind == 'preview':
+                    res = self.preview_raw_upload(data, decisions=decisions, progress_cb=_update)
+                else:
+                    res = self.apply_raw_clean(
+                        data, decisions=decisions, mode=mode, partial=partial,
+                        operator=operator, expected_version=expected_version, progress_cb=_update,
+                    )
+                with self._jobs_lock:
+                    j = self._raw_jobs.get(job_id)
+                    if j:
+                        j['status'] = 'done'
+                        j['stage'] = 'done'
+                        j['progress'] = 1.0
+                        j['etaSeconds'] = 0
+                        j['message'] = '已完成'
+                        for k_s in list(j['stages']):
+                            if j['stages'][k_s] in ('running', 'pending'):
+                                j['stages'][k_s] = 'done'
+                        j['result'] = res
+            except raw_cleaner.RawHeaderMismatchError as e:
+                with self._jobs_lock:
+                    j = self._raw_jobs.get(job_id)
+                    if j:
+                        j['status'] = 'error'
+                        j['error'] = str(e)
+                        j['errorCode'] = 'raw_header_mismatch'
+                        j['missingColumns'] = e.missing_columns
+            except VersionConflict as e:
+                with self._jobs_lock:
+                    j = self._raw_jobs.get(job_id)
+                    if j:
+                        j['status'] = 'error'
+                        j['error'] = str(e)
+                        j['errorCode'] = 'version_conflict'
+            except WriteRejected as e:
+                with self._jobs_lock:
+                    j = self._raw_jobs.get(job_id)
+                    if j:
+                        j['status'] = 'error'
+                        j['error'] = str(e)
+                        j['errorCode'] = 'write_rejected'
+                        j['results'] = e.results
+                        j['summary'] = V.summarize(e.results)
+            except Exception as e:  # noqa: BLE001
+                if not isinstance(e, ValueError):
+                    traceback.print_exc()
+                with self._jobs_lock:
+                    j = self._raw_jobs.get(job_id)
+                    if j:
+                        j['status'] = 'error'
+                        j['error'] = str(e) if isinstance(e, ValueError) else '后台任务处理失败，请查看服务器日志'
+                        j['errorCode'] = 'bad_request' if isinstance(e, ValueError) else 'internal_error'
+
+        th = threading.Thread(target=_run, daemon=True)
+        th.start()
+        return {'jobId': job_id, 'status': 'running', 'stage': 'parse', 'progress': 0.02}
+
+    def get_raw_clean_job(self, job_id):
+        with self._jobs_lock:
+            j = self._raw_jobs.get(str(job_id or '').strip())
+            if not j:
+                return None
+            return {k: (dict(v) if k == 'stages' else v) for k, v in j.items()}

@@ -98,8 +98,8 @@ def fixture_tables():
     sales = [dict(blank('销量表'), 行ID='S0000001', 周='2026W48', 国家='SA', 产业='手机', 品牌='HUAWEI', 型号='Pura 80',
                   配置1='12+256GB', 销量='120', 来源='模拟')]
     links = [dict(blank('链接运营表'), 行ID='L0000001', 国家='SA', 产业='手机', 平台='Amazon', 品牌='HUAWEI', 型号='Pura 80',
-                  系列='Pura', 配置1='12+256GB', 链接1='https://example.com/a', 链接2='https://example.com/b', 采集行数='3')]
-    brand_order = [dict(blank('对比品牌配置'), 行ID='D0000001', 国家编码='', 产业='', 品牌顺序='SAMSUNG', 备注='全局')]
+                  配置1='12+256GB', 链接='https://example.com/a', 链接来源='人工', 备注='初始链接')]
+    brand_order = [dict(blank('对比品牌配置'), 行ID='D0000001', 国家编码='', 产业='手机', 排序='1', 品牌='SAMSUNG', 备注='产业默认')]
     recrawl = [dict(blank('补采任务'), 行ID='R0000001', 创建时间='2026-12-02 10:00:00', 国家编码='SA', 国家名='沙特', 产业='手机',
                     品牌='HUAWEI', 型号='Pura 80', 配置1='12+256GB', 平台='Amazon', 周='2026W46', 原因='该周价格缺失',
                     状态='待补采', 关联行ID='', 备注='')]
@@ -274,20 +274,18 @@ class ValidateTest(TempDataTest):
         self.assertReason(self.one(promo, '大促表'), '行键与表内 H0000001 重复')
 
     def test_brand_order_table(self):
-        """对比品牌配置（12-01）：国家 / 产业留空 = 通配；品牌必须在产品树；同 国家×产业 只能一行。"""
+        """对比品牌配置（2026-12-07）：产业必填；国家编码留空 = 产业默认；排序(1,2,3)+品牌两列且同组排序唯一。"""
         blank = {c: '' for c in T.TABLES['对比品牌配置']['columns']}
-        self.assertReason(self.one(dict(blank), '对比品牌配置'), '必填列「品牌顺序」为空')
-        self.assertReason(self.one(dict(blank, 国家编码='XX', 品牌顺序='SAMSUNG'), '对比品牌配置'), '国家编码「XX」不在名录')
-        self.assertReason(self.one(dict(blank, 产业='冰箱', 品牌顺序='SAMSUNG'), '对比品牌配置'), '产业「冰箱」不在名录')
-        self.assertReason(self.one(dict(blank, 品牌顺序='SAMSUNG、NOKIA'), '对比品牌配置'), '品牌「NOKIA」不在产品树')
-        self.assertReason(self.one(dict(blank, 品牌顺序='SAMSUNG、SAMSUNG'), '对比品牌配置'), '品牌重复')
-        self.assertReason(self.one(dict(blank, 品牌顺序='、、'), '对比品牌配置'), '没有可识别的品牌')
-        # 夹具里已有一条全局规则（D0000001）：再来一条全局规则 = 撞行键
-        self.assertReason(self.one(dict(blank, 品牌顺序='SAMSUNG'), '对比品牌配置'), '行键与表内 D0000001 重复')
-        # 分隔符容忍英文逗号 / 竖线 / 分号
-        for sep in (', ', ' | ', ';'):
-            self.assertEqual(self.one(dict(blank, 国家编码='SA', 产业='手机', 品牌顺序=f'SAMSUNG{sep}SAMSUNG'), '对比品牌配置')['status'], 'error')
-            self.assertEqual(self.one(dict(blank, 国家编码='SA', 产业='手机', 品牌顺序=f'SAMSUNG{sep}HUAWEI'), '对比品牌配置')['status'], 'new')
+        self.assertReason(self.one(dict(blank), '对比品牌配置'), '必填列「产业」为空')
+        self.assertReason(self.one(dict(blank, 国家编码='XX', 产业='手机', 排序='1', 品牌='SAMSUNG'), '对比品牌配置'), '国家编码「XX」不在名录')
+        self.assertReason(self.one(dict(blank, 产业='冰箱', 排序='1', 品牌='SAMSUNG'), '对比品牌配置'), '产业「冰箱」不在名录')
+        self.assertReason(self.one(dict(blank, 产业='手机', 排序='0', 品牌='SAMSUNG'), '对比品牌配置'), '排序应为正整数')
+        self.assertReason(self.one(dict(blank, 产业='手机', 排序='1', 品牌='NOKIA'), '对比品牌配置'), '品牌「NOKIA」不在产品树')
+        # 夹具里已有 D0000001 (国家='', 产业='手机', 排序='1', 品牌='SAMSUNG')：同组同品牌撞行键，同组同排序不同品牌撞排序
+        self.assertReason(self.one(dict(blank, 产业='手机', 排序='1', 品牌='SAMSUNG'), '对比品牌配置'), '行键与表内 D0000001 重复')
+        self.assertReason(self.one(dict(blank, 产业='手机', 排序='1', 品牌='HUAWEI'), '对比品牌配置'), '排序「1」与表内 D0000001 重复')
+        # 具体国家下同一品牌与排序合法放行
+        self.assertEqual(self.one(dict(blank, 国家编码='SA', 产业='手机', 排序='1', 品牌='SAMSUNG'), '对比品牌配置')['status'], 'new')
 
 
 # ---------------- 打包 ----------------
@@ -423,9 +421,10 @@ class PackBuilderTest(TempDataTest):
         """对比品牌配置 → dims.brandOrder；只改这张表只重打 brandOrder 部件；旧数据目录缺这张表 = 空表。"""
         builder = pack_builder.PackBuilder()
         first, _ = self.build(builder)
-        self.assertEqual(first['dims']['brandOrder'], [{'country_code': None, 'industry': None, 'brands': ['SAMSUNG']}])
+        self.assertEqual(first['dims']['brandOrder'], [{'country_code': None, 'industry': 'phone', 'brands': ['SAMSUNG']}])
         rows = fixture_tables()['对比品牌配置']
-        rows.append(dict(rows[0], 行ID='D0000002', 国家编码='SA', 产业='手机', 品牌顺序='SAMSUNG、GHOST'))
+        rows.append(dict(rows[0], 行ID='D0000002', 国家编码='SA', 产业='手机', 排序='1', 品牌='SAMSUNG'))
+        rows.append(dict(rows[0], 行ID='D0000003', 国家编码='SA', 产业='手机', 排序='2', 品牌='GHOST'))
         T.save_table(self.dir, '对比品牌配置', T.TABLES['对比品牌配置']['columns'], rows)
         second, _ = self.build(builder)
         self.assertEqual(builder.last_rebuilt, ['brandOrder'])
@@ -535,8 +534,8 @@ class ImportScenarioTest(TempDataTest):
         out = self.store.apply('价格主表', [(2, new)])
         self.assertEqual(out['summary']['new'], 1)
         tree = [r for r in self.store.tables['产品树'] if r['型号'] == 'Pura 90']
-        self.assertEqual([(r['系列'], r['是否我司'], r['配置1'], r['行ID']) for r in tree], [('Pura', '是', '12+256GB', 'T0000008')])
-        self.assertTrue(any(p['model_id'] == 'own-huawei-pura-90' for p in self.store.pack['dims']['product']))
+        self.assertEqual([(r['系列'], r['配置1'], r['行ID']) for r in tree], [('Pura', '12+256GB', 'T0000008')])
+        self.assertTrue(any(p['model_id'] == 'own-huawei-pura-90' and p['is_own'] for p in self.store.pack['dims']['product']))
 
     def test_replace_mode_deletes_missing_rows(self):
         keep = [dict(r) for r in self.rows[:5]]

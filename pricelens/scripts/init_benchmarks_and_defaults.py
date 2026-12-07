@@ -129,18 +129,32 @@ def base_family_key(model):
 
 
 def build_brand_rules(brand_cfg_rows):
-    rules = {}
-    for r in brand_cfg_rows:
+    """兼容新(排序/品牌)与旧(品牌顺序)两种格式，汇总为 {(cc, ind): [brand, ...]}（按产业优先+国家兜底）。"""
+    grouped = defaultdict(list)
+    for seq, r in enumerate(tables.expand_legacy_brand_order_rows(brand_cfg_rows)):
         cc = (r.get('国家编码') or '').strip()
         ind = (r.get('产业') or '').strip()
-        brands = tables.split_brands(r.get('品牌顺序'))
-        if brands:
-            rules[(cc, ind)] = brands
+        brand = (r.get('品牌') or '').strip()
+        if not ind or not brand:
+            continue
+        rank_num = pack_builder.fnum(r.get('排序'))
+        rank = int(rank_num) if rank_num is not None and rank_num > 0 else 999999
+        grouped[(cc, ind)].append((rank, (r.get('行ID') or '').strip(), seq, brand))
+    rules = {}
+    for key, items in grouped.items():
+        seen = set()
+        ordered = []
+        for _, _, _, b in sorted(items):
+            if b not in seen:
+                seen.add(b)
+                ordered.append(b)
+        if ordered:
+            rules[key] = ordered
     return rules
 
 
 def brand_order_for(brand_rules, cc, ind_zh):
-    for key in ((cc, ind_zh), (cc, ''), ('', ind_zh), ('', '')):
+    for key in ((cc, ind_zh), ('', ind_zh)):
         if key in brand_rules and brand_rules[key]:
             return brand_rules[key]
     return []
@@ -656,20 +670,8 @@ def build_default_presentation_rows(country_rows, price_rows, bench_rows, idx, a
             groups_in_ci.append((flagship_usd, ser, br, m, entry_cfg))
 
         groups_in_ci.sort(key=lambda x: (-x[0], x[1], x[3]))
-        order_list = brand_order_for(brand_rules, cc, ind)
-        ranks = {b: i for i, b in enumerate(order_list)}
 
         for seq, (_fusd, ser, ob, om, own_cfg) in enumerate(groups_in_ci, 1):
-            unit_benches = bench_by_unit.get((cc, ob, om, own_cfg), [])
-            sorted_benches = sorted(
-                unit_benches,
-                key=lambda item: (0 if item[1] in ranks else 1, ranks.get(item[1], 999), item[0], item[1]),
-            )
-            comp_strs = []
-            for _ord, cb, cm, ccfg in sorted_benches[:2]:
-                cfg_txt = ' / '.join(x for x in ccfg if x)
-                comp_strs.append(f'{cb}|{cm}|{cfg_txt}')
-
             row = {c: '' for c in cols}
             row.update({
                 '国家编码': cc,
@@ -681,7 +683,6 @@ def build_default_presentation_rows(country_rows, price_rows, bench_rows, idx, a
                 '主配置2': own_cfg[1],
                 '主配置3': own_cfg[2],
                 '主配置4': own_cfg[3],
-                '默认竞品': ';'.join(comp_strs),
                 '备注': ser,
             })
             out_rows.append(row)
@@ -756,9 +757,6 @@ def run_init(data_dir=DEFAULT_DATA_DIR, backup_dir=None):
         'bench': bench_stats,
         'default_presentation': {
             **pres_stats,
-            'with_2_comps': sum(1 for r in pres_rows if ';' in r['默认竞品']),
-            'with_1_comp': sum(1 for r in pres_rows if r['默认竞品'] and ';' not in r['默认竞品']),
-            'with_0_comps': sum(1 for r in pres_rows if not r['默认竞品']),
         },
         'country_default_platform': country_stats,
         'pack_meta': {
@@ -788,8 +786,7 @@ def main():
         f'有对标我司单元={b["before_own_units"]} → {b["after_own_units"]} / {b["total_own_units"]}'
     )
     print(
-        f'[Step B 国家产业默认呈现] 现行数={p["rows"]}（覆盖 {p["country_industry_pairs"]} 个 国家×产业；'
-        f'2竞品={p["with_2_comps"]} / 1竞品={p["with_1_comp"]} / 0竞品={p["with_0_comps"]}）'
+        f'[Step B 国家产业默认呈现] 现行数={p["rows"]}（覆盖 {p["country_industry_pairs"]} 个 国家×产业）'
     )
     print(
         f'[Step C 国家默认平台] 列数={c["before_cols"]} → {c["after_cols"]}（{c["rows"]} 行）'

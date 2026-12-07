@@ -32,8 +32,9 @@ import { setCurrentCountry } from './currentScope';
 import { setLocalCurrencyByCountry } from './fx';
 import type { Industry } from '../dataModel/types';
 import { convertRangeBuckets } from '../components/FilterBar/timeUtils';
-import { modelIdOf, invalidateLatestPriceCache, productHasDataInCountry, brandOfModel, ownBrand } from '../components/ProductCascader/tree';
+import { compareRomram, modelIdOf, invalidateLatestPriceCache, productHasDataInCountry, brandOfModel, ownBrand } from '../components/ProductCascader/tree';
 import { seriesKeyMatches, seriesKeyOf } from '../chart/PriceTrend/tableModel';
+import { defaultAutoComparesFor } from './benchmark';
 import { autoComparesFor, expandV11Cards, migrateV10, mainsValidFor, newCardId, remapMainsForScope, restoreAutoOn, selKey, tidyMains, toggleAllAuto, toggleCardAuto, withAutoOn, withCompares, withComparesAdded } from './mainSelection';
 import { readUrlOverrides, writeUrlPatch, platformUrlParamsOf, platformLevelForChannel } from './urlSync';
 import { normalizeDataScope } from '../dataModel/scope';
@@ -322,8 +323,9 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
 
 /**
  * 某国某产业的默认勾选：
- * 1) 优先取「国家产业默认呈现」（dimDefaultPresentation，按 sort 升序）：支持多系列多卡；
- *    主品须在默认口径有价（mostDataColorSku），默认竞品过滤为该国有效有价 SKU（若为空或全失效且矩阵有配置，回落 autoComparesFor）。
+ * 1) 优先取「国家产业默认呈现」（dimDefaultPresentation：国家+产业 → 产业默认，按 sort 升序）：支持多系列多卡；
+ *    主品须在默认口径有价（mostDataColorSku，产业默认本配置缺价时回落该型号在该国首个有价配置）；
+ *    默认竞品若维表有遗留 SKU 则先过滤有价 SKU，否则按对比品牌顺位前二 + 对标表动态带出（defaultAutoComparesFor）。
  * 2) 若配置为空或没有任何有效卡，兜底回落 dim_region.default_own_models → 维表首个在默认平台池内有价的我司型号。
  */
 function computeDataDefaults(countryCode: string, industry: Industry): Partial<FiltersState> {
@@ -342,14 +344,31 @@ function computeDataDefaults(countryCode: string, industry: Industry): Partial<F
     return { modelId, romram: p.romram, skuIds: [skuId] };
   };
 
-  const configured = dimDefaultPresentation
-    .filter((d) => d.country_code === countryCode && d.industry === industry)
+  const countryConfigured = dimDefaultPresentation.filter((d) => d.country_code === countryCode && d.industry === industry);
+  const industryConfigured = countryConfigured.length > 0
+    ? []
+    : dimDefaultPresentation.filter((d) => (d.country_code == null || d.country_code === '') && d.industry === industry);
+  const configured = (countryConfigured.length > 0 ? countryConfigured : industryConfigured)
+    .slice()
     .sort((a, b) => a.sort - b.sort);
   if (configured.length > 0) {
     const cards: MainProduct[] = [];
     const seenMain = new Set<string>();
     for (const entry of configured) {
-      const skuId = mostDataColorSku(entry.own_model_id, entry.own_romram, countryCode);
+      let skuId = mostDataColorSku(entry.own_model_id, entry.own_romram, countryCode);
+      if (!skuId && (entry.country_code == null || entry.country_code === '')) {
+        const candidateRomrams = [
+          ...new Set(
+            dimProduct
+              .filter((p) => p.model_id === entry.own_model_id && p.industry === industry && productHasDataInCountry(p, countryCode))
+              .map((p) => p.romram),
+          ),
+        ].sort(compareRomram);
+        for (const r of candidateRomrams) {
+          skuId = mostDataColorSku(entry.own_model_id, r, countryCode);
+          if (skuId) break;
+        }
+      }
       if (!skuId) continue;
       const ownRow = skuCatalog.get(skuId);
       const romram = ownRow?.romram ?? entry.own_romram;
@@ -360,7 +379,7 @@ function computeDataDefaults(countryCode: string, industry: Industry): Partial<F
 
       const compares: ProductSelection[] = [];
       const seenCmp = new Set<string>([mainKey]);
-      for (const cmpSku of entry.competitor_sku_ids) {
+      for (const cmpSku of entry.competitor_sku_ids ?? []) {
         const cmpSel = compSelOfSku(cmpSku);
         if (!cmpSel) continue;
         const cmpKey = selKey(cmpSel);
@@ -369,7 +388,9 @@ function computeDataDefaults(countryCode: string, industry: Industry): Partial<F
         compares.push(cmpSel);
       }
       if (compares.length === 0) {
-        for (const autoSel of autoComparesFor({ id: '', main: mainSel, compares: [] }, countryCode)) {
+        const derived = defaultAutoComparesFor(mainSel, countryCode, industry);
+        const list = derived.length > 0 ? derived : autoComparesFor({ id: '', main: mainSel, compares: [] }, countryCode);
+        for (const autoSel of list) {
           const cmpKey = selKey(autoSel);
           if (seenCmp.has(cmpKey)) continue;
           seenCmp.add(cmpKey);

@@ -53,16 +53,13 @@ class ValidateAuditTest(TempDataTest):
             self.assertEqual(self.one(self.base(链接=good))['status'], 'new', good)
         self.assertTrue(any(r['链接'] == '' for r in self.store.tables['价格主表']))  # 存量行的空链接照常
 
-    def test_link_rule_is_off_for_link_ops_table_until_placeholders_are_cleaned(self):
-        """链接运营表的链接列规则已实现但默认不启用：存量 852 个单元格是「打开链接」占位文本（源文件的超链接目标
-        当初没被读出来），启用后这些行一编辑就会被拒。等 Eason 用原始文件重新导入后再打开（F-20 / F-31，待定）。"""
-        self.assertEqual(T.URL_VALIDATED_TABLES, ('价格主表',))
-        row = dict(self.store.tables['链接运营表'][0], 链接2='javascript:alert(1)')
-        self.assertEqual(self.one(row, '链接运营表')['status'], 'update')  # 现状：不拦（待 Eason 定后打开）
-        with mock.patch.object(T, 'URL_VALIDATED_TABLES', ('价格主表', '链接运营表')):
-            self.assertReason(self.one(row, '链接运营表'), '链接2「javascript:alert(1)」')
-            good = dict(row, 链接2='https://example.com/another')
-            self.assertEqual(self.one(good, '链接运营表')['status'], 'update')
+    def test_link_rule_is_enabled_for_single_link_ops_table(self):
+        """链接运营表已清理占位符并收口为单链接，链接格式规则现已正式启用（空或 http(s)://）。"""
+        self.assertEqual(T.URL_VALIDATED_TABLES, ('价格主表', '链接运营表'))
+        row = dict(self.store.tables['链接运营表'][0], 链接='javascript:alert(1)')
+        self.assertReason(self.one(row, '链接运营表'), '链接「javascript:alert(1)」')
+        good = dict(row, 链接='https://example.com/another')
+        self.assertEqual(self.one(good, '链接运营表')['status'], 'update')
 
     def test_screenshot_column_has_no_url_rule(self):
         """「截图」列现状全是文件名（noon_ae__…png），是文件名还是 URL 待 Eason 定（Q-4）：不加链接规则。"""

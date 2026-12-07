@@ -17,7 +17,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
-from tables import CONFIG_COLS, MINOR_COLS, TABLES, load_table, parse_number, split_brands
+from tables import CONFIG_COLS, MINOR_COLS, TABLES, expand_legacy_brand_order_rows, is_own_brand, load_table, normalize_promo_platforms, parse_number, split_brands
 
 INDUSTRY_CODE = {'手机': 'phone', '平板': 'tablet', '穿戴': 'wearable', '音频': 'audio', 'IoT': 'iot', 'PC': 'pc'}
 # 参考价：划线价 ≥ 同 SKU 同国成交价中位 × 该倍数 = 虚高 / 占位，不进参考价（与前端「不可信划线价」同阈值）
@@ -247,7 +247,10 @@ class Index:
 
     def is_own(self, model_key):
         r = self.tree_by_model.get(model_key)
-        return bool(r and (r.get('是否我司') or '').strip() == '是')
+        explicit = (r.get('是否我司') or '').strip() if r else ''
+        if explicit in ('是', '否'):
+            return explicit == '是'
+        return is_own_brand(model_key[1])
 
     def series_of(self, model_key, cfg):
         r = self.tree_by_key.get((*model_key, cfg)) or self.tree_by_model.get(model_key)
@@ -599,11 +602,19 @@ def build_regions(country_rows, price_rows, idx, products_part, default_pres=Non
             for cc in p['countries']:
                 own_models[(cc, p['industry'])].add(p['model_id'])
     pres_default_own = {}
+    pres_default_ind = defaultdict(list)
     for item in (default_pres or ()):
-        key = (item.get('country_code') or '', item.get('industry') or '')
+        cc_item = (item.get('country_code') or '').strip()
+        ind_item = item.get('industry') or ''
         mid = item.get('own_model_id') or ''
-        if key not in pres_default_own and mid and mid in own_models.get(key, set()):
-            pres_default_own[key] = mid
+        if not mid or not ind_item:
+            continue
+        if cc_item:
+            key = (cc_item, ind_item)
+            if key not in pres_default_own and mid in own_models.get(key, set()):
+                pres_default_own[key] = mid
+        else:
+            pres_default_ind[ind_item].append(mid)
     regions = []
     unresolved = []
     for i, r in enumerate(country_rows):
@@ -614,6 +625,9 @@ def build_regions(country_rows, price_rows, idx, products_part, default_pres=Non
         defaults = {}
         for zh, ind in INDUSTRY_CODE.items():
             mid = pres_default_own.get((cc, ind))
+            if mid is None and ind in pres_default_ind:
+                pool = own_models.get((cc, ind), set())
+                mid = next((m for m in pres_default_ind[ind] if m in pool), None)
             if mid is None:
                 name = (r.get(f'默认主品·{zh}') or '').strip()
                 if name:
@@ -647,20 +661,33 @@ def build_regions(country_rows, price_rows, idx, products_part, default_pres=Non
 
 def build_brand_order(order_rows, tree_rows):
     """「对比品牌配置」→ dims.brandOrder：[{country_code, industry, brands}]。
-    country_code / industry 为 null = 通配；取用时最具体的规则生效（前端 dataModel/brandOrder.ts）。
-    只保留产品树里存在的品牌（改名 / 下架后不留悬空名字）；整条规则品牌全空或产业未知则不进包。"""
+    只保留有具体产业的规则（不允许国家与产业双空；country_code 为 null = 该产业跨国默认）；
+    按「排序」正整数升序聚合同一 (国家编码, 产业) 的品牌；未配置品牌由前端排在后面按字母升序。"""
     known = {(r.get('品牌') or '').strip() for r in tree_rows} - {''}
-    out = []
-    for r in sorted(order_rows, key=lambda x: ((x.get('国家编码') or '').strip(), (x.get('产业') or '').strip())):
+    norm_rows = expand_legacy_brand_order_rows(order_rows)
+    grouped = defaultdict(list)
+    for seq, r in enumerate(norm_rows):
         zh = (r.get('产业') or '').strip()
-        if zh and zh not in INDUSTRY_CODE:
+        if not zh or zh not in INDUSTRY_CODE:
             continue
-        brands = [b for b in split_brands(r.get('品牌顺序')) if b in known]
-        if not brands:
+        cc = (r.get('国家编码') or '').strip()
+        brand = (r.get('品牌') or '').strip()
+        if not brand or brand not in known:
             continue
-        out.append({'country_code': (r.get('国家编码') or '').strip() or None,
-                    'industry': INDUSTRY_CODE[zh] if zh else None,
-                    'brands': brands})
+        rank_num = parse_number(r.get('排序'))
+        rank = int(rank_num) if rank_num is not None and rank_num > 0 else 999999
+        grouped[(cc, zh)].append((rank, (r.get('行ID') or '').strip(), seq, brand))
+    out = []
+    for cc, zh in sorted(grouped):
+        seen = set()
+        brands = []
+        for _, _, _, brand in sorted(grouped[(cc, zh)]):
+            if brand in seen:
+                continue
+            seen.add(brand)
+            brands.append(brand)
+        if brands:
+            out.append({'country_code': cc or None, 'industry': INDUSTRY_CODE[zh], 'brands': brands})
     return {'brandOrder': out}
 
 
@@ -784,7 +811,7 @@ def build_default_presentation(pres_rows, idx, products_part):
                     comp_sku_ids.append(best_cmp['sku_id'])
         note = (r.get('备注') or '').strip()
         entry = {
-            'country_code': cc,
+            'country_code': cc or None,
             'industry': INDUSTRY_CODE.get(ind_zh, ind_zh),
             'sort': int(fnum(r.get('组序')) or 1),
             'own_model_id': own_model_id,
@@ -801,11 +828,12 @@ def build_default_presentation(pres_rows, idx, products_part):
 def build_promo(promo_rows):
     out = []
     for r in promo_rows:
-        plats = [x.strip() for x in (r.get('关联平台') or '').split('、') if x.strip()]
+        norm = normalize_promo_platforms(r.get('关联平台'))
+        plats = split_brands(norm) if norm else []
         out.append({'promo_id': (r.get('行ID') or '').strip(), 'country_code': (r.get('国家') or '').strip(),
                     'promo_name': (r.get('促销名') or '').strip(), 'start_date': (r.get('开始') or '').strip(),
                     'end_date': (r.get('结束') or '').strip(), 'platforms': plats or None,
-                    'channel_raw': (r.get('关联平台') or '').strip()})
+                    'channel_raw': norm})
     return {'promo': out}
 
 

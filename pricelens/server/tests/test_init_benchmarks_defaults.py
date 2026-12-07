@@ -56,13 +56,13 @@ class SchemaAndValidationTest(unittest.TestCase):
     def test_schema_columns_and_table_order(self):
         self.assertEqual(
             T.TABLES['国家默认平台']['columns'],
-            ['行ID', '国家编码', '国家名', '区域', '币种', '默认平台'],
+            ['行ID', '国家编码', '国家名', '默认平台'],
         )
         self.assertEqual(T.TABLES['国家产业默认呈现']['prefix'], 'V')
         self.assertEqual(
             T.TABLES['国家产业默认呈现']['columns'],
             ['行ID', '国家编码', '产业', '组序', '主品牌', '主型号',
-             '主配置1', '主配置2', '主配置3', '主配置4', '默认竞品', '备注'],
+             '主配置1', '主配置2', '主配置3', '主配置4', '备注'],
         )
         self.assertIn('国家产业默认呈现', pack_builder.PACK_TABLES)
 
@@ -104,21 +104,26 @@ class SchemaAndValidationTest(unittest.TestCase):
     def test_default_presentation_validation(self):
         good = dict(
             _blank('国家产业默认呈现'), 国家编码='SA', 产业='手机', 组序='1',
-            主品牌='HUAWEI', 主型号='Pura 80', 主配置1='12+256GB',
-            默认竞品='SAMSUNG|Galaxy S25|12+256GB;APPLE|iPhone 17|256GB', 备注='Pura',
+            主品牌='HUAWEI', 主型号='Pura 80', 主配置1='12+256GB', 备注='Pura',
         )
         self.assertEqual(self.store.validate('国家产业默认呈现', [(2, good)])[0]['status'], 'new')
 
-        # 空配置（穿戴/音频）与多段配置（平板柔光屏）校验通过
+        # 国家编码留空（产业级跨国默认）、空配置（穿戴）与多段配置（平板柔光屏）校验通过
+        ind_default = dict(
+            _blank('国家产业默认呈现'), 国家编码='', 产业='手机', 组序='1',
+            主品牌='HUAWEI', 主型号='Pura 80', 主配置1='12+256GB', 备注='跨国默认',
+        )
+        self.assertEqual(self.store.validate('国家产业默认呈现', [(2, ind_default)])[0]['status'], 'new')
+
         wearable_good = dict(
             _blank('国家产业默认呈现'), 国家编码='SA', 产业='穿戴', 组序='1',
-            主品牌='HUAWEI', 主型号='Band 11', 默认竞品='XIAOMI|Band 10|',
+            主品牌='HUAWEI', 主型号='Band 11',
         )
         self.assertEqual(self.store.validate('国家产业默认呈现', [(2, wearable_good)])[0]['status'], 'new')
 
         tablet_good = dict(
             _blank('国家产业默认呈现'), 国家编码='SA', 产业='平板', 组序='1',
-            主品牌='HUAWEI', 主型号="MatePad 11.5'", 主配置1='8+256GB', 主配置2='柔光屏', 默认竞品='',
+            主品牌='HUAWEI', 主型号="MatePad 11.5'", 主配置1='8+256GB', 主配置2='柔光屏',
         )
         self.assertEqual(self.store.validate('国家产业默认呈现', [(2, tablet_good)])[0]['status'], 'new')
 
@@ -128,9 +133,6 @@ class SchemaAndValidationTest(unittest.TestCase):
             (dict(good, 产业='家电'), '产业「家电」不在名录'),
             (dict(good, 组序='0'), '组序应为正整数'),
             (dict(good, 主型号='NoSuchPhone'), '主品侧'),
-            (dict(good, 默认竞品='SAMSUNG|Galaxy S25'), '格式应为 品牌|型号|配置'),
-            (dict(good, 默认竞品='SAMSUNG|Galaxy S25|12+256GB;'), '不能有空项'),
-            (dict(good, 默认竞品='SAMSUNG|Galaxy S99|12+256GB'), '主表没有匹配的价格行'),
         ]
         for row, expected_msg in bad_cases:
             res = self.store.validate('国家产业默认呈现', [(2, row)])[0]
@@ -165,14 +167,11 @@ class PackBuilderDefaultPresentationTest(unittest.TestCase):
         # 2. 有「国家产业默认呈现」时优先取组序=1、解析 own_sku_ids 与 competitor_sku_ids
         pres = [
             dict(_blank('国家产业默认呈现'), 行ID='V0000002', 国家编码='SA', 产业='手机', 组序='2',
-                 主品牌='HUAWEI', 主型号='Pura 80', 主配置1='12+256GB',
-                 默认竞品='SAMSUNG|Galaxy S25|12+256GB', 备注='Pura'),
+                 主品牌='HUAWEI', 主型号='Pura 80', 主配置1='12+256GB', 备注='Pura'),
             dict(_blank('国家产业默认呈现'), 行ID='V0000001', 国家编码='SA', 产业='手机', 组序='1',
-                 主品牌='HUAWEI', 主型号='Mate 70', 主配置1='12+512GB',
-                 默认竞品='SAMSUNG|Galaxy S25|12+256GB;APPLE|iPhone 17|256GB', 备注='Mate'),
+                 主品牌='HUAWEI', 主型号='Mate 70', 主配置1='12+512GB', 备注='Mate'),
             dict(_blank('国家产业默认呈现'), 行ID='V0000003', 国家编码='SA', 产业='平板', 组序='1',
-                 主品牌='HUAWEI', 主型号="MatePad 11.5'", 主配置1='8+256GB', 主配置2='柔光屏',
-                 默认竞品='', 备注='MatePad'),
+                 主品牌='HUAWEI', 主型号="MatePad 11.5'", 主配置1='8+256GB', 主配置2='柔光屏', 备注='MatePad'),
         ]
         T.save_table(self.dir, '国家产业默认呈现', T.TABLES['国家产业默认呈现']['columns'], pres)
         builder = pack_builder.PackBuilder()
@@ -195,28 +194,20 @@ class PackBuilderDefaultPresentationTest(unittest.TestCase):
         })
         self.assertEqual(dp[1]['sort'], 1)
         self.assertEqual(dp[1]['own_model_id'], 'own-huawei-mate-70')
-        self.assertEqual(dp[1]['competitor_sku_ids'], [
-            'cmp-samsung-galaxy-s25__12-256gb__x',
-            'cmp-apple-iphone-17__256gb__x',
-        ])
+        self.assertEqual(dp[1]['competitor_sku_ids'], [])
         sa = next(r for r in first['dims']['region'] if r['country_code'] == 'SA')
         self.assertEqual(sa['default_own_models']['phone'], 'own-huawei-mate-70')
 
         # 3. 含不可解析行时不崩溃也不静默丢弃，记录到 meta.unresolvedDefaultPresentation
         pres_bad = pres + [
             dict(_blank('国家产业默认呈现'), 行ID='V0000004', 国家编码='SA', 产业='手机', 组序='3',
-                 主品牌='HUAWEI', 主型号='GhostPhone', 主配置1='12+256GB', 默认竞品=''),
-            dict(_blank('国家产业默认呈现'), 行ID='V0000005', 国家编码='SA', 产业='手机', 组序='4',
-                 主品牌='HUAWEI', 主型号='Pura 80', 主配置1='12+256GB', 默认竞品='APPLE|GhostComp|256GB'),
+                 主品牌='HUAWEI', 主型号='GhostPhone', 主配置1='12+256GB'),
         ]
         T.save_table(self.dir, '国家产业默认呈现', T.TABLES['国家产业默认呈现']['columns'], pres_bad)
         second = builder.build(pack_builder.load_all(self.dir))
         self.assertEqual(sorted(builder.last_rebuilt), ['defaultPresentation', 'regions'])
-        self.assertEqual(
-            second['meta']['unresolvedDefaultPresentation'],
-            ['V0000004', 'V0000005:APPLE|GhostComp|256GB'],
-        )
-        self.assertEqual(len(second['dims']['defaultPresentation']), 4)
+        self.assertEqual(second['meta']['unresolvedDefaultPresentation'], ['V0000004'])
+        self.assertEqual(len(second['dims']['defaultPresentation']), 3)
 
 
 class InitScriptFixtureDeterminismTest(unittest.TestCase):
@@ -298,7 +289,8 @@ class InitScriptFixtureDeterminismTest(unittest.TestCase):
                  对标次序='1', 竞品品牌='APPLE', 竞品型号='Watch SERIES 11', 竞品配置1='42mm'),
         ]
         brand_order = [
-            dict(_blank('对比品牌配置'), 行ID='D0000001', 国家编码='', 产业='', 品牌顺序='APPLE、SAMSUNG', 备注='全局'),
+            {'行ID': 'D0000001', '国家编码': '', '产业': '手机', '排序': '1', '品牌': 'APPLE', '备注': '产业默认'},
+            {'行ID': 'D0000002', '国家编码': '', '产业': '手机', '排序': '2', '品牌': 'SAMSUNG', '备注': '产业默认'},
         ]
         timet = [
             dict(_blank('时间匹配'), 行ID='W0000001', 周='2026W48', **{'起始日(周一)': '2026-11-23', '结束日(周日)': '2026-11-29'}, 月='202611', 季='2026Q4'),
@@ -334,9 +326,9 @@ class InitScriptFixtureDeterminismTest(unittest.TestCase):
         b_cols, _ = T.read_table(os.path.join(bdir, '国家默认平台.csv'))
         self.assertIn('默认主品·手机', b_cols)
 
-        # 2. 国家默认平台已清理成 6 列
+        # 2. 国家默认平台已清理成 4 列
         c_cols, c_rows = T.read_table(T.table_path(self.dir, '国家默认平台'))
-        self.assertEqual(c_cols, ['行ID', '国家编码', '国家名', '区域', '币种', '默认平台'])
+        self.assertEqual(c_cols, ['行ID', '国家编码', '国家名', '默认平台'])
         self.assertEqual(len(c_rows), 2)
 
         # 3. 对标表去重 + 规格重优 + 跨代补齐 + 按品牌顺位排序
@@ -372,16 +364,16 @@ class InitScriptFixtureDeterminismTest(unittest.TestCase):
         _, pres = T.load_table(self.dir, '国家产业默认呈现')
         ae_phone = [r for r in pres if r['国家编码'] == 'AE' and r['产业'] == '手机']
         self.assertEqual(
-            [(r['组序'], r['主型号'], r['主配置1'], r['默认竞品']) for r in ae_phone],
+            [(r['组序'], r['主型号'], r['主配置1']) for r in ae_phone],
             [
-                ('1', 'Mate X7', '16+512GB', ''),
-                ('2', 'Pura 90s Pro', '12+256GB', 'APPLE|iPhone 18 Pro|256GB;SAMSUNG|Galaxy S26|12+256GB'),
+                ('1', 'Mate X7', '16+512GB'),
+                ('2', 'Pura 90s Pro', '12+256GB'),
             ],
         )
         sa_phone = [r for r in pres if r['国家编码'] == 'SA' and r['产业'] == '手机']
         self.assertEqual(
-            [(r['组序'], r['主型号'], r['主配置1'], r['默认竞品']) for r in sa_phone],
-            [('1', 'Pura 80 Pro', '12+512GB', 'APPLE|iPhone 17 Pro|512GB;SAMSUNG|Galaxy S26|12+512GB')],
+            [(r['组序'], r['主型号'], r['主配置1']) for r in sa_phone],
+            [('1', 'Pura 80 Pro', '12+512GB')],
         )
         self.assertEqual(summary1['pack_meta']['unresolvedBenchmark'], 0)
         self.assertEqual(summary1['pack_meta']['unresolvedDefaultPresentation'], 0)

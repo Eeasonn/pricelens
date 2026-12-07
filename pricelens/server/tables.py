@@ -25,10 +25,40 @@ from datetime import datetime
 # 旧格式的表文件 / 备份 / 同事手里的旧模板照常能读；下一次写盘自动换成新表头。
 COLUMN_ALIASES = {'版本': ('采集批次',)}
 
+TABLE_COLUMN_ALIASES = {
+    '链接运营表': {
+        '网络制式': ('次要配置·网络制式',),
+        '材质': ('次要配置·材质',),
+        '链接': ('链接1',),
+    },
+}
 
-def normalize_header(columns):
+DEFAULT_OWN_BRAND = 'HUAWEI'
+REGION_CHOICES = ('中东非', '拉美', '欧洲', '亚太', '欧亚')
+LINK_SOURCE_AUTO = '自动'
+LINK_SOURCE_MANUAL = '人工'
+LINK_SOURCES = (LINK_SOURCE_AUTO, LINK_SOURCE_MANUAL)
+PROMO_ALL_TOKENS = frozenset({'all', '全部', '全平台', '全部平台', '不限', '*'})
+
+
+def own_brand_name():
+    return (os.environ.get('PRICLENS_OWN_BRAND') or DEFAULT_OWN_BRAND).strip() or DEFAULT_OWN_BRAND
+
+
+def is_own_brand(brand):
+    b = str(brand or '').strip()
+    if not b:
+        return False
+    return b.upper() == own_brand_name().upper()
+
+
+def normalize_header(columns, table=None):
     """表头别名 → 现名（保持列序；旧名出现、现名缺席时改名）。"""
     rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
+    if table and table in TABLE_COLUMN_ALIASES:
+        for new, olds in TABLE_COLUMN_ALIASES[table].items():
+            for old in olds:
+                rename[old] = new
     return [rename.get(c, c) for c in columns]
 
 CONFIG_COLS = ['配置1', '配置2', '配置3', '配置4']
@@ -40,11 +70,9 @@ DATE_COLUMNS = ('采集日期', '开始', '结束', '起始日(周一)', '结束
 # 链接列：值应当是 http(s) URL（入库校验与 xlsx 超链接读取共用这一份；「截图」列是文件名，不在此列）
 LINK_COLUMNS = {
     '价格主表': ['链接'],
-    '链接运营表': [f'链接{i}' for i in range(1, 13)],
+    '链接运营表': ['链接'],
 }
-# 入库时启用链接格式校验的表。链接运营表暂不启用：存量里有 852 个单元格是「打开链接」占位文本
-# （超链接目标在旧导入里丢了），启用后这些行一编辑就会被拒——先由 Eason 定怎么清（2026-12-04 审计 F-20）。
-URL_VALIDATED_TABLES = ('价格主表',)
+URL_VALIDATED_TABLES = ('价格主表', '链接运营表')
 
 
 def parse_number(s):
@@ -73,6 +101,55 @@ _BRAND_SPLIT_RE = re.compile(r'[、,，;；/|]+')
 def split_brands(text):
     """'APPLE、SAMSUNG' → ['APPLE', 'SAMSUNG']；容忍英文逗号 / 分号 / 斜杠 / 竖线，去空白、去空项。"""
     return [x.strip() for x in _BRAND_SPLIT_RE.split(text or '') if x.strip()]
+
+
+def normalize_promo_platforms(raw):
+    """大促关联平台归一化：空 / ALL / 全部 → ''（全平台）；否则去重保留顺序并用「、」连接。"""
+    tokens = [x.strip() for x in _BRAND_SPLIT_RE.split(str(raw or '')) if x.strip()]
+    if not tokens:
+        return ''
+    if any(t.lower() in PROMO_ALL_TOKENS for t in tokens):
+        return ''
+    seen = set()
+    ordered = []
+    for t in tokens:
+        k = t.lower()
+        if k in seen:
+            continue
+        seen.add(k)
+        ordered.append(t)
+    return BRAND_SEP.join(ordered)
+
+
+def expand_legacy_brand_order_rows(rows):
+    """将旧格式「品牌顺序」行展开为 (国家编码, 产业, 排序, 品牌, 备注)；已为新格式则原样返回。"""
+    out = []
+    seq = 0
+    for row in rows:
+        if '品牌' in row and '排序' in row and not (row.get('品牌顺序') or '').strip():
+            out.append(row)
+            continue
+        if '品牌顺序' not in row and '品牌' in row:
+            out.append(row)
+            continue
+        cc = (row.get('国家编码') or '').strip()
+        ind = (row.get('产业') or '').strip()
+        note = (row.get('备注') or '').strip()
+        if not ind:
+            # 2026-12-07 规范：不能有国家、产业都缺省的配置；只支持国家留空、产业必填
+            continue
+        brands = split_brands(row.get('品牌顺序'))
+        for idx, brand in enumerate(brands, start=1):
+            seq += 1
+            out.append({
+                '行ID': f'D{seq:07d}',
+                '国家编码': cc,
+                '产业': ind,
+                '排序': str(idx),
+                '品牌': brand,
+                '备注': note,
+            })
+    return out
 
 TABLES = {
     '价格主表': {
@@ -124,45 +201,43 @@ TABLES = {
     '产品树': {
         'prefix': 'T',
         # 传播名（Eason 2026-12-02）：型号级、可选——修正脱离品牌看不懂的型号名（如「17」→「Xiaomi 17」）；
-        # 只影响全站显示（小药丸 / 悬停卡 / 选品器 / 明细表），不进行键、不参与匹配
-        'columns': ['行ID', '产业', '品牌', '型号', '系列', '传播名', '配置1', '配置2', '配置3', '配置4',
-                    '上一代产品', '是否我司', '在采国家', '价格行数'],
+        # 只影响全站显示（小药丸 / 悬停卡 / 选品器 / 明细表），不进行键、不参与匹配；
+        # 2026-12-07：价格行数 / 是否我司 / 在采国家 不再落表，由后端打包与前端实时加工。
+        'columns': ['行ID', '产业', '品牌', '型号', '系列', '传播名', '配置1', '配置2', '配置3', '配置4', '上一代产品'],
         'required': ['产业', '品牌', '型号'],
         'key': ['产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4'],
     },
     '链接运营表': {
         'prefix': 'L',
-        'columns': ['行ID', '国家', '产业', '平台', '品牌', '型号', '系列', '配置1', '配置2', '配置3', '配置4',
-                    '次要配置·网络制式', '次要配置·材质',
-                    '链接1', '链接2', '链接3', '链接4', '链接5', '链接6', '链接7', '链接8', '链接9', '链接10',
-                    '链接11', '链接12', '采集行数'],
+        # 2026-12-07：每个监控单元（国家 × 产业 × 平台 × 产品配置 × 网络制式 × 材质）仅保留最新时点 1 条有效链接；
+        # 链接来源 = 自动（跟随价格主表最新优胜候选） / 人工（手改或新品预填，不被自动同步覆盖）。
+        'columns': ['行ID', '国家', '产业', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4',
+                    '网络制式', '材质', '链接', '链接来源', '备注'],
         'required': ['国家', '平台', '品牌', '型号'],
-        'key': ['国家', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4',
-                '次要配置·网络制式', '次要配置·材质'],
+        'key': ['国家', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质'],
     },
     '国家默认平台': {
         'prefix': 'C',
-        'columns': ['行ID', '国家编码', '国家名', '区域', '币种', '默认平台'],
+        # 2026-12-07：国家默认平台仅保留国家识别与默认平台；区域与币种随价格主表沉淀并动态汇总。
+        'columns': ['行ID', '国家编码', '国家名', '默认平台'],
         'required': ['国家编码'],
         'key': ['国家编码'],
     },
-    # 国家产业默认呈现（2026-12-07）：从国家默认平台拆出的分国分产业默认呈现序列（按组序排列）；
-    # 主配置1..4 指向价格主表真实存在的我司配置；默认竞品为 BRAND|MODEL|CFG;...（最多 2 个）。
+    # 国家产业默认呈现（2026-12-07）：国家编码可留空（表示该产业跨国默认呈现）；竞品由前端按对比品牌配置自动带出。
     '国家产业默认呈现': {
         'prefix': 'V',
         'columns': ['行ID', '国家编码', '产业', '组序', '主品牌', '主型号',
-                    '主配置1', '主配置2', '主配置3', '主配置4', '默认竞品', '备注'],
-        'required': ['国家编码', '产业', '组序', '主品牌', '主型号'],
+                    '主配置1', '主配置2', '主配置3', '主配置4', '备注'],
+        'required': ['产业', '组序', '主品牌', '主型号'],
         'key': ['国家编码', '产业', '主品牌', '主型号', '主配置1', '主配置2', '主配置3', '主配置4'],
     },
-    # 对比品牌顺序（Eason 2026-12-01：前端不再写死任何品牌顺序，全部改成后台配置）。
-    # 一行 = 一条顺序规则：国家编码 / 产业 留空 = 通配；取用时最具体的规则生效（国家+产业 → 国家 → 产业 → 全部）。
-    # 品牌顺序 = 产品树里已有的品牌，用 BRAND_SEP 分隔，顺序即产品树 / 选品器 / 总览竞品列的列序；表里没有的牌子排在后面按字母序。
+    # 对比品牌配置（2026-12-07）：拆为两列「排序」（1、2、3、4…）与「品牌」；产业必填，国家编码可留空作产业兜底；
+    # 表中未配置的品牌在前端排在配置品牌之后按首字母升序呈现。
     '对比品牌配置': {
         'prefix': 'D',
-        'columns': ['行ID', '国家编码', '产业', '品牌顺序', '备注'],
-        'required': ['品牌顺序'],
-        'key': ['国家编码', '产业'],
+        'columns': ['行ID', '国家编码', '产业', '排序', '品牌', '备注'],
+        'required': ['产业', '排序', '品牌'],
+        'key': ['国家编码', '产业', '品牌'],
     },
     # 补采任务（2026-12-02 Eason：价格明细页「重新采集并补录」生成）：一行 = 一个待补采的
     # 周 × 产品 × 平台。数据管理台可导出待补采清单给采集同学；同一 周 × 产品 × 平台 出现
@@ -441,12 +516,32 @@ def load_table(data_dir, table):
         return [], []
     columns, rows = read_table(path)
     schema = list(TABLES[table]['columns'])
+    if table == '对比品牌配置' and '品牌顺序' in columns and '品牌' not in columns:
+        rows = expand_legacy_brand_order_rows(rows)
     rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
+    for new, olds in TABLE_COLUMN_ALIASES.get(table, {}).items():
+        for old in olds:
+            rename[old] = new
     fixed = []
     for row in rows:
         r = {c: '' for c in schema}
         for k, v in row.items():
-            r[rename.get(k, k)] = v
+            mapped = rename.get(k, k)
+            if mapped in r:
+                r[mapped] = v
+        if table == '链接运营表':
+            url = (r.get('链接') or '').strip()
+            if url and not url.lower().startswith(('http://', 'https://')):
+                # 旧格式兜底：若链接1 是「打开链接」占位文本，从链接2..12 中找首个有效 URL
+                picked = ''
+                for i in range(2, 13):
+                    cand = (row.get(f'链接{i}') or '').strip()
+                    if cand.lower().startswith(('http://', 'https://')):
+                        picked = cand
+                        break
+                r['链接'] = picked
+            if r.get('链接') and not (r.get('链接来源') or '').strip():
+                r['链接来源'] = LINK_SOURCE_MANUAL
         fixed.append(r)
     return schema, fixed
 

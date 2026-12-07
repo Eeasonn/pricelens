@@ -427,10 +427,10 @@ class WritePipelineAuditTest(TempDataTest):
 
     def test_rows_api_partial_row_keeps_other_columns(self):
         self.store.apply('链接运营表', [(1, {'行ID': 'L0000001', '国家': 'SA', '平台': 'Amazon', '品牌': 'HUAWEI', '型号': 'Pura 80',
-                                           '链接3': 'https://example.com/c'})], reason='补一条链接')
+                                           '链接': 'https://example.com/c'})], reason='更新单条链接')
         saved = by_id(self.store, '链接运营表')['L0000001']
-        self.assertEqual((saved['链接1'], saved['链接2'], saved['链接3']), ('https://example.com/a', 'https://example.com/b', 'https://example.com/c'))
-        self.assertEqual((saved['配置1'], saved['系列'], saved['采集行数']), ('12+256GB', 'Pura', '3'))
+        self.assertEqual(saved['链接'], 'https://example.com/c')
+        self.assertEqual((saved['配置1'], saved['链接来源'], saved['备注']), ('12+256GB', '人工', '初始链接'))
 
     def test_merged_row_cannot_duplicate_another_row_key(self):
         """窄表把 P0000002 改到 W47、没带配置1：合并后与表内 W47 同配置的 P0000011 撞键 → 必须拒。"""

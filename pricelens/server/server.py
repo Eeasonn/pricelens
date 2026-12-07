@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-PriceLens 内网服务器（11 张表 → 数据包 + 三层 RBAC + 局域网共享 + 访问运营统计）。
+PriceLens 内网服务器（12 张表 → 数据包 + 三层 RBAC + 局域网共享 + 访问运营统计）。
 
 纯标准库（http.server + csv/json/gzip/zipfile/socket）——零第三方依赖。目录形态：
   开发态：pricelens/server/ —— web = pricelens/dist，data = server/data
   部署态：PriceLens-Server/ —— server.py 与 web/、data/ 同级
-数据：data/tables/<表名>.csv（11 张表，唯一数据源）。数据包在启动和每次写入后由表重新打包、放在内存里提供
+数据：data/tables/<表名>.csv（12 张表，唯一数据源）。数据包在启动和每次写入后由表重新打包、放在内存里提供
       （/api/pack）；data/latest-pack.json 只是最近一次成功打包的落盘副本，服务器不读它——启动时永远从表重新
       打包，「包内打包」「重建数据」并不会让服务器直接加载这个文件（2026-12-04 审计 F-71）。
 
@@ -22,7 +22,7 @@ PriceLens 内网服务器（11 张表 → 数据包 + 三层 RBAC + 局域网共
   POST /api/analytics/event {type,page,section,country,industry,detail} → 上报访问/导出事件
   GET  /api/server-info → {host,port,lanUrls,localUrl,tablesVersion}
 数据维护接口（要求 admin 或 operator；viewer 一律 403）：
-  GET  /api/tables                            → 11 张表 schema 与行数
+  GET  /api/tables                            → 12 张表 schema 与行数
   GET  /api/tables/<表>?q=&<列>=<值>&weekFrom=&weekTo=&sort=&desc=1&offset=&limit=  → {total, rows, columns}
   POST /api/tables/<表>/rows {upserts:[{...}], deletes:[行ID], reason} → 校验 → 备份 → 写 → 重打包
   GET  /api/tables/<表>/export?format=xlsx|csv[&filtered=1&<同查询参数>] → 模板文件
@@ -331,6 +331,8 @@ BACKUP_RE = re.compile(r"^/api/backups/([^/]+)/restore$")
 CLEAN_RE = re.compile(r"^/api/clean-check/([0-9a-f]+)/resolve$")
 ADJ_DETAIL_RE = re.compile(r"^/api/price-adjudication/([0-9a-f]+)$")
 USER_PATH_RE = re.compile(r"^/api/users/([^/]+)(?:/(delete))?$")
+RAW_JOB_RE = re.compile(r"^/api/tables/raw-clean/job/([0-9a-f]+)$")
+IMPORT_BATCH_DISMISS_RE = re.compile(r"^/api/import-review-batches/([^/]+)/dismiss$")
 
 
 def _is_known_protected_path(path):
@@ -353,13 +355,19 @@ def _is_known_protected_path(path):
             "/api/price-adjudication/batch-switch-normal",
             "/api/tables/raw-clean/preview",
             "/api/tables/raw-clean/apply",
+            "/api/tables/raw-clean/preview-job",
+            "/api/tables/raw-clean/apply-job",
             "/api/tables/raw-clean/export",
+            "/api/links/sync",
+            "/api/import-review-batches",
         )
         or TABLE_PATH_RE.match(path) is not None
         or BACKUP_RE.match(path) is not None
         or CLEAN_RE.match(path) is not None
         or ADJ_DETAIL_RE.match(path) is not None
         or USER_PATH_RE.match(path) is not None
+        or RAW_JOB_RE.match(path) is not None
+        or IMPORT_BATCH_DISMISS_RE.match(path) is not None
     )
 
 
@@ -745,7 +753,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/tables" and method == "GET":
             tables_meta, pack_meta, ver = store.schema_snapshot()
             return self._send_json({"tables": tables_meta, "meta": pack_meta, "tablesVersion": ver}, headers=_etag_headers(ver))
-        if path in ("/api/tables/raw-clean/preview", "/api/tables/raw-clean/apply", "/api/tables/raw-clean/export") and method == "POST":
+        if path in (
+            "/api/tables/raw-clean/preview",
+            "/api/tables/raw-clean/apply",
+            "/api/tables/raw-clean/preview-job",
+            "/api/tables/raw-clean/apply-job",
+            "/api/tables/raw-clean/export",
+        ) and method == "POST":
             body, data, decisions = self._parse_raw_clean_body()
             if body.get("updateMode") is not None:
                 um = body.get("updateMode")
@@ -753,9 +767,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "updateMode 只能是 incremental / append_only / replace"}, 400)
                 decisions = {**decisions, "updateMode": um}
             if path == "/api/tables/raw-clean/preview":
-                out = store.preview_raw_upload(data, decisions)
-                return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
-            if path == "/api/tables/raw-clean/apply":
+                try:
+                    out = store.preview_raw_upload(data, decisions)
+                    return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
+                except raw_cleaner.RawHeaderMismatchError as e:
+                    return self._send_json({
+                        "error": str(e),
+                        "code": "raw_header_mismatch",
+                        "missingColumns": e.missing_columns,
+                        "matchedCount": e.matched_count,
+                    }, 400)
+            if path == "/api/tables/raw-clean/preview-job":
+                out = store.start_raw_clean_job("preview", data, decisions)
+                return self._send_json(out)
+            if path in ("/api/tables/raw-clean/apply", "/api/tables/raw-clean/apply-job"):
                 raw_mode = body.get("mode")
                 if raw_mode is not None and str(raw_mode) not in ("upsert", "replace"):
                     return self._send_json({"error": "mode 只能是 upsert / replace"}, 400)
@@ -769,33 +794,79 @@ class Handler(BaseHTTPRequestHandler):
                     mode = "upsert"
                     if "updateMode" not in decisions:
                         decisions = {**decisions, "updateMode": "incremental"}
-                return self._write(
-                    lambda: store.apply_raw_clean(
-                        data,
-                        decisions,
+                if path == "/api/tables/raw-clean/apply-job":
+                    out = store.start_raw_clean_job(
+                        "apply", data, decisions,
                         mode=mode,
                         partial=body.get("partial") is True,
                         operator=op,
                         expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
-                    ),
-                    reject_status=409,
-                    on_ok=lambda out: self._record_event(
-                        "import",
-                        user=op,
-                        role=role,
-                        page="config",
-                        detail=f"原始全量表清洗入库（{decisions.get('updateMode', mode)}，清洗 {out.get('summary', {})}）",
-                    ),
-                )
-            kind = "review" if body.get("kind") == "review" else "cleaned"
-            xlsx_bytes, fname = store.export_raw_clean(data, decisions, kind=kind)
+                    )
+                    return self._send_json(out)
+                try:
+                    return self._write(
+                        lambda: store.apply_raw_clean(
+                            data,
+                            decisions,
+                            mode=mode,
+                            partial=body.get("partial") is True,
+                            operator=op,
+                            expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                        ),
+                        reject_status=409,
+                        on_ok=lambda out: self._record_event(
+                            "import",
+                            user=op,
+                            role=role,
+                            page="config",
+                            detail=f"原始全量表清洗入库（{decisions.get('updateMode', mode)}，清洗 {out.get('summary', {})}）",
+                        ),
+                    )
+                except raw_cleaner.RawHeaderMismatchError as e:
+                    return self._send_json({
+                        "error": str(e),
+                        "code": "raw_header_mismatch",
+                        "missingColumns": e.missing_columns,
+                        "matchedCount": e.matched_count,
+                    }, 400)
+            kind = body.get("kind") if body.get("kind") in ("review", "errors", "cleaned") else "cleaned"
+            fmt = "csv" if body.get("format") == "csv" else "xlsx"
+            file_bytes, fname = store.export_raw_clean(data, decisions, kind=kind, fmt=fmt)
             self._record_event("export", user=op, role=role, page="config", detail=f"导出清洗结果 {fname}")
+            ctype = "text/csv; charset=utf-8" if fmt == "csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             return self._send(
                 200,
-                xlsx_bytes,
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                {"Content-Disposition": f"attachment; filename=\"raw-clean.xlsx\"; filename*=UTF-8''{quote(fname)}"},
+                file_bytes,
+                ctype,
+                {"Content-Disposition": f"attachment; filename=\"raw-clean.{fmt}\"; filename*=UTF-8''{quote(fname)}"},
             )
+        m_job = RAW_JOB_RE.match(path)
+        if m_job and method == "GET":
+            job = store.get_raw_clean_job(m_job.group(1))
+            if job is None:
+                return self._send_json({"error": "任务不存在或已过期"}, 404)
+            return self._send_json(job)
+        if path == "/api/links/sync" and method == "POST":
+            body = self._json_body()
+            force = body.get("forceResetManual") is True
+            return self._write(
+                lambda: store.sync_links(
+                    force_reset_manual=force,
+                    operator=op,
+                    expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                ),
+                reject_status=409,
+                on_ok=lambda out: self._record_event(
+                    "write", user=op, role=role, page="config",
+                    detail=f"同步链接运营表（新增 {out.get('created', 0)} / 更新 {out.get('updated', 0)}）",
+                ),
+            )
+        if path == "/api/import-review-batches" and method == "GET":
+            return self._send_json({"batches": store.list_import_review_batches()})
+        m_batch = IMPORT_BATCH_DISMISS_RE.match(path)
+        if m_batch and method == "POST":
+            self._read_body()
+            return self._send_json(store.dismiss_import_review_batch(unquote(m_batch.group(1))))
         m = TABLE_PATH_RE.match(path)
         if m:
             table, action = unquote(m.group(1)), m.group(2)
@@ -1142,12 +1213,80 @@ def _parse_args(argv):
     return host, port, rebuild
 
 
+def _pid_alive(pid):
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+                return bool(ok and code.value == 259)
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def acquire_pid_lock(data_dir, port):
+    """P1-5：单实例 PID 锁。若同目录已有存活实例则拒绝二次启动并给出 PID/端口指引。"""
+    os.makedirs(data_dir, exist_ok=True)
+    pid_path = os.path.join(data_dir, "server.pid")
+    if os.path.isfile(pid_path):
+        try:
+            with open(pid_path, encoding="utf-8") as f:
+                info = json.load(f)
+            old_pid = int(info.get("pid") or 0)
+            old_port = info.get("port") or port
+        except Exception:  # noqa: BLE001
+            old_pid, old_port = 0, port
+        if old_pid and old_pid != os.getpid() and _pid_alive(old_pid):
+            raise RuntimeError(f"已有 PriceLens 实例在运行（PID {old_pid}，端口 {old_port}）")
+    payload = json.dumps({"pid": os.getpid(), "port": port, "startedAt": datetime.now().isoformat(timespec="seconds")}, ensure_ascii=False)
+    with open(pid_path, "w", encoding="utf-8") as f:
+        f.write(payload)
+    return pid_path
+
+
+def release_pid_lock(data_dir):
+    pid_path = os.path.join(data_dir, "server.pid")
+    try:
+        if not os.path.isfile(pid_path):
+            return
+        with open(pid_path, encoding="utf-8") as f:
+            info = json.load(f)
+        if int(info.get("pid") or 0) == os.getpid():
+            os.unlink(pid_path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class _Server(ThreadingHTTPServer):
-    allow_reuse_address = True
+    allow_reuse_address = (os.name != "nt")
     daemon_threads = True
 
     def server_bind(self):
-        # 绕过 HTTPServer.server_bind 里的 socket.getfqdn()（离线/局域网 DNS 反向查询常卡 30 秒+）
+        # P1-5：Windows 上禁双进程复用同一端口（SO_EXCLUSIVEADDRUSE）；并绕过 HTTPServer 的 getfqdn()
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
         from socketserver import TCPServer
         TCPServer.server_bind(self)
         host, port = self.server_address[:2]
@@ -1159,15 +1298,22 @@ def _make_server(addr):
     try:
         return _Server(addr, Handler)
     except OSError as e:
-        if e.errno in (48, 10048):  # EADDRINUSE（macOS/Windows 端口占用）
-            print(f"[pricelens-server] 端口 {addr[1]} 已被占用——可能已有一个 PriceLens 服务器在跑。")
-            print("[pricelens-server] 处理：①直接用浏览器打开 http://localhost:%d；或 ②换端口：set PRICLENS_PORT=8322 后重新启动本 bat。" % addr[1])
+        if e.errno in (48, 10048, 10013):  # EADDRINUSE / WSAEADDRINUSE / WSAEACCES (SO_EXCLUSIVEADDRUSE)
+            print(f"[pricelens-server] 端口 {addr[1]} 已被占用——已有实例在运行。")
+            print("[pricelens-server] 处理：①直接用浏览器打开 http://localhost:%d；或 ②先关闭已打开的服务窗口；或 ③换端口：set PRICLENS_PORT=8322 后重新启动。" % addr[1])
             sys.exit(1)
         raise
 
 
 def main():
     host, port, rebuild = _parse_args(sys.argv[1:])
+    if not rebuild:
+        try:
+            acquire_pid_lock(DATA_DIR, port)
+        except RuntimeError as e:
+            print(f"[pricelens-server] {e}")
+            print(f"[pricelens-server] 请勿重复启动：直接访问 http://127.0.0.1:{port} ，或先关闭旧窗口后再重启。")
+            sys.exit(1)
     App.init(DATA_DIR, host=host, port=port)
     if rebuild:
         if App.store.pack is None:
@@ -1177,30 +1323,33 @@ def main():
         print("[pricelens-server] 打包完成 tablesVersion=%s 事实行=%s SKU=%s 销量行=%s" % (
             meta["tablesVersion"], meta["factRows"], len(App.store.pack["dims"]["product"]), len(App.store.pack["sales"])))
         return
-    httpd = _make_server((host, port))
-    print(f"[pricelens-server] 本机访问：http://127.0.0.1:{port}  (http://localhost:{port})")
-    if host in ("0.0.0.0", "::", ""):
-        lan_ips = get_lan_ipv4s()
-        if lan_ips:
-            print("[pricelens-server] 局域网共享（同 WiFi 同事用浏览器打开以下任一地址）：")
-            for ip in lan_ips:
-                print(f"[pricelens-server]   → http://{ip}:{port}")
-        else:
-            print(f"[pricelens-server] 已监听 {host}:{port}（暂未检测到局域网 IPv4，请检查 WiFi/网线连接）")
-    elif host not in _LOOPBACK_HOSTS:
-        print(f"[pricelens-server] 监听地址：http://{host}:{port}")
-    print(f"[pricelens-server] web={WEB_DIR}  data={DATA_DIR}")
-    print(f"[pricelens-server] 数据：{'data/tables/（11 张表）' if App.store.pack else '无（data/tables/ 为空，前端用内置数据）'}")
-    if App.auth.generated_passwords:
-        print("[pricelens-server] 已生成随机初始口令（首次登录后须修改密码）：")
-        for uname, role_name, pwd in App.auth.generated_passwords:
-            print(f"[pricelens-server]   · {uname} ({role_name}): {pwd}")
-    if App.lan_mode:
-        print("[pricelens-server] 安全：已启用 --lan 严格模式（/api/pack 需登录；写接口严格同源 + JSON）。局域网分发建议前置 HTTPS 代理（X-Forwarded-Proto: https 或 PRICLENS_COOKIE_SECURE=1）")
     try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        print("\n[pricelens-server] 已停止")
+        httpd = _make_server((host, port))
+        print(f"[pricelens-server] 本机访问：http://127.0.0.1:{port}  (http://localhost:{port})")
+        if host in ("0.0.0.0", "::", ""):
+            lan_ips = get_lan_ipv4s()
+            if lan_ips:
+                print("[pricelens-server] 局域网共享（同 WiFi 同事用浏览器打开以下任一地址）：")
+                for ip in lan_ips:
+                    print(f"[pricelens-server]   → http://{ip}:{port}")
+            else:
+                print(f"[pricelens-server] 已监听 {host}:{port}（暂未检测到局域网 IPv4，请检查 WiFi/网线连接）")
+        elif host not in _LOOPBACK_HOSTS:
+            print(f"[pricelens-server] 监听地址：http://{host}:{port}")
+        print(f"[pricelens-server] web={WEB_DIR}  data={DATA_DIR}")
+        print(f"[pricelens-server] 数据：{'data/tables/（12 张表）' if App.store.pack else '无（data/tables/ 为空，前端用内置数据）'}")
+        if App.auth.generated_passwords:
+            print("[pricelens-server] 已生成随机初始口令（首次登录后须修改密码）：")
+            for uname, role_name, pwd in App.auth.generated_passwords:
+                print(f"[pricelens-server]   · {uname} ({role_name}): {pwd}")
+        if App.lan_mode:
+            print("[pricelens-server] 安全：已启用 --lan 严格模式（/api/pack 需登录；写接口严格同源 + JSON）。局域网分发建议前置 HTTPS 代理（X-Forwarded-Proto: https 或 PRICLENS_COOKIE_SECURE=1）")
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("\n[pricelens-server] 已停止")
+    finally:
+        release_pid_lock(DATA_DIR)
 
 
 if __name__ == "__main__":

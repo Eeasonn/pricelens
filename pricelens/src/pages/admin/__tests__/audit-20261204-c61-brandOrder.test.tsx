@@ -1,8 +1,5 @@
 // @vitest-environment jsdom
-// 2026-12-04 审计回归：BrandOrderPage（C-61）——此前本页没有任何用例（只在别的套件里被 mock 成空组件）。
-//  · 默认只看「手机」；通配规则在「默认通配」下才出现；
-//  · 上移 / 下移 / 移除改的是草稿（出未保存标记），保存才写表；
-//  · 「新增规则」继承当前国家 / 产业筛选，新行不会被默认筛选滤掉（C-60）。
+// 2026-12-07 对比品牌配置（6 列：排序 / 品牌 / 产业默认不带国家）审计回归
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
@@ -18,7 +15,7 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
   return {
     ...actual,
     fetchAllRows: vi.fn(),
-    writeRows: vi.fn(async () => ({ results: [], summary: { update: 1, new: 0, unchanged: 0, error: 0 }, backupId: 'BK-B-1' })),
+    writeRows: vi.fn(async () => ({ results: [], summary: { update: 2, new: 0, unchanged: 0, error: 0 }, backupId: 'BK-B-1' })),
     refreshPack: vi.fn(async () => ({ ok: true, reason: null })),
     importFile: vi.fn(),
   };
@@ -50,9 +47,10 @@ const compBrands = [...new Set(dimProduct.filter((p) => !p.is_own && p.industry 
 const [b1, b2, b3] = compBrands;
 
 const rows: TableRow[] = [
-  { 行ID: 'C0000001', 国家编码: firstCc, 产业: '手机', 品牌顺序: `${b1}、${b2}、${b3}`, 备注: '' },
-  { 行ID: 'C0000002', 国家编码: firstCc, 产业: '平板', 品牌顺序: `${b2}、${b1}`, 备注: '' },
-  { 行ID: 'C0000003', 国家编码: '', 产业: '', 品牌顺序: `${b3}、${b1}`, 备注: '全局兜底' },
+  { 行ID: 'D0000001', 国家编码: firstCc, 产业: '手机', 排序: '1', 品牌: b1, 备注: '第一顺位' },
+  { 行ID: 'D0000002', 国家编码: firstCc, 产业: '手机', 排序: '2', 品牌: b2, 备注: '第二顺位' },
+  { 行ID: 'D0000003', 国家编码: '', 产业: '手机', 排序: '1', 品牌: b3, 备注: '手机产业默认' },
+  { 行ID: 'D0000004', 国家编码: firstCc, 产业: '平板', 排序: '1', 品牌: b2, 备注: '平板顺位' },
 ];
 
 beforeEach(() => {
@@ -69,41 +67,49 @@ const renderPage = async (): Promise<void> => {
       <BrandOrderPage canEdit />
     </AntdApp>,
   );
-  await screen.findByText('共 1 / 3 条规则');
+  await screen.findByText('共 3 / 4 条配置（手机）');
 };
 
 describe('C-61 · 对比品牌顺序页', () => {
-  it('默认只看手机规则；切到「默认通配」才出现全局规则', async () => {
+  it('默认看「手机」含国家配置与产业默认；切到「仅产业默认（不带国家）」只显示产业默认行，且尾随未配品牌字母序预览', async () => {
     await renderPage();
-    expect(screen.queryByText('全局兜底')).toBeNull();
-    // 芯片不再常驻 3 图标，支持拖拽与键盘方向键调序
-    expect(screen.getByRole('listitem', { name: new RegExp(`^${brandLabelOf(b2)}，`) })).toBeTruthy();
-    expect(screen.getByRole('listitem', { name: new RegExp(`^${brandLabelOf(b1)}，`) })).toBeTruthy();
+    expect(screen.getByText('第一顺位')).toBeTruthy();
+    expect(screen.getByText('手机产业默认')).toBeTruthy();
+    expect(screen.queryByText('平板顺位')).toBeNull();
+    expect(screen.getByTestId('brand-order-effective-preview').textContent).toContain(brandLabelOf(b3));
 
-    fireEvent.mouseDown(screen.getByRole('combobox', { name: '按产业筛选' }));
-    fireEvent.click(await screen.findByTitle('默认通配'));
-    await screen.findByText('全局兜底');
-    expect(screen.getByText('共 1 / 3 条规则')).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '按国家筛选' }));
+    fireEvent.click(await screen.findByTitle('仅产业默认（不带国家）'));
+    await screen.findByText('共 1 / 4 条配置（手机）');
+    expect(screen.getByText('手机产业默认')).toBeTruthy();
+    expect(screen.queryByText('第一顺位')).toBeNull();
   });
 
-  it('芯片调序只改草稿并标未保存；保存时写回的是调好顺序的字符串', async () => {
+  it('上移调序只改草稿并标未保存；保存时写回更新后的「排序」列', async () => {
     await renderPage();
-    const chipB2 = screen.getByRole('listitem', { name: new RegExp(`^${brandLabelOf(b2)}，`) });
-    fireEvent.keyDown(chipB2, { key: 'ArrowLeft' });
+    const row2 = document.querySelector<HTMLElement>('tr[data-row-key="D0000002"]')!;
+    const upBtn = within(row2).getByRole('button', { name: '上移' });
+    fireEvent.click(upBtn);
+
     await screen.findByTestId('admin-dirty-bar');
-    expect(screen.getByText('未保存')).toBeTruthy();
+    expect(screen.getAllByText('未保存').length).toBeGreaterThanOrEqual(1);
     expect(writeRows).not.toHaveBeenCalled();
 
     fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ }));
     await waitFor(() => expect(writeRows).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(writeRows).mock.calls[0][1][0]).toMatchObject({ 行ID: 'C0000001', 品牌顺序: `${b2}、${b1}、${b3}` });
+    expect(vi.mocked(writeRows).mock.calls[0][1]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ 行ID: 'D0000002', 排序: '1', 品牌: b2 }),
+        expect.objectContaining({ 行ID: 'D0000001', 排序: '2', 品牌: b1 }),
+      ]),
+    );
     await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
   });
 
-  it('「新增规则」继承当前产业筛选，新行在默认筛选下可见', async () => {
+  it('「新增顺位」继承当前产业筛选并自增排序，新行在默认筛选下可见', async () => {
     await renderPage();
-    fireEvent.click(screen.getByRole('button', { name: /新增规则/ }));
+    fireEvent.click(screen.getByTestId('brand-order-add-btn'));
     await screen.findByText('新增');
-    expect(screen.getByText('共 2 / 4 条规则')).toBeTruthy();
+    expect(screen.getByText('共 4 / 5 条配置（手机）')).toBeTruthy();
   });
 });

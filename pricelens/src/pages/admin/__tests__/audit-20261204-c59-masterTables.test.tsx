@@ -73,8 +73,6 @@ const countryRows: TableRow[] = [
     行ID: 'C0000001',
     国家编码: firstCc,
     国家名: '测试国',
-    区域: '中东非',
-    币种: 'AED',
     默认平台: 'NOON',
   },
 ];
@@ -122,11 +120,12 @@ describe('C-56 · 国家默认平台的保护与提示', () => {
     expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
   });
 
-  it('国家默认平台仅展示基础元数据列（无 默认主品·* 列）', async () => {
+  it('国家默认平台仅展示基础元数据列（无 区域 / 币种 / 默认主品·* 列）', async () => {
     await renderPage();
-    expect(screen.getByText('中东非')).toBeTruthy();
-    expect(screen.getByText('AED')).toBeTruthy();
+    expect(screen.getByText('测试国')).toBeTruthy();
     expect(screen.getByText('NOON')).toBeTruthy();
+    expect(screen.queryByText('区域')).toBeNull();
+    expect(screen.queryByText('币种')).toBeNull();
     expect(screen.queryByLabelText('主品·手机')).toBeNull();
     expect(screen.queryByText(/主品·手机/)).toBeNull();
   });

@@ -243,14 +243,17 @@ export function canonicalProductOptions(opts: {
       isOwn: p.is_own,
     });
   }
+  const ownBrands = new Set(dimProduct.filter((p) => p.is_own).map((p) => p.brand.trim().toUpperCase()));
   for (const r of opts.treeRows ?? []) {
+    const b = (r['品牌'] ?? '').trim();
+    const explicitOwn = (r['是否我司'] ?? '').trim();
     push({
       industry: (r['产业'] ?? '').trim(),
-      brand: (r['品牌'] ?? '').trim(),
+      brand: b,
       model: (r['型号'] ?? '').trim(),
       marketingName: (r['传播名'] ?? '').trim(),
       series: (r['系列'] ?? '').trim(),
-      isOwn: (r['是否我司'] ?? '').trim() === '是',
+      isOwn: explicitOwn ? explicitOwn === '是' : ownBrands.has(b.toUpperCase()),
     });
   }
 

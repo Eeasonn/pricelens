@@ -23,8 +23,36 @@ export type TreeLevel = (typeof TREE_LEVELS)[number];
 /** 节点过滤：从根到该节点的各层取值（缺省 = 不限） */
 export type NodeFilter = Partial<Record<TreeLevel, string>>;
 
-export const LINK_COLS = Array.from({ length: 12 }, (_, i) => `链接${i + 1}`);
+export const LEGACY_LINK_COLS = Array.from({ length: 12 }, (_, i) => `链接${i + 1}`);
+export const LINK_COLS = ['链接'] as const;
 const CONFIG_COLS = ['配置1', '配置2', '配置3', '配置4'];
+
+/** 从链接运营表行提取有效监控 URL（2026-12-07 改为单链接列「链接」，兼容旧 链接1..12 测试夹具） */
+export function linkUrlsOf(r: TableRow): string[] {
+  const single = (r['链接'] ?? '').trim();
+  if (single) return [single];
+  const out: string[] = [];
+  for (const c of LEGACY_LINK_COLS) {
+    const u = (r[c] ?? '').trim();
+    if (u) out.push(u);
+  }
+  return out;
+}
+
+/** 由产品维表建 产业|品牌|型号 → 系列 索引（新版 15 列链接运营表不再冗余存「系列」列） */
+export function buildSeriesLookup(products: readonly DimProduct[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const p of products) {
+    const s = (p.series ?? '').trim();
+    if (!s) continue;
+    const ind = INDUSTRY_LABELS[p.industry] ?? p.industry;
+    const k1 = [ind, p.brand, p.model_name].join(SEP);
+    if (!map.has(k1)) map.set(k1, s);
+    const k2 = ['', p.brand, p.model_name].join(SEP);
+    if (!map.has(k2)) map.set(k2, s);
+  }
+  return map;
+}
 
 /** 配置键 = 配置1–4 非空值以「 / 」连接（与打包 romram 同一规则）；全空 = ''（型号即叶子） */
 export function configKeyOf(parts: (string | null | undefined)[]): string {
@@ -75,17 +103,25 @@ function newNode(level: TreeLevel, name: string, filter: NodeFilter, key: string
 }
 
 /** 链接运营表行 → 路径；产业列是中文（手机 / 平板…），与事实行产业代码经 INDUSTRY_LABELS 对齐 */
-export function linkPathOf(r: TableRow): Path {
-  return [r['国家'] ?? '', r['产业'] ?? '', r['品牌'] ?? '', r['系列'] ?? '', r['型号'] ?? '', configKeyOf(CONFIG_COLS.map((c) => r[c]))];
+export function linkPathOf(r: TableRow, seriesByModel?: Map<string, string>): Path {
+  const ind = (r['产业'] ?? '').trim();
+  const brand = (r['品牌'] ?? '').trim();
+  const model = (r['型号'] ?? '').trim();
+  const series =
+    (r['系列'] ?? '').trim() ||
+    seriesByModel?.get([ind, brand, model].join(SEP)) ||
+    seriesByModel?.get(['', brand, model].join(SEP)) ||
+    '';
+  return [r['国家'] ?? '', ind, brand, series, model, configKeyOf(CONFIG_COLS.map((c) => r[c]))];
 }
 
 export function linkCountOf(r: TableRow): number {
-  return LINK_COLS.reduce((n, c) => n + ((r[c] ?? '').trim() ? 1 : 0), 0);
+  return linkUrlsOf(r).length;
 }
 
 /** 行是否落在节点过滤内（链接运营表口径）——单测与右侧清单共用 */
-export function linkRowMatches(r: TableRow, f: NodeFilter): boolean {
-  const p = linkPathOf(r);
+export function linkRowMatches(r: TableRow, f: NodeFilter, seriesByModel?: Map<string, string>): boolean {
+  const p = linkPathOf(r, seriesByModel);
   return TREE_LEVELS.every((lv, i) => f[lv] == null || f[lv] === p[i]);
 }
 
@@ -142,14 +178,14 @@ export function buildProductTree(input: {
     }
   }
 
+  const seriesByModel = buildSeriesLookup(input.products);
   const linkItems: LinkItem[] = [];
   for (const r of input.linkRows) {
-    const count = linkCountOf(r);
-    const path = linkPathOf(r);
+    const urls = linkUrlsOf(r);
+    const count = urls.length;
+    const path = linkPathOf(r, seriesByModel);
     for (const n of touch(path)) n.links += count;
-    for (const c of LINK_COLS) {
-      const url = (r[c] ?? '').trim();
-      if (!url) continue;
+    for (const url of urls) {
       linkItems.push({
         rowId: r['行ID'] ?? '',
         path,
@@ -334,14 +370,12 @@ export function buildCoverageMatrix(input: {
     if (f.price_local != null && f.week_id > ps.latestWeek) ps.latestWeek = f.week_id;
   }
 
+  const seriesByModel = buildSeriesLookup(input.products);
   for (const r of input.linkRows) {
     if (input.industry && (r['产业'] ?? '') !== input.industry) continue;
     const cc = r['国家'] ?? '';
-    const path = linkPathOf(r);
-    for (const col of LINK_COLS) {
-      const url = (r[col] ?? '').trim();
-      if (!url) continue;
-      // 不去重：链接数口径 = 链接运营表「链接1–12」非空单元格数（与旧产品树一致）
+    const path = linkPathOf(r, seriesByModel);
+    for (const url of linkUrlsOf(r)) {
       const u = unitOf(path[2], path[3], path[4], path[5], ownBrands.has(path[2]));
       cellOf(u, cc).links.push({ platform: r['平台'] ?? '', url });
     }
@@ -642,15 +676,13 @@ export function buildCountryTree(input: {
     }
   }
 
+  const seriesByModel = buildSeriesLookup(input.products);
   for (const r of input.linkRows) {
     if ((r['国家'] ?? '') !== input.country) continue;
     if (input.industry && (r['产业'] ?? '') !== input.industry) continue;
-    const path = linkPathOf(r);
+    const path = linkPathOf(r, seriesByModel);
     const plat = (r['平台'] ?? '').trim();
-    for (const col of LINK_COLS) {
-      const url = (r[col] ?? '').trim();
-      if (!url) continue;
-      // 不去重：链接口径 = 链接运营表「链接1–12」非空单元格数（与覆盖矩阵一致）
+    for (const url of linkUrlsOf(r)) {
       const u = unitOf(path[2], path[3], path[4], path[5], path[1]);
       u.links.push({ platform: plat, url });
       platEntryOf(u, plat).links.push(url);
