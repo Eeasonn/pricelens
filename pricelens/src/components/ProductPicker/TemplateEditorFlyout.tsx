@@ -16,45 +16,48 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Input, Popconfirm, Popover, Tooltip } from 'antd';
-import { DeleteOutlined, SearchOutlined, CheckOutlined, PlusOutlined } from '@ant-design/icons';
+import { DeleteOutlined, DownOutlined, SearchOutlined, CheckOutlined, PlusOutlined, SwapOutlined } from '@ant-design/icons';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
 import { cascadeFrameOf, cascadePlacementOf } from './pickerBits';
 import { CascadePanel, type CascadeColumnSpec, type CascadeRowItem } from '../ProductCascader';
 import {
+  brandOfModel,
   configTextOf,
   defaultColorSkuIds,
+  modelNameOf,
+  referencePriceOf,
   searchProductTree,
   type BrandNode,
   type ModelNode,
   type RomramNode,
 } from '../ProductCascader';
-import BrandDot, { brandLabelOf } from '../BrandMark';
+import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
 import { useFilters } from '../../state/FiltersContext';
-import { useNarrowViewport } from '../../state/useNarrowViewport';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import { mainSwappedCardOf, newCardId, remapSelection, selKey } from '../../state/mainSelection';
-import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { color, font, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import {
-  AddPill,
   ColorChip,
   DeleteX,
+  EDITABLE_BORDER,
   GroupDeleteX,
   captureFocusRestore,
   innerLayerOpen,
   POPOVER_H,
   POPOVER_Z,
-  RomramChip,
-  RowText,
   StateTag,
-  SwapPill,
   TIP_Z,
   EDITOR_Z,
-  PAIR_LIST_MAX_H,
   useTopEscClose,
   useTreeData,
   mainTitleOf,
 } from './pickerBits';
+import { G } from './pickerGeometry';
+import PickerListScrollBar from './PickerListScrollBar';
 import { defaultTemplateName, type StoredCombo } from './combos';
+
+const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
+const MAIN_TINT = '#f3f8ff';
 
 /** 编辑浮窗内的选品上下文（main/replace-compare 选完关窗；compare 连点不关） */
 type EditorPickCtx =
@@ -78,6 +81,7 @@ function PickPopover({
   initialModelId,
   onPick,
   keepOpen,
+  inline,
   children,
 }: {
   ctx: EditorPickCtx;
@@ -92,11 +96,12 @@ function PickPopover({
   initialModelId?: string;
   onPick: (r: RomramNode) => void;
   keepOpen?: boolean;
+  inline?: boolean;
   children: ReactNode;
 }) {
   const { state } = useFilters();
   const { fullTree } = useTreeData();
-  const narrow = useNarrowViewport();
+  const narrow = typeof window !== 'undefined' && window.innerWidth < 640;
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   // Esc 与焦点在哪无关地关掉本浮层（2026-12-04 审计修复 D-26：在树里用方向键移动后按 Esc，
@@ -391,15 +396,69 @@ function PickPopover({
         </div>
       }
     >
-      <div ref={trigRef} style={{ width: '100%', minWidth: 0 }}>{children}</div>
+      <div ref={trigRef} style={{ display: inline ? 'inline-flex' : undefined, width: inline ? undefined : '100%', minWidth: 0 }}>{children}</div>
     </Popover>
   );
 }
 
-// ---------------- 产品对卡（与主浮窗组框同构：左主品右对比，分界线隔开） ----------------
+/** 模板组内联规格切换 chip */
+function TemplateSpecChip({ sel, model, onChoose }: { sel: ProductSelection; model?: ModelNode; onChoose: (next: ProductSelection) => void }) {
+  const [open, setOpen] = useState(false);
+  useTopEscClose(open, () => setOpen(false));
+  const label = configTextOf(sel.romram);
+  if (!model || model.romrams.length <= 1) {
+    return label ? <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.body, flexShrink: 0, whiteSpace: 'nowrap' }}>{label}</span> : null;
+  }
+  return (
+    <Popover
+      trigger="click"
+      open={open}
+      onOpenChange={setOpen}
+      placement="bottomLeft"
+      zIndex={POPOVER_Z}
+      getPopupContainer={(node) => node.closest<HTMLElement>('[data-lpl-template-editor]') ?? document.body}
+      styles={{ body: { padding: 4, width: 'max-content', minWidth: 120, maxWidth: 240 } }}
+      content={(
+        <div role="listbox" aria-label={`配置 ${modelNameOf(sel.modelId)}`} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+          {model.romrams.map((option) => {
+            const selected = selKey(sel) === selKey({ modelId: option.modelId, romram: option.romram, skuIds: [] });
+            return (
+              <button
+                key={option.key}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                className="lpl-pk-ghost"
+                onClick={() => { onChoose(remapSelection(sel, undefined, option)); setOpen(false); }}
+                style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 8px', border: 'none', borderRadius: radius.control, background: selected ? selectSoft : 'transparent', color: selected ? selectSoftInk : color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
+              >
+                <span style={{ width: 14, color: selectSoftInk }}>{selected ? <CheckOutlined aria-hidden style={{ fontSize: 11 }} /> : null}</span>
+                <span style={{ whiteSpace: 'nowrap' }}>{configTextOf(option.romram) || '默认'}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    >
+      <button
+        type="button"
+        aria-label={`更换配置：${modelNameOf(sel.modelId)} 当前 ${label}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className="lpl-pk-ghost"
+        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: 20, maxWidth: 104, padding: '0 7px', borderRadius: radius.pill, fontSize: 11, fontWeight: 600, color: color.body, background: color.canvas, border: `1px solid ${EDITABLE_BORDER}`, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 1000, minWidth: 40 }}
+      >
+        <span className="lpl-ellipsis">{label}</span><DownOutlined aria-hidden style={{ fontSize: 7 }} />
+      </button>
+    </Popover>
+  );
+}
 
-function PairCard({
+// ---------------- 现代产品组卡（与 GroupCardList 同构：主品置顶浅蓝行 + 下接竞品行） ----------------
+
+function TemplateGroupCard({
   card,
+  index,
   total,
   cards,
   templateName,
@@ -407,18 +466,19 @@ function PairCard({
   onDeleteCard,
 }: {
   card: MainProduct;
+  index: number;
   total: number;
   cards: MainProduct[];
-  /** 模板名（第一百八十五轮：删最后一组 = 删整个模板，确认文案要写明） */
+  /** 模板名（删最后一组 = 删整个模板，确认文案要写明） */
   templateName: string;
   onPatchCard: (cardId: string, patch: (c: MainProduct) => MainProduct) => void;
   onDeleteCard: (cardId: string) => void;
 }) {
   const { state } = useFilters();
-  const narrow = useNarrowViewport();
-  const { romramByKey } = useTreeData();
+  const { romramByKey, fullTree } = useTreeData();
   const nodeOf = (sel: ProductSelection): RomramNode | undefined => romramByKey.get(`${sel.modelId}|${sel.romram}`);
-  /** 删除确认气泡受控 + Esc 关闭（2026-12-04 审计修复 D-26：气泡开着、焦点不在 ✕ 上时按 Esc 此前谁都不关） */
+  const modelOf = (modelId: string): ModelNode | undefined =>
+    fullTree.flatMap((b) => b.series).flatMap((s) => s.models).find((m) => m.modelId === modelId);
   const [confirmOpen, setConfirmOpen] = useState(false);
   useTopEscClose(confirmOpen, () => setConfirmOpen(false));
   const takenMainKeys = useMemo(
@@ -426,7 +486,6 @@ function PairCard({
     [cards, card.id],
   );
 
-  /** 落配置：换主品/换对比条目尽量沿用同色；新增走默认最低价色 */
   const buildSel = (from: ProductSelection | null, r: RomramNode): ProductSelection =>
     from ? remapSelection(from, romramByKey.get(`${from.modelId}|${from.romram}`), r) : { modelId: r.modelId, romram: r.romram, skuIds: defaultColorSkuIds(r) };
 
@@ -439,16 +498,12 @@ function PairCard({
       onPatchCard(ctx.cardId, (c) => {
         const next = buildSel(ctx.sel, r);
         const key = selKey(next);
-        if ((c.main != null && selKey(c.main) === key) || c.compares.some((x) => x !== ctx.sel && selKey(x) === key)) return c; // 主品或他条目已占同组
+        if ((c.main != null && selKey(c.main) === key) || c.compares.some((x) => x !== ctx.sel && selKey(x) === key)) return c;
         return { ...c, compares: c.compares.map((x) => (x === ctx.sel ? next : x)) };
       });
       return;
     }
-    if (ctx.kind === 'new') {
-      // 新增一对由外层处理（此处不会到达：new 上下文挂在浮窗底部，不经 PairCard）
-      return;
-    }
-    // compare：连点增删（剔除与主品同组、配额收口在渲染前已拦）
+    if (ctx.kind === 'new') return;
     onPatchCard(ctx.cardId, (c) => {
       const exists = c.compares.find((x) => selKey(x) === rowKey(r));
       return exists
@@ -460,259 +515,250 @@ function PairCard({
   const main = card.main;
   const mainTitle = main ? mainTitleOf(main) : null;
   const checkedKeys = useMemo(() => new Set(card.compares.map(selKey)), [card.compares]);
-  // 第一百八十五轮：只剩最后一组时，删组动作实际删的是整个模板（见
-  // deleteCard 的 onDelete 分支）——确认文案同步对齐「删除该模板」语义
   const isLastGroup = total <= 1;
 
+  const renderProductRow = (sel: ProductSelection, isMain: boolean) => {
+    const brand = brandOfModel(sel.modelId);
+    const node = nodeOf(sel);
+    const model = modelOf(sel.modelId);
+    const titleInfo = mainTitleOf(sel);
+    const price = referencePriceOf(node, state.currency);
+    return (
+      <div
+        key={isMain ? 'main-row' : selKey(sel)}
+        data-testid={isMain ? 'template-editor-main-row' : 'template-editor-comp-row'}
+        style={{
+          boxSizing: 'border-box',
+          height: G.rowH + 2,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          padding: `0 ${G.rowPadX}px`,
+          borderRadius: G.rowRadius,
+          border: `1px solid ${color.hairline}`,
+          background: isMain ? MAIN_TINT : color.canvas,
+          minWidth: 0,
+        }}
+      >
+        <BrandDot brand={brand} />
+        <span style={{ fontSize: 12, fontWeight: isMain ? 600 : 400, color: color.mute, flexShrink: 0 }}>{brandLabelOf(brand)}</span>
+        <span
+          title={titleInfo.full}
+          className="lpl-ellipsis"
+          style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: isMain ? 700 : 500, color: color.ink }}
+        >
+          {modelNameWithoutBrand(brand, titleInfo.model)}
+        </span>
+        <TemplateSpecChip
+          sel={sel}
+          model={model}
+          onChoose={(next) => {
+            if (isMain) {
+              onPatchCard(card.id, (c) => ({ ...c, main: next }));
+              return;
+            }
+            const nextKey = selKey(next);
+            onPatchCard(card.id, (c) => {
+              if (c.compares.some((x) => x !== sel && selKey(x) === nextKey)) return c;
+              return { ...c, compares: c.compares.map((x) => (x === sel ? next : x)) };
+            });
+          }}
+        />
+        <ColorChip
+          node={node}
+          skuIds={sel.skuIds}
+          tone={isMain ? 'strong' : 'soft'}
+          currency={state.currency}
+          onToggle={(skuId, next) => {
+            const skuIds = next ? [...new Set([...sel.skuIds, skuId])] : sel.skuIds.filter((id) => id !== skuId);
+            if (!skuIds.length) return;
+            onPatchCard(card.id, (c) => (isMain
+              ? (c.main ? { ...c, main: { ...c.main, skuIds } } : c)
+              : { ...c, compares: c.compares.map((x) => (x === sel ? { ...x, skuIds } : x)) }));
+          }}
+          onReset={() => {
+            if (!node) return;
+            const skuIds = defaultColorSkuIds(node);
+            onPatchCard(card.id, (c) => (isMain
+              ? (c.main ? { ...c, main: { ...c.main, skuIds } } : c)
+              : { ...c, compares: c.compares.map((x) => (x === sel ? { ...x, skuIds } : x)) }));
+          }}
+        />
+        <span className="tnum" style={{ ...NUM, minWidth: 52, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: color.mute, whiteSpace: 'nowrap' }}>
+          {price == null ? '暂无价格' : formatPrice(Math.round(price), state.currency)}
+        </span>
+        {!isMain && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+            <PickPopover
+              inline
+              ctx={{ kind: 'replace-compare', cardId: card.id, sel }}
+              currentKey={selKey(sel)}
+              blockedKeys={new Set([...(card.main ? [selKey(card.main)] : []), ...card.compares.filter((x) => x !== sel).map(selKey)])}
+              initialModelId={sel.modelId}
+              onPick={(r) => pickInCard({ kind: 'replace-compare', cardId: card.id, sel }, r)}
+            >
+              <button
+                type="button"
+                aria-label={`更换对比产品 ${titleInfo.model}`}
+                title={`更换对比产品 ${titleInfo.model}`}
+                className="lpl-pk-ghost"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, borderRadius: radius.control, border: `1px solid ${color.hairline}`, background: color.canvas, color: color.mute, cursor: 'pointer', padding: 0 }}
+              >
+                <SwapOutlined style={{ fontSize: 10 }} />
+              </button>
+            </PickPopover>
+            <DeleteX
+              label={`移除对比 ${titleInfo.model} ${sel.romram}`}
+              size={10}
+              onClick={() => onPatchCard(card.id, (c) => ({ ...c, compares: c.compares.filter((x) => x !== sel) }))}
+            />
+          </span>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <div
+    <section
+      data-testid="template-editor-group-card"
       style={{
-        position: 'relative',
-        overflow: 'hidden',
         flexShrink: 0,
-        borderRadius: radius.card,
+        borderRadius: G.cardRadius,
         border: `1px solid ${color.hairline}`,
         background: color.canvas,
+        padding: G.cardInset,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 3,
       }}
     >
-      {/* 组头一行：与主浮窗同构——「主分析产品」「对比产品」标题 + 右侧删对 ✕ */}
-      <div style={{ display: 'flex', flexDirection: narrow ? 'column' : 'row', alignItems: narrow ? 'stretch' : 'center', height: narrow ? 'auto' : 34, paddingRight: 8, flexShrink: 0 }}>
-        <span style={{ width: 16, flexShrink: 0, display: narrow ? 'none' : undefined }} />
-        <div style={{ flex: narrow ? '0 0 auto' : '0 0 300px', width: narrow ? '100%' : undefined, minWidth: 0, padding: narrow ? '8px 12px 0' : '0 0 0 12px', fontSize: 11, fontWeight: 700, color: color.mute, letterSpacing: 0.2 }}>主分析产品</div>
-        <div aria-hidden style={{ width: narrow ? undefined : 1, flexShrink: 0 }} />
-        <div style={{ flex: narrow ? '0 0 auto' : '1 1 0', width: narrow ? '100%' : undefined, minWidth: 0, position: 'relative', display: 'flex', alignItems: 'center', minHeight: narrow ? 36 : '100%' }}>
-          <span style={{ paddingLeft: 10, fontSize: 11, fontWeight: 700, color: color.mute, letterSpacing: 0.2 }}>对比产品</span>
-          <span style={{ marginLeft: 'auto', display: 'inline-flex' }}>
-            <Popconfirm
-              zIndex={POPOVER_Z}
-              open={confirmOpen}
-              onOpenChange={setConfirmOpen}
-              /* 第一百八十五轮：最后一组的确认文案 = 删整个模板（行为本就如此，
-               * 此前「删除该组」文案与实际后果不符） */
-              title={isLastGroup ? '删除该模板？' : '删除该组？'}
-              description={
-                isLastGroup
-                  ? `将删除整个模板「${templateName}」，删除后不可恢复`
-                  : '组内对比产品一并移除'
-              }
-              okText={isLastGroup ? '删除模板' : '删除'}
-              cancelText="取消"
-              okButtonProps={{ danger: true, size: 'small' }}
-              cancelButtonProps={{ size: 'small' }}
-              onConfirm={() => onDeleteCard(card.id)}
+      {/* 卡顶工具条：组序号 · 款数 · 换主品 · + 竞品 · 删组 */}
+      <div style={{ height: 26, display: 'flex', alignItems: 'center', gap: 6, padding: '0 4px' }}>
+        <span className="tnum" style={{ ...NUM, fontSize: 11, fontWeight: 600, color: color.body }}>
+          {total > 1 ? `组 ${index + 1}` : '产品组'}
+        </span>
+        <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute }}>
+          {(main ? 1 : 0) + card.compares.length} 款
+        </span>
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          <PickPopover
+            inline
+            ctx={{ kind: 'main', cardId: card.id }}
+            currentKey={main ? selKey(main) : undefined}
+            blockedKeys={takenMainKeys}
+            initialModelId={main?.modelId}
+            onPick={(r) => pickInCard({ kind: 'main', cardId: card.id }, r)}
+          >
+            <button
+              type="button"
+              aria-label={mainTitle ? `更换主分析产品 ${mainTitle.model}` : '选择主分析产品'}
+              className="lpl-pk-ghost"
+              style={{ height: 22, padding: '0 8px', borderRadius: radius.control, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, color: color.body, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}
             >
-              <span style={{ display: 'inline-flex' }}>
-                <GroupDeleteX
-                  label={
-                    isLastGroup
-                      ? `删除模板 ${templateName}`
-                      : main
-                        ? `删除该组 ${mainTitle?.model ?? ''}`
-                        : '删除该组'
-                  }
-                />
-              </span>
-            </Popconfirm>
-          </span>
-        </div>
-      </div>
-      <div style={{ display: 'flex', flexDirection: narrow ? 'column' : 'row', alignItems: 'stretch' }}>
-        {/* 左格：主分析产品（极浅蓝底） */}
-        <div
-          style={{
-            flex: narrow ? '1 1 auto' : '0 0 300px',
-            width: narrow ? '100%' : undefined,
-            minWidth: 0,
-            position: 'relative',
-            display: 'flex',
-            flexDirection: 'column',
-            background: 'rgba(0, 112, 243, 0.04)',
-            boxSizing: 'border-box',
-          }}
-        >
-          {main ? (
-            <div
-              style={{
-                position: 'relative',
-                flex: 1,
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 7,
-                minWidth: 0,
-                padding: '4px 12px 30px',
-              }}
+              <SwapOutlined style={{ fontSize: 10, color: color.mute }} /> {main ? '换主品' : '选主品'}
+            </button>
+          </PickPopover>
+          <PickPopover
+            inline
+            ctx={{ kind: 'compare', cardId: card.id }}
+            checkedKeys={checkedKeys}
+            mainSelKey={main ? selKey(main) : undefined}
+            initialModelId={main?.modelId}
+            keepOpen
+            onPick={(r) => pickInCard({ kind: 'compare', cardId: card.id }, r)}
+          >
+            <button
+              type="button"
+              aria-label="添加对比产品"
+              className="lpl-pk-ghost"
+              style={{ height: 22, padding: '0 8px', borderRadius: radius.control, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, color: color.body, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 3, whiteSpace: 'nowrap' }}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, maxWidth: '100%' }}>
-                <BrandDot brand={mainTitle!.brand} />
-                <RowText title={mainTitle!.brandLabel}>{mainTitle!.brandLabel}</RowText>
-                <RowText strong title={mainTitle!.full}>
-                  {mainTitle!.model}
-                </RowText>
-              </span>
-              {configTextOf(main.romram) && <RomramChip>{main.romram}</RomramChip>}
-              <ColorChip
-                node={nodeOf(main)}
-                skuIds={main.skuIds}
-                tone="strong"
-                currency={state.currency}
-                onToggle={(skuId, next) => {
-                  const skuIds = next ? [...new Set([...main.skuIds, skuId])] : main.skuIds.filter((id) => id !== skuId);
-                  if (!skuIds.length) return;
-                  onPatchCard(card.id, (c) => (c.main ? { ...c, main: { ...c.main, skuIds } } : c));
-                }}
-                onReset={() => {
-                  const node = nodeOf(main);
-                  if (node) onPatchCard(card.id, (c) => (c.main ? { ...c, main: { ...c.main, skuIds: defaultColorSkuIds(node) } } : c));
-                }}
+              <PlusOutlined style={{ fontSize: 10, color: color.mute }} /> 竞品
+            </button>
+          </PickPopover>
+          <Popconfirm
+            zIndex={POPOVER_Z}
+            open={confirmOpen}
+            onOpenChange={setConfirmOpen}
+            title={isLastGroup ? '删除该模板？' : '删除该组？'}
+            description={
+              isLastGroup
+                ? `将删除整个模板「${templateName}」，删除后不可恢复`
+                : '组内对比产品一并移除'
+            }
+            okText={isLastGroup ? '删除模板' : '删除'}
+            cancelText="取消"
+            okButtonProps={{ danger: true, size: 'small' }}
+            cancelButtonProps={{ size: 'small' }}
+            onConfirm={() => onDeleteCard(card.id)}
+          >
+            <span style={{ display: 'inline-flex' }}>
+              <GroupDeleteX
+                label={
+                  isLastGroup
+                    ? `删除模板 ${templateName}`
+                    : main
+                      ? `删除该组 ${mainTitle?.model ?? ''}`
+                      : '删除该组'
+                }
               />
-              <span style={{ position: 'absolute', bottom: 6, right: 8, display: 'inline-flex' }}>
-                <PickPopover
-                  ctx={{ kind: 'main', cardId: card.id }}
-                  currentKey={selKey(main)}
-                  blockedKeys={takenMainKeys}
-                  initialModelId={main.modelId}
-                  onPick={(r) => pickInCard({ kind: 'main', cardId: card.id }, r)}
-                >
-                  <SwapPill label={`更换主分析产品 ${mainTitle!.model}`} />
-                </PickPopover>
-              </span>
-            </div>
-          ) : (
-            <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '4px 12px 30px' }}>
-              <PickPopover
-                ctx={{ kind: 'main', cardId: card.id }}
-                blockedKeys={takenMainKeys}
-                onPick={(r) => pickInCard({ kind: 'main', cardId: card.id }, r)}
-              >
-                <AddPill label="选择主分析产品" big />
-              </PickPopover>
-            </div>
-          )}
-        </div>
-
-        {/* 分界线：主分析产品 | 对比产品 */}
-        <div aria-hidden style={narrow ? { height: 1, background: color.hairline, flexShrink: 0 } : { width: 1, background: color.hairline, flexShrink: 0 }} />
-
-        {/* 右格：对比产品 */}
-        <div
-          style={{
-            flex: narrow ? '1 1 auto' : '1 1 0',
-            width: narrow ? '100%' : undefined,
-            minWidth: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 6,
-            padding: '8px 10px 10px',
-            boxSizing: 'border-box',
-          }}
-        >
-          {card.compares.length === 0 ? (
-            <div style={{ flex: 1, minHeight: 92, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-              <div style={{ fontSize: 11, color: color.mute }}>暂无对比产品</div>
-              <PickPopover
-                ctx={{ kind: 'compare', cardId: card.id }}
-                checkedKeys={checkedKeys}
-                mainSelKey={main ? selKey(main) : undefined}
-                initialModelId={main?.modelId}
-                keepOpen
-                onPick={(r) => pickInCard({ kind: 'compare', cardId: card.id }, r)}
-              >
-                <AddPill label="添加对比产品" />
-              </PickPopover>
-            </div>
-          ) : (
-            <>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, overflowY: 'auto', maxHeight: 122 }}>
-                {card.compares.map((sel) => {
-                  const t = mainTitleOf(sel);
-                  return (
-                    <div
-                      key={selKey(sel)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: '2px 6px 2px 8px',
-                        background: color.canvasSoft,
-                        borderRadius: radius.control,
-                        minWidth: 0,
-                      }}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0, minWidth: 0 }}>
-                        <BrandDot brand={t.brand} />
-                        <RowText title={t.brandLabel}>{t.brandLabel}</RowText>
-                      </span>
-                      <RowText title={t.full}>{t.model}</RowText>
-                      {configTextOf(sel.romram) && <RomramChip>{sel.romram}</RomramChip>}
-                      <ColorChip
-                        node={nodeOf(sel)}
-                        skuIds={sel.skuIds}
-                        tone="soft"
-                        currency={state.currency}
-                        onToggle={(skuId, next) => {
-                          const skuIds = next ? [...new Set([...sel.skuIds, skuId])] : sel.skuIds.filter((id) => id !== skuId);
-                          if (!skuIds.length) return;
-                          onPatchCard(card.id, (c) => ({ ...c, compares: c.compares.map((x) => (x === sel ? { ...sel, skuIds } : x)) }));
-                        }}
-                        onReset={() => {
-                          const node = nodeOf(sel);
-                          if (node) onPatchCard(card.id, (c) => ({ ...c, compares: c.compares.map((x) => (x === sel ? { ...sel, skuIds: defaultColorSkuIds(node) } : x)) }));
-                        }}
-                      />
-                      <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-                        <PickPopover
-                          ctx={{ kind: 'replace-compare', cardId: card.id, sel }}
-                          currentKey={selKey(sel)}
-                          // 本卡其他对比项标「已选」：撞重复在选择前列明，点选不再静默无效
-                          blockedKeys={new Set([...(card.main ? [selKey(card.main)] : []), ...card.compares.filter((x) => x !== sel).map(selKey)])}
-                          initialModelId={sel.modelId}
-                          onPick={(r) => pickInCard({ kind: 'replace-compare', cardId: card.id, sel }, r)}
-                        >
-                          <SwapPill label={`更换对比产品 ${t.model}`} />
-                        </PickPopover>
-                        <DeleteX
-                          label={`移除对比 ${t.model} ${sel.romram}`}
-                          size={10}
-                          onClick={() => onPatchCard(card.id, (c) => ({ ...c, compares: c.compares.filter((x) => x !== sel) }))}
-                        />
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 6 }}>
-                {/* 气泡挂在 DOM 外壳上（PickPopover 为函数组件，不转发气泡的悬停事件）；
-                    2026-11-27 起对比区不设条数上限，入口不再因「配满」置灰 */}
-                <span style={{ display: 'inline-flex' }}>
-                  <PickPopover
-                    ctx={{ kind: 'compare', cardId: card.id }}
-                    checkedKeys={checkedKeys}
-                    mainSelKey={main ? selKey(main) : undefined}
-                    initialModelId={main?.modelId}
-                    keepOpen
-                    onPick={(r) => pickInCard({ kind: 'compare', cardId: card.id }, r)}
-                  >
-                    <AddPill label="添加对比产品" />
-                  </PickPopover>
-                </span>
-              </div>
-            </>
-          )}
-        </div>
+            </span>
+          </Popconfirm>
+        </span>
       </div>
-    </div>
+
+      {/* 主品行 */}
+      {main ? renderProductRow(main, true) : (
+        <PickPopover
+          ctx={{ kind: 'main', cardId: card.id }}
+          blockedKeys={takenMainKeys}
+          onPick={(r) => pickInCard({ kind: 'main', cardId: card.id }, r)}
+        >
+          <button
+            type="button"
+            aria-label="选择主分析产品"
+            className="lpl-pk-ghost"
+            style={{ width: '100%', height: G.rowH + 2, borderRadius: G.rowRadius, border: `1px dashed ${color.hairlineStrong}`, background: MAIN_TINT, color: selectSoftInk, font: 'inherit', fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+          >
+            <PlusOutlined style={{ fontSize: 10 }} /> 选择主分析产品
+          </button>
+        </PickPopover>
+      )}
+
+      {/* 对比行 */}
+      {card.compares.length > 0 ? (
+        card.compares.map((sel) => renderProductRow(sel, false))
+      ) : (
+        <PickPopover
+          ctx={{ kind: 'compare', cardId: card.id }}
+          checkedKeys={checkedKeys}
+          mainSelKey={main ? selKey(main) : undefined}
+          initialModelId={main?.modelId}
+          keepOpen
+          onPick={(r) => pickInCard({ kind: 'compare', cardId: card.id }, r)}
+        >
+          <button
+            type="button"
+            aria-label="添加对比产品"
+            className="lpl-pk-ghost"
+            style={{ width: '100%', height: G.rowH, borderRadius: G.rowRadius, border: `1px dashed ${color.hairline}`, background: color.canvasSoft, color: color.mute, font: 'inherit', fontSize: 11, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+          >
+            <PlusOutlined style={{ fontSize: 10 }} /> 添加对比产品
+          </button>
+        </PickPopover>
+      )}
+    </section>
   );
 }
 
-// ---------------- 模板编辑浮窗（固定定位二级层） ----------------
+// ---------------- 模板编辑浮窗（固定定位二级层，现代版式） ----------------
 
 export default function TemplateEditorFlyout({
   combo,
   isDupName,
   onPatch,
   onDelete,
+  onApply,
   onClose,
 }: {
   combo: StoredCombo;
@@ -721,6 +767,7 @@ export default function TemplateEditorFlyout({
   /** 改动即存：写回模板原位置 */
   onPatch: (next: StoredCombo) => void;
   onDelete: () => void;
+  onApply?: (combo: StoredCombo) => void;
   onClose: () => void;
 }) {
   // 模板名受控输入：每次击键实时写入（空名不写；失焦/回车空值回默认名）
@@ -823,6 +870,7 @@ export default function TemplateEditorFlyout({
   // 主浮窗内的触发器上，不丢到 body。触发器已随主浮窗一并卸载时
   // （isConnected 为假）跳过，由主浮窗自己的归还逻辑把焦点还给页内按钮。
   const rootRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const restore = captureFocusRestore();
     rootRef.current?.focus();
@@ -842,31 +890,31 @@ export default function TemplateEditorFlyout({
       ref={rootRef}
       data-lpl-template-editor
       className={closing ? 'lpl-fade-out-o' : 'lpl-fade-in-o'}
-      /* 第一百八十五轮：dialog 语义 + 焦点入口（tabIndex=-1 供编程聚焦） */
       role="dialog"
       aria-modal="true"
       aria-label="编辑模板"
       tabIndex={-1}
       style={{
         position: 'fixed',
-        top: 72,
+        top: 64,
         left: '50%',
         transform: 'translateX(-50%)',
         zIndex: EDITOR_Z,
-        width: 'min(860px, calc(100vw - 48px))',
-        maxHeight: 'calc(100vh - 120px)',
-        overflowY: 'auto',
+        width: 'min(620px, calc(100vw - 48px))',
+        maxHeight: 'calc(100vh - 96px)',
+        display: 'flex',
+        flexDirection: 'column',
         background: color.canvas,
-        borderRadius: radius.card,
+        borderRadius: radius.modal,
         border: `1px solid ${color.hairline}`,
-        boxShadow: '0 6px 24px rgba(0, 0, 0, 0.12)',
-        padding: 12,
+        boxShadow: shadow.l5,
+        overflow: 'hidden',
         boxSizing: 'border-box',
       }}
     >
       {/* 顶栏：模板名（可改）· 组数 · 删除模板 · 关闭 */}
-      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: dupName ? 30 : 10, minHeight: 26 }}>
-        <span style={{ fontSize: 12, color: color.mute, flexShrink: 0 }}>模板</span>
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: `10px 12px ${dupName ? 24 : 10}px 16px`, borderBottom: `1px solid ${color.hairline}`, flexShrink: 0 }}>
+        <span style={{ fontSize: 12, fontWeight: 600, color: color.ink, flexShrink: 0 }}>编辑模板</span>
         <span style={{ position: 'relative', display: 'inline-flex', flexShrink: 0, maxWidth: '100%' }}>
           <Input
             size="small"
@@ -877,9 +925,8 @@ export default function TemplateEditorFlyout({
             onChange={(e) => changeName(e.target.value)}
             onBlur={commitName}
             onPressEnter={commitName}
-            style={{ width: 264, maxWidth: '100%' }}
+            style={{ width: 220, maxWidth: '100%' }}
           />
-          {/* 重名提示：压在输入框正下方（行底距同步让出，不盖住下面的产品对） */}
           {dupName && (
             <span
               role="alert"
@@ -889,10 +936,10 @@ export default function TemplateEditorFlyout({
             </span>
           )}
         </span>
-        <span className="tnum" style={{ fontSize: 11, color: color.mute, flexShrink: 0 }}>
+        <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, background: color.canvasSoft2, padding: '1px 7px', borderRadius: radius.pill, flexShrink: 0 }}>
           {combo.cards.length} 组
         </span>
-        <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <Popconfirm
             zIndex={POPOVER_Z}
             open={delConfirmOpen}
@@ -908,6 +955,7 @@ export default function TemplateEditorFlyout({
             <span style={{ display: 'inline-flex' }}>
               <button
                 type="button"
+                data-testid="template-editor-delete"
                 aria-label="删除模板"
                 title="删除模板"
                 className="lpl-pk-del"
@@ -917,11 +965,12 @@ export default function TemplateEditorFlyout({
                   gap: 4,
                   height: 24,
                   padding: '0 10px',
-                  borderRadius: radius.pill,
+                  borderRadius: radius.control,
                   border: `1px solid ${color.hairline}`,
                   background: color.canvas,
+                  font: 'inherit',
                   fontSize: 12,
-                  color: color.mute,
+                  color: color.error,
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                 }}
@@ -934,67 +983,92 @@ export default function TemplateEditorFlyout({
         </span>
       </div>
 
-      {/* 产品对列表（一对一个整框） */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: PAIR_LIST_MAX_H, overflowY: 'auto', padding: 1 }}>
-        {combo.cards.length === 0 && (
+      {/* 产品组卡片区（与选品面板同款堆叠卡与滚动条） */}
+      <div style={{ padding: '12px 16px', flex: '1 1 auto', minHeight: 0, display: 'flex' }}>
+        <div className="lpl-vbar-row" style={{ flex: '1 1 auto', minWidth: 0 }}>
           <div
-            style={{
-              flexShrink: 0,
-              borderRadius: radius.card,
-              border: `1px dashed ${color.hairlineStrong}`,
-              background: color.canvas,
-              minHeight: 120,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: 12,
-              color: color.mute,
-            }}
+            ref={listRef}
+            className="lpl-tier-scroll lpl-picker-list"
+            style={{ flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 'min(440px, calc(100vh - 230px))', overflowY: 'auto', padding: 1 }}
           >
-            模板暂无内容，在下方新增一组
+            {combo.cards.length === 0 ? (
+              <div
+                style={{
+                  flexShrink: 0,
+                  borderRadius: radius.card,
+                  border: `1px dashed ${color.hairlineStrong}`,
+                  background: color.canvasSoft,
+                  minHeight: 112,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: 12,
+                  color: color.mute,
+                }}
+              >
+                模板暂无内容，可在下方新增产品组
+              </div>
+            ) : (
+              combo.cards.map((card, i) => (
+                <TemplateGroupCard
+                  key={card.id}
+                  card={card}
+                  index={i}
+                  total={combo.cards.length}
+                  cards={combo.cards}
+                  templateName={combo.label}
+                  onPatchCard={patchCard}
+                  onDeleteCard={deleteCard}
+                />
+              ))
+            )}
           </div>
-        )}
-        {combo.cards.map((card) => (
-          <PairCard
-            key={card.id}
-            card={card}
-            total={combo.cards.length}
-            cards={combo.cards}
-            templateName={combo.label}
-            onPatchCard={patchCard}
-            onDeleteCard={deleteCard}
-          />
-        ))}
+          <PickerListScrollBar listRef={listRef} />
+        </div>
       </div>
 
-      {/* 新增一对：列表正下方的延长带正中（与主浮窗「添加主分析产品」同形态） */}
-      {combo.cards.length > 0 && (
-        <div
-          style={{
-            marginTop: -10,
-            flexShrink: 0,
-            border: `1px solid ${color.hairline}`,
-            borderTop: 'none',
-            borderRadius: `0 0 ${radius.card}px ${radius.card}px`,
-            padding: '12px 0',
-            display: 'flex',
-            justifyContent: 'center',
-            background: color.canvas,
-          }}
+      {/* 底栏：+ 新增产品组 · 应用到当前 · 完成 */}
+      <div style={{ boxSizing: 'border-box', height: 48, padding: '0 16px', borderTop: `1px solid ${color.hairline}`, display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+        <PickPopover
+          inline
+          ctx={{ kind: 'new' }}
+          blockedKeys={takenMainKeys}
+          onPick={addPair}
         >
-          <Tooltip title="再添一组产品对" zIndex={TIP_Z}>
-            <span style={{ display: 'inline-flex' }}>
-              <PickPopover
-                ctx={{ kind: 'new' }}
-                blockedKeys={takenMainKeys}
-                onPick={addPair}
-              >
-                <AddPill label="新增一组" big />
-              </PickPopover>
-            </span>
-          </Tooltip>
-        </div>
-      )}
+          <button
+            type="button"
+            data-testid="template-editor-add-group"
+            className="lpl-pk-ghost lpl-pk-add"
+            style={{ height: 28, padding: '0 12px', borderRadius: radius.control, border: `1px solid ${color.hairline}`, background: MAIN_TINT, color: color.ink, font: 'inherit', fontSize: 12, fontWeight: 500, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap' }}
+          >
+            <PlusOutlined style={{ fontSize: 11 }} /> 新增产品组
+          </button>
+        </PickPopover>
+        <span style={{ flex: 1 }} />
+        {onApply && combo.cards.length > 0 && (
+          <button
+            type="button"
+            data-testid="template-editor-apply"
+            className="lpl-pk-ghost"
+            onClick={() => {
+              onApply(combo);
+              requestClose();
+            }}
+            style={{ height: 28, padding: '0 12px', borderRadius: radius.control, border: `1px solid ${color.hairline}`, background: color.canvas, color: color.ink, font: 'inherit', fontSize: 12, fontWeight: 500, cursor: 'pointer', whiteSpace: 'nowrap' }}
+          >
+            应用到当前
+          </button>
+        )}
+        <button
+          type="button"
+          data-testid="template-editor-done"
+          className="lpl-pk-primary"
+          onClick={requestClose}
+          style={{ height: 28, padding: '0 14px', borderRadius: radius.control, border: `1px solid ${color.ink}`, background: color.ink, color: color.onPrimary, font: 'inherit', fontSize: 12, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' }}
+        >
+          完成
+        </button>
+      </div>
     </div>,
     document.body,
   );

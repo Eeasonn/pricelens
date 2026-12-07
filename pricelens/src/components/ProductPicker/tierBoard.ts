@@ -107,6 +107,23 @@ export function comparisonConfigOf(model: BoardModel, draft: TierDraft | undefin
   return nearest ?? startConfig(model);
 }
 
+/** 组装按档位列品牌序列（纯函数）：
+ *  - 第 1 列固定为当前选中的主产品品牌；
+ *  - 当主产品是非华为品牌且华为有数据时，华为固定排在后续第 1 列（竞品首列，index=1）；
+ *  - 其余品牌保持原序。 */
+export function tierColumnBrands(allBrands: readonly string[], mainBrand: string, own: string): string[] {
+  const uniq: string[] = [];
+  for (const b of allBrands) {
+    if (b && !uniq.includes(b)) uniq.push(b);
+  }
+  const head = mainBrand && uniq.includes(mainBrand) ? mainBrand : (uniq[0] ?? mainBrand);
+  const rest = uniq.filter((b) => b !== head);
+  if (head && own && head !== own && rest.includes(own)) {
+    return [head, own, ...rest.filter((b) => b !== own)];
+  }
+  return head ? [head, ...rest] : rest;
+}
+
 /** 组建看板列（纯函数）：
  *  byGroup = currentPricesByGroup 结果；dataKeys = 该国有数据（financing-aware）组的
  *  selKey 集；brandOrder = fullTree 品牌序；anchorBrand 提到最左列。

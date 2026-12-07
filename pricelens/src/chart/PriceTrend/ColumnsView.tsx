@@ -59,7 +59,7 @@ import { Y_LIMIT_STEP, type YLimitState } from './YLimitInputs';
 import SplitAxisColumn from './SplitAxisColumn';
 import SplitTimeTrack, { normalizePanelWindow, SPLIT_TRACK_H, TRACK_LABELS } from './SplitTimeTrack';
 import SplitScrollBar from './SplitScrollBar';
-import LegendTools from './LegendTools';
+import LegendTools, { type LegendSection } from './LegendTools';
 import { AXIS_SYNC_TOGGLE_MIN_W, PanelToolBtn } from './PanelTools';
 import AxisSyncDock from './AxisSyncDock';
 import { brushInWindow, type RangeMode } from './rangeRuler';
@@ -527,6 +527,10 @@ export default function ColumnsView(props: {
     });
   };
   const showAllCols = (): void => setHiddenCols([]);
+  const isolateCol = (key: string): void => {
+    if (orderedPanels.length <= 1) return;
+    setHiddenCols(orderedPanels.filter((p) => p.key !== key).map((p) => p.key));
+  };
   // Y 轴范围提交（齿轮弹层，与合并图同一收口规则）：null = 该侧恢复自动；否则按百位收口、
   // 与对侧至少保留一格（防拖越对侧把轴挤翻）、下限不为负。全部品牌图共用这一份
   const commitYLimit = (kind: 'min' | 'max', v: number | null): void => {
@@ -698,6 +702,20 @@ export default function ColumnsView(props: {
     });
   };
   const allWindowSeries = useMemo(() => panelViews.flatMap((p) => p.all), [panelViews]);
+  const colLegendSections = useMemo<LegendSection[]>(() => {
+    const visibleCount = visPanels.length;
+    return orderedPanels.map((p) => {
+      const hidden = hiddenCols.includes(p.key);
+      return {
+        key: p.key,
+        title: p.label,
+        brand: p.brand,
+        items: p.all,
+        chartHidden: hidden,
+        chartHideDisabled: !hidden && visibleCount <= 1,
+      };
+    });
+  }, [orderedPanels, visPanels.length, hiddenCols]);
   // ---- 价差基准（第六轮 E1/E2）：
   //      工具行的全局「价差基准」下拉删除（Eason：工具行的记忆不应该存在，没有在这里
   //      存在的必要和作用）；每列（= 明细页签）自己的基准记在 columns.baselineByGroup，
@@ -879,32 +897,18 @@ export default function ColumnsView(props: {
           )
         }
         pager={<SlotNavButtons navigation={columnsNavigation} />}
-        showAll={hiddenCols.length > 0 ? (
-          <button
-            type="button"
-            data-testid="columns-show-all"
-            onClick={showAllCols}
-            style={{
-              height: 24,
-              padding: '0 10px',
-              borderRadius: radius.control,
-              border: `1px solid ${color.hairline}`,
-              background: color.canvas,
-              color: color.body,
-              font: 'inherit',
-              fontSize: fontSize.caption,
-              fontWeight: 600,
-              lineHeight: '13px',
-              cursor: 'pointer',
-              flexShrink: 0,
-              whiteSpace: 'nowrap',
-            }}
-          >
-            显示全部（{hiddenCols.length} 列已隐藏）
-          </button>
-        ) : undefined}
-        legend={allWindowSeries.length > 0 ? (
-          <LegendTools series={allWindowSeries} hiddenKeys={hiddenKeys} onSetHidden={setHiddenKeys} onHover={setHoverKey} />
+        legend={(allWindowSeries.length > 0 || hiddenCols.length > 0) ? (
+          <LegendTools
+            series={allWindowSeries}
+            sections={colLegendSections}
+            sectionKind="brand"
+            hiddenKeys={hiddenKeys}
+            onSetHidden={setHiddenKeys}
+            onToggleChartHidden={orderedPanels.length > 1 ? toggleColHidden : undefined}
+            onIsolateChart={orderedPanels.length > 1 ? isolateCol : undefined}
+            onShowAllCharts={orderedPanels.length > 1 ? showAllCols : undefined}
+            onHover={setHoverKey}
+          />
         ) : undefined}
         // ⋮：只接对品牌图生效的项——量 / 促销权益 / 销毛率 / 时点摘要 / 多平台对比品牌图没有，不传
         more={

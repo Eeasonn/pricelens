@@ -11,6 +11,7 @@ import { currentPricesByGroup } from '../../../dataModel/tierPrice';
 import { buildProductTree, type BrandNode } from '../../ProductCascader/tree';
 import { selKey } from '../../../state/mainSelection';
 import TierBoardView, { COMP_PAGE_SIZE, bandsOf, boardModelsOf, buildTierBoard } from '../TierBoardView';
+import { tierColumnBrands } from '../tierBoard';
 import { G, contentHeightOf, workspaceHeight, WS_FIXED_H } from '../pickerGeometry';
 import { emptyDraft } from '../recommend';
 import type { Draft } from '../recommend';
@@ -27,15 +28,23 @@ const ctx = () => {
 };
 
 describe('pickerGeometry', () => {
-  it('内容区高 = 32 + 28 × clamp(7, ⌊(vh − 顶 − 144 − 24 − 32) / 28⌋, 10)：1440×900 下 312，矮视口不小于 228，恒为整行', () => {
-    expect(contentHeightOf(128, 900)).toBe(312);
-    expect(contentHeightOf(128, 1080)).toBe(312);
+  it('内容区高 = 32 + 28 × clamp(7, ⌊(vh − 顶 − 144 − 24 − 32) / 28⌋, 15)：1440×900 下 452，矮视口不小于 228，恒为整行', () => {
+    expect(G.panelW).toBe(888);
+    expect(contentHeightOf(128, 900)).toBe(452);
+    expect(contentHeightOf(128, 1080)).toBe(452);
     const low = contentHeightOf(128, 600);
     expect(low).toBeGreaterThanOrEqual(G.contentMinH);
     expect(low).toBeLessThanOrEqual(G.contentH);
     expect((low - G.brandHeadH) % G.rowH).toBe(0);
     expect(WS_FIXED_H).toBe(144); // 216 − 24（来源说明行删）− 48（编辑态不显示顶栏）
-    expect(workspaceHeight(312)).toBe(456);
+    expect(workspaceHeight(452)).toBe(596);
+  });
+
+  it('tierColumnBrands：主列非华为时华为自动置于后续第 1 列（index=1）', () => {
+    const order = ['HUAWEI', 'APPLE', 'SAMSUNG', 'XIAOMI'];
+    expect(tierColumnBrands(order, 'HUAWEI', 'HUAWEI')).toEqual(['HUAWEI', 'APPLE', 'SAMSUNG', 'XIAOMI']);
+    expect(tierColumnBrands(order, 'SAMSUNG', 'HUAWEI')).toEqual(['SAMSUNG', 'HUAWEI', 'APPLE', 'XIAOMI']);
+    expect(tierColumnBrands(order, 'APPLE', 'HUAWEI')).toEqual(['APPLE', 'HUAWEI', 'SAMSUNG', 'XIAOMI']);
   });
 });
 
@@ -121,10 +130,14 @@ describe('TierBoardView 组件', () => {
     expect(cols.slice(1).every((col) => track.contains(col))).toBe(true);
     expect(within(cols[1]).queryByRole('radio')).toBeNull();
     expect(within(cols[1]).getAllByRole('checkbox').length).toBeGreaterThan(0);
-    // 每列栏头都是品牌切换（点开列出全部品牌）
+    // 仅主列支持品牌切换；竞品列只静态展示品牌，不提供切换下拉
     const heads = within(board).getAllByTestId('tier-col-head');
     expect(heads.length).toBe(cols.length);
-    for (const head of heads) expect(within(head).getByRole('button', { name: /点击切换/ })).toBeTruthy();
+    expect(within(heads[0]).getByRole('button', { name: /点击切换/ })).toBeTruthy();
+    for (const compHead of heads.slice(1)) {
+      expect(within(compHead).queryByRole('button', { name: /点击切换/ })).toBeNull();
+      expect(within(compHead).getByTestId('tier-comp-brand')).toBeTruthy();
+    }
     // 每列都按同一档位序列排（2026-12-02 Eason：档位分界线跨列对齐——1000+ / 800~1000 的位置每列都一样）；
     // 段内有型号的段落至少 1 行；某列在该档位没有型号的段落留空（高度仍按各列最大行数占位），每段第一行是档位小标
     const bandSeqs = cols.map((col) => within(col).getAllByTestId('tier-section').map((sec) => sec.getAttribute('data-band')));

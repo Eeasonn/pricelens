@@ -9,19 +9,23 @@
 //  · D-25：提示改走 App.useApp() 的 message（静态 message 不读 ConfigProvider，全站禁用）；
 //  · D-31：没写入时按真实原因提示（已在选择中 / 当前国家没有数据），确有写入才记撤销。
 // ============================================================
-import { useSyncExternalStore, useState, type ReactNode } from 'react';
-import { App, Tooltip } from 'antd';
-import { EditOutlined, PlusOutlined } from '@ant-design/icons';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { App, Popconfirm, Tooltip } from 'antd';
+import { DeleteOutlined, DownOutlined, EditOutlined, SaveOutlined, UpOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
-import { color, radius } from '../../theme/tokens';
-import BrandDot, { brandLabelOf } from '../BrandMark';
+import { color, font, radius, selectSoft, selectSoftInk } from '../../theme/tokens';
+import BrandDot from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
 import { contentSignature, planAppend, readCombosOf, readCombosSnapshot, subscribeCombos, writeCombosOf, type StoredCombo } from './combos';
 import TemplateEditorFlyout from './TemplateEditorFlyout';
 import { recordMainsChange } from './mainsUndo';
 import { selectionValidFor, withCompares } from '../../state/mainSelection';
 import { G } from './pickerGeometry';
+import { POPOVER_Z, useTopEscClose } from './pickerBits';
+
+export const COLLAPSED_TEMPLATE_COUNT = 3;
+const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 
 /** 在最新模板列表里找到编辑中的那条：先按引用；列表被别处重写过（引用变了）再按「名字 + 完整内容」 */
 function locate(list: StoredCombo[], target: StoredCombo): number {
@@ -31,15 +35,22 @@ function locate(list: StoredCombo[], target: StoredCombo): number {
   return list.findIndex((c) => c.label === target.label && contentSignature(c.cards) === sig);
 }
 
-export default function TemplateRow() {
+export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => void } = {}) {
   const { state, actions } = useFilters();
   const { message } = App.useApp();
   const industry = state.industry;
   const mains = state.mains;
   const combos = useSyncExternalStore(subscribeCombos, () => readCombosSnapshot(industry));
   const [editing, setEditing] = useState<StoredCombo | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [deleteTargetKey, setDeleteTargetKey] = useState<string | null>(null);
+  useTopEscClose(deleteTargetKey != null, () => setDeleteTargetKey(null));
 
-  /** chip 本体 / 尾段 ＋：整卡追加 + 缺失对比合并进现有卡（计划见 combos.planAppend）。
+  useEffect(() => {
+    if (combos.length <= COLLAPSED_TEMPLATE_COUNT && expanded) setExpanded(false);
+  }, [combos.length, expanded]);
+
+  /** chip 本体：整卡追加 + 缺失对比合并进现有卡（计划见 combos.planAppend）。
    *  当前国家没有数据的产品：主品不可用 = 整卡不进，对比不可用 = 只丢那一条。 */
   const appendCombo = (c: StoredCombo): void => {
     const valid = (s: ProductSelection): boolean => selectionValidFor(s, state.countryCode, state.industry);
@@ -84,11 +95,13 @@ export default function TemplateRow() {
     setEditing((e) => (e === prev ? next : e));
   };
 
-  const removeCombo = (target: StoredCombo): void => {
+  const removeCombo = (target: StoredCombo, showFeedback = false): void => {
     const list = readCombosOf(industry);
     const idx = locate(list, target);
     if (idx >= 0) writeCombosOf(industry, list.filter((_, i) => i !== idx));
     setEditing((e) => (e === target ? null : e));
+    setDeleteTargetKey(null);
+    if (showFeedback) message.success(`已删除模板「${target.label}」`);
   };
 
   /** 编辑中的模板改成别的模板的名字 → 不写入（D-27：同一产业内模板名唯一） */
@@ -104,63 +117,135 @@ export default function TemplateRow() {
     return n ? `${base}#${n}` : base;
   };
 
+  const hasOverflow = combos.length > COLLAPSED_TEMPLATE_COUNT;
+  const visibleCombos = hasOverflow && !expanded ? combos.slice(0, COLLAPSED_TEMPLATE_COUNT) : combos;
+
   const chip = (c: StoredCombo): ReactNode => {
+    const k = keyOf(c);
     const summary = c.cards.map((x) => (x.main ? [modelNameOf(x.main.modelId), configTextOf(x.main.romram)].filter(Boolean).join(' ') : '对比产品')).join('、');
     return (
       <span
-        key={keyOf(c)}
-        style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 6px 0 2px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, fontSize: 12, color: color.body, whiteSpace: 'nowrap' }}
+        key={k}
+        data-testid="template-chip"
+        style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 2px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, fontSize: 12, color: color.body, whiteSpace: 'nowrap', maxWidth: 232 }}
       >
-        <button
-          type="button"
-          aria-label={`加入模板 ${c.label}`}
-          title={`把模板加入当前选择（新增不替换）：${summary}`}
-          className="lpl-pk-ghost"
-          onClick={() => appendCombo(c)}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 2px 0 8px', border: 'none', borderRadius: radius.pill, background: 'transparent', font: 'inherit', fontSize: 12, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap' }}
-        >
-          {c.cards[0]?.main && <BrandDot brand={brandOfModel(c.cards[0].main.modelId)} />}
-          {c.label}
-        </button>
+        <Tooltip title={`「${c.label}」· 加入当前选择（${c.cards.length} 组）：${summary}`} mouseEnterDelay={0.5} zIndex={POPOVER_Z}>
+          <button
+            type="button"
+            aria-label={`加入模板 ${c.label}`}
+            className="lpl-pk-ghost"
+            onClick={() => appendCombo(c)}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 4px 0 7px', border: 'none', borderRadius: radius.pill, background: 'transparent', font: 'inherit', fontSize: 12, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap', minWidth: 0, maxWidth: 164 }}
+          >
+            {c.cards[0]?.main && <BrandDot brand={brandOfModel(c.cards[0].main.modelId)} />}
+            <span className="lpl-ellipsis" style={{ minWidth: 0 }}>{c.label}</span>
+            {c.cards.length > 1 && (
+              <span
+                data-testid="template-chip-count"
+                className="tnum"
+                style={{ ...NUM, fontSize: 10, lineHeight: '14px', fontWeight: 600, padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0 }}
+              >
+                {c.cards.length}组
+              </span>
+            )}
+          </button>
+        </Tooltip>
         <button
           type="button"
           aria-label={`编辑模板 ${c.label}`}
-          title="编辑"
+          title="编辑模板"
           className="lpl-pk-ghost"
           onClick={() => setEditing(c)}
-          style={{ display: 'inline-flex', alignItems: 'center', padding: 2, border: 'none', background: 'transparent', color: color.mute, cursor: 'pointer' }}
+          style={{ display: 'inline-flex', alignItems: 'center', padding: 3, border: 'none', background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 }}
         >
           <EditOutlined aria-hidden style={{ fontSize: 10 }} />
         </button>
-        <button
-          type="button"
-          aria-label={`把模板 ${c.label} 加入当前选择`}
-          title="加入当前选择"
-          className="lpl-pk-ghost"
-          onClick={() => appendCombo(c)}
-          style={{ display: 'inline-flex', alignItems: 'center', padding: 2, border: 'none', borderLeft: `1px solid ${color.hairline}`, background: 'transparent', color: color.mute, cursor: 'pointer' }}
+        <Popconfirm
+          zIndex={POPOVER_Z}
+          open={deleteTargetKey === k}
+          onOpenChange={(open) => setDeleteTargetKey(open ? k : null)}
+          title={`删除模板「${c.label}」？`}
+          okText="删除"
+          cancelText="取消"
+          okButtonProps={{ danger: true, size: 'small' }}
+          cancelButtonProps={{ size: 'small' }}
+          onConfirm={() => removeCombo(c, true)}
         >
-          <PlusOutlined aria-hidden style={{ fontSize: 10 }} />
-        </button>
+          <button
+            type="button"
+            data-testid="template-chip-delete"
+            aria-label={`删除模板 ${c.label}`}
+            title="删除模板"
+            className="lpl-pk-ghost lpl-pk-del"
+            onClick={(e) => e.stopPropagation()}
+            style={{ display: 'inline-flex', alignItems: 'center', padding: 3, border: 'none', borderLeft: `1px solid ${color.hairline}`, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 }}
+          >
+            <DeleteOutlined aria-hidden style={{ fontSize: 10 }} />
+          </button>
+        </Popconfirm>
       </span>
     );
   };
 
   return (
-    // 模板区单独框出来一个区域（Eason 2026-12-01 深夜第四轮：只写字有点奇怪）
+    // 模板区单独框出来一个区域（Eason 2026-12-01 深夜第四轮）：支持折叠与直接存当前全部产品组
     <div
       data-testid="template-row"
-      style={{ boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', padding: combos.length === 0 ? '4px 10px 4px 14px' : '7px 10px 7px 14px', border: `1px solid ${color.hairline}`, borderRadius: G.cardRadius, background: color.canvas }}
+      style={{ boxSizing: 'border-box', display: 'flex', alignItems: 'flex-start', gap: 6, padding: combos.length === 0 ? '4px 10px 4px 14px' : '7px 10px 7px 14px', border: `1px solid ${color.hairline}`, borderRadius: G.cardRadius, background: color.canvas }}
     >
-      <span style={{ fontSize: 12, color: color.mute, flexShrink: 0 }}>模板</span>
-      {combos.length === 0 && <span style={{ fontSize: 12, color: color.mute }}>暂无</span>}
-      {combos.map(chip)}
+      <span style={{ fontSize: 12, lineHeight: '24px', color: color.mute, flexShrink: 0 }}>模板</span>
+      <div
+        className={expanded ? 'lpl-card-scroll' : undefined}
+        style={{
+          flex: '1 1 auto',
+          minWidth: 0,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          flexWrap: 'wrap',
+          maxHeight: expanded ? 140 : undefined,
+          overflowY: expanded ? 'auto' : undefined,
+        }}
+      >
+        {combos.length === 0 && <span style={{ fontSize: 12, lineHeight: '24px', color: color.mute }}>暂无</span>}
+        {visibleCombos.map(chip)}
+        {hasOverflow && (
+          <button
+            type="button"
+            data-testid="template-row-toggle"
+            aria-expanded={expanded}
+            className="lpl-pk-ghost"
+            onClick={() => setExpanded((v) => !v)}
+            style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 8px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvasSoft, font: 'inherit', fontSize: 11, fontWeight: 500, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
+          >
+            {expanded ? (
+              <>收起 <UpOutlined aria-hidden style={{ fontSize: 9 }} /></>
+            ) : (
+              <>展开 <span className="tnum" style={NUM}>+{combos.length - COLLAPSED_TEMPLATE_COUNT}</span> <DownOutlined aria-hidden style={{ fontSize: 9 }} /></>
+            )}
+          </button>
+        )}
+      </div>
+      {onSaveCurrent && (
+        <button
+          type="button"
+          data-testid="template-save-current"
+          aria-label="将当前产品组存为模板"
+          title="将当前产品组存为模板（支持多组一起保存）"
+          className="lpl-pk-ghost lpl-pk-add"
+          onClick={onSaveCurrent}
+          style={{ height: 24, marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 9px', borderRadius: radius.pill, border: '1px solid rgba(0, 112, 243, 0.25)', background: '#f3f8ff', font: 'inherit', fontSize: 11, fontWeight: 600, color: selectSoftInk, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
+        >
+          <SaveOutlined aria-hidden style={{ fontSize: 11 }} /> 存为模板
+        </button>
+      )}
       {editing && (
         <TemplateEditorFlyout
           combo={editing}
           isDupName={isDupName}
           onPatch={(next) => patchCombo(editing, next)}
-          onDelete={() => removeCombo(editing)}
+          onDelete={() => removeCombo(editing, true)}
+          onApply={(c) => appendCombo(c)}
           onClose={() => setEditing(null)}
         />
       )}

@@ -4,14 +4,14 @@
 // 切模式、搜索、勾选、推荐浮框开合都不移动任何横带。
 // ============================================================
 export const G = {
-  panelW: 744, // 编辑态浮窗宽下限（列表态 = 顶栏内容宽，见 ProductPickerModal；Figma v3 = 800；2026-12-01 晚 Eason「整个产品组界面的宽度也可以适当缩小」→ 744）
-  panelPadX: 16, // 左右内边距 → 内容宽 768
-  innerW: 712,
+  panelW: 888, // 编辑态浮窗宽下限（2026-12-07 适当拓宽按档位筛选器；窄视口自动让位给 100vw − 48）
+  panelPadX: 16, // 左右内边距 → 编辑态内宽 856
+  innerW: 856,
   headerH: 48, // 顶行（产业 · 显示 · 竞品对标矩阵 · 自动 · 关闭；翻页器 2026-12-04 退役）
   contextH: 40, // 编辑对象行（← 产品组 · 编辑 产品组 N · 草稿 chip）
   toolbarH: 44, // 工具行（筛选方式 · 排序方式 · 搜索 · 右槽）
   noteH: 0, // 来源说明行已删（2026-12-01 晚 Eason「不要有这个提示信息」）
-  contentH: 312, // 内容区最大高（两种模式共用）
+  contentH: 452, // 内容区最大高（32 + 28 × 15，两种模式共用）
   contentMinH: 228, // 内容区最小高（7 行）
   contentGapB: 8,
   footerH: 52,
@@ -50,11 +50,11 @@ export const WS_FIXED_H = G.contextH + G.toolbarH + G.noteH + G.contentGapB + G.
 /** 内容区顶边 = 面板顶 + 84（编辑态：编辑对象 40 + 工具行 44；两种模式相同） */
 export const CONTENT_TOP = G.contextH + G.toolbarH + G.noteH;
 
-/** 内容区高：H = 32 + 28 × clamp(7, ⌊(视口高 − 面板顶 − 144 − 24 − 32) / 28⌋, 10)，228–312 之间取整行。
+/** 内容区高：H = 32 + 28 × clamp(7, ⌊(视口高 − 面板顶 − 144 − 24 − 32) / 28⌋, 15)，228–452 之间取整行。
  *  只在打开与 resize 时计算；切模式 / 搜索 / 勾选不重算。 */
 export function contentHeightOf(panelTop: number, viewportH: number): number {
   const rows = Math.floor((viewportH - panelTop - WS_FIXED_H - 24 - G.brandHeadH) / G.rowH);
-  const clamped = Math.max(7, Math.min(10, rows));
+  const clamped = Math.max(7, Math.min(15, rows));
   return G.brandHeadH + G.rowH * clamped;
 }
 

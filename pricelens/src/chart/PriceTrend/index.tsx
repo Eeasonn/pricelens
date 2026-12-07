@@ -58,7 +58,7 @@ import { useSlotUi } from '../../components/ProductPicker/slotUi';
 import { slotTrackFlush, useSlotNavigation } from '../../components/ProductPicker/useSlotNavigation';
 import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import { navBus, subscribeNavBus } from '../../state/navBus';
-import { modelNameOf } from '../../components/ProductCascader/tree';
+import { brandOfModel, configTextOf, modelNameOf } from '../../components/ProductCascader/tree';
 import { buildSeries, defaultPlatformAnchorOf, lifecycleDeltaOf, tierOf, tierOrderOf } from '../../dataModel/aggregate';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import { FixModeBar, fixHrefOf } from './fixMode';
@@ -144,7 +144,7 @@ import SplitScrollBar from './SplitScrollBar';
 import { AXIS_SYNC_TOGGLE_MIN_W, PanelToolBtn } from './PanelTools';
 import AxisSyncDock from './AxisSyncDock';
 import BrandLegendStrip from './BrandLegendStrip';
-import LegendTools from './LegendTools';
+import LegendTools, { type LegendSection } from './LegendTools';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
 import ChartToolRow from './ChartToolRow';
 
@@ -756,14 +756,15 @@ export default function PriceTrend(props: {
     return out;
   }, [splitActive, panelViews, visSeries]);
   const legendHover = useCallback(
-    (key: string | null): void => {
+    (key: string | null, sectionKey?: string | null): void => {
       if (key == null) {
         setLegendHoverKey(null);
         setPanelLegendHover(null);
         return;
       }
       if (splitActive) {
-        const owner = panelViews.find((p) => p.all.some((x) => x.key === key));
+        const owner = (sectionKey ? panelViews.find((p) => p.key === sectionKey) : undefined)
+          ?? panelViews.find((p) => p.all.some((x) => x.key === key));
         setPanelLegendHover(owner ? { panel: owner.key, key } : null);
       } else {
         setLegendHoverKey(key);
@@ -862,6 +863,48 @@ export default function PriceTrend(props: {
     });
   };
   const showAllPanels = (): void => setHiddenPanels([]);
+  const isolatePanel = (key: string): void => {
+    if (orderedPanels.length <= 1) return;
+    setHiddenPanels(orderedPanels.filter((p) => p.key !== key).map((p) => p.key));
+  };
+  const legendSections = useMemo<LegendSection[] | undefined>(() => {
+    if (mergeView) return undefined;
+    if (splitActive) {
+      const labelCounts = new Map<string, number>();
+      for (const p of orderedPanels) {
+        const lbl = panelLabelOf(p.card);
+        labelCounts.set(lbl, (labelCounts.get(lbl) ?? 0) + 1);
+      }
+      const visibleCount = visOrderedPanels.length;
+      return orderedPanels.map((p) => {
+        const lbl = panelLabelOf(p.card);
+        const cfg = p.card.main ? configTextOf(p.card.main.romram) : '';
+        const panelHidden = hiddenPanels.includes(p.key);
+        return {
+          key: p.key,
+          title: lbl,
+          subtitle: (labelCounts.get(lbl) ?? 0) > 1 && cfg ? cfg : undefined,
+          brand: p.card.main ? brandOfModel(p.card.main.modelId) : p.all[0]?.brand,
+          items: p.all,
+          mainSeriesKey: p.card.main ? seriesKeyOf(p.card.main) : null,
+          chartHidden: panelHidden,
+          chartHideDisabled: !panelHidden && visibleCount <= 1,
+        };
+      });
+    }
+    if (effMains.length === 1) {
+      const card = effMains[0];
+      return [{
+        key: card.id,
+        title: panelLabelOf(card),
+        subtitle: card.main ? configTextOf(card.main.romram) || undefined : undefined,
+        brand: card.main ? brandOfModel(card.main.modelId) : visSeries[0]?.brand,
+        items: visSeries,
+        mainSeriesKey: card.main ? seriesKeyOf(card.main) : null,
+      }];
+    }
+    return undefined;
+  }, [mergeView, splitActive, orderedPanels, visOrderedPanels.length, hiddenPanels, effMains, visSeries]);
   // ‹ › 换位 = 在当前显示顺序里与相邻的可见面板交换（2026-12-04 审计 B-01：邻居是隐藏面板时
   // 此前按钮可点、点了没动）
   const movePanelDir = (key: string, dir: -1 | 1): void => {
@@ -1763,38 +1806,17 @@ export default function PriceTrend(props: {
                 />
           }
           pager={splitActive ? <SlotNavButtons navigation={slotNavigation} /> : undefined}
-          // 第六轮 E6：有隐藏面板时出「显示全部」一键恢复（右簇第一位）
-          showAll={splitActive && hiddenPanels.length > 0 ? (
-                <button
-                  type="button"
-                  data-testid="panels-show-all"
-                  onClick={showAllPanels}
-                  style={{
-                    height: 24,
-                    padding: '0 10px',
-                    borderRadius: radius.control,
-                    border: `1px solid ${color.hairline}`,
-                    background: color.canvas,
-                    color: color.body,
-                    font: 'inherit',
-                    fontSize: fontSize.caption,
-                    fontWeight: 600,
-                    lineHeight: '13px',
-                    cursor: 'pointer',
-                    flexShrink: 0,
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  显示全部（{hiddenPanels.length} 张已隐藏）
-                </button>
-          ) : undefined}
-          // 图例工具（2026-11-27 取消折线条数上限后的可读性手段）：搜索 / 隔离 / 主动隐藏；
-          // 折线较多时入口旁给非阻断提示。图上系列（含被隐藏者）全量进清单
-          legend={legendSeries.length > 0 ? (
+          // 图例工具（整合产品组按组分类 + 按图显隐 / 恢复 + 搜索 / 隔离）
+          legend={(legendSeries.length > 0 || (splitActive && hiddenPanels.length > 0)) ? (
                 <LegendTools
                   series={legendSeries}
+                  sections={legendSections}
+                  sectionKind={mergeView ? undefined : 'group'}
                   hiddenKeys={hiddenKeys}
                   onSetHidden={setHiddenKeys}
+                  onToggleChartHidden={splitActive ? togglePanelHidden : undefined}
+                  onIsolateChart={splitActive ? isolatePanel : undefined}
+                  onShowAllCharts={splitActive ? showAllPanels : undefined}
                   onHover={legendHover}
                 />
           ) : undefined}

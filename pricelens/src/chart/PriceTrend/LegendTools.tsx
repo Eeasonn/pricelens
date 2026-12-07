@@ -1,15 +1,10 @@
 // ============================================================
-// 图例工具（2026-11-27，取消单图折线条数上限后的可读性手段）：
-// 单图 8 线 / 合并 16 线上限退役后，折线再多也全画（不阻止、不自动减少、不强制
-// 切图）；可读性交给用户主动动作——本组件把「图例搜索 / 隔离 / 主动隐藏」收进
-// 工具行的一枚入口（稳定版价格页本就没有常驻药丸带，这里是唯一的图例清单）：
-// · 搜索：按品牌 / 产品名 / 配置筛图例清单；输入后可一键「只看匹配」= 隔离匹配项；
-// · 隔离：单条「隔离」= 只留这一条；品牌行「只看本品牌」= 只留该品牌全部产品；
-// · 隐藏 / 显示：逐条切换，或「全部显示」整批恢复；
-// · 入口旁不挂任何提示（「折线较多（N 条）」提示 2026-12-02 Eason：「删除这个提示」——
-//   折线多少由用户自己看图例，系统不出说明文字）。
-// 隐藏即 PriceTrend 既有的 hiddenKeys（图例取消选中同一份状态），不新增状态源；
-// 悬停行 = 图内高亮该系列（与图例药丸悬停同效）。键盘可达：全部为原生按钮 / 输入框。
+// 图例与图表显隐控制中心（2026-12-07 整合）：
+// · 产品组显示模式：按「产品组」分组（标「主」主关注品 + 组内竞品），不再按品牌拆散；
+// · 品牌分列模式：按「品牌」分组；
+// · 合并模式 / 独立传 series 时：按品牌分组；
+// · 图表显隐按图控制直接合入图例：支持单图隐藏 / 恢复、只看本组（或本列）、
+//   顶部「已隐藏图表」快捷逐张恢复及「全部恢复 / 全部显示」。
 // ============================================================
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Input, Popover, Tooltip } from 'antd';
@@ -17,10 +12,23 @@ import { SearchOutlined, EyeInvisibleOutlined, EyeOutlined, ScanOutlined } from 
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import type { Series } from '../../dataModel/types';
 import { curveNameOf, seriesPillMetaOf } from './chartModel';
-import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { seriesKeyMatches } from './tableModel';
+import { color, font, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import { useTopEscClose } from '../../components/ProductPicker/pickerBits';
 
 const compact = (s: string): string => s.toLowerCase().replace(/\s+/g, '');
+const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
+
+export interface LegendSection {
+  key: string;
+  title: string;
+  subtitle?: string;
+  brand?: string;
+  items: Series[];
+  mainSeriesKey?: string | null;
+  chartHidden?: boolean;
+  chartHideDisabled?: boolean;
+}
 
 /** 图例搜索命中：品牌 / 产品名 / 配置 / 全名（大小写不敏感、忽略空白；容量写法
  *  「256GB」可命中「12+256 GB」）。空查询 = 全部命中。 */
@@ -50,39 +58,90 @@ const ROW_ICON_BTN: CSSProperties = {
 
 export default function LegendTools({
   series,
+  sections,
+  sectionKind,
   hiddenKeys,
   onSetHidden,
+  onToggleChartHidden,
+  onIsolateChart,
+  onShowAllCharts,
   onHover,
 }: {
   /** 图上（含被隐藏者）的全部系列；分离模式 = 各面板系列并集 */
   series: Series[];
+  /** 可选分图截面：传时按截面（产品组 / 品牌列）归类，否则按品牌归类 */
+  sections?: LegendSection[];
+  sectionKind?: 'group' | 'brand';
   hiddenKeys: Set<string>;
   /** 写入新的隐藏集（隔离 / 逐条隐藏 / 全部显示的唯一出口） */
   onSetHidden: (next: Set<string>) => void;
+  /** 单张图表显示 / 隐藏切换 */
+  onToggleChartHidden?: (sectionKey: string) => void;
+  /** 隔离查看单张图表 */
+  onIsolateChart?: (sectionKey: string) => void;
+  /** 一键恢复全部被隐藏的图表 */
+  onShowAllCharts?: () => void;
   /** 悬停行 = 图内高亮该系列；null = 清除 */
-  onHover: (key: string | null) => void;
+  onHover: (key: string | null, sectionKey?: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   useTopEscClose(open, () => setOpen(false));
 
-  // 品牌分组（品牌序 = 系列出现序）
-  const groups = useMemo(() => {
+  const uniqueSeries = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Series[] = [];
+    for (const s of series) {
+      if (seen.has(s.key)) continue;
+      seen.add(s.key);
+      out.push(s);
+    }
+    return out;
+  }, [series]);
+
+  // 截面（未传 sections 时退回品牌分组，顺序 = 系列出现序）
+  const fallbackGroups = useMemo<LegendSection[]>(() => {
+    if (sections != null) return [];
     const order: string[] = [];
     const byBrand = new Map<string, Series[]>();
-    for (const s of series) {
+    for (const s of uniqueSeries) {
       if (!byBrand.has(s.brand)) {
         byBrand.set(s.brand, []);
         order.push(s.brand);
       }
       byBrand.get(s.brand)!.push(s);
     }
-    return order.map((b) => ({ brand: b, items: byBrand.get(b)! }));
-  }, [series]);
-  const matchOf = useMemo(() => new Map(series.map((s) => [s.key, legendSearchMatch(s, query)] as const)), [series, query]);
-  const matchCount = series.filter((s) => matchOf.get(s.key)).length;
-  const hiddenCount = series.filter((s) => hiddenKeys.has(s.key)).length;
-  const allKeys = useMemo(() => series.map((s) => s.key), [series]);
+    return order.map((b) => ({
+      key: `brand|${b}`,
+      title: brandLabelOf(b),
+      brand: b,
+      items: byBrand.get(b)!,
+    }));
+  }, [sections, uniqueSeries]);
+
+  const activeSections = sections ?? fallbackGroups;
+  const usingSections = sections != null;
+  const hiddenCharts = useMemo(() => (sections ?? []).filter((s) => s.chartHidden), [sections]);
+  const hiddenChartsCount = hiddenCharts.length;
+
+  const qNorm = compact(query);
+  const allMatchKeys = useMemo(() => {
+    if (!qNorm) return uniqueSeries.map((s) => s.key);
+    if (!usingSections) return uniqueSeries.filter((s) => legendSearchMatch(s, query)).map((s) => s.key);
+    const keys = new Set<string>();
+    for (const sec of activeSections) {
+      const secHit = [sec.title, sec.subtitle ?? '', sec.brand ?? '', sec.brand ? brandLabelOf(sec.brand) : ''].map(compact).some((h) => h.includes(qNorm));
+      for (const s of sec.items) {
+        if (secHit || legendSearchMatch(s, query)) keys.add(s.key);
+      }
+    }
+    return [...keys];
+  }, [qNorm, usingSections, activeSections, uniqueSeries, query]);
+
+  const matchCount = allMatchKeys.length;
+  const hiddenSeriesCount = uniqueSeries.filter((s) => hiddenKeys.has(s.key)).length;
+  const hasHidden = hiddenChartsCount > 0 || hiddenSeriesCount > 0;
+  const allKeys = useMemo(() => uniqueSeries.map((s) => s.key), [uniqueSeries]);
 
   /** 隐藏 keep 之外的全部系列（keep 为空 = 不动，避免一键全黑） */
   const isolate = (keep: Iterable<string>): void => {
@@ -107,6 +166,81 @@ export default function LegendTools({
     </button>
   );
 
+  const triggerAriaLabel =
+    hiddenChartsCount > 0 && hiddenSeriesCount > 0
+      ? `图例，已隐藏 ${hiddenChartsCount} 张图表与 ${hiddenSeriesCount} 条折线`
+      : hiddenChartsCount > 0
+        ? `图例，已隐藏 ${hiddenChartsCount} 张图表`
+        : hiddenSeriesCount > 0
+          ? `图例，已隐藏 ${hiddenSeriesCount} 条`
+          : '图例';
+
+  const triggerBadge =
+    hiddenChartsCount > 0 && hiddenSeriesCount > 0
+      ? `隐藏 ${hiddenChartsCount} 图 · ${hiddenSeriesCount} 线`
+      : hiddenChartsCount > 0
+        ? `隐藏 ${hiddenChartsCount} 图`
+        : hiddenSeriesCount > 0
+          ? `已隐藏 ${hiddenSeriesCount}`
+          : String(uniqueSeries.length);
+
+  const renderSectionRow = (s: Series, sec: LegendSection) => {
+    const meta = seriesPillMetaOf(s);
+    const hidden = hiddenKeys.has(s.key);
+    const isMainItem = usingSections && sectionKind === 'group' && sec.mainSeriesKey != null && seriesKeyMatches(s.key, sec.mainSeriesKey);
+    return (
+      <div
+        key={`${sec.key}::${s.key}`}
+        data-testid="legend-row"
+        onMouseEnter={() => onHover(s.key, usingSections ? sec.key : null)}
+        onMouseLeave={() => onHover(null, null)}
+        onFocus={() => onHover(s.key, usingSections ? sec.key : null)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onHover(null, null);
+        }}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          padding: '3px 4px 3px 6px',
+          borderRadius: radius.control,
+          fontSize: 12,
+          opacity: hidden ? 0.5 : undefined,
+        }}
+      >
+        <span
+          aria-hidden
+          style={{ width: 14, height: 2, flexShrink: 0, background: s.color, textDecoration: hidden ? 'line-through' : undefined }}
+        />
+        {isMainItem && (
+          <span
+            data-testid="legend-main-tag"
+            style={{ fontSize: 10, fontWeight: 700, lineHeight: '14px', padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0 }}
+          >
+            主
+          </span>
+        )}
+        <span title={curveNameOf(s)} style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: hidden ? color.mute : color.ink }}>
+          {meta.name ?? curveNameOf(s)}
+          {meta.cfg ? <span style={{ color: color.mute }}> {meta.cfg}</span> : null}
+        </span>
+        {rowBtn(`隔离 ${curveNameOf(s)}`, '只显示这一条折线，其余全部隐藏', <ScanOutlined style={{ fontSize: 11 }} />, () => isolate([s.key]))}
+        {rowBtn(
+          hidden ? `显示 ${curveNameOf(s)}` : `隐藏 ${curveNameOf(s)}`,
+          hidden ? '恢复显示该产品' : '隐藏该产品',
+          hidden ? <EyeOutlined style={{ fontSize: 11 }} /> : <EyeInvisibleOutlined style={{ fontSize: 11 }} />,
+          () => {
+            const next = new Set(hiddenKeys);
+            if (hidden) next.delete(s.key);
+            else next.add(s.key);
+            onSetHidden(next);
+          },
+          hidden ? { border: `1px solid ${selectAccent}`, color: selectSoftInk, background: selectSoft } : undefined,
+        )}
+      </div>
+    );
+  };
+
   return (
     <span data-testid="legend-tools" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
       <Popover
@@ -116,15 +250,14 @@ export default function LegendTools({
           setOpen(o);
           if (!o) {
             setQuery('');
-            onHover(null);
+            onHover(null, null);
           }
         }}
         placement="bottomRight"
         arrow={false}
-        // 关闭即卸载内容（2026-12-04 审计 B-30）：搜索框的 autoFocus 只在挂载时生效，
-        // 弹层内容不卸载的话第二次打开就不再聚焦
+        // 关闭即卸载内容（2026-12-04 审计 B-30）：搜索框的 autoFocus 只在挂载时生效
         destroyOnHidden
-        styles={{ body: { padding: 10, width: 340 } }}
+        styles={{ body: { padding: 10, width: usingSections ? 368 : 340 } }}
         content={
           <div role="group" aria-label="图例">
             <Input
@@ -132,18 +265,80 @@ export default function LegendTools({
               size="small"
               autoFocus
               prefix={<SearchOutlined style={{ color: color.mute }} />}
-              placeholder="搜索品牌 / 产品名 / 配置"
+              placeholder={sectionKind === 'group' ? '搜索产品组 / 品牌 / 型号 / 配置' : '搜索品牌 / 产品名 / 配置'}
               aria-label="搜索图例"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
+            {hiddenChartsCount > 0 && onToggleChartHidden && (
+              <div
+                data-testid="legend-hidden-charts"
+                style={{
+                  marginTop: 8,
+                  padding: '6px 8px',
+                  borderRadius: radius.card,
+                  border: '1px solid rgba(0, 112, 243, 0.25)',
+                  background: selectSoft,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span className="tnum" style={{ ...NUM, fontSize: 11, fontWeight: 600, color: selectSoftInk }}>
+                    已隐藏图表（{hiddenChartsCount}）
+                  </span>
+                  {onShowAllCharts && (
+                    <button
+                      type="button"
+                      data-testid="legend-restore-all-charts"
+                      onClick={onShowAllCharts}
+                      style={{ border: 'none', background: 'transparent', padding: 0, font: 'inherit', fontSize: 11, fontWeight: 600, color: selectSoftInk, cursor: 'pointer' }}
+                    >
+                      全部恢复
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
+                  {hiddenCharts.map((sec) => (
+                    <button
+                      key={sec.key}
+                      type="button"
+                      data-testid={`legend-restore-chart-${sec.key}`}
+                      aria-label={`恢复显示图表 ${sec.title}`}
+                      title={`点击恢复显示「${sec.title}」`}
+                      className="lpl-pk-ghost"
+                      onClick={() => onToggleChartHidden(sec.key)}
+                      style={{
+                        height: 22,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: '0 8px',
+                        borderRadius: radius.pill,
+                        border: `1px solid ${selectAccent}`,
+                        background: color.canvas,
+                        font: 'inherit',
+                        fontSize: 11,
+                        fontWeight: 500,
+                        color: selectSoftInk,
+                        cursor: 'pointer',
+                        maxWidth: '100%',
+                      }}
+                    >
+                      <EyeOutlined aria-hidden style={{ fontSize: 10 }} />
+                      {sec.brand && <BrandDot brand={sec.brand} size={6} />}
+                      <span className="lpl-ellipsis">{sec.title}</span>
+                      {sec.subtitle && <span style={{ color: color.mute, flexShrink: 0 }}>{sec.subtitle}</span>}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, margin: '8px 0 6px', fontSize: 12 }}>
               {query.trim() && (
                 <button
                   type="button"
                   className="lpl-pk-ghost"
                   disabled={matchCount === 0}
-                  onClick={() => isolate(series.filter((s) => matchOf.get(s.key)).map((s) => s.key))}
+                  onClick={() => isolate(allMatchKeys)}
                   style={{ height: 22, padding: '0 9px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, fontWeight: 600, color: matchCount ? selectSoftInk : color.mute, cursor: matchCount ? 'pointer' : 'not-allowed', whiteSpace: 'nowrap' }}
                 >
                   只看匹配（{matchCount}）
@@ -151,93 +346,161 @@ export default function LegendTools({
               )}
               <button
                 type="button"
+                data-testid="legend-show-all"
                 className="lpl-pk-ghost"
-                disabled={hiddenCount === 0}
-                onClick={() => onSetHidden(new Set())}
-                style={{ height: 22, padding: '0 9px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, color: hiddenCount ? color.body : color.mute, cursor: hiddenCount ? 'pointer' : 'not-allowed', whiteSpace: 'nowrap' }}
+                disabled={!hasHidden}
+                onClick={() => {
+                  onSetHidden(new Set());
+                  onShowAllCharts?.();
+                }}
+                style={{ height: 22, padding: '0 9px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, color: hasHidden ? color.body : color.mute, cursor: hasHidden ? 'pointer' : 'not-allowed', whiteSpace: 'nowrap' }}
               >
                 全部显示
               </button>
-              <span className="tnum" style={{ marginLeft: 'auto', color: color.mute }}>
-                共 {series.length} 条{hiddenCount ? ` · 已隐藏 ${hiddenCount}` : ''}
+              <span className="tnum" style={{ ...NUM, marginLeft: 'auto', fontSize: 11, color: color.mute }}>
+                {usingSections && sectionKind === 'group' && activeSections.length > 1
+                  ? `${activeSections.length} 组 · 共 ${uniqueSeries.length} 条${hiddenSeriesCount ? ` · 隐藏 ${hiddenSeriesCount}` : ''}`
+                  : `共 ${uniqueSeries.length} 条${hiddenSeriesCount ? ` · 已隐藏 ${hiddenSeriesCount}` : ''}`}
               </span>
             </div>
-            {/* 清单只纵向滚动（2026-12-02 Eason：图例不要出现横向滚动条——行尾按钮的命中区
-                外扩 6px 曾把容器撑出几像素，overflow-y:auto 连带横向也出了滚动条） */}
-            <div className="lpl-card-scroll" style={{ maxHeight: 320, overflowY: 'auto', overflowX: 'hidden' }}>
-              {groups.flatMap((g) => {
-                const items = g.items.filter((s) => matchOf.get(s.key));
-                if (!items.length) return [];
-                return [
-                  <div
-                    key={`h-${g.brand}`}
-                    style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 4px 3px', position: 'sticky', top: 0, background: color.canvas, zIndex: 1 }}
-                  >
-                    <BrandDot brand={g.brand} />
-                    <span style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>{brandLabelOf(g.brand)}</span>
-                    <span className="tnum" style={{ fontSize: 11, color: color.mute }}>{items.length} 条</span>
-                    <button
-                      type="button"
-                      className="lpl-pk-ghost"
-                      aria-label={`只看 ${brandLabelOf(g.brand)} 全部产品`}
-                      title="隐藏其他品牌，只保留本品牌全部产品"
-                      onClick={() => isolate(g.items.map((s) => s.key))}
-                      style={{ marginLeft: 'auto', height: 20, padding: '0 8px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap' }}
-                    >
-                      只看本品牌
-                    </button>
-                  </div>,
-                  ...items.map((s) => {
-                    const meta = seriesPillMetaOf(s);
-                    const hidden = hiddenKeys.has(s.key);
-                    return (
+            {/* 清单只纵向滚动，避免横向滚动条 */}
+            <div className="lpl-card-scroll" style={{ maxHeight: 340, overflowY: 'auto', overflowX: 'hidden' }}>
+              {usingSections ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {activeSections.flatMap((sec) => {
+                    const secHit = qNorm !== '' && [sec.title, sec.subtitle ?? '', sec.brand ?? '', sec.brand ? brandLabelOf(sec.brand) : ''].map(compact).some((h) => h.includes(qNorm));
+                    const items = !qNorm || secHit ? sec.items : sec.items.filter((s) => legendSearchMatch(s, query));
+                    if (!items.length && (qNorm !== '' || sec.items.length > 0)) return [];
+                    const isoLabel = sectionKind === 'group' ? '只看本组' : '只看本列';
+                    const showRows = !sec.chartHidden || qNorm !== '';
+                    return [
                       <div
-                        key={s.key}
-                        data-testid="legend-row"
-                        onMouseEnter={() => onHover(s.key)}
-                        onMouseLeave={() => onHover(null)}
-                        // 键盘聚焦到行内按钮时同样高亮图上对应折线（与鼠标悬停一致）
-                        onFocus={() => onHover(s.key)}
-                        onBlur={(e) => {
-                          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onHover(null);
-                        }}
+                        key={sec.key}
+                        data-testid="legend-section"
+                        data-section-key={sec.key}
+                        data-chart-hidden={sec.chartHidden ? 'true' : undefined}
                         style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          padding: '3px 4px 3px 8px',
-                          borderRadius: radius.control,
-                          fontSize: 12,
-                          opacity: hidden ? 0.5 : undefined,
+                          border: `1px solid ${sec.chartHidden ? 'rgba(0, 112, 243, 0.28)' : color.hairline}`,
+                          borderRadius: radius.card,
+                          background: sec.chartHidden ? color.canvasSoft : color.canvas,
+                          padding: '4px 6px',
                         }}
                       >
-                        <span
-                          aria-hidden
-                          style={{ width: 14, height: 2, flexShrink: 0, background: s.color, textDecoration: hidden ? 'line-through' : undefined }}
-                        />
-                        <span title={curveNameOf(s)} style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: hidden ? color.mute : color.ink }}>
-                          {meta.name ?? curveNameOf(s)}
-                          {meta.cfg ? <span style={{ color: color.mute }}> {meta.cfg}</span> : null}
-                        </span>
-                        {rowBtn(`隔离 ${curveNameOf(s)}`, '只显示这一条折线，其余全部隐藏', <ScanOutlined style={{ fontSize: 11 }} />, () => isolate([s.key]))}
-                        {rowBtn(
-                          hidden ? `显示 ${curveNameOf(s)}` : `隐藏 ${curveNameOf(s)}`,
-                          hidden ? '恢复显示该产品' : '隐藏该产品',
-                          hidden ? <EyeOutlined style={{ fontSize: 11 }} /> : <EyeInvisibleOutlined style={{ fontSize: 11 }} />,
-                          () => {
-                            const next = new Set(hiddenKeys);
-                            if (hidden) next.delete(s.key);
-                            else next.add(s.key);
-                            onSetHidden(next);
-                          },
-                          hidden ? { border: `1px solid ${selectAccent}`, color: selectSoftInk, background: selectSoft } : undefined,
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '3px 2px', minWidth: 0 }}>
+                          {sec.brand && <BrandDot brand={sec.brand} />}
+                          <span
+                            title={sec.subtitle ? `${sec.title} · ${sec.subtitle}` : sec.title}
+                            style={{ fontSize: 12, fontWeight: 600, color: sec.chartHidden ? color.mute : color.ink, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}
+                          >
+                            {sec.title}
+                          </span>
+                          {sec.subtitle && (
+                            <span className="lpl-ellipsis" style={{ fontSize: 11, color: color.mute, maxWidth: 88, flexShrink: 1 }}>
+                              {sec.subtitle}
+                            </span>
+                          )}
+                          <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0 }}>
+                            {items.length} 条
+                          </span>
+                          {sec.chartHidden && (
+                            <span style={{ fontSize: 10, fontWeight: 600, lineHeight: '16px', padding: '0 5px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0 }}>
+                              已隐藏
+                            </span>
+                          )}
+                          <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                            {onIsolateChart && activeSections.length > 1 ? (
+                              <button
+                                type="button"
+                                data-testid={`legend-chart-isolate-${sec.key}`}
+                                aria-label={`只看图表 ${sec.title}`}
+                                title={sectionKind === 'group' ? '隐藏其他产品组图表，只保留本组' : '隐藏其他品牌列，只保留本列'}
+                                className="lpl-pk-ghost"
+                                onClick={() => onIsolateChart(sec.key)}
+                                style={{ height: 20, padding: '0 8px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                              >
+                                {isoLabel}
+                              </button>
+                            ) : !onToggleChartHidden && activeSections.length > 1 ? (
+                              <button
+                                type="button"
+                                className="lpl-pk-ghost"
+                                aria-label={`只看 ${sec.title}`}
+                                onClick={() => isolate(sec.items.map((s) => s.key))}
+                                style={{ height: 20, padding: '0 8px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                              >
+                                {isoLabel}
+                              </button>
+                            ) : null}
+                            {onToggleChartHidden && (
+                              <Tooltip title={sec.chartHideDisabled ? '至少保留一张图表' : sec.chartHidden ? '恢复显示该图表' : '隐藏该图表'}>
+                                <button
+                                  type="button"
+                                  data-testid={`legend-chart-toggle-${sec.key}`}
+                                  aria-label={sec.chartHidden ? `显示图表 ${sec.title}` : `隐藏图表 ${sec.title}`}
+                                  disabled={sec.chartHideDisabled}
+                                  className="lpl-pk-ghost lpl-hit"
+                                  onClick={() => onToggleChartHidden(sec.key)}
+                                  style={{
+                                    ...ROW_ICON_BTN,
+                                    width: 22,
+                                    height: 22,
+                                    opacity: sec.chartHideDisabled ? 0.35 : 1,
+                                    cursor: sec.chartHideDisabled ? 'not-allowed' : 'pointer',
+                                    ...(sec.chartHidden ? { border: `1px solid ${selectAccent}`, color: selectSoftInk, background: selectSoft } : {}),
+                                  }}
+                                >
+                                  {sec.chartHidden ? <EyeOutlined style={{ fontSize: 11 }} /> : <EyeInvisibleOutlined style={{ fontSize: 11 }} />}
+                                </button>
+                              </Tooltip>
+                            )}
+                          </span>
+                        </div>
+                        {showRows && items.length > 0 && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 1, marginTop: 2 }}>
+                            {items.map((s) => renderSectionRow(s, sec))}
+                          </div>
                         )}
-                      </div>
-                    );
-                  }),
-                ];
-              })}
-              {matchCount === 0 && (
+                      </div>,
+                    ];
+                  })}
+                </div>
+              ) : (
+                activeSections.flatMap((g) => {
+                  const items = !qNorm ? g.items : g.items.filter((s) => legendSearchMatch(s, query));
+                  if (!items.length) return [];
+                  return [
+                    <div
+                      key={`h-${g.key}`}
+                      style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 4px 3px', position: 'sticky', top: 0, background: color.canvas, zIndex: 1 }}
+                    >
+                      {g.brand && <BrandDot brand={g.brand} />}
+                      <span style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>{g.title}</span>
+                      <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute }}>{items.length} 条</span>
+                      <button
+                        type="button"
+                        className="lpl-pk-ghost"
+                        aria-label={`只看 ${g.title} 全部产品`}
+                        title="隐藏其他品牌，只保留本品牌全部产品"
+                        onClick={() => isolate(g.items.map((s) => s.key))}
+                        style={{ marginLeft: 'auto', height: 20, padding: '0 8px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                      >
+                        只看本品牌
+                      </button>
+                    </div>,
+                    ...items.map((s) => renderSectionRow(s, g)),
+                  ];
+                })
+              )}
+              {usingSections && activeSections.every((sec) => {
+                const secHit = qNorm !== '' && [sec.title, sec.subtitle ?? '', sec.brand ?? '', sec.brand ? brandLabelOf(sec.brand) : ''].map(compact).some((h) => h.includes(qNorm));
+                const items = !qNorm || secHit ? sec.items : sec.items.filter((s) => legendSearchMatch(s, query));
+                return !items.length && (qNorm !== '' || sec.items.length > 0);
+              }) && (
+                <div role="status" style={{ padding: 12, fontSize: 12, color: color.mute, textAlign: 'center' }}>
+                  没有匹配的折线
+                </div>
+              )}
+              {!usingSections && matchCount === 0 && (
                 <div role="status" style={{ padding: 12, fontSize: 12, color: color.mute, textAlign: 'center' }}>
                   没有匹配的折线
                 </div>
@@ -248,11 +511,12 @@ export default function LegendTools({
       >
         <button
           type="button"
-          aria-label={hiddenCount ? `图例，已隐藏 ${hiddenCount} 条` : '图例'}
+          data-testid="legend-tools-trigger"
+          aria-label={triggerAriaLabel}
           aria-haspopup="dialog"
           aria-expanded={open}
-          title="搜索、隔离或隐藏折线"
-          className={hiddenCount ? 'lpl-only-main' : undefined}
+          title={usingSections ? '按图表显隐控制，搜索或隔离折线' : '搜索、隔离或隐藏折线'}
+          className={hasHidden ? 'lpl-only-main' : undefined}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -260,9 +524,9 @@ export default function LegendTools({
             height: 24,
             padding: '0 10px',
             borderRadius: radius.control,
-            border: `1px solid ${hiddenCount ? selectAccent : color.hairline}`,
-            background: hiddenCount ? selectSoft : color.canvas,
-            color: hiddenCount ? selectSoftInk : color.body,
+            border: `1px solid ${hasHidden ? selectAccent : color.hairline}`,
+            background: hasHidden ? selectSoft : color.canvas,
+            color: hasHidden ? selectSoftInk : color.body,
             font: 'inherit',
             fontSize: 12,
             fontWeight: 600,
@@ -272,8 +536,8 @@ export default function LegendTools({
           }}
         >
           图例
-          <span className="tnum" style={{ fontWeight: 400 }}>
-            {hiddenCount ? `已隐藏 ${hiddenCount}` : series.length}
+          <span className="tnum" style={{ ...NUM, fontWeight: 400 }}>
+            {triggerBadge}
           </span>
         </button>
       </Popover>

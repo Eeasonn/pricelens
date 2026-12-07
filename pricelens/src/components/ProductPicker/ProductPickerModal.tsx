@@ -48,6 +48,7 @@ import GroupCardList, { listCardsOf } from './GroupCardList';
 import DisplayBasisSwitch, { displayBasisOf, type DisplayBasis } from './DisplayBasisSwitch';
 import { cascadeFrameOf } from './ProductCascade';
 import TierBoardView, { COMP_PAGE_SIZE } from './TierBoardView';
+import { tierColumnBrands } from './tierBoard';
 import ProductCascade, { tierFilterOptions } from './ProductCascade';
 import RecommendPopover from './RecommendPopover';
 import { G, contentHeightOf } from './pickerGeometry';
@@ -287,63 +288,162 @@ export default function ProductPickerFlyout({
   );
 }
 
-// ---------------- 「存为模板」名称弹窗（卸载式） ----------------
+// ---------------- 「存为模板」名称与多组勾选弹窗（卸载式） ----------------
 
 interface SaveDialogState {
   value: string;
-  cards: MainProduct[];
-  updating: boolean;
-  /** 新存且模板已存满：保存会替换掉的最旧模板的名字（打开弹窗时说明，2026-12-04 审计修复 D-29） */
-  evictLabel?: string;
+  allCards: MainProduct[];
+  selectedIds: string[];
+  nameDirty: boolean;
 }
 
 function SaveTemplateDialog({
-  dialog, nameTaken, onChangeValue, onOk, onCancel,
+  dialog,
+  combos,
+  currency,
+  onChangeValue,
+  onToggleGroup,
+  onSelectAllGroups,
+  onOnlyFirstGroup,
+  onOk,
+  onCancel,
 }: {
   dialog: SaveDialogState | null;
-  /** 名字是否已被同一产业里别的模板占用（2026-12-04 审计修复 D-27：同一产业内模板名唯一） */
-  nameTaken: (name: string) => boolean;
+  combos: StoredCombo[];
+  currency: 'usd' | 'local';
   onChangeValue: (v: string) => void;
+  onToggleGroup: (id: string, checked: boolean) => void;
+  onSelectAllGroups: () => void;
+  onOnlyFirstGroup: () => void;
   onOk: () => void;
   onCancel: () => void;
 }) {
   if (dialog == null) return null;
+  const selectedIdSet = new Set(dialog.selectedIds);
+  const selectedCards = dialog.allCards.filter((c) => selectedIdSet.has(c.id));
   const name = dialog.value.trim();
-  // 提示放在弹窗里而不是 toast：弹层层级（1600）高于消息条，toast 会被遮罩压在下面
-  const dup = name !== '' && nameTaken(name);
+  const sig = selectedCards.length ? comboSignature(selectedCards) : '';
+  const existing = sig ? combos.find((x) => comboSignature(x.cards) === sig) : undefined;
+  const updating = existing != null;
+  // 新存且已存满：保存会替换最旧的一条（列表最后一条，新模板排在前）——打开弹窗时说明白（D-29）
+  const evictLabel = !existing && combos.length >= TEMPLATE_CAP ? combos[combos.length - 1].label : undefined;
+  // 同一产业内模板名唯一（D-27）：名字已被「别的模板」占用才算重名——更新已有模板时原名不算
+  const dup = name !== '' && combos.some((c) => c.label === name && (!sig || comboSignature(c.cards) !== sig));
+  const canSubmit = name !== '' && !dup && selectedCards.length > 0;
   return (
     <Modal
       open
-      title={dialog.updating ? '更新模板' : '存为模板'}
+      title={updating ? '更新模板' : '存为模板'}
       okText="保存"
       cancelText="取消"
       zIndex={1600}
-      width={420}
-      okButtonProps={{ disabled: !name || dup }}
-      onOk={onOk}
+      width={460}
+      okButtonProps={{ disabled: !canSubmit }}
+      onOk={canSubmit ? onOk : undefined}
       onCancel={onCancel}
     >
-      {dialog.evictLabel != null && (
+      {evictLabel != null && (
         <div
           role="alert"
           style={{ fontSize: 12, color: color.warningInk, background: color.warningSoft, borderRadius: radius.control, padding: '4px 8px', marginBottom: 10 }}
         >
-          模板已满，保存将替换最旧的「{dialog.evictLabel}」
+          模板已满，保存将替换最旧的「{evictLabel}」
         </div>
       )}
-      <div style={{ fontSize: 12, color: color.mute, marginBottom: 10 }}>
-        {dialog.cards.length > 1
-          ? `将保存当前全部 ${dialog.cards.length} 组产品对`
-          : dialog.cards[0]?.main
-            ? `将保存该组：${[modelNameOf(dialog.cards[0].main.modelId), configTextOf(dialog.cards[0].main.romram)].filter(Boolean).join(' ')}`
-            : '将保存该组'}
+      <div style={{ fontSize: 12, color: color.mute, marginBottom: 8 }}>
+        {selectedCards.length === 0
+          ? '请至少勾选 1 个产品组'
+          : selectedCards.length > 1
+            ? `将保存所选 ${selectedCards.length} 组产品对为大模板`
+            : selectedCards[0]?.main
+              ? `将保存该组：${[modelNameOf(selectedCards[0].main.modelId), configTextOf(selectedCards[0].main.romram)].filter(Boolean).join(' ')}`
+              : '将保存该组'}
       </div>
-      <Input value={dialog.value} placeholder="模板名称" maxLength={40} autoFocus status={dup ? 'error' : undefined} onChange={(e) => onChangeValue(e.target.value)} onPressEnter={onOk} />
+      <Input
+        value={dialog.value}
+        placeholder="模板名称"
+        maxLength={40}
+        autoFocus
+        status={dup ? 'error' : undefined}
+        onChange={(e) => onChangeValue(e.target.value)}
+        onPressEnter={() => { if (canSubmit) onOk(); }}
+      />
       {dup && (
         <div role="alert" style={{ fontSize: 12, color: color.error, marginTop: 6 }}>
           已有同名模板「{name}」，请换个名称
         </div>
       )}
+      {dialog.allCards.length > 1 && (
+        <div data-testid="save-template-group-list" style={{ marginTop: 12, border: `1px solid ${color.hairline}`, borderRadius: radius.card, background: color.canvasSoft, padding: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, padding: '0 2px' }}>
+            <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute }}>
+              包含产品组（已选 {selectedCards.length} / {dialog.allCards.length} 组）
+            </span>
+            <span style={{ display: 'inline-flex', gap: 8 }}>
+              {selectedCards.length < dialog.allCards.length && (
+                <button
+                  type="button"
+                  data-testid="save-template-select-all"
+                  onClick={onSelectAllGroups}
+                  style={{ border: 'none', background: 'transparent', padding: 0, font: 'inherit', fontSize: 11, color: selectSoftInk, cursor: 'pointer' }}
+                >
+                  全选
+                </button>
+              )}
+              {selectedCards.length > 1 && (
+                <button
+                  type="button"
+                  data-testid="save-template-only-first"
+                  onClick={onOnlyFirstGroup}
+                  style={{ border: 'none', background: 'transparent', padding: 0, font: 'inherit', fontSize: 11, color: color.mute, cursor: 'pointer' }}
+                >
+                  仅留首组
+                </button>
+              )}
+            </span>
+          </div>
+          <div className="lpl-card-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
+            {dialog.allCards.map((card, i) => {
+              const checked = selectedIdSet.has(card.id);
+              const mainBrand = card.main ? brandOfModel(card.main.modelId) : null;
+              const title = card.main ? modelNameWithoutBrand(mainBrand!, modelNameOf(card.main.modelId)) : `产品组 ${i + 1}`;
+              const cfg = card.main ? configTextOf(card.main.romram) : '';
+              return (
+                <label
+                  key={card.id}
+                  data-testid="save-template-group-item"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '5px 8px',
+                    borderRadius: radius.control,
+                    border: `1px solid ${checked ? 'rgba(0, 112, 243, 0.25)' : color.hairline}`,
+                    background: checked ? '#f3f8ff' : color.canvas,
+                    cursor: 'pointer',
+                    fontSize: 12,
+                  }}
+                >
+                  <Checkbox
+                    checked={checked}
+                    aria-label={`选择产品组 ${card.main ? modelNameOf(card.main.modelId) : i + 1}`}
+                    onChange={(e) => onToggleGroup(card.id, e.target.checked)}
+                  />
+                  {mainBrand && <BrandDot brand={mainBrand} />}
+                  <span style={{ fontWeight: 600, color: color.ink, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {mainBrand ? `${brandLabelOf(mainBrand)} ` : ''}{title}
+                  </span>
+                  {cfg && <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.body, flexShrink: 0 }}>{cfg}</span>}
+                  <span className="tnum" style={{ ...NUM, marginLeft: 'auto', fontSize: 11, color: color.mute, flexShrink: 0 }}>
+                    {card.compares.length > 0 ? `+${card.compares.length} 竞品` : '无对比'}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      <span style={{ display: 'none' }}>{currency}</span>
     </Modal>
   );
 }
@@ -493,8 +593,8 @@ export function PickerPanel({
   const [sort, setSort] = useState<'price' | 'name'>('price');
   const [tier, setTier] = useState('');
   const tol = TIER_PRICE_TOLERANCE;
-  /** 每一列的品牌（第 1 列 = 主关注品列），每一列都能换 */
-  const [colBrands, setColBrands] = useState<string[]>(() => [ownBrand(), ...fullTree.map((b) => b.key).filter((b) => b !== ownBrand())]);
+  /** 每一列的品牌（第 1 列 = 主关注品列；非华为时华为自动置于第 2 列） */
+  const [colBrands, setColBrands] = useState<string[]>(() => tierColumnBrands(fullTree.map((b) => b.key), ownBrand(), ownBrand()));
   const [compPage, setCompPage] = useState(0);
   const [compPageSeq, setCompPageSeq] = useState(0);
   /** 顶栏「竞品对标矩阵 · 自动」：默认关闭 = 每次点选我司主品时动画弹出对标浮窗确认；勾选 = 自动带出不弹浮窗 */
@@ -534,7 +634,7 @@ export function PickerPanel({
   );
   const compBrandPriority = useMemo(() => {
     const mainBrand = draft.main ? brandOfModel(draft.main.modelId) : colBrands[0];
-    return fullTree.map((b) => b.key).filter((b) => b !== mainBrand);
+    return tierColumnBrands(fullTree.map((b) => b.key), mainBrand, ownBrand()).slice(1);
   }, [fullTree, draft.main, colBrands]);
   const tierNearest = useMemo(
     () => (mode === 'tier' && !(target === 'new' && addKind === 'multi')
@@ -685,7 +785,7 @@ export function PickerPanel({
     // 多选添加只允许单个品牌（默认我司）：只有一列，右侧是「将带出」预览
     const multi = cardId === 'new' && addKindRef.current === 'multi';
     setAddKind(multi ? 'multi' : 'single');
-    setColBrands(multi ? [head] : [head, ...fullTree.map((b) => b.key).filter((b) => b !== head)]);
+    setColBrands(multi ? [head] : tierColumnBrands(fullTree.map((b) => b.key), head, ownBrand()));
     setPendingMains(card?.main && !multi ? [{ ...card.main }] : []);
     setView('ws');
   };
@@ -693,30 +793,28 @@ export function PickerPanel({
     addKindRef.current = kind;
     openWorkspace('new', 'tier');
   };
-  /** 给某一列指定品牌：目标品牌已在别的列 → 两列互换 */
-  const assignBrand = (colIndex: number, brand: string): void => {
-    setColBrands((cols) => {
-      const from = cols.indexOf(brand);
-      if (from < 0) return cols.map((b, i) => (i === colIndex ? brand : b));
-      return cols.map((b, i) => (i === colIndex ? brand : i === from ? cols[colIndex] : b));
-    });
-    setCompPage(Math.floor(Math.max(0, colIndex - 1) / 2));
+  /** 主列切换品牌：非华为品牌时华为默认置于后续第 1 列，并将竞品视口重置到首屏 */
+  const assignBrand = (_colIndex: number, brand: string): void => {
+    setColBrands(tierColumnBrands(fullTree.map((b) => b.key), brand, ownBrand()));
+    setCompPage(0);
     setCompPageSeq((n) => n + 1);
   };
   const switchMode = (nextMode: Mode): void => {
     setMode(nextMode);
     if (nextMode === 'tier' && !multiMain && draft.main) {
       const mainBrand = brandOfModel(draft.main.modelId);
-      setColBrands((cols) => (cols[0] === mainBrand ? cols : [mainBrand, ...cols.filter((b) => b !== mainBrand)]));
+      setColBrands(tierColumnBrands(fullTree.map((b) => b.key), mainBrand, ownBrand()));
       setCompPage(0);
+      setCompPageSeq((n) => n + 1);
     }
   };
   const promoteMainInDraft = (sel: ProductSelection): void => {
     setDraft((d) => promoteDraftMain(d, sel));
     const mainBrand = brandOfModel(sel.modelId);
     if (mode === 'tier' && !multiMain) {
-      setColBrands((cols) => (cols[0] === mainBrand ? cols : [mainBrand, ...cols.filter((b) => b !== mainBrand)]));
+      setColBrands(tierColumnBrands(fullTree.map((b) => b.key), mainBrand, ownBrand()));
       setCompPage(0);
+      setCompPageSeq((n) => n + 1);
     }
   };
   /** 多选模式换品牌 = 整个列换成该品牌（只允许单品牌） */
@@ -889,32 +987,56 @@ export function PickerPanel({
 
   // 分图依据：切换逻辑在 DisplayBasisSwitch（选品浮窗顶行 / 主图左上角 / 分列视图左上角三处同一份状态）
 
-  // 存为模板（组栏）
-  const openSaveDialog = (card: MainProduct): void => {
-    const cards = [card];
-    const combos = readCombosOf(industry);
-    const sig = comboSignature(cards);
-    const existing = combos.find((x) => comboSignature(x.cards) === sig);
-    // 新存且已存满：保存会替换最旧的一条（列表最后一条，新模板排在前）——打开弹窗时就说明白（D-29）
-    const evictLabel = !existing && combos.length >= TEMPLATE_CAP ? combos[combos.length - 1].label : undefined;
-    setSaveDialog({ value: existing ? existing.label : defaultTemplateName(cards), cards, updating: existing != null, evictLabel });
+  // 存为模板（支持单组或勾选多组存成大模板）
+  const saveCombos = readCombosSnapshot(industry);
+  const openSaveDialog = (initialCards: MainProduct[]): void => {
+    if (!initialCards.length) return;
+    const allCards = mains;
+    const selectedIds = initialCards.map((c) => c.id);
+    const sig = comboSignature(initialCards);
+    const existing = readCombosOf(industry).find((x) => comboSignature(x.cards) === sig);
+    setSaveDialog({
+      value: existing ? existing.label : defaultTemplateName(initialCards),
+      allCards,
+      selectedIds,
+      nameDirty: false,
+    });
   };
   const { message } = App.useApp();
-  /** 同一产业内模板名唯一（D-27）：名字已被「别的模板」占用才算重名——更新已有模板时原名不算 */
-  const templateNameTaken = (name: string): boolean => {
-    if (!saveDialog) return false;
-    const sig = comboSignature(saveDialog.cards);
-    return readCombosSnapshot(industry).some((c) => c.label === name && comboSignature(c.cards) !== sig);
+  const autoNameForIds = (allCards: MainProduct[], nextIds: string[]): string => {
+    const idSet = new Set(nextIds);
+    const picked = allCards.filter((c) => idSet.has(c.id));
+    if (!picked.length) return '';
+    const sig = comboSignature(picked);
+    const existing = readCombosOf(industry).find((x) => comboSignature(x.cards) === sig);
+    return existing ? existing.label : defaultTemplateName(picked);
+  };
+  const updateDialogSelection = (nextIds: string[]): void => {
+    setSaveDialog((d) => {
+      if (!d) return d;
+      return {
+        ...d,
+        selectedIds: nextIds,
+        value: d.nameDirty ? d.value : autoNameForIds(d.allCards, nextIds),
+      };
+    });
   };
   const confirmSave = (): void => {
-    if (!saveDialog || !saveDialog.value.trim()) return;
+    if (!saveDialog) return;
+    const selectedSet = new Set(saveDialog.selectedIds);
+    const selectedCards = saveDialog.allCards.filter((c) => selectedSet.has(c.id));
     const name = saveDialog.value.trim();
-    const combos = readCombosOf(industry);
-    const idx = combos.findIndex((c) => comboSignature(c.cards) === comboSignature(saveDialog.cards));
+    if (!name || !selectedCards.length) return;
+    const curCombos = readCombosOf(industry);
+    const sig = comboSignature(selectedCards);
+    const idx = curCombos.findIndex((c) => comboSignature(c.cards) === sig);
     // 保存按钮在重名时已禁用；回车仍可触发 onOk，这里再拦一次（提示已在输入框下方）
-    if (combos.some((c, i) => i !== idx && c.label === name)) return;
-    const entry: StoredCombo = { label: name, cards: saveDialog.cards.map((c) => ({ ...c })) };
-    writeCombosOf(industry, (idx >= 0 ? combos.map((c, i) => (i === idx ? entry : c)) : [entry, ...combos]).slice(0, TEMPLATE_CAP));
+    if (curCombos.some((c, i) => i !== idx && c.label === name)) return;
+    const entry: StoredCombo = {
+      label: name,
+      cards: selectedCards.map((c) => ({ ...c, compares: c.compares.map((x) => ({ ...x })) })),
+    };
+    writeCombosOf(industry, (idx >= 0 ? curCombos.map((c, i) => (i === idx ? entry : c)) : [entry, ...curCombos]).slice(0, TEMPLATE_CAP));
     message.success(`${idx >= 0 ? '已更新模板' : '已存为模板'}「${name}」`);
     setSaveDialog(null);
   };
@@ -962,7 +1084,8 @@ export function PickerPanel({
       scrollToEndKey={revealSeq}
       onOpenGroup={openWorkspace}
       onCreateGroup={openCreate}
-      onSaveTemplate={openSaveDialog}
+      onSaveTemplate={(card) => openSaveDialog([card])}
+      onSaveAllTemplate={() => openSaveDialog(mains)}
       onSwitchToGroup={switchToGroupEdit}
     />
   ) : (
@@ -1171,7 +1294,23 @@ export function PickerPanel({
     <div style={{ position: 'relative', minWidth: 0 }}>
       {header}
       {body}
-      <SaveTemplateDialog dialog={saveDialog} nameTaken={templateNameTaken} onChangeValue={(v) => setSaveDialog((d) => (d ? { ...d, value: v } : d))} onOk={confirmSave} onCancel={() => setSaveDialog(null)} />
+      <SaveTemplateDialog
+        dialog={saveDialog}
+        combos={saveCombos}
+        currency={state.currency}
+        onChangeValue={(v) => setSaveDialog((d) => (d ? { ...d, value: v, nameDirty: true } : d))}
+        onToggleGroup={(id, checked) => {
+          if (!saveDialog) return;
+          const cur = new Set(saveDialog.selectedIds);
+          if (checked) cur.add(id);
+          else cur.delete(id);
+          updateDialogSelection(saveDialog.allCards.filter((c) => cur.has(c.id)).map((c) => c.id));
+        }}
+        onSelectAllGroups={() => saveDialog && updateDialogSelection(saveDialog.allCards.map((c) => c.id))}
+        onOnlyFirstGroup={() => saveDialog && saveDialog.allCards[0] && updateDialogSelection([saveDialog.allCards[0].id])}
+        onOk={confirmSave}
+        onCancel={() => setSaveDialog(null)}
+      />
     </div>
   );
 }

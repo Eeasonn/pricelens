@@ -380,10 +380,11 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(cols.length).toBeGreaterThanOrEqual(3);
     expect(cols[0].getAttribute('data-col')).toBe('0');
     expect(within(board).getByTestId('tier-comp-track').contains(cols[1])).toBe(true);
-    // 每列都能指定品牌（栏头是切换按钮）；档位分界线跨列对齐：每列同一档位序列、同一档位同高（2026-12-02 Eason）
+    // 仅主列支持切换品牌，竞品列只静态展示品牌；档位分界线跨列对齐：每列同一档位序列、同一档位同高（2026-12-02 Eason）
     const heads = within(board).getAllByTestId('tier-col-head');
     expect(heads.length).toBe(cols.length);
-    expect(heads.every((h) => within(h).getByRole('button', { name: /点击切换/ }))).toBeTruthy();
+    expect(within(heads[0]).getByRole('button', { name: /点击切换/ })).toBeTruthy();
+    expect(heads.slice(1).every((h) => within(h).queryByRole('button', { name: /点击切换/ }) === null && within(h).getByTestId('tier-comp-brand') != null)).toBe(true);
     const seqOf = (col: HTMLElement) => within(col).getAllByTestId('tier-section').map((sec) => `${sec.getAttribute('data-band')}:${sec.style.height}`);
     expect(cols.every((col) => seqOf(col).join('|') === seqOf(cols[0]).join('|'))).toBe(true);
     expect(heads[0].textContent).not.toMatch(/单选|多选/); // 栏头不写说明性用语

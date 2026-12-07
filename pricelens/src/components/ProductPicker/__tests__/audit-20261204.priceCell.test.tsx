@@ -18,6 +18,7 @@ import { buildProductTree, type BrandNode, type ModelNode, type RomramNode } fro
 import { formatPrice } from '../../../theme/tokens';
 import ProductPickerFlyout from '../ProductPickerModal';
 import { PRICE_MIN_W, cascadeFrameOf, priceCellW } from '../ProductCascade';
+import { G } from '../pickerGeometry';
 import { SlotUiProvider } from '../slotUi';
 
 beforeEach(() => {
@@ -173,7 +174,7 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
     expect(grid().length).toBe(4); // 前置：四列都在
     const usd = cascadeFrameOf(tree, 'usd');
     expect(configColW()).toBe(`${usd.romram}px`);
-    expect(panelPx()).toBe(Math.max(744, usd.total + 32));
+    expect(panelPx()).toBe(Math.max(G.panelW, usd.total + 32));
 
     actions!.set({ currency: 'local' });
     const local = cascadeFrameOf(tree, 'local');
@@ -181,7 +182,7 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
       if (configColW() !== `${local.romram}px`) throw new Error('切到本币后配置列宽没有按本币价格放宽');
     });
     expect(local.romram).toBeGreaterThan(usd.romram); // 前置：本币价更长，列宽确实该变
-    expect(panelPx()).toBe(Math.max(744, local.total + 32));
+    expect(panelPx()).toBe(Math.max(G.panelW, local.total + 32));
   });
 });
 

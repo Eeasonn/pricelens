@@ -108,8 +108,8 @@ export function writeCombos(combos: StoredCombo[]): void {
 }
 
 /** 模板数上限：存满后再存新的 = 替换最旧的（保存前在弹窗里提示，
- *  2026-12-04 审计修复 D-29；此前注释写的「放不下的收进『更多』下拉」在实现里不存在） */
-export const TEMPLATE_CAP = 8;
+ *  2026-12-04 审计修复 D-29；2026-12-07 扩充至 16 个并配模板栏折叠态）。 */
+export const TEMPLATE_CAP = 16;
 
 /** 主品集合签名（去重口径：只看主品，不看对比区/颜色） */
 export function comboSignature(cards: MainProduct[]): string {

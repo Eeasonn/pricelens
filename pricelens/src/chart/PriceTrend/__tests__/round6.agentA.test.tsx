@@ -278,16 +278,20 @@ describe('第六轮 E6：分离面板显隐 / 换位', () => {
     expect(screen.getByTestId('panel-move-next-c1')).toHaveProperty('disabled', false);
   });
 
-  it('一键隐藏：被隐藏面板从图上消失，出「显示全部」；恢复后按钮回流', () => {
+  it('按图隐藏合并入图例：隐藏后面板从图上消失、图例标「隐藏 N 图」，支持在图例内逐张或全部恢复', async () => {
     const { container } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     harness.chartProps = [];
     fireEvent.click(screen.getByTestId('panel-hide-c1'));
     const panels = latestPanels();
     expect(Object.keys(panels).some((k) => k.endsWith(':c1'))).toBe(false);
     expect(Object.keys(panels).some((k) => k.endsWith(':c2'))).toBe(true);
-    expect(screen.getByTestId('panels-show-all').textContent).toContain('显示全部');
-    fireEvent.click(screen.getByTestId('panels-show-all'));
-    expect(container.querySelectorAll('[data-testid^="panel-hide-"]').length).toBe(2);
+    expect(screen.queryByTestId('panels-show-all')).toBeNull();
+    expect(screen.getByTestId('legend-tools-trigger').textContent).toContain('隐藏 1 图');
+    fireEvent.click(screen.getByTestId('legend-tools-trigger'));
+    const restoreChip = await screen.findByTestId('legend-restore-chart-c1');
+    fireEvent.click(restoreChip);
+    await waitFor(() => expect(container.querySelectorAll('[data-testid^="panel-hide-"]').length).toBe(2));
+    expect(screen.getByTestId('legend-tools-trigger').textContent).not.toContain('隐藏');
   });
 
   it('至少保留一张可见：只剩一张时其隐藏按钮禁用（不可隐藏最后一张）', () => {
@@ -326,28 +330,32 @@ describe('第六轮 E6：分离面板显隐 / 换位', () => {
     expect(orderOf()).toEqual(['c1', 'c2']);
   });
 
-  it('分图图例按系列去重：两张卡共用同一竞品时清单里只出一行、计数按产品数（2026-12-04 审计 B-02）', async () => {
+  it('产品组图例按产品组分类并按唯一系列计数（共享竞品不重复计、无重复 key）', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const shared: ProductSelection = { modelId: 'APPLE-X', romram: '12GB+256GB', skuIds: [], platform: null };
     harness.mains = [
       { ...panelCard('c1', 'HUA-A'), compares: [shared] },
       { ...panelCard('c2', 'HUA-B'), compares: [shared] },
     ];
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    fireEvent.click(within(screen.getAllByTestId('legend-tools')[0]).getAllByRole('button')[0]);
-    const rows = await screen.findAllByTestId('legend-row');
-    expect(rows).toHaveLength(3); // HUA-A / HUA-B / APPLE-X（此前 4 行：APPLE-X 重复）
-    expect(screen.getByText(/共 3 条/)).toBeTruthy();
+    fireEvent.click(screen.getByTestId('legend-tools-trigger'));
+    const sections = await screen.findAllByTestId('legend-section');
+    expect(sections).toHaveLength(2);
+    expect(screen.getByText(/2 组 · 共 3 条/)).toBeTruthy();
+    expect(screen.getAllByTestId('legend-main-tag')).toHaveLength(2);
+    const dupKeys = errSpy.mock.calls.filter((args) => args.some((a) => typeof a === 'string' && a.includes('same key')));
+    expect(dupKeys).toHaveLength(0);
+    errSpy.mockRestore();
   });
 
-  it('隐藏后删掉那张面板 / 换选品：「显示全部」与计数只算当前还存在的卡，旧隐藏记录被裁掉（2026-12-04 审计 B-05）', async () => {
+  it('隐藏后删掉那张面板 / 换选品：图例「隐藏 N 图」与计数只算当前还存在的卡，旧隐藏记录被裁掉（2026-12-04 审计 B-05）', async () => {
     harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B'), panelCard('c3', 'HUA-C')];
     const { rerender } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     fireEvent.click(screen.getByTestId('panel-hide-c2'));
-    expect(screen.getByTestId('panels-show-all').textContent).toContain('1 张已隐藏');
-    // 删掉被隐藏的 c2：没有隐藏的面板了 → 按钮消失（此前仍写「1 张已隐藏」）
+    expect(screen.getByTestId('legend-tools-trigger').textContent).toContain('隐藏 1 图');
     harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c3', 'HUA-C')];
     rerender(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    await waitFor(() => expect(screen.queryByTestId('panels-show-all')).toBeNull());
+    await waitFor(() => expect(screen.getByTestId('legend-tools-trigger').textContent).not.toContain('隐藏'));
     expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.panelHidden') ?? '[]')).toEqual([]);
   });
 
@@ -356,11 +364,10 @@ describe('第六轮 E6：分离面板显隐 / 换位', () => {
     const { rerender } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     fireEvent.click(screen.getByTestId('panel-hide-c1'));
     fireEvent.click(screen.getByTestId('panel-hide-c2'));
-    expect(screen.getByTestId('panels-show-all').textContent).toContain('2 张已隐藏');
-    // 换选品：只剩 c1（它的隐藏记录还在）——此前它靠兜底显示、状态仍是「已隐藏」
+    expect(screen.getByTestId('legend-tools-trigger').textContent).toContain('隐藏 2 图');
     harness.mains = [panelCard('c1', 'HUA-A')];
     rerender(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    await waitFor(() => expect(screen.queryByTestId('panels-show-all')).toBeNull());
+    await waitFor(() => expect(screen.getByTestId('legend-tools-trigger').textContent).not.toContain('隐藏'));
     expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.panelHidden') ?? '[]')).toEqual([]);
   });
 });
@@ -478,7 +485,7 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
     expect(screen.getByTestId('column-hide-brand|HUAWEI').getAttribute('aria-label')).toBe('隐藏该列');
   });
 
-  it('隐藏到只剩 1 列：该列改为图内跟随鼠标浮卡（tipBand 撤销）；出「显示全部」；最后一张隐藏按钮禁用', async () => {
+  it('隐藏到只剩 1 列：该列改为图内跟随鼠标浮卡（tipBand 撤销）；图例标「隐藏 1 图」并可在图例恢复；最后一张隐藏按钮禁用', async () => {
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
     fireEvent.click(screen.getByTestId('column-hide-brand|HUAWEI'));
@@ -486,9 +493,11 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
       const alive = harness.chartProps.filter((p) => p.tipBand === undefined && typeof p.windowKey === 'string' && String(p.windowKey).split(':').length >= 3);
       expect(alive.length).toBeGreaterThan(0);
     });
-    expect(screen.getByTestId('columns-show-all').textContent).toContain('显示全部');
+    expect(screen.queryByTestId('columns-show-all')).toBeNull();
+    expect(screen.getByTestId('legend-tools-trigger').textContent).toContain('隐藏 1 图');
     expect(screen.getByTestId('column-hide-brand|APPLE')).toHaveProperty('disabled', true);
-    fireEvent.click(screen.getByTestId('columns-show-all'));
+    fireEvent.click(screen.getByTestId('legend-tools-trigger'));
+    fireEvent.click(await screen.findByTestId('legend-restore-chart-brand|HUAWEI'));
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
   });
 
@@ -591,10 +600,11 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(screen.queryByTestId('fix-mode-rail')).toBeNull();
     expect(screen.queryByTestId('fix-mode-enter')).toBeNull();
     expect(rightTags()).toEqual(['slot-previous', 'legend-tools', '更多显示选项']);
-    // 隐藏一列 → 「显示全部」是右簇第一项：翻页之前、图例之前
+    // 隐藏一列 → 图表控制合入图例，工具行不再插独立「显示全部」按钮
     fireEvent.click(screen.getByTestId('column-hide-brand|HUAWEI'));
-    await waitFor(() => expect(screen.getByTestId('columns-show-all')).toBeTruthy());
-    expect(rightTags()).toEqual(['columns-show-all', 'slot-previous', 'legend-tools', '更多显示选项']);
+    await waitFor(() => expect(screen.getByTestId('legend-tools-trigger').textContent).toContain('隐藏 1 图'));
+    expect(screen.queryByTestId('columns-show-all')).toBeNull();
+    expect(rightTags()).toEqual(['slot-previous', 'legend-tools', '更多显示选项']);
     // 「轴同步」：不在工具行；全页只出一枚，停在共享 Y 轴列里、轴的正下方（轴列的最后一个孩子）
     const syncs = screen.getAllByRole('button', { name: '轴同步' });
     expect(syncs.length).toBe(1);

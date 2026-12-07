@@ -351,7 +351,7 @@ const ADD_MAIN: CSSProperties = { height: 32, display: 'flex', alignItems: 'cent
 const ADD_MULTI: CSSProperties = { ...ADD_MAIN, padding: '0 14px', background: color.canvas, color: color.body };
 
 export default function GroupCardList({
-  cards, basis, scrollToEndKey, onOpenGroup, onCreateGroup, onSaveTemplate, onSwitchToGroup,
+  cards, basis, scrollToEndKey, onOpenGroup, onCreateGroup, onSaveTemplate, onSaveAllTemplate, onSwitchToGroup,
 }: {
   /** listCardsOf 产出（全部卡片，已按当前显示依据排好；全量渲染，列表上下滚动） */
   cards: ListCard[];
@@ -363,6 +363,8 @@ export default function GroupCardList({
   /** 添加产品组：单选（一个主品 + 手挑竞品）/ 多选（单品牌多主品，自动带出；Eason 2026-12-01 深夜） */
   onCreateGroup: (kind: 'single' | 'multi') => void;
   onSaveTemplate: (card: MainProduct) => void;
+  /** 模板栏「存为模板」按钮：默认勾选当前全部分组存为大模板 */
+  onSaveAllTemplate?: () => void;
   /** 品牌 / 合并只读视图下点击「去产品组编辑」切回产品组模式 */
   onSwitchToGroup?: () => void;
 }) {
@@ -418,7 +420,7 @@ export default function GroupCardList({
   // 卡片随面板宽排布，放不下的名称照旧省略号
   return (
     <div data-testid="group-card-list" style={{ padding: `8px ${G.panelPadX}px ${G.panelPadX}px`, display: 'flex', flexDirection: 'column', gap: 8, contain: 'inline-size' }}>
-      {!readOnly && <TemplateRow />}
+      {!readOnly && <TemplateRow onSaveCurrent={mains.length > 0 ? onSaveAllTemplate : undefined} />}
       {!readOnly && <MainsUndoBar />}
       {mains.length === 0 ? (
         <div data-testid="picker-empty" style={{ borderRadius: G.cardRadius, border: `1px solid ${color.hairline}`, padding: 24, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>

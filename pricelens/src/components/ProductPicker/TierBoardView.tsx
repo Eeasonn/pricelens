@@ -207,7 +207,7 @@ function ConfigChip({ model, shown, currency, onChoose }: { model: BoardModel; s
   );
 }
 
-/** 列栏头的品牌切换（点品牌名 → 列出全部品牌；每一列都能换） */
+/** 主关注品列的品牌切换（点品牌名 → 列出全部品牌；仅主列支持切换） */
 function BrandSwitch({ brand, brands, onChoose, label }: { brand: string; brands: string[]; onChoose: (brand: string) => void; label?: string }): ReactNode {
   const [open, setOpen] = useState(false);
   useTopEscClose(open, () => setOpen(false));
@@ -286,7 +286,7 @@ export default function TierBoardView({
   onToggleMain?: (sel: ProductSelection) => void;
   onToggleComp: (sel: ProductSelection) => void;
   onSwapConfig: (from: ProductSelection, to: ProductSelection) => void;
-  /** 给某一列指定品牌（目标品牌已在别的列时两列互换） */
+  /** 切换主关注品列品牌（非华为品牌时华为自动置于后续第 1 列） */
   onAssignBrand: (colIndex: number, brand: string) => void;
   onCompPageChange?: (page: number) => void;
   onClearSearch: () => void;
@@ -482,7 +482,18 @@ export default function TierBoardView({
   const bandSectionH = (band: string, si: number): number => (si > 0 ? 4 : 1) + BAND_LABEL_H + (maxRowsByBand.get(band) ?? 0) * G.rowH;
   const headCell = (col: BoardCol, i: number, flex?: string) => (
     <div key={`${i}-${col.brand}`} data-testid="tier-col-head" style={{ flex: flex ?? `0 0 ${colW}px`, height: G.brandHeadH, display: 'flex', alignItems: 'center', gap: 6, padding: `0 ${G.rowPadX}px`, borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`, background: col.main ? '#f3f8ff' : color.canvas, boxShadow: HEAD_EDGE, borderBottom: 'none', boxSizing: 'border-box' }}>
-      <BrandSwitch brand={col.brand} brands={brandsWithModels} onChoose={(b) => onAssignBrand(i, b)} label={col.main ? '主关注品品牌' : '竞品品牌'} />
+      {col.main ? (
+        <BrandSwitch brand={col.brand} brands={brandsWithModels} onChoose={(b) => onAssignBrand(0, b)} label="主关注品品牌" />
+      ) : (
+        <span
+          data-testid="tier-comp-brand"
+          title={brandLabelOf(col.brand)}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, height: 26, padding: '0 4px', color: color.ink, fontSize: 12, fontWeight: 600, minWidth: 0 }}
+        >
+          <BrandDot brand={col.brand} />
+          <span className="lpl-ellipsis">{brandLabelOf(col.brand)}</span>
+        </span>
+      )}
       {/* 栏头左侧标清主品锚点角色（绝不写「单选/多选」等说明性用语） */}
       {col.main && !multiMain && (
         <span data-testid="tier-main-tag" style={{ marginLeft: 'auto', fontSize: 10, fontWeight: 600, lineHeight: '16px', padding: '0 6px', borderRadius: 4, background: selectSoft, color: selectSoftInk, whiteSpace: 'nowrap' }}>主品</span>
