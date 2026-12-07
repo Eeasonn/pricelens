@@ -812,6 +812,100 @@ class CleanCheckTest(TempDataTest):
         q_after = self.store.adjudication_queue(queue='outlier', limit=50)['items']
         self.assertFalse(any(it['id'] in (p80_item['id'], m70_item['id']) for it in q_after))
 
+    def test_adjudication_consecutive_anomaly_weeks_deadlock_and_bridge_guard(self):
+        """连续异常周（如 W33/W34 连续误采低价互锁）同步识别正常候选；人工阶梯伪桥接与不能消除异常的候选不得误推。"""
+        rows = [dict(r) for r in self.store.tables['价格主表']]
+        tree = list(self.store.tables['产品树']) + [
+            tree_row('T0000010', '穿戴', 'XIAOMI', 'Redmi Watch 5', 'Redmi Watch', '否'),
+            tree_row('T0000011', '穿戴', 'XIAOMI', 'RampWatch', 'Redmi Watch', '否'),
+            tree_row('T0000012', '穿戴', 'XIAOMI', 'NoClearWatch', 'Redmi Watch', '否'),
+        ]
+        timet = list(self.store.tables['时间匹配'])
+        known_ws = {r['周'] for r in timet}
+        extra_weeks = [
+            ('2026W27', '2026-06-29', '2026-07-05'),
+            ('2026W28', '2026-07-06', '2026-07-12'),
+            ('2026W29', '2026-07-13', '2026-07-19'),
+            ('2026W30', '2026-07-20', '2026-07-26'),
+            ('2026W32', '2026-08-03', '2026-08-09'),
+            ('2026W33', '2026-08-10', '2026-08-16'),
+            ('2026W34', '2026-08-17', '2026-08-23'),
+            ('2026W35', '2026-08-24', '2026-08-30'),
+            ('2026W36', '2026-08-31', '2026-09-06'),
+            ('2026W44', '2026-10-26', '2026-11-01'),
+            ('2026W45', '2026-11-02', '2026-11-08'),
+        ]
+        blank_tm = {c: '' for c in T.TABLES['时间匹配']['columns']}
+        for idx_w, (w, s, e) in enumerate(extra_weeks, start=10):
+            if w not in known_ws:
+                timet.append(dict(blank_tm, 行ID=f'W{idx_w:07d}', 周=w, **{'起始日(周一)': s, '结束日(周日)': e}, 月=s[:7].replace('-', ''), 季='2026Q3'))
+
+        # 1) 连续异常周互锁：W27-W30=349, W32=349（中位=349）, W33=[185(规则误采低价), 313], W34=[189(规则误采低价), 319], W35=319, W36=319
+        for rid, wk, dt, p, color in (
+            ('P0009300', '2026W27', '2026-07-01', '349', 'Obsidian Black'),
+            ('P0009301', '2026W28', '2026-07-08', '349', 'Obsidian Black'),
+            ('P0009302', '2026W29', '2026-07-15', '349', 'Obsidian Black'),
+            ('P0009303', '2026W30', '2026-07-22', '349', 'Obsidian Black'),
+            ('P0009304', '2026W32', '2026-08-05', '349', 'Obsidian Black'),
+            ('P0009305', '2026W33', '2026-08-12', '185', 'Black'),
+            ('P0009306', '2026W33', '2026-08-10', '313', 'Obsidian Black'),
+            ('P0009307', '2026W34', '2026-08-19', '189', 'Black'),
+            ('P0009308', '2026W34', '2026-08-17', '319', 'Obsidian Black'),
+            ('P0009309', '2026W35', '2026-08-26', '319', 'Obsidian Black'),
+            ('P0009310', '2026W36', '2026-09-02', '319', 'Obsidian Black'),
+        ):
+            rows.append(dict(
+                price_row(rid, wk, dt, 'SA', '穿戴', 'XIAOMI', 'Redmi Watch 5', p, c1='', fx='3.75', platform='eXtra'),
+                颜色=color,
+                店铺='eXtra Official',
+            ))
+
+        # 2) 阶梯伪桥接防护：W44=100, W45=100, W46=[100(主选), 120(候选)], W47=140 -> 100→100→140 不能强切 120
+        for rid, wk, dt, p, color in (
+            ('P0009321', '2026W44', '2026-10-28', '100', 'Black'),
+            ('P0009322', '2026W45', '2026-11-04', '100', 'Black'),
+            ('P0009323', '2026W46', '2026-11-11', '100', 'Black'),
+            ('P0009324', '2026W46', '2026-11-12', '120', 'Silver'),
+            ('P0009325', '2026W47', '2026-11-18', '140', 'Black'),
+        ):
+            rows.append(dict(
+                price_row(rid, wk, dt, 'SA', '穿戴', 'XIAOMI', 'RampWatch', p, c1='', fx='3.75', platform='eXtra'),
+                颜色=color,
+                店铺='eXtra Official',
+            ))
+
+        # 3) 切换后仍不消除异常：W45=100, W46=[150(采信), 125(+25%>20%仍超环比)] -> 不推荐 125
+        rows.append(dict(price_row('P0009331', '2026W45', '2026-11-04', 'SA', '穿戴', 'XIAOMI', 'NoClearWatch', '100', c1='', fx='3.75', platform='eXtra'), 颜色='Black', 店铺='eXtra Official'))
+        rows.append(dict(price_row('P0009332', '2026W46', '2026-11-11', 'SA', '穿戴', 'XIAOMI', 'NoClearWatch', '150', c1='', fx='3.75', platform='eXtra'), 颜色='Black', 店铺='eXtra Official', 采信='是'))
+        rows.append(dict(price_row('P0009333', '2026W46', '2026-11-12', 'SA', '穿戴', 'XIAOMI', 'NoClearWatch', '125', c1='', fx='3.75', platform='eXtra'), 颜色='Silver', 店铺='eXtra Official'))
+
+        T.save_table(self.dir, '产品树', T.TABLES['产品树']['columns'], tree)
+        T.save_table(self.dir, '时间匹配', T.TABLES['时间匹配']['columns'], timet)
+        T.save_table(self.dir, '价格主表', PRICE_COLS, rows)
+        self.store = Store(self.dir)
+
+        rw_all = [it for it in self.store._build_adjudication_index()['items'] if it['model'] == 'Redmi Watch 5']
+        by_wk = {it['week']: it for it in rw_all}
+        self.assertEqual(by_wk['2026W33']['normalCandidateRowId'], 'P0009306')
+        self.assertEqual(by_wk['2026W34']['normalCandidateRowId'], 'P0009308')
+        self.assertEqual(by_wk['2026W32']['normalCandidateRowId'], '')
+        self.assertEqual(by_wk['2026W35']['normalCandidateRowId'], '')
+
+        q_out = {it['week']: it for it in self.store.adjudication_queue(queue='outlier', q='Redmi Watch 5', limit=50)['items']}
+        self.assertEqual(q_out['2026W33']['normalCandidateRowId'], 'P0009306')
+        self.assertEqual(q_out['2026W34']['normalCandidateRowId'], 'P0009308')
+
+        res = self.store.adjudication_batch_switch_normal([by_wk['2026W33']['id'], by_wk['2026W34']['id']], operator='admin')
+        self.assertEqual(res['switched'], 2)
+        self.assertEqual(self.store.adjudication_queue(queue='outlier', q='Redmi Watch 5', limit=50)['items'], [])
+        self.assertEqual(self.store.adjudication_queue(queue='mom', q='Redmi Watch 5', limit=50)['items'], [])
+
+        ramp_items = {it['week']: it for it in self.store.adjudication_queue(queue='mom', q='RampWatch', limit=20)['items']}
+        self.assertEqual(ramp_items['2026W46']['normalCandidateRowId'], '')
+
+        nc_items = {it['week']: it for it in self.store.adjudication_queue(queue='mom', q='NoClearWatch', limit=20)['items']}
+        self.assertEqual(nc_items['2026W46']['normalCandidateRowId'], '')
+
 
 # ---------------- 服务器：账号 / 401 / 接口 ----------------
 

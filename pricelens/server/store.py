@@ -1293,6 +1293,128 @@ class Store:
             ),
         )
 
+    @classmethod
+    def _solve_series_normal_candidates(cls, priced_entries, group_rows_by_id, implausibly_low_by_gid, out_med, outlier_f, mom_lim):
+        """对同一平台×SKU 时序用维特比 DP 求解全局正常候选路径，打破连续异常周互锁并防阶梯伪桥接。"""
+        has_work = any(
+            len(group_rows_by_id[item['id']]) >= 2 and (('outlier' in item['anomalyKinds']) or ('mom' in item['anomalyKinds']))
+            for item, _, _ in priced_entries
+        )
+        if not has_work or not priced_entries:
+            return {}
+
+        states_per_w = []
+        for item, pk_row, pk_p in priced_entries:
+            gid = item['id']
+            low_ids = implausibly_low_by_gid.get(gid) or ()
+            pk_id = item['pickedRowId']
+            pk_out = 1 if (pk_id in low_ids or (out_med and not ((out_med / outlier_f) <= pk_p <= (out_med * outlier_f)))) else 0
+            pk_bundle = 1 if (pk_row.get('是否套装') or '').strip() == '是' else 0
+            w_states = [(pk_id, pk_p, True, pk_out, pk_bundle, cls._row_id_sort_key(pk_id), pk_row)]
+
+            seen_kinds = item['anomalyKinds']
+            g_rows = group_rows_by_id[gid]
+            if len(g_rows) >= 2 and (('outlier' in seen_kinds) or ('mom' in seen_kinds)):
+                alt_by_price = {}
+                for r in g_rows:
+                    rid = (r.get('行ID') or '').strip()
+                    rp = cls._local_price(r)
+                    if not rid or rid == pk_id or rid in low_ids or rp is None or rp <= 0:
+                        continue
+                    if abs(rp - pk_p) <= 1e-6:
+                        continue
+                    if out_med and not ((out_med / outlier_f) <= rp <= (out_med * outlier_f)):
+                        continue
+                    is_bundle = 1 if (r.get('是否套装') or '').strip() == '是' else 0
+                    rk = cls._row_id_sort_key(rid)
+                    p_key = round(rp, 6)
+                    cand = (rid, rp, False, 0, is_bundle, rk, r)
+                    cur_best = alt_by_price.get(p_key)
+                    if cur_best is None or (is_bundle, rk) < (cur_best[4], cur_best[5]):
+                        alt_by_price[p_key] = cand
+                w_states.extend(alt_by_price.values())
+            states_per_w.append(w_states)
+
+        m = len(states_per_w)
+        dp = []
+        back = []
+        for i in range(m):
+            cur_dp = []
+            cur_back = []
+            for j, st in enumerate(states_per_w[i]):
+                _, rp, is_pk, is_out, is_bundle, _, _ = st
+                sw = 0 if is_pk else 1
+                med_d = abs(math.log(rp / out_med)) if (out_med and out_med > 0) else 0.0
+                if i == 0:
+                    cur_dp.append((is_out, 0, sw, 0.0, round(med_d, 6), is_bundle, rp))
+                    cur_back.append(-1)
+                else:
+                    best_cost = None
+                    best_prev = 0
+                    for k, prev_st in enumerate(states_per_w[i - 1]):
+                        pc = dp[i - 1][k]
+                        pp = prev_st[1]
+                        mom = 1 if abs(rp / pp - 1.0) > mom_lim else 0
+                        tv = abs(math.log(rp / pp))
+                        cost = (
+                            pc[0] + is_out,
+                            pc[1] + mom,
+                            pc[2] + sw,
+                            round(pc[3] + tv, 6),
+                            round(pc[4] + med_d, 6),
+                            pc[5] + is_bundle,
+                            pc[6] + rp,
+                        )
+                        if best_cost is None or cost < best_cost:
+                            best_cost = cost
+                            best_prev = k
+                    cur_dp.append(best_cost)
+                    cur_back.append(best_prev)
+            dp.append(cur_dp)
+            back.append(cur_back)
+
+        chosen_idx = [0] * m
+        chosen_idx[-1] = min(range(len(dp[-1])), key=lambda j: dp[-1][j])
+        for i in range(m - 1, 0, -1):
+            chosen_idx[i - 1] = back[i][chosen_idx[i]]
+
+        # 不动点后校验：回退人工阶梯伪桥接，以及切换后并未严格减少极值/环比异常数的候选
+        changed = True
+        while changed:
+            changed = False
+            for i in range(m):
+                j = chosen_idx[i]
+                if j == 0:
+                    continue
+                pk_st = states_per_w[i][0]
+                ch_st = states_per_w[i][j]
+                pk_p = pk_st[1]
+                ch_p = ch_st[1]
+                prev_p = states_per_w[i - 1][chosen_idx[i - 1]][1] if i > 0 else None
+                next_p = states_per_w[i + 1][chosen_idx[i + 1]][1] if i + 1 < m else None
+                if pk_st[3] == 0 and prev_p and next_p:
+                    tv_orig = abs(math.log(pk_p / prev_p)) + abs(math.log(next_p / pk_p))
+                    tv_new = abs(math.log(ch_p / prev_p)) + abs(math.log(next_p / ch_p))
+                    if tv_new >= tv_orig - 0.02:
+                        chosen_idx[i] = 0
+                        changed = True
+                        continue
+                orig_mom = (1 if (prev_p and abs(pk_p / prev_p - 1.0) > mom_lim) else 0) + (
+                    1 if (next_p and abs(next_p / pk_p - 1.0) > mom_lim) else 0
+                )
+                new_mom = (1 if (prev_p and abs(ch_p / prev_p - 1.0) > mom_lim) else 0) + (
+                    1 if (next_p and abs(next_p / ch_p - 1.0) > mom_lim) else 0
+                )
+                if (ch_st[3], new_mom) >= (pk_st[3], orig_mom):
+                    chosen_idx[i] = 0
+                    changed = True
+
+        return {
+            priced_entries[i][0]['id']: states_per_w[i][chosen_idx[i]]
+            for i in range(m)
+            if chosen_idx[i] != 0
+        }
+
     def _build_adjudication_index(self):
         with self.lock:
             if self._adj_cache is not None:
@@ -1341,6 +1463,9 @@ class Store:
             group_rows_by_id = {}
             group_series_key = {}
             group_week_sku_key = {}
+            implausibly_low_by_gid = {}
+            picked_by_gid = {}
+            fallback_base_by_gid = {}
             all_items = []
             multi_groups = 0
             spread_groups = 0
@@ -1436,86 +1561,30 @@ class Store:
                     if rid and rp is not None and rp > 0 and self._implausibly_low(r, rp, median_deal=med, ref_price_usd=ref_usd):
                         implausibly_low_ids.add(rid)
 
+                # 初始周边参考（随后按同序列全局 DP 去污染后重算正常基线与正常替代候选）
                 w_picked_map = series_picked_by_week.get(sk, {})
                 sorted_ws = sorted(w_picked_map)
                 before_ws = [w for w in sorted_ws if w < week]
                 after_ws = [w for w in sorted_ws if w > week]
                 neighbor_vals = [w_picked_map[w] for w in (before_ws[-2:] + after_ws[:2])]
-                prev_p = w_picked_map[before_ws[-1]] if before_ws else None
-                next_p = w_picked_map[after_ws[0]] if after_ws else None
 
                 wk_sku = (cc, week, *gk[3:])
                 peer_vals = [p for pf_k, p in peer_picked_by_wk_sku.get(wk_sku, {}).items() if pf_k != platform]
                 mk_cfg = (cc, currency, brand, model, c1, c2)
                 other_model_vals = [p for w_k, pf_k, p in model_picked_prices.get(mk_cfg, ()) if not (w_k == week and pf_k == platform)]
 
-                baseline = None
-                if neighbor_vals:
-                    baseline = V.median(neighbor_vals)
-                elif peer_vals:
-                    baseline = V.median(peer_vals)
+                fallback_base = None
+                if peer_vals:
+                    fallback_base = V.median(peer_vals)
                 elif len(other_model_vals) >= 2:
-                    baseline = V.median(other_model_vals)
+                    fallback_base = V.median(other_model_vals)
                 elif med:
-                    baseline = med
+                    fallback_base = med
+
+                baseline = V.median(neighbor_vals) if neighbor_vals else fallback_base
 
                 picked_id = (actual_picked.get('行ID') or '') if actual_picked else ''
                 picked_p = self._local_price(actual_picked) if actual_picked else None
-
-                def _mom_err(px):
-                    errs = [abs(px / ref - 1.0) for ref in (prev_p, next_p) if ref and ref > 0]
-                    return max(errs) if errs else 0.0
-
-                normal_cand = None
-                if baseline and baseline > 0 and len(g_rows) >= 2:
-                    cur_in_outlier_band = (
-                        picked_p is not None
-                        and picked_p > 0
-                        and picked_id not in implausibly_low_ids
-                        and (baseline / outlier_f) <= picked_p <= (baseline * outlier_f)
-                    )
-                    cur_dist = abs(math.log(picked_p / baseline)) if (picked_p and picked_p > 0) else float('inf')
-                    # 仅当当前主选自身超出阈值（或相邻同环比异常且自身明显偏离基线 > mom_lim）才建议切换，避免误切正常周
-                    cur_needs_switch = (
-                        not cur_in_outlier_band
-                        or (('outlier' in seen_kinds) and not cur_in_outlier_band)
-                        or (('mom' in seen_kinds) and cur_dist > mom_lim)
-                    )
-                    if cur_needs_switch:
-                        scored = []
-                        cur_mom_err = _mom_err(picked_p) if (picked_p and picked_p > 0) else float('inf')
-                        for r in g_rows:
-                            rid = (r.get('行ID') or '').strip()
-                            rp = self._local_price(r)
-                            if not rid or rid == picked_id or rid in implausibly_low_ids:
-                                continue
-                            if rp is None or rp <= 0:
-                                continue
-                            if not ((baseline / outlier_f) <= rp <= (baseline * outlier_f)):
-                                continue
-                            if ('mom' in seen_kinds) and (prev_p or next_p):
-                                r_mom_err = _mom_err(rp)
-                                if r_mom_err > mom_lim and r_mom_err >= cur_mom_err * 0.9:
-                                    continue
-                            r_dist = abs(math.log(rp / baseline))
-                            if cur_in_outlier_band and (r_dist + 0.05 >= cur_dist):
-                                continue
-                            is_bundle = 1 if (r.get('是否套装') or '').strip() == '是' else 0
-                            scored.append((round(r_dist / 0.02), r_dist, is_bundle, rp, self._row_id_sort_key(rid), r))
-                        if scored:
-                            scored.sort(key=lambda t: t[:5])
-                            normal_cand = scored[0][-1]
-
-                norm_rid = (normal_cand.get('行ID') or '').strip() if normal_cand else ''
-                norm_price = self._local_price(normal_cand) if normal_cand else None
-                norm_label = ''
-                if normal_cand:
-                    norm_label = (
-                        (normal_cand.get('颜色') or '').strip()
-                        or (normal_cand.get('店铺') or '').strip()
-                        or (normal_cand.get('版本说明') or '').strip()
-                        or norm_rid
-                    )
 
                 item = {
                     'id': gid,
@@ -1542,9 +1611,9 @@ class Store:
                     'adoptedRowId': (adopted_row.get('行ID') or '') if adopted_row else '',
                     'pickedRowId': picked_id,
                     'rulePickedRowId': (rule_picked.get('行ID') or '') if rule_picked else '',
-                    'normalCandidateRowId': norm_rid,
-                    'normalCandidatePrice': norm_price,
-                    'normalCandidateLabel': norm_label,
+                    'normalCandidateRowId': '',
+                    'normalCandidatePrice': None,
+                    'normalCandidateLabel': '',
                     'baselinePrice': round(baseline, 2) if (baseline and baseline > 0) else None,
                     'anomalyKinds': seen_kinds,
                     'anomalyLabels': seen_labels,
@@ -1555,6 +1624,65 @@ class Store:
                 group_rows_by_id[gid] = g_rows
                 group_series_key[gid] = sk
                 group_week_sku_key[gid] = wk_sku
+                implausibly_low_by_gid[gid] = implausibly_low_ids
+                picked_by_gid[gid] = (actual_picked, picked_p)
+                fallback_base_by_gid[gid] = fallback_base
+
+            # 同国家×币种×型号×配置1-2 历史中位（与 clean_issues 极值口径完全一致）
+            outlier_med_by_mk = {
+                mk: V.median([p for _, _, p in vals])
+                for mk, vals in model_picked_prices.items()
+                if vals
+            }
+            series_items = defaultdict(list)
+            for item in all_items:
+                gid = item['id']
+                pk_row, pk_p = picked_by_gid[gid]
+                if pk_row is not None and pk_p is not None and pk_p > 0:
+                    series_items[group_series_key[gid]].append((item, pk_row, pk_p))
+
+            for entries in series_items.values():
+                entries.sort(key=lambda t: t[0]['week'])
+                sample_it = entries[0][0]
+                sample_gf = sample_it['groupFilters']
+                mk_s = (
+                    sample_it['cc'],
+                    sample_it['currency'],
+                    sample_it['brand'],
+                    sample_it['model'],
+                    sample_gf['配置1'],
+                    sample_gf['配置2'],
+                )
+                out_med = outlier_med_by_mk.get(mk_s)
+                solved = self._solve_series_normal_candidates(
+                    entries, group_rows_by_id, implausibly_low_by_gid, out_med, outlier_f, mom_lim,
+                )
+                if solved:
+                    clean_p_by_w = {
+                        it['week']: (solved[it['id']][1] if it['id'] in solved else pk_p)
+                        for it, _, pk_p in entries
+                    }
+                    sorted_cws = sorted(clean_p_by_w)
+                    for it, _, _ in entries:
+                        gid = it['id']
+                        w = it['week']
+                        bws = [wk for wk in sorted_cws if wk < w][-2:]
+                        aws = [wk for wk in sorted_cws if wk > w][:2]
+                        c_neighbors = [clean_p_by_w[wk] for wk in (bws + aws)]
+                        new_base = V.median(c_neighbors) if c_neighbors else fallback_base_by_gid.get(gid)
+                        if new_base and new_base > 0:
+                            it['baselinePrice'] = round(new_base, 2)
+                        ch = solved.get(gid)
+                        if ch is not None:
+                            norm_rid, norm_price, _, _, _, _, norm_row = ch
+                            it['normalCandidateRowId'] = norm_rid
+                            it['normalCandidatePrice'] = norm_price
+                            it['normalCandidateLabel'] = (
+                                (norm_row.get('颜色') or '').strip()
+                                or (norm_row.get('店铺') or '').strip()
+                                or (norm_row.get('版本说明') or '').strip()
+                                or norm_rid
+                            )
 
             stats = {
                 'totalRows': len(rows),
