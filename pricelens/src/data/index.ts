@@ -12,6 +12,7 @@ import type {
   DimBenchmark,
   DimBrandOrder,
   DimChannel,
+  DimDefaultPresentation,
   DimFx,
   DimProduct,
   DimPromo,
@@ -36,6 +37,7 @@ import fxJson from './dim_fx.json';
 import promoJson from './dim_promo.json';
 import benchmarkJson from './dim_benchmark.json';
 import brandOrderJson from './dim_brandOrder.json';
+import defaultPresentationJson from './dim_default_presentation.json';
 import tierJson from './dim_tier.json';
 import packB64 from './fact_pack_gzip.b64.txt?raw';
 import salesPrevGenB64 from './sales_prevgen_gzip.b64.txt?raw';
@@ -48,6 +50,7 @@ export const dimFx = fxJson as unknown as DimFx[];
 export const dimPromo = promoJson as unknown as DimPromo[];
 export const dimBenchmark = benchmarkJson as unknown as DimBenchmark[];
 export const dimBrandOrder = brandOrderJson as unknown as DimBrandOrder[];
+export const dimDefaultPresentation = defaultPresentationJson as unknown as DimDefaultPresentation[];
 export const dimTier = tierJson as unknown as DimTier;
 
 interface FactPack {
@@ -184,6 +187,21 @@ function validateDimFields(dims: PricelensDataPack['dims']): string | null {
     for (let i = 0; i < dims.brandOrder.length; i++) {
       const row = dims.brandOrder[i] as unknown as Record<string, unknown>;
       if (!isStrArray(row.brands)) return `维表 brandOrder 第 ${i + 1} 行的 brands 应为字符串数组`;
+    }
+  }
+  if (dims.defaultPresentation != null) {
+    if (!Array.isArray(dims.defaultPresentation)) return '维表 defaultPresentation 应为数组';
+    for (let i = 0; i < dims.defaultPresentation.length; i++) {
+      const row: unknown = dims.defaultPresentation[i];
+      if (!isPlainObject(row)) return `维表 defaultPresentation 第 ${i + 1} 行不是对象`;
+      if (!isNonEmptyStr(row.country_code)) return `维表 defaultPresentation 第 ${i + 1} 行的 country_code 应为非空字符串`;
+      if (!isNonEmptyStr(row.industry)) return `维表 defaultPresentation 第 ${i + 1} 行的 industry 应为非空字符串`;
+      if (!isFiniteNum(row.sort)) return `维表 defaultPresentation 第 ${i + 1} 行的 sort 应为数值`;
+      if (!isNonEmptyStr(row.own_model_id)) return `维表 defaultPresentation 第 ${i + 1} 行的 own_model_id 应为非空字符串`;
+      if (!isStr(row.own_romram)) return `维表 defaultPresentation 第 ${i + 1} 行的 own_romram 应为字符串`;
+      if (!isStrArray(row.own_sku_ids)) return `维表 defaultPresentation 第 ${i + 1} 行的 own_sku_ids 应为字符串数组`;
+      if (!isStrArray(row.competitor_sku_ids)) return `维表 defaultPresentation 第 ${i + 1} 行的 competitor_sku_ids 应为字符串数组`;
+      if (row.note !== undefined && !isStr(row.note)) return `维表 defaultPresentation 第 ${i + 1} 行的 note 应为字符串`;
     }
   }
   return null;
@@ -341,6 +359,8 @@ export interface PricelensDataPack {
     tier: DimTier;
     /** 对比品牌顺序配置；旧包没有这一段 = 没有配置（按字母序） */
     brandOrder?: DimBrandOrder[];
+    /** 国家产业默认呈现；旧包没有这一段 = 空（回退 dimRegion.default_own_models） */
+    defaultPresentation?: DimDefaultPresentation[];
   };
   factPackB64: string;
   /** 销量表列式 gzip 包（服务端 v2.1 起与静态包同构，优先于明文 sales 对象） */
@@ -510,6 +530,9 @@ export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['
     replaceInPlace(dimPromo, dims.promo);
     replaceInPlace(dimBenchmark, dims.benchmark);
     replaceInPlace(dimBrandOrder, Array.isArray(dims.brandOrder) ? dims.brandOrder : []);
+    if (Array.isArray(dims.defaultPresentation)) {
+      replaceInPlace(dimDefaultPresentation, dims.defaultPresentation);
+    }
     // tier = 对象（ladders/labels），按键在位替换；不走 Object.assign（会命中 __proto__ setter）
     if (dims.tier !== dimTier) {
       const nextTier = dims.tier as unknown as Record<string, unknown>;

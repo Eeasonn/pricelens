@@ -304,8 +304,8 @@ describe('C-02 未保存的改动不会被这些入口悄悄丢掉', () => {
   });
 });
 
-describe('C-03 缺周清单', () => {
-  it('列出缺周问题，并可按缺口把缺的周逐周生成补采任务（已有待补采任务的周跳过）', async () => {
+describe('C-03 缺数清单', () => {
+  it('列出缺数问题，并可按缺口把缺的周逐周生成补采任务（已有待补采任务的周跳过），也支持全选批量生成', async () => {
     h.rows = [
       row('G', '2026W45', '1', '12+256GB', '', 'OZON', '61000'),
       row('P1', '2026W48', '1', '12+256GB', '', 'OZON', '69990'),
@@ -329,7 +329,12 @@ describe('C-03 缺周清单', () => {
     expect(upserts[0]['状态']).toBe('待补采');
     expect(upserts[0]['平台']).toBe('OZON');
     expect(upserts[0]['型号']).toBe('M1');
-    expect(upserts[0]['原因']).toContain('缺周补采');
+    expect(upserts[0]['原因']).toContain('缺数补采');
+
+    // 全选 + 批量生成补采任务
+    fireEvent.click(within(modal).getByTestId('gap-select-all'));
+    fireEvent.click(within(modal).getByTestId('gap-batch-make-tasks'));
+    await waitFor(() => expect(taskWrites().length).toBe(2));
   });
 });
 
@@ -533,13 +538,15 @@ describe('C-07 / C-08 / C-09 / C-11 / C-12 / C-21', () => {
     expect(dev.style.color).not.toBe(normalized(color.warningInk));
   });
 
-  it('静态只读版没有异常检测：不摆「只看异常」与异常类型', async () => {
+  it('静态只读版没有异常检测与写操作：不摆「只看异常」、异常类型与批量编辑工具栏', async () => {
     h.server = false;
     renderPage();
     await screen.findAllByText('M1');
     expect(screen.queryByTestId('only-issues')).toBeNull();
     expect(screen.queryByTestId('kind-chips')).toBeNull();
     expect(screen.queryByTestId('gap-list-open')).toBeNull();
+    expect(screen.queryByTestId('table-batch-edit-btn')).toBeNull();
+    expect(screen.queryByTestId('batch-menu')).toBeNull();
   });
 });
 

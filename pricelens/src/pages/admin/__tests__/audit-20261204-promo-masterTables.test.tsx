@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
-import type { QueryParams, QueryResult, TableRow } from '../../../data/adminApi';
+import type { TableRow } from '../../../data/adminApi';
 
 vi.mock('../../../data/serviceMode', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../data/serviceMode')>();
@@ -25,7 +25,7 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
 import PromoPage from '../PromoPage';
 import MasterTablesPage, { appendTierToRow, validateTierLadderRow, validateTimeMappingRow } from '../MasterTablesPage';
 import { dimRegion } from '../../../data';
-import { fetchAllRows, importFile, queryTable, refreshPack, writeRows } from '../../../data/adminApi';
+import { fetchAllRows, importFile, refreshPack, writeRows } from '../../../data/adminApi';
 
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
@@ -269,7 +269,7 @@ describe('MasterTablesPage 校验与组件回归（C-54 / C-55 / C-57 / C-07 / C
     });
   });
 
-  it('C-57 / C-55: 时间匹配子页「共 N 周」只出现一遍，且非周一日期保存被拦', async () => {
+  it('C-57: 时间匹配子页「共 N 周」只出现一遍，且严格只读无新增/编辑/删除/导入入口', async () => {
     const timeRows: TableRow[] = [
       { 行ID: 'W0000001', 周: '2026W48', '起始日(周一)': '2026-11-23', '结束日(周日)': '2026-11-29', 月: '202611', 季: '2026Q4' },
       { 行ID: 'W0000002', 周: '2026W47', '起始日(周一)': '2026-11-16', '结束日(周日)': '2026-11-22', 月: '202611', 季: '2026Q4' },
@@ -290,31 +290,24 @@ describe('MasterTablesPage 校验与组件回归（C-54 / C-55 / C-57 / C-07 / C
 
     // 「共 2 周」全屏仅出现一次
     expect(screen.getAllByText('共 2 周')).toHaveLength(1);
-
-    // 改起始日为周二 → 保存被拦
-    fireEvent.click(screen.getAllByRole('button', { name: '编辑起始日(周一)' })[0]);
-    const startInput = await screen.findByLabelText('起始日(周一)');
-    fireEvent.change(startInput, { target: { value: '2026-11-24' } });
-    fireEvent.blur(startInput);
-    fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ }));
-
-    await waitFor(() => expect(screen.getByText(/不是周一/)).toBeTruthy());
-    expect(writeRows).not.toHaveBeenCalled();
+    expect(screen.getByTestId('time-mapping-readonly-banner').textContent).toContain('时间由价格主表自动推导 · 只读查看');
+    expect(screen.queryByRole('button', { name: /新增周次/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: '编辑起始日(周一)' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '导入 时间匹配' })).toBeNull();
+    expect(screen.queryByTestId('admin-dirty-bar')).toBeNull();
   });
 
-  it('C-07: 链接运营表搜索框连敲字符时，先发慢请求迟到不覆盖后发快请求', async () => {
-    let resolveFirst!: (v: QueryResult) => void;
-    let resolveSecond!: (v: QueryResult) => void;
-    let calls = 0;
-    vi.mocked(queryTable).mockImplementation((_table, params?: QueryParams) => {
-      calls += 1;
-      if (params?.q === 'a') {
-        return new Promise((res) => { resolveFirst = res; });
-      }
-      if (params?.q === 'ab') {
-        return new Promise((res) => { resolveSecond = res; });
-      }
-      return Promise.resolve({ total: 0, rows: [], columns: [] });
+  it('会话存储残留旧页签名称（链接运营表 / 销量表）时安全回退到首个有效页签', async () => {
+    try {
+      window.sessionStorage.setItem('LPL3.admin.masterTab', '销量表');
+    } catch {
+      /* 存储不可用 */
+    }
+    vi.mocked(fetchAllRows).mockResolvedValue({
+      total: 1,
+      rows: [{ 行ID: 'C0000001', 国家编码: 'AE', 国家名: '阿联酋', 区域: '中东非', 币种: 'AED', 默认平台: 'Amazon' }],
+      columns: [],
     });
 
     render(
@@ -323,30 +316,9 @@ describe('MasterTablesPage 校验与组件回归（C-54 / C-55 / C-57 / C-07 / C
       </AntdApp>,
     );
 
-    fireEvent.click(screen.getByText('链接运营表'));
-    const searchInput = await screen.findByLabelText('搜索链接运营表');
-    fireEvent.change(searchInput, { target: { value: 'a' } });
-    fireEvent.change(searchInput, { target: { value: 'ab' } });
-
-    await waitFor(() => expect(calls).toBeGreaterThanOrEqual(3));
-    // 后发的 'ab' 先返回
-    resolveSecond({
-      total: 1,
-      rows: [{ 行ID: 'L2', 国家: 'AE', 产业: '手机', 平台: 'Amazon', 品牌: 'APPLE', 型号: 'NEW_MODEL_AB', 采集行数: '5' }],
-      columns: [],
-    });
-    await waitFor(() => expect(screen.getByText('NEW_MODEL_AB')).toBeTruthy());
-
-    // 先发的 'a' 迟到 → 被丢弃，不覆盖
-    resolveFirst({
-      total: 1,
-      rows: [{ 行ID: 'L1', 国家: 'AE', 产业: '手机', 平台: 'Noon', 品牌: 'SAMSUNG', 型号: 'STALE_MODEL_A', 采集行数: '1' }],
-      columns: [],
-    });
-    await waitFor(() => {
-      expect(screen.getByText('NEW_MODEL_AB')).toBeTruthy();
-      expect(screen.queryByText('STALE_MODEL_A')).toBeNull();
-    });
+    await screen.findByText('Amazon');
+    expect(screen.queryByText('链接运营表')).toBeNull();
+    expect(screen.queryByText('销量表')).toBeNull();
   });
 
   it('C-02: 国家默认平台有未保存草稿时，快捷导入完成刷新前先确认，取消则保留草稿', async () => {

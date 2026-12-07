@@ -177,34 +177,47 @@ describe('D-20 · 多选添加：每个主品的组只带自己的竞品', () =>
 
 describe('D-21 · 对当前主品点「按价格相近」：预览 = 写入结果', () => {
   it('勾一个没有竞品配置的主品，点它小框里的「按价格相近」→ 添加出来的这一组带上价格相近的竞品', async () => {
+    // 2026-12-07 手机已全部初始化对标；切到 RU IoT 检验无对标主品的「按价格相近」预览与写入
+    window.history.replaceState(null, '', '/?p=dashboard&c=RU&i=iot');
     mountFlyout();
     await screen.findByTestId('group-card-list');
     const { trail, mainCol } = await openMulti();
 
-    // 依次勾主品，直到找到一个「暂无竞品配置」且点了价格相近后确实有推荐的主品（它此刻就是当前主品）
+    // 依次勾尚未在看板里的无对标主品，点它小框里的「按价格相近」直到找到有价格相近推荐的型号
+    const iotModels = buildProductTree('iot', CC).flatMap((b) => b.series.flatMap((s) => s.models));
+    const existingNames = new Set(
+      latest!.mains.map((c) => iotModels.find((m) => m.modelId === c.main?.modelId)?.label ?? '').filter(Boolean),
+    );
     let checked = 0;
     let found = false;
     for (const box of within(mainCol).getAllByRole('checkbox')) {
-      checked += 1;
+      const labelName = (box.getAttribute('aria-label') ?? '').replace(/^主品\s+/, '');
+      if (existingNames.has(labelName)) continue;
       fireEvent.click(box);
       const priceBtn = within(lastBox(trail)).queryByTestId('multi-trail-price');
-      if (!priceBtn) continue;
+      if (!priceBtn) {
+        fireEvent.click(box); // 已有对标的跳过并取消，保持 netAdded 可控
+        continue;
+      }
       fireEvent.click(priceBtn);
       try {
         await waitFor(() => {
           if (within(lastBox(trail)).getAllByTestId('multi-trail-comp').length === 0) throw new Error('价格相近没有推荐');
         }, { timeout: 1500 });
+        checked += 1;
         found = true;
         break;
       } catch {
-        fireEvent.click(within(lastBox(trail)).getByTestId('multi-trail-price')); // 这个主品没有推荐：取消，继续找
+        fireEvent.click(within(lastBox(trail)).getByTestId('multi-trail-price'));
+        fireEvent.click(box); // 无推荐则取消勾选
       }
     }
     expect(found).toBe(true); // 前置：真实数据里有这样的主品
 
-    const groups = await applyAll(checked);
-    const group = groups[groups.length - 1]; // 最后勾的 = 当前主品
-    // 修复前：小框里有竞品，添加出来的这一组却是空的
+    const before = latest!.mains.length;
+    fireEvent.click(screen.getByTestId('picker-apply'));
+    await waitFor(() => expect(latest!.mains.length).toBeGreaterThanOrEqual(before + checked));
+    const group = latest!.mains[latest!.mains.length - 1];
     expect(group.compares.length).toBeGreaterThan(0);
     expect(group.compares.every((c) => group.compareSources?.[selKey(c)] === 'tier')).toBe(true); // 来源登记为价格相近
   });
@@ -212,6 +225,7 @@ describe('D-21 · 对当前主品点「按价格相近」：预览 = 写入结�
 
 describe('多选添加 · 已勾主品换配置（报告未列，同处顺带）', () => {
   it('给已勾主品换一个配置 → 添加出来的组用的是新配置', async () => {
+    window.history.replaceState(null, '', '/?p=dashboard&main=own-huawei-mate-x6__12%2B512GB');
     mountFlyout();
     await screen.findByTestId('group-card-list');
     const { mainCol } = await openMulti();
@@ -219,6 +233,7 @@ describe('多选添加 · 已勾主品换配置（报告未列，同处顺带）
     let checked = 0;
     let chosenText = '';
     for (const box of within(mainCol).getAllByRole('checkbox')) {
+      if ((box.getAttribute('aria-label') ?? '').includes('Mate X6')) continue;
       checked += 1;
       fireEvent.click(box);
       const chip = within(mainCol).queryByTestId('tier-board-config-chip');

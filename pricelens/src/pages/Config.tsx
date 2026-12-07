@@ -1,8 +1,8 @@
 // ============================================================
 // 数据管理台（Direction B · 矩阵全景台）：
 // 页头下左侧 196px 精简分组导航轨（窄屏 <900px 自动折为顶部横向换行条）：
-//  · 日常维护：产品覆盖 · 竞品对标 · 大促档期 · 价格明细
-//  · 基础配置：国家与基础表 · 对比品牌顺序
+//  · 日常维护：产品覆盖 · 竞品对标 · 销量明细 · 大促档期 · 价格明细
+//  · 基础配置：国家产业默认呈现 · 国家与基础表 · 对比品牌顺序
 //  · 运营与安全（仅服务器模式 & admin）：访问运营 · 账号与权限 · 备份恢复
 // 保留 ?s= URL 同步、confirmLeave 离开守卫、lazyAdmin 自愈加载、ADMIN_SECTIONS 导出。
 // operator 可访问日常维护与基础配置，运营与安全组仅对 admin 展示。
@@ -16,6 +16,8 @@ import {
   CalendarOutlined,
   DatabaseOutlined,
   HistoryOutlined,
+  LayoutOutlined,
+  LineChartOutlined,
   OrderedListOutlined,
   SwapOutlined,
   TableOutlined,
@@ -46,8 +48,10 @@ import './admin/adminShell.css';
 
 const ProductTreePage = lazyAdmin(() => import('./admin/ProductTreePage'));
 const BenchmarkPage = lazyAdmin(() => import('./admin/BenchmarkPage'));
+const SalesDetailPage = lazyAdmin(() => import('./admin/SalesDetailPage'));
 const PromoPage = lazyAdmin(() => import('./admin/PromoPage'));
 const PriceDetailPage = lazyAdmin(() => import('./admin/PriceDetailPage'));
+const DefaultPresentationPage = lazyAdmin(() => import('./admin/DefaultPresentationPage'));
 const MasterTablesPage = lazyAdmin(() => import('./admin/MasterTablesPage'));
 const BrandOrderPage = lazyAdmin(() => import('./admin/BrandOrderPage'));
 const AnalyticsPage = lazyAdmin(() => import('./admin/AnalyticsPage'));
@@ -57,8 +61,10 @@ const BackupsPage = lazyAdmin(() => import('./admin/BackupsPage'));
 export const ADMIN_SECTIONS = [
   { key: 'tree', label: '产品覆盖', group: 'daily' },
   { key: 'benchmark', label: '竞品对标', group: 'daily' },
+  { key: 'sales', label: '销量明细', group: 'daily' },
   { key: 'promo', label: '大促档期', group: 'daily' },
   { key: 'price', label: '价格明细', group: 'daily' },
+  { key: 'defaults', label: '国家产业默认呈现', group: 'config' },
   { key: 'master', label: '国家与基础表', group: 'config' },
   { key: 'brands', label: '对比品牌顺序', group: 'config' },
   { key: 'analytics', label: '访问运营', group: 'ops' },
@@ -80,8 +86,10 @@ const GROUP_ORDER: NavGroupKey[] = ['daily', 'config', 'ops'];
 const SECTION_ICONS: Record<AdminSection, ReactNode> = {
   tree: <AppstoreOutlined style={{ fontSize: 13 }} />,
   benchmark: <SwapOutlined style={{ fontSize: 13 }} />,
+  sales: <LineChartOutlined style={{ fontSize: 13 }} />,
   promo: <CalendarOutlined style={{ fontSize: 13 }} />,
   price: <TableOutlined style={{ fontSize: 13 }} />,
+  defaults: <LayoutOutlined style={{ fontSize: 13 }} />,
   master: <DatabaseOutlined style={{ fontSize: 13 }} />,
   brands: <OrderedListOutlined style={{ fontSize: 13 }} />,
   analytics: <BarChartOutlined style={{ fontSize: 13 }} />,
@@ -210,15 +218,16 @@ export default function Config() {
     return () => window.removeEventListener(ADMIN_BADGE_EVENT, onBadge);
   }, []);
 
-  // 服务器模式首次挂载拉取轻量待办计数：价格明细候选价差组数 + 默认范围竞品对标未配数
+  // 服务器模式首次挂载拉取轻量待办计数：价格明细核心异常（缺数 + 环比异常 + 离均值差过大）+ 默认范围竞品对标未配数
   useEffect(() => {
     if (staticRO || !canAccessAdmin(role)) return;
     let cancelled = false;
     void Promise.resolve()
-      .then(() => fetchAdjudicationQueue({ queue: 'spread', limit: 1 }))
+      .then(() => fetchAdjudicationQueue({ queue: 'outlier', limit: 1 }))
       .then((res) => {
-        if (!cancelled && res?.stats) {
-          setBadges((prev) => ({ ...prev, priceSpread: res.stats.spreadGroups }));
+        if (!cancelled && res?.queueCounts) {
+          const coreCount = (res.queueCounts.gap ?? 0) + (res.queueCounts.mom ?? 0) + (res.queueCounts.outlier ?? 0);
+          setBadges((prev) => ({ ...prev, priceSpread: coreCount }));
         }
       })
       .catch(() => {});
@@ -417,8 +426,10 @@ export default function Config() {
               <Suspense fallback={<Spin style={{ display: 'block', margin: `${space.xl}px auto` }} />}>
                 {activeSection === 'tree' && <ProductTreePage />}
                 {activeSection === 'benchmark' && <BenchmarkPage canEdit={canEdit} />}
+                {activeSection === 'sales' && <SalesDetailPage canEdit={canEdit} />}
                 {activeSection === 'promo' && <PromoPage canEdit={canEdit} />}
                 {activeSection === 'price' && <PriceDetailPage canEdit={canEdit} filters={priceFilters} onFiltersChange={setPriceFilters} />}
+                {activeSection === 'defaults' && <DefaultPresentationPage canEdit={canEdit} />}
                 {activeSection === 'master' && <MasterTablesPage canEdit={canEdit} />}
                 {activeSection === 'brands' && <BrandOrderPage canEdit={canEdit} />}
                 {activeSection === 'analytics' && allowAnalytics && <AnalyticsPage />}

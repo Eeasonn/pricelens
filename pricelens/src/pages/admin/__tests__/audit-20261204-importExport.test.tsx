@@ -27,6 +27,8 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
   return {
     ...actual,
     importFile: vi.fn(),
+    previewRawPriceFile: vi.fn(),
+    applyRawPriceClean: vi.fn(),
     queryTable: vi.fn(async () => ({ total: 10, rows: [], columns: [] })),
     refreshPack: vi.fn(async () => ({ ok: true, reason: null })),
     restoreBackup: vi.fn(async () => ({ restored: ['大促表'], preRestoreBackupId: 'BK-PRE' })),
@@ -35,7 +37,17 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
 });
 
 import OtherTablesIO, { ImportPanel } from '../ImportExportPage';
-import { AdminApiError, downloadExport, importFile, refreshPack, restoreBackup, type ImportResult } from '../../../data/adminApi';
+import {
+  AdminApiError,
+  applyRawPriceClean,
+  downloadExport,
+  importFile,
+  previewRawPriceFile,
+  refreshPack,
+  restoreBackup,
+  type ImportResult,
+  type RawCleanPreview,
+} from '../../../data/adminApi';
 
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
@@ -245,5 +257,148 @@ describe('ImportExportPage 审计回归', () => {
     });
     // 拖拽区不再锁死在 busy 状态
     expect(document.body.textContent).toContain('把导出的模板改好后拖到这里');
+  });
+
+  it('原始全量表支持增量 / 仅追加 / 整表替换模式切换与整表替换风险确认入库', async () => {
+    const basePrev: RawCleanPreview = {
+      sheet: '全量数据',
+      columns: ['行ID', '周', '型号'],
+      columnMapping: [{ source: '型号', target: '型号' }],
+      totalRawRows: 4,
+      cleanedCount: 4,
+      reviewCount: 0,
+      updateMode: 'incremental',
+      incrementalSummary: {
+        totalCleaned: 4,
+        insertedNew: 1,
+        updatedExisting: 1,
+        unchangedExisting: 2,
+        skippedExisting: 0,
+        duplicateInFile: 0,
+      },
+      entityCheck: {
+        newCountries: [],
+        newProducts: [],
+        similarProducts: [],
+        newPlatforms: [],
+        summary: { totalRows: 4, newCountryCount: 0, newProductCount: 0, similarProductCount: 0, newPlatformCount: 0 },
+      },
+      validationSummary: { update: 1, new: 1, unchanged: 0, error: 0 },
+      validationErrors: [],
+      cleanedSample: [],
+      reviewSample: [],
+    };
+    vi.mocked(previewRawPriceFile)
+      .mockResolvedValueOnce(basePrev)
+      .mockResolvedValueOnce({
+        ...basePrev,
+        updateMode: 'append_only',
+        incrementalSummary: { totalCleaned: 4, insertedNew: 1, updatedExisting: 0, unchangedExisting: 0, skippedExisting: 3, duplicateInFile: 0 },
+        validationSummary: { update: 0, new: 1, unchanged: 0, error: 0 },
+      })
+      .mockResolvedValueOnce({
+        ...basePrev,
+        updateMode: 'replace',
+        validationSummary: { update: 0, new: 4, unchanged: 0, error: 0 },
+      });
+    vi.mocked(applyRawPriceClean).mockResolvedValueOnce({
+      results: [],
+      summary: { update: 0, new: 4, unchanged: 0, error: 0 },
+      backupId: 'BK-RAW-REP',
+      updateMode: 'replace',
+      incrementalSummary: basePrev.incrementalSummary,
+    });
+
+    render(
+      <AntdApp>
+        <ImportPanel tables={['价格主表']} defaultTable="价格主表" canEdit />
+      </AntdApp>,
+    );
+
+    fireEvent.click(screen.getByText('原始全量表智能清洗'));
+    uploadFile('raw.xlsx');
+
+    await screen.findByTestId('raw-incremental-summary');
+    expect(screen.getByTestId('raw-apply-clean').textContent).toContain('2');
+
+    // 切仅追加新行
+    fireEvent.click(screen.getByText('仅追加新行'));
+    await waitFor(() => expect(previewRawPriceFile).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('raw-apply-clean').textContent).toContain('1');
+
+    // 切整表替换：需勾选确认框后才可提交
+    fireEvent.click(screen.getByText('整表替换'));
+    await waitFor(() => expect(previewRawPriceFile).toHaveBeenCalledTimes(3));
+    const applyBtn = screen.getByTestId('raw-apply-clean') as HTMLButtonElement;
+    expect(applyBtn.disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('raw-replace-confirm'));
+    expect(applyBtn.disabled).toBe(false);
+    fireEvent.click(applyBtn);
+
+    await waitFor(() =>
+      expect(applyRawPriceClean).toHaveBeenCalledWith(
+        expect.any(File),
+        expect.objectContaining({ updateMode: 'replace' }),
+        expect.objectContaining({ mode: 'replace', updateMode: 'replace', partial: false }),
+      ),
+    );
+    await screen.findByText('导入完成');
+  });
+
+  it('原始全量表存在校验错误行时支持局部入库（partial: true）', async () => {
+    vi.mocked(previewRawPriceFile).mockResolvedValueOnce({
+      sheet: '全量数据',
+      columns: ['行ID', '周', '型号'],
+      columnMapping: [{ source: '型号', target: '型号' }],
+      totalRawRows: 3,
+      cleanedCount: 3,
+      reviewCount: 0,
+      updateMode: 'incremental',
+      incrementalSummary: {
+        totalCleaned: 3,
+        insertedNew: 2,
+        updatedExisting: 0,
+        unchangedExisting: 0,
+        skippedExisting: 0,
+        duplicateInFile: 0,
+      },
+      entityCheck: {
+        newCountries: [],
+        newProducts: [],
+        similarProducts: [],
+        newPlatforms: [],
+        summary: { totalRows: 3, newCountryCount: 0, newProductCount: 0, similarProductCount: 0, newPlatformCount: 0 },
+      },
+      validationSummary: { update: 0, new: 2, unchanged: 0, error: 1 },
+      validationErrors: [{ line: 4, rowId: '', status: 'error', reasons: ['缺少系列'], suggestions: [] }],
+      cleanedSample: [],
+      reviewSample: [],
+    });
+    vi.mocked(applyRawPriceClean).mockResolvedValueOnce({
+      results: [],
+      summary: { update: 0, new: 2, unchanged: 0, error: 1 },
+      backupId: 'BK-RAW-PARTIAL',
+    });
+
+    render(
+      <AntdApp>
+        <ImportPanel tables={['价格主表']} defaultTable="价格主表" canEdit />
+      </AntdApp>,
+    );
+
+    fireEvent.click(screen.getByText('原始全量表智能清洗'));
+    uploadFile('raw-err.xlsx');
+
+    const partialBtn = await screen.findByTestId('raw-apply-partial');
+    expect((screen.getByTestId('raw-apply-clean') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(partialBtn);
+
+    await waitFor(() =>
+      expect(applyRawPriceClean).toHaveBeenCalledWith(
+        expect.any(File),
+        expect.any(Object),
+        expect.objectContaining({ mode: 'upsert', updateMode: 'incremental', partial: true }),
+      ),
+    );
   });
 });

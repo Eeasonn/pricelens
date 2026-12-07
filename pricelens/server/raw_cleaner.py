@@ -7,6 +7,7 @@ import csv
 import difflib
 import io
 import re
+import unicodedata
 from collections import defaultdict
 from datetime import date, timedelta
 
@@ -80,6 +81,155 @@ _ASCII_INT_RE = re.compile(r'^[0-9]+$')
 _MEM_SPEC_RE = re.compile(r'(?<![A-Za-z0-9])([0-9]{1,3}\s*\+\s*[0-9]{1,4}\s*(?:GB|TB)|[0-9]{1,4}\s*(?:GB|TB))(?![A-Za-z0-9])', re.I)
 _WATCH_SPEC_RE = re.compile(r'(?<![0-9])([0-9]{2}(?:\.[0-9]+)?\s*mm)(?![A-Za-z0-9])', re.I)
 _PCT_STRIP_RE = re.compile(r'%+$')
+_MODEL_TOKEN_RE = re.compile(r'[a-z0-9+]+(?:\.[0-9]+)?|[\u4e00-\u9fff]+')
+_GEN_NUM_RE = re.compile(r'(?<![0-9.])([0-9]+)(?![0-9.]|mm\b|gb\b|tb\b|hz\b|mah\b|w\b)', re.I)
+_NUMERIC_PRICE_COLS = frozenset({
+    '汇率(本币/美元)', '平台成交价', '平台划线价', '折扣率', '平台成交价(美元)', '平台划线价(美元)',
+})
+_VALID_UPDATE_MODES = ('incremental', 'append_only', 'replace')
+
+# 通用品牌中英文别名归一化（只规范品牌词本身，不含任何具体型号/国家/平台名录）
+_BRAND_ALIASES = {
+    '华为': 'HUAWEI',
+    'huawei': 'HUAWEI',
+    '苹果': 'APPLE',
+    'apple': 'APPLE',
+    '三星': 'SAMSUNG',
+    'samsung': 'SAMSUNG',
+    '荣耀': 'HONOR',
+    'honor': 'HONOR',
+    '小米': 'XIAOMI',
+    'xiaomi': 'XIAOMI',
+}
+_BRAND_ALIAS_GROUPS = defaultdict(list)
+for _alias_k, _alias_v in _BRAND_ALIASES.items():
+    _BRAND_ALIAS_GROUPS[_alias_v].append(_alias_k)
+    if _alias_v.lower() not in _BRAND_ALIAS_GROUPS[_alias_v]:
+        _BRAND_ALIAS_GROUPS[_alias_v].append(_alias_v.lower())
+
+
+def normalize_brand_alias(raw_brand, known_brands=None):
+    """品牌别名归一化（如中文/大小写写法 -> 标准品牌码）；未知品牌保持原值去空白。"""
+    s = str(raw_brand or '').strip()
+    if not s:
+        return ''
+    canon = _BRAND_ALIASES.get(s.lower()) or _BRAND_ALIASES.get(V.nk(s))
+    if known_brands:
+        target = canon or s
+        t_low = target.lower()
+        t_nk = V.nk(target)
+        for kb in known_brands:
+            if kb == target or kb.lower() == t_low or (t_nk and V.nk(kb) == t_nk):
+                return kb
+    return canon or s
+
+
+def strip_brand_prefix(model_text, *brands):
+    """剥离型号开头的重复品牌前缀（支持品牌及其已知别名），若剥离后为空则保留原值。"""
+    txt = re.sub(r'\s+', ' ', str(model_text or '').strip())
+    if not txt:
+        return ''
+    prefixes = []
+    seen = set()
+    for b in brands:
+        bs = str(b or '').strip()
+        if not bs:
+            continue
+        canon = normalize_brand_alias(bs)
+        cands = [bs, canon, *_BRAND_ALIAS_GROUPS.get(canon, ())]
+        for p in cands:
+            ps = str(p or '').strip()
+            if ps and ps.lower() not in seen:
+                seen.add(ps.lower())
+                prefixes.append(ps)
+    if not prefixes:
+        return txt
+    prefixes.sort(key=len, reverse=True)
+    for p in prefixes:
+        has_cjk = any('\u4e00' <= ch <= '\u9fff' for ch in p)
+        sep = r'[\s\-_/·:：]*' if has_cjk else r'[\s\-_/·:：]+'
+        m = re.match(rf'^{re.escape(p)}{sep}(.+)$', txt, re.I)
+        if m and m.group(1).strip():
+            return m.group(1).strip()
+    return txt
+
+
+def _tokenize_model(text):
+    norm = unicodedata.normalize('NFKC', str(text or '')).lower().replace('英寸', '').replace("'", '').replace('"', '')
+    return _MODEL_TOKEN_RE.findall(norm)
+
+
+def _bigram_dice(a, b):
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    if len(a) < 2 or len(b) < 2:
+        return 1.0 if a == b else 0.0
+    ba = defaultdict(int)
+    bb = defaultdict(int)
+    for i in range(len(a) - 1):
+        ba[a[i:i + 2]] += 1
+    for i in range(len(b) - 1):
+        bb[b[i:i + 2]] += 1
+    overlap = sum(min(cnt, bb[g]) for g, cnt in ba.items())
+    return (2.0 * overlap) / (len(a) - 1 + len(b) - 1)
+
+
+def _combined_similarity(a_text, b_text):
+    """组合字符序列相似度（SequenceMatcher / Bigram Dice）与有序词集合 Jaccard，覆盖词序调换与空白差异。"""
+    a_nk = V.nk(a_text)
+    b_nk = V.nk(b_text)
+    if not a_nk or not b_nk:
+        return 0.0
+    if a_nk == b_nk:
+        return 1.0
+    seq_sim = difflib.SequenceMatcher(None, a_nk, b_nk).ratio()
+    dice_sim = _bigram_dice(a_nk, b_nk)
+    char_sim = max(seq_sim, dice_sim)
+    ta = _tokenize_model(a_text)
+    tb = _tokenize_model(b_text)
+    if ta and tb:
+        sa, sb = set(ta), set(tb)
+        jaccard = len(sa & sb) / len(sa | sb)
+        sorted_a = ''.join(sorted(ta))
+        sorted_b = ''.join(sorted(tb))
+        sorted_char = max(difflib.SequenceMatcher(None, sorted_a, sorted_b).ratio(), _bigram_dice(sorted_a, sorted_b))
+        token_sim = 0.5 * jaccard + 0.5 * sorted_char
+        return max(char_sim, 0.3 * char_sim + 0.7 * token_sim)
+    return char_sim
+
+
+def _generation_signature(text):
+    norm = re.sub(r'\s+', ' ', unicodedata.normalize('NFKC', str(text or '')).lower().strip())
+    nums = []
+
+    def _repl(m):
+        nums.append(int(m.group(1)))
+        return '{N}'
+
+    skel = re.sub(r'\s+', ' ', _GEN_NUM_RE.sub(_repl, norm)).strip()
+    return skel, nums
+
+
+def is_generation_sibling(a_text, b_text):
+    """相邻代际守卫：检测是否仅末尾代际整数相差一个代际步长（如 17 vs 18、6 vs 7、70 vs 80）。"""
+    skel_a, nums_a = _generation_signature(a_text)
+    skel_b, nums_b = _generation_signature(b_text)
+    if not skel_a or skel_a != skel_b or not nums_a or len(nums_a) != len(nums_b):
+        return False
+    diffs = [i for i, (x, y) in enumerate(zip(nums_a, nums_b)) if x != y]
+    if len(diffs) != 1 or diffs[0] != len(nums_a) - 1:
+        return False
+    x, y = nums_a[diffs[0]], nums_b[diffs[0]]
+    d = abs(x - y)
+    if d == 1 and max(x, y) <= 2100:
+        return True
+    if d == 10 and x % 10 == 0 and y % 10 == 0 and 10 <= min(x, y) and max(x, y) <= 200:
+        return True
+    if d == 100 and x % 100 == 0 and y % 100 == 0 and 100 <= min(x, y) and max(x, y) <= 900:
+        return True
+    return False
 
 _MATERIAL_RULES = (
     (re.compile(r'钛金属|钛合金|titanium', re.I), '钛金属'),
@@ -424,47 +574,79 @@ def _product_index(store_tables):
 
 
 def _match_similar_product(ind, brand, model, cands):
-    """按 型号 nk / 传播名 nk / 同产业同品牌模糊相似度匹配疑似同款，返回去重后的候选列表。"""
+    """按 型号 nk / 传播名 nk / 剥离品牌前缀 / 组合模糊相似度 / 同产业跨品牌 匹配疑似同款，并标记相邻代际新品。"""
     m_nk = V.nk(model)
-    bm_nk = V.nk(f'{brand} {model}'.strip())
     if not m_nk:
         return []
-    b_low = brand.lower()
+    canon_brand = normalize_brand_alias(brand)
+    stripped_model = strip_brand_prefix(model, brand, canon_brand)
+    ms_nk = V.nk(stripped_model)
+    bm_nk = V.nk(f'{brand} {model}'.strip())
+    cbm_nk = V.nk(f'{canon_brand} {stripped_model}'.strip()) if canon_brand else ''
     hits = {}
 
-    def add_hit(c, match_type, score):
-        key = (c['brand'], c['model'], match_type)
+    def add_hit(c, match_type, score, *, is_gen_sibling=False, is_cross_brand=False):
+        key = (c['brand'], c['model'])
+        sc = round(float(score), 3)
         prev = hits.get(key)
-        if prev is None or score > prev['score']:
-            hits[key] = {
+        if prev is None or sc > prev['score'] or (sc == prev['score'] and prev.get('isCrossBrand') and not is_cross_brand):
+            entry = {
                 'brand': c['brand'],
                 'model': c['model'],
                 'marketingName': c['marketingName'],
                 'series': c['series'],
                 'matchType': match_type,
-                'score': round(float(score), 3),
+                'score': sc,
+                'isGenerationSibling': bool(is_gen_sibling),
+                'isCrossBrand': bool(is_cross_brand),
             }
+            if is_gen_sibling:
+                entry['hint'] = '可能为相邻代际新品（非误拼）'
+            hits[key] = entry
 
     for c in cands:
         same_ind = not ind or not c['industry'] or ind == c['industry']
         if not same_ind:
             continue
-        same_brand = not b_low or not c['brand'] or b_low == c['brand'].lower()
-        if c['_model_nk'] and m_nk == c['_model_nk'] and same_brand:
-            add_hit(c, 'exact_nk', 1.0)
-            continue
-        if c['_mkt_nk'] and (m_nk == c['_mkt_nk'] or (bm_nk and bm_nk == c['_mkt_nk'])):
-            if same_brand or (b_low and b_low in c['_mkt_nk']):
-                add_hit(c, 'marketing_name', 0.98)
-                continue
-        if same_brand:
-            best = difflib.SequenceMatcher(None, m_nk, c['_model_nk']).ratio() if c['_model_nk'] else 0.0
-            if c['_mkt_nk']:
-                best = max(best, difflib.SequenceMatcher(None, m_nk, c['_mkt_nk']).ratio())
-            if best >= 0.78:
-                add_hit(c, 'fuzzy', best)
+        c_canon_brand = normalize_brand_alias(c['brand'])
+        same_brand = not canon_brand or not c_canon_brand or canon_brand == c_canon_brand
+        c_model_stripped = strip_brand_prefix(c['model'], c['brand'], c_canon_brand)
+        c_mkt_stripped = strip_brand_prefix(c['marketingName'], c['brand'], c_canon_brand) if c['marketingName'] else ''
+        cs_nk = V.nk(c_model_stripped)
+        cmkt_s_nk = V.nk(c_mkt_stripped)
+        gen_sib = is_generation_sibling(stripped_model, c_model_stripped)
 
-    ordered = sorted(hits.values(), key=lambda x: (-x['score'], x['model']))
+        if same_brand:
+            if c['_model_nk'] and m_nk == c['_model_nk']:
+                add_hit(c, 'exact_nk', 1.0, is_gen_sibling=False, is_cross_brand=False)
+                continue
+            if c['_mkt_nk'] and (
+                m_nk == c['_mkt_nk']
+                or (bm_nk and bm_nk == c['_mkt_nk'])
+                or (cbm_nk and cbm_nk == c['_mkt_nk'])
+                or (ms_nk and cmkt_s_nk and ms_nk == cmkt_s_nk)
+            ):
+                add_hit(c, 'marketing_name', 0.98, is_gen_sibling=gen_sib, is_cross_brand=False)
+                continue
+            if ms_nk and cs_nk and ms_nk == cs_nk and not gen_sib:
+                add_hit(c, 'exact_nk', 0.96, is_gen_sibling=False, is_cross_brand=False)
+                continue
+            best = _combined_similarity(stripped_model, c_model_stripped)
+            if c_mkt_stripped:
+                best = max(best, _combined_similarity(stripped_model, c_mkt_stripped))
+            if best >= 0.78:
+                add_hit(c, 'fuzzy', best, is_gen_sibling=gen_sib, is_cross_brand=False)
+        else:
+            # 同产业跨品牌相近匹配（score >= 0.85），用于捕获品牌归属录入偏差
+            raw_cross = strip_brand_prefix(model, brand, canon_brand, c['brand'], c_canon_brand)
+            best = _combined_similarity(raw_cross, c_model_stripped)
+            if c_mkt_stripped:
+                best = max(best, _combined_similarity(raw_cross, c_mkt_stripped))
+            if best >= 0.85:
+                gen_sib_cross = is_generation_sibling(raw_cross, c_model_stripped)
+                add_hit(c, 'cross_brand', min(0.95, best), is_gen_sibling=gen_sib_cross, is_cross_brand=True)
+
+    ordered = sorted(hits.values(), key=lambda x: (-x['score'], 1 if x.get('isCrossBrand') else 0, x['model']))
     return ordered[:5]
 
 
@@ -484,10 +666,11 @@ def _extract_row_products(table, row):
     return [(ind, brand, model)] if model else []
 
 
-def build_entity_check(table, rows_with_line, store_tables):
+def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models=None):
     """通用实体核对：检查新增国家、新增产品、疑似同款异名（匹配 产品树.型号 与 产品树.传播名）与新平台。"""
     by_code, by_name_nk, by_ccy, country_recs = _country_index(store_tables)
     exact_triple, exact_pair, prod_cands = _product_index(store_tables)
+    confirmed_set = {str(x).strip() for x in (confirmed_new_models or ()) if str(x).strip()}
     known_platforms = {
         ((r.get('国家编码') or '').strip(), (r.get('平台') or '').strip())
         for r in (store_tables.get('价格主表') or [])
@@ -552,7 +735,8 @@ def build_entity_check(table, rows_with_line, store_tables):
                     continue
                 cands = _match_similar_product(ind, brand, model, prod_cands)
                 gk = (ind, brand, model)
-                if cands:
+                is_confirmed_new = any(k in confirmed_set for k in (f'{ind}|{brand}|{model}', f'{brand}|{model}', model))
+                if cands and not is_confirmed_new:
                     entry = similar_products.setdefault(gk, {
                         'industry': ind,
                         'brand': brand,
@@ -571,6 +755,7 @@ def build_entity_check(table, rows_with_line, store_tables):
                         'model': model,
                         'rowCount': 0,
                         'sampleLines': [],
+                        **({'confirmed': True} if is_confirmed_new else {}),
                     })
                     entry['rowCount'] += 1
                     if line is not None and len(entry['sampleLines']) < 5:
@@ -623,12 +808,29 @@ def _normalize_crawl_date(raw):
 
 
 def _resolve_country_for_raw(raw_country, raw_ccy, by_code, by_name_nk, decisions):
+    new_countries = (decisions or {}).get('newCountries')
+    if new_countries is None:
+        new_countries = {}
+    elif not isinstance(new_countries, dict):
+        raise ValueError('decisions.newCountries 必须是对象')
     cmap = (decisions or {}).get('countryMap')
     if cmap is None:
         cmap = {}
     elif not isinstance(cmap, dict):
         raise ValueError('decisions.countryMap 必须是对象')
     raw_text = str(raw_country or '').strip()
+    declared_new = new_countries.get(raw_text) if raw_text else None
+    if isinstance(declared_new, dict):
+        code = str(declared_new.get('code') or '').strip().upper()
+        if code:
+            rec = by_code.get(code) or {}
+            return {
+                'code': rec.get('code') or code,
+                'name': str(declared_new.get('name') or rec.get('name') or raw_text).strip(),
+                'region': str(declared_new.get('region') or rec.get('region') or '').strip(),
+                'currency': str(declared_new.get('currency') or rec.get('currency') or raw_ccy or '').strip(),
+                'is_new': code not in by_code,
+            }
     mapped = cmap.get(raw_text) if raw_text else None
     if isinstance(mapped, dict):
         code = str(mapped.get('code') or '').strip()
@@ -650,6 +852,40 @@ def _resolve_country_for_raw(raw_country, raw_ccy, by_code, by_name_nk, decision
     if rec:
         return {**rec, 'is_new': False}
     return None
+
+
+def _price_rows_equal(new_row, old_row):
+    """比较清洗后的价格主表行与表内已有同业务键行是否在可变字段上完全一致（忽略 行ID 与 采信）。"""
+    for col in PRICE_STD_COLUMNS:
+        if col in ('行ID', '采信'):
+            continue
+        nv = (new_row.get(col) or '').strip()
+        ov = (old_row.get(col) or '').strip()
+        if col in _NUMERIC_PRICE_COLS:
+            if not nv and not ov:
+                continue
+            fn = V.parse_float(nv)
+            fo = V.parse_float(ov)
+            if fn is not None and fo is not None:
+                if abs(fn - fo) <= 1e-6 * max(1.0, abs(fn), abs(fo)):
+                    continue
+                return False
+            if nv != ov:
+                return False
+        elif col == '采集日期':
+            dn = V.normalize_date(nv) or nv
+            do = V.normalize_date(ov) or ov
+            if dn != do:
+                return False
+        elif col == '版本':
+            if (nv or '1') != (ov or '1'):
+                return False
+        elif col == '是否套装':
+            if (nv or '否') != (ov or '否'):
+                return False
+        elif nv != ov:
+            return False
+    return True
 
 
 def _clean_discount(raw_val, local_num, rrp_num):
@@ -726,6 +962,28 @@ def clean_raw_upload(data, store_tables, decisions=None):
         series_map = {}
     elif not isinstance(series_map, dict):
         raise ValueError('decisions.seriesMap 必须是对象')
+    new_countries_map = decisions.get('newCountries')
+    if new_countries_map is None:
+        new_countries_map = {}
+    elif not isinstance(new_countries_map, dict):
+        raise ValueError('decisions.newCountries 必须是对象')
+    confirmed_new_raw = decisions.get('confirmedNewProducts')
+    if confirmed_new_raw is None:
+        confirmed_new_raw = []
+    elif not isinstance(confirmed_new_raw, (list, tuple, set)):
+        raise ValueError('decisions.confirmedNewProducts 必须是数组')
+    confirmed_new_set = {str(x).strip() for x in confirmed_new_raw if str(x).strip()}
+    confirmed_plat_raw = decisions.get('confirmedNewPlatforms')
+    if confirmed_plat_raw is None:
+        confirmed_plat_raw = []
+    elif not isinstance(confirmed_plat_raw, (list, tuple, set)):
+        raise ValueError('decisions.confirmedNewPlatforms 必须是数组')
+    confirmed_plat_set = {str(x).strip() for x in confirmed_plat_raw if str(x).strip()}
+    update_mode = decisions.get('updateMode')
+    if update_mode is None:
+        update_mode = 'incremental'
+    elif not isinstance(update_mode, str) or update_mode not in _VALID_UPDATE_MODES:
+        raise ValueError('decisions.updateMode 只能是 incremental / append_only / replace')
     auto_declare_new = bool(decisions.get('autoDeclareNew', False))
     skip_raw = decisions.get('skipLines')
     if skip_raw is None:
@@ -747,7 +1005,15 @@ def clean_raw_upload(data, store_tables, decisions=None):
     cleaned_with_line = []
     review_rows = []
     unresolved_countries = set()
-    out_cols = list(PRICE_TEMPLATE_COLUMNS if auto_declare_new else PRICE_STD_COLUMNS)
+    need_extra_cols = (
+        auto_declare_new
+        or bool(confirmed_new_set)
+        or bool(new_countries_map)
+        or bool(series_map)
+        or bool(confirmed_plat_set)
+    )
+    out_cols = list(PRICE_TEMPLATE_COLUMNS if need_extra_cols else PRICE_STD_COLUMNS)
+    known_brands = catalogs.get('brands') or set()
 
     for line_no, raw_r in numbered:
         if line_no in skip_lines:
@@ -764,18 +1030,19 @@ def clean_raw_upload(data, store_tables, decisions=None):
 
         raw_ind = cell(raw_r, '品类') or cell(raw_r, '产业')
         ind = _normalize_industry(raw_ind)
-        brand = cell(raw_r, '品牌')
+        raw_brand = cell(raw_r, '品牌')
+        brand = normalize_brand_alias(raw_brand, known_brands)
         model = cell(raw_r, '型号')
         series_val = cell(raw_r, '系列')
 
-        # 用户已确认的同款映射（支持 ind|brand|model、brand|model、model 三级查找）
+        # 用户已确认的同款映射（支持 ind|brand|model、brand|model、model 三级查找，兼容归一化前后品牌）
         mapped_model = None
-        for mk in (f'{ind}|{brand}|{model}', f'{brand}|{model}', model):
+        for mk in (f'{ind}|{brand}|{model}', f'{ind}|{raw_brand}|{model}', f'{brand}|{model}', f'{raw_brand}|{model}', model):
             if mk in model_map:
                 mapped_model = model_map[mk]
                 break
         if isinstance(mapped_model, dict):
-            brand = str(mapped_model.get('brand') or brand).strip()
+            brand = normalize_brand_alias(str(mapped_model.get('brand') or brand).strip(), known_brands)
             model = str(mapped_model.get('model') or model).strip()
         elif isinstance(mapped_model, str) and mapped_model.strip():
             model = mapped_model.strip()
@@ -794,7 +1061,12 @@ def clean_raw_upload(data, store_tables, decisions=None):
                 platform = canon_plat
         store_name = cell(raw_r, '显示店铺名称') or cell(raw_r, '店铺名称') or cell(raw_r, '店铺')
         fx_raw = cell(raw_r, '汇率') or cell(raw_r, '汇率(本币/美元)')
-        ccy = (country_info['currency'] if country_info and country_info.get('currency') else raw_ccy).strip()
+        cat_cinfo = (catalogs.get('country_info') or {}).get(country_info['code']) if country_info else {}
+        ccy = (
+            (country_info.get('currency') if country_info else '')
+            or (cat_cinfo or {}).get('币种')
+            or raw_ccy
+        ).strip()
         fx_val = V.parse_float(fx_raw)
         if (fx_val is None or fx_val <= 0) and ccy and ccy in catalogs.get('fx_median', {}):
             fx_val = catalogs['fx_median'][ccy]
@@ -866,8 +1138,8 @@ def clean_raw_upload(data, store_tables, decisions=None):
             '采信': '',
             '采集日期': crawl_date,
             '国家编码': country_info['code'],
-            '国家名': country_info.get('name') or raw_country,
-            '区域': country_info.get('region') or '',
+            '国家名': country_info.get('name') or (cat_cinfo or {}).get('国家名') or raw_country,
+            '区域': country_info.get('region') or (cat_cinfo or {}).get('区域') or '',
             '币种': ccy,
             '汇率(本币/美元)': f'{fx_val:g}',
             '产业': ind,
@@ -893,26 +1165,119 @@ def clean_raw_upload(data, store_tables, decisions=None):
             '链接': url,
             '截图': screenshot,
         })
-        if auto_declare_new:
+        if need_extra_cols:
             is_new_model = (ind, brand, model) not in exact_triple
-            row_obj['新增型号'] = '是' if is_new_model else ''
-            row_obj['系列'] = str(series_map.get(f'{ind}|{brand}|{model}') or series_val or (model if is_new_model else '')).strip()
-            row_obj['新增平台'] = '是' if platform not in known_platforms else ''
-            row_obj['新增国家'] = '是' if country_info.get('is_new') else ''
+            model_keys = (f'{ind}|{brand}|{model}', f'{ind}|{raw_brand}|{model}', f'{brand}|{model}', f'{raw_brand}|{model}', model)
+            series_override = next((str(series_map[k]).strip() for k in model_keys if k in series_map and str(series_map[k]).strip()), '')
+            is_confirmed_model = any(k in confirmed_new_set for k in model_keys)
+            if auto_declare_new or is_confirmed_model or bool(series_override):
+                row_obj['新增型号'] = '是' if is_new_model else ''
+                row_obj['系列'] = (series_override or series_val or (model if is_new_model else '')).strip()
+            is_confirmed_plat = (
+                f'{country_info["code"]}|{platform}' in confirmed_plat_set
+                or platform in confirmed_plat_set
+            )
+            if auto_declare_new or is_confirmed_plat:
+                row_obj['新增平台'] = '是' if platform not in known_platforms else ''
+            if auto_declare_new or country_info.get('is_new'):
+                row_obj['新增国家'] = '是' if country_info.get('is_new') else ''
         cleaned_with_line.append((line_no, row_obj))
 
-    entity_check = build_entity_check('价格主表', cleaned_with_line, store_tables)
+    # 文件内按业务键去重（保留靠后 / 最新一行）
+    dedup_map = {}
+    duplicate_in_file = 0
+    for line_no, row_obj in cleaned_with_line:
+        k = tables.row_key_of('价格主表', row_obj)
+        if k in dedup_map:
+            duplicate_in_file += 1
+        dedup_map[k] = (line_no, row_obj)
+    deduped_with_line = sorted(dedup_map.values(), key=lambda x: x[0])
+
+    # 与现有 价格主表 按业务键比对，决定增量 / 仅追加 / 整表替换的入库批次
+    existing_by_key = {}
+    for ex in (store_tables.get('价格主表') or []):
+        ek = tables.row_key_of('价格主表', ex)
+        if ek and ek not in existing_by_key:
+            existing_by_key[ek] = ex
+
+    inserted_new = 0
+    updated_existing = 0
+    unchanged_existing = 0
+    skipped_existing = 0
+    upsert_with_line = []
+    all_cleaned_with_line = []
+
+    for line_no, row_obj in deduped_with_line:
+        ek = tables.row_key_of('价格主表', row_obj)
+        ex = existing_by_key.get(ek)
+        row_copy = dict(row_obj)
+        if update_mode == 'replace':
+            if ex is None:
+                inserted_new += 1
+            elif _price_rows_equal(row_copy, ex):
+                unchanged_existing += 1
+            else:
+                updated_existing += 1
+            row_copy['行ID'] = ''
+            all_cleaned_with_line.append((line_no, row_copy))
+            upsert_with_line.append((line_no, row_copy))
+        elif update_mode == 'append_only':
+            if ex is not None:
+                skipped_existing += 1
+                row_copy['行ID'] = (ex.get('行ID') or '').strip()
+                row_copy['采信'] = (ex.get('采信') or '').strip()
+                all_cleaned_with_line.append((line_no, row_copy))
+            else:
+                inserted_new += 1
+                row_copy['行ID'] = ''
+                all_cleaned_with_line.append((line_no, row_copy))
+                upsert_with_line.append((line_no, row_copy))
+        else:  # 'incremental'
+            if ex is None:
+                inserted_new += 1
+                row_copy['行ID'] = ''
+                all_cleaned_with_line.append((line_no, row_copy))
+                upsert_with_line.append((line_no, row_copy))
+            elif _price_rows_equal(row_copy, ex):
+                unchanged_existing += 1
+                row_copy['行ID'] = (ex.get('行ID') or '').strip()
+                row_copy['采信'] = (ex.get('采信') or '').strip()
+                all_cleaned_with_line.append((line_no, row_copy))
+            else:
+                updated_existing += 1
+                row_copy['行ID'] = (ex.get('行ID') or '').strip()
+                row_copy['采信'] = (ex.get('采信') or '').strip()
+                all_cleaned_with_line.append((line_no, row_copy))
+                upsert_with_line.append((line_no, row_copy))
+
+    incremental_summary = {
+        'totalCleaned': len(all_cleaned_with_line),
+        'insertedNew': inserted_new,
+        'updatedExisting': updated_existing,
+        'unchangedExisting': unchanged_existing,
+        'skippedExisting': skipped_existing,
+        'duplicateInFile': duplicate_in_file,
+    }
+    entity_check = build_entity_check(
+        '价格主表',
+        all_cleaned_with_line,
+        store_tables,
+        confirmed_new_models=confirmed_new_set,
+    )
     return {
         'sheet': sheet or '全量数据',
         'columns': out_cols,
         'columnMapping': column_mapping,
         'totalRawRows': len(numbered),
-        'cleanedCount': len(cleaned_with_line),
+        'cleanedCount': len(all_cleaned_with_line),
         'reviewCount': len(review_rows),
-        'cleanedWithLine': cleaned_with_line,
+        'cleanedWithLine': all_cleaned_with_line,
+        'upsertWithLine': upsert_with_line,
         'reviewRows': review_rows,
         'unresolvedCountries': sorted(unresolved_countries),
         'entityCheck': entity_check,
+        'updateMode': update_mode,
+        'incrementalSummary': incremental_summary,
     }
 
 

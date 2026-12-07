@@ -13,7 +13,7 @@ import { mainSwappedCardOf, selKey, withMain } from '../mainSelection';
 import type { MainProduct, ProductSelection } from '../filtersTypes';
 
 const sel = (modelId: string, romram = '12+256 GB'): ProductSelection => ({ modelId, romram, skuIds: [`${modelId}__x`] });
-const NOVA = 'own-huawei-nova-14-pro'; // 内置数据里在 RU 没有矩阵对比
+const NOVA = 'own-huawei-freearc'; // 内置数据里在 RU 没有矩阵对比
 /** 自动匹配开着的模板卡：对比区 = 两个矩阵产出（未入册）+ 一个手动项（已入册） */
 const autoCard = (): MainProduct => {
   const manual = sel('cmp-apple-iphone-16');

@@ -1,211 +1,21 @@
 // ============================================================
-// 实体核对卡片 + 公司原始「全量表」智能清洗面板（Batch 4）：
+// 公司原始「全量表」智能清洗面板（Batch 4 / 增量更新与实体对齐增强）：
 // 严格遵循 DESIGN.md 与 tokens.ts（全令牌，零裸色值，零硬编码实体）。
 // ============================================================
-import { Alert, Button, Checkbox, Space, Table, Tooltip } from 'antd';
+import { useEffect, useState } from 'react';
+import { Alert, Button, Checkbox, Segmented, Space, Table, Tooltip } from 'antd';
 import { DownloadOutlined, SyncOutlined } from '@ant-design/icons';
 import type {
-  EntityCheckResult,
-  EntityCheckSimilarCandidate,
-  EntityCheckSimilarProduct,
   RawCleanDecisions,
   RawCleanPreview,
+  RawUpdateMode,
 } from '../../data/adminApi';
-import { brandLabelOf } from '../../dataModel/displayName';
-import { color, errorSoft, errorSoftInk, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, errorSoftInk, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { StatusTag, adminFont, formatInt } from './adminUi';
 import { CanonicalCountrySelect } from './CanonicalFieldControls';
+import { EntityReconciliationCard, NewCountryInlineForm, type ResolvedCountryMeta } from './EntityReconciliationCard';
 
-function hasAnyEntity(ec: EntityCheckResult | undefined): boolean {
-  if (!ec) return false;
-  return (
-    ec.similarProducts.length > 0 ||
-    ec.newProducts.length > 0 ||
-    ec.newCountries.length > 0 ||
-    ec.newPlatforms.length > 0
-  );
-}
-
-export function EntityReconciliationCard({
-  entityCheck,
-  onAdoptSimilar,
-  onResolveCountry,
-  countryMap,
-  busy = false,
-}: {
-  entityCheck?: EntityCheckResult;
-  onAdoptSimilar?: (item: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate) => void;
-  onResolveCountry?: (rawName: string, code: string, meta?: { name: string; region: string; currency: string }) => void;
-  countryMap?: RawCleanDecisions['countryMap'];
-  busy?: boolean;
-}) {
-  if (!entityCheck || !hasAnyEntity(entityCheck)) return null;
-  const { similarProducts, newProducts, newCountries, newPlatforms } = entityCheck;
-
-  return (
-    <div
-      data-testid="entity-reconciliation-card"
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: space.sm,
-        minWidth: 0,
-        width: '100%',
-        maxWidth: '100%',
-        boxSizing: 'border-box',
-        padding: `${space.sm}px ${space.md}px`,
-        marginBottom: space.md,
-        background: color.canvasSoft,
-        border: `1px solid ${color.hairline}`,
-        borderRadius: radius.control,
-        fontSize: adminFont.body,
-      }}
-    >
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
-        <span style={{ fontWeight: 600, color: color.ink }}>实体核对</span>
-        {similarProducts.length > 0 && <StatusTag tone="warn">疑似同款异名 {formatInt(similarProducts.length)}</StatusTag>}
-        {newProducts.length > 0 && <StatusTag tone="new">新增产品 {formatInt(newProducts.length)}</StatusTag>}
-        {newCountries.length > 0 && <StatusTag tone="error">新增国家 {formatInt(newCountries.length)}</StatusTag>}
-        {newPlatforms.length > 0 && <StatusTag tone="neutral">新增平台 {formatInt(newPlatforms.length)}</StatusTag>}
-      </div>
-
-      {similarProducts.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-          <div style={{ fontSize: adminFont.note, color: color.mute }}>
-            以下导入型号与已有产品传播名或型号高度相近，建议直接采用标准型号，避免同款产品被拆分成两条曲线：
-          </div>
-          {similarProducts.map((sp) => {
-            const top = sp.candidates[0];
-            if (!top) return null;
-            const matchHint =
-              top.matchType === 'marketing_name'
-                ? '命中已有传播名'
-                : top.matchType === 'exact_nk'
-                  ? '仅大小写 / 空格或符号不同'
-                  : `名称相近（${Math.round(top.score * 100)}%）`;
-            return (
-              <div
-                key={`${sp.industry}|${sp.brand}|${sp.rawModel}`}
-                data-testid="entity-similar-row"
-                style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: space.sm,
-                  minWidth: 0,
-                  padding: '6px 10px',
-                  borderRadius: radius.control,
-                  background: color.canvas,
-                  border: `1px solid ${color.hairline}`,
-                }}
-              >
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 280px' }}>
-                  <span style={{ color: color.ink, fontWeight: 500 }}>
-                    {sp.brand ? `${brandLabelOf(sp.brand)} · ` : ''}{sp.rawModel}
-                  </span>
-                  <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
-                    {formatInt(sp.rowCount)} 行
-                  </span>
-                  <span style={{ color: color.mute }}>→</span>
-                  <span style={{ color: selectSoftInk, background: selectSoft, padding: '1px 6px', borderRadius: radius.control, fontSize: adminFont.note }}>
-                    {top.marketingName ? `${top.marketingName} · ` : ''}{top.model}
-                  </span>
-                  <span style={{ fontSize: adminFont.note, color: color.mute }}>{matchHint}</span>
-                </div>
-                {onAdoptSimilar && (
-                  <Button
-                    size="small"
-                    type="link"
-                    disabled={busy}
-                    data-testid="entity-adopt-similar"
-                    style={{ padding: 0, height: 'auto', fontSize: adminFont.body, fontWeight: 600 }}
-                    onClick={() => onAdoptSimilar(sp, top)}
-                  >
-                    采用标准名「{top.model}」
-                  </Button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {newCountries.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-          <div style={{ fontSize: adminFont.note, color: errorSoftInk }}>
-            检测到未登记国家：请确认是否为新增国家，或映射为已有标准国家编码：
-          </div>
-          {newCountries.map((nc) => {
-            const rawKey = nc.rawName || nc.code;
-            const selectedCode = countryMap?.[rawKey]?.code;
-            return (
-              <div
-                key={`${nc.code}|${nc.rawName}`}
-                style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: space.sm,
-                  padding: '6px 10px',
-                  borderRadius: radius.control,
-                  background: errorSoft,
-                  border: `1px solid ${color.hairline}`,
-                }}
-              >
-                <span style={{ color: color.ink }}>
-                  {nc.rawName || nc.code} {nc.currency ? `(${nc.currency})` : ''} ·{' '}
-                  <span className="tnum">{formatInt(nc.rowCount)} 行</span>
-                </span>
-                {onResolveCountry && rawKey && (
-                  <div style={{ width: 220 }}>
-                    <CanonicalCountrySelect
-                      value={selectedCode}
-                      ariaLabel={`映射国家 ${rawKey}`}
-                      placeholder="映射到已有国家编码"
-                      onChange={(val) => {
-                        const code = typeof val === 'string' ? val : '';
-                        onResolveCountry(rawKey, code);
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {newProducts.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontSize: adminFont.note, color: color.mute }}>全新产品：</span>
-          {newProducts.slice(0, 12).map((np) => (
-            <span
-              key={`${np.industry}|${np.brand}|${np.model}`}
-              style={{
-                padding: '1px 7px',
-                borderRadius: radius.control,
-                background: color.canvas,
-                border: `1px solid ${color.hairline}`,
-                fontSize: adminFont.note,
-                color: color.body,
-              }}
-            >
-              {np.brand ? `${brandLabelOf(np.brand)} ` : ''}{np.model}
-              <span className="tnum" style={{ color: color.mute, marginLeft: 4 }}>
-                {formatInt(np.rowCount)}行
-              </span>
-            </span>
-          ))}
-          {newProducts.length > 12 && (
-            <span style={{ fontSize: adminFont.note, color: color.mute }}>等共 {formatInt(newProducts.length)} 款</span>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
+export { EntityReconciliationCard } from './EntityReconciliationCard';
 
 export function RawPriceCleanerPanel({
   preview,
@@ -222,9 +32,36 @@ export function RawPriceCleanerPanel({
   canEdit: boolean;
   onUpdateDecisions: (next: RawCleanDecisions) => void;
   onExport: (kind: 'cleaned' | 'review') => void;
-  onCommit: () => void;
+  onCommit: (opts?: { partial?: boolean }) => void;
 }) {
+  const [openUnresolvedDecl, setOpenUnresolvedDecl] = useState<string | null>(null);
+  const [replaceConfirmed, setReplaceConfirmed] = useState(false);
+
+  const updateMode: RawUpdateMode = decisions.updateMode ?? preview.updateMode ?? 'incremental';
+  useEffect(() => {
+    if (updateMode !== 'replace') setReplaceConfirmed(false);
+  }, [updateMode]);
+
   const valErrCount = preview.validationSummary?.error ?? 0;
+  const passingCount = (preview.validationSummary?.new ?? 0) + (preview.validationSummary?.update ?? 0);
+  const inc = preview.incrementalSummary;
+  const writeCount = inc
+    ? updateMode === 'replace'
+      ? inc.totalCleaned
+      : updateMode === 'append_only'
+        ? inc.insertedNew
+        : inc.insertedNew + inc.updatedExisting
+    : preview.cleanedCount;
+
+  const skipLines = decisions.skipLines ?? [];
+  const skipSet = new Set(skipLines);
+
+  const toggleSkipLine = (lineNum: number, checked: boolean): void => {
+    const next = new Set(skipLines);
+    if (checked) next.add(lineNum);
+    else next.delete(lineNum);
+    onUpdateDecisions({ ...decisions, skipLines: [...next].sort((a, b) => a - b) });
+  };
 
   // 提取待人工确认里的未识别国家文本以便一步映射（优先使用服务端全量 reviewRows 汇总，避免超过前 100 行漏映射）
   const unresolvedCountryNames = Array.isArray(preview.unresolvedCountries)
@@ -237,6 +74,37 @@ export function RawPriceCleanerPanel({
             .filter(Boolean),
         ),
       );
+
+  const reviewCcyOf = (rawName: string): string => {
+    const hit = preview.reviewSample.find((r) => (r['国家/地区'] ?? '').trim() === rawName);
+    return (hit?.['货币'] ?? '').trim();
+  };
+
+  const resolveCountryDecision = (rawName: string, code: string, meta?: ResolvedCountryMeta): void => {
+    const nextMap = { ...(decisions.countryMap ?? {}) };
+    const nextNew = { ...(decisions.newCountries ?? {}) };
+    if (meta?.isNew) {
+      nextNew[rawName] = { code: meta.code, name: meta.name, region: meta.region, currency: meta.currency };
+      delete nextMap[rawName];
+    } else if (code) {
+      nextMap[rawName] = { code };
+      delete nextNew[rawName];
+    } else {
+      delete nextMap[rawName];
+      delete nextNew[rawName];
+    }
+    onUpdateDecisions({ ...decisions, countryMap: nextMap, newCountries: nextNew });
+  };
+
+  const commitBlockedByReplace = updateMode === 'replace' && !replaceConfirmed;
+  const commitTooltip =
+    valErrCount > 0
+      ? '仍有标准校验待核对，请勾选跳过出错行、先局部入库或下载修改后再全量入库'
+      : writeCount === 0
+        ? '没有需要新增或更新的行'
+        : commitBlockedByReplace
+          ? '请先勾选确认整表替换风险提示'
+          : undefined;
 
   return (
     <div
@@ -257,6 +125,7 @@ export function RawPriceCleanerPanel({
           flexWrap: 'wrap',
           gap: space.md,
           alignItems: 'center',
+          justifyContent: 'space-between',
           padding: `${space.sm}px ${space.md}px`,
           background: color.canvasSoft,
           borderRadius: radius.control,
@@ -264,18 +133,100 @@ export function RawPriceCleanerPanel({
           fontSize: adminFont.body,
         }}
       >
-        <span style={{ fontWeight: 600, color: color.ink }}>页签「{preview.sheet}」</span>
-        <span className="tnum">原始 {formatInt(preview.totalRawRows)} 行</span>
-        <span className="tnum" style={{ color: selectSoftInk }}>
-          已转标准行 {formatInt(preview.cleanedCount)}
-        </span>
-        <span className="tnum" style={{ color: preview.reviewCount > 0 ? errorSoftInk : color.mute }}>
-          待人工确认 {formatInt(preview.reviewCount)}
-        </span>
-        <span className="tnum" style={{ color: color.mute }}>
-          自动映射 {formatInt(preview.columnMapping.length)} 列
-        </span>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, alignItems: 'center' }}>
+          <span style={{ fontWeight: 600, color: color.ink }}>页签「{preview.sheet}」</span>
+          <span className="tnum">原始 {formatInt(preview.totalRawRows)} 行</span>
+          <span className="tnum" style={{ color: selectSoftInk }}>
+            已转标准行 {formatInt(preview.cleanedCount)}
+          </span>
+          <span className="tnum" style={{ color: preview.reviewCount > 0 ? errorSoftInk : color.mute }}>
+            待人工确认 {formatInt(preview.reviewCount)}
+          </span>
+          <span className="tnum" style={{ color: color.mute }}>
+            自动映射 {formatInt(preview.columnMapping.length)} 列
+          </span>
+        </div>
+        <Segmented
+          size="small"
+          aria-label="入库更新模式"
+          data-testid="raw-update-mode"
+          value={updateMode}
+          disabled={busy}
+          onChange={(val) => {
+            const nextMode = val as RawUpdateMode;
+            setReplaceConfirmed(false);
+            onUpdateDecisions({ ...decisions, updateMode: nextMode });
+          }}
+          options={[
+            { label: '增量更新（推荐）', value: 'incremental' },
+            { label: '仅追加新行', value: 'append_only' },
+            { label: '整表替换', value: 'replace' },
+          ]}
+        />
       </div>
+
+      {inc && (
+        <div
+          data-testid="raw-incremental-summary"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: space.sm,
+            fontSize: adminFont.body,
+          }}
+        >
+          <StatusTag tone="new">
+            <span className="tnum">新增 {formatInt(inc.insertedNew)}</span>
+          </StatusTag>
+          <StatusTag tone="ok">
+            <span className="tnum">更新 {formatInt(inc.updatedExisting)}</span>
+          </StatusTag>
+          <StatusTag tone="neutral">
+            <span className="tnum">未变跳过 {formatInt(inc.unchangedExisting)}</span>
+          </StatusTag>
+          {(updateMode === 'append_only' || inc.skippedExisting > 0) && (
+            <StatusTag tone="neutral">
+              <span className="tnum">已存在跳过 {formatInt(inc.skippedExisting)}</span>
+            </StatusTag>
+          )}
+          <StatusTag tone={inc.duplicateInFile > 0 ? 'warn' : 'neutral'}>
+            <span className="tnum">重复剔除 {formatInt(inc.duplicateInFile)}</span>
+          </StatusTag>
+          <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
+            新增 {formatInt(inc.insertedNew)} · 更新 {formatInt(inc.updatedExisting)} · 未变跳过{' '}
+            {formatInt(inc.unchangedExisting)} · 重复剔除 {formatInt(inc.duplicateInFile)}
+          </span>
+        </div>
+      )}
+
+      {updateMode === 'replace' && (
+        <div
+          role="alert"
+          data-testid="raw-replace-warning"
+          style={{
+            padding: `${space.sm}px ${space.md}px`,
+            border: `1px solid ${color.error}`,
+            borderRadius: radius.control,
+            color: color.error,
+            fontSize: adminFont.body,
+          }}
+        >
+          <div>
+            整表替换警告：将使用本次清洗出的 <b className="tnum">{formatInt(preview.cleanedCount)}</b> 行覆盖整张价格主表，未出现在本清洗结果中的历史行将被删除（入库前仍会保留自动备份）。
+          </div>
+          <div style={{ marginTop: space.xs }}>
+            <Checkbox
+              data-testid="raw-replace-confirm"
+              checked={replaceConfirmed}
+              disabled={busy}
+              onChange={(e) => setReplaceConfirmed(e.target.checked)}
+            >
+              <span style={{ color: color.error }}>我已确认整表替换并删除未在本文件中的历史行</span>
+            </Checkbox>
+          </div>
+        </div>
+      )}
 
       {unresolvedCountryNames.length > 0 && (
         <div
@@ -283,7 +234,7 @@ export function RawPriceCleanerPanel({
           style={{
             display: 'flex',
             flexDirection: 'column',
-            gap: 6,
+            gap: 8,
             minWidth: 0,
             width: '100%',
             boxSizing: 'border-box',
@@ -295,28 +246,52 @@ export function RawPriceCleanerPanel({
           }}
         >
           <div style={{ fontWeight: 600, color: selectSoftInk }}>
-            未识别国家/地区映射（指定后立即重新清洗）
+            未识别国家/地区映射（指定已有国家或声明为新国家后立即重新清洗）
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>
-            {unresolvedCountryNames.map((rawName) => (
-              <div key={rawName} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ color: color.ink }}>{rawName} →</span>
-                <div style={{ width: 200 }}>
-                  <CanonicalCountrySelect
-                    value={decisions.countryMap?.[rawName]?.code}
-                    ariaLabel={`选择国家映射 ${rawName}`}
-                    placeholder="选择标准国家"
-                    onChange={(val) => {
-                      const code = typeof val === 'string' ? val : '';
-                      const nextMap = { ...(decisions.countryMap ?? {}) };
-                      if (code) nextMap[rawName] = { code };
-                      else delete nextMap[rawName];
-                      onUpdateDecisions({ ...decisions, countryMap: nextMap });
-                    }}
-                  />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {unresolvedCountryNames.map((rawName) => {
+              const isDeclOpen = openUnresolvedDecl === rawName;
+              return (
+                <div key={rawName} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                    <span style={{ color: color.ink }}>{rawName} →</span>
+                    <div style={{ width: 200 }}>
+                      <CanonicalCountrySelect
+                        value={decisions.countryMap?.[rawName]?.code}
+                        ariaLabel={`选择国家映射 ${rawName}`}
+                        placeholder="选择标准国家"
+                        onChange={(val) => {
+                          const code = typeof val === 'string' ? val : '';
+                          setOpenUnresolvedDecl(null);
+                          resolveCountryDecision(rawName, code);
+                        }}
+                      />
+                    </div>
+                    <Button
+                      size="small"
+                      disabled={busy}
+                      data-testid="raw-declare-new-country"
+                      onClick={() => setOpenUnresolvedDecl(isDeclOpen ? null : rawName)}
+                    >
+                      声明为新国家
+                    </Button>
+                  </div>
+                  {isDeclOpen && (
+                    <NewCountryInlineForm
+                      initialName={rawName}
+                      initialCurrency={reviewCcyOf(rawName)}
+                      disabled={busy}
+                      submitTestId="raw-confirm-new-country"
+                      onSubmit={(info) => {
+                        setOpenUnresolvedDecl(null);
+                        resolveCountryDecision(rawName, info.code, { ...info, isNew: true });
+                      }}
+                      onCancel={() => setOpenUnresolvedDecl(null)}
+                    />
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -325,29 +300,68 @@ export function RawPriceCleanerPanel({
         entityCheck={preview.entityCheck}
         busy={busy}
         countryMap={decisions.countryMap}
+        newCountries={decisions.newCountries}
+        seriesMap={decisions.seriesMap}
+        confirmedNewPlatforms={decisions.confirmedNewPlatforms}
         onAdoptSimilar={(sp, cand) => {
+          const mKey = `${sp.industry}|${sp.brand}|${sp.rawModel}`;
           const nextMap = {
             ...(decisions.modelMap ?? {}),
-            [`${sp.industry}|${sp.brand}|${sp.rawModel}`]: { brand: cand.brand, model: cand.model },
+            [mKey]: { brand: cand.brand, model: cand.model },
           };
-          onUpdateDecisions({ ...decisions, modelMap: nextMap });
+          const nextConfirmed = (decisions.confirmedNewProducts ?? []).filter((k) => k !== mKey);
+          onUpdateDecisions({ ...decisions, modelMap: nextMap, confirmedNewProducts: nextConfirmed });
         }}
-        onResolveCountry={(rawName, code) => {
-          const nextMap = { ...(decisions.countryMap ?? {}) };
-          if (code) nextMap[rawName] = { code };
-          else delete nextMap[rawName];
-          onUpdateDecisions({ ...decisions, countryMap: nextMap });
+        onConfirmNewProduct={(sp, series) => {
+          const mKey = `${sp.industry}|${sp.brand}|${sp.rawModel}`;
+          const nextConfirmed = Array.from(new Set([...(decisions.confirmedNewProducts ?? []), mKey]));
+          const nextSeries = { ...(decisions.seriesMap ?? {}), [mKey]: series };
+          const nextMap = { ...(decisions.modelMap ?? {}) };
+          delete nextMap[mKey];
+          onUpdateDecisions({
+            ...decisions,
+            modelMap: nextMap,
+            confirmedNewProducts: nextConfirmed,
+            seriesMap: nextSeries,
+          });
+        }}
+        onSetSeries={(np, series) => {
+          const pKey = `${np.industry}|${np.brand}|${np.model}`;
+          const nextSeries = { ...(decisions.seriesMap ?? {}) };
+          if (series) nextSeries[pKey] = series;
+          else delete nextSeries[pKey];
+          onUpdateDecisions({ ...decisions, seriesMap: nextSeries });
+        }}
+        onResolveCountry={(rawName, code, meta) => resolveCountryDecision(rawName, code, meta)}
+        onConfirmNewPlatform={(pf) => {
+          const pk = `${pf.country}|${pf.platform}`;
+          const nextPlats = Array.from(new Set([...(decisions.confirmedNewPlatforms ?? []), pk]));
+          onUpdateDecisions({ ...decisions, confirmedNewPlatforms: nextPlats });
         }}
       />
 
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
-        <Checkbox
-          checked={Boolean(decisions.autoDeclareNew)}
-          disabled={busy}
-          onChange={(e) => onUpdateDecisions({ ...decisions, autoDeclareNew: e.target.checked })}
-        >
-          <span style={{ fontSize: adminFont.body }}>全新产品 / 平台自动标注「新增型号 / 新增平台」以便一键入库</span>
-        </Checkbox>
+        <Space wrap size={space.md}>
+          <Checkbox
+            checked={Boolean(decisions.autoDeclareNew)}
+            disabled={busy}
+            onChange={(e) => onUpdateDecisions({ ...decisions, autoDeclareNew: e.target.checked })}
+          >
+            <span style={{ fontSize: adminFont.body }}>全新产品 / 平台自动标注「新增型号 / 新增平台」以便一键入库</span>
+          </Checkbox>
+          {skipLines.length > 0 && (
+            <Button
+              size="small"
+              type="link"
+              disabled={busy}
+              data-testid="raw-clear-skip-lines"
+              style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
+              onClick={() => onUpdateDecisions({ ...decisions, skipLines: [] })}
+            >
+              已跳过 <span className="tnum">{formatInt(skipLines.length)}</span> 行 · 恢复全部
+            </Button>
+          )}
+        </Space>
         <Button
           size="small"
           icon={<SyncOutlined />}
@@ -364,10 +378,28 @@ export function RawPriceCleanerPanel({
           showIcon
           message={`标准校验仍有 ${formatInt(valErrCount)} 行待核对`}
           description={
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, wordBreak: 'break-word' }}>
-              {preview.validationErrors.slice(0, 5).map((e, idx) => (
-                <div key={`${e.line ?? 'x'}-${idx}`}>{`第 ${e.line ?? '?'} 行：${e.reasons.join('；')}`}</div>
-              ))}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, wordBreak: 'break-word' }}>
+              {preview.validationErrors.slice(0, 10).map((e, idx) => {
+                const lineNum = typeof e.line === 'number' ? e.line : null;
+                return (
+                  <div
+                    key={`${e.line ?? 'x'}-${idx}`}
+                    style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+                  >
+                    <span>{`第 ${e.line ?? '?'} 行：${e.reasons.join('；')}`}</span>
+                    {lineNum != null && (
+                      <Checkbox
+                        checked={skipSet.has(lineNum)}
+                        disabled={busy}
+                        data-testid={`raw-skip-error-${lineNum}`}
+                        onChange={(ev) => toggleSkipLine(lineNum, ev.target.checked)}
+                      >
+                        <span style={{ fontSize: adminFont.note }}>跳过此行</span>
+                      </Checkbox>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           }
         />
@@ -376,7 +408,7 @@ export function RawPriceCleanerPanel({
       {preview.reviewSample.length > 0 && (
         <div style={{ minWidth: 0, width: '100%', maxWidth: '100%' }}>
           <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>
-            待人工确认清单预览（前 {formatInt(preview.reviewSample.length)} 条，可下载完整 .xlsx 补齐）
+            待人工确认清单预览（前 {formatInt(preview.reviewSample.length)} 条，可跳过无需处理的行或下载完整 .xlsx 补齐）
           </div>
           <div data-testid="raw-review-table-wrap" style={{ minWidth: 0, width: '100%', maxWidth: '100%', overflowX: 'auto' }}>
             <Table
@@ -386,8 +418,27 @@ export function RawPriceCleanerPanel({
               rowKey={(r) => `${r['原始行号'] ?? ''}-${r['型号'] ?? ''}`}
               dataSource={preview.reviewSample}
               pagination={false}
-              scroll={{ x: 854, y: 200 }}
+              scroll={{ x: 922, y: 200 }}
               columns={[
+                {
+                  title: '跳过',
+                  key: 'skip',
+                  width: 68,
+                  align: 'center',
+                  render: (_: unknown, r: Record<string, string>) => {
+                    const ln = Number(r['原始行号']);
+                    if (!Number.isInteger(ln) || ln <= 0) return '—';
+                    return (
+                      <Checkbox
+                        aria-label={`跳过第 ${ln} 行`}
+                        data-testid={`raw-skip-review-${ln}`}
+                        checked={skipSet.has(ln)}
+                        disabled={busy}
+                        onChange={(ev) => toggleSkipLine(ln, ev.target.checked)}
+                      />
+                    );
+                  },
+                },
                 {
                   title: '行号',
                   dataIndex: '原始行号',
@@ -433,20 +484,30 @@ export function RawPriceCleanerPanel({
           下载待人工确认清单 (.xlsx)
         </Button>
         {canEdit && (
-          <Tooltip title={valErrCount > 0 ? '仍有标准校验待核对，请先勾选自动标注或下载修改后再入库' : undefined}>
+          <Tooltip title={commitTooltip}>
             <span>
               <Button
                 size="small"
                 type="primary"
                 loading={busy}
-                disabled={preview.cleanedCount === 0 || valErrCount > 0}
+                disabled={preview.cleanedCount === 0 || valErrCount > 0 || writeCount === 0 || commitBlockedByReplace}
                 data-testid="raw-apply-clean"
-                onClick={onCommit}
+                onClick={() => onCommit({ partial: false })}
               >
-                应用清洗并入库（<span className="tnum">{formatInt(preview.cleanedCount)}</span> 行）
+                应用清洗并入库（<span className="tnum">{formatInt(writeCount)}</span> 行）
               </Button>
             </span>
           </Tooltip>
+        )}
+        {canEdit && valErrCount > 0 && passingCount > 0 && updateMode !== 'replace' && (
+          <Button
+            size="small"
+            loading={busy}
+            data-testid="raw-apply-partial"
+            onClick={() => onCommit({ partial: true })}
+          >
+            仅入库通过的 <span className="tnum">{formatInt(passingCount)}</span> 行
+          </Button>
         )}
       </Space>
     </div>

@@ -35,8 +35,10 @@ export function lazyAdmin<P>(loader: () => Promise<{ default: ComponentType<P> }
 const SECTION_LOADERS: (() => Promise<unknown>)[] = [
   () => import('./ProductTreePage'),
   () => import('./BenchmarkPage'),
+  () => import('./SalesDetailPage'),
   () => import('./PromoPage'),
   () => import('./PriceDetailPage'),
+  () => import('./DefaultPresentationPage'),
   () => import('./MasterTablesPage'),
   () => import('./BrandOrderPage'),
   () => import('./AnalyticsPage'),

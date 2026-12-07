@@ -31,8 +31,8 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
 
 import ProductTreePage from '../ProductTreePage';
 import { buildCountryTree, buildCoverageMatrix, searchCoverage } from '../productTreeModel';
-import { dimProduct, dimRegion } from '../../../data';
-import { fetchAllRows, refreshPack } from '../../../data/adminApi';
+import { dimChannel, dimProduct, dimRegion, factPriceWeekly } from '../../../data';
+import { fetchAllRows, refreshPack, writeRows, type TableRow } from '../../../data/adminApi';
 
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
@@ -216,5 +216,261 @@ describe('ProductTreePage 组件回归（C-36 / C-18）', () => {
       expect(document.body.textContent).toContain('但图表数据刷新失败');
     });
     expect(document.body.textContent).not.toContain('数据包已刷新');
+  });
+});
+
+describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列与明细表格合并视图', () => {
+  const firstCc = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? 'AE';
+  const phoneTree = buildCountryTree({
+    country: firstCc,
+    industry: '手机',
+    regions: dimRegion,
+    products: dimProduct,
+    channels: dimChannel,
+    facts: factPriceWeekly,
+    linkRows: [],
+  });
+  const allPhoneModels = phoneTree.brands.flatMap((b) => b.children.flatMap((s) => s.children));
+  const maintainedModel = allPhoneModels.find((m) => m.display !== m.name) ?? allPhoneModels[0];
+  const unmaintainedModel = allPhoneModels.find((m) => m.display === m.name) ?? allPhoneModels[0];
+
+  const makeMockTreeRows = (): TableRow[] =>
+    allPhoneModels.map((m, idx) => ({
+      行ID: `T${String(idx + 1).padStart(7, '0')}`,
+      产业: '手机',
+      品牌: m.key.split('\u001f')[0] ?? '',
+      型号: m.name,
+      系列: m.key.split('\u001f')[1] ?? '',
+      传播名: m.display !== m.name ? m.display : '',
+      配置1: m.units[0]?.config ?? '',
+      配置2: '',
+      配置3: '',
+      配置4: '',
+      上一代产品: 'PrevModel-X',
+      是否我司: m.own ? '是' : '否',
+      在采国家: firstCc,
+      价格行数: String(m.priceRows),
+    }));
+
+  const sampleUnit = maintainedModel.units[0];
+  const samplePlat = sampleUnit.platformEntries[0]?.platform ?? 'Amazon';
+
+  const mockLinkRows: TableRow[] = [
+    {
+      行ID: 'L0000001',
+      国家: firstCc,
+      产业: '手机',
+      平台: samplePlat,
+      品牌: maintainedModel.key.split('\u001f')[0] ?? '',
+      型号: maintainedModel.name,
+      系列: maintainedModel.key.split('\u001f')[1] ?? '',
+      配置1: sampleUnit.config.split(' / ')[0] ?? '',
+      配置2: '',
+      配置3: '',
+      配置4: '',
+      '次要配置·网络制式': '',
+      '次要配置·材质': '',
+      链接1: 'https://example.test/p1',
+      链接2: 'https://example.test/p2',
+      链接3: 'https://example.test/p3',
+      链接4: 'https://example.test/p4',
+      链接5: 'https://example.test/p5',
+      采集行数: '12',
+    },
+    {
+      行ID: 'L0000002',
+      国家: firstCc,
+      产业: '手机',
+      平台: 'Noon',
+      品牌: unmaintainedModel.key.split('\u001f')[0] ?? '',
+      型号: unmaintainedModel.name,
+      系列: unmaintainedModel.key.split('\u001f')[1] ?? '',
+      配置1: unmaintainedModel.units[0]?.config.split(' / ')[0] ?? '',
+      配置2: '',
+      配置3: '',
+      配置4: '',
+      '次要配置·网络制式': '',
+      '次要配置·材质': '',
+      链接1: '',
+      采集行数: '0',
+    },
+  ];
+
+  it('按国家视图：拆分 最新价 与 最新时间 两列，并显示可点击编辑的 传播名 列', async () => {
+    vi.mocked(fetchAllRows).mockImplementation(async (table) => {
+      if (table === '链接运营表') return { total: mockLinkRows.length, rows: mockLinkRows.map((r) => ({ ...r })), columns: [] };
+      if (table === '产品树') return { total: allPhoneModels.length, rows: makeMockTreeRows(), columns: [] };
+      return { total: 0, rows: [], columns: [] };
+    });
+
+    render(
+      <AntdApp>
+        <ProductTreePage />
+      </AntdApp>,
+    );
+
+    const viewSeg = await screen.findByTestId('coverage-view-mode');
+    expect(viewSeg.textContent).toContain('按国家');
+    expect(viewSeg.textContent).toContain('按产品');
+    expect(viewSeg.textContent).toContain('明细表格');
+
+    // 表头拆成 最新价 / 最新时间 两列，并有独立 传播名 列
+    const headers = Array.from(document.querySelectorAll('th')).map((th) => th.textContent?.trim());
+    expect(headers).toContain('传播名');
+    expect(headers).toContain('最新价');
+    expect(headers).toContain('最新时间');
+
+    // 未维护传播名显示「未维护（点击填写）」，点击即可就地编辑并写入 产品树
+    const modelRow = document.querySelector<HTMLElement>(`[data-testid="country-node"][data-node-key="${CSS.escape(unmaintainedModel.key)}"]`);
+    expect(modelRow).not.toBeNull();
+    expect(modelRow!.textContent).toContain(unmaintainedModel.name);
+    if (unmaintainedModel.display === unmaintainedModel.name) {
+      expect(modelRow!.textContent).toContain('未维护（点击填写）');
+      const mktCell = modelRow!.querySelector<HTMLElement>('[data-testid="marketing-cell"]');
+      expect(mktCell).not.toBeNull();
+      fireEvent.click(mktCell!);
+      const inp = await screen.findByTestId('marketing-input');
+      fireEvent.change(inp, { target: { value: '全新传播名' } });
+      fireEvent.keyDown(inp, { key: 'Enter' });
+      await waitFor(() =>
+        expect(writeRows).toHaveBeenCalledWith(
+          '产品树',
+          expect.arrayContaining([expect.objectContaining({ 型号: unmaintainedModel.name, 传播名: '全新传播名' })]),
+          [],
+          expect.any(String),
+        ),
+      );
+      expect(refreshPack).toHaveBeenCalled();
+    }
+
+    // 展开有价型号 → 最新价 不再混入周次，最新时间 单独成列
+    const targetRow = document.querySelector<HTMLElement>(`[data-testid="country-node"][data-node-key="${CSS.escape(maintainedModel.key)}"]`)!;
+    fireEvent.click(targetRow);
+    const prices = await screen.findAllByTestId('country-latest-price');
+    const weeks = await screen.findAllByTestId('country-latest-week');
+    expect(prices.length).toBeGreaterThan(0);
+    expect(weeks.length).toBeGreaterThan(0);
+    expect(prices[0].textContent).not.toMatch(/202\dW\d{2}/);
+    expect(weeks.some((w) => /202\dW\d{2}/.test(w.textContent ?? ''))).toBe(true);
+  });
+
+  it('按产品视图：左表含独立 传播名 列，DetailPanel 展示 传播名 与 最新价', async () => {
+    vi.mocked(fetchAllRows).mockImplementation(async (table) => {
+      if (table === '链接运营表') return { total: mockLinkRows.length, rows: mockLinkRows.map((r) => ({ ...r })), columns: [] };
+      if (table === '产品树') return { total: allPhoneModels.length, rows: makeMockTreeRows(), columns: [] };
+      return { total: 0, rows: [], columns: [] };
+    });
+
+    render(
+      <AntdApp>
+        <ProductTreePage />
+      </AntdApp>,
+    );
+
+    const viewSeg = await screen.findByTestId('coverage-view-mode');
+    fireEvent.click(within(viewSeg).getByText('按产品'));
+
+    await waitFor(() => {
+      const ths = Array.from(document.querySelectorAll('th')).map((el) => el.textContent?.trim());
+      expect(ths).toContain('传播名');
+    });
+
+    const firstCell = document.querySelector<HTMLElement>('[data-testid="coverage-cell"]');
+    expect(firstCell).not.toBeNull();
+    fireEvent.click(firstCell!);
+
+    await waitFor(() => {
+      const ths = Array.from(document.querySelectorAll('th')).map((el) => el.textContent?.trim());
+      expect(ths).toContain('最近有价周');
+      expect(ths).toContain('最新价');
+    });
+    expect(screen.getAllByTestId('product-detail-latest-price').length).toBeGreaterThan(0);
+  });
+
+  it('明细表格视图：合入链接运营表 CRUD、链接1..12弹窗、筛选项与 传播名 写回 产品树', async () => {
+    vi.mocked(fetchAllRows).mockImplementation(async (table) => {
+      if (table === '链接运营表') return { total: mockLinkRows.length, rows: mockLinkRows.map((r) => ({ ...r })), columns: [] };
+      if (table === '产品树') return { total: allPhoneModels.length, rows: makeMockTreeRows(), columns: [] };
+      return { total: 0, rows: [], columns: [] };
+    });
+
+    render(
+      <AntdApp>
+        <ProductTreePage />
+      </AntdApp>,
+    );
+
+    const viewSeg = await screen.findByTestId('coverage-view-mode');
+    fireEvent.click(within(viewSeg).getByText('明细表格'));
+
+    const table = await screen.findByTestId('coverage-link-detail-table');
+    expect(table.textContent).toContain('L0000001');
+    expect(table.textContent).toContain('L0000002');
+    expect(screen.getByTestId('quick-io-链接运营表')).toBeTruthy();
+    expect(screen.getByTestId('quick-io-产品树')).toBeTruthy();
+
+    // 链接超过 3 条可展开
+    expect(screen.getByText('展开其余 2 个')).toBeTruthy();
+    fireEvent.click(screen.getByText('展开其余 2 个'));
+    expect(screen.getByText('链接5')).toBeTruthy();
+
+    // 筛选「只看缺链接」：只剩 L0000002
+    fireEvent.click(screen.getByTestId('detail-missing-link-toggle'));
+    await waitFor(() => {
+      expect(screen.queryByText('L0000001')).toBeNull();
+      expect(screen.getByText('L0000002')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId('detail-missing-link-toggle'));
+    await waitFor(() => expect(screen.getByText('L0000001')).toBeTruthy());
+
+    // 在明细表格内行内编辑 传播名 → 写回 产品树
+    const detailRow2 = document.querySelector<HTMLElement>('tr[data-row-key="L0000002"]')!;
+    const mktCell = within(detailRow2).getByTestId('marketing-cell');
+    fireEvent.click(mktCell);
+    const mktInp = await screen.findByTestId('marketing-input');
+    fireEvent.change(mktInp, { target: { value: '明细表传播名' } });
+    fireEvent.keyDown(mktInp, { key: 'Enter' });
+    await waitFor(() =>
+      expect(writeRows).toHaveBeenCalledWith(
+        '产品树',
+        expect.arrayContaining([expect.objectContaining({ 型号: unmaintainedModel.name, 传播名: '明细表传播名' })]),
+        [],
+        expect.any(String),
+      ),
+    );
+
+    vi.mocked(writeRows).mockClear();
+
+    // 监控链接弹窗编辑 L0000002 + 新增链接行 + 删除 L0000001 → DirtyBar 保存 链接运营表
+    const editLinksBtns = screen.getAllByTestId('edit-links-btn');
+    fireEvent.click(editLinksBtns[1]);
+    const linksModal = await screen.findByTestId('link-ops-links-modal');
+    fireEvent.change(within(linksModal).getByLabelText('链接1'), { target: { value: 'https://example.test/added' } });
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /确\s*定/ }));
+
+    fireEvent.click(screen.getByTestId('add-link-row-btn'));
+    const newRow = document.querySelector<HTMLElement>('tr[data-row-key^="__new_"]')!;
+    fireEvent.change(within(newRow).getByLabelText('品牌'), { target: { value: 'NEWBRAND' } });
+    fireEvent.change(within(newRow).getByLabelText('型号'), { target: { value: 'NewX1' } });
+    fireEvent.change(within(newRow).getByLabelText('平台'), { target: { value: 'Shopee' } });
+
+    const delBtns = screen.getAllByRole('button', { name: '删除链接行' });
+    fireEvent.click(delBtns[1]); // 删除 L0000001
+
+    const dirtyBar = await screen.findByTestId('admin-dirty-bar');
+    fireEvent.click(within(dirtyBar).getByRole('button', { name: /保\s*存/ }));
+
+    await waitFor(() =>
+      expect(writeRows).toHaveBeenCalledWith(
+        '链接运营表',
+        expect.arrayContaining([
+          expect.objectContaining({ 行ID: 'L0000002', 链接1: 'https://example.test/added' }),
+          expect.objectContaining({ 品牌: 'NEWBRAND', 型号: 'NewX1', 平台: 'Shopee' }),
+        ]),
+        ['L0000001'],
+        expect.any(String),
+      ),
+    );
+    expect(refreshPack).toHaveBeenCalled();
   });
 });

@@ -172,18 +172,33 @@ class RawCleanerUnitTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_ast_zero_hardcoded_entities(self):
-        """静态 AST 校验：raw_cleaner.py 源码字符串常量不包含任何硬编码品牌 / 型号 / 国家实体名。"""
+        """静态 AST 校验：raw_cleaner.py 不硬编码任何型号 / 国家 / 平台，品牌词只允许出现在通用 _BRAND_ALIASES。"""
         with open(os.path.join(SERVER, 'raw_cleaner.py'), encoding='utf-8') as f:
             tree = ast.parse(f.read())
-        lits = [
-            node.value.lower()
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Constant) and isinstance(node.value, str)
-        ]
-        forbidden = ('huawei', 'samsung', 'apple', 'xiaomi', 'pura', 'mate', 'galaxy', 'iphone', '沙特', '德国', '阿联酋', 'amazon', 'noon')
-        for word in forbidden:
-            for lit in lits:
+        alias_dict_node = None
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '_BRAND_ALIASES' for t in node.targets):
+                alias_dict_node = node.value
+                break
+        alias_lit_ids = {id(n) for n in ast.walk(alias_dict_node)} if alias_dict_node is not None else set()
+
+        lits_all = []
+        lits_non_alias = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                val = node.value.lower()
+                lits_all.append(val)
+                if id(node) not in alias_lit_ids:
+                    lits_non_alias.append(val)
+
+        forbidden_non_brand = ('pura', 'mate', 'galaxy', 'iphone', '沙特', '德国', '阿联酋', 'amazon', 'noon')
+        forbidden_brands = ('huawei', 'samsung', 'apple', 'xiaomi', 'honor', '华为', '苹果', '三星', '荣耀', '小米')
+        for word in forbidden_non_brand:
+            for lit in lits_all:
                 self.assertNotIn(word, lit, f'发现硬编码实体词 {word!r} 出现在 {lit!r}')
+        for word in forbidden_brands:
+            for lit in lits_non_alias:
+                self.assertNotIn(word, lit, f'_BRAND_ALIASES 之外发现硬编码品牌词 {word!r} 出现在 {lit!r}')
 
     def test_header_and_multisheet_detection(self):
         self.assertEqual(raw_cleaner.normalize_raw_header('时间周期\nTime period'), '时间周期')
@@ -334,7 +349,157 @@ class RawCleanerUnitTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             raw_cleaner.clean_raw_upload(cbuf.getvalue().encode('utf-8-sig'), self.store.tables, {'modelMap': ['bad']})
         with self.assertRaises(ValueError):
+            raw_cleaner.clean_raw_upload(cbuf.getvalue().encode('utf-8-sig'), self.store.tables, {'updateMode': 'bad'})
+        with self.assertRaises(ValueError):
+            raw_cleaner.clean_raw_upload(cbuf.getvalue().encode('utf-8-sig'), self.store.tables, {'newCountries': ['bad']})
+        with self.assertRaises(ValueError):
             raw_cleaner.clean_raw_upload('品牌,品牌\nA,B\n'.encode('utf-8-sig'), self.store.tables)
+
+    def test_fuzzy_similarity_brand_aliases_cross_brand_and_gen_sibling(self):
+        # 1. 品牌别名归一 + 剥离重复品牌前缀 + 词序调换 / 符号差异 + 跨品牌 + 相邻代际守卫
+        self.assertEqual(raw_cleaner.normalize_brand_alias('华为'), 'HUAWEI')
+        self.assertEqual(raw_cleaner.normalize_brand_alias('xiaomi'), 'XIAOMI')
+        self.assertEqual(raw_cleaner.strip_brand_prefix('HUAWEI Pura 90', 'HUAWEI'), 'Pura 90')
+        self.assertEqual(raw_cleaner.strip_brand_prefix('华为 Pura 90', '华为'), 'Pura 90')
+
+        self.assertTrue(raw_cleaner.is_generation_sibling('Pura 70', 'Pura 80'))
+        self.assertTrue(raw_cleaner.is_generation_sibling('iPhone 17', 'iPhone 18'))
+        self.assertTrue(raw_cleaner.is_generation_sibling('Watch GT 6', 'Watch GT 7'))
+        self.assertFalse(raw_cleaner.is_generation_sibling('Galaxy S25', 'Galaxy S25+'))
+
+        # 扩展测试夹具的产品树以验证词序调换、跨品牌、代际兄弟
+        extra_tree = [
+            *self.store.tables['产品树'],
+            {'行ID': 'T0000090', '产业': '手机', '品牌': 'APPLE', '型号': 'iPhone 16 Pro Max', '系列': 'iPhone', '传播名': '', '配置1': '', '配置2': '', '配置3': '', '配置4': '', '上一代产品': '', '是否我司': '否', '在采国家': '', '价格行数': ''},
+            {'行ID': 'T0000091', '产业': '手机', '品牌': 'APPLE', '型号': 'iPhone 17', '系列': 'iPhone', '传播名': '', '配置1': '', '配置2': '', '配置3': '', '配置4': '', '上一代产品': '', '是否我司': '否', '在采国家': '', '价格行数': ''},
+            {'行ID': 'T0000092', '产业': '穿戴', '品牌': 'HUAWEI', '型号': 'Watch GT 6', '系列': 'Watch GT', '传播名': '', '配置1': '', '配置2': '', '配置3': '', '配置4': '', '上一代产品': '', '是否我司': '否', '在采国家': '', '价格行数': ''},
+        ]
+        tables_ext = {**self.store.tables, '产品树': extra_tree}
+        _, _, prod_cands = raw_cleaner._product_index(tables_ext)
+
+        # 词序调换：iPhone Pro Max 16 -> iPhone 16 Pro Max
+        cands_reorder = raw_cleaner._match_similar_product('手机', '苹果', 'iPhone Pro Max 16', prod_cands)
+        self.assertTrue(cands_reorder)
+        self.assertEqual(cands_reorder[0]['model'], 'iPhone 16 Pro Max')
+        self.assertGreaterEqual(cands_reorder[0]['score'], 0.85)
+
+        # 符号差异：MatePad 11.5" vs MatePad 11.5'
+        cands_quote = raw_cleaner._match_similar_product('平板', '华为', 'MatePad 11.5"', prod_cands)
+        self.assertTrue(cands_quote)
+        self.assertEqual(cands_quote[0]['model'], "MatePad 11.5'")
+        self.assertEqual(cands_quote[0]['matchType'], 'exact_nk')
+
+        # 跨品牌误放：HUAWEI 下出现 iPhone 16 Pro Max (同产业 手机, score >= 0.85)
+        cands_cross = raw_cleaner._match_similar_product('手机', 'HUAWEI', 'iPhone 16 Pro Max', prod_cands)
+        self.assertTrue(any(c['brand'] == 'APPLE' and c['model'] == 'iPhone 16 Pro Max' and c.get('isCrossBrand') for c in cands_cross))
+
+        # 相邻代际守卫：Pura 70 vs Pura 80, iPhone 18 vs iPhone 17, Watch GT 7 vs Watch GT 6
+        cands_gen_pura = raw_cleaner._match_similar_product('手机', 'HUAWEI', 'Pura 70', prod_cands)
+        self.assertTrue(any(c['model'] == 'Pura 80' and c.get('isGenerationSibling') for c in cands_gen_pura))
+        cands_gen_iphone = raw_cleaner._match_similar_product('手机', 'APPLE', 'iPhone 18', prod_cands)
+        self.assertTrue(any(c['model'] == 'iPhone 17' and c.get('isGenerationSibling') for c in cands_gen_iphone))
+        cands_gen_watch = raw_cleaner._match_similar_product('穿戴', 'HUAWEI', 'Watch GT 7', prod_cands)
+        self.assertTrue(any(c['model'] == 'Watch GT 6' and c.get('isGenerationSibling') for c in cands_gen_watch))
+
+    def test_incremental_append_replace_dedup_and_new_entities(self):
+        # 1. 先按增量更新导入 2 行（Pura 80 与 Mate 70 同店铺），其中 Pura 80 与已有 SA Amazon 12+512GB 2026W48 同业务键但改价
+        #    注意：夹具已有行 店铺=''，我们通过相同空店铺来命中已有业务键！
+        #    再放 1 条完全一致行 + 1 条文件内重复行 + 1 条新行 + 1 条新国家 + 1 条确认新品
+        #    同时验证：若已有行有 采信='是'，增量更新保持 采信='是' 不被清空
+        target = next(
+            r for r in self.store.tables['价格主表']
+            if r['国家编码'] == 'SA' and r['周'] == '2026W48' and r['型号'] == 'Pura 80' and r['配置1'] == '12+512GB'
+        )
+        self.store.apply('价格主表', [(1, {'行ID': target['行ID'], '采信': '是'})], reason='测试置采信', patch=True)
+
+        unchanged_row = _raw_row(
+            week='2026W48', date='2026-11-25', country='SA', ccy='SAR', fx='3.75',
+            ind='手机', brand='HUAWEI', model='Mate 70', spec='12+512GB',
+            platform='Amazon', store='', price='4500', rrp='', disc='',
+        )
+        unchanged_row['网址链接\nURL'] = ''
+        unchanged_row['截图命名\nScreenshot'] = ''
+        unchanged_row['促销政策\nPromo Policy'] = ''
+
+        updated_row = _raw_row(
+            week='2026W48', date='2026-11-25', country='SA', ccy='SAR', fx='3.75',
+            ind='手机', brand='华为', model='Pura 80', spec='12+512GB',
+            platform='Amazon', store='', price='3550', rrp='4000', disc='0.1125',
+        )
+        updated_row['网址链接\nURL'] = ''
+        updated_row['截图命名\nScreenshot'] = ''
+        updated_row['促销政策\nPromo Policy'] = ''
+
+        # 文件内同业务键重复：先出现 1999，后出现 1888（保留后者）
+        new_dup_1 = _raw_row(country='未知新国N1', ccy='CLD', fx='10', brand='HUAWEI', model='Pura 90', spec='12+256GB', store='StoreNew', price='1999')
+        new_dup_2 = _raw_row(country='未知新国N1', ccy='CLD', fx='10', brand='HUAWEI', model='Pura 90', spec='12+256GB', store='StoreNew', price='1888')
+
+        data = _make_multisheet_xlsx([('全量数据', RAW_BILINGUAL_COLS, [unchanged_row, updated_row, new_dup_1, new_dup_2])])
+        decisions = {
+            'updateMode': 'incremental',
+            'newCountries': {'未知新国N1': {'code': 'CL', 'name': '新国N1', 'region': '拉美', 'currency': 'CLD'}},
+            'confirmedNewProducts': ['手机|HUAWEI|Pura 90'],
+            'seriesMap': {'手机|HUAWEI|Pura 90': 'Pura'},
+        }
+        prev = self.store.preview_raw_upload(data, decisions)
+        self.assertEqual(prev['updateMode'], 'incremental')
+        self.assertEqual(prev['cleanedCount'], 3)
+        inc = prev['incrementalSummary']
+        self.assertEqual(inc['duplicateInFile'], 1)
+        self.assertEqual(inc['unchangedExisting'], 1)
+        self.assertEqual(inc['updatedExisting'], 1)
+        self.assertEqual(inc['insertedNew'], 1)
+        self.assertEqual(prev['validationSummary']['error'], 0, prev['validationErrors'])
+        # Pura 90 被确认全新产品后应归入 newProducts 而非 similarProducts
+        self.assertEqual([p['model'] for p in prev['entityCheck']['newProducts']], ['Pura 90'])
+        self.assertEqual(prev['entityCheck']['similarProducts'], [])
+
+        # append_only 仅提交新增的 1 行
+        prev_app = self.store.preview_raw_upload(data, {**decisions, 'updateMode': 'append_only'})
+        self.assertEqual(prev_app['incrementalSummary']['skippedExisting'], 2)
+        self.assertEqual(prev_app['incrementalSummary']['insertedNew'], 1)
+
+        # 应用 incremental：更新 1 行 + 新增 1 行，保留原采信='是'，并注册新国家 CL & 新产品 Pura 90
+        res = self.store.apply_raw_clean(data, decisions=decisions, operator='admin')
+        self.assertEqual(res['summary']['update'], 1)
+        self.assertEqual(res['summary']['new'], 1)
+        refreshed_target = next(r for r in self.store.tables['价格主表'] if r['行ID'] == target['行ID'])
+        self.assertEqual(refreshed_target['平台成交价'], '3550')
+        self.assertEqual(refreshed_target['采信'], '是')
+        p90_rows = [r for r in self.store.tables['价格主表'] if r['型号'] == 'Pura 90']
+        self.assertEqual(len(p90_rows), 1)
+        self.assertEqual(p90_rows[0]['平台成交价'], '1888')
+        self.assertTrue(any(r['国家编码'] == 'CL' and r['国家名'] == '新国N1' for r in self.store.tables['国家默认平台']))
+        self.assertTrue(any(r['型号'] == 'Pura 90' and r['系列'] == 'Pura' for r in self.store.tables['产品树']))
+
+        # 再次以相同文件增量预览：此时 3 行应全部 unchangedExisting=3，无可入库变更
+        prev_second = self.store.preview_raw_upload(data, decisions)
+        self.assertEqual(prev_second['incrementalSummary']['unchangedExisting'], 3)
+        self.assertEqual(prev_second['incrementalSummary']['insertedNew'], 0)
+        self.assertEqual(prev_second['incrementalSummary']['updatedExisting'], 0)
+
+        # replace 模式可正常替换
+        res_rep = self.store.apply_raw_clean(data, decisions={**decisions, 'updateMode': 'replace'}, mode='replace', operator='admin')
+        self.assertEqual(res_rep['summary']['new'], 3)
+        self.assertEqual(len(self.store.tables['价格主表']), 3)
+
+    def test_add_country_rows_dynamic_columns_without_default_models(self):
+        import tables as T
+        orig_cols = list(T.TABLES['国家默认平台']['columns'])
+        slim_cols = ['行ID', '国家编码', '国家名', '区域', '币种', '默认平台']
+        T.TABLES['国家默认平台']['columns'] = slim_cols
+        try:
+            self.store.columns['国家默认平台'] = list(slim_cols)
+            updated = self.store._add_country_rows([
+                {'国家编码': 'BR', '国家名': '巴西', '区域': '拉美', '币种': 'BRL', '平台': 'Mercado Libre'},
+            ])
+            br = next(r for r in updated if r['国家编码'] == 'BR')
+            self.assertEqual(set(br.keys()), set(slim_cols))
+            self.assertEqual((br['国家名'], br['区域'], br['币种'], br['默认平台']), ('巴西', '拉美', 'BRL', 'Mercado Libre'))
+            self.assertRegex(br['行ID'], r'^C\d{7}$')
+        finally:
+            T.TABLES['国家默认平台']['columns'] = orig_cols
+            self.store.columns['国家默认平台'] = orig_cols
 
 
 class RawCleanerServerApiTest(unittest.TestCase):
@@ -433,16 +598,26 @@ class RawCleanerServerApiTest(unittest.TestCase):
         )
         self.assertEqual(st_v, 403)
 
-        # 3. preview / export / apply 全链路
+        # 3. preview / export / apply 全链路（含 updateMode）
         st_p, prev, _ = self.call(
             'POST',
             '/api/tables/raw-clean/preview',
-            {'fileBase64': b64, 'fileName': 'raw.xlsx'},
+            {'fileBase64': b64, 'fileName': 'raw.xlsx', 'updateMode': 'incremental'},
             {'Cookie': admin_cookie},
         )
         self.assertEqual(st_p, 200)
         self.assertEqual(prev['cleanedCount'], 1)
+        self.assertEqual(prev['updateMode'], 'incremental')
+        self.assertEqual(prev['incrementalSummary']['insertedNew'], 1)
         ver = prev['tablesVersion']
+
+        st_bad_mode, _, _ = self.call(
+            'POST',
+            '/api/tables/raw-clean/preview',
+            {'fileBase64': b64, 'updateMode': 'invalid_mode'},
+            {'Cookie': admin_cookie},
+        )
+        self.assertEqual(st_bad_mode, 400)
 
         st_exp, exp_bytes, _ = self.call(
             'POST',
@@ -472,12 +647,30 @@ class RawCleanerServerApiTest(unittest.TestCase):
             '/api/tables/raw-clean/apply',
             {
                 'fileBase64': b64,
+                'updateMode': 'incremental',
                 'decisions': {'modelMap': {'手机|HUAWEI|Huawei Pura 80': {'brand': 'HUAWEI', 'model': 'Pura 80'}}},
             },
             {'Cookie': admin_cookie, 'If-Match': f'"{ver}"'},
         )
         self.assertEqual(st_ok, 200)
         self.assertEqual(bok['summary']['new'], 1)
+        self.assertEqual(bok['updateMode'], 'incremental')
+
+        # 再次以 append_only 预览同一文件应识别为已存在跳过
+        st_app, prev_app, _ = self.call(
+            'POST',
+            '/api/tables/raw-clean/preview',
+            {
+                'fileBase64': b64,
+                'decisions': {
+                    'updateMode': 'append_only',
+                    'modelMap': {'手机|HUAWEI|Huawei Pura 80': {'brand': 'HUAWEI', 'model': 'Pura 80'}},
+                },
+            },
+            {'Cookie': admin_cookie},
+        )
+        self.assertEqual(st_app, 200)
+        self.assertEqual(prev_app['incrementalSummary']['skippedExisting'], 1)
 
 
 if __name__ == '__main__':

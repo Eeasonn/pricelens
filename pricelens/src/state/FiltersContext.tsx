@@ -24,8 +24,8 @@ import type {
 } from './filtersTypes';
 import type { Granularity } from '../dataModel/types';
 import { CONFIG_CHANGED_EVENT, LPL } from './lplKeys';
-import { dimProduct, dimRegion, dimTime } from '../data';
-import { mostDataColorSku } from '../dataModel/aggregate';
+import { dimDefaultPresentation, dimProduct, dimRegion, dimTime, factPriceWeekly } from '../data';
+import { lowestPriceColorSkuAnyChannel, mostDataColorSku } from '../dataModel/aggregate';
 import { normalizePlatformScope, platformQueryEquals } from '../dataModel/platformScope';
 import type { LawfulPlatformScope } from '../dataModel/platformScope';
 import { setCurrentCountry } from './currentScope';
@@ -322,18 +322,65 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
 
 /**
  * 某国某产业的默认勾选：
- * - 主分析 = 产品竞品矩阵该国该产业首个有数型号（dim_region.default_own_models），
- *   取其首个配置（配置名升序，须在该国有数据）的最低价颜色成卡；
- *   矩阵未覆盖的国家回退该国该产业首个华为型号。
- *   2026-11-29 审计修复 P1-8：首选型号在该国默认平台池内没有任何有价配置时（MX / 手机：
- *   首选 Pura 90s Pro Max 只在 Amazon、Liverpool 有价），按维表顺序取「首个在默认平台池
- *   内有价的我司型号 × 配置」，不再直接落空态。取价口径不放宽——仍只在默认平台池内找，
- *   该国默认平台下全无价（TR / 手机）维持空态。
- * - 对比区 = 该主品配置的分国对标（groupsFromBenchmark，主竞品在前）
+ * 1) 优先取「国家产业默认呈现」（dimDefaultPresentation，按 sort 升序）：支持多系列多卡；
+ *    主品须在默认口径有价（mostDataColorSku），默认竞品过滤为该国有效有价 SKU（若为空或全失效且矩阵有配置，回落 autoComparesFor）。
+ * 2) 若配置为空或没有任何有效卡，兜底回落 dim_region.default_own_models → 维表首个在默认平台池内有价的我司型号。
  */
 function computeDataDefaults(countryCode: string, industry: Industry): Partial<FiltersState> {
   if (!dimProduct.length) return {};
   syncScopeRegistries(countryCode);
+  const skuCatalog = new Map(dimProduct.map((p) => [p.sku_id, p]));
+  const countryHasFacts = factPriceWeekly.some((f) => f.country_code === countryCode);
+  const compSelOfSku = (skuId: string): ProductSelection | null => {
+    const p = skuCatalog.get(skuId);
+    if (!p || p.industry !== industry) return null;
+    if (p.countries.length > 0 && !p.countries.includes(countryCode)) return null;
+    const modelId = modelIdOf(p);
+    if (countryHasFacts && !lowestPriceColorSkuAnyChannel(modelId, p.romram, countryCode)) {
+      return null;
+    }
+    return { modelId, romram: p.romram, skuIds: [skuId] };
+  };
+
+  const configured = dimDefaultPresentation
+    .filter((d) => d.country_code === countryCode && d.industry === industry)
+    .sort((a, b) => a.sort - b.sort);
+  if (configured.length > 0) {
+    const cards: MainProduct[] = [];
+    const seenMain = new Set<string>();
+    for (const entry of configured) {
+      const skuId = mostDataColorSku(entry.own_model_id, entry.own_romram, countryCode);
+      if (!skuId) continue;
+      const ownRow = skuCatalog.get(skuId);
+      const romram = ownRow?.romram ?? entry.own_romram;
+      const mainSel: ProductSelection = { modelId: entry.own_model_id, romram, skuIds: [skuId] };
+      const mainKey = selKey(mainSel);
+      if (seenMain.has(mainKey)) continue;
+      seenMain.add(mainKey);
+
+      const compares: ProductSelection[] = [];
+      const seenCmp = new Set<string>([mainKey]);
+      for (const cmpSku of entry.competitor_sku_ids) {
+        const cmpSel = compSelOfSku(cmpSku);
+        if (!cmpSel) continue;
+        const cmpKey = selKey(cmpSel);
+        if (seenCmp.has(cmpKey)) continue;
+        seenCmp.add(cmpKey);
+        compares.push(cmpSel);
+      }
+      if (compares.length === 0) {
+        for (const autoSel of autoComparesFor({ id: '', main: mainSel, compares: [] }, countryCode)) {
+          const cmpKey = selKey(autoSel);
+          if (seenCmp.has(cmpKey)) continue;
+          seenCmp.add(cmpKey);
+          compares.push(autoSel);
+        }
+      }
+      cards.push({ id: newCardId(), main: mainSel, compares, auto: true });
+    }
+    if (cards.length > 0) return { mains: cards };
+  }
+
   const region = dimRegion.find((r) => r.country_code === countryCode);
   const preferred = region?.default_own_models[industry];
   const inCountry = (p: (typeof dimProduct)[number]) => p.is_own && p.industry === industry && productHasDataInCountry(p, countryCode);
@@ -433,7 +480,9 @@ function applyScopeDefaultsStable(s: FiltersState, force: boolean): FiltersState
     // 需要默认卡却算不出来（该国该口径确实没数据）→ 标记为数据缺席；其余一律 false
     mainsEmptiedByData: needMain && !(defaults.mains?.length),
   };
-  next.mains = next.mains.map((c) => (c.auto && c.main ? withAutoOn(c) : c));
+  if (!needMain) {
+    next.mains = next.mains.map((c) => (c.auto && c.main ? withAutoOn(c) : c));
+  }
   return next;
 }
 
@@ -703,7 +752,7 @@ function migrateLegacyView(base: FiltersState, legacy: { mode?: 'compare' | 'pan
   return { ...base, mains, viewMode: 'columns', columns };
 }
 
-function loadBaseState(): FiltersState {
+function loadBaseStateWithFlag(): { state: FiltersState; hasPersisted: boolean } {
   let restored: FiltersState | null = null;
   let raw: string | null = null;
   try {
@@ -754,7 +803,7 @@ function loadBaseState(): FiltersState {
   // 只在「确有持久化载荷」时才尊重空 mains（用户显式清空态，刷新不回填）——
   // 139 轮把 needMain 收紧为「mains 非空且失效才重算」时漏了这条首次路径，
   // 新用户/清过存储的浏览器首屏永远空态（第 144 轮补）
-  if (!restored) return applyScopeDefaults({ ...defaultFilters }, true);
+  if (!restored) return { state: applyScopeDefaults({ ...defaultFilters }, true), hasPersisted: false };
   // 2026-11-29 审计修复 P2-1：时间范围 / 自动态以持久化为准，不再取本口径（国家.产业）
   // 的会话快照（2026-11-09 引入「快照优先」）。快照只在离开某口径时写（swapRangeSnapshot），
   // 持久化 blob 每次变更都写——同一口径下 blob 恒不旧于快照，「快照优先」只会让裸链接
@@ -762,11 +811,11 @@ function loadBaseState(): FiltersState {
   // 服务会话内的口径切换（切换路径照常读写，按 国家.产业 隔离的契约不变）；跨口径
   // 链接（?c= 目标口径 ≠ 持久化口径）的目标口径范围仍由 applyUrlOverrides →
   // swapRangeSnapshot 还原。
-  return applyScopeDefaults(restored, false);
+  return { state: applyScopeDefaults(restored, false), hasPersisted: true };
 }
 
 /** 启动时才应用 URL；reset 直接从默认态重建，不经此处（避免 URL 覆写锁死重置结果）。 */
-function applyUrlOverrides(base: FiltersState): FiltersState {
+function applyUrlOverrides(base: FiltersState, hasPersisted = true): FiltersState {
   // 追补⑩（建议③）：URL 覆写最后应用——分享链接 > 持久化 > 默认视图
   // 链接没带 g= 时时间键按启动后的粒度读（2026-12-04 审计修复 E-25）
   const url = readUrlOverrides({ granularity: base.granularity });
@@ -808,7 +857,13 @@ function applyUrlOverrides(base: FiltersState): FiltersState {
   if (urlColumns) restored = { ...restored, columns: { ...restored.columns, ...urlColumns } };
   // 2026-11-27 二轮：品牌全景从未进过 URL（视图无 legacy URL 参数可映射；
   // view / by 键由 readUrlOverrides 读入 url.filters）
-  const withDefaults = applyScopeDefaults(restored, false);
+  // 全新无持久化首访且 URL 切了国家/产业（未显式指定 main=）：按目标口径重算默认呈现，不将 defaultFilters(RU) 的重叠型号硬映射过去
+  const freshScopeChange =
+    !hasPersisted &&
+    !url.filters.mains?.length &&
+    ((urlRest.countryCode != null && urlRest.countryCode !== base.countryCode) ||
+      (urlRest.industry != null && urlRest.industry !== base.industry));
+  const withDefaults = applyScopeDefaults(restored, freshScopeChange);
   // 2026-11-16 审视修复：URL 直链跨口径（?c=/ind= 目标口径 ≠ 持久化口径）此前
   // 只走 applyScopeDefaults，绕过 switchScope 的范围快照交换——持久化口径的手动
   // 时间范围/自动态原样串进新口径（buildBuckets 按桶 id 过滤，目标国被截成错误
@@ -838,7 +893,8 @@ function applyUrlOverrides(base: FiltersState): FiltersState {
 }
 
 function loadInitialState(): FiltersState {
-  return applyUrlOverrides(loadBaseState());
+  const { state, hasPersisted } = loadBaseStateWithFlag();
+  return applyUrlOverrides(state, hasPersisted);
 }
 
 interface FiltersCtx {

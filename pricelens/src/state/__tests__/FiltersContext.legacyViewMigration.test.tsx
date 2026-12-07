@@ -15,7 +15,7 @@ import { cleanup, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { FiltersProvider, useFilters, defaultFilters } from '../FiltersContext';
 import type { FiltersState, ProductSelection } from '../filtersTypes';
-import { selKey } from '../mainSelection';
+import { autoComparesFor, selKey } from '../mainSelection';
 import { LPL } from '../lplKeys';
 import { ownBrand } from '../../components/ProductCascader/tree';
 
@@ -135,7 +135,12 @@ describe('旧品牌全景载荷迁移（mains 已有选择 → mains 为准）',
     expect(state.viewMode).toBe('columns');
     expect(state.mains).toHaveLength(1);
     expect(state.mains[0].id).toBe('card-keep');
-    expect(state.mains[0].compares.map(selKey)).toEqual([selKey(IPHONE17)]); // S26 没有并入
+    const compareKeys = state.mains[0].compares.map(selKey);
+    const matrixKeys = autoComparesFor({ id: 'card-keep', main: NOVA14, compares: [] }, 'RU').map(selKey);
+    expect(compareKeys).toContain(selKey(IPHONE17));
+    expect(compareKeys).not.toContain(selKey(S26)); // S26 没有并入
+    for (const k of matrixKeys) expect(compareKeys).toContain(k);
+    expect(state.mains[0].compareSources).toEqual({ [selKey(IPHONE17)]: 'manual' });
     expect('analysisMode' in state).toBe(false);
     expect('panorama' in state).toBe(false);
   });

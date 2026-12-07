@@ -8,12 +8,12 @@
 // → 同步看门狗基线（不触发整页刷新）。
 // 系统里只有通用规则：不按具体型号 / 品牌 / 国家分支。
 // ============================================================
-import { applyDataPack, dimChannel, dimProduct, dimRegion, factPriceWeekly } from './index';
+import { applyDataPack, dimChannel, dimDefaultPresentation, dimProduct, dimRegion, factPriceWeekly } from './index';
 import { fetchWithTimeout, isAbortError, isServiceMode, setWatchedPackBaseline } from './serviceMode';
 import { clearAuthSession } from '../auth/session';
 import { INDUSTRY_LABELS } from '../dataModel/scope';
 
-export const ADMIN_TABLES = ['价格主表', '销量表', '对标表', '大促表', '档位阶梯', '时间匹配', '产品树', '链接运营表', '国家默认平台', '对比品牌配置', '补采任务'] as const;
+export const ADMIN_TABLES = ['价格主表', '销量表', '对标表', '大促表', '档位阶梯', '时间匹配', '产品树', '链接运营表', '国家默认平台', '国家产业默认呈现', '对比品牌配置', '补采任务'] as const;
 export type AdminTable = (typeof ADMIN_TABLES)[number];
 
 export type TableRow = Record<string, string>;
@@ -491,8 +491,11 @@ export interface EntityCheckSimilarCandidate {
   model: string;
   marketingName: string;
   series: string;
-  matchType: 'exact_nk' | 'marketing_name' | 'fuzzy';
+  matchType: 'exact_nk' | 'marketing_name' | 'fuzzy' | 'cross_brand';
   score: number;
+  isGenerationSibling?: boolean;
+  isCrossBrand?: boolean;
+  hint?: string;
 }
 
 export interface EntityCheckSimilarProduct {
@@ -510,6 +513,7 @@ export interface EntityCheckNewProduct {
   model: string;
   rowCount: number;
   sampleLines: number[];
+  confirmed?: boolean;
 }
 
 export interface EntityCheckNewPlatform {
@@ -532,6 +536,17 @@ export interface EntityCheckResult {
   };
 }
 
+export type RawUpdateMode = 'incremental' | 'append_only' | 'replace';
+
+export interface RawIncrementalSummary {
+  totalCleaned: number;
+  insertedNew: number;
+  updatedExisting: number;
+  unchangedExisting: number;
+  skippedExisting: number;
+  duplicateInFile: number;
+}
+
 export interface ImportResult extends WriteResult {
   dryRun?: boolean;
   rows?: number;
@@ -540,14 +555,27 @@ export interface ImportResult extends WriteResult {
   parsedRows?: { line: number; row: TableRow }[];
   /** 实体核对摘要（dryRun=1 时由服务端附带） */
   entityCheck?: EntityCheckResult;
+  updateMode?: RawUpdateMode;
+  incrementalSummary?: RawIncrementalSummary;
+}
+
+export interface RawNewCountryDecl {
+  code: string;
+  name: string;
+  region: string;
+  currency: string;
 }
 
 export interface RawCleanDecisions {
   modelMap?: Record<string, { brand?: string; model: string }>;
   countryMap?: Record<string, { code: string; name?: string; region?: string; currency?: string }>;
+  newCountries?: Record<string, RawNewCountryDecl>;
   seriesMap?: Record<string, string>;
+  confirmedNewProducts?: string[];
+  confirmedNewPlatforms?: string[];
   autoDeclareNew?: boolean;
   skipLines?: number[];
+  updateMode?: RawUpdateMode;
 }
 
 export interface RawCleanPreview {
@@ -558,6 +586,8 @@ export interface RawCleanPreview {
   cleanedCount: number;
   reviewCount: number;
   entityCheck: EntityCheckResult;
+  updateMode?: RawUpdateMode;
+  incrementalSummary?: RawIncrementalSummary;
   validationSummary: Summary;
   validationErrors: RowResult[];
   cleanedSample: TableRow[];
@@ -605,10 +635,17 @@ async function blobToBase64(blob: Blob): Promise<string> {
   return btoa(bin);
 }
 
-export async function previewRawPriceFile(file: Blob, decisions?: RawCleanDecisions): Promise<RawCleanPreview> {
+export async function previewRawPriceFile(
+  file: Blob,
+  decisions?: RawCleanDecisions,
+  opts?: { updateMode?: RawUpdateMode },
+): Promise<RawCleanPreview> {
   requireServer();
   const fileBase64 = await blobToBase64(file);
-  const res = await call<RawCleanPreview>('/api/tables/raw-clean/preview', json({ fileBase64, decisions: decisions ?? {} }), SLOW_TIMEOUT_MS);
+  const updateMode = opts?.updateMode ?? decisions?.updateMode;
+  const effDecisions = updateMode ? { ...(decisions ?? {}), updateMode } : (decisions ?? {});
+  const payload = updateMode ? { fileBase64, decisions: effDecisions, updateMode } : { fileBase64, decisions: effDecisions };
+  const res = await call<RawCleanPreview>('/api/tables/raw-clean/preview', json(payload), SLOW_TIMEOUT_MS);
   if (res.tablesVersion) noteTablesVersion(res.tablesVersion);
   return res;
 }
@@ -616,19 +653,25 @@ export async function previewRawPriceFile(file: Blob, decisions?: RawCleanDecisi
 export async function applyRawPriceClean(
   file: Blob,
   decisions: RawCleanDecisions,
-  opts: { mode?: 'upsert' | 'replace'; partial?: boolean } = {},
+  opts: { mode?: 'upsert' | 'replace'; updateMode?: RawUpdateMode; partial?: boolean } = {},
 ): Promise<ImportResult> {
   requireServer();
   const fileBase64 = await blobToBase64(file);
+  const updateMode = opts.updateMode ?? decisions?.updateMode ?? (opts.mode === 'replace' ? 'replace' : 'incremental');
+  const mode = opts.mode ?? (updateMode === 'replace' ? 'replace' : 'upsert');
+  const effDecisions = { ...(decisions ?? {}), updateMode };
   return call<ImportResult>(
     '/api/tables/raw-clean/apply',
     json(
-      { fileBase64, decisions, mode: opts.mode ?? 'upsert', partial: opts.partial ?? false },
+      { fileBase64, decisions: effDecisions, updateMode, mode, partial: opts.partial ?? false },
       ifMatchHeader(),
     ),
     SLOW_TIMEOUT_MS,
   );
 }
+
+export const previewRawClean = previewRawPriceFile;
+export const applyRawClean = applyRawPriceClean;
 
 export async function downloadRawCleanXlsx(file: Blob, decisions: RawCleanDecisions, kind: 'cleaned' | 'review'): Promise<string> {
   requireServer();
@@ -1029,13 +1072,53 @@ if (typeof window !== 'undefined') {
   });
 }
 
+const DEFAULT_PRESENTATION_COLUMNS = [
+  '行ID', '国家编码', '产业', '组序', '主品牌', '主型号',
+  '主配置1', '主配置2', '主配置3', '主配置4', '默认竞品', '备注',
+];
+
+function defaultPresentationRowsFromDim(): TableRow[] {
+  const bySku = new Map(dimProduct.map((p) => [p.sku_id, p]));
+  const byModelRom = new Map(dimProduct.map((p) => [`${p.model_id}|${p.romram}`, p]));
+  const cfgSlash = (p: (typeof dimProduct)[number]): string =>
+    [p.cat1 ?? '', p.cat2 ?? '', p.cat3 ?? ''].map((x) => x.trim()).filter(Boolean).join(' / ');
+  return dimDefaultPresentation.map((d, idx) => {
+    const own = (d.own_sku_ids[0] ? bySku.get(d.own_sku_ids[0]) : undefined) ?? byModelRom.get(`${d.own_model_id}|${d.own_romram}`);
+    const comps = d.competitor_sku_ids
+      .map((id) => bySku.get(id))
+      .filter((p): p is NonNullable<typeof p> => p != null)
+      .map((p) => `${p.brand}|${p.model_name}|${cfgSlash(p)}`)
+      .join(';');
+    return {
+      行ID: `DP${String(idx + 1).padStart(6, '0')}`,
+      国家编码: d.country_code,
+      产业: INDUSTRY_LABELS[d.industry] ?? d.industry,
+      组序: String(d.sort),
+      主品牌: own?.brand ?? 'HUAWEI',
+      主型号: own?.model_name ?? d.own_model_id,
+      主配置1: own?.cat1 ?? '',
+      主配置2: own?.cat2 ?? '',
+      主配置3: own?.cat3 ?? '',
+      主配置4: '',
+      默认竞品: comps,
+      备注: d.note ?? '',
+    };
+  });
+}
+
 async function staticRows(table: AdminTable): Promise<QueryResult> {
   if (table === '价格主表') {
     if (!priceRowsCache || priceRowsCache.len !== factPriceWeekly.length) priceRowsCache = { len: factPriceWeekly.length, rows: priceRowsFromFacts() };
     return { total: priceRowsCache.rows.length, rows: priceRowsCache.rows, columns: PRICE_COLUMNS };
   }
   const t = (await loadStaticTables()).tables[table];
-  if (!t) return { total: 0, rows: [], columns: [] };
+  if (!t) {
+    if (table === '国家产业默认呈现') {
+      const rows = defaultPresentationRowsFromDim();
+      return { total: rows.length, rows, columns: DEFAULT_PRESENTATION_COLUMNS };
+    }
+    return { total: 0, rows: [], columns: [] };
+  }
   const rows = t.rows.map((line) => Object.fromEntries(t.columns.map((c, i) => [c, line[i] ?? ''])));
   return { total: rows.length, rows, columns: t.columns };
 }

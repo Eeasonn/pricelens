@@ -1,5 +1,5 @@
 # ============================================================
-# PACK_TABLES 里的 9 张表 → 前端 v2 数据包（数据重构 2026-12-01，替换旧派生引擎）。
+# PACK_TABLES 里的 10 张表 → 前端 v2 数据包（数据重构 2026-12-01，替换旧派生引擎）。
 # 形状 = src/data/index.ts 的 PricelensDataPack v2，前端字段名不变。
 # 全部映射都是通用规则（ID 生成、配置拼接、中位数、档位归档、众数），
 # 没有任何针对具体型号 / 品牌 / 国家的分支。
@@ -585,7 +585,7 @@ def build_time_fx(time_rows, price_rows):
     return {'time': dim_time, 'fx': dim_fx, 'errors': errors}
 
 
-def build_regions(country_rows, price_rows, idx, products_part):
+def build_regions(country_rows, price_rows, idx, products_part, default_pres=None):
     info = {}
     platform_rows = defaultdict(Counter)
     for r in price_rows:
@@ -598,6 +598,12 @@ def build_regions(country_rows, price_rows, idx, products_part):
         if p['is_own']:
             for cc in p['countries']:
                 own_models[(cc, p['industry'])].add(p['model_id'])
+    pres_default_own = {}
+    for item in (default_pres or ()):
+        key = (item.get('country_code') or '', item.get('industry') or '')
+        mid = item.get('own_model_id') or ''
+        if key not in pres_default_own and mid and mid in own_models.get(key, set()):
+            pres_default_own[key] = mid
     regions = []
     unresolved = []
     for i, r in enumerate(country_rows):
@@ -607,15 +613,16 @@ def build_regions(country_rows, price_rows, idx, products_part):
         default_platform = (r.get('默认平台') or '').strip() or (plats[0] if plats else None)
         defaults = {}
         for zh, ind in INDUSTRY_CODE.items():
-            name = (r.get(f'默认主品·{zh}') or '').strip()
-            mid = None
-            if name:
-                # 表里只写型号名：在该产业里找同名型号，优先我司、优先该国在采
-                cands = [idx.model_ids[k] for k in idx.keys_of_model_name.get(name, []) if k[0] == zh]
-                cands = [m for m in cands if m in own_models.get((cc, ind), set())]
-                mid = sorted(cands, key=lambda m: (not m.startswith('own-'), m))[0] if cands else None
-                if mid is None:
-                    unresolved.append(f'{cc} {zh} {name}')
+            mid = pres_default_own.get((cc, ind))
+            if mid is None:
+                name = (r.get(f'默认主品·{zh}') or '').strip()
+                if name:
+                    # 旧格式兼容：表里只写型号名时在该产业里找同名型号，优先我司、优先该国在采
+                    cands = [idx.model_ids[k] for k in idx.keys_of_model_name.get(name, []) if k[0] == zh]
+                    cands = [m for m in cands if m in own_models.get((cc, ind), set())]
+                    mid = sorted(cands, key=lambda m: (not m.startswith('own-'), m))[0] if cands else None
+                    if mid is None:
+                        unresolved.append(f'{cc} {zh} {name}')
             if mid is None:
                 pool = own_models.get((cc, ind), set())
                 if pool:
@@ -657,7 +664,7 @@ def build_brand_order(order_rows, tree_rows):
     return {'brandOrder': out}
 
 
-def build_benchmark(bench_rows, idx, products_part):
+def _sku_lookup_maps(products_part):
     rows_cc = products_part['sku_rows_cc']
     cfg_by_sku = products_part['cfg_by_sku']
     skus_of_model = defaultdict(list)
@@ -667,6 +674,27 @@ def build_benchmark(bench_rows, idx, products_part):
     for k, cnt in rows_cc.items():
         sku_part = k.split('|', 1)[0]
         rows_by_sku[sku_part] += cnt
+    return rows_cc, cfg_by_sku, skus_of_model, rows_by_sku
+
+
+def _resolve_sku(skus_of_model, cfg_by_sku, rows_cc, rows_by_sku, model_id, want_cfg, cc, require_country=False):
+    all_skus = skus_of_model.get(model_id, ())
+    cands = [
+        p for p in all_skus
+        if (not require_country or not cc or cc in p['countries'])
+        and all(not w or w == c for w, c in zip(want_cfg, cfg_by_sku[p['sku_id']]))
+    ]
+    cands = [p for p in cands if cfg_by_sku[p['sku_id']] == want_cfg] or cands
+    if not cands:
+        return None
+    return max(cands, key=lambda p: (
+        rows_cc.get(f"{p['sku_id']}|{cc}", 0) if cc else rows_by_sku.get(p['sku_id'], 0),
+        [-ord(ch) for ch in p['sku_id']],
+    ))
+
+
+def build_benchmark(bench_rows, idx, products_part):
+    rows_cc, cfg_by_sku, skus_of_model, rows_by_sku = _sku_lookup_maps(products_part)
     out = []
     unresolved = []
     for r in sorted(bench_rows, key=lambda x: ((x.get('国家') or ''), (x.get('主品牌') or ''), (x.get('主型号') or ''),
@@ -682,20 +710,92 @@ def build_benchmark(bench_rows, idx, products_part):
             continue
         # 竞品配置写了的列必须相等，没写的列不限（= 该型号任意配置）；全等的优先
         want = cfg_of(r, '竞品')
-        all_skus = skus_of_model[idx.model_ids[cmp_key]]
-        cands = [p for p in all_skus if all(not w or w == c for w, c in zip(want, cfg_by_sku[p['sku_id']]))]
-        cands = [p for p in cands if cfg_by_sku[p['sku_id']] == want] or cands
-        if not cands:
+        best = _resolve_sku(skus_of_model, cfg_by_sku, rows_cc, rows_by_sku, idx.model_ids[cmp_key], want, cc)
+        if not best:
             unresolved.append(r.get('行ID'))
             continue
-        best = max(cands, key=lambda p: (
-            rows_cc.get(f"{p['sku_id']}|{cc}", 0) if cc else rows_by_sku.get(p['sku_id'], 0),
-            [-ord(ch) for ch in p['sku_id']],
-        ))
         out.append({'country_code': cc or None, 'own_model_id': idx.model_ids[own_key],
                     'own_romram': romram_of(cfg_of(r, '主')), 'competitor_sku_id': best['sku_id'],
                     'sort': int(fnum(r.get('对标次序')) or 1), 'source': 'matrix'})
     return {'benchmark': out, 'unresolvedBenchmark': unresolved}
+
+
+def build_default_presentation(pres_rows, idx, products_part):
+    """「国家产业默认呈现」→ dims.defaultPresentation：
+    解析 (own_model_id, own_romram, own_sku_ids, competitor_sku_ids)，与 build_benchmark 共用同一 SKU 解析规则。"""
+    if not pres_rows:
+        return {'defaultPresentation': [], 'unresolvedDefaultPresentation': []}
+    rows_cc, cfg_by_sku, skus_of_model, rows_by_sku = _sku_lookup_maps(products_part)
+    out = []
+    unresolved = []
+    sorted_rows = sorted(
+        pres_rows,
+        key=lambda x: ((x.get('国家编码') or '').strip(), (x.get('产业') or '').strip(),
+                       int(fnum(x.get('组序')) or 0), (x.get('行ID') or '').strip()),
+    )
+    for r in sorted_rows:
+        rid = (r.get('行ID') or '').strip()
+        cc = (r.get('国家编码') or '').strip()
+        ind_zh = (r.get('产业') or '').strip()
+        own_brand = (r.get('主品牌') or '').strip()
+        own_model = (r.get('主型号') or '').strip()
+        own_cfg = cfg_of(r, '主')
+        own_key = idx.model_key_by_name(own_brand, own_model, industry=ind_zh or None)
+        if not own_key:
+            unresolved.append(rid or f'{cc}:{ind_zh}:{own_model}')
+            continue
+        own_model_id = idx.model_ids[own_key]
+        best_own = _resolve_sku(skus_of_model, cfg_by_sku, rows_cc, rows_by_sku, own_model_id, own_cfg, cc,
+                                require_country=bool(cc))
+        if not best_own:
+            unresolved.append(rid or f'{cc}:{ind_zh}:{own_model}')
+            continue
+        comp_sku_ids = []
+        comp_raw = (r.get('默认竞品') or '').strip()
+        if comp_raw:
+            for seg in comp_raw.split(';'):
+                item = seg.strip()
+                if not item:
+                    unresolved.append(f'{rid}:empty-comp')
+                    continue
+                parts = [p.strip() for p in item.split('|')]
+                if len(parts) != 3 or not parts[0] or not parts[1]:
+                    unresolved.append(f'{rid}:{item}')
+                    continue
+                cb, cm, cfg_str = parts
+                if not cfg_str or cfg_str == EMPTY:
+                    want_cfg = ('', '', '', '')
+                else:
+                    cfg_parts = [c.strip() for c in cfg_str.split('/')]
+                    if any(not c for c in cfg_parts) or len(cfg_parts) > 4:
+                        unresolved.append(f'{rid}:{item}')
+                        continue
+                    want_cfg = tuple(cfg_parts) + ('',) * (4 - len(cfg_parts))
+                cmp_key = idx.model_key_by_name(cb, cm, industry=ind_zh or own_key[0])
+                best_cmp = (
+                    _resolve_sku(skus_of_model, cfg_by_sku, rows_cc, rows_by_sku, idx.model_ids[cmp_key], want_cfg, cc,
+                                 require_country=bool(cc))
+                    if cmp_key else None
+                )
+                if not best_cmp:
+                    unresolved.append(f'{rid}:{item}')
+                    continue
+                if best_cmp['sku_id'] not in comp_sku_ids:
+                    comp_sku_ids.append(best_cmp['sku_id'])
+        note = (r.get('备注') or '').strip()
+        entry = {
+            'country_code': cc,
+            'industry': INDUSTRY_CODE.get(ind_zh, ind_zh),
+            'sort': int(fnum(r.get('组序')) or 1),
+            'own_model_id': own_model_id,
+            'own_romram': romram_of(own_cfg),
+            'own_sku_ids': [best_own['sku_id']],
+            'competitor_sku_ids': comp_sku_ids,
+        }
+        if note:
+            entry['note'] = note
+        out.append(entry)
+    return {'defaultPresentation': out, 'unresolvedDefaultPresentation': unresolved}
 
 
 def build_promo(promo_rows):
@@ -786,14 +886,15 @@ PART_INPUTS = {
     'index': ('产品树', '价格主表'),
     'facts': ('价格主表', '产品树', '档位阶梯'),
     'timefx': ('时间匹配', '价格主表'),
-    'regions': ('国家默认平台', '价格主表', '产品树'),
+    'defaultPresentation': ('国家产业默认呈现', '价格主表', '产品树'),
+    'regions': ('国家默认平台', '国家产业默认呈现', '价格主表', '产品树'),
     'benchmark': ('对标表', '价格主表', '产品树'),
     'promo': ('大促表',),
     'brandOrder': ('对比品牌配置', '产品树'),
     'sales': ('销量表', '产品树', '价格主表'),
     'prevGen': ('产品树', '价格主表'),
 }
-PACK_TABLES = ('价格主表', '销量表', '对标表', '大促表', '档位阶梯', '时间匹配', '产品树', '国家默认平台', '对比品牌配置')
+PACK_TABLES = ('价格主表', '销量表', '对标表', '大促表', '档位阶梯', '时间匹配', '产品树', '国家默认平台', '国家产业默认呈现', '对比品牌配置')
 
 
 def columnar_sales(rows):
@@ -855,7 +956,8 @@ class PackBuilder:
         ladders = parse_ladders(T('档位阶梯'), ladder_errors)
         facts = self._part('facts', hashes, lambda: build_products_and_facts(T('价格主表'), idx, ladders))
         timefx = self._part('timefx', hashes, lambda: build_time_fx(T('时间匹配'), T('价格主表')))
-        regions = self._part('regions', hashes, lambda: build_regions(T('国家默认平台'), T('价格主表'), idx, facts))
+        pres = self._part('defaultPresentation', hashes, lambda: build_default_presentation(T('国家产业默认呈现'), idx, facts))
+        regions = self._part('regions', hashes, lambda: build_regions(T('国家默认平台'), T('价格主表'), idx, facts, pres['defaultPresentation']))
         bench = self._part('benchmark', hashes, lambda: build_benchmark(T('对标表'), idx, facts))
         promo = self._part('promo', hashes, lambda: build_promo(T('大促表')))
         brand_order = self._part('brandOrder', hashes, lambda: build_brand_order(T('对比品牌配置'), T('产品树')))
@@ -878,6 +980,7 @@ class PackBuilder:
                 'benchmark': bench['benchmark'],
                 'tier': build_dim_tier(ladders),
                 'brandOrder': brand_order['brandOrder'],
+                'defaultPresentation': pres['defaultPresentation'],
             },
             'factPackB64': facts['factPackB64'],
             'salesPackB64': encode_sales_pack_b64(sales['sales']),
@@ -891,6 +994,7 @@ class PackBuilder:
                 'factRows': facts['factRows'],
                 'salesCount': len(sales['sales']),
                 'unresolvedDefaults': regions['unresolvedDefaults'],
+                'unresolvedDefaultPresentation': pres['unresolvedDefaultPresentation'],
                 'unresolvedBenchmark': bench['unresolvedBenchmark'],
                 'salesUnmatched': sales['salesUnmatched'],
                 'prevGenFailed': prev['prevGenFailed'],

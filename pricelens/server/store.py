@@ -411,7 +411,9 @@ class Store:
             if plan['newModels']:
                 staged['产品树'] = (self.columns['产品树'], self._add_tree_rows(plan['newModels']))
             if plan['newCountries']:
-                staged['国家默认平台'] = (self.columns['国家默认平台'], self._add_country_rows(plan['newCountries']))
+                country_cols = list(TABLES['国家默认平台']['columns'])
+                self.columns['国家默认平台'] = country_cols
+                staged['国家默认平台'] = (country_cols, self._add_country_rows(plan['newCountries']))
             if plan['newWeeks']:
                 staged['时间匹配'] = (self.columns['时间匹配'], self._add_time_rows(plan['newWeeks']))
             self._commit(staged)
@@ -628,27 +630,28 @@ class Store:
         落盘由 _commit 统一做。「默认平台」取本批第一条该国家行的平台——行序决定结果，口径待 Eason 定（审计 F-53）。"""
         countries = self.tables['国家默认平台']
         existing = {(r.get('国家编码') or '').strip() for r in countries} - {''}
-        cols = self.columns.get('国家默认平台') or list(TABLES['国家默认平台']['columns'])
+        cols = list(TABLES['国家默认平台']['columns'])
         add = []
         for p in price_rows:
             cc = (p.get('国家编码') or '').strip()
             if not cc or cc in existing:
                 continue
             existing.add(cc)
-            row = {c: '' for c in cols}
-            row.update({
+            vals = {
                 '国家编码': cc,
                 '国家名': (p.get('国家名') or '').strip(),
                 '区域': (p.get('区域') or '').strip(),
                 '币种': (p.get('币种') or '').strip(),
                 '默认平台': (p.get('平台') or '').strip(),
-            })
+            }
+            row = {c: vals.get(c, '') for c in cols}
             add.append(row)
         if not add:
             return countries
         for r, rid in zip(add, alloc_row_ids('国家默认平台', countries, len(add))):
-            r['行ID'] = rid
-        return countries + add
+            if '行ID' in r:
+                r['行ID'] = rid
+        return [{c: r.get(c, '') for c in cols} for r in (countries + add)]
 
     def _add_time_rows(self, weeks):
         """价格行里出现没登记过的 ISO 周时自动登记（月 / 季 = 该周周三所在的自然月 / 自然季度）。
@@ -1713,7 +1716,9 @@ class Store:
         with self.lock:
             cleaned = raw_cleaner.clean_raw_upload(data, self.tables, decisions)
             cleaned_rows = cleaned['cleanedWithLine']
-            val_results = self.validate('价格主表', cleaned_rows) if cleaned_rows else []
+            upsert_rows = cleaned.get('upsertWithLine') if 'upsertWithLine' in cleaned else cleaned_rows
+            is_replace = cleaned.get('updateMode') == 'replace'
+            val_results = self.validate('价格主表', upsert_rows, replace=is_replace) if upsert_rows else []
             val_errors = [
                 {
                     'line': r.get('line'),
@@ -1733,6 +1738,8 @@ class Store:
                 'cleanedCount': cleaned['cleanedCount'],
                 'reviewCount': cleaned['reviewCount'],
                 'entityCheck': cleaned['entityCheck'],
+                'updateMode': cleaned.get('updateMode') or 'incremental',
+                'incrementalSummary': cleaned.get('incrementalSummary'),
                 'validationSummary': V.summarize(val_results),
                 'validationErrors': val_errors[:50],
                 'cleanedSample': [r for _, r in cleaned_rows[:50]],
@@ -1744,21 +1751,29 @@ class Store:
     def apply_raw_clean(self, data, decisions=None, mode='upsert', partial=False, operator='system', expected_version=None):
         with self.lock:
             self._check_expected_version_locked(expected_version)
-            cleaned = raw_cleaner.clean_raw_upload(data, self.tables, decisions)
-            cleaned_rows = cleaned['cleanedWithLine']
+            eff_decisions = dict(decisions or {})
+            if mode == 'replace' and not eff_decisions.get('updateMode'):
+                eff_decisions['updateMode'] = 'replace'
+            cleaned = raw_cleaner.clean_raw_upload(data, self.tables, eff_decisions)
+            upsert_rows = cleaned.get('upsertWithLine') if 'upsertWithLine' in cleaned else cleaned['cleanedWithLine']
+            is_replace = (mode == 'replace') or (cleaned.get('updateMode') == 'replace')
+            if is_replace and not upsert_rows:
+                raise ValueError('整表替换模式下没有可入库的标准行，已拒绝清空表')
             out = self.apply(
                 '价格主表',
-                cleaned_rows,
+                upsert_rows,
                 (),
                 '原始全量表清洗导入',
                 operator,
-                partial=partial,
-                replace=(mode == 'replace'),
+                partial=(False if is_replace else partial),
+                replace=is_replace,
                 expected_version=expected_version,
             )
             out['reviewCount'] = cleaned['reviewCount']
             out['entityCheck'] = cleaned['entityCheck']
             out['sheet'] = cleaned['sheet']
+            out['updateMode'] = cleaned.get('updateMode') or ('replace' if is_replace else 'incremental')
+            out['incrementalSummary'] = cleaned.get('incrementalSummary')
             return out
 
     def export_raw_clean(self, data, decisions=None, kind='cleaned'):

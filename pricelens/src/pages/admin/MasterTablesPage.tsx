@@ -1,59 +1,39 @@
 // ============================================================
-// 数据管理台 · 国家与基础表（Direction B · 补齐全部 11 张系统表的界面配置）：
-//  · 国家默认平台（默认）：新增国家（如 CN / 中国 / 中国区 / CNY / 京东）、行内编辑默认平台与
-//    各产业默认主品、区域与关键词筛选，保存即时刷新前端数据包。
+// 数据管理台 · 国家与基础表（2026-12-07 精简为 3 个基础配置页签）：
+//  · 国家默认平台（默认）：新增国家、行内编辑国家编码/国家名/区域/币种/默认平台，保存即时刷新前端数据包。
 //  · 档位阶梯：产业筛选 + 行内编辑档位与美元分界点 + 新增。
-//  · 时间匹配：年份筛选 + 搜索 + 行内编辑周/起止日/月/季 + 新增。
-//  · 链接运营表：国家 / 产业 / 平台 / 搜索筛选 + 分页浏览 + 可点外链。
-//  · 销量表：国家 / 产业 / 周 / 搜索筛选 + 分页浏览。
-// 全部子页挂载 TableQuickIO，严格遵循 DESIGN.md（12/13/11 字号、tnum 非等宽、中文国家名、无行ID列）。
+//  · 时间匹配：年份筛选 + 搜索 + 只读查看（时间由价格主表自动推导）。
+// 严格遵循 DESIGN.md（12/13/11 字号、tnum 非等宽、中文国家名、无行ID列）。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Input, Segmented, Select, Space, Table, Tooltip } from 'antd';
-import { DeleteOutlined, EditOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
-import { apiErrorText, fetchAllRows, queryTable, refreshNote, type QueryParams, type TableRow } from '../../data/adminApi';
-import { isStaticReadOnly } from '../../access/role';
-import { dimProduct } from '../../data';
-import { brandLabelOf } from '../../components/BrandMark';
+import { DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { apiErrorText, downloadExport, exportUrl, fetchAllRows, queryTable, refreshNote, type TableRow } from '../../data/adminApi';
+import { isServiceMode } from '../../data/serviceMode';
 import { confirmLeave } from '../../state/PageContext';
-import { useConfigVersion } from '../../state/benchmark';
 import { color, space } from '../../theme/tokens';
 import {
   AdminFilterBar,
   AdminPageHeader,
   AdminProvider,
   DirtyBar,
-  ExtLink,
   ReadOnlyEditCell,
   StatusTag,
   adminFont,
   countryNameOf,
-  countryOptions,
   dirtyRowClass,
   errorRowClass,
   formatInt,
-  numStyle,
   weekLabel,
 } from './adminUi';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
-import { CanonicalModelSelect } from './CanonicalFieldControls';
 import TableQuickIO from './TableQuickIO';
 // 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33）
 import { ADMIN_INDUSTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
 
-type MasterTab = '国家默认平台' | '档位阶梯' | '时间匹配' | '链接运营表' | '销量表';
+type MasterTab = '国家默认平台' | '档位阶梯' | '时间匹配';
 
-const MASTER_TABS: MasterTab[] = ['国家默认平台', '档位阶梯', '时间匹配', '链接运营表', '销量表'];
-/** 「国家默认平台」表的「默认主品·<产业>」列：跟着管理台产业名录走（新增产业不用再抄一遍） */
-const MAIN_MODEL_COLS: readonly string[] = ADMIN_INDUSTRIES.map((x) => `默认主品·${x}`);
-const MAIN_MODEL_WIDTHS: Record<string, number> = {
-  '默认主品·手机': 124,
-  '默认主品·平板': 124,
-  '默认主品·穿戴': 120,
-  '默认主品·音频': 96,
-  '默认主品·IoT': 76,
-  '默认主品·PC': 76,
-};
+const MASTER_TABS: MasterTab[] = ['国家默认平台', '档位阶梯', '时间匹配'];
 
 /** 校验「档位阶梯」单行：档位标签数 = 分界点数 + 1，分界点均为正数且严格递增（C-55） */
 export function validateTierLadderRow(r: TableRow): string | null {
@@ -152,33 +132,6 @@ function statusTagOf(draft: ReturnType<typeof useDraftRows>, r: TableRow) {
   if (k.startsWith('__new_')) return <StatusTag tone="new">新增</StatusTag>;
   if (draft.dirtyKeys.has(k)) return <StatusTag tone="dirty">未保存</StatusTag>;
   return null;
-}
-
-/** 监控链接：默认显示前 3 个，多了给「展开」——此前其余链接在界面上没有任何入口，只能靠导出看（审计 C-59） */
-const LINK_PREVIEW = 3;
-function LinkList({ urls }: { urls: string[] }) {
-  const [expanded, setExpanded] = useState(false);
-  const shown = expanded ? urls : urls.slice(0, LINK_PREVIEW);
-  return (
-    <Space size={6} wrap>
-      {shown.map((u, idx) => (
-        <ExtLink key={u} href={u} title={u}>
-          链接{idx + 1}
-        </ExtLink>
-      ))}
-      {urls.length > LINK_PREVIEW && (
-        <button
-          type="button"
-          className="tnum"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((v) => !v)}
-          style={{ border: 'none', background: 'transparent', padding: 0, fontSize: adminFont.note, color: color.link, cursor: 'pointer' }}
-        >
-          {expanded ? '收起' : `展开其余 ${urls.length - LINK_PREVIEW} 个`}
-        </button>
-      )}
-    </Space>
-  );
 }
 
 /** 国家主列：常态显示中文国名（ISO 编码放悬停），双击或点悬停 ✎ 进入国家名与编码就地编辑；新增行直接处于编辑态 */
@@ -291,7 +244,7 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
     draft.remove(rowKeyOf(r));
   };
 
-  /** 保存前的两道检查（审计 C-56）：已有国家的编码被改；默认主品不是产品树里的型号（写错会静默回落） */
+  /** 保存前检查（审计 C-56）：已有国家的编码被改时提示价格主表受影响行数 */
   const preSaveCheck = async (): Promise<boolean> => {
     const baseById = new Map(baseRef.current.filter((b) => b['行ID']).map((b) => [b['行ID'] as string, b]));
     for (const r of draft.rows) {
@@ -303,18 +256,6 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
         const n = await priceRowsOf(oldCc);
         if (n != null && n > 0 && !window.confirm(`国家编码「${oldCc}」被改成「${newCc || '（空）'}」：价格主表里有 ${formatInt(n)} 行仍属于 ${oldCc}，保存后这些行在筛选器里选不到。仍要保存？`)) return false;
       }
-    }
-    const modelNames = new Set(dimProduct.map((p) => p.model_name));
-    const unknown: string[] = [];
-    for (const r of draft.rows) {
-      for (const c of MAIN_MODEL_COLS) {
-        const v = (r[c] ?? '').trim();
-        if (v && !modelNames.has(v)) unknown.push(`${c.replace('默认主品·', '')}「${v}」`);
-      }
-    }
-    if (unknown.length) {
-      const shown = unknown.slice(0, 3).join('、');
-      if (!window.confirm(`有 ${unknown.length} 个默认主品不是产品树里的型号（${shown}${unknown.length > 3 ? '…' : ''}），保存后会回落到该产业价格中位最高的品牌型号。仍要保存？`)) return false;
     }
     return true;
   };
@@ -377,7 +318,6 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
       区域: regionFilter || '',
       币种: '',
       默认平台: '',
-      ...Object.fromEntries(MAIN_MODEL_COLS.map((c) => [c, ''])),
     });
   };
 
@@ -395,43 +335,6 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
         tnum={opts?.tnum}
         initialEditing={rowKeyOf(r).startsWith('__new_')}
         onChange={(next) => draft.edit(rowKeyOf(r), { [col]: next })}
-      />
-    ),
-  });
-
-  const modelCol = (title: string, col: string, width: number) => ({
-    title,
-    dataIndex: col,
-    width,
-    render: (v: string, r: TableRow) => (
-      <ReadOnlyEditCell
-        value={v ?? ''}
-        canEdit={canEdit}
-        ariaLabel={title}
-        placeholder="输入或选取产品型号"
-        emptyText="—"
-        initialEditing={rowKeyOf(r).startsWith('__new_')}
-        onChange={(next) => draft.edit(rowKeyOf(r), { [col]: next })}
-        renderEditor={({ value, setValue, commitNow, cancel, autoFocus, ariaLabel, placeholder }) => (
-          <CanonicalModelSelect
-            value={value}
-            onChange={setValue}
-            onAdopt={(opt) => commitNow(opt.model)}
-            industry={col.replace('默认主品·', '')}
-            placeholder={placeholder}
-            ariaLabel={ariaLabel}
-            autoFocus={autoFocus}
-            inlineHint={false}
-            onBlur={() => commitNow()}
-            onPressEnter={() => commitNow()}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.stopPropagation();
-                cancel();
-              }
-            }}
-          />
-        )}
       />
     ),
   });
@@ -455,10 +358,10 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
           size="small"
           aria-label="搜索国家配置"
           prefix={<SearchOutlined style={{ color: color.mute }} />}
-          placeholder="搜索国家编码 / 国家名 / 平台 / 默认主品"
+          placeholder="搜索国家编码 / 国家名 / 区域 / 币种 / 默认平台"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          style={{ width: 220 }}
+          style={{ width: 240 }}
         />
         <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
           共 {formatInt(shown.length)} / {formatInt(draft.rows.length)} 国
@@ -485,14 +388,14 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
           loading={loading}
           rowKey={rowKeyOf}
           dataSource={shown}
-          scroll={{ x: showStatusCol ? 1068 : 996 }}
+          scroll={{ x: showStatusCol ? 680 : 600 }}
           pagination={false}
           rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
           columns={[
             {
               title: '国家',
               dataIndex: '国家名',
-              width: 92,
+              width: 140,
               fixed: 'left' as const,
               render: (_: string, r: TableRow) => (
                 <CountryIdentityCell
@@ -503,17 +406,16 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
                 />
               ),
             },
-            textCol('区域', '区域', 62, '区域'),
-            textCol('币种', '币种', 54, '币种', { tnum: true }),
-            textCol('默认平台', '默认平台', 124, '平台名'),
-            ...MAIN_MODEL_COLS.map((c) => modelCol(c.replace('默认主品·', '主品·'), c, MAIN_MODEL_WIDTHS[c] ?? 96)),
+            textCol('区域', '区域', 100, '区域'),
+            textCol('币种', '币种', 80, '币种', { tnum: true }),
+            textCol('默认平台', '默认平台', 180, '平台名'),
             ...(showStatusCol ? [{ title: '状态', key: 'st', width: 72, render: (_: unknown, r: TableRow) => statusTagOf(draft, r) }] : []),
             ...(canEdit
               ? [
                   {
                     title: '操作',
                     key: 'op',
-                    width: 48,
+                    width: 56,
                     fixed: 'right' as const,
                     render: (_: unknown, r: TableRow) => (
                       <Button
@@ -621,43 +523,6 @@ function TierLadderTab({ canEdit }: { canEdit: boolean }) {
     if (draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;
     await load();
   };
-
-  const modelCol = (title: string, col: string, width: number) => ({
-    title,
-    dataIndex: col,
-    width,
-    render: (v: string, r: TableRow) => (
-      <ReadOnlyEditCell
-        value={v ?? ''}
-        canEdit={canEdit}
-        ariaLabel={title}
-        placeholder="输入或选取产品型号"
-        emptyText="—"
-        initialEditing={rowKeyOf(r).startsWith('__new_')}
-        onChange={(next) => draft.edit(rowKeyOf(r), { [col]: next })}
-        renderEditor={({ value, setValue, commitNow, cancel, autoFocus, ariaLabel, placeholder }) => (
-          <CanonicalModelSelect
-            value={value}
-            onChange={setValue}
-            onAdopt={(opt) => commitNow(opt.model)}
-            industry={col.replace('默认主品·', '')}
-            placeholder={placeholder}
-            ariaLabel={ariaLabel}
-            autoFocus={autoFocus}
-            inlineHint={false}
-            onBlur={() => commitNow()}
-            onPressEnter={() => commitNow()}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.stopPropagation();
-                cancel();
-              }
-            }}
-          />
-        )}
-      />
-    ),
-  });
 
   const showStatusCol = draft.count > 0 || draft.results.size > 0;
 
@@ -804,33 +669,31 @@ function TierLadderTab({ canEdit }: { canEdit: boolean }) {
   );
 }
 
-/** 3. 时间匹配（周 / 起止日 / 月 / 季） */
-function TimeMappingTab({ canEdit }: { canEdit: boolean }) {
+/** 3. 时间匹配（周 / 起止日 / 月 / 季 —— 只读查看） */
+function TimeMappingTab() {
   const { message } = App.useApp();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [validationError, setValidationError] = useState<string | null>(null);
+  const [rows, setRows] = useState<TableRow[]>([]);
   const [yearFilter, setYearFilter] = useState<string>('');
   const [query, setQuery] = useState('');
-  const draft = useDraftRows('时间匹配');
   const reqIdRef = useRef(0);
+  const service = isServiceMode();
 
   const load = useCallback(async () => {
     const seq = ++reqIdRef.current;
     setLoading(true);
     setLoadError(null);
-    setValidationError(null);
     try {
       const r = await fetchAllRows('时间匹配');
       if (seq !== reqIdRef.current) return;
-      draft.setBase([...r.rows].sort((a, b) => (b['周'] ?? '').localeCompare(a['周'] ?? '')));
+      setRows([...r.rows].sort((a, b) => (b['周'] ?? '').localeCompare(a['周'] ?? '')));
     } catch (e) {
       if (seq !== reqIdRef.current) return;
       setLoadError(apiErrorText(e));
     } finally {
       if (seq === reqIdRef.current) setLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -838,13 +701,13 @@ function TimeMappingTab({ canEdit }: { canEdit: boolean }) {
   }, [load]);
 
   const years = useMemo(
-    () => [...new Set(draft.rows.map((r) => (r['周'] ?? '').slice(0, 4)).filter((y) => /^\d{4}$/.test(y)))].sort((a, b) => b.localeCompare(a)),
-    [draft.rows],
+    () => [...new Set(rows.map((r) => (r['周'] ?? '').slice(0, 4)).filter((y) => /^\d{4}$/.test(y)))].sort((a, b) => b.localeCompare(a)),
+    [rows],
   );
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return draft.rows.filter((r) => {
+    return rows.filter((r) => {
       if (yearFilter && !(r['周'] ?? '').startsWith(yearFilter)) return false;
       if (!q) return true;
       return (
@@ -855,96 +718,7 @@ function TimeMappingTab({ canEdit }: { canEdit: boolean }) {
         (r['结束日(周日)'] ?? '').toLowerCase().includes(q)
       );
     });
-  }, [draft.rows, yearFilter, query]);
-
-  const onSave = async (): Promise<void> => {
-    const errs: string[] = [];
-    for (const r of draft.rows) {
-      if (!draft.dirtyKeys.has(rowKeyOf(r))) continue;
-      const err = validateTimeMappingRow(r);
-      if (err) errs.push(err);
-    }
-    if (errs.length) {
-      // 只出页面顶部的常驻提示，不再同时弹 toast（同一段文字不在一屏里出现两遍）
-      setValidationError(errs.join('；'));
-      return;
-    }
-    setValidationError(null);
-    const r = await draft.save(`管理台-时间匹配（${draft.count} 处）`);
-    if (r.ok) {
-      const refreshed = r.refreshed;
-      const tail = refreshed ? (refreshed.ok ? '；周/月/季时间轴已刷新' : refreshNote(refreshed)) : '';
-      const text = `已保存，备份编号 ${r.backupId ?? '—'}${tail}`;
-      if (refreshed && !refreshed.ok) message.warning(text);
-      else message.success(text);
-      await load();
-    }
-  };
-
-  const onImported = async (): Promise<void> => {
-    if (draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;
-    await load();
-  };
-
-  const editCell = (col: string, width: number, placeholder = '') => ({
-    title: col,
-    dataIndex: col,
-    width,
-    render: (v: string, r: TableRow) => (
-      <ReadOnlyEditCell
-        value={v ?? ''}
-        canEdit={canEdit}
-        ariaLabel={col}
-        placeholder={placeholder}
-        tnum
-        initialEditing={rowKeyOf(r).startsWith('__new_')}
-        onChange={(next) => {
-          setValidationError(null);
-          const norm = col === '月' ? next.trim().replace(/^(\d{4})-(\d{2})$/, '$1$2') : next;
-          draft.edit(rowKeyOf(r), { [col]: norm });
-        }}
-      />
-    ),
-  });
-
-  const modelCol = (title: string, col: string, width: number) => ({
-    title,
-    dataIndex: col,
-    width,
-    render: (v: string, r: TableRow) => (
-      <ReadOnlyEditCell
-        value={v ?? ''}
-        canEdit={canEdit}
-        ariaLabel={title}
-        placeholder="输入或选取产品型号"
-        emptyText="—"
-        initialEditing={rowKeyOf(r).startsWith('__new_')}
-        onChange={(next) => draft.edit(rowKeyOf(r), { [col]: next })}
-        renderEditor={({ value, setValue, commitNow, cancel, autoFocus, ariaLabel, placeholder }) => (
-          <CanonicalModelSelect
-            value={value}
-            onChange={setValue}
-            onAdopt={(opt) => commitNow(opt.model)}
-            industry={col.replace('默认主品·', '')}
-            placeholder={placeholder}
-            ariaLabel={ariaLabel}
-            autoFocus={autoFocus}
-            inlineHint={false}
-            onBlur={() => commitNow()}
-            onPressEnter={() => commitNow()}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.stopPropagation();
-                cancel();
-              }
-            }}
-          />
-        )}
-      />
-    ),
-  });
-
-  const showStatusCol = draft.count > 0 || draft.results.size > 0;
+  }, [rows, yearFilter, query]);
 
   return (
     <>
@@ -968,410 +742,47 @@ function TimeMappingTab({ canEdit }: { canEdit: boolean }) {
           onChange={(e) => setQuery(e.target.value)}
           style={{ width: 220 }}
         />
+        <StatusTag tone="neutral">只读查看</StatusTag>
         <span style={{ flex: 1 }} />
-        <Space size={space.xs}>
-          {canEdit && (
-            <Button
-              size="small"
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => {
-                setValidationError(null);
-                draft.add({ 周: '', '起始日(周一)': '', '结束日(周日)': '', 月: '', 季: '' });
-              }}
-            >
-              新增周次
-            </Button>
-          )}
-          <TableQuickIO table="时间匹配" canEdit={canEdit} unsavedCount={draft.count} onImported={onImported} />
-        </Space>
+        {service && (
+          <Button
+            size="small"
+            icon={<DownloadOutlined />}
+            aria-label="导出 时间匹配"
+            onClick={() => {
+              void downloadExport(exportUrl('时间匹配', 'xlsx'), '时间匹配.xlsx').catch((e) => {
+                message.error(apiErrorText(e));
+              });
+            }}
+          >
+            导出
+          </Button>
+        )}
       </AdminFilterBar>
 
       <div className="lpl-admin-content-pad">
-        {canEdit && (
-          <DirtyBar
-            count={draft.count}
-            saving={draft.saving}
-            onSave={() => void onSave()}
-            onDiscard={() => {
-              setValidationError(null);
-              draft.discard();
-            }}
-          />
-        )}
-        {validationError && <Alert type="error" showIcon message={validationError} style={{ marginBottom: space.md }} />}
-        {draft.error && <Alert type="error" showIcon message={draft.error} style={{ marginBottom: space.md }} />}
+        <Alert
+          type="info"
+          showIcon
+          data-testid="time-mapping-readonly-banner"
+          message="时间由价格主表自动推导 · 只读查看"
+          style={{ marginBottom: space.md }}
+        />
         {loadError && <Alert type="error" showIcon message={`时间匹配读取失败：${loadError}`} style={{ marginBottom: space.md }} />}
 
         <Table<TableRow>
           className="lpl-admin-table"
           size="small"
           loading={loading}
-          rowKey={rowKeyOf}
+          rowKey={(r, i) => r['行ID'] || r['周'] || String(i)}
           dataSource={shown}
           pagination={{ defaultPageSize: 50, showSizeChanger: false, showTotal: (t) => <span className="tnum">共 {formatInt(t)} 周</span> }}
-          rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
           columns={[
-            // 占位符只写格式，不写具体某一年（审计 C-59）
-            editCell('周', 120, 'YYYYWW'),
-            editCell('起始日(周一)', 140, 'YYYY-MM-DD'),
-            editCell('结束日(周日)', 140, 'YYYY-MM-DD'),
-            editCell('月', 110, 'YYYYMM'),
-            editCell('季', 110, 'YYYYQn'),
-            ...(showStatusCol ? [{ title: '状态', key: 'st', width: 72, render: (_: unknown, r: TableRow) => statusTagOf(draft, r) }] : []),
-            ...(canEdit
-              ? [
-                  {
-                    title: '操作',
-                    key: 'op',
-                    width: 56,
-                    render: (_: unknown, r: TableRow) => (
-                      <Button
-                        size="small"
-                        type="text"
-                        className="lpl-admin-quiet-danger lpl-row-hover-reveal"
-                        icon={<DeleteOutlined />}
-                        aria-label="删除"
-                        onClick={() => draft.remove(rowKeyOf(r))}
-                      />
-                    ),
-                  },
-                ]
-              : []),
-          ]}
-        />
-      </div>
-    </>
-  );
-}
-
-/** 4. 链接运营表（分页筛选浏览 + 快捷导入导出） */
-function LinkOpsTab({ canEdit }: { canEdit: boolean }) {
-  const [country, setCountry] = useState('');
-  const [industry, setIndustry] = useState<string>(DEFAULT_ADMIN_INDUSTRY);
-  const [platform, setPlatform] = useState('');
-  const [q, setQ] = useState('');
-  const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [rows, setRows] = useState<TableRow[]>([]);
-  const [total, setTotal] = useState(0);
-
-  const configVersion = useConfigVersion();
-  const countries = useMemo(() => countryOptions(), [configVersion]);
-  const pageSize = 50;
-
-  const queryParams: QueryParams = useMemo(() => {
-    const filters: Record<string, string> = {};
-    if (country) filters['国家'] = country;
-    if (industry) filters['产业'] = industry;
-    if (platform.trim()) filters['平台'] = platform.trim();
-    return {
-      filters,
-      q: q.trim() || undefined,
-      offset: (page - 1) * pageSize,
-      limit: pageSize,
-    };
-  }, [country, industry, platform, q, page]);
-
-  const reqIdRef = useRef(0);
-
-  const load = useCallback(async () => {
-    const seq = ++reqIdRef.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const r = await queryTable('链接运营表', queryParams);
-      if (seq !== reqIdRef.current) return;
-      setRows(r.rows);
-      setTotal(r.total);
-    } catch (e) {
-      if (seq !== reqIdRef.current) return;
-      setError(apiErrorText(e));
-    } finally {
-      if (seq === reqIdRef.current) setLoading(false);
-    }
-  }, [queryParams]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const linkCols = ['链接1', '链接2', '链接3', '链接4', '链接5', '链接6', '链接7', '链接8', '链接9', '链接10', '链接11', '链接12'];
-
-  return (
-    <>
-      <AdminFilterBar>
-        <Select
-          size="small"
-          popupMatchSelectWidth={false}
-          aria-label="国家筛选"
-          value={country}
-          onChange={(v) => {
-            setCountry(v);
-            setPage(1);
-          }}
-          style={{ width: 104 }}
-          showSearch
-          optionFilterProp="label"
-          options={[{ value: '', label: '全部国家' }, ...countries]}
-        />
-        <Select
-          size="small"
-          popupMatchSelectWidth={false}
-          aria-label="产业筛选"
-          value={industry}
-          onChange={(v) => {
-            setIndustry(v);
-            setPage(1);
-          }}
-          style={{ width: 86 }}
-          options={ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }))}
-        />
-        <Input
-          allowClear
-          size="small"
-          aria-label="平台精确筛选"
-          placeholder="平台精确名"
-          value={platform}
-          onChange={(e) => {
-            setPlatform(e.target.value);
-            setPage(1);
-          }}
-          style={{ width: 112 }}
-        />
-        <Input
-          allowClear
-          size="small"
-          aria-label="搜索链接运营表"
-          prefix={<SearchOutlined style={{ color: color.mute }} />}
-          placeholder="搜索品牌 / 型号 / 链接"
-          value={q}
-          onChange={(e) => {
-            setQ(e.target.value);
-            setPage(1);
-          }}
-          style={{ width: 186 }}
-        />
-        <span style={{ flex: 1 }} />
-        <TableQuickIO table="链接运营表" canEdit={canEdit} filteredQuery={queryParams} onImported={load} />
-      </AdminFilterBar>
-
-      <div className="lpl-admin-content-pad">
-        {error && <Alert type="error" showIcon message={`链接运营表读取失败：${error}`} style={{ marginBottom: space.md }} />}
-
-        <Table<TableRow>
-          className="lpl-admin-table"
-          size="small"
-          loading={loading}
-          rowKey={(r, i) => r['行ID'] || `${r['国家']}-${r['平台']}-${r['型号']}-${i}`}
-          dataSource={rows}
-          scroll={{ x: 1080 }}
-          pagination={{
-            current: page,
-            pageSize,
-            total,
-            showSizeChanger: false,
-            onChange: setPage,
-            showTotal: (t) => <span className="tnum">共 {formatInt(t)} 行</span>,
-          }}
-          columns={[
-            { title: '国家', dataIndex: '国家', width: 96, render: (v: string) => countryNameOf(v) },
-            { title: '产业', dataIndex: '产业', width: 72 },
-            { title: '平台', dataIndex: '平台', width: 120, ellipsis: true },
-            { title: '品牌', dataIndex: '品牌', width: 96, render: (v: string) => brandLabelOf(v) },
-            { title: '型号', dataIndex: '型号', width: 180, ellipsis: true },
-            {
-              title: '配置',
-              key: 'cfg',
-              width: 140,
-              ellipsis: true,
-              render: (_: unknown, r) => [r['配置1'], r['配置2'], r['次要配置·网络制式'], r['次要配置·材质']].filter(Boolean).join(' · ') || '—',
-            },
-            {
-              title: '监控链接',
-              key: 'links',
-              render: (_: unknown, r) => {
-                const urls = linkCols.map((c) => (r[c] ?? '').trim()).filter(Boolean);
-                if (!urls.length) return <span style={{ color: color.mute }}>无链接</span>;
-                return (
-                  <LinkList urls={urls} />
-                );
-              },
-            },
-            {
-              title: '采集行数',
-              dataIndex: '采集行数',
-              width: 84,
-              align: 'right',
-              render: (v: string) => <span className="tnum" style={numStyle}>{v ? formatInt(Number(v) || 0) : '0'}</span>,
-            },
-          ]}
-        />
-      </div>
-    </>
-  );
-}
-
-/** 5. 销量表（分页筛选浏览 + 快捷导入导出） */
-function SalesTab({ canEdit }: { canEdit: boolean }) {
-  const [country, setCountry] = useState('');
-  const [industry, setIndustry] = useState<string>(DEFAULT_ADMIN_INDUSTRY);
-  const [week, setWeek] = useState('');
-  const [q, setQ] = useState('');
-  const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [rows, setRows] = useState<TableRow[]>([]);
-  const [total, setTotal] = useState(0);
-
-  const configVersion = useConfigVersion();
-  const countries = useMemo(() => countryOptions(), [configVersion]);
-  const pageSize = 50;
-
-  const queryParams: QueryParams = useMemo(() => {
-    const filters: Record<string, string> = {};
-    if (country) filters['国家'] = country;
-    if (industry) filters['产业'] = industry;
-    if (week.trim()) filters['周'] = week.trim();
-    return {
-      filters,
-      q: q.trim() || undefined,
-      sort: '周',
-      desc: true,
-      offset: (page - 1) * pageSize,
-      limit: pageSize,
-    };
-  }, [country, industry, week, q, page]);
-
-  const reqIdRef = useRef(0);
-
-  const load = useCallback(async () => {
-    const seq = ++reqIdRef.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const r = await queryTable('销量表', queryParams);
-      if (seq !== reqIdRef.current) return;
-      setRows(r.rows);
-      setTotal(r.total);
-    } catch (e) {
-      if (seq !== reqIdRef.current) return;
-      setError(apiErrorText(e));
-    } finally {
-      if (seq === reqIdRef.current) setLoading(false);
-    }
-  }, [queryParams]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  return (
-    <>
-      <AdminFilterBar>
-        <Select
-          size="small"
-          popupMatchSelectWidth={false}
-          aria-label="国家筛选"
-          value={country}
-          onChange={(v) => {
-            setCountry(v);
-            setPage(1);
-          }}
-          style={{ width: 104 }}
-          showSearch
-          optionFilterProp="label"
-          options={[{ value: '', label: '全部国家' }, ...countries]}
-        />
-        <Select
-          size="small"
-          popupMatchSelectWidth={false}
-          aria-label="产业筛选"
-          value={industry}
-          onChange={(v) => {
-            setIndustry(v);
-            setPage(1);
-          }}
-          style={{ width: 86 }}
-          options={ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }))}
-        />
-        <Input
-          allowClear
-          size="small"
-          aria-label="周筛选"
-          placeholder="YYYYWW"
-          value={week}
-          onChange={(e) => {
-            setWeek(e.target.value);
-            setPage(1);
-          }}
-          style={{ width: 132 }}
-        />
-        <Input
-          allowClear
-          size="small"
-          aria-label="搜索销量表"
-          prefix={<SearchOutlined style={{ color: color.mute }} />}
-          placeholder="搜索品牌 / 型号 / 来源"
-          value={q}
-          onChange={(e) => {
-            setQ(e.target.value);
-            setPage(1);
-          }}
-          style={{ width: 208 }}
-        />
-        <span style={{ flex: 1 }} />
-        <TableQuickIO table="销量表" canEdit={canEdit} filteredQuery={queryParams} onImported={load} />
-      </AdminFilterBar>
-
-      <div className="lpl-admin-content-pad">
-        {isStaticReadOnly() && (
-          <Alert
-            type="info"
-            showIcon
-            data-testid="sales-static-readonly-notice"
-            message="静态预览包仅包含基础配置与价格快照，不含销量原表；完整销量表与编辑功能请在服务器模式使用。"
-            style={{ marginBottom: space.md }}
-          />
-        )}
-        {error && <Alert type="error" showIcon message={`销量表读取失败：${error}`} style={{ marginBottom: space.md }} />}
-
-        <Table<TableRow>
-          className="lpl-admin-table"
-          size="small"
-          loading={loading}
-          rowKey={(r, i) => r['行ID'] || `${r['周']}-${r['国家']}-${r['型号']}-${i}`}
-          dataSource={rows}
-          pagination={{
-            current: page,
-            pageSize,
-            total,
-            showSizeChanger: false,
-            onChange: setPage,
-            showTotal: (t) => <span className="tnum">共 {formatInt(t)} 行</span>,
-          }}
-          columns={[
-            { title: '周', dataIndex: '周', width: 96, render: (v: string) => <span className="tnum">{weekLabel(v)}</span> },
-            { title: '国家', dataIndex: '国家', width: 100, render: (v: string) => countryNameOf(v) },
-            { title: '产业', dataIndex: '产业', width: 72 },
-            { title: '品牌', dataIndex: '品牌', width: 100, render: (v: string) => brandLabelOf(v) },
-            { title: '型号', dataIndex: '型号', width: 200, ellipsis: true },
-            {
-              title: '配置',
-              key: 'cfg',
-              width: 148,
-              ellipsis: true,
-              render: (_: unknown, r) => [r['配置1'], r['配置2'], r['配置3'], r['配置4']].filter(Boolean).join(' · ') || '—',
-            },
-            {
-              title: '销量',
-              dataIndex: '销量',
-              width: 100,
-              align: 'right',
-              render: (v: string) => <span className="tnum" style={numStyle}>{v ? formatInt(Number(v) || 0) : '0'}</span>,
-            },
-            { title: '来源', dataIndex: '来源', width: 140, ellipsis: true },
+            { title: '周', dataIndex: '周', width: 120, render: (v: string) => <span className="tnum">{v ? weekLabel(v) : '—'}</span> },
+            { title: '起始日(周一)', dataIndex: '起始日(周一)', width: 140, render: (v: string) => <span className="tnum">{v || '—'}</span> },
+            { title: '结束日(周日)', dataIndex: '结束日(周日)', width: 140, render: (v: string) => <span className="tnum">{v || '—'}</span> },
+            { title: '月', dataIndex: '月', width: 110, render: (v: string) => <span className="tnum">{v || '—'}</span> },
+            { title: '季', dataIndex: '季', width: 110, render: (v: string) => <span className="tnum">{v || '—'}</span> },
           ]}
         />
       </div>
@@ -1421,9 +832,7 @@ export default function MasterTablesPage({ canEdit }: { canEdit: boolean }) {
         />
         {tab === '国家默认平台' && <CountryPlatformTab canEdit={canEdit} />}
         {tab === '档位阶梯' && <TierLadderTab canEdit={canEdit} />}
-        {tab === '时间匹配' && <TimeMappingTab canEdit={canEdit} />}
-        {tab === '链接运营表' && <LinkOpsTab canEdit={canEdit} />}
-        {tab === '销量表' && <SalesTab canEdit={canEdit} />}
+        {tab === '时间匹配' && <TimeMappingTab />}
       </div>
     </AdminProvider>
   );

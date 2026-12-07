@@ -116,6 +116,7 @@ import { AUTH_SESSION_KEY, clearAuthSession, currentSession, readAuthSession, st
 import { normalizeSalesRows } from '../../dataModel/salesIngest';
 import CandidateModal from '../../pages/admin/CandidateModal';
 import MasterTablesPage from '../../pages/admin/MasterTablesPage';
+import SalesDetailPage from '../../pages/admin/SalesDetailPage';
 import { writeRows } from '../adminApi';
 import PriceTrend from '../../chart/PriceTrend/index';
 import { fixHrefOf } from '../../chart/PriceTrend/fixMode';
@@ -273,10 +274,9 @@ describe('batch2 2026-12-06 frontend regressions', () => {
     expect(writeRows).not.toHaveBeenCalled();
   });
 
-  it('MasterTablesPage 在静态只读模式下进入销量表展示只读提示', async () => {
+  it('SalesDetailPage 在静态只读模式下展示只读提示', async () => {
     harness.serviceMode = false;
-    renderWithAntd(<MasterTablesPage canEdit={false} />);
-    fireEvent.click(screen.getByText('销量表'));
+    renderWithAntd(<SalesDetailPage canEdit={false} />);
     expect(await screen.findByTestId('sales-static-readonly-notice')).toBeTruthy();
   });
 

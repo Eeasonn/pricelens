@@ -17,7 +17,7 @@
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Alert, App, AutoComplete, Button, Dropdown, Form, Input, InputNumber, Modal, Select, Space,
+  Alert, App, AutoComplete, Button, Checkbox, Dropdown, Form, Input, InputNumber, Modal, Select, Space,
   Segmented, Spin, Switch, Table, Tooltip } from 'antd';
 import { DownloadOutlined, DownOutlined, PlusOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
 import type { SorterResult } from 'antd/es/table/interface';
@@ -62,26 +62,37 @@ import './adminPrice.css';
 const PAGE = 100;
 const NUM_COLS = new Set(['平台成交价', '平台划线价', '平台成交价(美元)', '平台划线价(美元)', '汇率(本币/美元)']);
 const EDITABLE = ['周', '版本', '版本说明', '采集日期', '国家编码', '产业', '品牌', '型号', '配置1', '配置2', '网络制式', '材质', '颜色', '平台', '店铺', '平台成交价', '平台划线价', '汇率(本币/美元)', '是否套装', '促销权益', '链接'];
-/** 异常类型（复用服务器 clean_issues 的 kind，不另造一套） */
+/** 异常类型（收敛为 3 类核心异常，映射服务器 clean_issues 的 kind） */
 const CLEAN_TYPES: { key: CleanKind; label: string }[] = [
-  { key: 'outlier', label: '极值' },
+  { key: 'outlier', label: '离均值差过大' },
   { key: 'mom', label: '环比异常' },
-  { key: 'cross_platform', label: '跨平台偏离' },
-  { key: 'version_diff', label: '候选价差' },
-  { key: 'gap', label: '缺周' },
-  { key: 'rrp_ratio', label: '划线价比例' },
-  { key: 'single_week', label: '单周' },
+  { key: 'gap', label: '缺数' },
 ];
-/** 表格空态文案：只选了「缺周」时说明它没有具体行、去哪看（审计 C-25：此前只点缺周 chip 时写的是「没有符合筛选条件的价格行」） */
+/** 表格空态文案：只选了「缺数」时说明它没有具体行、去哪看 */
 const priceEmptyText = (onlyIssues: boolean, kinds: CleanKind[], onlyMultiCandidates = false): string => {
-  if (kinds.length === 1 && kinds[0] === 'gap') return '缺周类问题没有具体行，见「缺周清单」';
+  if (kinds.length === 1 && kinds[0] === 'gap') return '缺数类问题没有具体行，见「缺数清单」';
   if (onlyMultiCandidates) return '当前筛选条件下没有多候选组（同周同平台至少 2 条有价候选）';
-  return onlyIssues ? '这一类异常没有涉及的价格行（缺周类问题没有具体行）' : '没有符合筛选条件的价格行';
+  return onlyIssues ? '这一类异常没有涉及的价格行（缺数类问题没有具体行）' : '没有符合筛选条件的价格行';
 };
 
-/** chip 上数字的含义（审计 C-25）：有行的类型是涉及的价格行数；缺周类没有具体行，是问题数 */
+/** chip 上数字的含义：有行的类型是涉及的价格行数；缺数类没有具体行，是问题数 */
 const kindChipLabel = (kind: CleanKind, n: number): string =>
   `${(CLEAN_TYPES.find((t) => t.key === kind)?.label) ?? kind}：${n}${kind === 'gap' ? ' 个问题，无具体行' : ' 行'}`;
+
+const thresholdFieldLabel = (f: { key: string; label: string }): string => {
+  if (f.key === 'outlier_factor') return '离均值偏离倍率';
+  if (f.key === 'mom_ratio') return '环比波动阈值';
+  return f.label;
+};
+
+const formatThresholdDisplayText = (text: string): string =>
+  text.replace(/极值倍率/g, '离均值偏离倍率').replace(/环比波动/g, '环比波动阈值');
+
+const applyPctPriceDelta = (oldVal: number, pct: number): string => {
+  const next = oldVal * (1 + pct / 100);
+  if (!Number.isFinite(next) || next <= 0) return '';
+  return String(Math.round(next * 100) / 100);
+};
 
 /** 补采任务从价格行带出的列 */
 const RECRAWL_COPY_COLS = ['国家编码', '国家名', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '平台', '周'] as const;
@@ -861,14 +872,15 @@ function ReferencePanel({
   );
 }
 
-/** 缺周清单（2026-12-04 审计 C-03）：缺周类问题不落在具体行上（某产品在某平台两个有价周之间没有采集），
- *  「只看异常」筛不出它、也无处处理——单独列出每一处缺口，可按缺口把缺的周逐周生成补采任务。 */
+/** 缺数清单（缺数类问题不落在具体行上，支持单行补采与全选批量生成补采任务） */
 function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClose: () => void; onChanged: () => void }): ReactNode {
   const { message } = App.useApp();
   const [rows, setRows] = useState<CleanIssue[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
   const configVersion = useConfigVersion();
   const dimWeeks = useMemo(
     () => dimTime.map((t) => `${t.week_id.slice(0, 4)}W${t.week_id.slice(4)}`).sort(),
@@ -878,6 +890,7 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
   const load = useCallback(async (): Promise<void> => {
     setError(null);
     setRows(null);
+    setSelectedIds([]);
     try {
       const all: CleanIssue[] = [];
       let offset = 0;
@@ -897,10 +910,18 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
   }, [load]);
 
   /** 缺的周按数据重算（清单说明只列前 8 个）：该系列首尾有价周之间的日历周，去掉有价的 */
-  const gapOf = async (issue: CleanIssue): Promise<{ template: TableRow; weeks: string[] } | null> => {
+  const gapOf = async (
+    issue: CleanIssue,
+    cache?: Map<string, TableRow[]>,
+  ): Promise<{ template: TableRow; weeks: string[] } | null> => {
     const f = { 国家编码: issue.key[0] ?? '', 平台: issue.key[1] ?? '', 品牌: issue.key[2] ?? '', 型号: issue.key[3] ?? '' };
-    const r = await fetchAllRows('价格主表', { filters: f });
-    const series = r.rows.filter((x) => JSON.stringify(seriesLabelOf(x)) === JSON.stringify(issue.key));
+    const fk = JSON.stringify(f);
+    let allRows = cache?.get(fk);
+    if (!allRows) {
+      allRows = (await fetchAllRows('价格主表', { filters: f })).rows;
+      cache?.set(fk, allRows);
+    }
+    const series = allRows.filter((x) => JSON.stringify(seriesLabelOf(x)) === JSON.stringify(issue.key));
     if (!series.length) return null;
     const hasPrice = (x: TableRow): boolean => {
       const v = (x['平台成交价'] ?? '').trim();
@@ -925,7 +946,7 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
         task['周'] = w;
         task['创建时间'] = localStamp();
         task['状态'] = '待补采';
-        task['原因'] = `缺周补采：${issue.detail}`;
+        task['原因'] = `缺数补采：${issue.detail}`;
         task['关联行ID'] = '';
         if (pending.has(taskLocateKey(task))) continue;
         pending.add(taskLocateKey(task));
@@ -935,7 +956,7 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
         message.info(found.weeks.length ? '这一处缺口缺的周都已有待补采任务' : '这一处缺口已经不存在（缺的周现在有价了）');
         return;
       }
-      await writeRows('补采任务', tasks, [], `缺周补采-${tasks.length}周`);
+      await writeRows('补采任务', tasks, [], `缺数补采-${tasks.length}周`);
       message.success(`已生成 ${tasks.length} 条补采任务`);
       onChanged();
     } catch (e) {
@@ -945,17 +966,111 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
     }
   };
 
+  /** 一键为全部已选缺数项批量生成补采任务（按已有待补采任务去重） */
+  const makeBatchTasks = async (): Promise<void> => {
+    if (!rows || !selectedIds.length || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const selectedSet = new Set(selectedIds);
+      const targets = rows.filter((r) => selectedSet.has(r.id));
+      let pending = new Set<string>();
+      try {
+        pending = new Set((await fetchAllRows('补采任务', { filters: { 状态: '待补采' } })).rows.map(taskLocateKey));
+      } catch {
+        /* 读不到待补采任务时按批内去重继续 */
+      }
+      const seriesCache = new Map<string, TableRow[]>();
+      const tasks: TableRow[] = [];
+      for (const issue of targets) {
+        const found = await gapOf(issue, seriesCache);
+        if (!found) continue;
+        for (const w of found.weeks) {
+          const task: TableRow = { 备注: '' };
+          for (const c of RECRAWL_COPY_COLS) task[c] = found.template[c] ?? '';
+          task['周'] = w;
+          task['创建时间'] = localStamp();
+          task['状态'] = '待补采';
+          task['原因'] = `缺数补采：${issue.detail}`;
+          task['关联行ID'] = '';
+          const k = taskLocateKey(task);
+          if (pending.has(k)) continue;
+          pending.add(k);
+          tasks.push(task);
+        }
+      }
+      if (!tasks.length) {
+        message.info('所选缺数项的缺失周均已有待补采任务或已补齐');
+        return;
+      }
+      await writeRows('补采任务', tasks, [], `缺数批量补采-${tasks.length}周`);
+      message.success(`已批量生成 ${tasks.length} 条补采任务`);
+      setSelectedIds([]);
+      onChanged();
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const allSelected = Boolean(rows && rows.length > 0 && selectedIds.length === rows.length);
+  const someSelected = selectedIds.length > 0 && !allSelected;
+
   return (
-    <Modal title="缺周清单" open onCancel={onClose} footer={null} width={980} destroyOnHidden>
+    <Modal title="缺数清单" open onCancel={onClose} footer={null} width={1020} destroyOnHidden>
       <div data-testid="gap-list-modal">
       {error && (
         <Alert
           type="error"
           showIcon
-          message={`缺周清单读取失败：${error}`}
+          message={`缺数清单读取失败：${error}`}
           action={<Button size="small" onClick={() => void load()}>重试</Button>}
           style={{ marginBottom: space.sm }}
         />
+      )}
+      {canEdit && rows && rows.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: space.sm,
+            flexWrap: 'wrap',
+            marginBottom: space.sm,
+            padding: `${space.xs + 2}px ${space.sm}px`,
+            background: color.canvasSoft,
+            border: `1px solid ${color.hairline}`,
+            borderRadius: 6,
+          }}
+        >
+          <Checkbox
+            data-testid="gap-select-all"
+            checked={allSelected}
+            indeterminate={someSelected}
+            disabled={batchBusy || !!busyKey}
+            onChange={(e) => setSelectedIds(e.target.checked ? rows.map((r) => r.id) : [])}
+          >
+            <span style={{ fontSize: 12, color: color.ink }}>全选（{formatInt(rows.length)} 处）</span>
+          </Checkbox>
+          <span className="tnum" style={{ fontSize: 12, color: color.mute }}>
+            已选 {formatInt(selectedIds.length)} 处
+          </span>
+          {selectedIds.length > 0 && (
+            <Button size="small" type="link" style={{ padding: 0, height: 'auto' }} disabled={batchBusy} onClick={() => setSelectedIds([])}>
+              清空
+            </Button>
+          )}
+          <span style={{ flex: 1 }} />
+          <Button
+            size="small"
+            type="primary"
+            data-testid="gap-batch-make-tasks"
+            loading={batchBusy}
+            disabled={selectedIds.length === 0 || !!busyKey}
+            onClick={() => void makeBatchTasks()}
+          >
+            批量生成补采任务{selectedIds.length > 0 ? `（${selectedIds.length}）` : ''}
+          </Button>
+        </div>
       )}
       <Table<CleanIssue>
         className="lpl-admin-table lpl-admin-price-table"
@@ -963,9 +1078,19 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
         rowKey="id"
         loading={!rows}
         dataSource={rows ?? []}
+        rowSelection={
+          canEdit
+            ? {
+                type: 'checkbox',
+                columnWidth: 32,
+                selectedRowKeys: selectedIds,
+                onChange: (keys) => setSelectedIds(keys.map(String)),
+              }
+            : undefined
+        }
         pagination={{ current: page, pageSize: 50, onChange: setPage, showSizeChanger: false, showTotal: (t) => <span className="tnum">共 {t} 处</span> }}
         scroll={{ y: 420 }}
-        locale={{ emptyText: '没有缺周' }}
+        locale={{ emptyText: '没有缺数' }}
         columns={[
           { title: '国家', key: 'cc', width: 88, render: (_: unknown, i) => <span>{countryNameOf(i.key[0])}</span> },
           { title: '平台', key: 'pf', width: 100, render: (_: unknown, i) => <span>{i.key[1]}</span> },
@@ -980,7 +1105,7 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
                   key: 'op',
                   width: 132,
                   render: (_: unknown, i: CleanIssue) => (
-                    <Button size="small" loading={busyKey === i.id} disabled={busyKey != null && busyKey !== i.id} onClick={() => void makeTasks(i)} data-testid="gap-make-tasks">
+                    <Button size="small" loading={busyKey === i.id} disabled={batchBusy || (busyKey != null && busyKey !== i.id)} onClick={() => void makeTasks(i)} data-testid="gap-make-tasks">
                       生成补采任务
                     </Button>
                   ),
@@ -1134,7 +1259,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         // 旧阈值留在成功提示里，并可在「撤销恢复」里一步写回（审计 C-23）
         const changed = thresholdDiffKeys(prev, res.config);
         setUndoReset(changed.length ? prev : null);
-        message.success(`已恢复默认并重算${changed.length ? `；此前为 ${formatThresholds(prev, changed)}` : ''}`);
+        message.success(`已恢复默认并重算${changed.length ? `；此前为 ${formatThresholdDisplayText(formatThresholds(prev, changed))}` : ''}`);
       } else {
         setUndoReset(null);
         message.success('异常阈值已保存并重算');
@@ -1156,8 +1281,8 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       width: 520,
       content: (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-          <span>当前：<span className="tnum">{formatThresholds(cleanConfig, changed)}</span></span>
-          <span>恢复为：<span className="tnum">{formatThresholds(cleanDefaults, changed)}</span></span>
+          <span>当前：<span className="tnum">{formatThresholdDisplayText(formatThresholds(cleanConfig, changed))}</span></span>
+          <span>恢复为：<span className="tnum">{formatThresholdDisplayText(formatThresholds(cleanDefaults, changed))}</span></span>
           <span style={{ color: color.mute }}>保存后立即全表重算</span>
         </div>
       ),
@@ -1185,22 +1310,33 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     }
   };
 
-  // ---- 批量处理（异常模式，第六轮⑤③）：勾选行（默认全选当前筛选结果）→ 批量忽略 / 补采 / 删该周 ----
-  const [checkedRows, setCheckedRows] = useState<string[] | null>(null); // null = 全选当前筛选结果
+  // ---- 批量处理（常驻勾选 + 全选当前页 / 全选全部筛选 + 批量改价/编辑/采信/忽略/补采/删该周） ----
+  const [checkedRows, setCheckedRows] = useState<string[] | null>(null); // null = 异常模式全选筛选结果；普通模式不预选
   const [batchBusy, setBatchBusy] = useState<{ label: string; done: number; total: number } | null>(null);
   const [batchFails, setBatchFails] = useState<{ label: string; reason: string }[]>([]);
-  /** 选择范围（第六轮待办④）：全部筛选结果（跨页，默认）｜ 当前页；手动勾选后以勾选为准 */
+  /** 选择范围（全部筛选结果 ｜ 当前页）；手动勾选后以勾选为准 */
   const [batchScope, setBatchScope] = useState<'all' | 'page'>('all');
+  const [selectAllBusy, setSelectAllBusy] = useState(false);
   /** 上一轮批量结果（完成后留在状态条上，直到下一次批量开始） */
   const [batchDone, setBatchDone] = useState<{ label: string; ok: number; fail: number } | null>(null);
+  const [batchEditOpen, setBatchEditOpen] = useState(false);
+  const [batchEditMode, setBatchEditMode] = useState<'fixed' | 'pct'>('fixed');
+  const [batchEditPrice, setBatchEditPrice] = useState<number | null>(null);
+  const [batchEditRrp, setBatchEditRrp] = useState<number | null>(null);
+  const [batchEditPricePct, setBatchEditPricePct] = useState<number | null>(null);
+  const [batchEditRrpPct, setBatchEditRrpPct] = useState<number | null>(null);
+  const [batchEditPlatform, setBatchEditPlatform] = useState('');
+  const [batchEditStore, setBatchEditStore] = useState('');
+  const [batchEditBusy, setBatchEditBusy] = useState(false);
   const [batchIgnoreOpen, setBatchIgnoreOpen] = useState(false);
   const [batchIgnoreNote, setBatchIgnoreNote] = useState('');
   const [batchRecrawlOpen, setBatchRecrawlOpen] = useState(false);
   const [batchRecrawlReason, setBatchRecrawlReason] = useState('');
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [batchDeleteConfirm, setBatchDeleteConfirm] = useState('');
-  /** 「只看异常 / 异常类型」客户端过滤的全量行（跨页；批量默认目标） */
+  /** 「只看异常 / 异常类型」或「全选全部筛选」缓存的全量行 */
   const filteredRowsRef = useRef<TableRow[]>([]);
+  const knownRowsByKeyRef = useRef<Map<string, TableRow>>(new Map());
 
   // ---- 补采任务计数 ----
   const [taskCount, setTaskCount] = useState<number | null>(null);
@@ -1312,20 +1448,32 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         filteredRowsRef.current = rows;
         if (checkedFilterRef.current !== checkedFilterKey) {
           checkedFilterRef.current = checkedFilterKey;
+          knownRowsByKeyRef.current.clear();
           setCheckedRows(null); // 仅筛选/异常集变化时重置跨页勾选，翻页/排序保留手选（AUD-D3）
+        }
+        for (const r of rows) {
+          const k = rowKeyOf(r);
+          if (k) knownRowsByKeyRef.current.set(k, r);
         }
         setTotal(rows.length);
         baseRowsRef.current = rows;
         draft.setBase(rows.slice((page - 1) * PAGE, page * PAGE));
       } else {
         filteredRowsRef.current = [];
-        checkedFilterRef.current = checkedFilterKey;
-        setCheckedRows(null);
+        if (checkedFilterRef.current !== checkedFilterKey) {
+          checkedFilterRef.current = checkedFilterKey;
+          knownRowsByKeyRef.current.clear();
+          setCheckedRows(null);
+        }
         const r = await queryTable('价格主表', { ...qp, sort: sort.col, desc: sort.desc, offset: (page - 1) * PAGE, limit: PAGE });
         if (seq !== loadSeq.current) return;
         loadedOnceRef.current = true;
         if (r.columns.length) columnsRef.current = r.columns;
         if (pageOutOfData(r.total)) return;
+        for (const rowItem of r.rows) {
+          const k = rowKeyOf(rowItem);
+          if (k) knownRowsByKeyRef.current.set(k, rowItem);
+        }
         setTotal(r.total);
         baseRowsRef.current = r.rows;
         draft.setBase(r.rows);
@@ -1577,17 +1725,167 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   // ---- 批量处理（第六轮⑤③）：逐条调现有接口，显示进度与结果汇总，失败项列出 ----
 
   /** 行的已保存版本（页面上没保存的改动不参与定位） */
-  const savedOf = (r: TableRow): TableRow => baseRowsRef.current.find((x) => rowKeyOf(x) === rowKeyOf(r)) ?? r;
+  const savedOf = (r: TableRow): TableRow =>
+    baseRowsRef.current.find((x) => rowKeyOf(x) === rowKeyOf(r)) ??
+    knownRowsByKeyRef.current.get(rowKeyOf(r)) ??
+    r;
 
-  /** 批量目标：手动勾选行（跨页）；没勾 = 按选择范围（全部筛选结果 ｜ 当前页 draft.rows） */
+  /** 批量目标：手动勾选行（跨页）；异常模式下未手动调整时按 batchScope（全部 ｜ 当前页）；普通模式未勾选为空 */
   const batchTargets = useMemo(() => {
-    if (!onlyIssues) return [];
-    const all = filteredRowsRef.current;
-    if (!checkedRows) return batchScope === 'page' ? draft.rows : all;
-    const set = new Set(checkedRows);
-    return all.filter((r) => set.has(rowKeyOf(r)));
+    if (!canEdit || !serverOn) return [];
+    const byKey = new Map<string, TableRow>();
+    for (const [k, r] of knownRowsByKeyRef.current.entries()) byKey.set(k, r);
+    for (const r of filteredRowsRef.current) byKey.set(rowKeyOf(r), r);
+    for (const r of draft.rows) byKey.set(rowKeyOf(r), r);
+
+    if (checkedRows === null) {
+      if (!onlyIssues) return [];
+      return batchScope === 'page' ? draft.rows : filteredRowsRef.current;
+    }
+    const out: TableRow[] = [];
+    for (const k of checkedRows) {
+      const r = byKey.get(k);
+      if (r) out.push(r);
+    }
+    return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onlyIssues, checkedRows, issues, draft.rows, batchScope]);
+  }, [canEdit, serverOn, onlyIssues, checkedRows, issues, draft.rows, batchScope, total]);
+
+  const savedBatchTargets = useMemo(
+    () => batchTargets.filter((r) => Boolean((savedOf(r)['行ID'] ?? '').trim()) && !rowKeyOf(r).startsWith('__new_')),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [batchTargets],
+  );
+
+  const selectCurrentPage = (): void => {
+    const pageKeys = draft.rows.map(rowKeyOf).filter((k) => k && !k.startsWith('__new_'));
+    setBatchScope('page');
+    setCheckedRows(pageKeys);
+  };
+
+  const selectAllFiltered = async (): Promise<void> => {
+    if (onlyIssues || kinds.length > 0 || onlyMultiCandidates) {
+      setBatchScope('all');
+      setCheckedRows(filteredRowsRef.current.map(rowKeyOf).filter((k) => k && !k.startsWith('__new_')));
+      return;
+    }
+    setSelectAllBusy(true);
+    try {
+      const qp = priceQueryOf(filters);
+      const all = await fetchAllRows('价格主表', { ...qp, sort: sort.col, desc: sort.desc });
+      for (const r of all.rows) {
+        const k = rowKeyOf(r);
+        if (k) knownRowsByKeyRef.current.set(k, r);
+      }
+      filteredRowsRef.current = all.rows;
+      setBatchScope('all');
+      setCheckedRows(all.rows.map(rowKeyOf).filter((k) => k && !k.startsWith('__new_')));
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setSelectAllBusy(false);
+    }
+  };
+
+  const openTableBatchEdit = (): void => {
+    if (!draftGuard()) return;
+    if (!savedBatchTargets.length) {
+      message.info('请先勾选至少 1 行已保存的价格记录');
+      return;
+    }
+    setBatchEditMode('fixed');
+    setBatchEditPrice(null);
+    setBatchEditRrp(null);
+    setBatchEditPricePct(null);
+    setBatchEditRrpPct(null);
+    setBatchEditPlatform('');
+    setBatchEditStore('');
+    setBatchEditOpen(true);
+  };
+
+  const batchEditUpserts = useMemo(() => {
+    if (!batchEditOpen) return { upserts: [] as TableRow[], error: null as string | null };
+    const pf = batchEditPlatform.trim();
+    const store = batchEditStore.trim();
+    const hasPriceEdit = batchEditMode === 'fixed' ? batchEditPrice != null : batchEditPricePct != null;
+    const hasRrpEdit = batchEditMode === 'fixed' ? batchEditRrp != null : batchEditRrpPct != null;
+    if (!hasPriceEdit && !hasRrpEdit && !pf && !store) {
+      return { upserts: [], error: '请至少填写一项要修改的字段' };
+    }
+    if (batchEditMode === 'fixed') {
+      if ((batchEditPrice != null && batchEditPrice <= 0) || (batchEditRrp != null && batchEditRrp <= 0)) {
+        return { upserts: [], error: '价格须大于 0' };
+      }
+    }
+    const upserts: TableRow[] = [];
+    for (const r0 of savedBatchTargets) {
+      const r = savedOf(r0);
+      const rid = (r['行ID'] ?? '').trim();
+      if (!rid) continue;
+      const patch: TableRow = { 行ID: rid };
+      let changed = false;
+      if (batchEditMode === 'fixed') {
+        if (batchEditPrice != null) {
+          patch['平台成交价'] = String(batchEditPrice);
+          changed = true;
+        }
+        if (batchEditRrp != null) {
+          patch['平台划线价'] = String(batchEditRrp);
+          changed = true;
+        }
+      } else {
+        if (batchEditPricePct != null) {
+          const oldP = Number(r['平台成交价']);
+          if (Number.isFinite(oldP) && oldP > 0) {
+            const nextP = applyPctPriceDelta(oldP, batchEditPricePct);
+            if (!nextP) return { upserts: [], error: '调整后成交价须大于 0' };
+            patch['平台成交价'] = nextP;
+            changed = true;
+          }
+        }
+        if (batchEditRrpPct != null) {
+          const oldR = Number(r['平台划线价']);
+          if (Number.isFinite(oldR) && oldR > 0) {
+            const nextR = applyPctPriceDelta(oldR, batchEditRrpPct);
+            if (!nextR) return { upserts: [], error: '调整后划线价须大于 0' };
+            patch['平台划线价'] = nextR;
+            changed = true;
+          }
+        }
+      }
+      if (pf && pf !== (r['平台'] ?? '')) {
+        patch['平台'] = pf;
+        changed = true;
+      }
+      if (store && store !== (r['店铺'] ?? '')) {
+        patch['店铺'] = store;
+        changed = true;
+      }
+      if (changed) upserts.push(patch);
+    }
+    return { upserts, error: null };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [batchEditOpen, batchEditMode, batchEditPrice, batchEditRrp, batchEditPricePct, batchEditRrpPct, batchEditPlatform, batchEditStore, savedBatchTargets]);
+
+  const runTableBatchEdit = async (): Promise<void> => {
+    if (batchEditUpserts.error || !batchEditUpserts.upserts.length || batchEditBusy) return;
+    setBatchEditBusy(true);
+    try {
+      const upserts = batchEditUpserts.upserts;
+      await writeRows('价格主表', upserts, [], `表格批量改价编辑-${upserts.length}行`, { patch: true });
+      setBatchEditOpen(false);
+      setCheckedRows(onlyIssues ? null : []);
+      setBatchDone({ label: '批量改价 / 编辑', ok: upserts.length, fail: 0 });
+      setBatchFails([]);
+      packDirtyRef.current = true;
+      message.success(`已批量更新 ${upserts.length} 行`);
+      await afterMutation();
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBatchEditBusy(false);
+    }
+  };
 
   /** 执行任务并记进度 / 失败清单；最多 4 个并发（第六轮待办④：此前逐条串行，千条级要跑很久）。
    *  单次大请求（批量忽略 / 补采 / 删除各合并成一次写入）走 runOne。 */
@@ -1816,6 +2114,8 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
     if (!draftGuard()) return;
     if (key === 'adopt') {
       void runBatchAdopt();
+    } else if (key === 'edit') {
+      openTableBatchEdit();
     } else if (key === 'ignore') {
       setBatchIgnoreNote('');
       setBatchIgnoreOpen(true);
@@ -2095,7 +2395,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           </span>
           {(kindCounts.get('gap') ?? 0) > 0 && (
             <Button size="small" data-testid="gap-list-open" onClick={() => setGapListOpen(true)}>
-              缺周清单
+              缺数清单
             </Button>
           )}
             </>
@@ -2130,7 +2430,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
               {selectedInView ? '新增一行（复制选中行）' : '新增一行'}
             </Button>
           )}
-          {/* 第六轮⑤③：异常模式批量处理（勾选行 / 默认全选当前筛选结果） */}
+          {/* 常驻快选与批量编辑工具栏 */}
           {canEdit && serverOn && onlyIssues && (
             <Segmented
               size="small"
@@ -2144,25 +2444,47 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
               data-testid="batch-scope"
             />
           )}
-          {canEdit && serverOn && onlyIssues && (
-            <Dropdown
-              menu={{
-                items: [
-                  { key: 'adopt', label: '批量采信所选候选' },
-                  { type: 'divider' },
-                  { key: 'ignore', label: '批量忽略（必填备注）' },
-                  { key: 'recrawl', label: '批量重新采集并补录' },
-                  { key: 'delete', label: '批量删除该周数据', danger: true },
-                ],
-                onClick: ({ key }) => batchMenu(String(key)),
-              }}
-              disabled={batchTargets.length === 0 || !!batchBusy}
-              trigger={['click']}
-            >
-              <Button size="small" data-testid="batch-menu">
-                批量处理（{batchTargets.length}） <DownOutlined />
+          {canEdit && serverOn && (
+            <>
+              <Button size="small" data-testid="table-select-page" disabled={draft.rows.length === 0 || !!batchBusy} onClick={selectCurrentPage}>
+                全选当前页
               </Button>
-            </Dropdown>
+              <Button size="small" data-testid="table-select-all" loading={selectAllBusy} disabled={total === 0 || !!batchBusy} onClick={() => void selectAllFiltered()}>
+                全选全部筛选
+              </Button>
+              {batchTargets.length > 0 && (
+                <Button size="small" type="text" data-testid="table-clear-selection" disabled={!!batchBusy} onClick={() => setCheckedRows([])}>
+                  清空选择
+                </Button>
+              )}
+              <Button
+                size="small"
+                data-testid="table-batch-edit-btn"
+                disabled={savedBatchTargets.length === 0 || !!batchBusy}
+                onClick={openTableBatchEdit}
+              >
+                批量改价 / 编辑{savedBatchTargets.length > 0 ? `（${savedBatchTargets.length}）` : ''}
+              </Button>
+              <Dropdown
+                menu={{
+                  items: [
+                    { key: 'adopt', label: '批量采信所选候选' },
+                    { key: 'edit', label: '批量改价 / 编辑' },
+                    { type: 'divider' },
+                    { key: 'ignore', label: '批量忽略（必填备注）' },
+                    { key: 'recrawl', label: '批量重新采集并补录' },
+                    { key: 'delete', label: '批量删除该周数据', danger: true },
+                  ],
+                  onClick: ({ key }) => batchMenu(String(key)),
+                }}
+                disabled={batchTargets.length === 0 || !!batchBusy}
+                trigger={['click']}
+              >
+                <Button size="small" data-testid="batch-menu">
+                  批量处理（{batchTargets.length}） <DownOutlined />
+                </Button>
+              </Dropdown>
+            </>
           )}
           <span style={{ flex: 1 }} />
           {serverOn && (
@@ -2225,20 +2547,24 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           dataSource={draft.rows}
           scroll={{ x: 2620, y: 560 }}
           onRow={(r) => ({
-            onClick: () => {
+            onClick: (e) => {
               if (!canEdit || onlyIssues) return;
+              if ((e.target as HTMLElement | null)?.closest('.ant-table-selection-column, button, a, input')) return;
               const k = rowKeyOf(r);
               setSelectedKey((prev) => (prev === k ? null : k));
             },
           })}
           rowSelection={
-            canEdit && onlyIssues
+            canEdit && serverOn
               ? (() => {
                   const pageKeys = draft.rows.map(rowKeyOf);
-                  const baseSelected = checkedRows ?? (batchScope === 'all' ? filteredRowsRef.current : draft.rows).map(rowKeyOf);
+                  const baseSelected =
+                    checkedRows ??
+                    (onlyIssues
+                      ? (batchScope === 'page' ? draft.rows : filteredRowsRef.current).map(rowKeyOf)
+                      : []);
                   const selectedSet = new Set(baseSelected);
                   return {
-                    // 仅异常模式显示多选勾选列（移除普通态整列空心圆单选框）；翻页保留跨页勾选（AUD-D3）
                     type: 'checkbox' as const,
                     columnWidth: 32,
                     selectedRowKeys: pageKeys.filter((k) => selectedSet.has(k)),
@@ -2564,6 +2890,176 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
         <Input value={batchDeleteConfirm} onChange={(e) => setBatchDeleteConfirm(e.target.value)} placeholder='输入「删除」确认' aria-label="删除确认输入" />
       </Modal>
 
+      {/* 批量改价 / 编辑 */}
+      <Modal
+        title={`批量改价 / 编辑（已选 ${savedBatchTargets.length} 行）`}
+        open={batchEditOpen}
+        width={640}
+        destroyOnHidden
+        onCancel={() => !batchEditBusy && setBatchEditOpen(false)}
+        footer={(
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button size="small" disabled={batchEditBusy} onClick={() => setBatchEditOpen(false)}>取消</Button>
+            <Button
+              size="small"
+              type="primary"
+              loading={batchEditBusy}
+              disabled={!!batchEditUpserts.error || batchEditUpserts.upserts.length === 0}
+              data-testid="table-batch-edit-submit"
+              onClick={() => void runTableBatchEdit()}
+            >
+              保存修改（{batchEditUpserts.upserts.length} 行）
+            </Button>
+          </div>
+        )}
+      >
+        <div data-testid="table-batch-edit-modal" style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, fontSize: 12 }}>
+            <span style={{ color: color.mute }}>价格修改方式</span>
+            <Segmented
+              size="small"
+              value={batchEditMode}
+              onChange={(v) => setBatchEditMode(v as 'fixed' | 'pct')}
+              options={[
+                { value: 'fixed', label: '固定值' },
+                { value: 'pct', label: '按比例 (%)' },
+              ]}
+            />
+          </div>
+          {batchEditMode === 'fixed' ? (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: space.md }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 500, color: color.ink, marginBottom: 4 }}>平台成交价</div>
+                <InputNumber
+                  size="small"
+                  min={0.01}
+                  precision={2}
+                  placeholder="留空表示不修改"
+                  aria-label="批量修改平台成交价"
+                  data-testid="table-batch-price-input"
+                  value={batchEditPrice}
+                  onChange={(v) => setBatchEditPrice(v)}
+                  style={{ width: '100%', fontFamily: font.family, fontVariantNumeric: 'tabular-nums' }}
+                />
+              </div>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 500, color: color.ink, marginBottom: 4 }}>平台划线价</div>
+                <InputNumber
+                  size="small"
+                  min={0.01}
+                  precision={2}
+                  placeholder="留空表示不修改"
+                  aria-label="批量修改平台划线价"
+                  data-testid="table-batch-rrp-input"
+                  value={batchEditRrp}
+                  onChange={(v) => setBatchEditRrp(v)}
+                  style={{ width: '100%', fontFamily: font.family, fontVariantNumeric: 'tabular-nums' }}
+                />
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: space.md }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 500, color: color.ink, marginBottom: 4 }}>平台成交价调幅</div>
+                <InputNumber
+                  size="small"
+                  min={-99}
+                  max={1000}
+                  step={5}
+                  precision={1}
+                  addonAfter="%"
+                  placeholder="如 -10 表示降价 10%"
+                  aria-label="批量修改成交价百分比"
+                  data-testid="table-batch-price-pct-input"
+                  value={batchEditPricePct}
+                  onChange={(v) => setBatchEditPricePct(v)}
+                  style={{ width: '100%', fontFamily: font.family, fontVariantNumeric: 'tabular-nums' }}
+                />
+              </div>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 500, color: color.ink, marginBottom: 4 }}>平台划线价调幅</div>
+                <InputNumber
+                  size="small"
+                  min={-99}
+                  max={1000}
+                  step={5}
+                  precision={1}
+                  addonAfter="%"
+                  placeholder="如 -10"
+                  aria-label="批量修改划线价百分比"
+                  data-testid="table-batch-rrp-pct-input"
+                  value={batchEditRrpPct}
+                  onChange={(v) => setBatchEditRrpPct(v)}
+                  style={{ width: '100%', fontFamily: font.family, fontVariantNumeric: 'tabular-nums' }}
+                />
+              </div>
+            </div>
+          )}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: space.md }}>
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 500, color: color.ink, marginBottom: 4 }}>平台</div>
+              <AutoComplete
+                size="small"
+                popupMatchSelectWidth={false}
+                options={platformOpts}
+                value={batchEditPlatform}
+                onChange={(v) => setBatchEditPlatform(String(v ?? ''))}
+                style={{ width: '100%' }}
+              >
+                <Input allowClear size="small" placeholder="留空表示不修改" aria-label="批量修改平台" data-testid="table-batch-platform-input" />
+              </AutoComplete>
+            </div>
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 500, color: color.ink, marginBottom: 4 }}>店铺</div>
+              <Input
+                allowClear
+                size="small"
+                placeholder="留空表示不修改"
+                aria-label="批量修改店铺"
+                data-testid="table-batch-store-input"
+                value={batchEditStore}
+                onChange={(e) => setBatchEditStore(e.target.value)}
+              />
+            </div>
+          </div>
+          {batchEditUpserts.error && (
+            <div style={{ fontSize: 12, color: color.error }} role="alert">
+              {batchEditUpserts.error}
+            </div>
+          )}
+          <div style={{ maxHeight: 170, overflowY: 'auto', border: `1px solid ${color.hairline}`, borderRadius: 6 }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
+              <thead>
+                <tr style={{ background: color.canvasSoft, borderBottom: `1px solid ${color.hairline}` }}>
+                  <th style={{ textAlign: 'left', padding: '4px 8px', fontWeight: 500, color: color.mute }}>目标行（前 50 行）</th>
+                  <th style={{ textAlign: 'left', padding: '4px 8px', fontWeight: 500, color: color.mute }}>平台 / 店铺</th>
+                  <th style={{ textAlign: 'right', padding: '4px 8px', fontWeight: 500, color: color.mute }}>成交价 / 划线价</th>
+                </tr>
+              </thead>
+              <tbody>
+                {savedBatchTargets.slice(0, 50).map((r0) => {
+                  const r = savedOf(r0);
+                  const up = batchEditUpserts.upserts.find((u) => u['行ID'] === r['行ID']);
+                  return (
+                    <tr key={rowKeyOf(r)} style={{ borderBottom: `1px solid ${color.hairline}` }}>
+                      <td style={{ padding: '4px 8px', color: color.ink }}>{rowLabelOf(r)}</td>
+                      <td style={{ padding: '4px 8px', color: color.body }}>
+                        {up?.['平台'] ?? r['平台'] ?? '—'} · {up?.['店铺'] ?? r['店铺'] ?? '—'}
+                      </td>
+                      <td style={{ padding: '4px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        {up?.['平台成交价'] ? <b style={{ color: selectSoftInk }}>{formatTablePrice(up['平台成交价'])}</b> : (formatTablePrice(r['平台成交价']) || '—')}
+                        {' / '}
+                        {up?.['平台划线价'] ? <b style={{ color: selectSoftInk }}>{formatTablePrice(up['平台划线价'])}</b> : (formatTablePrice(r['平台划线价']) || '—')}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </Modal>
+
       {/* 异常检测阈值设置（持久化至服务器 clean-config.json，保存后立即全表重算） */}
       <Modal
         title="异常检测阈值设置"
@@ -2600,26 +3096,32 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
       >
         <div data-testid="clean-threshold-modal" style={{ display: 'flex', flexDirection: 'column', gap: space.md, paddingTop: space.xs }}>
           <div style={{ fontSize: 12, color: color.mute }}>
-            极值、环比、跨平台与同周候选价差均按本币成交价判定，保存后立即重算全表异常。
+            离均值差过大与环比异常按本币成交价判定，保存后立即重算全表异常。
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px', rowGap: 12, columnGap: 12, alignItems: 'center', fontSize: 12 }}>
-            {THRESHOLD_FIELDS.map((f) => {
+            {THRESHOLD_FIELDS.map((f, idx) => {
               // 动过的字段显示草稿（清空 = undefined → 输入框为空），其余显示服务端现值
               const touched = f.key in thresholdDraft;
               const stored = touched ? thresholdDraft[f.key] : cleanConfig[f.key];
               const bad = thresholdError?.field === f.key;
               const bounds = thresholdInputBounds(f);
+              const label = thresholdFieldLabel(f);
               return (
                 <div key={f.key} style={{ display: 'contents' }}>
+                  {idx === 2 && (
+                    <div style={{ gridColumn: '1 / -1', borderTop: `1px solid ${color.hairline}`, paddingTop: 8, fontSize: 11, color: color.mute }}>
+                      其它检测阈值（按本币判定）
+                    </div>
+                  )}
                   <div>
-                    <div style={{ fontWeight: 500, color: color.ink }}>{f.label}</div>
+                    <div style={{ fontWeight: 500, color: color.ink }}>{label}</div>
                     <div style={{ fontSize: 11, color: color.mute }}>
                       {f.hint}（默认 <span className="tnum">{thresholdText(f, cleanDefaults[f.key])}</span>）
                     </div>
                   </div>
                   <InputNumber
                     size="small"
-                    aria-label={f.label}
+                    aria-label={label}
                     data-testid={f.testId}
                     min={bounds.min}
                     max={bounds.max}
@@ -2638,7 +3140,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
           {/* 校验提示（清空 / 越界 / 上限不大于下限）：有提示时保存按钮置灰 */}
           {thresholdError && (
             <div role="alert" data-testid="clean-threshold-error" style={{ fontSize: 12, color: color.error }}>
-              {thresholdError.text}
+              {formatThresholdDisplayText(thresholdError.text)}
             </div>
           )}
         </div>

@@ -5,7 +5,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { dimProduct } from '../../data';
+import { dimDefaultPresentation, dimProduct } from '../../data';
 import { defaultFilters, FiltersProvider, useFilters } from '../FiltersContext';
 import { buildCards } from '../mainSelection';
 import { lowestPriceColorSku } from '../../dataModel/aggregate';
@@ -33,7 +33,9 @@ const novaRow = dimProduct.find((row) => row.model_id === 'own-huawei-nova-14-pr
 const novaRuSku = lowestPriceColorSku(novaRow.model_id, novaRow.romram, 'RU');
 const novaSelection = { modelId: novaRow.model_id, romram: novaRow.romram, skuIds: [novaRuSku ?? novaRow.sku_id] };
 /** RU 默认主品（非 Nova）——用于断言「显式 mains 保留」与「默认重算」的差别 */
-const ruDefaultModel = 'own-huawei-pura-90s-pro-max';
+const ruDefaultModel =
+  dimDefaultPresentation.find((d) => d.country_code === 'RU' && d.industry === 'phone')?.own_model_id ??
+  'own-huawei-mate-xt';
 
 interface ScopeSnapshot {
   countryCode: string;

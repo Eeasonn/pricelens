@@ -171,7 +171,7 @@ describe('新名称与国家位置', () => {
     expect(document.querySelector('#scope-industry')).toBeNull();
     const entry = within(bar).getByRole('button', { name: '产业与产品' });
     expect(entry.textContent).toContain('手机'); // 产业在入口上可见
-    expect(entry.textContent).toMatch(/vs \d+ 款/); // 选择摘要（品牌 + 型号 + vs N 款；2026-12-04 Eason：入口不带配置）
+    expect(entry.textContent).toMatch(/vs \d+ 款|、/); // 1 组「vs N 款」或多系列默认呈现「A、B、C」
   });
 
   itApp('国家、平台、币种、粒度只保留控件，不再显示外部文字标题', () => {
@@ -314,6 +314,7 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
   });
 
   itApp('入口触发器三态：1 组 = 品牌 + 型号 + vs N 款；多组 = 只列各组主产品名（Eason 2026-12-02 第六轮）；入口文字不带配置（Eason 2026-12-04）', async () => {
+    window.history.replaceState(null, '', '/?p=dashboard&main=own-huawei-pura-90s-pro-max__12%2B256GB');
     render(<App />);
     const entry = (): HTMLElement => screen.getByRole('button', { name: '产业与产品' });
     const main = persisted().mains[0].main!;
@@ -801,7 +802,7 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
       if (priceBtn) break;
     }
     expect(within(trail).getAllByTestId('multi-trail-box').length).toBeGreaterThan(0);
-    expect(within(trail).getByTestId('multi-trail-main')).toBeTruthy();
+    expect(within(trail).getAllByTestId('multi-trail-main').length).toBeGreaterThan(0);
     if (priceBtn) {
       fireEvent.click(priceBtn);
       await waitFor(() => expect(within(trail).getAllByTestId('multi-trail-comp').length).toBeGreaterThan(0));
@@ -907,6 +908,7 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
   };
 
   itApp('第六轮 E5/E3/E4：合并图回到跟随鼠标的图内浮卡（无列顶带）；卡头右上角币种、数字统一 12、数值右对齐、周环比无底色', async () => withRO(async () => {
+    window.history.replaceState(null, '', '/?p=dashboard&main=own-huawei-pura-90s-pro-max__12%2B256GB');
     render(<App />);
     // 等几何就绪（DOM 刻度格出现）
     await waitFor(() => expect(document.querySelectorAll('div.tnum').length).toBeGreaterThan(0), { timeout: 8000 });
@@ -988,6 +990,7 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
   }));
 
   itApp('单产品组时禁用「合并」档且空模板行紧凑显示「暂无」；筛选条产品入口 minWidth 240 防挤压', async () => {
+    window.history.replaceState(null, '', '/?p=dashboard&main=own-huawei-pura-90s-pro-max__12%2B256GB');
     render(<App />);
     const entry = screen.getByTestId('product-picker-entry');
     expect(entry.style.minWidth).toBe('240px');

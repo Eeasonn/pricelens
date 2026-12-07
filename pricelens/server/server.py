@@ -746,13 +746,28 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"tables": tables_meta, "meta": pack_meta, "tablesVersion": ver}, headers=_etag_headers(ver))
         if path in ("/api/tables/raw-clean/preview", "/api/tables/raw-clean/apply", "/api/tables/raw-clean/export") and method == "POST":
             body, data, decisions = self._parse_raw_clean_body()
+            if body.get("updateMode") is not None:
+                um = body.get("updateMode")
+                if not isinstance(um, str) or um not in ("incremental", "append_only", "replace"):
+                    return self._send_json({"error": "updateMode 只能是 incremental / append_only / replace"}, 400)
+                decisions = {**decisions, "updateMode": um}
             if path == "/api/tables/raw-clean/preview":
                 out = store.preview_raw_upload(data, decisions)
                 return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
             if path == "/api/tables/raw-clean/apply":
-                mode = str(body.get("mode") or "upsert")
-                if mode not in ("upsert", "replace"):
+                raw_mode = body.get("mode")
+                if raw_mode is not None and str(raw_mode) not in ("upsert", "replace"):
                     return self._send_json({"error": "mode 只能是 upsert / replace"}, 400)
+                dec_um = decisions.get("updateMode")
+                if dec_um is not None and (not isinstance(dec_um, str) or dec_um not in ("incremental", "append_only", "replace")):
+                    return self._send_json({"error": "updateMode 只能是 incremental / append_only / replace"}, 400)
+                if raw_mode == "replace" or dec_um == "replace":
+                    mode = "replace"
+                    decisions = {**decisions, "updateMode": "replace"}
+                else:
+                    mode = "upsert"
+                    if "updateMode" not in decisions:
+                        decisions = {**decisions, "updateMode": "incremental"}
                 return self._write(
                     lambda: store.apply_raw_clean(
                         data,
@@ -768,7 +783,7 @@ class Handler(BaseHTTPRequestHandler):
                         user=op,
                         role=role,
                         page="config",
-                        detail=f"原始全量表清洗入库（{mode}，清洗 {out.get('summary', {})}）",
+                        detail=f"原始全量表清洗入库（{decisions.get('updateMode', mode)}，清洗 {out.get('summary', {})}）",
                     ),
                 )
             kind = "review" if body.get("kind") == "review" else "cleaned"

@@ -47,10 +47,11 @@ vi.mock('../../../dataModel/xlsx', async (importOriginal) => {
   return { ...actual, downloadXlsx: vi.fn((...args: unknown[]) => void h.xlsxCalls.push(args)) };
 });
 
-import BenchmarkPage, { BENCH_TPL_KEY, BENCH_TPL_MAX, benchTplScopeKey, readBenchTemplates, staleCompsOf, writeBenchTemplates } from '../BenchmarkPage';
+import BenchmarkPage, { BENCH_TPL_KEY, BENCH_TPL_MAX, benchTplScopeKey, compKeyOf, readBenchTemplates, staleCompsOf, writeBenchTemplates } from '../BenchmarkPage';
 import { dimProduct, dimRegion, factPriceWeekly } from '../../../data';
 import { AdminApiError, writeRows } from '../../../data/adminApi';
 import { priceMatches } from '../../../components/ProductPicker/recommend';
+import { currentPricesByGroup, groupKeyOf } from '../../../dataModel/tierPrice';
 
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
@@ -355,5 +356,262 @@ describe('C-46 · 对标页无障碍', () => {
     fireEvent.keyDown(removeBtn, { key: 'Enter' });
     fireEvent.keyDown(removeBtn, { key: ' ' });
     expect(screen.queryByTestId('bench-spec-drawer')).toBeNull();
+  });
+});
+
+describe('多国统一模式 · 全选国家与安全跳过无数据国家保存', () => {
+  it('进入多国统一自动全选所有启用国家，支持清空/全选国家、显示覆盖数与中位价，保存前确认并自动跳过无数据国家', async () => {
+    const enabledCcs = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort).map((r) => r.country_code);
+    const byCc = new Map(enabledCcs.map((c) => [c, currentPricesByGroup('phone', c)]));
+
+    // 找一个在至少 2 个国家有价、同时在另一些国家无价的我司主品，以及一个只在其中部分主品覆盖国有价的竞品规格
+    let pair: {
+      own: (typeof dimProduct)[number];
+      ownCcs: string[];
+      comp: (typeof dimProduct)[number];
+      applicableCcs: string[];
+      skippedOwnCcs: string[];
+      otherCompInSkippedOwn: (typeof dimProduct)[number] | null;
+    } | null = null;
+
+    const ownCandidates = dimProduct.filter((p) => p.is_own && p.industry === 'phone');
+    const compCandidates = dimProduct.filter((p) => !p.is_own && p.industry === 'phone');
+    outer: for (const own of ownCandidates) {
+      const ownGk = groupKeyOf(own.model_id, own.romram);
+      const ownCcs = enabledCcs.filter((c) => byCc.get(c)?.get(ownGk)?.price.usd != null);
+      if (ownCcs.length < 2 || ownCcs.length >= enabledCcs.length) continue;
+      for (const comp of compCandidates) {
+        const compGk = groupKeyOf(comp.model_id, comp.romram);
+        const applicableCcs = ownCcs.filter((c) => byCc.get(c)?.get(compGk)?.price.usd != null);
+        const skippedOwnCcs = ownCcs.filter((c) => !applicableCcs.includes(c));
+        if (applicableCcs.length >= 1 && skippedOwnCcs.length >= 1) {
+          const skipCc = skippedOwnCcs[0];
+          const otherCompInSkippedOwn =
+            compCandidates.find(
+              (x) => x.brand === comp.brand && byCc.get(skipCc)?.get(groupKeyOf(x.model_id, x.romram))?.price.usd != null,
+            ) ?? null;
+          pair = { own, ownCcs, comp, applicableCcs, skippedOwnCcs, otherCompInSkippedOwn };
+          break outer;
+        }
+      }
+    }
+    expect(pair).toBeTruthy();
+
+    const { own, ownCcs, comp, applicableCcs, skippedOwnCcs, otherCompInSkippedOwn } = pair!;
+    // 给第 1 个可写入国家注入一条与目标不同的旧配置（形成原跨国差异将被覆盖），并给 1 个无竞品价格的跳过国注入旧行（保存时必须保持不动、不得误删）
+    const conflictCc = applicableCcs[0];
+    const diffCompInConflictCc = compCandidates.find(
+      (x) =>
+        x.brand === comp.brand &&
+        (x.model_name !== comp.model_name || (x.cat1 ?? '') !== (comp.cat1 ?? '')) &&
+        byCc.get(conflictCc)?.get(groupKeyOf(x.model_id, x.romram))?.price.usd != null,
+    );
+    const seedRows: TableRow[] = [];
+    if (diffCompInConflictCc) {
+      seedRows.push({
+        行ID: 'B8900001',
+        国家: conflictCc,
+        主品牌: own.brand,
+        主型号: own.model_name,
+        主配置1: own.cat1 ?? '',
+        主配置2: own.cat2 ?? '',
+        主配置3: '',
+        主配置4: '',
+        对标次序: '1',
+        竞品品牌: diffCompInConflictCc.brand,
+        竞品型号: diffCompInConflictCc.model_name,
+        竞品配置1: diffCompInConflictCc.cat1 ?? '',
+        竞品配置2: diffCompInConflictCc.cat2 ?? '',
+        竞品配置3: '',
+        竞品配置4: '',
+      });
+    }
+    if (otherCompInSkippedOwn) {
+      seedRows.push({
+        行ID: 'B8900002',
+        国家: skippedOwnCcs[0],
+        主品牌: own.brand,
+        主型号: own.model_name,
+        主配置1: own.cat1 ?? '',
+        主配置2: own.cat2 ?? '',
+        主配置3: '',
+        主配置4: '',
+        对标次序: '1',
+        竞品品牌: otherCompInSkippedOwn.brand,
+        竞品型号: otherCompInSkippedOwn.model_name,
+        竞品配置1: otherCompInSkippedOwn.cat1 ?? '',
+        竞品配置2: otherCompInSkippedOwn.cat2 ?? '',
+        竞品配置3: '',
+        竞品配置4: '',
+      });
+    }
+    h.rows = seedRows;
+
+    await renderPage();
+
+    // 切到「多国统一」模式：自动全选所有启用国家
+    fireEvent.click(within(screen.getByText('多国统一').closest('.ant-segmented-item') as HTMLElement).getByRole('radio'));
+    await waitFor(() => {
+      expect(screen.getByTestId('bench-multi-countries')).toBeTruthy();
+      expect((screen.getByTestId('bench-select-all-countries') as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    // 清空 → 显示空态提示并启用全选按钮；再点全选国家恢复
+    fireEvent.click(screen.getByRole('button', { name: /清\s*空/ }));
+    expect(await screen.findByText('请至少选择一个国家')).toBeTruthy();
+    expect((screen.getByTestId('bench-select-all-countries') as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId('bench-select-all-countries'));
+
+    const targetRow = await waitFor(() => {
+      const r = screen
+        .getAllByTestId('bench-main-row')
+        .find((el) => el.getAttribute('data-model-id') === own.model_id && el.textContent?.includes(own.cat1 ?? ''));
+      expect(r).toBeTruthy();
+      return r!;
+    });
+
+    // 检查「覆盖 X/Y 国」与跨国中位价 ~$XXX
+    expect(within(targetRow).getByTestId('bench-unit-coverage').textContent).toBe(`覆盖 ${ownCcs.length}/${enabledCcs.length} 国`);
+    expect(targetRow.textContent).toMatch(/~\$\d/);
+
+    // 打开该竞品品牌抽屉并选中部分覆盖的 comp
+    const cell = targetRow.querySelector<HTMLElement>(`[data-testid="bench-matrix-cell"][data-brand="${comp.brand}"] .lpl-bench-cell`)!;
+    fireEvent.click(cell);
+    const drawer = await screen.findByTestId('bench-spec-drawer');
+    const targetCompKey = compKeyOf({
+      brand: comp.brand,
+      model: comp.model_name,
+      cat1: (comp.cat1 ?? '').trim(),
+      cat2: (comp.cat2 ?? '').trim(),
+    });
+    const cand = within(drawer).getAllByTestId('bench-drawer-candidate').find((el) => el.getAttribute('data-comp-key') === targetCompKey)!;
+    expect(cand).toBeTruthy();
+    expect(cand.textContent).toContain(`覆盖 ${applicableCcs.length}/${enabledCcs.length} 国`);
+    fireEvent.click(within(cand).getByRole('checkbox'));
+
+    // 点击保存 → 弹出多国确认框，总结同步国数、覆盖差异国数与跳过国数
+    const dirtyBar = await screen.findByTestId('admin-dirty-bar');
+    fireEvent.click(within(dirtyBar).getByRole('button', { name: /保\s*存/ }));
+    const confirmBox = await screen.findByTestId('bench-multi-save-confirm');
+    const skippedTotal = enabledCcs.length - applicableCcs.length;
+    expect(confirmBox.textContent).toContain(`将同步写入 ${applicableCcs.length} 个国家`);
+    expect(confirmBox.textContent).toContain(`自动跳过 ${skippedTotal} 个无数据国家`);
+    if (diffCompInConflictCc) {
+      expect(confirmBox.textContent).toContain('其中 1 个存在原跨国差异将被覆盖');
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: '确认保存' }));
+    await waitFor(() => expect(vi.mocked(writeRows)).toHaveBeenCalledTimes(1));
+    const [, upserts, deletes] = vi.mocked(writeRows).mock.calls[0];
+    // 只写入 applicableCcs，不写入 skippedOwnCcs[0] 或其他无数据国家；且不会误删 B8900002（skippedOwnCcs[0] 的旧行）
+    expect(upserts.map((r) => r['国家']).sort()).toEqual([...applicableCcs].sort());
+    if (diffCompInConflictCc) expect(deletes).toContain('B8900001');
+    expect(deletes).not.toContain('B8900002');
+  });
+
+  it('多国统一模式下支持「一键近价补齐空白格」且对未修改的冲突品牌保留分国原配', async () => {
+    const enabledCcs = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort).map((r) => r.country_code);
+    const byCc = new Map(enabledCcs.map((c) => [c, currentPricesByGroup('phone', c)]));
+    const med = (vals: number[]): number | null => {
+      if (!vals.length) return null;
+      const s = [...vals].sort((a, b) => a - b);
+      const m = Math.floor(s.length / 2);
+      return s.length % 2 === 1 ? s[m] : (s[m - 1] + s[m]) / 2;
+    };
+
+    // 预聚合各竞品规格的跨国中位价，按页面同一口径找出真正会落到某品牌「最近中位价」的候选，并在其有价国 c1 上保留另一冲突品牌原配
+    const ownList = dimProduct.filter((p) => p.is_own && p.industry === 'phone');
+    const compList = dimProduct.filter((p) => !p.is_own && p.industry === 'phone');
+    const compAggs = compList
+      .map((cp) => {
+        const gk = groupKeyOf(cp.model_id, cp.romram);
+        const ccs = enabledCcs.filter((c) => byCc.get(c)?.get(gk)?.price.usd != null);
+        const usd = med(ccs.map((c) => byCc.get(c)!.get(gk)!.price.usd!));
+        return { cp, gk, ccs, usd };
+      })
+      .filter((x) => x.usd != null && x.ccs.length > 0);
+
+    let found: {
+      own: (typeof dimProduct)[number];
+      c1: string;
+      conflictBrand: string;
+      conflictComp1: (typeof dimProduct)[number];
+      bestComp: (typeof dimProduct)[number];
+    } | null = null;
+
+    outer: for (const own of ownList) {
+      const ownGk = groupKeyOf(own.model_id, own.romram);
+      const pricedCcs = enabledCcs.filter((c) => byCc.get(c)?.get(ownGk)?.price.usd != null);
+      if (pricedCcs.length < 2) continue;
+      const ownMed = med(pricedCcs.map((c) => byCc.get(c)!.get(ownGk)!.price.usd!));
+      if (ownMed == null) continue;
+      // 找该品牌下按跨国中位价绝对差最小的候选
+      const brands = [...new Set(compAggs.map((x) => x.cp.brand))];
+      for (const b of brands) {
+        const best = compAggs
+          .filter((x) => x.cp.brand === b && Math.abs(x.usd! - ownMed) / ownMed <= 0.15)
+          .sort((a, b2) => Math.abs(a.usd! - ownMed) - Math.abs(b2.usd! - ownMed) || b2.ccs.length - a.ccs.length)[0];
+        if (!best) continue;
+        const c1 = pricedCcs.find((c) => best.ccs.includes(c));
+        if (!c1) continue;
+        const conflictComp1 = compList.find(
+          (x) => x.brand !== b && byCc.get(c1)?.get(groupKeyOf(x.model_id, x.romram))?.price.usd != null,
+        );
+        if (!conflictComp1) continue;
+        found = { own, c1, conflictBrand: conflictComp1.brand, conflictComp1, bestComp: best.cp };
+        break outer;
+      }
+    }
+    expect(found).toBeTruthy();
+
+    h.rows = [
+      {
+        行ID: 'B8910001',
+        国家: found!.c1,
+        主品牌: found!.own.brand,
+        主型号: found!.own.model_name,
+        主配置1: found!.own.cat1 ?? '',
+        主配置2: found!.own.cat2 ?? '',
+        主配置3: '',
+        主配置4: '',
+        对标次序: '1',
+        竞品品牌: found!.conflictComp1.brand,
+        竞品型号: found!.conflictComp1.model_name,
+        竞品配置1: found!.conflictComp1.cat1 ?? '',
+        竞品配置2: found!.conflictComp1.cat2 ?? '',
+        竞品配置3: '',
+        竞品配置4: '',
+      },
+    ];
+    await renderPage();
+    fireEvent.click(within(screen.getByText('多国统一').closest('.ant-segmented-item') as HTMLElement).getByRole('radio'));
+
+    const targetRow = await waitFor(() => {
+      const r = screen
+        .getAllByTestId('bench-main-row')
+        .find((el) => el.getAttribute('data-model-id') === found!.own.model_id && el.textContent?.includes(found!.own.cat1 ?? ''));
+      expect(r).toBeTruthy();
+      return r!;
+    });
+    // 勾选该行并点「一键近价补齐空白格」
+    fireEvent.click(within(targetRow).getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: '一键近价补齐空白格' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
+    });
+    // 未修改的冲突品牌单元格仍保留跨国冲突徽标（不被近价补齐覆盖）
+    const conflictCell = targetRow.querySelector<HTMLElement>(`[data-testid="bench-matrix-cell"][data-brand="${found!.conflictBrand}"]`)!;
+    expect(within(conflictCell).getByTestId('bench-conflict-badge')).toBeTruthy();
+
+    // 保存后确认写入时：c1 既写入新补齐的近价品牌，又完整保留原有的 conflictComp1
+    fireEvent.click(within(screen.getByTestId('admin-dirty-bar')).getByRole('button', { name: /保\s*存/ }));
+    await screen.findByTestId('bench-multi-save-confirm');
+    fireEvent.click(screen.getByRole('button', { name: '确认保存' }));
+    await waitFor(() => expect(vi.mocked(writeRows)).toHaveBeenCalledTimes(1));
+    const c1Upserts = vi.mocked(writeRows).mock.calls[0][1].filter((r) => r['国家'] === found!.c1);
+    expect(c1Upserts.length).toBeGreaterThanOrEqual(2);
+    expect(c1Upserts.some((r) => r['竞品品牌'] === found!.conflictBrand && r['竞品型号'] === found!.conflictComp1.model_name)).toBe(true);
+    expect(c1Upserts.some((r) => r['竞品品牌'] === found!.bestComp.brand)).toBe(true);
   });
 });

@@ -27,11 +27,14 @@ import {
   restoreBackup,
   rowsToCsv,
   type AdminTable,
+  type EntityCheckNewPlatform,
+  type EntityCheckNewProduct,
   type EntityCheckSimilarCandidate,
   type EntityCheckSimilarProduct,
   type ImportResult,
   type RawCleanDecisions,
   type RawCleanPreview,
+  type RawIncrementalSummary,
   type RowResult,
   type TableRow,
 } from '../../data/adminApi';
@@ -41,7 +44,9 @@ import { AdminCard, StatusTag, adminFont, formatInt, weekLabel, type TagTone } f
 import { isServiceMode } from '../../data/serviceMode';
 import { estimateImportSideEffects, hasImportSideEffects, loadSideEffectTables, type SideEffectTables } from './importSideEffects';
 import { localizeReason } from './useDraftRows';
-import { EntityReconciliationCard, RawPriceCleanerPanel } from './RawCleanerPanel';
+import { canonicalCountryOptions } from './CanonicalFieldControls';
+import { EntityReconciliationCard, type ResolvedCountryMeta } from './EntityReconciliationCard';
+import { RawPriceCleanerPanel } from './RawCleanerPanel';
 import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 
 const STATUS: Record<RowResult['status'], { label: string; tone: TagTone }> = {
@@ -75,6 +80,18 @@ interface ImportPanelProps {
   bare?: boolean;
 }
 
+const emptyRawDecisions = (): RawCleanDecisions => ({
+  modelMap: {},
+  countryMap: {},
+  newCountries: {},
+  seriesMap: {},
+  confirmedNewProducts: [],
+  confirmedNewPlatforms: [],
+  skipLines: [],
+  autoDeclareNew: false,
+  updateMode: 'incremental',
+});
+
 /** 通用导入流水线（价格主表 / 其他表共用）；canEdit=false 或静态模式不渲染 */
 export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: ImportPanelProps) {
   const { message, modal } = App.useApp();
@@ -85,7 +102,11 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
   const [cleanFlow, setCleanFlow] = useState<'standard' | 'raw'>('standard');
   const [rawHandoff, setRawHandoff] = useState<{ sheet?: string; matchedColumns?: string[]; message: string } | null>(null);
   const [rawPreview, setRawPreview] = useState<RawCleanPreview | null>(null);
-  const [rawDecisions, setRawDecisions] = useState<RawCleanDecisions>({ modelMap: {}, countryMap: {}, autoDeclareNew: false });
+  const [rawDecisions, setRawDecisions] = useState<RawCleanDecisions>(emptyRawDecisions);
+  const [stdCountryMap, setStdCountryMap] = useState<RawCleanDecisions['countryMap']>({});
+  const [stdNewCountries, setStdNewCountries] = useState<RawCleanDecisions['newCountries']>({});
+  const [stdSeriesMap, setStdSeriesMap] = useState<RawCleanDecisions['seriesMap']>({});
+  const [stdConfirmedPlatforms, setStdConfirmedPlatforms] = useState<string[]>([]);
   const [replaceConfirmed, setReplaceConfirmed] = useState(false);
   const [file, setFile] = useState<Blob | null>(null);
   const [fileName, setFileName] = useState('');
@@ -96,7 +117,12 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
   const busy = dryBusy || committing;
   const [result, setResult] = useState<ImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<{ backupId: string | null; summary: ImportResult['summary']; restored?: boolean } | null>(null);
+  const [done, setDone] = useState<{
+    backupId: string | null;
+    summary: ImportResult['summary'];
+    incrementalSummary?: RawIncrementalSummary;
+    restored?: boolean;
+  } | null>(null);
   const [tableRows, setTableRows] = useState<number | null>(null);
   /** 价格主表专用的比对表（产品树 / 国家默认平台 / 时间匹配 / 待补采任务）：估「连带新增」用（审计 C-26）；null = 没读或读失败 */
   const [sideTables, setSideTables] = useState<SideEffectTables | null>(null);
@@ -122,7 +148,11 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     setSideTables(null);
     setRawHandoff(null);
     setRawPreview(null);
-    setRawDecisions({ modelMap: {}, countryMap: {}, autoDeclareNew: false });
+    setRawDecisions(emptyRawDecisions());
+    setStdCountryMap({});
+    setStdNewCountries({});
+    setStdSeriesMap({});
+    setStdConfirmedPlatforms([]);
     setReplaceConfirmed(false);
     parsed.current = null;
   };
@@ -240,15 +270,21 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     });
   };
 
-  const commitRaw = async (): Promise<void> => {
+  const commitRaw = async (opts?: { partial?: boolean }): Promise<void> => {
     const srcFile = rawFileRef.current ?? file;
     if (!srcFile) return;
+    const updateMode = rawDecisions.updateMode ?? rawPreview?.updateMode ?? 'incremental';
+    const apiMode = updateMode === 'replace' ? 'replace' : 'upsert';
     setCommitting(true);
     setError(null);
     try {
-      const r = await applyRawPriceClean(srcFile, rawDecisions, { mode: 'upsert', partial: false });
+      const r = await applyRawPriceClean(srcFile, { ...rawDecisions, updateMode }, {
+        mode: apiMode,
+        updateMode,
+        partial: updateMode === 'replace' ? false : Boolean(opts?.partial),
+      });
       const refreshed = await refreshPack();
-      setDone({ backupId: r.backupId, summary: r.summary });
+      setDone({ backupId: r.backupId, summary: r.summary, incrementalSummary: r.incrementalSummary });
       setRawPreview(null);
       const msg = `清洗入库完成，备份编号 ${r.backupId ?? '—'}${refreshNote(refreshed)}`;
       if (refreshed.ok) message.success(msg);
@@ -258,6 +294,34 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
       setError(apiErrorText(e));
     } finally {
       setCommitting(false);
+    }
+  };
+
+  const reDryRunParsed = async (cols: string[], rows: TableRow[], labelSuffix: string): Promise<void> => {
+    const p = parsed.current;
+    if (!p || mode === 'replace') return;
+    const nextMap = new Map(p.rows.map((x, i) => [i + 2, x.origLine]));
+    const blob = rowsToCsv(cols, rows);
+    const seq = ++drySeqRef.current;
+    setDryBusy(true);
+    setError(null);
+    try {
+      const r = await importFile(table, blob, { mode, dryRun: true, echo: true });
+      if (seq !== drySeqRef.current) return;
+      setFile(blob);
+      setLineMap(nextMap);
+      const cleanBase = fileName.replace(/（(?:已统一标准品名|已替换建议值|已映射国家|已补充系列|已声明平台)）$/, '');
+      setFileName(`${cleanBase}（${labelSuffix}）`);
+      parsed.current =
+        r.columns && r.parsedRows
+          ? { columns: r.columns, rows: r.parsedRows.map((x) => ({ ...x, origLine: nextMap.get(x.line) ?? x.line })) }
+          : null;
+      setResult({ ...r, results: localizeReasons(r.results, nextMap) });
+    } catch (e) {
+      if (seq !== drySeqRef.current) return;
+      setError(apiErrorText(e));
+    } finally {
+      if (seq === drySeqRef.current) setDryBusy(false);
     }
   };
 
@@ -289,28 +353,118 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
         型号: cand.model,
       };
     });
-    const nextMap = new Map(p.rows.map((x, i) => [i + 2, x.origLine]));
-    const blob = rowsToCsv(p.columns, rows);
-    const seq = ++drySeqRef.current;
-    setDryBusy(true);
-    setError(null);
-    try {
-      const r = await importFile(table, blob, { mode, dryRun: true, echo: true });
-      if (seq !== drySeqRef.current) return;
-      setFile(blob);
-      setLineMap(nextMap);
-      setFileName(`${fileName.replace(/（已统一标准品名）$/, '')}（已统一标准品名）`);
-      parsed.current =
-        r.columns && r.parsedRows
-          ? { columns: r.columns, rows: r.parsedRows.map((x) => ({ ...x, origLine: nextMap.get(x.line) ?? x.line })) }
-          : null;
-      setResult({ ...r, results: localizeReasons(r.results, nextMap) });
-    } catch (e) {
-      if (seq !== drySeqRef.current) return;
-      setError(apiErrorText(e));
-    } finally {
-      if (seq === drySeqRef.current) setDryBusy(false);
+    await reDryRunParsed(p.columns, rows, '已统一标准品名');
+  };
+
+  const resolveCountryEntity = async (rawName: string, code: string, meta?: ResolvedCountryMeta): Promise<void> => {
+    const p = parsed.current;
+    if (!p || mode === 'replace') return;
+    const nextCountryMap = { ...(stdCountryMap ?? {}) };
+    const nextNewCountries = { ...(stdNewCountries ?? {}) };
+    if (meta?.isNew) {
+      nextNewCountries[rawName] = { code: meta.code, name: meta.name, region: meta.region, currency: meta.currency };
+      delete nextCountryMap[rawName];
+    } else if (code) {
+      nextCountryMap[rawName] = { code };
+      delete nextNewCountries[rawName];
+    } else {
+      delete nextCountryMap[rawName];
+      delete nextNewCountries[rawName];
     }
+    setStdCountryMap(nextCountryMap);
+    setStdNewCountries(nextNewCountries);
+    if (!code) return;
+
+    const canonOpt = meta?.isNew ? undefined : canonicalCountryOptions().find((o) => o.value === code);
+    const cols = [...p.columns];
+    if (table === '价格主表' && meta?.isNew) {
+      for (const extra of ['国家名', '区域', '币种', '新增国家']) {
+        if (!cols.includes(extra)) cols.push(extra);
+      }
+    }
+    const rows = p.rows.map((x) => {
+      if ('国家编码' in x.row || table === '价格主表' || table === '对比品牌配置' || table === '补采任务') {
+        const hit = (x.row['国家编码'] ?? '').trim() === rawName || (x.row['国家名'] ?? '').trim() === rawName;
+        if (!hit) return x.row;
+        const patch: TableRow = { 国家编码: code };
+        if (meta?.isNew) {
+          patch['国家名'] = meta.name;
+          patch['区域'] = meta.region;
+          patch['币种'] = meta.currency;
+          if (table === '价格主表') patch['新增国家'] = '是';
+        } else {
+          if (canonOpt) {
+            patch['国家名'] = canonOpt.name;
+            patch['区域'] = canonOpt.region;
+            patch['币种'] = canonOpt.currency;
+          }
+          if (table === '价格主表' && '新增国家' in x.row) patch['新增国家'] = '';
+        }
+        return { ...x.row, ...patch };
+      }
+      if ('国家' in x.row && (x.row['国家'] ?? '').trim() === rawName) {
+        return { ...x.row, 国家: code };
+      }
+      return x.row;
+    });
+    await reDryRunParsed(cols, rows, '已映射国家');
+  };
+
+  const applyModelSeriesUpdate = async (
+    ind: string,
+    brand: string,
+    model: string,
+    series: string,
+  ): Promise<void> => {
+    const p = parsed.current;
+    if (!p || mode === 'replace' || table !== '价格主表') return;
+    const key = `${ind}|${brand}|${model}`;
+    const trimmed = series.trim();
+    const nextSeriesMap = { ...(stdSeriesMap ?? {}) };
+    if (trimmed) nextSeriesMap[key] = trimmed;
+    else delete nextSeriesMap[key];
+    setStdSeriesMap(nextSeriesMap);
+
+    const cols = [...p.columns];
+    for (const extra of ['新增型号', '系列']) {
+      if (!cols.includes(extra)) cols.push(extra);
+    }
+    const rows = p.rows.map((x) => {
+      const matchInd = !ind || (x.row['产业'] ?? '').trim() === ind;
+      const matchBrand = !brand || (x.row['品牌'] ?? '').trim() === brand;
+      const matchModel = (x.row['型号'] ?? '').trim() === model;
+      if (!matchInd || !matchBrand || !matchModel) return x.row;
+      return {
+        ...x.row,
+        新增型号: '是',
+        系列: trimmed || model,
+      };
+    });
+    await reDryRunParsed(cols, rows, '已补充系列');
+  };
+
+  const confirmNewProductEntity = async (sp: EntityCheckSimilarProduct, series: string): Promise<void> => {
+    await applyModelSeriesUpdate(sp.industry, sp.brand, sp.rawModel, series);
+  };
+
+  const setSeriesEntity = async (np: EntityCheckNewProduct, series: string): Promise<void> => {
+    await applyModelSeriesUpdate(np.industry, np.brand, np.model, series);
+  };
+
+  const confirmNewPlatformEntity = async (pf: EntityCheckNewPlatform): Promise<void> => {
+    const p = parsed.current;
+    if (!p || mode === 'replace' || table !== '价格主表') return;
+    const pk = `${pf.country}|${pf.platform}`;
+    setStdConfirmedPlatforms((prev) => Array.from(new Set([...prev, pk])));
+    const cols = [...p.columns];
+    if (!cols.includes('新增平台')) cols.push('新增平台');
+    const rows = p.rows.map((x) => {
+      if ((x.row['国家编码'] ?? '').trim() === pf.country && (x.row['平台'] ?? '').trim() === pf.platform) {
+        return { ...x.row, 新增平台: '是' };
+      }
+      return x.row;
+    });
+    await reDryRunParsed(cols, rows, '已声明平台');
   };
 
   /** 一键替换建议值：把该行该列换成建议值，把文件里「有改动 / 有错」的行重新组成 csv 再校验
@@ -430,9 +584,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
             ]}
           />
         )}
-        {cleanFlow === 'raw' ? (
-          <StatusTag tone="neutral">按行更新</StatusTag>
-        ) : (
+        {cleanFlow !== 'raw' && (
           <Radio.Group
             size="small"
             value={mode}
@@ -466,6 +618,10 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
           showUploadList={false}
           beforeUpload={(f) => {
             setLineMap(null);
+            setStdCountryMap({});
+            setStdNewCountries({});
+            setStdSeriesMap({});
+            setStdConfirmedPlatforms([]);
             rawFileRef.current = f;
             rawFileNameRef.current = f.name;
             setFile(f);
@@ -530,7 +686,13 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
           message={done.restored ? '这次导入已撤销' : '导入完成'}
           description={
             <span>
-              <span className="tnum">更新 {done.summary.update} · 新增 {done.summary.new}</span> · 备份编号 <span className="tnum">{done.backupId ?? '—'}</span>
+              <span className="tnum">更新 {done.summary.update} · 新增 {done.summary.new}</span>
+              {done.incrementalSummary && (
+                <span className="tnum">
+                  {' '}· 未变跳过 {formatInt(done.incrementalSummary.unchangedExisting)} · 重复剔除 {formatInt(done.incrementalSummary.duplicateInFile)}
+                </span>
+              )}
+              {' '}· 备份编号 <span className="tnum">{done.backupId ?? '—'}</span>
             </span>
           }
           action={
@@ -565,7 +727,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
               message.error(apiErrorText(e));
             });
           }}
-          onCommit={() => void commitRaw()}
+          onCommit={(opts) => void commitRaw(opts)}
         />
       )}
 
@@ -581,7 +743,15 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
           <EntityReconciliationCard
             entityCheck={result.entityCheck}
             busy={busy}
+            countryMap={stdCountryMap}
+            newCountries={stdNewCountries}
+            seriesMap={stdSeriesMap}
+            confirmedNewPlatforms={stdConfirmedPlatforms}
             onAdoptSimilar={mode === 'upsert' ? (sp, cand) => void adoptSimilarEntity(sp, cand) : undefined}
+            onResolveCountry={mode === 'upsert' ? (rawName, code, meta) => void resolveCountryEntity(rawName, code, meta) : undefined}
+            onConfirmNewProduct={mode === 'upsert' && table === '价格主表' ? (sp, series) => void confirmNewProductEntity(sp, series) : undefined}
+            onSetSeries={mode === 'upsert' && table === '价格主表' ? (np, series) => void setSeriesEntity(np, series) : undefined}
+            onConfirmNewPlatform={mode === 'upsert' && table === '价格主表' ? (pf) => void confirmNewPlatformEntity(pf) : undefined}
           />
           {hasImportSideEffects(sideEffects) && (
             <div

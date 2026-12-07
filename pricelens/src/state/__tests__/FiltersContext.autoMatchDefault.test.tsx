@@ -145,33 +145,34 @@ describe('自动匹配竞品默认逻辑（2026-11-26 Eason）', () => {
 // 并集只保留矩阵产出。修复：持久化里有同键卡时卡的其余字段全部取持久化。
 // -------------------------------------------------------------
 describe('2026-11-29 审计修复 P1-2 · 地址栏带 main= 重挂不丢对比区与主品口径', () => {
-  // 数据事实（9 表数据 RU phone）：Pura 90s Pro Max 12+256GB 只有一个 SKU（不记颜色）；
-  // RU 对标 = iPhone 17 Pro 12+256 + Galaxy S26 Ultra 12+256——与下方手动 / 同档补充不同款
+  // 数据事实（RU phone 国家产业默认呈现 sort=1）：Mate XT 16+1TB 只有一个 SKU（不记颜色）；
+  // RU 对标 = Galaxy Z Fold8 Ultra 16+1TB + Honor Magic V5 16+512GB——与下方手动 / 同档补充不同款
+  const MATE_XT: ProductSelection = { modelId: 'own-huawei-mate-xt', romram: '16+1TB', skuIds: ['own-huawei-mate-xt__16-1tb__x'] };
   const PURA_MAX: ProductSelection = { modelId: 'own-huawei-pura-90s-pro-max', romram: '12+256GB', skuIds: ['own-huawei-pura-90s-pro-max__12-256gb__x'] };
-  const PURA_MAX_FOUR_COLORS = ['own-huawei-pura-90s-pro-max__12-256gb__x'];
+  const MATE_XT_SKUS = ['own-huawei-mate-xt__16-1tb__x'];
   const S26_RU: ProductSelection = { modelId: 'cmp-samsung-galaxy-s26', romram: '12+256GB', skuIds: ['cmp-samsung-galaxy-s26__12-256gb__x'] };
   const DNS_PLATFORM: PlatformSelection = { platforms: ['DNS'], shopIds: [], seller: null };
 
   it('真实刷新（持久化终态 + 地址栏终态）：手动对比、tier 对比、excluded、main.platform、显式 skuIds 全保留', () => {
     const first = renderFilters();
     const card = first.state().mains[0];
-    expect(card.main?.modelId).toBe(PURA_MAX.modelId);
+    expect(card.main?.modelId).toBe(MATE_XT.modelId);
     const removedMatrixKey = selKey(card.compares[0]);
 
-    act(() => first.actions().setMains([{ ...card, main: { ...card.main!, skuIds: PURA_MAX_FOUR_COLORS } }]));
+    act(() => first.actions().setMains([{ ...card, main: { ...card.main!, skuIds: MATE_XT_SKUS } }]));
     act(() => first.actions().setSelectionPlatform(selKey(card.main!), DNS_PLATFORM));
     act(() => first.actions().addCardCompares(card.id, [IPHONE17_RU], 'manual'));
     act(() => first.actions().addCardCompares(card.id, [S26_RU], 'tier'));
     act(() => first.actions().setCardCompares(card.id, first.state().mains[0].compares.filter((c) => selKey(c) !== removedMatrixKey)));
     const before = first.state().mains[0];
     // 前置：本会话内的终态确实是「矩阵 − 排除项 ∪ 手动 ∪ 同档」+ 主品口径 + 多版本
-    expect(before.main?.skuIds).toEqual(PURA_MAX_FOUR_COLORS);
+    expect(before.main?.skuIds).toEqual(MATE_XT_SKUS);
     expect(before.main?.platform).toEqual(DNS_PLATFORM);
     expect(before.compareSources).toEqual({ [selKey(IPHONE17_RU)]: 'manual', [selKey(S26_RU)]: 'tier' });
     expect(before.excluded).toEqual([removedMatrixKey]);
     expect(before.compares.map(selKey)).not.toContain(removedMatrixKey);
     // 真实刷新的前提：筛选条已把 main= 写进地址栏（恒带）
-    expect(window.location.search).toContain('main=own-huawei-pura-90s-pro-max__12%2B256GB');
+    expect(window.location.search).toContain('main=own-huawei-mate-xt__16%2B1TB');
 
     cleanup();
     const after = renderFilters().state().mains[0];

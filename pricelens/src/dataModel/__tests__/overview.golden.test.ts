@@ -74,21 +74,19 @@ describe('buildOverviewMatrix 金测', () => {
     expect(row.price).toBe(minUsdPriceAt(row.skuId, row.asOfWeek!, 'DNS'));
   });
 
-  it('竞品映射：Pura 90s Pro Max = 对标表 RU 6 行（12+256 两款 + 12+512 四款，对标次序原样）、主竞品在前；映射与 dim_benchmark 一致', () => {
+  it('竞品映射：Pura 90s Pro Max = 对标表 RU 全量配置（每品牌严格 1 对 1，主竞品在前）；映射与 dim_benchmark 一致', () => {
     const pura = findModel('own-huawei-pura-90s-pro-max');
-    // 2026-12-01：对标关系以对标表为准（不再在系统里按「就近」规则二次裁剪）
-    expect(new Set(pura.comps.map((c) => c.skuId))).toEqual(new Set([
-      'cmp-apple-iphone-17-pro__12-512gb__x',
-      'cmp-apple-iphone-17-pro__12-256gb__x',
-      'cmp-apple-iphone-17-pro__12-1tb__x',
-      'cmp-samsung-galaxy-s26-ultra__16-1tb__x',
-      'cmp-samsung-galaxy-s26-ultra__12-512gb__x',
-      'cmp-samsung-galaxy-s26-ultra__12-256gb__x',
-    ]));
-    expect(pura.comps[0].primary).toBe(true);
-    expect(pura.comps[0].ownRomrams).toEqual(['12+512GB']);
-    // 独立直算：comp 集合 = RU 矩阵中该型号的全部竞品 SKU；ownRomrams = 映射到的我司配置并集
     const benchRows = dimBenchmark.filter((b) => b.country_code === CC && b.own_model_id === 'own-huawei-pura-90s-pro-max');
+    expect(benchRows.length).toBeGreaterThan(0);
+    // 2026-12-07：每个我司配置 × 每个竞品品牌严格 1:1（不出现同品牌多型号/多规格重复）
+    const seenUnitBrand = new Set<string>();
+    for (const b of benchRows) {
+      const k = `${b.own_romram}__${b.competitor_sku_id.split('-')[1] ?? ''}`;
+      expect(seenUnitBrand.has(k), `同品牌重复对标 ${k}`).toBe(false);
+      seenUnitBrand.add(k);
+    }
+    expect(pura.comps[0].primary).toBe(true);
+    // 独立直算：comp 集合 = RU 矩阵中该型号的全部竞品 SKU；ownRomrams = 映射到的我司配置并集
     expect(new Set(pura.comps.map((c) => c.skuId))).toEqual(new Set(benchRows.map((b) => b.competitor_sku_id)));
     for (const c of pura.comps) {
       expect(c.ownRomrams).toEqual(
@@ -101,14 +99,11 @@ describe('buildOverviewMatrix 金测', () => {
     expect(c0.colors.some((c) => c.skuId === c0.skuId)).toBe(true);
   });
 
-  it('matrix-only（2026-11-10 Eason）：矩阵未覆盖的型号（RU Mate X6 / Pura 80 Ultra）竞品列表为空数组；benchmark 入参可整体置空', () => {
-    // 自动匹配层退役：矩阵没有映射行的型号不再按「他国同款 + 同档 ±35%」补竞品（dim_benchmark 已无 source=auto 行）
-    for (const mid of ['own-huawei-mate-x6', 'own-huawei-pura-80-ultra']) {
-      expect(dimBenchmark.filter((b) => b.country_code === CC && b.own_model_id === mid)).toEqual([]);
-      expect(findModel(mid).comps).toEqual([]);
-    }
-    // 全库 source 标签只有 'matrix'（787 行）
+  it('matrix-only（2026-11-10 Eason）：矩阵未覆盖的型号（如 FR / 音频无对标款）竞品列表为空数组；benchmark 入参可整体置空', () => {
+    // 自动匹配层退役：矩阵没有映射行的型号不从「他国同款 + 同档 ±35%」补竞品（dim_benchmark 全为 source=matrix）
     expect(new Set(dimBenchmark.map((b) => b.source))).toEqual(new Set(['matrix']));
+    // 无矩阵对标行（如 FR 的 nova 14 Pro）经 matrix 构建时不产生自动竞品
+    expect(dimBenchmark.filter((b) => b.country_code === 'FR' && b.own_model_id === 'own-huawei-nova-14-pro')).toEqual([]);
     // benchmark 入参整体置空 → 全部型号竞品为空
     const empty = buildOverviewMatrix('usd', [], null, DEFAULT_DATA_SCOPE);
     expect(empty.flatMap((b) => b.models).every((m) => m.comps.length === 0)).toBe(true);

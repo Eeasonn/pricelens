@@ -53,10 +53,11 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
   };
 });
 
-import BenchmarkPage from '../BenchmarkPage';
+import BenchmarkPage, { detectCrossCountryConflict, medianOf, productIndexes, type BenchComp } from '../BenchmarkPage';
 import { dimProduct, dimRegion, factPriceWeekly } from '../../../data';
 import { fetchAllRows, refreshPack } from '../../../data/adminApi';
-import { groupKeyOf } from '../../../dataModel/tierPrice';
+import { currentPricesByGroup, groupKeyOf } from '../../../dataModel/tierPrice';
+import { countryNameOf } from '../adminUi';
 
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
@@ -252,5 +253,131 @@ describe('BenchmarkPage 审计回归', () => {
     // 返回包含 2 条竞品的真实数据
     resolveSlow({ total: h.rows.length, rows: [...h.rows], columns: [] });
     await waitFor(() => expect(screen.getByTestId('bench-matrix')).toBeTruthy());
+  });
+
+  it('纯函数：medianOf 与 detectCrossCountryConflict 识别跨国差异与部分未配', () => {
+    expect(medianOf([])).toBeNull();
+    expect(medianOf([100])).toBe(100);
+    expect(medianOf([300, 100, 200])).toBe(200);
+    expect(medianOf([100, 400, 200, 300])).toBe(250);
+
+    const idx = productIndexes();
+    const s26a: BenchComp = { brand: 'SAMSUNG', model: 'Galaxy S26', cat1: '12+256GB', cat2: '', romram: '12+256GB', usd: 899 };
+    const s26b: BenchComp = { brand: 'SAMSUNG', model: 'Galaxy S26', cat1: '12+512GB', cat2: '', romram: '12+512GB', usd: 999 };
+
+    // 全部一致 → 无冲突
+    const agreed = detectCrossCountryConflict(['RU', 'DE'], 'SAMSUNG', new Map([['RU', [s26a]], ['DE', [s26a]]]), idx);
+    expect(agreed.conflict).toBeNull();
+    expect(agreed.agreedComps).toHaveLength(1);
+
+    // 2 种不同配置 + 1 国未配 → 3 种冲突并生成国别拆解
+    const diff = detectCrossCountryConflict(
+      ['RU', 'DE', 'AE', 'BR'],
+      'SAMSUNG',
+      new Map([['RU', [s26a]], ['DE', [s26a]], ['AE', [s26b]], ['BR', []]]),
+      idx,
+    );
+    expect(diff.conflict).not.toBeNull();
+    expect(diff.conflict!.distinctCount).toBe(3);
+    expect(diff.conflict!.breakdown).toContain(`${countryNameOf('RU')}、${countryNameOf('DE')}`);
+    expect(diff.conflict!.breakdown).toContain(countryNameOf('AE'));
+    expect(diff.conflict!.breakdown).toContain(`${countryNameOf('BR')}: 未配`);
+  });
+
+  it('多国统一冲突检测：部分有价国已配/未配或跨国配型不同时展示跨国冲突徽标与抽屉拆解，选配后即统一消除冲突', async () => {
+    // 从真实数据里找一个在至少 2 个启用国家都有现价的我司手机规格，以及该国可见的 2 个竞品规格
+    const enabledCcs = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort).map((r) => r.country_code);
+    const byCc = new Map(enabledCcs.map((c) => [c, currentPricesByGroup('phone', c)]));
+    let targetUnit: { modelId: string; romram: string; model: string; cat1: string; cat2: string; ccs: string[] } | null = null;
+    for (const p of dimProduct) {
+      if (!p.is_own || p.industry !== 'phone') continue;
+      const gk = groupKeyOf(p.model_id, p.romram);
+      const pricedCcs = enabledCcs.filter((c) => byCc.get(c)?.get(gk)?.price.usd != null);
+      if (pricedCcs.length >= 2) {
+        targetUnit = { modelId: p.model_id, romram: p.romram, model: p.model_name, cat1: p.cat1 ?? '', cat2: p.cat2 ?? '', ccs: pricedCcs };
+        break;
+      }
+    }
+    expect(targetUnit).toBeTruthy();
+    const c1 = targetUnit!.ccs[0];
+    const c2 = targetUnit!.ccs[1];
+    // 在 c1 上为同品牌找一款竞品，使 c1 已配而 c2 未配（若能找到 2 款不同配置，则测 2 种不同配置 vs 未配）
+    const c1Comp = dimProduct.find((p) => !p.is_own && p.industry === 'phone' && p.brand === h.comp1!.brand && byCc.get(c1)?.get(groupKeyOf(p.model_id, p.romram))?.price.usd != null)!;
+    const c2Comp = dimProduct.find(
+      (p) =>
+        !p.is_own &&
+        p.industry === 'phone' &&
+        p.brand === h.comp1!.brand &&
+        (p.model_name !== c1Comp.model_name || (p.cat1 ?? '') !== (c1Comp.cat1 ?? '')) &&
+        byCc.get(c2)?.get(groupKeyOf(p.model_id, p.romram))?.price.usd != null,
+    );
+    h.rows = [
+      {
+        行ID: 'B8100001',
+        国家: c1,
+        主品牌: 'HUAWEI',
+        主型号: targetUnit!.model,
+        主配置1: targetUnit!.cat1,
+        主配置2: targetUnit!.cat2,
+        主配置3: '',
+        主配置4: '',
+        对标次序: '1',
+        竞品品牌: c1Comp.brand,
+        竞品型号: c1Comp.model_name,
+        竞品配置1: c1Comp.cat1 ?? '',
+        竞品配置2: c1Comp.cat2 ?? '',
+        竞品配置3: '',
+        竞品配置4: '',
+      },
+      ...(c2Comp
+        ? [
+            {
+              行ID: 'B8100002',
+              国家: c2,
+              主品牌: 'HUAWEI',
+              主型号: targetUnit!.model,
+              主配置1: targetUnit!.cat1,
+              主配置2: targetUnit!.cat2,
+              主配置3: '',
+              主配置4: '',
+              对标次序: '1',
+              竞品品牌: c2Comp.brand,
+              竞品型号: c2Comp.model_name,
+              竞品配置1: c2Comp.cat1 ?? '',
+              竞品配置2: c2Comp.cat2 ?? '',
+              竞品配置3: '',
+              竞品配置4: '',
+            },
+          ]
+        : []),
+    ];
+
+    await renderPage();
+    fireEvent.click(within(screen.getByText('多国统一').closest('.ant-segmented-item') as HTMLElement).getByRole('radio'));
+
+    const row = await waitFor(() => {
+      const r = screen.getAllByTestId('bench-main-row').find((x) => x.getAttribute('data-model-id') === targetUnit!.modelId && x.textContent?.includes(targetUnit!.cat1));
+      expect(r).toBeTruthy();
+      return r!;
+    });
+
+    const cell = row.querySelector<HTMLElement>(`[data-testid="bench-matrix-cell"][data-brand="${c1Comp.brand}"]`)!;
+    const badge = within(cell).getByTestId('bench-conflict-badge');
+    expect(badge.textContent).toMatch(/^跨国冲突 \(\d+种\)$/);
+
+    // 打开抽屉：顶部展示跨国冲突拆解（含各国中文名）
+    fireEvent.click(cell.querySelector('.lpl-bench-cell')!);
+    const drawer = await screen.findByTestId('bench-spec-drawer');
+    const conflictBanner = within(drawer).getByTestId('bench-drawer-conflict');
+    expect(conflictBanner.textContent).toContain(countryNameOf(c1));
+    expect(conflictBanner.textContent).toContain(c1Comp.model_name);
+
+    // 点选任一候选即可统一覆盖，消除单元格冲突徽标并亮起未保存栏
+    fireEvent.click(within(drawer).getAllByTestId('bench-drawer-candidate')[0]);
+    await waitFor(() => {
+      expect(within(cell).queryByTestId('bench-conflict-badge')).toBeNull();
+      expect(within(drawer).getByTestId('bench-drawer-conflict-resolved')).toBeTruthy();
+      expect(screen.getByTestId('admin-dirty-bar')).toBeTruthy();
+    });
   });
 });

@@ -219,9 +219,10 @@ describe('竞品对标页（Direction B 二维矩阵）', () => {
     const candidates = within(drawer).getAllByTestId('bench-drawer-candidate');
     expect(candidates.length).toBeGreaterThan(0);
 
-    // 取消勾选已配的第一个竞品，或勾选一个未选候选
+    // 取消勾选已配的第一个竞品，或勾选一个未选候选（严格 1 品牌 1 款：选未选候选时替换同品牌原配）
     const unselected = candidates.find((el) => !within(el).getByRole('checkbox').hasAttribute('checked') && !(within(el).getByRole('checkbox') as HTMLInputElement).checked);
     const target = unselected ?? candidates[0];
+    const targetCompKey = target.getAttribute('data-comp-key');
     fireEvent.click(within(target).getByRole('checkbox'));
 
     await waitFor(() => {
@@ -234,7 +235,12 @@ describe('竞品对标页（Direction B 二维矩阵）', () => {
     const call = h.calls[0];
     expect(call.reason).toContain('对标表');
     expect(call.deletes.sort()).toEqual(['B9000001', 'B9000002']);
-    expect(call.upserts.length).toBe(unselected ? 3 : 1);
+    expect(call.upserts.length).toBe(unselected ? 2 : 1);
+    if (unselected) {
+      const brandRows = call.upserts.filter((r) => r['竞品品牌'] === h.comps[0].brand);
+      expect(brandRows).toHaveLength(1);
+      expect([brandRows[0]['竞品品牌'], brandRows[0]['竞品型号'], brandRows[0]['竞品配置1'], brandRows[0]['竞品配置2']].join('\u001f')).toBe(targetCompKey);
+    }
     for (const r of call.upserts) expect(r['行ID']).toBeUndefined();
     await waitFor(() => expect(screen.queryByTestId('admin-dirty-bar')).toBeNull());
   });
@@ -354,5 +360,79 @@ describe('竞品对标页（Direction B 二维矩阵）', () => {
     const tpl: BenchComp[] = [{ brand: 'A', model: 'M1', cat1: '8+256GB', cat2: '', romram: '8+256GB', usd: 100 }];
     writeBenchTemplates({ [benchTplScopeKey('RU', ' wearable')]: [{ name: 'T', comps: tpl.map((c) => ({ brand: c.brand, model: c.model, cat1: c.cat1, cat2: c.cat2 })) }] });
     expect(readBenchTemplates()['RU| wearable']?.[0]?.comps[0]?.model).toBe('M1');
+  });
+
+  itPage('系列分组头拆分双格：首列 sticky left:0 不随横向滚动消失，其余列由空白 td 补齐', async () => {
+    await renderPage();
+    const headers = screen.getAllByTestId('bench-series-header');
+    expect(headers.length).toBeGreaterThan(0);
+    for (const td of headers) {
+      expect(td.style.position).toBe('sticky');
+      expect(td.style.left).toBe('0px');
+      expect(td.getAttribute('colspan')).toBeNull();
+      const tr = td.closest('tr')!;
+      const tds = tr.querySelectorAll('td');
+      expect(tds.length).toBe(2);
+      expect(Number(tds[1].getAttribute('colspan'))).toBeGreaterThan(0);
+    }
+  });
+
+  itPage('严格 1 品牌 1 款：同品牌换选替代旧配、再点清空，并支持收口历史多款旧数据', async () => {
+    const { dimProduct, factPriceWeekly } = await import('../../../data');
+    const cc = 'AE';
+    const priced = (sku: string): boolean => factPriceWeekly.some((f) => f.sku_id === sku && f.country_code === cc && f.price_usd != null);
+    const brandSpecs = dimProduct.filter((p) => !p.is_own && p.industry === 'phone' && p.brand === h.comps[0].brand && p.countries.includes(cc) && priced(p.sku_id));
+    const uniqueSpecs = brandSpecs.filter((p, i, arr) => arr.findIndex((x) => x.model_name === p.model_name && (x.cat1 ?? '') === (p.cat1 ?? '') && (x.cat2 ?? '') === (p.cat2 ?? '')) === i);
+    if (uniqueSpecs.length < 2) return;
+
+    const savedRows = [...h.rows];
+    try {
+      // 注入同品牌第 2 款历史行，模拟历史多配
+      h.rows = [
+        ...savedRows,
+        {
+          行ID: 'B9000999',
+          国家: cc,
+          主品牌: h.main!.brand,
+          主型号: h.main!.model,
+          主配置1: h.main!.cat1,
+          主配置2: h.main!.cat2,
+          主配置3: '',
+          主配置4: '',
+          对标次序: '9',
+          竞品品牌: uniqueSpecs[1].brand,
+          竞品型号: uniqueSpecs[1].model_name,
+          竞品配置1: uniqueSpecs[1].cat1 ?? '',
+          竞品配置2: uniqueSpecs[1].cat2 ?? '',
+          竞品配置3: '',
+          竞品配置4: '',
+        },
+      ];
+      await renderPage();
+      const row = await findMainRow(h.main!.model, h.main!.cat1);
+      const cellTd = row.querySelector<HTMLElement>(`[data-testid="bench-matrix-cell"][data-brand="${h.comps[0].brand}"]`)!;
+      expect(within(cellTd).getByTestId('bench-legacy-multi').textContent).toContain('历史多款');
+      expect(within(cellTd).getAllByTestId('bench-comp-chip')).toHaveLength(2);
+
+      // 点进抽屉任选一款替代 → 立即收口为 1 款
+      fireEvent.click(cellTd.querySelector('.lpl-bench-cell')!);
+      const drawer = await screen.findByTestId('bench-spec-drawer');
+      const candidates = within(drawer).getAllByTestId('bench-drawer-candidate');
+      const third = candidates.find((el) => !(within(el).getByRole('checkbox') as HTMLInputElement).checked) ?? candidates[0];
+      fireEvent.click(within(third).getByRole('checkbox'));
+      await waitFor(() => {
+        expect(within(cellTd).queryByTestId('bench-legacy-multi')).toBeNull();
+        expect(within(cellTd).getAllByTestId('bench-comp-chip')).toHaveLength(1);
+      });
+
+      // 再次点击同一已选规格 → 清空该品牌对标
+      const selectedNow = within(drawer).getAllByTestId('bench-drawer-candidate').find((el) => (within(el).getByRole('checkbox') as HTMLInputElement).checked)!;
+      fireEvent.click(within(selectedNow).getByRole('checkbox'));
+      await waitFor(() => {
+        expect(within(cellTd).queryAllByTestId('bench-comp-chip')).toHaveLength(0);
+      });
+    } finally {
+      h.rows = savedRows;
+    }
   });
 });

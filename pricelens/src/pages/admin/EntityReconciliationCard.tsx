@@ -1,0 +1,585 @@
+// ============================================================
+// 实体核对卡片与新增国家声明表单（Batch 4 / 增强）：
+// 严格遵循 DESIGN.md 与 tokens.ts（全令牌，零裸色值，零硬编码实体）。
+// ============================================================
+import { useEffect, useState } from 'react';
+import { Button, Input } from 'antd';
+import type {
+  EntityCheckNewPlatform,
+  EntityCheckNewProduct,
+  EntityCheckResult,
+  EntityCheckSimilarCandidate,
+  EntityCheckSimilarProduct,
+  RawCleanDecisions,
+  RawNewCountryDecl,
+} from '../../data/adminApi';
+import { brandLabelOf } from '../../dataModel/displayName';
+import { color, errorSoft, errorSoftInk, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { StatusTag, adminFont, formatInt } from './adminUi';
+import { CanonicalCountrySelect } from './CanonicalFieldControls';
+
+export interface ResolvedCountryMeta extends RawNewCountryDecl {
+  isNew?: boolean;
+}
+
+export function NewCountryInlineForm({
+  initialCode = '',
+  initialName = '',
+  initialRegion = '',
+  initialCurrency = '',
+  disabled = false,
+  submitTestId,
+  onSubmit,
+  onCancel,
+}: {
+  initialCode?: string;
+  initialName?: string;
+  initialRegion?: string;
+  initialCurrency?: string;
+  disabled?: boolean;
+  submitTestId?: string;
+  onSubmit: (decl: RawNewCountryDecl) => void;
+  onCancel: () => void;
+}) {
+  const [code, setCode] = useState(initialCode);
+  const [name, setName] = useState(initialName);
+  const [region, setRegion] = useState(initialRegion);
+  const [currency, setCurrency] = useState(initialCurrency);
+  const [formErr, setFormErr] = useState<string | null>(null);
+
+  const handleConfirm = (): void => {
+    const c = code.trim().toUpperCase();
+    const n = name.trim();
+    const reg = region.trim();
+    const ccy = currency.trim().toUpperCase();
+    if (!c || !n || !reg || !ccy) {
+      setFormErr('新增国家时，国家编码 / 国家名 / 区域 / 币种均为必填');
+      return;
+    }
+    setFormErr(null);
+    onSubmit({ code: c, name: n, region: reg, currency: ccy });
+  };
+
+  return (
+    <div
+      data-testid="new-country-inline-form"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+        width: '100%',
+        marginTop: 4,
+        padding: '6px 8px',
+        background: color.canvas,
+        border: `1px solid ${color.hairline}`,
+        borderRadius: radius.control,
+      }}
+    >
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+        <Input
+          size="small"
+          value={code}
+          disabled={disabled}
+          onChange={(e) => setCode(e.target.value)}
+          placeholder="国家编码（如 CO）"
+          aria-label="国家编码"
+          style={{ width: 108 }}
+        />
+        <Input
+          size="small"
+          value={name}
+          disabled={disabled}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="国家名"
+          aria-label="国家名"
+          style={{ width: 120 }}
+        />
+        <Input
+          size="small"
+          value={region}
+          disabled={disabled}
+          onChange={(e) => setRegion(e.target.value)}
+          placeholder="区域（如 拉美）"
+          aria-label="区域"
+          style={{ width: 112 }}
+        />
+        <Input
+          size="small"
+          value={currency}
+          disabled={disabled}
+          onChange={(e) => setCurrency(e.target.value)}
+          placeholder="币种（如 COP）"
+          aria-label="币种"
+          style={{ width: 108 }}
+        />
+        <Button size="small" type="primary" disabled={disabled} data-testid={submitTestId} onClick={handleConfirm}>
+          确认新增国家
+        </Button>
+        <Button size="small" disabled={disabled} onClick={onCancel}>
+          取消
+        </Button>
+      </div>
+      {formErr && <div style={{ fontSize: adminFont.note, color: color.error }}>{formErr}</div>}
+    </div>
+  );
+}
+
+function SimilarProductRow({
+  sp,
+  defaultSeries,
+  busy,
+  onAdoptSimilar,
+  onConfirmNewProduct,
+}: {
+  sp: EntityCheckSimilarProduct;
+  defaultSeries: string;
+  busy: boolean;
+  onAdoptSimilar?: (item: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate) => void;
+  onConfirmNewProduct?: (item: EntityCheckSimilarProduct, series: string) => void;
+}) {
+  const topCands = sp.candidates.slice(0, 3);
+  const suggestedSeries = defaultSeries || (topCands[0]?.isGenerationSibling ? topCands[0]?.series : '') || '';
+  const [seriesVal, setSeriesVal] = useState(suggestedSeries);
+
+  useEffect(() => {
+    setSeriesVal(suggestedSeries);
+  }, [suggestedSeries]);
+
+  if (!topCands.length) return null;
+
+  return (
+    <div
+      data-testid="entity-similar-row"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+        minWidth: 0,
+        padding: '6px 10px',
+        borderRadius: radius.control,
+        background: color.canvas,
+        border: `1px solid ${color.hairline}`,
+      }}
+    >
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, minWidth: 0 }}>
+          <span style={{ color: color.ink, fontWeight: 500 }}>
+            {sp.brand ? `${brandLabelOf(sp.brand)} · ` : ''}
+            {sp.rawModel}
+          </span>
+          <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
+            {formatInt(sp.rowCount)} 行
+          </span>
+          {topCands.some((c) => c.isGenerationSibling) && (
+            <StatusTag tone="warn">可能为相邻代际新品（非误拼）</StatusTag>
+          )}
+        </div>
+        {onConfirmNewProduct && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+            <Input
+              size="small"
+              value={seriesVal}
+              disabled={busy}
+              data-testid="entity-similar-series-input"
+              aria-label={`系列 ${sp.rawModel}`}
+              placeholder={`系列（如 ${topCands[0]?.series || sp.rawModel}）`}
+              onChange={(e) => setSeriesVal(e.target.value)}
+              style={{ width: 132 }}
+            />
+            <Button
+              size="small"
+              disabled={busy}
+              data-testid="entity-confirm-new-product"
+              onClick={() => onConfirmNewProduct(sp, seriesVal.trim() || topCands[0]?.series || sp.rawModel)}
+            >
+              确认为全新产品
+            </Button>
+          </div>
+        )}
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {topCands.map((cand, idx) => {
+          const matchHint = cand.isGenerationSibling
+            ? cand.hint || '可能为相邻代际新品（非误拼）'
+            : cand.isCrossBrand || cand.matchType === 'cross_brand'
+              ? `跨品牌相近（${Math.round(cand.score * 100)}%）`
+              : cand.matchType === 'marketing_name'
+                ? '命中已有传播名'
+                : cand.matchType === 'exact_nk'
+                  ? '仅大小写 / 空格或符号不同'
+                  : `名称相近（${Math.round(cand.score * 100)}%）`;
+          return (
+            <div
+              key={`${cand.brand}|${cand.model}|${idx}`}
+              data-testid="entity-similar-candidate"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: space.sm,
+                paddingLeft: 8,
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <span style={{ color: color.mute }}>→</span>
+                <span
+                  style={{
+                    color: cand.isGenerationSibling ? color.warningInk : selectSoftInk,
+                    background: cand.isGenerationSibling ? color.warningSoft : selectSoft,
+                    padding: '1px 6px',
+                    borderRadius: radius.control,
+                    fontSize: adminFont.note,
+                  }}
+                >
+                  {cand.isCrossBrand && cand.brand ? `${brandLabelOf(cand.brand)} · ` : ''}
+                  {cand.marketingName ? `${cand.marketingName} · ` : ''}
+                  {cand.model}
+                </span>
+                <span style={{ fontSize: adminFont.note, color: cand.isGenerationSibling ? color.warningInk : color.mute }}>
+                  {matchHint}
+                </span>
+              </div>
+              {onAdoptSimilar && (
+                <Button
+                  size="small"
+                  type={cand.isGenerationSibling ? 'default' : 'link'}
+                  disabled={busy}
+                  data-testid={idx === 0 ? 'entity-adopt-similar' : `entity-adopt-similar-${idx}`}
+                  style={
+                    cand.isGenerationSibling
+                      ? { fontSize: adminFont.note }
+                      : { padding: 0, height: 'auto', fontSize: adminFont.body, fontWeight: 600 }
+                  }
+                  onClick={() => onAdoptSimilar(sp, cand)}
+                >
+                  {cand.isGenerationSibling ? `仍映射为「${cand.model}」` : `采用标准名「${cand.model}」`}
+                </Button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function NewProductSeriesRow({
+  np,
+  savedSeries,
+  busy,
+  onSetSeries,
+}: {
+  np: EntityCheckNewProduct;
+  savedSeries: string;
+  busy: boolean;
+  onSetSeries?: (item: EntityCheckNewProduct, series: string) => void;
+}) {
+  const [val, setVal] = useState(savedSeries);
+  useEffect(() => {
+    setVal(savedSeries);
+  }, [savedSeries]);
+
+  return (
+    <div
+      data-testid="entity-new-product-item"
+      style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: 6,
+        padding: '3px 8px',
+        borderRadius: radius.control,
+        background: color.canvas,
+        border: `1px solid ${color.hairline}`,
+        fontSize: adminFont.note,
+        color: color.body,
+      }}
+    >
+      <span style={{ color: color.ink, fontWeight: 500 }}>
+        {np.brand ? `${brandLabelOf(np.brand)} ` : ''}
+        {np.model}
+      </span>
+      <span className="tnum" style={{ color: color.mute }}>
+        {formatInt(np.rowCount)}行
+      </span>
+      {np.confirmed && <StatusTag tone="new">已确认新品</StatusTag>}
+      {onSetSeries && (
+        <>
+          <Input
+            size="small"
+            value={val}
+            disabled={busy}
+            data-testid="entity-new-product-series"
+            aria-label={`新产品系列 ${np.model}`}
+            placeholder={`系列（默认 ${np.model}）`}
+            onChange={(e) => setVal(e.target.value)}
+            onPressEnter={() => {
+              const trimmed = val.trim();
+              if (trimmed !== savedSeries) onSetSeries(np, trimmed);
+            }}
+            style={{ width: 120 }}
+          />
+          <Button
+            size="small"
+            disabled={busy || val.trim() === savedSeries}
+            data-testid="entity-apply-series"
+            onClick={() => onSetSeries(np, val.trim())}
+          >
+            应用系列
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+function hasAnyEntity(ec: EntityCheckResult | undefined): boolean {
+  if (!ec) return false;
+  return (
+    ec.similarProducts.length > 0 ||
+    ec.newProducts.length > 0 ||
+    ec.newCountries.length > 0 ||
+    ec.newPlatforms.length > 0
+  );
+}
+
+export function EntityReconciliationCard({
+  entityCheck,
+  onAdoptSimilar,
+  onConfirmNewProduct,
+  onSetSeries,
+  onResolveCountry,
+  onConfirmNewPlatform,
+  countryMap,
+  newCountries: declaredNewCountries,
+  seriesMap,
+  confirmedNewPlatforms,
+  busy = false,
+}: {
+  entityCheck?: EntityCheckResult;
+  onAdoptSimilar?: (item: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate) => void;
+  onConfirmNewProduct?: (item: EntityCheckSimilarProduct, series: string) => void;
+  onSetSeries?: (item: EntityCheckNewProduct, series: string) => void;
+  onResolveCountry?: (rawName: string, code: string, meta?: ResolvedCountryMeta) => void;
+  onConfirmNewPlatform?: (item: EntityCheckNewPlatform) => void;
+  countryMap?: RawCleanDecisions['countryMap'];
+  newCountries?: RawCleanDecisions['newCountries'];
+  seriesMap?: RawCleanDecisions['seriesMap'];
+  confirmedNewPlatforms?: string[];
+  busy?: boolean;
+}) {
+  const [openCountryDecl, setOpenCountryDecl] = useState<string | null>(null);
+
+  if (!entityCheck || !hasAnyEntity(entityCheck)) return null;
+  const { similarProducts, newProducts, newCountries, newPlatforms } = entityCheck;
+  const confirmedPlatSet = new Set(confirmedNewPlatforms ?? []);
+
+  return (
+    <div
+      data-testid="entity-reconciliation-card"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: space.sm,
+        minWidth: 0,
+        width: '100%',
+        maxWidth: '100%',
+        boxSizing: 'border-box',
+        padding: `${space.sm}px ${space.md}px`,
+        marginBottom: space.md,
+        background: color.canvasSoft,
+        border: `1px solid ${color.hairline}`,
+        borderRadius: radius.control,
+        fontSize: adminFont.body,
+      }}
+    >
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
+        <span style={{ fontWeight: 600, color: color.ink }}>实体核对</span>
+        {similarProducts.length > 0 && <StatusTag tone="warn">疑似同款异名 {formatInt(similarProducts.length)}</StatusTag>}
+        {newProducts.length > 0 && <StatusTag tone="new">新增产品 {formatInt(newProducts.length)}</StatusTag>}
+        {newCountries.length > 0 && <StatusTag tone="error">新增国家 {formatInt(newCountries.length)}</StatusTag>}
+        {newPlatforms.length > 0 && <StatusTag tone="neutral">新增平台 {formatInt(newPlatforms.length)}</StatusTag>}
+      </div>
+
+      {similarProducts.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+          <div style={{ fontSize: adminFont.note, color: color.mute }}>
+            以下导入型号与已有产品传播名或型号相近，可采用已有标准名，或确认作为全新产品并填写所属系列：
+          </div>
+          {similarProducts.map((sp) => {
+            const mKey = `${sp.industry}|${sp.brand}|${sp.rawModel}`;
+            return (
+              <SimilarProductRow
+                key={mKey}
+                sp={sp}
+                defaultSeries={seriesMap?.[mKey] ?? ''}
+                busy={busy}
+                onAdoptSimilar={onAdoptSimilar}
+                onConfirmNewProduct={onConfirmNewProduct}
+              />
+            );
+          })}
+        </div>
+      )}
+
+      {newCountries.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+          <div style={{ fontSize: adminFont.note, color: errorSoftInk }}>
+            检测到未登记国家：请映射为已有标准国家编码，或声明为新国家并补全国家名/区域/币种：
+          </div>
+          {newCountries.map((nc) => {
+            const rawKey = nc.rawName || nc.code;
+            const selectedCode = countryMap?.[rawKey]?.code;
+            const decl = declaredNewCountries?.[rawKey] ?? (nc.code ? declaredNewCountries?.[nc.code] : undefined);
+            const isDeclOpen = openCountryDecl === rawKey;
+            return (
+              <div
+                key={`${nc.code}|${nc.rawName}`}
+                data-testid="entity-new-country-row"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  padding: '6px 10px',
+                  borderRadius: radius.control,
+                  background: decl ? selectSoft : errorSoft,
+                  border: `1px solid ${color.hairline}`,
+                }}
+              >
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                    <span style={{ color: color.ink }}>
+                      {nc.rawName || nc.code} {nc.currency ? `(${nc.currency})` : ''} ·{' '}
+                      <span className="tnum">{formatInt(nc.rowCount)} 行</span>
+                    </span>
+                    {decl && (
+                      <StatusTag tone="new">
+                        已声明新国家：{decl.code} · {decl.name}（{decl.region} / {decl.currency}）
+                      </StatusTag>
+                    )}
+                  </div>
+                  {onResolveCountry && rawKey && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                      <div style={{ width: 200 }}>
+                        <CanonicalCountrySelect
+                          value={selectedCode}
+                          ariaLabel={`映射国家 ${rawKey}`}
+                          placeholder="映射到已有国家编码"
+                          onChange={(val) => {
+                            const code = typeof val === 'string' ? val : '';
+                            setOpenCountryDecl(null);
+                            onResolveCountry(rawKey, code);
+                          }}
+                        />
+                      </div>
+                      <Button
+                        size="small"
+                        disabled={busy}
+                        data-testid="entity-declare-new-country"
+                        onClick={() => setOpenCountryDecl(isDeclOpen ? null : rawKey)}
+                      >
+                        {decl ? '修改新国家信息' : '声明为新国家'}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+                {onResolveCountry && isDeclOpen && (
+                  <NewCountryInlineForm
+                    initialCode={decl?.code ?? nc.code}
+                    initialName={decl?.name ?? nc.rawName}
+                    initialRegion={decl?.region ?? ''}
+                    initialCurrency={decl?.currency ?? nc.currency}
+                    disabled={busy}
+                    submitTestId="entity-confirm-new-country"
+                    onSubmit={(info) => {
+                      setOpenCountryDecl(null);
+                      onResolveCountry(rawKey, info.code, { ...info, isNew: true });
+                    }}
+                    onCancel={() => setOpenCountryDecl(null)}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {newProducts.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+          <div style={{ fontSize: adminFont.note, color: color.mute }}>
+            全新产品（{formatInt(newProducts.length)} 款，可直接维护所属系列）：
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+            {newProducts.slice(0, 16).map((np) => {
+              const pKey = `${np.industry}|${np.brand}|${np.model}`;
+              return (
+                <NewProductSeriesRow
+                  key={pKey}
+                  np={np}
+                  savedSeries={seriesMap?.[pKey] ?? ''}
+                  busy={busy}
+                  onSetSeries={onSetSeries}
+                />
+              );
+            })}
+            {newProducts.length > 16 && (
+              <span style={{ fontSize: adminFont.note, color: color.mute }}>等共 {formatInt(newProducts.length)} 款</span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {newPlatforms.length > 0 && (
+        <div data-testid="entity-new-platforms" style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+          <div style={{ fontSize: adminFont.note, color: color.mute }}>
+            新增平台（{formatInt(newPlatforms.length)} 项）：
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+            {newPlatforms.map((pf) => {
+              const k = `${pf.country}|${pf.platform}`;
+              const confirmed = confirmedPlatSet.has(k) || confirmedPlatSet.has(pf.platform);
+              return (
+                <div
+                  key={k}
+                  data-testid="entity-new-platform-item"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '2px 8px',
+                    borderRadius: radius.control,
+                    background: confirmed ? selectSoft : color.canvas,
+                    border: `1px solid ${color.hairline}`,
+                    fontSize: adminFont.note,
+                    color: color.body,
+                  }}
+                >
+                  <span style={{ color: color.ink, fontWeight: 500 }}>
+                    {pf.country} · {pf.platform}
+                  </span>
+                  <span className="tnum" style={{ color: color.mute }}>
+                    {formatInt(pf.rowCount)} 行
+                  </span>
+                  {onConfirmNewPlatform && (
+                    <Button
+                      size="small"
+                      type="link"
+                      disabled={busy || confirmed}
+                      data-testid="entity-confirm-new-platform"
+                      style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
+                      onClick={() => onConfirmNewPlatform(pf)}
+                    >
+                      {confirmed ? '已确认新平台' : '确认为新平台'}
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

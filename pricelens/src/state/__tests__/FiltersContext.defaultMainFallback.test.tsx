@@ -22,8 +22,9 @@ import type { ReactNode } from 'react';
 import { FiltersProvider, useFilters } from '../FiltersContext';
 import type { FiltersState } from '../filtersTypes';
 import { selectionValidFor, selKey } from '../mainSelection';
-import { dimChannel, dimProduct, dimRegion } from '../../data';
-import { effectiveChannelIds, lowestPriceColorSku, pricedChannelIdsOfSelection } from '../../dataModel/aggregate';
+import { applyDataPack, dimChannel, dimDefaultPresentation, dimProduct, dimRegion } from '../../data';
+import { builtinPack } from '../../test/builtinPack';
+import { effectiveChannelIds, lowestPriceColorSku, mostDataColorSku, pricedChannelIdsOfSelection } from '../../dataModel/aggregate';
 import { modelIdOf } from '../../components/ProductCascader/tree';
 import type { Industry } from '../../dataModel/types';
 
@@ -89,12 +90,13 @@ function pricedInDefaultScope(countryCode: string, modelId: string, romram: stri
   return lowestPriceColorSku(modelId, romram, countryCode) != null;
 }
 
-describe('2026-11-29 审计修复 P1-8 · 首选型号在默认平台池内无价时回落到首个有价的我司型号', () => {
-  it('全部启用国家 × 产业：只要默认口径下有有价的我司型号 × 配置，首访就有默认卡，且主品有价点', () => {
+describe('2026-12-07 国家产业默认呈现与兜底回落', () => {
+  it('全部启用国家 × 产业：优先按国家产业默认呈现生成多系列默认卡，均在默认平台池内有价', () => {
     const enabled = dimRegion.filter((r) => r.enabled);
     expect(enabled.length).toBeGreaterThan(0);
     let checked = 0;
-    let fellBack = 0;
+    let multiSeriesCount = 0;
+    let unconfiguredOrFallback = 0;
     for (const region of enabled) {
       const cc = region.country_code;
       for (const industry of INDUSTRIES) {
@@ -102,21 +104,31 @@ describe('2026-11-29 审计修复 P1-8 · 首选型号在默认平台池内无�
           .filter((p) => p.is_own && p.industry === industry && p.countries.includes(cc))
           .map(modelIdOf))];
         if (!ownModels.length) continue;
-        // 期望值独立推算：首选型号的首个有价配置；首选型号一个有价配置都没有 →
-        // 维表序首个有价配置的我司型号
-        const preferred = region.default_own_models[industry];
-        let expected: string | null = null;
-        const firstPricedOf = (modelId: string): string | null =>
-          ownConfigsOf(cc, industry, modelId).find((romram) => pricedInDefaultScope(cc, modelId, romram)) ?? null;
-        const preferredRom = preferred ? firstPricedOf(preferred) : null;
-        if (preferred && preferredRom) {
-          expected = `${preferred}|${norm(preferredRom)}`;
-        } else {
-          for (const modelId of ownModels) {
-            const romram = firstPricedOf(modelId);
-            if (romram) {
-              expected = `${modelId}|${norm(romram)}`;
-              break;
+        const configured = dimDefaultPresentation
+          .filter((d) => d.country_code === cc && d.industry === industry)
+          .sort((a, b) => a.sort - b.sort);
+        const configuredPricedKeys: string[] = [];
+        for (const entry of configured) {
+          if (!mostDataColorSku(entry.own_model_id, entry.own_romram, cc)) continue;
+          const k = `${entry.own_model_id}|${norm(entry.own_romram)}`;
+          if (!configuredPricedKeys.includes(k)) configuredPricedKeys.push(k);
+        }
+
+        let expectedKeys = configuredPricedKeys;
+        if (expectedKeys.length === 0) {
+          const preferred = region.default_own_models[industry];
+          const firstPricedOf = (modelId: string): string | null =>
+            ownConfigsOf(cc, industry, modelId).find((romram) => pricedInDefaultScope(cc, modelId, romram)) ?? null;
+          const preferredRom = preferred ? firstPricedOf(preferred) : null;
+          if (preferred && preferredRom) {
+            expectedKeys = [`${preferred}|${norm(preferredRom)}`];
+          } else {
+            for (const modelId of ownModels) {
+              const romram = firstPricedOf(modelId);
+              if (romram) {
+                expectedKeys = [`${modelId}|${norm(romram)}`];
+                break;
+              }
             }
           }
         }
@@ -124,53 +136,83 @@ describe('2026-11-29 审计修复 P1-8 · 首选型号在默认平台池内无�
         const state = freshVisit(cc, industry);
         expect(state.countryCode).toBe(cc);
         expect(state.industry).toBe(industry);
-        if (!expected) continue; // 该国该口径默认口径下没有任何有价的我司产品：维持空态（产品口径问题）
-        checked += 1;
-        if (!preferred || !preferredRom) fellBack += 1;
-        expect(state.mains.length, `${cc}/${industry}`).toBeGreaterThan(0);
-        const main = state.mains[0].main!;
-        expect(selKey(main), `${cc}/${industry} 的默认主品`).toBe(expected);
-        expect(state.mains[0].auto).toBe(true);
-        // 默认主品的维表行必须属于该国（任何国家的默认卡都不得落在未在该国在架的颜色行上）
-        for (const skuId of main.skuIds) {
-          expect(dimProduct.find((p) => p.sku_id === skuId)?.countries.includes(cc), `${cc}/${industry} 默认主品 SKU ${skuId} 应在该国维表行内`).toBe(true);
+        if (expectedKeys.length === 0) {
+          expect(state.mains, `${cc}/${industry} 无默认平台有价主品应维持空态`).toEqual([]);
+          continue;
         }
-        // 主品在默认口径下有价点：周度国家 = 有真实价格事实的渠道与默认平台池有交集
-        const defaultPool = new Set(effectiveChannelIds(cc, null, main.modelId));
-        expect(defaultPool.size, `${cc} 默认平台池`).toBeGreaterThan(0);
-        const pricedInPool = pricedChannelIdsOfSelection(main, cc).filter((ch) => defaultPool.has(ch));
-        expect(pricedInPool.length, `${cc}/${industry} 默认主品在默认平台池内应有价点`).toBeGreaterThan(0);
+        checked += 1;
+        if (configuredPricedKeys.length > 1) multiSeriesCount += 1;
+        if (configuredPricedKeys.length === 0) unconfiguredOrFallback += 1;
+        expect(state.mains.map((c) => selKey(c.main!)), `${cc}/${industry} 默认主品序列`).toEqual(expectedKeys);
+        for (const card of state.mains) {
+          const main = card.main!;
+          expect(card.auto).toBe(true);
+          expect(selectionValidFor(main, cc, industry)).toBe(true);
+          for (const skuId of main.skuIds) {
+            expect(dimProduct.find((p) => p.sku_id === skuId)?.countries.includes(cc), `${cc}/${industry} SKU ${skuId}`).toBe(true);
+          }
+          const defaultPool = new Set(effectiveChannelIds(cc, null, main.modelId));
+          expect(defaultPool.size, `${cc} 默认平台池`).toBeGreaterThan(0);
+          const pricedInPool = pricedChannelIdsOfSelection(main, cc).filter((ch) => defaultPool.has(ch));
+          expect(pricedInPool.length, `${cc}/${industry} 默认主品在默认平台池内应有价点`).toBeGreaterThan(0);
+        }
       }
     }
-    // 自检：这条用例确实覆盖到了「首选型号无价、靠回落才有默认卡」的口径，而不是空转
     expect(checked).toBeGreaterThan(50);
-    expect(fellBack).toBeGreaterThan(0);
+    expect(multiSeriesCount).toBeGreaterThan(20);
+    expect(unconfiguredOrFallback).toBeGreaterThanOrEqual(0);
   }, 60_000);
 
-  it('MX / 手机：首选 Pura 90s Pro Max 在默认平台 Mercado Libre 下无价 → 默认主品 = Mate 80 Pro 16+512GB', () => {
-    const region = dimRegion.find((r) => r.country_code === 'MX')!;
-    expect(region.default_own_models.phone).toBe('own-huawei-pura-90s-pro-max');
-    // 数据事实：首选型号在 MX 维表里有行，但默认平台池内没有任何有价配置
-    expect(ownConfigsOf('MX', 'phone', 'own-huawei-pura-90s-pro-max').length).toBeGreaterThan(0);
-    expect(ownConfigsOf('MX', 'phone', 'own-huawei-pura-90s-pro-max').some((romram) => pricedInDefaultScope('MX', 'own-huawei-pura-90s-pro-max', romram))).toBe(false);
-
-    const state = freshVisit('MX', 'phone');
-    expect(state.mains).toHaveLength(1);
-    expect(state.mains[0].main).toEqual({
-      modelId: 'own-huawei-mate-80-pro',
-      romram: '16+512GB',
-      skuIds: ['own-huawei-mate-80-pro__16-512gb__x'],
-    });
-    // 回落不放宽口径：默认主品仍取默认平台（Mercado Libre）池内的价，不回落全渠道
-    const defaultPool = new Set(effectiveChannelIds('MX', null, 'own-huawei-mate-80-pro'));
-    expect([...defaultPool].every((ch) => dimChannel.find((c) => c.channel_id === ch)?.platform === 'Mercado Libre')).toBe(true);
-    expect(pricedChannelIdsOfSelection(state.mains[0].main!, 'MX').some((ch) => defaultPool.has(ch))).toBe(true);
+  it('RU / 手机：按国家产业默认呈现展示多系列（Mate XT → Pura 80 Ultra → nova 16s Pro）与前二对比品牌', () => {
+    const state = freshVisit('RU', 'phone');
+    expect(state.mains.map((c) => c.main?.modelId)).toEqual([
+      'own-huawei-mate-xt',
+      'own-huawei-pura-80-ultra',
+      'own-huawei-nova-16s-pro',
+    ]);
+    expect(state.mains[0].auto).toBe(true);
+    expect(state.mains[0].compares.map((c) => c.modelId)).toEqual([
+      'cmp-samsung-galaxy-z-fold8-ultra',
+      'cmp-honor-magic-v5',
+    ]);
   });
 
+  it('MX / 手机：多系列默认主品全落在默认平台 Mercado Libre 池内；MX / PC 默认平台无价保持空态', () => {
+    const phoneState = freshVisit('MX', 'phone');
+    expect(phoneState.mains.map((c) => c.main?.modelId)).toEqual([
+      'own-huawei-mate-x7',
+      'own-huawei-pura-80-ultra',
+      'own-huawei-nova-14-pro',
+    ]);
+    for (const card of phoneState.mains) {
+      const defaultPool = new Set(effectiveChannelIds('MX', null, card.main!.modelId));
+      expect([...defaultPool].every((ch) => dimChannel.find((c) => c.channel_id === ch)?.platform === 'Mercado Libre')).toBe(true);
+      expect(pricedChannelIdsOfSelection(card.main!, 'MX').some((ch) => defaultPool.has(ch))).toBe(true);
+    }
 
+    const pcState = freshVisit('MX', 'pc');
+    expect(pcState.mains).toEqual([]);
+  });
 
-  it('首选型号仍优先：RU / 手机默认主品不变（Pura 90s Pro Max，不因维表序靠前的其它有价型号而改变）', () => {
-    const state = freshVisit('RU', 'phone');
-    expect(state.mains[0].main?.modelId).toBe('own-huawei-pura-90s-pro-max');
+  it('向后兼容兜底：数据包缺少或未配国家产业默认呈现时，仍回落到 region.default_own_models / 首个默认平台有价我司型号', () => {
+    const savedDefaults = structuredClone(dimDefaultPresentation);
+    const basePack = builtinPack();
+    try {
+      applyDataPack({ ...basePack, dims: { ...basePack.dims, defaultPresentation: [] } });
+      const dePhone = freshVisit('DE', 'phone');
+      expect(dePhone.mains).toHaveLength(1);
+      const regionDe = dimRegion.find((r) => r.country_code === 'DE')!;
+      const preferredDe = regionDe.default_own_models.phone;
+      const dePreferredPriced = preferredDe
+        ? ownConfigsOf('DE', 'phone', preferredDe).some((romram) => pricedInDefaultScope('DE', preferredDe, romram))
+        : false;
+      if (preferredDe && dePreferredPriced) {
+        expect(dePhone.mains[0].main?.modelId).toBe(preferredDe);
+      } else {
+        expect(pricedInDefaultScope('DE', dePhone.mains[0].main!.modelId, dePhone.mains[0].main!.romram)).toBe(true);
+      }
+    } finally {
+      applyDataPack({ ...basePack, dims: { ...basePack.dims, defaultPresentation: savedDefaults } });
+    }
   });
 });

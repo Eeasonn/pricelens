@@ -12,6 +12,77 @@ import type { TableRow } from '../../data/adminApi';
 import { color, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { adminFont } from './adminUi';
 
+/** 品牌中英文别名归一化 */
+const BRAND_ALIASES: Record<string, string> = {
+  华为: 'HUAWEI',
+  huawei: 'HUAWEI',
+  苹果: 'APPLE',
+  apple: 'APPLE',
+  三星: 'SAMSUNG',
+  samsung: 'SAMSUNG',
+  荣耀: 'HONOR',
+  honor: 'HONOR',
+  小米: 'XIAOMI',
+  xiaomi: 'XIAOMI',
+};
+
+const BRAND_ALIAS_GROUPS = new Map<string, string[]>();
+for (const [k, v] of Object.entries(BRAND_ALIASES)) {
+  const list = BRAND_ALIAS_GROUPS.get(v) ?? [];
+  if (!list.includes(k)) list.push(k);
+  if (!list.includes(v.toLowerCase())) list.push(v.toLowerCase());
+  BRAND_ALIAS_GROUPS.set(v, list);
+}
+
+/** 品牌别名归一化（如 华为/huawei -> HUAWEI）；若传入 knownBrands 则优先对齐已知写法 */
+export function normalizeBrandAlias(rawBrand: string, knownBrands?: Iterable<string>): string {
+  const s = String(rawBrand ?? '').trim();
+  if (!s) return '';
+  const canon = BRAND_ALIASES[s.toLowerCase()] ?? BRAND_ALIASES[normalizeEntityKey(s)];
+  if (knownBrands) {
+    const target = canon ?? s;
+    const tLow = target.toLowerCase();
+    const tNk = normalizeEntityKey(target);
+    for (const kb of knownBrands) {
+      if (kb === target || kb.toLowerCase() === tLow || (tNk && normalizeEntityKey(kb) === tNk)) {
+        return kb;
+      }
+    }
+  }
+  return canon ?? s;
+}
+
+/** 剥离型号开头的重复品牌前缀（支持品牌及其已知中英文别名） */
+export function stripBrandPrefix(modelText: string, ...brands: (string | undefined)[]): string {
+  const txt = String(modelText ?? '').trim().replace(/\s+/g, ' ');
+  if (!txt) return '';
+  const seen = new Set<string>();
+  const prefixes: string[] = [];
+  for (const b of brands) {
+    const bs = String(b ?? '').trim();
+    if (!bs) continue;
+    const canon = normalizeBrandAlias(bs);
+    const cands = [bs, canon, ...(BRAND_ALIAS_GROUPS.get(canon) ?? [])];
+    for (const p of cands) {
+      const ps = p.trim();
+      if (ps && !seen.has(ps.toLowerCase())) {
+        seen.add(ps.toLowerCase());
+        prefixes.push(ps);
+      }
+    }
+  }
+  if (!prefixes.length) return txt;
+  prefixes.sort((a, b) => b.length - a.length);
+  for (const p of prefixes) {
+    const hasCjk = /[\u4e00-\u9fff]/.test(p);
+    const escaped = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`^${escaped}${hasCjk ? '[\\s\\-_/·:：]*' : '[\\s\\-_/·:：]+'}(.+)$`, 'i');
+    const m = re.exec(txt);
+    if (m && m[1].trim()) return m[1].trim();
+  }
+  return txt;
+}
+
 /** 实体对齐键（与服务端 V.nk 同口径）：NFKC → 小写 → 去英寸/空白与标点，保留 + */
 export function normalizeEntityKey(raw: string): string {
   return String(raw ?? '')
@@ -41,6 +112,94 @@ function bigramDice(a: string, b: string): number {
   return (2 * overlap) / (a.length - 1 + (b.length - 1));
 }
 
+function lcsRatio(a: string, b: string): number {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const n = a.length;
+  const m = b.length;
+  let prev = new Array<number>(m + 1).fill(0);
+  let curr = new Array<number>(m + 1).fill(0);
+  for (let i = 1; i <= n; i += 1) {
+    for (let j = 1; j <= m; j += 1) {
+      curr[j] = a[i - 1] === b[j - 1] ? prev[j - 1] + 1 : Math.max(prev[j], curr[j - 1]);
+    }
+    [prev, curr] = [curr, prev];
+    curr.fill(0);
+  }
+  return (2 * prev[m]) / (n + m);
+}
+
+function tokenizeModel(raw: string): string[] {
+  const norm = String(raw ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/英寸/g, '')
+    .replace(/['"]/g, '');
+  return norm.match(/[a-z0-9+]+(?:\.[0-9]+)?|[\u4e00-\u9fff]+/g) ?? [];
+}
+
+function combinedModelSimilarity(aText: string, bText: string): number {
+  const aNk = normalizeEntityKey(aText);
+  const bNk = normalizeEntityKey(bText);
+  if (!aNk || !bNk) return 0;
+  if (aNk === bNk) return 1;
+  const charSim = Math.max(bigramDice(aNk, bNk), lcsRatio(aNk, bNk));
+  const ta = tokenizeModel(aText);
+  const tb = tokenizeModel(bText);
+  if (ta.length && tb.length) {
+    const sa = new Set(ta);
+    const sb = new Set(tb);
+    let inter = 0;
+    for (const x of sa) if (sb.has(x)) inter += 1;
+    const union = sa.size + sb.size - inter;
+    const jaccard = union > 0 ? inter / union : 0;
+    const sortedA = [...ta].sort().join('');
+    const sortedB = [...tb].sort().join('');
+    const sortedChar = Math.max(bigramDice(sortedA, sortedB), lcsRatio(sortedA, sortedB));
+    const tokenSim = 0.5 * jaccard + 0.5 * sortedChar;
+    return Math.max(charSim, 0.3 * charSim + 0.7 * tokenSim);
+  }
+  return charSim;
+}
+
+const GEN_NUM_RE = /(?<![0-9.])([0-9]+)(?![0-9.]|mm\b|gb\b|tb\b|hz\b|mah\b|w\b)/gi;
+
+function generationSignature(text: string): { skel: string; nums: number[] } {
+  const norm = String(text ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ');
+  const nums: number[] = [];
+  const skel = norm
+    .replace(GEN_NUM_RE, (_all, g1: string) => {
+      nums.push(Number(g1));
+      return '{N}';
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { skel, nums };
+}
+
+/** 相邻代际守卫：检测是否仅末尾代际整数相差一个代际步长（如 Pura 70 vs Pura 80、iPhone 17 vs 18） */
+export function isGenerationSiblingModel(aText: string, bText: string): boolean {
+  const a = generationSignature(aText);
+  const b = generationSignature(bText);
+  if (!a.skel || a.skel !== b.skel || !a.nums.length || a.nums.length !== b.nums.length) return false;
+  const diffs: number[] = [];
+  for (let i = 0; i < a.nums.length; i += 1) {
+    if (a.nums[i] !== b.nums[i]) diffs.push(i);
+  }
+  if (diffs.length !== 1 || diffs[0] !== a.nums.length - 1) return false;
+  const x = a.nums[diffs[0]];
+  const y = b.nums[diffs[0]];
+  const d = Math.abs(x - y);
+  if (d === 1 && Math.max(x, y) <= 2100) return true;
+  if (d === 10 && x % 10 === 0 && y % 10 === 0 && Math.min(x, y) >= 10 && Math.max(x, y) <= 200) return true;
+  if (d === 100 && x % 100 === 0 && y % 100 === 0 && Math.min(x, y) >= 100 && Math.max(x, y) <= 900) return true;
+  return false;
+}
+
 export interface CanonicalProductOption {
   value: string;
   brand: string;
@@ -58,13 +217,13 @@ export function canonicalProductOptions(opts: {
   treeRows?: readonly TableRow[];
 } = {}): CanonicalProductOption[] {
   const indFilter = (opts.industry ?? '').trim();
-  const brandFilter = (opts.brand ?? '').trim().toLowerCase();
+  const brandCanon = normalizeBrandAlias(opts.brand ?? '').toLowerCase();
   const map = new Map<string, CanonicalProductOption>();
 
   const push = (p: { industry: string; brand: string; model: string; marketingName: string; series: string; isOwn: boolean }): void => {
     if (!p.model) return;
     if (indFilter && p.industry && p.industry !== indFilter) return;
-    if (brandFilter && p.brand && p.brand.toLowerCase() !== brandFilter) return;
+    if (brandCanon && p.brand && normalizeBrandAlias(p.brand).toLowerCase() !== brandCanon) return;
     const key = `${p.industry}|${p.brand}|${p.model}`;
     if (map.has(key)) return;
     map.set(key, {
@@ -102,8 +261,10 @@ export function canonicalProductOptions(opts: {
 
 export interface SimilarModelHit {
   option: CanonicalProductOption;
-  matchType: 'exact_nk' | 'marketing_name' | 'fuzzy';
+  matchType: 'exact_nk' | 'marketing_name' | 'fuzzy' | 'cross_brand';
   score: number;
+  isGenerationSibling?: boolean;
+  isCrossBrand?: boolean;
 }
 
 export function findSimilarModels(
@@ -114,44 +275,82 @@ export function findSimilarModels(
   const key = normalizeEntityKey(trimmed);
   if (!key) return [];
   const brandTrim = (opts.brand ?? '').trim();
-  const brandLow = brandTrim.toLowerCase();
+  const canonBrand = normalizeBrandAlias(brandTrim);
+  const brandLow = canonBrand.toLowerCase();
+  const strippedInput = stripBrandPrefix(trimmed, brandTrim, canonBrand);
+  const strippedKey = normalizeEntityKey(strippedInput);
   const combinedKey = brandTrim ? normalizeEntityKey(`${brandTrim} ${trimmed}`) : '';
+  const canonCombinedKey = canonBrand ? normalizeEntityKey(`${canonBrand} ${strippedInput}`) : '';
   const all = canonicalProductOptions({ industry: opts.industry, treeRows: opts.treeRows });
 
   // 如果已完全精准命中同一品牌+型号，则不发出「疑似重复」告警
   const exact = all.some(
-    (o) => o.model === trimmed && (!brandLow || o.brand.toLowerCase() === brandLow),
+    (o) => o.model === trimmed && (!brandLow || normalizeBrandAlias(o.brand).toLowerCase() === brandLow),
   );
   if (exact) return [];
 
   const hits: SimilarModelHit[] = [];
   for (const opt of all) {
-    const sameBrand = !brandLow || opt.brand.toLowerCase() === brandLow;
+    const optCanonBrand = normalizeBrandAlias(opt.brand);
+    const sameBrand = !brandLow || !optCanonBrand || optCanonBrand.toLowerCase() === brandLow;
     const mKey = normalizeEntityKey(opt.model);
     const mktKey = normalizeEntityKey(opt.marketingName);
+    const optModelStripped = stripBrandPrefix(opt.model, opt.brand, optCanonBrand);
+    const optMktStripped = opt.marketingName ? stripBrandPrefix(opt.marketingName, opt.brand, optCanonBrand) : '';
+    const msKey = normalizeEntityKey(optModelStripped);
+    const mktStrippedKey = normalizeEntityKey(optMktStripped);
+    const genSib = isGenerationSiblingModel(strippedInput, optModelStripped);
 
-    if (mKey && mKey === key && sameBrand && opt.model !== trimmed) {
-      hits.push({ option: opt, matchType: 'exact_nk', score: 1 });
-      continue;
-    }
-    if (mktKey && (mktKey === key || (combinedKey && mktKey === combinedKey))) {
-      if (sameBrand || (brandLow && mktKey.includes(brandLow))) {
-        hits.push({ option: opt, matchType: 'marketing_name', score: 0.98 });
+    if (sameBrand) {
+      if (mKey && mKey === key && opt.model !== trimmed) {
+        hits.push({ option: opt, matchType: 'exact_nk', score: 1, isGenerationSibling: false, isCrossBrand: false });
         continue;
       }
-    }
-    if (sameBrand) {
-      const sModel = mKey ? bigramDice(key, mKey) : 0;
-      const sMkt = mktKey ? bigramDice(key, mktKey) : 0;
+      if (
+        mktKey &&
+        (mktKey === key ||
+          (combinedKey && mktKey === combinedKey) ||
+          (canonCombinedKey && mktKey === canonCombinedKey) ||
+          (strippedKey && mktStrippedKey && strippedKey === mktStrippedKey))
+      ) {
+        hits.push({ option: opt, matchType: 'marketing_name', score: 0.98, isGenerationSibling: genSib, isCrossBrand: false });
+        continue;
+      }
+      if (strippedKey && msKey && strippedKey === msKey && !genSib) {
+        hits.push({ option: opt, matchType: 'exact_nk', score: 0.96, isGenerationSibling: false, isCrossBrand: false });
+        continue;
+      }
+      const sModel = optModelStripped ? combinedModelSimilarity(strippedInput, optModelStripped) : 0;
+      const sMkt = optMktStripped ? combinedModelSimilarity(strippedInput, optMktStripped) : 0;
       const best = Math.max(sModel, sMkt);
       if (best >= 0.72) {
-        hits.push({ option: opt, matchType: 'fuzzy', score: Math.round(best * 1000) / 1000 });
+        hits.push({
+          option: opt,
+          matchType: 'fuzzy',
+          score: Math.round(best * 1000) / 1000,
+          isGenerationSibling: genSib,
+          isCrossBrand: false,
+        });
+      }
+    } else {
+      const crossInput = stripBrandPrefix(trimmed, brandTrim, canonBrand, opt.brand, optCanonBrand);
+      const sModel = optModelStripped ? combinedModelSimilarity(crossInput, optModelStripped) : 0;
+      const sMkt = optMktStripped ? combinedModelSimilarity(crossInput, optMktStripped) : 0;
+      const best = Math.max(sModel, sMkt);
+      if (best >= 0.85) {
+        hits.push({
+          option: opt,
+          matchType: 'cross_brand',
+          score: Math.round(Math.min(0.95, best) * 1000) / 1000,
+          isGenerationSibling: isGenerationSiblingModel(crossInput, optModelStripped),
+          isCrossBrand: true,
+        });
       }
     }
   }
 
   return hits
-    .sort((a, b) => b.score - a.score || a.option.model.localeCompare(b.option.model, 'en'))
+    .sort((a, b) => b.score - a.score || Number(Boolean(a.isCrossBrand)) - Number(Boolean(b.isCrossBrand)) || a.option.model.localeCompare(b.option.model, 'en'))
     .slice(0, 4);
 }
 
@@ -287,22 +486,28 @@ export function CanonicalModelSelect({
           }}
         >
           <span>
-            {topHit.matchType === 'marketing_name'
-              ? `该写法对应已有传播名「${topHit.option.marketingName}」（标准型号：${topHit.option.model}）`
-              : `已有相近标准型号「${topHit.option.model}」${topHit.option.marketingName ? `（${topHit.option.marketingName}）` : ''}，建议统一以免拆分为两款`}
+            {topHit.isGenerationSibling
+              ? `可能为相邻代际新品（非误拼）：与已有型号「${topHit.option.model}」仅代际数字不同`
+              : topHit.isCrossBrand
+                ? `跨品牌相近型号：${brandLabelOf(topHit.option.brand)} · ${topHit.option.model}（如属品牌录入有误可采用）`
+                : topHit.matchType === 'marketing_name'
+                  ? `该写法对应已有传播名「${topHit.option.marketingName}」（标准型号：${topHit.option.model}）`
+                  : `已有相近标准型号「${topHit.option.model}」${topHit.option.marketingName ? `（${topHit.option.marketingName}）` : ''}，建议统一以免拆分为两款`}
           </span>
-          <Button
-            size="small"
-            type="link"
-            data-testid="canonical-adopt-model"
-            style={{ padding: 0, height: 'auto', fontSize: adminFont.note, fontWeight: 600, color: selectSoftInk }}
-            onClick={() => {
-              if (onAdopt) onAdopt(topHit.option);
-              else onChange(topHit.option.model);
-            }}
-          >
-            采用已有标准名
-          </Button>
+          {!topHit.isGenerationSibling && (
+            <Button
+              size="small"
+              type="link"
+              data-testid="canonical-adopt-model"
+              style={{ padding: 0, height: 'auto', fontSize: adminFont.note, fontWeight: 600, color: selectSoftInk }}
+              onClick={() => {
+                if (onAdopt) onAdopt(topHit.option);
+                else onChange(topHit.option.model);
+              }}
+            >
+              采用已有标准名
+            </Button>
+          )}
         </div>
       )}
     </div>

@@ -147,6 +147,7 @@ def build_catalogs(tables_rows):
         'tree_by_nk': tree_by_nk,
         'tree_is_own_by_brand': tree_is_own_by_brand,
         'industries': list(INDUSTRIES),
+        'price_index': build_price_index(price_rows) if '价格主表' in tables_rows else None,
     }
 
 
@@ -477,7 +478,49 @@ def _price_cfg_match(want_cfgs, cand_set):
     return any(all(not w or w == c for w, c in zip(want_cfgs, cand)) for cand in cand_set)
 
 
-def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, price_index=None):
+def benchmark_brand_key_of(row):
+    """对标表严格 1 对 1 唯一键：(国家, 主品牌, 主型号, 主配置1..4, 竞品品牌)。"""
+    return (
+        (row.get('国家') or '').strip(),
+        (row.get('主品牌') or '').strip(),
+        (row.get('主型号') or '').strip(),
+        *((row.get(f'主配置{i}') or '').strip() for i in range(1, 5)),
+        (row.get('竞品品牌') or '').strip(),
+    )
+
+
+def parse_default_competitors(raw):
+    """解析「国家产业默认呈现.默认竞品」：空串合法；非空须为 BRAND|MODEL|CFG（多项用 ; 分隔，
+    CFG 为 / 连接的 0..4 段配置或留空）。返回 ([(brand, model, cfgs_4tuple), ...], [错误原因, ...])。"""
+    text = (raw or '').strip()
+    if not text:
+        return [], []
+    items = []
+    errors = []
+    for seg in text.split(';'):
+        item = seg.strip()
+        if not item:
+            errors.append('默认竞品里不能有空项（格式：品牌|型号|配置;...）')
+            continue
+        parts = [p.strip() for p in item.split('|')]
+        if len(parts) != 3 or not parts[0] or not parts[1]:
+            errors.append(f'默认竞品项「{item}」格式应为 品牌|型号|配置（如 APPLE|iPhone 17|256GB，无配置写 APPLE|AirPods 4|）')
+            continue
+        brand, model, cfg_str = parts
+        if not cfg_str or cfg_str == '—':
+            cfgs = ('', '', '', '')
+        else:
+            cfg_parts = [c.strip() for c in cfg_str.split('/')]
+            if any(not c for c in cfg_parts) or len(cfg_parts) > 4:
+                errors.append(f'默认竞品项「{item}」配置格式应为 / 分隔的 1–4 段')
+                continue
+            cfgs = tuple(cfg_parts) + ('',) * (4 - len(cfg_parts))
+        items.append((brand, model, cfgs))
+    return items, errors
+
+
+def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, price_index=None,
+                        existing_brand_keys=None, batch_brand_keys=None):
     """价格主表以外的各表：必填 + 行键唯一 + 表专属通用规则。
     price_index: build_price_index 的结果，主表价格行索引（对标表两侧存在性检查用）。"""
     schema = TABLES[table]
@@ -567,19 +610,65 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         check_time_row(row, reasons)
     elif table == '档位阶梯':
         check_ladder_row(row, reasons)
+    elif table == '国家产业默认呈现':
+        cc = (row.get('国家编码') or '').strip()
+        if cc and cc not in catalogs['countries']:
+            reasons.append(f'国家编码「{cc}」不在名录（{_fmt_list(catalogs["countries"])}）')
+        ind = (row.get('产业') or '').strip()
+        if ind and ind not in INDUSTRIES:
+            reasons.append(f'产业「{ind}」不在名录（{_fmt_list(INDUSTRIES)}）')
+        order = (row.get('组序') or '').strip()
+        if order and not POS_INT_RE.fullmatch(order):
+            reasons.append('组序应为正整数')
+        comp_items, comp_errs = parse_default_competitors(row.get('默认竞品'))
+        reasons.extend(comp_errs)
+        eff_pi = price_index if price_index is not None else catalogs.get('price_index')
+        if eff_pi is not None and cc:
+            own_brand = (row.get('主品牌') or '').strip()
+            own_model = (row.get('主型号') or '').strip()
+            own_cfgs = tuple((row.get(f'主配置{i}') or '').strip() for i in range(1, 5))
+            if own_brand and own_model:
+                cands = eff_pi['cc'].get((cc, own_brand, own_model))
+                if not cands or own_cfgs not in cands:
+                    reasons.append('主品侧（国家编码+主品牌+主型号+主配置1-4）在主表没有匹配的价格行')
+            for cb, cm, ccfgs in comp_items:
+                ccands = eff_pi['cc'].get((cc, cb, cm))
+                if not ccands or ccfgs not in ccands:
+                    cfg_txt = ' / '.join(x for x in ccfgs if x)
+                    reasons.append(f'默认竞品「{cb}|{cm}|{cfg_txt}」在国家 {cc} 的主表没有匹配的价格行')
 
     # 链接列：为空，或以 http:// / https:// 开头（只在启用的表上查，见 tables.URL_VALIDATED_TABLES；审计 F-20）
     if table in tables.URL_VALIDATED_TABLES:
         check_links(row, LINK_COLUMNS.get(table, ()), reasons)
 
+    key_dup = False
     key = row_key_of(table, row)
     own_id = (row.get('行ID') or '').strip()
     if key in batch_keys:
         reasons.append(f'行键与第 {batch_keys[key]} 行重复')
+        key_dup = True
     elif key in existing_keys:
         other_ids = sorted(x for x in existing_keys[key] if x != own_id)
         if other_ids:
             reasons.append(f'行键与表内 {other_ids[0]} 重复')
+            key_dup = True
+
+    bkey = None
+    if table == '对标表':
+        bkey = benchmark_brand_key_of(row)
+        if not key_dup:
+            if batch_brand_keys is not None and bkey in batch_brand_keys:
+                reasons.append(
+                    f'同一国家、主品规格与竞品品牌「{(row.get("竞品品牌") or "").strip()}」'
+                    f'与第 {batch_brand_keys[bkey]} 行重复（对标表同竞品品牌严格 1 对 1）'
+                )
+            elif existing_brand_keys is not None and bkey in existing_brand_keys:
+                other_brand_ids = sorted(x for x in existing_brand_keys[bkey] if x != own_id)
+                if other_brand_ids:
+                    reasons.append(
+                        f'同一国家、主品规格与竞品品牌「{(row.get("竞品品牌") or "").strip()}」'
+                        f'与表内 {other_brand_ids[0]} 重复（对标表同竞品品牌严格 1 对 1）'
+                    )
 
     row_id = (row.get('行ID') or '').strip()
     if reasons:
@@ -590,6 +679,8 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         status = 'new'
     if not reasons:
         batch_keys.setdefault(key, line)  # 只登记通过校验的行：出错行的键不占坑（审计 F-25）
+        if batch_brand_keys is not None and bkey is not None:
+            batch_brand_keys.setdefault(bkey, line)
     return {'line': line, 'rowId': row_id, 'status': status, 'reasons': reasons, 'suggestions': []}
 
 
@@ -598,6 +689,7 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
     existing_rows = 表内现有行。ignored_ids = 本批要删除 / 整表替换被覆盖掉的行ID（不参与行键冲突判定）。"""
     ignored = set(ignored_ids or ())
     existing_keys = {}
+    existing_brand_keys = {} if table == '对标表' else None
     existing_ids = set()
     for row in existing_rows:
         rid = (row.get('行ID') or '').strip()
@@ -605,9 +697,12 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
             existing_ids.add(rid)
         if rid not in ignored:
             existing_keys.setdefault(row_key_of(table, row), set()).add(rid)
+            if existing_brand_keys is not None:
+                existing_brand_keys.setdefault(benchmark_brand_key_of(row), set()).add(rid)
     by_id = {(r.get('行ID') or '').strip(): r for r in existing_rows}
     columns = TABLES[table]['columns']
     batch_keys = {}
+    batch_brand_keys = {} if table == '对标表' else None
     seen_ids = {}
     results = []
     # 批内增量名录副本：同一导入文件里前一行已通过校验并声明了新国家/新平台/新型号时，
@@ -675,7 +770,15 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
                     work_catalogs['tree_models'].add((br, md))
                     work_catalogs['tree_by_nk'].setdefault((br, nk(md)), md)
         else:
-            res = validate_simple_row(table, row, line, work_catalogs, existing_keys, batch_keys, price_index)
+            res = validate_simple_row(
+                table, row, line, work_catalogs, existing_keys, batch_keys, price_index,
+                existing_brand_keys=existing_brand_keys, batch_brand_keys=batch_brand_keys,
+            )
+            if table == '对标表' and res['status'] == 'update' and old is not None and existing_brand_keys is not None:
+                old_bkey = benchmark_brand_key_of(old)
+                new_bkey = benchmark_brand_key_of(row)
+                if old_bkey != new_bkey and rid:
+                    existing_brand_keys.get(old_bkey, set()).discard(rid)
         if preserve and res['status'] != 'error':
             res['status'] = 'new'
         results.append(res)

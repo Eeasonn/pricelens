@@ -60,10 +60,15 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     const board = await screen.findByTestId('tier-board');
     const mainCol = within(board).getAllByTestId('tier-col')[0];
 
-    // 勾选有对标竞品的华为产品（如 Pura 90s Pro Max 或 Mate X7）
+    // 勾选尚未在看板中且有对标竞品的华为产品，确保新增卡片不被 tidyMains 去重合并
+    const existingIds = new Set(latestState!.mains.map((c) => c.main?.modelId).filter(Boolean));
     const boxes = within(mainCol).getAllByRole('checkbox', { name: /^主品 / });
     let pickedBox: HTMLElement | null = null;
     for (const box of boxes) {
+      const lbl = box.getAttribute('aria-label') ?? '';
+      if ([...existingIds].some((id) => lbl.toLowerCase().includes(id!.replace('own-huawei-', '').replace(/-/g, ' ')))) {
+        continue;
+      }
       fireEvent.click(box);
       const comps = screen.queryAllByTestId('multi-trail-comp');
       if (comps.length >= 2) {
@@ -119,6 +124,7 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
   });
 
   it('ConfigChip 开启「同步同组规格」后切换主品规格 → 同组竞品同步切换且可撤销', async () => {
+    window.history.replaceState(null, '', '/?p=dashboard&main=own-huawei-pura-90s-pro-max__12%2B256GB');
     mountPicker();
     await screen.findByTestId('group-card-list');
     const tree = buildProductTree('phone', 'RU');
@@ -155,6 +161,7 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
 
   it('主图 Category1QuickSwitch 与选品浮窗共用「同步同组规格」状态并支持同组同步', async () => {
     writeSpecSync(true);
+    window.history.replaceState(null, '', '/?p=dashboard&main=own-huawei-pura-90s-pro-max__12%2B256GB');
     const tree = buildProductTree('phone', 'RU');
     const nodes = new Map<string, RomramNode>(
       tree.flatMap((b) => b.series).flatMap((s) => s.models).flatMap((m) => m.romrams).map((r) => [r.key, r]),

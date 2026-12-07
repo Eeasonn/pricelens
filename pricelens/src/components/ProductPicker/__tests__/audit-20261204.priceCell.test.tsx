@@ -147,7 +147,8 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     fireEvent.click(within(mainCol).getAllByRole('checkbox', { name: /^主品 / })[0]);
     const box = await within(board).findByTestId('multi-trail-box');
-    expectPriceCell(within(box).getByTestId('multi-trail-price-cell'), 52);
+    const mainRow = within(box).getByTestId('multi-trail-main');
+    expectPriceCell(within(mainRow).getByTestId('multi-trail-price-cell'), 52);
   });
 
   it('按产品四列：价格格最小宽 40、不定宽、不折行；配置列宽与面板宽按当前币种的真实价格串留足', async () => {

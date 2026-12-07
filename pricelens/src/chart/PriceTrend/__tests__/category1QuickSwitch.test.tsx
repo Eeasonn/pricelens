@@ -84,6 +84,7 @@ describe('Category1QuickSwitch（药丸交互）', () => {
   it('第二行打开候选并切换主品配置', async () => {
     Object.defineProperty(window, 'localStorage', { value: makeStorage(), configurable: true, writable: true });
     Object.defineProperty(window, 'sessionStorage', { value: makeStorage(), configurable: true, writable: true });
+    window.history.replaceState(null, '', '/?p=dashboard&main=own-huawei-pura-90s-pro-max__12%2B256GB');
     const series = { key: seriesKeyOf(mainSel), isOwn: true, brand: 'HUAWEI', label: 'HUAWEI Pura 90s Pro Max', skuIds: mainSel.skuIds, color: '#c7000b', points: [] };
     render(<FiltersProvider><Category1QuickSwitch series={series} nodes={nodes} /></FiltersProvider>);
     fireEvent.click(screen.getByRole('button', { name: /切换 Pura 90s Pro Max 的 category1/ }));

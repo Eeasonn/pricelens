@@ -6,9 +6,12 @@ import { App as AntdApp } from 'antd';
 import type { AdjudicationDetailResult, AdjudicationQueueItem, AdjudicationQueueResult, TableRow } from '../../../data/adminApi';
 
 const h = vi.hoisted(() => ({
-  queue: null as AdjudicationQueueResult | null,
-  samePriceQueue: null as AdjudicationQueueResult | null,
+  queueOutlier: null as AdjudicationQueueResult | null,
+  queueMom: null as AdjudicationQueueResult | null,
   details: new Map<string, AdjudicationDetailResult>(),
+  gapIssues: [] as import('../../../data/adminApi').CleanIssue[],
+  priceRows: [] as TableRow[],
+  tasks: [] as TableRow[],
 }));
 
 vi.mock('../../../data/serviceMode', async (importOriginal) => {
@@ -21,24 +24,36 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
   return {
     ...actual,
     fetchAdjudicationQueue: vi.fn(async (params?: { queue?: string }) =>
-      params?.queue === 'same_price' ? h.samePriceQueue! : h.queue!,
+      params?.queue === 'mom' ? h.queueMom! : h.queueOutlier!,
     ),
     fetchAdjudicationDetail: vi.fn(async (id: string) => h.details.get(id)!),
     queryTable: vi.fn(async () => ({ total: 0, rows: [], columns: [] })),
-    fetchCleanCheck: vi.fn(async () => ({
-      total: 0,
-      counts: {},
-      issues: [],
-      config: { ...actual.DEFAULT_CLEAN_CONFIG },
-      defaults: { ...actual.DEFAULT_CLEAN_CONFIG },
-    })),
-    writeRows: vi.fn(async () => ({ results: [], summary: { update: 1, new: 0, unchanged: 0, error: 0 }, backupId: 'BK-ADJ-1' })),
+    fetchAllRows: vi.fn(async (table: string, params?: { filters?: Record<string, string> }) => {
+      if (table === '补采任务') return { total: h.tasks.length, rows: h.tasks, columns: [] };
+      const filters = params?.filters ?? {};
+      const matched = h.priceRows.filter((r) =>
+        Object.entries(filters).every(([k, v]) => !v || (r[k] ?? '') === v),
+      );
+      return { total: matched.length, rows: matched, columns: actual.PRICE_COLUMNS };
+    }),
+    fetchCleanCheck: vi.fn(async (kind?: string) => {
+      const issues = kind === 'gap' ? h.gapIssues : [];
+      return {
+        total: issues.length,
+        counts: h.gapIssues.length ? { gap: h.gapIssues.length } : {},
+        issues,
+        config: { ...actual.DEFAULT_CLEAN_CONFIG },
+        defaults: { ...actual.DEFAULT_CLEAN_CONFIG },
+      };
+    }),
+    ignoreIssuesBatch: vi.fn(async (ids: string[]) => ({ ok: true, ignored: ids.length, missing: [] })),
+    writeRows: vi.fn(async () => ({ results: [], summary: { update: 1, new: 0, unchanged: 0, error: 0 }, backupId: 'BK-ADJ-1', deleted: 4 })),
     refreshPack: vi.fn(async () => ({ ok: true, reason: null })),
   };
 });
 
 import PriceDetailPage from '../PriceDetailPage';
-import { fetchAdjudicationQueue, refreshPack, writeRows } from '../../../data/adminApi';
+import { fetchAdjudicationDetail, fetchAdjudicationQueue, ignoreIssuesBatch, refreshPack, writeRows } from '../../../data/adminApi';
 
 if (typeof window !== 'undefined' && !window.matchMedia) {
   Object.defineProperty(window, 'matchMedia', {
@@ -96,11 +111,14 @@ const makeRow = (id: string, over: Partial<TableRow> = {}): TableRow => ({
 beforeEach(() => {
   vi.clearAllMocks();
   window.history.replaceState(null, '', '/?p=config&s=price');
+  h.gapIssues = [];
+  h.priceRows = [];
+  h.tasks = [];
 
   const g1Row1 = makeRow('P1001', { 店铺: 'Amazon Official', 颜色: 'Black', 平台成交价: '3699.0', 采集日期: '2026-11-25' });
   const g1Row2 = makeRow('P1002', { 店铺: 'ThirdParty', 颜色: 'Silver', 平台成交价: '4399.0', '平台成交价(美元)': '1197.8', 采集日期: '2026-11-26' });
   const g2Row1 = makeRow('P2001', { 型号: 'Pura 80 Ultra', 平台成交价: '4299.0', 店铺: 'Noon Official', 平台: 'Noon' });
-  const g2Row2 = makeRow('P2002', { 型号: 'Pura 80 Ultra', 平台成交价: '4799.0', 店铺: 'Noon 3P', 平台: 'Noon' });
+  const g2Row2 = makeRow('P2002', { 型号: 'Pura 80 Ultra', 平台成交价: '4799.0', 店铺: 'Noon 3P', 平台: 'Noon', 采信: '是' });
 
   const stats = {
     totalRows: 115005,
@@ -109,18 +127,18 @@ beforeEach(() => {
     spreadGroups: 4993,
     samePriceGroups: 8392,
     adoptedGroups: 0,
-    gapIssues: 120,
+    gapIssues: 2,
   };
   const queueCounts = {
     spread: 2,
     same_price: 1,
     mom: 1,
     cross_platform: 0,
-    outlier: 1,
+    outlier: 2,
     rrp_ratio: 0,
     single_week: 0,
     version_diff: 2,
-    gap: 0,
+    gap: 2,
   };
 
   const g1: AdjudicationQueueItem = {
@@ -147,8 +165,8 @@ beforeEach(() => {
     adoptedRowId: '',
     pickedRowId: 'P1001',
     rulePickedRowId: 'P1001',
-    anomalyKinds: ['version_diff'],
-    anomalyLabels: ['候选价差'],
+    anomalyKinds: ['outlier'],
+    anomalyLabels: ['极值'],
     groupFilters: { 国家编码: 'AE', 平台: 'Amazon AE', 型号: 'Mate 80 Pro', 周: '2026W48' },
   };
 
@@ -174,42 +192,40 @@ beforeEach(() => {
     hasSpread: true,
     hasAdopted: false,
     adoptedRowId: '',
-    pickedRowId: 'P2001',
+    pickedRowId: 'P2002',
     rulePickedRowId: 'P2001',
-    anomalyKinds: [],
-    anomalyLabels: [],
+    anomalyKinds: ['outlier'],
+    anomalyLabels: ['极值'],
     groupFilters: { 国家编码: 'AE', 平台: 'Noon', 型号: 'Pura 80 Ultra', 周: '2026W48' },
   };
 
-  const gs1: AdjudicationQueueItem = {
+  const gm1: AdjudicationQueueItem = {
     ...g1,
-    id: 'GS1',
+    id: 'GM1',
     model: 'Nova 14',
     displayName: 'Nova 14',
     minPrice: 1299,
-    maxPrice: 1299,
-    spreadPct: 0,
-    isSamePrice: true,
-    hasSpread: false,
-    anomalyKinds: [],
-    anomalyLabels: [],
-    pickedRowId: 'PS1',
-    rulePickedRowId: 'PS1',
+    maxPrice: 1599,
+    spreadPct: 23.1,
+    anomalyKinds: ['mom'],
+    anomalyLabels: ['环比异常'],
+    pickedRowId: 'PM1',
+    rulePickedRowId: 'PM1',
   };
 
-  h.queue = {
-    queue: 'spread',
+  h.queueOutlier = {
+    queue: 'outlier',
     total: 2,
     stats,
     queueCounts,
     items: [g1, g2],
   };
 
-  h.samePriceQueue = {
-    ...h.queue,
-    queue: 'same_price',
+  h.queueMom = {
+    ...h.queueOutlier,
+    queue: 'mom',
     total: 1,
-    items: [gs1],
+    items: [gm1],
   };
 
   h.details = new Map([
@@ -286,7 +302,7 @@ beforeEach(() => {
           ],
           otherPlatforms: [{ platform: 'Noon', price: 3749 }],
         },
-        issues: [],
+        issues: [{ id: 'iss-g1', kind: 'outlier', kindLabel: '极值', key: ['AE', 'HUAWEI', 'Mate 80 Pro'], rowIds: ['P1001'], detail: '离均值偏大' }],
       },
     ],
     [
@@ -308,7 +324,7 @@ beforeEach(() => {
             currency: 'AED',
             bundle: false,
             trusted: false,
-            isPicked: true,
+            isPicked: false,
             isRulePicked: true,
             diffFromMinPct: 0,
             url: '',
@@ -329,8 +345,8 @@ beforeEach(() => {
             priceUsd: 1306.7,
             currency: 'AED',
             bundle: false,
-            trusted: false,
-            isPicked: false,
+            trusted: true,
+            isPicked: true,
             isRulePicked: false,
             diffFromMinPct: 11.6,
             url: '',
@@ -351,17 +367,17 @@ beforeEach(() => {
           ],
           otherPlatforms: [],
         },
-        issues: [],
+        issues: [{ id: 'iss-g2', kind: 'outlier', kindLabel: '极值', key: ['AE', 'HUAWEI', 'Pura 80 Ultra'], rowIds: ['P2002'], detail: '离均值偏大' }],
       },
     ],
     [
-      'GS1',
+      'GM1',
       {
-        group: gs1,
+        group: gm1,
         candidates: [
           {
             ordinal: 1,
-            rowId: 'PS1',
+            rowId: 'PM1',
             color: 'Blue',
             store: 'Amazon Official',
             crawledAt: '2026-11-25',
@@ -379,7 +395,7 @@ beforeEach(() => {
             url: '',
             screenshot: '',
             seriesKey: 'Amazon Official · Blue',
-            row: makeRow('PS1', { 型号: 'Nova 14', 平台成交价: '1299' }),
+            row: makeRow('PM1', { 型号: 'Nova 14', 平台成交价: '1299' }),
           },
         ],
         history: { weeks: [], currentWeek: '2026W48', series: [], otherPlatforms: [] },
@@ -400,13 +416,21 @@ const renderPage = () =>
     </AntdApp>,
   );
 
-describe('价格裁决工作台（分栏队列 + 多周轨迹 + 快捷键 + 即时撤销）', () => {
-  it('服务器模式默认进入裁决台：展示候选有价差队列、折叠同价候选、多周 SVG 轨迹与价格千分位无 .0', async () => {
+describe('价格裁决工作台（3 类核心异常 + 快选批量裁决 + 多周轨迹 + 快捷键 + 缺数补采）', () => {
+  it('服务器模式默认进入「离均值差过大」队列：只暴露 3 类核心异常、保留品牌/平台筛选、多周 SVG 轨迹与无 .0 价格', async () => {
     renderPage();
     await screen.findByTestId('adj-cand-0');
-    expect(screen.getByTestId('adj-queue-spread').getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByTestId('adj-queue-same_price').textContent).toContain('同价候选');
-    expect(screen.getByTestId('adj-queue-same_price').textContent).toContain('已收起');
+    expect(screen.getByTestId('adj-queue-outlier').getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByTestId('adj-queue-outlier').textContent).toContain('离均值差过大');
+    expect(screen.getByTestId('adj-queue-mom').textContent).toContain('环比异常');
+    expect(screen.getByTestId('adj-queue-gap').textContent).toContain('缺数');
+    expect(screen.queryByTestId('adj-queue-spread')).toBeNull();
+    expect(screen.queryByTestId('adj-queue-same_price')).toBeNull();
+    expect(screen.queryByTestId('adj-queue-cross_platform')).toBeNull();
+    expect(screen.queryByTestId('adj-queue-rrp_ratio')).toBeNull();
+    expect(screen.queryByTestId('adj-queue-single_week')).toBeNull();
+    expect(document.querySelector('.ant-select[aria-label="裁决品牌筛选"]')).not.toBeNull();
+    expect(document.querySelector('.ant-select[aria-label="裁决平台筛选"]')).not.toBeNull();
 
     // 右侧展示详情、多周轨迹图与无 .0 逗号格式化价格
     const detail = await screen.findByTestId('adj-judge-pane');
@@ -446,7 +470,7 @@ describe('价格裁决工作台（分栏队列 + 多周轨迹 + 快捷键 + 即�
     await waitFor(() => expect(screen.queryByTestId('adj-undo-btn')).toBeNull());
   });
 
-  it('J/K 上下切组、展开同价候选队列、切换表格视图无缝衔接', async () => {
+  it('J/K 上下切组、切换「环比异常」队列、切换表格视图无缝衔接', async () => {
     renderPage();
     await screen.findByTestId('adj-item-G1');
     fireEvent.keyDown(window, { key: 'j' });
@@ -454,13 +478,139 @@ describe('价格裁决工作台（分栏队列 + 多周轨迹 + 快捷键 + 即�
     fireEvent.keyDown(window, { key: 'k' });
     await waitFor(() => expect(screen.getByTestId('adj-item-G1').getAttribute('data-active')).toBe('true'));
 
-    // 点击虚线「同价候选」展开同价队列
-    fireEvent.click(screen.getByTestId('adj-queue-same_price'));
-    await waitFor(() => expect(fetchAdjudicationQueue).toHaveBeenCalledWith(expect.objectContaining({ queue: 'same_price' })));
-    await screen.findByTestId('adj-item-GS1');
+    // 点击「环比异常」切换到环比异常队列
+    fireEvent.click(screen.getByTestId('adj-queue-mom'));
+    await waitFor(() => expect(fetchAdjudicationQueue).toHaveBeenCalledWith(expect.objectContaining({ queue: 'mom' })));
+    await screen.findByTestId('adj-item-GM1');
 
     // 顶栏切换到「表格」视图
     fireEvent.click(within(screen.getByLabelText('视图切换')).getByText('表格', { selector: '.ant-segmented-item-label' }));
     await screen.findByTestId('only-issues');
+  });
+
+  it('全选当前已加载 + 批量采信规则价（自动补拉未加载组详情并清空兄弟采信）', async () => {
+    renderPage();
+    await screen.findByTestId('adj-cand-0');
+    expect(screen.getByLabelText('选择 Mate 80 Pro')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('adj-select-all'));
+    const batchBar = await screen.findByTestId('adj-batch-bar');
+    expect(batchBar.textContent).toContain('已选 2 组');
+
+    // 点批量采信规则价：G2 尚未在右侧打开过，自动调 fetchAdjudicationDetail('G2') 后单次 patch 写入
+    fireEvent.click(screen.getByTestId('adj-batch-adopt-btn'));
+    await waitFor(() => expect(writeRows).toHaveBeenCalledTimes(1));
+    expect(fetchAdjudicationDetail).toHaveBeenCalledWith('G2');
+    const [table, upserts, deletes, , opts] = vi.mocked(writeRows).mock.calls[0];
+    expect(table).toBe('价格主表');
+    expect(deletes).toEqual([]);
+    expect(opts).toEqual({ patch: true });
+    expect(upserts).toEqual(
+      expect.arrayContaining([
+        { 行ID: 'P1001', 采信: '是' },
+        { 行ID: 'P2002', 采信: '' },
+        { 行ID: 'P2001', 采信: '是' },
+      ]),
+    );
+    expect(refreshPack).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByTestId('adj-batch-bar')).toBeNull());
+  });
+
+  it('批量改价弹窗支持固定值与百分比调价，按 patch 模式原子写入', async () => {
+    renderPage();
+    await screen.findByTestId('adj-cand-0');
+    fireEvent.click(screen.getByLabelText('选择 Mate 80 Pro'));
+    fireEvent.click(screen.getByTestId('adj-batch-edit-btn'));
+
+    const modal = await screen.findByTestId('adj-batch-edit-modal');
+    const dialog = modal.closest('.ant-modal') as HTMLElement;
+    expect(within(dialog).getByTestId('adj-batch-edit-preview').textContent).toContain('Mate 80 Pro');
+
+    // 先验证固定值模式预览
+    fireEvent.change(within(dialog).getByTestId('adj-batch-price-input'), { target: { value: '3500' } });
+    expect(within(dialog).getByTestId('adj-batch-edit-preview').textContent).toContain('3,500');
+
+    // 再切到按比例调价 -10% 并提交
+    fireEvent.click(within(dialog).getByText('按比例调价 (%)', { selector: '.ant-segmented-item-label' }));
+    fireEvent.change(within(dialog).getByTestId('adj-batch-price-pct-input'), { target: { value: '-10' } });
+    fireEvent.click(within(dialog).getByTestId('adj-batch-edit-submit'));
+
+    await waitFor(() => expect(writeRows).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(writeRows).mock.calls[0]).toEqual([
+      '价格主表',
+      [{ 行ID: 'P1001', 平台成交价: '3329.1' }],
+      [],
+      expect.stringContaining('批量改价'),
+      { patch: true },
+    ]);
+    expect(refreshPack).toHaveBeenCalledTimes(1);
+  });
+
+  it('批量忽略（默认备注可编辑）、批量补采（去重）、批量删异常周（确认框原子删除）', async () => {
+    h.tasks = [makeRow('T1', { 周: '2026W48', 型号: 'Pura 80 Ultra', 平台: 'Noon', 状态: '待补采' })];
+    renderPage();
+    await screen.findByTestId('adj-cand-0');
+    fireEvent.click(screen.getByTestId('adj-select-all'));
+    await screen.findByTestId('adj-batch-bar');
+
+    // 1. 批量忽略（默认「批量人工确认忽略」）
+    fireEvent.click(screen.getByTestId('adj-batch-ignore-btn'));
+    const noteInput = (await screen.findByTestId('adj-batch-ignore-note')) as HTMLInputElement;
+    expect(noteInput.value).toBe('批量人工确认忽略');
+    fireEvent.change(noteInput, { target: { value: '核实为官网促销价' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认忽略' }));
+    await waitFor(() => expect(ignoreIssuesBatch).toHaveBeenCalledWith(['iss-g1', 'iss-g2'], '核实为官网促销价'));
+
+    // 2. 批量补采（G2 已有待补采任务被跳过，仅生成 G1）
+    fireEvent.click(screen.getByTestId('adj-select-all'));
+    fireEvent.click(await screen.findByTestId('adj-batch-recrawl-btn'));
+    await waitFor(() => expect(writeRows).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(writeRows).mock.calls[0][0]).toBe('补采任务');
+    expect(vi.mocked(writeRows).mock.calls[0][1]).toHaveLength(1);
+    expect(vi.mocked(writeRows).mock.calls[0][1][0]).toMatchObject({ 型号: 'Mate 80 Pro', 状态: '待补采' });
+
+    // 3. 批量删异常周（确认框）
+    fireEvent.click(screen.getByTestId('adj-select-all'));
+    fireEvent.click(await screen.findByTestId('adj-batch-delete-btn'));
+    const delModal = await screen.findByTestId('adj-batch-delete-modal');
+    expect(delModal.textContent).toContain('2');
+    expect(delModal.textContent).toContain('4');
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(writeRows).toHaveBeenCalledTimes(2));
+    const [delTable, delUpserts, delIds] = vi.mocked(writeRows).mock.calls[1];
+    expect(delTable).toBe('价格主表');
+    expect(delUpserts).toEqual([]);
+    expect([...delIds].sort()).toEqual(['P1001', 'P1002', 'P2001', 'P2002']);
+    expect(refreshPack).toHaveBeenCalledTimes(1);
+  });
+
+  it('点击「缺数」打开缺数清单：支持全选 + 一键批量生成补采任务', async () => {
+    h.priceRows = [
+      makeRow('PG1', { 周: '2026W45', 型号: 'Mate 80 Pro', 平台: 'Amazon AE', 平台成交价: '3699' }),
+      makeRow('PG2', { 周: '2026W48', 型号: 'Mate 80 Pro', 平台: 'Amazon AE', 平台成交价: '3799' }),
+      makeRow('PG3', { 周: '2026W46', 型号: 'Pura 80 Ultra', 平台: 'Noon', 平台成交价: '4299' }),
+      makeRow('PG4', { 周: '2026W48', 型号: 'Pura 80 Ultra', 平台: 'Noon', 平台成交价: '4399' }),
+    ];
+    h.gapIssues = [
+      { id: 'gap-1', kind: 'gap', kindLabel: '缺周', key: ['AE', 'Amazon AE', 'HUAWEI', 'Mate 80 Pro', '12+512GB'], rowIds: [], detail: '2026W45–2026W48 缺 2 周' },
+      { id: 'gap-2', kind: 'gap', kindLabel: '缺周', key: ['AE', 'Noon', 'HUAWEI', 'Pura 80 Ultra', '12+512GB'], rowIds: [], detail: '2026W46–2026W48 缺 1 周' },
+    ];
+    renderPage();
+    await screen.findByTestId('adj-cand-0');
+    fireEvent.click(screen.getByTestId('adj-queue-gap'));
+
+    const gapModal = await screen.findByTestId('gap-list-modal');
+    fireEvent.click(await within(gapModal).findByTestId('gap-select-all'));
+    fireEvent.click(within(gapModal).getByTestId('gap-batch-make-tasks'));
+
+    await waitFor(() => expect(writeRows).toHaveBeenCalledTimes(1));
+    const [tbl, tasks] = vi.mocked(writeRows).mock.calls[0];
+    expect(tbl).toBe('补采任务');
+    expect(tasks.length).toBe(3); // 2026W46, 2026W47 for Mate 80 Pro + 2026W47 for Pura 80 Ultra
+    expect(tasks.map((t) => `${t['型号']}:${t['周']}`).sort()).toEqual([
+      'Mate 80 Pro:2026W46',
+      'Mate 80 Pro:2026W47',
+      'Pura 80 Ultra:2026W47',
+    ]);
   });
 });

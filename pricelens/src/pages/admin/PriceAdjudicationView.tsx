@@ -8,14 +8,16 @@
 //  · 采信后自动推进到下一组，底部深色提示提供即时「撤销」（原子写回原采信态 + 刷新数据包）。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, App, Button, Dropdown, Empty, Input, Select, Spin, Tooltip } from 'antd';
+import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Spin, Tooltip } from 'antd';
 import { DownOutlined, PictureOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
-import { dimRegion } from '../../data';
+import { dimChannel, dimRegion } from '../../data';
 import { useConfigVersion } from '../../state/benchmark';
 import {
   apiErrorText,
   fetchAdjudicationDetail,
   fetchAdjudicationQueue,
+  fetchAllRows,
+  ignoreIssuesBatch,
   refreshNote,
   refreshPack,
   writeRows,
@@ -25,23 +27,42 @@ import {
   type AdjudicationQueueKind,
   type AdjudicationStats,
   type CleanIssue,
+  type CleanKind,
   type TableRow,
 } from '../../data/adminApi';
-import { fullModelName } from '../../components/BrandMark';
-import { color, errorSoftInk, formatLocalMoney, selectAccent, space } from '../../theme/tokens';
+import { brandLabelOf, fullModelName } from '../../components/BrandMark';
+import { color, errorSoftInk, formatLocalMoney, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { ADMIN_INDUSTRIES } from './adminIndustries';
-import { ExtLink, StatusTag, adminFont, formatInt, weekLabel } from './adminUi';
+import { ExtLink, StatusTag, adminFont, formatInt, localStamp, weekLabel } from './adminUi';
+import { recrawlKeyOf as taskLocateKey } from './importSideEffects';
+import { productOptionsFor } from './productOptions';
 import type { PriceFilters } from './PriceDetailPage';
 
 const QUEUE_TABS: { key: AdjudicationQueueKind; label: string; redDot?: boolean }[] = [
-  { key: 'spread', label: '候选有价差' },
+  { key: 'outlier', label: '离均值差过大', redDot: true },
   { key: 'mom', label: '环比异常' },
-  { key: 'cross_platform', label: '跨平台偏离' },
-  { key: 'outlier', label: '极值', redDot: true },
-  { key: 'gap', label: '缺周' },
-  { key: 'rrp_ratio', label: '划线价比例' },
-  { key: 'single_week', label: '单周' },
+  { key: 'gap', label: '缺数' },
 ];
+
+const CORE_ANOMALY_LABELS: Partial<Record<CleanKind, string>> = {
+  outlier: '离均值差过大',
+  mom: '环比异常',
+  gap: '缺数',
+};
+
+const coreLabelsOf = (kinds: CleanKind[]): string[] =>
+  kinds.map((k) => CORE_ANOMALY_LABELS[k]).filter((x): x is string => Boolean(x));
+
+const RECRAWL_COPY_COLS = [
+  '国家编码', '国家名', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '平台', '周',
+] as const;
+
+const applyPctDelta = (oldVal: number, pct: number): string => {
+  const next = oldVal * (1 + pct / 100);
+  if (!Number.isFinite(next) || next <= 0) return '';
+  const rounded = Math.round(next * 100) / 100;
+  return String(rounded);
+};
 
 const SERIES_COLORS = ['#171717', '#525252', '#737373', '#a1a1a1', '#404040', '#8c8c8c'];
 
@@ -252,6 +273,303 @@ interface UndoRecord {
   restoreRows: TableRow[];
 }
 
+interface BatchPriceEditPreview {
+  rowId: string;
+  label: string;
+  currency: string;
+  oldPrice: number | null;
+  newPrice: number | null;
+  newPriceStr: string | null;
+  oldRrp: number | null;
+  newRrp: number | null;
+  newRrpStr: string | null;
+  hasChange: boolean;
+}
+
+function BatchPriceEditModal({
+  details,
+  onClose,
+  onSaved,
+}: {
+  details: AdjudicationDetailResult[];
+  onClose: () => void;
+  onSaved: () => void;
+}): ReactNode {
+  const { message } = App.useApp();
+  const hasMulti = details.some((d) => d.candidates.length > 1);
+  const [targetScope, setTargetScope] = useState<'picked' | 'all'>('picked');
+  const [editMode, setEditMode] = useState<'fixed' | 'pct'>('fixed');
+  const [fixedPrice, setFixedPrice] = useState<number | null>(null);
+  const [fixedRrp, setFixedRrp] = useState<number | null>(null);
+  const [pctPrice, setPctPrice] = useState<number | null>(null);
+  const [pctRrp, setPctRrp] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const targetCandidates = useMemo(() => {
+    const out: { group: AdjudicationQueueItem; cand: AdjudicationCandidate }[] = [];
+    const seen = new Set<string>();
+    for (const d of details) {
+      const list =
+        targetScope === 'all'
+          ? d.candidates
+          : [d.candidates.find((c) => c.isPicked) ?? d.candidates.find((c) => c.isRulePicked) ?? d.candidates[0]].filter(
+              (c): c is AdjudicationCandidate => Boolean(c),
+            );
+      for (const c of list) {
+        if (!c.rowId || seen.has(c.rowId)) continue;
+        seen.add(c.rowId);
+        out.push({ group: d.group, cand: c });
+      }
+    }
+    return out;
+  }, [details, targetScope]);
+
+  const previewRows = useMemo<BatchPriceEditPreview[]>(() => {
+    return targetCandidates.map(({ group, cand }) => {
+      let newPriceStr: string | null = null;
+      let newRrpStr: string | null = null;
+      if (editMode === 'fixed') {
+        if (fixedPrice != null && Number.isFinite(fixedPrice)) newPriceStr = String(fixedPrice);
+        if (fixedRrp != null && Number.isFinite(fixedRrp)) newRrpStr = String(fixedRrp);
+      } else {
+        if (pctPrice != null && Number.isFinite(pctPrice) && cand.price != null && cand.price > 0) {
+          newPriceStr = applyPctDelta(cand.price, pctPrice);
+        }
+        if (pctRrp != null && Number.isFinite(pctRrp) && cand.rrp != null && cand.rrp > 0) {
+          newRrpStr = applyPctDelta(cand.rrp, pctRrp);
+        }
+      }
+      const newPrice = newPriceStr ? Number(newPriceStr) : cand.price;
+      const newRrp = newRrpStr ? Number(newRrpStr) : cand.rrp;
+      const hasChange =
+        (newPriceStr != null && newPriceStr !== '' && Number(newPriceStr) !== cand.price) ||
+        (newRrpStr != null && newRrpStr !== '' && Number(newRrpStr) !== cand.rrp);
+      return {
+        rowId: cand.rowId,
+        label: `${fullModelName(group.brand, group.displayName)} · ${shortWeek(group.week)} · ${group.platform}${cand.color || cand.store ? `（${[cand.color, cand.store].filter(Boolean).join(' / ')}）` : ''}`,
+        currency: group.currency,
+        oldPrice: cand.price,
+        newPrice,
+        newPriceStr: newPriceStr && Number(newPriceStr) !== cand.price ? newPriceStr : null,
+        oldRrp: cand.rrp,
+        newRrp,
+        newRrpStr: newRrpStr && Number(newRrpStr) !== cand.rrp ? newRrpStr : null,
+        hasChange,
+      };
+    });
+  }, [targetCandidates, editMode, fixedPrice, fixedRrp, pctPrice, pctRrp]);
+
+  const invalidReason = useMemo(() => {
+    if (editMode === 'fixed') {
+      if (fixedPrice == null && fixedRrp == null) return '请至少填写平台成交价或平台划线价';
+      if ((fixedPrice != null && fixedPrice <= 0) || (fixedRrp != null && fixedRrp <= 0)) return '价格须大于 0';
+    } else {
+      if (pctPrice == null && pctRrp == null) return '请至少填写一项调幅百分比';
+      if (
+        (pctPrice != null && previewRows.some((r) => r.oldPrice != null && r.oldPrice > 0 && !applyPctDelta(r.oldPrice, pctPrice))) ||
+        (pctRrp != null && previewRows.some((r) => r.oldRrp != null && r.oldRrp > 0 && !applyPctDelta(r.oldRrp, pctRrp)))
+      ) {
+        return '调整后价格须大于 0';
+      }
+    }
+    return null;
+  }, [editMode, fixedPrice, fixedRrp, pctPrice, pctRrp, previewRows]);
+
+  const changedRows = previewRows.filter((r) => r.hasChange);
+
+  const handleSave = async (): Promise<void> => {
+    if (invalidReason || !changedRows.length || busy) return;
+    setBusy(true);
+    try {
+      const upserts: TableRow[] = changedRows.map((r) => ({
+        行ID: r.rowId,
+        ...(r.newPriceStr != null ? { 平台成交价: r.newPriceStr } : {}),
+        ...(r.newRrpStr != null ? { 平台划线价: r.newRrpStr } : {}),
+      }));
+      await writeRows('价格主表', upserts, [], `裁决台批量改价-${upserts.length}行`, { patch: true });
+      const refreshed = await refreshPack();
+      message.success(`已批量更新 ${upserts.length} 行价格${refreshNote(refreshed)}`);
+      onSaved();
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      title={`批量改价（已选 ${details.length} 组 · ${targetCandidates.length} 行）`}
+      open
+      width={680}
+      onCancel={() => !busy && onClose()}
+      destroyOnHidden
+      footer={(
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <Button size="small" disabled={busy} onClick={onClose}>取消</Button>
+          <Button
+            size="small"
+            type="primary"
+            loading={busy}
+            disabled={!!invalidReason || changedRows.length === 0}
+            data-testid="adj-batch-edit-submit"
+            onClick={() => void handleSave()}
+          >
+            确认改价（{changedRows.length} 行）
+          </Button>
+        </div>
+      )}
+    >
+      <div data-testid="adj-batch-edit-modal" style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, alignItems: 'center' }}>
+          {hasMulti && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: adminFont.body }}>
+              <span style={{ color: color.mute }}>修改对象</span>
+              <Segmented
+                size="small"
+                value={targetScope}
+                onChange={(v) => setTargetScope(v as 'picked' | 'all')}
+                options={[
+                  { value: 'picked', label: '当前取价候选' },
+                  { value: 'all', label: '组内全部候选' },
+                ]}
+              />
+            </div>
+          )}
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: adminFont.body }}>
+            <span style={{ color: color.mute }}>改价方式</span>
+            <Segmented
+              size="small"
+              data-testid="adj-batch-edit-mode"
+              value={editMode}
+              onChange={(v) => setEditMode(v as 'fixed' | 'pct')}
+              options={[
+                { value: 'fixed', label: '固定值' },
+                { value: 'pct', label: '按比例调价 (%)' },
+              ]}
+            />
+          </div>
+        </div>
+
+        {editMode === 'fixed' ? (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: space.md }}>
+            <div>
+              <div style={{ fontSize: adminFont.body, fontWeight: 500, color: color.ink, marginBottom: 4 }}>平台成交价（本币）</div>
+              <InputNumber
+                size="small"
+                min={0.01}
+                precision={2}
+                placeholder="留空表示不修改"
+                aria-label="批量平台成交价"
+                data-testid="adj-batch-price-input"
+                value={fixedPrice}
+                onChange={(v) => setFixedPrice(v)}
+                style={{ width: '100%', fontVariantNumeric: 'tabular-nums' }}
+              />
+            </div>
+            <div>
+              <div style={{ fontSize: adminFont.body, fontWeight: 500, color: color.ink, marginBottom: 4 }}>平台划线价（本币）</div>
+              <InputNumber
+                size="small"
+                min={0.01}
+                precision={2}
+                placeholder="留空表示不修改"
+                aria-label="批量平台划线价"
+                data-testid="adj-batch-rrp-input"
+                value={fixedRrp}
+                onChange={(v) => setFixedRrp(v)}
+                style={{ width: '100%', fontVariantNumeric: 'tabular-nums' }}
+              />
+            </div>
+          </div>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: space.md }}>
+            <div>
+              <div style={{ fontSize: adminFont.body, fontWeight: 500, color: color.ink, marginBottom: 4 }}>平台成交价调幅</div>
+              <InputNumber
+                size="small"
+                min={-99}
+                max={1000}
+                step={5}
+                precision={1}
+                addonAfter="%"
+                placeholder="例如 -10 表示降价 10%"
+                aria-label="成交价调幅百分比"
+                data-testid="adj-batch-price-pct-input"
+                value={pctPrice}
+                onChange={(v) => setPctPrice(v)}
+                style={{ width: '100%', fontVariantNumeric: 'tabular-nums' }}
+              />
+            </div>
+            <div>
+              <div style={{ fontSize: adminFont.body, fontWeight: 500, color: color.ink, marginBottom: 4 }}>平台划线价调幅</div>
+              <InputNumber
+                size="small"
+                min={-99}
+                max={1000}
+                step={5}
+                precision={1}
+                addonAfter="%"
+                placeholder="例如 -10"
+                aria-label="划线价调幅百分比"
+                data-testid="adj-batch-rrp-pct-input"
+                value={pctRrp}
+                onChange={(v) => setPctRrp(v)}
+                style={{ width: '100%', fontVariantNumeric: 'tabular-nums' }}
+              />
+            </div>
+          </div>
+        )}
+
+        <div>
+          <div style={{ fontSize: adminFont.note, color: color.mute, marginBottom: 4 }}>
+            目标行预览（共 {previewRows.length} 行，将写入 {changedRows.length} 行变更）
+          </div>
+          <div
+            data-testid="adj-batch-edit-preview"
+            style={{ maxHeight: 210, overflowY: 'auto', border: `1px solid ${color.hairline}`, borderRadius: 6 }}
+          >
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: adminFont.body, fontVariantNumeric: 'tabular-nums' }}>
+              <thead>
+                <tr style={{ background: color.canvasSoft, borderBottom: `1px solid ${color.hairline}` }}>
+                  <th style={{ textAlign: 'left', padding: '5px 8px', fontWeight: 500, color: color.mute }}>目标行</th>
+                  <th style={{ textAlign: 'right', padding: '5px 8px', fontWeight: 500, color: color.mute }}>成交价</th>
+                  <th style={{ textAlign: 'right', padding: '5px 8px', fontWeight: 500, color: color.mute }}>划线价</th>
+                </tr>
+              </thead>
+              <tbody>
+                {previewRows.slice(0, 80).map((r) => (
+                  <tr key={r.rowId} style={{ borderBottom: `1px solid ${color.hairline}` }}>
+                    <td style={{ padding: '4px 8px', color: color.ink }}>{r.label}</td>
+                    <td style={{ padding: '4px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <span style={{ color: color.mute }}>{fmtLocalInt(r.oldPrice, r.currency)}</span>
+                      {r.newPriceStr != null && (
+                        <>
+                          {' → '}
+                          <b style={{ color: selectSoftInk }}>{fmtLocalInt(r.newPrice, r.currency)}</b>
+                        </>
+                      )}
+                    </td>
+                    <td style={{ padding: '4px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <span style={{ color: color.mute }}>{fmtLocalInt(r.oldRrp, r.currency)}</span>
+                      {r.newRrpStr != null && (
+                        <>
+                          {' → '}
+                          <b style={{ color: selectSoftInk }}>{fmtLocalInt(r.newRrp, r.currency)}</b>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 export interface PriceAdjudicationViewProps {
   canEdit: boolean;
   filters: PriceFilters;
@@ -288,7 +606,7 @@ export default function PriceAdjudicationView({
   reloadToken,
 }: PriceAdjudicationViewProps): ReactNode {
   const { message } = App.useApp();
-  const [queue, setQueue] = useState<AdjudicationQueueKind>('spread');
+  const [queue, setQueue] = useState<AdjudicationQueueKind>('outlier');
   const [items, setItems] = useState<AdjudicationQueueItem[]>([]);
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState<Record<AdjudicationQueueKind, number>>({
@@ -313,6 +631,14 @@ export default function PriceAdjudicationView({
   const [pickedCandIdx, setPickedCandIdx] = useState<number>(0);
   const [busy, setBusy] = useState(false);
 
+  const [selectedGroupIds, setSelectedGroupIds] = useState<ReadonlySet<string>>(new Set());
+  const detailCacheRef = useRef<Map<string, AdjudicationDetailResult>>(new Map());
+  const [batchBusy, setBatchBusy] = useState<string | null>(null);
+  const [batchIgnoreOpen, setBatchIgnoreOpen] = useState(false);
+  const [batchIgnoreNote, setBatchIgnoreNote] = useState('批量人工确认忽略');
+  const [batchEditDetails, setBatchEditDetails] = useState<AdjudicationDetailResult[] | null>(null);
+  const [batchDeleteDetails, setBatchDeleteDetails] = useState<AdjudicationDetailResult[] | null>(null);
+
   /** 本次会话中已采信的组 ID 集合（队列里即时标 ✓ 并变淡） */
   const [sessionDone, setSessionDone] = useState<ReadonlySet<string>>(new Set());
   /** 底部即时撤销条 */
@@ -333,6 +659,17 @@ export default function PriceAdjudicationView({
         .sort((a, b) => a.sort - b.sort)
         .map((r) => ({ value: r.country_code, label: r.country_name })),
     [configVersion],
+  );
+  const brandOpts = useMemo(
+    () => productOptionsFor(filters.国家编码 ?? '').map((b) => ({ value: b.value, label: brandLabelOf(b.value), title: b.value })),
+    [filters.国家编码, configVersion],
+  );
+  const platformOpts = useMemo(
+    () =>
+      [...new Set(dimChannel.filter((c) => !filters.国家编码 || c.country_code === filters.国家编码).map((c) => c.platform))]
+        .sort()
+        .map((p) => ({ value: p, label: p })),
+    [filters.国家编码, configVersion],
   );
 
   const loadedCountRef = useRef(0);
@@ -365,6 +702,12 @@ export default function PriceAdjudicationView({
         onStatsReadyRef.current?.(res.stats);
         setItems((prev) => (append ? [...prev, ...res.items] : res.items));
         if (!append) {
+          const validIds = new Set(res.items.map((x) => x.id));
+          setSelectedGroupIds((prev) => {
+            if (!prev.size) return prev;
+            const kept = new Set([...prev].filter((id) => validIds.has(id)));
+            return kept.size === prev.size ? prev : kept;
+          });
           setSelectedId((prevSel) => {
             if (prevSel && res.items.some((x) => x.id === prevSel)) return prevSel;
             return res.items[0]?.id ?? null;
@@ -385,6 +728,8 @@ export default function PriceAdjudicationView({
   useEffect(() => {
     const filterChanged = prevFilterSigRef.current !== filterSig;
     prevFilterSigRef.current = filterSig;
+    detailCacheRef.current.clear();
+    if (filterChanged) setSelectedGroupIds(new Set());
     const keepLimit = filterChanged ? QUEUE_PAGE_SIZE : Math.max(QUEUE_PAGE_SIZE, loadedCountRef.current);
     void loadQueue(0, false, keepLimit);
   }, [loadQueue, filterSig, reloadToken]);
@@ -399,6 +744,7 @@ export default function PriceAdjudicationView({
     try {
       const res = await fetchAdjudicationDetail(groupId);
       if (seq !== detailReqRef.current) return;
+      detailCacheRef.current.set(groupId, res);
       setDetail(res);
       // 默认选中当前取价候选（已采信 > 规则取价 > 第 0 条）
       const defaultIdx = Math.max(
@@ -536,6 +882,226 @@ export default function PriceAdjudicationView({
     }
   }, [undoToast, busy, loadDetail, onMutated, message]);
 
+  const toggleGroupCheck = useCallback((groupId: string, checked: boolean): void => {
+    setSelectedGroupIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(groupId);
+      else next.delete(groupId);
+      return next;
+    });
+  }, []);
+
+  /** 确保所选全部取价组的详情已拉取（并发上限 4） */
+  const ensureSelectedDetails = useCallback(
+    async (ids: string[]): Promise<AdjudicationDetailResult[]> => {
+      const byId = new Map<string, AdjudicationDetailResult>();
+      const missing: string[] = [];
+      for (const gid of ids) {
+        if (detail && detail.group.id === gid) {
+          detailCacheRef.current.set(gid, detail);
+          byId.set(gid, detail);
+        } else if (detailCacheRef.current.has(gid)) {
+          byId.set(gid, detailCacheRef.current.get(gid)!);
+        } else {
+          missing.push(gid);
+        }
+      }
+      if (missing.length > 0) {
+        let cursor = 0;
+        const worker = async (): Promise<void> => {
+          while (cursor < missing.length) {
+            const gid = missing[cursor++];
+            const res = await fetchAdjudicationDetail(gid);
+            detailCacheRef.current.set(gid, res);
+            byId.set(gid, res);
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, missing.length) }, worker));
+      }
+      return ids.map((id) => byId.get(id)).filter((d): d is AdjudicationDetailResult => Boolean(d));
+    },
+    [detail],
+  );
+
+  const selectedIdList = useMemo(() => items.filter((it) => selectedGroupIds.has(it.id)).map((it) => it.id), [items, selectedGroupIds]);
+
+  const handleBatchAdoptRule = async (): Promise<void> => {
+    if (!canEdit || !selectedIdList.length || batchBusy) return;
+    setBatchBusy('adopt');
+    try {
+      const details = await ensureSelectedDetails(selectedIdList);
+      const patchById = new Map<string, TableRow>();
+      const adoptedIds = new Set<string>();
+      for (const d of details) {
+        const ruleCand =
+          d.candidates.find((c) => c.isRulePicked) ??
+          d.candidates.find((c) => c.rowId === d.group.rulePickedRowId) ??
+          d.candidates.find((c) => c.isPicked);
+        if (!ruleCand?.rowId) continue;
+        adoptedIds.add(d.group.id);
+        for (const c of d.candidates) {
+          if (c.rowId && c.rowId !== ruleCand.rowId && c.trusted) {
+            patchById.set(c.rowId, { 行ID: c.rowId, 采信: '' });
+          }
+        }
+        if (!ruleCand.trusted) {
+          patchById.set(ruleCand.rowId, { 行ID: ruleCand.rowId, 采信: '是' });
+        }
+      }
+      const upserts = [...patchById.values()];
+      if (!upserts.length) {
+        message.info('所选取价组已全部采信规则价');
+        return;
+      }
+      await writeRows('价格主表', upserts, [], `批量采信规则价-${adoptedIds.size}组`, { patch: true });
+      const refreshed = await refreshPack();
+      setSessionDone((prev) => new Set([...prev, ...adoptedIds]));
+      setSelectedGroupIds(new Set());
+      detailCacheRef.current.clear();
+      message.success(`已批量采信 ${adoptedIds.size} 组规则价${refreshNote(refreshed)}`);
+      onMutated();
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
+  const openBatchEdit = async (): Promise<void> => {
+    if (!canEdit || !selectedIdList.length || batchBusy) return;
+    setBatchBusy('open-edit');
+    try {
+      const details = await ensureSelectedDetails(selectedIdList);
+      setBatchEditDetails(details);
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
+  const handleBatchIgnore = async (): Promise<void> => {
+    const note = batchIgnoreNote.trim();
+    if (!canEdit || !selectedIdList.length || !note || batchBusy) return;
+    setBatchIgnoreOpen(false);
+    setBatchBusy('ignore');
+    try {
+      const details = await ensureSelectedDetails(selectedIdList);
+      const seen = new Set<string>();
+      const issueIds: string[] = [];
+      for (const d of details) {
+        for (const iss of d.issues) {
+          if (!iss.id || seen.has(iss.id)) continue;
+          seen.add(iss.id);
+          issueIds.push(iss.id);
+        }
+      }
+      if (!issueIds.length) {
+        message.info('所选取价组当前没有可忽略的异常记录');
+        return;
+      }
+      const out = await ignoreIssuesBatch(issueIds, note);
+      setSelectedGroupIds(new Set());
+      detailCacheRef.current.clear();
+      message.success(`已批量忽略 ${out.ignored} 条异常`);
+      onMutated();
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
+  const handleBatchRecrawl = async (): Promise<void> => {
+    if (!canEdit || !selectedIdList.length || batchBusy) return;
+    setBatchBusy('recrawl');
+    try {
+      const details = await ensureSelectedDetails(selectedIdList);
+      let existing: Set<string> | null = null;
+      try {
+        existing = new Set((await fetchAllRows('补采任务', { filters: { 状态: '待补采' } })).rows.map(taskLocateKey));
+      } catch {
+        /* 读取已有待补采任务失败时仅批内去重 */
+      }
+      const seen = new Set<string>();
+      const tasks: TableRow[] = [];
+      let skipped = 0;
+      for (const d of details) {
+        const picked = d.candidates.find((c) => c.isPicked) ?? d.candidates[0];
+        if (!picked?.row) continue;
+        const row = picked.row;
+        const task: TableRow = { 备注: '' };
+        for (const c of RECRAWL_COPY_COLS) task[c] = row[c] ?? '';
+        task['创建时间'] = localStamp();
+        task['状态'] = '待补采';
+        task['原因'] = coreLabelsOf(d.group.anomalyKinds).join('、') || '裁决台批量重新采集并补录';
+        task['关联行ID'] = row['行ID'] ?? '';
+        const k = taskLocateKey(task);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        if (existing?.has(k)) {
+          skipped += 1;
+          continue;
+        }
+        tasks.push(task);
+      }
+      if (!tasks.length) {
+        message.info(skipped ? '所选取价组均已有待补采任务' : '没有可生成补采任务的取价组');
+        return;
+      }
+      await writeRows('补采任务', tasks, [], `裁决台批量补采-${tasks.length}组`);
+      setSelectedGroupIds(new Set());
+      message.success(`已批量生成 ${tasks.length} 条补采任务${skipped ? `（另有 ${skipped} 组已有待补采任务）` : ''}`);
+      onMutated();
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
+  const openBatchDelete = async (): Promise<void> => {
+    if (!canEdit || !selectedIdList.length || batchBusy) return;
+    setBatchBusy('open-delete');
+    try {
+      const details = await ensureSelectedDetails(selectedIdList);
+      setBatchDeleteDetails(details);
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
+  const batchDeleteRowIds = useMemo(() => {
+    if (!batchDeleteDetails) return [];
+    const ids = new Set<string>();
+    for (const d of batchDeleteDetails) {
+      for (const c of d.candidates) {
+        if (c.rowId) ids.add(c.rowId);
+      }
+    }
+    return [...ids];
+  }, [batchDeleteDetails]);
+
+  const runBatchDelete = async (): Promise<void> => {
+    if (!batchDeleteDetails || !batchDeleteRowIds.length || batchBusy) return;
+    setBatchBusy('delete');
+    try {
+      const out = await writeRows('价格主表', [], batchDeleteRowIds, `批量删异常周-${batchDeleteDetails.length}组`);
+      const refreshed = await refreshPack();
+      setBatchDeleteDetails(null);
+      setSelectedGroupIds(new Set());
+      detailCacheRef.current.clear();
+      message.success(`已删除 ${out.deleted ?? batchDeleteRowIds.length} 条候选行${refreshNote(refreshed)}`);
+      onMutated();
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
   // 键盘快捷键：J / K 切换队列，1–9 选择候选，A 采信
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
@@ -543,7 +1109,7 @@ export default function PriceAdjudicationView({
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === 'INPUT' ||
+        ((target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'checkbox' && (target as HTMLInputElement).type !== 'radio') ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable)
@@ -590,7 +1156,8 @@ export default function PriceAdjudicationView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [items, selectedId, detail, canEdit, selectedCand, handleAdopt]);
 
-  const samePriceActive = queue === 'same_price';
+  const allLoadedSelected = items.length > 0 && items.every((it) => selectedGroupIds.has(it.id));
+  const someLoadedSelected = items.some((it) => selectedGroupIds.has(it.id));
 
   return (
     <div className="lpl-adj-root" data-testid="price-adjudication-view">
@@ -625,18 +1192,6 @@ export default function PriceAdjudicationView({
               </button>
             );
           })}
-          <span className="lpl-adj-sep" aria-hidden />
-          <button
-            type="button"
-            data-testid="adj-queue-same_price"
-            aria-pressed={samePriceActive}
-            className={`lpl-adj-pill lpl-adj-pill-dashed${samePriceActive ? ' is-on' : ''}`}
-            onClick={() => setQueue(samePriceActive ? 'spread' : 'same_price')}
-          >
-            <span>同价候选</span>
-            <b className="tnum">{formatInt(counts.same_price ?? 0)}</b>
-            <span>· {samePriceActive ? '已展开' : '已收起'}</span>
-          </button>
         </div>
 
         <div className="lpl-adj-filters-right">
@@ -647,7 +1202,7 @@ export default function PriceAdjudicationView({
             placeholder="国家"
             aria-label="裁决国家筛选"
             value={filters.国家编码}
-            onChange={(v) => onFiltersChange({ 国家编码: v, 平台: undefined })}
+            onChange={(v) => onFiltersChange({ 国家编码: v, 品牌: undefined, 型号: undefined, 平台: undefined })}
             options={countries}
             showSearch
             optionFilterProp="label"
@@ -663,6 +1218,31 @@ export default function PriceAdjudicationView({
             onChange={(v) => onFiltersChange({ 产业: v })}
             options={ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }))}
             style={{ width: 88 }}
+          />
+          <Select
+            allowClear
+            size="small"
+            popupMatchSelectWidth={false}
+            placeholder="品牌"
+            aria-label="裁决品牌筛选"
+            value={filters.品牌}
+            onChange={(v) => onFiltersChange({ 品牌: v, 型号: undefined })}
+            options={brandOpts}
+            showSearch
+            optionFilterProp="label"
+            style={{ width: 96 }}
+          />
+          <Select
+            allowClear
+            size="small"
+            popupMatchSelectWidth={false}
+            placeholder="平台"
+            aria-label="裁决平台筛选"
+            value={filters.平台}
+            onChange={(v) => onFiltersChange({ 平台: v })}
+            options={platformOpts}
+            showSearch
+            style={{ width: 98 }}
           />
           <Input
             allowClear
@@ -686,6 +1266,104 @@ export default function PriceAdjudicationView({
         </div>
       </div>
 
+      {canEdit && selectedGroupIds.size > 0 && (
+        <div
+          data-testid="adj-batch-bar"
+          role="region"
+          aria-label="批量裁决操作栏"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: space.sm,
+            padding: `${space.xs + 2}px 20px`,
+            background: selectSoft,
+            borderBottom: `1px solid ${color.hairline}`,
+            fontSize: adminFont.body,
+          }}
+        >
+          <span className="tnum" style={{ fontWeight: 600, color: selectSoftInk }}>
+            已选 {formatInt(selectedGroupIds.size)} 组
+          </span>
+          <Button
+            size="small"
+            type="link"
+            style={{ padding: 0, height: 'auto', fontSize: adminFont.body }}
+            disabled={!!batchBusy}
+            onClick={() => setSelectedGroupIds(new Set())}
+          >
+            清空选择
+          </Button>
+          <span style={{ flex: 1 }} />
+          <Button
+            size="small"
+            type="primary"
+            loading={batchBusy === 'adopt'}
+            disabled={!!batchBusy}
+            data-testid="adj-batch-adopt-btn"
+            onClick={() => void handleBatchAdoptRule()}
+          >
+            批量采信规则价
+          </Button>
+          <Button
+            size="small"
+            loading={batchBusy === 'open-edit'}
+            disabled={!!batchBusy}
+            data-testid="adj-batch-edit-btn"
+            onClick={() => void openBatchEdit()}
+          >
+            批量改价
+          </Button>
+          <Popconfirm
+            title="批量忽略所选异常"
+            open={batchIgnoreOpen}
+            onOpenChange={(open) => {
+              if (open) setBatchIgnoreNote('批量人工确认忽略');
+              setBatchIgnoreOpen(open);
+            }}
+            description={
+              <div style={{ width: 260, paddingTop: 4 }} onClick={(e) => e.stopPropagation()}>
+                <Input
+                  size="small"
+                  value={batchIgnoreNote}
+                  onChange={(e) => setBatchIgnoreNote(e.target.value)}
+                  placeholder="忽略备注（必填）"
+                  aria-label="批量忽略备注"
+                  data-testid="adj-batch-ignore-note"
+                />
+              </div>
+            }
+            okText="确认忽略"
+            cancelText="取消"
+            okButtonProps={{ disabled: !batchIgnoreNote.trim(), loading: batchBusy === 'ignore' }}
+            onConfirm={() => void handleBatchIgnore()}
+          >
+            <Button size="small" loading={batchBusy === 'ignore'} disabled={!!batchBusy} data-testid="adj-batch-ignore-btn">
+              批量忽略
+            </Button>
+          </Popconfirm>
+          <Button
+            size="small"
+            loading={batchBusy === 'recrawl'}
+            disabled={!!batchBusy}
+            data-testid="adj-batch-recrawl-btn"
+            onClick={() => void handleBatchRecrawl()}
+          >
+            批量补采
+          </Button>
+          <Button
+            size="small"
+            danger
+            loading={batchBusy === 'open-delete' || batchBusy === 'delete'}
+            disabled={!!batchBusy}
+            data-testid="adj-batch-delete-btn"
+            onClick={() => void openBatchDelete()}
+          >
+            批量删异常周
+          </Button>
+        </div>
+      )}
+
       {queueError && (
         <div style={{ padding: `${space.sm}px ${space.lg}px` }}>
           <Alert
@@ -705,15 +1383,47 @@ export default function PriceAdjudicationView({
       {/* 主工作区：左待裁决队列 + 右裁决面板 */}
       <div className="lpl-adj-split">
         <aside className="lpl-adj-queue" aria-label="待裁决队列" data-testid="adj-queue-list">
-          <div className="lpl-adj-qh">
-            <span style={{ fontWeight: 600, color: color.ink }}>待裁决</span>
-            <span className="tnum" style={{ fontSize: adminFont.body, color: color.mute }}>
-              {formatInt(total)} 组 · {queue === 'spread' ? '按价差降序' : '按周倒序'}
-            </span>
-            <span style={{ flex: 1 }} />
-            <span style={{ fontSize: adminFont.note, color: color.mute }}>
-              <kbd className="lpl-kbd">J</kbd> <kbd className="lpl-kbd">K</kbd> 切换
-            </span>
+          <div className="lpl-adj-qh" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontWeight: 600, color: color.ink }}>待裁决</span>
+              <span className="tnum" style={{ fontSize: adminFont.body, color: color.mute }}>
+                {formatInt(total)} 组 · 按价差 / 周倒序
+              </span>
+              <span style={{ flex: 1 }} />
+              <span style={{ fontSize: adminFont.note, color: color.mute }}>
+                <kbd className="lpl-kbd">J</kbd> <kbd className="lpl-kbd">K</kbd> 切换
+              </span>
+            </div>
+            {canEdit && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6, borderTop: `1px solid ${color.hairline}`, fontSize: adminFont.body }}>
+                <Checkbox
+                  data-testid="adj-select-all"
+                  checked={allLoadedSelected}
+                  indeterminate={someLoadedSelected && !allLoadedSelected}
+                  disabled={items.length === 0 || !!batchBusy}
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      setSelectedGroupIds(new Set(items.map((x) => x.id)));
+                    } else {
+                      setSelectedGroupIds(new Set());
+                    }
+                  }}
+                >
+                  <span style={{ fontSize: adminFont.body, color: color.body }}>全选当前已加载</span>
+                </Checkbox>
+                {selectedGroupIds.size > 0 && (
+                  <Button
+                    size="small"
+                    type="link"
+                    data-testid="adj-clear-select"
+                    style={{ padding: 0, height: 'auto', fontSize: adminFont.body, marginLeft: 'auto' }}
+                    onClick={() => setSelectedGroupIds(new Set())}
+                  >
+                    清空选择
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
 
           {queueLoading ? (
@@ -723,7 +1433,7 @@ export default function PriceAdjudicationView({
           ) : items.length === 0 ? (
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={queue === 'spread' ? '当前筛选下没有候选有价差的取价组' : '当前队列暂无待处理取价组'}
+              description={queue === 'outlier' ? '当前筛选下没有离均值差过大的取价组' : '当前队列暂无待处理取价组'}
               style={{ margin: '48px 16px' }}
             />
           ) : (
@@ -732,15 +1442,43 @@ export default function PriceAdjudicationView({
                 const active = it.id === selectedId;
                 const done = it.hasAdopted || sessionDone.has(it.id);
                 const highSpread = it.spreadPct > 10;
+                const checked = selectedGroupIds.has(it.id);
+                const coreLabels = coreLabelsOf(it.anomalyKinds);
                 return (
-                  <button
+                  <div
                     key={it.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     data-testid={`adj-item-${it.id}`}
                     data-active={active || undefined}
                     className={`lpl-adj-item${active ? ' is-on' : ''}${done ? ' is-done' : ''}`}
+                    style={{
+                      boxSizing: 'border-box',
+                      gridTemplateColumns: canEdit ? 'auto auto minmax(0, 1fr) auto' : 'auto minmax(0, 1fr) auto',
+                    }}
                     onClick={() => setSelectedId(it.id)}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedId(it.id);
+                      }
+                    }}
                   >
+                    {canEdit && (
+                      <span
+                        style={{ gridRow: '1 / 3', alignSelf: 'center', display: 'inline-flex', alignItems: 'center' }}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                      >
+                        <Checkbox
+                          checked={checked}
+                          aria-label={`选择 ${it.displayName || it.model}`}
+                          data-testid={`adj-check-${it.id}`}
+                          onChange={(e) => toggleGroupCheck(it.id, e.target.checked)}
+                        />
+                      </span>
+                    )}
                     <span className="lpl-adj-wk tnum" title={it.week}>{shortWeek(it.week)}</span>
                     <span className="lpl-adj-title" title={`${fullModelName(it.brand, it.displayName)} ${it.config}`}>
                       {fullModelName(it.brand, it.displayName)}
@@ -752,11 +1490,11 @@ export default function PriceAdjudicationView({
                     >
                       {done ? '✓ 已采信' : it.spreadPct > 0 ? `±${it.spreadPct.toFixed(1)}%` : `${it.candidateCount} 候选`}
                     </span>
-                    <span className="lpl-adj-meta">
+                    <span className="lpl-adj-meta" style={canEdit ? { gridColumn: '3 / -1' } : undefined}>
                       {it.countryName} · {it.platform} · {it.candidateCount} 个候选
-                      {it.anomalyLabels.length > 0 ? ` · ${it.anomalyLabels.join(' · ')}` : ''}
+                      {coreLabels.length > 0 ? ` · ${coreLabels.join(' · ')}` : ''}
                     </span>
-                  </button>
+                  </div>
                 );
               })}
               {items.length < total && (
@@ -796,7 +1534,7 @@ export default function PriceAdjudicationView({
                   <span>{fullModelName(detail.group.brand, detail.group.displayName)}</span>
                   {detail.group.config && <span style={{ fontWeight: 400, color: color.mute }}>{detail.group.config}</span>}
                   <span className="lpl-adj-tag tnum">{detail.group.week}</span>
-                  {detail.group.anomalyLabels.map((lb) => (
+                  {coreLabelsOf(detail.group.anomalyKinds).map((lb) => (
                     <span key={lb} className="lpl-adj-tag">{lb}</span>
                   ))}
                   {detail.group.hasAdopted && <StatusTag tone="new">已采信</StatusTag>}
@@ -992,6 +1730,37 @@ export default function PriceAdjudicationView({
           </>
         )}
       </div>
+
+      {batchEditDetails && (
+        <BatchPriceEditModal
+          details={batchEditDetails}
+          onClose={() => setBatchEditDetails(null)}
+          onSaved={() => {
+            setBatchEditDetails(null);
+            setSelectedGroupIds(new Set());
+            detailCacheRef.current.clear();
+            onMutated();
+          }}
+        />
+      )}
+
+      <Modal
+        title="批量删异常周"
+        open={!!batchDeleteDetails}
+        onCancel={() => !batchBusy && setBatchDeleteDetails(null)}
+        okText="确认删除"
+        cancelText="取消"
+        okButtonProps={{ danger: true, loading: batchBusy === 'delete' }}
+        onOk={() => void runBatchDelete()}
+        destroyOnHidden
+      >
+        {batchDeleteDetails && (
+          <div data-testid="adj-batch-delete-modal" style={{ fontSize: adminFont.body, color: color.body }}>
+            将删除所选 <b className="tnum">{batchDeleteDetails.length}</b> 个取价组的全部{' '}
+            <b className="tnum">{batchDeleteRowIds.length}</b> 条候选行数据，删除前服务器会自动备份。
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

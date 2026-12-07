@@ -93,8 +93,8 @@ def fixture_tables():
     timet = [dict(blank('时间匹配'), 行ID=f'W{i + 1:07d}', 周=w, **{'起始日(周一)': s, '结束日(周日)': e}, 月='202611', 季='2026Q4')
              for i, (w, s, e) in enumerate([('2026W46', '2026-11-09', '2026-11-15'), ('2026W47', '2026-11-16', '2026-11-22'),
                                             ('2026W48', '2026-11-23', '2026-11-29')])]
-    country = [dict(blank('国家默认平台'), 行ID='C0000001', 国家编码='SA', 国家名='沙特', 默认平台='', **{'默认主品·手机': ''}),
-               dict(blank('国家默认平台'), 行ID='C0000002', 国家编码='DE', 国家名='德国', 默认平台='Amazon', **{'默认主品·手机': ''})]
+    country = [dict(blank('国家默认平台'), 行ID='C0000001', 国家编码='SA', 国家名='沙特', 默认平台=''),
+               dict(blank('国家默认平台'), 行ID='C0000002', 国家编码='DE', 国家名='德国', 默认平台='Amazon')]
     sales = [dict(blank('销量表'), 行ID='S0000001', 周='2026W48', 国家='SA', 产业='手机', 品牌='HUAWEI', 型号='Pura 80',
                   配置1='12+256GB', 销量='120', 来源='模拟')]
     links = [dict(blank('链接运营表'), 行ID='L0000001', 国家='SA', 产业='手机', 平台='Amazon', 品牌='HUAWEI', 型号='Pura 80',
@@ -104,7 +104,8 @@ def fixture_tables():
                     品牌='HUAWEI', 型号='Pura 80', 配置1='12+256GB', 平台='Amazon', 周='2026W46', 原因='该周价格缺失',
                     状态='待补采', 关联行ID='', 备注='')]
     return {'价格主表': price, '产品树': tree, '对标表': bench, '大促表': promo, '档位阶梯': ladder, '时间匹配': timet,
-            '国家默认平台': country, '销量表': sales, '链接运营表': links, '对比品牌配置': brand_order, '补采任务': recrawl}
+            '国家默认平台': country, '国家产业默认呈现': [], '销量表': sales, '链接运营表': links,
+            '对比品牌配置': brand_order, '补采任务': recrawl}
 
 
 def write_fixture(data_dir):
@@ -347,12 +348,13 @@ class PackBuilderTest(TempDataTest):
         self.assertEqual(regions['SA']['default_platform'], 'Amazon')
         self.assertEqual(regions['DE']['default_platform'], 'Amazon')
         self.assertEqual([r['country_code'] for r in pack['dims']['region']], ['SA', 'DE'])
-        # 待 Eason 定（审计 F-37）：默认主品置空时的兜底 = 该国我司该产业成交价(美元)中位最高的型号（Mate 70 > Pura 80）。
-        # 这里只锁现状；兜底该是「最贵 / 价格行数最多 / 留空让前端不预选」由 Eason 定，定之前不改口径。
+        # 国家产业默认呈现为空时的兜底 = 该国我司该产业成交价(美元)中位最高的型号（Mate 70 > Pura 80）
         self.assertEqual(regions['SA']['default_own_models']['phone'], 'own-huawei-mate-70')
-        rows = fixture_tables()['国家默认平台']
-        rows[0]['默认主品·手机'] = 'Pura 80'
-        T.save_table(self.dir, '国家默认平台', T.TABLES['国家默认平台']['columns'], rows)
+        blank_pres = {c: '' for c in T.TABLES['国家产业默认呈现']['columns']}
+        pres_rows = [dict(blank_pres, 行ID='V0000001', 国家编码='SA', 产业='手机', 组序='1',
+                          主品牌='HUAWEI', 主型号='Pura 80', 主配置1='12+256GB',
+                          默认竞品='SAMSUNG|Galaxy S25|12+256GB')]
+        T.save_table(self.dir, '国家产业默认呈现', T.TABLES['国家产业默认呈现']['columns'], pres_rows)
         pack, _ = self.build()
         self.assertEqual(pack['dims']['region'][0]['default_own_models']['phone'], 'own-huawei-pura-80')
         self.assertNotIn('phone', pack['dims']['region'][1]['default_own_models'])  # DE 无我司手机

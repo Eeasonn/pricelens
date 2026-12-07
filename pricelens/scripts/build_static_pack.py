@@ -4,11 +4,11 @@
 打包规则与服务器同一份（server/pack_builder.py），所以静态版与服务器版看到的是同一份数据。
 
 产出（全部覆盖写）：
-  dim_region / dim_product / dim_channel / dim_time / dim_fx / dim_promo / dim_benchmark / dim_tier / dim_brandOrder .json
+  dim_region / dim_product / dim_channel / dim_time / dim_fx / dim_promo / dim_benchmark / dim_tier / dim_brandOrder / dim_default_presentation .json
   fact_pack_gzip.b64.txt         事实列式包（与服务器包 factPackB64 相同）
   sales_prevgen_gzip.b64.txt     销量（列式）+ 上一代映射
   tables_static_gzip.b64.txt     管理台只读查看用的原表行（产品树 / 对标 / 大促 / 链接运营 / 国家默认平台 /
-                                 对比品牌配置 / 档位阶梯 / 时间匹配；前端按需 import，不进首屏）
+                                 国家产业默认呈现 / 对比品牌配置 / 档位阶梯 / 时间匹配；前端按需 import，不进首屏）
   meta.json                      生成时间（带时区）、tablesVersion、来源提交与 PackBuilder meta 全量
 用法：python3 -X utf8 scripts/build_static_pack.py [表目录]
 """
@@ -28,7 +28,8 @@ sys.path.insert(0, os.path.join(ROOT, 'server'))
 import pack_builder  # noqa: E402
 from tables import COLUMN_ALIASES, TABLES, read_table  # noqa: E402
 
-STATIC_TABLES = ('产品树', '对标表', '大促表', '链接运营表', '国家默认平台', '对比品牌配置', '档位阶梯', '时间匹配')
+STATIC_TABLES = ('产品树', '对标表', '大促表', '链接运营表', '国家默认平台', '国家产业默认呈现', '对比品牌配置', '档位阶梯', '时间匹配')
+DIM_FILENAMES = {'defaultPresentation': 'dim_default_presentation.json'}
 
 
 def load_table_from_dir(tables_dir, table):
@@ -85,7 +86,8 @@ def main():
     pack = pack_builder.PackBuilder().build(tables)
     out = os.path.join(ROOT, 'src', 'data')
     for name, value in pack['dims'].items():
-        write(os.path.join(out, f'dim_{name}.json'), json.dumps(value, ensure_ascii=False, separators=(',', ':')))
+        fname = DIM_FILENAMES.get(name, f'dim_{name}.json')
+        write(os.path.join(out, fname), json.dumps(value, ensure_ascii=False, separators=(',', ':')))
     write(os.path.join(out, 'fact_pack_gzip.b64.txt'), pack['factPackB64'] + '\n')
     write(os.path.join(out, 'sales_prevgen_gzip.b64.txt'),
           gz_b64({'tablesVersion': pack['tablesVersion'], 'sales': pack_builder.columnar_sales(pack['sales']), 'prevGen': pack['prevGen']}) + '\n')

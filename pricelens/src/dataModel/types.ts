@@ -38,6 +38,18 @@ export interface DimBrandOrder {
   brands: string[];
 }
 
+/** 分国分产业默认呈现（「国家产业默认呈现」表打包结果，2026-12-07） */
+export interface DimDefaultPresentation {
+  country_code: string;
+  industry: Industry;
+  sort: number;
+  own_model_id: string;
+  own_romram: string;
+  own_sku_ids: string[];
+  competitor_sku_ids: string[];
+  note?: string;
+}
+
 /** §7.1 SKU（颜色级）产品主数据；romram = 配置（手机/平板 RAM+ROM；平板带尺寸/联网；穿戴带表盘尺寸/蜂窝；音频 '—'） */
 export interface DimProduct {
   sku_id: string; // `${own|cmp}-${brand}-${model}__${config}__${color}`
