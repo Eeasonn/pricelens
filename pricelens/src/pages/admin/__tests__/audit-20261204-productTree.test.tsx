@@ -394,13 +394,14 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
     );
 
     const viewSeg = await screen.findByTestId('coverage-view-mode');
+    expect(screen.getByTestId('quick-io-产品树')).toBeTruthy();
     fireEvent.click(within(viewSeg).getByText('明细表格'));
 
     const table = await screen.findByTestId('coverage-link-detail-table');
     expect(table.textContent).toContain('L0000001');
     expect(table.textContent).toContain('L0000002');
     expect(screen.getByTestId('quick-io-链接运营表')).toBeTruthy();
-    expect(screen.getByTestId('quick-io-产品树')).toBeTruthy();
+    expect(screen.queryByTestId('quick-io-产品树')).toBeNull();
     expect(screen.getByTestId('sync-links-btn')).toBeTruthy();
 
     // 单链接展示「商品链接」与「自动」来源标签

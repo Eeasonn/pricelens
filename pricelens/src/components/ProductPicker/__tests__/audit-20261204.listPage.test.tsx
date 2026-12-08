@@ -69,23 +69,26 @@ describe('列表态不分页（原 D-22 · 翻页越界）', () => {
     expect(list.parentElement!.className).toBe('lpl-vbar-row'); // 溢出时右侧是同款纵向滑动块的那一栏
   });
 
-  it('删掉一组再撤销：卡片数随之减、增，只要还有产品组就不出现空态文案', async () => {
+  it('删掉一组再撤销：暂存卡片数随之减、增，点「应用」才写入；只要还有产品组就不出现空态文案', async () => {
     mountFlyout();
     await seedFourGroups();
     fireEvent.click(screen.getAllByTestId('group-delete')[0]);
     await waitFor(() => {
-      if (latest!.mains.length !== 3) throw new Error('没有删掉');
-    });
-    await waitFor(() => {
       if (screen.getAllByTestId('group-card').length !== 3) throw new Error(`列表上有 ${screen.getAllByTestId('group-card').length} 张卡（应为 3）`);
     });
+    expect(latest!.mains.length).toBe(4); // 未点应用前不写回全局状态
     expect(screen.queryByText('该显示依据下没有可列的产品')).toBeNull();
 
     fireEvent.click(within(screen.getByTestId('mains-undo')).getByRole('button', { name: '撤销' }));
     await waitFor(() => {
-      if (latest!.mains.length !== 4) throw new Error('没有撤销');
+      if (screen.getAllByTestId('group-card').length !== 4) throw new Error(`撤销后列表应恢复为 4 张卡`);
     });
-    expect(screen.getAllByTestId('group-card')).toHaveLength(4);
     expect(screen.queryByText('该显示依据下没有可列的产品')).toBeNull();
+
+    // 再删 1 组并点击「应用」：真正写入全局选品
+    fireEvent.click(screen.getAllByTestId('group-delete')[0]);
+    await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(3));
+    fireEvent.click(screen.getByTestId('picker-list-apply'));
+    await waitFor(() => expect(latest!.mains.length).toBe(3));
   });
 });

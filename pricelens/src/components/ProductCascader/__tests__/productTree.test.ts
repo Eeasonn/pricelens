@@ -125,7 +125,7 @@ describe('buildProductTree（统一产品树）', () => {
 
 });
 
-describe('searchProductTree（搜索剪枝）', () => {
+describe('searchProductTree（仅按型号搜索剪枝）', () => {
   const tree = buildProductTree('phone', 'RU');
 
   it('型号名命中：保留品牌→系列祖先链，只留命中型号', () => {
@@ -135,10 +135,11 @@ describe('searchProductTree（搜索剪枝）', () => {
     expect(hit[0].series.every((s) => s.title === 'Galaxy S')).toBe(true);
   });
 
-  it('系列名命中：整系列型号保留', () => {
+  it('型号前缀模糊命中：仅保留型号名包含查询的型号', () => {
     const hit = searchProductTree(tree, 'iPhone 17');
     expect(hit[0].key).toBe('APPLE');
     expect(hit[0].series.some((s) => s.models.length > 1)).toBe(true);
+    expect(hit.every((b) => b.series.every((s) => s.models.every((m) => m.label.toLowerCase().includes('iphone 17'))))).toBe(true);
   });
 
   it('无命中返回空数组；空 query 返回原树', () => {
@@ -146,7 +147,14 @@ describe('searchProductTree（搜索剪枝）', () => {
     expect(searchProductTree(tree, '  ')).toBe(tree);
   });
 
-  it('容量命中：型号名不含搜索词时，只保留匹配的配置', () => {
+  it('品牌与容量不命中：仅搜型号，品牌/系列/容量均不匹配', () => {
+    expect(searchProductTree(tree, ownBrand())).toEqual([]);
+    const nonModelSeries = tree
+      .flatMap((b) => b.series)
+      .find((s) => s.models.every((m) => !m.label.toLowerCase().includes(s.title.toLowerCase())));
+    if (nonModelSeries) {
+      expect(searchProductTree(tree, nonModelSeries.title)).toEqual([]);
+    }
     const sample = tree
       .flatMap((b) => b.series)
       .flatMap((s) => s.models)
@@ -155,22 +163,7 @@ describe('searchProductTree（搜索剪枝）', () => {
     const rom = sample!.romrams.find((r) => r.romram !== '—' && /\d/.test(r.romram))!;
     const q = rom.romram.replace(/\s+/g, '');
     const hit = searchProductTree(tree, q);
-    expect(hit.length).toBeGreaterThan(0);
-    let sawConfigMatch = false;
-    for (const b of hit) {
-      for (const s of b.series) {
-        for (const m of s.models) {
-          const nameHit = b.title.toLowerCase().includes(q.toLowerCase())
-            || s.title.toLowerCase().includes(q.toLowerCase())
-            || m.label.toLowerCase().includes(q.toLowerCase());
-          if (nameHit) continue;
-          sawConfigMatch = true;
-          expect(m.romrams.length).toBeGreaterThan(0);
-          expect(m.romrams.every((r) => r.romram.toLowerCase().replace(/\s+/g, '').includes(q.toLowerCase()))).toBe(true);
-        }
-      }
-    }
-    expect(sawConfigMatch).toBe(true);
+    expect(hit.every((b) => b.series.every((s) => s.models.every((m) => m.label.toLowerCase().replace(/\s+/g, '').includes(q.toLowerCase()))))).toBe(true);
   });
 });
 
@@ -227,8 +220,9 @@ describe('档位筛选（第一百二十三轮：tier_by_country 配置级档位
 
   it('档位筛选与树内搜索叠加（先档位后搜索）', () => {
     const filtered = filterProductTreeByTier(tree, tier, 'RU');
-    const searched = searchProductTree(filtered, ownBrand());
-    expect(searched.some((b) => b.key === ownBrand())).toBe(true);
+    const ownModel = filtered.find((b) => b.key === ownBrand())!.series[0].models[0];
+    const searched = searchProductTree(filtered, ownModel.label);
+    expect(searched.some((b) => b.key === ownBrand() && b.series.some((s) => s.models.some((m) => m.modelId === ownModel.modelId)))).toBe(true);
   });
 });
 

@@ -124,7 +124,7 @@ describe('线型接线：buildOption / buildLabelPlan', () => {
   });
 });
 
-describe('legendSearchMatch（图例搜索）', () => {
+describe('legendSearchMatch（图例搜索 · 仅搜型号）', () => {
   const s = mkSeries({
     key: 'cmp-samsung-s26__12+256GB',
     brand: 'SAMSUNG',
@@ -132,11 +132,14 @@ describe('legendSearchMatch（图例搜索）', () => {
     points: [PT({ price: 1 })],
   });
 
-  it('按品牌 / 产品名 / 配置命中，大小写与空白不敏感；不相关词不命中；空查询全命中', () => {
+  it('仅按型号名命中，大小写与空白不敏感；品牌与容量不命中；空查询全命中', () => {
     expect(legendSearchMatch(s, '')).toBe(true);
-    expect(legendSearchMatch(s, 'samsung')).toBe(true);
     expect(legendSearchMatch(s, 'GALAXY')).toBe(true);
-    expect(legendSearchMatch(s, '256GB')).toBe(true); // 「256GB」对得上「12+256 GB」
+    expect(legendSearchMatch(s, 's26')).toBe(true);
+    expect(legendSearchMatch(s, 'galaxy s26')).toBe(true);
+    expect(legendSearchMatch(s, 'samsung')).toBe(false);
+    expect(legendSearchMatch(s, '256GB')).toBe(false);
+    expect(legendSearchMatch(s, '12+256')).toBe(false);
     expect(legendSearchMatch(s, '  s26   12+512 ')).toBe(false);
     expect(legendSearchMatch(s, 'apple')).toBe(false);
   });

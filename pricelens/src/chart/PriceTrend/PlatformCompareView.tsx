@@ -192,7 +192,7 @@ function SelectedProductSwitch({
       onOpenChange={setOpen}
       arrow={false}
       placement="bottomLeft"
-      styles={{ body: { padding: 6, width: 'max-content', minWidth: 180, maxWidth: 320 } }}
+      styles={{ body: { padding: 6, width: 'max-content', minWidth: 220, maxWidth: 440 } }}
       content={
         <div role="listbox" aria-label="已选产品" style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 320, overflowY: 'auto' }}>
           {options.map((opt) => {
@@ -808,7 +808,7 @@ export default function PlatformCompareView(props: {
           })}
           <AddShopPill cc={cc} shops={shops} onToggle={toggleShop} onRestoreDefault={restoreDefault} />
         </div>
-        {/* 返回入口（189 定版）：外层顶部右侧对齐产品选择器，不因平台 chip 换行被拖下去 */}
+        {/* 返回入口（189 定版）：按钮态显著可辨认，保留精确文案 */}
         <span style={{ marginLeft: 'auto', alignSelf: 'flex-start', height: 32, flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <button
             type="button"
@@ -816,14 +816,17 @@ export default function PlatformCompareView(props: {
             title="回到多产品对比（多产品 × 主品基准）"
             onClick={() => setPriceSubview('products')}
             style={{
-              border: 'none',
-              background: 'transparent',
+              border: `1px solid ${color.hairline}`,
+              borderRadius: radius.control,
+              background: color.canvas,
               font: 'inherit',
               fontSize: 12,
-              color: color.body,
+              fontWeight: 500,
+              color: color.ink,
               cursor: 'pointer',
               whiteSpace: 'nowrap',
-              padding: '4px 2px',
+              padding: '4px 10px',
+              lineHeight: '20px',
             }}
           >
             ← 返回多产品对比
@@ -912,11 +915,6 @@ export default function PlatformCompareView(props: {
           />
         </div>
       )}
-      {/* 口径注（业务语）。价格口径随「折后价 / RRP」开关（2026-12-04 审计 B-30：此前写死「折后价口径」，
-          而本视图同样响应这个开关） */}
-      <div style={{ fontSize: 11, color: color.mute, marginTop: 8, lineHeight: '17px' }}>
-        平台 chip = 该平台的最低在架价；点 chip 本体（竖线以左）隐藏/恢复折线，行尾筛选图标改选该线的平台，「＋ 添加平台」增减对比线，✕ 移除。{[state.priceTypes.discounted ? '折后价' : null, state.priceTypes.rrp ? 'RRP' : null].filter(Boolean).join(' 与 ') || '折后价'}口径，取所选配置的最低价颜色 SKU；时间范围随看板筛选，图内底色 = 大促档期。
-      </div>
       {shownSeries.length > 0 && winBuckets.length > 0 && (() => {
         const curCode = curCodeOf(state.currency);
         const rrpOnly = !state.priceTypes.discounted && state.priceTypes.rrp;
@@ -935,10 +933,16 @@ export default function PlatformCompareView(props: {
           };
         });
         const onExportPlatform = (): void => {
-          const gran = state.granularity === 'week' ? '周' : state.granularity === 'month' ? '月' : '季';
+          const isWeek = state.granularity === 'week';
+          const gran = isWeek ? '周' : state.granularity === 'month' ? '月' : '季';
           const numOrDash = (v: number | null | undefined): XlsxCell => (v == null || !Number.isFinite(v) ? '—' : { v, f: 'num' });
-          const header: XlsxCell[] = ['平台', '价格类型', ...colHeaders.map((h) => h.full)];
-          const rows: XlsxCell[][] = [header];
+          const headerRows = isWeek ? 2 : 1;
+          const rows: XlsxCell[][] = isWeek
+            ? [
+                ['平台', '价格类型', ...winBuckets.map((b) => rangeBucketLabel('week', b.id, true))],
+                ['', '', ...winBuckets.map((b) => bucketDateText('week', b.xLabel))],
+              ]
+            : [['平台', '价格类型', ...colHeaders.map((h) => h.full)]];
           for (const s of shownSeries) {
             if (state.priceTypes.discounted) {
               rows.push([s.label, `折后价（${curCode}）`, ...s.points.map((pt) => numOrDash(pt.price))]);
@@ -947,9 +951,18 @@ export default function PlatformCompareView(props: {
               rows.push([s.label, `RRP（${curCode}）`, ...s.points.map((pt) => numOrDash(pt.rrp))]);
             }
           }
-          const stamps = winBuckets.map((b) => (state.granularity === 'week' ? rangeBucketLabel('week', b.id, true) : bucketDateText(state.granularity, b.xLabel)));
+          const stamps = winBuckets.map((b) => (isWeek ? rangeBucketLabel('week', b.id, true) : bucketDateText(state.granularity, b.xLabel)));
           const fileName = `多平台对比-${prodTitle || '产品'}-${cc}-${gran}-${stamps[0]}_${stamps[stamps.length - 1]}.xlsx`;
-          downloadXlsx([{ name: '平台价格对比', rows, widths: [22, 16, ...winBuckets.map(() => 14)] }], fileName);
+          downloadXlsx(
+            [{
+              name: '平台价格对比',
+              rows,
+              widths: [22, 16, ...winBuckets.map(() => 14)],
+              headerRows,
+              ...(isWeek ? { merges: [{ s: { r: 0, c: 0 }, e: { r: 1, c: 0 } }, { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } }] } : {}),
+            }],
+            fileName,
+          );
           trackAnalyticsEvent({ type: 'export', page: 'dashboard', country: cc, detail: fileName });
         };
         return (

@@ -181,7 +181,7 @@ describe('AnalyticsPage 审计回归', () => {
 });
 
 describe('BrandOrderPage 审计回归（C-60 / C-02 / C-18）', () => {
-  it('C-60: 默认筛选（产业=手机）下点「新增顺位」立即在表格中显示新行', async () => {
+  it('C-60: 默认筛选（产业=手机）下点「新增规则」立即在表格中显示新行', async () => {
     vi.mocked(fetchAllRows).mockResolvedValue({
       total: 1,
       rows: [{ 行ID: 'D0000001', 国家编码: '', 产业: '平板', 排序: '1', 品牌: 'APPLE', 备注: '平板顺位' }],
@@ -196,7 +196,7 @@ describe('BrandOrderPage 审计回归（C-60 / C-02 / C-18）', () => {
 
     await waitFor(() => expect(fetchAllRows).toHaveBeenCalledWith('对比品牌配置'));
     // 默认产业筛选为「手机」，表里目前 0 条手机配置
-    fireEvent.click(screen.getByRole('button', { name: /新增顺位/ }));
+    fireEvent.click(screen.getByRole('button', { name: /新增规则/ }));
 
     await waitFor(() => {
       expect(screen.getByText('新增')).toBeTruthy();

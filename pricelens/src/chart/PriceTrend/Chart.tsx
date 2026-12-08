@@ -186,6 +186,8 @@ export interface ChartProps {
   /** 空态文案（第一百八十五轮放宽为 ReactNode：调用方可用「主句 + 副句」节点
    *  区分「暂无数据」与「数据加载异常」，沿用同一居中排版） */
   emptyHint?: ReactNode;
+  /** 空态下的快捷行动按钮（例如「选择产品」） */
+  emptyAction?: ReactNode;
   /** 窗口标识（起止下标）；变化 = 重采样换列，锁定列下标失义 → 复位 */
   windowKey?: string;
   /** 外部计算的 Y 轴模型（主图传入，含刷选拖动冻结与伸缩倍率）；缺省内部自适应（迷你图） */
@@ -406,6 +408,8 @@ export interface ChartProps {
   paneLabels?: boolean;
   /** 2026-12-01 深夜 Eason：按品牌分图时，图左侧产品药丸里的品牌名不显示（整列都是同一品牌） */
   hidePillBrand?: boolean;
+  /** 外部统一传入的时间轴抽稀步长（分离面板/品牌分列全行按最窄图对齐用） */
+  xTickStep?: number;
   /** 图层标题版式。'pill'（缺省）= 名称带列内、价格标题贴最高名称药丸上方、销量标题贴量带顶；
    *  'head'（2026-11-07 稳定版三轮）= 标题独占行、左缘 = 图左缘（轴列左缘）：价格标题在图顶行
    *  （调用方 gridTop 须计入 PANE_HEAD_H），销量标题在量带左上、与价格最低刻度字留白；
@@ -488,6 +492,15 @@ const zoneFirstLineOffset = (h: number): number => (ZONE_NAME_LINE_H - h) / 2;
 function tipNameOf(s: Series): string {
   const meta = seriesPillMetaOf(s);
   return meta.brandWord ? [meta.brandWord, meta.name, meta.cfg].filter(Boolean).join(' ') : `${brandLabelOf(s.brand)} ${curveNameOf(s)}`;
+}
+
+/** 鼠标跟随浮卡拆行版本：型号主行 + 配置次行（保持紧凑不拖宽浮卡；兼容维护了传播名的型号） */
+function tipRowPartsOf(s: Series): { title: string; cfg: string } {
+  const meta = seriesPillMetaOf(s);
+  const cfg = meta.cfg || '';
+  if (meta.brandWord) return { title: [meta.brandWord, meta.name].filter(Boolean).join(' '), cfg };
+  if (cfg) return { title: meta.name, cfg };
+  return { title: tipNameOf(s), cfg: '' };
 }
 
 /** 列顶固定带里的产品名：型号 + 配置，不带品牌（Eason 2026-12-02：所有显示模式都不呈现品牌名；色点仍在） */
@@ -818,7 +831,7 @@ function ZoneNamePill(props: {
       {nm.cfgText && (() => {
         const zoneW = props.maxZoneRight != null ? Math.max(80, props.maxZoneRight - Math.max(2, nm.x)) : (nm.maxW ?? 220);
         return (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, maxWidth: zoneW, overflow: 'hidden' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', rowGap: 2, columnGap: 6, maxWidth: zoneW }}>
             <Category1QuickSwitch series={props.series} nodes={props.romramByKey} />
             {rangeValue && <RangeValueText value={rangeValue} />}
           </div>
@@ -1180,13 +1193,14 @@ export default function Chart(props: ChartProps) {
     // 横滚容器拖动不触发任何状态变化 → fixed 卡钉死旧视口位置飘移。悬停存续时
     // 监听 scroll（capture 捕获一切滚动容器），rAF 合帧更新 rect 缓存 + 强制一次
     // 重渲染（卡坐标随缓存重算）；未悬停零开销。
+    // 滚屏刷新 rectCacheRef：未悬停时横滑 / 纵滚同样同步容器坐标，避免先滑后移入坐标错位
     let raf = 0;
     const bump = (): void => {
-      if (!hoverLiveRef.current || raf) return;
+      if (raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
         updateRectCache(); // 缓存随滚动更新（渲染读缓存，不再同步 reflow）
-        setScrollTick((t) => t + 1);
+        if (hoverLiveRef.current) setScrollTick((t) => t + 1);
       });
     };
     window.addEventListener('scroll', bump, true); // capture：页面级+横滚容器全捕获
@@ -1553,8 +1567,9 @@ export default function Chart(props: ChartProps) {
         labelMode,
         gridRight,
         bottomExtra: volBandH, // 第196轮整改5：量带高度 → x 轴线隐藏、时间标签下移
+        xTickStep: props.xTickStep,
       }),
-    [geom, series, priceTypes, granularity, labelPlanView, gridTop, endpointMarks, focusKey, litKeys, lineShape, props.showXLabels, labelMode, gridRight, volBandH, props.solidMissingBridge, props.carrySingleGap],
+    [geom, series, priceTypes, granularity, labelPlanView, gridTop, endpointMarks, focusKey, litKeys, lineShape, props.showXLabels, labelMode, gridRight, volBandH, props.solidMissingBridge, props.carrySingleGap, props.xTickStep],
   );
 
   // ---- setOption / resize ----
@@ -1696,7 +1711,7 @@ export default function Chart(props: ChartProps) {
     // 菜单项 / 名称药丸等按钮与链接）= 操作该控件，不是点空白图面。此前这两类按下再松开都会把
     // 已提交的选区清掉
     if (e.button !== 0) return;
-    if ((e.target as Element | null)?.closest?.('button, a, input, [role="menu"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [data-ruler-handle], [data-testid="range-summary-card"], .ant-popover, [data-testid="offer-popover"], [data-testid="promo-event-card"]')) return;
+    if ((e.target as Element | null)?.closest?.('button, a, input, [role="menu"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [data-ruler-handle], [data-testid="range-summary-card"], .ant-popover, [data-testid="promo-event-card"]')) return;
     if (!brushEnabled || !geom) return;
     const hit = locate(e);
     if (!hit || hit.my < gridTop) return;
@@ -1751,13 +1766,15 @@ export default function Chart(props: ChartProps) {
   const tipStackRef = useRef<HTMLDivElement | null>(null);
   const tipMainRef = useRef<HTMLDivElement | null>(null);
   const tipMiniRef = useRef<HTMLDivElement | null>(null);
-  const [tipStack, setTipStack] = useState<{ main: number; mini: number }>({ main: 0, mini: 0 });
+  const [tipStack, setTipStack] = useState<{ main: number; mini: number; mainW: number }>({ main: 0, mini: 0, mainW: 0 });
   useLayoutEffect(() => {
-    const main = tipMainRef.current?.getBoundingClientRect().height ?? 0;
+    const mainRect = tipMainRef.current?.getBoundingClientRect();
+    const main = mainRect?.height ?? 0;
+    const mainW = mainRect?.width ?? 0;
     const mini = tipMiniRef.current?.getBoundingClientRect().height ?? 0;
-    setTipStack((prev) => (prev.main === main && prev.mini === mini ? prev : { main, mini }));
+    setTipStack((prev) => (prev.main === main && prev.mini === mini && prev.mainW === mainW ? prev : { main, mini, mainW }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hoverIdx, props.crosshairIdx, series, priceTypes, props.tipMode, props.tipDiffBaseKey, litKeys, tipBandOn, props.marginMiniOn, props.margins, granularity, currency, tipBandRows, hoverY == null]);
+  }, [hoverIdx, props.crosshairIdx, series, priceTypes, props.tipMode, props.tipDiffBaseKey, props.enableOffer, litKeys, tipBandOn, props.marginMiniOn, props.margins, granularity, currency, tipBandRows, hoverY == null]);
   // 有系列但所有点都缺价时也进入空态，不显示一张只有 0–100 轴的空白图。
   const hasRenderableData = series.some((item) => item.points.some((point) => primaryPriceOf(point, priceTypes) != null))
     || (props.volumeOn === true && props.volumes?.some((value) => value != null) === true);
@@ -2117,6 +2134,7 @@ export default function Chart(props: ChartProps) {
     <div
       ref={wrapRef}
       style={{ position: 'relative', width: '100%', height: totalH } as CSSProperties}
+      onMouseEnter={updateRectCache}
       onMouseMove={onMouseMove}
       onMouseLeave={onMouseLeave}
       onMouseDown={onBrushMouseDown}
@@ -2244,7 +2262,18 @@ export default function Chart(props: ChartProps) {
         </svg>
       )}
       {/* ECharts 挂载层：平滑折后价的线体已在下方 SVG 统一绘制，这里保留标签与坐标。 */}
-      <div ref={chartDivRef} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: chartH, zIndex: 1 }} />
+      <div
+        ref={chartDivRef}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          height: chartH,
+          zIndex: 1,
+          pointerEvents: empty || !geom ? 'none' : undefined,
+        }}
+      />
       {/* 第196轮整改5（量层，Eason 领导要求）：价格绘图区下方的销量带——量 Y=0 贴带底、
           最高柱顶 = 价格绘图区底缘，中间无分界线（x 轴线已随 buildOption bottomExtra 隐藏，
           时间标签画到量带之下）。柱模式视觉常量与量价页 VolumeBars 完全一致（柱宽
@@ -2550,9 +2579,16 @@ export default function Chart(props: ChartProps) {
       {(empty || !geom) && (
         <div
           style={{
+            position: 'relative',
+            zIndex: 5,
             height: '100%',
-            display: 'grid',
-            placeItems: 'center',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            padding: '0 16px',
+            textAlign: 'center',
             color: color.mute,
             fontSize: fontSize.bodySm,
           }}
@@ -2560,10 +2596,13 @@ export default function Chart(props: ChartProps) {
           {/* geom=null 且有数据（2026-11-16 审视修复）：此前只渲染空高度 div = 整块
               白卡无任何提示——buildGeom 宽度下限守卫触发（名称带 320 顶格 + 量轴 +
               面板 minWidth 组合）时用户面对无解释的空白。给出可行动的文案。 */}
-          {empty
-            ? props.emptyHint ?? '暂无数据，请先在上方筛选器选择产品'
-            // 第六轮待办⑤：极窄视口的空态与窄图提示同一语言（用户做不了「减少分图列数」这种操作，给可行的两条路）
-            : '窗口较窄：请在电脑端全屏查看，或在下方明细表查看明细'}
+          <span>
+            {empty
+              ? props.emptyHint ?? '暂无数据，请先在上方筛选器选择产品'
+              // 第六轮待办⑤：极窄视口的空态与窄图提示同一语言（用户做不了「减少分图列数」这种操作，给可行的两条路）
+              : '窗口较窄：请在电脑端全屏查看，或在下方明细表查看明细'}
+          </span>
+          {empty && props.emptyAction}
         </div>
       )}
       {geom && (
@@ -2986,22 +3025,33 @@ export default function Chart(props: ChartProps) {
             // 列顶带（58-A）：未悬停 = 窗口内最新一桶；悬停 = 悬停列（或外部联动列）——卡片不动，只换数字
             const ti = tipBandOn ? (tipIdx != null && tipIdx < geom.n ? tipIdx : geom.n - 1) : tipIdx!;
             // 「缺周沿用」（2026-11-28）：该周缺采但被沿用上一周价格 → 行照出（价格 = 上一周）
-            // 并标「沿用」；沿用值不是实采，不参与环比 / 折扣率 / 价差等派生读数
-            const rows = series
-              .map((s) => {
-                const v = primaryPriceOf(s.points[ti], priceTypes);
-                if (v != null) return { s, v, carried: false };
-                if (!carriedBySeries.get(s.key)?.has(ti)) return null;
+            // 并标「沿用」；沿用值不是实采，不参与环比 / 折扣率 / 价差等派生读数；
+            // 列顶带模式下有采数/沿用数在前按价格降序，同列内当周缺采款附在末尾标灰「—」，避免列顶卡平白少行留白
+            type TipRowItem = { s: (typeof series)[number]; v: number | null; carried: boolean; absent: boolean };
+            const pricedRows: TipRowItem[] = [];
+            const absentRows: TipRowItem[] = [];
+            for (const s of series) {
+              const v = primaryPriceOf(s.points[ti], priceTypes);
+              if (v != null) {
+                pricedRows.push({ s, v, carried: false, absent: false });
+                continue;
+              }
+              if (carriedBySeries.get(s.key)?.has(ti)) {
                 const held = primaryPriceOf(s.points[ti - 1], priceTypes);
-                return held != null ? { s, v: held, carried: true } : null;
-              })
-              .filter((r): r is { s: (typeof series)[number]; v: number; carried: boolean } => r != null);
+                if (held != null) {
+                  pricedRows.push({ s, v: held, carried: true, absent: false });
+                  continue;
+                }
+              }
+              if (tipBandOn) absentRows.push({ s, v: null, carried: false, absent: true });
+            }
+            let bandOverflow = 0;
+            if (tipBandOn) pricedRows.sort((a, b) => (b.v ?? 0) - (a.v ?? 0));
+            const rows: TipRowItem[] = tipBandOn && pricedRows.length > 0 ? [...pricedRows, ...absentRows] : pricedRows;
             // 列顶带：列内产品按价格从高到低排（Eason 58-A）；超出带高的行截掉并提示款数。
             // 2026-12-04：行数预算按「折行后的行」记（bandPlan.lines）——窄列里长名一个产品占
             // 2～3 行，只数产品个数会让最后一个产品被卡片下沿裁掉半截
-            let bandOverflow = 0;
-            if (tipBandOn) {
-              rows.sort((a, b) => b.v - a.v);
+            if (tipBandOn && rows.length > 0) {
               const linesOf = bandPlan ? new Map(series.map((s, i) => [s.key, bandPlan.lines[i]] as const)) : null;
               let used = 0;
               let keep = 0;
@@ -3103,7 +3153,7 @@ export default function Chart(props: ChartProps) {
             // 第四十八轮：有 offer 的系列在价格行下附权益行；第五十轮改结构化三字段
             // （折扣/分期/赠品 各占一行，只出有值的字段），随「offer 权益」开关整体显隐
             const offerRows = rows.map((r) =>
-              props.enableOffer ? offerLineItems(r.s.points[ti]?.offer) : [],
+              !r.absent && props.enableOffer ? offerLineItems(r.s.points[ti]?.offer) : [],
             );
             const nOfferLines = offerRows.reduce((acc, l) => acc + l.length, 0);
             // 第六十一轮：浮窗宽度随内容动态适配——三列各取本列最宽数值，间距收紧
@@ -3115,10 +3165,11 @@ export default function Chart(props: ChartProps) {
             // 明细表同口径），币种缩写进表头括号；列宽同时容纳表头文字与数值。
             // 图上点标/量尺的 fmtInt 裸数惯例不变（helpers.fmtInt 注释明示的图表惯例）
             const cur = curCodeOf(currency);
-            const priceCh = Math.max(...rows.map((r) => moneyPlain(Math.round(r.v), currency).length));
+            const priceCh = Math.max(1, ...rows.map((r) => (r.v != null ? moneyPlain(Math.round(r.v), currency).length : 0)));
             const rrpCh = Math.max(
               2,
               ...rows.map((r) => {
+                if (r.absent) return 0;
                 const rr = r.s.points[ti].rrp;
                 return rr != null ? moneyPlain(Math.round(rr), currency).length : 0;
               }),
@@ -3146,8 +3197,8 @@ export default function Chart(props: ChartProps) {
               }
               return null;
             };
-            const rateValues = rows.map(({ s, v, carried }) => {
-              if (carried) return '';
+            const rateValues = rows.map(({ s, v, carried, absent }) => {
+              if (carried || absent) return '';
               const pt = s.points[ti];
               if (props.tipMode === 'discount') {
                 const disc = priceTypes.discounted && pt?.price != null && pt?.rrp != null && pt.rrp > 0 ? pt.price / pt.rrp - 1 : null;
@@ -3169,7 +3220,7 @@ export default function Chart(props: ChartProps) {
               props.tipDiffBaseKey != null
                 ? series.find((s) => seriesKeyMatches(s.key, props.tipDiffBaseKey!)) ?? null
                 : null;
-            const showDiffCol = diffBase != null && rows.some((r) => r.s.key !== diffBase.key);
+            const showDiffCol = diffBase != null && rows.some((r) => !r.absent && r.s.key !== diffBase.key);
             const diffCellOf = (s: (typeof series)[number]): { text: string; color: string } | null => {
               if (!diffBase || s.key === diffBase.key) return null; // 主品行留空（基准）
               // 主价口径（A-01）：仅勾 RRP 时此前仍按用户看不到的折后价算，与卡面数字对不上
@@ -3269,44 +3320,66 @@ export default function Chart(props: ChartProps) {
                   {/* 尾部快照占位已随快照入口一并删除（188 轮）：两侧 flex 分配必须
                       对称，否则数据行名称列比表头宽、整列右移错位 */}
                 </div>
-                {rows.map(({ s, v, carried }, ri) => {
+                {rows.map(({ s, v, carried, absent }, ri) => {
                   const pt = s.points[ti];
                   const dim = litKeys != null && !litKeys.includes(s.key);
-                  const items = tipBandOn ? [] : offerRows[ri];
+                  const items = tipBandOn || absent ? [] : offerRows[ri];
                   // 周环比（第一百八十轮）：本列折后价相对上一列；首列/缺采 = null。
                   // 沿用行不算——沿用值对上一周恒为 0%，会被误读成「与上周持平」
-                  const prevV = carried ? null : prevPriceOf(s);
+                  const prevV = carried || absent ? null : prevPriceOf(s);
                   const wow = prevV != null && prevV > 0 && v != null ? v / prevV - 1 : null;
                   // 折扣率胶囊（第五十二轮）：与时点卡同语言（vs RRP；仅折后价口径出）
                   const disc =
-                    priceTypes.discounted && pt?.price != null && pt?.rrp != null && pt.rrp > 0
+                    !absent && priceTypes.discounted && pt?.price != null && pt?.rrp != null && pt.rrp > 0
                       ? pt.price / pt.rrp - 1
                       : null;
+                  const parts = tipBandOn ? null : tipRowPartsOf(s);
+                  const hasSubCfg = !!parts?.cfg;
                   return (
                     <Fragment key={s.key}>
                       <div
                         data-testid="tip-row"
-                        data-price={v}
+                        data-price={v ?? undefined}
+                        data-absent={absent ? 'true' : undefined}
                         style={{
                           display: 'flex',
-                          alignItems: 'center',
+                          alignItems: hasSubCfg ? 'flex-start' : 'center',
                           gap: 6,
                           fontSize: FS_ROW,
                           lineHeight: `${ROW_LH}px`,
                           opacity: dim ? 0.3 : undefined,
                         }}
                       >
-                        <BrandDot brand={s.brand} />
+                        <BrandDot brand={s.brand} style={hasSubCfg ? { marginTop: 5 } : undefined} />
                         {/* flex 1 吸收剩余宽度：右侧数值列定宽从右缘起算，跨行同列对齐。
                             2026-11-07（Eason，稳定版去顶排）：产品名前加品牌——顶排药丸带
                             不在了，品牌从色点升级为文字，色弱 / 截图场景同样可读。
                             第六轮 E4：产品名不允许显示不下——放不下换行（overflowWrap anywhere），
-                            不再省略号截断；行高随折行自然增加 */}
+                            不再省略号截断；行高随折行自然增加。
+                            2026-12-08：浮卡把配置拆到型号正下方 11px 淡灰次行，收窄浮卡避免右缘顶出屏幕 */}
                         <span
                           title={tipNameOf(s)}
-                          style={{ flex: '1 1 0', minWidth: 0, color: color.body, whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                          style={{
+                            flex: '1 1 0',
+                            minWidth: 0,
+                            color: absent ? color.mute : color.body,
+                            whiteSpace: 'normal',
+                            overflowWrap: 'anywhere',
+                            ...(hasSubCfg ? { display: 'flex', flexDirection: 'column', gap: 1 } : undefined),
+                          }}
                         >
-                          {tipBandOn ? tipBandNameOf(s) : tipNameOf(s)}
+                          {tipBandOn ? (
+                            tipBandNameOf(s)
+                          ) : hasSubCfg ? (
+                            <>
+                              <span style={{ lineHeight: '16px' }}>{parts!.title}</span>
+                              <span className="tnum" data-testid="tip-row-config" style={{ fontSize: 11, lineHeight: '14px', color: color.mute }}>
+                                {' '}{parts!.cfg}
+                              </span>
+                            </>
+                          ) : (
+                            parts!.title
+                          )}
                         </span>
                         {/* 三列定宽列内居中（第一百八十四轮：同 px 宽与表头共列，居中
                             对齐；原右对齐 + 表头 ch 宽随字号缩水导致表头错位）。
@@ -3316,28 +3389,52 @@ export default function Chart(props: ChartProps) {
                             「划线价」语言退役；空值仍透明占位保列宽。第六轮 E4：右对齐） */}
                         <span
                           className="tnum"
-                          style={{ width: rrpW, textAlign: 'right', flexShrink: 0, display: 'inline-block', fontSize: FS_NUM, color: pt?.rrp != null ? color.body : 'transparent' }}
+                          title={!showPriceCol && absent ? '该周无采集价格' : undefined}
+                          style={{
+                            width: rrpW,
+                            textAlign: 'right',
+                            flexShrink: 0,
+                            display: 'inline-block',
+                            fontSize: FS_NUM,
+                            color: !absent && pt?.rrp != null ? color.body : !showPriceCol && absent ? color.hairlineStrong : 'transparent',
+                          }}
                         >
-                          {pt?.rrp != null ? moneyPlain(Math.round(pt.rrp), currency) : '0'}
+                          {!absent && pt?.rrp != null ? moneyPlain(Math.round(pt.rrp), currency) : !showPriceCol && absent ? '—' : '0'}
                         </span>
                         {showPriceCol && (
                           <>
                             {/* 竖线由外层 tip-table 的贯通线承担，这里只留位（188 轮的满行高短段退役） */}
                             <span aria-hidden style={{ ...RULE_SPACER, height: ROW_LH }} />
-                            {/* 沿用行：价格降一档字重 + body 色（不与实采价的墨色 600 同级），悬停出说明 */}
+                            {/* 沿用行：价格降一档字重 + body 色（不与实采价的墨色 600 同级），悬停出说明；缺采行灰「—」 */}
                             <span
                               className="tnum"
                               data-carried={carried ? 'true' : undefined}
-                              title={carried ? '该周缺采，价格沿用上一周（非实采）' : undefined}
-                              style={{ width: priceW, textAlign: 'right', flexShrink: 0, display: 'inline-block', fontSize: FS_PRICE, fontWeight: carried ? 400 : 600, color: carried ? color.body : color.ink }}
+                              title={absent ? '该周无采集价格' : carried ? '该周缺采，价格沿用上一周（非实采）' : undefined}
+                              style={{
+                                width: priceW,
+                                textAlign: 'right',
+                                flexShrink: 0,
+                                display: 'inline-block',
+                                fontSize: FS_PRICE,
+                                fontWeight: absent || carried ? 400 : 600,
+                                color: absent ? color.hairlineStrong : carried ? color.body : color.ink,
+                              }}
                             >
-                              {moneyPlain(Math.round(v), currency)}
+                              {v != null ? moneyPlain(Math.round(v), currency) : '—'}
                             </span>
                           </>
                         )}
                         <span aria-hidden style={{ ...RULE_SPACER, height: ROW_LH }} />
                         <span style={{ width: rateW, flexShrink: 0, display: 'inline-flex', justifyContent: 'flex-end', overflow: 'hidden' }}>
-                          {carried ? (
+                          {absent ? (
+                            <span
+                              className="tnum"
+                              title="该周无采集价格"
+                              style={{ flexShrink: 0, fontSize: FS_NUM, color: color.hairlineStrong, whiteSpace: 'nowrap' }}
+                            >
+                              —
+                            </span>
+                          ) : carried ? (
                             <span
                               data-testid="tip-carried-tag"
                               title="该周缺采，价格沿用上一周（非实采）"
@@ -3397,34 +3494,51 @@ export default function Chart(props: ChartProps) {
                         })()}
                         {/* 快照入口已删除（本轮，Eason）：悬停小卡只读；现页链接走明细表产品名 */}
                       </div>
-                    {items.map((it) => (
+                    {items.length > 0 && (
                       <div
-                        key={it.kind}
+                        data-testid="tip-offer-block"
                         style={{
-                          paddingLeft: 13,
-                          paddingRight: numericZoneW, // 只写到数值区左边，不压贯通竖线
-                          fontSize: 11,
-                          lineHeight: '16px',
-                          display: 'flex',
-                          gap: 5,
-                          opacity: dim ? 0.3 : undefined,
+                          position: 'relative',
+                          zIndex: 1,
+                          background: color.canvas,
+                          paddingTop: 1,
+                          paddingBottom: 2,
                         }}
                       >
-                        <span style={{ color: color.mute, flexShrink: 0 }}>{it.label}</span>
-                        <span
-                          title={it.detail} // 2026-11-18 Eason「显示不下」：截断行悬停看源列全文
-                          style={{
-                            color: color.attentionInk,
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            minWidth: 0,
-                          }}
-                        >
-                          {it.text}
-                        </span>
+                        {items.map((it) => (
+                          <div
+                            key={it.kind}
+                            data-testid="tip-offer-row"
+                            style={{
+                              paddingLeft: 13,
+                              paddingRight: 2,
+                              fontSize: 11,
+                              lineHeight: '16px',
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              gap: 5,
+                              opacity: dim ? 0.3 : undefined,
+                            }}
+                          >
+                            <span style={{ color: color.mute, flexShrink: 0 }}>{it.label}</span>
+                            <span
+                              data-testid="tip-offer-text"
+                              title={it.detail || it.text}
+                              style={{
+                                color: color.attentionInk,
+                                flex: '1 1 0',
+                                minWidth: 0,
+                                whiteSpace: 'normal',
+                                overflowWrap: 'anywhere',
+                                wordBreak: 'break-word',
+                              }}
+                            >
+                              {it.detail || it.text}
+                            </span>
+                          </div>
+                        ))}
                       </div>
-                    ))}
+                    )}
                     </Fragment>
                   );
                 })}
@@ -3554,13 +3668,28 @@ export default function Chart(props: ChartProps) {
             // 交点 x0、top = hoverY 原值，translateY(-100%) 把左下角精确钉在十字上（零估算
             // 高度、右上展开）----
             const x0 = xPxOf(geom, ti);
-            const nameEst = Math.min(260, Math.max(96, Math.max(...rows.map((r) => measureText(tipNameOf(r.s)) * (12 / 13))) + 14));
-            // 这 16px 原是给已退役的页面快照入口留的位；入口删了之后它实际成了有价列的右侧余量，
-            // 卡宽 / 定侧都按它在算——保留宽度，只把名字改回它真正判断的东西（2026-12-04 审计 A-27）
+            const nameEst = Math.min(
+              220,
+              Math.max(
+                96,
+                ...rows.map((r) => {
+                  const p = tipRowPartsOf(r.s);
+                  return Math.max(measureText(p.title) * (12 / 13), measureText(p.cfg) * (11 / 13)) + 14;
+                }),
+              ),
+            );
             const hasPrice = rows.some((r) => r.s.points[ti]?.price != null);
-            const W = Math.ceil(20 + 6 * 6 + 2 + rateW + Math.max(priceW, priceCh * 8.5) + Math.max(rrpW, rrpCh * 7.3) + nameEst) + (hasPrice ? 16 : 0) + (showDiffCol ? diffW + 7 : 0);
-            // 2026-11-05 Eason 看真机：销毛 / 销量 / 主卡一组，主卡定侧，小卡贴主卡的贴线边对齐
-            const mainW = W + TIP_MAIN_CHROME_W;
+            const rowContentW = Math.ceil(20 + 6 * 6 + 2 + rateW + Math.max(priceW, priceCh * 8.5) + Math.max(rrpW, rrpCh * 7.3) + nameEst) + (hasPrice ? 16 : 0) + (showDiffCol ? diffW + 7 : 0);
+            const offerEstTotal = nOfferLines > 0
+              ? Math.min(360, Math.max(240, ...offerRows.flat().map((it) => Math.ceil(measureText(it.detail || it.text) * (11 / 13) + 54))))
+              : 0;
+            const W = Math.max(rowContentW, offerEstTotal);
+            const hostRect = rectCacheRef.current;
+            const vw = typeof document !== 'undefined' ? (document.documentElement.clientWidth || window.innerWidth) : (typeof window !== 'undefined' ? window.innerWidth : 0);
+            const fallbackCardW = vw > 0 ? Math.min(W + TIP_MAIN_CHROME_W, Math.max(220, vw - 16)) : W + TIP_MAIN_CHROME_W;
+            // 2026-11-05 Eason 看真机：销毛 / 销量 / 主卡一组，主卡定侧，小卡贴主卡的贴线边对齐；
+            // 优先用已测得的实际外框宽，未实测时用公式估算值 + 视口上限兜底
+            const mainW = tipStack.mainW > 0 ? Math.ceil(tipStack.mainW) : fallbackCardW;
             const fitsRight = x0 + mainW <= geom.plotLeft + geom.plotWidth;
             const fitsLeftPlain = x0 - mainW >= geom.plotLeft;
             // 两侧都放不下（分图窄面板、卡比绘图区宽）：留在十字交点上，往宽裕的一侧展开，
@@ -3685,13 +3814,11 @@ export default function Chart(props: ChartProps) {
             // 视口被屏幕切掉——垂直锚定不动（严格钉点），水平按「transform 后的视觉
             // 左缘」钳回 [8, vw-卡宽-8] 再还原 style.left（右放 = left 本身；左翻 =
             // left-卡宽）。Eason「完全覆盖在界面之上」的完整性之义
-            const hostRect = rectCacheRef.current;
-            const cardW = W + TIP_MAIN_CHROME_W;
+            const cardW = mainW;
             const rawLeft = (hostRect?.left ?? 0) + left;
-            const vw = typeof window !== 'undefined' ? window.innerWidth : 0;
             const flipped = group.side === 'left';
             const visualLeft = flipped ? rawLeft - cardW : rawLeft;
-            const clampedVisual = vw > 0 ? Math.max(8, Math.min(visualLeft, vw - cardW - 8)) : visualLeft;
+            const clampedVisual = vw > 0 ? Math.max(8, Math.min(visualLeft, Math.max(8, vw - cardW - 8))) : visualLeft;
             const viewLeft = flipped ? clampedVisual + cardW : clampedVisual;
             // 钳制位移量（视口 px；图容器无缩放 → 同 px）：钳制激活时主卡贴线边
             // 视觉移位，销量卡 align.x 加同一 delta 才保持「成组一线」
@@ -3723,7 +3850,9 @@ export default function Chart(props: ChartProps) {
                       data-testid="tip-main"
                       style={{
                         position: 'relative',
-                        width: W,
+                        boxSizing: 'border-box',
+                        width: W + TIP_MAIN_CHROME_W,
+                        maxWidth: 'calc(100vw - 16px)',
                         background: color.canvas,
                         border: `1px solid ${color.hairline}`,
                         borderRadius: radius.card,

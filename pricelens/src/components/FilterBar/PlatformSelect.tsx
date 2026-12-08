@@ -11,12 +11,15 @@
 import { useMemo } from 'react';
 import { Select, Tooltip } from 'antd';
 import { useFilters } from '../../state/FiltersContext';
+import { useChartContent } from '../../state/chartContent';
 import { useConfigVersion } from '../../state/benchmark';
 import { dimChannel } from '../../data';
 import { defaultPlatformOf } from '../../dataModel/aggregate';
 
 export default function PlatformSelect() {
   const { state, actions } = useFilters();
+  const { priceSubview } = useChartContent();
+  const compareMode = priceSubview === 'platforms';
   const configVersion = useConfigVersion();
   const cc = state.countryCode;
   const platforms = useMemo(() => [...new Set(dimChannel.filter((c) => c.country_code === cc).map((c) => c.platform))], [cc, configVersion]);
@@ -25,15 +28,18 @@ export default function PlatformSelect() {
   const pinnedSeller = selShop ? state.platform?.seller ?? null : null;
   const multi = state.platform && state.platform.shopIds.length === 0 ? state.platform.platforms : [];
   const value = selShop?.platform ?? multi[0] ?? fallback;
-  const tip = selShop
-    ? `旧链接带店铺口径：${selShop.display_name}${pinnedSeller ? ` · ${pinnedSeller}` : ''}。重新选一项即改为平台口径`
-    : multi.length > 1
-      ? `旧链接带多平台口径：${multi.join('、')}。重新选一项即改为单平台`
-      : undefined;
+  const tip = compareMode
+    ? '当前处于多平台对比，顶部单平台筛选暂不生效；返回多产品对比后恢复'
+    : selShop
+      ? `旧链接带店铺口径：${selShop.display_name}${pinnedSeller ? ` · ${pinnedSeller}` : ''}。重新选一项即改为平台口径`
+      : multi.length > 1
+        ? `旧链接带多平台口径：${multi.join('、')}。重新选一项即改为单平台`
+        : undefined;
   const select = (
     <Select<string>
       aria-label="平台"
       data-testid="channel-scope-trigger"
+      disabled={compareMode}
       value={value ?? undefined}
       options={platforms.map((p) => ({ value: p, label: p }))}
       onChange={(p) => actions.set({ platform: { platforms: [p], shopIds: [], seller: null } })}

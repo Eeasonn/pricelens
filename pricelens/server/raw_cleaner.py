@@ -16,7 +16,7 @@ import iso_countries
 import tables
 import validate as V
 import xlsx_io
-from tables import INDUSTRIES, TABLES
+from tables import INDUSTRIES, TABLES, clean_offer_text
 
 # 标准模板核心列（33 列，与 store.TABLES['价格主表']['columns'] 同序）
 PRICE_STD_COLUMNS = list(TABLES['价格主表']['columns'])
@@ -1526,8 +1526,8 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
 
         disc_raw = cell(raw_r, '平台实际折扣率') or cell(raw_r, '平台显示折扣率') or cell(raw_r, '折扣率') or cell(raw_r, '折扣')
         bundle = _normalize_bundle(cell(raw_r, '是否组合销售') or cell(raw_r, '是否套装'))
-        installment = cell(raw_r, '分期付款') or cell(raw_r, '分期')
-        promo = cell(raw_r, '促销政策') or cell(raw_r, '促销权益') or cell(raw_r, '促销')
+        installment = clean_offer_text(cell(raw_r, '分期付款') or cell(raw_r, '分期'))
+        promo = clean_offer_text(cell(raw_r, '促销政策') or cell(raw_r, '促销权益') or cell(raw_r, '促销'))
         url = (
             cell(raw_r, '网址链接', line_no=line_no, prefer_href=True)
             or cell(raw_r, '链接', line_no=line_no, prefer_href=True)

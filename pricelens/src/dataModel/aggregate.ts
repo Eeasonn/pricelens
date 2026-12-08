@@ -703,6 +703,18 @@ export function latestPricedWeekOfSelection(
 const normPromoPlatform = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
 // ---------------- offer 解析（真实分期/促销/组合三列 → 三类权益） ----------------
+const INVALID_OFFER_TOKENS = new Set([
+  '无', '没有', '暂无', '不适用',
+  'not_displayed', 'not displayed', 'false', 'none', 'null', 'n/a', 'na', 'nan',
+  '-', '--', '---', '—', '–', '/',
+]);
+
+export function cleanOfferText(raw?: string | null): string {
+  const s = (raw ?? '').trim();
+  if (!s || INVALID_OFFER_TOKENS.has(s.toLowerCase())) return '';
+  return s;
+}
+
 function findPromoForDate(countryCode: string, anchorDate: string, platform?: string): DimPromo | undefined {
   const platKey = platform ? normPromoPlatform(platform) : '';
   const hit = dimPromo.filter(
@@ -726,13 +738,15 @@ function toOfferInfo(row: FactPriceWeekly, countryCode: string, anchorDate: stri
     remainingDays: Math.max(0, daysBetween(anchorDate, endDate)),
   });
   const out: OfferInfo = {};
-  if (row.promo_text) {
-    const first = row.promo_text.split('/')[0]?.trim() ?? '';
-    out.discount = mk('discount', first.length > 32 ? `${first.slice(0, 32)}…` : first || '平台促销', row.promo_text, promo?.end_date ?? anchorDate);
+  const promoText = cleanOfferText(row.promo_text);
+  if (promoText) {
+    const first = promoText.split('/')[0]?.trim() ?? '';
+    out.discount = mk('discount', first.length > 32 ? `${first.slice(0, 32)}…` : first || '平台促销', promoText, promo?.end_date ?? anchorDate);
   }
-  if (row.installment) {
-    const head = row.installment.split('/')[0]?.trim() ?? '';
-    out.installment = mk('installment', head.length > 24 ? `${head.slice(0, 24)}…` : head || '分期付款', row.installment, anchorDate);
+  const installmentText = cleanOfferText(row.installment);
+  if (installmentText) {
+    const head = installmentText.split('/')[0]?.trim() ?? '';
+    out.installment = mk('installment', head.length > 24 ? `${head.slice(0, 24)}…` : head || '分期付款', installmentText, anchorDate);
   }
   if (row.bundle) {
     out.gift = mk('gift', '组合销售', '该上架为组合/套装销售，页面价为套装价', anchorDate);

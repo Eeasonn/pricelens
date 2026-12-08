@@ -50,7 +50,7 @@
 //   取筛选范围末端 12 个周桶（点距过密改善；宽屏/月季/手动窗口行为不变）。
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Tooltip } from 'antd';
+import { Button, Tooltip } from 'antd';
 import { EyeInvisibleOutlined, HolderOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useChartContent } from '../../state/chartContent';
@@ -116,6 +116,7 @@ import {
   dataBucketRange,
   enumerateBuckets,
   estGridLeft,
+  evenAxisTickStep,
   normalizeWindow,
   NARROW_DEFAULT_BUCKETS,
   perUsdOf,
@@ -124,6 +125,7 @@ import {
   bucketAnchorDate,
   tailWindowIds,
   type Bucket,
+  type StripGeom,
   type YScale,
 } from './helpers';
 // 第196轮整改4/5（Eason）：只 import 量价侧模型——销毛（marginCostOf）与销量估算
@@ -336,8 +338,8 @@ export default function PriceTrend(props: {
   // （柱|面积两模式，柱视觉与量价页 VolumeBars 同源）。会话态跨页保留（与 Y 轴设置同约定）
   const [volumeOn, setVolumeOn] = usePageViewState<boolean>('dashboard.volumeOn', () => false);
   // 销毛率小卡开关（2026-11-17 Eason「量旁边加一个销毛率的按钮」）：控制悬停浮层
-  // 上方「销毛率」迷你卡显隐；默认开 = 保持既有可见行为。会话态与量开关同约定
-  const [marginOn, setMarginOn] = usePageViewState<boolean>('dashboard.marginOn', () => true);
+  // 上方「销毛率」迷你卡显隐；1.0 默认关，可在 ⋯ 手动开启（会话态与量开关同约定）
+  const [marginOn, setMarginOn] = usePageViewState<boolean>('dashboard.marginOn', () => false);
   const [volumeMode, setVolumeMode] = usePageViewState<'bar' | 'area'>('dashboard.volumeMode', () => 'bar');
   // 第一百一十五轮：顶部图例带悬停的产品——合并图单键；分离模式记录面板 + 系列
   //（悬停只作用于本图：高亮该系列 + 对标映射，其余降透明，图内起点画指引虚线）
@@ -633,7 +635,7 @@ export default function PriceTrend(props: {
   // 跨页保留（P1-5，见下方 usePageViewState 声明）。
   const multiCards = effMains.length >= 2;
   // 合并/分图选择：会话态跨页保留（P1-5）——切页返回保持上次选择
-  const { mergeView } = useSlotUi();
+  const { mergeView, onOpenChange: setPickerOpen } = useSlotUi();
   const splitActive = multiCards && !mergeView;
   // 从多平台对比回到多产品对比（2026-11-29 审计修复 P2-28）：多平台对比的底部拖块改的是
   // 查看窗口而不是筛选范围。主图是合并态时没有任何控件反映查看窗口——图停在收窄的时间段，
@@ -873,6 +875,33 @@ export default function PriceTrend(props: {
   });
   // 轨道左下角停的「轴同步」（仅不拉齐模式使用）：停稳在卡片贴左缘时显示，滚动途中淡出
   const [splitFlush, setSplitFlush] = useState(true);
+  const [splitGeomByKey, setSplitGeomByKey] = useState<Record<string, StripGeom | null>>({});
+  const splitGeomCbRef = useRef<Record<string, (g: StripGeom | null) => void>>({});
+  const getSplitGeomCb = useCallback((key: string) => {
+    if (!splitGeomCbRef.current[key]) {
+      splitGeomCbRef.current[key] = (g: StripGeom | null) =>
+        setSplitGeomByKey((m) => {
+          const prev = m[key] ?? null;
+          if (
+            (prev == null && g == null)
+            || (prev != null && g != null && prev.plotWidth === g.plotWidth && prev.n === g.n)
+          ) {
+            return m;
+          }
+          return { ...m, [key]: g };
+        });
+    }
+    return splitGeomCbRef.current[key];
+  }, []);
+  const splitXTickStepByN = useMemo(() => {
+    const maxStep = new Map<number, number>();
+    for (const p of visOrderedPanels) {
+      const g = splitGeomByKey[p.key];
+      if (!g || g.n <= 0 || g.plotWidth <= 0) continue;
+      maxStep.set(g.n, Math.max(maxStep.get(g.n) ?? 0, evenAxisTickStep(g.n, g.plotWidth)));
+    }
+    return maxStep;
+  }, [visOrderedPanels, splitGeomByKey]);
   const onSlotScroll = slotNavigation.onScroll;
   const onSplitTrackScroll = useCallback(() => {
     scrollingRef.current = true;
@@ -1682,22 +1711,32 @@ export default function PriceTrend(props: {
   // 降级判定取各面板自己的 plotHeight）。
   // 2026-11-28（Eason「显示全名」）：带宽、降级、折行统一走 nameZonePlan——名称按药丸
   // 真实字体量宽，上限内单行放得下全名；超出上限的折行（行高计入降级判定）。
-  const nameZoneW = useMemo(() => {
+  const { nameZoneW, panelNameZoneWMap } = useMemo(() => {
     const quarter = state.granularity === 'quarter';
     const widthOf = (list: Series[], plotH: number): number =>
       nameZonePlan(
-        list.map((s) => seriesPillMetaOf(s)),
+        // 合并图与产品组分图均传入 hidePillBrand（药丸内不渲染品牌词），算带宽同步去 brandWord 避免左缘虚胖
+        list.map((s) => {
+          const meta = seriesPillMetaOf(s);
+          return meta.brandWord ? { ...meta, brandWord: null } : meta;
+        }),
         plotH,
         (i) => quarter && lifecycleDeltaOf(list[i].skuIds) != null,
       ).width;
     if (splitActive) {
+      const map: Record<string, number> = {};
       let w = 0;
       for (const p of visOrderedPanels) {
-        w = Math.max(w, widthOf(p.vis, panelScalePlans[p.key]?.scale.plotHeight ?? Number.POSITIVE_INFINITY));
+        const pw = widthOf(p.vis, panelScalePlans[p.key]?.scale.plotHeight ?? Number.POSITIVE_INFINITY);
+        map[p.key] = pw;
+        if (pw > w) w = pw;
       }
-      return w;
+      return { nameZoneW: w, panelNameZoneWMap: map };
     }
-    return widthOf(chartSeries, yFinal.plotHeight);
+    return {
+      nameZoneW: widthOf(chartSeries, yFinal.plotHeight),
+      panelNameZoneWMap: {} as Record<string, number>,
+    };
   }, [splitActive, visOrderedPanels, panelScalePlans, chartSeries, yFinal, state.granularity]);
   const gridLeft = estGridLeft(state.currency, showYTicks, showTiers, yAxisTickTexts, nameZoneW);
   // 面板头行高（追补⑤重排）：轴列用同一偏移对齐面板绘图区顶。
@@ -1936,34 +1975,6 @@ export default function PriceTrend(props: {
       {/* 合并模式没有顶排药丸带（2026-11-07 Eason 采纳 A）：品牌信息由名称带（悬停展开）
           与悬停明细卡（产品名前品牌）承接；分离模式的药丸在各面板头内 */}
 
-      {/* 空态引导带（第一百一十七轮）：未选主分析产品时给一句出口；
-          「无对比」「超线截断」等旧引导退役（无对比是合法状态；配额已前移到选择时） */}
-      {mainsEmpty && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            marginBottom: space.sm,
-            padding: '6px 12px',
-            border: `1px solid ${color.hairline}`,
-            borderRadius: radius.control,
-            background: color.canvasSoft,
-            fontSize: 12,
-            color: color.body,
-          }}
-        >
-          {/* 空态文案按来由区分（2026-11-30 独立评审 m15，审计 P2-4 的后半句）：数据缺席导致的
-              空选品（mainsEmptiedByData）——点进选品也选不出有价产品，如实写「暂无产品数据」；
-              用户自己清空的才引导去选。入口 2026-11-27 起叫「产业与产品」（旧文案写「选择产品」） */}
-          <span>
-            {state.mainsEmptiedByData === true
-              ? '当前国家在该口径下暂无产品数据，可切换国家'
-              : '点击上方「产业与产品」选择产品开始分析'}
-          </span>
-        </div>
-      )}
-
       {/* 纠错模式状态条：通过右侧悬浮球开启后出现，不占图表宽度（含多平台对比视图） */}
       {props.fixMode && <FixModeBar onExit={() => props.onExitFixMode?.()} />}
 
@@ -2102,7 +2113,8 @@ export default function PriceTrend(props: {
                     const plan = panelScalePlans[p.key] ?? null;
                     const scale = plan?.scale;
                     const panelTickTexts = scale ? axisTickTextsOf(scale) : [];
-                    const panelGridLeft = estGridLeft(state.currency, showYTicks, showTiers, panelTickTexts, nameZoneW);
+                    const cardNameZoneW = panelNameZoneWMap[p.key] ?? nameZoneW;
+                    const panelGridLeft = estGridLeft(state.currency, showYTicks, showTiers, panelTickTexts, cardNameZoneW);
                     const panelHidden = hiddenPanels.includes(p.key);
                     const lastGuard = visOrderedPanels.length <= 1;
                     return (
@@ -2229,7 +2241,7 @@ export default function PriceTrend(props: {
                           currency={state.currency}
                           priceTypes={state.priceTypes}
                           tipMode={tipMode}
-                          gridLeft={yAlign ? nameZoneW : panelGridLeft}
+                          gridLeft={yAlign ? cardNameZoneW : panelGridLeft}
                           gridTop={panelGridTop}
                           chrome={false} // 面板不渲染设置行（第五十四轮追补）：统管权在上方常驻行
                           axisChrome={yAlign ? false : undefined}
@@ -2241,7 +2253,7 @@ export default function PriceTrend(props: {
                           onDrill={makePanelDrill(p)}
                           windowKey={`${pw[0]}:${pw[1]}:${p.key}`}
                           yScale={scale ?? undefined}
-                          nameZoneWidth={nameZoneW} // 第196轮整改3（复检定版）：名称带恢复（刻度右→绘图区左、线位对齐）
+                          nameZoneWidth={cardNameZoneW} // 第196轮整改3（复检定版）：名称带恢复（刻度右→绘图区左、线位对齐）
                           paneLabels={!yAlign} // 拉齐模式下由最左共享轴列渲染唯一「价格 USD」标题
                           paneLabelLayout="head" // 2026-11-07 稳定版三轮：标题独占行（2026-11-27 起唯一口径）
                           tipDiffBaseKey={panelExtra[p.key]?.diffBaseKey ?? null} // 第196轮整改1：价差列基准 = 本卡主品
@@ -2264,6 +2276,8 @@ export default function PriceTrend(props: {
                           showXLabels // 第一百五十二轮追补：分离面板同恢复图内时间轴（与合并主图
                           // 同口径——周 YYYYWxx、axisTickPlan 抽稀；下方 SplitTimeTrack 保留
                           // 拖柄调整与首尾/跨年标注）
+                          onGeom={getSplitGeomCb(p.key)}
+                          xTickStep={splitXTickStepByN.get(pw[1] - pw[0] + 1)}
                           crosshairIdx={synced ? splitHoverIdx : panelHoverIdxs[p.key] ?? null}
                           tipOnOwnHoverOnly // 第六轮：浮卡只跟鼠标所在面板，联动面板只留竖线
                           onCrosshairMove={onPanelHoverOf(p.key)}
@@ -2287,7 +2301,7 @@ export default function PriceTrend(props: {
                             联动；独立 = 只调本图）。左右缘对齐绘图区 = 图内名称带 / 右留白
                             （2026-12-03「同族细条」：此前多算了卡片内边距，比绘图区两侧各窄 8px）；
                             拖动中冻结共享 Y 轴（onAdjusting） */}
-                        <div style={{ margin: `0 ${volumeOn ? VOL_AXIS_RIGHT_W : GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px ${yAlign ? nameZoneW : panelGridLeft}px` }}>
+                        <div style={{ margin: `0 ${volumeOn ? VOL_AXIS_RIGHT_W : GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px ${yAlign ? cardNameZoneW : panelGridLeft}px` }}>
                           {/* 时间轨全域 = 数据全集（2026-12-03 Eason：左边界 = 最早周，要能往前拉）；
                               同步态拖两端 = 直接写筛选范围（与合并图底部拖块同语义，越出现有范围时范围随之伸缩），
                               独立态 = 只动本图窗口（可拉到筛选范围之前） */}
@@ -2401,11 +2415,20 @@ export default function PriceTrend(props: {
               // 不再伪装成「暂无数据，请先在上方筛选器选择产品」
               allSeriesRes.failed
                 ? LOAD_ERROR_HINT
-                : state.mainsEmptiedByData === true // m15：数据缺席 ≠ 未选产品，与引导带同一口径
+                : state.mainsEmptiedByData === true // m15：数据缺席 ≠ 未选产品，由 Chart 居中空态统一承接
                   ? '当前国家在该口径下暂无产品数据，可切换国家'
-                  : visSeries.length > 0 && chartSeries.length === 0
-                    ? '所有产品已隐藏，点击上方产品名恢复显示'
-                    : undefined
+                  : mainsEmpty
+                    ? '点击上方「产业与产品」选择产品开始分析'
+                    : visSeries.length > 0 && chartSeries.length === 0
+                      ? '所有产品已隐藏，点击上方产品名恢复显示'
+                      : undefined
+            }
+            emptyAction={
+              !allSeriesRes.failed && mainsEmpty && state.mainsEmptiedByData !== true ? (
+                <Button type="primary" size="small" onClick={() => setPickerOpen(true)}>
+                  选择产品
+                </Button>
+              ) : undefined
             }
           />
         </div>

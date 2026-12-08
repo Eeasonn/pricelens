@@ -27,7 +27,7 @@ import { colorLabelOf } from './pickerBits';
 import { selKey } from '../../state/mainSelection';
 import type { Industry } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
-import type { Draft, PriceCandidate } from './recommend';
+import type { Draft } from './recommend';
 import { G } from './pickerGeometry';
 import { tierLabelShort } from '../../chart/PriceTrend/helpers';
 import { TIER_LABELS } from '../../dataModel/aggregate';
@@ -50,12 +50,12 @@ const Price = ({ value, currency }: { value: number | null; currency: 'usd' | 'l
   </span>
 );
 
-/** 版本小标（网络制式 / 材质 / 表盘）：最多约 36px，全名在 title */
+/** 版本小标（网络制式 / 材质 / 表盘）：随真实数据宽度撑开，上限 96px，全名在 title */
 const VersionTag = ({ node }: { node: RomramNode }) => {
   const label = colorLabelOf(node, defaultColorSkuIds(node));
   if (!label) return null;
   return (
-    <span title={`版本 ${label}`} className="lpl-ellipsis" style={{ maxWidth: 36, height: 16, padding: '0 3px', border: `1px solid ${color.hairline}`, borderRadius: 4, fontSize: G.priceFont, lineHeight: '14px', color: color.mute, flexShrink: 0 }}>
+    <span title={`版本 ${label}`} className="lpl-ellipsis" style={{ maxWidth: 96, height: 16, padding: '0 4px', border: `1px solid ${color.hairline}`, borderRadius: 4, fontSize: G.priceFont, lineHeight: '14px', color: color.mute, flexShrink: 0 }}>
       {label}
     </span>
   );
@@ -96,17 +96,18 @@ export function cascadeFrameOf(tree: readonly BrandNode[], currency: 'usd' | 'lo
     if (v != null && v > topPrice) topPrice = v;
   }
   const priceW = topPrice > 0 ? priceCellW(formatPrice(Math.round(topPrice), currency)) : PRICE_MIN_W;
+  const verW = Math.min(96, Math.max(36, widest(romramsAll.map((r) => colorLabelOf(r, defaultColorSkuIds(r))), G.priceFont) + 8));
   const brand = Math.max(120, widest(tree.map((b) => brandLabelOf(b.key)), 13) + 16 + 8 + DOT_W + 9 + GAP * 4 + PAD + SCROLL_BUF);
   const series = Math.max(120, widest(seriesAll.map((s) => s.title), 12) + 16 + DOT_W + 9 + GAP * 3 + PAD + (seriesAll.some((s) => s.eol) ? EOL + GAP : 0) + SCROLL_BUF);
   const model = Math.ceil(widest(modelsAll.map((m) => m.label), 12) + 16 + 8 + priceW + DOT_W + 9 + GAP * 5 + PAD + (modelsAll.some((m) => m.eol) ? EOL + GAP : 0) + SCROLL_BUF);
-  const romram = Math.max(150, widest(romramsAll.map((r) => configTextOf(r.romram)), 12) + 16 + 36 + priceW + GAP * 3 + PAD + 8);
+  const romram = Math.max(150, widest(romramsAll.map((r) => configTextOf(r.romram)), 12) + 16 + verW + priceW + GAP * 3 + PAD + 8);
   return { brand, series, model, romram, total: brand + series + model + romram };
 }
 
 type Path = [string, string, string];
 
 export default function ProductCascade({
-  fullTree, draft, countryCode, industry, currency, query, sort, tier, height, priceMatchByModelId, matrixModelIds, onToggle, onToggleMany, onClearSearch, frame,
+  fullTree, draft, countryCode, industry, currency, query, sort, tier, height, matrixModelIds, onToggle, onToggleMany, onClearSearch, frame,
 }: {
   fullTree: BrandNode[];
   draft: Draft;
@@ -118,8 +119,6 @@ export default function ProductCascade({
   tier: string;
   /** 内容区高 H（含列头 24） */
   height: number;
-  /** 相对当前主品的价格相近推荐（按 modelId 索引） */
-  priceMatchByModelId?: ReadonlyMap<string, PriceCandidate>;
   /** 当前主品对标矩阵竞品型号 ID */
   matrixModelIds?: ReadonlySet<string>;
   /** 勾选 / 取消一个配置（或无配置型号） */
@@ -238,16 +237,7 @@ export default function ProductCascade({
       if (matrixModelIds?.has(modelId)) {
         return <span data-testid="cascade-match-badge" style={{ fontSize: 10, fontWeight: 600, lineHeight: '14px', padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}>对标</span>;
       }
-      const pm = priceMatchByModelId?.get(modelId);
-      if (!pm) return null;
-      const pct = pm.deltaPct * 100;
-      const sign = pct > 0.05 ? '+' : pct < -0.05 ? '−' : '±';
-      const mag = Math.abs(pct) < 1 && Math.abs(pct) > 0.05 ? Math.abs(pct).toFixed(1) : String(Math.round(Math.abs(pct)));
-      return (
-        <span data-testid="cascade-match-badge" className="tnum" style={{ ...NUM, fontSize: 10, fontWeight: 600, lineHeight: '14px', padding: '0 4px', borderRadius: 4, background: color.warningSoft, color: color.warningInk, flexShrink: 0, whiteSpace: 'nowrap' }}>
-          近 {sign}{mag}%
-        </span>
-      );
+      return null;
     };
     const leaf = (r: RomramNode): CascadeRowItem => {
       const key = nodeSelKey(r);
@@ -301,7 +291,7 @@ export default function ProductCascade({
       ...(degenerate ? [] : [{ items: configItems, header: head(`配置 ${model ? usableRomrams(model.romrams).length : 0}`), emptyText: '该型号暂无可选配置' }]),
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tree, brand, series, model, sortedModels, currency, picked, mainSelKey, mainModelId, priceMatchByModelId, matrixModelIds, onToggle, onToggleMany, degenerate]);
+  }, [tree, brand, series, model, sortedModels, currency, picked, mainSelKey, mainModelId, matrixModelIds, onToggle, onToggleMany, degenerate]);
 
   // 列模板：给定的列宽之和 < 内容宽时余量给型号列；超出时型号列收缩（min-width 0）
   const innerW = Math.max(frame.total, G.innerW);

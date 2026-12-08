@@ -27,6 +27,7 @@ export default function ShareViewCapsule({
   const [copied, setCopied] = useState(false);
   const [mode, setMode] = useState<'current' | 'lan'>('current');
   const [lanOrigins, setLanOrigins] = useState<string[]>([]);
+  const userPickedModeRef = useRef(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const { message } = App.useApp();
   const serverMode = isServiceMode();
@@ -56,7 +57,16 @@ export default function ShareViewCapsule({
       .then((res) => {
         if (cancelled || !res) return;
         const urls = (res.lanUrls ?? []).filter((u: string) => typeof u === 'string' && u.startsWith('http'));
-        if (urls.length) setLanOrigins(urls);
+        if (urls.length) {
+          setLanOrigins(urls);
+          if (
+            !userPickedModeRef.current
+            && typeof window !== 'undefined'
+            && (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost')
+          ) {
+            setMode('lan');
+          }
+        }
       })
       .catch(() => {
         /* 静态或离线态静默跳过 */
@@ -170,7 +180,10 @@ export default function ShareViewCapsule({
             <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
               <button
                 type="button"
-                onClick={() => setMode('current')}
+                onClick={() => {
+                  userPickedModeRef.current = true;
+                  setMode('current');
+                }}
                 style={{
                   height: 24,
                   padding: '0 9px',
@@ -189,7 +202,10 @@ export default function ShareViewCapsule({
               <button
                 type="button"
                 data-testid="header-share-lan"
-                onClick={() => setMode('lan')}
+                onClick={() => {
+                  userPickedModeRef.current = true;
+                  setMode('lan');
+                }}
                 style={{
                   height: 24,
                   padding: '0 9px',
@@ -269,7 +285,7 @@ export default function ShareViewCapsule({
             <span>
               当前登录：<strong style={{ color: color.ink, fontWeight: 600 }}>{user}</strong>（{ROLE_LABELS[role]}）
             </span>
-            <span>{serverMode ? '局域网 RBAC 管控' : '静态只读链接'}</span>
+            <span>{serverMode ? '按账号权限访问' : '静态只读链接'}</span>
           </div>
         </div>
       )}

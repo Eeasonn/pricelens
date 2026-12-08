@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { App, Popconfirm, Popover, Tooltip } from 'antd';
 import { DeleteOutlined, DownOutlined, SaveOutlined, UpOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
-import type { ProductSelection } from '../../state/filtersTypes';
+import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import { color, font, radius, selectSoft, selectSoftInk } from '../../theme/tokens';
 import BrandDot from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
@@ -23,7 +23,7 @@ export const TEMPLATE_TOGGLE_RESERVE = 80;
 export const TEMPLATE_ROW_SAFETY_PX = 8;
 export const DEFAULT_TEMPLATE_TRACK_W = 340;
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
-const MAX_CHIP_W = 212;
+const MAX_CHIP_W = 260;
 
 /** 无真实 DOM 布局（如 jsdom）时按标签与徽标估算单个模板芯片宽度（px） */
 export function estimateTemplateChipWidth(c: StoredCombo): number {
@@ -69,11 +69,20 @@ function locate(list: StoredCombo[], target: StoredCombo): number {
   return list.findIndex((c) => c.label === target.label && contentSignature(c.cards) === sig);
 }
 
-export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => void } = {}) {
+export default function TemplateRow({
+  onSaveCurrent,
+  mains,
+  onChangeMains,
+}: {
+  onSaveCurrent?: () => void;
+  mains?: MainProduct[];
+  onChangeMains?: (next: MainProduct[]) => void;
+} = {}) {
   const { state, actions } = useFilters();
   const { message } = App.useApp();
   const industry = state.industry;
-  const mains = state.mains;
+  const currentMains = mains ?? state.mains;
+  const applyMains = onChangeMains ?? actions.setMains;
   const combos = useSyncExternalStore(subscribeCombos, () => readCombosSnapshot(industry));
   const [expanded, setExpanded] = useState(false);
   const [deleteTargetKey, setDeleteTargetKey] = useState<string | null>(null);
@@ -163,10 +172,10 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
    *  当前国家没有数据的产品：主品不可用 = 整卡不进，对比不可用 = 只丢那一条。 */
   const appendCombo = (c: StoredCombo): void => {
     const valid = (s: ProductSelection): boolean => selectionValidFor(s, state.countryCode, state.industry);
-    const plan = planAppend(mains, c);
+    const plan = planAppend(currentMains, c);
     const wanted = [...plan.fresh.flatMap((card) => [card.main, ...card.compares]), ...plan.merges.flatMap((m) => m.compares)]
       .filter((s): s is ProductSelection => s != null);
-    let next = [...mains];
+    let next = [...currentMains];
     let wrote = false;
     for (const card of plan.fresh) {
       if (card.main == null || !valid(card.main)) continue;
@@ -186,8 +195,8 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
       else message.info('模板内产品均已在当前选择中');
       return;
     }
-    recordMainsChange(`已加入模板「${c.label}」`, mains, next, { countryCode: state.countryCode, industry: state.industry });
-    actions.setMains(next);
+    recordMainsChange(`已加入模板「${c.label}」`, currentMains, next, { countryCode: state.countryCode, industry: state.industry });
+    applyMains(next);
   };
 
   const removeCombo = (target: StoredCombo, showFeedback = false): void => {
@@ -248,7 +257,7 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
             aria-label={`加入模板 ${c.label}`}
             className="lpl-pk-ghost"
             onClick={() => { appendCombo(c); onAfterApply?.(); }}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 4px 0 7px', border: 'none', borderRadius: radius.pill, background: 'transparent', font: 'inherit', fontSize: 12, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap', minWidth: 0, maxWidth: 164 }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 4px 0 7px', border: 'none', borderRadius: radius.pill, background: 'transparent', font: 'inherit', fontSize: 12, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap', minWidth: 0, maxWidth: 216 }}
           >
             {c.cards[0]?.main && <BrandDot brand={brandOfModel(c.cards[0].main.modelId)} />}
             <span className="lpl-ellipsis" style={{ minWidth: 0 }}>{c.label}</span>
@@ -330,7 +339,7 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
                   data-probe-chip
                   style={{ boxSizing: 'border-box', height: 24, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 2px', borderRadius: radius.pill, border: '1px solid transparent', fontSize: 12, whiteSpace: 'nowrap', maxWidth: MAX_CHIP_W }}
                 >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 4px 0 7px', minWidth: 0, maxWidth: 164 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 4px 0 7px', minWidth: 0, maxWidth: 216 }}>
                     {c.cards[0]?.main && <span style={{ width: 6, height: 6, flexShrink: 0 }} />}
                     <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.label}</span>
                     {c.cards.length > 1 && (

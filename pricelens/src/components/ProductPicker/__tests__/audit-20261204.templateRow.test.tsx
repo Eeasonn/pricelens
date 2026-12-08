@@ -297,10 +297,16 @@ describe('D-31 · 套用模板的提示与撤销', () => {
 
     fireEvent.click(await screen.findByLabelText('加入模板 新产品'));
 
-    await waitFor(() => expect(latest!.mains.length).toBe(before + 1));
+    await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(before + 1));
+    expect(latest!.mains.length).toBe(before); // 未点应用前保持暂存
     expect(screen.getByText('已加入模板「新产品」')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '撤销' }));
-    await waitFor(() => expect(latest!.mains.length).toBe(before));
+    await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(before));
+
+    fireEvent.click(await screen.findByLabelText('加入模板 新产品'));
+    await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(before + 1));
+    fireEvent.click(screen.getByTestId('picker-list-apply'));
+    await waitFor(() => expect(latest!.mains.length).toBe(before + 1));
   });
 });
 

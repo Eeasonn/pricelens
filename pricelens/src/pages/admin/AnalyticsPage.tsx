@@ -65,7 +65,7 @@ function DailyTrendSvg({ data }: { data: AnalyticsSummary['daily'] }) {
   const W = 820;
   const H = 180;
   const padL = 38;
-  const padR = 16;
+  const padR = 38;
   const padT = 18;
   const padB = 26;
   const plotW = W - padL - padR;
@@ -73,15 +73,16 @@ function DailyTrendSvg({ data }: { data: AnalyticsSummary['daily'] }) {
 
   const maxPv = Math.max(1, ...data.map((d) => d.views));
   const maxUv = Math.max(1, ...data.map((d) => d.uniqueUsers));
-  const maxVal = Math.max(maxPv, maxUv);
-  const yTicks = maxVal <= 1 ? [0, maxVal] : [...new Set([0, Math.round(maxVal / 2), maxVal])];
+  const pvTicks = maxPv <= 1 ? [0, maxPv] : [...new Set([0, Math.round(maxPv / 2), maxPv])];
+  const uvTicks = maxUv <= 1 ? [0, maxUv] : [...new Set([0, Math.round(maxUv / 2), maxUv])];
   const stepX = plotW / Math.max(1, data.length);
   const barW = Math.max(4, Math.min(20, stepX * 0.56));
 
-  const yOf = (v: number): number => padT + plotH - (v / maxVal) * plotH;
+  const yPvOf = (v: number): number => padT + plotH - (v / maxPv) * plotH;
+  const yUvOf = (v: number): number => padT + plotH - (v / maxUv) * plotH;
   const xCenter = (i: number): number => padL + stepX * i + stepX / 2;
 
-  const uvPoints = data.map((d, i) => `${xCenter(i).toFixed(1)},${yOf(d.uniqueUsers).toFixed(1)}`).join(' ');
+  const uvPoints = data.map((d, i) => `${xCenter(i).toFixed(1)},${yUvOf(d.uniqueUsers).toFixed(1)}`).join(' ');
   const labelStride = data.length <= 10 ? 1 : data.length <= 31 ? 5 : 10;
   const hovered = hoverIdx != null ? data[hoverIdx] : null;
 
@@ -91,11 +92,11 @@ function DailyTrendSvg({ data }: { data: AnalyticsSummary['daily'] }) {
         <Space size={space.md} style={{ fontSize: adminFont.note, color: color.mute }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
             <span style={{ width: 10, height: 10, borderRadius: 2, background: selectSoft, border: `1px solid ${selectAccent}` }} />
-            访问量 PV
+            访问量 PV（左轴）
           </span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
             <span style={{ width: 12, height: 2, background: color.ink }} />
-            独立访客 UV
+            独立访客 UV（右轴）
           </span>
         </Space>
         {hovered ? (
@@ -125,11 +126,11 @@ function DailyTrendSvg({ data }: { data: AnalyticsSummary['daily'] }) {
         }}
         onMouseLeave={() => setHoverIdx(null)}
       >
-        {/* 水平参考线与刻度 */}
-        {yTicks.map((tv) => {
-          const y = yOf(tv);
+        {/* 水平参考线与左轴 PV 刻度 */}
+        {pvTicks.map((tv) => {
+          const y = yPvOf(tv);
           return (
-            <g key={tv}>
+            <g key={`pv-tick-${tv}`}>
               <line x1={padL} x2={W - padR} y1={y} y2={y} stroke={color.hairline} strokeWidth={1} />
               <text x={padL - 6} y={y + 3} textAnchor="end" fontSize={10} fill={color.mute}>
                 {formatInt(tv)}
@@ -138,10 +139,17 @@ function DailyTrendSvg({ data }: { data: AnalyticsSummary['daily'] }) {
           );
         })}
 
+        {/* 右轴 UV 独立刻度 */}
+        {uvTicks.map((tv) => (
+          <text key={`uv-tick-${tv}`} x={W - padR + 6} y={yUvOf(tv) + 3} textAnchor="start" fontSize={10} fill={color.ink}>
+            {formatInt(tv)}
+          </text>
+        ))}
+
         {/* PV 柱 */}
         {data.map((d, i) => {
           const cx = xCenter(i);
-          const y = yOf(d.views);
+          const y = yPvOf(d.views);
           const h = Math.max(0, padT + plotH - y);
           const active = hoverIdx === i;
           return (
@@ -166,13 +174,13 @@ function DailyTrendSvg({ data }: { data: AnalyticsSummary['daily'] }) {
           );
         })}
 
-        {/* UV 折线与圆点 */}
+        {/* UV 折线与圆点（独立右轴刻度） */}
         {data.length > 1 && <polyline fill="none" stroke={color.ink} strokeWidth={1.6} points={uvPoints} pointerEvents="none" />}
         {data.map((d, i) => (
           <circle
             key={`uv-${d.date}`}
             cx={xCenter(i)}
-            cy={yOf(d.uniqueUsers)}
+            cy={yUvOf(d.uniqueUsers)}
             r={hoverIdx === i ? 3.5 : 2.2}
             fill={color.canvas}
             stroke={color.ink}
@@ -400,24 +408,28 @@ export default function AnalyticsPage() {
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: color.ink, fontWeight: 600 }}>
                 <GlobalOutlined style={{ color: color.link }} />
-                内网共享地址
+                {serverInfo.lanUrls.length > 0 ? '内网共享地址' : '当前仅本机访问'}
               </span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <span style={{ color: color.mute }}>本机</span>
                 <span className="tnum" style={{ color: color.ink, fontWeight: 500 }}>{serverInfo.localUrl}</span>
                 <Button size="small" type="text" icon={<CopyOutlined />} aria-label="复制本机地址" onClick={() => void handleCopy(serverInfo.localUrl)} style={{ height: 20, padding: '0 4px' }} />
               </span>
-              {serverInfo.lanUrls.map((url) => (
-                <span key={url} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ color: color.mute }}>同 WiFi 局域网同事访问</span>
-                  <span className="tnum" style={{ color: selectSoftInk, background: selectSoft, padding: '1px 7px', borderRadius: radius.control, fontWeight: 500 }}>
-                    {url}
+              {serverInfo.lanUrls.length === 0 ? (
+                <span style={{ color: color.mute }}>（需使用局域网共享模式启动才可供同事访问）</span>
+              ) : (
+                serverInfo.lanUrls.map((url) => (
+                  <span key={url} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ color: color.mute }}>同 WiFi 局域网同事访问</span>
+                    <span className="tnum" style={{ color: selectSoftInk, background: selectSoft, padding: '1px 7px', borderRadius: radius.control, fontWeight: 500 }}>
+                      {url}
+                    </span>
+                    <Button size="small" icon={<CopyOutlined />} onClick={() => void handleCopy(url)}>
+                      复制
+                    </Button>
                   </span>
-                  <Button size="small" icon={<CopyOutlined />} onClick={() => void handleCopy(url)}>
-                    复制
-                  </Button>
-                </span>
-              ))}
+                ))
+              )}
             </div>
           )}
 

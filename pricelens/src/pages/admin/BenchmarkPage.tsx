@@ -375,10 +375,21 @@ const sameCompList = (a: readonly BenchComp[], b: readonly BenchComp[]): boolean
 
 type PairStatus = 'all' | 'empty' | 'paired';
 
-/** 初始范围：第一个启用国家 + 该国有我司产品的第一档产业 */
-function initialScope(): { cc: string; industry: Industry } {
-  const cc = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? '';
-  const industry = ADMIN_INDUSTRY_ENTRIES.find(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc)))?.[0] ?? DEFAULT_ADMIN_INDUSTRY_CODE;
+/** 初始范围：优先继承传入范围（仅当该国有自有产品），否则第一个启用国家 + 该国有我司产品的第一档产业 */
+function initialScope(preferredCc?: string, preferredIndustry?: Industry): { cc: string; industry: Industry } {
+  const enabled = [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort);
+  const hasOwn = (code: string): boolean => dimProduct.some((p) => p.is_own && p.countries.includes(code));
+  const cc =
+    preferredCc && enabled.some((r) => r.country_code === preferredCc) && hasOwn(preferredCc)
+      ? preferredCc
+      : enabled[0]?.country_code ?? '';
+  const supported = ADMIN_INDUSTRY_ENTRIES.filter(([code]) =>
+    dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc)),
+  ).map(([code]) => code);
+  const industry =
+    preferredIndustry && supported.includes(preferredIndustry)
+      ? preferredIndustry
+      : supported[0] ?? DEFAULT_ADMIN_INDUSTRY_CODE;
   return { cc, industry };
 }
 
@@ -391,9 +402,19 @@ function formatDelta(compUsd: number | null, mainUsd: number | null): { text: st
   return { text: `-$${Math.abs(diff).toLocaleString('en-US')}`, fg: color.error, bold: true };
 }
 
-export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
+export default function BenchmarkPage({
+  canEdit,
+  scopeCountry,
+  scopeIndustry,
+  onScopeChange,
+}: {
+  canEdit: boolean;
+  scopeCountry?: string;
+  scopeIndustry?: Industry;
+  onScopeChange?: (patch: Partial<{ countryCode: string; industry: Industry }>) => void;
+}) {
   const { message, modal } = App.useApp();
-  const init = useMemo(() => initialScope(), []);
+  const init = useMemo(() => initialScope(scopeCountry, scopeIndustry), [scopeCountry, scopeIndustry]);
   const [scopeMode, setScopeMode] = useState<BenchScopeMode>('single');
   const [cc, setCc] = useState<string>(init.cc);
   const [selectedCountries, setSelectedCountries] = useState<string[]>([]);
@@ -423,6 +444,20 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
 
   const draftRef = useRef(draftState);
   draftRef.current = draftState;
+
+  useEffect(() => {
+    if (editsRef.current.size > 0 || scopeMode !== 'single') return;
+    const targetCc =
+      scopeCountry && dimRegion.some((r) => r.enabled && r.country_code === scopeCountry) && dimProduct.some((p) => p.is_own && p.countries.includes(scopeCountry))
+        ? scopeCountry
+        : cc;
+    const supported = ADMIN_INDUSTRY_ENTRIES.filter(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(targetCc))).map(([code]) => code);
+    if (supported.length === 0) return;
+    const targetInd = scopeIndustry && supported.includes(scopeIndustry) ? scopeIndustry : supported[0];
+    if (targetCc !== cc) setCc(targetCc);
+    if (targetInd !== industry) setIndustry(targetInd);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeCountry, scopeIndustry, scopeMode]);
   const editsRef = useRef(edits);
   editsRef.current = edits;
 
@@ -509,6 +544,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
       }
       if (editsRef.current.size > 0 && !window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，切换产业将丢弃。确定切换？`)) return;
       if (ind !== industry) setIndustry(ind);
+      onScopeChange?.({ industry: ind });
       clearWorkingState();
       return;
     }
@@ -522,6 +558,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
     if (editsRef.current.size > 0 && !window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，切换国家 / 产业将丢弃。确定切换？`)) return;
     if (nextCc !== cc) setCc(nextCc);
     if (ind !== industry) setIndustry(ind);
+    onScopeChange?.({ countryCode: nextCc, industry: ind });
     clearWorkingState();
   };
 
@@ -864,20 +901,12 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
           if (pairFilter === 'empty' && paired) return false;
           if (pairFilter === 'paired' && !paired) return false;
           if (!k) return true;
-          if (nk(u.model).includes(k) || nk(u.display).includes(k) || nk(u.config).includes(k)) return true;
-          const searchComps =
-            scopeMode === 'multi'
-              ? compBrands.flatMap((b) => {
-                  const st = effectiveBrandState(u, b);
-                  return st.conflict ? st.conflict.byCountry.flatMap((x) => x.comps) : st.comps;
-                })
-              : compsOf(u);
-          return searchComps.some((c) => nk(c.model).includes(k) || nk(compDisplayOf(c, idx)).includes(k) || nk(brandLabelOf(c.brand)).includes(k));
+          return nk(u.model).includes(k) || nk(u.display).includes(k);
         });
         return { series, units };
       })
       .filter((g) => g.units.length > 0);
-  }, [unitsBySeries, seriesFilter, pairFilter, query, hasAnyMapping, scopeMode, compBrands, effectiveBrandState, compsOf, idx]);
+  }, [unitsBySeries, seriesFilter, pairFilter, query, hasAnyMapping]);
 
   const visibleUnits = useMemo(() => visibleGroups.flatMap((g) => g.units), [visibleGroups]);
 
@@ -1539,9 +1568,9 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
   const drawerCandidates = useMemo(() => {
     if (!drawerUnit || !drawerBrand) return [];
     const k = drawerSearch.trim() ? nk(drawerSearch) : '';
-    return drawerAllBrandCandidates.filter(({ entry, comp, display, config }) => {
+    return drawerAllBrandCandidates.filter(({ entry, comp, display }) => {
       if (drawerSameTier && drawerUnit.tier != null && entry.tier !== drawerUnit.tier) return false;
-      if (k && !nk(comp.model).includes(k) && !nk(display).includes(k) && !nk(config).includes(k)) return false;
+      if (k && !nk(comp.model).includes(k) && !nk(display).includes(k)) return false;
       return true;
     });
   }, [drawerUnit, drawerBrand, drawerAllBrandCandidates, drawerSearch, drawerSameTier]);
@@ -1714,7 +1743,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
             size="small"
             aria-label="搜索型号"
             prefix={<SearchOutlined style={{ color: color.mute }} />}
-            placeholder="搜索型号 / 规格 / 竞品"
+            placeholder="搜索型号"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             style={{ width: 176 }}
@@ -2003,7 +2032,7 @@ export default function BenchmarkPage({ canEdit }: { canEdit: boolean }) {
                 allowClear
                 size="small"
                 prefix={<SearchOutlined style={{ color: color.mute }} />}
-                placeholder={`搜索 ${brandLabelOf(drawerBrand)} 型号 / 规格`}
+                placeholder="搜索型号"
                 value={drawerSearch}
                 onChange={(e) => setDrawerSearch(e.target.value)}
                 aria-label="抽屉内搜索竞品"

@@ -39,6 +39,19 @@ LINK_SOURCE_AUTO = '自动'
 LINK_SOURCE_MANUAL = '人工'
 LINK_SOURCES = (LINK_SOURCE_AUTO, LINK_SOURCE_MANUAL)
 PROMO_ALL_TOKENS = frozenset({'all', '全部', '全平台', '全部平台', '不限', '*'})
+INVALID_OFFER_TOKENS = frozenset({
+    '无', '没有', '暂无', '不适用',
+    'not_displayed', 'not displayed', 'false', 'none', 'null', 'n/a', 'na', 'nan',
+    '-', '--', '---', '—', '–', '/',
+})
+
+
+def clean_offer_text(raw):
+    """清洗分期 / 促销权益字段：去除两端空白，将无意义的占位符归一为空串。"""
+    s = str(raw or '').strip()
+    if not s or s.lower() in INVALID_OFFER_TOKENS:
+        return ''
+    return s
 
 
 def own_brand_name():

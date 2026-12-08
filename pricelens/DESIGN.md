@@ -50,7 +50,7 @@ typography:
     fontSize: 12px
     fontWeight: 400
     lineHeight: 16px
-  technical:  // only for internal identifiers (admin row IDs, version fingerprints); never for week IDs / dates / prices
+  technical:  # only for internal identifiers (admin row IDs, version fingerprints); never for week IDs / dates / prices
     fontFamily: 'Geist Mono, ui-monospace, monospace'
     fontSize: 12px
     fontWeight: 400

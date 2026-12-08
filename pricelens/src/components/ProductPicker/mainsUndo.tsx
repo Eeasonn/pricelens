@@ -7,6 +7,7 @@
 // ============================================================
 import { UndoOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
+import type { MainProduct } from '../../state/filtersTypes';
 import { color, fontSize, radius, space } from '../../theme/tokens';
 
 import { isMainsUndoValid, undoMains, useMainsUndoEntry } from './mainsUndoStore';
@@ -14,13 +15,21 @@ import { isMainsUndoValid, undoMains, useMainsUndoEntry } from './mainsUndoStore
 export { UNDO_TTL_MS, clearMainsUndo, isMainsUndoValid, recordMainsChange, undoMains, useMainsUndoEntry } from './mainsUndoStore';
 
 /** 撤销条：选品面板内一行，文字说明做了什么 + 「撤销」；8 秒后自动消失（计时在 store） */
-export function MainsUndoBar() {
+export function MainsUndoBar({
+  mains,
+  onChangeMains,
+}: {
+  mains?: MainProduct[];
+  onChangeMains?: (next: MainProduct[]) => void;
+} = {}) {
   const entry = useMainsUndoEntry();
   const { state, actions } = useFilters();
   if (!entry) return null;
+  const currentMains = mains ?? state.mains;
+  const applyMains = onChangeMains ?? actions.setMains;
   const scope = { countryCode: state.countryCode, industry: state.industry };
   // 期间被别的入口改过选品、或已换了国家 / 产业：这一步不能再撤销，不显示
-  if (!isMainsUndoValid(entry, state.mains, scope)) return null;
+  if (!isMainsUndoValid(entry, currentMains, scope)) return null;
   return (
     <div
       role="status"
@@ -43,8 +52,8 @@ export function MainsUndoBar() {
         type="button"
         aria-label="撤销"
         onClick={() => {
-          const previous = undoMains(state.mains, scope);
-          if (previous) actions.setMains(previous);
+          const previous = undoMains(currentMains, scope);
+          if (previous) applyMains(previous);
         }}
         style={{
           display: 'inline-flex',

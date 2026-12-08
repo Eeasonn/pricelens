@@ -70,6 +70,7 @@ import {
   convertWindowIds,
   dataBucketRange,
   enumerateBuckets,
+  evenAxisTickStep,
   normalizeWindow,
   perUsdOf,
   seriesSpanRange,
@@ -78,6 +79,7 @@ import {
   tailWindowIds,
   NARROW_DEFAULT_BUCKETS,
   type Bucket,
+  type StripGeom,
   type YScale,
 } from './helpers';
 import {
@@ -612,7 +614,7 @@ export default function ColumnsView(props: {
   // 2026-12-02（Eason：侧边小药丸别占那么大空间）：整列同品牌，药丸不显示品牌名，
   // 算带宽时也不算品牌词（Chart 内部 hidePillBrand 同一口径）
   const hidePillBrand = true;
-  const nameZoneW = useMemo(() => {
+  const { nameZoneW, colNameZoneWMap } = useMemo(() => {
     const widthOf = (list: Series[], plotH: number, cap?: number): number => {
       // 生命周期第二行只在季粒度渲染（与 PriceTrend.nameZoneW 同口径）
       const quarter = state.granularity === 'quarter';
@@ -623,8 +625,14 @@ export default function ColumnsView(props: {
         cap,
       ).width;
     };
-    const w = Math.max(0, ...visPanels.map((p) => widthOf(p.vis, scales[p.key]?.plotHeight ?? Number.POSITIVE_INFINITY)));
-    return w;
+    const map: Record<string, number> = {};
+    let w = 0;
+    for (const p of visPanels) {
+      const cw = widthOf(p.vis, scales[p.key]?.plotHeight ?? Number.POSITIVE_INFINITY);
+      map[p.key] = cw;
+      if (cw > w) w = cw;
+    }
+    return { nameZoneW: w, colNameZoneWMap: map };
   }, [visPanels, scales, state.granularity]);
   const tickTexts = useMemo(() => {
     // 共享 Y 轴 = 全图同一份刻度文案
@@ -804,6 +812,33 @@ export default function ColumnsView(props: {
     }
     return tipBandCbRef.current[key];
   }, []);
+  const [colGeomByKey, setColGeomByKey] = useState<Record<string, StripGeom | null>>({});
+  const colGeomCbRef = useRef<Record<string, (g: StripGeom | null) => void>>({});
+  const getColGeomCb = useCallback((key: string) => {
+    if (!colGeomCbRef.current[key]) {
+      colGeomCbRef.current[key] = (g: StripGeom | null) =>
+        setColGeomByKey((m) => {
+          const prev = m[key] ?? null;
+          if (
+            (prev == null && g == null)
+            || (prev != null && g != null && prev.plotWidth === g.plotWidth && prev.n === g.n)
+          ) {
+            return m;
+          }
+          return { ...m, [key]: g };
+        });
+    }
+    return colGeomCbRef.current[key];
+  }, []);
+  const colXTickStepByN = useMemo(() => {
+    const maxStep = new Map<number, number>();
+    for (const p of visPanels) {
+      const g = colGeomByKey[p.key];
+      if (!g || g.n <= 0 || g.plotWidth <= 0) continue;
+      maxStep.set(g.n, Math.max(maxStep.get(g.n) ?? 0, evenAxisTickStep(g.n, g.plotWidth)));
+    }
+    return maxStep;
+  }, [visPanels, colGeomByKey]);
   const visColKeys = useMemo(() => visPanels.map((p) => p.key), [visPanels]);
   const colDrag = useCardDragReorder({
     keys: visColKeys,
@@ -984,6 +1019,7 @@ export default function ColumnsView(props: {
                 >
                   {row.map((p) => {
                     const scale = scales[p.key];
+                    const colNameZoneW = colNameZoneWMap[p.key] ?? nameZoneW;
                     const pw = p.win;
                     const ownBrush = brushInWindow(brushRange, pw[0], pw[1]);
                     const hoverHere = hoverKey != null && p.all.some((x) => x.key === hoverKey) ? hoverKey : null;
@@ -1115,7 +1151,7 @@ export default function ColumnsView(props: {
                           currency={state.currency}
                           priceTypes={state.priceTypes}
                           tipMode={tipMode}
-                          gridLeft={nameZoneW}
+                          gridLeft={colNameZoneW}
                           gridTop={panelGridTop}
                           chrome={false}
                           axisChrome={false}
@@ -1124,7 +1160,7 @@ export default function ColumnsView(props: {
                           enableOffer={false}
                           windowKey={`${pw[0]}:${pw[1]}:${p.key}`}
                           yScale={scale}
-                          nameZoneWidth={nameZoneW}
+                          nameZoneWidth={colNameZoneW}
                           paneLabels={false}
                           paneLabelLayout="head"
                           legendHoverKey={hoverHere}
@@ -1136,6 +1172,8 @@ export default function ColumnsView(props: {
                           promoBandsOn={promoBandsOn}
                           promoBands={promoBandsOf(p)}
                           showXLabels
+                          onGeom={getColGeomCb(p.key)}
+                          xTickStep={colXTickStepByN.get(pw[1] - pw[0] + 1)}
                           crosshairIdx={synced ? crossIdx : brandCross[p.key] ?? null}
                           fixMode={!placement && props.fixMode}
                           onFixPointClick={(seriesKey, bucketId) => {
@@ -1154,7 +1192,7 @@ export default function ColumnsView(props: {
                                 : '该组已选产品在所选时间范围内无数据'
                           }
                         />
-                        <div style={{ margin: `0 ${GRID.right}px 6px ${nameZoneW}px` }}>
+                        <div style={{ margin: `0 ${GRID.right}px 6px ${colNameZoneW}px` }}>
                           {/* 时间轨全域 = 数据全集（2026-12-03 Eason：左边界 = 最早周，要能往前拉） */}
                           <SplitTimeTrack
                             ids={bucketIds}

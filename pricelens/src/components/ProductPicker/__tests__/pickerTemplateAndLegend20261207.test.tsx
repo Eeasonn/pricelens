@@ -79,7 +79,7 @@ afterEach(() => {
 
 describe('2026-12-07 选品器与模板升级回归', () => {
   it('按档位主列切到非华为品牌（如 Apple / Samsung）时，华为自动置于后续第 1 列；竞品列无切换按钮', async () => {
-    expect(G.panelW).toBe(888);
+    expect(G.panelW).toBe(980);
     expect(G.contentH).toBe(452);
     mountFlyout();
     await screen.findByTestId('group-card-list');
@@ -113,9 +113,9 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     expect(singleRowVisibleCount([150, 150], 300)).toBe(1);
     // 看似要超过一行（差值落入 TEMPLATE_ROW_SAFETY_PX=8 内）：140 + 6 + 150 = 296 > 300 - 8 → 提前展开
     expect(singleRowVisibleCount([140, 150], 300, TEMPLATE_CHIP_GAP, 80, TEMPLATE_ROW_SAFETY_PX)).toBe(1);
-    // 超宽单标签也封顶 212px
+    // 超宽单标签也封顶 260px
     const longCombo: StoredCombo = { label: '超长模板名称测试一二三四五六七八九十', cards: [{ id: 'x', main: null, compares: [] }] };
-    expect(estimateTemplateChipWidth(longCombo)).toBeLessThanOrEqual(212);
+    expect(estimateTemplateChipWidth(longCombo)).toBeLessThanOrEqual(260);
   });
 
   it('模板栏：无编辑按钮，支持多组大模板保存、单行自适应折叠/展开、芯片直接删除及重存替换', async () => {
@@ -148,10 +148,13 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     expect(screen.queryByTestId('template-row-toggle')).toBeNull();
     expect(screen.queryByLabelText(/^编辑模板/)).toBeNull();
 
-    // 清空产品组 → 点击大模板一次性加入两组
+    // 清空产品组 → 点击大模板先暂存，再点底栏「应用」一次性加入两组
     actions!.setMains([]);
     await waitFor(() => expect(latest!.mains).toHaveLength(0));
     fireEvent.click(screen.getByLabelText('加入模板 双组大模板'));
+    await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(2));
+    expect(latest!.mains).toHaveLength(0);
+    fireEvent.click(screen.getByTestId('picker-list-apply'));
     await waitFor(() => expect(latest!.mains).toHaveLength(2));
 
     // 再写入 4 个单组模板（总宽超过 DEFAULT_TEMPLATE_TRACK_W）→ 仅展示单行可容纳个数 + 展开 +N

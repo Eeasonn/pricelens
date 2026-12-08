@@ -13,6 +13,7 @@ import { Alert, App, Button, Checkbox, Empty, Input, Modal, Segmented, Select, S
 import { DeleteOutlined, DownOutlined, EditOutlined, PlusOutlined, RightOutlined, SearchOutlined, SyncOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { currencyOfCountry, dimChannel, dimProduct, dimRegion, factPriceWeekly } from '../../data';
+import type { Industry } from '../../dataModel/types';
 import { apiErrorText, fetchAllRows, refreshNote, refreshPack, rowsToCsv, syncLinksFromPrices, writeRows, type QueryParams, type TableRow } from '../../data/adminApi';
 import { minPriceOfRows } from '../../dataModel/aggregate';
 import { brandLabelOf } from '../../components/BrandMark';
@@ -58,7 +59,7 @@ import {
 import { buildIndustryCountryPlatforms } from '../../dataModel/coverageOverview';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 // 管理台的产业名录与默认产业只有 adminIndustries 一份（审计 C-33；原来的 COVERAGE_INDUSTRIES 带一个 '' = 全部产业，已删）
-import { ADMIN_INDUSTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
+import { ADMIN_INDUSTRIES, ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
 import { CanonicalModelSelect } from './CanonicalFieldControls';
 import TableQuickIO from './TableQuickIO';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
@@ -398,23 +399,19 @@ function CountryTreeView({
     const out: CountryNode[] = [];
     for (const b of tree.brands) {
       if (brandFilter && b.name !== brandFilter) continue;
-      const brandHit = !!q && (nk(b.name).includes(q) || nk(brandLabelOf(b.name)).includes(q));
       const nextSeries: CountryNode[] = [];
       for (const s of b.children) {
-        const seriesHit = brandHit || (!!q && nk(s.name).includes(q));
         const nextModels: CountryNode[] = [];
         for (const m of s.children) {
           const mkt = modelMarketingOf(m);
           if (unmaintainedOnly && mkt.trim() !== '') continue;
-          const modelHit = seriesHit || (!!q && (nk(m.name).includes(q) || nk(mkt).includes(q)));
+          if (q && !nk(m.name).includes(q) && !nk(mkt).includes(q)) continue;
           const units: CountryUnit[] = [];
           for (const u of m.units) {
-            const cfgHit = modelHit || (!!q && nk(u.config).includes(q));
             const nextPlats = u.platformEntries.filter((pe) => {
               if (platformFilter && pe.platform !== platformFilter) return false;
               if (onlyMissing && pe.links.length > 0) return false;
-              if (!q || cfgHit) return true;
-              return nk(pe.platform).includes(q);
+              return true;
             });
             if (!nextPlats.length) continue;
             const latestWeek = nextPlats.reduce((w, pe) => (pe.latestWeek > w ? pe.latestWeek : w), '');
@@ -832,7 +829,13 @@ function PlatformCard({
   );
 }
 
-export default function ProductTreePage() {
+export interface ProductTreePageProps {
+  scopeCountry?: string;
+  scopeIndustry?: Industry;
+  onScopeChange?: (patch: Partial<{ countryCode: string; industry: Industry }>) => void;
+}
+
+export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeChange }: ProductTreePageProps = {}) {
   const { message } = App.useApp();
   const role = useRole();
   const canEdit = canEditConfig(role);
@@ -840,8 +843,24 @@ export default function ProductTreePage() {
   const [error, setError] = useState<string | null>(null);
   const [treeError, setTreeError] = useState<string | null>(null);
   const [view, setView] = useState<'country' | 'product' | 'detail'>('country'); // 第六轮②：默认按国家
-  const [country, setCountry] = useState<string>(firstCountry);
-  const [industry, setIndustry] = useState<string>(DEFAULT_ADMIN_INDUSTRY);
+  const [country, setCountry] = useState<string>(() =>
+    scopeCountry && dimRegion.some((r) => r.enabled && r.country_code === scopeCountry)
+      ? scopeCountry
+      : firstCountry(),
+  );
+  const [industry, setIndustry] = useState<string>(() =>
+    scopeIndustry ? INDUSTRY_LABELS[scopeIndustry] ?? DEFAULT_ADMIN_INDUSTRY : DEFAULT_ADMIN_INDUSTRY,
+  );
+  useEffect(() => {
+    if (scopeCountry && dimRegion.some((r) => r.enabled && r.country_code === scopeCountry)) {
+      setCountry((prev) => (prev === scopeCountry ? prev : scopeCountry));
+    }
+  }, [scopeCountry]);
+  useEffect(() => {
+    if (!scopeIndustry) return;
+    const nextZh = INDUSTRY_LABELS[scopeIndustry] ?? DEFAULT_ADMIN_INDUSTRY;
+    setIndustry((prev) => (prev === nextZh ? prev : nextZh));
+  }, [scopeIndustry]);
   const [query, setQuery] = useState('');
   const [countryBrandFilter, setCountryBrandFilter] = useState<string>('');
   const [countryPlatformFilter, setCountryPlatformFilter] = useState<string>('');
@@ -1490,7 +1509,22 @@ export default function ProductTreePage() {
                   新增产品
                 </Button>
               )}
-              <TableQuickIO table="产品树" extraTables={['链接运营表']} canEdit={canEdit} onImported={reloadAll} />
+              {view === 'detail' ? (
+                <TableQuickIO
+                  table="链接运营表"
+                  extraTables={['产品树']}
+                  canEdit={canEdit}
+                  filteredQuery={detailExportQuery}
+                  onExportFiltered={detailHasClientFilter ? exportDetailFiltered : undefined}
+                  unsavedCount={linkDraft.count}
+                  onImported={async () => {
+                    if (linkDraft.count > 0 && !window.confirm(`有 ${linkDraft.count} 处未保存修改，导入刷新后将丢失。确定刷新？`)) return;
+                    await reloadAll();
+                  }}
+                />
+              ) : (
+                <TableQuickIO table="产品树" extraTables={['链接运营表']} canEdit={canEdit} onImported={reloadAll} />
+              )}
             </Space>
           }
         />
@@ -1510,6 +1544,7 @@ export default function ProductTreePage() {
                     const code = path[path.length - 1];
                     if (typeof code === 'string') {
                       setCountry(code);
+                      onScopeChange?.({ countryCode: code });
                       setCountryBrandFilter('');
                       setCountryPlatformFilter('');
                     }
@@ -1542,7 +1577,10 @@ export default function ProductTreePage() {
               aria-label="产业"
               value={industry}
               onChange={(v) => {
-                setIndustry(String(v));
+                const next = String(v);
+                setIndustry(next);
+                const entry = ADMIN_INDUSTRY_ENTRIES.find(([, label]) => label === next);
+                if (entry) onScopeChange?.({ industry: entry[0] });
                 setCell(null);
                 setCountryBrandFilter('');
                 setCountryPlatformFilter('');
@@ -1652,32 +1690,15 @@ export default function ProductTreePage() {
             allowClear
             size="small"
             prefix={<SearchOutlined style={{ color: color.mute }} />}
-            placeholder={view === 'country' ? '搜索品牌 / 型号 / 平台' : view === 'detail' ? '搜索行ID / 品牌 / 型号 / 平台 / 链接' : '搜索型号'}
+            placeholder="搜索型号"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
               if (view === 'detail') setDetailPage(1);
             }}
-            aria-label={view === 'detail' ? '搜索链接运营表' : '搜索型号'}
-            style={{ width: view === 'detail' ? 216 : 190 }}
+            aria-label="搜索型号"
+            style={{ width: 190 }}
           />
-          {view === 'detail' && (
-            <>
-              <span style={{ flex: 1 }} />
-              <TableQuickIO
-                table="链接运营表"
-                extraTables={['产品树']}
-                canEdit={canEdit}
-                filteredQuery={detailExportQuery}
-                onExportFiltered={detailHasClientFilter ? exportDetailFiltered : undefined}
-                unsavedCount={linkDraft.count}
-                onImported={async () => {
-                  if (linkDraft.count > 0 && !window.confirm(`有 ${linkDraft.count} 处未保存修改，导入刷新后将丢失。确定刷新？`)) return;
-                  await reloadAll();
-                }}
-              />
-            </>
-          )}
         </AdminFilterBar>
 
         <div className="lpl-admin-content-pad">

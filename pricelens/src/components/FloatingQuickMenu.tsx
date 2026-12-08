@@ -130,6 +130,12 @@ export default function FloatingQuickMenu({
     return '增加数据 · 联系价格获取专家 安卓 60118213';
   };
 
+  const pillLabelOf = (id: ActionId): string => {
+    if (id === 'fix') return fixMode ? '退出纠错' : '纠错模式';
+    if (id === 'dev') return '优化反馈';
+    return '补充数据';
+  };
+
   const contact = contactKey ? CONTACTS[contactKey] : null;
 
   const triggerTitle = fixMode ? '纠错模式进行中 · 点击展开工具' : '快捷工具：纠错 / 联系开发 / 增加数据';
@@ -208,6 +214,11 @@ export default function FloatingQuickMenu({
               onClick={() => handleAction(a.id)}
             >
               {a.icon}
+              {open && (
+                <span className="lpl-mb-label" aria-hidden="true">
+                  {pillLabelOf(a.id)}
+                </span>
+              )}
             </button>
           );
         })}

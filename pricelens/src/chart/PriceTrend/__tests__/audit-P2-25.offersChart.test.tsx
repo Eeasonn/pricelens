@@ -38,7 +38,7 @@ if (typeof (globalThis as { ResizeObserver?: unknown }).ResizeObserver === 'unde
 const OFFER: OfferInfo = {
   discount: { kind: 'discount', promoName: '黑五', headline: '券 −10%', detail: '黑五券后 −10%', endDate: '2026-11-30', remainingDays: 5 },
 };
-const OFFER_BADGE = 'button[title="查看促销权益"]';
+const OFFER_BADGE = '[data-testid="offer-badge"]';
 
 const OWN = 'OWN__12GB';
 const seriesOf = (granularity: 'week' | 'month' | 'quarter'): Series[] => {
@@ -130,10 +130,15 @@ describe('P2-25 · ChartToolbar：促销权益不可生效时（offersAvailable=
 });
 
 describe('P2-25 · Chart 层：工具行随粒度禁用；徽章只在周粒度画', () => {
-  it('周粒度 + enableOffer：图上出现促销徽章，工具行里的促销权益可勾', async () => {
+  it('周粒度 + enableOffer：图上仅绘制纯展示权益徽标，点击或悬停不再弹出独立促销卡', async () => {
     const { container } = render(<Chart {...chartBase('week')} enableOffer /> as ReactElement);
     await waitForGeom(container);
-    expect(document.querySelectorAll(OFFER_BADGE).length).toBeGreaterThan(0);
+    const badges = document.querySelectorAll(OFFER_BADGE);
+    expect(badges.length).toBeGreaterThan(0);
+    fireEvent.mouseEnter(badges[0]!);
+    fireEvent.click(badges[0]!);
+    expect(document.querySelector('[data-testid="offer-popover"]')).toBeNull();
+    expect(document.querySelector('[data-testid="offer-hover-bubble"]')).toBeNull();
     fireEvent.click(moreButton());
     expect(offersCheckbox().disabled).toBe(false);
     expect(offersCheckbox().checked).toBe(true);

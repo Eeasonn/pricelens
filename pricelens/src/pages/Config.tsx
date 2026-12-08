@@ -43,6 +43,8 @@ import { ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY, DEFAULT_ADMIN_INDUSTRY_
 import { lazyAdmin } from './admin/adminChunks';
 import type { PriceFilters } from './admin/PriceDetailPage';
 import { confirmLeave } from '../state/PageContext';
+import { useFilters } from '../state/FiltersContext';
+import type { Industry } from '../dataModel/types';
 import { writeUrlPatch } from '../state/urlSync';
 import './admin/adminShell.css';
 
@@ -202,6 +204,21 @@ export default function Config() {
     [allowAnalytics, allowUsers, allowBackups],
   );
 
+  const { state: dashFilters } = useFilters();
+  const [adminScope, setAdminScope] = useState<{ countryCode: string; industry: Industry }>(() => {
+    const validCc = dimRegion.some((r) => r.enabled && r.country_code === dashFilters.countryCode)
+      ? dashFilters.countryCode
+      : [...dimRegion].filter((r) => r.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? 'RU';
+    const validIndustry = ADMIN_INDUSTRY_ENTRIES.some(([code]) => code === dashFilters.industry)
+      ? dashFilters.industry
+      : DEFAULT_ADMIN_INDUSTRY_CODE;
+    return { countryCode: validCc, industry: validIndustry };
+  });
+  const updateAdminScope = (patch: Partial<{ countryCode: string; industry: Industry }>): void =>
+    setAdminScope((prev) => ({
+      countryCode: patch.countryCode ?? prev.countryCode,
+      industry: patch.industry ?? prev.industry,
+    }));
   const [section, setSectionRaw] = useState<AdminSection>(initialSection);
   const [priceFilters, setPriceFilters] = useState<PriceFilters>({ 产业: DEFAULT_ADMIN_INDUSTRY });
   const [badges, setBadges] = useState<AdminBadgeCounts>({});
@@ -424,14 +441,40 @@ export default function Config() {
           <div role="tabpanel" id="admin-tabpanel" className="lpl-admin-tabpanel" aria-labelledby={`admin-tab-${activeSection}`} tabIndex={0}>
             <ConfigProvider button={{ autoInsertSpace: false }}>
               <Suspense fallback={<Spin style={{ display: 'block', margin: `${space.xl}px auto` }} />}>
-                {activeSection === 'tree' && <ProductTreePage />}
-                {activeSection === 'benchmark' && <BenchmarkPage canEdit={canEdit} />}
+                {activeSection === 'tree' && (
+                  <ProductTreePage
+                    scopeCountry={adminScope.countryCode}
+                    scopeIndustry={adminScope.industry}
+                    onScopeChange={updateAdminScope}
+                  />
+                )}
+                {activeSection === 'benchmark' && (
+                  <BenchmarkPage
+                    canEdit={canEdit}
+                    scopeCountry={adminScope.countryCode}
+                    scopeIndustry={adminScope.industry}
+                    onScopeChange={updateAdminScope}
+                  />
+                )}
                 {activeSection === 'sales' && <SalesDetailPage canEdit={canEdit} />}
                 {activeSection === 'promo' && <PromoPage canEdit={canEdit} />}
                 {activeSection === 'price' && <PriceDetailPage canEdit={canEdit} filters={priceFilters} onFiltersChange={setPriceFilters} />}
-                {activeSection === 'defaults' && <DefaultPresentationPage canEdit={canEdit} />}
+                {activeSection === 'defaults' && (
+                  <DefaultPresentationPage
+                    canEdit={canEdit}
+                    scopeCountry={adminScope.countryCode}
+                    scopeIndustry={adminScope.industry}
+                    onScopeChange={updateAdminScope}
+                  />
+                )}
                 {activeSection === 'master' && <MasterTablesPage canEdit={canEdit} />}
-                {activeSection === 'brands' && <BrandOrderPage canEdit={canEdit} />}
+                {activeSection === 'brands' && (
+                  <BrandOrderPage
+                    canEdit={canEdit}
+                    scopeIndustry={adminScope.industry}
+                    onScopeChange={updateAdminScope}
+                  />
+                )}
                 {activeSection === 'analytics' && allowAnalytics && <AnalyticsPage />}
                 {activeSection === 'users' && allowUsers && <UsersPage />}
                 {activeSection === 'backups' && allowBackups && <BackupsPage canEdit={canEdit} />}

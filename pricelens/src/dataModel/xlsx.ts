@@ -9,11 +9,19 @@
 import { strToU8, zipSync } from 'fflate';
 
 export type XlsxCell = string | number | boolean | null | undefined | { v: number; f: 'pct' | 'num' };
+export interface XlsxMerge {
+  s: { r: number; c: number };
+  e: { r: number; c: number };
+}
 export interface XlsxSheet {
   name: string;
   rows: XlsxCell[][];
   /** 各列宽（字符数），可省略或只给前几列 */
   widths?: number[];
+  /** 表头行数（默认 1）：前 headerRows 行使用表头加粗样式，并冻结前 headerRows 行 */
+  headerRows?: number;
+  /** 合并单元格区域（0 起行列坐标） */
+  merges?: XlsxMerge[];
 }
 
 const XML_ESCAPE: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
@@ -47,9 +55,9 @@ function columnName(index: number): string {
 }
 
 // cellXfs 下标：0 文本（换行）/ 1 百分比 0.0% / 2 数字 #,##0.00 / 3 表头（加粗 + 换行）
-function cellXml(value: XlsxCell, rowIndex: number, columnIndex: number): string {
+function cellXml(value: XlsxCell, rowIndex: number, columnIndex: number, headerRows: number): string {
   const ref = `${columnName(columnIndex)}${rowIndex + 1}`;
-  const header = rowIndex === 0;
+  const header = rowIndex < headerRows;
   if (value == null || value === '') return header ? `<c r="${ref}" s="3"/>` : '';
   if (typeof value === 'number') {
     return Number.isFinite(value) ? `<c r="${ref}" s="${header ? 3 : 2}"><v>${value}</v></c>` : '';
@@ -63,13 +71,17 @@ function cellXml(value: XlsxCell, rowIndex: number, columnIndex: number): string
 }
 
 function worksheetXml(sheet: XlsxSheet): string {
+  const headerRows = Math.max(1, sheet.headerRows ?? 1);
   const rows = sheet.rows
-    .map((row, rowIndex) => `<row r="${rowIndex + 1}">${row.map((value, columnIndex) => cellXml(value, rowIndex, columnIndex)).join('')}</row>`)
+    .map((row, rowIndex) => `<row r="${rowIndex + 1}">${row.map((value, columnIndex) => cellXml(value, rowIndex, columnIndex, headerRows)).join('')}</row>`)
     .join('');
   const cols = sheet.widths?.length
     ? `<cols>${sheet.widths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join('')}</cols>`
     : '';
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>${cols}<sheetData>${rows}</sheetData></worksheet>`;
+  const mergesXml = sheet.merges?.length
+    ? `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((m) => `<mergeCell ref="${columnName(m.s.c)}${m.s.r + 1}:${columnName(m.e.c)}${m.e.r + 1}"/>`).join('')}</mergeCells>`
+    : '';
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"><pane ySplit="${headerRows}" topLeftCell="A${headerRows + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>${cols}<sheetData>${rows}</sheetData>${mergesXml}</worksheet>`;
 }
 
 export function buildXlsx(sheets: XlsxSheet[]): Uint8Array {

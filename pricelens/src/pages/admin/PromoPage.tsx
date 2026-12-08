@@ -548,7 +548,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
             placeholder="搜索国家 / 促销名 / 平台"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            style={{ width: 180 }}
+            style={{ width: 224 }}
           />
           {view === 'gantt' && (
             <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 10, fontSize: adminFont.note, color: color.mute }}>
@@ -834,11 +834,12 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                                 />
                               )}
 
-                              {/* 大促色条（按类型 3 套克制配色，自动扩宽排子轨，不截成 A… / Bl…） */}
+                              {/* 大促色条（按类型 3 套克制配色，自动扩宽排子轨，不截成 A… / Bl…；贴右缘钳回 100% 不外溢） */}
                               {bars.map((b) => {
                                 const st = b.dirty
                                   ? { bg: color.warningSoft, border: color.warning, fg: color.warningInk }
                                   : PROMO_STYLE[b.category];
+                                const clampedWidthPct = Math.min(b.widthPct, Math.max(0, 100 - b.leftPct));
                                 return (
                                   <Tooltip
                                     key={b.key}
@@ -860,7 +861,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
                                       style={{
                                         position: 'absolute',
                                         left: `${b.leftPct}%`,
-                                        width: `${b.widthPct}%`,
+                                        width: `${clampedWidthPct}%`,
                                         top: 4 + b.track * trackHeight,
                                         height: 19,
                                         borderRadius: 4,

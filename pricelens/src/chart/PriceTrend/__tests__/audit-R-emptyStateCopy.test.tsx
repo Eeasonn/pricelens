@@ -86,17 +86,23 @@ afterEach(() => {
 });
 
 describe('m15 · 空态文案按来由区分', () => {
-  it('数据缺席导致的空选品：写「暂无产品数据」，不写「点击…选择产品」', () => {
+  it('数据缺席导致的空选品：图表中心空态写「暂无产品数据」，不出「选择产品」按钮', () => {
     harness.emptiedByData = true;
-    const { container } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    expect(container.textContent).toContain(NO_DATA);
-    expect(container.textContent).not.toContain(PICK);
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    const main = harness.chartProps.find((p) => p.hideNamePills !== true);
+    expect(main).toBeTruthy();
+    expect(String(main!.emptyHint)).toContain(NO_DATA);
+    expect(String(main!.emptyHint)).not.toContain(PICK);
+    expect(main!.emptyAction).toBeFalsy();
   });
 
-  it('用户显式清空：写「点击上方「产业与产品」选择产品开始分析」，不写「暂无产品数据」', () => {
-    const { container } = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    expect(container.textContent).toContain(PICK);
-    expect(container.textContent).not.toContain(NO_DATA);
+  it('用户显式清空：图表中心空态写「点击上方「产业与产品」选择产品开始分析」并带「选择产品」按钮', () => {
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    const main = harness.chartProps.find((p) => p.hideNamePills !== true);
+    expect(main).toBeTruthy();
+    expect(String(main!.emptyHint)).toContain(PICK);
+    expect(String(main!.emptyHint)).not.toContain(NO_DATA);
+    expect(main!.emptyAction).toBeTruthy();
   });
 
   it('图主体的空提示同口径：数据缺席 → 暂无产品数据', () => {

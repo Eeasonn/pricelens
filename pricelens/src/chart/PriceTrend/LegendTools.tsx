@@ -9,7 +9,8 @@
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Input, Popover, Tooltip } from 'antd';
 import { SearchOutlined, EyeInvisibleOutlined, EyeOutlined, ScanOutlined } from '@ant-design/icons';
-import BrandDot, { brandLabelOf } from '../../components/BrandMark';
+import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../../components/BrandMark';
+import { productRowBySku } from '../../data';
 import type { Series } from '../../dataModel/types';
 import { curveNameOf, seriesPillMetaOf } from './chartModel';
 import { seriesKeyMatches } from './tableModel';
@@ -30,14 +31,19 @@ export interface LegendSection {
   chartHideDisabled?: boolean;
 }
 
-/** 图例搜索命中：品牌 / 产品名 / 配置 / 全名（大小写不敏感、忽略空白；容量写法
- *  「256GB」可命中「12+256 GB」）。空查询 = 全部命中。 */
+/** 提取图例条目的纯型号名（不含品牌前缀与配置容量后缀），供只搜型号使用 */
+function seriesModelNameOf(s: Series): string {
+  const row = s.skuIds.length ? productRowBySku(s.skuIds[0]) : undefined;
+  if (row) return seriesPillMetaOf(s).name;
+  const noBrand = modelNameWithoutBrand(s.brand, s.label);
+  return noBrand.replace(/\s+(?:\d+\s*\+\s*)?\d+\s*(?:GB|TB|mm)\b.*$/i, '').trim() || noBrand;
+}
+
+/** 图例搜索命中：仅按型号名匹配（大小写不敏感、忽略空白）。空查询 = 全部命中。 */
 export function legendSearchMatch(s: Series, query: string): boolean {
   const q = compact(query);
   if (!q) return true;
-  const meta = seriesPillMetaOf(s);
-  const hay = [brandLabelOf(s.brand), s.brand, s.label, meta.name ?? '', meta.cfg ?? ''].map(compact);
-  return hay.some((h) => h.includes(q));
+  return compact(seriesModelNameOf(s)).includes(q);
 }
 
 /** 行尾小图标钮（隔离 / 隐藏）：24px 方形描边，命中区经 .lpl-hit 外扩 */
@@ -133,9 +139,8 @@ export default function LegendTools({
     if (!usingSections) return uniqueSeries.filter((s) => legendSearchMatch(s, query)).map((s) => s.key);
     const keys = new Set<string>();
     for (const sec of activeSections) {
-      const secHit = [sec.title, sec.subtitle ?? '', sec.brand ?? '', sec.brand ? brandLabelOf(sec.brand) : ''].map(compact).some((h) => h.includes(qNorm));
       for (const s of sec.items) {
-        if (secHit || legendSearchMatch(s, query)) keys.add(s.key);
+        if (legendSearchMatch(s, query)) keys.add(s.key);
       }
     }
     return [...keys];
@@ -279,8 +284,8 @@ export default function LegendTools({
               size="small"
               autoFocus
               prefix={<SearchOutlined style={{ color: color.mute }} />}
-              placeholder={sectionKind === 'group' ? '搜索产品组 / 品牌 / 型号 / 配置' : '搜索品牌 / 产品名 / 配置'}
-              aria-label="搜索图例"
+              placeholder="搜索型号"
+              aria-label="搜索型号"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -391,8 +396,7 @@ export default function LegendTools({
               {usingSections ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {activeSections.flatMap((sec) => {
-                    const secHit = qNorm !== '' && [sec.title, sec.subtitle ?? '', sec.brand ?? '', sec.brand ? brandLabelOf(sec.brand) : ''].map(compact).some((h) => h.includes(qNorm));
-                    const items = !qNorm || secHit ? sec.items : sec.items.filter((s) => legendSearchMatch(s, query));
+                    const items = !qNorm ? sec.items : sec.items.filter((s) => legendSearchMatch(s, query));
                     if (!items.length && (qNorm !== '' || sec.items.length > 0)) return [];
                     const isoLabel = sectionKind === 'group' ? '只看本组' : '只看本列';
                     const showRows = !sec.chartHidden || qNorm !== '';
@@ -418,7 +422,7 @@ export default function LegendTools({
                             {sec.title}
                           </span>
                           {sec.subtitle && (
-                            <span className="lpl-ellipsis" style={{ fontSize: 11, color: color.mute, maxWidth: 88, flexShrink: 1 }}>
+                            <span className="lpl-ellipsis" style={{ fontSize: 11, color: color.mute, maxWidth: 160, flexShrink: 1 }}>
                               {sec.subtitle}
                             </span>
                           )}
@@ -515,8 +519,7 @@ export default function LegendTools({
                 })
               )}
               {usingSections && activeSections.every((sec) => {
-                const secHit = qNorm !== '' && [sec.title, sec.subtitle ?? '', sec.brand ?? '', sec.brand ? brandLabelOf(sec.brand) : ''].map(compact).some((h) => h.includes(qNorm));
-                const items = !qNorm || secHit ? sec.items : sec.items.filter((s) => legendSearchMatch(s, query));
+                const items = !qNorm ? sec.items : sec.items.filter((s) => legendSearchMatch(s, query));
                 return !items.length && (qNorm !== '' || sec.items.length > 0);
               }) && (
                 <div role="status" style={{ padding: 12, fontSize: 12, color: color.mute, textAlign: 'center' }}>

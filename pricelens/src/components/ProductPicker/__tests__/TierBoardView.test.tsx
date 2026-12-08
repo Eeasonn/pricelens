@@ -30,8 +30,8 @@ const ctx = () => {
 
 describe('pickerGeometry', () => {
   it('内容区高 = 32 + 28 × clamp(7, ⌊(vh − 顶 − 144 − 24 − 32) / 28⌋, 15)：1440×900 下 452，矮视口不小于 228，恒为整行', () => {
-    expect(G.panelW).toBe(888);
-    expect(G.recCardW).toBe(396);
+    expect(G.panelW).toBe(980);
+    expect(G.recCardW).toBe(420);
     expect(contentHeightOf(128, 900)).toBe(452);
     expect(contentHeightOf(128, 1080)).toBe(452);
     const low = contentHeightOf(128, 600);

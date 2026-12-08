@@ -1,25 +1,51 @@
 // ============================================================
-// 数据管理台 · 对比品牌顺序（2026-12-07 需求第 5 条重构）：
-// 「对比品牌配置」表改为 6 列：行ID, 国家编码(可空=产业默认), 产业(必填), 排序(1/2/3/4), 品牌, 备注。
-//  · 不允许「国家编码」和「产业」同时为空；未填国家时代表该产业默认顺位，供未单独配置国家沿用；
-//  · 未在配置表列出的竞品品牌不会缺失：排在已配置品牌之后按首字母顺序排列；
-//  · 支持组内上移/下移或直接修改序号，保存即重取数据包刷新产品树与选品器。
+// 数据管理台 · 对比品牌顺序（单格标签拖拽交互 × 6 列归一化底表）：
+// 后端「对比品牌配置」为 6 列（行ID, 国家编码, 产业, 排序, 品牌, 备注），
+// 前端按「国家编码 × 产业」自动归并为「一国一产业一条规则」，在单格内以可拖拽/键盘调序
+// 的品牌胶囊呈现（+ 品牌下拉添加、× 移除、备注整组同步），保存时自动拆分为多行
+// upserts / deletes 写回 6 列底表并重打数据包。
+//  · 不允许国家与产业同时无效；未填国家编码代表该产业默认顺位，供未单独配置国家沿用；
+//  · 未列出的竞品品牌不会缺失：排在已配置品牌之后按首字母顺序排列；
 // 决策见 .impeccable/surfaces/admin-brand-order.md。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Input, Select, Space, Table, Tooltip } from 'antd';
-import { ArrowDownOutlined, ArrowUpOutlined, CloseOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { CloseOutlined, HolderOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { dimProduct } from '../../data';
 import { useConfigVersion } from '../../state/benchmark';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
-import { apiErrorText, fetchAllRows, refreshNote, type TableRow } from '../../data/adminApi';
+import type { Industry } from '../../dataModel/types';
+import {
+  AdminApiError,
+  apiErrorText,
+  fetchAllRows,
+  refreshNote,
+  refreshPack,
+  writeRows,
+  type TableRow,
+} from '../../data/adminApi';
+import { setLeaveGuard } from '../../state/PageContext';
+import { setReloadDirtyCheck } from '../../data/serviceMode';
 import { color, radius, space } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
-import { AdminFilterBar, AdminPageHeader, AdminProvider, DirtyBar, ReadOnlyEditCell, StatusTag, adminFont, countryNameOf, countryOptions, dirtyRowClass, errorRowClass, formatInt } from './adminUi';
-import { rowKeyOf, useDraftRows } from './useDraftRows';
+import {
+  AdminFilterBar,
+  AdminPageHeader,
+  AdminProvider,
+  DirtyBar,
+  ReadOnlyEditCell,
+  StatusTag,
+  adminFont,
+  countryNameOf,
+  countryOptions,
+  dirtyRowClass,
+  errorRowClass,
+  formatInt,
+} from './adminUi';
 import TableQuickIO from './TableQuickIO';
-import { ADMIN_INDUSTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
+import { ADMIN_INDUSTRIES, ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
 
+const SEP = '、';
 const INDUSTRY_OPTIONS = ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }));
 
 const rankNum = (v: unknown): number => {
@@ -27,35 +53,152 @@ const rankNum = (v: unknown): number => {
   return Number.isInteger(n) && n > 0 ? n : 999999;
 };
 
-export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
+const parseLegacyBrands = (v: unknown): string[] =>
+  String(v ?? '')
+    .split(/[、,，;；/|]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+const scopeKeyOf = (cc: string, ind: string): string => `${cc.trim()}\u001f${ind.trim()}`;
+
+let tmpRuleSeq = 0;
+const newRuleKey = (): string => `__new_rule_${++tmpRuleSeq}`;
+
+interface BrandOrderRule {
+  key: string;
+  countryCode: string;
+  industry: string;
+  brands: string[];
+  remark: string;
+  sourceRows: TableRow[];
+  isNew?: boolean;
+}
+
+function rulesEqual(a: BrandOrderRule, b: BrandOrderRule): boolean {
+  return (
+    a.countryCode === b.countryCode &&
+    a.industry === b.industry &&
+    a.remark === b.remark &&
+    a.brands.length === b.brands.length &&
+    a.brands.every((x, i) => x === b.brands[i])
+  );
+}
+
+export interface BrandOrderPageProps {
+  canEdit: boolean;
+  scopeIndustry?: Industry;
+  onScopeChange?: (patch: { industry: Industry }) => void;
+}
+
+export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }: BrandOrderPageProps) {
   const { message } = App.useApp();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [countryFilter, setCountryFilter] = useState<string>('__all');
-  const [industryFilter, setIndustryFilter] = useState<string>(DEFAULT_ADMIN_INDUSTRY);
+  const [localIndustryFilter, setLocalIndustryFilter] = useState<string>(
+    () => (scopeIndustry ? INDUSTRY_LABELS[scopeIndustry] ?? DEFAULT_ADMIN_INDUSTRY : DEFAULT_ADMIN_INDUSTRY),
+  );
+  useEffect(() => {
+    if (!scopeIndustry) return;
+    const nextZh = INDUSTRY_LABELS[scopeIndustry] ?? DEFAULT_ADMIN_INDUSTRY;
+    setLocalIndustryFilter((prev) => (prev === nextZh ? prev : nextZh));
+  }, [scopeIndustry]);
+  const industryFilter = localIndustryFilter;
+  const handleIndustryFilterChange = (nextZh: string): void => {
+    setLocalIndustryFilter(nextZh);
+    const entry = ADMIN_INDUSTRY_ENTRIES.find(([, label]) => label === nextZh);
+    if (entry) onScopeChange?.({ industry: entry[0] });
+  };
   const [searchQuery, setSearchQuery] = useState('');
-  const draft = useDraftRows('对比品牌配置');
+  const [baseRules, setBaseRules] = useState<BrandOrderRule[]>([]);
+  const [rules, setRules] = useState<BrandOrderRule[]>([]);
+  const [deletedRules, setDeletedRules] = useState<BrandOrderRule[]>([]);
+  const [ruleErrors, setRuleErrors] = useState<Map<string, string>>(new Map());
+  const [dragState, setDragState] = useState<{ ruleKey: string; fromIdx: number; overIdx: number } | null>(null);
+
   const configVersion = useConfigVersion();
   const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), [configVersion]);
   const reqIdRef = useRef(0);
 
-  const sortTableRows = useCallback(
-    (rows: TableRow[]) =>
-      [...rows].sort((a, b) => {
-        const ccA = (a['国家编码'] ?? '').trim();
-        const ccB = (b['国家编码'] ?? '').trim();
-        const ca = ccA ? co.get(ccA) ?? 1e9 : -1;
-        const cb = ccB ? co.get(ccB) ?? 1e9 : -1;
+  const sortRules = useCallback(
+    (list: BrandOrderRule[]) =>
+      [...list].sort((a, b) => {
+        const ca = a.countryCode ? co.get(a.countryCode) ?? 1e9 : -1;
+        const cb = b.countryCode ? co.get(b.countryCode) ?? 1e9 : -1;
         if (ca !== cb) return ca - cb;
-        const ia = ADMIN_INDUSTRIES.indexOf((a['产业'] ?? '').trim());
-        const ib = ADMIN_INDUSTRIES.indexOf((b['产业'] ?? '').trim());
-        if (ia !== ib) return ia - ib;
-        const ra = rankNum(a['排序']);
-        const rb = rankNum(b['排序']);
-        if (ra !== rb) return ra - rb;
-        return (a['品牌'] ?? '').localeCompare(b['品牌'] ?? '', 'en');
+        const ia = ADMIN_INDUSTRIES.indexOf(a.industry);
+        const ib = ADMIN_INDUSTRIES.indexOf(b.industry);
+        return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib) || a.key.localeCompare(b.key);
       }),
     [co],
+  );
+
+  const groupRowsToRules = useCallback(
+    (rows: TableRow[]): BrandOrderRule[] => {
+      const hasLegacyOnly =
+        rows.length > 0 &&
+        rows.every((r) => (r['品牌顺序'] ?? '').trim() !== '' && (r['品牌'] ?? '').trim() === '');
+      if (hasLegacyOnly) {
+        return sortRules(
+          rows.map((r, i) => {
+            const cc = (r['国家编码'] ?? '').trim();
+            const ind = (r['产业'] ?? '').trim() || DEFAULT_ADMIN_INDUSTRY;
+            return {
+              key: (r['行ID'] ?? '').trim() || `legacy:${i}:${scopeKeyOf(cc, ind)}`,
+              countryCode: cc,
+              industry: ind,
+              brands: [...new Set(parseLegacyBrands(r['品牌顺序']))],
+              remark: (r['备注'] ?? '').trim(),
+              sourceRows: [r],
+            };
+          }),
+        );
+      }
+
+      const byScope = new Map<string, TableRow[]>();
+      for (const r of rows) {
+        const cc = (r['国家编码'] ?? '').trim();
+        const ind = (r['产业'] ?? '').trim() || DEFAULT_ADMIN_INDUSTRY;
+        const sk = scopeKeyOf(cc, ind);
+        const bucket = byScope.get(sk) ?? [];
+        bucket.push(r);
+        byScope.set(sk, bucket);
+      }
+
+      const out: BrandOrderRule[] = [];
+      for (const [sk, group] of byScope.entries()) {
+        const sorted = [...group].sort((a, b) => {
+          const ra = rankNum(a['排序']);
+          const rb = rankNum(b['排序']);
+          if (ra !== rb) return ra - rb;
+          return (a['品牌'] ?? '').localeCompare(b['品牌'] ?? '', 'en');
+        });
+        const cc = (sorted[0]?.['国家编码'] ?? '').trim();
+        const ind = (sorted[0]?.['产业'] ?? '').trim() || DEFAULT_ADMIN_INDUSTRY;
+        const brands: string[] = [];
+        const seen = new Set<string>();
+        for (const r of sorted) {
+          const b = (r['品牌'] ?? '').trim();
+          if (b && !seen.has(b)) {
+            seen.add(b);
+            brands.push(b);
+          }
+        }
+        const remark = sorted.map((r) => (r['备注'] ?? '').trim()).find(Boolean) ?? '';
+        out.push({
+          key: `scope:${sk}`,
+          countryCode: cc,
+          industry: ind,
+          brands,
+          remark,
+          sourceRows: sorted,
+        });
+      }
+      return sortRules(out);
+    },
+    [sortRules],
   );
 
   const load = useCallback(async () => {
@@ -65,165 +208,408 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
     try {
       const r = await fetchAllRows('对比品牌配置');
       if (seq !== reqIdRef.current) return;
-      draft.setBase(sortTableRows(r.rows));
+      const grouped = groupRowsToRules(r.rows);
+      setBaseRules(grouped);
+      setRules(grouped);
+      setDeletedRules([]);
+      setRuleErrors(new Map());
+      setSaveError(null);
     } catch (e) {
       if (seq !== reqIdRef.current) return;
       setLoadError(apiErrorText(e));
     } finally {
       if (seq === reqIdRef.current) setLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [groupRowsToRules]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
+  const baseByKey = useMemo(() => new Map(baseRules.map((r) => [r.key, r])), [baseRules]);
+  const dirtyKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rules) {
+      const base = baseByKey.get(r.key);
+      if (r.isNew || !base || !rulesEqual(r, base)) set.add(r.key);
+    }
+    return set;
+  }, [rules, baseByKey]);
+
+  const dirtyCount = dirtyKeys.size + deletedRules.length;
+  const dirtyCountRef = useRef(dirtyCount);
+  dirtyCountRef.current = dirtyCount;
+
+  useEffect(() => {
+    setLeaveGuard(
+      () =>
+        dirtyCountRef.current === 0 ||
+        window.confirm(`有 ${dirtyCountRef.current} 处未保存的修改，离开后将丢失。确定离开？`),
+    );
+    setReloadDirtyCheck(() => dirtyCountRef.current > 0);
+    const onUnload = (e: BeforeUnloadEvent): void => {
+      if (dirtyCountRef.current > 0) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      setLeaveGuard(null);
+      setReloadDirtyCheck(null);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, []);
+
   const countries = useMemo(() => countryOptions(), [configVersion]);
 
-  /** 竞品品牌池（按当前筛选产业优先，空则取全库竞品品牌，末尾按首字母排序） */
-  const brands = useMemo(() => {
-    const inInd = dimProduct.filter((p) => !p.is_own && (INDUSTRY_LABELS[p.industry] ?? p.industry) === industryFilter).map((p) => p.brand);
-    const pool = inInd.length ? inInd : dimProduct.filter((p) => !p.is_own).map((p) => p.brand);
-    return [...new Set(pool)].sort((a, b) => a.localeCompare(b, 'en'));
-  }, [configVersion, industryFilter]);
+  /** 竞品品牌池（按对应产业优先，空则取全库竞品品牌） */
+  const brandsForIndustry = useCallback(
+    (ind: string): string[] => {
+      const inInd = dimProduct
+        .filter((p) => !p.is_own && (INDUSTRY_LABELS[p.industry] ?? p.industry) === ind)
+        .map((p) => p.brand);
+      const pool = inInd.length ? inInd : dimProduct.filter((p) => !p.is_own).map((p) => p.brand);
+      return [...new Set(pool)].sort((a, b) => a.localeCompare(b, 'en'));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [configVersion],
+  );
+
+  const patchRule = (key: string, patch: Partial<BrandOrderRule>): void => {
+    setSaveError(null);
+    setRuleErrors((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Map(prev);
+      next.delete(key);
+      return next;
+    });
+    setRules((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  };
+
+  const addRule = (): void => {
+    const nextCountry = countryFilter !== '__all' && countryFilter !== '__wildcard' ? countryFilter : '';
+    const nextIndustry = industryFilter || DEFAULT_ADMIN_INDUSTRY;
+    setSaveError(null);
+    setRules((prev) => [
+      ...prev,
+      {
+        key: newRuleKey(),
+        countryCode: nextCountry,
+        industry: nextIndustry,
+        brands: [],
+        remark: '',
+        sourceRows: [],
+        isNew: true,
+      },
+    ]);
+    if (searchQuery.trim()) setSearchQuery('');
+  };
+
+  const removeRule = (rule: BrandOrderRule): void => {
+    setSaveError(null);
+    setRuleErrors((prev) => {
+      if (!prev.has(rule.key)) return prev;
+      const next = new Map(prev);
+      next.delete(rule.key);
+      return next;
+    });
+    setRules((prev) => prev.filter((r) => r.key !== rule.key));
+    if (!rule.isNew && rule.sourceRows.length > 0) {
+      setDeletedRules((prev) => [...prev, rule]);
+    }
+  };
+
+  const discard = (): void => {
+    setRules(baseRules);
+    setDeletedRules([]);
+    setRuleErrors(new Map());
+    setSaveError(null);
+  };
+
+  const reorderBrand = (rule: BrandOrderRule, fromIdx: number, toIdx: number): void => {
+    if (fromIdx === toIdx) return;
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= rule.brands.length || toIdx >= rule.brands.length) return;
+    const next = [...rule.brands];
+    const [picked] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, picked);
+    patchRule(rule.key, { brands: next });
+  };
+
+  const moveBrand = (rule: BrandOrderRule, idx: number, delta: -1 | 1): void => {
+    const j = idx + delta;
+    if (j < 0 || j >= rule.brands.length) return;
+    const next = [...rule.brands];
+    [next[idx], next[j]] = [next[j], next[idx]];
+    patchRule(rule.key, { brands: next });
+  };
 
   const onSave = async (): Promise<void> => {
-    const r = await draft.save(`管理台-对比品牌配置（${draft.count} 处）`);
-    if (r.ok) {
-      const refreshed = r.refreshed;
+    if (saving || dirtyCount === 0) return;
+
+    const errs = new Map<string, string>();
+    const seenScopes = new Map<string, string>();
+    for (const r of rules) {
+      if (!r.industry.trim()) {
+        errs.set(r.key, '请选择产业');
+        continue;
+      }
+      if (r.brands.length === 0) {
+        errs.set(r.key, '每条规则至少保留 1 个品牌，不需要请点击右侧删除');
+        continue;
+      }
+      const sk = scopeKeyOf(r.countryCode, r.industry);
+      const firstKey = seenScopes.get(sk);
+      if (firstKey) {
+        const msg = `${r.countryCode ? countryNameOf(r.countryCode) : '产业默认'} · ${r.industry} 已存在重复规则`;
+        errs.set(r.key, msg);
+        if (!errs.has(firstKey)) errs.set(firstKey, msg);
+      } else {
+        seenScopes.set(sk, r.key);
+      }
+    }
+    if (errs.size > 0) {
+      setRuleErrors(errs);
+      const firstMsg = errs.values().next().value ?? '请修正标红规则后重试';
+      setSaveError(firstMsg);
+      return;
+    }
+
+    const upserts: TableRow[] = [];
+    const deletes: string[] = [];
+    const lineRuleKeys: string[] = [];
+    const rowIdToRuleKey = new Map<string, string>();
+
+    for (const del of deletedRules) {
+      for (const sr of del.sourceRows) {
+        const rid = (sr['行ID'] ?? '').trim();
+        if (rid) deletes.push(rid);
+      }
+    }
+
+    for (const r of rules) {
+      const base = baseByKey.get(r.key);
+      if (!r.isNew && base && rulesEqual(r, base)) continue;
+
+      const scopeMoved = !r.isNew && base && (r.countryCode !== base.countryCode || r.industry !== base.industry);
+      if (scopeMoved && base) {
+        for (const sr of base.sourceRows) {
+          const rid = (sr['行ID'] ?? '').trim();
+          if (rid) deletes.push(rid);
+        }
+      }
+
+      const sourcePool = !scopeMoved && base ? [...base.sourceRows] : [];
+      const usedSourceIds = new Set<string>();
+
+      r.brands.forEach((brand, idx) => {
+        const rankStr = String(idx + 1);
+        const matched = sourcePool.find((sr) => (sr['品牌'] ?? '').trim() === brand && !usedSourceIds.has(sr['行ID'] ?? ''));
+        const rid = (matched?.['行ID'] ?? '').trim();
+        if (rid) usedSourceIds.add(rid);
+        if (matched && (matched['排序'] ?? '').trim() === rankStr && (matched['备注'] ?? '').trim() === r.remark.trim()) {
+          return;
+        }
+        upserts.push({
+          ...(rid ? { 行ID: rid } : {}),
+          国家编码: r.countryCode,
+          产业: r.industry,
+          排序: rankStr,
+          品牌: brand,
+          备注: r.remark,
+        });
+        lineRuleKeys.push(r.key);
+        if (rid) rowIdToRuleKey.set(rid, r.key);
+      });
+
+      if (!scopeMoved && base) {
+        for (const sr of base.sourceRows) {
+          const rid = (sr['行ID'] ?? '').trim();
+          if (rid && !usedSourceIds.has(rid)) deletes.push(rid);
+        }
+      }
+    }
+
+    const uniqDeletes = [...new Set(deletes)];
+    if (upserts.length === 0 && uniqDeletes.length === 0) {
+      await load();
+      return;
+    }
+
+    setSaving(true);
+    setSaveError(null);
+    setRuleErrors(new Map());
+    try {
+      const out = await writeRows('对比品牌配置', upserts, uniqDeletes, `管理台-对比品牌配置（${dirtyCount} 处规则）`);
+      const refreshed = await refreshPack();
       const tail = refreshed ? (refreshed.ok ? '；产品树、选品器与默认呈现的品牌顺位已刷新' : refreshNote(refreshed)) : '';
-      const text = `已保存，备份编号 ${r.backupId ?? '—'}${tail}`;
+      const text = `已保存，备份编号 ${out.backupId ?? '—'}${tail}`;
       if (refreshed && !refreshed.ok) message.warning(text);
       else message.success(text);
       await load();
+    } catch (e) {
+      if (e instanceof AdminApiError && e.results.length) {
+        const nextErrs = new Map<string, string>();
+        for (const res of e.results) {
+          if (res.status !== 'error') continue;
+          const rk =
+            (res.line != null && lineRuleKeys[res.line - 1]) ||
+            (res.rowId && rowIdToRuleKey.get(res.rowId)) ||
+            undefined;
+          if (rk && res.reasons.length && !nextErrs.has(rk)) {
+            nextErrs.set(rk, res.reasons.join('；'));
+          }
+        }
+        setRuleErrors(nextErrs);
+      }
+      setSaveError(apiErrorText(e));
+    } finally {
+      setSaving(false);
     }
   };
 
   const onImported = async (): Promise<void> => {
-    if (draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;
+    if (dirtyCount > 0 && !window.confirm(`有 ${dirtyCount} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;
     await load();
   };
 
-  const scopeKeyOf = (r: TableRow): string => `${(r['国家编码'] ?? '').trim()}\u001f${(r['产业'] ?? '').trim()}`;
-
-  const groupRowsFor = (r: TableRow): TableRow[] => {
-    const sk = scopeKeyOf(r);
-    return sortTableRows(draft.rows.filter((x) => scopeKeyOf(x) === sk));
-  };
-
-  const addRow = (): void => {
-    const nextCountry = countryFilter !== '__all' && countryFilter !== '__wildcard' ? countryFilter : '';
-    const nextIndustry = industryFilter || DEFAULT_ADMIN_INDUSTRY;
-    const siblingRanks = draft.rows
-      .filter((r) => (r['国家编码'] ?? '').trim() === nextCountry && (r['产业'] ?? '').trim() === nextIndustry)
-      .map((r) => rankNum(r['排序']))
-      .filter((n) => n < 999999);
-    const nextRank = (siblingRanks.length ? Math.max(...siblingRanks) : 0) + 1;
-    const usedBrands = new Set(
-      draft.rows
-        .filter((r) => (r['国家编码'] ?? '').trim() === nextCountry && (r['产业'] ?? '').trim() === nextIndustry)
-        .map((r) => (r['品牌'] ?? '').trim())
-        .filter(Boolean),
-    );
-    const firstUnused = brands.find((b) => !usedBrands.has(b)) ?? '';
-    draft.add({
-      国家编码: nextCountry,
-      产业: nextIndustry,
-      排序: String(nextRank),
-      品牌: firstUnused,
-      备注: '',
-    });
-    if (searchQuery.trim()) setSearchQuery('');
-  };
-
-  const moveRow = (r: TableRow, delta: -1 | 1): void => {
-    const grp = groupRowsFor(r);
-    const rk = rowKeyOf(r);
-    const idx = grp.findIndex((x) => rowKeyOf(x) === rk);
-    const j = idx + delta;
-    if (idx < 0 || j < 0 || j >= grp.length) return;
-    const reordered = [...grp];
-    const [picked] = reordered.splice(idx, 1);
-    reordered.splice(j, 0, picked);
-
-    const updatedByKey = new Map<string, TableRow>();
-    const changedKeys: string[] = [];
-    reordered.forEach((row, i) => {
-      const nextSort = String(i + 1);
-      const k = rowKeyOf(row);
-      if ((row['排序'] ?? '').trim() !== nextSort) {
-        updatedByKey.set(k, { ...row, 排序: nextSort });
-        changedKeys.push(k);
-      }
-    });
-    if (!changedKeys.length) return;
-    const nextAll = draft.rows.map((row) => updatedByKey.get(rowKeyOf(row)) ?? row);
-    draft.reorder(nextAll, changedKeys);
-  };
-
-  const shownRows = useMemo(() => {
+  const shownRules = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filtered = draft.rows.filter((r) => {
-      const cc = (r['国家编码'] ?? '').trim();
-      const ind = (r['产业'] ?? '').trim();
-      if (countryFilter === '__wildcard' && cc !== '') return false;
-      if (countryFilter !== '__all' && countryFilter !== '__wildcard' && cc !== countryFilter) return false;
-      if (industryFilter && ind !== industryFilter) return false;
+    const filtered = rules.filter((r) => {
+      if (countryFilter === '__wildcard' && r.countryCode !== '') return false;
+      if (countryFilter !== '__all' && countryFilter !== '__wildcard' && r.countryCode !== countryFilter) return false;
+      if (industryFilter && r.industry !== industryFilter) return false;
       if (!q) return true;
-      const ccName = cc ? countryNameOf(cc) : '产业默认';
-      const brandTxt = `${r['品牌'] ?? ''} ${brandLabelOf(r['品牌'] ?? '')}`;
+      const ccName = r.countryCode ? countryNameOf(r.countryCode) : '产业默认';
+      const brandsText = r.brands.map((b) => `${b} ${brandLabelOf(b)}`).join(' ');
       return (
         ccName.toLowerCase().includes(q) ||
-        cc.toLowerCase().includes(q) ||
-        ind.toLowerCase().includes(q) ||
-        String(r['排序'] ?? '').toLowerCase().includes(q) ||
-        brandTxt.toLowerCase().includes(q) ||
-        (r['备注'] ?? '').toLowerCase().includes(q)
+        r.countryCode.toLowerCase().includes(q) ||
+        r.industry.toLowerCase().includes(q) ||
+        brandsText.toLowerCase().includes(q) ||
+        r.remark.toLowerCase().includes(q)
       );
     });
-    return sortTableRows(filtered);
-  }, [draft.rows, countryFilter, industryFilter, searchQuery, sortTableRows]);
+    return sortRules(filtered);
+  }, [rules, countryFilter, industryFilter, searchQuery, sortRules]);
+
+  const activePool = useMemo(() => brandsForIndustry(industryFilter), [brandsForIndustry, industryFilter]);
 
   /** 当前筛出范围的生效顺序预览：国家+产业优先，否则沿用产业默认，未配置品牌按首字母跟在后面 */
   const effectivePreview = useMemo(() => {
     const targetCc = countryFilter === '__all' || countryFilter === '__wildcard' ? '' : countryFilter;
-    const rowsInInd = draft.rows.filter((r) => (r['产业'] ?? '').trim() === industryFilter && (r['品牌'] ?? '').trim() !== '');
-    const ccRows = targetCc ? rowsInInd.filter((r) => (r['国家编码'] ?? '').trim() === targetCc) : [];
-    const fallbackUsed = Boolean(targetCc && ccRows.length === 0);
-    const activeRows = sortTableRows(ccRows.length ? ccRows : rowsInInd.filter((r) => (r['国家编码'] ?? '').trim() === ''));
-    const configured = [...new Set(activeRows.map((r) => (r['品牌'] ?? '').trim()).filter(Boolean))];
+    const inInd = rules.filter((r) => r.industry === industryFilter && r.brands.length > 0);
+    const ccRule = targetCc ? inInd.find((r) => r.countryCode === targetCc) : undefined;
+    const indRule = inInd.find((r) => r.countryCode === '');
+    const fallbackUsed = Boolean(targetCc && !ccRule);
+    const configured = (ccRule ?? indRule)?.brands ?? [];
     const configuredSet = new Set(configured);
-    const trailingAlpha = brands.filter((b) => !configuredSet.has(b)).sort((a, b) => a.localeCompare(b, 'en'));
+    const trailingAlpha = activePool.filter((b) => !configuredSet.has(b)).sort((a, b) => a.localeCompare(b, 'en'));
     return { targetCc, fallbackUsed, configured, trailingAlpha };
-  }, [draft.rows, countryFilter, industryFilter, brands, sortTableRows]);
+  }, [rules, countryFilter, industryFilter, activePool]);
 
-  const statusOf = (r: TableRow) => {
-    const k = rowKeyOf(r);
-    const res = draft.results.get(k);
-    if (res?.status === 'error') return <Tooltip title={res.reasons.join('；')}><StatusTag tone="error">错误</StatusTag></Tooltip>;
-    if (k.startsWith('__new_')) return <StatusTag tone="new">新增</StatusTag>;
-    if (draft.dirtyKeys.has(k)) return <StatusTag tone="dirty">未保存</StatusTag>;
+  const statusOf = (r: BrandOrderRule) => {
+    const err = ruleErrors.get(r.key);
+    if (err) return <Tooltip title={err}><StatusTag tone="error">错误</StatusTag></Tooltip>;
+    if (r.isNew) return <StatusTag tone="new">新增</StatusTag>;
+    if (dirtyKeys.has(r.key)) return <StatusTag tone="dirty">未保存</StatusTag>;
     return null;
   };
 
-  const showStatusCol = draft.count > 0 || draft.results.size > 0;
-  const orderButtonsEnabled = canEdit && !searchQuery.trim();
+  const showStatusCol = dirtyCount > 0 || ruleErrors.size > 0;
+
+  const orderCell = (r: BrandOrderRule) => {
+    if (!canEdit) {
+      return r.brands.length ? r.brands.map((b) => brandLabelOf(b)).join(SEP) : '（空）';
+    }
+    const pool = brandsForIndustry(r.industry);
+    const unselected = [...new Set(pool)].filter((b) => !r.brands.includes(b));
+    return (
+      <Space size={space.xs} wrap>
+        {r.brands.map((b, i) => {
+          const isOver = dragState?.ruleKey === r.key && dragState.overIdx === i && dragState.fromIdx !== i;
+          return (
+            <span
+              key={b}
+              className={`lpl-brand-chip${isOver ? ' is-drag-over' : ''}`}
+              draggable
+              tabIndex={0}
+              role="listitem"
+              aria-label={`${brandLabelOf(b)}，拖动或按左右方向键调序`}
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', String(i));
+                setDragState({ ruleKey: r.key, fromIdx: i, overIdx: i });
+              }}
+              onDragOver={(e) => {
+                if (dragState?.ruleKey !== r.key) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dragState.overIdx !== i) setDragState({ ...dragState, overIdx: i });
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (dragState?.ruleKey === r.key) reorderBrand(r, dragState.fromIdx, i);
+                setDragState(null);
+              }}
+              onDragEnd={() => setDragState(null)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  moveBrand(r, i, -1);
+                } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  moveBrand(r, i, 1);
+                }
+              }}
+            >
+              <HolderOutlined aria-hidden style={{ fontSize: 10, color: color.mute }} />
+              <BrandDot brand={b} />
+              <span title={b}>{brandLabelOf(b)}</span>
+              <button
+                type="button"
+                className="lpl-brand-chip-del"
+                aria-label={`移除 ${brandLabelOf(b)}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  patchRule(r.key, { brands: r.brands.filter((x) => x !== b) });
+                }}
+              >
+                <CloseOutlined />
+              </button>
+            </span>
+          );
+        })}
+        <Select
+          size="small"
+          value={null}
+          placeholder="+ 品牌"
+          aria-label="添加品牌"
+          showSearch
+          optionFilterProp="label"
+          options={unselected.map((b) => ({ value: b, label: brandLabelOf(b), title: b }))}
+          onChange={(b: string) => patchRule(r.key, { brands: [...r.brands, b] })}
+          style={{ width: 108 }}
+          popupMatchSelectWidth={false}
+        />
+      </Space>
+    );
+  };
 
   return (
     <AdminProvider>
       <div className="lpl-admin-page" data-testid="brand-order-page">
         <AdminPageHeader
           title="对比品牌顺序"
-          meta={`共 ${formatInt(shownRows.length)} / ${formatInt(draft.rows.length)} 条配置（${industryFilter}）`}
+          meta={`共 ${formatInt(shownRules.length)} / ${formatInt(rules.length)} 条规则（${industryFilter}）`}
           extra={
             <Space size={space.xs} wrap>
               {canEdit && (
-                <Button size="small" type="primary" icon={<PlusOutlined />} onClick={addRow} data-testid="brand-order-add-btn">
-                  新增顺位
+                <Button size="small" type="primary" icon={<PlusOutlined />} onClick={addRule} data-testid="brand-order-add-btn">
+                  新增规则
                 </Button>
               )}
-              <TableQuickIO table="对比品牌配置" canEdit={canEdit} unsavedCount={draft.count} onImported={onImported} />
+              <TableQuickIO table="对比品牌配置" canEdit={canEdit} unsavedCount={dirtyCount} onImported={onImported} />
             </Space>
           }
         />
@@ -235,7 +621,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
             aria-label="按国家筛选"
             value={countryFilter}
             onChange={setCountryFilter}
-            style={{ width: 176 }}
+            style={{ width: 206 }}
             showSearch
             optionFilterProp="label"
             options={[
@@ -249,7 +635,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
             popupMatchSelectWidth={false}
             aria-label="按产业筛选"
             value={industryFilter}
-            onChange={setIndustryFilter}
+            onChange={handleIndustryFilterChange}
             style={{ width: 96 }}
             options={INDUSTRY_OPTIONS}
           />
@@ -261,13 +647,13 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
             placeholder="搜索国家 / 品牌 / 备注"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            style={{ width: 196 }}
+            style={{ width: 204 }}
           />
         </AdminFilterBar>
 
         <div className="lpl-admin-content-pad">
-          {canEdit && <DirtyBar count={draft.count} saving={draft.saving} onSave={() => void onSave()} onDiscard={draft.discard} />}
-          {draft.error && <Alert type="error" showIcon message={draft.error} style={{ marginBottom: space.md }} />}
+          {canEdit && <DirtyBar count={dirtyCount} saving={saving} onSave={() => void onSave()} onDiscard={discard} />}
+          {saveError && <Alert type="error" showIcon message={saveError} style={{ marginBottom: space.md }} />}
           {loadError && <Alert type="error" showIcon message={`对比品牌配置读取失败：${loadError}`} style={{ marginBottom: space.md }} />}
 
           <div
@@ -304,29 +690,29 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
             )}
           </div>
 
-          <Table<TableRow>
+          <Table<BrandOrderRule>
             className="lpl-admin-table"
             size="small"
             tableLayout="fixed"
             loading={loading}
-            rowKey={rowKeyOf}
-            dataSource={shownRows}
+            rowKey={(r) => r.key}
+            dataSource={shownRules}
             pagination={false}
-            rowClassName={(r) => (draft.results.get(rowKeyOf(r))?.status === 'error' ? errorRowClass : draft.dirtyKeys.has(rowKeyOf(r)) ? dirtyRowClass : '')}
+            rowClassName={(r) => (ruleErrors.has(r.key) ? errorRowClass : dirtyKeys.has(r.key) ? dirtyRowClass : '')}
             locale={{ emptyText: '该范围尚无配置：所有竞品品牌按首字母顺序排列' }}
             columns={[
               {
                 title: '国家',
-                dataIndex: '国家编码',
-                width: 158,
+                dataIndex: 'countryCode',
+                width: 188,
                 render: (v: string, r) =>
                   canEdit ? (
                     <Select
                       size="small"
-                      value={v ?? ''}
+                      value={v}
                       options={[{ value: '', label: '产业默认（不带国家）' }, ...countries]}
-                      onChange={(cc) => draft.edit(rowKeyOf(r), { 国家编码: cc })}
-                      style={{ width: 144 }}
+                      onChange={(cc) => patchRule(r.key, { countryCode: cc })}
+                      style={{ width: 174 }}
                       aria-label="国家"
                       popupMatchSelectWidth={false}
                       showSearch
@@ -338,7 +724,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
               },
               {
                 title: '产业',
-                dataIndex: '产业',
+                dataIndex: 'industry',
                 width: 96,
                 render: (v: string, r) =>
                   canEdit ? (
@@ -346,7 +732,7 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
                       size="small"
                       value={v || industryFilter}
                       options={INDUSTRY_OPTIONS}
-                      onChange={(x) => draft.edit(rowKeyOf(r), { 产业: x })}
+                      onChange={(ind) => patchRule(r.key, { industry: ind })}
                       style={{ width: 82 }}
                       aria-label="产业"
                       popupMatchSelectWidth={false}
@@ -356,131 +742,41 @@ export default function BrandOrderPage({ canEdit }: { canEdit: boolean }) {
                   ),
               },
               {
-                title: '排序',
-                dataIndex: '排序',
-                width: 132,
-                render: (v: string, r) => {
-                  const grp = groupRowsFor(r);
-                  const idx = grp.findIndex((x) => rowKeyOf(x) === rowKeyOf(r));
-                  return (
-                    <Space size={4} align="center">
-                      {canEdit ? (
-                        <Input
-                          size="small"
-                          className="tnum"
-                          aria-label="排序"
-                          value={v ?? ''}
-                          onChange={(e) => draft.edit(rowKeyOf(r), { 排序: e.target.value })}
-                          style={{ width: 48, textAlign: 'right' }}
-                        />
-                      ) : (
-                        <span className="tnum" style={{ fontWeight: 600 }}>{v || '—'}</span>
-                      )}
-                      {orderButtonsEnabled && (
-                        <>
-                          <Button
-                            size="small"
-                            type="text"
-                            icon={<ArrowUpOutlined />}
-                            aria-label="上移"
-                            disabled={idx <= 0}
-                            onClick={() => moveRow(r, -1)}
-                          />
-                          <Button
-                            size="small"
-                            type="text"
-                            icon={<ArrowDownOutlined />}
-                            aria-label="下移"
-                            disabled={idx < 0 || idx >= grp.length - 1}
-                            onClick={() => moveRow(r, 1)}
-                          />
-                        </>
-                      )}
-                    </Space>
-                  );
-                },
-              },
-              {
-                title: '品牌',
-                dataIndex: '品牌',
-                width: 184,
-                render: (v: string, r) => {
-                  const rk = rowKeyOf(r);
-                  const sk = scopeKeyOf(r);
-                  const usedByOthers = new Set(
-                    draft.rows
-                      .filter((x) => rowKeyOf(x) !== rk && scopeKeyOf(x) === sk)
-                      .map((x) => (x['品牌'] ?? '').trim())
-                      .filter(Boolean),
-                  );
-                  const opts = [...new Set([...brands, ...(v ? [v] : [])])]
-                    .filter((b) => !usedByOthers.has(b) || b === v)
-                    .map((b) => ({
-                      value: b,
-                      label: (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                          <BrandDot brand={b} />
-                          <span>{brandLabelOf(b)}</span>
-                        </span>
-                      ),
-                    }));
-                  if (!canEdit) {
-                    return v ? (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }} title={v}>
-                        <BrandDot brand={v} />
-                        <span>{brandLabelOf(v)}</span>
-                      </span>
-                    ) : (
-                      '—'
-                    );
-                  }
-                  return (
-                    <Select
-                      size="small"
-                      showSearch
-                      optionFilterProp="value"
-                      aria-label="品牌"
-                      placeholder="选择品牌"
-                      value={v || undefined}
-                      options={opts}
-                      onChange={(b: string) => draft.edit(rk, { 品牌: b })}
-                      style={{ width: 164 }}
-                      popupMatchSelectWidth={false}
-                    />
-                  );
-                },
+                title: '品牌顺序',
+                dataIndex: 'brands',
+                render: (_: unknown, r) => orderCell(r),
               },
               {
                 title: '备注',
-                dataIndex: '备注',
+                dataIndex: 'remark',
                 width: 180,
-                ellipsis: true,
+                ellipsis: { showTitle: true },
                 render: (v: string, r) => (
                   <ReadOnlyEditCell
                     value={v ?? ''}
                     canEdit={canEdit}
                     ariaLabel="备注"
                     emptyText="—"
-                    initialEditing={rowKeyOf(r).startsWith('__new_')}
-                    onChange={(next) => draft.edit(rowKeyOf(r), { 备注: next })}
+                    initialEditing={!!r.isNew}
+                    onChange={(next) => patchRule(r.key, { remark: next })}
                   />
                 ),
               },
-              ...(showStatusCol ? [{ title: '状态', key: 'st', width: 76, render: (_: unknown, r: TableRow) => statusOf(r) }] : []),
+              ...(showStatusCol ? [{ title: '状态', key: 'st', width: 76, render: (_: unknown, r: BrandOrderRule) => statusOf(r) }] : []),
               ...(canEdit
                 ? [
                     {
                       title: '操作',
                       key: 'op',
                       width: 56,
-                      render: (_: unknown, r: TableRow) => (
+                      render: (_: unknown, r: BrandOrderRule) => (
                         <Button
                           size="small"
                           type="text"
-                          className="lpl-admin-quiet-danger lpl-row-hover-reveal"
+                          className="lpl-admin-quiet-danger"
                           icon={<CloseOutlined />}
                           aria-label="删除"
-                          onClick={() => draft.remove(rowKeyOf(r))}
+                          onClick={() => removeRule(r)}
                         />
                       ),
                     },

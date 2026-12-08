@@ -53,7 +53,7 @@ export const LABEL_DISTANCE = 4;
 export const LABEL_LINE_HEIGHT = 20;
 /** 精简标签样式（第一百二十三轮）：无框、只留数字；细白描边让压线处的数字仍可读
  *  （白底方框胶囊退役——评审：数值外侧不要方框） */
-export const COMPACT_LABEL_HALO = { textBorderColor: '#fff', textBorderWidth: 2 } as const;
+export const COMPACT_LABEL_HALO = { textBorderColor: '#fff', textBorderWidth: 3.5 } as const;
 /** 端点徽标点的标签距离（第二十轮）：徽标直径 15px（S/E）/13px（‹›）大于普通符号 7px，
  *  canvas 标签需让出徽标半径再留呼吸位，否则标签下缘压进徽标 */
 export const endpointLabelDistance = (kind: SeriesMark): number => (kind === 'S' || kind === 'E' ? 12 : 10);
@@ -731,6 +731,93 @@ export function buildLabelPlan(p: {
       if (change.has(i)) pushPrice(i, false, mk ? endpointLabelDistance(mk) : LABEL_DISTANCE);
     });
   }
+  // 多系列时额外检查精简标签盒是否被任意系列折线穿过；若反向位穿越数严格更少则翻转上下位
+  if (compact && series.length >= 2) {
+    const dist = 6;
+    const hitSegBox = (
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+      left: number,
+      right: number,
+      top: number,
+      bottom: number,
+    ): boolean => {
+      if (Math.max(x1, x2) < left || Math.min(x1, x2) > right) return false;
+      if (Math.max(y1, y2) < top || Math.min(y1, y2) > bottom) return false;
+      let t0 = 0;
+      let t1 = 1;
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const clip = (p0: number, q0: number): boolean => {
+        if (Math.abs(p0) < 1e-9) return q0 >= 0;
+        const r = q0 / p0;
+        if (p0 < 0) {
+          if (r > t1) return false;
+          if (r > t0) t0 = r;
+        } else {
+          if (r < t0) return false;
+          if (r < t1) t1 = r;
+        }
+        return true;
+      };
+      return (
+        clip(-dx, x1 - left)
+        && clip(dx, right - x1)
+        && clip(-dy, y1 - top)
+        && clip(dy, bottom - y1)
+      );
+    };
+    const allSegs: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+    for (const s of series) {
+      let prevIdx = -1;
+      let prevV: number | null = null;
+      for (let j = 0; j < s.points.length; j++) {
+        const v = primaryPriceOf(s.points[j], priceTypes);
+        if (v == null) continue;
+        if (prevIdx >= 0 && prevV != null) {
+          allSegs.push({
+            x1: xPxOf(geom, prevIdx),
+            y1: yPxOf(geom, prevV),
+            x2: xPxOf(geom, j),
+            y2: yPxOf(geom, v),
+          });
+        }
+        prevIdx = j;
+        prevV = v;
+      }
+    }
+    const countCrossings = (left: number, right: number, top: number): number => {
+      const bottom = top + LABEL_LINE_HEIGHT;
+      let count = 0;
+      for (const seg of allSegs) {
+        if (hitSegBox(seg.x1, seg.y1, seg.x2, seg.y2, left, right, top, bottom)) count += 1;
+      }
+      return count;
+    };
+    for (const s of series) {
+      const posMap = compactPos[s.key];
+      if (!posMap) continue;
+      for (const [idxStr, pos] of Object.entries(posMap)) {
+        const i = Number(idxStr);
+        const v = primaryPriceOf(s.points[i], priceTypes);
+        if (v == null) continue;
+        const cx = xPxOf(geom, i);
+        const w = priceW(fmtInt(v));
+        const y = yPxOf(geom, v);
+        const dx = flipLabelDxOf({ v, i, geom });
+        const left = cx - w / 2 + dx;
+        const right = cx + w / 2 + dx;
+        const curTop = pos === 'bottom' ? y + dist : y - dist - LABEL_LINE_HEIGHT;
+        const altPos: 'top' | 'bottom' = pos === 'bottom' ? 'top' : 'bottom';
+        const altTop = altPos === 'bottom' ? y + dist : y - dist - LABEL_LINE_HEIGHT;
+        if (countCrossings(left, right, altTop) < countCrossings(left, right, curTop)) {
+          posMap[i] = altPos;
+        }
+      }
+    }
+  }
   // 2026-11-10 审计修（精简标签末端防碰撞）：compact 标签不进避让推挤（三标签几何
   // 天然分离的假设只对单系列成立），相邻系列的终点价相近时右缘标签字面相触（实拍
   // 「1 115」与「1 042」）。轻量防碰：两标签横向重叠且期望位纵向间距 < 一行高时，
@@ -1012,6 +1099,8 @@ export function buildOption(p: {
   /** 第196轮整改5（量层）：量带高度 px——grid.bottom 让出量带、x 轴线隐藏
    *  （价格区与量带之间无分界线）、时间标签 margin 随之下移到量带之下。缺省 0 */
   bottomExtra?: number;
+  /** 外部统一传入的时间轴抽稀步长（分离面板/品牌分列全行按最窄图对齐用）；缺省按本图 plotWidth 计算 */
+  xTickStep?: number;
 }): EChartsOption | null {
   if (!p.geom) return null;
   const { geom, series, priceTypes, granularity, labelPlan, gridTop, endpointMarks } = p;
@@ -1028,7 +1117,7 @@ export function buildOption(p: {
   // 序列，末周离上一刻度不足一步时挤上去（W38 W42 W46 W48）；改自末周起等距往前排，
   // 步长同时受像素间距下限约束（窄图跳更稀，不靠 hideOverlap 从左往右藏）
   const xIds = first.points.map((pt) => pt.bucketId);
-  const axisPlan = evenAxisTickPlan(granularity, xIds, evenAxisTickStep(xIds.length, geom.plotWidth));
+  const axisPlan = evenAxisTickPlan(granularity, xIds, p.xTickStep ?? evenAxisTickStep(xIds.length, geom.plotWidth));
   const axisShown = new Set(axisPlan.indexes);
   // 第一百一十五轮（评审）：自有产品线不再加粗——全部系列同宽（粗细只表达「主价/参照」层级）
   const shape = p.lineShape === 'smooth'

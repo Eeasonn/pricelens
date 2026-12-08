@@ -32,14 +32,14 @@ export function displayBasisOf(state: Pick<FiltersState, 'viewMode' | 'columns'>
   return state.viewMode === 'columns' ? 'brand' : 'compare';
 }
 
-export default function DisplayBasisSwitch({ testId = 'display-basis-switch' }: { testId?: string }) {
+export default function DisplayBasisSwitch({ testId = 'display-basis-switch', mainsCount }: { testId?: string; mainsCount?: number }) {
   const { state, actions } = useFilters();
   const { activeId, targetGroupId, setActiveId, mergeView, setMergeView } = useSlotUi();
   const { priceSubview, setPriceSubview } = useChartContent();
   const mains = state.mains;
   // 多平台对比不属于这三档：此时不高亮任何档（点任一档都会触发 onChange——已选中的档再点不发事件）
   const value: DisplayBasis | 'platforms' = priceSubview === 'platforms' ? 'platforms' : displayBasisOf(state, mergeView);
-  const mergeDisabled = mains.length <= 1 && value !== 'merge';
+  const mergeDisabled = (mainsCount ?? mains.length) <= 1 && value !== 'merge';
   const options = DISPLAY_BASIS_OPTIONS.map((opt) =>
     opt.value === 'merge' && mergeDisabled
       ? {

@@ -217,8 +217,8 @@ describe('⋯ 菜单分组（2026-12-01 C1-2/3）：「量」与多平台对比�
     const moreTitle = moreButton().getAttribute('title')!;
     expect(moreTitle.startsWith('量 / 大促档期')).toBe(true);
     expect(moreTitle).toContain('多平台对比');
-    // 销毛率显式关 = 离开默认值 → 蓝点
-    expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();
+    // 销毛率 1.0 默认关（marginOn={false}）= 默认态无蓝点
+    expect(moreButton().querySelector('i[aria-hidden]')).toBeNull();
     fireEvent.click(moreButton());
     const groups = screen.getAllByRole('group').map((g) => g.getAttribute('aria-label'));
     expect(groups).toEqual(['图层', '标注', '视图']);
@@ -255,7 +255,7 @@ describe('⋯ 菜单分组（2026-12-01 C1-2/3）：「量」与多平台对比�
     expect(toolbarBase.onOffersOn).toHaveBeenCalledWith(true);
   });
 
-  it('大促档期 / 促销权益 / 缺周沿用 任一开启 → ⋯ 按钮蓝点', () => {
+  it('大促档期 / 促销权益 / 缺周沿用 / 销毛率 任一开启 → ⋯ 按钮蓝点', () => {
     render(<ChartToolbar {...toolbarBase} promoBandsOn /> as ReactElement);
     expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();
     cleanup();
@@ -263,6 +263,9 @@ describe('⋯ 菜单分组（2026-12-01 C1-2/3）：「量」与多平台对比�
     expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();
     cleanup();
     render(<ChartToolbar {...toolbarBase} carryGapOn onCarryGapOn={vi.fn()} /> as ReactElement);
+    expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();
+    cleanup();
+    render(<ChartToolbar {...toolbarBase} marginOn onMarginOn={vi.fn()} /> as ReactElement);
     expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();
   });
 

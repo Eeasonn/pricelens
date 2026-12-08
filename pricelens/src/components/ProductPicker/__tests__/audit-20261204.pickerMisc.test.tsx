@@ -88,7 +88,7 @@ describe('D-40 · 选品浮窗杂项', () => {
     expect(within(group).getByRole('button', { name: '向左浏览图位' })).toBeTruthy();
   });
 
-  it('④ 对标浮窗：点选我司主品立即弹出，勾选框无障碍名区分对标加入与移除', async () => {
+  it('④ 对标浮窗：点选我司主品立即弹出，仅展示只读对标行与「加入 N 款」（无复选框与已选回显）', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getAllByTestId('group-card')[0]);
@@ -104,10 +104,11 @@ describe('D-40 · 选品浮窗杂项', () => {
     expect(pop).not.toBeNull();
     const rows = within(pop!).getAllByTestId('recommend-row');
     expect(rows.length).toBeGreaterThan(0);
+    expect(within(pop!).queryByRole('checkbox')).toBeNull();
+    expect(within(pop!).queryByTestId('recommend-row-status')).toBeNull();
     for (const row of rows) {
-      const lbl = within(row).getByRole('checkbox').getAttribute('aria-label') ?? '';
-      if (row.getAttribute('data-in-draft') === 'true') expect(lbl).toMatch(/^移除 /);
-      else expect(lbl).toMatch(/^对标加入 /);
+      expect(row.getAttribute('data-in-draft')).toBeNull();
     }
+    expect(within(pop!).getByTestId('recommend-apply').textContent).toBe(`加入 ${rows.length} 款`);
   });
 });

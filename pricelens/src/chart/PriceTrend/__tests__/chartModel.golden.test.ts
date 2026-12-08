@@ -420,14 +420,14 @@ describe('buildOption', () => {
       expect(l.borderWidth).toBeUndefined();
       expect(l.padding).toBeUndefined();
       expect(l.textBorderColor).toBe('#fff');
-      expect(l.textBorderWidth).toBe(2);
+      expect(l.textBorderWidth).toBe(3.5);
     }
     const detailLabels = ((optOf('detail').series as Record<string, unknown>[])[0].data as { label: Lbl }[]).map((d) => d.label);
     for (const l of detailLabels) {
       expect(l.backgroundColor).toBeUndefined();
       // 第六轮 E9②：白描边 halo 推广到全部价格标签——详细口径同样避线可读
       expect(l.textBorderColor).toBe('#fff');
-      expect(l.textBorderWidth).toBe(2);
+      expect(l.textBorderWidth).toBe(3.5);
     }
   });
 

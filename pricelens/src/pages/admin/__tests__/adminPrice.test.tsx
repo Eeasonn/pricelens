@@ -168,7 +168,7 @@ describe('价格明细合并页', () => {
     const placeholders = () => [...document.querySelectorAll('.ant-select-selection-placeholder')].map((el) => el.textContent);
     expect(placeholders()).toEqual(expect.arrayContaining(['国家', '品牌', '起始周', '结束周', '平台']));
     expect(document.querySelector('.ant-select[aria-label="产业"]')).not.toBeNull();
-    expect(screen.getByPlaceholderText('全文搜索（任一列包含）')).toBeTruthy();
+    expect(screen.getByPlaceholderText('搜索型号')).toBeTruthy();
     expect(screen.getByTestId('only-issues')).toBeTruthy();
     // 工具行
     expect(screen.getByTestId('open-import')).toBeTruthy();

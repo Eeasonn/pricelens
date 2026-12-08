@@ -356,8 +356,8 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     (props.onLabelMode != null && props.labelMode === 'detail') ||
     props.pointPanelOpen === true ||
     props.changeThreshold != null ||
-    // 销毛率默认开（价格页）——收进 ⋯ 后「关」才是离开默认值
-    (showMargin && props.marginOn === false);
+    // 销毛率 1.0 默认关——收进 ⋯ 后「开」才是离开默认值
+    (showMargin && props.marginOn === true);
   // 折线样式 2026-11-28 起在主屏自显状态，不计入齿轮「已修改」
   const gearDirty =
     (props.compactLeft === true && props.onlyMainActive === true) ||

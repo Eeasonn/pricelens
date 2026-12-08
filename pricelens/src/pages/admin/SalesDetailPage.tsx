@@ -971,7 +971,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
             size="small"
             aria-label="搜索销量表"
             prefix={<SearchOutlined style={{ color: color.mute }} />}
-            placeholder="搜索型号 / 品牌 / 来源 / 行ID"
+            placeholder="搜索型号"
             value={q}
             onChange={(e) => {
               if (!confirmDiscardIfDirty()) return;

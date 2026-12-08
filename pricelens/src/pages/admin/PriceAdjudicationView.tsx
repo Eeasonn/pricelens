@@ -112,7 +112,7 @@ function CandidateHistoryChart({
 
   const W = 740;
   const H = 186;
-  const m = { l: 58, r: 108, t: 14, b: 24 };
+  const m = { l: 58, r: 156, t: 14, b: 24 };
   const rawMin = Math.min(...allPrices);
   const rawMax = Math.max(...allPrices);
   const span = Math.max(rawMax - rawMin, rawMin * 0.08, 10);
@@ -126,18 +126,27 @@ function CandidateHistoryChart({
   const yOf = (v: number): number => m.t + (H - m.t - m.b) * (1 - (v - lo) / Math.max(1e-6, hi - lo));
   const curIdx = weeks.indexOf(currentWeek);
 
-  // 右侧标签防碰撞排布（至少 14px 间距）
+  // 右侧标签防碰撞排布（至少 16px 间距并钳在绘图区高度内，底端溢出时向上回推）
   const rawLabels = series
     .map((s, si) => {
       const lastPt = [...s.points].reverse().find((p) => p.price != null);
       if (!lastPt || lastPt.price == null) return null;
-      return { key: s.key, label: s.label, y: yOf(lastPt.price), color: s.key === selectedSeriesKey ? selectAccent : SERIES_COLORS[si % SERIES_COLORS.length], bold: s.key === selectedSeriesKey };
+      return { key: s.key, label: s.label, y: Math.max(m.t + 6, Math.min(H - m.b - 6, yOf(lastPt.price))), color: s.key === selectedSeriesKey ? selectAccent : SERIES_COLORS[si % SERIES_COLORS.length], bold: s.key === selectedSeriesKey };
     })
     .filter((x): x is NonNullable<typeof x> => x != null)
     .sort((a, b) => a.y - b.y);
   for (let i = 1; i < rawLabels.length; i += 1) {
-    if (rawLabels[i].y - rawLabels[i - 1].y < 14) {
-      rawLabels[i].y = rawLabels[i - 1].y + 14;
+    if (rawLabels[i].y - rawLabels[i - 1].y < 16) {
+      rawLabels[i].y = rawLabels[i - 1].y + 16;
+    }
+  }
+  const maxLabelY = H - m.b - 6;
+  if (rawLabels.length > 0 && rawLabels[rawLabels.length - 1].y > maxLabelY) {
+    rawLabels[rawLabels.length - 1].y = maxLabelY;
+    for (let i = rawLabels.length - 2; i >= 0; i -= 1) {
+      if (rawLabels[i + 1].y - rawLabels[i].y < 16) {
+        rawLabels[i].y = Math.max(m.t + 6, rawLabels[i + 1].y - 16);
+      }
     }
   }
 
@@ -228,12 +237,12 @@ function CandidateHistoryChart({
           <text
             key={lb.key}
             x={W - m.r + 8}
-            y={Math.min(H - m.b, lb.y + 4)}
+            y={Math.min(H - m.b - 2, lb.y + 4)}
             fontSize={11}
             fontWeight={lb.bold ? 600 : 500}
             fill={lb.color}
           >
-            {lb.label.length > 14 ? `${lb.label.slice(0, 13)}…` : lb.label}
+            {lb.label.length > 22 ? `${lb.label.slice(0, 21)}…` : lb.label}
           </text>
         ))}
 
@@ -582,7 +591,7 @@ export interface PriceAdjudicationViewProps {
   onOpenCandidateModal: (row: TableRow) => void;
   onDeleteCandidate: (row: TableRow) => void;
   onDeleteWeek: (row: TableRow) => void;
-  onStatsReady?: (stats: AdjudicationStats) => void;
+  onStatsReady?: (stats: AdjudicationStats, queueCounts?: Record<AdjudicationQueueKind, number>) => void;
   onMutated: () => void;
   onSwitchToTable: () => void;
   reloadToken: number;
@@ -622,6 +631,7 @@ export default function PriceAdjudicationView({
     gap: 0,
   });
   const [queueLoading, setQueueLoading] = useState(true);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
 
@@ -700,7 +710,7 @@ export default function PriceAdjudicationView({
         if (seq !== queueReqRef.current) return;
         setCounts(res.queueCounts);
         setTotal(res.total);
-        onStatsReadyRef.current?.(res.stats);
+        onStatsReadyRef.current?.(res.stats, res.queueCounts);
         setItems((prev) => (append ? [...prev, ...res.items] : res.items));
         if (!append) {
           const validIds = new Set(res.items.map((x) => x.id));
@@ -718,6 +728,7 @@ export default function PriceAdjudicationView({
         if (seq === queueReqRef.current) setQueueError(apiErrorText(e));
       } finally {
         if (seq === queueReqRef.current) {
+          setHasLoadedOnce(true);
           setQueueLoading(false);
           setLoadingMore(false);
         }
@@ -1227,7 +1238,7 @@ export default function PriceAdjudicationView({
                   style={{ background: on ? '#ffffff' : tab.redDot ? color.error : '#a1a1a1' }}
                 />
                 <span>{tab.label}</span>
-                <b className="tnum">{formatInt(c)}</b>
+                <b className="tnum">{!hasLoadedOnce && queueLoading ? '—' : formatInt(c)}</b>
               </button>
             );
           })}
@@ -1287,8 +1298,8 @@ export default function PriceAdjudicationView({
             allowClear
             size="small"
             prefix={<SearchOutlined style={{ color: color.mute }} />}
-            placeholder="型号 / 平台"
-            aria-label="搜索取价组"
+            placeholder="搜索型号"
+            aria-label="搜索型号"
             value={qInput}
             onChange={(e) => {
               setQInput(e.target.value);
@@ -1435,7 +1446,7 @@ export default function PriceAdjudicationView({
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ fontWeight: 600, color: color.ink }}>待裁决</span>
               <span className="tnum" style={{ fontSize: adminFont.body, color: color.mute }}>
-                {formatInt(total)} 组 · 按价差 / 周倒序
+                {!hasLoadedOnce && queueLoading ? '—' : formatInt(total)} 组 · 按价差 / 周倒序
               </span>
               <span style={{ flex: 1 }} />
               <span style={{ fontSize: adminFont.note, color: color.mute }}>
@@ -1539,8 +1550,12 @@ export default function PriceAdjudicationView({
                     )}
                     <span className="lpl-adj-wk tnum" title={it.week}>{shortWeek(it.week)}</span>
                     <span className="lpl-adj-title" title={`${fullModelName(it.brand, it.displayName)} ${it.config}`}>
-                      {fullModelName(it.brand, it.displayName)}
-                      {it.config ? <span style={{ fontWeight: 400, color: color.body }}> {it.config}</span> : null}
+                      <span>{fullModelName(it.brand, it.displayName)}</span>
+                      {it.config ? (
+                        <span className="tnum" style={{ fontSize: 11.5, lineHeight: '15px', fontWeight: 400, color: color.body }}>
+                          {it.config}
+                        </span>
+                      ) : null}
                     </span>
                     <span
                       className="lpl-adj-sp tnum"
@@ -1549,8 +1564,23 @@ export default function PriceAdjudicationView({
                       {done ? '✓ 已采信' : it.spreadPct > 0 ? `±${it.spreadPct.toFixed(1)}%` : `${it.candidateCount} 候选`}
                     </span>
                     <span className="lpl-adj-meta" style={canEdit ? { gridColumn: '3 / -1' } : undefined}>
-                      {it.countryName} · {it.platform} · {it.candidateCount} 个候选
-                      {coreLabels.length > 0 ? ` · ${coreLabels.join(' · ')}` : ''}
+                      <span>{it.countryName} · {it.platform} · {it.candidateCount} 个候选</span>
+                      {coreLabels.map((lbl) => (
+                        <span
+                          key={lbl}
+                          style={{
+                            fontSize: 11,
+                            lineHeight: '16px',
+                            padding: '0 5px',
+                            borderRadius: 4,
+                            background: color.warningSoft,
+                            color: color.attentionInk,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {lbl}
+                        </span>
+                      ))}
                     </span>
                   </div>
                 );
@@ -1617,7 +1647,6 @@ export default function PriceAdjudicationView({
                 {detail.candidates.map((c, idx) => {
                   const picked = idx === pickedCandIdx;
                   const hasUrl = Boolean(c.url && /^https?:\/\//i.test(c.url));
-                  const highDiff = c.diffFromMinPct != null && c.diffFromMinPct > 10;
                   return (
                     <div
                       key={c.rowId || c.ordinal}
@@ -1635,15 +1664,17 @@ export default function PriceAdjudicationView({
                       }}
                     >
                       <div className="lpl-adj-c1">
-                        <span className="lpl-adj-radio" aria-hidden />
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {candDisplayLabel(c)}
-                        </span>
-                        {c.color && c.store && (
-                          <span style={{ fontWeight: 400, fontSize: adminFont.body, color: color.mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {c.store}
+                        <span className="lpl-adj-radio" style={{ marginTop: 2 }} aria-hidden />
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '2px 8px', minWidth: 0, flex: '1 1 0' }}>
+                          <span title={candDisplayLabel(c)} style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                            {candDisplayLabel(c)}
                           </span>
-                        )}
+                          {c.color && c.store && (
+                            <span title={c.store} style={{ fontWeight: 400, fontSize: adminFont.body, color: color.mute, minWidth: 0, overflowWrap: 'anywhere' }}>
+                              {c.store}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       <div className="lpl-adj-pr tnum">{fmtLocalInt(c.price, detail.group.currency)}</div>
@@ -1652,8 +1683,8 @@ export default function PriceAdjudicationView({
                         {c.rrp != null && <span>划线 {fmtPlainInt(c.rrp)}</span>}
                         {c.crawledAt && <span style={{ whiteSpace: 'nowrap' }}>采集 {c.crawledAt}</span>}
                         {c.diffFromMinPct != null && c.diffFromMinPct > 0 && (
-                          <span style={{ color: highDiff ? color.error : color.body, fontWeight: 600 }}>
-                            +{c.diffFromMinPct.toFixed(1)}%
+                          <span style={{ color: c.isImplausiblyLow ? color.error : color.mute, fontWeight: 500 }}>
+                            较最低价 +{c.diffFromMinPct.toFixed(1)}%
                           </span>
                         )}
                         {c.bundle && <StatusTag tone="warn">套装</StatusTag>}
@@ -1663,8 +1694,21 @@ export default function PriceAdjudicationView({
                         <div className="lpl-adj-c2" onClick={(e) => e.stopPropagation()}>
                           {hasUrl && <ExtLink href={c.url}>链接</ExtLink>}
                           {c.screenshot && (
-                            <Tooltip title={`截图：${c.screenshot}`}>
-                              <span style={{ color: color.mute, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            <Tooltip title={`截图留档：${c.screenshot}（暂未提供在线预览）`}>
+                              <span
+                                style={{
+                                  color: color.mute,
+                                  fontSize: adminFont.note,
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 3,
+                                  padding: '0 6px',
+                                  borderRadius: 4,
+                                  background: color.canvasSoft,
+                                  border: `1px solid ${color.hairline}`,
+                                  cursor: 'default',
+                                }}
+                              >
                                 <PictureOutlined aria-hidden /> 截图
                               </span>
                             </Tooltip>

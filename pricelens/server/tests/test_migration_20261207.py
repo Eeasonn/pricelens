@@ -186,6 +186,27 @@ class TestSchemaAndItems1to7(unittest.TestCase):
         ], tree_with_apple)
         self.assertEqual(built['brandOrder'], [{'country_code': None, 'industry': 'phone', 'brands': ['SAMSUNG', 'APPLE']}])
 
+        # 同批互换排序 1↔2 应成功；与未参与本批的既有顺位撞号仍应报错
+        tables = {k: list(v) for k, v in self.store.tables.items()}
+        tables['产品树'] = tree_with_apple
+        tables['对比品牌配置'] = [
+            {'行ID': 'D0000001', '国家编码': 'SA', '产业': '手机', '排序': '1', '品牌': 'APPLE', '备注': 'r'},
+            {'行ID': 'D0000002', '国家编码': 'SA', '产业': '手机', '排序': '2', '品牌': 'SAMSUNG', '备注': 'r'},
+            {'行ID': 'D0000003', '国家编码': 'SA', '产业': '手机', '排序': '3', '品牌': 'HUAWEI', '备注': 'r'},
+        ]
+        cats2 = V.build_catalogs(tables)
+        swap_res = V.validate_rows('对比品牌配置', [
+            (2, {'行ID': 'D0000001', '国家编码': 'SA', '产业': '手机', '排序': '2', '品牌': 'APPLE', '备注': 'r'}),
+            (3, {'行ID': 'D0000002', '国家编码': 'SA', '产业': '手机', '排序': '1', '品牌': 'SAMSUNG', '备注': 'r'}),
+        ], cats2, tables['对比品牌配置'])
+        self.assertTrue(all(x['status'] != 'error' for x in swap_res), swap_res)
+        # 与未改动的 D0000003（排序 3）冲突仍应拦截
+        hit_untouched = V.validate_rows('对比品牌配置', [
+            (2, {'行ID': 'D0000001', '国家编码': 'SA', '产业': '手机', '排序': '3', '品牌': 'APPLE', '备注': 'r'}),
+        ], cats2, tables['对比品牌配置'])
+        self.assertEqual(hit_untouched[0]['status'], 'error')
+        self.assertTrue(any('D0000003' in rs for rs in hit_untouched[0]['reasons']), hit_untouched)
+
     def test_item6_default_presentation_11cols_industry_fallback(self):
         cols = T.TABLES['国家产业默认呈现']['columns']
         self.assertEqual(len(cols), 11)

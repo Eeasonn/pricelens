@@ -570,6 +570,9 @@ button.lpl-map-card:hover {
 .lpl-view-switch-option:hover {
   color: #171717;
 }
+.lpl-tablist-strip::-webkit-scrollbar {
+  display: none;
+}
 /* 管理页站点徽标 = 返回看板入口：悬停变蓝（与分析页签悬停同语言）。
    第一百八十五轮：徽标旁新增的「返回看板」轻量文字按钮（.lpl-back-home）
    共用同款悬停反馈。 */
@@ -678,6 +681,7 @@ button.lpl-map-card:hover {
 .lpl-pk-del:hover { color: var(--pl-error-ink, #c20000); border-color: rgba(194, 0, 0, 0.35) !important; background: var(--pl-error-soft, #fef3f2); }
 /* 选品浮窗「添加产品组」主按钮：底色同主品行的浅蓝（Eason 2026-12-04：不要深灰），悬停加深一档、不回到灰 */
 .lpl-pk-add.lpl-pk-ghost:not([aria-disabled='true']):hover { background: #e8f1ff !important; }
+.lpl-pk-primary:not(:disabled):hover { opacity: 0.88; }
 
 /* ============================================================
    第一百五十四轮：卡片主品框 / 对比条整区点击编辑——移入显示选中样式

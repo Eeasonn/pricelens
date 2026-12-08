@@ -541,6 +541,10 @@ class Store:
                     if tc:
                         r['status'] = 'error'
                         r['reasons'].append(tc)
+                    rc = plan.get('rankConflicts', {}).get(r['line'])
+                    if rc:
+                        r['status'] = 'error'
+                        r['reasons'].append(rc)
             return results
 
     # ---------------- 写 ----------------
@@ -591,9 +595,9 @@ class Store:
             if replace and partial and not ok_rows and errors and existing_ids and delete_ids >= existing_ids:
                 raise WriteRejected(results, '整表替换模式下没有任何通过校验的行，已拒绝清空表')
             plan = self._plan_write(table, ok_rows, delete_ids, replace, register_new_configs=register_new_configs)
-            if plan['conflicts'] or plan['trustConflicts']:
+            if plan['conflicts'] or plan['trustConflicts'] or plan.get('rankConflicts'):
                 # 增量更新的行是「原行 + 输入里出现的列」合并出来的，校验时看的是输入行本身：合并后的行键
-                # 可能撞上表里另一行，或同一候选组出现 ≥2 条采信行。这里统一兜住。
+                # 可能撞上表里另一行，或同一候选组出现 ≥2 条采信行，或部分导入时对比品牌排序与未放行行撞号。这里统一兜住。
                 for r in results:
                     if r['line'] in plan['conflicts']:
                         r['status'] = 'error'
@@ -603,6 +607,9 @@ class Store:
                     if r['line'] in plan['trustConflicts']:
                         r['status'] = 'error'
                         r['reasons'].append(plan['trustConflicts'][r['line']])
+                    if r['line'] in plan.get('rankConflicts', {}):
+                        r['status'] = 'error'
+                        r['reasons'].append(plan['rankConflicts'][r['line']])
                 if not partial:
                     msg = '同一候选组不能同时采信多条候选，整批未入库' if plan['trustConflicts'] and not plan['conflicts'] else '有不通过的行，整批未入库'
                     raise WriteRejected(results, msg)
@@ -750,9 +757,9 @@ class Store:
                     (row.get('行ID') or '').strip() not in existing_before and recrawl_key_of(row) in open_keys
                     for _, row in ok_rows
                 )
-        rows, new_rows, conflicts, trust_conflicts, alloc_by_line = self._merge_rows(table, ok_rows, delete_ids, replace, new_countries)
+        rows, new_rows, conflicts, trust_conflicts, rank_conflicts, alloc_by_line = self._merge_rows(table, ok_rows, delete_ids, replace, new_countries)
         return {'rows': rows, 'newRows': new_rows, 'conflicts': conflicts, 'trustConflicts': trust_conflicts,
-                'allocatedIds': alloc_by_line,
+                'rankConflicts': rank_conflicts, 'allocatedIds': alloc_by_line,
                 'newModels': new_models, 'newCountries': new_countries, 'newWeeks': new_weeks, 'recrawlTouch': recrawl_touch}
 
     def _merge_rows(self, table, ok_rows, delete_ids, replace, new_countries):
@@ -860,7 +867,22 @@ class Store:
                         f'同一候选组（{group_label}）只能采信 1 条候选，与 {"、".join(others)} 冲突；'
                         f'如需切换采信，请同时取消原采信行'
                     )
-        return rows, new_rows, conflicts, trust_conflicts, alloc_by_line
+        rank_conflicts = {}
+        if table == '对比品牌配置':
+            rank_owner = {}
+            for r in rows:
+                rid = (r.get('行ID') or '').strip()
+                if not rid or not (r.get('产业') or '').strip() or not V.POS_INT_RE.fullmatch((r.get('排序') or '').strip()):
+                    continue
+                rk = V.rank_key_of(r)
+                hit = rank_owner.get(rk)
+                if hit is not None and hit != rid:
+                    if rid in line_of:
+                        rank_conflicts[line_of[rid]] = f'同一国家、产业的排序「{rk[2]}」与表内 {hit} 重复'
+                    if hit in line_of:
+                        rank_conflicts.setdefault(line_of[hit], f'同一国家、产业的排序「{rk[2]}」与表内 {rid} 重复')
+                rank_owner.setdefault(rk, rid)
+        return rows, new_rows, conflicts, trust_conflicts, rank_conflicts, alloc_by_line
 
     @staticmethod
     def _dup_keys(table, rows):

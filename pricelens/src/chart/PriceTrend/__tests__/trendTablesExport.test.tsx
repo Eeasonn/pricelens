@@ -11,12 +11,13 @@ import { unzipSync } from 'fflate';
 import TrendTables from '../TrendTables';
 import type { DetailBucket, TableGroup } from '../tableModel';
 import type { CurrencyMode, Granularity, Series, SeriesPoint } from '../../../dataModel/types';
+import type { XlsxMerge, XlsxSheet } from '../../../dataModel/xlsx';
 import { buildXlsx, safeSheetName, safeFileName } from '../../../dataModel/xlsx';
 
-const calls: { sheets: { name: string; rows: unknown[][] }[]; file: string }[] = [];
+const calls: { sheets: XlsxSheet[]; file: string }[] = [];
 vi.mock('../../../dataModel/xlsx', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../dataModel/xlsx')>();
-  return { ...actual, downloadXlsx: (sheets: { name: string; rows: unknown[][] }[], file: string) => { calls.push({ sheets, file }); } };
+  return { ...actual, downloadXlsx: (sheets: XlsxSheet[], file: string) => { calls.push({ sheets, file }); } };
 });
 
 const gift = { kind: 'gift', promoName: '平台促销', headline: '赠品', detail: '赠品', endDate: '2026-02-20', remainingDays: 5 } as unknown as SeriesPoint['offer'] extends infer T ? NonNullable<T> extends { gift?: infer G } ? G : never : never;
@@ -37,44 +38,57 @@ describe('TrendTables · 导出 Excel', () => {
     expect(screen.queryByText(/复制价差|复制明细/)).toBeNull();
   });
 
-  it('点击导出：两个 sheet（价差、明细），数值单元格，列序与表一致，文件名带国家 / 粒度 / 时间', () => {
+  it('点击导出：两个 sheet（价差、明细），周粒度时间表头分两行写周与日期并纵向合并其余表头', () => {
     render(<TrendTables groups={groups} buckets={buckets} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} />);
     fireEvent.click(screen.getByTestId('export-detail-xlsx'));
     expect(calls.length).toBe(1);
     const { sheets, file } = calls[0];
     expect(sheets.map((s) => s.name)).toEqual(['价差', '明细']);
     expect(file).toMatch(/^价差与明细-[A-Z]{2}-周-2026W21_2026W24\.xlsx$/); // 2026-12-04 审计 B-15：文件名带年周
-    // 价差：表头 = 基准 / 产品 / 配置 / 时间（正序）；只有对比产品行；第 1 周 1200 vs 1000 = +20%
+    const expectedMerges: XlsxMerge[] = [
+      { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } },
+      { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } },
+      { s: { r: 0, c: 2 }, e: { r: 1, c: 2 } },
+    ];
+    expect(sheets[0].headerRows).toBe(2);
+    expect(sheets[0].merges).toEqual(expectedMerges);
+    expect(sheets[1].headerRows).toBe(2);
+    expect(sheets[1].merges).toEqual(expectedMerges);
+
+    // 价差：第 1 行写非时间表头 + 年周，第 2 行非时间列留空（供合并）+ MM-DD，第 3 行起为数据
     const diff = sheets[0].rows;
-    // 时间列头 = 年周 · 周内日期（2026-12-04 审计 B-15：此前只有「01-15」，跨年 / 两份导出之间分不清是哪年第几周）
-    expect(diff[0].slice(0, 4)).toEqual(['主分析产品', '产品', '配置', '2026W21 · 01-15']);
-    expect(diff[0][6]).toBe('2026W24 · 04-15');
-    expect(diff).toHaveLength(3);
-    expect(diff[1][0]).toContain('Pura 90s Pro Max');
-    expect(diff[1][1]).toContain('基准折后价');
-    expect(diff[1][3]).toEqual({ v: 1000, f: 'num' });
-    expect(diff[2][1]).toBe('iPhone 17 Pro 12+256'); // 测试夹具的型号不在产品树里，产品名保留原样（真实数据会拆成 品牌+型号 / 配置两列）
-    expect(diff[2][3]).toEqual({ v: 0.2, f: 'pct' }); // 第 1 周：1200 vs 1000
-    expect(diff[2][4]).toEqual({ v: 0.1, f: 'pct' }); // 第 2 周：1210 vs 1100
-    expect(diff[2][6]).toBe('—'); // 对比产品第 4 周无价
-    // 明细：每个产品 5 行；价格为数值单元格；平台 / offer 为文本（2026-12-01 Eason：近 4 周环比列已删除）
+    expect(diff[0].slice(0, 4)).toEqual(['主分析产品', '产品', '配置', '2026W21']);
+    expect(diff[0][6]).toBe('2026W24');
+    expect(diff[1].slice(0, 4)).toEqual(['', '', '', '01-15']);
+    expect(diff[1][6]).toBe('04-15');
+    expect(diff).toHaveLength(4);
+    expect(diff[2][0]).toContain('Pura 90s Pro Max');
+    expect(diff[2][1]).toContain('基准折后价');
+    expect(diff[2][3]).toEqual({ v: 1000, f: 'num' });
+    expect(diff[3][1]).toBe('iPhone 17 Pro 12+256'); // 测试夹具的型号不在产品树里，产品名保留原样（真实数据会拆成 品牌+型号 / 配置两列）
+    expect(diff[3][3]).toEqual({ v: 0.2, f: 'pct' }); // 第 1 周：1200 vs 1000
+    expect(diff[3][4]).toEqual({ v: 0.1, f: 'pct' }); // 第 2 周：1210 vs 1100
+    expect(diff[3][6]).toBe('—'); // 对比产品第 4 周无价
+
+    // 明细：双行表头 + 每个产品 5 行
     const detail = sheets[1].rows;
-    expect(detail[0].slice(0, 4)).toEqual(['产品', '配置', '类型', '2026W21 · 01-15']);
+    expect(detail[0].slice(0, 4)).toEqual(['产品', '配置', '类型', '2026W21']);
+    expect(detail[1].slice(0, 4)).toEqual(['', '', '', '01-15']);
     expect(detail[0].some((c) => String(c).includes('近4周'))).toBe(false);
-    expect(detail).toHaveLength(1 + 10);
+    expect(detail).toHaveLength(2 + 10);
     // 列序：产品(0) 配置(1) 类型(2) 时间列从 3 起
-    expect(detail[1][2]).toBe('RRP（USD）');
-    expect(detail[1][3]).toEqual({ v: 1200, f: 'num' });
-    expect(detail[1][4]).toBe('—'); // 主品第 2 周 RRP 为空
-    expect(detail[2][2]).toBe('折后价（USD）');
-    expect(detail[2][4]).toEqual({ v: 1100, f: 'num' });
-    expect(detail[3][2]).toBe('折扣率');
-    expect(detail[3][3]).toEqual({ v: 1000 / 1200 - 1, f: 'pct' });
-    expect(detail[4][2]).toBe('平台');
-    expect(detail[4][3]).toBe('DNS');
-    expect(detail[5][2]).toBe('offer');
-    expect(detail[5][4]).toBe('赠品');
-    expect(detail[5][3]).toBe('—');
+    expect(detail[2][2]).toBe('RRP（USD）');
+    expect(detail[2][3]).toEqual({ v: 1200, f: 'num' });
+    expect(detail[2][4]).toBe('—'); // 主品第 2 周 RRP 为空
+    expect(detail[3][2]).toBe('折后价（USD）');
+    expect(detail[3][4]).toEqual({ v: 1100, f: 'num' });
+    expect(detail[4][2]).toBe('折扣率');
+    expect(detail[4][3]).toEqual({ v: 1000 / 1200 - 1, f: 'pct' });
+    expect(detail[5][2]).toBe('平台');
+    expect(detail[5][3]).toBe('DNS');
+    expect(detail[6][2]).toBe('offer');
+    expect(detail[6][4]).toBe('赠品');
+    expect(detail[6][3]).toBe('—');
   });
 });
 
@@ -86,7 +100,7 @@ describe('TrendTables · 导出口径（2026-12-04 审计 B-17 / B-25）', () =>
     expect(calls[0].file).toBe('分列价格明细-XX-周-2026W21_2026W24.xlsx'.replace('XX', calls[0].file.split('-')[1]));
     expect(calls[0].sheets.map((s) => s.name)).toEqual(['明细']);
     // 产品名与界面同一个函数（productNameOf）：型号不在产品树 → 与界面一样保留系列标签原样
-    expect(calls[0].sheets[0].rows[1].slice(0, 3)).toEqual(['Pura 90s Pro Max 12+256', expect.any(String), 'RRP（USD）']);
+    expect(calls[0].sheets[0].rows[2].slice(0, 3)).toEqual(['Pura 90s Pro Max 12+256', expect.any(String), 'RRP（USD）']);
   });
 });
 
@@ -110,8 +124,32 @@ describe('dataModel/xlsx · 最小 OOXML 写出器', () => {
     expect(s1).toContain('<c r="C2" s="2"><v>1282</v></c>');
     expect(s1).toContain('<c r="B3" s="2"><v>3.5</v></c>');
     expect(s1).not.toContain('<c r="C3"'); // 空单元格不输出
+    expect(s1).not.toContain('<mergeCells'); // 单行表头不生成 mergeCells
     expect(dec(files['xl/worksheets/sheet2.xml'])).toContain('只有文本');
     expect(files['[Content_Types].xml']).toBeDefined();
+  });
+  it('双行表头与纵向 mergeCells：前 headerRows 行带表头样式、冻结 A3、并按 A1:A2 格式写出 mergeCells', () => {
+    const bytes = buildXlsx([{
+      name: '明细',
+      rows: [
+        ['产品', '配置', '类型', '2026W41'],
+        ['', '', '', '10-07'],
+        ['Pura 90s', '12+256', '折后价', { v: 818, f: 'num' }],
+      ],
+      headerRows: 2,
+      merges: [
+        { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } },
+        { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } },
+        { s: { r: 0, c: 2 }, e: { r: 1, c: 2 } },
+      ],
+    }]);
+    const s1 = dec(unzipSync(bytes)['xl/worksheets/sheet1.xml']);
+    expect(s1).toContain('<pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/>');
+    expect(s1).toContain('<c r="D1" t="inlineStr" s="3"><is><t xml:space="preserve">2026W41</t></is></c>');
+    expect(s1).toContain('<c r="A2" s="3"/>');
+    expect(s1).toContain('<c r="D2" t="inlineStr" s="3"><is><t xml:space="preserve">10-07</t></is></c>');
+    expect(s1).toContain('<mergeCells count="3"><mergeCell ref="A1:A2"/><mergeCell ref="B1:B2"/><mergeCell ref="C1:C2"/></mergeCells>');
+    expect(s1.indexOf('</sheetData>')).toBeLessThan(s1.indexOf('<mergeCells'));
   });
   it('2026-12-04 审计：单元格里的 XML 非法字符（控制字符 / 孤立代理项 / U+FFFF）被剔除，文件不损坏；制表换行与 emoji 保留', () => {
     const bytes = buildXlsx([{ name: 'S', rows: [['\u0001赠品\u0007\u000B一\u0000', `孤立代理\uD83D`, `emoji 😀 正常`, 'a\tb\nc\rd', '\uFFFF']] }]);

@@ -19,6 +19,7 @@ import { canAccessAdmin, isStaticReadOnly, useRole } from '../../access/role';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import { getCurrentCountry } from '../../state/currentScope';
 import BrandDot, { fullModelName } from '../../components/BrandMark';
+import { measureText } from '../../components/ProductCascader';
 import { configTextOf } from '../../components/ProductCascader/tree';
 import { dimProduct } from '../../data';
 import { productDisplayName } from '../../dataModel/displayName';
@@ -29,7 +30,7 @@ import usePageViewState from '../../state/usePageViewState';
 import { curCodeOf, diffPct, discountBadgeOf, moneyPlain, rangeBucketLabel } from './helpers';
 import { safeHttpUrl } from '../../dataModel/safeUrl';
 import { dedupeSpecText } from './chartModel';
-import { downloadXlsx, type XlsxCell } from '../../dataModel/xlsx';
+import { downloadXlsx, type XlsxCell, type XlsxMerge } from '../../dataModel/xlsx';
 import { trackAnalyticsEvent } from '../../data/adminApi';
 import {
   baseKeyOf,
@@ -59,7 +60,8 @@ function weekIdText(id: string, withYear = true): string {
 const W_PROD = 216;
 const W_PROD_TABLET = 168;
 const W_PROD_NARROW = 140;
-const W_CONF = 84;
+const W_CONF_MIN = 88;
+const W_CONF_MAX = 136;
 /** 币种收进「类型 · USD」表头后类型列只需容纳「折扣率 / 折后价」 */
 const W_TYPE = 76;
 const W_TIME = 100;
@@ -164,8 +166,6 @@ export default function TrendTables(props: {
   // 组别页签选中态：值 = 组 id；组集变化后在 effect 中收口
   const [activeGid, setActiveGid] = useState<string | null>(null);
   const [density, setDensity] = usePageViewState<'full' | 'compact'>('dashboard.detailDensity', () => 'full');
-  type SortMode = 'default' | 'price' | 'diff' | 'discount';
-  const [sortMode, setSortMode] = useState<SortMode>('default');
   const [hScroll, setHScroll] = useState<{ stuckLeft: boolean; canJumpLatest: boolean }>({ stuckLeft: false, canJumpLatest: false });
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   // 导出反馈（2026-12-01，Eason：价格明细要支持直接导出，不再只是复制）：成功后短暂显「已导出」
@@ -270,6 +270,16 @@ export default function TrendTables(props: {
     () => exportBuckets.map((b) => (granularity === 'week' ? `${rangeBucketLabel('week', b.id)} · ${bucketDateText('week', b.xLabel)}` : bucketDateText(granularity, b.xLabel))),
     [exportBuckets, granularity],
   );
+  const exportWeekLabels = useMemo(
+    () => (granularity === 'week' ? exportBuckets.map((b) => rangeBucketLabel('week', b.id)) : []),
+    [exportBuckets, granularity],
+  );
+  const exportDateLabels = useMemo(
+    () => (granularity === 'week' ? exportBuckets.map((b) => bucketDateText('week', b.xLabel)) : []),
+    [exportBuckets, granularity],
+  );
+  const verticalHeaderMerges = (prefixCount: number): XlsxMerge[] =>
+    Array.from({ length: prefixCount }, (_, c) => ({ s: { r: 0, c }, e: { r: 1, c } }));
   /** 文件名里的时间戳：周 = 2026W45，月 / 季同列头 */
   const fileStamps = useMemo(
     () => exportBuckets.map((b) => (granularity === 'week' ? rangeBucketLabel('week', b.id) : bucketDateText(granularity, b.xLabel))),
@@ -330,7 +340,10 @@ export default function TrendTables(props: {
 
   /** 价差表：各组基准价行 + 对比产品价差行（小数，Excel 里按 0.0% 显示） */
   const diffTable = (): XlsxCell[][] => {
-    const rows: XlsxCell[][] = [[...(multi ? ['组'] : []), baseCaption, '产品', '配置', ...exportDates]];
+    const prefix = [...(multi ? ['组'] : []), baseCaption, '产品', '配置'];
+    const rows: XlsxCell[][] = granularity === 'week'
+      ? [[...prefix, ...exportWeekLabels], [...prefix.map(() => ''), ...exportDateLabels]]
+      : [[...prefix, ...exportDates]];
     for (const b of viewBlocks) {
       if (!b.base || b.diffRows.length === 0) continue;
       const base = b.base;
@@ -359,7 +372,10 @@ export default function TrendTables(props: {
 
   /** 明细表：每个产品 5 行（RRP / 折后价 / 折扣率 / 平台-店铺 / offer）× 时间列 */
   const detailTable = (): XlsxCell[][] => {
-    const rows: XlsxCell[][] = [[...(multi ? ['组'] : []), '产品', '配置', '类型', ...exportDates]];
+    const prefix = [...(multi ? ['组'] : []), '产品', '配置', '类型'];
+    const rows: XlsxCell[][] = granularity === 'week'
+      ? [[...prefix, ...exportWeekLabels], [...prefix.map(() => ''), ...exportDateLabels]]
+      : [[...prefix, ...exportDates]];
     const rowDefs: Array<[string, (pt: SeriesPoint) => XlsxCell]> = [
       [`RRP（${curCode}）`, (pt) => numCell(pt.rrp)],
       [`折后价（${curCode}）`, (pt) => numCell(pt.price)],
@@ -381,22 +397,52 @@ export default function TrendTables(props: {
     return rows;
   };
   const onExport = (): void => {
-    const gran = granularity === 'week' ? '周' : granularity === 'month' ? '月' : '季';
+    const isWeek = granularity === 'week';
+    const headerRows = isWeek ? 2 : 1;
+    const gran = isWeek ? '周' : granularity === 'month' ? '月' : '季';
     // 2026-12-04 审计 B-25：文件名随卡片标题（分列视图导出的是「分列价格明细」）；
     // 所有页签都选了「无基准（只看价格）」时不输出只有表头的空「价差」sheet
     const name = `${title}-${getCurrentCountry()}-${gran}-${fileStamps[0]}_${fileStamps[fileStamps.length - 1]}.xlsx`;
     const diffRows = diffTable();
-    const hasDiff = diffRows.length > 1;
+    const hasDiff = diffRows.length > headerRows;
+    const prefixCount = (multi ? 1 : 0) + 3;
     downloadXlsx(
       [
-        ...(hasDiff ? [{ name: '价差', rows: diffRows, widths: [...(multi ? [14] : []), 34, 34, 14, ...exportDates.map(() => 12)] }] : []),
-        { name: '明细', rows: detailTable(), widths: [...(multi ? [14] : []), 34, 14, 18, ...exportDates.map(() => 16)] },
+        ...(hasDiff ? [{
+          name: '价差',
+          rows: diffRows,
+          widths: [...(multi ? [14] : []), 34, 34, 14, ...exportBuckets.map(() => 12)],
+          headerRows,
+          ...(isWeek ? { merges: verticalHeaderMerges(prefixCount) } : {}),
+        }] : []),
+        {
+          name: '明细',
+          rows: detailTable(),
+          widths: [...(multi ? [14] : []), 34, 14, 18, ...exportBuckets.map(() => 16)],
+          headerRows,
+          ...(isWeek ? { merges: verticalHeaderMerges(prefixCount) } : {}),
+        },
       ],
       name,
     );
     markExported();
     trackAnalyticsEvent({ type: 'export', page: 'dashboard', country: getCurrentCountry(), detail: name });
   };
+
+  const confW = useMemo(() => {
+    let maxW = 0;
+    for (const b of viewBlocks) {
+      for (const s of b.g.series) {
+        const sp = b.specByKey.get(s.key);
+        const cfg = configTextOf(sp?.romram);
+        const ver = versionTextOf(s);
+        if (cfg) maxW = Math.max(maxW, measureText(cfg));
+        if (ver) maxW = Math.max(maxW, measureText(ver));
+      }
+    }
+    if (maxW <= 0) return W_CONF_MIN;
+    return Math.max(W_CONF_MIN, Math.min(W_CONF_MAX, Math.ceil(maxW * (11 / 13)) + 20));
+  }, [viewBlocks]);
 
   if (groups.length === 0 || activeBuckets.length === 0) return null;
 
@@ -405,8 +451,8 @@ export default function TrendTables(props: {
   const prodW = narrowViewport ? W_PROD_NARROW : tabletOrNarrow ? W_PROD_TABLET : W_PROD;
   const gridCols = freezeOnlyProd
     ? `${prodW}px ${W_TYPE}px repeat(${n}, minmax(${W_TIME}px, 1fr))`
-    : `${prodW}px ${W_CONF}px ${W_TYPE}px repeat(${n}, minmax(${W_TIME}px, 1fr))`;
-  const frozenW = freezeOnlyProd ? prodW + W_TYPE : prodW + W_CONF + W_TYPE;
+    : `${prodW}px ${confW}px ${W_TYPE}px repeat(${n}, minmax(${W_TIME}px, 1fr))`;
+  const frozenW = freezeOnlyProd ? prodW + W_TYPE : prodW + confW + W_TYPE;
   const timeColStart = freezeOnlyProd ? 3 : 4;
   const stickyEdgeShadow = hScroll.stuckLeft ? '4px 0 8px -4px rgba(0, 0, 0, 0.14)' : undefined;
 
@@ -422,7 +468,7 @@ export default function TrendTables(props: {
   /** 左缘冻结列定位：宽屏冻结 3 列；<=900px 只冻结「产品(0)」「类型(2)」 */
   const frozen = (c: 0 | 1 | 2, bg?: string): CSSProperties => {
     const colIdx = freezeOnlyProd ? (c === 2 ? 2 : 1) : c + 1;
-    const leftPx = freezeOnlyProd ? (c === 2 ? prodW : 0) : [0, prodW, prodW + W_CONF][c];
+    const leftPx = freezeOnlyProd ? (c === 2 ? prodW : 0) : [0, prodW, prodW + confW][c];
     const isRightSticky = c === 2;
     return {
       position: 'sticky',
@@ -474,11 +520,11 @@ export default function TrendTables(props: {
     return [
       <div key={`${keyPrefix}-prod`} role="rowheader" aria-rowspan={span} style={{ ...cell(0, { borderBottom: bottomBorder }), ...frozen(0, bg), gridRow: `span ${span}`, gap: 6, position: 'sticky' }}>
         <BrandDot brand={s.brand} />
-        {/* minWidth 0 + overflow hidden：窄屏产品列收窄后名称省略、不外溢破格 */}
+        {/* minWidth 0 + overflow hidden：利用跨 6 行纵高允许名称最多 2 行折行，平板/穿戴长型号不再单行截断 */}
         <div style={{ minWidth: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: 2, flex: 1 }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 4, minWidth: 0 }}>
             {withLink && prodUrl ? (
-              // 整名链接：只在核心信息明细区；内部名称 span 负责省略号与全局悬停全文
+              // 整名链接：只在核心信息明细区；允许 2 行折行 + title 全局悬停全文
               <a
                 href={prodUrl}
                 target="_blank"
@@ -486,17 +532,41 @@ export default function TrendTables(props: {
                 title={`${name} · 打开商城现页 · 新标签页`}
                 aria-label={`打开 ${name} 的商城现页 · 新标签页`}
                 className={main ? 'tt-prod-link tt-prod-link-main' : 'tt-prod-link'}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 600, color: color.link, textDecoration: 'underline', textUnderlineOffset: 2, minWidth: 0, maxWidth: '100%' }}
+                style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 4, fontSize: 12, fontWeight: 600, lineHeight: '16px', color: color.link, textDecoration: 'underline', textUnderlineOffset: 2, minWidth: 0, maxWidth: '100%' }}
               >
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+                <span
+                  data-testid="detail-prod-name"
+                  style={{
+                    minWidth: 0,
+                    display: '-webkit-box',
+                    WebkitBoxOrient: 'vertical',
+                    WebkitLineClamp: 2,
+                    overflow: 'hidden',
+                    whiteSpace: 'normal',
+                    overflowWrap: 'anywhere',
+                  }}
+                >
                   {name}
                 </span>
-                <ExportOutlined aria-hidden style={{ fontSize: 10, flexShrink: 0 }} />
+                <ExportOutlined aria-hidden style={{ fontSize: 10, flexShrink: 0, marginTop: 3 }} />
               </a>
             ) : (
               <span
+                data-testid="detail-prod-name"
                 title={name}
-                style={{ fontSize: 12, fontWeight: 600, color: color.ink, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}
+                style={{
+                  fontSize: 12,
+                  fontWeight: 600,
+                  lineHeight: '16px',
+                  color: color.ink,
+                  minWidth: 0,
+                  display: '-webkit-box',
+                  WebkitBoxOrient: 'vertical',
+                  WebkitLineClamp: 2,
+                  overflow: 'hidden',
+                  whiteSpace: 'normal',
+                  overflowWrap: 'anywhere',
+                }}
               >
                 {name}
               </span>
@@ -511,7 +581,7 @@ export default function TrendTables(props: {
                 title="到数据管理确认 / 修复这个产品的价格数据"
                 className="tt-fix-link"
                 data-testid="detail-fix-product"
-                style={{ fontSize: 11, color: main ? color.body : color.mute, flexShrink: 0 }}
+                style={{ fontSize: 11, color: main ? color.body : color.mute, flexShrink: 0, marginTop: 2 }}
               >
                 <ToolOutlined aria-hidden />
               </a>
@@ -521,7 +591,7 @@ export default function TrendTables(props: {
             <span
               className="tnum"
               title={cfgLabel}
-              style={{ fontSize: 11, color: color.mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}
+              style={{ fontSize: 11, color: color.mute, whiteSpace: 'normal', overflowWrap: 'anywhere', maxWidth: '100%' }}
             >
               {cfgLabel}
             </span>
@@ -535,13 +605,18 @@ export default function TrendTables(props: {
               role="cell"
               aria-rowspan={span}
               className="tnum"
-              style={{ ...cell(1, { borderBottom: bottomBorder }), ...frozen(1, bg), gridRow: `span ${span}`, fontSize: 11, color: color.body, minWidth: 0, overflow: 'hidden' }}
+              data-testid="detail-conf-cell"
+              style={{ ...cell(1, { borderBottom: bottomBorder, flexDirection: 'column', justifyContent: 'center', alignItems: 'flex-start', gap: 2 }), ...frozen(1, bg), gridRow: `span ${span}`, fontSize: 11, color: color.body, minWidth: 0, overflow: 'hidden' }}
               title={cfgLabel}
             >
-              <span style={{ display: 'block', minWidth: 0, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <span style={{ display: 'block', minWidth: 0, maxWidth: '100%', lineHeight: '15px', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
                 {configTextOf(sp?.romram)}
-                {versionTextOf(s) && <span style={{ color: color.mute }}> · {versionTextOf(s)}</span>}
               </span>
+              {versionTextOf(s) && (
+                <span style={{ display: 'block', minWidth: 0, maxWidth: '100%', fontSize: 10.5, lineHeight: '13px', color: color.mute, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                  {versionTextOf(s)}
+                </span>
+              )}
             </div>,
           ]
         : []),
@@ -599,7 +674,7 @@ export default function TrendTables(props: {
             showSearch
             optionFilterProp="label"
             onChange={(v) => props.onBaselineChange!(b.g.id, v === '__none__' ? null : String(v))}
-            style={{ minWidth: 250, width: 'auto', maxWidth: 360 }}
+            style={{ minWidth: 250, width: 'auto', maxWidth: 'min(480px, 100%)' }}
           />
         </span>
       </ConfigProvider>
@@ -732,41 +807,10 @@ export default function TrendTables(props: {
     );
   };
 
-  /** 组表体：排序 + 产品价差（标题 + 列头 + 基准行 + 对比行）+ 核心信息明细 */
+  /** 组表体：产品价差（标题 + 列头 + 基准行 + 对比行）+ 核心信息明细 */
   const groupBody = (b: Block): JSX.Element => {
-    const sortList = (list: Series[]): Series[] => {
-      if (sortMode === 'default' || list.length <= 1) return list;
-      const latestPtOf = (s: Series): SeriesPoint | undefined => {
-        for (let idx = cols.length - 1; idx >= 0; idx--) {
-          const pt = s.points[cols[idx].i];
-          if (pt && (primaryValOf(pt) != null || pt.price != null || pt.rrp != null)) return pt;
-        }
-        return undefined;
-      };
-      const metricOf = (s: Series): number => {
-        if (sortMode === 'price') {
-          const v = primaryValOf(latestPtOf(s));
-          return v != null ? -v : Number.POSITIVE_INFINITY; // 降序：高价在前
-        }
-        if (sortMode === 'diff' && b.base) {
-          for (let idx = cols.length - 1; idx >= 0; idx--) {
-            const ci = cols[idx].i;
-            const pa = primaryValOf(s.points[ci]);
-            const pb = primaryValOf(b.base.points[ci]);
-            if (pa != null && pb != null && pb > 0) return -((pa - pb) / pb); // 降序：正价差在前
-          }
-          return Number.POSITIVE_INFINITY;
-        }
-        if (sortMode === 'discount') {
-          const d = discountOf(latestPtOf(s));
-          return d != null ? d : Number.POSITIVE_INFINITY; // 折扣率负得越多折扣越深，升序即深折扣在前
-        }
-        return 0;
-      };
-      return [...list].sort((a, c) => metricOf(a) - metricOf(c));
-    };
-    const diffRows = sortList(b.diffRows);
-    const detailSeries = b.base ? [b.base, ...sortList(b.g.series.filter((s) => s.key !== b.base!.key))] : sortList(b.g.series);
+    const diffRows = b.diffRows;
+    const detailSeries = b.base ? [b.base, ...b.g.series.filter((s) => s.key !== b.base!.key)] : b.g.series;
     const hasDiff = b.base != null && diffRows.length > 0;
     const mainMissingNote = b.g.mainKey != null && b.base == null && b.g.series.length > 0;
     return (
@@ -1016,7 +1060,20 @@ export default function TrendTables(props: {
                 return (
                   <div key={`${p}-offer-${bk.id}`} role="cell" style={{ ...cell(timeColStart - 1 + ri, { borderBottom: borderOf('offer') }, isLatest, isHighlighted), gridColumn: String(timeColStart + ri), alignItems: 'flex-start', background: latestOrBg(isLatest, bg, isHighlighted) }}>
                     {text ? (
-                      <Tooltip title={text}>
+                      <Tooltip
+                        styles={{ root: { maxWidth: 360 } }}
+                        title={
+                          text.includes('；') ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                              {text.split('；').filter(Boolean).map((clause, ci) => (
+                                <div key={ci}>{clause}</div>
+                              ))}
+                            </div>
+                          ) : (
+                            text
+                          )
+                        }
+                      >
                         <span
                           style={{
                             fontSize: 10,
@@ -1099,20 +1156,6 @@ export default function TrendTables(props: {
         )}
         <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <ConfigProvider theme={filterBarTheme}>
-            <Select<SortMode>
-              size="small"
-              aria-label="排序方式"
-              data-testid="detail-sort-select"
-              value={sortMode}
-              onChange={setSortMode}
-              style={{ width: 92 }}
-              options={[
-                { value: 'default', label: '默认序' },
-                { value: 'price', label: '最新价' },
-                { value: 'diff', label: '价差' },
-                { value: 'discount', label: '折扣率' },
-              ]}
-            />
             <Segmented
               size="small"
               aria-label="明细密度"
@@ -1161,13 +1204,17 @@ export default function TrendTables(props: {
           <div
             role="tablist"
             aria-label={props.title ?? '产品组'}
+            className="lpl-tablist-strip"
             style={{
               flex: '1 1 0',
               minWidth: 0,
               display: 'flex',
               alignItems: 'flex-end',
               gap: 18,
+              marginBottom: -1,
               overflowX: 'auto',
+              overflowY: 'hidden',
+              scrollbarWidth: 'none',
             }}
           >
             {viewBlocks.map((b, idx) => {
@@ -1184,8 +1231,9 @@ export default function TrendTables(props: {
                   onClick={() => setActiveGid(b.g.id)}
                   className="lpl-chart-tab"
                   style={{
+                    boxSizing: 'border-box',
                     height: 32,
-                    marginBottom: -1,
+                    marginBottom: 0,
                     padding: '0 2px',
                     border: 'none',
                     borderBottom: `2px solid ${on ? color.ink : 'transparent'}`,

@@ -24,7 +24,7 @@ import BrandDot, { brandLabelOf } from '../BrandMark';
 import { brandOfModel, compareRomram, configTextOf, modelNameOf, productHasDataInCountry, searchProductTree, type BrandNode } from '../ProductCascader/tree';
 import { POPOVER_Z, useTopEscClose } from './pickerBits';
 import { startConfigOf, type BoardConfig, type BoardModel } from './tierBoard';
-import type { Draft, PriceCandidate } from './recommend';
+import type { Draft } from './recommend';
 import { selKey } from '../../state/mainSelection';
 import type { ProductSelection } from '../../state/filtersTypes';
 import { G } from './pickerGeometry';
@@ -151,7 +151,6 @@ function ConfigChip({
   selected,
   testId,
   matrixSelKeys,
-  priceMatchKey,
   onChoose,
 }: {
   model: BoardModel;
@@ -160,7 +159,6 @@ function ConfigChip({
   selected: boolean;
   testId: string;
   matrixSelKeys?: ReadonlySet<string>;
-  priceMatchKey?: string | null;
   onChoose: (config: BoardConfig) => void;
 }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -207,14 +205,13 @@ function ConfigChip({
       destroyOnHidden
       zIndex={POPOVER_Z}
       getPopupContainer={() => document.body}
-      styles={{ body: { padding: 3, width: 'max-content', maxWidth: 260 } }}
+      styles={{ body: { padding: 3, width: 'max-content', maxWidth: 340 } }}
       content={(
         <div ref={listRef} role="listbox" aria-label={`${model.name} 的配置`} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
           {options.map((config) => {
             const active = config.selKey === shown.selKey;
             const checkedOpt = selected && active;
             const isMatrixOpt = !!matrixSelKeys?.has(config.selKey);
-            const isNearOpt = !isMatrixOpt && priceMatchKey != null && priceMatchKey === config.selKey;
             return (
               <button
                 key={config.selKey}
@@ -240,11 +237,6 @@ function ConfigChip({
                 {isMatrixOpt && (
                   <span data-testid="tier-board-config-matrix-badge" style={{ fontSize: 10, lineHeight: '14px', fontWeight: 600, padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}>
                     对标
-                  </span>
-                )}
-                {isNearOpt && (
-                  <span style={{ fontSize: 10, lineHeight: '14px', fontWeight: 600, padding: '0 4px', borderRadius: 4, background: color.warningSoft, color: color.warningInk, flexShrink: 0, whiteSpace: 'nowrap' }}>
-                    近价
                   </span>
                 )}
                 <span data-testid="tier-board-config-price" className="tnum" style={{ ...NUM, marginLeft: 'auto', paddingLeft: 4, flexShrink: 0, textAlign: 'right', fontSize: 11.5, color: config.usd == null ? color.mute : checkedOpt ? selectSoftInk : color.body, whiteSpace: 'nowrap' }}>{config.usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? config.usd : config.local!), currency)}</span>
@@ -331,7 +323,7 @@ function BrandSwitch({ brand, brands, onChoose, label }: { brand: string; brands
 
 export default function TierBoardView({
   byGroup, fullTree, draft, countryCode, industry, currency, colBrands, compPage, compPageSeq, query, sort, height, multiMain, selectedMains, trail,
-  priceMatchByModelId, matrixModelIds, matrixByModelId, matrixSelKeys, onPickMain, onToggleMain, onToggleComp, onSwapConfig, onAssignBrand, onCompPageChange, onClearSearch,
+  matrixModelIds, matrixByModelId, matrixSelKeys, onPickMain, onToggleMain, onToggleComp, onSwapConfig, onAssignBrand, onCompPageChange, onClearSearch,
 }: {
   byGroup: ReadonlyMap<string, GroupPriceEntry>;
   fullTree: BrandNode[];
@@ -351,8 +343,6 @@ export default function TierBoardView({
   compPage: number;
   /** 翻页按钮或栏头换品牌触发的显式翻页序号（只在点击时 scrollTo，避免手滑反打） */
   compPageSeq?: number;
-  /** 相对当前主品的价格相近推荐（按 modelId 索引，右侧竞品列自动原位高亮） */
-  priceMatchByModelId?: ReadonlyMap<string, PriceCandidate>;
   /** 当前主品在对标矩阵里的竞品型号 ID（标「对标」） */
   matrixModelIds?: ReadonlySet<string>;
   /** 当前主品对标矩阵的型号 → 精确配置映射（用于未选行优先呈现对标规格） */
@@ -464,7 +454,6 @@ export default function TierBoardView({
   const priceText = (usd: number | null, local: number | null): string =>
     usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? usd : local!), currency);
   const rowNode = (row: BoardRow, isMainCol: boolean, names: string[], colIndex: number) => {
-    const priceMatch = !isMainCol && !multiMain ? priceMatchByModelId?.get(row.model.modelId) : undefined;
     const matrixSel = !isMainCol && !multiMain ? matrixByModelId?.get(row.model.modelId) : undefined;
     const isMatrix = !isMainCol && !multiMain && (matrixSel != null || !!matrixModelIds?.has(row.model.modelId));
     const displayShown = row.shown;
@@ -472,23 +461,12 @@ export default function TierBoardView({
     const toggle = (): void => (isMainCol ? onPickMain(displayShown.sel) : onToggleComp(displayShown.sel));
     const isSameBrandComp = isMainCol && !multiMain && row.selected && !row.isMain;
     const matrixConfigText = matrixSel ? configTextOf(matrixSel.romram) : '';
-    const nearHint = priceMatch ? (() => {
-      const pct = priceMatch.deltaPct * 100;
-      const sign = pct > 0.05 ? '+' : pct < -0.05 ? '−' : '±';
-      const mag = Math.abs(pct) < 1 && Math.abs(pct) > 0.05 ? Math.abs(pct).toFixed(1) : String(Math.round(Math.abs(pct)));
-      const cfg = configTextOf(priceMatch.sel.romram);
-      return ` · 同价位${cfg ? ` ${cfg}` : ''} (${sign}${mag}%)`;
-    })() : '';
-    const isNearRow = !isMatrix && priceMatch != null;
     const rowSelected = isMainCol && multiMain ? !!selectedMains?.has(key) : row.selected;
     const rowShadow = isSameBrandComp
       ? `inset 0 0 0 1px ${color.hairlineStrong}`
       : rowSelected
         ? `inset 0 0 0 1px ${selectAccent}`
-        : isNearRow
-          ? `inset 2px 0 0 ${color.warning}`
-          : undefined;
-    const rowBg = !rowSelected && isNearRow ? 'rgba(255, 239, 207, 0.36)' : undefined;
+        : undefined;
     /** 行内勾选框自己的按键：空格走原生切换；回车原生不切换，沿用此前的行为 = 切换这一行 */
     const boxKeys = (e: ReactKeyboardEvent): void => {
       if (e.key !== 'Enter') return;
@@ -514,7 +492,6 @@ export default function TierBoardView({
         aria-label={`${row.model.name} ${specText} ${priceText(displayShown.usd, displayShown.local)}`}
         data-testid="tier-row"
         data-selected={row.selected ? 'true' : undefined}
-        data-price-match={priceMatch ? 'true' : undefined}
         data-col={colIndex}
         tabIndex={0}
         className="lpl-picker-row"
@@ -529,7 +506,7 @@ export default function TierBoardView({
         style={{
           height: rowH, display: 'flex', alignItems: 'center', gap: 5,
           padding: `0 ${G.rowPadX}px`, borderRadius: G.rowRadius,
-          boxSizing: 'border-box', background: rowBg, boxShadow: rowShadow, outline: 'none',
+          boxSizing: 'border-box', boxShadow: rowShadow, outline: 'none',
         }}
       >
         {isMainCol && multiMain ? (
@@ -539,7 +516,7 @@ export default function TierBoardView({
         ) : (
           <Checkbox checked={row.selected} aria-label={`竞品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
         )}
-        <Tooltip title={`${row.model.name}${specText ? ` ${specText}` : ''}${isMatrix && matrixConfigText ? ` · 对标 ${matrixConfigText}` : ''}${nearHint}`} mouseEnterDelay={0.5}>
+        <Tooltip title={`${row.model.name}${specText ? ` ${specText}` : ''}${isMatrix && matrixConfigText ? ` · 对标 ${matrixConfigText}` : ''}`} mouseEnterDelay={0.5}>
           <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: rowSelected ? 600 : 400, color: color.ink }}>{displayNameOf(row.model.name, names)}</span>
         </Tooltip>
         {isSameBrandComp && (
@@ -564,7 +541,6 @@ export default function TierBoardView({
             selected={rowSelected}
             testId={rowSelected ? 'tier-board-config-chip' : 'tier-board-config-trigger'}
             matrixSelKeys={!isMainCol && !multiMain ? matrixSelKeys : undefined}
-            priceMatchKey={priceMatch?.key ?? null}
             onChoose={chooseConfig}
           />
         )}

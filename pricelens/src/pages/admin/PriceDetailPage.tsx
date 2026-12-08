@@ -25,7 +25,7 @@ import { dimChannel, dimRegion, dimTime } from '../../data';
 import {
   DEFAULT_CLEAN_CONFIG, PRICE_COLUMNS, apiErrorText, downloadExport, exportUrl, fetchAllRows, fetchCleanCheck, ignoreIssuesBatch,
   queryTable, refreshPack, refreshNote, resolveIssue, rowsToCsv, updateCleanConfig, writeRows,
-  type AdjudicationStats, type CleanConfig, type CleanIssue, type CleanKind, type QueryParams, type TableRow } from '../../data/adminApi';
+  type AdjudicationQueueKind, type AdjudicationStats, type CleanConfig, type CleanIssue, type CleanKind, type QueryParams, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
 import { downloadXlsx } from '../../dataModel/xlsx';
 import { writeUrlPatch } from '../../state/urlSync';
@@ -1088,7 +1088,7 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
               }
             : undefined
         }
-        pagination={{ current: page, pageSize: 50, onChange: setPage, showSizeChanger: false, showTotal: (t) => <span className="tnum">共 {t} 处</span> }}
+        pagination={{ current: page, pageSize: 50, onChange: setPage, showSizeChanger: false, showTotal: (t) => <span className="tnum">共 {formatInt(t)} 处</span> }}
         scroll={{ y: 420 }}
         locale={{ emptyText: '没有缺数' }}
         columns={[
@@ -2264,10 +2264,24 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
   const errorsShown = [...draft.results.values()].filter((r) => r.status === 'error');
   const effectiveView: 'judge' | 'table' = serverOn ? viewMode : 'table';
 
-  const handleStatsReady = useCallback((stats: AdjudicationStats): void => {
-    setAdjStats(stats);
-    emitAdminBadges({ priceSpread: stats.spreadGroups });
-  }, []);
+  const isUnfilteredAdj =
+    !adjFilters.国家编码 &&
+    !adjFilters.产业 &&
+    !adjFilters.品牌 &&
+    !adjFilters.型号 &&
+    !adjFilters.平台 &&
+    !adjFilters.q;
+
+  const handleStatsReady = useCallback(
+    (stats: AdjudicationStats, qc?: Record<AdjudicationQueueKind, number>): void => {
+      setAdjStats(stats);
+      if (qc && isUnfilteredAdj) {
+        const coreCount = (qc.gap ?? 0) + (qc.mom ?? 0) + (qc.outlier ?? 0);
+        emitAdminBadges({ priceSpread: coreCount });
+      }
+    },
+    [isUnfilteredAdj],
+  );
 
   const headerMeta = adjStats
     ? `${formatInt(adjStats.totalRows)} 行 · ${formatInt(adjStats.totalGroups)} 个取价组`
@@ -2377,7 +2391,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
             allowClear
             size="small"
             prefix={<SearchOutlined style={{ color: color.mute }} />}
-            placeholder="全文搜索（任一列包含）"
+            placeholder="搜索型号"
             value={qInput}
             onChange={(e) => {
               setQInput(e.target.value);
@@ -2385,7 +2399,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
             }}
             onPressEnter={() => set({ q: qInput || undefined })}
             style={{ width: 176 }}
-            aria-label="全文搜索"
+            aria-label="搜索型号"
           />
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <Switch
@@ -2444,7 +2458,7 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {t.label} <span className="tnum" style={{ color: on ? selectSoftInk : color.mute }}>{c}</span>
+                  {t.label} <span className="tnum" style={{ color: on ? selectSoftInk : color.mute }}>{formatInt(c)}</span>
                 </button>
               );
             })}
@@ -2709,7 +2723,6 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
               },
             },
             col('周', 88, { text: true, nowrap: true }),
-            col('采集日期', 110, { text: true, nowrap: true }),
             {
               title: '国家',
               dataIndex: '国家编码',
@@ -2740,18 +2753,13 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
                   <span title={`${countryNameMap.get(v) ?? v}（${v}）`}>{countryNameMap.get(v) ?? v}</span>
                 ),
             },
-            col('产业', 60),
             col('品牌', 96),
             col('型号', 170),
             col('配置1', 96),
-            col('配置2', 72),
-            col('网络制式', 76),
-            col('材质', 80),
-            col('颜色', 100),
             col('平台', 104),
-            col('店铺', 120),
-            col('版本', 56, { text: true }),
-            col('版本说明', 120),
+            col('平台成交价', 104, { num: true, price: true }),
+            col('平台划线价', 104, { num: true, price: true }),
+            col('币种', 52),
             {
               title: '采信',
               dataIndex: '采信',
@@ -2789,9 +2797,15 @@ export default function PriceDetailPage({ canEdit, filters, onFiltersChange }: {
                 );
               },
             },
-            col('平台成交价', 104, { num: true, price: true }),
-            col('平台划线价', 104, { num: true, price: true }),
-            col('币种', 52),
+            col('采集日期', 110, { text: true, nowrap: true }),
+            col('产业', 60),
+            col('配置2', 72),
+            col('网络制式', 88),
+            col('材质', 80),
+            col('颜色', 100),
+            col('店铺', 120),
+            col('版本', 56, { text: true }),
+            col('版本说明', 120),
             col('汇率(本币/美元)', 108, { num: true, fx: true }),
             col('平台成交价(美元)', 116, { num: true, price: true, usd: true }),
             col('是否套装', 68),

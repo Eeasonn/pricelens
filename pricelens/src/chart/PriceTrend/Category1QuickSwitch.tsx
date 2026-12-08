@@ -218,13 +218,13 @@ export default function Category1QuickSwitch({ series, nodes }: { series: Series
           }
         }}
         style={{
-          display: 'inline-flex', alignItems: 'center', gap: 3, padding: 0,
+          display: 'inline-flex', alignItems: 'center', gap: 3, padding: 0, maxWidth: '100%', minWidth: 0,
           border: 'none', background: 'transparent', color: open ? selectSoftInk : color.mute,
           font: 'inherit', fontSize: ZONE_CFG_FONT, lineHeight: '11px', cursor: 'pointer', whiteSpace: 'nowrap',
         }}
       >
-        {target.romram}
-        <DownOutlined aria-hidden style={{ fontSize: 7 }} />
+        <span className="lpl-ellipsis">{target.romram}</span>
+        <DownOutlined aria-hidden style={{ fontSize: 7, flexShrink: 0 }} />
       </button>
     </Popover>
   );

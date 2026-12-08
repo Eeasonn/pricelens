@@ -343,7 +343,7 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
           size="small"
           aria-label="搜索国家配置"
           prefix={<SearchOutlined style={{ color: color.mute }} />}
-          placeholder="搜索国家编码 / 国家名 / 默认平台"
+          placeholder="搜索国家 / 默认平台"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           style={{ width: 220 }}
@@ -720,7 +720,7 @@ function TimeMappingTab() {
           size="small"
           aria-label="搜索周次"
           prefix={<SearchOutlined style={{ color: color.mute }} />}
-          placeholder="搜索周次（如 YYYYWW）/ 月 / 季 / 日期"
+          placeholder="搜索周次 / 月 / 季"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           style={{ width: 220 }}

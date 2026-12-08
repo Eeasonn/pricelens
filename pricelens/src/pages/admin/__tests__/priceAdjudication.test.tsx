@@ -62,6 +62,7 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
 });
 
 import PriceDetailPage from '../PriceDetailPage';
+import { ADMIN_BADGE_EVENT } from '../adminUi';
 import { batchSwitchNormalCandidates, fetchAdjudicationDetail, fetchAdjudicationQueue, ignoreIssuesBatch, refreshPack, writeRows } from '../../../data/adminApi';
 
 if (typeof window !== 'undefined' && !window.matchMedia) {
@@ -657,5 +658,49 @@ describe('价格裁决工作台（3 类核心异常 + 快选批量裁决 + 多�
     fireEvent.click(screen.getByTestId('adj-item-G2'));
     const judge = await screen.findByTestId('adj-judge-pane');
     await waitFor(() => expect(within(judge).getByText('推荐正常候选')).toBeTruthy());
+  });
+
+  it('首屏加载中队列计数显示 — 不闪烁 0；未筛选态按 gap+mom+outlier 同步侧栏角标，筛选后不覆写全局角标', async () => {
+    const badges: Array<number | null | undefined> = [];
+    const onBadge = (e: Event) => {
+      const detail = (e as CustomEvent<{ priceSpread?: number | null }>).detail;
+      if (detail && 'priceSpread' in detail) badges.push(detail.priceSpread);
+    };
+    window.addEventListener(ADMIN_BADGE_EVENT, onBadge);
+
+    let resolveFirst!: (val: AdjudicationQueueResult) => void;
+    const deferred = new Promise<AdjudicationQueueResult>((r) => {
+      resolveFirst = r;
+    });
+    vi.mocked(fetchAdjudicationQueue).mockImplementationOnce(() => deferred);
+
+    try {
+      renderPage();
+
+      // 加载中：三类核心异常 pill 与「待裁决」计数均显示 —，不闪烁 0
+      expect(screen.getByTestId('adj-queue-outlier').textContent).toContain('—');
+      expect(screen.getByTestId('adj-queue-mom').textContent).toContain('—');
+      expect(screen.getByTestId('adj-queue-gap').textContent).toContain('—');
+      expect(screen.getByTestId('adj-queue-list').textContent).toContain('— 组');
+
+      resolveFirst(h.queueOutlier!);
+      await screen.findByTestId('adj-cand-0');
+
+      // 徽标口径 = gap(2) + mom(1) + outlier(2) = 5（而非 stats.spreadGroups = 4993）
+      expect(badges).toEqual([5]);
+
+      // 搜索框占位为「搜索型号」，输入筛选触发二次查询时不覆写全局红点角标
+      const searchInput = screen.getByPlaceholderText('搜索型号');
+      vi.mocked(fetchAdjudicationQueue).mockImplementationOnce(async () => ({
+        ...h.queueOutlier!,
+        queueCounts: { ...h.queueOutlier!.queueCounts, outlier: 1, mom: 0, gap: 0 },
+      }));
+      fireEvent.change(searchInput, { target: { value: 'Mate' } });
+      fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
+      await waitFor(() => expect(screen.getByTestId('adj-queue-outlier').textContent).toContain('1'));
+      expect(badges).toEqual([5]);
+    } finally {
+      window.removeEventListener(ADMIN_BADGE_EVENT, onBadge);
+    }
   });
 });

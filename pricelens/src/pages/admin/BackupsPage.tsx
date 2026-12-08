@@ -41,7 +41,13 @@ function DataStatusCard(): ReactNode {
     <section className="lpl-admin-section" data-testid="admin-data-status">
       <div className="lpl-admin-section-title">
         <span>数据状态</span>
-        {issues > 0 && <StatusTag tone="warn">销量表有 {formatInt(issues)} 行未进图</StatusTag>}
+        {issues > 0 && (
+          <Tooltip title="这部分销量记录因型号/国家/配置未匹配或期间格式异常未计入看板图表，详见下方三项拆分计数">
+            <span>
+              <StatusTag tone="warn">销量表有 {formatInt(issues)} 行未进图</StatusTag>
+            </span>
+          </Tooltip>
+        )}
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.lg }}>
         {serverOn && item('数据来源', meta.source === 'server' ? '服务器数据' : '内置数据')}

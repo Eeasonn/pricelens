@@ -17,7 +17,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
-from tables import CONFIG_COLS, MINOR_COLS, TABLES, expand_legacy_brand_order_rows, is_own_brand, load_table, normalize_promo_platforms, parse_number, split_brands
+from tables import CONFIG_COLS, MINOR_COLS, TABLES, clean_offer_text, expand_legacy_brand_order_rows, is_own_brand, load_table, normalize_promo_platforms, parse_number, split_brands
 
 INDUSTRY_CODE = {'手机': 'phone', '平板': 'tablet', '穿戴': 'wearable', '音频': 'audio', 'IoT': 'iot', 'PC': 'pc'}
 # 参考价：划线价 ≥ 同 SKU 同国成交价中位 × 该倍数 = 虚高 / 占位，不进参考价（与前端「不可信划线价」同阈值）
@@ -325,8 +325,8 @@ def build_products_and_facts(price_rows, idx, ladders):
             'b': 1 if (r.get('是否套装') or '').strip() == '是' else 0,
             # 采信（待办 61）：只认「是」，与异常检测的取价同一口径（审计 F-35；以前是非空即采信）
             'tr': 1 if (r.get('采信') or '').strip() == '是' else 0,
-            'inst': (r.get('分期') or '').strip() or None,
-            'promo': (r.get('促销权益') or '').strip() or None,
+            'inst': clean_offer_text(r.get('分期')) or None,
+            'promo': clean_offer_text(r.get('促销权益')) or None,
             'url': url,
             'shot': (r.get('截图') or '').strip(),
             'cand_color': (r.get('颜色') or '').strip(),

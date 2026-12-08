@@ -67,10 +67,12 @@ const openEntry = async (): Promise<HTMLElement> => {
   if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger);
   return await screen.findByTestId('product-picker-dropdown');
 };
-/** 点竞品行 → 编辑态 · 按产品（四列级联）；标题行（主品）进按档位，所以行号从 1 起 */
+/** 点产品行默认先进入「按档位」，再手动切到「按产品」四列级联 */
 const openManualTree = async (row = 0): Promise<HTMLElement> => {
   const triggers = await screen.findAllByTestId('product-group-select-trigger');
   fireEvent.click(triggers[row + 1]);
+  await screen.findByTestId('tier-board');
+  clickSegmented(screen.getByRole('radiogroup', { name: '筛选方式' }), '按产品');
   return await screen.findByTestId('product-cascade');
 };
 /** 点组卡空白 → 编辑态 · 按档位 */
@@ -123,6 +125,7 @@ const chooseTarget = async (target: ReturnType<typeof firstTargetOutside>, detai
 };
 
 const addMainGroup = async (): Promise<string> => {
+  const before = persisted().mains.length;
   const panel = await openEntry();
   const used = new Set(persisted().mains.flatMap((group) => group.main ? [group.main.modelId] : []));
   fireEvent.click(within(panel).getByRole('button', { name: '添加产品组' }));
@@ -132,7 +135,10 @@ const addMainGroup = async (): Promise<string> => {
   const targetSeries = targetBrand.series.find((series) => series.models.some((model) => model.modelId === targetModel.modelId))!;
   await chooseTarget({ targetBrand, targetSeries, targetModel, target: targetModel.romrams[0] });
   fireEvent.click(screen.getByTestId('picker-apply'));
-  await waitFor(() => expect(persisted().mains.length).toBeGreaterThan(1));
+  await screen.findByTestId('group-card-list');
+  expect(persisted().mains.length).toBe(before);
+  fireEvent.click(screen.getByTestId('picker-list-apply'));
+  await waitFor(() => expect(persisted().mains.length).toBe(before + 1));
   return targetModel.modelId;
 };
 
@@ -333,7 +339,7 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(entry().textContent).not.toMatch(spec);
   });
 
-  itApp('点组卡空白进入编辑态·按档位；点产品行进入编辑态·按产品；「产品组」返回列表', async () => {
+  itApp('点组卡空白或产品行均默认进入编辑态·按档位，手动可切按产品；「返回产品组」回到列表', async () => {
     render(<App />);
     await openEntry();
     await openTierBoardAt();
@@ -341,7 +347,11 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     fireEvent.click(screen.getByTestId('picker-back'));
     expect(screen.queryByTestId('tier-board')).toBeNull();
     expect(screen.getAllByTestId('group-card').length).toBeGreaterThan(0);
+    // 点竞品产品行同样默认进入按档位，可手动切换按产品
     fireEvent.click(screen.getAllByTestId('product-group-select-trigger')[1]);
+    expect(await screen.findByTestId('tier-board')).toBeTruthy();
+    expect(screen.queryByTestId('product-cascade')).toBeNull();
+    clickSegmented(screen.getByRole('radiogroup', { name: '筛选方式' }), '按产品');
     expect(await screen.findByTestId('product-cascade')).toBeTruthy();
     expect(screen.queryByTestId('tier-board')).toBeNull();
     fireEvent.click(screen.getByTestId('picker-back'));
@@ -409,9 +419,12 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     fireEvent.click(compRow);
     await waitFor(() => expect(screen.getAllByTestId('draft-chip').length).toBe(chipsBefore + 1));
     fireEvent.click(screen.getByTestId('picker-apply'));
+    await screen.findByTestId('group-card-list');
+    expect(persisted().mains[0]).toEqual(before); // 编辑态应用只进暂存
+    fireEvent.click(screen.getByTestId('picker-list-apply'));
     await waitFor(() => expect(persisted().mains[0].main!.modelId).toBe(pickedModel.modelId));
     await waitFor(() => expect(persisted().mains[0].compares.some((c) => c.modelId === compModel.modelId)).toBe(true));
-    expect(screen.queryByTestId('tier-board')).toBeNull(); // 应用后回列表
+    await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
   });
 
   itApp('对标竞品浮窗：点选有对标配置的华为产品立即动画弹出确认，右下角无推荐按钮，关闭不改草稿，「加入」写进草稿', async () => {
@@ -489,13 +502,14 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     fireEvent.click(within(card).getByTestId('group-save-template'));
     expect(await screen.findByText('存为模板', { selector: '.ant-modal-title' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '取 消' }));
-    // 删除组：无二次确认，撤销条出现，撤销后原样恢复
+    // 删除组：无二次确认，暂存立即删卡且撤销条出现，点应用才写回
     const before = persisted().mains;
     fireEvent.click(within(card).getByRole('button', { name: /删除产品组/ }));
-    await waitFor(() => expect(persisted().mains.length).toBe(before.length - 1));
+    await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(before.length - 1));
+    expect(persisted().mains.length).toBe(before.length);
     const undo = await screen.findByTestId('mains-undo');
     fireEvent.click(within(undo).getByRole('button', { name: '撤销' }));
-    await waitFor(() => expect(persisted().mains.length).toBe(before.length));
+    await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(before.length));
     expect(persisted().mains[0].id).toBe(before[0].id);
     // 编辑产品组时顶栏（产业 / 分图依据 / 对标矩阵）不显示
     await openTierBoardAt();
@@ -584,6 +598,9 @@ describe('按产品四列（F5）', () => {
     await waitFor(() => expect(pickedCount()).toBe(before.compares.length + 2));
     expect(persisted().mains[0].compares.length).toBe(before.compares.length); // 未应用不写回
     fireEvent.click(screen.getByTestId('picker-apply'));
+    await screen.findByTestId('group-card-list');
+    expect(persisted().mains[0].compares.length).toBe(before.compares.length); // 未点列表「应用」仍暂存
+    fireEvent.click(screen.getByTestId('picker-list-apply'));
     await waitFor(() => expect(persisted().mains[0].compares.length).toBe(before.compares.length + 1));
     expect(persisted().mains[0].compares.some((c) => c.modelId === targetModel.modelId)).toBe(true);
   });
@@ -615,7 +632,7 @@ describe('按产品四列（F5）', () => {
       const configs = [...columns[3].querySelectorAll('[role=treeitem]')].map((row) => row.getAttribute('aria-label'));
       expect(configs).toEqual(activeModel!.romrams.map((r) => r.romram));
     });
-    const search = within(screen.getByTestId('selector-toolbar')).getByRole('textbox', { name: '搜索品牌、系列、型号或容量' });
+    const search = within(screen.getByTestId('selector-toolbar')).getByRole('textbox', { name: '搜索型号' });
     fireEvent.change(search, { target: { value: 'zzzz-不存在' } });
     await waitFor(() => expect(within(screen.getByTestId('product-picker-dropdown')).getByRole('button', { name: '清除搜索' })).toBeTruthy());
   });
@@ -681,6 +698,10 @@ describe('分列视图分图（按品牌：在册选择涉及的品牌各一张�
     await openManualTree();
     await chooseTarget({ targetBrand, targetSeries, targetModel, target: targetRow! });
     fireEvent.click(screen.getByRole('button', { name: '应用产品组' }));
+    await screen.findByTestId('group-card-list');
+    fireEvent.click(screen.getByTestId('picker-list-apply'));
+    await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
+    await openEntry();
     clickSegmented(screen.getByTestId('slot-basis-switch'), '品牌');
     await screen.findByTestId('columns-view');
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBeGreaterThan(countBefore), { timeout: 10000 });
@@ -701,7 +722,7 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     render(<App />);
     const panel = await openEntry();
     const add = screen.getByTestId('picker-add-group');
-    expect(within(add).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '多选']);
+    expect(within(add).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '多选', '清空', '应用']);
     expect(within(panel).getByTestId('template-row').style.borderStyle).toBe('solid');
     const card = screen.getAllByTestId('group-card')[0];
     const main = persisted().mains[0].main!;
@@ -778,11 +799,10 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(within(pop).queryByRole('link', { name: '编辑对标矩阵' })).toBeNull();
     expect(within(pop).getAllByTestId('recommend-name')[0].style.fontSize).toBe('11px');
     const applyBefore = Number(within(pop).getByTestId('recommend-apply').textContent!.replace(/\D/g, ''));
-    expect(applyBefore).toBeGreaterThan(0);
-    const box = within(firstRow).getByRole('checkbox') as HTMLInputElement;
-    expect(box.checked).toBe(true);
-    fireEvent.click(firstRow); // 点整行即可切换勾选
-    expect(Number(within(pop).getByTestId('recommend-apply').textContent!.replace(/\D/g, ''))).toBe(applyBefore - 1);
+    expect(applyBefore).toBe(rows.length);
+    expect(within(pop).queryByRole('checkbox')).toBeNull();
+    expect(within(pop).queryByRole('button', { name: '全选对标矩阵' })).toBeNull();
+    expect(within(pop).queryByTestId('recommend-row-status')).toBeNull();
   });
 
   itApp('多选模式：选品区在左、小框列在右；说明性用语已删；勾主品出小框；没配置的主品可一键「按价格相近」补竞品（可再点取消）；「清空」真的清空', async () => {
@@ -822,13 +842,20 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     fireEvent.click(clearBtn);
     await waitFor(() => expect(within(trail).queryAllByTestId('multi-trail-box').length).toBe(0));
     expect(screen.getByTestId('picker-clear')).toHaveProperty('disabled', true);
+    const existingMainNames = new Set(persisted().mains.map((c) => (c.main ? modelNameOf(c.main.modelId) : '')));
     for (const box of within(mainCol).getAllByRole('checkbox')) {
+      const lbl = (box.getAttribute('aria-label') ?? '').replace(/^主品\s+/, '');
+      if (existingMainNames.has(lbl)) continue;
       fireEvent.click(box);
       if (within(trail).queryAllByTestId('multi-trail-box').length >= 2) break;
     }
+    const beforeLen = persisted().mains.length;
     fireEvent.click(screen.getByTestId('picker-apply'));
-    await waitFor(() => expect(screen.queryByTestId('tier-board')).toBeNull());
-    expect(persisted().mains.length).toBeGreaterThan(1);
+    await screen.findByTestId('group-card-list');
+    expect(persisted().mains.length).toBe(beforeLen);
+    fireEvent.click(screen.getByTestId('picker-list-apply'));
+    await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
+    expect(persisted().mains.length).toBe(beforeLen + 2);
   });
 
   itApp('显示切到品牌：列表按品牌重排成小卡片（左上角品牌名、与分列图同序同内容）；浮窗带特殊编辑态；主图左上角同一个控件两处同步', async () => {
@@ -919,7 +946,8 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
     // 悬停合并图：浮卡经 portal 出现在 document.body
     const pill = (await screen.findAllByTestId('name-pill-text', {}, { timeout: 8000 }))[0];
     const chartRoot = pill.closest('button')!.parentElement!.parentElement!;
-    fireEvent.mouseMove(chartRoot, { clientX: 400, clientY: 300 });
+    // 使用 800px 命中窗口末端有数周（2026W48）：去品牌冗余留白后绘图区左扩，旧 400px 坐标恰好落入 2026W43 无采数周
+    fireEvent.mouseMove(chartRoot, { clientX: 800, clientY: 300 });
     const row = await waitFor(() => {
       const el = document.querySelector('[data-testid="tip-row"]');
       expect(el).toBeTruthy();

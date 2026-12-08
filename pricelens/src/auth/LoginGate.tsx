@@ -193,7 +193,7 @@ function LoginForm() {
         </Form>
         <p data-testid="login-footnote" style={{ margin: `${space.md}px 0 0`, fontSize: fontSize.caption, lineHeight: '16px', color: color.mute }}>
           {staticMode
-            ? '静态版只是界面门禁，不是安全边界；静态版一律只读，编辑数据请使用服务器版。'
+            ? '在线预览版仅提供只读访问；编辑维护数据请使用内网服务器版。'
             : '账号由服务器管理；退出或会话失效后需重新登录。'}
         </p>
       </section>

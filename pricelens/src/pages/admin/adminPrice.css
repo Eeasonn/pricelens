@@ -201,12 +201,16 @@
   white-space: nowrap;
 }
 .lpl-adj-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
   font-size: 13px;
   font-weight: 600;
+  line-height: 17px;
   color: var(--pl-ink, #171717);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .lpl-adj-sp {
   font-size: 12px;
@@ -215,11 +219,15 @@
 }
 .lpl-adj-meta {
   grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  min-width: 0;
   font-size: 12px;
+  line-height: 17px;
   color: var(--pl-mute, #737373);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 /* 右侧裁决区 */
@@ -297,12 +305,11 @@
 }
 .lpl-adj-c1 {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 7px;
   font-size: 13px;
   font-weight: 600;
   color: var(--pl-ink, #171717);
-  padding-right: 64px;
   min-width: 0;
 }
 .lpl-adj-radio {
@@ -341,10 +348,9 @@
   gap: 8px;
 }
 .lpl-adj-cbadge {
-  position: absolute;
-  top: 10px;
-  right: 10px;
+  margin-top: 6px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }

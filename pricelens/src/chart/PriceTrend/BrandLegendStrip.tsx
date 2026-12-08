@@ -71,7 +71,7 @@ import { scrollBehaviorOf } from '../../theme/motion';
 const COMPARES_VISIBLE = 3;
 /** 单个药丸的展示宽度预算（块内滚动容器 maxWidth = 3×预算 + 间距）
  *  第一百七十轮：178 → 220；第一百七十二轮：220 → 240（Eason：再宽一点） */
-const PILL_W_BUDGET = 240;
+const PILL_W_BUDGET = 260;
 /** 块内 ‹› 箭头边长、对比区内间距、组块内间距（对比区/组块最窄宽度的组成项） */
 const ARROW_SIZE = 14;
 const COMPARES_GAP = 4;
@@ -212,8 +212,13 @@ export function Pill({
       {pill.romText && (
         <span style={{ display: 'inline-flex', alignItems: 'center', maxWidth: '100%' }}>
           <span
+            title={pill.romText}
             style={{
-              flexShrink: 0,
+              flexShrink: 1,
+              minWidth: 0,
+              maxWidth: '100%',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
               fontSize: 10,
               lineHeight: '14px',
               fontWeight: 600,

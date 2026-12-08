@@ -14,18 +14,19 @@ import type { DetailBucket, TableGroup } from '../tableModel';
 import type { CurrencyMode, Granularity, Series, SeriesPoint } from '../../../dataModel/types';
 import type { FiltersActions, MainProduct } from '../../../state/filtersTypes';
 import type { Bucket } from '../helpers';
+import type { XlsxSheet } from '../../../dataModel/xlsx';
 
 const harness = vi.hoisted(() => ({
   mains: [] as MainProduct[],
   countryCode: 'AE',
-  xlsxCalls: [] as { sheets: { name: string; rows: unknown[][] }[]; file: string }[],
+  xlsxCalls: [] as { sheets: XlsxSheet[]; file: string }[],
 }));
 
 vi.mock('../../../dataModel/xlsx', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../dataModel/xlsx')>();
   return {
     ...actual,
-    downloadXlsx: (sheets: { name: string; rows: unknown[][] }[], file: string) => {
+    downloadXlsx: (sheets: XlsxSheet[], file: string) => {
       harness.xlsxCalls.push({ sheets, file });
     },
   };
@@ -303,7 +304,7 @@ describe('TrendTables · 回归验证（RRP/排序/独立窗/跨年/外链兜底
     expect(within(container).queryByText('折后价')).toBeNull();
   });
 
-  it('轻量排序（最新价/折扣率）重排竞品顺序同时保持主品置顶', async () => {
+  it('明细工具条不再展示「默认序」排序下拉，保持主品置顶的原序呈现', async () => {
     render(
       <TrendTables
         groups={[{ id: 'g1', mainKey: own.key, series: [own, cmpA, cmpB] }]}
@@ -312,15 +313,14 @@ describe('TrendTables · 回归验证（RRP/排序/独立窗/跨年/外链兜底
         granularity={'week' as Granularity}
       />,
     );
-    const combobox = screen.getByRole('combobox', { name: '排序方式' });
-    fireEvent.mouseDown(combobox.closest('.ant-select-selector') ?? combobox);
-    const priceOpt = await screen.findByText('最新价');
-    fireEvent.click(priceOpt);
+    expect(screen.queryByTestId('detail-sort-select')).toBeNull();
     const links = Array.from(document.querySelectorAll('[role="table"] [role="rowheader"]')).map((el) => el.textContent ?? '');
-    const cmpBIdx = links.findIndex((t) => t.includes('Cmp B'));
+    const ownIdx = links.findIndex((t) => t.includes('Main Model'));
     const cmpAIdx = links.findIndex((t) => t.includes('Cmp A'));
-    expect(cmpBIdx).toBeGreaterThanOrEqual(0);
-    expect(cmpBIdx).toBeLessThan(cmpAIdx); // 1300 > 1100
+    const cmpBIdx = links.findIndex((t) => t.includes('Cmp B'));
+    expect(ownIdx).toBeGreaterThanOrEqual(0);
+    expect(ownIdx).toBeLessThan(cmpAIdx);
+    expect(cmpAIdx).toBeLessThan(cmpBIdx);
   });
 
   it('独立时间窗 group.buckets 出标并切换列；单系列组隐藏基准切换', () => {
@@ -400,6 +400,14 @@ describe('selectedProductsOf & PlatformCompareView 表格导出', () => {
     expect(screen.getByTestId('platform-compare-table')).toBeTruthy();
     fireEvent.click(screen.getByTestId('export-platform-xlsx'));
     expect(harness.xlsxCalls).toHaveLength(1);
-    expect(harness.xlsxCalls[0].sheets[0].name).toBe('平台价格对比');
+    const sheet = harness.xlsxCalls[0].sheets[0];
+    expect(sheet.name).toBe('平台价格对比');
+    expect(sheet.headerRows).toBe(2);
+    expect(sheet.merges).toEqual([
+      { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } },
+      { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } },
+    ]);
+    expect(sheet.rows[0]).toEqual(['平台', '价格类型', '2026W46', '2026W47']);
+    expect(sheet.rows[1]).toEqual(['', '', '11-11', '11-18']);
   });
 });

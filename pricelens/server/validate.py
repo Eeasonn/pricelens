@@ -753,6 +753,17 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
     existing_rows = 表内现有行。ignored_ids = 本批要删除 / 整表替换被覆盖掉的行ID（不参与行键冲突判定）。
     replace=True 时 价格主表 的 fx_median 以「新批次自算 ∪ 旧表补充」计算（P2-2）。"""
     ignored = set(ignored_ids or ())
+    columns = TABLES[table]['columns']
+    by_id = {(r.get('行ID') or '').strip(): r for r in existing_rows}
+    # 对比品牌配置：同一批内修改了内容（如拖序互换 1↔2 或腾出顺位插入新品牌）的现有行，
+    # 变更前旧排位将被本批覆盖，不应在 existing_rank_keys 中阻挡同批其他行；新排位冲突仍由 batch_rank_keys 与合表检查兜住。
+    changed_rank_ids = set()
+    if table == '对比品牌配置':
+        for _, row in rows_with_line:
+            rid = (row.get('行ID') or '').strip()
+            old = by_id.get(rid) if rid else None
+            if old is not None and any((row.get(c) or '').strip() != (old.get(c) or '').strip() for c in columns):
+                changed_rank_ids.add(rid)
     existing_keys = {}
     existing_brand_keys = {} if table == '对标表' else None
     existing_rank_keys = {} if table == '对比品牌配置' else None
@@ -765,10 +776,13 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
             existing_keys.setdefault(row_key_of(table, row), set()).add(rid)
             if existing_brand_keys is not None:
                 existing_brand_keys.setdefault(benchmark_brand_key_of(row), set()).add(rid)
-            if existing_rank_keys is not None and (row.get('产业') or '').strip() and POS_INT_RE.fullmatch((row.get('排序') or '').strip()):
+            if (
+                existing_rank_keys is not None
+                and rid not in changed_rank_ids
+                and (row.get('产业') or '').strip()
+                and POS_INT_RE.fullmatch((row.get('排序') or '').strip())
+            ):
                 existing_rank_keys.setdefault(rank_key_of(row), set()).add(rid)
-    by_id = {(r.get('行ID') or '').strip(): r for r in existing_rows}
-    columns = TABLES[table]['columns']
     batch_keys = {}
     batch_brand_keys = {} if table == '对标表' else None
     batch_rank_keys = {} if table == '对比品牌配置' else None

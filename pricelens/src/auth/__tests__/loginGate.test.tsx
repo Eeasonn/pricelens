@@ -151,11 +151,11 @@ describe('会话存取', () => {
 });
 
 describe('LoginGate · 静态模式', () => {
-  it('无会话：只渲染登录页；登录卡下方写清静态版只是界面门禁', () => {
+  it('无会话：只渲染登录页；登录卡下方写清在线预览版只读说明', () => {
     render(<LoginGate>{PROBE}</LoginGate>);
     expect(screen.getByTestId('login-card')).toBeTruthy();
     expect(screen.queryByTestId('app-probe')).toBeNull();
-    expect(screen.getByTestId('login-footnote').textContent).toContain('不是安全边界');
+    expect(screen.getByTestId('login-footnote').textContent).toContain('仅提供只读访问');
     expect(screen.getByTestId('login-footnote').textContent).toContain('只读');
   });
   it('dickson/123 → 进入；错误密码 → 「账号或密码错误」', async () => {

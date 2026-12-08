@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-12-07T21:17:48+08:00",
-  "tablesVersion": "278fd5601e9e",
-  "gitHead": "8b5d36d2d6d32b57f4b34ef21163a468d65dfe41",
+  "generatedAt": "2026-12-09T00:49:57+08:00",
+  "tablesVersion": "2b5ffb48993c",
+  "gitHead": "93b4dc352feeccc9637528b06272e6de3ed9523b",
   "meta": {
-    "tablesVersion": "278fd5601e9e",
+    "tablesVersion": "2b5ffb48993c",
     "counts": {
       "价格主表": 115005,
       "销量表": 94221,

@@ -74,11 +74,11 @@ describe('A-02 · 只有左键按在图面空白处才清选区', () => {
     expect(cleared(onBrushChange)).toBe(true);
   });
 
-  it('左键按在图内交互控件上（促销权益图标）：控件照常可点，选区保留', async () => {
+  it('左键按在图内交互控件上（工具条更多按钮）：控件照常可点，选区保留', async () => {
     const { wrap, onBrushChange } = await mount({ enableOffer: true });
-    const icon = screen.getByTitle('查看促销权益');
-    expect(wrap.contains(icon)).toBe(true);
-    press(icon, 0);
+    const moreBtn = screen.getByRole('button', { name: '更多显示选项' });
+    expect(wrap.contains(moreBtn)).toBe(true);
+    press(moreBtn, 0);
     expect(cleared(onBrushChange)).toBe(false);
   });
 

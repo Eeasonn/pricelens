@@ -213,16 +213,34 @@ function statusTagOf(draft: ReturnType<typeof useDraftRows>, r: TableRow) {
   return null;
 }
 
-export default function DefaultPresentationPage({ canEdit = false }: { canEdit?: boolean }) {
+export default function DefaultPresentationPage({
+  canEdit = false,
+  scopeCountry,
+  scopeIndustry,
+  onScopeChange,
+}: {
+  canEdit?: boolean;
+  scopeCountry?: string;
+  scopeIndustry?: Industry;
+  onScopeChange?: (patch: Partial<{ countryCode: string; industry: Industry }>) => void;
+}) {
   const { message } = App.useApp();
   const configVersion = useConfigVersion();
   const service = isServiceMode();
   const editable = canEdit && service;
 
   const [scopeMode, setScopeMode] = useState<'country' | 'industry'>('country');
-  const [cc, setCc] = useState<string>(() => countryOptions()[0]?.value ?? 'AE');
+  const [cc, setCc] = useState<string>(() => {
+    const opts = countryOptions();
+    if (scopeCountry && opts.some((o) => o.value === scopeCountry)) return scopeCountry;
+    return opts[0]?.value ?? 'AE';
+  });
   const [industry, setIndustry] = useState<Industry>(() => {
-    const firstCc = countryOptions()[0]?.value ?? 'AE';
+    const opts = countryOptions();
+    const firstCc = scopeCountry && opts.some((o) => o.value === scopeCountry) ? scopeCountry : opts[0]?.value ?? 'AE';
+    if (scopeIndustry && dimProduct.some((p) => p.is_own && p.industry === scopeIndustry && p.countries.includes(firstCc))) {
+      return scopeIndustry;
+    }
     return (
       ADMIN_INDUSTRY_ENTRIES.find(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(firstCc)))?.[0] ??
       DEFAULT_ADMIN_INDUSTRY_CODE
@@ -290,23 +308,44 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
       const spec = ownByKey.get(ownSpecKeyOfRow(r));
       return (
         (r['主型号'] ?? '').toLowerCase().includes(q) ||
-        (spec?.displayName ?? '').toLowerCase().includes(q) ||
-        (spec?.series ?? '').toLowerCase().includes(q) ||
-        (r['备注'] ?? '').toLowerCase().includes(q)
+        (spec?.displayName ?? '').toLowerCase().includes(q)
       );
     });
   }, [scopeRows, query, ownByKey]);
 
   const handleCountryChange = (nextCc: string): void => {
     setCc(nextCc);
+    let nextInd = industry;
     const curSupported = dimProduct.some((p) => p.is_own && p.industry === industry && p.countries.includes(nextCc));
     if (!curSupported) {
       const firstSupported = ADMIN_INDUSTRY_ENTRIES.find(([code]) =>
         dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(nextCc)),
       )?.[0];
-      if (firstSupported) setIndustry(firstSupported);
+      if (firstSupported) {
+        nextInd = firstSupported;
+        setIndustry(firstSupported);
+      }
     }
+    onScopeChange?.({ countryCode: nextCc, industry: nextInd });
   };
+
+  useEffect(() => {
+    if (scopeMode !== 'country') return;
+    const targetCc = scopeCountry && countryOptions().some((o) => o.value === scopeCountry) ? scopeCountry : cc;
+    if (targetCc !== cc) setCc(targetCc);
+    if (scopeIndustry) {
+      const supported = dimProduct.some((p) => p.is_own && p.industry === scopeIndustry && p.countries.includes(targetCc));
+      if (supported) {
+        setIndustry((prev) => (prev === scopeIndustry ? prev : scopeIndustry));
+      } else {
+        const fallback = ADMIN_INDUSTRY_ENTRIES.find(([code]) =>
+          dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(targetCc)),
+        )?.[0];
+        if (fallback) setIndustry((prev) => (prev === fallback ? prev : fallback));
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeCountry, scopeIndustry, scopeMode]);
 
   const handleMove = (indexInScope: number, delta: -1 | 1): void => {
     const targetIdx = indexInScope + delta;
@@ -544,7 +583,11 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
             aria-label="产业"
             data-testid="defaults-industry-switch"
             value={industry}
-            onChange={(v) => setIndustry(v as Industry)}
+            onChange={(v) => {
+              const nextInd = v as Industry;
+              setIndustry(nextInd);
+              onScopeChange?.({ industry: nextInd });
+            }}
             options={ADMIN_INDUSTRY_ENTRIES.map(([code, label]) => ({
               label,
               value: code,
@@ -556,7 +599,7 @@ export default function DefaultPresentationPage({ canEdit = false }: { canEdit?:
             size="small"
             aria-label="搜索默认组"
             prefix={<SearchOutlined style={{ color: color.mute }} />}
-            placeholder="搜索系列 / 型号 / 备注"
+            placeholder="搜索型号"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             style={{ width: 196 }}

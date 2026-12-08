@@ -118,10 +118,13 @@ const openMulti = async (): Promise<{ trail: HTMLElement; mainCol: HTMLElement }
 const check = (mainCol: HTMLElement, name: string): void => {
   fireEvent.click(within(mainCol).getByRole('checkbox', { name: `主品 ${name}` }));
 };
-/** 点「添加」→ 返回新建的各组（按勾选顺序） */
+/** 点「添加」进暂存 → 点列表底栏「应用」才正式写入 → 返回新建的各组（按勾选顺序） */
 const applyAll = async (added: number): Promise<MainProduct[]> => {
   const before = latest!.mains.length;
   fireEvent.click(screen.getByTestId('picker-apply'));
+  await screen.findByTestId('group-card-list');
+  expect(latest!.mains.length).toBe(before);
+  fireEvent.click(screen.getByTestId('picker-list-apply'));
   await waitFor(() => {
     if (latest!.mains.length !== before + added) throw new Error(`没有新建 ${added} 个产品组`);
   });
@@ -216,6 +219,9 @@ describe('D-21 · 对当前主品点「按价格相近」：预览 = 写入结�
 
     const before = latest!.mains.length;
     fireEvent.click(screen.getByTestId('picker-apply'));
+    await screen.findByTestId('group-card-list');
+    expect(latest!.mains.length).toBe(before);
+    fireEvent.click(screen.getByTestId('picker-list-apply'));
     await waitFor(() => expect(latest!.mains.length).toBeGreaterThanOrEqual(before + checked));
     const group = latest!.mains[latest!.mains.length - 1];
     expect(group.compares.length).toBeGreaterThan(0);

@@ -161,7 +161,9 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
     await openList();
     const triggers = screen.getAllByTestId('product-group-select-trigger');
     expect(triggers.length).toBeGreaterThan(1); // 前置：第一张卡有竞品行
-    fireEvent.click(triggers[1]); // 点竞品行 → 编辑态 · 按产品
+    fireEvent.click(triggers[1]); // 点产品行默认进入按档位，再切按产品验证四列
+    await screen.findByTestId('tier-board');
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '筛选方式' })).getByText('按产品'));
     const cascade = await screen.findByTestId('product-cascade');
     const cells = within(cascade).getAllByTestId('cascade-price');
     expect(cells.length).toBeGreaterThan(0);

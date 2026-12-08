@@ -72,14 +72,13 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     // 无右下角「推荐」大按钮
     expect(screen.queryByTestId('recommend-entry')).toBeNull();
 
-    // 默认选中主品后，竞品列自动标出「对标」徽标或以 data-price-match 浅黄原位高亮同价位竞品（单行去冗余文字）
+    // 生产态移除同价位竞品原位高亮，仅保留官方对标矩阵的「对标」徽标
+    expect(board.querySelectorAll('[data-testid="tier-row"][data-price-match="true"]')).toHaveLength(0);
     const badges = within(board).queryAllByTestId('tier-price-match-badge');
-    const nearRows = board.querySelectorAll('[data-testid="tier-row"][data-price-match="true"]');
-    expect(badges.length + nearRows.length).toBeGreaterThan(0);
     expect(badges.every((b) => b.textContent === '对标')).toBe(true);
   });
 
-  it('按档位底栏对称双浮窗：取消旧「快选近价」文字按钮组，改为「同价位竞品 (N)」浮窗（含前2品牌与全选）；两浮窗互斥且可重开', async () => {
+  it('按档位底栏仅保留「对标竞品 (N)」且移除「同价位竞品」入口；对标浮窗可开关', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
@@ -91,75 +90,52 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     expect(backBtn.className).toContain('lpl-pk-back');
     expect(backBtn.style.border).not.toBe('none');
 
-    // 旧快选文字与按钮已移除，底栏改为与「对标竞品」对称的「同价位竞品」开关
+    // 同价位竞品按钮与旧快选按钮均不再出现
     expect(screen.queryByTestId('tier-nearest-quick')).toBeNull();
     expect(screen.queryByTestId('tier-nearest-top2')).toBeNull();
     expect(screen.queryByTestId('tier-nearest-all')).toBeNull();
-    const nearToggle = screen.getByTestId('picker-near-toggle') as HTMLButtonElement;
-    expect(nearToggle.textContent).toContain('同价位竞品');
-    expect(nearToggle.disabled).toBe(true);
+    expect(screen.queryByTestId('picker-near-toggle')).toBeNull();
+    expect(screen.queryByTestId('near-popover')).toBeNull();
 
-    // 选第 1 个既有矩阵对标、又存在 >2 个 ±15% 同价位竞品的华为产品
+    // 选第 1 个存在矩阵对标的华为产品：自动弹出紧凑对标浮窗；底栏改为「+ 加入对标 (N)」（悬停预览 + 点击一键全加入）
     const cols = within(board).getAllByTestId('tier-col');
     const mainRows = within(cols[0]).getAllByTestId('tier-row');
-    let nearCount = 0;
-    let verifiedRecReopen = false;
+    let verifiedRecFlow = false;
     for (const row of mainRows) {
       fireEvent.click(row);
       const pop = screen.queryByTestId('recommend-popover');
-      if (pop && !verifiedRecReopen) {
+      if (pop) {
         expect(pop.getAttribute('data-placement')).toBe('footer');
+        expect(pop.getAttribute('data-mode')).toBe('auto');
         const recToggle = screen.getByTestId('picker-rec-toggle');
-        expect(recToggle.textContent).toContain('对标竞品');
+        expect(recToggle.textContent).toContain('加入对标');
         expect(recToggle.getAttribute('aria-expanded')).toBe('true');
-        // 点击同价位竞品会关闭对标浮窗（两浮窗互斥）
-        if (!nearToggle.disabled) {
-          fireEvent.click(nearToggle);
-          expect(screen.queryByTestId('recommend-popover')).toBeNull();
-          expect(screen.getByTestId('near-popover').getAttribute('data-placement')).toBe('footer');
-          fireEvent.click(nearToggle);
-          expect(screen.queryByTestId('near-popover')).toBeNull();
-        }
-        // 可重新从底栏开关对标浮窗
-        fireEvent.click(recToggle);
-        expect(screen.getByTestId('recommend-popover').getAttribute('data-placement')).toBe('footer');
+        expect(within(pop).queryByRole('checkbox')).toBeNull();
+        expect(within(pop).queryByRole('button', { name: '全选对标矩阵' })).toBeNull();
+        expect(within(pop).queryByTestId('recommend-row-status')).toBeNull();
+        const recN = within(pop).getAllByTestId('recommend-row').length;
+        expect(within(pop).getByTestId('recommend-apply').textContent).toBe(`加入 ${recN} 款`);
         fireEvent.click(screen.getByRole('button', { name: '关闭推荐' }));
         expect(screen.queryByTestId('recommend-popover')).toBeNull();
-        verifiedRecReopen = true;
-      } else {
-        const closeBtn = screen.queryByRole('button', { name: '关闭推荐' });
-        if (closeBtn) fireEvent.click(closeBtn);
+
+        // 悬停底栏「加入对标」按钮 → 弹出紧凑预览卡（无 ×、无底部加入按钮）
+        fireEvent.mouseEnter(recToggle);
+        const hoverPop = screen.getByTestId('recommend-popover');
+        expect(hoverPop.getAttribute('data-mode')).toBe('hover');
+        expect(within(hoverPop).queryByTestId('recommend-apply')).toBeNull();
+        expect(within(hoverPop).queryByRole('button', { name: '关闭推荐' })).toBeNull();
+        fireEvent.mouseLeave(recToggle);
+        expect(screen.queryByTestId('recommend-popover')).toBeNull();
+
+        // 点击底栏「加入对标」按钮 → 直接一键加入全部对标
+        fireEvent.click(recToggle);
+        expect(screen.queryByTestId('recommend-popover')).toBeNull();
+        expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + recN} 款`);
+        verifiedRecFlow = true;
+        break;
       }
-      nearCount = Number(nearToggle.textContent?.match(/\((\d+)\)/)?.[1] ?? 0);
-      if (nearCount > 2 && verifiedRecReopen) break;
     }
-    expect(verifiedRecReopen).toBe(true);
-    expect(nearCount).toBeGreaterThan(2);
-
-    // 打开「同价位竞品」浮窗：展示 ±15% 列表 + 前2品牌 + 全选/取消全选 + 加入 N 款
-    fireEvent.click(nearToggle);
-    const nearPop = await screen.findByTestId('near-popover');
-    expect(nearPop.textContent).toContain('同价位竞品');
-    expect(nearPop.textContent).toContain('±15%');
-    expect(within(nearPop).queryByTestId('recommend-delta')).toBeNull();
-    const top2Quick = within(nearPop).getByTestId('near-select-top2');
-    fireEvent.click(top2Quick);
-    await waitFor(() => expect(top2Quick.getAttribute('aria-pressed')).toBe('true'));
-    const applyNear = within(nearPop).getByTestId('near-apply');
-    expect(applyNear.textContent).toBe('加入 2 款');
-    fireEvent.click(applyNear);
-    await waitFor(() => expect(screen.queryByTestId('near-popover')).toBeNull());
-    expect(screen.getByTestId('picker-count').textContent).toContain('已选 3 款');
-
-    // 再打开：点全选勾选其余同价位品牌并加入 → 已选数量变为 1 + nearCount
-    fireEvent.click(nearToggle);
-    const nearPop2 = await screen.findByTestId('near-popover');
-    fireEvent.click(within(nearPop2).getByRole('button', { name: '全选同价位竞品' }));
-    const applyAllNear = within(nearPop2).getByTestId('near-apply');
-    expect(applyAllNear.textContent).toBe(`加入 ${nearCount - 2} 款`);
-    fireEvent.click(applyAllNear);
-    await waitFor(() => expect(screen.queryByTestId('near-popover')).toBeNull());
-    expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + nearCount} 款`);
+    expect(verifiedRecFlow).toBe(true);
   });
 
   it('列表态切「品牌 / 合并」只读展示（不可点改、无删行/耳/下拉边框），点击「去产品组编辑」切回可编辑产品组', async () => {

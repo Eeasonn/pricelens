@@ -9,12 +9,14 @@ import type { DetailBucket, TableGroup } from '../tableModel';
 import type { PlacementItem, PlacementPanelModel } from '../columnsModel';
 import type { CurrencyMode, Granularity, Series, SeriesPoint } from '../../../dataModel/types';
 
-const xlsxCalls: { sheets: { name: string; rows: unknown[][] }[]; file: string }[] = [];
+import type { XlsxSheet } from '../../../dataModel/xlsx';
+
+const xlsxCalls: { sheets: XlsxSheet[]; file: string }[] = [];
 vi.mock('../../../dataModel/xlsx', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../dataModel/xlsx')>();
   return {
     ...actual,
-    downloadXlsx: (sheets: { name: string; rows: unknown[][] }[], file: string) => {
+    downloadXlsx: (sheets: XlsxSheet[], file: string) => {
       xlsxCalls.push({ sheets, file });
     },
   };
@@ -67,7 +69,7 @@ describe('AUD-A1 / AUD-A2: TrendTables 表头、价差 sheet 基准名与语义�
   const groups: TableGroup[] = [{ id: 'g1', mainKey: own.key, series: [own, cmp] }];
   const buckets: DetailBucket[] = own.points.map((p) => ({ id: p.bucketId, xLabel: p.xLabel, anchorDate: p.anchorDate }));
 
-  it('周列表头第 2 行只写 MM-DD 不重复周号，导出保留完整周+日，价差 sheet 基准列写基准产品名', () => {
+  it('周列表头第 2 行只写 MM-DD 不重复周号，导出周行+日期行且合并非时间表头，价差 sheet 基准列写基准产品名', () => {
     render(<TrendTables groups={groups} buckets={buckets} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} />);
     const colHdr = document.querySelector('[data-bucket-col="202621"]')!;
     expect(colHdr.textContent).toBe('W2101-15');
@@ -76,11 +78,15 @@ describe('AUD-A1 / AUD-A2: TrendTables 表头、价差 sheet 基准名与语义�
 
     fireEvent.click(screen.getByTestId('export-detail-xlsx'));
     expect(xlsxCalls.length).toBe(1);
-    const diffRows = xlsxCalls[0].sheets[0].rows;
-    expect(String(diffRows[0][3])).toBe('2026W21 · 01-15');
+    const diffSheet = xlsxCalls[0].sheets[0];
+    const diffRows = diffSheet.rows;
+    expect(diffSheet.headerRows).toBe(2);
+    expect(diffSheet.merges).toHaveLength(3);
+    expect(String(diffRows[0][3])).toBe('2026W21');
+    expect(String(diffRows[1][3])).toBe('01-15');
     // 基准列是基准产品名（非裸品牌名「华为」）
-    expect(String(diffRows[1][0])).not.toBe('华为');
-    expect(String(diffRows[1][0])).toContain('Pura 90s Pro Max');
+    expect(String(diffRows[2][0])).not.toBe('华为');
+    expect(String(diffRows[2][0])).toContain('Pura 90s Pro Max');
 
     // 明细区使用 role="row" 包裹语义行
     const semanticRows = document.querySelectorAll('[role="table"] [role="row"]');

@@ -236,13 +236,11 @@ describe('D-12 · chip 行尾筛选图标 = 改选该线的平台', () => {
 });
 
 describe('D-12 · 口径注与可见文案', () => {
-  it('口径注写「该平台的最低在架价」，不再提「每周最低价店铺」；入口叫「添加平台」', () => {
+  it('冗余旧口径注已清理，不出现「店铺/卖家/渠道」字样；入口叫「添加平台」', () => {
     render(<Shell />);
     enterPlatformView();
-    const note = screen.getByText(/平台 chip = 该平台的最低在架价/).textContent ?? '';
-    expect(note).toContain('行尾筛选图标改选该线的平台');
-    expect(note).toContain('「＋ 添加平台」增减对比线');
-    expect(note).not.toMatch(/店铺|卖家|渠道/);
+    expect(screen.queryByText(/平台 chip = 该平台的最低在架价/)).toBeNull();
+    expect(document.body.textContent ?? '').not.toMatch(/店铺|卖家|渠道/);
     expect(screen.getByRole('button', { name: '添加平台' }).textContent?.trim()).toBe('添加平台');
     expect(screen.queryByRole('button', { name: '添加店铺' })).toBeNull();
   });

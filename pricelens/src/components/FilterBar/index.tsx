@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { ConfigProvider, Tooltip } from 'antd';
 import type { ThemeConfig } from 'antd';
 import { DownOutlined } from '@ant-design/icons';
@@ -58,6 +58,9 @@ function ProductPickerEntry() {
   const { state } = useFilters();
   const { open, onOpenChange: setOpen } = useSlotUi();
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const multiTextRef = useRef<HTMLSpanElement>(null);
+  const countRef = useRef<HTMLSpanElement>(null);
+  const [multiOverflow, setMultiOverflow] = useState(false);
   const mains = state.mains;
   const single = mains.length === 1 ? mains[0] : null;
   const industryLabel = INDUSTRY_LABELS[state.industry] ?? state.industry;
@@ -67,6 +70,26 @@ function ProductPickerEntry() {
   // 每组都如实列出：没有主品的组写「未选主分析产品」（2026-12-04 审计修复 D-15：此前没有主品的组被静默丢弃，
   //  全是空对时入口文字为空）
   const mainNames = mains.map((m) => (m.main ? modelNameOf(m.main.modelId) : EMPTY_MAIN_LABEL));
+  const multiSummary = mainNames.join('、');
+  useLayoutEffect(() => {
+    if (mains.length <= 1) {
+      if (multiOverflow) setMultiOverflow(false);
+      return;
+    }
+    const measure = (): void => {
+      const el = multiTextRef.current;
+      if (!el || !el.clientWidth) return;
+      const badgeReserve = countRef.current ? countRef.current.offsetWidth + 8 : 0;
+      const avail = el.clientWidth + badgeReserve;
+      const next = el.scrollWidth > avail + 1;
+      setMultiOverflow((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    if (buttonRef.current) ro.observe(buttonRef.current);
+    return () => ro.disconnect();
+  }, [mains.length, multiSummary, multiOverflow]);
   const ellipsis: CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
   return (
     <ProductPickerFlyout open={open} onOpenChange={setOpen}>
@@ -105,12 +128,25 @@ function ProductPickerEntry() {
             </span>
           )
         ) : (
-          // 多组：只列各组主产品名（Eason 2026-12-02 第六轮：「这里应该显示产品组主产品名称即可」——组数 / 色点 / 总款数都撤）
-          <span style={{ display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden' }} data-testid="entry-multi">
-            <span className="lpl-ellipsis" style={{ fontSize: 13, color: color.ink }}>
-              {mainNames.join('、')}
+          // 多组：只列各组主产品名（Eason 2026-12-02 第六轮：「这里应该显示产品组主产品名称即可」——组数 / 色点 / 总款数平时隐藏）；
+          // 实测超出省略时，右侧固定一枚「共 N 组」尾标让读者知道真实组数
+          <>
+            <span style={{ display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden' }} data-testid="entry-multi">
+              <span ref={multiTextRef} className="lpl-ellipsis" style={{ fontSize: 13, color: color.ink }}>
+                {multiSummary}
+              </span>
             </span>
-          </span>
+            {multiOverflow && (
+              <span
+                ref={countRef}
+                data-testid="entry-multi-count"
+                className="tnum"
+                style={{ flexShrink: 0, fontSize: 11, color: color.mute, whiteSpace: 'nowrap' }}
+              >
+                共 {mains.length} 组
+              </span>
+            )}
+          </>
         )}
         <DownOutlined style={{ marginLeft: 'auto', fontSize: 10, color: color.mute, flexShrink: 0 }} />
       </button>
