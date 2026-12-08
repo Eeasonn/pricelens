@@ -99,7 +99,7 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
     for (const cell of within(board).getAllByTestId('tier-row-price')) expectPriceCell(cell, 40);
   });
 
-  it('按档位配置切换浮层：选项里的价格格最小宽 72、不定宽、不折行', async () => {
+  it('按档位配置切换浮层：选项紧凑排列，价格格不设过宽下限、不折行', async () => {
     mountFlyout();
     const board = await openTierBoard();
     const mainCol = within(board).getAllByTestId('tier-col')[0];
@@ -114,10 +114,15 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
     fireEvent.click(chip!);
     const options = await screen.findAllByTestId('tier-board-config-option');
     expect(options.length).toBeGreaterThan(1);
-    for (const option of options) expectPriceCell(within(option).getByTestId('tier-board-config-price'), 72, null);
+    for (const option of options) {
+      const cell = within(option).getByTestId('tier-board-config-price');
+      expect(cell.style.width).toBe('');
+      expect(cell.style.minWidth).toBe('');
+      expect(cell.style.whiteSpace).toBe('nowrap');
+    }
   });
 
-  it('对标竞品浮窗：价格格最小宽 48、价差格最小宽 52，都不定宽、不折行', async () => {
+  it('对标竞品浮窗：价格格最小宽 48、不定宽、不折行；已移除价差列', async () => {
     mountFlyout();
     const board = await openTierBoard();
     const mainCol = within(board).getAllByTestId('tier-col')[0];
@@ -133,10 +138,7 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
       expectPriceCell(within(row).getByTestId('recommend-price'), 48);
-      const delta = within(row).getByTestId('recommend-delta');
-      expect(delta.style.width, '价差格不能定宽').toBe('');
-      expect(delta.style.minWidth).toBe('52px');
-      expect(delta.style.whiteSpace, '价差不折行').toBe('nowrap');
+      expect(within(row).queryByTestId('recommend-delta')).toBeNull();
     }
   });
 

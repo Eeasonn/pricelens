@@ -19,7 +19,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Checkbox, Tooltip } from 'antd';
 import { DownOutlined, LockOutlined, RightOutlined } from '@ant-design/icons';
-import { color, fontSize, radius, selectAccent, selectSoft, space } from '../../theme/tokens';
+import { color, font, fontSize, radius, selectAccent, selectSoft, space } from '../../theme/tokens';
 
 export interface CascadeRowItem {
   key: string;
@@ -53,7 +53,7 @@ const ROW_H = 32;
 // ---------------- 文本宽度测量（列宽自适应用；懒建 canvas，缓存字体） ----------------
 
 let measureCtx: CanvasRenderingContext2D | null = null;
-const MEASURE_FONT = '13px -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif';
+const MEASURE_FONT = `13px ${font.family}`;
 
 /** 13px 正文下单行文本像素宽（容错：无 DOM 环境按 8px/字符粗估） */
 export function measureText(s: string): number {

@@ -10,6 +10,7 @@ import { FiltersProvider } from '../../../state/FiltersContext';
 import { currentPricesByGroup } from '../../../dataModel/tierPrice';
 import { buildProductTree, type BrandNode } from '../../ProductCascader/tree';
 import { selKey } from '../../../state/mainSelection';
+import type { ProductSelection } from '../../../state/filtersTypes';
 import TierBoardView, { COMP_PAGE_SIZE, bandsOf, boardModelsOf, buildTierBoard } from '../TierBoardView';
 import { tierColumnBrands } from '../tierBoard';
 import { G, contentHeightOf, workspaceHeight, WS_FIXED_H } from '../pickerGeometry';
@@ -30,6 +31,7 @@ const ctx = () => {
 describe('pickerGeometry', () => {
   it('内容区高 = 32 + 28 × clamp(7, ⌊(vh − 顶 − 144 − 24 − 32) / 28⌋, 15)：1440×900 下 452，矮视口不小于 228，恒为整行', () => {
     expect(G.panelW).toBe(888);
+    expect(G.recCardW).toBe(396);
     expect(contentHeightOf(128, 900)).toBe(452);
     expect(contentHeightOf(128, 1080)).toBe(452);
     const low = contentHeightOf(128, 600);
@@ -70,6 +72,32 @@ describe('buildTierBoard / bandsOf', () => {
     expect(row.shown.selKey).toBe(chosen.selKey);
     expect(row.isMain).toBe(true);
     expect(row.selected).toBe(true);
+    // 档位归属与排序由默认最低规格（startBand / startUsd）固定决定：切换高规格只就地改价，不改变行所在档位与排序位置
+    const priced = models.filter((m) => m.configs.filter((c) => c.usd != null).length > 1);
+    if (priced.length > 0) {
+      const m = priced[0];
+      const baseCols = buildTierBoard(models, brands, emptyDraft(), 'tablet', 'price', null);
+      const baseBand = baseCols.flatMap((c) => c.sections).find((s) => s.rows.some((r) => r.model.modelId === m.modelId))!;
+      const baseIdx = baseBand.rows.findIndex((r) => r.model.modelId === m.modelId);
+
+      const hi = [...m.configs].filter((c) => c.usd != null).sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0))[0];
+      const hiDraft: Draft = { main: { ...hi.sel }, comps: [], src: {} };
+      const hiCols = buildTierBoard(models, brands, hiDraft, 'tablet', 'price', null);
+      const hiBand = hiCols.flatMap((c) => c.sections).find((s) => s.rows.some((r) => r.model.modelId === m.modelId))!;
+      const hiIdx = hiBand.rows.findIndex((r) => r.model.modelId === m.modelId);
+      expect(hiBand.band).toBe(baseBand.band);
+      expect(hiIdx).toBe(baseIdx);
+      expect(hiBand.rows[hiIdx].shown.selKey).toBe(hi.selKey);
+      for (const col of baseCols) {
+        for (const sec of col.sections) {
+          for (let k = 1; k < sec.rows.length; k++) {
+            const prev = sec.rows[k - 1].model.startUsd;
+            const cur = sec.rows[k].model.startUsd;
+            if (prev != null && cur != null) expect(prev).toBeGreaterThanOrEqual(cur);
+          }
+        }
+      }
+    }
     void byGroup;
   });
 
@@ -181,12 +209,42 @@ describe('TierBoardView 组件', () => {
     const comp = within(cols[1]).getAllByTestId('tier-row')[0];
     fireEvent.click(comp);
     expect(h.onToggleComp).toHaveBeenCalledTimes(1);
-    // 已选主品行：多配置型号才有 chip
+    // 已选主品行：多配置型号才有 tier-board-config-chip
     const selectedRow = within(cols[0]).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
     if (mainModel.configs.length > 1) expect(within(selectedRow).getByTestId('tier-board-config-chip')).toBeTruthy();
     else expect(within(selectedRow).queryByTestId('tier-board-config-chip')).toBeNull();
     expect(selectedRow.getAttribute('aria-label')!.startsWith(mainModel.name)).toBe(true);
     void selKey;
+  });
+
+  it('单行多规格常驻纯 [⌄] 触发器；未选行点击展开可一步挑指定规格，对标规格在下拉标明「对标」', () => {
+    const { models, brands } = ctx();
+    const multiComp = models.find((m) => m.brand === brands[1] && m.configs.length > 1 && m.configs.every((c) => c.usd != null))!;
+    const secondSpec = multiComp.configs[1];
+    const matrixByModelId = new Map<string, ProductSelection>([[multiComp.modelId, { ...secondSpec.sel }]]);
+    const matrixSelKeys = new Set<string>([secondSpec.selKey]);
+    const h = renderBoard(emptyDraft(), {
+      matrixModelIds: new Set([multiComp.modelId]),
+      matrixByModelId,
+      matrixSelKeys,
+    });
+    const compCol = within(screen.getByTestId('tier-board')).getAllByTestId('tier-col')[1];
+    const targetRow = within(compCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').startsWith(multiComp.name))!;
+    // 单行：纯箭头 [⌄] 按钮文本为空，说明与当前规格在 aria-label / title，旁带蓝底「对标」标识
+    const trigger = within(targetRow).getByTestId('tier-board-config-trigger');
+    expect(trigger.textContent?.trim()).toBe('');
+    expect(trigger.getAttribute('aria-label')).toContain('选择或更换规格');
+    expect(within(targetRow).getByTestId('tier-price-match-badge').textContent).toBe('对标');
+
+    // 直接展开未选行下拉：对标规格旁带「对标」徽标；点击另一规格可直接按该规格勾选
+    fireEvent.click(trigger);
+    const options = screen.getAllByTestId('tier-board-config-option');
+    expect(options.length).toBeGreaterThan(1);
+    const benchOpt = options.find((o) => within(o).queryByTestId('tier-board-config-matrix-badge') != null)!;
+    expect(benchOpt.textContent).toContain(secondSpec.sel.romram);
+    const otherOpt = options.find((o) => within(o).queryByTestId('tier-board-config-matrix-badge') == null && !(o as HTMLButtonElement).disabled)!;
+    fireEvent.click(otherOpt);
+    expect(h.onToggleComp).toHaveBeenCalledWith(expect.objectContaining({ modelId: multiComp.modelId, romram: expect.not.stringMatching(new RegExp(`^${secondSpec.sel.romram.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)) }));
   });
 
   it('搜索无结果：提示 + 清除搜索；点清除 → onClearSearch', () => {

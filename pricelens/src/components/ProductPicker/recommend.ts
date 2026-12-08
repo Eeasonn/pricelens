@@ -304,19 +304,25 @@ export function swapDraftConfig(d: Draft, from: ProductSelection, to: ProductSel
   return { ...d, comps, src };
 }
 
-/** 推荐浮框「加入 N 款」：勾选项写入草稿（价格段登记 tier；对标段按矩阵判定，不登记） */
+/** 推荐浮框「加入 N 款」：勾选项写入草稿（同型号不同规格原地替换、保留顺序；价格段登记 tier） */
 export function applyRecsToDraft(d: Draft, items: ProductSelection[], priceKeys: ReadonlySet<string>): Draft {
-  const have = new Set(d.comps.map(selKey));
+  const comps = [...d.comps];
   const src = { ...d.src };
-  const add: ProductSelection[] = [];
+  const mainKey = d.main ? selKey(d.main) : null;
   for (const sel of items) {
     const k = selKey(sel);
-    if (have.has(k) || (d.main && selKey(d.main) === k)) continue;
-    have.add(k);
-    add.push({ ...sel });
+    if (mainKey && k === mainKey) continue;
+    if (comps.some((c) => selKey(c) === k)) continue;
+    const sameIdx = comps.findIndex((c) => c.modelId === sel.modelId);
+    if (sameIdx >= 0) {
+      delete src[selKey(comps[sameIdx])];
+      comps[sameIdx] = { ...sel };
+    } else {
+      comps.push({ ...sel });
+    }
     if (priceKeys.has(k)) src[k] = 'tier';
   }
-  return { ...d, comps: [...d.comps, ...add], src };
+  return { ...d, comps, src };
 }
 
 /** 草稿写回产品卡：

@@ -900,11 +900,6 @@ button.lpl-map-card:hover {
   .lpl-rec-pop,
   .lpl-rec-pop-side { animation: none; }
 }
-/* 配置 chip 自适应（看板已选行）：槽位放不下「文字 + ⌄」时只留 ⌄（配置文字进 title / aria-label），
-   槽位先于型号名收缩（flex-shrink 1000），型号名因此拿到完整宽度 */
-@container (max-width: 52px) {
-  .lpl-adaptive-chip .lpl-chip-text { display: none; }
-}
 /* 按档位看板体（.lpl-tier-scroll）与竞品列横向轨：滚动条样式走全站统一规则（文件头「滚动条」节）；
    横向轨触控板 / 横向滚轮可滚，翻页按钮自行平滑滚动两列（容器本身不做 smooth） */
 .lpl-tier-scroll-h { scroll-behavior: auto; }
@@ -1000,13 +995,7 @@ button.lpl-map-card:hover {
   }
 }
 
-/* 摆位图悬停右上角外贴浮囊内操作按钮 + 价格明细行悬停弱化对比 */
-.lpl-placement-act-btn {
-  transition: background-color var(--pl-motion-fast, 160ms) ease;
-}
-.lpl-placement-act-btn:hover {
-  background: var(--pl-canvas-soft-2, #f5f5f5) !important;
-}
+/* 价格明细行悬停弱化对比 */
 .lpl-tt-row:hover > [role='cell'],
 .lpl-tt-row:hover > [role='rowheader'],
 .lpl-tt-prod-block:hover .lpl-tt-row > [role='cell'],

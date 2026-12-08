@@ -20,7 +20,7 @@ import {
 } from './helpers';
 import TierBand from './TierBand';
 import type { CurrencyMode, Industry } from '../../dataModel/types';
-import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, fontSize, space } from '../../theme/tokens';
 
 export default function SplitAxisColumn(props: {
   yScale: YScale;
@@ -45,8 +45,6 @@ export default function SplitAxisColumn(props: {
   /** 绘图区下方的附加刻度（2026-11-02 成本柱模式销毛率轴）：y = 相对绘图区底缘（X 轴
    *  基线）的向下像素偏移，与价格刻度同款文字/短横线；0 不重复出（与价格轴共用基线上的 0） */
   belowTicks?: { y: number; text: string }[];
-  /** 摆位图跨列对照基准线在 Y 轴上的实时价签 */
-  refPriceMark?: { y: number; text: string; pinned?: boolean } | null;
 }) {
   const { yScale: scale, currency, panelGridTop } = props;
   const showYTicks = props.showYTicks ?? true;
@@ -179,32 +177,6 @@ export default function SplitAxisColumn(props: {
           }}
         />
       ))}
-      {props.refPriceMark && chrome.visible && (
-        <div
-          data-testid="split-axis-ref-pill"
-          className="tnum"
-          style={{
-            position: 'absolute',
-            // 轴列较窄时从 left:0 起摆，防止 right 定位向左负溢出被外层 overflow:auto 裁切
-            ...(axisW < 68 ? { left: 0 } : { right: showYTicks ? TICK_DASH_W + 2 : 2 }),
-            top: Math.max(0, Math.min(plotBottom - 8, panelGridTop + props.refPriceMark.y)),
-            transform: 'translateY(-50%)',
-            padding: '1px 5px',
-            borderRadius: radius.pill,
-            background: props.refPriceMark.pinned ? color.ink : selectSoft,
-            color: props.refPriceMark.pinned ? color.canvas : selectSoftInk,
-            border: `1px solid ${props.refPriceMark.pinned ? color.ink : selectAccent}`,
-            fontSize: 10,
-            fontWeight: 600,
-            lineHeight: '14px',
-            whiteSpace: 'nowrap',
-            pointerEvents: 'none',
-            zIndex: 6,
-          }}
-        >
-          {props.refPriceMark.text}
-        </div>
-      )}
       {/* 断轴省略号（⋮）：短横线列居中（「Y 轴自动压缩」关闭 = 不产生断轴，自然无符号）。
           第一百八十二轮：悬停提示 + role=img 明确「刻度非连续」。
           轴列宽 0（本币 + 关「Y 刻度线」）时不渲染——负偏移会压到右侧面板（2026-11-01 审查）。 */}

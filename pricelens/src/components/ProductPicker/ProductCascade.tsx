@@ -85,18 +85,21 @@ export function cascadeFrameOf(tree: readonly BrandNode[], currency: 'usd' | 'lo
   const romramsAll = modelsAll.flatMap((m) => m.romrams).filter((r) => r.romram !== '—');
   const GAP = 6;
   const PAD = 12;
+  const DOT_W = 24;
+  const SCROLL_BUF = 14;
   const EOL = 30;
-  const widest = (texts: readonly string[], px: number): number => Math.ceil(texts.reduce((w, t) => Math.max(w, textW(t, px)), 0));
+  const widest = (texts: readonly string[], px: number): number =>
+    Math.ceil(texts.reduce((w, t) => Math.max(w, textW(t, px)), 0) * 1.08);
   let topPrice = 0;
   for (const m of modelsAll) for (const r of m.romrams) for (const c of r.colors) {
     const v = currency === 'usd' ? c.latestUsd : c.latestLocal;
     if (v != null && v > topPrice) topPrice = v;
   }
   const priceW = topPrice > 0 ? priceCellW(formatPrice(Math.round(topPrice), currency)) : PRICE_MIN_W;
-  const brand = Math.max(120, widest(tree.map((b) => brandLabelOf(b.key)), 13) + 16 + 8 + 14 + 9 + GAP * 4 + PAD + 6);
-  const series = Math.max(120, widest(seriesAll.map((s) => s.title), 12) + 16 + 14 + 9 + GAP * 3 + PAD + (seriesAll.some((s) => s.eol) ? EOL + GAP : 0) + 6);
-  const model = Math.ceil(widest(modelsAll.map((m) => m.label), 12) + 16 + 8 + priceW + 14 + 9 + GAP * 5 + PAD + (modelsAll.some((m) => m.eol) ? EOL + GAP : 0) + 6);
-  const romram = Math.max(150, widest(romramsAll.map((r) => configTextOf(r.romram)), 12) + 16 + 36 + priceW + GAP * 3 + PAD + 6);
+  const brand = Math.max(120, widest(tree.map((b) => brandLabelOf(b.key)), 13) + 16 + 8 + DOT_W + 9 + GAP * 4 + PAD + SCROLL_BUF);
+  const series = Math.max(120, widest(seriesAll.map((s) => s.title), 12) + 16 + DOT_W + 9 + GAP * 3 + PAD + (seriesAll.some((s) => s.eol) ? EOL + GAP : 0) + SCROLL_BUF);
+  const model = Math.ceil(widest(modelsAll.map((m) => m.label), 12) + 16 + 8 + priceW + DOT_W + 9 + GAP * 5 + PAD + (modelsAll.some((m) => m.eol) ? EOL + GAP : 0) + SCROLL_BUF);
+  const romram = Math.max(150, widest(romramsAll.map((r) => configTextOf(r.romram)), 12) + 16 + 36 + priceW + GAP * 3 + PAD + 8);
   return { brand, series, model, romram, total: brand + series + model + romram };
 }
 

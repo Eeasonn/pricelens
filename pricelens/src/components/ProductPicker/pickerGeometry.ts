@@ -33,8 +33,8 @@ export const G = {
   brandHeadH: 32,
   tierDivH: 24,
   tierPriceMinW: 40,
-  // 推荐浮框（两种模式共用，面板级浮层）
-  recCardW: 320, // 2026-12-01 晚 Eason「整体宽度可以再缩小一点」（原 360）
+  // 推荐浮框（两种模式共用，面板级浮层；无价差列与编辑钮，收紧宽度）
+  recCardW: 396,
   recHeadH: 36,
   recSecH: 24,
   recFootH: 44,

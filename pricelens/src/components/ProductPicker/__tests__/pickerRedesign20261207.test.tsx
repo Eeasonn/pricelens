@@ -72,39 +72,37 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     // 无右下角「推荐」大按钮
     expect(screen.queryByTestId('recommend-entry')).toBeNull();
 
-    // 默认选中主品后，竞品列自动带出同价/对标高亮徽标（不需点右下角按钮）
+    // 默认选中主品后，竞品列自动标出「对标」徽标或以 data-price-match 浅黄原位高亮同价位竞品（单行去冗余文字）
     const badges = within(board).queryAllByTestId('tier-price-match-badge');
-    expect(badges.length).toBeGreaterThan(0);
-    expect(badges.some((b) => /^(对标|近 [+\-−±]\d+(?:\.\d+)?%)$/.test(b.textContent ?? ''))).toBe(true);
+    const nearRows = board.querySelectorAll('[data-testid="tier-row"][data-price-match="true"]');
+    expect(badges.length + nearRows.length).toBeGreaterThan(0);
+    expect(badges.every((b) => b.textContent === '对标')).toBe(true);
   });
 
-  it('按档位底栏快选与对标开关：返回按钮显眼、≤15% 改名「快选近价 / 选前2品牌 / 选全部品牌」，叉掉对标弹窗可从底栏重开', async () => {
+  it('按档位底栏对称双浮窗：取消旧「快选近价」文字按钮组，改为「同价位竞品 (N)」浮窗（含前2品牌与全选）；两浮窗互斥且可重开', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
     const board = await screen.findByTestId('tier-board');
 
-    // 返回按钮更显眼（带边框 + 返回产品组文案）
+    // 返回按钮显眼（带边框 + 返回产品组文案）
     const backBtn = screen.getByTestId('picker-back');
     expect(backBtn.textContent).toContain('返回产品组');
     expect(backBtn.className).toContain('lpl-pk-back');
     expect(backBtn.style.border).not.toBe('none');
 
-    // 底栏文案语义清晰
-    const quickBar = screen.getByTestId('tier-nearest-quick');
-    expect(quickBar.textContent).toContain('快选近价(≤15%)');
-    const top2Btn = screen.getByTestId('tier-nearest-top2') as HTMLButtonElement;
-    const allBtn = screen.getByTestId('tier-nearest-all') as HTMLButtonElement;
-    expect(top2Btn.textContent).toContain('选前2品牌');
-    expect(allBtn.textContent).toContain('选全部品牌');
-    expect(top2Btn.disabled).toBe(true);
-    expect(allBtn.disabled).toBe(true);
+    // 旧快选文字与按钮已移除，底栏改为与「对标竞品」对称的「同价位竞品」开关
+    expect(screen.queryByTestId('tier-nearest-quick')).toBeNull();
+    expect(screen.queryByTestId('tier-nearest-top2')).toBeNull();
+    expect(screen.queryByTestId('tier-nearest-all')).toBeNull();
+    const nearToggle = screen.getByTestId('picker-near-toggle') as HTMLButtonElement;
+    expect(nearToggle.textContent).toContain('同价位竞品');
+    expect(nearToggle.disabled).toBe(true);
 
-    // 选第 1 个存在 >2 个 15% 竞品的华为产品（如无 >2 则退化验证 <=2），验证底栏对标开关（叉掉后可重开、底部锚定）与快选按钮
+    // 选第 1 个既有矩阵对标、又存在 >2 个 ±15% 同价位竞品的华为产品
     const cols = within(board).getAllByTestId('tier-col');
     const mainRows = within(cols[0]).getAllByTestId('tier-row');
-    let top2Count = 0;
-    let allCount = 0;
+    let nearCount = 0;
     let verifiedRecReopen = false;
     for (const row of mainRows) {
       fireEvent.click(row);
@@ -114,46 +112,54 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
         const recToggle = screen.getByTestId('picker-rec-toggle');
         expect(recToggle.textContent).toContain('对标竞品');
         expect(recToggle.getAttribute('aria-expanded')).toBe('true');
-        fireEvent.click(screen.getByRole('button', { name: '关闭推荐' }));
-        expect(screen.queryByTestId('recommend-popover')).toBeNull();
-        expect(recToggle.getAttribute('aria-expanded')).toBe('false');
+        // 点击同价位竞品会关闭对标浮窗（两浮窗互斥）
+        if (!nearToggle.disabled) {
+          fireEvent.click(nearToggle);
+          expect(screen.queryByTestId('recommend-popover')).toBeNull();
+          expect(screen.getByTestId('near-popover').getAttribute('data-placement')).toBe('footer');
+          fireEvent.click(nearToggle);
+          expect(screen.queryByTestId('near-popover')).toBeNull();
+        }
+        // 可重新从底栏开关对标浮窗
         fireEvent.click(recToggle);
         expect(screen.getByTestId('recommend-popover').getAttribute('data-placement')).toBe('footer');
-        expect(recToggle.getAttribute('aria-expanded')).toBe('true');
-        fireEvent.click(recToggle);
+        fireEvent.click(screen.getByRole('button', { name: '关闭推荐' }));
         expect(screen.queryByTestId('recommend-popover')).toBeNull();
         verifiedRecReopen = true;
       } else {
         const closeBtn = screen.queryByRole('button', { name: '关闭推荐' });
         if (closeBtn) fireEvent.click(closeBtn);
       }
-      top2Count = Number(top2Btn.textContent?.match(/\((\d+)\)/)?.[1] ?? 0);
-      allCount = Number(allBtn.textContent?.match(/\((\d+)\)/)?.[1] ?? 0);
-      if (allCount > 2 && verifiedRecReopen) break;
+      nearCount = Number(nearToggle.textContent?.match(/\((\d+)\)/)?.[1] ?? 0);
+      if (nearCount > 2 && verifiedRecReopen) break;
     }
     expect(verifiedRecReopen).toBe(true);
-    expect(allCount).toBeGreaterThanOrEqual(top2Count);
-    expect(top2Count).toBeGreaterThan(0);
-    expect(top2Count).toBeLessThanOrEqual(2);
-    fireEvent.click(top2Btn);
-    await waitFor(() => expect(top2Btn.getAttribute('aria-pressed')).toBe('true'));
-    expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + top2Count} 款`);
-    if (allCount > top2Count) {
-      expect(allBtn.getAttribute('aria-pressed')).toBe('false');
-      fireEvent.click(allBtn);
-      await waitFor(() => expect(allBtn.getAttribute('aria-pressed')).toBe('true'));
-      expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + allCount} 款`);
-      fireEvent.click(top2Btn);
-      await waitFor(() => expect(top2Btn.getAttribute('aria-pressed')).toBe('true'));
-      expect(allBtn.getAttribute('aria-pressed')).toBe('false');
-      fireEvent.click(top2Btn);
-      await waitFor(() => expect(top2Btn.getAttribute('aria-pressed')).toBe('false'));
-      expect(screen.getByTestId('picker-count').textContent).toContain('已选 1 款');
-    } else {
-      fireEvent.click(top2Btn);
-      await waitFor(() => expect(top2Btn.getAttribute('aria-pressed')).toBe('false'));
-      expect(screen.getByTestId('picker-count').textContent).toContain('已选 1 款');
-    }
+    expect(nearCount).toBeGreaterThan(2);
+
+    // 打开「同价位竞品」浮窗：展示 ±15% 列表 + 前2品牌 + 全选/取消全选 + 加入 N 款
+    fireEvent.click(nearToggle);
+    const nearPop = await screen.findByTestId('near-popover');
+    expect(nearPop.textContent).toContain('同价位竞品');
+    expect(nearPop.textContent).toContain('±15%');
+    expect(within(nearPop).queryByTestId('recommend-delta')).toBeNull();
+    const top2Quick = within(nearPop).getByTestId('near-select-top2');
+    fireEvent.click(top2Quick);
+    await waitFor(() => expect(top2Quick.getAttribute('aria-pressed')).toBe('true'));
+    const applyNear = within(nearPop).getByTestId('near-apply');
+    expect(applyNear.textContent).toBe('加入 2 款');
+    fireEvent.click(applyNear);
+    await waitFor(() => expect(screen.queryByTestId('near-popover')).toBeNull());
+    expect(screen.getByTestId('picker-count').textContent).toContain('已选 3 款');
+
+    // 再打开：点全选勾选其余同价位品牌并加入 → 已选数量变为 1 + nearCount
+    fireEvent.click(nearToggle);
+    const nearPop2 = await screen.findByTestId('near-popover');
+    fireEvent.click(within(nearPop2).getByRole('button', { name: '全选同价位竞品' }));
+    const applyAllNear = within(nearPop2).getByTestId('near-apply');
+    expect(applyAllNear.textContent).toBe(`加入 ${nearCount - 2} 款`);
+    fireEvent.click(applyAllNear);
+    await waitFor(() => expect(screen.queryByTestId('near-popover')).toBeNull());
+    expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + nearCount} 款`);
   });
 
   it('列表态切「品牌 / 合并」只读展示（不可点改、无删行/耳/下拉边框），点击「去产品组编辑」切回可编辑产品组', async () => {

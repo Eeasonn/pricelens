@@ -500,7 +500,8 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     // 编辑产品组时顶栏（产业 / 分图依据 / 对标矩阵）不显示
     await openTierBoardAt();
     expect(screen.queryByTestId('view-switch-row')).toBeNull();
-    expect(screen.getByTestId('picker-title').textContent).toContain(modelNameOf(before[0].main!.modelId));
+    expect(screen.getByTestId('picker-title').textContent).toBe('编辑产品组');
+    expect(screen.getAllByTestId('draft-chip')[0].textContent).toContain(modelNameOf(before[0].main!.modelId));
     expect(screen.getByRole('button', { name: '关闭产业与产品' })).toBeTruthy();
   });
 
@@ -773,8 +774,8 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     const rows = within(pop).getAllByTestId('recommend-row');
     const firstRow = rows[0];
     expect(firstRow.querySelectorAll('[aria-hidden][style*="width: 1px"]').length).toBe(0);
-    const delta = within(firstRow).getByTestId('recommend-delta');
-    expect(['rgb(238, 0, 0)', 'rgb(0, 112, 243)', 'rgb(115, 115, 115)', 'rgb(23, 23, 23)'].includes(delta.style.color) || delta.style.color === '').toBe(true);
+    expect(within(firstRow).queryByTestId('recommend-delta')).toBeNull();
+    expect(within(pop).queryByRole('link', { name: '编辑对标矩阵' })).toBeNull();
     expect(within(pop).getAllByTestId('recommend-name')[0].style.fontSize).toBe('11px');
     const applyBefore = Number(within(pop).getByTestId('recommend-apply').textContent!.replace(/\D/g, ''));
     expect(applyBefore).toBeGreaterThan(0);

@@ -78,7 +78,9 @@ export default function MultiTrail({
         <BrandDot brand={brand} />
         <span style={{ fontSize: 11, color: color.mute, flexShrink: 0 }}>{brandLabelOf(brand)}</span>
         <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: lead ? 500 : 400, color: color.ink, minWidth: 0 }}>{modelNameWithoutBrand(brand, modelLabel)}</span>
-        <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0 }}>{configTextOf(sel.romram)}</span>
+        {configTextOf(sel.romram) ? (
+          <span className="tnum" style={{ ...NUM, fontSize: 11, lineHeight: '16px', padding: '0 5px', borderRadius: 4, background: color.canvasSoft2, border: `1px solid ${color.hairline}`, color: color.body, flexShrink: 0, whiteSpace: 'nowrap' }}>{configTextOf(sel.romram)}</span>
+        ) : null}
         <span data-testid="multi-trail-price-cell" className="tnum" style={{ ...NUM, minWidth: 52, flexShrink: 0, textAlign: 'right', fontSize: 11, color: color.mute, marginLeft: 'auto', whiteSpace: 'nowrap' }}>{price == null ? '暂无价格' : formatPrice(Math.round(price), currency)}</span>
       </div>
     );

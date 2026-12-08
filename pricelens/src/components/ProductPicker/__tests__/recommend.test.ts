@@ -157,15 +157,19 @@ describe('toggleDraftComp / applyRecsToDraft / cardFromDraft', () => {
     void other;
   });
 
-  it('加入推荐：价格段登记 tier，已在草稿里的不重复', () => {
+  it('加入推荐：价格段登记 tier，同款已在草稿时不重复，同型号不同规格原地替换', () => {
     const ctx = ctxOf('tablet', 'RU');
     const main = findMain(ctx);
-    const a = findMain(ctx, (sel) => sel.modelId !== main.modelId);
+    const a = findMain(ctx, (sel) => sel.modelId !== main.modelId && [...ctx.byGroup.values()].filter((e) => e.sel.modelId === sel.modelId).length > 1);
+    const aAlt = [...ctx.byGroup.values()].find((e) => e.sel.modelId === a.modelId && selKey(e.sel) !== selKey(a))!.sel;
     const b = [...ctx.byGroup.values()].find((e) => e.sel.modelId !== main.modelId && e.sel.modelId !== a.modelId)!.sel;
     const d = applyRecsToDraft({ main, comps: [a], src: {} }, [a, b], new Set([selKey(b)]));
     expect(d.comps.map(selKey)).toEqual([selKey(a), selKey(b)]);
     expect(d.src).toEqual({ [selKey(b)]: 'tier' });
     expect(countByDraftSources(d, 'RU').price).toBe(1);
+
+    const swapped = applyRecsToDraft(d, [aAlt], new Set());
+    expect(swapped.comps.map(selKey)).toEqual([selKey(aAlt), selKey(b)]);
   });
 
   it('写回已有卡：被移除的矩阵项进 excluded（跟随更新不再带回），价格项登记 tier', () => {

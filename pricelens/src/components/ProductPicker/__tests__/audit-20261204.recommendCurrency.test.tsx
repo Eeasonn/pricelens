@@ -90,14 +90,9 @@ describe('D-37 · 推荐竞品浮框的价格随显示币种', () => {
       }
     });
 
-    // 悬停提示：Δ 与基准都用本币金额，单位由 formatPrice 写在数字里
-    const { row, entry } = seen[0];
-    const mainLocal = mainEntry.price.local!;
-    fireEvent.mouseEnter(within(row).getByTestId('recommend-delta'));
-    const tip = (await screen.findByRole('tooltip')).textContent ?? '';
-    expect(tip).toContain(`基准 ${formatPrice(Math.round(mainLocal), 'local')}`);
-    expect(tip).toContain(`Δ ${formatPrice(Math.round(Math.abs(entry.price.local - mainLocal)), 'local')}`);
-    expect(tip).not.toContain('$');
+    // 已移除价差列（Eason 2026-12-08）
+    expect(within(seen[0].row).queryByTestId('recommend-delta')).toBeNull();
+    void mainEntry;
 
     actions!.set({ currency: 'usd' });
     await waitFor(() => {

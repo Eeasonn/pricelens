@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import PlacementPanel from '../PlacementPanel';
-import SplitAxisColumn from '../SplitAxisColumn';
 import { PLACEMENT_COLUMNS_GRID, placementGridOf } from '../ColumnsView';
 import { placementModelOf, type PlacementPanelInput } from '../columnsModel';
-import { computeYAxis } from '../helpers';
 import type { Series } from '../../../dataModel/types';
 import type { ProductSelection } from '../../../state/filtersTypes';
 
@@ -41,13 +39,13 @@ afterEach(() => {
   cleanup();
 });
 
-describe('摆位图增强（多列网格 / 锚定对标 / 双时点变化 / RRP 哑铃）', () => {
-  it('6 列紧凑网格上限与响应式列数推导', () => {
-    expect(PLACEMENT_COLUMNS_GRID).toBe(6);
+describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）', () => {
+  it('5 列紧凑网格上限与响应式列数推导', () => {
+    expect(PLACEMENT_COLUMNS_GRID).toBe(5);
     expect(placementGridOf(1)).toBe(1);
     expect(placementGridOf(5)).toBe(5);
-    expect(placementGridOf(6)).toBe(6);
-    expect(placementGridOf(9)).toBe(6);
+    expect(placementGridOf(6)).toBe(5);
+    expect(placementGridOf(9)).toBe(5);
   });
 
   it('placementModelOf：includeRrp 扩大共享域并输出 rrpY（已移除双时点对比字段）', () => {
@@ -92,7 +90,7 @@ describe('摆位图增强（多列网格 / 锚定对标 / 双时点变化 / RRP 
     expect(hwItem.rrpY).not.toBeNull();
   });
 
-  it('PlacementPanel：点击锚定对标线 + 同档差值徽标 + RRP 哑铃 + 悬停显隐/切趋势 + 轴基准价签', () => {
+  it('PlacementPanel：保留 RRP 哑铃与悬停详情卡；取消基准对标、禁止点击', () => {
     const hwSel = mkSel('hw-mate-80', '16+512GB');
     const apSel = mkSel('ap-ip-17', '12+256GB');
     const model = placementModelOf(
@@ -117,11 +115,7 @@ describe('摆位图增强（多列网格 / 锚定对标 / 双时点变化 / RRP 
       { plotHeight: 320, includeRrp: true },
     );
 
-    const onPin = vi.fn();
-    const onToggleHidden = vi.fn();
-    const onFocusTrend = vi.fn();
     const pm = model.panels[0];
-    const hw = pm.items.find((it) => it.isOwn)!;
 
     render(
       <PlacementPanel
@@ -135,69 +129,37 @@ describe('摆位图增强（多列网格 / 锚定对标 / 双时点变化 / RRP 
         priceTypes={{ discounted: true, rrp: true }}
         hiddenKeys={new Set()}
         hoverKey={null}
-        onToggleHidden={onToggleHidden}
         onNeedHeight={() => {}}
         domain={model.domain}
         industry="phone"
         showTiers
         showRrpDumbbell
-        perUsd={1}
-        refBenchmark={{
-          price: hw.price!,
-          seriesKey: hw.seriesKey!,
-          label: 'Mate 80',
-          pinned: true,
-          y: hw.y!,
-        }}
-        onPinBenchmark={onPin}
-        onFocusTrend={onFocusTrend}
         compact
       />,
     );
 
-    expect(screen.getByTestId('placement-ref-line')).toBeTruthy();
     expect(screen.getAllByTestId('placement-rrp-dumbbell').length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByTestId('placement-ref-line')).toBeNull();
+    expect(screen.queryByTestId('placement-peer-delta')).toBeNull();
     expect(screen.queryByTestId('placement-ghost-shift')).toBeNull();
     expect(screen.queryByTestId('placement-shift-badge')).toBeNull();
-    // iPhone 17 ($1,030) is within ±5% / ±$50 of pinned Huawei ($1,000) -> same-band delta pill appears
-    expect(screen.getByTestId('placement-peer-delta').textContent).toBe('+3%');
+    expect(screen.queryByTestId('split-axis-ref-pill')).toBeNull();
 
-    // Clicking box triggers pin instead of hiding
     const boxes = screen.getAllByTestId('placement-box');
-    fireEvent.click(boxes[0]);
-    expect(onPin).toHaveBeenCalledTimes(1);
-    expect(onToggleHidden).not.toHaveBeenCalled();
+    expect(boxes).toHaveLength(2);
+    expect(boxes[0].tagName).not.toBe('BUTTON');
+    expect(boxes[0].style.cursor).toBe('default');
+    expect(boxes[0].getAttribute('title')).toBeNull();
 
-    // Hover reveal action buttons still allow explicit hide / focus-trend without paddingRight reflow
+    // 悬停仍正常显示价格详情浮卡，不出右上角操作浮囊，点击无任何隐藏/基准副作用
     fireEvent.mouseEnter(boxes[0]);
-    expect(screen.getAllByTestId('placement-line1')[0].style.paddingRight).toBe('');
-    fireEvent.click(screen.getAllByTestId('placement-hide-btn')[0]);
-    expect(onToggleHidden).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getAllByTestId('placement-focus-trend')[0]);
-    expect(onFocusTrend).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('placement-tip').textContent).toContain('2026W48');
+    expect(screen.queryByTestId('placement-hide-btn')).toBeNull();
+    expect(screen.queryByTestId('placement-focus-trend')).toBeNull();
 
-    // SplitAxisColumn renders live benchmark ref pill on Y axis
-    const yScale = computeYAxis({
-      series: [
-        mkSeries('axis', true, 'HUAWEI', 'Mate 80', '#c7000b', [
-          { b: '202648', p: 1000, rrp: 1300 },
-        ]),
-      ],
-      priceTypes: { discounted: true, rrp: true },
-      sliderScale: 1,
-      allowBreak: false,
-    });
-    render(
-      <SplitAxisColumn
-        yScale={yScale}
-        currency="usd"
-        industry="phone"
-        gridLeft={80}
-        panelGridTop={24}
-        tierValues={[1000, 1300]}
-        refPriceMark={{ y: 120, text: '$1,000', pinned: true }}
-      />,
-    );
-    expect(screen.getByTestId('split-axis-ref-pill').textContent).toContain('$1,000');
+    fireEvent.click(boxes[0]);
+    expect(screen.getAllByTestId('placement-box')).toHaveLength(2);
+    expect(screen.queryByTestId('placement-ref-line')).toBeNull();
+    expect(screen.queryByTestId('placement-pin-bar')).toBeNull();
   });
 });

@@ -77,21 +77,31 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
   const combos = useSyncExternalStore(subscribeCombos, () => readCombosSnapshot(industry));
   const [expanded, setExpanded] = useState(false);
   const [deleteTargetKey, setDeleteTargetKey] = useState<string | null>(null);
+  const [rowWidth, setRowWidth] = useState<number>(0);
   const [visibleCount, setVisibleCount] = useState<number>(() =>
     singleRowVisibleCount(combos.map(estimateTemplateChipWidth), DEFAULT_TEMPLATE_TRACK_W),
   );
   const visibleCountRef = useRef(visibleCount);
   visibleCountRef.current = visibleCount;
+  const rowWidthRef = useRef(rowWidth);
+  rowWidthRef.current = rowWidth;
 
   const rowRef = useRef<HTMLDivElement | null>(null);
   const labelRef = useRef<HTMLSpanElement | null>(null);
   const saveBtnRef = useRef<HTMLButtonElement | null>(null);
   const probeRef = useRef<HTMLDivElement | null>(null);
+  const toggleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dropdownContentRef = useRef<HTMLDivElement | null>(null);
 
   useTopEscClose(expanded, () => setExpanded(false));
   useTopEscClose(deleteTargetKey != null, () => setDeleteTargetKey(null));
 
   const measure = useCallback(() => {
+    const rowEl = rowRef.current;
+    if (rowEl && rowEl.offsetWidth > 0 && rowEl.offsetWidth !== rowWidthRef.current) {
+      rowWidthRef.current = rowEl.offsetWidth;
+      setRowWidth(rowEl.offsetWidth);
+    }
     if (combos.length === 0) {
       if (visibleCountRef.current !== 0) {
         visibleCountRef.current = 0;
@@ -99,7 +109,6 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
       }
       return;
     }
-    const rowEl = rowRef.current;
     const probeEl = probeRef.current;
     const probeNodes = probeEl ? Array.from(probeEl.querySelectorAll<HTMLElement>('[data-probe-chip]')) : [];
     const probeWidths = probeNodes.map((node) => node.getBoundingClientRect().width);
@@ -206,6 +215,23 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
     if (!hasOverflow && expanded) setExpanded(false);
   }, [hasOverflow, expanded]);
 
+  // 外点收起下拉浮窗（触发按钮、浮窗本体及确认删框内点击不关）
+  useEffect(() => {
+    if (!expanded) return;
+    const onDocMouseDown = (e: MouseEvent): void => {
+      if (deleteTargetKey != null) return;
+      const t = e.target instanceof Element ? e.target : null;
+      if (!t) return;
+      if (toggleBtnRef.current?.contains(t)) return;
+      const popoverRoot = dropdownContentRef.current?.closest('.ant-popover');
+      if (popoverRoot?.contains(t) || dropdownContentRef.current?.contains(t)) return;
+      if (t.closest('.ant-popconfirm')) return;
+      setExpanded(false);
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    return () => document.removeEventListener('mousedown', onDocMouseDown);
+  }, [expanded, deleteTargetKey]);
+
   const chip = (c: StoredCombo, keyPrefix: 'bar' | 'dd' = 'bar', onAfterApply?: () => void): ReactNode => {
     const k = keyOf(c, keyPrefix);
     const layerZ = keyPrefix === 'dd' ? POPOVER_Z + 10 : POPOVER_Z;
@@ -265,89 +291,87 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
   };
 
   return (
-    <div
-      ref={rowRef}
-      data-testid="template-row"
-      style={{ position: 'relative', boxSizing: 'border-box', height: combos.length === 0 ? 34 : 38, display: 'flex', alignItems: 'center', gap: TEMPLATE_CHIP_GAP, padding: combos.length === 0 ? '4px 10px 4px 14px' : '0 10px 0 14px', border: `1px solid ${color.hairline}`, borderRadius: G.cardRadius, background: color.canvas }}
-    >
-      {/* 离屏镜像量测全部芯片单行宽（无交互角色 / 无 data-testid），不随展开收起产生尺寸回环 */}
-      {combos.length > 0 && (
-        <div aria-hidden="true" style={{ position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none', visibility: 'hidden' }}>
-          <div ref={probeRef} style={{ display: 'inline-flex', alignItems: 'center', gap: TEMPLATE_CHIP_GAP, whiteSpace: 'nowrap' }}>
-            {combos.map((c, idx) => (
-              <span
-                key={idx}
-                data-probe-chip
-                style={{ boxSizing: 'border-box', height: 24, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 2px', borderRadius: radius.pill, border: '1px solid transparent', fontSize: 12, whiteSpace: 'nowrap', maxWidth: MAX_CHIP_W }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 4px 0 7px', minWidth: 0, maxWidth: 164 }}>
-                  {c.cards[0]?.main && <span style={{ width: 6, height: 6, flexShrink: 0 }} />}
-                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.label}</span>
-                  {c.cards.length > 1 && (
-                    <span className="tnum" style={{ ...NUM, fontSize: 10, lineHeight: '14px', fontWeight: 600, padding: '0 4px', flexShrink: 0 }}>
-                      {c.cards.length}组
-                    </span>
-                  )}
-                </span>
-                <span style={{ width: 17, padding: 3, borderLeft: '1px solid transparent', boxSizing: 'border-box', flexShrink: 0 }} />
-              </span>
-            ))}
+    <Popover
+      trigger={[]}
+      open={hasOverflow && expanded}
+      placement="bottomLeft"
+      zIndex={POPOVER_Z}
+      arrow={false}
+      getPopupContainer={() => document.body}
+      styles={{ body: { padding: 10, width: rowWidth > 0 ? rowWidth : 520, maxWidth: 'calc(100vw - 48px)', boxSizing: 'border-box' } }}
+      content={(
+        <div ref={dropdownContentRef} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: color.mute }}>
+            <span>全部模板（<span className="tnum" style={NUM}>{combos.length}</span>）</span>
+            <span>点击加入 · 点图标删除</span>
+          </div>
+          <div
+            data-testid="template-dropdown"
+            className="lpl-tier-scroll"
+            style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexWrap: 'wrap', gap: TEMPLATE_CHIP_GAP, alignItems: 'center' }}
+          >
+            {combos.map((c) => chip(c, 'dd', () => setExpanded(false)))}
           </div>
         </div>
       )}
-
-      <span ref={labelRef} style={{ fontSize: 12, lineHeight: '24px', color: color.mute, flexShrink: 0 }}>模板</span>
+    >
       <div
-        style={{
-          flex: '1 1 0',
-          minWidth: 0,
-          height: 24,
-          display: 'flex',
-          alignItems: 'center',
-          gap: TEMPLATE_CHIP_GAP,
-          flexWrap: 'nowrap',
-          overflow: 'hidden',
-        }}
+        ref={rowRef}
+        data-testid="template-row"
+        style={{ position: 'relative', boxSizing: 'border-box', height: combos.length === 0 ? 34 : 38, display: 'flex', alignItems: 'center', gap: TEMPLATE_CHIP_GAP, padding: combos.length === 0 ? '4px 10px 4px 14px' : '0 10px 0 14px', border: `1px solid ${color.hairline}`, borderRadius: G.cardRadius, background: color.canvas }}
       >
-        {combos.length === 0 && <span style={{ fontSize: 12, lineHeight: '24px', color: color.mute }}>暂无</span>}
-        {visibleCombos.map((c) => chip(c, 'bar'))}
-      </div>
-      {(hasOverflow || onSaveCurrent) && (
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: TEMPLATE_CHIP_GAP, flexShrink: 0 }}>
-          {hasOverflow && (
-            <Popover
-              trigger="click"
-              open={hasOverflow && expanded}
-              onOpenChange={(next) => {
-                if (!next && deleteTargetKey != null) return;
-                setExpanded(next);
-              }}
-              placement="bottomRight"
-              zIndex={POPOVER_Z}
-              arrow={false}
-              getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body}
-              styles={{ body: { padding: 10, width: 520, maxWidth: 'min(560px, calc(100vw - 48px))' } }}
-              content={(
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: color.mute }}>
-                    <span>全部模板（<span className="tnum" style={NUM}>{combos.length}</span>）</span>
-                    <span>点击加入 · 点图标删除</span>
-                  </div>
-                  <div
-                    data-testid="template-dropdown"
-                    className="lpl-tier-scroll"
-                    style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexWrap: 'wrap', gap: TEMPLATE_CHIP_GAP, alignItems: 'center' }}
-                  >
-                    {combos.map((c) => chip(c, 'dd', () => setExpanded(false)))}
-                  </div>
-                </div>
-              )}
-            >
+        {/* 离屏镜像量测全部芯片单行宽（无交互角色 / 无 data-testid），不随展开收起产生尺寸回环 */}
+        {combos.length > 0 && (
+          <div aria-hidden="true" style={{ position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none', visibility: 'hidden' }}>
+            <div ref={probeRef} style={{ display: 'inline-flex', alignItems: 'center', gap: TEMPLATE_CHIP_GAP, whiteSpace: 'nowrap' }}>
+              {combos.map((c, idx) => (
+                <span
+                  key={idx}
+                  data-probe-chip
+                  style={{ boxSizing: 'border-box', height: 24, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 2px', borderRadius: radius.pill, border: '1px solid transparent', fontSize: 12, whiteSpace: 'nowrap', maxWidth: MAX_CHIP_W }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 4px 0 7px', minWidth: 0, maxWidth: 164 }}>
+                    {c.cards[0]?.main && <span style={{ width: 6, height: 6, flexShrink: 0 }} />}
+                    <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.label}</span>
+                    {c.cards.length > 1 && (
+                      <span className="tnum" style={{ ...NUM, fontSize: 10, lineHeight: '14px', fontWeight: 600, padding: '0 4px', flexShrink: 0 }}>
+                        {c.cards.length}组
+                      </span>
+                    )}
+                  </span>
+                  <span style={{ width: 17, padding: 3, borderLeft: '1px solid transparent', boxSizing: 'border-box', flexShrink: 0 }} />
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <span ref={labelRef} style={{ fontSize: 12, lineHeight: '24px', color: color.mute, flexShrink: 0 }}>模板</span>
+        <div
+          style={{
+            flex: '1 1 0',
+            minWidth: 0,
+            height: 24,
+            display: 'flex',
+            alignItems: 'center',
+            gap: TEMPLATE_CHIP_GAP,
+            flexWrap: 'nowrap',
+            overflow: 'hidden',
+          }}
+        >
+          {combos.length === 0 && <span style={{ fontSize: 12, lineHeight: '24px', color: color.mute }}>暂无</span>}
+          {visibleCombos.map((c) => chip(c, 'bar'))}
+        </div>
+        {(hasOverflow || onSaveCurrent) && (
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: TEMPLATE_CHIP_GAP, flexShrink: 0 }}>
+            {hasOverflow && (
               <button
+                ref={toggleBtnRef}
                 type="button"
                 data-testid="template-row-toggle"
                 aria-expanded={expanded}
                 className="lpl-pk-ghost"
+                onClick={() => setExpanded((v) => !v)}
                 style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 8px', borderRadius: radius.pill, border: `1px solid ${expanded ? selectSoftInk : color.hairline}`, background: expanded ? selectSoft : color.canvasSoft, font: 'inherit', fontSize: 11, fontWeight: 500, color: expanded ? selectSoftInk : color.body, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
               >
                 {expanded ? (
@@ -356,24 +380,24 @@ export default function TemplateRow({ onSaveCurrent }: { onSaveCurrent?: () => v
                   <>展开 <span className="tnum" style={NUM}>+{combos.length - shownCount}</span> <DownOutlined aria-hidden style={{ fontSize: 9 }} /></>
                 )}
               </button>
-            </Popover>
-          )}
-          {onSaveCurrent && (
-            <button
-              ref={saveBtnRef}
-              type="button"
-              data-testid="template-save-current"
-              aria-label="将当前产品组存为模板"
-              title="将当前产品组存为模板（支持多组一起保存）"
-              className="lpl-pk-ghost lpl-pk-add"
-              onClick={() => { setExpanded(false); onSaveCurrent(); }}
-              style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 9px', borderRadius: radius.pill, border: '1px solid rgba(0, 112, 243, 0.25)', background: '#f3f8ff', font: 'inherit', fontSize: 11, fontWeight: 600, color: selectSoftInk, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
-            >
-              <SaveOutlined aria-hidden style={{ fontSize: 11 }} /> 存为模板
-            </button>
-          )}
-        </div>
-      )}
-    </div>
+            )}
+            {onSaveCurrent && (
+              <button
+                ref={saveBtnRef}
+                type="button"
+                data-testid="template-save-current"
+                aria-label="将当前产品组存为模板"
+                title="将当前产品组存为模板（支持多组一起保存）"
+                className="lpl-pk-ghost lpl-pk-add"
+                onClick={() => { setExpanded(false); onSaveCurrent(); }}
+                style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 9px', borderRadius: radius.pill, border: '1px solid rgba(0, 112, 243, 0.25)', background: '#f3f8ff', font: 'inherit', fontSize: 11, fontWeight: 600, color: selectSoftInk, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
+              >
+                <SaveOutlined aria-hidden style={{ fontSize: 11 }} /> 存为模板
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </Popover>
   );
 }

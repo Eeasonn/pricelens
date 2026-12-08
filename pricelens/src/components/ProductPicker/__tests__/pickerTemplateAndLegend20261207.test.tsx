@@ -182,16 +182,25 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     expect(toggle.textContent).toContain('展开');
     expect(toggle.textContent).toContain(`+${5 - expectedCollapsed}`);
 
-    // 点击展开：模板行本身维持单行定高且无滚动条，全部模板通过下拉浮窗展示
+    // 点击展开：模板行本身维持单行定高且无滚动条，全部模板通过挂在 body 的下拉浮窗展示（免受面板 overflowX:hidden 裁剪）
     fireEvent.click(toggle);
     const dropdown = await screen.findByTestId('template-dropdown');
     expect(rowEl.style.height).toBe('38px');
     expect(within(rowEl).getAllByTestId('template-chip')).toHaveLength(expectedCollapsed);
     expect(within(dropdown).getAllByTestId('template-chip')).toHaveLength(5);
     expect(toggle.textContent).toContain('收起');
+    expect(dropdown.closest('[data-lpl-picker-panel]')).toBeNull();
+
+    // 点击面板其他区域可收起下拉浮窗而不关选品面板，再次点击展开可重新打开
+    fireEvent.mouseDown(screen.getByTestId('group-card-list'));
+    await waitFor(() => expect(toggle.getAttribute('aria-expanded')).toBe('false'));
+    expect(toggle.textContent).toContain('展开');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute('aria-expanded')).toBe('true'));
+    const reopenedDropdown = screen.getByTestId('template-dropdown');
 
     // 在展开下拉浮窗里直接用芯片删除按钮删掉一个模板，随后重新存为新模板
-    const firstDeleteBtn = within(dropdown).getAllByTestId('template-chip-delete')[0];
+    const firstDeleteBtn = within(reopenedDropdown).getAllByTestId('template-chip-delete')[0];
     const remainingBefore = storedCombos().length;
     fireEvent.click(firstDeleteBtn);
     fireEvent.click(await screen.findByRole('button', { name: /^删\s*除$/ }));

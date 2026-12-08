@@ -117,10 +117,9 @@ describe('AUD-A2: PlacementPanel 坐标签名响应 it.y 变化与全隐藏区�
         granularity="week"
         currency="usd"
         hiddenKeys={new Set()}
-        onToggleHidden={() => {}}
       />,
     );
-    const topBefore = (document.querySelector('button[data-placement-box], button') as HTMLButtonElement | null)?.style.top ?? '';
+    const topBefore = screen.getByTestId('placement-box').style.top ?? '';
     rerender(
       <PlacementPanel
         label="华为"
@@ -131,10 +130,9 @@ describe('AUD-A2: PlacementPanel 坐标签名响应 it.y 变化与全隐藏区�
         granularity="week"
         currency="usd"
         hiddenKeys={new Set()}
-        onToggleHidden={() => {}}
       />,
     );
-    const topAfter = (document.querySelector('button[data-placement-box], button') as HTMLButtonElement | null)?.style.top ?? '';
+    const topAfter = screen.getByTestId('placement-box').style.top ?? '';
     expect(topBefore).not.toBe('');
     expect(topAfter).not.toBe(topBefore);
   });
@@ -151,7 +149,6 @@ describe('AUD-A2: PlacementPanel 坐标签名响应 it.y 变化与全隐藏区�
         granularity="week"
         currency="usd"
         hiddenKeys={new Set(['k1__s'])}
-        onToggleHidden={() => {}}
       />,
     );
     expect(screen.getByText('该组已选产品均已隐藏，点击顶部图例恢复')).toBeTruthy();
@@ -178,7 +175,6 @@ describe('AUD-A2: PlacementPanel 坐标签名响应 it.y 变化与全隐藏区�
         currency="usd"
         priceTypes={{ discounted: false, rrp: true }}
         hiddenKeys={new Set()}
-        onToggleHidden={() => {}}
       />,
     );
     fireEvent.mouseEnter(screen.getByTestId('placement-box'));

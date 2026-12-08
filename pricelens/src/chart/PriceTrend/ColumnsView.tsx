@@ -39,19 +39,16 @@ import {
   placementBucketLabel,
   placementModelOf,
   placementScaleOf,
-  placementYOf,
   swapWithVisible,
   type ColumnGroup,
-  type PlacementItem,
 } from './columnsModel';
-import { formatPrice } from '../../theme/tokens';
 import PlacementPanel, { placementAriaOf } from './PlacementPanel';
 // 取数口径 = 顶部全局平台筛选器（与价格页同口径；2026-11-27 演进版退场后是唯一口径）
 import { platformLevelForChannel } from '../../state/urlSync';
 import usePageViewState, { isStringPair } from '../../state/usePageViewState';
 import { dimPromo } from '../../data';
 import type { Granularity, Series, SeriesPoint, SeriesQuery } from '../../dataModel/types';
-import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, fontSize, radius, space } from '../../theme/tokens';
 import Chart, { tipTopBandHeightOf } from './Chart';
 import ChartToolbar from './ChartToolbar';
 import ChartToolRow from './ChartToolRow';
@@ -95,7 +92,7 @@ import {
 import { seriesKeyMatches, seriesKeyOf, type DetailBucket, type TableGroup } from './tableModel';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import { useConfigVersion } from '../../state/benchmark';
-import BrandDot, { brandLabelOf } from '../../components/BrandMark';
+import BrandDot from '../../components/BrandMark';
 import { useSlotNavigation } from '../../components/ProductPicker/useSlotNavigation';
 import SlotNavButtons from '../../components/ProductPicker/SlotNavButtons';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
@@ -118,9 +115,9 @@ export function dashPatternAt(_i: number): number[] | undefined {
   return undefined;
 }
 
-/** 三列网格（趋势模式）；品牌摆位采用更紧凑的 5~6 列并行对照 */
+/** 三列网格（趋势模式）；品牌摆位采用最多 5 列并行对照 */
 export const COLUMNS_GRID = 3;
-export const PLACEMENT_COLUMNS_GRID = 6;
+export const PLACEMENT_COLUMNS_GRID = 5;
 export function columnsGridOf(groupCount: number): number {
   return Math.max(1, Math.min(COLUMNS_GRID, groupCount));
 }
@@ -206,8 +203,6 @@ export default function ColumnsView(props: {
   // 「‹ ›」本地换位；都会话态跨页保留、可重置（与页内视图态同机制）
   const [hiddenCols, setHiddenCols] = usePageViewState<string[]>('columns.hiddenCols', () => []);
   const [colOrder, setColOrder] = usePageViewState<string[]>('columns.colOrder', () => []);
-  const [placementHoverRef, setPlacementHoverRef] = useState<{ price: number; seriesKey: string; label: string } | null>(null);
-  const [placementPin, setPlacementPin] = useState<{ seriesKey: string; selKey: string; brand: string; label: string; price: number } | null>(null);
   const commitBrandWins = (
     v: Record<string, [number, number] | null> | ((p: Record<string, [number, number] | null>) => Record<string, [number, number] | null>),
   ): void => {
@@ -378,8 +373,6 @@ export default function ColumnsView(props: {
   const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${hiddenCols.join(',')}`;
   useEffect(() => {
     setPlacementNeed({});
-    setPlacementPin(null);
-    setPlacementHoverRef(null);
   }, [placementPruneSig]);
   const includeRrpDumbbell = Boolean(state.priceTypes.discounted && state.priceTypes.rrp);
   const placementModel = useMemo(() => {
@@ -412,27 +405,6 @@ export default function ColumnsView(props: {
     () => (placementModel ? placementScaleOf(placementModel.domain, placementModel.plotHeight, perUsdOf(state.currency)) : null),
     [placementModel, state.currency],
   );
-  const activePlacementRef = useMemo(() => {
-    if (!placement || !placementModel?.domain) return null;
-    const rawRef = placementHoverRef
-      ? { ...placementHoverRef, pinned: false }
-      : placementPin
-        ? { ...placementPin, pinned: true }
-        : null;
-    if (!rawRef) return null;
-    return {
-      ...rawRef,
-      y: placementYOf(placementModel.domain, placementModel.plotHeight, rawRef.price),
-    };
-  }, [placement, placementModel, placementHoverRef, placementPin]);
-  const togglePinBenchmark = (it: PlacementItem): void => {
-    if (!it.seriesKey || it.price == null) return;
-    setPlacementPin((cur) => (
-      cur?.seriesKey === it.seriesKey
-        ? null
-        : { seriesKey: it.seriesKey!, selKey: it.selKey, brand: it.brand, label: `${it.label.model}${it.label.config ? ` ${it.label.config}` : ''}`, price: it.price! }
-    ));
-  };
 
   const win = useMemo(
     () =>
@@ -863,11 +835,6 @@ export default function ColumnsView(props: {
           showPriceHeader
           tickTexts={tickTexts}
           tierValues={tierValues}
-          refPriceMark={
-            placement && activePlacementRef
-              ? { y: activePlacementRef.y, text: formatPrice(Math.round(activePlacementRef.price), state.currency), pinned: activePlacementRef.pinned }
-              : null
-          }
         />
         {!opts.noTrack && (opts.withToggle ? (
           <AxisSyncDock
@@ -985,55 +952,6 @@ export default function ColumnsView(props: {
         }
       />
       {!placement && props.fixMode && <FixModeBar onExit={() => props.onExitFixMode?.()} />}
-      {placement && placementPin && (
-        <div
-          data-testid="placement-pin-bar"
-          style={{
-            marginBottom: space.sm,
-            padding: '5px 10px',
-            borderRadius: radius.control,
-            border: `1px solid ${selectAccent}`,
-            background: selectSoft,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-            flexWrap: 'wrap',
-            fontSize: 12,
-          }}
-        >
-          <span className="tnum" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: color.ink }}>
-            <BrandDot brand={placementPin.brand} />
-            <span>基准对标：</span>
-            <strong>{brandLabelOf(placementPin.brand)} {placementPin.label}</strong>
-            <span style={{ color: selectSoftInk, fontWeight: 600 }}>{formatPrice(Math.round(placementPin.price), state.currency)}</span>
-            <span style={{ color: color.mute }}>（已高亮 ±5% / ±{formatPrice(Math.round(50 * perUsdOf(state.currency)), state.currency)} 同档竞品）</span>
-          </span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <button
-              type="button"
-              onClick={() => actions.setColumns({ layout: 'trend' })}
-              style={{
-                height: 22, padding: '0 8px', borderRadius: 4, border: `1px solid ${color.hairlineStrong}`,
-                background: color.canvas, color: color.ink, fontSize: 11, fontWeight: 600, cursor: 'pointer',
-              }}
-            >
-              切趋势查看走势
-            </button>
-            <button
-              type="button"
-              data-testid="placement-pin-clear"
-              onClick={() => setPlacementPin(null)}
-              style={{
-                height: 22, padding: '0 8px', borderRadius: 4, border: `1px solid ${color.hairlineStrong}`,
-                background: color.canvas, color: color.body, fontSize: 11, cursor: 'pointer',
-              }}
-            >
-              取消固定
-            </button>
-          </span>
-        </div>
-      )}
 
       {groups.length === 0 ? (
         <div role="status" data-testid="columns-empty" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 220, border: `1px dashed ${color.hairlineStrong}`, borderRadius: radius.card, background: color.canvas, color: color.mute, fontSize: 13, textAlign: 'center', padding: space.lg }}>
@@ -1156,26 +1074,12 @@ export default function ColumnsView(props: {
                               priceTypes={state.priceTypes}
                               hiddenKeys={hiddenKeys}
                               hoverKey={hoverHere}
-                              onToggleHidden={toggleHidden}
                               onNeedHeight={onPlacementNeed}
                               failed={p.failed}
                               domain={placementModel.domain}
                               industry={state.industry}
                               showTiers={showTiers}
                               showRrpDumbbell={includeRrpDumbbell}
-                              perUsd={perUsdOf(state.currency)}
-                              refBenchmark={activePlacementRef}
-                              onHoverRef={setPlacementHoverRef}
-                              onPinBenchmark={togglePinBenchmark}
-                              onFocusTrend={() => {
-                                actions.setColumns({ layout: 'trend' });
-                                if (typeof document !== 'undefined') {
-                                  window.requestAnimationFrame(() => {
-                                    const safeKey = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(p.key) : p.key.replace(/"/g, '\\"');
-                                    document.querySelector(`[data-testid="columns-card"][data-column-key="${safeKey}"]`)?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-                                  });
-                                }
-                              }}
                               compact={cols >= 4}
                             />
                           );

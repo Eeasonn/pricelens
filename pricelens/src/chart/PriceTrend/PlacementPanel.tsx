@@ -1,18 +1,15 @@
 // ============================================================
 // 摆位图单个品牌小图（2026-12-01 Eason「分列 · 按品牌 · 摆位」）：
 // 只画一个时点。每个有价产品一个圆角矩形框（radius.control、hairline 边框、白底、
-// 品牌色 3px 左边条；我司产品描边加粗一档），框垂直中心 = 避让后的位置，细引线连到
-// 真实价格处的小圆点；框内两行：行1 品牌（mute）+ 型号（ink）+ 配置，行2 价格（tnum）。
-// 该时点无价的产品不进轴、不造点，单列在小图底部「该时点无价」，可带「最近有价」灰字。
-// 悬停 / 键盘聚焦框 = 悬停卡（与趋势图悬停卡同一卡片语言：白卡 hairline 圆角 L2 投影、
-// 卡头时点、RRP / 折后价 / 环比三列）；点击框 = 与趋势图名称药丸相同（隐藏该产品，
-// 图例「已隐藏」恢复）。决策见 .impeccable/surfaces/placement-view.md。
+// 品牌色 3px 左边条；我司产品淡蓝底纹 + 加粗边），框垂直中心 = 避让后的位置，细引线连到
+// 真实价格处的小圆点；框内两行：行1 型号 + 配置，行2 价格（tnum）。
+// 该时点无价的产品不进轴、不造点；悬停 / 键盘聚焦框 = 悬停卡（placement-tip）；
+// 摆位框只读浏览，不提供点击或跨列基准对标。决策见 .impeccable/surfaces/placement-view.md。
 // ============================================================
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { EyeInvisibleOutlined, LineChartOutlined } from '@ant-design/icons';
 import type { CurrencyMode, Granularity, Industry } from '../../dataModel/types';
-import { brandColorOf, color, font, fontSize, formatPrice, motion, radius, selectAccent, selectSoft, selectSoftInk, shadow, space, trackColors } from '../../theme/tokens';
+import { brandColorOf, color, font, fontSize, motion, radius, shadow, space, trackColors } from '../../theme/tokens';
 import BrandDot from '../../components/BrandMark';
 import { curCodeOf, moneyPlain } from './helpers';
 import { tierBandsOf } from '../../dataModel/aggregate';
@@ -64,7 +61,6 @@ export default function PlacementPanel(props: {
   hiddenKeys: ReadonlySet<string>;
   /** 图例悬停的系列：其余框降透明（与趋势图图例悬停同语义） */
   hoverKey?: string | null;
-  onToggleHidden: (seriesKey: string) => void;
   /** 实测框高后本图所需绘图区高（> plotHeight 时由父层统一加高，保持共享轴一致） */
   onNeedHeight?: (key: string, h: number) => void;
   failed?: boolean;
@@ -74,14 +70,6 @@ export default function PlacementPanel(props: {
   industry?: Industry;
   showTiers?: boolean;
   showRrpDumbbell?: boolean;
-  /** 同档竞品判定折算汇率 */
-  perUsd?: number;
-  /** 跨列对照基准线（悬停或点击固定，同一价格像素穿过所有品牌柱） */
-  refBenchmark?: { price: number; seriesKey: string; label: string; pinned: boolean; y: number } | null;
-  onHoverRef?: (ref: { price: number; seriesKey: string; label: string } | null) => void;
-  /** 传入即启用「点击固定对标基准（替代误触隐藏），隐藏/切趋势收至悬停图标」 */
-  onPinBenchmark?: (item: PlacementItem) => void;
-  onFocusTrend?: (item: PlacementItem) => void;
   compact?: boolean;
 }) {
   const { panel, plotHeight, plotTop, granularity, currency } = props;
@@ -89,8 +77,7 @@ export default function PlacementPanel(props: {
     () => panel.items.filter((it) => !(it.seriesKey && props.hiddenKeys.has(it.seriesKey))),
     [panel.items, props.hiddenKeys],
   );
-  const boxRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
-  const pillRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
+  const boxRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const [heights, setHeights] = useState<number[]>([]);
   const sig = items.map((it) => `${it.seriesKey ?? it.selKey}:${it.yLabel}:${it.y ?? ''}`).join('|');
   const hoverResetSig = `${items.map((it) => `${it.seriesKey ?? it.selKey}:${it.price ?? ''}`).join('|')}|${props.endBucket ?? ''}`;
@@ -165,13 +152,11 @@ export default function PlacementPanel(props: {
     });
     return out;
   }, [props.showTiers, currency, props.domain, props.industry, plotHeight]);
-  const refBench = props.refBenchmark ?? null;
-  const perUsd = props.perUsd && props.perUsd > 0 ? props.perUsd : 1;
 
   return (
     <div data-testid="placement-panel" style={{ position: 'relative' }}>
       <div style={{ position: 'relative', height: plotTop + plotHeight + space.sm }}>
-        {/* 引线 + 真实价格小圆点 + 档位背景 + 跨列对齐虚线 + 双时点幽灵点与移动箭头 + RRP 哑铃线 */}
+        {/* 引线 + 真实价格小圆点 + 档位背景 + RRP 哑铃线 */}
         <svg
           aria-hidden
           width="100%"
@@ -184,27 +169,10 @@ export default function PlacementPanel(props: {
               <line x1={0} x2="100%" y1={tb.top} y2={tb.top} stroke={color.hairline} strokeDasharray="2 3" strokeWidth={1} />
             </g>
           ))}
-          {refBench && (
-            <line
-              data-testid="placement-ref-line"
-              x1={0}
-              x2="100%"
-              y1={refBench.y}
-              y2={refBench.y}
-              stroke={refBench.pinned ? color.ink : selectAccent}
-              strokeWidth={1}
-              strokeDasharray="4 3"
-              opacity={refBench.pinned ? 0.72 : 0.6}
-            />
-          )}
           {items.map((it, i) => {
             const y = it.y ?? 0;
             const cy = centers[i] ?? y;
-            const dim = (props.hoverKey != null && it.seriesKey !== props.hoverKey)
-              || (refBench?.pinned && it.seriesKey !== refBench.seriesKey
-                && it.price != null
-                && Math.abs(it.price - refBench.price) / Math.max(1, refBench.price) > 0.05
-                && Math.abs(it.price - refBench.price) > 50 * perUsd);
+            const dim = props.hoverKey != null && it.seriesKey !== props.hoverKey;
             const stale = it.stale === true;
             const rrpY = props.showRrpDumbbell ? (it.rrpY ?? null) : null;
             const bCol = brandColorOf(it.brand);
@@ -236,106 +204,63 @@ export default function PlacementPanel(props: {
           const cy = centers[i] ?? it.y ?? 0;
           const h = hs[i];
           const itemId = it.seriesKey ?? it.selKey;
-          const isPinnedCard = Boolean(refBench?.pinned && it.seriesKey != null && it.seriesKey === refBench.seriesKey);
-          const sameBandPeer = Boolean(
-            refBench && it.seriesKey !== refBench.seriesKey && it.price != null && (
-              Math.abs(it.price - refBench.price) / Math.max(1, refBench.price) <= 0.05 ||
-              Math.abs(it.price - refBench.price) <= 50 * perUsd
-            ),
-          );
           const dimByLegend = props.hoverKey != null && it.seriesKey !== props.hoverKey;
-          const dimByPin = Boolean(refBench?.pinned && !isPinnedCard && !sameBandPeer);
-          const dim = dimByLegend || dimByPin;
           const own = it.isOwn;
           const isHovered = hover?.i === i;
-          const peerPctDiff = sameBandPeer && refBench && it.price != null && refBench.price > 0
-            ? (it.price - refBench.price) / refBench.price
-            : null;
-          const peerAbsDiff = sameBandPeer && refBench && it.price != null ? it.price - refBench.price : null;
-          const peerBadgeText = peerPctDiff == null
-            ? ''
-            : Math.abs(peerAbsDiff ?? 0) < 1
-              ? '同价'
-              : `${peerPctDiff > 0 ? '+' : '−'}${Math.round(Math.abs(peerPctDiff) * 100)}%`;
-          const pinMode = props.onPinBenchmark != null;
-          const borderSide = isPinnedCard
-            ? `2px solid ${color.ink}`
-            : sameBandPeer
-              ? `1px solid ${selectAccent}`
-              : isHovered
-                ? `1px solid ${color.hairlineStrong}`
-                : own
-                  ? `1px solid ${trackColors.fillStrong}`
-                  : `1px solid ${color.hairline}`;
-          const hasMetaBadges = Boolean((sameBandPeer && peerBadgeText) || (it.stale && it.staleWeek));
+          const borderSide = isHovered
+            ? `1px solid ${color.hairlineStrong}`
+            : own
+              ? `1px solid ${trackColors.fillStrong}`
+              : `1px solid ${color.hairline}`;
+          const hasStaleBadge = Boolean(it.stale && it.staleWeek);
           const enterHover = (): void => {
             const rect = boxRefs.current.get(itemId)?.getBoundingClientRect();
             if (rect) setHover({ i, rect });
-            if (props.onHoverRef && it.price != null && it.seriesKey) {
-              props.onHoverRef({ price: it.price, seriesKey: it.seriesKey, label: placementLineOf(it) });
-            }
           };
           const leaveHover = (related: EventTarget | null): void => {
             const boxEl = boxRefs.current.get(itemId);
-            const pillEl = pillRefs.current.get(itemId);
-            if (related instanceof Node && (boxEl?.contains(related) || pillEl?.contains(related))) return;
+            if (related instanceof Node && boxEl?.contains(related)) return;
             setHover(null);
-            props.onHoverRef?.(null);
           };
           return (
-            <Fragment key={itemId}>
-              <button
-                ref={(el) => { boxRefs.current.set(itemId, el); }}
-                type="button"
-                data-testid="placement-box"
-                data-own={own ? 'true' : undefined}
-                data-pinned={isPinnedCard ? 'true' : undefined}
-                data-same-band={sameBandPeer ? 'true' : undefined}
-                aria-label={
-                  pinMode
-                    ? `${placementLineOf(it)}，${it.yLabel}；点击固定或取消对标基准`
-                    : `${placementLineOf(it)}，${it.yLabel}${it.stale && it.staleWeek ? `（按最近有价：${placementBucketLabel(granularity, it.staleWeek)}）` : ''}；点击隐藏该产品`
-                }
-                title={pinMode ? (isPinnedCard ? '点击取消固定对标基准' : '点击设为跨列对标基准') : '点击隐藏该产品'}
-                onMouseEnter={enterHover}
-                onMouseLeave={(ev) => leaveHover(ev.relatedTarget)}
-                onFocus={enterHover}
-                onBlur={(ev) => leaveHover(ev.relatedTarget)}
-                onClick={() => {
-                  if (props.onPinBenchmark) {
-                    props.onPinBenchmark(it);
-                  } else if (it.seriesKey) {
-                    props.onToggleHidden(it.seriesKey);
-                  }
-                  setHover(null);
-                }}
-                style={{
-                  position: 'absolute',
-                  left: props.compact ? PLACEMENT_BOX_LEFT - 2 : PLACEMENT_BOX_LEFT,
-                  right: props.compact ? 2 : 4,
-                  top: plotTop + cy - h / 2,
-                  display: 'flex',
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: props.compact ? 6 : 8,
-                  padding: props.compact ? '4px 6px 4px 7px' : '5px 8px 5px 9px',
-                  boxSizing: 'border-box',
-                  textAlign: 'left',
-                  background: sameBandPeer ? selectSoft : own ? OWN_TINT : color.canvas,
-                  borderTop: borderSide,
-                  borderRight: borderSide,
-                  borderBottom: borderSide,
-                  borderLeft: `3px solid ${brandColorOf(it.brand)}`,
-                  borderRadius: radius.control,
-                  boxShadow: isHovered || isPinnedCard ? shadow.l2 : undefined,
-                  transition: `box-shadow ${motion.fast}ms ease, border-color ${motion.fast}ms ease, background-color ${motion.fast}ms ease`,
-                  cursor: 'pointer',
-                  opacity: dim ? (dimByLegend ? 0.3 : 0.55) : 1,
-                  font: 'inherit',
-                  zIndex: isHovered || isPinnedCard ? 4 : 2,
-                }}
-              >
+            <div
+              key={itemId}
+              ref={(el) => { boxRefs.current.set(itemId, el); }}
+              tabIndex={0}
+              data-testid="placement-box"
+              data-own={own ? 'true' : undefined}
+              aria-label={`${placementLineOf(it)}，${it.yLabel}${it.stale && it.staleWeek ? `（按最近有价：${placementBucketLabel(granularity, it.staleWeek)}）` : ''}`}
+              onMouseEnter={enterHover}
+              onMouseLeave={(ev) => leaveHover(ev.relatedTarget)}
+              onFocus={enterHover}
+              onBlur={(ev) => leaveHover(ev.relatedTarget)}
+              style={{
+                position: 'absolute',
+                left: props.compact ? PLACEMENT_BOX_LEFT - 2 : PLACEMENT_BOX_LEFT,
+                right: props.compact ? 2 : 4,
+                top: plotTop + cy - h / 2,
+                display: 'flex',
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: props.compact ? 6 : 8,
+                padding: props.compact ? '4px 6px 4px 7px' : '5px 8px 5px 9px',
+                boxSizing: 'border-box',
+                textAlign: 'left',
+                background: own ? OWN_TINT : color.canvas,
+                borderTop: borderSide,
+                borderRight: borderSide,
+                borderBottom: borderSide,
+                borderLeft: `3px solid ${brandColorOf(it.brand)}`,
+                borderRadius: radius.control,
+                boxShadow: isHovered ? shadow.l2 : undefined,
+                transition: `box-shadow ${motion.fast}ms ease, border-color ${motion.fast}ms ease, background-color ${motion.fast}ms ease`,
+                cursor: 'default',
+                opacity: dimByLegend ? 0.3 : 1,
+                font: 'inherit',
+                zIndex: isHovered ? 4 : 2,
+              }}
+            >
               <span
                 data-testid="placement-line1"
                 style={{
@@ -397,131 +322,13 @@ export default function PlacementPanel(props: {
                 }}
               >
                 <span style={{ whiteSpace: 'nowrap' }}>{it.yLabel}</span>
-                {hasMetaBadges && (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 3, flexWrap: 'wrap' }}>
-                    {sameBandPeer && peerBadgeText && (
-                      <span
-                        data-testid="placement-peer-delta"
-                        className="tnum"
-                        title={peerAbsDiff != null ? `与基准价差 ${peerAbsDiff >= 0 ? '+' : '−'}${formatPrice(Math.round(Math.abs(peerAbsDiff)), currency)}` : undefined}
-                        style={{
-                          fontSize: 10,
-                          lineHeight: '14px',
-                          fontWeight: 600,
-                          padding: '0 4px',
-                          borderRadius: 4,
-                          background: color.canvas,
-                          color: selectSoftInk,
-                          border: `1px solid ${selectAccent}`,
-                        }}
-                      >
-                        {peerBadgeText}
-                      </span>
-                    )}
-                    {/* 按最近有价摆位：旁注周次，说明这个价取自哪一周（空心点 / 虚线同义） */}
-                    {it.stale && it.staleWeek ? (
-                      <span className="tnum" style={{ fontSize: 10, lineHeight: '14px', fontWeight: 400, color: color.mute, whiteSpace: 'nowrap' }}>
-                        {placementBucketLabel(granularity, it.staleWeek)}
-                      </span>
-                    ) : null}
+                {hasStaleBadge && (
+                  <span className="tnum" style={{ fontSize: 10, lineHeight: '14px', fontWeight: 400, color: color.mute, whiteSpace: 'nowrap' }}>
+                    {placementBucketLabel(granularity, it.staleWeek!)}
                   </span>
                 )}
               </span>
-            </button>
-            {pinMode && (isHovered || isPinnedCard) && (
-              <div
-                ref={(el) => { pillRefs.current.set(itemId, el); }}
-                onMouseEnter={enterHover}
-                onMouseLeave={(ev) => leaveHover(ev.relatedTarget)}
-                onFocus={enterHover}
-                onBlur={(ev) => leaveHover(ev.relatedTarget)}
-                style={{
-                  position: 'absolute',
-                  top: plotTop + cy - h / 2 - 22,
-                  right: props.compact ? 2 : 4,
-                  zIndex: 6,
-                  paddingBottom: 4,
-                  display: 'inline-flex',
-                }}
-              >
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 2,
-                    padding: '1px 3px',
-                    height: 20,
-                    background: color.canvas,
-                    border: `1px solid ${color.hairline}`,
-                    borderRadius: radius.control,
-                    boxShadow: shadow.l2,
-                  }}
-                >
-                  {props.onFocusTrend && it.seriesKey && (
-                    <button
-                      type="button"
-                      className="lpl-placement-act-btn"
-                      data-testid="placement-focus-trend"
-                      aria-label="切品牌趋势视图"
-                      title="切品牌趋势视图"
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        props.onFocusTrend?.(it);
-                      }}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        fontSize: 10,
-                        color: selectSoftInk,
-                        background: 'transparent',
-                        border: 'none',
-                        borderRadius: 4,
-                        width: 18,
-                        height: 16,
-                        cursor: 'pointer',
-                        padding: 0,
-                      }}
-                    >
-                      <LineChartOutlined style={{ fontSize: 10 }} />
-                    </button>
-                  )}
-                  {props.onFocusTrend && it.seriesKey && (
-                    <span aria-hidden style={{ width: 1, alignSelf: 'stretch', background: color.hairline }} />
-                  )}
-                  {it.seriesKey && (
-                    <button
-                      type="button"
-                      className="lpl-placement-act-btn"
-                      data-testid="placement-hide-btn"
-                      aria-label="隐藏该产品"
-                      title="隐藏该产品"
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        if (it.seriesKey) props.onToggleHidden(it.seriesKey);
-                        setHover(null);
-                      }}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        width: 18,
-                        height: 16,
-                        color: color.mute,
-                        background: 'transparent',
-                        border: 'none',
-                        borderRadius: 4,
-                        cursor: 'pointer',
-                        padding: 0,
-                      }}
-                    >
-                      <EyeInvisibleOutlined style={{ fontSize: 10 }} />
-                    </button>
-                  )}
-                </span>
-              </div>
-            )}
-          </Fragment>
+            </div>
           );
         })}
         {items.length === 0 && (

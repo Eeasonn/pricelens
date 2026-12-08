@@ -1,9 +1,9 @@
 // ============================================================
-// 摆位小图渲染（2026-12-01）：框内两行文字（品牌 + 型号 + 配置 / 价格）、我司框描边
-// 加粗一档、缺采单列、点击 = 隐藏该产品、aria-label 按价格降序。
+// 摆位小图渲染（2026-12-01）：框内两行文字（型号 + 配置 / 价格）、我司框描边
+// 加粗一档、缺采单列、框只读悬停出详情卡（不可点击）、aria-label 按价格降序。
 // ============================================================
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import PlacementPanel, { placementAriaOf } from '../PlacementPanel';
 import type { PlacementItem, PlacementPanelModel } from '../columnsModel';
@@ -28,7 +28,7 @@ const panel: PlacementPanelModel = {
   ],
 };
 
-function renderPanel(onToggle = vi.fn(), over: { lastPricedOn?: boolean } = {}) {
+function renderPanel(over: { lastPricedOn?: boolean } = {}) {
   render(
     <PlacementPanel
       label="BrandX"
@@ -39,11 +39,9 @@ function renderPanel(onToggle = vi.fn(), over: { lastPricedOn?: boolean } = {}) 
       granularity="week"
       currency="usd"
       hiddenKeys={new Set()}
-      onToggleHidden={onToggle}
       {...over}
     />,
   );
-  return onToggle;
 }
 
 describe('PlacementPanel', () => {
@@ -78,13 +76,17 @@ describe('PlacementPanel', () => {
     expect(screen.getByTestId('placement-panel').textContent).not.toContain('该时点无价');
   });
 
-  it('点击框 = 隐藏该产品（与趋势图药丸同一行为）；悬停出悬停卡', () => {
-    const onToggle = renderPanel();
+  it('摆位框只读不可点击（悬停仍出悬停卡，点击不隐藏也不触发对标基准）', () => {
+    renderPanel();
     const [first] = screen.getAllByTestId('placement-box');
+    expect(first.tagName).not.toBe('BUTTON');
+    expect(first.style.cursor).toBe('default');
+    expect(first.getAttribute('title')).toBeNull();
     fireEvent.mouseEnter(first);
     expect(screen.getByTestId('placement-tip').textContent).toContain('2026W48');
     fireEvent.click(first);
-    expect(onToggle).toHaveBeenCalledWith('a__s');
+    expect(screen.getAllByTestId('placement-box')).toHaveLength(2);
+    expect(screen.queryByTestId('placement-ref-line')).toBeNull();
   });
 
   it('每张摆位卡不再重复渲染「价格 USD」层标题（统一由共享轴列渲染一次）', () => {

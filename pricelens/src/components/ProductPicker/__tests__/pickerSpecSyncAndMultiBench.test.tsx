@@ -106,6 +106,9 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     const mateX7 = within(mainCol).getByRole('radio', { name: /Mate X7/ });
     fireEvent.click(mateX7);
     const pop = await screen.findByTestId('recommend-popover');
+    // 顶栏与竞品行直接展示完整规格（无需悬停）
+    expect(within(pop).getByTestId('recommend-main-config').textContent).toBeTruthy();
+    expect(within(pop).getAllByTestId('recommend-config').length).toBeGreaterThanOrEqual(2);
     const toggleAll = within(pop).getByRole('button', { name: '全选对标矩阵' });
     expect(toggleAll.textContent).toBe('取消全选');
 
@@ -188,5 +191,45 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     for (const c of latestState!.mains[0].compares) {
       expect(c.romram).toBe('12+512GB');
     }
+  });
+
+  it('ES 穿戴 Watch GT 6：从 41mm 切到 46mm 时 RecommendPopover 自动弹出标「换规格」，加入后原地替换旧规格不重加同型号', async () => {
+    window.history.replaceState(null, '', '/?p=dashboard&c=ES&i=wearable&main=own-huawei-watch-gt-6__41mm');
+    mountPicker();
+    await screen.findByTestId('group-card-list');
+    fireEvent.click(screen.getAllByTestId('group-card')[0]);
+    const board = await screen.findByTestId('tier-board');
+
+    // 打开对标浮窗 → 41mm 对标均已在组内，状态标「已选」、按钮显示「已全部在组内」
+    fireEvent.click(screen.getByTestId('picker-rec-toggle'));
+    const pop41 = await screen.findByTestId('recommend-popover');
+    expect(within(pop41).getByTestId('recommend-main-config').textContent).toBe('41mm');
+    expect(within(pop41).getByTestId('recommend-apply').textContent).toBe('已全部在组内');
+    expect(within(pop41).getAllByTestId('recommend-row-status').map((el) => el.textContent)).toEqual(['已选', '已选']);
+    const specs41 = within(pop41).getAllByTestId('recommend-config').map((el) => el.textContent);
+    expect(specs41).toContain('40mm');
+    expect(specs41).toContain('41mm');
+    fireEvent.click(within(pop41).getByRole('button', { name: '关闭推荐' }));
+
+    // 切 Watch GT 6 到 46mm（未开「自动」时）→ 对标浮窗自动弹出提示，Galaxy Watch 8 44mm 标「换规格」
+    const mainCol = within(board).getAllByTestId('tier-col')[0];
+    const gt6Row = within(mainCol).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
+    fireEvent.click(within(gt6Row).getByTestId('tier-board-config-chip'));
+    const opt46 = (await screen.findAllByTestId('tier-board-config-option')).find((o) => o.textContent?.includes('46mm'))!;
+    fireEvent.click(opt46);
+
+    const pop46 = await screen.findByTestId('recommend-popover');
+    expect(within(pop46).getByTestId('recommend-main-config').textContent).toBe('46mm');
+    const specs46 = within(pop46).getAllByTestId('recommend-config').map((el) => el.textContent);
+    expect(specs46).toContain('44mm');
+    expect(within(pop46).getAllByTestId('recommend-row-status').map((el) => el.textContent)).toContain('换规格');
+    expect(within(pop46).getByTestId('recommend-apply').textContent).toBe('加入 1 款');
+
+    // 点击「加入 1 款」→ 组内 Galaxy Watch 8 从 40mm 原地替换为 44mm，顶栏仍是 3 枚芯片（不重加同型号）
+    fireEvent.click(within(pop46).getByTestId('recommend-apply'));
+    await waitFor(() => expect(screen.queryByTestId('recommend-popover')).toBeNull());
+    const chipConfigs = screen.getAllByTestId('draft-chip-config').map((el) => el.textContent);
+    expect(chipConfigs).toEqual(['46mm', '41mm', '44mm']);
+    expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
   });
 });
