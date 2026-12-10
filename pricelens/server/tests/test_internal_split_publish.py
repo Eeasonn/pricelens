@@ -216,11 +216,11 @@ class DashboardPublishMaterializationTest(unittest.TestCase):
         self.assertEqual(len(pura_fact), 1)
         self.assertAlmostEqual(pura_fact[0]['p'], 2888.0)
 
-        # 穿戴 46mm：网络制式拼入筛选末层 romram（46mm / 蓝牙、46mm / eSIM），次级配置 color 仅留材质
+        # 穿戴 46mm：网络制式与材质全部扁平化拼入筛选末层 romram（46mm / 蓝牙 / 氟橡胶、46mm / eSIM / 钛金属），不再拆次级配置 color
         wear_skus = [p for p in pack['dims']['product'] if p['model_name'] == 'Watch GT 5']
         self.assertEqual(len(wear_skus), 2)
-        self.assertEqual({p['romram'] for p in wear_skus}, {'46mm / 蓝牙', '46mm / eSIM'})
-        self.assertEqual({p['color'] for p in wear_skus}, {'氟橡胶', '钛金属'})
+        self.assertEqual({p['romram'] for p in wear_skus}, {'46mm / 蓝牙 / 氟橡胶', '46mm / eSIM / 钛金属'})
+        self.assertEqual({p['color'] for p in wear_skus}, {'—'})
 
         # ZIP 包校验
         zbytes, fname, zmanifest = dashboard_publish.export_dashboard_zip_bytes(work_tables, operator='tester')

@@ -102,14 +102,14 @@ class Cutover20261210Test(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_wearable_network_in_last_picker_tier_and_material_only_secondary(self):
-        """穿戴网络制式拼入末层 romram（如 46mm / LTE），次级配置 color 仅留材质；平板仍保持内存/柔光屏 + 次级网络制式。"""
+        """穿戴网络制式与材质、平板网络制式统一拼入末层 romram，前端不再展示独立次级配置胶囊（color 恒为 '—'）。"""
         self.assertEqual(
             pack_builder.display_romram_of('穿戴', ['46mm', '', '', ''], ('LTE', '钛金属')),
-            '46mm / LTE',
+            '46mm / LTE / 钛金属',
         )
         self.assertEqual(
             pack_builder.display_color_of('穿戴', ('LTE', '钛金属')),
-            '钛金属',
+            '—',
         )
         self.assertEqual(
             pack_builder.display_romram_of('穿戴', ['40mm', '', '', ''], ('蓝牙', '')),
@@ -119,14 +119,14 @@ class Cutover20261210Test(unittest.TestCase):
             pack_builder.display_color_of('穿戴', ('蓝牙', '')),
             '—',
         )
-        # 平板不把网络制式拼到 romram，仍放在 color（次级筛选）
+        # 平板网络制式同样拼到 romram 末层，不再拆分独立次级配置
         self.assertEqual(
             pack_builder.display_romram_of('平板', ['12+256GB', '柔光屏', '', ''], ('WiFi', '')),
-            '12+256GB / 柔光屏',
+            '12+256GB / 柔光屏 / WiFi',
         )
         self.assertEqual(
             pack_builder.display_color_of('平板', ('WiFi', '')),
-            'WiFi',
+            '—',
         )
 
     def test_raw_cleaner_strict_spec_columns_and_china_jd(self):
@@ -273,8 +273,8 @@ class Cutover20261210Test(unittest.TestCase):
         self.assertEqual(cn_region[0]['currency'], 'CNY')
 
         wear_skus = [p for p in pack['dims']['product'] if p['industry'] == 'wearable']
-        self.assertEqual({p['romram'] for p in wear_skus}, {'46mm / LTE', '46mm / 蓝牙'})
-        self.assertEqual({p['color'] for p in wear_skus}, {'钛金属', '铝合金'})
+        self.assertEqual({p['romram'] for p in wear_skus}, {'46mm / LTE / 钛金属', '46mm / 蓝牙 / 铝合金'})
+        self.assertEqual({p['color'] for p in wear_skus}, {'—'})
         self.assertFalse(any(p['industry'] in ('iot', 'pc') for p in pack['dims']['product']))
 
         # 6. 发布看板快照：看板价格表不含任何版本/采信/颜色/店铺列

@@ -114,16 +114,23 @@ const groups: ColumnGroup[] = [
   { key: 'brand|APPLE', label: 'Apple', brand: 'APPLE', sels: [{ modelId: 'm-apple-b', romram: '12GB+256GB', skuIds: [], platform: null }] },
 ];
 
-type StubChartProps = { brush?: [number, number] | null; onBrushChange?: (r: [number, number] | null, clear?: boolean) => void };
+type StubChartProps = {
+  brush?: [number, number] | null;
+  onBrushChange?: (r: [number, number] | null, clear?: boolean) => void;
+  timeTrackSlot?: import('react').ReactNode;
+};
 vi.mock('../Chart', () => ({
   // 2026-12-02：页面层从 Chart 导入列顶悬停带高度（桩里补上，保持真实公式）
   tipTopBandHeightOf: (rows: number) => 44 + 18 * Math.max(1, rows),
   default: (p: StubChartProps) => (
-    <div
-      data-testid="stub-chart"
-      data-brush={p.brush ? `${p.brush[0]}..${p.brush[1]}` : ''}
-      onClick={() => p.onBrushChange?.([1, 3])}
-    />
+    <>
+      <div
+        data-testid="stub-chart"
+        data-brush={p.brush ? `${p.brush[0]}..${p.brush[1]}` : ''}
+        onClick={() => p.onBrushChange?.([1, 3])}
+      />
+      {p.timeTrackSlot}
+    </>
   ),
 }));
 

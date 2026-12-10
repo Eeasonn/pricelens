@@ -75,7 +75,7 @@ vi.mock('../Chart', async () => {
     default: (props: Record<string, unknown>) => {
       const id = React.useRef<number>(harness.nextId++);
       harness.byId.set(id.current, props);
-      return null;
+      return (props.timeTrackSlot as import('react').ReactNode) ?? null;
     },
   };
 });

@@ -825,7 +825,11 @@ export function PickerPanel({
   };
 
   // ---- 编辑态动作（主视觉牵引到纯手动平权勾选；支持工具行「自动选中对标」与每品行内双向 +对标/✓对标） ----
-  /** 把对标竞品作为普通手动选品并入草稿（同型号原地升级配置，不产生 auto 复活锁） */
+  /** 把对标竞品作为普通手动选品并入草稿：
+   *  2026-12-10 修复对标互斥 Bug：多款我司产品对标同一竞品的不同规格时（如 Watch GT 7 Pro 对标
+   *  Galaxy Watch 9 44mm/蓝牙、Watch GT 7 对标 40mm/LTE），按「型号+规格」追加去重、绝不覆盖
+   *  仍被其他已选产品引用的对标规格；仅当同型号在组内有且仅有一条「已不再被任何已选产品对标」的
+   *  旧规格（例如单品从 41mm 切到 46mm 后遗留的旧对标）时，才原地替换为新对标规格。 */
   const mergeBenchmarksIntoDraft = (d: Draft, benchSels: readonly ProductSelection[], sourceSel?: ProductSelection): Draft => {
     let main = d.main;
     const comps = [...d.comps];
@@ -839,14 +843,19 @@ export function PickerPanel({
         src[sk] = 'manual';
       }
     }
+    const allSources = [main, ...comps].filter((s): s is ProductSelection => s != null);
+    const neededBenchKeys = new Set<string>();
+    for (const s of allSources) {
+      for (const b of groupsFromBenchmark([s], countryCode)) neededBenchKeys.add(selKey(b));
+    }
     const mainKey = main ? selKey(main) : null;
     for (const b of benchSels) {
       const bk = selKey(b);
       if ((mainKey && bk === mainKey) || comps.some((c) => selKey(c) === bk)) continue;
-      // 若同型号在组内已手动多选了 ≥2 个规格，则直接追加新对标规格不破坏多选；单规格时原地升级为新对标规格
       const sameIndices = comps.reduce<number[]>((acc, c, idx) => (c.modelId === b.modelId ? [...acc, idx] : acc), []);
-      if (sameIndices.length === 1 && !(main && main.modelId === b.modelId)) {
-        const sameIdx = sameIndices[0];
+      const orphanIndices = sameIndices.filter((idx) => !neededBenchKeys.has(selKey(comps[idx])));
+      if (sameIndices.length === 1 && orphanIndices.length === 1 && !(main && main.modelId === b.modelId)) {
+        const sameIdx = orphanIndices[0];
         const oldKey = selKey(comps[sameIdx]);
         delete src[oldKey];
         comps[sameIdx] = { ...b };

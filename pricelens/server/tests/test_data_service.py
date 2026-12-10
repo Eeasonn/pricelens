@@ -318,9 +318,9 @@ class PackBuilderTest(TempDataTest):
         self.assertIn(s25p, prods)
         self.assertNotEqual(prods[s25]['model_id'], prods[s25p]['model_id'])
         tabs = [p for p in prods.values() if p['model_name'] == "MatePad 11.5'"]
-        self.assertEqual(sorted(p['romram'] for p in tabs), ['8+256GB', '8+256GB / 柔光屏'])
+        self.assertEqual(sorted(p['romram'] for p in tabs), ['8+256GB / WiFi', '8+256GB / 柔光屏 / WiFi'])
         self.assertEqual(len({p['sku_id'] for p in tabs}), 2)
-        self.assertEqual({p['color'] for p in tabs}, {'WiFi'})
+        self.assertEqual({p['color'] for p in tabs}, {'—'})
         p = prods['own-huawei-pura-80__12-256gb__x']
         self.assertEqual((p['cat1'], p['cat2'], p['series'], p['is_own']), ('12+256GB', '', 'Pura', True))
         self.assertEqual((p['first_week'], p['last_week'], p['launch_date']), ('202646', '202648', '2026-11-11'))

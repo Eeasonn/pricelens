@@ -229,7 +229,7 @@ vi.mock('../Chart', async (importOriginal) => {
     // 默认导出换成捕获桩（PriceTrend / ColumnsView 接线断言用）；真实组件经 __RealChart__ 取
     default: (p: Record<string, unknown>) => {
       harness.chartProps.push(p);
-      return null;
+      return (p.timeTrackSlot as ReactElement | null | undefined) ?? null;
     },
     __RealChart__: real.default,
   };
@@ -405,41 +405,15 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
     harness.chartProps = [];
   });
 
-  it('可见列 ≥ 2：每列钉列顶带（tipBand top，行数 ≥ 1）；图上不出价差列（2026-12-02 品牌显示下删除），明细每列默认基准 = 该列第一个产品（E2）', async () => {
+  it('可见列 ≥ 2：每列数值卡统一固定于图下方（tipBand bottom）；共享 Y 轴顶边与图顶齐平；图上不出价差列，明细每列默认基准 = 该列第一个产品（E2）', async () => {
     const tableGroups: { key: string; mainKey: string | null }[] = [];
     render(<SlotUiProvider><ColumnsView groups={groups} onSeriesWindow={(g) => { tableGroups.length = 0; tableGroups.push(...g.map((x) => ({ key: x.id, mainKey: x.mainKey }))); }} /></SlotUiProvider>);
     await waitFor(() => expect(harness.chartProps.length).toBeGreaterThan(0));
-    const bandProps = harness.chartProps.filter((p) => p.tipBand === 'top');
+    const bandProps = harness.chartProps.filter((p) => p.tipBand === 'bottom');
     expect(bandProps.length).toBeGreaterThanOrEqual(2);
-    // 2026-12-04（Eason「卡片高度要自适应，可以再小一点」）：卡片行数不再由布局层按「列宽 − 300」
-    // 估折行后传入，而是每张图按真实卡宽精算后经 onTipBandRows 回传；tipBandRows 是回传的最大值
-    //（带位行数，首帧还没有列回传 = 0）——2026-12-04 审计 B-13：带位各列统一、卡片各自定高
-    for (const p of bandProps) {
-      expect(p.tipBandRows).toBe(0);
-      expect(typeof p.onTipBandRows).toBe('function');
-    }
-    // 共享 Y 轴刻度跟着回传的最大行数下移：两列分别报 2 行 / 5 行 → 轴按 5 行（44 + 18×5）
-    const axisTopBefore = harness.axisProps[harness.axisProps.length - 1]?.panelGridTop as number;
-    const [colA, colB] = bandProps;
-    act(() => {
-      (colA.onTipBandRows as (r: number) => void)(2);
-      (colB.onTipBandRows as (r: number) => void)(5);
-    });
-    const axisTopAfter = harness.axisProps[harness.axisProps.length - 1]?.panelGridTop as number;
-    // 回传前按 0 行兜底（44 + 18×1）；回传后 = 44 + 18×5
-    expect(axisTopAfter - axisTopBefore).toBe(18 * 4);
-    // B-13（25956d1 回归）：两列回传 2 / 5 行后，两列拿到的带位行数都是 5——绘图区顶边与共享 Y 轴
-    // 刻度逐像素对上；此前每列只按自己的行数定占位高，2 行的那列比轴高出 18 × 3 = 54px
-    const tail = harness.chartProps.filter((p) => p.tipBand === 'top').slice(-2);
-    expect(tail.map((p) => p.tipBandRows)).toEqual([5, 5]);
-    act(() => {
-      (colB.onTipBandRows as (r: number) => void)(1);
-    });
-    const axisTopMin = harness.axisProps[harness.axisProps.length - 1]?.panelGridTop as number;
-    expect(axisTopMin - axisTopBefore).toBe(18 * (2 - 1)); // 取各列最大：2 行
-    // 品牌显示下图上只有价格：不传价差基准 → 卡片不出价差列、没有基准线量尺。2026-12-03 Eason
-    // 「区间模式在产品组 / 品牌 / 合并都要生效」：读数方式照传（三种模式共用会话态），
-    // 量尺用 rangeRuler=false 显式关掉（每条线的变化写进各自名称药丸）
+    // 2026-12-10 统一底部卡片：不再在图顶预留卡片占位带，共享 Y 轴顶边与各列图顶直接对齐（panelGridTop = 32）
+    const axisTop = harness.axisProps[harness.axisProps.length - 1]?.panelGridTop as number;
+    expect(axisTop).toBe(32);
     expect(bandProps.every((p) => p.tipDiffBaseKey == null && p.rulerKey == null)).toBe(true);
     expect(bandProps.every((p) => p.rangeMode === 'extreme' && typeof p.onRangeMode === 'function' && p.rangeRuler === false)).toBe(true);
     // E2：明细每列默认基准 = 该列（可见）第一个产品
@@ -485,12 +459,12 @@ describe('第六轮 E6+E2：分列视图（品牌）', () => {
     expect(screen.getByTestId('column-hide-brand|HUAWEI').getAttribute('aria-label')).toBe('隐藏该列');
   });
 
-  it('隐藏到只剩 1 列：该列改为图内跟随鼠标浮卡（tipBand 撤销）；图例标「隐藏 1 图」并可在图例恢复；最后一张隐藏按钮禁用', async () => {
+  it('隐藏到只剩 1 列：仍保持底部固定数值卡（tipBand bottom）；图例标「隐藏 1 图」并可在图例恢复；最后一张隐藏按钮禁用', async () => {
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
     fireEvent.click(screen.getByTestId('column-hide-brand|HUAWEI'));
     await waitFor(() => {
-      const alive = harness.chartProps.filter((p) => p.tipBand === undefined && typeof p.windowKey === 'string' && String(p.windowKey).split(':').length >= 3);
+      const alive = harness.chartProps.filter((p) => p.tipBand === 'bottom' && typeof p.windowKey === 'string' && String(p.windowKey).split(':').length >= 3);
       expect(alive.length).toBeGreaterThan(0);
     });
     expect(screen.queryByTestId('columns-show-all')).toBeNull();
@@ -573,20 +547,13 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     const kids = Array.from(track.children);
     expect(kids.length).toBe(2);
     for (const k of kids) expect(k.querySelector('[data-testid^="panel-hide-"]')).toBeTruthy();
-    // 在齿轮取消「分图 Y 轴拉齐」后，左共享轴列隐藏，「轴同步」切回轨道左下角浮动停靠位：
-    // 滚离卡片贴左缘 → 淡出不可点，滚回 → 淡入
+    // 在齿轮取消「分图 Y 轴拉齐」后，左共享轴列隐藏，「轴同步」内联停在首张面板的时间轨左侧（不遮挡底部数值卡）
     fireEvent.click(screen.getByRole('button', { name: '图表显示设置' }));
     const yAlignCb = await screen.findByLabelText('分图 Y 轴拉齐');
     fireEvent.click(yAlignCb);
     await waitFor(() => expect(screen.queryByTestId('split-shared-y-axis')).toBeNull());
-    track.scrollLeft = 300;
-    fireEvent.scroll(track);
-    await waitFor(() => expect(screen.getByTestId('axis-sync-dock').style.opacity).toBe('0'));
-    expect(screen.getByTestId('axis-sync-dock').style.pointerEvents).toBe('none');
-    track.scrollLeft = 0;
-    fireEvent.scroll(track);
-    await waitFor(() => expect(screen.getByTestId('axis-sync-dock').style.opacity).toBe('1'));
-    expect(screen.getByTestId('axis-sync-dock').style.pointerEvents).toBe('auto');
+    const inlineDock = await screen.findByTestId('axis-sync-dock');
+    expect(kids[0].contains(inlineDock)).toBe(true);
     cleanup();
     harness.chartProps = [];
 

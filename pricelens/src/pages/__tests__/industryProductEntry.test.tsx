@@ -829,8 +829,8 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     await waitFor(() => expect(screen.queryByTestId('columns-view')).toBeNull());
   });
 
-  itApp('分列视图：每列顶部一张固定悬停卡（未悬停 = 最新一周），列内产品按价格从高到低；卡头不再有来源标签', async () => {
-    // jsdom 无布局：给 Chart 一个固定宽度（与 chartTestUtils 同款 RO 桩），分列图才有几何、列顶带才渲染
+  itApp('分列视图：每列下方一张统一固定数值卡（未悬停 = 最新一周），列内产品按价格从高到低；卡头不再有来源标签', async () => {
+    // jsdom 无布局：给 Chart 一个固定宽度（与 chartTestUtils 同款 RO 桩），分列图才有几何、底部固定卡才渲染
     class ROStub {
       cb: ResizeObserverCallback;
       constructor(cb: ResizeObserverCallback) { this.cb = cb; }
@@ -845,7 +845,7 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
       clickSegmented(screen.getByTestId('chart-display-basis'), '品牌');
       await screen.findByTestId('columns-view');
       await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBeGreaterThanOrEqual(2));
-      const bands = await screen.findAllByTestId('tip-top-band', {}, { timeout: 8000 });
+      const bands = await screen.findAllByTestId('tip-bottom-band', {}, { timeout: 8000 });
       expect(bands.length).toBe(screen.getAllByTestId('columns-card').length);
       for (const band of bands) {
         const prices = within(band).getAllByTestId('tip-row').map((r) => Number(r.getAttribute('data-price')));
@@ -882,17 +882,17 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
     fireEvent.click(option!);
   };
 
-  itApp('第六轮 E5/E3/E4：合并图回到跟随鼠标的图内浮卡（无列顶带）；卡头右上角币种、数字统一 12、数值右对齐、周环比无底色', async () => withRO(async () => {
+  itApp('2026-12-10 统一底部卡片：合并图也统一固定在图下方（无列顶带）；卡头右上角币种、数字统一 12、数值右对齐、周环比无底色', async () => withRO(async () => {
     window.history.replaceState(null, '', '/?p=dashboard&main=own-huawei-pura-90s-pro-max__12%2B256GB');
     render(<App />);
     // 等几何就绪（DOM 刻度格出现）
     await waitFor(() => expect(document.querySelectorAll('div.tnum').length).toBeGreaterThan(0), { timeout: 8000 });
-    // 列顶固定带撤出合并图（Eason 第六轮 E5：改回跟随鼠标浮卡）
+    // 列顶固定带退役，统一落在图下方 tip-bottom-band
     expect(screen.queryByTestId('tip-top-band')).toBeNull();
-    // 悬停合并图：浮卡经 portal 出现在 document.body
+    expect(await screen.findByTestId('tip-bottom-band', {}, { timeout: 8000 })).toBeTruthy();
+    // 悬停合并图：底部固定卡切换到悬停周
     const pill = (await screen.findAllByTestId('name-pill-text', {}, { timeout: 8000 }))[0];
     const chartRoot = pill.closest('button')!.parentElement!.parentElement!;
-    // 使用 800px 命中窗口末端有数周（2026W48）：去品牌冗余留白后绘图区左扩，旧 400px 坐标恰好落入 2026W43 无采数周
     fireEvent.mouseMove(chartRoot, { clientX: 800, clientY: 300 });
     const row = await waitFor(() => {
       const el = document.querySelector('[data-testid="tip-row"]');

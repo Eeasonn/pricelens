@@ -79,7 +79,7 @@ vi.mock('../Chart', () => ({
   tipTopBandHeightOf: (rows: number) => 44 + 18 * Math.max(1, rows),
   default: (p: Record<string, unknown>) => {
     harness.chartProps.push(p);
-    return null;
+    return (p.timeTrackSlot as ReactElement | null | undefined) ?? null;
   },
 }));
 

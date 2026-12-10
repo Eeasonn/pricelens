@@ -1069,8 +1069,8 @@ describe('真实数据快照（ingest 2026-10-20）', () => {
     // 窗口 202601..202609 落在 dim_time 实际月份 202605..202609，五个桶全部有值。
     const modelIdOf = (skuId: string): string => skuId.split('__')[0];
     const normRom = (s: string): string => s.replace(/\s+/g, '');
-    const ownSku = dimProduct.find((p) => p.is_own && normRom(p.romram) === '12+256GB')!;
-    const compSku = dimProduct.find((p) => !p.is_own && normRom(p.romram) === '12+256GB')!;
+    const ownSku = dimProduct.find((p) => p.industry === 'phone' && p.is_own && normRom(p.romram) === '12+256GB')!;
+    const compSku = dimProduct.find((p) => p.industry === 'phone' && !p.is_own && normRom(p.romram) === '12+256GB')!;
     const series = buildSeries({
       groups: [
         { modelId: modelIdOf(ownSku.sku_id), romram: ownSku.romram, skuIds: [ownSku.sku_id], isOwn: true },

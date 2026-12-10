@@ -252,9 +252,9 @@ describe('区间选择升级（多系列汇总卡 / 切换基准线 / 拖拽句�
     fireEvent.click(rows[1]);
     expect({ side: card.getAttribute('data-side'), left: card.style.left, top: card.style.top, width: card.style.width }).toEqual(posBefore);
 
-    // 先把鼠标放到绘图区第 2 列触发 tip-main，再移入区间摘要卡 -> tip-main 消失且不透传
+    // 2026-12-10 区间模式冻结悬停：鼠标移入绘图区或区间摘要卡都不再弹出单周浮卡 tip-main
     fireEvent.mouseMove(container.firstElementChild!, { clientX: 430, clientY: 180 });
-    expect(document.querySelector('[data-testid="tip-main"]')).toBeTruthy();
+    expect(document.querySelector('[data-testid="tip-main"]')).toBeNull();
     fireEvent.mouseEnter(card);
     fireEvent.mouseMove(card, { clientX: 430, clientY: 180 });
     expect(document.querySelector('[data-testid="tip-main"]')).toBeNull();

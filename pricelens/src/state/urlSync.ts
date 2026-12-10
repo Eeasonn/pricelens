@@ -211,8 +211,9 @@ export function productSelectionOfSeriesKey(key: string, countryCode: string = g
   const modelId = key.slice(0, sep);
   const rom = key.slice(sep + 2);
   // 查询串里没编码的 + 会被读成空格（手敲 / 被中间环节解码过的链接）：'12 256GB' 也按 '12+256GB' 去对，
-  // 否则对不上就落到该型号的另一个配置（2026-12-04 审计 E-25）
-  const romVariants = new Set([norm(rom), norm(rom.replace(/\s+/g, '+'))]);
+  // 2026-12-10 扁平化后配置含空格分隔的「 / WiFi」（如 '4+256GB / WiFi'），只替换数字间空格为 '+'，
+  // 避免把 '/' 两侧空格误改成 '+/+' 导致对不上原配置（2026-12-04 审计 E-25）。
+  const romVariants = new Set([norm(rom), norm(rom.replace(/(\d)\s+(\d)/g, '$1+$2')), norm(rom.replace(/\s+/g, '+'))]);
   const row = dimProduct.find(
     (p) => p.sku_id.startsWith(modelId + '__') && romVariants.has(norm(p.romram)) && p.countries.includes(countryCode),
   );

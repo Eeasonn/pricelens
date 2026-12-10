@@ -235,9 +235,10 @@ export const BREAK_PX = 24;
 
 /** 步长滞回区间（第十一轮）：沿用上一次步长所能接受的格数范围，出界才换档。
  *  换档（步长翻倍 → 格数腰斩 → 图高突跳）只应发生在数据跨度实质变化时，
- *  不应被窗口平移/一周价格漂移触发。第十二轮随 TARGET_CELLS 5 调整为 5~9
- *  （就近档典型落在 3~8 格：允许细档沿用到 9 格才换档；缩侧 <5 即重拟合）。 */
-export const STICKY_MIN_CELLS = 5;
+ *  不应被窗口平移/一周价格漂移触发。2026-12-10 收紧上下外缘垫（4% / 2.5%）后
+ *  紧凑曲线自然落在 4~8 格，下限随 MIN_CELLS 对齐为 4（允许 4~9 格沿用原步长，
+ *  避免周→季切换时因 4 格低于旧下限 5 而翻到细档拉高图体）。 */
+export const STICKY_MIN_CELLS = 4;
 export const STICKY_MAX_CELLS = 9;
 
 // ---------------- 钉顶卡片（第三轮 = 常驻图例卡）几何 ----------------
@@ -566,11 +567,10 @@ export function computeYAxis(params: {
   //      向上取整会把拖到的上限又顶回原位（拖了没动，真机验收发现）
   const dataBounds = [axisMinU, ...validCuts, axisMaxU];
   const innerPad = interval0 * 0.6;
-  // 外缘垫演进：6% → 上下 9% → 上 14%（同日两次反馈）→ 上 18% / 下 9%
-  // （2026-11-17 Eason 三次反馈「增大图表上方的空白空间，让用户更倾向于在上面显示」
-  // ——卡片恒十字右上、靠上方白带展开不压线；下侧 9% 不变）
-  const padLo = yMinOv != null ? 0 : -rawSpanU * 0.09;
-  const padHi = yMaxOv != null ? 0 : -rawSpanU * 0.18;
+  // 外缘垫演进（2026-12-10 Eason）：数值卡片已统一放图下方，顶部无需再为浮卡预留 18% 白带；
+  // 激进收紧至上 2.5% / 下 4%，消除曲线顶缘上方的大片空白。
+  const padLo = yMinOv != null ? 0 : -rawSpanU * 0.04;
+  const padHi = yMaxOv != null ? 0 : -rawSpanU * 0.025;
   const segDomains: { min: number; max: number }[] = [];
   for (let i = 0; i < dataBounds.length - 1; i++) {
     const lo = dataBounds[i] + (i === 0 ? padLo : innerPad);
@@ -578,31 +578,28 @@ export function computeYAxis(params: {
     segDomains.push({ min: lo, max: hi });
   }
   const pseudoSpan0 = segDomains.reduce((acc, d) => acc + (d.max - d.min), 0);
-  // 外缘吸附评估：给定步长做"最下段.min 向下取整格、最上段.max 向上撑满整格"，
-  // 返回吸附后的伪跨度与格数。顶格锚点 = 单段时取吸附后的底（全域保持整格数，两端刻度都顶边）；
-  // 多段时取末段自身下缘（与旧实现一致）。中段域不变，伪跨度按首末差值修正。
-  // 第一百六十六轮：该侧有用户限位时不做外缘吸附——用户值即整格边界（提交侧
-  // 已按 interval 吸附），吸附反而会把拖到的值顶回去（见 segDomains 处注）
   const snapWith = (cand: number): { lo: number; hi: number; pseudoSpan: number; cells: number } => {
     const first = segDomains[0];
     const last = segDomains[segDomains.length - 1];
     const lo = yMinOv != null ? Math.max(0, first.min) : Math.max(0, Math.floor(first.min / cand) * cand);
     const anchorMin = segDomains.length === 1 ? lo : last.min;
-    const hi = yMaxOv != null ? last.max : anchorMin + cand * Math.ceil((last.max - anchorMin) / cand - 1e-9);
+    const fullHi = anchorMin + cand * Math.ceil((last.max - anchorMin) / cand - 1e-9);
+    // 顶部激进收紧（2026-12-10 Eason）：若向上整格吸附在数据顶上留下 >35% 步长的空白（如 1027 被拉到 1200），
+    // 按 1/4 步长紧贴收口，同时维持主刻度按 cand 等距排布。
+    const tightStep = cand / 4;
+    const tightHi =
+      yMaxOv != null
+        ? last.max
+        : fullHi - last.max > cand * 0.35
+          ? Math.min(fullHi, anchorMin + tightStep * Math.ceil((last.max - anchorMin) / tightStep - 1e-9))
+          : fullHi;
+    const hi = tightHi;
     // 两端向外吸附扩展都使跨度变大（底缘下移 + 顶缘上移）
     const pseudoSpan = pseudoSpan0 + (first.min - lo) + (hi - last.max);
     return { lo, hi, pseudoSpan, cells: clampInt(pseudoSpan / cand, MIN_CELLS, MAX_CELLS) };
   };
-  // 步长选择（第十一轮）：就近档为基准；上一次的步长若仍能给出 STICKY 区间内的格数则沿用——
-  // 窗口平移/一周价格漂移只改变吸附格数（±46px 一档），不再触发步长换档
-  // （换档 = 步长翻倍 + 格数腰斩 = 图高突跳的根源，第十轮用户反馈即此）。
-  // 断轴时步长不细于连续轴档位（第二十二轮）：压缩只回收空白像素；若放任伪跨度变小
-  // 让就近档随之变细（100→50），格数反而 4.65→7.33、图高比不压缩还多 208px，
-  // 且 K 缩写下 1050/1100/1150 三个刻度全部塌缩成「1.1K」。intervalCont 复现不压缩
-  // （单段）的伪跨度 = 全域 ±6% 外缘，与断轴档取更粗者。
-  // （步长比较/吸附/滞回全部发生在 USD 空间；本币步长只在出口 tierLocal 换算一次）
   const intervalRaw = niceStep(pseudoSpan0 / TARGET_CELLS);
-  const intervalCont = niceStep((rawSpanU * 1.27) / TARGET_CELLS); // 上 18%+下 9% 外缘垫复现（2026-11-17 同步）
+  const intervalCont = niceStep((rawSpanU * 1.065) / TARGET_CELLS);
   // 冻结自适应（第一百六十八轮）：步长直接沿用冻结值，不再选档、不再滞回
   let interval = params.freeze ? params.freeze.intervalUsd : segDomains.length > 1 ? Math.max(intervalRaw, intervalCont) : intervalRaw;
   let snapped = snapWith(interval);

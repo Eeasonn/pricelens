@@ -224,7 +224,7 @@ describe('2026-12-08 显示不下治理回归', () => {
   it('ProductCascade cascadeFrameOf 与 GroupCardList ConfigChip：去 104px/36px 死锁，平板与穿戴不截断', () => {
     const wearableTree = buildProductTree('wearable', 'RU');
     const tabletTree = buildProductTree('tablet', 'RU');
-    const noVerTree: BrandNode[] = wearableTree.map((b) => ({
+    const shortTree: BrandNode[] = wearableTree.map((b) => ({
       ...b,
       series: b.series.map((s) => ({
         ...s,
@@ -232,14 +232,15 @@ describe('2026-12-08 显示不下治理回归', () => {
           ...m,
           romrams: m.romrams.map((r) => ({
             ...r,
+            romram: '42mm',
             colors: r.colors.map((c) => ({ ...c, color: '—' })),
-            selectableColors: r.selectableColors.map((c) => ({ ...c, color: '—' })),
+            selectableColors: [],
           })),
         })),
       })),
     }));
-    // 带钛金属等版本标签的穿戴树第 4 列宽应高于去掉版本词时的保底宽
-    expect(cascadeFrameOf(wearableTree, 'usd').romram).toBeGreaterThan(cascadeFrameOf(noVerTree, 'usd').romram);
+    // 2026-12-10 扁平化后材质与网络制式拼入最后一层配置（无独立次级配置），第 4 列宽应随完整配置名自适应拉宽
+    expect(cascadeFrameOf(wearableTree, 'usd').romram).toBeGreaterThan(cascadeFrameOf(shortTree, 'usd').romram);
 
     // 列表模式下不锁 contain: inline-size，ConfigChip 按钮不再限制 104px / flexShrink 1000
     window.history.replaceState(null, '', '/?p=dashboard&c=RU&i=tablet');

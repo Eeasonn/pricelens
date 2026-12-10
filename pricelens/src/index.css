@@ -887,6 +887,13 @@ button.lpl-map-card:hover {
 .lpl-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lpl-picker-row { transition: background 160ms ease; }
 .lpl-picker-row:hover { background: #f5f5f5; }
+.lpl-tier-tail { position: relative; display: inline-flex; align-items: center; justify-content: flex-end; flex-shrink: 0; }
+.lpl-tier-tail-price { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; transition: opacity 110ms ease; }
+.lpl-tier-tail-bench { position: absolute; right: 0; top: 50%; transform: translateY(-50%); opacity: 0; pointer-events: none; transition: opacity 110ms ease; }
+.lpl-picker-row.has-bench-swap:hover .lpl-tier-tail-price,
+.lpl-picker-row.has-bench-swap:focus-within .lpl-tier-tail-price { opacity: 0; pointer-events: none; }
+.lpl-picker-row.has-bench-swap:hover .lpl-tier-tail-bench,
+.lpl-picker-row.has-bench-swap:focus-within .lpl-tier-tail-bench { opacity: 1; pointer-events: auto; }
 .lpl-cascade-row { transition: background 160ms ease; }
 .lpl-cascade-row:hover { background: #f5f5f5; }
 .lpl-cascade-row[aria-selected='true']:hover { background: #e8f1ff; }

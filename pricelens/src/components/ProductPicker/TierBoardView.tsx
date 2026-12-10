@@ -35,8 +35,18 @@ import PickerListScrollBar from './PickerListScrollBar';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 export const COMP_PAGE_SIZE = G.tierCols - 1; // 竞品每页 2 列（主列固定占第 3 列）
-/** 左侧固定档位轴列宽（容纳 Checkbox + 档位区间如 800~1000 / 1000~1500 / 暂无现价，零截断） */
-const AXIS_W = 98;
+/** 左侧固定档位轴列宽（2026-12-10 Eason：收窄档位列、去掉数量、区间按 ~ 换行显示，把横向宽度让给品牌列） */
+const AXIS_W = 62;
+
+/** 档位区间紧凑换行文本（如 300~400 → 300~ / 400；暂无现价 → 暂无 / 现价；600+ 保持单行） */
+function axisBandLines(label: string): [string, string?] {
+  const tilde = label.indexOf('~');
+  if (tilde > 0 && tilde < label.length - 1) {
+    return [`${label.slice(0, tilde + 1)}`, label.slice(tilde + 1)];
+  }
+  if (label === '暂无现价') return ['暂无', '现价'];
+  return [label];
+}
 
 /** 该产业全部「型号 × 配置」看板行（现价 / 落档取自 currentPricesByGroup），按型号归组 */
 export function boardModelsOf(byGroup: ReadonlyMap<string, GroupPriceEntry>, countryCode: string, industry: Industry): BoardModel[] {
@@ -551,6 +561,7 @@ export default function TierBoardView({
       : rowBench.length > 0
         ? `点击取消对标竞品：${benchNames(rowBench)}`
         : '';
+    const hasBenchSwap = Boolean(onBringBenchmarks && rowBench.length > 0);
     return (
       <div
         key={row.model.modelId}
@@ -561,7 +572,7 @@ export default function TierBoardView({
         data-selected={rowSelected ? 'true' : undefined}
         data-col={colIndex}
         tabIndex={0}
-        className="lpl-picker-row"
+        className={hasBenchSwap ? 'lpl-picker-row has-bench-swap' : 'lpl-picker-row'}
         onClick={toggle}
         onKeyDown={(e) => {
           // 只处理行自己的按键：行内嵌套的勾选框 / 配置 chip 各自响应自己的（焦点在 chip 上按回车是
@@ -579,73 +590,6 @@ export default function TierBoardView({
         <Tooltip title={`${row.model.name}${specText ? ` ${specText}` : ''}${isMatrix && matrixConfigText ? ` · 对标 ${matrixConfigText}` : ''}`} mouseEnterDelay={0.5}>
           <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: rowSelected ? 600 : 400, color: color.ink }}>{displayNameOf(row.model.name, names)}</span>
         </Tooltip>
-        {onBringBenchmarks && rowBench.length > 0 && (
-          missingBench.length > 0 ? (
-            <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-              <button
-                type="button"
-                data-testid="tier-row-bring-bench"
-                aria-pressed={false}
-                aria-label={`为 ${row.model.name} 带入 ${missingBench.length} 款对标竞品`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onBringBenchmarks(displayShown.sel, missingBench);
-                }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  height: 18,
-                  padding: '0 5px',
-                  borderRadius: radius.control,
-                  border: `1px solid ${EDITABLE_BORDER}`,
-                  background: color.canvas,
-                  color: selectSoftInk,
-                  font: 'inherit',
-                  fontSize: 10,
-                  fontWeight: 600,
-                  lineHeight: '14px',
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
-                }}
-              >
-                +对标{missingBench.length}
-              </button>
-            </Tooltip>
-          ) : (
-            <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-              <button
-                type="button"
-                data-testid="tier-row-bench-done"
-                aria-pressed={true}
-                aria-label={`取消 ${row.model.name} 的 ${rowBench.length} 款对标竞品`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onRemoveBenchmarks?.(displayShown.sel, rowBench);
-                }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  height: 18,
-                  padding: '0 5px',
-                  borderRadius: radius.control,
-                  border: `1px solid ${selectAccent}`,
-                  background: selectSoft,
-                  color: selectSoftInk,
-                  font: 'inherit',
-                  fontSize: 10,
-                  fontWeight: 600,
-                  lineHeight: '14px',
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
-                }}
-              >
-                ✓对标
-              </button>
-            </Tooltip>
-          )
-        )}
         {isMatrix && rowBench.length === 0 && (
           <span
             data-testid="tier-price-match-badge"
@@ -667,8 +611,90 @@ export default function TierBoardView({
             onToggleConfig={toggleConfig}
           />
         )}
-        <span className="tnum" data-testid="tier-row-price" style={{ ...NUM, minWidth: G.tierPriceMinW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: rowSelected ? color.ink : color.mute, whiteSpace: 'nowrap' }}>
-          {priceText(displayShown.usd, displayShown.local)}
+        <span className="lpl-tier-tail" style={{ minWidth: G.tierPriceMinW }}>
+          <span className="lpl-tier-tail-price">
+            {hasBenchSwap && missingBench.length === 0 && (
+              <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+                <CheckOutlined
+                  data-testid="tier-row-bench-indicator"
+                  aria-hidden
+                  style={{ fontSize: 10, color: selectSoftInk, flexShrink: 0 }}
+                />
+              </Tooltip>
+            )}
+            <span className="tnum" data-testid="tier-row-price" style={{ ...NUM, minWidth: G.tierPriceMinW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: rowSelected ? color.ink : color.mute, whiteSpace: 'nowrap' }}>
+              {priceText(displayShown.usd, displayShown.local)}
+            </span>
+          </span>
+          {hasBenchSwap && (
+            <span className="lpl-tier-tail-bench">
+              {missingBench.length > 0 ? (
+                <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+                  <button
+                    type="button"
+                    data-testid="tier-row-bring-bench"
+                    aria-pressed={false}
+                    aria-label={`为 ${row.model.name} 带入 ${missingBench.length} 款对标竞品`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onBringBenchmarks?.(displayShown.sel, missingBench);
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      height: 18,
+                      padding: '0 5px',
+                      borderRadius: radius.control,
+                      border: `1px solid ${EDITABLE_BORDER}`,
+                      background: color.canvas,
+                      color: selectSoftInk,
+                      font: 'inherit',
+                      fontSize: 10,
+                      fontWeight: 600,
+                      lineHeight: '14px',
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    +对标{missingBench.length}
+                  </button>
+                </Tooltip>
+              ) : (
+                <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+                  <button
+                    type="button"
+                    data-testid="tier-row-bench-done"
+                    aria-pressed={true}
+                    aria-label={`取消 ${row.model.name} 的 ${rowBench.length} 款对标竞品`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRemoveBenchmarks?.(displayShown.sel, rowBench);
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      height: 18,
+                      padding: '0 5px',
+                      borderRadius: radius.control,
+                      border: `1px solid ${selectAccent}`,
+                      background: selectSoft,
+                      color: selectSoftInk,
+                      font: 'inherit',
+                      fontSize: 10,
+                      fontWeight: 600,
+                      lineHeight: '14px',
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    ✓对标
+                  </button>
+                </Tooltip>
+              )}
+            </span>
+          )}
         </span>
       </div>
     );
@@ -680,7 +706,7 @@ export default function TierBoardView({
   const bandList = bandsOf(cols, industry);
   const maxRowsByBand = new Map<string, number>();
   for (const col of cols) for (const sec of col.sections) maxRowsByBand.set(sec.band ?? '', Math.max(maxRowsByBand.get(sec.band ?? '') ?? 0, sec.rows.length));
-  const BAND_LABEL_H = 20;
+  const BAND_LABEL_H = 26;
   const ROW_GAP = 2;
   const bandSectionH = (band: string, si: number): number => {
     const n = maxRowsByBand.get(band) ?? 0;
@@ -883,6 +909,8 @@ export default function TierBoardView({
           const bandSelCnt = allBandRows.filter((r) => r.selected).length;
           const bandAll = allBandRows.length > 0 && bandSelCnt === allBandRows.length;
           const bandPartial = bandSelCnt > 0 && bandSelCnt < allBandRows.length;
+          const label = bandText(band || null);
+          const [line1, line2] = axisBandLines(label);
           return (
             <div
               key={band || 'none'}
@@ -892,53 +920,52 @@ export default function TierBoardView({
             >
               <div
                 style={{
-                  height: BAND_LABEL_H,
+                  minHeight: BAND_LABEL_H,
                   boxSizing: 'border-box',
                   display: 'flex',
                   alignItems: 'center',
-                  gap: 4,
+                  gap: 3,
                   marginTop: si > 0 ? 4 : 1,
                   borderTop: si > 0 ? `1px solid ${color.hairline}` : undefined,
-                  padding: '0 2px',
-                  whiteSpace: 'nowrap',
+                  padding: '2px 1px 0',
                 }}
               >
                 {onToggleMany && allBandRows.length > 0 ? (
-                  <Tooltip title={`横向全选 / 取消全部品牌「${bandText(band || null)}」共 ${allBandRows.length} 款`} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', minWidth: 0 }}>
+                  <Tooltip title={`横向全选 / 取消全部品牌「${label}」共 ${allBandRows.length} 款`} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer', minWidth: 0 }}>
                       <Checkbox
                         data-testid="tier-band-select-all"
                         data-band={band}
-                        aria-label={`全选档位 ${bandText(band || null)}`}
+                        aria-label={`全选档位 ${label}`}
                         checked={bandAll}
                         indeterminate={bandPartial}
                         onChange={() => toggleRowsBatch(allBandRows)}
                         style={{ flexShrink: 0, marginRight: 0 }}
                       />
                       <span
-                        className="tnum lpl-ellipsis"
+                        className="tnum"
                         style={{
                           ...NUM,
-                          fontSize: 11,
+                          display: 'inline-flex',
+                          flexDirection: 'column',
+                          fontSize: 10,
+                          lineHeight: '11px',
                           fontWeight: bandAll || bandPartial ? 600 : 500,
                           color: bandAll || bandPartial ? selectSoftInk : color.body,
                         }}
                       >
-                        {bandText(band || null)}
+                        <span>{line1}</span>
+                        {line2 && <span>{line2}</span>}
                       </span>
                     </label>
                   </Tooltip>
                 ) : (
-                  <span className="tnum lpl-ellipsis" style={{ ...NUM, fontSize: 11, color: color.body }}>
-                    {bandText(band || null)}
+                  <span className="tnum" style={{ ...NUM, display: 'inline-flex', flexDirection: 'column', fontSize: 10, lineHeight: '11px', color: color.body }}>
+                    <span>{line1}</span>
+                    {line2 && <span>{line2}</span>}
                   </span>
                 )}
               </div>
-              {bandSelCnt > 0 && (
-                <span className="tnum" style={{ ...NUM, paddingLeft: 22, fontSize: 10, color: selectSoftInk, lineHeight: '14px' }}>
-                  {bandSelCnt}/{allBandRows.length}
-                </span>
-              )}
             </div>
           );
         })}

@@ -312,10 +312,13 @@ export interface ChartProps {
   /** 第一百一十四轮（评审）：true = 悬停明细改为「图下方居中预留框」（量价看板：
    *  浮层不再盖图；无悬停时框内显灰色斜体提示文案）；缺省 false = 跟随十字线的浮层 */
   tipBox?: boolean;
-  /** 列顶固定悬停卡（2026-12-01 深夜 Eason 58-A）：分列视图每列一张卡固定在该列顶部、不跟鼠标，列内产品按价格
-   *  从高到低排；未悬停时显示窗口内最新一桶，鼠标在列内移动只更新数字——三张卡永远不重叠。
-   *  'top' = 列顶预留一条带（不盖线），绘图区整体下移 */
-  tipBand?: 'top';
+  /** 固定悬停/区间卡带位：
+   *  - 'top'：列顶预留一条带（兼容既有单测），绘图区整体下移；
+   *  - 'bottom'（2026-12-10 Eason 统一规范）：产品组/品牌/合并全部统一放图下方（紧跟时间轨下方），
+   *    上部空间彻底紧凑、各列图表顶边与时间轨自然对齐，卡片高度按全量系列自由展开无滚动条。 */
+  tipBand?: 'top' | 'bottom';
+  /** 置于绘图区下方、底部数值卡上方的时间轨槽位（SplitTimeTrack 等），保证时间轨与左侧轴同步按钮对齐 */
+  timeTrackSlot?: ReactNode;
   /** 列顶带容纳的行数上限。2026-12-04 起行数由本图按真实卡宽精算（chartModel.tipBandPlanOf）并经
    *  onTipBandRows 回传；这个值只在卡宽还没量到时（首帧 / 无布局环境）兜底 */
   tipBandRows?: number;
@@ -795,16 +798,7 @@ function ZoneNamePill(props: {
           </div>
         );
       })()}
-      {/* 方案 B 切换入口迁移（2026-11-17 Eason）：名称带药丸不再外挂「量」直切按钮
-          （多我司产品时一排「量」chip 视觉噪）；切换统一收敛到量带归属药丸的候选菜单 */}
-      {delta && (
-        <span style={{ paddingLeft: 13, fontSize: 11, lineHeight: '13px', whiteSpace: 'nowrap' }}>
-          <span style={{ color: color.mute, fontWeight: 500 }}>
-            生命周期{' '}
-          </span>
-          <span style={{ color: color.ink, fontWeight: 700, fontFamily: font.family }}>{pctLabel}</span>
-        </span>
-      )}
+      {/* 2026-12-10 Eason：取消「生命周期 −X%」展示行 */}
     </div>
   );
 }
@@ -1002,7 +996,9 @@ export default function Chart(props: ChartProps) {
   // 图顶预留（第三十五轮定版）：₽/$+齿轮（左）与图例 chips（右）单行 36px；
   // 第四十二轮：大促档期图标移到时间轴与图表之间的窄条，图顶不再随大促行数增高
   // 列顶固定悬停带（58-A）：占位高 = 基础 44（描边 + 内边距 + 卡头 + 表头）+ 每行 18；绘图区整体下移，不盖线
-  const tipBandOn = props.tipBand === 'top';
+  const tipBandTopOn = props.tipBand === 'top';
+  const tipBandBottomOn = props.tipBand === 'bottom';
+  const tipBandOn = tipBandTopOn || tipBandBottomOn;
   // 列顶带行数（2026-12-04 Eason「卡片高度要自适应」）：按本卡真实宽度精算产品名折行（数值列宽取
   // 整个查看窗口里最宽的读数——列不随悬停周抖动，折行也就稳定）；卡宽没量到（首帧 / 无布局环境）时
   // 用外部传入的 tipBandRows 兜底。带价差列时（分列视图不传）沿用外部行数
@@ -1014,18 +1010,14 @@ export default function Chart(props: ChartProps) {
     [tipBandOn, props.tipDiffBaseKey, width, series, currency, props.tipMode, priceTypes],
   );
   const tipBandRows = Math.max(1, bandPlan?.rows ?? props.tipBandRows ?? series.length);
-  // 卡片行数 vs 带位行数（2026-12-04 审计 B-13，25956d1 回归修复）：分列视图里每列卡片按各自内容
-  // 定高（Eason「卡片高度自适应」），但带位——占位高与绘图区顶——必须各列统一（ColumnsView 把各列
-  // 最大行数经 tipBandRows 传回来），否则行数少的列绘图区起点更高，与左侧共享 Y 轴刻度错位。
-  // 单图 / 没传回时带位 = 卡片行数
   const slotRows = bandPlan ? Math.max(tipBandRows, props.tipBandRows ?? 0) : tipBandRows;
-  const tipTopBandH = tipBandOn ? tipTopBandHeightOf(slotRows) : 0;
-  const tipCardH = tipBandOn ? tipTopBandHeightOf(tipBandRows) : 0;
-  // 行数回报分列布局：共享 Y 轴列的刻度按同一行数下移（同一次提交内完成，首帧不跳）
+  const tipTopBandH = tipBandTopOn ? tipTopBandHeightOf(slotRows) : 0;
+  const tipCardH = tipBandTopOn ? tipTopBandHeightOf(tipBandRows) : 0;
+  // 行数回报分列布局：共享 Y 轴列的刻度仅在顶部带位时按同一行数下移
   const onTipBandRows = props.onTipBandRows;
   useLayoutEffect(() => {
-    if (tipBandOn && onTipBandRows) onTipBandRows(tipBandRows);
-  }, [tipBandOn, tipBandRows, onTipBandRows]);
+    if (tipBandTopOn && onTipBandRows) onTipBandRows(tipBandRows);
+  }, [tipBandTopOn, tipBandRows, onTipBandRows]);
   const gridTop = (props.gridTop ?? 36) + tipTopBandH;
   /* 第三十五轮：点击锁定列（lockedIdx）整体删除——悬停即更新摘要条，无常驻锁定态 */
 
@@ -1362,15 +1354,8 @@ export default function Chart(props: ChartProps) {
   //      语义详见 chartModel.buildEndpointMarks；canvas 不画默认符号，DOM 徽标接管 ----
   const endpointMarks = useMemo(() => buildEndpointMarks(series, priceTypes), [series, priceTypes]);
 
-  // ---- 生命周期调价幅度（第二十七轮：仅季粒度，系列名第二行）----
-  // 恒本币、锚在数据（与窗口/显示币种无关）；完结/在售统显「生命周期 −X%」（第二十九轮：不再带「暂」）
-  // 第三十二轮：先于 labelPlan 计算——第二行高度要计入名称避让盒
-  const lifecycleDeltas = useMemo(() => {
-    const m = new Map<string, LifecycleDelta | null>();
-    if (granularity !== 'quarter') return m;
-    for (const s of series) m.set(s.key, lifecycleDeltaOf(s.skuIds));
-    return m;
-  }, [series, granularity]);
+  // ---- 生命周期调价幅度（2026-12-10 Eason：取消图面「生命周期 −X%」展示）----
+  const lifecycleDeltas = useMemo(() => new Map<string, LifecycleDelta | null>(), []);
 
   // ---- 标签避让计划（价格标签 dy + 系列名位置 + 可见集）----
   // 规则详见 chartModel.buildLabelPlan（P0 必放首末 + S/E 端点（第二十轮），超聚焦阈值
@@ -1585,6 +1570,16 @@ export default function Chart(props: ChartProps) {
     }
     const hit = locate(e);
     const el = wrapRef.current;
+    // 2026-12-10 Eason：区间框选激活态下，鼠标在图内移动不再触发单周悬停数值变动与十字线跟随
+    const committed = committedBrushRef.current;
+    const rangeLockedHere = Boolean(
+      committed && committed[1] > committed[0] && !brushDragRef.current && props.fixMode !== true,
+    );
+    if (rangeLockedHere) {
+      if (hoverIdx != null || hoverY != null) clearHover();
+      if (el) el.style.cursor = brushEnabled ? 'crosshair' : 'default';
+      return;
+    }
     // 图顶区（币种/齿轮/图例 chips 行）不是时间轴触发域：悬停列清空
     if (hit && hit.my < gridTop) {
       clearHover();
@@ -1762,8 +1757,18 @@ export default function Chart(props: ChartProps) {
   // （crosshairIdx，第110轮参考线机制延伸）——分离模式悬停任一面板时间列，其余面板
   // 同列同步出各自的明细浮层。十字实线/下钻图标仍只跟 hoverIdx（真实鼠标）
   // 第118轮：高亮时间段提交后，悬停明细只响应时间段内（时间段外整体降透明）
-  const tipIdxRaw = summaryHover ? null : (props.tipOnOwnHoverOnly ? hoverIdx : hoverIdx ?? props.crosshairIdx ?? null);
   const brushCommitted = props.brush ?? null;
+  // 2026-12-10 Eason：区间模式下冻结单周悬停读数与十字线，始终只展示「区间极差 / 区间涨跌」
+  const rangeHoverLocked = Boolean(
+    brushCommitted &&
+      brushCommitted[1] > brushCommitted[0] &&
+      !brushDragging &&
+      props.fixMode !== true,
+  );
+  const tipIdxRaw =
+    summaryHover || rangeHoverLocked
+      ? null
+      : (props.tipOnOwnHoverOnly ? hoverIdx : hoverIdx ?? props.crosshairIdx ?? null);
   const tipIdx =
     brushCommitted && tipIdxRaw != null && (tipIdxRaw < brushCommitted[0] || tipIdxRaw > brushCommitted[1])
       ? null
@@ -2135,6 +2140,8 @@ export default function Chart(props: ChartProps) {
       .join('，');
     return `分析 ${rangeText} 区间各机型价格变化：${rowDesc}。`;
   }, [series, rangeLo, rangeHi, granularity, rangeSummaryModel]);
+
+  let bottomBandNode: ReactNode = null;
 
   return (
     <>
@@ -3031,251 +3038,290 @@ export default function Chart(props: ChartProps) {
                 </div>
               );
             }
-            // 2026-12-10 上下明细合一：分列图已框选区间且当前未悬停某一周（或鼠标正停留在顶部区间卡上）时，顶部固定卡原地切换为区间摘要表
-            // （悬停具体某周时临时切回该周单时点明细，移出自动恢复区间摘要），彻底消除上下两张重复表
-            if (mergeRangeInTopBand && (tipIdx == null || summaryHover) && rangeSummaryModel) {
+            // 2026-12-10 上下明细合一 + 区间冻结悬停：固定卡位（顶部或底部）框选有效区间后始终显示区间摘要，
+            // 不再因鼠标移入绘图区切回单周数值变动。
+            if (mergeRangeInTopBand && rangeSummaryModel) {
               const mode = props.rangeMode ?? 'extreme';
               const canSelectRow = rangeSummaryModel.rows.length >= 2 && props.rangeRuler !== false;
               const stopRangeEvt = (e: { stopPropagation: () => void }) => e.stopPropagation();
               const pctColLabel = mode === 'trend' ? '涨跌幅' : '极差幅度';
               const absColLabel = mode === 'trend' ? '涨跌额' : '极差额';
+              const rangeCardInner = (
+                <div
+                  data-testid="range-summary-card"
+                  data-side={tipBandBottomOn ? 'below' : 'top'}
+                  style={{ display: 'flex', flexDirection: 'column', height: tipBandBottomOn ? 'auto' : '100%', minHeight: 0 }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: tipBandBottomOn ? 5 : 2, flexShrink: 0, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
+                      <span data-testid="range-summary-title" className="tnum" style={{ fontSize: tipBandBottomOn ? 12 : 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, fontWeight: 600, color: selectSoftInk, whiteSpace: 'nowrap' }}>
+                        {activeRangeText}
+                      </span>
+                      {props.onRangeMode && (
+                        <span
+                          role="group"
+                          aria-label="区间读数方式"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 2,
+                            padding: tipBandBottomOn ? 2 : 1,
+                            background: selectSoft,
+                            border: `1px solid ${selectAccent}`,
+                            borderRadius: radius.control,
+                            flexShrink: 0,
+                          }}
+                        >
+                          {(['extreme', 'trend'] as const).map((k) => {
+                            const on = mode === k;
+                            return (
+                              <button
+                                key={k}
+                                type="button"
+                                aria-pressed={on}
+                                title={RANGE_MODE_HINT[k]}
+                                onClick={() => props.onRangeMode?.(k)}
+                                style={{
+                                  height: tipBandBottomOn ? 20 : 17,
+                                  padding: tipBandBottomOn ? '0 8px' : '0 6px',
+                                  border: 'none',
+                                  borderRadius: 4,
+                                  fontFamily: font.family,
+                                  fontSize: 11,
+                                  lineHeight: tipBandBottomOn ? '20px' : '17px',
+                                  fontWeight: 600,
+                                  color: on ? color.onPrimary : selectSoftInk,
+                                  background: on ? selectAccent : 'transparent',
+                                  cursor: 'pointer',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {RANGE_MODE_LABEL[k]}
+                              </button>
+                            );
+                          })}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        aria-label="清除区间选择"
+                        title="清除区间选择（Esc）"
+                        onClick={() => props.onBrushChange?.(null, true)}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: 18,
+                          height: 18,
+                          padding: 0,
+                          border: 'none',
+                          borderRadius: '50%',
+                          background: 'transparent',
+                          color: color.mute,
+                          cursor: 'pointer',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <CloseOutlined style={{ fontSize: 10 }} />
+                      </button>
+                    </div>
+                    <span className="tnum" style={{ fontSize: 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, color: color.mute, flexShrink: 0 }}>
+                      {curCodeOf(currency)}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontSize: 10,
+                      lineHeight: '13px',
+                      fontWeight: 600,
+                      color: color.ink,
+                      paddingBottom: 2,
+                      borderBottom: `1px solid ${color.hairlineStrong}`,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <span style={{ width: 8, flexShrink: 0 }} />
+                    <span style={{ flex: '1 1 0', minWidth: 0 }}>产品</span>
+                    <span style={{ width: 54, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>{pctColLabel}</span>
+                    <span style={{ width: 52, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>{absColLabel}</span>
+                  </div>
+                  <div
+                    className={tipBandBottomOn ? undefined : 'lpl-tier-scroll'}
+                    style={{
+                      flex: tipBandBottomOn ? '0 0 auto' : '1 1 0',
+                      minHeight: 0,
+                      overflowY: tipBandBottomOn ? 'visible' : 'auto',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: tipBandBottomOn ? 2 : 0,
+                      paddingTop: 2,
+                    }}
+                  >
+                    {rangeSummaryModel.rows.map((row) => {
+                      const tone = row.flat
+                        ? { bg: color.canvasSoft2, fg: color.mute, fw: 500 }
+                        : row.dir === 1
+                          ? { bg: selectSoft, fg: selectSoftInk, fw: 600 }
+                          : { bg: color.warningSoft, fg: color.attentionInk, fw: 600 };
+                      const isActive = canSelectRow && row.active;
+                      const inner = (
+                        <>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, flex: '1 1 0' }}>
+                            <BrandDot brand={row.brand} />
+                            <span
+                              className={tipBandBottomOn ? undefined : 'lpl-ellipsis'}
+                              title={row.label}
+                              style={{
+                                fontSize: 11,
+                                lineHeight: '15px',
+                                fontWeight: isActive ? 600 : 400,
+                                color: color.ink,
+                                whiteSpace: tipBandBottomOn ? 'normal' : undefined,
+                                wordBreak: tipBandBottomOn ? 'break-word' : undefined,
+                              }}
+                            >
+                              {row.label}
+                            </span>
+                          </span>
+                          <span className="tnum" style={{ width: 54, display: 'inline-flex', justifyContent: 'flex-end', flexShrink: 0 }}>
+                            <span
+                              style={{
+                                fontSize: 10,
+                                lineHeight: '14px',
+                                padding: '0 5px',
+                                borderRadius: radius.control,
+                                background: tone.bg,
+                                color: tone.fg,
+                                fontWeight: tone.fw,
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {row.pctText}
+                            </span>
+                          </span>
+                          <span
+                            className="tnum"
+                            style={{
+                              width: 52,
+                              textAlign: 'right',
+                              fontSize: 11,
+                              lineHeight: '15px',
+                              color: row.flat ? color.mute : color.body,
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {row.absText}
+                          </span>
+                        </>
+                      );
+                      const baseStyle: CSSProperties = {
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        minHeight: tipBandBottomOn ? 19 : 16,
+                        padding: tipBandBottomOn ? '1px 3px' : '0 2px',
+                        borderRadius: radius.control,
+                        background: isActive ? selectSoft : 'transparent',
+                        boxShadow: isActive ? `inset 0 0 0 1px ${selectAccent}` : undefined,
+                        textAlign: 'left',
+                        flexShrink: 0,
+                      };
+                      if (!canSelectRow) {
+                        return (
+                          <div
+                            key={row.key}
+                            data-testid="range-summary-row"
+                            data-series-key={row.key}
+                            data-active="0"
+                            onMouseEnter={() => setHoverNameKey(row.key)}
+                            onMouseLeave={() => setHoverNameKey(null)}
+                            style={baseStyle}
+                          >
+                            {inner}
+                          </div>
+                        );
+                      }
+                      return (
+                        <button
+                          key={row.key}
+                          type="button"
+                          data-testid="range-summary-row"
+                          data-series-key={row.key}
+                          data-active={isActive ? '1' : '0'}
+                          title={`点击切换量尺基准为 ${row.label}`}
+                          onClick={() => setActiveRulerKey(row.key)}
+                          onMouseEnter={() => setHoverNameKey(row.key)}
+                          onMouseLeave={() => setHoverNameKey(null)}
+                          style={{ ...baseStyle, width: '100%', border: 'none', cursor: 'pointer', font: 'inherit' }}
+                        >
+                          {inner}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+              const rangeCardShellStyle: CSSProperties = {
+                position: 'relative',
+                boxSizing: 'border-box',
+                width: '100%',
+                height: tipBandBottomOn ? 'auto' : tipCardH,
+                display: 'flex',
+                flexDirection: 'column',
+                overflow: tipBandBottomOn ? 'visible' : 'hidden',
+                background: color.canvas,
+                border: `1px solid ${rangeRuler.bandEdge}`,
+                borderRadius: radius.card,
+                padding: tipBandBottomOn ? '6px 10px 7px' : TIP_BAND_CARD_PAD,
+                fontSize: 11,
+                pointerEvents: 'auto',
+              };
+              const rangeCardEl = (
+                <div
+                  data-testid={tipBandBottomOn ? 'tip-bottom-card' : 'tip-top-card'}
+                  data-mode="range"
+                  onMouseDown={stopRangeEvt}
+                  onMouseMove={stopRangeEvt}
+                  onClick={stopRangeEvt}
+                  onPointerMove={stopRangeEvt}
+                  onMouseEnter={(e) => {
+                    e.stopPropagation();
+                    setSummaryHover(true);
+                    clearHover();
+                  }}
+                  onMouseLeave={(e) => {
+                    e.stopPropagation();
+                    setSummaryHover(false);
+                    setHoverNameKey(null);
+                  }}
+                  style={rangeCardShellStyle}
+                >
+                  {rangeCardInner}
+                </div>
+              );
+              if (tipBandBottomOn) {
+                bottomBandNode = (
+                  <div
+                    data-testid="tip-bottom-band"
+                    data-mode="range"
+                    style={{ width: '100%', padding: '2px 0 8px', boxSizing: 'border-box', flexShrink: 0 }}
+                  >
+                    {rangeCardEl}
+                  </div>
+                );
+                return null;
+              }
               return (
                 <div
                   data-testid="tip-top-band"
                   data-mode="range"
                   style={{ position: 'absolute', top: 0, left: 0, right: 0, height: tipTopBandH, zIndex: 20, pointerEvents: 'none' }}
                 >
-                  <div
-                    data-testid="tip-top-card"
-                    data-mode="range"
-                    onMouseDown={stopRangeEvt}
-                    onMouseMove={stopRangeEvt}
-                    onClick={stopRangeEvt}
-                    onPointerMove={stopRangeEvt}
-                    onMouseEnter={(e) => {
-                      e.stopPropagation();
-                      setSummaryHover(true);
-                      clearHover();
-                    }}
-                    onMouseLeave={(e) => {
-                      e.stopPropagation();
-                      setSummaryHover(false);
-                      setHoverNameKey(null);
-                    }}
-                    style={{
-                      position: 'relative',
-                      boxSizing: 'border-box',
-                      width: '100%',
-                      height: tipCardH,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      overflow: 'hidden',
-                      background: color.canvas,
-                      border: `1px solid ${rangeRuler.bandEdge}`,
-                      borderRadius: radius.card,
-                      padding: TIP_BAND_CARD_PAD,
-                      fontSize: 11,
-                      pointerEvents: 'auto',
-                    }}
-                  >
-                    <div data-testid="range-summary-card" data-side="top" style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 2, flexShrink: 0 }}>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                          <span data-testid="range-summary-title" className="tnum" style={{ fontSize: 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, fontWeight: 600, color: selectSoftInk, whiteSpace: 'nowrap' }}>
-                            {activeRangeText}
-                          </span>
-                          {props.onRangeMode && (
-                            <span
-                              role="group"
-                              aria-label="区间读数方式"
-                              style={{ display: 'inline-flex', padding: 1, background: color.canvasSoft, border: `1px solid ${color.hairline}`, borderRadius: radius.control, flexShrink: 0 }}
-                            >
-                              {(['extreme', 'trend'] as const).map((k) => {
-                                const on = mode === k;
-                                return (
-                                  <button
-                                    key={k}
-                                    type="button"
-                                    aria-pressed={on}
-                                    title={RANGE_MODE_HINT[k]}
-                                    onClick={() => props.onRangeMode?.(k)}
-                                    style={{
-                                      height: 15,
-                                      padding: '0 5px',
-                                      border: 'none',
-                                      borderRadius: 3,
-                                      fontFamily: font.family,
-                                      fontSize: 10,
-                                      lineHeight: '15px',
-                                      fontWeight: on ? 600 : 400,
-                                      color: on ? selectSoftInk : color.body,
-                                      background: on ? selectSoft : 'transparent',
-                                      cursor: 'pointer',
-                                      whiteSpace: 'nowrap',
-                                    }}
-                                  >
-                                    {RANGE_MODE_LABEL[k]}
-                                  </button>
-                                );
-                              })}
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            aria-label="清除区间选择"
-                            title="清除区间选择（Esc）"
-                            onClick={() => props.onBrushChange?.(null, true)}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              width: 15,
-                              height: 15,
-                              padding: 0,
-                              border: 'none',
-                              borderRadius: '50%',
-                              background: 'transparent',
-                              color: color.mute,
-                              cursor: 'pointer',
-                              flexShrink: 0,
-                            }}
-                          >
-                            <CloseOutlined style={{ fontSize: 9 }} />
-                          </button>
-                        </div>
-                        <span className="tnum" style={{ fontSize: 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, color: color.mute, flexShrink: 0 }}>
-                          {curCodeOf(currency)}
-                        </span>
-                      </div>
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          fontSize: 10,
-                          lineHeight: '13px',
-                          fontWeight: 600,
-                          color: color.ink,
-                          paddingBottom: 2,
-                          borderBottom: `1px solid ${color.hairlineStrong}`,
-                          flexShrink: 0,
-                        }}
-                      >
-                        <span style={{ width: 8, flexShrink: 0 }} />
-                        <span style={{ flex: '1 1 0', minWidth: 0 }}>产品</span>
-                        <span style={{ width: 52, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>{pctColLabel}</span>
-                        <span style={{ width: 48, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>{absColLabel}</span>
-                      </div>
-                      <div
-                        className="lpl-tier-scroll"
-                        style={{
-                          flex: '1 1 0',
-                          minHeight: 0,
-                          overflowY: 'auto',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 0,
-                          paddingTop: 1,
-                        }}
-                      >
-                        {rangeSummaryModel.rows.map((row) => {
-                          const tone = row.flat
-                            ? { bg: color.canvasSoft2, fg: color.mute, fw: 500 }
-                            : row.dir === 1
-                              ? { bg: selectSoft, fg: selectSoftInk, fw: 600 }
-                              : { bg: color.warningSoft, fg: color.attentionInk, fw: 600 };
-                          const isActive = canSelectRow && row.active;
-                          const inner = (
-                            <>
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, flex: '1 1 0' }}>
-                                <BrandDot brand={row.brand} />
-                                <span
-                                  className="lpl-ellipsis"
-                                  title={row.label}
-                                  style={{ fontSize: 11, lineHeight: '15px', fontWeight: isActive ? 600 : 400, color: color.ink }}
-                                >
-                                  {row.label}
-                                </span>
-                              </span>
-                              <span className="tnum" style={{ width: 52, display: 'inline-flex', justifyContent: 'flex-end', flexShrink: 0 }}>
-                                <span
-                                  style={{
-                                    fontSize: 10,
-                                    lineHeight: '13px',
-                                    padding: '0 4px',
-                                    borderRadius: radius.control,
-                                    background: tone.bg,
-                                    color: tone.fg,
-                                    fontWeight: tone.fw,
-                                    whiteSpace: 'nowrap',
-                                  }}
-                                >
-                                  {row.pctText}
-                                </span>
-                              </span>
-                              <span
-                                className="tnum"
-                                style={{
-                                  width: 48,
-                                  textAlign: 'right',
-                                  fontSize: 11,
-                                  lineHeight: '15px',
-                                  color: row.flat ? color.mute : color.body,
-                                  whiteSpace: 'nowrap',
-                                  flexShrink: 0,
-                                }}
-                              >
-                                {row.absText}
-                              </span>
-                            </>
-                          );
-                          const baseStyle: CSSProperties = {
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 6,
-                            minHeight: 16,
-                            padding: '0 2px',
-                            borderRadius: radius.control,
-                            background: isActive ? selectSoft : 'transparent',
-                            boxShadow: isActive ? `inset 0 0 0 1px ${selectAccent}` : undefined,
-                            textAlign: 'left',
-                            flexShrink: 0,
-                          };
-                          if (!canSelectRow) {
-                            return (
-                              <div
-                                key={row.key}
-                                data-testid="range-summary-row"
-                                data-series-key={row.key}
-                                data-active="0"
-                                onMouseEnter={() => setHoverNameKey(row.key)}
-                                onMouseLeave={() => setHoverNameKey(null)}
-                                style={baseStyle}
-                              >
-                                {inner}
-                              </div>
-                            );
-                          }
-                          return (
-                            <button
-                              key={row.key}
-                              type="button"
-                              data-testid="range-summary-row"
-                              data-series-key={row.key}
-                              data-active={isActive ? '1' : '0'}
-                              title={`点击切换量尺基准为 ${row.label}`}
-                              onClick={() => setActiveRulerKey(row.key)}
-                              onMouseEnter={() => setHoverNameKey(row.key)}
-                              onMouseLeave={() => setHoverNameKey(null)}
-                              style={{ ...baseStyle, width: '100%', border: 'none', cursor: 'pointer', font: 'inherit' }}
-                            >
-                              {inner}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
+                  {rangeCardEl}
                 </div>
               );
             }
@@ -3308,7 +3354,8 @@ export default function Chart(props: ChartProps) {
             // 列顶带：列内产品按价格从高到低排（Eason 58-A）；超出带高的行截掉并提示款数。
             // 2026-12-04：行数预算按「折行后的行」记（bandPlan.lines）——窄列里长名一个产品占
             // 2～3 行，只数产品个数会让最后一个产品被卡片下沿裁掉半截
-            if (tipBandOn && rows.length > 0) {
+            // 仅顶部固定带受限于带高才做行数截断；图下方固定卡完整展示全部系列不隐藏
+            if (tipBandTopOn && rows.length > 0) {
               const linesOf = bandPlan ? new Map(series.map((s, i) => [s.key, bandPlan.lines[i]] as const)) : null;
               let used = 0;
               let keep = 0;
@@ -3363,20 +3410,43 @@ export default function Chart(props: ChartProps) {
             }
             if (rows.length === 0 && !tipBandOn) return null;
             if (rows.length === 0) {
-              // 列顶带是预留位：悬停到无采数的列也不能消失（真机发现悬停到上市前时间列整条带变空白）——改为出日期 + 说明
+              const emptyCard = (
+                <div
+                  data-testid={tipBandBottomOn ? 'tip-bottom-card' : 'tip-top-card'}
+                  style={{
+                    position: 'relative',
+                    boxSizing: 'border-box',
+                    width: '100%',
+                    height: tipBandBottomOn ? 'auto' : tipCardH,
+                    overflow: tipBandBottomOn ? 'visible' : 'hidden',
+                    background: color.canvas,
+                    border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`,
+                    borderRadius: radius.card,
+                    padding: tipBandBottomOn ? '6px 10px 7px' : TIP_BAND_CARD_PAD,
+                    transition: 'border-color 160ms ease',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, marginBottom: 2 }}>
+                    <div style={{ fontSize: 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
+                      {granularity === 'week' && <span style={{ marginRight: 6, whiteSpace: 'nowrap' }}>{rangeBucketLabel('week', series[0]?.points[ti]?.bucketId ?? '')} ·</span>}
+                      {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
+                    </div>
+                    <span className="tnum" style={{ fontSize: 11, color: color.mute, flexShrink: 0 }}>{curCodeOf(currency)}</span>
+                  </div>
+                  <div style={{ fontSize: 11, color: color.mute }}>该时间无采集价格</div>
+                </div>
+              );
+              if (tipBandBottomOn) {
+                bottomBandNode = (
+                  <div data-testid="tip-bottom-band" data-live={tipIdx != null ? 'true' : undefined} style={{ width: '100%', padding: '2px 0 8px', boxSizing: 'border-box', flexShrink: 0 }}>
+                    {emptyCard}
+                  </div>
+                );
+                return null;
+              }
               return (
                 <div data-testid="tip-top-band" data-live={tipIdx != null ? 'true' : undefined} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: tipTopBandH, zIndex: 20, pointerEvents: 'none' }}>
-                  <div data-testid="tip-top-card" style={{ position: 'relative', boxSizing: 'border-box', width: '100%', height: tipCardH, overflow: 'hidden', background: color.canvas, border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`, borderRadius: radius.card, padding: TIP_BAND_CARD_PAD, transition: 'border-color 160ms ease' }}>
-                    <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, marginBottom: 2 }}>
-                      <div style={{ fontSize: 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
-                        {granularity === 'week' && <span style={{ marginRight: 6, whiteSpace: 'nowrap' }}>{rangeBucketLabel('week', series[0]?.points[ti]?.bucketId ?? '')} ·</span>}
-                        {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
-                      </div>
-                      {/* 币种移到卡头右上角（第六轮 E3）：列标题不再带括号币种，卡宽进一步收窄 */}
-                      <span className="tnum" style={{ fontSize: 11, color: color.mute, flexShrink: 0 }}>{curCodeOf(currency)}</span>
-                    </div>
-                    <div style={{ fontSize: 11, color: color.mute }}>该时间无采集价格</div>
-                  </div>
+                  {emptyCard}
                 </div>
               );
             }
@@ -3496,14 +3566,13 @@ export default function Chart(props: ChartProps) {
             // 2026-11-10 审计修：基准（我司）当周无价 → 它不在 rows（主列过滤有价行）、
             // 价差列全「—」，用户无从得知原因。置位后卡内出 12px mute 说明行；有数据不出
             const baseAbsent = showDiffCol && diffBase != null && primaryPriceOf(diffBase.points[ti], priceTypes) == null;
-            // 列顶带（58-A）：字号完全统一到 11、行高 18，不出权益行。
-            // 第六轮 E3（浮卡跟随鼠标也统一）：所有数字 = 产品名字号——浮卡原来
-            // 13/12/14 三种全部统一到 12（表头 11）
-            const FS_ROW = tipBandOn ? 11 : 12;
+            // 列顶带（58-A）：窄顶带字号 11；底部固定卡与浮卡（2026-12-10 统一底部卡片）统一 12px，
+            // 数字与产品名同字号（第六轮 E3），行高 18。
+            const FS_ROW = tipBandTopOn ? 11 : 12;
             const ROW_LH = 18;
-            const FS_NUM = tipBandOn ? 11 : 12;
-            const FS_PRICE = tipBandOn ? 11 : 12;
-            const FS_TITLE = tipBandOn ? 11 : 12;
+            const FS_NUM = tipBandTopOn ? 11 : 12;
+            const FS_PRICE = tipBandTopOn ? 11 : 12;
+            const FS_TITLE = tipBandTopOn ? 11 : 12;
             const FS_HEAD = 11;
             // ---- 列间竖线（2026-12-02 Eason：RRP / 折后价 / 周环比之间的分界线要连贯，表头和数据之间
             //      加一行分界线）：竖线不再逐行画短段（行高随折行变化时断开），改为在「表头 + 数据行」
@@ -3872,7 +3941,34 @@ export default function Chart(props: ChartProps) {
             );
             // ---- 列顶固定带（2026-12-01 深夜 Eason 58-A）：整列宽的一张卡钉在该列顶部，不跟鼠标、不与相邻列重叠；
             //      鼠标在本列（或联动列）时描边变蓝，表示这一行数字是当前悬停时点的 ----
-            if (tipBandOn) {
+            if (tipBandBottomOn) {
+              bottomBandNode = (
+                <div
+                  data-testid="tip-bottom-band"
+                  data-live={tipIdx != null ? 'true' : undefined}
+                  style={{ width: '100%', padding: '2px 0 8px', boxSizing: 'border-box', flexShrink: 0 }}
+                >
+                  <div
+                    data-testid="tip-bottom-card"
+                    style={{
+                      position: 'relative',
+                      boxSizing: 'border-box',
+                      width: '100%',
+                      background: color.canvas,
+                      border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`,
+                      borderRadius: radius.card,
+                      padding: '6px 10px 7px',
+                      transition: 'border-color 160ms ease',
+                      fontSize: FS_ROW,
+                    }}
+                  >
+                    {body}
+                  </div>
+                </div>
+              );
+              return null;
+            }
+            if (tipBandTopOn) {
               return (
                 <div data-testid="tip-top-band" data-live={tipIdx != null ? 'true' : undefined} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: tipTopBandH, zIndex: 20, pointerEvents: 'none' }}>
                   {/* 卡片贴带位顶部、按自身行数定高；带位统一高（见 slotRows） */}
@@ -4150,8 +4246,8 @@ export default function Chart(props: ChartProps) {
               </span>
             </div>
           )}
-          {/* 十字竖线（DOM 层，替代 ECharts axisPointer）。量价页延伸到容器底，与成本销毛带同列相接。 */}
-          {!props.externalCrosshair && props.extendCrosshair && (hoverIdx ?? props.crosshairIdx) != null && (hoverIdx ?? props.crosshairIdx)! < geom.n && (
+          {/* 十字竖线（DOM 层，替代 ECharts axisPointer）。区间框选态下冻结不随鼠标移动。 */}
+          {!rangeHoverLocked && !props.externalCrosshair && props.extendCrosshair && (hoverIdx ?? props.crosshairIdx) != null && (hoverIdx ?? props.crosshairIdx)! < geom.n && (
             <div
               aria-hidden
               style={{
@@ -4166,7 +4262,7 @@ export default function Chart(props: ChartProps) {
               }}
             />
           )}
-          {!props.externalCrosshair && !props.extendCrosshair && hoverIdx != null && hoverIdx < geom.n && (
+          {!rangeHoverLocked && !props.externalCrosshair && !props.extendCrosshair && hoverIdx != null && hoverIdx < geom.n && (
             <div
               style={{
                 position: 'absolute',
@@ -4181,10 +4277,8 @@ export default function Chart(props: ChartProps) {
               }}
             />
           )}
-          {/* 跨图参考线（第110轮，评审）：分离模式下其他面板悬停的时间列在本面板
-              同列画 1px 虚线（本面板自身悬停 = 上面的实线十字已足够，不叠画）；
-              任意面板移出即全部移除 */}
-          {!props.externalCrosshair && !props.extendCrosshair && props.crosshairIdx != null &&
+          {/* 跨图参考线 */}
+          {!rangeHoverLocked && !props.externalCrosshair && !props.extendCrosshair && props.crosshairIdx != null &&
             props.crosshairIdx < geom.n &&
             hoverIdx == null && (
               <div
@@ -4201,13 +4295,8 @@ export default function Chart(props: ChartProps) {
                 }}
               />
             )}
-          {/* 横向虚线（第一百一十四轮，评审）：跟随鼠标纵向位置实时变化——本图悬停
-              （hoverY，逐像素）优先，缺省回落外部联动 crosshairY（多面板共享 Y 轴，
-              任一面板悬停 → 全部面板同高度画线，横向虚线横跨所有图）。
-              2026-11-10 审计确认：这是纯光标参考线（不带数值、不挂图例），恒画在
-              zIndex 1 最底层、被悬停卡组盖住——与销毛迷你卡/主卡无归属关系，读数
-              归属由卡组承担；迷你卡在悬停时另隐「拖动选择时间段」提示避免三层叠压 */}
-          {(hoverY ?? props.crosshairY ?? null) != null &&
+          {/* 横向虚线 */}
+          {!rangeHoverLocked && (hoverY ?? props.crosshairY ?? null) != null &&
             (hoverY ?? props.crosshairY)! >= geom.plotTop &&
             (hoverY ?? props.crosshairY)! <= geom.plotTop + geom.plotHeight && (
               <div
@@ -4305,7 +4394,7 @@ export default function Chart(props: ChartProps) {
                   if (entering) clearHover();
                 }}
                 onHandleMouseDown={startRangeHandleDrag}
-                barMinTop={tipBandOn ? tipTopBandH + 4 : 4}
+                barMinTop={tipBandTopOn ? tipTopBandH + 4 : 4}
                 hideModeSwitch={mergeRangeInTopBand}
                 onAskAiRange={props.onAskAiRange ? () => props.onAskAiRange?.(buildAskAiRangePrompt()) : undefined}
               />
@@ -4792,6 +4881,8 @@ export default function Chart(props: ChartProps) {
         </>
       )}
     </div>
+    {props.timeTrackSlot}
+    {bottomBandNode}
     {!tipBandOn &&
       rangeActive &&
       geom != null &&

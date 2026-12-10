@@ -125,11 +125,17 @@ def romram_of(cfg):
 
 
 def display_romram_of(industry_zh, cfg, minor):
-    """前端筛选器末层主配置展示串：
-    - 穿戴：将「网络制式」拼接到主配置末尾（参考平板「内存+存储 / 柔光屏」，如 40mm / LTE、蓝牙）；
-    - 其他产业（手机/平板/音频/IoT/PC）：保持 配置1..4 非空项 / 连接。"""
+    """前端筛选器末层主配置展示串（2026-12-10 拍板：全产业扁平拼入主配置末尾，不再拆独立次级胶囊）：
+    - 穿戴：配置1..4 / 网络制式 / 材质（如 42mm / 蓝牙 / aluminium）
+    - 平板：配置1..4 / 网络制式（如 12+256GB / 柔光屏 / WiFi）
+    - 其他产业（手机/音频/IoT/PC）：配置1..4 非空项 / 连接。"""
     parts = [x for x in cfg if x]
     if industry_zh == '穿戴':
+        for extra in (minor or ())[:2]:
+            val = (extra or '').strip()
+            if val and val not in parts:
+                parts.append(val)
+    elif industry_zh == '平板':
         net = (minor[0] if minor else '').strip()
         if net and net not in parts:
             parts.append(net)
@@ -147,13 +153,8 @@ def color_of(minor):
 
 def display_color_of(industry_zh, minor):
     """前端次级配置（ColorFlyout）展示串：
-    - 穿戴：网络制式已拼入筛选器末层，次级仅保留「材质」；
-    - 平板：仅保留「网络制式」；
-    - 其余产业：无次级配置（'—'）。"""
-    if industry_zh == '穿戴':
-        mat = (minor[1] if len(minor) > 1 else '').strip()
-        return mat or EMPTY
-    return color_of(minor)
+    2026-12-10 拍板：穿戴材质与平板网络制式统一拼入主配置末层，不再展示独立次级胶囊（恒返回 '—'）。"""
+    return EMPTY
 
 
 def digest(*objs):

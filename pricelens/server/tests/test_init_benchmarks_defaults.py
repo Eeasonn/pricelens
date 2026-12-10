@@ -180,14 +180,14 @@ class PackBuilderDefaultPresentationTest(unittest.TestCase):
         self.assertEqual(len(dp), 3)
         expected_tablet_sku = next(
             p['sku_id'] for p in first['dims']['product']
-            if p['model_id'] == 'own-huawei-matepad-11-5' and p['romram'] == '8+256GB / 柔光屏'
+            if p['model_id'] == 'own-huawei-matepad-11-5' and p['romram'] == '8+256GB / 柔光屏 / WiFi'
         )
         self.assertEqual(dp[0], {
             'country_code': 'SA',
             'industry': 'tablet',
             'sort': 1,
             'own_model_id': 'own-huawei-matepad-11-5',
-            'own_romram': '8+256GB / 柔光屏',
+            'own_romram': '8+256GB / 柔光屏 / WiFi',
             'own_sku_ids': [expected_tablet_sku],
             'competitor_sku_ids': [],
             'note': 'MatePad',

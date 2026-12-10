@@ -1,19 +1,27 @@
 // ============================================================
-// 次级配置默认版本（2026-12-01 Eason 定规则：每个产品默认选中「数据最多」的那个选项——
-// 网络制式 / 材质只取一个版本，不平均、不逐周取最低）：
-// · mostDataColorSku = 该配置下默认平台池内「有价周数」最多的颜色 SKU；并列 → 价格行数多者
-//   → 原最低价规则 → sku_id 序；默认池内全无价 = null（与 lowestPriceColorSku 同语义）
-// · 锚真实数据：期望值从事实表独立直算（与 aggregatePlatform.test.ts 同手法），随数据重生成自动对齐
+// 次级配置默认版本（2026-12-01 Eason 定规则）：
+// 2026-12-10 起穿戴材质与平板网络制式已全部扁平化拼入最后一层配置（romram），
+// 正式数据中所有行 color === '—'、selectableColors 为空；
+// 本测试通过受控合成多版本数据继续锁定 mostDataColorSku / defaultColorSkuIds 的算法契约。
 // ============================================================
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { effectiveChannelIds, mostDataColorSku } from '../aggregate';
 import { dimProduct, factPriceWeekly } from '../../data';
+import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { buildProductTree, defaultColorSkuIds, type RomramNode } from '../../components/ProductCascader/tree';
 import { getCurrentCountry } from '../../state/currentScope';
+import type { DimProduct, FactPriceWeekly } from '../types';
 
 const norm = (s: string): string => s.replace(/\s+/g, '');
+const ORIG_PRODUCTS = dimProduct.slice();
+const ORIG_FACTS = factPriceWeekly.slice();
 
-/** 事实表直算：某国某配置下各颜色 SKU 在默认平台池内的有价周数 */
+function restoreData(): void {
+  dimProduct.splice(0, dimProduct.length, ...ORIG_PRODUCTS);
+  factPriceWeekly.splice(0, factPriceWeekly.length, ...ORIG_FACTS);
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
+}
+
 function weeksBySku(countryCode: string, modelId: string, romram: string): Map<string, number> {
   const skus = dimProduct.filter((p) => p.sku_id.startsWith(modelId + '__') && norm(p.romram) === norm(romram)).map((p) => p.sku_id);
   const channels = new Set(effectiveChannelIds(countryCode, null, modelId));
@@ -28,33 +36,78 @@ function weeksBySku(countryCode: string, modelId: string, romram: string): Map<s
   return new Map(skus.map((sku) => [sku, weeks.get(sku)?.size ?? 0]));
 }
 
-/** 在真实数据里找一个「两个版本有价周数不同」的配置（任意国家） */
-function findSplitConfig(): { countryCode: string; modelId: string; romram: string } {
-  for (const p of dimProduct) {
-    if (p.color === '—') continue;
-    for (const cc of p.countries) {
-      const w = weeksBySku(cc, p.model_id, p.romram);
-      const vals = [...w.values()];
-      if (w.size >= 2 && Math.max(...vals) > 0 && Math.min(...vals) !== Math.max(...vals)) {
-        return { countryCode: cc, modelId: p.model_id, romram: p.romram };
-      }
-    }
-  }
-  throw new Error('真实数据里找不到两个版本有价周数不同的配置');
+function injectSplitFixture(): { countryCode: string; modelId: string; romram: string; skuA: string; skuB: string } {
+  const cc = getCurrentCountry();
+  const base = ORIG_PRODUCTS.find((p) => p.industry === 'wearable' && p.countries.includes(cc))!;
+  const ch = effectiveChannelIds(cc, null, base.model_id)[0];
+  const modelId = 'syn-mostdata-watch';
+  const romram = '42mm';
+  const skuA = `${modelId}__42mm__a`;
+  const skuB = `${modelId}__42mm__b`;
+  const mkProd = (skuId: string, color: string): DimProduct => ({
+    ...base,
+    sku_id: skuId,
+    model_id: modelId,
+    model_name: 'Syn Watch',
+    romram,
+    color,
+    countries: [cc],
+  });
+  const mkFact = (skuId: string, weekId: string, priceUsd: number): FactPriceWeekly => ({
+    country_code: cc,
+    sku_id: skuId,
+    week_id: weekId,
+    channel_id: ch,
+    seller: 'Test',
+    rrp_local: priceUsd * 80,
+    price_local: priceUsd * 80,
+    fx: 80,
+    rrp_usd: priceUsd,
+    price_usd: priceUsd,
+    discount_display: null,
+    discount_actual: null,
+    bundle: false,
+    installment: null,
+    promo_text: null,
+    url: '',
+    screenshot: '',
+    crawled_at: '',
+    crawl_status: 'ok',
+  });
+  dimProduct.push(mkProd(skuA, 'VerA'), mkProd(skuB, 'VerB'));
+  factPriceWeekly.push(
+    mkFact(skuA, '202646', 400),
+    mkFact(skuA, '202647', 400),
+    mkFact(skuA, '202648', 400),
+    mkFact(skuB, '202648', 350),
+  );
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT));
+  return { countryCode: cc, modelId, romram, skuA, skuB };
 }
 
+afterEach(restoreData);
+
 describe('mostDataColorSku（次级配置默认 = 有价周数最多的版本）', () => {
-  it('真实数据：两个版本有价周数不同时，默认取周数多的那个（不是最低价的那个也可以）', () => {
-    const { countryCode, modelId, romram } = findSplitConfig();
+  it('正式数据扁平化契约：所有产品不再出独立次级配置，selectableColors 为空', () => {
+    const cc = getCurrentCountry();
+    const nodes: RomramNode[] = [];
+    for (const brand of buildProductTree(undefined, cc)) {
+      for (const series of brand.series) for (const model of series.models) for (const node of model.romrams) nodes.push(node);
+    }
+    expect(nodes.length).toBeGreaterThan(0);
+    expect(nodes.every((n) => n.selectableColors.length === 0)).toBe(true);
+  });
+
+  it('合成多版本：两个版本有价周数不同时，默认取周数多的那个（不是最低价的那个也可以）', () => {
+    const { countryCode, modelId, romram, skuA } = injectSplitFixture();
     const weeks = weeksBySku(countryCode, modelId, romram);
     const maxWeeks = Math.max(...weeks.values());
     const picked = mostDataColorSku(modelId, romram, countryCode);
-    expect(picked).not.toBeNull();
+    expect(picked).toBe(skuA);
     expect(weeks.get(picked!)).toBe(maxWeeks);
   });
 
   it('默认平台池内全无价 → null（与 lowestPriceColorSku 同语义：调用方据此判定该配置在此国无价）', () => {
-    // 全部国家 × 配置里找一个默认池内 0 有价周的（找不到就说明数据里没有这种情况，跳过断言对象但函数须可调用）
     let found: { countryCode: string; modelId: string; romram: string } | null = null;
     for (const p of dimProduct) {
       for (const cc of p.countries) {
@@ -70,15 +123,14 @@ describe('mostDataColorSku（次级配置默认 = 有价周数最多的版本）
   });
 
   it('defaultColorSkuIds（药丸默认版本）与 mostDataColorSku 同口径', () => {
-    const cc = getCurrentCountry();
+    const { countryCode, modelId, romram } = injectSplitFixture();
     const nodes: RomramNode[] = [];
-    for (const brand of buildProductTree(undefined, cc)) {
+    for (const brand of buildProductTree('wearable', countryCode)) {
       for (const series of brand.series) for (const model of series.models) for (const node of model.romrams) nodes.push(node);
     }
-    const multi = nodes.filter((node) => node.selectableColors.length >= 2 && mostDataColorSku(node.modelId, node.romram, cc));
-    expect(multi.length).toBeGreaterThan(0);
-    for (const node of multi.slice(0, 50)) {
-      expect(defaultColorSkuIds(node)[0]).toBe(mostDataColorSku(node.modelId, node.romram, cc));
-    }
+    const target = nodes.find((n) => n.modelId === modelId && n.romram === romram);
+    expect(target).toBeDefined();
+    expect(target!.selectableColors.length).toBe(2);
+    expect(defaultColorSkuIds(target!)[0]).toBe(mostDataColorSku(modelId, romram, countryCode));
   });
 });

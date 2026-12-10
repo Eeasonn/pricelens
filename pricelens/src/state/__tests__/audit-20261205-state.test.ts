@@ -46,34 +46,22 @@ afterEach(() => {
 
 describe('AUD-B1: URL seriesKey 解析同配多色行按目标国匹配', () => {
   it('同一 (model_id, romram) 首行颜色未覆盖目标国时，选包含目标国的那一条 SKU', () => {
-    // 在真实维表里找同 model_id + romram 下存在 >=2 行且覆盖国家集合不同的组合
-    const byConfig = new Map<string, typeof dimProduct>();
-    for (const p of dimProduct) {
-      const k = `${p.model_id}__${p.romram}`;
-      const arr = byConfig.get(k) ?? [];
-      arr.push(p);
-      byConfig.set(k, arr);
-    }
-    let found: { seriesKey: string; targetCc: string; validSkus: Set<string> } | null = null;
-    for (const [k, rows] of byConfig) {
-      if (rows.length < 2) continue;
-      const firstCountries = new Set(rows[0].countries);
-      const laterWithExtra = rows.slice(1).find((r) => r.countries.some((c) => !firstCountries.has(c)));
-      if (!laterWithExtra) continue;
-      const targetCc = laterWithExtra.countries.find((c) => !firstCountries.has(c))!;
-      found = {
-        seriesKey: k,
-        targetCc,
-        validSkus: new Set(rows.filter((r) => r.countries.includes(targetCc)).map((r) => r.sku_id)),
-      };
-      break;
-    }
-    expect(found, '应能从维表找到同配多色跨国用例').not.toBeNull();
-    const sel = productSelectionOfSeriesKey(found!.seriesKey, found!.targetCc);
-    expect(sel).not.toBeNull();
-    expect(sel!.romram).toBe(found!.seriesKey.slice(found!.seriesKey.indexOf('__') + 2));
-    if (sel!.skuIds.length > 0) {
-      expect(found!.validSkus.has(sel!.skuIds[0])).toBe(true);
+    // 2026-12-10 扁平化后正式维表无同配多色行，注入受控跨国多色行验证解析回退契约并在用例结束还原
+    const base = dimProduct.find((p) => p.industry === 'phone' && p.countries.includes('RU'))!;
+    const modelId = 'syn-aud-b1-model';
+    const romram = '12+256GB';
+    const rowRu = { ...base, sku_id: `${modelId}__12-256gb__a`, model_id: modelId, romram, color: 'A', countries: ['RU'] };
+    const rowFr = { ...base, sku_id: `${modelId}__12-256gb__b`, model_id: modelId, romram, color: 'B', countries: ['FR'] };
+    dimProduct.push(rowRu, rowFr);
+    try {
+      const sel = productSelectionOfSeriesKey(`${modelId}__${romram}`, 'FR');
+      expect(sel).not.toBeNull();
+      expect(sel!.romram).toBe(romram);
+      if (sel!.skuIds.length > 0) {
+        expect(sel!.skuIds[0]).toBe(rowFr.sku_id);
+      }
+    } finally {
+      dimProduct.splice(dimProduct.length - 2, 2);
     }
   });
 });

@@ -63,8 +63,8 @@ describe('P1-6 · 真实内置数据：VN Shopee Band 11 W36', () => {
     expect(cellOf(query('VN', [WHITE, BLACK], 'week', '202636', '202636', 'local'), '202636')).toEqual({ price: 986000, rrp: 1040000 });
   });
 
-  it('次要配置不指定（skuIds 空 = 整配置）：取最低价那一款，RRP 同行带出', () => {
-    expect(cellOf(query('VN', [], 'week', '202636', '202636', 'local'), '202636')).toEqual({ price: 935000, rrp: 990000 });
+  it('2026-12-10 扁平化后材质已拼入配置：romram="—" 仅命中标准款，Polymer 归属独立配置', () => {
+    expect(cellOf(query('VN', [], 'week', '202636', '202636', 'local'), '202636')).toEqual({ price: 1037000, rrp: 1090000 });
   });
 
   it('单 SKU 行为不变', () => {

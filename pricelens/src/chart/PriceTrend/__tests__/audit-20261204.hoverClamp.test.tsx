@@ -72,10 +72,10 @@ const hoverAt = async (clientY: number): Promise<HTMLElement> => {
 
 describe('A-05 · 悬停浮卡纵向钳在视口内', () => {
   it('交点上方放得下：照旧右上展开（卡底钉在交点上）', async () => {
-    // jsdom 里图高有限：hoverY 被钳在绘图区底缘（420），不取鼠标原值
+    // jsdom 里图高有限：hoverY 被钳在绘图区底缘（36 + 7×64 = 484），不取鼠标原值
     const card = await hoverAt(500);
     await waitFor(() => expect(card.getAttribute('data-testid')).toBe('tip-stack'));
-    expect(card.style.top).toBe('420px');
+    expect(card.style.top).toBe('484px');
     expect(card.style.transform).toBe('translateY(-100%)');
   });
 

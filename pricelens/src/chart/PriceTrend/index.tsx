@@ -120,6 +120,7 @@ import {
   normalizeWindow,
   NARROW_DEFAULT_BUCKETS,
   perUsdOf,
+  rangeBucketLabel,
   seriesSpanRange,
   bucketIdOfWeek,
   bucketAnchorDate,
@@ -150,7 +151,7 @@ import LegendTools, { type LegendSection } from './LegendTools';
 import { useCardDragReorder } from './useCardDragReorder';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
 import { groupDisplayName } from '../../components/ProductPicker/groupSplit';
-import ChartToolRow, { CarryGapToggle } from './ChartToolRow';
+import ChartToolRow, { CarryGapToggle, RangeModeBar } from './ChartToolRow';
 
 /** 面板头/无障碍文案：优先用户自定义组名（card.label），否则自动派生 */
 const panelLabelOf = (card: MainProduct): string =>
@@ -1810,7 +1811,6 @@ export default function PriceTrend(props: {
   // 2026-11-28（Eason「显示全名」）：带宽、降级、折行统一走 nameZonePlan——名称按药丸
   // 真实字体量宽，上限内单行放得下全名；超出上限的折行（行高计入降级判定）。
   const { nameZoneW, panelNameZoneWMap } = useMemo(() => {
-    const quarter = state.granularity === 'quarter';
     const widthOf = (list: Series[], plotH: number): number =>
       nameZonePlan(
         // 合并图与产品组分图均传入 hidePillBrand（药丸内不渲染品牌词），算带宽同步去 brandWord 避免左缘虚胖
@@ -1819,7 +1819,7 @@ export default function PriceTrend(props: {
           return meta.brandWord ? { ...meta, brandWord: null } : meta;
         }),
         plotH,
-        (i) => quarter && lifecycleDeltaOf(list[i].skuIds) != null,
+        () => false,
       ).width;
     if (splitActive) {
       const map: Record<string, number> = {};
@@ -1963,6 +1963,35 @@ export default function PriceTrend(props: {
     />
   );
 
+  const toolbarRangeInfo = useMemo(() => {
+    if (compareTab || buckets.length === 0) return null;
+    const rawRange: [number, number] | null = !splitActive
+      ? brushRange
+      : synced
+        ? brushRange
+        : (lastBrushPanel && !hiddenPanels.includes(lastBrushPanel) ? panelBrushes[lastBrushPanel] : null)
+          ?? visOrderedPanels.map((p) => panelBrushes[p.key]).find((r): r is [number, number] => r != null && r[1] > r[0])
+          ?? null;
+    if (!rawRange || rawRange[1] <= rawRange[0]) return null;
+    const loId = buckets[rawRange[0]]?.id ?? '';
+    const hiId = buckets[rawRange[1]]?.id ?? '';
+    if (!loId || !hiId) return null;
+    const crossYear = /^\d{6}$/.test(loId) && /^\d{6}$/.test(hiId) && loId.slice(0, 4) !== hiId.slice(0, 4);
+    const withYear = state.granularity !== 'week' || crossYear;
+    const text = `${rangeBucketLabel(state.granularity, loId, withYear)} – ${rangeBucketLabel(state.granularity, hiId, withYear)}`;
+    return {
+      text,
+      clear: () => {
+        if (!splitActive || synced) {
+          setBrushRange(null);
+        } else {
+          setPanelBrushes({});
+          setLastBrushPanel(null);
+        }
+      },
+    };
+  }, [compareTab, buckets, splitActive, synced, brushRange, lastBrushPanel, hiddenPanels, panelBrushes, visOrderedPanels, state.granularity]);
+
   // ---- 渲染 ----
   // 多平台对比入口（2026-12-01 C1-2）：收进 ⋯ 菜单「视图」组首位；进入多平台后
   // 「← 返回多产品对比」仍在 PlatformCompareView 顶部行尾原位可见。
@@ -2011,6 +2040,16 @@ export default function PriceTrend(props: {
                   lineShape={lineShape}
                   onLineShape={setLineShape}
                 />
+          }
+          rangeControl={
+            toolbarRangeInfo ? (
+              <RangeModeBar
+                rangeText={toolbarRangeInfo.text}
+                mode={rangeMode}
+                onMode={setRangeMode}
+                onClear={toolbarRangeInfo.clear}
+              />
+            ) : undefined
           }
           pager={splitActive ? <SlotNavButtons navigation={slotNavigation} /> : undefined}
           // 图例工具（整合产品组按组分类 + 按图显隐 / 恢复 + 搜索 / 隔离）
@@ -2334,10 +2373,39 @@ export default function PriceTrend(props: {
                           </PanelToolBtn>
                         </div>
                         <Chart
-                          /* 选区态所有线都留着（与合并图同规则），竞品自身的变化靠线末标注体现——
-                             2026-12-03 追补：此前分图一进选区就只剩本卡主品，竞品线整体消失 */
+                          /* 选区态所有线都留着（与合并图同规则），竞品自身的变化靠线末标注体现 */
                           series={p.vis}
                           hiddenKeys={hiddenKeys}
+                          tipBand="bottom"
+                          timeTrackSlot={(
+                            <div style={{ display: 'flex', alignItems: 'center', margin: `2px ${volumeOn ? VOL_AXIS_RIGHT_W : GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px 0` }}>
+                              {!showSharedLeftAxis && pi === 0 ? (
+                                <div style={{ width: panelGridLeft, flexShrink: 0, display: 'flex', justifyContent: 'flex-start' }}>
+                                  <AxisSyncDock
+                                    synced={synced}
+                                    onClick={toggleSynced}
+                                    titleOn="同步：各面板共用一段查看时间与区间选区，拖动全部联动"
+                                    titleOff="独立：各面板分别调整查看时间与区间选区"
+                                  />
+                                </div>
+                              ) : (
+                                <div style={{ width: yAlign ? cardNameZoneW : panelGridLeft, flexShrink: 0 }} />
+                              )}
+                              <div style={{ flex: '1 1 0', minWidth: 0 }}>
+                                <SplitTimeTrack
+                                  ids={bucketIds}
+                                  lo={fullBounds[0]}
+                                  hi={fullBounds[1]}
+                                  s={synced ? win.s : pw[0]}
+                                  e={synced ? win.e : pw[1]}
+                                  granularity={state.granularity}
+                                  onChange={synced ? onFilterRangeChange : onPanelWindowChange(p.key)}
+                                  onAdjusting={setAdjusting}
+                                  labels={synced ? TRACK_LABELS.filter : TRACK_LABELS.panel}
+                                />
+                              </div>
+                            </div>
+                          )}
                           nameSeries={p.all}
                           onToggleHidden={toggleLegend}
                           hidePillBrand // 第六轮 E7：产品组分图侧边药丸也不显示品牌词（与合并图 / 分列一致）
@@ -2400,7 +2468,6 @@ export default function PriceTrend(props: {
                           onGeom={getSplitGeomCb(p.key)}
                           xTickStep={splitXTickStepByN.get(pw[1] - pw[0] + 1)}
                           crosshairIdx={synced ? splitHoverIdx : panelHoverIdxs[p.key] ?? null}
-                          tipOnOwnHoverOnly // 第六轮：浮卡只跟鼠标所在面板，联动面板只留竖线
                           onCrosshairMove={onPanelHoverOf(p.key)}
                           crosshairY={yAlign && synced ? splitHoverY : null}
                           onCrosshairYMove={yAlign && synced ? setSplitHoverY : undefined}
@@ -2423,34 +2490,10 @@ export default function PriceTrend(props: {
                                 : '该配置在所选时间范围内无数据'
                           }
                         />
-                        {/* 本图时间轴：每张分离面板底部各自一条（同步 = 拖任一条全面板
-                            联动；独立 = 只调本图）。左右缘对齐绘图区 = 图内名称带 / 右留白
-                            （2026-12-03「同族细条」：此前多算了卡片内边距，比绘图区两侧各窄 8px）；
-                            拖动中冻结共享 Y 轴（onAdjusting） */}
-                        <div style={{ margin: `auto ${volumeOn ? VOL_AXIS_RIGHT_W : GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px ${yAlign ? cardNameZoneW : panelGridLeft}px` }}>
-                          {/* 时间轨全域 = 数据全集（2026-12-03 Eason：左边界 = 最早周，要能往前拉）；
-                              同步态拖两端 = 直接写筛选范围（与合并图底部拖块同语义，越出现有范围时范围随之伸缩），
-                              独立态 = 只动本图窗口（可拉到筛选范围之前） */}
-                          <SplitTimeTrack
-                            ids={bucketIds}
-                            lo={fullBounds[0]}
-                            hi={fullBounds[1]}
-                            s={synced ? win.s : pw[0]}
-                            e={synced ? win.e : pw[1]}
-                            granularity={state.granularity}
-                            onChange={synced ? onFilterRangeChange : onPanelWindowChange(p.key)}
-                            onAdjusting={setAdjusting}
-                            // 文案随语义走（2026-12-04 审计 B-11）：同步态拖动 = 直接改筛选范围（与合并图底部同措辞），
-                            // 只有轴同步关着才是「本图时间起点 / 不改变筛选范围」
-                            labels={synced ? TRACK_LABELS.filter : TRACK_LABELS.panel}
-                          />
-                        </div>
                       </div>
                     );
                     })}
                 </div>
-                {/* 「轴同步」：拉齐模式时已停在左侧共享轴列下方；取消拉齐（或轴列隐藏）时停在轨道左下角 */}
-                {visOrderedPanels.length > 0 && !showSharedLeftAxis && syncDock}
               </div>
               {/* 常驻横向滑动块（第七十九轮）：轨道溢出时出现，拖拽/点按均可移动查看 */}
               <SplitScrollBar trackRef={splitScrollRef} />
@@ -2467,6 +2510,24 @@ export default function PriceTrend(props: {
           <Chart
             chrome={false}
             hidePillBrand // 第六轮 E7：产品组合并图侧边药丸不显示品牌词
+            tipBand="bottom"
+            timeTrackSlot={
+              buckets.length > 0 && visSeries.length > 0 ? (
+                <div style={{ margin: `2px ${volumeOn ? VOL_AXIS_RIGHT_W : GRID.right}px 6px ${gridLeft}px` }}>
+                  <SplitTimeTrack
+                    ids={bucketIds}
+                    lo={0}
+                    hi={buckets.length - 1}
+                    s={win.s}
+                    e={win.e}
+                    granularity={state.granularity}
+                    onChange={onFilterRangeChange}
+                    onAdjusting={setAdjusting}
+                    labels={TRACK_LABELS.filter}
+                  />
+                </div>
+              ) : undefined
+            }
             tipMode={tipMode}
             onTipMode={setTipMode}
             onLabelMode={setLabelMode}
@@ -2564,26 +2625,6 @@ export default function PriceTrend(props: {
           />
         </div>
       )}
-      {/* 合并模式唯一底部时间轴（合并模式唯一查看窗口调整轴；2026-11-13 起为筛选范围编辑器）：
-          轨道全域 = 数据全集，两手柄 = 最早/最晚时间直接落筛选器；最晚时间单值
-          选择器在顶部筛选条。2026-12-03 Eason：「时间轴刻度的调整在所有模式下都生效」——
-          旧的 XBrush 通栏毛刷换成与产品组 / 品牌分列同一条 SplitTimeTrack（轨道 + 拖柄，
-          刻度自末周等距往前排），左右缘对齐绘图区 */}
-          {!compareTab && !splitActive && buckets.length > 0 && visSeries.length > 0 && (
-            <div style={{ margin: `0 ${volumeOn ? VOL_AXIS_RIGHT_W : GRID.right}px 6px ${gridLeft}px` }}>
-              <SplitTimeTrack
-                ids={bucketIds}
-                lo={0}
-                hi={buckets.length - 1}
-                s={win.s}
-                e={win.e}
-                granularity={state.granularity}
-                onChange={onFilterRangeChange}
-                onAdjusting={setAdjusting}
-                labels={TRACK_LABELS.filter}
-              />
-            </div>
-          )}
         </div>
         {/* 图右侧时点摘要面板（第112轮）：仅标题行按钮手动开合；收起/多平台对比
             页签下不渲染 */}

@@ -104,11 +104,8 @@ describe('withGroupSelections（产品组纯集合编辑）', () => {
   });
 
   it('内部锚点配置不变时仍更新颜色选择', () => {
-    // 同型号同配置的第二个 SKU（次要配置不同）；自选产品没有时退回任一有两款 SKU 的配置
-    const pair = dimProduct.find((p) => dimProduct.some((q) => q.model_id === p.model_id && q.romram === p.romram && q.sku_id !== p.sku_id))!;
-    const base = { modelId: pair.model_id, romram: pair.romram, skuIds: [pair.sku_id] };
-    const secondColor = dimProduct.find((p) => p.model_id === base.modelId && p.romram === base.romram && p.sku_id !== base.skuIds[0])!;
-    const recolored = { ...base, skuIds: [...new Set([...base.skuIds, secondColor.sku_id])] };
+    const base = { modelId: ownSel.modelId, romram: ownSel.romram, skuIds: [ownSel.skuIds[0]] };
+    const recolored = { ...base, skuIds: [ownSel.skuIds[0], `${ownSel.skuIds[0]}-alt`] };
     const comps = distinctComps(2);
     const out = withGroupSelections(card(base, comps), [recolored, ...comps]);
     expect(out.main).toEqual(recolored);

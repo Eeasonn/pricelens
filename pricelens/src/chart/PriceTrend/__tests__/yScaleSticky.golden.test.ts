@@ -53,30 +53,28 @@ const QUARTER_FIXTURES = [
 const BASE = { priceTypes: { discounted: true, rrp: false }, sliderScale: 1, perUsd: 1, allowBreak: false } as const;
 
 describe('computeYAxis 步长滞回：周→季图高稳定', () => {
-  it('周（无 prev）= 步长 200、6 格（2026-11-17 上垫 14% 后伪跨度增宽 +1 格）', () => {
+  it('周（无 prev）= 步长 200、5 格（2026-12-10 收紧上下外缘垫 4%/2.5% 后紧凑贴合曲线）', () => {
     const s = computeYAxis({ series: WEEK_FIXTURES, ...BASE });
     expect(s.intervalUsd).toBe(200);
-    expect(s.cells).toBe(6);
-    expect(s.plotHeight).toBe(6 * 64);
+    expect(s.cells).toBe(5);
+    expect(s.plotHeight).toBe(5 * 64);
   });
 
-  it('季不带 prev = 当前档 200（2026-11-17 外缘垫 6%→9% 后 pseudoSpan 增宽、档位上移；历史上曾翻细档 100——滞回动机的历史记录）', () => {
+  it('季不带 prev = 100（均值平滑掉促销低谷后跨过 150 档界——滞回保护的触发动机）', () => {
     const s = computeYAxis({ series: QUARTER_FIXTURES, ...BASE });
-    expect(s.intervalUsd).toBe(200);
+    expect(s.intervalUsd).toBe(100);
   });
 
-  it('季带 prev(周档) = 沿用 200 不翻档（修复本体）；格数按季范围自然伸缩（2026-11-17 上垫 18% 后两 fixture 同为 6 格，滞回保护的是步长不是格数）', () => {
+  it('季带 prev(周档) = 沿用 200 不翻档（修复本体）；STICKY_MIN_CELLS=4 允许 4 格紧贴数据且与周图高几乎持平', () => {
     const w = computeYAxis({ series: WEEK_FIXTURES, ...BASE });
     const q = computeYAxis({ series: QUARTER_FIXTURES, ...BASE, prev: w });
     expect(q.intervalUsd).toBe(200);
-    expect(q.cells).toBe(6);
+    expect(q.cells).toBe(4);
   });
 
-  it('需求下限只长不缩：grown 分支不低于 cells×TICK_PX', () => {
-    // 段占比被外缘吸附摊薄（伪跨度 1000 vs 段域 741）时，need 240 < 占比份额 237 附近的
-    // 老实现会把总高收到 240（< availPx 320）；钳底后恒 ≥ availPx
+  it('需求下限只长不缩：grown 分支不低于 cells×TICK_PX（6 系列 × 52px = 312px > 4×64=256px）', () => {
     const s = computeYAxis({ series: QUARTER_FIXTURES, ...BASE, prev: computeYAxis({ series: WEEK_FIXTURES, ...BASE }) });
     expect(s.plotHeight).toBeGreaterThanOrEqual(s.cells * 64);
-    expect(s.plotHeight).toBe(384); // 2026-11-17 上垫 18% 后 cells=6
+    expect(s.plotHeight).toBe(312);
   });
 });

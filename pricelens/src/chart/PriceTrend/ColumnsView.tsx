@@ -50,9 +50,9 @@ import { dimPromo } from '../../data';
 import type { Granularity, Series, SeriesPoint, SeriesQuery } from '../../dataModel/types';
 import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { getLocalCurrency } from '../../state/fx';
-import Chart, { tipTopBandHeightOf } from './Chart';
+import Chart from './Chart';
 import ChartToolbar from './ChartToolbar';
-import ChartToolRow, { CarryGapToggle } from './ChartToolRow';
+import ChartToolRow, { CarryGapToggle, RangeModeBar } from './ChartToolRow';
 import { type YLimitState } from './YLimitInputs';
 import SplitAxisColumn from './SplitAxisColumn';
 import SplitTimeTrack, { normalizePanelWindow, SPLIT_TRACK_H, TRACK_LABELS } from './SplitTimeTrack';
@@ -74,6 +74,7 @@ import {
   evenAxisTickStep,
   normalizeWindow,
   perUsdOf,
+  rangeBucketLabel,
   seriesSpanRange,
   splitAxisWidth,
   tailDefaultRange,
@@ -129,7 +130,7 @@ export function placementGridOf(groupCount: number): number {
 }
 
 const PANEL_HEAD_H = 30; // 分列图卡头行（组名 + 款数）
-const Y_AXIS_TOP_BAND = 16;
+const Y_AXIS_TOP_BAND = 12;
 
 /** 共享 Y 轴上下限（会话态 columns.yLimit）：sig = 写入时的作用域签名，产品集 / 平台 / 币种一变即视为过期（按自动） */
 type ColumnsYLimit = { min: number | null; max: number | null; sig: string | null };
@@ -665,12 +666,10 @@ export default function ColumnsView(props: {
   const hidePillBrand = true;
   const { nameZoneW, colNameZoneWMap } = useMemo(() => {
     const widthOf = (list: Series[], plotH: number, cap?: number): number => {
-      // 生命周期第二行只在季粒度渲染（与 PriceTrend.nameZoneW 同口径）
-      const quarter = state.granularity === 'quarter';
       return nameZonePlan(
         list.map((s) => { const meta = seriesPillMetaOf(s); return meta.brandWord ? { ...meta, brandWord: null } : meta; }),
         plotH,
-        (i) => quarter && lifecycleDeltaOf(list[i].skuIds) != null,
+        () => false,
         cap,
       ).width;
     };
@@ -932,9 +931,36 @@ export default function ColumnsView(props: {
     disabled: visPanels.length <= 1,
   });
   cardDragRef.current = colDrag.captureRects;
-  const tipBandRows = Math.max(0, ...visibleSlotPanels.map((p) => bandRowsBy[p.key] ?? 0));
-  /** 共享 Y 轴列的刻度要跟着列顶带一起下移（图内 gridTop 已自带这段，轴列这里补同样的位移） */
-  const axisGridTop = panelGridTop + (placement || !bandOn ? 0 : tipTopBandHeightOf(tipBandRows));
+  // 2026-12-10 Eason：品牌图与产品组数值卡片统一放图下方（tipBand='bottom'），图顶部不再预留卡片带，
+  // 共享 Y 轴列顶边直接与 panelGridTop 对齐，彻底消除上部大片空白。
+  const axisGridTop = panelGridTop;
+
+  const toolbarRangeInfo = useMemo(() => {
+    if (placement || buckets.length === 0) return null;
+    const rawRange: [number, number] | null = synced
+      ? brushRange
+      : (lastBrushCol && !hiddenCols.includes(lastBrushCol) ? brandBrushes[lastBrushCol] : null)
+        ?? visPanels.map((p) => brandBrushes[p.key]).find((r): r is [number, number] => r != null && r[1] > r[0])
+        ?? null;
+    if (!rawRange || rawRange[1] <= rawRange[0]) return null;
+    const loId = buckets[rawRange[0]]?.id ?? '';
+    const hiId = buckets[rawRange[1]]?.id ?? '';
+    if (!loId || !hiId) return null;
+    const crossYear = /^\d{6}$/.test(loId) && /^\d{6}$/.test(hiId) && loId.slice(0, 4) !== hiId.slice(0, 4);
+    const withYear = state.granularity !== 'week' || crossYear;
+    const text = `${rangeBucketLabel(state.granularity, loId, withYear)} – ${rangeBucketLabel(state.granularity, hiId, withYear)}`;
+    return {
+      text,
+      clear: () => {
+        if (synced) {
+          setBrushRange(null);
+        } else {
+          setBrandBrushes({});
+          setLastBrushCol(null);
+        }
+      },
+    };
+  }, [placement, buckets, synced, brushRange, lastBrushCol, hiddenCols, brandBrushes, visPanels, state.granularity]);
 
   /** 共享 Y 轴列（同一 yScale）。第一行的轴列在时间轨那一行停「轴同步」开关（withToggle）——
    *  2026-12-02 Eason：「轴同步还是放在轴旁边比较合理」；与产品组分图共用 AxisSyncDock，
@@ -1072,6 +1098,16 @@ export default function ColumnsView(props: {
               onLineShape={setLineShapePref}
             />
           )
+        }
+        rangeControl={
+          toolbarRangeInfo ? (
+            <RangeModeBar
+              rangeText={toolbarRangeInfo.text}
+              mode={rangeMode}
+              onMode={setRangeMode}
+              onClear={toolbarRangeInfo.clear}
+            />
+          ) : undefined
         }
         pager={<SlotNavButtons navigation={columnsNavigation} />}
         legend={(allWindowSeries.length > 0 || hiddenCols.length > 0) ? (
@@ -1266,22 +1302,24 @@ export default function ColumnsView(props: {
                         })() : (<>
                         <Chart
                           hidePillBrand={hidePillBrand}
-                          // 列顶固定悬停卡（2026-12-01 深夜 Eason 58-A）：每列一张卡钉在该列顶部、不跟鼠标；
-                          // 带位统一、卡片自适应（2026-12-04 审计 B-13）：每列卡片按各自行数定高（Eason
-                          //「卡片高度自适应」）并回传行数；各列最大行数经 tipBandRows 传回每张图定带位
-                          // 高——绘图区顶边各列对齐、与共享 Y 轴刻度逐像素对上。
-                          // 第六轮 E6：只在可见列 ≥ 2 时用带——只剩 1 列 = 跟随鼠标的图内浮卡
-                          {...(bandOn
-                            ? {
-                                tipBand: 'top' as const,
-                                tipBandRows,
-                                onTipBandRows: getTipBandCb(p.key),
-                              }
-                            : {})}
-                          // 品牌显示下图上只有价格（2026-12-02 Eason：价差在品牌显示下删除）——不出价差列；
-                          // 一列里混着我司和竞品、没有基准线 → 不出量尺幅度框（rangeRuler=false），
-                          // 选区内每条线的变化写进各自名称药丸（2026-12-03 Eason：区间模式三种显示模式
-                          // 都要生效），全部折线保留
+                          // 2026-12-10 Eason：品牌图与产品组数值卡片统一固定放图下方（紧跟时间轨之下），
+                          // 图顶紧凑、各列折线与时间轨天然对齐；区间态原地切区间极差/涨跌且冻结图内悬停。
+                          tipBand="bottom"
+                          timeTrackSlot={(
+                            <div style={{ margin: `2px ${GRID.right}px 6px ${colNameZoneW}px` }}>
+                              <SplitTimeTrack
+                                ids={bucketIds}
+                                lo={fullBounds[0]}
+                                hi={fullBounds[1]}
+                                s={pw[0]}
+                                e={pw[1]}
+                                granularity={state.granularity}
+                                onChange={synced ? onFilterRangeChange : onGroupWindowChange(p.key)}
+                                onAdjusting={setAdjusting}
+                                labels={synced ? TRACK_LABELS.filter : TRACK_LABELS.panel}
+                              />
+                            </div>
+                          )}
                           series={p.vis}
                           hiddenKeys={hiddenKeys}
                           nameSeries={p.all}
@@ -1353,21 +1391,6 @@ export default function ColumnsView(props: {
                                 : '该组已选产品在所选时间范围内无数据'
                           }
                         />
-                        <div style={{ margin: `auto ${GRID.right}px 6px ${colNameZoneW}px` }}>
-                          {/* 时间轨全域 = 数据全集（2026-12-03 Eason：左边界 = 最早周，要能往前拉） */}
-                          <SplitTimeTrack
-                            ids={bucketIds}
-                            lo={fullBounds[0]}
-                            hi={fullBounds[1]}
-                            s={pw[0]}
-                            e={pw[1]}
-                            granularity={state.granularity}
-                            onChange={synced ? onFilterRangeChange : onGroupWindowChange(p.key)}
-                            onAdjusting={setAdjusting}
-                            // 文案随语义走（2026-12-04 审计 B-11）：同步态拖动 = 直接改筛选范围，与合并图底部同措辞
-                            labels={synced ? TRACK_LABELS.filter : TRACK_LABELS.panel}
-                          />
-                        </div>
                         </>)}
                       </div>
                     );

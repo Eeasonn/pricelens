@@ -14,8 +14,118 @@
 // ============================================================
 import type { ReactNode } from 'react';
 import { Tooltip } from 'antd';
-import { QuestionCircleOutlined } from '@ant-design/icons';
-import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { CloseOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import { color, font, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { RANGE_MODE_HINT, RANGE_MODE_LABEL, type RangeMode } from './rangeRuler';
+
+/** 区间模式显性切换条（2026-12-10 Eason 方案 7A）：框选区间后在主图工具行动态亮起，
+ *  一眼可见当前区间范围、在「区间极差 / 区间涨跌」间一键切换全部列，并支持一键清除区间。 */
+export function RangeModeBar(props: {
+  rangeText: string;
+  mode: RangeMode;
+  onMode: (next: RangeMode) => void;
+  onClear: () => void;
+}) {
+  return (
+    <div
+      data-testid="toolbar-range-control"
+      role="group"
+      aria-label="区间读数切换"
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        height: 24,
+        padding: '0 4px 0 8px',
+        borderRadius: radius.control,
+        border: `1px solid ${selectAccent}`,
+        background: selectSoft,
+        flexShrink: 0,
+      }}
+    >
+      <span
+        className="tnum"
+        data-testid="toolbar-range-label"
+        style={{
+          fontFamily: font.family,
+          fontSize: fontSize.caption,
+          fontWeight: 600,
+          color: selectSoftInk,
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {props.rangeText}
+      </span>
+      <span
+        role="group"
+        aria-label="区间读数方式"
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 2,
+          padding: 1,
+          borderRadius: radius.control,
+          background: color.canvas,
+          border: `1px solid ${selectAccent}`,
+        }}
+      >
+        {(['extreme', 'trend'] as const).map((k) => {
+          const on = props.mode === k;
+          return (
+            <button
+              key={k}
+              type="button"
+              data-testid={`toolbar-range-mode-${k}`}
+              aria-pressed={on}
+              title={RANGE_MODE_HINT[k]}
+              onClick={() => props.onMode(k)}
+              style={{
+                height: 18,
+                padding: '0 8px',
+                border: 'none',
+                borderRadius: 4,
+                fontFamily: font.family,
+                fontSize: 11,
+                lineHeight: '18px',
+                fontWeight: 600,
+                color: on ? color.onPrimary : selectSoftInk,
+                background: on ? selectAccent : 'transparent',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {RANGE_MODE_LABEL[k]}
+            </button>
+          );
+        })}
+      </span>
+      <Tooltip title="清除区间选择（Esc）" mouseEnterDelay={0.2}>
+        <button
+          type="button"
+          data-testid="toolbar-range-clear"
+          aria-label="清除区间选择"
+          onClick={props.onClear}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: 18,
+            height: 18,
+            padding: 0,
+            border: 'none',
+            borderRadius: '50%',
+            background: 'transparent',
+            color: selectSoftInk,
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+        >
+          <CloseOutlined style={{ fontSize: 10 }} />
+        </button>
+      </Tooltip>
+    </div>
+  );
+}
 
 /** 缺周沿用外置开关（2026-12-09 Eason：「缺周延用的功能放出来放到图例右边」）：
  *  与相邻 LegendTools 触发按钮同高（24px）、同圆角（radius.control）、同激活态语义令牌。 */
@@ -82,6 +192,8 @@ export default function ChartToolRow(props: {
   form?: ReactNode;
   /** ChartToolbar mode="lineShape"：阶梯｜平滑 */
   settings?: ReactNode;
+  /** 区间模式显性切换条（RangeModeBar）：框选有效区间时动态出现 */
+  rangeControl?: ReactNode;
   /** 「显示全部（N 已隐藏）」：有隐藏的图时才传（右簇第一位） */
   showAll?: ReactNode;
   /** 图位翻页（SlotNavButtons）：多图横向轨道时才传（右簇：显示全部之后、图例之前） */
@@ -118,6 +230,11 @@ export default function ChartToolRow(props: {
       {props.settings != null && (
         <div data-testid="chart-tool-settings" style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
           {props.settings}
+        </div>
+      )}
+      {props.rangeControl != null && (
+        <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+          {props.rangeControl}
         </div>
       )}
       {right && (
