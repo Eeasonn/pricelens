@@ -940,9 +940,6 @@ export default function GroupCardList({
                       onOpen={() => onOpenGroup(owner.id, 'tier')}
                     />
                   ))}
-                  {item.kind === 'compare' && card && card.compares.length === 0 && (
-                    <div style={{ height: G.rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 12, color: color.mute }}>点这里继续按档位或按产品选品</div>
-                  )}
                 </section>
               );
             })}

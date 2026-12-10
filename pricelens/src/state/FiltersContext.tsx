@@ -1053,6 +1053,10 @@ function applyUrlOverrides(base: FiltersState, hasPersisted = true): FiltersStat
     restored = { ...restored, ...urlRest };
   }
   if (urlColumns) restored = { ...restored, columns: { ...restored.columns, ...urlColumns } };
+  // 2026-12-10 Eason：跨国 URL 直达且未显式指定 plat= 时，不沿用旧国平台（避免触发「xx国家没有xx渠道」归一说明）
+  if (urlRest.countryCode != null && urlRest.countryCode !== base.countryCode && urlRest.platform === undefined) {
+    restored = { ...restored, platform: null, platformScopeNotice: null };
+  }
   // 2026-11-27 二轮：品牌全景从未进过 URL（视图无 legacy URL 参数可映射；
   // view / by 键由 readUrlOverrides 读入 url.filters）
   // 全新无持久化首访且 URL 切了国家/产业（未显式指定 main=）：按目标口径重算默认呈现，不将 defaultFilters(RU) 的重叠型号硬映射过去

@@ -174,7 +174,7 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     const last = harness.chartProps[harness.chartProps.length - 1];
     expect(last.paneLabels).toBe(true);
     expect(last.paneLabelLayout).toBe('head');
-    expect(last.gridTop).toBe(36);
+    expect(last.gridTop).toBe(32);
   });
 
   it('分图默认拉齐：最左侧唯一共享 Y 轴（与品牌分列同版式，卡片 axisChrome=false）；「轴同步」停在左轴列底部（不在工具行）', () => {
@@ -193,14 +193,14 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     expect(panels.length).toBe(2);
     for (const p of panels) {
       expect(p.paneLabelLayout).toBe('head');
-      expect(p.gridTop).toBe(36);
+      expect(p.gridTop).toBe(32);
       expect(p.yScale).toBeTruthy();
     }
     expect(panels[0].yScale).toBe(panels[1].yScale);
     expect(screen.getByTestId('split-shared-y-axis')).toBeTruthy();
     const divs = Array.from(container.querySelectorAll('div')) as HTMLDivElement[];
-    // 面板头行（拖柄下、图上）：18px，每面板一条
-    const headRows = divs.filter((d) => d.style.height === '18px' && d.style.padding === '0px 4px 2px');
+    // 2026-12-10 与品牌分列完全统一单行卡头：30px（0px 4px），每面板一条
+    const headRows = divs.filter((d) => d.style.height === '30px' && d.style.padding === '0px 4px');
     expect(headRows.length).toBe(2);
     // 「轴同步」开关不在常驻工具行——停在左侧共享轴列底部的停靠位里
     const sync = screen.getByRole('button', { name: '轴同步' });

@@ -3052,9 +3052,9 @@ export default function Chart(props: ChartProps) {
                   data-side={tipBandBottomOn ? 'below' : 'top'}
                   style={{ display: 'flex', flexDirection: 'column', height: tipBandBottomOn ? 'auto' : '100%', minHeight: 0 }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: tipBandBottomOn ? 5 : 2, flexShrink: 0, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: tipBandBottomOn ? 4 : 2, flexShrink: 0, flexWrap: 'wrap' }}>
                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
-                      <span data-testid="range-summary-title" className="tnum" style={{ fontSize: tipBandBottomOn ? 12 : 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, fontWeight: 600, color: selectSoftInk, whiteSpace: 'nowrap' }}>
+                      <span data-testid="range-summary-title" className="tnum" style={{ fontSize: tipBandBottomOn ? 12 : 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
                         {activeRangeText}
                       </span>
                       {props.onRangeMode && (
@@ -3065,9 +3065,9 @@ export default function Chart(props: ChartProps) {
                             display: 'inline-flex',
                             alignItems: 'center',
                             gap: 2,
-                            padding: tipBandBottomOn ? 2 : 1,
-                            background: selectSoft,
-                            border: `1px solid ${selectAccent}`,
+                            padding: 2,
+                            background: color.canvasSoft,
+                            border: `1px solid ${color.hairline}`,
                             borderRadius: radius.control,
                             flexShrink: 0,
                           }}
@@ -3089,9 +3089,9 @@ export default function Chart(props: ChartProps) {
                                   fontFamily: font.family,
                                   fontSize: 11,
                                   lineHeight: tipBandBottomOn ? '20px' : '17px',
-                                  fontWeight: 600,
-                                  color: on ? color.onPrimary : selectSoftInk,
-                                  background: on ? selectAccent : 'transparent',
+                                  fontWeight: on ? 600 : 500,
+                                  color: on ? selectSoftInk : color.mute,
+                                  background: on ? selectSoft : 'transparent',
                                   cursor: 'pointer',
                                   whiteSpace: 'nowrap',
                                 }}
@@ -3106,8 +3106,13 @@ export default function Chart(props: ChartProps) {
                         type="button"
                         aria-label="清除区间选择"
                         title="清除区间选择（Esc）"
-                        onClick={() => props.onBrushChange?.(null, true)}
+                        className="lpl-hit"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          props.onBrushChange?.(null, true);
+                        }}
                         style={{
+                          position: 'relative',
                           display: 'inline-flex',
                           alignItems: 'center',
                           justifyContent: 'center',
@@ -3125,7 +3130,7 @@ export default function Chart(props: ChartProps) {
                         <CloseOutlined style={{ fontSize: 10 }} />
                       </button>
                     </div>
-                    <span className="tnum" style={{ fontSize: 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, color: color.mute, flexShrink: 0 }}>
+                    <span className="tnum" style={{ fontSize: tipBandBottomOn ? 12 : 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, color: color.mute, flexShrink: 0 }}>
                       {curCodeOf(currency)}
                     </span>
                   </div>
@@ -3134,8 +3139,8 @@ export default function Chart(props: ChartProps) {
                       display: 'flex',
                       alignItems: 'center',
                       gap: 6,
-                      fontSize: 10,
-                      lineHeight: '13px',
+                      fontSize: tipBandBottomOn ? 11 : 10,
+                      lineHeight: '14px',
                       fontWeight: 600,
                       color: color.ink,
                       paddingBottom: 2,
@@ -3145,8 +3150,8 @@ export default function Chart(props: ChartProps) {
                   >
                     <span style={{ width: 8, flexShrink: 0 }} />
                     <span style={{ flex: '1 1 0', minWidth: 0 }}>产品</span>
-                    <span style={{ width: 54, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>{pctColLabel}</span>
-                    <span style={{ width: 52, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>{absColLabel}</span>
+                    <span style={{ width: 58, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>{pctColLabel}</span>
+                    <span style={{ width: 56, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>{absColLabel}</span>
                   </div>
                   <div
                     className={tipBandBottomOn ? undefined : 'lpl-tier-scroll'}
@@ -3175,8 +3180,8 @@ export default function Chart(props: ChartProps) {
                               className={tipBandBottomOn ? undefined : 'lpl-ellipsis'}
                               title={row.label}
                               style={{
-                                fontSize: 11,
-                                lineHeight: '15px',
+                                fontSize: tipBandBottomOn ? 12 : 11,
+                                lineHeight: tipBandBottomOn ? '18px' : '15px',
                                 fontWeight: isActive ? 600 : 400,
                                 color: color.ink,
                                 whiteSpace: tipBandBottomOn ? 'normal' : undefined,
@@ -3186,11 +3191,11 @@ export default function Chart(props: ChartProps) {
                               {row.label}
                             </span>
                           </span>
-                          <span className="tnum" style={{ width: 54, display: 'inline-flex', justifyContent: 'flex-end', flexShrink: 0 }}>
+                          <span className="tnum" style={{ width: 58, display: 'inline-flex', justifyContent: 'flex-end', flexShrink: 0 }}>
                             <span
                               style={{
-                                fontSize: 10,
-                                lineHeight: '14px',
+                                fontSize: tipBandBottomOn ? 11 : 10,
+                                lineHeight: '15px',
                                 padding: '0 5px',
                                 borderRadius: radius.control,
                                 background: tone.bg,
@@ -3205,10 +3210,10 @@ export default function Chart(props: ChartProps) {
                           <span
                             className="tnum"
                             style={{
-                              width: 52,
+                              width: 56,
                               textAlign: 'right',
-                              fontSize: 11,
-                              lineHeight: '15px',
+                              fontSize: tipBandBottomOn ? 12 : 11,
+                              lineHeight: tipBandBottomOn ? '18px' : '15px',
                               color: row.flat ? color.mute : color.body,
                               whiteSpace: 'nowrap',
                               flexShrink: 0,

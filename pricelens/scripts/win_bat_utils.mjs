@@ -21,8 +21,14 @@ export const ASCII_BAT_HEADER = [
 
 export const PY_CHECK_LINES = [
   'set "PY_CMD="',
-  'py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul',
-  'if not errorlevel 1 set "PY_CMD=py -3"',
+  'if exist "%~dp0python\\python.exe" (',
+  '  "%~dp0python\\python.exe" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul',
+  '  if not errorlevel 1 set PY_CMD="%~dp0python\\python.exe"',
+  ')',
+  'if not defined PY_CMD (',
+  '  py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul',
+  '  if not errorlevel 1 set "PY_CMD=py -3"',
+  ')',
   'if not defined PY_CMD (',
   '  for /f "delims=" %%P in (\'where python 2^>nul\') do (',
   '    echo "%%~P" | findstr /I "WindowsApps" >nul',

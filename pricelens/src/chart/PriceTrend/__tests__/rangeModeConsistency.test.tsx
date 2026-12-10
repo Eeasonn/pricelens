@@ -149,7 +149,12 @@ describe('区间模式在三种显示模式下生效', () => {
     }
     act(() => (charts[0].onRangeMode as (m: 'trend') => void)('trend'));
     expect(viewState('dashboard.rangeMode')).toBe('trend');
-    await waitFor(() => expect(latestCharts().every((p) => p.rangeMode === 'trend')).toBe(true));
+    // 2026-12-10 Eason：各列底部小卡片分别控制不同图的展示（切第 0 列不联动覆盖第 1 列）
+    await waitFor(() => {
+      const latest = latestCharts();
+      expect(latest[0].rangeMode).toBe('trend');
+      expect(latest[1].rangeMode).toBe('extreme');
+    });
   });
 
   it('产品组分图：读数方式跟着同一份会话态；量尺照出（rangeRuler 不传 = 缺省出）', async () => {

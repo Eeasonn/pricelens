@@ -52,7 +52,7 @@ import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space
 import { getLocalCurrency } from '../../state/fx';
 import Chart from './Chart';
 import ChartToolbar from './ChartToolbar';
-import ChartToolRow, { CarryGapToggle, RangeModeBar } from './ChartToolRow';
+import ChartToolRow, { CarryGapToggle, RangeSyncToggle } from './ChartToolRow';
 import { type YLimitState } from './YLimitInputs';
 import SplitAxisColumn from './SplitAxisColumn';
 import SplitTimeTrack, { normalizePanelWindow, SPLIT_TRACK_H, TRACK_LABELS } from './SplitTimeTrack';
@@ -74,7 +74,6 @@ import {
   evenAxisTickStep,
   normalizeWindow,
   perUsdOf,
-  rangeBucketLabel,
   seriesSpanRange,
   splitAxisWidth,
   tailDefaultRange,
@@ -219,9 +218,10 @@ export default function ColumnsView(props: {
   const [brushRange, setBrushRange] = useState<[number, number] | null>(null);
   const [brandBrushes, setBrandBrushes] = useState<Record<string, [number, number] | null>>({});
   const [lastBrushCol, setLastBrushCol] = useState<string | null>(null);
-  // 区间读数方式与产品组 / 合并图同一份会话态（2026-12-03 Eason：区间模式的改动在产品组 / 品牌 / 合并
-  // 三种显示模式下都要生效）
+  // 2026-12-10 Eason：时间段分析同步与轴同步彻底解耦，各列底部卡片可独立切换区间极差/区间涨跌
+  const [rangeSynced, setRangeSynced] = usePageViewState<boolean>('dashboard.rangeSync', () => true);
   const [rangeMode, setRangeMode] = usePageViewState<RangeMode>('dashboard.rangeMode', () => 'extreme');
+  const [colRangeModes, setColRangeModes] = useState<Record<string, RangeMode>>({});
   const [crossIdx, setCrossIdx] = useState<number | null>(null);
   const [brandCross, setBrandCross] = useState<Record<string, number | null>>({});
   const [crossY, setCrossY] = useState<number | null>(null);
@@ -727,6 +727,15 @@ export default function ColumnsView(props: {
         for (const p of panelViews) next[p.key] = [win.s, win.e];
         return next;
       });
+    } else {
+      commitBrandWins({});
+    }
+    setSynced(!synced);
+    setCrossIdx(null);
+    setBrandCross({});
+  };
+  const toggleRangeSynced = (): void => {
+    if (rangeSynced) {
       if (brushRange) {
         const nextBrushes: Record<string, [number, number] | null> = {};
         for (const p of panelViews) nextBrushes[p.key] = [...brushRange];
@@ -734,24 +743,29 @@ export default function ColumnsView(props: {
         setLastBrushCol(panelViews[0]?.key ?? null);
         setBrushRange(null);
       }
+      setRangeSynced(false);
     } else {
       const candidateBrush =
         (lastBrushCol && !hiddenCols.includes(lastBrushCol) ? brandBrushes[lastBrushCol] : null) ??
         visPanels.map((p) => brandBrushes[p.key]).find((r): r is [number, number] => r != null) ??
         Object.values(brandBrushes).find((r): r is [number, number] => r != null) ??
         null;
-      const carriedBrush: [number, number] | null =
-        candidateBrush && candidateBrush[0] >= win.s && candidateBrush[1] <= win.e
-          ? [candidateBrush[0], candidateBrush[1]]
-          : null;
-      commitBrandWins({});
       setBrandBrushes({});
       setLastBrushCol(null);
-      setBrushRange(carriedBrush);
+      setBrushRange(candidateBrush ? [candidateBrush[0], candidateBrush[1]] : null);
+      setRangeSynced(true);
     }
-    setSynced(!synced);
-    setCrossIdx(null);
-    setBrandCross({});
+  };
+  const setColRangeMode = (key: string, nextMode: RangeMode): void => {
+    setColRangeModes((prev) => {
+      const next: Record<string, RangeMode> = { ...prev };
+      for (const p of panelViews) {
+        if (!(p.key in next)) next[p.key] = rangeMode;
+      }
+      next[key] = nextMode;
+      return next;
+    });
+    setRangeMode(nextMode);
   };
   const onCrossOf = (groupKey: string) => (v: number | null): void => {
     if (synced) setCrossIdx((cur) => (cur === v ? cur : v));
@@ -805,23 +819,24 @@ export default function ColumnsView(props: {
     [visPanels, panelData, win.s, win.e],
   );
   const tableGroups: TableGroup[] = useMemo(() => {
-    if (!placement && !synced) {
+    if (!placement && (!synced || !rangeSynced)) {
       return visPanels.map((p) => {
-        const [ps, pe] = p.win;
+        const [ps, pe] = synced ? [win.s, win.e] : p.win;
         const panelBuckets: DetailBucket[] = buckets.slice(ps, pe + 1).map((b) => ({
           id: b.id,
           xLabel: b.xLabel,
           anchorDate: bucketAnchorDate(state.granularity, b.id) ?? '',
         }));
-        const colBrush = brandBrushes[p.key];
+        const colBrush = rangeSynced ? brushRange : brandBrushes[p.key];
         const colHighlightIds =
           colBrush && Math.max(ps, colBrush[0]) <= Math.min(pe, colBrush[1])
             ? buckets.slice(Math.max(ps, colBrush[0]), Math.min(pe, colBrush[1]) + 1).map((b) => b.id)
             : [];
         const base = baselineKeyOfPanel({ key: p.key, vis: p.vis });
+        const srcSeries = synced ? (sharedSlice.find((x) => x.key === p.key)?.vis ?? p.all) : p.all;
         const series = base
-          ? [...p.all].sort((a, b) => (seriesKeyMatches(a.key, base) ? -1 : seriesKeyMatches(b.key, base) ? 1 : 0))
-          : p.all;
+          ? [...srcSeries].sort((a, b) => (seriesKeyMatches(a.key, base) ? -1 : seriesKeyMatches(b.key, base) ? 1 : 0))
+          : srcSeries;
         return {
           id: `columns-${p.key}`,
           mainKey: base,
@@ -840,7 +855,7 @@ export default function ColumnsView(props: {
         : p.vis;
       return { id: `columns-${p.key}`, mainKey: base, series, label: p.label };
     });
-  }, [placement, synced, visPanels, buckets, state.granularity, brandBrushes, sharedSlice, hiddenKeys, baselineKeyOfPanel]);
+  }, [placement, synced, rangeSynced, brushRange, win.s, win.e, visPanels, buckets, state.granularity, brandBrushes, sharedSlice, hiddenKeys, baselineKeyOfPanel]);
   const tableBuckets = useMemo<DetailBucket[]>(
     () =>
       buckets.slice(win.s, win.e + 1).map((b) => ({
@@ -852,13 +867,13 @@ export default function ColumnsView(props: {
   );
   const highlightBucketIds = useMemo(() => {
     if (placement) return endBucket ? [endBucket] : undefined;
-    const activeRange = synced
+    const activeRange = rangeSynced
       ? brushRange
       : (lastBrushCol ? brandBrushes[lastBrushCol] : null) ??
         Object.values(brandBrushes).find((r) => r != null) ??
         null;
     return activeRange ? buckets.slice(activeRange[0], activeRange[1] + 1).map((b) => b.id) : undefined;
-  }, [placement, endBucket, synced, brushRange, lastBrushCol, brandBrushes, buckets]);
+  }, [placement, endBucket, rangeSynced, brushRange, lastBrushCol, brandBrushes, buckets]);
   const onSeriesWindowRef = useRef(props.onSeriesWindow);
   onSeriesWindowRef.current = props.onSeriesWindow;
   useEffect(() => {
@@ -935,33 +950,6 @@ export default function ColumnsView(props: {
   // 共享 Y 轴列顶边直接与 panelGridTop 对齐，彻底消除上部大片空白。
   const axisGridTop = panelGridTop;
 
-  const toolbarRangeInfo = useMemo(() => {
-    if (placement || buckets.length === 0) return null;
-    const rawRange: [number, number] | null = synced
-      ? brushRange
-      : (lastBrushCol && !hiddenCols.includes(lastBrushCol) ? brandBrushes[lastBrushCol] : null)
-        ?? visPanels.map((p) => brandBrushes[p.key]).find((r): r is [number, number] => r != null && r[1] > r[0])
-        ?? null;
-    if (!rawRange || rawRange[1] <= rawRange[0]) return null;
-    const loId = buckets[rawRange[0]]?.id ?? '';
-    const hiId = buckets[rawRange[1]]?.id ?? '';
-    if (!loId || !hiId) return null;
-    const crossYear = /^\d{6}$/.test(loId) && /^\d{6}$/.test(hiId) && loId.slice(0, 4) !== hiId.slice(0, 4);
-    const withYear = state.granularity !== 'week' || crossYear;
-    const text = `${rangeBucketLabel(state.granularity, loId, withYear)} – ${rangeBucketLabel(state.granularity, hiId, withYear)}`;
-    return {
-      text,
-      clear: () => {
-        if (synced) {
-          setBrushRange(null);
-        } else {
-          setBrandBrushes({});
-          setLastBrushCol(null);
-        }
-      },
-    };
-  }, [placement, buckets, synced, brushRange, lastBrushCol, hiddenCols, brandBrushes, visPanels, state.granularity]);
-
   /** 共享 Y 轴列（同一 yScale）。第一行的轴列在时间轨那一行停「轴同步」开关（withToggle）——
    *  2026-12-02 Eason：「轴同步还是放在轴旁边比较合理」；与产品组分图共用 AxisSyncDock，
    *  按钮中线对轨道线中线。摆位没有时间轨（noTrack），不出开关 */
@@ -988,8 +976,8 @@ export default function ColumnsView(props: {
             style={{ width: '100%' }}
             synced={synced}
             onClick={toggleSynced}
-            titleOn="同步：各品牌图共用一段查看时间与区间选区，拖动全部联动"
-            titleOff="独立：各品牌图分别调整查看时间与区间选区"
+            titleOn="轴同步（开）：各品牌图共用同一查看时间窗口，拖动时间轨全部联动"
+            titleOff="轴同步（关）：各品牌图分别调整各自的查看时间窗口"
           />
         ) : (
           <div style={{ height: SPLIT_TRACK_H, flexShrink: 0 }} />
@@ -1099,14 +1087,9 @@ export default function ColumnsView(props: {
             />
           )
         }
-        rangeControl={
-          toolbarRangeInfo ? (
-            <RangeModeBar
-              rangeText={toolbarRangeInfo.text}
-              mode={rangeMode}
-              onMode={setRangeMode}
-              onClear={toolbarRangeInfo.clear}
-            />
+        rangeSync={
+          !placement && visPanels.length > 1 ? (
+            <RangeSyncToggle active={rangeSynced} onToggle={toggleRangeSynced} />
           ) : undefined
         }
         pager={<SlotNavButtons navigation={columnsNavigation} />}
@@ -1195,7 +1178,7 @@ export default function ColumnsView(props: {
                     const scale = scales[p.key];
                     const colNameZoneW = colNameZoneWMap[p.key] ?? nameZoneW;
                     const pw = p.win;
-                    const panelBrush = synced ? brushRange : (brandBrushes[p.key] ?? null);
+                    const panelBrush = rangeSynced ? brushRange : (brandBrushes[p.key] ?? null);
                     const ownBrush = brushInWindow(panelBrush, pw[0], pw[1]);
                     const hoverHere = hoverKey != null && p.all.some((x) => x.key === hoverKey) ? hoverKey : null;
                     const isDraggingCol = colDrag.isDraggingCard(p.key);
@@ -1327,19 +1310,18 @@ export default function ColumnsView(props: {
                           brush={ownBrush}
                           onBrushChange={(r) => {
                             const abs: [number, number] | null = r ? [r[0] + pw[0], r[1] + pw[0]] : null;
-                            if (synced) {
+                            if (rangeSynced) {
                               setBrushRange(abs);
                             } else {
-                              const next = { ...brandBrushes, [p.key]: abs };
-                              setBrandBrushes(next);
+                              setBrandBrushes((prev) => ({ ...prev, [p.key]: abs }));
                               if (abs) setLastBrushCol(p.key);
                               else if (lastBrushCol === p.key) {
-                                setLastBrushCol(Object.keys(next).find((k) => next[k] != null) ?? null);
+                                setLastBrushCol(Object.keys(brandBrushes).find((k) => k !== p.key && brandBrushes[k] != null) ?? null);
                               }
                             }
                           }}
-                          rangeMode={rangeMode}
-                          onRangeMode={setRangeMode}
+                          rangeMode={colRangeModes[p.key] ?? rangeMode}
+                          onRangeMode={(m) => setColRangeMode(p.key, m)}
                           rangeRuler={false}
                           granularity={state.granularity}
                           currency={state.currency}

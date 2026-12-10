@@ -64,8 +64,8 @@ import {
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 type Mode = 'tier' | 'product';
-/** 列表态面板最小宽：顶栏放不下（极窄视口）时的兜底——中段裁切、关闭按钮始终可见 */
-const LIST_MIN_W = 320;
+/** 列表态面板最小宽（2026-12-10 Eason：不要自适应过窄，最小宽度放宽至 560px，窄视口兜底 100vw - 48） */
+const LIST_MIN_W = 560;
 
 /** 事件目标是否落在文本输入控件里（⌘Z / Ctrl+Z 在这些控件里是「撤销打字」，不归选品撤销） */
 export function isTextEntryTarget(target: EventTarget | null): boolean {
@@ -269,9 +269,9 @@ export default function ProductPickerFlyout({
             position: 'fixed',
             left: pos?.left,
             top: pos?.top,
-            // 列表态：宽 = 内容自适应（max-content），上限 680px / 100vw − 48；编辑态：max(panelW, 四列内容宽 + 32)
+            // 列表态：宽 = 内容自适应（max-content），最小 560px、上限 760px / 100vw − 48；编辑态：max(panelW, 四列内容宽 + 32)
             width: view === 'list' ? 'max-content' : `min(${panelW}px, calc(100vw - 48px))`,
-            maxWidth: view === 'list' ? 'min(680px, calc(100vw - 48px))' : 'calc(100vw - 48px)',
+            maxWidth: view === 'list' ? 'min(760px, calc(100vw - 48px))' : 'calc(100vw - 48px)',
             minWidth: view === 'list' ? `min(${LIST_MIN_W}px, calc(100vw - 48px))` : undefined,
             maxHeight: pos?.maxH,
             overflowY: 'auto',

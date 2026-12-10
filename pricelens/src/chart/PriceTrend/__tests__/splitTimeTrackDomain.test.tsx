@@ -246,20 +246,31 @@ describe('品牌分列 · 时间轨全域 = 数据全集', () => {
     expect(startHandles()[0].getAttribute('aria-valuenow')).toBe(String(S_IDX - 1));
   });
 
-  it('独立态：产品组分图与品牌分列下区间选中仅在单个图表生效，不跨图同步', async () => {
+  it('时间段分析同步与轴同步完全解耦：关轴同步仍保持区间同步；关时间段分析同步后仅单图生效', async () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    // 关闭「轴同步」不影响「时间段分析同步」（默认开启）
     fireEvent.click(screen.getAllByRole('button', { name: '轴同步' })[0]);
     const splitCharts = screen.getAllByTestId('stub-chart');
     expect(splitCharts).toHaveLength(2);
     fireEvent.click(splitCharts[0]);
     expect(splitCharts[0].getAttribute('data-brush')).toBe('1..3');
-    expect(splitCharts[1].getAttribute('data-brush')).toBe('');
+    expect(splitCharts[1].getAttribute('data-brush')).toBe('1..3');
+
+    // 关闭「时间段分析同步」后重新框选：仅单图生效
+    cleanup();
+    sessionStorage.clear();
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getByTestId('range-sync-toggle'));
+    const splitCharts2 = screen.getAllByTestId('stub-chart');
+    fireEvent.click(splitCharts2[0]);
+    expect(splitCharts2[0].getAttribute('data-brush')).toBe('1..3');
+    expect(splitCharts2[1].getAttribute('data-brush')).toBe('');
 
     cleanup();
     sessionStorage.clear();
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('stub-chart').length).toBeGreaterThanOrEqual(2));
-    fireEvent.click(screen.getAllByRole('button', { name: '轴同步' })[0]);
+    fireEvent.click(screen.getByTestId('range-sync-toggle'));
     const brandCharts = screen.getAllByTestId('stub-chart');
     fireEvent.click(brandCharts[0]);
     expect(brandCharts[0].getAttribute('data-brush')).toBe('1..3');

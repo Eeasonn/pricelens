@@ -10,7 +10,15 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { scrollbar } from '../../theme/tokens';
 
-export default function SplitScrollBar({ trackRef }: { trackRef: RefObject<HTMLDivElement | null> }) {
+export default function SplitScrollBar({
+  trackRef,
+  ariaLabel = '面板轨道横向滑动块',
+  title = '拖动滑块、点击轨道或使用左右方向键查看更多面板',
+}: {
+  trackRef: RefObject<HTMLDivElement | null>;
+  ariaLabel?: string;
+  title?: string;
+}) {
   const barRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ pointerId: number; startX: number; startLeft: number } | null>(null);
   const [st, setSt] = useState({ frac: 0, ratio: 1 });
@@ -74,12 +82,12 @@ export default function SplitScrollBar({ trackRef }: { trackRef: RefObject<HTMLD
       className="lpl-split-bar"
       role="scrollbar"
       tabIndex={0}
-      aria-label="面板轨道横向滑动块"
+      aria-label={ariaLabel}
       aria-orientation="horizontal"
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(st.frac * 100)}
-      title="拖动滑块、点击轨道或使用左右方向键查看更多面板"
+      title={title}
       onKeyDown={(e) => {
         const el = trackRef.current;
         if (!el) return;

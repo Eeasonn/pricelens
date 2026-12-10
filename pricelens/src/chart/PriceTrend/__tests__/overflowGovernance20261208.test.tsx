@@ -267,8 +267,8 @@ describe('2026-12-08 显示不下治理回归', () => {
     const listRoot = screen.getByTestId('group-card-list');
     expect(listRoot.style.contain).not.toBe('inline-size');
     const flyout = screen.getByTestId('product-picker-dropdown');
-    // 顶栏精简为产业切换 + 关闭后，列表态宽上限保持 680px / 100vw − 48
-    expect(flyout.style.maxWidth).toContain('680px');
+    // 2026-12-10 Eason：放宽列表态最小宽（560px）与上限（760px / 100vw − 48），不再过度收窄
+    expect(flyout.style.maxWidth).toContain('760px');
     expect(flyout.style.maxWidth).toContain('100vw');
     const cfgBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label^="更换配置："]'));
     for (const btn of cfgBtns) {

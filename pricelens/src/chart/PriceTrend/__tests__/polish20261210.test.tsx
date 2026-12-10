@@ -20,7 +20,7 @@ import { FiltersProvider } from '../../../state/FiltersContext';
 import { SlotUiProvider } from '../../../components/ProductPicker/slotUi';
 import ProductPickerFlyout from '../../../components/ProductPicker/ProductPickerModal';
 import Chart from '../Chart';
-import ChartToolRow, { RangeModeBar } from '../ChartToolRow';
+import ChartToolRow, { RangeSyncToggle } from '../ChartToolRow';
 import { computeYAxis } from '../helpers';
 import { waitForGeom } from './chartTestUtils';
 import type { Series } from '../../../dataModel/types';
@@ -152,7 +152,11 @@ describe('2026-12-10 八项体验打磨回归', () => {
       </AntdApp>,
     );
     await screen.findByTestId('group-card-list');
-    // 列表态无独立次级配置药丸，点击第一张产品组进入按档位编辑态
+    // 列表态：无「点这里继续按档位或按产品选品」冗余提示，最小宽度已放宽至 560px
+    const dialog = screen.getByTestId('product-picker-dropdown');
+    expect(dialog.style.minWidth).toContain('560px');
+    expect(dialog.textContent ?? '').not.toContain('点这里继续按档位或按产品选品');
+    // 点击第一张产品组进入按档位编辑态
     fireEvent.click(screen.getAllByTestId('group-card')[0]);
     const board = await screen.findByTestId('tier-board');
 
@@ -185,20 +189,14 @@ describe('2026-12-10 八项体验打磨回归', () => {
     const cmp = mkSeries('cmp-apple-1__46mm', 'APPLE', 'Apple Watch Ultra 4', [1200, 1180, 1150, 1170, 1120], false);
     const onRangeMode = vi.fn();
     const onBrushChange = vi.fn();
+    const onRangeSync = vi.fn();
 
     const { container } = render(
       <div>
         <ChartToolRow
           settings={<span />}
           display={<span />}
-          rangeControl={
-            <RangeModeBar
-              rangeText="W41 – W43"
-              mode="extreme"
-              onMode={onRangeMode}
-              onClear={() => onBrushChange(null, true)}
-            />
-          }
+          rangeSync={<RangeSyncToggle active onToggle={onRangeSync} />}
         />
         <Chart
           series={[own, cmp]}
@@ -222,11 +220,13 @@ describe('2026-12-10 八项体验打磨回归', () => {
     );
     await waitForGeom(container);
 
-    // 6a) 工具行常驻显性区间极差 / 区间涨跌切换
-    const bar = screen.getByTestId('toolbar-range-control');
-    expect(bar.textContent).toContain('W41 – W43');
-    fireEvent.click(screen.getByTestId('toolbar-range-mode-trend'));
-    expect(onRangeMode).toHaveBeenCalledWith('trend');
+    // 6a) 工具行不再堆叠区间读数切换条，改在「阶梯｜平滑」右侧放独立的「时间段分析同步」开关
+    expect(screen.queryByTestId('toolbar-range-control')).toBeNull();
+    const syncBtn = screen.getByTestId('range-sync-toggle');
+    expect(syncBtn.textContent).toContain('时间段分析同步');
+    expect(syncBtn.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(syncBtn);
+    expect(onRangeSync).toHaveBeenCalledTimes(1);
 
     // 5) DOM 顺序：时间轨在底部数值卡之前；无列顶带
     expect(screen.queryByTestId('tip-top-band')).toBeNull();
@@ -234,8 +234,15 @@ describe('2026-12-10 八项体验打磨回归', () => {
     const bottomBand = screen.getByTestId('tip-bottom-band');
     expect(track.compareDocumentPosition(bottomBand) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // 6b) 区间态下移动鼠标进入图区，底部卡片锁死在区间摘要（不跳单周数值、不弹浮卡）
-    expect(within(bottomBand).getByTestId('range-summary-card')).toBeTruthy();
+    // 6b) 区间态下移动鼠标进入图区，底部卡片锁死在区间摘要（不跳单周数值、不弹浮卡），且底部卡片独立切换读数方式与清除选区
+    const rangeCard = within(bottomBand).getByTestId('range-summary-card');
+    expect(rangeCard).toBeTruthy();
+    fireEvent.click(within(rangeCard).getByRole('button', { name: '区间涨跌' }));
+    expect(onRangeMode).toHaveBeenCalledWith('trend');
+    const clearBtn = within(rangeCard).getByRole('button', { name: '清除区间选择' });
+    expect(clearBtn.classList.contains('lpl-hit')).toBe(true);
+    fireEvent.click(clearBtn);
+    expect(onBrushChange).toHaveBeenCalledWith(null, true);
     const chartHost = container.querySelector('[data-testid="smooth-price-lines"]')?.parentElement as HTMLElement;
     fireEvent.mouseMove(chartHost, { clientX: 450, clientY: 160 });
     expect(within(bottomBand).getByTestId('range-summary-card')).toBeTruthy();
