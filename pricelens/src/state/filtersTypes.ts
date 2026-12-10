@@ -28,6 +28,8 @@ export type CompareSource = 'manual' | 'tier';
  *  id = 稳定键（拖拽换序/弹窗定位），与 modelId 解耦（同型号不同配置 = 多卡）。 */
 export interface MainProduct {
   id: string;
+  /** 用户自定义产品组名（为空 / 缺省时按组内产品自动派生） */
+  label?: string;
   main: ProductSelection | null;
   /** 生效对比区 = 用户补充 ∪（自动匹配开：对标矩阵产出 − excluded），同型号同配置去重。
    *  无条数上限（2026-11-27 取消单图 8 线 / 8 卡 / 合并 16 线及全部截断）。 */

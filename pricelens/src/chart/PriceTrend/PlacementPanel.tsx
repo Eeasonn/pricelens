@@ -343,13 +343,7 @@ export default function PlacementPanel(props: {
                 }}
               >
                 <span style={{ whiteSpace: 'nowrap' }}>
-                  {it.yLabel}
-                  {showItemDual && (
-                    <>
-                      <span style={{ color: color.mute, fontWeight: 400 }}>{' / '}</span>
-                      <span style={{ color: color.body, fontWeight: 500 }}>{it.altYLabel}</span>
-                    </>
-                  )}
+                  {showItemDual ? `${it.yLabel} / ${it.altYLabel}` : it.yLabel}
                 </span>
                 {hasStaleBadge && (
                   <span className="tnum" style={{ fontSize: 10, lineHeight: '14px', fontWeight: 400, color: color.mute, whiteSpace: 'nowrap' }}>

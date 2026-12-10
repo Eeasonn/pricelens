@@ -73,7 +73,12 @@ function mergeDuplicateCards(first: MainProduct, second: MainProduct): MainProdu
     seen.add(k);
     return true;
   });
-  return withMeta({ ...first, compares: [...first.compares, ...extra] }, sources, [...(first.excluded ?? []), ...(second.excluded ?? [])]);
+  const label = first.label?.trim() || second.label?.trim() || undefined;
+  return withMeta(
+    { ...first, ...(label ? { label } : {}), compares: [...first.compares, ...extra] },
+    sources,
+    [...(first.excluded ?? []), ...(second.excluded ?? [])],
+  );
 }
 
 /** 自动匹配开时当前对标矩阵对本卡的产出键集（矩阵分国；非华为主品 / 空对 = 空集） */
@@ -582,9 +587,9 @@ export function tidyMains(mains: MainProduct[]): MainProduct[] {
   const slotOf = new Map<string, number>();
   for (const card of mains) {
     const own = card.main ? selKey(card.main) : null;
-    if (own) {
+    if (own && !card.label?.trim()) {
       const slot = slotOf.get(own);
-      if (slot != null) {
+      if (slot != null && !out[slot].label?.trim()) {
         out[slot] = tidyCard(mergeDuplicateCards(out[slot], card), own);
         continue;
       }

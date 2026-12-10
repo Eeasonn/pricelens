@@ -504,15 +504,16 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(screen.getByRole('button', { name: '关闭产业与产品' })).toBeTruthy();
   });
 
-  itApp('顶栏不再出现全局「竞品对标矩阵 · 自动」开关，编辑态提供全选我司 / 全选竞品与行内一键 +对标', async () => {
+  itApp('顶栏不再出现全局「竞品对标矩阵 · 自动」开关，编辑态提供「自动选中对标」复选框而非「全选我司/全选竞品」', async () => {
     render(<App />);
     await openEntry();
     const row = screen.getByTestId('view-switch-row');
     expect(within(row).queryByText('竞品对标矩阵')).toBeNull();
     expect(within(row).queryByTestId('auto-bring')).toBeNull();
     await openTierBoardAt();
-    expect(screen.getByTestId('ws-pick-own')).toBeTruthy();
-    expect(screen.getByTestId('ws-pick-comp')).toBeTruthy();
+    expect(screen.getByTestId('ws-auto-bench')).toBeTruthy();
+    expect(screen.queryByTestId('ws-pick-own')).toBeNull();
+    expect(screen.queryByTestId('ws-pick-comp')).toBeNull();
   });
 });
 
@@ -679,17 +680,18 @@ describe('分列视图分图（按品牌：在册选择涉及的品牌各一张�
 describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组名 / 价格贴右 / 模板框 / 分卡与图一致 / 浮框 / 多选 / 列顶悬停卡', () => {
   const pickedCount = (): number => Number(screen.getByTestId('picker-footer').textContent!.match(/已选 (\d+) 款/)![1]);
 
-  itApp('列表：「添加产品组」一个主按钮 + 小框「多选」；模板区框出来；组栏左上角 = 组名；价格是行内最后一个元素、× 在行首槽位', async () => {
+  itApp('列表：「添加产品组 / 清空 / 应用」三键底栏；模板区框出来；耳左侧展示可编辑组名；组内产品平权无主品加粗；价格贴右、× 在行首槽位', async () => {
     render(<App />);
     const panel = await openEntry();
     const add = screen.getByTestId('picker-add-group');
-    expect(within(add).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '多选', '清空', '应用']);
+    expect(within(add).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '清空', '应用']);
     expect(within(panel).getByTestId('template-row').style.borderStyle).toBe('solid');
     const card = screen.getAllByTestId('group-card')[0];
     const main = persisted().mains[0].main!;
-    // 2026-12-04 Eason：去掉 1 / 2 / 3 序号——组卡顶部只留一个小圆角「耳」（存为模板 / 删除），
-    // 耳的左缘内凹弧线接到卡身顶边、右缘沿卡身拐下来包住产品行（卡身右上角不再单独圆角）
+    // 耳左侧承载图表图标 + 可编辑组名 + 款数；耳内保留存为模板 / 删除
     expect(within(card).queryByTestId('group-title')).toBeNull();
+    expect(within(card).getByTestId('group-header-bar')).toBeTruthy();
+    expect(within(card).getByTestId('group-name').textContent).toContain(modelNameOf(main.modelId));
     expect(within(card).getByTestId('group-strip').getAttribute('aria-label')).toBe('产品组操作');
     expect(within(card).getByTestId('group-save-template')).toBeTruthy();
     expect(within(card).getByRole('button', { name: /删除产品组/ })).toBeTruthy();
@@ -697,9 +699,11 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(card.getAttribute('aria-label')).toBe(modelNameOf(main.modelId));
     void main;
     const rows = within(card).getAllByTestId('product-group-row');
-    // 主产品字体加粗（2026-12-04 Eason）
-    expect(within(rows[0]).getByTestId('group-main-name').style.fontWeight).toBe('700');
+    // 2026-12-10 去除主产品视觉垄断：不再有 group-main-name 加粗区别，组内各行平权白底、等字重 500
+    expect(within(rows[0]).queryByTestId('group-main-name')).toBeNull();
     expect(within(rows[1]).queryByTestId('group-main-name')).toBeNull();
+    expect(rows[0].style.backgroundColor).toBe('rgb(255, 255, 255)');
+    expect(rows[1].style.backgroundColor).toBe('rgb(255, 255, 255)');
     for (const row of rows) expect(row.lastElementChild).toBe(within(row).getByTestId('product-group-price'));
     // 组内超过 1 款时，所有行（含首行）均可在行首槽位删除（悬停时替换色点），行尾保持价格
     expect(rows[0].firstElementChild!.querySelector('.lpl-row-delete')).toBeTruthy();
@@ -716,12 +720,17 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(footer.textContent).not.toMatch(/对标 \d|手动 \d|应用后|先选/);
   });
 
-  itApp('按档位：每段一行档位小标；栏头与列体之间不留缝（各画三边）', async () => {
+  itApp('按档位：最左独立档位轴列提供整档全选；品牌列非空档位提供格内全选；栏头与列体之间不留缝（各画三边）', async () => {
     render(<App />);
     await openEntry();
     const board = await openTierBoardAt();
+    const axisCol = within(board).getByTestId('tier-axis-col');
+    expect(within(axisCol).getAllByTestId('tier-band-select-all').length).toBeGreaterThan(0);
     for (const col of within(board).getAllByTestId('tier-col')) {
-      for (const section of within(col).getAllByTestId('tier-section')) expect(within(section).getByTestId('tier-band').textContent!.trim().length).toBeGreaterThan(0);
+      for (const section of within(col).getAllByTestId('tier-section')) {
+        const rows = within(section).queryAllByTestId('tier-row');
+        if (rows.length > 0) expect(within(section).getByTestId('tier-cell-select-all')).toBeTruthy();
+      }
     }
     const head = within(board).getAllByTestId('tier-col-head')[0];
     const body = within(board).getAllByTestId('tier-col')[0];
@@ -762,57 +771,41 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(within(pop).queryByTestId('recommend-row-status')).toBeNull();
   });
 
-  itApp('多选模式：选品区在左、小框列在右；说明性用语已删；勾主品出小框；没配置的主品可一键「按价格相近」补竞品（可再点取消）；「清空」真的清空', async () => {
+  itApp('组名原地改名与应用同步 + 单组多选「按对标拆组」取代独立多选模式（含未分组与一键撤销）', async () => {
     render(<App />);
     const panel = await openEntry();
-    fireEvent.click(within(panel).getByTestId('picker-add-group-multi'));
+    expect(within(panel).queryByTestId('picker-add-group-multi')).toBeNull();
+
+    // 1) 原地修改第 1 组组名 → 确认 → 应用后同步写入 state 与图表分组标题
+    const firstCard = within(panel).getAllByTestId('group-card')[0];
+    fireEvent.click(within(firstCard).getByTestId('group-name'));
+    const renameInput = await within(firstCard).findByTestId('group-rename-input');
+    fireEvent.change(renameInput, { target: { value: '旗舰主力组' } });
+    fireEvent.keyDown(renameInput, { key: 'Enter' });
+    await waitFor(() => expect(within(within(panel).getAllByTestId('group-card')[0]).getByTestId('group-name').textContent).toContain('旗舰主力组'));
+
+    // 2) 新建一个包含全部机型的大组（勾选「全部」）→ 返回列表后耳左侧自动出现「按对标拆组」→ 点击拆分并撤销校验
+    const cardsBefore = within(panel).getAllByTestId('group-card').length;
+    fireEvent.click(within(panel).getByRole('button', { name: '添加产品组' }));
     const board = await screen.findByTestId('tier-board');
-    const trail = within(board).getByTestId('tier-trail-col');
-    const mainCol = within(board).getAllByTestId('tier-col')[0];
-    // 2026-12-02 Eason：左右互换——选品区（主品列）在左、收窄；已勾主品小框在右、放大
-    expect(mainCol.compareDocumentPosition(trail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(board).queryByText(/主品 · 多选|单品牌/)).toBeNull(); // 说明性用语已删
-    expect(within(trail).queryByText(/自动带出/)).toBeNull();
-    expect(screen.queryByText(/单品牌 · /)).toBeNull();
-    let priceBtn: HTMLElement | null = null;
-    for (const box of within(mainCol).getAllByRole('checkbox')) {
-      fireEvent.click(box);
-      priceBtn = within(trail).queryByTestId('multi-trail-price');
-      if (priceBtn) break;
-    }
-    expect(within(trail).getAllByTestId('multi-trail-box').length).toBeGreaterThan(0);
-    expect(within(trail).getAllByTestId('multi-trail-main').length).toBeGreaterThan(0);
-    if (priceBtn) {
-      fireEvent.click(priceBtn);
-      await waitFor(() => expect(within(trail).getAllByTestId('multi-trail-comp').length).toBeGreaterThan(0));
-      // Eason 2026-12-02 第六轮：选了还能取消——按钮留在小框底部、选中态，再点一次回到「暂无竞品配置」
-      const active = within(trail).getByTestId('multi-trail-price');
-      expect(active.getAttribute('aria-pressed')).toBe('true');
-      expect(within(trail).getByTestId('multi-trail-price-on')).toBeTruthy();
-      fireEvent.click(active);
-      await waitFor(() => expect(within(trail).queryByTestId('multi-trail-comp')).toBeNull());
-      expect(within(trail).queryByTestId('multi-trail-empty')).toBeTruthy();
-    }
-    // Eason 2026-12-02 第六轮：「清空」此前只清单组草稿，多选勾选没动 → 现在连小框一起清
-    const clearBtn = screen.getByTestId('picker-clear');
-    expect(clearBtn).toHaveProperty('disabled', false);
-    fireEvent.click(clearBtn);
-    await waitFor(() => expect(within(trail).queryAllByTestId('multi-trail-box').length).toBe(0));
-    expect(screen.getByTestId('picker-clear')).toHaveProperty('disabled', true);
-    const existingMainNames = new Set(persisted().mains.map((c) => (c.main ? modelNameOf(c.main.modelId) : '')));
-    for (const box of within(mainCol).getAllByRole('checkbox')) {
-      const lbl = (box.getAttribute('aria-label') ?? '').replace(/^主品\s+/, '');
-      if (existingMainNames.has(lbl)) continue;
-      fireEvent.click(box);
-      if (within(trail).queryAllByTestId('multi-trail-box').length >= 2) break;
-    }
-    const beforeLen = persisted().mains.length;
+    fireEvent.click(within(board).getByTestId('tier-select-all'));
     fireEvent.click(screen.getByTestId('picker-apply'));
     await screen.findByTestId('group-card-list');
-    expect(persisted().mains.length).toBe(beforeLen);
+    const allCards = within(panel).getAllByTestId('group-card');
+    expect(allCards).toHaveLength(cardsBefore + 1);
+    const mergedCard = allCards[allCards.length - 1];
+    const splitBtn = within(mergedCard).getByTestId('group-split-benchmark');
+    fireEvent.click(splitBtn);
+    await waitFor(() => expect(within(panel).getAllByTestId('group-card').length).toBeGreaterThan(cardsBefore + 1));
+
+    // 撤销拆组回到拆前状态
+    fireEvent.click(await screen.findByRole('button', { name: /撤销/ }));
+    await waitFor(() => expect(within(panel).getAllByTestId('group-card')).toHaveLength(cardsBefore + 1));
+
+    // 点列表「应用」提交自定义组名到看板
     fireEvent.click(screen.getByTestId('picker-list-apply'));
     await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
-    expect(persisted().mains.length).toBe(beforeLen + 2);
+    expect(persisted().mains[0].label).toBe('旗舰主力组');
   });
 
   itApp('图表切到「品牌」视图后，选品浮窗仍保持可编辑产品组卡（与默认产品组呈现拉齐、无只读锁与蓝色异态描边）', async () => {

@@ -52,51 +52,39 @@ const mountPicker = (): ReturnType<typeof render> => render(
 );
 
 describe('对标推荐卡多选 + 同步同组规格', () => {
-  it('MultiTrail 对标卡片支持多选勾选/取消单个推荐竞品，添加后仅包含勾选项', async () => {
+  it('按档位行内 ✓对标 支持双向取消对标，底栏「全选对标 (X/Y)」支持全选与全取消', async () => {
     mountPicker();
     await screen.findByTestId('group-card-list');
-    const beforeCards = latestState!.mains.length;
-    fireEvent.click(screen.getByTestId('picker-add-group-multi'));
+    expect(screen.queryByTestId('picker-add-group-multi')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
     const board = await screen.findByTestId('tier-board');
     const mainCol = within(board).getAllByTestId('tier-col')[0];
+    const mateX7Row = within(mainCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').includes('Mate X7'))!;
+    expect(mateX7Row).toBeTruthy();
 
-    // 勾选尚未在看板中且有对标竞品的华为产品，确保新增卡片不被 tidyMains 去重合并
-    const existingIds = new Set(latestState!.mains.map((c) => c.main?.modelId).filter(Boolean));
-    const boxes = within(mainCol).getAllByRole('checkbox', { name: /^主品 / });
-    let pickedBox: HTMLElement | null = null;
-    for (const box of boxes) {
-      const lbl = box.getAttribute('aria-label') ?? '';
-      if ([...existingIds].some((id) => lbl.toLowerCase().includes(id!.replace('own-huawei-', '').replace(/-/g, ' ')))) {
-        continue;
-      }
-      fireEvent.click(box);
-      const comps = screen.queryAllByTestId('multi-trail-comp');
-      if (comps.length >= 2) {
-        pickedBox = box;
-        break;
-      }
-      fireEvent.click(box);
-    }
-    expect(pickedBox).toBeTruthy();
+    // 1) 点行内「+对标N」→ 选上产品与全部对标，按钮变为可点击的「✓对标」
+    const bringBtn = within(mateX7Row).getByTestId('tier-row-bring-bench');
+    const benchN = Number(bringBtn.textContent?.replace(/\D/g, '') ?? 0);
+    expect(benchN).toBeGreaterThanOrEqual(2);
+    fireEvent.click(bringBtn);
+    expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + benchN);
+    const doneBtn = within(mateX7Row).getByTestId('tier-row-bench-done');
+    expect(doneBtn.tagName).toBe('BUTTON');
+    expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true');
 
-    const trailBox = screen.getByTestId('multi-trail-box');
-    const compRows = within(trailBox).getAllByTestId('multi-trail-comp');
-    expect(compRows.length).toBeGreaterThanOrEqual(2);
-    expect(compRows[0].getAttribute('data-checked')).toBe('true');
+    // 2) 点击行内「✓对标」→ 取消该产品的全部对标（源产品保留选中），按钮切回「+对标N」
+    fireEvent.click(doneBtn);
+    expect(screen.getAllByTestId('draft-chip')).toHaveLength(1);
+    expect(within(mateX7Row).getByTestId('tier-row-bring-bench')).toBeTruthy();
+    expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('false');
 
-    // 取消勾选第 1 条推荐竞品
-    fireEvent.click(compRows[0]);
-    expect(compRows[0].getAttribute('data-checked')).toBe('false');
-    expect(compRows[1].getAttribute('data-checked')).toBe('true');
-
-    // 点「添加产品组」回列表暂存 → 再点底栏「应用」才写入：新产品组不包含已取消的那 1 款，包含仍勾选的那几款
-    fireEvent.click(screen.getByTestId('picker-apply'));
-    await screen.findByTestId('group-card-list');
-    expect(latestState!.mains.length).toBe(beforeCards);
-    fireEvent.click(screen.getByTestId('picker-list-apply'));
-    await waitFor(() => expect(latestState!.mains.length).toBe(beforeCards + 1));
-    const addedCard = latestState!.mains[latestState!.mains.length - 1];
-    expect(addedCard.compares.length).toBe(compRows.length - 1);
+    // 3) 点底栏「全选对标」全选回全部对标，再点一次全取消
+    fireEvent.click(screen.getByTestId('picker-rec-toggle'));
+    expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + benchN);
+    expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByTestId('picker-rec-toggle'));
+    expect(screen.getAllByTestId('draft-chip')).toHaveLength(1);
+    expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('false');
   });
 
   it('按档位行内 +对标 与底栏悬停预览：无复选框、无已选回显、一键全加入', async () => {
@@ -214,21 +202,22 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     fireEvent.click(screen.getAllByTestId('group-card')[0]);
     const board = await screen.findByTestId('tier-board');
 
-    // 41mm 的全部对标已在组内：行内显示 ✓对标，底栏不重复提示待加对标
+    // 41mm 的全部对标已在组内：行内显示可点击的 ✓对标，底栏「全选对标 (2/2)」处于已全选态（aria-pressed=true）
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     const gt6Row = within(mainCol).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
     expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('✓对标');
-    expect(screen.queryByTestId('picker-rec-toggle')).toBeNull();
+    expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true');
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
 
-    // 切 Watch GT 6 到 46mm → 纯手动不弹自动浮窗、保留原组内已选；同时行内亮起 +对标、底栏出现「加入对标」
+    // 切 Watch GT 6 到 46mm → 纯手动不弹自动浮窗、保留原组内已选；同时行内亮起 +对标、底栏切为未全选态
     fireEvent.click(within(gt6Row).getByTestId('tier-board-config-chip'));
     const opt46 = (await screen.findAllByTestId('tier-board-config-option')).find((o) => o.textContent?.includes('46mm'))!;
     fireEvent.click(opt46);
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
 
-    // 悬停底栏「加入对标」预览 46mm 新对标（44mm Galaxy Watch 8）
+    // 悬停底栏「全选对标」预览 46mm 新对标（44mm Galaxy Watch 8）
     const recBtn = await screen.findByTestId('picker-rec-toggle');
+    expect(recBtn.getAttribute('aria-pressed')).toBe('false');
     fireEvent.mouseEnter(recBtn);
     const pop46 = await screen.findByTestId('recommend-popover');
     expect(pop46.getAttribute('data-mode')).toBe('hover');
@@ -237,10 +226,10 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     expect(specs46).toContain('44mm');
     fireEvent.mouseLeave(recBtn);
 
-    // 点击行内「+对标」→ 组内 Galaxy Watch 8 从 40mm 原地替换为 44mm，顶栏仍是 3 枚芯片（不重加同型号）
+    // 点击行内「+对标」→ 组内 Galaxy Watch 8 从 40mm 原地替换为 44mm，底栏切回已全选态，顶栏仍是 3 枚芯片（不重加同型号）
     const bringBtn = within(gt6Row).getByTestId('tier-row-bring-bench');
     fireEvent.click(bringBtn);
-    await waitFor(() => expect(screen.queryByTestId('picker-rec-toggle')).toBeNull());
+    await waitFor(() => expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true'));
     const chipConfigs = screen.getAllByTestId('draft-chip-config').map((el) => el.textContent);
     expect(chipConfigs).toEqual(['46mm', '41mm', '44mm']);
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);

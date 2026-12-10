@@ -35,6 +35,8 @@ import PickerListScrollBar from './PickerListScrollBar';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 export const COMP_PAGE_SIZE = G.tierCols - 1; // 竞品每页 2 列（主列固定占第 3 列）
+/** 左侧固定档位轴列宽（容纳 Checkbox + 档位区间如 800~1000 / 1000~1500 / 暂无现价，零截断） */
+const AXIS_W = 98;
 
 /** 该产业全部「型号 × 配置」看板行（现价 / 落档取自 currentPricesByGroup），按型号归组 */
 export function boardModelsOf(byGroup: ReadonlyMap<string, GroupPriceEntry>, countryCode: string, industry: Industry): BoardModel[] {
@@ -323,8 +325,8 @@ function BrandSwitch({ brand, brands, onChoose, label }: { brand: string; brands
 }
 
 export default function TierBoardView({
-  byGroup, fullTree, draft, countryCode, industry, currency, colBrands, compPage, compPageSeq, query, sort, height, multiMain, selectedMains, trail,
-  matrixModelIds, matrixByModelId, matrixSelKeys, onToggleMain, onToggleComp, onToggleMany, onBringBenchmarks, onSwapConfig, onAssignBrand, onCompPageChange, onClearSearch,
+  byGroup, fullTree, draft, countryCode, industry, currency, colBrands, compPage, compPageSeq, query, sort, height,
+  matrixModelIds, matrixByModelId, matrixSelKeys, onToggleComp, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onSwapConfig, onAssignBrand, onCompPageChange, onClearSearch,
 }: {
   byGroup: ReadonlyMap<string, GroupPriceEntry>;
   fullTree: BrandNode[];
@@ -332,14 +334,8 @@ export default function TierBoardView({
   countryCode: string;
   industry: Industry;
   currency: 'usd' | 'local';
-  /** 每一列的品牌（第 1 列 = 主关注品列）；每一列都能在栏头换品牌（2026-12-01 深夜 Eason） */
+  /** 每一列的品牌（第 1 列默认我司，可在栏头换品牌） */
   colBrands: readonly string[];
-  /** 新建产品组时主品多选（每个勾选的型号各成一组）；编辑时全列平权多选 */
-  multiMain?: boolean;
-  /** 多选主品模式下已勾选的主品键集（selKey） */
-  selectedMains?: ReadonlySet<string>;
-  /** 右侧替代竞品轨的内容（多选添加时：已勾主品的小框列；2026-12-02 起在右侧、占大头） */
-  trail?: ReactNode;
   /** 竞品当前页（每页 2 个品牌）；工具行翻页器写入，横向滚动时由看板回写 */
   compPage: number;
   /** 翻页按钮或栏头换品牌触发的显式翻页序号（只在点击时 scrollTo，避免手滑反打） */
@@ -354,16 +350,15 @@ export default function TierBoardView({
   sort: 'price' | 'name';
   /** 内容区高 H（含品牌栏头 32） */
   height: number;
-  onPickMain?: (sel: ProductSelection) => void;
-  /** 多选主品模式下勾 / 取消一个主品 */
-  onToggleMain?: (sel: ProductSelection) => void;
   onToggleComp: (sel: ProductSelection) => void;
-  /** 批量勾选/取消（按品牌全选 / 按档位全选） */
+  /** 批量勾选/取消（全部 / 档位横行 / 品牌纵列 / 品牌×档位单元格） */
   onToggleMany?: (sels: ProductSelection[], add: boolean) => void;
   /** 单个产品一键带入其对标矩阵竞品（同时确保该产品本身已勾选） */
   onBringBenchmarks?: (sourceSel: ProductSelection, benchSels: ProductSelection[]) => void;
+  /** 单个产品一键取消其对标矩阵竞品（保留源产品本身） */
+  onRemoveBenchmarks?: (sourceSel: ProductSelection, benchSels: ProductSelection[]) => void;
   onSwapConfig: (from: ProductSelection, to: ProductSelection) => void;
-  /** 切换主关注品列品牌（非华为品牌时华为自动置于后续第 1 列） */
+  /** 切换首列品牌（非华为品牌时华为自动置于后续第 1 列） */
   onAssignBrand: (colIndex: number, brand: string) => void;
   onCompPageChange?: (page: number) => void;
   onClearSearch: () => void;
@@ -431,24 +426,23 @@ export default function TierBoardView({
   const bandLabel = useMemo(() => new Map(tierBandsOf(industry).map((b) => [b.code, b.label] as const)), [industry, configVersion]);
   const bandText = (band: string | null): string => (band == null ? '暂无现价' : bandLabel.get(band) ?? band);
 
-  // ---- 几何：单个二维滚动容器 + sticky 列/头，从 scrollEl.clientWidth 量取列宽（已扣滚动条），物理消除撕裂 ----
+  // ---- 几何：单个二维滚动容器 + 左侧档位轴 + sticky 首品牌列，从 scrollEl.clientWidth 量取列宽 ----
   const boardRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const multiScrollRef = useRef<HTMLDivElement>(null);
-  const [colW, setColW] = useState((G.innerW - 2 * G.tierGap) / G.tierCols);
+  const [colW, setColW] = useState((G.innerW - AXIS_W - 3 * G.tierGap) / G.tierCols);
   useLayoutEffect(() => {
     const el = scrollRef.current ?? boardRef.current;
     if (!el) return;
     const measure = (): void => {
       const w = el.clientWidth;
-      if (w > 0) setColW((w - 2 * G.tierGap) / G.tierCols);
+      if (w > 0) setColW(Math.max(220, (w - AXIS_W - 3 * G.tierGap) / G.tierCols));
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [multiMain]);
+  }, []);
   const pageWidth = COMP_PAGE_SIZE * (colW + G.tierGap);
   const pageOf = (scrollLeft: number): number => (pageWidth > 0 ? Math.min(pages - 1, Math.max(0, Math.round(scrollLeft / pageWidth))) : 0);
   const programmaticPageRef = useRef<number | null>(null);
@@ -480,31 +474,19 @@ export default function TierBoardView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageWidth, pages, compPage, onCompPageChange]);
 
-  const mainBrandKey = mainCol?.brand ?? '';
-  useEffect(() => {
-    if (!multiMain) return;
-    const el = multiScrollRef.current;
-    if (el) el.scrollTop = 0;
-  }, [multiMain, mainBrandKey]);
-
   const rowH = G.rowH;
 
   const priceText = (usd: number | null, local: number | null): string =>
     usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? usd : local!), currency);
-  const rowNode = (row: BoardRow, isMainCol: boolean, names: string[], colIndex: number) => {
-    const matrixSel = !multiMain ? matrixByModelId?.get(row.model.modelId) : undefined;
-    const isMatrix = !multiMain && (matrixSel != null || !!matrixModelIds?.has(row.model.modelId));
+  const rowNode = (row: BoardRow, names: string[], colIndex: number) => {
+    const matrixSel = matrixByModelId?.get(row.model.modelId);
+    const isMatrix = matrixSel != null || !!matrixModelIds?.has(row.model.modelId);
     const displayShown = row.shown;
-    const key = displayShown.selKey;
     const toggle = (): void => {
-      if (isMainCol && multiMain) {
-        onToggleMain?.(displayShown.sel);
-        return;
-      }
       onToggleComp(displayShown.sel);
     };
     const matrixConfigText = matrixSel ? configTextOf(matrixSel.romram) : '';
-    const rowSelected = isMainCol && multiMain ? !!selectedMains?.has(key) : row.selected;
+    const rowSelected = row.selected;
     const rowShadow = rowSelected ? `inset 0 0 0 1px ${selectAccent}` : undefined;
     /** 行内勾选框自己的按键：空格走原生切换；回车原生不切换，沿用此前的行为 = 切换这一行 */
     const boxKeys = (e: ReactKeyboardEvent): void => {
@@ -519,15 +501,16 @@ export default function TierBoardView({
         onSwapConfig(displayShown.sel, config.sel);
         return;
       }
-      if (isMainCol && multiMain) onToggleMain?.(config.sel);
-      else onToggleComp(config.sel);
+      onToggleComp(config.sel);
     };
-    const rowBench = !multiMain && onBringBenchmarks ? groupsFromBenchmark([displayShown.sel], countryCode) : [];
+    const rowBench = onBringBenchmarks ? groupsFromBenchmark([displayShown.sel], countryCode) : [];
     const missingBench = rowBench.filter((b) => !draftKeys.has(selKey(b)));
+    const benchNames = (items: readonly ProductSelection[]): string =>
+      items.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、');
     const benchTip = missingBench.length > 0
-      ? `一键带入对标竞品：${missingBench.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、')}`
+      ? `点击带入对标竞品：${benchNames(missingBench)}`
       : rowBench.length > 0
-        ? `全部 ${rowBench.length} 款对标竞品已在组内`
+        ? `点击取消对标竞品：${benchNames(rowBench)}`
         : '';
     return (
       <div
@@ -553,20 +536,17 @@ export default function TierBoardView({
           boxSizing: 'border-box', boxShadow: rowShadow, outline: 'none',
         }}
       >
-        {isMainCol && multiMain ? (
-          <Checkbox checked={!!selectedMains?.has(key)} aria-label={`主品 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={() => onToggleMain?.(displayShown.sel)} style={{ flexShrink: 0, marginRight: 0 }} />
-        ) : (
-          <Checkbox checked={row.selected} aria-label={`选择 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
-        )}
+        <Checkbox checked={row.selected} aria-label={`选择 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
         <Tooltip title={`${row.model.name}${specText ? ` ${specText}` : ''}${isMatrix && matrixConfigText ? ` · 对标 ${matrixConfigText}` : ''}`} mouseEnterDelay={0.5}>
           <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: rowSelected ? 600 : 400, color: color.ink }}>{displayNameOf(row.model.name, names)}</span>
         </Tooltip>
-        {!multiMain && onBringBenchmarks && rowBench.length > 0 && (
+        {onBringBenchmarks && rowBench.length > 0 && (
           missingBench.length > 0 ? (
             <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
               <button
                 type="button"
                 data-testid="tier-row-bring-bench"
+                aria-pressed={false}
                 aria-label={`为 ${row.model.name} 带入 ${missingBench.length} 款对标竞品`}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -579,7 +559,7 @@ export default function TierBoardView({
                   padding: '0 5px',
                   borderRadius: radius.control,
                   border: `1px solid ${EDITABLE_BORDER}`,
-                  background: selectSoft,
+                  background: color.canvas,
                   color: selectSoftInk,
                   font: 'inherit',
                   fontSize: 10,
@@ -593,16 +573,39 @@ export default function TierBoardView({
                 +对标{missingBench.length}
               </button>
             </Tooltip>
-          ) : rowSelected ? (
+          ) : (
             <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-              <span
+              <button
+                type="button"
                 data-testid="tier-row-bench-done"
-                style={{ fontSize: 10, lineHeight: '14px', fontWeight: 500, padding: '1px 4px', borderRadius: 4, background: color.canvasSoft2, color: color.mute, flexShrink: 0, whiteSpace: 'nowrap' }}
+                aria-pressed={true}
+                aria-label={`取消 ${row.model.name} 的 ${rowBench.length} 款对标竞品`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRemoveBenchmarks?.(displayShown.sel, rowBench);
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  height: 18,
+                  padding: '0 5px',
+                  borderRadius: radius.control,
+                  border: `1px solid ${selectAccent}`,
+                  background: selectSoft,
+                  color: selectSoftInk,
+                  font: 'inherit',
+                  fontSize: 10,
+                  fontWeight: 600,
+                  lineHeight: '14px',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
               >
                 ✓对标
-              </span>
+              </button>
             </Tooltip>
-          ) : null
+          )
         )}
         {isMatrix && rowBench.length === 0 && (
           <span
@@ -620,7 +623,7 @@ export default function TierBoardView({
             currency={currency}
             selected={rowSelected}
             testId={rowSelected ? 'tier-board-config-chip' : 'tier-board-config-trigger'}
-            matrixSelKeys={!multiMain ? matrixSelKeys : undefined}
+            matrixSelKeys={matrixSelKeys}
             onChoose={chooseConfig}
           />
         )}
@@ -630,22 +633,28 @@ export default function TierBoardView({
       </div>
     );
   };
-  // 栏头 / 列体各画三边（栏头不画底边、列体不画顶边）→ 两者相接处没有缝（Eason 2026-12-01 深夜第四轮：
-  // 品牌名和底下的产品区域之间的那一小条空行不要）
+  // 栏头 / 列体各画三边（栏头不画底边、列体不画顶边）→ 两者相接处没有缝
   const HEAD_EDGE = 'inset 0 1px 0 #ebebeb, inset 1px 0 0 #ebebeb, inset -1px 0 0 #ebebeb';
   const BODY_EDGE = 'inset 0 -1px 0 #ebebeb, inset 1px 0 0 #ebebeb, inset -1px 0 0 #ebebeb';
-  // 档位分界线跨列对齐（Eason 2026-12-02：「所有品牌 1000+ 的位置、800~1000 的位置都要一样，有空区域就留空」）：
-  // 全部列按同一档位序列排；每段高度 = 档位小标 + 该档位在所有列里的最大行数，行数少的列下面留空
+  // 二维矩阵行高跨列对齐：最左固定档位轴 + 全部品牌列共用同一 bandList 与 bandSectionH
   const bandList = bandsOf(cols, industry);
   const maxRowsByBand = new Map<string, number>();
   for (const col of cols) for (const sec of col.sections) maxRowsByBand.set(sec.band ?? '', Math.max(maxRowsByBand.get(sec.band ?? '') ?? 0, sec.rows.length));
-  const BAND_LABEL_H = 18;
+  const BAND_LABEL_H = 20;
   const ROW_GAP = 2;
   const bandSectionH = (band: string, si: number): number => {
     const n = maxRowsByBand.get(band) ?? 0;
     return (si > 0 ? 4 : 1) + BAND_LABEL_H + (n > 0 ? n * rowH + (n - 1) * ROW_GAP : 0);
   };
-  const headCell = (col: BoardCol, i: number, flex?: string, borderless?: boolean) => {
+  const allVisibleRows = cols.flatMap((c) => c.sections.flatMap((s) => s.rows));
+  const allSelCnt = allVisibleRows.filter((r) => r.selected).length;
+  const allChecked = allVisibleRows.length > 0 && allSelCnt === allVisibleRows.length;
+  const allPartial = allSelCnt > 0 && allSelCnt < allVisibleRows.length;
+  const bandRowsMap = new Map<string, BoardRow[]>();
+  for (const band of bandList) {
+    bandRowsMap.set(band, cols.flatMap((c) => c.sections.find((s) => (s.band ?? '') === band)?.rows ?? []));
+  }
+  const headCell = (col: BoardCol, i: number, flex?: string) => {
     const colRows = col.sections.flatMap((s) => s.rows);
     const colSelCnt = colRows.filter((r) => r.selected).length;
     const colAll = colRows.length > 0 && colSelCnt === colRows.length;
@@ -654,17 +663,7 @@ export default function TierBoardView({
       <div
         key={`${i}-${col.brand}`}
         data-testid="tier-col-head"
-        style={borderless ? {
-          flex: flex ?? 'none',
-          height: G.brandHeadH,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          padding: `0 ${G.rowPadX}px`,
-          background: col.main ? '#f3f8ff' : color.canvas,
-          borderBottom: `1px solid ${color.hairline}`,
-          boxSizing: 'border-box',
-        } : {
+        style={{
           flex: flex ?? `0 0 ${colW}px`,
           height: G.brandHeadH,
           display: 'flex',
@@ -678,7 +677,7 @@ export default function TierBoardView({
           boxSizing: 'border-box',
         }}
       >
-        {!multiMain && onToggleMany && colRows.length > 0 && (
+        {onToggleMany && colRows.length > 0 && (
           <Tooltip title={`全选 / 取消「${brandLabelOf(col.brand)}」全部 ${colRows.length} 款（每型号选 1 主力配置）`} zIndex={POPOVER_Z} mouseEnterDelay={0.4}>
             <Checkbox
               data-testid="tier-col-select-all"
@@ -704,7 +703,7 @@ export default function TierBoardView({
             <span className="lpl-ellipsis">{brandLabelOf(col.brand)}</span>
           </span>
         )}
-        {!multiMain && colSelCnt > 0 && (
+        {colSelCnt > 0 && (
           <span className="tnum" data-testid="tier-col-status" style={{ marginLeft: 'auto', fontSize: 11, color: selectSoftInk, whiteSpace: 'nowrap' }}>
             {colSelCnt}/{colRows.length}
           </span>
@@ -712,26 +711,14 @@ export default function TierBoardView({
       </div>
     );
   };
-  const bandRowsMap = new Map<string, BoardRow[]>();
-  for (const band of bandList) {
-    bandRowsMap.set(band, cols.flatMap((c) => c.sections.find((s) => (s.band ?? '') === band)?.rows ?? []));
-  }
-  const colBody = (col: BoardCol, i: number, flex?: string, borderless?: boolean) => {
+  const colBody = (col: BoardCol, i: number, flex?: string) => {
     const names = cols[i]?.sections.flatMap((s) => s.rows.map((r) => r.model.name)) ?? [];
     return (
       <div
         key={col.brand}
         data-testid="tier-col"
         data-col={i}
-        style={borderless ? {
-          flex: flex ?? 'none',
-          boxSizing: 'border-box',
-          background: col.main ? '#f3f8ff' : color.canvas,
-          padding: 4,
-          minWidth: 0,
-          display: 'flex',
-          flexDirection: 'column',
-        } : {
+        style={{
           flex: flex ?? `0 0 ${colW}px`,
           boxSizing: 'border-box',
           borderRadius: `0 0 ${G.cardRadius}px ${G.cardRadius}px`,
@@ -746,53 +733,41 @@ export default function TierBoardView({
         {col.count === 0 && <div style={{ height: rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 11, color: color.mute }}>该品牌没有匹配的型号</div>}
         {bandList.map((band, si) => {
           const rows = col.sections.find((sec) => (sec.band ?? '') === band)?.rows ?? [];
-          const allBandRows = bandRowsMap.get(band) ?? [];
-          const bandSelCnt = allBandRows.filter((r) => r.selected).length;
-          const bandAll = allBandRows.length > 0 && bandSelCnt === allBandRows.length;
-          const bandPartial = bandSelCnt > 0 && bandSelCnt < allBandRows.length;
+          const cellSelCnt = rows.filter((r) => r.selected).length;
+          const cellAll = rows.length > 0 && cellSelCnt === rows.length;
+          const cellPartial = cellSelCnt > 0 && cellSelCnt < rows.length;
           return (
             <div key={band || 'none'} data-testid="tier-section" data-band={band} style={{ display: 'flex', flexDirection: 'column', height: bandSectionH(band, si), flexShrink: 0 }}>
-              {/* 每段先一行紧凑的档位小标（11 号 mute；非首段上方一条 hairline 当分段线）；第 1 列（固定左列）带「全选本档」跨品牌全选按钮 */}
-              <div data-testid="tier-band" style={{ height: BAND_LABEL_H, boxSizing: 'border-box', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: si > 0 ? 4 : 1, borderTop: si > 0 ? `1px solid ${color.hairline}` : undefined, padding: `0 ${G.rowPadX}px`, fontSize: 11, lineHeight: '16px', color: color.mute, whiteSpace: 'nowrap' }}>
-                <span>{bandText(band || null)}</span>
-                {i === 0 && !multiMain && onToggleMany && allBandRows.length > 0 && (
-                  <Tooltip title={`全选 / 取消全部品牌「${bandText(band || null)}」档位共 ${allBandRows.length} 款（每型号选 1 主力配置）`} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-                    <button
-                      type="button"
-                      data-testid="tier-band-select-all"
-                      data-band={band}
-                      aria-pressed={bandAll}
-                      aria-label={`全选档位 ${bandText(band || null)}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleRowsBatch(allBandRows);
-                      }}
-                      className="tnum"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 3,
-                        height: 16,
-                        padding: '0 6px',
-                        borderRadius: radius.pill,
-                        border: `1px solid ${bandAll || bandPartial ? selectAccent : color.hairline}`,
-                        background: bandAll ? selectSoft : color.canvas,
-                        color: bandAll || bandPartial ? selectSoftInk : color.mute,
-                        font: 'inherit',
-                        fontSize: 10,
-                        fontWeight: bandAll || bandPartial ? 600 : 500,
-                        cursor: 'pointer',
-                        lineHeight: '14px',
-                      }}
+              {/* 品牌 × 档位单元格顶带：与本列产品复选框左对齐，单点全选/取消本品牌本档位；无产品空档留白保齐 */}
+              <div data-testid="tier-band" style={{ height: BAND_LABEL_H, boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 5, marginTop: si > 0 ? 4 : 1, borderTop: si > 0 ? `1px solid ${color.hairline}` : undefined, padding: `0 ${G.rowPadX}px`, fontSize: 11, lineHeight: '16px', color: color.mute, whiteSpace: 'nowrap' }}>
+                {rows.length > 0 && onToggleMany ? (
+                  <Tooltip title={`全选 / 取消「${brandLabelOf(col.brand)} · ${bandText(band || null)}」${rows.length} 款`} zIndex={POPOVER_Z} mouseEnterDelay={0.4}>
+                    <label
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', minWidth: 0 }}
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      {bandAll ? `已全选 ${allBandRows.length}` : bandPartial ? `全选本档 ${bandSelCnt}/${allBandRows.length}` : `全选本档 ${allBandRows.length}`}
-                    </button>
+                      <Checkbox
+                        data-testid="tier-cell-select-all"
+                        data-brand={col.brand}
+                        data-band={band}
+                        aria-label={`全选 ${brandLabelOf(col.brand)} ${bandText(band || null)}`}
+                        checked={cellAll}
+                        indeterminate={cellPartial}
+                        onChange={() => toggleRowsBatch(rows)}
+                        style={{ flexShrink: 0, marginRight: 0 }}
+                      />
+                      <span className="tnum" style={{ ...NUM, fontSize: 11, fontWeight: cellSelCnt > 0 ? 600 : 400, color: cellSelCnt > 0 ? selectSoftInk : color.mute }}>
+                        {cellSelCnt > 0 ? `${cellSelCnt}/${rows.length}款` : `${rows.length}款`}
+                      </span>
+                    </label>
                   </Tooltip>
-                )}
+                ) : rows.length > 0 ? (
+                  <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute }}>{rows.length}款</span>
+                ) : null}
               </div>
               {rows.length > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: ROW_GAP }}>
-                  {rows.map((row) => rowNode(row, col.main, names, i))}
+                  {rows.map((row) => rowNode(row, names, i))}
                 </div>
               )}
             </div>
@@ -801,6 +776,135 @@ export default function TierBoardView({
       </div>
     );
   };
+  const axisCol = (
+    <div
+      data-testid="tier-axis-col"
+      style={{
+        position: 'sticky',
+        left: 0,
+        zIndex: 4,
+        flex: '0 0 auto',
+        width: AXIS_W + G.tierGap,
+        paddingRight: G.tierGap,
+        boxSizing: 'border-box',
+        background: color.canvas,
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
+      <div
+        data-testid="tier-axis-head"
+        style={{
+          position: 'sticky',
+          top: 0,
+          zIndex: 6,
+          height: G.brandHeadH,
+          display: 'flex',
+          alignItems: 'center',
+          padding: '0 6px',
+          borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`,
+          background: color.canvasSoft,
+          boxShadow: HEAD_EDGE,
+          boxSizing: 'border-box',
+        }}
+      >
+        {onToggleMany && allVisibleRows.length > 0 ? (
+          <Tooltip title={`全选 / 取消当前全部 ${allVisibleRows.length} 款（每型号选 1 主力配置）`} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', minWidth: 0 }}>
+              <Checkbox
+                data-testid="tier-select-all"
+                aria-label="全选全部品牌与档位"
+                checked={allChecked}
+                indeterminate={allPartial}
+                onChange={() => toggleRowsBatch(allVisibleRows)}
+                style={{ flexShrink: 0, marginRight: 0 }}
+              />
+              <span style={{ fontSize: 12, fontWeight: 600, color: allSelCnt > 0 ? selectSoftInk : color.ink, whiteSpace: 'nowrap' }}>全部</span>
+            </label>
+          </Tooltip>
+        ) : (
+          <span style={{ fontSize: 12, fontWeight: 600, color: color.mute }}>档位</span>
+        )}
+      </div>
+      <div
+        style={{
+          flex: '1 1 auto',
+          boxSizing: 'border-box',
+          borderRadius: `0 0 ${G.cardRadius}px ${G.cardRadius}px`,
+          background: color.canvasSoft,
+          boxShadow: BODY_EDGE,
+          padding: 4,
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
+        {bandList.map((band, si) => {
+          const allBandRows = bandRowsMap.get(band) ?? [];
+          const bandSelCnt = allBandRows.filter((r) => r.selected).length;
+          const bandAll = allBandRows.length > 0 && bandSelCnt === allBandRows.length;
+          const bandPartial = bandSelCnt > 0 && bandSelCnt < allBandRows.length;
+          return (
+            <div
+              key={band || 'none'}
+              data-testid="tier-axis-band"
+              data-band={band}
+              style={{ display: 'flex', flexDirection: 'column', height: bandSectionH(band, si), flexShrink: 0 }}
+            >
+              <div
+                style={{
+                  height: BAND_LABEL_H,
+                  boxSizing: 'border-box',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  marginTop: si > 0 ? 4 : 1,
+                  borderTop: si > 0 ? `1px solid ${color.hairline}` : undefined,
+                  padding: '0 2px',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {onToggleMany && allBandRows.length > 0 ? (
+                  <Tooltip title={`横向全选 / 取消全部品牌「${bandText(band || null)}」共 ${allBandRows.length} 款`} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', minWidth: 0 }}>
+                      <Checkbox
+                        data-testid="tier-band-select-all"
+                        data-band={band}
+                        aria-label={`全选档位 ${bandText(band || null)}`}
+                        checked={bandAll}
+                        indeterminate={bandPartial}
+                        onChange={() => toggleRowsBatch(allBandRows)}
+                        style={{ flexShrink: 0, marginRight: 0 }}
+                      />
+                      <span
+                        className="tnum lpl-ellipsis"
+                        style={{
+                          ...NUM,
+                          fontSize: 11,
+                          fontWeight: bandAll || bandPartial ? 600 : 500,
+                          color: bandAll || bandPartial ? selectSoftInk : color.body,
+                        }}
+                      >
+                        {bandText(band || null)}
+                      </span>
+                    </label>
+                  </Tooltip>
+                ) : (
+                  <span className="tnum lpl-ellipsis" style={{ ...NUM, fontSize: 11, color: color.body }}>
+                    {bandText(band || null)}
+                  </span>
+                )}
+              </div>
+              {bandSelCnt > 0 && (
+                <span className="tnum" style={{ ...NUM, paddingLeft: 22, fontSize: 10, color: selectSoftInk, lineHeight: '14px' }}>
+                  {bandSelCnt}/{allBandRows.length}
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
   const emptyCol = total === 0;
   const emptyNode = (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, color: color.mute, fontSize: 12 }}>
@@ -808,39 +912,6 @@ export default function TierBoardView({
       <button type="button" className="lpl-pk-ghost" onClick={onClearSearch} style={{ height: 24, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, color: color.body, font: 'inherit', fontSize: 12, cursor: 'pointer' }}>清除搜索</button>
     </div>
   );
-  if (trail && mainCol) {
-    // 多选模式（左侧 44% 单卡片包住栏头与纵向滚动列表，滑动块置于卡片右侧齐高）
-    return (
-      <div ref={boardRef} data-testid="tier-board" style={{ display: 'flex', gap: G.tierGap, height, minWidth: 0 }} role="listbox" aria-label="按档位选品">
-        <div className="lpl-vbar-row" style={{ flex: '0 0 44%', minWidth: 0, height: '100%' }}>
-          <div
-            data-testid="tier-multi-card"
-            style={{
-              flex: '1 1 0',
-              minWidth: 0,
-              height: '100%',
-              display: 'flex',
-              flexDirection: 'column',
-              borderRadius: G.cardRadius,
-              border: `1px solid ${color.hairline}`,
-              background: '#f3f8ff',
-              overflow: 'hidden',
-              boxSizing: 'border-box',
-            }}
-          >
-            {headCell(mainCol, 0, 'none', true)}
-            <div ref={multiScrollRef} className="lpl-tier-scroll lpl-picker-list" style={{ flex: '1 1 0', minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden' }}>
-              {emptyCol ? emptyNode : colBody(mainCol, 0, 'none', true)}
-            </div>
-          </div>
-          <PickerListScrollBar listRef={multiScrollRef} ariaLabel="按档位主品列表纵向滑动块" />
-        </div>
-        <div data-testid="tier-trail-col" style={{ flex: '1 1 0', minWidth: 0, height: '100%', boxSizing: 'border-box', display: 'flex', paddingTop: G.brandHeadH }}>
-          {trail}
-        </div>
-      </div>
-    );
-  }
   return (
     <div
       ref={boardRef}
@@ -857,11 +928,12 @@ export default function TierBoardView({
       >
         {emptyCol ? emptyNode : (
           <div style={{ display: 'flex', alignItems: 'stretch', width: 'max-content', minWidth: '100%' }}>
+            {axisCol}
             {mainCol && (
               <div
                 style={{
                   position: 'sticky',
-                  left: 0,
+                  left: AXIS_W + G.tierGap,
                   zIndex: 3,
                   flex: '0 0 auto',
                   width: colW + G.tierGap,

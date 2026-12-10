@@ -127,7 +127,14 @@ export function groupsOfCards(cards: MainProduct[], series: Series[]): LegendGro
       }
       return base;
     })();
-    return { id: card.id, ordinal: i + 1, mainKey: finalMainKey, series: out };
+    const customLabel = card.label?.trim();
+    return {
+      id: card.id,
+      ...(customLabel ? { label: customLabel } : {}),
+      ordinal: i + 1,
+      mainKey: finalMainKey,
+      series: out,
+    };
   });
 }
 

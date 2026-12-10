@@ -107,9 +107,10 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
       fireEvent.click(within(row).getByRole('checkbox'));
       expect(screen.queryByTestId('recommend-popover')).toBeNull();
       const recToggle = screen.getByTestId('picker-rec-toggle');
-      expect(recToggle.textContent).toContain('加入对标');
+      expect(recToggle.textContent).toContain('全选对标');
+      expect(recToggle.getAttribute('aria-pressed')).toBe('false');
 
-      // 悬停底栏「加入对标」按钮 → 弹出紧凑预览卡（无 ×、无底部加入按钮）
+      // 悬停底栏「全选对标」按钮 → 弹出紧凑预览卡（无 ×、无底部加入按钮）
       fireEvent.mouseEnter(recToggle);
       const hoverPop = screen.getByTestId('recommend-popover');
       expect(hoverPop.getAttribute('data-mode')).toBe('hover');
@@ -121,10 +122,14 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
       fireEvent.mouseLeave(recToggle);
       expect(screen.queryByTestId('recommend-popover')).toBeNull();
 
-      // 点击底栏「加入对标」按钮 → 直接一键加入全部对标
+      // 点击底栏「全选对标」按钮 → 直接一键全选对标；再点一次全取消对标（保留源产品）
       fireEvent.click(recToggle);
       expect(screen.queryByTestId('recommend-popover')).toBeNull();
       expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + recN} 款`);
+      expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true');
+      fireEvent.click(screen.getByTestId('picker-rec-toggle'));
+      expect(screen.getByTestId('picker-count').textContent).toContain('已选 1 款');
+      expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('false');
       verifiedRecFlow = true;
       break;
     }
@@ -142,7 +147,7 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     expect(within(list).getAllByTestId('group-save-template').length).toBeGreaterThan(0);
   });
 
-  it('按产品支持多选华为 → 顶栏清晰标「主 vs」与互换 → 切回按档位后两款华为均平权勾选', async () => {
+  it('按产品支持多选华为 → 顶栏平等胶囊（去「主」标与「vs」）→ 切回按档位后两款华为均平权勾选', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
@@ -157,23 +162,22 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     const modelRows = [...cols[2].querySelectorAll('[role=treeitem]')];
     expect(modelRows.length).toBeGreaterThanOrEqual(2);
 
-    // 点第 1 个华为型号下的首个配置 → 自动成为首项（不弹自动推荐浮窗）
+    // 点第 1 个华为型号下的首个配置 → 不带「主」标、不弹自动推荐浮窗
     fireEvent.click(modelRows[0]);
     const cfgRows1 = [...cols[3].querySelectorAll('[role=treeitem]')];
     fireEvent.click(within(cfgRows1[0] as HTMLElement).getByRole('checkbox'));
-    await waitFor(() => expect(screen.getByTestId('draft-chip-main-tag').textContent).toBe('主'));
+    await waitFor(() => expect(screen.getAllByTestId('draft-chip')).toHaveLength(1));
+    expect(screen.queryByTestId('draft-chip-main-tag')).toBeNull();
+    expect(screen.queryByTestId('draft-chip-promote')).toBeNull();
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
 
-    // 点第 2 个华为型号下的首个配置 → 按产品允许再选更多华为产品进入同组
+    // 点第 2 个华为型号下的首个配置 → 顶栏两枚平等中性胶囊，无「主」与「vs」
     fireEvent.click(modelRows[1]);
     const cfgRows2 = [...(tree.querySelectorAll(':scope > [role=group]')[3]).querySelectorAll('[role=treeitem]')];
     fireEvent.click(within(cfgRows2[0] as HTMLElement).getByRole('checkbox'));
     await waitFor(() => expect(screen.getAllByTestId('draft-chip')).toHaveLength(2));
-
-    // 点顶部对比胶囊文字可直接设为首项
-    fireEvent.click(screen.getByTestId('draft-chip-promote'));
-    const secondName = (modelRows[1].textContent ?? '').trim();
-    await waitFor(() => expect(screen.getAllByTestId('draft-chip')[0].textContent).toContain(secondName.slice(0, 6)));
+    expect(screen.queryByTestId('draft-chip-main-tag')).toBeNull();
+    expect(screen.queryByTestId('draft-chip-promote')).toBeNull();
 
     // 切回「按档位」：第 1 列两款华为均为平权 Checkbox 选中状态（无 Radio 锁）
     fireEvent.click(within(screen.getByRole('radiogroup', { name: '筛选方式' })).getByText('按档位'));

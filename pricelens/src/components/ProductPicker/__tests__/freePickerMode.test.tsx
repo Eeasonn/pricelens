@@ -153,35 +153,49 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     expect(within(dialog).getAllByTestId('group-card').every((c) => c.getAttribute('data-basis') === 'compare')).toBe(true);
   });
 
-  it('按档位支持平权多选、全选我司/全选竞品、按品牌全选、按档位全选，且零自动弹窗', async () => {
+  it('二维按档位矩阵支持「全部 / 整档 / 整品牌 / 品牌×档位」全选，工具行提供「自动选中对标」开关，且零自动弹窗', async () => {
     renderPickerHarness();
     fireEvent.click(screen.getByTestId('product-picker-entry'));
     const dialog = await screen.findByTestId('product-picker-dropdown');
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
     const board = await within(dialog).findByTestId('tier-board');
 
-    // 1) 全选我司 + 全选竞品
-    const pickOwnBtn = within(dialog).getByTestId('ws-pick-own');
-    const pickCompBtn = within(dialog).getByTestId('ws-pick-comp');
-    const tree = buildProductTree('phone', 'RU');
-    const ownCount = picksForOwn(tree, 'primary', 'RU', 'phone').length;
-    const compCount = picksForCompetitors(tree, 'primary', 'RU', 'phone').length;
+    // 工具行不再出现「全选我司 / 全选竞品」，改为「自动选中对标」开关（默认关闭）
+    expect(within(dialog).queryByTestId('ws-pick-own')).toBeNull();
+    expect(within(dialog).queryByTestId('ws-pick-comp')).toBeNull();
+    const autoBench = within(dialog).getByTestId('ws-auto-bench') as HTMLInputElement;
+    expect(autoBench.checked).toBe(false);
 
-    fireEvent.click(pickOwnBtn);
-    expect(within(dialog).getByTestId('picker-count').textContent).toContain(`已选 ${ownCount} 款`);
+    // 1) 左上角「全部」总控 → 一次性勾中全部品牌×档位；再点一次全取消
+    const allCheckbox = within(board).getByTestId('tier-select-all');
+    fireEvent.click(allCheckbox);
+    const allPicked = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
+    expect(allPicked).toBeGreaterThan(5);
+    expect(within(dialog).queryByTestId('recommend-popover')).toBeNull();
+    fireEvent.click(allCheckbox);
+    expect(within(dialog).getByTestId('picker-count').textContent).toContain('已选 0 款');
+
+    // 2) 最左档位轴列「整档全选」→ 跨所有品牌勾中该档位
+    const axisCol = within(board).getByTestId('tier-axis-col');
+    const bandBox = within(axisCol).getAllByTestId('tier-band-select-all')[0];
+    fireEvent.click(bandBox);
+    const bandPicked = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
+    expect(bandPicked).toBeGreaterThan(0);
+
+    // 3) 清空 → 开启「自动选中对标」→ 勾选单品牌×单档位（格内全选）→ 自动静默并入对应对标竞品，零弹窗
+    fireEvent.click(within(dialog).getByTestId('picker-clear'));
+    fireEvent.click(autoBench);
+    expect(autoBench.checked).toBe(true);
+    const col0 = within(board).getAllByTestId('tier-col')[0];
+    const cellBox = within(col0).getAllByTestId('tier-cell-select-all')[0];
+    const cellModelsCount = Number(cellBox.closest('label')?.textContent?.replace(/\D/g, '') ?? 0);
+    fireEvent.click(cellBox);
+    const autoPicked = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
+    expect(autoPicked).toBeGreaterThanOrEqual(cellModelsCount);
     expect(within(dialog).queryByTestId('recommend-popover')).toBeNull();
 
-    fireEvent.click(pickCompBtn);
-    expect(within(dialog).getByTestId('picker-count').textContent).toContain(`已选 ${ownCount + compCount} 款`);
-
-    // 2) 清空 → 按档位全选 → 验证整档跨品牌一次性勾中
-    fireEvent.click(within(dialog).getByTestId('picker-clear'));
-    expect(within(dialog).getByTestId('picker-count').textContent).toContain('已选 0 款');
-    const bandBtn = within(board).getAllByTestId('tier-band-select-all')[0];
-    fireEvent.click(bandBtn);
-    expect(Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBeGreaterThan(0);
-
-    // 3) 清空 → 按品牌全选第 2 列（纯竞品一组，无需我司主品）→ 应用回列表再应用到看板
+    // 关闭「自动选中对标」→ 清空 → 按品牌全选第 2 列（纯竞品一组，无需我司主品）→ 应用回列表再应用到看板
+    fireEvent.click(autoBench);
     fireEvent.click(within(dialog).getByTestId('picker-clear'));
     const compColSelectAll = within(within(board).getAllByTestId('tier-col-head')[1]).getByTestId('tier-col-select-all');
     fireEvent.click(compColSelectAll);
@@ -240,14 +254,19 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     // 新建卡里删掉的竞品没有被自动复活，因此列表该卡上应能看到「+对标」补齐入口
     expect(within(dialog).getAllByTestId('group-row-bring-bench').length).toBeGreaterThan(0);
 
-    // ③ 按产品（级联）模式：新建组切「按产品」，同样具备行内「+对标N」一键带出
+    // ③ 按产品（级联）模式：新建组切「按产品」，同样具备行内「+对标N」与「✓对标」双向切换
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
     await within(dialog).findByTestId('tier-board');
     fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: '筛选方式' })).getByText('按产品'));
     const cascade = await within(dialog).findByTestId('product-cascade');
     const cascadeBring = within(cascade).getAllByTestId('cascade-row-bring-bench')[0];
     fireEvent.click(cascadeBring);
-    expect(Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBeGreaterThan(1);
+    const afterCascadeBring = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
+    expect(afterCascadeBring).toBeGreaterThan(1);
+    // 点行内「✓对标」取消该产品对标，源产品保留
+    const cascadeDone = within(cascade).getAllByTestId('cascade-row-bench-done')[0];
+    fireEvent.click(cascadeDone);
+    expect(Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBe(1);
   });
 
   it('穿戴产业按产品级联展示末层「尺寸 / 网络制式」并支持自由勾选', async () => {

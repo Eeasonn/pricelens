@@ -102,21 +102,23 @@ describe('产品组卡「耳」与统一 R 角过渡', () => {
   });
 });
 
-describe('「添加产品组」底色', () => {
-  it('底色 = 主品行的浅蓝（不是灰）、字色 ink；悬停规则给的是选中浅蓝而不是 ghost 的灰', async () => {
+describe('「添加产品组」底色与产品组平权顶栏', () => {
+  it('「添加产品组」保持浅蓝底 + ink 字色；已移除「多选」入口；组内所有行平权白底，耳左侧承载组名', async () => {
     const card = await mountFlyout();
-    const mainRow = card.querySelector('[data-testid="product-group-row"][data-main="true"]') as HTMLElement;
+    const firstRow = card.querySelector('[data-testid="product-group-row"]') as HTMLElement;
     const add = screen.getByRole('button', { name: '添加产品组' });
-    const multi = screen.getByTestId('picker-add-group-multi');
 
-    expect(mainRow.style.backgroundColor).toBe('rgb(243, 248, 255)');
-    expect(add.style.backgroundColor).toBe(mainRow.style.backgroundColor);
+    // 已彻底移除主产品浅蓝底垄断与「多选」按钮
+    expect(screen.queryByTestId('picker-add-group-multi')).toBeNull();
+    expect(firstRow.style.backgroundColor).toBe('rgb(255, 255, 255)');
+    expect(within(card).getByTestId('group-header-bar')).toBeTruthy();
+    expect(within(card).getByTestId('group-name').textContent!.trim().length).toBeGreaterThan(0);
+
+    // 「添加产品组」按钮保留浅蓝底（#f3f8ff）与 ink 字色
+    expect(add.style.backgroundColor).toBe('rgb(243, 248, 255)');
     expect(add.style.backgroundColor).not.toBe('rgb(245, 245, 245)'); // canvasSoft2
     expect(add.style.color).toBe('rgb(23, 23, 23)'); // ink
     expect(add.className.split(/\s+/)).toContain('lpl-pk-add');
-
-    // 「多选」不受影响：白底
-    expect(multi.style.backgroundColor).toBe('rgb(255, 255, 255)');
 
     // 悬停：ghost 的 #f5f5f5 灰底被 .lpl-pk-add 的选中浅蓝顶掉（选择器多一个类，压得住 ghost 的 !important）
     const fs = (await import(/* @vite-ignore */ 'node:fs' as string)) as { readFileSync(path: string, encoding: 'utf8'): string };

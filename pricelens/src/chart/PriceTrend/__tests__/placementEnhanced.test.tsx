@@ -218,7 +218,13 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
         dualCurrency
       />,
     );
-    expect(screen.getByTestId('placement-line2').textContent).toContain('$641 / 56 990 ₽');
+    const priceLine = screen.getByTestId('placement-line2');
+    expect(priceLine.textContent).toContain('$641 / 56 990 ₽');
+    // 美金与本币字号、字重与颜色完全统一（同一 span 继承 placement-line2 的 fontWeight: 600 与 ink 色，不再区分主弱色阶）
+    expect(priceLine.style.fontWeight).toBe('600');
+    const priceSpan = priceLine.firstElementChild as HTMLElement;
+    expect(priceSpan.textContent).toBe('$641 / 56 990 ₽');
+    expect(priceSpan.children).toHaveLength(0);
 
     fireEvent.mouseEnter(screen.getByTestId('placement-box'));
     const tip = screen.getByTestId('placement-tip');

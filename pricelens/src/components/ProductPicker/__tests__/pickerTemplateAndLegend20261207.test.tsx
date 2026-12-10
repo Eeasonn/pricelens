@@ -218,26 +218,22 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     expect(storedCombos().some((c) => c.label === '重存新版模板')).toBe(true);
   });
 
-  it('多选添加模式只提供「按档位」，不提供「按产品」；单选/编辑模式仍保留「筛选方式」两档', async () => {
+  it('已移除独立「多选」入口；新建与编辑产品组统一保留「按档位 / 按产品」两档切换', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
+    expect(screen.queryByTestId('picker-add-group-multi')).toBeNull();
 
-    // 进入多选模式
-    fireEvent.click(screen.getByTestId('picker-add-group-multi'));
-    const board = await screen.findByTestId('tier-board');
-    expect(screen.getByTestId('picker-title').textContent).toBe('添加产品组 · 多选');
+    // 新建产品组：保留「筛选方式」（按档位 / 按产品）与自动选中对标开关
+    fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
+    await screen.findByTestId('tier-board');
+    expect(screen.getByTestId('picker-title').textContent).toBe('新建产品组');
     const toolbar = screen.getByTestId('selector-toolbar');
-    expect(within(toolbar).queryByRole('radiogroup', { name: '筛选方式' })).toBeNull();
-    expect(within(toolbar).queryByText('按产品')).toBeNull();
-    expect(screen.queryByRole('tree')).toBeNull();
+    const newModeSwitch = within(toolbar).getByRole('radiogroup', { name: '筛选方式' });
+    expect(within(newModeSwitch).getByText('按档位')).toBeTruthy();
+    expect(within(newModeSwitch).getByText('按产品')).toBeTruthy();
+    expect(within(toolbar).getByTestId('ws-auto-bench')).toBeTruthy();
 
-    // 检查多选左卡片与滑动块同排结构：栏头与列表同在 tier-multi-card 内，滑动块在卡片外侧
-    const multiCard = within(board).getByTestId('tier-multi-card');
-    expect(multiCard.contains(within(board).getByTestId('tier-col-head'))).toBe(true);
-    expect(multiCard.contains(within(board).getAllByTestId('tier-col')[0])).toBe(true);
-    expect(multiCard.parentElement?.classList.contains('lpl-vbar-row')).toBe(true);
-
-    // 返回并进入已有产品组编辑 → 仍保留「筛选方式」（按档位 / 按产品）
+    // 返回并进入已有产品组编辑 → 同样保留「筛选方式」（按档位 / 按产品）
     fireEvent.click(screen.getByTestId('picker-back'));
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getAllByTestId('group-card')[0]);

@@ -80,9 +80,9 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
 
     const footerBar = screen.getByTestId('picker-add-group');
     const btns = within(footerBar).getAllByRole('button');
-    expect(btns.map((b) => b.textContent!.trim())).toEqual(['添加产品组', '多选', '清空', '应用']);
-    expect(btns[2].getAttribute('data-testid')).toBe('picker-list-clear');
-    expect(btns[3].getAttribute('data-testid')).toBe('picker-list-apply');
+    expect(btns.map((b) => b.textContent!.trim())).toEqual(['添加产品组', '清空', '应用']);
+    expect(btns[1].getAttribute('data-testid')).toBe('picker-list-clear');
+    expect(btns[2].getAttribute('data-testid')).toBe('picker-list-apply');
 
     // 删掉第 1 组：视图立即减少 1 张卡，但全局 state 仍保持不变
     fireEvent.click(screen.getAllByTestId('group-delete')[0]);
@@ -101,7 +101,7 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
     await screen.findByTestId('picker-empty');
     expect(latest!.mains.length).toBe(before - 1);
     const emptyFooter = screen.getByTestId('picker-add-group');
-    expect(within(emptyFooter).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '多选', '清空', '应用']);
+    expect(within(emptyFooter).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '清空', '应用']);
     expect((screen.getByTestId('picker-list-clear') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByTestId('picker-list-apply'));
     expect(onOpenSpy).toHaveBeenLastCalledWith(false);
@@ -182,10 +182,11 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
     expect(screen.queryByTestId('picker-near-toggle')).toBeNull();
     expect(screen.queryByTestId('near-popover')).toBeNull();
 
-    // 对标竞品：悬停底栏「加入对标」预览紧凑清单（无复选框与已选回显）；点击直接一键幂等加入，不重加芯片
+    // 对标竞品：悬停底栏「全选对标」预览紧凑清单（无复选框与已选回显）；点击支持一键全选 / 全取消双向切换
     const recToggle = screen.queryByTestId('picker-rec-toggle');
     if (recToggle) {
       const chipsBefore = screen.getAllByTestId('draft-chip').length;
+      const wasAllSelected = recToggle.getAttribute('aria-pressed') === 'true';
       fireEvent.mouseEnter(recToggle);
       const pop = await screen.findByTestId('recommend-popover');
       expect(pop.getAttribute('data-mode')).toBe('hover');
@@ -197,7 +198,16 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
       await waitFor(() => expect(screen.queryByTestId('recommend-popover')).toBeNull());
       fireEvent.click(recToggle);
       expect(screen.queryByTestId('recommend-popover')).toBeNull();
-      expect(screen.getAllByTestId('draft-chip').length).toBeGreaterThanOrEqual(chipsBefore);
+      if (wasAllSelected) {
+        // 已全选对标时再点一次 → 全取消对标（保留源产品），再点一次全选回原数
+        expect(screen.getAllByTestId('draft-chip').length).toBeLessThan(chipsBefore);
+        expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('false');
+        fireEvent.click(screen.getByTestId('picker-rec-toggle'));
+        expect(screen.getAllByTestId('draft-chip')).toHaveLength(chipsBefore);
+        expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true');
+      } else {
+        expect(screen.getAllByTestId('draft-chip').length).toBeGreaterThanOrEqual(chipsBefore);
+      }
     }
   });
 });

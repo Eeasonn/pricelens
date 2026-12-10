@@ -120,7 +120,15 @@ describe('buildTierBoard / bandsOf', () => {
 describe('TierBoardView 组件', () => {
   const renderBoard = (draft: Draft, extra: Partial<Parameters<typeof TierBoardView>[0]> = {}) => {
     const { byGroup, fullTree, brands } = ctx();
-    const handlers = { onToggleComp: vi.fn(), onToggleMany: vi.fn(), onBringBenchmarks: vi.fn(), onSwapConfig: vi.fn(), onAssignBrand: vi.fn(), onClearSearch: vi.fn() };
+    const handlers = {
+      onToggleComp: vi.fn(),
+      onToggleMany: vi.fn(),
+      onBringBenchmarks: vi.fn(),
+      onRemoveBenchmarks: vi.fn(),
+      onSwapConfig: vi.fn(),
+      onAssignBrand: vi.fn(),
+      onClearSearch: vi.fn(),
+    };
     render(
       <FiltersProvider>
         <TierBoardView
@@ -138,6 +146,7 @@ describe('TierBoardView 组件', () => {
           onToggleComp={handlers.onToggleComp}
           onToggleMany={handlers.onToggleMany}
           onBringBenchmarks={handlers.onBringBenchmarks}
+          onRemoveBenchmarks={handlers.onRemoveBenchmarks}
           onSwapConfig={handlers.onSwapConfig}
           onAssignBrand={handlers.onAssignBrand}
           onClearSearch={handlers.onClearSearch}
@@ -169,8 +178,11 @@ describe('TierBoardView 组件', () => {
       expect(within(compHead).queryByRole('button', { name: /点击切换/ })).toBeNull();
       expect(within(compHead).getByTestId('tier-comp-brand')).toBeTruthy();
     }
-    // 第 1 列档位头提供跨品牌按档位全选按钮
-    expect(within(cols[0]).getAllByTestId('tier-band-select-all').length).toBeGreaterThan(0);
+    // 最左独立档位轴列提供「全部」与跨品牌整档全选按钮；各品牌列有模型的档位提供「品牌×档位」格内全选
+    const axisCol = within(board).getByTestId('tier-axis-col');
+    expect(within(board).getByTestId('tier-select-all')).toBeTruthy();
+    expect(within(axisCol).getAllByTestId('tier-band-select-all').length).toBeGreaterThan(0);
+    expect(within(cols[0]).getAllByTestId('tier-cell-select-all').length).toBeGreaterThan(0);
     // 每列都按同一档位序列排；同一档位在所有列高度相同
     const bandSeqs = cols.map((col) => within(col).getAllByTestId('tier-section').map((sec) => sec.getAttribute('data-band')));
     expect(bandSeqs.every((seq) => seq.join('|') === bandSeqs[0].join('|'))).toBe(true);
@@ -215,9 +227,16 @@ describe('TierBoardView 组件', () => {
     const compBrandSelectAll = within(within(board).getAllByTestId('tier-col-head')[1]).getByTestId('tier-col-select-all');
     fireEvent.click(compBrandSelectAll);
     expect(h.onToggleMany).toHaveBeenCalledTimes(1);
-    // 点第 1 列首档位全选 → 触发 onToggleMany
-    fireEvent.click(within(cols[0]).getAllByTestId('tier-band-select-all')[0]);
+    // 点最左轴列首档位全选（整档跨品牌）→ 触发 onToggleMany
+    const axisCol = within(board).getByTestId('tier-axis-col');
+    fireEvent.click(within(axisCol).getAllByTestId('tier-band-select-all')[0]);
     expect(h.onToggleMany).toHaveBeenCalledTimes(2);
+    // 点单品牌×单档位格内全选 → 触发 onToggleMany
+    fireEvent.click(within(cols[0]).getAllByTestId('tier-cell-select-all')[0]);
+    expect(h.onToggleMany).toHaveBeenCalledTimes(3);
+    // 点左上角「全部」总控 → 触发 onToggleMany
+    fireEvent.click(within(board).getByTestId('tier-select-all'));
+    expect(h.onToggleMany).toHaveBeenCalledTimes(4);
     // 已选行：多配置型号才有 tier-board-config-chip
     const selectedRow = within(cols[0]).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
     if (mainModel.configs.length > 1) expect(within(selectedRow).getByTestId('tier-board-config-chip')).toBeTruthy();

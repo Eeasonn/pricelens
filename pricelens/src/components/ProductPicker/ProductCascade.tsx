@@ -8,7 +8,7 @@
 // ============================================================
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Tooltip } from 'antd';
-import { color, font, formatPrice, radius, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { color, font, formatPrice, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import BrandDot, { brandLabelOf, fullModelName } from '../BrandMark';
 import { CascadePanel, measureText, type CascadeColumnSpec, type CascadeRowItem } from '../ProductCascader';
 import {
@@ -112,7 +112,7 @@ export function cascadeFrameOf(tree: readonly BrandNode[], currency: 'usd' | 'lo
 type Path = [string, string, string];
 
 export default function ProductCascade({
-  fullTree, draft, countryCode, industry, currency, query, sort, tier, height, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, onClearSearch, frame,
+  fullTree, draft, countryCode, industry, currency, query, sort, tier, height, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onClearSearch, frame,
 }: {
   fullTree: BrandNode[];
   draft: Draft;
@@ -132,6 +132,8 @@ export default function ProductCascade({
   onToggleMany: (sels: ProductSelection[], add: boolean) => void;
   /** 单个产品一键带入其对标矩阵竞品（同时确保该产品本身已勾选） */
   onBringBenchmarks?: (sourceSel: ProductSelection, benchSels: ProductSelection[]) => void;
+  /** 单个产品一键取消其对标矩阵竞品（保留源产品本身） */
+  onRemoveBenchmarks?: (sourceSel: ProductSelection, benchSels: ProductSelection[]) => void;
   onClearSearch: () => void;
   /** 打开时按全量树冻结的列宽（cascadeFrameOf） */
   frame: CascadeFrame;
@@ -255,15 +257,18 @@ export default function ProductCascade({
       const benchList = groupsFromBenchmark([sourceSel], countryCode);
       if (benchList.length === 0) return null;
       const missingBench = benchList.filter((b) => !picked.has(selKey(b)));
+      const benchNames = (items: readonly ProductSelection[]): string =>
+        items.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、');
       const tip = missingBench.length > 0
-        ? `一键带入对标竞品：${missingBench.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、')}`
-        : `全部 ${benchList.length} 款对标竞品已在组内`;
+        ? `点击带入对标竞品：${benchNames(missingBench)}`
+        : `点击取消对标竞品：${benchNames(benchList)}`;
       if (missingBench.length > 0) {
         return (
           <Tooltip title={tip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
             <button
               type="button"
               data-testid="cascade-row-bring-bench"
+              aria-pressed={false}
               aria-label={`为 ${labelName} 带入 ${missingBench.length} 款对标竞品`}
               onClick={(e) => {
                 e.stopPropagation();
@@ -276,7 +281,7 @@ export default function ProductCascade({
                 padding: '0 5px',
                 borderRadius: radius.control,
                 border: `1px solid ${EDITABLE_BORDER}`,
-                background: selectSoft,
+                background: color.canvas,
                 color: selectSoftInk,
                 font: 'inherit',
                 fontSize: 10,
@@ -292,16 +297,39 @@ export default function ProductCascade({
           </Tooltip>
         );
       }
-      if (picked.has(selKey(sourceSel))) {
-        return (
-          <Tooltip title={tip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-            <span style={{ fontSize: 10, lineHeight: '14px', fontWeight: 500, padding: '1px 4px', borderRadius: 4, background: color.canvasSoft2, color: color.mute, flexShrink: 0, whiteSpace: 'nowrap' }}>
-              ✓对标
-            </span>
-          </Tooltip>
-        );
-      }
-      return null;
+      return (
+        <Tooltip title={tip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+          <button
+            type="button"
+            data-testid="cascade-row-bench-done"
+            aria-pressed={true}
+            aria-label={`取消 ${labelName} 的 ${benchList.length} 款对标竞品`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemoveBenchmarks?.(sourceSel, benchList);
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              height: 18,
+              padding: '0 5px',
+              borderRadius: radius.control,
+              border: `1px solid ${selectAccent}`,
+              background: selectSoft,
+              color: selectSoftInk,
+              font: 'inherit',
+              fontSize: 10,
+              fontWeight: 600,
+              lineHeight: '14px',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
+            ✓对标
+          </button>
+        </Tooltip>
+      );
     };
     const matchBadgeOf = (modelId: string): ReactNode => {
       if (matrixModelIds?.has(modelId)) {
@@ -363,7 +391,7 @@ export default function ProductCascade({
       ...(degenerate ? [] : [{ items: configItems, header: head(`配置 ${model ? usableRomrams(model.romrams).length : 0}`), emptyText: '该型号暂无可选配置' }]),
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tree, brand, series, model, sortedModels, currency, picked, mainModelId, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, degenerate]);
+  }, [tree, brand, series, model, sortedModels, currency, picked, mainModelId, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, degenerate]);
 
   // 列模板：给定的列宽之和 < 内容宽时余量给型号列；超出时型号列收缩（min-width 0）
   const innerW = Math.max(frame.total, G.innerW);

@@ -9,6 +9,7 @@ import type { MainProduct, PickerMode, ProductSelection } from '../../state/filt
 import { LPL } from '../../state/lplKeys';
 import { newCardId, selKey } from '../../state/mainSelection';
 import { modelNameOf } from '../ProductCascader/tree';
+import { groupDisplayName } from './groupSplit';
 
 export interface StoredCombo {
   label: string;
@@ -69,8 +70,10 @@ function isStoredCard(v: unknown): v is MainProduct {
       && Object.values(c.compareSources).every((s) => s === 'manual' || s === 'tier'));
   const excludedOk = c.excluded === undefined
     || (Array.isArray(c.excluded) && c.excluded.every((x) => typeof x === 'string'));
+  const labelOk = c.label === undefined || typeof c.label === 'string';
   const autoOk = c.auto === undefined || typeof c.auto === 'boolean';
   return typeof c.id === 'string'
+    && labelOk
     && (c.main === null || isSelection(c.main))
     && Array.isArray(c.compares)
     && c.compares.every(isSelection)
@@ -125,9 +128,9 @@ export function contentSignature(cards: MainProduct[]): string {
   return cards.map((c) => `${c.main ? sel(c.main) : '~'}:${c.compares.map(sel).join('+')}`).join('|');
 }
 
-/** 模板默认名 = 主分析产品名；同型号多组「X · N 组」，多型号「A、B」/「A 等 N 款」 */
+/** 模板默认名 = 产品组名（优先自定义组名）；同组名多组「X · N 组」，多组「A、B」/「A 等 N 款」 */
 export function defaultTemplateName(cards: MainProduct[]): string {
-  const names = [...new Set(cards.map((c) => (c.main ? modelNameOf(c.main.modelId) : '对比产品')))];
+  const names = [...new Set(cards.map((c) => groupDisplayName(c)))];
   if (names.length === 1) return cards.length === 1 ? names[0] : `${names[0]} · ${cards.length} 组`;
   if (names.length === 2) return names.join('、');
   return `${names[0]} 等 ${names.length} 款`;

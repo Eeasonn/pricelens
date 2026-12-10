@@ -72,7 +72,7 @@ import type {
   SeriesQuery,
   SkuGroupQuery,
 } from '../../dataModel/types';
-import type { ProductSelection } from '../../state/filtersTypes';
+import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import { color, fontSize, motion, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import Chart from './Chart';
 // 区间量尺（2026-11-06 Eason 拍板）：读数方式类型与默认值
@@ -149,13 +149,12 @@ import AxisSyncDock from './AxisSyncDock';
 import LegendTools, { type LegendSection } from './LegendTools';
 import { useCardDragReorder } from './useCardDragReorder';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
+import { groupDisplayName } from '../../components/ProductPicker/groupSplit';
 import ChartToolRow, { CarryGapToggle } from './ChartToolRow';
 
-/** 面板头/无障碍文案：面板 = 主分析卡；卡未选主品（空对）时以对比产品组示之。
- *  空对组名分工：图表面板/图例保留「对比产品」（组名仍有内容），宽表组头用
- *  EMPTY_MAIN_LABEL 显性提示未选主品（见 TrendTables）。 */
-const panelLabelOf = (card: { main: ProductSelection | null }): string =>
-  card.main ? modelNameOf(card.main.modelId) : '对比产品';
+/** 面板头/无障碍文案：优先用户自定义组名（card.label），否则自动派生 */
+const panelLabelOf = (card: MainProduct): string =>
+  groupDisplayName(card);
 
 /** 取数异常占位（第一百八十五轮，外部 UX 审计）：异常 ≠ 空态——主句 + 副句，
  *  样式沿用 Chart 空态居中排版（灰字），与「暂无数据」明确区分 */
@@ -1020,7 +1019,7 @@ export default function PriceTrend(props: {
       const visibleCount = visOrderedPanels.length;
       return orderedPanels.map((p) => {
         const lbl = panelLabelOf(p.card);
-        const cfg = p.card.main ? configTextOf(p.card.main.romram) : '';
+        const cfg = !p.card.label?.trim() && p.card.main ? configTextOf(p.card.main.romram) : '';
         const panelHidden = hiddenPanels.includes(p.key);
         return {
           key: p.key,
@@ -1039,7 +1038,7 @@ export default function PriceTrend(props: {
       return [{
         key: card.id,
         title: panelLabelOf(card),
-        subtitle: card.main ? configTextOf(card.main.romram) || undefined : undefined,
+        subtitle: !card.label?.trim() && card.main ? configTextOf(card.main.romram) || undefined : undefined,
         brand: card.main ? brandOfModel(card.main.modelId) : visSeries[0]?.brand,
         items: visSeries,
         mainSeriesKey: card.main ? seriesKeyOf(card.main) : null,
