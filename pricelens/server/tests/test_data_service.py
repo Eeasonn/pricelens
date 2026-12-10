@@ -614,13 +614,14 @@ class CleanCheckTest(TempDataTest):
         self.store = Store(self.dir)
 
     def test_lists_outlier_and_mom(self):
+        # 2026-12-11 起 clean_issues() 默认静默「非最新周且单候选」异常；此处传 include_historical_single=True 验证底层规则数学
         kinds = {}
-        for i in self.store.clean_issues():
+        for i in self.store.clean_issues(include_historical_single=True):
             kinds.setdefault(i['kind'], []).append(i)
         self.assertEqual(len(kinds['outlier']), 1)
         self.assertEqual(kinds['outlier'][0]['rowIds'], ['P0000012'])
         self.assertEqual({tuple(i['rowIds']) for i in kinds['mom']}, {('P0000003', 'P0000012'), ('P0000012', 'P0000021')})
-        self.assertTrue(all(i['id'] for i in self.store.clean_issues()))
+        self.assertTrue(all(i['id'] for i in self.store.clean_issues(include_historical_single=True)))
 
     def test_detection_does_not_rewrite(self):
         before = read_bytes(self.dir, '价格主表')
@@ -628,12 +629,12 @@ class CleanCheckTest(TempDataTest):
         self.assertEqual(read_bytes(self.dir, '价格主表'), before)
 
     def test_resolve_actions_logged_and_hidden(self):
-        outlier = next(i for i in self.store.clean_issues() if i['kind'] == 'outlier')
+        outlier = next(i for i in self.store.clean_issues(include_historical_single=True) if i['kind'] == 'outlier')
         self.store.resolve_issue(outlier['id'], 'edit', 'P0000012', {'平台成交价': '4500'}, '单位多写一个 0', 'admin')
         row = next(r for r in self.store.tables['价格主表'] if r['行ID'] == 'P0000012')
         self.assertEqual((row['平台成交价'], row['平台成交价(美元)']), ('4500', '1200.00'))
-        self.assertFalse(any(i['kind'] == 'outlier' for i in self.store.clean_issues()))
-        mom_left = [i for i in self.store.clean_issues() if i['kind'] == 'mom']
+        self.assertFalse(any(i['kind'] == 'outlier' for i in self.store.clean_issues(include_historical_single=True)))
+        mom_left = [i for i in self.store.clean_issues(include_historical_single=True) if i['kind'] == 'mom']
         self.assertEqual(mom_left, [])  # 改值后环比恢复正常
         log = self.store.clean_log()
         self.assertEqual([(e['动作'], e['行ID'], e['操作者']) for e in log], [('改值', 'P0000012', 'admin')])
@@ -648,8 +649,9 @@ class CleanCheckTest(TempDataTest):
         normal = price_row('P0000093', '2026W47', '2026-11-18', 'SA', '手机', 'HUAWEI', 'Mate 70', 4500, c1='12+512GB', rrp='4900')  # 1.09 正常
         rows.extend([high, low, single, normal])
         self.store._clean_cache = None
+        self.store._clean_cache_all = None
         kinds = {}
-        for i in self.store.clean_issues():
+        for i in self.store.clean_issues(include_historical_single=True):
             kinds.setdefault(i['kind'], []).append(i)
         rrp_ids = {tuple(i['rowIds']) for i in kinds['rrp_ratio']}
         self.assertEqual(rrp_ids, {('P0000090',), ('P0000091',)})  # 夹具里其余行的划线价比例都在 1.0–2.0 之间
@@ -657,13 +659,13 @@ class CleanCheckTest(TempDataTest):
         self.assertEqual([(i['rowIds'], i['detail']) for i in kinds['single_week']], [(['P0000092'], '只有 2026W47 一周有价')])
         # 阈值可调：上限放到 3.0 → 3.00 那行不再报（下限 1.0 不动，0.89 照报）
         self.store.set_clean_config({'rrp_ratio_high': 3.0})
-        self.assertEqual({tuple(i['rowIds']) for i in self.store.clean_issues() if i['kind'] == 'rrp_ratio'}, {('P0000091',)})
+        self.assertEqual({tuple(i['rowIds']) for i in self.store.clean_issues(include_historical_single=True) if i['kind'] == 'rrp_ratio'}, {('P0000091',)})
 
     def test_ignore_and_delete(self):
-        issues = [i for i in self.store.clean_issues() if i['kind'] == 'mom']
+        issues = [i for i in self.store.clean_issues(include_historical_single=True) if i['kind'] == 'mom']
         self.store.resolve_issue(issues[0]['id'], 'ignore', None, note='真实降价', operator='dickson')
-        self.assertNotIn(issues[0]['id'], {i['id'] for i in self.store.clean_issues()})
-        outlier = next(i for i in self.store.clean_issues() if i['kind'] == 'outlier')
+        self.assertNotIn(issues[0]['id'], {i['id'] for i in self.store.clean_issues(include_historical_single=True)})
+        outlier = next(i for i in self.store.clean_issues(include_historical_single=True) if i['kind'] == 'outlier')
         out = self.store.resolve_issue(outlier['id'], 'delete', 'P0000012', note='错行', operator='dickson')
         self.assertTrue(out['backupId'])
         self.assertNotIn('P0000012', {r['行ID'] for r in self.store.tables['价格主表']})
@@ -681,11 +683,11 @@ class CleanCheckTest(TempDataTest):
 
     def test_batch_ignore_once(self):
         # 批量忽略（第六轮待办④）：一次算完、逐条记日志；不认识的 ID 回报 missing；备注必填由接口层校验
-        issues = self.store.clean_issues()
+        issues = self.store.clean_issues(include_historical_single=True)
         ids = [i['id'] for i in issues][:3]
         out = self.store.ignore_issues(ids + ['deadbeef'], note='批量验证', operator='dickson')
         self.assertEqual((out['ok'], out['ignored'], out['missing']), (True, 3, ['deadbeef']))
-        remaining = {i['id'] for i in self.store.clean_issues()}
+        remaining = {i['id'] for i in self.store.clean_issues(include_historical_single=True)}
         for iid in ids:
             self.assertNotIn(iid, remaining)
         self.assertEqual(len(self.store.clean_log()), 3)
@@ -702,7 +704,7 @@ class CleanCheckTest(TempDataTest):
         ver2 = dict(base, 行ID='P0009003', 版本='2', 平台成交价='6500', **{'平台成交价(美元)': '1733.33'})
         T.save_table(self.dir, '价格主表', PRICE_COLS, rows + [pf_b, pf_c, ver2])
         self.store = Store(self.dir)
-        issues = self.store.clean_issues()
+        issues = self.store.clean_issues(include_historical_single=True)
         cp = [i for i in issues if i['kind'] == 'cross_platform' and 'P0009002' in i['rowIds']]
         vd = [i for i in issues if i['kind'] == 'version_diff' and 'P0009003' in i['rowIds']]
         self.assertEqual(len(cp), 1)
@@ -710,8 +712,8 @@ class CleanCheckTest(TempDataTest):
         # 放宽跨平台与版本价差阈值到 100% → 两条消失；重启 Store 仍保持持久化配置
         cfg = self.store.set_clean_config({'cross_platform_ratio': 1.0, 'version_diff_ratio': 1.0})
         self.assertEqual((cfg['cross_platform_ratio'], cfg['version_diff_ratio']), (1.0, 1.0))
-        self.assertFalse(any(i['kind'] == 'cross_platform' and 'P0009002' in i['rowIds'] for i in self.store.clean_issues()))
-        self.assertFalse(any(i['kind'] == 'version_diff' and 'P0009003' in i['rowIds'] for i in self.store.clean_issues()))
+        self.assertFalse(any(i['kind'] == 'cross_platform' and 'P0009002' in i['rowIds'] for i in self.store.clean_issues(include_historical_single=True)))
+        self.assertFalse(any(i['kind'] == 'version_diff' and 'P0009003' in i['rowIds'] for i in self.store.clean_issues(include_historical_single=True)))
         reloaded = Store(self.dir)
         self.assertEqual(reloaded.clean_config()['cross_platform_ratio'], 1.0)
         # 非法阈值被拒
@@ -722,7 +724,7 @@ class CleanCheckTest(TempDataTest):
         # 重置回默认 → 重新检出
         reloaded.set_clean_config(reset=True)
         self.assertEqual(reloaded.clean_config()['cross_platform_ratio'], 0.25)
-        self.assertTrue(any(i['kind'] == 'cross_platform' and 'P0009002' in i['rowIds'] for i in reloaded.clean_issues()))
+        self.assertTrue(any(i['kind'] == 'cross_platform' and 'P0009002' in i['rowIds'] for i in reloaded.clean_issues(include_historical_single=True)))
 
     def test_unpicked_implausibly_low_candidate_does_not_trigger_outlier(self):
         """同组里的超低脏价候选（如 Watch 配件误抓 <5% 参考价）已被规则排除时，不再误触发「极值/离均值差过大」。"""

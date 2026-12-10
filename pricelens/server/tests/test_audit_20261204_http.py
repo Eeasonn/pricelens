@@ -68,7 +68,7 @@ class BodyParsingUnitTest(unittest.TestCase):
         return h, out, err
 
     def test_handler_sets_socket_timeout(self):
-        self.assertEqual(S.Handler.timeout, 60)
+        self.assertEqual(S.Handler.timeout, 180)
 
     def test_content_length_must_be_a_non_negative_integer(self):
         for bad in ('-1', '-999', 'abc', '1.5', '1e3', ' 12', '+12', '１２'):

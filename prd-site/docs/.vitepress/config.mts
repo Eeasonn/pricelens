@@ -80,52 +80,52 @@ export default defineConfig({
         ],
       },
       {
-        text: '01 · 全局壳层、筛选条与选品器',
+        text: '01 · 登录门、筛选条与二维选品器',
         collapsed: false,
         items: [
-          { text: '页头、筛选条级联与选品浮窗状态机', link: '/01-shell-and-picker/' },
+          { text: '访客直通、同级筛选与二维矩阵选品状态机', link: '/01-shell-and-picker/' },
         ],
       },
       {
         text: '02 · 价格走势主图与统一工具行',
         collapsed: false,
         items: [
-          { text: '工具行全按钮、四视图与画布交互', link: '/02-trend-chart/' },
+          { text: '工具行、四视图、底卡促销与双击/区间量尺', link: '/02-trend-chart/' },
         ],
       },
       {
-        text: '03 · 价差明细、摘要与导出',
+        text: '03 · 价格明细双视图、摘要与导出',
         collapsed: false,
         items: [
-          { text: '产品价差、核心明细、时点摘要与导出', link: '/03-tables-and-export/' },
+          { text: '靠右最新周、分页签/合并、Offer 排版与导出', link: '/03-tables-and-export/' },
         ],
       },
       {
         text: '04 · 点击顺序与极端场景总手册',
         collapsed: false,
         items: [
-          { text: '18 组顺序契约与全系统极端场景表', link: '/04-state-and-edges/' },
+          { text: '24 组顺序契约与全系统极端场景表', link: '/04-state-and-edges/' },
         ],
       },
       {
-        text: '05 · 数据管理台与全量表清洗',
+        text: '05 · 数据管理台、平滑采信与发布',
         collapsed: false,
         items: [
-          { text: '清洗工作台、价格裁决与 12 表维护', link: '/05-admin-and-cleaner/' },
+          { text: '展示明细 CRUD、颜色连贯采信与双层发布', link: '/05-admin-and-cleaner/' },
         ],
       },
       {
-        text: '06 · 双层数据模型与计算口径',
+        text: '06 · 三层数据架构与算法口径',
         collapsed: false,
         items: [
-          { text: '12→10 表字段字典、收敛算法与公式', link: '/06-data-and-formulas/' },
+          { text: '6 产业字段字典、颜色连贯维特比与计算公式', link: '/06-data-and-formulas/' },
         ],
       },
       {
-        text: '07 · 部署形态与双模运维手册',
+        text: '07 · 免安装部署与双模运维手册',
         collapsed: false,
         items: [
-          { text: '6 套交付包、CSV/MySQL 迁移与排障', link: '/07-deployment-ops/' },
+          { text: '内嵌 Python 免装包、CSV 提速与 MySQL 排障', link: '/07-deployment-ops/' },
         ],
       },
     ],

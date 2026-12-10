@@ -88,7 +88,7 @@ def materialize_dashboard_tables(work_tables, operator='system', builder=None, f
         clean_rows, stats = pack_builder.pick_dashboard_price_rows(raw_rows)
     dash_tables = {
         DASHBOARD_PRICE_TABLE: clean_rows,
-        **{name: [dict(r) for r in (work_tables.get(name) or ())] for name in DASHBOARD_SHARED_TABLES},
+        **{name: list(work_tables.get(name) or ()) for name in DASHBOARD_SHARED_TABLES},
     }
     pb = builder or pack_builder.PackBuilder()
     pack = pb.build(dash_tables, dashboard_mode=True)
@@ -115,27 +115,34 @@ def materialize_dashboard_tables(work_tables, operator='system', builder=None, f
     return dash_tables, pack, manifest
 
 
-def publish_to_csv_dir(work_tables, target_dir, operator='system', builder=None, from_raw=False):
+def publish_to_csv_dir(work_tables, target_dir, operator='system', builder=None, from_raw=False, touched_tables=None):
     """原子物化 10 张洁净看板 CSV、latest-pack.json 与 publish-manifest.json 到目标数据目录。
-    先全部写入 .tmp 并落盘，再依次原子替换（publish-manifest.json 最后替换，防并发读看到撕裂状态）。"""
+    先全部写入 .tmp 并落盘，再依次原子替换（publish-manifest.json 最后替换，防并发读看到撕裂状态）。
+    当传入 touched_tables 时，目标目录已存在且未改动的共享表跳过重复序列化与落盘，显著提速增量写入。"""
     dash_tables, pack, manifest = materialize_dashboard_tables(work_tables, operator=operator, builder=builder, from_raw=from_raw)
     tables_dir = os.path.join(target_dir, 'tables')
     os.makedirs(tables_dir, exist_ok=True)
 
     pack_bytes = json.dumps(pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8')
+    touched_set = set(touched_tables) if touched_tables is not None else None
+    if touched_set is not None and from_raw:
+        touched_set.add(DASHBOARD_PRICE_TABLE)
 
     staged_tmps = []
     try:
         for name, spec in DASHBOARD_TABLES.items():
+            dst = os.path.join(tables_dir, f'{name}.csv')
+            if touched_set is not None and name not in touched_set and os.path.isfile(dst):
+                continue
             cols = list(spec['columns'])
             rows = dash_tables.get(name) or []
             raw = serialize_table(cols, rows).encode('utf-8-sig')
-            dst = os.path.join(tables_dir, f'{name}.csv')
             staged_tmps.append((write_tmp(dst, raw), dst))
         pack_dst = os.path.join(target_dir, 'latest-pack.json')
         manifest_dst = os.path.join(target_dir, 'publish-manifest.json')
-        staged_tmps.append((write_tmp(pack_dst, pack_bytes), pack_dst))
+        # latest-pack.json 为非权威缓存副本（启动按 CSV 重建），跳过阻塞 fsync 减轻企业 Windows I/O 压力
+        staged_tmps.append((write_tmp(pack_dst, pack_bytes, fsync=False), pack_dst))
         staged_tmps.append((write_tmp(manifest_dst, manifest_bytes), manifest_dst))
 
         while staged_tmps:

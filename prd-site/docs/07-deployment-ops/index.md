@@ -1,108 +1,115 @@
 <script setup lang="ts">
 const deployMermaid = `
 flowchart LR
-  subgraph U["形态 A：统一双层单进程 (推荐多数团队)"]
-    U1["PriceLens-Server(-MySQL)"] --> U2["同一服务 8321 端口<br/>按角色自动分流看板与管理台"]
+  subgraph Z["零安装免配置交付包（内置 Python 3.11.9）"]
+    Z1["PriceLens-Server.zip (CSV)<br/>解压即用 · 0 Python / 0 MySQL"]
+    Z2["PriceLens-Server-MySQL.zip (MySQL)<br/>内置 pymysql + cryptography<br/>仅需填远程 MySQL 连接信息"]
   end
-  subgraph S["形态 B：内网双端物理拆分 (高隔离要求)"]
-    S1["PriceAgent-DataTool<br/>(仅运维网段 · 12 工作表)"] -->|"发布到看板 / 共享 MySQL 或发布目录"| S2["PriceAgent-Dashboard<br/>(业务全员 · 10 洁净表 · 管理接口 404)"]
+  subgraph M["同包三态按需启动"]
+    M1["启动PriceAgent(局域网共享).bat<br/>统一双层 · 访客免登 + 管理员后台"]
+    M2["启动纯看板模式.bat<br/>只读看板 · 管理接口 404 隔离"]
+    M3["启动数据处理工具.bat<br/>仅管理台 · Raw采信与发布"]
   end
+  Z1 --> M1
+  Z1 --> M2
+  Z1 --> M3
+  Z2 --> M1
 `;
 
 const opsRows = [
   {
-    category: 'HTTP 401',
-    severity: 'P1',
-    trigger: '会话 12 小时过期、管理员停用账号或跨进程重置了该用户密码',
-    uiBehavior: '前端自动清空本地会话缓存并回到登录门，不残留在旧画面里',
-    dataRule: '服务端按端口隔离 Cookie 名 pl_session_<port>，并校验账号 pwHash 与禁用态',
-    recovery: '使用新口令重新登录即可',
+    category: '无 Python / 无 MySQL',
+    severity: '规则',
+    trigger: '在未安装 Python 也未安装 MySQL 的普通内网 Windows 办公电脑上部署',
+    uiBehavior: 'CSV 免安装包解压后直接双击「启动PriceAgent(局域网共享).bat」即可在 5 秒内启动并自动打开浏览器，全程无需管理员装软件、无需配置环境变量',
+    dataRule: '交付包内置官方 Windows x64 嵌入式 Python 3.11.9（runtime/python/ + 预配置 python311._pth）；若系统已有 Python 3.10+ 也可无缝兼容',
+    recovery: '若希望外接独立 MySQL 服务器，使用 MySQL 免安装包（已预解包 pymysql/cryptography 进 runtime/python/Lib/site-packages），本机同样免装 Python 与 MySQL',
   },
   {
-    category: 'HTTP 403',
+    category: 'CSV 性能防超时',
+    severity: 'P0',
+    trigger: '企业 Windows 电脑（启用实时杀毒扫描与磁盘加密）以 CSV 模式保存、批采或清空 11 万行价格表',
+    uiBehavior: '不再出现 30 秒服务器超时报错：单次编辑展示明细或批量平滑采信顺滑完成，前后端长操作超时已统一放宽至 180 秒',
+    dataRule: '① 同盘零拷贝硬链接备份（45MB 备份从数秒降至 <1ms）；② 写展示明细跳过冗余草稿重打包；③ 增量发布跳过未改动共享表 CSV（如 9.4 万行销量表）；④ 非权威缓存 latest-pack.json 取消阻塞 fsync',
+    recovery: '若后续数据量继续增长至 50 万+ 行，可随时通过 migrate_mysql.py 一键平滑迁入 MySQL',
+  },
+  {
+    category: 'HTTP 401 / 403',
     severity: 'P1',
-    trigger: 'viewer 越权调写接口，或双端 MySQL 部署下用户刚被降级角色',
-    uiBehavior: '弹出无权限提示并立即后台触发 recheckServerSession() 同步最新角色隐藏管理入口',
-    dataRule: '服务端三层 RBAC 硬拦截（admin / operator / viewer）',
-    recovery: '联系管理员调整角色，或切换至对应账号',
+    trigger: '访客态越权访问管理接口、会话 12 小时过期、或管理员重置密码/降级角色',
+    uiBehavior: '访客访问 ?p=config 自动回落看板并提示管理员登录；已登录账号被降级或改密后 5 秒内自动同步权限或退回登录门',
+    dataRule: 'Cookie 按端口隔离 pl_session_<port>；后端三层 RBAC 硬校验',
+    recovery: '点击顶栏「管理员登录」使用有效管理员账号登录',
   },
   {
     category: 'HTTP 409',
     severity: 'P1',
-    trigger: '乐观锁 VersionConflict：提交保存/导入时底表已被他人更新',
-    uiBehavior: '提示「数据已被他人更新」并附带服务端最新版本号 currentVersion',
-    dataRule: '所有写操作携带工作表 If-Match 版本号，绝不用发布包 ETag 串域',
-    recovery: '刷新表格或重跑清洗预览后重新提交',
+    trigger: '乐观锁 VersionConflict：多人同时保存同一张表',
+    uiBehavior: '后提交方收到 409 明确提示「数据已被他人更新」，绝不静默覆盖他人改动',
+    dataRule: '所有写接口携带 If-Match 表版本（与发布包 ETag 严格隔离）',
+    recovery: '刷新表格后重新提交',
   },
   {
     category: 'Windows 防火墙',
     severity: 'P1',
-    trigger: '局域网同事打不开 http://<本机IP>:8321，本机却能打开',
-    uiBehavior: '局域网浏览器长时间转圈或连接超时',
-    dataRule: 'Windows 首次弹安全警报点「取消」会生成高优先级入站拦截规则',
+    trigger: '本机 http://127.0.0.1:8321 可访问，但局域网同事打不开 http://<本机IP>:8321',
+    uiBehavior: '局域网同事浏览器一直转圈超时',
+    dataRule: 'Windows 首次弹防火墙告警误点取消会生成拦截规则',
     recovery: '右键以管理员身份运行包内「放行8321端口(仅首次管理员运行).bat」',
   },
   {
-    category: 'MySQL 大表写入',
-    severity: 'P1',
-    trigger: '十万行级价格主表写入或发布期间，大量业务访客同时打开看板',
-    uiBehavior: '访客读取 /api/pack 零卡顿，瞬间返回内存中的非阻塞发布快照',
-    dataRule: 'Store._published_snap 读锁分离 + Auth 缓存热复用不阻塞在 MySqlStorage._lock',
-    recovery: '无需人工干预；发布完成后 15 秒内看门狗横幅提示访客载入最新快照',
-  },
-  {
-    category: '端口会话串台',
+    category: '中文路径 / CMD 乱码',
     severity: 'P2',
-    trigger: '同一台电脑同时启动 8321（正式）与 8322（测试）或 DataTool + Dashboard 双端口',
-    uiBehavior: '两端分别登录不同角色账号互不踢下线',
-    dataRule: 'Cookie 名称按端口动态加后缀 pl_session_<port>',
-    recovery: '直接并行使用即可',
+    trigger: '把交付包解压到中文路径或在 GBK 代码页 Windows CMD 下双击 .bat',
+    uiBehavior: '全套启动脚本零报错正常拉起服务并打开浏览器',
+    dataRule: '全部 .bat 严格采用纯 ASCII + CRLF 编码，且通过 python -X utf8 启动服务端',
+    recovery: '切勿在记事本中把 .bat 另存为带 BOM 的 UTF-8',
   },
 ];
 </script>
 
-# 07 · 部署形态、CSV / MySQL 双模与运维排障手册
+# 07 · 落地免安装部署、CSV 提速与双模运维手册
 
 <SpecMeta
-  module="部署架构与内网运维"
-  roles="admin / 运维工程师"
-  surfaces="Windows / macOS / Linux · CSV / MySQL"
-  source="build_server_bundle.mjs · build_internal_split_bundles.mjs · migrate_mysql.py · import_offer_cli.py"
+  module="零安装 Windows 交付包 · CSV 性能优化 · MySQL 双模迁移与排障"
+  roles="admin / 运维工程师 / 内网交付"
+  surfaces="Windows (零安装) / macOS / Linux · CSV / MySQL"
+  source="build_server_bundle.mjs · migrate_mysql.py · tables.py · dashboard_publish.py"
 />
 
-## 1. 六套标准交付包选型矩阵
+## 1. 落地免安装交付包选型矩阵（兼容无 Python、无 MySQL 电脑）
 
-所有交付包均通过自动化烟测与 SHA-256 清单校验，Windows `.bat` 全量采用纯 ASCII + CRLF 编码（兼容所有中文 Windows CMD 代码页，零乱码报错）：
+面向内网交付场景，**两套主力交付包现已全部内置官方 Windows x64 嵌入式 Python 3.11.9（`runtime/python/`）**，解压即用，同时附带 `交接文档/`（IT 洁净 10 表结构方案 `.xlsx/.md` +《内部Agent价格采信与异常清洗提示词.md》+《内部Agent清洗与采信兜底提示词.md》）：
 
-<MermaidDiagram :code="deployMermaid" caption="单进程统一双层 vs 双端物理拆分部署拓扑" />
+<MermaidDiagram :code="deployMermaid" caption="落地免安装交付包：单包内嵌 Python 3.11 运行时 + 同包三态按需启动" />
 
-| 交付包名称 | 存储引擎 | 启动模式 | 适用场景 | 核心特点 |
+| 交付包名称 | 目标机器前置要求 | 存储引擎 | 启动模式 | 适用场景 |
 |---|---|---|---|---|
-| `PriceLens-Server-<日期>.zip` | CSV（零外部数据库） | 同包三态（`full` / `dashboard` / `datatool`） | 单机/局域网最快上线（2 分钟部署） | 零第三方 Python 依赖，开箱含 12 工作表 + 10 洁净表，提供三种 `.bat` 启动脚本 |
-| `PriceLens-Server-MySQL-<日期>.zip` | MySQL 8.0+ | 同包三态 | 正式内网数据库托管 | 内置 `Python 3.10–3.14 win_amd64` 全套离线 `wheels`（`PyMySQL` + `cryptography` + `cffi`），断网内网一键安装 |
-| `PriceAgent-Dashboard-<日期>.zip` | CSV | 仅 `dashboard` | 面向全员业务方的纯只读看板节点 | 前端物理裁剪管理台代码，后端管理接口全部 404 |
-| `PriceAgent-DataTool-<日期>.zip` | CSV | 仅 `datatool` | 仅数据运营电脑使用的清洗配置端 | 承载全量清洗、12 表维护、一键导出洁净包或直推看板目录 |
-| `PriceAgent-Dashboard-MySQL-<日期>.zip` | MySQL 8.0+ | 仅 `dashboard` | 多节点共享 MySQL 库的纯看板端 | 共享 `pl_dashboard_*` 发布层与 `pl_accounts`，热重载响应 DataTool 发布 |
-| `PriceAgent-DataTool-MySQL-<日期>.zip` | MySQL 8.0+ | 仅 `datatool` | 多人协同维护 MySQL 库的清洗配置端 | 直接写入 `pl_*` 工作表，点「发布到看板」原子更新 `pl_dashboard_*` |
+| **`PriceLens-Server-<日期>.zip`**（首推零依赖版） | **零要求**（无需装 Python、无需装 MySQL、无需联网） | CSV（同盘硬链接秒级备份 + 增量发布） | 同包三态（`full` / `dashboard` / `datatool`） | 普通办公 Windows 电脑 1 分钟落地，支持访客直通看板 + 管理员后台维护 |
+| **`PriceLens-Server-MySQL-<日期>.zip`** | 本机**无需装 Python 与 MySQL**（已预解包 `PyMySQL` + `cryptography` 进内嵌运行库）；仅需内网已有可用 MySQL 8.0+ 实例 | MySQL 8.0+ | 同包三态 | 正式内网数据库托管、多节点高并发共享 |
+| `PriceAgent-Dashboard(-MySQL)-<日期>.zip` | 同上 | CSV / MySQL | 仅 `dashboard`（管理接口 404） | 面向全员业务方的独立物理隔离只读看板节点 |
+| `PriceAgent-DataTool(-MySQL)-<日期>.zip` | 同上 | CSV / MySQL | 仅 `datatool`（必须管理员登录） | 仅数据运营网段使用的独立清洗采信与发布端 |
 
 ---
 
-## 2. Windows 首次部署 3 步标准流程
+## 2. Windows 落地免安装 2 步极速上线
 
-1. **准备 Python 环境**：安装 Python `3.10+`（勾选 `Add Python to PATH`）；若使用 MySQL 包，双击 `安装MySQL依赖(离线).bat` 自动从包内 `wheels/` 离线安装。
-2. **首次防火墙放行（仅需一次）**：右键 **以管理员身份运行** 防火墙放行脚本，避免 Windows 安全中心拦截局域网 8321 端口。
-3. **启动与首次改密**：
-   - 双击 `启动PriceAgent(局域网共享).bat`（或按需启动纯看板/数据处理模式）；服务就绪后自动拉起默认浏览器。
-   - **上线前必做安全动作**：首次用管理员账号登录后，立即进入 **「数据管理 → 账号与权限」** 修改全部默认初始账号密码，并按需停用不需要的演示账号。
+1. **解压即启动（免装 Python）**：将 `PriceLens-Server-<日期>.zip` 解压至任意磁盘目录，直接双击 **`启动PriceAgent(局域网共享).bat`**（纯 ASCII + CRLF，适配全部 Windows CMD）；窗口打印访问地址后会自动打开本机浏览器：
+   - 业务同事打开网址点击 **「以访客身份直接访问」** 即可免密看全部 6 产业看板；
+   - 管理员/运营使用账号登录即可进入数据管理台（已取消首次强改密拦截，建议上线前在「账号与权限」自行更新初始密码）。
+2. **局域网共享放行（仅首次）**：如需同局域网同事通过 `http://<本机IP>:8321` 访问，右键 **以管理员身份运行** 包内 `放行8321端口(仅首次管理员运行).bat` 一次即可。
 
 ---
 
-## 3. CSV ↔ MySQL 双向迁移与命令行导入铁律
+## 3. CSV 模式企业级性能与防超时优化清单（2026-12-11）
 
-- **双向迁移脚本（`migrate_mysql.py`）**：
-  - `csv-to-mysql` / `mysql-to-csv` 完整迁移 12 张工作表、运行态配置、账号与 **发布层（`data/dashboard/` ↔ `pl_dashboard_*` + `pl_dashboard_publish_meta`）**；带 `--force` 覆盖迁移且源端无发布层时，会自动清理目标端旧发布层，防止迁移后看板继续读到旧数据。
-- **命令行导入脚本（`import_offer_cli.py`）**：
-  - 以 `app_mode='datatool'` 模式打开仓库，确保只读 `预检`、`转换` 与不带 `--also-publish` 的 `导入` **绝不会**意外把未审核草稿自动发布到看板层；确认无误后显式传 `--also-publish` 或在 Web 端「发布到看板」。
+针对内网 Windows 办公机（开启实时防病毒扫描 + BitLocker 加密）在 11.5 万行 CSV 下可能触发的写超时问题，系统已在引擎层落齐 5 项硬优化：
+
+1. **零拷贝硬链接备份（`tables.py · backup_tables`）**：同卷优先使用 `os.link(src, dst)` 创建备份（NTFS / APFS 均原生支持、无需管理员权限），45 MB `价格主表.csv` 备份从数秒降至 **< 1 ms**；后续写盘严格走新 `.tmp` + `os.replace`，原备份 inode 字节级不可变，跨卷自动平滑退回 `shutil.copy2`。
+2. **跳过冗余草稿重打包（`store.py · apply / clear_table / commit_raw_to_display`）**：直接编辑 28 列 `看板价格表`（展示明细）或确认 Raw 写入展示明细时，不再无意义重打包未改动的 11.5 万行 `价格主表` 草稿包，消除 50% CPU 重复开销。
+3. **增量发布跳过未改动共享表（`dashboard_publish.py · publish_to_csv_dir`）**：向 `data/dashboard/tables/` 同步时仅重写本次实际变动的 CSV，跳过 9.4 万行 `销量表.csv` 及其余 8 张未改动维表的重复序列化与磁盘刷写。
+4. **解除非权威缓存阻塞刷盘**：`latest-pack.json`（启动时按 CSV 重建的缓存副本）改为 `fsync=False`，同时保持所有权威 `.csv` 表与 `publish-manifest.json` 严格 `fsync=True` 防掉电损坏。
+5. **前后端 180 秒长超时对齐**：`server.py` 连接超时由 60s 提至 **180s**，前端 `adminApi.ts` 对写盘、清空、恢复备份、平滑预览、批量采信与异常检查接口全部启用 **180s（`SLOW_TIMEOUT_MS`）**，彻底消除慢速企业磁盘假超时。
 
 ---
 

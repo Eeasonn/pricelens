@@ -10,9 +10,9 @@ export const INDUSTRY_LABELS: Record<Industry, string> = {
   pc: 'PC',
 };
 
-/** 筛选器可选产业（2026-10-20 评审：IoT/PC 暂不关注——数据保留在事实表，不进产业选项） */
-export const INDUSTRY_ORDER: Industry[] = ['phone', 'tablet', 'wearable', 'audio'];
-const ALL_INDUSTRIES: Industry[] = ['phone', 'tablet', 'wearable', 'audio', 'iot', 'pc'];
+/** 筛选器可选产业（2026-12-11 Eason：全量放开 6 大产业，含 IoT 与 PC；无数据国家对应产业自动禁用） */
+export const INDUSTRY_ORDER: Industry[] = ['phone', 'tablet', 'wearable', 'audio', 'iot', 'pc'];
+const ALL_INDUSTRIES: Industry[] = INDUSTRY_ORDER;
 
 export const DEFAULT_DATA_SCOPE: DataScope = { countryCode: 'RU', industry: 'phone' };
 

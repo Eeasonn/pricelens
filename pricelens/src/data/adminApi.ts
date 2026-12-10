@@ -157,6 +157,7 @@ export interface AdjudicationStats {
   samePriceGroups: number;
   adoptedGroups: number;
   gapIssues: number;
+  suppressedHistoricalSingle?: number;
 }
 
 export interface AdjudicationQueueItem {
@@ -186,6 +187,14 @@ export interface AdjudicationQueueItem {
   normalCandidateRowId?: string;
   normalCandidatePrice?: number | null;
   normalCandidateLabel?: string;
+  smoothOptimalRowId?: string;
+  smoothCandidateRowId?: string;
+  smoothCandidatePrice?: number | null;
+  smoothCandidateColor?: string;
+  smoothCandidateReason?: string;
+  colorDivergent?: boolean;
+  isLatestWeek?: boolean;
+  isHistoricalSingle?: boolean;
   baselinePrice?: number | null;
   momDeltaPct?: number | null;
   obviousMomOutlier?: boolean;
@@ -223,6 +232,7 @@ export interface AdjudicationCandidate {
   isPicked: boolean;
   isRulePicked: boolean;
   isNormalRecommended?: boolean;
+  isSmoothRecommended?: boolean;
   isImplausiblyLow?: boolean;
   diffFromMinPct: number | null;
   url: string;
@@ -500,7 +510,7 @@ export async function writeRows(
 ): Promise<WriteResult> {
   requireServer();
   const payload = opts?.patch ? { upserts, deletes, reason, patch: true } : { upserts, deletes, reason };
-  return call<WriteResult>(`/api/tables/${enc(table)}/rows`, json(payload, ifMatchHeader(opts?.expectedVersion)));
+  return call<WriteResult>(`/api/tables/${enc(table)}/rows`, json(payload, ifMatchHeader(opts?.expectedVersion)), SLOW_TIMEOUT_MS);
 }
 
 export interface ClearTableResult {
@@ -519,7 +529,7 @@ export async function clearTable(
   expectedVersion?: string | null,
 ): Promise<ClearTableResult> {
   requireServer();
-  return call<ClearTableResult>(`/api/tables/${enc(table)}/clear`, json({ reason }, ifMatchHeader(expectedVersion)));
+  return call<ClearTableResult>(`/api/tables/${enc(table)}/clear`, json({ reason }, ifMatchHeader(expectedVersion)), SLOW_TIMEOUT_MS);
 }
 
 export interface ImportOptions {
@@ -821,7 +831,7 @@ export async function restoreBackup(id: string, opts?: { alsoPublish?: boolean }
   const init = opts?.alsoPublish !== undefined
     ? json({ alsoPublish: Boolean(opts.alsoPublish) }, ifMatchHeader())
     : { method: 'POST', headers: ifMatchHeader() };
-  return call<RestoreBackupResult>(`/api/backups/${enc(id)}/restore`, init);
+  return call<RestoreBackupResult>(`/api/backups/${enc(id)}/restore`, init, SLOW_TIMEOUT_MS);
 }
 
 export async function fetchCleanCheck(
@@ -840,14 +850,14 @@ export async function fetchCleanCheck(
   const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
   if (kind) params.set('kind', kind);
   if (opts?.hasRows) params.set('has_rows', '1');
-  return call(`/api/clean-check?${params.toString()}`);
+  return call(`/api/clean-check?${params.toString()}`, {}, SLOW_TIMEOUT_MS);
 }
 
 export async function updateCleanConfig(
   body: { config?: Partial<CleanConfig>; reset?: boolean },
 ): Promise<{ ok: boolean; config: CleanConfig; defaults: CleanConfig; total: number; counts: Partial<Record<CleanKind, number>> }> {
   requireServer();
-  return call('/api/clean-check/config', json(body));
+  return call('/api/clean-check/config', json(body), SLOW_TIMEOUT_MS);
 }
 
 export async function fetchCleanLog(): Promise<CleanLogEntry[]> {
@@ -860,13 +870,13 @@ export async function resolveIssue(
   body: { action: 'edit' | 'delete' | 'ignore'; rowId?: string; changes?: TableRow; note?: string },
 ): Promise<{ ok: boolean; backupId: string | null }> {
   requireServer();
-  return call(`/api/clean-check/${enc(id)}/resolve`, json(body, body.action === 'ignore' ? undefined : ifMatchHeader()));
+  return call(`/api/clean-check/${enc(id)}/resolve`, json(body, body.action === 'ignore' ? undefined : ifMatchHeader()), SLOW_TIMEOUT_MS);
 }
 
 /** 批量忽略异常（第六轮待办④）：一次请求忽略多条问题（服务器只算一遍全表异常）；备注必填 */
 export async function ignoreIssuesBatch(ids: string[], note: string): Promise<{ ok: boolean; ignored: number; missing: string[] }> {
   requireServer();
-  return call('/api/clean-check/batch-ignore', json({ ids, note }));
+  return call('/api/clean-check/batch-ignore', json({ ids, note }), SLOW_TIMEOUT_MS);
 }
 
 const EMPTY_ADJ_COUNTS: Record<AdjudicationQueueKind, number> = {
@@ -914,12 +924,71 @@ export async function fetchAdjudicationQueue(params: {
   if (params.limit) sp.set('limit', String(params.limit));
   if (params.onlyObvious) sp.set('onlyObvious', '1');
   const qs = sp.toString();
-  return call<AdjudicationQueueResult>(`/api/price-adjudication${qs ? `?${qs}` : ''}`);
+  return call<AdjudicationQueueResult>(`/api/price-adjudication${qs ? `?${qs}` : ''}`, {}, SLOW_TIMEOUT_MS);
 }
 
 export async function fetchAdjudicationDetail(groupId: string): Promise<AdjudicationDetailResult> {
   requireServer();
-  return call<AdjudicationDetailResult>(`/api/price-adjudication/${enc(groupId)}`);
+  return call<AdjudicationDetailResult>(`/api/price-adjudication/${enc(groupId)}`, {}, SLOW_TIMEOUT_MS);
+}
+
+export interface SmoothAdoptPreviewItem {
+  groupId: string;
+  week: string;
+  cc: string;
+  countryName: string;
+  industry: string;
+  brand: string;
+  model: string;
+  displayName: string;
+  config: string;
+  platform: string;
+  currency: string;
+  currentRowId: string;
+  currentPrice: number | null;
+  currentColor: string;
+  smoothRowId: string;
+  smoothPrice: number | null;
+  smoothColor: string;
+  baselinePrice: number | null;
+  deltaPct: number | null;
+  reason: string;
+  colorDivergent: boolean;
+  anomalyLabels: string[];
+}
+
+export interface SmoothAdoptPreviewResult {
+  totalMultiGroups: number;
+  willChangeCount: number;
+  alreadySmoothCount: number;
+  colorDivergentCount: number;
+  colorDivergentChangeCount: number;
+  suppressedHistoricalSingle: number;
+  groupIds: string[];
+  previewItems: SmoothAdoptPreviewItem[];
+  tablesVersion?: string | null;
+}
+
+export async function fetchSmoothAdoptPreview(params: {
+  cc?: string;
+  industry?: string;
+  brand?: string;
+  model?: string;
+  platform?: string;
+  q?: string;
+  limit?: number;
+} = {}): Promise<SmoothAdoptPreviewResult> {
+  requireServer();
+  const sp = new URLSearchParams();
+  if (params.cc) sp.set('cc', params.cc);
+  if (params.industry) sp.set('industry', params.industry);
+  if (params.brand) sp.set('brand', params.brand);
+  if (params.model) sp.set('model', params.model);
+  if (params.platform) sp.set('platform', params.platform);
+  if (params.q) sp.set('q', params.q);
+  if (params.limit) sp.set('limit', String(params.limit));
+  const qs = sp.toString();
+  return call<SmoothAdoptPreviewResult>(`/api/price-adjudication/smooth-preview${qs ? `?${qs}` : ''}`, {}, SLOW_TIMEOUT_MS);
 }
 
 export interface BatchSwitchNormalResult {
@@ -935,10 +1004,10 @@ export interface BatchSwitchNormalResult {
 
 export async function batchSwitchNormalCandidates(groupIds: string[]): Promise<BatchSwitchNormalResult> {
   requireServer();
-  return call<BatchSwitchNormalResult>('/api/price-adjudication/batch-switch-normal', json({ groupIds }, ifMatchHeader()));
+  return call<BatchSwitchNormalResult>('/api/price-adjudication/batch-switch-normal', json({ groupIds }, ifMatchHeader()), SLOW_TIMEOUT_MS);
 }
 
-export type BatchAdoptStrategy = 'normal_first' | 'latest_date' | 'median_closest' | 'rule_lowest';
+export type BatchAdoptStrategy = 'smooth_coherent' | 'normal_first' | 'latest_date' | 'median_closest' | 'rule_lowest';
 
 export interface BatchAdoptResult {
   ok: boolean;
@@ -954,10 +1023,10 @@ export interface BatchAdoptResult {
 
 export async function batchAdoptCandidates(
   groupIds: string[],
-  strategy: BatchAdoptStrategy = 'normal_first',
+  strategy: BatchAdoptStrategy = 'smooth_coherent',
 ): Promise<BatchAdoptResult> {
   requireServer();
-  return call<BatchAdoptResult>('/api/price-adjudication/batch-adopt', json({ groupIds, strategy }, ifMatchHeader()));
+  return call<BatchAdoptResult>('/api/price-adjudication/batch-adopt', json({ groupIds, strategy }, ifMatchHeader()), SLOW_TIMEOUT_MS);
 }
 
 // ---------------- 账号与权限（admin 专属） ----------------

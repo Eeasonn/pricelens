@@ -19,6 +19,7 @@ import {
   fetchAdjudicationDetail,
   fetchAdjudicationQueue,
   fetchAllRows,
+  fetchSmoothAdoptPreview,
   ignoreIssuesBatch,
   refreshNote,
   refreshPack,
@@ -31,6 +32,7 @@ import {
   type BatchAdoptStrategy,
   type CleanIssue,
   type CleanKind,
+  type SmoothAdoptPreviewResult,
   type TableRow,
 } from '../../data/adminApi';
 import { brandLabelOf, fullModelName } from '../../components/BrandMark';
@@ -49,6 +51,7 @@ const QUEUE_TABS: { key: AdjudicationQueueKind; label: string; redDot?: boolean 
 ];
 
 const BATCH_STRATEGY_LABEL: Record<BatchAdoptStrategy, string> = {
+  smooth_coherent: '最平滑 + 颜色连贯（推荐，防骤降骤升与异色交替）',
   normal_first: '优先切正常候选（消环比异常），其余采信规则价',
   latest_date: '按最新采集日期批量采信',
   median_closest: '按最接近邻周基线 / 同组中位批量采信',
@@ -636,6 +639,11 @@ export default function PriceAdjudicationView({
   const [switchableTotal, setSwitchableTotal] = useState(0);
   const [switchableAllIds, setSwitchableAllIds] = useState<string[]>([]);
   const [obviousMomTotal, setObviousMomTotal] = useState(0);
+  const [suppressedHistoricalSingle, setSuppressedHistoricalSingle] = useState(0);
+  const [smoothModalOpen, setSmoothModalOpen] = useState(false);
+  const [smoothLoading, setSmoothLoading] = useState(false);
+  const [smoothPreview, setSmoothPreview] = useState<SmoothAdoptPreviewResult | null>(null);
+  const [smoothError, setSmoothError] = useState<string | null>(null);
   const [counts, setCounts] = useState<Record<AdjudicationQueueKind, number>>({
     spread: 0,
     same_price: 0,
@@ -771,6 +779,7 @@ export default function PriceAdjudicationView({
           res.switchableGroupIds ?? res.items.filter((x) => Boolean(x.normalCandidateRowId)).map((x) => x.id),
         );
         setObviousMomTotal(res.obviousMomTotal ?? res.items.filter((x) => Boolean(x.obviousMomOutlier)).length);
+        setSuppressedHistoricalSingle(res.stats?.suppressedHistoricalSingle ?? 0);
         onStatsReadyRef.current?.(res.stats, res.queueCounts);
         setItems((prev) => (append ? [...prev, ...res.items] : res.items));
         if (!append) {
@@ -1071,6 +1080,62 @@ export default function PriceAdjudicationView({
       setBatchBusy(null);
     }
   };
+
+  const openSmoothPreview = useCallback(async (): Promise<void> => {
+    if (!canEdit || batchBusy) return;
+    setSmoothModalOpen(true);
+    setSmoothLoading(true);
+    setSmoothError(null);
+    setSmoothPreview(null);
+    try {
+      const res = await fetchSmoothAdoptPreview({
+        cc: filters.国家编码,
+        industry: filters.产业,
+        brand: filters.品牌,
+        model: filters.型号,
+        platform: filters.平台,
+        q: filters.q,
+        limit: 120,
+      });
+      setSmoothPreview(res);
+    } catch (e) {
+      setSmoothError(apiErrorText(e));
+    } finally {
+      setSmoothLoading(false);
+    }
+  }, [canEdit, batchBusy, filters.国家编码, filters.产业, filters.品牌, filters.型号, filters.平台, filters.q]);
+
+  const runSmoothAutoAdopt = useCallback(async (): Promise<void> => {
+    if (!canEdit || !smoothPreview || !smoothPreview.groupIds.length || batchBusy) return;
+    setBatchBusy('smooth-auto');
+    try {
+      const res = await batchAdoptCandidates(smoothPreview.groupIds, 'smooth_coherent');
+      setSmoothModalOpen(false);
+      setSmoothPreview(null);
+      if (res.adopted > 0) {
+        const refreshed = await refreshPack();
+        if (res.restoreRows?.length) {
+          showUndoToast({
+            groupId: res.adoptedGroupIds?.[0] ?? smoothPreview.groupIds[0],
+            groupIds: res.adoptedGroupIds ?? smoothPreview.groupIds,
+            label: `已按「最平滑 + 颜色连贯」批量采信 ${res.adopted} 组${refreshed.ok ? '，前台取价已刷新' : ''}`,
+            restoreRows: res.restoreRows,
+          });
+        }
+        setSessionDone((prev) => new Set([...prev, ...(res.adoptedGroupIds ?? [])]));
+        setSelectedGroupIds(new Set());
+        detailCacheRef.current.clear();
+        message.success(`已按最平滑 + 颜色连贯批量采信 ${res.adopted} 组${refreshNote(refreshed)}`);
+        onMutated();
+      } else {
+        message.info('当前范围内所有多候选组已处于最平滑轨道');
+      }
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBatchBusy(null);
+    }
+  }, [canEdit, smoothPreview, batchBusy, showUndoToast, message, onMutated]);
 
   const handleBatchAdoptRule = async (): Promise<void> => {
     if (!canEdit || !selectedIdList.length || batchBusy) return;
@@ -1416,9 +1481,22 @@ export default function PriceAdjudicationView({
             style={{ width: 176 }}
           />
           {canEdit && (
-            <Button size="small" icon={<SettingOutlined />} data-testid="clean-threshold-btn" onClick={onOpenThresholds}>
-              阈值
-            </Button>
+            <>
+              <Tooltip title="全局维特比求解：双向防骤降骤升 + 同款颜色连贯（不交替采信）+ 店铺无差别，先预览差异再确认写入">
+                <Button
+                  size="small"
+                  type="primary"
+                  data-testid="adj-smooth-auto-btn"
+                  disabled={!!batchBusy}
+                  onClick={() => void openSmoothPreview()}
+                >
+                  一键最平滑采信
+                </Button>
+              </Tooltip>
+              <Button size="small" icon={<SettingOutlined />} data-testid="clean-threshold-btn" onClick={onOpenThresholds}>
+                阈值
+              </Button>
+            </>
           )}
         </div>
       </div>
@@ -1466,7 +1544,7 @@ export default function PriceAdjudicationView({
             trigger={['click']}
             disabled={!!batchBusy}
             menu={{
-              items: (['normal_first', 'latest_date', 'median_closest', 'rule_lowest'] as BatchAdoptStrategy[]).map((s) => ({
+              items: (['smooth_coherent', 'normal_first', 'latest_date', 'median_closest', 'rule_lowest'] as BatchAdoptStrategy[]).map((s) => ({
                 key: s,
                 label: BATCH_STRATEGY_LABEL[s],
                 onClick: () => void handleBatchAdoptStrategy(s),
@@ -1571,15 +1649,22 @@ export default function PriceAdjudicationView({
         <aside className="lpl-adj-queue" aria-label="待裁决队列" data-testid="adj-queue-list">
           <div className="lpl-adj-qh" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontWeight: 600, color: color.ink }}>待裁决</span>
-              <span className="tnum" style={{ fontSize: adminFont.body, color: color.mute }}>
+              <span style={{ fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>待裁决</span>
+              <span className="tnum" style={{ fontSize: adminFont.body, color: color.mute, whiteSpace: 'nowrap' }}>
                 {!hasLoadedOnce && queueLoading ? '—' : formatInt(total)} 组 · 按价差 / 周倒序
               </span>
               <span style={{ flex: 1 }} />
-              <span style={{ fontSize: adminFont.note, color: color.mute }}>
+              <span style={{ fontSize: adminFont.note, color: color.mute, whiteSpace: 'nowrap' }}>
                 <kbd className="lpl-kbd">J</kbd> <kbd className="lpl-kbd">K</kbd> 切换
               </span>
             </div>
+            {suppressedHistoricalSingle > 0 && (
+              <Tooltip title="非最新周且仅单候选的异常既无法切换候选也无历史补采可能，已自动静默不打扰">
+                <div className="tnum" style={{ fontSize: adminFont.note, color: color.mute, lineHeight: '16px' }}>
+                  已静默 {formatInt(suppressedHistoricalSingle)} 条历史单候选异常
+                </div>
+              </Tooltip>
+            )}
             {queue === 'mom' && (obviousMomTotal > 0 || onlyObviousMom) && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 4, fontSize: adminFont.body }}>
                 <Tooltip title="偏离邻周基线 ≥ 35% 或单周突刺（前后周价格一致但当周跳变），建议优先批量核实或切正常候选">
@@ -1811,6 +1896,11 @@ export default function PriceAdjudicationView({
                       明显环比 {detail.group.momDeltaPct > 0 ? '+' : ''}{detail.group.momDeltaPct}%
                     </span>
                   )}
+                  {detail.group.colorDivergent && (
+                    <Tooltip title="该型号同平台下不同颜色存在持续价差分化（如不同配色独立定价），建议固定单一主色轨道，不要跨周交替采信">
+                      <span className="lpl-adj-tag" data-testid="adj-color-divergent-badge">颜色分化</span>
+                    </Tooltip>
+                  )}
                   {coreLabelsOf(detail.group.anomalyKinds).map((lb) => (
                     <span key={lb} className="lpl-adj-tag">{lb}</span>
                   ))}
@@ -1918,7 +2008,8 @@ export default function PriceAdjudicationView({
                       )}
 
                       <div className="lpl-adj-cbadge">
-                        {c.isNormalRecommended && <StatusTag tone="new">推荐正常候选</StatusTag>}
+                        {c.isSmoothRecommended && <StatusTag tone="new">最平滑推荐</StatusTag>}
+                        {c.isNormalRecommended && !c.isSmoothRecommended && <StatusTag tone="new">推荐正常候选</StatusTag>}
                         {c.isImplausiblyLow && <StatusTag tone="warn">超低脏价已排除</StatusTag>}
                         {c.trusted && <StatusTag tone="new">已采信</StatusTag>}
                         {c.isRulePicked && <span className="lpl-adj-tag">规则取价</span>}
@@ -2041,6 +2132,157 @@ export default function PriceAdjudicationView({
           }}
         />
       )}
+
+      <Modal
+        title="一键最平滑 + 颜色连贯自动采信（预览）"
+        open={smoothModalOpen}
+        width={900}
+        onCancel={() => !batchBusy && setSmoothModalOpen(false)}
+        okText={
+          smoothPreview && smoothPreview.willChangeCount > 0
+            ? `确认采信全部 ${formatInt(smoothPreview.willChangeCount)} 组`
+            : '无需调整'
+        }
+        cancelText="取消"
+        okButtonProps={{
+          disabled: !smoothPreview || smoothPreview.willChangeCount === 0 || smoothLoading,
+          loading: batchBusy === 'smooth-auto',
+        }}
+        onOk={() => void runSmoothAutoAdopt()}
+        destroyOnHidden
+      >
+        <div data-testid="adj-smooth-preview-modal" style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
+          <div style={{ fontSize: adminFont.body, color: color.body, lineHeight: 1.6 }}>
+            按同 <b>国家 × 平台 × SKU</b> 全局维特比路径求解：<b>双向防骤降骤升</b>（避开异常低价与高价尖峰）+{' '}
+            <b>同款颜色连贯</b>（不同颜色存在持续价差时不交替采信）+ <b>店铺无差别</b>（同平台任一店铺等价）+ <b>裸机优先于套装</b>。执行前自动备份，执行后支持即时撤销。
+          </div>
+          {smoothLoading ? (
+            <div style={{ padding: 36, textAlign: 'center' }}>
+              <Spin tip="正在计算全序列最平滑路径…" />
+            </div>
+          ) : smoothError ? (
+            <Alert type="error" showIcon message={`预览失败：${smoothError}`} />
+          ) : smoothPreview ? (
+            <>
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: space.md,
+                  padding: '8px 12px',
+                  borderRadius: 6,
+                  background: color.canvasSoft,
+                  border: `1px solid ${color.hairline}`,
+                  fontSize: adminFont.body,
+                }}
+              >
+                <span>
+                  当前筛选多候选组：<b className="tnum">{formatInt(smoothPreview.totalMultiGroups)}</b>
+                </span>
+                <span>
+                  拟切换调整：<b className="tnum" style={{ color: selectSoftInk }}>{formatInt(smoothPreview.willChangeCount)}</b> 组
+                </span>
+                <span>
+                  已处于最平滑轨道：<b className="tnum">{formatInt(smoothPreview.alreadySmoothCount)}</b> 组
+                </span>
+                <span>
+                  颜色分化涉及：<b className="tnum">{formatInt(smoothPreview.colorDivergentChangeCount)}</b> /{' '}
+                  <span className="tnum">{formatInt(smoothPreview.colorDivergentCount)}</span> 组
+                </span>
+                {smoothPreview.suppressedHistoricalSingle > 0 && (
+                  <span style={{ color: color.mute }}>
+                    已自动静默历史单候选异常 <b className="tnum">{formatInt(smoothPreview.suppressedHistoricalSingle)}</b> 条
+                  </span>
+                )}
+              </div>
+              {smoothPreview.previewItems.length === 0 ? (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description="当前筛选范围内的多候选组均已处于最平滑 + 颜色连贯轨道，无需调整"
+                  style={{ margin: '24px 0' }}
+                />
+              ) : (
+                <>
+                  <div style={{ fontSize: adminFont.note, color: color.mute }}>
+                    以下展示前 {formatInt(smoothPreview.previewItems.length)} 条拟调整差异（优先展示颜色分化与价差幅度最大项，确认后将对全部{' '}
+                    <span className="tnum">{formatInt(smoothPreview.willChangeCount)}</span> 组写入「采信=是」）：
+                  </div>
+                  <div style={{ maxHeight: 380, overflow: 'auto', border: `1px solid ${color.hairline}`, borderRadius: 6 }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: adminFont.body }}>
+                      <thead>
+                        <tr style={{ background: color.canvasSoft, borderBottom: `1px solid ${color.hairline}`, textAlign: 'left' }}>
+                          <th style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>周</th>
+                          <th style={{ padding: '6px 8px' }}>产品与规格</th>
+                          <th style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>国家 · 平台</th>
+                          <th style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>当前取价</th>
+                          <th style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>→ 推荐最平滑</th>
+                          <th style={{ padding: '6px 8px' }}>依据</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {smoothPreview.previewItems.map((it) => (
+                          <tr key={it.groupId} style={{ borderBottom: `1px solid ${color.hairline}` }}>
+                            <td className="tnum" style={{ padding: '6px 8px', whiteSpace: 'nowrap', color: color.mute }}>
+                              {shortWeek(it.week)}
+                            </td>
+                            <td style={{ padding: '6px 8px' }}>
+                              <div style={{ fontWeight: 500, color: color.ink }}>
+                                {fullModelName(it.brand, it.displayName)}
+                              </div>
+                              {it.config && (
+                                <div className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
+                                  {it.config}
+                                </div>
+                              )}
+                            </td>
+                            <td style={{ padding: '6px 8px', whiteSpace: 'nowrap', color: color.body }}>
+                              {it.countryName} · {it.platform}
+                            </td>
+                            <td className="tnum" style={{ padding: '6px 8px', whiteSpace: 'nowrap', color: color.mute }}>
+                              <div>{fmtLocalInt(it.currentPrice, it.currency)}</div>
+                              {it.currentColor && <div style={{ fontSize: adminFont.note }}>{it.currentColor}</div>}
+                            </td>
+                            <td className="tnum" style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>
+                              <div style={{ fontWeight: 600, color: selectSoftInk }}>
+                                {fmtLocalInt(it.smoothPrice, it.currency)}
+                                {it.deltaPct != null && it.deltaPct !== 0 && (
+                                  <span style={{ fontWeight: 400, marginLeft: 4, fontSize: adminFont.note, color: color.mute }}>
+                                    ({it.deltaPct > 0 ? '+' : ''}{it.deltaPct}%)
+                                  </span>
+                                )}
+                              </div>
+                              {it.smoothColor && (
+                                <div style={{ fontSize: adminFont.note, color: color.body }}>{it.smoothColor}</div>
+                              )}
+                            </td>
+                            <td style={{ padding: '6px 8px', fontSize: adminFont.note, color: color.body }}>
+                              {it.colorDivergent && (
+                                <span
+                                  style={{
+                                    display: 'inline-block',
+                                    marginRight: 4,
+                                    padding: '0 4px',
+                                    borderRadius: 3,
+                                    background: color.warningSoft,
+                                    color: color.attentionInk,
+                                  }}
+                                >
+                                  颜色分化
+                                </span>
+                              )}
+                              <span>{it.reason}</span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </>
+          ) : null}
+        </div>
+      </Modal>
 
       <Modal
         title="批量删异常周"

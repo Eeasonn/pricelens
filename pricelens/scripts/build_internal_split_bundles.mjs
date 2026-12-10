@@ -731,8 +731,10 @@ for (const targetDir of [dashOutDir, toolOutDir]) {
   const schemaMd = join(handoverSrcDir, 'PriceAgent-1.0-数据表结构方案-IT交接版.md');
   if (existsSync(schemaMd)) copyFileSync(schemaMd, join(hOut, 'PriceAgent-1.0-数据表结构方案-IT交接版.md'));
   if (targetDir === toolOutDir) {
-    const promptMd = join(handoverSrcDir, '内部Agent清洗与采信兜底提示词.md');
-    if (existsSync(promptMd)) copyFileSync(promptMd, join(hOut, '内部Agent清洗与采信兜底提示词.md'));
+    for (const pf of ['内部Agent清洗与采信兜底提示词.md', '内部Agent价格采信与异常清洗提示词.md']) {
+      const promptMd = join(handoverSrcDir, pf);
+      if (existsSync(promptMd)) copyFileSync(promptMd, join(hOut, pf));
+    }
   }
   const gen = spawnSync(
     'python3',

@@ -993,7 +993,11 @@ const distMb = (walk(distDir).reduce((n, p) => n + statSync(p).size, 0) / 1024 /
 const handoverSrcDir = join(serverDir, 'handover');
 const handoverOutDir = join(outDir, '交接文档');
 mkdirSync(handoverOutDir, { recursive: true });
-for (const fname of ['PriceAgent-1.0-数据表结构方案-IT交接版.md', '内部Agent清洗与采信兜底提示词.md']) {
+for (const fname of [
+  'PriceAgent-1.0-数据表结构方案-IT交接版.md',
+  '内部Agent清洗与采信兜底提示词.md',
+  '内部Agent价格采信与异常清洗提示词.md',
+]) {
   const srcFile = join(handoverSrcDir, fname);
   if (existsSync(srcFile)) copyFileSync(srcFile, join(handoverOutDir, fname));
 }
@@ -1067,8 +1071,9 @@ if (mysqlMode) {
 - **单应用实例内存缓存架构**：若通过外部 CLI 或独立进程修改/发布了 MySQL 数据，当前服务每 3 秒自动感知发布版本热刷新正式看板；若直接改写工作表，重启工作实例或触发管理台刷新即同步。
 - **默认账号**：若 MySQL 中 \`pl_accounts\` 为空，首次启动将自动创建 \`admin / 123\` 等 6 个初始账号，请登录后立即在右上角修改密码。
 - **交接文档与兜底提示词（\`交接文档/\`）**：
-  - \`交接文档/${schemaXlsxName}\` 与 \`PriceAgent-1.0-数据表结构方案-IT交接版.md\`：面向内部 IT 的 10 张洁净看板表结构方案与 MySQL DDL（**不含采集版本/采信/颜色/店铺字段**，对齐 4 大上线产业与穿戴末层拼接网络制式）；
-  - \`交接文档/内部Agent清洗与采信兜底提示词.md\`：当原始全量表出现非标写法或复杂环比异常时，可直接复制给内部 AI Agent 兜底清洗并生成确认清单。
+  - \`交接文档/${schemaXlsxName}\` 与 \`PriceAgent-1.0-数据表结构方案-IT交接版.md\`：面向内部 IT 的 10 张洁净看板表结构方案与 MySQL DDL（**不含采集版本/采信/颜色/店铺字段**，全量支持 6 大产业与穿戴/平板末层扁平拼接）；
+  - \`交接文档/内部Agent价格采信与异常清洗提示词.md\`：面向已转成标准价格明细表的「颜色连贯 + 最平滑自动采信与异常清洗」即拷即用提示词（内含可执行维特比脚本）；
+  - \`交接文档/内部Agent清洗与采信兜底提示词.md\`：面向原始全量表（含 \`color_size\`）离线拆字段的兜底提示词。
 - web/ 前端静态文件共 ${distMb} MB（index.html + assets/ 下的 js / css）。
 `;
   writeFileSync(join(outDir, 'MySQL部署说明.md'), mysqlGuide, 'utf8');
@@ -1130,8 +1135,9 @@ if (mysqlMode) {
   - 工作层 \`data/tables/\`（${inventory.tables.join('、')}）；
   - 已发布洁净看板层 \`data/dashboard/\`（28 列 \`看板价格表.csv\` 共 ${dashManifest.dashboardPriceRows} 行，已剥离 \`版本 / 版本说明 / 采信 / 颜色 / 店铺\`，保留 \`采集日期\` 与 \`行ID\`），开箱即可只读提供正式看板。
 - **交接文档与兜底提示词（\`交接文档/\`）**：
-  - \`交接文档/${schemaXlsxName}\` 与 \`PriceAgent-1.0-数据表结构方案-IT交接版.md\`：面向内部 IT 的 10 张洁净表结构方案（无采集版本字段，对齐 4 产业与中国区京东）；
-  - \`交接文档/内部Agent清洗与采信兜底提示词.md\`：直接给内部 AI Agent 兜底清洗与批量采信复核的标准提示词。
+  - \`交接文档/${schemaXlsxName}\` 与 \`PriceAgent-1.0-数据表结构方案-IT交接版.md\`：面向内部 IT 的 10 张洁净表结构方案（无采集版本字段，全量支持 6 大产业与中国区京东）；
+  - \`交接文档/内部Agent价格采信与异常清洗提示词.md\`：面向标准价格明细表的「颜色连贯 + 最平滑自动采信」即拷即用提示词；
+  - \`交接文档/内部Agent清洗与采信兜底提示词.md\`：面向原始全量表拆字段的离线清洗兜底提示词。
 
 ## 5. 日常维护、大文件直导与离线 CLI
 

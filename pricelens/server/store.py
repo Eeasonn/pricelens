@@ -272,6 +272,17 @@ def sync_links_from_prices(price_rows, existing_link_rows, force_reset_manual=Fa
 
 
 _CACHE_KEY_RE = re.compile(r'^[0-9a-f]{12,64}$')
+_COLOR_SPEC_PREFIX_RE = re.compile(r'^\s*(?:\d+\s*\+\s*\d+\s*(?:gb|tb)?|\d+\s*(?:gb|tb))\s*[-_/·]?\s*', re.I)
+
+
+def _norm_color(raw):
+    """归一颜色标识：剥离前置内存/容量前缀（如 '16+512 Dawn Gold' → 'dawn gold'），用于同款颜色连贯性判断。"""
+    s = (raw or '').strip()
+    if not s:
+        return ''
+    stripped = _COLOR_SPEC_PREFIX_RE.sub('', s).strip()
+    base = stripped if stripped else s
+    return re.sub(r'\s+', ' ', base).lower()
 
 
 class Store:
@@ -312,6 +323,7 @@ class Store:
             'hasUnpublishedChanges': False,
         }
         self._clean_cache = None
+        self._clean_cache_all = None
         self._adj_cache = None
         self.pack_path = os.path.join(data_dir, 'latest-pack.json')
         self.log_path = os.path.join(data_dir, 'clean-log.csv')
@@ -502,13 +514,14 @@ class Store:
 
         self._clear_published_pack_locked()
 
-    def _sync_live_dashboard_locked(self, operator='system', allow_empty=False):
+    def _sync_live_dashboard_locked(self, operator='system', allow_empty=False, touched_tables=None):
         """方案 I：编辑 28 列展示明细（看板价格表）、确认清洗写入展示明细、或更新 9 张共享维表后，
         立即同步刷新正式看板发布层，避免保存后再手动点一次「发布」的割裂感。"""
         if self.app_mode != 'full' or (not allow_empty and not self.has_tables()):
             return None
         try:
-            snap = {t: [dict(r) for r in (self.tables.get(t) or [])] for t in ALL_STORE_TABLES}
+            # 持有 self.lock 期间直接传只读视图引用，避免每次小改深拷贝 30 万行字典
+            snap = self.tables
             if self.storage.mode == 'mysql':
                 manifest, pub_pack = dashboard_publish.publish_to_mysql(
                     snap, self.storage, operator=operator, builder=self._pub_builder,
@@ -516,7 +529,7 @@ class Store:
             else:
                 dest = self._csv_publish_dir()
                 manifest, pub_pack = dashboard_publish.publish_to_csv_dir(
-                    snap, dest, operator=operator, builder=self._pub_builder,
+                    snap, dest, operator=operator, builder=self._pub_builder, touched_tables=touched_tables,
                 )
                 try:
                     self._last_manifest_mtime_ns = os.stat(os.path.join(dest, 'publish-manifest.json')).st_mtime_ns
@@ -587,6 +600,7 @@ class Store:
         完整堆栈打进 stderr（2026-12-04 审计 F-07）。此前启动时这里一抛，服务器就起不来，要手工去 CSV 里删坏行。
         latest-pack.json 只是最近一次成功打包的落盘副本，服务器不读它（F-71）。"""
         self._clean_cache = None
+        self._clean_cache_all = None
         self._adj_cache = None
         with self._compare_lru_lock:
             self._compare_lru = (None, None, None, None)
@@ -617,7 +631,7 @@ class Store:
         tmp = None
         try:
             os.makedirs(os.path.dirname(self.pack_path) or '.', exist_ok=True)
-            tmp = write_tmp(self.pack_path, self.pack_bytes)
+            tmp = write_tmp(self.pack_path, self.pack_bytes, fsync=False)
             replace_file_atomic(tmp, self.pack_path)
         except OSError:
             # 数据包在内存里已经是新的，只是落盘副本写不了（磁盘满等）；下次打包会再写
@@ -966,11 +980,21 @@ class Store:
             for name, payload in staged.items():
                 self.tables[name] = payload[1]
             self._tables_version = self._compute_tables_version_locked()
-            self._repack()
+            need_repack = bool(
+                self.app_mode == 'dashboard'
+                or not self.tables.get('价格主表')
+                or any(t in pack_builder.PACK_TABLES for t in staged)
+            )
+            if need_repack:
+                self._repack()
+            else:
+                self._refresh_read_snapshots_locked()
             # 方案 I：写入 28 列展示明细或 9 张共享维表（含导入 Raw 连带登记的新产品/新国家/新周次）后立即刷新正式看板
             auto_synced = False
             if any(t == DASHBOARD_PRICE_TABLE or t in DASHBOARD_SHARED_TABLES for t in staged):
-                auto_synced = self._sync_live_dashboard_locked(operator=operator, allow_empty=True) is not None
+                auto_synced = self._sync_live_dashboard_locked(
+                    operator=operator, allow_empty=True, touched_tables=set(staged.keys()),
+                ) is not None
             alloc_ids = plan.get('allocatedIds') or {}
             for r in results:
                 if r.get('status') == 'new' and not r.get('rowId') and r.get('line') in alloc_ids:
@@ -1015,10 +1039,20 @@ class Store:
             self._commit(staged)
             self.tables[table] = []
             self._tables_version = self._compute_tables_version_locked()
-            self._repack()
+            need_repack = bool(
+                self.app_mode == 'dashboard'
+                or not self.tables.get('价格主表')
+                or table in pack_builder.PACK_TABLES
+            )
+            if need_repack:
+                self._repack()
+            else:
+                self._refresh_read_snapshots_locked()
             auto_synced = False
             if table == DASHBOARD_PRICE_TABLE or table in DASHBOARD_SHARED_TABLES:
-                auto_synced = self._sync_live_dashboard_locked(operator=operator, allow_empty=True) is not None
+                auto_synced = self._sync_live_dashboard_locked(
+                    operator=operator, allow_empty=True, touched_tables={table},
+                ) is not None
             return {
                 'cleared': len(existing),
                 'backupId': backup_id,
@@ -1745,6 +1779,7 @@ class Store:
             self.storage.save_clean_config(nxt)
             self._clean_config = nxt
             self._clean_cache = None
+            self._clean_cache_all = None
             self._adj_cache = None
             return dict(nxt)
 
@@ -1861,9 +1896,11 @@ class Store:
             return ref_map.get((ind_s, br_s, mo_s))
         return ref_map.get((br_s, mo_s))
 
-    def clean_issues(self):
+    def clean_issues(self, include_historical_single=False):
         with self.lock:
-            if self._clean_cache is not None:
+            if include_historical_single and self._clean_cache_all is not None:
+                return self._clean_cache_all
+            if not include_historical_single and self._clean_cache is not None:
                 return self._clean_cache
             cfg = self._clean_config
             rows = self.tables['价格主表']
@@ -1872,6 +1909,25 @@ class Store:
             week_idx = {w: idx for idx, w in enumerate(weeks)}
             issues = []
             price_of = self._local_price
+
+            # 按国计算最新周与候选组大小：非最新周且仅单候选的异常不可切换也不可历史补采，默认静默（2026-12-11 Eason）
+            latest_week_by_cc = {}
+            cand_count_by_gk = Counter()
+            for r in rows:
+                cc_r = (r.get('国家编码') or '').strip()
+                w_r = (r.get('周') or '').strip()
+                if cc_r and w_r and w_r > latest_week_by_cc.get(cc_r, ''):
+                    latest_week_by_cc[cc_r] = w_r
+                cand_count_by_gk[candidate_group_key_of(r)] += 1
+            row_actionable = {}
+            for r in rows:
+                rid_r = (r.get('行ID') or '').strip()
+                if not rid_r:
+                    continue
+                gk_r = candidate_group_key_of(r)
+                w_r = gk_r[0]
+                cc_r = gk_r[1]
+                row_actionable[rid_r] = bool(cand_count_by_gk[gk_r] >= 2 or (w_r and w_r == latest_week_by_cc.get(cc_r, '')))
 
             # 2. 单平台时序：环比异常（本币）+ 同周多版本价差 + 单周 + 缺周，同时收集每周实际生效取价行供极值检测
             series = defaultdict(list)
@@ -2005,8 +2061,13 @@ class Store:
                         issues.append(self._issue('rrp_ratio', [r['国家编码'], r['品牌'], r['型号'], r['周'], r['平台']], [r['行ID']],
                                                   f'划线价 {rrp:,.2f} / 成交价 {p:,.2f} = {ratio:.2f}'))
             handled = {e['问题ID'] for e in self.clean_log()}
-            self._clean_cache = [i for i in issues if i['id'] not in handled]
-            return self._clean_cache
+            all_unhandled = [i for i in issues if i['id'] not in handled]
+            self._clean_cache_all = all_unhandled
+            self._clean_cache = [
+                i for i in all_unhandled
+                if not i.get('rowIds') or any(row_actionable.get(rid, True) for rid in i['rowIds'])
+            ]
+            return self._clean_cache_all if include_historical_single else self._clean_cache
 
     def clean_log(self):
         with self.lock:
@@ -2019,7 +2080,7 @@ class Store:
         """批量忽略（2026-12-02 第六轮待办④）：一次算完全部问题，再逐条记日志——
         此前管理台逐条调 resolve_issue，每条都要把全表异常重算一遍（千条级批量要跑很久）。不改价格数据，不触发打包。"""
         with self.lock:
-            by_id = {i['id']: i for i in self.clean_issues()}
+            by_id = {i['id']: i for i in self.clean_issues(include_historical_single=True)}
             now = datetime.now().isoformat(timespec='seconds')
             ignored, missing, entries = 0, [], []
             for iid in issue_ids:
@@ -2039,13 +2100,14 @@ class Store:
                     for e in entries:
                         self._append_log(e)
             self._clean_cache = None
+            self._clean_cache_all = None
             self._adj_cache = None
             return {'ok': True, 'ignored': ignored, 'missing': missing}
 
     def resolve_issue(self, issue_id, action, row_id, changes=None, note='', operator='system', expected_version=None):
         with self.lock:
             self._check_expected_version_locked(expected_version)
-            issue = next((i for i in self.clean_issues() if i['id'] == issue_id), None)
+            issue = next((i for i in self.clean_issues(include_historical_single=True) if i['id'] == issue_id), None)
             if issue is None:
                 raise KeyError(issue_id)
             if action not in ('edit', 'delete', 'ignore'):
@@ -2073,6 +2135,7 @@ class Store:
                               '类型': issue['kindLabel'], '动作': {'edit': '改值', 'delete': '删除', 'ignore': '忽略'}[action],
                               '行ID': row_id or '', '改动': diff, '备注': note or ''})
             self._clean_cache = None
+            self._clean_cache_all = None
             self._adj_cache = None
             return {'ok': True, 'backupId': out.get('backupId'), 'tablesVersion': self.tables_version()}
 
@@ -2213,20 +2276,250 @@ class Store:
             if chosen_idx[i] != 0
         }
 
+    @classmethod
+    def _solve_series_smooth_coherent(cls, priced_entries, group_rows_by_id, implausibly_low_by_gid, out_med, outlier_f, mom_lim):
+        """颜色连贯 + 双向防骤降骤升 + 店铺无差别的全局平滑路径维特比求解器（2026-12-11 Eason）。
+        覆盖序列中所有多候选周（不限于 >35% 红线），输出每个多候选组的最优平滑候选与颜色分化标记。"""
+        has_multi = any(len(group_rows_by_id[item['id']]) >= 2 for item, _, _ in priced_entries)
+        if not has_multi or not priced_entries:
+            return {}, False
+
+        # 1) 识别序列级参考中位（每周先取非脏裸机中位，防多候选周加倍权重）与颜色频率、系统性颜色价差分化
+        week_medians = []
+        color_week_sets = defaultdict(set)
+        co_color_ratios = defaultdict(list)
+        color_prices_all = defaultdict(list)
+
+        for item, _, _ in priced_entries:
+            gid = item['id']
+            wk = item['week']
+            low_ids = implausibly_low_by_gid.get(gid) or ()
+            g_rows = group_rows_by_id[gid]
+            valid = [
+                r for r in g_rows
+                if (r.get('行ID') or '').strip()
+                and (r.get('行ID') or '').strip() not in low_ids
+                and (cls._local_price(r) or 0) > 0
+            ]
+            bare = [r for r in valid if (r.get('是否套装') or '').strip() != '是']
+            pool = bare or valid
+            if pool:
+                w_ps = [cls._local_price(r) for r in pool if cls._local_price(r)]
+                if w_ps:
+                    week_medians.append(V.median(w_ps))
+                by_col = defaultdict(list)
+                for r in pool:
+                    nc = _norm_color(r.get('颜色'))
+                    rp = cls._local_price(r)
+                    if nc and rp and rp > 0:
+                        by_col[nc].append(rp)
+                        color_week_sets[nc].add(wk)
+                        color_prices_all[nc].append(rp)
+                if len(by_col) >= 2:
+                    cols_sorted = sorted(by_col)
+                    for idx_a in range(len(cols_sorted)):
+                        for idx_b in range(idx_a + 1, len(cols_sorted)):
+                            ca, cb = cols_sorted[idx_a], cols_sorted[idx_b]
+                            pa = V.median(by_col[ca])
+                            pb = V.median(by_col[cb])
+                            if pa and pb and min(pa, pb) > 0:
+                                co_color_ratios[(ca, cb)].append(max(pa, pb) / min(pa, pb) - 1.0)
+
+        series_anchor = V.median(week_medians) if week_medians else None
+        ref_med = out_med if (out_med and out_med > 0) else series_anchor
+
+        # 系统性颜色分化判定：同一对颜色在 >=2 周同场出现，且周内价差中位 >=12% 或全序列中位价差 >=12%
+        color_divergent = False
+        for (ca, cb), ratios in co_color_ratios.items():
+            if len(ratios) >= 2:
+                med_ratio = V.median(ratios) or 0.0
+                ma = V.median(color_prices_all[ca])
+                mb = V.median(color_prices_all[cb])
+                overall_diff = (max(ma, mb) / min(ma, mb) - 1.0) if (ma and mb and min(ma, mb) > 0) else 0.0
+                if med_ratio >= 0.12 or overall_diff >= 0.12:
+                    color_divergent = True
+                    break
+
+        dominant_color = ''
+        if color_week_sets:
+            dominant_color = max(color_week_sets.items(), key=lambda kv: (len(kv[1]), kv[0]))[0]
+
+        # 2) 为每周构建去重状态集：按 (归一颜色, 成交价四位, 是否套装) 去重——店铺无差别、不入状态键
+        states_per_w = []
+        for item, pk_row, pk_p in priced_entries:
+            gid = item['id']
+            pk_id = item['pickedRowId']
+            low_ids = implausibly_low_by_gid.get(gid) or ()
+            g_rows = group_rows_by_id[gid]
+            priced_rows = [
+                r for r in g_rows
+                if (r.get('行ID') or '').strip() and (cls._local_price(r) or 0) > 0
+            ]
+            non_low = [r for r in priced_rows if (r.get('行ID') or '').strip() not in low_ids]
+            cand_rows = non_low or priced_rows
+            if not cand_rows:
+                nc_pk = _norm_color(pk_row.get('颜色'))
+                raw_pk = (pk_row.get('颜色') or '').strip()
+                b_pk = 1 if (pk_row.get('是否套装') or '').strip() == '是' else 0
+                out_pk = 1 if (pk_id in low_ids or (ref_med and not ((ref_med / outlier_f) <= pk_p <= (ref_med * outlier_f)))) else 0
+                states_per_w.append([(pk_id, pk_p, nc_pk, raw_pk, b_pk, out_pk, 1, pk_row)])
+                continue
+
+            dedup = {}
+            for r in cand_rows:
+                rid = (r.get('行ID') or '').strip()
+                rp = cls._local_price(r)
+                nc = _norm_color(r.get('颜色'))
+                raw_c = (r.get('颜色') or '').strip()
+                is_bundle = 1 if (r.get('是否套装') or '').strip() == '是' else 0
+                is_out = 1 if (rid in low_ids or (ref_med and not ((ref_med / outlier_f) <= rp <= (ref_med * outlier_f)))) else 0
+                is_pk = 1 if rid == pk_id else 0
+                dt = (r.get('采集日期') or '')[:10]
+                rk = cls._row_id_sort_key(rid)
+                # 同 (颜色, 价, 是否套装) 不同店铺间：优先维持当前已选行（防无意义切换），其次最新采集日期，最后行ID升序
+                dedup_key = (nc, round(rp, 4), is_bundle)
+                cur = dedup.get(dedup_key)
+                if cur is None:
+                    dedup[dedup_key] = (rid, rp, nc, raw_c, is_bundle, is_out, is_pk, dt, rk, r)
+                else:
+                    # 比较优胜代表：is_pk 优先 > 采集日期较新 > 行ID 较小
+                    cur_is_pk, cur_dt, cur_rk = cur[6], cur[7], cur[8]
+                    better = (
+                        (is_pk > cur_is_pk)
+                        or (is_pk == cur_is_pk and dt > cur_dt)
+                        or (is_pk == cur_is_pk and dt == cur_dt and rk < cur_rk)
+                    )
+                    if better:
+                        dedup[dedup_key] = (rid, rp, nc, raw_c, is_bundle, is_out, is_pk, dt, rk, r)
+
+            w_states = [
+                (rid, rp, nc, raw_c, is_bundle, is_out, is_pk, r)
+                for (rid, rp, nc, raw_c, is_bundle, is_out, is_pk, _dt, _rk, r) in dedup.values()
+            ]
+            # 稳定排序确保完全确定性
+            w_states.sort(key=lambda st: (0 if st[6] else 1, st[5], st[4], st[1], st[2], cls._row_id_sort_key(st[0])))
+            states_per_w.append(w_states)
+
+        # 3) 维特比全局动态规划：
+        #    0: 双向极值数（< ref/f 或 > ref*f 或 <5% 脏价）
+        #    1: 套装行数（裸机严格优先于套装）
+        #    2: 连续平滑 + 颜色连贯综合代价（|ln(p_t/p_{t-1})| + 1.5*超阈环比 + 换色惩罚 + 0.15*|ln(p_t/ref)|）
+        #    3: 换色次数
+        #    4: 偏离主覆盖色周数（同平滑度下优先覆盖周数最多的主色轨道）
+        #    5: 相对当前已选的变动次数（完全平手时不动原选择）
+        #    6: 价格总和（完全平手时取低裸价）
+        color_pen_val = 0.75 if color_divergent else 0.30
+        m = len(states_per_w)
+        dp = []
+        back = []
+        for i in range(m):
+            cur_dp = []
+            cur_back = []
+            for st in states_per_w[i]:
+                _rid, rp, nc, _raw_c, is_bundle, is_out, is_pk, _row = st
+                anchor_pen = 0.15 * abs(math.log(rp / ref_med)) if (ref_med and ref_med > 0) else 0.0
+                off_dom = 1 if (dominant_color and nc and nc != dominant_color) else 0
+                sw = 0 if is_pk else 1
+                if i == 0:
+                    cur_dp.append((is_out, is_bundle, round(anchor_pen, 5), 0, off_dom, sw, round(rp, 4)))
+                    cur_back.append(-1)
+                else:
+                    best_cost = None
+                    best_prev = 0
+                    for k, prev_st in enumerate(states_per_w[i - 1]):
+                        pc = dp[i - 1][k]
+                        pp = prev_st[1]
+                        pcol = prev_st[2]
+                        step_log = abs(math.log(rp / pp))
+                        mom_excess = max(0.0, abs(rp / pp - 1.0) - mom_lim)
+                        c_sw = 1 if (pcol and nc and nc != pcol) else 0
+                        c_pen = color_pen_val if c_sw else 0.0
+                        inc_score = step_log + 1.5 * mom_excess + c_pen + anchor_pen
+                        cost = (
+                            pc[0] + is_out,
+                            pc[1] + is_bundle,
+                            round(pc[2] + inc_score, 5),
+                            pc[3] + c_sw,
+                            pc[4] + off_dom,
+                            pc[5] + sw,
+                            round(pc[6] + rp, 4),
+                        )
+                        if best_cost is None or cost < best_cost:
+                            best_cost = cost
+                            best_prev = k
+                    cur_dp.append(best_cost)
+                    cur_back.append(best_prev)
+            dp.append(cur_dp)
+            back.append(cur_back)
+
+        chosen_idx = [0] * m
+        chosen_idx[-1] = min(range(len(dp[-1])), key=lambda j: dp[-1][j])
+        for i in range(m - 1, 0, -1):
+            chosen_idx[i - 1] = back[i][chosen_idx[i]]
+
+        # 4) 组装每个多候选组的平滑推荐与可解释理由
+        optimal_map = {}
+        for i in range(m):
+            item, pk_row, pk_p = priced_entries[i]
+            gid = item['id']
+            if len(group_rows_by_id[gid]) < 2:
+                continue
+            st = states_per_w[i][chosen_idx[i]]
+            opt_rid, opt_p, opt_nc, opt_raw_c, opt_bundle, _opt_out, _opt_pk, opt_row = st
+            pk_nc = _norm_color(pk_row.get('颜色'))
+            pk_bundle = 1 if (pk_row.get('是否套装') or '').strip() == '是' else 0
+            # 计算邻周平滑基线供理由说明
+            neigh = []
+            if i > 0:
+                neigh.append(states_per_w[i - 1][chosen_idx[i - 1]][1])
+            if i + 1 < m:
+                neigh.append(states_per_w[i + 1][chosen_idx[i + 1]][1])
+            n_base = V.median(neigh) if neigh else ref_med
+            if pk_bundle and not opt_bundle:
+                reason = '优先裸机（避开套装价）'
+            elif abs(opt_p - pk_p) <= 1e-6:
+                reason = '颜色连贯优先（同价锁定主色轨道）'
+            elif n_base and pk_p < n_base * (1.0 - mom_lim):
+                reason = '平滑防骤降（避开低价偏离）'
+            elif n_base and pk_p > n_base * (1.0 + mom_lim):
+                reason = '平滑防骤升（避开高价尖峰）'
+            elif color_divergent and opt_nc and pk_nc and opt_nc != pk_nc:
+                reason = '颜色连贯优先（避免同款异色交替）'
+            elif opt_nc and pk_nc and opt_nc != pk_nc:
+                reason = '平滑曲线 + 颜色连贯'
+            else:
+                reason = '邻周价格更平滑'
+            optimal_map[gid] = (opt_rid, opt_p, opt_nc, opt_raw_c, opt_bundle, opt_row, reason)
+
+        return optimal_map, color_divergent
+
     def _build_adjudication_index(self):
         with self.lock:
             if self._adj_cache is not None:
                 return self._adj_cache
             rows = self.tables.get('价格主表') or []
             ref_by_bm = self._model_ref_price_map()
-            issues = self.clean_issues()
+            # 一次计算同时填充全量缓存与过滤缓存：默认静默「非最新周且单候选」异常，同时保留静默条数统计供 UI 提示
+            all_raw_issues = self.clean_issues(include_historical_single=True)
+            issues = self.clean_issues(include_historical_single=False)
             issues_by_row = defaultdict(list)
+            raw_issues_by_row = defaultdict(list)
             gap_issues = []
+            for iss in all_raw_issues:
+                for rid in iss.get('rowIds') or ():
+                    raw_issues_by_row[rid].append(iss)
             for iss in issues:
                 if iss['kind'] == 'gap':
                     gap_issues.append(iss)
                 for rid in iss.get('rowIds') or ():
                     issues_by_row[rid].append(iss)
+
+            latest_week_by_cc = {}
+            for r in rows:
+                cc_r = (r.get('国家编码') or '').strip()
+                w_r = (r.get('周') or '').strip()
+                if cc_r and w_r and w_r > latest_week_by_cc.get(cc_r, ''):
+                    latest_week_by_cc[cc_r] = w_r
 
             country_names = {}
             for r in self.tables.get('国家默认平台') or ():
@@ -2269,6 +2562,7 @@ class Store:
             spread_groups = 0
             same_price_groups = 0
             adopted_groups = 0
+            suppressed_historical_single = 0
 
             # 预计算每条序列与每个取价组的基准参考（周边正常周中位 / 同周它平台中位 / 同款同配置中位）
             series_med_by_sk = {}
@@ -2337,19 +2631,28 @@ class Store:
                 actual_picked = self._pick_week_row(g_rows, median_deal=med, ref_price_usd=ref_usd)
                 rule_picked = self._pick_week_row([{**r, '采信': ''} for r in g_rows], median_deal=med, ref_price_usd=ref_usd)
 
+                is_latest_week = bool(week and week == latest_week_by_cc.get(cc, ''))
+                is_historical_single = (not is_latest_week) and (len(g_rows) < 2)
+
                 seen_kinds = []
                 seen_labels = []
                 group_issues = []
                 seen_issue_ids = set()
-                for r in g_rows:
-                    rid = (r.get('行ID') or '').strip()
-                    for iss in issues_by_row.get(rid, ()):
-                        if iss['id'] not in seen_issue_ids:
-                            seen_issue_ids.add(iss['id'])
-                            group_issues.append(iss)
-                        if iss['kind'] not in seen_kinds:
-                            seen_kinds.append(iss['kind'])
-                            seen_labels.append(CLEAN_KINDS.get(iss['kind'], iss['kindLabel']))
+                if is_historical_single:
+                    # 非最新周且仅单候选：无法切换候选也无补采可能，直接静默异常（不入异常队列），只做统计提示
+                    has_raw_iss = any(raw_issues_by_row.get((r.get('行ID') or '').strip()) for r in g_rows)
+                    if has_raw_iss:
+                        suppressed_historical_single += 1
+                else:
+                    for r in g_rows:
+                        rid = (r.get('行ID') or '').strip()
+                        for iss in issues_by_row.get(rid, ()):
+                            if iss['id'] not in seen_issue_ids:
+                                seen_issue_ids.add(iss['id'])
+                                group_issues.append(iss)
+                            if iss['kind'] not in seen_kinds:
+                                seen_kinds.append(iss['kind'])
+                                seen_labels.append(CLEAN_KINDS.get(iss['kind'], iss['kindLabel']))
 
                 # 计算超低脏价集合与正常替代候选（供「全选可切正常项 / 批量切至正常候选」）
                 implausibly_low_ids = set()
@@ -2431,6 +2734,14 @@ class Store:
                     'normalCandidateRowId': '',
                     'normalCandidatePrice': None,
                     'normalCandidateLabel': '',
+                    'smoothOptimalRowId': '',
+                    'smoothCandidateRowId': '',
+                    'smoothCandidatePrice': None,
+                    'smoothCandidateColor': '',
+                    'smoothCandidateReason': '',
+                    'colorDivergent': False,
+                    'isLatestWeek': is_latest_week,
+                    'isHistoricalSingle': is_historical_single,
                     'baselinePrice': round(baseline, 2) if (baseline and baseline > 0) else None,
                     'momDeltaPct': mom_delta_pct,
                     'obviousMomOutlier': obvious_mom,
@@ -2509,6 +2820,37 @@ class Store:
                                 or norm_rid
                             )
 
+                # 全局颜色连贯 + 双向平滑路径求解（覆盖所有多候选周，与店铺无关）
+                smooth_map, is_color_div = self._solve_series_smooth_coherent(
+                    entries, group_rows_by_id, implausibly_low_by_gid, out_med, outlier_f, mom_lim,
+                )
+                if smooth_map or is_color_div:
+                    for it, pk_row, pk_p in entries:
+                        gid = it['id']
+                        it['colorDivergent'] = bool(is_color_div)
+                        sm = smooth_map.get(gid)
+                        if sm is None:
+                            continue
+                        opt_rid, opt_p, opt_nc, opt_raw_c, opt_bundle, _opt_row, sm_reason = sm
+                        it['smoothOptimalRowId'] = opt_rid
+                        pk_id = it['pickedRowId']
+                        pk_nc = _norm_color(pk_row.get('颜色'))
+                        pk_bundle = 1 if (pk_row.get('是否套装') or '').strip() == '是' else 0
+                        # 仅当切换会实际改善成交价、裸机状态或颜色分化轨道时，计为待切换平滑候选（同色同价换店不打扰）
+                        meaningful_change = (
+                            opt_rid != pk_id
+                            and (
+                                abs(opt_p - pk_p) > 1e-6
+                                or opt_bundle != pk_bundle
+                                or (is_color_div and opt_nc and pk_nc and opt_nc != pk_nc)
+                            )
+                        )
+                        if meaningful_change:
+                            it['smoothCandidateRowId'] = opt_rid
+                            it['smoothCandidatePrice'] = opt_p
+                            it['smoothCandidateColor'] = opt_raw_c
+                            it['smoothCandidateReason'] = sm_reason
+
             stats = {
                 'totalRows': len(rows),
                 'totalGroups': len(all_items),
@@ -2517,6 +2859,7 @@ class Store:
                 'samePriceGroups': same_price_groups,
                 'adoptedGroups': adopted_groups,
                 'gapIssues': len(gap_issues),
+                'suppressedHistoricalSingle': suppressed_historical_single,
             }
             self._adj_cache = {
                 'stats': stats,
@@ -2739,9 +3082,96 @@ class Store:
                 'packError': out.get('packError'),
             }
 
-    def adjudication_batch_adopt(self, group_ids, strategy='normal_first', operator='system', expected_version=None):
-        """按策略批量采信所选取价组（支持：normal_first 优先正常候选 / latest_date 最新采集日期 / median_closest 最接近中位或邻周基线 / rule_lowest 默认规则价）。"""
-        valid_strategies = ('normal_first', 'latest_date', 'median_closest', 'rule_lowest')
+    def adjudication_smooth_preview(self, cc='', industry='', brand='', model='', platform='', q='', limit=120):
+        """预览「一键最平滑 + 颜色连贯自动采信」在当前筛选范围内的全部拟调整取价组（不写盘）。"""
+        with self.lock:
+            idx = self._build_adjudication_index()
+            needle = (q or '').strip().lower()
+            scoped_multi = []
+            for it in idx['items']:
+                if not it['isMulti']:
+                    continue
+                if cc and it['cc'] != cc:
+                    continue
+                if industry and it['industry'] != industry:
+                    continue
+                if brand and it['brand'] != brand:
+                    continue
+                if model and it['model'] != model:
+                    continue
+                if platform and it['platform'] != platform:
+                    continue
+                if needle:
+                    hay = f"{it['week']} {it['countryName']} {it['cc']} {it['platform']} {it['brand']} {it['model']} {it['displayName']} {it['config']}".lower()
+                    if needle not in hay:
+                        continue
+                scoped_multi.append(it)
+
+            changes = []
+            color_div_groups = 0
+            for it in scoped_multi:
+                if it.get('colorDivergent'):
+                    color_div_groups += 1
+                sm_rid = (it.get('smoothCandidateRowId') or '').strip()
+                if not sm_rid:
+                    continue
+                g_rows = idx['group_rows_by_id'].get(it['id']) or ()
+                cur_row = next((r for r in g_rows if (r.get('行ID') or '').strip() == it['pickedRowId']), None)
+                cur_p = self._local_price(cur_row) if cur_row else None
+                cur_c = (cur_row.get('颜色') or '').strip() if cur_row else ''
+                sm_p = it.get('smoothCandidatePrice')
+                delta_pct = (
+                    round(((sm_p / cur_p) - 1.0) * 100.0, 1)
+                    if (cur_p and cur_p > 0 and sm_p and sm_p > 0)
+                    else None
+                )
+                changes.append({
+                    'groupId': it['id'],
+                    'week': it['week'],
+                    'cc': it['cc'],
+                    'countryName': it['countryName'],
+                    'industry': it['industry'],
+                    'brand': it['brand'],
+                    'model': it['model'],
+                    'displayName': it['displayName'],
+                    'config': it['config'],
+                    'platform': it['platform'],
+                    'currency': it['currency'],
+                    'currentRowId': it['pickedRowId'],
+                    'currentPrice': cur_p,
+                    'currentColor': cur_c,
+                    'smoothRowId': sm_rid,
+                    'smoothPrice': sm_p,
+                    'smoothColor': it.get('smoothCandidateColor') or '',
+                    'baselinePrice': it.get('baselinePrice'),
+                    'deltaPct': delta_pct,
+                    'reason': it.get('smoothCandidateReason') or '邻周价格更平滑',
+                    'colorDivergent': bool(it.get('colorDivergent')),
+                    'anomalyLabels': list(it.get('anomalyLabels') or ()),
+                })
+
+            changes.sort(key=lambda x: (
+                0 if x['colorDivergent'] else 1,
+                -abs(x['deltaPct'] or 0.0),
+                -int(re.sub(r'\D', '', x['week']) or 0),
+                x['groupId'],
+            ))
+            cap = max(1, min(int(limit or 120), 500))
+            return {
+                'totalMultiGroups': len(scoped_multi),
+                'willChangeCount': len(changes),
+                'alreadySmoothCount': max(0, len(scoped_multi) - len(changes)),
+                'colorDivergentCount': color_div_groups,
+                'colorDivergentChangeCount': sum(1 for x in changes if x['colorDivergent']),
+                'suppressedHistoricalSingle': idx['stats'].get('suppressedHistoricalSingle', 0),
+                'groupIds': [x['groupId'] for x in changes],
+                'previewItems': changes[:cap],
+                'tablesVersion': self.tables_version(),
+            }
+
+    def adjudication_batch_adopt(self, group_ids, strategy='smooth_coherent', operator='system', expected_version=None):
+        """按策略批量采信所选取价组（支持：smooth_coherent 最平滑+颜色连贯 / normal_first 优先正常候选 / latest_date 最新采集日期 / median_closest 最接近中位或邻周基线 / rule_lowest 默认规则价）。"""
+        valid_strategies = ('smooth_coherent', 'normal_first', 'latest_date', 'median_closest', 'rule_lowest')
         if strategy not in valid_strategies:
             raise ValueError(f'不支持的批量采信策略：{strategy}（可选 {", ".join(valid_strategies)}）')
         with self.lock:
@@ -2784,7 +3214,19 @@ class Store:
 
                 target_rid = ''
                 used_normal = False
-                if strategy == 'normal_first':
+                if strategy == 'smooth_coherent':
+                    sm_rid = (item.get('smoothOptimalRowId') or item.get('smoothCandidateRowId') or '').strip()
+                    if sm_rid and any((r.get('行ID') or '').strip() == sm_rid for r in g_rows):
+                        target_rid = sm_rid
+                        used_normal = bool(item.get('smoothCandidateRowId'))
+                    else:
+                        norm_rid = (item.get('normalCandidateRowId') or '').strip()
+                        if norm_rid and any((r.get('行ID') or '').strip() == norm_rid for r in g_rows):
+                            target_rid = norm_rid
+                            used_normal = True
+                        else:
+                            target_rid = (item.get('rulePickedRowId') or item.get('pickedRowId') or '').strip()
+                elif strategy == 'normal_first':
                     norm_rid = (item.get('normalCandidateRowId') or '').strip()
                     if norm_rid and any((r.get('行ID') or '').strip() == norm_rid for r in g_rows):
                         target_rid = norm_rid
@@ -2854,6 +3296,7 @@ class Store:
                     'tablesVersion': self.tables_version(),
                 }
             strategy_zh = {
+                'smooth_coherent': '最平滑+颜色连贯',
                 'normal_first': '优先正常候选',
                 'latest_date': '最新采集日期',
                 'median_closest': '最接近基线中位',
@@ -2884,6 +3327,7 @@ class Store:
         picked_id = item['pickedRowId']
         rule_id = item['rulePickedRowId']
         norm_id = item.get('normalCandidateRowId') or ''
+        smooth_opt_id = item.get('smoothOptimalRowId') or ''
         min_p = item['minPrice']
         low_set = set(implausibly_low_ids or ())
 
@@ -2915,6 +3359,7 @@ class Store:
                 'isPicked': bool(picked_id and rid == picked_id),
                 'isRulePicked': bool(rule_id and rid == rule_id),
                 'isNormalRecommended': bool(norm_id and rid == norm_id),
+                'isSmoothRecommended': bool(smooth_opt_id and rid == smooth_opt_id),
                 'isImplausiblyLow': rid in low_set,
                 'diffFromMinPct': diff_pct,
                 'url': (r.get('链接') or '').strip(),
@@ -3260,8 +3705,11 @@ class Store:
                     self.tables[name] = payload[1]
                 self.columns[DASHBOARD_PRICE_TABLE] = list(DASHBOARD_PRICE_COLUMNS)
                 self._tables_version = self._compute_tables_version_locked()
-                self._repack()
-                manifest = self._sync_live_dashboard_locked(operator=operator)
+                if not self.tables.get('价格主表'):
+                    self._repack()
+                else:
+                    self._refresh_read_snapshots_locked()
+                manifest = self._sync_live_dashboard_locked(operator=operator, touched_tables=set(staged.keys()))
                 return {
                     'ok': True,
                     'mode': eff_mode,

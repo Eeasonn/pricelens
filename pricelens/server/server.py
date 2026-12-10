@@ -423,6 +423,7 @@ def _is_known_protected_path(path, app_mode="full"):
             "/api/clean-check/batch-ignore",
             "/api/clean-check/log",
             "/api/price-adjudication",
+            "/api/price-adjudication/smooth-preview",
             "/api/price-adjudication/batch-switch-normal",
             "/api/price-adjudication/batch-adopt",
             "/api/price/detect-format",
@@ -446,7 +447,7 @@ def _is_known_protected_path(path, app_mode="full"):
 class Handler(BaseHTTPRequestHandler):
     server_version = "PriceLensServer/2.1"
     protocol_version = "HTTP/1.1"
-    timeout = 60  # 空闲 / 慢速连接最多占一个线程 60 秒（每个连接一个线程，未登录即可建立）
+    timeout = 180  # 放宽至 180 秒：兼容企业 Windows CSV 模式 11 万行重打包/裁决写入，避免提前断连
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[%s] %s\n" % (datetime.now().strftime("%H:%M:%S"), fmt % args))
@@ -1105,6 +1106,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(res, headers=_etag_headers(res.get("tablesVersion")))
             except ValueError as e:
                 return self._send_json({"error": str(e)}, 400)
+        if path == "/api/price-adjudication/smooth-preview" and method == "GET":
+            limit = min(max(1, int(qs.get("limit") or 120)), 500)
+            res = store.adjudication_smooth_preview(
+                cc=qs.get("cc") or "",
+                industry=qs.get("industry") or "",
+                brand=qs.get("brand") or "",
+                model=qs.get("model") or "",
+                platform=qs.get("platform") or "",
+                q=qs.get("q") or "",
+                limit=limit,
+            )
+            return self._send_json(res, headers=_etag_headers(res.get("tablesVersion")))
         if path == "/api/price-adjudication/batch-switch-normal" and method == "POST":
             body = self._json_body()
             group_ids = body.get("groupIds")
@@ -1158,7 +1171,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"error": "找不到这个取价组（可能已被删除或改动）"}, 404)
 
         if path == "/api/clean-check" and method == "GET":
-            issues = store.clean_issues()
+            include_hist = qs.get("includeHistoricalSingle") in ("1", "true")
+            issues = store.clean_issues(include_historical_single=include_hist)
             kind = qs.get("kind")
             has_rows = qs.get("has_rows") in ("1", "true")
             shown = [i for i in issues if (not kind or i["kind"] == kind) and (not has_rows or bool(i.get("rowIds")))]

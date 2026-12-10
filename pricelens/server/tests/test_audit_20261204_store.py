@@ -485,7 +485,7 @@ class CleanCheckAuditTest(TempDataTest):
                 if r['周'] == '2026W47':
                     r['平台成交价'], r['平台成交价(美元)'] = '6000', '1600.00'
         T.save_table(self.dir, '价格主表', PRICE_COLS, rows)
-        issues = Store(self.dir).clean_issues()
+        issues = Store(self.dir).clean_issues(include_historical_single=True)
         self.assertEqual({tuple(i['rowIds']) for i in issues if i['kind'] == 'mom'}, {('P0000003', 'P0000012'), ('P0000012', 'P0000021')})
 
     def test_gap_issue_carries_series_and_neighbour_rows(self):

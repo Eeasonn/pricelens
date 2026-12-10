@@ -27,6 +27,42 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
       params?.queue === 'mom' ? h.queueMom! : h.queueOutlier!,
     ),
     fetchAdjudicationDetail: vi.fn(async (id: string) => h.details.get(id)!),
+    fetchSmoothAdoptPreview: vi.fn(async () => ({
+      totalMultiGroups: 12,
+      willChangeCount: 1,
+      alreadySmoothCount: 11,
+      colorDivergentCount: 2,
+      colorDivergentChangeCount: 1,
+      suppressedHistoricalSingle: 42,
+      groupIds: ['G2'],
+      previewItems: [
+        {
+          groupId: 'G2',
+          week: '2026W48',
+          cc: 'AE',
+          countryName: '阿联酋',
+          industry: '手机',
+          brand: 'HUAWEI',
+          model: 'Pura 80 Ultra',
+          displayName: 'Pura 80 Ultra',
+          config: '12+512GB',
+          platform: 'Noon',
+          currency: 'AED',
+          currentRowId: 'P2002',
+          currentPrice: 4799,
+          currentColor: 'Black',
+          smoothRowId: 'P2001',
+          smoothPrice: 4299,
+          smoothColor: 'Dawn Gold',
+          baselinePrice: 4250,
+          deltaPct: -10.4,
+          reason: '颜色连贯优先（避免同款异色交替）',
+          colorDivergent: true,
+          anomalyLabels: ['极值'],
+        },
+      ],
+      tablesVersion: 'v1',
+    })),
     fetchRawCommitStatus: vi.fn(async () => ({
       rawRows: 100,
       displayRows: 60,
@@ -104,7 +140,8 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
 
 import PriceDetailPage from '../PriceDetailPage';
 import { ADMIN_BADGE_EVENT } from '../adminUi';
-import { batchAdoptCandidates, batchSwitchNormalCandidates, fetchAdjudicationDetail, fetchAdjudicationQueue, ignoreIssuesBatch, refreshPack, writeRows } from '../../../data/adminApi';
+import { batchAdoptCandidates, batchSwitchNormalCandidates, fetchAdjudicationDetail, fetchAdjudicationQueue, fetchSmoothAdoptPreview, ignoreIssuesBatch, refreshPack, writeRows } from '../../../data/adminApi';
+import { INDUSTRY_ORDER } from '../../../dataModel/scope';
 
 if (typeof window !== 'undefined' && !window.matchMedia) {
   Object.defineProperty(window, 'matchMedia', {
@@ -776,5 +813,24 @@ describe('价格裁决工作台（3 类核心异常 + 快选批量裁决 + 多�
         expect.objectContaining({ queue: 'mom', onlyObvious: true }),
       ),
     );
+  });
+
+  it('2026-12-11：放开 IoT/PC 6 产业 + 一键最平滑颜色连贯预览采信 + 历史单候选静默提示', async () => {
+    expect(INDUSTRY_ORDER).toEqual(['phone', 'tablet', 'wearable', 'audio', 'iot', 'pc']);
+    h.queueOutlier!.stats = { ...h.queueOutlier!.stats, suppressedHistoricalSingle: 42 };
+    renderPage();
+    await screen.findByTestId('adj-cand-0');
+
+    expect(screen.getByTestId('adj-queue-list').textContent).toContain('已静默 42 条历史单候选');
+
+    fireEvent.click(screen.getByTestId('adj-smooth-auto-btn'));
+    const modal = await screen.findByTestId('adj-smooth-preview-modal');
+    expect(fetchSmoothAdoptPreview).toHaveBeenCalled();
+    await waitFor(() => expect(modal.textContent).toContain('颜色连贯优先'));
+    expect(modal.textContent).toContain('颜色分化');
+
+    fireEvent.click(screen.getByRole('button', { name: /确认采信全部 1 组/ }));
+    await waitFor(() => expect(batchAdoptCandidates).toHaveBeenCalledWith(['G2'], 'smooth_coherent'));
+    expect(refreshPack).toHaveBeenCalled();
   });
 });
