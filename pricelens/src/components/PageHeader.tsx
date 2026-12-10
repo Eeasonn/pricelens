@@ -336,6 +336,17 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             {managementPage ? '返回看板' : '数据管理'}
           </button>
         )}
+        {adminSurface && !dataToolOnly && session && !canAccessAdmin(session.role ?? null) && (
+          <button
+            type="button"
+            data-testid="header-admin-login"
+            onClick={() => void logout()}
+            title="使用管理员账号登录以访问数据管理"
+            style={{ height: 24, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.pill, background: color.canvas, color: color.body, font: 'inherit', fontSize: fontSize.caption, fontWeight: 400, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
+          >
+            管理员登录
+          </button>
+        )}
         {session && (
           <Dropdown
             trigger={['click']}
@@ -352,7 +363,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
                   ),
                 },
                 { type: 'divider' },
-                ...(serverMode
+                ...(serverMode && !session.guest
                   ? [
                       {
                         key: 'password',
@@ -365,8 +376,8 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
                 {
                   key: 'logout',
                   icon: <LogoutOutlined style={{ fontSize: 12 }} />,
-                  danger: true,
-                  label: '退出登录',
+                  danger: !session.guest,
+                  label: session.guest ? '切换管理员登录' : '退出登录',
                   onClick: () => void logout(),
                 },
               ] as MenuProps['items'],

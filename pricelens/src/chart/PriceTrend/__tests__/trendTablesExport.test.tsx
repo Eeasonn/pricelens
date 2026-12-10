@@ -38,13 +38,13 @@ describe('TrendTables · 导出 Excel', () => {
     expect(screen.queryByText(/复制价差|复制明细/)).toBeNull();
   });
 
-  it('点击导出：两个 sheet（价差、明细），周粒度时间表头分两行写周与日期并纵向合并其余表头', () => {
+  it('点击导出：单明细 sheet（去掉产品价差 sheet），周粒度时间表头分两行写周与日期并纵向合并其余表头', () => {
     render(<TrendTables groups={groups} buckets={buckets} currency={'usd' as CurrencyMode} granularity={'week' as Granularity} />);
     fireEvent.click(screen.getByTestId('export-detail-xlsx'));
     expect(calls.length).toBe(1);
     const { sheets, file } = calls[0];
-    expect(sheets.map((s) => s.name)).toEqual(['价差', '明细']);
-    expect(file).toMatch(/^价差与明细-[A-Z]{2}-周-2026W21_2026W24\.xlsx$/); // 2026-12-04 审计 B-15：文件名带年周
+    expect(sheets.map((s) => s.name)).toEqual(['明细']);
+    expect(file).toMatch(/^价格明细-[A-Z]{2}-周-2026W21_2026W24\.xlsx$/);
     const expectedMerges: XlsxMerge[] = [
       { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } },
       { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } },
@@ -52,26 +52,9 @@ describe('TrendTables · 导出 Excel', () => {
     ];
     expect(sheets[0].headerRows).toBe(2);
     expect(sheets[0].merges).toEqual(expectedMerges);
-    expect(sheets[1].headerRows).toBe(2);
-    expect(sheets[1].merges).toEqual(expectedMerges);
-
-    // 价差：第 1 行写非时间表头 + 年周，第 2 行非时间列留空（供合并）+ MM-DD，第 3 行起为数据
-    const diff = sheets[0].rows;
-    expect(diff[0].slice(0, 4)).toEqual(['主分析产品', '产品', '配置', '2026W21']);
-    expect(diff[0][6]).toBe('2026W24');
-    expect(diff[1].slice(0, 4)).toEqual(['', '', '', '01-15']);
-    expect(diff[1][6]).toBe('04-15');
-    expect(diff).toHaveLength(4);
-    expect(diff[2][0]).toContain('Pura 90s Pro Max');
-    expect(diff[2][1]).toContain('基准折后价');
-    expect(diff[2][3]).toEqual({ v: 1000, f: 'num' });
-    expect(diff[3][1]).toBe('iPhone 17 Pro 12+256'); // 测试夹具的型号不在产品树里，产品名保留原样（真实数据会拆成 品牌+型号 / 配置两列）
-    expect(diff[3][3]).toEqual({ v: 0.2, f: 'pct' }); // 第 1 周：1200 vs 1000
-    expect(diff[3][4]).toEqual({ v: 0.1, f: 'pct' }); // 第 2 周：1210 vs 1100
-    expect(diff[3][6]).toBe('—'); // 对比产品第 4 周无价
 
     // 明细：双行表头 + 每个产品 5 行
-    const detail = sheets[1].rows;
+    const detail = sheets[0].rows;
     expect(detail[0].slice(0, 4)).toEqual(['产品', '配置', '类型', '2026W21']);
     expect(detail[1].slice(0, 4)).toEqual(['', '', '', '01-15']);
     expect(detail[0].some((c) => String(c).includes('近4周'))).toBe(false);

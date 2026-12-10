@@ -933,36 +933,24 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
     await waitFor(() => expect(screen.queryAllByTestId('name-pill-brand').length).toBe(0));
   }));
 
-  itApp('分列价格明细：页签旁「价差基准」默认 = 该列第一个产品（第六轮 E2，不再默认「无」）；显式选「无」写进 columns.baselineByGroup', async () => withRO(async () => {
+  itApp('品牌分图下的价格明细：统一标题「价格明细」、去掉价差基准与产品价差、支持切换分页签与合并视图', async () => withRO(async () => {
     render(<App />);
     clickSegmented(screen.getByTestId('chart-display-basis'), '品牌');
     await screen.findByTestId('columns-view');
     await screen.findAllByTestId('columns-card', {}, { timeout: 8000 });
-    const picker = await screen.findByTestId('detail-baseline', {}, { timeout: 8000 });
-    // 卡标题「分列价格明细」只出现一次；明细区标题为「核心信息明细」
-    expect(screen.getAllByText('分列价格明细')).toHaveLength(1);
-    expect(screen.getAllByText('核心信息明细').length).toBeGreaterThan(0);
+    const layoutToggle = await screen.findByTestId('detail-layout-toggle', {}, { timeout: 8000 });
+    // 卡标题统一为「价格明细」，不再渲染价差基准与产品价差
+    expect(screen.getAllByText('价格明细')).toHaveLength(1);
+    expect(screen.queryByTestId('detail-baseline')).toBeNull();
+    expect(screen.queryByText('产品价差')).toBeNull();
     // 品牌分列图：每个卡片内不再重复「价格 USD」，只在共享 Y 轴列顶部渲染唯一一枚
     expect(document.querySelectorAll('[data-testid="pane-label-price"]')).toHaveLength(0);
     expect(document.querySelectorAll('[data-testid="axis-price-header"]')).toHaveLength(1);
-    const baselineMap = (): Record<string, string | null> => (persisted() as unknown as { columns?: { baselineByGroup?: Record<string, string | null> } }).columns?.baselineByGroup ?? {};
-    expect(Object.keys(baselineMap()).length).toBe(0);
-    // 默认基准 = 该列第一个产品：选择器当前值已是产品名（不再是「无（只看价格）」）
-    const combobox = within(picker).getByRole('combobox');
-    const current = combobox.closest('.ant-select')?.textContent ?? '';
-    expect(current).not.toBe('');
-    expect(current).not.toBe('无（只看价格）');
-    // 显式选「无（只看价格）」→ 记录 null（用户显式选过「无」才无基准）
-    fireEvent.mouseDown(combobox.closest('.ant-select-selector') ?? combobox);
-    const none = (await screen.findAllByRole('option')).find((o) => o.textContent === '无（只看价格）');
-    expect(none).toBeTruthy();
-    fireEvent.click(none!);
-    await waitFor(() => {
-      const map = baselineMap();
-      expect(Object.keys(map).length).toBeGreaterThan(0);
-      expect(Object.values(map).every((v) => v === null)).toBe(true);
-    });
-    await waitFor(() => expect(within(picker).getByRole('combobox').closest('.ant-select')?.textContent).toBe('无（只看价格）'));
+    // 可切换至合并视图（无页签）再切回分页签
+    clickSegmented(layoutToggle, '合并视图');
+    await waitFor(() => expect(screen.queryByRole('tablist')).toBeNull());
+    clickSegmented(layoutToggle, '分页签');
+    await waitFor(() => expect(screen.getByRole('tablist')).toBeTruthy());
   }));
 
   itApp('单产品组时禁用「合并」档且空模板行紧凑显示「暂无」；筛选条产品入口 minWidth 240 防挤压', async () => {

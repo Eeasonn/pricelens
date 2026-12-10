@@ -23,7 +23,7 @@ import { CheckCircleOutlined, DeleteOutlined, DownloadOutlined, DownOutlined, Pl
 import type { SorterResult } from 'antd/es/table/interface';
 import { dimChannel, dimRegion, dimTime } from '../../data';
 import {
-  DEFAULT_CLEAN_CONFIG, DISPLAY_PRICE_COLUMNS, DISPLAY_PRICE_TABLE, apiErrorText, commitRawToDisplay, downloadExport, exportUrl, fetchAllRows, fetchCleanCheck, fetchRawCommitStatus, ignoreIssuesBatch,
+  DEFAULT_CLEAN_CONFIG, DISPLAY_PRICE_COLUMNS, DISPLAY_PRICE_TABLE, apiErrorText, clearTable, commitRawToDisplay, downloadExport, exportUrl, fetchAllRows, fetchCleanCheck, fetchRawCommitStatus, ignoreIssuesBatch,
   queryTable, refreshPack, refreshNote, resolveIssue, restoreBackup, rowsToCsv, updateCleanConfig, writeRows,
   type AdjudicationQueueKind, type AdjudicationStats, type CleanConfig, type CleanIssue, type CleanKind, type QueryParams, type RawCommitStatus, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
@@ -62,7 +62,8 @@ import {
 import { safeHttpUrl } from '../../dataModel/safeUrl';
 import './adminPrice.css';
 
-const PAGE = 100;
+const DEFAULT_PAGE_SIZE = 100;
+const PAGE_SIZE_OPTIONS = [50, 100, 200, 500];
 const NUM_COLS = new Set(['平台成交价', '平台划线价', '平台成交价(美元)', '平台划线价(美元)', '汇率(本币/美元)']);
 const EDITABLE = ['周', '采集日期', '国家编码', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '平台', '平台成交价', '平台划线价', '汇率(本币/美元)', '是否套装', '分期', '促销权益', '链接'];
 /** 异常类型（收敛为 3 类核心异常，映射服务器 clean_issues 的 kind） */
@@ -890,6 +891,7 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
   const [rows, setRows] = useState<CleanIssue[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  const [gapPageSize, setGapPageSize] = useState(50);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
@@ -1100,7 +1102,21 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
               }
             : undefined
         }
-        pagination={{ current: page, pageSize: 50, onChange: setPage, showSizeChanger: false, showTotal: (t) => <span className="tnum">共 {formatInt(t)} 处</span> }}
+        pagination={{
+          current: page,
+          pageSize: gapPageSize,
+          showSizeChanger: true,
+          pageSizeOptions: [20, 50, 100, 200],
+          onChange: (nextPage, nextSize) => {
+            if (nextSize !== gapPageSize) {
+              setGapPageSize(nextSize);
+              setPage(1);
+            } else {
+              setPage(nextPage);
+            }
+          },
+          showTotal: (t) => <span className="tnum">共 {formatInt(t)} 处 · 每页 {gapPageSize}</span>,
+        }}
         scroll={{ y: 420 }}
         locale={{ emptyText: '没有缺数' }}
         columns={[
@@ -1178,6 +1194,7 @@ export default function PriceDetailPage({
   const flushAdjSearchRef = useRef<(() => PriceFilters) | null>(null);
   const [adjReloadToken, setAdjReloadToken] = useState(0);
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [total, setTotal] = useState(0);
   const [sort, setSort] = useState<{ col?: string; desc?: boolean }>({});
   const [loading, setLoading] = useState(false);
@@ -1383,6 +1400,10 @@ export default function PriceDetailPage({
   const [batchDeleteConfirm, setBatchDeleteConfirm] = useState('');
   const [batchDeleteRowsOpen, setBatchDeleteRowsOpen] = useState(false);
   const [batchDeleteRowsConfirm, setBatchDeleteRowsConfirm] = useState('');
+  const [clearAllTarget, setClearAllTarget] = useState<'看板价格表' | '价格主表' | null>(null);
+  const [clearAllTotal, setClearAllTotal] = useState<number | null>(null);
+  const [clearAllConfirm, setClearAllConfirm] = useState('');
+  const [clearAllBusy, setClearAllBusy] = useState(false);
   /** 「只看异常 / 异常类型」或「全选全部筛选」缓存的全量行 */
   const filteredRowsRef = useRef<TableRow[]>([]);
   const knownRowsByKeyRef = useRef<Map<string, TableRow>>(new Map());
@@ -1462,7 +1483,7 @@ export default function PriceDetailPage({
 
   /** 当前页已经超出数据范围（批量删除删光了最后一页、或改筛选后行数变少）：退到最后一页有数据的页，不停在空页上（2026-12-04 审计 C-22） */
   const pageOutOfData = (count: number): boolean => {
-    const last = Math.max(1, Math.ceil(count / PAGE));
+    const last = Math.max(1, Math.ceil(count / pageSize));
     if (page <= last) return false;
     setPage(last);
     return true;
@@ -1521,7 +1542,7 @@ export default function PriceDetailPage({
         }
         setTotal(rows.length);
         baseRowsRef.current = rows;
-        draft.setBase(rows.slice((page - 1) * PAGE, page * PAGE));
+        draft.setBase(rows.slice((page - 1) * pageSize, page * pageSize));
       } else {
         filteredRowsRef.current = [];
         if (checkedFilterRef.current !== checkedFilterKey) {
@@ -1529,7 +1550,7 @@ export default function PriceDetailPage({
           knownRowsByKeyRef.current.clear();
           setCheckedRows([]);
         }
-        const r = await queryTable(DISPLAY_PRICE_TABLE, { ...qp, sort: sort.col, desc: sort.desc, offset: (page - 1) * PAGE, limit: PAGE });
+        const r = await queryTable(DISPLAY_PRICE_TABLE, { ...qp, sort: sort.col, desc: sort.desc, offset: (page - 1) * pageSize, limit: pageSize });
         if (seq !== loadSeq.current) return;
         loadedOnceRef.current = true;
         if (r.columns.length) columnsRef.current = r.columns;
@@ -1548,7 +1569,7 @@ export default function PriceDetailPage({
       if (seq === loadSeq.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filters, sort, page, onlyIssues, onlyMultiCandidates, kinds]);
+  }, [filters, sort, page, pageSize, onlyIssues, onlyMultiCandidates, kinds]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -2397,6 +2418,52 @@ export default function PriceDetailPage({
     });
   };
 
+  /** 打开「清空全表」确认弹窗（查整表无筛选总行数，避免误以为只清当前筛选结果） */
+  const openClearAllTable = async (target: '看板价格表' | '价格主表'): Promise<void> => {
+    if (target === DISPLAY_PRICE_TABLE && !draftGuard()) return;
+    setClearAllTarget(target);
+    setClearAllConfirm('');
+    setClearAllTotal(target === DISPLAY_PRICE_TABLE ? total : (rawCommitStatus?.rawRows ?? null));
+    try {
+      const r = await queryTable(target, { limit: 1 });
+      setClearAllTotal(r.total);
+    } catch {
+      /* 保留兜底数 */
+    }
+  };
+
+  const runClearAllTable = async (): Promise<void> => {
+    if (!clearAllTarget || clearAllConfirm.trim() !== '清空全表') return;
+    const target = clearAllTarget;
+    setClearAllBusy(true);
+    try {
+      const res = await clearTable(target, `清空全表-${target}`);
+      setClearAllTarget(null);
+      setClearAllConfirm('');
+      if (target === DISPLAY_PRICE_TABLE) {
+        draft.discard();
+        setCheckedRows([]);
+        setSelectedKey(null);
+        setPage(1);
+      }
+      const note = await refreshPack();
+      await Promise.all([load(), loadIssues(), loadRawCommitStatus()]);
+      if (target === '价格主表') setAdjReloadToken((t) => t + 1);
+      emitAdminBadges({ refresh: true });
+      const label = target === DISPLAY_PRICE_TABLE ? '展示明细（看板价格表）' : 'Raw 候选表（价格主表）';
+      if (res.cleared === 0) {
+        message.info(`${label}当前已为空`);
+      } else {
+        const packWarn = res.packError ? `（${res.packError}）` : '';
+        message.success(`已清空${label}全部 ${formatInt(res.cleared)} 行（已自动备份）${packWarn}${refreshNote(note)}`);
+      }
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setClearAllBusy(false);
+    }
+  };
+
   const batchMenu = (key: string): void => {
     if (key === 'deleteRows') {
       openBatchDeleteRows();
@@ -2678,6 +2745,16 @@ export default function PriceDetailPage({
                   )}
                   <Button
                     size="small"
+                    danger
+                    icon={<DeleteOutlined />}
+                    data-testid="raw-clear-all-btn"
+                    disabled={(rawCommitStatus != null && rawCommitStatus.rawRows === 0) || clearAllBusy}
+                    onClick={() => void openClearAllTable('价格主表')}
+                  >
+                    清空 Raw 全表
+                  </Button>
+                  <Button
+                    size="small"
                     type="primary"
                     icon={<CheckCircleOutlined />}
                     data-testid="open-commit-raw-modal"
@@ -2833,6 +2910,16 @@ export default function PriceDetailPage({
               >
                 批量删除{batchTargets.length > 0 ? `（${batchTargets.length}）` : ''}
               </Button>
+              <Button
+                size="small"
+                danger
+                icon={<DeleteOutlined />}
+                data-testid="table-clear-all-btn"
+                disabled={!!batchBusy || clearAllBusy}
+                onClick={() => void openClearAllTable(DISPLAY_PRICE_TABLE)}
+              >
+                清空全表
+              </Button>
               <Dropdown
                 menu={{
                   items: [
@@ -2950,11 +3037,22 @@ export default function PriceDetailPage({
           onChange={(pg, _f, sorter) => {
             const s = sorter as SorterResult<TableRow>;
             const nextSort = s.order ? { col: String(s.columnKey ?? s.field), desc: s.order === 'descend' } : {};
-            if ((nextSort.col !== sort.col || nextSort.desc !== sort.desc || pg.current !== page) && draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，翻页 / 排序后将丢失。确定继续？`)) return;
+            const nextSize = pg.pageSize ?? pageSize;
+            const sizeChanged = nextSize !== pageSize;
+            const nextPage = sizeChanged ? 1 : (pg.current ?? 1);
+            if ((nextSort.col !== sort.col || nextSort.desc !== sort.desc || nextPage !== page || sizeChanged) && draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，翻页 / 排序后将丢失。确定继续？`)) return;
             setSort(nextSort);
-            setPage(pg.current ?? 1);
+            if (sizeChanged) setPageSize(nextSize);
+            setPage(nextPage);
           }}
-          pagination={{ current: page, pageSize: PAGE, total, showSizeChanger: false, showTotal: (t) => <span className="tnum">共 {t.toLocaleString('en-US')} 行 · 每页 {PAGE}</span> }}
+          pagination={{
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            pageSizeOptions: PAGE_SIZE_OPTIONS,
+            showTotal: (t) => <span className="tnum">共 {t.toLocaleString('en-US')} 行 · 每页 {pageSize}</span>,
+          }}
           locale={{ emptyText: priceEmptyText(onlyIssues, kinds, onlyMultiCandidates) }}
           columns={[
             ...(draft.count > 0 || errorsShown.length > 0
@@ -3236,6 +3334,43 @@ export default function PriceDetailPage({
           将按 周 × 产品 × 平台 × 配置 分组，删除每组在价格主表的<b>全部候选行</b>。删除{restoreNote}
         </p>
         <Input value={batchDeleteConfirm} onChange={(e) => setBatchDeleteConfirm(e.target.value)} placeholder='输入「删除」确认' aria-label="删除确认输入" />
+      </Modal>
+
+      {/* 清空全表数据（二次确认 + 输入「清空全表」+ 自动备份） */}
+      <Modal
+        data-testid="table-clear-all-modal"
+        title={clearAllTarget === '价格主表' ? '清空 Raw 候选表（价格主表）全部数据' : '清空展示明细（看板价格表）全部数据'}
+        open={clearAllTarget != null}
+        destroyOnHidden
+        onCancel={() => !clearAllBusy && setClearAllTarget(null)}
+        footer={[
+          <Button key="cancel" disabled={clearAllBusy} onClick={() => setClearAllTarget(null)}>取消</Button>,
+          <Button
+            key="submit"
+            type="primary"
+            danger
+            loading={clearAllBusy}
+            data-testid="table-clear-all-submit"
+            disabled={clearAllConfirm.trim() !== '清空全表'}
+            onClick={() => void runClearAllTable()}
+          >
+            确认清空全表
+          </Button>,
+        ]}
+      >
+        <p style={{ margin: `0 0 ${space.md}px`, fontSize: 12, color: color.body }}>
+          将删除<b>{clearAllTarget === '价格主表' ? '价格主表（Raw 候选表）' : '看板价格表（展示明细）'}</b>中的
+          <b>{clearAllTotal != null ? `全部 ${formatInt(clearAllTotal)} 行` : '全部'}</b>数据（不受当前筛选条件限制，表头结构保留）。
+          {clearAllTarget === DISPLAY_PRICE_TABLE ? '清空后前端看板将立即同步刷新为空表，便于直接导入新全量数据。' : ''}
+          清空{restoreNote}
+        </p>
+        <Input
+          data-testid="table-clear-all-confirm-input"
+          value={clearAllConfirm}
+          onChange={(e) => setClearAllConfirm(e.target.value)}
+          placeholder='输入「清空全表」确认'
+          aria-label="清空全表确认输入"
+        />
       </Modal>
 
       {/* 批量删除所选行（仅删勾选行，不波及同组未勾选候选；二次确认 + 输入确认） */}

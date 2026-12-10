@@ -503,6 +503,25 @@ export async function writeRows(
   return call<WriteResult>(`/api/tables/${enc(table)}/rows`, json(payload, ifMatchHeader(opts?.expectedVersion)));
 }
 
+export interface ClearTableResult {
+  cleared: number;
+  backupId: string | null;
+  tablesVersion: string;
+  packVersion: string | null;
+  autoPublished?: boolean;
+  packError: string | null;
+}
+
+/** 清空整张表数据（保留表头，清空前服务端自动备份，可在「备份恢复」一键还原） */
+export async function clearTable(
+  table: AdminTable,
+  reason = `清空全表-${table}`,
+  expectedVersion?: string | null,
+): Promise<ClearTableResult> {
+  requireServer();
+  return call<ClearTableResult>(`/api/tables/${enc(table)}/clear`, json({ reason }, ifMatchHeader(expectedVersion)));
+}
+
 export interface ImportOptions {
   mode: 'upsert' | 'replace';
   dryRun: boolean;

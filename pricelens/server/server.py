@@ -391,7 +391,7 @@ class App:
         }
 
 
-TABLE_PATH_RE = re.compile(r"^/api/tables/([^/]+)(?:/(rows|export|import))?$")
+TABLE_PATH_RE = re.compile(r"^/api/tables/([^/]+)(?:/(rows|export|import|clear))?$")
 BACKUP_RE = re.compile(r"^/api/backups/([^/]+)/restore$")
 CLEAN_RE = re.compile(r"^/api/clean-check/([0-9a-f]+)/resolve$")
 ADJ_DETAIL_RE = re.compile(r"^/api/price-adjudication/([0-9a-f]+)$")
@@ -649,6 +649,18 @@ class Handler(BaseHTTPRequestHandler):
                 {"Set-Cookie": auth.set_cookie(token, secure=_is_https_request(self.headers), port=getattr(App, "port", None))},
             )
 
+        if path == "/api/auth/guest" and method == "POST":
+            self._read_body()
+            if App.app_mode == "datatool":
+                return self._send_json({"error": "数据配置与处理工具仅限管理员账号登录"}, 403)
+            token, info = App.auth.login_guest()
+            self._record_event("login_ok", user=info["user"], role=info["role"], detail="访客直接访问")
+            return self._send_json(
+                info,
+                200,
+                {"Set-Cookie": auth.set_cookie(token, secure=_is_https_request(self.headers), port=getattr(App, "port", None))},
+            )
+
         if path == "/api/auth/logout" and method == "POST":
             self._read_body()
             prev = self._session()
@@ -708,6 +720,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, pack_gzip_bytes, "application/json; charset=utf-8", hdrs)
             return self._send(200, pack_bytes, "application/json; charset=utf-8", hdrs)
         if path == "/api/auth/change-password" and method == "POST":
+            if session.get("guest"):
+                return self._send_json({"error": "访客访问不支持修改密码"}, 403)
             body = self._json_body()
             try:
                 App.auth.change_own_password(op, body.get("oldPassword"), body.get("newPassword"), keep_token=self._token())
@@ -1053,6 +1067,21 @@ class Handler(BaseHTTPRequestHandler):
                     reject_status=409,
                     on_ok=lambda _: self._record_event(
                         "import", user=op, role=role, page="config", detail=f"导入 {table}（{mode}，{len(rows)} 行）"
+                    ),
+                )
+            if action == "clear" and method == "POST":
+                body = self._json_body()
+                reason = _as_text(body.get("reason"), f"清空全表-{table}")
+                expected_v = _if_match_version(self.headers) or body.get("expectedVersion")
+                return self._write(
+                    lambda: store.clear_table(table, reason=reason, operator=op, expected_version=expected_v),
+                    reject_status=409,
+                    on_ok=lambda out: self._record_event(
+                        "write",
+                        user=op,
+                        role=role,
+                        page="config",
+                        detail=f"{table}：{reason}（清空 {out.get('cleared', 0)} 行）",
                     ),
                 )
             return self._send_json({"error": f"未知 API：{method} {path}"}, 404)

@@ -232,9 +232,34 @@ describe('服务器模式', () => {
     expect(calls.some((c) => c.url.includes('/api/auth/logout') && c.init?.method === 'POST')).toBe(true);
     expect(session.readAuthSession()).toBeNull();
   });
+
+  it('loginAsGuest 调 /api/auth/guest，以 viewer + guest 会话免密进入', async () => {
+    const { session, calls } = await serverModule((url) =>
+      url.includes('/api/auth/guest') ? { status: 200, body: { user: '访客', role: 'viewer', guest: true } } : { status: 404 },
+    );
+    const res = await session.loginAsGuest();
+    expect(res.ok).toBe(true);
+    expect(calls.some((c) => c.url.includes('/api/auth/guest') && c.init?.method === 'POST')).toBe(true);
+    expect(session.readAuthSession()).toMatchObject({ user: '访客', role: 'viewer', mode: 'server', guest: true });
+  });
 });
 
 describe('App 接线', () => {
+  it('登录页提供「以访客身份直接访问」按钮：点击免密进入只读看板，页头无「数据管理」且提供「管理员登录」入口', async () => {
+    render(<App /> as ReactElement);
+    const guestBtn = screen.getByTestId('login-guest-btn');
+    expect(guestBtn.textContent).toContain('访客');
+    fireEvent.click(guestBtn);
+    await waitFor(() => expect(document.querySelectorAll('header.lpl-page-header')).toHaveLength(1));
+    expect(screen.queryByRole('button', { name: '数据管理' })).toBeNull();
+    expect(screen.getByTestId('header-user').textContent).toContain('访客');
+    const adminLoginBtn = screen.getByTestId('header-admin-login');
+    expect(adminLoginBtn.textContent).toContain('管理员登录');
+    // 点击页头「管理员登录」回到登录页
+    fireEvent.click(adminLoginBtn);
+    await waitFor(() => expect(screen.getByTestId('login-card')).toBeTruthy());
+  });
+
   it('未登录渲染 <App /> 只有登录页；admin 登录后页头出现「数据管理」与可下拉的账号菜单（无独立改密/退出键）', async () => {
     render(<App /> as ReactElement);
     expect(screen.getByTestId('login-card')).toBeTruthy();

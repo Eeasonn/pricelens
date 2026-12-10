@@ -8,7 +8,8 @@
 // operator 可访问日常维护与基础配置，运营与安全组仅对 admin 展示。
 // ============================================================
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { ConfigProvider, Spin, Tooltip } from 'antd';
+import { Button, ConfigProvider, Spin, Tooltip } from 'antd';
+import { logout } from '../auth/session';
 import FluidRailTooltip from '../components/leibox/FluidRailTooltip';
 import {
   AppstoreOutlined,
@@ -388,7 +389,12 @@ export default function Config() {
     return (
       <div style={{ height: '100%', background: color.canvasSoft }}>
         <PageHeader />
-        <main style={{ padding: space.lg, fontSize: 12, color: color.body }}>数据管理只对管理员和数据维护人员开放。</main>
+        <main style={{ padding: space.lg, fontSize: 12, color: color.body, display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+          <span>数据管理只对管理员和数据维护人员开放。</span>
+          <Button size="small" type="primary" data-testid="config-admin-login-btn" onClick={() => void logout()}>
+            管理员登录
+          </Button>
+        </main>
       </div>
     );
   }

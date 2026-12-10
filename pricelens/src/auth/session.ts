@@ -40,6 +40,7 @@ export interface AuthSession {
   signedInAt: number;
   expiresAt: number;
   mustChangePassword?: boolean;
+  guest?: boolean;
 }
 
 const isRole = (v: unknown): v is AuthRole => v === 'admin' || v === 'operator' || v === 'viewer';
@@ -51,7 +52,8 @@ function isSession(v: unknown): v is AuthSession {
     typeof s.user === 'string' && !!s.user && isRole(s.role) && (s.mode === 'server' || s.mode === 'static') &&
     typeof s.signedInAt === 'number' && Number.isFinite(s.signedInAt) &&
     typeof s.expiresAt === 'number' && Number.isFinite(s.expiresAt) &&
-    (s.mustChangePassword === undefined || typeof s.mustChangePassword === 'boolean')
+    (s.mustChangePassword === undefined || typeof s.mustChangePassword === 'boolean') &&
+    (s.guest === undefined || typeof s.guest === 'boolean')
   );
 }
 
@@ -107,7 +109,7 @@ export function isSignedIn(now: number = Date.now()): boolean {
 /** 写会话（登录成功后由 login() 调；测试 setup 也直接调它造登录态） */
 export function startAuthSession(
   now: number = Date.now(),
-  who: { user: string; role: AuthRole; mode?: AuthMode; mustChangePassword?: boolean } = { user: 'admin', role: 'admin' },
+  who: { user: string; role: AuthRole; mode?: AuthMode; mustChangePassword?: boolean; guest?: boolean } = { user: 'admin', role: 'admin' },
 ): AuthSession {
   const mode = who.mode ?? (isServiceMode() ? 'server' : 'static');
   const session: AuthSession = {
@@ -117,6 +119,7 @@ export function startAuthSession(
     signedInAt: now,
     expiresAt: now + (mode === 'server' ? AUTH_SERVER_SESSION_TTL_MS : AUTH_SESSION_TTL_MS),
     ...(who.mustChangePassword === true ? { mustChangePassword: true } : {}),
+    ...(who.guest === true ? { guest: true } : {}),
   };
   memorySession = session;
   try {
@@ -197,6 +200,37 @@ export async function login(username: string, password: string): Promise<LoginRe
   return { ok: true, session: startAuthSession(Date.now(), { ...hit, mode: 'static' }) };
 }
 
+/** 访客直接访问（2026-12-10 Eason）：免密进入只读看板；数据管理与运维操作仍需管理员账号密码登录 */
+export async function loginAsGuest(): Promise<LoginResult> {
+  if (isServiceMode()) {
+    try {
+      const res = await authFetch('/api/auth/guest', { method: 'POST' });
+      if (res.status === 403) {
+        const b = (await res.json().catch(() => ({}))) as { error?: string };
+        return { ok: false, error: b.error ?? '当前模式不支持访客访问，请使用管理员账号登录' };
+      }
+      if (!res.ok) return { ok: false, error: `访客进入失败（服务器返回 ${res.status}）` };
+      const info = (await res.json()) as { user?: unknown; role?: unknown; guest?: unknown };
+      if (typeof info.user !== 'string' || !isRole(info.role)) return { ok: false, error: '访客进入失败（服务器响应无效）' };
+      return {
+        ok: true,
+        session: startAuthSession(Date.now(), {
+          user: info.user,
+          role: info.role,
+          mode: 'server',
+          guest: info.guest === true || true,
+        }),
+      };
+    } catch (e) {
+      return { ok: false, error: isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器，请稍后重试' };
+    }
+  }
+  return {
+    ok: true,
+    session: startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true }),
+  };
+}
+
 /** 退出：服务器模式先作废服务端会话，再清本地缓存 */
 export async function logout(): Promise<void> {
   if (isServiceMode()) {
@@ -223,9 +257,10 @@ export async function recheckServerSession(): Promise<boolean> {
       return false;
     }
     if (res.ok) {
-      const info = (await res.json()) as { user?: unknown; role?: unknown };
-      if (typeof info.user === 'string' && isRole(info.role) && (info.user !== s.user || info.role !== s.role || s.mustChangePassword)) {
-        startAuthSession(Date.now(), { user: info.user, role: info.role, mode: 'server' });
+      const info = (await res.json()) as { user?: unknown; role?: unknown; guest?: unknown };
+      const nextGuest = info.guest === true;
+      if (typeof info.user === 'string' && isRole(info.role) && (info.user !== s.user || info.role !== s.role || nextGuest !== Boolean(s.guest) || s.mustChangePassword)) {
+        startAuthSession(Date.now(), { user: info.user, role: info.role, mode: 'server', ...(nextGuest ? { guest: true } : {}) });
       }
     }
   } catch {

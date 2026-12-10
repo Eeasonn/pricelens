@@ -134,6 +134,14 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
       removed: 0,
       backupId: 'BK-COMMIT-1',
     })),
+    clearTable: vi.fn(async () => ({
+      cleared: 6,
+      backupId: 'BK-CLEAR-1',
+      tablesVersion: 'v-clear',
+      packVersion: 'p-clear',
+      autoPublished: true,
+      packError: null,
+    })),
     updateCleanConfig: vi.fn(async (body: { config?: Partial<typeof actual.DEFAULT_CLEAN_CONFIG>; reset?: boolean }) => ({
       ok: true,
       config: body.reset ? { ...actual.DEFAULT_CLEAN_CONFIG } : { ...actual.DEFAULT_CLEAN_CONFIG, ...body.config },
@@ -342,6 +350,26 @@ describe('价格明细页（28 列展示明细 + Raw 清洗确认）', () => {
     expect(commitModal.textContent).toContain('全量覆盖展示明细');
     fireEvent.click(screen.getByTestId('confirm-commit-raw'));
     await waitFor(() => expect(commitRawToDisplay).toHaveBeenCalledWith('upsert'));
+    expect(adminApi.refreshPack).toHaveBeenCalled();
+  });
+
+  it('支持切换每页条数与二次确认「清空全表」（输入「清空全表」后调用 clearTable）', async () => {
+    vi.mocked(adminApi.clearTable).mockClear();
+    renderPage();
+    await screen.findAllByText('Pura 90s Pro Max');
+    // 分页条启用每页条数选择器（ant-pagination-options-size-changer）
+    expect(document.querySelector('.ant-pagination-options-size-changer')).toBeTruthy();
+
+    // 点击「清空全表」打开强确认弹窗：未输入「清空全表」前提交按钮禁用
+    fireEvent.click(screen.getByTestId('table-clear-all-btn'));
+    const clearModal = await screen.findByTestId('table-clear-all-modal');
+    expect(clearModal.textContent).toContain('看板价格表');
+    const submitBtn = screen.getByTestId('table-clear-all-submit') as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+    fireEvent.change(screen.getByTestId('table-clear-all-confirm-input'), { target: { value: '清空全表' } });
+    expect(submitBtn.disabled).toBe(false);
+    fireEvent.click(submitBtn);
+    await waitFor(() => expect(adminApi.clearTable).toHaveBeenCalledWith(DISPLAY_PRICE_TABLE, `清空全表-${DISPLAY_PRICE_TABLE}`));
     expect(adminApi.refreshPack).toHaveBeenCalled();
   });
 

@@ -216,9 +216,7 @@ describe('2026-12-08 显示不下治理回归', () => {
     const gridWrap = screen.getByRole('table');
     const colWidths = gridWrap.style.gridTemplateColumns.split(' ').map((s) => parseInt(s, 10));
     expect(colWidths[1]).toBeGreaterThan(84);
-
-    const selectEl = screen.getByTestId('detail-baseline').querySelector('.ant-select') as HTMLElement;
-    expect(selectEl.style.maxWidth).toBe('min(480px, 100%)');
+    expect(screen.queryByTestId('detail-baseline')).toBeNull();
   });
 
   it('ProductCascade cascadeFrameOf 与 GroupCardList ConfigChip：去 104px/36px 死锁，平板与穿戴不截断', () => {

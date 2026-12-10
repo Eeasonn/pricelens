@@ -2376,7 +2376,6 @@ export default function PriceTrend(props: {
                           nameZoneWidth={cardNameZoneW} // 第196轮整改3（复检定版）：名称带恢复（刻度右→绘图区左、线位对齐）
                           paneLabels={!yAlign} // 拉齐模式下由最左共享轴列渲染唯一「价格 USD」标题
                           paneLabelLayout="head" // 2026-11-07 稳定版三轮：标题独占行（2026-11-27 起唯一口径）
-                          tipDiffBaseKey={panelExtra[p.key]?.diffBaseKey ?? null} // 第196轮整改1：价差列基准 = 本卡主品
                           margins={panelExtra[p.key]?.margins ?? undefined} // 第196轮整改4：销毛迷你卡（我司主品）
                           marginMiniOn={marginOn} // 2026-11-17：销毛率小卡开关（与合并图同开关）
                           volumeOn={volumeOn} // 第196轮整改5：量层（面板各自主品销量）
@@ -2484,7 +2483,6 @@ export default function PriceTrend(props: {
             paneLabels // 2026-11-06：名称带列顶部写「价格 USD」「销量 台 模拟」
             paneLabelLayout="head" // 2026-11-07 稳定版三轮：标题独占行、左缘对齐轴列（2026-11-27 起唯一口径）
             axisTickTexts={yAxisTickTexts} // 第196轮整改2：仅刻度场景轴列宽随内容自适应
-            tipDiffBaseKey={ownMainKey} // 第196轮整改1：价差列基准 = 第一组主品（第六轮 E2：合并图全局基准默认 = 第一组主品）
             fixMode={props.fixMode}
             onFixPointClick={(seriesKey, bucketId) => {
               const s = allSeries.find((x) => x.key === seriesKey) ?? null;

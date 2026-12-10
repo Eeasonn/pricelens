@@ -502,10 +502,10 @@ class Store:
 
         self._clear_published_pack_locked()
 
-    def _sync_live_dashboard_locked(self, operator='system'):
+    def _sync_live_dashboard_locked(self, operator='system', allow_empty=False):
         """方案 I：编辑 28 列展示明细（看板价格表）、确认清洗写入展示明细、或更新 9 张共享维表后，
         立即同步刷新正式看板发布层，避免保存后再手动点一次「发布」的割裂感。"""
-        if self.app_mode != 'full' or not self.has_tables():
+        if self.app_mode != 'full' or (not allow_empty and not self.has_tables()):
             return None
         try:
             snap = {t: [dict(r) for r in (self.tables.get(t) or [])] for t in ALL_STORE_TABLES}
@@ -970,7 +970,7 @@ class Store:
             # 方案 I：写入 28 列展示明细或 9 张共享维表（含导入 Raw 连带登记的新产品/新国家/新周次）后立即刷新正式看板
             auto_synced = False
             if any(t == DASHBOARD_PRICE_TABLE or t in DASHBOARD_SHARED_TABLES for t in staged):
-                auto_synced = self._sync_live_dashboard_locked(operator=operator) is not None
+                auto_synced = self._sync_live_dashboard_locked(operator=operator, allow_empty=True) is not None
             alloc_ids = plan.get('allocatedIds') or {}
             for r in results:
                 if r.get('status') == 'new' and not r.get('rowId') and r.get('line') in alloc_ids:
@@ -991,6 +991,42 @@ class Store:
                     'autoPublished': auto_synced,
                     'sideEffects': side_effects,
                     'packError': self._pack_error('数据已写入，但数据包生成失败（图表可能不是最新，请查看服务器日志）')}
+
+    def clear_table(self, table, reason='清空全表', operator='system', expected_version=None):
+        """清空整张表数据（保留表头），清空前自动留存备份并原子落盘，支持在「备份恢复」一键还原。"""
+        with self.lock:
+            self._check_expected_version_locked(expected_version)
+            existing = list(self.tables.get(table) or ())
+            if not existing:
+                return {
+                    'cleared': 0,
+                    'backupId': None,
+                    'tablesVersion': self.tables_version(),
+                    'packVersion': self.pack and self.pack['tablesVersion'],
+                    'autoPublished': False,
+                    'packError': None,
+                }
+            if table in ('国家默认平台', '产品树'):
+                self._check_referential_integrity_locked(table, [], [])
+            backup_id = self.storage.create_backup([table], self.tables, reason, operator, row_counts={table: len(existing)})
+            cols = list(self.columns.get(table) or TABLES[table]['columns'])
+            self.columns[table] = cols
+            staged = {table: (cols, [])}
+            self._commit(staged)
+            self.tables[table] = []
+            self._tables_version = self._compute_tables_version_locked()
+            self._repack()
+            auto_synced = False
+            if table == DASHBOARD_PRICE_TABLE or table in DASHBOARD_SHARED_TABLES:
+                auto_synced = self._sync_live_dashboard_locked(operator=operator, allow_empty=True) is not None
+            return {
+                'cleared': len(existing),
+                'backupId': backup_id,
+                'tablesVersion': self.tables_version(),
+                'packVersion': self.pack and self.pack['tablesVersion'],
+                'autoPublished': auto_synced,
+                'packError': self._pack_error('全表已清空，但数据包生成失败（请查看服务器日志）'),
+            }
 
     def _check_referential_integrity_locked(self, table, next_rows, results):
         """非整表替换模式下，拒绝删除或改名仍被价格主表或展示明细表引用的国家编码（国家默认平台）或 (品牌, 型号)（产品树）。"""

@@ -12,7 +12,7 @@
 // 首屏可见数据列 +1。
 // ============================================================
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Button, ConfigProvider, Segmented, Select, Tooltip } from 'antd';
+import { Button, ConfigProvider, Segmented, Tooltip } from 'antd';
 import { DownloadOutlined, ExportOutlined, ToolOutlined } from '@ant-design/icons';
 import { hasAdminSurface } from '../../appSurface';
 import { filterBarTheme } from '../../components/FilterBar';
@@ -30,7 +30,7 @@ import type { CurrencyMode, Granularity, Series, SeriesPoint } from '../../dataM
 import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import usePageViewState from '../../state/usePageViewState';
-import { carriedWeekIdxs, curCodeOf, diffPct, discountBadgeOf, moneyPlain, rangeBucketLabel } from './helpers';
+import { carriedWeekIdxs, curCodeOf, discountBadgeOf, moneyPlain, rangeBucketLabel } from './helpers';
 import { safeHttpUrl } from '../../dataModel/safeUrl';
 import { dedupeSpecText } from './chartModel';
 import { downloadXlsx, type XlsxCell, type XlsxMerge } from '../../dataModel/xlsx';
@@ -41,7 +41,6 @@ import {
   discountOf,
   fmtPct,
   groupOrdinal,
-  latestIdxOf,
   offerText,
   seriesKeyMatches,
   type DetailBucket,
@@ -67,9 +66,7 @@ const W_CONF_MIN = 88;
 const W_CONF_MAX = 136;
 /** 币种收进「类型 · USD」表头后类型列只需容纳「折扣率 / 折后价」 */
 const W_TYPE = 76;
-const W_TIME = 100;
-/** 主分析产品行底色（浅蓝）；折后价主行与对比行按主/副底色微阶分化 */
-const MAIN_TINT = '#f3f8ff';
+const W_TIME = 112;
 const INNER_BORDER = '1px solid rgba(0, 0, 0, 0.05)';
 const BLOCK_BORDER = '1px solid #d9d9d9';
 const LATEST_HEADER_BG = '#f5f9ff';
@@ -123,12 +120,18 @@ function productNameOf(s: Series, sp: Spec | undefined): string {
   return sp ? (sp.displayName !== sp.model_name ? sp.displayName : fullModelName(s.brand, sp.model_name)) : dedupeSpecText(s.label);
 }
 
-/** 一个分块的派生数据：基准（主分析产品）、价差行、名称拆解 */
+/** 一个分块的派生数据：基准（仅用于排序置顶）、名称拆解 */
 interface Block {
   g: TableGroup;
   ordinal: number; // 组序号 = 选择浮窗卡序（筛掉其他组不改编号）
-  base: Series | null; // 价差基准 = 本组主分析产品；无主品/主品无数据为 null
-  diffRows: Series[]; // 对比产品（主品行不列）
+  base: Series | null; // 本组主品（仅作组名与排序参考，不再渲染产品价差）
+  specByKey: Map<string, Spec>;
+}
+
+/** 合并视图的一行产品条目（按 s.key 去重） */
+interface DetailEntry {
+  s: Series;
+  g: TableGroup;
   specByKey: Map<string, Spec>;
 }
 
@@ -162,14 +165,13 @@ export default function TrendTables(props: {
 }) {
   const { groups, buckets, currency, granularity } = props;
   const { state: filterState } = useFilters();
-  const title = props.title ?? '价差与明细';
-  const detailCaption = props.detailCaption ?? '核心信息明细';
-  const baseCaption = props.baseCaption ?? '主分析产品';
+  const title = props.title ?? '价格明细';
   const rrpOnly = props.priceTypes != null && !props.priceTypes.discounted && props.priceTypes.rrp;
-  const primaryValOf = (pt?: SeriesPoint | null): number | null => (rrpOnly ? pt?.rrp ?? null : pt?.price ?? null);
   const rawGroupTitle = (b: Block): string => b.g.label ?? blockTitle(b);
   // 组别页签选中态：值 = 组 id；组集变化后在 effect 中收口
   const [activeGid, setActiveGid] = useState<string | null>(null);
+  // 2026-12-10 Eason：支持在「分页签」与「合并视图（不使用分页签）」间切换，同时去掉产品价差与价差基准
+  const [detailLayout, setDetailLayout] = usePageViewState<'tabs' | 'merged'>('dashboard.detailLayout', () => 'tabs');
   const [density, setDensity] = usePageViewState<'full' | 'compact'>('dashboard.detailDensity', () => 'full');
   const [hScroll, setHScroll] = useState<{ stuckLeft: boolean; canJumpLatest: boolean }>({ stuckLeft: false, canJumpLatest: false });
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -203,7 +205,6 @@ export default function TrendTables(props: {
           g,
           ordinal: i + 1,
           base,
-          diffRows: base ? g.series.filter((s) => s.key !== base.key) : [],
           specByKey: new Map(g.series.map((s) => [s.key, specOfKey(s.key, s.label)])),
         };
       }),
@@ -212,6 +213,7 @@ export default function TrendTables(props: {
   // 第一百三十一轮：组筛选删除，有数据的组全量展示
   const viewBlocks = useMemo(() => blocks.filter((b) => b.g.series.length > 0), [blocks]);
   const multi = viewBlocks.length >= 2;
+  const isMerged = multi && detailLayout === 'merged';
   // 页签标题去重：同名组追加配置或序号，避免并排重名
   const groupTitles = useMemo(() => {
     const counts = new Map<string, number>();
@@ -244,25 +246,7 @@ export default function TrendTables(props: {
     }
   }, [activeGid, viewBlocks]);
   const active = viewBlocks.find((b) => b.g.id === activeGid) ?? viewBlocks[0] ?? null;
-  const activeBuckets = active?.g.buckets ?? buckets;
-  const isIndependentWin = useMemo(() => {
-    const ab = active?.g.buckets;
-    if (!ab || ab.length === 0) return false;
-    return ab.length !== buckets.length || ab.some((b, i) => buckets[i]?.id !== b.id);
-  }, [active, buckets]);
-  const effectiveHighlightIds =
-    active?.g.highlightBucketIds !== undefined ? active.g.highlightBucketIds : props.highlightBucketIds;
-  const highlightSet = useMemo(
-    () => (effectiveHighlightIds?.length ? new Set(effectiveHighlightIds) : null),
-    [effectiveHighlightIds],
-  );
-  // 当前展示区块时间列头：周 = 「2026W45 · 11-04」；界面第 2 行只写日期
-  const dates = useMemo(
-    () => activeBuckets.map((b) => (granularity === 'week' ? `${rangeBucketLabel('week', b.id)} · ${bucketDateText('week', b.xLabel)}` : bucketDateText(granularity, b.xLabel))),
-    [activeBuckets, granularity],
-  );
-  const uiDates = useMemo(() => activeBuckets.map((b) => bucketDateText(granularity, b.xLabel)), [activeBuckets, granularity]);
-  // 导出跨组对齐桶：独立时间窗模式下合并各组可见桶升序排列，否则直接用共享 buckets
+  // 跨组对齐桶：独立时间窗模式下合并各组可见桶升序排列，否则直接用共享 buckets
   const exportBuckets = useMemo(() => {
     const custom = viewBlocks.some((b) => b.g.buckets != null && b.g.buckets.length > 0);
     if (!custom) return buckets;
@@ -273,6 +257,34 @@ export default function TrendTables(props: {
     }
     return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
   }, [viewBlocks, buckets]);
+  const activeBuckets = isMerged ? exportBuckets : (active?.g.buckets ?? buckets);
+  const isIndependentWin = useMemo(() => {
+    if (isMerged) return false;
+    const ab = active?.g.buckets;
+    if (!ab || ab.length === 0) return false;
+    return ab.length !== buckets.length || ab.some((b, i) => buckets[i]?.id !== b.id);
+  }, [isMerged, active, buckets]);
+  const effectiveHighlightIds = useMemo(() => {
+    if (isMerged) {
+      const merged = new Set<string>();
+      for (const b of viewBlocks) {
+        const ids = b.g.highlightBucketIds ?? props.highlightBucketIds;
+        if (ids) for (const id of ids) merged.add(id);
+      }
+      return merged.size > 0 ? [...merged] : undefined;
+    }
+    return active?.g.highlightBucketIds !== undefined ? active.g.highlightBucketIds : props.highlightBucketIds;
+  }, [isMerged, viewBlocks, active, props.highlightBucketIds]);
+  const highlightSet = useMemo(
+    () => (effectiveHighlightIds?.length ? new Set(effectiveHighlightIds) : null),
+    [effectiveHighlightIds],
+  );
+  // 当前展示区块时间列头：周 = 「2026W45 · 11-04」；界面第 2 行只写日期
+  const dates = useMemo(
+    () => activeBuckets.map((b) => (granularity === 'week' ? `${rangeBucketLabel('week', b.id)} · ${bucketDateText('week', b.xLabel)}` : bucketDateText(granularity, b.xLabel))),
+    [activeBuckets, granularity],
+  );
+  const uiDates = useMemo(() => activeBuckets.map((b) => bucketDateText(granularity, b.xLabel)), [activeBuckets, granularity]);
   const exportDates = useMemo(
     () => exportBuckets.map((b) => (granularity === 'week' ? `${rangeBucketLabel('week', b.id)} · ${bucketDateText('week', b.xLabel)}` : bucketDateText(granularity, b.xLabel))),
     [exportBuckets, granularity],
@@ -306,6 +318,8 @@ export default function TrendTables(props: {
   };
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const userScrolledHorizRef = useRef(false);
+  const programmaticScrollRef = useRef(false);
   const syncScrollState = (): void => {
     const el = scrollRef.current;
     if (!el) return;
@@ -314,23 +328,55 @@ export default function TrendTables(props: {
     const canJumpLatest = maxScroll > 32 && maxScroll - el.scrollLeft > 32;
     setHScroll((prev) => (prev.stuckLeft === stuckLeft && prev.canJumpLatest === canJumpLatest ? prev : { stuckLeft, canJumpLatest }));
   };
-  useEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [active?.g.id]);
-  useLayoutEffect(() => {
+  const pinToLatest = (): void => {
     const el = scrollRef.current;
     if (!el) return;
-    if (el.scrollWidth > el.clientWidth) {
-      el.scrollLeft = el.scrollWidth - el.clientWidth;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (maxScroll > 0 && el.scrollLeft !== maxScroll) {
+      programmaticScrollRef.current = true;
+      el.scrollLeft = maxScroll;
     }
     syncScrollState();
-  }, [active?.g.id, activeBuckets.length]);
+  };
+  const onContainerScroll = (): void => {
+    if (programmaticScrollRef.current) {
+      programmaticScrollRef.current = false;
+      syncScrollState();
+      return;
+    }
+    userScrolledHorizRef.current = true;
+    syncScrollState();
+  };
+  const scrollScopeKey = `${isMerged ? 'merged' : (active?.g.id ?? '')}|${activeBuckets[0]?.id ?? ''}|${activeBuckets[activeBuckets.length - 1]?.id ?? ''}|${activeBuckets.length}`;
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [isMerged, active?.g.id]);
+  useLayoutEffect(() => {
+    userScrolledHorizRef.current = false;
+    pinToLatest();
+    let rafId = 0;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      rafId = window.requestAnimationFrame(() => {
+        if (!userScrolledHorizRef.current) pinToLatest();
+      });
+    }
+    return () => {
+      if (rafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrollScopeKey]);
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(syncScrollState);
+    const ro = new ResizeObserver(() => {
+      if (!userScrolledHorizRef.current) pinToLatest();
+      else syncScrollState();
+    });
     ro.observe(el);
     return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const markExported = (): void => {
@@ -342,44 +388,28 @@ export default function TrendTables(props: {
   const curCode = curCodeOf(currency);
   const pctCell = (v: number | null | undefined): XlsxCell => (v == null || !Number.isFinite(v) ? '—' : { v, f: 'pct' });
   const numCell = (v: number | null | undefined): XlsxCell => (v == null || !Number.isFinite(v) ? '—' : { v, f: 'num' });
-  const groupCell = (b: Block): XlsxCell[] => (multi ? [b.g.label ?? groupOrdinal(b.ordinal)] : []);
-  const hasDiffAny = useMemo(() => viewBlocks.some((b) => b.base != null && b.diffRows.length > 0), [viewBlocks]);
+  const groupCell = (b: Block): XlsxCell[] => (multi && !isMerged ? [b.g.label ?? groupOrdinal(b.ordinal)] : []);
 
-  /** 价差表：各组基准价行 + 对比产品价差行（小数，Excel 里按 0.0% 显示） */
-  const diffTable = (): XlsxCell[][] => {
-    const prefix = [...(multi ? ['组'] : []), baseCaption, '产品', '配置'];
-    const rows: XlsxCell[][] = granularity === 'week'
-      ? [[...prefix, ...exportWeekLabels], [...prefix.map(() => ''), ...exportDateLabels]]
-      : [[...prefix, ...exportDates]];
+  /** 合并视图平铺条目（按系列 key 去重，保留首次出现顺序） */
+  const mergedEntries = useMemo<DetailEntry[]>(() => {
+    if (!isMerged) return [];
+    const seen = new Set<string>();
+    const out: DetailEntry[] = [];
     for (const b of viewBlocks) {
-      if (!b.base || b.diffRows.length === 0) continue;
-      const base = b.base;
-      const baseName = productNameOf(base, b.specByKey.get(base.key));
-      const baseTypeTag = rrpOnly ? `RRP · ${curCode}` : `折后价 · ${curCode}`;
-      const baseCells = exportBuckets.map((bk, fi) => numCell(primaryValOf(ptAtBucket(base, b.g, bk.id, fi))));
-      rows.push([
-        ...groupCell(b),
-        blockTitle(b),
-        `${baseName}（基准${baseTypeTag}）`,
-        configCellText(b.specByKey.get(base.key)?.romram, base.skuIds),
-        ...baseCells,
-      ]);
-      for (const s of b.diffRows) {
-        const cells = exportBuckets.map((bk, fi) => {
-          const pa = primaryValOf(ptAtBucket(s, b.g, bk.id, fi));
-          const pb = primaryValOf(ptAtBucket(base, b.g, bk.id, fi));
-          // 与图上价差文案同一口径：一位小数（0.05% 以内按 0）
-          return pa != null && pb != null && pb > 0 ? pctCell(Math.round(((pa - pb) / pb) * 1000) / 1000) : '—';
-        });
-        rows.push([...groupCell(b), blockTitle(b), productNameOf(s, b.specByKey.get(s.key)), configCellText(b.specByKey.get(s.key)?.romram, s.skuIds), ...cells]);
+      const ordered = b.base ? [b.base, ...b.g.series.filter((s) => s.key !== b.base!.key)] : b.g.series;
+      for (const s of ordered) {
+        if (seen.has(s.key)) continue;
+        seen.add(s.key);
+        out.push({ s, g: b.g, specByKey: b.specByKey });
       }
     }
-    return rows;
-  };
+    return out;
+  }, [isMerged, viewBlocks]);
 
-  /** 明细表：每个产品 5 行（RRP / 折后价 / 折扣率 / 平台-店铺 / offer）× 时间列 */
+  /** 明细表：每个产品 5 行（RRP / 折后价 / 折扣率 / 平台 / offer）× 时间列 */
   const detailTable = (): XlsxCell[][] => {
-    const prefix = [...(multi ? ['组'] : []), '产品', '配置', '类型'];
+    const withGroupCol = multi && !isMerged;
+    const prefix = [...(withGroupCol ? ['组'] : []), '产品', '配置', '类型'];
     const rows: XlsxCell[][] = granularity === 'week'
       ? [[...prefix, ...exportWeekLabels], [...prefix.map(() => ''), ...exportDateLabels]]
       : [[...prefix, ...exportDates]];
@@ -396,14 +426,26 @@ export default function TrendTables(props: {
           ['平台', (pt) => pt.platform ?? pt.channelName ?? '—'],
           ['offer', (pt) => offerText(pt) || '—'],
         ];
-    for (const b of viewBlocks) {
-      for (const s of b.g.series) {
+    if (isMerged) {
+      for (const { s, g, specByKey } of mergedEntries) {
         for (const [ty, get] of rowDefs) {
           const cells = exportBuckets.map((bk, fi) => {
-            const pt = ptAtBucket(s, b.g, bk.id, fi);
+            const pt = ptAtBucket(s, g, bk.id, fi);
             return pt ? get(pt) : '—';
           });
-          rows.push([...groupCell(b), productNameOf(s, b.specByKey.get(s.key)), configCellText(b.specByKey.get(s.key)?.romram, s.skuIds), ty, ...cells]);
+          rows.push([productNameOf(s, specByKey.get(s.key)), configCellText(specByKey.get(s.key)?.romram, s.skuIds), ty, ...cells]);
+        }
+      }
+    } else {
+      for (const b of viewBlocks) {
+        for (const s of b.g.series) {
+          for (const [ty, get] of rowDefs) {
+            const cells = exportBuckets.map((bk, fi) => {
+              const pt = ptAtBucket(s, b.g, bk.id, fi);
+              return pt ? get(pt) : '—';
+            });
+            rows.push([...groupCell(b), productNameOf(s, b.specByKey.get(s.key)), configCellText(b.specByKey.get(s.key)?.romram, s.skuIds), ty, ...cells]);
+          }
         }
       }
     }
@@ -413,25 +455,15 @@ export default function TrendTables(props: {
     const isWeek = granularity === 'week';
     const headerRows = isWeek ? 2 : 1;
     const gran = isWeek ? '周' : granularity === 'month' ? '月' : '季';
-    // 2026-12-04 审计 B-25：文件名随卡片标题（分列视图导出的是「分列价格明细」）；
-    // 所有页签都选了「无基准（只看价格）」时不输出只有表头的空「价差」sheet
     const name = `${title}-${getCurrentCountry()}-${gran}-${fileStamps[0]}_${fileStamps[fileStamps.length - 1]}.xlsx`;
-    const diffRows = diffTable();
-    const hasDiff = diffRows.length > headerRows;
-    const prefixCount = (multi ? 1 : 0) + 3;
+    const withGroupCol = multi && !isMerged;
+    const prefixCount = (withGroupCol ? 1 : 0) + 3;
     downloadXlsx(
       [
-        ...(hasDiff ? [{
-          name: '价差',
-          rows: diffRows,
-          widths: [...(multi ? [14] : []), 34, 34, 14, ...exportBuckets.map(() => 12)],
-          headerRows,
-          ...(isWeek ? { merges: verticalHeaderMerges(prefixCount) } : {}),
-        }] : []),
         {
           name: '明细',
           rows: detailTable(),
-          widths: [...(multi ? [14] : []), 34, 14, 18, ...exportBuckets.map(() => 16)],
+          widths: [...(withGroupCol ? [14] : []), 34, 14, 18, ...exportBuckets.map(() => 16)],
           headerRows,
           ...(isWeek ? { merges: verticalHeaderMerges(prefixCount) } : {}),
         },
@@ -508,12 +540,11 @@ export default function TrendTables(props: {
     specByKey: Map<string, Spec>,
     span: number,
     keyPrefix: string,
-    main: boolean,
-    /** 2026-11-01 晚反馈：整名链接只在核心信息明细区；价差区纯展示 */
+    /** 2026-11-01 晚反馈：整名链接只在核心信息明细区 */
     withLink?: boolean,
     bottomBorder = BLOCK_BORDER,
   ): JSX.Element[] => {
-    const bg = main ? MAIN_TINT : color.canvas;
+    const bg = color.canvas;
     const sp = specByKey.get(s.key);
     // 展示名 = 传播名（维护了 = 原文，品牌已在传播名里）；没维护回落「品牌 + 型号」（C5 同口径）
     const name = productNameOf(s, sp);
@@ -544,7 +575,7 @@ export default function TrendTables(props: {
                 rel="noopener noreferrer"
                 title={`${name} · 打开商城现页 · 新标签页`}
                 aria-label={`打开 ${name} 的商城现页 · 新标签页`}
-                className={main ? 'tt-prod-link tt-prod-link-main' : 'tt-prod-link'}
+                className="tt-prod-link"
                 style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 4, fontSize: 12, fontWeight: 600, lineHeight: '16px', color: color.link, textDecoration: 'underline', textUnderlineOffset: 2, minWidth: 0, maxWidth: '100%' }}
               >
                 <span
@@ -594,7 +625,7 @@ export default function TrendTables(props: {
                 title="到数据管理确认 / 修复这个产品的价格数据"
                 className="tt-fix-link"
                 data-testid="detail-fix-product"
-                style={{ fontSize: 11, color: main ? color.body : color.mute, flexShrink: 0, marginTop: 2 }}
+                style={{ fontSize: 11, color: color.mute, flexShrink: 0, marginTop: 2 }}
               >
                 <ToolOutlined aria-hidden />
               </a>
@@ -639,7 +670,6 @@ export default function TrendTables(props: {
   /** 类型列小字（冻结区第三列）；支持区块末尾加粗底边及核心行加粗高亮 */
   const typeCell = (
     text: string,
-    main: boolean,
     rowKey: string,
     opts?: { emphasis?: boolean; bg?: string; isBlockEnd?: boolean; borderBottom?: string },
   ) => (
@@ -650,7 +680,7 @@ export default function TrendTables(props: {
         ...cell(2, {
           borderBottom: opts?.borderBottom ?? (opts?.isBlockEnd ? BLOCK_BORDER : INNER_BORDER),
         }),
-        ...frozen(2, opts?.bg ?? (main ? MAIN_TINT : color.canvas)),
+        ...frozen(2, opts?.bg ?? color.canvas),
         justifyContent: 'flex-end',
         fontSize: 11,
         fontWeight: opts?.emphasis ? 600 : 400,
@@ -661,38 +691,6 @@ export default function TrendTables(props: {
       {text}
     </div>
   );
-
-  /** 页签的价差基准切换（分列价格明细）：无基准 + 本组在图上的全部产品；值 = 本组 mainKey */
-  const baselinePicker = (b: Block): JSX.Element | null => {
-    if (!props.baselineEditable || !props.onBaselineChange || b.g.series.length <= 1) return null;
-    const current = baseKeyOf(b.g);
-    const options = [
-      { value: '__none__', label: '无（只看价格）' },
-      ...b.g.series.map((s) => {
-        const sp = b.specByKey.get(s.key);
-        const name = productNameOf(s, sp);
-        return { value: s.key, label: [name, configCellText(sp?.romram, s.skuIds)].filter(Boolean).join(' ') };
-      }),
-    ];
-    return (
-      <ConfigProvider theme={filterBarTheme}>
-        <span data-testid="detail-baseline" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          <span style={{ fontSize: 12, color: color.mute }}>价差基准</span>
-          <Select
-            size="small"
-            aria-label={`价差基准 ${groupTitle(b)}`}
-            value={current ?? '__none__'}
-            options={options}
-            popupMatchSelectWidth={false}
-            showSearch
-            optionFilterProp="label"
-            onChange={(v) => props.onBaselineChange!(b.g.id, v === '__none__' ? null : String(v))}
-            style={{ minWidth: 250, width: 'auto', maxWidth: 'min(480px, 100%)' }}
-          />
-        </span>
-      </ConfigProvider>
-    );
-  };
 
   /** 前台 → 管理台「价格明细」的入口（2026-12-02 Eason：发现数据点异常时能简单跳过去确认修复，不喧宾夺主）：
    *  只对管理员/维护人员显示；参数 cc / industry / brand / model 由管理台合并页预设筛选；
@@ -730,23 +728,7 @@ export default function TrendTables(props: {
   const role = useRole();
   const canFix = hasAdminSurface() && canAccessAdmin(role);
 
-  /** 整行区块（组头 / 区块标题）：外层整行占位（阻断自动排布补位，底色/分隔线满行），
-   *  内层内容盒钉在左缘、横向滚动始终可见。ARIA：外层 = row、内层 = 跨全列的列头 */
-  const fullRow = (key: string, outer: CSSProperties, inner: JSX.Element) => (
-    <div key={key} role="row" style={{ gridColumn: '1 / -1', ...outer }}>
-      <div role="columnheader" aria-colspan={(freezeOnlyProd ? 2 : 3) + n} style={{ position: 'sticky', left: 0, width: 'max-content', maxWidth: '100%', zIndex: 3 }}>{inner}</div>
-    </div>
-  );
-
-  /** 区块标题行（产品价差 / 核心信息明细） */
-  const captionRow = (title: string, key: string) =>
-    fullRow(
-      key,
-      { background: color.canvas, borderBottom: `1px solid ${color.hairlineStrong}` },
-      <div style={{ padding: '6px 10px', fontSize: 13, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>{title}</div>,
-    );
-
-  /** 两个区块共用「产品 / 配置 / 类型 · 币种 / 时间列」，吸顶贴合滚动容器顶缘 */
+  /** 表头「产品 / 配置 / 类型 · 币种 / 时间列」，吸顶贴合滚动容器顶缘 */
   const headerRow = (gid: string, part: string): JSX.Element => {
     const typeHeader = `类型 · ${curCode}`;
     const stickyTopZ = part === 'detail' ? 5 : 4;
@@ -827,327 +809,249 @@ export default function TrendTables(props: {
     );
   };
 
-  /** 组表体：产品价差（标题 + 列头 + 基准行 + 对比行）+ 核心信息明细 */
-  const groupBody = (b: Block): JSX.Element => {
-    const diffRows = b.diffRows;
-    const detailSeries = b.base ? [b.base, ...b.g.series.filter((s) => s.key !== b.base!.key)] : b.g.series;
-    const hasDiff = b.base != null && diffRows.length > 0;
-    const mainMissingNote = b.g.mainKey != null && b.base == null && b.g.series.length > 0;
-    return (
-      <>
-        {mainMissingNote &&
-          fullRow(
-            `main-absent-${b.g.id}`,
-            { background: color.canvasSoft, borderBottom: `1px solid ${color.hairline}` },
-            <div style={{ padding: '6px 10px', fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}>
-              主分析产品在当前时间范围内无价格数据，暂不计算产品价差
-            </div>,
-          )}
-        {/* —— 产品价差：本组相对主分析产品；基准行展示主品各周实价作对照锚点 —— */}
-        {hasDiff && (
-          <>
-            {captionRow('产品价差', `cap-diff-${b.g.id}`)}
-            {headerRow(b.g.id, 'diff')}
-            {b.base != null && (
-              <div key={`d-${b.g.id}-base`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
-                {identityCells(b.base, b.specByKey, 1, `d-${b.g.id}-base`, true, false, `1px solid ${color.hairline}`)}
-                {typeCell('基准', true, `d-${b.g.id}-base-t`, { borderBottom: `1px solid ${color.hairline}` })}
-                {cols.map(({ bk, i }, ri) => {
-                  const pb = primaryValOf(b.base?.points[i]);
-                  const isLatest = ri === cols.length - 1;
-                  const isHighlighted = highlightSet?.has(bk.id) ?? false;
-                  return (
-                    <div
-                      key={`d-${b.g.id}-base-${bk.id}`}
-                      role="cell"
-                      style={{
-                        ...cell(timeColStart - 1 + ri, undefined, isLatest, isHighlighted),
-                        gridColumn: String(timeColStart + ri),
-                        justifyContent: 'flex-end',
-                        background: isHighlighted ? selectSoft : MAIN_TINT,
-                      }}
-                    >
-                      {pb != null ? (
-                        <span
-                          data-testid="diff-base-price"
-                          className="tnum"
-                          title={rrpOnly ? `基准 RRP（${curCode}）` : `基准折后价（${curCode}）`}
-                          style={{ fontSize: 12, fontWeight: 500, color: selectSoftInk, whiteSpace: 'nowrap' }}
-                        >
-                          {moneyPlain(pb, currency)}
-                        </span>
-                      ) : (
-                        emptyCell
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {diffRows.map((s, rowIdx) => {
-              const isLastDiff = rowIdx === diffRows.length - 1;
-              const diffBorder = isLastDiff ? BLOCK_BORDER : `1px solid ${color.hairline}`;
-              const rowName = productNameOf(s, b.specByKey.get(s.key));
+  /** 详情表体（2026-12-10 Eason）：移除产品价差与价差基准，支持分页签与合并视图共用一套纯明细表体 */
+  const detailEntriesBody = (scopeId: string, entries: readonly DetailEntry[]): JSX.Element => (
+    <>
+      {headerRow(scopeId, 'detail')}
+      {entries.map(({ s, g, specByKey }) => {
+        const p = `t-${scopeId}-${s.key}`;
+        const priceBg = color.canvasSoft;
+        const colPts = cols.map(({ bk, i }) => ptAtBucket(s, g, bk.id, i));
+        const hasOffer = colPts.some((pt) => Boolean(offerText(pt)));
+        const carriedBucketIds =
+          props.carrySingleGap === true && !rrpOnly && granularity === 'week'
+            ? new Set(
+                carriedWeekIdxs(s.points)
+                  .map((idx) => s.points[idx]?.bucketId)
+                  .filter((id): id is string => Boolean(id)),
+              )
+            : null;
+        const prevPriceByBucket = (bucketId: string): number | null => {
+          const idx = s.points.findIndex((pt) => pt.bucketId === bucketId);
+          return idx > 0 ? (s.points[idx - 1]?.price ?? null) : null;
+        };
+        type DetailRowKey = 'rrp' | 'price' | 'disc' | 'chan' | 'offer';
+        const visibleKeys: readonly DetailRowKey[] =
+          density === 'compact'
+            ? rrpOnly
+              ? ['rrp']
+              : ['price', 'disc']
+            : rrpOnly
+              ? (hasOffer ? ['rrp', 'chan', 'offer'] : ['rrp', 'chan'])
+              : hasOffer
+                ? ['rrp', 'price', 'disc', 'chan', 'offer']
+                : ['rrp', 'price', 'disc', 'chan'];
+        const span = visibleKeys.length;
+        const lastKey = visibleKeys[visibleKeys.length - 1];
+        const borderOf = (key: string) => (key === lastKey ? BLOCK_BORDER : INNER_BORDER);
+        const latestOrBg = (isLatest: boolean, rowBg?: string, isHighlighted?: boolean) =>
+          isHighlighted ? selectSoft : rowBg ?? (isLatest ? LATEST_CELL_BG : color.canvas);
+
+        const rrpRow = (
+          <div key={`${p}-row-rrp`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
+            {visibleKeys[0] === 'rrp' && identityCells(s, specByKey, span, p, true)}
+            {typeCell('RRP', `${p}-rrp`, { emphasis: rrpOnly, bg: rrpOnly ? priceBg : undefined, borderBottom: borderOf('rrp') })}
+            {cols.map(({ bk }, ri) => {
+              const pt = colPts[ri];
+              const isLatest = ri === cols.length - 1;
+              const isHighlighted = highlightSet?.has(bk.id) ?? false;
               return (
-                <div key={`d-${b.g.id}-${s.key}`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
-                  {identityCells(s, b.specByKey, 1, `d-${b.g.id}-${s.key}`, false, false, diffBorder)}
-                  {typeCell('价差', false, `d-${b.g.id}-${s.key}-t`, { borderBottom: diffBorder })}
-                  {cols.map(({ bk, i }, ri) => {
-                    const pa = primaryValOf(s.points[i]);
-                    const pb = primaryValOf(b.base?.points[i]);
-                    const d = pa != null && pb != null ? diffPct(pa, pb) : null;
-                    const tone = !d || d.text.startsWith('±') ? color.body : d.tone === 'rich' ? color.link : color.error;
-                    const isLatest = ri === cols.length - 1;
-                    const isHighlighted = highlightSet?.has(bk.id) ?? false;
-                    const absDiff = pa != null && pb != null ? pa - pb : null;
-                    const tipText =
-                      pa != null && pb != null && absDiff != null
-                        ? `${rowName} ${moneyPlain(pa, currency)} vs 基准 ${moneyPlain(pb, currency)}（${absDiff >= 0 ? '+' : '−'}${moneyPlain(Math.abs(absDiff), currency)} ${curCode}）`
-                        : undefined;
-                    return (
-                      <div
-                        key={`d-${b.g.id}-${s.key}-${bk.id}`}
-                        role="cell"
-                        className="tnum"
-                        title={tipText}
-                        style={{
-                          ...cell(timeColStart - 1 + ri, { borderBottom: isLastDiff ? BLOCK_BORDER : `1px solid ${color.hairline}` }, isLatest, isHighlighted),
-                          gridColumn: String(timeColStart + ri),
-                          justifyContent: 'flex-end',
-                          background: isHighlighted ? selectSoft : isLatest ? LATEST_CELL_BG : color.canvas,
-                          fontSize: 12,
-                          fontWeight: 600,
-                          color: tone,
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {d == null ? emptyCell : d.text}
-                      </div>
-                    );
-                  })}
+                <div key={`${p}-rrp-${bk.id}`} role="cell" style={{ ...cell(timeColStart - 1 + ri, { borderBottom: borderOf('rrp') }, isLatest, isHighlighted), gridColumn: String(timeColStart + ri), justifyContent: 'flex-end', background: latestOrBg(isLatest, rrpOnly ? priceBg : undefined, isHighlighted) }}>
+                  {pt?.rrp != null ? (
+                    <span className="tnum" title="RRP（官方建议零售价）" style={{ fontSize: 12, fontWeight: rrpOnly ? 600 : 400, color: rrpOnly ? color.ink : color.body, whiteSpace: 'nowrap' }}>
+                      {moneyPlain(pt.rrp, currency)}
+                    </span>
+                  ) : (
+                    emptyCell
+                  )}
                 </div>
               );
             })}
-            {/* 价差区与明细区之间的间隔 */}
-            <div aria-hidden style={{ gridColumn: '1 / -1', height: 14, background: color.canvas }} />
-          </>
-        )}
-        {/* 核心信息明细：按密度与是否有 offer 动态显隐行（导出始终保留全 5 行） */}
-        {captionRow(detailCaption, `cap-detail-${b.g.id}`)}
-        {headerRow(b.g.id, 'detail')}
-        {detailSeries.map((s) => {
-          const p = `t-${b.g.id}-${s.key}`;
-          const main = b.base != null && s.key === b.base.key;
-          const bg = main ? MAIN_TINT : undefined;
-          const priceBg = main ? selectSoft : color.canvasSoft;
-          const hasOffer = cols.some(({ i }) => Boolean(offerText(s.points[i])));
-          const carriedIdxs =
-            props.carrySingleGap === true && !rrpOnly && granularity === 'week'
-              ? new Set(carriedWeekIdxs(s.points))
-              : null;
-          type DetailRowKey = 'rrp' | 'price' | 'disc' | 'chan' | 'offer';
-          const visibleKeys: readonly DetailRowKey[] =
-            density === 'compact'
-              ? rrpOnly
-                ? ['rrp']
-                : ['price', 'disc']
-              : rrpOnly
-                ? (hasOffer ? ['rrp', 'chan', 'offer'] : ['rrp', 'chan'])
-                : hasOffer
-                  ? ['rrp', 'price', 'disc', 'chan', 'offer']
-                  : ['rrp', 'price', 'disc', 'chan'];
-          const span = visibleKeys.length;
-          const lastKey = visibleKeys[visibleKeys.length - 1];
-          const borderOf = (key: string) => (key === lastKey ? BLOCK_BORDER : INNER_BORDER);
-          const latestOrBg = (isLatest: boolean, rowBg?: string, isHighlighted?: boolean) =>
-            isHighlighted ? selectSoft : rowBg ?? (isLatest ? LATEST_CELL_BG : color.canvas);
-
-          const rrpRow = (
-            <div key={`${p}-row-rrp`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
-              {visibleKeys[0] === 'rrp' && identityCells(s, b.specByKey, span, p, main, true)}
-              {typeCell('RRP', main, `${p}-rrp`, { emphasis: rrpOnly, bg: rrpOnly ? priceBg : undefined, borderBottom: borderOf('rrp') })}
-              {cols.map(({ bk, i }, ri) => {
-                const pt = s.points[i];
-                const isLatest = ri === cols.length - 1;
-                const isHighlighted = highlightSet?.has(bk.id) ?? false;
-                return (
-                  <div key={`${p}-rrp-${bk.id}`} role="cell" style={{ ...cell(timeColStart - 1 + ri, { borderBottom: borderOf('rrp') }, isLatest, isHighlighted), gridColumn: String(timeColStart + ri), justifyContent: 'flex-end', background: latestOrBg(isLatest, rrpOnly ? priceBg : bg, isHighlighted) }}>
-                    {pt?.rrp != null ? (
-                      <span className="tnum" title="RRP（官方建议零售价）" style={{ fontSize: 12, fontWeight: rrpOnly ? 600 : 400, color: rrpOnly ? color.ink : color.body, whiteSpace: 'nowrap' }}>
-                        {moneyPlain(pt.rrp, currency)}
-                      </span>
+          </div>
+        );
+        const priceRow = (
+          <div key={`${p}-row-price`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
+            {visibleKeys[0] === 'price' && identityCells(s, specByKey, span, p, true)}
+            {typeCell('折后价', `${p}-price`, { emphasis: true, bg: priceBg, borderBottom: borderOf('price') })}
+            {cols.map(({ bk }, ri) => {
+              const pt = colPts[ri];
+              const isLatest = ri === cols.length - 1;
+              const isHighlighted = highlightSet?.has(bk.id) ?? false;
+              const priceStr = pt?.price != null ? moneyPlain(pt.price, currency) : '';
+              const carriedPrice = carriedBucketIds?.has(bk.id) ? prevPriceByBucket(bk.id) : null;
+              return (
+                <div
+                  key={`${p}-price-${bk.id}`}
+                  role="cell"
+                  style={{
+                    ...cell(timeColStart - 1 + ri, { borderBottom: borderOf('price') }, isLatest, isHighlighted),
+                    gridColumn: String(timeColStart + ri),
+                    justifyContent: 'flex-end',
+                    background: isHighlighted ? selectSoft : priceBg,
+                  }}
+                >
+                  {pt?.price != null ? (
+                    <span className="tnum" style={{ fontSize: 12, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
+                      {priceStr}
+                    </span>
+                  ) : carriedPrice != null ? (
+                    <span
+                      className="tnum"
+                      data-carried-cell="true"
+                      title="该周缺采，沿用上一周价格展示（不参与涨跌与极值计算）"
+                      style={{ fontSize: 12, fontWeight: 400, color: color.mute, whiteSpace: 'nowrap' }}
+                    >
+                      {moneyPlain(carriedPrice, currency)}{' '}
+                      <span style={{ fontSize: 10 }}>(沿用)</span>
+                    </span>
+                  ) : (
+                    emptyCell
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+        const discRow = (
+          <div key={`${p}-row-disc`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
+            {typeCell('折扣率', `${p}-disc`, { borderBottom: borderOf('disc') })}
+            {cols.map(({ bk }, ri) => {
+              const disc = discountOf(colPts[ri]);
+              const isLatest = ri === cols.length - 1;
+              const isHighlighted = highlightSet?.has(bk.id) ?? false;
+              return (
+                <div key={`${p}-disc-${bk.id}`} role="cell" style={{ ...cell(timeColStart - 1 + ri, { borderBottom: borderOf('disc') }, isLatest, isHighlighted), gridColumn: String(timeColStart + ri), justifyContent: 'flex-end', background: latestOrBg(isLatest, undefined, isHighlighted) }}>
+                  {disc != null ? (
+                    // 「需要留意」= 深折扣 ≥ 15% 或高于 RRP——与徽章 / 悬停卡同一口径
+                    <span className="tnum" style={{ fontSize: 12, color: discountBadgeOf(disc).warn ? color.attentionInk : color.body, whiteSpace: 'nowrap' }}>
+                      {fmtPct(disc)}
+                    </span>
+                  ) : (
+                    emptyCell
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+        const chanRow = (
+          <div key={`${p}-row-chan`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
+            {typeCell('平台', `${p}-chan`, { borderBottom: borderOf('chan') })}
+            {cols.map(({ bk }, ri) => {
+              const pt = colPts[ri];
+              const plat = pt?.platform ?? pt?.channelName ?? null;
+              const chanLink = safeHttpUrl(pt?.url);
+              const isLatest = ri === cols.length - 1;
+              const isHighlighted = highlightSet?.has(bk.id) ?? false;
+              return (
+                <div key={`${p}-chan-${bk.id}`} role="cell" style={{ ...cell(timeColStart - 1 + ri, { borderBottom: borderOf('chan') }, isLatest, isHighlighted), gridColumn: String(timeColStart + ri), background: latestOrBg(isLatest, undefined, isHighlighted), minWidth: 0, overflow: 'hidden' }}>
+                  {plat ? (
+                    chanLink ? (
+                      <a
+                        href={chanLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={`取数平台：${plat} · 点击打开商品链接`}
+                        style={{ fontSize: 11, color: color.link, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'block', maxWidth: '100%', textDecoration: 'none' }}
+                      >
+                        {plat}
+                      </a>
                     ) : (
-                      emptyCell
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          );
-          const priceRow = (
-            <div key={`${p}-row-price`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
-              {visibleKeys[0] === 'price' && identityCells(s, b.specByKey, span, p, main, true)}
-              {typeCell('折后价', main, `${p}-price`, { emphasis: true, bg: priceBg, borderBottom: borderOf('price') })}
-              {cols.map(({ bk, i }, ri) => {
-                const pt = s.points[i];
-                const isLatest = ri === cols.length - 1;
-                const isHighlighted = highlightSet?.has(bk.id) ?? false;
-                const priceStr = pt?.price != null ? moneyPlain(pt.price, currency) : '';
-                return (
-                  <div
-                    key={`${p}-price-${bk.id}`}
-                    role="cell"
-                    style={{
-                      ...cell(timeColStart - 1 + ri, { borderBottom: borderOf('price') }, isLatest, isHighlighted),
-                      gridColumn: String(timeColStart + ri),
-                      justifyContent: 'flex-end',
-                      background: isHighlighted ? selectSoft : priceBg,
-                    }}
-                  >
-                    {pt?.price != null ? (
-                      <span className="tnum" style={{ fontSize: 12, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
-                        {priceStr}
-                      </span>
-                    ) : carriedIdxs?.has(i) && s.points[i - 1]?.price != null ? (
                       <span
-                        className="tnum"
-                        data-carried-cell="true"
-                        title="该周缺采，沿用上一周价格展示（不参与价差、涨跌与极值计算）"
-                        style={{ fontSize: 12, fontWeight: 400, color: color.mute, whiteSpace: 'nowrap' }}
+                        title={`取数平台：${plat}`}
+                        style={{ fontSize: 11, color: color.body, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'block', maxWidth: '100%' }}
                       >
-                        {moneyPlain(s.points[i - 1].price!, currency)}{' '}
-                        <span style={{ fontSize: 10 }}>(沿用)</span>
+                        {plat}
                       </span>
-                    ) : (
-                      emptyCell
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          );
-          const discRow = (
-            <div key={`${p}-row-disc`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
-              {typeCell('折扣率', main, `${p}-disc`, { borderBottom: borderOf('disc') })}
-              {cols.map(({ bk, i }, ri) => {
-                const disc = discountOf(s.points[i]);
-                const isLatest = ri === cols.length - 1;
-                const isHighlighted = highlightSet?.has(bk.id) ?? false;
-                return (
-                  <div key={`${p}-disc-${bk.id}`} role="cell" style={{ ...cell(timeColStart - 1 + ri, { borderBottom: borderOf('disc') }, isLatest, isHighlighted), gridColumn: String(timeColStart + ri), justifyContent: 'flex-end', background: latestOrBg(isLatest, bg, isHighlighted) }}>
-                    {disc != null ? (
-                      // 「需要留意」= 深折扣 ≥ 15% 或高于 RRP——与徽章 / 悬停卡同一口径
-                      <span className="tnum" style={{ fontSize: 12, color: discountBadgeOf(disc).warn ? color.attentionInk : color.body, whiteSpace: 'nowrap' }}>
-                        {fmtPct(disc)}
-                      </span>
-                    ) : (
-                      emptyCell
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          );
-          const chanRow = (
-            <div key={`${p}-row-chan`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
-              {typeCell('平台', main, `${p}-chan`, { borderBottom: borderOf('chan') })}
-              {cols.map(({ bk, i }, ri) => {
-                const pt = s.points[i];
-                const plat = pt?.platform ?? pt?.channelName ?? null;
-                const chanLink = safeHttpUrl(pt?.url);
-                const isLatest = ri === cols.length - 1;
-                const isHighlighted = highlightSet?.has(bk.id) ?? false;
-                return (
-                  <div key={`${p}-chan-${bk.id}`} role="cell" style={{ ...cell(timeColStart - 1 + ri, { borderBottom: borderOf('chan') }, isLatest, isHighlighted), gridColumn: String(timeColStart + ri), background: latestOrBg(isLatest, bg, isHighlighted), minWidth: 0, overflow: 'hidden' }}>
-                    {plat ? (
-                      chanLink ? (
-                        <a
-                          href={chanLink}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title={`取数平台：${plat} · 点击打开商品链接`}
-                          style={{ fontSize: 11, color: color.link, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'block', maxWidth: '100%', textDecoration: 'none' }}
-                        >
-                          {plat}
-                        </a>
-                      ) : (
-                        <span
-                          title={`取数平台：${plat}`}
-                          style={{ fontSize: 11, color: color.body, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'block', maxWidth: '100%' }}
-                        >
-                          {plat}
-                        </span>
-                      )
-                    ) : (
-                      emptyCell
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          );
-          const offerRow = (
-            <div key={`${p}-row-offer`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
-              {typeCell('offer', main, `${p}-offer`, { borderBottom: borderOf('offer') })}
-              {cols.map(({ bk, i }, ri) => {
-                const text = offerText(s.points[i]);
-                const isLatest = ri === cols.length - 1;
-                const isHighlighted = highlightSet?.has(bk.id) ?? false;
-                return (
-                  <div key={`${p}-offer-${bk.id}`} role="cell" style={{ ...cell(timeColStart - 1 + ri, { borderBottom: borderOf('offer') }, isLatest, isHighlighted), gridColumn: String(timeColStart + ri), alignItems: 'flex-start', background: latestOrBg(isLatest, bg, isHighlighted) }}>
-                    {text ? (
-                      <Tooltip
-                        styles={{ root: { maxWidth: 360 } }}
-                        title={
-                          text.includes('；') ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                              {text.split('；').filter(Boolean).map((clause, ci) => (
-                                <div key={ci}>{clause}</div>
-                              ))}
-                            </div>
-                          ) : (
-                            text
-                          )
-                        }
+                    )
+                  ) : (
+                    emptyCell
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+        const offerRow = (
+          <div key={`${p}-row-offer`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
+            {typeCell('offer', `${p}-offer`, { borderBottom: borderOf('offer') })}
+            {cols.map(({ bk }, ri) => {
+              const text = offerText(colPts[ri]);
+              const isLatest = ri === cols.length - 1;
+              const isHighlighted = highlightSet?.has(bk.id) ?? false;
+              return (
+                <div
+                  key={`${p}-offer-${bk.id}`}
+                  role="cell"
+                  data-testid="detail-offer-cell"
+                  style={{
+                    ...cell(timeColStart - 1 + ri, { borderBottom: borderOf('offer'), padding: '6px 8px', minHeight: 44 }, isLatest, isHighlighted),
+                    gridColumn: String(timeColStart + ri),
+                    alignItems: 'flex-start',
+                    background: latestOrBg(isLatest, undefined, isHighlighted),
+                  }}
+                >
+                  {text ? (
+                    <Tooltip
+                      styles={{ root: { maxWidth: 360 } }}
+                      title={
+                        text.includes('；') ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                            {text.split('；').filter(Boolean).map((clause, ci) => (
+                              <div key={ci}>{clause}</div>
+                            ))}
+                          </div>
+                        ) : (
+                          text
+                        )
+                      }
+                    >
+                      <span
+                        data-testid="detail-offer-text"
+                        style={{
+                          fontSize: 10.5,
+                          lineHeight: '15px',
+                          color: color.body,
+                          wordBreak: 'break-word',
+                          whiteSpace: 'normal',
+                          display: '-webkit-box',
+                          WebkitLineClamp: 8,
+                          WebkitBoxOrient: 'vertical',
+                          overflow: 'hidden',
+                        }}
                       >
-                        <span
-                          style={{
-                            fontSize: 10,
-                            lineHeight: '13px',
-                            color: color.body,
-                            wordBreak: 'break-word',
-                            whiteSpace: 'normal',
-                            display: '-webkit-box',
-                            WebkitLineClamp: 2,
-                            WebkitBoxOrient: 'vertical',
-                            overflow: 'hidden',
-                          }}
-                        >
-                          {text}
-                        </span>
-                      </Tooltip>
-                    ) : (
-                      emptyCell
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          );
-          const rowByKey = {
-            rrp: rrpRow,
-            price: priceRow,
-            disc: discRow,
-            chan: chanRow,
-            offer: offerRow,
-          } as const;
-          return (
-            <div key={p} className="lpl-tt-prod-block" style={{ display: 'contents' }}>
-              {visibleKeys.map((k) => rowByKey[k])}
-            </div>
-          );
-        })}
-      </>
+                        {text}
+                      </span>
+                    </Tooltip>
+                  ) : (
+                    emptyCell
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+        const rowByKey = {
+          rrp: rrpRow,
+          price: priceRow,
+          disc: discRow,
+          chan: chanRow,
+          offer: offerRow,
+        } as const;
+        return (
+          <div key={p} className="lpl-tt-prod-block" style={{ display: 'contents' }}>
+            {visibleKeys.map((k) => rowByKey[k])}
+          </div>
+        );
+      })}
+    </>
+  );
+
+  const groupBody = (b: Block): JSX.Element => {
+    const detailSeries = b.base ? [b.base, ...b.g.series.filter((s) => s.key !== b.base!.key)] : b.g.series;
+    return detailEntriesBody(
+      b.g.id,
+      detailSeries.map((s) => ({ s, g: b.g, specByKey: b.specByKey })),
     );
   };
 
@@ -1191,6 +1095,21 @@ export default function TrendTables(props: {
           </span>
         )}
         <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {multi && (
+            <ConfigProvider theme={filterBarTheme}>
+              <Segmented
+                size="small"
+                aria-label="明细展示方式"
+                data-testid="detail-layout-toggle"
+                value={detailLayout}
+                onChange={(v) => setDetailLayout(v as 'tabs' | 'merged')}
+                options={[
+                  { label: '分页签', value: 'tabs' },
+                  { label: '合并视图', value: 'merged' },
+                ]}
+              />
+            </ConfigProvider>
+          )}
           <ConfigProvider theme={filterBarTheme}>
             <Segmented
               size="small"
@@ -1211,6 +1130,7 @@ export default function TrendTables(props: {
               onClick={() => {
                 const el = scrollRef.current;
                 if (!el) return;
+                userScrolledHorizRef.current = false;
                 if (typeof el.scrollTo === 'function') el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' });
                 else el.scrollLeft = el.scrollWidth;
               }}
@@ -1218,7 +1138,7 @@ export default function TrendTables(props: {
               最新周 →
             </Button>
           )}
-          <Tooltip title={hasDiffAny ? '导出 Excel（价差、明细两个 sheet），含全部产品组与当前时间范围' : '导出 Excel（明细 sheet），含全部产品组与当前时间范围'}>
+          <Tooltip title="导出 Excel（明细 sheet），含全部产品与当前时间范围">
             <Button size="small" icon={<DownloadOutlined />} onClick={onExport} data-testid="export-detail-xlsx">
               {exported ? '已导出' : '导出 Excel'}
             </Button>
@@ -1230,12 +1150,11 @@ export default function TrendTables(props: {
               </a>
             </Tooltip>
           )}
-          {active && viewBlocks.length < 2 && baselinePicker(active)}
         </span>
       </div>
 
-      {/* 组别页签：横向可滚动条，基准下拉外置右侧不随页签滑走 */}
-      {viewBlocks.length >= 2 && active != null && (
+      {/* 组别页签：分页签模式下展示，合并视图直接平铺所有产品 */}
+      {!isMerged && viewBlocks.length >= 2 && active != null && (
         <div style={{ display: 'flex', alignItems: 'flex-end', gap: 12, marginBottom: 12, borderBottom: `1px solid ${color.hairline}` }}>
           <div
             role="tablist"
@@ -1289,15 +1208,14 @@ export default function TrendTables(props: {
               );
             })}
           </div>
-          {active && baselinePicker(active) && <span style={{ flexShrink: 0, paddingBottom: 6 }}>{baselinePicker(active)}</span>}
         </div>
       )}
 
-      {/* 双向滚动容器：放宽最大高度，减少双层滚动条陷阱 */}
+      {/* 双向滚动容器：默认滚至最右（最新周），放宽最大高度 */}
       <div
         ref={scrollRef}
         data-testid="trend-table-scroll"
-        onScroll={syncScrollState}
+        onScroll={onContainerScroll}
         style={{
           overflowX: 'auto',
           overflowY: 'auto',
@@ -1307,9 +1225,9 @@ export default function TrendTables(props: {
           paddingBottom: 2,
         }}
       >
-        {active != null && (
+        {(isMerged ? mergedEntries.length > 0 : active != null) && (
           <div role="table" aria-label={title} style={{ display: 'grid', gridTemplateColumns: gridCols, gridAutoFlow: 'row dense', minWidth: frozenW + n * W_TIME, alignItems: 'stretch' }}>
-            {groupBody(active)}
+            {isMerged ? detailEntriesBody('merged', mergedEntries) : groupBody(active!)}
           </div>
         )}
         {viewBlocks.length === 0 && (

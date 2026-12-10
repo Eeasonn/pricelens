@@ -7,16 +7,17 @@
 // 局部决策见 .impeccable/surfaces/login-gate.md。
 // ============================================================
 import { useEffect, useState, type ReactNode } from 'react';
-import { Alert, Button, Form, Input, Spin } from 'antd';
+import { Alert, Button, Divider, Form, Input, Spin } from 'antd';
 import { BRAND_NAME, default as PriceAgentMark } from '../components/PriceAgentMark';
 import { color, font, fontSize, radius, shadow, space } from '../theme/tokens';
+import { isDataToolOnly } from '../appSurface';
 import { canAccessAdmin } from '../access/role';
 import { isServiceMode } from '../data/serviceMode';
 import { dataMeta } from '../data';
 import { ensureServerPackLoaded } from '../data/bootstrap';
 import { getLoadedPackScope } from '../data/packScope';
 import { switchServerPackScope } from '../data/switchPackScope';
-import { AUTH_RECHECK_MS, currentSession, login, recheckServerSession, useAuthSession } from './session';
+import { AUTH_RECHECK_MS, currentSession, login, loginAsGuest, recheckServerSession, useAuthSession } from './session';
 
 /** 静态模式到期复查间隔 */
 const STATIC_RECHECK_MS = 60_000;
@@ -29,7 +30,9 @@ interface LoginFormValues {
 function LoginForm() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [guestBusy, setGuestBusy] = useState(false);
   const staticMode = !isServiceMode();
+  const dataToolOnly = isDataToolOnly();
   useEffect(() => {
     document.title = `登录 · ${BRAND_NAME}`;
   }, []);
@@ -39,6 +42,14 @@ function LoginForm() {
     setError(null);
     const r = await login(values.account, values.password);
     setBusy(false);
+    if (!r.ok) setError(r.error);
+  };
+
+  const enterAsGuest = async (): Promise<void> => {
+    setGuestBusy(true);
+    setError(null);
+    const r = await loginAsGuest();
+    setGuestBusy(false);
     if (!r.ok) setError(r.error);
   };
 
@@ -79,24 +90,44 @@ function LoginForm() {
           </h1>
         </div>
         <p style={{ margin: `${space.xs}px 0 ${space.lg}px`, fontSize: fontSize.bodySm, lineHeight: '20px', color: color.mute }}>
-          登录后进入价格情报工作台
+          {dataToolOnly ? '管理员登录后进入数据配置与处理工具' : '价格走势看板支持访客直接访问；数据管理需管理员登录'}
         </p>
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: space.md }} />}
         <Form<LoginFormValues> layout="vertical" requiredMark={false} onFinish={(v) => void finish(v)} autoComplete="on">
           <Form.Item label="账号" name="account" rules={[{ required: true, whitespace: true, message: '请输入账号' }]}>
-            <Input autoFocus autoComplete="username" placeholder="请输入账号" size="large" />
+            <Input autoFocus autoComplete="username" placeholder="请输入管理员账号" size="large" />
           </Form.Item>
           <Form.Item label="密码" name="password" rules={[{ required: true, message: '请输入密码' }]}>
             <Input.Password autoComplete="current-password" placeholder="请输入密码" size="large" />
           </Form.Item>
-          <Button type="primary" htmlType="submit" block size="large" loading={busy}>
-            登录
+          <Button type="primary" htmlType="submit" block size="large" loading={busy} disabled={guestBusy}>
+            管理员登录
           </Button>
         </Form>
+        {!dataToolOnly && (
+          <>
+            <Divider plain style={{ margin: `${space.md}px 0`, fontSize: fontSize.caption, color: color.mute }}>
+              或
+            </Divider>
+            <Button
+              type="default"
+              block
+              size="large"
+              data-testid="login-guest-btn"
+              loading={guestBusy}
+              disabled={busy}
+              onClick={() => void enterAsGuest()}
+            >
+              以访客身份直接访问
+            </Button>
+          </>
+        )}
         <p data-testid="login-footnote" style={{ margin: `${space.md}px 0 0`, fontSize: fontSize.caption, lineHeight: '16px', color: color.mute }}>
           {staticMode
-            ? '在线预览版仅提供只读访问；编辑维护数据请使用内网服务器版。'
-            : '账号由服务器管理；退出或会话失效后需重新登录。'}
+            ? '在线预览版仅提供只读访问；访客可直接浏览价格走势看板。'
+            : dataToolOnly
+              ? '数据配置与处理工具仅限管理员或数据维护账号登录。'
+              : '访客可直接浏览看板（只读）；数据管理与发布需使用管理员账号登录。'}
         </p>
       </section>
     </main>

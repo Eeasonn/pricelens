@@ -311,6 +311,26 @@ class Auth:
                     else:
                         self._inflight_fails[k] -= 1
 
+    def login_guest(self):
+        """访客免密只读会话：不查 accounts.json，仅授予 viewer 角色（可浏览看板，管理台接口一律 403，禁止改密）。"""
+        with self.lock:
+            now_ts = time.time()
+            expired = [tok for tok, s in self.sessions.items() if s['expires'] < now_ts]
+            for tok in expired:
+                self.sessions.pop(tok, None)
+            if len(self.sessions) >= 2000:
+                oldest_toks = sorted(self.sessions, key=lambda t: self.sessions[t].get('createdAt', 0))
+                for tok in oldest_toks[:len(self.sessions) - 1999]:
+                    self.sessions.pop(tok, None)
+            token = secrets.token_urlsafe(32)
+            info = {'user': '访客', 'role': 'viewer', 'guest': True}
+            self.sessions[token] = {
+                **info,
+                'expires': now_ts + SESSION_TTL,
+                'createdAt': now_ts,
+            }
+        return token, info
+
     def session(self, token):
         if not token:
             return None
@@ -326,6 +346,8 @@ class Auth:
             if s['expires'] < now_ts:
                 self.sessions.pop(token, None)
                 return None
+            if s.get('guest'):
+                return {'user': s['user'], 'role': 'viewer', 'guest': True}
             has_non_empty_cache = isinstance(self._acct_cache, dict) and bool(self._acct_cache)
             prev_ts = self._acct_ts
             if self._acct_cache is None or (now_mono - self._acct_ts) > 5.0:
