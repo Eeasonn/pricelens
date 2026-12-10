@@ -106,12 +106,18 @@ describe('TrendTables · 纯价格明细 / 分页签与合并视图 / offer 增�
         title="价格明细"
       />,
     );
-    const offerLines = screen.getAllByTestId('detail-offer-line').map((el) => el.textContent);
-    expect(offerLines).toEqual([
+    const lineEls = screen.getAllByTestId('detail-offer-line');
+    expect(lineEls.map((el) => el.textContent)).toEqual([
       '是否绑赠：是',
       '分期：12期免息，每月 JPY 6,317 起',
       '促销权益：-9%；亚马逊积分 498pt（1%）；奖励：购买 GT7 Pro 领取免费商品；网络通讯商更换优惠最高可节省 JPY20,000',
     ]);
+    for (const el of lineEls) {
+      expect(el.style.overflow).not.toBe('hidden');
+      expect(el.style.textOverflow).not.toBe('ellipsis');
+      const strong = el.querySelector('strong');
+      expect(strong?.style.fontWeight).toBe('600');
+    }
     const offerCell = screen.getAllByTestId('detail-offer-cell')[0];
     expect(offerCell.style.minHeight).toBe('44px');
   });

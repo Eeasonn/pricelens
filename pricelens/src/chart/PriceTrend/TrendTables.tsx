@@ -1025,14 +1025,11 @@ export default function TrendTables(props: {
                               lineHeight: '15px',
                               color: color.body,
                               wordBreak: 'break-word',
+                              overflowWrap: 'anywhere',
                               whiteSpace: 'normal',
-                              display: '-webkit-box',
-                              WebkitLineClamp: it.kind === 'discount' ? 6 : 3,
-                              WebkitBoxOrient: 'vertical',
-                              overflow: 'hidden',
                             }}
                           >
-                            <span style={{ color: color.mute, fontWeight: 500 }}>{it.label}：</span>
+                            <strong style={{ color: color.ink, fontWeight: 600 }}>{it.label}：</strong>
                             <span>{it.detail || it.text}</span>
                           </div>
                         ))}

@@ -118,7 +118,7 @@ describe('OfferPopover 退场 + 权益直接完整呈现于产品小浮窗', () 
     }
   });
 
-  it('底部小卡（tipBand="bottom"）开启促销权益后在专属「促销权益」区按「是否绑赠：/ 分期：/ 促销权益：」分条展示，宽卡左右双栏、窄卡上下两段', async () => {
+  it('底部小卡（tipBand="bottom"）开启促销权益后在对应产品下方以淡底色单行流式展示，关键字加粗且不截断', async () => {
     const series: Series[] = [
       {
         key: 'own-mate-x6__12+512',
@@ -165,7 +165,7 @@ describe('OfferPopover 退场 + 权益直接完整呈现于产品小浮窗', () 
         channelBadge: null,
       },
     ];
-    // 1) 开启 enableOffer + 宽卡（默认 mock 宽度 ≥ 680 → side 左右双栏）
+    // 1) 开启 enableOffer → 不分栏，直接在对应产品下方以淡底色单行流式呈现，关键字加粗
     const { container, rerender } = render(
       <Chart
         series={series}
@@ -184,16 +184,21 @@ describe('OfferPopover 退场 + 权益直接完整呈现于产品小浮窗', () 
       /> as ReactElement,
     );
     await waitForGeom(container);
-    const section = screen.getByTestId('tip-offer-section');
-    expect(section.getAttribute('data-layout')).toBe('side');
-    const rowTexts = screen.getAllByTestId('tip-offer-row').map((el) => el.textContent);
-    expect(rowTexts).toEqual([
+    expect(screen.queryByTestId('tip-offer-section')).toBeNull();
+    const offerBlock = screen.getByTestId('tip-offer-block');
+    expect(offerBlock.style.background).toBeTruthy();
+    const rowEls = screen.getAllByTestId('tip-offer-row');
+    expect(rowEls.map((el) => el.tagName)).toEqual(['SPAN', 'SPAN', 'SPAN']);
+    expect(rowEls.map((el) => el.textContent)).toEqual([
       '是否绑赠：是',
       `分期：${LONG_INSTALLMENT}`,
       `促销权益：${LONG_DISCOUNT}`,
     ]);
+    for (const el of rowEls) {
+      expect(el.querySelector('strong')?.style.fontWeight).toBe('600');
+    }
 
-    // 2) 关闭 enableOffer → 底部小卡不渲染促销权益分区
+    // 2) 关闭 enableOffer → 底部小卡不渲染促销权益块
     rerender(
       <Chart
         series={series}
@@ -211,6 +216,6 @@ describe('OfferPopover 退场 + 权益直接完整呈现于产品小浮窗', () 
         crosshairIdx={0}
       /> as ReactElement,
     );
-    expect(screen.queryByTestId('tip-offer-section')).toBeNull();
+    expect(screen.queryByTestId('tip-offer-block')).toBeNull();
   });
 });

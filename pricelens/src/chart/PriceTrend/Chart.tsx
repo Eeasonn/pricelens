@@ -1270,6 +1270,7 @@ export default function Chart(props: ChartProps) {
 
   // ---- 第118轮：拖选时间段的 window 级监听（拖出图面仍跟手；松手处提交/清除）----
   const suppressClickRef = useRef(false);
+  const lastClearedSingleRef = useRef<{ idx: number; ts: number } | null>(null);
   const geomRef = useRef<Geom | null>(null);
   geomRef.current = geom;
   useEffect(() => {
@@ -1331,7 +1332,13 @@ export default function Chart(props: ChartProps) {
       }
       if (!st.moved) {
         // 点击（未越过拖动阈值）：新建路径下已有高亮 = 清除；点拖柄/胶囊不动
-        if (st.kind === 'new' && committedBrushRef.current) onBrushChangeRef.current?.(null, true);
+        if (st.kind === 'new' && committedBrushRef.current) {
+          const cur = committedBrushRef.current;
+          if (cur[0] === cur[1]) {
+            lastClearedSingleRef.current = { idx: cur[0], ts: Date.now() };
+          }
+          onBrushChangeRef.current?.(null, true);
+        }
         return;
       }
       onBrushChangeRef.current?.([Math.min(st.a, st.b), Math.max(st.a, st.b)], true);
@@ -1570,10 +1577,10 @@ export default function Chart(props: ChartProps) {
     }
     const hit = locate(e);
     const el = wrapRef.current;
-    // 2026-12-10 Eason：区间框选激活态下，鼠标在图内移动不再触发单周悬停数值变动与十字线跟随
+    // 2026-12-10 Eason：区间框选 / 单周固定激活态下，鼠标在图内移动不再触发悬停数值变动与十字线跟随
     const committed = committedBrushRef.current;
     const rangeLockedHere = Boolean(
-      committed && committed[1] > committed[0] && !brushDragRef.current && props.fixMode !== true,
+      committed && committed[1] >= committed[0] && !brushDragRef.current && props.fixMode !== true,
     );
     if (rangeLockedHere) {
       if (hoverIdx != null || hoverY != null) clearHover();
@@ -1660,6 +1667,21 @@ export default function Chart(props: ChartProps) {
         props.onDrill(bestKey, series[0].points[hit.idx].bucketId);
       }
     }
+  };
+
+  // ---- 2026-12-11 Eason：在时间线竖线上双击 → 只选中该周（[idx, idx]），固定底部卡片 ----
+  const onPlotDoubleClick = (e: ReactMouseEvent<HTMLDivElement>): void => {
+    if (e.button !== 0 || !brushEnabled || !geom || props.fixMode === true) return;
+    if ((e.target as Element | null)?.closest?.('button, a, input, [role="menu"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [data-ruler-handle], [data-testid="range-summary-card"], .ant-popover, [data-testid="promo-event-card"]')) return;
+    const hit = locate(e);
+    if (!hit || hit.my < gridTop) return;
+    const prevCleared = lastClearedSingleRef.current;
+    lastClearedSingleRef.current = null;
+    if (prevCleared && prevCleared.idx === hit.idx && Date.now() - prevCleared.ts < 450) {
+      return;
+    }
+    clearHover();
+    onBrushChangeRef.current?.([hit.idx, hit.idx], true);
   };
 
   // ---- 第118轮：图内按下开始拖选（绘图区内起手；图顶工具行不触发）----
@@ -1827,6 +1849,17 @@ export default function Chart(props: ChartProps) {
       color: s.color,
     }));
   };
+  const anyPriceInRange = useMemo(() => {
+    if (!rangeActive) return false;
+    for (const s of series) {
+      for (let i = rangeLo; i <= rangeHi; i += 1) {
+        const v = primaryPriceOf(s.points[i], priceTypes);
+        if (v != null && v > 0) return true;
+      }
+    }
+    return false;
+  }, [rangeActive, series, rangeLo, rangeHi, priceTypes]);
+
   const rulerTarget =
     props.rangeRuler === false ? null
     : (activeRulerKey != null ? series.find((s) => s.key === activeRulerKey) : undefined)
@@ -2153,6 +2186,7 @@ export default function Chart(props: ChartProps) {
       onMouseLeave={onMouseLeave}
       onMouseDown={onBrushMouseDown}
       onClick={onClick}
+      onDoubleClick={onPlotDoubleClick}
     >
       {/* 背景带层（canvas 之下，第三十五轮：点击锁定的灰色列背景已删，只留大促带。
           第一百九十轮追补：预警事件焦点带与 promoBands 同通路着色，蓝色系区分档期语义） */}
@@ -3330,8 +3364,13 @@ export default function Chart(props: ChartProps) {
                 </div>
               );
             }
-            // 列顶带（58-A）：未悬停 = 窗口内最新一桶；悬停 = 悬停列（或外部联动列）——卡片不动，只换数字
-            const ti = tipBandOn ? (tipIdx != null && tipIdx < geom.n ? tipIdx : geom.n - 1) : tipIdx!;
+            // 列顶/底部带（58-A + 2026-12-11 单周双击固定）：若双击固定了单周，则卡片恒停在该周；
+            // 否则未悬停 = 窗口内最新一桶，悬停 = 悬停列（或外部联动列）
+            const singlePinnedIdx =
+              rangeActive && rangeLo === rangeHi && brushDragRef.current?.moved !== true ? rangeLo : null;
+            const ti = tipBandOn
+              ? (singlePinnedIdx != null ? singlePinnedIdx : tipIdx != null && tipIdx < geom.n ? tipIdx : geom.n - 1)
+              : tipIdx!;
             // 「缺周沿用」（2026-11-28）：该周缺采但被沿用上一周价格 → 行照出（价格 = 上一周）
             // 并标「沿用」；沿用值不是实采，不参与环比 / 折扣率 / 价差等派生读数；
             // 列顶带模式下有采数/沿用数在前按价格降序，同列内当周缺采款附在末尾标灰「—」，避免列顶卡平白少行留白
@@ -3418,6 +3457,7 @@ export default function Chart(props: ChartProps) {
               const emptyCard = (
                 <div
                   data-testid={tipBandBottomOn ? 'tip-bottom-card' : 'tip-top-card'}
+                  data-pinned={singlePinnedIdx != null ? 'true' : undefined}
                   style={{
                     position: 'relative',
                     boxSizing: 'border-box',
@@ -3425,16 +3465,45 @@ export default function Chart(props: ChartProps) {
                     height: tipBandBottomOn ? 'auto' : tipCardH,
                     overflow: tipBandBottomOn ? 'visible' : 'hidden',
                     background: color.canvas,
-                    border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`,
+                    border: `1px solid ${(tipIdx != null || singlePinnedIdx != null) ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`,
                     borderRadius: radius.card,
                     padding: tipBandBottomOn ? '6px 10px 7px' : TIP_BAND_CARD_PAD,
                     transition: 'border-color 160ms ease',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, marginBottom: 2 }}>
-                    <div style={{ fontSize: 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 2 }}>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', fontSize: 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
                       {granularity === 'week' && <span style={{ marginRight: 6, whiteSpace: 'nowrap' }}>{rangeBucketLabel('week', series[0]?.points[ti]?.bucketId ?? '')} ·</span>}
                       {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
+                      {singlePinnedIdx != null && (
+                        <button
+                          type="button"
+                          data-testid="tip-unpin-btn"
+                          aria-label="取消固定该周期"
+                          title="点击取消固定（或在图面空白处单击 / 按 Esc）"
+                          onClick={() => props.onBrushChange?.(null, true)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 3,
+                            padding: '0 6px',
+                            height: 18,
+                            fontSize: 11,
+                            lineHeight: '16px',
+                            fontWeight: 500,
+                            color: selectSoftInk,
+                            background: selectSoft,
+                            border: 'none',
+                            borderRadius: radius.pill,
+                            cursor: 'pointer',
+                            marginLeft: 6,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          <span>已固定</span>
+                          <CloseOutlined style={{ fontSize: 8 }} />
+                        </button>
+                      )}
                     </div>
                     <span className="tnum" style={{ fontSize: 11, color: color.mute, flexShrink: 0 }}>{curCodeOf(currency)}</span>
                   </div>
@@ -3593,8 +3662,8 @@ export default function Chart(props: ChartProps) {
             const numericZoneW = diffZone + rateW + (showPriceCol ? priceW + 2 * GAP + 1 : 0) + 2 * GAP + 1 + rrpW;
             const RULE_SPACER: CSSProperties = { width: 1, background: 'transparent', flexShrink: 0 };
             const headerRow = (
-              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, marginBottom: tipBandOn ? 2 : 3 }}>
-                <div style={{ fontSize: FS_TITLE, lineHeight: tipBandOn ? `${TIP_BAND_HEAD_LH}px` : undefined, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: tipBandOn ? 2 : 3 }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', fontSize: FS_TITLE, lineHeight: tipBandOn ? `${TIP_BAND_HEAD_LH}px` : undefined, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
                   {/* 2026-11-10 审计修：周粒度卡头补双标识「2026W35 · 08-26」。
                       2026-11-17（Eason）：两段字体/颜色/字号统一——周 ID 不再走等宽
                       mute 差异化，与右侧日期同 ink 600 同字号（读感为一句话标题） */}
@@ -3605,85 +3674,39 @@ export default function Chart(props: ChartProps) {
                     </span>
                   )}
                   {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
+                  {singlePinnedIdx != null && tipBandBottomOn && (
+                    <button
+                      type="button"
+                      data-testid="tip-unpin-btn"
+                      aria-label="取消固定该周期"
+                      title="点击取消固定（或在图面空白处单击 / 按 Esc）"
+                      onClick={() => props.onBrushChange?.(null, true)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 3,
+                        padding: '0 6px',
+                        height: 18,
+                        fontSize: 11,
+                        lineHeight: '16px',
+                        fontWeight: 500,
+                        color: selectSoftInk,
+                        background: selectSoft,
+                        border: 'none',
+                        borderRadius: radius.pill,
+                        cursor: 'pointer',
+                        marginLeft: 6,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      <span>已固定</span>
+                      <CloseOutlined style={{ fontSize: 8 }} />
+                    </button>
+                  )}
                 </div>
                 <span className="tnum" style={{ fontSize: FS_TITLE, lineHeight: tipBandOn ? `${TIP_BAND_HEAD_LH}px` : undefined, color: color.mute, flexShrink: 0 }}>{cur}</span>
               </div>
             );
-            const bottomOfferEntries = tipBandBottomOn
-              ? rows
-                  .map((r, ri) => ({ r, items: r.absent ? [] : offerRows[ri] }))
-                  .filter((e) => e.items.length > 0)
-              : [];
-            const splitOfferSideBySide = tipBandBottomOn && bottomOfferEntries.length > 0 && width >= 680;
-            const bottomOfferContent = bottomOfferEntries.length > 0 ? (
-              <>
-                <div style={{ fontSize: 11, lineHeight: '14px', fontWeight: 600, color: color.ink, marginBottom: 4 }}>
-                  促销权益
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  {bottomOfferEntries.map(({ r, items: offerItems }, ei) => {
-                    const dim = litKeys != null && !litKeys.includes(r.s.key);
-                    const labelParts = tipRowPartsOf(r.s);
-                    return (
-                      <div
-                        key={r.s.key}
-                        data-testid="tip-offer-product"
-                        style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 1,
-                          opacity: dim ? 0.3 : undefined,
-                          ...(ei > 0 ? { borderTop: `1px dashed ${color.hairline}`, paddingTop: 4 } : undefined),
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 5,
-                            fontSize: 11,
-                            lineHeight: '15px',
-                            fontWeight: 600,
-                            color: color.ink,
-                            minWidth: 0,
-                          }}
-                        >
-                          <BrandDot brand={r.s.brand} />
-                          <span style={{ minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
-                            {labelParts.title}
-                            {labelParts.cfg ? (
-                              <span className="tnum" style={{ fontWeight: 400, color: color.mute }}>
-                                {' '}{labelParts.cfg}
-                              </span>
-                            ) : null}
-                          </span>
-                        </div>
-                        <div style={{ paddingLeft: 13, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                          {offerItems.map((it) => (
-                            <div
-                              key={it.kind}
-                              data-testid="tip-offer-row"
-                              title={it.note ? `${it.label}：${it.detail || it.text}（${it.note}）` : `${it.label}：${it.detail || it.text}`}
-                              style={{
-                                fontSize: 11,
-                                lineHeight: '15px',
-                                color: color.body,
-                                whiteSpace: 'normal',
-                                overflowWrap: 'anywhere',
-                                wordBreak: 'break-word',
-                              }}
-                            >
-                              <span style={{ color: color.mute, fontWeight: 500 }}>{it.label}：</span>
-                              <span data-testid="tip-offer-text">{it.detail || it.text}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            ) : null;
             const tableContent = (
               <>
                 <div data-testid="tip-table" style={{ position: 'relative' }}>
@@ -3731,7 +3754,7 @@ export default function Chart(props: ChartProps) {
                 {rows.map(({ s, v, carried, absent }, ri) => {
                   const pt = s.points[ti];
                   const dim = litKeys != null && !litKeys.includes(s.key);
-                  const items = tipBandOn || absent ? [] : offerRows[ri];
+                  const items = tipBandTopOn || absent ? [] : offerRows[ri];
                   // 周环比（第一百八十轮）：本列折后价相对上一列；首列/缺采 = null。
                   // 沿用行不算——沿用值对上一周恒为 0%，会被误读成「与上周持平」
                   const prevV = carried || absent ? null : prevPriceOf(s);
@@ -3908,34 +3931,34 @@ export default function Chart(props: ChartProps) {
                         style={{
                           position: 'relative',
                           zIndex: 1,
-                          background: color.canvas,
-                          paddingTop: 1,
-                          paddingBottom: 2,
+                          background: color.canvasSoft2,
+                          borderRadius: 4,
+                          padding: '2px 8px 2px 14px',
+                          margin: '1px 0 3px',
+                          fontSize: 11,
+                          lineHeight: '16px',
+                          color: color.body,
+                          whiteSpace: 'normal',
+                          overflowWrap: 'anywhere',
+                          wordBreak: 'break-word',
+                          opacity: dim ? 0.3 : undefined,
                         }}
                       >
-                        {items.map((it) => (
-                          <div
+                        {items.map((it, idx) => (
+                          <span
                             key={it.kind}
                             data-testid="tip-offer-row"
+                            title={it.note ? `${it.label}：${it.detail || it.text}（${it.note}）` : `${it.label}：${it.detail || it.text}`}
                             style={{
-                              paddingLeft: 13,
                               paddingRight: 2,
-                              fontSize: 11,
-                              lineHeight: '16px',
-                              display: 'flex',
-                              alignItems: 'flex-start',
-                              gap: 5,
-                              opacity: dim ? 0.3 : undefined,
+                              marginRight: idx < items.length - 1 ? 10 : 0,
                             }}
                           >
-                            <span style={{ color: color.mute, flexShrink: 0 }}>{it.label}：</span>
+                            <strong style={{ color: color.ink, fontWeight: 600 }}>{it.label}：</strong>
                             <span
                               data-testid="tip-offer-text"
-                              title={it.detail || it.text}
                               style={{
-                                color: color.attentionInk,
-                                flex: '1 1 0',
-                                minWidth: 0,
+                                color: color.body,
                                 whiteSpace: 'normal',
                                 overflowWrap: 'anywhere',
                                 wordBreak: 'break-word',
@@ -3943,7 +3966,7 @@ export default function Chart(props: ChartProps) {
                             >
                               {it.detail || it.text}
                             </span>
-                          </div>
+                          </span>
                         ))}
                       </div>
                     )}
@@ -4022,59 +4045,28 @@ export default function Chart(props: ChartProps) {
             const body = (
               <>
                 {headerRow}
-                {splitOfferSideBySide ? (
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14 }}>
-                    <div style={{ flex: '1 1 52%', minWidth: 0 }}>{tableContent}</div>
-                    <div
-                      data-testid="tip-offer-section"
-                      data-layout="side"
-                      style={{
-                        flex: '1 1 48%',
-                        minWidth: 0,
-                        borderLeft: `1px solid ${color.hairline}`,
-                        paddingLeft: 12,
-                      }}
-                    >
-                      {bottomOfferContent}
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    {tableContent}
-                    {bottomOfferContent && (
-                      <div
-                        data-testid="tip-offer-section"
-                        data-layout="stack"
-                        style={{
-                          marginTop: 6,
-                          paddingTop: 5,
-                          borderTop: `1px solid ${color.hairline}`,
-                        }}
-                      >
-                        {bottomOfferContent}
-                      </div>
-                    )}
-                  </>
-                )}
+                {tableContent}
               </>
             );
             // ---- 列顶固定带（2026-12-01 深夜 Eason 58-A）：整列宽的一张卡钉在该列顶部，不跟鼠标、不与相邻列重叠；
-            //      鼠标在本列（或联动列）时描边变蓝，表示这一行数字是当前悬停时点的 ----
+            //      鼠标在本列（或联动列）或双击固定单周时描边变蓝 ----
             if (tipBandBottomOn) {
               bottomBandNode = (
                 <div
                   data-testid="tip-bottom-band"
                   data-live={tipIdx != null ? 'true' : undefined}
+                  data-pinned={singlePinnedIdx != null ? 'true' : undefined}
                   style={{ width: '100%', padding: '2px 0 8px', boxSizing: 'border-box', flexShrink: 0 }}
                 >
                   <div
                     data-testid="tip-bottom-card"
+                    data-pinned={singlePinnedIdx != null ? 'true' : undefined}
                     style={{
                       position: 'relative',
                       boxSizing: 'border-box',
                       width: '100%',
                       background: color.canvas,
-                      border: `1px solid ${tipIdx != null ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`,
+                      border: `1px solid ${(tipIdx != null || singlePinnedIdx != null) ? 'rgba(0, 112, 243, 0.45)' : color.hairline}`,
                       borderRadius: radius.card,
                       padding: '6px 10px 7px',
                       transition: 'border-color 160ms ease',
@@ -4515,6 +4507,7 @@ export default function Chart(props: ChartProps) {
                 onHandleMouseDown={startRangeHandleDrag}
                 barMinTop={tipBandTopOn ? tipTopBandH + 4 : 4}
                 hideModeSwitch={mergeRangeInTopBand}
+                hasAnyPriceInRange={anyPriceInRange}
                 onAskAiRange={props.onAskAiRange ? () => props.onAskAiRange?.(buildAskAiRangePrompt()) : undefined}
               />
             );

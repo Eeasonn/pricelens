@@ -138,14 +138,82 @@ describe('区间量尺（Chart 接线）', () => {
     expect((document.querySelector('[data-testid="range-ruler-chip-volume"]') as HTMLElement).children[1].textContent).toContain('台');
   });
 
-  it('只选一个桶：不出量尺，出「请选择周范围」提示', async () => {
-    const { container } = render(<Chart {...baseProps} brush={[2, 2]} onBrushChange={() => {}} /> as ReactElement);
+  it('只选一个桶（单周固定）：不出量尺也不出黄色警告，底部小卡锁定在该周且支持一键取消固定', async () => {
+    const onBrushChange = vi.fn();
+    const { container } = render(
+      <Chart {...baseProps} tipBand="bottom" brush={[2, 2]} onBrushChange={onBrushChange} /> as ReactElement,
+    );
     await waitForGeom(container);
-    // 极值点仍标（这一桶的价格），但不画量尺列
     expect(document.querySelector('[data-testid="range-ruler-price"]')).toBeNull();
     expect(document.querySelector('[data-testid="range-ruler-volume"]')).toBeNull();
-    expect(screen.getByText('请选择周范围')).toBeTruthy();
+    expect(screen.queryByText('请选择周范围')).toBeNull();
     expect(screen.queryByRole('button', { name: RANGE_MODE_LABEL.trend })).toBeNull();
+    const card = screen.getByTestId('tip-bottom-card');
+    expect(card.getAttribute('data-pinned')).toBe('true');
+    expect(card.textContent).toContain('2026W22');
+    // 鼠标在图上移动时底部小卡不被带走
+    fireEvent.mouseMove(container.firstElementChild as HTMLElement, { clientX: 500, clientY: 160 });
+    expect(screen.getByTestId('tip-bottom-card').textContent).toContain('2026W22');
+    // 点击底部卡片的「已固定 ×」取消固定
+    fireEvent.click(screen.getByTestId('tip-unpin-btn'));
+    expect(onBrushChange).toHaveBeenCalledWith(null, true);
+  });
+
+  it('在时间线竖线上双击 → 触发单周选中 [idx, idx] 以固定底部小卡', async () => {
+    const onBrushChange = vi.fn();
+    const { container } = render(
+      <Chart {...baseProps} tipBand="bottom" brush={null} onBrushChange={onBrushChange} /> as ReactElement,
+    );
+    await waitForGeom(container);
+    fireEvent.doubleClick(container.firstElementChild as HTMLElement, { clientX: 360, clientY: 160, button: 0 });
+    expect(onBrushChange).toHaveBeenCalledTimes(1);
+    const [argRange, committing] = onBrushChange.mock.calls[0];
+    expect(committing).toBe(true);
+    expect(Array.isArray(argRange)).toBe(true);
+    expect(argRange[0]).toBe(argRange[1]);
+    expect(argRange[0]).toBeGreaterThanOrEqual(0);
+    expect(argRange[0]).toBeLessThan(series[0].points.length);
+  });
+
+  it('区间内无采集价格：只要图内任一产品在区间有价格就不显示；全部产品均无价格时才显示', async () => {
+    const emptyMain: Series = {
+      ...series[0],
+      points: series[0].points.map((pt, i) => (i <= 2 ? { ...pt, price: null, rrp: null } : pt)),
+    };
+    const pricedCmp: Series = {
+      ...series[0],
+      key: 'cmp-samsung-s26__12+256GB',
+      label: 'Galaxy S26',
+      brand: 'SAMSUNG',
+      color: '#0000cc',
+      isOwn: false,
+      points: series[0].points.map((pt) => ({ ...pt, price: 950, rrp: 1000 })),
+    };
+    // 1) 主量尺产品在 [0, 2] 无价，但同图另一款产品有价 → 不显示「区间内无采集价格」
+    const { container, rerender } = render(
+      <Chart
+        {...baseProps}
+        series={[emptyMain, pricedCmp]}
+        rulerKey={emptyMain.key}
+        brush={[0, 2]}
+        onBrushChange={() => {}}
+      /> as ReactElement,
+    );
+    await waitForGeom(container);
+    expect(screen.queryByText('区间内无采集价格')).toBeNull();
+
+    // 2) 同图所有产品在 [0, 2] 都完全无价 → 显示「区间内无采集价格」
+    rerender(
+      <Chart
+        {...baseProps}
+        series={[emptyMain]}
+        rulerKey={emptyMain.key}
+        brush={[0, 2]}
+        onBrushChange={() => {}}
+      /> as ReactElement,
+    );
+    await waitForGeom(container);
+    expect(screen.getByText('区间内无采集价格')).toBeTruthy();
   });
 
   it('选区态：全局价格标签撤下（setOption 无数值标签）、销量三点标注不渲染', async () => {

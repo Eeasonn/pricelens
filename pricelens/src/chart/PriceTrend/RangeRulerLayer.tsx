@@ -53,6 +53,8 @@ export default function RangeRulerLayer(props: {
   barMinTop?: number;
   /** 2026-12-10 上下明细合一：当顶部明细卡已承载「区间极差 | 区间涨跌」切换时，不再在图面选区上方重复挂第二组切换胶囊 */
   hideModeSwitch?: boolean;
+  /** 2026-12-11 Eason：区间内任一可见产品有有效价格时为 true，此时绝不显示「区间内无采集价格」 */
+  hasAnyPriceInRange?: boolean;
 }) {
   const m = props.model;
   const bandH = props.bandBottom - props.plotTop;
@@ -182,6 +184,7 @@ export default function RangeRulerLayer(props: {
 
   const emptyNote = (part: RulerLayerPart): JSX.Element | null => {
     if (part.ruler.state !== 'empty') return null;
+    if (part.kind === 'price' && props.hasAnyPriceInRange) return null;
     const text = part.kind === 'price' ? '区间内无采集价格' : '区间内无销量数据';
     const cx = (m.bandLeft + m.bandRight) / 2;
     const cy = (part.top + part.bottom) / 2;
@@ -195,6 +198,23 @@ export default function RangeRulerLayer(props: {
       </g>
     );
   };
+  const fallbackAllPriceEmpty =
+    props.hasAnyPriceInRange === false && !m.single && !m.parts.some((p) => p.kind === 'price')
+      ? (() => {
+          const text = '区间内无采集价格';
+          const cx = (m.bandLeft + m.bandRight) / 2;
+          const cy = (props.plotTop + props.bandBottom) / 2;
+          const w = props.measure(text, 12, 400) + 12;
+          return (
+            <g key="empty-price-all">
+              <rect x={cx - w / 2} y={cy - 10} width={w} height={20} rx={6} fill={color.canvas} />
+              <text x={cx} y={cy + 4} textAnchor="middle" fontSize={12} fill={color.mute}>
+                {text}
+              </text>
+            </g>
+          );
+        })()
+      : null;
 
   const svgStyle: CSSProperties = { position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible', pointerEvents: 'none' };
   const fontStyle: CSSProperties = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' };
@@ -240,6 +260,7 @@ export default function RangeRulerLayer(props: {
         ))}
         {m.parts.map((part) => markers(part))}
         {m.parts.map((part) => emptyNote(part))}
+        {fallbackAllPriceEmpty}
       </svg>
       {/* 选区左右边界手柄：拖动微调起止列，悬停不穿透点击背景 */}
       {props.onHandleMouseDown && (['resize-left', 'resize-right'] as const).map((kind) => {
@@ -371,23 +392,7 @@ export default function RangeRulerLayer(props: {
             </button>
           )}
         </span>
-        {!props.dragging && (m.single ? (
-          <span
-            role="status"
-            style={{
-              padding: '2px 10px',
-              fontSize: 11,
-              lineHeight: '16px',
-              fontWeight: 600,
-              color: color.warningInk,
-              background: color.warningSoft,
-              borderRadius: radius.pill,
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {`请选择${props.unitNoun}范围`}
-          </span>
-        ) : !props.hideModeSwitch && props.onMode && (
+        {!props.dragging && !m.single && !props.hideModeSwitch && props.onMode && (
           <span
             role="group"
             aria-label="区间读数方式"
@@ -432,7 +437,7 @@ export default function RangeRulerLayer(props: {
               );
             })}
           </span>
-        ))}
+        )}
       </div>
       <span
         aria-live="polite"
