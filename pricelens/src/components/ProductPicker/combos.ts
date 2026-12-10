@@ -7,7 +7,8 @@
 // ============================================================
 import type { MainProduct, PickerMode, ProductSelection } from '../../state/filtersTypes';
 import { LPL } from '../../state/lplKeys';
-import { newCardId, selKey } from '../../state/mainSelection';
+import type { DimProduct } from '../../dataModel/types';
+import { newCardId, remapMainsForScope, selKey } from '../../state/mainSelection';
 import { modelNameOf } from '../ProductCascader/tree';
 import { groupDisplayName } from './groupSplit';
 
@@ -208,6 +209,27 @@ export function subscribeCombos(listener: () => void): () => void {
 
 let cachedRaw: string | null | undefined;
 const cacheByIndustry = new Map<string, StoredCombo[]>();
+
+/** 2026-12-10 方案 C（产业共享模板 + 按当前国可用度排序与过滤）：
+ *  计算一套模板在目标国家 × 产业下的可用产品数与适配后的卡片（缺席型号剔除，同型号漂移规格自动适配）。 */
+export function comboCountryAvailability(
+  combo: StoredCombo,
+  countryCode: string,
+  industry: DimProduct['industry'],
+): { total: number; available: number; remappedCards: MainProduct[] } {
+  const totalKeys = new Set<string>();
+  for (const c of combo.cards) {
+    if (c.main) totalKeys.add(selKey(c.main));
+    for (const cmp of c.compares) totalKeys.add(selKey(cmp));
+  }
+  const remappedCards = remapMainsForScope(combo.cards, countryCode, industry) ?? [];
+  const availKeys = new Set<string>();
+  for (const c of remappedCards) {
+    if (c.main) availKeys.add(selKey(c.main));
+    for (const cmp of c.compares) availKeys.add(selKey(cmp));
+  }
+  return { total: totalKeys.size, available: availKeys.size, remappedCards };
+}
 
 /** 模板行的快照读取（useSyncExternalStore 的 getSnapshot）：存储里的原始串没变就返回同一个数组
  *  引用——快照引用稳定是 useSyncExternalStore 的契约；存储被本页写过的，writeCombos 已同步缓存。 */

@@ -650,6 +650,12 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     fireEvent.click(screen.getByText('大促档期'));
     await waitFor(() => expect(lastChart().promoBandsOn).toBe(true));
     const carryBtn = screen.getByTestId('carry-gap-toggle');
+    // 2026-12-10 Eason：缺周沿用默认打开并带清晰释义
+    expect(carryBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(carryBtn.getAttribute('title')).toContain('沿用上一有效周价格');
+    await waitFor(() => expect(lastChart().carrySingleGap).toBe(true));
+    fireEvent.click(carryBtn);
+    await waitFor(() => expect(lastChart().carrySingleGap).toBe(false));
     expect(carryBtn.getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(carryBtn);
     await waitFor(() => expect(lastChart().carrySingleGap).toBe(true));

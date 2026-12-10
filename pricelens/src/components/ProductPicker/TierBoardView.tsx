@@ -66,8 +66,10 @@ export function boardModelsOf(byGroup: ReadonlyMap<string, GroupPriceEntry>, cou
 
 export interface BoardRow {
   model: BoardModel;
-  /** 显示配置 = 已选配置，否则最低价配置 */
+  /** 显示配置 = 首个已选配置，否则最低价配置 */
   shown: BoardConfig;
+  /** 本型号在当前草稿中已选的全部配置（2026-12-10 支持同型号多规格同时勾选） */
+  selectedConfigs: BoardConfig[];
   selected: boolean;
   isMain: boolean;
 }
@@ -97,18 +99,19 @@ export function buildTierBoard(
   sort: 'price' | 'name',
   allowed: ReadonlyMap<string, ReadonlySet<string>> | null,
 ): BoardCol[] {
-  const pick = (m: BoardModel): { chosen: ProductSelection | null; selected: boolean; isMain: boolean } => {
-    if (draft.main && draft.main.modelId === m.modelId) return { chosen: draft.main, selected: true, isMain: true };
-    const comp = draft.comps.find((x) => x.modelId === m.modelId) ?? null;
-    return { chosen: comp, selected: comp != null, isMain: false };
+  const allDraftItems = [draft.main, ...draft.comps].filter((x): x is ProductSelection => x != null);
+  const pick = (m: BoardModel): { chosenList: ProductSelection[]; isMain: boolean } => {
+    const matched = allDraftItems.filter((x) => x.modelId === m.modelId);
+    const isMain = Boolean(draft.main && draft.main.modelId === m.modelId);
+    return { chosenList: matched, isMain };
   };
   return brands.map((brand, i) => {
     const list = models.filter((m) => m.brand === brand).map((m) => {
-      const { chosen, selected, isMain } = pick(m);
-      const shown =
-        (chosen && m.configs.find((c) => c.selKey === selKey(chosen)))
-        || startConfigOf(m.configs);
-      return { model: m, shown, selected, isMain };
+      const { chosenList, isMain } = pick(m);
+      const chosenKeys = new Set(chosenList.map(selKey));
+      const selectedConfigs = m.configs.filter((c) => chosenKeys.has(c.selKey));
+      const shown = selectedConfigs[0] ?? startConfigOf(m.configs);
+      return { model: m, shown, selectedConfigs, selected: selectedConfigs.length > 0, isMain };
     }).filter((row) => {
       if (row.selected) return true;
       if (!allowed) return true;
@@ -146,23 +149,25 @@ export function bandsOf(cols: readonly BoardCol[], industry: Industry): string[]
   return [...bands].sort((a, b) => bandRank(industry, b || null) - bandRank(industry, a || null));
 }
 
-/** 配置切换器（单行行内常驻紧凑纯 `[⌄]` 按钮：凸显多规格选项；已选态蓝调，未选态浅灰描边；下拉仅包住内容紧贴规格与价格） */
+/** 配置多选器（单行行内常驻紧凑 `[⌄]` / `[2 ⌄]` 按钮：2026-12-10 支持同型号多规格复选框同时勾选，点击不自动关闭弹层） */
 function ConfigChip({
   model,
   shown,
+  selectedConfigs,
   currency,
   selected,
   testId,
   matrixSelKeys,
-  onChoose,
+  onToggleConfig,
 }: {
   model: BoardModel;
   shown: BoardConfig;
+  selectedConfigs: readonly BoardConfig[];
   currency: 'usd' | 'local';
   selected: boolean;
   testId: string;
   matrixSelKeys?: ReadonlySet<string>;
-  onChoose: (config: BoardConfig) => void;
+  onToggleConfig: (config: BoardConfig) => void;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -196,7 +201,11 @@ function ConfigChip({
       if (attached) window.removeEventListener('scroll', onScroll, { capture: true });
     };
   }, [open]);
-  const text = configTextOf(shown.sel.romram) || '默认配置';
+  const selectedKeySet = new Set(selectedConfigs.map((c) => c.selKey));
+  const selectedText = selectedConfigs.length > 0
+    ? selectedConfigs.map((c) => configTextOf(c.sel.romram) || '默认配置').join('、')
+    : (configTextOf(shown.sel.romram) || '默认配置');
+  const multiSelectedCount = selectedConfigs.length;
   const options = [...model.configs.filter((c) => c.usd != null), ...model.configs.filter((c) => c.usd == null)];
   return (
     <Popover
@@ -208,12 +217,18 @@ function ConfigChip({
       destroyOnHidden
       zIndex={POPOVER_Z}
       getPopupContainer={() => document.body}
-      styles={{ body: { padding: 3, width: 'max-content', maxWidth: 340 } }}
+      styles={{ body: { padding: 4, width: 'max-content', maxWidth: 340 } }}
       content={(
-        <div ref={listRef} role="listbox" aria-label={`${model.name} 的配置`} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <div
+          ref={listRef}
+          role="listbox"
+          aria-multiselectable="true"
+          aria-label={`${model.name} 的配置（可多选）`}
+          onClick={(e) => e.stopPropagation()}
+          style={{ display: 'flex', flexDirection: 'column', gap: 1 }}
+        >
           {options.map((config) => {
-            const active = config.selKey === shown.selKey;
-            const checkedOpt = selected && active;
+            const checkedOpt = selectedKeySet.has(config.selKey);
             const isMatrixOpt = !!matrixSelKeys?.has(config.selKey);
             return (
               <button
@@ -225,17 +240,30 @@ function ConfigChip({
                 data-testid="tier-board-config-option"
                 className="lpl-pk-ghost"
                 onClick={(e) => {
-                  // 选项是行的 React 子节点：不拦的话这次点击会冒泡到行的 onClick，
-                  // 换完配置又把旧配置当成行点一遍（2026-12-04 审计修复 D-20 同处）
+                  // 选项是行的 React 子节点：阻止冒泡避免触发行级全选/清空；不关闭弹层便于连续多选规格
                   e.stopPropagation();
-                  onChoose(config);
-                  setOpen(false);
+                  onToggleConfig(config);
                 }}
-                style={{ display: 'flex', alignItems: 'center', gap: 8, height: 24, padding: '0 7px', border: 'none', borderRadius: radius.control, background: checkedOpt ? '#e8f1ff' : active ? color.canvasSoft2 : 'transparent', color: config.usd == null ? color.mute : checkedOpt ? selectSoftInk : color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: config.usd == null ? 'not-allowed' : 'pointer' }}
+                style={{ display: 'flex', alignItems: 'center', gap: 7, height: 26, padding: '0 7px', border: 'none', borderRadius: radius.control, background: checkedOpt ? '#e8f1ff' : 'transparent', color: config.usd == null ? color.mute : checkedOpt ? selectSoftInk : color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: config.usd == null ? 'not-allowed' : 'pointer' }}
               >
-                {selected && (
-                  <span style={{ width: 12, flexShrink: 0, color: selectAccent, fontSize: 11 }}>{checkedOpt ? <CheckOutlined aria-hidden /> : null}</span>
-                )}
+                <span
+                  aria-hidden
+                  style={{
+                    width: 14,
+                    height: 14,
+                    borderRadius: 3,
+                    border: `1px solid ${config.usd == null ? color.hairline : checkedOpt ? selectAccent : color.hairlineStrong}`,
+                    background: checkedOpt ? selectAccent : color.canvas,
+                    color: color.onPrimary,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                    fontSize: 10,
+                  }}
+                >
+                  {checkedOpt ? <CheckOutlined /> : null}
+                </span>
                 <span className="tnum" style={{ ...NUM, whiteSpace: 'nowrap' }}>{configTextOf(config.sel.romram) || '默认配置'}</span>
                 {isMatrixOpt && (
                   <span data-testid="tier-board-config-matrix-badge" style={{ fontSize: 10, lineHeight: '14px', fontWeight: 600, padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}>
@@ -256,16 +284,18 @@ function ConfigChip({
         data-testid={testId}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={`选择或更换规格：${model.name} 当前 ${text}`}
-        title={`${text}（共 ${model.configs.length} 档规格，点击选择或切换）`}
+        aria-label={`选择或更换规格：${model.name} 当前 ${selectedText}`}
+        title={multiSelectedCount >= 2 ? `已选 ${multiSelectedCount} 个规格：${selectedText}（点击继续多选或取消）` : `${selectedText}（共 ${model.configs.length} 档规格，支持多选）`}
+        onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
           justifyContent: 'center',
-          width: 18,
+          gap: 2,
+          minWidth: 18,
           height: 18,
-          padding: 0,
+          padding: multiSelectedCount >= 2 ? '0 5px' : 0,
           borderRadius: 999,
           border: `1px solid ${selected ? selectAccent : color.hairlineStrong}`,
           background: selected ? selectSoft : color.canvas,
@@ -274,6 +304,11 @@ function ConfigChip({
           flexShrink: 0,
         }}
       >
+        {multiSelectedCount >= 2 && (
+          <span data-testid="tier-board-config-multi-count" className="tnum" style={{ ...NUM, fontSize: 10, fontWeight: 600, lineHeight: '12px' }}>
+            {multiSelectedCount}
+          </span>
+        )}
         <DownOutlined aria-hidden style={{ fontSize: 9 }} />
       </button>
     </Popover>
@@ -483,6 +518,10 @@ export default function TierBoardView({
     const isMatrix = matrixSel != null || !!matrixModelIds?.has(row.model.modelId);
     const displayShown = row.shown;
     const toggle = (): void => {
+      if (row.selectedConfigs.length > 1 && onToggleMany) {
+        onToggleMany(row.selectedConfigs.map((c) => c.sel), false);
+        return;
+      }
       onToggleComp(displayShown.sel);
     };
     const matrixConfigText = matrixSel ? configTextOf(matrixSel.romram) : '';
@@ -494,16 +533,16 @@ export default function TierBoardView({
       e.preventDefault();
       toggle();
     };
-    const specText = configTextOf(displayShown.sel.romram);
+    const specText = row.selectedConfigs.length > 1
+      ? row.selectedConfigs.map((c) => configTextOf(c.sel.romram)).filter(Boolean).join('、')
+      : configTextOf(displayShown.sel.romram);
     const hasMultiConfigs = row.model.configs.length > 1;
-    const chooseConfig = (config: BoardConfig): void => {
-      if (rowSelected) {
-        onSwapConfig(displayShown.sel, config.sel);
-        return;
-      }
+    const toggleConfig = (config: BoardConfig): void => {
       onToggleComp(config.sel);
     };
-    const rowBench = onBringBenchmarks ? groupsFromBenchmark([displayShown.sel], countryCode) : [];
+    void onSwapConfig;
+    const benchSources = row.selectedConfigs.length > 0 ? row.selectedConfigs.map((c) => c.sel) : [displayShown.sel];
+    const rowBench = onBringBenchmarks ? groupsFromBenchmark(benchSources, countryCode) : [];
     const missingBench = rowBench.filter((b) => !draftKeys.has(selKey(b)));
     const benchNames = (items: readonly ProductSelection[]): string =>
       items.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、');
@@ -620,11 +659,12 @@ export default function TierBoardView({
           <ConfigChip
             model={row.model}
             shown={displayShown}
+            selectedConfigs={row.selectedConfigs}
             currency={currency}
             selected={rowSelected}
             testId={rowSelected ? 'tier-board-config-chip' : 'tier-board-config-trigger'}
             matrixSelKeys={matrixSelKeys}
-            onChoose={chooseConfig}
+            onToggleConfig={toggleConfig}
           />
         )}
         <span className="tnum" data-testid="tier-row-price" style={{ ...NUM, minWidth: G.tierPriceMinW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: rowSelected ? color.ink : color.mute, whiteSpace: 'nowrap' }}>

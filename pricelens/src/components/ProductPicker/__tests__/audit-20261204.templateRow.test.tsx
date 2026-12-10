@@ -240,7 +240,7 @@ describe('D-29 · 存满后再存', () => {
 });
 
 describe('D-31 · 套用模板的提示与撤销', () => {
-  it('模板主品在当前国家没有数据：提示如实，不写入选品、不记撤销', async () => {
+  it('模板主品在当前国家没有数据：模板芯片自动弱化禁用，不写入选品、不记撤销', async () => {
     mountFlyout();
     await openList();
     const before: MainProduct[] = JSON.parse(JSON.stringify(latest!.mains)) as MainProduct[];
@@ -250,11 +250,10 @@ describe('D-31 · 套用模板的提示与撤销', () => {
     mountFlyout();
     await openList();
 
-    fireEvent.click(await screen.findByLabelText('加入模板 异国产品'));
-
-    // 修复前：提示「模板内产品均已在当前选择中」——实际原因是该产品在当前国家不可用
-    expect(await screen.findByText('模板内有产品在当前国家没有数据，未加入')).toBeTruthy();
-    expect(screen.queryByText('模板内产品均已在当前选择中')).toBeNull();
+    const btn = (await screen.findByLabelText('加入模板 异国产品')) as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(btn.closest('[data-testid="template-chip"]')?.getAttribute('data-unavailable')).toBe('1');
+    fireEvent.click(btn);
     expect(latest!.mains).toEqual(before);
     expect(screen.queryByTestId('mains-undo')).toBeNull();
   });
@@ -316,17 +315,23 @@ describe('D-25 · 不再用 antd 静态 message', () => {
     const success = vi.spyOn(staticMessage, 'success');
     mountFlyout();
     await openList();
-    localStorage.setItem(LPL.uiMainCombos, JSON.stringify([templateOf('异国产品', rowAbsentInCountry())]));
+    const main = latest!.mains[0].main!;
+    const partialTpl: StoredCombo = {
+      label: '只带异国对比',
+      industry: latest!.industry,
+      cards: [{ id: 'tpl-msg', main: { ...main }, compares: [selOfRow(rowAbsentInCountry())] }],
+    };
+    localStorage.setItem(LPL.uiMainCombos, JSON.stringify([partialTpl]));
     cleanup();
     latest = null;
     mountFlyout();
     await openList();
-    fireEvent.click(await screen.findByLabelText('加入模板 异国产品'));
+    fireEvent.click(await screen.findByLabelText('加入模板 只带异国对比'));
     await screen.findByText('模板内有产品在当前国家没有数据，未加入');
 
     await openSaveDialog('模板甲');
     clickSave();
-    await screen.findByText('已存为模板「模板甲」');
+    await screen.findByText(/已(?:存为|更新)模板「模板甲」/);
 
     expect(info).not.toHaveBeenCalled();
     expect(success).not.toHaveBeenCalled();

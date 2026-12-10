@@ -327,7 +327,8 @@ export default function PriceTrend(props: {
   const lineShape = normalizeLineShape(lineShapePref);
   // 缺周沿用（2026-11-28 Eason）：中间只缺一周的缺口按上一周价格画平（沿用周空心点、
   // 悬停卡标「沿用」；只进画线层，不进任何派生计算）。缺省关；会话态跨页保留
-  const [carryGapOn, setCarryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => false);
+  // 缺周沿用（2026-12-10 Eason：默认打开，并在按钮上带清晰释义）
+  const [carryGapOn, setCarryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => true);
   // 价格显示（第一百一十四轮，评审）：精简 = 每系列仅最高/最低/最新三价直标（默认）；
   // 详细 = 现行全量标签口径。价格看板合并/分离两模式同值；会话态跨页保留（192 轮）
   const [labelMode, setLabelMode] = usePageViewState<'detail' | 'compact'>('dashboard.labelMode', () => 'compact');

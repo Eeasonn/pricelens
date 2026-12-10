@@ -9,7 +9,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { CurrencyMode, Granularity, Industry } from '../../dataModel/types';
-import { brandColorOf, color, font, fontSize, motion, radius, shadow, space, trackColors } from '../../theme/tokens';
+import { brandColorOf, color, font, fontSize, motion, radius, shadow, space } from '../../theme/tokens';
 import BrandDot from '../../components/BrandMark';
 import { getLocalCurrency } from '../../state/fx';
 import { curCodeOf, moneyPlain } from './helpers';
@@ -28,7 +28,6 @@ import {
 /** 真实价格小圆点所在列（相对绘图区左缘）与框左缘 */
 export const PLACEMENT_DOT_X = 8;
 export const PLACEMENT_BOX_LEFT = 24;
-const OWN_TINT = '#f3f8ff';
 
 /** 框第一行文本（屏读 / aria 同源）：品牌 型号 配置 */
 export function placementLineOf(it: Pick<PlacementItem, 'label'>): string {
@@ -223,11 +222,10 @@ export default function PlacementPanel(props: {
           const dimByLegend = props.hoverKey != null && it.seriesKey !== props.hoverKey;
           const own = it.isOwn;
           const isHovered = hover?.i === i;
+          // 2026-12-10 Eason：我司品牌摆位不加特殊底色与蓝框，全部品牌统一白底 + 细灰描边（左侧品牌红条已清晰标识）
           const borderSide = isHovered
             ? `1px solid ${color.hairlineStrong}`
-            : own
-              ? `1px solid ${trackColors.fillStrong}`
-              : `1px solid ${color.hairline}`;
+            : `1px solid ${color.hairline}`;
           const hasStaleBadge = Boolean(it.stale && it.staleWeek);
           const showItemDual = dualOn && Boolean(it.altYLabel);
           const priceAria = showItemDual ? `${it.yLabel} / ${it.altYLabel}` : it.yLabel;
@@ -267,7 +265,7 @@ export default function PlacementPanel(props: {
                 padding: props.compact ? '4px 6px 4px 7px' : '5px 8px 5px 9px',
                 boxSizing: 'border-box',
                 textAlign: 'left',
-                background: own ? OWN_TINT : color.canvas,
+                background: color.canvas,
                 borderTop: borderSide,
                 borderRight: borderSide,
                 borderBottom: borderSide,

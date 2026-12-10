@@ -214,10 +214,16 @@ describe('产品组耳左侧顶栏：原地改名、按对标拆组、Escape 取
     expect(splitBtn.textContent).toContain('按对标拆组');
 
     fireEvent.click(splitBtn);
+    const confirmPopover = await screen.findByTestId('group-split-confirm-popover');
+    expect(confirmPopover.textContent).toContain('确认按官方对标关系拆组');
+    fireEvent.click(within(confirmPopover).getByTestId('group-split-confirm'));
+
     const afterSplit = within(dialog).getAllByTestId('group-card');
     expect(afterSplit.length).toBeGreaterThan(cards.length);
-    // 撤销恢复为拆前数量
-    fireEvent.click(await screen.findByRole('button', { name: /撤销/ }));
+    const undoBar = await screen.findByTestId('group-split-undo-bar');
+    expect(undoBar.textContent).toContain('已按对标拆分为');
+    // 点击常驻「撤回拆组」按钮恢复为拆前数量
+    fireEvent.click(within(undoBar).getByTestId('group-split-undo-btn'));
     expect(within(dialog).getAllByTestId('group-card')).toHaveLength(cards.length);
   });
 });

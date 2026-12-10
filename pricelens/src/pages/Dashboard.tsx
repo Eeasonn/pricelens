@@ -43,7 +43,7 @@ export default function Dashboard() {
   }>({ mode: 'compare', groups: [], buckets: [] });
   // 纠错模式（2026-12-03：由右侧液态融合悬浮球控制，跨产品组 / 品牌分列共享；摆位模式自动退出）
   const [fixMode, setFixMode] = useState(false);
-  const [carryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => false);
+  const [carryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => true);
   const placementActive = (state.viewMode === 'columns' && state.columns.layout === 'placement')
     || (columnsMode && effectiveColumnsLayout(state.columns) === 'placement');
   useEffect(() => {

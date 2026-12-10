@@ -12,7 +12,7 @@ import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import { color, font, radius, selectSoft, selectSoftInk } from '../../theme/tokens';
 import BrandDot from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
-import { contentSignature, planAppend, readCombosOf, readCombosSnapshot, subscribeCombos, writeCombosOf, type StoredCombo } from './combos';
+import { comboCountryAvailability, contentSignature, planAppend, readCombosOf, readCombosSnapshot, subscribeCombos, writeCombosOf, type StoredCombo } from './combos';
 import { recordMainsChange } from './mainsUndo';
 import { selectionValidFor, withCompares } from '../../state/mainSelection';
 import { G } from './pickerGeometry';
@@ -83,7 +83,23 @@ export default function TemplateRow({
   const industry = state.industry;
   const currentMains = mains ?? state.mains;
   const applyMains = onChangeMains ?? actions.setMains;
-  const combos = useSyncExternalStore(subscribeCombos, () => readCombosSnapshot(industry));
+  const rawCombos = useSyncExternalStore(subscribeCombos, () => readCombosSnapshot(industry));
+  // 2026-12-10 方案 C：模板归属产业跨国共享，按当前国家可用度自动排序（有命中前置，0 命中沉底弱化）
+  const comboEntries = useMemo(() => {
+    const withAvail = rawCombos.map((c, idx) => ({
+      combo: c,
+      idx,
+      avail: comboCountryAvailability(c, state.countryCode, industry),
+    }));
+    withAvail.sort((a, b) => {
+      const aOk = a.avail.available > 0 ? 0 : 1;
+      const bOk = b.avail.available > 0 ? 0 : 1;
+      return aOk - bOk || a.idx - b.idx;
+    });
+    return withAvail;
+  }, [rawCombos, state.countryCode, industry]);
+  const combos = useMemo(() => comboEntries.map((e) => e.combo), [comboEntries]);
+  const availByCombo = useMemo(() => new Map(comboEntries.map((e) => [e.combo, e.avail])), [comboEntries]);
   const [expanded, setExpanded] = useState(false);
   const [deleteTargetKey, setDeleteTargetKey] = useState<string | null>(null);
   const [rowWidth, setRowWidth] = useState<number>(0);
@@ -168,13 +184,16 @@ export default function TemplateRow({
     if (visibleCount >= combos.length && expanded) setExpanded(false);
   }, [visibleCount, combos.length, expanded]);
 
-  /** chip 本体：整卡追加 + 缺失对比合并进现有卡（计划见 combos.planAppend）。
-   *  当前国家没有数据的产品：主品不可用 = 整卡不进，对比不可用 = 只丢那一条。 */
+  /** chip 本体：按当前国家先适配规格与剔除缺席型号，再整卡追加 + 缺失对比合并进现有卡。 */
   const appendCombo = (c: StoredCombo): void => {
+    const avail = availByCombo.get(c) ?? comboCountryAvailability(c, state.countryCode, state.industry);
+    if (avail.available === 0 || avail.remappedCards.length === 0) {
+      message.info('当前国家暂无该模板产品数据');
+      return;
+    }
+    const adaptedCombo: StoredCombo = { ...c, cards: avail.remappedCards };
     const valid = (s: ProductSelection): boolean => selectionValidFor(s, state.countryCode, state.industry);
-    const plan = planAppend(currentMains, c);
-    const wanted = [...plan.fresh.flatMap((card) => [card.main, ...card.compares]), ...plan.merges.flatMap((m) => m.compares)]
-      .filter((s): s is ProductSelection => s != null);
+    const plan = planAppend(currentMains, adaptedCombo);
     let next = [...currentMains];
     let wrote = false;
     for (const card of plan.fresh) {
@@ -191,11 +210,14 @@ export default function TemplateRow({
       wrote = true;
     }
     if (!wrote) {
-      if (wanted.some((s) => !valid(s))) message.info('模板内有产品在当前国家没有数据，未加入');
-      else message.info('模板内产品均已在当前选择中');
+      if (avail.available < avail.total) message.info('模板内有产品在当前国家没有数据，未加入');
+      else message.info('模板内可用产品均已在当前选择中');
       return;
     }
-    recordMainsChange(`已加入模板「${c.label}」`, currentMains, next, { countryCode: state.countryCode, industry: state.industry });
+    const skipped = Math.max(0, avail.total - avail.available);
+    const tip = skipped > 0 ? `已加入模板「${c.label}」（跳过 ${skipped} 款当前国家无数据产品）` : `已加入模板「${c.label}」`;
+    recordMainsChange(tip, currentMains, next, { countryCode: state.countryCode, industry: state.industry });
+    if (skipped > 0) message.info(`已套用模板「${c.label}」，跳过 ${skipped} 款当前国家无数据产品`);
     applyMains(next);
   };
 
@@ -244,20 +266,30 @@ export default function TemplateRow({
   const chip = (c: StoredCombo, keyPrefix: 'bar' | 'dd' = 'bar', onAfterApply?: () => void): ReactNode => {
     const k = keyOf(c, keyPrefix);
     const layerZ = keyPrefix === 'dd' ? POPOVER_Z + 10 : POPOVER_Z;
+    const avail = availByCombo.get(c) ?? comboCountryAvailability(c, state.countryCode, industry);
+    const unavailable = avail.available === 0;
+    const partial = avail.available > 0 && avail.available < avail.total;
     const summary = c.cards.map((x) => (x.main ? [modelNameOf(x.main.modelId), configTextOf(x.main.romram)].filter(Boolean).join(' ') : '对比产品')).join('、');
+    const tipText = unavailable
+      ? `「${c.label}」· 当前国家暂无该模板产品数据`
+      : partial
+        ? `「${c.label}」· 当前国家可用 ${avail.available}/${avail.total} 款（缺席款将自动跳过）：${summary}`
+        : `「${c.label}」· 加入当前选择（${c.cards.length} 组）：${summary}`;
     return (
       <span
         key={k}
         data-testid="template-chip"
-        style={{ boxSizing: 'border-box', height: 24, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 2px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, fontSize: 12, color: color.body, whiteSpace: 'nowrap', maxWidth: MAX_CHIP_W, flexShrink: 0 }}
+        data-unavailable={unavailable ? '1' : undefined}
+        style={{ boxSizing: 'border-box', height: 24, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 2px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: unavailable ? color.canvasSoft : color.canvas, fontSize: 12, color: unavailable ? color.mute : color.body, opacity: unavailable ? 0.55 : 1, whiteSpace: 'nowrap', maxWidth: MAX_CHIP_W, flexShrink: 0 }}
       >
-        <Tooltip title={`「${c.label}」· 加入当前选择（${c.cards.length} 组）：${summary}`} mouseEnterDelay={0.5} zIndex={layerZ}>
+        <Tooltip title={tipText} mouseEnterDelay={0.5} zIndex={layerZ}>
           <button
             type="button"
+            disabled={unavailable}
             aria-label={`加入模板 ${c.label}`}
-            className="lpl-pk-ghost"
-            onClick={() => { appendCombo(c); onAfterApply?.(); }}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 4px 0 7px', border: 'none', borderRadius: radius.pill, background: 'transparent', font: 'inherit', fontSize: 12, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap', minWidth: 0, maxWidth: 216 }}
+            className={unavailable ? undefined : 'lpl-pk-ghost'}
+            onClick={() => { if (unavailable) return; appendCombo(c); onAfterApply?.(); }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 4px 0 7px', border: 'none', borderRadius: radius.pill, background: 'transparent', font: 'inherit', fontSize: 12, color: unavailable ? color.mute : color.body, cursor: unavailable ? 'not-allowed' : 'pointer', whiteSpace: 'nowrap', minWidth: 0, maxWidth: 216 }}
           >
             {c.cards[0]?.main && <BrandDot brand={brandOfModel(c.cards[0].main.modelId)} />}
             <span className="lpl-ellipsis" style={{ minWidth: 0 }}>{c.label}</span>

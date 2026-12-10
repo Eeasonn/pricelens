@@ -21,7 +21,6 @@ export default function RangeSummaryCard(props: {
 }) {
   const { model, box } = props;
   const visibleRows = model.rows;
-  const shift = model.spreadShift;
   const canSelect = visibleRows.length >= 2 && (props.selectable ?? Boolean(props.onSelectKey));
   const docked = props.docked || box.side === 'below';
 
@@ -181,51 +180,6 @@ export default function RangeSummaryCard(props: {
           );
         })}
       </div>
-
-      {shift && (
-        <div
-          data-testid="range-spread-shift"
-          style={{
-            marginTop: 5,
-            paddingTop: 5,
-            borderTop: `1px solid ${color.hairline}`,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-            fontSize: 11,
-            lineHeight: '14px',
-          }}
-        >
-          <span
-            style={{
-              color: color.mute,
-              whiteSpace: 'normal',
-              wordBreak: 'break-word',
-              minWidth: 0,
-            }}
-            title={`${shift.baseLabel} vs ${shift.compLabel}（期初 ${shift.startDiffText} → 期末 ${shift.endDiffText}）`}
-          >
-            vs {shift.compLabel}
-          </span>
-          <span
-            className="tnum"
-            style={{
-              fontWeight: 600,
-              color:
-                shift.deltaText === '价差持平'
-                  ? color.mute
-                  : shift.narrowed
-                    ? selectSoftInk
-                    : color.attentionInk,
-              whiteSpace: 'nowrap',
-              flexShrink: 0,
-            }}
-          >
-            {shift.deltaText}
-          </span>
-        </div>
-      )}
 
       {props.onAskAiRange && (
         <button

@@ -796,10 +796,13 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     const mergedCard = allCards[allCards.length - 1];
     const splitBtn = within(mergedCard).getByTestId('group-split-benchmark');
     fireEvent.click(splitBtn);
+    const confirmBtn = await screen.findByTestId('group-split-confirm');
+    fireEvent.click(confirmBtn);
     await waitFor(() => expect(within(panel).getAllByTestId('group-card').length).toBeGreaterThan(cardsBefore + 1));
 
-    // 撤销拆组回到拆前状态
-    fireEvent.click(await screen.findByRole('button', { name: /撤销/ }));
+    // 常驻蓝底拆组撤回条支持一键撤回回到拆前状态
+    const undoSplitBtn = await screen.findByTestId('group-split-undo-btn');
+    fireEvent.click(undoSplitBtn);
     await waitFor(() => expect(within(panel).getAllByTestId('group-card')).toHaveLength(cardsBefore + 1));
 
     // 点列表「应用」提交自定义组名到看板

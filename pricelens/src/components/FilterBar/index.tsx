@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { ConfigProvider, Tooltip } from 'antd';
+import { App, ConfigProvider, Tooltip } from 'antd';
 import type { ThemeConfig } from 'antd';
 import { DownOutlined } from '@ant-design/icons';
 import { color, radius, selectAccent, selectSoft, selectSoftInk, shadow, space } from '../../theme/tokens';
@@ -10,7 +10,7 @@ import ScopeFields from './ScopeFields';
 import TimeBox from './TimeBox';
 import GranularityBox from './GranularityBox';
 import ProductPickerFlyout from '../ProductPicker/ProductPickerModal';
-import { useFilters } from '../../state/FiltersContext';
+import { subscribeCountryFallbackNotice, useFilters } from '../../state/FiltersContext';
 import { useSlotUi } from '../ProductPicker/slotUi';
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
 import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
@@ -183,6 +183,10 @@ export default function FilterBar({
    *  既有 `showPlatform={false}` 传参保留类型兼容 */
   showPlatform?: boolean;
 } = {}) {
+  const { message } = App.useApp();
+  useEffect(() => subscribeCountryFallbackNotice((text) => {
+    message.info(text);
+  }), [message]);
   return (
     <div className="lpl-fb-outer">
       <ConfigProvider theme={filterBarTheme}>

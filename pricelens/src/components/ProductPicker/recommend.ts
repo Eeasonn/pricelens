@@ -275,7 +275,7 @@ function matrixKeysInComps(matrixKeys: readonly string[] | undefined, comps: rea
   return kept.length ? kept : undefined;
 }
 
-/** 手动勾选 / 取消一条竞品（同型号只保留一个配置；换配置 = 来源不变）。
+/** 手动勾选 / 取消一条竞品（2026-12-10 支持同型号多规格同时勾选：按 selKey 精确开关，不再互相覆盖）。
  *  countryCode：取消主品、首位竞品递补时按「换主关注品」处理（旧主品的对标 / 价格项随之移除）需要它；
  *  不传时只移除价格项（对标项按矩阵判定，没有国家就无从判定）。 */
 export function toggleDraftComp(d: Draft, sel: ProductSelection, countryCode?: string): Draft {
@@ -293,12 +293,8 @@ export function toggleDraftComp(d: Draft, sel: ProductSelection, countryCode?: s
     const comps = d.comps.filter((x) => selKey(x) !== k);
     return { ...d, comps, src: srcOf(d.src, comps), matrixKeys: matrixKeysInComps(d.matrixKeys, comps) };
   }
-  const same = d.comps.find((x) => x.modelId === sel.modelId);
-  const comps = d.comps.filter((x) => x.modelId !== sel.modelId);
-  const src = srcOf(d.src, comps);
-  const carried = same ? d.src[selKey(same)] : undefined;
-  if (carried) src[k] = carried;
-  const nextComps = [...comps, { ...sel }];
+  const nextComps = [...d.comps, { ...sel }];
+  const src = srcOf(d.src, d.comps);
   return { ...d, comps: nextComps, src, matrixKeys: matrixKeysInComps(d.matrixKeys, nextComps) };
 }
 

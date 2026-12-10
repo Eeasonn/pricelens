@@ -522,18 +522,62 @@ function applyScopeDefaultsStable(s: FiltersState, force: boolean): FiltersState
   return next;
 }
 
-/** 口径切换（国家/产业变化）+ 按国快照。R4-m1 普通换国优先级：
- *  0) 切走前无条件存离建国快照（含显式清空的空数组）；
- *  1) 目标国存在仍合法的会话快照 → 优先还原（R4-S2：对比区同口径校验/剥离、
- *     不按条数截断，保留合法手动搭配与 auto 模式）；
- *  2) 无快照 → 旧选择同型号映射目标国首个合法配置（RU Mate X6 12+512 →
- *     ID 16+512），绝不把继承口径误当显式选择写回来源国快照；
- *  3) 同型号也无 → 目标国默认重算。
- *  显式 mains（R3 M1b + R4-S3/S4）：补丁自带 mains 键（含显式空数组）才是
- *  显式口径——非空经 remapMainsForScope 合法化并同步目标国快照；显式空 = 清空
- *  态，不查快照、不回填默认；显式但型号全缺席回落 (1)→(3)（不重映射旧状态，
- *  与「显式缺型号落默认」的既有契约一致）。快照会话级（关页即清），不跨会话
- *  复活旧选择。 */
+/** 2026-12-10 国家与产品同级筛选：跨国切换时 0 命中回落目标国默认产品的一次性轻提示通道（不落盘） */
+const countryFallbackListeners = new Set<(text: string) => void>();
+export function subscribeCountryFallbackNotice(listener: (text: string) => void): () => void {
+  countryFallbackListeners.add(listener);
+  return () => { countryFallbackListeners.delete(listener); };
+}
+function emitCountryFallbackNotice(text: string): void {
+  for (const listener of countryFallbackListeners) listener(text);
+}
+
+const masterMainsKeyOf = (industry: string): string => `${LPL.filters}.masterMains.${industry}`;
+interface MasterMainsSnap {
+  mains: MainProduct[];
+  emptied?: boolean;
+}
+function readMasterMains(industry: string): MasterMainsSnap | null {
+  try {
+    const raw = sessionStorage.getItem(masterMainsKeyOf(industry));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { mains?: unknown; emptied?: unknown };
+    if (!isMainProductArray(parsed.mains)) return null;
+    return { mains: parsed.mains, emptied: parsed.emptied === true };
+  } catch {
+    return null;
+  }
+}
+function writeMasterMains(industry: string, mains: MainProduct[], emptied = false): void {
+  try {
+    sessionStorage.setItem(masterMainsKeyOf(industry), JSON.stringify({ mains, ...(emptied ? { emptied: true } : {}) }));
+  } catch {
+    /* ignore */
+  }
+}
+function clearMasterMains(industry?: string): void {
+  try {
+    if (industry) {
+      sessionStorage.removeItem(masterMainsKeyOf(industry));
+      return;
+    }
+    const prefix = `${LPL.filters}.masterMains.`;
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith(prefix)) sessionStorage.removeItem(k);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 口径切换（国家/产业变化）。2026-12-10 国家与产品同级筛选规则：
+ *  · 同产业仅换国家（!industryChanged && !explicitMains）：
+ *    优先以本产业跨国主选清单（masterMains，无则 prev.mains）映射到目标国——
+ *    1) 至少有 1 组存活 → 保留存活产品（缺席产品隐藏，不覆盖 masterMains，切回原国可恢复）；
+ *    2) 显式清空态 → 保持空态；
+ *    3) 0 命中 → 回落目标国默认产品并通知轻提示（masterMains 仍保留原选）。
+ *  · 切换产业（industryChanged）：各产业型号互不相交，按原「目标国×产业快照 → 目标产业 masterMains → 默认」恢复。 */
 function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains: boolean, explicitPlatform = false): FiltersState {
   // 快照键含产业维度：纯产业切换同样要保住「回切后还原」，键只按国会把
   // 当前产业的卡覆盖进该国快照，回切时校验不过即永久丢卡
@@ -586,6 +630,7 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
   );
   const nextScope = normalizeDataScope({ countryCode: next.countryCode, industry: next.industry });
   const countryChanged = prev.countryCode !== nextScope.countryCode;
+  const industryChanged = prev.industry !== nextScope.industry;
   const targetPlatform = explicitPlatform
     ? next.platform
     : countryChanged
@@ -597,24 +642,53 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
       : next;
   if (explicitMains) {
     // R4-S3：显式空数组 = 清空态——落到空看板，不查快照、不回填默认，
-    // 并把目标国快照同步为空（此后普通切走/切回都保持空态）
+    // 并把目标国快照与本产业跨国主选同步为空（此后普通切走/切回都保持空态）
     if (scopedNext.mains.length === 0) {
       const applied = applyScopeDefaultsStable({ ...scopedNext, mains: [] }, false);
       writeSnapshot(applied.countryCode, applied.industry, [], false, applied.platform, applied.pickerMode);
+      writeMasterMains(applied.industry, [], true);
       return applied;
     }
     // R3 M1a/R5 + R4-S1：显式口径先整组合法化（逐 SKU 过滤/同型号映射）；
-    // 合法化后的口径同步目标国快照。auto 卡对比区仍由 applyScopeDefaultsStable
-    // 末尾 withAutoOn 按目标国矩阵重算，手动对比区只留合法条目
+    // 合法化后的口径同步目标国快照与跨国主选。
     const remapped = remapMainsForScope(scopedNext.mains, nextScope.countryCode, nextScope.industry);
     if (remapped) {
       const applied = applyScopeDefaultsStable({ ...scopedNext, mains: remapped }, false);
       writeSnapshot(applied.countryCode, applied.industry, applied.mains, false, applied.platform, applied.pickerMode);
+      writeMasterMains(applied.industry, applied.mains, false);
       return applied;
     }
     // 型号整体缺席 → 下方安全回落（快照 → 默认重算）；explicitAbsent 标记
     // 让回落不再对补丁里的缺席口径做同型号重映射（缺型号 = 落默认，不是猜旧选择）
     return scopeFallbackStable(scopedNext, snapKeyOf, true);
+  }
+  // 2026-12-10 国家与产品同级筛选：同产业切换国家时，始终保留当前已选产品（只过滤掉目标国无数据的型号），
+  // 不被历史目标国快照覆盖；0 命中时才回落目标国默认产品并提示，且保留原跨国主选以便切回原国完整恢复。
+  if (countryChanged && !industryChanged) {
+    let master = readMasterMains(prev.industry);
+    if (!master) {
+      if (prev.mains.length > 0) {
+        master = { mains: prev.mains, emptied: false };
+        writeMasterMains(prev.industry, prev.mains, false);
+      } else if (!prev.mainsEmptiedByData) {
+        master = { mains: [], emptied: true };
+        writeMasterMains(prev.industry, [], true);
+      }
+    }
+    if (master?.emptied) {
+      return applyScopeDefaultsStable({ ...scopedNext, mains: [], mainsEmptiedByData: false }, false);
+    }
+    const sourceMains = master?.mains.length ? master.mains : prev.mains;
+    if (sourceMains.length > 0) {
+      const remapped = remapMainsForScope(sourceMains, nextScope.countryCode, nextScope.industry);
+      if (remapped && remapped.length > 0) {
+        return applyScopeDefaultsStable({ ...scopedNext, mains: remapped, mainsEmptiedByData: false }, false);
+      }
+      const fallback = applyScopeDefaultsStable(scopedNext, true);
+      const regionName = dimRegion.find((r) => r.country_code === nextScope.countryCode)?.country_name ?? nextScope.countryCode;
+      emitCountryFallbackNotice(`原选产品在${regionName}暂无数据，已切换为默认产品`);
+      return fallback;
+    }
   }
   return scopeFallbackStable(scopedNext, snapKeyOf, false);
 }
@@ -1257,9 +1331,16 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
             // R4-S4：同口径显式 mains 规范到当前口径——逐 SKU 过滤 / 同型号首个
             // 合法配置映射 / selKey 去重 / 对比区排重主品；显式空 = 清空态原样落地；
             // 型号在当前国全缺席 → 默认安全回落（与跨国显式缺型号一致）
-            if (next.mains.length === 0) return sanitizeBaseline(next);
+            if (next.mains.length === 0) {
+              writeMasterMains(s.industry, [], true);
+              return sanitizeBaseline(next);
+            }
             const normalized = remapMainsForScope(next.mains, s.countryCode, s.industry);
-            if (normalized) return applyScopeDefaults({ ...next, mains: normalized }, false);
+            if (normalized) {
+              const applied = applyScopeDefaults({ ...next, mains: normalized }, false);
+              writeMasterMains(applied.industry, applied.mains, false);
+              return applied;
+            }
             return applyScopeDefaults(next, true);
           }
           // 显式时间键（adaptive/rangeStart/rangeEnd 任一出现在补丁）= Agent 跳转 /
@@ -1280,6 +1361,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       reset: () =>
         setState(() => {
           manualSpanByGranRef.current = {};
+          clearMasterMains();
           return applyScopeDefaults({ ...defaultFilters }, true);
         }),
 
@@ -1287,23 +1369,28 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
        *  2026-11-29 审计修复 P2-4：setMains([]) 是用户显式清空——标记 mainsEmptiedByData=false
        *  （非空选品同样不可能是数据缺席的空态），刷新后不回填默认卡 */
       setMains: (list) =>
-        setState((s) => sanitizeBaseline({ ...s, mains: list, mainsEmptiedByData: false })),
+        setState((s) => {
+          writeMasterMains(s.industry, list, list.length === 0);
+          return sanitizeBaseline({ ...s, mains: list, mainsEmptiedByData: false });
+        }),
 
       /** 手动改某卡对比区（增删 / 调色 / 换条目 / 换序）。2026-11-27 起不再关闭
        *  「自动匹配竞品」：与矩阵产出按新旧键集对账（withCompares）——新增项登记为
        *  手动补充、移除的矩阵项记入 excluded、保留项来源不变。 */
       setCardCompares: (cardId, compares) =>
-        setState((s) => sanitizeBaseline({
-          ...s,
-          mains: s.mains.map((c) => (c.id === cardId ? withCompares(c, compares) : c)),
-        })),
+        setState((s) => {
+          const mains = s.mains.map((c) => (c.id === cardId ? withCompares(c, compares) : c));
+          writeMasterMains(s.industry, mains, mains.length === 0);
+          return sanitizeBaseline({ ...s, mains });
+        }),
 
       /** 加入对比（用户补充：手动 / 同档推荐）：与矩阵产出并存为并集、去重、不改开关 */
       addCardCompares: (cardId, sels, source) =>
-        setState((s) => sanitizeBaseline({
-          ...s,
-          mains: s.mains.map((c) => (c.id === cardId ? withComparesAdded(c, sels, source) : c)),
-        })),
+        setState((s) => {
+          const mains = s.mains.map((c) => (c.id === cardId ? withComparesAdded(c, sels, source) : c));
+          writeMasterMains(s.industry, mains, mains.length === 0);
+          return sanitizeBaseline({ ...s, mains });
+        }),
 
       /** 切换视图（对标 / 分列）：只换怎么摆，选择草稿（mains）不动 */
       setViewMode: (mode) =>

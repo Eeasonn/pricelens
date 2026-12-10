@@ -51,6 +51,8 @@ export default function RangeRulerLayer(props: {
   onHandleMouseDown?: (kind: 'resize-left' | 'resize-right' | 'pan', e: ReactMouseEvent<HTMLElement>) => void;
   onAskAiRange?: () => void;
   barMinTop?: number;
+  /** 2026-12-10 上下明细合一：当顶部明细卡已承载「区间极差 | 区间涨跌」切换时，不再在图面选区上方重复挂第二组切换胶囊 */
+  hideModeSwitch?: boolean;
 }) {
   const m = props.model;
   const bandH = props.bandBottom - props.plotTop;
@@ -385,7 +387,7 @@ export default function RangeRulerLayer(props: {
           >
             {`请选择${props.unitNoun}范围`}
           </span>
-        ) : props.onMode && (
+        ) : !props.hideModeSwitch && props.onMode && (
           <span
             role="group"
             aria-label="区间读数方式"

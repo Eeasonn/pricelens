@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { waitForGeom } from './chartTestUtils';
 import Chart from '../Chart';
@@ -116,9 +116,8 @@ describe('区间选择升级（多系列汇总卡 / 切换基准线 / 拖拽句�
     expect(rows[1].getAttribute('data-active')).toBe('0');
     expect(rows[1].textContent).toContain('−8.3%');
 
-    // Spread shifted from ($1,200 - $1,000 = $200) to ($1,100 - $940 = $160) -> narrowed by $40
-    const spreadShift = screen.getByTestId('range-spread-shift');
-    expect(spreadShift.textContent).toContain('价差收窄 $40');
+    // 2026-12-10 Eason：删除底部 vs 价差变化行
+    expect(screen.queryByTestId('range-spread-shift')).toBeNull();
 
     // Click competitor row to switch ruler target dynamically
     fireEvent.click(rows[1]);
@@ -308,5 +307,36 @@ describe('区间选择升级（多系列汇总卡 / 切换基准线 / 拖拽句�
     expect(rows[0].getAttribute('data-active')).toBe('0');
     expect(rows[0].tagName).not.toBe('BUTTON');
     expect(screen.queryByTestId('range-spread-shift')).toBeNull();
+  });
+
+  it('分列图上下明细合一（tipBandRows > 0）：区间摘要原地合一进顶部明细卡，底部不再渲染第二张卡', async () => {
+    const onRangeMode = vi.fn();
+    const onBrushChange = vi.fn();
+    const { container } = render(
+      <Chart
+        {...baseProps}
+        tipBand="top"
+        tipBandRows={4}
+        rangeMode="extreme"
+        rangeRuler={false}
+        brush={[1, 3]}
+        onBrushChange={onBrushChange}
+        onRangeMode={onRangeMode}
+      /> as ReactElement,
+    );
+    await waitForGeom(container);
+
+    const topCard = screen.getByTestId('tip-top-card');
+    expect(topCard.getAttribute('data-mode')).toBe('range');
+    const summaryCard = within(topCard).getByTestId('range-summary-card');
+    expect(summaryCard.getAttribute('data-side')).toBe('top');
+    expect(screen.queryByTestId('range-summary-dock')).toBeNull();
+    expect(screen.queryByTestId('range-spread-shift')).toBeNull();
+    expect(within(topCard).getAllByTestId('range-summary-row')).toHaveLength(2);
+    // 顶部卡内嵌「区间极差 | 区间涨跌」与 × 清除按钮
+    fireEvent.click(within(topCard).getByRole('button', { name: '区间涨跌' }));
+    expect(onRangeMode).toHaveBeenCalledWith('trend');
+    fireEvent.click(within(topCard).getByRole('button', { name: '清除区间选择' }));
+    expect(onBrushChange).toHaveBeenCalledWith(null, true);
   });
 });

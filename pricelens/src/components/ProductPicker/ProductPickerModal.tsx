@@ -657,9 +657,13 @@ export function PickerPanel({
     const seen = new Set<string>();
     const allMatrix: ProductSelection[] = [];
     const sourceKeys = new Set<string>();
+    let primarySource: ProductSelection | null = null;
     for (const sel of allDraftSels) {
       const bench = groupsFromBenchmark([sel], countryCode);
-      if (bench.length > 0) sourceKeys.add(selKey(sel));
+      if (bench.length > 0) {
+        sourceKeys.add(selKey(sel));
+        if (!primarySource) primarySource = sel;
+      }
       for (const b of bench) {
         const bk = selKey(b);
         if (seen.has(bk)) continue;
@@ -675,6 +679,7 @@ export function PickerPanel({
       selectedCount,
       allSelected: allMatrix.length > 0 && missing.length === 0,
       sourceKeys,
+      primarySource,
       totalSourceCount: sourceKeys.size,
     };
   }, [allDraftSels, draftKeySet, countryCode]);
@@ -838,8 +843,10 @@ export function PickerPanel({
     for (const b of benchSels) {
       const bk = selKey(b);
       if ((mainKey && bk === mainKey) || comps.some((c) => selKey(c) === bk)) continue;
-      const sameIdx = comps.findIndex((c) => c.modelId === b.modelId);
-      if (sameIdx >= 0) {
+      // 若同型号在组内已手动多选了 ≥2 个规格，则直接追加新对标规格不破坏多选；单规格时原地升级为新对标规格
+      const sameIndices = comps.reduce<number[]>((acc, c, idx) => (c.modelId === b.modelId ? [...acc, idx] : acc), []);
+      if (sameIndices.length === 1 && !(main && main.modelId === b.modelId)) {
+        const sameIdx = sameIndices[0];
         const oldKey = selKey(comps[sameIdx]);
         delete src[oldKey];
         comps[sameIdx] = { ...b };
@@ -1344,9 +1351,9 @@ export function PickerPanel({
       </div>
       {recHoverOpen && draft.main && draftBench.allMatrix.length > 0 && (
         <RecommendPopover
-          key={selKey(draft.main)}
+          key={selKey(draftBench.primarySource ?? draft.main)}
           mode="hover"
-          draft={draft}
+          draft={draftBench.primarySource ? { ...draft, main: draftBench.primarySource } : draft}
           recs={footerRecs}
           sourceCount={draftBench.totalSourceCount}
           currency={state.currency}

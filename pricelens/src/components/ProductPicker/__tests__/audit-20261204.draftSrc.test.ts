@@ -47,13 +47,14 @@ describe('D-36 · 草稿来源登记', () => {
     expect(d.src[selKey(a)]).toBe('tier');
   });
 
-  it('同型号换配置：来源跟着配置走，旧键不留', () => {
+  it('同型号多规格可同时勾选共存，互不覆盖各自来源登记', () => {
     if (!aAlt) return; // a 只有一个配置：无从复现
     let d: Draft = { main, comps: [a], src: { [selKey(a)]: 'tier' } };
     d = toggleDraftComp(d, aAlt);
+    expect(keysOf(d)).toEqual([selKey(a), selKey(aAlt)]);
+    expect(d.src).toEqual({ [selKey(a)]: 'tier' });
+    d = toggleDraftComp(d, a);
     expect(keysOf(d)).toEqual([selKey(aAlt)]);
-    expect(d.src).toEqual({ [selKey(aAlt)]: 'tier' }); // 修复前：旧键留着、新配置没有来源
-    d = toggleDraftComp({ main, comps: [a], src: {} }, aAlt);
     expect(d.src).toEqual({});
   });
 

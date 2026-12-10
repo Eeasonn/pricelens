@@ -209,11 +209,17 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true');
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
 
-    // 切 Watch GT 6 到 46mm → 纯手动不弹自动浮窗、保留原组内已选；同时行内亮起 +对标、底栏切为未全选态
+    // 2026-12-10 多规格多选：先勾选 46mm（与 41mm 同时选中，行内标 2 规格、草稿 4 枚芯片），再取消 41mm 只留 46mm
     fireEvent.click(within(gt6Row).getByTestId('tier-board-config-chip'));
-    const opt46 = (await screen.findAllByTestId('tier-board-config-option')).find((o) => o.textContent?.includes('46mm'))!;
+    const allOpts = await screen.findAllByTestId('tier-board-config-option');
+    const opt46 = allOpts.find((o) => o.textContent?.includes('46mm'))!;
+    const opt41 = allOpts.find((o) => o.textContent?.includes('41mm'))!;
     fireEvent.click(opt46);
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
+    expect(within(gt6Row).getByTestId('tier-board-config-multi-count').textContent).toBe('2');
+    expect(screen.getAllByTestId('draft-chip')).toHaveLength(4);
+    fireEvent.click(opt41);
+    expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
 
     // 悬停底栏「全选对标」预览 46mm 新对标（44mm Galaxy Watch 8）
     const recBtn = await screen.findByTestId('picker-rec-toggle');
@@ -231,7 +237,7 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     fireEvent.click(bringBtn);
     await waitFor(() => expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true'));
     const chipConfigs = screen.getAllByTestId('draft-chip-config').map((el) => el.textContent);
-    expect(chipConfigs).toEqual(['46mm', '41mm', '44mm']);
+    expect([...chipConfigs].sort()).toEqual(['41mm', '44mm', '46mm']);
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
   });
 });

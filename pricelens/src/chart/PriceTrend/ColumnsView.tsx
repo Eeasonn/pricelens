@@ -185,8 +185,8 @@ export default function ColumnsView(props: {
   // 2026-11-28 前的会话可能存着已退役的 'auto'：读出即归一为平滑
   const lineShapePrefNorm = normalizeLineShape(lineShapePref);
   const lineShape: LineShapeChoice = lineShapePrefNorm;
-  // 缺周沿用（2026-11-28 Eason）：与对标视图同一会话态键（两视图切换时显示设置一致）
-  const [carryGapOn, setCarryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => false);
+  // 缺周沿用（2026-12-10 Eason：默认打开；与产品组同一会话态键）
+  const [carryGapOn, setCarryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => true);
   const [labelMode, setLabelMode] = usePageViewState<'detail' | 'compact'>('dashboard.labelMode', () => 'compact');
   // 大促档期 / 价格变化提醒：与对标视图同一会话态键（阈值包在 { at } 里存——usePageViewState 的 null 默认值只放行对象）
   const [promoBandsOn, setPromoBandsOn] = usePageViewState<boolean>('dashboard.promoBandsOn', () => false);
@@ -389,37 +389,6 @@ export default function ColumnsView(props: {
     setPlacementNeed({});
   }, [placementPruneSig]);
   const includeRrpDumbbell = Boolean(state.priceTypes.discounted && state.priceTypes.rrp);
-  const placementModel = useMemo(() => {
-    if (!placement) return null;
-    // 隐藏列不进摆位轴域（第六轮 E6：隐藏 = 整列退出布局）；默认按各自最近有价周入轴
-    const visGroups = groups.filter((g) => !hiddenCols.includes(g.key));
-    const opts = {
-      priceTypes: state.priceTypes,
-      hidden: hiddenKeys,
-      placeMissingAtLastPrice: true,
-      includeRrp: includeRrpDumbbell,
-    };
-    const base = placementModelOf(
-      visGroups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
-      endBucket,
-      state.currency,
-      opts,
-    );
-    const need = Math.max(0, ...visGroups.map((g) => placementNeed[g.key] ?? 0));
-    return need > base.plotHeight
-      ? placementModelOf(
-        visGroups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
-        endBucket,
-        state.currency,
-        { ...opts, plotHeight: need },
-      )
-      : base;
-  }, [placement, groups, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, hiddenCols, placementNeed, includeRrpDumbbell]);
-  const placementScale = useMemo(
-    () => (placementModel ? placementScaleOf(placementModel.domain, placementModel.plotHeight, perUsdOf(state.currency)) : null),
-    [placementModel, state.currency],
-  );
-
   const win = useMemo(
     () =>
       normalizeWindow(
@@ -480,6 +449,72 @@ export default function ColumnsView(props: {
     const list = orderedPanels.filter((p) => !hidden.has(p.key));
     return list.length > 0 ? list : orderedPanels.slice(0, 1);
   }, [orderedPanels, hiddenCols]);
+  // 2026-12-10 Eason：按当前同屏可见页自适应共享 Y 轴（与产品组分图同口径），避免屏外高价品牌把当前页拉出大片空白
+  const navOpts = useMemo(() => (placement ? { maxCapacity: PLACEMENT_COLUMNS_GRID, minSlideWidth: 192 } : {}), [placement]);
+  const columnsNavigation = useSlotNavigation(visPanels.length, undefined, navOpts);
+  const cols = placement
+    ? Math.min(placementGridOf(visPanels.length), columnsNavigation.capacity)
+    : Math.min(columnsGridOf(visPanels.length), columnsNavigation.capacity);
+  const [settledSlotOffset, setSettledSlotOffset] = useState(columnsNavigation.offset);
+  const colScrollSettleTimerRef = useRef<number | null>(null);
+  const colScrollingRef = useRef(false);
+  const colSlotOffsetRef = useRef(columnsNavigation.offset);
+  colSlotOffsetRef.current = columnsNavigation.offset;
+  if (!colScrollingRef.current && settledSlotOffset !== columnsNavigation.offset) {
+    setSettledSlotOffset(columnsNavigation.offset);
+  }
+  useEffect(() => () => {
+    if (colScrollSettleTimerRef.current != null) window.clearTimeout(colScrollSettleTimerRef.current);
+  }, []);
+  const onColNavScroll = columnsNavigation.onScroll;
+  const onColumnsTrackScroll = useCallback(() => {
+    colScrollingRef.current = true;
+    onColNavScroll();
+    if (colScrollSettleTimerRef.current != null) window.clearTimeout(colScrollSettleTimerRef.current);
+    colScrollSettleTimerRef.current = window.setTimeout(() => {
+      colScrollingRef.current = false;
+      setSettledSlotOffset(colSlotOffsetRef.current);
+    }, 120);
+  }, [onColNavScroll]);
+  const visibleSlotPanels = useMemo(() => {
+    const start = Math.max(0, Math.min(settledSlotOffset, Math.max(0, visPanels.length - 1)));
+    const end = Math.min(visPanels.length, start + Math.max(1, cols));
+    const slice = visPanels.slice(start, end);
+    return slice.length > 0 ? slice : visPanels;
+  }, [visPanels, settledSlotOffset, cols]);
+  const visibleSlotKeySig = useMemo(() => visibleSlotPanels.map((p) => p.key).join(','), [visibleSlotPanels]);
+  const placementModel = useMemo(() => {
+    if (!placement) return null;
+    const visKeySet = new Set(visPanels.map((p) => p.key));
+    const pageKeySet = new Set(visibleSlotPanels.map((p) => p.key));
+    const visGroups = groups.filter((g) => visKeySet.has(g.key));
+    const opts = {
+      priceTypes: state.priceTypes,
+      hidden: hiddenKeys,
+      placeMissingAtLastPrice: true,
+      includeRrp: includeRrpDumbbell,
+      domainKeys: pageKeySet,
+    };
+    const base = placementModelOf(
+      visGroups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
+      endBucket,
+      state.currency,
+      opts,
+    );
+    const need = Math.max(0, ...visibleSlotPanels.map((p) => placementNeed[p.key] ?? 0));
+    return need > base.plotHeight
+      ? placementModelOf(
+        visGroups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
+        endBucket,
+        state.currency,
+        { ...opts, plotHeight: need },
+      )
+      : base;
+  }, [placement, groups, visPanels, visibleSlotPanels, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, placementNeed, includeRrpDumbbell]);
+  const placementScale = useMemo(
+    () => (placementModel ? placementScaleOf(placementModel.domain, placementModel.plotHeight, perUsdOf(state.currency)) : null),
+    [placementModel, state.currency],
+  );
   // 列集合变化（换选品）后，隐藏记录与顺序表只保留当前还存在的列键（2026-12-04 审计 B-05）：
   // 此前会话里的旧品牌键仍被计进「显示全部（N 列已隐藏）」；新选品只有那一列时会被旧记录判成
   // 「已隐藏」——靠兜底才显示出来，眼睛按钮因「只剩一列」被禁用
@@ -565,18 +600,19 @@ export default function ColumnsView(props: {
     }
   };
 
-  // ---- Y 轴：全部品牌可见系列并集算一次，全部图受控传入同一模型（刻度逐像素一致）。
-  //      第六轮 E8①：自适应触发键包含可见列集合（显隐 / 换位即重适配）----
+  // ---- Y 轴：按当前同屏可见品牌页（visibleSlotPanels，如 1–3 / 4）的可见系列并集计算共享 Y 轴，
+  //      避免翻页外高价品牌把当前页拉出大片空白；翻页静止后动态重算 ----
   const adaptKey = JSON.stringify([
     selectedProductKey,
     state.countryCode, state.industry,
     [...hiddenKeys].sort().join(','),
     [...hiddenCols].sort().join(','),
+    visibleSlotKeySig,
     state.priceTypes.discounted, state.priceTypes.rrp,
     state.currency, state.granularity, state.rangeStart, state.rangeEnd,
     yCompress,
     stablePlatform,
-    panelViews.map((p) => p.win.join(':')).join('|'),
+    visibleSlotPanels.map((p) => p.win.join(':')).join('|'),
   ]);
   // 刻度基线（步长滞回 + 非触发时机冻结）按键存：共享 Y 轴全部图共用一个键
   const SHARED_SCALE_KEY = '__shared__';
@@ -603,12 +639,13 @@ export default function ColumnsView(props: {
   );
   const scales = useMemo(() => {
     const m: Record<string, YScale> = {};
-    // 隐藏列不入并集（E6）
-    const union = scaleFor(visPanels.flatMap((p) => p.vis));
+    // 2026-12-10：仅按当前同屏可见页算共享 Y 轴，无数据时回落全部可见列
+    const pageSeries = visibleSlotPanels.flatMap((p) => p.vis);
+    const union = scaleFor(pageSeries.length > 0 ? pageSeries : visPanels.flatMap((p) => p.vis));
     for (const p of visPanels) m[p.key] = union;
     return m;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visPanels, scaleFor]);
+  }, [visPanels, visibleSlotPanels, scaleFor]);
   useEffect(() => {
     if (adjusting) return; // 刷选拖动中冻结：不更新基线
     // 未选品牌时没有任何图：不建基线（空态不渲染图）
@@ -830,11 +867,6 @@ export default function ColumnsView(props: {
   }, [tableGroups, tableBuckets, highlightBucketIds]);
 
   // ---- 渲染 ----
-  const navOpts = useMemo(() => (placement ? { maxCapacity: PLACEMENT_COLUMNS_GRID, minSlideWidth: 192 } : {}), [placement]);
-  const columnsNavigation = useSlotNavigation(visPanels.length, undefined, navOpts);
-  const cols = placement
-    ? Math.min(placementGridOf(visPanels.length), columnsNavigation.capacity)
-    : Math.min(columnsGridOf(visPanels.length), columnsNavigation.capacity);
   const rows: typeof visPanels[] = visPanels.length ? [visPanels] : [];
   // ---- 列顶固定悬停带（第六轮 E6 门控）：只在可见列 ≥ 2 时使用；只剩 1 列 = 图内
   //      跟随鼠标浮卡（与合并图 / 分图一致）。带高随产品名折行后的实际行数变化：
@@ -900,7 +932,7 @@ export default function ColumnsView(props: {
     disabled: visPanels.length <= 1,
   });
   cardDragRef.current = colDrag.captureRects;
-  const tipBandRows = Math.max(0, ...visPanels.map((p) => bandRowsBy[p.key] ?? 0));
+  const tipBandRows = Math.max(0, ...visibleSlotPanels.map((p) => bandRowsBy[p.key] ?? 0));
   /** 共享 Y 轴列的刻度要跟着列顶带一起下移（图内 gridTop 已自带这段，轴列这里补同样的位移） */
   const axisGridTop = panelGridTop + (placement || !bandOn ? 0 : tipTopBandHeightOf(tipBandRows));
 
@@ -1111,7 +1143,7 @@ export default function ColumnsView(props: {
                   : scales[row[0].key] && axisColumn(scales[row[0].key], { withToggle: ri === 0 }))}
                 <div
                   ref={trackAndGridRef}
-                  onScroll={columnsNavigation.onScroll}
+                  onScroll={onColumnsTrackScroll}
                   className="price-trend-split-scroll"
                   style={{
                     flex: '1 1 0', minWidth: 0, display: 'grid', gap: space.md,

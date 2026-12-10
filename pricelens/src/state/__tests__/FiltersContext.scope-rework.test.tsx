@@ -468,8 +468,8 @@ describe('坏值与 undefined 字段防御（并入自原迭代线孪生）', ()
   });
 });
 
-describe('快照恢复对比区不按条数截断（并入自原迭代线孪生）', () => {
-  it('单卡 4 条合法 RU compares 恢复后全部保留，不再截到 3 条', () => {
+describe('跨国主选往返对比区不按条数截断（国家与产品同级）', () => {
+  it('单卡 4 条合法 RU compares 切走 DE 再切回 RU 后全部保留，不再截到 3 条', () => {
     const fourCompares: ProductSelection[] = [
       { modelId: 'cmp-apple-iphone-16', romram: '128GB', skuIds: ['cmp-apple-iphone-16__128gb__x'] },
       { modelId: 'cmp-apple-iphone-16-plus', romram: '128GB', skuIds: ['cmp-apple-iphone-16-plus__128gb__x'] },
@@ -477,13 +477,11 @@ describe('快照恢复对比区不按条数截断（并入自原迭代线孪生�
       { modelId: 'cmp-apple-iphone-16-pro-max', romram: '12+256GB', skuIds: ['cmp-apple-iphone-16-pro-max__12-256gb__x'] },
     ];
     const { state, actions } = renderFilters();
+    act(() => actions().setMains([{ id: 'card-cap3', main: MATE_X6_RU, compares: fourCompares, auto: false }]));
     act(() => actions().set({ countryCode: 'DE' }));
-    sessionStorage.setItem(snapKey('RU'), JSON.stringify({
-      mains: [{ id: 'card-cap3', main: MATE_X6_RU, compares: fourCompares, auto: false }],
-    }));
     act(() => actions().set({ countryCode: 'RU' }));
     expect(state().countryCode).toBe('RU');
-    // 快照优先恢复主品；4 条对比全部保留且合法
+    // 切回 RU 完整恢复跨国主选：主品与 4 条对比全部保留且合法
     expect(state().mains[0].main).toEqual(MATE_X6_RU);
     expect(state().mains[0].compares).toEqual(fourCompares);
     for (const compare of state().mains[0].compares) {

@@ -244,6 +244,8 @@ export function placementModelOf(
     placeMissingAtLastPrice?: boolean;
     /** 勾选「折后价 + RRP」时将 RRP 纳入轴域与 rrpY 哑铃定位 */
     includeRrp?: boolean;
+    /** 2026-12-10 按当前可见页自适应 Y 轴：传入当前页可见面板 key 集合时，轴域与默认图高仅按该集合计算 */
+    domainKeys?: ReadonlySet<string>;
   } = {},
 ): PlacementModel {
   const useRrp = opts.priceTypes ? !opts.priceTypes.discounted : false;
@@ -350,7 +352,10 @@ export function placementModelOf(
     }
     return { key: p.key, items };
   });
-  const prices = raw.flatMap((p) => p.items.flatMap((it) => {
+  const scopedRaw = opts.domainKeys && opts.domainKeys.size > 0
+    ? raw.filter((p) => opts.domainKeys!.has(p.key))
+    : raw;
+  const extractPrices = (list: typeof raw): number[] => list.flatMap((p) => p.items.flatMap((it) => {
     const out: number[] = [];
     if (it.price != null) {
       out.push(it.price);
@@ -358,8 +363,10 @@ export function placementModelOf(
     }
     return out;
   }));
+  const scopedPrices = extractPrices(scopedRaw);
+  const prices = scopedPrices.length > 0 ? scopedPrices : extractPrices(raw);
   const domain = placementDomainOf(prices);
-  const maxItems = Math.max(0, ...raw.map((p) => p.items.filter((it) => !it.missing).length));
+  const maxItems = Math.max(0, ...(scopedRaw.length > 0 ? scopedRaw : raw).map((p) => p.items.filter((it) => !it.missing).length));
   const plotHeight = opts.plotHeight ?? placementPlotHeightOf(maxItems);
   return {
     domain,

@@ -13,6 +13,8 @@
 // 本组件只管排布，槽位内容由调用方给。
 // ============================================================
 import type { ReactNode } from 'react';
+import { Tooltip } from 'antd';
+import { QuestionCircleOutlined } from '@ant-design/icons';
 import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 
 /** 缺周沿用外置开关（2026-12-09 Eason：「缺周延用的功能放出来放到图例右边」）：
@@ -25,46 +27,49 @@ export function CarryGapToggle(props: {
 }) {
   const isDisabled = props.disabled === true;
   const isActive = !isDisabled && props.active;
+  const tipText = isDisabled
+    ? (props.disabledReason ?? '仅周粒度支持缺周沿用')
+    : '某周缺失采集价格时，自动沿用上一有效周价格并以虚线和空心点衔接（沿用点不参与极值与涨跌计算）；关闭后缺周留空断开';
   return (
-    <button
-      type="button"
-      data-testid="carry-gap-toggle"
-      aria-label="缺周沿用"
-      disabled={isDisabled}
-      aria-disabled={isDisabled ? 'true' : undefined}
-      aria-pressed={isActive}
-      title={
-        isDisabled
-          ? (props.disabledReason ?? '仅周粒度支持缺周沿用')
-          : '中间只缺一周时沿用上一周价格画平；空心点为沿用值，不参与涨跌与极值'
-      }
-      className={isDisabled ? undefined : 'lpl-only-main'}
-      onClick={() => {
-        if (isDisabled) return;
-        props.onToggle(!props.active);
-      }}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        height: 24,
-        padding: '0 10px',
-        borderRadius: radius.control,
-        border: `1px solid ${isDisabled ? color.hairline : isActive ? selectAccent : color.hairline}`,
-        background: isDisabled ? color.canvasSoft : isActive ? selectSoft : color.canvas,
-        color: isDisabled ? color.mute : isActive ? selectSoftInk : color.body,
-        font: 'inherit',
-        fontSize: fontSize.caption,
-        fontWeight: 600,
-        lineHeight: '13px',
-        cursor: isDisabled ? 'not-allowed' : 'pointer',
-        opacity: isDisabled ? 0.55 : undefined,
-        whiteSpace: 'nowrap',
-        flexShrink: 0,
-        transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease',
-      }}
-    >
-      缺周沿用
-    </button>
+    <Tooltip title={tipText} mouseEnterDelay={0.15} styles={{ body: { maxWidth: 280, fontSize: 12, lineHeight: '18px' } }}>
+      <button
+        type="button"
+        data-testid="carry-gap-toggle"
+        aria-label="缺周沿用"
+        disabled={isDisabled}
+        aria-disabled={isDisabled ? 'true' : undefined}
+        aria-pressed={isActive}
+        title={tipText}
+        className={isDisabled ? undefined : 'lpl-only-main'}
+        onClick={() => {
+          if (isDisabled) return;
+          props.onToggle(!props.active);
+        }}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 4,
+          height: 24,
+          padding: '0 9px',
+          borderRadius: radius.control,
+          border: `1px solid ${isDisabled ? color.hairline : isActive ? selectAccent : color.hairline}`,
+          background: isDisabled ? color.canvasSoft : isActive ? selectSoft : color.canvas,
+          color: isDisabled ? color.mute : isActive ? selectSoftInk : color.body,
+          font: 'inherit',
+          fontSize: fontSize.caption,
+          fontWeight: 600,
+          lineHeight: '13px',
+          cursor: isDisabled ? 'not-allowed' : 'pointer',
+          opacity: isDisabled ? 0.55 : undefined,
+          whiteSpace: 'nowrap',
+          flexShrink: 0,
+          transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease',
+        }}
+      >
+        <span>缺周沿用</span>
+        <QuestionCircleOutlined aria-hidden style={{ fontSize: 11, opacity: 0.72 }} />
+      </button>
+    </Tooltip>
   );
 }
 

@@ -17,11 +17,10 @@
 // ============================================================
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Popover, Switch, Tooltip } from 'antd';
-import { CheckOutlined, CloseOutlined, DownOutlined, EditOutlined, LineChartOutlined, LockOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
+import { CheckOutlined, CloseOutlined, DownOutlined, EditOutlined, LineChartOutlined, LockOutlined, PartitionOutlined, PlusOutlined, RollbackOutlined, SaveOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import type { Industry } from '../../dataModel/types';
-import { groupsFromBenchmark } from '../../state/benchmark';
 import { remapSelection, selKey, withGroupSelections } from '../../state/mainSelection';
 import { groupNodesByModel, syncGroupSpecs, useSpecSync } from '../../state/specSync';
 import { color, font, formatPrice, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
@@ -183,51 +182,6 @@ export function GroupRow({
   const canDelete = !readOnly && !!deletable;
   const specLabel = configTextOf(sel.romram);
   const colorText = readOnly ? colorLabelOf(node, sel.skuIds) : '';
-  const groupKeys = new Set(selections().map(selKey));
-  const rowBench = readOnly ? [] : groupsFromBenchmark([sel], state.countryCode);
-  const missingBench = rowBench.filter((b) => !groupKeys.has(selKey(b)));
-  const bringBench = (): void => {
-    if (!missingBench.length) return;
-    const nextSels = [...selections(), ...missingBench];
-    const nextMains = currentMains.map((item) => {
-      if (item.id !== card.id) return item;
-      const updated = withGroupSelections(item, nextSels, state.countryCode);
-      return { ...updated, auto: false };
-    });
-    recordMainsChange(
-      `已为 ${modelNameOf(sel.modelId)} 带入 ${missingBench.length} 款对标竞品`,
-      currentMains,
-      nextMains,
-      { countryCode: state.countryCode, industry: state.industry },
-    );
-    applyMains(nextMains);
-  };
-  const removeBench = (): void => {
-    if (!rowBench.length) return;
-    const selK = selKey(sel);
-    const removeKeys = new Set(rowBench.map(selKey).filter((k) => k !== selK));
-    const nextSels = selections().filter((item) => !removeKeys.has(selKey(item)));
-    if (nextSels.length === selections().length) return;
-    const nextMains = currentMains.map((item) => {
-      if (item.id !== card.id) return item;
-      const updated = withGroupSelections(item, nextSels, state.countryCode);
-      return { ...updated, auto: false };
-    });
-    recordMainsChange(
-      `已取消 ${modelNameOf(sel.modelId)} 的 ${rowBench.length} 款对标竞品`,
-      currentMains,
-      nextMains,
-      { countryCode: state.countryCode, industry: state.industry },
-    );
-    applyMains(nextMains);
-  };
-  const benchNames = (items: readonly ProductSelection[]): string =>
-    items.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、');
-  const benchTip = missingBench.length > 0
-    ? `点击带入对标竞品：${benchNames(missingBench)}`
-    : rowBench.length > 0
-      ? `点击取消对标竞品：${benchNames(rowBench)}`
-      : '';
   return (
     <div
       data-testid="product-group-row"
@@ -294,71 +248,6 @@ export function GroupRow({
         </>
       ) : (
         <>
-          {rowBench.length > 0 && (
-            missingBench.length > 0 ? (
-              <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-                <button
-                  type="button"
-                  data-testid="group-row-bring-bench"
-                  aria-pressed={false}
-                  aria-label={`为 ${modelNameOf(sel.modelId)} 带入 ${missingBench.length} 款对标竞品`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    bringBench();
-                  }}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    height: 18,
-                    padding: '0 6px',
-                    borderRadius: radius.pill,
-                    border: `1px solid ${EDITABLE_BORDER}`,
-                    background: color.canvas,
-                    color: selectSoftInk,
-                    font: 'inherit',
-                    fontSize: 10.5,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                  }}
-                >
-                  +对标{missingBench.length}
-                </button>
-              </Tooltip>
-            ) : (
-              <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-                <button
-                  type="button"
-                  data-testid="group-row-bench-done"
-                  aria-pressed={true}
-                  aria-label={`取消 ${modelNameOf(sel.modelId)} 的 ${rowBench.length} 款对标竞品`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    removeBench();
-                  }}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    height: 18,
-                    padding: '0 6px',
-                    borderRadius: radius.pill,
-                    border: `1px solid ${selectAccent}`,
-                    background: selectSoft,
-                    color: selectSoftInk,
-                    font: 'inherit',
-                    fontSize: 10.5,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                  }}
-                >
-                  ✓对标
-                </button>
-              </Tooltip>
-            )
-          )}
           <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 0, minWidth: 0 }}>
             <ConfigChip
               sel={sel}
@@ -546,6 +435,17 @@ export default function GroupCardList({
   const listRef = useRef<HTMLDivElement | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
+  const [splitConfirmId, setSplitConfirmId] = useState<string | null>(null);
+  const [splitBanner, setSplitBanner] = useState<{
+    totalGroups: number;
+    benchGroups: number;
+    ungroupedItems: number;
+    prevMains: MainProduct[];
+    afterSig: string;
+  } | null>(null);
+  useTopEscClose(splitConfirmId != null, () => setSplitConfirmId(null));
+  const currentMainsSig = currentMains.map((c) => `${c.id}:${c.label ?? ''}:${c.main ? selKey(c.main) : ''}:${c.compares.map(selKey).join(',')}`).join('|');
+  const activeSplitBanner = splitBanner && splitBanner.afterSig === currentMainsSig ? splitBanner : null;
   useLayoutEffect(() => {
     if (!scrollToEndKey) return;
     const el = listRef.current;
@@ -580,9 +480,28 @@ export default function GroupCardList({
   const splitGroup = (card: MainProduct, groups: MainProduct[]): void => {
     const idx = currentMains.findIndex((c) => c.id === card.id);
     if (idx < 0) return;
+    const prevSnapshot = currentMains;
     const next = [...currentMains.slice(0, idx), ...groups, ...currentMains.slice(idx + 1)];
-    recordMainsChange(`已按对标拆分为 ${groups.length} 组`, currentMains, next, { countryCode: state.countryCode, industry: state.industry });
+    const afterSig = next.map((c) => `${c.id}:${c.label ?? ''}:${c.main ? selKey(c.main) : ''}:${c.compares.map(selKey).join(',')}`).join('|');
+    const ungroupedCard = groups.find((g) => g.label === '未分组');
+    const ungroupedItems = ungroupedCard ? (ungroupedCard.main ? 1 : 0) + ungroupedCard.compares.length : 0;
+    const benchGroups = ungroupedCard ? groups.length - 1 : groups.length;
+    setSplitConfirmId(null);
+    setSplitBanner({
+      totalGroups: groups.length,
+      benchGroups,
+      ungroupedItems,
+      prevMains: prevSnapshot,
+      afterSig,
+    });
+    recordMainsChange(`已按对标拆分为 ${groups.length} 组`, prevSnapshot, next, { countryCode: state.countryCode, industry: state.industry });
     applyMains(next);
+  };
+  const undoSplitGroup = (): void => {
+    if (!activeSplitBanner) return;
+    const prev = activeSplitBanner.prevMains;
+    setSplitBanner(null);
+    applyMains(prev);
   };
   const clearAllGroups = (): void => {
     if (currentMains.length === 0) return;
@@ -622,7 +541,81 @@ export default function GroupCardList({
   return (
     <div data-testid="group-card-list" style={{ padding: `8px ${G.panelPadX}px ${G.panelPadX}px`, display: 'flex', flexDirection: 'column', gap: 8 }}>
       {!readOnly && <TemplateRow mains={currentMains} onChangeMains={applyMains} onSaveCurrent={currentMains.length > 0 ? onSaveAllTemplate : undefined} />}
-      {!readOnly && <MainsUndoBar mains={currentMains} onChangeMains={applyMains} />}
+      {!readOnly && activeSplitBanner && (
+        <div
+          data-testid="group-split-undo-bar"
+          role="status"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '6px 10px',
+            borderRadius: radius.control,
+            border: `1px solid ${selectAccent}`,
+            background: selectSoft,
+            color: selectSoftInk,
+            fontSize: 12,
+          }}
+        >
+          <PartitionOutlined aria-hidden style={{ fontSize: 12, flexShrink: 0 }} />
+          <span style={{ flex: '1 1 0', minWidth: 0, fontWeight: 500 }}>
+            已按对标拆分为 <strong className="tnum" style={NUM}>{activeSplitBanner.totalGroups}</strong> 组
+            {activeSplitBanner.ungroupedItems > 0 ? (
+              <span style={{ color: color.body, fontWeight: 400 }}>
+                （{activeSplitBanner.benchGroups} 个对标组 + 未分组 {activeSplitBanner.ungroupedItems} 款）
+              </span>
+            ) : null}
+          </span>
+          <button
+            type="button"
+            data-testid="group-split-undo-btn"
+            onClick={undoSplitGroup}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              height: 24,
+              padding: '0 10px',
+              borderRadius: radius.control,
+              border: `1px solid ${selectAccent}`,
+              background: color.canvas,
+              color: selectSoftInk,
+              font: 'inherit',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
+            <RollbackOutlined aria-hidden style={{ fontSize: 11 }} />
+            <span>撤回拆组</span>
+          </button>
+          <button
+            type="button"
+            aria-label="关闭拆组提示"
+            onClick={() => setSplitBanner(null)}
+            className="lpl-pk-ghost"
+            style={{
+              width: 20,
+              height: 20,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              border: 'none',
+              borderRadius: radius.control,
+              background: 'transparent',
+              color: selectSoftInk,
+              cursor: 'pointer',
+              padding: 0,
+              flexShrink: 0,
+            }}
+          >
+            <CloseOutlined aria-hidden style={{ fontSize: 10 }} />
+          </button>
+        </div>
+      )}
+      {!readOnly && !activeSplitBanner && <MainsUndoBar mains={currentMains} onChangeMains={applyMains} />}
       {currentMains.length === 0 ? (
         <div data-testid="picker-empty" style={{ borderRadius: G.cardRadius, border: `1px solid ${color.hairline}`, padding: 24, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
           {readOnly ? (
@@ -766,45 +759,113 @@ export default function GroupCardList({
                             <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0, whiteSpace: 'nowrap' }}>
                               {item.rows.length}款
                             </span>
-                            {splitGroups && (
-                              <Tooltip
-                                title={`将本组按官方对标关系拆为 ${splitGroups.length} 个独立产品组（无对标关系的归入「未分组」，支持撤销）`}
-                                zIndex={1650}
-                                mouseEnterDelay={0.35}
-                              >
-                                <button
-                                  type="button"
-                                  data-testid="group-split-benchmark"
-                                  aria-label={`按对标拆分为 ${splitGroups.length} 个产品组`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    splitGroup(card, splitGroups);
-                                  }}
-                                  className="lpl-pk-ghost"
-                                  style={{
-                                    marginLeft: 'auto',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: 3,
-                                    height: 20,
-                                    padding: '0 7px',
-                                    borderRadius: radius.pill,
-                                    border: `1px solid ${EDITABLE_BORDER}`,
-                                    background: selectSoft,
-                                    color: selectSoftInk,
-                                    font: 'inherit',
-                                    fontSize: 11,
-                                    fontWeight: 600,
-                                    cursor: 'pointer',
-                                    whiteSpace: 'nowrap',
-                                    flexShrink: 0,
-                                  }}
+                            {splitGroups && (() => {
+                              const ungrouped = splitGroups.find((g) => g.label === '未分组');
+                              const ungroupedCount = ungrouped ? (ungrouped.main ? 1 : 0) + ungrouped.compares.length : 0;
+                              const benchGroupCount = ungrouped ? splitGroups.length - 1 : splitGroups.length;
+                              return (
+                                <Popover
+                                  trigger="click"
+                                  placement="bottomRight"
+                                  zIndex={POPOVER_Z + 10}
+                                  open={splitConfirmId === card.id}
+                                  onOpenChange={(nextOpen) => setSplitConfirmId(nextOpen ? card.id : null)}
+                                  getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body}
+                                  styles={{ body: { padding: '10px 12px', width: 268 } }}
+                                  content={(
+                                    <div
+                                      data-testid="group-split-confirm-popover"
+                                      onClick={(e) => e.stopPropagation()}
+                                      style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+                                    >
+                                      <div style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>
+                                        确认按官方对标关系拆组？
+                                      </div>
+                                      <div style={{ fontSize: 12, lineHeight: '18px', color: color.body }}>
+                                        将把本组（<span className="tnum" style={NUM}>{item.rows.length}</span> 款）拆为{' '}
+                                        <strong className="tnum" style={{ ...NUM, color: color.ink }}>{splitGroups.length}</strong> 个独立产品组：
+                                        <span className="tnum" style={NUM}>{benchGroupCount}</span> 个对标组
+                                        {ungroupedCount > 0 ? (
+                                          <> + 1 个「未分组」（<span className="tnum" style={NUM}>{ungroupedCount}</span> 款）</>
+                                        ) : null}
+                                        ，拆分后可一键撤回。
+                                      </div>
+                                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
+                                        <button
+                                          type="button"
+                                          data-testid="group-split-cancel"
+                                          className="lpl-pk-ghost"
+                                          onClick={() => setSplitConfirmId(null)}
+                                          style={{
+                                            height: 24,
+                                            padding: '0 10px',
+                                            borderRadius: radius.control,
+                                            border: `1px solid ${color.hairline}`,
+                                            background: color.canvas,
+                                            color: color.body,
+                                            font: 'inherit',
+                                            fontSize: 12,
+                                            cursor: 'pointer',
+                                          }}
+                                        >
+                                          取消
+                                        </button>
+                                        <button
+                                          type="button"
+                                          data-testid="group-split-confirm"
+                                          onClick={() => splitGroup(card, splitGroups)}
+                                          style={{
+                                            height: 24,
+                                            padding: '0 10px',
+                                            borderRadius: radius.control,
+                                            border: `1px solid ${color.ink}`,
+                                            background: color.ink,
+                                            color: color.onPrimary,
+                                            font: 'inherit',
+                                            fontSize: 12,
+                                            fontWeight: 600,
+                                            cursor: 'pointer',
+                                          }}
+                                        >
+                                          确认拆组
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
                                 >
-                                  <PartitionOutlined aria-hidden style={{ fontSize: 10 }} />
-                                  <span>按对标拆组</span>
-                                </button>
-                              </Tooltip>
-                            )}
+                                  <button
+                                    type="button"
+                                    data-testid="group-split-benchmark"
+                                    aria-label={`按对标拆分为 ${splitGroups.length} 个产品组`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                    }}
+                                    className="lpl-pk-ghost"
+                                    style={{
+                                      marginLeft: 'auto',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: 3,
+                                      height: 20,
+                                      padding: '0 7px',
+                                      borderRadius: radius.pill,
+                                      border: `1px solid ${EDITABLE_BORDER}`,
+                                      background: selectSoft,
+                                      color: selectSoftInk,
+                                      font: 'inherit',
+                                      fontSize: 11,
+                                      fontWeight: 600,
+                                      cursor: 'pointer',
+                                      whiteSpace: 'nowrap',
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    <PartitionOutlined aria-hidden style={{ fontSize: 10 }} />
+                                    <span>按对标拆组</span>
+                                  </button>
+                                </Popover>
+                              );
+                            })()}
                           </div>
                           {/* 顶部圆角「耳」（R = 8）：存为模板 / 删除 */}
                           <div

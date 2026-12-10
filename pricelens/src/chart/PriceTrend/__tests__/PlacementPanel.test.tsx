@@ -57,12 +57,12 @@ describe('PlacementPanel', () => {
     expect(l2.every((e) => e.classList.contains('tnum'))).toBe(true);
   });
 
-  it('我司框使用浅蓝衬底 + 1px 浅蓝边，竞品白底 1px 灰边；左边条均为 3px', () => {
+  it('全品牌摆位框统一白底 + 1px 灰边（我司不再特殊浅蓝衬底）；左边条均为 3px', () => {
     renderPanel();
     const [comp, own] = screen.getAllByTestId('placement-box');
     expect(own.getAttribute('data-own')).toBe('true');
     expect(own.style.borderTopWidth).toBe('1px');
-    expect(own.style.backgroundColor).toBe('rgb(243, 248, 255)');
+    expect(own.style.backgroundColor).toBe('rgb(255, 255, 255)');
     expect(comp.style.borderTopWidth).toBe('1px');
     expect(comp.style.backgroundColor).toBe('rgb(255, 255, 255)');
     expect(own.style.borderLeftWidth).toBe('3px');

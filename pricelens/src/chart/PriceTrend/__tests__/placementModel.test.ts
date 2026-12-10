@@ -155,6 +155,19 @@ describe('placementModelOf', () => {
     const before = placementModelOf(panels, '202648', 'usd', { placeMissingAtLastPrice: true }).panels[0].items.find((it) => it.seriesKey === B.key)!;
     expect(before.staleWeek).toBe('202647');
   });
+
+  it('domainKeys 仅按当前可见页计算共享 Y 轴域（屏外高价列不拉高当前页上限）', () => {
+    const lowBrand = ser('m-low', [pt('202648', 200)], 'XIAOMI');
+    const highBrand = ser('m-high', [pt('202648', 1500)], 'APPLE');
+    const twoPanels = [
+      { key: 'brand:XIAOMI', sels: [sel('m-low')], series: [lowBrand] },
+      { key: 'brand:APPLE', sels: [sel('m-high')], series: [highBrand] },
+    ];
+    const allDom = placementModelOf(twoPanels, '202648', 'usd');
+    const page1Dom = placementModelOf(twoPanels, '202648', 'usd', { domainKeys: new Set(['brand:XIAOMI']) });
+    expect(allDom.domain!.max).toBeGreaterThan(1400);
+    expect(page1Dom.domain!.max).toBeLessThan(300);
+  });
 });
 
 describe('layoutPlacement（一维避让）', () => {

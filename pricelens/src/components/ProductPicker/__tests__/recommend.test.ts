@@ -137,16 +137,18 @@ describe('withDraftMain（换主关注品）', () => {
 });
 
 describe('toggleDraftComp / applyRecsToDraft / cardFromDraft', () => {
-  it('同型号只留一个配置；取消主品时首位竞品递补', () => {
+  it('同型号多规格可同时勾选共存；取消主品时首位竞品递补', () => {
     const ctx = ctxOf('tablet', 'RU');
     const main = findMain(ctx);
     const other = [...ctx.byGroup.values()].find((e) => e.sel.modelId === main.modelId && selKey(e.sel) !== selKey(main))!.sel;
     const third = findMain(ctx, (sel) => sel.modelId !== main.modelId);
     const thirdOther = [...ctx.byGroup.values()].find((e) => e.sel.modelId === third.modelId && selKey(e.sel) !== selKey(third))!.sel;
     let d: Draft = { main, comps: [third], src: {} };
-    d = toggleDraftComp(d, thirdOther); // 同型号另一配置 → 替换
-    expect(d.comps.map(selKey)).toEqual([selKey(thirdOther)]);
-    d = toggleDraftComp(d, thirdOther); // 再点一次 → 移出
+    d = toggleDraftComp(d, thirdOther); // 同型号另一配置 → 共存多选
+    expect(d.comps.map(selKey)).toEqual([selKey(third), selKey(thirdOther)]);
+    d = toggleDraftComp(d, thirdOther); // 再点一次 → 仅移出该规格
+    expect(d.comps.map(selKey)).toEqual([selKey(third)]);
+    d = toggleDraftComp(d, third); // 再点一次 → 移出
     expect(d.comps).toEqual([]);
     d = toggleDraftComp(d, third);
     d = toggleDraftComp(d, main); // 取消主品 → 首位竞品递补

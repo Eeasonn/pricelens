@@ -282,7 +282,9 @@ function remapMainsWith(
       .filter((k): k is string => k != null && !seenCompare.has(k) && k !== mainKey);
     return withMeta({ ...card, compares }, nextSources, [...new Set(excluded)]);
   };
-  // 同键的卡先归并，对比区等出循环时统一合法化（保持原卡序；空对卡原位保留）
+  // 同键的卡先归并，对比区等出循环时统一合法化（保持原卡序；空对卡原位保留）。
+  // 2026-12-10（国家与产品同级筛选）：若卡片的 main 在目标国缺席、但 compares 中仍有产品在目标国存在，
+  // 不整卡丢弃——从存活产品中提升首款我司产品（无则首款）接任 main，其余继续保留在 compares。
   const pending: { card: MainProduct; key: string | null }[] = [];
   const slotOf = new Map<string, number>();
   for (const card of mains) {
@@ -290,16 +292,45 @@ function remapMainsWith(
       pending.push({ card, key: null });
       continue;
     }
-    const main = remapSel(card.main, countryCode, industry);
-    if (!main) continue;
-    const key = selKey(main);
-    const slot = slotOf.get(key);
-    if (slot != null) {
-      pending[slot] = { card: mergeDuplicateCards(pending[slot].card, { ...card, main }), key };
+    const mappedMain = remapSel(card.main, countryCode, industry);
+    let effectiveCard: MainProduct;
+    let effectiveMain: ProductSelection;
+    if (mappedMain) {
+      effectiveMain = mappedMain;
+      effectiveCard = { ...card, main: mappedMain };
+    } else {
+      const mappedComps: ProductSelection[] = [];
+      const seen = new Set<string>();
+      for (const c of card.compares) {
+        const mc = remapSel(c, countryCode, industry);
+        if (!mc) continue;
+        const k = selKey(mc);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        mappedComps.push(mc);
+      }
+      if (mappedComps.length === 0) continue;
+      const ownIdx = mappedComps.findIndex((c) => isHuaweiModel(c.modelId));
+      const anchorIdx = ownIdx >= 0 ? ownIdx : 0;
+      effectiveMain = mappedComps[anchorIdx];
+      const restComps = mappedComps.filter((_, idx) => idx !== anchorIdx);
+      effectiveCard = {
+        ...card,
+        main: effectiveMain,
+        compares: restComps,
+        // 原 main 缺席后被动递补的新 main 不再沿用旧主品的 auto 矩阵自动覆写
+        auto: false,
+      };
+    }
+    const key = selKey(effectiveMain);
+    const hasCustomLabel = Boolean(effectiveCard.label?.trim());
+    const slot = hasCustomLabel ? undefined : slotOf.get(key);
+    if (slot != null && !pending[slot].card.label?.trim()) {
+      pending[slot] = { card: mergeDuplicateCards(pending[slot].card, effectiveCard), key };
       continue;
     }
-    slotOf.set(key, pending.length);
-    pending.push({ card: { ...card, main }, key });
+    if (!hasCustomLabel && slotOf.get(key) == null) slotOf.set(key, pending.length);
+    pending.push({ card: effectiveCard, key });
   }
   for (const p of pending) out.push(sidesOf(p.card, p.key));
   return out.length ? out : null;

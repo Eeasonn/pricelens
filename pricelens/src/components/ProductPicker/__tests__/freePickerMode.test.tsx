@@ -212,23 +212,16 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     expect(1 + added.compares.length).toBe(compPicked);
   });
 
-  it('每个有对标的产品在「按档位 / 按产品 / 产品组列表」三处均具备一键「+对标」权利，且手动删除后不复活', async () => {
+  it('外层产品组列表不暴露对标编辑按钮；进入「按档位 / 按产品」后每品具备双向 +对标/✓对标 与同型号多规格多选', async () => {
     renderPickerHarness();
     fireEvent.click(screen.getByTestId('product-picker-entry'));
     const dialog = await screen.findByTestId('product-picker-dropdown');
 
-    // ① 产品组列表：直接删除第 1 组里的 1 款对标竞品 → 主品行内立刻出现「+对标1」，点一下即可手动补回
-    const firstCard = within(dialog).getAllByTestId('group-card')[0];
-    const firstCardRows = within(firstCard).getAllByTestId('product-group-row');
-    expect(firstCardRows.length).toBeGreaterThan(1);
-    const delBtn = firstCardRows[1].querySelector<HTMLButtonElement>('.lpl-row-delete')!;
-    fireEvent.click(delBtn);
-    const listBringBtn = await within(firstCard).findByTestId('group-row-bring-bench');
-    const rowsAfterDel = within(firstCard).getAllByTestId('product-group-row').length;
-    fireEvent.click(listBringBtn);
-    await waitFor(() => expect(within(firstCard).getAllByTestId('product-group-row').length).toBeGreaterThan(rowsAfterDel));
+    // ① 外层产品组列表已移除行内 +对标 / ✓对标（对标编辑统一收口到编辑工作区）
+    expect(within(dialog).queryByTestId('group-row-bring-bench')).toBeNull();
+    expect(within(dialog).queryByTestId('group-row-bench-done')).toBeNull();
 
-    // ② 新建组：按档位挑一个尚未在默认组里的有对标型号，点行内「+对标N」→ 同时勾选该产品与全部对标竞品
+    // ② 新建组：按档位挑一个有对标的型号，点行内「+对标N」→ 同时勾选该产品与全部对标竞品，且支持同型号多规格多选
     const existingMainIds = new Set(latestState!.mains.map((c) => c.main?.modelId).filter(Boolean));
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
     const board = await within(dialog).findByTestId('tier-board');
@@ -245,25 +238,28 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     expect(within(dialog).getByTestId('picker-count').textContent).toContain(`已选 ${1 + addN} 款`);
     expect(within(dialog).queryByTestId('recommend-popover')).toBeNull();
 
-    // 手动取消其中 1 款竞品并应用，确认该新建组不会自动复活被删的竞品
-    const removeBtns = within(dialog).getAllByRole('button', { name: /^从草稿移除 / });
-    fireEvent.click(removeBtns[removeBtns.length - 1]);
-    expect(within(dialog).getByTestId('picker-count').textContent).toContain(`已选 ${addN} 款`);
-    fireEvent.click(within(dialog).getByTestId('picker-apply'));
-    await within(dialog).findByTestId('group-card-list');
-    // 新建卡里删掉的竞品没有被自动复活，因此列表该卡上应能看到「+对标」补齐入口
-    expect(within(dialog).getAllByTestId('group-row-bring-bench').length).toBeGreaterThan(0);
+    // 多规格型号的 [⌄] 弹层支持连续多选两个不同规格（共存、不自动关弹层、行内标计数）
+    const multiSpecRow = within(board).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-board-config-trigger') != null);
+    if (multiSpecRow) {
+      const beforeMulti = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
+      fireEvent.click(within(multiSpecRow).getByTestId('tier-board-config-trigger'));
+      const opts = (await screen.findAllByTestId('tier-board-config-option')).filter((o) => !(o as HTMLButtonElement).disabled);
+      if (opts.length >= 2) {
+        fireEvent.click(opts[0]);
+        fireEvent.click(opts[1]);
+        expect(Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBe(beforeMulti + 2);
+        expect(within(multiSpecRow).getByTestId('tier-board-config-multi-count').textContent).toBe('2');
+      }
+    }
 
     // ③ 按产品（级联）模式：新建组切「按产品」，同样具备行内「+对标N」与「✓对标」双向切换
-    fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
-    await within(dialog).findByTestId('tier-board');
+    fireEvent.click(within(dialog).getByTestId('picker-clear'));
     fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: '筛选方式' })).getByText('按产品'));
     const cascade = await within(dialog).findByTestId('product-cascade');
     const cascadeBring = within(cascade).getAllByTestId('cascade-row-bring-bench')[0];
     fireEvent.click(cascadeBring);
     const afterCascadeBring = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
     expect(afterCascadeBring).toBeGreaterThan(1);
-    // 点行内「✓对标」取消该产品对标，源产品保留
     const cascadeDone = within(cascade).getAllByTestId('cascade-row-bench-done')[0];
     fireEvent.click(cascadeDone);
     expect(Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBe(1);

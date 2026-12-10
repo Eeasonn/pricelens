@@ -84,15 +84,13 @@ describe('R5 switchScope：显式 mains 跨国保留 vs 普通切换原样', () 
     view.unmount();
   });
 
-  it('无显式 mains 的普通国家切换保持原样：不落快照时按新口径重算默认主品', async () => {
+  it('2026-12-10 国家和产品同级：在 AE 选定 Nova 后普通切到 RU，保留 Nova（不被旧默认主品覆盖）', async () => {
     const view = mountedProbe();
     await clickAndRead(view, '重置');
     await clickAndRead(view, 'AE 显式 Nova');
     const next = await clickAndRead(view, 'RU 无显式 mains');
     expect(next.countryCode).toBe('RU');
-    // 切走时已把 RU 旧口径写入会话快照（默认 Pura），恢复快照 / 重算默认都不该是 Nova
-    expect(next.mains).not.toContain('own-huawei-nova-14-pro');
-    expect(next.mains).toContain(ruDefaultModel);
+    expect(next.mains).toEqual(['own-huawei-nova-14-pro']);
     view.unmount();
   });
 
