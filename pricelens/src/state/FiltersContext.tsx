@@ -68,6 +68,7 @@ export const defaultFilters: FiltersState = {
   industry: 'phone',
   mains: [],
   viewMode: 'compare', // 视图默认 = 对标；选择草稿恒为 mains，视图只决定怎么摆
+  pickerMode: 'group', // 默认进入对标组模式（2026-12-10 策略 1）
   columns: { groupBy: 'brand', baselineKey: null }, // 分列：按品牌、Y 轴恒共享、无默认基准
   platform: DEFAULT_PLATFORM_SELECTION, // null = 该国默认电渠
   granularity: 'week', // 第四十二轮：默认周（迪总「时间默认取周」）
@@ -291,13 +292,14 @@ function readPersistedState(raw: string | null): PersistedPayload | null {
       // = 对标 + 默认分列设置）；坏形状跳过该字段（不入 required，不作废整包）。
       // 旧载荷的 analysisMode / panorama 不进 rest——在 loadBaseState 迁移后丢弃
       ['viewMode', parsed.viewMode == null || parsed.viewMode === 'compare' || parsed.viewMode === 'columns'],
+      ['pickerMode', parsed.pickerMode == null || parsed.pickerMode === 'group' || parsed.pickerMode === 'free'],
       ['columns', parsed.columns == null || isColumnsView(parsed.columns)],
     ];
     const required = checks.filter(([key]) =>
       key !== 'countryCode' && key !== 'industry'
       // R7-M1：归一说明是可再生物质（口径本身可重新归一），坏形状/缺失只跳过字段
       && key !== 'platformScopeNotice'
-      && key !== 'viewMode' && key !== 'columns'
+      && key !== 'viewMode' && key !== 'pickerMode' && key !== 'columns'
       // P2-4：空 mains 来由标记可缺省（旧载荷没有 = 按原语义当显式清空），不入 required
       && key !== 'mainsEmptiedByData'
       // v10/v11 复用的 platform 键形随数据换代漂移（渠道 id 空间两度更换）：
@@ -508,10 +510,11 @@ function applyScopeDefaultsStable(s: FiltersState, force: boolean): FiltersState
     platform: platformScope.platform,
     platformScopeNotice,
     mains: needMain ? (defaults.mains ?? []) : mains,
+    pickerMode: needMain ? 'group' : (s.pickerMode === 'free' ? 'free' : 'group'),
     // 需要默认卡却算不出来（该国该口径确实没数据）→ 标记为数据缺席；其余一律 false
     mainsEmptiedByData: needMain && !(defaults.mains?.length),
   };
-  if (!needMain) {
+  if (!needMain && next.pickerMode !== 'free') {
     next.mains = next.mains.map((c) => (c.auto && c.main ? withAutoOn(c) : c));
   }
   return next;
@@ -550,6 +553,7 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
     mains: MainProduct[],
     emptiedByData = false,
     platform: PlatformSelection | null = null,
+    pickerMode: FiltersState['pickerMode'] = 'group',
   ) => {
     try {
       // 2026-11-29 审计修复 P2-4：因数据缺席而空的快照带上标记——它不是用户清空。
@@ -561,6 +565,7 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
           mains,
           ...(emptiedByData ? { emptiedByData: true } : {}),
           ...(platform != null ? { platform } : {}),
+          ...(pickerMode === 'free' ? { pickerMode: 'free' } : {}),
         }),
       );
     } catch {
@@ -575,6 +580,7 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
     prev.mains,
     prev.mains.length === 0 && prev.mainsEmptiedByData === true,
     prev.platform,
+    prev.pickerMode,
   );
   const nextScope = normalizeDataScope({ countryCode: next.countryCode, industry: next.industry });
   const countryChanged = prev.countryCode !== nextScope.countryCode;
@@ -592,7 +598,7 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
     // 并把目标国快照同步为空（此后普通切走/切回都保持空态）
     if (scopedNext.mains.length === 0) {
       const applied = applyScopeDefaultsStable({ ...scopedNext, mains: [] }, false);
-      writeSnapshot(applied.countryCode, applied.industry, [], false, applied.platform);
+      writeSnapshot(applied.countryCode, applied.industry, [], false, applied.platform, applied.pickerMode);
       return applied;
     }
     // R3 M1a/R5 + R4-S1：显式口径先整组合法化（逐 SKU 过滤/同型号映射）；
@@ -601,7 +607,7 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
     const remapped = remapMainsForScope(scopedNext.mains, nextScope.countryCode, nextScope.industry);
     if (remapped) {
       const applied = applyScopeDefaultsStable({ ...scopedNext, mains: remapped }, false);
-      writeSnapshot(applied.countryCode, applied.industry, applied.mains, false, applied.platform);
+      writeSnapshot(applied.countryCode, applied.industry, applied.mains, false, applied.platform, applied.pickerMode);
       return applied;
     }
     // 型号整体缺席 → 下方安全回落（快照 → 默认重算）；explicitAbsent 标记
@@ -621,7 +627,8 @@ function scopeFallbackStable(
   try {
     const raw = sessionStorage.getItem(snapKeyOf(applied.countryCode, applied.industry));
     if (raw) {
-      const snap = JSON.parse(raw) as { mains: unknown; emptiedByData?: unknown };
+      const snap = JSON.parse(raw) as { mains: unknown; emptiedByData?: unknown; pickerMode?: unknown };
+      const snapMode = snap.pickerMode === 'free' ? 'free' : 'group';
       const mains = isMainProductArray(snap.mains) ? snap.mains : null;
       // 空数组也是合法快照：还原空态而非回落重算默认卡；非空快照仍须整组在新
       // 口径有效（R3 M1a 起含配置/SKU 校验）。mainsValidFor 对空数组返回 false
@@ -631,7 +638,7 @@ function scopeFallbackStable(
       // 数据（applied 已算出默认卡）就落默认卡，仍没数据则保持空态与标记
       if (mains && !mains.length) {
         if (snap.emptiedByData === true) return applied;
-        return { ...applied, mains: [], mainsEmptiedByData: false };
+        return { ...applied, mains: [], pickerMode: snapMode, mainsEmptiedByData: false };
       }
       if (mains && mainsValidFor(mains, applied.countryCode, applied.industry)) {
         // R4-S2：快照还原同样过整组合法化——主品逐 SKU 过滤，手动对比区按目标
@@ -639,7 +646,12 @@ function scopeFallbackStable(
         // 不按条数截断；auto 标记与合法手动搭配保留
         const restored = remapMainsForScope(mains, applied.countryCode, applied.industry);
         if (restored) {
-          return { ...applied, mains: restored.map((c) => (c.auto && c.main ? withAutoOn(c, applied.countryCode) : c)), mainsEmptiedByData: false };
+          return {
+            ...applied,
+            pickerMode: snapMode,
+            mains: snapMode === 'free' ? restored : restored.map((c) => (c.auto && c.main ? withAutoOn(c, applied.countryCode) : c)),
+            mainsEmptiedByData: false,
+          };
         }
       }
     }
@@ -1074,7 +1086,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
         : state.priceTypes.rrp
           ? 'r'
           : null;
-    const gcfg = serializeGroupConfigParam(state.mains, state.countryCode);
+    const gcfg = serializeGroupConfigParam(state.mains, state.countryCode, state.pickerMode ?? 'group');
     writeUrlPatch({
       c: state.countryCode,
       i: state.industry,
@@ -1082,6 +1094,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       cur: state.currency,
       main: mainKeys.join(',') || null,
       gcfg,
+      pm: state.pickerMode === 'free' ? 'free' : null,
       plat,
       shop,
       seller,
@@ -1104,6 +1117,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
     state.granularity,
     state.currency,
     state.mains,
+    state.pickerMode,
     state.platform,
     state.adaptive,
     state.rangeStart,

@@ -4,7 +4,7 @@
 // · 仅支持点击加入当前选择、点击删除（Popconfirm）、以及点击右侧「存为模板」保存当前产品组（含多组大模板）；
 // · 不提供模板编辑入口（要调整时删除重存即可）。
 // ============================================================
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { App, Popconfirm, Popover, Tooltip } from 'antd';
 import { DeleteOutlined, DownOutlined, SaveOutlined, UpOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
@@ -83,7 +83,8 @@ export default function TemplateRow({
   const industry = state.industry;
   const currentMains = mains ?? state.mains;
   const applyMains = onChangeMains ?? actions.setMains;
-  const combos = useSyncExternalStore(subscribeCombos, () => readCombosSnapshot(industry));
+  const rawCombos = useSyncExternalStore(subscribeCombos, () => readCombosSnapshot(industry));
+  const combos = useMemo(() => rawCombos.filter((c) => c.pickerMode !== 'free'), [rawCombos]);
   const [expanded, setExpanded] = useState(false);
   const [deleteTargetKey, setDeleteTargetKey] = useState<string | null>(null);
   const [rowWidth, setRowWidth] = useState<number>(0);

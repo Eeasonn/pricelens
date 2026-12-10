@@ -5,7 +5,7 @@
 // 读写在 try 内兜底。2026-12-04 审计修复 D-28：补「模板变更通知」——写入后通知订阅方
 // 重读（模板行经 useSyncExternalStore 订阅，见文末）；模块加载时不触碰 window / localStorage。
 // ============================================================
-import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
+import type { MainProduct, PickerMode, ProductSelection } from '../../state/filtersTypes';
 import { LPL } from '../../state/lplKeys';
 import { newCardId, selKey } from '../../state/mainSelection';
 import { modelNameOf } from '../ProductCascader/tree';
@@ -16,6 +16,8 @@ export interface StoredCombo {
   /** 所属产业（第一百五十四轮：模板跟着产业走，各产业模板互相不可见）；
    *  旧数据无此字段 = 归手机产业（历史主战场） */
   industry?: string;
+  /** 保存来源选品模式（2026-12-10 策略 1）：缺省 = 'group'（对标组）；'free' = 自由选品 */
+  pickerMode?: PickerMode;
 }
 
 /** 旧数据（无 industry 字段）的归属产业 */

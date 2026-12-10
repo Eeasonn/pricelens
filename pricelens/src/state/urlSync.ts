@@ -15,7 +15,7 @@
 //   readUrlOverrides / FiltersContext 写侧）；跟随态带 ad=1，固定范围只带 rs/re。
 // ============================================================
 import { dimChannel, dimProduct, dimTime } from '../data';
-import type { ColumnsView, CompareSource, FiltersState, MainProduct, PlatformSelection, ProductSelection } from './filtersTypes';
+import type { ColumnsView, CompareSource, FiltersState, MainProduct, PickerMode, PlatformSelection, ProductSelection } from './filtersTypes';
 import type { Granularity, StoreType } from '../dataModel/types';
 import type { Page } from './PageContext';
 import {
@@ -305,9 +305,25 @@ function isPlainDefaultMains(mains: readonly MainProduct[], countryCode: string)
   return true;
 }
 
-/** 序列化完整产品组配置（含空主品卡、手动/同档对比品、排除项与材质/网络制式多选 SKU）；常规默认卡返回 null 不入链 */
-export function serializeGroupConfigParam(mains: readonly MainProduct[], countryCode: string): string | null {
-  if (isPlainDefaultMains(mains, countryCode)) return null;
+function isPlainFreeMains(mains: readonly MainProduct[], countryCode: string): boolean {
+  if (mains.length === 0) return true;
+  for (const card of mains) {
+    if (!card.main) return false;
+    if (card.compares.length > 0) return false;
+    if (card.auto === true) return false;
+    if (hasCustomRealSkus(card.main, countryCode)) return false;
+  }
+  return true;
+}
+
+/** 序列化完整产品组配置（含空主品卡、手动/同档对比品、排除项与材质/网络制式多选 SKU）；常规默认卡或纯自由选品无自定义次级 SKU 时返回 null 不入链 */
+export function serializeGroupConfigParam(
+  mains: readonly MainProduct[],
+  countryCode: string,
+  pickerMode: PickerMode = 'group',
+): string | null {
+  if (pickerMode === 'free' && isPlainFreeMains(mains, countryCode)) return null;
+  if (pickerMode !== 'free' && isPlainDefaultMains(mains, countryCode)) return null;
   const chunks = mains
     .filter((card) => card.main != null || card.compares.length > 0)
     .map((card) => {
@@ -426,6 +442,9 @@ export function readUrlOverrides(base: { granularity?: Granularity } = {}): { pa
         out.filters.platform = { platforms, shopIds: [], types: ctypes.length ? ctypes : undefined };
       }
     }
+    // 2026-12-10 策略 1：pm=free = 自由选品模式（纯手动平权多选，不走对标矩阵自动带出）
+    const pm = q.get('pm');
+    if (pm === 'free') out.filters.pickerMode = 'free';
     // 第一百一十七轮：main = 主分析配置 key 列表；旧链接的 own 参数同语义读入；gcfg = 完整产品组配置（对比品/空主品/次要属性 SKU）
     const gcfgParam = q.get('gcfg');
     const mainParam = q.get('main') ?? q.get('own');
@@ -439,8 +458,23 @@ export function readUrlOverrides(base: { granularity?: Granularity } = {}): { pa
         .split(',')
         .map((k) => productSelectionOfSeriesKey(k.trim(), country))
         .filter((x): x is ProductSelection => x != null);
-      // 2026-11-27 起链接里的主分析结构不设卡数上限：只做结构整理（去重、剔与主品同组项）
-      if (list.length > 0) out.filters.mains = tidyMains(cardsFromSelections(list));
+      if (list.length > 0) {
+        if (pm === 'free') {
+          const seen = new Set<string>();
+          const freeCards: MainProduct[] = [];
+          for (const sel of list) {
+            const k = selKey(sel);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            freeCards.push({ id: newCardId(), main: sel, compares: [], auto: false });
+          }
+          out.filters.mains = freeCards;
+          out.hasGroupConfig = true;
+        } else {
+          // 2026-11-27 起链接里的主分析结构不设卡数上限：只做结构整理（去重、剔与主品同组项）
+          out.filters.mains = tidyMains(cardsFromSelections(list));
+        }
+      }
     }
     // 第一百三十八轮：时间范围 / 价格显示 / 汇总口径进链接——价格操盘最核心的上下文
     // 就是「看哪段时间、折后价还是含 RRP、平均还是最小」。rs/re = 当前生效窗口（形状合法

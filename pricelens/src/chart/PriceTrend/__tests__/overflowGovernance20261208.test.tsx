@@ -266,7 +266,8 @@ describe('2026-12-08 显示不下治理回归', () => {
     const listRoot = screen.getByTestId('group-card-list');
     expect(listRoot.style.contain).not.toBe('inline-size');
     const flyout = screen.getByTestId('product-picker-dropdown');
-    expect(flyout.style.maxWidth).toContain('680px');
+    // 2026-12-10 顶栏增加「对标组 | 自由选品」双模式切换，列表态宽上限从 680px 放宽至 760px 防顶栏截断
+    expect(flyout.style.maxWidth).toContain('760px');
     expect(flyout.style.maxWidth).toContain('100vw');
     const cfgBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label^="更换配置："]'));
     for (const btn of cfgBtns) {

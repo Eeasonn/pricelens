@@ -44,6 +44,10 @@ export interface MainProduct {
   excluded?: string[];
 }
 
+/** 选品方式（2026-12-10 策略 1）：group = 对标组（默认，主品 + 自动/手动对标竞品）；
+ *  free = 自由选品（纯手动平权多选，无产品组/无自动匹配竞品，适配摆位图与品牌分图）。 */
+export type PickerMode = 'group' | 'free';
+
 /** 视图（2026-11-27 二轮「视图：对标 / 分列」，品牌全景结构退场）：
  *  选择与摆放是两个独立维度——选择草稿恒为 mains（选择方式：按产品 / 按档位），
  *  视图只决定怎么摆。compare = 对标（分图 / 合并照旧，合并与否看会话态 mergeView）；
@@ -111,6 +115,8 @@ export interface FiltersState {
    *  时按「需要重算默认卡」处理，数据回来即有默认卡。false / 缺省 = 用户显式清空（空态，
    *  刷新不回填）；旧持久化没有这个字段 = 按原语义当显式清空。随 state 持久化，不进 URL。 */
   mainsEmptiedByData?: boolean;
+  /** 选品模式（2026-12-10 策略 1）：缺省 = 'group'（对标组）；'free' = 自由选品（无自动匹配竞品） */
+  pickerMode?: PickerMode;
   /** 当前视图（对标 / 分列）；只决定展示，与选择草稿解耦 */
   viewMode: ViewMode;
   /** 分列视图设置（分组依据 / Y 轴共享 / 临时基准）；视图非分列时同样保留 */
