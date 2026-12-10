@@ -32,7 +32,7 @@ import { useNarrowViewport } from '../../state/useNarrowViewport';
 import usePageViewState from '../../state/usePageViewState';
 import { carriedWeekIdxs, curCodeOf, discountBadgeOf, moneyPlain, rangeBucketLabel } from './helpers';
 import { safeHttpUrl } from '../../dataModel/safeUrl';
-import { dedupeSpecText } from './chartModel';
+import { dedupeSpecText, offerLineItems } from './chartModel';
 import { downloadXlsx, type XlsxCell, type XlsxMerge } from '../../dataModel/xlsx';
 import { trackAnalyticsEvent } from '../../data/adminApi';
 import {
@@ -66,7 +66,7 @@ const W_CONF_MIN = 88;
 const W_CONF_MAX = 136;
 /** 币种收进「类型 · USD」表头后类型列只需容纳「折扣率 / 折后价」 */
 const W_TYPE = 76;
-const W_TIME = 112;
+const W_TIME = 124;
 const INNER_BORDER = '1px solid rgba(0, 0, 0, 0.05)';
 const BLOCK_BORDER = '1px solid #d9d9d9';
 const LATEST_HEADER_BG = '#f5f9ff';
@@ -976,7 +976,7 @@ export default function TrendTables(props: {
           <div key={`${p}-row-offer`} role="row" className="lpl-tt-row" style={{ display: 'contents' }}>
             {typeCell('offer', `${p}-offer`, { borderBottom: borderOf('offer') })}
             {cols.map(({ bk }, ri) => {
-              const text = offerText(colPts[ri]);
+              const items = offerLineItems(colPts[ri]?.offer);
               const isLatest = ri === cols.length - 1;
               const isHighlighted = highlightSet?.has(bk.id) ?? false;
               return (
@@ -991,37 +991,52 @@ export default function TrendTables(props: {
                     background: latestOrBg(isLatest, undefined, isHighlighted),
                   }}
                 >
-                  {text ? (
+                  {items.length > 0 ? (
                     <Tooltip
-                      styles={{ root: { maxWidth: 360 } }}
+                      styles={{ root: { maxWidth: 380 } }}
                       title={
-                        text.includes('；') ? (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                            {text.split('；').filter(Boolean).map((clause, ci) => (
-                              <div key={ci}>{clause}</div>
-                            ))}
-                          </div>
-                        ) : (
-                          text
-                        )
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          {items.map((it) => (
+                            <div key={it.kind} style={{ wordBreak: 'break-word' }}>
+                              <span style={{ opacity: 0.78 }}>{it.label}：</span>
+                              <span>{it.detail || it.text}</span>
+                              {it.note ? <span style={{ opacity: 0.72 }}>（{it.note}）</span> : null}
+                            </div>
+                          ))}
+                        </div>
                       }
                     >
-                      <span
+                      <div
                         data-testid="detail-offer-text"
                         style={{
-                          fontSize: 10.5,
-                          lineHeight: '15px',
-                          color: color.body,
-                          wordBreak: 'break-word',
-                          whiteSpace: 'normal',
-                          display: '-webkit-box',
-                          WebkitLineClamp: 8,
-                          WebkitBoxOrient: 'vertical',
-                          overflow: 'hidden',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 3,
+                          width: '100%',
+                          minWidth: 0,
                         }}
                       >
-                        {text}
-                      </span>
+                        {items.map((it) => (
+                          <div
+                            key={it.kind}
+                            data-testid="detail-offer-line"
+                            style={{
+                              fontSize: 10.5,
+                              lineHeight: '15px',
+                              color: color.body,
+                              wordBreak: 'break-word',
+                              whiteSpace: 'normal',
+                              display: '-webkit-box',
+                              WebkitLineClamp: it.kind === 'discount' ? 6 : 3,
+                              WebkitBoxOrient: 'vertical',
+                              overflow: 'hidden',
+                            }}
+                          >
+                            <span style={{ color: color.mute, fontWeight: 500 }}>{it.label}：</span>
+                            <span>{it.detail || it.text}</span>
+                          </div>
+                        ))}
+                      </div>
                     </Tooltip>
                   ) : (
                     emptyCell

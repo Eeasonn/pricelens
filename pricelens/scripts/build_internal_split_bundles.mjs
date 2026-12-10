@@ -29,6 +29,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { ASCII_BAT_HEADER, CRLF, ERR_NO_PYTHON_FOOTER, PY_CHECK_LINES, assertAllBatsPureAscii, writeAsciiBat } from './win_bat_utils.mjs';
+import { embedWindowsPython } from './win_python_embed.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url)); // pricelens/scripts
 const pricelensRoot = resolve(here, '..'); // pricelens/
@@ -39,6 +40,8 @@ const liveTables = join(liveData, 'tables');
 
 const noBuild = process.argv.includes('--no-build');
 const noSmoke = process.argv.includes('--no-smoke');
+const noPython = process.argv.includes('--no-python');
+const embedPython = !noPython;
 const withWheels = process.argv.includes('--with-wheels');
 const mysqlMode = process.argv.includes('--mysql');
 const forceOverwrite = process.argv.includes('--force');
@@ -445,6 +448,7 @@ const writeFirewallBat = (dir, portNum, ruleTitle) => {
     '  exit /b 1',
     ')',
     `netsh advfirewall firewall delete rule name="${ruleTitle} Python ${portNum}" >nul 2>&1`,
+    `if exist "%~dp0python\\python.exe" netsh advfirewall firewall add rule name="${ruleTitle} Python ${portNum}" dir=in action=allow protocol=TCP localport=${portNum} profile=any program="%~dp0python\\python.exe" >nul 2>&1`,
     'for /f "delims=" %%P in (\'where python 2^>nul\') do (',
     '  echo "%%~P" | findstr /I "WindowsApps" >nul',
     `  if errorlevel 1 netsh advfirewall firewall add rule name="${ruleTitle} Python ${portNum}" dir=in action=allow protocol=TCP localport=${portNum} profile=any program="%%~P" >nul 2>&1`,
@@ -698,6 +702,26 @@ if (mysqlMode) {
   ]);
 }
 
+// 6.5. 注入 Windows 落地免安装便携 Python 3.11（默认开启，--no-python 可跳过）
+let dashEmbeddedPy = null;
+let toolEmbeddedPy = null;
+if (embedPython) {
+  dashEmbeddedPy = embedWindowsPython({
+    outDir: dashOutDir,
+    repoRoot,
+    libsDir: mysqlMode ? join(dashOutDir, 'libs') : null,
+    withMysqlDeps: mysqlMode,
+    logPrefix: '[split-bundle:dashboard]',
+  });
+  toolEmbeddedPy = embedWindowsPython({
+    outDir: toolOutDir,
+    repoRoot,
+    libsDir: mysqlMode ? join(toolOutDir, 'libs') : null,
+    withMysqlDeps: mysqlMode,
+    logPrefix: '[split-bundle:datatool]',
+  });
+}
+
 // 7. 交接文档（IT 洁净表结构方案 + 内部 Agent 清洗与采信兜底提示词）与说明文档（放在 SHA256SUMS.txt 生成前）
 const handoverSrcDir = join(serverDir, 'handover');
 const schemaXlsxName = `PriceAgent-1.0-数据表结构方案-IT交接版-${ymd}.xlsx`;
@@ -721,9 +745,12 @@ for (const targetDir of [dashOutDir, toolOutDir]) {
 writeFileSync(
   join(dashOutDir, '使用说明.txt'),
   CRLF([
-    `PriceAgent 独立看板端（${mysqlMode ? 'MySQL 版' : 'CSV 版'}）· ${ymd}`,
+    `PriceAgent 独立看板端（${mysqlMode ? 'MySQL 版' : 'CSV 落地免安装版'}）· ${ymd}`,
     '',
-    '1. 定位与边界：仅包含前端只读看板与 10 张洁净看板表（含 采集日期；已彻底剥离 版本/版本说明/采信/颜色/店铺 及全量数据管理工具/接口）。',
+    dashEmbeddedPy
+      ? `0. 落地免安装：包内已内置 Windows 64 位便携版 Python ${dashEmbeddedPy.version}（python/ 目录），无需安装 Python${mysqlMode ? '（仅需配置已有 MySQL 地址）' : '、无需安装 MySQL'}，解压后双击即可运行。`
+      : '0. 环境要求：需目标机已安装 Python 3.10+。',
+    '1. 定位与边界：仅包含前端只读看板与 10 张洁净看板表（含 采集日期；已彻底剥离 版本/版本说明/采信/颜色/店铺 及全量数据管理工具/接口）；登录页支持「以访客身份直接访问」。',
     '2. 前端筛选口径：看板无颜色粒度；穿戴将「网络制式」拼入筛选末层（如 46mm / LTE），次级筛选仅保留「材质」；平板末层为「内存 / 柔光屏」，次级筛选为「网络制式」。',
     mysqlMode
       ? '3. MySQL 启动：复制 mysql-config.env.example -> mysql-config.env，双击「一键初始化看板MySQL.bat」，再启动「启动价格看板（MySQL版）.bat」或「局域网共享启动（MySQL版）.bat」。'
@@ -738,8 +765,11 @@ writeFileSync(
 writeFileSync(
   join(toolOutDir, '使用说明.txt'),
   CRLF([
-    `PriceAgent 数据配置与处理工具（${mysqlMode ? 'MySQL 版' : 'CSV 版'}）· ${ymd}`,
+    `PriceAgent 数据配置与处理工具（${mysqlMode ? 'MySQL 版' : 'CSV 落地免安装版'}）· ${ymd}`,
     '',
+    toolEmbeddedPy
+      ? `0. 落地免安装：包内已内置 Windows 64 位便携版 Python ${toolEmbeddedPy.version}（python/ 目录），无需安装 Python${mysqlMode ? '（仅需配置已有 MySQL 地址）' : '、无需安装 MySQL'}，解压后双击即可运行。`
+      : '0. 环境要求：需目标机已安装 Python 3.10+。',
     '1. 定位与边界：承载 28 列前端展示明细（看板价格表）直接增删改查、Raw 标准价格表（含店铺/颜色/采集日期）多候选与明显环比异常确认清洗、维表影响核对（产品树/配置/国家/平台/周次）、备份与账号管理；原始全量表请使用包内独立工具 raw-cleaner/ 配合 Agent 离线清洗。',
     mysqlMode
       ? '2. MySQL 初始化：复制 mysql-config.env.example -> mysql-config.env，先执行「一键初始化MySQL并同步看板.bat」，再启动「启动数据配置工具（MySQL版）.bat」（默认 8329）。'

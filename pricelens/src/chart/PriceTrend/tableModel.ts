@@ -8,7 +8,7 @@
 // ============================================================
 import type { Granularity, Series, SeriesPoint } from '../../dataModel/types';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
-import { offerList } from './chartModel';
+import { offerLineItems } from './chartModel';
 
 /** 图上可见时间段的一桶 = 宽表一列 */
 export interface DetailBucket {
@@ -169,13 +169,16 @@ export function discountOf(pt: Pick<SeriesPoint, 'price' | 'rrp'> | undefined): 
   return pt.price / pt.rrp - 1;
 }
 
-/** Offering 单元格全文：折扣/分期/赠品明细以「；」连接；无权益为空串 */
+/** Offering 单元格全文：按「是否绑赠：/ 分期：/ 促销权益：」换行输出（只出有值项）；无权益为空串 */
 export function offerText(pt: Pick<SeriesPoint, 'offer'> | undefined): string {
-  if (!pt) return '';
-  return offerList(pt.offer)
-    .map((d) => d.detail)
-    .filter((t) => !!t)
-    .join('；');
+  if (!pt?.offer) return '';
+  return offerLineItems(pt.offer)
+    .map((it) => {
+      const val = (it.detail || it.text || '').trim();
+      return val ? `${it.label}：${val}` : '';
+    })
+    .filter(Boolean)
+    .join('\n');
 }
 
 /** 系列「最新有值时点」下标（商城现页链接只挂该列）；全缺为 -1 */

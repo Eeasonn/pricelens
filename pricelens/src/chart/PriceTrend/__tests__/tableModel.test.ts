@@ -148,17 +148,17 @@ describe('列头日期与单元格文案', () => {
     expect(latestIdxOf({ points: [PT(null), PT(null)] }, 2)).toBe(-1);
     expect(latestIdxOf(mk('a'), 2)).toBe(0); // 只看前 n 桶
   });
-  it('offerText：无权益空串；有权益按「；」连接明细', () => {
+  it('offerText：无权益空串；有权益按「是否绑赠：/ 分期：/ 促销权益：」换行输出', () => {
     expect(offerText({ offer: null })).toBe('');
     expect(
       offerText({
         offer: {
           discount: { kind: 'discount', headline: '券 −10%', detail: '满减券 −10%', anchorDate: '2026-01-07' },
-          installment: null,
-          gift: { kind: 'gift', headline: '赠耳机', detail: '赠无线耳机', anchorDate: '2026-01-07' },
+          installment: { kind: 'installment', headline: '6期免息', detail: '6期免息，每期AED 200', anchorDate: '2026-01-07' },
+          gift: { kind: 'gift', headline: '组合销售', detail: '该上架为组合/套装销售，页面价为套装价', anchorDate: '2026-01-07' },
         } as unknown as SeriesPoint['offer'],
       }),
-    ).toBe('满减券 −10%；赠无线耳机');
+    ).toBe('是否绑赠：是\n分期：6期免息，每期AED 200\n促销权益：满减券 −10%');
   });
   it('groupOrdinal：第 N 组', () => {
     expect(groupOrdinal(2)).toBe('第 2 组');

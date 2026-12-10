@@ -21,10 +21,9 @@ export const ASCII_BAT_HEADER = [
 
 export const PY_CHECK_LINES = [
   'set "PY_CMD="',
-  'if exist "%~dp0python\\python.exe" (',
-  '  "%~dp0python\\python.exe" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul',
-  '  if not errorlevel 1 set PY_CMD="%~dp0python\\python.exe"',
-  ')',
+  'if exist "%~dp0python\\python.exe" set PY_CMD="%~dp0python\\python.exe"',
+  'if defined PY_CMD %PY_CMD% -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul',
+  'if errorlevel 1 set "PY_CMD="',
   'if not defined PY_CMD (',
   '  py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul',
   '  if not errorlevel 1 set "PY_CMD=py -3"',

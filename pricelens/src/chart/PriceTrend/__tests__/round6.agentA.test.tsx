@@ -608,14 +608,16 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     fireEvent.click(screen.getByRole('button', { name: '更多显示选项' }));
     expect(menuGroups()).toEqual(['图层', '标注']); // 没有「视图」组：多平台对比 / 呈现方式品牌图没有
     const layer = screen.getByRole('group', { name: '图层' });
-    expect(Array.from(layer.querySelectorAll('label')).map((el) => el.textContent)[0]).toBe('大促档期'); // 「量」不在
+    expect(Array.from(layer.querySelectorAll('label')).map((el) => el.textContent).slice(0, 2)).toEqual(['大促档期', '促销权益']); // 「量」不在
     for (const t of ['折后价', 'RRP']) expect(layer.textContent).toContain(t);
     expect(layer.textContent).not.toContain('缺周沿用');
-    for (const t of ['量', '促销权益', '销毛率', '时点摘要', '多平台对比 →']) expect(screen.queryByText(t)).toBeNull();
+    for (const t of ['量', '销毛率', '时点摘要', '多平台对比 →']) expect(screen.queryByText(t)).toBeNull();
     const mark = screen.getByRole('group', { name: '标注' });
     for (const t of ['价格显示', '价格变化提醒', '悬停比率']) expect(mark.textContent).toContain(t);
     fireEvent.click(screen.getByText('大促档期'));
     await waitFor(() => expect(lastChart().promoBandsOn).toBe(true));
+    fireEvent.click(screen.getByText('促销权益'));
+    await waitFor(() => expect(lastChart().enableOffer).toBe(true));
     const carryBtn = screen.getByTestId('carry-gap-toggle');
     // 2026-12-10 Eason：缺周沿用默认打开并带清晰释义
     expect(carryBtn.getAttribute('aria-pressed')).toBe('true');

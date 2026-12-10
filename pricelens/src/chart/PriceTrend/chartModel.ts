@@ -1344,19 +1344,35 @@ export function offerSummary(offer: OfferInfo | null | undefined): string {
     .join(' · ');
 }
 
-/** 悬停浮窗结构化三字段行（第五十轮）：折扣/分期/赠品 各占一行（只出有值的字段），
- *  label 为固定类别名，text = 该权益的一眼短文案（headline）、detail = 源列全文
- *  （2026-11-18 Eason「促销折扣显示不下」：headline 截断 20→32，行挂 title 全文
- *  悬停可读——截断只是显示层，源表综合 offer 信息不做语义拆分） */
+const BUNDLE_DEFAULT_DETAIL = '该上架为组合/套装销售，页面价为套装价';
+
+/** 结构化三字段行（2026-12-10 Eason 口径）：固定「是否绑赠 → 分期 → 促销权益」顺序、
+ *  带中文冒号分条展示（只出有值的字段），供价格明细表、Excel 导出与走势小卡共源使用。 */
 export function offerLineItems(
   offer: OfferInfo | null | undefined,
-): { kind: OfferKind; label: string; text: string; detail: string }[] {
-  return offerList(offer).map((d) => ({
-    kind: d.kind,
-    label: d.kind === 'discount' ? '折扣' : d.kind === 'installment' ? '分期' : '赠品',
-    text: d.headline,
-    detail: d.detail,
-  }));
+): { kind: OfferKind; label: string; text: string; detail: string; note?: string }[] {
+  if (!offer) return [];
+  const ordered: OfferDetail[] = [offer.gift, offer.installment, offer.discount].filter(
+    (d): d is OfferDetail => d != null,
+  );
+  return ordered.map((d) => {
+    if (d.kind === 'gift') {
+      const isDefaultBundle = d.detail === BUNDLE_DEFAULT_DETAIL || d.headline === '组合销售';
+      return {
+        kind: d.kind,
+        label: '是否绑赠',
+        text: isDefaultBundle ? '是' : d.headline,
+        detail: isDefaultBundle ? '是' : d.detail,
+        ...(isDefaultBundle ? { note: BUNDLE_DEFAULT_DETAIL } : undefined),
+      };
+    }
+    return {
+      kind: d.kind,
+      label: d.kind === 'installment' ? '分期' : '促销权益',
+      text: d.headline,
+      detail: d.detail,
+    };
+  });
 }
 
 /** offer 徽章：同一系列「同档期+同权益组合」只标首周（窗口内；原按 title 去重的口径，

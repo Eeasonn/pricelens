@@ -188,8 +188,9 @@ export default function ColumnsView(props: {
   // 缺周沿用（2026-12-10 Eason：默认打开；与产品组同一会话态键）
   const [carryGapOn, setCarryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => true);
   const [labelMode, setLabelMode] = usePageViewState<'detail' | 'compact'>('dashboard.labelMode', () => 'compact');
-  // 大促档期 / 价格变化提醒：与对标视图同一会话态键（阈值包在 { at } 里存——usePageViewState 的 null 默认值只放行对象）
+  // 大促档期 / 促销权益 / 价格变化提醒：与对标视图同一会话态键（阈值包在 { at } 里存——usePageViewState 的 null 默认值只放行对象）
   const [promoBandsOn, setPromoBandsOn] = usePageViewState<boolean>('dashboard.promoBandsOn', () => false);
+  const [offersOn, setOffersOn] = usePageViewState<boolean>('dashboard.offersOn', () => false);
   const [changeMarkState, setChangeMarkState] = usePageViewState<{ at: number | null }>('dashboard.changeThreshold', () => ({ at: null }));
   const changeThreshold = changeMarkState.at;
   const setChangeThreshold = (v: number | null): void => setChangeMarkState({ at: v });
@@ -1121,7 +1122,7 @@ export default function ColumnsView(props: {
             />
           )
         }
-        // ⋮：只接对品牌图生效的项——量 / 促销权益 / 销毛率 / 时点摘要 / 多平台对比品牌图没有，不传；缺周沿用已外置图例右侧
+        // ⋮：大促档期 / 促销权益 / 折后价 / RRP / 价格显示 / 价格变化提醒 / 悬停比率与产品组共源；量 / 销毛率 / 时点摘要 / 多平台对比品牌图不出
         more={
           <ChartToolbar
             mode="actions"
@@ -1133,6 +1134,9 @@ export default function ColumnsView(props: {
               : {
                   promoBandsOn,
                   onPromoBandsOn: setPromoBandsOn,
+                  offersOn,
+                  onOffersOn: setOffersOn,
+                  offersAvailable: state.granularity === 'week',
                   changeThreshold,
                   onChangeThreshold: setChangeThreshold,
                   tipMode,
@@ -1333,7 +1337,7 @@ export default function ColumnsView(props: {
                           axisChrome={false}
                           showYTicks={showYTicks}
                           showTiers={showTiers}
-                          enableOffer={false}
+                          enableOffer={state.granularity === 'week' && offersOn}
                           windowKey={`${pw[0]}:${pw[1]}:${p.key}`}
                           yScale={scale}
                           nameZoneWidth={colNameZoneW}

@@ -1,8 +1,9 @@
 // ============================================================
-// 服务器部署包装配（方案 1 统一双层架构 + 三层 RBAC + 同包三态启动 + 局域网共享）
-// npm run server:bundle -- [--no-build] [--no-smoke] [--with-wheels] [--force]
-// npm run server:bundle:mysql -- [--no-build] [--no-smoke] [--force]
+// 服务器部署包装配（方案 1 统一双层架构 + 落地免安装便携 Python + 三层 RBAC + 同包三态启动 + 局域网共享）
+// npm run server:bundle -- [--no-build] [--no-smoke] [--no-python] [--with-wheels] [--force]
+// npm run server:bundle:mysql -- [--no-build] [--no-smoke] [--no-python] [--force]
 // 产出 PriceLens-Server-<日期>/（与 .zip）或 PriceLens-Server-MySQL-<日期>/（与 .zip）
+//   ├─ python/                        内置 Windows 64 位便携免安装 Python 3.11（解压即双击运行，无需装 Python）
 //   ├─ server.py / storage.py / store.py / dashboard_publish.py / migrate_mysql.py ...
 //   ├─ web/                           前端静态文件（= dist，同一套统一双层前端）
 //   ├─ data/tables/                   12 张工作表（含版本/颜色/店铺/采信，维护与清洗源）
@@ -17,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASCII_BAT_HEADER, CRLF, ERR_NO_PYTHON_FOOTER, PY_CHECK_LINES, assertAllBatsPureAscii, writeAsciiBat } from './win_bat_utils.mjs';
+import { embedWindowsPython } from './win_python_embed.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url)); // pricelens/scripts
 const pricelensRoot = resolve(here, '..'); // pricelens/
@@ -25,6 +27,8 @@ const serverDir = join(pricelensRoot, 'server');
 const liveData = join(serverDir, 'data'); // 本机数据文件夹（现货 = 当前运行的数据与配置）
 const noBuild = process.argv.includes('--no-build');
 const noSmoke = process.argv.includes('--no-smoke');
+const noPython = process.argv.includes('--no-python');
+const embedPython = !noPython;
 const withWheels = process.argv.includes('--with-wheels');
 const mysqlMode = process.argv.includes('--mysql');
 const forceOverwrite = process.argv.includes('--force');
@@ -239,6 +243,20 @@ if (mysqlMode) {
     ].join('\r\n'),
     'utf8',
   );
+}
+
+// ---- 内置 Windows 64 位落地免安装便携 Python 3.11（默认开启，--no-python 可跳过）----
+let embeddedPy = null;
+if (embedPython) {
+  embeddedPy = embedWindowsPython({
+    outDir,
+    repoRoot,
+    libsDir: mysqlMode ? join(outDir, 'libs') : null,
+    withMysqlDeps: mysqlMode,
+    logPrefix: '[server-bundle]',
+  });
+} else {
+  console.log('[server-bundle] --no-python：跳过内置便携 Python（目标机需已安装 Python 3.10+）');
 }
 
 // ---- 数据编辑说明 ----
@@ -656,6 +674,8 @@ writeAsciiBat(join(outDir, '开放Windows防火墙端口8321.bat'), [
   'echo Adding inbound allowance for local Python executables [Rule: PriceLens Python 8321]...',
   'netsh advfirewall firewall delete rule name="PriceLens Python 8321" >nul 2>&1',
   'set /a PYN=0',
+  'if exist "%~dp0python\\python.exe" netsh advfirewall firewall add rule name="PriceLens Python 8321" dir=in action=allow protocol=TCP localport=8321 profile=any program="%~dp0python\\python.exe" >nul 2>&1',
+  'if exist "%~dp0python\\python.exe" set /a PYN+=1',
   'for /f "delims=" %%P in (\'where python 2^>nul\') do (',
   '  echo "%%~P" | findstr /I "WindowsApps" >nul',
   '  if errorlevel 1 (',
@@ -773,6 +793,22 @@ async function smokeTest() {
     // 无论成功、断言失败还是中途抛错，都必须关掉冒烟用的服务器（finally）
     try {
       const pack401 = await fetch(`http://127.0.0.1:${port}/api/pack`).then((r) => r.status).catch(() => 0);
+      // 访客直接访问冒烟（2026-12-10）：POST /api/auth/guest → 200，可读看板 pack，但管理表与改密全拦 403
+      const guestRes = await fetch(`http://127.0.0.1:${port}/api/auth/guest`, { method: 'POST' });
+      const guestCookie = (guestRes.headers.get('set-cookie') || '').split(';', 1)[0];
+      const guestPackStatus = guestCookie
+        ? await fetch(`http://127.0.0.1:${port}/api/pack`, { headers: { Cookie: guestCookie } }).then((r) => r.status).catch(() => 0)
+        : 0;
+      const guestTablesStatus = guestCookie
+        ? await fetch(`http://127.0.0.1:${port}/api/tables`, { headers: { Cookie: guestCookie } }).then((r) => r.status).catch(() => 0)
+        : 0;
+      const guestChpwdStatus = guestCookie
+        ? await fetch(`http://127.0.0.1:${port}/api/auth/change-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: guestCookie },
+            body: JSON.stringify({ oldPassword: '123', newPassword: 'newpassword123' }),
+          }).then((r) => r.status).catch(() => 0)
+        : 0;
       const loginRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -822,6 +858,10 @@ async function smokeTest() {
         port,
         ping,
         pack401,
+        guestStatus: guestRes.status,
+        guestPackStatus,
+        guestTablesStatus,
+        guestChpwdStatus,
         loginStatus: loginRes.status,
         pack: pack.json,
         viewerDraftStatus,
@@ -859,7 +899,15 @@ if (noSmoke) {
   const problems = [];
   if (!smoke.ping?.hasPack || smoke.ping?.mode !== 'server') problems.push(`ping 异常：${JSON.stringify(smoke.ping)}`);
   if (smoke.pack401 !== 401) problems.push(`数据包未登录应 401，实际 ${smoke.pack401}`);
+  if (smoke.guestStatus !== 200 || smoke.guestPackStatus !== 200 || smoke.guestTablesStatus !== 403 || smoke.guestChpwdStatus !== 403) {
+    problems.push(`访客直接访问契约异常（guest=${smoke.guestStatus}, pack=${smoke.guestPackStatus}, tables=${smoke.guestTablesStatus}, chpwd=${smoke.guestChpwdStatus}）`);
+  }
   if (smoke.loginStatus !== 200) problems.push(`包内登录失败（HTTP ${smoke.loginStatus}）`);
+  if (embeddedPy) {
+    if (!existsSync(join(outDir, 'python', 'python.exe'))) problems.push('缺少便携免安装 python/python.exe');
+    const pthText = existsSync(embeddedPy.pthPath) ? readFileSync(embeddedPy.pthPath, 'utf8') : '';
+    if (!pthText.includes('..') || !pthText.includes('..\\libs')) problems.push('便携 python311._pth 未正确挂载 .. 与 ..\\libs');
+  }
   if (smoke.pack?.kind !== 'pricelens-data-pack' || smoke.pack?.v !== 2) problems.push('数据包类型/版本不对');
   if (smoke.pack?.meta?.dashboardClean !== true || smoke.pack?.meta?.schemaMode !== 'dashboard') {
     problems.push(`默认 /api/pack 非洁净看板层（dashboardClean=${smoke.pack?.meta?.dashboardClean}, schemaMode=${smoke.pack?.meta?.schemaMode}）`);
@@ -928,7 +976,7 @@ writeFileSync(
     ...inventory.tables.map((t) => `  ${t}`),
     smoke ? `  打包结果：周 ${(dims.time || []).length} · SKU ${(dims.product || []).length} · 对标 ${(dims.benchmark || []).length} · 打包时间 ${(smoke.pack?.generatedAt || '').slice(0, 19)}` : '  打包结果：（未冒烟）',
     ``,
-    `装配环境：${pyVer}（内网要求 Python 3.10+${mysqlMode ? '；MySQL 5.7+ / 8.0+；已内置 libs/pymysql' : ''}）`,
+    `装配环境：${pyVer}（${embeddedPy ? `已内置 Windows 64 位便携免安装 Python ${embeddedPy.version}，目标机无需安装 Python` : '目标机要求 Python 3.10+'}${mysqlMode ? `；MySQL 5.7+ / 8.0+；已内置 libs/pymysql${embeddedPy?.cryptoReady ? ' + libs/cryptography(win311)' : ''}` : '；CSV 独立版零数据库依赖，解压即用'}）`,
     `完整性校验：见 SHA256SUMS.txt`,
     ``,
   ].filter((l) => l !== undefined).join('\n'),
@@ -963,12 +1011,11 @@ if (mysqlMode) {
 
 版本与数据清单见 \`VERSION.txt\`；完整建表 DDL 见 \`schema.sql\`；文件校验见 \`SHA256SUMS.txt\`。
 
-## 1. 环境与驱动说明
+## 1. 环境与落地免安装说明
 
-- **Python 3.10+**（安装时勾选 Add Python to PATH）
-- **MySQL 5.7 / 8.0+**（UTF8MB4 / InnoDB，建议使用独立库 \`pricelens\`）
-- **驱动开箱即用**：本包已在 \`libs/pymysql/\` 内置纯 Python 版 PyMySQL。
-  - 若 MySQL 8.0+ 用户采用默认 \`caching_sha2_password\` 且**未开启 SSL**，需补充 \`cryptography\` 扩展：双击运行一次 \`安装MySQL离线依赖.bat\`（使用包内 \`wheels/\` 离线轮子，无需联网）即可。
+- **落地免安装（无需安装 Python）**：${embeddedPy ? `本包已在 \`python/\` 目录内置官方 Windows 64 位便携版 Python ${embeddedPy.version}，并预置 \`libs/pymysql\`${embeddedPy.cryptoReady ? ' 与 Windows 版 \`libs/cryptography\`' : ''}，无需安装 Python 或执行 pip，解压后直接双击脚本即可运行（若本机无内置 \`python/\`，脚本也会自动回退使用系统 Python 3.10+）。` : '需本机已安装 Python 3.10+（安装时勾选 Add Python to PATH）。'}
+- **MySQL 5.7 / 8.0+**（UTF8MB4 / InnoDB，建议使用独立库 \`pricelens\`）；若目标机**没有 MySQL**，请直接使用 **CSV 独立免安装包**（内置数据文件，零数据库安装）。
+- **驱动开箱即用**：本包已在 \`libs/pymysql/\` 内置纯 Python 版 PyMySQL${embeddedPy?.cryptoReady ? '，并预解压 Windows Python 3.11 专用 `cryptography` 扩展，直连 MySQL 8.0+ `caching_sha2_password` 无需额外装依赖' : ''}；若改用系统其他版本 Python（3.12+）且未开 SSL，可双击 \`安装MySQL离线依赖.bat\` 离线安装。
 
 ## 2. 快速启动（4 步）
 
@@ -1031,9 +1078,11 @@ if (mysqlMode) {
 
 版本与数据清单见 \`VERSION.txt\`；文件校验见 \`SHA256SUMS.txt\`。
 
-## 1. 同一 WiFi / 局域网共享运行（Windows，3 步）
+## 1. 落地免安装 · 同一 WiFi / 局域网共享运行（Windows，解压即用）
 
-环境要求：**Python 3.10+**（安装时勾选 **Add Python to PATH**）。服务器纯标准库实现，**无需安装任何第三方依赖**。
+**开箱免安装**：${embeddedPy ? `本包已在 \`python/\` 目录内置官方 Windows 64 位便携版 Python ${embeddedPy.version}，服务器纯标准库实现、数据采用本地 CSV 文件夹存储——**目标 Windows 电脑无需安装 Python、无需安装 MySQL、无需联网装任何依赖，解压后直接双击即可运行**。` : '环境要求：Python 3.10+（纯标准库实现，无需安装第三方依赖，无需 MySQL）。'}
+
+- **访客免密看图**：打开浏览器后，普通同事可直接点击登录页的 **「以访客身份直接访问」** 查看全部价格走势与明细，**仅管理员数据配置与维护需要输入账号密码登录**。
 
 1. **放行防火墙端口（仅首次需要）**：右键 \`开放Windows防火墙端口8321.bat\` → 选择 **以管理员身份运行**，看到 \`[OK]\` 即可关闭。脚本放行 TCP 8321 端口，并给本机的 Python 补一条同端口的放行规则（原因见下方提示）。
 2. **启动局域网共享**：双击 \`启动PriceLens（局域网共享）.bat\`。本机浏览器会自动打开 \`http://localhost:8321\`，同时黑色控制台窗口会打印本机的局域网地址（例如 \`http://192.168.1.23:8321\`）。
@@ -1157,7 +1206,7 @@ if (zipRes.status !== 0 || !existsSync(zipPath)) die(`生成发布压缩包失�
 
 console.log(`[server-bundle] 装配完成 → ${outDir}`);
 console.log(`[server-bundle]   压缩包 → ${zipPath} (${mbOf(zipPath)} MB)`);
-console.log(`[server-bundle]   ${serverPy.join(' / ')}（${mysqlMode ? '已内置 libs/pymysql + wheels/ + schema.sql' : '默认纯 stdlib'}）`);
+console.log(`[server-bundle]   ${serverPy.join(' / ')}（${embeddedPy ? `已内置落地免安装 Python ${embeddedPy.version}` : '使用目标机 Python 3.10+'}${mysqlMode ? ' · libs/pymysql + cryptography + schema.sql' : ' · 纯 stdlib 零依赖'}）`);
 console.log(`[server-bundle]   web/（前端静态文件共 ${distMb} MB）`);
 console.log(`[server-bundle]   data/：${inventory.tables.join(' · ')} · data/dashboard/ ${dashManifest.dashboardPriceRows} 行 · 打包结果 ${mbOf(join(dataDir, 'latest-pack.json'))} MB`);
 if (mysqlMode) {

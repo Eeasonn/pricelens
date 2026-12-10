@@ -70,7 +70,7 @@ describe('TrendTables · 导出 Excel', () => {
     expect(detail[5][2]).toBe('平台');
     expect(detail[5][3]).toBe('DNS');
     expect(detail[6][2]).toBe('offer');
-    expect(detail[6][4]).toBe('赠品');
+    expect(detail[6][4]).toBe('是否绑赠：赠品');
     expect(detail[6][3]).toBe('—');
   });
 });

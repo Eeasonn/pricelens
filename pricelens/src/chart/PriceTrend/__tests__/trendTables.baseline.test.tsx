@@ -61,13 +61,29 @@ describe('TrendTables · 纯价格明细 / 分页签与合并视图 / offer 增�
     expect(screen.getByRole('tablist')).toBeTruthy();
   });
 
-  it('offer 行增高并放宽至 8 行展示，尽量完整容纳多段促销与分期信息', () => {
+  it('offer 行按「是否绑赠：/ 分期：/ 促销权益：」换行带冒号分条展示，且行高充足', () => {
     const withOffer: Series = {
       ...own,
       points: [
         {
           ...own.points[0],
           offer: {
+            gift: {
+              kind: 'gift',
+              promoName: '平台促销',
+              headline: '组合销售',
+              detail: '该上架为组合/套装销售，页面价为套装价',
+              endDate: '2026-01-15',
+              remainingDays: 0,
+            },
+            installment: {
+              kind: 'installment',
+              promoName: '平台促销',
+              headline: '12期分期',
+              detail: '12期免息，每月 JPY 6,317 起',
+              endDate: '2026-01-15',
+              remainingDays: 0,
+            },
             discount: {
               kind: 'discount',
               promoName: '平台促销',
@@ -90,9 +106,12 @@ describe('TrendTables · 纯价格明细 / 分页签与合并视图 / offer 增�
         title="价格明细"
       />,
     );
-    const offerSpan = screen.getByTestId('detail-offer-text');
-    expect(offerSpan.textContent).toContain('亚马逊积分 498pt');
-    expect(offerSpan.style.webkitLineClamp || (offerSpan.style as unknown as Record<string, string>)['-webkit-line-clamp']).toBe('8');
+    const offerLines = screen.getAllByTestId('detail-offer-line').map((el) => el.textContent);
+    expect(offerLines).toEqual([
+      '是否绑赠：是',
+      '分期：12期免息，每月 JPY 6,317 起',
+      '促销权益：-9%；亚马逊积分 498pt（1%）；奖励：购买 GT7 Pro 领取免费商品；网络通讯商更换优惠最高可节省 JPY20,000',
+    ]);
     const offerCell = screen.getAllByTestId('detail-offer-cell')[0];
     expect(offerCell.style.minHeight).toBe('44px');
   });

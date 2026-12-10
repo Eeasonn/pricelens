@@ -615,7 +615,7 @@ describe('buildTickRows / buildTierBoxes / badges / offer', () => {
     expect(offerSummary(null)).toBe('');
   });
 
-  it('第五十轮：offerLineItems 结构化三字段（折扣/分期/赠品各一行，只出有值的字段）', () => {
+  it('2026-12-10：offerLineItems 按「是否绑赠 → 分期 → 促销权益」顺序输出，默认套装收口为「是」', () => {
     const combo: OfferInfo = {
       discount: { kind: 'discount', promoName: '黑五', headline: '券 −12%', detail: '平台券', endDate: '2026-11-28', remainingDays: 5 },
       installment: {
@@ -626,16 +626,16 @@ describe('buildTickRows / buildTierBoxes / badges / offer', () => {
         endDate: '2026-11-28',
         remainingDays: 5,
       },
-      gift: { kind: 'gift', promoName: '黑五', headline: '赠保护壳', detail: '下单赠 保护壳', endDate: '2026-11-28', remainingDays: 5 },
+      gift: { kind: 'gift', promoName: '黑五', headline: '组合销售', detail: '该上架为组合/套装销售，页面价为套装价', endDate: '2026-11-28', remainingDays: 5 },
     };
     expect(offerLineItems(combo)).toEqual([
-      { kind: 'discount', label: '折扣', text: '券 −12%', detail: '平台券' },
+      { kind: 'gift', label: '是否绑赠', text: '是', detail: '是', note: '该上架为组合/套装销售，页面价为套装价' },
       { kind: 'installment', label: '分期', text: '12 期免息', detail: '先享后付' },
-      { kind: 'gift', label: '赠品', text: '赠保护壳', detail: '下单赠 保护壳' },
+      { kind: 'discount', label: '促销权益', text: '券 −12%', detail: '平台券' },
     ]);
     // 只有单类权益时只出一行
     expect(offerLineItems({ gift: combo.gift })).toEqual([
-      { kind: 'gift', label: '赠品', text: '赠保护壳', detail: '下单赠 保护壳' },
+      { kind: 'gift', label: '是否绑赠', text: '是', detail: '是', note: '该上架为组合/套装销售，页面价为套装价' },
     ]);
     expect(offerLineItems(null)).toEqual([]);
   });

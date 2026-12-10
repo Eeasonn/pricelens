@@ -110,11 +110,107 @@ describe('OfferPopover 退场 + 权益直接完整呈现于产品小浮窗', () 
     );
     await waitForGeom(container);
     const offerTexts = screen.getAllByTestId('tip-offer-text');
-    expect(offerTexts.map((el) => el.textContent)).toEqual([LONG_DISCOUNT, LONG_INSTALLMENT]);
+    expect(offerTexts.map((el) => el.textContent)).toEqual([LONG_INSTALLMENT, LONG_DISCOUNT]);
     for (const el of offerTexts) {
       expect(el.style.whiteSpace).toBe('normal');
       expect(el.style.textOverflow).not.toBe('ellipsis');
       expect(el.style.overflow).not.toBe('hidden');
     }
+  });
+
+  it('底部小卡（tipBand="bottom"）开启促销权益后在专属「促销权益」区按「是否绑赠：/ 分期：/ 促销权益：」分条展示，宽卡左右双栏、窄卡上下两段', async () => {
+    const series: Series[] = [
+      {
+        key: 'own-mate-x6__12+512',
+        label: 'Mate X6 12+512',
+        brand: 'HUAWEI',
+        color: '#c7000b',
+        isOwn: true,
+        skuIds: ['S1'],
+        points: [
+          {
+            bucketId: '202632',
+            xLabel: '08-05',
+            anchorDate: '2026-08-05',
+            rrp: 1800,
+            price: 1620,
+            missing: false,
+            offer: {
+              ...OFFER,
+              gift: {
+                kind: 'gift',
+                promoName: '组合销售',
+                headline: '组合销售',
+                detail: '该上架为组合/套装销售，页面价为套装价',
+                endDate: '2026-08-12',
+                remainingDays: 7,
+              },
+            },
+            url: '',
+            shopName: null,
+          },
+          {
+            bucketId: '202633',
+            xLabel: '08-12',
+            anchorDate: '2026-08-12',
+            rrp: 1800,
+            price: 1610,
+            missing: false,
+            offer: null,
+            url: '',
+            shopName: null,
+          },
+        ],
+        platform: null,
+        channelBadge: null,
+      },
+    ];
+    // 1) 开启 enableOffer + 宽卡（默认 mock 宽度 ≥ 680 → side 左右双栏）
+    const { container, rerender } = render(
+      <Chart
+        series={series}
+        granularity="week"
+        currency="usd"
+        priceTypes={{ discounted: true, rrp: false }}
+        gridLeft={60}
+        gridTop={36}
+        showXLabels
+        tipMode="wow"
+        tipBand="bottom"
+        nameZoneWidth={120}
+        enableOffer
+        offersOn
+        crosshairIdx={0}
+      /> as ReactElement,
+    );
+    await waitForGeom(container);
+    const section = screen.getByTestId('tip-offer-section');
+    expect(section.getAttribute('data-layout')).toBe('side');
+    const rowTexts = screen.getAllByTestId('tip-offer-row').map((el) => el.textContent);
+    expect(rowTexts).toEqual([
+      '是否绑赠：是',
+      `分期：${LONG_INSTALLMENT}`,
+      `促销权益：${LONG_DISCOUNT}`,
+    ]);
+
+    // 2) 关闭 enableOffer → 底部小卡不渲染促销权益分区
+    rerender(
+      <Chart
+        series={series}
+        granularity="week"
+        currency="usd"
+        priceTypes={{ discounted: true, rrp: false }}
+        gridLeft={60}
+        gridTop={36}
+        showXLabels
+        tipMode="wow"
+        tipBand="bottom"
+        nameZoneWidth={120}
+        enableOffer={false}
+        offersOn={false}
+        crosshairIdx={0}
+      /> as ReactElement,
+    );
+    expect(screen.queryByTestId('tip-offer-section')).toBeNull();
   });
 });

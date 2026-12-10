@@ -3592,25 +3592,100 @@ export default function Chart(props: ChartProps) {
             /** 数值区总宽（右缘到 RRP 列左缘）：权益附行只写到数值区左边，不压竖线 */
             const numericZoneW = diffZone + rateW + (showPriceCol ? priceW + 2 * GAP + 1 : 0) + 2 * GAP + 1 + rrpW;
             const RULE_SPACER: CSSProperties = { width: 1, background: 'transparent', flexShrink: 0 };
-            const body = (
-              <>
-                {/* 卡头一行（第六轮 E3）：左侧「2026W48 · 11-25」，右上角币种（mute 同字号）
-                    ——列标题因此去掉括号币种，卡片宽度进一步收窄 */}
-                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, marginBottom: tipBandOn ? 2 : 3 }}>
-                  <div style={{ fontSize: FS_TITLE, lineHeight: tipBandOn ? `${TIP_BAND_HEAD_LH}px` : undefined, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
-                    {/* 2026-11-10 审计修：周粒度卡头补双标识「2026W35 · 08-26」。
-                        2026-11-17（Eason）：两段字体/颜色/字号统一——周 ID 不再走等宽
-                        mute 差异化，与右侧日期同 ink 600 同字号（读感为一句话标题） */}
-                    {granularity === 'week' && (
-                      <span style={{ marginRight: 6, whiteSpace: 'nowrap' }}>
-                        {rangeBucketLabel('week', series[0]?.points[ti]?.bucketId ?? '')}
-                        {' ·'}
-                      </span>
-                    )}
-                    {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
-                  </div>
-                  <span className="tnum" style={{ fontSize: FS_TITLE, lineHeight: tipBandOn ? `${TIP_BAND_HEAD_LH}px` : undefined, color: color.mute, flexShrink: 0 }}>{cur}</span>
+            const headerRow = (
+              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, marginBottom: tipBandOn ? 2 : 3 }}>
+                <div style={{ fontSize: FS_TITLE, lineHeight: tipBandOn ? `${TIP_BAND_HEAD_LH}px` : undefined, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
+                  {/* 2026-11-10 审计修：周粒度卡头补双标识「2026W35 · 08-26」。
+                      2026-11-17（Eason）：两段字体/颜色/字号统一——周 ID 不再走等宽
+                      mute 差异化，与右侧日期同 ink 600 同字号（读感为一句话标题） */}
+                  {granularity === 'week' && (
+                    <span style={{ marginRight: 6, whiteSpace: 'nowrap' }}>
+                      {rangeBucketLabel('week', series[0]?.points[ti]?.bucketId ?? '')}
+                      {' ·'}
+                    </span>
+                  )}
+                  {fmt_hoverDate(granularity, series[0]?.points[ti]?.xLabel ?? '')}
                 </div>
+                <span className="tnum" style={{ fontSize: FS_TITLE, lineHeight: tipBandOn ? `${TIP_BAND_HEAD_LH}px` : undefined, color: color.mute, flexShrink: 0 }}>{cur}</span>
+              </div>
+            );
+            const bottomOfferEntries = tipBandBottomOn
+              ? rows
+                  .map((r, ri) => ({ r, items: r.absent ? [] : offerRows[ri] }))
+                  .filter((e) => e.items.length > 0)
+              : [];
+            const splitOfferSideBySide = tipBandBottomOn && bottomOfferEntries.length > 0 && width >= 680;
+            const bottomOfferContent = bottomOfferEntries.length > 0 ? (
+              <>
+                <div style={{ fontSize: 11, lineHeight: '14px', fontWeight: 600, color: color.ink, marginBottom: 4 }}>
+                  促销权益
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  {bottomOfferEntries.map(({ r, items: offerItems }, ei) => {
+                    const dim = litKeys != null && !litKeys.includes(r.s.key);
+                    const labelParts = tipRowPartsOf(r.s);
+                    return (
+                      <div
+                        key={r.s.key}
+                        data-testid="tip-offer-product"
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 1,
+                          opacity: dim ? 0.3 : undefined,
+                          ...(ei > 0 ? { borderTop: `1px dashed ${color.hairline}`, paddingTop: 4 } : undefined),
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            fontSize: 11,
+                            lineHeight: '15px',
+                            fontWeight: 600,
+                            color: color.ink,
+                            minWidth: 0,
+                          }}
+                        >
+                          <BrandDot brand={r.s.brand} />
+                          <span style={{ minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                            {labelParts.title}
+                            {labelParts.cfg ? (
+                              <span className="tnum" style={{ fontWeight: 400, color: color.mute }}>
+                                {' '}{labelParts.cfg}
+                              </span>
+                            ) : null}
+                          </span>
+                        </div>
+                        <div style={{ paddingLeft: 13, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                          {offerItems.map((it) => (
+                            <div
+                              key={it.kind}
+                              data-testid="tip-offer-row"
+                              title={it.note ? `${it.label}：${it.detail || it.text}（${it.note}）` : `${it.label}：${it.detail || it.text}`}
+                              style={{
+                                fontSize: 11,
+                                lineHeight: '15px',
+                                color: color.body,
+                                whiteSpace: 'normal',
+                                overflowWrap: 'anywhere',
+                                wordBreak: 'break-word',
+                              }}
+                            >
+                              <span style={{ color: color.mute, fontWeight: 500 }}>{it.label}：</span>
+                              <span data-testid="tip-offer-text">{it.detail || it.text}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            ) : null;
+            const tableContent = (
+              <>
                 <div data-testid="tip-table" style={{ position: 'relative' }}>
                   {ruleRights.map((r) => (
                     <span aria-hidden key={r} style={{ position: 'absolute', top: 0, bottom: 0, right: r, width: 1, background: color.hairlineStrong, pointerEvents: 'none' }} />
@@ -3853,7 +3928,7 @@ export default function Chart(props: ChartProps) {
                               opacity: dim ? 0.3 : undefined,
                             }}
                           >
-                            <span style={{ color: color.mute, flexShrink: 0 }}>{it.label}</span>
+                            <span style={{ color: color.mute, flexShrink: 0 }}>{it.label}：</span>
                             <span
                               data-testid="tip-offer-text"
                               title={it.detail || it.text}
@@ -3941,6 +4016,45 @@ export default function Chart(props: ChartProps) {
                       {moneyPlain(Math.round(costVal), currency)}
                     </span>
                   </div>
+                )}
+              </>
+            );
+            const body = (
+              <>
+                {headerRow}
+                {splitOfferSideBySide ? (
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14 }}>
+                    <div style={{ flex: '1 1 52%', minWidth: 0 }}>{tableContent}</div>
+                    <div
+                      data-testid="tip-offer-section"
+                      data-layout="side"
+                      style={{
+                        flex: '1 1 48%',
+                        minWidth: 0,
+                        borderLeft: `1px solid ${color.hairline}`,
+                        paddingLeft: 12,
+                      }}
+                    >
+                      {bottomOfferContent}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {tableContent}
+                    {bottomOfferContent && (
+                      <div
+                        data-testid="tip-offer-section"
+                        data-layout="stack"
+                        style={{
+                          marginTop: 6,
+                          paddingTop: 5,
+                          borderTop: `1px solid ${color.hairline}`,
+                        }}
+                      >
+                        {bottomOfferContent}
+                      </div>
+                    )}
+                  </>
                 )}
               </>
             );
