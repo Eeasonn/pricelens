@@ -18,6 +18,9 @@
 // 启动时没取到服务器包的会话由看门狗在服务器包就绪后刷新一次。
 // ============================================================
 
+import { noteServerAppMode } from '../appSurface';
+import { getLoadedPackScope, noteUnpublishedChanges, type PackScope } from './packScope';
+
 let serviceModeDetected: boolean | null = null;
 let watcherStarted = false;
 /** 看门狗当前基线（已装载包的 generatedAt）。管理台保存后在页内重取并应用新包时，经
@@ -40,6 +43,12 @@ export function markAwaitingServerPack(): void {
  *  管理台页面一直停在加载态、登录按钮一直转）。超时 = 中止请求，抛 AbortError。 */
 export const fetchWithTimeout = async (url: string, ms: number, init?: RequestInit): Promise<Response> => {
   const controller = new AbortController();
+  const extSignal = init?.signal;
+  if (extSignal?.aborted) {
+    controller.abort();
+  } else if (extSignal) {
+    extSignal.addEventListener('abort', () => controller.abort(), { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), ms);
   try {
     return await fetch(url, { ...init, signal: controller.signal, cache: 'no-store' });
@@ -61,8 +70,12 @@ export async function detectServiceMode(): Promise<boolean> {
   try {
     const res = await fetchWithTimeout('/api/ping', 2500);
     if (res.ok) {
-      const info = (await res.json()) as { ok?: unknown };
+      const info = (await res.json()) as { ok?: unknown; appMode?: unknown; hasUnpublishedChanges?: unknown };
       serviceModeDetected = info?.ok === true;
+      if (serviceModeDetected) {
+        noteServerAppMode(info?.appMode);
+        noteUnpublishedChanges(info?.hasUnpublishedChanges === true);
+      }
       return serviceModeDetected;
     }
   } catch {
@@ -80,17 +93,25 @@ export function isServiceMode(): boolean {
 /** /api/ping 的响应（服务器状态一拍） */
 interface PingInfo {
   ok?: unknown;
+  appMode?: unknown;
   hasPack?: unknown;
   rebuilding?: unknown;
   lastRebuildError?: unknown;
+  hasUnpublishedChanges?: unknown;
   meta?: { generatedAt?: string } | null;
+  publishMeta?: { publishVersion?: string; publishedAt?: string } | null;
 }
 
 const fetchPing = async (): Promise<PingInfo | null> => {
   try {
     const res = await fetchWithTimeout('/api/ping', 2500);
     if (!res.ok) return null;
-    return (await res.json()) as PingInfo;
+    const info = (await res.json()) as PingInfo;
+    if (info?.ok === true) {
+      noteServerAppMode(info.appMode);
+      noteUnpublishedChanges(info.hasUnpublishedChanges === true);
+    }
+    return info;
   } catch {
     return null; // 服务器不可达 / 超时 / 响应不是 JSON
   }
@@ -113,16 +134,20 @@ export function consumeServerPackEtag(): string | null {
   return v;
 }
 
-/** 服务器最新 v2 包（服务模式启动装载用）。取不到时不折叠成 null，带原因返回——
- *  「重建中」要等、「无包 / 失败 / 未登录」各自处理 */
-export async function fetchServerPack(): Promise<ServerPackResult> {
+/** 服务器最新 v2 包（默认读已发布的洁净看板包；scope='draft' 仅工作台/草稿预检使用）。 */
+export async function fetchServerPack(
+  scope: PackScope = 'published',
+  opts?: { signal?: AbortSignal },
+): Promise<ServerPackResult> {
   try {
-    const res = await fetchWithTimeout('/api/pack', 15000, { credentials: 'same-origin' });
+    const url = scope === 'draft' ? '/api/pack?scope=draft' : '/api/pack';
+    const res = await fetchWithTimeout(url, 15000, { credentials: 'same-origin', signal: opts?.signal });
     if (res.status === 401) return { ok: false, reason: 'unauthorized' };
     if (res.status === 503) return { ok: false, reason: 'rebuilding' };
     if (!res.ok) return { ok: false, reason: res.status === 404 ? 'none' : 'error' };
+    const pack: unknown = await res.json();
     lastServerPackEtag = res.headers?.get?.('ETag') ?? null;
-    return { ok: true, pack: await res.json() };
+    return { ok: true, pack };
   } catch {
     return { ok: false, reason: 'error' };
   }
@@ -143,15 +168,17 @@ const SERVER_PACK_POLL_MS = 1000;
  *  onWait(true/false) 标记等待区间的起止，调用方据此给出不白屏的静态提示。 */
 export async function fetchServerPackWhenReady(
   first: ServerPackResult,
-  opts: { intervalMs?: number; maxWaitMs?: number; onWait?: (waiting: boolean) => void } = {},
+  opts: { intervalMs?: number; maxWaitMs?: number; onWait?: (waiting: boolean) => void; scope?: PackScope; signal?: AbortSignal } = {},
 ): Promise<ServerPackResult> {
   if (first.ok || first.reason !== 'rebuilding') return first;
   const intervalMs = opts.intervalMs ?? SERVER_PACK_POLL_MS;
+  const scope = opts.scope ?? 'published';
   const deadline = Date.now() + (opts.maxWaitMs ?? SERVER_PACK_WAIT_MS);
   opts.onWait?.(true);
   try {
     let pingFailures = 0;
     for (;;) {
+      if (opts.signal?.aborted) return { ok: false, reason: 'error' };
       const info = await fetchPing();
       if (info?.ok !== true) {
         pingFailures += 1;
@@ -159,7 +186,7 @@ export async function fetchServerPackWhenReady(
       } else {
         pingFailures = 0;
         if (info.rebuilding !== true) {
-          const again = await fetchServerPack();
+          const again = await fetchServerPack(scope, { signal: opts.signal });
           if (!('reason' in again) || again.reason !== 'rebuilding') return again; // 等到了 / 没包 / 失败
         }
       }
@@ -250,6 +277,10 @@ let reloadDirtyCheck: (() => boolean) | null = null;
 export function setReloadDirtyCheck(fn: (() => boolean) | null): void {
   reloadDirtyCheck = fn;
 }
+/** 探测当前挂载的管理台页面是否存在尚未保存的草稿或未入库的清洗核验会话 */
+export function hasUnsavedAdminChanges(): boolean {
+  return reloadDirtyCheck?.() === true;
+}
 
 export function watchServerPack(
   baselineGeneratedAt: string | null,
@@ -289,13 +320,14 @@ export function watchServerPack(
         refresh('服务器数据包已就绪，刷新后载入', true);
         return;
       }
+      if (getLoadedPackScope() !== 'published') return;
       const gen = info.meta?.generatedAt ?? '';
       if (!gen) return;
       if (watchedGen == null) {
         watchedGen = gen; // 未传基线（兜底）：首拍建立基线
         return;
       }
-      if (gen !== watchedGen) refresh('服务器数据已更新（data/ 文件变更已重新派生）', false);
+      if (gen !== watchedGen) refresh('服务器数据已更新（已发布看板刷新，点击立即载入）', false);
     } catch {
       // 服务器暂不可达：静默，下拍再试
     }

@@ -15,8 +15,10 @@
 #     （ValueError 的子类，接口层回 400，不再漏成 500）。
 # ============================================================
 import contextlib
+from decimal import Decimal, InvalidOperation
 import io
 import lzma
+import math
 import os
 import posixpath
 import re
@@ -30,6 +32,10 @@ NS = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 NS_R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
 NS_PR = '{http://schemas.openxmlformats.org/package/2006/relationships}'
 XLSX_MAGIC = b'PK\x03\x04'
+OLE2_XLS_MAGIC = b'\xd0\xcf\x11\xe0'
+_EXCEL_ERR_TOKENS = frozenset({
+    '#N/A', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#NULL!', '#GETTING_DATA', '#SPILL!', '#CALC!',
+})
 DATE_COL_RE = re.compile(r'日期|采集时间|crawl[_\s]*(?:date|time)|collection[_\s]*time|开始|结束|起始日', re.I)
 # XML 1.0 不允许的控制字符
 _BAD_XML = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f]')
@@ -146,6 +152,8 @@ class _Reader:
     """一次读取共用的一份状态：zip 包、剩余的字节预算。"""
 
     def __init__(self, data):
+        if isinstance(data, (bytes, bytearray, memoryview)) and bytes(data[:4]) == OLE2_XLS_MAGIC:
+            raise XlsxError('不支持旧版 .xls 二进制格式：请先用 Excel / WPS 另存为 .xlsx 或 .csv 后重新上传')
         try:
             self.zf = zipfile.ZipFile(io.BytesIO(data))
             infos = self.zf.infolist()
@@ -318,24 +326,28 @@ def _formula_href(f):
 
 
 def _cell_text(c, shared):
-    """单元格的值（全字符串）。shared = 共享字符串表。公式只取缓存值，不执行。"""
+    """单元格的值（全字符串）。shared = 共享字符串表。公式只取缓存值，不执行；错误单元格置空。"""
     t = c.get('t')
+    if t == 'e':
+        return ''
     if t == 'inlineStr':
         el = c.find(_IS)
-        return _rich_text(el) if el is not None else ''
+        txt = _rich_text(el) if el is not None else ''
+        return '' if txt.strip().upper() in _EXCEL_ERR_TOKENS else txt
     v = c.find(_V)
     raw = v.text if v is not None and v.text is not None else ''
     if t == 's':
         try:
             idx = int(raw)
-            return shared[idx] if 0 <= idx < len(shared) else ''
+            txt = shared[idx] if 0 <= idx < len(shared) else ''
+            return '' if txt.strip().upper() in _EXCEL_ERR_TOKENS else txt
         except ValueError:
             return ''
     if t == 'b':
         return 'TRUE' if raw not in ('0', '') else 'FALSE'
     if t in (None, 'n') and raw:
         return _num_text(raw)
-    return raw
+    return '' if raw.strip().upper() in _EXCEL_ERR_TOKENS else raw
 
 
 def col_name(i):
@@ -424,9 +436,18 @@ def _num_text(raw):
         f = float(raw)
     except ValueError:
         return raw
-    if f.is_integer() and abs(f) < 1e15:
+    if not math.isfinite(f):
+        return ''
+    if f == 0.0:
+        return '0'
+    if f.is_integer() and abs(f) < 1e16:
         return str(int(f))
-    return repr(f) if 'e' in raw.lower() else raw
+    try:
+        d = Decimal(str(f))
+        s = format(d.normalize(), 'f')
+        return s.rstrip('0').rstrip('.') if '.' in s else s
+    except (InvalidOperation, ValueError):
+        return raw
 
 
 def _resolve_sheet_targets(rd, wb):

@@ -222,6 +222,10 @@ describe('价格候选与采信 UI（REQ-13..16）', () => {
     await screen.findAllByText('Obsidian Black');
     fireEvent.click(screen.getByTestId('only-issues'));
     await waitFor(() => {
+      expect(document.querySelectorAll('.ant-table-tbody tr[data-row-key]').length).toBe(2);
+    });
+    fireEvent.click(screen.getByTestId('table-select-all'));
+    await waitFor(() => {
       const btn = screen.getByTestId('batch-menu') as HTMLButtonElement;
       expect(btn.disabled).toBe(false);
     });

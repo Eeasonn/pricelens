@@ -9,7 +9,9 @@
 // 系统里只有通用规则：不按具体型号 / 品牌 / 国家分支。
 // ============================================================
 import { applyDataPack, dimChannel, dimDefaultPresentation, dimProduct, dimRegion, factPriceWeekly } from './index';
+import { currentPackScopeEpoch, noteUnpublishedChanges, setLoadedPackScope, type PackScope } from './packScope';
 import { fetchWithTimeout, isAbortError, isServiceMode, setWatchedPackBaseline } from './serviceMode';
+import * as authSession from '../auth/session';
 import { clearAuthSession } from '../auth/session';
 import { INDUSTRY_LABELS } from '../dataModel/scope';
 
@@ -161,6 +163,8 @@ export interface AdjudicationQueueItem {
   normalCandidatePrice?: number | null;
   normalCandidateLabel?: string;
   baselinePrice?: number | null;
+  momDeltaPct?: number | null;
+  obviousMomOutlier?: boolean;
   anomalyKinds: CleanKind[];
   anomalyLabels: string[];
   groupFilters: Record<string, string>;
@@ -171,6 +175,9 @@ export interface AdjudicationQueueResult {
   queueCounts: Record<AdjudicationQueueKind, number>;
   queue: AdjudicationQueueKind;
   total: number;
+  switchableTotal?: number;
+  switchableGroupIds?: string[];
+  obviousMomTotal?: number;
   items: AdjudicationQueueItem[];
   tablesVersion?: string | null;
 }
@@ -307,6 +314,9 @@ async function call<T>(path: string, init: RequestInit = {}, timeoutMs: number =
     throw new AdminApiError(401, '登录已失效，请重新登录');
   }
   if (!res.ok) {
+    if (res.status === 403 && typeof authSession.recheckServerSession === 'function') {
+      void authSession.recheckServerSession();
+    }
     const b = (body ?? {}) as Record<string, unknown> & { error?: string; results?: RowResult[]; summary?: Summary; code?: string; currentVersion?: string };
     if (res.status !== 409 && b.currentVersion) noteTablesVersion(b.currentVersion);
     throw new AdminApiError(res.status, b.error ?? `请求失败（${res.status}）`, b.results ?? [], b.summary ?? null, b.code, b.currentVersion, b);
@@ -568,18 +578,26 @@ export interface RawCleanErrorGroup {
 }
 
 export interface RawCleanVariantCandidate {
+  industry?: string;
   brand: string;
-  canonicalModel: string;
-  variants: string[];
+  fromModel?: string;
+  toModel?: string;
+  canonicalModel?: string;
+  variants?: string[];
   count: number;
-  source: 'tree' | 'batch';
+  source?: 'tree' | 'batch' | string;
 }
 
 export interface RawCleanDuplicateSample {
-  key: string;
+  key?: string;
+  country?: string;
+  platform?: string;
+  model?: string;
+  prices?: string[];
+  keptLine?: number;
   priceMin?: number | null;
   priceMax?: number | null;
-  count: number;
+  count?: number;
   lines?: number[];
 }
 
@@ -617,6 +635,8 @@ export interface RawCleanJobStatus<TResult = RawCleanPreview | ImportResult> {
   error?: string;
   errorCode?: string;
   missingColumns?: string[];
+  results?: RowResult[];
+  summary?: Summary | null;
 }
 
 export interface ImportReviewBatch {
@@ -673,8 +693,72 @@ export interface RawNewCountryDecl {
   currency: string;
 }
 
+export interface RawCleanSpecRule {
+  brand?: string;
+  model?: string;
+  config1?: string;
+  config2?: string;
+  net?: string;
+  mat?: string;
+  color?: string;
+}
+
+export interface RawSpecAnomaly {
+  industry: string;
+  brand: string;
+  rawModel: string;
+  rawSpec: string;
+  parsedModel: string;
+  config1: string;
+  config2: string;
+  net: string;
+  mat: string;
+  color: string;
+  rowCount: number;
+  reasons: string[];
+  candidateModels: string[];
+}
+
+export interface RawDimensionAudit {
+  compatible: boolean;
+  updateMode: RawUpdateMode;
+  summary: {
+    totalIssues: number;
+    missingModelsInTree: number;
+    missingConfigsInTree: number;
+    orphanModelsInTree: number;
+    brokenBenchmarks: number;
+    brokenDefaultPresentations: number;
+    brokenDefaultPlatforms: number;
+    missingWeeksInTime: number;
+    unmatchedSalesModels: number;
+    unconfiguredBrands: number;
+  };
+  missingModelsInTree: { industry: string; brand: string; model: string; rowCount: number; countries: string[] }[];
+  missingConfigsInTree: { industry: string; brand: string; model: string; config1: string; config2: string; rowCount: number }[];
+  orphanModelsInTree: { industry: string; brand: string; model: string }[];
+  brokenBenchmarks: { country: string; mainBrand: string; mainModel: string; compBrand: string; compModel: string; reason: string }[];
+  brokenDefaultPresentations: { country: string; industry: string; brand: string; model: string; config: string; reason: string }[];
+  brokenDefaultPlatforms: { country: string; platform: string; reason: string }[];
+  missingWeeksInTime: string[];
+  unmatchedSalesModels: { country: string; industry: string; brand: string; model: string; rowCount: number }[];
+  unconfiguredBrands: { country: string; industry: string; brand: string }[];
+}
+
+export interface ParsedMappingResult {
+  ok: boolean;
+  modelMap: Record<string, { brand?: string; model: string }>;
+  specMap: Record<string, RawCleanSpecRule>;
+  seriesMap: Record<string, string>;
+  confirmedNewProducts: string[];
+  rowCount: number;
+  appliedRows: number;
+  warnings: string[];
+}
+
 export interface RawCleanDecisions {
   modelMap?: Record<string, { brand?: string; model: string }>;
+  specMap?: Record<string, RawCleanSpecRule>;
   countryMap?: Record<string, { code: string; name?: string; region?: string; currency?: string }>;
   newCountries?: Record<string, RawNewCountryDecl>;
   seriesMap?: Record<string, string>;
@@ -688,6 +772,36 @@ export interface RawCleanDecisions {
   weekBasis?: RawWeekBasis;
   duplicatePolicy?: RawDuplicatePolicy;
   cacheKey?: string;
+  uploadKey?: string;
+}
+
+export interface RawCleanCompareRow {
+  line: number;
+  outcome: 'clean' | 'review' | 'error' | 'duplicate_dropped';
+  action: 'new' | 'update' | 'unchanged' | 'skip' | 'review' | 'error' | 'dedup';
+  before: Record<string, string>;
+  after: Record<string, string>;
+  transforms: string[];
+  issues: string[];
+  suggestions?: string[];
+}
+
+export interface RawCleanCompareSummary {
+  totalRows: number;
+  cleanCount: number;
+  errorCount: number;
+  reviewCount: number;
+  duplicateDroppedCount: number;
+  transformedCount: number;
+}
+
+export interface RawCleanCompareResponse {
+  total: number;
+  offset: number;
+  limit: number;
+  items: RawCleanCompareRow[];
+  transformStats: Record<string, number>;
+  comparisonSummary: RawCleanCompareSummary;
 }
 
 export interface RawCleanPreview {
@@ -699,6 +813,8 @@ export interface RawCleanPreview {
   cleanedCount: number;
   reviewCount: number;
   entityCheck: EntityCheckResult;
+  specAnomalies?: RawSpecAnomaly[];
+  dimensionAudit?: RawDimensionAudit;
   updateMode?: RawUpdateMode;
   weekBasis?: RawWeekBasis;
   duplicatePolicy?: RawDuplicatePolicy;
@@ -710,11 +826,16 @@ export interface RawCleanPreview {
   savedAliasesApplied?: number;
   validationSummary: Summary;
   validationErrors: RowResult[];
+  errorLines?: number[];
   errorGroups?: RawCleanErrorGroup[];
+  transformStats?: Record<string, number>;
+  comparisonSummary?: RawCleanCompareSummary;
+  comparisonSample?: RawCleanCompareRow[];
   cleanedSample: TableRow[];
   reviewSample: TableRow[];
   unresolvedCountries?: string[];
   cacheKey?: string;
+  uploadKey?: string;
   timing?: Record<string, number>;
   tablesVersion?: string | null;
 }
@@ -771,10 +892,10 @@ async function runRawCleanJob<TResult>(
   if (started.status === 'done' && started.result !== undefined) return started.result;
   if (started.status === 'error') {
     throw new AdminApiError(
-      400,
+      started.errorCode === 'version_conflict' ? 409 : 400,
       started.error ?? '清洗任务失败',
-      [],
-      null,
+      started.results ?? [],
+      started.summary ?? null,
       started.errorCode,
       undefined,
       started.missingColumns ? { missingColumns: started.missingColumns } : undefined,
@@ -788,10 +909,10 @@ async function runRawCleanJob<TResult>(
     if (st.status === 'done' && st.result !== undefined) return st.result;
     if (st.status === 'error') {
       throw new AdminApiError(
-        400,
+        st.errorCode === 'version_conflict' ? 409 : 400,
         st.error ?? '清洗任务失败',
-        [],
-        null,
+        st.results ?? [],
+        st.summary ?? null,
         st.errorCode,
         undefined,
         st.missingColumns ? { missingColumns: st.missingColumns } : undefined,
@@ -806,22 +927,37 @@ export async function previewRawPriceFile(
   opts?: { updateMode?: RawUpdateMode; onProgress?: (job: RawCleanJobStatus<RawCleanPreview>) => void },
 ): Promise<RawCleanPreview> {
   requireServer();
-  const fileBase64 = await blobToBase64(file);
   const updateMode = opts?.updateMode ?? decisions?.updateMode;
   const effDecisions = updateMode ? { ...(decisions ?? {}), updateMode } : (decisions ?? {});
-  const payload = updateMode ? { fileBase64, decisions: effDecisions, updateMode } : { fileBase64, decisions: effDecisions };
-  if (opts?.onProgress) {
+  const runWithPayload = async (payload: Record<string, unknown>): Promise<RawCleanPreview> => {
+    if (opts?.onProgress) {
+      try {
+        const res = await runRawCleanJob<RawCleanPreview>('/api/tables/raw-clean/preview-job', payload, undefined, opts.onProgress);
+        if (res.tablesVersion) noteTablesVersion(res.tablesVersion);
+        return res;
+      } catch (e) {
+        if (!(e instanceof AdminApiError && e.status === 404 && !payload.uploadKey)) throw e;
+      }
+    }
+    const res = await call<RawCleanPreview>('/api/tables/raw-clean/preview', json(payload), SLOW_TIMEOUT_MS);
+    if (res.tablesVersion) noteTablesVersion(res.tablesVersion);
+    return res;
+  };
+  if (effDecisions.uploadKey) {
     try {
-      const res = await runRawCleanJob<RawCleanPreview>('/api/tables/raw-clean/preview-job', payload, undefined, opts.onProgress);
-      if (res.tablesVersion) noteTablesVersion(res.tablesVersion);
-      return res;
+      const cachedPayload = updateMode
+        ? { uploadKey: effDecisions.uploadKey, decisions: effDecisions, updateMode }
+        : { uploadKey: effDecisions.uploadKey, decisions: effDecisions };
+      return await runWithPayload(cachedPayload);
     } catch (e) {
       if (!(e instanceof AdminApiError && e.status === 404)) throw e;
     }
   }
-  const res = await call<RawCleanPreview>('/api/tables/raw-clean/preview', json(payload), SLOW_TIMEOUT_MS);
-  if (res.tablesVersion) noteTablesVersion(res.tablesVersion);
-  return res;
+  const cleanDecisions = { ...effDecisions };
+  delete cleanDecisions.uploadKey;
+  const fileBase64 = await blobToBase64(file);
+  const payload = updateMode ? { fileBase64, decisions: cleanDecisions, updateMode } : { fileBase64, decisions: cleanDecisions };
+  return runWithPayload(payload);
 }
 
 export async function applyRawPriceClean(
@@ -835,67 +971,50 @@ export async function applyRawPriceClean(
   } = {},
 ): Promise<ImportResult> {
   requireServer();
-  const fileBase64 = await blobToBase64(file);
   const updateMode = opts.updateMode ?? decisions?.updateMode ?? (opts.mode === 'replace' ? 'replace' : 'incremental');
   const mode = opts.mode ?? (updateMode === 'replace' ? 'replace' : 'upsert');
   const effDecisions = { ...(decisions ?? {}), updateMode };
-  const payload = { fileBase64, decisions: effDecisions, updateMode, mode, partial: opts.partial ?? false };
   const headers = ifMatchHeader();
-  if (opts.onProgress) {
+  const runApplyPayload = async (payload: Record<string, unknown>): Promise<ImportResult> => {
+    if (opts.onProgress) {
+      try {
+        const res = await runRawCleanJob<ImportResult>('/api/tables/raw-clean/apply-job', payload, headers, opts.onProgress);
+        if (res.tablesVersion) noteTablesVersion(res.tablesVersion);
+        return res;
+      } catch (e) {
+        if (!(e instanceof AdminApiError && e.status === 404 && !payload.uploadKey && !effDecisions.cacheKey)) throw e;
+      }
+    }
+    return call<ImportResult>('/api/tables/raw-clean/apply', json(payload, headers), SLOW_TIMEOUT_MS);
+  };
+  if (effDecisions.cacheKey || effDecisions.uploadKey) {
     try {
-      const res = await runRawCleanJob<ImportResult>('/api/tables/raw-clean/apply-job', payload, headers, opts.onProgress);
-      if (res.tablesVersion) noteTablesVersion(res.tablesVersion);
-      return res;
+      return await runApplyPayload({
+        ...(effDecisions.uploadKey ? { uploadKey: effDecisions.uploadKey } : {}),
+        decisions: effDecisions,
+        updateMode,
+        mode,
+        partial: opts.partial ?? false,
+      });
     } catch (e) {
       if (!(e instanceof AdminApiError && e.status === 404)) throw e;
     }
   }
-  return call<ImportResult>(
-    '/api/tables/raw-clean/apply',
-    json(payload, headers),
-    SLOW_TIMEOUT_MS,
-  );
+  const fallbackDecisions = { ...effDecisions };
+  delete fallbackDecisions.uploadKey;
+  delete fallbackDecisions.cacheKey;
+  const fileBase64 = await blobToBase64(file);
+  return runApplyPayload({ fileBase64, decisions: fallbackDecisions, updateMode, mode, partial: opts.partial ?? false });
 }
 
 export const previewRawClean = previewRawPriceFile;
 export const applyRawClean = applyRawPriceClean;
 
-export async function downloadRawCleanXlsx(
-  file: Blob,
-  decisions: RawCleanDecisions,
-  kind: 'cleaned' | 'review' | 'errors',
-  format: 'xlsx' | 'csv' = 'xlsx',
-): Promise<string> {
-  requireServer();
-  const fileBase64 = await blobToBase64(file);
-  let res: Response;
-  try {
-    res = await fetchWithTimeout('/api/tables/raw-clean/export', SLOW_TIMEOUT_MS, {
-      credentials: 'same-origin',
-      ...json({ fileBase64, decisions, kind, format }),
-    });
-  } catch (e) {
-    throw new AdminApiError(0, isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器');
-  }
-  if (!res.ok) {
-    let body: { error?: string } | null = null;
-    try {
-      body = (await res.json()) as { error?: string };
-    } catch {
-      body = null;
-    }
-    if (res.status === 401) clearAuthSession();
-    throw new AdminApiError(res.status, body?.error ?? `导出失败（${res.status}）`);
-  }
+async function saveRawExportResponse(res: Response, fallbackName: string): Promise<string> {
   const blob = await res.blob();
   const cd = res.headers.get('Content-Disposition') ?? '';
   const star = /filename\*=UTF-8''([^;]+)/i.exec(cd);
-  let name =
-    kind === 'errors'
-      ? `校验错误明细.${format}`
-      : kind === 'review'
-        ? `待人工确认清单.${format}`
-        : `价格主表-清洗标准版.${format}`;
+  let name = fallbackName;
   if (star) {
     try {
       name = decodeURIComponent(star[1]);
@@ -913,6 +1032,108 @@ export async function downloadRawCleanXlsx(
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(href), 1000);
   return name;
+}
+
+async function postRawExport(payload: Record<string, unknown>, fallbackName: string): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetchWithTimeout('/api/tables/raw-clean/export', SLOW_TIMEOUT_MS, {
+      credentials: 'same-origin',
+      ...json(payload),
+    });
+  } catch (e) {
+    throw new AdminApiError(0, isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器');
+  }
+  if (!res.ok) {
+    let body: { error?: string } | null = null;
+    try {
+      body = (await res.json()) as { error?: string };
+    } catch {
+      body = null;
+    }
+    if (res.status === 401) clearAuthSession();
+    throw new AdminApiError(res.status, body?.error ?? `导出失败（${res.status}）`);
+  }
+  return saveRawExportResponse(res, fallbackName);
+}
+
+export async function downloadRawCleanXlsx(
+  file: Blob,
+  decisions: RawCleanDecisions,
+  kind: 'cleaned' | 'review' | 'errors',
+  format: 'xlsx' | 'csv' = 'xlsx',
+): Promise<string> {
+  requireServer();
+  const fallbackName =
+    kind === 'errors'
+      ? `校验错误明细.${format}`
+      : kind === 'review'
+        ? `待人工确认清单.${format}`
+        : `价格主表-清洗标准版.${format}`;
+  if (decisions?.cacheKey || decisions?.uploadKey) {
+    try {
+      return await postRawExport(
+        {
+          ...(decisions.cacheKey ? { cacheKey: decisions.cacheKey } : {}),
+          ...(decisions.uploadKey ? { uploadKey: decisions.uploadKey } : {}),
+          decisions,
+          kind,
+          format,
+        },
+        fallbackName,
+      );
+    } catch (e) {
+      if (!(e instanceof AdminApiError && e.status === 404)) throw e;
+    }
+  }
+  const cleanDecisions = { ...(decisions ?? {}) };
+  delete cleanDecisions.cacheKey;
+  delete cleanDecisions.uploadKey;
+  const fileBase64 = await blobToBase64(file);
+  return postRawExport({ fileBase64, decisions: cleanDecisions, kind, format }, fallbackName);
+}
+
+export async function downloadRawCleanAgentPack(
+  file: Blob | null,
+  decisions: RawCleanDecisions,
+  cacheKey?: string | null,
+): Promise<string> {
+  requireServer();
+  const fallbackName = 'PriceAgent-Agent清洗任务包.zip';
+  if (cacheKey) {
+    try {
+      return await postRawExport({ cacheKey, decisions: { ...decisions, cacheKey }, kind: 'agent_pack' }, fallbackName);
+    } catch (e) {
+      if (!(e instanceof AdminApiError) || e.status !== 404 || !file) throw e;
+    }
+  }
+  if (!file) throw new AdminApiError(400, '缺少原始上传文件或已过期的预览缓存');
+  const fileBase64 = await blobToBase64(file);
+  return postRawExport({ fileBase64, decisions, kind: 'agent_pack' }, fallbackName);
+}
+
+export async function clearRawCleanAliases(): Promise<{ ok: boolean }> {
+  requireServer();
+  return call<{ ok: boolean }>('/api/tables/raw-clean/clear-aliases', json({}, ifMatchHeader()));
+}
+
+export async function parseRawCleanMappingFile(file: Blob): Promise<ParsedMappingResult> {
+  requireServer();
+  const fileBase64 = await blobToBase64(file);
+  return call<ParsedMappingResult>('/api/tables/raw-clean/parse-mapping', json({ fileBase64 }), SLOW_TIMEOUT_MS);
+}
+
+export async function queryRawCleanCompare(opts: {
+  cacheKey: string;
+  outcome?: string;
+  transform?: string;
+  q?: string;
+  lines?: number[];
+  offset?: number;
+  limit?: number;
+}): Promise<RawCleanCompareResponse> {
+  requireServer();
+  return call<RawCleanCompareResponse>('/api/tables/raw-clean/compare', json(opts));
 }
 
 export async function syncLinksFromPrices(opts?: { forceResetManual?: boolean }): Promise<SyncLinksResult> {
@@ -953,9 +1174,19 @@ export async function listTableCounts(): Promise<Record<string, number> | null> 
   }
 }
 
-export async function restoreBackup(id: string): Promise<{ restored: string[]; preRestoreBackupId: string }> {
+export interface RestoreBackupResult {
+  restored: string[];
+  preRestoreBackupId: string;
+  alsoPublished?: boolean;
+  hasUnpublishedChanges?: boolean;
+}
+
+export async function restoreBackup(id: string, opts?: { alsoPublish?: boolean }): Promise<RestoreBackupResult> {
   requireServer();
-  return call(`/api/backups/${enc(id)}/restore`, { method: 'POST', headers: ifMatchHeader() });
+  const init = opts?.alsoPublish !== undefined
+    ? json({ alsoPublish: Boolean(opts.alsoPublish) }, ifMatchHeader())
+    : { method: 'POST', headers: ifMatchHeader() };
+  return call<RestoreBackupResult>(`/api/backups/${enc(id)}/restore`, init);
 }
 
 export async function fetchCleanCheck(
@@ -1025,6 +1256,7 @@ export async function fetchAdjudicationQueue(params: {
   q?: string;
   offset?: number;
   limit?: number;
+  onlyObvious?: boolean;
 } = {}): Promise<AdjudicationQueueResult> {
   if (!isServiceMode()) {
     return {
@@ -1045,6 +1277,7 @@ export async function fetchAdjudicationQueue(params: {
   if (params.q) sp.set('q', params.q);
   if (params.offset) sp.set('offset', String(params.offset));
   if (params.limit) sp.set('limit', String(params.limit));
+  if (params.onlyObvious) sp.set('onlyObvious', '1');
   const qs = sp.toString();
   return call<AdjudicationQueueResult>(`/api/price-adjudication${qs ? `?${qs}` : ''}`);
 }
@@ -1068,6 +1301,28 @@ export interface BatchSwitchNormalResult {
 export async function batchSwitchNormalCandidates(groupIds: string[]): Promise<BatchSwitchNormalResult> {
   requireServer();
   return call<BatchSwitchNormalResult>('/api/price-adjudication/batch-switch-normal', json({ groupIds }, ifMatchHeader()));
+}
+
+export type BatchAdoptStrategy = 'normal_first' | 'latest_date' | 'median_closest' | 'rule_lowest';
+
+export interface BatchAdoptResult {
+  ok: boolean;
+  adopted: number;
+  switchedNormal: number;
+  alreadyAdopted: number;
+  skipped: number;
+  adoptedGroupIds: string[];
+  restoreRows: TableRow[];
+  backupId: string | null;
+  tablesVersion?: string | null;
+}
+
+export async function batchAdoptCandidates(
+  groupIds: string[],
+  strategy: BatchAdoptStrategy = 'normal_first',
+): Promise<BatchAdoptResult> {
+  requireServer();
+  return call<BatchAdoptResult>('/api/price-adjudication/batch-adopt', json({ groupIds, strategy }, ifMatchHeader()));
 }
 
 // ---------------- 账号与权限（admin 专属） ----------------
@@ -1176,20 +1431,26 @@ export interface RefreshPackResult {
   reason: string | null;
 }
 
-/** 保存后重取数据包并应用：图表立即反映（applyDataPack 广播 CONFIG_CHANGED_EVENT） */
-export async function refreshPack(): Promise<RefreshPackResult> {
+/** 保存后重取数据包并应用（管理台默认拉工作草稿包，避免污染正式看板层；发布时传入 'published'）。 */
+export async function refreshPack(scope: PackScope = 'draft'): Promise<RefreshPackResult> {
   if (!isServiceMode()) return { ok: false, reason: '静态只读版没有实时数据包' };
+  const epochAtStart = currentPackScopeEpoch();
   try {
-    const res = await fetchWithTimeout('/api/pack', SLOW_TIMEOUT_MS, { credentials: 'same-origin' });
+    const url = scope === 'draft' ? '/api/pack?scope=draft' : '/api/pack';
+    const res = await fetchWithTimeout(url, SLOW_TIMEOUT_MS, { credentials: 'same-origin' });
     if (res.status === 401) {
       clearAuthSession();
       return { ok: false, reason: '登录已失效，请重新登录' };
     }
     if (!res.ok) return { ok: false, reason: `数据包接口返回 ${res.status}` };
     const pack = (await res.json()) as { generatedAt?: string; tablesVersion?: string };
+    // 若在途期间用户已通过 switchServerPackScope 切到另一视角（如从管理台返回正式看板），丢弃过期的在途刷新，防止草稿反向覆盖正式看板
+    if (currentPackScopeEpoch() !== epochAtStart) return { ok: true, reason: null };
     const applied = applyDataPack(pack);
     if (!applied.ok) return { ok: false, reason: '数据包校验未通过' };
-    noteTablesVersion(res.headers?.get?.('ETag'));
+    setLoadedPackScope(scope);
+    noteUnpublishedChanges(scope === 'draft');
+    if (scope === 'draft') noteTablesVersion(res.headers?.get?.('ETag'));
     setWatchedPackBaseline(typeof pack.generatedAt === 'string' ? pack.generatedAt : null);
     return { ok: true, reason: null };
   } catch (e) {

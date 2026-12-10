@@ -86,10 +86,17 @@ class StoreIntegrity20261205Test(unittest.TestCase):
             self.store.parse_upload('价格主表', mixed_csv)
 
     def test_alloc_row_ids_never_reuses_same_batch_deleted_max_id(self):
+        self.store.apply(
+            '国家默认平台',
+            [(1, {'国家编码': 'AE', '国家名': '阿联酋', '默认平台': 'Amazon'})],
+            reason='预置无价格引用的最大行ID',
+            operator='test',
+        )
         rows = self.store.tables['国家默认平台']
         max_row = max(rows, key=lambda r: r['行ID'])
+        self.assertEqual(max_row['国家编码'], 'AE')
         max_id = max_row['行ID']
-        new_row = {'国家编码': 'BR', '国家名': '巴西', '默认平台': 'Amazon', '币种': 'BRL', '启用': '是'}
+        new_row = {'国家编码': 'BR', '国家名': '巴西', '默认平台': 'Amazon'}
         out = self.store.apply('国家默认平台', [(1, new_row)], deletes=[max_id], reason='同批删增', operator='test')
         self.assertEqual(out['deleted'], 1)
         created = next(r for r in self.store.tables['国家默认平台'] if r['国家编码'] == 'BR')

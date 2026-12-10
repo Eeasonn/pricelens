@@ -34,8 +34,12 @@ export type DraftSource = CompareSource;
 export interface Draft {
   main: ProductSelection | null;
   comps: ProductSelection[];
-  /** selKey → 来源（只有价格项需要登记 tier；其余按 manual / 矩阵判定） */
+  /** selKey → 来源（只有价格项需要登记 tier；手动项登记 manual；矩阵项由 matrixKeys 跟踪） */
   src: Record<string, DraftSource>;
+  /** 当前草稿中跟随对标矩阵进入的竞品键集（换主品配置时随之剥离，避免被误标为手动） */
+  matrixKeys?: string[];
+  /** 本次草稿是否已确认采纳对标矩阵（新建卡仅在 autoBring 或 acceptedMatrix 为 true 时置 auto=true） */
+  acceptedMatrix?: boolean;
 }
 
 export const emptyDraft = (): Draft => ({ main: null, comps: [], src: {} });
@@ -43,10 +47,16 @@ export const emptyDraft = (): Draft => ({ main: null, comps: [], src: {} });
 /** 从产品卡取草稿：主品 + 对比区；来源登记照搬（矩阵产出无登记 = 对标） */
 export function draftOfCard(card: MainProduct | null | undefined): Draft {
   if (!card) return emptyDraft();
+  const userSrc = userCompareSourcesOf(card);
+  const matrixKeys = card.auto && card.main
+    ? card.compares.map(selKey).filter((k) => !userSrc[k])
+    : undefined;
   return {
     main: card.main ? { ...card.main } : null,
     comps: card.compares.map((sel) => ({ ...sel })),
     src: { ...(card.compareSources ?? {}) },
+    ...(matrixKeys && matrixKeys.length > 0 ? { matrixKeys } : {}),
+    ...(card.auto ? { acceptedMatrix: true } : {}),
   };
 }
 
@@ -231,14 +241,19 @@ export function recsFor(d: Draft, tolPct: number, ctx: RecommendContext): Recs {
 
 /** 换主关注品：对标 / 价格两类竞品是相对旧主品推荐的，随旧主品一起移除；手动项原样保留。 */
 export function withDraftMain(d: Draft, main: ProductSelection, countryCode: string): { draft: Draft; removed: number } {
-  const matrix = new Set(matrixKeysOf(d.main, countryCode));
-  const keep = d.comps.filter((x) => selKey(x) !== selKey(main) && !matrix.has(selKey(x)) && d.src[selKey(x)] !== 'tier');
+  const matrix = new Set([...matrixKeysOf(d.main, countryCode), ...(d.matrixKeys ?? [])]);
+  const keep = d.comps.filter((x) => {
+    const k = selKey(x);
+    if (k === selKey(main) || d.src[k] === 'tier') return false;
+    if (d.src[k] === 'manual') return true;
+    return !matrix.has(k);
+  });
   const src: Draft['src'] = {};
   for (const x of keep) {
     const k = selKey(x);
     if (d.src[k]) src[k] = d.src[k];
   }
-  return { draft: { main, comps: keep, src }, removed: d.comps.length - keep.length };
+  return { draft: { main, comps: keep, src, matrixKeys: [], acceptedMatrix: false }, removed: d.comps.length - keep.length };
 }
 
 /** 来源登记只保留还在草稿里的竞品——被取消勾选 / 被替换 / 随主品递补一起走的项不留键。
@@ -253,6 +268,13 @@ function srcOf(src: Draft['src'], comps: readonly ProductSelection[]): Draft['sr
   return out;
 }
 
+function matrixKeysInComps(matrixKeys: readonly string[] | undefined, comps: readonly ProductSelection[]): string[] | undefined {
+  if (!matrixKeys?.length) return undefined;
+  const present = new Set(comps.map(selKey));
+  const kept = matrixKeys.filter((k) => present.has(k));
+  return kept.length ? kept : undefined;
+}
+
 /** 手动勾选 / 取消一条竞品（同型号只保留一个配置；换配置 = 来源不变）。
  *  countryCode：取消主品、首位竞品递补时按「换主关注品」处理（旧主品的对标 / 价格项随之移除）需要它；
  *  不传时只移除价格项（对标项按矩阵判定，没有国家就无从判定）。 */
@@ -261,28 +283,30 @@ export function toggleDraftComp(d: Draft, sel: ProductSelection, countryCode?: s
   if (d.main && selKey(d.main) === k) {
     // 取消主品：首位竞品递补为主品 = 换主关注品——相对旧主品算出的对标 / 价格项随之移除，手动项保留
     const [next, ...rest] = d.comps;
-    if (!next) return { ...d, main: null, comps: [], src: {} };
+    if (!next) return { main: null, comps: [], src: {} };
     if (countryCode) return withDraftMain(d, next, countryCode).draft;
-    const kept = rest.filter((x) => d.src[selKey(x)] !== 'tier');
-    return { ...d, main: next, comps: kept, src: srcOf(d.src, kept) };
+    const oldMatrix = new Set(d.matrixKeys ?? []);
+    const kept = rest.filter((x) => d.src[selKey(x)] !== 'tier' && (d.src[selKey(x)] === 'manual' || !oldMatrix.has(selKey(x))));
+    return { main: next, comps: kept, src: srcOf(d.src, kept), matrixKeys: [], acceptedMatrix: false };
   }
   if (d.comps.some((x) => selKey(x) === k)) {
     const comps = d.comps.filter((x) => selKey(x) !== k);
-    return { ...d, comps, src: srcOf(d.src, comps) };
+    return { ...d, comps, src: srcOf(d.src, comps), matrixKeys: matrixKeysInComps(d.matrixKeys, comps) };
   }
   const same = d.comps.find((x) => x.modelId === sel.modelId);
   const comps = d.comps.filter((x) => x.modelId !== sel.modelId);
   const src = srcOf(d.src, comps);
   const carried = same ? d.src[selKey(same)] : undefined;
   if (carried) src[k] = carried;
-  return { ...d, comps: [...comps, { ...sel }], src };
+  const nextComps = [...comps, { ...sel }];
+  return { ...d, comps: nextComps, src, matrixKeys: matrixKeysInComps(d.matrixKeys, nextComps) };
 }
 
 /** 推荐浮框里取消勾选已在组内的行 = 从草稿移除；来源键一并清掉（审计 D-36） */
 export function removeDraftComps(d: Draft, items: readonly ProductSelection[]): Draft {
   const gone = new Set(items.map(selKey));
   const comps = d.comps.filter((x) => !gone.has(selKey(x)));
-  return { ...d, comps, src: srcOf(d.src, comps) };
+  return { ...d, comps, src: srcOf(d.src, comps), matrixKeys: matrixKeysInComps(d.matrixKeys, comps) };
 }
 
 /** 勾选一条：没有主品 → 成为主品；否则作为竞品 */
@@ -291,53 +315,162 @@ export function toggleDraftProduct(d: Draft, sel: ProductSelection, countryCode:
   return { draft: toggleDraftComp(d, sel), removed: 0 };
 }
 
-/** 已选行换配置 = 草稿里直接替换，来源不变 */
-export function swapDraftConfig(d: Draft, from: ProductSelection, to: ProductSelection): Draft {
-  if (d.main && selKey(d.main) === selKey(from)) return { ...d, main: { ...to } };
+/** 按维表同型号新配置映射已选次要属性（如 WiFi + LTE / 钛金属），无交集时保留目标默认 SKU */
+function remapDraftConfigSelection(
+  existing: ProductSelection,
+  to: ProductSelection,
+  countryCode?: string,
+): ProductSelection {
+  if (to.skuIds.length > 1) return { ...to };
+  const oldColors = new Set(
+    dimProduct
+      .filter((p) => existing.skuIds.includes(p.sku_id) && p.color && p.color !== '—')
+      .map((p) => p.color.toLowerCase()),
+  );
+  if (oldColors.size === 0) return { ...to };
+  const normRom = (s: string): string => s.replace(/\s+/g, '');
+  const targetRom = normRom(to.romram);
+  const pool = dimProduct.filter(
+    (p) =>
+      p.model_id === to.modelId &&
+      normRom(p.romram) === targetRom &&
+      (!countryCode || p.countries.includes(countryCode)),
+  );
+  const matched = pool
+    .filter((p) => p.color && p.color !== '—' && oldColors.has(p.color.toLowerCase()))
+    .map((p) => p.sku_id);
+  return matched.length > 0 ? { ...to, skuIds: matched } : { ...to };
+}
+
+/** 已选行换配置：保留次要属性（材质 / 网络制式多选），主品换配置时剥离旧配置的对标矩阵项（避免被误固化为手动） */
+export function swapDraftConfig(
+  d: Draft,
+  from: ProductSelection,
+  to: ProductSelection,
+  countryCode?: string,
+): Draft {
+  if (d.main && selKey(d.main) === selKey(from)) {
+    const remappedMain = remapDraftConfigSelection(d.main, to, countryCode);
+    if (selKey(remappedMain) === selKey(d.main)) {
+      return { ...d, main: remappedMain };
+    }
+    const oldMatrix = new Set([
+      ...(d.matrixKeys ?? []),
+      ...(countryCode ? matrixKeysOf(d.main, countryCode) : []),
+    ]);
+    const nextMainKey = selKey(remappedMain);
+    const keptComps = d.comps.filter((x) => {
+      const k = selKey(x);
+      if (k === nextMainKey) return false;
+      if (d.src[k]) return true;
+      return !oldMatrix.has(k);
+    });
+    return {
+      ...d,
+      main: remappedMain,
+      comps: keptComps,
+      src: srcOf(d.src, keptComps),
+      matrixKeys: [],
+      acceptedMatrix: false,
+    };
+  }
+  const existingComp = d.comps.find((x) => selKey(x) === selKey(from)) ?? from;
+  const remappedComp = remapDraftConfigSelection(existingComp, to, countryCode);
   const src = { ...d.src };
   const fromSrc = src[selKey(from)];
   delete src[selKey(from)];
-  if (fromSrc) src[selKey(to)] = fromSrc;
-  const swapped = d.comps.map((x) => (selKey(x) === selKey(from) ? { ...to } : x));
+  if (fromSrc) src[selKey(remappedComp)] = fromSrc;
+  const swapped = d.comps.map((x) => (selKey(x) === selKey(from) ? remappedComp : x));
   // 组里已有目标配置时合并成一条（同键只留换过来的这条），不出两条同键竞品（审计 D-36 ④）
   const comps = swapped.filter((x, i) => swapped.findIndex((y) => selKey(y) === selKey(x)) === i);
-  return { ...d, comps, src };
+  const nextMatrix = (d.matrixKeys ?? []).filter((k) => k !== selKey(from));
+  return { ...d, comps, src: srcOf(src, comps), matrixKeys: matrixKeysInComps(nextMatrix, comps) };
 }
 
-/** 推荐浮框「加入 N 款」：勾选项写入草稿（同型号不同规格原地替换、保留顺序；价格段登记 tier） */
+/** 推荐浮框「加入 N 款」：勾选项写入草稿（同型号不同规格原地替换、保留顺序；价格段登记 tier，对标段记录 matrixKeys / acceptedMatrix） */
 export function applyRecsToDraft(d: Draft, items: ProductSelection[], priceKeys: ReadonlySet<string>): Draft {
   const comps = [...d.comps];
   const src = { ...d.src };
   const mainKey = d.main ? selKey(d.main) : null;
+  const nextMatrix = new Set(d.matrixKeys ?? []);
+  let acceptedBenchmark = Boolean(d.acceptedMatrix);
   for (const sel of items) {
     const k = selKey(sel);
     if (mainKey && k === mainKey) continue;
+    const isPrice = priceKeys.has(k);
+    if (!isPrice) {
+      nextMatrix.add(k);
+      acceptedBenchmark = true;
+    }
     if (comps.some((c) => selKey(c) === k)) continue;
     const sameIdx = comps.findIndex((c) => c.modelId === sel.modelId);
     if (sameIdx >= 0) {
-      delete src[selKey(comps[sameIdx])];
+      const oldKey = selKey(comps[sameIdx]);
+      delete src[oldKey];
+      nextMatrix.delete(oldKey);
       comps[sameIdx] = { ...sel };
     } else {
       comps.push({ ...sel });
     }
-    if (priceKeys.has(k)) src[k] = 'tier';
+    if (isPrice) src[k] = 'tier';
   }
-  return { ...d, comps, src };
+  return {
+    ...d,
+    comps,
+    src,
+    matrixKeys: matrixKeysInComps([...nextMatrix], comps),
+    acceptedMatrix: acceptedBenchmark,
+  };
 }
 
 /** 草稿写回产品卡：
- *  · 已有卡：换主品走 withMain；对比区走 withCompares（新增登记手动、被移除的矩阵项记入 excluded）；
- *    价格项补登 tier
- *  · 新卡：主品 + 对比区；我司主品默认开「跟随对标矩阵」（与原建卡口径一致），价格项登记 tier */
-export function cardFromDraft(card: MainProduct | null, d: Draft, countryCode: string): MainProduct | null {
+ *  · 已有卡：换主品走 withMain（未采纳新对标且未开 autoBring 时不拉黑新矩阵项）；对比区走 withCompares；价格项补登 tier
+ *  · 新卡：仅在 opts.autoBring 或 d.acceptedMatrix 为 true 时置 auto=true（跟随对标矩阵），否则保持 auto=false（纯手动组换国不复活未确认竞品） */
+export function cardFromDraft(
+  card: MainProduct | null,
+  d: Draft,
+  countryCode: string,
+  opts?: { autoBring?: boolean },
+): MainProduct | null {
   if (!d.main) return null;
+  const shouldAuto = Boolean(opts?.autoBring || d.acceptedMatrix);
   let next: MainProduct;
   if (card && card.main) {
-    const base = selKey(card.main) === selKey(d.main) ? card : withMain(card, d.main);
-    next = withCompares(base, d.comps, countryCode);
+    if (selKey(card.main) === selKey(d.main)) {
+      let base: MainProduct = { ...card, main: { ...d.main } };
+      if (!base.auto && shouldAuto && isHuaweiModel(d.main.modelId)) {
+        base = withAutoOn(base, countryCode);
+      }
+      next = withCompares(base, d.comps, countryCode);
+    } else {
+      const oldUserSrc = userCompareSourcesOf(card);
+      const strippedCard: MainProduct = {
+        ...card,
+        compares: card.compares.filter((c) => Boolean(oldUserSrc[selKey(c)])),
+      };
+      if (card.auto && !shouldAuto) {
+        const manualBase: MainProduct = {
+          ...withMain({ ...strippedCard, auto: false }, { ...d.main }, countryCode),
+          auto: false,
+          excluded: [],
+        };
+        next = withCompares(manualBase, d.comps, countryCode);
+      } else {
+        let base = withMain(strippedCard, { ...d.main }, countryCode);
+        if (!base.auto && shouldAuto && isHuaweiModel(d.main.modelId)) {
+          base = withAutoOn(base, countryCode);
+        }
+        next = withCompares(base, d.comps, countryCode);
+      }
+    }
   } else {
-    const fresh: MainProduct = { id: card?.id ?? newCardId(), main: { ...d.main }, compares: [] };
-    next = withAutoOn(fresh, countryCode);
+    const fresh: MainProduct = {
+      id: card?.id ?? newCardId(),
+      main: { ...d.main },
+      compares: [],
+      auto: false,
+    };
+    next = shouldAuto && isHuaweiModel(d.main.modelId) ? withAutoOn(fresh, countryCode) : fresh;
     next = withCompares(next, d.comps, countryCode);
   }
   // 价格项来源登记为 tier（withCompares 新增项默认登记 manual，这里覆盖）
@@ -409,16 +542,26 @@ export function selectNearestCompsInDraft(
   return { ...draft, comps: [...kept, ...added], src };
 }
 
-/** 将对比区中某一款提升为主品，原主品退入对比区（保留同一产品组内多款同品牌选品，不清手动/价格条目） */
+/** 将对比区中某一款提升为主品，原主品退入对比区（保留同一产品组内多款同品牌选品，剥离原主品的旧矩阵带出项，不清手动/价格条目） */
 export function promoteDraftMain(d: Draft, nextMain: ProductSelection): Draft {
   const nextKey = selKey(nextMain);
   if (d.main && selKey(d.main) === nextKey) return d;
+  const oldMatrix = new Set(d.matrixKeys ?? []);
   const oldMain = d.main ? [{ ...d.main }] : [];
-  const restComps = d.comps.filter((x) => selKey(x) !== nextKey);
+  const restComps = d.comps.filter((x) => {
+    const k = selKey(x);
+    if (k === nextKey) return false;
+    if (d.src[k]) return true;
+    return !oldMatrix.has(k);
+  });
   const comps = [...oldMain, ...restComps];
+  const nextSrc = srcOf(d.src, comps);
+  if (d.main) nextSrc[selKey(d.main)] ??= 'manual';
   return {
     main: { ...nextMain },
     comps,
-    src: srcOf(d.src, comps),
+    src: nextSrc,
+    matrixKeys: [],
+    acceptedMatrix: false,
   };
 }

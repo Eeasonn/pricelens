@@ -238,8 +238,11 @@ export function mostPricesPlatformOf(countryCode: string): string | null {
 /** 国家默认平台 = dim_region.default_platform（「国家主要电渠」首个；ingest 已按数据兜底）；
  *  维表缺失时 = 该国价格行数最多的平台（2026-12-01 Eason：「直接默认选中价格最多的平台」），再无 = null */
 export function defaultPlatformOf(countryCode: string): string | null {
-  return dimRegion.find((r) => r.country_code === countryCode)?.default_platform
-    ?? mostPricesPlatformOf(countryCode);
+  const dp = dimRegion.find((r) => r.country_code === countryCode)?.default_platform ?? null;
+  if (dp && dimChannel.some((c) => c.country_code === countryCode && c.platform === dp)) {
+    return dp;
+  }
+  return mostPricesPlatformOf(countryCode);
 }
 
 /** 未选平台/店铺时的「平台锚点」= 国家默认平台（国家默认平台表；置空 = 价格行数最多的平台）。
@@ -760,6 +763,14 @@ export function buildSeries(q: SeriesQuery): Series[] {
   const cc = q.scope.countryCode;
   const buckets = buildBuckets(q);
   const out: Series[] = [];
+  const baseKeyCounts = new Map<string, number>();
+  for (const g of q.groups) {
+    const rg = resolveGroup(g);
+    if (!rg) continue;
+    const bk = `${g.modelId}__${normRom(rg.romram)}`;
+    baseKeyCounts.set(bk, (baseKeyCounts.get(bk) ?? 0) + 1);
+  }
+  const usedSeriesKeys = new Set<string>();
   for (const g of q.groups) {
     const rg = resolveGroup(g);
     if (!rg) continue;
@@ -791,7 +802,18 @@ export function buildSeries(q: SeriesQuery): Series[] {
       };
     }
     const seller = sellerOfQuery(explicitOn ? explicit : null);
-    const key = `${g.modelId}__${normRom(rg.romram)}`;
+    const baseKey = `${g.modelId}__${normRom(rg.romram)}`;
+    let key = baseKey;
+    if ((baseKeyCounts.get(baseKey) ?? 0) > 1) {
+      const skuTag = [...rg.skuIds].sort().join('+');
+      key = `${baseKey}__sku:${skuTag}`;
+      if (usedSeriesKeys.has(key)) {
+        let dupIdx = 2;
+        while (usedSeriesKeys.has(`${key}#${dupIdx}`)) dupIdx++;
+        key = `${key}#${dupIdx}`;
+      }
+    }
+    usedSeriesKeys.add(key);
     const color = brandColorOf(rg.brand);
 
     // 周级取数预计算（整段范围一次）：桶循环复用
@@ -953,12 +975,21 @@ export function buildSeries(q: SeriesQuery): Series[] {
         ...(candTrusted ? { candTrusted } : {}),
       });
     }
+    const minorSuffix =
+      (baseKeyCounts.get(baseKey) ?? 0) > 1
+        ? (() => {
+            const minors = rg.skuIds
+              .map((sid) => productRowBySku(sid)?.color ?? '—')
+              .filter((c) => c && c !== '—');
+            return minors.length ? ` (${minors.join('+')})` : '';
+          })()
+        : '';
     out.push({
       key,
       isOwn: rg.isOwn,
       brand: rg.brand,
       // 无配置层级的产品（romram '—'，第一百五十三轮）系列名不带「—」尾缀
-      label: [rg.brand, modelNameWithoutBrand(rg.brand, rg.modelName), rg.romram === '—' ? '' : rg.romram].filter(Boolean).join(' '),
+      label: [rg.brand, modelNameWithoutBrand(rg.brand, rg.modelName), rg.romram === '—' ? '' : rg.romram].filter(Boolean).join(' ') + minorSuffix,
 
       skuIds: [...rg.skuIds],
       color,

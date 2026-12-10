@@ -22,6 +22,7 @@ interface PointPanelProps {
   granularity: Granularity;
   pointDate?: string | null;
   stacked?: boolean;
+  priceTypes?: { discounted: boolean; rrp: boolean };
   /** ≥2 张产品卡时按卡分组（第一百四十二轮）：每卡一个小框，组序 = 卡序、
    *  组内沿用档位/现价排序；mainKey = 该卡主品系列（组内置顶 + 浅蓝强调行）；
    *  单卡/缺省 = 平铺不分组 */
@@ -100,6 +101,7 @@ export default function PointPanel(props: PointPanelProps) {
                   mainKeys={g.mainKey ? new Set([g.mainKey]) : undefined}
                   currency={props.currency}
                   granularity={props.granularity}
+                  priceTypes={props.priceTypes}
                   pointDate={props.pointDate}
                   stack
                   chrome={false}
@@ -113,6 +115,7 @@ export default function PointPanel(props: PointPanelProps) {
             items={props.items}
             currency={props.currency}
             granularity={props.granularity}
+            priceTypes={props.priceTypes}
             pointDate={props.pointDate}
             stack
             chrome={false}

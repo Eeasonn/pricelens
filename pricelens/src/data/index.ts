@@ -194,7 +194,7 @@ function validateDimFields(dims: PricelensDataPack['dims']): string | null {
     for (let i = 0; i < dims.defaultPresentation.length; i++) {
       const row: unknown = dims.defaultPresentation[i];
       if (!isPlainObject(row)) return `维表 defaultPresentation 第 ${i + 1} 行不是对象`;
-      if (!isNonEmptyStr(row.country_code)) return `维表 defaultPresentation 第 ${i + 1} 行的 country_code 应为非空字符串`;
+      if (row.country_code !== null && !isNonEmptyStr(row.country_code)) return `维表 defaultPresentation 第 ${i + 1} 行的 country_code 应为非空字符串或 null`;
       if (!isNonEmptyStr(row.industry)) return `维表 defaultPresentation 第 ${i + 1} 行的 industry 应为非空字符串`;
       if (!isFiniteNum(row.sort)) return `维表 defaultPresentation 第 ${i + 1} 行的 sort 应为数值`;
       if (!isNonEmptyStr(row.own_model_id)) return `维表 defaultPresentation 第 ${i + 1} 行的 own_model_id 应为非空字符串`;
@@ -220,7 +220,7 @@ function validateFactPack(pack: FactPack): void {
     if (!Array.isArray(dict?.[key])) fail(`字典 ${key} 缺失`);
   }
   const n = cols?.w?.length;
-  if (typeof n !== 'number' || n === 0) fail('列式数据为空');
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) fail('列式数据长度无效');
   for (const key of ['w', 's', 'h', 'rrp', 'p', 'fx', 'dd', 'da', 'b', 'inst', 'promo', 'url', 'shot', 'seller', 't'] as const) {
     const col = cols[key];
     if (!Array.isArray(col) || col.length !== n) fail(`列 ${key} 长度 (${col?.length}) 与行数 (${n}) 不一致`);

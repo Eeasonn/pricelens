@@ -20,12 +20,36 @@ import { EntityReconciliationCard, NewCountryInlineForm, type ResolvedCountryMet
 
 export { EntityReconciliationCard } from './EntityReconciliationCard';
 
+export function RawJobProgressBanner({ jobProgress }: { jobProgress: RawCleanJobStatus }) {
+  return (
+    <div
+      data-testid="raw-job-progress"
+      style={{
+        padding: `${space.sm}px ${space.md}px`,
+        background: selectSoft,
+        borderRadius: radius.control,
+        border: `1px solid ${selectAccent}`,
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: adminFont.note, color: selectSoftInk, marginBottom: 4 }}>
+        <span>{jobProgress.message || `正在处理（${jobProgress.stage}）…`}</span>
+        <span className="tnum">
+          {Math.round((jobProgress.progress ?? 0) * 100)}%
+          {jobProgress.etaSeconds != null ? ` · 预计剩余 ${Math.max(1, Math.round(jobProgress.etaSeconds))}s` : ''}
+        </span>
+      </div>
+      <Progress percent={Math.round((jobProgress.progress ?? 0) * 100)} size="small" showInfo={false} strokeColor={selectAccent} />
+    </div>
+  );
+}
+
 export function RawPriceCleanerPanel({
   preview,
   decisions,
   busy,
   jobProgress,
   canEdit,
+  hideUpdateModeSwitch = false,
   onUpdateDecisions,
   onExport,
   onCommit,
@@ -35,6 +59,7 @@ export function RawPriceCleanerPanel({
   busy: boolean;
   jobProgress?: RawCleanJobStatus | null;
   canEdit: boolean;
+  hideUpdateModeSwitch?: boolean;
   onUpdateDecisions: (next: RawCleanDecisions) => void;
   onExport: (kind: 'cleaned' | 'review' | 'errors') => void;
   onCommit: (opts?: { partial?: boolean }) => void;
@@ -45,7 +70,7 @@ export function RawPriceCleanerPanel({
   const [weekExpanded, setWeekExpanded] = useState(false);
 
   const updateMode: RawUpdateMode = decisions.updateMode ?? preview.updateMode ?? 'incremental';
-  const weekBasis: RawWeekBasis = decisions.weekBasis ?? preview.weekBasis ?? 'explicit';
+  const weekBasis: RawWeekBasis = decisions.weekBasis ?? preview.weekBasis ?? 'crawl';
   const dupPolicy: RawDuplicatePolicy = decisions.duplicatePolicy ?? preview.duplicatePolicy ?? 'last';
   const allowPartialReplace = Boolean(decisions.allowPartialReplace);
 
@@ -53,7 +78,16 @@ export function RawPriceCleanerPanel({
     if (updateMode !== 'replace') setReplaceConfirmed(false);
   }, [updateMode]);
 
-  const valErrCount = preview.validationSummary?.error ?? 0;
+  const skipLines = decisions.skipLines ?? [];
+  const skipSet = new Set(skipLines);
+
+  const rawErrTotal = preview.validationSummary?.error ?? 0;
+  const valErrCount = Array.isArray(preview.errorLines)
+    ? preview.errorLines.reduce((acc, ln) => (skipSet.has(ln) ? acc : acc + 1), 0)
+    : Math.max(
+        0,
+        rawErrTotal - (preview.validationErrors ?? []).filter((e) => e.line != null && skipSet.has(e.line)).length,
+      );
   const passingCount = (preview.validationSummary?.new ?? 0) + (preview.validationSummary?.update ?? 0);
   const inc = preview.incrementalSummary;
   const writeCount = inc
@@ -65,9 +99,6 @@ export function RawPriceCleanerPanel({
         ? inc.insertedNew
         : inc.insertedNew + inc.updatedExisting
     : preview.cleanedCount;
-
-  const skipLines = decisions.skipLines ?? [];
-  const skipSet = new Set(skipLines);
 
   const toggleSkipLine = (lineNum: number, checked: boolean): void => {
     const next = new Set(skipLines);
@@ -139,26 +170,7 @@ export function RawPriceCleanerPanel({
         maxWidth: '100%',
       }}
     >
-      {jobProgress && jobProgress.status === 'running' && (
-        <div
-          data-testid="raw-job-progress"
-          style={{
-            padding: `${space.sm}px ${space.md}px`,
-            background: selectSoft,
-            borderRadius: radius.control,
-            border: `1px solid ${selectAccent}`,
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: adminFont.note, color: selectSoftInk, marginBottom: 4 }}>
-            <span>{jobProgress.message || `正在处理（${jobProgress.stage}）…`}</span>
-            <span className="tnum">
-              {Math.round((jobProgress.progress ?? 0) * 100)}%
-              {jobProgress.etaSeconds != null ? ` · 预计剩余 ${Math.max(1, Math.round(jobProgress.etaSeconds))}s` : ''}
-            </span>
-          </div>
-          <Progress percent={Math.round((jobProgress.progress ?? 0) * 100)} size="small" showInfo={false} strokeColor={selectAccent} />
-        </div>
-      )}
+      {jobProgress && jobProgress.status === 'running' && <RawJobProgressBanner jobProgress={jobProgress} />}
 
       {preview.sheetFallback && (
         <Alert
@@ -196,23 +208,25 @@ export function RawPriceCleanerPanel({
             自动映射 {formatInt(preview.columnMapping.length)} 列
           </span>
         </div>
-        <Segmented
-          size="small"
-          aria-label="入库更新模式"
-          data-testid="raw-update-mode"
-          value={updateMode}
-          disabled={busy}
-          onChange={(val) => {
-            const nextMode = val as RawUpdateMode;
-            setReplaceConfirmed(false);
-            onUpdateDecisions({ ...decisions, updateMode: nextMode });
-          }}
-          options={[
-            { label: '增量更新（推荐）', value: 'incremental' },
-            { label: '仅追加新行', value: 'append_only' },
-            { label: '整表替换', value: 'replace' },
-          ]}
-        />
+        {!hideUpdateModeSwitch && (
+          <Segmented
+            size="small"
+            aria-label="入库更新模式"
+            data-testid="raw-update-mode"
+            value={updateMode}
+            disabled={busy}
+            onChange={(val) => {
+              const nextMode = val as RawUpdateMode;
+              setReplaceConfirmed(false);
+              onUpdateDecisions({ ...decisions, updateMode: nextMode });
+            }}
+            options={[
+              { label: '增量更新（推荐）', value: 'incremental' },
+              { label: '仅追加新行', value: 'append_only' },
+              { label: '整表替换', value: 'replace' },
+            ]}
+          />
+        )}
       </div>
 
       <div
@@ -303,13 +317,22 @@ export function RawPriceCleanerPanel({
           message="文件内主键重复组抽样"
           description={
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: adminFont.note }}>
-              {duplicateSamples.slice(0, 8).map((d, i) => (
-                <span key={`${d.key}-${i}`} className="tnum">
-                  {d.key} · 重复 {d.count} 条
-                  {d.priceMin != null && d.priceMax != null && d.priceMin !== d.priceMax ? `（价格 ${d.priceMin}–${d.priceMax}）` : ''}
-                  {d.lines?.length ? ` · 行号 ${d.lines.slice(0, 5).join(', ')}` : ''}
-                </span>
-              ))}
+              {duplicateSamples.slice(0, 8).map((d, i) => {
+                const label = d.key || [d.country, d.platform, d.model].filter(Boolean).join(' · ') || `重复组 #${i + 1}`;
+                const cnt = d.count ?? d.lines?.length ?? 2;
+                const priceSpan =
+                  d.priceMin != null && d.priceMax != null && d.priceMin !== d.priceMax
+                    ? `（价格 ${d.priceMin}–${d.priceMax}）`
+                    : Array.isArray(d.prices) && d.prices.length > 1
+                      ? `（价格 ${d.prices.slice(0, 4).join(' / ')}）`
+                      : '';
+                return (
+                  <span key={`${label}-${i}`} className="tnum">
+                    {label} · 重复 {cnt} 条{priceSpan}
+                    {d.lines?.length ? ` · 行号 ${d.lines.slice(0, 5).join(', ')}` : ''}
+                  </span>
+                );
+              })}
             </div>
           }
         />
@@ -385,7 +408,14 @@ export function RawPriceCleanerPanel({
           description={
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ fontSize: adminFont.note, color: color.body }}>
-                {variantCandidates.slice(0, 6).map((v) => `${v.brand}「${v.variants.join(' / ')}」→ ${v.canonicalModel} (${formatInt(v.count)}行)`).join('；')}
+                {variantCandidates
+                  .slice(0, 6)
+                  .map((v) => {
+                    const fromText = Array.isArray(v.variants) && v.variants.length > 0 ? v.variants.join(' / ') : (v.fromModel ?? '');
+                    const toText = v.canonicalModel ?? v.toModel ?? '';
+                    return `${v.brand}「${fromText}」→ ${toText} (${formatInt(v.count)}行)`;
+                  })
+                  .join('；')}
               </div>
               <Checkbox
                 checked={Boolean(decisions.autoFixVariants)}
@@ -544,10 +574,18 @@ export function RawPriceCleanerPanel({
         }}
         onSetSeries={(np, series) => {
           const pKey = `${np.industry}|${np.brand}|${np.model}`;
+          const nextConfirmed = Array.from(new Set([...(decisions.confirmedNewProducts ?? []), pKey]));
           const nextSeries = { ...(decisions.seriesMap ?? {}) };
           if (series) nextSeries[pKey] = series;
           else delete nextSeries[pKey];
-          onUpdateDecisions({ ...decisions, seriesMap: nextSeries });
+          const nextModelMap = { ...(decisions.modelMap ?? {}) };
+          delete nextModelMap[pKey];
+          onUpdateDecisions({
+            ...decisions,
+            modelMap: nextModelMap,
+            confirmedNewProducts: nextConfirmed,
+            seriesMap: nextSeries,
+          });
         }}
         onResolveCountry={(rawName, code, meta) => resolveCountryDecision(rawName, code, meta)}
         onConfirmNewPlatform={(pf) => {

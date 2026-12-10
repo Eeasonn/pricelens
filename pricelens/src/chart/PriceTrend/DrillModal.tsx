@@ -6,7 +6,7 @@
 // - 迷你图同编码（平滑+圈点+价格标签+悬停卡）；周视图层不再响应点击下钻
 // 数据口径：用 buildSeries 以对应粒度重查单组（agg/currency/platform 与主页一致），保证口径一致。
 // ============================================================
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Modal } from 'antd';
 import { RightOutlined } from '@ant-design/icons';
 import type { AggMode, CurrencyMode, Granularity, PlatformQuery, Series, SeriesQuery, SkuGroupQuery } from '../../dataModel/types';
@@ -69,7 +69,11 @@ export default function DrillModal(props: DrillModalProps) {
 }
 
 function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
-  const { info, currency, agg, priceTypes, platform, buildRange } = props;
+  const { info, currency, priceTypes, platform, buildRange } = props;
+  const [modalLineShape, setModalLineShape] = useState<LineShapeChoice>(props.lineShape ?? 'smooth');
+  useEffect(() => {
+    if (props.lineShape) setModalLineShape(props.lineShape);
+  }, [props.lineShape]);
   const [stack, setStack] = useState<StackEntry[]>(() =>
     info.originGran === 'quarter'
       ? [{ gran: 'month', bucketId: info.originBucket }]
@@ -163,8 +167,9 @@ function DrillInner(props: DrillModalProps & { info: DrillInfo }) {
           tipZIndex={1010}
           enableDrill={cur.gran === 'month'}
           enableOffer={false}
-          lineShape={props.lineShape}
-          carrySingleGap={props.carrySingleGap}
+          lineShape={modalLineShape}
+          onLineShape={setModalLineShape}
+          carrySingleGap={cur.gran === 'week' && priceTypes.discounted && Boolean(props.carrySingleGap)}
           labelMode={props.labelMode}
           tipMode={props.tipMode}
           onDrill={onMiniDrill}

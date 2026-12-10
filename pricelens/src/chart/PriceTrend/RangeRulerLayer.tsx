@@ -47,6 +47,7 @@ export default function RangeRulerLayer(props: {
   summaryBox?: RangeSummaryBox | null;
   onSelectRulerKey?: (key: string) => void;
   onHoverSeries?: (key: string | null) => void;
+  onSummaryHoverChange?: (hovering: boolean) => void;
   onHandleMouseDown?: (kind: 'resize-left' | 'resize-right' | 'pan', e: ReactMouseEvent<HTMLElement>) => void;
   onAskAiRange?: () => void;
   barMinTop?: number;
@@ -222,10 +223,10 @@ export default function RangeRulerLayer(props: {
             data-testid="range-change-dot"
             cx={c.x}
             cy={c.y}
-            r={3}
-            fill={color.canvas}
-            stroke={lc.color}
-            strokeWidth={1.6}
+            r={3.5}
+            fill={lc.color}
+            stroke={color.canvas}
+            strokeWidth={1.4}
           />
         )))}
         {!m.single && m.parts.map((part) => (
@@ -280,13 +281,15 @@ export default function RangeRulerLayer(props: {
       })}
       {/* 幅度框：HTML 叠层，DOM 顺序在量尺之后 = 盖住箭头中段（同 z 序后者在上），悬停卡（z20）仍在其上 */}
       {!m.single && m.parts.map((part) => chip(part))}
-      {!m.single && !props.dragging && props.summaryModel && props.summaryModel.rows.length >= 2 && props.summaryBox && (
+      {!m.single && !props.dragging && props.summaryModel && props.summaryModel.rows.length >= 1 && props.summaryBox && props.summaryBox.side !== 'below' && (
         <RangeSummaryCard
           model={props.summaryModel}
           box={props.summaryBox}
           mode={props.mode}
+          selectable={props.onSelectRulerKey != null}
           onSelectKey={props.onSelectRulerKey}
           onHoverKey={props.onHoverSeries}
+          onCardHoverChange={props.onSummaryHoverChange}
           onAskAiRange={props.onAskAiRange}
         />
       )}

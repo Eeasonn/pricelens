@@ -152,11 +152,12 @@ export interface RangeChange {
   dir: -1 | 0 | 1;
   /** 选区内最后一个有效点的全序列下标（-1 = 没有） */
   lastIndex: number;
-  /** 选区内的变价点（较上一有效点变动 ≥ 1%）的全序列下标，升序 */
+  /** 选区内需要高亮的关键节点（涨跌 = 期初/期末；极差 = 最高/最低；无有效变化 = 空）的全序列下标，升序去重 */
   changes: number[];
 }
 
-/** 一条线在选区内的变化：口径与 rangeRulerOf 同源（同样的有效点判定、极差取最早的最高 / 最低） */
+/** 一条线在选区内的变化：口径与 rangeRulerOf 同源（同样的有效点判定、极差取最早的最高 / 最低）；
+ *  图上仅高亮当前读数模式对应的关键节点（期初/期末或极值点），不再标注全区间所有变化点。 */
 export function rangeChangeOf(
   values: readonly (number | null | undefined)[],
   start: number,
@@ -169,30 +170,38 @@ export function rangeChangeOf(
   const idx: number[] = [];
   for (let i = lo; i <= hi; i += 1) if (valid(values[i], i)) idx.push(i);
   if (idx.length < 2) return { state: 'none', flat: true, rate: 0, dir: 0, lastIndex: idx[idx.length - 1] ?? -1, changes: [] };
-  const changes: number[] = [];
-  for (let k = 1; k < idx.length; k += 1) {
-    const a = values[idx[k - 1]] as number;
-    const b = values[idx[k]] as number;
-    if (a > 0 && (Math.abs(b - a) / a) * 100 >= RANGE_CHANGE_MIN_PCT) changes.push(idx[k]);
-  }
   let rate: number;
   let dir: -1 | 0 | 1 = 0;
+  let keyIndices: number[] = [];
   if (mode === 'trend') {
-    const a = values[idx[0]] as number;
-    const b = values[idx[idx.length - 1]] as number;
+    const startIdx = idx[0];
+    const endIdx = idx[idx.length - 1];
+    const a = values[startIdx] as number;
+    const b = values[endIdx] as number;
     rate = a > 0 ? ((b - a) / a) * 100 : 0;
     dir = rate > 0 ? 1 : rate < 0 ? -1 : 0;
+    keyIndices = startIdx === endIdx ? [startIdx] : [startIdx, endIdx];
   } else {
-    let max = values[idx[0]] as number;
+    let maxIdx = idx[0];
+    let minIdx = idx[0];
+    let max = values[maxIdx] as number;
     let min = max;
     for (const i of idx) {
       const v = values[i] as number;
-      if (v > max) max = v;
-      if (v < min) min = v;
+      if (v > max) {
+        max = v;
+        maxIdx = i;
+      }
+      if (v < min) {
+        min = v;
+        minIdx = i;
+      }
     }
     rate = min > 0 ? ((max - min) / min) * 100 : 0;
+    keyIndices = minIdx === maxIdx ? [minIdx] : [minIdx, maxIdx].sort((a, b) => a - b);
   }
-  return { state: 'ok', flat: Math.abs(rate) < RANGE_CHANGE_MIN_PCT, rate, dir, lastIndex: idx[idx.length - 1], changes };
+  const flat = Math.abs(rate) < RANGE_CHANGE_MIN_PCT;
+  return { state: 'ok', flat, rate, dir, lastIndex: idx[idx.length - 1], changes: flat ? [] : keyIndices };
 }
 
 /** 药丸里的读数：涨跌带符号（+7.6% / −7.5%，幅度为 0 写 ±0.0%），极差不带方向（7.6% / 0.0%）；
@@ -548,9 +557,13 @@ export interface RangeSummaryBox {
   y: number;
   w: number;
   h: number;
-  side: 'left' | 'right' | 'inside';
+  side: 'left' | 'right' | 'below';
 }
 
+/** 计算区间摘要卡布局：
+ *  1) 绝不依赖会随激活产品改变的 chipBottom / rulerX 等字段，切换产品位置 100% 不跳动；
+ *  2) 优先停靠在选区左 / 右外侧，绝不覆盖 [bandLeft, bandRight] 内的曲线与关键点；
+ *  3) 区间外水平或垂直空间不足以无滚动完整展示时，退回 'below' 在图区下方停靠展示。 */
 export function summaryCardRectOf(p: {
   bandLeft: number;
   bandRight: number;
@@ -558,70 +571,107 @@ export function summaryCardRectOf(p: {
   plotRight: number;
   plotTop: number;
   bandBottom: number;
-  rulerSide: 'right' | 'left' | 'inside';
-  chipBottom: number | null;
-  rulerX?: number;
-  rulerChipW?: number;
+  hasRuler: boolean;
+  desiredW: number;
   rowCount: number;
   hasSpreadShift: boolean;
   hasAskAi: boolean;
 }): RangeSummaryBox | null {
   const plotW = p.plotRight - p.plotLeft;
   const plotH = p.bandBottom - p.plotTop;
-  if (plotW < 180 || plotH < 90 || p.rowCount < 2) return null;
-  const w = Math.min(232, Math.max(176, plotW - 16));
-  const h = Math.min(
-    plotH - 36,
-    26 + Math.min(p.rowCount, 6) * 21 + (p.hasSpreadShift ? 24 : 0) + (p.hasAskAi ? 28 : 4),
-  );
-  const minY = p.plotTop + 32;
-  const maxY = Math.max(minY, p.bandBottom - h - 6);
-  const topY = Math.min(Math.max(minY, p.plotTop + 34), maxY);
-  const minX = p.plotLeft + 6;
-  const maxX = Math.max(minX, p.plotRight - w - 6);
-  const rightCandidateX = p.bandRight + 12;
-  const leftCandidateX = p.bandLeft - 12 - w;
-  const fitsRight = rightCandidateX + w <= p.plotRight - 6;
-  const fitsLeft = leftCandidateX >= p.plotLeft + 6;
+  if (plotW < 80 || plotH < 40 || p.rowCount < 1) return null;
 
-  // Prefer opposite side of ruler chip so they never overlap horizontally
-  if (p.rulerSide === 'right') {
-    if (fitsLeft) return { x: leftCandidateX, y: topY, w, h, side: 'left' };
-    if (fitsRight && p.chipBottom != null && p.chipBottom + 10 <= maxY) {
-      return { x: rightCandidateX, y: p.chipBottom + 10, w, h, side: 'right' };
-    }
-    if (fitsRight && p.chipBottom == null) {
-      return { x: rightCandidateX, y: topY, w, h, side: 'right' };
-    }
-  } else if (p.rulerSide === 'left') {
-    if (fitsRight) return { x: rightCandidateX, y: topY, w, h, side: 'right' };
-    if (fitsLeft && p.chipBottom != null && p.chipBottom + 10 <= maxY) {
-      return { x: leftCandidateX, y: p.chipBottom + 10, w, h, side: 'left' };
-    }
-    if (fitsLeft && p.chipBottom == null) {
-      return { x: leftCandidateX, y: topY, w, h, side: 'left' };
+  const NOMINAL_RULER_W = 86;
+  const MIN_SIDE_W = 196;
+  const MAX_FLOAT_W = 340;
+  const GAP_FROM_BAND = 10;
+  const RULER_GAP = 10;
+  const EDGE = 6;
+  const targetW = Math.min(MAX_FLOAT_W, Math.max(MIN_SIDE_W, Math.ceil(p.desiredW)));
+  const sideMinW = targetW;
+
+  const leftEdgeLimit = p.plotLeft + EDGE;
+  const rightEdgeLimit = p.plotRight - EDGE;
+  const leftAvail = p.bandLeft - GAP_FROM_BAND - leftEdgeLimit;
+  const rightAvail = rightEdgeLimit - (p.bandRight + GAP_FROM_BAND);
+
+  let chosenSide: 'left' | 'right' | null = null;
+  let chosenAvail = 0;
+  let anchorLeftEnd = p.bandLeft - GAP_FROM_BAND;
+  let anchorRightStart = p.bandRight + GAP_FROM_BAND;
+
+  if (p.hasRuler) {
+    const nomCol = rulerColumnOf({
+      bandLeft: p.bandLeft,
+      bandRight: p.bandRight,
+      plotLeft: p.plotLeft,
+      plotRight: p.plotRight,
+      chipW: NOMINAL_RULER_W,
+    });
+    if (nomCol.side === 'right') {
+      const rightStart = nomCol.x + NOMINAL_RULER_W / 2 + RULER_GAP;
+      const rightAfterRuler = rightEdgeLimit - rightStart;
+      if (leftAvail >= sideMinW) {
+        chosenSide = 'left';
+        chosenAvail = leftAvail;
+        anchorLeftEnd = p.bandLeft - GAP_FROM_BAND;
+      } else if (rightAfterRuler >= sideMinW) {
+        chosenSide = 'right';
+        chosenAvail = rightAfterRuler;
+        anchorRightStart = rightStart;
+      }
+    } else if (nomCol.side === 'left') {
+      const leftEnd = nomCol.x - NOMINAL_RULER_W / 2 - RULER_GAP;
+      const leftBeforeRuler = leftEnd - leftEdgeLimit;
+      if (rightAvail >= sideMinW) {
+        chosenSide = 'right';
+        chosenAvail = rightAvail;
+        anchorRightStart = p.bandRight + GAP_FROM_BAND;
+      } else if (leftBeforeRuler >= sideMinW) {
+        chosenSide = 'left';
+        chosenAvail = leftBeforeRuler;
+        anchorLeftEnd = leftEnd;
+      }
+    } else {
+      if (rightAvail >= leftAvail && rightAvail >= sideMinW) {
+        chosenSide = 'right';
+        chosenAvail = rightAvail;
+      } else if (leftAvail >= sideMinW) {
+        chosenSide = 'left';
+        chosenAvail = leftAvail;
+      }
     }
   } else {
-    if (fitsRight) return { x: rightCandidateX, y: topY, w, h, side: 'right' };
-    if (fitsLeft) return { x: leftCandidateX, y: topY, w, h, side: 'left' };
-    // 当量尺柱在选区内时，卡片横向避开 [rulerX - chipHalf - 8, rulerX + chipHalf + 8]
-    if (p.rulerX != null && p.rulerChipW != null && p.rulerChipW > 0) {
-      const chipHalf = p.rulerChipW / 2;
-      const avoidLeftEnd = p.rulerX - chipHalf - 8;
-      const avoidRightStart = p.rulerX + chipHalf + 8;
-      if (avoidLeftEnd - w >= minX) {
-        return { x: Math.min(maxX, avoidLeftEnd - w), y: topY, w, h, side: 'inside' };
-      }
-      if (avoidRightStart + w <= p.plotRight - 6) {
-        return { x: Math.max(minX, avoidRightStart), y: topY, w, h, side: 'inside' };
-      }
+    if (rightAvail >= leftAvail && rightAvail >= sideMinW) {
+      chosenSide = 'right';
+      chosenAvail = rightAvail;
+    } else if (leftAvail >= sideMinW) {
+      chosenSide = 'left';
+      chosenAvail = leftAvail;
     }
   }
 
-  // Fallback inside plot avoiding chipBottom if possible
-  const spaceRight = p.plotRight - p.bandRight;
-  const spaceLeft = p.bandLeft - p.plotLeft;
-  const x = spaceLeft > spaceRight ? minX : maxX;
-  const y = p.chipBottom != null && p.chipBottom + 10 <= maxY ? p.chipBottom + 10 : maxY;
-  return { x, y, w, h, side: 'inside' };
+  const belowBox = (): RangeSummaryBox => {
+    const baseH = 28 + p.rowCount * 24 + (p.hasSpreadShift ? 26 : 0) + (p.hasAskAi ? 28 : 4);
+    return {
+      x: p.plotLeft,
+      y: p.bandBottom + 6,
+      w: Math.min(460, Math.max(MIN_SIDE_W, Math.floor(plotW))),
+      h: baseH,
+      side: 'below',
+    };
+  };
+
+  if (!chosenSide) return belowBox();
+
+  const w = Math.min(targetW, Math.floor(chosenAvail));
+  const needsWrap = w + 4 < p.desiredW;
+  const estH = 26 + p.rowCount * (needsWrap ? 34 : 24) + (p.hasSpreadShift ? 26 : 0) + (p.hasAskAi ? 28 : 4);
+  if (estH > plotH - 16) return belowBox();
+
+  const minY = p.plotTop + 10;
+  const maxY = Math.max(minY, p.bandBottom - estH - 6);
+  const y = Math.min(Math.max(minY, p.plotTop + 34), maxY);
+  const x = chosenSide === 'left' ? Math.max(leftEdgeLimit, anchorLeftEnd - w) : Math.min(rightEdgeLimit - w, anchorRightStart);
+  return { x, y, w, h: estH, side: chosenSide };
 }

@@ -15,14 +15,54 @@
 //   readUrlOverrides / FiltersContext 写侧）；跟随态带 ad=1，固定范围只带 rs/re。
 // ============================================================
 import { dimChannel, dimProduct, dimTime } from '../data';
-import type { ColumnsView, FiltersState, PlatformSelection, ProductSelection } from './filtersTypes';
+import type { ColumnsView, CompareSource, FiltersState, MainProduct, PlatformSelection, ProductSelection } from './filtersTypes';
 import type { Granularity, StoreType } from '../dataModel/types';
 import type { Page } from './PageContext';
-import { cardsFromSelections, firstLegalSelectionOfModel, representativeSkuOf, tidyMains } from './mainSelection';
+import {
+  autoComparesFor,
+  cardsFromSelections,
+  firstLegalSelectionOfModel,
+  isHuaweiModel,
+  newCardId,
+  representativeSkuOf,
+  selKey,
+  tidyMains,
+} from './mainSelection';
 import { lowestPriceColorSkuAnyChannel } from '../dataModel/aggregate';
 import { getCurrentCountry } from './currentScope';
 
 const norm = (s: string): string => s.replace(/\s+/g, '');
+
+let liveMergeView = false;
+const mergeViewListeners = new Set<() => void>();
+
+export function getLiveMergeView(): boolean {
+  return liveMergeView;
+}
+
+export function setLiveMergeView(next: boolean): void {
+  if (liveMergeView === next) return;
+  liveMergeView = next;
+  for (const fn of mergeViewListeners) fn();
+}
+
+export function subscribeLiveMergeView(fn: () => void): () => void {
+  mergeViewListeners.add(fn);
+  return () => {
+    mergeViewListeners.delete(fn);
+  };
+}
+
+export function readUrlMergeView(): boolean | null {
+  try {
+    const v = new URLSearchParams(window.location.search).get('view');
+    if (v === 'merged') return true;
+    if (v === 'columns') return false;
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 // ?p= 页参数白名单（与 PageContext 的页清单一致）。已下线页（含 2026-12-04 移除的
 // overview 首页及历史演进/2.0 页）老链接静默忽略并回退默认价格走势页。
@@ -189,14 +229,164 @@ export function productSelectionOfSeriesKey(key: string, countryCode: string = g
 // 兼容旧名（预警跳转等按系列 key 解析任意产品）
 export const productSelectionOfAnySeriesKey = productSelectionOfSeriesKey;
 
+function defaultRepSkuOf(modelId: string, romram: string, countryCode: string): string | null {
+  return representativeSkuOf(modelId, romram, countryCode) ?? lowestPriceColorSkuAnyChannel(modelId, romram, countryCode) ?? null;
+}
+
+function hasCustomRealSkus(sel: ProductSelection, countryCode: string): boolean {
+  const realSkus = sel.skuIds.filter((id) => dimProduct.some((p) => p.sku_id === id));
+  if (realSkus.length === 0) return false;
+  if (realSkus.length > 1) return true;
+  const def = defaultRepSkuOf(sel.modelId, sel.romram, countryCode);
+  return def != null && realSkus[0] !== def;
+}
+
+function encodeSelToken(sel: ProductSelection, countryCode: string): string {
+  const base = `${sel.modelId}__${norm(sel.romram)}`;
+  if (!hasCustomRealSkus(sel, countryCode)) return base;
+  const realSkus = sel.skuIds.filter((id) => dimProduct.some((p) => p.sku_id === id));
+  const prefix = `${sel.modelId}__`;
+  const shortSkus = realSkus.map((id) => (id.startsWith(prefix) ? id.slice(prefix.length) : id)).join('~');
+  return shortSkus ? `${base}@${shortSkus}` : base;
+}
+
+function decodeSelToken(tok: string, countryCode: string): ProductSelection | null {
+  if (!tok || tok === '-') return null;
+  const atIdx = tok.indexOf('@');
+  const seriesKey = atIdx >= 0 ? tok.slice(0, atIdx) : tok;
+  const skuPart = atIdx >= 0 ? tok.slice(atIdx + 1) : '';
+  const baseSel = productSelectionOfSeriesKey(seriesKey, countryCode);
+  if (!baseSel) return null;
+  if (!skuPart) return baseSel;
+  const targetRom = norm(baseSel.romram);
+  const validSkus = skuPart
+    .split('~')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((suf) => {
+      const prefixed = `${baseSel.modelId}__${suf}`;
+      return dimProduct.some((p) => p.sku_id === prefixed) ? prefixed : suf;
+    })
+    .filter((id) =>
+      dimProduct.some(
+        (p) =>
+          p.sku_id === id &&
+          p.model_id === baseSel.modelId &&
+          norm(p.romram) === targetRom &&
+          p.countries.includes(countryCode),
+      ),
+    );
+  return validSkus.length > 0 ? { ...baseSel, skuIds: validSkus } : baseSel;
+}
+
+function isPlainDefaultMains(mains: readonly MainProduct[], countryCode: string): boolean {
+  if (mains.length === 0) return true;
+  for (const card of mains) {
+    if (!card.main) return false;
+    if (hasCustomRealSkus(card.main, countryCode)) return false;
+    if (card.excluded && card.excluded.length > 0) return false;
+    if (card.compareSources && Object.keys(card.compareSources).length > 0) return false;
+    for (const comp of card.compares) {
+      if (hasCustomRealSkus(comp, countryCode)) return false;
+    }
+    if (isHuaweiModel(card.main.modelId)) {
+      if (card.auto === false) return false;
+      const expected = autoComparesFor({ ...card, auto: true }, countryCode).map(selKey);
+      const actual = card.compares.map(selKey);
+      // 仅当对比区已填充且偏离对标矩阵默认时才写 gcfg（避免裸 buildCards 单测产生多余参数）
+      if (card.auto === true && (actual.length !== expected.length || actual.some((k, idx) => k !== expected[idx]))) {
+        return false;
+      }
+      if (!card.auto && actual.length > 0) return false;
+    } else if (card.compares.length > 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 序列化完整产品组配置（含空主品卡、手动/同档对比品、排除项与材质/网络制式多选 SKU）；常规默认卡返回 null 不入链 */
+export function serializeGroupConfigParam(mains: readonly MainProduct[], countryCode: string): string | null {
+  if (isPlainDefaultMains(mains, countryCode)) return null;
+  const chunks = mains
+    .filter((card) => card.main != null || card.compares.length > 0)
+    .map((card) => {
+      const autoFlag = card.auto === true ? '1' : '0';
+      const mainTok = card.main ? encodeSelToken(card.main, countryCode) : '-';
+      const compToks = card.compares
+        .map((c) => {
+          const src = card.compareSources?.[selKey(c)];
+          const prefix = src === 'tier' ? 't.' : src === 'manual' ? 'm.' : '';
+          return `${prefix}${encodeSelToken(c, countryCode)}`;
+        })
+        .join('|');
+      const exclToks = (card.excluded ?? []).map((ek) => ek.replace('|', '__')).join('|');
+      return exclToks ? `${autoFlag}:${mainTok}:${compToks}:${exclToks}` : `${autoFlag}:${mainTok}:${compToks}`;
+    });
+  return chunks.length > 0 ? chunks.join(';') : null;
+}
+
+export function decodeGroupConfigParam(raw: string, countryCode: string): MainProduct[] | null {
+  if (!raw || !raw.trim()) return null;
+  const cards: MainProduct[] = [];
+  for (const chunk of raw.split(';')) {
+    const trimmed = chunk.trim();
+    if (!trimmed) continue;
+    const [autoFlag = '0', mainTok = '-', compList = '', exclList = ''] = trimmed.split(':');
+    const main = mainTok === '-' ? null : decodeSelToken(mainTok, countryCode);
+    if (mainTok !== '-' && !main) continue;
+    const compares: ProductSelection[] = [];
+    const compareSources: Record<string, CompareSource> = {};
+    const seen = new Set<string>();
+    const mainKey = main ? selKey(main) : null;
+    for (const rawComp of compList.split('|').filter(Boolean)) {
+      let src: CompareSource | undefined;
+      let tok = rawComp;
+      if (rawComp.startsWith('t.')) {
+        src = 'tier';
+        tok = rawComp.slice(2);
+      } else if (rawComp.startsWith('m.')) {
+        src = 'manual';
+        tok = rawComp.slice(2);
+      }
+      const sel = decodeSelToken(tok, countryCode);
+      if (!sel) continue;
+      const k = selKey(sel);
+      if (k === mainKey || seen.has(k)) continue;
+      seen.add(k);
+      compares.push(sel);
+      if (src) compareSources[k] = src;
+    }
+    if (!main && compares.length === 0) continue;
+    const excluded = exclList
+      .split('|')
+      .filter(Boolean)
+      .map((ek) => {
+        const sep = ek.indexOf('__');
+        return sep > 0 ? `${ek.slice(0, sep)}|${norm(ek.slice(sep + 2))}` : null;
+      })
+      .filter((k): k is string => k != null && !seen.has(k) && k !== mainKey);
+    const auto = autoFlag === '1' && main != null && isHuaweiModel(main.modelId);
+    cards.push({
+      id: newCardId(),
+      main,
+      compares,
+      auto,
+      ...(Object.keys(compareSources).length > 0 ? { compareSources } : {}),
+      ...(excluded.length > 0 ? { excluded } : {}),
+    });
+  }
+  return cards.length > 0 ? tidyMains(cards) : null;
+}
+
 /** URL 覆写的筛选片段。2026-11-29 审计修复 P2-2：columns 只带分列依据（部分补丁）——
  *  Y 轴共享 / 价差基准不入链，由 FiltersContext 与持久化合并（此前 view= 一见就整包
  *  重建成「共享 Y 轴 + 无基准」，刷新丢失「独立」与基准）。 */
 export type UrlFilterOverrides = Partial<Omit<FiltersState, 'columns'>> & { columns?: Partial<ColumnsView> };
 
 /** 启动时读取 URL 覆写（在持久化/默认视图之后应用） */
-export function readUrlOverrides(base: { granularity?: Granularity } = {}): { page?: Page; filters: UrlFilterOverrides } {
-  const out: { page?: Page; filters: UrlFilterOverrides } = { filters: {} };
+export function readUrlOverrides(base: { granularity?: Granularity } = {}): { page?: Page; filters: UrlFilterOverrides; hasGroupConfig?: boolean } {
+  const out: { page?: Page; filters: UrlFilterOverrides; hasGroupConfig?: boolean } = { filters: {} };
   try {
     const q = new URLSearchParams(window.location.search);
     const p = q.get('p');
@@ -236,10 +426,15 @@ export function readUrlOverrides(base: { granularity?: Granularity } = {}): { pa
         out.filters.platform = { platforms, shopIds: [], types: ctypes.length ? ctypes : undefined };
       }
     }
-    // 第一百一十七轮：main = 主分析配置 key 列表；旧链接的 own 参数同语义读入
+    // 第一百一十七轮：main = 主分析配置 key 列表；旧链接的 own 参数同语义读入；gcfg = 完整产品组配置（对比品/空主品/次要属性 SKU）
+    const gcfgParam = q.get('gcfg');
     const mainParam = q.get('main') ?? q.get('own');
-    if (mainParam) {
-      const country = c || getCurrentCountry();
+    const country = c || getCurrentCountry();
+    const decodedGroups = gcfgParam ? decodeGroupConfigParam(gcfgParam, country) : null;
+    if (decodedGroups && decodedGroups.length > 0) {
+      out.filters.mains = decodedGroups;
+      out.hasGroupConfig = true;
+    } else if (mainParam) {
       const list = mainParam
         .split(',')
         .map((k) => productSelectionOfSeriesKey(k.trim(), country))
@@ -297,6 +492,8 @@ export function readUrlOverrides(base: { granularity?: Granularity } = {}): { pa
       if (q.get('lay') === 'placement') {
         out.filters.columns.layout = 'placement';
       }
+    } else if (view === 'merged') {
+      out.filters.viewMode = 'compare';
     }
   } catch {
     /* 无 window / 解析失败 = 无覆写 */
@@ -304,16 +501,4 @@ export function readUrlOverrides(base: { granularity?: Granularity } = {}): { pa
   return out;
 }
 
-/** 合并写单个参数（null = 删除该键） */
-export function writeUrlPatch(patch: Record<string, string | null>): void {
-  try {
-    const url = new URL(window.location.href);
-    for (const [k, v] of Object.entries(patch)) {
-      if (v == null || v === '') url.searchParams.delete(k);
-      else url.searchParams.set(k, v);
-    }
-    window.history.replaceState(null, '', url);
-  } catch {
-    /* 无 window（SSG/测试）忽略 */
-  }
-}
+export { writeUrlPatch } from './urlPatch';

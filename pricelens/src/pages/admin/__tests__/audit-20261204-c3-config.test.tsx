@@ -28,6 +28,7 @@ vi.mock('../BenchmarkPage', () => stubPage('竞品对标'));
 vi.mock('../SalesDetailPage', () => stubPage('销量明细'));
 vi.mock('../PromoPage', () => stubPage('大促档期'));
 vi.mock('../PriceDetailPage', () => stubPage('价格明细'));
+vi.mock('../RawCleanerWorkbenchPage', () => stubPage('全量表清洗工具'));
 vi.mock('../DefaultPresentationPage', () => stubPage('国家产业默认呈现'));
 vi.mock('../MasterTablesPage', () => stubPage('国家与基础表'));
 vi.mock('../BrandOrderPage', () => stubPage('对比品牌顺序'));
@@ -46,8 +47,8 @@ if (typeof window !== 'undefined' && !window.matchMedia) {
   })) as unknown as typeof window.matchMedia;
 }
 
-const ALL = ['产品覆盖', '竞品对标', '销量明细', '大促档期', '价格明细', '国家产业默认呈现', '国家与基础表', '对比品牌顺序', '访问运营', '账号与权限', '备份恢复'];
-const OPERATOR = ['产品覆盖', '竞品对标', '销量明细', '大促档期', '价格明细', '国家产业默认呈现', '国家与基础表', '对比品牌顺序'];
+const ALL = ['产品覆盖', '竞品对标', '销量明细', '大促档期', '价格明细', '全量表清洗工具', '国家产业默认呈现', '国家与基础表', '对比品牌顺序', '访问运营', '账号与权限', '备份恢复'];
+const OPERATOR = ['产品覆盖', '竞品对标', '销量明细', '大促档期', '价格明细', '全量表清洗工具', '国家产业默认呈现', '国家与基础表', '对比品牌顺序'];
 
 const tabs = (): HTMLButtonElement[] => within(screen.getByRole('tablist', { name: '数据管理分区' })).getAllByRole('tab') as HTMLButtonElement[];
 const tabNames = (): string[] => tabs().map((t) => t.textContent ?? '');

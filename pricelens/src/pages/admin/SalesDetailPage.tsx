@@ -12,11 +12,12 @@ import { Alert, App, Button, Empty, Input, Modal, Select, Space, Table, Tooltip 
 import { DeleteOutlined, EditOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { dimProduct, dimTime, factSalesWeekly } from '../../data';
-import { apiErrorText, fetchAllRows, queryTable, refreshNote, refreshPack, writeRows, type QueryParams, type TableRow } from '../../data/adminApi';
+import { apiErrorText, fetchAllRows, queryTable, refreshNote, refreshPack, rowsToCsv, writeRows, type QueryParams, type TableRow } from '../../data/adminApi';
 import { brandLabelOf } from '../../components/BrandMark';
 import { canEditConfig, isStaticReadOnly, useRole } from '../../access/role';
 import { isServiceMode } from '../../data/serviceMode';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
+import { downloadXlsx } from '../../dataModel/xlsx';
 import { color, font, radius, space } from '../../theme/tokens';
 import {
   AdminFilterBar,
@@ -31,7 +32,9 @@ import {
   dirtyRowClass,
   errorRowClass,
   formatInt,
+  localStamp,
   numStyle,
+  saveBlob,
   weekLabel,
 } from './adminUi';
 import { ADMIN_INDUSTRIES, DEFAULT_ADMIN_INDUSTRY } from './adminIndustries';
@@ -41,6 +44,7 @@ import { rowKeyOf, useDraftRows } from './useDraftRows';
 
 const PAGE_SIZE = 50;
 const WEEK_RE = /^\d{4}W(0[1-9]|[1-4]\d|5[0-3])$/;
+export const SALES_TABLE_COLUMNS: string[] = ['行ID', '周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '销量', '来源'];
 const SOURCE_OPTIONS = [
   { value: 'PSI', label: 'PSI' },
   { value: '模拟', label: '模拟' },
@@ -260,6 +264,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [serverTotal, setServerTotal] = useState(0);
+  const [savedRows, setSavedRows] = useState<TableRow[]>([]);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [selectAllBusy, setSelectAllBusy] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
@@ -362,6 +367,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
       const r = await queryTable('销量表', queryParams);
       if (seq !== reqIdRef.current) return;
       setServerTotal(r.total);
+      setSavedRows(r.rows);
       setDraftBase(r.rows);
     } catch (e) {
       if (seq !== reqIdRef.current) return;
@@ -380,6 +386,32 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
     const weekSet = new Set(weeks);
     return draft.rows.filter((r) => rowKeyOf(r).startsWith('__new_') || weekSet.has((r['周'] ?? '').trim()));
   }, [draft.rows, isMultiGapWeeks, weeks]);
+
+  /** 跳周多选时的已保存全量匹配行（导出仅含勾选的离散周，不混入中间未选周及未保存草稿） */
+  const allFilteredRows = useMemo(() => {
+    if (!isMultiGapWeeks) return savedRows;
+    const weekSet = new Set(weeks);
+    return savedRows.filter((r) => weekSet.has((r['周'] ?? '').trim()));
+  }, [savedRows, isMultiGapWeeks, weeks]);
+
+  const exportMultiGapFiltered = useCallback(
+    (format: 'xlsx' | 'csv'): void => {
+      const stamp = localStamp().slice(0, 10);
+      const baseName = `销量表-筛选-${stamp}`;
+      if (format === 'xlsx' && allFilteredRows.length <= 15000) {
+        downloadXlsx(
+          [{ name: '销量表', rows: [SALES_TABLE_COLUMNS, ...allFilteredRows.map((r) => SALES_TABLE_COLUMNS.map((c) => r[c] ?? ''))] }],
+          `${baseName}.xlsx`,
+        );
+      } else {
+        if (format === 'xlsx') {
+          message.info(`当前筛选超过 15,000 行（共 ${formatInt(allFilteredRows.length)} 行），已自动改用 UTF-8 CSV 导出`);
+        }
+        saveBlob(rowsToCsv(SALES_TABLE_COLUMNS, allFilteredRows, { excelSafe: true }), `${baseName}.csv`);
+      }
+    },
+    [allFilteredRows, message],
+  );
 
   const addedCount = useMemo(() => draft.rows.filter((r) => rowKeyOf(r).startsWith('__new_')).length, [draft.rows]);
 
@@ -445,8 +477,12 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
     return { totalCount, countryCount: ccSet.size, weekCount: wkSet.size, totalQty: Math.round(qtySum) };
   }, [isMultiGapWeeks, displayedRows, serverTotal, addedCount, draft.deleted.size, q, weeks, country, industry, brand]);
 
-  const confirmDiscardIfDirty = (): boolean =>
-    draft.count === 0 || window.confirm(`有 ${draft.count} 处未保存的修改，切换筛选或翻页后未保存内容将丢失。确定继续？`);
+  const confirmDiscardIfDirty = (): boolean => {
+    if (draft.count === 0) return true;
+    if (!window.confirm(`有 ${draft.count} 处未保存的修改，切换筛选或翻页后未保存内容将丢失。确定继续？`)) return false;
+    draft.discard();
+    return true;
+  };
 
   const openAddModal = (): void => {
     setAddForm({
@@ -893,6 +929,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
                 table="销量表"
                 canEdit={effectiveCanEdit}
                 filteredQuery={queryParams}
+                onExportFiltered={isMultiGapWeeks ? exportMultiGapFiltered : undefined}
                 unsavedCount={draft.count}
                 onImported={async () => {
                   if (draft.count > 0 && !window.confirm(`有 ${draft.count} 处未保存的修改，导入刷新后将丢失。确定刷新？`)) return;

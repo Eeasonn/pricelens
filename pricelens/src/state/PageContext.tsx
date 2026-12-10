@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { isDashboardOnly, isDataToolOnly } from '../appSurface';
 import { writeUrlPatch } from './urlSync';
 
 // 2026-10-20 起：价格看板为默认页（聚焦看板呈现）；保留总览和定价推演的 URL 兼容，避免旧书签静默落到另一页。
@@ -14,10 +15,10 @@ export type Page = 'dashboard' | 'config';
 
 interface PageCtx {
   page: Page;
-  go: (p: Page) => void;
+  go: (p: Page) => boolean;
 }
 
-const Ctx = createContext<PageCtx>({ page: 'dashboard', go: () => {} });
+const Ctx = createContext<PageCtx>({ page: 'dashboard', go: () => true });
 
 const PAGES: readonly Page[] = ['dashboard', 'config'];
 
@@ -26,6 +27,8 @@ const PAGES: readonly Page[] = ['dashboard', 'config'];
  *  运行期页 id（Agent 动作目标的 page 是字符串）一律静默落回价格走势（dashboard），
  *  不白屏、不报错；落回后 URL 的 ?p= 由下方 effect 清除（默认页不写参数）。 */
 function resolvePage(p: string | null | undefined): Page {
+  if (isDashboardOnly()) return 'dashboard';
+  if (isDataToolOnly()) return 'config';
   return PAGES.includes(p as Page) ? (p as Page) : 'dashboard';
 }
 
@@ -51,15 +54,47 @@ export function confirmLeave(): boolean {
 
 export function PageProvider({ children }: { children: ReactNode }) {
   const [page, setPageRaw] = useState<Page>(initialPage);
-  const setPage = (p: Page) => {
+  const lastCommittedHrefRef = useRef<string>(typeof window !== 'undefined' ? window.location.href : '');
+  const setPage = (p: Page): boolean => {
     const next = resolvePage(p);
-    if (next !== page && leaveGuard && !leaveGuard()) return;
+    if (next !== page && leaveGuard && !leaveGuard()) return false;
+    if (next !== page) {
+      writeUrlPatch(
+        { p: next === 'dashboard' ? null : next, ...(next === 'dashboard' ? { s: null } : {}) },
+        { push: true },
+      );
+    }
     setPageRaw(next);
+    if (typeof window !== 'undefined') lastCommittedHrefRef.current = window.location.href;
+    return true;
   };
 
   useEffect(() => {
     writeUrlPatch({ p: page === 'dashboard' ? null : page, ...(page === 'dashboard' ? { s: null } : {}) });
+    if (typeof window !== 'undefined') lastCommittedHrefRef.current = window.location.href;
   }, [page]);
+
+  useEffect(() => {
+    const onPopState = (): void => {
+      const next = initialPage();
+      setPageRaw((cur) => {
+        if (cur === next) {
+          lastCommittedHrefRef.current = window.location.href;
+          return cur;
+        }
+        if (leaveGuard && !leaveGuard()) {
+          if (lastCommittedHrefRef.current) {
+            window.history.pushState(null, '', lastCommittedHrefRef.current);
+          }
+          return cur;
+        }
+        lastCommittedHrefRef.current = window.location.href;
+        return next;
+      });
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   return <Ctx.Provider value={{ page, go: setPage }}>{children}</Ctx.Provider>;
 }

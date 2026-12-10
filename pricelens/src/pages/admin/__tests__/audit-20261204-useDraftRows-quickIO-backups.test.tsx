@@ -179,7 +179,7 @@ describe('BackupsPage 回归（C-66 / C-18）', () => {
     fireEvent.click(confirmBtn[confirmBtn.length - 1]);
 
     await waitFor(() => {
-      expect(restoreBackup).toHaveBeenCalledWith('BK-2026');
+      expect(restoreBackup).toHaveBeenCalledWith('BK-2026', { alsoPublish: true });
     });
     await waitFor(() => {
       expect(document.body.textContent).toContain('但图表数据刷新失败');

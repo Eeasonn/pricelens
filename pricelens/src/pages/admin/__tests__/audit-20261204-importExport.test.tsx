@@ -401,4 +401,154 @@ describe('ImportExportPage 审计回归', () => {
       ),
     );
   });
+
+  it('原始全量表支持在上传前于顶部工具栏预设「整表替换」且首次预览即按所选模式清洗并展示唯一切换器', async () => {
+    const replacePrev: RawCleanPreview = {
+      sheet: '全量数据',
+      columns: ['行ID', '周', '型号'],
+      columnMapping: [{ source: '型号', target: '型号' }],
+      totalRawRows: 4,
+      cleanedCount: 4,
+      reviewCount: 0,
+      updateMode: 'replace',
+      incrementalSummary: {
+        totalCleaned: 4,
+        insertedNew: 1,
+        updatedExisting: 1,
+        unchangedExisting: 2,
+        skippedExisting: 0,
+        duplicateInFile: 0,
+      },
+      entityCheck: {
+        newCountries: [],
+        newProducts: [],
+        similarProducts: [],
+        newPlatforms: [],
+        summary: { totalRows: 4, newCountryCount: 0, newProductCount: 0, similarProductCount: 0, newPlatformCount: 0 },
+      },
+      validationSummary: { update: 0, new: 4, unchanged: 0, error: 0 },
+      validationErrors: [],
+      cleanedSample: [],
+      reviewSample: [],
+    };
+    let resolvePreview!: (value: RawCleanPreview) => void;
+    vi.mocked(previewRawPriceFile).mockImplementationOnce((_file, _decisions, opts) => {
+      opts?.onProgress?.({
+        jobId: 'job-pre-1',
+        kind: 'preview',
+        status: 'running',
+        stage: 'parsing',
+        progress: 0.45,
+        message: '正在读取全量表…',
+        etaSeconds: 3,
+      });
+      return new Promise<RawCleanPreview>((resolve) => {
+        resolvePreview = resolve;
+      });
+    });
+
+    render(
+      <AntdApp>
+        <ImportPanel tables={['价格主表']} defaultTable="价格主表" canEdit />
+      </AntdApp>,
+    );
+
+    fireEvent.click(screen.getByText('原始全量表智能清洗'));
+
+    const switchesBeforeUpload = screen.getAllByTestId('raw-update-mode');
+    expect(switchesBeforeUpload).toHaveLength(1);
+    expect(switchesBeforeUpload[0].textContent).toContain('增量更新（推荐）');
+    expect(switchesBeforeUpload[0].textContent).toContain('仅追加新行');
+    expect(switchesBeforeUpload[0].textContent).toContain('整表替换');
+
+    fireEvent.click(screen.getByLabelText('整表替换'));
+    expect(previewRawPriceFile).not.toHaveBeenCalled();
+
+    uploadFile('full-replace.xlsx');
+
+    await waitFor(() =>
+      expect(previewRawPriceFile).toHaveBeenCalledWith(
+        expect.any(File),
+        expect.objectContaining({ updateMode: 'replace' }),
+        expect.any(Object),
+      ),
+    );
+    expect(previewRawPriceFile).toHaveBeenCalledTimes(1);
+
+    // 首次清洗尚未返回 rawPreview 时，顶部上传区下方即可看到进度条
+    const progressBanner = await screen.findByTestId('raw-job-progress');
+    expect(progressBanner.textContent).toContain('正在读取全量表');
+    expect(progressBanner.textContent).toContain('45%');
+
+    resolvePreview(replacePrev);
+
+    await screen.findByTestId('raw-replace-warning');
+    expect(screen.getByTestId('raw-replace-confirm')).toBeTruthy();
+    expect(screen.getAllByTestId('raw-update-mode')).toHaveLength(1);
+  });
+
+  it('在「标准模板导入」先选整表替换后再转智能清洗（直接切换与误传分流），保留整表替换模式', async () => {
+    const prevReplace: RawCleanPreview = {
+      sheet: '全量数据',
+      columns: ['行ID', '周', '型号'],
+      columnMapping: [{ source: '型号', target: '型号' }],
+      totalRawRows: 2,
+      cleanedCount: 2,
+      reviewCount: 0,
+      updateMode: 'replace',
+      incrementalSummary: {
+        totalCleaned: 2,
+        insertedNew: 2,
+        updatedExisting: 0,
+        unchangedExisting: 0,
+        skippedExisting: 0,
+        duplicateInFile: 0,
+      },
+      entityCheck: {
+        newCountries: [],
+        newProducts: [],
+        similarProducts: [],
+        newPlatforms: [],
+        summary: { totalRows: 2, newCountryCount: 0, newProductCount: 0, similarProductCount: 0, newPlatformCount: 0 },
+      },
+      validationSummary: { update: 0, new: 2, unchanged: 0, error: 0 },
+      validationErrors: [],
+      cleanedSample: [],
+      reviewSample: [],
+    };
+    vi.mocked(importFile).mockRejectedValueOnce(
+      new AdminApiError(
+        400,
+        '检测到原始「全量表」格式，请切换至智能清洗',
+        [],
+        null,
+        'raw_full_table_detected',
+        undefined,
+        { sheet: '全量数据' },
+      ),
+    );
+    vi.mocked(previewRawPriceFile).mockResolvedValueOnce(prevReplace);
+
+    render(
+      <AntdApp>
+        <ImportPanel tables={['价格主表']} defaultTable="价格主表" canEdit />
+      </AntdApp>,
+    );
+
+    fireEvent.click(screen.getByLabelText('整表替换'));
+    uploadFile('handoff-raw.xlsx');
+
+    const switchBtn = await screen.findByTestId('switch-to-raw-cleaner');
+    fireEvent.click(switchBtn);
+
+    await waitFor(() =>
+      expect(previewRawPriceFile).toHaveBeenCalledWith(
+        expect.any(File),
+        expect.objectContaining({ updateMode: 'replace' }),
+        expect.any(Object),
+      ),
+    );
+    await screen.findByTestId('raw-replace-warning');
+    expect((screen.getByLabelText('整表替换') as HTMLInputElement).checked).toBe(true);
+  });
 });

@@ -75,7 +75,7 @@ describe('A-02 · 只有左键按在图面空白处才清选区', () => {
   });
 
   it('左键按在图内交互控件上（工具条更多按钮）：控件照常可点，选区保留', async () => {
-    const { wrap, onBrushChange } = await mount({ enableOffer: true });
+    const { wrap, onBrushChange } = await mount({ enableOffer: true, onOffersOn: vi.fn() });
     const moreBtn = screen.getByRole('button', { name: '更多显示选项' });
     expect(wrap.contains(moreBtn)).toBe(true);
     press(moreBtn, 0);

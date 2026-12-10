@@ -1,0 +1,190 @@
+{
+  "01-dashboard-overview": {
+    "header_share": {
+      "x": 84.9,
+      "y": 2.9
+    },
+    "header_admin": {
+      "x": 90.0,
+      "y": 2.9
+    },
+    "header_user": {
+      "x": 95.2,
+      "y": 2.9
+    },
+    "filter_country": {
+      "x": 9.2,
+      "y": 9.6
+    },
+    "filter_picker": {
+      "x": 37.2,
+      "y": 9.6
+    },
+    "filter_platform": {
+      "x": 64.3,
+      "y": 9.6
+    },
+    "filter_currency": {
+      "x": 74.3,
+      "y": 9.6
+    },
+    "filter_gran": {
+      "x": 82.3,
+      "y": 9.6
+    },
+    "filter_time": {
+      "x": 91.2,
+      "y": 9.6
+    },
+    "tool_gear": {
+      "x": 4.6,
+      "y": 22.4
+    },
+    "tool_display": {
+      "x": 12.1,
+      "y": 22.4
+    },
+    "tool_lineshape": {
+      "x": 21.7,
+      "y": 22.4
+    },
+    "tool_pager": {
+      "x": 79.3,
+      "y": 22.4
+    },
+    "tool_legend": {
+      "x": 85.7,
+      "y": 22.4
+    },
+    "tool_carry": {
+      "x": 90.8,
+      "y": 22.4
+    },
+    "tool_more": {
+      "x": 94.6,
+      "y": 22.4
+    },
+    "axis_sync": {
+      "x": 5.3,
+      "y": 92.1
+    },
+    "panel_swap": {
+      "x": 12.5,
+      "y": 28.8
+    },
+    "fab_menu": {
+      "x": 97.2,
+      "y": 86.6
+    }
+  },
+  "13-detail-tables-and-pointpanel": {
+    "detail_tabs": {
+      "x": 49.6,
+      "y": 102.0
+    },
+    "detail_density": {
+      "x": 82.0,
+      "y": 97.4
+    },
+    "detail_export": {
+      "x": 89.1,
+      "y": 97.4
+    }
+  },
+  "02-filter-and-picker-list": {
+    "picker_industry": {
+      "x": 23.3,
+      "y": 14.7
+    },
+    "picker_clear": {
+      "x": 48.5,
+      "y": 72.4
+    },
+    "picker_add": {
+      "x": 21.4,
+      "y": 72.4
+    },
+    "picker_config": {
+      "x": 19.2,
+      "y": 31.8
+    },
+    "picker_price": {
+      "x": 53.3,
+      "y": 28.2
+    },
+    "picker_apply": {
+      "x": 53.6,
+      "y": 72.4
+    }
+  },
+  "03-picker-workspace-benchmark": {
+    "ws_title": {
+      "x": 27.5,
+      "y": 14.3
+    },
+    "ws_main_col": {
+      "x": 28.2,
+      "y": 23.2
+    },
+    "ws_comp_col": {
+      "x": 49.8,
+      "y": 23.2
+    },
+    "ws_rec_toggle": {
+      "x": 26.0,
+      "y": 75.5
+    },
+    "ws_clear": {
+      "x": 75.1,
+      "y": 75.5
+    },
+    "ws_apply": {
+      "x": 80.3,
+      "y": 75.5
+    }
+  },
+  "14-admin-cleaner": {
+    "admin_rail": {
+      "x": 7.1,
+      "y": 66.2
+    },
+    "cleaner_mapping": {
+      "x": 22.0,
+      "y": 61.8
+    },
+    "cleaner_compare": {
+      "x": 57.1,
+      "y": 95.9
+    },
+    "cleaner_apply": {
+      "x": 81.4,
+      "y": 11.3
+    },
+    "header_publish": {
+      "x": 84.4,
+      "y": 2.9
+    }
+  },
+  "17-admin-brand-order": {
+    "brand_add_rule": {
+      "x": 84.8,
+      "y": 9.2
+    },
+    "brand_preview": {
+      "x": 57.1,
+      "y": 20.4
+    },
+    "brand_chip": {
+      "x": 39.1,
+      "y": 29.3
+    },
+    "brand_add_chip": {
+      "x": 46.6,
+      "y": 32.7
+    },
+    "header_publish": {
+      "x": 84.4,
+      "y": 2.9
+    }
+  }
+}

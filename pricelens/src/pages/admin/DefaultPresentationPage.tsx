@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Empty, Input, Segmented, Select, Space, Table, Tooltip } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, SearchOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { dimProduct, dimRegion } from '../../data';
-import { apiErrorText, fetchAllRows, refreshNote, type TableRow } from '../../data/adminApi';
+import { apiErrorText, fetchAllRows, refreshNote, rowsToCsv, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
 import { mostDataColorSku } from '../../dataModel/aggregate';
 import { brandOrderFor, brandRankOf } from '../../dataModel/brandOrder';
@@ -17,6 +17,7 @@ import { productDisplayName } from '../../dataModel/displayName';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import { currentPricesByGroup, groupKeyOf } from '../../dataModel/tierPrice';
 import type { DimProduct, Industry } from '../../dataModel/types';
+import { downloadXlsx } from '../../dataModel/xlsx';
 import { defaultAutoComparesFor, useConfigVersion } from '../../state/benchmark';
 import { brandLabelOf } from '../../components/BrandMark';
 import RegionCountrySelect from '../../components/FilterBar/RegionCountrySelect';
@@ -36,6 +37,8 @@ import {
   dirtyRowClass,
   errorRowClass,
   formatInt,
+  localStamp,
+  saveBlob,
 } from './adminUi';
 import TableQuickIO from './TableQuickIO';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
@@ -204,6 +207,20 @@ export function computeAutoInitPresentation(cc: string, industry: Industry): Tab
   }));
 }
 
+export const DEFAULT_PRES_COLUMNS: string[] = [
+  '行ID',
+  '国家编码',
+  '产业',
+  '组序',
+  '主品牌',
+  '主型号',
+  '主配置1',
+  '主配置2',
+  '主配置3',
+  '主配置4',
+  '备注',
+];
+
 function statusTagOf(draft: ReturnType<typeof useDraftRows>, r: TableRow) {
   const k = rowKeyOf(r);
   const res = draft.results.get(k);
@@ -249,6 +266,7 @@ export default function DefaultPresentationPage({
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [savedRows, setSavedRows] = useState<TableRow[]>([]);
 
   const draft = useDraftRows('国家产业默认呈现', {
     rowLabelOf: (r) => `${(r['国家编码'] ?? '').trim() ? countryNameOf(r['国家编码'] ?? '') : '产业默认'} · ${r['产业'] ?? ''} · ${r['主型号'] ?? ''}`,
@@ -262,6 +280,7 @@ export default function DefaultPresentationPage({
     try {
       const r = await fetchAllRows('国家产业默认呈现');
       if (seq !== reqIdRef.current) return;
+      setSavedRows(r.rows);
       draft.setBase(r.rows);
     } catch (e) {
       if (seq !== reqIdRef.current) return;
@@ -350,14 +369,60 @@ export default function DefaultPresentationPage({
   const handleMove = (indexInScope: number, delta: -1 | 1): void => {
     const targetIdx = indexInScope + delta;
     if (targetIdx < 0 || targetIdx >= scopeRows.length) return;
+    const pickedRow = scopeRows[indexInScope];
+    const isPinnedUnmatched = (r: TableRow): boolean => {
+      const k = rowKeyOf(r);
+      return !k.startsWith('__new_') && !draft.dirtyKeys.has(k) && !ownByKey.has(ownSpecKeyOfRow(r));
+    };
+    if (isPinnedUnmatched(pickedRow)) {
+      message.warning('该行主品当前暂无现价，直接调序会导致保存校验被拒；请先更换为有价规格或删除该行');
+      return;
+    }
+
     const reorderedScope = [...scopeRows];
     const [picked] = reorderedScope.splice(indexInScope, 1);
     reorderedScope.splice(targetIdx, 0, picked);
 
+    const pinnedIndices: { idx: number; sortVal: number }[] = [];
+    reorderedScope.forEach((r, idx) => {
+      if (isPinnedUnmatched(r)) {
+        const sv = Number(r['组序']);
+        pinnedIndices.push({ idx, sortVal: Number.isInteger(sv) && sv > 0 ? sv : idx + 1 });
+      }
+    });
+    for (const p of pinnedIndices) {
+      const prevPinned = [...pinnedIndices].reverse().find((x) => x.idx < p.idx);
+      const minStart = prevPinned ? prevPinned.sortVal + 1 : 1;
+      let movableBetween = 0;
+      for (let i = prevPinned ? prevPinned.idx + 1 : 0; i < p.idx; i += 1) {
+        if (!isPinnedUnmatched(reorderedScope[i])) movableBetween += 1;
+      }
+      if (movableBetween > 0 && minStart + movableBetween - 1 >= p.sortVal) {
+        message.warning('相邻历史行主品当前暂无现价且占据前序组序，请先将该无价行更换为有价规格或删除后再上移');
+        return;
+      }
+    }
+
+    const assignedSort = new Array<number>(reorderedScope.length);
+    let cursor = 1;
+    for (let i = 0; i < reorderedScope.length; i += 1) {
+      const r = reorderedScope[i];
+      if (isPinnedUnmatched(r)) {
+        const sv = Number(r['组序']);
+        const fixed = Number.isInteger(sv) && sv > 0 ? sv : cursor;
+        assignedSort[i] = fixed;
+        cursor = Math.max(cursor, fixed + 1);
+      } else {
+        assignedSort[i] = cursor;
+        cursor += 1;
+      }
+    }
+
     const updatedByKey = new Map<string, TableRow>();
     const changedKeys: string[] = [];
     reorderedScope.forEach((r, idx) => {
-      const nextSort = String(idx + 1);
+      if (isPinnedUnmatched(r)) return;
+      const nextSort = String(assignedSort[idx]);
       const k = rowKeyOf(r);
       if ((r['组序'] ?? '') !== nextSort) {
         updatedByKey.set(k, { ...r, 组序: nextSort });
@@ -368,6 +433,32 @@ export default function DefaultPresentationPage({
     const nextAll = draft.rows.map((r) => updatedByKey.get(rowKeyOf(r)) ?? r);
     draft.reorder(nextAll, changedKeys);
   };
+
+  const exportFiltered = useCallback(
+    (format: 'xlsx' | 'csv'): void => {
+      const q = query.trim().toLowerCase();
+      const rows = savedRows
+        .filter((r) => (r['国家编码'] ?? '').trim() === targetCc && (r['产业'] ?? '').trim() === industryZh)
+        .filter((r) => {
+          if (!q) return true;
+          const spec = ownByKey.get(ownSpecKeyOfRow(r));
+          return (r['主型号'] ?? '').toLowerCase().includes(q) || (spec?.displayName ?? '').toLowerCase().includes(q);
+        })
+        .sort((a, b) => (Number(a['组序']) || 9999) - (Number(b['组序']) || 9999) || rowKeyOf(a).localeCompare(rowKeyOf(b)));
+      const stamp = localStamp().slice(0, 10);
+      const scopeTag = targetCc || '产业默认';
+      const fileBase = `国家产业默认呈现-${scopeTag}-${industryZh}-${stamp}`;
+      if (format === 'xlsx') {
+        downloadXlsx(
+          [{ name: '国家产业默认呈现', rows: [DEFAULT_PRES_COLUMNS, ...rows.map((r) => DEFAULT_PRES_COLUMNS.map((c) => r[c] ?? ''))] }],
+          `${fileBase}.xlsx`,
+        );
+      } else {
+        saveBlob(rowsToCsv(DEFAULT_PRES_COLUMNS, rows, { excelSafe: true }), `${fileBase}.csv`);
+      }
+    },
+    [savedRows, targetCc, industryZh, query, ownByKey],
+  );
 
   const handleAddRow = (): void => {
     const nextSort = scopeRows.reduce((mx, r) => Math.max(mx, Number(r['组序']) || 0), 0) + 1;
@@ -546,6 +637,7 @@ export default function DefaultPresentationPage({
                 canEdit={editable}
                 unsavedCount={draft.count}
                 filteredQuery={{ filters: { 国家编码: targetCc, 产业: industryZh } }}
+                onExportFiltered={exportFiltered}
                 onImported={onImported}
               />
             </Space>

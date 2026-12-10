@@ -105,9 +105,9 @@ describe('区间模式 · 其它线的变化读数写进名称药丸', () => {
     expect(b?.style.color).toBe('rgb(115, 115, 115)'); // color.mute
     expect(b?.style.backgroundColor).toBe('rgb(245, 245, 245)'); // color.canvasSoft2
     expect(b?.style.fontWeight).toBe('500');
-    // 图上：竞品 A 的变价点（第 2 周）一颗，竞品 B 没有；不再有挂在图上的读数文字
+    // 图上：竞品 A 的极值关键节点（选区 [1,3] 内最早最低 1 与最早最高 2）2 颗，竞品 B 没变价为 0 颗；不再有挂在图上的读数文字
     const dots = document.querySelectorAll('[data-testid="range-change-dot"]');
-    expect(dots).toHaveLength(1);
+    expect(dots).toHaveLength(2);
     expect(document.querySelector('[data-testid="range-ruler"]')?.textContent).not.toContain('%');
   });
 

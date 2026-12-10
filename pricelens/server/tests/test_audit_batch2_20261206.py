@@ -1,5 +1,5 @@
 """2026-12-06 第 II 批审计决策回归测试：
-1. F-41 / F-44：--lan 随机初密 + mustChangePassword + change_own_password 清除标志 + Secure Cookie
+1. F-41 / F-44：--lan 随机初密 + 取消首次强制改密 + change_own_password 主动改密 + Secure Cookie
 2. F-47 + 第 6 项：/api/pack 匿名 401、登录后 200 + gzip 压缩 + 列式 salesPackB64
 3. 第 3 项：--lan 下拒绝跨端口回环 Origin，并拒绝 text/plain 非 JSON 写请求（415）
 4. 第 4 项：If-Match 乐观并发锁（版本过期返回 409）与 patch 局部补丁不覆盖他人修改
@@ -203,15 +203,15 @@ class Batch2BackendRegressionTest(TempDataTest):
         self.assertGreaterEqual(len(hist_keys), 2)
         self.assertTrue(set(keys).issubset(hist_keys))
 
-    def test_lan_seed_forces_must_change_and_random_init_pwd_opt_clears_flag(self):
+    def test_lan_seed_does_not_force_pwd_change_and_random_init_pwd_opt_works(self):
         d = tempfile.mkdtemp(prefix='pl-lan-auth-')
         d2 = tempfile.mkdtemp(prefix='pl-rand-auth-')
         prev_env = os.environ.get('PRICLENS_RANDOM_INIT_PASSWORD')
         try:
             mgr_lan = A.Auth(d, lan_mode=True)
             tok_lan, info_lan = mgr_lan.login('admin', '123', ip='192.168.1.5')
-            self.assertTrue(info_lan.get('mustChangePassword'))
-            self.assertTrue(mgr_lan.session(tok_lan).get('mustChangePassword'))
+            self.assertFalse(info_lan.get('mustChangePassword'))
+            self.assertNotIn('mustChangePassword', mgr_lan.session(tok_lan))
 
             os.environ['PRICLENS_RANDOM_INIT_PASSWORD'] = '1'
             mgr = A.Auth(d2, lan_mode=True)
@@ -219,9 +219,11 @@ class Batch2BackendRegressionTest(TempDataTest):
             admin_pwd = next(p for u, _, p in mgr.generated_passwords if u == 'admin')
             self.assertNotEqual(admin_pwd, '123')
             tok, info = mgr.login('admin', admin_pwd, ip='192.168.1.5')
-            self.assertTrue(info.get('mustChangePassword'))
+            self.assertFalse(info.get('mustChangePassword'))
             mgr.change_own_password('admin', admin_pwd, 'NewStr0ngPass!', keep_token=tok)
             self.assertNotIn('mustChangePassword', mgr.session(tok))
+            tok2, _ = mgr.login('admin', 'NewStr0ngPass!', ip='192.168.1.5')
+            self.assertIsNotNone(mgr.session(tok2))
         finally:
             if prev_env is None:
                 os.environ.pop('PRICLENS_RANDOM_INIT_PASSWORD', None)

@@ -56,10 +56,10 @@ describe('A-08 · 下钻弹窗里的悬停卡浮在弹窗之上', () => {
     // 逐个元素派发 mousemove，命中图容器的那个会起悬停
     await waitFor(() => {
       for (const el of Array.from(body.querySelectorAll('div'))) fireEvent.mouseMove(el, { clientX: 400, clientY: 150 });
-      const card = screen.queryByText('周环比');
+      const card = screen.queryByText('月环比');
       if (!card) throw new Error('hover card not shown yet');
     });
-    const stack = screen.getByText('周环比').closest('div[style*="z-index"]') as HTMLElement;
+    const stack = screen.getByText('月环比').closest('div[style*="z-index"]') as HTMLElement;
     expect(Number(stack.style.zIndex)).toBeGreaterThan(modalZ);
     expect(document.body.contains(stack)).toBe(true);
   });

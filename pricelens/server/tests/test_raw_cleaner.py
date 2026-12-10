@@ -195,6 +195,8 @@ class RawCleanerUnitTest(unittest.TestCase):
         forbidden_brands = ('huawei', 'samsung', 'apple', 'xiaomi', 'honor', '华为', '苹果', '三星', '荣耀', '小米')
         for word in forbidden_non_brand:
             for lit in lits_all:
+                if word == 'mate' and lit == 'material':
+                    continue
                 self.assertNotIn(word, lit, f'发现硬编码实体词 {word!r} 出现在 {lit!r}')
         for word in forbidden_brands:
             for lit in lits_non_alias:

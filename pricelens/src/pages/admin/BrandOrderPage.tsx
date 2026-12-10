@@ -10,7 +10,7 @@
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Input, Select, Space, Table, Tooltip } from 'antd';
-import { CloseOutlined, HolderOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { CloseOutlined, ExclamationCircleOutlined, HolderOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { dimProduct } from '../../data';
 import { useConfigVersion } from '../../state/benchmark';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
@@ -25,7 +25,7 @@ import {
   type TableRow,
 } from '../../data/adminApi';
 import { setLeaveGuard } from '../../state/PageContext';
-import { setReloadDirtyCheck } from '../../data/serviceMode';
+import { isServiceMode, setReloadDirtyCheck } from '../../data/serviceMode';
 import { color, radius, space } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import {
@@ -117,6 +117,7 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
   const [deletedRules, setDeletedRules] = useState<BrandOrderRule[]>([]);
   const [ruleErrors, setRuleErrors] = useState<Map<string, string>>(new Map());
   const [dragState, setDragState] = useState<{ ruleKey: string; fromIdx: number; overIdx: number } | null>(null);
+  const [treeBrands, setTreeBrands] = useState<ReadonlySet<string>>(() => new Set());
 
   const configVersion = useConfigVersion();
   const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), [configVersion]);
@@ -206,8 +207,21 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
     setLoading(true);
     setLoadError(null);
     try {
-      const r = await fetchAllRows('对比品牌配置');
+      const [r, treeRes] = await Promise.all([
+        fetchAllRows('对比品牌配置'),
+        isServiceMode() ? fetchAllRows('产品树').catch(() => null) : Promise.resolve(null),
+      ]);
       if (seq !== reqIdRef.current) return;
+      if (treeRes?.rows) {
+        const tb = new Set<string>();
+        for (const tr of treeRes.rows) {
+          if ('型号' in tr) {
+            const b = (tr['品牌'] ?? '').trim();
+            if (b) tb.add(b);
+          }
+        }
+        setTreeBrands(tb);
+      }
       const grouped = groupRowsToRules(r.rows);
       setBaseRules(grouped);
       setRules(grouped);
@@ -263,17 +277,34 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
 
   const countries = useMemo(() => countryOptions(), [configVersion]);
 
-  /** 竞品品牌池（按对应产业优先，空则取全库竞品品牌） */
+  /** 产品树 / 数据包中合法登记的品牌全集（不在其中的历史残留品牌在胶囊上标黄提示，方便移除后保存） */
+  const brandCatalog = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of dimProduct) {
+      const b = (p.brand ?? '').trim();
+      if (b) set.add(b);
+    }
+    for (const b of treeBrands) {
+      if (b) set.add(b);
+    }
+    return set;
+  }, [configVersion, treeBrands]);
+
+  /** 竞品品牌池（按对应产业优先，空则取全库竞品品牌；仅收录合法在库品牌，不再把已退市的孤儿品牌放回添加下拉） */
   const brandsForIndustry = useCallback(
     (ind: string): string[] => {
       const inInd = dimProduct
         .filter((p) => !p.is_own && (INDUSTRY_LABELS[p.industry] ?? p.industry) === ind)
         .map((p) => p.brand);
-      const pool = inInd.length ? inInd : dimProduct.filter((p) => !p.is_own).map((p) => p.brand);
-      return [...new Set(pool)].sort((a, b) => a.localeCompare(b, 'en'));
+      const fromRules = rules
+        .filter((r) => r.industry === ind)
+        .flatMap((r) => r.brands)
+        .filter((b) => brandCatalog.size === 0 || brandCatalog.has(b));
+      const basePool = inInd.length ? inInd : dimProduct.filter((p) => !p.is_own).map((p) => p.brand);
+      return [...new Set([...basePool, ...fromRules])].sort((a, b) => a.localeCompare(b, 'en'));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [configVersion],
+    [configVersion, rules, brandCatalog],
   );
 
   const patchRule = (key: string, patch: Partial<BrandOrderRule>): void => {
@@ -476,6 +507,7 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
   const shownRules = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = rules.filter((r) => {
+      if (r.isNew || dirtyKeys.has(r.key) || ruleErrors.has(r.key)) return true;
       if (countryFilter === '__wildcard' && r.countryCode !== '') return false;
       if (countryFilter !== '__all' && countryFilter !== '__wildcard' && r.countryCode !== countryFilter) return false;
       if (industryFilter && r.industry !== industryFilter) return false;
@@ -491,7 +523,7 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
       );
     });
     return sortRules(filtered);
-  }, [rules, countryFilter, industryFilter, searchQuery, sortRules]);
+  }, [rules, dirtyKeys, ruleErrors, countryFilter, industryFilter, searchQuery, sortRules]);
 
   const activePool = useMemo(() => brandsForIndustry(industryFilter), [brandsForIndustry, industryFilter]);
 
@@ -525,17 +557,44 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
     const pool = brandsForIndustry(r.industry);
     const unselected = [...new Set(pool)].filter((b) => !r.brands.includes(b));
     return (
-      <Space size={space.xs} wrap>
+      <div
+        role="list"
+        style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.xs }}
+        onDragOver={(e) => {
+          if (dragState?.ruleKey !== r.key) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+        }}
+        onDrop={(e) => {
+          if (dragState?.ruleKey !== r.key) return;
+          e.preventDefault();
+          reorderBrand(r, dragState.fromIdx, dragState.overIdx);
+          setDragState(null);
+        }}
+      >
         {r.brands.map((b, i) => {
           const isOver = dragState?.ruleKey === r.key && dragState.overIdx === i && dragState.fromIdx !== i;
-          return (
+          const isOrphan = brandCatalog.size > 0 && !brandCatalog.has(b);
+          const orphanTip = '该品牌已不在产品树中，点击 × 移除后可正常保存';
+          const chip = (
             <span
               key={b}
               className={`lpl-brand-chip${isOver ? ' is-drag-over' : ''}`}
+              data-testid={isOrphan ? `brand-chip-orphan-${b}` : undefined}
+              data-orphan={isOrphan ? 'true' : undefined}
+              style={
+                isOrphan
+                  ? {
+                      borderColor: color.warning,
+                      background: color.warningSoft,
+                      color: color.warningInk,
+                    }
+                  : undefined
+              }
               draggable
               tabIndex={0}
               role="listitem"
-              aria-label={`${brandLabelOf(b)}，拖动或按左右方向键调序`}
+              aria-label={`${brandLabelOf(b)}${isOrphan ? `（${orphanTip}）` : ''}，拖动或按左右方向键调序`}
               onDragStart={(e) => {
                 e.dataTransfer.effectAllowed = 'move';
                 e.dataTransfer.setData('text/plain', String(i));
@@ -549,6 +608,7 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
               }}
               onDrop={(e) => {
                 e.preventDefault();
+                e.stopPropagation();
                 if (dragState?.ruleKey === r.key) reorderBrand(r, dragState.fromIdx, i);
                 setDragState(null);
               }}
@@ -563,9 +623,13 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
                 }
               }}
             >
-              <HolderOutlined aria-hidden style={{ fontSize: 10, color: color.mute }} />
-              <BrandDot brand={b} />
-              <span title={b}>{brandLabelOf(b)}</span>
+              <HolderOutlined aria-hidden style={{ fontSize: 10, color: isOrphan ? color.warningInk : color.mute }} />
+              {isOrphan ? (
+                <ExclamationCircleOutlined aria-hidden style={{ fontSize: 11, color: color.warningInk }} />
+              ) : (
+                <BrandDot brand={b} />
+              )}
+              <span title={isOrphan ? `${b} · ${orphanTip}` : b}>{brandLabelOf(b)}</span>
               <button
                 type="button"
                 className="lpl-brand-chip-del"
@@ -578,6 +642,13 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
                 <CloseOutlined />
               </button>
             </span>
+          );
+          return isOrphan ? (
+            <Tooltip key={b} title={orphanTip}>
+              {chip}
+            </Tooltip>
+          ) : (
+            chip
           );
         })}
         <Select
@@ -592,7 +663,7 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
           style={{ width: 108 }}
           popupMatchSelectWidth={false}
         />
-      </Space>
+      </div>
     );
   };
 

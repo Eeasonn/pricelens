@@ -15,18 +15,23 @@ import { useConfigVersion } from '../../state/benchmark';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 
 /** 单值选定的状态机（纯函数，测试锁定）：起点保持（由拖块控制）；起点越界
- *  （> 新终点）时一并钉到终点（起点 ≤ 终点不变式）。恒带 adaptive:false =
+ *  （> 新终点）时，若传入前次终点 rangeEnd 则按原窗口跨度（prevEndIdx - startIdx）同步前移起点，
+ *  未传 rangeEnd（旧 3 参单测）则一并钉到终点（起点 ≤ 终点不变式）。恒带 adaptive:false =
  *  手动固定时间范围（退出跟随产品的默认近段窗口）。 */
 export function endChangePatch(
   rangeStart: string,
   buckets: Bucket[],
   nextEnd: string,
+  rangeEnd?: string,
 ): { adaptive: false; rangeStart?: string; rangeEnd: string } | null {
   const endIdx = buckets.findIndex((b) => b.id === nextEnd);
   if (endIdx < 0) return null;
   const startIdx = buckets.findIndex((b) => b.id === rangeStart);
   if (startIdx >= 0 && startIdx > endIdx) {
-    return { adaptive: false, rangeStart: nextEnd, rangeEnd: nextEnd };
+    const prevEndIdx = rangeEnd != null ? buckets.findIndex((b) => b.id === rangeEnd) : -1;
+    const span = prevEndIdx >= startIdx ? prevEndIdx - startIdx : 0;
+    const nextStartIdx = Math.max(0, endIdx - span);
+    return { adaptive: false, rangeStart: buckets[nextStartIdx].id, rangeEnd: nextEnd };
   }
   return { adaptive: false, rangeEnd: nextEnd };
 }
@@ -59,7 +64,7 @@ export default function TimeBox() {
         agg={state.agg}
         onAggChange={(agg) => actions.set({ agg })}
         onEndChange={(nextEnd) => {
-          const patch = endChangePatch(state.rangeStart, buckets, nextEnd);
+          const patch = endChangePatch(state.rangeStart, buckets, nextEnd, endId);
           if (patch) actions.set(patch);
         }}
         singlePoint={state.viewMode === 'columns' && state.columns.layout === 'placement'}

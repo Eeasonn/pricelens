@@ -4,10 +4,11 @@
 // 风格同 2026-12-02 管理台整改：备份编号不作为列内容（放时间悬停），AdminProvider、小字号。
 // ============================================================
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, App, Button, Input, Select, Table, Tooltip } from 'antd';
+import { Alert, App, Button, Checkbox, Input, Modal, Select, Table, Tooltip } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import { apiErrorText, listBackups, listTableCounts, refreshNote, refreshPack, restoreBackup, type BackupInfo } from '../../data/adminApi';
 import { dataMeta, type DataPackMeta } from '../../data';
+import { noteUnpublishedChanges } from '../../data/packScope';
 import { isServiceMode } from '../../data/serviceMode';
 import { CONFIG_CHANGED_EVENT } from '../../state/lplKeys';
 import { color, space } from '../../theme/tokens';
@@ -62,7 +63,7 @@ function DataStatusCard(): ReactNode {
 }
 
 export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
-  const { message, modal } = App.useApp();
+  const { message } = App.useApp();
   const [rows, setRows] = useState<BackupInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -71,6 +72,9 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
   const [q, setQ] = useState('');
   /** 各表当前行数（恢复确认框里与快照行数对照）；读不到 = null */
   const [currentCounts, setCurrentCounts] = useState<Record<string, number> | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<BackupInfo | null>(null);
+  const [alsoPublish, setAlsoPublish] = useState(true);
+  const [restoring, setRestoring] = useState(false);
   const reqIdRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -119,43 +123,36 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
   }, [rows, tableFilter, opFilter, q]);
 
   const restore = (b: BackupInfo): void => {
-    // 恢复 = 把整张表文件原样拷回去：那之后在这张表上的所有改动（包括别人做的）都会丢。
-    // 确认框把「当前 N 行 → 恢复后 M 行」逐表列出来，并写明备份是触发操作之前的内容（审计 C-67）。
-    const tables = Object.keys(b.tables);
-    modal.confirm({
-      title: '恢复到这个备份？',
-      content: (
-        <div style={{ fontSize: adminFont.body }}>
-          <p style={{ margin: 0 }}>
-            这是「{b.reason}」操作之前的内容（<span className="tnum">{b.time.replace('T', ' ')}</span>），将整表替换当前的 {tables.join('、')}。
-          </p>
-          <div className="tnum" data-testid="backup-restore-rowcounts" style={{ margin: `${space.xs}px 0 0` }}>
-            {tables.map((t) => (
-              <div key={t}>
-                {t}：{currentCounts ? `${formatInt(currentCounts[t] ?? 0)} 行 → ` : ''}恢复后 {formatInt(b.tables[t] ?? 0)} 行
-              </div>
-            ))}
-          </div>
-          <p style={{ margin: `${space.xs}px 0 0`, color: color.error }}>这之后在表上的所有改动都会丢失（包括别人做的）。恢复前会自动备份当前表，恢复本身也可以再恢复回来。</p>
-        </div>
-      ),
-      okText: '恢复到此',
-      cancelText: '取消',
-      okButtonProps: { danger: true },
-      onOk: async () => {
-        try {
-          const r = await restoreBackup(b.id);
-          const refreshed = await refreshPack();
-          emitAdminBadges({ priceSpread: null, benchUnpaired: null });
-          const text = `已恢复 ${r.restored.join('、')}；恢复前备份 ${r.preRestoreBackupId}${refreshNote(refreshed)}`;
-          if (refreshed.ok) message.success(text);
-          else message.warning(text);
-          await load();
-        } catch (e) {
-          message.error(apiErrorText(e));
-        }
-      },
-    });
+    setAlsoPublish(true);
+    setRestoreTarget(b);
+  };
+
+  const confirmRestore = async (): Promise<void> => {
+    const b = restoreTarget;
+    if (!b || restoring) return;
+    setRestoring(true);
+    try {
+      const r = await restoreBackup(b.id, { alsoPublish });
+      const refreshed = await refreshPack('draft');
+      if (r.alsoPublished || alsoPublish) {
+        noteUnpublishedChanges(false);
+      } else if (r.hasUnpublishedChanges) {
+        noteUnpublishedChanges(true);
+      }
+      emitAdminBadges({ refresh: true });
+      const names = r.restored.join('、');
+      const text = alsoPublish
+        ? `已恢复 ${names}，并同步重新发布到正式看板；恢复前备份 ${r.preRestoreBackupId}${refreshNote(refreshed)}`
+        : `已恢复工作表 ${names}（正式看板需点击「发布到看板」后更新）；恢复前备份 ${r.preRestoreBackupId}${refreshNote(refreshed)}`;
+      if (refreshed.ok) message.success(text);
+      else message.warning(text);
+      setRestoreTarget(null);
+      await load();
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setRestoring(false);
+    }
   };
 
   return (
@@ -248,6 +245,47 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
               ...(canEdit ? [{ title: '操作', key: 'op', width: 96, render: (_: unknown, b: BackupInfo) => <Button size="small" onClick={() => restore(b)}>恢复到此</Button> }] : []),
             ]}
           />
+          <Modal
+            open={restoreTarget != null}
+            title="恢复到这个备份？"
+            okText="恢复到此"
+            cancelText="取消"
+            okButtonProps={{ danger: true }}
+            confirmLoading={restoring}
+            onCancel={() => {
+              if (!restoring) setRestoreTarget(null);
+            }}
+            onOk={() => void confirmRestore()}
+            destroyOnHidden
+          >
+            {restoreTarget && (
+              <div style={{ fontSize: adminFont.body }}>
+                <p style={{ margin: 0 }}>
+                  这是「{restoreTarget.reason}」操作之前的内容（<span className="tnum">{restoreTarget.time.replace('T', ' ')}</span>），将整表替换当前的 {Object.keys(restoreTarget.tables).join('、')}。
+                </p>
+                <div className="tnum" data-testid="backup-restore-rowcounts" style={{ margin: `${space.xs}px 0 0` }}>
+                  {Object.keys(restoreTarget.tables).map((t) => (
+                    <div key={t}>
+                      {t}：{currentCounts ? `${formatInt(currentCounts[t] ?? 0)} 行 → ` : ''}恢复后 {formatInt(restoreTarget.tables[t] ?? 0)} 行
+                    </div>
+                  ))}
+                </div>
+                <p style={{ margin: `${space.xs}px 0 0`, color: color.error }}>
+                  这之后在表上的所有改动都会丢失（包括别人做的）。恢复前会自动备份当前表，恢复本身也可以再恢复回来。
+                </p>
+                <div style={{ marginTop: space.sm }}>
+                  <Checkbox
+                    data-testid="backup-restore-also-publish"
+                    checked={alsoPublish}
+                    disabled={restoring}
+                    onChange={(e) => setAlsoPublish(e.target.checked)}
+                  >
+                    恢复后同步重新发布到正式看板（推荐，避免正式看板仍停留在旧发布快照）
+                  </Checkbox>
+                </div>
+              </div>
+            )}
+          </Modal>
         </div>
       </div>
     </AdminProvider>

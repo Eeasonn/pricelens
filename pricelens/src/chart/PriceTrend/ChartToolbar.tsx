@@ -27,7 +27,7 @@
 // 2026-11-28（Eason）：①折线样式（阶梯 | 平滑）从齿轮弹层上移到工具行左簇、齿轮旁的主屏
 // 位置；「自适应」档退役（不再按粒度 周=阶梯 / 月季=平滑），任何粒度缺省平滑。
 // ②大促档期 / 促销权益作为次要信息收回 ⋯ 菜单（与 11-26 的对调再对调），组框只剩「量」。
-// ③新增「缺周沿用」开关（⋯ 菜单）：中间只缺一周的缺口按上一周价格画平。
+// ③新增「缺周沿用」开关：中间只缺一周的缺口按上一周价格画平（2026-12-09 Eason：「缺周延用的功能放出来放到图例右边」，从 ⋯ 菜单外置到工具行图例右侧）。
 // ============================================================
 import { Checkbox, ConfigProvider, Popover, Segmented, Slider, Tooltip } from 'antd';
 import { MoreOutlined, SettingOutlined } from '@ant-design/icons';
@@ -37,6 +37,7 @@ import { filterBarTheme } from '../../components/FilterBar';
 import { useTopEscClose } from '../../components/ProductPicker/pickerBits';
 import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import type { LineShapeChoice } from './chartModel';
+import { CarryGapToggle } from './ChartToolRow';
 import ScaleSlider from './ScaleSlider';
 import YLimitInputs, { type YLimitState } from './YLimitInputs';
 
@@ -106,6 +107,8 @@ export interface ChartToolbarProps {
   panelOptions?: { key: string; label: string }[];
   activePanelKey?: string | null;
   onSelectPanel?: (key: string) => void;
+  /** 齿轮弹层显隐回调：分图逐面板 Y 轴时用于冻结悬停面板切换，防止鼠标移出弹层时劫持提交目标 */
+  onGearOpenChange?: (open: boolean) => void;
   /** 行尾次级入口插槽（第一百八十九轮定版）：多平台对比入口/返回钮——分隔线 +
       轻量文字钮，与大促/权益显示设置同排但不混入 ⋯ 菜单，保证可发现性 */
   compareEntry?: ReactNode;
@@ -157,6 +160,10 @@ export interface ChartToolbarProps {
   carryGapOn?: boolean;
   /** 缺周沿用开关提交 */
   onCarryGapOn?: (v: boolean) => void;
+  /** 缺周沿用在当前粒度/价格口径下是否可生效（仅周粒度且显示折后价时为 true） */
+  carryGapAvailable?: boolean;
+  /** 禁用原因悬停文案 */
+  carryGapDisabledReason?: string;
   /** 呈现方式切换（2026-11-02 Eason：经典/成本柱收进 ⋯ 菜单首行，不再占工具行）——
    *  传入即在 ⋯ 弹层最上方以「呈现 [控件]」一行渲染 */
   presentationSlot?: ReactNode;
@@ -294,6 +301,8 @@ const RoundIconButton = forwardRef<HTMLButtonElement, {
   );
 });
 
+export { CarryGapToggle };
+
 export default function ChartToolbar(props: ChartToolbarProps) {
   const mode = props.mode ?? 'all';
   const showGear = mode === 'all' || mode === 'cluster' || mode === 'gear';
@@ -324,19 +333,18 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     props.onTipMode != null ||
     props.onLabelMode != null ||
     props.onPointPanelToggle != null;
-  const hasLayerChecks = props.onVolumeOn != null || showPromoBands || showOffers || showCarry || showMargin;
+  const hasLayerChecks = props.onVolumeOn != null || showPromoBands || showOffers || showMargin;
   const hasLayer = hasLayerChecks || (props.onPriceTypeToggle != null && props.priceTypes != null);
   const hasMarkChecks = showMarks || props.onPointPanelToggle != null;
   const hasMark = props.onLabelMode != null || hasMarkChecks || props.onTipMode != null;
   const hasView = props.onOpenPlatformCompare != null || props.presentationSlot != null;
   const showMore = hasDisplay || showMarks || hasLayer || hasView;
-  // ⋯ 按钮 title 随实际收进的项生成（预测页等复用方只收部分项时不再罗列无关词）
+  // ⋯ 按钮 title 随实际收进的项生成（预测页等复用方只收部分项时不再罗列无关词；缺周沿用已外置主屏自显状态）
   const moreItems = [
     props.onVolumeOn != null ? '量' : null,
     showPromoBands ? '大促档期' : null,
     showOffers ? '促销权益' : null,
     showMargin ? '销毛率' : null,
-    showCarry ? '缺周沿用' : null,
     props.onPriceTypeToggle != null ? '折后价' : null,
     props.onTipMode != null ? '页签显示' : null,
     props.onLabelMode != null ? (props.labelModeLabel ?? '价格显示') : null,
@@ -345,12 +353,11 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     props.onOpenPlatformCompare != null ? '多平台对比' : null,
     props.presentationSlot != null ? '呈现方式' : null,
   ].filter((item): item is string => item != null);
-  // 收进 ⋯ 的项离开默认值，或标注开关打开 = 按钮右上角蓝点
+  // 收进 ⋯ 的项离开默认值，或标注开关打开 = 按钮右上角蓝点（缺周沿用外置在主屏自显状态，不计入 ⋯ 蓝点）
   const secondaryActive =
     props.volumeOn === true ||
     (showPromoBands && props.promoBandsOn === true) ||
     (showOffers && offersEffective) ||
-    (showCarry && props.carryGapOn === true) ||
     (props.onPriceTypeToggle != null && props.priceTypes != null && (!props.priceTypes.discounted || props.priceTypes.rrp)) ||
     (props.onTipMode != null && props.tipMode === 'discount') ||
     (props.onLabelMode != null && props.labelMode === 'detail') ||
@@ -377,7 +384,11 @@ export default function ChartToolbar(props: ChartToolbarProps) {
   // 归还触发按钮。状态提升到组件体顶层（gearCtl/moreCtl 只是内联 JSX 常量）
   const [gearOpen, setGearOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  useTopEscClose(gearOpen, () => setGearOpen(false));
+  const updateGearOpen = (next: boolean): void => {
+    setGearOpen(next);
+    props.onGearOpenChange?.(next);
+  };
+  useTopEscClose(gearOpen, () => updateGearOpen(false));
   useTopEscClose(moreOpen, () => setMoreOpen(false));
   // 左区齿轮弹层（对比产品 / Y 轴范围 / 每格高度 / 显示开关）；pills 模式下与「隐藏对比品」
   // 按钮同簇渲染（下方分支），其余模式原地渲染
@@ -385,7 +396,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     <Popover
       trigger="click"
       open={gearOpen}
-      onOpenChange={setGearOpen}
+      onOpenChange={updateGearOpen}
       placement="bottomLeft"
       content={
         // 2026-12-04（Eason「更合理的设计一下齿轮内内容，使其排列更整洁」）：三组内容统一节奏——
@@ -394,7 +405,9 @@ export default function ChartToolbar(props: ChartToolbarProps) {
         <div style={{ width: props.compactLeft && props.onYLimit != null ? 288 : 236 }}>
           {(() => {
             const compareOn = props.compactLeft && props.priceTypesAfter != null;
-            const limitOn = props.compactLeft && props.onYLimit != null && props.yRangeScale != null;
+            const hasPanelPicker = Boolean(props.compactLeft && props.panelOptions && props.panelOptions.length > 1 && props.onSelectPanel);
+            const limitInputsOn = Boolean(props.compactLeft && props.onYLimit != null && props.yRangeScale != null);
+            const limitOn = Boolean(props.compactLeft && props.onYLimit != null && (props.yRangeScale != null || hasPanelPicker));
             const scaleOn = showScaleCtl;
             const ticksOn = showYTicksCtl;
             const tiersOn = showTiersCtl;
@@ -427,9 +440,9 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                 {limitOn && (
                   <>
                     {title(`Y 轴范围${props.yLimitScopeLabel ? ` · ${props.yLimitScopeLabel}` : ''}`)}
-                    {props.panelOptions && props.panelOptions.length > 1 && props.onSelectPanel && (
+                    {hasPanelPicker && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
-                        {props.panelOptions.map((opt) => {
+                        {props.panelOptions!.map((opt) => {
                           const on = opt.key === props.activePanelKey;
                           return (
                             <button
@@ -460,7 +473,11 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                         })}
                       </div>
                     )}
-                    <YLimitInputs scale={props.yRangeScale as NonNullable<ChartToolbarProps['yRangeScale']>} limit={props.yLimit ?? { min: null, max: null }} onLimit={props.onYLimit as NonNullable<ChartToolbarProps['onYLimit']>} />
+                    {limitInputsOn ? (
+                      <YLimitInputs scale={props.yRangeScale as NonNullable<ChartToolbarProps['yRangeScale']>} limit={props.yLimit ?? { min: null, max: null }} onLimit={props.onYLimit as NonNullable<ChartToolbarProps['onYLimit']>} />
+                    ) : (
+                      <div style={{ fontSize: 12, color: color.mute }}>当前面板暂无可见折线</div>
+                    )}
                   </>
                 )}
                 {scaleOn && (
@@ -579,9 +596,19 @@ export default function ChartToolbar(props: ChartToolbarProps) {
       )}
       {/* ⋯ 菜单（2026-12-02 第十轮 Eason「精简一点，稍微小一点」）：去装饰图标、定宽 224、
           开关两列栅格收紧、行高与边距压缩；保留全量功能与三组语义（图层 / 标注 / 视图）。
-          离开默认值的规则不变：任一项偏离默认 → ⋯ 右上蓝点。 */}
-      {showRight && showMore && (
-        <span style={{ marginLeft: 'auto', display: 'inline-flex', flexShrink: 0 }}>
+          2026-12-09 Eason：缺周沿用外置到工具行（图例右侧、⋮ 左侧），多平台对比等单行 toolbar 亦在 ⋮ 左侧原位渲染。
+          离开默认值的规则不变：收进 ⋯ 的任一项偏离默认 → ⋯ 右上蓝点。 */}
+      {showRight && (showCarry || showMore) && (
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+        {showCarry && (
+          <CarryGapToggle
+            active={props.carryGapAvailable !== false && (props.carryGapOn ?? false)}
+            disabled={props.carryGapAvailable === false}
+            disabledReason={props.carryGapDisabledReason}
+            onToggle={(next) => props.onCarryGapOn!(next)}
+          />
+        )}
+        {showMore && (
         <Popover
           trigger="click"
           open={moreOpen}
@@ -627,13 +654,6 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                                 <span style={ITEM_NOTE}>仅周粒度</span>
                               </span>
                             )}
-                          </MenuItem>
-                        )}
-                        {showCarry && (
-                          <MenuItem tip="中间只缺一周时沿用上一周价格画平；空心点为沿用值，不参与涨跌与极值">
-                            <Checkbox checked={props.carryGapOn ?? false} onChange={(e) => props.onCarryGapOn!(e.target.checked)}>
-                              <span style={ITEM_TEXT}>缺周沿用</span>
-                            </Checkbox>
                           </MenuItem>
                         )}
                         {showMargin && (
@@ -779,6 +799,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
             <MoreOutlined style={{ fontSize: 12 }} />
           </RoundIconButton>
         </Popover>
+        )}
         </span>
       )}
       {showRight && props.compareEntry && (

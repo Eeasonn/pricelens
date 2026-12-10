@@ -1203,30 +1203,45 @@ export function buildOption(p: {
       }
     }
     if (priceTypes.rrp) {
+      const rrpOnly = !priceTypes.discounted;
       // 两价同选不标 RRP（避免重复）；仅 RRP 时 = 主价线，可见集与折后价同源（避让后 dy）
-      const rdata = s.points.map((pt, i) => ({
-        value: pt.rrp != null ? yNormOf(geom, pt.rrp) : null,
-        label: {
-          show: !dim && !priceTypes.discounted && pt.rrp != null && dyMap[i] !== undefined,
-          position: posMap?.[i] ?? ('top' as const),
-          distance: compact ? 6 : LABEL_DISTANCE,
-          // 第一百三十二轮：同主线——仅 RRP 视图的右缘标签同样左翻钳位
-          offset: [pt.rrp != null ? flipLabelDxOf({ v: pt.rrp, i, geom }) : 0, dyMap[i] ?? 0],
-          color: s.color, // 第四十二轮：数值标签跟品牌色
-          fontSize: fontSize.bodySm,
-          fontWeight: 400,
-          fontFamily: font.family,
-          lineHeight: LABEL_LINE_HEIGHT,
-          formatter: pt.rrp != null ? fmtInt(pt.rrp) : '',
-          ...COMPACT_LABEL_HALO,
-        },
-      }));
+      const rdata = s.points.map((pt, i) => {
+        const isolatedRrp =
+          rrpOnly &&
+          pt.rrp != null &&
+          (i === 0 || s.points[i - 1]?.rrp == null) &&
+          (i === s.points.length - 1 || s.points[i + 1]?.rrp == null);
+        return {
+          value: pt.rrp != null ? yNormOf(geom, pt.rrp) : null,
+          ...(isolatedRrp
+            ? {
+                symbol: 'circle',
+                symbolSize: 6,
+                itemStyle: { color: s.color, opacity: dim ? 0.15 : 0.85 },
+              }
+            : {}),
+          label: {
+            show: !dim && !priceTypes.discounted && pt.rrp != null && dyMap[i] !== undefined,
+            position: posMap?.[i] ?? ('top' as const),
+            distance: compact ? 6 : LABEL_DISTANCE,
+            // 第一百三十二轮：同主线——仅 RRP 视图的右缘标签同样左翻钳位
+            offset: [pt.rrp != null ? flipLabelDxOf({ v: pt.rrp, i, geom }) : 0, dyMap[i] ?? 0],
+            color: s.color, // 第四十二轮：数值标签跟品牌色
+            fontSize: fontSize.bodySm,
+            fontWeight: 400,
+            fontFamily: font.family,
+            lineHeight: LABEL_LINE_HEIGHT,
+            formatter: pt.rrp != null ? fmtInt(pt.rrp) : '',
+            ...COMPACT_LABEL_HALO,
+          },
+        };
+      });
       sArr.push({
         type: 'line',
         data: rdata,
         ...shape,
         // symbolSize 0（第二十轮修复）：原 symbol 'none' 会让 ECharts 吞掉整条系列的
-        // 数值标签（仅 RRP 模式下一个标签都不渲染）；size 0 只隐符号
+        // 数值标签（仅 RRP 模式下一个标签都不渲染）；size 0 只隐符号（孤立单点除外）
         symbolSize: 0,
         connectNulls: false,
         // 第五十二轮：RRP 改细实线（比折后价细一档，取代虚线）——账面价作参照线
@@ -1235,6 +1250,38 @@ export function buildOption(p: {
         z: 6,
         silent: true,
       });
+      if (rrpOnly) {
+        const rrpMissingRuns: [number, number][] = [];
+        let runStart = -1;
+        for (let i = 0; i < s.points.length; i++) {
+          if (s.points[i].rrp == null) {
+            if (runStart < 0) runStart = i;
+          } else if (runStart >= 0) {
+            rrpMissingRuns.push([runStart, i - 1]);
+            runStart = -1;
+          }
+        }
+        if (runStart >= 0) rrpMissingRuns.push([runStart, s.points.length - 1]);
+        for (const [a, b] of rrpMissingRuns) {
+          if (a - 1 < 0 || b + 1 >= s.points.length) continue;
+          const vp = s.points[a - 1].rrp;
+          const vn = s.points[b + 1].rrp;
+          if (vp == null || vn == null) continue;
+          const bridge = s.points.map((_, i) =>
+            i === a - 1 ? yNormOf(geom, vp) : i === b + 1 ? yNormOf(geom, vn) : null,
+          );
+          sArr.push({
+            type: 'line',
+            data: bridge,
+            ...shape,
+            connectNulls: true,
+            symbol: 'none',
+            lineStyle: { color: s.color, width: 1, ...(p.solidMissingBridge ? {} : { type: [4, 4] }), opacity: dim ? 0.15 : 0.85 },
+            z: 5,
+            silent: true,
+          });
+        }
+      }
     }
   }
 
@@ -1596,23 +1643,35 @@ export interface PriceSummaryItem {
  * - atIdx 给定 = 悬停时点模式（迪总：划过图表摘要条显示所选时点）——固定取该下标，
  *   该时点无值的系列输出全 null 项（摘要条显示「—」）。
  */
-export function buildPriceSummary(series: Series[], atIdx?: number | null): PriceSummaryItem[] {
+export function buildPriceSummary(
+  series: Series[],
+  atIdx?: number | null,
+  priceTypes?: PriceTypes,
+): PriceSummaryItem[] {
+  const rrpOnly = priceTypes != null && !priceTypes.discounted && priceTypes.rrp;
+  const discOnly = priceTypes != null && priceTypes.discounted && !priceTypes.rrp;
   const items: PriceSummaryItem[] = series.map((s) => {
     let idx = -1;
     if (atIdx != null) {
       idx = atIdx >= 0 && atIdx < s.points.length ? atIdx : -1;
     } else {
       for (let i = s.points.length - 1; i >= 0; i--) {
-        if (s.points[i].price != null || s.points[i].rrp != null) {
+        const pt = s.points[i];
+        const hasVal = rrpOnly
+          ? pt.rrp != null
+          : discOnly
+            ? pt.price != null
+            : pt.price != null || pt.rrp != null;
+        if (hasVal) {
           idx = i;
           break;
         }
       }
     }
     const pt = idx >= 0 ? s.points[idx] : null;
-    const price = pt?.price ?? null;
+    const price = rrpOnly ? null : (pt?.price ?? null);
     const rrp = pt?.rrp ?? null;
-    const discount = price != null && rrp != null && rrp > 0 ? price / rrp - 1 : null;
+    const discount = !rrpOnly && price != null && rrp != null && rrp > 0 ? price / rrp - 1 : null;
     return {
       key: s.key,
       brand: s.brand,

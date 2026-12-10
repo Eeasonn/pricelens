@@ -3,8 +3,8 @@
 # 不单独设立 pull_request 工作流。
 # 产物 = pricelens/dist（index.html + assets/ 下分离的 js / css，相对 base './'：GitHub Pages
 # 项目子路径 /pricelens/ 与本机服务器根路径都可直接托管；离线单文件已于 2026-11-27 退役）：
-# - 根路径 / = 稳定版（npm run build）。2026-11-27 负责人决策：只对稳定版持续迭代，
-#   演进版（/iterate/ 子路径）退场，不再构建第二通道。
+# - 根路径 /pricelens/ = 稳定版只读看板（pricelens npm run build）
+# - 子路径 /pricelens/prd/ = 交互式网页版 PRD（prd-site VitePress 构建后合并至 pricelens/dist/prd）
 name: Deploy to GitHub Pages
 
 on:
@@ -31,7 +31,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: pricelens/package-lock.json
+          cache-dependency-path: |
+            pricelens/package-lock.json
+            prd-site/package-lock.json
       - name: Install dependencies
         working-directory: pricelens
         run: npm ci
@@ -57,6 +59,21 @@ jobs:
       - name: Verify data and contracts
         working-directory: pricelens
         run: npm run verify
+      - name: Install PRD site dependencies
+        working-directory: prd-site
+        run: npm ci
+      - name: Check PRD media budget
+        working-directory: prd-site
+        run: npm run check:media
+      - name: Build interactive Web PRD (/pricelens/prd/)
+        working-directory: prd-site
+        env:
+          PRD_BASE: /pricelens/prd/
+        run: npm run build
+      - name: Stage Web PRD under Pages output (/prd)
+        run: |
+          rm -rf pricelens/dist/prd
+          cp -r prd-site/docs/.vitepress/dist pricelens/dist/prd
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:

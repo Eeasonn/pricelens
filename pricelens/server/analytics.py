@@ -16,6 +16,8 @@ import threading
 from collections import Counter
 from datetime import datetime, timedelta
 
+from storage import CsvStorage
+
 EVENT_TYPES = ('login_ok', 'login_fail', 'logout', 'pageview', 'export', 'write', 'import')
 MAX_LINES = 50_000
 KEEP_LINES = 40_000
@@ -26,13 +28,17 @@ PAGE_LABELS = {
     'config': '数据管理',
     'config:tree': '产品覆盖',
     'config:benchmark': '竞品对标',
+    'config:sales': '销量明细',
     'config:promo': '大促档期',
     'config:brands': '对比品牌顺序',
     'config:price': '价格明细',
+    'config:cleaner': '全量表清洗工具',
+    'config:defaults': '国家产业默认呈现',
     'config:master': '国家与基础表',
     'config:backups': '备份恢复',
     'config:users': '账号与权限',
     'config:analytics': '访问运营',
+    'config:publish': '发布到看板',
 }
 # 客户端能上报的页面键（与前端 App.tsx 的 page、Config.tsx 的 ADMIN_SECTIONS 一致）
 PAGE_KEYS = tuple(k for k in PAGE_LABELS if ':' not in k)
@@ -82,22 +88,18 @@ def _page_key(ev):
 
 
 class Analytics:
-    def __init__(self, data_dir, now=None):
+    def __init__(self, data_dir, now=None, storage=None):
         """now: 返回 datetime 的可调用对象；不传用真实时钟。"""
-        os.makedirs(data_dir, exist_ok=True)
+        self.storage = storage or CsvStorage(data_dir)
+        if self.storage.mode == 'csv':
+            os.makedirs(data_dir, exist_ok=True)
         self.path = os.path.join(data_dir, 'analytics-events.jsonl')
         self.lock = threading.Lock()
         self.now = now or datetime.now
         self._line_count = self._count_lines()
 
     def _count_lines(self):
-        if not os.path.exists(self.path):
-            return 0
-        try:
-            with open(self.path, 'rb') as f:
-                return sum(1 for _ in f)
-        except OSError:
-            return 0
+        return self.storage.count_analytics_events()
 
     def record(self, ev):
         if not isinstance(ev, dict):
@@ -118,61 +120,14 @@ class Analytics:
             'detail': _clean_str(ev.get('detail'), 500),
             'ua': _clean_str(ev.get('ua'), 200),
         }
-        line = json.dumps(row, ensure_ascii=False) + '\n'
         with self.lock:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            with open(self.path, 'a', encoding='utf-8') as f:
-                f.write(line)
-            self._line_count += 1
-            if self._line_count > MAX_LINES:
-                self._trim_locked()
+            self.storage.append_analytics_event(row, max_lines=MAX_LINES, keep_lines=KEEP_LINES)
+            self._line_count = self.storage.count_analytics_events()
         return row
-
-    def _trim_locked(self):
-        try:
-            with open(self.path, 'r', encoding='utf-8') as f:
-                lines = f.readlines()
-        except OSError:
-            return
-        if len(lines) <= MAX_LINES:
-            self._line_count = len(lines)
-            return
-        kept = lines[-KEEP_LINES:]
-        tmp = self.path + '.tmp'
-        try:
-            with open(tmp, 'w', encoding='utf-8') as f:
-                f.writelines(kept)
-            os.replace(tmp, self.path)
-        except BaseException:
-            try:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-        self._line_count = len(kept)
 
     def _read_events(self):
         with self.lock:
-            if not os.path.exists(self.path):
-                return []
-            try:
-                with open(self.path, 'r', encoding='utf-8') as f:
-                    lines = f.readlines()
-            except OSError:
-                return []
-        events = []
-        for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(obj, dict) and obj.get('ts') and obj.get('type'):
-                events.append(obj)
-        return events
+            return self.storage.load_analytics_events()
 
     def summary(self, days=30, users_map=None):
         try:

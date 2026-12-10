@@ -186,16 +186,21 @@ describe('toggleDraftComp / applyRecsToDraft / cardFromDraft', () => {
     expect(next.auto).toBe(true);
   });
 
-  it('新建卡：我司主品默认开跟随；未经确认的矩阵项不进组（进 excluded），确认的在', () => {
+  it('新建卡：采纳对标矩阵或开启 autoBring 时置 auto=true（未选中的矩阵项进 excluded）；纯手动新建卡保持 auto=false', () => {
     const ctx = ctxOf('tablet', 'RU');
     const main = findMain(ctx, (sel) => isHuaweiModel(sel.modelId) && groupsFromBenchmark([sel], 'RU').length >= 2);
     const matrix = groupsFromBenchmark([main], 'RU');
     const confirmed = matrix[0];
-    const next = cardFromDraft(null, { main, comps: [confirmed], src: {} }, 'RU')!;
+    const next = cardFromDraft(null, { main, comps: [confirmed], src: {}, acceptedMatrix: true }, 'RU')!;
     expect(next.auto).toBe(true);
     expect(next.compares.map(selKey)).toEqual([selKey(confirmed)]);
     expect(next.excluded).toEqual(matrix.slice(1).map(selKey));
     expect(matrixKeysOf(main, 'RU')).toEqual(matrix.map(selKey));
+
+    const manualOnly = cardFromDraft(null, { main, comps: [], src: {} }, 'RU', { autoBring: false })!;
+    expect(manualOnly.auto).toBe(false);
+    expect(manualOnly.compares).toEqual([]);
+    expect(manualOnly.excluded ?? []).toEqual([]);
   });
 
   it('draftOfCard 照搬来源登记', () => {

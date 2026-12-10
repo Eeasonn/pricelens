@@ -14,6 +14,7 @@ import { dimChannel, dimRegion } from '../../data';
 import { useConfigVersion } from '../../state/benchmark';
 import {
   apiErrorText,
+  batchAdoptCandidates,
   batchSwitchNormalCandidates,
   fetchAdjudicationDetail,
   fetchAdjudicationQueue,
@@ -27,12 +28,13 @@ import {
   type AdjudicationQueueItem,
   type AdjudicationQueueKind,
   type AdjudicationStats,
+  type BatchAdoptStrategy,
   type CleanIssue,
   type CleanKind,
   type TableRow,
 } from '../../data/adminApi';
 import { brandLabelOf, fullModelName } from '../../components/BrandMark';
-import { color, errorSoftInk, formatLocalMoney, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, errorSoft, errorSoftInk, formatLocalMoney, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { ADMIN_INDUSTRIES } from './adminIndustries';
 import { ExtLink, StatusTag, adminFont, formatInt, localStamp, weekLabel } from './adminUi';
 import { recrawlKeyOf as taskLocateKey } from './importSideEffects';
@@ -42,8 +44,16 @@ import type { PriceFilters } from './PriceDetailPage';
 const QUEUE_TABS: { key: AdjudicationQueueKind; label: string; redDot?: boolean }[] = [
   { key: 'outlier', label: '离均值差过大', redDot: true },
   { key: 'mom', label: '环比异常' },
+  { key: 'spread', label: '多候选价差' },
   { key: 'gap', label: '缺数' },
 ];
+
+const BATCH_STRATEGY_LABEL: Record<BatchAdoptStrategy, string> = {
+  normal_first: '优先切正常候选（消环比异常），其余采信规则价',
+  latest_date: '按最新采集日期批量采信',
+  median_closest: '按最接近邻周基线 / 同组中位批量采信',
+  rule_lowest: '统一采信规则取价（最低非脏价）',
+};
 
 const CORE_ANOMALY_LABELS: Partial<Record<CleanKind, string>> = {
   outlier: '离均值差过大',
@@ -279,6 +289,7 @@ function CandidateHistoryChart({
 
 interface UndoRecord {
   groupId: string;
+  groupIds?: string[];
   label: string;
   restoreRows: TableRow[];
 }
@@ -584,6 +595,7 @@ export interface PriceAdjudicationViewProps {
   canEdit: boolean;
   filters: PriceFilters;
   onFiltersChange: (patch: Partial<PriceFilters>) => void;
+  flushSearchRef?: { current: (() => PriceFilters) | null };
   onOpenRecrawl: (row: TableRow) => void;
   onOpenIgnore: (issue: CleanIssue) => void;
   onOpenGapList: () => void;
@@ -603,6 +615,7 @@ export default function PriceAdjudicationView({
   canEdit,
   filters,
   onFiltersChange,
+  flushSearchRef,
   onOpenRecrawl,
   onOpenIgnore,
   onOpenGapList,
@@ -617,8 +630,12 @@ export default function PriceAdjudicationView({
 }: PriceAdjudicationViewProps): ReactNode {
   const { message } = App.useApp();
   const [queue, setQueue] = useState<AdjudicationQueueKind>('outlier');
+  const [onlyObviousMom, setOnlyObviousMom] = useState(false);
   const [items, setItems] = useState<AdjudicationQueueItem[]>([]);
   const [total, setTotal] = useState(0);
+  const [switchableTotal, setSwitchableTotal] = useState(0);
+  const [switchableAllIds, setSwitchableAllIds] = useState<string[]>([]);
+  const [obviousMomTotal, setObviousMomTotal] = useState(0);
   const [counts, setCounts] = useState<Record<AdjudicationQueueKind, number>>({
     spread: 0,
     same_price: 0,
@@ -657,6 +674,43 @@ export default function PriceAdjudicationView({
   const undoTimerRef = useRef<number>(0);
 
   const [qInput, setQInput] = useState(filters.q ?? '');
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
+  const qTimerRef = useRef<number>(0);
+
+  useEffect(() => {
+    setQInput((prev) => (prev.trim() === (filters.q ?? '') ? prev : (filters.q ?? '')));
+  }, [filters.q]);
+
+  const flushSearch = useCallback((): PriceFilters => {
+    window.clearTimeout(qTimerRef.current);
+    const nextQ = qInput.trim() || undefined;
+    if ((nextQ ?? '') !== (filtersRef.current.q ?? '')) {
+      const merged: PriceFilters = { ...filtersRef.current, q: nextQ };
+      filtersRef.current = merged;
+      onFiltersChange({ q: nextQ });
+      return merged;
+    }
+    return filtersRef.current;
+  }, [qInput, onFiltersChange]);
+
+  useEffect(() => {
+    if (!flushSearchRef) return undefined;
+    flushSearchRef.current = flushSearch;
+    return () => {
+      flushSearchRef.current = null;
+    };
+  }, [flushSearch, flushSearchRef]);
+
+  useEffect(() => {
+    const nextQ = qInput.trim() || undefined;
+    if ((nextQ ?? '') === (filters.q ?? '')) return undefined;
+    qTimerRef.current = window.setTimeout(() => {
+      onFiltersChange({ q: nextQ });
+    }, 250);
+    return () => window.clearTimeout(qTimerRef.current);
+  }, [qInput, filters.q, onFiltersChange]);
+
   const queueReqRef = useRef(0);
   const detailReqRef = useRef(0);
   const onStatsReadyRef = useRef(onStatsReady);
@@ -685,7 +739,8 @@ export default function PriceAdjudicationView({
 
   const loadedCountRef = useRef(0);
   loadedCountRef.current = items.length;
-  const filterSig = `${queue}|${filters.国家编码 ?? ''}|${filters.产业 ?? ''}|${filters.品牌 ?? ''}|${filters.型号 ?? ''}|${filters.平台 ?? ''}|${filters.q ?? ''}`;
+  const effectiveOnlyObvious = queue === 'mom' && onlyObviousMom;
+  const filterSig = `${queue}|${effectiveOnlyObvious ? '1' : '0'}|${filters.国家编码 ?? ''}|${filters.产业 ?? ''}|${filters.品牌 ?? ''}|${filters.型号 ?? ''}|${filters.平台 ?? ''}|${filters.q ?? ''}`;
   const prevFilterSigRef = useRef(filterSig);
 
   // 拉队列
@@ -706,10 +761,16 @@ export default function PriceAdjudicationView({
           q: filters.q,
           offset,
           limit,
+          onlyObvious: effectiveOnlyObvious || undefined,
         });
         if (seq !== queueReqRef.current) return;
         setCounts(res.queueCounts);
         setTotal(res.total);
+        setSwitchableTotal(res.switchableTotal ?? res.items.filter((x) => Boolean(x.normalCandidateRowId)).length);
+        setSwitchableAllIds(
+          res.switchableGroupIds ?? res.items.filter((x) => Boolean(x.normalCandidateRowId)).map((x) => x.id),
+        );
+        setObviousMomTotal(res.obviousMomTotal ?? res.items.filter((x) => Boolean(x.obviousMomOutlier)).length);
         onStatsReadyRef.current?.(res.stats, res.queueCounts);
         setItems((prev) => (append ? [...prev, ...res.items] : res.items));
         if (!append) {
@@ -734,7 +795,7 @@ export default function PriceAdjudicationView({
         }
       }
     },
-    [queue, filters.国家编码, filters.产业, filters.品牌, filters.型号, filters.平台, filters.q],
+    [queue, effectiveOnlyObvious, filters.国家编码, filters.产业, filters.品牌, filters.型号, filters.平台, filters.q],
   );
 
   useEffect(() => {
@@ -867,9 +928,10 @@ export default function PriceAdjudicationView({
       const refreshed = await refreshPack();
       detailCacheRef.current.clear();
       const restoredAdopted = rec.restoreRows.find((r) => (r['采信'] || '').trim() === '是');
+      const undoGroupSet = new Set(rec.groupIds?.length ? rec.groupIds : [rec.groupId]);
       setSessionDone((prev) => {
         const next = new Set(prev);
-        next.delete(rec.groupId);
+        for (const gid of undoGroupSet) next.delete(gid);
         return next;
       });
       setItems((prev) =>
@@ -943,16 +1005,18 @@ export default function PriceAdjudicationView({
     [items, selectedGroupIds],
   );
 
-  const handleBatchSwitchNormal = async (): Promise<void> => {
-    if (!canEdit || !selectedIdList.length || batchBusy) return;
-    setBatchBusy('normal');
+  const handleBatchSwitchNormal = async (targetIds?: string[]): Promise<void> => {
+    const ids = targetIds ?? selectedIdList;
+    if (!canEdit || !ids.length || batchBusy) return;
+    setBatchBusy(targetIds ? 'normal-all' : 'normal');
     try {
-      const res = await batchSwitchNormalCandidates(selectedIdList);
+      const res = await batchSwitchNormalCandidates(ids);
       if (res.switched > 0) {
         const refreshed = await refreshPack();
         if (res.restoreRows?.length) {
           showUndoToast({
-            groupId: res.switchedGroupIds?.[0] ?? selectedIdList[0],
+            groupId: res.switchedGroupIds?.[0] ?? ids[0],
+            groupIds: res.switchedGroupIds ?? ids,
             label: `已切至正常候选 ${res.switched} 组${refreshed.ok ? '，前台取价已刷新' : ''}`,
             restoreRows: res.restoreRows,
           });
@@ -966,7 +1030,40 @@ export default function PriceAdjudicationView({
         );
         onMutated();
       } else {
-        message.info('所选取价组暂无可切换的正常替代候选');
+        message.info('当前范围内暂无可切换的正常替代候选');
+      }
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
+  const handleBatchAdoptStrategy = async (strategy: BatchAdoptStrategy): Promise<void> => {
+    if (!canEdit || !selectedIdList.length || batchBusy) return;
+    setBatchBusy(`strategy:${strategy}`);
+    try {
+      const res = await batchAdoptCandidates(selectedIdList, strategy);
+      if (res.adopted > 0) {
+        const refreshed = await refreshPack();
+        if (res.restoreRows?.length) {
+          showUndoToast({
+            groupId: res.adoptedGroupIds?.[0] ?? selectedIdList[0],
+            groupIds: res.adoptedGroupIds ?? selectedIdList,
+            label: `已按策略批量采信 ${res.adopted} 组${res.switchedNormal > 0 ? `（含切正常候选 ${res.switchedNormal} 组）` : ''}${refreshed.ok ? '，前台取价已刷新' : ''}`,
+            restoreRows: res.restoreRows,
+          });
+        }
+        setSessionDone((prev) => new Set([...prev, ...(res.adoptedGroupIds ?? [])]));
+        setSelectedGroupIds(new Set());
+        detailCacheRef.current.clear();
+        const skippedNote = res.alreadyAdopted > 0 ? `（另有 ${res.alreadyAdopted} 组已采信目标候选）` : '';
+        message.success(
+          `已批量采信 ${res.adopted} 组${res.switchedNormal > 0 ? `，其中 ${res.switchedNormal} 组切至正常候选消除异常` : ''}${skippedNote}${refreshNote(refreshed)}`,
+        );
+        onMutated();
+      } else {
+        message.info(res.alreadyAdopted > 0 ? '所选取价组已全部采信对应策略候选' : '所选取价组暂无可采信的有效候选');
       }
     } catch (e) {
       message.error(apiErrorText(e));
@@ -1230,6 +1327,7 @@ export default function PriceAdjudicationView({
                     onOpenGapList();
                     return;
                   }
+                  if (tab.key !== 'mom') setOnlyObviousMom(false);
                   setQueue(tab.key);
                 }}
               >
@@ -1298,15 +1396,24 @@ export default function PriceAdjudicationView({
             allowClear
             size="small"
             prefix={<SearchOutlined style={{ color: color.mute }} />}
-            placeholder="搜索型号"
-            aria-label="搜索型号"
+            placeholder="搜索型号 / 品牌 / 店铺 / 规格"
+            aria-label="搜索型号 / 品牌 / 店铺 / 规格"
             value={qInput}
             onChange={(e) => {
-              setQInput(e.target.value);
-              if (!e.target.value) onFiltersChange({ q: undefined });
+              const v = e.target.value;
+              setQInput(v);
+              if (!v) {
+                window.clearTimeout(qTimerRef.current);
+                if (filters.q) onFiltersChange({ q: undefined });
+              }
             }}
-            onPressEnter={() => onFiltersChange({ q: qInput || undefined })}
-            style={{ width: 132 }}
+            onBlur={() => {
+              flushSearch();
+            }}
+            onPressEnter={() => {
+              flushSearch();
+            }}
+            style={{ width: 176 }}
           />
           {canEdit && (
             <Button size="small" icon={<SettingOutlined />} data-testid="clean-threshold-btn" onClick={onOpenThresholds}>
@@ -1355,6 +1462,26 @@ export default function PriceAdjudicationView({
           >
             批量切至正常候选（<span className="tnum">{formatInt(selectedSwitchableIds.length)}</span>）
           </Button>
+          <Dropdown
+            trigger={['click']}
+            disabled={!!batchBusy}
+            menu={{
+              items: (['normal_first', 'latest_date', 'median_closest', 'rule_lowest'] as BatchAdoptStrategy[]).map((s) => ({
+                key: s,
+                label: BATCH_STRATEGY_LABEL[s],
+                onClick: () => void handleBatchAdoptStrategy(s),
+              })),
+            }}
+          >
+            <Button
+              size="small"
+              loading={Boolean(batchBusy && batchBusy.startsWith('strategy:'))}
+              disabled={!!batchBusy}
+              data-testid="adj-batch-strategy-btn"
+            >
+              按策略批量采信 <DownOutlined style={{ fontSize: 10 }} />
+            </Button>
+          </Dropdown>
           <Button
             size="small"
             loading={batchBusy === 'adopt'}
@@ -1453,8 +1580,24 @@ export default function PriceAdjudicationView({
                 <kbd className="lpl-kbd">J</kbd> <kbd className="lpl-kbd">K</kbd> 切换
               </span>
             </div>
+            {queue === 'mom' && (obviousMomTotal > 0 || onlyObviousMom) && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 4, fontSize: adminFont.body }}>
+                <Tooltip title="偏离邻周基线 ≥ 35% 或单周突刺（前后周价格一致但当周跳变），建议优先批量核实或切正常候选">
+                  <Checkbox
+                    data-testid="adj-only-obvious-mom"
+                    checked={onlyObviousMom}
+                    disabled={!!batchBusy}
+                    onChange={(e) => setOnlyObviousMom(e.target.checked)}
+                  >
+                    <span style={{ fontSize: adminFont.body, color: color.error, fontWeight: 500 }}>
+                      仅看明显环比异常（<span className="tnum">{formatInt(obviousMomTotal)}</span>）
+                    </span>
+                  </Checkbox>
+                </Tooltip>
+              </div>
+            )}
             {canEdit && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6, borderTop: `1px solid ${color.hairline}`, fontSize: adminFont.body }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingTop: 6, borderTop: `1px solid ${color.hairline}`, fontSize: adminFont.body }}>
                 <Checkbox
                   data-testid="adj-select-all"
                   checked={allLoadedSelected}
@@ -1480,6 +1623,26 @@ export default function PriceAdjudicationView({
                 >
                   全选可切正常项（<span className="tnum">{formatInt(switchableLoadedIds.length)}</span>）
                 </Button>
+                {switchableTotal > 0 && switchableAllIds.length > 0 && (
+                  <Popconfirm
+                    title={`一键切至正常候选（跨分页共 ${formatInt(switchableTotal)} 组）`}
+                    description="针对当前筛选下所有存在正常替代候选（贴近邻周基线）的取价组，批量将正常候选标为「采信」，支持一键撤销。"
+                    okText="立即批量修复"
+                    cancelText="取消"
+                    onConfirm={() => void handleBatchSwitchNormal(switchableAllIds)}
+                  >
+                    <Button
+                      size="small"
+                      type="link"
+                      loading={batchBusy === 'normal-all'}
+                      disabled={!!batchBusy}
+                      data-testid="adj-batch-switch-all-btn"
+                      style={{ padding: 0, height: 'auto', fontSize: adminFont.body, fontWeight: 500 }}
+                    >
+                      一键修复全队列正常项（<span className="tnum">{formatInt(switchableTotal)}</span>）
+                    </Button>
+                  </Popconfirm>
+                )}
                 {selectedGroupIds.size > 0 && (
                   <Button
                     size="small"
@@ -1565,6 +1728,24 @@ export default function PriceAdjudicationView({
                     </span>
                     <span className="lpl-adj-meta" style={canEdit ? { gridColumn: '3 / -1' } : undefined}>
                       <span>{it.countryName} · {it.platform} · {it.candidateCount} 个候选</span>
+                      {it.obviousMomOutlier && it.momDeltaPct != null && (
+                        <span
+                          data-testid="adj-obvious-mom-badge"
+                          className="tnum"
+                          style={{
+                            fontSize: 11,
+                            lineHeight: '16px',
+                            padding: '0 5px',
+                            borderRadius: 4,
+                            background: errorSoft,
+                            color: errorSoftInk,
+                            fontWeight: 500,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          明显环比 {it.momDeltaPct > 0 ? '+' : ''}{it.momDeltaPct}%
+                        </span>
+                      )}
                       {coreLabels.map((lbl) => (
                         <span
                           key={lbl}
@@ -1622,6 +1803,14 @@ export default function PriceAdjudicationView({
                   <span>{fullModelName(detail.group.brand, detail.group.displayName)}</span>
                   {detail.group.config && <span style={{ fontWeight: 400, color: color.mute }}>{detail.group.config}</span>}
                   <span className="lpl-adj-tag tnum">{detail.group.week}</span>
+                  {detail.group.obviousMomOutlier && detail.group.momDeltaPct != null && (
+                    <span
+                      className="lpl-adj-tag tnum"
+                      style={{ background: errorSoft, color: errorSoftInk, borderColor: 'transparent', fontWeight: 500 }}
+                    >
+                      明显环比 {detail.group.momDeltaPct > 0 ? '+' : ''}{detail.group.momDeltaPct}%
+                    </span>
+                  )}
                   {coreLabelsOf(detail.group.anomalyKinds).map((lb) => (
                     <span key={lb} className="lpl-adj-tag">{lb}</span>
                   ))}
@@ -1630,6 +1819,11 @@ export default function PriceAdjudicationView({
                 <div style={{ marginTop: 2, fontSize: adminFont.body, color: color.mute }}>
                   {detail.group.countryName} · {detail.group.platform} · {detail.group.currency || '本币'} ·{' '}
                   <span className="tnum">{detail.candidates.length}</span> 个候选
+                  {detail.group.baselinePrice != null && (
+                    <>
+                      {' · '}邻周基线 <span className="tnum">{fmtLocalInt(detail.group.baselinePrice, detail.group.currency)}</span>
+                    </>
+                  )}
                 </div>
               </div>
 

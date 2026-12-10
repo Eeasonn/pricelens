@@ -75,19 +75,23 @@ describe('折线样式上主屏（2026-11-28 Eason）', () => {
     expect(gear.compareDocumentPosition(screen.getByText('平滑')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('缺周沿用开关：勾选 → onCarryGapOn(true)；未开时 ⋯ 不因它亮蓝点，开了亮', () => {
+  it('缺周沿用外置开关：直接在主屏渲染 → 点击触发 onCarryGapOn(true)；开启时按钮自身 aria-pressed=true，不占用 ⋯ 也不触发 ⋯ 蓝点', () => {
     const onCarryGapOn = vi.fn();
     const { unmount } = render(
-      <ChartToolbar mode="actions" currency="usd" carryGapOn={false} onCarryGapOn={onCarryGapOn} /> as ReactElement,
+      <ChartToolbar mode="actions" currency="usd" promoBandsOn={false} onPromoBandsOn={vi.fn()} carryGapOn={false} onCarryGapOn={onCarryGapOn} /> as ReactElement,
     );
     const more = screen.getByRole('button', { name: '更多显示选项' });
-    expect(more.getAttribute('title')).toContain('缺周沿用');
+    expect(more.getAttribute('title')).not.toContain('缺周沿用');
     expect(more.querySelector('i[aria-hidden]')).toBeNull();
-    fireEvent.click(more);
-    fireEvent.click(screen.getByText('缺周沿用'));
+    const carryBtn = screen.getByTestId('carry-gap-toggle');
+    expect(carryBtn.getAttribute('aria-pressed')).toBe('false');
+    // 缺周沿用排在 ⋯ 左侧
+    expect(carryBtn.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(carryBtn);
     expect(onCarryGapOn).toHaveBeenCalledWith(true);
     unmount();
-    render(<ChartToolbar mode="actions" currency="usd" carryGapOn onCarryGapOn={vi.fn()} />);
-    expect(screen.getByRole('button', { name: '更多显示选项' }).querySelector('i[aria-hidden]')).toBeTruthy();
+    render(<ChartToolbar mode="actions" currency="usd" promoBandsOn={false} onPromoBandsOn={vi.fn()} carryGapOn onCarryGapOn={vi.fn()} />);
+    expect(screen.getByTestId('carry-gap-toggle').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: '更多显示选项' }).querySelector('i[aria-hidden]')).toBeNull();
   });
 });

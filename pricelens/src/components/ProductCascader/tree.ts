@@ -270,9 +270,12 @@ function buildRomramNode(
   countryCode: string = getCurrentCountry(),
 ): RomramNode {
   const lp = latestPrices(countryCode);
+  const hasRealSecondary = skus.some((s) => s.color !== '—');
+  const hasBlankSecondary = skus.some((s) => s.color === '—');
+  const mixedSecondary = hasRealSecondary && hasBlankSecondary;
   const colors: ColorInfo[] = skus.map((s) => ({
     skuId: s.sku_id,
-    color: s.color,
+    color: mixedSecondary && s.color === '—' ? '未标注' : s.color,
     latestLocal: lp.get(s.sku_id)?.local ?? null,
     latestUsd: lp.get(s.sku_id)?.usd ?? null,
   }));
@@ -385,9 +388,25 @@ export function defaultConfigOfModel(model: ModelNode): RomramNode | null {
   return model.romrams.find((item) => item.romram !== '—' || model.romrams.length === 1) ?? null;
 }
 
-/** 配置节点默认版本（有价周数最多的颜色）的最新折后价；缺省色无价时回退到配置内最低有色价。 */
-export function referencePriceOf(node: RomramNode | undefined, currency: 'usd' | 'local'): number | null {
+/** 配置节点默认版本（有价周数最多的颜色）的最新折后价；传入非空 skuIds 且命中颜色行时按命中 SKU 最新价算术均值计算。 */
+export function referencePriceOf(
+  node: RomramNode | undefined,
+  currency: 'usd' | 'local',
+  skuIds?: readonly string[],
+): number | null {
   if (!node) return null;
+  if (skuIds && skuIds.length > 0) {
+    const skuSet = new Set(skuIds);
+    const matched = node.colors.filter((c) => skuSet.has(c.skuId));
+    if (matched.length > 0) {
+      const pricedMatched = matched
+        .map((c) => (currency === 'usd' ? c.latestUsd : c.latestLocal))
+        .filter((v): v is number => v != null);
+      return pricedMatched.length
+        ? pricedMatched.reduce((sum, v) => sum + v, 0) / pricedMatched.length
+        : null;
+    }
+  }
   const valueOf = (skuId: string): number | null => {
     const c = node.colors.find((x) => x.skuId === skuId);
     return c ? (currency === 'usd' ? c.latestUsd : c.latestLocal) : null;

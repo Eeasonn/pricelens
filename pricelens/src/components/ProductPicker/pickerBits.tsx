@@ -316,8 +316,8 @@ export function ColorChip({
           换色浮层（全局 button 外观重置已剥默认样式，视觉与 span 版一致） */}
       <button
         type="button"
-        title={`版本 ${label} · 点击切换`}
-        aria-label={`版本 ${label}，点击切换`}
+        title={`次级配置 ${label} · 点击切换`}
+        aria-label={`次级配置 ${label}，点击切换`}
         className="lpl-pk-ghost"
         style={{
           display: 'inline-flex',

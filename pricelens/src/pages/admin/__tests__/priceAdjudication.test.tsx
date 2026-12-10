@@ -56,6 +56,16 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
       restoreRows: ids.includes('G2') ? [{ 行ID: 'P2001', 采信: '' }, { 行ID: 'P2002', 采信: '是' }] : [],
       backupId: 'BK-BATCH-NORM',
     })),
+    batchAdoptCandidates: vi.fn(async (ids: string[], strategy: string) => ({
+      ok: true,
+      adopted: ids.length,
+      switchedNormal: strategy === 'normal_first' && ids.includes('G2') ? 1 : 0,
+      alreadyAdopted: 0,
+      skipped: 0,
+      adoptedGroupIds: ids,
+      restoreRows: [{ 行ID: 'P1001', 采信: '' }],
+      backupId: 'BK-BATCH-ADOPT',
+    })),
     writeRows: vi.fn(async () => ({ results: [], summary: { update: 1, new: 0, unchanged: 0, error: 0 }, backupId: 'BK-ADJ-1', deleted: 4 })),
     refreshPack: vi.fn(async () => ({ ok: true, reason: null })),
   };
@@ -63,7 +73,7 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
 
 import PriceDetailPage from '../PriceDetailPage';
 import { ADMIN_BADGE_EVENT } from '../adminUi';
-import { batchSwitchNormalCandidates, fetchAdjudicationDetail, fetchAdjudicationQueue, ignoreIssuesBatch, refreshPack, writeRows } from '../../../data/adminApi';
+import { batchAdoptCandidates, batchSwitchNormalCandidates, fetchAdjudicationDetail, fetchAdjudicationQueue, ignoreIssuesBatch, refreshPack, writeRows } from '../../../data/adminApi';
 
 if (typeof window !== 'undefined' && !window.matchMedia) {
   Object.defineProperty(window, 'matchMedia', {
@@ -221,6 +231,8 @@ beforeEach(() => {
     minPrice: 1299,
     maxPrice: 1599,
     spreadPct: 23.1,
+    momDeltaPct: -46.7,
+    obviousMomOutlier: true,
     anomalyKinds: ['mom'],
     anomalyLabels: ['环比异常'],
     pickedRowId: 'PM1',
@@ -230,6 +242,9 @@ beforeEach(() => {
   h.queueOutlier = {
     queue: 'outlier',
     total: 2,
+    switchableTotal: 1,
+    switchableGroupIds: ['G2'],
+    obviousMomTotal: 0,
     stats,
     queueCounts,
     items: [g1, g2],
@@ -239,6 +254,9 @@ beforeEach(() => {
     ...h.queueOutlier,
     queue: 'mom',
     total: 1,
+    switchableTotal: 0,
+    switchableGroupIds: [],
+    obviousMomTotal: 1,
     items: [gm1],
   };
 
@@ -438,8 +456,8 @@ describe('价格裁决工作台（3 类核心异常 + 快选批量裁决 + 多�
     expect(screen.getByTestId('adj-queue-outlier').getAttribute('aria-checked')).toBe('true');
     expect(screen.getByTestId('adj-queue-outlier').textContent).toContain('离均值差过大');
     expect(screen.getByTestId('adj-queue-mom').textContent).toContain('环比异常');
+    expect(screen.getByTestId('adj-queue-spread').textContent).toContain('多候选价差');
     expect(screen.getByTestId('adj-queue-gap').textContent).toContain('缺数');
-    expect(screen.queryByTestId('adj-queue-spread')).toBeNull();
     expect(screen.queryByTestId('adj-queue-same_price')).toBeNull();
     expect(screen.queryByTestId('adj-queue-cross_platform')).toBeNull();
     expect(screen.queryByTestId('adj-queue-rrp_ratio')).toBeNull();
@@ -689,8 +707,8 @@ describe('价格裁决工作台（3 类核心异常 + 快选批量裁决 + 多�
       // 徽标口径 = gap(2) + mom(1) + outlier(2) = 5（而非 stats.spreadGroups = 4993）
       expect(badges).toEqual([5]);
 
-      // 搜索框占位为「搜索型号」，输入筛选触发二次查询时不覆写全局红点角标
-      const searchInput = screen.getByPlaceholderText('搜索型号');
+      // 搜索框占位为「搜索型号 / 品牌 / 店铺 / 规格」，输入筛选触发二次查询时不覆写全局红点角标
+      const searchInput = screen.getByPlaceholderText('搜索型号 / 品牌 / 店铺 / 规格');
       vi.mocked(fetchAdjudicationQueue).mockImplementationOnce(async () => ({
         ...h.queueOutlier!,
         queueCounts: { ...h.queueOutlier!.queueCounts, outlier: 1, mom: 0, gap: 0 },
@@ -702,5 +720,30 @@ describe('价格裁决工作台（3 类核心异常 + 快选批量裁决 + 多�
     } finally {
       window.removeEventListener(ADMIN_BADGE_EVENT, onBadge);
     }
+  });
+
+  it('按策略批量采信 + 明显环比异常筛选与徽标 + 一键修复全队列正常项', async () => {
+    renderPage();
+    await screen.findByTestId('adj-cand-0');
+
+    // 1. 全选后打开「按策略批量采信」菜单并选择「按最新采集日期批量采信」
+    fireEvent.click(screen.getByTestId('adj-select-all'));
+    const stratBtn = await screen.findByTestId('adj-batch-strategy-btn');
+    fireEvent.click(stratBtn);
+    fireEvent.click(await screen.findByText('按最新采集日期批量采信'));
+    await waitFor(() => expect(batchAdoptCandidates).toHaveBeenCalledWith(['G1', 'G2'], 'latest_date'));
+    expect(refreshPack).toHaveBeenCalled();
+
+    // 2. 切到「环比异常」队列：显示明显环比徽标与「仅看明显环比异常」复选框
+    fireEvent.click(screen.getByTestId('adj-queue-mom'));
+    const badge = await screen.findByTestId('adj-obvious-mom-badge');
+    expect(badge.textContent).toContain('-46.7%');
+    const onlyCb = screen.getByTestId('adj-only-obvious-mom');
+    fireEvent.click(onlyCb);
+    await waitFor(() =>
+      expect(fetchAdjudicationQueue).toHaveBeenLastCalledWith(
+        expect.objectContaining({ queue: 'mom', onlyObvious: true }),
+      ),
+    );
   });
 });

@@ -6,6 +6,7 @@
 // - 静态模式（GitHub Pages）一律只读：admin 可进入数据管理浏览，但看不到任何写入口。
 // 服务端是真正的边界（写接口校验会话与角色）；本模块只决定界面显示什么。
 // ============================================================
+import { hasAdminSurface } from '../appSurface';
 import { isServiceMode } from '../data/serviceMode';
 import { currentSession, useAuthSession, type AuthRole } from '../auth/session';
 
@@ -22,14 +23,14 @@ export function getRole(): AccessRole | null {
   return currentSession()?.role ?? null;
 }
 
-/** 能否看到「数据管理」入口：登录且为 admin 或 operator */
+/** 能否看到「数据管理」入口：当前表面包含管理端，且登录为 admin 或 operator */
 export function canAccessAdmin(role: AccessRole | null = getRole()): boolean {
-  return role === 'admin' || role === 'operator';
+  return hasAdminSurface() && (role === 'admin' || role === 'operator');
 }
 
-/** 能否写业务数据：服务器模式且 admin 或 operator */
+/** 能否写业务数据：当前表面包含管理端、服务器模式且 admin 或 operator */
 export function canEditConfig(role: AccessRole | null = getRole()): boolean {
-  return isServiceMode() && (role === 'admin' || role === 'operator');
+  return hasAdminSurface() && isServiceMode() && (role === 'admin' || role === 'operator');
 }
 
 /** 能否管理账号与权限：服务器模式且 admin */

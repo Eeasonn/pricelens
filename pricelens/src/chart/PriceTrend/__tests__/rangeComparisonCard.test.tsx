@@ -192,10 +192,13 @@ describe('区间选择升级（多系列汇总卡 / 切换基准线 / 拖拽句�
     expect(onBrushChange).toHaveBeenCalledWith([1, 3], true);
   });
 
-  it('区间极差模式下标题直接显示「区间极差」，不显示冗余副标题', async () => {
+  it('区间极差模式下标题直接显示「区间极差」，不显示冗余副标题，且无滚动条、完整显示长产品名', async () => {
+    const longOwn = mk('OWN__LONG', true, 'HUAWEI', 'HUAWEI MatePad Pro 2025 13.2 12+512GB / 柔光屏', '#c7000b', [1000, 1000, 960, 940, 940]);
+    const longCmp = mk('CMP__LONG', false, 'APPLE', 'APPLE iPad Pro 13 M4 16+1TB Nano-Texture', '#1d1d1f', [1200, 1200, 1140, 1100, 1100]);
     const { container } = render(
       <Chart
         {...baseProps}
+        series={[longOwn, longCmp]}
         rangeMode="extreme"
         brush={[1, 3]}
         onBrushChange={() => {}}
@@ -204,10 +207,106 @@ describe('区间选择升级（多系列汇总卡 / 切换基准线 / 拖拽句�
     );
     await waitForGeom(container);
 
-    const card = screen.getByTestId('range-summary-card');
+    const card = screen.getByTestId('range-summary-card') as HTMLElement;
     expect(screen.getByTestId('range-summary-title').textContent).toBe('区间极差');
     expect(card.textContent).not.toContain('区间对比');
     expect(card.textContent).not.toContain('极差 · 波动幅');
     expect(card.textContent).not.toContain('涨跌 · 绝对差');
+    expect(card.style.overflowY).not.toBe('auto');
+    expect(card.style.overflowY).not.toBe('scroll');
+    expect(card.style.maxHeight).toBe('');
+    expect(card.textContent).toContain('柔光屏');
+    expect(card.textContent).toContain('Nano-Texture');
+    expect(card.getAttribute('data-side')).not.toBe('inside');
+  });
+
+  it('产品组模式切换产品后卡片位置不变；品牌图模式无选中态；悬停卡片不透传触发图表悬停浮卡', async () => {
+    const hostMockRect = (el: Element): void => {
+      vi.spyOn(el as HTMLElement, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        right: 900,
+        bottom: 400,
+        width: 900,
+        height: 400,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+    };
+
+    // 1) 产品组模式：切换选中行，卡片位置保持稳定；悬停卡片不会触发图表 hover-tip
+    const { container, unmount } = render(
+      <Chart
+        {...baseProps}
+        brush={[1, 3]}
+        onBrushChange={() => {}}
+        onRangeMode={() => {}}
+      /> as ReactElement,
+    );
+    await waitForGeom(container);
+    hostMockRect(container.firstElementChild!);
+
+    const card = screen.getByTestId('range-summary-card') as HTMLElement;
+    const posBefore = { side: card.getAttribute('data-side'), left: card.style.left, top: card.style.top, width: card.style.width };
+    const rows = screen.getAllByTestId('range-summary-row');
+    fireEvent.click(rows[1]);
+    expect({ side: card.getAttribute('data-side'), left: card.style.left, top: card.style.top, width: card.style.width }).toEqual(posBefore);
+
+    // 先把鼠标放到绘图区第 2 列触发 tip-main，再移入区间摘要卡 -> tip-main 消失且不透传
+    fireEvent.mouseMove(container.firstElementChild!, { clientX: 430, clientY: 180 });
+    expect(document.querySelector('[data-testid="tip-main"]')).toBeTruthy();
+    fireEvent.mouseEnter(card);
+    fireEvent.mouseMove(card, { clientX: 430, clientY: 180 });
+    expect(document.querySelector('[data-testid="tip-main"]')).toBeNull();
+    unmount();
+
+    // 2) 品牌图模式（rangeRuler={false}）：无任何选中态（data-active="0"，且行不可点选）
+    const brand = render(
+      <Chart
+        {...baseProps}
+        rangeRuler={false}
+        brush={[1, 3]}
+        onBrushChange={() => {}}
+        onRangeMode={() => {}}
+      /> as ReactElement,
+    );
+    await waitForGeom(brand.container);
+    const brandRows = screen.getAllByTestId('range-summary-row');
+    expect(brandRows.every((el) => el.getAttribute('data-active') === '0')).toBe(true);
+    expect(brandRows.every((el) => el.tagName !== 'BUTTON')).toBe(true);
+  });
+
+  it('选区内仅有 1 条有效系列时仍显示极差/涨跌卡片（不可选），停靠图下时水平居中对齐', async () => {
+    const emptyCmp: Series = {
+      ...cmpA,
+      points: cmpA.points.map((pt) => ({ ...pt, price: null, rrp: null, missing: true })),
+    };
+    const { container } = render(
+      <Chart
+        {...baseProps}
+        series={[own, emptyCmp]}
+        rangeMode="extreme"
+        rangeRuler={false}
+        brush={[0, 4]}
+        onBrushChange={() => {}}
+        onRangeMode={() => {}}
+      /> as ReactElement,
+    );
+    await waitForGeom(container);
+
+    const card = screen.getByTestId('range-summary-card') as HTMLElement;
+    expect(card.getAttribute('data-side')).toBe('below');
+    expect(card.style.margin).toBe('0px auto');
+
+    const dock = screen.getByTestId('range-summary-dock') as HTMLElement;
+    expect(dock.style.display).toBe('flex');
+    expect(dock.style.justifyContent).toBe('center');
+
+    const rows = screen.getAllByTestId('range-summary-row');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].getAttribute('data-active')).toBe('0');
+    expect(rows[0].tagName).not.toBe('BUTTON');
+    expect(screen.queryByTestId('range-spread-shift')).toBeNull();
   });
 });

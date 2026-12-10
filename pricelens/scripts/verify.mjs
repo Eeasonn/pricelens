@@ -99,7 +99,7 @@ console.log('\n[1] 维表完整性');
   check('tier_by_country 覆盖该 SKU 全部国家且代码合法', badTierCc.length === 0, badTierCc.slice(0, 3).map((p) => p.sku_id).join(' ') || '全部命中');
   const modelTier = new Map();
   check('同型号各 SKU 档位一致（型号级档位）', dimProduct.every((p) => { const t = modelTier.get(p.model_id); modelTier.set(p.model_id, p.tier_code); return t == null || t === p.tier_code; }));
-  check('romram = 配置1..4 非空值 / 连接，全空 = —；cat1..cat3 = 配置1..3', dimProduct.every((p) => {
+  check('romram = 配置1..4（穿戴末层追加网络制式） / 连接，全空 = —；cat1..cat3 = 配置1..3', dimProduct.every((p) => {
     const parts = p.romram === '—' ? [] : p.romram.split(' / ');
     return [p.cat1, p.cat2, p.cat3].filter(Boolean).every((c, i) => parts[i] === c);
   }));
@@ -281,8 +281,9 @@ console.log('SMOKE-JSON\\t' + JSON.stringify({ cc, sku, comps, lastPrice: priced
     writeFileSync(join(tmp, 'smoke.ts'), smokeTs);
     writeFileSync(join(tmp, 'raw.d.ts'), "declare module '*?raw' { const content: string; export default content; }\n");
     symlinkSync(join(ROOT, 'node_modules'), join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
-    const tscBin = join(ROOT, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
-    const compiled = spawnSync(tscBin, [
+    const tscJs = join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
+    const compiled = spawnSync(process.execPath, [
+      tscJs,
       join(tmp, 'smoke.ts'),
       join(tmp, 'raw.d.ts'),
       '--outDir', join(tmp, 'out'),
@@ -293,7 +294,7 @@ console.log('SMOKE-JSON\\t' + JSON.stringify({ cc, sku, comps, lastPrice: priced
       '--esModuleInterop',
       '--resolveJsonModule',
       '--skipLibCheck',
-    ], { encoding: 'utf8', shell: process.platform === 'win32' });
+    ], { encoding: 'utf8' });
     if (compiled.status !== 0) {
       check('smoke.ts 编译', false, (compiled.stdout + compiled.stderr).slice(0, 800));
     } else {

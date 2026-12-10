@@ -19,7 +19,7 @@ const markers = (container: HTMLElement): (string | null)[] =>
   Array.from(container.querySelectorAll('[data-testid^="s-"]')).map((el) => el.getAttribute('data-testid'));
 
 describe('ChartToolRow：两种显示模式共用同一条工具行', () => {
-  it('槽位顺序固定：齿轮 → 显示 → 形态 → 折线样式 ‖ 右簇（靠右）显示全部 → 翻页 → 图例 → ⋮', () => {
+  it('槽位顺序固定：齿轮 → 显示 → 形态 → 折线样式 ‖ 右簇（靠右）显示全部 → 翻页 → 图例 → 缺周沿用 → ⋮', () => {
     render(
       <ChartToolRow
         gear={<span data-testid="s-gear" />}
@@ -29,15 +29,16 @@ describe('ChartToolRow：两种显示模式共用同一条工具行', () => {
         showAll={<span data-testid="s-show-all" />}
         pager={<span data-testid="s-pager" />}
         legend={<span data-testid="s-legend" />}
+        carryGap={<span data-testid="s-carry-gap" />}
         more={<span data-testid="s-more" />}
       />,
     );
     expect(markers(screen.getByTestId('chart-tool-row'))).toEqual([
-      's-gear', 's-display', 's-form', 's-settings', 's-show-all', 's-pager', 's-legend', 's-more',
+      's-gear', 's-display', 's-form', 's-settings', 's-show-all', 's-pager', 's-legend', 's-carry-gap', 's-more',
     ]);
-    // 齿轮槽在最左（显示之前），右四项同在右簇（靠右一簇）：翻页紧挨图例左边
+    // 齿轮槽在最左（显示之前），右五项同在右簇（靠右一簇）：翻页紧挨图例左边，缺周沿用紧挨图例右边
     const right = screen.getByTestId('chart-tool-right');
-    expect(Array.from(right.children).map((el) => el.getAttribute('data-testid'))).toEqual(['s-show-all', 's-pager', 's-legend', 's-more']);
+    expect(Array.from(right.children).map((el) => el.getAttribute('data-testid'))).toEqual(['s-show-all', 's-pager', 's-legend', 's-carry-gap', 's-more']);
     expect(right.style.marginLeft).toBe('auto');
     expect(screen.getByTestId('chart-tool-gear').firstElementChild).toBe(screen.getByTestId('s-gear'));
     expect(screen.getByTestId('chart-tool-settings').firstElementChild).toBe(screen.getByTestId('s-settings'));
@@ -45,16 +46,17 @@ describe('ChartToolRow：两种显示模式共用同一条工具行', () => {
     expect(right.contains(screen.getByTestId('chart-tool-settings'))).toBe(false);
   });
 
-  it('没有「显示全部」时翻页是右簇第一项：翻页 → 图例 → ⋮', () => {
+  it('没有「显示全部」时翻页是右簇第一项：翻页 → 图例 → 缺周沿用 → ⋮', () => {
     render(
       <ChartToolRow
         display={<span data-testid="s-display" />}
         pager={<span data-testid="s-pager" />}
         legend={<span data-testid="s-legend" />}
+        carryGap={<span data-testid="s-carry-gap" />}
         more={<span data-testid="s-more" />}
       />,
     );
-    expect(Array.from(screen.getByTestId('chart-tool-right').children).map((el) => el.getAttribute('data-testid'))).toEqual(['s-pager', 's-legend', 's-more']);
+    expect(Array.from(screen.getByTestId('chart-tool-right').children).map((el) => el.getAttribute('data-testid'))).toEqual(['s-pager', 's-legend', 's-carry-gap', 's-more']);
   });
 
   it('空槽不占位：合并图（无翻页 / 显示全部）只剩 显示 与 右簇里的 图例、⋮', () => {

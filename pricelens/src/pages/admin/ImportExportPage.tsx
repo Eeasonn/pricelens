@@ -39,6 +39,7 @@ import {
   type RawCleanJobStatus,
   type RawCleanPreview,
   type RawIncrementalSummary,
+  type RawUpdateMode,
   type RowResult,
   type TableRow,
 } from '../../data/adminApi';
@@ -50,7 +51,7 @@ import { estimateImportSideEffects, hasImportSideEffects, loadSideEffectTables, 
 import { localizeReason } from './useDraftRows';
 import { canonicalCountryOptions } from './CanonicalFieldControls';
 import { EntityReconciliationCard, type ResolvedCountryMeta } from './EntityReconciliationCard';
-import { RawPriceCleanerPanel } from './RawCleanerPanel';
+import { RawJobProgressBanner, RawPriceCleanerPanel } from './RawCleanerPanel';
 import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 
 const STATUS: Record<RowResult['status'], { label: string; tone: TagTone }> = {
@@ -613,7 +614,12 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
             onChange={(v) => {
               const nextFlow = v as 'standard' | 'raw';
               setCleanFlow(nextFlow);
+              let nextDecisions = rawDecisions;
               if (nextFlow === 'raw') {
+                if (mode === 'replace') {
+                  nextDecisions = { ...rawDecisions, updateMode: 'replace' };
+                  setRawDecisions(nextDecisions);
+                }
                 setMode('upsert');
                 setReplaceConfirmed(false);
               }
@@ -621,7 +627,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
               setRawHandoff(null);
               const srcFile = rawFileRef.current ?? file;
               if (nextFlow === 'raw' && srcFile) {
-                void runRawPreview(srcFile, rawDecisions);
+                void runRawPreview(srcFile, nextDecisions);
               } else if (nextFlow === 'standard' && srcFile) {
                 setRawPreview(null);
                 void runDry(srcFile, table, mode, null);
@@ -633,8 +639,31 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
             ]}
           />
         )}
-        {cleanFlow !== 'raw' && (
+        {cleanFlow === 'raw' ? (
+          <span data-testid="raw-update-mode" style={{ display: 'inline-flex' }}>
+            <Radio.Group
+              name="raw-update-mode"
+              size="small"
+              optionType="button"
+              value={rawDecisions.updateMode ?? rawPreview?.updateMode ?? 'incremental'}
+              disabled={busy}
+              onChange={(e) => {
+                const nextMode = e.target.value as RawUpdateMode;
+                const nextDecisions: RawCleanDecisions = { ...rawDecisions, updateMode: nextMode };
+                setRawDecisions(nextDecisions);
+                const srcFile = rawFileRef.current ?? file;
+                if (srcFile && !done) void runRawPreview(srcFile, nextDecisions);
+              }}
+              options={[
+                { value: 'incremental', label: '增量更新（推荐）' },
+                { value: 'append_only', label: '仅追加新行' },
+                { value: 'replace', label: '整表替换' },
+              ]}
+            />
+          </span>
+        ) : (
           <Radio.Group
+            name="standard-import-mode"
             size="small"
             value={mode}
             disabled={committing}
@@ -697,6 +726,12 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
         </Upload.Dragger>
       </BorderBeamBox>
 
+      {cleanFlow === 'raw' && !rawPreview && rawJobProgress && rawJobProgress.status === 'running' && (
+        <div style={{ marginTop: space.md }}>
+          <RawJobProgressBanner jobProgress={rawJobProgress} />
+        </div>
+      )}
+
       {rawHandoff && (
         <Alert
           type="info"
@@ -712,11 +747,14 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
               data-testid="switch-to-raw-cleaner"
               onClick={() => {
                 const srcFile = rawFileRef.current ?? file;
+                const nextDecisions: RawCleanDecisions =
+                  mode === 'replace' ? { ...rawDecisions, updateMode: 'replace' } : rawDecisions;
+                if (mode === 'replace') setRawDecisions(nextDecisions);
                 setCleanFlow('raw');
                 setMode('upsert');
                 setReplaceConfirmed(false);
                 setRawHandoff(null);
-                if (srcFile) void runRawPreview(srcFile, rawDecisions);
+                if (srcFile) void runRawPreview(srcFile, nextDecisions);
               }}
             >
               切换至智能清洗并预览
@@ -814,6 +852,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
           busy={busy}
           jobProgress={rawJobProgress}
           canEdit={canEdit}
+          hideUpdateModeSwitch
           onUpdateDecisions={(next) => {
             setRawDecisions(next);
             const srcFile = rawFileRef.current ?? file;
@@ -822,7 +861,15 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
           onExport={(kind) => {
             const srcFile = rawFileRef.current ?? file;
             if (!srcFile) return;
-            void downloadRawCleanXlsx(srcFile, rawDecisions, kind).catch((e) => {
+            void downloadRawCleanXlsx(
+              srcFile,
+              {
+                ...rawDecisions,
+                cacheKey: rawPreview.cacheKey,
+                uploadKey: rawPreview.uploadKey ?? rawDecisions.uploadKey,
+              },
+              kind,
+            ).catch((e) => {
               message.error(apiErrorText(e));
             });
           }}

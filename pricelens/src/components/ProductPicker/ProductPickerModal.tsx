@@ -300,6 +300,7 @@ export default function ProductPickerFlyout({
           }}
         >
           <PickerPanel
+            open={open}
             contentH={pos?.contentH ?? G.contentH}
             onClose={handleDiscardClose}
             onCommitClose={handleCommitClose}
@@ -600,6 +601,7 @@ const FOOTER_BTN: React.CSSProperties = { height: 28, padding: '0 12px', border:
 const FOOTER_PRIMARY: React.CSSProperties = { ...FOOTER_BTN, border: `1px solid ${color.ink}`, background: color.ink, color: color.onPrimary, fontWeight: 600 };
 
 export function PickerPanel({
+  open = true,
   contentH,
   onClose,
   onCommitClose,
@@ -610,6 +612,7 @@ export function PickerPanel({
   view,
   onViewChange,
 }: {
+  open?: boolean;
   contentH: number;
   onClose: () => void;
   onCommitClose?: () => void;
@@ -625,6 +628,14 @@ export function PickerPanel({
   const configVersion = useConfigVersion();
   const { fullTree } = useTreeData();
   const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView, setMergeView } = useSlotUi();
+  const initialDisplayRef = useRef({ viewMode: state.viewMode, mergeView });
+  const prevOpenRef = useRef(open);
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      initialDisplayRef.current = { viewMode: state.viewMode, mergeView };
+    }
+    prevOpenRef.current = open;
+  }, [open, state.viewMode, mergeView]);
   const industry = state.industry;
   const countryCode = state.countryCode;
   const isAdmin = canEditConfig();
@@ -814,7 +825,13 @@ export function PickerPanel({
   ): Draft => {
     const { comps: rawComps, viaPrice } = multiCompsOf(sel, fallbackSet);
     const comps = filterMultiComps(selKey(sel), rawComps, exclMap);
-    return { main: { ...sel }, comps, src: viaPrice ? Object.fromEntries(comps.map((c) => [selKey(c), 'tier' as const])) : {} };
+    const fromBenchmark = !viaPrice && templateCardOf(sel) == null && rawComps.length > 0;
+    return {
+      main: { ...sel },
+      comps,
+      src: viaPrice ? Object.fromEntries(comps.map((c) => [selKey(c), 'tier' as const])) : {},
+      ...(fromBenchmark ? { matrixKeys: comps.map(selKey), acceptedMatrix: true } : {}),
+    };
   };
   const toggleMultiComp = (mainSel: ProductSelection, compSel: ProductSelection, checked: boolean): void => {
     const mainKey = selKey(mainSel);
@@ -918,8 +935,29 @@ export function PickerPanel({
       setCompPageSeq((n) => n + 1);
     }
   };
+  /** 统一的主品变更对标矩阵联动：autoBring 开启时直接带入并标记采纳；否则仅在存在未在草稿中的对标款时弹出确认浮窗 */
+  const maybeTriggerBenchmarkRecommend = (nextDraft: Draft): Draft => {
+    if (!nextDraft.main) {
+      setRecMode(null);
+      return nextDraft;
+    }
+    const newMatrix = groupsFromBenchmark([nextDraft.main], countryCode);
+    if (newMatrix.length === 0) {
+      setRecMode(null);
+      return nextDraft;
+    }
+    if (autoBring) {
+      setRecMode(null);
+      return applyRecsToDraft(nextDraft, newMatrix, new Set());
+    }
+    const hadAllNew = newMatrix.every((m) => nextDraft.comps.some((c) => selKey(c) === selKey(m)));
+    setRecMode(hadAllNew ? null : 'auto');
+    return nextDraft;
+  };
+
   const promoteMainInDraft = (sel: ProductSelection): void => {
-    setDraft((d) => promoteDraftMain(d, sel));
+    const next = maybeTriggerBenchmarkRecommend(promoteDraftMain(draft, sel));
+    setDraft(next);
     const mainBrand = brandOfModel(sel.modelId);
     if (effectiveMode === 'tier' && !multiMain) {
       setColBrands(tierColumnBrands(fullTree.map((b) => b.key), mainBrand, ownBrand()));
@@ -942,15 +980,8 @@ export function PickerPanel({
       setPendingMains((list) => (list.some((m) => selKey(m) === selKey(sel)) ? list : [...list, { ...sel }]));
       return;
     }
-    if (draft.main && selKey(draft.main) === selKey(sel)) return;
     const r = withDraftMain(draft, sel, countryCode);
-    const matrix = groupsFromBenchmark([sel], countryCode);
-    const brought = autoBring ? matrix : [];
-    const next: Draft = { ...r.draft, comps: [...r.draft.comps, ...brought.filter((m) => !r.draft.comps.some((c) => selKey(c) === selKey(m)))] };
-    setDraft(next);
-    // 选主品时如有对标矩阵配置且未勾选「自动」→ 立即动画弹出「对标竞品」确认浮窗
-    const nextRec = matrix.length > 0 && !autoBring;
-    setRecMode(nextRec ? 'auto' : null);
+    setDraft(maybeTriggerBenchmarkRecommend(r.draft));
   };
   /** 多选主品模式下勾 / 取消一个主品 */
   const toggleMain = (sel: ProductSelection): void => {
@@ -979,13 +1010,22 @@ export function PickerPanel({
           setRecMode(null);
         }
       } else {
-        setDraft((d) => {
-          const nextComps = d.comps.filter((c) => !keys.has(selKey(c)));
-          if (d.main && keys.has(selKey(d.main))) {
-            return { ...d, main: nextComps[0] ?? null, comps: nextComps.slice(1) };
+        const nextComps = draft.comps.filter((c) => !keys.has(selKey(c)));
+        if (draft.main && keys.has(selKey(draft.main))) {
+          const nextMain = nextComps[0] ?? null;
+          if (!nextMain) {
+            setDraft(emptyDraft());
+            setRecMode(null);
+          } else {
+            const r = withDraftMain({ ...draft, comps: nextComps }, nextMain, countryCode);
+            setDraft(maybeTriggerBenchmarkRecommend(r.draft));
           }
-          return { ...d, comps: nextComps };
-        });
+        } else {
+          setDraft((d) => {
+            const comps = d.comps.filter((c) => !keys.has(selKey(c)));
+            return { ...d, comps };
+          });
+        }
       }
       return;
     }
@@ -1021,7 +1061,21 @@ export function PickerPanel({
     }
     setDraft((d) => ({ ...d, comps: [...d.comps, ...dedup(sels, [d.main, ...d.comps])] }));
   };
-  const toggleComp = (sel: ProductSelection): void => setDraft((d) => toggleDraftComp(d, sel, countryCode));
+  const toggleComp = (sel: ProductSelection): void => {
+    const removingMain = !!draft.main && selKey(draft.main) === selKey(sel);
+    const next = toggleDraftComp(draft, sel, countryCode);
+    if (removingMain) {
+      setDraft(maybeTriggerBenchmarkRecommend(next));
+      if (next.main && effectiveMode === 'tier' && !multiMain) {
+        const mainBrand = brandOfModel(next.main.modelId);
+        setColBrands(tierColumnBrands(fullTree.map((b) => b.key), mainBrand, ownBrand()));
+        setCompPage(0);
+        setCompPageSeq((n) => n + 1);
+      }
+      return;
+    }
+    setDraft(next);
+  };
   const toggleProduct = (sel: ProductSelection): void => {
     if (!draft.main) {
       pickMain(sel);
@@ -1034,20 +1088,11 @@ export function PickerPanel({
   const swapConfig = (from: ProductSelection, to: ProductSelection): void => {
     if (!multiMain) {
       const isMain = !!draft.main && selKey(draft.main) === selKey(from);
-      const oldMatrix = isMain ? new Set(matrixKeysOf(from, countryCode)) : null;
-      const newMatrix = isMain ? groupsFromBenchmark([to], countryCode) : [];
-      const hadAllNew = newMatrix.length > 0 && newMatrix.every((m) => draft.comps.some((c) => selKey(c) === selKey(m)));
-      setDraft((d) => {
-        let next = swapDraftConfig(d, from, to);
-        if (isMain && autoBring && oldMatrix) {
-          const newSet = new Set(newMatrix.map(selKey));
-          const keptComps = next.comps.filter((c) => !oldMatrix.has(selKey(c)) || newSet.has(selKey(c)));
-          next = applyRecsToDraft({ ...next, comps: keptComps }, newMatrix, new Set());
-        }
-        return next;
-      });
-      if (isMain && !autoBring && newMatrix.length > 0 && !hadAllNew) {
-        setRecMode('auto');
+      const swapped = swapDraftConfig(draft, from, to, countryCode);
+      if (isMain && selKey(from) !== selKey(swapped.main ?? to)) {
+        setDraft(maybeTriggerBenchmarkRecommend(swapped));
+      } else {
+        setDraft(swapped);
       }
       return;
     }
@@ -1078,11 +1123,17 @@ export function PickerPanel({
       // 多选主品：每个各成一组；当前主品用草稿（含手动挑的竞品），其余各组只带各自的对标矩阵 / 模板 / 价格相近（扣除卡内取消勾选的）
       const mainsToCreate = pendingMains.length ? pendingMains : [currentMain];
       const groups = mainsToCreate.map((sel): MainProduct | null => {
-        if (selKey(sel) === selKey(currentMain)) return cardFromDraft(null, draft, countryCode);
+        if (selKey(sel) === selKey(currentMain)) return cardFromDraft(null, draft, countryCode, { autoBring });
         const { comps: rawComps, viaPrice } = compsForMulti(sel);
         const comps = filterMultiComps(selKey(sel), rawComps);
-        const d: Draft = { main: { ...sel }, comps, src: viaPrice ? Object.fromEntries(comps.map((c) => [selKey(c), 'tier' as const])) : {} };
-        return cardFromDraft(null, d, countryCode);
+        const fromBenchmark = !viaPrice && templateCardOf(sel) == null && rawComps.length > 0;
+        const d: Draft = {
+          main: { ...sel },
+          comps,
+          src: viaPrice ? Object.fromEntries(comps.map((c) => [selKey(c), 'tier' as const])) : {},
+          ...(fromBenchmark ? { matrixKeys: comps.map(selKey), acceptedMatrix: true } : {}),
+        };
+        return cardFromDraft(null, d, countryCode, { autoBring: autoBring || fromBenchmark });
       }).filter((g): g is MainProduct => g != null);
       if (!groups.length) return null;
       const nextMains = tidyMains([...baseMains, ...groups]);
@@ -1090,7 +1141,7 @@ export function PickerPanel({
       return { nextMains, undoLabel, revealed: true };
     }
     if (card) {
-      const updated = cardFromDraft(card, draft, countryCode);
+      const updated = cardFromDraft(card, draft, countryCode, { autoBring });
       if (!updated) return null;
       const nextMains = baseMains.map((c) => (c.id === card.id ? updated : c));
       return { nextMains, undoLabel: `已更新 ${modelNameOf(currentMain.modelId)}`, revealed: false, nextTargetId: updated.id };
@@ -1135,6 +1186,12 @@ export function PickerPanel({
     if (hasPendingChanges) {
       setStagedMains(liveMains);
       clearMainsUndo();
+    }
+    if (state.viewMode !== initialDisplayRef.current.viewMode) {
+      actions.setViewMode(initialDisplayRef.current.viewMode);
+    }
+    if (mergeView !== initialDisplayRef.current.mergeView) {
+      setMergeView(initialDisplayRef.current.mergeView);
     }
     onClose();
   };
@@ -1226,7 +1283,21 @@ export function PickerPanel({
         {/* 中段三件控件：面板宽 = 这一段内容的宽（2026-12-04 Eason：整个产品筛选器宽度收缩到刚好容纳顶部筛选空间；
             左上角「产业」二字去掉，分段器本身保留）。窄视口放不下时在这一段里裁切，右侧关闭按钮始终可见 */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 16, minWidth: 0, overflowX: 'auto', scrollbarWidth: 'none' }}>
-          <Segmented aria-label="产业" value={industry} onChange={(v) => actions.set({ industry: v as Industry })} options={industryOptions} size="small" />
+          <Segmented
+            aria-label="产业"
+            value={industry}
+            onChange={(v) => {
+              const nextInd = v as Industry;
+              if (nextInd === industry) return;
+              if (hasPendingChanges) {
+                prevLiveMainsSigRef.current = stagedMainsSig;
+                actions.setMains(stagedMains);
+              }
+              actions.set({ industry: nextInd });
+            }}
+            options={industryOptions}
+            size="small"
+          />
           {/* 显示（Eason 2026-12-01 深夜：合并分图依据 + 分列依据，头部太挤）：产品组 = 对标分图；品牌 = 分列；
               合并 = 一张合并图（2026-12-02：原顶行独立的「合并展示 / 恢复分图」按钮并入这一档）；
               同一个控件也放在主图左上角（DisplayBasisSwitch） */}

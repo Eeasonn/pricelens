@@ -27,6 +27,8 @@ export interface TableGroup {
   label?: string;
   /** 独立时间窗口模式下，本组自己的时间列 */
   buckets?: DetailBucket[];
+  /** 独立时间窗口（轴同步关）下，本组自身框选高亮的时间桶 id 集合 */
+  highlightBucketIds?: readonly string[];
 }
 
 /** 图例带组块（第一百二十三轮④）：与 TableGroup 同构 + 组序号——
@@ -70,8 +72,10 @@ export function groupSummaryByCards<T extends { key: string }>(items: T[], cardK
 /** 选择键 ↔ 系列 key 匹配：两者同为 `modelId__配置去空格`，相等即命中。
  *  （2026-12-01：南非月度期数后缀随册子口径退场，不再做前缀匹配） */
 export function seriesKeyMatches(seriesKey: string, selectionKey: string): boolean {
-  return seriesKey === selectionKey;
+  return seriesKey === selectionKey || seriesKey.startsWith(`${selectionKey}__sku:`);
 }
+
+const skuSignatureOf = (skuIds: readonly string[]): string => [...skuIds].sort().join('+');
 
 /** 按选择浮窗卡序把系列归组（第一百二十三轮④⑤，图例带与宽表共用的取数口）：
  *  每卡一组（id = 卡 id），组内 = 主品在前 + 对比按卡内序；所选系列在 series
@@ -84,6 +88,17 @@ export function groupsOfCards(cards: MainProduct[], series: Series[]): LegendGro
     const seen = new Set<string>();
     const pick = (sel: ProductSelection): void => {
       const base = seriesKeyOf(sel);
+      const selSig = sel.skuIds?.length ? skuSignatureOf(sel.skuIds) : '';
+      if (selSig) {
+        const exactSkuHit = series.find(
+          (s) => !seen.has(s.key) && seriesKeyMatches(s.key, base) && skuSignatureOf(s.skuIds) === selSig,
+        );
+        if (exactSkuHit) {
+          seen.add(exactSkuHit.key);
+          out.push(exactSkuHit);
+          return;
+        }
+      }
       const hit = byKey.get(base);
       if (hit) {
         if (!seen.has(hit.key)) {
@@ -96,12 +111,23 @@ export function groupsOfCards(cards: MainProduct[], series: Series[]): LegendGro
         if (!seen.has(s.key) && seriesKeyMatches(s.key, base)) {
           seen.add(s.key);
           out.push(s);
+          return;
         }
       }
     };
     if (card.main) pick(card.main);
     card.compares.forEach(pick);
-    return { id: card.id, ordinal: i + 1, mainKey: card.main ? seriesKeyOf(card.main) : null, series: out };
+    const finalMainKey = (() => {
+      if (!card.main) return null;
+      const base = seriesKeyOf(card.main);
+      const mainSig = card.main.skuIds?.length ? skuSignatureOf(card.main.skuIds) : '';
+      if (mainSig) {
+        const hit = out.find((s) => seriesKeyMatches(s.key, base) && skuSignatureOf(s.skuIds) === mainSig);
+        if (hit) return hit.key;
+      }
+      return base;
+    })();
+    return { id: card.id, ordinal: i + 1, mainKey: finalMainKey, series: out };
   });
 }
 

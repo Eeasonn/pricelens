@@ -1,7 +1,9 @@
 // 图表呈现切换（筛选栏下方那一行）：价格走势的两个子视图与量价走势。
 // 子视图跟「价格看板 / 量价看板」页面正交——切到量价再回来，仍停在上次的
 // 多产品对比或多平台对比。会话内保留，键与原先看板内页签同一份。
-import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
+import usePageViewState from './usePageViewState';
+import { writeUrlPatch } from './urlPatch';
 
 export type PriceSubview = 'products' | 'platforms';
 
@@ -15,11 +17,42 @@ const Ctx = createContext<ChartContentCtx>({
   setPriceSubview: () => {},
 });
 
+function readUrlSubview(): 'platforms' | null {
+  try {
+    return new URLSearchParams(window.location.search).get('sub') === 'platforms' ? 'platforms' : null;
+  } catch {
+    return null;
+  }
+}
+
 export function ChartContentProvider({ children }: { children: ReactNode }) {
-  const [platforms, setPlatforms] = useState<boolean>(false);
-  const setPriceSubview = useCallback((v: PriceSubview) => setPlatforms(v === 'platforms'), []);
+  const [storedSubview, setStoredSubview] = usePageViewState<'multi' | 'platforms'>(
+    'dashboard.priceSubview',
+    () => readUrlSubview() ?? 'multi',
+    (v): v is 'multi' | 'platforms' => v === 'multi' || v === 'platforms',
+  );
+  const initialUrlOverrideRef = useRef<'platforms' | null>(readUrlSubview());
+  useLayoutEffect(() => {
+    if (initialUrlOverrideRef.current === 'platforms' && storedSubview !== 'platforms') {
+      setStoredSubview('platforms');
+    }
+    initialUrlOverrideRef.current = null;
+  }, [storedSubview, setStoredSubview]);
+
+  const effective = initialUrlOverrideRef.current ?? storedSubview;
+  useEffect(() => {
+    writeUrlPatch({ sub: effective === 'platforms' ? 'platforms' : null });
+  }, [effective]);
+
+  const setPriceSubview = useCallback(
+    (v: PriceSubview) => {
+      initialUrlOverrideRef.current = null;
+      setStoredSubview(v === 'platforms' ? 'platforms' : 'multi');
+    },
+    [setStoredSubview],
+  );
   return (
-    <Ctx.Provider value={{ priceSubview: platforms ? 'platforms' : 'products', setPriceSubview }}>
+    <Ctx.Provider value={{ priceSubview: effective === 'platforms' ? 'platforms' : 'products', setPriceSubview }}>
       {children}
     </Ctx.Provider>
   );

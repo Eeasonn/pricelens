@@ -189,7 +189,7 @@ export const rangeRuler = {
   guide: color.mute, // 极值点拉到量尺的水平虚线
   band: 'rgba(0, 112, 243, 0.06)', // 选区带（selectAccent 6%）
   bandEdge: 'rgba(0, 112, 243, 0.38)', // 选区左右竖线（selectAccent 38%）
-  outside: 'rgba(255, 255, 255, 0.66)', // 选区外白幕
+  outside: 'rgba(255, 255, 255, 0.84)', // 选区外白幕（提升非区间区域透明压淡感，曲线仅保留约 16% 轮廓）
 } as const;
 
 /** 当前显示币种的代码（图层标注「价格 USD / 价格 RUB」用） */

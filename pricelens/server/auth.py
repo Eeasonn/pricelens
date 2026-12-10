@@ -29,6 +29,8 @@ import time
 from collections import Counter
 from datetime import datetime
 
+from storage import CsvStorage
+
 ITERATIONS = 200_000
 SESSION_TTL = 12 * 3600
 COOKIE = 'pl_session'
@@ -66,6 +68,19 @@ def _now_iso():
 
 def _hash(password, salt):
     return hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), bytes.fromhex(salt), ITERATIONS).hex()
+
+
+def _is_lock_busy(lk):
+    if lk is None:
+        return False
+    acq = getattr(lk, 'acquire', None)
+    if callable(acq):
+        if acq(blocking=False):
+            lk.release()
+            return False
+        return True
+    locked_fn = getattr(lk, 'locked', None)
+    return bool(locked_fn()) if callable(locked_fn) else False
 
 
 def ip_bucket(ip):
@@ -138,59 +153,52 @@ def make_account(username, password, role='admin', display_name='', disabled=Fal
 
 
 class Auth:
-    def __init__(self, data_dir, lan_mode=False):
+    def __init__(self, data_dir, lan_mode=False, storage=None):
         self.path = os.path.join(data_dir, 'accounts.json')
+        self.storage = storage or CsvStorage(data_dir)
         self.lan_mode = bool(lan_mode)
         self.generated_passwords = []
         self.sessions = {}
+        self._acct_cache = None
+        self._acct_ts = 0.0
         self._fail_attempts = {}  # (ip, username) -> [epoch_seconds, ...]
         self._inflight_fails = Counter()  # 锁外跑 PBKDF2 期间占住限流名额，防并发突发绕过
         self.lock = threading.Lock()
-        if not os.path.exists(self.path):
-            os.makedirs(data_dir, exist_ok=True)
+        if not self.storage.has_accounts():
+            if self.storage.mode == 'csv':
+                os.makedirs(data_dir, exist_ok=True)
             use_random = os.environ.get('PRICLENS_RANDOM_INIT_PASSWORD') == '1'
             seeded = []
             for u, p, r, dn in DEFAULT_ACCOUNTS:
                 if use_random:
                     pwd = secrets.token_urlsafe(9)
                     self.generated_passwords.append((u, r, pwd))
-                    seeded.append(make_account(u, pwd, r, dn, must_change_password=True))
+                    seeded.append(make_account(u, pwd, r, dn, must_change_password=False))
                 else:
-                    seeded.append(make_account(u, p, r, dn, must_change_password=self.lan_mode))
+                    seeded.append(make_account(u, p, r, dn, must_change_password=False))
             self._write(seeded)
 
+    @property
+    def _acct_cache_at(self):
+        return self._acct_ts
+
+    @_acct_cache_at.setter
+    def _acct_cache_at(self, val):
+        self._acct_ts = float(val)
+
     def _write(self, accounts):
-        import tempfile
-        parent = os.path.dirname(self.path) or '.'
-        fd, tmp = tempfile.mkstemp(dir=parent, suffix='.tmp')
-        try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                json.dump(accounts, f, ensure_ascii=False, indent=1)
-                f.flush()
-                os.fsync(f.fileno())
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, self.path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        self.storage.save_accounts(accounts)
+        self._acct_cache = {a['username']: a for a in accounts if isinstance(a, dict) and a.get('username')}
+        self._acct_ts = time.monotonic()
 
     def _accounts(self, strict=False):
-        if not os.path.exists(self.path):
-            return []
         try:
-            with open(self.path, encoding='utf-8') as f:
-                rows = json.load(f)
-        except (OSError, ValueError) as e:
-            if strict:
-                raise AuthError('accounts_corrupt', '账号配置文件损坏或不可读，拒绝覆盖写入', 500) from e
-            return []
-        if not isinstance(rows, list):
-            if strict:
-                raise AuthError('accounts_corrupt', '账号配置文件格式异常，拒绝覆盖写入', 500)
-            return []
+            rows = self.storage.load_accounts(strict=strict)
+        except ValueError as e:
+            msg = str(e)
+            if msg.startswith('accounts_corrupt:'):
+                raise AuthError('accounts_corrupt', msg.split(':', 1)[1], 500) from e
+            raise
         out = []
         for r in rows:
             norm = _normalize_account(r)
@@ -288,9 +296,12 @@ class Auth:
                 self._write(accounts)
                 token = secrets.token_urlsafe(32)
                 info = {'user': fresh['username'], 'role': fresh['role']}
-                if fresh.get('mustChangePassword'):
-                    info['mustChangePassword'] = True
-                self.sessions[token] = {**info, 'expires': now_ts + SESSION_TTL, 'createdAt': now_ts}
+                self.sessions[token] = {
+                    **info,
+                    'pwHash': fresh.get('hash', ''),
+                    'expires': now_ts + SESSION_TTL,
+                    'createdAt': now_ts,
+                }
             return token, info
         finally:
             with self.lock:
@@ -303,6 +314,44 @@ class Auth:
     def session(self, token):
         if not token:
             return None
+        now_ts = time.time()
+        now_mono = time.monotonic()
+        need_refresh = False
+        has_non_empty_cache = False
+        prev_ts = 0.0
+        with self.lock:
+            s = self.sessions.get(token)
+            if s is None:
+                return None
+            if s['expires'] < now_ts:
+                self.sessions.pop(token, None)
+                return None
+            has_non_empty_cache = isinstance(self._acct_cache, dict) and bool(self._acct_cache)
+            prev_ts = self._acct_ts
+            if self._acct_cache is None or (now_mono - self._acct_ts) > 5.0:
+                need_refresh = True
+
+        if need_refresh:
+            storage_lock = getattr(self.storage, '_lock', None)
+            if not (has_non_empty_cache and _is_lock_busy(storage_lock)):
+                loaded_map = None
+                try:
+                    raw_rows = self.storage.load_accounts(strict=True)
+                    parsed = {}
+                    for r in (raw_rows or ()):
+                        norm = _normalize_account(r)
+                        if norm is not None:
+                            parsed[norm['username']] = norm
+                    loaded_map = parsed
+                except Exception:
+                    loaded_map = None
+                if loaded_map is not None:
+                    refreshed_at = time.monotonic()
+                    with self.lock:
+                        if self._acct_ts <= prev_ts:
+                            self._acct_cache = loaded_map
+                            self._acct_ts = refreshed_at
+
         with self.lock:
             s = self.sessions.get(token)
             if s is None:
@@ -310,10 +359,16 @@ class Auth:
             if s['expires'] < time.time():
                 self.sessions.pop(token, None)
                 return None
-            out = {'user': s['user'], 'role': s['role']}
-            if s.get('mustChangePassword'):
-                out['mustChangePassword'] = True
-            return out
+            if isinstance(self._acct_cache, dict):
+                acct = self._acct_cache.get(s['user'])
+                if acct is None or acct.get('disabled'):
+                    self.sessions.pop(token, None)
+                    return None
+                if acct.get('hash') and s.get('pwHash') and acct['hash'] != s['pwHash']:
+                    self.sessions.pop(token, None)
+                    return None
+                s['role'] = acct['role']
+            return {'user': s['user'], 'role': s['role']}
 
     def logout(self, token):
         with self.lock:
@@ -337,10 +392,13 @@ class Auth:
             raise ValueError(f'密码长度不能少于 {MIN_PASSWORD_LEN} 位')
         if role not in ROLES:
             raise ValueError(f'未知角色：{role}')
-        new_acct = make_account(username, password, role=role, display_name=display_name, must_change_password=must_change_password)
+        clean_dn = str(display_name or '').strip()
+        if len(clean_dn) > 120:
+            raise ValueError('显示名称不能超过 120 个字符')
+        new_acct = make_account(username, password, role=role, display_name=clean_dn, must_change_password=must_change_password)
         with self.lock:
             accounts = self._accounts(strict=True)
-            if any(a['username'] == username for a in accounts):
+            if any(a['username'].lower() == username.lower() for a in accounts):
                 raise AuthError('duplicate', f'账号「{username}」已存在', 409)
             accounts.append(new_acct)
             self._write(accounts)
@@ -398,7 +456,10 @@ class Auth:
                 if new_disabled:
                     revoke = True
             if display_name is not None:
-                acct['displayName'] = str(display_name).strip()
+                clean_dn = str(display_name).strip()
+                if len(clean_dn) > 120:
+                    raise ValueError('显示名称不能超过 120 个字符')
+                acct['displayName'] = clean_dn
             if new_hash is not None:
                 acct['salt'] = new_salt
                 acct['hash'] = new_hash
@@ -461,24 +522,41 @@ class Auth:
             self._write(accounts)
             self._revoke_user_sessions_locked(username, except_token=keep_token)
             if keep_token and keep_token in self.sessions:
+                self.sessions[keep_token]['pwHash'] = new_hash
                 self.sessions[keep_token].pop('mustChangePassword', None)
         return True
 
 
-def token_from_cookie(header):
+def cookie_name_for_port(port=None):
+    try:
+        p = int(port) if port is not None else 0
+    except (TypeError, ValueError):
+        p = 0
+    return f'{COOKIE}_{p}' if p > 0 else COOKIE
+
+
+def token_from_cookie(header, port=None):
+    if not header:
+        return None
+    target = cookie_name_for_port(port)
+    fallback = None
     for part in (header or '').split(';'):
         k, _, v = part.strip().partition('=')
-        if k == COOKIE:
+        if k == target and v:
             return v
-    return None
+        if k == COOKIE and v and fallback is None:
+            fallback = v
+    return fallback
 
 
-def set_cookie(token, max_age=SESSION_TTL, secure=False):
-    """会话 Cookie。HTTPS 代理或启用 Secure 开关时附加 Secure；明文 HTTP 内网不强制以免浏览器拒存。"""
+def set_cookie(token, max_age=SESSION_TTL, secure=False, port=None):
+    """会话 Cookie。按端口分命名空间（防同主机双端口实例互相冲掉会话）；HTTPS 或启用 Secure 时附加 Secure。"""
+    cname = cookie_name_for_port(port)
     sec = '; Secure' if secure else ''
-    return f'{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{sec}'
+    return f'{cname}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{sec}'
 
 
-def clear_cookie(secure=False):
+def clear_cookie(secure=False, port=None):
+    cname = cookie_name_for_port(port)
     sec = '; Secure' if secure else ''
-    return f'{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{sec}'
+    return f'{cname}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{sec}'

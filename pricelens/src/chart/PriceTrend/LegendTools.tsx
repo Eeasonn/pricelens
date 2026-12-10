@@ -95,7 +95,12 @@ export default function LegendTools({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  useTopEscClose(open, () => setOpen(false));
+  const closeLegend = (): void => {
+    setOpen(false);
+    setQuery('');
+    onHover(null, null);
+  };
+  useTopEscClose(open, closeLegend);
 
   const uniqueSeries = useMemo(() => {
     const seen = new Set<string>();
@@ -243,12 +248,16 @@ export default function LegendTools({
           {meta.name ?? curveNameOf(s)}
           {meta.cfg ? <span style={{ color: color.mute }}> {meta.cfg}</span> : null}
         </span>
-        {rowBtn(`隔离 ${curveNameOf(s)}`, '只显示这一条折线，其余全部隐藏', <ScanOutlined style={{ fontSize: 11 }} />, () => isolate([s.key]))}
+        {rowBtn(`隔离 ${curveNameOf(s)}`, '只显示这一条折线，其余全部隐藏', <ScanOutlined style={{ fontSize: 11 }} />, () => {
+          onHover(null, null);
+          isolate([s.key]);
+        })}
         {rowBtn(
           hidden ? `显示 ${curveNameOf(s)}` : `隐藏 ${curveNameOf(s)}`,
           hidden ? '恢复显示该产品' : '隐藏该产品',
           hidden ? <EyeOutlined style={{ fontSize: 11 }} /> : <EyeInvisibleOutlined style={{ fontSize: 11 }} />,
           () => {
+            onHover(null, null);
             const next = new Set(hiddenKeys);
             if (hidden) next.delete(s.key);
             else next.add(s.key);
@@ -265,12 +274,9 @@ export default function LegendTools({
       <Popover
         trigger="click"
         open={open}
-        onOpenChange={(o) => {
-          setOpen(o);
-          if (!o) {
-            setQuery('');
-            onHover(null, null);
-          }
+        onOpenChange={(next) => {
+          if (!next) closeLegend();
+          else setOpen(true);
         }}
         placement="bottomRight"
         arrow={false}
@@ -358,6 +364,7 @@ export default function LegendTools({
                   className="lpl-pk-ghost"
                   disabled={matchCount === 0}
                   onClick={() => {
+                    onHover(null, null);
                     isolate(allMatchKeys);
                     if (usingSections && onUnhideCharts) {
                       const matched = new Set(allMatchKeys);
@@ -378,6 +385,7 @@ export default function LegendTools({
                 className="lpl-pk-ghost"
                 disabled={!hasHidden}
                 onClick={() => {
+                  onHover(null, null);
                   onSetHidden(new Set());
                   onShowAllCharts?.();
                 }}

@@ -32,8 +32,10 @@ export const ADMIN_BADGE_EVENT = 'lpl:admin-badges';
 export interface AdminBadgePatch {
   priceSpread?: number | null;
   benchUnpaired?: number | null;
+  refresh?: boolean;
 }
-export type AdminBadgeCounts = AdminBadgePatch;
+export type AdminBadgeDetail = AdminBadgePatch;
+export type AdminBadgeCounts = Pick<AdminBadgePatch, 'priceSpread' | 'benchUnpaired'>;
 export function emitAdminBadges(patch: AdminBadgePatch): void {
   try {
     window.dispatchEvent(new CustomEvent<AdminBadgePatch>(ADMIN_BADGE_EVENT, { detail: patch }));

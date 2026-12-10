@@ -238,39 +238,52 @@ class WritePipelineAuditTest(TempDataTest):
         self.assertEqual(leftover_tmp(self.dir), [])
 
     # F-07
+    @staticmethod
+    def _simulated_pack_failure_wrapper():
+        import pack_builder
+        real_fn = pack_builder.build_products_and_facts
+
+        def _wrapped(price_rows, *args, **kwargs):
+            if any((r.get('配置3') or '') == 'A-B' for r in price_rows):
+                raise ValueError('模拟打包失败：SKU 异常')
+            return real_fn(price_rows, *args, **kwargs)
+
+        return mock.patch.object(pack_builder, 'build_products_and_facts', side_effect=_wrapped)
+
     def test_repack_failure_after_write_keeps_data_and_old_pack_and_server_restarts(self):
         good_version = self.store.pack['tablesVersion']
         good_file = self.pack_file_bytes()
         a, b = conflict_pair()
         err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            out = self.store.apply('价格主表', [(2, a), (3, b)], reason='测试-SKU冲突')
-        # 数据已写入（磁盘与内存都是新的）
-        self.assertEqual(out['summary']['new'], 2)
-        self.assertEqual(len(T.load_table(self.dir, '价格主表')[1]), 29)
-        self.assertEqual(len(self.store.tables['价格主表']), 29)
-        # 接口如实返回：数据已写入，但数据包生成失败
-        self.assertIn('数据已写入', out['packError']['message'])
-        self.assertIn('SKU id 冲突', out['packError']['detail'])
-        self.assertIn('SKU id 冲突', err.getvalue())  # 完整堆栈只进 stderr
-        # 维持旧包（内存）+ 包的 meta 记下打包错误；generatedAt 不变，前端看门狗不会误判「包更新了」
-        self.assertEqual(self.store.pack['tablesVersion'], good_version)
-        self.assertIn('SKU id 冲突', self.store.pack['meta']['repackError']['message'])
-        self.assertEqual(self.store.pack_meta()['generatedAt'], json.loads(good_file)['generatedAt'])
-        # 磁盘上的 latest-pack.json 保持为最近一次成功打包的副本（服务器不读它，F-71）
-        self.assertEqual(self.pack_file_bytes(), good_file)
-        # 以前：坏行落盘后进程重启即抛 ValueError 起不来。现在照常起：表照常可读写，错误如实报出
-        with contextlib.redirect_stderr(io.StringIO()):
-            again = Store(self.dir)
-        self.assertTrue(again.has_tables())
-        self.assertEqual(len(again.tables['价格主表']), 29)
-        self.assertIsNone(again.pack)  # 没有可维持的内存旧包：/api/pack 404，前端回落内置数据
-        self.assertIn('SKU id 冲突', again.last_repack_error['message'])
-        self.assertEqual(self.pack_file_bytes(), good_file)
-        # 修掉冲突行后重打包恢复（表内容回到原样，所以 tablesVersion 也回到原值）
-        bad = [r['行ID'] for r in again.tables['价格主表'] if r['配置3'] or r['配置4']]
-        with contextlib.redirect_stderr(io.StringIO()):
-            fixed = again.apply('价格主表', [], deletes=bad, reason='修复')
+        with self._simulated_pack_failure_wrapper():
+            with contextlib.redirect_stderr(err):
+                out = self.store.apply('价格主表', [(2, a), (3, b)], reason='测试-打包异常')
+            # 数据已写入（磁盘与内存都是新的）
+            self.assertEqual(out['summary']['new'], 2)
+            self.assertEqual(len(T.load_table(self.dir, '价格主表')[1]), 29)
+            self.assertEqual(len(self.store.tables['价格主表']), 29)
+            # 接口如实返回：数据已写入，但数据包生成失败
+            self.assertIn('数据已写入', out['packError']['message'])
+            self.assertIn('模拟打包失败', out['packError']['detail'])
+            self.assertIn('模拟打包失败', err.getvalue())  # 完整堆栈只进 stderr
+            # 维持旧包（内存）+ 包的 meta 记下打包错误；generatedAt 不变，前端看门狗不会误判「包更新了」
+            self.assertEqual(self.store.pack['tablesVersion'], good_version)
+            self.assertIn('模拟打包失败', self.store.pack['meta']['repackError']['message'])
+            self.assertEqual(self.store.pack_meta()['generatedAt'], json.loads(good_file)['generatedAt'])
+            # 磁盘上的 latest-pack.json 保持为最近一次成功打包的副本（服务器不读它，F-71）
+            self.assertEqual(self.pack_file_bytes(), good_file)
+            # 以前：坏行落盘后进程重启即抛 ValueError 起不来。现在照常起：表照常可读写，错误如实报出
+            with contextlib.redirect_stderr(io.StringIO()):
+                again = Store(self.dir)
+            self.assertTrue(again.has_tables())
+            self.assertEqual(len(again.tables['价格主表']), 29)
+            self.assertIsNone(again.pack)  # 没有可维持的内存旧包：/api/pack 404，前端回落内置数据
+            self.assertIn('模拟打包失败', again.last_repack_error['message'])
+            self.assertEqual(self.pack_file_bytes(), good_file)
+            # 修掉触发失败的行后重打包恢复（表内容回到原样，所以 tablesVersion 也回到原值）
+            bad = [r['行ID'] for r in again.tables['价格主表'] if r['配置3'] or r['配置4']]
+            with contextlib.redirect_stderr(io.StringIO()):
+                fixed = again.apply('价格主表', [], deletes=bad, reason='修复')
         self.assertIsNone(fixed['packError'])
         self.assertIsNone(again.last_repack_error)
         self.assertNotIn('repackError', again.pack['meta'])
@@ -286,12 +299,13 @@ class WritePipelineAuditTest(TempDataTest):
         good_file = self.pack_file_bytes()
         a, b = conflict_pair()
         T.save_table(self.dir, '价格主表', PRICE_COLS, fixture_tables()['价格主表'] + [dict(a, 行ID='P0000028'), dict(b, 行ID='P0000029')])
-        with contextlib.redirect_stderr(io.StringIO()):
-            store = Store(self.dir)  # 以前：这里抛 ValueError('SKU id 冲突…')，服务器起不来
+        with self._simulated_pack_failure_wrapper():
+            with contextlib.redirect_stderr(io.StringIO()):
+                store = Store(self.dir)  # 以前：这里抛 ValueError，服务器起不来
         self.assertIsNone(store.pack)
         self.assertTrue(store.has_tables())
         self.assertEqual(len(store.tables['价格主表']), 29)
-        self.assertIn('SKU id 冲突', store.last_repack_error['message'])
+        self.assertIn('模拟打包失败', store.last_repack_error['message'])
         self.assertEqual(self.pack_file_bytes(), good_file)  # 落盘副本原样保留
         # 正常数据下不留错误
         self.assertIsNone(good.last_repack_error)

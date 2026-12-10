@@ -16,18 +16,18 @@ const ALL_INDUSTRIES: Industry[] = ['phone', 'tablet', 'wearable', 'audio', 'iot
 
 export const DEFAULT_DATA_SCOPE: DataScope = { countryCode: 'RU', industry: 'phone' };
 
-/** 国家启用（有事实行）且该国存在该产业的我司产品 */
+/** 国家启用（有事实行）且该国存在该产业的产品（含我司或竞品，兼容纯竞品国家/产业） */
 export function isDataScopeSupported(scope: DataScope): boolean {
   return (
     dimRegion.some((r) => r.country_code === scope.countryCode && r.enabled) &&
-    dimProduct.some((p) => p.is_own && p.industry === scope.industry && p.countries.includes(scope.countryCode))
+    dimProduct.some((p) => p.industry === scope.industry && p.countries.includes(scope.countryCode))
   );
 }
 
-/** 国家内有我司产品的产业列表（按固定顺序，覆盖全部 6 个产业） */
+/** 国家内有产品的产业列表（按固定顺序，覆盖全部 6 个产业） */
 export function industriesOfCountry(countryCode: string): Industry[] {
   const set = new Set<Industry>();
-  for (const p of dimProduct) if (p.is_own && p.countries.includes(countryCode)) set.add(p.industry);
+  for (const p of dimProduct) if (p.countries.includes(countryCode)) set.add(p.industry);
   return ALL_INDUSTRIES.filter((i) => set.has(i));
 }
 

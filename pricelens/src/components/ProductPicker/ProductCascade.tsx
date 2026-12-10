@@ -55,7 +55,7 @@ const VersionTag = ({ node }: { node: RomramNode }) => {
   const label = colorLabelOf(node, defaultColorSkuIds(node));
   if (!label) return null;
   return (
-    <span title={`版本 ${label}`} className="lpl-ellipsis" style={{ maxWidth: 96, height: 16, padding: '0 4px', border: `1px solid ${color.hairline}`, borderRadius: 4, fontSize: G.priceFont, lineHeight: '14px', color: color.mute, flexShrink: 0 }}>
+    <span title={`次级配置 ${label}`} className="lpl-ellipsis" style={{ maxWidth: 96, height: 16, padding: '0 4px', border: `1px solid ${color.hairline}`, borderRadius: 4, fontSize: G.priceFont, lineHeight: '14px', color: color.mute, flexShrink: 0 }}>
       {label}
     </span>
   );

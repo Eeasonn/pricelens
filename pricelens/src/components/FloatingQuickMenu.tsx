@@ -10,8 +10,10 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode 
 import { createPortal } from 'react-dom';
 import { App, Button, Modal } from 'antd';
 import { CodeOutlined, CopyOutlined, DatabaseOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
-import { canAccessAdmin, useRole } from '../access/role';
-import { color, fontSize, radius, selectSoft, selectSoftInk, space } from '../theme/tokens';
+import { canAccessAdmin, canEditConfig, useRole } from '../access/role';
+import { useAuthSession } from '../auth/session';
+import { useFilters } from '../state/FiltersContext';
+import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../theme/tokens';
 import './FloatingQuickMenu.css';
 
 type ActionId = 'fix' | 'dev' | 'data';
@@ -74,15 +76,32 @@ export default function FloatingQuickMenu({
   const [open, setOpen] = useState(false);
   const [contactKey, setContactKey] = useState<'dev' | 'data' | null>(null);
   const { message } = App.useApp();
+  const { state } = useFilters();
+  const session = useAuthSession();
   // 角色取响应式来源（useRole 订阅会话变化）：菜单展开期间会话被改写，点「纠错模式」时用的是当前角色，
   // 不是上一次渲染时读到的 localStorage（2026-12-04 审计修复 D-06）
-  const canFix = canAccessAdmin(useRole());
+  const role = useRole();
+  const canFix = canEditConfig(role) || (canAccessAdmin(role) && session?.mode === 'server');
+  const inPlacement = state.viewMode === 'columns' && state.columns.layout === 'placement';
+  const fixEligible = canFix && !inPlacement;
+  // 若管理员已展开菜单期间会话被降级为 viewer，保持本轮展开内的按钮挂载以便点击给出明确无权限提示；收起或初始只读时不渲染
+  const [hadFixOnOpen, setHadFixOnOpen] = useState(false);
+  const showFixOrb = fixEligible || (open && hadFixOnOpen);
+  const visibleActions = showFixOrb
+    ? ORB_ACTIONS
+    : [
+        { id: 'dev' as const, x: -38, y: -26, icon: <CodeOutlined style={{ fontSize: 13 }} aria-hidden /> },
+        { id: 'data' as const, x: -38, y: 26, icon: <DatabaseOutlined style={{ fontSize: 13 }} aria-hidden /> },
+      ];
 
   // 点外部自动收起
   useEffect(() => {
     if (!open) return undefined;
     const onPointerDown = (ev: PointerEvent): void => {
-      if (hostRef.current && !hostRef.current.contains(ev.target as Node)) setOpen(false);
+      if (hostRef.current && !hostRef.current.contains(ev.target as Node)) {
+        setOpen(false);
+        setHadFixOnOpen(false);
+      }
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
@@ -91,6 +110,7 @@ export default function FloatingQuickMenu({
   const closeMenu = (): void => {
     if (hostRef.current?.matches(':focus-within')) triggerRef.current?.focus();
     setOpen(false);
+    setHadFixOnOpen(false);
   };
 
   const handleAction = (id: ActionId): void => {
@@ -164,7 +184,7 @@ export default function FloatingQuickMenu({
         </defs>
         <g filter={`url(#${filterId})`}>
           <circle cx="0" cy="0" r="17" />
-          {ORB_ACTIONS.map((a) => (
+          {visibleActions.map((a) => (
             <circle key={a.id} className="lpl-mb-move" style={offsetStyle(a.x, a.y)} cx="0" cy="0" r="15" />
           ))}
         </g>
@@ -179,7 +199,13 @@ export default function FloatingQuickMenu({
         aria-label={open ? '收起快捷工具' : '展开快捷工具'}
         aria-controls={`${filterId}-actions`}
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() =>
+          setOpen((v) => {
+            const next = !v;
+            setHadFixOnOpen(next && fixEligible);
+            return next;
+          })
+        }
       >
         <span className="lpl-mb-plus" aria-hidden="true">
           <PlusOutlined style={{ fontSize: 14 }} />
@@ -197,7 +223,7 @@ export default function FloatingQuickMenu({
           if (ev.target === ev.currentTarget) closeMenu();
         }}
       >
-        {ORB_ACTIONS.map((a) => {
+        {visibleActions.map((a) => {
           const activeFix = a.id === 'fix' && fixMode;
           const actionLabel = labelOf(a.id);
           return (
@@ -206,7 +232,7 @@ export default function FloatingQuickMenu({
               type="button"
               className="lpl-mb-btn lpl-mb-move lpl-mb-action"
               data-testid={`floating-quick-${a.id}`}
-              style={{ ...offsetStyle(a.x, a.y), color: activeFix ? '#60a5fa' : '#ffffff' }}
+              style={{ ...offsetStyle(a.x, a.y), color: activeFix ? selectAccent : color.onPrimary }}
               title={actionLabel}
               aria-label={actionLabel}
               aria-pressed={a.id === 'fix' ? fixMode : undefined}

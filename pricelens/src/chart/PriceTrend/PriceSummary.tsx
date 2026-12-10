@@ -59,6 +59,7 @@ export default function PriceSummary({
   items,
   currency,
   granularity,
+  priceTypes,
   pointDate,
   stack,
   chrome = true,
@@ -68,6 +69,7 @@ export default function PriceSummary({
   items: PriceSummaryItem[];
   currency: CurrencyMode;
   granularity: Granularity;
+  priceTypes?: { discounted: boolean; rrp: boolean };
   /** 时点日期覆盖（第五十四轮追补①）：窗口末桶内最新周的三锚日（MM-DD）——
    *  月/季粒度的条目 xLabel 是 2026-10 / 2026Q4，不是「一天」；上层给到则恒显该日 */
   pointDate?: string | null;
@@ -82,6 +84,8 @@ export default function PriceSummary({
   mainKeys?: Set<string>;
 }) {
   if (items.length === 0) return null;
+  const rrpOnly = priceTypes != null && !priceTypes.discounted && priceTypes.rrp;
+  const showRrpSub = priceTypes == null || priceTypes.rrp;
   const asOf = items.find((it) => it.asOf != null)?.asOf ?? null;
 
   // 统一项模板（第三十五轮）：我司/竞品同款字号与信息结构；第四十六轮起每项
@@ -195,21 +199,38 @@ export default function PriceSummary({
           <span style={{ flex: '1 1 0', minWidth: 0 }} />
         </div>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginTop: 6 }}>
-          {/* 列序（第一百八十四轮，Eason）：RRP → 折后价 → 比率，与悬停小卡同序 */}
-          {it.rrp != null && (
-            /* RRP（2026-11-19 Eason：去删除线与灰字，正常正文黑） */
-            <span className="tnum" title="RRP（官方建议零售价）" style={{ fontSize: 11, lineHeight: '15px', color: color.body, whiteSpace: 'nowrap' }}>
-              {formatPrice(it.rrp, currency)}
-            </span>
+          {/* 列序（第一百八十四轮，Eason）：RRP → 折后价 → 比率，与悬停小卡同序；仅 RRP 模式主显 RRP，不出折后价与折扣率 */}
+          {rrpOnly ? (
+            <>
+              <span className="tnum" style={{ fontSize: 11, lineHeight: '15px', color: color.mute, whiteSpace: 'nowrap' }}>
+                RRP
+              </span>
+              <span
+                className="tnum"
+                title={it.rrp != null ? 'RRP（官方建议零售价）' : '该时点暂无 RRP'}
+                style={{ fontSize: 17, lineHeight: '22px', fontWeight: 700, color: it.rrp != null ? color.ink : color.hairlineStrong, whiteSpace: 'nowrap' }}
+              >
+                {formatPrice(it.rrp, currency)}
+              </span>
+            </>
+          ) : (
+            <>
+              {showRrpSub && it.rrp != null && (
+                /* RRP（2026-11-19 Eason：去删除线与灰字，正常正文黑） */
+                <span className="tnum" title="RRP（官方建议零售价）" style={{ fontSize: 11, lineHeight: '15px', color: color.body, whiteSpace: 'nowrap' }}>
+                  {formatPrice(it.rrp, currency)}
+                </span>
+              )}
+              <span
+                className="tnum"
+                title={it.price != null ? undefined : '该时点暂无价格'}
+                style={{ fontSize: 17, lineHeight: '22px', fontWeight: 700, color: it.price != null ? color.ink : color.hairlineStrong, whiteSpace: 'nowrap' }}
+              >
+                {formatPrice(it.price, currency)}
+              </span>
+              {showRrpSub && it.discount != null && <DiscountBadge discount={it.discount} />}
+            </>
           )}
-          <span
-            className="tnum"
-            title={it.price != null ? undefined : '该时点暂无价格'}
-            style={{ fontSize: 17, lineHeight: '22px', fontWeight: 700, color: it.price != null ? color.ink : color.hairlineStrong, whiteSpace: 'nowrap' }}
-          >
-            {formatPrice(it.price, currency)}
-          </span>
-          {it.discount != null && <DiscountBadge discount={it.discount} />}
           <span style={{ flex: '1 1 0', minWidth: 0 }} />
           {shopNode}
         </div>
@@ -249,22 +270,39 @@ export default function PriceSummary({
         <AsOfTag label={asOfLabelOf(it)} />
       </span>
       {Sep}
-      {/* 中区：价格信息（RRP → 现价 → 折扣率，第一百八十四轮改序与悬停小卡同序） */}
+      {/* 中区：价格信息（RRP → 现价 → 折扣率，第一百八十四轮改序与悬停小卡同序；仅 RRP 模式主显 RRP） */}
       <span style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-        {it.rrp != null && (
-          /* RRP（2026-11-19 Eason：去删除线与灰字，正常正文黑） */
-          <span className="tnum" title="RRP（官方建议零售价）" style={{ fontSize: 11, lineHeight: '15px', color: color.body, whiteSpace: 'nowrap' }}>
-            {formatPrice(it.rrp, currency)}
-          </span>
+        {rrpOnly ? (
+          <>
+            <span className="tnum" style={{ fontSize: 11, lineHeight: '15px', color: color.mute, whiteSpace: 'nowrap' }}>
+              RRP
+            </span>
+            <span
+              className="tnum"
+              title={it.rrp != null ? 'RRP（官方建议零售价）' : '该时点暂无 RRP'}
+              style={{ fontSize: 17, lineHeight: '22px', fontWeight: 700, color: it.rrp != null ? color.ink : color.hairlineStrong, whiteSpace: 'nowrap' }}
+            >
+              {formatPrice(it.rrp, currency)}
+            </span>
+          </>
+        ) : (
+          <>
+            {showRrpSub && it.rrp != null && (
+              /* RRP（2026-11-19 Eason：去删除线与灰字，正常正文黑） */
+              <span className="tnum" title="RRP（官方建议零售价）" style={{ fontSize: 11, lineHeight: '15px', color: color.body, whiteSpace: 'nowrap' }}>
+                {formatPrice(it.rrp, currency)}
+              </span>
+            )}
+            <span
+              className="tnum"
+              title={it.price != null ? undefined : '该时点暂无价格'}
+              style={{ fontSize: 17, lineHeight: '22px', fontWeight: 700, color: it.price != null ? color.ink : color.hairlineStrong, whiteSpace: 'nowrap' }}
+            >
+              {formatPrice(it.price, currency)}
+            </span>
+            {showRrpSub && it.discount != null && <DiscountBadge discount={it.discount} />}
+          </>
         )}
-        <span
-          className="tnum"
-          title={it.price != null ? undefined : '该时点暂无价格'}
-          style={{ fontSize: 17, lineHeight: '22px', fontWeight: 700, color: it.price != null ? color.ink : color.hairlineStrong, whiteSpace: 'nowrap' }}
-        >
-          {formatPrice(it.price, currency)}
-        </span>
-        {it.discount != null && <DiscountBadge discount={it.discount} />}
       </span>
       {Sep}
       {/* 右区：店铺链接（居右） */}

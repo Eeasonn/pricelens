@@ -1,0 +1,25 @@
+{
+  "name": "priceagent-prd-site",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "PriceAgent 1.0 Interactive Web PRD & State-Machine Specification",
+  "scripts": {
+    "dev": "vitepress dev docs",
+    "build": "vitepress build docs",
+    "preview": "vitepress preview docs",
+    "check:media": "node scripts/check_media_budget.mjs",
+    "capture": "python3 -X utf8 scripts/capture_prd_media.py"
+  },
+  "devDependencies": {
+    "markdown-it-mathjax3": "^4.3.2",
+    "mermaid": "^11.4.1",
+    "vitepress": "^1.6.3"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "allowScripts": {
+    "esbuild@0.21.5": true
+  }
+}

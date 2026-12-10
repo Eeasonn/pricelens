@@ -130,12 +130,14 @@ function SimilarProductRow({
   busy,
   onAdoptSimilar,
   onConfirmNewProduct,
+  onSetSeries,
 }: {
   sp: EntityCheckSimilarProduct;
   defaultSeries: string;
   busy: boolean;
   onAdoptSimilar?: (item: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate) => void;
   onConfirmNewProduct?: (item: EntityCheckSimilarProduct, series: string) => void;
+  onSetSeries?: (item: EntityCheckNewProduct, series: string, opts?: { skipPreview?: boolean }) => void;
 }) {
   const topCands = sp.candidates.slice(0, 3);
   const suggestedSeries = defaultSeries || (topCands[0]?.isGenerationSibling ? topCands[0]?.series : '') || '';
@@ -174,7 +176,7 @@ function SimilarProductRow({
             <StatusTag tone="warn">可能为相邻代际新品（非误拼）</StatusTag>
           )}
         </div>
-        {onConfirmNewProduct && (
+        {(onConfirmNewProduct || onSetSeries) && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
             <Input
               size="small"
@@ -184,16 +186,48 @@ function SimilarProductRow({
               aria-label={`系列 ${sp.rawModel}`}
               placeholder={`系列（如 ${topCands[0]?.series || sp.rawModel}）`}
               onChange={(e) => setSeriesVal(e.target.value)}
+              onBlur={(e) => {
+                const rel =
+                  e.relatedTarget instanceof HTMLElement
+                    ? (e.relatedTarget.closest('[data-testid]') as HTMLElement | null)?.dataset.testid
+                    : undefined;
+                if (rel === 'entity-confirm-new-product' || (rel && rel.startsWith('entity-adopt-similar'))) return;
+                const next = seriesVal.trim();
+                if (next !== (defaultSeries ?? '').trim()) {
+                  const skipPreview = rel === 'cleaner-wb-apply' || rel === 'raw-apply-clean';
+                  if (onSetSeries) {
+                    onSetSeries(
+                      { industry: sp.industry, brand: sp.brand, model: sp.rawModel, rowCount: sp.rowCount, sampleLines: sp.sampleLines },
+                      next,
+                      { skipPreview },
+                    );
+                  } else if (onConfirmNewProduct) {
+                    onConfirmNewProduct(sp, next || topCands[0]?.series || sp.rawModel);
+                  }
+                }
+              }}
+              onPressEnter={() => {
+                const next = seriesVal.trim() || topCands[0]?.series || sp.rawModel;
+                if (onConfirmNewProduct) onConfirmNewProduct(sp, next);
+                else if (onSetSeries) {
+                  onSetSeries(
+                    { industry: sp.industry, brand: sp.brand, model: sp.rawModel, rowCount: sp.rowCount, sampleLines: sp.sampleLines },
+                    next,
+                  );
+                }
+              }}
               style={{ width: 132 }}
             />
-            <Button
-              size="small"
-              disabled={busy}
-              data-testid="entity-confirm-new-product"
-              onClick={() => onConfirmNewProduct(sp, seriesVal.trim() || topCands[0]?.series || sp.rawModel)}
-            >
-              确认为全新产品
-            </Button>
+            {onConfirmNewProduct && (
+              <Button
+                size="small"
+                disabled={busy}
+                data-testid="entity-confirm-new-product"
+                onClick={() => onConfirmNewProduct(sp, seriesVal.trim() || topCands[0]?.series || sp.rawModel)}
+              >
+                确认为全新产品
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -277,7 +311,7 @@ function NewProductSeriesRow({
   np: EntityCheckNewProduct;
   savedSeries: string;
   busy: boolean;
-  onSetSeries?: (item: EntityCheckNewProduct, series: string) => void;
+  onSetSeries?: (item: EntityCheckNewProduct, series: string, opts?: { skipPreview?: boolean }) => void;
 }) {
   const [val, setVal] = useState(savedSeries);
   useEffect(() => {
@@ -318,19 +352,31 @@ function NewProductSeriesRow({
             aria-label={`新产品系列 ${np.model}`}
             placeholder={`系列（默认 ${np.model}）`}
             onChange={(e) => setVal(e.target.value)}
+            onBlur={(e) => {
+              const rel =
+                e.relatedTarget instanceof HTMLElement
+                  ? (e.relatedTarget.closest('[data-testid]') as HTMLElement | null)?.dataset.testid
+                  : undefined;
+              if (rel === 'entity-apply-series') return;
+              const next = val.trim();
+              if (next !== (savedSeries ?? '').trim()) {
+                const skipPreview = rel === 'cleaner-wb-apply' || rel === 'raw-apply-clean';
+                onSetSeries(np, next, { skipPreview });
+              }
+            }}
             onPressEnter={() => {
-              const trimmed = val.trim();
-              if (trimmed !== savedSeries) onSetSeries(np, trimmed);
+              const eff = val.trim() || np.model;
+              if (!np.confirmed || eff !== savedSeries) onSetSeries(np, eff);
             }}
             style={{ width: 120 }}
           />
           <Button
             size="small"
-            disabled={busy || val.trim() === savedSeries}
+            disabled={busy || (Boolean(np.confirmed) && (val.trim() || np.model) === savedSeries)}
             data-testid="entity-apply-series"
-            onClick={() => onSetSeries(np, val.trim())}
+            onClick={() => onSetSeries(np, val.trim() || np.model)}
           >
-            应用系列
+            {np.confirmed && (val.trim() || np.model) === savedSeries ? '已应用' : '应用系列'}
           </Button>
         </>
       )}
@@ -364,7 +410,7 @@ export function EntityReconciliationCard({
   entityCheck?: EntityCheckResult;
   onAdoptSimilar?: (item: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate) => void;
   onConfirmNewProduct?: (item: EntityCheckSimilarProduct, series: string) => void;
-  onSetSeries?: (item: EntityCheckNewProduct, series: string) => void;
+  onSetSeries?: (item: EntityCheckNewProduct, series: string, opts?: { skipPreview?: boolean }) => void;
   onResolveCountry?: (rawName: string, code: string, meta?: ResolvedCountryMeta) => void;
   onConfirmNewPlatform?: (item: EntityCheckNewPlatform) => void;
   countryMap?: RawCleanDecisions['countryMap'];
@@ -374,6 +420,7 @@ export function EntityReconciliationCard({
   busy?: boolean;
 }) {
   const [openCountryDecl, setOpenCountryDecl] = useState<string | null>(null);
+  const [showAllNewProducts, setShowAllNewProducts] = useState(false);
 
   if (!entityCheck || !hasAnyEntity(entityCheck)) return null;
   const { similarProducts, newProducts, newCountries, newPlatforms } = entityCheck;
@@ -421,6 +468,7 @@ export function EntityReconciliationCard({
                 busy={busy}
                 onAdoptSimilar={onAdoptSimilar}
                 onConfirmNewProduct={onConfirmNewProduct}
+                onSetSeries={onSetSeries}
               />
             );
           })}
@@ -492,7 +540,7 @@ export function EntityReconciliationCard({
                   <NewCountryInlineForm
                     initialCode={decl?.code ?? nc.code}
                     initialName={decl?.name ?? nc.rawName}
-                    initialRegion={decl?.region ?? ''}
+                    initialRegion={decl?.region ?? ((nc as { region?: string }).region || (nc.code === 'CN' ? '中国区' : ''))}
                     initialCurrency={decl?.currency ?? nc.currency}
                     disabled={busy}
                     submitTestId="entity-confirm-new-country"
@@ -515,7 +563,7 @@ export function EntityReconciliationCard({
             全新产品（{formatInt(newProducts.length)} 款，可直接维护所属系列）：
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-            {newProducts.slice(0, 16).map((np) => {
+            {(showAllNewProducts ? newProducts : newProducts.slice(0, 16)).map((np) => {
               const pKey = `${np.industry}|${np.brand}|${np.model}`;
               return (
                 <NewProductSeriesRow
@@ -528,7 +576,14 @@ export function EntityReconciliationCard({
               );
             })}
             {newProducts.length > 16 && (
-              <span style={{ fontSize: adminFont.note, color: color.mute }}>等共 {formatInt(newProducts.length)} 款</span>
+              <Button
+                size="small"
+                type="link"
+                style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
+                onClick={() => setShowAllNewProducts((v) => !v)}
+              >
+                {showAllNewProducts ? '收起' : `展开全部 ${formatInt(newProducts.length)} 款`}
+              </Button>
             )}
           </div>
         </div>

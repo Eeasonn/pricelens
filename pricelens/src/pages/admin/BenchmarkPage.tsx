@@ -507,6 +507,9 @@ export default function BenchmarkPage({
       setLeaveGuard(null);
       setReloadDirtyCheck(null);
       window.removeEventListener('beforeunload', onUnload);
+      if (editsRef.current.size > 0) {
+        emitAdminBadges({ refresh: true });
+      }
     };
   }, []);
 
@@ -909,6 +912,22 @@ export default function BenchmarkPage({
   }, [unitsBySeries, seriesFilter, pairFilter, query, hasAnyMapping]);
 
   const visibleUnits = useMemo(() => visibleGroups.flatMap((g) => g.units), [visibleGroups]);
+
+  // 切换系列 / 配对状态 / 搜索后自动剔除已不可见的勾选行，防止批量动作静默覆盖隐藏行
+  useEffect(() => {
+    if (loading) return;
+    const visibleKeys = new Set(visibleUnits.map((u) => u.unitKey));
+    setChecked((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (visibleKeys.has(k)) next.add(k);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [visibleUnits, loading]);
 
   const scopeUnits = useMemo(
     () => (seriesFilter ? unitsBySeries.seriesMap.get(seriesFilter) ?? [] : allUnits),

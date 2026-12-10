@@ -178,7 +178,7 @@ export async function login(username: string, password: string): Promise<LoginRe
         return { ok: false, error: b.error ?? '登录尝试过于频繁，请稍后再试' };
       }
       if (!res.ok) return { ok: false, error: `登录失败（服务器返回 ${res.status}）` };
-      const info = (await res.json()) as { user?: unknown; role?: unknown; mustChangePassword?: unknown };
+      const info = (await res.json()) as { user?: unknown; role?: unknown };
       if (typeof info.user !== 'string' || !isRole(info.role)) return { ok: false, error: '登录失败（服务器响应无效）' };
       return {
         ok: true,
@@ -186,7 +186,6 @@ export async function login(username: string, password: string): Promise<LoginRe
           user: info.user,
           role: info.role,
           mode: 'server',
-          mustChangePassword: info.mustChangePassword === true,
         }),
       };
     } catch (e) {
@@ -224,10 +223,9 @@ export async function recheckServerSession(): Promise<boolean> {
       return false;
     }
     if (res.ok) {
-      const info = (await res.json()) as { user?: unknown; role?: unknown; mustChangePassword?: unknown };
-      const mustChg = info.mustChangePassword === true;
-      if (typeof info.user === 'string' && isRole(info.role) && (info.user !== s.user || info.role !== s.role || mustChg !== Boolean(s.mustChangePassword))) {
-        startAuthSession(Date.now(), { user: info.user, role: info.role, mode: 'server', mustChangePassword: mustChg });
+      const info = (await res.json()) as { user?: unknown; role?: unknown };
+      if (typeof info.user === 'string' && isRole(info.role) && (info.user !== s.user || info.role !== s.role || s.mustChangePassword)) {
+        startAuthSession(Date.now(), { user: info.user, role: info.role, mode: 'server' });
       }
     }
   } catch {

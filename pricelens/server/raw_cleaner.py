@@ -4,11 +4,14 @@
 # 所有国家 / 产品 / 传播名 / 平台识别全部动态读取当前系统表（产品树 / 国家默认平台 / 价格主表）。
 # ============================================================
 import csv
+from decimal import Decimal, InvalidOperation
 import difflib
 import io
+import math
 import re
 import time
 import unicodedata
+import zipfile
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 
@@ -47,6 +50,10 @@ _EN_HEADER_ALIASES = {
     'country': '国家/地区',
     'country region': '国家/地区',
     'country/region': '国家/地区',
+    'country code': '国家编码',
+    'country name': '国家名',
+    'region': '区域',
+    'area': '区域',
     'currency': '货币',
     'exchange rate': '汇率',
     'fx': '汇率',
@@ -59,6 +66,15 @@ _EN_HEADER_ALIASES = {
     'model spec': '型号规格',
     'spec': '型号规格',
     'specs': '型号规格',
+    'config1': '配置1',
+    'config2': '配置2',
+    'config3': '配置3',
+    'config4': '配置4',
+    'network': '网络制式',
+    'network type': '网络制式',
+    'material': '材质',
+    'color': '颜色',
+    'colour': '颜色',
     'platform': '平台',
     'shop name': '店铺名称',
     'store name': '店铺名称',
@@ -145,8 +161,26 @@ _WEEK_6DIG_RE = re.compile(r'^\s*([0-9]{4})([0-9]{2})\s*$')
 _TIME_SUFFIX_RE = re.compile(r'(?:[\sT]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:\.[0-9]+)?(?:\s*(?:Z|[+-][0-9]{2}:?[0-9]{2}))?)\s*$', re.I)
 _EXCEL_SERIAL_RE = re.compile(r'^[0-9]{5}(?:\.[0-9]+)?$')
 _ASCII_INT_RE = re.compile(r'^[0-9]+$')
-_MEM_SPEC_RE = re.compile(r'(?<![A-Za-z0-9])([0-9]{1,3}\s*\+\s*[0-9]{1,4}\s*(?:GB|TB)|[0-9]{1,4}\s*(?:GB|TB))(?![A-Za-z0-9])', re.I)
+_THOUSAND_NUM_RE = re.compile(r'^[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?$')
+_EXCEL_ERR_SET = frozenset({
+    '#N/A', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#NULL!', '#GETTING_DATA', '#SPILL!', '#CALC!',
+})
+_VALID_RAM_SIZES = frozenset({1, 2, 3, 4, 6, 8, 10, 12, 16, 18, 20, 24, 32, 36, 48, 64, 96, 128})
+_MEM_COMBO_PLUS_RE = re.compile(
+    r'(?<![A-Za-z0-9])([0-9]{1,3})\s*(?:GB?|GO)?\s*(?:\+|\s+RAM\s*[/+]?\s*)\s*([0-9]{1,4})\s*(GB|TB|GO|TO|G|T)(?:\s*ROM)?(?![A-Za-z0-9])',
+    re.I,
+)
+_MEM_COMBO_SLASH_RE = re.compile(
+    r'(?<![A-Za-z0-9./])([0-9]{1,3})\s*(?:GB?|GO)?\s*/\s*([0-9]{2,4})\s*(GB|TB|GO|TO|G|T)(?![A-Za-z0-9])',
+    re.I,
+)
+_MEM_SINGLE_RE = re.compile(r'(?<![A-Za-z0-9+.])([0-9]{1,4})\s*(GB|TB|GO|TO|G|T)(?![A-Za-z0-9])', re.I)
 _WATCH_SPEC_RE = re.compile(r'(?<![0-9])([0-9]{2}(?:\.[0-9]+)?\s*mm)(?![A-Za-z0-9])', re.I)
+_TABLET_INCH_RE = re.compile(
+    r'(?<![A-Za-z0-9.])([0-9]{1,2}(?:\.[0-9]+)?)(?:[\s\-]*(?:英寸|吋|inch(?:es)?)|\s*(?:″|”|"|′|’|\'))(?![A-Za-z0-9])',
+    re.I,
+)
+_SUSPICIOUS_COLOR_RE = re.compile(r'[/+]|\d+\s*(?:GB|TB|mm|英寸|吋|"|\')', re.I)
 _PCT_STRIP_RE = re.compile(r'%+$')
 _MODEL_TOKEN_RE = re.compile(r'[a-z0-9+]+(?:\.[0-9]+)?|[\u4e00-\u9fff]+')
 _GEN_NUM_RE = re.compile(r'(?<![0-9.])([0-9]+)(?![0-9.]|mm\b|gb\b|tb\b|hz\b|mah\b|w\b)', re.I)
@@ -298,34 +332,75 @@ def is_generation_sibling(a_text, b_text):
         return True
     return False
 
+_CURRENCY_ALIASES = {
+    'rmb': 'CNY',
+    'cny': 'CNY',
+    '人民币': 'CNY',
+    '元': 'CNY',
+    '¥': 'CNY',
+    '￥': 'CNY',
+    'usd': 'USD',
+    '美元': 'USD',
+    '美金': 'USD',
+    '$': 'USD',
+    'eur': 'EUR',
+    '欧元': 'EUR',
+    '€': 'EUR',
+    'gbp': 'GBP',
+    '英镑': 'GBP',
+    '£': 'GBP',
+    'jpy': 'JPY',
+    '日元': 'JPY',
+    'hkd': 'HKD',
+    '港币': 'HKD',
+    'rub': 'RUB',
+    '卢布': 'RUB',
+    'aed': 'AED',
+    'sar': 'SAR',
+}
+
+
+def _normalize_currency(raw_ccy):
+    s = str(raw_ccy or '').strip()
+    if not s:
+        return ''
+    hit = _CURRENCY_ALIASES.get(s.lower()) or _CURRENCY_ALIASES.get(s)
+    return hit if hit else s.upper()
+
+
 _MATERIAL_RULES = (
-    (re.compile(r'钛金属|钛合金|titanium', re.I), '钛金属'),
-    (re.compile(r'不锈钢|stainless(?:\s+steel)?', re.I), '不锈钢'),
-    (re.compile(r'铝合金|铝金属|alumin(?:um|ium)', re.I), '铝合金'),
-    (re.compile(r'陶瓷|ceramic', re.I), '陶瓷'),
-    (re.compile(r'真皮|皮革|leather', re.I), '真皮'),
-    (re.compile(r'氟橡胶|硅胶|fluoroelastomer|silicone|rubber', re.I), '氟橡胶'),
-    (re.compile(r'聚合物|polymer', re.I), '聚合物'),
+    (re.compile(r'(?:钛金属|钛合金|钛表壳|titanium)(?:表壳|材质)?', re.I), '钛金属'),
+    (re.compile(r'(?:不锈钢|精钢|stainless(?:\s+steel)?)(?:表壳|材质)?', re.I), '不锈钢'),
+    (re.compile(r'(?:铝合金|铝金属|铝壳|alumin(?:um|ium))(?:表壳|材质)?', re.I), '铝合金'),
+    (re.compile(r'(?:陶瓷|ceramic)(?:表壳|材质)?', re.I), '陶瓷'),
+    (re.compile(r'(?:真皮|皮革|素皮|leather)(?:表带|材质)?', re.I), '真皮'),
+    (re.compile(r'(?:氟橡胶|硅胶|fluoroelastomer|silicone|rubber)(?:表带|材质)?', re.I), '氟橡胶'),
+    (re.compile(r'(?:聚合物|polymer)(?:表壳|材质)?', re.I), '聚合物'),
 )
 
 _MATERIAL_SYNONYMS = {
-    '钛金属': frozenset({'钛金属', '钛合金', 'titanium'}),
-    '不锈钢': frozenset({'不锈钢', 'stainless', 'stainlesssteel'}),
-    '铝合金': frozenset({'铝合金', '铝金属', 'aluminum', 'aluminium'}),
+    '钛金属': frozenset({'钛金属', '钛合金', '钛表壳', 'titanium'}),
+    '不锈钢': frozenset({'不锈钢', '精钢', 'stainless', 'stainlesssteel'}),
+    '铝合金': frozenset({'铝合金', '铝金属', '铝壳', 'aluminum', 'aluminium'}),
     '陶瓷': frozenset({'陶瓷', 'ceramic'}),
-    '真皮': frozenset({'真皮', '皮革', 'leather'}),
+    '真皮': frozenset({'真皮', '皮革', '素皮', 'leather'}),
     '氟橡胶': frozenset({'氟橡胶', '硅胶', 'fluoroelastomer', 'silicone', 'rubber'}),
     '聚合物': frozenset({'聚合物', 'polymer'}),
 }
 
 _TABLET_NET_RULES = (
-    (re.compile(r'(?<![A-Za-z0-9])(?:wi-?fi|wlan|无线)(?![A-Za-z0-9])', re.I), 'WiFi'),
-    (re.compile(r'(?<![A-Za-z0-9])(?:5g|4g|lte|cellular|蜂窝|插卡)(?![A-Za-z0-9])', re.I), '蜂窝'),
+    (re.compile(r'(?<![A-Za-z0-9])(?:(?:wi-?fi|wlan)\s*[+/&]\s*)?(?:5g|4g|lte|cellular|蜂窝网络|蜂窝|插卡|全网通)(?:版|网络)?(?![A-Za-z0-9])', re.I), '蜂窝'),
+    (re.compile(r'(?<![A-Za-z0-9])(?:wi-?fi|wlan|无线)(?:版|网络)?(?![A-Za-z0-9])', re.I), 'WiFi'),
+)
+
+_TABLET_SCREEN_RULES = (
+    (re.compile(r'柔光屏|柔光版|papermatte(?:\s+edition)?', re.I), '柔光屏'),
+    (re.compile(r'纳米玻璃|nano[\s-]*texture(?:\s+glass)?', re.I), '纳米玻璃'),
 )
 
 _WEARABLE_NET_RULES = (
-    (re.compile(r'(?<![A-Za-z0-9])(?:lte|esim|4g|5g|cellular|蜂窝)(?![A-Za-z0-9])', re.I), 'LTE'),
-    (re.compile(r'(?<![A-Za-z0-9])(?:bluetooth|bt|蓝牙)(?![A-Za-z0-9])', re.I), '蓝牙'),
+    (re.compile(r'(?<![A-Za-z0-9])(?:(?:gps|bt|bluetooth|蓝牙)\s*[+/&]\s*)?(?:lte|esim|4g|5g|cellular|蜂窝网络|蜂窝|全网通)(?:独立通信|独立通话|版|网络)?(?![A-Za-z0-9])', re.I), 'LTE'),
+    (re.compile(r'(?<![A-Za-z0-9])(?:bluetooth|bt|gps|蓝牙)(?:版|款)?(?![A-Za-z0-9])', re.I), '蓝牙'),
 )
 
 _GENERIC_NET_RULES = (
@@ -372,6 +447,61 @@ def _lookup_en_header(text):
     return _EN_HEADER_ALIASES.get(no_slash, '')
 
 
+_KNOWN_ZH_RAW_COLS = frozenset(
+    RAW_FULL_SIGNATURES
+    | set(_EN_HEADER_ALIASES.values())
+    | set(PRICE_TEMPLATE_COLUMNS)
+    | {
+        '国家', '地区', '国家名', '产业', '规格', '配置', '成交价', '折后价',
+        '划线价', '建议零售价', '折扣', '是否套装', '分期', '促销', '链接',
+        '商品链接', '截图', '原始店铺', '店铺', '店铺名', '周次', '周期',
+    }
+)
+
+
+def _clean_cell_val(val):
+    s = re.sub(r'[\r\n\t]+', ' ', str(val or '')).strip()
+    if not s or s.upper() in _EXCEL_ERR_SET:
+        return ''
+    return s
+
+
+def _parse_raw_float(val):
+    s = _clean_cell_val(val)
+    if not s:
+        return None
+    if _THOUSAND_NUM_RE.match(s):
+        s = s.replace(',', '')
+    return V.parse_float(s)
+
+
+def _fmt_price_num(val):
+    if val is None or not math.isfinite(val):
+        return ''
+    if abs(val - round(val)) < 1e-9 and abs(val) < 1e15:
+        return str(int(round(val)))
+    try:
+        d = Decimal(str(round(val, 6)))
+        s = format(d.normalize(), 'f')
+        return s.rstrip('0').rstrip('.') if '.' in s else s
+    except (InvalidOperation, ValueError):
+        return f'{val:.4f}'.rstrip('0').rstrip('.')
+
+
+def _fmt_fx_num(val):
+    if val is None or not math.isfinite(val) or val <= 0:
+        return ''
+    if abs(val - round(val)) < 1e-9 and abs(val) < 1e15:
+        return str(int(round(val)))
+    try:
+        prec = 10 if abs(val) < 1.0 else 6
+        d = Decimal(str(round(val, prec)))
+        s = format(d.normalize(), 'f')
+        return s.rstrip('0').rstrip('.') if '.' in s else s
+    except (InvalidOperation, ValueError):
+        return f'{val:.8f}'.rstrip('0').rstrip('.')
+
+
 def normalize_raw_header(header):
     """剥离中英文换行表头的第二行并统一空白，支持纯英文或英文在前的双语表头映射为标准中文语义列。"""
     text = str(header or '').strip()
@@ -384,10 +514,10 @@ def normalize_raw_header(header):
     mapped = _lookup_en_header(first)
     if mapped:
         return mapped
-    if first in RAW_FULL_SIGNATURES or not lines[1:]:
+    if first in _KNOWN_ZH_RAW_COLS or not lines[1:]:
         return first
     mapped2 = _lookup_en_header(lines[1])
-    return first if not mapped2 else first
+    return mapped2 or first
 
 
 def _decode_csv_text(data):
@@ -401,6 +531,8 @@ def _decode_csv_text(data):
 
 
 def _read_csv_raw(data):
+    if isinstance(data, (bytes, bytearray, memoryview)) and bytes(data[:4]) == getattr(xlsx_io, 'OLE2_XLS_MAGIC', b'\xd0\xcf\x11\xe0'):
+        raise ValueError('不支持旧版 .xls 二进制格式：请先用 Excel / WPS 另存为 .xlsx 或 .csv 后重新上传')
     text = _decode_csv_text(data)
     if text is None:
         raise ValueError('文件既不是 xlsx，也不是 UTF-8 / UTF-16 / GBK 编码的 csv')
@@ -580,14 +712,89 @@ def _live_spec_vocab(store_tables):
     }
 
 
+def _extract_tablet_size(spec_text):
+    """从平板型号规格串提取屏幕英寸数（6.0–18.0），规范为 N'（或 N.M'）并从待拆文本中剥离。"""
+    text = str(spec_text or '')
+    for m in _TABLET_INCH_RE.finditer(text):
+        num_str = m.group(1)
+        try:
+            val = float(num_str)
+        except ValueError:
+            continue
+        if 6.0 <= val <= 18.0:
+            clean_num = str(int(val)) if val.is_integer() else num_str.rstrip('0').rstrip('.')
+            stripped = re.sub(r'\s+', ' ', (text[:m.start()] + ' ' + text[m.end():])).strip()
+            return f"{clean_num}'", stripped
+    return '', text
+
+
+def _merge_tablet_size_into_model(model, size_token, brand, ind, exact_triple, tree_by_nk):
+    """按价格主表/产品树现网口径把平板屏幕尺寸并入型号名（优先精确命中产品树，已含尺寸则不重复追加）。"""
+    m_txt = str(model or '').strip()
+    if ind != '平板' or not m_txt or not size_token:
+        return m_txt, False
+    if _TABLET_INCH_RE.search(m_txt):
+        return m_txt, False
+    cand = f'{m_txt} {size_token}'
+    if exact_triple and (ind, brand, cand) in exact_triple:
+        return cand, True
+    if tree_by_nk:
+        hit = tree_by_nk.get((brand, V.nk(cand)))
+        if hit:
+            return hit, True
+    if exact_triple and (ind, brand, m_txt) in exact_triple:
+        return m_txt, False
+    bare = size_token.rstrip("'")
+    if bare:
+        if '.' in bare and re.search(rf'(?<![A-Za-z0-9.]){re.escape(bare)}(?![0-9.])', m_txt):
+            return m_txt, False
+        if re.search(rf'(?<![A-Za-z0-9.]){re.escape(bare)}(?:\s+20[0-9]{{2}})?\s*$', m_txt):
+            return m_txt, False
+    return cand, True
+
+
+def _norm_storage_unit(u):
+    u_up = str(u or '').strip().upper()
+    return 'TB' if u_up.startswith('T') else 'GB'
+
+
+def _extract_mem_spec(work):
+    """提取内存+存储或纯存储规格并归一为 <RAM>+<ROM><GB|TB> 或 <ROM><GB|TB>；严防 5G/4G 误判或 16GB+1TB 截断。"""
+    m = _MEM_COMBO_PLUS_RE.search(work)
+    if m:
+        ram_n, rom_n, unit = int(m.group(1)), int(m.group(2)), _norm_storage_unit(m.group(3))
+        if unit == 'TB' or rom_n >= 8:
+            rest = (work[:m.start()] + ' ' + work[m.end():]).strip()
+            return f'{ram_n}+{rom_n}{unit}', rest
+    for ms in _MEM_COMBO_SLASH_RE.finditer(work):
+        ram_n, rom_n, unit = int(ms.group(1)), int(ms.group(2)), _norm_storage_unit(ms.group(3))
+        if ram_n in _VALID_RAM_SIZES and (unit == 'TB' or rom_n >= 16):
+            rest = (work[:ms.start()] + ' ' + work[ms.end():]).strip()
+            return f'{ram_n}+{rom_n}{unit}', rest
+    for ms in _MEM_SINGLE_RE.finditer(work):
+        rom_n = int(ms.group(1))
+        raw_u = ms.group(2).upper()
+        if raw_u == 'G' and rom_n < 16:
+            continue
+        if raw_u == 'T' and rom_n not in (1, 2, 4, 8):
+            continue
+        unit = _norm_storage_unit(raw_u)
+        rest = (work[:ms.start()] + ' ' + work[ms.end():]).strip()
+        return f'{rom_n}{unit}', rest
+    return '', work
+
+
 def parse_spec_generic(spec, industry='', live_vocab=None, brand='', model=''):
-    """纯正则从合并「型号规格」文本拆解出标准配置列与颜色。传入 live_vocab 时自动对齐现网口径，零具体型号/品牌逻辑。"""
+    """纯正则从合并「型号规格（color_size）」文本拆解出标准配置1~4、网络制式、材质与颜色（仅写这几个字段，零具体型号/品牌逻辑）。"""
     text = re.sub(r'\s+', ' ', str(spec or '').strip())
-    out = {'配置1': '', '配置2': '', '网络制式': '', '材质': '', '颜色': ''}
+    out = {'配置1': '', '配置2': '', '配置3': '', '配置4': '', '网络制式': '', '材质': '', '颜色': ''}
     if not text:
         return out
 
     work = text
+
+    if industry == '平板':
+        _, work = _extract_tablet_size(work)
 
     def take(pattern):
         nonlocal work
@@ -598,22 +805,20 @@ def parse_spec_generic(spec, industry='', live_vocab=None, brand='', model=''):
         work = (work[:m.start()] + ' ' + work[m.end():]).strip()
         return val.strip()
 
-    mem = take(_MEM_SPEC_RE)
-    if mem:
-        mem = re.sub(r'\s+', '', mem).upper()
+    mem, work = _extract_mem_spec(work)
 
     watch_sz = take(_WATCH_SPEC_RE)
     if watch_sz:
         watch_sz = re.sub(r'\s+', '', watch_sz).lower()
 
     screen = ''
-    for token in ('柔光屏', '纳米玻璃'):
-        if token in work:
-            screen = token
-            work = work.replace(token, ' ', 1).strip()
+    for pat, canon in _TABLET_SCREEN_RULES:
+        if pat.search(work):
+            screen = canon
+            work = pat.sub(' ', work, count=1).strip()
             break
 
-    allow_net = (live_vocab is None) or (industry not in live_vocab['industries_seen']) or (industry in live_vocab['ind_uses_net'])
+    allow_net = True if live_vocab is None else (industry in ('穿戴', '平板'))
     net = ''
     if allow_net:
         net_rules = _TABLET_NET_RULES if industry == '平板' else _WEARABLE_NET_RULES if industry == '穿戴' else _GENERIC_NET_RULES
@@ -623,7 +828,7 @@ def parse_spec_generic(spec, industry='', live_vocab=None, brand='', model=''):
                 work = pat.sub(' ', work).strip()
                 break
 
-    allow_mat = (live_vocab is None) or (industry not in live_vocab['industries_seen']) or (industry in live_vocab['ind_uses_mat'])
+    allow_mat = True if live_vocab is None else (industry == '穿戴')
     material = ''
     if allow_mat:
         for pat, canon in _MATERIAL_RULES:
@@ -943,6 +1148,7 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
                 entry = new_countries.setdefault(gk, {
                     'code': raw_cc,
                     'rawName': raw_name,
+                    'region': (row.get('区域') or '').strip(),
                     'currency': raw_ccy,
                     'rowCount': 0,
                     'sampleLines': [],
@@ -1050,6 +1256,27 @@ def _normalize_crawl_date(raw):
     return None
 
 
+def _lookup_country_decision(dmap, raw_text, iso_rec=None):
+    if not dmap or not raw_text:
+        return None
+    cands = [raw_text, raw_text.upper()]
+    if iso_rec:
+        if iso_rec.get('code'):
+            cands.extend([iso_rec['code'], iso_rec['code'].upper()])
+        if iso_rec.get('name_zh'):
+            cands.append(iso_rec['name_zh'])
+        if iso_rec.get('name_en'):
+            cands.append(iso_rec['name_en'])
+    cand_nks = {V.nk(x) for x in cands if x and V.nk(x)}
+    for c in cands:
+        if c and c in dmap and isinstance(dmap[c], dict):
+            return dmap[c]
+    for k, v in dmap.items():
+        if isinstance(v, dict) and V.nk(k) in cand_nks:
+            return v
+    return None
+
+
 def _resolve_country_for_raw(raw_country, raw_ccy, by_code, by_name_nk, decisions):
     new_countries = (decisions or {}).get('newCountries')
     if new_countries is None:
@@ -1061,20 +1288,22 @@ def _resolve_country_for_raw(raw_country, raw_ccy, by_code, by_name_nk, decision
         cmap = {}
     elif not isinstance(cmap, dict):
         raise ValueError('decisions.countryMap 必须是对象')
-    raw_text = str(raw_country or '').strip()
-    declared_new = new_countries.get(raw_text) if raw_text else None
+    raw_text = _clean_cell_val(raw_country)
+    iso_pre = iso_countries.resolve_iso_country(raw_text) if raw_text else None
+    declared_new = _lookup_country_decision(new_countries, raw_text, iso_pre) if raw_text else None
     if isinstance(declared_new, dict):
-        code = str(declared_new.get('code') or '').strip().upper()
+        code = str(declared_new.get('code') or (iso_pre or {}).get('code') or '').strip().upper()
         if code:
             rec = by_code.get(code) or {}
             return {
                 'code': rec.get('code') or code,
-                'name': str(declared_new.get('name') or rec.get('name') or raw_text).strip(),
+                'name': str(declared_new.get('name') or rec.get('name') or (iso_pre or {}).get('name_zh') or raw_text).strip(),
                 'region': str(declared_new.get('region') or rec.get('region') or '').strip(),
-                'currency': str(declared_new.get('currency') or rec.get('currency') or raw_ccy or '').strip(),
+                'currency': str(declared_new.get('currency') or rec.get('currency') or raw_ccy or (iso_pre or {}).get('currency') or '').strip(),
                 'is_new': code not in by_code,
+                'explicitConfirmed': True,
             }
-    mapped = cmap.get(raw_text) if raw_text else None
+    mapped = _lookup_country_decision(cmap, raw_text, iso_pre) if raw_text else None
     if isinstance(mapped, dict):
         code = str(mapped.get('code') or '').strip()
         if code:
@@ -1085,6 +1314,7 @@ def _resolve_country_for_raw(raw_country, raw_ccy, by_code, by_name_nk, decision
                 'region': str(mapped.get('region') or rec.get('region') or '').strip(),
                 'currency': str(mapped.get('currency') or rec.get('currency') or raw_ccy or '').strip(),
                 'is_new': code.upper() not in by_code,
+                'explicitConfirmed': code.upper() not in by_code,
             }
     if not raw_text:
         return None
@@ -1095,7 +1325,7 @@ def _resolve_country_for_raw(raw_country, raw_ccy, by_code, by_name_nk, decision
     if rec:
         return {**rec, 'is_new': False}
     # P2-5: ISO 3166-1 alpha-2/3 与英文全名 / 中文国名对照
-    iso = iso_countries.resolve_iso_country(raw_text)
+    iso = iso_pre
     if iso:
         code = iso['code'].upper()
         if code in by_code:
@@ -1106,8 +1336,8 @@ def _resolve_country_for_raw(raw_country, raw_ccy, by_code, by_name_nk, decision
         return {
             'code': iso['code'],
             'name': iso.get('name_zh') or raw_text,
-            'region': '',
-            'currency': str(raw_ccy or iso.get('currency') or '').strip(),
+            'region': iso.get('region') or '',
+            'currency': _normalize_currency(raw_ccy or iso.get('currency') or ''),
             'is_new': True,
             'isoMatched': True,
         }
@@ -1149,10 +1379,10 @@ def _price_rows_equal(new_row, old_row):
 
 
 def _clean_discount(raw_val, local_num, rrp_num):
-    txt = str(raw_val or '').strip()
+    txt = _clean_cell_val(raw_val)
     if txt:
         stripped = _PCT_STRIP_RE.sub('', txt).strip()
-        num = V.parse_float(stripped)
+        num = _parse_raw_float(stripped)
         if num is not None:
             rate = (num / 100.0) if ('%' in txt or abs(num) > 1.0) else num
             if 0 < rate <= 1.0 and (rrp_num is None or local_num is None or local_num <= rrp_num):
@@ -1246,6 +1476,11 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
         model_map = {}
     elif not isinstance(model_map, dict):
         raise ValueError('decisions.modelMap 必须是对象')
+    spec_map = decisions.get('specMap')
+    if spec_map is None:
+        spec_map = {}
+    elif not isinstance(spec_map, dict):
+        raise ValueError('decisions.specMap 必须是对象')
     series_map = decisions.get('seriesMap')
     if series_map is None:
         series_map = {}
@@ -1303,8 +1538,8 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
         if prefer_href and line_no is not None:
             url = (hrefs.get(line_no, {}) or {}).get(raw_c)
             if url:
-                return str(url).strip()
-        return str(r.get(raw_c) or '').strip()
+                return _clean_cell_val(url)
+        return _clean_cell_val(r.get(raw_c))
 
     cleaned_with_line = []
     review_rows = []
@@ -1313,13 +1548,84 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
         auto_declare_new
         or bool(confirmed_new_set)
         or bool(new_countries_map)
+        or bool(decisions.get('countryMap'))
         or bool(series_map)
         or bool(confirmed_plat_set)
     )
     known_brands = catalogs.get('brands') or set()
+    tree_by_nk_early = catalogs.get('tree_by_nk') or {}
+
+    def _upper_brand_key(key_str):
+        parts = str(key_str or '').strip().split('|')
+        if len(parts) >= 2:
+            if parts[0] in INDUSTRIES and len(parts) >= 3:
+                parts[1] = parts[1].strip().upper()
+            else:
+                parts[0] = parts[0].strip().upper()
+        return '|'.join(parts)
+
+    norm_model_map = {}
+    for mk, mv in model_map.items():
+        mks = str(mk or '').strip()
+        if mks:
+            norm_model_map[mks] = mv
+            norm_model_map.setdefault(_upper_brand_key(mks), mv)
+
+    norm_series_map = {}
+    for srk, srv in series_map.items():
+        srks = str(srk or '').strip()
+        if srks and str(srv or '').strip():
+            norm_series_map[srks] = str(srv).strip()
+            norm_series_map.setdefault(_upper_brand_key(srks), str(srv).strip())
+
+    norm_confirmed_new = set(confirmed_new_set)
+    for cnk in list(confirmed_new_set):
+        norm_confirmed_new.add(_upper_brand_key(cnk))
+
+    norm_spec_map = {}
+    for sk, sv in spec_map.items():
+        if isinstance(sv, dict):
+            ks = str(sk or '').strip()
+            if ks:
+                norm_spec_map[ks] = sv
+                norm_spec_map.setdefault(_upper_brand_key(ks), sv)
+                parts = ks.split('|')
+                if len(parts) >= 2:
+                    parts[-1] = re.sub(r'\s+', ' ', parts[-1].strip())
+                    joined = '|'.join(parts)
+                    norm_spec_map.setdefault(joined, sv)
+                    norm_spec_map.setdefault(_upper_brand_key(joined), sv)
+
+    def _lookup_spec_override(ind_v, brand_v, raw_b, model_v, raw_m, spec_v):
+        if not norm_spec_map:
+            return None
+        s_clean = re.sub(r'\s+', ' ', str(spec_v or '').strip())
+        b_cands = []
+        for x in (brand_v, raw_b, str(brand_v or '').upper(), str(raw_b or '').upper()):
+            if x and x not in b_cands:
+                b_cands.append(x)
+        for bv in b_cands:
+            for mv in (raw_m, model_v):
+                if not mv:
+                    continue
+                for sv in (spec_v, s_clean):
+                    for k in (f'{ind_v}|{bv}|{mv}|{sv}', f'{bv}|{mv}|{sv}'):
+                        if k in norm_spec_map:
+                            return norm_spec_map[k]
+        return None
+
+    def _lookup_model_override(ind_v, brand_v, raw_b, m_cand):
+        if not norm_model_map or not m_cand:
+            return None
+        for bv in (brand_v, raw_b, str(brand_v or '').upper(), str(raw_b or '').upper()):
+            if bv:
+                for mk in (f'{ind_v}|{bv}|{m_cand}', f'{bv}|{m_cand}'):
+                    if mk in norm_model_map:
+                        return norm_model_map[mk]
+        return norm_model_map.get(m_cand)
 
     # P0-2 / P0-3：首轮预扫描 ①从本币价÷美元价反推按币种的基准汇率中位数（完全覆盖源汇率列方向混杂），
-    # ②扫描型号 nk 变体（含对照产品树与批内自冲突），供 autoFixVariants 一键规范。
+    # ②平板从 color_size 提取屏幕尺寸并归入型号名，再扫描型号 nk 变体供 autoFixVariants 一键规范。
     _report('clean', 0.3, '正在计算汇率基准与型号变体…')
     derived_fx_by_ccy = defaultdict(list)
     batch_variant_counts = defaultdict(Counter)
@@ -1335,23 +1641,49 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
             or cell(raw_r, '地区')
             or cell(raw_r, '国家名')
         )
-        raw_ccy = cell(raw_r, '货币') or cell(raw_r, '币种')
+        raw_ccy = _normalize_currency(cell(raw_r, '货币') or cell(raw_r, '币种'))
         country_info = _resolve_country_for_raw(raw_country, raw_ccy, by_code, by_name_nk, decisions)
         raw_ind = cell(raw_r, '品类') or cell(raw_r, '产业')
         ind = _normalize_industry(raw_ind)
         raw_brand = cell(raw_r, '品牌')
         brand = normalize_brand_alias(raw_brand, known_brands)
-        model = cell(raw_r, '型号')
-        mapped_model = None
-        for mk in (f'{ind}|{brand}|{model}', f'{ind}|{raw_brand}|{model}', f'{brand}|{model}', f'{raw_brand}|{model}', model):
-            if mk in model_map:
-                mapped_model = model_map[mk]
-                break
-        if isinstance(mapped_model, dict):
-            brand = normalize_brand_alias(str(mapped_model.get('brand') or brand).strip(), known_brands)
-            model = str(mapped_model.get('model') or model).strip()
-        elif isinstance(mapped_model, str) and mapped_model.strip():
-            model = mapped_model.strip()
+        raw_model = cell(raw_r, '型号')
+        spec_raw = cell(raw_r, '型号规格') or cell(raw_r, '规格') or cell(raw_r, '配置')
+        model = raw_model
+        tablet_size_merged = False
+
+        spec_override = _lookup_spec_override(ind, brand, raw_brand, model, raw_model, spec_raw)
+        has_explicit_spec_model = False
+        if spec_override:
+            ov_b = str(spec_override.get('brand') or '').strip()
+            ov_m = str(spec_override.get('model') or '').strip()
+            if ov_b:
+                brand = normalize_brand_alias(ov_b, known_brands)
+            if ov_m:
+                model = ov_m
+                has_explicit_spec_model = True
+
+        pre_mapped = None if has_explicit_spec_model else _lookup_model_override(ind, brand, raw_brand, raw_model)
+        if isinstance(pre_mapped, dict):
+            brand = normalize_brand_alias(str(pre_mapped.get('brand') or brand).strip(), known_brands)
+            model = str(pre_mapped.get('model') or model).strip()
+        elif isinstance(pre_mapped, str) and pre_mapped.strip():
+            model = pre_mapped.strip()
+
+        if not has_explicit_spec_model and ind == '平板' and spec_raw:
+            tablet_sz, _ = _extract_tablet_size(spec_raw)
+            if tablet_sz:
+                model, tablet_size_merged = _merge_tablet_size_into_model(
+                    model, tablet_sz, brand, ind, exact_triple, tree_by_nk_early,
+                )
+
+        if not has_explicit_spec_model and pre_mapped is None and model != raw_model:
+            post_mapped = _lookup_model_override(ind, brand, raw_brand, model)
+            if isinstance(post_mapped, dict):
+                brand = normalize_brand_alias(str(post_mapped.get('brand') or brand).strip(), known_brands)
+                model = str(post_mapped.get('model') or model).strip()
+            elif isinstance(post_mapped, str) and post_mapped.strip():
+                model = post_mapped.strip()
 
         cat_cinfo = (catalogs.get('country_info') or {}).get(country_info['code']) if country_info else {}
         ccy = (
@@ -1361,15 +1693,15 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
         ).strip()
 
         price_raw = cell(raw_r, '平台成交价-本币') or cell(raw_r, '平台成交价') or cell(raw_r, '成交价') or cell(raw_r, '折后价')
-        price_val = V.parse_float(price_raw)
+        price_val = _parse_raw_float(price_raw)
         price_usd_raw = cell(raw_r, '平台成交价-美元') or cell(raw_r, '平台成交价(美元)')
-        price_usd_val = V.parse_float(price_usd_raw)
+        price_usd_val = _parse_raw_float(price_usd_raw)
         rrp_raw = cell(raw_r, '平台建议零售价-本币') or cell(raw_r, '平台划线价') or cell(raw_r, '划线价') or cell(raw_r, '建议零售价')
-        rrp_val = V.parse_float(rrp_raw)
+        rrp_val = _parse_raw_float(rrp_raw)
         rrp_usd_raw = cell(raw_r, '平台建议零售价-美元') or cell(raw_r, '平台划线价(美元)')
-        rrp_usd_val = V.parse_float(rrp_usd_raw)
+        rrp_usd_val = _parse_raw_float(rrp_usd_raw)
         fx_raw = cell(raw_r, '汇率') or cell(raw_r, '汇率(本币/美元)')
-        src_fx = V.parse_float(fx_raw)
+        src_fx = _parse_raw_float(fx_raw)
 
         derived_fx = None
         if price_val is not None and price_val > 0 and price_usd_val is not None and price_usd_val > 0:
@@ -1381,15 +1713,16 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
 
         if brand and model and (brand, model) not in exact_pair:
             bnk = (brand, V.nk(model))
-            if bnk[1] and bnk not in (catalogs.get('tree_by_nk') or {}):
+            if bnk[1] and bnk not in tree_by_nk_early:
                 batch_variant_counts[bnk][model] += 1
                 if ind and bnk not in batch_ind_by_bnk:
                     batch_ind_by_bnk[bnk] = ind
 
         parsed_cache.append((
             line_no, raw_r, raw_country, raw_ccy, country_info, cat_cinfo, ccy,
-            raw_ind, ind, raw_brand, brand, model,
+            raw_ind, ind, raw_brand, brand, raw_model, model,
             price_raw, price_val, rrp_raw, rrp_val, fx_raw, src_fx, derived_fx,
+            spec_raw, tablet_size_merged, spec_override,
         ))
 
     file_fx_median = {ccy: V.median(vals) for ccy, vals in derived_fx_by_ccy.items() if vals}
@@ -1407,7 +1740,7 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
     variant_cand_map = {}  # (brand, fromModel) -> {'industry', 'brand', 'fromModel', 'toModel', 'count', 'source'}
     tree_by_nk = catalogs.get('tree_by_nk') or {}
     for item in parsed_cache:
-        _, _, _, _, _, _, _, _, ind, _, brand, model, *_ = item
+        _, _, _, _, _, _, _, _, ind, _, brand, _, model, *_ = item
         if not brand or not model or (brand, model) in exact_pair:
             continue
         bnk = (brand, V.nk(model))
@@ -1445,6 +1778,10 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
     week_conflict_samples = []
     fx_derived_count = 0
     fx_inverted_count = 0
+    trace_by_line = {}
+
+    def _compact_dict(d):
+        return {k: v for k, v in d.items() if v is not None and v != ''}
 
     total_items = max(1, len(parsed_cache))
     for idx_item, item in enumerate(parsed_cache):
@@ -1452,8 +1789,9 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
             _report('clean', 0.35 + 0.45 * (idx_item / total_items), f'已清洗 {idx_item:,} / {total_items:,} 行…')
         (
             line_no, raw_r, raw_country, raw_ccy, country_info, cat_cinfo, ccy,
-            raw_ind, ind, raw_brand, brand, model,
+            raw_ind, ind, raw_brand, brand, raw_model, model,
             price_raw, price_val, rrp_raw, rrp_val, fx_raw, src_fx, derived_fx,
+            spec_raw, tablet_size_merged, spec_override,
         ) = item
 
         if auto_fix_variants and (brand, model) in variant_lookup:
@@ -1480,34 +1818,62 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
             week = _normalize_week(week_raw, crawl_date)
 
         series_val = cell(raw_r, '系列')
-        spec_raw = cell(raw_r, '型号规格') or cell(raw_r, '规格') or cell(raw_r, '配置')
         parsed_spec = parse_spec_generic(spec_raw, ind, live_vocab=live_vocab, brand=brand, model=model)
-        if not parsed_spec['颜色']:
-            raw_color = cell(raw_r, '颜色')
-            if raw_color:
-                parsed_spec['颜色'] = raw_color
+        # 严格保留原始表显式字段：color_size 仅补充清洗到 配置1~4 / 网络制式 / 材质（以及未显式给出颜色时的颜色兜底）
+        for explicit_col in ('配置1', '配置2', '配置3', '配置4', '网络制式', '材质'):
+            explicit_v = cell(raw_r, explicit_col)
+            if explicit_v and not parsed_spec.get(explicit_col):
+                parsed_spec[explicit_col] = explicit_v
+        raw_color = cell(raw_r, '颜色')
+        if raw_color:
+            parsed_spec['颜色'] = raw_color
+        if spec_override:
+            for fk, col_k in (
+                ('config1', '配置1'),
+                ('config2', '配置2'),
+                ('config3', '配置3'),
+                ('config4', '配置4'),
+                ('net', '网络制式'),
+                ('mat', '材质'),
+                ('color', '颜色'),
+            ):
+                if fk in spec_override:
+                    ov = str(spec_override.get(fk) or '').strip()
+                    if ov in ('-', '(清空)'):
+                        parsed_spec[col_k] = ''
+                    elif ov:
+                        parsed_spec[col_k] = ov
 
-        platform = cell(raw_r, '平台')
+        raw_platform_val = cell(raw_r, '平台')
+        platform = raw_platform_val
         if platform:
             canon_plat = (catalogs.get('platform_by_nk') or {}).get(V.nk(platform))
             if canon_plat:
                 platform = canon_plat
         # 第 1 项（2026-12-07）：店铺优先取原始店铺列，其次才兜底「显示店铺名称」（平台分类字段）
-        store_name = (
+        raw_store_primary = (
             cell(raw_r, '原始店铺名称')
             or cell(raw_r, '店铺名称')
             or cell(raw_r, '原始店铺')
             or cell(raw_r, '店铺')
             or cell(raw_r, '店铺名')
-            or cell(raw_r, '显示店铺名称')
         )
+        raw_store_display = cell(raw_r, '显示店铺名称')
+        store_name = raw_store_primary or raw_store_display
 
-        # P0-2：汇率优先从本币价 ÷ 美元价推导；无美元价时回退源汇率并用中位数校验是否倒挂
-        ref_med = file_fx_median.get(ccy) or cat_fx_median.get(ccy)
+        # P0-2：汇率优先从本币价 ÷ 美元价推导（若推导汇率偏离基准 >50% 且源汇率在 ±35% 内，说明源美元价填错，回退源汇率）
+        ref_med = cat_fx_median.get(ccy) or file_fx_median.get(ccy)
         fx_val = None
-        if derived_fx is not None and derived_fx > 0:
+        fx_derived_row = False
+        fx_fixed_row = False
+        use_derived = derived_fx is not None and derived_fx > 0
+        if use_derived and ref_med and ref_med > 0 and abs(derived_fx - ref_med) / ref_med > 0.5 and src_fx is not None and src_fx > 0:
+            if abs(src_fx - ref_med) / ref_med <= 0.35 or abs((1.0 / src_fx) - ref_med) / ref_med <= 0.35:
+                use_derived = False
+        if use_derived:
             fx_val = derived_fx
             fx_derived_count += 1
+            fx_derived_row = True
         elif src_fx is not None and src_fx > 0:
             if ref_med and ref_med > 0:
                 if abs(src_fx - ref_med) / ref_med > 0.5:
@@ -1515,6 +1881,7 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
                     if abs(inv - ref_med) / ref_med <= 0.35:
                         fx_val = inv
                         fx_inverted_count += 1
+                        fx_fixed_row = True
                     else:
                         fx_val = src_fx
                 else:
@@ -1523,11 +1890,15 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
                 fx_val = src_fx
         elif ref_med and ref_med > 0:
             fx_val = ref_med
+            fx_fixed_row = True
 
         disc_raw = cell(raw_r, '平台实际折扣率') or cell(raw_r, '平台显示折扣率') or cell(raw_r, '折扣率') or cell(raw_r, '折扣')
         bundle = _normalize_bundle(cell(raw_r, '是否组合销售') or cell(raw_r, '是否套装'))
-        installment = clean_offer_text(cell(raw_r, '分期付款') or cell(raw_r, '分期'))
-        promo = clean_offer_text(cell(raw_r, '促销政策') or cell(raw_r, '促销权益') or cell(raw_r, '促销'))
+        installment_raw = cell(raw_r, '分期付款') or cell(raw_r, '分期')
+        installment = clean_offer_text(installment_raw)
+        promo_raw = cell(raw_r, '促销政策') or cell(raw_r, '促销权益') or cell(raw_r, '促销')
+        promo = clean_offer_text(promo_raw)
+        raw_url_text = cell(raw_r, '网址链接') or cell(raw_r, '链接') or cell(raw_r, '商品链接')
         url = (
             cell(raw_r, '网址链接', line_no=line_no, prefer_href=True)
             or cell(raw_r, '链接', line_no=line_no, prefer_href=True)
@@ -1538,6 +1909,59 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
         screenshot = cell(raw_r, '截图命名') or cell(raw_r, '截图')
         batch = cell(raw_r, '版本') or '1'
         ver_note = cell(raw_r, '版本说明')
+
+        price_usd_raw = cell(raw_r, '平台成交价-美元') or cell(raw_r, '平台成交价(美元)')
+        disc_cleaned = _clean_discount(disc_raw, price_val, rrp_val) if (price_val is not None and price_val > 0) else ''
+        price_usd_cleaned = f'{price_val / fx_val:.2f}' if (price_val is not None and price_val > 0 and fx_val is not None and fx_val > 0) else ''
+        fx_cleaned = _fmt_fx_num(fx_val) if (fx_val is not None and fx_val > 0) else ''
+
+        row_transforms = []
+        spec_parts_count = sum(1 for k in ('配置1', '配置2', '网络制式', '材质', '颜色') if parsed_spec[k])
+        if spec_raw and (spec_parts_count > 1 or (parsed_spec['配置1'] and parsed_spec['配置1'] != spec_raw) or any(parsed_spec[k] for k in ('配置2', '网络制式', '材质', '颜色'))):
+            row_transforms.append('规格拆分')
+        if (brand and raw_brand and brand != raw_brand) or (model and raw_model and model != raw_model):
+            row_transforms.append('型号统一')
+        if tablet_size_merged:
+            row_transforms.append('平板尺寸归入型号')
+        if spec_override:
+            row_transforms.append('确认映射命中')
+        if country_info is not None and (country_info['code'] != raw_country or (raw_ccy and ccy and raw_ccy != ccy)):
+            row_transforms.append('国家映射')
+        if week and week != week_raw:
+            row_transforms.append('周次对齐')
+        if fx_derived_row:
+            row_transforms.append('汇率推算')
+        if fx_fixed_row:
+            row_transforms.append('汇率纠偏')
+        if disc_cleaned and disc_cleaned != disc_raw:
+            row_transforms.append('折扣补算')
+        if price_usd_cleaned and price_usd_cleaned != price_usd_raw:
+            row_transforms.append('美元折算')
+        if url and url != raw_url_text:
+            row_transforms.append('链接提取')
+        if store_name and ((raw_store_display and store_name != raw_store_display) or (raw_store_primary and raw_store_primary != cell(raw_r, '店铺'))):
+            row_transforms.append('店铺识别')
+
+        before_snap = _compact_dict({
+            '时间周期': week_raw,
+            '采集日期': crawl_raw,
+            '国家/地区': raw_country,
+            '货币': raw_ccy,
+            '汇率': fx_raw,
+            '品类': raw_ind,
+            '品牌': raw_brand,
+            '型号': raw_model,
+            '型号规格': spec_raw,
+            '平台': raw_platform_val,
+            '店铺': raw_store_primary or raw_store_display,
+            '显示店铺': raw_store_display if (raw_store_display and raw_store_display != store_name) else '',
+            '平台成交价': price_raw,
+            '平台划线价': rrp_raw,
+            '折扣率': disc_raw,
+            '分期': installment_raw,
+            '促销': promo_raw,
+            '链接': raw_url_text,
+        })
 
         issues = []
         if country_info is None:
@@ -1573,15 +1997,46 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
                 '国家/地区': raw_country,
                 '货币': raw_ccy,
                 '品类': raw_ind,
+                '规范产业': ind,
                 '品牌': brand,
                 '型号': model,
+                '原始型号': raw_model,
                 '型号规格': spec_raw,
                 '平台': platform,
                 '平台成交价': price_raw,
                 '汇率': fx_raw,
             })
+            trace_by_line[line_no] = {
+                'line': line_no,
+                'outcome': 'review',
+                'action': 'review',
+                'before': before_snap,
+                'after': _compact_dict({
+                    '周': week,
+                    '采集日期': crawl_date,
+                    '国家编码': country_info['code'] if country_info else '',
+                    '币种': ccy,
+                    '汇率(本币/美元)': fx_cleaned,
+                    '产业': ind,
+                    '品牌': brand,
+                    '型号': model,
+                    '配置1': parsed_spec['配置1'],
+                    '配置2': parsed_spec['配置2'],
+                    '网络制式': parsed_spec['网络制式'],
+                    '材质': parsed_spec['材质'],
+                    '颜色': parsed_spec['颜色'],
+                    '平台': platform,
+                    '店铺': store_name,
+                    '平台成交价': _fmt_price_num(price_val) if (price_val is not None and price_val > 0) else '',
+                    '链接': url,
+                }),
+                'transforms': row_transforms,
+                'issues': list(issues),
+                'suggestions': [],
+            }
             continue
 
+        raw_region_val = cell(raw_r, '区域') or cell(raw_r, '大区')
         row_obj = {c: '' for c in out_cols}
         row_obj.update({
             '行ID': '',
@@ -1592,25 +2047,25 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
             '采集日期': crawl_date,
             '国家编码': country_info['code'],
             '国家名': country_info.get('name') or (cat_cinfo or {}).get('国家名') or raw_country,
-            '区域': country_info.get('region') or (cat_cinfo or {}).get('区域') or '',
+            '区域': raw_region_val or country_info.get('region') or (cat_cinfo or {}).get('区域') or '',
             '币种': ccy,
-            '汇率(本币/美元)': f'{fx_val:.8g}' if abs(fx_val) < 1e6 else f'{fx_val:g}',
+            '汇率(本币/美元)': fx_cleaned,
             '产业': ind,
             '品牌': brand,
             '型号': model,
             '配置1': parsed_spec['配置1'],
             '配置2': parsed_spec['配置2'],
-            '配置3': '',
-            '配置4': '',
+            '配置3': parsed_spec['配置3'],
+            '配置4': parsed_spec['配置4'],
             '网络制式': parsed_spec['网络制式'],
             '材质': parsed_spec['材质'],
             '颜色': parsed_spec['颜色'],
             '平台': platform,
             '店铺': store_name,
-            '平台成交价': f'{price_val:g}',
-            '平台划线价': f'{rrp_val:g}' if (rrp_val is not None and rrp_val > 0) else '',
-            '折扣率': _clean_discount(disc_raw, price_val, rrp_val),
-            '平台成交价(美元)': f'{price_val / fx_val:.2f}',
+            '平台成交价': _fmt_price_num(price_val),
+            '平台划线价': _fmt_price_num(rrp_val) if (rrp_val is not None and rrp_val > 0) else '',
+            '折扣率': disc_cleaned,
+            '平台成交价(美元)': price_usd_cleaned,
             '平台划线价(美元)': f'{rrp_val / fx_val:.2f}' if (rrp_val is not None and rrp_val > 0) else '',
             '是否套装': bundle,
             '分期': installment,
@@ -1618,11 +2073,21 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
             '链接': url,
             '截图': screenshot,
         })
-        if need_extra_cols or has_iso_new_auto:
+        if need_extra_cols or has_iso_new_auto or country_info.get('explicitConfirmed'):
             is_new_model = (ind, brand, model) not in exact_triple
-            model_keys = (f'{ind}|{brand}|{model}', f'{ind}|{raw_brand}|{model}', f'{brand}|{model}', f'{raw_brand}|{model}', model)
-            series_override = next((str(series_map[k]).strip() for k in model_keys if k in series_map and str(series_map[k]).strip()), '')
-            is_confirmed_model = any(k in confirmed_new_set for k in model_keys)
+            b_up = brand.upper()
+            rb_up = raw_brand.upper()
+            model_keys = []
+            for m_k in (model, raw_model):
+                if not m_k:
+                    continue
+                for b_k in (brand, b_up, raw_brand, rb_up):
+                    if b_k:
+                        model_keys.append(f'{ind}|{b_k}|{m_k}')
+                        model_keys.append(f'{b_k}|{m_k}')
+                model_keys.append(m_k)
+            series_override = next((norm_series_map[k] for k in model_keys if k in norm_series_map), '')
+            is_confirmed_model = any(k in norm_confirmed_new for k in model_keys)
             if auto_declare_new or is_confirmed_model or bool(series_override):
                 row_obj['新增型号'] = '是' if is_new_model else ''
                 row_obj['系列'] = (series_override or series_val or (model if is_new_model else '')).strip()
@@ -1632,9 +2097,44 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
             )
             if auto_declare_new or is_confirmed_plat:
                 row_obj['新增平台'] = '是' if platform not in known_platforms else ''
-            if auto_declare_new or (country_info.get('is_new') and not country_info.get('isoMatched')):
+            if auto_declare_new or country_info.get('explicitConfirmed') or (country_info.get('is_new') and not country_info.get('isoMatched')):
                 row_obj['新增国家'] = '是' if country_info.get('is_new') else ''
         cleaned_with_line.append((line_no, row_obj))
+        trace_by_line[line_no] = {
+            'line': line_no,
+            'outcome': 'clean',
+            'action': 'new',
+            'before': before_snap,
+            'after': _compact_dict({
+                '周': row_obj['周'],
+                '采集日期': row_obj['采集日期'],
+                '国家编码': row_obj['国家编码'],
+                '国家名': row_obj['国家名'],
+                '币种': row_obj['币种'],
+                '汇率(本币/美元)': row_obj['汇率(本币/美元)'],
+                '产业': row_obj['产业'],
+                '品牌': row_obj['品牌'],
+                '型号': row_obj['型号'],
+                '配置1': row_obj['配置1'],
+                '配置2': row_obj['配置2'],
+                '网络制式': row_obj['网络制式'],
+                '材质': row_obj['材质'],
+                '颜色': row_obj['颜色'],
+                '平台': row_obj['平台'],
+                '店铺': row_obj['店铺'],
+                '平台成交价': row_obj['平台成交价'],
+                '平台划线价': row_obj['平台划线价'],
+                '折扣率': row_obj['折扣率'],
+                '平台成交价(美元)': row_obj['平台成交价(美元)'],
+                '是否套装': row_obj['是否套装'],
+                '分期': row_obj['分期'],
+                '促销权益': row_obj['促销权益'],
+                '链接': row_obj['链接'],
+            }),
+            'transforms': row_transforms,
+            'issues': [],
+            'suggestions': [],
+        }
 
     # P2-4：文件内按业务键去重（支持 last / first / review；价同与价异分开统计并保留冲突样例）
     dedup_groups = defaultdict(list)
@@ -1677,6 +2177,10 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
                     '平台成交价': r.get('平台成交价', ''),
                     '汇率': r.get('汇率(本币/美元)', ''),
                 })
+                if ln in trace_by_line:
+                    trace_by_line[ln]['outcome'] = 'review'
+                    trace_by_line[ln]['action'] = 'review'
+                    trace_by_line[ln]['issues'] = [f'文件内业务键重复且成交价不一致（{summary_txt}）']
             if len(duplicate_samples) < 20:
                 duplicate_samples.append({
                     'lines': [x[0] for x in grp[:6]],
@@ -1691,6 +2195,11 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
             continue
         kept = grp[0] if dup_policy == 'first' else grp[-1]
         deduped_with_line.append(kept)
+        for ln, _ in grp:
+            if ln != kept[0] and ln in trace_by_line:
+                trace_by_line[ln]['outcome'] = 'duplicate_dropped'
+                trace_by_line[ln]['action'] = 'dedup'
+                trace_by_line[ln]['issues'] = [f'同业务键重复（保留第 {kept[0]} 行）']
         if not all_same_price and len(duplicate_samples) < 20:
             duplicate_samples.append({
                 'lines': [x[0] for x in grp[:6]],
@@ -1717,6 +2226,7 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
     skipped_existing = 0
     upsert_with_line = []
     all_cleaned_with_line = []
+    replace_trusted_groups = set()
 
     for line_no, row_obj in deduped_with_line:
         ek = tables.row_key_of('价格主表', row_obj)
@@ -1725,41 +2235,56 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
         if update_mode == 'replace':
             if ex is None:
                 inserted_new += 1
+                row_action = 'new'
             elif _price_rows_equal(row_copy, ex):
                 unchanged_existing += 1
+                row_action = 'unchanged'
             else:
                 updated_existing += 1
+                row_action = 'update'
             row_copy['行ID'] = ''
+            if ex is not None and (ex.get('采信') or '').strip() == '是':
+                cgk = tables.candidate_group_key_of(row_copy)
+                if cgk not in replace_trusted_groups:
+                    row_copy['采信'] = '是'
+                    replace_trusted_groups.add(cgk)
             all_cleaned_with_line.append((line_no, row_copy))
             upsert_with_line.append((line_no, row_copy))
         elif update_mode == 'append_only':
             if ex is not None:
                 skipped_existing += 1
+                row_action = 'skip'
                 row_copy['行ID'] = (ex.get('行ID') or '').strip()
                 row_copy['采信'] = (ex.get('采信') or '').strip()
                 all_cleaned_with_line.append((line_no, row_copy))
             else:
                 inserted_new += 1
+                row_action = 'new'
                 row_copy['行ID'] = ''
                 all_cleaned_with_line.append((line_no, row_copy))
                 upsert_with_line.append((line_no, row_copy))
         else:  # 'incremental'
             if ex is None:
                 inserted_new += 1
+                row_action = 'new'
                 row_copy['行ID'] = ''
                 all_cleaned_with_line.append((line_no, row_copy))
                 upsert_with_line.append((line_no, row_copy))
             elif _price_rows_equal(row_copy, ex):
                 unchanged_existing += 1
+                row_action = 'unchanged'
                 row_copy['行ID'] = (ex.get('行ID') or '').strip()
                 row_copy['采信'] = (ex.get('采信') or '').strip()
                 all_cleaned_with_line.append((line_no, row_copy))
             else:
                 updated_existing += 1
+                row_action = 'update'
                 row_copy['行ID'] = (ex.get('行ID') or '').strip()
                 row_copy['采信'] = (ex.get('采信') or '').strip()
                 all_cleaned_with_line.append((line_no, row_copy))
                 upsert_with_line.append((line_no, row_copy))
+        if line_no in trace_by_line:
+            trace_by_line[line_no]['action'] = row_action
 
     incremental_summary = {
         'totalCleaned': len(all_cleaned_with_line),
@@ -1784,7 +2309,26 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
         store_tables,
         confirmed_new_models=confirmed_new_set,
     )
+    raw_by_line = {
+        item[0]: {'rawModel': item[11], 'rawSpec': item[20]}
+        for item in parsed_cache
+    }
+    spec_anomalies = collect_spec_anomalies(all_cleaned_with_line, raw_by_line, entity_check)
+    dimension_audit = build_dimension_audit(all_cleaned_with_line, store_tables, update_mode=update_mode)
     t_clean = time.monotonic() - t0 - t_parse
+    comparison_rows = [trace_by_line[ln] for ln in sorted(trace_by_line)]
+    transform_stats = Counter()
+    for tr in comparison_rows:
+        for tag in tr.get('transforms') or ():
+            transform_stats[tag] += 1
+    comparison_summary = {
+        'totalRows': len(comparison_rows),
+        'cleanCount': sum(1 for r in comparison_rows if r['outcome'] == 'clean'),
+        'errorCount': 0,
+        'reviewCount': sum(1 for r in comparison_rows if r['outcome'] == 'review'),
+        'duplicateDroppedCount': sum(1 for r in comparison_rows if r['outcome'] == 'duplicate_dropped'),
+        'transformedCount': sum(1 for r in comparison_rows if r.get('transforms')),
+    }
     return {
         'sheet': sheet or '全量数据',
         'sheetFallback': sheet_fallback,
@@ -1796,8 +2340,13 @@ def clean_raw_upload(data, store_tables, decisions=None, progress_cb=None):
         'cleanedWithLine': all_cleaned_with_line,
         'upsertWithLine': upsert_with_line,
         'reviewRows': review_rows,
+        'comparisonRows': comparison_rows,
+        'transformStats': dict(transform_stats),
+        'comparisonSummary': comparison_summary,
         'unresolvedCountries': sorted(unresolved_countries),
         'entityCheck': entity_check,
+        'specAnomalies': spec_anomalies,
+        'dimensionAudit': dimension_audit,
         'updateMode': update_mode,
         'weekBasis': week_basis,
         'duplicatePolicy': dup_policy,
@@ -1824,3 +2373,694 @@ def export_errors_xlsx(error_rows, data_cols=None):
     base_cols = list(data_cols or PRICE_STD_COLUMNS)
     cols = ['原始行号', '错误原因', '建议值', '建议字段'] + [c for c in base_cols if c not in ('原始行号', '错误原因', '建议值', '建议字段')]
     return xlsx_io.write_xlsx(cols, list(error_rows), '校验未通过行清单')
+
+
+AGENT_MAPPING_COLUMNS = [
+    '产业', '品牌', '原始型号', '原始型号规格',
+    '标准品牌', '标准型号', '系列',
+    '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '颜色',
+    '确认新增型号', '备注',
+]
+
+
+def collect_spec_anomalies(cleaned_with_line, raw_by_line, entity_check):
+    """按 (产业, 品牌, 原始型号, 原始型号规格) 去重归类疑似拆解不完全或待确认型号样本，供人审与 Agent 导出。"""
+    sim_models = {
+        (x.get('industry', ''), x.get('brand', ''), x.get('rawModel', '')): [
+            c.get('model', '') for c in (x.get('candidates') or [])[:3] if c.get('model')
+        ]
+        for x in (entity_check.get('similarProducts') or ())
+    }
+    new_models = {
+        (x.get('industry', ''), x.get('brand', ''), x.get('model', ''))
+        for x in (entity_check.get('newProducts') or ())
+    }
+    grouped = {}
+    for line_no, row in cleaned_with_line:
+        raw_info = raw_by_line.get(line_no) or {}
+        ind = (row.get('产业') or '').strip()
+        brand = (row.get('品牌') or '').strip()
+        parsed_model = (row.get('型号') or '').strip()
+        raw_model = str(raw_info.get('rawModel') or parsed_model).strip()
+        raw_spec = str(raw_info.get('rawSpec') or '').strip()
+        c1 = (row.get('配置1') or '').strip()
+        c2 = (row.get('配置2') or '').strip()
+        net = (row.get('网络制式') or '').strip()
+        mat = (row.get('材质') or '').strip()
+        color = (row.get('颜色') or '').strip()
+
+        reasons = []
+        cand_models = []
+        mk = (ind, brand, parsed_model)
+        if mk in sim_models:
+            reasons.append('疑似同款需确认标准名')
+            cand_models = sim_models[mk]
+        elif mk in new_models:
+            reasons.append('产品树未收录该型号')
+        if color and (_SUSPICIOUS_COLOR_RE.search(color) or len(color) > 24):
+            reasons.append('颜色含未拆尽规格字符')
+        if raw_spec and not c1 and ind in ('手机', '平板'):
+            reasons.append('未提取出主配置(配置1)')
+        if ind == 'PC' and not c1:
+            reasons.append('PC 缺少配置1')
+        if not reasons:
+            continue
+
+        gk = (ind, brand, raw_model, raw_spec)
+        ent = grouped.get(gk)
+        if ent is None:
+            ent = {
+                'industry': ind,
+                'brand': brand,
+                'rawModel': raw_model,
+                'rawSpec': raw_spec,
+                'parsedModel': parsed_model,
+                'config1': c1,
+                'config2': c2,
+                'net': net,
+                'mat': mat,
+                'color': color,
+                'rowCount': 0,
+                'reasons': list(reasons),
+                'candidateModels': list(cand_models),
+            }
+            grouped[gk] = ent
+        else:
+            for rsn in reasons:
+                if rsn not in ent['reasons']:
+                    ent['reasons'].append(rsn)
+            for cm in cand_models:
+                if cm and cm not in ent['candidateModels']:
+                    ent['candidateModels'].append(cm)
+        ent['rowCount'] += 1
+
+    return sorted(
+        grouped.values(),
+        key=lambda x: (-x['rowCount'], x['industry'], x['brand'], x['rawModel'], x['rawSpec']),
+    )
+
+
+def build_dimension_audit(cleaned_with_line, store_tables, update_mode='incremental'):
+    """以入库后生效的 价格主表 视角反向体检所有保留维表（产品树 / 对标表 / 默认呈现 / 国家平台 / 时间 / 销量 / 品牌顺序）。"""
+    incoming_rows = [r for _, r in cleaned_with_line]
+    existing_rows = store_tables.get('价格主表') or []
+    eff_rows = incoming_rows if update_mode == 'replace' else (list(existing_rows) + incoming_rows)
+
+    eff_models_3 = set()
+    eff_models_2 = set()
+    eff_by_cc_model = set()
+    eff_by_cc_ind_model = set()
+    eff_by_cc_ind_model_cfg = set()
+    eff_ind_model_cfg = set()
+    eff_countries = set()
+    eff_country_plats = set()
+    eff_weeks = set()
+    eff_country_ind_brands = defaultdict(set)
+
+    for r in eff_rows:
+        wk = (r.get('周') or '').strip()
+        cc = (r.get('国家编码') or '').strip()
+        ind = (r.get('产业') or '').strip()
+        brand = (r.get('品牌') or '').strip()
+        model = (r.get('型号') or '').strip()
+        c1 = (r.get('配置1') or '').strip()
+        c2 = (r.get('配置2') or '').strip()
+        c3 = (r.get('配置3') or '').strip()
+        c4 = (r.get('配置4') or '').strip()
+        pf = (r.get('平台') or '').strip()
+        if wk:
+            eff_weeks.add(wk)
+        if cc:
+            eff_countries.add(cc)
+            if pf:
+                eff_country_plats.add((cc, pf))
+            if ind and brand:
+                eff_country_ind_brands[(cc, ind)].add(brand)
+        if brand and model:
+            eff_models_3.add((ind, brand, model))
+            eff_models_2.add((brand, model))
+            eff_ind_model_cfg.add((ind, brand, model, c1, c2, c3, c4))
+            if cc:
+                eff_by_cc_model.add((cc, brand, model))
+                eff_by_cc_ind_model.add((cc, ind, brand, model))
+                eff_by_cc_ind_model_cfg.add((cc, ind, brand, model, c1, c2, c3, c4))
+
+    tree_rows = store_tables.get('产品树') or []
+    tree_models = set()
+    tree_configs = set()
+    for r in tree_rows:
+        ind = (r.get('产业') or '').strip()
+        brand = (r.get('品牌') or '').strip()
+        model = (r.get('型号') or '').strip()
+        c1 = (r.get('配置1') or '').strip()
+        c2 = (r.get('配置2') or '').strip()
+        if brand and model:
+            tree_models.add((ind, brand, model))
+            tree_configs.add((ind, brand, model, c1, c2))
+
+    missing_models_map = {}
+    missing_configs_map = {}
+    for r in incoming_rows:
+        ind = (r.get('产业') or '').strip()
+        brand = (r.get('品牌') or '').strip()
+        model = (r.get('型号') or '').strip()
+        cc = (r.get('国家编码') or '').strip()
+        c1 = (r.get('配置1') or '').strip()
+        c2 = (r.get('配置2') or '').strip()
+        if not brand or not model:
+            continue
+        mk = (ind, brand, model)
+        if mk not in tree_models:
+            ent = missing_models_map.setdefault(mk, {
+                'industry': ind, 'brand': brand, 'model': model, 'rowCount': 0, 'countries': set(),
+            })
+            ent['rowCount'] += 1
+            if cc:
+                ent['countries'].add(cc)
+        elif (c1 or c2) and (ind, brand, model, c1, c2) not in tree_configs:
+            ck = (ind, brand, model, c1, c2)
+            ent = missing_configs_map.setdefault(ck, {
+                'industry': ind, 'brand': brand, 'model': model, 'config1': c1, 'config2': c2, 'rowCount': 0,
+            })
+            ent['rowCount'] += 1
+
+    missing_models_list = [
+        {**v, 'countries': sorted(v['countries'])[:8]}
+        for v in sorted(missing_models_map.values(), key=lambda x: (-x['rowCount'], x['industry'], x['brand'], x['model']))
+    ]
+    missing_configs_list = sorted(
+        missing_configs_map.values(),
+        key=lambda x: (-x['rowCount'], x['industry'], x['brand'], x['model'], x['config1']),
+    )
+
+    orphan_tree_list = []
+    if update_mode == 'replace':
+        seen_orphan = set()
+        for r in tree_rows:
+            ind = (r.get('产业') or '').strip()
+            brand = (r.get('品牌') or '').strip()
+            model = (r.get('型号') or '').strip()
+            if not brand or not model:
+                continue
+            mk = (ind, brand, model)
+            if mk in seen_orphan:
+                continue
+            if mk not in eff_models_3:
+                seen_orphan.add(mk)
+                orphan_tree_list.append({'industry': ind, 'brand': brand, 'model': model})
+        orphan_tree_list.sort(key=lambda x: (x['industry'], x['brand'], x['model']))
+
+    eff_by_cc_model_cfgs = defaultdict(set)
+    eff_any_model_cfgs = defaultdict(set)
+    for r in eff_rows:
+        cc = (r.get('国家编码') or '').strip()
+        brand = (r.get('品牌') or '').strip()
+        model = (r.get('型号') or '').strip()
+        if brand and model:
+            cfgs = tuple((r.get(f'配置{i}') or '').strip() for i in range(1, 5))
+            eff_any_model_cfgs[(brand, model)].add(cfgs)
+            if cc:
+                eff_by_cc_model_cfgs[(cc, brand, model)].add(cfgs)
+
+    broken_benchmarks = []
+    for r in (store_tables.get('对标表') or []):
+        cc = (r.get('国家') or '').strip()
+        mb = (r.get('主品牌') or '').strip()
+        mm = (r.get('主型号') or '').strip()
+        m_cfgs = tuple((r.get(f'主配置{i}') or '').strip() for i in range(1, 5))
+        cb = (r.get('竞品品牌') or '').strip()
+        cm = (r.get('竞品型号') or '').strip()
+        c_cfgs = tuple((r.get(f'竞品配置{i}') or '').strip() for i in range(1, 5))
+        miss_sides = []
+        if mb and mm:
+            cands = eff_by_cc_model_cfgs.get((cc, mb, mm)) if cc else eff_any_model_cfgs.get((mb, mm))
+            if not cands:
+                miss_sides.append('主品缺失')
+            elif not V._price_cfg_match(m_cfgs, cands):
+                miss_sides.append('主品配置缺失')
+        if cb and cm:
+            cands = eff_by_cc_model_cfgs.get((cc, cb, cm)) if cc else eff_any_model_cfgs.get((cb, cm))
+            if not cands:
+                miss_sides.append('竞品缺失')
+            elif not V._price_cfg_match(c_cfgs, cands):
+                miss_sides.append('竞品配置缺失')
+        if miss_sides:
+            broken_benchmarks.append({
+                'country': cc,
+                'mainBrand': mb,
+                'mainModel': mm,
+                'compBrand': cb,
+                'compModel': cm,
+                'reason': '、'.join(miss_sides),
+            })
+
+    broken_pres = []
+    for r in (store_tables.get('国家产业默认呈现') or []):
+        cc = (r.get('国家编码') or '').strip()
+        ind = (r.get('产业') or '').strip()
+        mb = (r.get('主品牌') or '').strip()
+        mm = (r.get('主型号') or '').strip()
+        mc1 = (r.get('主配置1') or '').strip()
+        mc2 = (r.get('主配置2') or '').strip()
+        mc3 = (r.get('主配置3') or '').strip()
+        mc4 = (r.get('主配置4') or '').strip()
+        if not mb or not mm:
+            continue
+        has_cfg = any((mc1, mc2, mc3, mc4))
+        if cc:
+            model_ok = (cc, ind, mb, mm) in eff_by_cc_ind_model
+            cfg_ok = ((cc, ind, mb, mm, mc1, mc2, mc3, mc4) in eff_by_cc_ind_model_cfg) if has_cfg else model_ok
+        else:
+            model_ok = (ind, mb, mm) in eff_models_3
+            cfg_ok = ((ind, mb, mm, mc1, mc2, mc3, mc4) in eff_ind_model_cfg) if has_cfg else model_ok
+        if not model_ok:
+            broken_pres.append({
+                'country': cc, 'industry': ind, 'brand': mb, 'model': mm,
+                'config': '/'.join(x for x in (mc1, mc2, mc3, mc4) if x),
+                'reason': '生效价格主表中无该型号',
+            })
+        elif not cfg_ok:
+            broken_pres.append({
+                'country': cc, 'industry': ind, 'brand': mb, 'model': mm,
+                'config': '/'.join(x for x in (mc1, mc2, mc3, mc4) if x),
+                'reason': '默认呈现配置在价格主表中无数据',
+            })
+
+    reg_by_cc = {
+        (r.get('国家编码') or '').strip().upper(): r
+        for r in (store_tables.get('国家默认平台') or [])
+        if (r.get('国家编码') or '').strip()
+    }
+    broken_plats = []
+    for cc in sorted(eff_countries):
+        reg = reg_by_cc.get(cc.upper())
+        if not reg:
+            broken_plats.append({'country': cc, 'platform': '', 'reason': '国家默认平台表未登记该国家'})
+            continue
+        dp = (reg.get('默认平台') or '').strip()
+        if not dp:
+            broken_plats.append({'country': cc, 'platform': '', 'reason': '默认平台为空'})
+        elif (cc, dp) not in eff_country_plats:
+            broken_plats.append({'country': cc, 'platform': dp, 'reason': '默认平台在生效价格主表中无数据'})
+
+    known_weeks = {
+        (r.get('周') or '').strip()
+        for r in (store_tables.get('时间匹配') or [])
+        if (r.get('周') or '').strip()
+    }
+    missing_weeks = sorted(w for w in eff_weeks if w and w not in known_weeks)
+
+    sales_unmatched_map = {}
+    for r in (store_tables.get('销量表') or []):
+        cc = (r.get('国家') or '').strip()
+        ind = (r.get('产业') or '').strip()
+        brand = (r.get('品牌') or '').strip()
+        model = (r.get('型号') or '').strip()
+        if not cc or not brand or not model:
+            continue
+        if (cc, brand, model) not in eff_by_cc_model:
+            ent = sales_unmatched_map.setdefault((cc, ind, brand, model), {
+                'country': cc, 'industry': ind, 'brand': brand, 'model': model, 'rowCount': 0,
+            })
+            ent['rowCount'] += 1
+    unmatched_sales = sorted(
+        sales_unmatched_map.values(),
+        key=lambda x: (-x['rowCount'], x['country'], x['brand'], x['model']),
+    )
+
+    configured_brands_by_key = defaultdict(set)
+    for r in (store_tables.get('对比品牌配置') or []):
+        cc = (r.get('国家编码') or '').strip()
+        ind = (r.get('产业') or '').strip()
+        for b in tables.split_brands(r.get('品牌') or ''):
+            if b:
+                configured_brands_by_key[(cc, ind)].add(b.upper())
+    unconfigured_brands = []
+    for (cc, ind), brands in sorted(eff_country_ind_brands.items()):
+        allowed = configured_brands_by_key.get((cc, ind)) or configured_brands_by_key.get(('', ind)) or set()
+        for b in sorted(brands):
+            if tables.is_own_brand(b):
+                continue
+            if b.upper() not in allowed:
+                unconfigured_brands.append({'country': cc, 'industry': ind, 'brand': b})
+
+    summary = {
+        'missingModelsInTree': len(missing_models_list),
+        'missingConfigsInTree': len(missing_configs_list),
+        'orphanModelsInTree': len(orphan_tree_list),
+        'brokenBenchmarks': len(broken_benchmarks),
+        'brokenDefaultPresentations': len(broken_pres),
+        'brokenDefaultPlatforms': len(broken_plats),
+        'missingWeeksInTime': len(missing_weeks),
+        'unmatchedSalesModels': len(unmatched_sales),
+        'unconfiguredBrands': len(unconfigured_brands),
+    }
+    summary['totalIssues'] = sum(summary.values())
+    return {
+        'compatible': summary['totalIssues'] == 0,
+        'updateMode': update_mode,
+        'summary': summary,
+        'missingModelsInTree': missing_models_list[:50],
+        'missingConfigsInTree': missing_configs_list[:50],
+        'orphanModelsInTree': orphan_tree_list[:50],
+        'brokenBenchmarks': broken_benchmarks[:50],
+        'brokenDefaultPresentations': broken_pres[:50],
+        'brokenDefaultPlatforms': broken_plats[:50],
+        'missingWeeksInTime': missing_weeks[:50],
+        'unmatchedSalesModels': unmatched_sales[:50],
+        'unconfiguredBrands': unconfigured_brands[:50],
+    }
+
+
+def _rows_to_utf8_csv_bytes(columns, rows):
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\r\n')
+    writer.writerow(columns)
+    for r in rows:
+        writer.writerow([str(r.get(c, '') or '') for c in columns])
+    return buf.getvalue().encode('utf-8-sig')
+
+
+def build_agent_cleaning_pack_zip(cleaned, store_tables, val_errors=None):
+    """产出可发给外部 Agent 的轻量化清洗任务包（提示词 + 去重异常样本 + 跨表体检 + 参考字典）。"""
+    anomalies = cleaned.get('specAnomalies') or []
+    dim_audit = cleaned.get('dimensionAudit') or {}
+    dim_summary = dim_audit.get('summary') or {}
+    inc = cleaned.get('incrementalSummary') or {}
+    update_mode = cleaned.get('updateMode') or 'incremental'
+
+    sample_cols = [
+        '产业', '品牌', '原始型号', '原始型号规格', '命中行数', '问题原因', '系统候选建议',
+        '当前拆解型号', '当前配置1', '当前配置2', '当前网络制式', '当前材质', '当前颜色',
+    ]
+    sample_rows = [
+        {
+            '产业': a.get('industry', ''),
+            '品牌': a.get('brand', ''),
+            '原始型号': a.get('rawModel', ''),
+            '原始型号规格': a.get('rawSpec', ''),
+            '命中行数': str(a.get('rowCount', 0)),
+            '问题原因': '；'.join(a.get('reasons') or ()),
+            '系统候选建议': ' | '.join(a.get('candidateModels') or ()),
+            '当前拆解型号': a.get('parsedModel', ''),
+            '当前配置1': a.get('config1', ''),
+            '当前配置2': a.get('config2', ''),
+            '当前网络制式': a.get('net', ''),
+            '当前材质': a.get('mat', ''),
+            '当前颜色': a.get('color', ''),
+        }
+        for a in anomalies
+    ]
+
+    seen_review_keys = {
+        (a.get('industry', ''), a.get('brand', ''), a.get('rawModel', ''), a.get('rawSpec', ''))
+        for a in anomalies
+    }
+    for rv in (cleaned.get('reviewRows') or ()):
+        rv_ind = rv.get('规范产业') or _normalize_industry(rv.get('品类', ''))
+        rv_raw_m = rv.get('原始型号') or rv.get('型号', '')
+        k = (rv_ind, rv.get('品牌', ''), rv_raw_m, rv.get('型号规格', ''))
+        if k in seen_review_keys:
+            continue
+        seen_review_keys.add(k)
+        sample_rows.append({
+            '产业': rv_ind,
+            '品牌': rv.get('品牌', ''),
+            '原始型号': rv_raw_m,
+            '原始型号规格': rv.get('型号规格', ''),
+            '命中行数': '1+',
+            '问题原因': rv.get('待确认原因', '待人工确认'),
+            '系统候选建议': rv.get('建议处理', ''),
+            '当前拆解型号': rv.get('型号', ''),
+            '当前配置1': '',
+            '当前配置2': '',
+            '当前网络制式': '',
+            '当前材质': '',
+            '当前颜色': '',
+        })
+        if len(sample_rows) >= 500:
+            break
+
+    audit_cols = ['检查维度', '国家', '产业', '品牌', '型号', '细节与原因']
+    audit_rows = []
+    for item in (dim_audit.get('missingModelsInTree') or ()):
+        audit_rows.append({
+            '检查维度': '产品树缺失型号',
+            '国家': '、'.join(item.get('countries') or ()),
+            '产业': item.get('industry', ''),
+            '品牌': item.get('brand', ''),
+            '型号': item.get('model', ''),
+            '细节与原因': f'价格主表命中 {item.get("rowCount", 0)} 行，产品树尚未收录',
+        })
+    for item in (dim_audit.get('missingConfigsInTree') or ()):
+        audit_rows.append({
+            '检查维度': '产品树缺失配置',
+            '国家': '',
+            '产业': item.get('industry', ''),
+            '品牌': item.get('brand', ''),
+            '型号': item.get('model', ''),
+            '细节与原因': f'配置1={item.get("config1", "")}, 配置2={item.get("config2", "")}（{item.get("rowCount", 0)} 行）',
+        })
+    for item in (dim_audit.get('orphanModelsInTree') or ()):
+        audit_rows.append({
+            '检查维度': '产品树多余型号(replace下无价格行)',
+            '国家': '',
+            '产业': item.get('industry', ''),
+            '品牌': item.get('brand', ''),
+            '型号': item.get('model', ''),
+            '细节与原因': '新替换后的价格主表中无该型号价格行',
+        })
+    for item in (dim_audit.get('brokenBenchmarks') or ()):
+        audit_rows.append({
+            '检查维度': '对标表断链',
+            '国家': item.get('country', ''),
+            '产业': '',
+            '品牌': f'{item.get("mainBrand", "")} vs {item.get("compBrand", "")}',
+            '型号': f'{item.get("mainModel", "")} vs {item.get("compModel", "")}',
+            '细节与原因': item.get('reason', ''),
+        })
+    for item in (dim_audit.get('brokenDefaultPresentations') or ()):
+        audit_rows.append({
+            '检查维度': '国家产业默认呈现断链',
+            '国家': item.get('country', '') or '(跨国默认)',
+            '产业': item.get('industry', ''),
+            '品牌': item.get('brand', ''),
+            '型号': item.get('model', ''),
+            '细节与原因': f'{item.get("reason", "")} {item.get("config", "")}'.strip(),
+        })
+    for item in (dim_audit.get('brokenDefaultPlatforms') or ()):
+        audit_rows.append({
+            '检查维度': '国家默认平台缺口',
+            '国家': item.get('country', ''),
+            '产业': '',
+            '品牌': '',
+            '型号': '',
+            '细节与原因': f'{item.get("reason", "")} {item.get("platform", "")}'.strip(),
+        })
+    for wk in (dim_audit.get('missingWeeksInTime') or ()):
+        audit_rows.append({
+            '检查维度': '时间匹配缺失周次',
+            '国家': '',
+            '产业': '',
+            '品牌': '',
+            '型号': '',
+            '细节与原因': f'周次 {wk} 未在 时间匹配 中登记',
+        })
+    for item in (dim_audit.get('unmatchedSalesModels') or ()):
+        audit_rows.append({
+            '检查维度': '销量表未匹配价格主表',
+            '国家': item.get('country', ''),
+            '产业': item.get('industry', ''),
+            '品牌': item.get('brand', ''),
+            '型号': item.get('model', ''),
+            '细节与原因': f'销量表 {item.get("rowCount", 0)} 行在该国新价格主表中无对应型号',
+        })
+    for item in (dim_audit.get('unconfiguredBrands') or ()):
+        audit_rows.append({
+            '检查维度': '对比品牌配置未收录',
+            '国家': item.get('country', ''),
+            '产业': item.get('industry', ''),
+            '品牌': item.get('brand', ''),
+            '型号': '',
+            '细节与原因': '该国该产业竞品品牌未加入 对比品牌配置（前端将按字母序后置展示）',
+        })
+
+    tree_cols = ['产业', '品牌', '型号', '系列', '传播名', '配置1', '配置2']
+    tree_ref_rows = [
+        {c: (r.get(c) or '').strip() for c in tree_cols}
+        for r in (store_tables.get('产品树') or ())
+    ]
+    country_cols = ['国家编码', '国家名', '默认平台']
+    country_ref_rows = [
+        {c: (r.get(c) or '').strip() for c in country_cols}
+        for r in (store_tables.get('国家默认平台') or ())
+    ]
+
+    prompt_md = '\n'.join([
+        '# PriceAgent 全量表清洗与主数据核对任务包',
+        '',
+        '## 一、当前业务背景与目标',
+        f'- 写入模式：`{update_mode}`（以最新全量表清洗写入 `价格主表`，其余维表默认保留，仅在发现不兼容或缺失时补充/修正）',
+        f'- 本批次统计：原始 `{cleaned.get("totalRawRows", 0):,}` 行，已清洗 `{inc.get("totalCleaned", 0):,}` 行，待核验样本 `{len(sample_rows):,}` 组，跨表维表差异 `{dim_summary.get("totalIssues", 0):,}` 项。',
+        '- 请基于本压缩包内 `01`~`04` 四个去重文件进行分析（严禁编造数据），最终向用户输出两部分成果：',
+        '  1. **人审确认清单**（简明列出每个需要调整的标准型号/规格拆分/跨表维表调整建议与原因，待用户拍板）；',
+        '  2. **可直接回导入工具的《确认映射表.csv》**（UTF-8 BOM，严格使用下方固定表头）。',
+        '',
+        '## 二、价格主表 `color_size` 拆分与标准型号口径（严格只写 配置1~4 / 网络制式 / 材质；保留颜色与店铺供采信）',
+        '1. **生效范围**：内部正式部署仅保留 **手机 / 平板 / 穿戴 / 音频** 四个产业（不含 IoT / PC）。',
+        '2. **手机**：`配置1` = 内存+存储（如 `12+256GB`），`配置2~4 / 网络制式 / 材质` 留空；`颜色` 保留机身颜色、`店铺` 保留原始店铺，用于同周多候选比价与采信（发布到看板时剥离颜色与店铺）。',
+        '3. **平板**：屏幕英寸数并入 `型号`（单引号格式，如 `11"/WiFi/8+256 GB` → `<型号> 11\'`）；`配置1` = 内存+存储，`配置2` = `柔光屏`（兼容中国区京东「柔光版」）或 `纳米玻璃`，`网络制式` = `WiFi`（兼容 `WLAN/WLAN版`）或 `蜂窝`（兼容 `5G/LTE/全网通/插卡版/蜂窝版`）；前端将 `配置1 / 配置2` 拼入筛选器末层，`网络制式` 作为次级筛选。',
+        '4. **穿戴**：`配置1` = 表盘尺寸（如 `46mm` / `42mm`，无尺寸留空），`网络制式` = `蓝牙`（兼容 `蓝牙版/GPS版`）或 `LTE`（兼容 `eSIM/蜂窝版/全网通`），`材质` = 材质标准名（如 `aluminium` / `titanium` / `氟橡胶`）；前端自动将 `配置1 / 网络制式` 拼入筛选器末层（与平板一致），`材质` 作为次级筛选。',
+        '5. **音频**：`配置1~4 / 网络制式 / 材质` 留空；`颜色` 与 `店铺` 保留供同周多候选采信。',
+        '6. **中国区京东口径**：国家编码 `CN`、国家名 `中国`、区域 `中国区`、币种 `CNY`（自动兼容源表 `RMB/人民币/¥`）、平台 `京东`（或 `JD`），支持增量更新或整表替换一键自动登记。',
+        '',
+        '## 三、压缩包文件说明',
+        '- `01-待处理型号与规格样本.csv`：已按 `(产业, 品牌, 原始型号, 原始型号规格)` 去重后的待确认与疑难拆解样本；',
+        '- `02-跨表维表差异体检.csv`：用新价格主表与现网 `产品树 / 对标表 / 国家产业默认呈现 / 国家默认平台 / 时间匹配 / 销量表 / 对比品牌配置` 交叉核对发现的缺口/断链；',
+        '- `03-现网产品树参考.csv`：当前系统的产品树标准型号、系列与传播名清单；',
+        '- `04-国家与默认平台参考.csv`：当前系统的国家编码与默认平台名录。',
+        '',
+        '## 四、输出要求：《确认映射表.csv》表头与填写规范',
+        f'- 必须包含以下 {len(AGENT_MAPPING_COLUMNS)} 列（顺位可任意，列名精确匹配）：`{", ".join(AGENT_MAPPING_COLUMNS)}`',
+        '- 按行填写说明：',
+        '  - **只针对具体 `(原始型号, 原始型号规格)` 指定拆分结果**：填写 `产业 / 品牌 / 原始型号 / 原始型号规格`，并填入修正后的 `标准品牌 / 标准型号 / 系列 / 配置1 / 配置2 / 配置3 / 配置4 / 网络制式 / 材质 / 颜色`；若要把某字段显式置空（例如清掉误拆进颜色里的字样），请填写 `-`（留空则表示沿用系统自动拆解值）；',
+        '  - **全规格统一改型号名**：把 `原始型号规格` 留空，只填 `原始型号` + `标准型号`；',
+        '  - **确认新入库型号**：把 `确认新增型号` 填为 `是`，并尽量补全 `系列`。',
+        '',
+    ])
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        zf.writestr('PROMPT-给Agent的清洗指令.md', prompt_md.encode('utf-8-sig'))
+        zf.writestr('01-待处理型号与规格样本.csv', _rows_to_utf8_csv_bytes(sample_cols, sample_rows))
+        zf.writestr('02-跨表维表差异体检.csv', _rows_to_utf8_csv_bytes(audit_cols, audit_rows))
+        zf.writestr('03-现网产品树参考.csv', _rows_to_utf8_csv_bytes(tree_cols, tree_ref_rows))
+        zf.writestr('04-国家与默认平台参考.csv', _rows_to_utf8_csv_bytes(country_cols, country_ref_rows))
+    return buf.getvalue()
+
+
+_MAPPING_HEADER_ALIASES = {
+    '产业': '产业', '规范产业': '产业', '品类': '产业', 'industry': '产业',
+    '品牌': '品牌', '规范品牌': '品牌', '原始品牌': '品牌', 'brand': '品牌',
+    '原始型号': '原始型号', '型号': '原始型号', 'rawmodel': '原始型号', 'model': '原始型号',
+    '原始型号规格': '原始型号规格', '型号规格': '原始型号规格', '规格': '原始型号规格', 'rawspec': '原始型号规格', 'colorsize': '原始型号规格',
+    '标准品牌': '标准品牌', '目标品牌': '标准品牌', 'standardbrand': '标准品牌',
+    '标准型号': '标准型号', '目标型号': '标准型号', 'standardmodel': '标准型号',
+    '系列': '系列', '所属系列': '系列', '产品系列': '系列', 'series': '系列',
+    '配置1': '配置1', 'config1': '配置1',
+    '配置2': '配置2', 'config2': '配置2',
+    '配置3': '配置3', 'config3': '配置3',
+    '配置4': '配置4', 'config4': '配置4',
+    '网络制式': '网络制式', 'net': '网络制式', 'network': '网络制式',
+    '材质': '材质', 'mat': '材质',
+    '颜色': '颜色', 'color': '颜色',
+    '确认新增型号': '确认新增型号', '确认新增产品': '确认新增型号', '新增型号': '确认新增型号', '新增产品': '确认新增型号', 'isnew': '确认新增型号', 'confirmnew': '确认新增型号',
+}
+
+
+def parse_confirmation_mapping(raw_bytes, known_brands=None):
+    """解析人审/Agent 返回的《确认映射表》（CSV/XLSX）为可并入 RawCleanDecisions 的结构。"""
+    if xlsx_io.is_xlsx(raw_bytes):
+        cols, rows = xlsx_io.read_xlsx(raw_bytes)
+    else:
+        cols, numbered, _ = _read_csv_raw(raw_bytes)
+        rows = [r for _, r in numbered]
+    if not cols:
+        raise ValueError('确认映射表为空或缺少表头')
+
+    col_lookup = {}
+    for c in cols:
+        sc = str(c or '').strip()
+        if not sc:
+            continue
+        nk_c = re.sub(r'[\s_\-]+', '', sc.lower())
+        canonical = _MAPPING_HEADER_ALIASES.get(sc) or _MAPPING_HEADER_ALIASES.get(nk_c)
+        if canonical and canonical not in col_lookup:
+            col_lookup[canonical] = sc
+
+    if '原始型号' not in col_lookup and '标准型号' not in col_lookup:
+        raise ValueError('表头至少需要包含「原始型号」或「标准型号」列')
+
+    def g(r, canon):
+        src = col_lookup.get(canon)
+        return _clean_cell_val(r.get(src)) if src else ''
+
+    model_map = {}
+    spec_map = {}
+    series_map = {}
+    confirmed_new = []
+    seen_new = set()
+    warnings = []
+    applied_rows = 0
+
+    for idx, r in enumerate(rows, start=2):
+        ind = _normalize_industry(g(r, '产业'))
+        brand = normalize_brand_alias(g(r, '品牌'), known_brands)
+        raw_model = g(r, '原始型号')
+        raw_spec = g(r, '原始型号规格')
+        explicit_std_brand = normalize_brand_alias(g(r, '标准品牌'), known_brands)
+        std_brand = explicit_std_brand or brand
+        explicit_std_model = g(r, '标准型号')
+        std_model = explicit_std_model or raw_model
+        series = g(r, '系列')
+        c1 = g(r, '配置1')
+        c2 = g(r, '配置2')
+        c3 = g(r, '配置3')
+        c4 = g(r, '配置4')
+        net = g(r, '网络制式')
+        mat = g(r, '材质')
+        color = g(r, '颜色')
+        confirm_new_raw = g(r, '确认新增型号').lower()
+        is_new = confirm_new_raw in ('是', '1', 'true', 'yes', 'y')
+
+        if not raw_model and not explicit_std_model:
+            continue
+        if not brand and not std_brand:
+            warnings.append(f'第 {idx} 行缺少品牌，已跳过')
+            continue
+
+        row_applied = False
+        has_spec_fields = any(x != '' for x in (c1, c2, c3, c4, net, mat, color))
+        has_model_rename = bool(raw_model and explicit_std_model and (explicit_std_model != raw_model or std_brand != brand))
+        if raw_spec and (has_spec_fields or has_model_rename or bool(explicit_std_brand and explicit_std_brand != brand)):
+            s_key = f'{ind}|{brand}|{raw_model}|{raw_spec}' if ind else f'{brand}|{raw_model}|{raw_spec}'
+            entry = {}
+            if explicit_std_brand:
+                entry['brand'] = explicit_std_brand
+            if explicit_std_model:
+                entry['model'] = explicit_std_model
+            for fk, fv in (('config1', c1), ('config2', c2), ('config3', c3), ('config4', c4), ('net', net), ('mat', mat), ('color', color)):
+                if fv != '':
+                    entry[fk] = fv
+            if entry:
+                spec_map[s_key] = entry
+                row_applied = True
+        elif has_model_rename or (raw_model and explicit_std_brand and explicit_std_brand != brand):
+            m_key = f'{ind}|{brand}|{raw_model}' if ind else f'{brand}|{raw_model}'
+            model_map[m_key] = {'brand': std_brand, 'model': std_model}
+            row_applied = True
+
+        target_model = std_model or raw_model
+        target_brand = std_brand or brand
+        if series and target_model:
+            sr_key = f'{ind}|{target_brand}|{target_model}' if ind else f'{target_brand}|{target_model}'
+            series_map[sr_key] = series
+            row_applied = True
+        if is_new and target_model:
+            nk_new = f'{ind}|{target_brand}|{target_model}' if ind else f'{target_brand}|{target_model}'
+            if nk_new not in seen_new:
+                seen_new.add(nk_new)
+                confirmed_new.append(nk_new)
+            row_applied = True
+        if row_applied:
+            applied_rows += 1
+
+    return {
+        'modelMap': model_map,
+        'specMap': spec_map,
+        'seriesMap': series_map,
+        'confirmedNewProducts': confirmed_new,
+        'rowCount': len(rows),
+        'appliedRows': applied_rows,
+        'warnings': warnings[:30],
+    }

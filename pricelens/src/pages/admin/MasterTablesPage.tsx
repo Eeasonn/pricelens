@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Input, Segmented, Select, Space, Table, Tooltip } from 'antd';
 import { DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
-import { apiErrorText, downloadExport, exportUrl, fetchAllRows, queryTable, refreshNote, type TableRow } from '../../data/adminApi';
+import { apiErrorText, downloadExport, exportUrl, fetchAllRows, queryTable, refreshNote, type AdminTable, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
 import { confirmLeave } from '../../state/PageContext';
 import { color, space } from '../../theme/tokens';
@@ -224,26 +224,54 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
   /** 最近一次读到的表（保存前比对「哪个国家的编码被改了」） */
   const baseRef = useRef<TableRow[]>([]);
 
-  /** 某国家在价格主表里的行数（删除国家 / 改编码前提示用）；读不到 = null（不做提示，按原流程走） */
-  const priceRowsOf = async (cc: string): Promise<number | null> => {
-    try {
-      return (await queryTable('价格主表', { filters: { 国家编码: cc }, limit: 1 })).total;
-    } catch {
-      return null;
-    }
+  /** 跨全库 7 张引用表查询某国家编码的关联行数（删除国家 / 改编码前完整披露影响范围） */
+  const COUNTRY_REF_TABLES: readonly { table: AdminTable; col: string }[] = [
+    { table: '价格主表', col: '国家编码' },
+    { table: '对标表', col: '国家' },
+    { table: '销量表', col: '国家' },
+    { table: '大促表', col: '国家' },
+    { table: '链接运营表', col: '国家' },
+    { table: '国家产业默认呈现', col: '国家编码' },
+    { table: '对比品牌配置', col: '国家编码' },
+  ];
+
+  const countryReferencesOf = async (cc: string): Promise<{ table: AdminTable; count: number }[]> => {
+    const hits = await Promise.all(
+      COUNTRY_REF_TABLES.map(async ({ table, col }) => {
+        try {
+          const total = (await queryTable(table, { filters: { [col]: cc }, limit: 1 })).total;
+          return total > 0 ? { table, count: total } : null;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return hits.filter((x): x is { table: AdminTable; count: number } => x != null);
   };
 
-  /** 删除国家：全站的地区 / 国家维表只由这张表生成——删掉后这个国家的价格数据还在，但筛选器里再也选不到它（审计 C-56） */
+  const formatCountryRefSummary = (refs: readonly { table: AdminTable; count: number }[]): string =>
+    refs
+      .map((x) => (x.table === '价格主表' ? `价格主表里有 ${formatInt(x.count)} 行数据` : `${x.table} ${formatInt(x.count)} 行`))
+      .join('、');
+
+  /** 删除国家：全站的地区 / 国家维表只由这张表生成——删掉后关联表里的数据还在，但筛选器里再也选不到它（审计 C-56） */
   const removeCountry = async (r: TableRow): Promise<void> => {
     const cc = (r['国家编码'] ?? '').trim();
     if (!rowKeyOf(r).startsWith('__new_') && cc) {
-      const n = await priceRowsOf(cc);
-      if (n != null && n > 0 && !window.confirm(`删除国家「${countryNameOf(cc) || cc}」？该国在价格主表里有 ${formatInt(n)} 行数据，保存后全站筛选器里再也选不到它（价格数据本身不会被删）。确定移除？`)) return;
+      const refs = await countryReferencesOf(cc);
+      if (
+        refs.length > 0 &&
+        !window.confirm(
+          `删除国家「${countryNameOf(cc) || cc}」？该国在${formatCountryRefSummary(refs)}，保存后全站筛选器里再也选不到它（关联数据本身不会被删）。确定移除？`,
+        )
+      ) {
+        return;
+      }
     }
     draft.remove(rowKeyOf(r));
   };
 
-  /** 保存前检查（审计 C-56）：已有国家的编码被改时提示价格主表受影响行数 */
+  /** 保存前检查（审计 C-56）：已有国家的编码被改时提示 7 张关联表受影响行数 */
   const preSaveCheck = async (): Promise<boolean> => {
     const baseById = new Map(baseRef.current.filter((b) => b['行ID']).map((b) => [b['行ID'] as string, b]));
     for (const r of draft.rows) {
@@ -252,8 +280,15 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
       const oldCc = (b['国家编码'] ?? '').trim();
       const newCc = (r['国家编码'] ?? '').trim();
       if (oldCc && oldCc !== newCc) {
-        const n = await priceRowsOf(oldCc);
-        if (n != null && n > 0 && !window.confirm(`国家编码「${oldCc}」被改成「${newCc || '（空）'}」：价格主表里有 ${formatInt(n)} 行仍属于 ${oldCc}，保存后这些行在筛选器里选不到。仍要保存？`)) return false;
+        const refs = await countryReferencesOf(oldCc);
+        if (
+          refs.length > 0 &&
+          !window.confirm(
+            `国家编码「${oldCc}」被改成「${newCc || '（空）'}」：${formatCountryRefSummary(refs)}仍属于 ${oldCc}，保存后这些行在筛选器里选不到。仍要保存？`,
+          )
+        ) {
+          return false;
+        }
       }
     }
     return true;
@@ -308,6 +343,7 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
   };
 
   const addCountry = (): void => {
+    if (query.trim()) setQuery('');
     draft.add({
       国家编码: '',
       国家名: '',

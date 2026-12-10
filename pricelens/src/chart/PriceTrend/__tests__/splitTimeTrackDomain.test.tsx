@@ -70,12 +70,6 @@ vi.mock('../../../state/FiltersContext', async (importOriginal) => {
   };
 });
 
-vi.mock('../Chart', () => ({
-  // 2026-12-02：页面层从 Chart 导入列顶悬停带高度（桩里补上，保持真实公式）
-  tipTopBandHeightOf: (rows: number) => 44 + 18 * Math.max(1, rows),
-  default: () => null,
-}));
-
 // 只替换翻页钩子（jsdom 没有布局）；与 round6.agentA 同款桩
 vi.mock('../../../components/ProductPicker/useSlotNavigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../components/ProductPicker/useSlotNavigation')>()),
@@ -119,6 +113,19 @@ const groups: ColumnGroup[] = [
   { key: 'brand|HUAWEI', label: 'Huawei', brand: 'HUAWEI', sels: [{ modelId: 'm-huawei-a', romram: '12GB+256GB', skuIds: [], platform: null }] },
   { key: 'brand|APPLE', label: 'Apple', brand: 'APPLE', sels: [{ modelId: 'm-apple-b', romram: '12GB+256GB', skuIds: [], platform: null }] },
 ];
+
+type StubChartProps = { brush?: [number, number] | null; onBrushChange?: (r: [number, number] | null, clear?: boolean) => void };
+vi.mock('../Chart', () => ({
+  // 2026-12-02：页面层从 Chart 导入列顶悬停带高度（桩里补上，保持真实公式）
+  tipTopBandHeightOf: (rows: number) => 44 + 18 * Math.max(1, rows),
+  default: (p: StubChartProps) => (
+    <div
+      data-testid="stub-chart"
+      data-brush={p.brush ? `${p.brush[0]}..${p.brush[1]}` : ''}
+      onClick={() => p.onBrushChange?.([1, 3])}
+    />
+  ),
+}));
 
 /** 时间轨拖柄。可访问名随语义走（2026-12-04 审计 B-11）：轴同步开 = 直接改筛选范围 → 「最早 / 最晚时间」
  *  （与合并图底部同措辞）；轴同步关 = 只动本图窗口 → 「本图时间起点 / 终点」 */
@@ -230,5 +237,25 @@ describe('品牌分列 · 时间轨全域 = 数据全集', () => {
       ]),
     );
     expect(startHandles()[0].getAttribute('aria-valuenow')).toBe(String(S_IDX - 1));
+  });
+
+  it('独立态：产品组分图与品牌分列下区间选中仅在单个图表生效，不跨图同步', async () => {
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getAllByRole('button', { name: '轴同步' })[0]);
+    const splitCharts = screen.getAllByTestId('stub-chart');
+    expect(splitCharts).toHaveLength(2);
+    fireEvent.click(splitCharts[0]);
+    expect(splitCharts[0].getAttribute('data-brush')).toBe('1..3');
+    expect(splitCharts[1].getAttribute('data-brush')).toBe('');
+
+    cleanup();
+    sessionStorage.clear();
+    render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
+    await waitFor(() => expect(screen.getAllByTestId('stub-chart').length).toBeGreaterThanOrEqual(2));
+    fireEvent.click(screen.getAllByRole('button', { name: '轴同步' })[0]);
+    const brandCharts = screen.getAllByTestId('stub-chart');
+    fireEvent.click(brandCharts[0]);
+    expect(brandCharts[0].getAttribute('data-brush')).toBe('1..3');
+    expect(brandCharts[1].getAttribute('data-brush')).toBe('');
   });
 });

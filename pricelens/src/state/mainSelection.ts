@@ -194,14 +194,17 @@ export function remapSelectionForCountry(sel: ProductSelection, countryCode: str
     const legal = sel.skuIds.filter((skuId) => configRows.some((p) => p.sku_id === skuId));
     if (legal.length) return legal.length === sel.skuIds.length ? sel : { ...sel, skuIds: legal };
     // 配置在该国真实存在、只是所选 SKU 全部不存在（旧 id 漂移/坏数据）：
-    // 配置名不漂移，配置内换合法 SKU（同色优先 → 最低价色 → 首行兜底）
-    const sameColor = configRows.find(
-      (p) => p.color && p.color !== '—' && sel.skuIds.some((old) => {
-        const oldRow = dimProduct.find((row) => row.sku_id === old);
-        return oldRow?.color && oldRow.color !== '—' && oldRow.color.toLowerCase() === p.color!.toLowerCase();
-      }),
-    );
-    const skuId = sameColor?.sku_id ?? representativeColorSku(sel.modelId, sel.romram, countryCode) ?? configRows[0].sku_id;
+    // 配置名不漂移，配置内换合法 SKU（同色全量保留优先 → 最低价色 → 首行兜底）
+    const matchedColors = configRows
+      .filter(
+        (p) => p.color && p.color !== '—' && sel.skuIds.some((old) => {
+          const oldRow = dimProduct.find((row) => row.sku_id === old);
+          return oldRow?.color && oldRow.color !== '—' && oldRow.color.toLowerCase() === p.color!.toLowerCase();
+        }),
+      )
+      .map((p) => p.sku_id);
+    if (matchedColors.length > 0) return { ...sel, skuIds: matchedColors };
+    const skuId = representativeColorSku(sel.modelId, sel.romram, countryCode) ?? configRows[0].sku_id;
     return { ...sel, skuIds: [skuId] };
   }
   const modelInCountry = dimProduct.some(
@@ -214,11 +217,14 @@ export function remapSelectionForCountry(sel: ProductSelection, countryCode: str
     dimProduct.filter((p) => sel.skuIds.includes(p.sku_id) && p.color && p.color !== '—')
       .map((p) => p.color.toLowerCase()),
   );
-  const sameColor = dimProduct.find(
-    (p) => modelIdOf(p) === sel.modelId && norm(p.romram) === norm(romram)
-      && p.countries.includes(countryCode) && p.color && p.color !== '—' && oldColors.has(p.color.toLowerCase()),
-  );
-  const skuId = sameColor?.sku_id ?? representativeColorSku(sel.modelId, romram, countryCode);
+  const matchedColors = dimProduct
+    .filter(
+      (p) => modelIdOf(p) === sel.modelId && norm(p.romram) === norm(romram)
+        && p.countries.includes(countryCode) && p.color && p.color !== '—' && oldColors.has(p.color.toLowerCase()),
+    )
+    .map((p) => p.sku_id);
+  if (matchedColors.length > 0) return { modelId: sel.modelId, romram, skuIds: matchedColors };
+  const skuId = representativeColorSku(sel.modelId, romram, countryCode);
   return skuId ? { modelId: sel.modelId, romram, skuIds: [skuId] } : null;
 }
 
@@ -358,7 +364,7 @@ export function restoreAutoOn(mains: MainProduct[]): MainProduct[] {
  *  第一百三十一轮（匹配竞品默认开）：落主品后对比区仍为空（新卡/空对/换主品后
  *  无手动搭配）且新主品为华为 = 自动开启（对比区 = 矩阵产出），用户无需手动点开关；
  *  已有手动对比内容或显式 auto=false 的卡不翻案，保持手动。 */
-export function withMain(card: MainProduct, sel: ProductSelection): MainProduct {
+export function withMain(card: MainProduct, sel: ProductSelection, countryCode: string = getCurrentCountry()): MainProduct {
   const key = selKey(sel);
   const sources: Record<string, CompareSource> = { ...userCompareSourcesOf(card) };
   delete sources[key];
@@ -368,17 +374,17 @@ export function withMain(card: MainProduct, sel: ProductSelection): MainProduct 
     [],
   );
   if (card.auto) {
-    return isHuaweiModel(sel.modelId) ? withAutoOn(next) : withAutoOff(next);
+    return isHuaweiModel(sel.modelId) ? withAutoOn(next, countryCode) : withAutoOff(next);
   }
-  return !next.compares.length && card.auto == null && isHuaweiModel(sel.modelId) ? withAutoOn(next) : next;
+  return !next.compares.length && card.auto == null && isHuaweiModel(sel.modelId) ? withAutoOn(next, countryCode) : next;
 }
 
 /** 模板编辑浮窗「换主品」的产品卡补丁（2026-11-29 审计修复 P2-14）：与主浮窗单点换主品
  *  同一口径（withMain）。单独成函数是为了让测试钉住浮窗走的就是这条口径——此前浮窗内联成
  *  `{ ...c, main }` + 只剔同组对比，保留 auto:true 与旧主品的矩阵竞品；模板加入看板走
  *  setMains 不重算矩阵，卡片显示「匹配竞品已开」而对比区是别的产品的竞品。 */
-export function mainSwappedCardOf(card: MainProduct, sel: ProductSelection): MainProduct {
-  return withMain(card, sel);
+export function mainSwappedCardOf(card: MainProduct, sel: ProductSelection, countryCode: string = getCurrentCountry()): MainProduct {
+  return withMain(card, sel, countryCode);
 }
 
 /** 手动改写某卡对比区（FiltersContext.setCardCompares 的唯一落点）：按新旧键集对账——
@@ -424,8 +430,35 @@ export function withGroupSelections(card: MainProduct, next: ProductSelection[],
   const previousMainKey = card.main ? selKey(card.main) : null;
   const main = selections.find((sel) => selKey(sel) === previousMainKey) ?? selections[0] ?? null;
   if (!main) return withCompares({ ...card, main: null }, [], countryCode);
-  const anchored = selKey(main) === previousMainKey ? { ...card, main } : withMain(card, main);
-  return withCompares(anchored, selections.filter((sel) => selKey(sel) !== selKey(main)), countryCode);
+  const nextMainKey = selKey(main);
+  if (nextMainKey === previousMainKey) {
+    return withCompares({ ...card, main }, selections.filter((sel) => selKey(sel) !== nextMainKey), countryCode);
+  }
+  if (card.auto !== false) {
+    const oldMatrixKeys = matrixKeysOf(card, countryCode);
+    const oldUserSources = userCompareSourcesOf(card);
+    const strippedCard: MainProduct = {
+      ...card,
+      compares: card.compares.filter((c) => {
+        const k = selKey(c);
+        return Boolean(oldUserSources[k]) || !oldMatrixKeys.has(k);
+      }),
+    };
+    const anchored = withMain(strippedCard, main, countryCode);
+    const userCompares = selections.filter((sel) => {
+      const k = selKey(sel);
+      if (k === nextMainKey) return false;
+      return Boolean(oldUserSources[k]) || !oldMatrixKeys.has(k);
+    });
+    const userKeys = new Set(userCompares.map(selKey));
+    const mergedCompares = [
+      ...userCompares,
+      ...anchored.compares.filter((c) => !userKeys.has(selKey(c))),
+    ];
+    return withCompares(anchored, mergedCompares, countryCode);
+  }
+  const anchored = withMain(card, main, countryCode);
+  return withCompares(anchored, selections.filter((sel) => selKey(sel) !== nextMainKey), countryCode);
 }
 
 /** 加入对比（用户补充）：与既有对比区并存为并集——同型号同配置去重、剔除与主品同组者、
@@ -581,10 +614,10 @@ export function remapSelection(oldSel: ProductSelection, oldNode: RomramNode | u
   const oldColors = new Set(
     (oldNode?.colors ?? []).filter((c) => oldSel.skuIds.includes(c.skuId)).map((c) => c.color.toLowerCase()),
   );
-  const sameColor = newNode.colors.find((c) => oldColors.has(c.color.toLowerCase()));
+  const matched = newNode.colors.filter((c) => oldColors.has(c.color.toLowerCase())).map((c) => c.skuId);
   return {
     modelId: newNode.modelId,
     romram: newNode.romram,
-    skuIds: sameColor ? [sameColor.skuId] : defaultColorSkuIds(newNode),
+    skuIds: matched.length > 0 ? matched : defaultColorSkuIds(newNode),
   };
 }

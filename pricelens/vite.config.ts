@@ -2,6 +2,116 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
+
+type AppSurface = 'full' | 'dashboard' | 'datatool';
+const configDir = dirname(fileURLToPath(import.meta.url));
+const rawSurface = (process.env.VITE_APP_SURFACE || 'full').trim().toLowerCase();
+const appSurface: AppSurface =
+  rawSurface === 'dashboard' || rawSurface === 'datatool' ? rawSurface : 'full';
+const isVitest = Boolean(process.env.VITEST);
+const isServerBundle = process.env.VITE_SERVER_BUNDLE === '1' && !isVitest;
+const stripStaticSeed = (isServerBundle || appSurface !== 'full') && !isVitest;
+const surfaceOutDir =
+  appSurface === 'dashboard'
+    ? 'dist-dashboard'
+    : appSurface === 'datatool'
+      ? 'dist-datatool'
+      : isServerBundle
+        ? 'dist-server'
+        : 'dist';
+
+const gzipJsonB64 = (obj: unknown): string => gzipSync(Buffer.from(JSON.stringify(obj), 'utf8')).toString('base64');
+
+const serverSeedStubPlugin = () => {
+  if (!stripStaticSeed) return null;
+  const dataDir = resolve(configDir, 'src/data');
+  const emptyFactPackB64 = gzipJsonB64({
+    v: 2,
+    weeks: [],
+    skus: [],
+    channels: [],
+    dict: { url: [''], shot: [''], inst: [null], promo: [null], seller: ['—'] },
+    cols: {
+      w: [], s: [], h: [], rrp: [], p: [], fx: [], dd: [], da: [],
+      b: [], inst: [], promo: [], url: [], shot: [], seller: [], t: [],
+    },
+  });
+  const emptySalesPrevGenB64 = gzipJsonB64({
+    sales: { dict: { cc: [], model: [], cat: [], period: [], type: [] }, rows: [] },
+    prevGen: [],
+  });
+  const emptyTablesStaticB64 = gzipJsonB64({});
+
+  const stubs = new Map<string, string>([
+    [`${resolve(dataDir, 'fact_pack_gzip.b64.txt')}?raw`, `export default ${JSON.stringify(emptyFactPackB64)};`],
+    [`${resolve(dataDir, 'sales_prevgen_gzip.b64.txt')}?raw`, `export default ${JSON.stringify(emptySalesPrevGenB64)};`],
+    [`${resolve(dataDir, 'tables_static_gzip.b64.txt')}?raw`, `export default ${JSON.stringify(emptyTablesStaticB64)};`],
+    [resolve(dataDir, 'dim_tier.json'), 'export default { ladders: {}, labels: {} };'],
+    [resolve(dataDir, 'meta.json'), 'export default { generatedAt: null, tablesVersion: "server-stub" };'],
+    [resolve(dataDir, 'dim_region.json'), 'export default [];'],
+    [resolve(dataDir, 'dim_product.json'), 'export default [];'],
+    [resolve(dataDir, 'dim_channel.json'), 'export default [];'],
+    [resolve(dataDir, 'dim_time.json'), 'export default [];'],
+    [resolve(dataDir, 'dim_fx.json'), 'export default [];'],
+    [resolve(dataDir, 'dim_promo.json'), 'export default [];'],
+    [resolve(dataDir, 'dim_benchmark.json'), 'export default [];'],
+    [resolve(dataDir, 'dim_brandOrder.json'), 'export default [];'],
+    [resolve(dataDir, 'dim_default_presentation.json'), 'export default [];'],
+  ]);
+  const virtualPrefix = '\0pricelens-seed-stub:';
+  const idToCode = new Map<string, string>();
+  let idx = 0;
+  const keyToVirtual = new Map<string, string>();
+  for (const [k, code] of stubs.entries()) {
+    const vid = `${virtualPrefix}${idx++}`;
+    keyToVirtual.set(k, vid);
+    idToCode.set(vid, code);
+  }
+
+  return {
+    name: 'pricelens-server-seed-stub',
+    enforce: 'pre' as const,
+    resolveId(source: string, importer?: string) {
+      if (!importer || importer.startsWith('\0')) return null;
+      const impPath = importer.split('?', 1)[0];
+      const [srcPath, query] = source.split('?', 2);
+      if (!srcPath.startsWith('.')) return null;
+      const absTarget = resolve(dirname(impPath), srcPath);
+      const key = query ? `${absTarget}?${query}` : absTarget;
+      return keyToVirtual.get(key) ?? null;
+    },
+    load(id: string) {
+      return idToCode.get(id) ?? null;
+    },
+  };
+};
+
+const surfaceExclusionPlugin = () => {
+  const dashMap = new Map<string, string>([
+    [resolve(configDir, 'src/surfaces/ConfigEntry.ts'), resolve(configDir, 'src/surfaces/EmptySurface.tsx')],
+    [resolve(configDir, 'src/surfaces/PublishModalEntry.ts'), resolve(configDir, 'src/surfaces/EmptySurface.tsx')],
+    [resolve(configDir, 'src/surfaces/AdminChunksEntry.ts'), resolve(configDir, 'src/surfaces/EmptyAdminChunks.ts')],
+  ]);
+  const toolMap = new Map<string, string>([
+    [resolve(configDir, 'src/surfaces/DashboardEntry.ts'), resolve(configDir, 'src/surfaces/EmptySurface.tsx')],
+  ]);
+  const active = appSurface === 'dashboard' ? dashMap : appSurface === 'datatool' ? toolMap : null;
+  if (!active) return null;
+  return {
+    name: 'pricelens-surface-exclusion',
+    enforce: 'pre' as const,
+    async resolveId(this: { resolve: (s: string, i?: string, o?: Record<string, unknown>) => Promise<{ id: string } | null> }, source: string, importer?: string, options?: Record<string, unknown>) {
+      const resolved = await this.resolve(source, importer, { ...(options ?? {}), skipSelf: true });
+      if (resolved && active.has(resolved.id)) {
+        return active.get(resolved.id)!;
+      }
+      return null;
+    },
+  };
+};
 
 // Content identity follows the actual build inputs, including a frozen data copy.
 // This is a version, not an ingest/collection timestamp or a freshness claim.
@@ -19,17 +129,21 @@ export default defineConfig({
   // 相对 base './' 让同一份 dist 既可落在 GitHub Pages 子路径（/pricelens/），
   // 也可被本机 Python 服务器在根路径直接托管；应用状态全在查询串里，无路径路由副作用。
   base: './',
-  plugins: [react()],
+  plugins: [serverSeedStubPlugin(), surfaceExclusionPlugin(), react()].filter(Boolean),
   define: {
-    __PRICE_WEEKLY_DATA_VERSION__: JSON.stringify(dataVersion('weekly', ['fact_pack_gzip.b64.txt', 'dim_time.json', ...sharedDataFiles])),
+    __PRICE_WEEKLY_DATA_VERSION__: JSON.stringify(
+      stripStaticSeed ? 'server-runtime-pack' : dataVersion('weekly', ['fact_pack_gzip.b64.txt', 'dim_time.json', ...sharedDataFiles]),
+    ),
+    __APP_SURFACE__: JSON.stringify(appSurface),
   },
   build: {
+    outDir: surfaceOutDir,
     target: 'es2020',
     chunkSizeWarningLimit: 8000,
   },
   test: {
     setupFiles: ['./src/test/browserSetup.ts'],
-    exclude: ['**/node_modules/**', '**/dist/**', '**/.consolidation-backup-*/**'],
+    exclude: ['**/node_modules/**', '**/dist/**', '**/dist-server/**', '**/dist-dashboard/**', '**/dist-datatool/**', '**/.consolidation-backup-*/**'],
     // 单条用例 / 钩子的上限从默认 5 秒 / 10 秒放宽到 30 秒（2026-12-04）。跑真实数据整页的用例本机 1 秒出头，
     // 云端机器要 4–5 秒，且同一套代码两轮 CI 的快慢差了约 1.5 倍——默认值会把「慢机器」误判成用例失败。
     // 通过的用例不会因此变慢，只是不再被机器快慢误杀。

@@ -23,10 +23,11 @@
 // 当前态描边），返回动作不再左右横跳；站点徽标仍可点回看板。
 // （第六轮①④）「数据管理」按钮 hover / 聚焦时预热管理台全部 chunk，降低首次点击延迟。
 // ============================================================
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { App, Dropdown, Form, Input, Modal, Tooltip, type MenuProps } from 'antd';
-import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined, CloudUploadOutlined } from '@ant-design/icons';
 import { usePage, type Page } from '../state/PageContext';
+import { hasAdminSurface, isDataToolOnly } from '../appSurface';
 import DataHelpModal from './DataHelpModal';
 import PriceAgentMark, { BRAND_NAME } from './PriceAgentMark';
 // 2026-12-01（C1-1 / C1-4）：「问 PriceAgent」「预警」入口保留位置、置灰并标「2.0 功能」
@@ -35,8 +36,11 @@ import ComingSoonEntry from './ComingSoonEntry';
 import { color, fontSize, radius, shadow, space } from '../theme/tokens';
 import { canAccessAdmin, ROLE_LABELS } from '../access/role';
 import { changeOwnPassword, logout, useAuthSession } from '../auth/session';
+import { OPEN_PUBLISH_MODAL_EVENT, setDraftPreviewUrl, useUnpublishedChanges } from '../data/packScope';
 import { isServiceMode } from '../data/serviceMode';
-import { prefetchAdminSections } from '../pages/admin/adminChunks';
+import { switchServerPackScope } from '../data/switchPackScope';
+import { prefetchAdminSections } from '../surfaces/AdminChunksEntry';
+import PublishDashboardModal from '../surfaces/PublishModalEntry';
 import ShareViewCapsule from './leibox/ShareViewCapsule';
 
 /** 页头只留管理页签。图表内容的切换在筛选栏下方（ChartContentBar）。
@@ -53,15 +57,26 @@ const VIEW_LABELS: Record<Page, string> = { dashboard: '价格走势看板', con
 export default function PageHeader({ extra }: { extra?: ReactNode }) {
   const { go, page } = usePage();
   const [helpOpen, setHelpOpen] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
   const [pwdBusy, setPwdBusy] = useState(false);
   const [pwdForm] = Form.useForm<{ oldPassword: string; newPassword: string; confirmPassword: string }>();
   const { message } = App.useApp();
   const session = useAuthSession();
   const serverMode = isServiceMode();
-  // B0：「数据管理」只对 admin / operator 显示（未登录看不到整站；viewer 不显示入口）
-  const tabs = TABS.filter((t) => !t.admin || canAccessAdmin(session?.role ?? null));
-  const managementPage = page === 'config';
+  const adminSurface = hasAdminSurface();
+  const dataToolOnly = isDataToolOnly();
+  const unpublished = useUnpublishedChanges();
+  // B0：「数据管理」只对 admin / operator 显示（未登录看不到整站；viewer / 纯看板不显示入口）
+  const tabs = TABS.filter((t) => !t.admin || (adminSurface && canAccessAdmin(session?.role ?? null)));
+  const managementPage = dataToolOnly || page === 'config';
+
+  useEffect(() => {
+    if (!adminSurface || !serverMode || !canAccessAdmin(session?.role ?? null)) return;
+    const onOpen = (): void => setPublishOpen(true);
+    window.addEventListener(OPEN_PUBLISH_MODAL_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_PUBLISH_MODAL_EVENT, onOpen);
+  }, [adminSurface, serverMode, session?.role]);
   const submitPwd = async (): Promise<void> => {
     let vals: { oldPassword: string; newPassword: string };
     try {
@@ -101,13 +116,15 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
       }}
     >
       <div className="lpl-page-header-main" style={{ display: 'flex', alignItems: 'center', gap: space.md, minWidth: 0 }}>
-        {managementPage ? (
+        {managementPage && !dataToolOnly ? (
           // 管理页的返回入口：站点徽标承担「回看板」（悬停变蓝给出可点反馈）。
           // 第六轮④：右侧「数据管理」pill 已原位替换成「返回看板」（见下方 header-admin），
           // 左侧的轻量文字按钮删除——返回动作只在一处，不再左右横跳。
           <button
             type="button"
-            onClick={() => go('dashboard')}
+            onClick={() => {
+              if (go('dashboard')) setDraftPreviewUrl(false, { push: false });
+            }}
             title="返回价格走势"
             aria-label="返回价格走势"
             className="lpl-logo-home"
@@ -143,6 +160,21 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
           >
             <PriceAgentMark size={22} />
             {BRAND_NAME}
+            {dataToolOnly && (
+              <span
+                style={{
+                  fontSize: fontSize.caption,
+                  fontWeight: 500,
+                  color: color.body,
+                  background: color.canvasSoft2,
+                  border: `1px solid ${color.hairline}`,
+                  borderRadius: radius.pill,
+                  padding: '1px 8px',
+                }}
+              >
+                数据配置与处理中心
+              </span>
+            )}
           </span>
         )}
         {tabs.length > 0 && (
@@ -175,12 +207,16 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
         )}
       </div>
       <div className="lpl-page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
-        <ComingSoonEntry
-          label={`问 ${BRAND_NAME}`}
-          icon={<PriceAgentMark size={14} />}
-          style={{ height: 30, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, fontSize: 12 }}
-        />
-        <ComingSoonEntry label="预警" />
+        {!dataToolOnly && (
+          <>
+            <ComingSoonEntry
+              label={`问 ${BRAND_NAME}`}
+              icon={<PriceAgentMark size={14} />}
+              style={{ height: 30, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, fontSize: 12 }}
+            />
+            <ComingSoonEntry label="预警" />
+          </>
+        )}
         {extra}
         <Tooltip title="数据口径说明">
           <button
@@ -203,14 +239,83 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             <QuestionCircleOutlined style={{ fontSize: 13 }} />
           </button>
         </Tooltip>
-        {session && (
+        {!dataToolOnly && session && (
           <ShareViewCapsule
             user={session.user}
             role={session.role}
             viewLabel={VIEW_LABELS[page]}
           />
         )}
-        {session && canAccessAdmin(session.role ?? null) && (
+        {adminSurface && !managementPage && serverMode && session && canAccessAdmin(session.role ?? null) && unpublished && (
+          <button
+            type="button"
+            data-testid="header-unpublished-pill"
+            onClick={() => setPublishOpen(true)}
+            title="工作层有尚未发布到正式看板的修改，点击预检或发布"
+            style={{
+              height: 24,
+              padding: '0 10px',
+              border: `1px solid ${color.warning}`,
+              borderRadius: radius.pill,
+              background: color.warningSoft,
+              color: color.warningInk,
+              font: 'inherit',
+              fontSize: fontSize.caption,
+              fontWeight: 600,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              flexShrink: 0,
+            }}
+          >
+            有待发布改动
+          </button>
+        )}
+        {adminSurface && managementPage && serverMode && session && canAccessAdmin(session.role ?? null) && (
+          <button
+            type="button"
+            data-testid="header-publish-dashboard"
+            onClick={() => setPublishOpen(true)}
+            title="将工作表按唯一看板单元收敛并发布到独立看板"
+            style={{
+              height: 24,
+              padding: '0 10px',
+              border: `1px solid ${color.ink}`,
+              borderRadius: radius.pill,
+              background: color.ink,
+              color: color.canvas,
+              font: 'inherit',
+              fontSize: fontSize.caption,
+              fontWeight: 600,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              flexShrink: 0,
+            }}
+          >
+            <CloudUploadOutlined style={{ fontSize: 11 }} />
+            发布到看板
+            {unpublished && (
+              <span
+                data-testid="header-publish-dirty-badge"
+                style={{
+                  padding: '0 6px',
+                  borderRadius: radius.pill,
+                  background: color.warningSoft,
+                  color: color.warningInk,
+                  fontWeight: 600,
+                }}
+              >
+                待发布
+              </span>
+            )}
+          </button>
+        )}
+        {adminSurface && !dataToolOnly && session && canAccessAdmin(session.role ?? null) && (
           // 第六轮④：管理台内同一枚 pill 原位变「返回看板」（点击回看板，当前态描边不变）；
           // 看板上仍是「数据管理」。hover / 聚焦预热管理台 chunk（第六轮①④）。
           <button
@@ -218,7 +323,13 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             data-testid="header-admin"
             onMouseEnter={prefetchAdminSections}
             onFocus={prefetchAdminSections}
-            onClick={() => go(managementPage ? 'dashboard' : 'config')}
+            onClick={() => {
+              if (managementPage) {
+                if (go('dashboard')) setDraftPreviewUrl(false, { push: false });
+              } else {
+                go('config');
+              }
+            }}
             title={managementPage ? '返回价格走势' : '数据管理'}
             style={{ height: 24, padding: '0 10px', border: `1px solid ${managementPage ? color.ink : color.hairline}`, borderRadius: radius.pill, background: color.canvas, color: managementPage ? color.ink : color.body, font: 'inherit', fontSize: fontSize.caption, fontWeight: managementPage ? 600 : 400, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
           >
@@ -290,6 +401,23 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
         )}
       </div>
       <DataHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
+      {adminSurface && serverMode && session && canAccessAdmin(session.role ?? null) && (
+        <PublishDashboardModal
+          open={publishOpen}
+          onClose={() => setPublishOpen(false)}
+          onPreviewDraft={() => {
+            if (!go('dashboard')) return;
+            setPublishOpen(false);
+            setDraftPreviewUrl(true, { push: false });
+          }}
+          onPublished={() => {
+            setDraftPreviewUrl(false);
+            if (!managementPage && isServiceMode()) {
+              void switchServerPackScope('published');
+            }
+          }}
+        />
+      )}
       {serverMode && (
         <Modal
           title="修改登录密码"

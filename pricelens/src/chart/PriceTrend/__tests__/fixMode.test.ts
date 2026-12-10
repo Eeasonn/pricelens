@@ -32,7 +32,7 @@ describe('fixHrefOf', () => {
     const p = dimProduct.find((x) => x.is_own && x.industry === 'phone')!;
     const href = fixHrefOf({ skuId: p.sku_id, bucketId: '202644' }, 'RU', 'week');
     const q = new URLSearchParams(href.slice(1));
-    expect(Object.fromEntries(q)).toEqual({ p: 'config', s: 'price', cc: 'RU', industry: '手机', brand: p.brand, model: p.model_name, week: '2026W44', weekFrom: '2026W44', weekTo: '2026W44' });
+    expect(Object.fromEntries(q)).toEqual({ p: 'config', s: 'price', view: 'table', cc: 'RU', industry: '手机', brand: p.brand, model: p.model_name, week: '2026W44', weekFrom: '2026W44', weekTo: '2026W44' });
   });
   it('月粒度：不带 week、带周区间', () => {
     const month = dimTime[0].month_id;

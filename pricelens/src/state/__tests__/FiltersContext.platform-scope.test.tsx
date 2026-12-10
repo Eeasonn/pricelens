@@ -84,25 +84,34 @@ describe('t428u R5-M1 · applyScopeDefaults 平台归一（共享 lawfulPlatform
     expect(handle.state().platform).toBeNull();
   });
 
-  it('混合合法/非法（FR 的 Amazon+NOON → DE）：保留 Amazon 子集，不再整选清空', () => {
+  it('混合合法/非法（FR 的 Amazon+NOON）：保留 Amazon 子集；切首访国 DE 回落默认 null，切回 FR 恢复快照', () => {
     const handle = renderFilters();
     act(() => {
-      // FR 渠道表有 Amazon（无 NOON）：seed 时 Amazon 合法保留、NOON 剔除；
-      // 切 DE 后 Amazon 仍合法（DE/FR 共有平台）→ 子集保留
+      // FR 渠道表有 Amazon（无 NOON）：seed 时 Amazon 合法保留、NOON 剔除，不再整选清空；
+      // P1-5：跨国切换到未访问国 DE 时恢复 DE 的 ScopeSnapshot（首访为 null = 目标国默认），不把 FR 显式平台带入 DE；
+      // 切回 FR 时从 FR 的 ScopeSnapshot 恢复 Amazon。
       handle.actions().set({ countryCode: 'FR', mains: buildCards([NOVA]), platform: { platforms: ['Amazon', 'NOON'], shopIds: [], seller: null } });
     });
     expect(handle.state().platform).toEqual({ platforms: ['Amazon'], shopIds: [], seller: null });
     act(() => { handle.actions().set({ countryCode: 'DE' }); });
+    expect(handle.state().countryCode).toBe('DE');
+    expect(handle.state().platform).toBeNull();
+    act(() => { handle.actions().set({ countryCode: 'FR' }); });
+    expect(handle.state().countryCode).toBe('FR');
     expect(handle.state().platform).toEqual({ platforms: ['Amazon'], shopIds: [], seller: null });
   });
 
-  it('跨国共有平台（FR Amazon → DE）：合法保留', () => {
+  it('跨国平台隔离与快照记忆（FR Amazon → DE 默认 null → FR 恢复 Amazon）', () => {
     const handle = renderFilters();
     act(() => {
       handle.actions().set({ countryCode: 'FR', mains: buildCards([NOVA]), platform: { platforms: ['Amazon'], shopIds: [], seller: null } });
     });
+    expect(handle.state().platform).toEqual({ platforms: ['Amazon'], shopIds: [], seller: null });
     act(() => { handle.actions().set({ countryCode: 'DE' }); });
     expect(handle.state().countryCode).toBe('DE');
+    expect(handle.state().platform).toBeNull();
+    act(() => { handle.actions().set({ countryCode: 'FR' }); });
+    expect(handle.state().countryCode).toBe('FR');
     expect(handle.state().platform).toEqual({ platforms: ['Amazon'], shopIds: [], seller: null });
   });
 

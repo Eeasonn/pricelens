@@ -5,8 +5,10 @@ import { ArrowUpOutlined } from '@ant-design/icons';
 import { usePage, PageProvider } from './state/PageContext';
 import { FiltersProvider, useFilters } from './state/FiltersContext';
 import { scopeLabels } from './dataModel/scope';
-import Dashboard from './pages/Dashboard';
-import Config from './pages/Config';
+import { hasAdminSurface, isDataToolOnly } from './appSurface';
+import { canAccessAdmin } from './access/role';
+import Dashboard from './surfaces/DashboardEntry';
+import Config from './surfaces/ConfigEntry';
 import PageHeader from './components/PageHeader';
 import DataFallbackNotice from './components/DataFallbackNotice';
 import FilterBar from './components/FilterBar';
@@ -15,14 +17,18 @@ import { ChartContentProvider } from './state/chartContent';
 // 2026-12-01（C1-4）：PriceAgent / 预警 / 量价走势 / 定价推演的实现代码移除——页头与图表页签
 // 只留置灰的「2.0 功能」入口（components/ComingSoonEntry；定价推演按 Eason 的定义标「3.0 功能」），
 // ?p=alerts|volume|pricing 静默落回价格走势。
-import { color, font, shadow, space } from './theme/tokens';
+import { color, font, fontSize, radius, shadow, space } from './theme/tokens';
 import AppErrorBoundary from './components/AppErrorBoundary';
 import OverflowTooltip from './components/OverflowTooltip';
 import { BRAND_NAME } from './components/PriceAgentMark';
 import { trackAnalyticsEvent } from './data/adminApi';
+import { getLoadedPackScope, OPEN_PUBLISH_MODAL_EVENT, setDraftPreviewUrl, useDraftPreview, useLoadedPackScope, type PackScope } from './data/packScope';
+import { isServiceMode } from './data/serviceMode';
+import { switchServerPackScope } from './data/switchPackScope';
 // 登录门（2026-11-28 Eason）：固定账号密码 + 浏览器不关 24 小时免登录；未登录时整棵
 // 数据 / 页面 Provider 不挂载（不取数、不建图），与业务角色门控（access/role）无关
 import LoginGate from './auth/LoginGate';
+import { useAuthSession } from './auth/session';
 
 export default function App() {
   return (
@@ -71,11 +77,27 @@ export default function App() {
 function AppBody() {
   const { page } = usePage();
   const { state } = useFilters();
+  const session = useAuthSession();
+  const draftPreview = useDraftPreview();
+  const loadedScope = useLoadedPackScope();
+  const canDraft = hasAdminSurface() && Boolean(session && canAccessAdmin(session.role));
+
+  useEffect(() => {
+    if (draftPreview && !canDraft) setDraftPreviewUrl(false, { push: false });
+  }, [draftPreview, canDraft]);
+
+  const desiredScope: PackScope = canDraft && (page === 'config' || draftPreview) ? 'draft' : 'published';
+  useEffect(() => {
+    if (!isServiceMode() || !session) return;
+    if (getLoadedPackScope() === desiredScope) return;
+    void switchServerPackScope(desiredScope);
+  }, [desiredScope, session]);
+
   // 标签页标题随当前国家（index.html 的静态标题只是首帧占位；多国接入后不再是单一 R国）
   const { region, country } = scopeLabels(state);
   const pageLabel: Record<string, string> = {
     dashboard: '价格走势',
-    config: '数据管理',
+    config: isDataToolOnly() ? '数据配置与处理工具' : '数据管理',
   };
   useEffect(() => {
     document.title = `${BRAND_NAME} · ${pageLabel[page] ?? '价格分析'} · ${region} / ${country}`;
@@ -96,6 +118,72 @@ function AppBody() {
   // 筛选器不刷新）；非分析页仍按页 key 重挂载播淡入。
   // 2026-11-27（演进版退场）：大盘走势 / 量价预测两页下线，不再在分析壳内渲染。
   const analysis = page === 'dashboard';
+  const showDraftBanner = analysis && canDraft && (draftPreview || (isServiceMode() && loadedScope === 'draft'));
+  const draftBanner = showDraftBanner ? (
+    <div
+      data-testid="draft-preview-banner"
+      role="status"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: space.sm,
+        padding: `${space.xs + 2}px 20px`,
+        background: color.warningSoft,
+        borderBottom: `1px solid ${color.warning}`,
+        color: color.warningInk,
+        fontSize: fontSize.caption,
+      }}
+    >
+      <span>待发布预检视角 · 当前预览的是工作层草稿数据（含未发布修改），正式看板访客尚未看到这些变更</span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: space.xs }}>
+        <button
+          type="button"
+          data-testid="draft-preview-publish-btn"
+          onClick={() => window.dispatchEvent(new CustomEvent(OPEN_PUBLISH_MODAL_EVENT))}
+          style={{
+            height: 24,
+            padding: '0 10px',
+            background: color.ink,
+            color: color.canvas,
+            border: `1px solid ${color.ink}`,
+            borderRadius: radius.pill,
+            font: 'inherit',
+            fontSize: fontSize.caption,
+            fontWeight: 600,
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          去发布到看板
+        </button>
+        <button
+          type="button"
+          data-testid="draft-preview-exit-btn"
+          onClick={() => {
+            setDraftPreviewUrl(false);
+            if (isServiceMode()) void switchServerPackScope('published');
+          }}
+          style={{
+            height: 24,
+            padding: '0 10px',
+            background: color.canvas,
+            color: color.ink,
+            border: `1px solid ${color.warning}`,
+            borderRadius: radius.pill,
+            font: 'inherit',
+            fontSize: fontSize.caption,
+            fontWeight: 500,
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          退出预检，回正式看板
+        </button>
+      </div>
+    </div>
+  ) : null;
   return (
     <>
       <a
@@ -121,7 +209,7 @@ function AppBody() {
       <DataFallbackNotice />
       <div key={analysis ? 'analysis' : page} id="lpl-main-content" tabIndex={-1} className="lpl-page-fade">
         {analysis ? (
-          <AnalysisShell>
+          <AnalysisShell banner={draftBanner}>
             <Dashboard />
           </AnalysisShell>
         ) : (
@@ -136,7 +224,7 @@ function AppBody() {
  *  一次，价格走势/量价走势（定价推演就绪后同）在壳内换主体——切页签不再触发
  *  筛选器刷新（原各页自带壳，切换即整页重挂）。滚动容器原属价格看板页（第五十
  *  四轮的顶部居中 ↑ 回滚按钮随迁，量价页同样生效）。 */
-function AnalysisShell({ children }: { children: ReactNode }) {
+function AnalysisShell({ children, banner }: { children: ReactNode; banner?: ReactNode }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [showTop, setShowTop] = useState(false);
   const onScroll = (): void => setShowTop((rootRef.current?.scrollTop ?? 0) > 140);
@@ -184,6 +272,7 @@ function AnalysisShell({ children }: { children: ReactNode }) {
       <div style={{ minHeight: '100%', display: 'flex', flexDirection: 'column' }}>
         {/* 顶栏 52px（共享 PageHeader） */}
         <PageHeader />
+        {banner}
         {/* 分析对象与当前对比口径；showTime = 时间筛选簇（第一百三十一轮波2上移） */}
         <FilterBar showTime showPlatform={false} />
         <main className="lpl-analysis-main">{children}</main>

@@ -204,6 +204,7 @@ def require_build_output(why):
 class LoopbackServer(unittest.TestCase):
     """临时数据目录 + 现建账号 + 只监听 127.0.0.1 的真实服务器（审计 F-54 / F-56）。"""
     prepare = None  # 子类可指定：起服务器之前对数据目录做的额外处理
+    server_cmd = None  # 子类可覆盖启动命令行（如注入打包异常模拟）
 
     @classmethod
     def setUpClass(cls):
@@ -215,7 +216,8 @@ class LoopbackServer(unittest.TestCase):
         cls.port = free_port()
         env = dict(os.environ, PRICLENS_PORT=str(cls.port), PRICLENS_DATA_DIR=cls.dir)
         cls.log = open(os.path.join(cls.dir, 'server.log'), 'w', encoding='utf-8')
-        cls.proc = subprocess.Popen([sys.executable, '-X', 'utf8', '-u', os.path.join(SERVER_DIR, 'server.py')], env=env,
+        cmd = cls.server_cmd or [sys.executable, '-X', 'utf8', '-u', os.path.join(SERVER_DIR, 'server.py')]
+        cls.proc = subprocess.Popen(cmd, env=env,
                                     stdout=cls.log, stderr=subprocess.STDOUT)
         deadline = time.time() + 30
         while time.time() < deadline:
@@ -507,16 +509,27 @@ def write_conflicting_price_rows(data_dir):
     T.save_table(data_dir, '价格主表', PRICE_COLS, tables['价格主表'] + [dict(a, 行ID='P0000028'), dict(b, 行ID='P0000029')])
 
 
+_SIMULATED_PACK_FAIL_ENTRY = (
+    f"import sys; sys.path.insert(0, {SERVER_DIR!r}); "
+    "import pack_builder, server; "
+    "_orig = pack_builder.build_products_and_facts; "
+    "pack_builder.build_products_and_facts = lambda rows, *a, **k: "
+    "(_ for _ in ()).throw(ValueError('模拟打包失败')) if any((r.get('配置3') or '') == 'A-B' for r in rows) else _orig(rows, *a, **k); "
+    "server.main()"
+)
+
+
 class StartupPackFailureHttpTest(LoopbackServer):
     """F-07 / F-71：启动时首打包失败 = 进程不退出、pack 为空、错误进 /api/ping。"""
 
     prepare = staticmethod(write_conflicting_price_rows)
+    server_cmd = [sys.executable, '-X', 'utf8', '-u', '-c', _SIMULATED_PACK_FAIL_ENTRY]
 
     def test_startup_failure_is_reported_and_server_keeps_serving_tables(self):
         status, body, _ = self.call('GET', '/api/ping')
         self.assertEqual(status, 200)
         self.assertEqual((body['hasPack'], body['meta']), (False, None))
-        self.assertIn('SKU id 冲突', body['lastRebuildError'])
+        self.assertIn('模拟打包失败', body['lastRebuildError'])
         self.assertTrue(body['lastRebuildErrorAt'])
         self.assertEqual(self.call('GET', '/api/pack')[0], 401)
         cookie = self.login('root')
@@ -525,34 +538,43 @@ class StartupPackFailureHttpTest(LoopbackServer):
         self.assertFalse(os.path.exists(os.path.join(self.dir, 'latest-pack.json')))  # 从没成功过：没有落盘副本
         # --rebuild 同样如实失败（非 0 退出码 + 错误原因），不写半截的包
         env = dict(os.environ, PRICLENS_DATA_DIR=self.dir)
-        out = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(SERVER_DIR, 'server.py'), '--rebuild'], env=env,
+        out = subprocess.run([sys.executable, '-X', 'utf8', '-c', _SIMULATED_PACK_FAIL_ENTRY, '--rebuild'], env=env,
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 2)
-        self.assertIn('SKU id 冲突', out.stdout + out.stderr)
+        self.assertIn('模拟打包失败', out.stdout + out.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.dir, 'latest-pack.json')))
 
 
 class RepackFailureHttpTest(LoopbackServer):
     """F-07 / F-71：写入后重打包失败 = 数据照常写入；内存维持旧包 + meta.repackError；latest-pack.json 原样保留。"""
 
+    server_cmd = [sys.executable, '-X', 'utf8', '-u', '-c', _SIMULATED_PACK_FAIL_ENTRY]
+
     def test_write_that_breaks_the_pack_keeps_serving_the_old_pack(self):
         _, ping0, _ = self.call('GET', '/api/ping')
         cookie = self.login('root')
         status, pack0, _ = self.call('GET', '/api/pack', cookie=cookie)
-        self.assertEqual(status, 200)
+        status_d, draft0, _ = self.call('GET', '/api/pack?scope=draft', cookie=cookie)
+        self.assertEqual((status, status_d), (200, 200))
         a, b = conflict_pair()
-        status, body, _ = self.call('POST', f'/api/tables/{PRICE}/rows', {'upserts': [a, b], 'reason': '制造 SKU 冲突'}, cookie=cookie)
+        status, body, _ = self.call('POST', f'/api/tables/{PRICE}/rows', {'upserts': [a, b], 'reason': '制造打包失败'}, cookie=cookie)
         self.assertEqual((status, body['summary']['new']), (200, 2))
         self.assertIn('数据已写入', body['packError']['message'])  # 接口如实说：数据进了，图表可能不是最新
-        self.assertIn('SKU id 冲突', body['packError']['detail'])
-        status, pack1, _ = self.call('GET', '/api/pack', cookie=cookie)
-        self.assertEqual(status, 200)  # 旧的包还在
-        self.assertEqual(pack1['tablesVersion'], pack0['tablesVersion'])
-        self.assertEqual(pack1['generatedAt'], pack0['generatedAt'])  # 生成时间不变：前端看门狗不会误判「包更新了」
-        self.assertIn('SKU id 冲突', pack1['meta']['repackError']['message'])
+        self.assertIn('模拟打包失败', body['packError']['detail'])
+        # 正式看板包完全隔离不受损坏且不带 repackError；工作层草稿维持旧包并在 meta 标明错误
+        status, live_pack1, _ = self.call('GET', '/api/pack', cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(live_pack1['tablesVersion'], pack0['tablesVersion'])
+        self.assertNotIn('repackError', live_pack1['meta'])
+        status_d1, draft1, _ = self.call('GET', '/api/pack?scope=draft', cookie=cookie)
+        self.assertEqual(status_d1, 200)
+        self.assertEqual(draft1['tablesVersion'], draft0['tablesVersion'])
+        self.assertEqual(draft1['generatedAt'], draft0['generatedAt'])  # 生成时间不变：前端看门狗不会误判「包更新了」
+        self.assertIn('模拟打包失败', draft1['meta']['repackError']['message'])
         _, ping1, _ = self.call('GET', '/api/ping')
         self.assertEqual((ping1['hasPack'], ping1['meta']['generatedAt']), (True, pack0['generatedAt']))
-        self.assertIn('SKU id 冲突', ping1['lastRebuildError'])
+        self.assertEqual(ping1['draftMeta']['generatedAt'], draft0['generatedAt'])
+        self.assertIn('模拟打包失败', ping1['lastRebuildError'])
         with open(os.path.join(self.dir, 'latest-pack.json'), 'rb') as f:
             self.assertEqual(json.loads(f.read())['meta'].get('repackError'), None)  # 落盘副本不带错误标记
         # 修好之后恢复

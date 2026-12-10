@@ -11,11 +11,45 @@ import unicodedata
 from datetime import date, timedelta
 
 import tables
+from storage import MYSQL_TABLE_MAP
 from tables import (INDUSTRIES, LINK_COLUMNS, LINK_SOURCES, REGION_CHOICES, RECRAWL_STATUS, ROW_ID_RE, TABLES,
                     is_own_brand, normalize_promo_platforms, parse_number, row_key_of, split_brands, valid_row_id)
 
 # 数字一律写 [0-9]：\d 在 Python 里连全角数字也认，而前端 / 文件名 / 字符串比较都只认 ASCII
 WEEK_RE = re.compile(r'^([0-9]{4})W([0-9]{2})$')
+COUNTRY_CODE_RE = re.compile(r'^[A-Z]{2,4}$')
+_VARCHAR_RE = re.compile(r'^VARCHAR\(([0-9]+)\)$', re.I)
+_TEXT_MAX_UTF8_BYTES = 60_000
+
+_TABLE_COL_MAX_LENS = {}
+_TABLE_TEXT_COLS = {}
+for _tname, _tspec in MYSQL_TABLE_MAP.items():
+    _caps = []
+    _texts = []
+    for _cn, _sql_c, _ctype in _tspec['columns']:
+        _m = _VARCHAR_RE.match(_ctype.strip())
+        if _m:
+            _caps.append((_cn, int(_m.group(1))))
+        elif _ctype.strip().upper() == 'TEXT':
+            _texts.append(_cn)
+    if _tname == '价格主表':
+        _caps.extend([('系列', 191), ('新增型号', 64), ('新增平台', 64), ('新增国家', 64)])
+    _TABLE_COL_MAX_LENS[_tname] = tuple(_caps)
+    _TABLE_TEXT_COLS[_tname] = tuple(_texts)
+
+
+def _check_column_lengths(table, row, reasons):
+    """按 storage.MYSQL_TABLE_MAP 物理列宽统一校验全部 12 张表的列长边界，确保 CSV 与 MySQL 双模式同回 400。"""
+    for col, cap in _TABLE_COL_MAX_LENS.get(table, ()):
+        val_len = len((row.get(col) or '').strip())
+        if val_len > cap:
+            reasons.append(f'列「{col}」长度（{val_len} 字符）超过上限 {cap}')
+    for col in _TABLE_TEXT_COLS.get(table, ()):
+        raw_val = (row.get(col) or '').strip()
+        if raw_val:
+            byte_len = len(raw_val.encode('utf-8'))
+            if byte_len > _TEXT_MAX_UTF8_BYTES:
+                reasons.append(f'列「{col}」长度（{byte_len} 字节）超过上限 {_TEXT_MAX_UTF8_BYTES}')
 DATE_RE = re.compile(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
 DATE_FLEX_RE = re.compile(r'^([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})$')
 MEMSTORE_RE = re.compile(r'^[0-9]+\+[0-9]+(GB|TB)$|^[0-9]+(GB|TB)$')
@@ -31,8 +65,12 @@ URL_RE = re.compile(r'^https?://', re.I)
 NK_STRIP_RE = re.compile(r'[\s–—/\\()（）\[\]【】"\'“”‘’,，.。·:：;；|、\-_`]+')
 
 
+_NK_INCH_WORDS_RE = re.compile(r'inches|inch|英寸|吋', re.I)
+
+
 def nk(s):
-    return NK_STRIP_RE.sub('', unicodedata.normalize('NFKC', str(s or '')).lower().replace('英寸', '').replace("'", ''))
+    base = _NK_INCH_WORDS_RE.sub('', unicodedata.normalize('NFKC', str(s or '')).lower()).replace("'", '')
+    return NK_STRIP_RE.sub('', base)
 
 
 def normalize_date(date_str):
@@ -133,8 +171,10 @@ def build_catalogs(tables_rows):
         explicit_own = (row.get('是否我司') or '').strip()
         if brand and brand not in tree_is_own_by_brand:
             tree_is_own_by_brand[brand] = explicit_own if explicit_own in ('是', '否') else ('是' if is_own_brand(brand) else '否')
+    default_platforms = {(cr.get('默认平台') or '').strip() for cr in country_rows} - {''}
+    known_platforms = ({row.get('平台') or '' for row in price_rows} - {''}) | default_platforms
     platform_by_nk = {}
-    for pf in sorted({row.get('平台') or '' for row in price_rows} - {''}):
+    for pf in sorted(known_platforms):
         platform_by_nk.setdefault(nk(pf), pf)
     promo_platform_by_nk = dict(platform_by_nk)
     promo_platform_by_nk_cc = {}
@@ -152,7 +192,7 @@ def build_catalogs(tables_rows):
             promo_platform_by_nk_cc.setdefault(pcc, {}).setdefault(nk(ppf), ppf)
     return {
         'countries': {row.get('国家编码') or '' for row in country_rows} - {''},
-        'platforms': {row.get('平台') or '' for row in price_rows} - {''},
+        'platforms': known_platforms,
         'platform_by_nk': platform_by_nk,
         'promo_platform_by_nk': promo_platform_by_nk,
         'promo_platform_by_nk_cc': promo_platform_by_nk_cc,
@@ -189,10 +229,11 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
     suggestions = []
     suggest_fields = []  # 与 suggestions 一一对应：建议值要替换到哪一列（管理台「一键替换」用）
 
-    # 2. 必填
+    # 2. 必填与长度边界（对齐 storage.MYSQL_TABLE_MAP，防超长脏文本在 MySQL 严格模式触发 1406 Data too long 整事务回滚）
     for col in TABLES['价格主表']['required']:
         if not (row.get(col) or '').strip():
             reasons.append(f'必填列「{col}」为空')
+    _check_column_lengths('价格主表', row, reasons)
 
     # 4. 格式：周与采集日期（兼容 Excel 自动转换的 2026/9/1 等斜杠日期）
     week = (row.get('周') or '').strip()
@@ -220,6 +261,8 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
     new_country_flag = (row.get('新增国家') or '').strip() == '是'
     if cc and cc not in catalogs['countries']:
         if new_country_flag:
+            if not COUNTRY_CODE_RE.fullmatch(cc):
+                reasons.append(f'国家编码「{cc}」格式应为 2–4 位大写字母（如 SA、AE）')
             missing_cc = [c for c in ('国家名', '币种') if not (row.get(c) or '').strip()]
             if missing_cc:
                 reasons.append(f'新增国家=是 时「{"、".join(missing_cc)}」必填')
@@ -316,6 +359,11 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
     c3 = (row.get('配置3') or '').strip()
     c4 = (row.get('配置4') or '').strip()
     net = (row.get('网络制式') or '').strip()
+    mat = (row.get('材质') or '').strip()
+    if ind in INDUSTRIES and ind != '穿戴' and mat:
+        reasons.append(f'{ind} 不支持「材质」次级配置（仅穿戴支持材质）')
+    if ind in ('手机', '音频', 'IoT', 'PC') and net:
+        reasons.append(f'{ind} 不支持「网络制式」次级配置（仅穿戴与平板支持网络制式）')
     if ind == '手机':
         if c1 and not MEMSTORE_RE.match(c1):
             reasons.append(f'手机配置1「{c1}」应为 内存+存储（12+512GB）或仅存储（256GB）')
@@ -562,6 +610,7 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
     for col in schema['required']:
         if not (row.get(col) or '').strip():
             reasons.append(f'必填列「{col}」为空')
+    _check_column_lengths(table, row, reasons)
 
     if table == '对标表':
         order = (row.get('对标次序') or '').strip()
@@ -663,6 +712,15 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
         check_time_row(row, reasons)
     elif table == '档位阶梯':
         check_ladder_row(row, reasons)
+    elif table == '国家默认平台':
+        cc = (row.get('国家编码') or '').strip()
+        if cc and not COUNTRY_CODE_RE.fullmatch(cc):
+            reasons.append(f'国家编码「{cc}」格式应为 2–4 位大写字母（如 SA、AE）')
+        for req_col in ('国家名', '默认平台'):
+            if not (row.get(req_col) or '').strip():
+                reasons.append(f'必填列「{req_col}」为空')
+        if ('币种' in schema['columns'] or '币种' in row) and not (row.get('币种') or '').strip():
+            reasons.append('必填列「币种」为空')
     elif table == '国家产业默认呈现':
         cc = (row.get('国家编码') or '').strip()
         if cc and cc not in catalogs['countries']:

@@ -11,6 +11,7 @@ import { ROLE_LABELS } from '../../access/role';
 import type { AuthRole } from '../../auth/session';
 import { isServiceMode } from '../../data/serviceMode';
 import { fetchServerInfo } from '../../data/adminApi';
+import { useDraftPreview } from '../../data/packScope';
 import { color, fontSize, radius, selectSoft, selectSoftInk } from '../../theme/tokens';
 import './leibox.css';
 
@@ -31,6 +32,7 @@ export default function ShareViewCapsule({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const { message } = App.useApp();
   const serverMode = isServiceMode();
+  const draftPreview = useDraftPreview();
 
   // 点击外部或按 Esc 自动收起
   useEffect(() => {
@@ -76,17 +78,28 @@ export default function ShareViewCapsule({
     };
   }, [open, serverMode, lanOrigins.length]);
 
+  const stripPreviewParam = (rawHref: string): string => {
+    if (!rawHref) return rawHref;
+    try {
+      const u = new URL(rawHref);
+      u.searchParams.delete('preview');
+      return u.toString();
+    } catch {
+      return rawHref;
+    }
+  };
+
   const currentHref = typeof window !== 'undefined' ? window.location.href : '';
   const shareUrl = (() => {
     if (mode === 'lan' && lanOrigins[0] && typeof window !== 'undefined') {
       try {
         const base = lanOrigins[0].replace(/\/+$/, '');
-        return `${base}${window.location.pathname}${window.location.search}${window.location.hash}`;
+        return stripPreviewParam(`${base}${window.location.pathname}${window.location.search}${window.location.hash}`);
       } catch {
-        return currentHref;
+        return stripPreviewParam(currentHref);
       }
     }
-    return currentHref;
+    return stripPreviewParam(currentHref);
   })();
 
   const copyLink = async (): Promise<void> => {
@@ -221,6 +234,23 @@ export default function ShareViewCapsule({
               >
                 局域网共享地址
               </button>
+            </div>
+          )}
+
+          {draftPreview && (
+            <div
+              data-testid="header-share-draft-note"
+              style={{
+                marginBottom: 8,
+                padding: '5px 8px',
+                borderRadius: radius.control,
+                background: color.warningSoft,
+                color: color.warningInk,
+                fontSize: 11,
+                lineHeight: '16px',
+              }}
+            >
+              当前处于待发布预检，复制的链接已自动指向正式看板
             </div>
           )}
 

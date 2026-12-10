@@ -3,16 +3,70 @@
 // 不一样；这是不合理的」）：产品组（合并图 / 分图）与品牌分列两种显示模式共用同一条
 // 工具行的同一套槽位，从左到右——
 //   齿轮 → 显示 → 形态控件（品牌：展示 趋势｜摆位、时点、按最近有价显示）→ 折线样式（阶梯｜平滑）
-//   ‖ 右簇（靠右）：显示全部 → 翻页 → 图例 → ⋮
+//   ‖ 右簇（靠右）：显示全部 → 翻页 → 图例 → 缺周沿用 → ⋮
 // 2026-12-02 第十轮（Eason）：「设置齿轮放到显示的左侧去放置」——齿轮固定在工具行最左，
 // 所有显示模式下横坐标完全一致。
-// 右簇里的顺序固定：翻页紧挨着图例左边（2026-12-02 Eason：「这个居右，放在图例左边」）。
-// 槽位没内容就不占位（合并图没有翻页、摆位没有折线样式），其余槽位的相对顺序与间距在两种模式下完全一致。
+// 右簇里的顺序固定：翻页紧挨着图例左边（2026-12-02 Eason：「这个居右，放在图例左边」）；
+// 缺周沿用外置紧挨图例右边（2026-12-09 Eason：「缺周延用的功能放出来放到图例右边」）。
+// 槽位没内容就不占位（合并图没有翻页、摆位没有折线样式与缺周沿用），其余槽位的相对顺序与间距在两种模式下完全一致。
 // 「轴同步」不在工具行（2026-12-02 Eason：「轴同步还是放在轴旁边比较合理」）→ AxisSyncDock。
 // 本组件只管排布，槽位内容由调用方给。
 // ============================================================
 import type { ReactNode } from 'react';
-import { space } from '../../theme/tokens';
+import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+
+/** 缺周沿用外置开关（2026-12-09 Eason：「缺周延用的功能放出来放到图例右边」）：
+ *  与相邻 LegendTools 触发按钮同高（24px）、同圆角（radius.control）、同激活态语义令牌。 */
+export function CarryGapToggle(props: {
+  active: boolean;
+  onToggle: (next: boolean) => void;
+  disabled?: boolean;
+  disabledReason?: string;
+}) {
+  const isDisabled = props.disabled === true;
+  const isActive = !isDisabled && props.active;
+  return (
+    <button
+      type="button"
+      data-testid="carry-gap-toggle"
+      aria-label="缺周沿用"
+      disabled={isDisabled}
+      aria-disabled={isDisabled ? 'true' : undefined}
+      aria-pressed={isActive}
+      title={
+        isDisabled
+          ? (props.disabledReason ?? '仅周粒度支持缺周沿用')
+          : '中间只缺一周时沿用上一周价格画平；空心点为沿用值，不参与涨跌与极值'
+      }
+      className={isDisabled ? undefined : 'lpl-only-main'}
+      onClick={() => {
+        if (isDisabled) return;
+        props.onToggle(!props.active);
+      }}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        height: 24,
+        padding: '0 10px',
+        borderRadius: radius.control,
+        border: `1px solid ${isDisabled ? color.hairline : isActive ? selectAccent : color.hairline}`,
+        background: isDisabled ? color.canvasSoft : isActive ? selectSoft : color.canvas,
+        color: isDisabled ? color.mute : isActive ? selectSoftInk : color.body,
+        font: 'inherit',
+        fontSize: fontSize.caption,
+        fontWeight: 600,
+        lineHeight: '13px',
+        cursor: isDisabled ? 'not-allowed' : 'pointer',
+        opacity: isDisabled ? 0.55 : undefined,
+        whiteSpace: 'nowrap',
+        flexShrink: 0,
+        transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease',
+      }}
+    >
+      缺周沿用
+    </button>
+  );
+}
 
 export default function ChartToolRow(props: {
   /** ChartToolbar mode="gear"：设置齿轮，固定在「显示」左侧 */
@@ -29,10 +83,12 @@ export default function ChartToolRow(props: {
   pager?: ReactNode;
   /** 图例（LegendTools） */
   legend?: ReactNode;
+  /** 缺周沿用外置开关（2026-12-09 Eason：「缺周延用的功能放出来放到图例右边」）：紧挨图例右侧、⋮ 左侧 */
+  carryGap?: ReactNode;
   /** ChartToolbar mode="actions"：⋮ 更多 */
   more?: ReactNode;
 }) {
-  const right = props.showAll != null || props.pager != null || props.legend != null || props.more != null;
+  const right = props.showAll != null || props.pager != null || props.legend != null || props.carryGap != null || props.more != null;
   return (
     <div
       data-testid="chart-tool-row"
@@ -64,6 +120,7 @@ export default function ChartToolRow(props: {
           {props.showAll}
           {props.pager}
           {props.legend}
+          {props.carryGap}
           {props.more}
         </div>
       )}

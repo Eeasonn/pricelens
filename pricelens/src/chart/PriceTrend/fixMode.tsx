@@ -39,7 +39,7 @@ export function fixWeekParams(bucketId: string, granularity: Granularity): { wee
 /** 价格点 → 管理台价格明细深链（当前筛选国家；产品键取系列首 SKU 的产业 / 品牌 / 型号原文） */
 export function fixHrefOf(target: FixTarget, cc: string, granularity: Granularity): string {
   const row = target.skuId ? dimProduct.find((p) => p.sku_id === target.skuId) : undefined;
-  const params = new URLSearchParams({ p: 'config', s: 'price' });
+  const params = new URLSearchParams({ p: 'config', s: 'price', view: 'table' });
   if (cc) params.set('cc', cc);
   if (row?.industry) params.set('industry', INDUSTRY_LABELS[row.industry] ?? row.industry);
   const brand = target.brand ?? row?.brand;

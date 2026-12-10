@@ -14,10 +14,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Button, ConfigProvider, Segmented, Select, Tooltip } from 'antd';
 import { DownloadOutlined, ExportOutlined, ToolOutlined } from '@ant-design/icons';
+import { hasAdminSurface } from '../../appSurface';
 import { filterBarTheme } from '../../components/FilterBar';
 import { canAccessAdmin, isStaticReadOnly, useRole } from '../../access/role';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import { getCurrentCountry } from '../../state/currentScope';
+import { useFilters } from '../../state/FiltersContext';
+import { fixWeekParams } from './fixMode';
 import BrandDot, { fullModelName } from '../../components/BrandMark';
 import { measureText } from '../../components/ProductCascader';
 import { configTextOf } from '../../components/ProductCascader/tree';
@@ -27,7 +30,7 @@ import type { CurrencyMode, Granularity, Series, SeriesPoint } from '../../dataM
 import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import usePageViewState from '../../state/usePageViewState';
-import { curCodeOf, diffPct, discountBadgeOf, moneyPlain, rangeBucketLabel } from './helpers';
+import { carriedWeekIdxs, curCodeOf, diffPct, discountBadgeOf, moneyPlain, rangeBucketLabel } from './helpers';
 import { safeHttpUrl } from '../../dataModel/safeUrl';
 import { dedupeSpecText } from './chartModel';
 import { downloadXlsx, type XlsxCell, type XlsxMerge } from '../../dataModel/xlsx';
@@ -154,9 +157,11 @@ export default function TrendTables(props: {
   baselineEditable?: boolean;
   onBaselineChange?: (groupId: string, seriesKey: string | null) => void;
   priceTypes?: { discounted: boolean; rrp: boolean };
+  carrySingleGap?: boolean;
   highlightBucketIds?: string[];
 }) {
   const { groups, buckets, currency, granularity } = props;
+  const { state: filterState } = useFilters();
   const title = props.title ?? '价差与明细';
   const detailCaption = props.detailCaption ?? '核心信息明细';
   const baseCaption = props.baseCaption ?? '主分析产品';
@@ -245,9 +250,11 @@ export default function TrendTables(props: {
     if (!ab || ab.length === 0) return false;
     return ab.length !== buckets.length || ab.some((b, i) => buckets[i]?.id !== b.id);
   }, [active, buckets]);
+  const effectiveHighlightIds =
+    active?.g.highlightBucketIds !== undefined ? active.g.highlightBucketIds : props.highlightBucketIds;
   const highlightSet = useMemo(
-    () => (props.highlightBucketIds?.length ? new Set(props.highlightBucketIds) : null),
-    [props.highlightBucketIds],
+    () => (effectiveHighlightIds?.length ? new Set(effectiveHighlightIds) : null),
+    [effectiveHighlightIds],
   );
   // 当前展示区块时间列头：周 = 「2026W45 · 11-04」；界面第 2 行只写日期
   const dates = useMemo(
@@ -376,13 +383,19 @@ export default function TrendTables(props: {
     const rows: XlsxCell[][] = granularity === 'week'
       ? [[...prefix, ...exportWeekLabels], [...prefix.map(() => ''), ...exportDateLabels]]
       : [[...prefix, ...exportDates]];
-    const rowDefs: Array<[string, (pt: SeriesPoint) => XlsxCell]> = [
-      [`RRP（${curCode}）`, (pt) => numCell(pt.rrp)],
-      [`折后价（${curCode}）`, (pt) => numCell(pt.price)],
-      ['折扣率', (pt) => pctCell(discountOf(pt))],
-      ['平台', (pt) => pt.platform ?? pt.channelName ?? '—'],
-      ['offer', (pt) => offerText(pt) || '—'],
-    ];
+    const rowDefs: Array<[string, (pt: SeriesPoint) => XlsxCell]> = rrpOnly
+      ? [
+          [`RRP（${curCode}）`, (pt) => numCell(pt.rrp)],
+          ['平台', (pt) => pt.platform ?? pt.channelName ?? '—'],
+          ['offer', (pt) => offerText(pt) || '—'],
+        ]
+      : [
+          [`RRP（${curCode}）`, (pt) => numCell(pt.rrp)],
+          [`折后价（${curCode}）`, (pt) => numCell(pt.price)],
+          ['折扣率', (pt) => pctCell(discountOf(pt))],
+          ['平台', (pt) => pt.platform ?? pt.channelName ?? '—'],
+          ['offer', (pt) => offerText(pt) || '—'],
+        ];
     for (const b of viewBlocks) {
       for (const s of b.g.series) {
         for (const [ty, get] of rowDefs) {
@@ -686,18 +699,25 @@ export default function TrendTables(props: {
    *  传入 point 时补充 platform / week / row / openCandidates=1，直达该组候选对比面板（REQ-16）。 */
   const adminHref = (s?: Series, pt?: SeriesPoint): string => {
     const sp = s ? specByKeyOf(s) : null;
-    const params = new URLSearchParams({ p: 'config', s: 'price', cc: getCurrentCountry() });
+    const params = new URLSearchParams({ p: 'config', s: 'price', view: 'table', cc: getCurrentCountry() });
+    const indLabel = s ? industryOf(s) : (INDUSTRY_LABELS[filterState.industry] ?? filterState.industry);
+    if (indLabel) params.set('industry', indLabel);
     if (s) {
-      params.set('industry', industryOf(s));
       params.set('brand', s.brand);
       // 管理台按型号原始名（model_name）预设筛选；传播名只是呈现层
       if (sp?.model_name) params.set('model', sp.model_name);
     }
+    const activePlatform = pt?.platform ?? filterState.platform?.platforms?.[0] ?? s?.platform?.platforms?.[0] ?? null;
+    if (activePlatform) params.set('platform', activePlatform);
     if (pt) {
-      if (pt.platform) params.set('platform', pt.platform);
       if (pt.candWeek) params.set('week', pt.candWeek);
       if (pt.rowId) params.set('row', pt.rowId);
       params.set('openCandidates', '1');
+    } else if (activeBuckets.length > 0) {
+      const fromWk = fixWeekParams(activeBuckets[0].id, granularity);
+      const toWk = fixWeekParams(activeBuckets[activeBuckets.length - 1].id, granularity);
+      if (fromWk.weekFrom) params.set('weekFrom', fromWk.weekFrom);
+      if (toWk.weekTo) params.set('weekTo', toWk.weekTo);
     }
     return `?${params.toString()}`;
   };
@@ -708,7 +728,7 @@ export default function TrendTables(props: {
     return ind ? INDUSTRY_LABELS[ind] ?? ind : '';
   };
   const role = useRole();
-  const canFix = canAccessAdmin(role);
+  const canFix = hasAdminSurface() && canAccessAdmin(role);
 
   /** 整行区块（组头 / 区块标题）：外层整行占位（阻断自动排布补位，底色/分隔线满行），
    *  内层内容盒钉在左缘、横向滚动始终可见。ARIA：外层 = row、内层 = 跨全列的列头 */
@@ -921,15 +941,21 @@ export default function TrendTables(props: {
           const bg = main ? MAIN_TINT : undefined;
           const priceBg = main ? selectSoft : color.canvasSoft;
           const hasOffer = cols.some(({ i }) => Boolean(offerText(s.points[i])));
+          const carriedIdxs =
+            props.carrySingleGap === true && !rrpOnly && granularity === 'week'
+              ? new Set(carriedWeekIdxs(s.points))
+              : null;
           type DetailRowKey = 'rrp' | 'price' | 'disc' | 'chan' | 'offer';
           const visibleKeys: readonly DetailRowKey[] =
             density === 'compact'
               ? rrpOnly
-                ? ['rrp', 'disc']
+                ? ['rrp']
                 : ['price', 'disc']
-              : hasOffer
-                ? ['rrp', 'price', 'disc', 'chan', 'offer']
-                : ['rrp', 'price', 'disc', 'chan'];
+              : rrpOnly
+                ? (hasOffer ? ['rrp', 'chan', 'offer'] : ['rrp', 'chan'])
+                : hasOffer
+                  ? ['rrp', 'price', 'disc', 'chan', 'offer']
+                  : ['rrp', 'price', 'disc', 'chan'];
           const span = visibleKeys.length;
           const lastKey = visibleKeys[visibleKeys.length - 1];
           const borderOf = (key: string) => (key === lastKey ? BLOCK_BORDER : INNER_BORDER);
@@ -981,6 +1007,16 @@ export default function TrendTables(props: {
                     {pt?.price != null ? (
                       <span className="tnum" style={{ fontSize: 12, fontWeight: 600, color: color.ink, whiteSpace: 'nowrap' }}>
                         {priceStr}
+                      </span>
+                    ) : carriedIdxs?.has(i) && s.points[i - 1]?.price != null ? (
+                      <span
+                        className="tnum"
+                        data-carried-cell="true"
+                        title="该周缺采，沿用上一周价格展示（不参与价差、涨跌与极值计算）"
+                        style={{ fontSize: 12, fontWeight: 400, color: color.mute, whiteSpace: 'nowrap' }}
+                      >
+                        {moneyPlain(s.points[i - 1].price!, currency)}{' '}
+                        <span style={{ fontSize: 10 }}>(沿用)</span>
                       </span>
                     ) : (
                       emptyCell
@@ -1190,7 +1226,7 @@ export default function TrendTables(props: {
           {canFix && (
             <Tooltip title={isStaticReadOnly() ? '静态预览版仅支持只读查看价格明细' : '数据有疑点？到数据管理的价格明细里确认、修复'}>
               <a href={adminHref()} target="_blank" rel="noopener noreferrer" data-testid="detail-go-fix" style={{ fontSize: 12, color: color.mute, whiteSpace: 'nowrap' }}>
-                去处理
+                {isStaticReadOnly() ? '查看明细' : '去处理'}
               </a>
             </Tooltip>
           )}

@@ -211,11 +211,14 @@ describe('⋯ 菜单分组（2026-12-01 C1-2/3）：「量」与多平台对比�
         onOpenPlatformCompare={onOpenPlatformCompare}
       /> as ReactElement,
     );
-    for (const text of ['量', '大促档期', '促销权益', '销毛率', '缺周沿用', '多平台对比 →']) {
+    for (const text of ['量', '大促档期', '促销权益', '销毛率', '多平台对比 →']) {
       expect(screen.queryByText(text)).toBeNull();
     }
+    // 2026-12-09 Eason：缺周沿用已外置主屏
+    expect(screen.getByTestId('carry-gap-toggle')).toBeTruthy();
     const moreTitle = moreButton().getAttribute('title')!;
     expect(moreTitle.startsWith('量 / 大促档期')).toBe(true);
+    expect(moreTitle).not.toContain('缺周沿用');
     expect(moreTitle).toContain('多平台对比');
     // 销毛率 1.0 默认关（marginOn={false}）= 默认态无蓝点
     expect(moreButton().querySelector('i[aria-hidden]')).toBeNull();
@@ -224,7 +227,7 @@ describe('⋯ 菜单分组（2026-12-01 C1-2/3）：「量」与多平台对比�
     expect(groups).toEqual(['图层', '标注', '视图']);
     const layer = screen.getByRole('group', { name: '图层' });
     expect(layer.querySelector('label')!.textContent).toBe('量'); // 常用项在组首位
-    expect(layer.textContent!.indexOf('大促档期')).toBeLessThan(layer.textContent!.indexOf('缺周沿用'));
+    expect(layer.textContent).not.toContain('缺周沿用');
     expect(screen.getByRole('group', { name: '视图' }).textContent).toContain('多平台对比 →');
     // 第十轮精简：去掉装饰图标、定宽 224（不再为每项塞 svg 图标列）
     expect(screen.getByTestId('chart-more-menu').style.width).toBe('224px');
@@ -255,7 +258,7 @@ describe('⋯ 菜单分组（2026-12-01 C1-2/3）：「量」与多平台对比�
     expect(toolbarBase.onOffersOn).toHaveBeenCalledWith(true);
   });
 
-  it('大促档期 / 促销权益 / 缺周沿用 / 销毛率 任一开启 → ⋯ 按钮蓝点', () => {
+  it('大促档期 / 促销权益 / 销毛率 任一开启 → ⋯ 按钮蓝点；外置缺周沿用开启仅自身激活，不触发 ⋯ 蓝点', () => {
     render(<ChartToolbar {...toolbarBase} promoBandsOn /> as ReactElement);
     expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();
     cleanup();
@@ -263,7 +266,8 @@ describe('⋯ 菜单分组（2026-12-01 C1-2/3）：「量」与多平台对比�
     expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();
     cleanup();
     render(<ChartToolbar {...toolbarBase} carryGapOn onCarryGapOn={vi.fn()} /> as ReactElement);
-    expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();
+    expect(screen.getByTestId('carry-gap-toggle').getAttribute('aria-pressed')).toBe('true');
+    expect(moreButton().querySelector('i[aria-hidden]')).toBeNull();
     cleanup();
     render(<ChartToolbar {...toolbarBase} marginOn onMarginOn={vi.fn()} /> as ReactElement);
     expect(moreButton().querySelector('i[aria-hidden]')).toBeTruthy();

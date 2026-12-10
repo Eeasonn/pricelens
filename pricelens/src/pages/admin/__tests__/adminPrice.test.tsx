@@ -168,7 +168,7 @@ describe('价格明细合并页', () => {
     const placeholders = () => [...document.querySelectorAll('.ant-select-selection-placeholder')].map((el) => el.textContent);
     expect(placeholders()).toEqual(expect.arrayContaining(['国家', '品牌', '起始周', '结束周', '平台']));
     expect(document.querySelector('.ant-select[aria-label="产业"]')).not.toBeNull();
-    expect(screen.getByPlaceholderText('搜索型号')).toBeTruthy();
+    expect(screen.getByPlaceholderText('搜索型号 / 品牌 / 店铺 / 规格')).toBeTruthy();
     expect(screen.getByTestId('only-issues')).toBeTruthy();
     // 工具行
     expect(screen.getByTestId('open-import')).toBeTruthy();
@@ -382,17 +382,19 @@ describe('价格明细合并页', () => {
     await waitFor(() => expect(rowCount()).toBe(6));
   });
 
-  it('异常模式批量处理：默认全选当前筛选结果，批量菜单三项在位', async () => {
+  it('异常模式批量处理：不再隐式全选，显式点击「全选全部筛选」后全选当前异常结果，批量菜单三项在位', async () => {
     renderPage();
     await screen.findAllByText('Pura 90s Pro Max');
     fireEvent.click(screen.getByTestId('only-issues'));
-    await waitFor(() => expect(screen.getByTestId('batch-menu')).toBeTruthy());
-    expect(screen.getByTestId('batch-menu').textContent).toContain('2'); // 当前筛选结果 2 行
+    await waitFor(() => expect(document.querySelectorAll('.ant-table-tbody tr[data-row-key]').length).toBe(2));
+    expect(screen.getByTestId('batch-menu').textContent).toContain('0');
+    fireEvent.click(screen.getByTestId('table-select-all'));
+    await waitFor(() => expect(screen.getByTestId('batch-menu').textContent).toContain('2')); // 当前筛选结果 2 行
     fireEvent.click(screen.getByTestId('batch-menu'));
     expect(await screen.findByText('批量忽略（必填备注）')).toBeTruthy();
     expect(screen.getByText('批量重新采集并补录')).toBeTruthy();
     expect(screen.getByText('批量删除该周数据')).toBeTruthy();
-    // 两行勾选框默认全选（勾选列 = td.ant-table-selection-column 内的 checkbox）
+    // 两行勾选框显式全选后勾选（勾选列 = td.ant-table-selection-column 内的 checkbox）
     const boxes = document.querySelectorAll('.ant-table-tbody td.ant-table-selection-column .ant-checkbox-input');
     expect(boxes.length).toBe(2);
     for (const b of boxes) expect((b as HTMLInputElement).checked).toBe(true);
@@ -402,9 +404,9 @@ describe('价格明细合并页', () => {
     renderPage();
     await screen.findAllByText('Pura 90s Pro Max');
     fireEvent.click(screen.getByTestId('only-issues'));
-    await waitFor(() => expect(screen.getByTestId('batch-menu')).toBeTruthy());
-    expect(screen.getByTestId('batch-scope').textContent).toContain('全部 2');
-    expect(screen.getByTestId('batch-scope').textContent).toContain('当前页');
+    await waitFor(() => expect(document.querySelectorAll('.ant-table-tbody tr[data-row-key]').length).toBe(2));
+    fireEvent.click(screen.getByTestId('table-select-all'));
+    await waitFor(() => expect(screen.getByTestId('batch-menu').textContent).toContain('2'));
     // 批量忽略：一次请求、全部问题 ID（iss1 覆盖 P0000002；iss2 覆盖两行 → 去重后两条）
     fireEvent.click(screen.getByTestId('batch-menu'));
     fireEvent.click(await screen.findByText('批量忽略（必填备注）'));
@@ -413,6 +415,9 @@ describe('价格明细合并页', () => {
     await waitFor(() => expect(callsOf(ignoreIssuesBatch).length).toBe(1));
     expect([...(callsOf(ignoreIssuesBatch)[0] as [string[]])[0]].sort()).toEqual(['iss1', 'iss2']);
     await waitFor(() => expect(screen.getByTestId('batch-progress').textContent).toContain('批量忽略完成：2 项'));
+    // 忽略完成后重拉异常列表重置了勾选，再次显式全选后做批量补采
+    fireEvent.click(screen.getByTestId('table-select-all'));
+    await waitFor(() => expect(screen.getByTestId('batch-menu').textContent).toContain('2'));
     // 批量补采：一次写入、两条任务
     fireEvent.click(screen.getByTestId('batch-menu'));
     fireEvent.click(await screen.findByText('批量重新采集并补录'));

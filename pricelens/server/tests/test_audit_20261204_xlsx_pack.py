@@ -444,13 +444,19 @@ class PackAuditTest(unittest.TestCase):
         self.assertEqual(pack_builder.iso_week_info('2026W49')['wed'], '2026-12-02')
 
     def test_sku_id_conflict_is_an_explicit_error(self):
-        """F-07 / F-63：两个不同的配置落成同一个 sku_id 时打包必须明确报错（不能悄悄合并成一个 SKU）。"""
+        """F-07 / F-63 / P1-16：两个不同的配置落成同一个 base slug 时绝不静默合并成一个 SKU，确定性追加短哈希消歧。"""
         tables = fixture_tables()
-        a, b = conflict_pair()  # 配置3='A-B' 与 配置3='A'、配置4='B'：slug 相同
-        price = tables['价格主表'] + [a, b]
-        with self.assertRaises(ValueError) as ctx:
-            pack_builder.build_products_and_facts(price, pack_builder.Index(tables['产品树'], price), {})
-        self.assertIn('SKU id 冲突', str(ctx.exception))
+        a, b = conflict_pair()  # 配置3='A-B' 与 配置3='A'、配置4='B'：parts_slug 相同
+        price_ab = tables['价格主表'] + [a, b]
+        price_ba = tables['价格主表'] + [b, a]
+        out_ab = pack_builder.build_products_and_facts(price_ab, pack_builder.Index(tables['产品树'], price_ab), {})
+        out_ba = pack_builder.build_products_and_facts(price_ba, pack_builder.Index(tables['产品树'], price_ba), {})
+        pad_skus_ab = [p['sku_id'] for p in out_ab['products'] if p['model_name'] == "MatePad 11.5'" and p['cat3'] in ('A-B', 'A')]
+        pad_skus_ba = [p['sku_id'] for p in out_ba['products'] if p['model_name'] == "MatePad 11.5'" and p['cat3'] in ('A-B', 'A')]
+        self.assertEqual(len(pad_skus_ab), 2)
+        self.assertEqual(len(set(pad_skus_ab)), 2)
+        self.assertEqual(pad_skus_ab, pad_skus_ba)
+        self.assertEqual(out_ab['factRows'], 29)
         self.assertEqual(self.build()['meta']['factRows'], 27)  # 正常数据不受影响
 
     def test_priced_row_with_bad_fx_is_left_out_and_reported(self):

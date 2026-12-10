@@ -1,0 +1,149 @@
+/* ============================================================
+ * PriceAgent 1.0 Web PRD — 视觉令牌对齐（与 pricelens/src/theme/tokens.ts 一致）
+ * 克制、高密度、可扫描的企业级技术规格书风格：白底墨字 + 极克制蓝/琥珀/红语义徽章
+ * ============================================================ */
+:root {
+  --pa-canvas: #ffffff;
+  --pa-soft: #fafafa;
+  --pa-soft2: #f5f5f5;
+  --pa-ink: #171717;
+  --pa-body: #525252;
+  --pa-mute: #737373;
+  --pa-hairline: #e5e5e5;
+  --pa-hairline-strong: #d4d4d4;
+  --pa-blue: #0070f3;
+  --pa-blue-soft: #f0f7ff;
+  --pa-blue-ink: #0759c5;
+  --pa-amber: #d97706;
+  --pa-amber-soft: #fffbeb;
+  --pa-amber-ink: #92400e;
+  --pa-red: #dc2626;
+  --pa-red-soft: #fef2f2;
+  --pa-red-ink: #991b1b;
+  --pa-green: #16a34a;
+  --pa-green-soft: #f0fdf4;
+  --pa-green-ink: #166534;
+
+  --vp-c-brand-1: #0070f3;
+  --vp-c-brand-2: #0759c5;
+  --vp-c-brand-3: #0070f3;
+  --vp-c-brand-soft: #f0f7ff;
+  --vp-c-bg: #ffffff;
+  --vp-c-bg-alt: #fafafa;
+  --vp-c-bg-soft: #f5f5f5;
+  --vp-c-text-1: #171717;
+  --vp-c-text-2: #525252;
+  --vp-c-text-3: #737373;
+  --vp-c-divider: #e5e5e5;
+  --vp-c-border: #e5e5e5;
+  --vp-font-family-base: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Hiragino Sans GB', sans-serif;
+  --vp-font-family-mono: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+  --vp-layout-max-width: 1520px;
+}
+
+/* 加宽正文容器，让热点图、交互动图与多列规则矩阵舒展展示 */
+.VPDoc.has-aside .content-container {
+  max-width: 960px !important;
+}
+
+.vp-doc h1 {
+  letter-spacing: -0.02em;
+  font-weight: 700;
+}
+
+.vp-doc h2 {
+  border-top: 1px solid var(--pa-hairline);
+  padding-top: 24px;
+  margin-top: 40px;
+  letter-spacing: -0.015em;
+}
+
+.vp-doc table {
+  display: table;
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.vp-doc th {
+  background: var(--pa-soft);
+  color: var(--pa-ink);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vp-doc td,
+.vp-doc th {
+  border: 1px solid var(--pa-hairline);
+  padding: 8px 10px;
+  vertical-align: top;
+}
+
+.vp-doc tr:nth-child(2n) {
+  background: transparent;
+}
+
+.vp-doc code {
+  font-size: 0.86em;
+  border-radius: 4px;
+}
+
+/* 首页克制卡片风 */
+.VPHero .name {
+  background: none !important;
+  -webkit-text-fill-color: var(--pa-ink) !important;
+  color: var(--pa-ink) !important;
+}
+
+.VPFeature {
+  border: 1px solid var(--pa-hairline) !important;
+  background: var(--pa-canvas) !important;
+  transition: border-color 160ms ease, box-shadow 160ms ease !important;
+}
+
+.VPFeature:hover {
+  border-color: var(--pa-hairline-strong) !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.04) !important;
+}
+
+/* 通用小胶囊标签 */
+.pa-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  border: 1px solid var(--pa-hairline);
+  background: var(--pa-soft);
+  color: var(--pa-body);
+  white-space: nowrap;
+}
+.pa-pill.blue {
+  background: var(--pa-blue-soft);
+  border-color: rgba(0, 112, 243, 0.35);
+  color: var(--pa-blue-ink);
+}
+.pa-pill.amber {
+  background: var(--pa-amber-soft);
+  border-color: rgba(217, 119, 6, 0.35);
+  color: var(--pa-amber-ink);
+}
+.pa-pill.red {
+  background: var(--pa-red-soft);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--pa-red-ink);
+}
+.pa-pill.green {
+  background: var(--pa-green-soft);
+  border-color: rgba(22, 163, 74, 0.35);
+  color: var(--pa-green-ink);
+}
+.pa-pill.ink {
+  background: var(--pa-ink);
+  border-color: var(--pa-ink);
+  color: var(--pa-canvas);
+}

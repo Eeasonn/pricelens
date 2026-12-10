@@ -11,7 +11,7 @@
 // 持久化 v12（v10/v11 载荷自动迁移，见 mainSelection.migrateV10/expandV11Cards）。
 // 导出名 FiltersProvider / useFilters 与返回结构 { state, actions } 不变。
 // ============================================================
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
   ColumnsView,
   CompareSource,
@@ -36,7 +36,17 @@ import { compareRomram, modelIdOf, invalidateLatestPriceCache, productHasDataInC
 import { seriesKeyMatches, seriesKeyOf } from '../chart/PriceTrend/tableModel';
 import { defaultAutoComparesFor } from './benchmark';
 import { autoComparesFor, expandV11Cards, migrateV10, mainsValidFor, newCardId, remapMainsForScope, restoreAutoOn, selKey, tidyMains, toggleAllAuto, toggleCardAuto, withAutoOn, withCompares, withComparesAdded } from './mainSelection';
-import { readUrlOverrides, writeUrlPatch, platformUrlParamsOf, platformLevelForChannel } from './urlSync';
+import {
+  getLiveMergeView,
+  platformLevelForChannel,
+  platformUrlParamsOf,
+  readUrlMergeView,
+  readUrlOverrides,
+  serializeGroupConfigParam,
+  subscribeLiveMergeView,
+  writeUrlPatch,
+} from './urlSync';
+import { dataBucketRange, defaultTailBuckets, enumerateBuckets } from '../chart/PriceTrend/helpers';
 import { normalizeDataScope } from '../dataModel/scope';
 
 /** 平台默认选择：null = 该国默认电渠（数据层 effectiveChannelIds 解析） */
@@ -519,42 +529,86 @@ function applyScopeDefaultsStable(s: FiltersState, force: boolean): FiltersState
  *  态，不查快照、不回填默认；显式但型号全缺席回落 (1)→(3)（不重映射旧状态，
  *  与「显式缺型号落默认」的既有契约一致）。快照会话级（关页即清），不跨会话
  *  复活旧选择。 */
-function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains: boolean): FiltersState {
+function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains: boolean, explicitPlatform = false): FiltersState {
   // 快照键含产业维度：纯产业切换同样要保住「回切后还原」，键只按国会把
   // 当前产业的卡覆盖进该国快照，回切时校验不过即永久丢卡
   const snapKeyOf = (cc: string, industry: string) => `${LPL.filters}.mainsOf.${cc}.${industry}`;
-  const writeSnapshot = (cc: string, industry: string, mains: MainProduct[], emptiedByData = false) => {
+  const readSnapPlatform = (cc: string, industry: string): PlatformSelection | null => {
+    try {
+      const raw = sessionStorage.getItem(snapKeyOf(cc, industry));
+      if (!raw) return null;
+      const snap = JSON.parse(raw) as { platform?: unknown };
+      if (!('platform' in snap) || snap.platform == null) return null;
+      return isPlatformSelection(snap.platform) ? snap.platform : null;
+    } catch {
+      return null;
+    }
+  };
+  const writeSnapshot = (
+    cc: string,
+    industry: string,
+    mains: MainProduct[],
+    emptiedByData = false,
+    platform: PlatformSelection | null = null,
+  ) => {
     try {
       // 2026-11-29 审计修复 P2-4：因数据缺席而空的快照带上标记——它不是用户清空。
-      // 标记为假时不写键，快照载荷与此前逐字节相同（旧快照无此键 = 显式清空）
-      sessionStorage.setItem(snapKeyOf(cc, industry), JSON.stringify({ mains, ...(emptiedByData ? { emptiedByData: true } : {}) }));
+      // 标记为假时不写键，快照载荷与此前逐字节相同（旧快照无此键 = 显式清空）；
+      // 2026-12-09 P1-5：平台口径随国家×产业快照保存（null 默认口径不写冗余键），跨国切换时恢复目标国快照（首访回落 null = 国家默认平台）
+      sessionStorage.setItem(
+        snapKeyOf(cc, industry),
+        JSON.stringify({
+          mains,
+          ...(emptiedByData ? { emptiedByData: true } : {}),
+          ...(platform != null ? { platform } : {}),
+        }),
+      );
     } catch {
       /* 存储不可用时跳过快照，走默认重算 */
     }
   };
   // 无条件落盘（含清空后的空数组）：空数组 = 用户显式清空的合法快照，不写
   // 会让清空前的旧快照残留，来回切口径时复活、显式清空被静默撤销
-  writeSnapshot(prev.countryCode, prev.industry, prev.mains, prev.mains.length === 0 && prev.mainsEmptiedByData === true);
+  writeSnapshot(
+    prev.countryCode,
+    prev.industry,
+    prev.mains,
+    prev.mains.length === 0 && prev.mainsEmptiedByData === true,
+    prev.platform,
+  );
+  const nextScope = normalizeDataScope({ countryCode: next.countryCode, industry: next.industry });
+  const countryChanged = prev.countryCode !== nextScope.countryCode;
+  const targetPlatform = explicitPlatform
+    ? next.platform
+    : countryChanged
+      ? readSnapPlatform(nextScope.countryCode, nextScope.industry)
+      : next.platform;
+  const scopedNext: FiltersState =
+    !explicitPlatform && countryChanged
+      ? { ...next, platform: targetPlatform, platformScopeNotice: null }
+      : next;
   if (explicitMains) {
     // R4-S3：显式空数组 = 清空态——落到空看板，不查快照、不回填默认，
     // 并把目标国快照同步为空（此后普通切走/切回都保持空态）
-    if (next.mains.length === 0) {
-      writeSnapshot(next.countryCode, next.industry, []);
-      return applyScopeDefaultsStable({ ...next, mains: [] }, false);
+    if (scopedNext.mains.length === 0) {
+      const applied = applyScopeDefaultsStable({ ...scopedNext, mains: [] }, false);
+      writeSnapshot(applied.countryCode, applied.industry, [], false, applied.platform);
+      return applied;
     }
     // R3 M1a/R5 + R4-S1：显式口径先整组合法化（逐 SKU 过滤/同型号映射）；
     // 合法化后的口径同步目标国快照。auto 卡对比区仍由 applyScopeDefaultsStable
     // 末尾 withAutoOn 按目标国矩阵重算，手动对比区只留合法条目
-    const remapped = remapMainsForScope(next.mains, next.countryCode, next.industry);
+    const remapped = remapMainsForScope(scopedNext.mains, nextScope.countryCode, nextScope.industry);
     if (remapped) {
-      writeSnapshot(next.countryCode, next.industry, remapped);
-      return applyScopeDefaultsStable({ ...next, mains: remapped }, false);
+      const applied = applyScopeDefaultsStable({ ...scopedNext, mains: remapped }, false);
+      writeSnapshot(applied.countryCode, applied.industry, applied.mains, false, applied.platform);
+      return applied;
     }
     // 型号整体缺席 → 下方安全回落（快照 → 默认重算）；explicitAbsent 标记
     // 让回落不再对补丁里的缺席口径做同型号重映射（缺型号 = 落默认，不是猜旧选择）
-    return scopeFallbackStable(next, snapKeyOf, true);
+    return scopeFallbackStable(scopedNext, snapKeyOf, true);
   }
-  return scopeFallbackStable(next, snapKeyOf, false);
+  return scopeFallbackStable(scopedNext, snapKeyOf, false);
 }
 
 /** 快照 → 同型号映射 → 默认重算的公共回落（R4-m1 优先级 1-3）。 */
@@ -614,8 +668,16 @@ function applyScopeDefaults(s: FiltersState, force: boolean): FiltersState {
   return sanitizeBaseline(applyScopeDefaultsStable(s, force));
 }
 
-function switchScope(prev: FiltersState, next: FiltersState, explicitMains = false, explicitTime = false, explicitGranularity = false, explicitRange = false): FiltersState {
-  const scoped = switchScopeStable(prev, next, explicitMains);
+function switchScope(
+  prev: FiltersState,
+  next: FiltersState,
+  explicitMains = false,
+  explicitTime = false,
+  explicitGranularity = false,
+  explicitRange = false,
+  explicitPlatform = false,
+): FiltersState {
+  const scoped = switchScopeStable(prev, next, explicitMains, explicitPlatform);
   return swapRangeSnapshot(prev, scoped, explicitTime, explicitGranularity, explicitRange);
 }
 
@@ -849,29 +911,56 @@ function applyUrlOverrides(base: FiltersState, hasPersisted = true): FiltersStat
   // 基准是否仍指向在册产品，交给随后的 applyScopeDefaults → sanitizeBaseline 收口。
   const { columns: urlColumns, ...urlRest } = url.filters;
   if (url.filters.mains?.length) {
-    // URL 只声明主品结构（有哪些卡、卡序、每张卡的主品型号 × 配置）；地址栏没声明的
-    // 字段（main 含取价口径与多版本、compares、auto、compareSources、excluded）一律
-    // 取持久化里同「型号×配置」的卡——否则刷新/分享链接会清掉用户手动配好的对比。
-    // 2026-11-29 审计修复 P1-2：此前只带回 compares / auto——compareSources / excluded
-    // 丢失后，华为主品卡被置为自动匹配开，并集只保留矩阵产出：手动 / 同档推荐项被删、
-    // 被移除的矩阵项复活；卡自己的 main（platform、多版本 skuIds）也被 URL 的新建空卡顶掉。
-    // restoreAutoOn 兜住「链接直开、持久化里没有的华为主品卡」——自动匹配默认开
-    //（2026-11-26 Eason）。
     const sameScopeAsBase =
       (urlRest.countryCode ?? base.countryCode) === base.countryCode &&
       (urlRest.industry ?? base.industry) === base.industry;
     const persistedByKey = new Map(
       sameScopeAsBase ? base.mains.flatMap((c) => (c.main ? [[selKey(c.main), c] as const] : [])) : [],
     );
-    const merged = restoreAutoOn(url.filters.mains.map((card) => {
-      const prev = card.main ? persistedByKey.get(selKey(card.main)) : undefined;
-      return prev ? { ...card, ...prev } : card;
-    }));
-    restored = {
-      ...restored,
-      ...urlRest,
-      mains: merged,
-    };
+    if (url.hasGroupConfig) {
+      const hydrated = url.filters.mains.map((card) => {
+        const prev = card.main ? persistedByKey.get(selKey(card.main)) : undefined;
+        if (!prev) return card;
+        const prevCompByKey = new Map(prev.compares.map((c) => [selKey(c), c] as const));
+        return {
+          ...card,
+          id: prev.id,
+          main:
+            card.main && prev.main?.platform !== undefined && card.main.platform === undefined
+              ? { ...card.main, platform: prev.main.platform }
+              : card.main,
+          compares: card.compares.map((comp) => {
+            const prevComp = prevCompByKey.get(selKey(comp));
+            return prevComp?.platform !== undefined && comp.platform === undefined
+              ? { ...comp, platform: prevComp.platform }
+              : comp;
+          }),
+        };
+      });
+      restored = {
+        ...restored,
+        ...urlRest,
+        mains: hydrated,
+      };
+    } else {
+      // URL 只声明主品结构（有哪些卡、卡序、每张卡的主品型号 × 配置）；地址栏没声明的
+      // 字段（main 含取价口径与多版本、compares、auto、compareSources、excluded）一律
+      // 取持久化里同「型号×配置」的卡——否则刷新/分享链接会清掉用户手动配好的对比。
+      // 2026-11-29 审计修复 P1-2：此前只带回 compares / auto——compareSources / excluded
+      // 丢失后，华为主品卡被置为自动匹配开，并集只保留矩阵产出：手动 / 同档推荐项被删、
+      // 被移除的矩阵项复活；卡自己的 main（platform、多版本 skuIds）也被 URL 的新建空卡顶掉。
+      // restoreAutoOn 兜住「链接直开、持久化里没有的华为主品卡」——自动匹配默认开
+      //（2026-11-26 Eason）。
+      const merged = restoreAutoOn(url.filters.mains.map((card) => {
+        const prev = card.main ? persistedByKey.get(selKey(card.main)) : undefined;
+        return prev ? { ...card, ...prev } : card;
+      }));
+      restored = {
+        ...restored,
+        ...urlRest,
+        mains: merged,
+      };
+    }
   } else if (Object.keys(urlRest).length > 0) {
     restored = { ...restored, ...urlRest };
   }
@@ -928,8 +1017,27 @@ const Ctx = createContext<FiltersCtx>({
   actions: { set: () => {}, reset: () => {}, setMains: () => {}, setCardCompares: () => {}, addCardCompares: () => {}, autoMatchCard: () => {}, autoMatchAll: () => {}, setViewMode: () => {}, setColumns: () => {}, setSelectionPlatform: () => {}, setGranularity: () => {}, },
 });
 
+const GRAN_RANK: Record<Granularity, number> = { week: 0, month: 1, quarter: 2 };
+
+function bucketSpanOf(g: Granularity, rs: string, re: string): number {
+  if (!rs || !re) return 0;
+  const [dStart, dEnd] = dataBucketRange(g);
+  const list = enumerateBuckets(g, dStart, dEnd);
+  const sIdx = list.findIndex((b) => b.id === rs);
+  const eIdx = list.findIndex((b) => b.id === re);
+  return sIdx >= 0 && eIdx >= sIdx ? eIdx - sIdx + 1 : 0;
+}
+
 export function FiltersProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<FiltersState>(loadInitialState);
+  const [mergeViewUrl, setMergeViewUrl] = useState<boolean>(() => readUrlMergeView() === true || getLiveMergeView());
+  useEffect(() => subscribeLiveMergeView(() => setMergeViewUrl(getLiveMergeView())), []);
+
+  const manualSpanByGranRef = useRef<Partial<Record<Granularity, number>>>(
+    !state.adaptive
+      ? { [state.granularity]: bucketSpanOf(state.granularity, state.rangeStart, state.rangeEnd) }
+      : {},
+  );
 
   // 持久化：任意变更写 LPL3.filters（§15.4 默认态可按用户习惯留存）；载荷带默认视图版本号
   useEffect(() => {
@@ -966,12 +1074,14 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
         : state.priceTypes.rrp
           ? 'r'
           : null;
+    const gcfg = serializeGroupConfigParam(state.mains, state.countryCode);
     writeUrlPatch({
       c: state.countryCode,
       i: state.industry,
       g: state.granularity,
       cur: state.currency,
       main: mainKeys.join(',') || null,
+      gcfg,
       plat,
       shop,
       seller,
@@ -982,8 +1092,8 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       pt: ptCode,
       agg: state.agg,
       // 2026-11-27 二轮「视图：对标 / 分列」：视图与分列依据入链——view 缺省不写
-      //（= 对标），by 缺省不写（= 品牌），链接保持干净
-      view: state.viewMode === 'compare' ? null : state.viewMode,
+      //（= 对标），by 缺省不写（= 品牌），合并视图写 view=merged，链接完整保真
+      view: state.viewMode === 'columns' ? 'columns' : mergeViewUrl ? 'merged' : null,
       by: null, // 分列依据键已退役（只剩品牌）：恒清旧地址栏里的 by=series / tier
       // 2026-12-01 摆位图：分列且选「摆位」才写 lay=placement（缺省 = 趋势，不写键）
       lay: state.viewMode === 'columns' && state.columns.layout === 'placement' ? 'placement' : null,
@@ -1002,6 +1112,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
     state.agg,
     state.viewMode,
     state.columns,
+    mergeViewUrl,
   ]);
 
   // §13：对标配置保存（CONFIG_CHANGED_EVENT；2026-12-01 起浏览器里不再有人工对标层，入口 = 数据管理台
@@ -1092,13 +1203,37 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
               clean.rangeStart === undefined &&
               clean.rangeEnd === undefined
             ) {
-              const { start, end } = convertRangeBuckets(
+              let { start, end } = convertRangeBuckets(
                 next.rangeStart,
                 next.rangeEnd,
                 s.granularity,
                 next.granularity,
               );
+              if (!next.adaptive && GRAN_RANK[s.granularity] > GRAN_RANK[next.granularity]) {
+                const [dStart, dEnd] = dataBucketRange(next.granularity);
+                const fineBuckets = enumerateBuckets(next.granularity, dStart, dEnd);
+                const sIdx = fineBuckets.findIndex((b) => b.id === start);
+                const eIdx = fineBuckets.findIndex((b) => b.id === end);
+                const maxAllowedLen = Math.max(
+                  defaultTailBuckets(next.granularity),
+                  manualSpanByGranRef.current[next.granularity] ?? 0,
+                );
+                if (sIdx >= 0 && eIdx >= sIdx && eIdx - sIdx + 1 > maxAllowedLen) {
+                  start = fineBuckets[Math.max(0, eIdx - maxAllowedLen + 1)].id;
+                }
+              }
               next = { ...next, rangeStart: start, rangeEnd: end };
+            }
+            if (next.adaptive) {
+              manualSpanByGranRef.current = {};
+            } else if (clean.adaptive === false || clean.rangeStart !== undefined || clean.rangeEnd !== undefined) {
+              if (clean.adaptive === false && clean.rangeStart === undefined && clean.rangeEnd !== undefined) {
+                // 粗粒度下 TimeBox 单点选锚时清空更细粒度的旧加宽记忆，防止切回周粒度暴涨至整季/整月跨度
+                for (const fg of (['week', 'month'] as const)) {
+                  if (GRAN_RANK[fg] < GRAN_RANK[next.granularity]) delete manualSpanByGranRef.current[fg];
+                }
+              }
+              manualSpanByGranRef.current[next.granularity] = bucketSpanOf(next.granularity, next.rangeStart, next.rangeEnd);
             }
             if (!explicitMains) return next;
             // R4-S4：同口径显式 mains 规范到当前口径——逐 SKU 过滤 / 同型号首个
@@ -1114,12 +1249,21 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
           const explicitTime = clean.adaptive !== undefined || clean.rangeStart !== undefined || clean.rangeEnd !== undefined;
           const explicitRange = clean.rangeStart !== undefined || clean.rangeEnd !== undefined;
           const explicitGranularity = clean.granularity !== undefined;
-          return switchScope(s, next, explicitMains, explicitTime, explicitGranularity, explicitRange);
+          const explicitPlatform = clean.platform !== undefined;
+          const switched = switchScope(s, next, explicitMains, explicitTime, explicitGranularity, explicitRange, explicitPlatform);
+          manualSpanByGranRef.current = !switched.adaptive
+            ? { [switched.granularity]: bucketSpanOf(switched.granularity, switched.rangeStart, switched.rangeEnd) }
+            : {};
+          return switched;
         }),
 
       /** 回到默认视图（含数据默认主分析卡 + 其配置对比区）。直接从默认态重建，
        *  不读持久化——持久化里存的是「此刻的状态」，回头读等于没重置 */
-      reset: () => setState(() => applyScopeDefaults({ ...defaultFilters }, true)),
+      reset: () =>
+        setState(() => {
+          manualSpanByGranRef.current = {};
+          return applyScopeDefaults({ ...defaultFilters }, true);
+        }),
 
       /** 主分析卡结构变化（增删卡/换主品/换序）：照原样写入。
        *  2026-11-29 审计修复 P2-4：setMains([]) 是用户显式清空——标记 mainsEmptiedByData=false
@@ -1185,7 +1329,20 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       setGranularity: (g) =>
         setState((s) => {
           if (s.granularity === g) return s;
-          const { start, end } = convertRangeBuckets(s.rangeStart, s.rangeEnd, s.granularity, g);
+          let { start, end } = convertRangeBuckets(s.rangeStart, s.rangeEnd, s.granularity, g);
+          if (!s.adaptive && GRAN_RANK[s.granularity] > GRAN_RANK[g]) {
+            const [dStart, dEnd] = dataBucketRange(g);
+            const fineBuckets = enumerateBuckets(g, dStart, dEnd);
+            const sIdx = fineBuckets.findIndex((b) => b.id === start);
+            const eIdx = fineBuckets.findIndex((b) => b.id === end);
+            const maxAllowedLen = Math.max(
+              defaultTailBuckets(g),
+              manualSpanByGranRef.current[g] ?? 0,
+            );
+            if (sIdx >= 0 && eIdx >= sIdx && eIdx - sIdx + 1 > maxAllowedLen) {
+              start = fineBuckets[Math.max(0, eIdx - maxAllowedLen + 1)].id;
+            }
+          }
           return { ...s, granularity: g, rangeStart: start, rangeEnd: end };
         }),
 

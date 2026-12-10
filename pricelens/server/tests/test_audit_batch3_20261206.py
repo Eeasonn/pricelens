@@ -95,19 +95,20 @@ class Batch1BackendAuditTest(TempDataTest):
         self.assertIn(b'400', resp.splitlines()[0])
         self.assertEqual(len(S.App.store.tables['大促表']), before_cnt)
 
-    def test_must_change_password_enforced_on_api_routes(self):
-        # Update viewer to require password change
+    def test_first_login_password_change_is_not_forced_while_voluntary_change_works(self):
+        # Even if legacy account data has must_change_password=True, API routes remain accessible
         S.App.auth.update_user('viewer', must_change_password=True, actor='admin')
         cookie, info = self._login('viewer', '123456')
-        self.assertTrue(info.get('mustChangePassword'))
+        self.assertFalse(info.get('mustChangePassword'))
 
-        st_pack, raw_pack, _ = self._raw_call('GET', '/api/pack', cookie=cookie)
-        self.assertEqual(st_pack, 403)
-        self.assertEqual(json.loads(raw_pack)['code'], 'must_change_password')
+        st_pack, _, _ = self._raw_call('GET', '/api/pack', cookie=cookie)
+        self.assertEqual(st_pack, 200)
 
-        st_me, _, _ = self._raw_call('GET', '/api/auth/me', cookie=cookie)
+        st_me, me_raw, _ = self._raw_call('GET', '/api/auth/me', cookie=cookie)
         self.assertEqual(st_me, 200)
+        self.assertFalse(json.loads(me_raw).get('mustChangePassword'))
 
+        # Voluntary password change remains supported
         st_pw, _, _ = self._raw_call('POST', '/api/auth/change-password', {'oldPassword': '123456', 'newPassword': 'NewViewer99'}, cookie=cookie)
         self.assertEqual(st_pw, 200)
 

@@ -273,12 +273,22 @@ def _norm(text):
     return _NORM_RE.sub('', folded).lower()
 
 
+_DEFAULT_REGION_BY_CODE = {
+    'CN': '中国区',
+}
+
 _BY_CODE = {}
 _BY_NAME = {}
 
 for _item in (*_ISO_ENTRIES, *_ISO_EXTRA):
     _cc, _cc3, _en, _zh, _ccy, *_aliases = _item
-    _rec = {'code': _cc, 'name_en': _en, 'name_zh': _zh, 'currency': _ccy}
+    _rec = {
+        'code': _cc,
+        'name_en': _en,
+        'name_zh': _zh,
+        'currency': _ccy,
+        'region': _DEFAULT_REGION_BY_CODE.get(_cc, ''),
+    }
     _BY_CODE[_cc] = _rec
     _BY_CODE.setdefault(_cc3, _rec)
     for _tok in (_cc, _cc3, _en, _zh, *_aliases):

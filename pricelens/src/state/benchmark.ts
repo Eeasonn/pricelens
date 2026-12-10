@@ -47,9 +47,17 @@ export function benchmarkSkuIdsFor(modelId: string, romram: string, countryCode:
   );
   const want = romram.replace(/\s+/g, '');
   const exact = rows.filter((r) => (r.own_romram ?? '').replace(/\s+/g, '') === want);
+  // 穿戴网络制式拼入筛选末层后（如 40mm / LTE），若对标表只写了主配置前缀（40mm），自动前缀命中
+  const prefix = exact.length
+    ? []
+    : rows.filter((r) => {
+        const base = (r.own_romram ?? '').replace(/\s+/g, '');
+        return Boolean(base) && base !== '—' && want.startsWith(`${base}/`);
+      });
+  const pool = exact.length ? exact : prefix.length ? prefix : rows;
   const seen = new Set<string>();
   const uniqueIds: string[] = [];
-  for (const r of [...(exact.length ? exact : rows)].sort((a, b) => a.sort - b.sort)) {
+  for (const r of [...pool].sort((a, b) => a.sort - b.sort)) {
     if (seen.has(r.competitor_sku_id)) continue;
     seen.add(r.competitor_sku_id);
     uniqueIds.push(r.competitor_sku_id);

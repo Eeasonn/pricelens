@@ -9,21 +9,49 @@ export interface SelectedProductPick {
   skuIds?: string[];
 }
 
-const pickKey = (s: { modelId: string; romram: string }): string => `${s.modelId}|${s.romram.replace(/\s+/g, '')}`;
+const basePickKey = (s: { modelId: string; romram: string }): string => `${s.modelId}|${s.romram.replace(/\s+/g, '')}`;
+const skuSigOf = (skuIds?: readonly string[]): string =>
+  skuIds && skuIds.length > 0 ? [...skuIds].sort().join('+') : '';
+
+export function selectedProductKeyOf(s: SelectedProductPick): string {
+  const sig = skuSigOf(s.skuIds);
+  return sig ? `${basePickKey(s)}#${sig}` : basePickKey(s);
+}
+
+export function sameSelectedProduct(a: SelectedProductPick, b: SelectedProductPick): boolean {
+  if (basePickKey(a) !== basePickKey(b)) return false;
+  const sigA = skuSigOf(a.skuIds);
+  const sigB = skuSigOf(b.skuIds);
+  if (sigA && sigB) return sigA === sigB;
+  return true;
+}
 
 export function selectedProductsOf(mains: MainProduct[]): SelectedProductPick[] {
-  const seen = new Set<string>();
-  const out: SelectedProductPick[] = [];
-  const push = (s: ProductSelection | null | undefined): void => {
+  const raw: ProductSelection[] = [];
+  const skuSigsByBase = new Map<string, Set<string>>();
+  const collect = (s: ProductSelection | null | undefined): void => {
     if (!s) return;
-    const key = pickKey(s);
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({ modelId: s.modelId, romram: s.romram, skuIds: s.skuIds });
+    raw.push(s);
+    const sig = skuSigOf(s.skuIds);
+    if (!sig) return;
+    const base = basePickKey(s);
+    let set = skuSigsByBase.get(base);
+    if (!set) skuSigsByBase.set(base, (set = new Set()));
+    set.add(sig);
   };
   for (const card of mains) {
-    push(card.main);
-    for (const c of card.compares) push(c);
+    collect(card.main);
+    for (const c of card.compares) collect(c);
+  }
+  const seen = new Set<string>();
+  const out: SelectedProductPick[] = [];
+  for (const s of raw) {
+    const base = basePickKey(s);
+    const hasDistinctVariants = (skuSigsByBase.get(base)?.size ?? 0) > 1;
+    const key = hasDistinctVariants ? `${base}#${skuSigOf(s.skuIds)}` : base;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ modelId: s.modelId, romram: s.romram, skuIds: s.skuIds });
   }
   return out;
 }
@@ -32,8 +60,10 @@ export function selectedProductsOf(mains: MainProduct[]): SelectedProductPick[] 
 export function preferredSelectedProduct(mains: MainProduct[], options: SelectedProductPick[]): SelectedProductPick | null {
   const main = mains.find((c) => c.main)?.main;
   if (main) {
-    const key = pickKey(main);
-    const hit = options.find((o) => pickKey(o) === key);
+    const exact = options.find((o) => sameSelectedProduct(o, main));
+    if (exact) return exact;
+    const base = basePickKey(main);
+    const hit = options.find((o) => basePickKey(o) === base);
     if (hit) return hit;
   }
   return options[0] ?? null;

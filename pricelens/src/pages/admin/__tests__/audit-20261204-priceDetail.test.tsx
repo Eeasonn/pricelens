@@ -445,6 +445,8 @@ describe('C-06 批量补采去重', () => {
     renderPage();
     await screen.findAllByText('M1');
     fireEvent.click(screen.getByTestId('only-issues'));
+    await waitFor(() => expect(rowIdsInTable().length).toBe(3));
+    fireEvent.click(screen.getByTestId('table-select-all'));
     await waitFor(() => expect(screen.getByTestId('batch-menu').textContent).toContain('3'));
     fireEvent.click(screen.getByTestId('batch-menu'));
     fireEvent.click(await screen.findByText('批量重新采集并补录'));

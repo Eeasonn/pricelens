@@ -27,7 +27,7 @@ vi.mock('../../dataModel/aggregate', async (importOriginal) => {
 
 import { applyDataPack, type PricelensDataPack } from '../../data';
 import { builtinPack } from '../../test/builtinPack';
-import { groupsFromPrevGeneration } from '../benchmark';
+import { benchmarkSkuIdsFor, groupsFromPrevGeneration } from '../benchmark';
 import type { DimProduct, PrevGenGroup } from '../../dataModel/types';
 import type { ProductSelection } from '../filtersTypes';
 
@@ -267,5 +267,30 @@ describe('groupsFromPrevGeneration · 数据包没有 prevGen 段', () => {
       sel('own-huawei-band-11', '', ['x']),
     ]);
     expect(result).toEqual({ added: [], missing: ['Pura 90s Pro', 'Band 11'] });
+  });
+});
+
+describe('穿戴网络制式拼入末层 romram · 对标前缀匹配', () => {
+  it('对标表仅配基配置 40mm 时，自动命中穿戴末层 40mm / LTE 与 40mm / 蓝牙 SKU', () => {
+    const wearPack = JSON.parse(JSON.stringify(ORIGINAL)) as PricelensDataPack;
+    wearPack.dims.product = [
+      { ...product('own-huawei-watch-gt5', 'Watch GT 5', '40mm / LTE', '钛金属', true), industry: 'wearable', countries: ['CN'] },
+      { ...product('own-huawei-watch-gt5', 'Watch GT 5', '40mm / 蓝牙', '铝合金', true), industry: 'wearable', countries: ['CN'] },
+      { ...product('cmp-apple-watch-se3', 'Watch SE 3', '40mm / LTE', '—', false), industry: 'wearable', brand: 'APPLE', countries: ['CN'] },
+      { ...product('cmp-apple-watch-se3', 'Watch SE 3', '40mm / 蓝牙', '—', false), industry: 'wearable', brand: 'APPLE', countries: ['CN'] },
+    ];
+    wearPack.dims.benchmark = [
+      {
+        country_code: 'CN',
+        own_model_id: 'own-huawei-watch-gt5',
+        own_romram: '40mm',
+        competitor_sku_id: 'cmp-apple-watch-se3__40mm-lte__—',
+        sort: 1,
+        source: 'matrix',
+      },
+    ];
+    expect(applyDataPack(wearPack).ok).toBe(true);
+    const hits = benchmarkSkuIdsFor('own-huawei-watch-gt5', '40mm / LTE', 'CN');
+    expect(hits).toEqual(['cmp-apple-watch-se3__40mm-lte__—']);
   });
 });

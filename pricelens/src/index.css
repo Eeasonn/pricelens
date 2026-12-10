@@ -952,6 +952,12 @@ button.lpl-map-card:hover {
   .lpl-fb-sep {
     display: none;
   }
+  .lpl-analysis-main {
+    padding: 8px 12px 16px;
+  }
+  .lpl-card-body-pad {
+    padding: 14px;
+  }
 }
 @media (max-width: 900px) {
   .lpl-fb-outer {
@@ -959,12 +965,6 @@ button.lpl-map-card:hover {
   }
   .lpl-fb {
     padding: 8px 14px;
-  }
-  .lpl-analysis-main {
-    padding: 8px 12px 16px;
-  }
-  .lpl-card-body-pad {
-    padding: 14px;
   }
 }
 @media (max-width: 559.98px) {

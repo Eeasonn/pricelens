@@ -277,6 +277,11 @@ function buildPriceLookup(countryFilter?: string, industryFilter?: string): Map<
     pushFact([f.country_code, ind, p.brand, p.model_name, cfg, plat].join(MARKETING_SEP), f);
     pushFact([f.country_code, '', p.brand, p.model_name, cfg, plat].join(MARKETING_SEP), f);
     pushFact([f.country_code, ind, p.brand, p.model_name, cfg, ''].join(MARKETING_SEP), f);
+    if (p.color && p.color !== '—') {
+      pushFact([f.country_code, ind, p.brand, p.model_name, cfg, p.color, plat].join(MARKETING_SEP), f);
+      pushFact([f.country_code, '', p.brand, p.model_name, cfg, p.color, plat].join(MARKETING_SEP), f);
+      pushFact([f.country_code, ind, p.brand, p.model_name, cfg, p.color, ''].join(MARKETING_SEP), f);
+    }
   }
 
   const out = new Map<string, LatestPriceEntry>();
@@ -1174,7 +1179,21 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
       if (refreshed.ok) message.success(msg);
       else message.warning(msg);
       setAddOpen(false);
-      await reloadAll();
+      if (linkDraft.count > 0) {
+        if (isServiceMode() && canEdit) {
+          try {
+            const t = await fetchAllRows('产品树');
+            setTreeRows(t.rows);
+            setMktOverrides(new Map());
+          } catch (e) {
+            setTreeRows(null);
+            setTreeError(apiErrorText(e));
+          }
+        }
+        setEpoch((n) => n + 1);
+      } else {
+        await reloadAll();
+      }
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
@@ -1338,35 +1357,44 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
     [detailIndustryRows, detailCountry],
   );
   const seriesByModel = useMemo(() => buildSeriesLookup(dimProduct), [epoch]);
-  const detailFilteredRows = useMemo(() => {
-    const qLower = query.trim().toLowerCase();
-    return detailIndustryRows.filter((r) => {
-      if (rowKeyOf(r).startsWith('__new_')) return true;
-      if (detailCountry && (r['国家'] ?? '') !== detailCountry) return false;
-      if (detailBrand && (r['品牌'] ?? '') !== detailBrand) return false;
-      if (detailPlatform && (r['平台'] ?? '') !== detailPlatform) return false;
-      if (detailMissingLinkOnly && linkCountOf(r) > 0) return false;
-      const mkt = marketing.resolve((r['产业'] ?? '').trim() || industry, r['品牌'] ?? '', r['型号'] ?? '', '');
-      if (detailUnmaintainedOnly && mkt.trim() !== '') return false;
-      if (!qLower) return true;
-      const series =
-        (r['系列'] ?? '').trim() ||
-        seriesByModel.get([(r['产业'] ?? '').trim() || industry, r['品牌'] ?? '', r['型号'] ?? ''].join('\u001f')) ||
-        seriesByModel.get(['', r['品牌'] ?? '', r['型号'] ?? ''].join('\u001f')) ||
-        '';
-      return (
-        (r['行ID'] ?? '').toLowerCase().includes(qLower) ||
-        (r['品牌'] ?? '').toLowerCase().includes(qLower) ||
-        brandLabelOf(r['品牌'] ?? '').toLowerCase().includes(qLower) ||
-        (r['型号'] ?? '').toLowerCase().includes(qLower) ||
-        mkt.toLowerCase().includes(qLower) ||
-        series.toLowerCase().includes(qLower) ||
-        (r['平台'] ?? '').toLowerCase().includes(qLower) ||
-        (r['备注'] ?? '').toLowerCase().includes(qLower) ||
-        linkUrlsOf(r).some((u) => u.toLowerCase().includes(qLower))
-      );
-    });
-  }, [detailIndustryRows, detailCountry, detailBrand, detailPlatform, detailMissingLinkOnly, detailUnmaintainedOnly, query, marketing, industry, seriesByModel]);
+  const filterDetailRowsSource = useCallback(
+    (source: TableRow[], excludeNew = false): TableRow[] => {
+      const qLower = query.trim().toLowerCase();
+      return source.filter((r) => {
+        const isNew = rowKeyOf(r).startsWith('__new_');
+        if (isNew) return !excludeNew;
+        if (industry && (r['产业'] ?? '') !== industry) return false;
+        if (detailCountry && (r['国家'] ?? '') !== detailCountry) return false;
+        if (detailBrand && (r['品牌'] ?? '') !== detailBrand) return false;
+        if (detailPlatform && (r['平台'] ?? '') !== detailPlatform) return false;
+        if (detailMissingLinkOnly && linkCountOf(r) > 0) return false;
+        const mkt = marketing.resolve((r['产业'] ?? '').trim() || industry, r['品牌'] ?? '', r['型号'] ?? '', '');
+        if (detailUnmaintainedOnly && mkt.trim() !== '') return false;
+        if (!qLower) return true;
+        const series =
+          (r['系列'] ?? '').trim() ||
+          seriesByModel.get([(r['产业'] ?? '').trim() || industry, r['品牌'] ?? '', r['型号'] ?? ''].join('\u001f')) ||
+          seriesByModel.get(['', r['品牌'] ?? '', r['型号'] ?? ''].join('\u001f')) ||
+          '';
+        return (
+          (r['行ID'] ?? '').toLowerCase().includes(qLower) ||
+          (r['品牌'] ?? '').toLowerCase().includes(qLower) ||
+          brandLabelOf(r['品牌'] ?? '').toLowerCase().includes(qLower) ||
+          (r['型号'] ?? '').toLowerCase().includes(qLower) ||
+          mkt.toLowerCase().includes(qLower) ||
+          series.toLowerCase().includes(qLower) ||
+          (r['平台'] ?? '').toLowerCase().includes(qLower) ||
+          (r['备注'] ?? '').toLowerCase().includes(qLower) ||
+          linkUrlsOf(r).some((u) => u.toLowerCase().includes(qLower))
+        );
+      });
+    },
+    [industry, detailCountry, detailBrand, detailPlatform, detailMissingLinkOnly, detailUnmaintainedOnly, query, marketing, seriesByModel],
+  );
+  const detailFilteredRows = useMemo(
+    () => filterDetailRowsSource(detailIndustryRows, false),
+    [filterDetailRowsSource, detailIndustryRows],
+  );
 
   const detailPriceLookup = useMemo(() => {
     void epoch;
@@ -1416,6 +1444,11 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
       const msg = `已保存链接运营表${r.backupId ? `，备份编号 ${r.backupId}` : ''}${tail}`;
       if (r.refreshed && !r.refreshed.ok) message.warning(msg);
       else message.success(msg);
+      const l = await fetchAllRows('链接运营表').catch(() => null);
+      if (l) {
+        setLinkRows(l.rows);
+        setLinkBase(l.rows);
+      }
       setEpoch((n) => n + 1);
     }
   };
@@ -1434,8 +1467,9 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
     if (format === 'xlsx') {
       message.info('当前含客户端筛选项，已导出筛选后 CSV（支持 Excel 直接打开）');
     }
+    const savedFilteredRows = filterDetailRowsSource(linkRows ?? [], true);
     const cols = ['行ID', '国家', '产业', '平台', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '链接', '链接来源', '备注'];
-    saveBlob(rowsToCsv(cols, detailFilteredRows, { excelSafe: true }), '链接运营表-筛选.csv');
+    saveBlob(rowsToCsv(cols, savedFilteredRows, { excelSafe: true }), '链接运营表-筛选.csv');
   };
 
   if (error && linkRows == null) {
@@ -1523,7 +1557,16 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
                   }}
                 />
               ) : (
-                <TableQuickIO table="产品树" extraTables={['链接运营表']} canEdit={canEdit} onImported={reloadAll} />
+                <TableQuickIO
+                  table="产品树"
+                  extraTables={['链接运营表']}
+                  canEdit={canEdit}
+                  unsavedCount={linkDraft.count}
+                  onImported={async () => {
+                    if (linkDraft.count > 0 && !window.confirm(`有 ${linkDraft.count} 处未保存修改，导入刷新后将丢失。确定刷新？`)) return;
+                    await reloadAll();
+                  }}
+                />
               )}
             </Space>
           }
@@ -1728,6 +1771,10 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
               style={{ marginBottom: space.md }}
             />
           )}
+          {canEdit && isServiceMode() && (
+            <DirtyBar count={linkDraft.count} saving={linkDraft.saving} onSave={() => void saveLinkDraft()} onDiscard={linkDraft.discard} />
+          )}
+          {linkDraft.error && <Alert type="error" showIcon message={linkDraft.error} style={{ marginBottom: space.md }} />}
 
           {view === 'country' ? (
             <>
@@ -1802,7 +1849,6 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
               seriesByModel={seriesByModel}
               prevGenMap={treePrevGenByKey}
               priceLookup={detailPriceLookup}
-              onSave={() => void saveLinkDraft()}
             />
           )}
         </div>
@@ -2094,7 +2140,6 @@ function LinkDetailView({
   seriesByModel,
   prevGenMap,
   priceLookup,
-  onSave,
 }: {
   rows: TableRow[];
   draft: ReturnType<typeof useDraftRows>;
@@ -2108,7 +2153,6 @@ function LinkDetailView({
   seriesByModel: Map<string, string>;
   prevGenMap: Map<string, string>;
   priceLookup: Map<string, LatestPriceEntry>;
-  onSave: () => void;
 }): React.ReactNode {
   const [editingLink, setEditingLink] = useState<{ key: string; value: string } | null>(null);
   const [cfgModal, setCfgModal] = useState<{ key: string; title: string; values: Record<string, string> } | null>(null);
@@ -2136,6 +2180,15 @@ function LinkDetailView({
     const model = (r['型号'] ?? '').trim();
     const cfg = configKeyOf([r['配置1'], r['配置2'], r['配置3'], r['配置4']]);
     const plat = (r['平台'] ?? '').trim();
+    const net = (r['网络制式'] ?? r['次要配置·网络制式'] ?? '').trim();
+    const mat = (r['材质'] ?? r['次要配置·材质'] ?? '').trim();
+    const minor = (ind === '穿戴' ? [net, mat] : ind === '平板' ? [net] : []).filter(Boolean).join(' · ');
+    if (minor) {
+      const exactMinor =
+        priceLookup.get([cc, ind, brand, model, cfg, minor, plat].join(MARKETING_SEP)) ??
+        priceLookup.get([cc, '', brand, model, cfg, minor, plat].join(MARKETING_SEP));
+      if (exactMinor) return exactMinor;
+    }
     return (
       priceLookup.get([cc, ind, brand, model, cfg, plat].join(MARKETING_SEP)) ??
       priceLookup.get([cc, '', brand, model, cfg, plat].join(MARKETING_SEP))
@@ -2545,8 +2598,6 @@ function LinkDetailView({
           <option key={b} value={b} />
         ))}
       </datalist>
-      {canEdit && <DirtyBar count={draft.count} saving={draft.saving} onSave={onSave} onDiscard={draft.discard} />}
-      {draft.error && <Alert type="error" showIcon message={draft.error} style={{ marginBottom: space.md }} />}
       {canEdit && (
         <div
           data-testid="link-detail-batch-bar"

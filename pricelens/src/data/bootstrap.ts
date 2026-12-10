@@ -8,7 +8,10 @@
 // ============================================================
 import { applyDataPack, dataMeta } from './index';
 import { noteTablesVersion } from './adminApi';
-import { clearAuthSession } from '../auth/session';
+import { clearAuthSession, currentSession } from '../auth/session';
+import { canAccessAdmin } from '../access/role';
+import { hasAdminSurface, isDataToolOnly } from '../appSurface';
+import { isDraftPreviewUrl, setLoadedPackScope, type PackScope } from './packScope';
 import { consumeServerPackEtag, detectServiceMode, fetchServerPack, fetchServerPackWhenReady, isServiceMode, markAwaitingServerPack, setWatchedPackBaseline, watchServerPack } from './serviceMode';
 import { noteServerPackFallback } from './serverPackState';
 
@@ -23,23 +26,44 @@ function setBootWaiting(waiting: boolean): void {
   if (el) el.textContent = waiting ? BOOT_TEXT_WAITING : BOOT_TEXT_LOADING;
 }
 
+function desiredBootScope(): PackScope {
+  if (isDataToolOnly()) return 'draft';
+  const sess = currentSession();
+  if (sess && !canAccessAdmin(sess.role)) return 'published';
+  if (hasAdminSurface() && isDraftPreviewUrl()) return 'draft';
+  try {
+    if (hasAdminSurface() && new URLSearchParams(window.location.search).get('p') === 'config') return 'draft';
+  } catch {
+    /* ignore */
+  }
+  return 'published';
+}
+
 export async function applyPersistedDataPack(): Promise<void> {
   let awaitingServerPack = false;
   if (await detectServiceMode()) {
+    const scope = desiredBootScope();
     try {
-      const first = await fetchServerPack();
+      const first = await fetchServerPack(scope);
       if (!first.ok && first.reason === 'unauthorized') {
         // /api/pack 受会话保护：未登录时交由 LoginGate 登录后再调 ensureServerPackLoaded()
         watchServerPack(null, { awaitingPack: false });
         return;
       }
-      const result = await fetchServerPackWhenReady(first, { onWait: setBootWaiting });
+      let effectiveScope: PackScope = scope;
+      let result = await fetchServerPackWhenReady(first, { onWait: setBootWaiting, scope });
+      if (!result.ok && scope === 'draft' && result.reason !== 'unauthorized') {
+        effectiveScope = 'published';
+        result = await fetchServerPack('published');
+      }
       if (result.ok) {
-        noteTablesVersion(consumeServerPackEtag());
+        const etag = consumeServerPackEtag();
+        if (effectiveScope === 'draft') noteTablesVersion(etag);
         const applied = applyDataPack(result.pack);
         if (applied.ok) {
+          setLoadedPackScope(effectiveScope);
           const gen = (result.pack as { generatedAt?: string })?.generatedAt ?? null;
-          watchServerPack(typeof gen === 'string' ? gen : null);
+          watchServerPack(effectiveScope === 'published' && typeof gen === 'string' ? gen : null);
           return;
         }
         console.warn('[PriceLens 数据] 服务器数据包无效，使用内置数据：', applied.error);
@@ -70,18 +94,28 @@ export async function ensureServerPackLoaded(): Promise<boolean> {
   if (inFlightServerPack) return inFlightServerPack;
   inFlightServerPack = (async (): Promise<boolean> => {
     try {
-      const first = await fetchServerPack();
+      const scope = desiredBootScope();
+      const first = await fetchServerPack(scope);
       if (!first.ok && first.reason === 'unauthorized') {
         clearAuthSession();
         return false;
       }
-      const result = await fetchServerPackWhenReady(first);
+      let effectiveScope: PackScope = scope;
+      let result = await fetchServerPackWhenReady(first, { scope });
+      if (!result.ok && scope === 'draft' && result.reason !== 'unauthorized') {
+        effectiveScope = 'published';
+        result = await fetchServerPack('published');
+      }
       if (result.ok) {
-        noteTablesVersion(consumeServerPackEtag());
+        const etag = consumeServerPackEtag();
+        if (effectiveScope === 'draft') noteTablesVersion(etag);
         const applied = applyDataPack(result.pack);
         if (applied.ok) {
-          const gen = (result.pack as { generatedAt?: string })?.generatedAt ?? null;
-          setWatchedPackBaseline(typeof gen === 'string' ? gen : null);
+          setLoadedPackScope(effectiveScope);
+          if (effectiveScope === 'published') {
+            const gen = (result.pack as { generatedAt?: string })?.generatedAt ?? null;
+            setWatchedPackBaseline(typeof gen === 'string' ? gen : null);
+          }
           return true;
         }
         noteServerPackFallback('invalid');

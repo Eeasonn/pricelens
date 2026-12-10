@@ -38,7 +38,7 @@ import ChannelSelectPopover from '../../components/ChannelSelectPopover';
 import type { PlatformSelection } from '../../state/filtersTypes';
 import { color, fontSize, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { DeleteX, useTopEscClose } from '../../components/ProductPicker/pickerBits';
-import { preferredSelectedProduct, selectedProductsOf, type SelectedProductPick } from './selectedProducts';
+import { preferredSelectedProduct, sameSelectedProduct, selectedProductKeyOf, selectedProductsOf, type SelectedProductPick } from './selectedProducts';
 import Chart from './Chart';
 import SplitTimeTrack, { TRACK_LABELS } from './SplitTimeTrack';
 import {
@@ -89,6 +89,7 @@ export interface ShopLine {
 interface ProductPick {
   modelId: string;
   romram: string;
+  skuIds?: string[];
 }
 
 // 多平台对比的会话内状态（第一百八十九轮定版：切回多产品再进，恢复此前产品/
@@ -130,10 +131,21 @@ function chipQueryOf(sh: ShopLine): PlatformSelection {
 // ---------------- ① 已选产品切换（只在顶部筛选器的产品之间换） ----------------
 
 const samePick = (a: SelectedProductPick, b: SelectedProductPick): boolean =>
-  a.modelId === b.modelId && normRom(a.romram) === normRom(b.romram);
+  sameSelectedProduct(a, b);
 
-function ProductIdentity({ value }: { value: SelectedProductPick }) {
+function variantBadgeOf(value: SelectedProductPick): string | null {
+  if (!value.skuIds?.length) return null;
+  const skuSet = new Set(value.skuIds);
+  const colors = dimProduct
+    .filter((p) => skuSet.has(p.sku_id) && p.color && p.color !== '—')
+    .map((p) => p.color);
+  const uniq = [...new Set(colors)];
+  return uniq.length > 0 ? uniq.join(' + ') : null;
+}
+
+function ProductIdentity({ value, showVariant }: { value: SelectedProductPick; showVariant?: boolean }) {
   const cfg = configTextOf(value.romram);
+  const variant = showVariant ? variantBadgeOf(value) : null;
   return (
     <>
       <BrandDot brand={brandOfModel(value.modelId)} />
@@ -144,6 +156,11 @@ function ProductIdentity({ value }: { value: SelectedProductPick }) {
       {cfg && (
         <span style={{ fontSize: 10, lineHeight: '16px', padding: '0 6px', borderRadius: radius.pill, background: selectSoft, color: selectSoftInk, flexShrink: 0 }}>
           {value.romram}
+        </span>
+      )}
+      {variant && (
+        <span style={{ fontSize: 10, lineHeight: '16px', padding: '0 6px', borderRadius: radius.pill, background: color.canvasSoft, color: color.body, flexShrink: 0 }}>
+          {variant}
         </span>
       )}
     </>
@@ -165,6 +182,8 @@ function SelectedProductSwitch({
     return <span style={{ fontSize: fontSize.bodySm, color: color.mute }}>请先在上方选择产品</span>;
   }
   const canSwitch = options.length > 1;
+  const hasVariantPeers = (target: SelectedProductPick): boolean =>
+    options.filter((o) => o.modelId === target.modelId && normRom(o.romram) === normRom(target.romram)).length > 1;
   const face = (
     <span
       style={{
@@ -180,7 +199,7 @@ function SelectedProductSwitch({
         maxWidth: 420,
       }}
     >
-      <ProductIdentity value={value} />
+      <ProductIdentity value={value} showVariant={hasVariantPeers(value)} />
       {canSwitch && <DownOutlined style={{ marginLeft: 'auto', fontSize: 10, color: color.mute, flexShrink: 0 }} />}
     </span>
   );
@@ -199,7 +218,7 @@ function SelectedProductSwitch({
             const on = samePick(opt, value);
             return (
               <button
-                key={`${opt.modelId}|${normRom(opt.romram)}`}
+                key={selectedProductKeyOf(opt)}
                 type="button"
                 role="option"
                 aria-selected={on}
@@ -221,7 +240,7 @@ function SelectedProductSwitch({
                   textAlign: 'left',
                 }}
               >
-                <ProductIdentity value={opt} />
+                <ProductIdentity value={opt} showVariant={hasVariantPeers(opt)} />
               </button>
             );
           })}
@@ -458,7 +477,7 @@ export default function PlatformCompareView(props: {
   const matchOption = (p: ProductPick | null): SelectedProductPick | undefined =>
     p ? options.find((o) => samePick(o, p)) : undefined;
   const product = matchOption(picked) ?? matchOption(props.preset) ?? preferredSelectedProduct(state.mains, options);
-  const productKey = product ? `${product.modelId}|${normRom(product.romram)}` : '';
+  const productKey = product ? selectedProductKeyOf(product) : '';
 
   // 平台多选：默认 = 该国全部平台；换国家重置（平台按国家各有一套）；
   // 会话快照同国家则恢复（189 定版）。chip 本体点击 = 屏蔽/恢复折线（图例显隐，
@@ -566,19 +585,26 @@ export default function PlatformCompareView(props: {
   // 取价平台浮层的 skuIds 必须是稳定引用（ChannelSelectPopover 以其为重置 effect 依赖）：
   // 内联 `[repSkuId]` 每次渲染新数组，弹层打开期间任何父渲染（如平台 chip 悬停
   // 高亮 setState）都会触发重置，清空用户已输入的搜索词
-  const repSkuIds = useMemo<string[]>(() => (repSkuId ? [repSkuId] : []), [repSkuId]);
+  const validProductSkuIds = useMemo<string[]>(() => {
+    if (!product?.skuIds?.length) return [];
+    return product.skuIds.filter((sid) => dimProduct.some((p) => p.sku_id === sid && p.countries.includes(cc)));
+  }, [product, cc, configVersion]);
+  const repSkuIds = useMemo<string[]>(
+    () => (validProductSkuIds.length ? validProductSkuIds : repSkuId ? [repSkuId] : []),
+    [validProductSkuIds, repSkuId],
+  );
 
   // 每条店铺线一组：buildSeries 后覆写 key/名称/线色（同产品多线，品牌键/品牌色会撞）。
   // 第一百八十五轮（外部 UX 审计）：取数异常 ≠ 空态——failed 标记随结果上交，
   // 渲染层改显「数据加载异常」，不再静默伪装成「暂无数据」
   const shopSeriesRes = useMemo<{ series: Series[]; failed: boolean }>(() => {
-    if (!product || !repSkuId || shops.length === 0) return { series: [], failed: false };
+    if (!product || !repSkuIds.length || shops.length === 0) return { series: [], failed: false };
     const [dataStart, dataEnd] = dataBucketRange(state.granularity);
     const groups = shops.map(
       (sh): SkuGroupQuery => ({
         modelId: product.modelId,
         romram: product.romram,
-        skuIds: [repSkuId],
+        skuIds: repSkuIds,
         isOwn: false,
         platform: shopQueryOf(sh),
       }),
@@ -608,7 +634,7 @@ export default function PlatformCompareView(props: {
       })),
       failed,
     };
-  }, [product, repSkuId, shops, state.granularity, state.currency, state.agg, cc, state.industry, configVersion]);
+  }, [product, repSkuIds, shops, state.granularity, state.currency, state.agg, cc, state.industry, configVersion]);
   const shopSeries = shopSeriesRes.series;
 
   // 窗口切片 + 边缘续接标记（与主图 visSeries 同逻辑）

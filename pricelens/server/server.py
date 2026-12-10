@@ -67,25 +67,82 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+
+def _reconfigure_stdio_utf8():
+    for stream_name in ("stdout", "stderr"):
+        st = getattr(sys, stream_name, None)
+        if st is not None and hasattr(st, "reconfigure"):
+            try:
+                st.reconfigure(encoding="utf-8", errors="backslashreplace")
+            except Exception:
+                pass
+
+
+_reconfigure_stdio_utf8()
+
 import analytics  # noqa: E402
 import auth  # noqa: E402
 import raw_cleaner  # noqa: E402
 import xlsx_io  # noqa: E402
-from store import DEFAULT_CLEAN, Store, VersionConflict, WriteFailed, WriteRejected  # noqa: E402
+from storage import create_storage, load_env_file  # noqa: E402
+from store import DEFAULT_CLEAN, PublishForbiddenError, Store, VersionConflict, WriteFailed, WriteRejected  # noqa: E402
 from tables import TABLES  # noqa: E402
 
 HOST = os.environ.get("PRICLENS_HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PRICLENS_PORT", "8321"))
 _DEV = os.path.basename(os.path.dirname(HERE)) == "pricelens"
-WEB_DIR = os.path.join(os.path.dirname(HERE), "dist") if _DEV else os.path.join(HERE, "web")
+
+
+def _normalize_app_mode(raw):
+    v = str(raw or "").strip().lower()
+    return v if v in ("full", "dashboard", "datatool") else "full"
+
+
+def _default_web_dir(app_mode="full"):
+    env_web = (os.environ.get("PRICLENS_WEB_DIR") or "").strip()
+    if env_web:
+        return env_web
+    if _DEV:
+        parent = os.path.dirname(HERE)
+        mode = _normalize_app_mode(app_mode)
+        if mode == "dashboard":
+            cand = os.path.join(parent, "dist-dashboard")
+            if os.path.isdir(cand):
+                return cand
+        elif mode == "datatool":
+            cand = os.path.join(parent, "dist-datatool")
+            if os.path.isdir(cand):
+                return cand
+        return os.path.join(parent, "dist")
+    return os.path.join(HERE, "web")
+
+
+APP_MODE = _normalize_app_mode(os.environ.get("PRICLENS_APP_MODE"))
+DASHBOARD_DATA_DIR = (os.environ.get("PRICLENS_DASHBOARD_DATA_DIR") or "").strip()
+WEB_DIR = _default_web_dir(APP_MODE)
 DATA_DIR = os.environ.get("PRICLENS_DATA_DIR") or os.path.join(HERE, "data")
-MAX_UPLOAD = 64 * 1024 * 1024          # 导入接口的请求体上限（文件字节）
+MAX_UPLOAD = 64 * 1024 * 1024          # 导入接口的请求体上限（文件字节；可通过 PRICLENS_MAX_UPLOAD_MB 调整）
 MAX_JSON_BODY = 8 * 1024 * 1024        # 其它 JSON 接口的上限（整批保存几百行也够；导入接口单独放宽）
 MAX_DRAIN_BYTES = 128 * 1024 * 1024    # 请求被拒时最多替对端读掉多少请求体
 DRAIN_DEADLINE_SEC = 10                # ……以及最多读多久
 BODY_DEADLINE_SEC = 300                # 读一个请求体总共最多等多久（慢速连接不能无限占着线程）
 REASON_MAX_LEN = 200                   # 写入原因 / 备注落盘前的长度上限
 SECURITY_HEADERS = (("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"))
+
+
+def _max_raw_clean_upload_bytes():
+    for key in ("PRICLENS_MAX_RAW_UPLOAD_MB", "PRICLENS_MAX_UPLOAD_MB", "PRICELENS_MAX_UPLOAD_MB"):
+        raw = (os.environ.get(key) or "").strip()
+        if raw:
+            try:
+                mb = int(raw)
+                if mb >= 16:
+                    return mb * 1024 * 1024
+            except ValueError:
+                pass
+    if MAX_UPLOAD != 64 * 1024 * 1024:
+        return MAX_UPLOAD
+    return 256 * 1024 * 1024
 
 
 class BodyError(ValueError):
@@ -266,29 +323,44 @@ def _etag_headers(ver):
 
 
 class App:
-    """进程级单例：数据服务 + 账号 + 访问运营统计。测试里可换 data_dir 重新初始化。"""
+    """进程级单例：数据服务 + 账号 + 访问运营统计。测试里可换 data_dir / storage 重新初始化。"""
     store = None
     auth = None
     analytics = None
+    storage = None
     host = HOST
     port = PORT
     lan_mode = False
+    app_mode = "full"
+    dashboard_data_dir = ""
+    web_dir = WEB_DIR
     analytics_lock = threading.Lock()
     analytics_rate = {}
 
     @classmethod
-    def init(cls, data_dir, host=None, port=None):
+    def init(cls, data_dir, host=None, port=None, db_url=None, storage=None, app_mode="full", dashboard_data_dir="", web_dir=None):
         if host is not None:
             cls.host = host
         if port is not None:
             cls.port = port
+        cls.app_mode = _normalize_app_mode(app_mode)
+        cls.dashboard_data_dir = str(dashboard_data_dir or "").strip()
+        cls.web_dir = str(web_dir).strip() if web_dir else _default_web_dir(cls.app_mode)
         cls.lan_mode = (cls.host or "127.0.0.1").strip() not in _LOOPBACK_HOSTS
         with cls.analytics_lock:
             cls.analytics_rate = {}
-        os.makedirs(os.path.join(data_dir, "tables"), exist_ok=True)
-        cls.store = Store(data_dir)
-        cls.auth = auth.Auth(data_dir, lan_mode=cls.lan_mode)
-        cls.analytics = analytics.Analytics(data_dir)
+        cls.storage = storage or create_storage(data_dir, db_url=db_url, dashboard_only=(cls.app_mode == "dashboard"))
+        os.makedirs(data_dir, exist_ok=True)
+        if cls.storage.mode == "csv":
+            os.makedirs(os.path.join(data_dir, "tables"), exist_ok=True)
+        cls.store = Store(
+            data_dir,
+            storage=cls.storage,
+            app_mode=cls.app_mode,
+            dashboard_data_dir=cls.dashboard_data_dir,
+        )
+        cls.auth = auth.Auth(data_dir, lan_mode=cls.lan_mode, storage=cls.storage)
+        cls.analytics = analytics.Analytics(data_dir, storage=cls.storage)
 
     @classmethod
     def allow_analytics_event(cls, username, limit=120, window=60.0):
@@ -309,6 +381,8 @@ class App:
 
     @classmethod
     def server_info(cls):
+        if cls.app_mode in ("dashboard", "full") and cls.store is not None:
+            cls.store.refresh_dashboard_if_published()
         if cls.host in ("0.0.0.0", "::", ""):
             lan_urls = [f"http://{ip}:{cls.port}" for ip in get_lan_ipv4s()]
         elif cls.host not in _LOOPBACK_HOSTS:
@@ -317,12 +391,18 @@ class App:
             lan_urls = []
         ver = cls.store.tables_version() if cls.store else None
         meta = cls.store.pack_meta() if cls.store else None
+        pub_meta = cls.store.publish_meta() if cls.store else None
         return {
             "host": cls.host,
             "port": cls.port,
             "lanUrls": lan_urls,
             "localUrl": f"http://127.0.0.1:{cls.port}",
+            "appMode": cls.app_mode,
             "tablesVersion": ver or (meta.get("tablesVersion") if isinstance(meta, dict) else None),
+            "storage": cls.storage.mode if cls.storage else "csv",
+            "storageTarget": cls.storage.target_label if cls.storage else "data/tables",
+            "publishMeta": pub_meta,
+            "hasUnpublishedChanges": cls.store.has_unpublished_changes() if cls.store else False,
         }
 
 
@@ -334,16 +414,23 @@ USER_PATH_RE = re.compile(r"^/api/users/([^/]+)(?:/(delete))?$")
 RAW_JOB_RE = re.compile(r"^/api/tables/raw-clean/job/([0-9a-f]+)$")
 IMPORT_BATCH_DISMISS_RE = re.compile(r"^/api/import-review-batches/([^/]+)/dismiss$")
 
+_DASHBOARD_VIEWER_PATHS = (
+    "/api/pack",
+    "/api/auth/change-password",
+    "/api/analytics/event",
+    "/api/server-info",
+)
 
-def _is_known_protected_path(path):
+
+def _is_known_protected_path(path, app_mode="full"):
+    if path in _DASHBOARD_VIEWER_PATHS:
+        return True
+    if _normalize_app_mode(app_mode) == "dashboard":
+        return False
     return (
         path in (
-            "/api/pack",
-            "/api/auth/change-password",
-            "/api/analytics/event",
             "/api/analytics/summary",
             "/api/analytics/export",
-            "/api/server-info",
             "/api/users",
             "/api/tables",
             "/api/backups",
@@ -353,13 +440,20 @@ def _is_known_protected_path(path):
             "/api/clean-check/log",
             "/api/price-adjudication",
             "/api/price-adjudication/batch-switch-normal",
+            "/api/price-adjudication/batch-adopt",
             "/api/tables/raw-clean/preview",
             "/api/tables/raw-clean/apply",
             "/api/tables/raw-clean/preview-job",
             "/api/tables/raw-clean/apply-job",
+            "/api/tables/raw-clean/compare",
             "/api/tables/raw-clean/export",
+            "/api/tables/raw-clean/parse-mapping",
+            "/api/tables/raw-clean/clear-aliases",
             "/api/links/sync",
             "/api/import-review-batches",
+            "/api/publish/status",
+            "/api/publish/dashboard",
+            "/api/publish/export-bundle",
         )
         or TABLE_PATH_RE.match(path) is not None
         or BACKUP_RE.match(path) is not None
@@ -481,22 +575,32 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("请求体必须是 JSON 对象")
         return obj
 
-    def _parse_raw_clean_body(self):
-        limit = int(MAX_UPLOAD * 4 // 3) + 65536
+    def _parse_raw_clean_body(self, allow_empty_file=False):
+        raw_cap = _max_raw_clean_upload_bytes()
+        limit = int(raw_cap * 4 // 3) + (4 * 1024 * 1024)
         body = self._json_body(limit)
         b64 = body.get("fileBase64")
+        decisions = body.get("decisions")
+        if decisions is not None and not isinstance(decisions, dict):
+            raise ValueError("decisions 必须是对象")
+        decisions_obj = decisions or {}
+        has_ref_key = bool(
+            (isinstance(body.get("cacheKey"), str) and body.get("cacheKey").strip())
+            or (isinstance(body.get("uploadKey"), str) and body.get("uploadKey").strip())
+            or (isinstance(decisions_obj.get("cacheKey"), str) and decisions_obj.get("cacheKey").strip())
+            or (isinstance(decisions_obj.get("uploadKey"), str) and decisions_obj.get("uploadKey").strip())
+        )
         if not isinstance(b64, str) or not b64.strip():
+            if allow_empty_file and has_ref_key:
+                return body, b"", decisions_obj
             raise ValueError("缺少 fileBase64 文件内容")
         try:
             data = base64.b64decode(b64.strip(), validate=True)
         except Exception as e:
             raise ValueError("fileBase64 不是有效的 Base64 编码") from e
-        if len(data) > MAX_UPLOAD:
-            raise BodyError(_limit_message(MAX_UPLOAD), 413)
-        decisions = body.get("decisions")
-        if decisions is not None and not isinstance(decisions, dict):
-            raise ValueError("decisions 必须是对象")
-        return body, data, decisions or {}
+        if len(data) > raw_cap:
+            raise BodyError(_limit_message(raw_cap), 413)
+        return body, data, decisions_obj
 
     def _server_error(self, error, payload):
         """500：响应里不回显异常消息（FileNotFoundError 之类会带本机绝对路径），只给一句提示 + 短 id；
@@ -507,7 +611,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json({**payload, "error": payload.get("error") or "处理失败，请查看服务器日志", "errorId": error_id}, 500)
 
     def _token(self):
-        return auth.token_from_cookie(self.headers.get("Cookie"))
+        return auth.token_from_cookie(self.headers.get("Cookie"), port=getattr(App, "port", None))
 
     def _session(self):
         return App.auth.session(self._token())
@@ -554,13 +658,25 @@ class Handler(BaseHTTPRequestHandler):
         # ---- 公开接口（仅服务探测与元信息，不含事实/竞品数据集） ----
         if method == "GET" and path == "/api/ping":
             # 重打包失败不瞒着：启动首打包失败（pack 为空）或写入后重打包失败（内存维持旧包）都从这里报出
+            if App.app_mode in ("dashboard", "full"):
+                store.refresh_dashboard_if_published(force=(App.app_mode == "dashboard"))
             snap = store.ping_snapshot()
             rebuild_error = snap["rebuildError"]
-            return self._send_json({"ok": True, "service": "pricelens-server", "mode": "server",
-                                    "hasPack": snap["hasPack"], "rebuilding": False,
-                                    "lastRebuildError": rebuild_error["message"] if rebuild_error else None,
-                                    "lastRebuildErrorAt": rebuild_error["at"] if rebuild_error else None,
-                                    "meta": snap["meta"]})
+            return self._send_json({
+                "ok": True,
+                "service": "pricelens-server",
+                "mode": "server",
+                "appMode": App.app_mode,
+                "storage": App.storage.mode if App.storage else "csv",
+                "hasPack": snap["hasPack"],
+                "rebuilding": False,
+                "lastRebuildError": rebuild_error["message"] if rebuild_error else None,
+                "lastRebuildErrorAt": rebuild_error["at"] if rebuild_error else None,
+                "meta": snap["meta"],
+                "draftMeta": snap.get("draftMeta"),
+                "publishMeta": snap.get("publishMeta"),
+                "hasUnpublishedChanges": snap.get("hasUnpublishedChanges", False),
+            })
 
         # ---- 认证接口 ----
         if path == "/api/auth/login" and method == "POST":
@@ -576,7 +692,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"error": "账号或密码错误"}, 401)
             token, info = hit
             self._record_event("login_ok", user=info["user"], role=info["role"])
-            return self._send_json(info, 200, {"Set-Cookie": auth.set_cookie(token, secure=_is_https_request(self.headers))})
+            return self._send_json(
+                info,
+                200,
+                {"Set-Cookie": auth.set_cookie(token, secure=_is_https_request(self.headers), port=getattr(App, "port", None))},
+            )
 
         if path == "/api/auth/logout" and method == "POST":
             self._read_body()
@@ -584,14 +704,18 @@ class Handler(BaseHTTPRequestHandler):
             App.auth.logout(self._token())
             if prev:
                 self._record_event("logout", user=prev["user"], role=prev["role"])
-            return self._send_json({"ok": True}, 200, {"Set-Cookie": auth.clear_cookie(secure=_is_https_request(self.headers))})
+            return self._send_json(
+                {"ok": True},
+                200,
+                {"Set-Cookie": auth.clear_cookie(secure=_is_https_request(self.headers), port=getattr(App, "port", None))},
+            )
 
         if path == "/api/auth/me" and method == "GET":
             s = self._session()
             return self._send_json(s) if s else self._send_json({"error": "未登录"}, 401)
 
-        # ---- 未知路由先返回 404（不误报 401） ----
-        if not _is_known_protected_path(path):
+        # ---- 未知路由先返回 404（不误报 401；纯看板模式在此隔离所有管理写接口） ----
+        if not _is_known_protected_path(path, app_mode=App.app_mode):
             return self._send_json({"error": f"未知 API：{method} {path}"}, 404)
 
         # ---- 所有受保护接口一律要求有效会话 ----
@@ -600,14 +724,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"error": "未登录或会话已失效"}, 401)
         op = session["user"]
         role = session["role"]
-        if session.get("mustChangePassword") and path != "/api/auth/change-password":
-            return self._send_json({"error": "首次登录须先修改密码", "code": "must_change_password"}, 403)
 
         # ---- 全员已登录接口（admin / operator / viewer） ----
         if method == "GET" and path == "/api/pack":
-            ver, pack_bytes, pack_gzip_bytes = store.pack_snapshot()
+            scope = (qs.get("scope") or "published").strip().lower()
+            if scope not in ("published", "draft"):
+                return self._send_json({"error": "scope 只能是 published 或 draft"}, 400)
+            if scope == "draft":
+                if App.app_mode == "dashboard":
+                    return self._send_json({"error": "纯看板模式不支持草稿数据"}, 404)
+                if role not in ("admin", "operator"):
+                    return self._send_json({"error": "访客账号无权访问未发布草稿数据"}, 403)
+                ver, pack_bytes, pack_gzip_bytes = store.pack_snapshot()
+            elif App.app_mode == "datatool":
+                ver, pack_bytes, pack_gzip_bytes = store.pack_snapshot()
+            else:
+                store.refresh_dashboard_if_published(force=(App.app_mode == "dashboard"))
+                ver, pack_bytes, pack_gzip_bytes = store.published_pack_snapshot()
             if pack_bytes is None:
-                return self._send_json({"error": "尚无数据（data/tables/ 下没有价格主表）"}, 404)
+                err_msg = (
+                    "尚无已发布的看板数据（请在数据配置与处理中执行「发布到看板」）"
+                    if scope == "published" and App.app_mode in ("dashboard", "full")
+                    else "尚无数据（data/tables/ 下没有价格主表）"
+                )
+                return self._send_json({"error": err_msg}, 404)
             hdrs = {"Vary": "Accept-Encoding"}
             if ver:
                 hdrs["ETag"] = f'"{ver}"'
@@ -660,11 +800,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"backups": store.backups()})
             m = BACKUP_RE.match(path)
             if m and method == "POST":
-                self._read_body()
+                body = self._json_body()
+                also_pub = body.get("alsoPublish") is True
                 bid = unquote(m.group(1))
                 try:
-                    out = store.restore(bid, op, expected_version=_if_match_version(self.headers))
-                    self._record_event("write", user=op, role=role, page="config", section="backups", detail=f"恢复备份 {bid}")
+                    out = store.restore(
+                        bid,
+                        operator=op,
+                        expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                        also_publish=also_pub,
+                    )
+                    pub_note = "（已同步发布看板）" if out.get("alsoPublished") else ""
+                    self._record_event("write", user=op, role=role, page="config", section="backups", detail=f"恢复备份 {bid}{pub_note}")
                     return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
                 except KeyError:
                     return self._send_json({"error": "没有这个备份"}, 404)
@@ -750,9 +897,80 @@ class Handler(BaseHTTPRequestHandler):
         if role not in ("admin", "operator"):
             return self._send_json({"error": "访客账号无权访问数据管理功能"}, 403)
 
+        if path == "/api/publish/status" and method == "GET":
+            return self._send_json(store.dashboard_publish_status())
+        if path == "/api/publish/dashboard" and method == "POST":
+            body = self._json_body()
+            if body.get("targetDir") is not None:
+                return self._send_json({"error": "不允许通过请求指定发布目录，请在服务端配置 PRICLENS_DASHBOARD_DATA_DIR"}, 400)
+            target = str(body.get("target") or "auto").strip().lower()
+            if target not in ("auto", "mysql", "csv"):
+                return self._send_json({"error": "target 只能是 auto / mysql / csv"}, 400)
+            try:
+                out = store.publish_dashboard(target=target, operator=op)
+            except PublishForbiddenError as e:
+                return self._send_json({"error": str(e)}, 403)
+            except ValueError as e:
+                return self._send_json({"error": str(e)}, 400)
+            manifest = out.get("manifest") if isinstance(out, dict) else {}
+            self._record_event(
+                "write",
+                user=op,
+                role=role,
+                page="config",
+                section="publish",
+                detail=f"发布洁净看板（{out.get('targetKind')}，{manifest.get('dashboardPriceRows', 0)} 行）",
+            )
+            return self._send_json(out)
+        if path == "/api/publish/export-bundle" and method == "GET":
+            try:
+                zbytes, fname, manifest = store.export_dashboard_zip(operator=op)
+            except PublishForbiddenError as e:
+                return self._send_json({"error": str(e)}, 403)
+            self._record_event(
+                "export",
+                user=op,
+                role=role,
+                page="config",
+                section="publish",
+                detail=f"导出洁净看板数据包 {fname}（{manifest.get('dashboardPriceRows', 0)} 行）",
+            )
+            return self._send(
+                200,
+                zbytes,
+                "application/zip",
+                {"Content-Disposition": f"attachment; filename=\"dashboard-data.zip\"; filename*=UTF-8''{quote(fname)}"},
+            )
+
         if path == "/api/tables" and method == "GET":
             tables_meta, pack_meta, ver = store.schema_snapshot()
             return self._send_json({"tables": tables_meta, "meta": pack_meta, "tablesVersion": ver}, headers=_etag_headers(ver))
+        if path == "/api/tables/raw-clean/compare" and method == "POST":
+            body = self._json_body()
+            try:
+                out = store.query_raw_clean_compare(
+                    body.get("cacheKey"),
+                    outcome=body.get("outcome") or "all",
+                    transform=body.get("transform") or "",
+                    q=body.get("q") or "",
+                    offset=body.get("offset") or 0,
+                    limit=body.get("limit"),
+                    lines=body.get("lines"),
+                )
+                return self._send_json(out)
+            except KeyError as e:
+                return self._send_json({"error": str(e).strip("'")}, 404)
+            except ValueError as e:
+                return self._send_json({"error": str(e)}, 400)
+        if path == "/api/tables/raw-clean/clear-aliases" and method == "POST":
+            self._read_body()
+            out = store.clear_raw_aliases()
+            self._record_event("write", user=op, role=role, page="config", section="cleaner", detail="清空已保存的全量表清洗映射规则")
+            return self._send_json(out)
+        if path == "/api/tables/raw-clean/parse-mapping" and method == "POST":
+            _, data, _ = self._parse_raw_clean_body()
+            out = store.parse_raw_clean_mapping(data)
+            return self._send_json({"ok": True, **out})
         if path in (
             "/api/tables/raw-clean/preview",
             "/api/tables/raw-clean/apply",
@@ -760,7 +978,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/tables/raw-clean/apply-job",
             "/api/tables/raw-clean/export",
         ) and method == "POST":
-            body, data, decisions = self._parse_raw_clean_body()
+            body, data, decisions = self._parse_raw_clean_body(allow_empty_file=True)
+            upload_key = body.get("uploadKey") or decisions.get("uploadKey")
             if body.get("updateMode") is not None:
                 um = body.get("updateMode")
                 if not isinstance(um, str) or um not in ("incremental", "append_only", "replace"):
@@ -768,8 +987,10 @@ class Handler(BaseHTTPRequestHandler):
                 decisions = {**decisions, "updateMode": um}
             if path == "/api/tables/raw-clean/preview":
                 try:
-                    out = store.preview_raw_upload(data, decisions)
+                    out = store.preview_raw_upload(data, decisions, upload_key=upload_key)
                     return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
+                except KeyError as e:
+                    return self._send_json({"error": str(e).strip("'")}, 404)
                 except raw_cleaner.RawHeaderMismatchError as e:
                     return self._send_json({
                         "error": str(e),
@@ -778,8 +999,11 @@ class Handler(BaseHTTPRequestHandler):
                         "matchedCount": e.matched_count,
                     }, 400)
             if path == "/api/tables/raw-clean/preview-job":
-                out = store.start_raw_clean_job("preview", data, decisions)
-                return self._send_json(out)
+                try:
+                    out = store.start_raw_clean_job("preview", data, decisions, upload_key=upload_key)
+                    return self._send_json(out)
+                except KeyError as e:
+                    return self._send_json({"error": str(e).strip("'")}, 404)
             if path in ("/api/tables/raw-clean/apply", "/api/tables/raw-clean/apply-job"):
                 raw_mode = body.get("mode")
                 if raw_mode is not None and str(raw_mode) not in ("upsert", "replace"):
@@ -795,14 +1019,43 @@ class Handler(BaseHTTPRequestHandler):
                     if "updateMode" not in decisions:
                         decisions = {**decisions, "updateMode": "incremental"}
                 if path == "/api/tables/raw-clean/apply-job":
-                    out = store.start_raw_clean_job(
-                        "apply", data, decisions,
-                        mode=mode,
-                        partial=body.get("partial") is True,
-                        operator=op,
-                        expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
-                    )
-                    return self._send_json(out)
+                    req_ip = self._client_ip()
+                    req_ua = self._ua()
+                    req_op = op
+                    req_role = role
+                    req_um = decisions.get("updateMode", mode)
+
+                    def _on_apply_job_done(res_out):
+                        if App.analytics is not None:
+                            try:
+                                App.analytics.record({
+                                    "type": "import",
+                                    "user": req_op,
+                                    "role": req_role,
+                                    "ip": req_ip,
+                                    "page": "config",
+                                    "section": "",
+                                    "country": "",
+                                    "industry": "",
+                                    "detail": f"原始全量表清洗入库（{req_um}，清洗 {res_out.get('summary', {})}）",
+                                    "ua": req_ua,
+                                })
+                            except Exception:
+                                pass
+
+                    try:
+                        out = store.start_raw_clean_job(
+                            "apply", data, decisions,
+                            mode=mode,
+                            partial=body.get("partial") is True,
+                            operator=op,
+                            expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                            upload_key=upload_key,
+                            on_done=_on_apply_job_done,
+                        )
+                        return self._send_json(out)
+                    except KeyError as e:
+                        return self._send_json({"error": str(e).strip("'")}, 404)
                 try:
                     return self._write(
                         lambda: store.apply_raw_clean(
@@ -812,6 +1065,7 @@ class Handler(BaseHTTPRequestHandler):
                             partial=body.get("partial") is True,
                             operator=op,
                             expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                            upload_key=upload_key,
                         ),
                         reject_status=409,
                         on_ok=lambda out: self._record_event(
@@ -822,6 +1076,8 @@ class Handler(BaseHTTPRequestHandler):
                             detail=f"原始全量表清洗入库（{decisions.get('updateMode', mode)}，清洗 {out.get('summary', {})}）",
                         ),
                     )
+                except KeyError as e:
+                    return self._send_json({"error": str(e).strip("'")}, 404)
                 except raw_cleaner.RawHeaderMismatchError as e:
                     return self._send_json({
                         "error": str(e),
@@ -829,11 +1085,22 @@ class Handler(BaseHTTPRequestHandler):
                         "missingColumns": e.missing_columns,
                         "matchedCount": e.matched_count,
                     }, 400)
-            kind = body.get("kind") if body.get("kind") in ("review", "errors", "cleaned") else "cleaned"
-            fmt = "csv" if body.get("format") == "csv" else "xlsx"
-            file_bytes, fname = store.export_raw_clean(data, decisions, kind=kind, fmt=fmt)
+            kind = body.get("kind") if body.get("kind") in ("review", "errors", "cleaned", "agent_pack") else "cleaned"
+            fmt = "zip" if kind == "agent_pack" else ("csv" if body.get("format") == "csv" else "xlsx")
+            cache_key = body.get("cacheKey") or decisions.get("cacheKey")
+            export_decisions = decisions if (body.get("decisions") is not None or body.get("updateMode") is not None) else None
+            try:
+                file_bytes, fname = store.export_raw_clean(
+                    data, export_decisions, kind=kind, fmt=fmt, cache_key=cache_key, upload_key=upload_key,
+                )
+            except KeyError as e:
+                return self._send_json({"error": str(e).strip("'")}, 404)
             self._record_event("export", user=op, role=role, page="config", detail=f"导出清洗结果 {fname}")
-            ctype = "text/csv; charset=utf-8" if fmt == "csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            ctype = (
+                "application/zip"
+                if kind == "agent_pack"
+                else ("text/csv; charset=utf-8" if fmt == "csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            )
             return self._send(
                 200,
                 file_bytes,
@@ -980,6 +1247,7 @@ class Handler(BaseHTTPRequestHandler):
                     q=qs.get("q") or "",
                     offset=offset,
                     limit=limit,
+                    only_obvious=qs.get("onlyObvious") in ("1", "true"),
                 )
                 return self._send_json(res, headers=_etag_headers(res.get("tablesVersion")))
             except ValueError as e:
@@ -1003,6 +1271,29 @@ class Handler(BaseHTTPRequestHandler):
                     page="config",
                     section="price",
                     detail=f"批量切至正常候选 {out.get('switched', 0)} 组",
+                ),
+            )
+        if path == "/api/price-adjudication/batch-adopt" and method == "POST":
+            body = self._json_body()
+            group_ids = body.get("groupIds")
+            strategy = str(body.get("strategy") or "normal_first").strip()
+            if not isinstance(group_ids, list):
+                return self._send_json({"error": "groupIds 必须是数组"}, 400)
+            return self._write(
+                lambda: store.adjudication_batch_adopt(
+                    group_ids,
+                    strategy=strategy,
+                    operator=op,
+                    expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                ),
+                reject_status=409,
+                on_ok=lambda out: self._record_event(
+                    "write",
+                    user=op,
+                    role=role,
+                    page="config",
+                    section="price",
+                    detail=f"批量采信({strategy}) {out.get('adopted', 0)} 组",
                 ),
             )
         m_adj = ADJ_DETAIL_RE.match(path)
@@ -1107,15 +1398,16 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/":
             path = "/index.html"
+        web_dir = App.web_dir or WEB_DIR
         rel = static_rel(path)
-        target = resolve_static(rel, WEB_DIR)
+        target = resolve_static(rel, web_dir)
         if target is None:
             return self._send_json({"error": "forbidden"}, 403)
         ext = os.path.splitext(target)[1].lower()
         if not os.path.isfile(target):
             if rel.startswith("assets/") or ext in (".js", ".mjs", ".css", ".map", ".woff", ".woff2", ".ttf", ".json"):
                 return self._send(404, b"not found", "text/plain; charset=utf-8")
-            target = os.path.join(WEB_DIR, "index.html")
+            target = os.path.join(web_dir, "index.html")
             if not os.path.isfile(target):
                 return self._send_json({"error": "web/ 缺少 index.html（先构建前端并组装部署目录）"}, 500)
             rel, ext = "index.html", ".html"
@@ -1189,14 +1481,35 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def _parse_args(argv):
-    host = os.environ.get("PRICLENS_HOST", "127.0.0.1").strip() or "127.0.0.1"
-    port = int(os.environ.get("PRICLENS_PORT", "8321"))
+    # 先预扫 --env-file，使配置优先级严格满足：CLI 显式参数 > 进程环境变量 > env-file > 默认值
+    env_file = None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--env-file" and i + 1 < len(argv):
+            i += 1
+            env_file = argv[i].strip()
+        elif a.startswith("--env-file="):
+            env_file = a.split("=", 1)[1].strip()
+        i += 1
+    if env_file:
+        load_env_file(env_file, override=False)
+
+    host = (os.environ.get("PRICLENS_HOST") or os.environ.get("PRICELENS_HOST") or "127.0.0.1").strip() or "127.0.0.1"
+    port = int((os.environ.get("PRICLENS_PORT") or os.environ.get("PRICELENS_PORT") or "8321").strip())
     rebuild = False
+    also_publish = False
+    db_url = None
+    app_mode = _normalize_app_mode(os.environ.get("PRICLENS_APP_MODE") or os.environ.get("PRICELENS_APP_MODE"))
+    dashboard_data_dir = (os.environ.get("PRICLENS_DASHBOARD_DATA_DIR") or os.environ.get("PRICELENS_DASHBOARD_DATA_DIR") or "").strip()
+    web_dir = (os.environ.get("PRICLENS_WEB_DIR") or os.environ.get("PRICELENS_WEB_DIR") or "").strip() or None
     i = 0
     while i < len(argv):
         a = argv[i]
         if a == "--rebuild":
             rebuild = True
+        elif a == "--also-publish":
+            also_publish = True
         elif a == "--lan":
             host = "0.0.0.0"
         elif a == "--host" and i + 1 < len(argv):
@@ -1209,8 +1522,38 @@ def _parse_args(argv):
             port = int(argv[i])
         elif a.startswith("--port="):
             port = int(a.split("=", 1)[1])
+        elif a == "--db-url" and i + 1 < len(argv):
+            i += 1
+            db_url = argv[i].strip()
+        elif a.startswith("--db-url="):
+            db_url = a.split("=", 1)[1].strip()
+        elif a == "--env-file" and i + 1 < len(argv):
+            i += 1
+        elif a.startswith("--env-file="):
+            pass
+        elif a == "--mode" and i + 1 < len(argv):
+            i += 1
+            raw_m = argv[i].strip().lower()
+            if raw_m not in ("full", "dashboard", "datatool"):
+                raise ValueError(f"--mode 只能是 full / dashboard / datatool，收到 {raw_m!r}")
+            app_mode = raw_m
+        elif a.startswith("--mode="):
+            raw_m = a.split("=", 1)[1].strip().lower()
+            if raw_m not in ("full", "dashboard", "datatool"):
+                raise ValueError(f"--mode 只能是 full / dashboard / datatool，收到 {raw_m!r}")
+            app_mode = raw_m
+        elif a == "--dashboard-data-dir" and i + 1 < len(argv):
+            i += 1
+            dashboard_data_dir = argv[i].strip()
+        elif a.startswith("--dashboard-data-dir="):
+            dashboard_data_dir = a.split("=", 1)[1].strip()
+        elif a == "--web-dir" and i + 1 < len(argv):
+            i += 1
+            web_dir = argv[i].strip() or web_dir
+        elif a.startswith("--web-dir="):
+            web_dir = a.split("=", 1)[1].strip() or web_dir
         i += 1
-    return host, port, rebuild
+    return host, port, rebuild, also_publish, db_url, env_file, app_mode, dashboard_data_dir, web_dir
 
 
 def _pid_alive(pid):
@@ -1243,10 +1586,16 @@ def _pid_alive(pid):
         return True
 
 
-def acquire_pid_lock(data_dir, port):
-    """P1-5：单实例 PID 锁。若同目录已有存活实例则拒绝二次启动并给出 PID/端口指引。"""
+def _pid_filename(app_mode="full"):
+    mode = _normalize_app_mode(app_mode)
+    # full 与 datatool 均为工作表写实例，共用单一 server.pid 互斥锁，防止双写进程互相覆盖 data/tables/
+    return "server-dashboard.pid" if mode == "dashboard" else "server.pid"
+
+
+def acquire_pid_lock(data_dir, port, app_mode="full"):
+    """P1-5：单实例 PID 锁。若同目录已有存活同模式实例则拒绝二次启动并给出 PID/端口指引。"""
     os.makedirs(data_dir, exist_ok=True)
-    pid_path = os.path.join(data_dir, "server.pid")
+    pid_path = os.path.join(data_dir, _pid_filename(app_mode))
     if os.path.isfile(pid_path):
         try:
             with open(pid_path, encoding="utf-8") as f:
@@ -1257,14 +1606,14 @@ def acquire_pid_lock(data_dir, port):
             old_pid, old_port = 0, port
         if old_pid and old_pid != os.getpid() and _pid_alive(old_pid):
             raise RuntimeError(f"已有 PriceLens 实例在运行（PID {old_pid}，端口 {old_port}）")
-    payload = json.dumps({"pid": os.getpid(), "port": port, "startedAt": datetime.now().isoformat(timespec="seconds")}, ensure_ascii=False)
+    payload = json.dumps({"pid": os.getpid(), "port": port, "mode": _normalize_app_mode(app_mode), "startedAt": datetime.now().isoformat(timespec="seconds")}, ensure_ascii=False)
     with open(pid_path, "w", encoding="utf-8") as f:
         f.write(payload)
     return pid_path
 
 
-def release_pid_lock(data_dir):
-    pid_path = os.path.join(data_dir, "server.pid")
+def release_pid_lock(data_dir, app_mode="full"):
+    pid_path = os.path.join(data_dir, _pid_filename(app_mode))
     try:
         if not os.path.isfile(pid_path):
             return
@@ -1306,25 +1655,41 @@ def _make_server(addr):
 
 
 def main():
-    host, port, rebuild = _parse_args(sys.argv[1:])
+    global DATA_DIR
+    host, port, rebuild, also_publish, db_url, _env_file, app_mode, dashboard_data_dir, web_dir = _parse_args(sys.argv[1:])
+    DATA_DIR = os.environ.get("PRICLENS_DATA_DIR") or os.environ.get("PRICELENS_DATA_DIR") or os.path.join(HERE, "data")
     if not rebuild:
         try:
-            acquire_pid_lock(DATA_DIR, port)
+            acquire_pid_lock(DATA_DIR, port, app_mode=app_mode)
         except RuntimeError as e:
             print(f"[pricelens-server] {e}")
             print(f"[pricelens-server] 请勿重复启动：直接访问 http://127.0.0.1:{port} ，或先关闭旧窗口后再重启。")
             sys.exit(1)
-    App.init(DATA_DIR, host=host, port=port)
+    App.init(
+        DATA_DIR,
+        host=host,
+        port=port,
+        db_url=db_url,
+        app_mode=app_mode,
+        dashboard_data_dir=dashboard_data_dir,
+        web_dir=web_dir,
+    )
     if rebuild:
         if App.store.pack is None:
-            print("[pricelens-server] data/tables/ 下没有价格主表，无可打包的数据")
+            print("[pricelens-server] 没有可打包的数据（dashboard 模式请检查 看板价格表，工作模式请检查 价格主表）")
             sys.exit(2)
         meta = App.store.pack["meta"]
-        print("[pricelens-server] 打包完成 tablesVersion=%s 事实行=%s SKU=%s 销量行=%s" % (
-            meta["tablesVersion"], meta["factRows"], len(App.store.pack["dims"]["product"]), len(App.store.pack["sales"])))
+        print("[pricelens-server] 打包完成 mode=%s tablesVersion=%s 事实行=%s SKU=%s 销量行=%s" % (
+            App.app_mode, meta["tablesVersion"], meta["factRows"], len(App.store.pack["dims"]["product"]), len(App.store.pack["sales"])))
+        if also_publish and App.app_mode != "dashboard":
+            pub_out = App.store.publish_dashboard(operator="rebuild")
+            man = pub_out.get("manifest") or {}
+            print("[pricelens-server] 已同步更新看板发布层：%s（%s 行，version=%s）" % (
+                pub_out.get("targetLabel"), man.get("dashboardPriceRows", 0), man.get("publishVersion", "")))
         return
     try:
         httpd = _make_server((host, port))
+        print(f"[pricelens-server] 运行模式：{App.app_mode}")
         print(f"[pricelens-server] 本机访问：http://127.0.0.1:{port}  (http://localhost:{port})")
         if host in ("0.0.0.0", "::", ""):
             lan_ips = get_lan_ipv4s()
@@ -1336,10 +1701,23 @@ def main():
                 print(f"[pricelens-server] 已监听 {host}:{port}（暂未检测到局域网 IPv4，请检查 WiFi/网线连接）")
         elif host not in _LOOPBACK_HOSTS:
             print(f"[pricelens-server] 监听地址：http://{host}:{port}")
-        print(f"[pricelens-server] web={WEB_DIR}  data={DATA_DIR}")
-        print(f"[pricelens-server] 数据：{'data/tables/（12 张表）' if App.store.pack else '无（data/tables/ 为空，前端用内置数据）'}")
+        print(f"[pricelens-server] web={App.web_dir}  data={DATA_DIR}")
+        table_count_label = "10 张洁净看板表" if App.app_mode == "dashboard" else "12 张工作表"
+        if App.storage and App.storage.mode == "mysql":
+            print(f"[pricelens-server] 存储后端：MySQL ({App.storage.masked_url}) · {f'{table_count_label}已就绪' if App.store.pack else '无数据表，前端用内置数据'}")
+        else:
+            print(f"[pricelens-server] 工作层数据：{f'data/tables/（{table_count_label}）' if App.store.pack else '无（data/tables/ 为空，前端用内置数据）'}")
+        if App.app_mode == "full":
+            if App.storage and App.storage.mode == "mysql":
+                pub_label = f"MySQL pl_dashboard_* · {'已就绪' if App.store.published_pack else '待发布'}"
+            else:
+                pub_label = f"{App.store._csv_publish_dir()}（10 张洁净看板表 · {'已就绪' if App.store.published_pack else '待发布'}）"
+            print(f"[pricelens-server] 看板发布层：{pub_label}")
+        elif App.app_mode == "datatool" and App.storage and App.storage.mode == "csv":
+            pub_target = App.store._csv_publish_dir()
+            print(f"[pricelens-server] 发布目标目录：{pub_target}")
         if App.auth.generated_passwords:
-            print("[pricelens-server] 已生成随机初始口令（首次登录后须修改密码）：")
+            print("[pricelens-server] 已生成随机初始口令：")
             for uname, role_name, pwd in App.auth.generated_passwords:
                 print(f"[pricelens-server]   · {uname} ({role_name}): {pwd}")
         if App.lan_mode:
@@ -1349,7 +1727,7 @@ def main():
         except KeyboardInterrupt:
             print("\n[pricelens-server] 已停止")
     finally:
-        release_pid_lock(DATA_DIR)
+        release_pid_lock(DATA_DIR, app_mode=app_mode)
 
 
 if __name__ == "__main__":

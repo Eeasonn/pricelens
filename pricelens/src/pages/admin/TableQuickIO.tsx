@@ -40,16 +40,27 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
     });
   };
 
+  const confirmExportIfUnsaved = (): boolean => {
+    if ((unsavedCount ?? 0) <= 0) return true;
+    return window.confirm(`当前有 ${unsavedCount} 处未保存的修改，导出的文件仅包含已保存的服务端数据。确定继续导出已保存版本？`);
+  };
+
   const menuItems: MenuProps['items'] = [
     {
       key: 'xlsx',
       label: '导出 xlsx 模板',
-      onClick: () => triggerDownload(exportUrl(table, 'xlsx'), `${table}.xlsx`),
+      onClick: () => {
+        if (!confirmExportIfUnsaved()) return;
+        triggerDownload(exportUrl(table, 'xlsx'), `${table}.xlsx`);
+      },
     },
     {
       key: 'csv',
       label: '导出 csv',
-      onClick: () => triggerDownload(exportUrl(table, 'csv'), `${table}.csv`),
+      onClick: () => {
+        if (!confirmExportIfUnsaved()) return;
+        triggerDownload(exportUrl(table, 'csv'), `${table}.csv`);
+      },
     },
     ...(filteredQuery
       ? [
@@ -57,12 +68,20 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
           {
             key: 'filtered-xlsx',
             label: '仅导出当前筛选（xlsx）',
-            onClick: () => (onExportFiltered ? onExportFiltered('xlsx') : triggerDownload(exportUrl(table, 'xlsx', filteredQuery), `${table}-筛选.xlsx`)),
+            onClick: () => {
+              if (!confirmExportIfUnsaved()) return;
+              if (onExportFiltered) onExportFiltered('xlsx');
+              else triggerDownload(exportUrl(table, 'xlsx', filteredQuery), `${table}-筛选.xlsx`);
+            },
           },
           {
             key: 'filtered-csv',
             label: '仅导出当前筛选（csv）',
-            onClick: () => (onExportFiltered ? onExportFiltered('csv') : triggerDownload(exportUrl(table, 'csv', filteredQuery), `${table}-筛选.csv`)),
+            onClick: () => {
+              if (!confirmExportIfUnsaved()) return;
+              if (onExportFiltered) onExportFiltered('csv');
+              else triggerDownload(exportUrl(table, 'csv', filteredQuery), `${table}-筛选.csv`);
+            },
           },
         ]
       : []),

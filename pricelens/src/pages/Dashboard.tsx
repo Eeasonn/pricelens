@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useFilters } from '../state/FiltersContext';
+import usePageViewState from '../state/usePageViewState';
 import { useConfigVersion } from '../state/benchmark';
 import ChartContentBar from '../components/ChartContentBar';
 import PriceTrend from '../chart/PriceTrend';
@@ -40,9 +41,14 @@ export default function Dashboard() {
     buckets: DetailBucket[];
     highlightBucketIds?: string[];
   }>({ mode: 'compare', groups: [], buckets: [] });
-  // 纠错模式（2026-12-03：由右侧液态融合悬浮球控制，跨产品组 / 品牌分列共享）
+  // 纠错模式（2026-12-03：由右侧液态融合悬浮球控制，跨产品组 / 品牌分列共享；摆位模式自动退出）
   const [fixMode, setFixMode] = useState(false);
-  const placementActive = columnsMode && effectiveColumnsLayout(state.columns) === 'placement';
+  const [carryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => false);
+  const placementActive = (state.viewMode === 'columns' && state.columns.layout === 'placement')
+    || (columnsMode && effectiveColumnsLayout(state.columns) === 'placement');
+  useEffect(() => {
+    if (placementActive && fixMode) setFixMode(false);
+  }, [placementActive, fixMode]);
 
   return (
     <>
@@ -107,6 +113,7 @@ export default function Dashboard() {
               currency={state.currency}
               granularity={state.granularity}
               priceTypes={state.priceTypes}
+              carrySingleGap={state.granularity === 'week' && state.priceTypes.discounted && carryGapOn}
               highlightBucketIds={trendWindow.highlightBucketIds}
               // 分列视图：图下是「分列价格明细」——按列组分组；价差区只在用户显式选了
               // 临时基准后出现，基准列头如实写「价差基准」（无默认主品）

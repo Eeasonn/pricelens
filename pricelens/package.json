@@ -9,6 +9,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:dashboard": "VITE_APP_SURFACE=dashboard vite build",
+    "build:datatool": "VITE_APP_SURFACE=datatool vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "verify": "node scripts/verify.mjs",
@@ -20,6 +22,9 @@
     "check": "npm run design:check && npm run design:lint && npm run typecheck && npm run verify && npm run test && npm run build && npm run server:test",
     "server": "python3 -X utf8 server/server.py",
     "server:bundle": "node scripts/build_server_bundle.mjs",
+    "server:bundle:mysql": "node scripts/build_server_bundle.mjs --mysql",
+    "server:bundle:split": "node scripts/build_internal_split_bundles.mjs",
+    "server:bundle:split:mysql": "node scripts/build_internal_split_bundles.mjs --mysql",
     "pack:static": "python3 -X utf8 scripts/build_static_pack.py"
   },
   "dependencies": {

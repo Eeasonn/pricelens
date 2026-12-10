@@ -76,7 +76,7 @@ describe('C-67 · 备份恢复页', () => {
     expect(restoreBackup).not.toHaveBeenCalled();
 
     fireEvent.click(within(dialog).getByRole('button', { name: '恢复到此' }));
-    await waitFor(() => expect(restoreBackup).toHaveBeenCalledWith('BK-20261204-1'));
+    await waitFor(() => expect(restoreBackup).toHaveBeenCalledWith('BK-20261204-1', { alsoPublish: true }));
   });
 
   it('读不到当前行数时确认框仍可用（只显示恢复后的行数）', async () => {

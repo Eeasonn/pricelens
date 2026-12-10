@@ -296,6 +296,22 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
   }, [regionGroups, regionFilter, configFilter, query, rowsByCountry, view, year]);
 
   const visibleCountryCodes = useMemo(() => filteredGroups.flatMap((g) => g.countries.map((c) => c.country_code)), [filteredGroups]);
+
+  // 切换年份 / 地区部 / 配置状态 / 搜索后自动剔除已隐藏的国家勾选，防止批量下发或复制误改屏外国家
+  useEffect(() => {
+    if (loading) return;
+    const visibleSet = new Set(visibleCountryCodes);
+    setSelectedCountries((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const c of prev) {
+        if (visibleSet.has(c)) next.add(c);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [visibleCountryCodes, loading]);
   /** 顶部「已配 N 国」：甘特视图按当前年份算（与下面的行、筛选同一口径），明细列表按全部年份 */
   const configuredCountryCount = useMemo(
     () => dimRegion.filter((c) => (rowsByCountry.get(c.country_code) ?? []).some((r) => (view === 'gantt' ? promoTouchesYear(r, year) : true))).length,

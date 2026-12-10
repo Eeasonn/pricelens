@@ -69,23 +69,26 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
             <Switch size="small" checked={specSync} onChange={setSpecSync} aria-label="同步同组规格" data-testid="spec-sync-switch" />
           </div>
           <div role="listbox" aria-label={`配置 ${modelNameOf(sel.modelId)}`} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-            {model.romrams.map((option) => {
-              const selected = selKey(sel) === selKey({ modelId: option.modelId, romram: option.romram, skuIds: [] });
-              return (
-                <button
-                  key={option.key}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  className="lpl-pk-ghost"
-                  onClick={() => { onChoose(remapSelection(sel, undefined, option)); setOpen(false); }}
-                  style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 8px', border: 'none', borderRadius: radius.control, background: selected ? '#e8f1ff' : 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
-                >
-                  <span style={{ width: 14, color: selectSoftInk }}>{selected ? <CheckOutlined aria-hidden style={{ fontSize: 11 }} /> : null}</span>
-                  <span style={{ whiteSpace: 'nowrap' }}>{configTextOf(option.romram) || '默认'}</span>
-                </button>
-              );
-            })}
+            {(() => {
+              const currentNode = model.romrams.find((r) => selKey({ modelId: r.modelId, romram: r.romram, skuIds: [] }) === selKey(sel));
+              return model.romrams.map((option) => {
+                const selected = selKey(sel) === selKey({ modelId: option.modelId, romram: option.romram, skuIds: [] });
+                return (
+                  <button
+                    key={option.key}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className="lpl-pk-ghost"
+                    onClick={() => { onChoose(remapSelection(sel, currentNode, option)); setOpen(false); }}
+                    style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 8px', border: 'none', borderRadius: radius.control, background: selected ? '#e8f1ff' : 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
+                  >
+                    <span style={{ width: 14, color: selectSoftInk }}>{selected ? <CheckOutlined aria-hidden style={{ fontSize: 11 }} /> : null}</span>
+                    <span style={{ whiteSpace: 'nowrap' }}>{configTextOf(option.romram) || '默认'}</span>
+                  </button>
+                );
+              });
+            })()}
           </div>
         </div>
       )}
@@ -173,7 +176,7 @@ export function GroupRow({
     recordMainsChange(`已从产品组移除 ${modelNameOf(sel.modelId)}`, currentMains, nextMains, { countryCode: state.countryCode, industry: state.industry });
     applyMains(nextMains);
   };
-  const price = referencePriceOf(node, state.currency);
+  const price = referencePriceOf(node, state.currency, sel.skuIds);
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
   const canDelete = !readOnly && !!deletable;
   const specLabel = configTextOf(sel.romram);

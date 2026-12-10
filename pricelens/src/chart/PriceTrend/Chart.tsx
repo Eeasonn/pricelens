@@ -75,14 +75,15 @@ import { CanvasRenderer } from 'echarts/renderers';
 
 echarts.use([LineChart, ScatterChart, GridComponent, CanvasRenderer]);
 import type { CurrencyMode, Granularity, Series } from '../../dataModel/types';
-import { brandColorOf, color, currencyCodeOf, font, fontSize, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
+import { brandColorOf, color, currencyCodeOf, font, fontSize, formatPrice, radius, rangeRuler, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import { measureText } from '../../components/ProductCascader';
 import Category1QuickSwitch from './Category1QuickSwitch';
 import { antdEscLayerOpen, hasOpenEscLayers, useTopEscClose, useTreeData } from '../../components/ProductPicker/pickerBits';
 import { lifecycleDeltaOf, type LifecycleDelta } from '../../dataModel/aggregate';
 // 区间量尺（2026-11-06 Eason 拍板）：读数 / 量尺几何 / 量带细档上限（纯计算见 rangeRuler）
-import { RULER_CHIP_H, buildRangeSummary, rulerLayerOf, rulerSummaryOf, summaryCardRectOf, volumeBandMaxOf, type RangeMode, type RulerLayerSide } from './rangeRuler';
+import { buildRangeSummary, rulerLayerOf, rulerSummaryOf, summaryCardRectOf, volumeBandMaxOf, type RangeMode, type RulerLayerSide } from './rangeRuler';
 import RangeRulerLayer from './RangeRulerLayer';
+import RangeSummaryCard from './RangeSummaryCard';
 import { buildSmoothPriceSegments } from './smoothPricePaths';
 // 第196轮整改4（销毛小卡）：只 import 量价侧销毛模型类型（数据由 index 层计算传入）
 import type { MarginCostPoint } from '../../dataModel/marginCost';
@@ -944,6 +945,7 @@ export default function Chart(props: ChartProps) {
   const [brushDragging, setBrushDragging] = useState(false);
   const [, setBrushTick] = useState(0);
   const [activeRulerKey, setActiveRulerKey] = useState<string | null>(null);
+  const [summaryHover, setSummaryHover] = useState(false);
   const brushDragRef = useRef<{
     a: number;
     b: number;
@@ -956,7 +958,10 @@ export default function Chart(props: ChartProps) {
   } | null>(null);
   const brushEnabled = props.onBrushChange != null && series.length > 0;
   useEffect(() => {
-    if (!props.brush) setActiveRulerKey(null);
+    if (!props.brush) {
+      setActiveRulerKey(null);
+      setSummaryHover(false);
+    }
   }, [props.brush]);
   // 回调与已提交选区放 ref（2026-12-04 审计 A-29）：拖选 / Esc 的监听在建立的那一刻拿到的是当时的
   // 闭包，此后父级传入的新回调、新选区要能被读到
@@ -966,6 +971,8 @@ export default function Chart(props: ChartProps) {
   committedBrushRef.current = props.brush;
   const onExitFixModeRef = useRef(props.onExitFixMode);
   onExitFixModeRef.current = props.onExitFixMode;
+  const fixModeRef = useRef(Boolean(props.fixMode));
+  fixModeRef.current = Boolean(props.fixMode);
   // 窗口标识变化 = 可见列整体重采样（第七轮契约，本轮体检补真消费）：悬停列下标
   // 按旧列号记、窗口一换继续保留会指错列；聚焦态与图内拖选草稿一并复位，避免
   // 跨窗口残留。键未变（含首次挂载）不动作
@@ -1310,7 +1317,10 @@ export default function Chart(props: ChartProps) {
       // 一次 Esc 只关最上层（2026-12-04 审计 A-03，同量带归属菜单的既定口径）：图内还有弹层开着
       //（档期 / 权益详情、配置切换菜单、最晚时间面板）或图内菜单自己已处理了这次 Esc 时，选区不动。
       // 此前弹层关了、选区也被连带清掉
+      // 纠错模式开启时 Esc 先剥离纠错模式（不受监听注册先后顺序影响），并 preventDefault 保证单次 Esc 最多清除一个面板的选区
+      if (fixModeRef.current) return;
       if (ev.defaultPrevented || hasOpenEscLayers() || visibleModalOpen() || document.querySelector(OPEN_LAYER_SELECTOR) != null) return;
+      ev.preventDefault();
       onBrushChangeRef.current?.(null, true);
     };
     window.addEventListener('keydown', onKey);
@@ -1503,12 +1513,14 @@ export default function Chart(props: ChartProps) {
 
   // 「缺周沿用」（2026-11-28 Eason）：各系列可沿用周的集合（口径 = helpers.carriedWeekIdxs）。
   // 只作用于折后价线——RRP 参照线不沿用，与缺采桥同口径；空 Map = 选项关或当前不显示折后价
+  const carryAvailableInChart = (props.granularity == null || props.granularity === 'week') && priceTypes.discounted;
+  const carryEffective = props.carrySingleGap === true && carryAvailableInChart;
   const carriedBySeries = useMemo(() => {
     const out = new Map<string, Set<number>>();
-    if (!props.carrySingleGap || !priceTypes.discounted) return out;
+    if (!carryEffective) return out;
     for (const s of series) out.set(s.key, new Set(carriedWeekIdxs(s.points)));
     return out;
-  }, [series, props.carrySingleGap, priceTypes.discounted]);
+  }, [series, carryEffective]);
 
   const smoothPriceLines = useMemo(() => {
     if (!geom || lineShape !== 'smooth' || !priceTypes.discounted) return [];
@@ -1562,14 +1574,14 @@ export default function Chart(props: ChartProps) {
         focusKeys: litKeys ?? undefined,
         lineShape,
         solidMissingBridge: props.solidMissingBridge,
-        carrySingleGap: props.carrySingleGap === true && priceTypes.discounted,
+        carrySingleGap: carryEffective,
         xLabels: props.showXLabels === true, // 第110轮：分离面板自带时间轴标签
         labelMode,
         gridRight,
         bottomExtra: volBandH, // 第196轮整改5：量带高度 → x 轴线隐藏、时间标签下移
         xTickStep: props.xTickStep,
       }),
-    [geom, series, priceTypes, granularity, labelPlanView, gridTop, endpointMarks, focusKey, litKeys, lineShape, props.showXLabels, labelMode, gridRight, volBandH, props.solidMissingBridge, props.carrySingleGap, props.xTickStep],
+    [geom, series, priceTypes, granularity, labelPlanView, gridTop, endpointMarks, focusKey, litKeys, lineShape, props.showXLabels, labelMode, gridRight, volBandH, props.solidMissingBridge, carryEffective, props.xTickStep],
   );
 
   // ---- setOption / resize ----
@@ -1609,26 +1621,29 @@ export default function Chart(props: ChartProps) {
     return { idx, mx, my };
   };
 
+  const clearHover = useCallback((): void => {
+    setHoverIdx(null);
+    setHoverY(null);
+    setFocusKey(null);
+    props.onCrosshairMove?.(null); // 第110轮：跨图参考线随悬停列清空
+    props.onCrosshairYMove?.(null); // 第一百一十四轮：横向虚线一并清空
+    if (wrapRef.current) wrapRef.current.style.cursor = 'default';
+  }, [props.onCrosshairMove, props.onCrosshairYMove]);
+
   const onMouseMove = (e: ReactMouseEvent<HTMLDivElement>): void => {
+    if ((e.target as Element | null)?.closest?.('[data-testid="range-summary-card"]')) {
+      clearHover();
+      return;
+    }
     const hit = locate(e);
     const el = wrapRef.current;
     // 图顶区（币种/齿轮/图例 chips 行）不是时间轴触发域：悬停列清空
     if (hit && hit.my < gridTop) {
-      setHoverIdx(null);
-      setHoverY(null);
-      setFocusKey(null);
-      props.onCrosshairMove?.(null); // 第110轮：跨图参考线随悬停列清空
-      props.onCrosshairYMove?.(null); // 第一百一十四轮：横向虚线一并清空
-      if (el) el.style.cursor = 'default';
+      clearHover();
       return;
     }
     if (!hit) {
-      setHoverIdx(null);
-      setHoverY(null);
-      setFocusKey(null);
-      props.onCrosshairMove?.(null);
-      props.onCrosshairYMove?.(null);
-      if (el) el.style.cursor = 'default';
+      clearHover();
       return;
     }
     setHoverIdx(hit.idx);
@@ -1776,8 +1791,7 @@ export default function Chart(props: ChartProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hoverIdx, props.crosshairIdx, series, priceTypes, props.tipMode, props.tipDiffBaseKey, props.enableOffer, litKeys, tipBandOn, props.marginMiniOn, props.margins, granularity, currency, tipBandRows, hoverY == null]);
   // 有系列但所有点都缺价时也进入空态，不显示一张只有 0–100 轴的空白图。
-  const hasRenderableData = series.some((item) => item.points.some((point) => primaryPriceOf(point, priceTypes) != null))
-    || (props.volumeOn === true && props.volumes?.some((value) => value != null) === true);
+  const hasRenderableData = series.some((item) => item.points.some((point) => primaryPriceOf(point, priceTypes) != null));
   const empty = series.length === 0 || !hasRenderableData;
   const brandByKey = useMemo(() => new Map([...series, ...nameAll].map((s) => [s.key, s.brand])), [series, nameAll]);
 
@@ -1800,7 +1814,7 @@ export default function Chart(props: ChartProps) {
   // （crosshairIdx，第110轮参考线机制延伸）——分离模式悬停任一面板时间列，其余面板
   // 同列同步出各自的明细浮层。十字实线/下钻图标仍只跟 hoverIdx（真实鼠标）
   // 第118轮：高亮时间段提交后，悬停明细只响应时间段内（时间段外整体降透明）
-  const tipIdxRaw = props.tipOnOwnHoverOnly ? hoverIdx : hoverIdx ?? props.crosshairIdx ?? null;
+  const tipIdxRaw = summaryHover ? null : (props.tipOnOwnHoverOnly ? hoverIdx : hoverIdx ?? props.crosshairIdx ?? null);
   const brushCommitted = props.brush ?? null;
   const tipIdx =
     brushCommitted && tipIdxRaw != null && (tipIdxRaw < brushCommitted[0] || tipIdxRaw > brushCommitted[1])
@@ -1923,9 +1937,9 @@ export default function Chart(props: ChartProps) {
     for (const lc of rulerModel?.lineChanges ?? []) byKey.set(lc.key, lc);
     return (key: string): { text: string; flat: boolean; color: string; dir: -1 | 0 | 1 } | null => byKey.get(key) ?? null;
   }, [rulerModel]);
-  const activeSummaryKey = rulerTarget?.key ?? activeRulerKey ?? series[0]?.key ?? null;
+  const activeSummaryKey = props.rangeRuler === false ? null : (rulerTarget?.key ?? activeRulerKey ?? series[0]?.key ?? null);
   const rangeSummaryModel = useMemo(() => {
-    if (!rangeActive || !geom || rangeHi <= rangeLo || series.length < 2) return null;
+    if (!rangeActive || !geom || rangeHi <= rangeLo || series.length < 1) return null;
     const summary = buildRangeSummary({
       series: series.map((s) => ({
         key: s.key,
@@ -1943,12 +1957,28 @@ export default function Chart(props: ChartProps) {
     });
     return props.rangeRuler === false ? { ...summary, spreadShift: null } : summary;
   }, [rangeActive, geom, rangeLo, rangeHi, series, priceTypes, activeSummaryKey, props.rangeMode, currency, props.rangeRuler]);
+  const summaryDesiredW = useMemo(() => {
+    if (!rangeSummaryModel || rangeSummaryModel.rows.length < 1) return 220;
+    let w = measureAt(props.rangeMode === 'trend' ? '区间涨跌' : '区间极差', 11, 600) + 28;
+    for (const r of rangeSummaryModel.rows) {
+      const rowW =
+        16 +
+        measureAt(r.label, 11, 600) +
+        measureAt(r.pctText, 10, 600) +
+        measureAt(r.absText, 11, 400) +
+        48;
+      if (rowW > w) w = rowW;
+      if (rangeSummaryModel.spreadShift != null) {
+        const vsW = measureAt(`vs ${r.label}`, 11, 400) + measureAt('价差收窄 $99,999', 11, 600) + 32;
+        if (vsW > w) w = vsW;
+      }
+    }
+    return w;
+  }, [rangeSummaryModel, props.rangeMode]);
   const rangeSummaryBox = useMemo(() => {
-    if (!rangeActive || !geom || !rulerModel || rulerModel.single || !rangeSummaryModel || rangeSummaryModel.rows.length < 2) {
+    if (!rangeActive || !geom || !rulerModel || rulerModel.single || !rangeSummaryModel || rangeSummaryModel.rows.length < 1) {
       return null;
     }
-    const chipYs = rulerModel.parts.map((pt) => pt.chipY).filter((y): y is number => y != null);
-    const chipBottom = chipYs.length > 0 ? Math.max(...chipYs) + RULER_CHIP_H / 2 : null;
     return summaryCardRectOf({
       bandLeft: rulerModel.bandLeft,
       bandRight: rulerModel.bandRight,
@@ -1956,15 +1986,13 @@ export default function Chart(props: ChartProps) {
       plotRight: geom.plotLeft + geom.plotWidth,
       plotTop: geom.plotTop,
       bandBottom: geom.plotTop + geom.plotHeight + volBandH,
-      rulerSide: rulerModel.side,
-      chipBottom,
-      rulerX: rulerModel.columnX,
-      rulerChipW: rulerModel.chipW,
+      hasRuler: props.rangeRuler !== false,
+      desiredW: summaryDesiredW,
       rowCount: rangeSummaryModel.rows.length,
       hasSpreadShift: rangeSummaryModel.spreadShift != null,
       hasAskAi: props.onAskAiRange != null,
     });
-  }, [rangeActive, geom, rulerModel, rangeSummaryModel, volBandH, props.onAskAiRange]);
+  }, [rangeActive, geom, rulerModel, rangeSummaryModel, volBandH, props.rangeRuler, summaryDesiredW, props.onAskAiRange]);
   // 柱模式下量尺两端的柱加深（与悬停列同深度）
   const rulerBarIdx = useMemo(() => {
     const part = rulerModel?.parts.find((p) => p.kind === 'volume');
@@ -2130,10 +2158,32 @@ export default function Chart(props: ChartProps) {
     return usePortal ? createPortal(cardEl, document.body) : cardEl;
   };
 
+  const buildAskAiRangePrompt = useCallback((): string => {
+    const ids = series[0]?.points.map((pt) => pt.bucketId) ?? [];
+    const loId = ids[rangeLo] ?? '';
+    const hiId = ids[rangeHi] ?? '';
+    const weekPairCrossYear = /^\d{6}$/.test(loId) && /^\d{6}$/.test(hiId) && loId.slice(0, 4) !== hiId.slice(0, 4);
+    const withYear = granularity !== 'week' || rangeLo === rangeHi || weekPairCrossYear;
+    const labelOf = (i: number): string => rangeBucketLabel(granularity, ids[i] ?? '', withYear);
+    const rangeText = rangeLo === rangeHi ? labelOf(rangeLo) : `${labelOf(rangeLo)} – ${labelOf(rangeHi)}`;
+    if (!rangeSummaryModel || rangeSummaryModel.rows.length === 0) {
+      return `请结合实表解读 ${rangeText} 区间价格走势。`;
+    }
+    const rowDesc = rangeSummaryModel.rows
+      .slice(0, 5)
+      .map((r) => `${r.label} ${r.pctText} (${r.absText})`)
+      .join('，');
+    const shiftDesc = rangeSummaryModel.spreadShift
+      ? `；${rangeSummaryModel.spreadShift.baseLabel} vs ${rangeSummaryModel.spreadShift.compLabel} ${rangeSummaryModel.spreadShift.deltaText}`
+      : '';
+    return `分析 ${rangeText} 区间各机型价格变化：${rowDesc}${shiftDesc}。`;
+  }, [series, rangeLo, rangeHi, granularity, rangeSummaryModel]);
+
   return (
+    <>
     <div
       ref={wrapRef}
-      style={{ position: 'relative', width: '100%', height: totalH } as CSSProperties}
+      style={{ position: 'relative', width: '100%', height: totalH, flexShrink: 0 } as CSSProperties}
       onMouseEnter={updateRectCache}
       onMouseMove={onMouseMove}
       onMouseLeave={onMouseLeave}
@@ -2653,13 +2703,15 @@ export default function Chart(props: ChartProps) {
                 onLabelMode={props.onLabelMode}
                 pointPanelOpen={props.pointPanelOpen}
                 onPointPanelToggle={props.onPointPanelToggle}
-                promoBandsOn={promoBandsOn}
-                onPromoBandsOn={commitPromoBandsOn}
+                promoBandsOn={props.onPromoBandsOn != null || (props.promoBands?.length ?? 0) > 0 ? promoBandsOn : undefined}
+                onPromoBandsOn={props.onPromoBandsOn != null || (props.promoBands?.length ?? 0) > 0 ? commitPromoBandsOn : undefined}
                 offersOn={props.offersOn}
                 onOffersOn={props.onOffersOn}
                 offersAvailable={props.granularity === 'week'} // 促销徽章只在周粒度画（2026-11-29 审计修复 P2-25）
-                carryGapOn={props.carrySingleGap === true}
+                carryGapOn={carryEffective}
                 onCarryGapOn={props.onCarryGapOn}
+                carryGapAvailable={carryAvailableInChart}
+                carryGapDisabledReason={!priceTypes.discounted ? '仅在显示折后价时支持缺周沿用（RRP 参照线不沿用）' : '仅周粒度支持缺周沿用'}
                 changeThreshold={changeThreshold}
                 onChangeThreshold={props.onChangeThreshold}
               />
@@ -3186,7 +3238,9 @@ export default function Chart(props: ChartProps) {
             const priceName = showPriceCol ? priceHeader : rrpHeader;
             const priceW = showPriceCol ? (bandPlan?.priceW ?? Math.max(Math.round(priceCh * 7.4) + 8, tipHeaderWOf(priceHeader))) : 0; // 数值 12px tabular
             const rrpW = bandPlan?.rrpW ?? Math.max(30, Math.round(rrpCh * 7.4) + 8, tipHeaderWOf(rrpHeader));
-            const rateLabel = props.tipMode === 'discount' ? '折扣率' : '周环比';
+            const periodRatioLabel =
+              granularity === 'month' ? '月环比' : granularity === 'quarter' ? '季环比' : '周环比';
+            const rateLabel = props.tipMode === 'discount' ? '折扣率' : periodRatioLabel;
             // 环比基线 = 上一有价点（跳过缺价列；与 buildChangeMarks 的基线链同口径——
             // 否则悬停卡与图上 ↓/↑ 变化徽标的读数互相矛盾）
             const prevPriceOf = (row: (typeof series)[number]): number | null => {
@@ -4015,19 +4069,6 @@ export default function Chart(props: ChartProps) {
             const labelOf = (i: number): string => rangeBucketLabel(granularity, ids[i] ?? '', withYear);
             const rangeText = rangeLo === rangeHi ? labelOf(rangeLo) : `${labelOf(rangeLo)} – ${labelOf(rangeHi)}`;
             const fmtPrice = (v: number): string => formatPrice(Math.round(v), currency);
-            const buildAskAiPrompt = (): string => {
-              if (!rangeSummaryModel || rangeSummaryModel.rows.length === 0) {
-                return `请结合实表解读 ${rangeText} 区间价格走势。`;
-              }
-              const rowDesc = rangeSummaryModel.rows
-                .slice(0, 5)
-                .map((r) => `${r.label} ${r.pctText} (${r.absText})`)
-                .join('，');
-              const shiftDesc = rangeSummaryModel.spreadShift
-                ? `；${rangeSummaryModel.spreadShift.baseLabel} vs ${rangeSummaryModel.spreadShift.compLabel} ${rangeSummaryModel.spreadShift.deltaText}`
-                : '';
-              return `分析 ${rangeText} 区间各机型价格变化：${rowDesc}${shiftDesc}。`;
-            };
             return (
               <RangeRulerLayer
                 model={rulerModel}
@@ -4054,9 +4095,13 @@ export default function Chart(props: ChartProps) {
                 summaryBox={rangeSummaryBox}
                 onSelectRulerKey={props.rangeRuler === false ? undefined : (key) => setActiveRulerKey(key)}
                 onHoverSeries={setHoverNameKey}
+                onSummaryHoverChange={(entering) => {
+                  setSummaryHover(entering);
+                  if (entering) clearHover();
+                }}
                 onHandleMouseDown={startRangeHandleDrag}
                 barMinTop={tipBandOn ? tipTopBandH + 4 : 4}
-                onAskAiRange={props.onAskAiRange ? () => props.onAskAiRange?.(buildAskAiPrompt()) : undefined}
+                onAskAiRange={props.onAskAiRange ? () => props.onAskAiRange?.(buildAskAiRangePrompt()) : undefined}
               />
             );
           })()}
@@ -4135,7 +4180,7 @@ export default function Chart(props: ChartProps) {
                       top: geom.plotTop,
                       width: bandLeft - geom.plotLeft,
                       height: geom.plotHeight,
-                      background: 'rgba(255, 255, 255, 0.66)',
+                      background: rangeRuler.outside,
                       pointerEvents: 'none',
                       zIndex: 15,
                     }}
@@ -4149,7 +4194,7 @@ export default function Chart(props: ChartProps) {
                       top: geom.plotTop,
                       width: plotRight - (bandLeft + bandW),
                       height: geom.plotHeight,
-                      background: 'rgba(255, 255, 255, 0.66)',
+                      background: rangeRuler.outside,
                       pointerEvents: 'none',
                       zIndex: 15,
                     }}
@@ -4542,5 +4587,45 @@ export default function Chart(props: ChartProps) {
         </>
       )}
     </div>
+    {rangeActive &&
+      geom != null &&
+      rulerModel != null &&
+      !rulerModel.single &&
+      brushDragRef.current?.moved !== true &&
+      rangeSummaryModel != null &&
+      rangeSummaryModel.rows.length >= 1 &&
+      rangeSummaryBox != null &&
+      rangeSummaryBox.side === 'below' && (
+        <div
+          data-testid="range-summary-dock"
+          style={{
+            display: 'flex',
+            justifyContent: 'center',
+            width: '100%',
+            padding: '6px 8px 4px',
+            boxSizing: 'border-box',
+            flexShrink: 0,
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseMove={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <RangeSummaryCard
+            model={rangeSummaryModel}
+            box={rangeSummaryBox}
+            mode={props.rangeMode ?? 'extreme'}
+            docked
+            selectable={props.rangeRuler !== false}
+            onSelectKey={props.rangeRuler === false ? undefined : (key) => setActiveRulerKey(key)}
+            onHoverKey={setHoverNameKey}
+            onCardHoverChange={(entering) => {
+              setSummaryHover(entering);
+              if (entering) clearHover();
+            }}
+            onAskAiRange={props.onAskAiRange ? () => props.onAskAiRange?.(buildAskAiRangePrompt()) : undefined}
+          />
+        </div>
+      )}
+    </>
   );
 }

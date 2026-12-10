@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * 2026-12-06 第 II 批前端回归测试：
- * 1) LoginGate：mustChangePassword=true 时先展示 force-password-card 阻止进入主界面
+ * 1) LoginGate：已去掉首次进入强制改密拦截，直接进入主界面
  * 2) CandidateModal：清空成交价保存时弹警告且不调用 writeRows
  * 3) MasterTablesPage：静态只读模式下销量表展示 sales-static-readonly-notice
  * 4) PlatformCompareView：多平台对比透传 fixMode 并渲染 fix-mode-bar，fixHrefOf 带平台参数
@@ -212,14 +212,20 @@ describe('batch2 2026-12-06 frontend regressions', () => {
     vi.unstubAllGlobals();
   });
 
-  it('LoginGate 在 mustChangePassword=true 时渲染强制改密卡片并拦截主应用', async () => {
+  it('LoginGate 即使历史会话带 mustChangePassword 也不再展示强制改密页，直接放行进入主界面', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => ({
-        ok: true,
-        status: 200,
-        json: async () => ({ authenticated: true, user: 'admin', role: 'admin', mustChangePassword: true }),
-      })),
+      vi.fn(async (url: unknown) => {
+        const u = String(url);
+        if (u.includes('/api/auth/me')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ authenticated: true, user: 'admin', role: 'admin', mustChangePassword: true }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      }),
     );
     clearAuthSession();
     startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'server', mustChangePassword: true });
@@ -228,8 +234,8 @@ describe('batch2 2026-12-06 frontend regressions', () => {
         <div data-testid="protected-app">PROTECTED</div>
       </LoginGate>,
     );
-    expect(await screen.findByTestId('force-password-card')).toBeTruthy();
-    expect(screen.queryByTestId('protected-app')).toBeNull();
+    expect(await screen.findByTestId('protected-app')).toBeTruthy();
+    expect(screen.queryByTestId('force-password-card')).toBeNull();
   });
 
   it('CandidateModal 清空平台成交价保存时弹出警告且不提交空价覆写', async () => {

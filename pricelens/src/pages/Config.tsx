@@ -7,7 +7,7 @@
 // 保留 ?s= URL 同步、confirmLeave 离开守卫、lazyAdmin 自愈加载、ADMIN_SECTIONS 导出。
 // operator 可访问日常维护与基础配置，运营与安全组仅对 admin 展示。
 // ============================================================
-import { Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ConfigProvider, Spin, Tooltip } from 'antd';
 import FluidRailTooltip from '../components/leibox/FluidRailTooltip';
 import {
@@ -15,6 +15,7 @@ import {
   BarChartOutlined,
   CalendarOutlined,
   DatabaseOutlined,
+  FileSyncOutlined,
   HistoryOutlined,
   LayoutOutlined,
   LineChartOutlined,
@@ -38,11 +39,12 @@ import { dimProduct, dimRegion } from '../data';
 import { currentPricesByGroup } from '../dataModel/tierPrice';
 import { brandOfModel, ownBrand } from '../components/ProductCascader/tree';
 import { color, selectSoftInk, space } from '../theme/tokens';
-import { ADMIN_BADGE_EVENT, StaticNotice, formatInt, type AdminBadgeCounts } from './admin/adminUi';
+import { ADMIN_BADGE_EVENT, StaticNotice, countryOptions, formatInt, type AdminBadgeCounts, type AdminBadgeDetail } from './admin/adminUi';
 import { ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY, DEFAULT_ADMIN_INDUSTRY_CODE } from './admin/adminIndustries';
 import { lazyAdmin } from './admin/adminChunks';
 import type { PriceFilters } from './admin/PriceDetailPage';
 import { confirmLeave } from '../state/PageContext';
+import { useConfigVersion } from '../state/benchmark';
 import { useFilters } from '../state/FiltersContext';
 import type { Industry } from '../dataModel/types';
 import { writeUrlPatch } from '../state/urlSync';
@@ -53,6 +55,7 @@ const BenchmarkPage = lazyAdmin(() => import('./admin/BenchmarkPage'));
 const SalesDetailPage = lazyAdmin(() => import('./admin/SalesDetailPage'));
 const PromoPage = lazyAdmin(() => import('./admin/PromoPage'));
 const PriceDetailPage = lazyAdmin(() => import('./admin/PriceDetailPage'));
+const RawCleanerWorkbenchPage = lazyAdmin(() => import('./admin/RawCleanerWorkbenchPage'));
 const DefaultPresentationPage = lazyAdmin(() => import('./admin/DefaultPresentationPage'));
 const MasterTablesPage = lazyAdmin(() => import('./admin/MasterTablesPage'));
 const BrandOrderPage = lazyAdmin(() => import('./admin/BrandOrderPage'));
@@ -66,6 +69,7 @@ export const ADMIN_SECTIONS = [
   { key: 'sales', label: '销量明细', group: 'daily' },
   { key: 'promo', label: '大促档期', group: 'daily' },
   { key: 'price', label: '价格明细', group: 'daily' },
+  { key: 'cleaner', label: '全量表清洗工具', group: 'daily' },
   { key: 'defaults', label: '国家产业默认呈现', group: 'config' },
   { key: 'master', label: '国家与基础表', group: 'config' },
   { key: 'brands', label: '对比品牌顺序', group: 'config' },
@@ -91,6 +95,7 @@ const SECTION_ICONS: Record<AdminSection, ReactNode> = {
   sales: <LineChartOutlined style={{ fontSize: 13 }} />,
   promo: <CalendarOutlined style={{ fontSize: 13 }} />,
   price: <TableOutlined style={{ fontSize: 13 }} />,
+  cleaner: <FileSyncOutlined style={{ fontSize: 13 }} />,
   defaults: <LayoutOutlined style={{ fontSize: 13 }} />,
   master: <DatabaseOutlined style={{ fontSize: 13 }} />,
   brands: <OrderedListOutlined style={{ fontSize: 13 }} />,
@@ -205,6 +210,7 @@ export default function Config() {
   );
 
   const { state: dashFilters } = useFilters();
+  const configVersion = useConfigVersion();
   const [adminScope, setAdminScope] = useState<{ countryCode: string; industry: Industry }>(() => {
     const validCc = dimRegion.some((r) => r.enabled && r.country_code === dashFilters.countryCode)
       ? dashFilters.countryCode
@@ -214,79 +220,126 @@ export default function Config() {
       : DEFAULT_ADMIN_INDUSTRY_CODE;
     return { countryCode: validCc, industry: validIndustry };
   });
-  const updateAdminScope = (patch: Partial<{ countryCode: string; industry: Industry }>): void =>
+
+  // 国家默认平台保存删除或改码后，若当前管理范围的国家编码已不在启用国家列表中，自动回退到首个启用国家
+  useEffect(() => {
+    const opts = countryOptions();
+    if (opts.length > 0 && !opts.some((o) => o.value === adminScope.countryCode)) {
+      setAdminScope((prev) =>
+        opts.some((o) => o.value === prev.countryCode) ? prev : { ...prev, countryCode: opts[0].value },
+      );
+    }
+  }, [configVersion, adminScope.countryCode]);
+
+  const [section, setSectionRaw] = useState<AdminSection>(initialSection);
+  const [priceFilters, setPriceFilters] = useState<PriceFilters>(() => ({
+    产业: ADMIN_INDUSTRY_ENTRIES.find(([code]) => code === adminScope.industry)?.[1] ?? DEFAULT_ADMIN_INDUSTRY,
+  }));
+  const updateAdminScope = (patch: Partial<{ countryCode: string; industry: Industry }>): void => {
     setAdminScope((prev) => ({
       countryCode: patch.countryCode ?? prev.countryCode,
       industry: patch.industry ?? prev.industry,
     }));
-  const [section, setSectionRaw] = useState<AdminSection>(initialSection);
-  const [priceFilters, setPriceFilters] = useState<PriceFilters>({ 产业: DEFAULT_ADMIN_INDUSTRY });
+    if (patch.industry) {
+      const zh = ADMIN_INDUSTRY_ENTRIES.find(([code]) => code === patch.industry)?.[1];
+      if (zh) setPriceFilters((prev) => (prev.产业 === zh ? prev : { ...prev, 产业: zh }));
+    }
+  };
   const [badges, setBadges] = useState<AdminBadgeCounts>({});
+  const badgeReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
-  // 监听子页（价格裁决台 / 竞品对标矩阵）发出的实时待办计数更新
+  const fetchServerBadges = useCallback(
+    (forceOverwrite: boolean): void => {
+      if (staticRO || !canAccessAdmin(role)) return;
+      const seq = ++badgeReqSeqRef.current;
+      void Promise.resolve()
+        .then(() => fetchAdjudicationQueue({ queue: 'outlier', limit: 1 }))
+        .then((res) => {
+          if (!mountedRef.current || seq !== badgeReqSeqRef.current) return;
+          if (res?.queueCounts) {
+            const coreCount = (res.queueCounts.gap ?? 0) + (res.queueCounts.mom ?? 0) + (res.queueCounts.outlier ?? 0);
+            setBadges((prev) => ({ ...prev, priceSpread: coreCount }));
+          }
+        })
+        .catch(() => {});
+
+      void Promise.resolve()
+        .then(() => fetchAllRows('对标表'))
+        .then((r) => {
+          if (!mountedRef.current || seq !== badgeReqSeqRef.current || !r?.rows) return;
+          const cc = [...dimRegion].filter((x) => x.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? '';
+          const ind =
+            ADMIN_INDUSTRY_ENTRIES.find(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc)))?.[0] ??
+            DEFAULT_ADMIN_INDUSTRY_CODE;
+          if (!cc) return;
+          const ob = ownBrand();
+          const byGroup = currentPricesByGroup(ind, cc);
+          const norm = (s: string): string => (s ?? '').replace(/\s+/g, '');
+          const byRomram = new Map<string, (typeof dimProduct)[number]>();
+          for (const p of dimProduct) {
+            const k = `${p.model_id}|${norm(p.romram)}`;
+            if (!byRomram.has(k)) byRomram.set(k, p);
+          }
+          const paired = new Set<string>();
+          for (const row of r.rows) {
+            if (row['国家'] === cc && (row['主品牌'] ?? '') === ob) {
+              paired.add(`${row['主型号'] ?? ''}\u001f${(row['主配置1'] ?? '').trim()}\u001f${(row['主配置2'] ?? '').trim()}`);
+            }
+          }
+          let unpaired = 0;
+          for (const entry of byGroup.values()) {
+            if (brandOfModel(entry.sel.modelId) !== ob) continue;
+            const p = byRomram.get(`${entry.sel.modelId}|${norm(entry.sel.romram)}`);
+            const key = `${p?.model_name ?? ''}\u001f${(p?.cat1 ?? '').trim()}\u001f${(p?.cat2 ?? '').trim()}`;
+            if (!paired.has(key)) unpaired += 1;
+          }
+          setBadges((prev) => (forceOverwrite || prev.benchUnpaired === undefined ? { ...prev, benchUnpaired: unpaired } : prev));
+        })
+        .catch(() => {});
+    },
+    [staticRO, role],
+  );
+
+  // 监听子页（价格裁决台 / 竞品对标矩阵 / 备份恢复 / 清洗工具）发出的实时待办计数更新与强制重拉请求
   useEffect(() => {
     const onBadge = (e: Event): void => {
-      const detail = (e as CustomEvent<AdminBadgeCounts>).detail;
-      if (detail && typeof detail === 'object') {
-        setBadges((prev) => ({ ...prev, ...detail }));
+      const detail = (e as CustomEvent<AdminBadgeDetail>).detail;
+      if (!detail || typeof detail !== 'object') return;
+      const patch: AdminBadgeCounts = {};
+      let hasPatch = false;
+      if ('priceSpread' in detail) {
+        patch.priceSpread = detail.priceSpread;
+        hasPatch = true;
+      }
+      if ('benchUnpaired' in detail) {
+        patch.benchUnpaired = detail.benchUnpaired;
+        hasPatch = true;
+      }
+      if (hasPatch) {
+        setBadges((prev) => ({ ...prev, ...patch }));
+      }
+      if (detail.refresh) {
+        fetchServerBadges(true);
       }
     };
     window.addEventListener(ADMIN_BADGE_EVENT, onBadge);
     return () => window.removeEventListener(ADMIN_BADGE_EVENT, onBadge);
-  }, []);
+  }, [fetchServerBadges]);
 
   // 服务器模式首次挂载拉取轻量待办计数：价格明细核心异常（缺数 + 环比异常 + 离均值差过大）+ 默认范围竞品对标未配数
   useEffect(() => {
-    if (staticRO || !canAccessAdmin(role)) return;
-    let cancelled = false;
-    void Promise.resolve()
-      .then(() => fetchAdjudicationQueue({ queue: 'outlier', limit: 1 }))
-      .then((res) => {
-        if (!cancelled && res?.queueCounts) {
-          const coreCount = (res.queueCounts.gap ?? 0) + (res.queueCounts.mom ?? 0) + (res.queueCounts.outlier ?? 0);
-          setBadges((prev) => ({ ...prev, priceSpread: coreCount }));
-        }
-      })
-      .catch(() => {});
-
-    void Promise.resolve()
-      .then(() => fetchAllRows('对标表'))
-      .then((r) => {
-        if (cancelled || !r?.rows) return;
-        const cc = [...dimRegion].filter((x) => x.enabled).sort((a, b) => a.sort - b.sort)[0]?.country_code ?? '';
-        const ind =
-          ADMIN_INDUSTRY_ENTRIES.find(([code]) => dimProduct.some((p) => p.is_own && p.industry === code && p.countries.includes(cc)))?.[0] ??
-          DEFAULT_ADMIN_INDUSTRY_CODE;
-        if (!cc) return;
-        const ob = ownBrand();
-        const byGroup = currentPricesByGroup(ind, cc);
-        const norm = (s: string): string => (s ?? '').replace(/\s+/g, '');
-        const byRomram = new Map<string, (typeof dimProduct)[number]>();
-        for (const p of dimProduct) {
-          const k = `${p.model_id}|${norm(p.romram)}`;
-          if (!byRomram.has(k)) byRomram.set(k, p);
-        }
-        const paired = new Set<string>();
-        for (const row of r.rows) {
-          if (row['国家'] === cc && (row['主品牌'] ?? '') === ob) {
-            paired.add(`${row['主型号'] ?? ''}\u001f${(row['主配置1'] ?? '').trim()}\u001f${(row['主配置2'] ?? '').trim()}`);
-          }
-        }
-        let unpaired = 0;
-        for (const entry of byGroup.values()) {
-          if (brandOfModel(entry.sel.modelId) !== ob) continue;
-          const p = byRomram.get(`${entry.sel.modelId}|${norm(entry.sel.romram)}`);
-          const key = `${p?.model_name ?? ''}\u001f${(p?.cat1 ?? '').trim()}\u001f${(p?.cat2 ?? '').trim()}`;
-          if (!paired.has(key)) unpaired += 1;
-        }
-        setBadges((prev) => (prev.benchUnpaired === undefined ? { ...prev, benchUnpaired: unpaired } : prev));
-      })
-      .catch(() => {});
-
+    fetchServerBadges(false);
     return () => {
-      cancelled = true;
+      badgeReqSeqRef.current += 1;
     };
-  }, [staticRO, role]);
+  }, [fetchServerBadges]);
 
   // 当前角色无权访问 URL 指定分区时，自动落回首个可见分区
   const activeSection: AdminSection = visibleSections.some((s) => s.key === section) ? section : visibleSections[0]?.key ?? 'tree';
@@ -458,7 +511,16 @@ export default function Config() {
                 )}
                 {activeSection === 'sales' && <SalesDetailPage canEdit={canEdit} />}
                 {activeSection === 'promo' && <PromoPage canEdit={canEdit} />}
-                {activeSection === 'price' && <PriceDetailPage canEdit={canEdit} filters={priceFilters} onFiltersChange={setPriceFilters} />}
+                {activeSection === 'price' && (
+                  <PriceDetailPage
+                    canEdit={canEdit}
+                    filters={priceFilters}
+                    onFiltersChange={setPriceFilters}
+                    scope={adminScope}
+                    onScopeChange={updateAdminScope}
+                  />
+                )}
+                {activeSection === 'cleaner' && <RawCleanerWorkbenchPage canEdit={canEdit} />}
                 {activeSection === 'defaults' && (
                   <DefaultPresentationPage
                     canEdit={canEdit}

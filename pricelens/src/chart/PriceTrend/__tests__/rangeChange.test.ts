@@ -5,13 +5,13 @@ import { RANGE_CHANGE_MIN_PCT, rangeChangeOf, rangeChangeText, rulerLayerOf, typ
 const isNum = ((v): v is number => v != null && v > 0) as (v: number | null | undefined, index: number) => v is number;
 
 describe('rangeChangeOf：一条线在选区内的变化', () => {
-  it('涨跌：期末相对期初，带方向；变价点 = 较上一有效点变动 ≥ 1%', () => {
+  it('涨跌：期末相对期初，带方向；关键节点仅高亮期初与期末', () => {
     const c = rangeChangeOf([1000, 1020, 980, 1100], 0, 3, 'trend', isNum);
     expect(c.state).toBe('ok');
     expect(c.rate).toBeCloseTo(10, 6);
     expect(c.dir).toBe(1);
     expect(c.lastIndex).toBe(3);
-    expect(c.changes).toEqual([1, 2, 3]);
+    expect(c.changes).toEqual([0, 3]);
     expect(rangeChangeText(c, 'trend')).toBe('+10.0%');
   });
   it('下跌带负方向；没变价的线照样出读数（flat），文案 ±0.0%、不画变价点', () => {
@@ -28,17 +28,18 @@ describe('rangeChangeOf：一条线在选区内的变化', () => {
     expect(rangeChangeText(small, 'extreme')).toBe('0.9%');
     expect(rangeChangeOf([1000, 1010], 0, 1, 'trend', isNum).flat).toBe(false);
   });
-  it('极差：最高减最低相对最低，恒 ≥ 0、无方向；读数不带符号', () => {
+  it('极差：最高减最低相对最低，恒 ≥ 0、无方向；读数不带符号，关键节点仅高亮最低与最高', () => {
     const c = rangeChangeOf([1000, 1200, 900], 0, 2, 'extreme', isNum);
     expect(c.rate).toBeCloseTo((1200 - 900) / 9, 6);
     expect(c.dir).toBe(0);
+    expect(c.changes).toEqual([1, 2]);
     expect(rangeChangeText(c, 'extreme')).toBe('33.3%');
   });
   it('只看选区内的有效点：缺采周跳过，选区外不参与', () => {
     const values = [500, 1000, null, 1010, 1030.5, 900];
     const c = rangeChangeOf(values, 1, 4, 'trend', isNum);
     expect(c.lastIndex).toBe(4);
-    expect(c.changes).toEqual([3, 4]); // 1000 → 1010 = +1.0%（刚好到线）、1010 → 1030.5 = +2.0%
+    expect(c.changes).toEqual([1, 4]); // 选区内有效点期初 1、期末 4
     expect(c.rate).toBeCloseTo(3.05, 6);
   });
   it('选区内不足两个有效点 = none', () => {
@@ -52,15 +53,14 @@ const yLin = (v: number): number => 440 - v / 10;
 
 describe('rulerLayerOf · 其它线的变化（读数进名称药丸 + 图上变价点）', () => {
   const base = { mode: 'trend' as const, unitNoun: '周', plotLeft: 100, plotRight: 1100, colW: 100, formatPrice: (v: number) => String(v), measure: (t: string) => t.length * 7 };
-  it('量尺之外的线各一条：读数（涨跌带符号；没变价 = 灰色 ±0.0%）+ 变价点落在该线变价的桶上', () => {
+  it('量尺之外的线各一条：读数（涨跌带符号；没变价 = 灰色 ±0.0%）+ 仅高亮期初/期末关键节点', () => {
     const m = rulerLayerOf({ ...base, start: 0, end: 3, sides: [], others: [src('a', [1000, 1020, 980, 1100], yLin), src('b', [1000, 1000, 1000, 1000], yLin)] });
     expect(m.lineChanges.map((x) => x.key)).toEqual(['a', 'b']); // b 没变价也出读数
     const a = m.lineChanges[0];
     expect(a).toMatchObject({ key: 'a', flat: false, text: '+10.0%', dir: 1, color: '#123456' });
     expect(m.lineChanges[1]).toMatchObject({ key: 'b', flat: true, text: '±0.0%', dir: 0, changes: [] });
     expect(a.changes).toEqual([
-      { x: 100 + 1.5 * 100, y: yLin(1020) },
-      { x: 100 + 2.5 * 100, y: yLin(980) },
+      { x: 100 + 0.5 * 100, y: yLin(1000) },
       { x: 100 + 3.5 * 100, y: yLin(1100) },
     ]);
   });

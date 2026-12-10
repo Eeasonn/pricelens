@@ -181,7 +181,13 @@ describe('TrendTables · 去处理（前台 → 管理台价格明细）', () =>
     adminState.admin = true;
     render(<TrendTables groups={[{ id: 'g1', mainKey: own.key, series: [own, cmp] }]} buckets={buckets} currency="usd" granularity="week" />);
     const go = screen.getByTestId('detail-go-fix');
-    expect(go.getAttribute('href')).toMatch(/^(\.\/)?\?p=config&s=price&cc=[A-Z]{2}$/);
+    const goHref = go.getAttribute('href') ?? '';
+    expect(goHref).toContain('p=config');
+    expect(goHref).toContain('s=price');
+    expect(goHref).toContain('view=table');
+    expect(goHref).toContain('industry=');
+    expect(goHref).toContain('weekFrom=');
+    expect(goHref).toContain('weekTo=');
     const fixes = screen.getAllByTestId('detail-fix-product');
     expect(fixes.length).toBe(2);
     expect(fixes[0].getAttribute('href')).toContain('brand=HUAWEI');

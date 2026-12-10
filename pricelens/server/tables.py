@@ -6,6 +6,7 @@
 # - 写前备份：将要动的表复制进 data/backups/<时间戳>-<原因>/，目录内写 manifest.json。
 # ============================================================
 import csv
+import hashlib
 import io
 import json
 import math
@@ -13,6 +14,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from datetime import datetime
 
 # ---------------- schema ----------------
@@ -34,7 +36,7 @@ TABLE_COLUMN_ALIASES = {
 }
 
 DEFAULT_OWN_BRAND = 'HUAWEI'
-REGION_CHOICES = ('中东非', '拉美', '欧洲', '亚太', '欧亚')
+REGION_CHOICES = ('中国区', '中东非', '拉美', '欧洲', '亚太', '欧亚')
 LINK_SOURCE_AUTO = '自动'
 LINK_SOURCE_MANUAL = '人工'
 LINK_SOURCES = (LINK_SOURCE_AUTO, LINK_SOURCE_MANUAL)
@@ -42,6 +44,7 @@ PROMO_ALL_TOKENS = frozenset({'all', '全部', '全平台', '全部平台', '不
 INVALID_OFFER_TOKENS = frozenset({
     '无', '没有', '暂无', '不适用',
     'not_displayed', 'not displayed', 'false', 'none', 'null', 'n/a', 'na', 'nan',
+    '#n/a', '#div/0!', '#value!', '#ref!', '#name?', '#num!', '#null!', '#getting_data', '#spill!', '#calc!',
     '-', '--', '---', '—', '–', '/',
 })
 
@@ -76,6 +79,22 @@ def normalize_header(columns, table=None):
 
 CONFIG_COLS = ['配置1', '配置2', '配置3', '配置4']
 MINOR_COLS = ['网络制式', '材质']
+MINOR_COLS_BY_INDUSTRY = {
+    '穿戴': ('网络制式', '材质'),
+    '平板': ('网络制式',),
+}
+
+
+def effective_minor_of(row):
+    """按产业收敛次级配置（穿戴：网络制式 + 材质；平板：仅网络制式；其余产业无次级配置）。"""
+    ind = (row.get('产业') or '').strip()
+    net = (row.get('网络制式') or '').strip()
+    mat = (row.get('材质') or '').strip()
+    if ind == '穿戴':
+        return (net, mat)
+    if ind == '平板':
+        return (net, '')
+    return ('', '')
 
 # 日期列（全部表）：写入口径统一规范化成 YYYY-MM-DD（文件导入与行内编辑同一条路，见 store.Store._merge_rows）
 DATE_COLUMNS = ('采集日期', '开始', '结束', '起始日(周一)', '结束日(周日)')
@@ -167,10 +186,11 @@ def expand_legacy_brand_order_rows(rows):
 TABLES = {
     '价格主表': {
         'prefix': 'P',
-        # 版本 = 同一周同日期同店铺同颜色下确实需要两条观测时的兜底序号，正整数，缺省 1；版本说明 = 可选自由文本（不进行键）；
-        # 颜色 / 店铺（2026-12-04 价格候选模型）= 同周同 SKU 同平台下用于区分候选的自然属性，均可选、无名录强制；
-        # 采信（2026-12-02 待办 61）=「是」表示该候选被人工采信——同组（周×国家×平台×型号×配置×网络制式×材质）里有采信行时，
-        # 前台取价只在采信行里取最低；不进行键、不必填，同组由服务端强制最多一行采信。
+        # 一周内多版本来源（数据加工/采信口径）：主要由「颜色 / 店铺 / 采集日期」区分同组多版本观测，
+        # 「版本」仅作同天同店铺同颜色下的兜底序号（正整数，缺省 1），「版本说明」为可选自由文本；
+        # 「采信」=「是」表示该候选被人工采信——同组（周×国家×平台×型号×配置×网络制式×材质）里有采信行时，
+        # 看板取价只在采信行里取最低；同组由服务端强制最多一行采信。
+        # 发布到洁净看板表（看板价格表 / pl_dashboard_price）时自动去掉 版本/版本说明/采信/颜色/店铺，仅保留采集日期与最终生效价格。
         'columns': ['行ID', '周', '版本', '版本说明', '采信', '采集日期', '国家编码', '国家名', '区域', '币种', '汇率(本币/美元)',
                     '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '网络制式', '材质', '颜色',
                     '平台', '店铺', '平台成交价', '平台划线价', '折扣率', '平台成交价(美元)', '平台划线价(美元)',
@@ -267,9 +287,51 @@ TABLES = {
 
 INDUSTRIES = ['手机', '平板', '穿戴', '音频', 'IoT', 'PC']
 
+DASHBOARD_PRICE_TABLE = '看板价格表'
+DASHBOARD_EXCLUDED_PRICE_COLS = ('版本', '版本说明', '采信', '颜色', '店铺')
+DASHBOARD_PRICE_COLUMNS = [
+    c for c in TABLES['价格主表']['columns'] if c not in DASHBOARD_EXCLUDED_PRICE_COLS
+]
+DASHBOARD_PRICE_KEY = (
+    '周', '国家编码', '产业', '平台', '品牌', '型号',
+    '配置1', '配置2', '配置3', '配置4', '网络制式', '材质',
+)
+DASHBOARD_SHARED_TABLES = (
+    '销量表', '对标表', '大促表', '档位阶梯', '时间匹配',
+    '产品树', '国家默认平台', '国家产业默认呈现', '对比品牌配置',
+)
+DASHBOARD_TABLES = {
+    DASHBOARD_PRICE_TABLE: {
+        'prefix': 'P',
+        'columns': list(DASHBOARD_PRICE_COLUMNS),
+        'required': list(TABLES['价格主表']['required']),
+        'key': list(DASHBOARD_PRICE_KEY),
+    },
+    **{name: TABLES[name] for name in DASHBOARD_SHARED_TABLES},
+}
+
+
+def dashboard_unit_key_of(row):
+    """洁净看板价格表的自然唯一键（周 × 国 × 产业 × 平台 × 型号 × 配置1-4 × 有效次级配置）。"""
+    net, mat = effective_minor_of(row)
+    parts = []
+    for c in DASHBOARD_PRICE_KEY:
+        if c == '网络制式':
+            parts.append(net)
+        elif c == '材质':
+            parts.append(mat)
+        else:
+            parts.append((row.get(c) or '').strip())
+    return tuple(parts)
+
+
+def dashboard_unit_hash(row):
+    """洁净看板价格表 64 位 SHA-256 业务主键哈希。"""
+    return hashlib.sha256('\x1f'.join(dashboard_unit_key_of(row)).encode('utf-8')).hexdigest()
+
 
 def schema_of(table):
-    return TABLES[table]
+    return TABLES.get(table) or DASHBOARD_TABLES[table]
 
 
 # 同一 周 × 国家 × 平台 × SKU × 产业 的候选组键（同组内只能采信 1 条候选；不按具体颜色/店铺/版本/采集日期拆分）
@@ -289,8 +351,17 @@ def _norm_key_date(raw):
 
 
 def candidate_group_key_of(row):
-    """价格主表候选组键（周 × 国家 × 平台 × 型号 × 配置1–4 × 网络制式 × 材质 × 产业）。"""
-    return tuple((row.get(c) or '').strip() for c in CANDIDATE_GROUP_COLS)
+    """价格主表候选组键（周 × 国家 × 平台 × 型号 × 配置1–4 × 有效次级配置 × 产业）。"""
+    net, mat = effective_minor_of(row)
+    parts = []
+    for c in CANDIDATE_GROUP_COLS:
+        if c == '网络制式':
+            parts.append(net)
+        elif c == '材质':
+            parts.append(mat)
+        else:
+            parts.append((row.get(c) or '').strip())
+    return tuple(parts)
 
 
 def row_key_of(table, row):
@@ -400,11 +471,33 @@ def write_tmp(path, data):
     return tmp
 
 
+def replace_file_atomic(tmp, dst, retries=8, base_delay=0.025):
+    """跨平台原子文件替换：Windows NTFS 下遇到杀软/并发读短暂占用（WinError 5 / 32）时带退避重试。"""
+    last_err = None
+    for attempt in range(max(1, int(retries))):
+        try:
+            os.replace(tmp, dst)
+            return
+        except PermissionError as e:
+            last_err = e
+            if os.name != 'nt' or attempt + 1 >= retries:
+                raise
+            time.sleep(base_delay * (1.6 ** attempt))
+        except OSError as e:
+            last_err = e
+            winerr = getattr(e, 'winerror', None)
+            if os.name != 'nt' or winerr not in (5, 32) or attempt + 1 >= retries:
+                raise
+            time.sleep(base_delay * (1.6 ** attempt))
+    if last_err is not None:
+        raise last_err
+
+
 def write_table(path, columns, rows):
     """原子写：tmp + rename。utf-8-sig。"""
     tmp = write_tmp(path, serialize_table(columns, rows).encode('utf-8-sig'))
     try:
-        os.replace(tmp, path)
+        replace_file_atomic(tmp, path)
     except BaseException:
         _unlink_quiet(tmp)
         raise
@@ -421,7 +514,7 @@ def roundtrip_lossless(path):
 
 # ---------------- 行ID ----------------
 
-ROW_ID_RE = re.compile(r'^([A-Z])(\d{7})$')
+ROW_ID_RE = re.compile(r'^([A-Z])([0-9]{7,12})$')
 
 
 def next_row_id(table, rows):
@@ -475,10 +568,15 @@ def backup_tables(data_dir, table_names, reason, operator='system', row_counts=N
     manifest = {'reason': reason, 'operator': operator, 'time': datetime.now().isoformat(timespec='seconds'),
                 'tables': {}}
     for name in table_names:
-        src = os.path.join(tables_dir, f'{name}.csv')
-        if not os.path.exists(src):
+        if name not in TABLES:
             continue
-        shutil.copy2(src, os.path.join(dest, f'{name}.csv'))
+        src = os.path.join(tables_dir, f'{name}.csv')
+        dst = os.path.join(dest, f'{name}.csv')
+        if not os.path.exists(src):
+            write_table(dst, list(TABLES[name]['columns']), [])
+            manifest['tables'][name] = 0
+            continue
+        shutil.copy2(src, dst)
         if row_counts is not None and name in row_counts:
             manifest['tables'][name] = int(row_counts[name])
         else:
@@ -492,11 +590,31 @@ def backup_tables(data_dir, table_names, reason, operator='system', row_counts=N
             f.write(data)
             f.flush()
         os.chmod(tmp, 0o644)
-        os.replace(tmp, manifest_path)
+        replace_file_atomic(tmp, manifest_path)
     except BaseException:
         _unlink_quiet(tmp)
         raise
+    _prune_csv_backups(root)
     return backup_id
+
+
+def _prune_csv_backups(root):
+    """按保留上限自动清理最老的 CSV 备份目录（默认保留最近 40 份，防长期单行编辑撑满磁盘）。"""
+    try:
+        cap = max(5, int((os.environ.get('PRICLENS_MAX_BACKUPS') or os.environ.get('PRICELENS_MAX_BACKUPS') or '40').strip()))
+    except ValueError:
+        cap = 40
+    if not os.path.isdir(root):
+        return
+    try:
+        dirs = [
+            name for name in sorted(os.listdir(root), reverse=True)
+            if os.path.isfile(os.path.join(root, name, 'manifest.json'))
+        ]
+        for stale in dirs[cap:]:
+            shutil.rmtree(os.path.join(root, stale), ignore_errors=True)
+    except OSError:
+        pass
 
 
 def list_backups(data_dir):
@@ -528,7 +646,7 @@ def load_table(data_dir, table):
     if not os.path.exists(path):
         return [], []
     columns, rows = read_table(path)
-    schema = list(TABLES[table]['columns'])
+    schema = list(schema_of(table)['columns'])
     if table == '对比品牌配置' and '品牌顺序' in columns and '品牌' not in columns:
         rows = expand_legacy_brand_order_rows(rows)
     rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}

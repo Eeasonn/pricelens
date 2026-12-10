@@ -12,37 +12,71 @@ export default function RangeSummaryCard(props: {
   model: RangeSummaryModel;
   box: RangeSummaryBox;
   mode: RangeMode;
+  selectable?: boolean;
+  docked?: boolean;
   onSelectKey?: (key: string) => void;
   onHoverKey?: (key: string | null) => void;
+  onCardHoverChange?: (hovering: boolean) => void;
   onAskAiRange?: () => void;
 }) {
   const { model, box } = props;
-  const visibleRows = model.rows.slice(0, 6);
-  const overflow = model.rows.length - visibleRows.length;
+  const visibleRows = model.rows;
   const shift = model.spreadShift;
+  const canSelect = visibleRows.length >= 2 && (props.selectable ?? Boolean(props.onSelectKey));
+  const docked = props.docked || box.side === 'below';
 
   return (
     <div
       data-testid="range-summary-card"
-      data-side={box.side}
+      data-side={docked ? 'below' : box.side}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      style={{
-        position: 'absolute',
-        left: box.x,
-        top: box.y,
-        width: box.w,
-        maxHeight: Math.max(80, box.h),
-        overflowY: 'auto',
-        boxSizing: 'border-box',
-        background: color.canvas,
-        border: `1px solid ${color.hairline}`,
-        borderRadius: radius.card,
-        boxShadow: shadow.l2,
-        padding: '7px 9px',
-        pointerEvents: 'auto',
-        zIndex: 18,
+      onPointerMove={(e) => e.stopPropagation()}
+      onMouseEnter={(e) => {
+        e.stopPropagation();
+        props.onCardHoverChange?.(true);
       }}
+      onMouseMove={(e) => {
+        e.stopPropagation();
+      }}
+      onMouseLeave={(e) => {
+        e.stopPropagation();
+        props.onCardHoverChange?.(false);
+        props.onHoverKey?.(null);
+      }}
+      style={
+        docked
+          ? {
+              position: 'relative',
+              width: '100%',
+              maxWidth: 460,
+              margin: '0 auto',
+              boxSizing: 'border-box',
+              background: color.canvas,
+              border: `1px solid ${color.hairline}`,
+              borderRadius: radius.card,
+              boxShadow: shadow.l2,
+              padding: '8px 10px',
+              pointerEvents: 'auto',
+              overflow: 'visible',
+              zIndex: 18,
+            }
+          : {
+              position: 'absolute',
+              left: box.x,
+              top: box.y,
+              width: box.w,
+              boxSizing: 'border-box',
+              background: color.canvas,
+              border: `1px solid ${color.hairline}`,
+              borderRadius: radius.card,
+              boxShadow: shadow.l2,
+              padding: '7px 9px',
+              pointerEvents: 'auto',
+              overflow: 'visible',
+              zIndex: 18,
+            }
+      }
     >
       <div style={{ display: 'flex', alignItems: 'center', marginBottom: 4 }}>
         <span data-testid="range-summary-title" style={{ fontSize: 11, fontWeight: 600, color: color.ink, lineHeight: '14px' }}>
@@ -53,44 +87,21 @@ export default function RangeSummaryCard(props: {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
         {visibleRows.map((row) => {
           const tone = rowBadgeTone(row);
-          return (
-            <button
-              key={row.key}
-              type="button"
-              data-testid="range-summary-row"
-              data-series-key={row.key}
-              data-active={row.active ? '1' : '0'}
-              title={props.onSelectKey ? `点击切换量尺基准为 ${row.label}` : undefined}
-              onClick={() => props.onSelectKey?.(row.key)}
-              onMouseEnter={() => props.onHoverKey?.(row.key)}
-              onMouseLeave={() => props.onHoverKey?.(null)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 6,
-                width: '100%',
-                minHeight: 20,
-                padding: '2px 4px',
-                border: 'none',
-                borderRadius: radius.control,
-                background: row.active ? selectSoft : 'transparent',
-                boxShadow: row.active ? `inset 0 0 0 1px ${selectAccent}` : undefined,
-                cursor: props.onSelectKey ? 'pointer' : 'default',
-                textAlign: 'left',
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, flex: 1 }}>
-                <BrandDot brand={row.brand} />
+          const isActive = canSelect && row.active;
+          const rowContent = (
+            <>
+              <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 5, minWidth: 0, flex: 1 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', height: 15, flexShrink: 0 }}>
+                  <BrandDot brand={row.brand} />
+                </span>
                 <span
                   style={{
                     fontSize: 11,
-                    lineHeight: '14px',
-                    fontWeight: row.active ? 600 : 500,
+                    lineHeight: '15px',
+                    fontWeight: isActive ? 600 : 500,
                     color: color.ink,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
+                    whiteSpace: 'normal',
+                    wordBreak: 'break-word',
                   }}
                 >
                   {row.label}
@@ -115,16 +126,61 @@ export default function RangeSummaryCard(props: {
                   {row.absText}
                 </span>
               </span>
+            </>
+          );
+          const rowStyle = {
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            minHeight: 20,
+            padding: '2px 5px',
+            borderRadius: radius.control,
+            background: isActive ? selectSoft : 'transparent',
+            boxShadow: isActive ? `inset 0 0 0 1px ${selectAccent}` : undefined,
+            textAlign: 'left' as const,
+          };
+          if (!canSelect) {
+            return (
+              <div
+                key={row.key}
+                data-testid="range-summary-row"
+                data-series-key={row.key}
+                data-active="0"
+                onMouseEnter={() => props.onHoverKey?.(row.key)}
+                onMouseLeave={() => props.onHoverKey?.(null)}
+                style={{
+                  ...rowStyle,
+                  cursor: 'default',
+                }}
+              >
+                {rowContent}
+              </div>
+            );
+          }
+          return (
+            <button
+              key={row.key}
+              type="button"
+              data-testid="range-summary-row"
+              data-series-key={row.key}
+              data-active={isActive ? '1' : '0'}
+              title={`点击切换量尺基准为 ${row.label}`}
+              onClick={() => props.onSelectKey?.(row.key)}
+              onMouseEnter={() => props.onHoverKey?.(row.key)}
+              onMouseLeave={() => props.onHoverKey?.(null)}
+              style={{
+                ...rowStyle,
+                width: '100%',
+                border: 'none',
+                cursor: 'pointer',
+              }}
+            >
+              {rowContent}
             </button>
           );
         })}
       </div>
-
-      {overflow > 0 && (
-        <div style={{ marginTop: 2, fontSize: 10, color: color.mute, textAlign: 'right' }}>
-          +{overflow} 款详见左侧名称带
-        </div>
-      )}
 
       {shift && (
         <div
@@ -136,7 +192,7 @@ export default function RangeSummaryCard(props: {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 6,
+            gap: 8,
             fontSize: 11,
             lineHeight: '14px',
           }}
@@ -144,9 +200,8 @@ export default function RangeSummaryCard(props: {
           <span
             style={{
               color: color.mute,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
+              whiteSpace: 'normal',
+              wordBreak: 'break-word',
               minWidth: 0,
             }}
             title={`${shift.baseLabel} vs ${shift.compLabel}（期初 ${shift.startDiffText} → 期末 ${shift.endDiffText}）`}

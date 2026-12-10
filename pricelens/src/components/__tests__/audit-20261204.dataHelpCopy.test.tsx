@@ -85,14 +85,16 @@ describe('D-03 · 事实性数字与叫法不过期', () => {
   });
 });
 
-describe('D-24 · 默认版本 = 有价周数最多的版本', () => {
-  it('不再写「价格最低的一项」「最新有价周内最低价的版本」', () => {
+describe('D-24 · 默认次级配置 = 有价周数最多的次级配置（前端无颜色粒度）', () => {
+  it('不再写「价格最低的一项」「最新有价周内最低价的版本」，并说明穿戴材质与穿戴/平板网络制式口径', () => {
     render(<DataHelpModal open onClose={() => undefined} />);
     const text = helpText();
     expect(text).not.toContain('价格最低的一项');
     expect(text).not.toContain('最新有价周内最低价的版本');
     expect(text).toContain('默认取其中有价周数最多的一项');
-    expect(text).toContain('系统代表版本（默认勾选、多平台对比所用）= 有价周数最多的版本');
+    expect(text).toContain('系统代表次级配置（默认勾选、多平台对比所用）= 有价周数最多的次级配置');
+    expect(text).toContain('前端看板不含颜色粒度');
+    expect(text).toContain('采集日期');
   });
 });
 

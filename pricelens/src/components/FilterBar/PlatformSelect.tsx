@@ -42,7 +42,11 @@ export default function PlatformSelect() {
       disabled={compareMode}
       value={value ?? undefined}
       options={platforms.map((p) => ({ value: p, label: p }))}
-      onChange={(p) => actions.set({ platform: { platforms: [p], shopIds: [], seller: null } })}
+      onChange={(p) => {
+        const hasShopOrSeller = Boolean(state.platform?.shopIds.length || state.platform?.seller);
+        const isDefault = !hasShopOrSeller && fallback != null && p === fallback;
+        actions.set({ platform: isDefault ? null : { platforms: [p], shopIds: [], seller: null } });
+      }}
       allowClear={false}
       popupMatchSelectWidth={false}
       getPopupContainer={(t) => (t.parentElement as HTMLElement) ?? document.body}
