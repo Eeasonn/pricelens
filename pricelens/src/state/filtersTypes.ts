@@ -70,6 +70,8 @@ export interface ColumnsView {
   /** 分列的展示形态（2026-12-01）：trend = 趋势（默认）；placement = 单时点摆位图。
    *  缺省（旧持久化 / 链接未带 lay=）= trend。 */
   layout?: ColumnsLayout;
+  /** 2026-12-10 摆位图双币模式：true = 摆位卡与悬停卡同时显示美金与本币（xx / xx） */
+  dualCurrency?: boolean;
 }
 
 /** 分列的展示形态：趋势 / 摆位 */

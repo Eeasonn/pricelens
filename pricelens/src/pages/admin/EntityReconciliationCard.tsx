@@ -14,7 +14,7 @@ import type {
   RawNewCountryDecl,
 } from '../../data/adminApi';
 import { brandLabelOf } from '../../dataModel/displayName';
-import { color, errorSoft, errorSoftInk, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, errorSoft, errorSoftInk, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { StatusTag, adminFont, formatInt } from './adminUi';
 import { CanonicalCountrySelect } from './CanonicalFieldControls';
 
@@ -127,16 +127,22 @@ export function NewCountryInlineForm({
 function SimilarProductRow({
   sp,
   defaultSeries,
+  adoptedTarget,
+  confirmedNew,
   busy,
   onAdoptSimilar,
   onConfirmNewProduct,
+  onUndoSimilarDecision,
   onSetSeries,
 }: {
   sp: EntityCheckSimilarProduct;
   defaultSeries: string;
+  adoptedTarget?: { brand?: string; model: string };
+  confirmedNew?: boolean;
   busy: boolean;
   onAdoptSimilar?: (item: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate) => void;
   onConfirmNewProduct?: (item: EntityCheckSimilarProduct, series: string) => void;
+  onUndoSimilarDecision?: (item: EntityCheckSimilarProduct) => void;
   onSetSeries?: (item: EntityCheckNewProduct, series: string, opts?: { skipPreview?: boolean }) => void;
 }) {
   const topCands = sp.candidates.slice(0, 3);
@@ -148,10 +154,12 @@ function SimilarProductRow({
   }, [suggestedSeries]);
 
   if (!topCands.length) return null;
+  const isStaged = Boolean(adoptedTarget || confirmedNew);
 
   return (
     <div
       data-testid="entity-similar-row"
+      data-staged={isStaged ? 'true' : undefined}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -159,8 +167,8 @@ function SimilarProductRow({
         minWidth: 0,
         padding: '6px 10px',
         borderRadius: radius.control,
-        background: color.canvas,
-        border: `1px solid ${color.hairline}`,
+        background: isStaged ? selectSoft : color.canvas,
+        border: `1px solid ${isStaged ? selectAccent : color.hairline}`,
       }}
     >
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
@@ -172,7 +180,29 @@ function SimilarProductRow({
           <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
             {formatInt(sp.rowCount)} 行
           </span>
-          {topCands.some((c) => c.isGenerationSibling) && (
+          {adoptedTarget && (
+            <StatusTag tone="ok">
+              已暂存：采用「{adoptedTarget.model}」
+            </StatusTag>
+          )}
+          {!adoptedTarget && confirmedNew && (
+            <StatusTag tone="new">
+              已暂存：确认为全新产品{defaultSeries ? `（系列：${defaultSeries}）` : ''}
+            </StatusTag>
+          )}
+          {isStaged && onUndoSimilarDecision && (
+            <Button
+              size="small"
+              type="link"
+              disabled={busy}
+              data-testid="entity-undo-similar"
+              style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
+              onClick={() => onUndoSimilarDecision(sp)}
+            >
+              撤销
+            </Button>
+          )}
+          {!isStaged && topCands.some((c) => c.isGenerationSibling) && (
             <StatusTag tone="warn">可能为相邻代际新品（非误拼）</StatusTag>
           )}
         </div>
@@ -278,22 +308,31 @@ function SimilarProductRow({
                   <StatusTag tone="warn">跨品牌同名提醒</StatusTag>
                 )}
               </div>
-              {onAdoptSimilar && (
-                <Button
-                  size="small"
-                  type={cand.isGenerationSibling ? 'default' : 'link'}
-                  disabled={busy}
-                  data-testid={idx === 0 ? 'entity-adopt-similar' : `entity-adopt-similar-${idx}`}
-                  style={
-                    cand.isGenerationSibling
-                      ? { fontSize: adminFont.note }
-                      : { padding: 0, height: 'auto', fontSize: adminFont.body, fontWeight: 600 }
-                  }
-                  onClick={() => onAdoptSimilar(sp, cand)}
-                >
-                  {cand.isGenerationSibling ? `仍映射为「${cand.model}」` : `采用标准名「${cand.model}」`}
-                </Button>
-              )}
+              {onAdoptSimilar && (() => {
+                const isChosen = Boolean(
+                  adoptedTarget && (!adoptedTarget.brand || adoptedTarget.brand === cand.brand) && adoptedTarget.model === cand.model,
+                );
+                return (
+                  <Button
+                    size="small"
+                    type={isChosen ? 'primary' : cand.isGenerationSibling ? 'default' : 'link'}
+                    disabled={busy}
+                    data-testid={idx === 0 ? 'entity-adopt-similar' : `entity-adopt-similar-${idx}`}
+                    style={
+                      isChosen || cand.isGenerationSibling
+                        ? { fontSize: adminFont.note }
+                        : { padding: 0, height: 'auto', fontSize: adminFont.body, fontWeight: 600 }
+                    }
+                    onClick={() => onAdoptSimilar(sp, cand)}
+                  >
+                    {isChosen
+                      ? `已选「${cand.model}」`
+                      : cand.isGenerationSibling
+                        ? `仍映射为「${cand.model}」`
+                        : `采用标准名「${cand.model}」`}
+                  </Button>
+                );
+              })()}
             </div>
           );
         })}
@@ -305,11 +344,13 @@ function SimilarProductRow({
 function NewProductSeriesRow({
   np,
   savedSeries,
+  stagedConfirmed,
   busy,
   onSetSeries,
 }: {
   np: EntityCheckNewProduct;
   savedSeries: string;
+  stagedConfirmed?: boolean;
   busy: boolean;
   onSetSeries?: (item: EntityCheckNewProduct, series: string, opts?: { skipPreview?: boolean }) => void;
 }) {
@@ -317,6 +358,7 @@ function NewProductSeriesRow({
   useEffect(() => {
     setVal(savedSeries);
   }, [savedSeries]);
+  const isConfirmed = Boolean(np.confirmed || stagedConfirmed);
 
   return (
     <div
@@ -328,8 +370,8 @@ function NewProductSeriesRow({
         gap: 6,
         padding: '3px 8px',
         borderRadius: radius.control,
-        background: color.canvas,
-        border: `1px solid ${color.hairline}`,
+        background: stagedConfirmed && !np.confirmed ? selectSoft : color.canvas,
+        border: `1px solid ${stagedConfirmed && !np.confirmed ? selectAccent : color.hairline}`,
         fontSize: adminFont.note,
         color: color.body,
       }}
@@ -341,7 +383,11 @@ function NewProductSeriesRow({
       <span className="tnum" style={{ color: color.mute }}>
         {formatInt(np.rowCount)}行
       </span>
-      {np.confirmed && <StatusTag tone="new">已确认新品</StatusTag>}
+      {np.confirmed ? (
+        <StatusTag tone="new">已确认新品</StatusTag>
+      ) : stagedConfirmed ? (
+        <StatusTag tone="ok">已暂存{savedSeries ? `：${savedSeries}` : ''}</StatusTag>
+      ) : null}
       {onSetSeries && (
         <>
           <Input
@@ -366,17 +412,17 @@ function NewProductSeriesRow({
             }}
             onPressEnter={() => {
               const eff = val.trim() || np.model;
-              if (!np.confirmed || eff !== savedSeries) onSetSeries(np, eff);
+              if (!isConfirmed || eff !== savedSeries) onSetSeries(np, eff);
             }}
             style={{ width: 120 }}
           />
           <Button
             size="small"
-            disabled={busy || (Boolean(np.confirmed) && (val.trim() || np.model) === savedSeries)}
+            disabled={busy || (isConfirmed && (val.trim() || np.model) === savedSeries)}
             data-testid="entity-apply-series"
             onClick={() => onSetSeries(np, val.trim() || np.model)}
           >
-            {np.confirmed && (val.trim() || np.model) === savedSeries ? '已应用' : '应用系列'}
+            {isConfirmed && (val.trim() || np.model) === savedSeries ? (np.confirmed ? '已应用' : '已暂存') : '应用系列'}
           </Button>
         </>
       )}
@@ -398,25 +444,39 @@ export function EntityReconciliationCard({
   entityCheck,
   onAdoptSimilar,
   onConfirmNewProduct,
+  onUndoSimilarDecision,
   onSetSeries,
   onResolveCountry,
   onConfirmNewPlatform,
+  onUndoNewPlatform,
+  modelMap,
+  confirmedNewProducts,
   countryMap,
   newCountries: declaredNewCountries,
   seriesMap,
   confirmedNewPlatforms,
+  pendingCount = 0,
+  onApplyPending,
+  onDiscardPending,
   busy = false,
 }: {
   entityCheck?: EntityCheckResult;
   onAdoptSimilar?: (item: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate) => void;
   onConfirmNewProduct?: (item: EntityCheckSimilarProduct, series: string) => void;
+  onUndoSimilarDecision?: (item: EntityCheckSimilarProduct) => void;
   onSetSeries?: (item: EntityCheckNewProduct, series: string, opts?: { skipPreview?: boolean }) => void;
   onResolveCountry?: (rawName: string, code: string, meta?: ResolvedCountryMeta) => void;
   onConfirmNewPlatform?: (item: EntityCheckNewPlatform) => void;
+  onUndoNewPlatform?: (item: EntityCheckNewPlatform) => void;
+  modelMap?: RawCleanDecisions['modelMap'];
+  confirmedNewProducts?: string[];
   countryMap?: RawCleanDecisions['countryMap'];
   newCountries?: RawCleanDecisions['newCountries'];
   seriesMap?: RawCleanDecisions['seriesMap'];
   confirmedNewPlatforms?: string[];
+  pendingCount?: number;
+  onApplyPending?: () => void;
+  onDiscardPending?: () => void;
   busy?: boolean;
 }) {
   const [openCountryDecl, setOpenCountryDecl] = useState<string | null>(null);
@@ -425,6 +485,7 @@ export function EntityReconciliationCard({
   if (!entityCheck || !hasAnyEntity(entityCheck)) return null;
   const { similarProducts, newProducts, newCountries, newPlatforms } = entityCheck;
   const confirmedPlatSet = new Set(confirmedNewPlatforms ?? []);
+  const confirmedProdSet = new Set(confirmedNewProducts ?? []);
 
   return (
     <div
@@ -445,12 +506,35 @@ export function EntityReconciliationCard({
         fontSize: adminFont.body,
       }}
     >
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
-        <span style={{ fontWeight: 600, color: color.ink }}>实体核对</span>
-        {similarProducts.length > 0 && <StatusTag tone="warn">疑似同款异名 {formatInt(similarProducts.length)}</StatusTag>}
-        {newProducts.length > 0 && <StatusTag tone="new">新增产品 {formatInt(newProducts.length)}</StatusTag>}
-        {newCountries.length > 0 && <StatusTag tone="error">新增国家 {formatInt(newCountries.length)}</StatusTag>}
-        {newPlatforms.length > 0 && <StatusTag tone="neutral">新增平台 {formatInt(newPlatforms.length)}</StatusTag>}
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
+          <span style={{ fontWeight: 600, color: color.ink }}>实体核对</span>
+          {similarProducts.length > 0 && <StatusTag tone="warn">疑似同款异名 {formatInt(similarProducts.length)}</StatusTag>}
+          {newProducts.length > 0 && <StatusTag tone="new">新增产品 {formatInt(newProducts.length)}</StatusTag>}
+          {newCountries.length > 0 && <StatusTag tone="error">新增国家 {formatInt(newCountries.length)}</StatusTag>}
+          {newPlatforms.length > 0 && <StatusTag tone="neutral">新增平台 {formatInt(newPlatforms.length)}</StatusTag>}
+        </div>
+        {pendingCount > 0 && onApplyPending && (
+          <div style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+            <span className="tnum" style={{ fontSize: adminFont.note, color: selectSoftInk, fontWeight: 500 }}>
+              已暂存 {formatInt(pendingCount)} 项处理，可全部处理完后统一生效
+            </span>
+            {onDiscardPending && (
+              <Button size="small" disabled={busy} onClick={onDiscardPending}>
+                撤销暂存
+              </Button>
+            )}
+            <Button
+              size="small"
+              type="primary"
+              disabled={busy}
+              data-testid="entity-apply-pending"
+              onClick={onApplyPending}
+            >
+              统一生效并重新清洗（{formatInt(pendingCount)}）
+            </Button>
+          </div>
+        )}
       </div>
 
       {similarProducts.length > 0 && (
@@ -465,9 +549,12 @@ export function EntityReconciliationCard({
                 key={mKey}
                 sp={sp}
                 defaultSeries={seriesMap?.[mKey] ?? ''}
+                adoptedTarget={modelMap?.[mKey]}
+                confirmedNew={confirmedProdSet.has(mKey)}
                 busy={busy}
                 onAdoptSimilar={onAdoptSimilar}
                 onConfirmNewProduct={onConfirmNewProduct}
+                onUndoSimilarDecision={onUndoSimilarDecision}
                 onSetSeries={onSetSeries}
               />
             );
@@ -495,8 +582,8 @@ export function EntityReconciliationCard({
                   gap: 6,
                   padding: '6px 10px',
                   borderRadius: radius.control,
-                  background: decl ? selectSoft : errorSoft,
-                  border: `1px solid ${color.hairline}`,
+                  background: decl || selectedCode ? selectSoft : errorSoft,
+                  border: `1px solid ${decl || selectedCode ? selectAccent : color.hairline}`,
                 }}
               >
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
@@ -505,10 +592,24 @@ export function EntityReconciliationCard({
                       {nc.rawName || nc.code} {nc.currency ? `(${nc.currency})` : ''} ·{' '}
                       <span className="tnum">{formatInt(nc.rowCount)} 行</span>
                     </span>
+                    {selectedCode && !decl && (
+                      <StatusTag tone="ok">已暂存映射：{selectedCode}</StatusTag>
+                    )}
                     {decl && (
                       <StatusTag tone="new">
                         已声明新国家：{decl.code} · {decl.name}（{decl.region} / {decl.currency}）
                       </StatusTag>
+                    )}
+                    {(selectedCode || decl) && onResolveCountry && rawKey && (
+                      <Button
+                        size="small"
+                        type="link"
+                        disabled={busy}
+                        style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
+                        onClick={() => onResolveCountry(rawKey, '')}
+                      >
+                        撤销
+                      </Button>
                     )}
                   </div>
                   {onResolveCountry && rawKey && (
@@ -570,6 +671,7 @@ export function EntityReconciliationCard({
                   key={pKey}
                   np={np}
                   savedSeries={seriesMap?.[pKey] ?? ''}
+                  stagedConfirmed={confirmedProdSet.has(pKey)}
                   busy={busy}
                   onSetSeries={onSetSeries}
                 />
@@ -630,6 +732,18 @@ export function EntityReconciliationCard({
                       onClick={() => onConfirmNewPlatform(pf)}
                     >
                       {confirmed ? '已确认新平台' : '确认为新平台'}
+                    </Button>
+                  )}
+                  {confirmed && onUndoNewPlatform && (
+                    <Button
+                      size="small"
+                      type="link"
+                      disabled={busy}
+                      data-testid="entity-undo-new-platform"
+                      style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
+                      onClick={() => onUndoNewPlatform(pf)}
+                    >
+                      撤销
                     </Button>
                   )}
                 </div>

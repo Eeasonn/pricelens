@@ -817,7 +817,9 @@ export function buildSeries(q: SeriesQuery): Series[] {
     const color = brandColorOf(rg.brand);
 
     // 周级取数预计算（整段范围一次）：桶循环复用
+    const otherCurrency: CurrencyMode = q.currency === 'usd' ? 'local' : 'usd';
     const weekVal = new Map<string, number | null>();
+    const weekAltVal = new Map<string, number | null>();
     const weekBest = new Map<string, { row: FactPriceWeekly; price: number } | null>();
     // 组 RRP（2026-11-29 审计修复 P1-6）：与价格同一批行的逐 SKU RRP 均值——每个 SKU
     // 取自己该周最低价行的 displayRrpOf，只统计有可信 RRP 的 hit（分子分母同一批行；
@@ -825,32 +827,51 @@ export function buildSeries(q: SeriesQuery): Series[] {
     // 平台划线价随渠道行走后同组各色可以不同，FR FreeBuds SE 2 W42 白 24/24、黑 30/30
     // 两色都原价，整组 27 ÷ 24 却显示 +12.5%。
     const weekRrp = new Map<string, number | null>();
+    const weekAltRrp = new Map<string, number | null>();
     for (const bucket of buckets) {
       for (const wid of bucket.weekIds) {
         let sum = 0;
         let cnt = 0;
+        let altSum = 0;
+        let altCnt = 0;
         let rrpSum = 0;
         let rrpCnt = 0;
+        let altRrpSum = 0;
+        let altRrpCnt = 0;
         let best: { row: FactPriceWeekly; price: number } | null = null;
         for (const sid of rg.skuIds) {
           const hit = minPriceRow(cc, sid, wid, channels, q.currency, seller);
           if (!hit) continue;
           sum += hit.price;
           cnt++;
+          const hitAlt = displayPriceOf(hit.row, otherCurrency);
+          if (hitAlt != null) {
+            altSum += hitAlt;
+            altCnt++;
+          }
           const hitRrp = displayRrpOf(hit.row, q.currency);
           if (hitRrp != null) {
             rrpSum += hitRrp;
             rrpCnt++;
+          }
+          const hitAltRrp = displayRrpOf(hit.row, otherCurrency);
+          if (hitAltRrp != null) {
+            altRrpSum += hitAltRrp;
+            altRrpCnt++;
           }
           if (!best || hit.price < best.price) best = hit;
         }
         if (rg.wholeConfig) {
           // 整配置：取该周跨次要配置的最低价行（价格与 RRP 同一行）
           weekVal.set(wid, best ? best.price : null);
+          weekAltVal.set(wid, best ? displayPriceOf(best.row, otherCurrency) : null);
           weekRrp.set(wid, best ? displayRrpOf(best.row, q.currency) : null);
+          weekAltRrp.set(wid, best ? displayRrpOf(best.row, otherCurrency) : null);
         } else {
           weekVal.set(wid, cnt > 0 ? sum / cnt : null);
+          weekAltVal.set(wid, altCnt > 0 ? altSum / altCnt : null);
           weekRrp.set(wid, rrpCnt > 0 ? rrpSum / rrpCnt : null);
+          weekAltRrp.set(wid, altRrpCnt > 0 ? altRrpSum / altRrpCnt : null);
         }
         weekBest.set(wid, best);
       }
@@ -861,15 +882,26 @@ export function buildSeries(q: SeriesQuery): Series[] {
       // 折后价：显式多选 = 组内多 SKU 算术均值；整配置 = 跨 SKU 最低价；各 SKU 取渠道内最低在架价；全缺 = missing
       const weeklyVals: (number | null)[] = bucket.weekIds.map((wid) => weekVal.get(wid) ?? null);
       const present: number[] = [];
+      const altPresent: number[] = [];
       bucket.weekIds.forEach((wid, wi) => {
         const v = weeklyVals[wi];
-        if (v != null) present.push(v);
+        if (v != null) {
+          present.push(v);
+          const av = weekAltVal.get(wid) ?? null;
+          if (av != null) altPresent.push(av);
+        }
       });
       const price =
         present.length > 0
           ? q.granularity !== 'week' && q.agg === 'min'
             ? Math.min(...present)
             : present.reduce((a, b) => a + b, 0) / present.length
+          : null;
+      const altPrice =
+        altPresent.length > 0
+          ? q.granularity !== 'week' && q.agg === 'min'
+            ? Math.min(...altPresent)
+            : altPresent.reduce((a, b) => a + b, 0) / altPresent.length
           : null;
 
       // 每周最低价行（跨 SKU；minPriceRow 已按「裸机优先」排除套装行）——
@@ -881,10 +913,14 @@ export function buildSeries(q: SeriesQuery): Series[] {
       // 有值周的组 RRP（逐 SKU 均值，见 weekRrp；P1-6），该周没有任何可信 RRP 时
       // 回退扫非套装行（仍取最后有值）
       let rrp: number | null = null;
+      let altRrp: number | null = null;
       bucket.weekIds.forEach((wid) => {
         if (weekVal.get(wid) == null) return;
         const wr = weekRrp.get(wid);
-        if (wr != null) rrp = wr;
+        if (wr != null) {
+          rrp = wr;
+          altRrp = weekAltRrp.get(wid) ?? null;
+        }
       });
       if (rrp == null) {
         for (let i = weeklyBest.length - 1; i >= 0 && rrp == null; i--) {
@@ -896,6 +932,7 @@ export function buildSeries(q: SeriesQuery): Series[] {
               const v = displayRrpOf(row, q.currency);
               if (v != null) {
                 rrp = v;
+                altRrp = displayRrpOf(row, otherCurrency);
                 break;
               }
             }
@@ -953,12 +990,20 @@ export function buildSeries(q: SeriesQuery): Series[] {
         }
       }
 
+      const priceRounded = price != null ? Math.round(price) : null;
+      const altPriceRounded = altPrice != null ? Math.round(altPrice) : null;
+      const rrpRounded = rrp != null ? Math.round(rrp) : null;
+      const altRrpRounded = altRrp != null ? Math.round(altRrp) : null;
       points.push({
         bucketId: bucket.id,
         xLabel: bucket.xLabel,
         anchorDate: bucket.anchorDate,
-        rrp: rrp != null ? Math.round(rrp) : null,
-        price: price != null ? Math.round(price) : null,
+        rrp: rrpRounded,
+        price: priceRounded,
+        priceUsd: q.currency === 'usd' ? priceRounded : altPriceRounded,
+        priceLocal: q.currency === 'local' ? priceRounded : altPriceRounded,
+        rrpUsd: q.currency === 'usd' ? rrpRounded : altRrpRounded,
+        rrpLocal: q.currency === 'local' ? rrpRounded : altRrpRounded,
         missing: price == null,
         offer,
         url,

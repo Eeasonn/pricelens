@@ -48,7 +48,8 @@ import { platformLevelForChannel } from '../../state/urlSync';
 import usePageViewState, { isStringPair } from '../../state/usePageViewState';
 import { dimPromo } from '../../data';
 import type { Granularity, Series, SeriesPoint, SeriesQuery } from '../../dataModel/types';
-import { color, fontSize, radius, space } from '../../theme/tokens';
+import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { getLocalCurrency } from '../../state/fx';
 import Chart, { tipTopBandHeightOf } from './Chart';
 import ChartToolbar from './ChartToolbar';
 import ChartToolRow, { CarryGapToggle } from './ChartToolRow';
@@ -380,7 +381,10 @@ export default function ColumnsView(props: {
   const onPlacementNeed = useCallback((key: string, h: number) => {
     setPlacementNeed((prev) => (prev[key] === h ? prev : { ...prev, [key]: h }));
   }, []);
-  const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${hiddenCols.join(',')}`;
+  const placementDualPref = Boolean(columns.dualCurrency);
+  const localCcyIsUsd = getLocalCurrency() === 'USD';
+  const placementDualOn = placement && placementDualPref && !localCcyIsUsd;
+  const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${placementDualOn ? 'dual' : 'single'}|${hiddenCols.join(',')}`;
   useEffect(() => {
     setPlacementNeed({});
   }, [placementPruneSig]);
@@ -971,18 +975,60 @@ export default function ColumnsView(props: {
         display={<DisplayBasisSwitch testId="chart-display-basis" />}
         form={
           <ConfigProvider theme={filterBarTheme}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, whiteSpace: 'nowrap' }}>
-              <span style={{ fontSize: 12, color: color.mute }}>展示</span>
-              <Segmented
-                size="small"
-                aria-label="展示形态"
-                value={placement ? 'placement' : 'trend'}
-                onChange={(v) => actions.setColumns({ layout: v === 'placement' ? 'placement' : 'trend' })}
-                options={[
-                  { label: '趋势', value: 'trend' },
-                  { label: '摆位', value: 'placement' },
-                ]}
-              />
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0, whiteSpace: 'nowrap' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ fontSize: 12, color: color.mute }}>展示</span>
+                <Segmented
+                  size="small"
+                  aria-label="展示形态"
+                  value={placement ? 'placement' : 'trend'}
+                  onChange={(v) => actions.setColumns({ layout: v === 'placement' ? 'placement' : 'trend' })}
+                  options={[
+                    { label: '趋势', value: 'trend' },
+                    { label: '摆位', value: 'placement' },
+                  ]}
+                />
+              </span>
+              {placement && (
+                <button
+                  type="button"
+                  data-testid="placement-dual-currency-toggle"
+                  aria-label="美金 / 本币双币显示"
+                  aria-pressed={placementDualOn}
+                  disabled={localCcyIsUsd}
+                  title={
+                    localCcyIsUsd
+                      ? '当前国家本币即为 USD，无需双币并列'
+                      : '摆位卡片同时显示美金与本币（xx / xx）'
+                  }
+                  className={localCcyIsUsd ? undefined : 'lpl-only-main'}
+                  onClick={() => {
+                    if (localCcyIsUsd) return;
+                    actions.setColumns({ dualCurrency: !placementDualPref });
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    height: 24,
+                    padding: '0 10px',
+                    borderRadius: radius.control,
+                    border: `1px solid ${localCcyIsUsd ? color.hairline : placementDualOn ? selectAccent : color.hairline}`,
+                    background: localCcyIsUsd ? color.canvasSoft : placementDualOn ? selectSoft : color.canvas,
+                    color: localCcyIsUsd ? color.mute : placementDualOn ? selectSoftInk : color.body,
+                    font: 'inherit',
+                    fontSize: fontSize.caption,
+                    fontWeight: 600,
+                    lineHeight: '13px',
+                    cursor: localCcyIsUsd ? 'not-allowed' : 'pointer',
+                    opacity: localCcyIsUsd ? 0.55 : undefined,
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease',
+                  }}
+                >
+                  美金 / 本币
+                </button>
+              )}
             </span>
           </ConfigProvider>
         }
@@ -1096,6 +1142,8 @@ export default function ColumnsView(props: {
                             p.label,
                             endBucket ? placementBucketLabel(state.granularity, endBucket) : '—',
                             placementModel.panels.find((x) => x.key === p.key) ?? { key: p.key, items: [], missing: [] },
+                            hiddenKeys,
+                            placementDualOn,
                           )
                           : `${p.label} 价格走势`}
                         data-testid="columns-card"
@@ -1180,6 +1228,7 @@ export default function ColumnsView(props: {
                               showTiers={showTiers}
                               showRrpDumbbell={includeRrpDumbbell}
                               compact={cols >= 4}
+                              dualCurrency={placementDualOn}
                             />
                           );
                         })() : (<>

@@ -238,6 +238,7 @@ export function isColumnsView(value: unknown): value is ColumnsView {
   if (value.baselineByGroup !== undefined && (!isRecord(value.baselineByGroup) || !Object.values(value.baselineByGroup).every((v) => v === null || typeof v === 'string'))) return false;
   // 2026-12-01 摆位图：layout 可缺省（旧载荷 = 趋势）；非法值作废 columns 字段
   if (value.layout !== undefined && value.layout !== 'trend' && value.layout !== 'placement') return false;
+  if (value.dualCurrency !== undefined && typeof value.dualCurrency !== 'boolean') return false;
   return true;
 }
 
@@ -246,6 +247,7 @@ export function normalizeColumnsView(value: ColumnsView): ColumnsView {
   const out: ColumnsView = { groupBy: 'brand', baselineKey: value.baselineKey ?? null };
   if (value.baselineByGroup) out.baselineByGroup = value.baselineByGroup;
   if (value.layout) out.layout = value.layout;
+  if (value.dualCurrency === true) out.dualCurrency = true;
   return out;
 }
 
@@ -1110,6 +1112,8 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       by: null, // 分列依据键已退役（只剩品牌）：恒清旧地址栏里的 by=series / tier
       // 2026-12-01 摆位图：分列且选「摆位」才写 lay=placement（缺省 = 趋势，不写键）
       lay: state.viewMode === 'columns' && state.columns.layout === 'placement' ? 'placement' : null,
+      // 2026-12-10 摆位图双币模式：分列摆位且开启双币才写 dc=1
+      dc: state.viewMode === 'columns' && state.columns.layout === 'placement' && state.columns.dualCurrency ? '1' : null,
     });
   }, [
     state.countryCode,

@@ -52,6 +52,7 @@ import { localizeReason } from './useDraftRows';
 import { canonicalCountryOptions } from './CanonicalFieldControls';
 import { EntityReconciliationCard, type ResolvedCountryMeta } from './EntityReconciliationCard';
 import { RawJobProgressBanner, RawPriceCleanerPanel } from './RawCleanerPanel';
+import { cloneRawDecisions, countPendingDecisionChanges } from './rawCleanStaging';
 import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 
 const STATUS: Record<RowResult['status'], { label: string; tone: TagTone }> = {
@@ -110,6 +111,8 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
   const [rawJobProgress, setRawJobProgress] = useState<RawCleanJobStatus | null>(null);
   const [reviewBatches, setReviewBatches] = useState<ImportReviewBatch[]>([]);
   const [rawDecisions, setRawDecisions] = useState<RawCleanDecisions>(emptyRawDecisions);
+  const [rawAppliedDecisions, setRawAppliedDecisions] = useState<RawCleanDecisions | null>(null);
+  const rawPendingCount = rawPreview ? countPendingDecisionChanges(rawDecisions, rawAppliedDecisions) : 0;
   const [stdCountryMap, setStdCountryMap] = useState<RawCleanDecisions['countryMap']>({});
   const [stdNewCountries, setStdNewCountries] = useState<RawCleanDecisions['newCountries']>({});
   const [stdSeriesMap, setStdSeriesMap] = useState<RawCleanDecisions['seriesMap']>({});
@@ -171,6 +174,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     setSideTables(null);
     setRawHandoff(null);
     setRawPreview(null);
+    setRawAppliedDecisions(null);
     setRawJobProgress(null);
     setRawDecisions(emptyRawDecisions());
     setStdCountryMap({});
@@ -196,6 +200,14 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
       });
       if (seq !== drySeqRef.current) return;
       setRawPreview(prev);
+      const nextApplied = cloneRawDecisions({
+        ...decisions,
+        ...(prev.uploadKey ? { uploadKey: prev.uploadKey } : {}),
+      });
+      setRawAppliedDecisions(nextApplied);
+      if (prev.uploadKey) {
+        setRawDecisions((cur) => (cur.uploadKey === prev.uploadKey ? cur : { ...cur, uploadKey: prev.uploadKey }));
+      }
     } catch (e) {
       if (seq !== drySeqRef.current) return;
       setRawPreview(null);
@@ -314,7 +326,8 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
       const decisionsToSend: RawCleanDecisions = {
         ...rawDecisions,
         updateMode,
-        ...(rawPreview?.cacheKey ? { cacheKey: rawPreview.cacheKey } : {}),
+        ...(rawPreview?.uploadKey ? { uploadKey: rawPreview.uploadKey } : {}),
+        ...(rawPendingCount === 0 && rawPreview?.cacheKey ? { cacheKey: rawPreview.cacheKey } : {}),
       };
       const r = await applyRawPriceClean(srcFile, decisionsToSend, {
         mode: apiMode,
@@ -853,10 +866,16 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
           jobProgress={rawJobProgress}
           canEdit={canEdit}
           hideUpdateModeSwitch
+          pendingCount={rawPendingCount}
           onUpdateDecisions={(next) => {
             setRawDecisions(next);
+          }}
+          onApplyPending={() => {
             const srcFile = rawFileRef.current ?? file;
-            if (srcFile) void runRawPreview(srcFile, next);
+            if (srcFile) void runRawPreview(srcFile, rawDecisions);
+          }}
+          onDiscardPending={() => {
+            if (rawAppliedDecisions) setRawDecisions(cloneRawDecisions(rawAppliedDecisions));
           }}
           onExport={(kind) => {
             const srcFile = rawFileRef.current ?? file;
@@ -865,7 +884,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
               srcFile,
               {
                 ...rawDecisions,
-                cacheKey: rawPreview.cacheKey,
+                cacheKey: rawPendingCount > 0 ? undefined : rawPreview.cacheKey,
                 uploadKey: rawPreview.uploadKey ?? rawDecisions.uploadKey,
               },
               kind,

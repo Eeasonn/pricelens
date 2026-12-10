@@ -295,6 +295,11 @@ export interface SeriesPoint {
   anchorDate: string; // ISO 日期
   rrp: number | null; // 显示币种、已取整；官网建议零售价
   price: number | null; // 折后价（显示币种、已取整）；missing 为 null
+  /** 2026-12-10 摆位图双币模式（xx / xx）：同行历史汇率折算的美金与本币整数价（与 price/rrp 同批行口径） */
+  priceUsd?: number | null;
+  priceLocal?: number | null;
+  rrpUsd?: number | null;
+  rrpLocal?: number | null;
   missing: boolean;
   offer: OfferInfo | null;
   url: string;

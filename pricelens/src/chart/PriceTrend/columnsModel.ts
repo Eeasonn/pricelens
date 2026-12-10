@@ -147,6 +147,10 @@ export interface PlacementItem {
   y: number | null;
   /** 价格文案（formatPrice，随币种） */
   yLabel: string;
+  /** 2026-12-10 摆位图双币模式：另一币种整数价与格式化文案（当前 USD 时存本币，当前本币时存 USD） */
+  altPrice?: number | null;
+  altRrp?: number | null;
+  altYLabel?: string | null;
   /** 划线价 → 成交价哑铃线顶端像素（可选） */
   rrpY?: number | null;
 }
@@ -243,7 +247,17 @@ export function placementModelOf(
   } = {},
 ): PlacementModel {
   const useRrp = opts.priceTypes ? !opts.priceTypes.discounted : false;
+  const altCurrency: CurrencyMode = currency === 'usd' ? 'local' : 'usd';
   const priceOf = (pt: Series['points'][number] | undefined): number | null => (pt ? (useRrp ? pt.rrp : pt.price) : null);
+  const altPriceOf = (pt: Series['points'][number] | undefined): number | null => {
+    if (!pt) return null;
+    if (useRrp) return currency === 'usd' ? (pt.rrpLocal ?? null) : (pt.rrpUsd ?? null);
+    return currency === 'usd' ? (pt.priceLocal ?? null) : (pt.priceUsd ?? null);
+  };
+  const altRrpOf = (pt: Series['points'][number] | undefined): number | null => {
+    if (!pt) return null;
+    return currency === 'usd' ? (pt.rrpLocal ?? null) : (pt.rrpUsd ?? null);
+  };
   const raw = panels.map((p) => {
     const items: PlacementItem[] = [];
     for (const sel of p.sels) {
@@ -254,7 +268,8 @@ export function placementModelOf(
       if (!matched.length) {
         items.push({
           selKey: selKey(sel), seriesKey: null, brand, isOwn: false, label,
-          price: null, rrp: null, change: null, missing: true, lastPriced: null, y: null, yLabel: formatPrice(null, currency),
+          price: null, rrp: null, altPrice: null, altRrp: null, altYLabel: null,
+          change: null, missing: true, lastPriced: null, y: null, yLabel: formatPrice(null, currency),
         });
         continue;
       }
@@ -264,13 +279,19 @@ export function placementModelOf(
         const pt = idx >= 0 ? s.points[idx] : undefined;
         const price = priceOf(pt);
         // 上一有价桶 = 时点之前最近一个有价点（桶 id 字符串序 = 时间序）
-        let prev: { bucketId: string; price: number; rrp: number | null } | null = null;
+        let prev: { bucketId: string; price: number; rrp: number | null; altPrice: number | null; altRrp: number | null } | null = null;
         if (endBucket != null) {
           for (let i = s.points.length - 1; i >= 0; i--) {
             if (s.points[i].bucketId >= endBucket) continue;
             const v = priceOf(s.points[i]);
             if (v != null) {
-              prev = { bucketId: s.points[i].bucketId, price: v, rrp: s.points[i].rrp ?? null };
+              prev = {
+                bucketId: s.points[i].bucketId,
+                price: v,
+                rrp: s.points[i].rrp ?? null,
+                altPrice: altPriceOf(s.points[i]),
+                altRrp: altRrpOf(s.points[i]),
+              };
               break;
             }
           }
@@ -278,13 +299,19 @@ export function placementModelOf(
         // 「按最近有价显示」开着、时点之前从没有过价（如时点之后才上市）→ 取时点之后最近一个
         // 有价点。这样开关开着时仍留在清单里的，一定是任何时点都没有价格的产品——清单标题
         // 才能如实写「所有时点无数据」（2026-12-02 Eason）
-        let next: { bucketId: string; price: number; rrp: number | null } | null = null;
+        let next: { bucketId: string; price: number; rrp: number | null; altPrice: number | null; altRrp: number | null } | null = null;
         if (price == null && opts.placeMissingAtLastPrice === true && prev == null && endBucket != null) {
           for (const q of s.points) {
             if (q.bucketId <= endBucket) continue;
             const v = priceOf(q);
             if (v != null) {
-              next = { bucketId: q.bucketId, price: v, rrp: q.rrp ?? null };
+              next = {
+                bucketId: q.bucketId,
+                price: v,
+                rrp: q.rrp ?? null,
+                altPrice: altPriceOf(q),
+                altRrp: altRrpOf(q),
+              };
               break;
             }
           }
@@ -298,6 +325,8 @@ export function placementModelOf(
         const stale = price == null && opts.placeMissingAtLastPrice === true && nearest != null;
         const resolvedPrice = stale ? nearest!.price : price;
         const resolvedRrp = stale ? nearest!.rrp : (pt?.rrp ?? null);
+        const resolvedAltPrice = stale ? nearest!.altPrice : altPriceOf(pt);
+        const resolvedAltRrp = stale ? nearest!.altRrp : altRrpOf(pt);
         items.push({
           selKey: selKey(sel),
           seriesKey: s.key,
@@ -306,6 +335,9 @@ export function placementModelOf(
           label: lbl,
           price: resolvedPrice,
           rrp: resolvedRrp,
+          altPrice: resolvedAltPrice,
+          altRrp: resolvedAltRrp,
+          altYLabel: resolvedAltPrice != null ? formatPrice(resolvedAltPrice, altCurrency) : null,
           change: price != null && prev != null && prev.price > 0 ? price / prev.price - 1 : null,
           missing: price == null && !stale,
           lastPriced: price == null && prev != null ? { bucketId: prev.bucketId, price: prev.price } : null,

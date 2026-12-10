@@ -470,4 +470,80 @@ describe('RawCleanerWorkbenchPage 独立全量表清洗工具', () => {
       ),
     );
   });
+
+  it('批量差异处理仅本地暂存（0 次重复解析），支持逐条撤销、清空暂存及一键统一生效', async () => {
+    const entityPreview = makePreview({
+      uploadKey: 'upkey_batch_stage_01',
+      entityCheck: {
+        newCountries: [],
+        newProducts: [],
+        similarProducts: [
+          {
+            industry: '手机',
+            brand: 'HUAWEI',
+            rawModel: 'Mate X7 Special',
+            rowCount: 12,
+            sampleLines: [2],
+            candidates: [{ brand: 'HUAWEI', model: 'Mate X7', marketingName: '', series: 'Mate', matchType: 'fuzzy', score: 0.9 }],
+          },
+          {
+            industry: '平板',
+            brand: 'APPLE',
+            rawModel: 'iPad Air M5',
+            rowCount: 8,
+            sampleLines: [4],
+            candidates: [{ brand: 'APPLE', model: "iPad Air M4 11'", marketingName: '', series: 'iPad Air', matchType: 'fuzzy', score: 0.85 }],
+          },
+        ],
+        newPlatforms: [{ country: 'SA', platform: 'NoSuchPlat', rowCount: 4 }],
+        summary: { totalRows: 24, newCountryCount: 0, newProductCount: 0, similarProductCount: 2, newPlatformCount: 1 },
+      },
+    });
+    vi.mocked(previewRawPriceFile).mockResolvedValue(entityPreview);
+    vi.mocked(queryRawCleanCompare).mockResolvedValue({
+      total: SAMPLE_ROWS.length,
+      offset: 0,
+      limit: 50,
+      items: SAMPLE_ROWS,
+      transformStats: entityPreview.transformStats!,
+      comparisonSummary: entityPreview.comparisonSummary!,
+    });
+
+    renderWorkbench(true);
+    uploadSampleFile('batch-40mb.xlsx');
+    await screen.findByTestId('entity-reconciliation-card');
+    expect(vi.mocked(previewRawPriceFile)).toHaveBeenCalledTimes(1);
+
+    // 连续处理 3 项差异：采用标准名 + 确认为全新产品 + 确认为新平台 — 全程 0 次重复调用 previewRawPriceFile
+    const adoptBtns = screen.getAllByTestId('entity-adopt-similar');
+    fireEvent.click(adoptBtns[0]);
+    const confirmNewBtns = screen.getAllByTestId('entity-confirm-new-product');
+    fireEvent.click(confirmNewBtns[1]);
+    fireEvent.click(screen.getByTestId('entity-confirm-new-platform'));
+
+    expect(vi.mocked(previewRawPriceFile)).toHaveBeenCalledTimes(1);
+    const pendingBar = screen.getByTestId('cleaner-wb-pending-bar');
+    expect(pendingBar.textContent).toContain('已暂存 3 项');
+
+    // 撤销其中 1 项（采用标准名）→ 待生效降为 2 项
+    fireEvent.click(screen.getAllByTestId('entity-undo-similar')[0]);
+    expect(screen.getByTestId('cleaner-wb-pending-bar').textContent).toContain('已暂存 2 项');
+
+    // 重新采信并点击「统一生效并重新清洗」→ 一次性携带全部 3 项调用 previewRawPriceFile（第 2 次）
+    fireEvent.click(screen.getAllByTestId('entity-adopt-similar')[0]);
+    fireEvent.click(screen.getByTestId('cleaner-wb-apply-pending'));
+
+    await waitFor(() => expect(vi.mocked(previewRawPriceFile)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(previewRawPriceFile)).toHaveBeenLastCalledWith(
+      expect.any(File),
+      expect.objectContaining({
+        uploadKey: 'upkey_batch_stage_01',
+        modelMap: { '手机|HUAWEI|Mate X7 Special': { brand: 'HUAWEI', model: 'Mate X7' } },
+        confirmedNewProducts: expect.arrayContaining(['平板|APPLE|iPad Air M5']),
+        confirmedNewPlatforms: expect.arrayContaining(['SA|NoSuchPlat']),
+      }),
+      expect.any(Object),
+    );
+    await waitFor(() => expect(screen.queryByTestId('cleaner-wb-pending-bar')).toBeNull());
+  });
 });

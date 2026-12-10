@@ -564,30 +564,24 @@ describe('P1-13 & P2-3 · 全量表清洗工作台与实体系列失焦自动提
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     confirmSpy.mockRestore();
 
-    // 2. 新产品系列输入框失焦即自动提交 seriesMap + confirmedNewProducts（无需先点「应用系列」）
+    // 2. 新产品系列输入框失焦后本地暂存 seriesMap + confirmedNewProducts（不反复触发大文件重新解析）
+    const prevCallsAfterUpload = h.previewRawMock.mock.calls.length;
     const seriesInput = screen.getByTestId('entity-new-product-series') as HTMLInputElement;
     fireEvent.change(seriesInput, { target: { value: 'Nova 系列' } });
     fireEvent.blur(seriesInput);
-    await waitFor(() =>
-      expect(h.previewRawMock).toHaveBeenLastCalledWith(
-        expect.any(File),
-        expect.objectContaining({
-          seriesMap: { '手机|HUAWEI|Nova Z9': 'Nova 系列' },
-          confirmedNewProducts: expect.arrayContaining(['手机|HUAWEI|Nova Z9']),
-        }),
-        expect.any(Object),
-      ),
-    );
+    expect(h.previewRawMock.mock.calls.length).toBe(prevCallsAfterUpload);
+    expect(screen.getByTestId('cleaner-wb-pending-bar').textContent).toContain('已暂存 1 项');
 
-    // 3. 翻页至第 3 页（offset=100），对第 150 行标记「核验通过」与「跳过此行」
+    // 3. 翻页至第 3 页（offset=100），对第 150 行标记「核验通过」与「跳过此行」（同样仅本地暂存）
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
     await waitFor(() => expect(h.queryRawCompareMock).toHaveBeenCalledWith(expect.objectContaining({ offset: 50 })));
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
     await screen.findByTestId('cleaner-wb-row-150');
 
-    const prevCallsBeforeSkip = h.previewRawMock.mock.calls.length;
     fireEvent.click(screen.getByTestId('cleaner-wb-verify-150'));
     fireEvent.click(screen.getByTestId('cleaner-wb-skip-150'));
+    expect(h.previewRawMock.mock.calls.length).toBe(prevCallsAfterUpload);
+    expect(screen.getByTestId('cleaner-wb-pending-bar').textContent).toContain('已暂存 2 项');
 
     // 切到「已核验 (1)」与「已标跳过 (1)」均能看到第 150 行，绝不显示 0 条
     fireEvent.click(screen.getByTestId('cleaner-wb-filter-verified'));
@@ -595,8 +589,18 @@ describe('P1-13 & P2-3 · 全量表清洗工作台与实体系列失焦自动提
     fireEvent.click(screen.getByTestId('cleaner-wb-filter-skipped'));
     expect(await screen.findByTestId('cleaner-wb-row-150')).toBeTruthy();
 
-    // 跳过行触发 350ms 防抖 runPreview 重刷统计与缓存
-    await waitFor(() => expect(h.previewRawMock.mock.calls.length).toBeGreaterThan(prevCallsBeforeSkip), { timeout: 1500 });
+    // 统一点击「统一生效并重新清洗」：合并提交全部 2 项处理，仅触发 1 次重新清洗预览
+    fireEvent.click(screen.getByTestId('cleaner-wb-apply-pending'));
+    await waitFor(() => expect(h.previewRawMock.mock.calls.length).toBe(prevCallsAfterUpload + 1));
+    expect(h.previewRawMock).toHaveBeenLastCalledWith(
+      expect.any(File),
+      expect.objectContaining({
+        seriesMap: { '手机|HUAWEI|Nova Z9': 'Nova 系列' },
+        confirmedNewProducts: expect.arrayContaining(['手机|HUAWEI|Nova Z9']),
+        skipLines: [150],
+      }),
+      expect.any(Object),
+    );
 
     // 4. 第 150 行已跳过，剩余阻断错误为 0，点击「写入价格主表」后按钮置灰并文案变为「已写入价格主表」
     const applyBtn = screen.getByTestId('cleaner-wb-apply') as HTMLButtonElement;

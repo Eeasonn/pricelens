@@ -1,13 +1,22 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import PlacementPanel from '../PlacementPanel';
+import PlacementPanel, { placementAriaOf } from '../PlacementPanel';
 import { PLACEMENT_COLUMNS_GRID, placementGridOf } from '../ColumnsView';
 import { placementModelOf, type PlacementPanelInput } from '../columnsModel';
+import * as fx from '../../../state/fx';
+import { readUrlOverrides } from '../../../state/urlSync';
 import type { Series } from '../../../dataModel/types';
 import type { ProductSelection } from '../../../state/filtersTypes';
 
-const mkSeries = (key: string, isOwn: boolean, brand: string, label: string, color: string, vals: Array<{ b: string; p: number; rrp?: number }>): Series => ({
+const mkSeries = (
+  key: string,
+  isOwn: boolean,
+  brand: string,
+  label: string,
+  color: string,
+  vals: Array<{ b: string; p: number; rrp?: number; pLocal?: number; rrpLocal?: number }>,
+): Series => ({
   key,
   isOwn,
   brand,
@@ -22,6 +31,10 @@ const mkSeries = (key: string, isOwn: boolean, brand: string, label: string, col
     anchorDate: '2026-11-24',
     rrp: v.rrp ?? v.p + 150,
     price: v.p,
+    priceUsd: v.p,
+    priceLocal: v.pLocal ?? v.p * 90,
+    rrpUsd: v.rrp ?? v.p + 150,
+    rrpLocal: v.rrpLocal ?? (v.rrp ?? v.p + 150) * 90,
     missing: false,
     offer: null,
     url: '',
@@ -161,5 +174,86 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
     expect(screen.getAllByTestId('placement-box')).toHaveLength(2);
     expect(screen.queryByTestId('placement-ref-line')).toBeNull();
     expect(screen.queryByTestId('placement-pin-bar')).toBeNull();
+  });
+
+  it('摆位图双币模式（xx / xx）：摆位卡与悬停卡同时展示美金与本币，本币即为 USD 时不重复，URL dc=1 可还原', () => {
+    fx.setLocalCurrencyByCountry('RU');
+    const hwSel = mkSel('hw-mate-80', '16+512GB');
+    const model = placementModelOf(
+      [
+        {
+          key: 'group',
+          sels: [hwSel],
+          series: [
+            mkSeries('hw-mate-80__16+512GB', true, 'HUAWEI', 'Mate 80 16+512GB', '#c7000b', [
+              { b: '202648', p: 641, rrp: 720, pLocal: 56990, rrpLocal: 64990 },
+            ]),
+          ],
+        },
+      ],
+      '202648',
+      'usd',
+      { plotHeight: 300 },
+    );
+    const pm = model.panels[0];
+    expect(pm.items[0].altPrice).toBe(56990);
+    expect(pm.items[0].altYLabel).toBe('56 990 ₽');
+    expect(placementAriaOf('Huawei', '2026W48', pm, undefined, true)).toContain('$641 / 56 990 ₽');
+
+    const { rerender } = render(
+      <PlacementPanel
+        label="Huawei"
+        panel={pm}
+        plotHeight={model.plotHeight}
+        plotTop={24}
+        endBucket="202648"
+        granularity="week"
+        currency="usd"
+        priceTypes={{ discounted: true, rrp: false }}
+        hiddenKeys={new Set()}
+        hoverKey={null}
+        onNeedHeight={() => {}}
+        domain={model.domain}
+        industry="phone"
+        dualCurrency
+      />,
+    );
+    expect(screen.getByTestId('placement-line2').textContent).toContain('$641 / 56 990 ₽');
+
+    fireEvent.mouseEnter(screen.getByTestId('placement-box'));
+    const tip = screen.getByTestId('placement-tip');
+    expect(tip.textContent).toContain('USD / RUB');
+    expect(tip.textContent).toContain('641 / 56 990');
+    expect(tip.textContent).toContain('720 / 64 990');
+
+    // 本币本身为 USD 时不重复拼成 `$641 / $641`
+    const ccySpy = vi.spyOn(fx, 'getLocalCurrency').mockReturnValue('USD');
+    rerender(
+      <PlacementPanel
+        label="Huawei"
+        panel={pm}
+        plotHeight={model.plotHeight}
+        plotTop={24}
+        endBucket="202648"
+        granularity="week"
+        currency="usd"
+        priceTypes={{ discounted: true, rrp: false }}
+        hiddenKeys={new Set()}
+        hoverKey={null}
+        onNeedHeight={() => {}}
+        domain={model.domain}
+        industry="phone"
+        dualCurrency
+      />,
+    );
+    expect(screen.getByTestId('placement-line2').textContent).toBe('$641');
+    ccySpy.mockRestore();
+
+    // URL dc=1 还原 columns.dualCurrency
+    window.history.replaceState(null, '', '/?c=RU&i=wearable&view=columns&lay=placement&dc=1');
+    const overrides = readUrlOverrides();
+    expect(overrides.filters.columns?.layout).toBe('placement');
+    expect(overrides.filters.columns?.dualCurrency).toBe(true);
+    window.history.replaceState(null, '', '/');
   });
 });

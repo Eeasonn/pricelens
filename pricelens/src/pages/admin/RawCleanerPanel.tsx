@@ -50,7 +50,10 @@ export function RawPriceCleanerPanel({
   jobProgress,
   canEdit,
   hideUpdateModeSwitch = false,
+  pendingCount = 0,
   onUpdateDecisions,
+  onApplyPending,
+  onDiscardPending,
   onExport,
   onCommit,
 }: {
@@ -60,7 +63,10 @@ export function RawPriceCleanerPanel({
   jobProgress?: RawCleanJobStatus | null;
   canEdit: boolean;
   hideUpdateModeSwitch?: boolean;
+  pendingCount?: number;
   onUpdateDecisions: (next: RawCleanDecisions) => void;
+  onApplyPending?: () => void;
+  onDiscardPending?: () => void;
   onExport: (kind: 'cleaned' | 'review' | 'errors') => void;
   onCommit: (opts?: { partial?: boolean }) => void;
 }) {
@@ -171,6 +177,47 @@ export function RawPriceCleanerPanel({
       }}
     >
       {jobProgress && jobProgress.status === 'running' && <RawJobProgressBanner jobProgress={jobProgress} />}
+
+      {pendingCount > 0 && onApplyPending && (
+        <div
+          role="status"
+          data-testid="raw-pending-decisions-bar"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: space.sm,
+            padding: `${space.sm}px ${space.md}px`,
+            background: selectSoft,
+            border: `1px solid ${selectAccent}`,
+            borderRadius: radius.control,
+            fontSize: adminFont.body,
+            color: selectSoftInk,
+          }}
+        >
+          <span className="tnum" style={{ fontWeight: 500 }}>
+            已暂存 {formatInt(pendingCount)} 项清洗处理（当前未重新解析，可全部处理完后统一生效）
+          </span>
+          <Space size={space.xs} wrap>
+            {onDiscardPending && (
+              <Button size="small" disabled={busy} data-testid="raw-discard-pending" onClick={onDiscardPending}>
+                撤销暂存
+              </Button>
+            )}
+            <Button
+              size="small"
+              type="primary"
+              icon={<SyncOutlined />}
+              disabled={busy}
+              data-testid="raw-apply-pending"
+              onClick={onApplyPending}
+            >
+              统一生效并重新清洗（{formatInt(pendingCount)}）
+            </Button>
+          </Space>
+        </div>
+      )}
 
       {preview.sheetFallback && (
         <Alert
@@ -493,7 +540,7 @@ export function RawPriceCleanerPanel({
           }}
         >
           <div style={{ fontWeight: 600, color: selectSoftInk }}>
-            未识别国家/地区映射（指定已有国家或声明为新国家后立即重新清洗）
+            未识别国家/地区映射（可批量处理完后统一点击「统一生效并重新清洗」）
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {unresolvedCountryNames.map((rawName) => {
@@ -546,10 +593,15 @@ export function RawPriceCleanerPanel({
       <EntityReconciliationCard
         entityCheck={preview.entityCheck}
         busy={busy}
+        modelMap={decisions.modelMap}
+        confirmedNewProducts={decisions.confirmedNewProducts}
         countryMap={decisions.countryMap}
         newCountries={decisions.newCountries}
         seriesMap={decisions.seriesMap}
         confirmedNewPlatforms={decisions.confirmedNewPlatforms}
+        pendingCount={pendingCount}
+        onApplyPending={onApplyPending}
+        onDiscardPending={onDiscardPending}
         onAdoptSimilar={(sp, cand) => {
           const mKey = `${sp.industry}|${sp.brand}|${sp.rawModel}`;
           const nextMap = {
@@ -565,6 +617,20 @@ export function RawPriceCleanerPanel({
           const nextSeries = { ...(decisions.seriesMap ?? {}), [mKey]: series };
           const nextMap = { ...(decisions.modelMap ?? {}) };
           delete nextMap[mKey];
+          onUpdateDecisions({
+            ...decisions,
+            modelMap: nextMap,
+            confirmedNewProducts: nextConfirmed,
+            seriesMap: nextSeries,
+          });
+        }}
+        onUndoSimilarDecision={(sp) => {
+          const mKey = `${sp.industry}|${sp.brand}|${sp.rawModel}`;
+          const nextMap = { ...(decisions.modelMap ?? {}) };
+          delete nextMap[mKey];
+          const nextSeries = { ...(decisions.seriesMap ?? {}) };
+          delete nextSeries[mKey];
+          const nextConfirmed = (decisions.confirmedNewProducts ?? []).filter((k) => k !== mKey);
           onUpdateDecisions({
             ...decisions,
             modelMap: nextMap,
@@ -593,6 +659,11 @@ export function RawPriceCleanerPanel({
           const nextPlats = Array.from(new Set([...(decisions.confirmedNewPlatforms ?? []), pk]));
           onUpdateDecisions({ ...decisions, confirmedNewPlatforms: nextPlats });
         }}
+        onUndoNewPlatform={(pf) => {
+          const pk = `${pf.country}|${pf.platform}`;
+          const nextPlats = (decisions.confirmedNewPlatforms ?? []).filter((x) => x !== pk && x !== pf.platform);
+          onUpdateDecisions({ ...decisions, confirmedNewPlatforms: nextPlats });
+        }}
       />
 
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
@@ -619,11 +690,13 @@ export function RawPriceCleanerPanel({
         </Space>
         <Button
           size="small"
+          type={pendingCount > 0 ? 'primary' : 'default'}
           icon={<SyncOutlined />}
           disabled={busy}
-          onClick={() => onUpdateDecisions({ ...decisions })}
+          data-testid="raw-rerun-preview"
+          onClick={() => (onApplyPending ? onApplyPending() : onUpdateDecisions({ ...decisions }))}
         >
-          重新清洗预览
+          {pendingCount > 0 ? `统一生效并重新清洗（${formatInt(pendingCount)}）` : '重新清洗预览'}
         </Button>
       </div>
 

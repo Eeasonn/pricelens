@@ -6,13 +6,15 @@
 import csv
 from decimal import Decimal, InvalidOperation
 import difflib
+import hashlib
 import io
 import math
 import re
+import threading
 import time
 import unicodedata
 import zipfile
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from datetime import date, timedelta
 
 import iso_countries
@@ -569,8 +571,36 @@ def _read_csv_raw(data):
     return cols, numbered, {}
 
 
+_PARSED_SHEET_CACHE = OrderedDict()
+_PARSED_SHEET_CACHE_LOCK = threading.Lock()
+_PARSED_SHEET_CACHE_MAX = 2
+_PARSED_SHEET_CACHE_TTL_SEC = 1800.0
+
+
+def clear_parsed_sheet_cache():
+    """清空原始全量表解析缓存（供测试或主动释放内存）。"""
+    with _PARSED_SHEET_CACHE_LOCK:
+        _PARSED_SHEET_CACHE.clear()
+
+
 def _load_raw_sheet_ex(data):
-    """读取上传文件：优先匹配「全量数据」页签或首个签名命中的页签，并返回 sheetFallback。"""
+    """读取上传文件：优先匹配「全量数据」页签或首个签名命中的页签，并返回 sheetFallback。
+    2026-12-10：按文件字节指纹缓存解析结果（最多 2 份、30 分钟过期），同一 40MB 全量表批量确认
+    处理后统一重跑清洗时直接复用已解析行，跳过重复的 xlsx 解压与 XML 解析。"""
+    cache_key = None
+    now = time.monotonic()
+    if isinstance(data, (bytes, bytearray)) and len(data) > 0:
+        cache_key = (len(data), hashlib.sha256(data).digest())
+        with _PARSED_SHEET_CACHE_LOCK:
+            hit = _PARSED_SHEET_CACHE.get(cache_key)
+            if hit is not None:
+                ts, cached = hit
+                if now - ts <= _PARSED_SHEET_CACHE_TTL_SEC:
+                    _PARSED_SHEET_CACHE.move_to_end(cache_key)
+                    return cached
+                _PARSED_SHEET_CACHE.pop(cache_key, None)
+
+    result = None
     if xlsx_io.is_xlsx(data):
         sheets = xlsx_io.list_xlsx_sheets(data)
         names = [name for name, _ in sheets]
@@ -583,10 +613,21 @@ def _load_raw_sheet_ex(data):
             norm_cols = [normalize_raw_header(c) for c in cols]
             hits = [c for c in norm_cols if c in RAW_FULL_SIGNATURES]
             if len(hits) >= 3 and not ('国家编码' in norm_cols and '平台成交价' in norm_cols):
-                return sh, cols, numbered, hrefs, False
-        return fallback
-    cols, numbered, hrefs = _read_csv_raw(data)
-    return None, cols, numbered, hrefs, False
+                result = (sh, cols, numbered, hrefs, False)
+                break
+        if result is None:
+            result = fallback
+    else:
+        cols, numbered, hrefs = _read_csv_raw(data)
+        result = (None, cols, numbered, hrefs, False)
+
+    if cache_key is not None:
+        with _PARSED_SHEET_CACHE_LOCK:
+            _PARSED_SHEET_CACHE[cache_key] = (time.monotonic(), result)
+            _PARSED_SHEET_CACHE.move_to_end(cache_key)
+            while len(_PARSED_SHEET_CACHE) > _PARSED_SHEET_CACHE_MAX:
+                _PARSED_SHEET_CACHE.popitem(last=False)
+    return result
 
 
 def _load_raw_sheet(data):

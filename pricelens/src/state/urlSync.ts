@@ -525,6 +525,7 @@ export function readUrlOverrides(base: { granularity?: Granularity } = {}): { pa
       // 缺键沿用持久化（写侧摆位恒写键，同一浏览器里地址栏与持久化同步）
       if (q.get('lay') === 'placement') {
         out.filters.columns.layout = 'placement';
+        if (q.get('dc') === '1') out.filters.columns.dualCurrency = true;
       }
     } else if (view === 'merged') {
       out.filters.viewMode = 'compare';

@@ -11,6 +11,7 @@ import { createPortal } from 'react-dom';
 import type { CurrencyMode, Granularity, Industry } from '../../dataModel/types';
 import { brandColorOf, color, font, fontSize, motion, radius, shadow, space, trackColors } from '../../theme/tokens';
 import BrandDot from '../../components/BrandMark';
+import { getLocalCurrency } from '../../state/fx';
 import { curCodeOf, moneyPlain } from './helpers';
 import { tierBandsOf } from '../../dataModel/aggregate';
 import {
@@ -35,11 +36,21 @@ export function placementLineOf(it: Pick<PlacementItem, 'label'>): string {
 }
 
 /** 小图文字替代：按价格降序「品牌：型号 配置 价格」（仅列已摆位产品） */
-export function placementAriaOf(panelLabel: string, timeLabel: string, panel: PlacementPanelModel, hidden?: ReadonlySet<string>): string {
+export function placementAriaOf(
+  panelLabel: string,
+  timeLabel: string,
+  panel: PlacementPanelModel,
+  hidden?: ReadonlySet<string>,
+  dualCurrency = false,
+): string {
   const visible = panel.items.filter((it) => !(it.seriesKey && hidden?.has(it.seriesKey)));
+  const showDual = dualCurrency && getLocalCurrency() !== 'USD';
   const priced = [...visible]
     .sort((a, b) => (b.price ?? 0) - (a.price ?? 0))
-    .map((it) => `${it.label.brand}：${[it.label.model, it.label.config].filter(Boolean).join(' ')} ${it.yLabel}`);
+    .map((it) => {
+      const priceText = showDual && it.altYLabel ? `${it.yLabel} / ${it.altYLabel}` : it.yLabel;
+      return `${it.label.brand}：${[it.label.model, it.label.config].filter(Boolean).join(' ')} ${priceText}`;
+    });
   return `${panelLabel} 摆位，时点 ${timeLabel}；${priced.join('；') || '无产品'}`;
 }
 
@@ -71,15 +82,19 @@ export default function PlacementPanel(props: {
   showTiers?: boolean;
   showRrpDumbbell?: boolean;
   compact?: boolean;
+  /** 2026-12-10 摆位图双币模式：同时显示美金与本币（xx / xx） */
+  dualCurrency?: boolean;
 }) {
   const { panel, plotHeight, plotTop, granularity, currency } = props;
+  const dualOn = Boolean(props.dualCurrency && getLocalCurrency() !== 'USD');
+  const altCurrency: CurrencyMode = currency === 'usd' ? 'local' : 'usd';
   const items = useMemo(
     () => panel.items.filter((it) => !(it.seriesKey && props.hiddenKeys.has(it.seriesKey))),
     [panel.items, props.hiddenKeys],
   );
   const boxRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const [heights, setHeights] = useState<number[]>([]);
-  const sig = items.map((it) => `${it.seriesKey ?? it.selKey}:${it.yLabel}:${it.y ?? ''}`).join('|');
+  const sig = `${dualOn ? 'dual' : 'single'}|${items.map((it) => `${it.seriesKey ?? it.selKey}:${it.yLabel}:${dualOn ? (it.altYLabel ?? '') : ''}:${it.y ?? ''}`).join('|')}`;
   const hoverResetSig = `${items.map((it) => `${it.seriesKey ?? it.selKey}:${it.price ?? ''}`).join('|')}|${props.endBucket ?? ''}`;
   // 实测框高（折行后变高）：jsdom 等无布局环境读到 0 → 回落估高
   useLayoutEffect(() => {
@@ -214,6 +229,8 @@ export default function PlacementPanel(props: {
               ? `1px solid ${trackColors.fillStrong}`
               : `1px solid ${color.hairline}`;
           const hasStaleBadge = Boolean(it.stale && it.staleWeek);
+          const showItemDual = dualOn && Boolean(it.altYLabel);
+          const priceAria = showItemDual ? `${it.yLabel} / ${it.altYLabel}` : it.yLabel;
           const enterHover = (): void => {
             const rect = boxRefs.current.get(itemId)?.getBoundingClientRect();
             if (rect) setHover({ i, rect });
@@ -230,7 +247,7 @@ export default function PlacementPanel(props: {
               tabIndex={0}
               data-testid="placement-box"
               data-own={own ? 'true' : undefined}
-              aria-label={`${placementLineOf(it)}，${it.yLabel}${it.stale && it.staleWeek ? `（按最近有价：${placementBucketLabel(granularity, it.staleWeek)}）` : ''}`}
+              aria-label={`${placementLineOf(it)}，${priceAria}${it.stale && it.staleWeek ? `（按最近有价：${placementBucketLabel(granularity, it.staleWeek)}）` : ''}`}
               onMouseEnter={enterHover}
               onMouseLeave={(ev) => leaveHover(ev.relatedTarget)}
               onFocus={enterHover}
@@ -242,9 +259,11 @@ export default function PlacementPanel(props: {
                 top: plotTop + cy - h / 2,
                 display: 'flex',
                 flexDirection: 'row',
+                flexWrap: showItemDual ? 'wrap' : 'nowrap',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                gap: props.compact ? 6 : 8,
+                columnGap: props.compact ? 6 : 8,
+                rowGap: 2,
                 padding: props.compact ? '4px 6px 4px 7px' : '5px 8px 5px 9px',
                 boxSizing: 'border-box',
                 textAlign: 'left',
@@ -267,7 +286,7 @@ export default function PlacementPanel(props: {
                 style={{
                   fontFamily: font.family,
                   flex: '1 1 0',
-                  minWidth: 0,
+                  minWidth: showItemDual ? 76 : 0,
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'flex-start',
@@ -311,18 +330,27 @@ export default function PlacementPanel(props: {
                 style={{
                   fontFamily: font.family,
                   flexShrink: 0,
+                  marginLeft: 'auto',
                   display: 'inline-flex',
                   flexDirection: 'column',
                   alignItems: 'flex-end',
                   gap: 2,
-                  fontSize: props.compact ? 12 : 13,
+                  fontSize: showItemDual ? (props.compact ? 11 : 12) : (props.compact ? 12 : 13),
                   lineHeight: '16px',
                   fontWeight: 600,
                   color: color.ink,
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                <span style={{ whiteSpace: 'nowrap' }}>{it.yLabel}</span>
+                <span style={{ whiteSpace: 'nowrap' }}>
+                  {it.yLabel}
+                  {showItemDual && (
+                    <>
+                      <span style={{ color: color.mute, fontWeight: 400 }}>{' / '}</span>
+                      <span style={{ color: color.body, fontWeight: 500 }}>{it.altYLabel}</span>
+                    </>
+                  )}
+                </span>
                 {hasStaleBadge && (
                   <span className="tnum" style={{ fontSize: 10, lineHeight: '14px', fontWeight: 400, color: color.mute, whiteSpace: 'nowrap' }}>
                     {placementBucketLabel(granularity, it.staleWeek!)}
@@ -347,13 +375,19 @@ export default function PlacementPanel(props: {
           产品名折行不截断）。portal + fixed，不被横滑容器裁剪 */}
       {hoverItem && hover && typeof document !== 'undefined' && (() => {
         const showDisc = !props.priceTypes || props.priceTypes.discounted;
-        const rrpStr = hoverItem.rrp != null ? moneyPlain(Math.round(hoverItem.rrp), currency) : '—';
-        const priceStr = hoverItem.price != null ? moneyPlain(Math.round(hoverItem.price), currency) : '—';
+        const altCur = curCodeOf(altCurrency);
+        const rrpMain = hoverItem.rrp != null ? moneyPlain(Math.round(hoverItem.rrp), currency) : '—';
+        const rrpAlt = dualOn && hoverItem.altRrp != null ? moneyPlain(Math.round(hoverItem.altRrp), altCurrency) : null;
+        const rrpStr = rrpAlt ? `${rrpMain} / ${rrpAlt}` : rrpMain;
+        const priceMain = hoverItem.price != null ? moneyPlain(Math.round(hoverItem.price), currency) : '—';
+        const priceAlt = dualOn && hoverItem.altPrice != null ? moneyPlain(Math.round(hoverItem.altPrice), altCurrency) : null;
+        const priceStr = priceAlt ? `${priceMain} / ${priceAlt}` : priceMain;
         const changeStr = hoverItem.change != null ? fmtSignedPct(hoverItem.change) : '—';
         const rrpW = Math.max(36, Math.ceil(rrpStr.length * 7.6) + 8);
         const priceW = Math.max(46, Math.ceil(Math.max('折后价'.length * 11, priceStr.length * 7.6)) + 8);
         const changeW = Math.max(46, Math.ceil(Math.max(changeLabel.length * 11, changeStr.length * 7.6)) + 8);
-        const estTipW = Math.min(440, Math.max(280, rrpW + (showDisc ? priceW + 13 : 0) + changeW + 220));
+        const tipMaxW = dualOn ? 540 : 440;
+        const estTipW = Math.min(tipMaxW, Math.max(280, rrpW + (showDisc ? priceW + 13 : 0) + changeW + 220));
         const winW = typeof document !== 'undefined' ? (document.documentElement.clientWidth || window.innerWidth) : 9999;
         const clampW = Math.min(tipSize.w > 0 ? tipSize.w : estTipW, Math.max(220, winW - 16));
         const tipLeft = (() => {
@@ -374,7 +408,7 @@ export default function PlacementPanel(props: {
               pointerEvents: 'none',
               width: 'max-content',
               minWidth: Math.min(260, Math.max(220, winW - 16)),
-              maxWidth: 'min(440px, calc(100vw - 16px))',
+              maxWidth: `min(${tipMaxW}px, calc(100vw - 16px))`,
               boxSizing: 'border-box',
               background: color.canvas,
               border: `1px solid ${color.hairline}`,
@@ -386,7 +420,7 @@ export default function PlacementPanel(props: {
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 12, fontWeight: 600, color: color.ink, marginBottom: 3 }}>
               <span>{timeTag}{timeDate && granularity === 'week' ? ` · ${timeDate}` : ''}</span>
-              <span className="tnum" style={{ fontWeight: 400, color: color.mute }}>{cur}</span>
+              <span className="tnum" style={{ fontWeight: 400, color: color.mute }}>{dualOn ? `${cur} / ${altCur}` : cur}</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, lineHeight: '14px', fontWeight: 600, color: color.ink }}>
               <span style={{ width: 8, flexShrink: 0 }} />

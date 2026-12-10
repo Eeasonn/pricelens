@@ -72,6 +72,7 @@ import {
   type ResolvedCountryMeta,
 } from './EntityReconciliationCard';
 import { RawJobProgressBanner } from './RawCleanerPanel';
+import { cloneRawDecisions, countPendingDecisionChanges } from './rawCleanStaging';
 import {
   AdminPageHeader,
   AdminProvider,
@@ -292,6 +293,7 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
     duplicatePolicy: 'last',
     autoFixVariants: false,
   });
+  const [appliedDecisions, setAppliedDecisions] = useState<RawCleanDecisions | null>(null);
   const [preview, setPreview] = useState<RawCleanPreview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [applyBusy, setApplyBusy] = useState(false);
@@ -367,6 +369,10 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
   const skipLines = decisions.skipLines ?? EMPTY_NUMS;
   const skipSet = useMemo(() => new Set(skipLines), [skipLines]);
   const verifiedSet = useMemo(() => new Set(verifiedLines), [verifiedLines]);
+  const pendingDecisionCount = useMemo(
+    () => (preview ? countPendingDecisionChanges(decisions, appliedDecisions) : 0),
+    [preview, decisions, appliedDecisions],
+  );
 
   const summary = useMemo<RawCleanCompareSummary>(
     () => (preview ? summarizeCompareRowsFallback(preview) : {
@@ -419,6 +425,11 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
         if (seq !== previewSeqRef.current) return;
         skipDirtyRef.current = false;
         setPreview(res);
+        const appliedSnap = cloneRawDecisions({
+          ...nextDecisions,
+          ...(res.uploadKey ? { uploadKey: res.uploadKey } : {}),
+        });
+        setAppliedDecisions(appliedSnap);
         if (res.uploadKey) {
           setDecisions((prev) => {
             if (prev.uploadKey === res.uploadKey) return prev;
@@ -491,6 +502,7 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
     decisionsRef.current = nextDecisions;
     setFile(f);
     setPreview(null);
+    setAppliedDecisions(null);
     setApplyDone(null);
     setTaggedRows(new Map());
     setDecisions(nextDecisions);
@@ -504,7 +516,7 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
     return false;
   };
 
-  const applyDecisionPatch = (patch: Partial<RawCleanDecisions>, rerunNow = true): void => {
+  const applyDecisionPatch = (patch: Partial<RawCleanDecisions>, rerunNow = false): void => {
     const next: RawCleanDecisions = { ...decisionsRef.current, ...patch };
     decisionsRef.current = next;
     setDecisions(next);
@@ -515,6 +527,22 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
     if (rerunNow && fileRef.current) {
       void runPreview(fileRef.current, next, false);
     }
+  };
+
+  const handleApplyPendingDecisions = (): void => {
+    const curFile = fileRef.current;
+    if (!curFile) return;
+    void runPreview(curFile, decisionsRef.current, false, true);
+  };
+
+  const handleDiscardPendingDecisions = (): void => {
+    if (!appliedDecisions) return;
+    const restored = cloneRawDecisions(appliedDecisions);
+    decisionsRef.current = restored;
+    skipDirtyRef.current = false;
+    setDecisions(restored);
+    setApplyDone(null);
+    setOpenUnresolvedDecl(null);
   };
 
   useEffect(() => {
@@ -678,13 +706,6 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
     skipDirtyRef.current = true;
     setDecisions(nextDecisions);
     setApplyDone(null);
-    window.clearTimeout(skipPreviewTimerRef.current);
-    if (fileRef.current) {
-      skipPreviewTimerRef.current = window.setTimeout(() => {
-        const curFile = fileRef.current;
-        if (curFile) void runPreview(curFile, decisionsRef.current, false, true);
-      }, 350);
-    }
   };
 
   const toggleExpandLine = (line: number): void => {
@@ -716,7 +737,7 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
     setError(null);
     try {
       const latestDec = decisionsRef.current;
-      const effCacheKey = skipDirtyRef.current ? undefined : preview?.cacheKey;
+      const effCacheKey = skipDirtyRef.current || pendingDecisionCount > 0 ? undefined : preview?.cacheKey;
       const outName = await downloadRawCleanXlsx(
         file,
         { ...latestDec, cacheKey: effCacheKey, uploadKey: preview?.uploadKey ?? latestDec.uploadKey },
@@ -737,7 +758,7 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
     setError(null);
     try {
       const latestDec = decisionsRef.current;
-      const effCacheKey = skipDirtyRef.current ? undefined : preview?.cacheKey;
+      const effCacheKey = skipDirtyRef.current || pendingDecisionCount > 0 ? undefined : preview?.cacheKey;
       const outName = await downloadRawCleanAgentPack(
         file,
         { ...latestDec, uploadKey: preview?.uploadKey ?? latestDec.uploadKey },
@@ -789,9 +810,10 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
     });
     try {
       const latestDec = decisionsRef.current;
+      const isDirty = skipDirtyRef.current || pendingDecisionCount > 0;
       const effDecisions: RawCleanDecisions = {
         ...latestDec,
-        cacheKey: skipDirtyRef.current ? undefined : preview.cacheKey,
+        cacheKey: isDirty ? undefined : preview.cacheKey,
         uploadKey: preview.uploadKey ?? latestDec.uploadKey,
         updateMode: latestDec.updateMode ?? updateMode,
         weekBasis: latestDec.weekBasis ?? weekBasis,
@@ -850,7 +872,7 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
       delete nextNew[rawName];
     }
     setOpenUnresolvedDecl(null);
-    applyDecisionPatch({ countryMap: nextMap, newCountries: nextNew }, true);
+    applyDecisionPatch({ countryMap: nextMap, newCountries: nextNew }, false);
   };
 
   const headerMeta = preview
@@ -898,7 +920,7 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
               value={updateMode}
               disabled={busy}
               options={UPDATE_MODE_OPTIONS}
-              onChange={(e) => applyDecisionPatch({ updateMode: e.target.value as RawUpdateMode }, Boolean(file))}
+              onChange={(e) => applyDecisionPatch({ updateMode: e.target.value as RawUpdateMode }, false)}
             />
             {file && preview && (
               <>
@@ -1159,7 +1181,7 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
                     { value: 'crawl', label: '按采集日期推周' },
                     { value: 'explicit', label: '按原表周列' },
                   ]}
-                  onChange={(e) => applyDecisionPatch({ weekBasis: e.target.value as RawWeekBasis }, true)}
+                  onChange={(e) => applyDecisionPatch({ weekBasis: e.target.value as RawWeekBasis }, false)}
                 />
                 <span style={{ fontSize: adminFont.note, color: color.mute }}>同键去重：</span>
                 <Select
@@ -1172,19 +1194,19 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
                     { value: 'first', label: '保留第一条' },
                     { value: 'review', label: '价异转待确认' },
                   ]}
-                  onChange={(v) => applyDecisionPatch({ duplicatePolicy: v as RawDuplicatePolicy }, true)}
+                  onChange={(v) => applyDecisionPatch({ duplicatePolicy: v as RawDuplicatePolicy }, false)}
                 />
                 <Checkbox
                   checked={Boolean(decisions.autoFixVariants)}
                   disabled={busy}
-                  onChange={(e) => applyDecisionPatch({ autoFixVariants: e.target.checked }, true)}
+                  onChange={(e) => applyDecisionPatch({ autoFixVariants: e.target.checked }, false)}
                 >
                   <span style={{ fontSize: adminFont.body }}>自动统一型号小变体</span>
                 </Checkbox>
                 <Checkbox
                   checked={Boolean(decisions.autoDeclareNew)}
                   disabled={busy}
-                  onChange={(e) => applyDecisionPatch({ autoDeclareNew: e.target.checked }, true)}
+                  onChange={(e) => applyDecisionPatch({ autoDeclareNew: e.target.checked }, false)}
                 >
                   <Tooltip title="勾选后，导入时将自动登记新国家（如 CN/中国区）、新平台（如京东）与新型号到对应基础表，无需逐条点确认">
                     <span style={{ fontSize: adminFont.body }}>自动登记新国家/平台/型号</span>
@@ -1209,12 +1231,15 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
                 )}
                 <Button
                   size="small"
+                  type={pendingDecisionCount > 0 ? 'primary' : 'default'}
                   icon={<ReloadOutlined />}
                   disabled={busy}
                   data-testid="cleaner-wb-reclean"
-                  onClick={() => void runPreview(file, decisions, false)}
+                  onClick={handleApplyPendingDecisions}
                 >
-                  重新清洗校验
+                  {pendingDecisionCount > 0
+                    ? `统一生效并重新清洗（${formatInt(pendingDecisionCount)}）`
+                    : '重新清洗校验'}
                 </Button>
               </div>
             </div>
@@ -1291,6 +1316,49 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
 
         {preview && (
           <>
+            {pendingDecisionCount > 0 && (
+              <div
+                role="status"
+                data-testid="cleaner-wb-pending-bar"
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: space.sm,
+                  padding: `${space.sm}px ${space.md}px`,
+                  background: selectSoft,
+                  border: `1px solid ${selectAccent}`,
+                  borderRadius: radius.control,
+                  fontSize: adminFont.body,
+                  color: selectSoftInk,
+                }}
+              >
+                <span className="tnum" style={{ fontWeight: 500 }}>
+                  已暂存 {formatInt(pendingDecisionCount)} 项清洗/差异处理（尚未重新解析，可全部处理完后一键生效）
+                </span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs }}>
+                  <Button
+                    size="small"
+                    disabled={busy}
+                    data-testid="cleaner-wb-discard-pending"
+                    onClick={handleDiscardPendingDecisions}
+                  >
+                    撤销暂存
+                  </Button>
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<ReloadOutlined />}
+                    disabled={busy}
+                    data-testid="cleaner-wb-apply-pending"
+                    onClick={handleApplyPendingDecisions}
+                  >
+                    统一生效并重新清洗（{formatInt(pendingDecisionCount)}）
+                  </Button>
+                </div>
+              </div>
+            )}
             {preview.sheetFallback && (
               <Alert
                 type="info"
@@ -1637,7 +1705,7 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
               {(preview.unresolvedCountries?.length ?? 0) > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={{ fontSize: adminFont.note, color: errorSoftInk }}>
-                    未识别国家映射（选定已有国家或声明为新国家后自动重新清洗对照）：
+                    未识别国家映射（可逐项选定已有国家或声明为新国家，全部处理完后统一点击「统一生效并重新清洗」）：
                   </div>
                   {(preview.unresolvedCountries ?? []).map((rawC) => {
                     const mappedCode = decisions.countryMap?.[rawC]?.code;
@@ -1690,26 +1758,43 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
 
               <EntityReconciliationCard
                 entityCheck={preview.entityCheck}
+                modelMap={decisions.modelMap}
+                confirmedNewProducts={decisions.confirmedNewProducts}
                 countryMap={decisions.countryMap}
                 newCountries={decisions.newCountries}
                 seriesMap={decisions.seriesMap}
                 confirmedNewPlatforms={decisions.confirmedNewPlatforms}
+                pendingCount={pendingDecisionCount}
+                onApplyPending={handleApplyPendingDecisions}
+                onDiscardPending={handleDiscardPendingDecisions}
                 busy={busy}
                 onAdoptSimilar={(sp: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate) => {
                   const mKey = `${sp.industry}|${sp.brand}|${sp.rawModel}`;
-                  const nextMap = { ...(decisions.modelMap ?? {}), [mKey]: { brand: cand.brand, model: cand.model } };
-                  const nextConfirmed = (decisions.confirmedNewProducts ?? []).filter((k) => k !== mKey);
-                  applyDecisionPatch({ modelMap: nextMap, confirmedNewProducts: nextConfirmed }, true);
+                  const curDec = decisionsRef.current;
+                  const nextMap = { ...(curDec.modelMap ?? {}), [mKey]: { brand: cand.brand, model: cand.model } };
+                  const nextConfirmed = (curDec.confirmedNewProducts ?? []).filter((k) => k !== mKey);
+                  applyDecisionPatch({ modelMap: nextMap, confirmedNewProducts: nextConfirmed }, false);
                 }}
                 onConfirmNewProduct={(sp: EntityCheckSimilarProduct, series: string) => {
                   const mKey = `${sp.industry}|${sp.brand}|${sp.rawModel}`;
-                  const nextConfirmed = Array.from(new Set([...(decisions.confirmedNewProducts ?? []), mKey]));
-                  const nextSeries = { ...(decisions.seriesMap ?? {}), [mKey]: series };
-                  const nextMap = { ...(decisions.modelMap ?? {}) };
+                  const curDec = decisionsRef.current;
+                  const nextConfirmed = Array.from(new Set([...(curDec.confirmedNewProducts ?? []), mKey]));
+                  const nextSeries = { ...(curDec.seriesMap ?? {}), [mKey]: series };
+                  const nextMap = { ...(curDec.modelMap ?? {}) };
                   delete nextMap[mKey];
-                  applyDecisionPatch({ modelMap: nextMap, confirmedNewProducts: nextConfirmed, seriesMap: nextSeries }, true);
+                  applyDecisionPatch({ modelMap: nextMap, confirmedNewProducts: nextConfirmed, seriesMap: nextSeries }, false);
                 }}
-                onSetSeries={(np: EntityCheckNewProduct, series: string, opts?: { skipPreview?: boolean }) => {
+                onUndoSimilarDecision={(sp: EntityCheckSimilarProduct) => {
+                  const mKey = `${sp.industry}|${sp.brand}|${sp.rawModel}`;
+                  const curDec = decisionsRef.current;
+                  const nextMap = { ...(curDec.modelMap ?? {}) };
+                  delete nextMap[mKey];
+                  const nextSeries = { ...(curDec.seriesMap ?? {}) };
+                  delete nextSeries[mKey];
+                  const nextConfirmed = (curDec.confirmedNewProducts ?? []).filter((k) => k !== mKey);
+                  applyDecisionPatch({ modelMap: nextMap, confirmedNewProducts: nextConfirmed, seriesMap: nextSeries }, false);
+                }}
+                onSetSeries={(np: EntityCheckNewProduct, series: string) => {
                   const mKey = `${np.industry}|${np.brand}|${np.model}`;
                   const curDec = decisionsRef.current;
                   const nextConfirmed = Array.from(new Set([...(curDec.confirmedNewProducts ?? []), mKey]));
@@ -1718,16 +1803,21 @@ export default function RawCleanerWorkbenchPage({ canEdit }: { canEdit: boolean 
                   else delete nextSeries[mKey];
                   const nextMap = { ...(curDec.modelMap ?? {}) };
                   delete nextMap[mKey];
-                  if (opts?.skipPreview) {
-                    skipDirtyRef.current = true;
-                  }
-                  applyDecisionPatch({ modelMap: nextMap, confirmedNewProducts: nextConfirmed, seriesMap: nextSeries }, !opts?.skipPreview);
+                  skipDirtyRef.current = true;
+                  applyDecisionPatch({ modelMap: nextMap, confirmedNewProducts: nextConfirmed, seriesMap: nextSeries }, false);
                 }}
                 onResolveCountry={(rawName, code, meta) => resolveCountryDecision(rawName, code, meta)}
                 onConfirmNewPlatform={(pf: EntityCheckNewPlatform) => {
                   const pk = `${pf.country}|${pf.platform}`;
-                  const nextPlats = Array.from(new Set([...(decisions.confirmedNewPlatforms ?? []), pk]));
-                  applyDecisionPatch({ confirmedNewPlatforms: nextPlats }, true);
+                  const curDec = decisionsRef.current;
+                  const nextPlats = Array.from(new Set([...(curDec.confirmedNewPlatforms ?? []), pk]));
+                  applyDecisionPatch({ confirmedNewPlatforms: nextPlats }, false);
+                }}
+                onUndoNewPlatform={(pf: EntityCheckNewPlatform) => {
+                  const pk = `${pf.country}|${pf.platform}`;
+                  const curDec = decisionsRef.current;
+                  const nextPlats = (curDec.confirmedNewPlatforms ?? []).filter((x) => x !== pk && x !== pf.platform);
+                  applyDecisionPatch({ confirmedNewPlatforms: nextPlats }, false);
                 }}
               />
             </section>

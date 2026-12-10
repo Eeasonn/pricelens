@@ -572,6 +572,36 @@ class RawCleanerUnitTest(unittest.TestCase):
         self.assertEqual(prev_50['cleanedSample'][0]['型号'], 'Pura 80')
         self.assertEqual(prev_50['entityCheck']['similarProducts'], [])
 
+    def test_parsed_sheet_cache_avoids_repeated_xlsx_parse(self):
+        """同一份原始全量表在不同 decisions 下重跑清洗时，复用内存解析缓存、不重复解压解析 xlsx。"""
+        from unittest.mock import patch
+        import raw_cleaner
+        import xlsx_io
+
+        raw_cleaner.clear_parsed_sheet_cache()
+        raw_bytes = _make_multisheet_xlsx([
+            ('全量数据', RAW_BILINGUAL_COLS, [
+                _raw_row(brand='HUAWEI', model='Huawei Pura 80', price='3520', store='CacheTestStore'),
+            ]),
+        ])
+        orig_read = xlsx_io.read_xlsx_rows
+        calls = {'n': 0}
+
+        def counted_read(*args, **kwargs):
+            calls['n'] += 1
+            return orig_read(*args, **kwargs)
+
+        with patch.object(xlsx_io, 'read_xlsx_rows', side_effect=counted_read):
+            r1 = raw_cleaner.clean_raw_upload(raw_bytes, self.store.tables, {})
+            r2 = raw_cleaner.clean_raw_upload(
+                raw_bytes,
+                self.store.tables,
+                {'modelMap': {'手机|HUAWEI|Huawei Pura 80': {'brand': 'HUAWEI', 'model': 'Pura 80'}}},
+            )
+        self.assertEqual(calls['n'], 1)
+        self.assertEqual(r1['totalRawRows'], 1)
+        self.assertEqual(r2['totalRawRows'], 1)
+
 
 class RawCleanerServerApiTest(unittest.TestCase):
     @classmethod
