@@ -28,6 +28,7 @@ export default function RecommendPopover({
   mode = 'auto',
   draft,
   recs,
+  sourceCount = 1,
   currency,
   industry,
   countryCode,
@@ -42,6 +43,8 @@ export default function RecommendPopover({
   mode?: 'auto' | 'hover';
   draft: Draft;
   recs: Recs;
+  /** 产出这些对标款的源产品个数（>1 时标题展示「已选 N 款对标」） */
+  sourceCount?: number;
   /** 显示币种：价格格与悬停提示里的金额跟着它走 */
   currency: 'usd' | 'local';
   industry: Industry;
@@ -147,19 +150,27 @@ export default function RecommendPopover({
         }}
       >
         <div style={{ height: 22, display: 'flex', alignItems: 'center', gap: 5, padding: '0 2px 0 4px' }} className="tnum">
-          <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: 600, color: color.ink, minWidth: 0 }}>
-            {modelNameOf(main.modelId)}
-          </span>
-          {configTextOf(main.romram) && (
-            <span
-              data-testid="recommend-main-config"
-              className="tnum"
-              style={{ ...NUM, fontSize: 11, lineHeight: '16px', fontWeight: 600, padding: '0 5px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}
-            >
-              {configTextOf(main.romram)}
+          {sourceCount > 1 ? (
+            <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: 600, color: color.ink, minWidth: 0 }}>
+              已选 {sourceCount} 款待加对标
             </span>
+          ) : (
+            <>
+              <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: 600, color: color.ink, minWidth: 0 }}>
+                {modelNameOf(main.modelId)}
+              </span>
+              {configTextOf(main.romram) && (
+                <span
+                  data-testid="recommend-main-config"
+                  className="tnum"
+                  style={{ ...NUM, fontSize: 11, lineHeight: '16px', fontWeight: 600, padding: '0 5px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}
+                >
+                  {configTextOf(main.romram)}
+                </span>
+              )}
+              <span style={{ fontSize: 12, fontWeight: 600, color: color.ink, flexShrink: 0 }}>对标</span>
+            </>
           )}
-          <span style={{ fontSize: 12, fontWeight: 600, color: color.ink, flexShrink: 0 }}>对标</span>
           {!isHover && (
             <button
               type="button"

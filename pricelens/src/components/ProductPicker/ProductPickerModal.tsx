@@ -21,15 +21,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { App, Checkbox, ConfigProvider, Input, Modal, Segmented, Select, Tooltip } from 'antd';
-import { CloseOutlined, LeftOutlined, PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
+import { CheckOutlined, CloseOutlined, LeftOutlined, PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
 import { INDUSTRY_LABELS, INDUSTRY_ORDER, industriesOfCountry } from '../../dataModel/scope';
 import { currentPricesByGroup } from '../../dataModel/tierPrice';
 import type { Industry } from '../../dataModel/types';
-import type { ColumnsLayout, MainProduct, PickerMode, ProductSelection } from '../../state/filtersTypes';
+import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
-import { brandOfModel, configTextOf, modelNameOf, ownBrand } from '../ProductCascader/tree';
+import { brandOfModel, configTextOf, filterProductTreeByTier, modelNameOf, ownBrand, searchProductTree } from '../ProductCascader/tree';
 import { filterBarTheme } from '../FilterBar';
 import { PANEL_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTreeData } from './pickerBits';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
@@ -41,20 +41,10 @@ import { groupsFromBenchmark } from '../../state/benchmark';
 import { columnsOf } from '../../chart/PriceTrend/columnsModel';
 import { selKey, selectionValidFor, tidyMains } from '../../state/mainSelection';
 import { useSlotUi } from './slotUi';
-import usePageViewState from '../../state/usePageViewState';
 import { clearMainsUndo, recordMainsChange } from './mainsUndo';
 import { getMainsUndo, mainsSignatureOf, undoMains } from './mainsUndoStore';
 import GroupCardList, { listCardsOf } from './GroupCardList';
-import FreePickerPanel, { type FreeTargetDisplay } from './FreePickerPanel';
-import {
-  freeSelectionsFromMains,
-  mainsFromFreeSelections,
-  readFreeModeSnapshot,
-  readGroupModeSnapshot,
-  saveFreeModeSnapshot,
-  saveGroupModeSnapshot,
-} from './freeSelection';
-import DisplayBasisSwitch, { displayBasisOf, type DisplayBasis } from './DisplayBasisSwitch';
+import { checkStateForTargets, picksForCompetitors, picksForOwn } from './freeSelection';
 import { cascadeFrameOf } from './ProductCascade';
 import TierBoardView, { COMP_PAGE_SIZE } from './TierBoardView';
 import { tierColumnBrands } from './tierBoard';
@@ -64,19 +54,14 @@ import { G, contentHeightOf } from './pickerGeometry';
 import {
   PRICE_REC_N,
   TIER_PRICE_TOLERANCE,
-  applyRecsToDraft,
   cardFromDraft,
   draftCount,
   draftOfCard,
   emptyDraft,
-  matrixKeysOf,
   priceMatches,
   promoteDraftMain,
   recsFor,
   swapDraftConfig,
-  toggleDraftComp,
-  toggleDraftProduct,
-  withDraftMain,
   type Draft,
   type Recs,
 } from './recommend';
@@ -107,29 +92,24 @@ export default function ProductPickerFlyout({
 }) {
   const { fullTree: flyTree } = useTreeData();
   const { state: filterState } = useFilters();
-  const { mergeView } = useSlotUi();
-  /** 特殊编辑状态（Eason 2026-12-01 深夜 57④）：按品牌分列时，整块浮窗带一圈淡蓝描边（合并开着时图是一张合并图，不算） */
-  const splitBasis = filterState.viewMode === 'columns' && !mergeView ? filterState.columns.groupBy : undefined;
-  /** 编辑态面板宽 = 最小宽 744 vs 四列内容宽（2026-12-01 深夜 Eason：下拉窗口各栏宽度自适应，不要显示不下） */
+  /** 编辑态面板宽 = 最小宽 980 vs 四列内容宽（2026-12-01 深夜 Eason：下拉窗口各栏宽度自适应，不要显示不下） */
   const panelW = useMemo(() => Math.max(G.panelW, cascadeFrameOf(flyTree, filterState.currency).total + 2 * G.panelPadX), [flyTree, filterState.currency]);
   const anchorRef = useRef<HTMLSpanElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [host, setHost] = useState<HTMLElement | null>(null);
-  /** 面板当前是列表态还是编辑态放在外壳：两态定宽规则不同（列表态随顶栏内容收缩，自由选品/编辑态用宽栏），落位要知道现在是哪一态 */
+  /** 面板当前是列表态还是编辑态放在外壳：两态定宽规则不同（列表态随内容收缩，编辑态用宽栏），落位要知道现在是哪一态 */
   const [view, setView] = useState<'list' | 'ws'>('list');
-  const [pickerMode, setPickerMode] = useState<PickerMode>(() => filterState.pickerMode ?? 'group');
   const [pos, setPos] = useState<{ left: number; top: number; maxH: number; contentH: number; width?: number } | null>(null);
   const didFocusRef = useRef(false);
   // 退场动画：open 变假先挂 .lpl-fade-out 播 140ms 淡出再卸载；减少动态效果时瞬时
   const [renderState, setRenderState] = useState<'closed' | 'open' | 'closing'>('closed');
   useEffect(() => {
     if (open) {
-      setPickerMode(filterState.pickerMode ?? 'group');
       setRenderState('open');
       return;
     }
     setRenderState((s) => (s === 'open' ? 'closing' : s));
-  }, [open, filterState.pickerMode]);
+  }, [open]);
   useEffect(() => {
     if (renderState !== 'closing') return;
     const t = window.setTimeout(() => setRenderState('closed'), prefersReducedMotion() ? 0 : PANEL_EXIT_MS);
@@ -288,30 +268,28 @@ export default function ProductPickerFlyout({
           role="dialog"
           aria-label="产业与产品"
           data-testid="product-picker-dropdown"
-          data-split-basis={splitBasis}
           tabIndex={-1}
           style={{
             position: 'fixed',
             left: pos?.left,
             top: pos?.top,
-            // 列表态（对标组）：宽 = 内容自适应（max-content），上限 760px / 100vw − 48；编辑态 / 自由选品：max(panelW, 四列内容宽 + 32)
-            width: view === 'list' && pickerMode !== 'free' ? 'max-content' : `min(${panelW}px, calc(100vw - 48px))`,
-            maxWidth: view === 'list' && pickerMode !== 'free' ? 'min(760px, calc(100vw - 48px))' : 'calc(100vw - 48px)',
-            minWidth: view === 'list' && pickerMode !== 'free' ? `min(${LIST_MIN_W}px, calc(100vw - 48px))` : undefined,
+            // 列表态：宽 = 内容自适应（max-content），上限 680px / 100vw − 48；编辑态：max(panelW, 四列内容宽 + 32)
+            width: view === 'list' ? 'max-content' : `min(${panelW}px, calc(100vw - 48px))`,
+            maxWidth: view === 'list' ? 'min(680px, calc(100vw - 48px))' : 'calc(100vw - 48px)',
+            minWidth: view === 'list' ? `min(${LIST_MIN_W}px, calc(100vw - 48px))` : undefined,
             maxHeight: pos?.maxH,
             overflowY: 'auto',
             overflowX: 'hidden',
             zIndex: PANEL_Z,
             background: color.canvas,
             borderRadius: radius.modal,
-            border: splitBasis ? '1px solid rgba(0, 112, 243, 0.45)' : `1px solid ${color.hairline}`,
-            boxShadow: splitBasis ? `0 0 0 3px rgba(0, 112, 243, 0.14), ${shadow.l5}` : shadow.l5,
+            border: `1px solid ${color.hairline}`,
+            boxShadow: shadow.l5,
             boxSizing: 'border-box',
             transformOrigin: 'top left',
           }}
         >
           <PickerPanel
-            open={open}
             contentH={pos?.contentH ?? G.contentH}
             onClose={handleDiscardClose}
             onCommitClose={handleCommitClose}
@@ -321,8 +299,6 @@ export default function ProductPickerFlyout({
             commitOnlyRef={commitOnlyRef}
             view={view}
             onViewChange={setView}
-            pickerMode={pickerMode}
-            onPickerModeChange={setPickerMode}
           />
         </div>,
         host,
@@ -338,7 +314,6 @@ interface SaveDialogState {
   allCards: MainProduct[];
   selectedIds: string[];
   nameDirty: boolean;
-  pickerMode?: PickerMode;
 }
 
 function SaveTemplateDialog({
@@ -395,17 +370,13 @@ function SaveTemplateDialog({
         </div>
       )}
       <div style={{ fontSize: 12, color: color.mute, marginBottom: 8 }}>
-        {dialog.pickerMode === 'free'
-          ? selectedCards.length === 0
-            ? '请至少勾选 1 款产品'
-            : `将保存所选 ${selectedCards.length} 款产品为自由选品模板`
-          : selectedCards.length === 0
-            ? '请至少勾选 1 个产品组'
-            : selectedCards.length > 1
-              ? `将保存所选 ${selectedCards.length} 组产品对为大模板`
-              : selectedCards[0]?.main
-                ? `将保存该组：${[modelNameOf(selectedCards[0].main.modelId), configTextOf(selectedCards[0].main.romram)].filter(Boolean).join(' ')}`
-                : '将保存该组'}
+        {selectedCards.length === 0
+          ? '请至少勾选 1 个产品组'
+          : selectedCards.length > 1
+            ? `将保存所选 ${selectedCards.length} 组产品对为大模板`
+            : selectedCards[0]?.main
+              ? `将保存该组：${[modelNameOf(selectedCards[0].main.modelId), configTextOf(selectedCards[0].main.romram)].filter(Boolean).join(' ')}`
+              : '将保存该组'}
       </div>
       <Input
         value={dialog.value}
@@ -425,9 +396,7 @@ function SaveTemplateDialog({
         <div data-testid="save-template-group-list" style={{ marginTop: 12, border: `1px solid ${color.hairline}`, borderRadius: radius.card, background: color.canvasSoft, padding: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, padding: '0 2px' }}>
             <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute }}>
-              {dialog.pickerMode === 'free'
-                ? `包含产品（已选 ${selectedCards.length} / ${dialog.allCards.length} 款）`
-                : `包含产品组（已选 ${selectedCards.length} / ${dialog.allCards.length} 组）`}
+              包含产品组（已选 {selectedCards.length} / {dialog.allCards.length} 组）
             </span>
             <span style={{ display: 'inline-flex', gap: 8 }}>
               {selectedCards.length < dialog.allCards.length && (
@@ -531,7 +500,7 @@ function Pager({ label, onPrev, onNext, prevDot, nextDot, ariaPrefix }: { label:
 function DraftChips({ draft, onRemove, onPromote }: { draft: Draft; onRemove: (sel: ProductSelection) => void; onPromote?: (sel: ProductSelection) => void }) {
   const main = draft.main;
   const comps = draft.comps;
-  if (!main && comps.length === 0) return <span style={{ fontSize: 12, color: color.mute }}>尚未选择 · 先选 1 个主关注品</span>;
+  if (!main && comps.length === 0) return <span style={{ fontSize: 12, color: color.mute }}>尚未选择 · 勾选任意产品或点快捷全选</span>;
   const MAX_COMPS = 2;
   const chipNode = (s: ProductSelection, isMainChip: boolean) => {
     const brand = brandOfModel(s.modelId);
@@ -621,7 +590,6 @@ const FOOTER_BTN: React.CSSProperties = { height: 28, padding: '0 12px', border:
 const FOOTER_PRIMARY: React.CSSProperties = { ...FOOTER_BTN, border: `1px solid ${color.ink}`, background: color.ink, color: color.onPrimary, fontWeight: 600 };
 
 export function PickerPanel({
-  open = true,
   contentH,
   onClose,
   onCommitClose,
@@ -631,10 +599,7 @@ export function PickerPanel({
   commitOnlyRef,
   view,
   onViewChange,
-  pickerMode: pickerModeProp,
-  onPickerModeChange,
 }: {
-  open?: boolean;
   contentH: number;
   onClose: () => void;
   onCommitClose?: () => void;
@@ -645,24 +610,11 @@ export function PickerPanel({
   /** 列表 / 编辑态（状态在外壳 ProductPickerFlyout：两态定宽规则不同） */
   view: 'list' | 'ws';
   onViewChange: (v: 'list' | 'ws') => void;
-  pickerMode?: PickerMode;
-  onPickerModeChange?: (m: PickerMode) => void;
 }) {
   const { state, actions } = useFilters();
-  const [localPickerMode, setLocalPickerMode] = useState<PickerMode>(() => state.pickerMode ?? 'group');
-  const pickerMode: PickerMode = pickerModeProp ?? localPickerMode;
-  const setPickerMode = onPickerModeChange ?? setLocalPickerMode;
   const configVersion = useConfigVersion();
-  const { fullTree, romramByKey } = useTreeData();
-  const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView, setMergeView } = useSlotUi();
-  const initialDisplayRef = useRef({ viewMode: state.viewMode, mergeView, columnsLayout: state.columns.layout });
-  const prevOpenRef = useRef(open);
-  useEffect(() => {
-    if (open && !prevOpenRef.current) {
-      initialDisplayRef.current = { viewMode: state.viewMode, mergeView, columnsLayout: state.columns.layout };
-    }
-    prevOpenRef.current = open;
-  }, [open, state.viewMode, mergeView, state.columns.layout]);
+  const { fullTree } = useTreeData();
+  const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView } = useSlotUi();
   const industry = state.industry;
   const countryCode = state.countryCode;
   const isAdmin = canEditConfig();
@@ -681,42 +633,10 @@ export function PickerPanel({
   const hasPendingChanges = stagedMainsSig !== liveMainsSig;
   const mains = stagedMains;
 
-  // ---- 自由选品暂存态（纯手动平权多选，与对标组互不干扰）----
-  const [freeSelected, setFreeSelected] = useState<ProductSelection[]>(() =>
-    (state.pickerMode ?? 'group') === 'free'
-      ? freeSelectionsFromMains(liveMains)
-      : (readFreeModeSnapshot(countryCode, industry) ?? freeSelectionsFromMains(liveMains)),
-  );
-  const [freeDisplay, setFreeDisplay] = useState<FreeTargetDisplay>(() => (mergeView ? 'merge' : 'brand'));
-  const [freeLayout, setFreeLayout] = useState<ColumnsLayout>(() =>
-    state.columns.layout === 'placement' ? 'placement' : 'trend',
-  );
-
-  const handleSwitchPickerMode = (nextMode: PickerMode): void => {
-    if (nextMode === pickerMode) return;
-    if (nextMode === 'free') {
-      saveGroupModeSnapshot(countryCode, industry, stagedMains);
-      const savedFree = readFreeModeSnapshot(countryCode, industry);
-      setFreeSelected(savedFree ?? freeSelectionsFromMains(stagedMains));
-      setFreeDisplay(mergeView ? 'merge' : 'brand');
-      setFreeLayout(state.columns.layout === 'placement' ? 'placement' : 'trend');
-      setView('list');
-      setRecMode(null);
-      setPickerMode('free');
-    } else {
-      saveFreeModeSnapshot(countryCode, industry, freeSelected);
-      const savedGroup = readGroupModeSnapshot(countryCode, industry);
-      if (savedGroup) setStagedMains(savedGroup);
-      setView('list');
-      setRecMode(null);
-      setPickerMode('group');
-    }
-  };
-
   // ---- 视图状态（列表 / 编辑在外壳；setView 只是传入函数的别名）----
   const setView = onViewChange;
   const [target, setTarget] = useState<string | 'new' | null>(null);
-  /** 添加产品组的方式：单选（一个主品 + 手挑竞品）/ 多选（单品牌多主品，自动带出）——Eason 2026-12-01 深夜 */
+  /** 添加产品组的方式：单选（自由平权勾选成一组）/ 多选（单品牌多主品，各自成组） */
   const [addKind, setAddKind] = useState<'single' | 'multi'>('single');
   const addKindRef = useRef<'single' | 'multi'>('single');
   const [mode, setMode] = useState<Mode>('tier');
@@ -725,20 +645,17 @@ export function PickerPanel({
   const [sort, setSort] = useState<'price' | 'name'>('price');
   const [tier, setTier] = useState('');
   const tol = TIER_PRICE_TOLERANCE;
-  /** 每一列的品牌（第 1 列 = 主关注品列；非华为时华为自动置于第 2 列） */
+  /** 每一列的品牌（第 1 列默认我司；非华为时华为自动置于第 2 列） */
   const [colBrands, setColBrands] = useState<string[]>(() => tierColumnBrands(fullTree.map((b) => b.key), ownBrand(), ownBrand()));
   const [compPage, setCompPage] = useState(0);
   const [compPageSeq, setCompPageSeq] = useState(0);
-  /** 顶栏「竞品对标矩阵 · 自动」：默认关闭 = 每次点选我司主品时动画弹出对标浮窗确认；勾选 = 自动带出不弹浮窗 */
-  const [autoBring, setAutoBring] = usePageViewState<boolean>('picker.autoBring', () => false);
   /** 新建产品组时多选的主品（每个各成一组）；草稿里的主品 = 当前编辑竞品的那一个 */
   const [pendingMains, setPendingMains] = useState<ProductSelection[]>([]);
   /** 多选添加：「暂无竞品配置」的主品点了「按价格相近」→ 该主品的竞品改用价格相近的前几个品牌（Eason 12-01 深夜第四轮） */
   const [priceFallback, setPriceFallback] = useState<ReadonlySet<string>>(() => new Set());
   /** 多选添加：每张对标推荐卡内被用户取消勾选的竞品键集（mainKey → excluded compKeys[]） */
   const [multiExcluded, setMultiExcluded] = useState<Record<string, string[]>>({});
-  const [recMode, setRecMode] = useState<'auto' | 'hover' | null>(null);
-  const recOpen = recMode !== null;
+  const [recHoverOpen, setRecHoverOpen] = useState(false);
   const suppressRecHoverRef = useRef(false);
   const panelBodyRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
@@ -762,23 +679,46 @@ export function PickerPanel({
     if (scopeSeenRef.current === key) return;
     scopeSeenRef.current = key;
     setView('list');
-    setRecMode(null);
+    setRecHoverOpen(false);
     setStagedMains(liveMains);
-    setFreeSelected(
-      (state.pickerMode ?? 'group') === 'free'
-        ? freeSelectionsFromMains(liveMains)
-        : (readFreeModeSnapshot(countryCode, industry) ?? freeSelectionsFromMains(liveMains)),
-    );
     clearMainsUndo();
-  }, [industry, countryCode, liveMains, state.pickerMode]);
+  }, [industry, countryCode, liveMains]);
 
   const multiMain = target === 'new' && addKind === 'multi';
   const effectiveMode: Mode = multiMain ? 'tier' : mode;
   const recCtx = useMemo(() => ({ industry, countryCode, byGroup }), [industry, countryCode, byGroup]);
-  const recs = useMemo<Recs>(() => recsFor(draft, tol, recCtx), [draft, tol, recCtx]);
+  const baseRecs = useMemo<Recs>(() => recsFor(draft, tol, recCtx), [draft, tol, recCtx]);
+  const allDraftSels = useMemo(
+    () => [draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null),
+    [draft.main, draft.comps],
+  );
+  const draftKeySet = useMemo(() => new Set(allDraftSels.map(selKey)), [allDraftSels]);
+  /** 汇总当前草稿内「全部已选产品」的未加入对标竞品（不再局限于 draft.main，按 selKey 去重） */
+  const draftBench = useMemo(() => {
+    const seen = new Set<string>();
+    const allMatrix: ProductSelection[] = [];
+    let sourceCount = 0;
+    for (const sel of allDraftSels) {
+      const bench = groupsFromBenchmark([sel], countryCode);
+      const missingForSel = bench.filter((b) => !draftKeySet.has(selKey(b)));
+      if (missingForSel.length > 0) sourceCount += 1;
+      for (const b of bench) {
+        const bk = selKey(b);
+        if (seen.has(bk)) continue;
+        seen.add(bk);
+        allMatrix.push(b);
+      }
+    }
+    const missing = allMatrix.filter((b) => !draftKeySet.has(selKey(b)));
+    return { allMatrix, missing, sourceCount };
+  }, [allDraftSels, draftKeySet, countryCode]);
+  const footerRecs = useMemo<Recs>(
+    () => ({ ...baseRecs, matrix: draftBench.missing }),
+    [baseRecs, draftBench.missing],
+  );
   useEffect(() => {
-    if (recOpen && recs.matrix.length === 0) setRecMode(null);
-  }, [recOpen, recs.matrix.length]);
+    if (recHoverOpen && draftBench.missing.length === 0) setRecHoverOpen(false);
+  }, [recHoverOpen, draftBench.missing.length]);
   const measurePopoverAnchor = (
     btn: HTMLButtonElement | null,
     setAnchor: React.Dispatch<React.SetStateAction<{ left: number; caretLeft: number; bottomOffset: number }>>,
@@ -802,37 +742,32 @@ export function PickerPanel({
     );
   };
   useLayoutEffect(() => {
-    if (!recOpen || view !== 'ws' || multiMain || !draft.main || recs.matrix.length === 0) return;
+    if (!recHoverOpen || view !== 'ws' || multiMain || !draft.main || draftBench.missing.length === 0) return;
     const measure = () => measurePopoverAnchor(recTriggerRef.current, setRecAnchor);
     measure();
     window.addEventListener('resize', measure);
     return () => window.removeEventListener('resize', measure);
-  }, [recOpen, recMode, view, multiMain, effectiveMode, draft.main, recs.matrix.length]);
-  const matrixModelIds = useMemo(() => new Set(recs.matrix.map((sel) => sel.modelId)), [recs.matrix]);
+  }, [recHoverOpen, view, multiMain, effectiveMode, draft.main, draftBench.missing.length]);
+  const matrixModelIds = useMemo(() => new Set(draftBench.allMatrix.map((sel) => sel.modelId)), [draftBench.allMatrix]);
   const matrixByModelId = useMemo(() => {
     const map = new Map<string, ProductSelection>();
-    for (const sel of recs.matrix) if (!map.has(sel.modelId)) map.set(sel.modelId, sel);
+    for (const sel of draftBench.allMatrix) if (!map.has(sel.modelId)) map.set(sel.modelId, sel);
     return map;
-  }, [recs.matrix]);
-  const matrixSelKeys = useMemo(() => new Set(recs.matrix.map(selKey)), [recs.matrix]);
+  }, [draftBench.allMatrix]);
+  const matrixSelKeys = useMemo(() => new Set(draftBench.allMatrix.map(selKey)), [draftBench.allMatrix]);
   const compBrandsOrder = colBrands.slice(1);
-  const pagerHintPrev = !!(draft.main && !(target === 'new' && addKind === 'multi')) && compBrandsOrder.slice(0, compPage * COMP_PAGE_SIZE).some((b) => recs.matrix.some((s) => brandOfModel(s.modelId) === b));
-  const pagerHintNext = !!(draft.main && !(target === 'new' && addKind === 'multi')) && compBrandsOrder.slice((compPage + 1) * COMP_PAGE_SIZE).some((b) => recs.matrix.some((s) => brandOfModel(s.modelId) === b));
+  const pagerHintPrev = !!(allDraftSels.length > 0 && !multiMain) && compBrandsOrder.slice(0, compPage * COMP_PAGE_SIZE).some((b) => draftBench.missing.some((s) => brandOfModel(s.modelId) === b));
+  const pagerHintNext = !!(allDraftSels.length > 0 && !multiMain) && compBrandsOrder.slice((compPage + 1) * COMP_PAGE_SIZE).some((b) => draftBench.missing.some((s) => brandOfModel(s.modelId) === b));
 
-  // 点击面板内其它空白区域 / 列表行外收起自动弹出的对标浮窗（切规格胶囊、浮窗自身与底栏按钮除外）
-  useEffect(() => {
-    if (recMode !== 'auto') return;
-    const onDocMouseDown = (e: MouseEvent): void => {
-      const t = e.target instanceof Element ? e.target : null;
-      if (!t) return;
-      if (t.closest('[data-testid="recommend-popover"]')) return;
-      if (recTriggerRef.current?.contains(t)) return;
-      if (t.closest('[data-testid="tier-board-config-chip"], [data-testid="tier-board-config-trigger"], .ant-popover')) return;
-      setRecMode(null);
-    };
-    document.addEventListener('mousedown', onDocMouseDown);
-    return () => document.removeEventListener('mousedown', onDocMouseDown);
-  }, [recMode]);
+  /** 编辑态「全选我司 / 全选竞品」目标池（跟随当前搜索 / 档位筛选，每型号 1 个主力配置防炸图） */
+  const wsScopedTree = useMemo(() => {
+    const byTier = effectiveMode === 'product' && tier ? filterProductTreeByTier(fullTree, tier, countryCode) : fullTree;
+    return searchProductTree(byTier, q);
+  }, [fullTree, effectiveMode, tier, countryCode, q]);
+  const ownTargets = useMemo(() => picksForOwn(wsScopedTree, 'primary', countryCode, industry), [wsScopedTree, countryCode, industry]);
+  const compTargets = useMemo(() => picksForCompetitors(wsScopedTree, 'primary', countryCode, industry), [wsScopedTree, countryCode, industry]);
+  const ownCheckState = useMemo(() => checkStateForTargets(draftKeySet, ownTargets), [draftKeySet, ownTargets]);
+  const compCheckState = useMemo(() => checkStateForTargets(draftKeySet, compTargets), [draftKeySet, compTargets]);
 
   // ⌘Z：撤销上一步选品写入（与撤销条同一入口）。读最新的暂存选品与口径来判定条目是否仍有效
   //（8 秒内、期间没被别处改过）——失效则什么都不写，不拿旧快照覆盖（审计 D-19）
@@ -909,29 +844,26 @@ export function PickerPanel({
     if (draft.main && selKey(draft.main) === mainKey) setDraft(multiDraftOf(mainSel, priceFallback, nextMap));
   };
   const pendingMainsSet = useMemo(() => new Set(pendingMains.map(selKey)), [pendingMains]);
-  // ---- 列表态：卡片随「显示」档重排（产品组 / 合并 = 每组一卡；品牌 = 分列图同一依据的小卡片）----
-  const basisValue: DisplayBasis = displayBasisOf(state, mergeView);
+  // ---- 列表态：始终展示可编辑的产品组卡，与看板默认「产品组」呈现拉齐（底部「品牌 / 合并」只作数据归类视图切换）----
   const brandOrder = useMemo(() => fullTree.map((b) => b.key), [fullTree]);
-  const cards = useMemo(() => listCardsOf(mains, basisValue, { industry, countryCode, brandOrder }), [mains, basisValue, industry, countryCode, brandOrder]);
-  // 2026-12-04 Eason：列表不再分页（原每页 3 组 + 顶行翻页器，含审计修复 D-22 的页码回落）——
-  // 全部卡片渲染在同一张列表里，上下滑动查看更多
+  const cards = useMemo(() => listCardsOf(mains, 'compare', { industry, countryCode, brandOrder }), [mains, industry, countryCode, brandOrder]);
 
-  // Esc 分层：弹窗 → 对标浮框 → 编辑态返回列表 → 关浮窗（外壳处理）
+  // Esc 分层：弹窗 → 悬停浮框 → 编辑态返回列表 → 关浮窗（外壳处理）
   useEffect(() => {
-    if (view !== 'ws' && !recOpen) return;
+    if (view !== 'ws' && !recHoverOpen) return;
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape' || innerLayerOpen()) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (recOpen) {
-        setRecMode(null);
+      if (recHoverOpen) {
+        setRecHoverOpen(false);
       } else if (view === 'ws') {
         setView('list');
       }
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [view, recOpen]);
+  }, [view, recHoverOpen]);
 
   // activeId 同步（原 GroupSlotStrip 职责）：图位 = 已生效的产品组 / 品牌投影，失效时回落到目标组或首组
   //（合并开着时图是一张合并图、列表是产品组卡，按已生效产品组投影）
@@ -964,7 +896,7 @@ export function PickerPanel({
     setTier('');
     setCompPage(0);
     setCompPageSeq(0);
-    setRecMode(null);
+    setRecHoverOpen(false);
     setPriceFallback(new Set());
     setMultiExcluded({});
     if (card) {
@@ -999,28 +931,8 @@ export function PickerPanel({
       setCompPageSeq((n) => n + 1);
     }
   };
-  /** 统一的主品变更对标矩阵联动：autoBring 开启时直接带入并标记采纳；否则仅在存在未在草稿中的对标款时弹出确认浮窗 */
-  const maybeTriggerBenchmarkRecommend = (nextDraft: Draft): Draft => {
-    if (!nextDraft.main) {
-      setRecMode(null);
-      return nextDraft;
-    }
-    const newMatrix = groupsFromBenchmark([nextDraft.main], countryCode);
-    if (newMatrix.length === 0) {
-      setRecMode(null);
-      return nextDraft;
-    }
-    if (autoBring) {
-      setRecMode(null);
-      return applyRecsToDraft(nextDraft, newMatrix, new Set());
-    }
-    const hadAllNew = newMatrix.every((m) => nextDraft.comps.some((c) => selKey(c) === selKey(m)));
-    setRecMode(hadAllNew ? null : 'auto');
-    return nextDraft;
-  };
-
   const promoteMainInDraft = (sel: ProductSelection): void => {
-    const next = maybeTriggerBenchmarkRecommend(promoteDraftMain(draft, sel));
+    const next = promoteDraftMain(draft, sel);
     setDraft(next);
     const mainBrand = brandOfModel(sel.modelId);
     if (effectiveMode === 'tier' && !multiMain) {
@@ -1035,18 +947,7 @@ export function PickerPanel({
     setCompPage(0);
   };
 
-  // ---- 编辑态动作 ----
-  const pickMain = (sel: ProductSelection): void => {
-    if (draft.main && selKey(draft.main) === selKey(sel)) return;
-    if (multiMain) {
-      // 多选：当前主品的草稿整份换成它自己的带出，不从上一个主品的草稿演变（2026-12-04 审计修复 D-20）
-      setDraft(multiDraftOf(sel, priceFallback));
-      setPendingMains((list) => (list.some((m) => selKey(m) === selKey(sel)) ? list : [...list, { ...sel }]));
-      return;
-    }
-    const r = withDraftMain(draft, sel, countryCode);
-    setDraft(maybeTriggerBenchmarkRecommend(r.draft));
-  };
+  // ---- 编辑态动作（主视觉牵引到纯手动平权勾选；每个有对标的产品保留一键带出对标竞品的权利） ----
   /** 多选主品模式下勾 / 取消一个主品 */
   const toggleMain = (sel: ProductSelection): void => {
     const has = pendingMains.some((m) => selKey(m) === selKey(sel));
@@ -1056,13 +957,14 @@ export function PickerPanel({
       if (draft.main && selKey(draft.main) === selKey(sel)) {
         // 取消的是当前主品：退到最近勾选的另一个，没有就清空。递补的主品同样只带自己的竞品（D-20）
         setDraft(rest.length ? multiDraftOf(rest[rest.length - 1], priceFallback) : emptyDraft());
-        setRecMode(null);
+        setRecHoverOpen(false);
       }
       return;
     }
-    pickMain(sel);
+    setDraft(multiDraftOf(sel, priceFallback));
+    setPendingMains((list) => (list.some((m) => selKey(m) === selKey(sel)) ? list : [...list, { ...sel }]));
   };
-  /** 层级多选（品牌 / 系列 / 型号勾选框）：编辑 = 进当前组的对比区；新建 = 每个配置各成一组主品 */
+  /** 纯手动批量勾选 / 取消（品牌全选 / 档位全选 / 全选我司 / 全选竞品 / 级联品牌·系列·型号勾选） */
   const toggleMany = (sels: ProductSelection[], add: boolean): void => {
     const keys = new Set(sels.map(selKey));
     if (!add) {
@@ -1071,93 +973,125 @@ export function PickerPanel({
         setPendingMains(rest);
         if (draft.main && keys.has(selKey(draft.main))) {
           setDraft(rest.length ? multiDraftOf(rest[rest.length - 1], priceFallback) : emptyDraft());
-          setRecMode(null);
+          setRecHoverOpen(false);
         }
-      } else {
-        const nextComps = draft.comps.filter((c) => !keys.has(selKey(c)));
-        if (draft.main && keys.has(selKey(draft.main))) {
-          const nextMain = nextComps[0] ?? null;
-          if (!nextMain) {
-            setDraft(emptyDraft());
-            setRecMode(null);
-          } else {
-            const r = withDraftMain({ ...draft, comps: nextComps }, nextMain, countryCode);
-            setDraft(maybeTriggerBenchmarkRecommend(r.draft));
-          }
-        } else {
-          setDraft((d) => {
-            const comps = d.comps.filter((c) => !keys.has(selKey(c)));
-            return { ...d, comps };
-          });
-        }
+        return;
       }
+      setDraft((d) => {
+        const remainComps = d.comps.filter((c) => !keys.has(selKey(c)));
+        if (d.main && keys.has(selKey(d.main))) {
+          const [nextMain, ...rest] = remainComps;
+          if (!nextMain) return emptyDraft();
+          const nextSrc: Draft['src'] = {};
+          for (const c of rest) nextSrc[selKey(c)] = d.src[selKey(c)] ?? 'manual';
+          return { main: nextMain, comps: rest, src: nextSrc };
+        }
+        const nextSrc: Draft['src'] = {};
+        for (const c of remainComps) nextSrc[selKey(c)] = d.src[selKey(c)] ?? 'manual';
+        return { ...d, comps: remainComps, src: nextSrc };
+      });
       return;
     }
     if (multiMain) {
-      // 只允许当前列的单个品牌（Eason：单品类单品牌多选）
+      // 只允许当前列的单个品牌（单品类单品牌多选）
       const allowed = sels.filter((sel) => brandOfModel(sel.modelId) === colBrands[0]);
       if (!allowed.length) return;
       const added = allowed.filter((sel) => !pendingMains.some((m) => selKey(m) === selKey(sel)));
       setPendingMains((list) => [...list, ...added.map((sel) => ({ ...sel }))]);
-      // 当前主品 = 最后一个勾选的；草稿 = 它自己的带出（各组带各自的：价格相近 > 模板 > 对标矩阵）
       setDraft(multiDraftOf(allowed[allowed.length - 1], priceFallback));
-      setRecMode(null);
+      setRecHoverOpen(false);
       return;
     }
-    const dedup = (items: readonly ProductSelection[], init: readonly (ProductSelection | null)[]): ProductSelection[] => {
-      const seen = new Set(init.filter((x): x is ProductSelection => x != null).map(selKey));
-      const out: ProductSelection[] = [];
-      for (const item of items) {
+    setDraft((d) => {
+      const seen = new Set([d.main, ...d.comps].filter((x): x is ProductSelection => x != null).map(selKey));
+      const fresh: ProductSelection[] = [];
+      for (const item of sels) {
         const k = selKey(item);
         if (seen.has(k)) continue;
         seen.add(k);
-        out.push(item);
+        fresh.push({ ...item });
       }
-      return out;
-    };
-    if (!draft.main) {
-      if (!sels.length) return;
-      pickMain(sels[0]);
-      if (sels.length > 1) {
-        setDraft((d) => ({ ...d, comps: [...d.comps, ...dedup(sels.slice(1), [d.main, sels[0], ...d.comps])] }));
-      }
-      return;
-    }
-    setDraft((d) => ({ ...d, comps: [...d.comps, ...dedup(sels, [d.main, ...d.comps])] }));
+      if (!fresh.length) return d;
+      const main = d.main ?? fresh[0];
+      const addedComps = d.main ? fresh : fresh.slice(1);
+      const nextComps = [...d.comps, ...addedComps];
+      const nextSrc: Draft['src'] = { ...d.src };
+      for (const c of addedComps) nextSrc[selKey(c)] = 'manual';
+      return { ...d, main, comps: nextComps, src: nextSrc };
+    });
   };
-  const toggleComp = (sel: ProductSelection): void => {
-    const removingMain = !!draft.main && selKey(draft.main) === selKey(sel);
-    const next = toggleDraftComp(draft, sel, countryCode);
-    if (removingMain) {
-      setDraft(maybeTriggerBenchmarkRecommend(next));
-      if (next.main && effectiveMode === 'tier' && !multiMain) {
-        const mainBrand = brandOfModel(next.main.modelId);
-        setColBrands(tierColumnBrands(fullTree.map((b) => b.key), mainBrand, ownBrand()));
-        setCompPage(0);
-        setCompPageSeq((n) => n + 1);
-      }
-      return;
-    }
-    setDraft(next);
-  };
+  /** 纯手动平权勾选 / 取消单个产品（所有列平权；取消首项时顺位递补、不误删同组其余已选项） */
   const toggleProduct = (sel: ProductSelection): void => {
-    if (!draft.main) {
-      pickMain(sel);
-      return;
-    }
-    toggleComp(sel);
+    const k = selKey(sel);
+    setDraft((d) => {
+      if (d.main && selKey(d.main) === k) {
+        const [nextMain, ...rest] = d.comps;
+        if (!nextMain) return emptyDraft();
+        const nextSrc: Draft['src'] = {};
+        for (const c of rest) nextSrc[selKey(c)] = d.src[selKey(c)] ?? 'manual';
+        return { main: nextMain, comps: rest, src: nextSrc };
+      }
+      if (d.comps.some((c) => selKey(c) === k)) {
+        const nextComps = d.comps.filter((c) => selKey(c) !== k);
+        const nextSrc = { ...d.src };
+        delete nextSrc[k];
+        return { ...d, comps: nextComps, src: nextSrc };
+      }
+      if (!d.main) {
+        return { main: { ...sel }, comps: [], src: {} };
+      }
+      const nextComps = [...d.comps, { ...sel }];
+      return { ...d, comps: nextComps, src: { ...d.src, [k]: 'manual' } };
+    });
   };
-  /** 已选行换配置。多选模式下勾选清单才是写入依据，要连清单一起换（2026-12-04 审计修复：此前只改草稿，
-   *  清单里还是旧配置，添加出来的组仍是旧配置）；当前主品的草稿随之按新配置重算，「按价格相近」跟着主品走 */
+  /** 为任意产品一键带入对标竞品（确保源产品已勾，并把未加入的对标竞品作为纯手动勾选并入当前组，同型号原地升级配置） */
+  const mergeBenchmarksIntoDraft = (d: Draft, benchSels: readonly ProductSelection[], sourceSel?: ProductSelection): Draft => {
+    let main = d.main;
+    const comps = [...d.comps];
+    const src: Draft['src'] = { ...d.src };
+    if (sourceSel) {
+      const sk = selKey(sourceSel);
+      if (!main) {
+        main = { ...sourceSel };
+      } else if (selKey(main) !== sk && !comps.some((c) => selKey(c) === sk)) {
+        comps.push({ ...sourceSel });
+        src[sk] = 'manual';
+      }
+    }
+    const mainKey = main ? selKey(main) : null;
+    for (const b of benchSels) {
+      const bk = selKey(b);
+      if ((mainKey && bk === mainKey) || comps.some((c) => selKey(c) === bk)) continue;
+      const sameIdx = comps.findIndex((c) => c.modelId === b.modelId);
+      if (sameIdx >= 0) {
+        const oldKey = selKey(comps[sameIdx]);
+        delete src[oldKey];
+        comps[sameIdx] = { ...b };
+      } else {
+        comps.push({ ...b });
+      }
+      src[bk] = 'manual';
+    }
+    return { ...d, main, comps, src };
+  };
+  const bringBenchmarksFor = (sourceSel: ProductSelection, benchSels: ProductSelection[]): void => {
+    setDraft((d) => mergeBenchmarksIntoDraft(d, benchSels, sourceSel));
+  };
+  const applyFooterBenchmarks = (items: ProductSelection[]): void => {
+    setDraft((d) => mergeBenchmarksIntoDraft(d, items));
+    setRecHoverOpen(false);
+  };
+  /** 已选行换配置（保留次要属性；纯手动模型下换配置只就地更新该产品规格，不误删同组其余已选产品） */
   const swapConfig = (from: ProductSelection, to: ProductSelection): void => {
     if (!multiMain) {
-      const isMain = !!draft.main && selKey(draft.main) === selKey(from);
-      const swapped = swapDraftConfig(draft, from, to, countryCode);
-      if (isMain && selKey(from) !== selKey(swapped.main ?? to)) {
-        setDraft(maybeTriggerBenchmarkRecommend(swapped));
-      } else {
-        setDraft(swapped);
-      }
+      setDraft((d) => {
+        const manualSrc: Draft['src'] = { ...d.src };
+        for (const c of d.comps) {
+          const ck = selKey(c);
+          if (!manualSrc[ck]) manualSrc[ck] = 'manual';
+        }
+        return swapDraftConfig({ ...d, src: manualSrc, matrixKeys: [] }, from, to, countryCode);
+      });
       return;
     }
     const fromKey = selKey(from);
@@ -1175,19 +1109,18 @@ export function PickerPanel({
     if (multiExcluded[fromKey]) setMultiExcluded(nextExcl);
     if (draft.main && selKey(draft.main) === fromKey) setDraft(multiDraftOf(to, fallback, nextExcl));
   };
-  const applyRecs = (items: ProductSelection[]): void => {
-    setDraft((d) => applyRecsToDraft(d, items, new Set()));
-    setRecMode(null);
-  };
   const buildWorkspaceAppliedMains = (baseMains: MainProduct[]): { nextMains: MainProduct[]; undoLabel: string; revealed: boolean; nextTargetId?: string } | null => {
     const currentMain = draft.main;
     if (!currentMain) return null;
     const card = target === 'new' ? null : (baseMains.find((c) => c.id === target) ?? targetCard);
+    const manualDraft: Draft = { ...draft, acceptedMatrix: false, matrixKeys: [] };
     if (target === 'new') {
-      // 多选主品：每个各成一组；当前主品用草稿（含手动挑的竞品），其余各组只带各自的对标矩阵 / 模板 / 价格相近（扣除卡内取消勾选的）
-      const mainsToCreate = pendingMains.length ? pendingMains : [currentMain];
+      // 多选主品：每个各成一组；单组新建：纯手动按当前草稿落组（auto: false，不复活已删竞品）
+      const mainsToCreate = multiMain && pendingMains.length ? pendingMains : [currentMain];
       const groups = mainsToCreate.map((sel): MainProduct | null => {
-        if (selKey(sel) === selKey(currentMain)) return cardFromDraft(null, draft, countryCode, { autoBring });
+        if (!multiMain || selKey(sel) === selKey(currentMain)) {
+          return cardFromDraft(null, multiMain ? draft : manualDraft, countryCode, { autoBring: false });
+        }
         const { comps: rawComps, viaPrice } = compsForMulti(sel);
         const comps = filterMultiComps(selKey(sel), rawComps);
         const fromBenchmark = !viaPrice && templateCardOf(sel) == null && rawComps.length > 0;
@@ -1197,7 +1130,7 @@ export function PickerPanel({
           src: viaPrice ? Object.fromEntries(comps.map((c) => [selKey(c), 'tier' as const])) : {},
           ...(fromBenchmark ? { matrixKeys: comps.map(selKey), acceptedMatrix: true } : {}),
         };
-        return cardFromDraft(null, d, countryCode, { autoBring: autoBring || fromBenchmark });
+        return cardFromDraft(null, d, countryCode, { autoBring: fromBenchmark });
       }).filter((g): g is MainProduct => g != null);
       if (!groups.length) return null;
       const nextMains = tidyMains([...baseMains, ...groups]);
@@ -1205,7 +1138,7 @@ export function PickerPanel({
       return { nextMains, undoLabel, revealed: true };
     }
     if (card) {
-      const updated = cardFromDraft(card, draft, countryCode, { autoBring });
+      const updated = cardFromDraft(card, manualDraft, countryCode, { autoBring: false });
       if (!updated) return null;
       const nextMains = baseMains.map((c) => (c.id === card.id ? updated : c));
       return { nextMains, undoLabel: `已更新 ${modelNameOf(currentMain.modelId)}`, revealed: false, nextTargetId: updated.id };
@@ -1221,34 +1154,10 @@ export function PickerPanel({
     if (res.revealed) setRevealSeq((n) => n + 1);
     if (res.nextTargetId) setTargetGroupId(res.nextTargetId);
     setView('list');
-    setRecMode(null);
+    setRecHoverOpen(false);
   };
   const finishCommitClose = onCommitClose ?? onClose;
-  const commitFreeSelection = (): void => {
-    const nextMains = mainsFromFreeSelections(freeSelected);
-    saveFreeModeSnapshot(countryCode, industry, freeSelected);
-    const nextSig = mainsSignatureOf(nextMains);
-    const needModeUpdate = (state.pickerMode ?? 'group') !== 'free';
-    const nextViewMode = freeDisplay === 'merge' ? 'compare' : 'columns';
-    const nextColumns = freeDisplay === 'merge' ? state.columns : { ...state.columns, groupBy: 'brand' as const, layout: freeLayout };
-    const viewChanged = state.viewMode !== nextViewMode || state.columns.layout !== nextColumns.layout;
-    if (nextSig !== liveMainsSig || needModeUpdate || viewChanged) {
-      prevLiveMainsSigRef.current = nextSig;
-      setStagedMains(nextMains);
-      actions.set({
-        mains: nextMains,
-        pickerMode: 'free',
-        viewMode: nextViewMode,
-        columns: nextColumns,
-      });
-    }
-    setMergeView(freeDisplay === 'merge');
-  };
   const commitMains = (includeWorkspaceDraft: boolean): void => {
-    if (pickerMode === 'free') {
-      commitFreeSelection();
-      return;
-    }
     let finalMains = stagedMains;
     const scope = { countryCode, industry };
     if (includeWorkspaceDraft && view === 'ws') {
@@ -1259,13 +1168,12 @@ export function PickerPanel({
         if (res.nextTargetId) setTargetGroupId(res.nextTargetId);
       }
     }
-    saveGroupModeSnapshot(countryCode, industry, finalMains);
     const finalSig = mainsSignatureOf(finalMains);
-    const modeChanged = (state.pickerMode ?? 'group') !== 'group';
-    if (finalSig !== liveMainsSig || modeChanged) {
+    const modeReset = (state.pickerMode ?? 'group') !== 'group';
+    if (finalSig !== liveMainsSig || modeReset) {
       prevLiveMainsSigRef.current = finalSig;
       setStagedMains(finalMains);
-      if (modeChanged) {
+      if (modeReset) {
         actions.set({ mains: finalMains, pickerMode: 'group' });
       } else {
         actions.setMains(finalMains);
@@ -1276,22 +1184,10 @@ export function PickerPanel({
     commitMains(false);
     finishCommitClose();
   };
-  const handleFreeApply = (): void => {
-    commitFreeSelection();
-    finishCommitClose();
-  };
   const handleDiscardClose = (): void => {
     if (hasPendingChanges) {
       setStagedMains(liveMains);
       clearMainsUndo();
-    }
-    setFreeSelected(freeSelectionsFromMains(liveMains));
-    setPickerMode(state.pickerMode ?? 'group');
-    if (state.viewMode !== initialDisplayRef.current.viewMode) {
-      actions.setViewMode(initialDisplayRef.current.viewMode);
-    }
-    if (mergeView !== initialDisplayRef.current.mergeView) {
-      setMergeView(initialDisplayRef.current.mergeView);
     }
     onClose();
   };
@@ -1316,25 +1212,21 @@ export function PickerPanel({
     setPendingMains([]);
     setPriceFallback(new Set());
     setMultiExcluded({});
-    setRecMode(null);
+    setRecHoverOpen(false);
   };
-
-  // 分图依据：切换逻辑在 DisplayBasisSwitch（选品浮窗顶行 / 主图左上角 / 分列视图左上角三处同一份状态）
 
   // 存为模板（支持单组或勾选多组存成大模板）
   const saveCombos = readCombosSnapshot(industry);
-  const openSaveDialog = (initialCards: MainProduct[], dialogMode: PickerMode = 'group'): void => {
+  const openSaveDialog = (initialCards: MainProduct[]): void => {
     if (!initialCards.length) return;
-    const allCards = dialogMode === 'free' ? initialCards : mains;
     const selectedIds = initialCards.map((c) => c.id);
     const sig = comboSignature(initialCards);
     const existing = readCombosOf(industry).find((x) => comboSignature(x.cards) === sig);
     setSaveDialog({
       value: existing ? existing.label : defaultTemplateName(initialCards),
-      allCards,
+      allCards: mains,
       selectedIds,
       nameDirty: false,
-      pickerMode: dialogMode,
     });
   };
   const { message } = App.useApp();
@@ -1370,16 +1262,14 @@ export function PickerPanel({
     const entry: StoredCombo = {
       label: name,
       cards: selectedCards.map((c) => ({ ...c, compares: c.compares.map((x) => ({ ...x })) })),
-      ...(saveDialog.pickerMode === 'free' ? { pickerMode: 'free' as const } : {}),
     };
     writeCombosOf(industry, (idx >= 0 ? curCombos.map((c, i) => (i === idx ? entry : c)) : [entry, ...curCombos]).slice(0, TEMPLATE_CAP));
     message.success(`${idx >= 0 ? '已更新模板' : '已存为模板'}「${name}」`);
     setSaveDialog(null);
   };
 
-  // 2026-12-01 深夜 Eason：编辑产品组时顶栏不显示——此时切换没有意义；
-  // 2026-12-10 策略 1：列表态与自由选品共用顶栏（产业 + 对标组|自由选品；竞品对标矩阵开关与显示仅在对标组显示）
-  const header = (view === 'list' || pickerMode === 'free') && (
+  // 列表态顶栏精简为「产业切换 + 关闭」（显示视图「产品组 | 品牌 | 合并」只在图表工具栏保留；编辑态不显示顶栏）
+  const header = view === 'list' && (
     <div data-testid="view-switch-row" style={{ boxSizing: 'border-box', height: G.headerH, display: 'flex', alignItems: 'center', gap: 12, padding: `0 12px 0 ${G.panelPadX}px`, borderBottom: `1px solid ${color.hairline}`, position: 'relative', flexShrink: 0 }}>
       <ConfigProvider theme={filterBarTheme}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, overflowX: 'auto', scrollbarWidth: 'none' }}>
@@ -1389,9 +1279,7 @@ export function PickerPanel({
             onChange={(v) => {
               const nextInd = v as Industry;
               if (nextInd === industry) return;
-              if (pickerMode === 'free') {
-                saveFreeModeSnapshot(countryCode, industry, freeSelected);
-              } else if (hasPendingChanges) {
+              if (hasPendingChanges) {
                 prevLiveMainsSigRef.current = stagedMainsSig;
                 actions.setMains(stagedMains);
               }
@@ -1400,30 +1288,6 @@ export function PickerPanel({
             options={industryOptions}
             size="small"
           />
-          <span aria-hidden style={{ width: 1, height: 14, background: color.hairline, flexShrink: 0 }} />
-          <Segmented
-            aria-label="选品模式"
-            data-testid="picker-mode-switch"
-            value={pickerMode}
-            onChange={(v) => handleSwitchPickerMode(v as PickerMode)}
-            options={[
-              { value: 'group', label: '对标组' },
-              { value: 'free', label: '自由选品' },
-            ]}
-            size="small"
-          />
-          {pickerMode === 'group' && (
-            <>
-              <span aria-hidden style={{ width: 1, height: 14, background: color.hairline, flexShrink: 0 }} />
-              <DisplayBasisSwitch testId="slot-basis-switch" mainsCount={stagedMains.length} />
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                <span style={{ fontSize: 12, color: color.mute }}>竞品对标矩阵</span>
-                <Checkbox checked={autoBring} onChange={(e) => setAutoBring(e.target.checked)} data-testid="auto-bring">
-                  <span style={{ fontSize: 12, color: color.body }}>自动</span>
-                </Checkbox>
-              </span>
-            </>
-          )}
         </div>
         <span style={{ flex: 1 }} />
         <button type="button" aria-label="关闭产业与产品" title="关闭（Esc）" className="lpl-pk-ghost" onClick={handleDiscardClose} style={{ width: 28, height: 28, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0, padding: 0 }}>
@@ -1433,34 +1297,29 @@ export function PickerPanel({
     </div>
   );
 
-  const switchToGroupEdit = (): void => {
-    setMergeView(false);
-    actions.setViewMode('compare');
-    setActiveId(targetGroupId ?? liveMains[0]?.id ?? null);
-  };
+  const quickPickBtnStyle = (stateVal: 'none' | 'indeterminate' | 'checked', disabled: boolean): React.CSSProperties => ({
+    height: 24,
+    padding: '0 8px',
+    borderRadius: radius.control,
+    border: `1px solid ${stateVal === 'checked' ? selectAccent : color.hairline}`,
+    background: stateVal === 'checked' ? selectSoft : color.canvas,
+    color: stateVal === 'checked' ? selectSoftInk : color.body,
+    font: 'inherit',
+    fontSize: 11.5,
+    fontWeight: stateVal === 'checked' ? 600 : 500,
+    cursor: disabled ? 'not-allowed' : 'pointer',
+    opacity: disabled ? 0.45 : 1,
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    whiteSpace: 'nowrap',
+    flexShrink: 0,
+  });
 
-  const body = pickerMode === 'free' ? (
-    <FreePickerPanel
-      fullTree={fullTree}
-      romramByKey={romramByKey}
-      countryCode={countryCode}
-      industry={industry}
-      currency={state.currency}
-      contentH={contentH}
-      selected={freeSelected}
-      onChangeSelected={setFreeSelected}
-      targetDisplay={freeDisplay}
-      onChangeTargetDisplay={setFreeDisplay}
-      targetLayout={freeLayout}
-      onChangeTargetLayout={setFreeLayout}
-      onApply={handleFreeApply}
-      onCancel={handleDiscardClose}
-      onSaveTemplate={() => openSaveDialog(mainsFromFreeSelections(freeSelected), 'free')}
-    />
-  ) : view === 'list' ? (
+  const body = view === 'list' ? (
     <GroupCardList
       cards={cards}
-      basis={basisValue}
+      basis="compare"
       mains={stagedMains}
       onChangeMains={setStagedMains}
       onApply={handleListApply}
@@ -1470,8 +1329,6 @@ export function PickerPanel({
       onCreateGroup={openCreate}
       onSaveTemplate={(card) => openSaveDialog([card])}
       onSaveAllTemplate={() => openSaveDialog(stagedMains)}
-      onSwitchToGroup={switchToGroupEdit}
-      onSwitchToFree={() => handleSwitchPickerMode('free')}
     />
   ) : (
     <>
@@ -1505,16 +1362,16 @@ export function PickerPanel({
         <span aria-hidden style={{ width: 1, height: 16, background: color.hairline, flexShrink: 0 }} />
         <strong data-testid="picker-title" style={{ fontSize: 12, fontWeight: 600, color: color.ink, flexShrink: 0 }}>{multiMain ? '添加产品组 · 多选' : target === 'new' ? '新建产品组' : '编辑产品组'}</strong>
         {!multiMain && (
-          <DraftChips draft={draft} onPromote={promoteMainInDraft} onRemove={(sel) => { if (draft.main && selKey(draft.main) === selKey(sel)) toggleProduct(sel); else toggleComp(sel); }} />
+          <DraftChips draft={draft} onPromote={promoteMainInDraft} onRemove={toggleProduct} />
         )}
         <button type="button" aria-label="关闭产业与产品" title="关闭（Esc）" className="lpl-pk-ghost" onClick={handleDiscardClose} style={{ width: 28, height: 28, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0, padding: 0, marginLeft: 'auto' }}>
           <CloseOutlined aria-hidden style={{ fontSize: 13 }} />
         </button>
       </div>
       {/* 工具行 */}
-      <div data-testid="selector-toolbar" style={{ height: G.toolbarH, display: 'flex', alignItems: 'center', gap: 12, padding: `0 ${G.panelPadX}px`, position: 'relative', flexShrink: 0, overflowX: 'auto', scrollbarWidth: 'none', boxSizing: 'border-box' }}>
+      <div data-testid="selector-toolbar" style={{ height: G.toolbarH, display: 'flex', alignItems: 'center', gap: 10, padding: `0 ${G.panelPadX}px`, position: 'relative', flexShrink: 0, overflowX: 'auto', scrollbarWidth: 'none', boxSizing: 'border-box' }}>
         {!multiMain && (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
             <span style={{ fontSize: 12, color: color.mute }}>筛选方式</span>
             <Segmented
               size="small"
@@ -1522,16 +1379,51 @@ export function PickerPanel({
               value={effectiveMode}
               onChange={(v) => switchMode(v as Mode)}
               options={[
-                { label: <span title="按档位浏览并快速勾选型号对比">按档位</span>, value: 'tier' },
-                { label: <span title="自由多选（支持选多款同品牌产品），首项为主品，可在上方切换">按产品</span>, value: 'product' },
+                { label: <span title="按档位列平权多选，支持按品牌 / 按档位全选，任意产品可一键带出对标">按档位</span>, value: 'tier' },
+                { label: <span title="按品牌 → 系列 → 型号 → 配置级联自由多选，任意产品可一键带出对标">按产品</span>, value: 'product' },
               ]}
             />
           </span>
         )}
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <span style={{ fontSize: 12, color: color.mute }}>排序方式</span>
           <Segmented size="small" aria-label="排序方式" value={sort} onChange={(v) => setSort(v as 'price' | 'name')} options={[{ label: '价格', value: 'price' }, { label: '名称', value: 'name' }]} />
         </span>
+        {!multiMain && (
+          <>
+            <span aria-hidden style={{ width: 1, height: 14, background: color.hairline, flexShrink: 0 }} />
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <Tooltip title={ownTargets.length ? `${ownCheckState === 'checked' ? '取消全选' : '全选'}我司产品（每型号 1 个主力配置，共 ${ownTargets.length} 款）` : '当前范围无我司产品'} mouseEnterDelay={0.35}>
+                <button
+                  type="button"
+                  data-testid="ws-pick-own"
+                  data-state={ownCheckState}
+                  disabled={ownTargets.length === 0}
+                  onClick={() => toggleMany(ownTargets, ownCheckState !== 'checked')}
+                  className={ownCheckState === 'checked' ? undefined : 'lpl-pk-ghost'}
+                  style={quickPickBtnStyle(ownCheckState, ownTargets.length === 0)}
+                >
+                  {ownCheckState === 'checked' && <CheckOutlined aria-hidden style={{ fontSize: 10 }} />}
+                  <span>全选我司</span>
+                </button>
+              </Tooltip>
+              <Tooltip title={compTargets.length ? `${compCheckState === 'checked' ? '取消全选' : '全选'}竞品产品（每型号 1 个主力配置，共 ${compTargets.length} 款）` : '当前范围无竞品产品'} mouseEnterDelay={0.35}>
+                <button
+                  type="button"
+                  data-testid="ws-pick-comp"
+                  data-state={compCheckState}
+                  disabled={compTargets.length === 0}
+                  onClick={() => toggleMany(compTargets, compCheckState !== 'checked')}
+                  className={compCheckState === 'checked' ? undefined : 'lpl-pk-ghost'}
+                  style={quickPickBtnStyle(compCheckState, compTargets.length === 0)}
+                >
+                  {compCheckState === 'checked' && <CheckOutlined aria-hidden style={{ fontSize: 10 }} />}
+                  <span>全选竞品</span>
+                </button>
+              </Tooltip>
+            </span>
+          </>
+        )}
         <Input
           allowClear
           size="small"
@@ -1540,7 +1432,7 @@ export function PickerPanel({
           aria-label="搜索型号"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          style={multiMain ? { flex: '1 1 200px', minWidth: 0, maxWidth: 360 } : { flex: '1 1 150px', minWidth: 0 }}
+          style={multiMain ? { flex: '1 1 200px', minWidth: 0, maxWidth: 360 } : { flex: '1 1 120px', minWidth: 96 }}
         />
         {!multiMain && (
           <div style={{ width: G.rightSlotW, flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
@@ -1580,9 +1472,10 @@ export function PickerPanel({
             query={q}
             sort={sort}
             height={contentH}
-            onPickMain={pickMain}
             onToggleMain={toggleMain}
-            onToggleComp={toggleComp}
+            onToggleComp={toggleProduct}
+            onToggleMany={toggleMany}
+            onBringBenchmarks={bringBenchmarksFor}
             onSwapConfig={swapConfig}
             onAssignBrand={multiMain ? (_i, brand) => assignBrandMulti(brand) : assignBrand}
             onCompPageChange={setCompPage}
@@ -1624,6 +1517,7 @@ export function PickerPanel({
             matrixModelIds={matrixModelIds}
             onToggle={toggleProduct}
             onToggleMany={toggleMany}
+            onBringBenchmarks={bringBenchmarksFor}
             onClearSearch={() => { setQ(''); setTier(''); }}
             frame={cascadeFrame}
           />
@@ -1638,7 +1532,7 @@ export function PickerPanel({
             <span>已选 <b style={{ color: color.ink, fontWeight: 600 }}>{count}</b> 款</span>
           )}
         </span>
-        {!multiMain && draft.main && recs.matrix.length > 0 && (() => {
+        {!multiMain && draft.main && draftBench.missing.length > 0 && (() => {
           const toggleBtnStyle = (active: boolean): React.CSSProperties => ({
             ...FOOTER_BTN,
             padding: '0 10px',
@@ -1658,42 +1552,43 @@ export function PickerPanel({
                 ref={recTriggerRef}
                 type="button"
                 data-testid="picker-rec-toggle"
-                aria-expanded={recOpen}
+                aria-expanded={recHoverOpen}
                 aria-haspopup="dialog"
-                aria-label={`一键加入 ${recs.matrix.length} 款对标竞品`}
-                className={recOpen ? undefined : 'lpl-pk-ghost'}
+                aria-label={`一键加入 ${draftBench.missing.length} 款对标竞品`}
+                className={recHoverOpen ? undefined : 'lpl-pk-ghost'}
                 onClick={() => {
                   suppressRecHoverRef.current = true;
-                  applyRecs([...recs.matrix]);
+                  applyFooterBenchmarks([...draftBench.missing]);
                 }}
                 onMouseEnter={() => {
                   if (suppressRecHoverRef.current) return;
-                  setRecMode((cur) => (cur === 'auto' ? cur : 'hover'));
+                  setRecHoverOpen(true);
                 }}
                 onMouseLeave={() => {
                   suppressRecHoverRef.current = false;
-                  setRecMode((cur) => (cur === 'hover' ? null : cur));
+                  setRecHoverOpen(false);
                 }}
-                style={toggleBtnStyle(recOpen)}
+                style={toggleBtnStyle(recHoverOpen)}
               >
                 <PlusOutlined aria-hidden style={{ fontSize: 10 }} />
-                <span>加入对标<span className="tnum" style={{ ...NUM, marginLeft: 3 }}>({recs.matrix.length})</span></span>
+                <span>加入对标<span className="tnum" style={{ ...NUM, marginLeft: 3 }}>({draftBench.missing.length})</span></span>
               </button>
             </span>
           );
         })()}
         <span style={{ flex: '1 1 8px' }} />
         <button type="button" data-testid="picker-clear" onClick={clearDraft} disabled={multiMain ? pendingMains.length === 0 : !count} className="lpl-pk-ghost" style={{ ...FOOTER_BTN, opacity: multiMain ? (pendingMains.length ? 1 : 0.5) : count ? 1 : 0.5, cursor: multiMain ? (pendingMains.length ? 'pointer' : 'not-allowed') : count ? 'pointer' : 'not-allowed' }}>清空</button>
-        <button type="button" data-testid="picker-apply" onClick={apply} disabled={!draft.main} title={draft.main ? undefined : '先选 1 个主关注品'} className={draft.main ? 'lpl-pk-primary' : undefined} style={{ ...FOOTER_PRIMARY, opacity: draft.main ? 1 : 0.5, cursor: draft.main ? 'pointer' : 'not-allowed' }}>
+        <button type="button" data-testid="picker-apply" onClick={apply} disabled={!draft.main} title={draft.main ? undefined : '先勾选至少 1 款产品'} className={draft.main ? 'lpl-pk-primary' : undefined} style={{ ...FOOTER_PRIMARY, opacity: draft.main ? 1 : 0.5, cursor: draft.main ? 'pointer' : 'not-allowed' }}>
           {target === 'new' ? (pendingMains.length > 1 ? `添加 ${pendingMains.length} 个产品组` : '添加产品组') : '应用产品组'}
         </button>
       </div>
-      {recMode && draft.main && !multiMain && recs.matrix.length > 0 && (
+      {recHoverOpen && draft.main && !multiMain && draftBench.missing.length > 0 && (
         <RecommendPopover
           key={selKey(draft.main)}
-          mode={recMode}
+          mode="hover"
           draft={draft}
-          recs={recs}
+          recs={footerRecs}
+          sourceCount={draftBench.sourceCount}
           currency={state.currency}
           industry={industry}
           countryCode={countryCode}
@@ -1701,8 +1596,8 @@ export function PickerPanel({
           anchorLeft={recAnchor.left}
           caretLeft={recAnchor.caretLeft}
           bottomOffset={recAnchor.bottomOffset}
-          onApply={applyRecs}
-          onClose={() => { setRecMode(null); }}
+          onApply={applyFooterBenchmarks}
+          onClose={() => { setRecHoverOpen(false); }}
         />
       )}
     </>

@@ -120,7 +120,7 @@ describe('buildTierBoard / bandsOf', () => {
 describe('TierBoardView 组件', () => {
   const renderBoard = (draft: Draft, extra: Partial<Parameters<typeof TierBoardView>[0]> = {}) => {
     const { byGroup, fullTree, brands } = ctx();
-    const handlers = { onPickMain: vi.fn(), onToggleComp: vi.fn(), onSwapConfig: vi.fn(), onAssignBrand: vi.fn(), onClearSearch: vi.fn() };
+    const handlers = { onToggleComp: vi.fn(), onToggleMany: vi.fn(), onBringBenchmarks: vi.fn(), onSwapConfig: vi.fn(), onAssignBrand: vi.fn(), onClearSearch: vi.fn() };
     render(
       <FiltersProvider>
         <TierBoardView
@@ -135,8 +135,9 @@ describe('TierBoardView 组件', () => {
           query=""
           sort="price"
           height={G.contentH}
-          onPickMain={handlers.onPickMain}
           onToggleComp={handlers.onToggleComp}
+          onToggleMany={handlers.onToggleMany}
+          onBringBenchmarks={handlers.onBringBenchmarks}
           onSwapConfig={handlers.onSwapConfig}
           onAssignBrand={handlers.onAssignBrand}
           onClearSearch={handlers.onClearSearch}
@@ -147,27 +148,30 @@ describe('TierBoardView 组件', () => {
     return handlers;
   };
 
-  it('主列固定最左（单选 radio），竞品列全在横向轨上（勾选框，一屏两列）；每列都能换品牌；档位分界线跨列对齐（同档位同高、少的留空）；栏头无说明文字；未选行不显示配置 chip，价格在右', () => {
+  it('全列平权多选（均为 checkbox、无 radio）；第 1 列与竞品列栏头都带按品牌全选；档位分界线跨列对齐且带按档位全选；未选行不显示配置 chip，价格在右', () => {
     renderBoard(emptyDraft());
     const board = screen.getByTestId('tier-board');
     const cols = within(board).getAllByTestId('tier-col');
     expect(cols.length).toBeGreaterThanOrEqual(3);
-    expect(within(cols[0]).getAllByRole('radio').length).toBeGreaterThan(0);
+    expect(within(cols[0]).queryByRole('radio')).toBeNull();
+    expect(within(cols[0]).getAllByRole('checkbox').length).toBeGreaterThan(0);
     const track = within(board).getByTestId('tier-comp-track');
     expect(track.contains(cols[0])).toBe(false);
     expect(cols.slice(1).every((col) => track.contains(col))).toBe(true);
     expect(within(cols[1]).queryByRole('radio')).toBeNull();
     expect(within(cols[1]).getAllByRole('checkbox').length).toBeGreaterThan(0);
-    // 仅主列支持品牌切换；竞品列只静态展示品牌，不提供切换下拉
+    // 每列栏头均提供按品牌全选；仅第 1 列支持切换列品牌
     const heads = within(board).getAllByTestId('tier-col-head');
     expect(heads.length).toBe(cols.length);
+    for (const h of heads) expect(within(h).getByTestId('tier-col-select-all')).toBeTruthy();
     expect(within(heads[0]).getByRole('button', { name: /点击切换/ })).toBeTruthy();
     for (const compHead of heads.slice(1)) {
       expect(within(compHead).queryByRole('button', { name: /点击切换/ })).toBeNull();
       expect(within(compHead).getByTestId('tier-comp-brand')).toBeTruthy();
     }
-    // 每列都按同一档位序列排（2026-12-02 Eason：档位分界线跨列对齐——1000+ / 800~1000 的位置每列都一样）；
-    // 段内有型号的段落至少 1 行；某列在该档位没有型号的段落留空（高度仍按各列最大行数占位），每段第一行是档位小标
+    // 第 1 列档位头提供跨品牌按档位全选按钮
+    expect(within(cols[0]).getAllByTestId('tier-band-select-all').length).toBeGreaterThan(0);
+    // 每列都按同一档位序列排；同一档位在所有列高度相同
     const bandSeqs = cols.map((col) => within(col).getAllByTestId('tier-section').map((sec) => sec.getAttribute('data-band')));
     expect(bandSeqs.every((seq) => seq.join('|') === bandSeqs[0].join('|'))).toBe(true);
     const heightsByBand = new Map<string, Set<string>>();
@@ -179,24 +183,22 @@ describe('TierBoardView 组件', () => {
         set.add(section.style.height);
         heightsByBand.set(band, set);
         const rowsHere = within(section).queryAllByTestId('tier-row').length;
-        if (rowsHere === 0) expect(within(section).queryByTestId('tier-board-config-chip')).toBeNull(); // 留空的段里什么都没有
+        if (rowsHere === 0) expect(within(section).queryByTestId('tier-board-config-chip')).toBeNull();
       }
     }
-    expect([...heightsByBand.values()].every((set) => set.size === 1)).toBe(true); // 同一档位在所有列高度相同
-    // 栏头不再写「主关注品 · 单选」「竞品 · 多选」，只在竞品列有已选时写「已选 N」
+    expect([...heightsByBand.values()].every((set) => set.size === 1)).toBe(true);
     expect(heads[0].textContent).not.toMatch(/单选|多选/);
     expect(heads[1].textContent ?? '').not.toMatch(/竞品 · 多选/);
     expect(within(board).queryByTestId('tier-board-config-chip')).toBeNull();
     const price = within(cols[1]).getAllByTestId('tier-row-price')[0];
     expect(price.style.textAlign).toBe('right');
     expect(price.style.fontSize).toBe('11px');
-    // 价格格 = 最小宽 40 + 不折行（2026-12-04 审计修复 D-23：不再定宽，本币价与「暂无价格」都单行完整）
     expect(price.style.minWidth).toBe('40px');
     expect(price.style.width).toBe('');
     expect(price.style.whiteSpace).toBe('nowrap');
   });
 
-  it('点第 1 列行 → onPickMain(该行显示配置)；点后 2 列行 → onToggleComp；已选行出现配置 chip（多配置型号）', () => {
+  it('点第 1 列与后 2 列均触发 onToggleComp；点品牌全选 / 档位全选触发 onToggleMany；已选行出现配置 chip', () => {
     const { models, brands } = ctx();
     const mainModel = models.find((m) => m.brand === brands[0])!;
     const draft: Draft = { main: { ...mainModel.configs[0].sel }, comps: [], src: {} };
@@ -205,11 +207,18 @@ describe('TierBoardView 组件', () => {
     const cols = within(board).getAllByTestId('tier-col');
     const other = within(cols[0]).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') !== 'true')!;
     fireEvent.click(other);
-    expect(h.onPickMain).toHaveBeenCalledTimes(1);
+    expect(h.onToggleComp).toHaveBeenCalledTimes(1);
     const comp = within(cols[1]).getAllByTestId('tier-row')[0];
     fireEvent.click(comp);
-    expect(h.onToggleComp).toHaveBeenCalledTimes(1);
-    // 已选主品行：多配置型号才有 tier-board-config-chip
+    expect(h.onToggleComp).toHaveBeenCalledTimes(2);
+    // 点第 2 列品牌全选 → 触发 onToggleMany
+    const compBrandSelectAll = within(within(board).getAllByTestId('tier-col-head')[1]).getByTestId('tier-col-select-all');
+    fireEvent.click(compBrandSelectAll);
+    expect(h.onToggleMany).toHaveBeenCalledTimes(1);
+    // 点第 1 列首档位全选 → 触发 onToggleMany
+    fireEvent.click(within(cols[0]).getAllByTestId('tier-band-select-all')[0]);
+    expect(h.onToggleMany).toHaveBeenCalledTimes(2);
+    // 已选行：多配置型号才有 tier-board-config-chip
     const selectedRow = within(cols[0]).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
     if (mainModel.configs.length > 1) expect(within(selectedRow).getByTestId('tier-board-config-chip')).toBeTruthy();
     else expect(within(selectedRow).queryByTestId('tier-board-config-chip')).toBeNull();

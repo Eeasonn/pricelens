@@ -21,9 +21,10 @@ import { CheckOutlined, CloseOutlined, DownOutlined, LockOutlined, PlusOutlined,
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import type { Industry } from '../../dataModel/types';
+import { groupsFromBenchmark } from '../../state/benchmark';
 import { remapSelection, selKey, withGroupSelections } from '../../state/mainSelection';
 import { groupNodesByModel, syncGroupSpecs, useSpecSync } from '../../state/specSync';
-import { color, font, formatPrice, radius, selectSoftInk } from '../../theme/tokens';
+import { color, font, formatPrice, radius, selectSoft, selectSoftInk } from '../../theme/tokens';
 import TemplateRow from './TemplateRow';
 import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, configTextOf, defaultColorSkuIds, modelNameOf, referencePriceOf, type ModelNode } from '../ProductCascader/tree';
@@ -181,6 +182,29 @@ export function GroupRow({
   const canDelete = !readOnly && !!deletable;
   const specLabel = configTextOf(sel.romram);
   const colorText = readOnly ? colorLabelOf(node, sel.skuIds) : '';
+  const groupKeys = new Set(selections().map(selKey));
+  const missingBench = readOnly
+    ? []
+    : groupsFromBenchmark([sel], state.countryCode).filter((b) => !groupKeys.has(selKey(b)));
+  const bringBench = (): void => {
+    if (!missingBench.length) return;
+    const nextSels = [...selections(), ...missingBench];
+    const nextMains = currentMains.map((item) => {
+      if (item.id !== card.id) return item;
+      const updated = withGroupSelections(item, nextSels, state.countryCode);
+      return { ...updated, auto: false };
+    });
+    recordMainsChange(
+      `已为 ${modelNameOf(sel.modelId)} 带入 ${missingBench.length} 款对标竞品`,
+      currentMains,
+      nextMains,
+      { countryCode: state.countryCode, industry: state.industry },
+    );
+    applyMains(nextMains);
+  };
+  const benchTip = missingBench.length > 0
+    ? `一键带入对标竞品：${missingBench.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、')}`
+    : '';
   return (
     <div
       data-testid="product-group-row"
@@ -247,6 +271,37 @@ export function GroupRow({
         </>
       ) : (
         <>
+          {missingBench.length > 0 && (
+            <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+              <button
+                type="button"
+                data-testid="group-row-bring-bench"
+                aria-label={`为 ${modelNameOf(sel.modelId)} 带入 ${missingBench.length} 款对标竞品`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  bringBench();
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  height: 18,
+                  padding: '0 6px',
+                  borderRadius: radius.pill,
+                  border: `1px solid ${EDITABLE_BORDER}`,
+                  background: selectSoft,
+                  color: selectSoftInk,
+                  font: 'inherit',
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                + 对标 {missingBench.length}
+              </button>
+            </Tooltip>
+          )}
           <span onClick={stop} onKeyDown={stop} style={{ display: 'inline-flex', flexShrink: 0, minWidth: 0 }}>
             <ConfigChip
               sel={sel}
@@ -405,7 +460,6 @@ export default function GroupCardList({
   onSaveTemplate,
   onSaveAllTemplate,
   onSwitchToGroup,
-  onSwitchToFree,
 }: {
   /** listCardsOf 产出（全部卡片，已按当前显示依据排好；全量渲染，列表上下滚动） */
   cards: ListCard[];
@@ -427,8 +481,6 @@ export default function GroupCardList({
   onSaveAllTemplate?: () => void;
   /** 品牌 / 合并只读视图下点击「去产品组编辑」切回产品组模式 */
   onSwitchToGroup?: () => void;
-  /** 品牌 / 合并只读视图下点击「切到自由选品」直接进入纯手动多选 */
-  onSwitchToFree?: () => void;
 }) {
   const { state, actions } = useFilters();
   const currentMains = mains ?? state.mains;
@@ -479,30 +531,7 @@ export default function GroupCardList({
       去产品组编辑
     </button>
   );
-  const switchToFreeBtn = onSwitchToFree && (
-    <button
-      type="button"
-      data-testid="picker-switch-to-free"
-      onClick={onSwitchToFree}
-      style={{
-        height: 26,
-        padding: '0 10px',
-        borderRadius: radius.control,
-        border: `1px solid ${color.ink}`,
-        background: color.ink,
-        color: color.onPrimary,
-        font: 'inherit',
-        fontSize: 12,
-        fontWeight: 600,
-        cursor: 'pointer',
-        whiteSpace: 'nowrap',
-        flexShrink: 0,
-      }}
-    >
-      切到自由选品
-    </button>
-  );
-  // 列表区按内容自适应撑宽，上限由 ProductPickerFlyout（760px / 100vw - 48）控制；长规格不再被提前截断
+  // 列表区按内容自适应撑宽，上限由 ProductPickerFlyout（680px / 100vw - 48）控制；长规格不再被提前截断
   return (
     <div data-testid="group-card-list" style={{ padding: `8px ${G.panelPadX}px ${G.panelPadX}px`, display: 'flex', flexDirection: 'column', gap: 8 }}>
       {!readOnly && <TemplateRow mains={currentMains} onChangeMains={applyMains} onSaveCurrent={currentMains.length > 0 ? onSaveAllTemplate : undefined} />}
@@ -511,9 +540,8 @@ export default function GroupCardList({
         <div data-testid="picker-empty" style={{ borderRadius: G.cardRadius, border: `1px solid ${color.hairline}`, padding: 24, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
           {readOnly ? (
             <>
-              <span style={{ fontSize: 12, color: color.mute }}>还没有产品，可切换「自由选品」直接多选，或前往「产品组」添加</span>
+              <span style={{ fontSize: 12, color: color.mute }}>还没有产品，请前往「产品组」添加</span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                {switchToFreeBtn}
                 {switchToGroupBtn}
                 {hasPendingChanges && onApply && (
                   <button type="button" aria-label="应用" data-testid="picker-list-apply" className="lpl-pk-primary" onClick={onApply} style={{ ...APPLY_MAIN, height: 26, minWidth: 64, padding: '0 14px' }}>
@@ -523,7 +551,7 @@ export default function GroupCardList({
               </span>
             </>
           ) : (
-            <span style={{ fontSize: 12, color: color.mute }}>还没有产品组：先选 1 个主关注品，再挑 2–3 个竞品</span>
+            <span style={{ fontSize: 12, color: color.mute }}>还没有产品组：点击下方「添加产品组」自由选择产品</span>
           )}
         </div>
       ) : (
@@ -620,14 +648,14 @@ export default function GroupCardList({
                       sel={sel}
                       isMain={isMain}
                       readOnly={readOnly}
-                      deletable={!readOnly && (item.kind !== 'compare' || !isMain)}
+                      deletable={!readOnly && (item.rows.length > 1 || !isMain)}
                       mains={currentMains}
                       onChangeMains={applyMains}
                       onOpen={() => onOpenGroup(owner.id, 'tier')}
                     />
                   ))}
                   {item.kind === 'compare' && card && card.compares.length === 0 && (
-                    <div style={{ height: G.rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 12, color: color.mute }}>还没有竞品——点这里按档位挑选</div>
+                    <div style={{ height: G.rowH, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 12, color: color.mute }}>点这里继续按档位或按产品选品</div>
                   )}
                 </section>
               );
@@ -702,10 +730,9 @@ export default function GroupCardList({
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: color.body, minWidth: 0 }}>
               <LockOutlined aria-hidden style={{ fontSize: 12, color: color.mute, flexShrink: 0 }} />
-              <span className="lpl-ellipsis">{basis === 'brand' ? '品牌' : '合并'}视图仅预览，请在「产品组」编辑或切「自由选品」</span>
+              <span className="lpl-ellipsis">{basis === 'brand' ? '品牌' : '合并'}视图仅预览，请在「产品组」编辑</span>
             </span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-              {switchToFreeBtn}
               {switchToGroupBtn}
               {hasPendingChanges && onApply && (
                 <button

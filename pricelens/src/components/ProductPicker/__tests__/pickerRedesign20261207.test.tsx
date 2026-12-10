@@ -67,7 +67,8 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     const heads = within(board).getAllByTestId('tier-col-head');
     const cols = within(board).getAllByTestId('tier-col');
     expect(heads[1].parentElement?.parentElement).toBe(cols[1].parentElement);
-    expect(heads[0].textContent).toContain('主品');
+    // 全列平权多选：栏头提供品牌全选复选框（无「主品」单选锁标签）
+    expect(within(heads[0]).getByTestId('tier-col-select-all')).toBeTruthy();
 
     // 无右下角「推荐」大按钮
     expect(screen.queryByTestId('recommend-entry')).toBeNull();
@@ -78,7 +79,7 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     expect(badges.every((b) => b.textContent === '对标')).toBe(true);
   });
 
-  it('按档位底栏仅保留「对标竞品 (N)」且移除「同价位竞品」入口；对标浮窗可开关', async () => {
+  it('按档位手动勾选不打断弹窗，行内提供「+对标N」且底栏提供「加入对标 (N)」悬停预览 + 一键加入', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
@@ -97,70 +98,51 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     expect(screen.queryByTestId('picker-near-toggle')).toBeNull();
     expect(screen.queryByTestId('near-popover')).toBeNull();
 
-    // 选第 1 个存在矩阵对标的华为产品：自动弹出紧凑对标浮窗；底栏改为「+ 加入对标 (N)」（悬停预览 + 点击一键全加入）
+    // 勾第 1 个存在矩阵对标的华为产品：不自动弹窗；行内有 +对标N，底栏出「+ 加入对标 (N)」（悬停预览 + 点击一键全加入）
     const cols = within(board).getAllByTestId('tier-col');
     const mainRows = within(cols[0]).getAllByTestId('tier-row');
     let verifiedRecFlow = false;
     for (const row of mainRows) {
-      fireEvent.click(row);
-      const pop = screen.queryByTestId('recommend-popover');
-      if (pop) {
-        expect(pop.getAttribute('data-placement')).toBe('footer');
-        expect(pop.getAttribute('data-mode')).toBe('auto');
-        const recToggle = screen.getByTestId('picker-rec-toggle');
-        expect(recToggle.textContent).toContain('加入对标');
-        expect(recToggle.getAttribute('aria-expanded')).toBe('true');
-        expect(within(pop).queryByRole('checkbox')).toBeNull();
-        expect(within(pop).queryByRole('button', { name: '全选对标矩阵' })).toBeNull();
-        expect(within(pop).queryByTestId('recommend-row-status')).toBeNull();
-        const recN = within(pop).getAllByTestId('recommend-row').length;
-        expect(within(pop).getByTestId('recommend-apply').textContent).toBe(`加入 ${recN} 款`);
-        fireEvent.click(screen.getByRole('button', { name: '关闭推荐' }));
-        expect(screen.queryByTestId('recommend-popover')).toBeNull();
+      if (!within(row).queryByTestId('tier-row-bring-bench')) continue;
+      fireEvent.click(within(row).getByRole('checkbox'));
+      expect(screen.queryByTestId('recommend-popover')).toBeNull();
+      const recToggle = screen.getByTestId('picker-rec-toggle');
+      expect(recToggle.textContent).toContain('加入对标');
 
-        // 悬停底栏「加入对标」按钮 → 弹出紧凑预览卡（无 ×、无底部加入按钮）
-        fireEvent.mouseEnter(recToggle);
-        const hoverPop = screen.getByTestId('recommend-popover');
-        expect(hoverPop.getAttribute('data-mode')).toBe('hover');
-        expect(within(hoverPop).queryByTestId('recommend-apply')).toBeNull();
-        expect(within(hoverPop).queryByRole('button', { name: '关闭推荐' })).toBeNull();
-        fireEvent.mouseLeave(recToggle);
-        expect(screen.queryByTestId('recommend-popover')).toBeNull();
+      // 悬停底栏「加入对标」按钮 → 弹出紧凑预览卡（无 ×、无底部加入按钮）
+      fireEvent.mouseEnter(recToggle);
+      const hoverPop = screen.getByTestId('recommend-popover');
+      expect(hoverPop.getAttribute('data-mode')).toBe('hover');
+      expect(within(hoverPop).queryByRole('checkbox')).toBeNull();
+      expect(within(hoverPop).queryByTestId('recommend-apply')).toBeNull();
+      expect(within(hoverPop).queryByRole('button', { name: '关闭推荐' })).toBeNull();
+      const recN = within(hoverPop).getAllByTestId('recommend-row').length;
+      expect(recN).toBeGreaterThan(0);
+      fireEvent.mouseLeave(recToggle);
+      expect(screen.queryByTestId('recommend-popover')).toBeNull();
 
-        // 点击底栏「加入对标」按钮 → 直接一键加入全部对标
-        fireEvent.click(recToggle);
-        expect(screen.queryByTestId('recommend-popover')).toBeNull();
-        expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + recN} 款`);
-        verifiedRecFlow = true;
-        break;
-      }
+      // 点击底栏「加入对标」按钮 → 直接一键加入全部对标
+      fireEvent.click(recToggle);
+      expect(screen.queryByTestId('recommend-popover')).toBeNull();
+      expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + recN} 款`);
+      verifiedRecFlow = true;
+      break;
     }
     expect(verifiedRecFlow).toBe(true);
   });
 
-  it('列表态切「品牌 / 合并」只读展示（不可点改、无删行/耳/下拉边框），点击「去产品组编辑」切回可编辑产品组', async () => {
+  it('底部图表处于「品牌 / 摆位」时，选品浮窗仍保持可编辑产品组（不出现只读锁与顶栏视图切换）', async () => {
     window.history.replaceState(null, '', '/?p=dashboard&view=columns&lay=placement');
     mountFlyout();
     const list = await screen.findByTestId('group-card-list');
-    // 切换显示到「品牌」
-    const basisSwitch = screen.getByTestId('slot-basis-switch');
-    fireEvent.click(within(basisSwitch).getByText('品牌'));
-    await screen.findByTestId('grouped-card-list');
-    expect(within(list).queryByTestId('template-row')).toBeNull();
-    expect(within(list).queryByTestId('picker-add-group')).toBeNull();
-    expect(within(list).queryByTestId('product-group-select-trigger')).toBeNull();
-    expect(within(list).queryByTestId('group-delete')).toBeNull();
-    expect(within(list).getByTestId('picker-readonly-bar').textContent).toContain('品牌视图仅预览，请在「产品组」编辑');
-
-    // 点「去产品组编辑」一键回到可编辑的产品组模式
-    fireEvent.click(within(list).getByTestId('picker-switch-to-group-edit'));
-    await screen.findByTestId('picker-add-group');
+    expect(screen.queryByTestId('slot-basis-switch')).toBeNull();
     expect(within(list).queryByTestId('picker-readonly-bar')).toBeNull();
+    expect(within(list).getByTestId('picker-add-group')).toBeTruthy();
     expect(within(list).getAllByTestId('product-group-select-trigger').length).toBeGreaterThan(0);
     expect(within(list).getAllByTestId('group-save-template').length).toBeGreaterThan(0);
   });
 
-  it('按产品支持多选华为 → 顶栏清晰标「主 vs」与互换 → 切回按档位后同品牌第二款保留为「对比」不混淆', async () => {
+  it('按产品支持多选华为 → 顶栏清晰标「主 vs」与互换 → 切回按档位后两款华为均平权勾选', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
@@ -175,29 +157,30 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     const modelRows = [...cols[2].querySelectorAll('[role=treeitem]')];
     expect(modelRows.length).toBeGreaterThanOrEqual(2);
 
-    // 点第 1 个华为型号下的首个配置 → 自动成为「主」；如该华为型号有对标配置，立即弹窗确认（关闭收起）
+    // 点第 1 个华为型号下的首个配置 → 自动成为首项（不弹自动推荐浮窗）
     fireEvent.click(modelRows[0]);
     const cfgRows1 = [...cols[3].querySelectorAll('[role=treeitem]')];
     fireEvent.click(within(cfgRows1[0] as HTMLElement).getByRole('checkbox'));
     await waitFor(() => expect(screen.getByTestId('draft-chip-main-tag').textContent).toBe('主'));
-    const closeBtn = screen.queryByRole('button', { name: '关闭推荐' });
-    if (closeBtn) fireEvent.click(closeBtn);
+    expect(screen.queryByTestId('recommend-popover')).toBeNull();
 
-    // 点第 2 个华为型号下的首个配置 → 按产品允许再选更多华为产品进入对比区（vs）
+    // 点第 2 个华为型号下的首个配置 → 按产品允许再选更多华为产品进入同组
     fireEvent.click(modelRows[1]);
     const cfgRows2 = [...(tree.querySelectorAll(':scope > [role=group]')[3]).querySelectorAll('[role=treeitem]')];
     fireEvent.click(within(cfgRows2[0] as HTMLElement).getByRole('checkbox'));
     await waitFor(() => expect(screen.getAllByTestId('draft-chip')).toHaveLength(2));
-    expect(screen.getByTestId('cascade-main-badge')).toBeTruthy();
 
-    // 点顶部对比胶囊文字可直接设为主品
+    // 点顶部对比胶囊文字可直接设为首项
     fireEvent.click(screen.getByTestId('draft-chip-promote'));
     const secondName = (modelRows[1].textContent ?? '').trim();
     await waitFor(() => expect(screen.getAllByTestId('draft-chip')[0].textContent).toContain(secondName.slice(0, 6)));
 
-    // 切回「按档位」：第 1 个主品用 Radio 选中，另一款华为标「对比」（明确严格单主品 vs 自由多选边界）
+    // 切回「按档位」：第 1 列两款华为均为平权 Checkbox 选中状态（无 Radio 锁）
     fireEvent.click(within(screen.getByRole('radiogroup', { name: '筛选方式' })).getByText('按档位'));
     const board = await screen.findByTestId('tier-board');
-    expect(within(board).getByTestId('tier-same-brand-comp').textContent).toBe('对比');
+    const col0 = within(board).getAllByTestId('tier-col')[0];
+    expect(within(col0).queryByRole('radio')).toBeNull();
+    const checkedInCol0 = within(col0).getAllByTestId('tier-row').filter((r) => r.getAttribute('aria-selected') === 'true');
+    expect(checkedInCol0).toHaveLength(2);
   });
 });

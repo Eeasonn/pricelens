@@ -57,7 +57,7 @@ const findSelectedMultiConfigRow = (board: HTMLElement): { row: HTMLElement; chi
   expect(multiNames.size).toBeGreaterThan(0); // 前置：有多个配置的竞品型号
   for (const col of within(board).getAllByTestId('tier-col').slice(1)) {
     for (const name of multiNames) {
-      const box = within(col).queryByRole('checkbox', { name: `竞品 ${name}` });
+      const box = within(col).queryByRole('checkbox', { name: `选择 ${name}` });
       if (!box) continue;
       if (!(box as HTMLInputElement).checked) fireEvent.click(box);
       const row = box.closest<HTMLElement>('[data-testid="tier-row"]')!;

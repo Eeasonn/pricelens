@@ -62,17 +62,11 @@ function ProductPickerEntry() {
   const countRef = useRef<HTMLSpanElement>(null);
   const [multiOverflow, setMultiOverflow] = useState(false);
   const mains = state.mains;
-  const isFreeMode = state.pickerMode === 'free';
   const single = mains.length === 1 ? mains[0] : null;
   const industryLabel = INDUSTRY_LABELS[state.industry] ?? state.industry;
-  const freeItems = isFreeMode ? mains.flatMap((m) => (m.main ? [m.main] : m.compares)) : [];
-  const hoverTitle = isFreeMode
-    ? freeItems.length
-      ? [`${industryLabel} · 自由选品（共 ${freeItems.length} 款）`, ...freeItems.map((s) => withConfigLabel(s.modelId, s.romram))].join('\n')
-      : `${industryLabel} · 自由选品（尚未选择产品）`
-    : mains.length
-      ? [`${industryLabel} · 产品对标`, ...mains.map(groupSummaryLine)].join('\n')
-      : `${industryLabel} · 尚未选择主分析产品与对比产品`;
+  const hoverTitle = mains.length
+    ? [`${industryLabel} · 产品对标`, ...mains.map(groupSummaryLine)].join('\n')
+    : `${industryLabel} · 尚未选择主分析产品与对比产品`;
   // 每组都如实列出：没有主品的组写「未选主分析产品」（2026-12-04 审计修复 D-15：此前没有主品的组被静默丢弃，
   //  全是空对时入口文字为空）
   const mainNames = mains.map((m) => (m.main ? modelNameOf(m.main.modelId) : EMPTY_MAIN_LABEL));
@@ -118,25 +112,7 @@ function ProductPickerEntry() {
           <span aria-hidden style={{ width: 1, height: 14, background: color.hairline }} />
         </span>
         {mains.length === 0 ? (
-          <span style={{ ...ellipsis, fontSize: 13, color: color.mute }}>
-            {isFreeMode ? '未选择产品 · 点此自由选品' : '未选择产品 · 点此添加产品组'}
-          </span>
-        ) : isFreeMode ? (
-          <>
-            <span style={{ display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden' }} data-testid="entry-free">
-              <span ref={multiTextRef} className="lpl-ellipsis" style={{ fontSize: 13, color: color.ink }}>
-                {multiSummary}
-              </span>
-            </span>
-            <span
-              ref={countRef}
-              data-testid="entry-free-count"
-              className="tnum"
-              style={{ flexShrink: 0, fontSize: 11, color: selectSoftInk, background: selectSoft, padding: '1px 6px', borderRadius: radius.pill, fontWeight: 600, whiteSpace: 'nowrap' }}
-            >
-              自由 · {freeItems.length} 款
-            </span>
-          </>
+          <span style={{ ...ellipsis, fontSize: 13, color: color.mute }}>未选择产品 · 点此添加产品组</span>
         ) : single ? (
           single.main ? (
             <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }} data-testid="entry-single">

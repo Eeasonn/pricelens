@@ -6,7 +6,7 @@
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
 import { FiltersProvider } from '../../../state/FiltersContext';
 import { color, selectSoft } from '../../../theme/tokens';
@@ -88,22 +88,17 @@ describe('产品组卡「耳」与统一 R 角过渡', () => {
     expect(strip.compareDocumentPosition(notch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('切到「品牌」：品牌卡没有耳、也没有凹圆角，且列表只读并带「去产品组编辑」引导', async () => {
+  it('看板处于「品牌 / 摆位」视图时，打开选品器仍展示可编辑的产品组卡（顶栏无「产品组 | 品牌 | 合并」切换）', async () => {
+    window.history.replaceState(null, '', '/?p=dashboard&view=columns&lay=placement');
     await mountFlyout();
     const panel = within(screen.getByTestId('product-picker-dropdown'));
-    const item = panel.getByText('品牌').closest('.ant-segmented-item');
-    fireEvent.click(within(item as HTMLElement).getByRole('radio'));
-    await waitFor(() => {
-      if (screen.queryByTestId('group-notch') !== null) throw new Error('品牌卡上还有凹圆角');
-    });
+    expect(panel.queryByTestId('slot-basis-switch')).toBeNull();
+    expect(panel.queryByTestId('picker-readonly-bar')).toBeNull();
     for (const card of screen.getAllByTestId('group-card')) {
-      expect(card.getAttribute('data-basis')).toBe('brand');
-      expect(within(card).queryByTestId('group-notch')).toBeNull();
-      expect(within(card).queryByTestId('product-group-select-trigger')).toBeNull();
+      expect(card.getAttribute('data-basis')).toBe('compare');
+      expect(within(card).getByTestId('group-notch')).toBeTruthy();
     }
-    expect(screen.queryByTestId('picker-add-group')).toBeNull();
-    expect(screen.getByTestId('picker-readonly-bar').textContent).toContain('品牌视图仅预览');
-    expect(screen.getByTestId('picker-switch-to-group-edit').textContent).toBe('去产品组编辑');
+    expect(screen.getByTestId('picker-add-group')).toBeTruthy();
   });
 });
 

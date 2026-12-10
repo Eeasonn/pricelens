@@ -136,98 +136,144 @@ describe('freeSelection 纯逻辑：主力配置防炸图与零自动匹配', ()
   });
 });
 
-describe('ProductPicker 双模式 UI：默认对标组 + 自由选品一屏多选与摆位直达', () => {
-  it('默认进入「对标组」，切到「自由选品」隐藏竞品对标矩阵开关，支持全选我司/竞品、直选摆位并应用零自动匹配', async () => {
+describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键带对标 + 顶栏去视图耦合', () => {
+  it('顶栏仅保留产业切换与关闭；即使底层图表处于品牌/摆位视图，选品器也始终展示可编辑产品组', async () => {
+    window.history.replaceState(null, '', '/?c=RU&i=phone&view=columns&lay=placement');
     renderPickerHarness();
-    expect(latestState?.pickerMode ?? 'group').toBe('group');
-    const origGroupCount = latestState!.mains.length;
-    const origHasCompares = latestState!.mains.some((m) => m.compares.length > 0);
-    expect(origGroupCount).toBeGreaterThan(0);
-
-    // 1. 打开选品浮窗：默认处于「对标组」，保留竞品对标矩阵自动开关
     fireEvent.click(screen.getByTestId('product-picker-entry'));
     const dialog = await screen.findByTestId('product-picker-dropdown');
-    expect(within(dialog).getByTestId('picker-mode-switch')).toBeTruthy();
-    expect(within(dialog).getByTestId('auto-bring')).toBeTruthy();
-    expect(within(dialog).queryByTestId('free-picker-panel')).toBeNull();
 
-    // 2. 切到「自由选品」：竞品对标矩阵开关消失，直接展示一屏三栏多选面板
-    fireEvent.click(within(dialog).getByText('自由选品'));
-    const freePanel = await within(dialog).findByTestId('free-picker-panel');
+    // 顶栏已删除「对标组|自由选品」「显示：产品组|品牌|合并」「竞品对标矩阵·自动」
+    expect(within(dialog).queryByTestId('picker-mode-switch')).toBeNull();
+    expect(within(dialog).queryByTestId('slot-basis-switch')).toBeNull();
     expect(within(dialog).queryByTestId('auto-bring')).toBeNull();
-
-    // 3. 清空后点「全选我司」，再切底栏形态为「摆位」，点「应用」
-    const clearBtn = within(freePanel).queryByTestId('free-clear-all');
-    if (clearBtn) fireEvent.click(clearBtn);
-    const tree = buildProductTree('phone', 'RU');
-    const expectedOwnPrimary = picksForOwn(tree, 'primary', 'RU', 'phone').length;
-
-    fireEvent.click(within(freePanel).getByTestId('free-pick-own'));
-    await waitFor(() => {
-      expect(within(freePanel).getAllByTestId('free-selected-row')).toHaveLength(expectedOwnPrimary);
-    });
-
-    // 点选「摆位」并应用
-    fireEvent.click(within(within(freePanel).getByTestId('free-layout-switch')).getByText('摆位'));
-    fireEvent.click(within(freePanel).getByTestId('free-picker-apply'));
-
-    await waitFor(() => {
-      expect(latestState?.pickerMode).toBe('free');
-      expect(latestState?.viewMode).toBe('columns');
-      expect(latestState?.columns.layout).toBe('placement');
-      expect(latestState?.mains).toHaveLength(expectedOwnPrimary);
-    });
-    // 严格验证：零自动带出竞品
-    for (const card of latestState!.mains) {
-      expect(card.compares).toEqual([]);
-      expect(card.auto).toBe(false);
-    }
-    // 顶部入口展示「自由 · N 款」而非「共 N 组」
-    expect(screen.getByTestId('entry-free-count').textContent).toContain(`自由 · ${expectedOwnPrimary} 款`);
-
-    // 4. 再打开选品器：自动落回「自由选品」；切回「对标组」完整还原原对标组（含竞品）
-    fireEvent.click(screen.getByTestId('product-picker-entry'));
-    const dialog2 = await screen.findByTestId('product-picker-dropdown');
-    expect(within(dialog2).getByTestId('free-picker-panel')).toBeTruthy();
-
-    fireEvent.click(within(dialog2).getByText('对标组'));
-    await within(dialog2).findByTestId('group-card-list');
-    // 点应用还原对标组模式
-    fireEvent.click(within(dialog2).getByTestId('picker-switch-to-group-edit'));
-    fireEvent.click(within(dialog2).getByTestId('picker-list-apply'));
-    await waitFor(() => {
-      expect(latestState?.pickerMode).toBe('group');
-      expect(latestState?.mains).toHaveLength(origGroupCount);
-      expect(latestState?.mains.some((m) => m.compares.length > 0)).toBe(origHasCompares);
-    });
+    expect(within(dialog).queryByTestId('picker-readonly-bar')).toBeNull();
+    // 列表始终可编辑产品组
+    expect(within(dialog).getByTestId('picker-add-group')).toBeTruthy();
+    expect(within(dialog).getAllByTestId('group-card').every((c) => c.getAttribute('data-basis') === 'compare')).toBe(true);
   });
 
-  it('在「对标组」品牌只读视图下提供一键「切到自由选品」逃生口', async () => {
-    window.history.replaceState(null, '', '/?c=RU&i=phone&view=columns');
+  it('按档位支持平权多选、全选我司/全选竞品、按品牌全选、按档位全选，且零自动弹窗', async () => {
     renderPickerHarness();
     fireEvent.click(screen.getByTestId('product-picker-entry'));
     const dialog = await screen.findByTestId('product-picker-dropdown');
-    const btn = await within(dialog).findByTestId('picker-switch-to-free');
-    fireEvent.click(btn);
-    expect(await within(dialog).findByTestId('free-picker-panel')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    const board = await within(dialog).findByTestId('tier-board');
+
+    // 1) 全选我司 + 全选竞品
+    const pickOwnBtn = within(dialog).getByTestId('ws-pick-own');
+    const pickCompBtn = within(dialog).getByTestId('ws-pick-comp');
+    const tree = buildProductTree('phone', 'RU');
+    const ownCount = picksForOwn(tree, 'primary', 'RU', 'phone').length;
+    const compCount = picksForCompetitors(tree, 'primary', 'RU', 'phone').length;
+
+    fireEvent.click(pickOwnBtn);
+    expect(within(dialog).getByTestId('picker-count').textContent).toContain(`已选 ${ownCount} 款`);
+    expect(within(dialog).queryByTestId('recommend-popover')).toBeNull();
+
+    fireEvent.click(pickCompBtn);
+    expect(within(dialog).getByTestId('picker-count').textContent).toContain(`已选 ${ownCount + compCount} 款`);
+
+    // 2) 清空 → 按档位全选 → 验证整档跨品牌一次性勾中
+    fireEvent.click(within(dialog).getByTestId('picker-clear'));
+    expect(within(dialog).getByTestId('picker-count').textContent).toContain('已选 0 款');
+    const bandBtn = within(board).getAllByTestId('tier-band-select-all')[0];
+    fireEvent.click(bandBtn);
+    expect(Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBeGreaterThan(0);
+
+    // 3) 清空 → 按品牌全选第 2 列（纯竞品一组，无需我司主品）→ 应用回列表再应用到看板
+    fireEvent.click(within(dialog).getByTestId('picker-clear'));
+    const compColSelectAll = within(within(board).getAllByTestId('tier-col-head')[1]).getByTestId('tier-col-select-all');
+    fireEvent.click(compColSelectAll);
+    const compPicked = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
+    expect(compPicked).toBeGreaterThan(0);
+
+    const beforeGroups = latestState!.mains.length;
+    fireEvent.click(within(dialog).getByTestId('picker-apply'));
+    await within(dialog).findByTestId('group-card-list');
+    fireEvent.click(within(dialog).getByTestId('picker-list-apply'));
+    await waitFor(() => expect(latestState?.mains.length).toBe(beforeGroups + 1));
+    const added = latestState!.mains[latestState!.mains.length - 1];
+    expect(added.auto).toBe(false);
+    expect(1 + added.compares.length).toBe(compPicked);
   });
 
-  it('穿戴产业下自由选品直接展示末层「尺寸 / 网络制式」配置胶囊并可单点勾选', async () => {
+  it('每个有对标的产品在「按档位 / 按产品 / 产品组列表」三处均具备一键「+对标」权利，且手动删除后不复活', async () => {
+    renderPickerHarness();
+    fireEvent.click(screen.getByTestId('product-picker-entry'));
+    const dialog = await screen.findByTestId('product-picker-dropdown');
+
+    // ① 产品组列表：直接删除第 1 组里的 1 款对标竞品 → 主品行内立刻出现「+对标1」，点一下即可手动补回
+    const firstCard = within(dialog).getAllByTestId('group-card')[0];
+    const firstCardRows = within(firstCard).getAllByTestId('product-group-row');
+    expect(firstCardRows.length).toBeGreaterThan(1);
+    const delBtn = firstCardRows[1].querySelector<HTMLButtonElement>('.lpl-row-delete')!;
+    fireEvent.click(delBtn);
+    const listBringBtn = await within(firstCard).findByTestId('group-row-bring-bench');
+    const rowsAfterDel = within(firstCard).getAllByTestId('product-group-row').length;
+    fireEvent.click(listBringBtn);
+    await waitFor(() => expect(within(firstCard).getAllByTestId('product-group-row').length).toBeGreaterThan(rowsAfterDel));
+
+    // ② 新建组：按档位挑一个尚未在默认组里的有对标型号，点行内「+对标N」→ 同时勾选该产品与全部对标竞品
+    const existingMainIds = new Set(latestState!.mains.map((c) => c.main?.modelId).filter(Boolean));
+    fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    const board = await within(dialog).findByTestId('tier-board');
+    const col0Rows = within(within(board).getAllByTestId('tier-col')[0]).getAllByTestId('tier-row');
+    const targetRow = col0Rows.find((r) => {
+      if (!within(r).queryByTestId('tier-row-bring-bench')) return false;
+      const lbl = (r.getAttribute('aria-label') ?? '').toLowerCase();
+      return ![...existingMainIds].some((id) => lbl.includes(id!.replace('own-huawei-', '').replace(/-/g, ' ')));
+    }) ?? col0Rows.find((r) => within(r).queryByTestId('tier-row-bring-bench') != null)!;
+    const bringBtn = within(targetRow).getByTestId('tier-row-bring-bench');
+    const addN = Number(bringBtn.textContent?.replace(/\D/g, '') ?? 0);
+    expect(addN).toBeGreaterThan(0);
+    fireEvent.click(bringBtn);
+    expect(within(dialog).getByTestId('picker-count').textContent).toContain(`已选 ${1 + addN} 款`);
+    expect(within(dialog).queryByTestId('recommend-popover')).toBeNull();
+
+    // 手动取消其中 1 款竞品并应用，确认该新建组不会自动复活被删的竞品
+    const removeBtns = within(dialog).getAllByRole('button', { name: /^从草稿移除 / });
+    fireEvent.click(removeBtns[removeBtns.length - 1]);
+    expect(within(dialog).getByTestId('picker-count').textContent).toContain(`已选 ${addN} 款`);
+    fireEvent.click(within(dialog).getByTestId('picker-apply'));
+    await within(dialog).findByTestId('group-card-list');
+    // 新建卡里删掉的竞品没有被自动复活，因此列表该卡上应能看到「+对标」补齐入口
+    expect(within(dialog).getAllByTestId('group-row-bring-bench').length).toBeGreaterThan(0);
+
+    // ③ 按产品（级联）模式：新建组切「按产品」，同样具备行内「+对标N」一键带出
+    fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    await within(dialog).findByTestId('tier-board');
+    fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: '筛选方式' })).getByText('按产品'));
+    const cascade = await within(dialog).findByTestId('product-cascade');
+    const cascadeBring = within(cascade).getAllByTestId('cascade-row-bring-bench')[0];
+    fireEvent.click(cascadeBring);
+    expect(Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBeGreaterThan(1);
+  });
+
+  it('穿戴产业按产品级联展示末层「尺寸 / 网络制式」并支持自由勾选', async () => {
     window.history.replaceState(null, '', '/?c=RU&i=wearable');
     renderPickerHarness();
     fireEvent.click(screen.getByTestId('product-picker-entry'));
     const dialog = await screen.findByTestId('product-picker-dropdown');
-    fireEvent.click(within(dialog).getByText('自由选品'));
-    const freePanel = await within(dialog).findByTestId('free-picker-panel');
-    const clearBtn = within(freePanel).queryByTestId('free-clear-all');
-    if (clearBtn) fireEvent.click(clearBtn);
-
-    fireEvent.click(within(freePanel).getByTestId('free-pick-comp'));
+    fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    await within(dialog).findByTestId('tier-board');
+    fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: '筛选方式' })).getByText('按产品'));
+    const cascade = await within(dialog).findByTestId('product-cascade');
+    const tree = within(cascade).getByRole('tree');
+    // 选一个含「尺寸 / 网络制式」末层配置的穿戴品牌（如 Apple Watch）展开第 4 列配置
+    const brandCols = [...tree.querySelectorAll(':scope > [role=group]')];
+    const appleItem = [...brandCols[0].querySelectorAll('[role=treeitem]')].find((el) => /Apple/i.test(el.textContent ?? ''));
+    expect(appleItem).toBeTruthy();
+    fireEvent.click(appleItem!);
     await waitFor(() => {
-      expect(within(freePanel).getAllByTestId('free-selected-row').length).toBeGreaterThan(0);
+      const cols = [...tree.querySelectorAll(':scope > [role=group]')];
+      expect(cols.length).toBe(4);
     });
-    // 确认穿戴中栏包含带网络制式的末层配置胶囊（如 40mm / 蓝牙 或 44mm / LTE）
-    const panelText = freePanel.textContent ?? '';
-    expect(/mm\s*\/\s*(蓝牙|LTE)/.test(panelText)).toBe(true);
+    const cols = [...tree.querySelectorAll(':scope > [role=group]')];
+    const cfgRows = [...cols[3].querySelectorAll('[role=treeitem]')];
+    expect(cfgRows.length).toBeGreaterThan(0);
+    expect(cfgRows.some((el) => /mm\s*\/\s*(蓝牙|LTE|eSIM|蜂窝)/i.test(el.textContent ?? ''))).toBe(true);
+    fireEvent.click(within(cfgRows[0] as HTMLElement).getByRole('checkbox'));
+    expect(within(dialog).getByTestId('picker-count').textContent).toContain('已选 1 款');
   });
 });

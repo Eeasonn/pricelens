@@ -7,14 +7,17 @@
 // 四列之和不够面板内容宽时，余量给型号列；型号无配置时没有第四列。
 // ============================================================
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { color, font, formatPrice, selectSoft, selectSoftInk } from '../../theme/tokens';
-import BrandDot, { brandLabelOf } from '../BrandMark';
+import { Tooltip } from 'antd';
+import { color, font, formatPrice, radius, selectSoft, selectSoftInk } from '../../theme/tokens';
+import BrandDot, { brandLabelOf, fullModelName } from '../BrandMark';
 import { CascadePanel, measureText, type CascadeColumnSpec, type CascadeRowItem } from '../ProductCascader';
 import {
+  brandOfModel,
   configTextOf,
   defaultColorSkuIds,
   filterProductTreeByTier,
   modelEntryInfo,
+  modelNameOf,
   searchProductTree,
   sortModelNodes,
   tiersOfScope,
@@ -23,7 +26,9 @@ import {
   type ModelSortMode,
   type RomramNode,
 } from '../ProductCascader/tree';
-import { colorLabelOf } from './pickerBits';
+import { colorLabelOf, EDITABLE_BORDER, POPOVER_Z } from './pickerBits';
+import { groupsFromBenchmark } from '../../state/benchmark';
+import { primaryRomramOf } from './freeSelection';
 import { selKey } from '../../state/mainSelection';
 import type { Industry } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
@@ -107,7 +112,7 @@ export function cascadeFrameOf(tree: readonly BrandNode[], currency: 'usd' | 'lo
 type Path = [string, string, string];
 
 export default function ProductCascade({
-  fullTree, draft, countryCode, industry, currency, query, sort, tier, height, matrixModelIds, onToggle, onToggleMany, onClearSearch, frame,
+  fullTree, draft, countryCode, industry, currency, query, sort, tier, height, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, onClearSearch, frame,
 }: {
   fullTree: BrandNode[];
   draft: Draft;
@@ -119,12 +124,14 @@ export default function ProductCascade({
   tier: string;
   /** 内容区高 H（含列头 24） */
   height: number;
-  /** 当前主品对标矩阵竞品型号 ID */
+  /** 当前已选产品对标矩阵竞品型号 ID */
   matrixModelIds?: ReadonlySet<string>;
   /** 勾选 / 取消一个配置（或无配置型号） */
   onToggle: (sel: ProductSelection) => void;
   /** 层级多选：品牌 / 系列 / 型号行首勾选框（勾 = 规则展开的一组配置；取消 = 整组移出） */
   onToggleMany: (sels: ProductSelection[], add: boolean) => void;
+  /** 单个产品一键带入其对标矩阵竞品（同时确保该产品本身已勾选） */
+  onBringBenchmarks?: (sourceSel: ProductSelection, benchSels: ProductSelection[]) => void;
   onClearSearch: () => void;
   /** 打开时按全量树冻结的列宽（cascadeFrameOf） */
   frame: CascadeFrame;
@@ -133,7 +140,6 @@ export default function ProductCascade({
   const scopedTree = useMemo(() => (tier ? filterProductTreeByTier(fullTree, tier, countryCode) : fullTree), [fullTree, tier, countryCode]);
   const tree = useMemo(() => searchProductTree(scopedTree, query), [scopedTree, query]);
   const mainModelId = draft.main?.modelId;
-  const mainSelKey = draft.main ? selKey(draft.main) : null;
 
   // 当前路径：打开时定位到草稿主品的型号；搜索 / 档位只在该路径失效时才重定位（各列滚动位置不动）
   const [path, setPath] = useState<Path | null>(null);
@@ -159,16 +165,31 @@ export default function ProductCascade({
   const degenerate = model ? usableRomrams(model.romrams).length === 1 && usableRomrams(model.romrams)[0].romram === '—' : false;
 
   const selOf = (r: RomramNode): ProductSelection => ({ modelId: r.modelId, romram: r.romram, skuIds: defaultColorSkuIds(r) });
-  /** 价格最高的型号的最低配置（品牌勾选：每个系列一款） */
-  const topPickOf = (models: ModelNode[]): ProductSelection[] => {
-    const priced = [...models].sort((a, b) => (modelEntryInfo(b, currency).price ?? -1) - (modelEntryInfo(a, currency).price ?? -1));
-    const m = priced[0];
-    return m ? [selOf(lowestConfigOf(m))] : [];
+  /** 每个型号取 1 个主力配置（与按档位品牌全选 / 全选我司 / 全选竞品同口径，防炸图） */
+  const primaryPickOf = (m: ModelNode): ProductSelection => {
+    const prim = primaryRomramOf(m, countryCode, industry);
+    return selOf(prim ?? lowestConfigOf(m));
   };
-  /** 系列下所有产品的最低配置 */
-  const lowPicksOf = (models: ModelNode[]): ProductSelection[] => models.map((m) => selOf(lowestConfigOf(m)));
+  /** 品牌 / 系列下所有型号的主力配置 */
+  const primaryPicksOf = (models: ModelNode[]): ProductSelection[] => models.map(primaryPickOf);
   /** 型号下所有配置 */
   const allPicksOf = (m: ModelNode): ProductSelection[] => usableRomrams(m.romrams).map(selOf);
+  const checkStateOfModels = (models: ModelNode[]): CascadeRowItem['checkState'] => {
+    if (!models.length) return 'none';
+    const hit = models.filter((m) => m.romrams.some((r) => picked.has(nodeSelKey(r)))).length;
+    return hit === models.length ? 'checked' : hit > 0 ? 'indeterminate' : 'none';
+  };
+  const toggleModels = (models: ModelNode[]): void => {
+    if (!models.length) return;
+    const allHit = models.every((m) => m.romrams.some((r) => picked.has(nodeSelKey(r))));
+    if (allHit) {
+      const toRemove = models.flatMap((m) => m.romrams.filter((r) => picked.has(nodeSelKey(r))).map(selOf));
+      if (toRemove.length) onToggleMany(toRemove, false);
+      return;
+    }
+    const toAdd = models.filter((m) => !m.romrams.some((r) => picked.has(nodeSelKey(r)))).map(primaryPickOf);
+    if (toAdd.length) onToggleMany(toAdd, true);
+  };
   const checkStateOf = (sels: ProductSelection[]): CascadeRowItem['checkState'] => {
     if (!sels.length) return 'none';
     const hit = sels.filter((s) => picked.has(selKey(s))).length;
@@ -202,25 +223,23 @@ export default function ProductCascade({
     const eolTag = (text = '退市'): ReactNode => <span style={{ fontSize: 10, color: color.mute, border: `1px solid ${color.hairline}`, borderRadius: 4, padding: '0 4px', lineHeight: '14px', flexShrink: 0 }}>{text}</span>;
     const brandItems: CascadeRowItem[] = tree.map((b) => {
       const models = b.series.flatMap((s) => s.models);
-      const picks = b.series.flatMap((s) => topPickOf(s.models));
       return {
         key: b.key,
         label: brandLabelOf(b.key),
         leading: <BrandDot brand={b.key} />,
-        checkState: checkStateOf(picks),
-        onCheckChange: () => toggleMany(picks),
+        checkState: checkStateOfModels(models),
+        onCheckChange: () => toggleModels(models),
         active: brand.key === b.key,
         onActivate: () => { const s = b.series[0]; setPath([b.key, s?.key ?? '', s?.models[0]?.modelId ?? '']); },
         trailing: pickedUnder(models) ? <SelectedDot count={pickedUnder(models)} /> : undefined,
       };
     });
     const seriesItems: CascadeRowItem[] = (brand?.series ?? []).map((s) => {
-      const picks = lowPicksOf(s.models);
       return {
         key: s.key,
         label: s.title,
-        checkState: checkStateOf(picks),
-        onCheckChange: () => toggleMany(picks),
+        checkState: checkStateOfModels(s.models),
+        onCheckChange: () => toggleModels(s.models),
         active: series?.key === s.key,
         onActivate: () => setPath([brand.key, s.key, s.models[0]?.modelId ?? '']),
         trailing: (
@@ -231,9 +250,60 @@ export default function ProductCascade({
         ),
       };
     });
-    const mainTag = <span data-testid="cascade-main-badge" style={{ fontSize: 10, fontWeight: 600, lineHeight: '14px', padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0 }}>主</span>;
+    const bringBenchBtnOf = (sourceSel: ProductSelection, labelName: string): ReactNode => {
+      if (!onBringBenchmarks) return null;
+      const benchList = groupsFromBenchmark([sourceSel], countryCode);
+      if (benchList.length === 0) return null;
+      const missingBench = benchList.filter((b) => !picked.has(selKey(b)));
+      const tip = missingBench.length > 0
+        ? `一键带入对标竞品：${missingBench.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、')}`
+        : `全部 ${benchList.length} 款对标竞品已在组内`;
+      if (missingBench.length > 0) {
+        return (
+          <Tooltip title={tip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+            <button
+              type="button"
+              data-testid="cascade-row-bring-bench"
+              aria-label={`为 ${labelName} 带入 ${missingBench.length} 款对标竞品`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onBringBenchmarks(sourceSel, missingBench);
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                height: 18,
+                padding: '0 5px',
+                borderRadius: radius.control,
+                border: `1px solid ${EDITABLE_BORDER}`,
+                background: selectSoft,
+                color: selectSoftInk,
+                font: 'inherit',
+                fontSize: 10,
+                fontWeight: 600,
+                lineHeight: '14px',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              +对标{missingBench.length}
+            </button>
+          </Tooltip>
+        );
+      }
+      if (picked.has(selKey(sourceSel))) {
+        return (
+          <Tooltip title={tip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
+            <span style={{ fontSize: 10, lineHeight: '14px', fontWeight: 500, padding: '1px 4px', borderRadius: 4, background: color.canvasSoft2, color: color.mute, flexShrink: 0, whiteSpace: 'nowrap' }}>
+              ✓对标
+            </span>
+          </Tooltip>
+        );
+      }
+      return null;
+    };
     const matchBadgeOf = (modelId: string): ReactNode => {
-      if (modelId === mainModelId) return null;
       if (matrixModelIds?.has(modelId)) {
         return <span data-testid="cascade-match-badge" style={{ fontSize: 10, fontWeight: 600, lineHeight: '14px', padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}>对标</span>;
       }
@@ -242,23 +312,25 @@ export default function ProductCascade({
     const leaf = (r: RomramNode): CascadeRowItem => {
       const key = nodeSelKey(r);
       const selected = picked.has(key);
-      const isMain = mainSelKey === key;
+      const rSel = selOf(r);
       return {
         key: r.key,
         label: configTextOf(r.romram) || '无配置',
         // 2026-12-01 深夜 Eason：这里不用高亮——勾选框已经说明选中
         selected: false,
         checkState: selected ? 'checked' : 'none',
-        onCheckChange: () => onToggle(selOf(r)),
-        onLabelClick: () => onToggle(selOf(r)),
-        trailing: <>{isMain && mainTag}<VersionTag node={r} /><Price value={priceOf(r)} currency={currency} /></>,
+        onCheckChange: () => onToggle(rSel),
+        onLabelClick: () => onToggle(rSel),
+        trailing: <>{bringBenchBtnOf(rSel, configTextOf(r.romram) || modelNameOf(r.modelId))}<VersionTag node={r} /><Price value={priceOf(r)} currency={currency} /></>,
       };
     };
     const modelItems: CascadeRowItem[] = sortedModels.map((m) => {
       const usable = usableRomrams(m.romrams);
       const direct = usable.length === 1 && usable[0].romram === '—' ? usable[0] : null;
       const n = m.romrams.filter((r) => picked.has(nodeSelKey(r))).length;
-      const isMainModel = mainModelId === m.modelId;
+      const chosenCfg = m.romrams.find((r) => picked.has(nodeSelKey(r)));
+      const repSel = chosenCfg ? selOf(chosenCfg) : primaryPickOf(m);
+      const benchBtn = bringBenchBtnOf(repSel, m.label);
       if (direct) {
         const l = leaf(direct);
         return {
@@ -269,7 +341,7 @@ export default function ProductCascade({
           checkState: l.checkState,
           onCheckChange: l.onCheckChange,
           onLabelClick: l.onLabelClick,
-          trailing: <>{isMainModel && mainTag}{matchBadgeOf(m.modelId)}{m.eol && eolTag()}<Price value={priceOf(direct)} currency={currency} /></>,
+          trailing: <>{benchBtn}{!benchBtn && matchBadgeOf(m.modelId)}{m.eol && eolTag()}<Price value={priceOf(direct)} currency={currency} /></>,
         };
       }
       return {
@@ -280,7 +352,7 @@ export default function ProductCascade({
         onCheckChange: () => toggleMany(allPicksOf(m)),
         active: model?.modelId === m.modelId,
         onActivate: () => setPath([brand.key, series.key, m.modelId]),
-        trailing: <>{isMainModel && mainTag}{matchBadgeOf(m.modelId)}{m.eol && eolTag()}{n ? <SelectedDot count={n} /> : null}<Price value={modelEntryInfo(m, currency).price} currency={currency} /></>,
+        trailing: <>{benchBtn}{!benchBtn && matchBadgeOf(m.modelId)}{m.eol && eolTag()}{n ? <SelectedDot count={n} /> : null}<Price value={modelEntryInfo(m, currency).price} currency={currency} /></>,
       };
     });
     const configItems: CascadeRowItem[] = model && !degenerate ? usableRomrams(model.romrams).map(leaf) : [];
@@ -291,7 +363,7 @@ export default function ProductCascade({
       ...(degenerate ? [] : [{ items: configItems, header: head(`配置 ${model ? usableRomrams(model.romrams).length : 0}`), emptyText: '该型号暂无可选配置' }]),
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tree, brand, series, model, sortedModels, currency, picked, mainSelKey, mainModelId, matrixModelIds, onToggle, onToggleMany, degenerate]);
+  }, [tree, brand, series, model, sortedModels, currency, picked, mainModelId, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, degenerate]);
 
   // 列模板：给定的列宽之和 < 内容宽时余量给型号列；超出时型号列收缩（min-width 0）
   const innerW = Math.max(frame.total, G.innerW);

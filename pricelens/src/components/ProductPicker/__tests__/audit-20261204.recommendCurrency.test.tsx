@@ -57,14 +57,17 @@ describe('D-37 · 推荐竞品浮框的价格随显示币种', () => {
     fireEvent.click(screen.getAllByTestId('group-card')[0]);
     const board = await screen.findByTestId('tier-board');
     const mainCol = within(board).getAllByTestId('tier-col')[0];
-    let pop: HTMLElement | null = null;
+    let recBtn: HTMLElement | null = null;
     for (const r of within(mainCol).getAllByTestId('tier-row')) {
       if (r.getAttribute('aria-selected') === 'true') continue;
-      fireEvent.click(within(r).getByRole('radio'));
-      pop = screen.queryByTestId('recommend-popover');
-      if (pop) break;
+      if (!within(r).queryByTestId('tier-row-bring-bench')) continue;
+      fireEvent.click(within(r).getByRole('checkbox'));
+      recBtn = screen.queryByTestId('picker-rec-toggle');
+      if (recBtn) break;
     }
-    expect(pop).not.toBeNull();
+    expect(recBtn).not.toBeNull();
+    fireEvent.mouseEnter(recBtn!);
+    const pop = await screen.findByTestId('recommend-popover');
     const rows = (): HTMLElement[] => within(pop!).getAllByTestId('recommend-row');
     expect(rows().length).toBeGreaterThan(0);
     const activeMainName = screen.getAllByTestId('draft-chip')[0].querySelector('span[title]')?.getAttribute('title') ?? '';

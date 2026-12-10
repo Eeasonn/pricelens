@@ -99,17 +99,20 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     expect(addedCard.compares.length).toBe(compRows.length - 1);
   });
 
-  it('RecommendPopover 仅全选一键加入：无复选框、无取消全选、始终可点击「加入 N 款」', async () => {
+  it('按档位行内 +对标 与底栏悬停预览：无复选框、无已选回显、一键全加入', async () => {
     mountPicker();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
     const board = await screen.findByTestId('tier-board');
     const mainCol = within(board).getAllByTestId('tier-col')[0];
-    // 挑有对标矩阵的华为型号（如 Mate X7 有 2 款对标）
-    const mateX7 = within(mainCol).getByRole('radio', { name: /Mate X7/ });
+    // 勾选有对标矩阵的华为型号（Mate X7 有 2 款对标），不自动弹窗
+    const mateX7 = within(mainCol).getByRole('checkbox', { name: /Mate X7/ });
     fireEvent.click(mateX7);
+    expect(screen.queryByTestId('recommend-popover')).toBeNull();
+    // 悬停底栏「加入对标」预览对标行（无复选框、无已选回显、直接展示完整规格）
+    const recBtn = screen.getByTestId('picker-rec-toggle');
+    fireEvent.mouseEnter(recBtn);
     const pop = await screen.findByTestId('recommend-popover');
-    // 顶栏与竞品行直接展示完整规格（无需悬停）
     expect(within(pop).getByTestId('recommend-main-config').textContent).toBeTruthy();
     const rowCount = within(pop).getAllByTestId('recommend-row').length;
     expect(rowCount).toBeGreaterThanOrEqual(2);
@@ -118,10 +121,8 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     expect(within(pop).queryByRole('button', { name: '全选对标矩阵' })).toBeNull();
     expect(within(pop).queryByTestId('recommend-row-status')).toBeNull();
 
-    const applyBtn = within(pop).getByTestId('recommend-apply') as HTMLButtonElement;
-    expect(applyBtn.disabled).toBe(false);
-    expect(applyBtn.textContent).toBe(`加入 ${rowCount} 款`);
-    fireEvent.click(applyBtn);
+    // 点击底栏「加入对标」一键带入全部对标
+    fireEvent.click(recBtn);
     await waitFor(() => expect(screen.queryByTestId('recommend-popover')).toBeNull());
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + rowCount);
   });
@@ -206,51 +207,40 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     }
   });
 
-  it('ES 穿戴 Watch GT 6：已有对标时悬停预览不回显「已选」、点击底栏直接幂等加入；从 41mm 切到 46mm 自动弹出确认后原地替换旧规格', async () => {
+  it('ES 穿戴 Watch GT 6：从 41mm 切到 46mm 不弹窗打断，行内与底栏点「+对标 / 加入对标」原地替换旧规格', async () => {
     window.history.replaceState(null, '', '/?p=dashboard&c=ES&i=wearable&main=own-huawei-watch-gt-6__41mm');
     mountPicker();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getAllByTestId('group-card')[0]);
     const board = await screen.findByTestId('tier-board');
 
-    // 悬停底栏「加入对标」→ 紧凑预览 41mm 对标，不回显「已选」、无复选框与底部按钮
-    const recBtn = screen.getByTestId('picker-rec-toggle');
-    fireEvent.mouseEnter(recBtn);
-    const pop41 = await screen.findByTestId('recommend-popover');
-    expect(pop41.getAttribute('data-mode')).toBe('hover');
-    expect(within(pop41).getByTestId('recommend-main-config').textContent).toBe('41mm');
-    expect(within(pop41).queryByTestId('recommend-row-status')).toBeNull();
-    expect(within(pop41).queryByRole('checkbox')).toBeNull();
-    expect(within(pop41).queryByTestId('recommend-apply')).toBeNull();
-    const specs41 = within(pop41).getAllByTestId('recommend-config').map((el) => el.textContent);
-    expect(specs41).toContain('40mm');
-    expect(specs41).toContain('41mm');
-    fireEvent.mouseLeave(recBtn);
-    expect(screen.queryByTestId('recommend-popover')).toBeNull();
-
-    // 已全部在组内时点击底栏「加入对标」直接触发，组内不会重复出现同型号
-    fireEvent.click(recBtn);
-    await waitFor(() => expect(screen.queryByTestId('recommend-popover')).toBeNull());
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
-
-    // 切 Watch GT 6 到 46mm（未开「自动」时）→ 对标浮窗自动弹出（mode='auto'），不显示「换规格」，按钮为「加入 2 款」
+    // 41mm 的全部对标已在组内：行内显示 ✓对标，底栏不重复提示待加对标
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     const gt6Row = within(mainCol).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
+    expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('✓对标');
+    expect(screen.queryByTestId('picker-rec-toggle')).toBeNull();
+    expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
+
+    // 切 Watch GT 6 到 46mm → 纯手动不弹自动浮窗、保留原组内已选；同时行内亮起 +对标、底栏出现「加入对标」
     fireEvent.click(within(gt6Row).getByTestId('tier-board-config-chip'));
     const opt46 = (await screen.findAllByTestId('tier-board-config-option')).find((o) => o.textContent?.includes('46mm'))!;
     fireEvent.click(opt46);
+    expect(screen.queryByTestId('recommend-popover')).toBeNull();
 
+    // 悬停底栏「加入对标」预览 46mm 新对标（44mm Galaxy Watch 8）
+    const recBtn = await screen.findByTestId('picker-rec-toggle');
+    fireEvent.mouseEnter(recBtn);
     const pop46 = await screen.findByTestId('recommend-popover');
-    expect(pop46.getAttribute('data-mode')).toBe('auto');
+    expect(pop46.getAttribute('data-mode')).toBe('hover');
     expect(within(pop46).getByTestId('recommend-main-config').textContent).toBe('46mm');
     const specs46 = within(pop46).getAllByTestId('recommend-config').map((el) => el.textContent);
     expect(specs46).toContain('44mm');
-    expect(within(pop46).queryByTestId('recommend-row-status')).toBeNull();
-    expect(within(pop46).getByTestId('recommend-apply').textContent).toBe('加入 2 款');
+    fireEvent.mouseLeave(recBtn);
 
-    // 点击「加入 2 款」→ 组内 Galaxy Watch 8 从 40mm 原地替换为 44mm，顶栏仍是 3 枚芯片（不重加同型号）
-    fireEvent.click(within(pop46).getByTestId('recommend-apply'));
-    await waitFor(() => expect(screen.queryByTestId('recommend-popover')).toBeNull());
+    // 点击行内「+对标」→ 组内 Galaxy Watch 8 从 40mm 原地替换为 44mm，顶栏仍是 3 枚芯片（不重加同型号）
+    const bringBtn = within(gt6Row).getByTestId('tier-row-bring-bench');
+    fireEvent.click(bringBtn);
+    await waitFor(() => expect(screen.queryByTestId('picker-rec-toggle')).toBeNull());
     const chipConfigs = screen.getAllByTestId('draft-chip-config').map((el) => el.textContent);
     expect(chipConfigs).toEqual(['46mm', '41mm', '44mm']);
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);

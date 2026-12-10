@@ -1,32 +1,10 @@
-# Surface Decision: Dual-Mode Product Picker (`对标组` vs `自由选品`)
+# ProductPicker 统一手动选品收敛方案（2026-12-10 终版）
 
-- **Date**: 2026-12-10
-- **Owner**: Eason (approved Strategy 1, default = `对标组`, primary-config-per-model bulk expansion)
-- **Branch**: `feat/free-picker-mode-20261210`
-- **Scope**: `ProductPickerModal.tsx`, `FreePickerPanel.tsx`, `freeSelection.ts`, `GroupCardList.tsx`, `FilterBar/index.tsx`, `FiltersContext.tsx`, `urlSync.ts`, `combos.ts`
-
-## Problem Statement
-Previously, `ProductPicker` forced every product selection into a benchmark-group hierarchy (`1 main + N competitors` + benchmark matrix auto-matching). When users wanted to quickly select many products across brands (e.g. all Huawei models + all competitor models) for a **Placement Chart (`摆位图`)** or **Brand Columns (`品牌分图`)**, they hit four sources of cognitive friction:
-1. Forced understanding of "product group", "main product", and "competitor benchmark matrix".
-2. Read-only lock (`品牌/合并视图仅预览，请在「产品组」编辑`) blocking edits in Brand/Merge/Placement views.
-3. Multi-step `List ⇄ Workspace` nested navigation.
-4. Multi-add restricted to single brand + tier-only.
-
-## Approved Decisions (2026-12-10)
-1. **Explicit Dual Modes (Strategy 1)**:
-   - Top bar of `ProductPicker` offers an explicit segmented mode switch: **`对标组`** (`group`) | **`自由选品`** (`free`).
-   - **`对标组`**: Preserves 1vN benchmark comparison cards, benchmark matrix auto-matching, and group-based charts.
-   - **`自由选品`**: Completely flat, manual multi-select picker with **zero** main-vs-competitor hierarchy, **zero** benchmark auto-matching, **zero** recommend popovers, and **zero** two-level list→edit navigation.
-2. **Default Entry = `对标组`**:
-   - First load, `reset()`, and legacy URLs without `pm=free` remain in `对标组` (`pickerMode: 'group'`).
-   - Applying selections from `自由选品` sets `pickerMode: 'free'` (URL param `pm=free`), defaults chart display to `品牌分图` (if previously on `产品组`) or preserves `品牌 / 合并` and `趋势 / 摆位`, and supports selecting target view (`品牌分图 | 合并一图`, `趋势 | 摆位`) directly in the picker footer.
-3. **Anti-Explosion Bulk Selection (`主力配置` Default)**:
-   - Checking a Brand, Series, or Quick-Select chip (`全选我司` / `全选竞品`) defaults to selecting **1 primary config per visible model** (`主力配置`: prefers `dimDefaultPresentation` config for the country+industry, else the usable config with the most priced weeks in the country, else lowest priced usable config).
-   - Users can toggle **`主力配置` | `全部配置`** at any time, or click individual config pills (including wearable `46mm / LTE` and tablet `12+512GB / 柔光屏`) right on each model row.
-4. **Per-Mode Snapshot Preservation**:
-   - Switching between `对标组` and `自由选品` saves each mode's selections per `(countryCode, industry)` in session memory so exploring a 25-product placement view in `自由选品` never destroys existing benchmark groups.
-
-## Visual & Token Contract
-- Uses strictly `src/theme/tokens.ts` (`color.*`, `selectSoft`, `selectSoftInk`, `selectAccent`, `radius.*`, `font.family` + `tabular-nums`, single ink primary CTA `应用`). Zero raw hex literals.
-- Read-only bar in `GroupCardList` gains a 1-click `切到自由选品` shortcut alongside `去产品组编辑`.
-- `FilterBar` trigger displays free-mode selections as `自由 · 共 N 款` instead of `共 N 组`.
+## 核心原则（Eason 2026-12-10 拍板）
+1. **选品与视图解耦**：`显示：产品组 | 品牌 | 合并` 只是下方图表的数据归类/呈现视图，从选品浮窗彻底移除，仅保留在图表工具行（`ChartToolRow`）。
+2. **与产品组呈现拉齐**：无论下方处于产品组、品牌（趋势/摆位）还是合并视图，点开选品器永远进入同一套可编辑的产品组列表（取消品牌/合并只读锁），一组里既可放 1 个我司 + 对标竞品，也可放全选我司 + 全选竞品。
+3. **仅留两种具体选品视角**：编辑态彻底收敛为 **`按档位`** 与 **`按产品`** 两种模式，移除独立第 4 套 `FreePickerPanel` 及顶栏「对标组 | 自由选品」切换。
+4. **主视觉牵引手动选择 + 每产品一键带出对标权利**：
+   - 去掉顶栏全局 `竞品对标矩阵 ☑ 自动` 常驻模式，取消选中产品时强制自动塞竞品/自动弹浮窗；
+   - `按档位` 全部品牌列统一为 Checkbox 平权多选，新增 **按品牌全选**（每列栏头三态勾选）、**按档位全选**（每档位行头跨全品牌全选）及 **`全选我司` / `全选竞品`**（批量全选均按每型号 1 主力配置防炸图）；
+   - **每个配有对标矩阵的产品**（列表卡行、按档位行、按产品行三处）均提供轻量 **`+ 对标 N`** 一键带入对标竞品的权利，带入后作为普通手动项可任意删除且永不自动复活。

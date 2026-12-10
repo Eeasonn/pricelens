@@ -88,27 +88,31 @@ describe('D-40 · 选品浮窗杂项', () => {
     expect(within(group).getByRole('button', { name: '向左浏览图位' })).toBeTruthy();
   });
 
-  it('④ 对标浮窗：点选我司主品立即弹出，仅展示只读对标行与「加入 N 款」（无复选框与已选回显）', async () => {
+  it('④ 对标浮窗：勾选中我司产品不自动打断弹窗，悬停底栏「加入对标」仅展示只读对标行（无复选框与已选回显）', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getAllByTestId('group-card')[0]);
     const board = await screen.findByTestId('tier-board');
     const mainCol = within(board).getAllByTestId('tier-col')[0];
-    let pop: HTMLElement | null = null;
+    let recBtn: HTMLElement | null = null;
     for (const row of within(mainCol).getAllByTestId('tier-row')) {
       if (row.getAttribute('aria-selected') === 'true') continue;
-      fireEvent.click(within(row).getByRole('radio'));
-      pop = screen.queryByTestId('recommend-popover');
-      if (pop) break;
+      if (!within(row).queryByTestId('tier-row-bring-bench')) continue;
+      fireEvent.click(within(row).getByRole('checkbox'));
+      expect(screen.queryByTestId('recommend-popover')).toBeNull();
+      recBtn = screen.queryByTestId('picker-rec-toggle');
+      if (recBtn) break;
     }
-    expect(pop).not.toBeNull();
-    const rows = within(pop!).getAllByTestId('recommend-row');
+    expect(recBtn).not.toBeNull();
+    fireEvent.mouseEnter(recBtn!);
+    const pop = await screen.findByTestId('recommend-popover');
+    expect(pop.getAttribute('data-mode')).toBe('hover');
+    const rows = within(pop).getAllByTestId('recommend-row');
     expect(rows.length).toBeGreaterThan(0);
-    expect(within(pop!).queryByRole('checkbox')).toBeNull();
-    expect(within(pop!).queryByTestId('recommend-row-status')).toBeNull();
+    expect(within(pop).queryByRole('checkbox')).toBeNull();
+    expect(within(pop).queryByTestId('recommend-row-status')).toBeNull();
     for (const row of rows) {
       expect(row.getAttribute('data-in-draft')).toBeNull();
     }
-    expect(within(pop!).getByTestId('recommend-apply').textContent).toBe(`加入 ${rows.length} 款`);
   });
 });

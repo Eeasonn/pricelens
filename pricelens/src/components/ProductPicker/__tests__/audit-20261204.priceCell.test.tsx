@@ -103,10 +103,11 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
     mountFlyout();
     const board = await openTierBoard();
     const mainCol = within(board).getAllByTestId('tier-col')[0];
-    // 换一个多配置的型号当主品 → 已选行出现配置 chip（默认主品不一定多配置）
+    // 勾选一个多配置的型号 → 已选行出现配置 chip（默认型号不一定多配置）
     let chip: HTMLElement | null = null;
     for (const row of within(mainCol).getAllByTestId('tier-row')) {
-      fireEvent.click(within(row).getByRole('radio'));
+      const box = within(row).getByRole('checkbox') as HTMLInputElement;
+      if (!box.checked) fireEvent.click(box);
       chip = within(row).queryByTestId('tier-board-config-chip');
       if (chip) break;
     }
@@ -126,15 +127,18 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
     mountFlyout();
     const board = await openTierBoard();
     const mainCol = within(board).getAllByTestId('tier-col')[0];
-    let pop: HTMLElement | null = null;
+    let recBtn: HTMLElement | null = null;
     for (const row of within(mainCol).getAllByTestId('tier-row')) {
       if (row.getAttribute('aria-selected') === 'true') continue;
-      fireEvent.click(within(row).getByRole('radio'));
-      pop = screen.queryByTestId('recommend-popover');
-      if (pop) break;
+      if (!within(row).queryByTestId('tier-row-bring-bench')) continue;
+      fireEvent.click(within(row).getByRole('checkbox'));
+      recBtn = screen.queryByTestId('picker-rec-toggle');
+      if (recBtn) break;
     }
-    expect(pop).not.toBeNull();
-    const rows = within(pop!).getAllByTestId('recommend-row');
+    expect(recBtn).not.toBeNull();
+    fireEvent.mouseEnter(recBtn!);
+    const pop = await screen.findByTestId('recommend-popover');
+    const rows = within(pop).getAllByTestId('recommend-row');
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
       expectPriceCell(within(row).getByTestId('recommend-price'), 48);

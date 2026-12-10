@@ -83,8 +83,7 @@ export default function TemplateRow({
   const industry = state.industry;
   const currentMains = mains ?? state.mains;
   const applyMains = onChangeMains ?? actions.setMains;
-  const rawCombos = useSyncExternalStore(subscribeCombos, () => readCombosSnapshot(industry));
-  const combos = useMemo(() => rawCombos.filter((c) => c.pickerMode !== 'free'), [rawCombos]);
+  const combos = useSyncExternalStore(subscribeCombos, () => readCombosSnapshot(industry));
   const [expanded, setExpanded] = useState(false);
   const [deleteTargetKey, setDeleteTargetKey] = useState<string | null>(null);
   const [rowWidth, setRowWidth] = useState<number>(0);
