@@ -27,6 +27,37 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
       params?.queue === 'mom' ? h.queueMom! : h.queueOutlier!,
     ),
     fetchAdjudicationDetail: vi.fn(async (id: string) => h.details.get(id)!),
+    fetchRawCommitStatus: vi.fn(async () => ({
+      rawRows: 100,
+      displayRows: 60,
+      hasPendingRawCommit: true,
+      preview: {
+        workRows: 100,
+        dashboardRows: 60,
+        collapsedVersions: 40,
+        invalidSkipped: 0,
+        trustedUsedCount: 5,
+        displayRowsBefore: 60,
+        willInsert: 2,
+        willUpdate: 3,
+        unchanged: 55,
+        willKeepUntouched: 0,
+        willRemoveOnReplace: 0,
+      },
+      tablesVersion: 'v1',
+    })),
+    commitRawToDisplay: vi.fn(async () => ({
+      ok: true,
+      mode: 'upsert',
+      changed: true,
+      backupId: 'BK-COMMIT-RAW-1',
+      inserted: 2,
+      updated: 3,
+      unchanged: 55,
+      removed: 0,
+      displayRows: 62,
+      tablesVersion: 'v2',
+    })),
     queryTable: vi.fn(async () => ({ total: 0, rows: [], columns: [] })),
     fetchAllRows: vi.fn(async (table: string, params?: { filters?: Record<string, string> }) => {
       if (table === '补采任务') return { total: h.tasks.length, rows: h.tasks, columns: [] };
@@ -130,7 +161,7 @@ const makeRow = (id: string, over: Partial<TableRow> = {}): TableRow => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  window.history.replaceState(null, '', '/?p=config&s=price');
+  window.history.replaceState(null, '', '/?p=config&s=price&view=judge');
   h.gapIssues = [];
   h.priceRows = [];
   h.tasks = [];
@@ -516,9 +547,9 @@ describe('价格裁决工作台（3 类核心异常 + 快选批量裁决 + 多�
     await waitFor(() => expect(fetchAdjudicationQueue).toHaveBeenCalledWith(expect.objectContaining({ queue: 'mom' })));
     await screen.findByTestId('adj-item-GM1');
 
-    // 顶栏切换到「表格」视图
-    fireEvent.click(within(screen.getByLabelText('视图切换')).getByText('表格', { selector: '.ant-segmented-item-label' }));
-    await screen.findByTestId('only-issues');
+    // 顶栏切换到「展示明细」视图
+    fireEvent.click(within(screen.getByLabelText('视图切换')).getByText('展示明细', { selector: '.ant-segmented-item-label' }));
+    await screen.findByTestId('table-select-all');
   });
 
   it('全选当前已加载 + 批量采信规则价（自动补拉未加载组详情并清空兄弟采信）', async () => {

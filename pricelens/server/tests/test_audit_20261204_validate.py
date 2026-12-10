@@ -55,7 +55,7 @@ class ValidateAuditTest(TempDataTest):
 
     def test_link_rule_is_enabled_for_single_link_ops_table(self):
         """链接运营表已清理占位符并收口为单链接，链接格式规则现已正式启用（空或 http(s)://）。"""
-        self.assertEqual(T.URL_VALIDATED_TABLES, ('价格主表', '链接运营表'))
+        self.assertEqual(T.URL_VALIDATED_TABLES, ('价格主表', '看板价格表', '链接运营表'))
         row = dict(self.store.tables['链接运营表'][0], 链接='javascript:alert(1)')
         self.assertReason(self.one(row, '链接运营表'), '链接「javascript:alert(1)」')
         good = dict(row, 链接='https://example.com/another')

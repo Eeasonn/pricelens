@@ -31,8 +31,10 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.dirname(HERE)
+TOOLS_RAW_CLEANER = os.path.abspath(os.path.join(SERVER, '..', '..', 'tools', 'raw-cleaner'))
 sys.path.insert(0, HERE)
 sys.path.insert(0, SERVER)
+sys.path.insert(0, TOOLS_RAW_CLEANER)
 
 import dashboard_publish  # noqa: E402
 import pack_builder  # noqa: E402
@@ -432,6 +434,16 @@ class DualProcessHttpSplitTest(unittest.TestCase):
             headers={'Cookie': tool_admin},
         )
         self.assertEqual(st_w, 200)
+        # Raw 确认清洗写入 28 列展示明细（看板价格表），再发布到独立看板目录
+        st_cm, cm_out, _ = self._call(
+            self.tool_port,
+            'POST',
+            '/api/price/commit-raw',
+            {'mode': 'upsert'},
+            headers={'Cookie': tool_admin},
+        )
+        self.assertEqual(st_cm, 200, cm_out)
+        self.assertTrue(cm_out['ok'])
 
         st_pub, pub_out, _ = self._call(
             self.tool_port,
@@ -543,7 +555,7 @@ class UnifiedTwoLayerTest(unittest.TestCase):
         for c in ('tr', 'ccol', 'cstore'):
             self.assertNotIn(c, fp_live['cols'])
 
-        # 3. 写入工作层（Pura 80 12+256GB 2026W48 人工采信 2444）：draft 立即可见且 ping.hasUnpublishedChanges 变 True，live 不变
+        # 3. 写入 Raw 清洗暂存区（价格主表）：draft 立即可见、raw-commit-status 标记有待写入变更，正式看板不变
         new_row = price_row('', '2026W48', '2026-11-28', 'SA', '手机', 'HUAWEI', 'Pura 80', 2444, c1='12+256GB', batch='8')
         new_row['采信'] = '是'
         new_row['颜色'] = '曜石黑'
@@ -558,9 +570,9 @@ class UnifiedTwoLayerTest(unittest.TestCase):
             200,
         )
 
-        st_ping1, ping1, _ = self._call('GET', '/api/ping')
-        self.assertEqual(st_ping1, 200)
-        self.assertTrue(ping1['hasUnpublishedChanges'])
+        st_rc, rc_status, _ = self._call('GET', '/api/price/raw-commit-status', headers={'Cookie': admin_cookie})
+        self.assertEqual(st_rc, 200)
+        self.assertTrue(rc_status['hasPendingRawCommit'])
 
         _, draft_pack, _ = self._call('GET', '/api/pack?scope=draft', headers={'Cookie': admin_cookie})
         self.assertFalse(draft_pack['meta'].get('dashboardClean'))
@@ -570,20 +582,20 @@ class UnifiedTwoLayerTest(unittest.TestCase):
         pura_id = next(p['sku_id'] for p in draft_pack['dims']['product'] if p['model_name'] == 'Pura 80' and p['romram'] == '12+256GB')
         self.assertTrue(any(f['sku'] == pura_id and f['t'] == '2026-11-28' and f['p'] == 2444.0 for f in frows_draft))
 
-        # 正式看板层尚未发布，不应提前露出草稿价
+        # Raw 尚未确认写入展示明细前，正式看板不应提前露出 Raw 候选价
         _, live_before_pub, _ = self._call('GET', '/api/pack', headers={'Cookie': viewer_cookie})
         _, frows_before_pub = _decode_facts(live_before_pub)
         self.assertFalse(any(f['sku'] == pura_id and f['t'] == '2026-11-28' for f in frows_before_pub))
 
-        # 4. 点击发布后：正式看板立即刷新、hasUnpublishedChanges 恢复 False
-        st_pub, pub_res, _ = self._call(
+        # 4. 确认清洗并写入展示明细（方案 A + 方案 I）：正式看板立即同步刷新、hasUnpublishedChanges 保持 False
+        st_cm, cm_res, _ = self._call(
             'POST',
-            '/api/publish/dashboard',
-            {'target': 'auto'},
+            '/api/price/commit-raw',
+            {'mode': 'upsert'},
             headers={'Cookie': admin_cookie},
         )
-        self.assertEqual(st_pub, 200)
-        self.assertTrue(pub_res['ok'])
+        self.assertEqual(st_cm, 200, cm_res)
+        self.assertTrue(cm_res['ok'])
 
         st_ping2, ping2, _ = self._call('GET', '/api/ping')
         self.assertEqual(st_ping2, 200)

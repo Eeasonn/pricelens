@@ -8,10 +8,7 @@ import { App as AntdApp } from 'antd';
 import type {
   AdjudicationQueueResult,
   CleanIssue,
-  ImportResult,
   QueryParams,
-  RawCleanCompareRow,
-  RawCleanPreview,
   TableRow,
 } from '../../../data/adminApi';
 
@@ -30,9 +27,6 @@ const h = vi.hoisted(() => ({
   refreshPackMock: vi.fn(),
   fetchCleanCheckMock: vi.fn(),
   fetchAdjudicationQueueMock: vi.fn(),
-  previewRawMock: vi.fn(),
-  queryRawCompareMock: vi.fn(),
-  applyRawMock: vi.fn(),
 }));
 
 vi.mock('../../../data/publishApi', () => ({
@@ -77,9 +71,25 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
     refreshPack: (...args: unknown[]) => h.refreshPackMock(...args),
     fetchCleanCheck: (...args: unknown[]) => h.fetchCleanCheckMock(...args),
     fetchAdjudicationQueue: (...args: unknown[]) => h.fetchAdjudicationQueueMock(...args),
-    previewRawPriceFile: (...args: unknown[]) => h.previewRawMock(...args),
-    queryRawCleanCompare: (...args: unknown[]) => h.queryRawCompareMock(...args),
-    applyRawPriceClean: (...args: unknown[]) => h.applyRawMock(...args),
+    fetchRawCommitStatus: vi.fn(async () => ({
+      rawRows: 10,
+      displayRows: 8,
+      hasPendingRawCommit: false,
+      preview: {
+        workRows: 10,
+        dashboardRows: 8,
+        collapsedVersions: 2,
+        invalidSkipped: 0,
+        trustedUsedCount: 0,
+        displayRowsBefore: 8,
+        willInsert: 0,
+        willUpdate: 0,
+        unchanged: 8,
+        willKeepUntouched: 0,
+        willRemoveOnReplace: 0,
+      },
+      tablesVersion: 'v1',
+    })),
     trackAnalyticsEvent: vi.fn(),
   };
 });
@@ -90,8 +100,6 @@ import BackupsPage from '../BackupsPage';
 import PriceDetailPage, { type PriceFilters } from '../PriceDetailPage';
 import BenchmarkPage from '../BenchmarkPage';
 import PromoPage from '../PromoPage';
-import RawCleanerWorkbenchPage from '../RawCleanerWorkbenchPage';
-import { RawPriceCleanerPanel } from '../RawCleanerPanel';
 import TableQuickIO from '../TableQuickIO';
 import DefaultPresentationPage from '../DefaultPresentationPage';
 import ProductTreePage from '../ProductTreePage';
@@ -372,21 +380,17 @@ describe('P0-4 · 消除隐式全选重载与跨筛选隐藏行残留勾选', ()
       </AntdApp>,
     );
     await screen.findAllByText('Mate 80 Pro');
-
-    fireEvent.click(screen.getByTestId('only-issues'));
     await waitFor(() => expect(document.querySelectorAll('.ant-table-tbody tr[data-row-key]').length).toBe(4));
-    // 开启只看异常后不自动勾选任何行
-    expect(screen.getByTestId('batch-menu').textContent).toContain('0');
 
     // 全选全部筛选 -> 清空选择 -> 仅手勾 P1、P2
     fireEvent.click(screen.getByTestId('table-select-all'));
-    await waitFor(() => expect(screen.getByTestId('batch-menu').textContent).toContain('4'));
+    await waitFor(() => expect(screen.getByTestId('table-batch-edit-btn').textContent).toContain('4'));
     fireEvent.click(screen.getByTestId('table-clear-selection'));
-    await waitFor(() => expect(screen.getByTestId('batch-menu').textContent).toContain('0'));
+    await waitFor(() => expect(screen.queryByTestId('table-clear-selection')).toBeNull());
 
     fireEvent.click(document.querySelector('tr[data-row-key="P1"] td.ant-table-selection-column .ant-checkbox-input')!);
     fireEvent.click(document.querySelector('tr[data-row-key="P2"] td.ant-table-selection-column .ant-checkbox-input')!);
-    await waitFor(() => expect(screen.getByTestId('batch-menu').textContent).toContain('2'));
+    await waitFor(() => expect(screen.getByTestId('table-batch-edit-btn').textContent).toContain('2'));
 
     fireEvent.click(screen.getByTestId('table-batch-edit-btn'));
     const modal = await screen.findByTestId('table-batch-edit-modal');
@@ -395,9 +399,10 @@ describe('P0-4 · 消除隐式全选重载与跨筛选隐藏行残留勾选', ()
     fireEvent.click(within(dialog).getByTestId('table-batch-edit-submit'));
 
     await waitFor(() => expect(h.writeRowsMock).toHaveBeenCalledTimes(1));
-    const [, upserts] = h.writeRowsMock.mock.calls[0] as [string, TableRow[]];
+    const [targetTbl, upserts] = h.writeRowsMock.mock.calls[0] as [string, TableRow[]];
+    expect(targetTbl).toBe('看板价格表');
     expect(upserts.map((u) => u['行ID'])).toEqual(['P1', 'P2']);
-    await waitFor(() => expect(screen.getByTestId('batch-menu').textContent).toContain('0'));
+    await waitFor(() => expect(screen.queryByTestId('table-clear-selection')).toBeNull());
   });
 
   it('PromoPage：勾选多国后输入搜索词过滤，已隐藏的国家从 selectedCountries 中自动剔除', async () => {
@@ -481,208 +486,6 @@ describe('P0-4 · 消除隐式全选重载与跨筛选隐藏行残留勾选', ()
   });
 });
 
-describe('P1-13 & P2-3 · 全量表清洗工作台与实体系列失焦自动提交', () => {
-  const row150: RawCleanCompareRow = {
-    line: 150,
-    outcome: 'error',
-    action: 'error',
-    before: { '国家/地区': '沙特', 品牌: 'HUAWEI', 型号: 'Mate 80', 型号规格: '12+512GB', 平台: 'UnknownPlat', 平台成交价: '3999' },
-    after: { 周: '2026W49', 国家编码: 'SA', 国家名: '沙特', 产业: '手机', 品牌: 'HUAWEI', 型号: 'Mate 80', 配置1: '12+512GB', 平台: 'UnknownPlat', 平台成交价: '3999' },
-    transforms: ['规格拆分'],
-    issues: ['平台不在名录'],
-  };
-
-  const makeWbPreview = (over?: Partial<RawCleanPreview>): RawCleanPreview => ({
-    sheet: '全量数据',
-    columns: ['行ID', '周', '型号'],
-    columnMapping: [{ source: '型号规格', target: '配置1' }],
-    totalRawRows: 160,
-    cleanedCount: 160,
-    reviewCount: 0,
-    updateMode: 'incremental',
-    weekBasis: 'crawl',
-    duplicatePolicy: 'last',
-    cacheKey: 'ck-wb-160',
-    uploadKey: 'uk-wb-160',
-    entityCheck: {
-      newCountries: [],
-      similarProducts: [],
-      newProducts: [{ industry: '手机', brand: 'HUAWEI', model: 'Nova Z9', rowCount: 2, sampleLines: [5] }],
-      newPlatforms: [],
-      summary: { totalRows: 160, newCountryCount: 0, newProductCount: 1, similarProductCount: 0, newPlatformCount: 0 },
-    },
-    validationSummary: { update: 0, new: 159, unchanged: 0, error: 1 },
-    validationErrors: [{ line: 150, rowId: '', status: 'error', reasons: ['平台不在名录'], suggestions: [] }],
-    errorLines: [150],
-    comparisonSummary: { totalRows: 160, cleanCount: 159, errorCount: 1, reviewCount: 0, duplicateDroppedCount: 0, transformedCount: 20 },
-    // comparisonSample 仅含第 2 行，不含第 150 行（模拟 >100 行翻页场景）
-    comparisonSample: [
-      {
-        line: 2,
-        outcome: 'clean',
-        action: 'new',
-        before: { '国家/地区': '沙特', 品牌: 'HUAWEI', 型号: 'Pura 80', 型号规格: '12+256GB', 平台: 'Amazon', 平台成交价: '3200' },
-        after: { 周: '2026W49', 国家编码: 'SA', 国家名: '沙特', 产业: '手机', 品牌: 'HUAWEI', 型号: 'Pura 80', 配置1: '12+256GB', 平台: 'Amazon', 平台成交价: '3200' },
-        transforms: ['规格拆分'],
-        issues: [],
-      },
-    ],
-    cleanedSample: [],
-    reviewSample: [],
-    ...over,
-  });
-
-  it('上传后注册离开守卫；第 150 行核验/跳过切至胶囊筛选不显示 0 条；跳过防抖刷新预览；写入后按钮锁为「已写入价格主表」；系列输入框失焦自动提交', async () => {
-    h.previewRawMock.mockResolvedValue(makeWbPreview());
-    h.queryRawCompareMock.mockImplementation(async (opts: { offset?: number; lines?: number[] }) => {
-      if (opts.lines?.includes(150) || (opts.offset ?? 0) >= 100) {
-        return { total: 160, offset: opts.offset ?? 0, limit: 50, items: [row150], transformStats: {}, comparisonSummary: makeWbPreview().comparisonSummary! };
-      }
-      return { total: 160, offset: 0, limit: 50, items: makeWbPreview().comparisonSample!, transformStats: {}, comparisonSummary: makeWbPreview().comparisonSummary! };
-    });
-    const applyRes: ImportResult = {
-      summary: { new: 159, update: 0, unchanged: 0, error: 0 },
-      results: [],
-      backupId: 'BK-CLEAN-1',
-    };
-    h.applyRawMock.mockResolvedValue(applyRes);
-
-    render(
-      <AntdApp>
-        <RawCleanerWorkbenchPage canEdit />
-      </AntdApp>,
-    );
-
-    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]')!;
-    fireEvent.change(fileInput, { target: { files: [new File(['x'], 'big.xlsx')] } });
-    await screen.findByTestId('cleaner-wb-row-2');
-
-    // 1. 未写入前注册了离开守卫与未保存标记
-    expect(hasUnsavedAdminChanges()).toBe(true);
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
-    expect(confirmLeave()).toBe(false);
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
-    confirmSpy.mockRestore();
-
-    // 2. 新产品系列输入框失焦后本地暂存 seriesMap + confirmedNewProducts（不反复触发大文件重新解析）
-    const prevCallsAfterUpload = h.previewRawMock.mock.calls.length;
-    const seriesInput = screen.getByTestId('entity-new-product-series') as HTMLInputElement;
-    fireEvent.change(seriesInput, { target: { value: 'Nova 系列' } });
-    fireEvent.blur(seriesInput);
-    expect(h.previewRawMock.mock.calls.length).toBe(prevCallsAfterUpload);
-    expect(screen.getByTestId('cleaner-wb-pending-bar').textContent).toContain('已暂存 1 项');
-
-    // 3. 翻页至第 3 页（offset=100），对第 150 行标记「核验通过」与「跳过此行」（同样仅本地暂存）
-    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
-    await waitFor(() => expect(h.queryRawCompareMock).toHaveBeenCalledWith(expect.objectContaining({ offset: 50 })));
-    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
-    await screen.findByTestId('cleaner-wb-row-150');
-
-    fireEvent.click(screen.getByTestId('cleaner-wb-verify-150'));
-    fireEvent.click(screen.getByTestId('cleaner-wb-skip-150'));
-    expect(h.previewRawMock.mock.calls.length).toBe(prevCallsAfterUpload);
-    expect(screen.getByTestId('cleaner-wb-pending-bar').textContent).toContain('已暂存 2 项');
-
-    // 切到「已核验 (1)」与「已标跳过 (1)」均能看到第 150 行，绝不显示 0 条
-    fireEvent.click(screen.getByTestId('cleaner-wb-filter-verified'));
-    expect(await screen.findByTestId('cleaner-wb-row-150')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('cleaner-wb-filter-skipped'));
-    expect(await screen.findByTestId('cleaner-wb-row-150')).toBeTruthy();
-
-    // 统一点击「统一生效并重新清洗」：合并提交全部 2 项处理，仅触发 1 次重新清洗预览
-    fireEvent.click(screen.getByTestId('cleaner-wb-apply-pending'));
-    await waitFor(() => expect(h.previewRawMock.mock.calls.length).toBe(prevCallsAfterUpload + 1));
-    expect(h.previewRawMock).toHaveBeenLastCalledWith(
-      expect.any(File),
-      expect.objectContaining({
-        seriesMap: { '手机|HUAWEI|Nova Z9': 'Nova 系列' },
-        confirmedNewProducts: expect.arrayContaining(['手机|HUAWEI|Nova Z9']),
-        skipLines: [150],
-      }),
-      expect.any(Object),
-    );
-
-    // 4. 第 150 行已跳过，剩余阻断错误为 0，点击「写入价格主表」后按钮置灰并文案变为「已写入价格主表」
-    const applyBtn = screen.getByTestId('cleaner-wb-apply') as HTMLButtonElement;
-    await waitFor(() => expect(applyBtn.disabled).toBe(false));
-    fireEvent.click(applyBtn);
-
-    await waitFor(() => expect(h.applyRawMock).toHaveBeenCalledTimes(1));
-    await waitFor(() => {
-      const btnAfter = screen.getByTestId('cleaner-wb-apply') as HTMLButtonElement;
-      expect(btnAfter.disabled).toBe(true);
-      expect(btnAfter.textContent).toBe('已写入价格主表');
-    });
-    expect(hasUnsavedAdminChanges()).toBe(false);
-  });
-
-  it('RawPriceCleanerPanel：相似型号与全新产品系列失焦均自动写入 seriesMap 并加入 confirmedNewProducts', () => {
-    const onUpdateDecisions = vi.fn();
-    const preview: RawCleanPreview = {
-      sheet: '全量数据',
-      columns: ['行ID', '周', '型号'],
-      columnMapping: [],
-      totalRawRows: 2,
-      cleanedCount: 2,
-      reviewCount: 0,
-      entityCheck: {
-        newCountries: [],
-        newProducts: [{ industry: '手机', brand: 'HUAWEI', model: 'BrandNew1', rowCount: 1, sampleLines: [2] }],
-        similarProducts: [
-          {
-            industry: '平板',
-            brand: 'HUAWEI',
-            rawModel: 'MatePad Z',
-            rowCount: 1,
-            sampleLines: [3],
-            candidates: [{ brand: 'HUAWEI', model: 'MatePad Pro', marketingName: '', series: 'MatePad', matchType: 'fuzzy', score: 0.84 }],
-          },
-        ],
-        newPlatforms: [],
-        summary: { totalRows: 2, newCountryCount: 0, newProductCount: 1, similarProductCount: 1, newPlatformCount: 0 },
-      },
-      validationSummary: { update: 0, new: 2, unchanged: 0, error: 0 },
-      validationErrors: [],
-      cleanedSample: [],
-      reviewSample: [],
-    };
-
-    render(
-      <AntdApp>
-        <RawPriceCleanerPanel
-          preview={preview}
-          decisions={{}}
-          busy={false}
-          canEdit
-          onUpdateDecisions={onUpdateDecisions}
-          onExport={vi.fn()}
-          onCommit={vi.fn()}
-        />
-      </AntdApp>,
-    );
-
-    const newSeriesInput = screen.getByTestId('entity-new-product-series');
-    fireEvent.change(newSeriesInput, { target: { value: 'NewSeriesA' } });
-    fireEvent.blur(newSeriesInput);
-    expect(onUpdateDecisions).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        seriesMap: { '手机|HUAWEI|BrandNew1': 'NewSeriesA' },
-        confirmedNewProducts: ['手机|HUAWEI|BrandNew1'],
-      }),
-    );
-
-    const simSeriesInput = screen.getByTestId('entity-similar-series-input');
-    fireEvent.change(simSeriesInput, { target: { value: 'MatePad 新系' } });
-    fireEvent.blur(simSeriesInput);
-    expect(onUpdateDecisions).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        seriesMap: { '平板|HUAWEI|MatePad Z': 'MatePad 新系' },
-        confirmedNewProducts: ['平板|HUAWEI|MatePad Z'],
-      }),
-    );
-  });
-});
-
 describe('P1-14 · 价格明细深链直落表格、产业继承、搜索防抖/同步冲刷与裁决↔表格筛选同步', () => {
   it('带 week 深链直落表格视图；无 ind 参数时继承 scope.industry；搜索自动防抖且全选/视图切换同步筛选上下文', async () => {
     window.history.replaceState(null, '', `/?p=config&s=price&cc=${firstCc}&week=2026W48`);
@@ -704,11 +507,11 @@ describe('P1-14 · 价格明细深链直落表格、产业继承、搜索防抖/
       </AntdApp>,
     );
 
-    // week 深链（无 openCandidates=1）直接进入表格视图，且继承 scope.industry = 'tablet' -> '平板'
-    await screen.findByTestId('only-issues');
+    // week 深链（无 openCandidates=1）直接进入展示明细表格视图，且继承 scope.industry = 'tablet' -> '平板'
+    await screen.findByTestId('table-select-all');
     await waitFor(() =>
       expect(h.queryTableMock).toHaveBeenCalledWith(
-        '价格主表',
+        '看板价格表',
         expect.objectContaining({
           filters: expect.objectContaining({ 国家编码: firstCc, 产业: '平板' }),
           weekFrom: '2026W48',
@@ -718,25 +521,25 @@ describe('P1-14 · 价格明细深链直落表格、产业继承、搜索防抖/
     );
 
     // 搜索框无需按回车，失焦 / 全选全部筛选立即冲刷 qInput，250ms 防抖也会自动生效
-    const searchInput = screen.getByPlaceholderText('搜索型号 / 品牌 / 店铺 / 规格');
-    fireEvent.change(searchInput, { target: { value: 'FlagshipStore' } });
+    const searchInput = screen.getByPlaceholderText(/搜索型号/);
+    fireEvent.change(searchInput, { target: { value: 'MatePad' } });
     fireEvent.click(screen.getByTestId('table-select-all'));
     await waitFor(() =>
       expect(h.fetchAllRowsMock).toHaveBeenCalledWith(
-        '价格主表',
-        expect.objectContaining({ q: 'FlagshipStore' }),
+        '看板价格表',
+        expect.objectContaining({ q: 'MatePad' }),
       ),
     );
 
-    // 切到「裁决」视图时同步 国家编码 / 产业 / q 等共享筛选字段
-    fireEvent.click(within(screen.getByLabelText('视图切换')).getByText('裁决', { selector: '.ant-segmented-item-label' }));
+    // 切到「Raw 清洗确认」视图时同步 国家编码 / 产业 / q 等共享筛选字段
+    fireEvent.click(within(screen.getByLabelText('视图切换')).getByText('Raw 清洗确认', { selector: '.ant-segmented-item-label' }));
     await screen.findByTestId('price-adjudication-view');
     await waitFor(() =>
       expect(h.fetchAdjudicationQueueMock).toHaveBeenCalledWith(
         expect.objectContaining({
           cc: firstCc,
           industry: '平板',
-          q: 'FlagshipStore',
+          q: 'MatePad',
         }),
       ),
     );

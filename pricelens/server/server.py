@@ -82,11 +82,11 @@ _reconfigure_stdio_utf8()
 
 import analytics  # noqa: E402
 import auth  # noqa: E402
-import raw_cleaner  # noqa: E402
+import entity_check  # noqa: E402
 import xlsx_io  # noqa: E402
 from storage import create_storage, load_env_file  # noqa: E402
 from store import DEFAULT_CLEAN, PublishForbiddenError, Store, VersionConflict, WriteFailed, WriteRejected  # noqa: E402
-from tables import TABLES  # noqa: E402
+from tables import ALL_STORE_TABLES, TABLES  # noqa: E402
 
 HOST = os.environ.get("PRICLENS_HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PRICLENS_PORT", "8321"))
@@ -128,21 +128,6 @@ DRAIN_DEADLINE_SEC = 10                # ……以及最多读多久
 BODY_DEADLINE_SEC = 300                # 读一个请求体总共最多等多久（慢速连接不能无限占着线程）
 REASON_MAX_LEN = 200                   # 写入原因 / 备注落盘前的长度上限
 SECURITY_HEADERS = (("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"))
-
-
-def _max_raw_clean_upload_bytes():
-    for key in ("PRICLENS_MAX_RAW_UPLOAD_MB", "PRICLENS_MAX_UPLOAD_MB", "PRICELENS_MAX_UPLOAD_MB"):
-        raw = (os.environ.get(key) or "").strip()
-        if raw:
-            try:
-                mb = int(raw)
-                if mb >= 16:
-                    return mb * 1024 * 1024
-            except ValueError:
-                pass
-    if MAX_UPLOAD != 64 * 1024 * 1024:
-        return MAX_UPLOAD
-    return 256 * 1024 * 1024
 
 
 class BodyError(ValueError):
@@ -411,7 +396,6 @@ BACKUP_RE = re.compile(r"^/api/backups/([^/]+)/restore$")
 CLEAN_RE = re.compile(r"^/api/clean-check/([0-9a-f]+)/resolve$")
 ADJ_DETAIL_RE = re.compile(r"^/api/price-adjudication/([0-9a-f]+)$")
 USER_PATH_RE = re.compile(r"^/api/users/([^/]+)(?:/(delete))?$")
-RAW_JOB_RE = re.compile(r"^/api/tables/raw-clean/job/([0-9a-f]+)$")
 IMPORT_BATCH_DISMISS_RE = re.compile(r"^/api/import-review-batches/([^/]+)/dismiss$")
 
 _DASHBOARD_VIEWER_PATHS = (
@@ -441,14 +425,9 @@ def _is_known_protected_path(path, app_mode="full"):
             "/api/price-adjudication",
             "/api/price-adjudication/batch-switch-normal",
             "/api/price-adjudication/batch-adopt",
-            "/api/tables/raw-clean/preview",
-            "/api/tables/raw-clean/apply",
-            "/api/tables/raw-clean/preview-job",
-            "/api/tables/raw-clean/apply-job",
-            "/api/tables/raw-clean/compare",
-            "/api/tables/raw-clean/export",
-            "/api/tables/raw-clean/parse-mapping",
-            "/api/tables/raw-clean/clear-aliases",
+            "/api/price/detect-format",
+            "/api/price/raw-commit-status",
+            "/api/price/commit-raw",
             "/api/links/sync",
             "/api/import-review-batches",
             "/api/publish/status",
@@ -460,7 +439,6 @@ def _is_known_protected_path(path, app_mode="full"):
         or CLEAN_RE.match(path) is not None
         or ADJ_DETAIL_RE.match(path) is not None
         or USER_PATH_RE.match(path) is not None
-        or RAW_JOB_RE.match(path) is not None
         or IMPORT_BATCH_DISMISS_RE.match(path) is not None
     )
 
@@ -574,33 +552,6 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(obj, dict):
             raise ValueError("请求体必须是 JSON 对象")
         return obj
-
-    def _parse_raw_clean_body(self, allow_empty_file=False):
-        raw_cap = _max_raw_clean_upload_bytes()
-        limit = int(raw_cap * 4 // 3) + (4 * 1024 * 1024)
-        body = self._json_body(limit)
-        b64 = body.get("fileBase64")
-        decisions = body.get("decisions")
-        if decisions is not None and not isinstance(decisions, dict):
-            raise ValueError("decisions 必须是对象")
-        decisions_obj = decisions or {}
-        has_ref_key = bool(
-            (isinstance(body.get("cacheKey"), str) and body.get("cacheKey").strip())
-            or (isinstance(body.get("uploadKey"), str) and body.get("uploadKey").strip())
-            or (isinstance(decisions_obj.get("cacheKey"), str) and decisions_obj.get("cacheKey").strip())
-            or (isinstance(decisions_obj.get("uploadKey"), str) and decisions_obj.get("uploadKey").strip())
-        )
-        if not isinstance(b64, str) or not b64.strip():
-            if allow_empty_file and has_ref_key:
-                return body, b"", decisions_obj
-            raise ValueError("缺少 fileBase64 文件内容")
-        try:
-            data = base64.b64decode(b64.strip(), validate=True)
-        except Exception as e:
-            raise ValueError("fileBase64 不是有效的 Base64 编码") from e
-        if len(data) > raw_cap:
-            raise BodyError(_limit_message(raw_cap), 413)
-        return body, data, decisions_obj
 
     def _server_error(self, error, payload):
         """500：响应里不回显异常消息（FileNotFoundError 之类会带本机绝对路径），只给一句提示 + 短 id；
@@ -907,7 +858,7 @@ class Handler(BaseHTTPRequestHandler):
             if target not in ("auto", "mysql", "csv"):
                 return self._send_json({"error": "target 只能是 auto / mysql / csv"}, 400)
             try:
-                out = store.publish_dashboard(target=target, operator=op)
+                out = store.publish_dashboard(target=target, operator=op, from_raw=body.get("fromRaw") is True)
             except PublishForbiddenError as e:
                 return self._send_json({"error": str(e)}, 403)
             except ValueError as e:
@@ -945,174 +896,44 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/tables" and method == "GET":
             tables_meta, pack_meta, ver = store.schema_snapshot()
             return self._send_json({"tables": tables_meta, "meta": pack_meta, "tablesVersion": ver}, headers=_etag_headers(ver))
-        if path == "/api/tables/raw-clean/compare" and method == "POST":
-            body = self._json_body()
+        if path == "/api/price/detect-format" and method == "POST":
             try:
-                out = store.query_raw_clean_compare(
-                    body.get("cacheKey"),
-                    outcome=body.get("outcome") or "all",
-                    transform=body.get("transform") or "",
-                    q=body.get("q") or "",
-                    offset=body.get("offset") or 0,
-                    limit=body.get("limit"),
-                    lines=body.get("lines"),
-                )
-                return self._send_json(out)
-            except KeyError as e:
-                return self._send_json({"error": str(e).strip("'")}, 404)
+                raw_bytes = self._read_body(MAX_UPLOAD)
+                info = store.detect_price_upload_format(raw_bytes)
+                return self._send_json(info)
+            except BodyError:
+                raise
             except ValueError as e:
                 return self._send_json({"error": str(e)}, 400)
-        if path == "/api/tables/raw-clean/clear-aliases" and method == "POST":
-            self._read_body()
-            out = store.clear_raw_aliases()
-            self._record_event("write", user=op, role=role, page="config", section="cleaner", detail="清空已保存的全量表清洗映射规则")
-            return self._send_json(out)
-        if path == "/api/tables/raw-clean/parse-mapping" and method == "POST":
-            _, data, _ = self._parse_raw_clean_body()
-            out = store.parse_raw_clean_mapping(data)
-            return self._send_json({"ok": True, **out})
-        if path in (
-            "/api/tables/raw-clean/preview",
-            "/api/tables/raw-clean/apply",
-            "/api/tables/raw-clean/preview-job",
-            "/api/tables/raw-clean/apply-job",
-            "/api/tables/raw-clean/export",
-        ) and method == "POST":
-            body, data, decisions = self._parse_raw_clean_body(allow_empty_file=True)
-            upload_key = body.get("uploadKey") or decisions.get("uploadKey")
-            if body.get("updateMode") is not None:
-                um = body.get("updateMode")
-                if not isinstance(um, str) or um not in ("incremental", "append_only", "replace"):
-                    return self._send_json({"error": "updateMode 只能是 incremental / append_only / replace"}, 400)
-                decisions = {**decisions, "updateMode": um}
-            if path == "/api/tables/raw-clean/preview":
-                try:
-                    out = store.preview_raw_upload(data, decisions, upload_key=upload_key)
-                    return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
-                except KeyError as e:
-                    return self._send_json({"error": str(e).strip("'")}, 404)
-                except raw_cleaner.RawHeaderMismatchError as e:
-                    return self._send_json({
-                        "error": str(e),
-                        "code": "raw_header_mismatch",
-                        "missingColumns": e.missing_columns,
-                        "matchedCount": e.matched_count,
-                    }, 400)
-            if path == "/api/tables/raw-clean/preview-job":
-                try:
-                    out = store.start_raw_clean_job("preview", data, decisions, upload_key=upload_key)
-                    return self._send_json(out)
-                except KeyError as e:
-                    return self._send_json({"error": str(e).strip("'")}, 404)
-            if path in ("/api/tables/raw-clean/apply", "/api/tables/raw-clean/apply-job"):
-                raw_mode = body.get("mode")
-                if raw_mode is not None and str(raw_mode) not in ("upsert", "replace"):
-                    return self._send_json({"error": "mode 只能是 upsert / replace"}, 400)
-                dec_um = decisions.get("updateMode")
-                if dec_um is not None and (not isinstance(dec_um, str) or dec_um not in ("incremental", "append_only", "replace")):
-                    return self._send_json({"error": "updateMode 只能是 incremental / append_only / replace"}, 400)
-                if raw_mode == "replace" or dec_um == "replace":
-                    mode = "replace"
-                    decisions = {**decisions, "updateMode": "replace"}
-                else:
-                    mode = "upsert"
-                    if "updateMode" not in decisions:
-                        decisions = {**decisions, "updateMode": "incremental"}
-                if path == "/api/tables/raw-clean/apply-job":
-                    req_ip = self._client_ip()
-                    req_ua = self._ua()
-                    req_op = op
-                    req_role = role
-                    req_um = decisions.get("updateMode", mode)
-
-                    def _on_apply_job_done(res_out):
-                        if App.analytics is not None:
-                            try:
-                                App.analytics.record({
-                                    "type": "import",
-                                    "user": req_op,
-                                    "role": req_role,
-                                    "ip": req_ip,
-                                    "page": "config",
-                                    "section": "",
-                                    "country": "",
-                                    "industry": "",
-                                    "detail": f"原始全量表清洗入库（{req_um}，清洗 {res_out.get('summary', {})}）",
-                                    "ua": req_ua,
-                                })
-                            except Exception:
-                                pass
-
-                    try:
-                        out = store.start_raw_clean_job(
-                            "apply", data, decisions,
-                            mode=mode,
-                            partial=body.get("partial") is True,
-                            operator=op,
-                            expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
-                            upload_key=upload_key,
-                            on_done=_on_apply_job_done,
-                        )
-                        return self._send_json(out)
-                    except KeyError as e:
-                        return self._send_json({"error": str(e).strip("'")}, 404)
-                try:
-                    return self._write(
-                        lambda: store.apply_raw_clean(
-                            data,
-                            decisions,
-                            mode=mode,
-                            partial=body.get("partial") is True,
-                            operator=op,
-                            expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
-                            upload_key=upload_key,
-                        ),
-                        reject_status=409,
-                        on_ok=lambda out: self._record_event(
-                            "import",
-                            user=op,
-                            role=role,
-                            page="config",
-                            detail=f"原始全量表清洗入库（{decisions.get('updateMode', mode)}，清洗 {out.get('summary', {})}）",
-                        ),
-                    )
-                except KeyError as e:
-                    return self._send_json({"error": str(e).strip("'")}, 404)
-                except raw_cleaner.RawHeaderMismatchError as e:
-                    return self._send_json({
-                        "error": str(e),
-                        "code": "raw_header_mismatch",
-                        "missingColumns": e.missing_columns,
-                        "matchedCount": e.matched_count,
-                    }, 400)
-            kind = body.get("kind") if body.get("kind") in ("review", "errors", "cleaned", "agent_pack") else "cleaned"
-            fmt = "zip" if kind == "agent_pack" else ("csv" if body.get("format") == "csv" else "xlsx")
-            cache_key = body.get("cacheKey") or decisions.get("cacheKey")
-            export_decisions = decisions if (body.get("decisions") is not None or body.get("updateMode") is not None) else None
+        if path == "/api/price/raw-commit-status" and method == "GET":
+            return self._send_json(store.raw_commit_status())
+        if path == "/api/price/commit-raw" and method == "POST":
+            body = self._json_body()
+            c_mode = str(body.get("mode") or "upsert").strip().lower()
+            if c_mode not in ("upsert", "replace"):
+                return self._send_json({"error": "mode 只能是 upsert / replace"}, 400)
             try:
-                file_bytes, fname = store.export_raw_clean(
-                    data, export_decisions, kind=kind, fmt=fmt, cache_key=cache_key, upload_key=upload_key,
+                return self._write(
+                    lambda: store.commit_raw_to_display(
+                        mode=c_mode,
+                        operator=op,
+                        expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                    ),
+                    reject_status=409,
+                    on_ok=lambda out: self._record_event(
+                        "write",
+                        user=op,
+                        role=role,
+                        page="config",
+                        section="price",
+                        detail=(
+                            f"Raw 清洗确认写入展示明细（{c_mode}：新增 {out.get('inserted', 0)} / "
+                            f"更新 {out.get('updated', 0)} / 共 {out.get('displayRows', 0)} 行）"
+                        ),
+                    ),
                 )
-            except KeyError as e:
-                return self._send_json({"error": str(e).strip("'")}, 404)
-            self._record_event("export", user=op, role=role, page="config", detail=f"导出清洗结果 {fname}")
-            ctype = (
-                "application/zip"
-                if kind == "agent_pack"
-                else ("text/csv; charset=utf-8" if fmt == "csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-            )
-            return self._send(
-                200,
-                file_bytes,
-                ctype,
-                {"Content-Disposition": f"attachment; filename=\"raw-clean.{fmt}\"; filename*=UTF-8''{quote(fname)}"},
-            )
-        m_job = RAW_JOB_RE.match(path)
-        if m_job and method == "GET":
-            job = store.get_raw_clean_job(m_job.group(1))
-            if job is None:
-                return self._send_json({"error": "任务不存在或已过期"}, 404)
-            return self._send_json(job)
+            except PublishForbiddenError as e:
+                return self._send_json({"error": str(e)}, 403)
         if path == "/api/links/sync" and method == "POST":
             body = self._json_body()
             force = body.get("forceResetManual") is True
@@ -1137,7 +958,7 @@ class Handler(BaseHTTPRequestHandler):
         m = TABLE_PATH_RE.match(path)
         if m:
             table, action = unquote(m.group(1)), m.group(2)
-            if table not in TABLES:
+            if table not in ALL_STORE_TABLES:
                 return self._send_json({"error": f"没有这张表：{table}"}, 404)
             reserved = {"q", "sort", "desc", "offset", "limit", "weekFrom", "weekTo", "format", "filtered"}
             filters = {k: v for k, v in qs.items() if k not in reserved}
@@ -1195,7 +1016,7 @@ class Handler(BaseHTTPRequestHandler):
                     rows = store.parse_upload(table, self._read_body(MAX_UPLOAD))
                 except BodyError:
                     raise  # 超限 / 读不了不是「文件有问题」：交给 _guarded 按请求体自己的状态码回（413 等）
-                except raw_cleaner.RawFullTableDetected as e:
+                except entity_check.RawFullTableDetected as e:
                     return self._send_json({
                         "error": str(e),
                         "code": "raw_full_table_detected",
@@ -1219,8 +1040,11 @@ class Handler(BaseHTTPRequestHandler):
                     }
                     if qs.get("echo") == "1":
                         out["columns"] = store.template_columns(table)
-                        keep = {r["line"] for r in results if r["status"] != "unchanged"}
-                        out["parsedRows"] = [{"line": line, "row": r} for line, r in rows if line in keep]
+                        if mode == "replace":
+                            out["parsedRows"] = [{"line": line, "row": r} for line, r in rows]
+                        else:
+                            keep = {r["line"] for r in results if r["status"] != "unchanged"}
+                            out["parsedRows"] = [{"line": line, "row": r} for line, r in rows if line in keep]
                     return self._send_json(out)
                 return self._write(
                     lambda: store.apply(table, rows, (), f"导入-{table}", op,

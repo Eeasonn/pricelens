@@ -65,9 +65,10 @@ export function estimateImportSideEffects(passingRows: { row: TableRow; isNew: b
   const hitTasks = new Set<string>();
   for (const { row, isNew } of passingRows) {
     const model = ['产业', '品牌', '型号'].map((c) => s(row, c)).join('\x1f');
-    // 与服务端同口径：带「系列」的行把该型号登记为「本批新增」，之后同型号、配置不在树里的行也一并补进产品树
+    // 与服务端同口径：带「系列」的行把该型号登记为「本批新增」，之后同型号、配置不在树里的行也一并补进产品树；
+    // 已有型号的新配置声明「新增配置 = 是」时同样补入产品树。
     if (s(row, '系列')) declaredModels.add(model);
-    if (s(row, '新增型号') === '是' || declaredModels.has(model)) {
+    if (s(row, '新增型号') === '是' || s(row, '新增配置') === '是' || declaredModels.has(model)) {
       const k = treeKeyOf(row);
       if (!treeKeys.has(k)) {
         treeKeys.add(k);

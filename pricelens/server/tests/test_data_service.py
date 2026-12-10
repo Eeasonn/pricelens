@@ -1128,11 +1128,11 @@ class ServerTest(unittest.TestCase):
         status, out, _ = self.req('POST', f'/api/tables/{q}/rows', {'upserts': [row], 'reason': '测试'}, cookie=cookie)
         self.assertEqual(status, 200, out)
         self.assertTrue(out['backupId'])
-        # 统一双层口径：保存写工作层，草稿包立即体现；正式看板 /api/pack 需发布后才刷新
+        # 方案 I（2026-12-10）：full 模式下编辑 9 张共享维表（含大促表）后自动同步刷新正式看板 /api/pack
         _, draft_pack, _ = self.req('GET', '/api/pack?scope=draft', cookie=cookie)
         self.assertEqual(draft_pack['dims']['promo'][0]['promo_name'], '白五-改')
-        _, pub_before, _ = self.req('GET', '/api/pack', cookie=cookie)
-        self.assertEqual(pub_before['dims']['promo'][0]['promo_name'], '白色星期五')
+        _, pub_after_edit, _ = self.req('GET', '/api/pack', cookie=cookie)
+        self.assertEqual(pub_after_edit['dims']['promo'][0]['promo_name'], '白五-改')
         st_pub, pub_res, _ = self.req('POST', '/api/publish/dashboard', {'target': 'auto'}, cookie=cookie)
         self.assertEqual(st_pub, 200, pub_res)
         _, pack, _ = self.req('GET', '/api/pack', cookie=cookie)

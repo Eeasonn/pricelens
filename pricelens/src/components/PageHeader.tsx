@@ -278,7 +278,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
             type="button"
             data-testid="header-publish-dashboard"
             onClick={() => setPublishOpen(true)}
-            title="将工作表按唯一看板单元收敛并发布到独立看板"
+            title="同步洁净 10 表数据到独立看板或导出离线数据包"
             style={{
               height: 24,
               padding: '0 10px',

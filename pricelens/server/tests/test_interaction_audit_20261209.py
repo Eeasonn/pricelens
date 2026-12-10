@@ -27,14 +27,13 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.dirname(HERE)
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
-if SERVER not in sys.path:
-    sys.path.insert(0, SERVER)
+TOOLS_RAW_CLEANER = os.path.abspath(os.path.join(SERVER, '..', '..', 'tools', 'raw-cleaner'))
+for _p in (HERE, SERVER, TOOLS_RAW_CLEANER):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import auth as A  # noqa: E402
 import dashboard_publish  # noqa: E402
-import import_offer_cli  # noqa: E402
 import migrate_mysql  # noqa: E402
 import pack_builder  # noqa: E402
 import raw_cleaner  # noqa: E402
@@ -91,7 +90,10 @@ class _InMemoryMySqlFake:
         pass
 
     def load_table(self, table):
-        cols = list(T.TABLES[table]['columns'])
+        cols = list(T.schema_of(table)['columns'])
+        if table == T.DASHBOARD_PRICE_TABLE:
+            src = self._dash_tables.get(table) if self._dash_tables is not None else self._tables.get(table)
+            return cols, [dict(r) for r in (src or ())]
         return cols, [dict(r) for r in self._tables.get(table, ())]
 
     def commit_tables(self, staged, prev_tables=None):
@@ -193,10 +195,10 @@ class InteractionAuditUnitTest(TempDataTest):
         b_cols, b_rows = T.read_table(b_csv_path)
         self.assertEqual((b_cols, b_rows), (T.TABLES['国家产业默认呈现']['columns'], []))
 
-        # 回退到 0 行，不应抛「该备份里没有可恢复的数据表」或残留新建行
+        # 回退到 0 行，不应抛「该备份里没有可恢复的数据表」或残留新建行（full 模式共享维表自动同步刷新看板）
         res_undo = store.restore(bid0, operator='admin')
         self.assertEqual(store.tables['国家产业默认呈现'], [])
-        self.assertFalse(res_undo['alsoPublished'])
+        self.assertTrue(res_undo['alsoPublished'])
 
         # 2) 备份仅含 价格主表（未含 链接运营表）时，恢复旧 价格主表 自动重算并清理孤儿自动链接，同时保留人工链接
         only_price_bid = store.storage.create_backup(['价格主表'], store.tables, '仅价格主表快照', 'admin')
@@ -204,17 +206,16 @@ class InteractionAuditUnitTest(TempDataTest):
         row_with_link['链接'] = 'https://example.com/mate70-auto'
         store.apply('价格主表', [(1, row_with_link)], reason='新增带链接价格行', operator='admin')
         self.assertTrue(any(r['链接'] == 'https://example.com/mate70-auto' and r['链接来源'] == '自动' for r in store.tables['链接运营表']))
-        store.publish_dashboard(operator='admin')
+        store.commit_raw_to_display(mode='upsert', operator='admin')
         self.assertFalse(store.has_unpublished_changes())
 
-        # 先默认 also_publish=False 恢复：工作层与链接运营表回退，但发布层未变 -> hasUnpublishedChanges=True
+        # 先默认 also_publish=False 恢复价格主表：Raw 与链接运营表回退，看板展示明细保持独立不受 Raw 影响
         r_work_only = store.restore(only_price_bid, also_publish=False, operator='admin')
         self.assertIn('价格主表', r_work_only['restored'])
         self.assertIn('链接运营表', r_work_only['restored'])
         self.assertFalse(any(r['链接'] == 'https://example.com/mate70-auto' for r in store.tables['链接运营表']))
         self.assertTrue(any(r['链接来源'] == '人工' for r in store.tables['链接运营表']))
         self.assertFalse(r_work_only['alsoPublished'])
-        self.assertTrue(r_work_only['hasUnpublishedChanges'])
 
         # 再传 also_publish=True 恢复（从 preRestoreBackupId 恢复回带链接状态并同步发布到看板层）
         r_with_pub = store.restore(r_work_only['preRestoreBackupId'], also_publish=True, operator='admin')
@@ -224,110 +225,9 @@ class InteractionAuditUnitTest(TempDataTest):
         self.assertIn('采集日期', pub_cols)
         self.assertTrue(any(r['型号'] == 'Mate 70' and r['链接'] == 'https://example.com/mate70-auto' for r in pub_rows))
 
-    def test_p0_3_and_p1_13_preview_version_compare_lines_export_decisions_and_sync_links(self):
+    def test_p0_3_sync_links_repacks_immediately(self):
         store = Store(self.dir)
-        # 构造 115 行原始全量表（第 2、3 行同业务键不同价测试 duplicate winner；第 112 行位于前 100 行样本之外测试 lines 查询）
-        raw_rows = [
-            _raw_row(
-                week='2026W49', date='2026-12-01', country='沙特', ccy='SAR', fx='3.75',
-                ind='Smartphone', brand='HUAWEI', model='Pura 80', spec='12+256GB',
-                platform='Amazon', store='DupShop', price='2910', rrp='3500',
-            ),
-            _raw_row(
-                week='2026W49', date='2026-12-01', country='沙特', ccy='SAR', fx='3.75',
-                ind='Smartphone', brand='HUAWEI', model='Pura 80', spec='12+256GB',
-                platform='Amazon', store='DupShop', price='3090', rrp='3500',
-            ),
-        ]
-        for idx in range(1, 114):
-            raw_rows.append(_raw_row(
-                week='2026W49', date='2026-12-01', country='沙特', ccy='SAR', fx='3.75',
-                ind='Smartphone', brand='HUAWEI', model='Mate 70', spec='12+512GB',
-                platform='Amazon', store=f'Shop-{idx:03d}', price=str(4000 + idx), rrp='4999',
-            ))
-        xlsx_bytes = _make_multisheet_xlsx([('全量数据', RAW_BILINGUAL_COLS, raw_rows)])
-
-        # 1) 慢预览期间发生并发写入（V1 -> V2）：preview 返回最新 V2 + stalePreview=True，绝不把客户端版本倒退回 V1
-        ver_v1 = store.tables_version()
-        intervened = {'done': False, 'ver_v2': None}
-
-        def _intervene_cb(stage, frac, msg):
-            if stage == 'validate' and not intervened['done']:
-                intervened['done'] = True
-                store.apply(
-                    '大促表',
-                    [(1, {'国家': 'SA', '促销名': '并发穿插大促', '开始': '2026-12-10', '结束': '2026-12-12', '关联平台': ''})],
-                    reason='模拟慢预览期间并发改表',
-                )
-                intervened['ver_v2'] = store.tables_version()
-
-        stale_res = store.preview_raw_upload(xlsx_bytes, {'duplicatePolicy': 'last', 'weekBasis': 'crawl'}, progress_cb=_intervene_cb)
-        self.assertTrue(intervened['done'])
-        self.assertNotEqual(ver_v1, intervened['ver_v2'])
-        self.assertTrue(stale_res['stalePreview'])
-        self.assertEqual(stale_res['tablesVersion'], intervened['ver_v2'])
-
-        # 2) 正常无并发干扰预览：stalePreview=False；lines 参数可精确跨过前 100 行取第 112 行与第 2 行
-        fresh_res = store.preview_raw_upload(xlsx_bytes, {'duplicatePolicy': 'last', 'weekBasis': 'crawl'})
-        self.assertFalse(fresh_res['stalePreview'])
-        ck = fresh_res['cacheKey']
-        self.assertEqual(len(fresh_res['comparisonSample']), 100)
-
-        picked_lines = store.query_raw_clean_compare(ck, lines=[2, 112])
-        self.assertEqual(picked_lines['total'], 2)
-        self.assertEqual({it['line'] for it in picked_lines['items']}, {2, 112})
-
-        # 3) export_raw_clean 校验 decisionsCanon：跳过重复键中的优胜行（第 3 行，3090）后，第 2 行（2910）必须晋升为保留行，与 apply_raw_clean 100% 一致
-        dec_skip_winner = {
-            'duplicatePolicy': 'last',
-            'weekBasis': 'crawl',
-            'updateMode': 'incremental',
-            'cacheKey': ck,
-            'uploadKey': fresh_res['uploadKey'],
-            'skipLines': [3],
-        }
-        exp_csv_bytes, _ = store.export_raw_clean(None, dec_skip_winner, kind='cleaned', fmt='csv', cache_key=ck)
-        exp_rows = list(csv.DictReader(io.StringIO(exp_csv_bytes.decode('utf-8-sig'))))
-        dup_shop_exp = [r for r in exp_rows if r['店铺'] == 'DupShop']
-        self.assertEqual(len(dup_shop_exp), 1)
-        self.assertEqual(dup_shop_exp[0]['平台成交价'], '2910')
-
-        # 修改 duplicatePolicy='first'（不传 skipLines）同样不可误命中旧 last 缓存
-        exp_first_bytes, _ = store.export_raw_clean(
-            None,
-            {'duplicatePolicy': 'first', 'weekBasis': 'crawl', 'cacheKey': ck},
-            kind='cleaned',
-            fmt='csv',
-            cache_key=ck,
-        )
-        exp_first_rows = list(csv.DictReader(io.StringIO(exp_first_bytes.decode('utf-8-sig'))))
-        dup_first = [r for r in exp_first_rows if r['店铺'] == 'DupShop']
-        self.assertEqual(len(dup_first), 1)
-        self.assertEqual(dup_first[0]['平台成交价'], '2910')
-
-        # 实际执行 apply_raw_clean(dec_skip_winner)，入库行数与价格和 export_raw_clean 完全一致
-        before_cnt = len(store.tables['价格主表'])
-        apply_out = store.apply_raw_clean(None, dec_skip_winner, mode='upsert', operator='admin')
-        self.assertFalse(apply_out['reusedPreview'])
-        self.assertEqual(len(store.tables['价格主表']) - before_cnt, len(exp_rows))
-        saved_dup = [r for r in store.tables['价格主表'] if r['店铺'] == 'DupShop']
-        self.assertEqual(len(saved_dup), 1)
-        self.assertEqual(saved_dup[0]['平台成交价'], '2910')
-
-        # 4) 表写入后旧 compare 缓存 ck 已失效（禁止返回旧 V1 校验结果）
-        with self.assertRaises(KeyError):
-            store.query_raw_clean_compare(ck)
-
-        # 5) clear_raw_aliases 清空 _compare_lru 及 raw_cache_dir 下的 .json.gz
-        prev_after = store.preview_raw_upload(xlsx_bytes, {'duplicatePolicy': 'last'})
-        ck_after = prev_after['cacheKey']
-        self.assertTrue(any(fn.endswith('.json.gz') for fn in os.listdir(store.raw_cache_dir)))
-        store.clear_raw_aliases()
-        self.assertFalse(any(fn.endswith('.json.gz') for fn in os.listdir(store.raw_cache_dir)))
-        with self.assertRaises(KeyError):
-            store.query_raw_clean_compare(ck_after)
-
-        # 6) sync_links 提交后立即触发 _repack() 更新 meta.counts['链接运营表'] 与 _draft_snap
+        # sync_links 提交后立即触发 _repack() 更新 meta.counts['链接运营表'] 与 _draft_snap
         p_target = dict(store.tables['价格主表'][0], 链接='https://example.com/new-sync-url')
         store.tables['价格主表'][0] = p_target
         old_link_count = store.pack['meta']['counts']['链接运营表']
@@ -338,27 +238,6 @@ class InteractionAuditUnitTest(TempDataTest):
         draft_obj = json.loads(draft_bytes.decode('utf-8'))
         self.assertEqual(draft_obj['meta']['counts']['链接运营表'], len(store.tables['链接运营表']))
         self.assertNotEqual(draft_obj['meta']['counts']['链接运营表'], old_link_count - 999)
-
-        # 7) 后台 apply-job 执行中途发生并发写入触发 VersionConflict 时，job 状态准确携带 currentVersion
-        ver_before_job = store.tables_version()
-        with store._job_sem:
-            j_started = store.start_raw_clean_job(
-                'apply', xlsx_bytes, {'duplicatePolicy': 'last', 'weekBasis': 'crawl'},
-                mode='upsert', operator='admin', expected_version=ver_before_job,
-            )
-            store.apply('大促表', [(1, {'国家': 'SA', '促销名': '抢跑写入', '开始': '2026-12-15', '结束': '2026-12-16', '关联平台': ''})], reason='抢跑')
-            ver_after_race = store.tables_version()
-        conflict_job = None
-        for _ in range(50):
-            js = store.get_raw_clean_job(j_started['jobId'])
-            if js and js['status'] in ('done', 'error'):
-                conflict_job = js
-                break
-            time.sleep(0.05)
-        self.assertIsNotNone(conflict_job)
-        self.assertEqual(conflict_job['status'], 'error')
-        self.assertEqual(conflict_job['errorCode'], 'version_conflict')
-        self.assertEqual(conflict_job['currentVersion'], ver_after_race)
 
     def test_p1_16_and_p2_5_ascii_sku_collision_blank_ind_link_fk_guard_and_cross_industry_ref(self):
         store = Store(self.dir)
@@ -550,42 +429,15 @@ class InteractionAuditUnitTest(TempDataTest):
         self.assertEqual(mem_ids, ['H0000001', 'H0000002', 'H0000003'])
         self.assertEqual(mem_ids, db_ids)
 
-        # 4) import_offer_cli 使用 app_mode='datatool'：预检/转换/普通导入绝不自动创建 data/dashboard/；--also-publish 显式发布
-        cli_root = tempfile.mkdtemp(prefix='pl-cli-p117-')
-        try:
-            cli_data = os.path.join(cli_root, 'data')
-            write_fixture(cli_data)
-            self.assertFalse(os.path.exists(os.path.join(cli_data, 'dashboard')))
-            xlsx_p = os.path.join(cli_root, 'in.xlsx')
-            with open(xlsx_p, 'wb') as f:
-                f.write(_make_multisheet_xlsx([('全量数据', RAW_BILINGUAL_COLS, [
-                    _raw_row(week='2026W48', date='2026-11-25', country='沙特', ccy='SAR', fx='3.75',
-                             ind='Smartphone', brand='HUAWEI', model='Pura 80', spec='12+256GB', platform='Amazon', price='2999'),
-                ])]))
-            out_csv = os.path.join(cli_root, 'out.csv')
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(import_offer_cli.main(['转换', xlsx_p, '--data-dir', cli_data, '-o', out_csv]), 0)
-                self.assertEqual(import_offer_cli.main(['预检', xlsx_p, '--data-dir', cli_data, '--mode', 'incremental']), 0)
-                self.assertEqual(import_offer_cli.main(['导入', xlsx_p, '--data-dir', cli_data, '--mode', 'incremental', '--port', '65532', '--yes']), 0)
-            self.assertFalse(os.path.exists(os.path.join(cli_data, 'dashboard')), '未传 --also-publish 时禁止自动创建 data/dashboard/')
-
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(import_offer_cli.main([
-                    '导入', xlsx_p, '--data-dir', cli_data, '--mode', 'incremental', '--port', '65532', '--yes', '--also-publish',
-                ]), 0)
-            self.assertTrue(os.path.isfile(os.path.join(cli_data, 'dashboard', 'publish-manifest.json')))
-            self.assertTrue(os.path.isfile(os.path.join(cli_data, 'dashboard', 'tables', '看板价格表.csv')))
-        finally:
-            shutil.rmtree(cli_root, ignore_errors=True)
-
-        # 5) migrate_mysql 双向迁移看板发布层（data/dashboard/ <-> pl_dashboard_* + pl_dashboard_publish_meta）及 --force 清空过期发布层
+        # 4) migrate_mysql 双向迁移看板发布层（data/dashboard/ <-> pl_dashboard_* + pl_dashboard_publish_meta）及 --force 清空过期发布层
         mig_src = tempfile.mkdtemp(prefix='pl-mig-src-')
         mig_dst = tempfile.mkdtemp(prefix='pl-mig-dst-')
         try:
             write_fixture(mig_src)
-            src_store = Store(mig_src, app_mode='full')  # 自动物化 V1 到 mig_src/dashboard/
+            src_store = Store(mig_src, app_mode='datatool')
+            src_store.publish_dashboard(operator='admin')
             pub_v1 = src_store.publish_meta()['publishVersion']
-            # 在工作层写入一条未发布草稿（V2），验证迁移保持工作层=V2、看板发布层=V1 不被混同
+            # 在 datatool 工作层写入一条未发布草稿（V2），验证迁移保持工作层=V2、看板发布层=V1 不被混同
             src_store.apply('大促表', [(1, {'国家': 'SA', '促销名': '未发布草稿大促', '开始': '2026-12-20', '结束': '2026-12-25', '关联平台': ''})], reason='草稿')
             self.assertTrue(src_store.has_unpublished_changes())
 
@@ -662,7 +514,7 @@ class InteractionAuditHttpTest(LoopbackServer):
         bid = w_out['backupId']
         self.assertEqual(self.call('POST', '/api/publish/dashboard', {'target': 'auto'}, cookie=admin_cookie)[0], 200)
 
-        # 空请求体（payload=b''）兼容：仅恢复工作层
+        # 空请求体（payload=b''）兼容：full 模式下恢复共享维表自动同步刷新看板（方案 I）
         st_r1, r1_body, _ = self.call(
             'POST',
             f'/api/backups/{urllib.parse.quote(bid, safe="")}/restore',
@@ -670,8 +522,8 @@ class InteractionAuditHttpTest(LoopbackServer):
             cookie=admin_cookie,
         )
         self.assertEqual(st_r1, 200, r1_body)
-        self.assertFalse(r1_body['alsoPublished'])
-        self.assertTrue(r1_body['hasUnpublishedChanges'])
+        self.assertTrue(r1_body['alsoPublished'])
+        self.assertFalse(r1_body['hasUnpublishedChanges'])
 
         # 显式 {"alsoPublish": true}：同步恢复看板发布层
         st_r2, r2_body, _ = self.call(
@@ -683,75 +535,6 @@ class InteractionAuditHttpTest(LoopbackServer):
         self.assertEqual(st_r2, 200, r2_body)
         self.assertTrue(r2_body['alsoPublished'])
         self.assertFalse(r2_body['hasUnpublishedChanges'])
-
-        # 3) HTTP compare lines 参数查询 + apply-job 完成后记入 analytics import 事件 + VersionConflict currentVersion
-        raw_xlsx = _make_multisheet_xlsx([('全量数据', RAW_BILINGUAL_COLS, [
-            _raw_row(week='2026W49', date='2026-12-02', country='沙特', ccy='SAR', fx='3.75',
-                     ind='Smartphone', brand='HUAWEI', model='Pura 80', spec='12+256GB', platform='Amazon', store='JobStoreA', price='2980'),
-            _raw_row(week='2026W49', date='2026-12-02', country='沙特', ccy='SAR', fx='3.75',
-                     ind='Smartphone', brand='HUAWEI', model='Mate 70', spec='12+512GB', platform='Amazon', store='JobStoreB', price='4480'),
-        ])])
-        b64 = base64.b64encode(raw_xlsx).decode('ascii')
-        st_p, prev, _ = self.call(
-            'POST',
-            '/api/tables/raw-clean/preview',
-            {'fileBase64': b64, 'decisions': {'updateMode': 'incremental', 'weekBasis': 'crawl'}},
-            cookie=admin_cookie,
-        )
-        self.assertEqual(st_p, 200)
-        self.assertFalse(prev['stalePreview'])
-
-        st_cmp, cmp_out, _ = self.call(
-            'POST',
-            '/api/tables/raw-clean/compare',
-            {'cacheKey': prev['cacheKey'], 'lines': [3]},
-            cookie=admin_cookie,
-        )
-        self.assertEqual(st_cmp, 200)
-        self.assertEqual([it['line'] for it in cmp_out['items']], [3])
-
-        # 过期 expectedVersion 调 apply-job 立即 409 并携带 currentVersion
-        st_conf, conf_body, _ = self.call(
-            'POST',
-            '/api/tables/raw-clean/apply-job',
-            {'uploadKey': prev['uploadKey'], 'decisions': {'updateMode': 'incremental'}, 'expectedVersion': 'deadbeef0000'},
-            cookie=admin_cookie,
-        )
-        self.assertEqual(st_conf, 409)
-        self.assertEqual(conf_body['currentVersion'], prev['tablesVersion'])
-
-        # 正常 apply-job 完成后，/api/analytics/summary 的 recent 中新增一条 import 审计事件
-        _, sum_before, _ = self.call('GET', '/api/analytics/summary?days=7', cookie=admin_cookie)
-        imports_before = sum(1 for ev in sum_before['recent'] if ev.get('type') == 'import')
-
-        st_job, job_start, _ = self.call(
-            'POST',
-            '/api/tables/raw-clean/apply-job',
-            {
-                'uploadKey': prev['uploadKey'],
-                'decisions': {'updateMode': 'incremental', 'weekBasis': 'crawl', 'cacheKey': prev['cacheKey']},
-                'mode': 'upsert',
-            },
-            headers={'If-Match': f'"{prev["tablesVersion"]}"'},
-            cookie=admin_cookie,
-        )
-        self.assertEqual(st_job, 200, job_start)
-        done_job = None
-        for _ in range(50):
-            _, jb, _ = self.call('GET', f'/api/tables/raw-clean/job/{job_start["jobId"]}', cookie=admin_cookie)
-            if jb['status'] in ('done', 'error'):
-                done_job = jb
-                break
-            time.sleep(0.05)
-        self.assertIsNotNone(done_job)
-        self.assertEqual(done_job['status'], 'done', done_job)
-
-        _, sum_after, _ = self.call('GET', '/api/analytics/summary?days=7', cookie=admin_cookie)
-        import_events = [ev for ev in sum_after['recent'] if ev.get('type') == 'import']
-        self.assertEqual(len(import_events), imports_before + 1)
-        self.assertEqual(import_events[0]['user'], 'root')
-        self.assertIn('原始全量表清洗入库', import_events[0]['detail'])
-        self.assertIn("'new': 2", import_events[0]['detail'])
 
 
 if __name__ == '__main__':

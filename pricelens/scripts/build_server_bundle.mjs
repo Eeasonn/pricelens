@@ -70,8 +70,9 @@ const serverPy = readdirSync(serverDir)
   .filter((n) => n.endsWith('.py') && !n.startsWith('test_'))
   .sort();
 for (const f of serverPy) copyFileSync(join(serverDir, f), join(outDir, f));
-if (existsSync(join(serverDir, 'import_offer_cli.py'))) {
-  copyFileSync(join(serverDir, 'import_offer_cli.py'), join(outDir, '导入Offer看板底数.py'));
+const rawCleanerSrc = join(repoRoot, 'tools', 'raw-cleaner');
+if (existsSync(rawCleanerSrc)) {
+  cpSync(rawCleanerSrc, join(outDir, 'raw-cleaner'), { recursive: true });
 }
 cpSync(distDir, join(outDir, 'web'), { recursive: true });
 for (const assetName of readdirSync(join(outDir, 'web', 'assets'))) {
@@ -321,7 +322,7 @@ const launcherUiMessages = {
   banner_datatool: [
     '============================================================',
     '  PriceLens 仅数据处理工具（127.0.0.1:{port}）',
-    '  · 专注 12 张工作表维护、全量表清洗与「发布到看板」（写往 data\\dashboard）',
+    '  · 专注展示明细 CRUD、Raw 候选清洗确认与「发布到看板」（写往 data\\dashboard）',
     '============================================================',
     '',
   ].join('\n'),
@@ -350,7 +351,7 @@ const launcherUiMessages = {
   banner_mysql_datatool: [
     '============================================================',
     '  PriceLens 仅数据处理工具 · MySQL 版（127.0.0.1:{port}）',
-    '  · 专注 12 张工作表维护、全量表清洗与「发布到看板」',
+    '  · 专注展示明细 CRUD、Raw 候选清洗确认与「发布到看板」',
     '============================================================',
     '',
   ].join('\n'),
@@ -1011,7 +1012,7 @@ if (mysqlMode) {
 - **查看 MySQL 库状态与实时 \`tablesVersion\`**：双击 \`查看MySQL数据状态.bat\`
 - **全量导出为 CSV 备份目录**：双击 \`从MySQL导出CSV备份.bat\`（输出至 \`data_export_from_mysql/\`）
 - **仅导出建表 DDL**：\`python -X utf8 migrate_mysql.py export-ddl --database pricelens -o schema.sql\`
-- **大底表 CLI 导入直写 MySQL**：\`python -X utf8 导入Offer看板底数.py 导入 Offer看板底数.xlsx --env-file mysql-config.env --mode replace --yes\`
+- **独立原始全量表离线清洗（配合 Agent）**：使用同级 \`raw-cleaner/clean_cli.py\` 与 \`raw-cleaner/AGENT_PROMPT.md\`，将原始全量表（含 \`color_size\`）离线清洗为「Raw 标准价格表（含店铺/颜色）」或「28 列展示明细表」后导入管理台
 
 ## 5. 架构运行边界与注意事项
 
@@ -1085,12 +1086,11 @@ if (mysqlMode) {
 
 ## 5. 日常维护、大文件直导与离线 CLI
 
-- **每周原始全量表增量导入（推荐）**：管理员或数据维护员进入「数据管理 → **价格明细** → **导入** → **原始全量表智能清洗**」，支持**中英文 Offer 表头直导**与大体积 \`.xlsx\`（默认解压上限 **1024 MB / 1 GB**，可通过环境变量 \`PRICLENS_MAX_UNPACKED_MB\` 调整，大文件自动走异步进度条并支持预览-入库缓存复用）。默认使用 **「增量更新（推荐）」** 模式：自动优先提取 \`店铺名称\`（原始店铺）、对齐 \`沿用源周次 / 按采集日重算\`、提供型号变体一键统一与 Top-20 错误归类/错误明细导出。
-- **链接自动同步与单链接维护**：「产品覆盖 → 明细表格」已升级为 15 列单链接台账，价格主表入库会自动同步每个 \`国家 × 产业 × 平台 × 型号 × 配置\` 的最新有效链接（保留\`人工\`链接不被覆盖），并支持一键「同步最新链接」。
-- **离线批处理 CLI 工具 \`导入Offer看板底数.py\`**：全量迁移或停服批处理可直接运行：
-  - \`python -X utf8 导入Offer看板底数.py 转换 Offer看板底数.xlsx -o cleaned.csv\`
-  - \`python -X utf8 导入Offer看板底数.py 预检 Offer看板底数.xlsx --mode replace\`
-  - \`python -X utf8 导入Offer看板底数.py 导入 Offer看板底数.xlsx --mode replace --yes\`（内置服务端口锁检查，防在线并发写冲突）。
+- **三层数据处理链路（标准清晰解耦）**：
+  1. **原始全量表离线清洗（\`raw-cleaner/\` + Agent）**：含 \`color_size\` 等非标列的原始全量表请先在包内 \`raw-cleaner/\` 运行 \`python -X utf8 raw-cleaner/clean_cli.py preview/clean/verify\`（配合 \`raw-cleaner/AGENT_PROMPT.md\` 人工确认清单），产出「Raw 标准价格表」或「28 列展示明细表」。主系统数据管理台会自动识别并拦截误传的原始全量表。
+  2. **标准导入 + 维表影响核对**：「数据管理 → **价格明细** → **导入**」支持自动识别并导入 **28 列展示明细表** 或 **Raw 标准价格表（含店铺/颜色）**，在增量和整表替换两种模式下均自动触发「维表影响与实体核对」（相近型号归并、新产品、**已有型号新增配置**、新国家/平台、缺失周次）。
+  3. **展示明细 CRUD 与 Raw 清洗确认**：默认视图「展示明细（28 列）」支持直接增删改查并自动实时刷新看板；「Raw 清洗确认」用于对多店铺/多颜色/多采集日期候选与明显环比异常做裁决确认，点击「确认清洗并写入展示明细」即可原子写入 28 列展示明细并支持一键撤销。
+- **链接自动同步与单链接维护**：「产品覆盖 → 明细表格」已升级为 15 列单链接台账，价格数据入库会自动同步每个 \`国家 × 产业 × 平台 × 型号 × 配置\` 的最新有效链接（保留\`人工\`链接不被覆盖），并支持一键「同步最新链接」。
 - **在线维护与批量纠偏**：「价格明细 → 裁决」支持「全选可切正常项 + 批量切至正常候选」及批量改价/补采；保存即自动重建数据包，全员刷新即刻生效。
 - **备份恢复与离线编辑**：每次写入前自动备份至 \`data/backups/\`，管理员可在「备份恢复」一键回滚；服务器停机时也可直接改 \`data/tables/*.csv\`，重启服务器或运行 \`重建数据.bat\` 即生效。
 

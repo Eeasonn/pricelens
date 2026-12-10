@@ -17,8 +17,10 @@ import urllib.request
 from http.cookiejar import CookieJar
 
 SERVER_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-if SERVER_DIR not in sys.path:
-    sys.path.insert(0, SERVER_DIR)
+TOOLS_RAW_CLEANER = os.path.abspath(os.path.join(SERVER_DIR, '..', '..', 'tools', 'raw-cleaner'))
+for _p in (SERVER_DIR, TOOLS_RAW_CLEANER):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import dashboard_publish
 import pack_builder
@@ -214,27 +216,27 @@ class Cutover20261210Test(unittest.TestCase):
         ]
         csv_bytes = _make_csv_bytes(cols, raw_rows)
 
-        # 3. 预览 + 整表替换写入（允许仅 4 产业替换旧表，自动登记 CN + 京东）
-        preview = self.store.preview_raw_upload(
+        # 3. 离线独立工具 raw_cleaner 清洗 → 整表替换写入价格主表（允许仅 4 产业替换旧表，自动登记 CN + 京东）
+        cleaned = raw_cleaner.clean_raw_upload(
             csv_bytes,
+            self.store.tables,
             decisions={'updateMode': 'replace', 'autoDeclareNew': True},
         )
-        self.assertEqual(preview['cleanedCount'], 6)
-        self.assertEqual(preview['reviewCount'], 0)
-        self.assertEqual(preview['validationSummary']['error'], 0)
+        self.assertEqual(cleaned['cleanedCount'], 6)
+        self.assertEqual(cleaned['reviewCount'], 0)
 
-        res = self.store.apply_raw_clean(
-            csv_bytes,
-            decisions={
-                'updateMode': 'replace',
-                'autoDeclareNew': True,
-                'allowPartialReplace': True,
-                'cacheKey': preview.get('cacheKey'),
-            },
-            mode='replace',
+        res = self.store.apply(
+            '价格主表',
+            cleaned['cleanedWithLine'],
+            replace=True,
+            reason='离线全量表清洗整表替换',
         )
         self.assertEqual(res['summary']['error'], 0)
         self.assertEqual(len(self.store.tables['价格主表']), 6)
+        # 确认清洗并写入展示明细（replace 模式移除旧 IoT/PC 展示行）
+        commit_res = self.store.commit_raw_to_display(mode='replace', operator='test')
+        self.assertTrue(commit_res['ok'])
+        self.assertEqual(commit_res['displayRows'], 5)
 
         # 4. 价格主表已无 IoT/PC 引用，现在可顺利从产品树与对比品牌配置删除所有 IoT/PC 记录
         tree_del = [r['行ID'] for r in self.store.tables['产品树'] if r.get('产业') in ('IoT', 'PC')]

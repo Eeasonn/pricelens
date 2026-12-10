@@ -13,10 +13,13 @@ import unittest
 
 SERVER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+TOOLS_RAW_CLEANER = os.path.abspath(os.path.join(SERVER_DIR, '..', '..', 'tools', 'raw-cleaner'))
 sys.path.insert(0, SERVER_DIR)
 sys.path.insert(0, TESTS_DIR)
+sys.path.insert(0, TOOLS_RAW_CLEANER)
 
 import pack_builder  # noqa: E402
+import raw_cleaner  # noqa: E402
 import tables as T  # noqa: E402
 import xlsx_io  # noqa: E402
 from store import Store  # noqa: E402
@@ -64,13 +67,13 @@ class OfferCleaningPipelineTest(TempDataTest):
         data = _make_multisheet_xlsx([
             ('全量数据', RAW_BILINGUAL_COLS, [r_bad, r_ok]),
         ])
-        cleaned_xlsx, _ = store.export_raw_clean(data, kind='cleaned')
-        _, cleaned_rows, _ = xlsx_io.read_xlsx_rows(cleaned_xlsx)
+        out = raw_cleaner.clean_raw_upload(data, store.tables, {})
+        cleaned_rows = [r for _, r in out['cleanedWithLine']]
         self.assertEqual(len(cleaned_rows), 2)
-        self.assertEqual(cleaned_rows[0][1]['分期'], '')
-        self.assertEqual(cleaned_rows[0][1]['促销权益'], '')
-        self.assertEqual(cleaned_rows[1][1]['分期'], '15个月免息分期')
-        self.assertEqual(cleaned_rows[1][1]['促销权益'], '免息+赠耳机')
+        self.assertEqual(cleaned_rows[0]['分期'], '')
+        self.assertEqual(cleaned_rows[0]['促销权益'], '')
+        self.assertEqual(cleaned_rows[1]['分期'], '15个月免息分期')
+        self.assertEqual(cleaned_rows[1]['促销权益'], '免息+赠耳机')
 
 
 if __name__ == '__main__':

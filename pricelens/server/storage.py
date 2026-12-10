@@ -781,7 +781,9 @@ class CsvStorage:
 
     # ---- 备份 ----
     def create_backup(self, table_names, current_tables, reason, operator='system', row_counts=None):
-        return T.backup_tables(self.data_dir, table_names, reason, operator, row_counts=row_counts)
+        return T.backup_tables(
+            self.data_dir, table_names, reason, operator, row_counts=row_counts, current_tables=current_tables,
+        )
 
     def list_backups(self):
         return T.list_backups(self.data_dir)
@@ -796,7 +798,7 @@ class CsvStorage:
             raise KeyError(backup_id)
         with open(manifest_path, encoding='utf-8') as f:
             manifest = json.load(f)
-        names = [t for t in manifest.get('tables', {}) if t in T.TABLES and os.path.exists(os.path.join(src, f'{t}.csv'))]
+        names = [t for t in manifest.get('tables', {}) if t in T.ALL_STORE_TABLES and os.path.exists(os.path.join(src, f'{t}.csv'))]
         if not names:
             raise ValueError('该备份里没有可恢复的数据表')
         staged = {}
@@ -1042,7 +1044,7 @@ def _decode_csv_bytes_to_rows(table, data):
     text = data.decode('utf-8-sig', errors='replace')
     reader = csv.reader(io.StringIO(text))
     raw_rows = list(reader)
-    schema = list(T.TABLES[table]['columns'])
+    schema = list(T.schema_of(table)['columns'])
     if not raw_rows:
         return schema, []
     cols = T.normalize_header(raw_rows[0], table=table)
@@ -1231,9 +1233,13 @@ class MySqlStorage:
     # ---- 业务表 ----
 
     def load_table(self, table):
-        spec = MYSQL_TABLE_MAP[table]
+        if table == T.DASHBOARD_PRICE_TABLE:
+            self.ensure_dashboard_schema()
+            spec = MYSQL_DASHBOARD_TABLE_MAP[table]
+        else:
+            spec = MYSQL_TABLE_MAP[table]
         sql_tbl = spec['table']
-        cols = list(T.TABLES[table]['columns'])
+        cols = list(T.schema_of(table)['columns'])
         sql_cols = [sql_c for _, sql_c, _ in spec['columns']]
         select_cols = ', '.join(f'`{c}`' for c in sql_cols)
 
@@ -1263,6 +1269,8 @@ class MySqlStorage:
         for cn, sql_c, _ in spec['columns']:
             v = row.get(cn, '')
             vals.append('' if v is None else str(v))
+        if spec.get('has_unit_key'):
+            vals.append(T.dashboard_unit_hash(row))
         vals.append(int(order_val))
         return tuple(vals)
 
@@ -1314,16 +1322,21 @@ class MySqlStorage:
 
         with self._lock:
             self.ensure_ready()
+            if T.DASHBOARD_PRICE_TABLE in normalized:
+                self.ensure_dashboard_schema()
             conn = self._get_conn_locked()
             new_order_maps = {}
             try:
                 conn.begin()
                 with conn.cursor() as cur:
                     for name, (cols, rows) in normalized.items():
-                        spec = MYSQL_TABLE_MAP[name]
+                        spec = MYSQL_DASHBOARD_TABLE_MAP[name] if name == T.DASHBOARD_PRICE_TABLE else MYSQL_TABLE_MAP[name]
                         sql_tbl = spec['table']
                         schema_cols = [cn for cn, _, _ in spec['columns']]
-                        sql_cols = [sql_c for _, sql_c, _ in spec['columns']] + ['row_order']
+                        sql_cols = [sql_c for _, sql_c, _ in spec['columns']]
+                        if spec.get('has_unit_key'):
+                            sql_cols.append('unit_key')
+                        sql_cols.append('row_order')
                         col_list_sql = ', '.join(f'`{c}`' for c in sql_cols)
                         placeholders = ', '.join(['%s'] * len(sql_cols))
                         insert_sql = f'INSERT INTO `{sql_tbl}` ({col_list_sql}) VALUES ({placeholders})'
@@ -1557,10 +1570,10 @@ class MySqlStorage:
         blobs = []
         chunk_size = 1024 * 1024  # 1 MB/块，单语句完全处于 MySQL 5.7 默认 4MB max_allowed_packet 安全水位内
         for name in table_names:
-            if name not in T.TABLES:
+            if name not in T.ALL_STORE_TABLES:
                 continue
             rows = (current_tables or {}).get(name) or []
-            cols = list(T.TABLES[name]['columns'])
+            cols = list(T.schema_of(name)['columns'])
             csv_bytes = T.serialize_table(cols, rows).encode('utf-8-sig')
             gz = gzip.compress(csv_bytes, compresslevel=6)
             cnt = int(row_counts[name]) if (row_counts is not None and name in row_counts) else len(rows)

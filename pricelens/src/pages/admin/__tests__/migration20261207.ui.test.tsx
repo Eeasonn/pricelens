@@ -32,7 +32,6 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
 });
 
 import { parsePromoPlatforms, serializePromoPlatforms } from '../PromoPage';
-import { RawPriceCleanerPanel } from '../RawCleanerPanel';
 import { ImportPanel } from '../ImportExportPage';
 import ProductTreePage from '../ProductTreePage';
 import { dimBrandOrder, dimDefaultPresentation, dimProduct, dimRegion } from '../../../data';
@@ -41,7 +40,6 @@ import {
   fetchAllRows,
   fetchImportReviewBatches,
   syncLinksFromPrices,
-  type RawCleanPreview,
 } from '../../../data/adminApi';
 import { buildProductTree } from '../../../components/ProductCascader/tree';
 import { defaultAutoComparesFor } from '../../../state/benchmark';
@@ -117,108 +115,13 @@ describe('2026-12-07 需求 4 & 5 & 6 · 数据规则与自动竞品', () => {
   });
 });
 
-describe('2026-12-07 P0-P2 · RawPriceCleanerPanel / ImportPanel / ProductTreePage 交互', () => {
-  it('RawPriceCleanerPanel 渲染进度条、变体修复勾选、错误归类、错误导出及 allowPartialReplace 解锁整表替换', () => {
-    const onUpdateDecisions = vi.fn();
-    const onExport = vi.fn();
-    const onCommit = vi.fn();
-    const preview: RawCleanPreview = {
-      sheet: '汇总',
-      sheetFallback: true,
-      columns: ['行ID', '周', '型号'],
-      columnMapping: [{ source: 'model', target: '型号' }],
-      totalRawRows: 5,
-      cleanedCount: 4,
-      reviewCount: 0,
-      updateMode: 'replace',
-      weekBasis: 'explicit',
-      duplicatePolicy: 'last',
-      cacheKey: 'cache-123',
-      errorGroups: [{ reason: '平台未在名录', count: 1, sampleLines: [4] }],
-      variantCandidates: [{ brand: 'HUAWEI', canonicalModel: 'Mate 70', variants: ['Mate 70', 'MATE 70'], count: 2, source: 'tree' }],
-      incrementalSummary: {
-        totalCleaned: 4,
-        insertedNew: 3,
-        updatedExisting: 0,
-        unchangedExisting: 0,
-        skippedExisting: 0,
-        duplicateInFile: 1,
-        fxDerivedCount: 2,
-        fxInvertedCount: 1,
-      },
-      entityCheck: {
-        newCountries: [],
-        newProducts: [],
-        similarProducts: [],
-        newPlatforms: [],
-        summary: { totalRows: 4, newCountryCount: 0, newProductCount: 0, similarProductCount: 0, newPlatformCount: 0 },
-      },
-      validationSummary: { update: 0, new: 3, unchanged: 0, error: 1 },
-      validationErrors: [{ line: 4, rowId: '', status: 'error', reasons: ['平台未在名录'], suggestions: [] }],
-      cleanedSample: [],
-      reviewSample: [],
-    };
-
-    const { rerender } = render(
-      <AntdApp>
-        <RawPriceCleanerPanel
-          preview={preview}
-          decisions={{ updateMode: 'replace' }}
-          busy={false}
-          jobProgress={{ jobId: 'J1', kind: 'preview', status: 'running', stage: 'clean', progress: 0.45, message: '清洗中…', etaSeconds: 5 }}
-          canEdit
-          onUpdateDecisions={onUpdateDecisions}
-          onExport={onExport}
-          onCommit={onCommit}
-        />
-      </AntdApp>,
-    );
-
-    expect(screen.getByTestId('raw-job-progress')).toBeTruthy();
-    expect(screen.getByTestId('raw-sheet-fallback-alert')).toBeTruthy();
-    expect(screen.getByTestId('raw-variant-candidates')).toBeTruthy();
-    expect(screen.getByTestId('raw-error-groups').textContent).toContain('平台未在名录');
-
-    // 导出错误明细
-    fireEvent.click(screen.getByTestId('raw-download-errors'));
-    expect(onExport).toHaveBeenCalledWith('errors');
-
-    // 自动统一变体
-    fireEvent.click(screen.getByTestId('raw-auto-fix-variants'));
-    expect(onUpdateDecisions).toHaveBeenCalledWith(expect.objectContaining({ autoFixVariants: true }));
-
-    // replace 存在错误行时未勾 allowPartialReplace 禁止入库；双勾选后解锁并带 partial: true
-    expect((screen.getByTestId('raw-apply-clean') as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByTestId('raw-allow-partial-replace'));
-    expect(onUpdateDecisions).toHaveBeenCalledWith(expect.objectContaining({ allowPartialReplace: true }));
-
-    rerender(
-      <AntdApp>
-        <RawPriceCleanerPanel
-          preview={preview}
-          decisions={{ updateMode: 'replace', allowPartialReplace: true }}
-          busy={false}
-          canEdit
-          onUpdateDecisions={onUpdateDecisions}
-          onExport={onExport}
-          onCommit={onCommit}
-        />
-      </AntdApp>,
-    );
-    fireEvent.click(screen.getByTestId('raw-replace-confirm'));
-    const applyBtn = screen.getByTestId('raw-apply-clean') as HTMLButtonElement;
-    expect(applyBtn.disabled).toBe(false);
-    fireEvent.click(applyBtn);
-    expect(onCommit).toHaveBeenCalledWith({ partial: true });
-  });
-
+describe('2026-12-07 P0-P2 · ImportPanel / ProductTreePage 交互', () => {
   it('ImportPanel 展示 P2-3 自动新增/入库待复核记录并支持已核对归档', async () => {
     vi.mocked(fetchImportReviewBatches).mockResolvedValueOnce([
       {
         batchId: 'B-REV-1',
         createdAt: '2026-12-07T20:00:00',
         operator: 'admin',
-        updateMode: 'incremental',
         skippedCount: 2,
       },
     ]);

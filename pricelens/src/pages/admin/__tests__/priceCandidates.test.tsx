@@ -59,6 +59,44 @@ vi.mock('../../../data/adminApi', async (orig) => {
       deleted: deletes.length,
     })),
     refreshPack: vi.fn(async () => ({ ok: true, reason: null })),
+    fetchRawCommitStatus: vi.fn(async () => ({
+      rawRows: 3,
+      displayRows: 2,
+      hasPendingRawCommit: true,
+      preview: {
+        workRows: 3,
+        dashboardRows: 2,
+        collapsedVersions: 1,
+        invalidSkipped: 0,
+        trustedUsedCount: 1,
+        displayRowsBefore: 2,
+        willInsert: 0,
+        willUpdate: 1,
+        unchanged: 1,
+        willKeepUntouched: 0,
+        willRemoveOnReplace: 0,
+      },
+      tablesVersion: 'v1',
+    })),
+    commitRawToDisplay: vi.fn(async () => ({
+      ok: true,
+      mode: 'upsert',
+      changed: true,
+      backupId: 'BK-COMMIT-1',
+      inserted: 0,
+      updated: 1,
+      unchanged: 1,
+      removed: 0,
+      displayRows: 2,
+      tablesVersion: 'v2',
+    })),
+    fetchAdjudicationQueue: vi.fn(async () => ({
+      queue: 'outlier',
+      total: 0,
+      items: [],
+      queueCounts: { spread: 0, same_price: 0, mom: 0, cross_platform: 0, outlier: 0, rrp_ratio: 0, single_week: 0, version_diff: 0, gap: 0 },
+      stats: { totalRows: 3, totalGroups: 2, multiGroups: 1, spreadGroups: 1, samePriceGroups: 0, adoptedGroups: 0, gapIssues: 0 },
+    })),
   };
 });
 
@@ -161,16 +199,22 @@ describe('价格候选与采信 UI（REQ-13..16）', () => {
     cleanup();
   });
 
-  it('只看多候选开关过滤出同周同平台 ≥2 候选的行，且展示颜色与店铺列', async () => {
+  it('28 列展示明细剥离颜色/店铺/版本/采信列，切换到 Raw 清洗确认可一键确认清洗并写入展示明细', async () => {
     renderPricePage();
-    expect(await screen.findAllByText('Obsidian Black')).toBeTruthy();
-    expect(screen.getByText('ThirdParty')).toBeTruthy();
-    expect(document.querySelector('tr[data-row-key="P0000003"]')).toBeTruthy();
+    await screen.findAllByText('Pura 80');
+    const headers = [...document.querySelectorAll('.ant-table-thead th')].map((th) => th.textContent ?? '');
+    for (const forbidden of ['店铺', '颜色', '版本', '版本说明', '采信']) {
+      expect(headers).not.toContain(forbidden);
+    }
 
-    fireEvent.click(screen.getByTestId('only-multi-candidates'));
-    await waitFor(() => expect(document.querySelector('tr[data-row-key="P0000003"]')).toBeNull());
-    expect(document.querySelector('tr[data-row-key="P0000001"]')).toBeTruthy();
-    expect(document.querySelector('tr[data-row-key="P0000002"]')).toBeTruthy();
+    fireEvent.click(within(screen.getByLabelText('视图切换')).getByText(/Raw 清洗确认/, { selector: '.ant-segmented-item-label' }));
+    const commitBar = await screen.findByTestId('raw-commit-bar');
+    expect(commitBar.textContent).toContain('Raw 候选 3 行');
+    fireEvent.click(screen.getByTestId('open-commit-raw-modal'));
+    await screen.findByTestId('commit-raw-modal');
+    fireEvent.click(screen.getByTestId('confirm-commit-raw'));
+    await waitFor(() => expect(vi.mocked(adminApi.commitRawToDisplay)).toHaveBeenCalledWith('upsert'));
+    expect(await screen.findByTestId('undo-commit-raw')).toBeTruthy();
   });
 
   it('深链带 platform & openCandidates=1 时自动解析并打开候选对比弹层', async () => {
@@ -215,46 +259,6 @@ describe('价格候选与采信 UI（REQ-13..16）', () => {
     expect(within(dialog).getByTestId('candidate-picked-summary').textContent).toContain('Blue');
     expect(within(dialog).getByText('超低脏价已排除')).toBeTruthy();
     expect(within(dialog).getByText('取价中')).toBeTruthy();
-  });
-
-  it('异常模式「批量采信」选中同组两行时直接阻断并列出冲突组', async () => {
-    renderPricePage();
-    await screen.findAllByText('Obsidian Black');
-    fireEvent.click(screen.getByTestId('only-issues'));
-    await waitFor(() => {
-      expect(document.querySelectorAll('.ant-table-tbody tr[data-row-key]').length).toBe(2);
-    });
-    fireEvent.click(screen.getByTestId('table-select-all'));
-    await waitFor(() => {
-      const btn = screen.getByTestId('batch-menu') as HTMLButtonElement;
-      expect(btn.disabled).toBe(false);
-    });
-    fireEvent.click(screen.getByTestId('batch-menu'));
-    fireEvent.click(await screen.findByText('批量采信所选候选'));
-    expect((await screen.findAllByText('无法批量采信：存在同组多选冲突')).length).toBeGreaterThan(0);
-    expect(vi.mocked(adminApi.writeRows)).not.toHaveBeenCalled();
-  });
-
-  it('异常展开参考面板（候选价差）支持直接点击「采信此候选」原子提交', async () => {
-    renderPricePage();
-    await screen.findAllByText('Obsidian Black');
-    const row1 = document.querySelector('tr[data-row-key="P0000001"]')!;
-    const expandBtn = row1.querySelector('button.ant-table-row-expand-icon')!;
-    fireEvent.click(expandBtn);
-    const refSection = await screen.findByTestId('ref-version-diff');
-    expect(refSection.textContent).toContain('当周同平台各候选');
-    expect(refSection.textContent).toContain('Obsidian Black');
-    expect(refSection.textContent).toContain('Pearl White');
-    const trustBtns = within(refSection).getAllByTestId('ref-trust-candidate');
-    expect(trustBtns.length).toBe(2);
-    fireEvent.click(trustBtns[1]); // 在面板内直接采信 Pearl White
-    await waitFor(() => expect(vi.mocked(adminApi.writeRows)).toHaveBeenCalledTimes(1));
-    const [table, upserts, deletes, reason] = vi.mocked(adminApi.writeRows).mock.calls[0];
-    expect(table).toBe('价格主表');
-    expect(upserts[0]['行ID']).toBe('P0000002');
-    expect(upserts[0]['采信']).toBe('是');
-    expect(deletes).toEqual([]);
-    expect(reason).toContain('采信');
   });
 
   it('前台 TrendTables 只显示平台粒度，不再显示店铺或「N 个候选」', () => {

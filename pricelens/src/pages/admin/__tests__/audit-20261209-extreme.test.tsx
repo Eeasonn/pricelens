@@ -5,8 +5,7 @@
 // 3) previewRawPriceFile / applyRawPriceClean 在携带 uploadKey/cacheKey 时免重传 fileBase64；
 // 4) 同配置不同次级规格（skuIds）在 buildSeries + groupsOfCards 中不互相覆盖，且混合 '—' 与命名次级配置在树中标为「未标注」。
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
-import { App as AntdApp } from 'antd';
+import { cleanup } from '@testing-library/react';
 import { gzipSync, strToU8 } from 'fflate';
 import {
   applyDataPack,
@@ -25,9 +24,6 @@ import {
 } from '../../../data';
 import { buildSeries } from '../../../dataModel/aggregate';
 import { groupsOfCards } from '../../../chart/PriceTrend/tableModel';
-import { RawPriceCleanerPanel } from '../RawCleanerPanel';
-import { applyRawPriceClean, previewRawPriceFile, type RawCleanPreview } from '../../../data/adminApi';
-import * as serviceMode from '../../../data/serviceMode';
 
 afterEach(() => {
   cleanup();
@@ -164,93 +160,6 @@ describe('2026-12-09 极端场景回归', () => {
       factPriceWeekly.length = 0;
       for (const f of snapFacts) factPriceWeekly.push(f);
     }
-  });
-
-  it('RawPriceCleanerPanel 渲染服务端真实 variantCandidates 与 duplicateSamples 结构不崩溃，且按 errorLines 统计剩余错误', () => {
-    const preview: RawCleanPreview = {
-      sheet: 'Offer看板底数',
-      columns: ['行ID', '周', '型号'],
-      columnMapping: [{ source: 'model', target: '型号' }],
-      totalRawRows: 120,
-      cleanedCount: 118,
-      reviewCount: 0,
-      updateMode: 'replace',
-      cacheKey: 'ck-1',
-      uploadKey: 'uk-1',
-      variantCandidates: [
-        { industry: '手机', brand: 'HUAWEI', fromModel: 'mate 70 pro', toModel: 'Mate 70 Pro', count: 15, source: 'tree' },
-      ],
-      duplicateSamples: [
-        { country: 'AE', platform: 'Amazon', model: 'Mate 70 Pro', prices: ['3599', '3699'], lines: [12, 18], keptLine: 18 },
-      ],
-      entityCheck: {
-        newCountries: [],
-        newProducts: [],
-        similarProducts: [],
-        newPlatforms: [],
-        summary: { totalRows: 118, newCountryCount: 0, newProductCount: 0, similarProductCount: 0, newPlatformCount: 0 },
-      },
-      validationSummary: { update: 0, new: 115, unchanged: 0, error: 3 },
-      validationErrors: [{ line: 60, rowId: '', status: 'error', reasons: ['平台未登记'], suggestions: [] }],
-      errorLines: [60, 85, 110],
-      cleanedSample: [],
-      reviewSample: [],
-    };
-
-    render(
-      <AntdApp>
-        <RawPriceCleanerPanel
-          preview={preview}
-          decisions={{ updateMode: 'replace', skipLines: [60, 85] }}
-          busy={false}
-          canEdit
-          onUpdateDecisions={vi.fn()}
-          onExport={vi.fn()}
-          onCommit={vi.fn()}
-        />
-      </AntdApp>,
-    );
-
-    const varBox = screen.getByTestId('raw-variant-candidates');
-    expect(varBox.textContent).toContain('mate 70 pro');
-    expect(varBox.textContent).toContain('Mate 70 Pro');
-    // errorLines 共 3 条，skipLines 跳过 2 条，剩余应精确提示 1 行
-    expect(screen.getByTestId('raw-replace-warning').textContent).toContain('跳过校验失败的 1 行');
-  });
-
-  it('previewRawPriceFile 与 applyRawPriceClean 在持有 uploadKey 时不重复编码发送 fileBase64', async () => {
-    vi.spyOn(serviceMode, 'isServiceMode').mockReturnValue(true);
-    const fetchSpy = vi.spyOn(serviceMode, 'fetchWithTimeout').mockImplementation(async (_url, _ms, init) => {
-      const bodyStr = typeof init?.body === 'string' ? init.body : '';
-      expect(bodyStr).not.toContain('fileBase64');
-      expect(bodyStr).toContain('uk-cached-123');
-      return new Response(
-        JSON.stringify({
-          sheet: '汇总',
-          columns: [],
-          columnMapping: [],
-          totalRawRows: 1,
-          cleanedCount: 1,
-          reviewCount: 0,
-          entityCheck: { newCountries: [], newProducts: [], similarProducts: [], newPlatforms: [], summary: { totalRows: 1, newCountryCount: 0, newProductCount: 0, similarProductCount: 0, newPlatformCount: 0 } },
-          validationSummary: { update: 0, new: 1, unchanged: 0, error: 0 },
-          validationErrors: [],
-          cleanedSample: [],
-          reviewSample: [],
-          uploadKey: 'uk-cached-123',
-          cacheKey: 'ck-cached-123',
-          results: [],
-          summary: { update: 0, new: 1, unchanged: 0, error: 0 },
-          backupId: 'BK-1',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
-    });
-
-    const dummyBlob = new Blob(['test-csv'], { type: 'text/csv' });
-    await previewRawPriceFile(dummyBlob, { uploadKey: 'uk-cached-123', updateMode: 'incremental' });
-    await applyRawPriceClean(dummyBlob, { uploadKey: 'uk-cached-123', cacheKey: 'ck-cached-123', updateMode: 'incremental' });
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it('同型号同配置但不同次级规格（skuIds）在 buildSeries + groupsOfCards 中生成独立 key 不互相覆盖', () => {

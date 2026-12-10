@@ -5,6 +5,8 @@
 import { useEffect, useState } from 'react';
 import { Button, Input } from 'antd';
 import type {
+  EntityCheckNewConfig,
+  EntityCheckNewConfigOption,
   EntityCheckNewPlatform,
   EntityCheckNewProduct,
   EntityCheckResult,
@@ -435,8 +437,10 @@ function hasAnyEntity(ec: EntityCheckResult | undefined): boolean {
   return (
     ec.similarProducts.length > 0 ||
     ec.newProducts.length > 0 ||
+    (ec.newConfigs?.length ?? 0) > 0 ||
     ec.newCountries.length > 0 ||
-    ec.newPlatforms.length > 0
+    ec.newPlatforms.length > 0 ||
+    (ec.newWeeks?.length ?? 0) > 0
   );
 }
 
@@ -446,11 +450,14 @@ export function EntityReconciliationCard({
   onConfirmNewProduct,
   onUndoSimilarDecision,
   onSetSeries,
+  onConfirmNewConfig,
+  onReplaceNewConfig,
   onResolveCountry,
   onConfirmNewPlatform,
   onUndoNewPlatform,
   modelMap,
   confirmedNewProducts,
+  confirmedNewConfigs,
   countryMap,
   newCountries: declaredNewCountries,
   seriesMap,
@@ -465,11 +472,14 @@ export function EntityReconciliationCard({
   onConfirmNewProduct?: (item: EntityCheckSimilarProduct, series: string) => void;
   onUndoSimilarDecision?: (item: EntityCheckSimilarProduct) => void;
   onSetSeries?: (item: EntityCheckNewProduct, series: string, opts?: { skipPreview?: boolean }) => void;
+  onConfirmNewConfig?: (item: EntityCheckNewConfig) => void;
+  onReplaceNewConfig?: (item: EntityCheckNewConfig, target: EntityCheckNewConfigOption) => void;
   onResolveCountry?: (rawName: string, code: string, meta?: ResolvedCountryMeta) => void;
   onConfirmNewPlatform?: (item: EntityCheckNewPlatform) => void;
   onUndoNewPlatform?: (item: EntityCheckNewPlatform) => void;
   modelMap?: RawCleanDecisions['modelMap'];
   confirmedNewProducts?: string[];
+  confirmedNewConfigs?: string[];
   countryMap?: RawCleanDecisions['countryMap'];
   newCountries?: RawCleanDecisions['newCountries'];
   seriesMap?: RawCleanDecisions['seriesMap'];
@@ -484,8 +494,11 @@ export function EntityReconciliationCard({
 
   if (!entityCheck || !hasAnyEntity(entityCheck)) return null;
   const { similarProducts, newProducts, newCountries, newPlatforms } = entityCheck;
+  const newConfigs = entityCheck.newConfigs ?? [];
+  const newWeeks = entityCheck.newWeeks ?? [];
   const confirmedPlatSet = new Set(confirmedNewPlatforms ?? []);
   const confirmedProdSet = new Set(confirmedNewProducts ?? []);
+  const confirmedCfgSet = new Set(confirmedNewConfigs ?? []);
 
   return (
     <div
@@ -508,11 +521,13 @@ export function EntityReconciliationCard({
     >
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
-          <span style={{ fontWeight: 600, color: color.ink }}>实体核对</span>
+          <span style={{ fontWeight: 600, color: color.ink }}>维表影响与实体核对</span>
           {similarProducts.length > 0 && <StatusTag tone="warn">疑似同款异名 {formatInt(similarProducts.length)}</StatusTag>}
           {newProducts.length > 0 && <StatusTag tone="new">新增产品 {formatInt(newProducts.length)}</StatusTag>}
+          {newConfigs.length > 0 && <StatusTag tone="new">已有型号新配置 {formatInt(newConfigs.length)}</StatusTag>}
           {newCountries.length > 0 && <StatusTag tone="error">新增国家 {formatInt(newCountries.length)}</StatusTag>}
           {newPlatforms.length > 0 && <StatusTag tone="neutral">新增平台 {formatInt(newPlatforms.length)}</StatusTag>}
+          {newWeeks.length > 0 && <StatusTag tone="neutral">新周次 {formatInt(newWeeks.length)}</StatusTag>}
         </div>
         {pendingCount > 0 && onApplyPending && (
           <div style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
@@ -691,6 +706,72 @@ export function EntityReconciliationCard({
         </div>
       )}
 
+      {newConfigs.length > 0 && (
+        <div data-testid="entity-new-configs" style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+          <div style={{ fontSize: adminFont.note, color: color.mute }}>
+            以下已有型号出现了产品树尚未登记的新配置（可确认补入产品树，或纠偏为已有配置）：
+          </div>
+          {newConfigs.map((nc) => {
+            const cKey = `${nc.industry}|${nc.brand}|${nc.model}|${nc.cfg1}|${nc.cfg2}|${nc.cfg3}|${nc.cfg4}`;
+            const confirmed = Boolean(nc.confirmed || confirmedCfgSet.has(cKey));
+            return (
+              <div
+                key={cKey}
+                data-testid="entity-new-config-row"
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  padding: '6px 10px',
+                  borderRadius: radius.control,
+                  background: confirmed ? selectSoft : color.canvas,
+                  border: `1px solid ${confirmed ? selectAccent : color.hairline}`,
+                }}
+              >
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                  <span style={{ color: color.ink, fontWeight: 500 }}>
+                    {brandLabelOf(nc.brand)} · {nc.model}
+                  </span>
+                  <StatusTag tone={confirmed ? 'ok' : 'new'}>配置：{nc.cfgLabel}</StatusTag>
+                  <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
+                    {formatInt(nc.rowCount)} 行
+                  </span>
+                  {confirmed && <span style={{ fontSize: adminFont.note, color: selectSoftInk }}>已确认补入产品树</span>}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                  {onConfirmNewConfig && (
+                    <Button
+                      size="small"
+                      type={confirmed ? 'default' : 'primary'}
+                      disabled={busy || confirmed}
+                      data-testid="entity-confirm-new-config"
+                      onClick={() => onConfirmNewConfig(nc)}
+                    >
+                      {confirmed ? '已确认补入产品树' : '补入产品树'}
+                    </Button>
+                  )}
+                  {!confirmed &&
+                    onReplaceNewConfig &&
+                    nc.existingConfigs.slice(0, 3).map((opt) => (
+                      <Button
+                        key={opt.label}
+                        size="small"
+                        disabled={busy}
+                        data-testid="entity-replace-new-config"
+                        onClick={() => onReplaceNewConfig(nc, opt)}
+                      >
+                        改为「{opt.label}」
+                      </Button>
+                    ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {newPlatforms.length > 0 && (
         <div data-testid="entity-new-platforms" style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
           <div style={{ fontSize: adminFont.note, color: color.mute }}>
@@ -699,7 +780,7 @@ export function EntityReconciliationCard({
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
             {newPlatforms.map((pf) => {
               const k = `${pf.country}|${pf.platform}`;
-              const confirmed = confirmedPlatSet.has(k) || confirmedPlatSet.has(pf.platform);
+              const confirmed = Boolean(pf.confirmed) || confirmedPlatSet.has(k) || confirmedPlatSet.has(pf.platform);
               return (
                 <div
                   key={k}
@@ -750,6 +831,13 @@ export function EntityReconciliationCard({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {newWeeks.length > 0 && (
+        <div data-testid="entity-new-weeks" style={{ fontSize: adminFont.note, color: color.body }}>
+          <span style={{ color: color.ink, fontWeight: 500 }}>新周次（自动补入「时间匹配」表）</span>：
+          <span className="tnum">{newWeeks.map((w) => `${w.week}（${formatInt(w.rowCount)} 行）`).join('、')}</span>
         </div>
       )}
     </div>

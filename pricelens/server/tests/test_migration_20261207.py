@@ -20,10 +20,11 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.dirname(HERE)
+TOOLS_RAW_CLEANER = os.path.abspath(os.path.join(SERVER, '..', '..', 'tools', 'raw-cleaner'))
 sys.path.insert(0, HERE)
 sys.path.insert(0, SERVER)
+sys.path.insert(0, TOOLS_RAW_CLEANER)
 
-import import_offer_cli  # noqa: E402
 import iso_countries  # noqa: E402
 import pack_builder  # noqa: E402
 import raw_cleaner  # noqa: E402
@@ -392,68 +393,15 @@ class TestMigrationP0P1P2(unittest.TestCase):
             ],
         )])
         st = Store(self.dir)
-        prev_rev = st.preview_raw_upload(data, {'autoFixVariants': True, 'duplicatePolicy': 'review'})
-        self.assertGreaterEqual(prev_rev.get('reviewCount', 0), 1)
+        cleaned_rev = raw_cleaner.clean_raw_upload(data, st.tables, {'autoFixVariants': True, 'duplicatePolicy': 'review'})
+        self.assertGreaterEqual(cleaned_rev.get('reviewCount', 0), 1)
         cleaned_first = raw_cleaner.clean_raw_upload(data, st.tables, {'autoFixVariants': True, 'duplicatePolicy': 'first'})
         self.assertEqual([r['平台成交价'] for _, r in cleaned_first['cleanedWithLine']], ['4500'])
         cleaned_last = raw_cleaner.clean_raw_upload(data, st.tables, {'autoFixVariants': True, 'duplicatePolicy': 'last'})
         self.assertEqual([r['平台成交价'] for _, r in cleaned_last['cleanedWithLine']], ['4400'])
         self.assertGreaterEqual(len(cleaned_last.get('duplicateSamples') or []), 1)
 
-    def test_p0_4_and_5_allow_partial_replace_error_groups_and_guard(self):
-        cols = [
-            '时间周期', '采集时间', '国家/地区', '货币', '汇率', '品类', '品牌', '型号',
-            '型号规格', '平台', '店铺名称', '平台成交价-本币', '平台成交价-美元', '网址链接',
-        ]
-        # 1 条有效 + 1 条未登记平台（不自动声明）导致标准校验失败（触发 errorGroups 与 skippedRows）
-        bad_and_good = _make_multisheet_xlsx([(
-            '汇总',
-            cols,
-            [
-                _raw_std_row(型号='Mate 70', 型号规格='12+512GB', 网址链接='https://example.com/ok'),
-                _raw_std_row(型号='Mate 70', 型号规格='12+256GB', 平台='UnregisteredPlatX', 网址链接='https://example.com/err'),
-            ],
-        )])
-        st_dir = tempfile.mkdtemp(prefix='pl-pr-')
-        try:
-            write_fixture(st_dir)
-            st = Store(st_dir)
-            prev = st.preview_raw_upload(bad_and_good, {'updateMode': 'replace'})
-            self.assertGreaterEqual(len(prev.get('errorGroups') or []), 1)
-            out = st.apply_raw_clean(
-                bad_and_good,
-                {'updateMode': 'replace', 'allowPartialReplace': True},
-                mode='replace',
-                operator='admin',
-            )
-            self.assertEqual(len(st.tables['价格主表']), 1)
-            self.assertGreaterEqual(out['skippedRows']['total'], 1)
-
-            all_bad = _make_multisheet_xlsx([(
-                '汇总',
-                cols,
-                [_raw_std_row(型号='Mate 70', 型号规格='12+256GB', 平台='UnregisteredPlatX', 网址链接='https://example.com/only')],
-            )])
-            with self.assertRaises(WriteRejected):
-                st.apply_raw_clean(
-                    all_bad,
-                    {'updateMode': 'replace', 'allowPartialReplace': True},
-                    mode='replace',
-                    operator='admin',
-                )
-            self.assertEqual(len(st.tables['价格主表']), 1)
-        finally:
-            shutil.rmtree(st_dir, ignore_errors=True)
-
-    def test_p1_1_english_headers_and_400_mismatch(self):
-        cookie = self.login('root')
-        bad_xlsx = _make_multisheet_xlsx([('Sheet1', ['foo', 'bar'], [{'foo': '1', 'bar': '2'}])])
-        b64_bad = base64.b64encode(bad_xlsx).decode('ascii')
-        st_code, err_body, _ = self.req('POST', '/api/tables/raw-clean/preview', {'fileBase64': b64_bad}, cookie=cookie)
-        self.assertEqual(st_code, 400)
-        self.assertEqual(err_body.get('code'), 'raw_header_mismatch')
-        self.assertTrue(isinstance(err_body.get('missingColumns'), list))
-
+    def test_p1_1_english_headers_standalone_cleaner(self):
         en_cols = [
             'tech_date', 'collection_time', 'country', 'currency', 'exchange_rate',
             'category', 'brand', 'model', 'color_size', 'platform',
@@ -486,101 +434,7 @@ class TestMigrationP0P1P2(unittest.TestCase):
         self.assertEqual(all_rows[0]['店铺'], 'Raw Korean Store')
         self.assertEqual(all_rows[0]['国家编码'], 'KR')
 
-    def test_p1_3_p1_4_async_jobs_cache_reuse_export_and_p2_3_batches(self):
-        cookie = self.login('root')
-        cols = [
-            '时间周期', '采集时间', '国家/地区', '货币', '汇率', '品类', '品牌', '型号', '系列',
-            '型号规格', '平台', '店铺名称', '平台成交价-本币', '平台划线价-本币', '平台成交价-美元', '网址链接',
-        ]
-        good_and_new = _make_multisheet_xlsx([(
-            '汇总',
-            cols,
-            [
-                _raw_std_row(型号='Mate 70', 型号规格='12+512GB', 网址链接='https://example.com/m70'),
-                _raw_std_row(型号='BrandNewPhone', 系列='NOVA', 型号规格='8+256GB', 平台='NewShop', 网址链接='https://example.com/new'),
-            ],
-        )])
-        b64 = base64.b64encode(good_and_new).decode('ascii')
-
-        # 1) 异步 preview-job + 轮询完成（传入 updateMode='incremental' 以对齐 apply 默认 decisions）
-        code, jres, _ = self.req('POST', '/api/tables/raw-clean/preview-job', {
-            'fileBase64': b64,
-            'decisions': {'autoDeclareNew': True, 'weekBasis': 'explicit', 'updateMode': 'incremental'},
-        }, cookie=cookie)
-        self.assertEqual(code, 200, jres)
-        jid = jres['jobId']
-        job_done = None
-        for _ in range(50):
-            jc, jbody, _ = self.req('GET', f'/api/tables/raw-clean/job/{jid}', cookie=cookie)
-            self.assertEqual(jc, 200)
-            if jbody['status'] in ('done', 'error'):
-                job_done = jbody
-                break
-            time.sleep(0.1)
-        self.assertIsNotNone(job_done)
-        self.assertEqual(job_done['status'], 'done', job_done)
-        cache_key = job_done['result']['cacheKey']
-        self.assertTrue(cache_key)
-
-        # 2) apply-job 携带一致 decisions + cacheKey 命中预览缓存 reusedPreview=True
-        _, tinfo, _ = self.req('GET', '/api/tables', cookie=cookie)
-        ver = tinfo['tablesVersion']
-        code2, japply, _ = self.req('POST', '/api/tables/raw-clean/apply-job', {
-            'fileBase64': b64,
-            'decisions': {'autoDeclareNew': True, 'weekBasis': 'explicit', 'updateMode': 'incremental', 'cacheKey': cache_key},
-            'updateMode': 'incremental',
-            'mode': 'upsert',
-        }, cookie=cookie, headers={'If-Match': f'"{ver}"'})
-        self.assertEqual(code2, 200, japply)
-        apply_done = None
-        for _ in range(50):
-            jc, jbody, _ = self.req('GET', f'/api/tables/raw-clean/job/{japply["jobId"]}', cookie=cookie)
-            self.assertEqual(jc, 200)
-            if jbody['status'] in ('done', 'error'):
-                apply_done = jbody
-                break
-            time.sleep(0.1)
-        self.assertEqual(apply_done['status'], 'done', apply_done)
-        self.assertTrue(apply_done['result']['reusedPreview'])
-
-        # 3) 决策变化导致 cacheKey 失效（reusedPreview=False）
-        _, tinfo2, _ = self.req('GET', '/api/tables', cookie=cookie)
-        ver2 = tinfo2['tablesVersion']
-        code3, apply_miss, _ = self.req('POST', '/api/tables/raw-clean/apply', {
-            'fileBase64': b64,
-            'decisions': {'autoDeclareNew': True, 'weekBasis': 'crawl', 'updateMode': 'incremental', 'cacheKey': cache_key},
-            'updateMode': 'incremental',
-            'mode': 'upsert',
-        }, cookie=cookie, headers={'If-Match': f'"{ver2}"'})
-        self.assertEqual(code3, 200, apply_miss)
-        self.assertFalse(apply_miss['reusedPreview'])
-
-        # 4) P2-3 import-review-batches 查询与归档消除
-        bc, bbody, _ = self.req('GET', '/api/import-review-batches', cookie=cookie)
-        self.assertEqual(bc, 200)
-        self.assertGreaterEqual(len(bbody.get('batches') or []), 1)
-        bid = bbody['batches'][0]['batchId']
-        dc, dbody, _ = self.req('POST', f'/api/import-review-batches/{urllib.parse.quote(bid, safe="")}/dismiss', {}, cookie=cookie)
-        self.assertEqual((dc, dbody.get('ok')), (200, True))
-        self.assertFalse(any(b['batchId'] == bid for b in dbody.get('batches') or []))
-
-        # 5) P0-5 export kind='errors' csv & xlsx
-        bad_row_xlsx = _make_multisheet_xlsx([(
-            '汇总', cols, [_raw_std_row(型号='Mate 70', 平台='UnregisteredPlatX', 网址链接='https://example.com/err')],
-        )])
-        b64_err = base64.b64encode(bad_row_xlsx).decode('ascii')
-        ec1, csv_bytes, _ = self.req('POST', '/api/tables/raw-clean/export', {
-            'fileBase64': b64_err, 'decisions': {}, 'kind': 'errors', 'format': 'csv',
-        }, cookie=cookie, raw=True)
-        self.assertEqual(ec1, 200)
-        self.assertIn('UnregisteredPlatX'.encode('utf-8'), csv_bytes)
-        ec2, xlsx_bytes, _ = self.req('POST', '/api/tables/raw-clean/export', {
-            'fileBase64': b64_err, 'decisions': {}, 'kind': 'errors', 'format': 'xlsx',
-        }, cookie=cookie, raw=True)
-        self.assertEqual(ec2, 200)
-        self.assertTrue(xlsx_bytes.startswith(b'PK'))
-
-    def test_p1_5_pid_lock_and_p2_1_week_basis_p2_2_replace_fx(self):
+    def test_p1_5_pid_lock_and_p2_1_week_basis(self):
         srv_mod = _load_server_module()
         tmp = tempfile.mkdtemp(prefix='pl-pid-')
         try:
@@ -601,7 +455,7 @@ class TestMigrationP0P1P2(unittest.TestCase):
             '时间周期', '采集时间', '国家/地区', '货币', '汇率', '品类', '品牌', '型号',
             '型号规格', '平台', '店铺名称', '平台成交价-本币', '平台成交价-美元',
         ]
-        # 采集日期在 W47，源周次填 2026W46（相邻周）；另加 1 条缺价待复核行测 droppedReview
+        # 采集日期在 W47，源周次填 2026W46（相邻周）；另加 1 条缺价待复核行
         raw = _make_multisheet_xlsx([(
             '汇总',
             cols,
@@ -614,59 +468,12 @@ class TestMigrationP0P1P2(unittest.TestCase):
         try:
             write_fixture(st_dir)
             st = Store(st_dir)
-            prev = st.preview_raw_upload(raw, {'updateMode': 'replace', 'weekBasis': 'explicit'})
-            self.assertGreaterEqual(len(prev.get('weekConflictSamples') or []), 1)
-            out = st.apply_raw_clean(
-                raw, {'updateMode': 'replace', 'weekBasis': 'explicit'}, mode='replace', operator='admin',
-            )
-            self.assertEqual(st.tables['价格主表'][0]['周'], '2026W46')
-            self.assertEqual(out.get('droppedReview'), 1)
+            cleaned = raw_cleaner.clean_raw_upload(raw, st.tables, {'updateMode': 'replace', 'weekBasis': 'explicit'})
+            self.assertGreaterEqual(len(cleaned.get('weekConflictSamples') or []), 1)
+            self.assertEqual(cleaned['cleanedWithLine'][0][1]['周'], '2026W46')
+            self.assertEqual(cleaned['reviewCount'], 1)
         finally:
             shutil.rmtree(st_dir, ignore_errors=True)
-
-    def test_p2_7_import_offer_cli_offline(self):
-        tmp = tempfile.mkdtemp(prefix='pl-cli-')
-        try:
-            data_dir = os.path.join(tmp, 'data')
-            write_fixture(data_dir)
-            cols = [
-                '时间周期', '采集时间', '国家/地区', '货币', '汇率', '品类', '品牌', '型号',
-                '型号规格', '平台', '店铺名称', '平台成交价-本币', '平台成交价-美元',
-            ]
-            xlsx_path = os.path.join(tmp, 'offer.xlsx')
-            with open(xlsx_path, 'wb') as f:
-                f.write(_make_multisheet_xlsx([(
-                    '汇总',
-                    cols,
-                    [
-                        _raw_std_row(时间周期='2026W47', 型号='Mate 70', 型号规格='12+512GB'),
-                        _raw_std_row(时间周期='2026W48', 型号='Mate 70', 型号规格='12+512GB', 采集时间='2026-11-25 10:00:00'),
-                    ],
-                )]))
-            out_csv = os.path.join(tmp, 'cleaned.csv')
-            buf1 = io.StringIO()
-            with redirect_stdout(buf1):
-                rc1 = import_offer_cli.main(['转换', xlsx_path, '--data-dir', data_dir, '-o', out_csv])
-            self.assertEqual(rc1, 0)
-            self.assertTrue(os.path.isfile(out_csv))
-            self.assertIn('对账：', buf1.getvalue())
-
-            buf2 = io.StringIO()
-            with redirect_stdout(buf2):
-                rc2 = import_offer_cli.main(['预检', xlsx_path, '--data-dir', data_dir, '--mode', 'replace'])
-            self.assertEqual(rc2, 0)
-            self.assertIn('对账：', buf2.getvalue())
-
-            buf3 = io.StringIO()
-            with redirect_stdout(buf3):
-                rc3 = import_offer_cli.main([
-                    '导入', xlsx_path, '--data-dir', data_dir, '--mode', 'replace', '--port', '65531', '--yes',
-                ])
-            self.assertEqual(rc3, 0)
-            st2 = Store(data_dir)
-            self.assertEqual(len(st2.tables['价格主表']), 2)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == '__main__':

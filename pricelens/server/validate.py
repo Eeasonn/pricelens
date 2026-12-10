@@ -11,9 +11,10 @@ import unicodedata
 from datetime import date, timedelta
 
 import tables
-from storage import MYSQL_TABLE_MAP
-from tables import (INDUSTRIES, LINK_COLUMNS, LINK_SOURCES, REGION_CHOICES, RECRAWL_STATUS, ROW_ID_RE, TABLES,
-                    is_own_brand, normalize_promo_platforms, parse_number, row_key_of, split_brands, valid_row_id)
+from storage import MYSQL_DASHBOARD_TABLE_MAP, MYSQL_TABLE_MAP
+from tables import (ALL_STORE_TABLES, DASHBOARD_PRICE_TABLE, INDUSTRIES, LINK_COLUMNS, LINK_SOURCES, REGION_CHOICES,
+                    RECRAWL_STATUS, ROW_ID_RE, TABLES, is_own_brand, normalize_promo_platforms, parse_number,
+                    row_key_of, schema_of, split_brands, valid_row_id)
 
 # 数字一律写 [0-9]：\d 在 Python 里连全角数字也认，而前端 / 文件名 / 字符串比较都只认 ASCII
 WEEK_RE = re.compile(r'^([0-9]{4})W([0-9]{2})$')
@@ -23,7 +24,7 @@ _TEXT_MAX_UTF8_BYTES = 60_000
 
 _TABLE_COL_MAX_LENS = {}
 _TABLE_TEXT_COLS = {}
-for _tname, _tspec in MYSQL_TABLE_MAP.items():
+for _tname, _tspec in {**MYSQL_TABLE_MAP, DASHBOARD_PRICE_TABLE: MYSQL_DASHBOARD_TABLE_MAP[DASHBOARD_PRICE_TABLE]}.items():
     _caps = []
     _texts = []
     for _cn, _sql_c, _ctype in _tspec['columns']:
@@ -32,8 +33,8 @@ for _tname, _tspec in MYSQL_TABLE_MAP.items():
             _caps.append((_cn, int(_m.group(1))))
         elif _ctype.strip().upper() == 'TEXT':
             _texts.append(_cn)
-    if _tname == '价格主表':
-        _caps.extend([('系列', 191), ('新增型号', 64), ('新增平台', 64), ('新增国家', 64)])
+    if _tname in ('价格主表', DASHBOARD_PRICE_TABLE):
+        _caps.extend([('系列', 191), ('新增型号', 64), ('新增平台', 64), ('新增国家', 64), ('新增配置', 64)])
     _TABLE_COL_MAX_LENS[_tname] = tuple(_caps)
     _TABLE_TEXT_COLS[_tname] = tuple(_texts)
 
@@ -128,9 +129,11 @@ def _fmt_list(values, limit=10):
 # ---------------- 名录（从表现有行归纳） ----------------
 
 def build_catalogs(tables_rows):
-    """tables_rows: {表名: rows}。名录 = 主表平台集合、产品树品牌集合、国家默认平台国家集合、
-    各币种汇率中位数、产品树型号索引。"""
-    price_rows = tables_rows.get('价格主表', [])
+    """tables_rows: {表名: rows}。名录 = 价格表平台集合、产品树品牌集合、国家默认平台国家集合、
+    各币种汇率中位数、产品树型号索引（同时兼顾 看板价格表 与 价格主表）。"""
+    disp_rows = tables_rows.get(DASHBOARD_PRICE_TABLE) or []
+    raw_rows = tables_rows.get('价格主表') or []
+    price_rows = list(disp_rows) + list(raw_rows)
     tree_rows = tables_rows.get('产品树', [])
     country_rows = tables_rows.get('国家默认平台', [])
     fx_by_ccy = {}
@@ -204,7 +207,7 @@ def build_catalogs(tables_rows):
         'tree_by_nk': tree_by_nk,
         'tree_is_own_by_brand': tree_is_own_by_brand,
         'industries': list(INDUSTRIES),
-        'price_index': build_price_index(price_rows) if '价格主表' in tables_rows else None,
+        'price_index': build_price_index(price_rows) if ('价格主表' in tables_rows or DASHBOARD_PRICE_TABLE in tables_rows) else None,
     }
 
 
@@ -219,21 +222,24 @@ def check_links(row, cols, reasons):
             reasons.append(f'{col}「{v[:40]}」不是链接：应留空，或以 http:// / https:// 开头')
 
 
-def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=None, allow_week_mismatch=False):
+def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=None, allow_week_mismatch=False,
+                       table='价格主表'):
     """row = 提交行（含模板列；行ID 可空）。existing_keys: {行键: 行ID}（表内已有）。
     batch_keys: {行键: line}（本批已通过校验的行）。
+    table = '价格主表'（Raw 候选表）或 '看板价格表'（28 列对齐前端展示的洁净表）。
     old_row = 表内同行ID 的原行（没有 = None）：美元价「没跟着本币价改」与「用户给了一个对不上的值」靠它区分。
     返回结果 dict。"""
+    is_display_table = table == DASHBOARD_PRICE_TABLE
     reasons = []
     warnings = []
     suggestions = []
     suggest_fields = []  # 与 suggestions 一一对应：建议值要替换到哪一列（管理台「一键替换」用）
 
-    # 2. 必填与长度边界（对齐 storage.MYSQL_TABLE_MAP，防超长脏文本在 MySQL 严格模式触发 1406 Data too long 整事务回滚）
-    for col in TABLES['价格主表']['required']:
+    # 2. 必填与长度边界（对齐 storage 物理列宽，防超长脏文本在 MySQL 严格模式触发 1406 Data too long 整事务回滚）
+    for col in schema_of(table)['required']:
         if not (row.get(col) or '').strip():
             reasons.append(f'必填列「{col}」为空')
-    _check_column_lengths('价格主表', row, reasons)
+    _check_column_lengths(table, row, reasons)
 
     # 4. 格式：周与采集日期（兼容 Excel 自动转换的 2026/9/1 等斜杠日期）
     week = (row.get('周') or '').strip()
@@ -250,11 +256,12 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
     if crawl_date and not norm_date:
         reasons.append(f'采集日期「{crawl_date}」格式应为 YYYY-MM-DD（或 2026/9/1）')
 
-    # 版本（原「采集批次」，Eason 2026-12-01 深夜 59）：同一周同一产品可以有几个版本——同一天内的补采、或来自不同
-    # 店铺（说明写进「版本说明」，不必填）；正整数，缺省 1。前台取哪个版本 = 默认最低价（可采信，见 59 方案）
-    batch = (row.get('版本') or row.get('采集批次') or '').strip() or '1'
-    if not POS_INT_RE.fullmatch(batch):
-        reasons.append(f'版本「{batch}」应为正整数（同一周同一产品有几个版本就填 1、2、3；只采一次留空）')
+    # 版本：仅 Raw 价格主表存在；28 列看板价格表不含版本/采信
+    batch = '1'
+    if not is_display_table:
+        batch = (row.get('版本') or row.get('采集批次') or '').strip() or '1'
+        if not POS_INT_RE.fullmatch(batch):
+            reasons.append(f'版本「{batch}」应为正整数（同一周同一产品有几个版本就填 1、2、3；只采一次留空）')
 
     # 3. 名录
     cc = (row.get('国家编码') or '').strip()
@@ -348,10 +355,11 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
             suggestions.append(f'{expect:.2f}')
             suggest_fields.append(usd_col)
 
-    # 采信（待办 61）：「是」= 人工采信该候选（前台取价只在采信行里取最低）；空 = 未采信
-    trust = (row.get('采信') or '').strip()
-    if trust and trust not in ('是',):
-        reasons.append('采信应为空或「是」（同组只采信一个候选）')
+    # 采信：仅 Raw 价格主表存在
+    if not is_display_table:
+        trust = (row.get('采信') or '').strip()
+        if trust and trust not in ('是',):
+            reasons.append('采信应为空或「是」（同组只采信一个候选）')
 
     # 5. 配置口径（按产业）
     c1 = (row.get('配置1') or '').strip()
@@ -411,31 +419,34 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
 
     # 链接列：为空，或以 http:// / https:// 开头（javascript: / data: 等伪协议不能进表，审计 F-20）
     # 存量历史占位文本（如「打开链接」）若本行未改动该链接列，不阻塞采信或价格修正
-    if '价格主表' in tables.URL_VALIDATED_TABLES:
+    if table in tables.URL_VALIDATED_TABLES:
         changed_link_cols = [
-            col for col in LINK_COLUMNS['价格主表']
+            col for col in LINK_COLUMNS[table]
             if old_row is None or (row.get(col) or '').strip() != (old_row.get(col) or '').strip()
         ]
         if changed_link_cols:
             check_links(row, changed_link_cols, reasons)
 
-    # 8. 行键唯一（周 × 版本 × 采集日期 × 国家编码 × 产业 × 平台 × 店铺 × 品牌 × 型号 × 配置1–4 × 网络制式 × 材质 × 颜色）
-    key = row_key_of('价格主表', {**row, '版本': batch, '采集日期': norm_date or crawl_date})
+    # 8. 行键唯一
+    key = (
+        row_key_of(DASHBOARD_PRICE_TABLE, row)
+        if is_display_table
+        else row_key_of('价格主表', {**row, '版本': batch, '采集日期': norm_date or crawl_date})
+    )
     own_id = (row.get('行ID') or '').strip()
+    dup_hint = (
+        '（前端展示表同一周×国家×平台×型号×配置仅允许 1 条生效价格；若含多店铺/多颜色候选，请使用 Raw 标准表导入并在「Raw 清洗确认」裁决）'
+        if is_display_table
+        else '（同一周、同一采集日期、同一店铺、同一颜色已有一行；如确实是另一条观测，把『版本』填 2）'
+    )
     if key in batch_keys:
-        reasons.append(
-            f'行键与第 {batch_keys[key]} 行重复'
-            f'（同一周、同一采集日期、同一店铺、同一颜色已有一行；如确实是另一条观测，把『版本』填 2）'
-        )
+        reasons.append(f'行键与第 {batch_keys[key]} 行重复{dup_hint}')
     elif key in existing_keys:
         owners = existing_keys[key]
         other_ids = sorted(x for x in owners if x != own_id)
         if other_ids:
             hit = other_ids[0]
-            reasons.append(
-                f'行键与表内 {hit} 重复'
-                f'（同一周、同一采集日期、同一店铺、同一颜色已有一行；如确实是另一条观测，把『版本』填 2）'
-            )
+            reasons.append(f'行键与表内 {hit} 重复{dup_hint}')
 
     # 9. 行ID 状态
     row_id = (row.get('行ID') or '').strip()
@@ -605,7 +616,7 @@ def validate_simple_row(table, row, line, catalogs, existing_keys, batch_keys, p
                         existing_rank_keys=None, batch_rank_keys=None):
     """价格主表以外的各表：必填 + 行键唯一 + 表专属通用规则。
     price_index: build_price_index 的结果，主表价格行索引（对标表两侧存在性检查用）。"""
-    schema = TABLES[table]
+    schema = ALL_STORE_TABLES[table]
     reasons = []
     for col in schema['required']:
         if not (row.get(col) or '').strip():
@@ -811,7 +822,8 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
     existing_rows = 表内现有行。ignored_ids = 本批要删除 / 整表替换被覆盖掉的行ID（不参与行键冲突判定）。
     replace=True 时 价格主表 的 fx_median 以「新批次自算 ∪ 旧表补充」计算（P2-2）。"""
     ignored = set(ignored_ids or ())
-    columns = TABLES[table]['columns']
+    columns = schema_of(table)['columns']
+    is_price_table = table in ('价格主表', DASHBOARD_PRICE_TABLE)
     by_id = {(r.get('行ID') or '').strip(): r for r in existing_rows}
     # 对比品牌配置：同一批内修改了内容（如拖序互换 1↔2 或腾出顺位插入新品牌）的现有行，
     # 变更前旧排位将被本批覆盖，不应在 existing_rank_keys 中阻挡同批其他行；新排位冲突仍由 batch_rank_keys 与合表检查兜住。
@@ -849,7 +861,7 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
     # 批内增量名录副本：同一导入文件里前一行已通过校验并声明了新国家/新平台/新型号时，
     # 同批后续行无需逐行重复填「新增国家=是 / 新增平台=是 / 新增型号=是」，dryRun 也不污染主缓存。
     work_catalogs = catalogs
-    if table == '价格主表':
+    if is_price_table:
         eff_fx_median = dict(catalogs.get('fx_median') or {})
         if replace:
             batch_fx_by_ccy = {}
@@ -896,12 +908,12 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
                 preserve = True
             else:
                 results.append({'line': line, 'rowId': rid, 'status': 'error',
-                                'reasons': [f'行ID「{rid}」在表里不存在，且不符合 {TABLES[table]["prefix"]}+7位数字 的新行格式'],
+                                'reasons': [f'行ID「{rid}」在表里不存在，且不符合 {schema_of(table)["prefix"]}+7位数字 的新行格式'],
                                 'suggestions': []})
                 continue
-        if table == '价格主表':
+        if is_price_table:
             res = validate_price_row(row, line, work_catalogs, existing_keys, batch_keys, old_row=old,
-                                     allow_week_mismatch=allow_week_mismatch)
+                                     allow_week_mismatch=allow_week_mismatch, table=table)
             if res['status'] != 'error':
                 cc = (row.get('国家编码') or '').strip()
                 if cc and cc not in work_catalogs['countries']:

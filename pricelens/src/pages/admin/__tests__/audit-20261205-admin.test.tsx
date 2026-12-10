@@ -60,6 +60,25 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
       } satisfies AdjudicationQueueResult;
     }),
     fetchAdjudicationDetail: vi.fn(async (id: string) => h.details.get(id)!),
+    fetchRawCommitStatus: vi.fn(async () => ({
+      rawRows: 10,
+      displayRows: 8,
+      hasPendingRawCommit: false,
+      preview: {
+        workRows: 10,
+        dashboardRows: 8,
+        collapsedVersions: 2,
+        invalidSkipped: 0,
+        trustedUsedCount: 0,
+        displayRowsBefore: 8,
+        willInsert: 0,
+        willUpdate: 0,
+        unchanged: 8,
+        willKeepUntouched: 0,
+        willRemoveOnReplace: 0,
+      },
+      tablesVersion: 'v1',
+    })),
     queryTable: vi.fn(async (table: string, params: QueryParams = {}) => {
       if (table === '补采任务') return { total: 0, rows: [], columns: [] };
       const filters = params.filters ?? {};
@@ -272,7 +291,7 @@ afterEach(() => {
 
 describe('AUD-D1 / D2 / D3: PriceAdjudicationView 前缀去重、可见弹窗快捷键守卫与队列窗口保持', () => {
   it('穿戴队列项与右详情只展示单一品牌前缀；隐藏态 .ant-modal-wrap 不锁死 J/K，可见 Modal 拦截', async () => {
-    window.history.replaceState(null, '', '/?p=config&s=price');
+    window.history.replaceState(null, '', '/?p=config&s=price&view=judge');
     setupQueue(2);
     render(
       <AntdApp>
@@ -304,7 +323,7 @@ describe('AUD-D1 / D2 / D3: PriceAdjudicationView 前缀去重、可见弹窗快
   });
 
   it('只读角色隐藏 A 采信快捷键提示', async () => {
-    window.history.replaceState(null, '', '/?p=config&s=price');
+    window.history.replaceState(null, '', '/?p=config&s=price&view=judge');
     setupQueue(1);
     render(
       <AntdApp>
@@ -318,7 +337,7 @@ describe('AUD-D1 / D2 / D3: PriceAdjudicationView 前缀去重、可见弹窗快
   });
 
   it('加载更多超过 60 条后执行采信刷新，重拉队列保持 >= 已加载条数', async () => {
-    window.history.replaceState(null, '', '/?p=config&s=price');
+    window.history.replaceState(null, '', '/?p=config&s=price&view=judge');
     setupQueue(65);
     render(
       <AntdApp>
@@ -337,32 +356,26 @@ describe('AUD-D1 / D2 / D3: PriceAdjudicationView 前缀去重、可见弹窗快
   });
 });
 
-describe('AUD-C4 / D3: PriceDetailPage RRP 折扣率符号与新增行清空采信', () => {
-  it('ReferencePanel 划线价比例：成交价 80 / 划线价 100 显示 -20.0%，120 / 100 显示 +20.0%', async () => {
-    window.history.replaceState(null, '', '/?p=config&s=price&view=table');
-    const rLow = mkRow('R1', { 产业: '手机', 周: '2026W47', 平台成交价: '80', 平台划线价: '100' });
-    const rHigh = mkRow('R2', { 产业: '手机', 周: '2026W48', 平台成交价: '120', 平台划线价: '100' });
+describe('AUD-C4 / D3: 展示明细 28 列纯净表头与新增行清空 Raw 字段', () => {
+  it('展示明细（28 列）不渲染 Raw 专属列与异常固定列，直接呈现纯净前端展示数据', async () => {
+    window.history.replaceState(null, '', '/?p=config&s=price');
+    const rLow = mkRow('D1', { 产业: '手机', 周: '2026W47', 平台成交价: '80', 平台划线价: '100' });
+    const rHigh = mkRow('D2', { 产业: '手机', 周: '2026W48', 平台成交价: '120', 平台划线价: '100' });
     h.priceRows = [rLow, rHigh];
-    h.issues = [{ id: 'i-rrp', kind: 'rrp_ratio', kindLabel: '划线价比例', key: ['AE', 'Amazon AE', 'HUAWEI', 'Watch Ultimate 2'], rowIds: ['R2'], detail: '' }];
     render(
       <AntdApp>
         <PriceDetailPage canEdit filters={{}} onFiltersChange={() => {}} />
       </AntdApp>,
     );
     await screen.findAllByText('Watch Ultimate 2');
-    const rowEl = document.querySelector('tr[data-row-key="R2"]')!;
-    const expand = await waitFor(() => {
-      const btn = rowEl.querySelector('.ant-table-row-expand-icon') as HTMLElement | null;
-      expect(btn).not.toBeNull();
-      return btn!;
-    });
-    fireEvent.click(expand);
-    const tbl = await screen.findByTestId('ref-rrp');
-    expect(tbl.textContent).toContain('-20.0%');
-    expect(tbl.textContent).toContain('+20.0%');
+    const headers = [...document.querySelectorAll('.ant-table-thead th')].map((th) => th.textContent ?? '');
+    for (const forbidden of ['异常', '行ID', '店铺', '颜色', '版本', '版本说明', '采信']) {
+      expect(headers).not.toContain(forbidden);
+    }
+    expect(document.querySelector('tr[data-row-key="D2"] .ant-table-row-expand-icon')).toBeNull();
   });
 
-  it('选中已采信行后点击「新增一行（复制选中行）」，新增草稿清空 采信 列', async () => {
+  it('展示明细（28 列）复制选中行保存时写入看板价格表，不夹带采信/店铺/颜色字段', async () => {
     window.history.replaceState(null, '', '/?p=config&s=price&view=table');
     h.priceRows = [mkRow('PT1', { 采信: '是', 产业: '手机', 品牌: 'HUAWEI', 型号: 'Mate 80 Pro' })];
     render(
@@ -375,12 +388,13 @@ describe('AUD-C4 / D3: PriceDetailPage RRP 折扣率符号与新增行清空采�
     fireEvent.click(rowEl);
     fireEvent.click(await screen.findByRole('button', { name: /复制选中行/ }));
 
-    // 点保存触发 writeRows，校验提交的 upserts 中新增行 采信 === ''
+    // 点保存触发 writeRows，校验提交至 看板价格表 且新增行不带 采信
     const saveBtn = await screen.findByRole('button', { name: /保\s*存/ });
     fireEvent.click(saveBtn);
     await waitFor(() => expect(vi.mocked(writeRows)).toHaveBeenCalled());
+    expect(h.writeCalls[0]?.table).toBe('看板价格表');
     const upsertRow = h.writeCalls[0]?.upserts[0];
-    expect(upsertRow?.['采信']).toBe('');
+    expect(upsertRow?.['采信'] ?? '').toBe('');
   });
 });
 

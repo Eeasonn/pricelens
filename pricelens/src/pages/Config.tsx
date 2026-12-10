@@ -15,7 +15,6 @@ import {
   BarChartOutlined,
   CalendarOutlined,
   DatabaseOutlined,
-  FileSyncOutlined,
   HistoryOutlined,
   LayoutOutlined,
   LineChartOutlined,
@@ -55,7 +54,6 @@ const BenchmarkPage = lazyAdmin(() => import('./admin/BenchmarkPage'));
 const SalesDetailPage = lazyAdmin(() => import('./admin/SalesDetailPage'));
 const PromoPage = lazyAdmin(() => import('./admin/PromoPage'));
 const PriceDetailPage = lazyAdmin(() => import('./admin/PriceDetailPage'));
-const RawCleanerWorkbenchPage = lazyAdmin(() => import('./admin/RawCleanerWorkbenchPage'));
 const DefaultPresentationPage = lazyAdmin(() => import('./admin/DefaultPresentationPage'));
 const MasterTablesPage = lazyAdmin(() => import('./admin/MasterTablesPage'));
 const BrandOrderPage = lazyAdmin(() => import('./admin/BrandOrderPage'));
@@ -69,7 +67,6 @@ export const ADMIN_SECTIONS = [
   { key: 'sales', label: '销量明细', group: 'daily' },
   { key: 'promo', label: '大促档期', group: 'daily' },
   { key: 'price', label: '价格明细', group: 'daily' },
-  { key: 'cleaner', label: '全量表清洗工具', group: 'daily' },
   { key: 'defaults', label: '国家产业默认呈现', group: 'config' },
   { key: 'master', label: '国家与基础表', group: 'config' },
   { key: 'brands', label: '对比品牌顺序', group: 'config' },
@@ -95,7 +92,6 @@ const SECTION_ICONS: Record<AdminSection, ReactNode> = {
   sales: <LineChartOutlined style={{ fontSize: 13 }} />,
   promo: <CalendarOutlined style={{ fontSize: 13 }} />,
   price: <TableOutlined style={{ fontSize: 13 }} />,
-  cleaner: <FileSyncOutlined style={{ fontSize: 13 }} />,
   defaults: <LayoutOutlined style={{ fontSize: 13 }} />,
   master: <DatabaseOutlined style={{ fontSize: 13 }} />,
   brands: <OrderedListOutlined style={{ fontSize: 13 }} />,
@@ -104,10 +100,10 @@ const SECTION_ICONS: Record<AdminSection, ReactNode> = {
   backups: <HistoryOutlined style={{ fontSize: 13 }} />,
 };
 
-/** ?s= 参数 → 分区。旧链接的 io / clean 已并入「价格明细」合并页；未知值落产品覆盖 */
+/** ?s= 参数 → 分区。旧链接的 io / clean / cleaner 已收窄或并入「价格明细」；未知值落产品覆盖 */
 function resolveSection(s: string | null | undefined): AdminSection | null {
   const v = (s ?? '').trim();
-  if (v === 'io' || v === 'clean') return 'price';
+  if (v === 'io' || v === 'clean' || v === 'cleaner') return 'price';
   return ADMIN_SECTIONS.some((x) => x.key === v) ? (v as AdminSection) : null;
 }
 
@@ -518,9 +514,14 @@ export default function Config() {
                     onFiltersChange={setPriceFilters}
                     scope={adminScope}
                     onScopeChange={updateAdminScope}
+                    onNavigateSection={(sec) => {
+                      if ((sec as AdminSection) === activeSection) return;
+                      if (!confirmLeave()) return;
+                      setSectionRaw(sec);
+                      writeUrlPatch({ p: 'config', s: sec }, { push: true });
+                    }}
                   />
                 )}
-                {activeSection === 'cleaner' && <RawCleanerWorkbenchPage canEdit={canEdit} />}
                 {activeSection === 'defaults' && (
                   <DefaultPresentationPage
                     canEdit={canEdit}

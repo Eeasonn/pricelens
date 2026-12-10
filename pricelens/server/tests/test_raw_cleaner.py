@@ -19,9 +19,12 @@ from xml.sax.saxutils import escape
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.dirname(HERE)
+TOOLS_RAW_CLEANER = os.path.abspath(os.path.join(SERVER, '..', '..', 'tools', 'raw-cleaner'))
 sys.path.insert(0, HERE)
 sys.path.insert(0, SERVER)
+sys.path.insert(0, TOOLS_RAW_CLEANER)
 
+import entity_check  # noqa: E402
 import raw_cleaner  # noqa: E402
 import xlsx_io  # noqa: E402
 from store import Store  # noqa: E402
@@ -173,7 +176,7 @@ class RawCleanerUnitTest(unittest.TestCase):
 
     def test_ast_zero_hardcoded_entities(self):
         """静态 AST 校验：raw_cleaner.py 不硬编码任何型号 / 国家 / 平台，品牌词只允许出现在通用 _BRAND_ALIASES。"""
-        with open(os.path.join(SERVER, 'raw_cleaner.py'), encoding='utf-8') as f:
+        with open(os.path.join(TOOLS_RAW_CLEANER, 'raw_cleaner.py'), encoding='utf-8') as f:
             tree = ast.parse(f.read())
         alias_dict_node = None
         for node in tree.body:
@@ -213,7 +216,7 @@ class RawCleanerUnitTest(unittest.TestCase):
         self.assertEqual(sheet, '全量数据')
         self.assertIn('型号规格', matched)
 
-        with self.assertRaises(raw_cleaner.RawFullTableDetected) as ctx:
+        with self.assertRaises(entity_check.RawFullTableDetected) as ctx:
             self.store.parse_upload('价格主表', data)
         self.assertEqual(ctx.exception.sheet, '全量数据')
 
@@ -247,14 +250,14 @@ class RawCleanerUnitTest(unittest.TestCase):
                 _raw_row(country='未知国XYZ', price='-10', model='Broken 1'),
             ]),
         ])
-        prev = self.store.preview_raw_upload(data)
-        self.assertEqual(prev['sheet'], '全量数据')
-        self.assertEqual(prev['cleanedCount'], 3)
-        self.assertEqual(prev['reviewCount'], 1)
-        self.assertIn('未识别国家/地区', prev['reviewSample'][0]['待确认原因'])
-        self.assertIn('平台成交价非正数', prev['reviewSample'][0]['待确认原因'])
+        out = raw_cleaner.clean_raw_upload(data, self.store.tables, {})
+        self.assertEqual(out['sheet'], '全量数据')
+        self.assertEqual(out['cleanedCount'], 3)
+        self.assertEqual(out['reviewCount'], 1)
+        self.assertIn('未识别国家/地区', out['reviewRows'][0]['待确认原因'])
+        self.assertIn('平台成交价非正数', out['reviewRows'][0]['待确认原因'])
 
-        ec = prev['entityCheck']
+        ec = out['entityCheck']
         sim_models = {s['rawModel']: s['candidates'][0] for s in ec['similarProducts']}
         self.assertEqual(sim_models['Huawei Pura 80']['model'], 'Pura 80')
         self.assertEqual(sim_models['Huawei Pura 80']['matchType'], 'marketing_name')
@@ -262,9 +265,10 @@ class RawCleanerUnitTest(unittest.TestCase):
         self.assertEqual(sim_models['galaxy  s25']['matchType'], 'exact_nk')
         self.assertEqual([p['model'] for p in ec['newProducts']], ['Nova X99'])
 
-        # 导出待人工确认与标准价格表 xlsx
-        cleaned_xlsx, _ = self.store.export_raw_clean(data, kind='cleaned')
-        review_xlsx, _ = self.store.export_raw_clean(data, kind='review')
+        # 导出待人工确认与标准价格表 xlsx（独立引擎直接产出）
+        import tables as T_mod
+        cleaned_xlsx = xlsx_io.write_xlsx(T_mod.TABLES['价格主表']['columns'], [r for _, r in out['cleanedWithLine']], sheet_name='价格主表')
+        review_xlsx = raw_cleaner.export_review_xlsx(out['reviewRows'])
         c_cols, c_rows, _ = xlsx_io.read_xlsx_rows(cleaned_xlsx)
         r_cols, r_rows, _ = xlsx_io.read_xlsx_rows(review_xlsx)
         self.assertIn('平台成交价', c_cols)
@@ -272,7 +276,7 @@ class RawCleanerUnitTest(unittest.TestCase):
         self.assertIn('待确认原因', r_cols)
         self.assertEqual(len(r_rows), 1)
 
-        # 应用映射决策并开启 autoDeclareNew 直接入库
+        # 应用映射决策并开启 autoDeclareNew 直接通过标准 store.apply 入库
         decisions = {
             'modelMap': {
                 '手机|HUAWEI|Huawei Pura 80': {'brand': 'HUAWEI', 'model': 'Pura 80'},
@@ -281,9 +285,10 @@ class RawCleanerUnitTest(unittest.TestCase):
             'seriesMap': {'手机|NOVA_BRAND|Nova X99': 'Nova'},
             'autoDeclareNew': True,
         }
-        res = self.store.apply_raw_clean(data, decisions=decisions, operator='admin')
+        out2 = raw_cleaner.clean_raw_upload(data, self.store.tables, decisions)
+        res = self.store.apply('价格主表', out2['cleanedWithLine'], operator='admin', reason='standalone-clean')
         self.assertEqual(res['summary']['new'], 3)
-        self.assertEqual(res['reviewCount'], 1)
+        self.assertEqual(out2['reviewCount'], 1)
         q = self.store.query('价格主表', {'型号': 'Nova X99'})
         self.assertEqual(q['total'], 1)
         # P1-4: 折扣率存负数小数字符串，可被 pack_builder.fnum 正常解析
@@ -323,11 +328,11 @@ class RawCleanerUnitTest(unittest.TestCase):
             for item in zin.infolist():
                 payload = sh_xml.encode('utf-8') if item.filename == 'xl/worksheets/sheet1.xml' else zin.read(item.filename)
                 zout.writestr(item, payload)
-        prev = self.store.preview_raw_upload(buf.getvalue())
+        prev = raw_cleaner.clean_raw_upload(buf.getvalue(), self.store.tables, {})
         self.assertEqual(prev['cleanedCount'], 1)
-        self.assertEqual(prev['cleanedSample'][0]['采集日期'], '2026-11-25')
+        self.assertEqual(prev['cleanedWithLine'][0][1]['采集日期'], '2026-11-25')
         # P1-6: platform nk 变体归一到已有标准名 'Amazon'
-        self.assertEqual(prev['cleanedSample'][0]['平台'], 'Amazon')
+        self.assertEqual(prev['cleanedWithLine'][0][1]['平台'], 'Amazon')
 
         # CSV 时间戳 + 占位链接清理 + PC 无处理器进 review + 超过100行未知国家仍进 unresolvedCountries
         import csv as _csv
@@ -338,12 +343,12 @@ class RawCleanerUnitTest(unittest.TestCase):
         cw.writerow(['2026W48', '2026-11-25T09:15:00Z', 'SA', 'SAR', '3.75', 'PC', 'HUAWEI', 'MateBook X', '16+512GB', 'Amazon', '4500', '0.1', ''])
         for idx in range(105):
             cw.writerow(['2026W48', '2026-11-25', 'SA' if idx < 101 else '极远新国ZZ', 'SAR', '0', '手机', 'HUAWEI', 'Pura 80', '', 'Amazon', '0', '', ''])
-        prev_csv = self.store.preview_raw_upload(cbuf.getvalue().encode('utf-8-sig'))
+        prev_csv = raw_cleaner.clean_raw_upload(cbuf.getvalue().encode('utf-8-sig'), self.store.tables, {})
         self.assertEqual(prev_csv['cleanedCount'], 1)
-        self.assertEqual(prev_csv['cleanedSample'][0]['链接'], '')
-        self.assertEqual(prev_csv['cleanedSample'][0]['折扣率'], '-0.15')
+        self.assertEqual(prev_csv['cleanedWithLine'][0][1]['链接'], '')
+        self.assertEqual(prev_csv['cleanedWithLine'][0][1]['折扣率'], '-0.15')
         self.assertIn('极远新国ZZ', prev_csv['unresolvedCountries'])
-        self.assertTrue(any('PC 缺少处理器' in r['待确认原因'] for r in prev_csv['reviewSample']))
+        self.assertTrue(any('PC 缺少处理器' in r['待确认原因'] for r in prev_csv['reviewRows']))
 
         # P1-5: 畸形 decisions / Unicode skipLines / 重复表头均报 ValueError (400)，不抛 500
         with self.assertRaises(ValueError):
@@ -443,7 +448,7 @@ class RawCleanerUnitTest(unittest.TestCase):
             'confirmedNewProducts': ['手机|HUAWEI|Pura 90'],
             'seriesMap': {'手机|HUAWEI|Pura 90': 'Pura'},
         }
-        prev = self.store.preview_raw_upload(data, decisions)
+        prev = raw_cleaner.clean_raw_upload(data, self.store.tables, decisions)
         self.assertEqual(prev['updateMode'], 'incremental')
         self.assertEqual(prev['cleanedCount'], 3)
         inc = prev['incrementalSummary']
@@ -451,18 +456,18 @@ class RawCleanerUnitTest(unittest.TestCase):
         self.assertEqual(inc['unchangedExisting'], 1)
         self.assertEqual(inc['updatedExisting'], 1)
         self.assertEqual(inc['insertedNew'], 1)
-        self.assertEqual(prev['validationSummary']['error'], 0, prev['validationErrors'])
         # Pura 90 被确认全新产品后应归入 newProducts 而非 similarProducts
         self.assertEqual([p['model'] for p in prev['entityCheck']['newProducts']], ['Pura 90'])
         self.assertEqual(prev['entityCheck']['similarProducts'], [])
 
         # append_only 仅提交新增的 1 行
-        prev_app = self.store.preview_raw_upload(data, {**decisions, 'updateMode': 'append_only'})
+        prev_app = raw_cleaner.clean_raw_upload(data, self.store.tables, {**decisions, 'updateMode': 'append_only'})
         self.assertEqual(prev_app['incrementalSummary']['skippedExisting'], 2)
         self.assertEqual(prev_app['incrementalSummary']['insertedNew'], 1)
 
-        # 应用 incremental：更新 1 行 + 新增 1 行，保留原采信='是'，并注册新国家 CL & 新产品 Pura 90
-        res = self.store.apply_raw_clean(data, decisions=decisions, operator='admin')
+        # 应用 incremental（仅传需要变更的 2 行 + 保留原采信='是'，并注册新国家 CL & 新产品 Pura 90）
+        to_write = [(ln, r) for ln, r in prev['cleanedWithLine'] if r['型号'] != 'Mate 70']
+        res = self.store.apply('价格主表', to_write, operator='admin', reason='standalone-incremental')
         self.assertEqual(res['summary']['update'], 1)
         self.assertEqual(res['summary']['new'], 1)
         refreshed_target = next(r for r in self.store.tables['价格主表'] if r['行ID'] == target['行ID'])
@@ -475,13 +480,14 @@ class RawCleanerUnitTest(unittest.TestCase):
         self.assertTrue(any(r['型号'] == 'Pura 90' and r['系列'] == 'Pura' for r in self.store.tables['产品树']))
 
         # 再次以相同文件增量预览：此时 3 行应全部 unchangedExisting=3，无可入库变更
-        prev_second = self.store.preview_raw_upload(data, decisions)
+        prev_second = raw_cleaner.clean_raw_upload(data, self.store.tables, decisions)
         self.assertEqual(prev_second['incrementalSummary']['unchangedExisting'], 3)
         self.assertEqual(prev_second['incrementalSummary']['insertedNew'], 0)
         self.assertEqual(prev_second['incrementalSummary']['updatedExisting'], 0)
 
         # replace 模式可正常替换
-        res_rep = self.store.apply_raw_clean(data, decisions={**decisions, 'updateMode': 'replace'}, mode='replace', operator='admin')
+        prev_rep = raw_cleaner.clean_raw_upload(data, self.store.tables, {**decisions, 'updateMode': 'replace'})
+        res_rep = self.store.apply('价格主表', prev_rep['cleanedWithLine'], replace=True, operator='admin', reason='standalone-replace')
         self.assertEqual(res_rep['summary']['new'], 3)
         self.assertEqual(len(self.store.tables['价格主表']), 3)
 
@@ -535,11 +541,11 @@ class RawCleanerUnitTest(unittest.TestCase):
         ]
         xlsx_bytes = _make_multisheet_xlsx([('全量数据', RAW_BILINGUAL_COLS, weekly_rows)])
 
-        prev = self.store.preview_raw_upload(xlsx_bytes, {'updateMode': 'incremental'})
+        prev = raw_cleaner.clean_raw_upload(xlsx_bytes, self.store.tables, {'updateMode': 'incremental'})
         self.assertEqual(prev['cleanedCount'], 4)
         self.assertEqual(prev['incrementalSummary']['weekAlignedCount'], 1)
         self.assertEqual([p['rawModel'] for p in prev['entityCheck']['similarProducts']], ['Huawei Pura 80'])
-        by_m = {r['型号']: r for r in prev['cleanedSample']}
+        by_m = {r['型号']: r for _, r in prev['cleanedWithLine']}
         self.assertEqual(by_m['Watch SERIES 11']['材质'], 'aluminium')
         self.assertEqual(by_m['Watch SERIES 11']['周'], '2026W49')
         self.assertEqual((by_m['FreeBuds SE 2']['材质'], by_m['FreeBuds SE 2']['颜色']), ('', 'Ceramic White'))
@@ -549,28 +555,18 @@ class RawCleanerUnitTest(unittest.TestCase):
             'updateMode': 'incremental',
             'modelMap': {'手机|HUAWEI|Huawei Pura 80': {'brand': 'HUAWEI', 'model': 'Pura 80'}},
         }
-        prev_mapped = self.store.preview_raw_upload(xlsx_bytes, decisions)
-        self.assertEqual(prev_mapped['validationSummary']['error'], 0, prev_mapped['validationErrors'])
-        p80_mapped = next(r for r in prev_mapped['cleanedSample'] if r['型号'] == 'Pura 80')
+        prev_mapped = raw_cleaner.clean_raw_upload(xlsx_bytes, self.store.tables, decisions)
+        p80_mapped = next(r for _, r in prev_mapped['cleanedWithLine'] if r['型号'] == 'Pura 80')
         self.assertEqual((p80_mapped['周'], p80_mapped['配置1'], p80_mapped['颜色']), ('2026W49', '16+1TB', 'Shine Titanium'))
 
         # 确认别名映射并入库（仅传当周数据，保留历史 W46-W48，并新增 W49 到时间匹配 + 新配置 16+1TB 自动进产品树）
-        res_a = self.store.apply_raw_clean(xlsx_bytes, decisions=decisions, operator='admin')
+        res_a = self.store.apply('价格主表', prev_mapped['cleanedWithLine'], operator='admin', reason='standalone-weekly', register_new_configs=True)
         self.assertEqual(res_a['summary']['new'], 4)
 
         self.assertTrue(any(r['周'] == '2026W48' for r in self.store.tables['价格主表']))
         self.assertTrue(any(r['周'] == '2026W49' and r['配置1'] == '16+1TB' and r['颜色'] == 'Shine Titanium' for r in self.store.tables['价格主表']))
         self.assertTrue(any(r['周'] == '2026W49' for r in self.store.tables['时间匹配']))
         self.assertTrue(any(r['型号'] == 'Pura 80' and r['配置1'] == '16+1TB' and r['传播名'] == 'Huawei Pura 80' for r in self.store.tables['产品树']))
-
-        # 下周不传 modelMap 也能自动复用持久化在 raw-aliases.json 的别名
-        next_week_rows = [_raw_row(week='2026W50', date='2026-12-09', country='SA', ccy='SAR', fx='3.75', ind='手机', brand='HUAWEI', model='Huawei Pura 80', spec='12+256GB', platform='Amazon', store='Official', price='3100')]
-        xlsx_w50 = _make_multisheet_xlsx([('全量数据', RAW_BILINGUAL_COLS, next_week_rows)])
-        prev_50 = self.store.preview_raw_upload(xlsx_w50, {'updateMode': 'incremental'})
-        self.assertEqual(prev_50['validationSummary']['error'], 0, prev_50['validationErrors'])
-        self.assertGreaterEqual(prev_50.get('savedAliasesApplied', 0), 1)
-        self.assertEqual(prev_50['cleanedSample'][0]['型号'], 'Pura 80')
-        self.assertEqual(prev_50['entityCheck']['similarProducts'], [])
 
     def test_parsed_sheet_cache_avoids_repeated_xlsx_parse(self):
         """同一份原始全量表在不同 decisions 下重跑清洗时，复用内存解析缓存、不重复解压解析 xlsx。"""
@@ -678,100 +674,52 @@ class RawCleanerServerApiTest(unittest.TestCase):
         ])
         b64 = base64.b64encode(raw_xlsx).decode('ascii')
 
-        # 1. 标准导入端点识别原始全量表并返回 raw_full_table_detected
-        tbl_enc = urllib.parse.quote('价格主表')
-        st_imp, body_imp, _ = self.call(
+        # 1. 标准导入端点识别原始全量表并返回 raw_full_table_detected（价格主表 & 看板价格表均拒绝）
+        for tbl_name in ('价格主表', '看板价格表'):
+            tbl_enc = urllib.parse.quote(tbl_name)
+            st_imp, body_imp, _ = self.call(
+                'POST',
+                f'/api/tables/{tbl_enc}/import?mode=upsert&dryRun=1',
+                raw_xlsx,
+                {'Cookie': admin_cookie, 'Content-Type': 'application/octet-stream'},
+            )
+            self.assertEqual(st_imp, 400)
+            self.assertEqual(body_imp.get('code'), 'raw_full_table_detected')
+            self.assertEqual(body_imp.get('sheet'), '全量数据')
+
+        # 2. 旧内嵌 /api/tables/raw-clean/* 路由已随方案 1 剥离，一律返回 404
+        for method, route in (
+            ('POST', '/api/tables/raw-clean/preview'),
+            ('POST', '/api/tables/raw-clean/apply'),
+            ('POST', '/api/tables/raw-clean/export'),
+            ('POST', '/api/tables/raw-clean/compare'),
+            ('GET', '/api/tables/raw-clean/aliases'),
+        ):
+            st_gone, _, _ = self.call(
+                method,
+                route,
+                {'fileBase64': b64} if method == 'POST' else None,
+                {'Cookie': admin_cookie},
+            )
+            self.assertEqual(st_gone, 404, f'expected 404 for removed route {method} {route}, got {st_gone}')
+
+        # 3. 统一格式探测接口 /api/price/detect-format：viewer 403，admin 准确识别 raw_full_table
+        st_v, _, _ = self.call(
             'POST',
-            f'/api/tables/{tbl_enc}/import?mode=upsert&dryRun=1',
+            '/api/price/detect-format',
+            raw_xlsx,
+            {'Cookie': viewer_cookie, 'Content-Type': 'application/octet-stream'},
+        )
+        self.assertEqual(st_v, 403)
+        st_det, det_body, _ = self.call(
+            'POST',
+            '/api/price/detect-format',
             raw_xlsx,
             {'Cookie': admin_cookie, 'Content-Type': 'application/octet-stream'},
         )
-        self.assertEqual(st_imp, 400)
-        self.assertEqual(body_imp.get('code'), 'raw_full_table_detected')
-        self.assertEqual(body_imp.get('sheet'), '全量数据')
-
-        # 2. viewer 角色禁止调用 raw-clean 接口
-        st_v, _, _ = self.call(
-            'POST',
-            '/api/tables/raw-clean/preview',
-            {'fileBase64': b64, 'fileName': 'raw.xlsx'},
-            {'Cookie': viewer_cookie},
-        )
-        self.assertEqual(st_v, 403)
-
-        # 3. preview / export / apply 全链路（含 updateMode）
-        st_p, prev, _ = self.call(
-            'POST',
-            '/api/tables/raw-clean/preview',
-            {'fileBase64': b64, 'fileName': 'raw.xlsx', 'updateMode': 'incremental'},
-            {'Cookie': admin_cookie},
-        )
-        self.assertEqual(st_p, 200)
-        self.assertEqual(prev['cleanedCount'], 1)
-        self.assertEqual(prev['updateMode'], 'incremental')
-        self.assertEqual(prev['incrementalSummary']['insertedNew'], 1)
-        ver = prev['tablesVersion']
-
-        st_bad_mode, _, _ = self.call(
-            'POST',
-            '/api/tables/raw-clean/preview',
-            {'fileBase64': b64, 'updateMode': 'invalid_mode'},
-            {'Cookie': admin_cookie},
-        )
-        self.assertEqual(st_bad_mode, 400)
-
-        st_exp, exp_bytes, _ = self.call(
-            'POST',
-            '/api/tables/raw-clean/export',
-            {'fileBase64': b64, 'kind': 'cleaned'},
-            {'Cookie': admin_cookie},
-        )
-        self.assertEqual(st_exp, 200)
-        self.assertTrue(xlsx_io.is_xlsx(exp_bytes))
-
-        # 错误版本号触发 409
-        st_409, b409, _ = self.call(
-            'POST',
-            '/api/tables/raw-clean/apply',
-            {
-                'fileBase64': b64,
-                'decisions': {'modelMap': {'手机|HUAWEI|Huawei Pura 80': {'brand': 'HUAWEI', 'model': 'Pura 80'}}},
-            },
-            {'Cookie': admin_cookie, 'If-Match': '"stale-ver"'},
-        )
-        self.assertEqual(st_409, 409)
-        self.assertEqual(b409.get('code'), 'version_conflict')
-
-        # 正确版本号写入成功
-        st_ok, bok, _ = self.call(
-            'POST',
-            '/api/tables/raw-clean/apply',
-            {
-                'fileBase64': b64,
-                'updateMode': 'incremental',
-                'decisions': {'modelMap': {'手机|HUAWEI|Huawei Pura 80': {'brand': 'HUAWEI', 'model': 'Pura 80'}}},
-            },
-            {'Cookie': admin_cookie, 'If-Match': f'"{ver}"'},
-        )
-        self.assertEqual(st_ok, 200)
-        self.assertEqual(bok['summary']['new'], 1)
-        self.assertEqual(bok['updateMode'], 'incremental')
-
-        # 再次以 append_only 预览同一文件应识别为已存在跳过
-        st_app, prev_app, _ = self.call(
-            'POST',
-            '/api/tables/raw-clean/preview',
-            {
-                'fileBase64': b64,
-                'decisions': {
-                    'updateMode': 'append_only',
-                    'modelMap': {'手机|HUAWEI|Huawei Pura 80': {'brand': 'HUAWEI', 'model': 'Pura 80'}},
-                },
-            },
-            {'Cookie': admin_cookie},
-        )
-        self.assertEqual(st_app, 200)
-        self.assertEqual(prev_app['incrementalSummary']['skippedExisting'], 1)
+        self.assertEqual(st_det, 200, det_body)
+        self.assertEqual(det_body['kind'], 'raw_full_table')
+        self.assertEqual(det_body['sheet'], '全量数据')
 
 
 if __name__ == '__main__':

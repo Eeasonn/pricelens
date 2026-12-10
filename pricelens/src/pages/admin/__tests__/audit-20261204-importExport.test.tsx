@@ -27,8 +27,13 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
   return {
     ...actual,
     importFile: vi.fn(),
-    previewRawPriceFile: vi.fn(),
-    applyRawPriceClean: vi.fn(),
+    detectPriceUploadFormat: vi.fn(async () => ({
+      kind: 'display',
+      sheet: null,
+      matchedColumns: [],
+      columns: [],
+      targetTable: '看板价格表',
+    })),
     queryTable: vi.fn(async () => ({ total: 10, rows: [], columns: [] })),
     refreshPack: vi.fn(async () => ({ ok: true, reason: null })),
     restoreBackup: vi.fn(async () => ({ restored: ['大促表'], preRestoreBackupId: 'BK-PRE' })),
@@ -39,14 +44,12 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
 import OtherTablesIO, { ImportPanel } from '../ImportExportPage';
 import {
   AdminApiError,
-  applyRawPriceClean,
+  detectPriceUploadFormat,
   downloadExport,
   importFile,
-  previewRawPriceFile,
   refreshPack,
   restoreBackup,
   type ImportResult,
-  type RawCleanPreview,
 } from '../../../data/adminApi';
 
 Object.defineProperty(window, 'matchMedia', {
@@ -259,296 +262,154 @@ describe('ImportExportPage 审计回归', () => {
     expect(document.body.textContent).toContain('把导出的模板改好后拖到这里');
   });
 
-  it('原始全量表支持增量 / 仅追加 / 整表替换模式切换与整表替换风险确认入库', async () => {
-    const basePrev: RawCleanPreview = {
+  it('价格双标准导入自动分流 28 列展示明细与 Raw 标准表，整表替换仍展示维表新增配置核对，并拦截原始全量表', async () => {
+    // 1) 上传原始全量表 → 明确拦截，不调用 importFile
+    vi.mocked(detectPriceUploadFormat).mockResolvedValueOnce({
+      kind: 'raw_full_table',
       sheet: '全量数据',
-      columns: ['行ID', '周', '型号'],
-      columnMapping: [{ source: '型号', target: '型号' }],
-      totalRawRows: 4,
-      cleanedCount: 4,
-      reviewCount: 0,
-      updateMode: 'incremental',
-      incrementalSummary: {
-        totalCleaned: 4,
-        insertedNew: 1,
-        updatedExisting: 1,
-        unchangedExisting: 2,
-        skippedExisting: 0,
-        duplicateInFile: 0,
-      },
-      entityCheck: {
-        newCountries: [],
-        newProducts: [],
-        similarProducts: [],
-        newPlatforms: [],
-        summary: { totalRows: 4, newCountryCount: 0, newProductCount: 0, similarProductCount: 0, newPlatformCount: 0 },
-      },
-      validationSummary: { update: 1, new: 1, unchanged: 0, error: 0 },
-      validationErrors: [],
-      cleanedSample: [],
-      reviewSample: [],
-    };
-    vi.mocked(previewRawPriceFile)
-      .mockResolvedValueOnce(basePrev)
+      matchedColumns: ['时间周期', '型号规格'],
+      columns: ['时间周期', '型号规格'],
+      targetTable: null,
+    });
+
+    const onGoRawClean = vi.fn();
+    const onNavigateSection = vi.fn();
+    render(
+      <AntdApp>
+        <ImportPanel
+          tables={['看板价格表', '价格主表']}
+          defaultTable="看板价格表"
+          canEdit
+          onGoRawClean={onGoRawClean}
+          onNavigateSection={onNavigateSection}
+        />
+      </AntdApp>,
+    );
+
+    uploadFile('raw-full.xlsx');
+    const rej = await screen.findByTestId('raw-full-table-rejected-alert');
+    expect(rej.textContent).toContain('全量数据');
+    expect(rej.textContent).toContain('tools/raw-cleaner/clean_cli.py');
+    expect(importFile).not.toHaveBeenCalled();
+
+    // 2) 切整表替换并上传 28 列展示表（含已有型号新增配置 16+1TB）→ 命中展示明细并展示新增配置核对
+    vi.mocked(detectPriceUploadFormat).mockResolvedValueOnce({
+      kind: 'display',
+      sheet: null,
+      matchedColumns: [],
+      columns: [],
+      targetTable: '看板价格表',
+    });
+    vi.mocked(importFile)
       .mockResolvedValueOnce({
-        ...basePrev,
-        updateMode: 'append_only',
-        incrementalSummary: { totalCleaned: 4, insertedNew: 1, updatedExisting: 0, unchangedExisting: 0, skippedExisting: 3, duplicateInFile: 0 },
-        validationSummary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        dryRun: true,
+        backupId: null,
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        results: [{ line: 2, rowId: '', status: 'new', reasons: [], suggestions: [] }],
+        columns: ['周', '产业', '品牌', '型号', '配置1', '平台成交价'],
+        parsedRows: [{ line: 2, row: { 周: '2026W48', 产业: '手机', 品牌: 'HUAWEI', 型号: 'Pura 80', 配置1: '16+1TB', 平台成交价: '4599' } }],
+        entityCheck: {
+          newCountries: [],
+          newProducts: [],
+          similarProducts: [],
+          newPlatforms: [],
+          newConfigs: [
+            {
+              industry: '手机',
+              brand: 'HUAWEI',
+              model: 'Pura 80',
+              cfg1: '16+1TB',
+              cfg2: '',
+              cfg3: '',
+              cfg4: '',
+              cfgLabel: '16+1TB',
+              existingConfigs: [{ cfg1: '12+256GB', cfg2: '', cfg3: '', cfg4: '', label: '12+256GB' }],
+              rowCount: 1,
+              sampleLines: [2],
+            },
+          ],
+          newWeeks: [{ week: '2026W49', rowCount: 1 }],
+          summary: { totalRows: 1, newCountryCount: 0, newProductCount: 0, similarProductCount: 0, newConfigCount: 1, newPlatformCount: 0, newWeekCount: 1 },
+        },
       })
       .mockResolvedValueOnce({
-        ...basePrev,
-        updateMode: 'replace',
-        validationSummary: { update: 0, new: 4, unchanged: 0, error: 0 },
+        dryRun: true,
+        backupId: null,
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        results: [{ line: 2, rowId: '', status: 'new', reasons: [], suggestions: [] }],
+        columns: ['周', '产业', '品牌', '型号', '配置1', '平台成交价', '新增配置'],
+        parsedRows: [{ line: 2, row: { 周: '2026W48', 产业: '手机', 品牌: 'HUAWEI', 型号: 'Pura 80', 配置1: '16+1TB', 平台成交价: '4599', 新增配置: '是' } }],
+      })
+      .mockResolvedValueOnce({
+        backupId: 'BK-DISP-1',
+        summary: { update: 0, new: 1, unchanged: 0, error: 0 },
+        results: [],
+        autoPublished: true,
+        sideEffects: { addedTreeRows: 1, addedModels: ['Pura 80'], addedCountries: [], addedWeeks: [] },
       });
-    vi.mocked(applyRawPriceClean).mockResolvedValueOnce({
-      results: [],
-      summary: { update: 0, new: 4, unchanged: 0, error: 0 },
-      backupId: 'BK-RAW-REP',
-      updateMode: 'replace',
-      incrementalSummary: basePrev.incrementalSummary,
-    });
-
-    render(
-      <AntdApp>
-        <ImportPanel tables={['价格主表']} defaultTable="价格主表" canEdit />
-      </AntdApp>,
-    );
-
-    fireEvent.click(screen.getByText('原始全量表智能清洗'));
-    uploadFile('raw.xlsx');
-
-    await screen.findByTestId('raw-incremental-summary');
-    expect(screen.getByTestId('raw-apply-clean').textContent).toContain('2');
-
-    // 切仅追加新行
-    fireEvent.click(screen.getByText('仅追加新行'));
-    await waitFor(() => expect(previewRawPriceFile).toHaveBeenCalledTimes(2));
-    expect(screen.getByTestId('raw-apply-clean').textContent).toContain('1');
-
-    // 切整表替换：需勾选确认框后才可提交
-    fireEvent.click(screen.getByText('整表替换'));
-    await waitFor(() => expect(previewRawPriceFile).toHaveBeenCalledTimes(3));
-    const applyBtn = screen.getByTestId('raw-apply-clean') as HTMLButtonElement;
-    expect(applyBtn.disabled).toBe(true);
-    fireEvent.click(screen.getByTestId('raw-replace-confirm'));
-    expect(applyBtn.disabled).toBe(false);
-    fireEvent.click(applyBtn);
-
-    await waitFor(() =>
-      expect(applyRawPriceClean).toHaveBeenCalledWith(
-        expect.any(File),
-        expect.objectContaining({ updateMode: 'replace' }),
-        expect.objectContaining({ mode: 'replace', updateMode: 'replace', partial: false }),
-      ),
-    );
-    await screen.findByText('导入完成');
-  });
-
-  it('原始全量表存在校验错误行时支持局部入库（partial: true）', async () => {
-    vi.mocked(previewRawPriceFile).mockResolvedValueOnce({
-      sheet: '全量数据',
-      columns: ['行ID', '周', '型号'],
-      columnMapping: [{ source: '型号', target: '型号' }],
-      totalRawRows: 3,
-      cleanedCount: 3,
-      reviewCount: 0,
-      updateMode: 'incremental',
-      incrementalSummary: {
-        totalCleaned: 3,
-        insertedNew: 2,
-        updatedExisting: 0,
-        unchangedExisting: 0,
-        skippedExisting: 0,
-        duplicateInFile: 0,
-      },
-      entityCheck: {
-        newCountries: [],
-        newProducts: [],
-        similarProducts: [],
-        newPlatforms: [],
-        summary: { totalRows: 3, newCountryCount: 0, newProductCount: 0, similarProductCount: 0, newPlatformCount: 0 },
-      },
-      validationSummary: { update: 0, new: 2, unchanged: 0, error: 1 },
-      validationErrors: [{ line: 4, rowId: '', status: 'error', reasons: ['缺少系列'], suggestions: [] }],
-      cleanedSample: [],
-      reviewSample: [],
-    });
-    vi.mocked(applyRawPriceClean).mockResolvedValueOnce({
-      results: [],
-      summary: { update: 0, new: 2, unchanged: 0, error: 1 },
-      backupId: 'BK-RAW-PARTIAL',
-    });
-
-    render(
-      <AntdApp>
-        <ImportPanel tables={['价格主表']} defaultTable="价格主表" canEdit />
-      </AntdApp>,
-    );
-
-    fireEvent.click(screen.getByText('原始全量表智能清洗'));
-    uploadFile('raw-err.xlsx');
-
-    const partialBtn = await screen.findByTestId('raw-apply-partial');
-    expect((screen.getByTestId('raw-apply-clean') as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(partialBtn);
-
-    await waitFor(() =>
-      expect(applyRawPriceClean).toHaveBeenCalledWith(
-        expect.any(File),
-        expect.any(Object),
-        expect.objectContaining({ mode: 'upsert', updateMode: 'incremental', partial: true }),
-      ),
-    );
-  });
-
-  it('原始全量表支持在上传前于顶部工具栏预设「整表替换」且首次预览即按所选模式清洗并展示唯一切换器', async () => {
-    const replacePrev: RawCleanPreview = {
-      sheet: '全量数据',
-      columns: ['行ID', '周', '型号'],
-      columnMapping: [{ source: '型号', target: '型号' }],
-      totalRawRows: 4,
-      cleanedCount: 4,
-      reviewCount: 0,
-      updateMode: 'replace',
-      incrementalSummary: {
-        totalCleaned: 4,
-        insertedNew: 1,
-        updatedExisting: 1,
-        unchangedExisting: 2,
-        skippedExisting: 0,
-        duplicateInFile: 0,
-      },
-      entityCheck: {
-        newCountries: [],
-        newProducts: [],
-        similarProducts: [],
-        newPlatforms: [],
-        summary: { totalRows: 4, newCountryCount: 0, newProductCount: 0, similarProductCount: 0, newPlatformCount: 0 },
-      },
-      validationSummary: { update: 0, new: 4, unchanged: 0, error: 0 },
-      validationErrors: [],
-      cleanedSample: [],
-      reviewSample: [],
-    };
-    let resolvePreview!: (value: RawCleanPreview) => void;
-    vi.mocked(previewRawPriceFile).mockImplementationOnce((_file, _decisions, opts) => {
-      opts?.onProgress?.({
-        jobId: 'job-pre-1',
-        kind: 'preview',
-        status: 'running',
-        stage: 'parsing',
-        progress: 0.45,
-        message: '正在读取全量表…',
-        etaSeconds: 3,
-      });
-      return new Promise<RawCleanPreview>((resolve) => {
-        resolvePreview = resolve;
-      });
-    });
-
-    render(
-      <AntdApp>
-        <ImportPanel tables={['价格主表']} defaultTable="价格主表" canEdit />
-      </AntdApp>,
-    );
-
-    fireEvent.click(screen.getByText('原始全量表智能清洗'));
-
-    const switchesBeforeUpload = screen.getAllByTestId('raw-update-mode');
-    expect(switchesBeforeUpload).toHaveLength(1);
-    expect(switchesBeforeUpload[0].textContent).toContain('增量更新（推荐）');
-    expect(switchesBeforeUpload[0].textContent).toContain('仅追加新行');
-    expect(switchesBeforeUpload[0].textContent).toContain('整表替换');
 
     fireEvent.click(screen.getByLabelText('整表替换'));
-    expect(previewRawPriceFile).not.toHaveBeenCalled();
+    uploadFile('display-28.xlsx');
 
-    uploadFile('full-replace.xlsx');
+    const card = await screen.findByTestId('entity-reconciliation-card');
+    expect(card.textContent).toContain('已有型号新配置 1');
+    expect(card.textContent).toContain('16+1TB');
+    expect(card.textContent).toContain('2026W49');
 
-    await waitFor(() =>
-      expect(previewRawPriceFile).toHaveBeenCalledWith(
-        expect.any(File),
-        expect.objectContaining({ updateMode: 'replace' }),
-        expect.any(Object),
-      ),
-    );
-    expect(previewRawPriceFile).toHaveBeenCalledTimes(1);
+    // 点击「补入产品树」重跑校验
+    fireEvent.click(screen.getByTestId('entity-confirm-new-config'));
+    await waitFor(() => expect(importFile).toHaveBeenCalledTimes(2));
 
-    // 首次清洗尚未返回 rawPreview 时，顶部上传区下方即可看到进度条
-    const progressBanner = await screen.findByTestId('raw-job-progress');
-    expect(progressBanner.textContent).toContain('正在读取全量表');
-    expect(progressBanner.textContent).toContain('45%');
+    // 勾选整表替换风险确认并提交，验证入库完成后展示产品树联动引导
+    fireEvent.click(screen.getByTestId('std-replace-confirm'));
+    fireEvent.click(await screen.findByRole('button', { name: /全部入库到展示明细/ }));
 
-    resolvePreview(replacePrev);
-
-    await screen.findByTestId('raw-replace-warning');
-    expect(screen.getByTestId('raw-replace-confirm')).toBeTruthy();
-    expect(screen.getAllByTestId('raw-update-mode')).toHaveLength(1);
+    const guidance = await screen.findByTestId('import-post-tree-guidance');
+    expect(guidance.textContent).toContain('已同步补入产品树');
+    fireEvent.click(screen.getByRole('button', { name: /去「产品覆盖」补全信息/ }));
+    expect(onNavigateSection).toHaveBeenCalledWith('tree');
   });
 
-  it('在「标准模板导入」先选整表替换后再转智能清洗（直接切换与误传分流），保留整表替换模式', async () => {
-    const prevReplace: RawCleanPreview = {
-      sheet: '全量数据',
-      columns: ['行ID', '周', '型号'],
-      columnMapping: [{ source: '型号', target: '型号' }],
-      totalRawRows: 2,
-      cleanedCount: 2,
-      reviewCount: 0,
-      updateMode: 'replace',
-      incrementalSummary: {
-        totalCleaned: 2,
-        insertedNew: 2,
-        updatedExisting: 0,
-        unchangedExisting: 0,
-        skippedExisting: 0,
-        duplicateInFile: 0,
-      },
-      entityCheck: {
-        newCountries: [],
-        newProducts: [],
-        similarProducts: [],
-        newPlatforms: [],
-        summary: { totalRows: 2, newCountryCount: 0, newProductCount: 0, similarProductCount: 0, newPlatformCount: 0 },
-      },
-      validationSummary: { update: 0, new: 2, unchanged: 0, error: 0 },
-      validationErrors: [],
-      cleanedSample: [],
-      reviewSample: [],
-    };
-    vi.mocked(importFile).mockRejectedValueOnce(
-      new AdminApiError(
-        400,
-        '检测到原始「全量表」格式，请切换至智能清洗',
-        [],
-        null,
-        'raw_full_table_detected',
-        undefined,
-        { sheet: '全量数据' },
-      ),
-    );
-    vi.mocked(previewRawPriceFile).mockResolvedValueOnce(prevReplace);
+  it('上传 Raw 标准价格表（含店铺/颜色）自动归入价格主表并在入库后给出前往「Raw 清洗确认」入口', async () => {
+    vi.mocked(detectPriceUploadFormat).mockResolvedValueOnce({
+      kind: 'raw_standard',
+      sheet: null,
+      matchedColumns: ['店铺', '颜色'],
+      columns: ['周', '店铺', '颜色'],
+      targetTable: '价格主表',
+    });
+    vi.mocked(importFile)
+      .mockResolvedValueOnce({
+        dryRun: true,
+        backupId: null,
+        summary: { update: 0, new: 2, unchanged: 0, error: 0 },
+        results: [{ line: 2, rowId: '', status: 'new', reasons: [], suggestions: [] }],
+      })
+      .mockResolvedValueOnce({
+        backupId: 'BK-RAW-STD-1',
+        summary: { update: 0, new: 2, unchanged: 0, error: 0 },
+        results: [],
+      });
+    const onGoRawClean = vi.fn();
 
     render(
       <AntdApp>
-        <ImportPanel tables={['价格主表']} defaultTable="价格主表" canEdit />
+        <ImportPanel
+          tables={['看板价格表', '价格主表']}
+          defaultTable="看板价格表"
+          canEdit
+          onGoRawClean={onGoRawClean}
+        />
       </AntdApp>,
     );
 
-    fireEvent.click(screen.getByLabelText('整表替换'));
-    uploadFile('handoff-raw.xlsx');
+    uploadFile('raw-standard.xlsx');
+    const badge = await screen.findByTestId('import-detected-format');
+    expect(badge.textContent).toContain('Raw 标准价格表');
 
-    const switchBtn = await screen.findByTestId('switch-to-raw-cleaner');
-    fireEvent.click(switchBtn);
-
-    await waitFor(() =>
-      expect(previewRawPriceFile).toHaveBeenCalledWith(
-        expect.any(File),
-        expect.objectContaining({ updateMode: 'replace' }),
-        expect.any(Object),
-      ),
-    );
-    await screen.findByTestId('raw-replace-warning');
-    expect((screen.getByLabelText('整表替换') as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(await screen.findByRole('button', { name: /全部入库到 Raw 清洗区/ }));
+    const goBtn = await screen.findByTestId('import-go-raw-clean');
+    fireEvent.click(goBtn);
+    expect(onGoRawClean).toHaveBeenCalledTimes(1);
   });
 });

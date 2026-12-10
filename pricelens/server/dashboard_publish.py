@@ -41,16 +41,61 @@ def preview_dashboard_stats(work_tables):
     return stats
 
 
-def materialize_dashboard_tables(work_tables, operator='system', builder=None):
-    """工作端 12 表 -> 看板端 10 张洁净表 + 洁净数据包 + 发布清单 manifest。"""
-    clean_rows, stats = pack_builder.pick_dashboard_price_rows(work_tables.get('价格主表') or [])
+def preview_raw_commit_stats(raw_rows, display_rows=None):
+    """预览 Raw 候选表（价格主表）确认清洗收敛到 28 列前端展示明细表（看板价格表）的变化摘要。"""
+    clean_rows, stats = pack_builder.pick_dashboard_price_rows(raw_rows or [])
+    existing_by_key = {T.dashboard_unit_key_of(r): r for r in (display_rows or ())}
+    will_insert = 0
+    will_update = 0
+    unchanged = 0
+    matched_keys = set()
+    compare_cols = [c for c in T.DASHBOARD_PRICE_COLUMNS if c != '行ID']
+    for r in clean_rows:
+        uk = T.dashboard_unit_key_of(r)
+        matched_keys.add(uk)
+        old = existing_by_key.get(uk)
+        if old is None:
+            will_insert += 1
+        elif any((r.get(c) or '').strip() != (old.get(c) or '').strip() for c in compare_cols):
+            will_update += 1
+        else:
+            unchanged += 1
+    untouched = sum(1 for uk in existing_by_key if uk not in matched_keys)
+    return {
+        **stats,
+        'displayRowsBefore': len(existing_by_key),
+        'willInsert': will_insert,
+        'willUpdate': will_update,
+        'unchanged': unchanged,
+        'willKeepUntouched': untouched,
+        'willRemoveOnReplace': untouched,
+    }
+
+
+def materialize_dashboard_tables(work_tables, operator='system', builder=None, from_raw=False):
+    """工作端表 -> 看板端 10 张洁净表 + 洁净数据包 + 发布清单 manifest。
+    2026-12-10（方案 A）：若已存在直接维护的 28 列「看板价格表」且未强制 from_raw=True，
+    直接以「看板价格表」为单真源物化，避免覆盖用户在展示明细中直接导入或 CRUD 修改的数据。"""
+    raw_rows = work_tables.get('价格主表') or []
+    explicit_dash = work_tables.get(DASHBOARD_PRICE_TABLE)
+    if not from_raw and explicit_dash is not None:
+        clean_rows, stats = pack_builder.pick_dashboard_price_rows(explicit_dash)
+        stats = {
+            **stats,
+            'workRows': len(raw_rows) if raw_rows else stats['workRows'],
+        }
+    else:
+        clean_rows, stats = pack_builder.pick_dashboard_price_rows(raw_rows)
     dash_tables = {
         DASHBOARD_PRICE_TABLE: clean_rows,
         **{name: [dict(r) for r in (work_tables.get(name) or ())] for name in DASHBOARD_SHARED_TABLES},
     }
     pb = builder or pack_builder.PackBuilder()
     pack = pb.build(dash_tables, dashboard_mode=True)
-    work_ver = pack_builder.digest([work_tables.get(t, []) for t in pack_builder.PACK_TABLES])[:12]
+    ver_price_rows = explicit_dash if (not from_raw and explicit_dash is not None) else dash_tables[DASHBOARD_PRICE_TABLE]
+    work_ver = pack_builder.digest(
+        [ver_price_rows] + [work_tables.get(t, []) for t in DASHBOARD_SHARED_TABLES]
+    )[:12]
     dash_ver = pack['tablesVersion']
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
     manifest = {
@@ -70,10 +115,10 @@ def materialize_dashboard_tables(work_tables, operator='system', builder=None):
     return dash_tables, pack, manifest
 
 
-def publish_to_csv_dir(work_tables, target_dir, operator='system', builder=None):
+def publish_to_csv_dir(work_tables, target_dir, operator='system', builder=None, from_raw=False):
     """原子物化 10 张洁净看板 CSV、latest-pack.json 与 publish-manifest.json 到目标数据目录。
     先全部写入 .tmp 并落盘，再依次原子替换（publish-manifest.json 最后替换，防并发读看到撕裂状态）。"""
-    dash_tables, pack, manifest = materialize_dashboard_tables(work_tables, operator=operator, builder=builder)
+    dash_tables, pack, manifest = materialize_dashboard_tables(work_tables, operator=operator, builder=builder, from_raw=from_raw)
     tables_dir = os.path.join(target_dir, 'tables')
     os.makedirs(tables_dir, exist_ok=True)
 
@@ -109,9 +154,9 @@ def publish_to_csv_dir(work_tables, target_dir, operator='system', builder=None)
     return manifest, pack
 
 
-def export_dashboard_zip_bytes(work_tables, operator='system', builder=None):
+def export_dashboard_zip_bytes(work_tables, operator='system', builder=None, from_raw=False):
     """打包洁净看板 10 表 CSV + latest-pack.json + publish-manifest.json 为 ZIP 字节流。"""
-    dash_tables, pack, manifest = materialize_dashboard_tables(work_tables, operator=operator, builder=builder)
+    dash_tables, pack, manifest = materialize_dashboard_tables(work_tables, operator=operator, builder=builder, from_raw=from_raw)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
         for name, spec in DASHBOARD_TABLES.items():
@@ -125,9 +170,9 @@ def export_dashboard_zip_bytes(work_tables, operator='system', builder=None):
     return buf.getvalue(), fname, manifest
 
 
-def publish_to_mysql(work_tables, mysql_storage, operator='system', builder=None):
+def publish_to_mysql(work_tables, mysql_storage, operator='system', builder=None, from_raw=False):
     """物化洁净看板 10 表并按单事务原子写入 MySQL pl_dashboard_* 表与发布元数据表。"""
-    dash_tables, pack, manifest = materialize_dashboard_tables(work_tables, operator=operator, builder=builder)
+    dash_tables, pack, manifest = materialize_dashboard_tables(work_tables, operator=operator, builder=builder, from_raw=from_raw)
     mysql_storage.ensure_dashboard_schema()
     mysql_storage.commit_dashboard_tables(dash_tables, manifest)
     return manifest, pack

@@ -94,7 +94,7 @@ if (!existsSync(join(distDataToolDir, 'index.html'))) die('缺少 dist-datatool/
 const dashAssetFiles = walk(join(distDashboardDir, 'assets')).filter((p) => /\.(?:js|css)$/i.test(p));
 const forbiddenDashMarkers = [
   'PublishDashboardModal',
-  'RawCleanerWorkbenchPage',
+  '/api/price/commit-raw',
   '/api/publish/dashboard',
   '/api/publish/status',
   '/api/publish/export-bundle',
@@ -141,8 +141,9 @@ const serverPy = readdirSync(serverDir)
 for (const targetDir of [dashOutDir, toolOutDir]) {
   for (const f of serverPy) copyFileSync(join(serverDir, f), join(targetDir, f));
 }
-if (existsSync(join(serverDir, 'import_offer_cli.py'))) {
-  copyFileSync(join(serverDir, 'import_offer_cli.py'), join(toolOutDir, '导入Offer看板底数.py'));
+const rawCleanerSrc = join(repoRoot, 'tools', 'raw-cleaner');
+if (existsSync(rawCleanerSrc)) {
+  cpSync(rawCleanerSrc, join(toolOutDir, 'raw-cleaner'), { recursive: true });
 }
 
 cpSync(distDashboardDir, join(dashOutDir, 'web'), { recursive: true });
@@ -739,7 +740,7 @@ writeFileSync(
   CRLF([
     `PriceAgent 数据配置与处理工具（${mysqlMode ? 'MySQL 版' : 'CSV 版'}）· ${ymd}`,
     '',
-    '1. 定位与边界：承载 12 张工作表维护、全量表清洗工作台（color_size 拆解至配置1~4/网络制式/材质，支持中国区京东与全表替换）、颜色/店铺/采集日期多候选批量采信（含明显环比异常处理）、备份与账号管理。',
+    '1. 定位与边界：承载 28 列前端展示明细（看板价格表）直接增删改查、Raw 标准价格表（含店铺/颜色/采集日期）多候选与明显环比异常确认清洗、维表影响核对（产品树/配置/国家/平台/周次）、备份与账号管理；原始全量表请使用包内独立工具 raw-cleaner/ 配合 Agent 离线清洗。',
     mysqlMode
       ? '2. MySQL 初始化：复制 mysql-config.env.example -> mysql-config.env，先执行「一键初始化MySQL并同步看板.bat」，再启动「启动数据配置工具（MySQL版）.bat」（默认 8329）。'
       : `2. CSV 发布联动：将 ${dashName} 放在同级目录下，启动「启动数据配置工具.bat」（默认 8329）后在右上角点击「发布到看板」即可直写看板数据目录；亦可导出洁净 .zip 数据包手动投递。`,

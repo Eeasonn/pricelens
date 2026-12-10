@@ -1,58 +1,54 @@
 // ============================================================
-// 数据管理台 · 导入导出（2026-12-02 合并页重构）：
-// 价格主表的导入 / 导出已并入「价格明细」合并页（PriceDetailPage）；本文件保留两块共用件——
-//  · ImportPanel：通用导入流水线（上传 xlsx / csv → dryRun 试运行 → 逐行校验结果
-//    （汇总 + 行号 / 行ID / 状态 / 原因 / 「是不是指 ××」一键替换后重新校验）→ 全部入库 /
-//    只导入通过的行；整表替换红色警示 + 勾选确认；完成提示带备份编号与「撤销这次导入」）。
-//    价格主表导入（合并页弹层）与其他表导入（本弹层）走同一份流水线。
-//  · 默认导出 OtherTablesIO：「其他表导入导出」弹层——销量表 / 对标表 / 大促表 / 档位阶梯 /
-//    时间匹配 / 产品树 / 链接运营表 / 国家默认平台 / 对比品牌配置 / 补采任务 的模板导出与导入。
+// 数据管理台 · 导入导出（2026-12-10 收窄重构）：
+//  · 价格导入（ImportPanel）只接收两类系统标准表，拒绝原始「全量表」（全量表清洗已独立到 tools/raw-cleaner/ + Agent）：
+//    1) 前端展示标准表（28 列 看板价格表，无店铺/颜色/版本/采信）→ 维表影响核对 → 直接写入「展示明细」并即时刷新看板；
+//    2) Raw 标准价格表（含店铺/颜色/采集日期等候选字段，价格主表）→ 维表影响核对 → 进入「Raw 清洗确认」由人裁决后写入展示明细。
+//  · 无论「按行更新」还是「整表替换」，均完整支持在维表影响核对卡原地处理：
+//    相似型号归一 / 全新产品补系列 / 已有型号新配置补入产品树或纠偏 / 国家映射与新增 / 新平台确认 / 新周次提示。
+//  · OtherTablesIO：其他 11 张系统表的模板导出与导入。
 // ============================================================
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App, Button, Checkbox, Modal, Radio, Segmented, Select, Space, Table, Upload } from 'antd';
+import { Alert, App, Button, Checkbox, Modal, Radio, Select, Space, Table, Upload } from 'antd';
 import { DownloadOutlined, InboxOutlined, UndoOutlined } from '@ant-design/icons';
 import {
   ADMIN_TABLES,
   AdminApiError,
+  DISPLAY_PRICE_TABLE,
   apiErrorText,
-  applyRawPriceClean,
+  detectPriceUploadFormat,
   dismissImportReviewBatch,
   downloadExport,
-  downloadRawCleanXlsx,
   exportUrl,
   fetchImportReviewBatches,
   importFile,
-  previewRawPriceFile,
   queryTable,
   refreshNote,
   refreshPack,
   restoreBackup,
   rowsToCsv,
   type AdminTable,
+  type EntityCheckNewConfig,
+  type EntityCheckNewConfigOption,
   type EntityCheckNewPlatform,
   type EntityCheckNewProduct,
   type EntityCheckSimilarCandidate,
   type EntityCheckSimilarProduct,
   type ImportResult,
   type ImportReviewBatch,
+  type PriceUploadFormatKind,
   type RawCleanDecisions,
-  type RawCleanJobStatus,
-  type RawCleanPreview,
-  type RawIncrementalSummary,
-  type RawUpdateMode,
   type RowResult,
   type TableRow,
+  type WriteSideEffects,
 } from '../../data/adminApi';
 import { canRestoreBackups, useRole } from '../../access/role';
-import { color, errorSoftInk, radius, space } from '../../theme/tokens';
+import { color, errorSoftInk, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { AdminCard, StatusTag, adminFont, formatInt, weekLabel, type TagTone } from './adminUi';
 import { isServiceMode } from '../../data/serviceMode';
 import { estimateImportSideEffects, hasImportSideEffects, loadSideEffectTables, type SideEffectTables } from './importSideEffects';
 import { localizeReason } from './useDraftRows';
 import { canonicalCountryOptions } from './CanonicalFieldControls';
 import { EntityReconciliationCard, type ResolvedCountryMeta } from './EntityReconciliationCard';
-import { RawJobProgressBanner, RawPriceCleanerPanel } from './RawCleanerPanel';
-import { cloneRawDecisions, countPendingDecisionChanges } from './rawCleanStaging';
 import BorderBeamBox from '../../components/leibox/BorderBeamBox';
 
 const STATUS: Record<RowResult['status'], { label: string; tone: TagTone }> = {
@@ -62,8 +58,6 @@ const STATUS: Record<RowResult['status'], { label: string; tone: TagTone }> = {
   error: { label: '错误', tone: 'error' },
 };
 
-/** 校验原因里的「第 N 行」→ 用户原文件里的行号（2026-12-04 审计 C-27）：服务端的 N 是当前提交文件的行号，
- *  点过「替换建议值」后那份 csv 只含改动行，行号与原文件对不上。map 为空或行号没变时保持原文。 */
 const origLineNote = (n: number, map: Map<number, number> | null): string | null => {
   const m = map?.get(n);
   return m != null && m !== n ? `原文件第 ${m} 行` : null;
@@ -71,52 +65,58 @@ const origLineNote = (n: number, map: Map<number, number> | null): string | null
 const localizeReasons = (results: RowResult[], map: Map<number, number> | null): RowResult[] =>
   results.map((r) => ({ ...r, reasons: r.reasons.map((t) => localizeReason(t, (n) => origLineNote(n, map))) }));
 
-/** 「其他表」= 除价格主表外的全部系统表（价格主表的导入导出在价格明细合并页里） */
-export const OTHER_TABLES: AdminTable[] = ADMIN_TABLES.filter((t) => t !== '价格主表');
+/** 「其他表」= 除价格两张表（看板价格表 / 价格主表）外的全部系统表 */
+export const OTHER_TABLES: AdminTable[] = ADMIN_TABLES.filter((t) => t !== '价格主表' && t !== DISPLAY_PRICE_TABLE);
+
+const isPriceTableName = (t: AdminTable): boolean => t === '价格主表' || t === DISPLAY_PRICE_TABLE;
 
 interface ImportPanelProps {
-  /** 提供的表（多于一张时出表选择框） */
+  /** 提供的表（多于一张非价格表时出表选择框；仅传价格表时启用 Raw/展示双标准自动识别） */
   tables: AdminTable[];
   canEdit: boolean;
   /** 默认选中的表 */
   defaultTable?: AdminTable;
-  /** 任一次入库 / 撤销完成后回调（合并页用它刷新异常标记与补采任务计数） */
-  onDone?: () => void | Promise<void>;
+  /** 任一次入库 / 撤销完成后回调（合并页用它刷新表格 / Raw 待确认计数） */
+  onDone?: (info?: { targetTable: AdminTable; sideEffects?: WriteSideEffects }) => void | Promise<void>;
+  /** 导入 Raw 标准表成功后引导前往「Raw 清洗确认」 */
+  onGoRawClean?: () => void;
+  /** 新增产品入产品树后，引导前往「产品覆盖 / 竞品对标」补齐传播名或对标 */
+  onNavigateSection?: (section: 'tree' | 'benchmark' | 'defaults') => void;
   /** 弹层里不重复包卡片标题 */
   bare?: boolean;
 }
 
-const emptyRawDecisions = (): RawCleanDecisions => ({
-  modelMap: {},
-  countryMap: {},
-  newCountries: {},
-  seriesMap: {},
-  confirmedNewProducts: [],
-  confirmedNewPlatforms: [],
-  skipLines: [],
-  autoDeclareNew: false,
-  updateMode: 'incremental',
-});
-
-/** 通用导入流水线（价格主表 / 其他表共用）；canEdit=false 或静态模式不渲染 */
-export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: ImportPanelProps) {
+/** 通用导入流水线（价格双标准表 / 其他表共用）；canEdit=false 或静态模式不渲染 */
+export function ImportPanel({
+  tables,
+  canEdit,
+  defaultTable,
+  onDone,
+  onGoRawClean,
+  onNavigateSection,
+  bare,
+}: ImportPanelProps) {
   const { message, modal } = App.useApp();
   const role = useRole();
   const canUndo = canRestoreBackups(role);
+  const priceMode = tables.every(isPriceTableName);
   const [table, setTable] = useState<AdminTable>(defaultTable ?? tables[0]);
+  const [detectedFormat, setDetectedFormat] = useState<{
+    kind: PriceUploadFormatKind;
+    matchedColumns: string[];
+  } | null>(null);
+  const [rawFullRejected, setRawFullRejected] = useState<{
+    sheet?: string;
+    matchedColumns?: string[];
+    message: string;
+  } | null>(null);
   const [mode, setMode] = useState<'upsert' | 'replace'>('upsert');
-  const [cleanFlow, setCleanFlow] = useState<'standard' | 'raw'>('standard');
-  const [rawHandoff, setRawHandoff] = useState<{ sheet?: string; matchedColumns?: string[]; message: string } | null>(null);
-  const [rawPreview, setRawPreview] = useState<RawCleanPreview | null>(null);
-  const [rawJobProgress, setRawJobProgress] = useState<RawCleanJobStatus | null>(null);
   const [reviewBatches, setReviewBatches] = useState<ImportReviewBatch[]>([]);
-  const [rawDecisions, setRawDecisions] = useState<RawCleanDecisions>(emptyRawDecisions);
-  const [rawAppliedDecisions, setRawAppliedDecisions] = useState<RawCleanDecisions | null>(null);
-  const rawPendingCount = rawPreview ? countPendingDecisionChanges(rawDecisions, rawAppliedDecisions) : 0;
   const [stdCountryMap, setStdCountryMap] = useState<RawCleanDecisions['countryMap']>({});
   const [stdNewCountries, setStdNewCountries] = useState<RawCleanDecisions['newCountries']>({});
   const [stdSeriesMap, setStdSeriesMap] = useState<RawCleanDecisions['seriesMap']>({});
   const [stdConfirmedPlatforms, setStdConfirmedPlatforms] = useState<string[]>([]);
+  const [stdConfirmedConfigs, setStdConfirmedConfigs] = useState<string[]>([]);
   const [replaceConfirmed, setReplaceConfirmed] = useState(false);
   const [file, setFile] = useState<Blob | null>(null);
   const [fileName, setFileName] = useState('');
@@ -128,26 +128,21 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
   const [result, setResult] = useState<ImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{
+    targetTable: AdminTable;
     backupId: string | null;
     summary: ImportResult['summary'];
-    incrementalSummary?: RawIncrementalSummary;
-    skippedCount?: number;
-    droppedReview?: number;
-    reusedPreview?: boolean;
+    sideEffects?: WriteSideEffects;
+    autoPublished?: boolean;
     restored?: boolean;
   } | null>(null);
   const [tableRows, setTableRows] = useState<number | null>(null);
-  /** 价格主表专用的比对表（产品树 / 国家默认平台 / 时间匹配 / 待补采任务）：估「连带新增」用（审计 C-26）；null = 没读或读失败 */
   const [sideTables, setSideTables] = useState<SideEffectTables | null>(null);
-  /** dryRun 回传的非「未变」行（line = 当前提交文件的行号）；origLine = 用户原文件里的行号 */
   const parsed = useRef<{ columns: string[]; rows: { line: number; origLine: number; row: TableRow }[] } | null>(null);
-  /** 当前提交文件行号 → 用户原文件行号（替换建议值后重交的是「只含改动行」的 csv，行号要映射回原文件） */
   const [lineMap, setLineMap] = useState<Map<number, number> | null>(null);
-  /** 在途校验序号：切表 / 重置 / 重新上传时递增，旧校验结果一律丢弃（C-19） */
   const drySeqRef = useRef(0);
 
   useEffect(() => {
-    if (table !== '价格主表' || !isServiceMode() || typeof fetchImportReviewBatches !== 'function') return;
+    if (!priceMode || !isServiceMode() || typeof fetchImportReviewBatches !== 'function') return;
     let alive = true;
     void fetchImportReviewBatches()
       .then((list) => {
@@ -157,7 +152,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     return () => {
       alive = false;
     };
-  }, [table]);
+  }, [priceMode]);
 
   const reset = (): void => {
     drySeqRef.current += 1;
@@ -172,52 +167,15 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     setLineMap(null);
     setTableRows(null);
     setSideTables(null);
-    setRawHandoff(null);
-    setRawPreview(null);
-    setRawAppliedDecisions(null);
-    setRawJobProgress(null);
-    setRawDecisions(emptyRawDecisions());
+    setDetectedFormat(null);
+    setRawFullRejected(null);
     setStdCountryMap({});
     setStdNewCountries({});
     setStdSeriesMap({});
     setStdConfirmedPlatforms([]);
+    setStdConfirmedConfigs([]);
     setReplaceConfirmed(false);
     parsed.current = null;
-  };
-
-  const runRawPreview = async (body: Blob, decisions: RawCleanDecisions): Promise<void> => {
-    const seq = ++drySeqRef.current;
-    setDryBusy(true);
-    setError(null);
-    setRawHandoff(null);
-    setDone(null);
-    setRawJobProgress(null);
-    try {
-      const prev = await previewRawPriceFile(body, decisions, {
-        onProgress: (job) => {
-          if (seq === drySeqRef.current) setRawJobProgress(job);
-        },
-      });
-      if (seq !== drySeqRef.current) return;
-      setRawPreview(prev);
-      const nextApplied = cloneRawDecisions({
-        ...decisions,
-        ...(prev.uploadKey ? { uploadKey: prev.uploadKey } : {}),
-      });
-      setRawAppliedDecisions(nextApplied);
-      if (prev.uploadKey) {
-        setRawDecisions((cur) => (cur.uploadKey === prev.uploadKey ? cur : { ...cur, uploadKey: prev.uploadKey }));
-      }
-    } catch (e) {
-      if (seq !== drySeqRef.current) return;
-      setRawPreview(null);
-      setError(apiErrorText(e));
-    } finally {
-      if (seq === drySeqRef.current) {
-        setDryBusy(false);
-        setRawJobProgress(null);
-      }
-    }
   };
 
   const runDry = async (
@@ -225,25 +183,62 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     t: AdminTable = table,
     m: 'upsert' | 'replace' = mode,
     mapOverride: Map<number, number> | null = lineMap,
+    autoDetect = false,
   ): Promise<void> => {
     const seq = ++drySeqRef.current;
     setDryBusy(true);
     setError(null);
-    setRawHandoff(null);
-    setRawPreview(null);
+    setRawFullRejected(null);
     setDone(null);
+    let effTable: AdminTable = t;
     try {
-      const r = await importFile(t, body, { mode: m, dryRun: true, echo: true });
+      if (autoDetect && priceMode && typeof detectPriceUploadFormat === 'function') {
+        try {
+          const fmt = await detectPriceUploadFormat(body);
+          if (seq !== drySeqRef.current) return;
+          if (fmt.kind === 'raw_full_table') {
+            setDetectedFormat({ kind: 'raw_full_table', matchedColumns: fmt.matchedColumns ?? [] });
+            setResult(null);
+            setFile(null);
+            rawFileRef.current = null;
+            setRawFullRejected({
+              sheet: fmt.sheet ?? undefined,
+              matchedColumns: fmt.matchedColumns,
+              message:
+                '主系统数据管理台不再内嵌原始「全量表」清洗。请先使用独立清洗工具（tools/raw-cleaner/clean_cli.py）或交由内部 Agent 清洗为「Raw 标准价格表（含店铺/颜色）」或「28 列前端展示表」后再导入。',
+            });
+            return;
+          }
+          if (fmt.kind === 'display' && fmt.targetTable === DISPLAY_PRICE_TABLE) {
+            effTable = DISPLAY_PRICE_TABLE;
+            setTable(DISPLAY_PRICE_TABLE);
+            setDetectedFormat({ kind: 'display', matchedColumns: [] });
+          } else if (fmt.kind === 'raw_standard' && fmt.targetTable === '价格主表') {
+            effTable = '价格主表';
+            setTable('价格主表');
+            setDetectedFormat({ kind: 'raw_standard', matchedColumns: fmt.matchedColumns ?? [] });
+          } else {
+            setDetectedFormat(null);
+          }
+        } catch (detErr) {
+          if (seq !== drySeqRef.current) return;
+          // 兼容单测或老后端未挂载 /api/price/detect-format：回落到原表直调 dryRun
+          if (!(detErr instanceof AdminApiError && (detErr.status === 404 || detErr.status === 0))) {
+            setError(apiErrorText(detErr));
+            return;
+          }
+        }
+      }
+
+      const r = await importFile(effTable, body, { mode: m, dryRun: true, echo: true });
       if (seq !== drySeqRef.current) return;
       parsed.current =
         r.columns && r.parsedRows
           ? { columns: r.columns, rows: r.parsedRows.map((x) => ({ ...x, origLine: mapOverride?.get(x.line) ?? x.line })) }
           : null;
-      // 原因里的「第 N 行」换成用户原文件的行号（审计 C-27）：只在数据入口做一次，渲染处不再重复处理
       setResult({ ...r, results: localizeReasons(r.results, mapOverride) });
-      // 价格主表：顺手读出比对用的各表，估这次导入会连带往别的表写什么（审计 C-26）；读不到就不显示
-      const sideP = t === '价格主表' ? loadSideEffectTables().catch(() => null) : Promise.resolve(null);
-      const total = await queryTable(t, { limit: 1 });
+      const sideP = isPriceTableName(effTable) ? loadSideEffectTables().catch(() => null) : Promise.resolve(null);
+      const total = await queryTable(effTable, { limit: 1 });
       if (seq !== drySeqRef.current) return;
       setTableRows(total.total);
       setSideTables(await sideP);
@@ -253,7 +248,8 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
       if (e instanceof AdminApiError && e.code === 'raw_full_table_detected') {
         const sheet = typeof e.meta?.sheet === 'string' ? e.meta.sheet : undefined;
         const matched = Array.isArray(e.meta?.matchedColumns) ? e.meta.matchedColumns.map(String) : undefined;
-        setRawHandoff({ sheet, matchedColumns: matched, message: e.message });
+        setDetectedFormat({ kind: 'raw_full_table', matchedColumns: matched ?? [] });
+        setRawFullRejected({ sheet, matchedColumns: matched, message: e.message });
         return;
       }
       setError(apiErrorText(e));
@@ -269,16 +265,24 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     setError(null);
     try {
       const r = await importFile(table, file, { mode, dryRun: false, partial });
-      const refreshed = await refreshPack();
-      setDone({ backupId: r.backupId, summary: r.summary });
+      const refreshed = await refreshPack(table === '价格主表' ? 'draft' : 'published');
+      setDone({
+        targetTable: table,
+        backupId: r.backupId,
+        summary: r.summary,
+        sideEffects: r.sideEffects,
+        autoPublished: r.autoPublished,
+      });
       setResult(null);
-      const msg = `导入完成，备份编号 ${r.backupId ?? '—'}${refreshNote(refreshed)}`;
-      if (refreshed.ok) message.success(msg);
+      const msg =
+        table === '价格主表'
+          ? `Raw 标准表已入库待确认，备份编号 ${r.backupId ?? '—'}`
+          : `展示明细导入完成，备份编号 ${r.backupId ?? '—'}${refreshNote(refreshed)}`;
+      if (refreshed.ok || table === '价格主表') message.success(msg);
       else message.warning(msg);
-      await onDone?.();
+      await onDone?.({ targetTable: table, sideEffects: r.sideEffects });
     } catch (e) {
       if (e instanceof AdminApiError && e.results.length) {
-        // 入库被拒：逐行原因同样把「第 N 行」换成原文件行号（审计 C-27）
         setResult({
           results: localizeReasons(e.results, lineMap),
           summary: e.summary ?? { update: 0, new: 0, unchanged: 0, error: 0 },
@@ -301,12 +305,12 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
       onOk: async () => {
         try {
           await restoreBackup(done.backupId!);
-          const refreshed = await refreshPack();
+          const refreshed = await refreshPack(done.targetTable === '价格主表' ? 'draft' : 'published');
           setDone({ ...done, restored: true });
           const msg = refreshed.ok ? '已撤销这次导入，表与图表已恢复' : `已撤销这次导入${refreshNote(refreshed)}`;
           if (refreshed.ok) message.success(msg);
           else message.warning(msg);
-          await onDone?.();
+          await onDone?.({ targetTable: done.targetTable });
         } catch (e) {
           message.error(apiErrorText(e));
         }
@@ -314,55 +318,9 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     });
   };
 
-  const commitRaw = async (opts?: { partial?: boolean }): Promise<void> => {
-    const srcFile = rawFileRef.current ?? file;
-    if (!srcFile) return;
-    const updateMode = rawDecisions.updateMode ?? rawPreview?.updateMode ?? 'incremental';
-    const apiMode = updateMode === 'replace' ? 'replace' : 'upsert';
-    setCommitting(true);
-    setError(null);
-    setRawJobProgress(null);
-    try {
-      const decisionsToSend: RawCleanDecisions = {
-        ...rawDecisions,
-        updateMode,
-        ...(rawPreview?.uploadKey ? { uploadKey: rawPreview.uploadKey } : {}),
-        ...(rawPendingCount === 0 && rawPreview?.cacheKey ? { cacheKey: rawPreview.cacheKey } : {}),
-      };
-      const r = await applyRawPriceClean(srcFile, decisionsToSend, {
-        mode: apiMode,
-        updateMode,
-        partial: updateMode === 'replace' ? Boolean(rawDecisions.allowPartialReplace || opts?.partial) : Boolean(opts?.partial),
-        onProgress: (job) => setRawJobProgress(job),
-      });
-      const refreshed = await refreshPack();
-      setDone({
-        backupId: r.backupId,
-        summary: r.summary,
-        incrementalSummary: r.incrementalSummary,
-        skippedCount: r.skippedRows?.total,
-        droppedReview: r.droppedReview,
-        reusedPreview: r.reusedPreview,
-      });
-      setRawPreview(null);
-      if (isServiceMode() && typeof fetchImportReviewBatches === 'function') {
-        void fetchImportReviewBatches().then(setReviewBatches).catch(() => undefined);
-      }
-      const msg = `清洗入库完成，备份编号 ${r.backupId ?? '—'}${refreshNote(refreshed)}`;
-      if (refreshed.ok) message.success(msg);
-      else message.warning(msg);
-      await onDone?.();
-    } catch (e) {
-      setError(apiErrorText(e));
-    } finally {
-      setCommitting(false);
-      setRawJobProgress(null);
-    }
-  };
-
   const reDryRunParsed = async (cols: string[], rows: TableRow[], labelSuffix: string): Promise<void> => {
     const p = parsed.current;
-    if (!p || mode === 'replace') return;
+    if (!p) return;
     const nextMap = new Map(p.rows.map((x, i) => [i + 2, x.origLine]));
     const blob = rowsToCsv(cols, rows);
     const seq = ++drySeqRef.current;
@@ -373,7 +331,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
       if (seq !== drySeqRef.current) return;
       setFile(blob);
       setLineMap(nextMap);
-      const cleanBase = fileName.replace(/（(?:已统一标准品名|已替换建议值|已映射国家|已补充系列|已声明平台)）$/, '');
+      const cleanBase = fileName.replace(/（(?:已统一标准品名|已替换建议值|已映射国家|已补充系列|已声明平台|已处理配置)）$/, '');
       setFileName(`${cleanBase}（${labelSuffix}）`);
       parsed.current =
         r.columns && r.parsedRows
@@ -390,7 +348,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
 
   const adoptSimilarEntity = async (sp: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate): Promise<void> => {
     const p = parsed.current;
-    if (!p || mode === 'replace') return;
+    if (!p) return;
     const rows = p.rows.map((x) => {
       if (table === '对标表') {
         const mb = (x.row['主品牌'] ?? '').trim();
@@ -421,7 +379,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
 
   const resolveCountryEntity = async (rawName: string, code: string, meta?: ResolvedCountryMeta): Promise<void> => {
     const p = parsed.current;
-    if (!p || mode === 'replace') return;
+    if (!p) return;
     const nextCountryMap = { ...(stdCountryMap ?? {}) };
     const nextNewCountries = { ...(stdNewCountries ?? {}) };
     if (meta?.isNew) {
@@ -440,13 +398,13 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
 
     const canonOpt = meta?.isNew ? undefined : canonicalCountryOptions().find((o) => o.value === code);
     const cols = [...p.columns];
-    if (table === '价格主表' && meta?.isNew) {
+    if (isPriceTableName(table) && meta?.isNew) {
       for (const extra of ['国家名', '区域', '币种', '新增国家']) {
         if (!cols.includes(extra)) cols.push(extra);
       }
     }
     const rows = p.rows.map((x) => {
-      if ('国家编码' in x.row || table === '价格主表' || table === '对比品牌配置' || table === '补采任务') {
+      if ('国家编码' in x.row || isPriceTableName(table) || table === '对比品牌配置' || table === '补采任务') {
         const hit = (x.row['国家编码'] ?? '').trim() === rawName || (x.row['国家名'] ?? '').trim() === rawName;
         if (!hit) return x.row;
         const patch: TableRow = { 国家编码: code };
@@ -454,14 +412,14 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
           patch['国家名'] = meta.name;
           if (meta.region) patch['区域'] = meta.region;
           patch['币种'] = meta.currency;
-          if (table === '价格主表') patch['新增国家'] = '是';
+          if (isPriceTableName(table)) patch['新增国家'] = '是';
         } else {
           if (canonOpt) {
             patch['国家名'] = canonOpt.name;
             patch['区域'] = canonOpt.region;
             patch['币种'] = canonOpt.currency;
           }
-          if (table === '价格主表' && '新增国家' in x.row) patch['新增国家'] = '';
+          if (isPriceTableName(table) && '新增国家' in x.row) patch['新增国家'] = '';
         }
         return { ...x.row, ...patch };
       }
@@ -473,14 +431,9 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     await reDryRunParsed(cols, rows, '已映射国家');
   };
 
-  const applyModelSeriesUpdate = async (
-    ind: string,
-    brand: string,
-    model: string,
-    series: string,
-  ): Promise<void> => {
+  const applyModelSeriesUpdate = async (ind: string, brand: string, model: string, series: string): Promise<void> => {
     const p = parsed.current;
-    if (!p || mode === 'replace' || table !== '价格主表') return;
+    if (!p || !isPriceTableName(table)) return;
     const key = `${ind}|${brand}|${model}`;
     const trimmed = series.trim();
     const nextSeriesMap = { ...(stdSeriesMap ?? {}) };
@@ -514,9 +467,50 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     await applyModelSeriesUpdate(np.industry, np.brand, np.model, series);
   };
 
+  const confirmNewConfigEntity = async (nc: EntityCheckNewConfig): Promise<void> => {
+    const p = parsed.current;
+    if (!p || !isPriceTableName(table)) return;
+    const cKey = `${nc.industry}|${nc.brand}|${nc.model}|${nc.cfg1}|${nc.cfg2}|${nc.cfg3}|${nc.cfg4}`;
+    setStdConfirmedConfigs((prev) => Array.from(new Set([...prev, cKey])));
+    const cols = [...p.columns];
+    if (!cols.includes('新增配置')) cols.push('新增配置');
+    const rows = p.rows.map((x) => {
+      const hit =
+        (x.row['产业'] ?? '').trim() === nc.industry &&
+        (x.row['品牌'] ?? '').trim() === nc.brand &&
+        (x.row['型号'] ?? '').trim() === nc.model &&
+        (x.row['配置1'] ?? '').trim() === nc.cfg1 &&
+        (x.row['配置2'] ?? '').trim() === nc.cfg2 &&
+        (x.row['配置3'] ?? '').trim() === nc.cfg3 &&
+        (x.row['配置4'] ?? '').trim() === nc.cfg4;
+      return hit ? { ...x.row, 新增配置: '是' } : x.row;
+    });
+    await reDryRunParsed(cols, rows, '已处理配置');
+  };
+
+  const replaceNewConfigEntity = async (nc: EntityCheckNewConfig, target: EntityCheckNewConfigOption): Promise<void> => {
+    const p = parsed.current;
+    if (!p || !isPriceTableName(table)) return;
+    const cols = [...p.columns];
+    const rows = p.rows.map((x) => {
+      const hit =
+        (x.row['产业'] ?? '').trim() === nc.industry &&
+        (x.row['品牌'] ?? '').trim() === nc.brand &&
+        (x.row['型号'] ?? '').trim() === nc.model &&
+        (x.row['配置1'] ?? '').trim() === nc.cfg1 &&
+        (x.row['配置2'] ?? '').trim() === nc.cfg2 &&
+        (x.row['配置3'] ?? '').trim() === nc.cfg3 &&
+        (x.row['配置4'] ?? '').trim() === nc.cfg4;
+      return hit
+        ? { ...x.row, 配置1: target.cfg1, 配置2: target.cfg2, 配置3: target.cfg3, 配置4: target.cfg4 }
+        : x.row;
+    });
+    await reDryRunParsed(cols, rows, '已处理配置');
+  };
+
   const confirmNewPlatformEntity = async (pf: EntityCheckNewPlatform): Promise<void> => {
     const p = parsed.current;
-    if (!p || mode === 'replace' || table !== '价格主表') return;
+    if (!p || !isPriceTableName(table)) return;
     const pk = `${pf.country}|${pf.platform}`;
     setStdConfirmedPlatforms((prev) => Array.from(new Set([...prev, pk])));
     const cols = [...p.columns];
@@ -530,35 +524,13 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
     await reDryRunParsed(cols, rows, '已声明平台');
   };
 
-  /** 一键替换建议值：把该行该列换成建议值，把文件里「有改动 / 有错」的行重新组成 csv 再校验
-   *  （原样导回的未变行按行更新本来就不入库，不必重交）；之后入库也用这份 csv。
-   *  整表替换模式下不可用——重交的 csv 只含改动行，会把其余行当成「文件里没有」而删除。 */
   const applySuggestion = async (res: RowResult, idx: number): Promise<void> => {
     const p = parsed.current;
-    if (!p || res.line == null || mode === 'replace') return;
+    if (!p || res.line == null) return;
     const field = res.suggestFields?.[idx];
     if (!field) return;
     const rows = p.rows.map((x) => (x.line === res.line ? { ...x.row, [field]: res.suggestions[idx] } : x.row));
-    const nextMap = new Map(p.rows.map((x, i) => [i + 2, x.origLine]));
-    const blob = rowsToCsv(p.columns, rows);
-    const seq = ++drySeqRef.current;
-    // 先校验再替换当前文件与映射：校验失败时保留上一次已成功的校验状态（Batch 3）
-    setDryBusy(true);
-    setError(null);
-    try {
-      const r = await importFile(table, blob, { mode, dryRun: true, echo: true });
-      if (seq !== drySeqRef.current) return;
-      setFile(blob);
-      setLineMap(nextMap);
-      setFileName(`${fileName.replace(/（已替换建议值）$/, '')}（已替换建议值）`);
-      parsed.current = r.columns && r.parsedRows ? { columns: r.columns, rows: r.parsedRows.map((x) => ({ ...x, origLine: nextMap.get(x.line) ?? x.line })) } : null;
-      setResult({ ...r, results: localizeReasons(r.results, nextMap) });
-    } catch (e) {
-      if (seq !== drySeqRef.current) return;
-      setError(apiErrorText(e));
-    } finally {
-      if (seq === drySeqRef.current) setDryBusy(false);
-    }
+    await reDryRunParsed(p.columns, rows, '已替换建议值');
   };
 
   const summary = result?.summary;
@@ -571,12 +543,11 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
 
   const visibleResults = useMemo(() => {
     const rs = result?.results ?? [];
-    // 未变行不铺满表：只列 错误 / 更新 / 新增；未变只计数
     return rs.filter((r) => r.status !== 'unchanged');
   }, [result]);
-  /** 价格主表的连带新增预估（审计 C-26）：只算会入库的行（更新 / 新增），按文件里的先后 */
+
   const sideEffects = useMemo(() => {
-    if (table !== '价格主表' || !result || !sideTables || !parsed.current) return null;
+    if (!isPriceTableName(table) || !result || !sideTables || !parsed.current) return null;
     const statusOf = new Map(result.results.map((r) => [r.line, r.status]));
     const passingRows: { row: TableRow; isNew: boolean }[] = [];
     for (const x of parsed.current.rows) {
@@ -585,96 +556,43 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
       passingRows.push({ row: x.row, isNew: st === 'new' });
     }
     return estimateImportSideEffects(passingRows, sideTables);
-    // parsed 是 ref：它总与 result 同时更新，依赖 result 即可
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result, sideTables, table]);
-  /** 原因里的「第 N 行」→ 用户原文件里的行号（审计 C-27） */
+
   const reasonNote = (n: number): string | null => origLineNote(n, lineMap);
 
   if (!canEdit || !isServiceMode()) {
     return <p style={{ margin: 0, fontSize: adminFont.body, color: color.body }}>静态只读版不能导入；请使用服务器版。</p>;
   }
 
+  const downloadTemplate = (target: AdminTable): void => {
+    void downloadExport(exportUrl(target, 'xlsx'), `${target}-模板.xlsx`).catch((e) => {
+      message.error(apiErrorText(e));
+    });
+  };
+
   const body = (
     <div style={{ minWidth: 0, maxWidth: '100%' }}>
-      <Space wrap size={space.base} align="center" style={{ marginBottom: space.md }}>
-        {tables.length > 1 && (
-          <Space size={space.sm}>
-            <span style={{ fontSize: adminFont.body, color: color.body }}>表</span>
-            <Select
-              size="small"
-              popupMatchSelectWidth={false}
-              value={table}
-              disabled={committing}
-              onChange={(v) => {
-                setTable(v);
-                if (v !== '价格主表') setCleanFlow('standard');
-                reset();
-              }}
-              options={tables.map((t) => ({ value: t, label: t }))}
-              style={{ width: 160 }}
-              aria-label="导入表"
-            />
-          </Space>
-        )}
-        {table === '价格主表' && (
-          <Segmented
-            size="small"
-            aria-label="导入方式"
-            data-testid="import-flow-switch"
-            value={cleanFlow}
-            disabled={busy}
-            onChange={(v) => {
-              const nextFlow = v as 'standard' | 'raw';
-              setCleanFlow(nextFlow);
-              let nextDecisions = rawDecisions;
-              if (nextFlow === 'raw') {
-                if (mode === 'replace') {
-                  nextDecisions = { ...rawDecisions, updateMode: 'replace' };
-                  setRawDecisions(nextDecisions);
-                }
-                setMode('upsert');
-                setReplaceConfirmed(false);
-              }
-              setError(null);
-              setRawHandoff(null);
-              const srcFile = rawFileRef.current ?? file;
-              if (nextFlow === 'raw' && srcFile) {
-                void runRawPreview(srcFile, nextDecisions);
-              } else if (nextFlow === 'standard' && srcFile) {
-                setRawPreview(null);
-                void runDry(srcFile, table, mode, null);
-              }
-            }}
-            options={[
-              { label: '标准模板导入', value: 'standard' },
-              { label: '原始全量表智能清洗', value: 'raw' },
-            ]}
-          />
-        )}
-        {cleanFlow === 'raw' ? (
-          <span data-testid="raw-update-mode" style={{ display: 'inline-flex' }}>
-            <Radio.Group
-              name="raw-update-mode"
-              size="small"
-              optionType="button"
-              value={rawDecisions.updateMode ?? rawPreview?.updateMode ?? 'incremental'}
-              disabled={busy}
-              onChange={(e) => {
-                const nextMode = e.target.value as RawUpdateMode;
-                const nextDecisions: RawCleanDecisions = { ...rawDecisions, updateMode: nextMode };
-                setRawDecisions(nextDecisions);
-                const srcFile = rawFileRef.current ?? file;
-                if (srcFile && !done) void runRawPreview(srcFile, nextDecisions);
-              }}
-              options={[
-                { value: 'incremental', label: '增量更新（推荐）' },
-                { value: 'append_only', label: '仅追加新行' },
-                { value: 'replace', label: '整表替换' },
-              ]}
-            />
-          </span>
-        ) : (
+      <Space wrap size={space.base} align="center" style={{ marginBottom: space.sm, justifyContent: 'space-between', width: '100%' }}>
+        <Space wrap size={space.sm} align="center">
+          {!priceMode && tables.length > 1 && (
+            <Space size={space.sm}>
+              <span style={{ fontSize: adminFont.body, color: color.body }}>表</span>
+              <Select
+                size="small"
+                popupMatchSelectWidth={false}
+                value={table}
+                disabled={committing}
+                onChange={(v) => {
+                  setTable(v);
+                  reset();
+                }}
+                options={tables.map((t) => ({ value: t, label: t }))}
+                style={{ width: 160 }}
+                aria-label="导入表"
+              />
+            </Space>
+          )}
           <Radio.Group
             name="standard-import-mode"
             size="small"
@@ -684,14 +602,12 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
               const nextMode = e.target.value as 'upsert' | 'replace';
               setMode(nextMode);
               setReplaceConfirmed(false);
-              if (nextMode === 'replace' && rawFileRef.current && rawFileRef.current !== file) {
-                const orig = rawFileRef.current;
+              const orig = rawFileRef.current ?? file;
+              if (orig) {
                 setFile(orig);
-                setFileName(rawFileNameRef.current);
+                setFileName(rawFileNameRef.current || fileName);
                 setLineMap(null);
-                void runDry(orig, table, nextMode, null);
-              } else if (file) {
-                void runDry(file, table, nextMode, lineMap);
+                void runDry(orig, table, nextMode, null, false);
               }
             }}
             optionType="button"
@@ -700,9 +616,39 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
               { value: 'replace', label: '整表替换' },
             ]}
           />
+        </Space>
+        {priceMode && (
+          <Space size={space.xs} wrap>
+            <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadTemplate(DISPLAY_PRICE_TABLE)}>
+              28 列展示模板
+            </Button>
+            <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadTemplate('价格主表')}>
+              Raw 模板（含店铺/颜色）
+            </Button>
+          </Space>
         )}
       </Space>
-      <BorderBeamBox active={busy} testId="import-upload-beam" style={{ display: 'flow-root', height: 142 }}>
+
+      {priceMode && (
+        <div
+          style={{
+            marginBottom: space.sm,
+            padding: `${space.xs}px ${space.sm}px`,
+            borderRadius: radius.control,
+            background: color.canvasSoft2,
+            border: `1px solid ${color.hairline}`,
+            fontSize: adminFont.note,
+            color: color.body,
+            lineHeight: 1.55,
+          }}
+        >
+          自动识别导入格式：<strong>28 列前端展示表</strong>（无店铺/颜色/版本/采信）校验后直接写入「展示明细」并即时刷新看板；
+          <strong>Raw 标准表</strong>（含店铺/颜色/采集日期）入库后进入「Raw 清洗确认」由业务确认采信。
+          原始全量表（含 <code style={{ fontSize: 11 }}>color_size</code>）请使用独立工具 <code style={{ fontSize: 11 }}>tools/raw-cleaner/</code> 配合 Agent 离线清洗。
+        </div>
+      )}
+
+      <BorderBeamBox active={busy} testId="import-upload-beam" style={{ display: 'flow-root', height: 136 }}>
         <Upload.Dragger
           accept=".xlsx,.csv"
           multiple={false}
@@ -713,15 +659,12 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
             setStdNewCountries({});
             setStdSeriesMap({});
             setStdConfirmedPlatforms([]);
+            setStdConfirmedConfigs([]);
             rawFileRef.current = f;
             rawFileNameRef.current = f.name;
             setFile(f);
             setFileName(f.name);
-            if (table === '价格主表' && cleanFlow === 'raw') {
-              void runRawPreview(f, rawDecisions);
-            } else {
-              void runDry(f, table, mode, null);
-            }
+            void runDry(f, table, mode, null, priceMode);
             return false;
           }}
           disabled={busy}
@@ -731,47 +674,64 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
             <InboxOutlined style={{ fontSize: 24 }} />
           </p>
           <p style={{ margin: `${space.xs}px 0 0`, fontSize: adminFont.body, color: color.ink }}>
-            {fileName || (cleanFlow === 'raw' ? '把公司原始「全量表」xlsx / csv 拖到这里，或点击选择' : '把导出的模板改好后拖到这里，或点击选择 xlsx / csv')}
+            {fileName || (priceMode ? '拖入 Raw 标准价格表（含店铺/颜色）或 28 列前端展示表（xlsx / csv）' : '把导出的模板改好后拖到这里，或点击选择 xlsx / csv')}
           </p>
           <p style={{ margin: `${space.xs}px 0 0`, fontSize: adminFont.note, color: color.mute }}>
-            {busy ? '正在校验与处理数据…' : cleanFlow === 'raw' ? '自动识别双语表头与型号规格、拆出标准价格表与待人工确认清单' : '先校验、不入库；看完校验结果再决定入库'}
+            {busy ? '正在识别格式并校验维表影响…' : '先试运行校验与核对产品树/国家/平台影响，确认无误后再入库'}
           </p>
         </Upload.Dragger>
       </BorderBeamBox>
 
-      {cleanFlow === 'raw' && !rawPreview && rawJobProgress && rawJobProgress.status === 'running' && (
-        <div style={{ marginTop: space.md }}>
-          <RawJobProgressBanner jobProgress={rawJobProgress} />
+      {detectedFormat && detectedFormat.kind !== 'raw_full_table' && !done && (
+        <div
+          data-testid="import-detected-format"
+          style={{
+            marginTop: space.sm,
+            padding: `${space.xs}px ${space.sm}px`,
+            borderRadius: radius.control,
+            background: selectSoft,
+            borderLeft: `2px solid ${selectAccent}`,
+            fontSize: adminFont.note,
+            color: selectSoftInk,
+            display: 'flex',
+            alignItems: 'center',
+            gap: space.sm,
+            flexWrap: 'wrap',
+          }}
+        >
+          <StatusTag tone={detectedFormat.kind === 'display' ? 'ok' : 'new'}>
+            {detectedFormat.kind === 'display' ? '28 列前端展示标准表' : 'Raw 标准价格表'}
+          </StatusTag>
+          <span>
+            {detectedFormat.kind === 'display'
+              ? '确认后将直接写入「展示明细（看板价格表）」并即时刷新前端看板。'
+              : `检测到候选字段（${detectedFormat.matchedColumns.join(' / ')}）：确认后将写入「Raw 清洗确认」区，由你确认采信后再写入展示明细。`}
+          </span>
         </div>
       )}
 
-      {rawHandoff && (
+      {rawFullRejected && (
         <Alert
-          type="info"
+          type="warning"
           showIcon
           style={{ marginTop: space.md }}
-          data-testid="raw-handoff-alert"
-          message={rawHandoff.sheet ? `检测到原始「全量表」（页签：${rawHandoff.sheet}）` : '检测到原始「全量表」格式'}
-          description={rawHandoff.message}
-          action={
-            <Button
-              size="small"
-              type="primary"
-              data-testid="switch-to-raw-cleaner"
-              onClick={() => {
-                const srcFile = rawFileRef.current ?? file;
-                const nextDecisions: RawCleanDecisions =
-                  mode === 'replace' ? { ...rawDecisions, updateMode: 'replace' } : rawDecisions;
-                if (mode === 'replace') setRawDecisions(nextDecisions);
-                setCleanFlow('raw');
-                setMode('upsert');
-                setReplaceConfirmed(false);
-                setRawHandoff(null);
-                if (srcFile) void runRawPreview(srcFile, nextDecisions);
-              }}
-            >
-              切换至智能清洗并预览
-            </Button>
+          data-testid="raw-full-table-rejected-alert"
+          message={rawFullRejected.sheet ? `已拦截：检测到原始「全量表」（页签：${rawFullRejected.sheet}）` : '已拦截：检测到原始「全量表」格式'}
+          description={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: adminFont.note }}>
+              <div>{rawFullRejected.message}</div>
+              {rawFullRejected.matchedColumns && rawFullRejected.matchedColumns.length > 0 && (
+                <div style={{ color: color.mute }}>
+                  命中的原始全量表列：{rawFullRejected.matchedColumns.slice(0, 8).join('、')}
+                </div>
+              )}
+              <div style={{ color: color.body }}>
+                离线清洗命令示例：
+                <code style={{ marginLeft: 4 }}>
+                  python3 -X utf8 tools/raw-cleaner/clean_cli.py clean 原始全量表.xlsx --tables-dir pricelens/server/data/tables --format raw --out 标准Raw价格表.xlsx
+                </code>
+              </div>
+            </div>
           }
         />
       )}
@@ -783,23 +743,61 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
           style={{ marginTop: space.md }}
           type={done.restored ? 'info' : 'success'}
           showIcon
-          message={done.restored ? '这次导入已撤销' : '导入完成'}
+          data-testid="import-done-alert"
+          message={
+            done.restored
+              ? '这次导入已撤销'
+              : done.targetTable === '价格主表'
+                ? 'Raw 标准表已入库，请前往「Raw 清洗确认」完成采信'
+                : '导入完成'
+          }
           description={
-            <span>
-              <span className="tnum">更新 {done.summary.update} · 新增 {done.summary.new}</span>
-              {done.incrementalSummary && (
-                <span className="tnum">
-                  {' '}· 未变跳过 {formatInt(done.incrementalSummary.unchangedExisting)} · 重复剔除 {formatInt(done.incrementalSummary.duplicateInFile)}
-                </span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span>
+                <span className="tnum">更新 {done.summary.update} · 新增 {done.summary.new}</span>
+                {' '}· 备份编号 <span className="tnum">{done.backupId ?? '—'}</span>
+                {done.autoPublished ? ' · 已即时刷新前端看板' : ''}
+              </span>
+              {!done.restored && done.sideEffects && done.sideEffects.addedTreeRows > 0 && (
+                <div
+                  data-testid="import-post-tree-guidance"
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: radius.control,
+                    background: color.canvasSoft,
+                    border: `1px solid ${color.hairline}`,
+                    fontSize: adminFont.note,
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <span>
+                    已同步补入产品树 <b className="tnum">{formatInt(done.sideEffects.addedTreeRows)}</b> 条
+                    {done.sideEffects.addedModels.length > 0 ? `（${done.sideEffects.addedModels.slice(0, 5).join('、')}${done.sideEffects.addedModels.length > 5 ? ' 等' : ''}）` : ''}
+                    ，建议顺手补充传播名、上一代或竞品对标：
+                  </span>
+                  {onNavigateSection && (
+                    <Space size={6}>
+                      <Button size="small" onClick={() => onNavigateSection('tree')}>
+                        去「产品覆盖」补全信息
+                      </Button>
+                      <Button size="small" onClick={() => onNavigateSection('benchmark')}>
+                        去「竞品对标」配置对标
+                      </Button>
+                    </Space>
+                  )}
+                </div>
               )}
-              {(done.skippedCount ?? 0) > 0 && (
-                <span className="tnum"> · 跳过校验失败 {formatInt(done.skippedCount ?? 0)} 行</span>
+              {!done.restored && done.targetTable === '价格主表' && onGoRawClean && (
+                <div>
+                  <Button size="small" type="primary" data-testid="import-go-raw-clean" onClick={onGoRawClean}>
+                    前往「Raw 清洗确认」核对并写入展示明细
+                  </Button>
+                </div>
               )}
-              {(done.droppedReview ?? 0) > 0 && (
-                <span className="tnum"> · 未入库待复核 {formatInt(done.droppedReview ?? 0)} 行</span>
-              )}
-              {' '}· 备份编号 <span className="tnum">{done.backupId ?? '—'}</span>
-            </span>
+            </div>
           }
           action={
             !done.restored && done.backupId ? (
@@ -815,13 +813,13 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
         />
       )}
 
-      {table === '价格主表' && reviewBatches.length > 0 && (
+      {priceMode && reviewBatches.length > 0 && (
         <Alert
           type="info"
           showIcon
           style={{ marginTop: space.md }}
           data-testid="import-review-batches-card"
-          message={`有 ${formatInt(reviewBatches.length)} 批近期的自动新增 / 清洗入库记录待复核`}
+          message={`有 ${formatInt(reviewBatches.length)} 批历史待复核入库记录`}
           description={
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: adminFont.note }}>
               {reviewBatches.slice(0, 5).map((b) => {
@@ -831,11 +829,10 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
                 return (
                   <div key={b.batchId} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <span className="tnum">
-                      {b.createdAt} · {b.operator} · {b.updateMode ?? 'incremental'}
+                      {b.createdAt} · {b.operator}
                       {np > 0 ? ` · 新产品 ${np}` : ''}
                       {nc > 0 ? ` · 新国家 ${nc}` : ''}
                       {sp > 0 ? ` · 相似型号 ${sp}` : ''}
-                      {(b.skippedCount ?? 0) > 0 ? ` · 跳过 ${b.skippedCount} 行` : ''}
                     </span>
                     {canEdit && typeof dismissImportReviewBatch === 'function' && (
                       <Button
@@ -858,44 +855,6 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
         />
       )}
 
-      {cleanFlow === 'raw' && rawPreview && (
-        <RawPriceCleanerPanel
-          preview={rawPreview}
-          decisions={rawDecisions}
-          busy={busy}
-          jobProgress={rawJobProgress}
-          canEdit={canEdit}
-          hideUpdateModeSwitch
-          pendingCount={rawPendingCount}
-          onUpdateDecisions={(next) => {
-            setRawDecisions(next);
-          }}
-          onApplyPending={() => {
-            const srcFile = rawFileRef.current ?? file;
-            if (srcFile) void runRawPreview(srcFile, rawDecisions);
-          }}
-          onDiscardPending={() => {
-            if (rawAppliedDecisions) setRawDecisions(cloneRawDecisions(rawAppliedDecisions));
-          }}
-          onExport={(kind) => {
-            const srcFile = rawFileRef.current ?? file;
-            if (!srcFile) return;
-            void downloadRawCleanXlsx(
-              srcFile,
-              {
-                ...rawDecisions,
-                cacheKey: rawPendingCount > 0 ? undefined : rawPreview.cacheKey,
-                uploadKey: rawPreview.uploadKey ?? rawDecisions.uploadKey,
-              },
-              kind,
-            ).catch((e) => {
-              message.error(apiErrorText(e));
-            });
-          }}
-          onCommit={(opts) => void commitRaw(opts)}
-        />
-      )}
-
       {result && summary && (
         <div data-testid="import-result" className="lpl-admin-fade-in" style={{ marginTop: space.md }}>
           <div style={{ display: 'flex', gap: space.lg, alignItems: 'baseline', padding: `${space.sm}px 0`, borderBottom: `1px solid ${color.hairline}`, marginBottom: space.md }}>
@@ -912,11 +871,14 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
             newCountries={stdNewCountries}
             seriesMap={stdSeriesMap}
             confirmedNewPlatforms={stdConfirmedPlatforms}
-            onAdoptSimilar={mode === 'upsert' ? (sp, cand) => void adoptSimilarEntity(sp, cand) : undefined}
-            onResolveCountry={mode === 'upsert' ? (rawName, code, meta) => void resolveCountryEntity(rawName, code, meta) : undefined}
-            onConfirmNewProduct={mode === 'upsert' && table === '价格主表' ? (sp, series) => void confirmNewProductEntity(sp, series) : undefined}
-            onSetSeries={mode === 'upsert' && table === '价格主表' ? (np, series) => void setSeriesEntity(np, series) : undefined}
-            onConfirmNewPlatform={mode === 'upsert' && table === '价格主表' ? (pf) => void confirmNewPlatformEntity(pf) : undefined}
+            confirmedNewConfigs={stdConfirmedConfigs}
+            onAdoptSimilar={(sp, cand) => void adoptSimilarEntity(sp, cand)}
+            onResolveCountry={(rawName, code, meta) => void resolveCountryEntity(rawName, code, meta)}
+            onConfirmNewProduct={isPriceTableName(table) ? (sp, series) => void confirmNewProductEntity(sp, series) : undefined}
+            onSetSeries={isPriceTableName(table) ? (np, series) => void setSeriesEntity(np, series) : undefined}
+            onConfirmNewConfig={isPriceTableName(table) ? (nc) => void confirmNewConfigEntity(nc) : undefined}
+            onReplaceNewConfig={isPriceTableName(table) ? (nc, opt) => void replaceNewConfigEntity(nc, opt) : undefined}
+            onConfirmNewPlatform={isPriceTableName(table) ? (pf) => void confirmNewPlatformEntity(pf) : undefined}
           />
           {hasImportSideEffects(sideEffects) && (
             <div
@@ -937,13 +899,13 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
             <div role="alert" style={{ padding: `${space.sm}px ${space.md}px`, marginBottom: space.md, border: `1px solid ${color.error}`, borderRadius: radius.control, color: color.error, fontSize: adminFont.body }}>
               {errors > 0 ? (
                 <>
-                  整表替换：存在 <b className="tnum">{formatInt(errors)}</b> 行校验失败（另有未出现在文件中的 <b className="tnum">{formatInt(missingFromFile)}</b> 行）。为避免误删失败行的原数据，整表替换模式不支持只导入通过的行，请修正文件后重新上传。
+                  整表替换模式不支持只导入通过的行：当前存在 <b className="tnum">{formatInt(errors)}</b> 行校验失败（另有未出现在文件中的 <b className="tnum">{formatInt(missingFromFile)}</b> 行）。请先在上方维表核对卡处理或修正文件后再整表导入。
                 </>
               ) : (
                 <>
                   整表替换：表里没在文件中出现的 <b className="tnum">{formatInt(willDelete)}</b> 行会被删除。
                   <div style={{ marginTop: space.xs }}>
-                    <Checkbox checked={replaceConfirmed} onChange={(e) => setReplaceConfirmed(e.target.checked)}>
+                    <Checkbox data-testid="std-replace-confirm" checked={replaceConfirmed} onChange={(e) => setReplaceConfirmed(e.target.checked)}>
                       <span style={{ color: color.error }}>我已确认要删除这些行</span>
                     </Checkbox>
                   </div>
@@ -991,7 +953,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
                     r.suggestions.length ? (
                       <Space direction="vertical" size={2}>
                         {r.suggestions.map((s, i) => (
-                          <Button key={s} size="small" disabled={busy || !r.suggestFields?.[i] || !parsed.current || mode === 'replace'} title={mode === 'replace' ? '整表替换模式下请改好文件后重新上传' : undefined} onClick={() => void applySuggestion(r, i)}>
+                          <Button key={s} size="small" disabled={busy || !r.suggestFields?.[i] || !parsed.current} onClick={() => void applySuggestion(r, i)}>
                             替换为「{s}」并重新校验
                           </Button>
                         ))}
@@ -1009,7 +971,11 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
               loading={committing}
               onClick={() => void commit(false)}
             >
-              全部入库（<span className="tnum">{passing}</span> 行）
+              {table === '价格主表'
+                ? <>全部入库到 Raw 清洗区（<span className="tnum">{passing}</span> 行）</>
+                : table === DISPLAY_PRICE_TABLE
+                  ? <>全部入库到展示明细（<span className="tnum">{passing}</span> 行）</>
+                  : <>全部入库（<span className="tnum">{passing}</span> 行）</>}
             </Button>
             {errors > 0 && (
               <Button
@@ -1037,7 +1003,7 @@ export function ImportPanel({ tables, canEdit, defaultTable, onDone, bare }: Imp
   );
 }
 
-/** 其他表的模板导出（价格主表的导出在合并页工具行） */
+/** 其他表的模板导出（价格表的导出在价格明细合并页工具行） */
 function OtherTablesExport({ tables }: { tables: AdminTable[] }) {
   const { message } = App.useApp();
   const [table, setTable] = useState<AdminTable>(tables[0]);
@@ -1062,13 +1028,13 @@ function OtherTablesExport({ tables }: { tables: AdminTable[] }) {
         </Button>
       </Space>
       <p style={{ margin: `${space.sm}px 0 0`, fontSize: adminFont.note, color: color.mute }}>
-        价格主表的模板导出在工具行「导出」里。模板单元格全部是文本（12+512GB、2026-11-25 不会被 Excel 改格式）。
+        价格表的模板导出在价格明细页工具行「导出」或导入弹层中。模板单元格全部是文本（12+512GB、2026-11-25 不会被 Excel 改格式）。
       </p>
     </div>
   );
 }
 
-/** 「其他表导入导出」弹层（价格明细合并页的次级入口）：其他 10 张系统表的模板导出 + 导入 */
+/** 「其他表导入导出」弹层（价格明细合并页的次级入口）：其他 11 张系统表的模板导出 + 导入 */
 export default function OtherTablesIO({ open, onClose, canEdit, onDone }: { open: boolean; onClose: () => void; canEdit: boolean; onDone?: () => void | Promise<void> }) {
   return (
     <Modal

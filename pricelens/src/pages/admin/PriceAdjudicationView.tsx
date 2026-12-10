@@ -1559,7 +1559,7 @@ export default function PriceAdjudicationView({
             action={
               <div style={{ display: 'flex', gap: 6 }}>
                 <Button size="small" onClick={() => void loadQueue(0, false)}>重试</Button>
-                <Button size="small" onClick={onSwitchToTable}>切到表格</Button>
+                <Button size="small" onClick={onSwitchToTable}>切到展示明细</Button>
               </div>
             }
           />

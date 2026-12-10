@@ -3,13 +3,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
-import type { ImportResult, RawCleanPreview } from '../../../data/adminApi';
+import type { ImportResult } from '../../../data/adminApi';
 
 const h = vi.hoisted(() => ({
   importImpl: vi.fn(),
-  previewRawImpl: vi.fn(),
-  applyRawImpl: vi.fn(),
-  downloadRawImpl: vi.fn(),
+  detectFormatImpl: vi.fn(),
 }));
 
 vi.mock('../../../data/serviceMode', async (orig) => ({
@@ -28,9 +26,7 @@ vi.mock('../../../data/adminApi', async (orig) => {
   return {
     ...actual,
     importFile: (...args: unknown[]) => h.importImpl(...args),
-    previewRawPriceFile: (...args: unknown[]) => h.previewRawImpl(...args),
-    applyRawPriceClean: (...args: unknown[]) => h.applyRawImpl(...args),
-    downloadRawCleanXlsx: (...args: unknown[]) => h.downloadRawImpl(...args),
+    detectPriceUploadFormat: (...args: unknown[]) => h.detectFormatImpl(...args),
     queryTable: vi.fn(async () => ({ total: 5, rows: [], columns: [] })),
     fetchAllRows: vi.fn(async () => ({ total: 0, rows: [], columns: [] })),
     refreshPack: vi.fn(async () => ({ ok: true, reason: null })),
@@ -51,7 +47,6 @@ import {
 } from '../CanonicalFieldControls';
 import { EntityReconciliationCard } from '../EntityReconciliationCard';
 import { ImportPanel } from '../ImportExportPage';
-import { RawPriceCleanerPanel } from '../RawCleanerPanel';
 
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
@@ -70,6 +65,13 @@ Object.defineProperty(window, 'matchMedia', {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.detectFormatImpl.mockResolvedValue({
+    kind: 'raw_standard',
+    sheet: null,
+    matchedColumns: ['店铺', '颜色'],
+    columns: [],
+    targetTable: '价格主表',
+  });
 });
 
 afterEach(() => cleanup());
@@ -253,142 +255,29 @@ describe('Batch 4 · ImportPanel 实体核对与原始全量表自动接力', ()
     expect(await secondBlob.text()).toContain('CanonModel');
   });
 
-  it('上传公司原始全量表触发 raw_full_table_detected，一键切换智能清洗面板', async () => {
-    h.importImpl.mockRejectedValueOnce(
-      new AdminApiError(
-        400,
-        '检测到原始「全量表」格式，请切换至智能清洗',
-        [],
-        null,
-        'raw_full_table_detected',
-        undefined,
-        { sheet: '全量数据', matchedColumns: ['时间周期', '型号规格'] },
-      ),
-    );
-    const preview: RawCleanPreview = {
+  it('上传公司原始全量表触发 raw_full_table_detected，明确拦截并引导使用独立清洗工具 tools/raw-cleaner/ + Agent', async () => {
+    h.detectFormatImpl.mockResolvedValueOnce({
+      kind: 'raw_full_table',
       sheet: '全量数据',
-      columns: ['行ID', '周', '型号'],
-      columnMapping: [{ source: '型号规格', target: '配置1 / 颜色' }],
-      totalRawRows: 4,
-      cleanedCount: 3,
-      reviewCount: 1,
-      updateMode: 'incremental',
-      incrementalSummary: {
-        totalCleaned: 3,
-        insertedNew: 2,
-        updatedExisting: 1,
-        unchangedExisting: 0,
-        skippedExisting: 0,
-        duplicateInFile: 0,
-        weekAlignedCount: 2,
-      },
-      savedAliasesApplied: 1,
-      entityCheck: {
-        newCountries: [],
-        newProducts: [{ industry: '手机', brand: 'B1', model: 'NewRaw1', rowCount: 1, sampleLines: [2] }],
-        similarProducts: [],
-        newPlatforms: [],
-        summary: { totalRows: 3, newCountryCount: 0, newProductCount: 1, similarProductCount: 0, newPlatformCount: 0 },
-      },
-      validationSummary: { update: 0, new: 3, unchanged: 0, error: 0 },
-      validationErrors: [],
-      cleanedSample: [],
-      reviewSample: [{ 原始行号: '5', 待确认原因: '平台成交价非正数', '国家/地区': '某国', 品牌: 'B1', 型号: 'M1', 型号规格: 'bad', 平台成交价: '-1' }],
-    };
-    h.previewRawImpl.mockResolvedValueOnce(preview);
+      matchedColumns: ['时间周期', '型号规格'],
+      columns: ['时间周期', '型号规格'],
+      targetTable: null,
+    });
 
     render(
       <AntdApp>
-        <ImportPanel tables={['价格主表']} defaultTable="价格主表" canEdit />
+        <ImportPanel tables={['看板价格表', '价格主表']} defaultTable="看板价格表" canEdit />
       </AntdApp>,
     );
 
     uploadDummy('全量表.xlsx');
-    const handoff = await screen.findByTestId('raw-handoff-alert');
-    expect(handoff.textContent).toContain('全量数据');
-
-    fireEvent.click(screen.getByTestId('switch-to-raw-cleaner'));
-    const panel = await screen.findByTestId('raw-cleaner-panel');
-    expect(panel.textContent).toContain('已转标准行 3');
-    expect(panel.textContent).toContain('待人工确认 1');
-    // 原始清洗流现提供交互式更新模式分段器（增量更新 / 仅追加新行 / 整表替换），不再锁死为静态「按行更新」标签
-    expect(screen.queryByText('按行更新')).toBeNull();
-    const seg = screen.getByTestId('raw-update-mode');
-    expect(seg.textContent).toContain('增量更新（推荐）');
-    expect(seg.textContent).toContain('仅追加新行');
-    expect(seg.textContent).toContain('整表替换');
-    expect(h.previewRawImpl).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('raw-download-cleaned')).toBeTruthy();
-    expect(screen.getByTestId('raw-download-review')).toBeTruthy();
-    expect(screen.getByTestId('raw-apply-clean')).toBeTruthy();
+    const rejected = await screen.findByTestId('raw-full-table-rejected-alert');
+    expect(rejected.textContent).toContain('全量数据');
+    expect(rejected.textContent).toContain('tools/raw-cleaner/clean_cli.py');
+    expect(h.importImpl).not.toHaveBeenCalled();
   });
 
-  it('RawPriceCleanerPanel：使用 flex + minWidth:0 与横向滚动包裹层防止弹层撑宽', () => {
-    const preview: RawCleanPreview = {
-      sheet: '全量数据',
-      columns: ['行ID', '周', '型号'],
-      columnMapping: [{ source: '型号规格', target: '配置1 / 颜色' }],
-      totalRawRows: 2,
-      cleanedCount: 1,
-      reviewCount: 1,
-      entityCheck: {
-        newCountries: [{ code: 'ZZ', rawName: 'ZZ', currency: 'ZZD', rowCount: 1, sampleLines: [2], suggestions: [] }],
-        newProducts: [],
-        similarProducts: [
-          {
-            industry: 'IoT',
-            brand: 'B1',
-            rawModel: 'Var1',
-            rowCount: 1,
-            sampleLines: [2],
-            candidates: [{ brand: 'B1', model: 'Std1', marketingName: '', series: 'S', matchType: 'exact_nk', score: 1 }],
-          },
-        ],
-        newPlatforms: [],
-        summary: { totalRows: 2, newCountryCount: 1, newProductCount: 0, similarProductCount: 1, newPlatformCount: 0 },
-      },
-      validationSummary: { update: 0, new: 1, unchanged: 0, error: 2 },
-      validationErrors: [
-        { line: 2, rowId: '', status: 'error', reasons: ['原因A'], suggestions: [] },
-        { line: 3, rowId: '', status: 'error', reasons: ['原因B'], suggestions: [] },
-      ],
-      cleanedSample: [],
-      reviewSample: [{ 原始行号: '5', 待确认原因: '未识别国家/地区「ZZ」', '国家/地区': 'ZZ', 品牌: 'B1', 型号: 'Var1', 型号规格: 'WiFi', 平台成交价: '120' }],
-    };
-
-    render(
-      <AntdApp>
-        <RawPriceCleanerPanel
-          preview={preview}
-          decisions={{}}
-          busy={false}
-          canEdit
-          onUpdateDecisions={vi.fn()}
-          onExport={vi.fn()}
-          onCommit={vi.fn()}
-        />
-      </AntdApp>,
-    );
-
-    const panel = screen.getByTestId('raw-cleaner-panel');
-    expect(panel.style.display).toBe('flex');
-    expect(panel.style.minWidth).toBe('0px');
-    expect(panel.style.maxWidth).toBe('100%');
-    expect(panel.textContent).toContain('第 2 行：原因A');
-    expect(panel.textContent).toContain('第 3 行：原因B');
-
-    const card = screen.getByTestId('entity-reconciliation-card');
-    expect(card.style.display).toBe('flex');
-    expect(card.style.minWidth).toBe('0px');
-
-    const tableWrap = screen.getByTestId('raw-review-table-wrap');
-    expect(tableWrap.style.minWidth).toBe('0px');
-    expect(tableWrap.style.overflowX).toBe('auto');
-    expect(tableWrap.querySelector('table')?.style.tableLayout).toBe('fixed');
-    expect(tableWrap.querySelectorAll('.tnum').length).toBeGreaterThanOrEqual(2);
-  });
-
-  it('EntityReconciliationCard：展示前 3 候选、确认为全新产品与系列、显式新增平台列表及声明新国家', () => {
+  it('EntityReconciliationCard：展示前 3 候选、确认为全新产品与系列、显式新增平台列表、新增配置及声明新国家', () => {
     const onAdoptSimilar = vi.fn();
     const onConfirmNewProduct = vi.fn();
     const onSetSeries = vi.fn();
@@ -462,102 +351,7 @@ describe('Batch 4 · ImportPanel 实体核对与原始全量表自动接力', ()
     );
   });
 
-  it('RawPriceCleanerPanel：增量汇总条、更新模式切换、整表替换确认、skipLines 与 partial 提交及未识别国家声明', () => {
-    const onUpdateDecisions = vi.fn();
-    const onCommit = vi.fn();
-    const preview: RawCleanPreview = {
-      sheet: '全量数据',
-      columns: ['行ID', '周', '型号'],
-      columnMapping: [{ source: '型号规格', target: '配置1' }],
-      totalRawRows: 5,
-      cleanedCount: 4,
-      reviewCount: 1,
-      updateMode: 'incremental',
-      incrementalSummary: {
-        totalCleaned: 4,
-        insertedNew: 2,
-        updatedExisting: 1,
-        unchangedExisting: 1,
-        skippedExisting: 0,
-        duplicateInFile: 1,
-      },
-      entityCheck: {
-        newCountries: [],
-        newProducts: [],
-        similarProducts: [],
-        newPlatforms: [],
-        summary: { totalRows: 4, newCountryCount: 0, newProductCount: 0, similarProductCount: 0, newPlatformCount: 0 },
-      },
-      validationSummary: { update: 1, new: 1, unchanged: 0, error: 1 },
-      validationErrors: [{ line: 3, rowId: '', status: 'error', reasons: ['型号未在产品树定义'], suggestions: [] }],
-      cleanedSample: [],
-      reviewSample: [{ 原始行号: '5', 待确认原因: '未识别国家/地区「智利Test」', '国家/地区': '智利Test', 货币: 'CLP', 品牌: 'HUAWEI', 型号: 'Pura 80', 型号规格: '12+512GB', 平台成交价: '900' }],
-      unresolvedCountries: ['智利Test'],
-    };
-
-    const { rerender } = render(
-      <AntdApp>
-        <RawPriceCleanerPanel
-          preview={preview}
-          decisions={{}}
-          busy={false}
-          canEdit
-          onUpdateDecisions={onUpdateDecisions}
-          onExport={vi.fn()}
-          onCommit={onCommit}
-        />
-      </AntdApp>,
-    );
-
-    const incBar = screen.getByTestId('raw-incremental-summary');
-    expect(incBar.textContent).toContain('新增 2 · 更新 1 · 未变跳过 1 · 重复剔除 1');
-
-    // partial 入库按钮可用
-    fireEvent.click(screen.getByTestId('raw-apply-partial'));
-    expect(onCommit).toHaveBeenCalledWith({ partial: true });
-
-    // 勾选跳过错误行与 review 行
-    fireEvent.click(screen.getByTestId('raw-skip-error-3'));
-    expect(onUpdateDecisions).toHaveBeenLastCalledWith(expect.objectContaining({ skipLines: [3] }));
-
-    // 未识别国家声明为新国家
-    fireEvent.click(screen.getByTestId('raw-declare-new-country'));
-    fireEvent.change(screen.getByLabelText('国家编码'), { target: { value: 'CL' } });
-    fireEvent.change(screen.getByLabelText('区域'), { target: { value: '拉美' } });
-    fireEvent.click(screen.getByTestId('raw-confirm-new-country'));
-    expect(onUpdateDecisions).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        newCountries: { 智利Test: { code: 'CL', name: '智利Test', region: '拉美', currency: 'CLP' } },
-      }),
-    );
-
-    // 切换至整表替换：无确认勾选时禁止入库，勾选后解锁
-    fireEvent.click(screen.getByText('整表替换'));
-    expect(onUpdateDecisions).toHaveBeenLastCalledWith(expect.objectContaining({ updateMode: 'replace' }));
-
-    rerender(
-      <AntdApp>
-        <RawPriceCleanerPanel
-          preview={{ ...preview, updateMode: 'replace', validationSummary: { update: 0, new: 4, unchanged: 0, error: 0 }, validationErrors: [] }}
-          decisions={{ updateMode: 'replace' }}
-          busy={false}
-          canEdit
-          onUpdateDecisions={onUpdateDecisions}
-          onExport={vi.fn()}
-          onCommit={onCommit}
-        />
-      </AntdApp>,
-    );
-    expect(screen.getByTestId('raw-replace-warning')).toBeTruthy();
-    const applyBtn = screen.getByTestId('raw-apply-clean') as HTMLButtonElement;
-    expect(applyBtn.disabled).toBe(true);
-    fireEvent.click(screen.getByTestId('raw-replace-confirm'));
-    expect(applyBtn.disabled).toBe(false);
-    fireEvent.click(applyBtn);
-    expect(onCommit).toHaveBeenLastCalledWith({ partial: false });
-  });
-
-  it('标准 ImportPanel 接线 onResolveCountry 与 seriesMap 重交 dryRun', async () => {
+  it('标准 ImportPanel 接线 onResolveCountry、onResolveNewConfig 与 seriesMap 重交 dryRun', async () => {
     const dry1: ImportResult = {
       dryRun: true,
       backupId: null,

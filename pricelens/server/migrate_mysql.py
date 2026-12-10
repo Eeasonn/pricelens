@@ -58,7 +58,7 @@ def _require_mysql_config(args):
 
 
 def _tables_digest(tables_dict):
-    return pack_builder.digest([tables_dict.get(t, []) for t in T.TABLES])[:12]
+    return pack_builder.digest([tables_dict.get(t, []) for t in T.ALL_STORE_TABLES])[:12]
 
 
 def _write_published_csv_layer(pub_dir, dash_tables, pub_meta):
@@ -163,6 +163,19 @@ def cmd_csv_to_mysql(args):
             rows = S.normalize_table_row_ids(t, rows)
             src_tables[t] = rows
             staged[t] = (cols, rows)
+        if os.path.exists(T.table_path(args.data_dir, T.DASHBOARD_PRICE_TABLE)):
+            d_cols, d_rows = csv_store.load_table(T.DASHBOARD_PRICE_TABLE)
+            d_rows = S.normalize_table_row_ids(T.DASHBOARD_PRICE_TABLE, d_rows)
+            src_tables[T.DASHBOARD_PRICE_TABLE] = d_rows
+            staged[T.DASHBOARD_PRICE_TABLE] = (d_cols, d_rows)
+        elif os.path.exists(T.table_path(os.path.join(args.data_dir, 'dashboard'), T.DASHBOARD_PRICE_TABLE)):
+            _, d_rows = S.CsvStorage(os.path.join(args.data_dir, 'dashboard')).load_table(T.DASHBOARD_PRICE_TABLE)
+            src_tables[T.DASHBOARD_PRICE_TABLE] = d_rows
+        elif src_tables.get('价格主表'):
+            d_rows, _ = pack_builder.pick_dashboard_price_rows(src_tables['价格主表'])
+            src_tables[T.DASHBOARD_PRICE_TABLE] = d_rows
+        else:
+            src_tables[T.DASHBOARD_PRICE_TABLE] = []
 
         src_version = _tables_digest(src_tables)
         mysql.commit_tables(staged)
@@ -223,6 +236,10 @@ def cmd_csv_to_mysql(args):
             if src_n != dst_n:
                 mismatches.append(f'{t}: CSV={src_n} vs MySQL={dst_n}')
             counts_summary.append(f'{t}={dst_n}')
+        _, dst_dash_rows = mysql.load_table(T.DASHBOARD_PRICE_TABLE)
+        if not dst_dash_rows and mysql.load_dashboard_publish_meta() is None and dst_tables.get('价格主表'):
+            dst_dash_rows, _ = pack_builder.pick_dashboard_price_rows(dst_tables['价格主表'])
+        dst_tables[T.DASHBOARD_PRICE_TABLE] = dst_dash_rows
         dst_version = _tables_digest(dst_tables)
         if mismatches:
             raise RuntimeError('导入后行数不一致：' + '；'.join(mismatches))
@@ -356,6 +373,11 @@ def cmd_status(args):
             total_rows += len(rows)
             sql_name = S.MYSQL_TABLE_MAP[t]['table']
             print(f'  {t:<12} ({sql_name:<24}) : {len(rows):>8,} 行')
+        _, dash_rows = mysql.load_table(T.DASHBOARD_PRICE_TABLE)
+        pub_meta = mysql.load_dashboard_publish_meta()
+        if not dash_rows and pub_meta is None and tbls.get('价格主表'):
+            dash_rows, _ = pack_builder.pick_dashboard_price_rows(tbls['价格主表'])
+        tbls[T.DASHBOARD_PRICE_TABLE] = dash_rows
         ver = _tables_digest(tbls)
         accts = len(mysql.load_accounts()) if mysql.has_accounts() else 0
         backups = len(mysql.list_backups())
@@ -363,7 +385,6 @@ def cmd_status(args):
         logs = len(mysql.load_clean_log())
         print(f'[status] 业务总行数={total_rows:,}  tablesVersion={ver}')
         print(f'[status] 系统表：账号={accts} · 备份快照={backups} · 访问事件={events} · 清洁日志={logs}')
-        pub_meta = mysql.load_dashboard_publish_meta()
         if pub_meta:
             print(
                 f'[status] 看板最新发布：publishVersion={pub_meta.get("publishVersion")} · '

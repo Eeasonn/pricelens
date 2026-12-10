@@ -13,8 +13,10 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.dirname(HERE)
+TOOLS_RAW_CLEANER = os.path.abspath(os.path.join(SERVER, '..', '..', 'tools', 'raw-cleaner'))
 sys.path.insert(0, HERE)
 sys.path.insert(0, SERVER)
+sys.path.insert(0, TOOLS_RAW_CLEANER)
 
 import auth  # noqa: E402
 import pack_builder  # noqa: E402
@@ -188,23 +190,11 @@ class ExtremeAuditBackendTest(TempDataTest):
                 ),
             ],
         )])
-        prev = st.preview_raw_upload(raw_xlsx, {'updateMode': 'replace', 'weekBasis': 'explicit'})
-        uk = st.save_raw_upload_bytes(raw_xlsx)
-        self.assertTrue(uk)
-        self.assertEqual(st.load_raw_upload_bytes(uk), raw_xlsx)
-        self.assertEqual(prev['errorLines'], [3])
-
-        # 动态 skipLines=[3] 导出 cleaned CSV 只包含未跳过的第 2 行，且保留采信='是'
-        exported, fname = st.export_raw_clean(
-            None,
-            {'updateMode': 'replace', 'weekBasis': 'explicit', 'cacheKey': prev['cacheKey'], 'skipLines': [3]},
-            kind='cleaned',
-            fmt='csv',
-        )
-        self.assertTrue(fname.endswith('.csv'))
-        exp_rows = list(csv.DictReader(io.StringIO(exported.decode('utf-8-sig'))))
-        self.assertEqual(len(exp_rows), 1)
-        self.assertEqual(exp_rows[0]['采信'], '是')
+        cleaned = raw_cleaner.clean_raw_upload(raw_xlsx, st.tables, {'updateMode': 'replace', 'weekBasis': 'explicit'})
+        self.assertEqual(len(cleaned['cleanedWithLine']), 2)
+        first_row = cleaned['cleanedWithLine'][0][1]
+        self.assertEqual(first_row['采信'], '是')
+        self.assertEqual(first_row['型号'], trusted_row['型号'])
 
     def test_04_dashboard_publish_dirty_low_price_guard_and_port_cookie(self):
         self.assertEqual(auth.cookie_name_for_port(None), 'pl_session')

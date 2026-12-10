@@ -102,9 +102,10 @@ DATE_COLUMNS = ('采集日期', '开始', '结束', '起始日(周一)', '结束
 # 链接列：值应当是 http(s) URL（入库校验与 xlsx 超链接读取共用这一份；「截图」列是文件名，不在此列）
 LINK_COLUMNS = {
     '价格主表': ['链接'],
+    '看板价格表': ['链接'],
     '链接运营表': ['链接'],
 }
-URL_VALIDATED_TABLES = ('价格主表', '链接运营表')
+URL_VALIDATED_TABLES = ('价格主表', '看板价格表', '链接运营表')
 
 
 def parse_number(s):
@@ -310,6 +311,12 @@ DASHBOARD_TABLES = {
     **{name: TABLES[name] for name in DASHBOARD_SHARED_TABLES},
 }
 
+# 服务端全量可管理表集合：12 张工作表 + 28 列前端展示明细表（看板价格表）
+ALL_STORE_TABLES = {
+    **TABLES,
+    DASHBOARD_PRICE_TABLE: DASHBOARD_TABLES[DASHBOARD_PRICE_TABLE],
+}
+
 
 def dashboard_unit_key_of(row):
     """洁净看板价格表的自然唯一键（周 × 国 × 产业 × 平台 × 型号 × 配置1-4 × 有效次级配置）。"""
@@ -368,8 +375,11 @@ def row_key_of(table, row):
     """行键 = 行键列值去首尾空白后的拼接（空 = 空串）。通用规则，对任何表同一口径。
     价格主表的「版本」空值按 '1'、全部表的日期列斜杠/点号写法规范成 YYYY-MM-DD 后再拼键，
     避免 2026/9/1 / 2026.9.1 与 2026-09-01 或留空版本与 '1' 绕过唯一键。
+    看板价格表按 12 列唯一业务键（含按产业收敛的次级配置）拼键，保证严格 1 组 1 价。
     校验、落盘、产品树键比较三处都用这一个函数：键列只差首尾空白的两行 = 同一行键（2026-12-04 审计 F-18 / F-23）。"""
-    key_cols = TABLES[table]['key']
+    if table == DASHBOARD_PRICE_TABLE:
+        return '\x1f'.join(dashboard_unit_key_of(row))
+    key_cols = schema_of(table)['key']
     parts = []
     for c in key_cols:
         if table == '价格主表' and c == '版本':
@@ -519,7 +529,7 @@ ROW_ID_RE = re.compile(r'^([A-Z])([0-9]{7,12})$')
 
 def next_row_id(table, rows):
     """该表现有最大号 +1，不复用。rows 里没有合法行ID 时从 1 起。"""
-    prefix = TABLES[table]['prefix']
+    prefix = ALL_STORE_TABLES[table]['prefix']
     max_n = 0
     for row in rows:
         m = ROW_ID_RE.match(row.get('行ID') or '')
@@ -530,7 +540,7 @@ def next_row_id(table, rows):
 
 def alloc_row_ids(table, rows, count):
     """连续分配 count 个行ID（不与现有冲突）。"""
-    prefix = TABLES[table]['prefix']
+    prefix = ALL_STORE_TABLES[table]['prefix']
     max_n = 0
     for row in rows:
         m = ROW_ID_RE.match(row.get('行ID') or '')
@@ -541,12 +551,12 @@ def alloc_row_ids(table, rows, count):
 
 def valid_row_id(table, row_id):
     m = ROW_ID_RE.match(row_id or '')
-    return bool(m and m.group(1) == TABLES[table]['prefix'])
+    return bool(m and m.group(1) == ALL_STORE_TABLES[table]['prefix'])
 
 
 # ---------------- 备份 ----------------
 
-def backup_tables(data_dir, table_names, reason, operator='system', row_counts=None):
+def backup_tables(data_dir, table_names, reason, operator='system', row_counts=None, current_tables=None):
     """把指定表复制进 data/backups/<时间戳>-<原因>/，写 manifest.json。返回 backupId（目录名）。"""
     ts = datetime.now().strftime('%Y%m%d-%H%M%S')
     safe_reason = re.sub(r'[\\/:*?"<>|\s]+', '-', reason)[:40] or 'backup'
@@ -568,13 +578,14 @@ def backup_tables(data_dir, table_names, reason, operator='system', row_counts=N
     manifest = {'reason': reason, 'operator': operator, 'time': datetime.now().isoformat(timespec='seconds'),
                 'tables': {}}
     for name in table_names:
-        if name not in TABLES:
+        if name not in ALL_STORE_TABLES:
             continue
         src = os.path.join(tables_dir, f'{name}.csv')
         dst = os.path.join(dest, f'{name}.csv')
         if not os.path.exists(src):
-            write_table(dst, list(TABLES[name]['columns']), [])
-            manifest['tables'][name] = 0
+            mem_rows = list((current_tables or {}).get(name) or [])
+            write_table(dst, list(schema_of(name)['columns']), mem_rows)
+            manifest['tables'][name] = int(row_counts[name]) if (row_counts is not None and name in row_counts) else len(mem_rows)
             continue
         shutil.copy2(src, dst)
         if row_counts is not None and name in row_counts:
