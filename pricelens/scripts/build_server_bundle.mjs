@@ -76,7 +76,10 @@ const serverPy = readdirSync(serverDir)
 for (const f of serverPy) copyFileSync(join(serverDir, f), join(outDir, f));
 const rawCleanerSrc = join(repoRoot, 'tools', 'raw-cleaner');
 if (existsSync(rawCleanerSrc)) {
-  cpSync(rawCleanerSrc, join(outDir, 'raw-cleaner'), { recursive: true });
+  cpSync(rawCleanerSrc, join(outDir, 'raw-cleaner'), {
+    recursive: true,
+    filter: (src) => !/(?:^|[\\/])__pycache__(?:$|[\\/])|\.pyc$/i.test(src),
+  });
 }
 cpSync(distDir, join(outDir, 'web'), { recursive: true });
 for (const assetName of readdirSync(join(outDir, 'web', 'assets'))) {
@@ -119,6 +122,11 @@ for (const t of TABLE_NAMES) {
 }
 if (emptyCreated.length) {
   console.warn(`[server-bundle] 本机缺表，已按 TABLES 列定义写入空表头：${emptyCreated.join('、')}`);
+}
+const liveDashPriceCsv = join(liveTables, '看板价格表.csv');
+if (existsSync(liveDashPriceCsv)) {
+  copyFileSync(liveDashPriceCsv, join(dataDir, 'tables', '看板价格表.csv'));
+  console.log('[server-bundle] 已保留工作层直维表：data/tables/看板价格表.csv');
 }
 
 // ---- 包内验证打包（产出 latest-pack.json 落盘副本，并提取精确表行数）----
@@ -707,7 +715,7 @@ if (!mysqlMode) {
     '%PY_CMD% -X utf8 _launcher_ui.py check_rebuild_busy 8321',
     'if errorlevel 1 (',
     '  pause',
-    '  exit /b 0',
+    '  exit /b 2',
     ')',
     '%PY_CMD% -X utf8 _launcher_ui.py rebuild_start 8321',
     '%PY_CMD% -X utf8 server.py --rebuild --also-publish',

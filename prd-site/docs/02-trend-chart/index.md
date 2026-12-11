@@ -191,13 +191,13 @@ const modeGallery = [
   { src: '/media/shots/05-chart-brand-trend.webp', alt: '品牌·趋势视图', caption: '图 2-2a · 品牌 · 趋势（统一卡头控件与底卡风格）' },
   { src: '/media/shots/06-chart-brand-placement.webp', alt: '品牌·摆位双币视图', caption: '图 2-2b · 品牌 · 摆位（纯白卡片 + 美金/本币同字号双币显示）' },
   { src: '/media/shots/07-chart-merged.webp', alt: '合并视图', caption: '图 2-2c · 合并视图（全宽画布 + 统一底卡内嵌 Offer）' },
-  { src: '/media/shots/12-chart-platform-compare.webp', alt: '多平台对比视图', caption: '图 2-2d · 多平台对比（从 ⋮ 进入单机跨平台比价）' },
+  { src: '/media/shots/12-chart-platform-compare.webp', alt: '多平台对比视图', caption: '图 2-2d · 多平台对比（从「⚙ 设置」进入单机跨平台比价）' },
 ];
 
 const popoverGallery = [
   { src: '/media/shots/08-chart-gear-popover.webp', alt: '齿轮设置弹层', caption: '图 2-3a · ⚙ 图表显示设置（拉齐 / Y 限位 / 高度 / 档位）' },
   { src: '/media/shots/10-chart-legend-popover.webp', alt: '图例隔离弹层', caption: '图 2-3b · 图例弹层（单线隔离 / 勾选显隐 / 全部恢复）' },
-  { src: '/media/shots/09-chart-more-popover.webp', alt: '更多显示选项弹层', caption: '图 2-3c · ⋮ 更多显示选项（多平台 / 价格线 / 促销权益 / 时点 / 销量）' },
+  { src: '/media/shots/09-chart-more-popover.webp', alt: '更多显示选项弹层', caption: '图 2-3c · ⚙ 设置（已合并原更多显示选项：多平台 / 价格线 / 促销权益 / 时点 / 销量）' },
 ];
 
 const rulerGallery = [

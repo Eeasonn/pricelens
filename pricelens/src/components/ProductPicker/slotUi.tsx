@@ -54,8 +54,6 @@ export function SlotUiProvider({ children }: { children: ReactNode }) {
     setLiveMergeView(mergeView && state.viewMode === 'compare');
   }, [mergeView, state.viewMode]);
 
-  useEffect(() => () => setLiveMergeView(false), []);
-
   useEffect(() => {
     if (targetGroupId && state.mains.some((card) => card.id === targetGroupId)) return;
     setTargetGroupId(firstId);

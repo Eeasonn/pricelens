@@ -121,28 +121,28 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
 
   const configVersion = useConfigVersion();
   const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), [configVersion]);
+  const coRef = useRef(co);
+  coRef.current = co;
   const reqIdRef = useRef(0);
 
-  const sortRules = useCallback(
-    (list: BrandOrderRule[]) =>
-      [...list].sort((a, b) => {
-        const ca = a.countryCode ? co.get(a.countryCode) ?? 1e9 : -1;
-        const cb = b.countryCode ? co.get(b.countryCode) ?? 1e9 : -1;
-        if (ca !== cb) return ca - cb;
-        const ia = ADMIN_INDUSTRIES.indexOf(a.industry);
-        const ib = ADMIN_INDUSTRIES.indexOf(b.industry);
-        return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib) || a.key.localeCompare(b.key);
-      }),
-    [co],
-  );
+  const sortRulesWith = (list: BrandOrderRule[], orderMap: Map<string, number>): BrandOrderRule[] =>
+    [...list].sort((a, b) => {
+      const ca = a.countryCode ? orderMap.get(a.countryCode) ?? 1e9 : -1;
+      const cb = b.countryCode ? orderMap.get(b.countryCode) ?? 1e9 : -1;
+      if (ca !== cb) return ca - cb;
+      const ia = ADMIN_INDUSTRIES.indexOf(a.industry);
+      const ib = ADMIN_INDUSTRIES.indexOf(b.industry);
+      return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib) || a.key.localeCompare(b.key);
+    });
 
-  const groupRowsToRules = useCallback(
-    (rows: TableRow[]): BrandOrderRule[] => {
+  const sortRules = useCallback((list: BrandOrderRule[]) => sortRulesWith(list, co), [co]);
+
+  const groupRowsToRules = useCallback((rows: TableRow[]): BrandOrderRule[] => {
       const hasLegacyOnly =
         rows.length > 0 &&
         rows.every((r) => (r['品牌顺序'] ?? '').trim() !== '' && (r['品牌'] ?? '').trim() === '');
       if (hasLegacyOnly) {
-        return sortRules(
+        return sortRulesWith(
           rows.map((r, i) => {
             const cc = (r['国家编码'] ?? '').trim();
             const ind = (r['产业'] ?? '').trim() || DEFAULT_ADMIN_INDUSTRY;
@@ -155,6 +155,7 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
               sourceRows: [r],
             };
           }),
+          coRef.current,
         );
       }
 
@@ -197,10 +198,8 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
           sourceRows: sorted,
         });
       }
-      return sortRules(out);
-    },
-    [sortRules],
-  );
+      return sortRulesWith(out, coRef.current);
+  }, []);
 
   const load = useCallback(async () => {
     const seq = ++reqIdRef.current;

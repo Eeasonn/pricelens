@@ -6,6 +6,7 @@
 import { useMemo, type CSSProperties, type KeyboardEvent } from 'react';
 import { AutoComplete, Button, Input, Select } from 'antd';
 import { dimProduct, dimRegion } from '../../data';
+import { useConfigVersion } from '../../state/benchmark';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import { brandLabelOf } from '../../dataModel/displayName';
 import type { TableRow } from '../../data/adminApi';
@@ -412,14 +413,15 @@ export function CanonicalModelSelect({
   onPressEnter,
   onKeyDown,
 }: CanonicalModelSelectProps) {
-  const options = useMemo(
-    () => canonicalProductOptions({ industry, brand, treeRows }),
-    [industry, brand, treeRows],
-  );
-  const similar = useMemo(
-    () => (inlineHint ? findSimilarModels(value, { industry, brand, treeRows }) : []),
-    [inlineHint, value, industry, brand, treeRows],
-  );
+  const configVersion = useConfigVersion();
+  const options = useMemo(() => {
+    void configVersion;
+    return canonicalProductOptions({ industry, brand, treeRows });
+  }, [industry, brand, treeRows, configVersion]);
+  const similar = useMemo(() => {
+    void configVersion;
+    return inlineHint ? findSimilarModels(value, { industry, brand, treeRows }) : [];
+  }, [inlineHint, value, industry, brand, treeRows, configVersion]);
   const topHit = similar[0] ?? null;
   const byValue = useMemo(() => new Map(options.map((o) => [o.value, o])), [options]);
 
@@ -536,7 +538,11 @@ export function CanonicalCountrySelect({
   allowClear = true,
   style,
 }: CanonicalCountrySelectProps) {
-  const options = useMemo(() => canonicalCountryOptions(), []);
+  const configVersion = useConfigVersion();
+  const options = useMemo(() => {
+    void configVersion;
+    return canonicalCountryOptions();
+  }, [configVersion]);
   return (
     <Select
       size="small"

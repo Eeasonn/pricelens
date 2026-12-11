@@ -224,8 +224,9 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
   /** 最近一次读到的表（保存前比对「哪个国家的编码被改了」） */
   const baseRef = useRef<TableRow[]>([]);
 
-  /** 跨全库 7 张引用表查询某国家编码的关联行数（删除国家 / 改编码前完整披露影响范围） */
+  /** 跨全库 8 张引用表查询某国家编码的关联行数（删除国家 / 改编码前完整披露影响范围） */
   const COUNTRY_REF_TABLES: readonly { table: AdminTable; col: string }[] = [
+    { table: '看板价格表', col: '国家编码' },
     { table: '价格主表', col: '国家编码' },
     { table: '对标表', col: '国家' },
     { table: '销量表', col: '国家' },

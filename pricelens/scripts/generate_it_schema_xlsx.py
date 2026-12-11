@@ -121,29 +121,7 @@ TABLE_ORDER = [
 
 
 def _build_ddl(table_zh: str) -> str:
-    spec = S.MYSQL_DASHBOARD_TABLE_MAP[table_zh]
-    tname = spec['table']
-    col_lines = [
-        '  `row_order` BIGINT NOT NULL,',
-        '  `row_id` VARCHAR(32) NOT NULL,',
-    ]
-    for _zh, sql_col, sql_type in spec['columns']:
-        if sql_col == 'row_id':
-            continue
-        col_lines.append(f'  `{sql_col}` {sql_type} NULL,')
-    if spec.get('has_unit_key'):
-        col_lines.append('  `unit_key` CHAR(40) NOT NULL COMMENT \'12列自然唯一键SHA1，保障看板层1组1价\',')
-    col_lines.append('  PRIMARY KEY (`row_id`),')
-    for idx in spec.get('indexes', []):
-        col_lines.append(f'  {idx},')
-    col_lines[-1] = col_lines[-1].rstrip(',')
-    body = '\n'.join(col_lines)
-    return (
-        f'CREATE TABLE IF NOT EXISTS `{tname}` (\n'
-        f'{body}\n'
-        f') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci '
-        f'COMMENT=\'PriceAgent 1.0 看板洁净层 · {table_zh}\';'
-    )
+    return S._dashboard_table_ddl(table_zh)
 
 
 def generate_xlsx(out_path: str) -> None:
@@ -182,7 +160,7 @@ def generate_xlsx(out_path: str) -> None:
         ('核心口径 3 · 中国区京东支持', '区域枚举含「中国区」；CN 自动映射为 国家名=中国、区域=中国区、币种=CNY（自动归一 RMB/人民币/¥）、默认平台=京东。'),
         ('核心口径 4 · 穿戴与平板筛选层级', '原始 color_size 仅拆解到 配置1~4 / 网络制式 / 材质；看板前端：平板末层=配置1~4（如 12+512GB / 柔光屏）、次级=网络制式（WiFi/蜂窝）；穿戴末层自动拼入网络制式（如 46mm / LTE、40mm / 蓝牙）、次级仅保留材质。'),
         ('核心口径 5 · 工作层与发布层解耦', '上游数据清洗工具工作层（12 张工作表）临时保留 颜色 / 店铺 / 采集日期，唯一用途是在同周多候选中识别明显环比异常并批量采信最可信价格；发布到看板层后自动收敛为 10 张洁净表。'),
-        ('MySQL 发布元数据表', 'pl_dashboard_meta（meta_key, meta_value, updated_at）记录 publish_manifest（发布版本号、发布时间、行数校验），供看板服务热感知刷新。'),
+        ('MySQL 发布元数据表', 'pl_dashboard_publish_meta（id, publish_version, published_at, operator, work_tables_version, dashboard_tables_version, stats_json）记录最新发布版本号、发布时间、操作人与行数校验摘要，供看板服务热感知刷新。'),
     ]
     for r_idx, (k, v) in enumerate(summary_rows, start=1):
         c1 = ws0.cell(r_idx, 1, k)
@@ -279,7 +257,7 @@ def generate_xlsx(out_path: str) -> None:
 
         if mysql_spec.get('has_unit_key'):
             r = len(meta['columns']) + 3
-            vals = ['技术列', '（数据库技术列）', 'unit_key', 'CHAR(40)', 'UNIQUE KEY', '12 列自然唯一键的 SHA-1 指纹，从数据库层强制保证看板 1 组 1 价']
+            vals = ['技术列', '（数据库技术列）', 'unit_key', 'CHAR(64)', 'UNIQUE KEY', '12 列自然唯一键的 SHA-256 指纹，从数据库层强制保证看板 1 组 1 价']
             for ci, val in enumerate(vals, start=1):
                 c = ws.cell(r, ci, val)
                 c.font = font_code if ci in (3, 4) else font_td
@@ -315,17 +293,9 @@ def generate_xlsx(out_path: str) -> None:
         ws_ddl.row_dimensions[r].height = max(48, (ddl.count('\n') + 1) * 14)
         r += 1
 
-    meta_ddl = (
-        'CREATE TABLE IF NOT EXISTS `pl_dashboard_meta` (\n'
-        '  `meta_key` VARCHAR(64) NOT NULL,\n'
-        '  `meta_value` LONGTEXT NULL,\n'
-        '  `updated_at` VARCHAR(32) NOT NULL,\n'
-        '  PRIMARY KEY (`meta_key`)\n'
-        ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci '
-        'COMMENT=\'PriceAgent 1.0 看板发布元数据（版本号与发布时间）\';'
-    )
+    meta_ddl = S.DASHBOARD_META_DDL
     ws_ddl.cell(r, 1, '发布元数据（系统表）').font = font_td_bold
-    ws_ddl.cell(r, 2, 'pl_dashboard_meta').font = font_code
+    ws_ddl.cell(r, 2, 'pl_dashboard_publish_meta').font = font_code
     ws_ddl.cell(r, 3, meta_ddl).font = font_code
     for ci in (1, 2, 3):
         ws_ddl.cell(r, ci).alignment = align_l

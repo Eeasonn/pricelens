@@ -4,7 +4,7 @@
 //   或「国家产业默认呈现 / 对标表引用了价格数据中不存在的型号（unresolved）」时才展示，全洁净时零占地；
 // · 支持一键下载 rejects CSV、一键清理失效配置行（自动备份并实时刷新看板），或一键跳转「产品覆盖」补树。
 // ============================================================
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { App, Button, Popconfirm } from 'antd';
 import { DeleteOutlined, DownloadOutlined, DownOutlined, RightOutlined, WarningOutlined } from '@ant-design/icons';
 import {
@@ -12,6 +12,7 @@ import {
   cleanupUnresolved,
   downloadExport,
   fetchDataHealth,
+  refreshNote,
   refreshPack,
   rejectsDownloadUrl,
   type DataHealthResult,
@@ -33,11 +34,14 @@ export default function DataHealthBanner({
   const [health, setHealth] = useState<DataHealthResult | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [cleaning, setCleaning] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
 
   const load = useCallback(async () => {
     if (!isServiceMode()) return;
+    const seq = ++reqSeqRef.current;
     try {
       const res = await fetchDataHealth();
+      if (seq !== reqSeqRef.current) return;
       setHealth(res);
     } catch {
       // 无权限或离线时静默不干扰日常操作
@@ -47,6 +51,13 @@ export default function DataHealthBanner({
   useEffect(() => {
     void load();
   }, [load, configVersion]);
+
+  useEffect(
+    () => () => {
+      reqSeqRef.current += 1;
+    },
+    [],
+  );
 
   if (!health) return null;
   const rejN = health.rejectsCount || 0;
@@ -59,8 +70,10 @@ export default function DataHealthBanner({
     setCleaning(table);
     try {
       const res = await cleanupUnresolved(table);
-      await refreshPack();
-      message.success(`已清理 ${table} ${formatInt(res.deleted)} 条失效配置（已自动备份）`);
+      const refreshed = await refreshPack();
+      const msg = `已清理 ${table} ${formatInt(res.deleted)} 条失效配置（已自动备份）${refreshNote(refreshed)}`;
+      if (refreshed.ok) message.success(msg);
+      else message.warning(msg);
       await load();
     } catch (e) {
       message.error(apiErrorText(e));

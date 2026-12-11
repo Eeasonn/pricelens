@@ -26,7 +26,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { App, Dropdown, Form, Input, Modal, Tooltip, type MenuProps } from 'antd';
 import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined, CloudUploadOutlined, CompassOutlined } from '@ant-design/icons';
-import { usePage, type Page } from '../state/PageContext';
+import { confirmLeave, usePage, type Page } from '../state/PageContext';
 import { hasAdminSurface, isDataToolOnly } from '../appSurface';
 import DataHelpModal from './DataHelpModal';
 import { openOnboardingTour } from './OnboardingTour';
@@ -409,7 +409,10 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
                   icon: <LogoutOutlined style={{ fontSize: 12 }} />,
                   danger: !session.guest,
                   label: session.guest ? '切换管理员登录' : '退出登录',
-                  onClick: () => void logout(),
+                  onClick: () => {
+                    if (!confirmLeave()) return;
+                    void logout();
+                  },
                 },
               ] as MenuProps['items'],
             }}

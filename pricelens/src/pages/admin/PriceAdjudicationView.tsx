@@ -21,7 +21,6 @@ import {
   fetchAllRows,
   fetchSmoothAdoptPreview,
   ignoreIssuesBatch,
-  refreshNote,
   refreshPack,
   writeRows,
   type AdjudicationCandidate,
@@ -290,6 +289,9 @@ function CandidateHistoryChart({
   );
 }
 
+const rawRefreshNote = (r: { ok: boolean }): string =>
+  r.ok ? '；已写入 Raw 清洗区（发布/确认清洗写入展示明细后生效）' : '；已写入 Raw 清洗区（草稿预览刷新失败，请稍后刷新页面）';
+
 interface UndoRecord {
   groupId: string;
   groupIds?: string[];
@@ -411,8 +413,8 @@ function BatchPriceEditModal({
         ...(r.newRrpStr != null ? { 平台划线价: r.newRrpStr } : {}),
       }));
       await writeRows('价格主表', upserts, [], `裁决台批量改价-${upserts.length}行`, { patch: true });
-      const refreshed = await refreshPack();
-      message.success(`已批量更新 ${upserts.length} 行价格${refreshNote(refreshed)}`);
+      const refreshed = await refreshPack('draft');
+      message.success(`已批量更新 ${upserts.length} 行价格${rawRefreshNote(refreshed)}`);
       onSaved();
     } catch (e) {
       message.error(apiErrorText(e));
@@ -721,6 +723,7 @@ export default function PriceAdjudicationView({
 
   const queueReqRef = useRef(0);
   const detailReqRef = useRef(0);
+  const smoothPreviewSeqRef = useRef(0);
   const onStatsReadyRef = useRef(onStatsReady);
   onStatsReadyRef.current = onStatsReady;
 
@@ -852,7 +855,10 @@ export default function PriceAdjudicationView({
     void loadDetail(selectedId);
   }, [selectedId, loadDetail, reloadToken]);
 
-  useEffect(() => () => window.clearTimeout(undoTimerRef.current), []);
+  useEffect(() => () => {
+    window.clearTimeout(undoTimerRef.current);
+    smoothPreviewSeqRef.current += 1;
+  }, []);
 
   const showUndoToast = (rec: UndoRecord): void => {
     window.clearTimeout(undoTimerRef.current);
@@ -871,7 +877,7 @@ export default function PriceAdjudicationView({
     try {
       if (selectedCand.trusted) {
         await writeRows('价格主表', [{ 行ID: selectedCand.rowId, 采信: '' }], [], `取消采信-${selectedCand.rowId}`, { patch: true });
-        const refreshed = await refreshPack();
+        const refreshed = await refreshPack('draft');
         setSessionDone((prev) => {
           const next = new Set(prev);
           next.delete(gid);
@@ -882,7 +888,7 @@ export default function PriceAdjudicationView({
             it.id === gid ? { ...it, hasAdopted: false, adoptedRowId: '', pickedRowId: it.rulePickedRowId } : it,
           ),
         );
-        message.success(`已取消采信${refreshNote(refreshed)}`);
+        message.success(`已取消采信${rawRefreshNote(refreshed)}`);
         await loadDetail(gid);
         onMutated();
       } else {
@@ -890,14 +896,14 @@ export default function PriceAdjudicationView({
           .filter((c) => c.rowId !== selectedCand.rowId && c.trusted)
           .map((c) => ({ 行ID: c.rowId, 采信: '' }));
         await writeRows('价格主表', [{ 行ID: selectedCand.rowId, 采信: '是' }, ...cleared], [], `采信-${selectedCand.rowId}`, { patch: true });
-        const refreshed = await refreshPack();
+        const refreshed = await refreshPack('draft');
 
         // 仅保存受影响行的原采信态供即时撤销（局部补丁）
         const restoreRows = prevRowsSnapshot
           .filter((r) => r['行ID'] === selectedCand.rowId || cleared.some((c) => c['行ID'] === r['行ID']))
           .map((r) => ({ 行ID: r['行ID'], 采信: r['采信'] ?? '' }));
         const priceTxt = fmtLocalInt(selectedCand.price, detail.group.currency);
-        const toastLabel = `已采信 ${shortWeek(detail.group.week)} · ${candDisplayLabel(selectedCand)} · ${priceTxt}${refreshed.ok ? '，前台取价已刷新' : '（图表刷新失败）'}`;
+        const toastLabel = `已采信 ${shortWeek(detail.group.week)} · ${candDisplayLabel(selectedCand)} · ${priceTxt}${refreshed.ok ? '，已写入 Raw 清洗区（发布/确认清洗写入展示明细后生效）' : '（草稿预览刷新失败）'}`;
         showUndoToast({ groupId: gid, label: toastLabel, restoreRows });
 
         setSessionDone((prev) => new Set(prev).add(gid));
@@ -934,37 +940,42 @@ export default function PriceAdjudicationView({
     setBusy(true);
     try {
       await writeRows('价格主表', rec.restoreRows, [], `撤销采信-${rec.groupId}`, { patch: true });
-      const refreshed = await refreshPack();
+      const refreshed = await refreshPack('draft');
       detailCacheRef.current.clear();
-      const restoredAdopted = rec.restoreRows.find((r) => (r['采信'] || '').trim() === '是');
       const undoGroupSet = new Set(rec.groupIds?.length ? rec.groupIds : [rec.groupId]);
+      const isMultiGroupUndo = undoGroupSet.size > 1;
       setSessionDone((prev) => {
         const next = new Set(prev);
         for (const gid of undoGroupSet) next.delete(gid);
         return next;
       });
-      setItems((prev) =>
-        prev.map((it) =>
-          it.id === rec.groupId
-            ? {
-                ...it,
-                hasAdopted: Boolean(restoredAdopted),
-                adoptedRowId: restoredAdopted?.['行ID'] ?? '',
-                pickedRowId: restoredAdopted?.['行ID'] ?? it.rulePickedRowId,
-              }
-            : it,
-        ),
-      );
+      if (!isMultiGroupUndo) {
+        const restoredAdopted = rec.restoreRows.find((r) => (r['采信'] || '').trim() === '是');
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === rec.groupId
+              ? {
+                  ...it,
+                  hasAdopted: Boolean(restoredAdopted),
+                  adoptedRowId: restoredAdopted?.['行ID'] ?? '',
+                  pickedRowId: restoredAdopted?.['行ID'] ?? it.rulePickedRowId,
+                }
+              : it,
+          ),
+        );
+      } else {
+        void loadQueue(0, false, Math.max(QUEUE_PAGE_SIZE, loadedCountRef.current));
+      }
       setSelectedId(rec.groupId);
       await loadDetail(rec.groupId);
-      message.success(`已撤销采信${refreshNote(refreshed)}`);
+      message.success(`已撤销采信${rawRefreshNote(refreshed)}`);
       onMutated();
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
       setBusy(false);
     }
-  }, [undoToast, busy, loadDetail, onMutated, message]);
+  }, [undoToast, busy, loadDetail, loadQueue, onMutated, message]);
 
   const toggleGroupCheck = useCallback((groupId: string, checked: boolean): void => {
     setSelectedGroupIds((prev) => {
@@ -1021,12 +1032,12 @@ export default function PriceAdjudicationView({
     try {
       const res = await batchSwitchNormalCandidates(ids);
       if (res.switched > 0) {
-        const refreshed = await refreshPack();
+        const refreshed = await refreshPack('draft');
         if (res.restoreRows?.length) {
           showUndoToast({
             groupId: res.switchedGroupIds?.[0] ?? ids[0],
             groupIds: res.switchedGroupIds ?? ids,
-            label: `已切至正常候选 ${res.switched} 组${refreshed.ok ? '，前台取价已刷新' : ''}`,
+            label: `已切至正常候选 ${res.switched} 组${refreshed.ok ? '，已写入 Raw 清洗区（发布/确认清洗写入展示明细后生效）' : ''}`,
             restoreRows: res.restoreRows,
           });
         }
@@ -1035,7 +1046,7 @@ export default function PriceAdjudicationView({
         detailCacheRef.current.clear();
         const skipCount = (res.noNormalCandidate ?? 0) + (res.alreadyNormal ?? 0);
         message.success(
-          `已将 ${res.switched} 组切换为正常候选${skipCount > 0 ? `（已跳过 ${skipCount} 组无替代正常候选）` : ''}${refreshNote(refreshed)}`,
+          `已将 ${res.switched} 组切换为正常候选${skipCount > 0 ? `（已跳过 ${skipCount} 组无替代正常候选）` : ''}${rawRefreshNote(refreshed)}`,
         );
         onMutated();
       } else {
@@ -1054,12 +1065,12 @@ export default function PriceAdjudicationView({
     try {
       const res = await batchAdoptCandidates(selectedIdList, strategy);
       if (res.adopted > 0) {
-        const refreshed = await refreshPack();
+        const refreshed = await refreshPack('draft');
         if (res.restoreRows?.length) {
           showUndoToast({
             groupId: res.adoptedGroupIds?.[0] ?? selectedIdList[0],
             groupIds: res.adoptedGroupIds ?? selectedIdList,
-            label: `已按策略批量采信 ${res.adopted} 组${res.switchedNormal > 0 ? `（含切正常候选 ${res.switchedNormal} 组）` : ''}${refreshed.ok ? '，前台取价已刷新' : ''}`,
+            label: `已按策略批量采信 ${res.adopted} 组${res.switchedNormal > 0 ? `（含切正常候选 ${res.switchedNormal} 组）` : ''}${refreshed.ok ? '，已写入 Raw 清洗区（发布/确认清洗写入展示明细后生效）' : ''}`,
             restoreRows: res.restoreRows,
           });
         }
@@ -1068,7 +1079,7 @@ export default function PriceAdjudicationView({
         detailCacheRef.current.clear();
         const skippedNote = res.alreadyAdopted > 0 ? `（另有 ${res.alreadyAdopted} 组已采信目标候选）` : '';
         message.success(
-          `已批量采信 ${res.adopted} 组${res.switchedNormal > 0 ? `，其中 ${res.switchedNormal} 组切至正常候选消除异常` : ''}${skippedNote}${refreshNote(refreshed)}`,
+          `已批量采信 ${res.adopted} 组${res.switchedNormal > 0 ? `，其中 ${res.switchedNormal} 组切至正常候选消除异常` : ''}${skippedNote}${rawRefreshNote(refreshed)}`,
         );
         onMutated();
       } else {
@@ -1083,6 +1094,7 @@ export default function PriceAdjudicationView({
 
   const openSmoothPreview = useCallback(async (): Promise<void> => {
     if (!canEdit || batchBusy) return;
+    const seq = ++smoothPreviewSeqRef.current;
     setSmoothModalOpen(true);
     setSmoothLoading(true);
     setSmoothError(null);
@@ -1097,11 +1109,13 @@ export default function PriceAdjudicationView({
         q: filters.q,
         limit: 120,
       });
+      if (seq !== smoothPreviewSeqRef.current) return;
       setSmoothPreview(res);
     } catch (e) {
+      if (seq !== smoothPreviewSeqRef.current) return;
       setSmoothError(apiErrorText(e));
     } finally {
-      setSmoothLoading(false);
+      if (seq === smoothPreviewSeqRef.current) setSmoothLoading(false);
     }
   }, [canEdit, batchBusy, filters.国家编码, filters.产业, filters.品牌, filters.型号, filters.平台, filters.q]);
 
@@ -1110,22 +1124,23 @@ export default function PriceAdjudicationView({
     setBatchBusy('smooth-auto');
     try {
       const res = await batchAdoptCandidates(smoothPreview.groupIds, 'smooth_coherent');
+      smoothPreviewSeqRef.current += 1;
       setSmoothModalOpen(false);
       setSmoothPreview(null);
       if (res.adopted > 0) {
-        const refreshed = await refreshPack();
+        const refreshed = await refreshPack('draft');
         if (res.restoreRows?.length) {
           showUndoToast({
             groupId: res.adoptedGroupIds?.[0] ?? smoothPreview.groupIds[0],
             groupIds: res.adoptedGroupIds ?? smoothPreview.groupIds,
-            label: `已按「最平滑 + 颜色连贯」批量采信 ${res.adopted} 组${refreshed.ok ? '，前台取价已刷新' : ''}`,
+            label: `已按「最平滑 + 颜色连贯」批量采信 ${res.adopted} 组${refreshed.ok ? '，已写入 Raw 清洗区（发布/确认清洗写入展示明细后生效）' : ''}`,
             restoreRows: res.restoreRows,
           });
         }
         setSessionDone((prev) => new Set([...prev, ...(res.adoptedGroupIds ?? [])]));
         setSelectedGroupIds(new Set());
         detailCacheRef.current.clear();
-        message.success(`已按最平滑 + 颜色连贯批量采信 ${res.adopted} 组${refreshNote(refreshed)}`);
+        message.success(`已按最平滑 + 颜色连贯批量采信 ${res.adopted} 组${rawRefreshNote(refreshed)}`);
         onMutated();
       } else {
         message.info('当前范围内所有多候选组已处于最平滑轨道');
@@ -1166,11 +1181,11 @@ export default function PriceAdjudicationView({
         return;
       }
       await writeRows('价格主表', upserts, [], `批量采信规则价-${adoptedIds.size}组`, { patch: true });
-      const refreshed = await refreshPack();
+      const refreshed = await refreshPack('draft');
       setSessionDone((prev) => new Set([...prev, ...adoptedIds]));
       setSelectedGroupIds(new Set());
       detailCacheRef.current.clear();
-      message.success(`已批量采信 ${adoptedIds.size} 组规则价${refreshNote(refreshed)}`);
+      message.success(`已批量采信 ${adoptedIds.size} 组规则价${rawRefreshNote(refreshed)}`);
       onMutated();
     } catch (e) {
       message.error(apiErrorText(e));
@@ -1301,11 +1316,11 @@ export default function PriceAdjudicationView({
     setBatchBusy('delete');
     try {
       const out = await writeRows('价格主表', [], batchDeleteRowIds, `批量删异常周-${batchDeleteDetails.length}组`);
-      const refreshed = await refreshPack();
+      const refreshed = await refreshPack('draft');
       setBatchDeleteDetails(null);
       setSelectedGroupIds(new Set());
       detailCacheRef.current.clear();
-      message.success(`已删除 ${out.deleted ?? batchDeleteRowIds.length} 条候选行${refreshNote(refreshed)}`);
+      message.success(`已删除 ${out.deleted ?? batchDeleteRowIds.length} 条候选行${rawRefreshNote(refreshed)}`);
       onMutated();
     } catch (e) {
       message.error(apiErrorText(e));
@@ -2137,7 +2152,11 @@ export default function PriceAdjudicationView({
         title="一键最平滑 + 颜色连贯自动采信（预览）"
         open={smoothModalOpen}
         width={900}
-        onCancel={() => !batchBusy && setSmoothModalOpen(false)}
+        onCancel={() => {
+          if (batchBusy) return;
+          smoothPreviewSeqRef.current += 1;
+          setSmoothModalOpen(false);
+        }}
         okText={
           smoothPreview && smoothPreview.willChangeCount > 0
             ? `确认采信全部 ${formatInt(smoothPreview.willChangeCount)} 组`

@@ -13,7 +13,6 @@ import { LockOutlined, UnlockOutlined } from '@ant-design/icons';
 import {
   color,
   font,
-  fontSize,
   radius,
   selectAccent,
   selectAccentFaint,
@@ -271,6 +270,3 @@ export function RangeDetachPill(props: {
     </Tooltip>
   );
 }
-
-export const UNIFIED_SYNC_FONT_SIZE = fontSize.caption;
-export const UNIFIED_SYNC_ACCENT = selectAccent;

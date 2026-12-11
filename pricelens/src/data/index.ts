@@ -530,9 +530,7 @@ export function applyDataPack(pack: unknown): { ok: true; counts: DataPackMeta['
     replaceInPlace(dimPromo, dims.promo);
     replaceInPlace(dimBenchmark, dims.benchmark);
     replaceInPlace(dimBrandOrder, Array.isArray(dims.brandOrder) ? dims.brandOrder : []);
-    if (Array.isArray(dims.defaultPresentation)) {
-      replaceInPlace(dimDefaultPresentation, dims.defaultPresentation);
-    }
+    replaceInPlace(dimDefaultPresentation, Array.isArray(dims.defaultPresentation) ? dims.defaultPresentation : []);
     // tier = 对象（ladders/labels），按键在位替换；不走 Object.assign（会命中 __proto__ setter）
     if (dims.tier !== dimTier) {
       const nextTier = dims.tier as unknown as Record<string, unknown>;

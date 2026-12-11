@@ -19,10 +19,10 @@ const loginSpots = [
     label: '以访客身份直接访问（免密直通）',
     category: '登录门 · 访客直通',
     action: '无需输入账号密码，直接点击底部「以访客身份直接访问」按钮',
-    immediate: '写入访客只读浏览态并立即加载正式发布层看板数据（GET /api/pack 对访客开放），零门槛查看全部 6 产业价格走势与明细导出',
+    immediate: '调用 POST /api/auth/guest 签发 12 小时端口隔离 HttpOnly 访客会话 Cookie（pl_session_<port>）并持久化本地会话元信息，随后凭有效会话 Cookie 加载正式发布层看板数据（GET /api/pack 需携带有效访客或管理员会话 Cookie），零门槛查看全部 6 产业价格走势与明细导出',
     ripple: '隐藏「数据管理」「发布到看板」「纠错模式」与「去处理」，顶栏右侧变为「管理员登录」按钮方便随时升级权限',
-    persist: '浏览器 sessionStorage（关闭标签页重新弹出选择）',
-    edge: '访客态若手工访问 ?p=config，路由守卫立即拦截回落看板并提示需管理员登录；后端所有写接口仍保持 401/403 硬保护',
+    persist: '服务端 12h HttpOnly Cookie（pl_session_<port>）+ localStorage（LPL3.auth.session）',
+    edge: '访客态若手工访问 ?p=config，页面展示无权访问提示卡并提供「管理员登录」与「返回看板」按钮；后端所有管理与写接口对访客会话严格返回 403 硬保护',
   },
 ];
 

@@ -154,18 +154,40 @@ class _Reader:
     def __init__(self, data):
         if isinstance(data, (bytes, bytearray, memoryview)) and bytes(data[:4]) == OLE2_XLS_MAGIC:
             raise XlsxError('不支持旧版 .xls 二进制格式：请先用 Excel / WPS 另存为 .xlsx 或 .csv 后重新上传')
+        self.zf = None
         try:
             self.zf = zipfile.ZipFile(io.BytesIO(data))
             infos = self.zf.infolist()
         except Exception as e:  # 任何打不开的情况对用户都是同一句话
+            self.close()
             raise XlsxError('不是有效的 xlsx 文件（打不开这个 zip 包）：请用 Excel / WPS 另存为 .xlsx 后重新上传') from e
-        for info in infos:
-            if info.flag_bits & 0x1:
-                raise XlsxError('xlsx 里有加密的内容，无法读取：请另存为不带密码的文件后重新上传')
-        if len(infos) > MAX_ENTRIES:
-            raise XlsxError('不是有效的 xlsx 文件（包内部件数量异常）')
+        try:
+            for info in infos:
+                if info.flag_bits & 0x1:
+                    raise XlsxError('xlsx 里有加密的内容，无法读取：请另存为不带密码的文件后重新上传')
+            if len(infos) > MAX_ENTRIES:
+                raise XlsxError('不是有效的 xlsx 文件（包内部件数量异常）')
+        except BaseException:
+            self.close()
+            raise
         self.limit = max_unpacked_bytes()
         self.left = self.limit
+
+    def close(self):
+        zf = getattr(self, 'zf', None)
+        if zf is not None:
+            self.zf = None
+            try:
+                zf.close()
+            except Exception:
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
 
     @contextlib.contextmanager
     def part(self, name):
@@ -472,12 +494,12 @@ def _resolve_sheet_targets(rd, wb):
 
 def list_xlsx_sheets(data):
     """xlsx 字节 → [(sheet_name, part_path), ...]。"""
-    rd = _Reader(data)
-    wb = rd.xml('xl/workbook.xml')
-    if wb is None:
-        raise XlsxError('不是有效的 xlsx 文件（里面没有工作表）：可能是 docx 等文件改了扩展名，'
-                        '请用 Excel / WPS 另存为 .xlsx 后重新上传')
-    return _resolve_sheet_targets(rd, wb)
+    with _Reader(data) as rd:
+        wb = rd.xml('xl/workbook.xml')
+        if wb is None:
+            raise XlsxError('不是有效的 xlsx 文件（里面没有工作表）：可能是 docx 等文件改了扩展名，'
+                            '请用 Excel / WPS 另存为 .xlsx 后重新上传')
+        return _resolve_sheet_targets(rd, wb)
 
 
 def read_xlsx_rows(data, sheet_name=None):
@@ -486,26 +508,26 @@ def read_xlsx_rows(data, sheet_name=None):
     columns = 表头（已 strip，尾部空列已去掉）；line = Excel 里的真实行号（表头 = 1，空行照样占号）；
     row = {列名: 文本}；hrefs = {行号: {列名: 超链接目标}}（F-31）。
     读不了 / 超限 → XlsxError（ValueError 的子类）。"""
-    rd = _Reader(data)
-    wb = rd.xml('xl/workbook.xml')
-    if wb is None:
-        raise XlsxError('不是有效的 xlsx 文件（里面没有工作表）：可能是 docx 等文件改了扩展名，'
-                        '请用 Excel / WPS 另存为 .xlsx 后重新上传')
-    sheets = _resolve_sheet_targets(rd, wb)
-    if not sheets:
-        return [], [], {}
-    if sheet_name is not None:
-        hit = next((t for nm, t in sheets if nm == sheet_name), None)
-        if hit is None:
-            raise XlsxError(f'xlsx 里找不到工作表「{sheet_name}」')
-        target = hit
-    else:
-        target = sheets[0][1]
-    wb_pr = wb.find(f'.//{_WORKBOOK_PR}')
-    use_1904 = wb_pr is not None and (wb_pr.get('date1904') or '').strip().lower() in ('1', 'true')
-    serial_epoch = date(1904, 1, 1) if use_1904 else date(1899, 12, 30)
-    shared = rd.shared_strings()
-    grid, href_cells = rd.sheet(target, shared, rd.sheet_rels(target))
+    with _Reader(data) as rd:
+        wb = rd.xml('xl/workbook.xml')
+        if wb is None:
+            raise XlsxError('不是有效的 xlsx 文件（里面没有工作表）：可能是 docx 等文件改了扩展名，'
+                            '请用 Excel / WPS 另存为 .xlsx 后重新上传')
+        sheets = _resolve_sheet_targets(rd, wb)
+        if not sheets:
+            return [], [], {}
+        if sheet_name is not None:
+            hit = next((t for nm, t in sheets if nm == sheet_name), None)
+            if hit is None:
+                raise XlsxError(f'xlsx 里找不到工作表「{sheet_name}」')
+            target = hit
+        else:
+            target = sheets[0][1]
+        wb_pr = wb.find(f'.//{_WORKBOOK_PR}')
+        use_1904 = wb_pr is not None and (wb_pr.get('date1904') or '').strip().lower() in ('1', 'true')
+        serial_epoch = date(1904, 1, 1) if use_1904 else date(1899, 12, 30)
+        shared = rd.shared_strings()
+        grid, href_cells = rd.sheet(target, shared, rd.sheet_rels(target))
     if not grid:
         return [], [], {}
     columns = [str(h).strip() for h in grid[0][1]]

@@ -406,7 +406,7 @@ function defaultPreferRow<R>(cand: { row: R; price: number }, best: { row: R; pr
  *    price 同被污染、rrp_usd == price_usd），行内参照失效，只能靠跨行参照识别。
  * 价格缺失无法判定时不拦，维持原口径。
  */
-function implausiblyLowRow(row: Partial<FactPriceWeekly>, ctx?: ImplausibleContext): boolean {
+export function implausiblyLowRow(row: Partial<FactPriceWeekly>, ctx?: ImplausibleContext): boolean {
   const pUsd = row.price_usd;
   const pLoc = row.price_local;
   if (pUsd != null && pUsd <= 0) return true;

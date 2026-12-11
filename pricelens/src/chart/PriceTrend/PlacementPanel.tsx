@@ -73,6 +73,8 @@ export default function PlacementPanel(props: {
   hoverKey?: string | null;
   /** 实测框高后本图所需绘图区高（> plotHeight 时由父层统一加高，保持共享轴一致） */
   onNeedHeight?: (key: string, h: number) => void;
+  /** 父层清空高度记录后的重报触发签名（避免父层清空与子层上报时序竞态） */
+  needSig?: string;
   failed?: boolean;
   priceTypes?: { discounted: boolean; rrp: boolean };
   /** 共享轴域与产业（供档位交替底纹使用） */
@@ -118,9 +120,10 @@ export default function PlacementPanel(props: {
   );
   const need = hs.reduce((a, h) => a + h + PLACEMENT_BOX_GAP, PLACEMENT_BOX_GAP);
   const onNeedHeight = props.onNeedHeight;
+  const needSig = props.needSig;
   useLayoutEffect(() => {
     onNeedHeight?.(panel.key, need);
-  }, [onNeedHeight, panel.key, need]);
+  }, [onNeedHeight, panel.key, need, needSig]);
 
   const [hover, setHover] = useState<{ i: number; rect: DOMRect } | null>(null);
   const hoverItem = hover ? items[hover.i] : null;
@@ -241,7 +244,10 @@ export default function PlacementPanel(props: {
           return (
             <div
               key={itemId}
-              ref={(el) => { boxRefs.current.set(itemId, el); }}
+              ref={(el) => {
+                if (el) boxRefs.current.set(itemId, el);
+                else boxRefs.current.delete(itemId);
+              }}
               tabIndex={0}
               data-testid="placement-box"
               data-own={own ? 'true' : undefined}

@@ -241,7 +241,9 @@ export function ImportPanel({
       const total = await queryTable(effTable, { limit: 1 });
       if (seq !== drySeqRef.current) return;
       setTableRows(total.total);
-      setSideTables(await sideP);
+      const resolvedSide = await sideP;
+      if (seq !== drySeqRef.current) return;
+      setSideTables(resolvedSide);
     } catch (e) {
       if (seq !== drySeqRef.current) return;
       setResult(null);
@@ -277,7 +279,9 @@ export function ImportPanel({
       const msg =
         table === '价格主表'
           ? `Raw 标准表已入库待确认，备份编号 ${r.backupId ?? '—'}`
-          : `展示明细导入完成，备份编号 ${r.backupId ?? '—'}${refreshNote(refreshed)}`;
+          : table === DISPLAY_PRICE_TABLE
+            ? `展示明细导入完成，备份编号 ${r.backupId ?? '—'}${refreshNote(refreshed)}`
+            : `数据导入完成，备份编号 ${r.backupId ?? '—'}${refreshNote(refreshed)}`;
       if (refreshed.ok || table === '价格主表') message.success(msg);
       else message.warning(msg);
       await onDone?.({ targetTable: table, sideEffects: r.sideEffects });
@@ -597,7 +601,7 @@ export function ImportPanel({
             name="standard-import-mode"
             size="small"
             value={mode}
-            disabled={committing}
+            disabled={busy}
             onChange={(e) => {
               const nextMode = e.target.value as 'upsert' | 'replace';
               setMode(nextMode);
@@ -607,6 +611,11 @@ export function ImportPanel({
                 setFile(orig);
                 setFileName(rawFileNameRef.current || fileName);
                 setLineMap(null);
+                setStdCountryMap({});
+                setStdNewCountries({});
+                setStdSeriesMap({});
+                setStdConfirmedPlatforms([]);
+                setStdConfirmedConfigs([]);
                 void runDry(orig, table, nextMode, null, false);
               }
             }}
@@ -967,15 +976,19 @@ export function ImportPanel({
             <Button
               size="small"
               type="primary"
-              disabled={busy || errors > 0 || passing === 0 || (mode === 'replace' && !replaceConfirmed)}
+              disabled={busy || errors > 0 || (passing === 0 && !(mode === 'replace' && willDelete > 0)) || (mode === 'replace' && !replaceConfirmed)}
               loading={committing}
               onClick={() => void commit(false)}
             >
-              {table === '价格主表'
-                ? <>全部入库到 Raw 清洗区（<span className="tnum">{passing}</span> 行）</>
-                : table === DISPLAY_PRICE_TABLE
-                  ? <>全部入库到展示明细（<span className="tnum">{passing}</span> 行）</>
-                  : <>全部入库（<span className="tnum">{passing}</span> 行）</>}
+              {passing === 0 && mode === 'replace' && willDelete > 0 ? (
+                <>全部入库（删 <span className="tnum">{willDelete}</span> 行）</>
+              ) : table === '价格主表' ? (
+                <>全部入库到 Raw 清洗区（<span className="tnum">{passing}</span> 行）</>
+              ) : table === DISPLAY_PRICE_TABLE ? (
+                <>全部入库到展示明细（<span className="tnum">{passing}</span> 行）</>
+              ) : (
+                <>全部入库（<span className="tnum">{passing}</span> 行）</>
+              )}
             </Button>
             {errors > 0 && (
               <Button

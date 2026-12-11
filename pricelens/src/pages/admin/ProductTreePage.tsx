@@ -13,6 +13,7 @@ import { Alert, App, Button, Checkbox, Empty, Input, Modal, Segmented, Select, S
 import { DeleteOutlined, DownOutlined, EditOutlined, PlusOutlined, RightOutlined, SearchOutlined, SyncOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { currencyOfCountry, dimChannel, dimProduct, dimRegion, factPriceWeekly } from '../../data';
+import { useConfigVersion } from '../../state/benchmark';
 import type { Industry } from '../../dataModel/types';
 import { apiErrorText, fetchAllRows, refreshNote, refreshPack, rowsToCsv, syncLinksFromPrices, writeRows, type QueryParams, type TableRow } from '../../data/adminApi';
 import { minPriceOfRows } from '../../dataModel/aggregate';
@@ -856,11 +857,12 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
   const [industry, setIndustry] = useState<string>(() =>
     scopeIndustry ? INDUSTRY_LABELS[scopeIndustry] ?? DEFAULT_ADMIN_INDUSTRY : DEFAULT_ADMIN_INDUSTRY,
   );
+  const configVersion = useConfigVersion();
   useEffect(() => {
     if (scopeCountry && dimRegion.some((r) => r.enabled && r.country_code === scopeCountry)) {
       setCountry((prev) => (prev === scopeCountry ? prev : scopeCountry));
     }
-  }, [scopeCountry]);
+  }, [scopeCountry, configVersion]);
   useEffect(() => {
     if (!scopeIndustry) return;
     const nextZh = INDUSTRY_LABELS[scopeIndustry] ?? DEFAULT_ADMIN_INDUSTRY;
@@ -878,8 +880,16 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
   const [onlyNoLink, setOnlyNoLink] = useState(false);
   /** 产品树表行（传播名就地编辑要提交整行；只有服务器模式有写入口，静态模式不取） */
   const [treeRows, setTreeRows] = useState<TableRow[] | null>(null);
-  /** 传播名保存 refreshPack 后 dimProduct 原位置换（引用不变），epoch 触发矩阵重算 */
+  /** 传播名保存 refreshPack 后 dimProduct 原位置换（引用不变），epoch + configVersion 触发矩阵重算 */
   const [epoch, setEpoch] = useState(0);
+  const dataEpoch = epoch + configVersion;
+  const reloadSeqRef = useRef(0);
+  useEffect(
+    () => () => {
+      reloadSeqRef.current += 1;
+    },
+    [],
+  );
 
   // 共享传播名编辑状态（按国家 / 按产品 / 明细表格共用）
   const [mktEditing, setMktEditing] = useState<MarketingEditingState | null>(null);
@@ -916,26 +926,32 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
   });
 
   const reloadAll = useCallback(async () => {
+    const seq = ++reloadSeqRef.current;
     setError(null);
     setTreeError(null);
     try {
       const l = await fetchAllRows('链接运营表');
+      if (seq !== reloadSeqRef.current) return;
       setLinkRows(l.rows);
       setLinkBase(l.rows);
     } catch (e) {
+      if (seq !== reloadSeqRef.current) return;
       setError(apiErrorText(e));
       return;
     }
     if (isServiceMode() && canEdit) {
       try {
         const t = await fetchAllRows('产品树');
+        if (seq !== reloadSeqRef.current) return;
         setTreeRows(t.rows);
         setMktOverrides(new Map());
       } catch (e) {
+        if (seq !== reloadSeqRef.current) return;
         setTreeRows(null);
         setTreeError(apiErrorText(e));
       }
     }
+    if (seq !== reloadSeqRef.current) return;
     setEpoch((n) => n + 1);
   }, [canEdit, setLinkBase]);
 
@@ -994,7 +1010,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
   }, [treeRows]);
 
   const dimMktByKey = useMemo(() => {
-    void epoch;
+    void dataEpoch;
     const map = new Map<string, string>();
     for (const p of dimProduct) {
       const ind = INDUSTRY_LABELS[p.industry] ?? p.industry;
@@ -1006,7 +1022,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
       if (!map.has(anyInd)) map.set(anyInd, mkt);
     }
     return map;
-  }, [epoch]);
+  }, [dataEpoch]);
 
   const treePrevGenByKey = useMemo(() => {
     const map = new Map<string, string>();
@@ -1103,11 +1119,10 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
     [linkDraft.count, linkDraft.rows, linkRows],
   );
 
-  const knownBrands = useMemo(
-    () => [...new Set(dimProduct.map((p) => p.brand))].sort((a, b) => a.localeCompare(b, 'en')),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [epoch],
-  );
+  const knownBrands = useMemo(() => {
+    void dataEpoch;
+    return [...new Set(dimProduct.map((p) => p.brand))].sort((a, b) => a.localeCompare(b, 'en'));
+  }, [dataEpoch]);
 
   const openAddModal = (): void => {
     const brand = countryBrandFilter || '';
@@ -1201,18 +1216,17 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
     }
   };
 
-  const matrix: CoverageMatrix = useMemo(
-    () => buildCoverageMatrix({ regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows: effectiveLinkRows, industry }),
-    // dimProduct / factPriceWeekly 保存传播名后被原位置换，epoch 兜底重算
-    [effectiveLinkRows, industry, epoch],
-  );
+  const matrix: CoverageMatrix = useMemo(() => {
+    void dataEpoch;
+    return buildCoverageMatrix({ regions: dimRegion, products: dimProduct, channels: dimChannel, facts: factPriceWeekly, linkRows: effectiveLinkRows, industry });
+  }, [effectiveLinkRows, industry, dataEpoch]);
 
   // 当前产业下各国的「平台覆盖」；顶部只用当前选中的这一国（2026-12-03 Eason：上面已经选了国家，
   // 下面只显示单国家的内容，不出各国家 / 地区部矩阵——暂时没有「全选一个地区部」的选项）
   const industryCountryPlatforms = useMemo(() => {
-    void epoch;
+    void dataEpoch;
     return buildIndustryCountryPlatforms(industry);
-  }, [industry, epoch]);
+  }, [industry, dataEpoch]);
   const activeCountryOverview = useMemo(
     () => industryCountryPlatforms.find((c) => c.countryCode === country) ?? null,
     [industryCountryPlatforms, country],
@@ -1356,7 +1370,10 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
       ].sort((a, b) => a.localeCompare(b, 'en')),
     [detailIndustryRows, detailCountry],
   );
-  const seriesByModel = useMemo(() => buildSeriesLookup(dimProduct), [epoch]);
+  const seriesByModel = useMemo(() => {
+    void dataEpoch;
+    return buildSeriesLookup(dimProduct);
+  }, [dataEpoch]);
   const filterDetailRowsSource = useCallback(
     (source: TableRow[], excludeNew = false): TableRow[] => {
       const qLower = query.trim().toLowerCase();
@@ -1397,10 +1414,10 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
   );
 
   const detailPriceLookup = useMemo(() => {
-    void epoch;
+    void dataEpoch;
     if (view !== 'detail') return new Map<string, LatestPriceEntry>();
     return buildPriceLookup(detailCountry || undefined, industry || undefined);
-  }, [view, detailCountry, industry, epoch]);
+  }, [view, detailCountry, industry, dataEpoch]);
 
   const addLinkRow = (): void => {
     linkDraft.add({
@@ -1427,9 +1444,11 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
     setSyncingLinks(true);
     try {
       const res = await syncLinksFromPrices();
-      await refreshPack();
+      const refreshed = await refreshPack();
       await reloadAll();
-      message.success(`已同步最新链接：新增 ${res.created} 条，更新 ${res.updated} 条，保留人工 ${res.preservedManual} 条`);
+      const msg = `已同步最新链接：新增 ${res.created} 条，更新 ${res.updated} 条，保留人工 ${res.preservedManual} 条${refreshNote(refreshed)}`;
+      if (refreshed.ok) message.success(msg);
+      else message.warning(msg);
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
@@ -1818,7 +1837,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
                 unmaintainedOnly={countryUnmaintainedOnly}
                 searchQuery={query}
                 linkRows={effectiveLinkRows}
-                epoch={epoch}
+                epoch={dataEpoch}
                 marketing={marketing}
                 onBrandsReady={setCountryBrands}
                 onPlatformsReady={setCountryPlatforms}
@@ -1863,7 +1882,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
             onOnlyNoLink={setOnlyNoLink}
             noLinkCount={noLinkCount}
             marketing={marketing}
-            epoch={epoch}
+            epoch={dataEpoch}
           />
         )}
       </div>
@@ -1872,10 +1891,15 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
       <Modal
         title="新增产品"
         open={addOpen}
-        onCancel={() => setAddOpen(false)}
+        onCancel={() => {
+          if (!addBusy) setAddOpen(false);
+        }}
         onOk={() => void submitAddProduct()}
         okText="保存并刷新"
         cancelText="取消"
+        cancelButtonProps={{ disabled: addBusy }}
+        closable={!addBusy}
+        maskClosable={!addBusy}
         confirmLoading={addBusy}
         width={520}
         destroyOnHidden

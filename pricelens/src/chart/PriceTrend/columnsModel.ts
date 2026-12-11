@@ -26,14 +26,17 @@ export interface ColumnGroup {
   sels: ProductSelection[];
 }
 
-/** mains → 在册选择序列（卡序；卡内主品在前、对比随后；selKey 首次出现为准） */
+const skuSigOf = (skuIds: readonly string[] | undefined): string =>
+  skuIds?.length ? [...skuIds].sort().join('+') : '';
+
+/** mains → 在册选择序列（卡序；卡内主品在前、对比随后；同配置不同次级 SKU 变体各自保留） */
 export function selectionsOfMains(mains: readonly MainProduct[]): ProductSelection[] {
   const seen = new Set<string>();
   const out: ProductSelection[] = [];
   for (const card of mains) {
     for (const sel of [card.main, ...card.compares]) {
       if (!sel) continue;
-      const k = selKey(sel);
+      const k = `${selKey(sel)}@${skuSigOf(sel.skuIds)}`;
       if (seen.has(k)) continue;
       seen.add(k);
       out.push(sel);
@@ -262,9 +265,17 @@ export function placementModelOf(
   };
   const raw = panels.map((p) => {
     const items: PlacementItem[] = [];
+    const usedSeries = new Set<string>();
     for (const sel of p.sels) {
       const base = seriesKeyOf(sel);
-      const matched = p.series.filter((s) => seriesKeyMatches(s.key, base));
+      const selSkuSig = skuSigOf(sel.skuIds);
+      const exactSku = selSkuSig
+        ? p.series.filter((s) => !usedSeries.has(s.key) && seriesKeyMatches(s.key, base) && skuSigOf(s.skuIds) === selSkuSig)
+        : [];
+      const matched = exactSku.length > 0
+        ? exactSku
+        : p.series.filter((s) => !usedSeries.has(s.key) && seriesKeyMatches(s.key, base));
+      for (const s of matched) usedSeries.add(s.key);
       const label = placementLabelOf(sel);
       const brand = brandOfModel(sel.modelId);
       if (!matched.length) {

@@ -19,6 +19,7 @@ import type { Industry, PlatformQuery } from '../../dataModel/types';
 import type { GroupPriceEntry } from '../../dataModel/tierPrice';
 import { tierBandsOf } from '../../dataModel/aggregate';
 import { groupsFromBenchmark, useConfigVersion } from '../../state/benchmark';
+import { computeGroupIndexInfo } from './groupSplit';
 import { color, font, formatPrice, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand, productHasDataInCountry, searchProductTree, type BrandNode, type ModelNode } from '../ProductCascader/tree';
@@ -545,25 +546,23 @@ export default function TierBoardView({
         orderedOwnModelIds.push(sel.modelId);
       }
     }
-    const ownIndexByModelId = new Map<string, number>();
-    const ownLabelByIndex = new Map<number, string>();
-    const compIndicesByModelId = new Map<string, number[]>();
-    orderedOwnModelIds.forEach((mid, i) => {
-      const idx = i + 1;
-      ownIndexByModelId.set(mid, idx);
-      ownLabelByIndex.set(idx, modelNameWithoutBrand(brandOfModel(mid), modelNameOf(mid)));
-      const ownSels = draftAllSels.filter((s) => s.modelId === mid);
-      const benches = groupsFromBenchmark(ownSels, countryCode, platform);
-      for (const b of benches) {
-        const arr = compIndicesByModelId.get(b.modelId) ?? [];
-        if (!arr.includes(idx)) {
-          arr.push(idx);
-          compIndicesByModelId.set(b.modelId, arr);
+    return computeGroupIndexInfo(orderedOwnModelIds, draftAllSels, countryCode, platform);
+  }, [cols, draftAllSels, countryCode, platform, configVersion]);
+
+  /** 按当前模型集一次性预计算每个配置的官方对标列表（O(1) 行查表，勾选草稿不再每行重跑 groupsFromBenchmark） */
+  const benchBySelKey = useMemo(() => {
+    const map = new Map<string, ProductSelection[]>();
+    if (!onBringBenchmarks) return map;
+    for (const m of models) {
+      for (const cfg of m.configs) {
+        const k = selKey(cfg.sel);
+        if (!map.has(k)) {
+          map.set(k, groupsFromBenchmark([cfg.sel], countryCode, platform));
         }
       }
-    });
-    return { ownIndexByModelId, compIndicesByModelId, ownLabelByIndex };
-  }, [cols, draftAllSels, countryCode, platform]);
+    }
+    return map;
+  }, [onBringBenchmarks, models, countryCode, platform, configVersion]);
 
   const circleBadge = (idx: number, opts?: { muted?: boolean; title?: string; testId?: string; key?: string | number }) => (
     <span
@@ -625,7 +624,21 @@ export default function TierBoardView({
     };
     void onSwapConfig;
     const benchSources = row.selectedConfigs.length > 0 ? row.selectedConfigs.map((c) => c.sel) : [displayShown.sel];
-    const rowBench = onBringBenchmarks ? groupsFromBenchmark(benchSources, countryCode, platform) : [];
+    const rowBench = (() => {
+      if (!onBringBenchmarks) return [] as ProductSelection[];
+      if (benchSources.length === 1) return benchBySelKey.get(selKey(benchSources[0])) ?? [];
+      const seen = new Set<string>();
+      const out: ProductSelection[] = [];
+      for (const srcSel of benchSources) {
+        for (const b of benchBySelKey.get(selKey(srcSel)) ?? []) {
+          const bk = selKey(b);
+          if (seen.has(bk)) continue;
+          seen.add(bk);
+          out.push(b);
+        }
+      }
+      return out;
+    })();
     const missingBench = rowBench.filter((b) => !draftKeys.has(selKey(b)));
     const benchNames = (items: readonly ProductSelection[]): string =>
       items.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、');

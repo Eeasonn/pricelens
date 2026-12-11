@@ -15,9 +15,19 @@ import { canAccessAdmin } from '../access/role';
 import { isServiceMode } from '../data/serviceMode';
 import { dataMeta } from '../data';
 import { ensureServerPackLoaded } from '../data/bootstrap';
-import { getLoadedPackScope } from '../data/packScope';
+import { useLoadedPackScope } from '../data/packScope';
 import { switchServerPackScope } from '../data/switchPackScope';
-import { AUTH_RECHECK_MS, currentSession, login, loginAsGuest, recheckServerSession, useAuthSession } from './session';
+import {
+  AUTH_CHANGED_EVENT,
+  AUTH_RECHECK_MS,
+  consumeAuthClearReason,
+  currentSession,
+  login,
+  loginAsGuest,
+  logout,
+  recheckServerSession,
+  useAuthSession,
+} from './session';
 
 /** 静态模式到期复查间隔 */
 const STATIC_RECHECK_MS = 60_000;
@@ -35,6 +45,16 @@ function LoginForm() {
   const dataToolOnly = isDataToolOnly();
   useEffect(() => {
     document.title = `登录 · ${BRAND_NAME}`;
+  }, []);
+  useEffect(() => {
+    const applyClearReason = (): void => {
+      if (consumeAuthClearReason() === 'session_expired') {
+        setError('登录会话已过期，请重新登录');
+      }
+    };
+    applyClearReason();
+    window.addEventListener(AUTH_CHANGED_EVENT, applyClearReason);
+    return () => window.removeEventListener(AUTH_CHANGED_EVENT, applyClearReason);
   }, []);
 
   const finish = async (values: LoginFormValues): Promise<void> => {
@@ -137,8 +157,11 @@ function LoginForm() {
 /** 未登录 → 登录页；已登录 → children。会话失效（服务器 401 / 静态到期）自动落回登录页。 */
 export default function LoginGate({ children }: { children: ReactNode }) {
   const session = useAuthSession();
+  const loadedScope = useLoadedPackScope();
   const [, force] = useState(0);
   const [packSynced, setPackSynced] = useState(() => !isServiceMode() || dataMeta().source === 'server');
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [retrySeq, setRetrySeq] = useState(0);
 
   useEffect(() => {
     const server = isServiceMode();
@@ -161,27 +184,44 @@ export default function LoginGate({ children }: { children: ReactNode }) {
 
   // 每次渲染按当前时刻重判（静态会话到期由定时 force 触发重渲染）
   const live = session != null && currentSession() != null;
-  const viewerStuckOnDraft = live && isServiceMode() && !canAccessAdmin(session.role) && getLoadedPackScope() === 'draft';
+  const viewerStuckOnDraft = live && isServiceMode() && !canAccessAdmin(session.role) && loadedScope === 'draft';
 
   useEffect(() => {
     if (!live || !isServiceMode()) {
       setPackSynced(!isServiceMode());
+      setSyncError(null);
       return;
     }
     if (dataMeta().source === 'server' && !viewerStuckOnDraft) {
       setPackSynced(true);
+      setSyncError(null);
       return;
     }
     let alive = true;
     setPackSynced(false);
+    setSyncError(null);
     const task = viewerStuckOnDraft ? switchServerPackScope('published') : ensureServerPackLoaded();
-    void task.finally(() => {
-      if (alive && currentSession() != null) setPackSynced(true);
-    });
+    void task
+      .then((ok) => {
+        if (!alive || currentSession() == null) return;
+        if (!ok && viewerStuckOnDraft) {
+          setSyncError('无法切换回正式看板数据包，请重试或返回登录页。');
+          return;
+        }
+        setPackSynced(true);
+      })
+      .catch(() => {
+        if (!alive || currentSession() == null) return;
+        if (viewerStuckOnDraft) {
+          setSyncError('无法切换回正式看板数据包，请重试或返回登录页。');
+          return;
+        }
+        setPackSynced(true);
+      });
     return () => {
       alive = false;
     };
-  }, [live, viewerStuckOnDraft]);
+  }, [live, viewerStuckOnDraft, retrySeq]);
 
   if (!live) return <LoginForm />;
   if (isServiceMode() && (!packSynced || viewerStuckOnDraft)) {
@@ -194,14 +234,45 @@ export default function LoginGate({ children }: { children: ReactNode }) {
           justifyContent: 'center',
           flexDirection: 'column',
           gap: space.sm,
+          padding: space.lg,
+          boxSizing: 'border-box',
           background: color.canvasSoft,
           color: color.mute,
           fontFamily: font.family,
           fontSize: fontSize.bodySm,
         }}
       >
-        <Spin />
-        <span>正在同步服务器价格数据包…</span>
+        {syncError ? (
+          <section
+            data-testid="login-sync-error"
+            style={{
+              width: 360,
+              maxWidth: '100%',
+              boxSizing: 'border-box',
+              padding: space.lg,
+              background: color.canvas,
+              border: `1px solid ${color.hairline}`,
+              borderRadius: radius.modal,
+              boxShadow: shadow.l2,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: space.md,
+            }}
+          >
+            <Alert type="error" showIcon message="数据包同步失败" description={syncError} />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: space.sm }}>
+              <Button onClick={() => void logout()}>返回登录</Button>
+              <Button type="primary" onClick={() => setRetrySeq((n) => n + 1)}>
+                重试
+              </Button>
+            </div>
+          </section>
+        ) : (
+          <>
+            <Spin />
+            <span>正在同步服务器价格数据包…</span>
+          </>
+        )}
       </main>
     );
   }

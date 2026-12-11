@@ -5,7 +5,7 @@
 //  · 账号表：账号、姓名/备注、角色切换、启用/停用开关、最近登录、操作（重置密码 / 删除）。
 //  · 安全保护：当前登录账号与最后一个启用中的管理员自动禁止降权、停用或删除。
 // ============================================================
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Input, Modal, Segmented, Select, Space, Switch, Table, Tooltip } from 'antd';
 import { DeleteOutlined, KeyOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { createUser, deleteUser, listUsers, updateUser, type UserAccount } from '../../data/adminApi';
@@ -21,7 +21,7 @@ const ROLE_OPTIONS: { value: AccessRole; label: string }[] = [
 ];
 
 const ROLE_MATRIX: { role: AccessRole; board: string; data: string; ops: string }[] = [
-  { role: 'admin', board: '看板浏览与导出', data: '全部 11 张表编辑与导入导出', ops: '账号权限管理 · 访问运营统计 · 备份恢复' },
+  { role: 'admin', board: '看板浏览与导出', data: '全部 13 张表编辑与导入导出', ops: '账号权限管理 · 访问运营统计 · 备份恢复' },
   { role: 'operator', board: '看板浏览与导出', data: '日常维护与基础配置读写、模板导入导出', ops: '不可见（无账号、统计与备份恢复权限）' },
   { role: 'viewer', board: '看板浏览与报表导出', data: '无数据管理台入口（只读业务视图）', ops: '不可见' },
 ];
@@ -76,21 +76,29 @@ export default function UsersPage() {
   const [resetPwd, setResetPwd] = useState('');
   const [resetPwd2, setResetPwd2] = useState('');
   const [resetBusy, setResetBusy] = useState(false);
+  const reqSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
-      setUsers(await listUsers());
+      const list = await listUsers();
+      if (seq !== reqSeqRef.current) return;
+      setUsers(list);
     } catch (e) {
+      if (seq !== reqSeqRef.current) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
+    return () => {
+      reqSeqRef.current += 1;
+    };
   }, [load]);
 
   const activeAdminCount = useMemo(
@@ -492,10 +500,15 @@ export default function UsersPage() {
       <Modal
         title="新建账号"
         open={createOpen}
-        onCancel={() => setCreateOpen(false)}
+        onCancel={() => {
+          if (!createBusy) setCreateOpen(false);
+        }}
         onOk={() => void handleCreate()}
         okText="创建账号"
         cancelText="取消"
+        cancelButtonProps={{ disabled: createBusy }}
+        closable={!createBusy}
+        maskClosable={!createBusy}
         confirmLoading={createBusy}
         width={420}
         destroyOnHidden
@@ -558,10 +571,15 @@ export default function UsersPage() {
       <Modal
         title={resetTarget ? `重置密码 · ${resetTarget.username}` : '重置密码'}
         open={resetTarget != null}
-        onCancel={() => setResetTarget(null)}
+        onCancel={() => {
+          if (!resetBusy) setResetTarget(null);
+        }}
         onOk={() => void handleResetPassword()}
         okText="确认重置"
         cancelText="取消"
+        cancelButtonProps={{ disabled: resetBusy }}
+        closable={!resetBusy}
+        maskClosable={!resetBusy}
         confirmLoading={resetBusy}
         width={400}
         destroyOnHidden

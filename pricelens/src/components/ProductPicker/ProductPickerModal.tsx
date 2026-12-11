@@ -31,7 +31,7 @@ import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf, ownBrand } from '../ProductCascader/tree';
 import { filterBarTheme } from '../FilterBar';
-import { PANEL_Z, POPOVER_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTopEscClose, useTreeData } from './pickerBits';
+import { ESC_SELF_ATTR, PANEL_Z, POPOVER_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTreeData } from './pickerBits';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
 import { brandColor, color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import { TEMPLATE_CAP, comboSignature, defaultTemplateName, readCombosOf, readCombosSnapshot, writeCombosOf, type StoredCombo } from './combos';
@@ -272,12 +272,13 @@ export default function ProductPickerFlyout({
     return () => window.removeEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
   }, [open, onOpenChange, handleDiscardClose]);
 
-  // Esc 关闭（内层弹层 / 编辑态先处理，列表态 Esc 放弃未应用改动并关闭）
+  // Esc 关闭（内层弹层 / 自管 Esc 控件 / 编辑态先处理，列表态 Esc 放弃未应用改动并关闭）
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
-        if (innerLayerOpen()) return;
+        const t = e.target instanceof Element ? e.target : null;
+        if (innerLayerOpen() || t?.closest(`[${ESC_SELF_ATTR}]`) != null) return;
         if (discardAndCloseRef.current) discardAndCloseRef.current();
         else handleDiscardClose();
       }
@@ -806,6 +807,13 @@ export function PickerPanel({
   const countryCode = state.countryCode;
   const platform = state.platform;
   const byGroup = useMemo(() => currentPricesByGroup(industry, countryCode, platform), [industry, countryCode, platform, configVersion]);
+  /** 实际在当前口径下有可展示型号的品牌序列（与 TierBoardView 过滤空品牌同源，避免翻页器多算空页） */
+  const liveBrandKeys = useMemo(() => {
+    const withData = new Set<string>();
+    for (const entry of byGroup.values()) withData.add(brandOfModel(entry.sel.modelId));
+    const filtered = fullTree.map((b) => b.key).filter((k) => withData.has(k));
+    return filtered.length > 0 ? filtered : fullTree.map((b) => b.key);
+  }, [fullTree, byGroup]);
   const liveMains = state.mains;
   const liveMainsSig = useMemo(() => mainsSignatureOf(liveMains), [liveMains]);
   /** 浮窗内所有修改先暂存，点「应用」或点空白处才写回 FiltersContext */
@@ -828,8 +836,20 @@ export function PickerPanel({
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<'price' | 'name'>('price');
   const [tier, setTier] = useState('');
-  /** 每一列的品牌（第 1 列默认我司；非华为时华为自动置于第 2 列） */
-  const [colBrands, setColBrands] = useState<string[]>(() => tierColumnBrands(fullTree.map((b) => b.key), ownBrand(), ownBrand()));
+  /** 每一列的品牌（第 1 列默认我司；非华为时华为自动置于第 2 列；剔除无数据品牌并随口径同步） */
+  const [colBrands, setColBrands] = useState<string[]>(() => tierColumnBrands(liveBrandKeys, ownBrand(), ownBrand()));
+  const colBrandsLive = useMemo(() => {
+    const allowedSet = new Set(liveBrandKeys);
+    const filtered = colBrands.filter((b) => allowedSet.has(b));
+    return filtered.length > 0 ? filtered : tierColumnBrands(liveBrandKeys, ownBrand(), ownBrand());
+  }, [colBrands, liveBrandKeys]);
+  useEffect(() => {
+    setColBrands((prev) => {
+      const head = prev[0] && liveBrandKeys.includes(prev[0]) ? prev[0] : ownBrand();
+      const next = tierColumnBrands(liveBrandKeys, head, ownBrand());
+      return prev.length === next.length && prev.every((b, i) => b === next[i]) ? prev : next;
+    });
+  }, [liveBrandKeys]);
   const [compPage, setCompPage] = useState(0);
   const [compPageSeq, setCompPageSeq] = useState(0);
   /** 底栏「自动带出对标」开关（2026-12-11 默认开启，记住本会话偏好；开启瞬间回溯补齐当前已选品对标，勾选期间实时联动） */
@@ -921,8 +941,6 @@ export function PickerPanel({
     setSplitTipOpen(false);
     setSplitHoverOpen(false);
   }, []);
-  useTopEscClose(benchTipOpen, dismissBenchTip);
-  useTopEscClose(splitTipOpen, dismissSplitTip);
 
   // 向交互式使用引导同步当前浮窗视图、组数与勾选数（用户真实点击时实时推进引导）
   useEffect(() => {
@@ -1012,22 +1030,23 @@ export function PickerPanel({
     return map;
   }, [draftBench.allMatrix]);
   const matrixSelKeys = useMemo(() => new Set(draftBench.allMatrix.map(selKey)), [draftBench.allMatrix]);
-  const compBrandsOrder = colBrands.slice(1);
+  const compBrandsOrder = colBrandsLive.slice(1);
   const pagerHintPrev = allDraftSels.length > 0 && compBrandsOrder.slice(0, compPage * COMP_PAGE_SIZE).some((b) => draftBench.missing.some((s) => brandOfModel(s.modelId) === b));
   const pagerHintNext = allDraftSels.length > 0 && compBrandsOrder.slice((compPage + 1) * COMP_PAGE_SIZE).some((b) => draftBench.missing.some((s) => brandOfModel(s.modelId) === b));
 
-  const compsBrandsCount = colBrands.filter((b) => b !== colBrands[0]).length;
+  const compsBrandsCount = compBrandsOrder.length;
   // 列宽按当前币种的价格串留足（审计 D-23）
   const cascadeFrame = useMemo(() => cascadeFrameOf(fullTree, state.currency), [fullTree, state.currency]);
   // ---- 列表态：始终展示可编辑的产品组卡，与看板默认「产品组」呈现拉齐（底部「品牌 / 合并」只作数据归类视图切换）----
   const brandOrder = useMemo(() => fullTree.map((b) => b.key), [fullTree]);
   const cards = useMemo(() => listCardsOf(mains, 'compare', { industry, countryCode, brandOrder }), [mains, industry, countryCode, brandOrder]);
 
-  // Esc 分层：弹窗 → 拆组/对标首次引导气泡 → 编辑态返回列表 → 关浮窗（外壳处理）
+  // Esc 分层：内层弹窗 / 自管 Esc 控件 → 拆组/对标引导气泡 → 编辑态返回列表 → 关浮窗（外壳处理）
   useEffect(() => {
     if (view !== 'ws' && !benchTipOpen && !splitTipOpen) return;
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape' || innerLayerOpen()) return;
+      const t = e.target instanceof Element ? e.target : null;
+      if (e.key !== 'Escape' || innerLayerOpen() || t?.closest(`[${ESC_SELF_ATTR}]`) != null) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       if (splitTipOpen) {
@@ -1078,7 +1097,7 @@ export function PickerPanel({
       setTargetGroupId(card.id);
     }
     const head = card?.main ? brandOfModel(card.main.modelId) : ownBrand();
-    setColBrands(tierColumnBrands(fullTree.map((b) => b.key), head, ownBrand()));
+    setColBrands(tierColumnBrands(liveBrandKeys, head, ownBrand()));
     setView('ws');
   };
   // 精细化使用引导切换列表 / 工作区子态
@@ -1111,7 +1130,7 @@ export function PickerPanel({
   };
   /** 首列切换品牌：非华为品牌时华为默认置于后续第 1 列，并将竞品视口重置到首屏 */
   const assignBrand = (_colIndex: number, brand: string): void => {
-    setColBrands(tierColumnBrands(fullTree.map((b) => b.key), brand, ownBrand()));
+    setColBrands(tierColumnBrands(liveBrandKeys, brand, ownBrand()));
     setCompPage(0);
     setCompPageSeq((n) => n + 1);
   };
@@ -1119,7 +1138,7 @@ export function PickerPanel({
     setMode(nextMode);
     if (nextMode === 'tier' && draft.main) {
       const mainBrand = brandOfModel(draft.main.modelId);
-      setColBrands(tierColumnBrands(fullTree.map((b) => b.key), mainBrand, ownBrand()));
+      setColBrands(tierColumnBrands(liveBrandKeys, mainBrand, ownBrand()));
       setCompPage(0);
       setCompPageSeq((n) => n + 1);
     }
@@ -1337,12 +1356,13 @@ export function PickerPanel({
     const rawMergedMains = combinedRes ? combinedRes.nextMains : prevSnapshot;
     const mergedMains = remapMainsForScope(rawMergedMains, countryCode, industry, platform) ?? rawMergedMains;
     const wsSplitIdSet = new Set(wsSplitGroups.map((g) => g.id));
-    const splitCardIds = nextMains.filter((c) => wsSplitIdSet.has(c.id)).map((c) => c.id);
-    const ungrouped = wsSplitGroups.find((g) => g.label === '未分组');
+    const survivingSplit = nextMains.filter((c) => wsSplitIdSet.has(c.id));
+    const splitCardIds = survivingSplit.map((c) => c.id);
+    const ungrouped = survivingSplit.find((g) => g.label === '未分组');
     const ungroupedItems = ungrouped ? (ungrouped.main ? 1 : 0) + ungrouped.compares.length : 0;
-    const benchGroups = ungrouped ? wsSplitGroups.length - 1 : wsSplitGroups.length;
+    const benchGroups = ungrouped ? survivingSplit.length - 1 : survivingSplit.length;
     setWsSplitBanner({
-      totalGroups: wsSplitGroups.length,
+      totalGroups: survivingSplit.length,
       benchGroups,
       ungroupedItems,
       mergedMains,
@@ -1611,7 +1631,7 @@ export function PickerPanel({
             industry={industry}
             platform={platform}
             currency={state.currency}
-            colBrands={colBrands}
+            colBrands={colBrandsLive}
             compPage={compPage}
             compPageSeq={compPageSeq}
             matrixModelIds={matrixModelIds}

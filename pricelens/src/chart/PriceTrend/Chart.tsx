@@ -85,6 +85,7 @@ import { buildRangeSummary, RANGE_MODE_HINT, RANGE_MODE_LABEL, rulerLayerOf, rul
 import RangeRulerLayer from './RangeRulerLayer';
 import RangeSummaryCard from './RangeSummaryCard';
 import { buildSmoothPriceSegments } from './smoothPricePaths';
+import type { CrosshairYBus } from './crosshairYBus';
 // 第196轮整改4（销毛小卡）：只 import 量价侧销毛模型类型（数据由 index 层计算传入）
 import type { MarginCostPoint } from '../../dataModel/marginCost';
 import { salesSourceBadge, salesSourceNote, salesSourceOf } from '../../dataModel/volume';
@@ -297,6 +298,8 @@ export interface ChartProps {
   crosshairY?: number | null;
   /** 本图悬停纵向位置上报（与 onCrosshairMove 同一次 mousemove 内触发）；移出 = null */
   onCrosshairYMove?: (y: number | null) => void;
+  /** 跨面板水平联动参考线订阅总线（零 React 重渲染，替代高开销根态 crosshairY） */
+  crosshairYBus?: CrosshairYBus | null;
   // ---- 第一百一十三轮（评审）：联动明细浮层 + 销量行 ----
   /** 量价看板传入的销量序列，与 series.points 下标对齐（同窗同长）；浮层在系列价格行后、
    *  若该列值非 null 追加一行「销量 …台」；缺省不传或该列 null = 不渲染销量行 */
@@ -839,6 +842,7 @@ export default function Chart(props: ChartProps) {
   // 第一百一十四轮：悬停纵向位置（容器坐标，钳入绘图区）——横向虚线跟随；
   // 多面板布局经 onCrosshairYMove 上报、crosshairY 受控回灌全部面板
   const [hoverY, setHoverY] = useState<number | null>(null);
+  const busCrosshairYRef = useRef<HTMLDivElement | null>(null);
   // 聚焦模式（第三十二轮）：多系列时名称退场，悬停折线（±HIT_PX）高亮单系列，
   // 其余系列/徽标/标签降透明；识别职责 = 右上图例 chips（第三十五轮起）
   const [focusKey, setFocusKey] = useState<string | null>(null);
@@ -1124,11 +1128,13 @@ export default function Chart(props: ChartProps) {
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const en of entries) setWidth(en.contentRect.width);
-      updateRectCache();
-    });
-    ro.observe(el);
+    const ro = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver((entries) => {
+          for (const en of entries) setWidth(en.contentRect.width);
+          updateRectCache();
+        })
+      : null;
+    ro?.observe(el);
     setWidth(el.clientWidth);
     updateRectCache();
     // portal 悬停卡滚动跟随（2026-11-18 审计）：卡坐标 = rect 缓存，而页面滚动/
@@ -1147,7 +1153,7 @@ export default function Chart(props: ChartProps) {
     };
     window.addEventListener('scroll', bump, true); // capture：页面级+横滚容器全捕获
     return () => {
-      ro.disconnect();
+      ro?.disconnect();
       window.removeEventListener('scroll', bump, true);
       if (raf) cancelAnimationFrame(raf);
     };
@@ -1368,14 +1374,22 @@ export default function Chart(props: ChartProps) {
   const nameAll = props.nameSeries ?? series;
   const seriesByKey = useMemo(() => new Map(nameAll.map((s) => [s.key, s])), [nameAll]);
   // 小图（含窄图，第六轮 E9）1–2 款时「只标最新时点」；
-  // 2026-12-11 Eason 拍板：有底部最新周摘要卡且可见产品 ≥3 款时，不强压最新周堆在右缘，改为只标极值（最新看底卡）。
-  const visibleSeriesCount = props.hiddenKeys
-    ? series.filter((s) => !props.hiddenKeys!.has(s.key)).length
-    : series.length;
-  const denseWithBottomCard = props.tipBand === 'bottom' && visibleSeriesCount >= 3 && props.labelMode !== 'detail';
-  const latestOnly = (smallChart || narrowMode) && !denseWithBottomCard;
-  const labelMode = (smallChart || narrowMode) ? 'compact' : (props.labelMode ?? 'detail');
+  // 2026-12-11 Eason 拍板：有底部最新周摘要卡且可见有价产品 ≥3 款时，不强压最新周堆在右缘，改为只标极值（最新看底卡）；
+  // 用户显式在 ⚙ 设置选择「曲线标价 = 全点」（detail）时，桌面端始终尊重全点，不被 smallChart 反转。
+  const pricedVisibleSeriesCount = useMemo(() => {
+    let n = 0;
+    for (const s of series) {
+      if (props.hiddenKeys?.has(s.key)) continue;
+      if (s.points.some((pt) => primaryPriceOf(pt, priceTypes) != null)) n += 1;
+    }
+    return n;
+  }, [series, props.hiddenKeys, priceTypes]);
+  const explicitDetail = props.labelMode === 'detail' && !narrowMode && width >= 300 && (geom == null || geom.plotWidth >= 190);
+  const denseWithBottomCard = !explicitDetail && props.tipBand === 'bottom' && pricedVisibleSeriesCount >= 3;
+  const latestOnly = !explicitDetail && (smallChart || narrowMode) && !denseWithBottomCard;
+  const labelMode = explicitDetail ? 'detail' : (smallChart || narrowMode) ? 'compact' : (props.labelMode ?? 'detail');
   const markExtremesEff = latestOnly ? false : props.markExtremes;
+  const hideLatestOnDense = labelMode === 'compact' && denseWithBottomCard && markExtremesEff !== false;
   // 第196轮整改3（2026-11-05 复检定版）：名称带在「Y 轴刻度标签右侧、绘图区左缘」
   // 之间（带右缘贴绘图区），药丸与价格线位置对齐、重叠最小位移避让——见
   // buildLabelPlan nameZone。依赖收原始值（nameZoneWProp），避免每渲染新建对象
@@ -1411,12 +1425,13 @@ export default function Chart(props: ChartProps) {
         hideNames: props.hideNamePills === true, // 第一百一十三轮：量价面板禁画名称药丸
         labelMode, // 第一百一十四轮：精简 = 仅最高/最低/最新三价；小图模式强制精简（第六轮 E9）
         markExtremes: markExtremesEff,
+        hideLatestOnDense,
         // 两行药丸（2026-11-13 名称带改版）：zone 项带品牌词/配置拆行与 chip 行高
         pillSpecOf: (s) => pillMetaByKey.get(s.key) ?? { name: curveNameOf(s), brandWord: null, cfg: '' },
         // 第196轮整改3：名称带（传入才启用）
         nameZone: nameZoneWProp != null ? { width: nameZoneWProp } : undefined,
       }),
-    [geom, series, granularity, priceTypes, endpointMarks, lifecycleDeltas, props.hiddenKeys, nameAll, props.hideNamePills, labelMode, markExtremesEff, latestOnly, narrowMode, nameZoneWProp, pillMetaByKey, props.hidePillBrand],
+    [geom, series, granularity, priceTypes, endpointMarks, lifecycleDeltas, props.hiddenKeys, nameAll, props.hideNamePills, labelMode, markExtremesEff, hideLatestOnDense, latestOnly, narrowMode, nameZoneWProp, pillMetaByKey, props.hidePillBrand],
   );
 
   // ---- 成本细线几何（2026-11-10 Eason：成本从面积改细线；同日审计修：去平滑）：
@@ -1566,8 +1581,9 @@ export default function Chart(props: ChartProps) {
     setFocusKey(null);
     props.onCrosshairMove?.(null); // 第110轮：跨图参考线随悬停列清空
     props.onCrosshairYMove?.(null); // 第一百一十四轮：横向虚线一并清空
+    props.crosshairYBus?.emit(null);
     if (wrapRef.current) wrapRef.current.style.cursor = 'default';
-  }, [props.onCrosshairMove, props.onCrosshairYMove]);
+  }, [props.onCrosshairMove, props.onCrosshairYMove, props.crosshairYBus]);
 
   const onMouseMove = (e: ReactMouseEvent<HTMLDivElement>): void => {
     if ((e.target as Element | null)?.closest?.('[data-testid="range-summary-card"]')) {
@@ -1604,6 +1620,7 @@ export default function Chart(props: ChartProps) {
         // 破坏「中间无分界线」（2026-11-05 复检五件套）；时间列联动不受影响
         setHoverY(null);
         props.onCrosshairYMove?.(null);
+        props.crosshairYBus?.emit(null);
       } else {
         const y = Math.min(
           geom.plotTop + geom.plotHeight,
@@ -1611,6 +1628,7 @@ export default function Chart(props: ChartProps) {
         );
         setHoverY(y);
         props.onCrosshairYMove?.(y);
+        props.crosshairYBus?.emit(y);
       }
     }
     // 聚焦检测（第三十二轮）：悬停列上最近的有值系列（±HIT_PX）→ 高亮该系列；
@@ -1638,6 +1656,7 @@ export default function Chart(props: ChartProps) {
     setFocusKey(null);
     props.onCrosshairMove?.(null); // 第110轮：移出图表 = 跨图参考线全部移除
     props.onCrosshairYMove?.(null); // 第一百一十四轮：横向虚线一并移除
+    props.crosshairYBus?.emit(null);
     if (wrapRef.current) wrapRef.current.style.cursor = 'default';
   };
 
@@ -1779,13 +1798,41 @@ export default function Chart(props: ChartProps) {
   // 同列同步出各自的明细浮层。十字实线/下钻图标仍只跟 hoverIdx（真实鼠标）
   // 第118轮：高亮时间段提交后，悬停明细只响应时间段内（时间段外整体降透明）
   const brushCommitted = props.brush ?? null;
-  // 2026-12-10 Eason：区间模式下冻结单周悬停读数与十字线，始终只展示「区间极差 / 区间涨跌」
+  // 2026-12-10 Eason：区间模式与双击单周固定态均冻结悬停读数与十字线（与 onMouseMove >= 对齐）
   const rangeHoverLocked = Boolean(
     brushCommitted &&
-      brushCommitted[1] > brushCommitted[0] &&
+      brushCommitted[1] >= brushCommitted[0] &&
       !brushDragging &&
       props.fixMode !== true,
   );
+  // 零 React 重渲染订阅跨面板水平参考线：直接更新 DOM 节点的 display/top
+  const ownHoverYActive = (hoverY ?? props.crosshairY) != null;
+  useEffect(() => {
+    const bus = props.crosshairYBus;
+    const applyY = (y: number | null): void => {
+      const el = busCrosshairYRef.current;
+      if (!el) return;
+      if (
+        ownHoverYActive ||
+        rangeHoverLocked ||
+        !geom ||
+        y == null ||
+        y < geom.plotTop ||
+        y > geom.plotTop + geom.plotHeight
+      ) {
+        el.style.display = 'none';
+      } else {
+        el.style.display = 'block';
+        el.style.top = `${Math.round(y) - 0.5}px`;
+      }
+    };
+    if (!bus) {
+      applyY(null);
+      return;
+    }
+    applyY(bus.get());
+    return bus.subscribe(applyY);
+  }, [props.crosshairYBus, geom, rangeHoverLocked, ownHoverYActive]);
   const tipIdxRaw =
     summaryHover || rangeHoverLocked
       ? null
@@ -1952,7 +1999,7 @@ export default function Chart(props: ChartProps) {
     return w;
   }, [rangeSummaryModel, props.rangeMode]);
   const rangeSummaryBox = useMemo(() => {
-    if (!rangeActive || !geom || !rulerModel || rulerModel.single || !rangeSummaryModel || rangeSummaryModel.rows.length < 1) {
+    if (tipBandOn || !rangeActive || !geom || !rulerModel || rulerModel.single || !rangeSummaryModel || rangeSummaryModel.rows.length < 1) {
       return null;
     }
     return summaryCardRectOf({
@@ -1968,7 +2015,7 @@ export default function Chart(props: ChartProps) {
       hasSpreadShift: false,
       hasAskAi: props.onAskAiRange != null,
     });
-  }, [rangeActive, geom, rulerModel, rangeSummaryModel, volBandH, props.rangeRuler, summaryDesiredW, props.onAskAiRange]);
+  }, [tipBandOn, rangeActive, geom, rulerModel, rangeSummaryModel, volBandH, props.rangeRuler, summaryDesiredW, props.onAskAiRange]);
   /** 2026-12-10 上下明细合一：分列图（已有顶部明细卡 tipBandOn）框选区间时，区间摘要直接合一到顶部卡片，不再在图底重复挂第二张卡 */
   const mergeRangeInTopBand = Boolean(
     tipBandOn &&
@@ -3571,7 +3618,7 @@ export default function Chart(props: ChartProps) {
               2,
               ...rows.map((r) => {
                 if (r.absent) return 0;
-                const rr = r.s.points[ti].rrp;
+                const rr = r.s.points[ti]?.rrp;
                 return rr != null ? moneyPlain(Math.round(rr), currency).length : 0;
               }),
             );
@@ -4424,6 +4471,23 @@ export default function Chart(props: ChartProps) {
                 }}
               />
             )}
+          {props.crosshairYBus != null && !rangeHoverLocked && (
+            <div
+              ref={busCrosshairYRef}
+              style={{
+                display: 'none',
+                position: 'absolute',
+                left: geom.plotLeft,
+                top: 0,
+                width: geom.plotWidth,
+                height: 1,
+                background: `repeating-linear-gradient(90deg, ${color.hairlineStrong} 0 4px, transparent 4px 8px)`,
+                opacity: 0.55,
+                pointerEvents: 'none',
+                zIndex: 1,
+              }}
+            />
+          )}
           {/* 图内拖选时间段（第118轮，量价看板三面板联动高亮分析）：拖动中/已提交的
               高亮带 + 时间段外整体降透明 + 高亮区顶部时间范围胶囊（点 × 清除）；
               无高亮悬停时出「↔ 拖动选择时间段」暗示（视觉暗示可拖选） */}

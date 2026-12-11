@@ -192,4 +192,21 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
     expect(after.max).toBeCloseTo(before1.max, 6);
     expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.yLimitByPanel') ?? '{}').c1).toEqual({ min: null, max: null, sig: expect.any(String) });
   });
+
+  it('卸载期间换币种后重挂：dashboard.yLimit 携带 sig，首帧即识别过期并自动恢复（不误裁新币种）', () => {
+    const first = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getByTestId('stub-set-max'));
+    expect(lastScaleOf('c1')!.max).toBe(1500);
+    const saved = JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.yLimit') ?? '{}');
+    expect(saved.max).toBe(1500);
+    expect(typeof saved.sig).toBe('string');
+
+    // 卸载后在另一视图切到本币，再重新挂载 PriceTrend
+    first.unmount();
+    harness.chartProps = [];
+    harness.stateOver = { currency: 'local' };
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    expect(lastScaleOf('c1')!.max).not.toBe(1500);
+    expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.yLimit') ?? '{}')).toEqual({ min: null, max: null });
+  });
 });

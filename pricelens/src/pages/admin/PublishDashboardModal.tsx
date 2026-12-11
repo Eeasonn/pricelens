@@ -5,7 +5,7 @@
 //   以及导出可离线投放的 10 张洁净看板 CSV + latest-pack.json + publish-manifest.json 压缩包；
 // · 严守 DESIGN.md 与 tokens.ts（全令牌、无裸色值、数字与时间戳使用界面字体 + tnum）。
 // ============================================================
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, App, Button, Modal } from 'antd';
 import { CloudUploadOutlined, DownloadOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons';
 import { hasDashboardSurface } from '../../appSurface';
@@ -16,6 +16,7 @@ import {
   fetchDashboardPublishStatus,
   publishDashboardData,
 } from '../../data/publishApi';
+import { noteTablesVersion } from '../../data/adminApi';
 import { noteUnpublishedChanges } from '../../data/packScope';
 import { hasUnsavedAdminChanges } from '../../data/serviceMode';
 import { color, errorSoft, errorSoftInk, font, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
@@ -36,27 +37,38 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
   const [exporting, setExporting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<DashboardPublishResult | null>(null);
+  const loadSeqRef = useRef(0);
 
   const loadStatus = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setErrorMsg(null);
     try {
       const s = await fetchDashboardPublishStatus();
+      if (seq !== loadSeqRef.current) return;
+      noteTablesVersion(s.tablesVersion);
       setStatus(s);
       noteUnpublishedChanges(
         Boolean(s.workTablesVersion && (!s.lastPublish || s.lastPublish.workTablesVersion !== s.workTablesVersion)),
       );
     } catch (e) {
+      if (seq !== loadSeqRef.current) return;
       setErrorMsg(e instanceof Error ? e.message : '读取发布状态失败');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      loadSeqRef.current += 1;
+      return;
+    }
     setLastResult(null);
     void loadStatus();
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [open, loadStatus]);
 
   const hasUnsaved = open && (typeof hasUnsavedAdminChanges === 'function' ? hasUnsavedAdminChanges() : false);
@@ -68,6 +80,7 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
     setLastResult(null);
     try {
       const res = await publishDashboardData('auto');
+      noteTablesVersion(res.tablesVersion);
       setLastResult(res);
       noteUnpublishedChanges(false);
       message.success(`已发布到看板（${formatInt(res.manifest.dashboardPriceRows)} 行）`);
@@ -105,7 +118,11 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
   return (
     <Modal
       open={open}
-      onCancel={onClose}
+      onCancel={() => {
+        if (!publishing && !exporting) onClose();
+      }}
+      closable={!publishing && !exporting}
+      maskClosable={!publishing && !exporting}
       footer={null}
       width={620}
       destroyOnHidden
@@ -177,7 +194,7 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
             }}
           >
             {status?.appMode === 'full'
-              ? '当前为合体部署模式：直接编辑/导入「展示明细（28 列（含采集日期））」、在 Raw 清洗区点击「确认清洗并写入展示明细」或修改 9 张共享维表后，看板已自动同步生效。此处可用于向外部独立看板强制同步或导出离线 10 表洁净包。'
+              ? '当前为合体部署模式：直接编辑/导入「展示明细（28 列，含采集日期）」、在 Raw 清洗区点击「确认清洗并写入展示明细」或修改 9 张共享维表后，看板已自动同步生效。此处可用于向外部独立看板强制同步或导出离线 10 表洁净包。'
               : '发布以当前「看板价格表」28 列（含采集日期）与 9 张共享维表为真源，不含「颜色 / 店铺 / 版本 / 版本说明 / 采信」与运维表；穿戴网络制式拼入筛选末层，次级筛选仅开放穿戴材质与平板网络制式。'}
           </div>
 

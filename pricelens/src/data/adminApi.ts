@@ -9,11 +9,12 @@
 // 系统里只有通用规则：不按具体型号 / 品牌 / 国家分支。
 // ============================================================
 import { applyDataPack, dimChannel, dimDefaultPresentation, dimProduct, dimRegion, factPriceWeekly } from './index';
-import { currentPackScopeEpoch, noteUnpublishedChanges, setLoadedPackScope, type PackScope } from './packScope';
-import { fetchWithTimeout, isAbortError, isServiceMode, setWatchedPackBaseline } from './serviceMode';
+import { currentPackScopeEpoch, setLoadedPackScope, type PackScope } from './packScope';
+import { consumeServerPackEtag, fetchServerPackWhenReady, fetchWithTimeout, isAbortError, isServiceMode, setWatchedPackBaseline } from './serviceMode';
 import * as authSession from '../auth/session';
 import { clearAuthSession } from '../auth/session';
 import { INDUSTRY_LABELS } from '../dataModel/scope';
+import { CONFIG_CHANGED_EVENT } from '../state/lplKeys';
 
 export const DISPLAY_PRICE_TABLE = '看板价格表' as const;
 export const ADMIN_TABLES = [
@@ -344,7 +345,7 @@ async function call<T>(path: string, init: RequestInit = {}, timeoutMs: number =
     body = null;
   }
   if (res.status === 401) {
-    clearAuthSession(); // 会话失效：回登录页
+    clearAuthSession('session_expired'); // 会话失效：回登录页
     throw new AdminApiError(401, '登录已失效，请重新登录');
   }
   if (!res.ok) {
@@ -459,7 +460,7 @@ export async function downloadExport(url: string, fallbackName = '导出'): Prom
     } catch {
       body = null;
     }
-    if (res.status === 401) clearAuthSession();
+    if (res.status === 401) clearAuthSession('session_expired');
     throw new AdminApiError(res.status, body?.error ?? `导出失败（${res.status}）`);
   }
   const blob = await res.blob();
@@ -768,7 +769,7 @@ export async function detectPriceUploadFormat(body: Blob | ArrayBuffer | Uint8Ar
     method: 'POST',
     headers: { 'Content-Type': 'application/octet-stream' },
     body: body as BodyInit,
-  }, CALL_TIMEOUT_MS);
+  }, SLOW_TIMEOUT_MS);
 }
 
 export async function fetchRawCommitStatus(): Promise<RawCommitStatus> {
@@ -1144,19 +1145,38 @@ export async function refreshPack(scope: PackScope = 'published'): Promise<Refre
     const url = scope === 'draft' ? '/api/pack?scope=draft' : '/api/pack';
     const res = await fetchWithTimeout(url, SLOW_TIMEOUT_MS, { credentials: 'same-origin' });
     if (res.status === 401) {
-      clearAuthSession();
+      clearAuthSession('session_expired');
       return { ok: false, reason: '登录已失效，请重新登录' };
     }
-    if (!res.ok) return { ok: false, reason: `数据包接口返回 ${res.status}` };
-    const pack = (await res.json()) as { generatedAt?: string; tablesVersion?: string };
+    let pack: { generatedAt?: string; tablesVersion?: string };
+    let etag: string | null = null;
+    if (res.status === 503) {
+      const waited = await fetchServerPackWhenReady({ ok: false, reason: 'rebuilding' }, { scope });
+      if (!waited.ok) {
+        if (waited.reason === 'unauthorized') {
+          clearAuthSession('session_expired');
+          return { ok: false, reason: '登录已失效，请重新登录' };
+        }
+        return { ok: false, reason: waited.reason === 'rebuilding' ? '数据包重建超时，请稍后刷新页面' : '数据包接口返回 503' };
+      }
+      pack = waited.pack as { generatedAt?: string; tablesVersion?: string };
+      etag = consumeServerPackEtag();
+    } else if (!res.ok) {
+      return { ok: false, reason: `数据包接口返回 ${res.status}` };
+    } else {
+      pack = (await res.json()) as { generatedAt?: string; tablesVersion?: string };
+      etag = res.headers?.get?.('ETag') ?? null;
+    }
     // 若在途期间用户已通过 switchServerPackScope 切到另一视角（如从管理台返回正式看板），丢弃过期的在途刷新，防止草稿反向覆盖正式看板
     if (currentPackScopeEpoch() !== epochAtStart) return { ok: true, reason: null };
     const applied = applyDataPack(pack);
     if (!applied.ok) return { ok: false, reason: '数据包校验未通过' };
     setLoadedPackScope(scope);
-    noteUnpublishedChanges(scope === 'draft');
-    noteTablesVersion(res.headers?.get?.('ETag'));
-    setWatchedPackBaseline(typeof pack.generatedAt === 'string' ? pack.generatedAt : null);
+    if (scope === 'draft') {
+      noteTablesVersion(etag);
+    } else {
+      setWatchedPackBaseline(typeof pack.generatedAt === 'string' ? pack.generatedAt : null);
+    }
     return { ok: true, reason: null };
   } catch (e) {
     return { ok: false, reason: isAbortError(e) ? TIMEOUT_TEXT : '无法连接服务器' };
@@ -1270,7 +1290,7 @@ export function priceRowsFromFacts(): TableRow[] {
 
 let priceRowsCache: { len: number; rows: TableRow[] } | null = null;
 if (typeof window !== 'undefined') {
-  window.addEventListener('pl:config-changed', () => {
+  window.addEventListener(CONFIG_CHANGED_EVENT, () => {
     priceRowsCache = null;
   });
 }

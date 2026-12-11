@@ -146,7 +146,10 @@ for (const targetDir of [dashOutDir, toolOutDir]) {
 }
 const rawCleanerSrc = join(repoRoot, 'tools', 'raw-cleaner');
 if (existsSync(rawCleanerSrc)) {
-  cpSync(rawCleanerSrc, join(toolOutDir, 'raw-cleaner'), { recursive: true });
+  cpSync(rawCleanerSrc, join(toolOutDir, 'raw-cleaner'), {
+    recursive: true,
+    filter: (src) => !/(?:^|[\\/])__pycache__(?:$|[\\/])|\.pyc$/i.test(src),
+  });
 }
 
 cpSync(distDashboardDir, join(dashOutDir, 'web'), { recursive: true });
@@ -178,6 +181,11 @@ for (const t of WORK_TABLES) {
     writeFileSync(dst, `\uFEFF${schemaInfo.work[t].join(',')}\n`, 'utf8');
   }
 }
+const liveDashPriceCsv = join(liveTables, '看板价格表.csv');
+if (existsSync(liveDashPriceCsv)) {
+  copyFileSync(liveDashPriceCsv, join(toolOutDir, 'data', 'tables', '看板价格表.csv'));
+  console.log('[split-bundle] 已保留工作层直维表：data/tables/看板价格表.csv');
+}
 
 // 用工作表目录物化洁净看板数据目录
 const matOut = execFileSync(
@@ -187,10 +195,13 @@ const matOut = execFileSync(
     'utf8',
     '-c',
     [
-      'import json, sys; sys.path.insert(0, sys.argv[1]);',
+      'import os, json, sys; sys.path.insert(0, sys.argv[1]);',
       'import storage, dashboard_publish;',
-      'work_tbls = {t: storage.CsvStorage(sys.argv[2]).load_table(t)[1] for t in storage.T.TABLES};',
-      'manifest, _ = dashboard_publish.publish_to_csv_dir(work_tbls, sys.argv[3], operator="split-bundle");',
+      'st = storage.CsvStorage(sys.argv[2]);',
+      'work_tbls = {t: st.load_table(t)[1] for t in storage.T.TABLES};',
+      'has_direct = os.path.exists(storage.T.table_path(sys.argv[2], storage.T.DASHBOARD_PRICE_TABLE));',
+      'if has_direct: work_tbls[storage.T.DASHBOARD_PRICE_TABLE] = st.load_table(storage.T.DASHBOARD_PRICE_TABLE)[1];',
+      'manifest, _ = dashboard_publish.publish_to_csv_dir(work_tbls, sys.argv[3], operator="split-bundle", from_raw=(not has_direct), dashboard_source=("direct-maintained" if has_direct else "from-raw"));',
       'print(json.dumps(manifest, ensure_ascii=False))',
     ].join(' '),
     serverDir,

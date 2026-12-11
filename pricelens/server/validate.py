@@ -128,9 +128,40 @@ def _fmt_list(values, limit=10):
 
 # ---------------- 名录（从表现有行归纳） ----------------
 
-def build_catalogs(tables_rows):
+_UNSET = object()
+
+
+class _LazyCatalogs(dict):
+    """名录字典：price_index 按需惰性构建并缓存，避免编辑价格主表/大促表等不需要 price_index 的表时重复扫描全量价格行。"""
+
+    def __init__(self, data, price_rows_source=None):
+        super().__init__(data)
+        self._price_rows_source = price_rows_source
+
+    def _resolve_price_index(self):
+        val = dict.__getitem__(self, 'price_index')
+        if val is _UNSET:
+            src = self._price_rows_source
+            val = build_price_index(src) if src is not None else None
+            dict.__setitem__(self, 'price_index', val)
+            self._price_rows_source = None
+        return val
+
+    def __getitem__(self, key):
+        if key == 'price_index':
+            return self._resolve_price_index()
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        if key == 'price_index':
+            return self._resolve_price_index()
+        return super().get(key, default)
+
+
+def build_catalogs(tables_rows, include_price_index=None):
     """tables_rows: {表名: rows}。名录 = 价格表平台集合、产品树品牌集合、国家默认平台国家集合、
-    各币种汇率中位数、产品树型号索引（同时兼顾 看板价格表 与 价格主表）。"""
+    各币种汇率中位数、产品树型号索引（同时兼顾 看板价格表 与 价格主表）。
+    include_price_index=None（默认）时 price_index 惰性计算；False 时置 None；True 时立即构建。"""
     disp_rows = tables_rows.get(DASHBOARD_PRICE_TABLE) or []
     raw_rows = tables_rows.get('价格主表') or []
     price_rows = list(disp_rows) + list(raw_rows)
@@ -193,22 +224,35 @@ def build_catalogs(tables_rows):
             promo_platform_by_nk.setdefault(nk(ppf), ppf)
         if pcc and ppf:
             promo_platform_by_nk_cc.setdefault(pcc, {}).setdefault(nk(ppf), ppf)
-    return {
-        'countries': {row.get('国家编码') or '' for row in country_rows} - {''},
-        'platforms': known_platforms,
-        'platform_by_nk': platform_by_nk,
-        'promo_platform_by_nk': promo_platform_by_nk,
-        'promo_platform_by_nk_cc': promo_platform_by_nk_cc,
-        'brands': {row.get('品牌') or '' for row in tree_rows} - {''},
-        'fx_median': {ccy: median(vals) for ccy, vals in fx_by_ccy.items()},
-        'country_info': country_info,
-        'tree_exact': tree_exact,
-        'tree_models': tree_models,
-        'tree_by_nk': tree_by_nk,
-        'tree_is_own_by_brand': tree_is_own_by_brand,
-        'industries': list(INDUSTRIES),
-        'price_index': build_price_index(price_rows) if ('价格主表' in tables_rows or DASHBOARD_PRICE_TABLE in tables_rows) else None,
-    }
+    has_price_tbl = '价格主表' in tables_rows or DASHBOARD_PRICE_TABLE in tables_rows
+    if include_price_index is True:
+        pi_val = build_price_index(price_rows) if has_price_tbl else None
+        pi_src = None
+    elif include_price_index is False:
+        pi_val = None
+        pi_src = None
+    else:
+        pi_val = _UNSET if has_price_tbl else None
+        pi_src = price_rows if has_price_tbl else None
+    return _LazyCatalogs(
+        {
+            'countries': {row.get('国家编码') or '' for row in country_rows} - {''},
+            'platforms': known_platforms,
+            'platform_by_nk': platform_by_nk,
+            'promo_platform_by_nk': promo_platform_by_nk,
+            'promo_platform_by_nk_cc': promo_platform_by_nk_cc,
+            'brands': {row.get('品牌') or '' for row in tree_rows} - {''},
+            'fx_median': {ccy: median(vals) for ccy, vals in fx_by_ccy.items()},
+            'country_info': country_info,
+            'tree_exact': tree_exact,
+            'tree_models': tree_models,
+            'tree_by_nk': tree_by_nk,
+            'tree_is_own_by_brand': tree_is_own_by_brand,
+            'industries': list(INDUSTRIES),
+            'price_index': pi_val,
+        },
+        price_rows_source=pi_src,
+    )
 
 
 # ---------------- 主表逐行校验 ----------------
@@ -246,9 +290,10 @@ def validate_price_row(row, line, catalogs, existing_keys, batch_keys, old_row=N
     crawl_date = (row.get('采集日期') or '').strip()
     norm_date = normalize_date(crawl_date) if crawl_date else None
     if week:
-        m = WEEK_RE.match(week)
-        if not m:
+        if not WEEK_RE.fullmatch(week):
             reasons.append(f'周「{week}」格式应为 2026W48')
+        elif iso_week_bounds(week) is None:
+            reasons.append(f'周「{week}」不是合法的 ISO 周')
         elif not allow_week_mismatch and norm_date:
             iso = iso_week_of(norm_date)
             if iso and iso != week:
@@ -875,7 +920,9 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
                 if med is not None and med > 0:
                     eff_fx_median[ccy] = med
         work_catalogs = {
-            **catalogs,
+            'promo_platform_by_nk': catalogs['promo_platform_by_nk'],
+            'promo_platform_by_nk_cc': catalogs['promo_platform_by_nk_cc'],
+            'industries': catalogs['industries'],
             'fx_median': eff_fx_median,
             'countries': set(catalogs['countries']),
             'platforms': set(catalogs['platforms']),
@@ -886,6 +933,7 @@ def validate_rows(table, rows_with_line, catalogs, existing_rows, price_index=No
             'tree_models': set(catalogs['tree_models']),
             'tree_by_nk': dict(catalogs['tree_by_nk']),
             'tree_is_own_by_brand': dict(catalogs['tree_is_own_by_brand']),
+            'price_index': None,
         }
     for line, row in rows_with_line:
         rid = (row.get('行ID') or '').strip()

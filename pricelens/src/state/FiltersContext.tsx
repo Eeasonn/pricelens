@@ -48,6 +48,7 @@ import {
 } from './urlSync';
 import { dataBucketRange, defaultTailBuckets, enumerateBuckets } from '../chart/PriceTrend/helpers';
 import { normalizeDataScope } from '../dataModel/scope';
+import { usePage } from './PageContext';
 
 /** 平台默认选择：null = 该国默认电渠（数据层 effectiveChannelIds 解析） */
 export const DEFAULT_PLATFORM_SELECTION: PlatformSelection | null = null;
@@ -146,6 +147,7 @@ function isMainProduct(value: unknown): value is MainProduct {
     && (value.main === null || isProductSelection(value.main))
     && isProductSelectionArray(value.compares)
     && (value.auto === undefined || typeof value.auto === 'boolean')
+    && (value.label === undefined || typeof value.label === 'string')
     // 2026-11-27 来源并集：登记（selKey → manual|tier）与排除清单（selKey）形状校验——
     // 坏形状由调用方当作旧卡（无登记）处理，不作废整包
     && (value.compareSources === undefined || isCompareSources(value.compareSources))
@@ -631,14 +633,18 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
   const nextScope = normalizeDataScope({ countryCode: next.countryCode, industry: next.industry });
   const countryChanged = prev.countryCode !== nextScope.countryCode;
   const industryChanged = prev.industry !== nextScope.industry;
-  const targetPlatform = explicitPlatform
+  const rawTargetPlatform = explicitPlatform
     ? next.platform
     : countryChanged
       ? readSnapPlatform(nextScope.countryCode, nextScope.industry)
       : next.platform;
   const scopedNext: FiltersState =
     !explicitPlatform && countryChanged
-      ? { ...next, platform: targetPlatform, platformScopeNotice: null }
+      ? {
+          ...next,
+          platform: normalizePlatformScope(nextScope.countryCode, rawTargetPlatform).platform,
+          platformScopeNotice: null,
+        }
       : next;
   if (explicitMains) {
     // R4-S3：显式空数组 = 清空态——落到空看板，不查快照、不回填默认，
@@ -965,7 +971,10 @@ function loadBaseStateWithFlag(): { state: FiltersState; hasPersisted: boolean }
     // 2026-11-26 Eason：自动匹配竞品 = 默认逻辑——刷新/重开把持久化的华为主品卡
     // 强制回 auto=true（对比区由随后 applyScopeDefaults 末尾的 withAutoOn 按当前
     // 口径矩阵统一重算）；「关」只在单次界面交互内有效，不跨刷新存活。
-    restored.mains = restoreAutoOn(Array.isArray(restored.mains) ? restored.mains : []);
+    // 自由选品模式（pickerMode='free'）不强制打开自动匹配，免得刷新复活竞品。
+    if (restored.pickerMode !== 'free') {
+      restored.mains = restoreAutoOn(Array.isArray(restored.mains) ? restored.mains : []);
+    }
     // 2026-11-27 二轮：旧「分析结构」载荷迁移到视图字段（品牌全景 → 分列视图）。
     // 放在卡迁移之后：「mains 是否有选择」按迁移后的最终 mains 判定
     restored = migrateLegacyView(restored, { mode: legacyAnalysisMode, panorama: legacyPanorama });
@@ -1002,12 +1011,30 @@ function applyUrlOverrides(base: FiltersState, hasPersisted = true): FiltersStat
     const sameScopeAsBase =
       (urlRest.countryCode ?? base.countryCode) === base.countryCode &&
       (urlRest.industry ?? base.industry) === base.industry;
-    const persistedByKey = new Map(
-      sameScopeAsBase ? base.mains.flatMap((c) => (c.main ? [[selKey(c.main), c] as const] : [])) : [],
-    );
+    const persistedQueues = new Map<string, MainProduct[]>();
+    if (sameScopeAsBase) {
+      for (const c of base.mains) {
+        if (!c.main) continue;
+        const k = selKey(c.main);
+        const q = persistedQueues.get(k);
+        if (q) q.push(c);
+        else persistedQueues.set(k, [c]);
+      }
+    }
+    const takePersistedMatch = (card: MainProduct): MainProduct | undefined => {
+      if (!card.main) return undefined;
+      const q = persistedQueues.get(selKey(card.main));
+      if (!q || q.length === 0) return undefined;
+      const labelTrim = card.label?.trim() ?? '';
+      if (labelTrim) {
+        const idx = q.findIndex((item) => (item.label?.trim() ?? '') === labelTrim);
+        if (idx >= 0) return q.splice(idx, 1)[0];
+      }
+      return q.shift();
+    };
     if (url.hasGroupConfig) {
       const hydrated = url.filters.mains.map((card) => {
-        const prev = card.main ? persistedByKey.get(selKey(card.main)) : undefined;
+        const prev = takePersistedMatch(card);
         if (!prev) return card;
         const prevCompByKey = new Map(prev.compares.map((c) => [selKey(c), c] as const));
         return {
@@ -1032,17 +1059,19 @@ function applyUrlOverrides(base: FiltersState, hasPersisted = true): FiltersStat
       };
     } else {
       // URL 只声明主品结构（有哪些卡、卡序、每张卡的主品型号 × 配置）；地址栏没声明的
-      // 字段（main 含取价口径与多版本、compares、auto、compareSources、excluded）一律
+      // 字段（main 含取价口径与多版本、compares、auto、compareSources、excluded、label）一律
       // 取持久化里同「型号×配置」的卡——否则刷新/分享链接会清掉用户手动配好的对比。
       // 2026-11-29 审计修复 P1-2：此前只带回 compares / auto——compareSources / excluded
       // 丢失后，华为主品卡被置为自动匹配开，并集只保留矩阵产出：手动 / 同档推荐项被删、
       // 被移除的矩阵项复活；卡自己的 main（platform、多版本 skuIds）也被 URL 的新建空卡顶掉。
       // restoreAutoOn 兜住「链接直开、持久化里没有的华为主品卡」——自动匹配默认开
       //（2026-11-26 Eason）。
-      const merged = restoreAutoOn(url.filters.mains.map((card) => {
-        const prev = card.main ? persistedByKey.get(selKey(card.main)) : undefined;
+      const effPickerMode = url.filters.pickerMode ?? (url.hasDashboardStateParams ? 'group' : restored.pickerMode);
+      const mergedRaw = url.filters.mains.map((card) => {
+        const prev = takePersistedMatch(card);
         return prev ? { ...card, ...prev } : card;
-      }));
+      });
+      const merged = effPickerMode === 'free' ? mergedRaw : restoreAutoOn(mergedRaw);
       restored = {
         ...restored,
         ...urlRest,
@@ -1052,7 +1081,23 @@ function applyUrlOverrides(base: FiltersState, hasPersisted = true): FiltersStat
   } else if (Object.keys(urlRest).length > 0) {
     restored = { ...restored, ...urlRest };
   }
-  if (urlColumns) restored = { ...restored, columns: { ...restored.columns, ...urlColumns } };
+  if (urlColumns) {
+    const nextCols: ColumnsView = { ...restored.columns, ...urlColumns };
+    if (urlColumns.layout !== 'placement') {
+      delete nextCols.layout;
+      delete nextCols.dualCurrency;
+    } else if (!urlColumns.dualCurrency) {
+      delete nextCols.dualCurrency;
+    }
+    restored = { ...restored, columns: nextCols };
+  } else if (url.filters.viewMode === undefined && url.hasDashboardStateParams) {
+    // 分享链接显式带看板态参数且无 view=columns/merged 时，明确落回「产品组」视图，不被本地旧 localStorage 的 viewMode='columns' 污染
+    restored = { ...restored, viewMode: 'compare' };
+  }
+  if (url.filters.pickerMode === undefined && url.hasDashboardStateParams) {
+    // 分享链接带看板态且未声明 pm=free 时，统一回到默认对标组模式，避免 localStorage 的 free 模式与 auto:true 卡冲突
+    restored = { ...restored, pickerMode: 'group' };
+  }
   // 2026-12-10 Eason：跨国 URL 直达且未显式指定 plat= 时，不沿用旧国平台（避免触发「xx国家没有xx渠道」归一说明）
   if (urlRest.countryCode != null && urlRest.countryCode !== base.countryCode && urlRest.platform === undefined) {
     restored = { ...restored, platform: null, platformScopeNotice: null };
@@ -1121,6 +1166,7 @@ function bucketSpanOf(g: Granularity, rs: string, re: string): number {
 }
 
 export function FiltersProvider({ children }: { children: ReactNode }) {
+  const { page } = usePage();
   const [state, setState] = useState<FiltersState>(loadInitialState);
   const [mergeViewUrl, setMergeViewUrl] = useState<boolean>(() => readUrlMergeView() === true || getLiveMergeView());
   useEffect(() => subscribeLiveMergeView(() => setMergeViewUrl(getLiveMergeView())), []);
@@ -1141,8 +1187,9 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
   }, [state]);
 
   // 追补⑩（建议③）：筛选口径同步到 URL query（replaceState 不产生历史记录；
-  // 只写本 Provider 管的键，页签 p 由 PageProvider 写，互不覆盖）
+  // 仅在价格走势页同步看板 query，避免在数据管理页覆写 ?p=config&s=price&view=judge）
   useEffect(() => {
+    if (page !== 'dashboard') return;
     const mainKeys = state.mains.flatMap((m) =>
       m.main ? [`${m.main.modelId}__${m.main.romram.replace(/\s+/g, '')}`] : [],
     );
@@ -1188,12 +1235,17 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       //（= 对标），by 缺省不写（= 品牌），合并视图写 view=merged，链接完整保真
       view: state.viewMode === 'columns' ? 'columns' : mergeViewUrl ? 'merged' : null,
       by: null, // 分列依据键已退役（只剩品牌）：恒清旧地址栏里的 by=series / tier
+      tm: null, // 已退役的时间轨模式旧键
+      own: null, // 已退役的主分析旧键（已由 main 接管）
+      m: null,
+      t: null,
       // 2026-12-01 摆位图：分列且选「摆位」才写 lay=placement（缺省 = 趋势，不写键）
       lay: state.viewMode === 'columns' && state.columns.layout === 'placement' ? 'placement' : null,
       // 2026-12-10 摆位图双币模式：分列摆位且开启双币才写 dc=1
       dc: state.viewMode === 'columns' && state.columns.layout === 'placement' && state.columns.dualCurrency ? '1' : null,
     });
   }, [
+    page,
     state.countryCode,
     state.industry,
     state.granularity,
@@ -1339,7 +1391,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
               writeMasterMains(s.industry, [], true);
               return sanitizeBaseline(next);
             }
-            const normalized = remapMainsForScope(next.mains, s.countryCode, s.industry);
+            const normalized = remapMainsForScope(next.mains, s.countryCode, s.industry, next.platform);
             if (normalized) {
               const applied = applyScopeDefaults({ ...next, mains: normalized }, false);
               writeMasterMains(applied.industry, applied.mains, false);

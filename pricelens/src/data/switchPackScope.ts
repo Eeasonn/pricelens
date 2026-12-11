@@ -30,7 +30,7 @@ export async function switchServerPackScope(scope: PackScope): Promise<boolean> 
     if (seq !== switchSeq) return false;
   }
   if (!result.ok) {
-    if (result.reason === 'unauthorized') clearAuthSession();
+    if (result.reason === 'unauthorized') clearAuthSession('session_expired');
     return false;
   }
   const etag = consumeServerPackEtag();

@@ -37,7 +37,7 @@ const opsRows = [
     category: 'HTTP 401 / 403',
     severity: 'P1',
     trigger: '访客态越权访问管理接口、会话 12 小时过期、或管理员重置密码/降级角色',
-    uiBehavior: '访客访问 ?p=config 自动回落看板并提示管理员登录；已登录账号被降级或改密后 5 秒内自动同步权限或退回登录门',
+    uiBehavior: '访客访问 ?p=config 时展示无权访问提示卡并提供「管理员登录」与「返回看板」出口；已登录账号被降级或改密后将在下次 5 分钟定期复核、切回标签页或下次 API 请求时自动同步权限或退回登录门',
     dataRule: 'Cookie 按端口隔离 pl_session_<port>；后端三层 RBAC 硬校验',
     recovery: '点击顶栏「管理员登录」使用有效管理员账号登录',
   },

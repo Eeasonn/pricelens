@@ -50,6 +50,10 @@ RATE_LIMIT_MAX_FAILS = 10            # 同 (ip, username)
 RATE_LIMIT_IP_MAX_FAILS = 50         # 同 ip（不论用户名）
 RATE_LIMIT_WINDOW_SEC = 300
 RATE_LIMIT_MAX_TRACKED = 10_000      # 失败表最多记多少个键（防随机用户名把表撑大）
+MAX_AUTH_SESSIONS = 2000             # 已登录实名会话配额（与访客配额严格隔离）
+MAX_GUEST_SESSIONS = 500             # 访客免密会话独立配额（满额只淘汰旧访客，绝不挤出实名会话）
+GUEST_RATE_LIMIT_MAX = 60            # 同 IP 60 秒内最多申请访客会话次数
+GUEST_RATE_LIMIT_WINDOW_SEC = 60
 
 
 class AuthError(Exception):
@@ -162,6 +166,7 @@ class Auth:
         self._acct_cache = None
         self._acct_ts = 0.0
         self._fail_attempts = {}  # (ip, username) -> [epoch_seconds, ...]
+        self._guest_attempts = {}  # ip_bucket -> [epoch_seconds, ...]
         self._inflight_fails = Counter()  # 锁外跑 PBKDF2 期间占住限流名额，防并发突发绕过
         self.lock = threading.Lock()
         if not self.storage.has_accounts():
@@ -288,9 +293,10 @@ class Auth:
                     user_toks.sort(key=lambda t: self.sessions[t].get('createdAt', 0))
                     for tok in user_toks[:len(user_toks) - 49]:
                         self.sessions.pop(tok, None)
-                if len(self.sessions) >= 2000:
-                    oldest_toks = sorted(self.sessions, key=lambda t: self.sessions[t].get('createdAt', 0))
-                    for tok in oldest_toks[:len(self.sessions) - 1999]:
+                auth_toks = [tok for tok, s in self.sessions.items() if not s.get('guest')]
+                if len(auth_toks) >= MAX_AUTH_SESSIONS:
+                    auth_toks.sort(key=lambda t: self.sessions[t].get('createdAt', 0))
+                    for tok in auth_toks[:len(auth_toks) - MAX_AUTH_SESSIONS + 1]:
                         self.sessions.pop(tok, None)
                 fresh['lastLoginAt'] = _now_iso()
                 self._write(accounts)
@@ -311,16 +317,39 @@ class Auth:
                     else:
                         self._inflight_fails[k] -= 1
 
-    def login_guest(self):
-        """访客免密只读会话：不查 accounts.json，仅授予 viewer 角色（可浏览看板，管理台接口一律 403，禁止改密）。"""
+    def login_guest(self, ip=''):
+        """访客免密只读会话：不查 accounts.json，仅授予 viewer 角色（可浏览看板，管理台接口一律 403，禁止改密）。
+        访客配额与实名会话严格隔离（最多 MAX_GUEST_SESSIONS 个，只淘汰旧访客、绝不挤出 admin/operator/viewer 实名会话）；
+        传入 ip 时启用同 IP 频控（GUEST_RATE_LIMIT_MAX 次 / GUEST_RATE_LIMIT_WINDOW_SEC 秒）。"""
+        now_ts = time.time()
+        bucket = ip_bucket(ip) if str(ip or '').strip() else ''
         with self.lock:
-            now_ts = time.time()
+            if bucket:
+                cutoff = now_ts - GUEST_RATE_LIMIT_WINDOW_SEC
+                recent = [t for t in self._guest_attempts.get(bucket, ()) if t >= cutoff]
+                if len(recent) >= GUEST_RATE_LIMIT_MAX:
+                    self._guest_attempts[bucket] = recent
+                    raise AuthError('rate_limited', '访客会话请求过于频繁，请稍后再试', 429)
+                recent.append(now_ts)
+                self._guest_attempts[bucket] = recent
+                if len(self._guest_attempts) > RATE_LIMIT_MAX_TRACKED:
+                    for k in list(self._guest_attempts):
+                        kept = [t for t in self._guest_attempts[k] if t >= cutoff]
+                        if kept:
+                            self._guest_attempts[k] = kept
+                        else:
+                            self._guest_attempts.pop(k, None)
+                    if len(self._guest_attempts) > RATE_LIMIT_MAX_TRACKED:
+                        oldest = sorted(self._guest_attempts, key=lambda k: self._guest_attempts[k][-1])
+                        for k in oldest[:len(self._guest_attempts) - RATE_LIMIT_MAX_TRACKED]:
+                            self._guest_attempts.pop(k, None)
             expired = [tok for tok, s in self.sessions.items() if s['expires'] < now_ts]
             for tok in expired:
                 self.sessions.pop(tok, None)
-            if len(self.sessions) >= 2000:
-                oldest_toks = sorted(self.sessions, key=lambda t: self.sessions[t].get('createdAt', 0))
-                for tok in oldest_toks[:len(self.sessions) - 1999]:
+            guest_toks = [tok for tok, s in self.sessions.items() if s.get('guest')]
+            if len(guest_toks) >= MAX_GUEST_SESSIONS:
+                guest_toks.sort(key=lambda t: self.sessions[t].get('createdAt', 0))
+                for tok in guest_toks[:len(guest_toks) - MAX_GUEST_SESSIONS + 1]:
                     self.sessions.pop(tok, None)
             token = secrets.token_urlsafe(32)
             info = {'user': '访客', 'role': 'viewer', 'guest': True}

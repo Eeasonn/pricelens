@@ -490,6 +490,24 @@ for _dtname, _dspec in T.DASHBOARD_TABLES.items():
     _dmapped_cols = [cn for cn, _, _ in MYSQL_DASHBOARD_TABLE_MAP[_dtname]['columns']]
     assert _dmapped_cols == list(_dspec['columns']), f'{_dtname} 看板映射列与 DASHBOARD_TABLES 不一致'
 
+# 工作层直维 28 列展示明细表（pl_work_dashboard_price）：结构与 pl_dashboard_price 完全同构，
+# 与正式看板发布层 pl_dashboard_price 物理隔离，避免编辑/恢复工作层直接污染线上已发布看板。
+MYSQL_WORK_DASHBOARD_PRICE_SPEC = {
+    **MYSQL_DASHBOARD_TABLE_MAP[T.DASHBOARD_PRICE_TABLE],
+    'table': 'pl_work_dashboard_price',
+}
+
+
+def _work_table_spec(table_name):
+    if table_name == T.DASHBOARD_PRICE_TABLE:
+        return MYSQL_WORK_DASHBOARD_PRICE_SPEC
+    return MYSQL_TABLE_MAP[table_name]
+
+
+def _mysql_is_disconnect(err):
+    code = err.args[0] if getattr(err, 'args', None) and isinstance(err.args[0], int) else None
+    return code in (2006, 2013)
+
 
 def _sql_comment(text):
     return str(text or '').replace("'", "''")
@@ -641,6 +659,7 @@ def generate_dashboard_ddl(database=None):
 
 def generate_ddl_statements(include_dashboard=True):
     stmts = [_business_table_ddl(t) for t in T.TABLES]
+    stmts.append(_ddl_from_spec(f'{T.DASHBOARD_PRICE_TABLE}（工作层）', MYSQL_WORK_DASHBOARD_PRICE_SPEC))
     stmts.extend(SYSTEM_TABLE_DDLS)
     if include_dashboard:
         stmts.extend([_dashboard_table_ddl(t) for t in T.DASHBOARD_TABLES])
@@ -1223,6 +1242,33 @@ class MySqlStorage:
                 return
             self.ensure_schema()
 
+    def _begin_tx_locked(self):
+        """开启事务：仅在 BEGIN 之前遇到 MySQL 断连（2006/2013）时丢弃死连接并重连一次；绝不在事务中途盲重试。"""
+        for attempt in range(2):
+            conn = self._get_conn_locked()
+            try:
+                conn.begin()
+                return conn
+            except Exception as e:
+                if _mysql_is_disconnect(e):
+                    self.close()
+                    if attempt == 0:
+                        continue
+                raise
+        return self._get_conn_locked()
+
+    def _abort_tx_locked(self, conn, err):
+        """事务失败收尾：断连错误直接关闭死连接防脏 socket 残留，其余错误执行 rollback；返回 rollback 是否成功。"""
+        if _mysql_is_disconnect(err):
+            self.close()
+            return False
+        try:
+            conn.rollback()
+            return True
+        except Exception:
+            self.close()
+            return False
+
     def _run_read(self, fn):
         with self._lock:
             self.ensure_ready()
@@ -1235,21 +1281,53 @@ class MySqlStorage:
                     return res
                 except Exception as e:
                     last_err = _wrap_mysql_error(e)
-                    code = e.args[0] if getattr(e, 'args', None) and isinstance(e.args[0], int) else None
-                    if attempt == 0 and code in (2006, 2013):
+                    if attempt == 0 and _mysql_is_disconnect(e):
                         self.close()
                         continue
+                    if _mysql_is_disconnect(e):
+                        self.close()
                     raise last_err from e
             raise last_err
 
     # ---- 业务表 ----
 
-    def load_table(self, table):
-        if table == T.DASHBOARD_PRICE_TABLE:
-            self.ensure_dashboard_schema()
-            spec = MYSQL_DASHBOARD_TABLE_MAP[table]
-        else:
-            spec = MYSQL_TABLE_MAP[table]
+    def has_work_dashboard_price(self):
+        """判断工作层是否存在直接维护的 28 列「看板价格表」（与正式发布层 pl_dashboard_price 完全隔离）。"""
+        flag = self._kv_get('work_dashboard_explicit')
+        if flag is True:
+            return True
+        if flag is False:
+            return False
+
+        def _do(conn):
+            with conn.cursor() as cur:
+                cur.execute('SELECT 1 FROM `pl_work_dashboard_price` LIMIT 1')
+                return cur.fetchone() is not None
+
+        return bool(self._run_read(_do))
+
+    def clear_work_dashboard_price(self):
+        """清空工作层 pl_work_dashboard_price 并将 work_dashboard_explicit 复位为 False（回归 from-raw 模式）。"""
+        now = datetime.now().isoformat(timespec='seconds')
+        with self._lock:
+            self.ensure_ready()
+            conn = self._begin_tx_locked()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute('DELETE FROM `pl_work_dashboard_price`')
+                    cur.execute(
+                        'INSERT INTO `pl_kv_store` (`k`, `v`, `updated_at`) VALUES (%s, %s, %s) '
+                        'ON DUPLICATE KEY UPDATE `v` = VALUES(`v`), `updated_at` = VALUES(`updated_at`)',
+                        ('work_dashboard_explicit', 'false', now),
+                    )
+                conn.commit()
+                self._row_orders.pop(T.DASHBOARD_PRICE_TABLE, None)
+            except BaseException as e:
+                self._abort_tx_locked(conn, e)
+                raise
+
+    def load_table(self, table, *, rejects=None, line_nos=None, strict_abort=False):
+        spec = _work_table_spec(table)
         sql_tbl = spec['table']
         cols = list(T.schema_of(table)['columns'])
         sql_cols = [sql_c for _, sql_c, _ in spec['columns']]
@@ -1294,6 +1372,8 @@ class MySqlStorage:
         return False
 
     def _can_smart_diff(self, table, old_rows, new_rows):
+        if _work_table_spec(table).get('has_unit_key'):
+            return False
         if old_rows is None or len(old_rows) <= 2000 or not new_rows:
             return False
         old_ids = [(r.get('行ID') or '').strip() for r in old_rows]
@@ -1334,15 +1414,12 @@ class MySqlStorage:
 
         with self._lock:
             self.ensure_ready()
-            if T.DASHBOARD_PRICE_TABLE in normalized:
-                self.ensure_dashboard_schema()
-            conn = self._get_conn_locked()
+            conn = self._begin_tx_locked()
             new_order_maps = {}
             try:
-                conn.begin()
                 with conn.cursor() as cur:
                     for name, (cols, rows) in normalized.items():
-                        spec = MYSQL_DASHBOARD_TABLE_MAP[name] if name == T.DASHBOARD_PRICE_TABLE else MYSQL_TABLE_MAP[name]
+                        spec = _work_table_spec(name)
                         sql_tbl = spec['table']
                         schema_cols = [cn for cn, _, _ in spec['columns']]
                         sql_cols = [sql_c for _, sql_c, _ in spec['columns']]
@@ -1411,15 +1488,17 @@ class MySqlStorage:
                             if batch:
                                 cur.executemany(insert_sql, batch)
                             new_order_maps[name] = order_map
+                    if T.DASHBOARD_PRICE_TABLE in normalized:
+                        now_kv = datetime.now().isoformat(timespec='seconds')
+                        cur.execute(
+                            'INSERT INTO `pl_kv_store` (`k`, `v`, `updated_at`) VALUES (%s, %s, %s) '
+                            'ON DUPLICATE KEY UPDATE `v` = VALUES(`v`), `updated_at` = VALUES(`updated_at`)',
+                            ('work_dashboard_explicit', 'true', now_kv),
+                        )
                 conn.commit()
                 self._row_orders.update(new_order_maps)
             except BaseException as e:
-                rollback_ok = False
-                try:
-                    conn.rollback()
-                    rollback_ok = True
-                except Exception:
-                    pass
+                rollback_ok = self._abort_tx_locked(conn, e)
                 e = _wrap_mysql_error(e)
                 cause = f'MySQL {type(e).__name__}: {str(e)[:140]}'
                 raise TableCommitError([], list(staged.keys()), cause, reload_needed=(not rollback_ok)) from e
@@ -1428,13 +1507,12 @@ class MySqlStorage:
         """单 ACID 事务写入 10 张洁净看板表（pl_dashboard_*）与发布元数据表（pl_dashboard_publish_meta）。"""
         with self._lock:
             self.ensure_dashboard_schema()
-            conn = self._get_conn_locked()
+            conn = self._begin_tx_locked()
             try:
-                conn.begin()
                 with conn.cursor() as cur:
                     for name, spec in MYSQL_DASHBOARD_TABLE_MAP.items():
                         sql_tbl = spec['table']
-                        rows = list((dashboard_tables or {}).get(name) or [])
+                        rows = normalize_table_row_ids(name, list((dashboard_tables or {}).get(name) or []))
                         sql_cols = [sql_c for _, sql_c, _ in spec['columns']]
                         if spec.get('has_unit_key'):
                             sql_cols.append('unit_key')
@@ -1444,19 +1522,8 @@ class MySqlStorage:
                         insert_sql = f'INSERT INTO `{sql_tbl}` ({col_list_sql}) VALUES ({placeholders})'
 
                         cur.execute(f'DELETE FROM `{sql_tbl}`')
-                        seen_ids = set()
                         batch = []
-                        for idx, r in enumerate(rows):
-                            row_copy = dict(r)
-                            rid = (row_copy.get('行ID') or '').strip()
-                            if not rid or rid in seen_ids:
-                                next_num = idx + 1
-                                rid = f'{T.DASHBOARD_TABLES[name]["prefix"]}{next_num:07d}'
-                                while rid in seen_ids:
-                                    next_num += 1
-                                    rid = f'{T.DASHBOARD_TABLES[name]["prefix"]}{next_num:07d}'
-                                row_copy['行ID'] = rid
-                            seen_ids.add(rid)
+                        for idx, row_copy in enumerate(rows):
                             vals = [str(row_copy.get(cn, '') or '') for cn, _, _ in spec['columns']]
                             if spec.get('has_unit_key'):
                                 vals.append(T.dashboard_unit_hash(row_copy))
@@ -1490,10 +1557,7 @@ class MySqlStorage:
                     )
                 conn.commit()
             except BaseException as e:
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
+                self._abort_tx_locked(conn, e)
                 e = _wrap_mysql_error(e)
                 raise TableCommitError([], list(MYSQL_DASHBOARD_TABLE_MAP.keys()), f'MySQL 发布看板表失败：{e}', reload_needed=False) from e
 
@@ -1501,19 +1565,15 @@ class MySqlStorage:
         """单 ACID 事务清空 10 张洁净看板表（pl_dashboard_*）与发布元数据表（pl_dashboard_publish_meta）。"""
         with self._lock:
             self.ensure_dashboard_schema()
-            conn = self._get_conn_locked()
+            conn = self._begin_tx_locked()
             try:
-                conn.begin()
                 with conn.cursor() as cur:
                     for spec in MYSQL_DASHBOARD_TABLE_MAP.values():
                         cur.execute(f"DELETE FROM `{spec['table']}`")
                     cur.execute('DELETE FROM `pl_dashboard_publish_meta`')
                 conn.commit()
             except BaseException as e:
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
+                self._abort_tx_locked(conn, e)
                 e = _wrap_mysql_error(e)
                 raise TableCommitError([], list(MYSQL_DASHBOARD_TABLE_MAP.keys()), f'MySQL 清空看板发布层失败：{e}', reload_needed=False) from e
 
@@ -1545,7 +1605,7 @@ class MySqlStorage:
             'dashboardTablesVersion': row[4] or '',
         }
 
-    def load_dashboard_tables(self):
+    def load_dashboard_tables(self, *, rejects=None, line_nos_by_table=None):
         """读取 pl_dashboard_* 10 张洁净看板表；若首次启用尚未发布且同库有 pl_price_main，则内存收敛兜底。"""
         out = {}
         for name, spec in MYSQL_DASHBOARD_TABLE_MAP.items():
@@ -1601,9 +1661,8 @@ class MySqlStorage:
 
         with self._lock:
             self.ensure_ready()
-            conn = self._get_conn_locked()
+            conn = self._begin_tx_locked()
             try:
-                conn.begin()
                 with conn.cursor() as cur:
                     n = 1
                     backup_id = base
@@ -1634,11 +1693,8 @@ class MySqlStorage:
                         cur.execute(f'DELETE FROM `pl_backups` WHERE `backup_id` IN ({ph})', stale_bids)
                 conn.commit()
                 return backup_id
-            except BaseException:
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
+            except BaseException as e:
+                self._abort_tx_locked(conn, e)
                 raise
 
     def list_backups(self):
@@ -1696,7 +1752,7 @@ class MySqlStorage:
         manifest = {'reason': head[0] or '', 'operator': head[1] or '', 'time': head[2] or '', 'tables': tbl_meta}
         grouped_chunks = {}
         for tname, gz_chunk in blob_rows:
-            if tname in T.TABLES and gz_chunk is not None:
+            if tname in T.ALL_STORE_TABLES and gz_chunk is not None:
                 grouped_chunks.setdefault(tname, []).append(bytes(gz_chunk))
         staged = {tname: gzip.decompress(b''.join(parts)) for tname, parts in grouped_chunks.items()}
         if not staged:
@@ -1725,9 +1781,8 @@ class MySqlStorage:
         now = datetime.now().isoformat(timespec='seconds')
         with self._lock:
             self.ensure_ready()
-            conn = self._get_conn_locked()
+            conn = self._begin_tx_locked()
             try:
-                conn.begin()
                 with conn.cursor() as cur:
                     cur.execute(
                         'INSERT INTO `pl_kv_store` (`k`, `v`, `updated_at`) VALUES (%s, %s, %s) '
@@ -1735,11 +1790,8 @@ class MySqlStorage:
                         (key, payload, now),
                     )
                 conn.commit()
-            except BaseException:
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
+            except BaseException as e:
+                self._abort_tx_locked(conn, e)
                 raise
 
     def load_clean_config(self):
@@ -1793,9 +1845,8 @@ class MySqlStorage:
             return
         with self._lock:
             self.ensure_ready()
-            conn = self._get_conn_locked()
+            conn = self._begin_tx_locked()
             try:
-                conn.begin()
                 rows = [
                     (
                         str(entry.get('时间') or '')[:32],
@@ -1818,19 +1869,15 @@ class MySqlStorage:
                             rows[off:off + 1000],
                         )
                 conn.commit()
-            except BaseException:
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
+            except BaseException as e:
+                self._abort_tx_locked(conn, e)
                 raise
 
     def replace_clean_log(self, entries):
         with self._lock:
             self.ensure_ready()
-            conn = self._get_conn_locked()
+            conn = self._begin_tx_locked()
             try:
-                conn.begin()
                 with conn.cursor() as cur:
                     cur.execute('DELETE FROM `pl_clean_log`')
                     if entries:
@@ -1855,11 +1902,8 @@ class MySqlStorage:
                                 rows[off:off + 1000],
                             )
                 conn.commit()
-            except BaseException:
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
+            except BaseException as e:
+                self._abort_tx_locked(conn, e)
                 raise
 
     # ---- 账号 ----
@@ -1901,9 +1945,8 @@ class MySqlStorage:
     def save_accounts(self, accounts):
         with self._lock:
             self.ensure_ready()
-            conn = self._get_conn_locked()
+            conn = self._begin_tx_locked()
             try:
-                conn.begin()
                 with conn.cursor() as cur:
                     cur.execute('DELETE FROM `pl_accounts`')
                     if accounts:
@@ -1929,11 +1972,8 @@ class MySqlStorage:
                             ],
                         )
                 conn.commit()
-            except BaseException:
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
+            except BaseException as e:
+                self._abort_tx_locked(conn, e)
                 raise
 
     # ---- 访问运营统计 ----
@@ -1949,9 +1989,8 @@ class MySqlStorage:
     def append_analytics_event(self, row, max_lines=50_000, keep_lines=40_000):
         with self._lock:
             self.ensure_ready()
-            conn = self._get_conn_locked()
+            conn = self._begin_tx_locked()
             try:
-                conn.begin()
                 with conn.cursor() as cur:
                     cur.execute(
                         'INSERT INTO `pl_analytics_events` '
@@ -1983,19 +2022,15 @@ class MySqlStorage:
                             if to_del > 0:
                                 cur.execute('DELETE FROM `pl_analytics_events` ORDER BY `id` ASC LIMIT %s', (to_del,))
                 conn.commit()
-            except BaseException:
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
+            except BaseException as e:
+                self._abort_tx_locked(conn, e)
                 raise
 
     def replace_analytics_events(self, events):
         with self._lock:
             self.ensure_ready()
-            conn = self._get_conn_locked()
+            conn = self._begin_tx_locked()
             try:
-                conn.begin()
                 with conn.cursor() as cur:
                     cur.execute('DELETE FROM `pl_analytics_events`')
                     if events:
@@ -2023,11 +2058,8 @@ class MySqlStorage:
                                 rows[off:off + 1000],
                             )
                 conn.commit()
-            except BaseException:
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
+            except BaseException as e:
+                self._abort_tx_locked(conn, e)
                 raise
 
     def load_analytics_events(self):

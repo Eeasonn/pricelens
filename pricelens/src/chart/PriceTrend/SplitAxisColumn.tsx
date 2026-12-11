@@ -9,6 +9,7 @@
 // 纯渲染：几何 = 用与面板相同的 gridTop/plotHeight 构造的伪 Geom（plotWidth=0 即可
 // ——轴元素全部只依赖纵向几何）。
 // ============================================================
+import { useMemo } from 'react';
 import { buildTierBoxes, buildTickRows, thinTickRows, Y_TICK_FONT } from './chartModel';
 import {
   GRID,
@@ -52,9 +53,6 @@ export default function SplitAxisColumn(props: {
    *  不传 = 固定宽（量价页等旧调用方行为不变）。档位/刻度同开场景不受影响 */
   tickTexts?: readonly string[];
   tierValues: number[];
-  /** 绘图区下方的附加刻度（2026-11-02 成本柱模式销毛率轴）：y = 相对绘图区底缘（X 轴
-   *  基线）的向下像素偏移，与价格刻度同款文字/短横线；0 不重复出（与价格轴共用基线上的 0） */
-  belowTicks?: { y: number; text: string }[];
 }) {
   const { yScale: scale, currency, panelGridTop } = props;
   const showYTicks = props.showYTicks ?? true;
@@ -62,25 +60,32 @@ export default function SplitAxisColumn(props: {
   void props.gridLeft; // 旧契约字段，宽度由显隐决定
   // 第196轮整改2：仅刻度场景宽随 tickTexts 内容自适应（index 与 splitAxisWidth 同源
   // 同值 → 面板绘图区与轴刻度逐像素对齐；不传 = 固定宽，旧调用方零变化）
-  const chrome = axisChrome(currency, showYTicks, showTiers, props.tickTexts);
+  const chrome = useMemo(
+    () => axisChrome(currency, showYTicks, showTiers, props.tickTexts),
+    [currency, showYTicks, showTiers, props.tickTexts],
+  );
   const axisW = chrome.width;
-  const geom: Geom = {
-    gridLeft: axisW,
-    plotLeft: axisW,
-    plotTop: panelGridTop,
-    plotWidth: 0,
-    plotHeight: scale.plotHeight,
-    scale,
-    n: 1,
-  };
+  const geom = useMemo<Geom>(
+    () => ({
+      gridLeft: axisW,
+      plotLeft: axisW,
+      plotTop: panelGridTop,
+      plotWidth: 0,
+      plotHeight: scale.plotHeight,
+      scale,
+      n: 1,
+    }),
+    [axisW, panelGridTop, scale],
+  );
   // 刻度抽稀（第一百四十七轮）：压缩轴最矮段处刻度互相叠压/越出绘图区下缘的守卫
-  const rows = thinTickRows(buildTickRows(geom));
-  const tierBoxes = buildTierBoxes({ enabled: chrome.tierWidth > 0, geom, tierValues: props.tierValues, industry: props.industry });
+  const rows = useMemo(() => thinTickRows(buildTickRows(geom)), [geom]);
+  const tierBoxes = useMemo(
+    () => buildTierBoxes({ enabled: chrome.tierWidth > 0, geom, tierValues: props.tierValues, industry: props.industry }),
+    [chrome.tierWidth, geom, props.tierValues, props.industry],
+  );
   const plotBottom = panelGridTop + scale.plotHeight;
-  const belowTicks = showYTicks && props.belowTicks && props.belowTicks.length > 0 ? props.belowTicks : [];
-  const belowExtra = belowTicks.length > 0 ? Math.max(...belowTicks.map((t) => t.y)) + 10 : 0;
   return (
-    <div style={{ position: 'relative', width: axisW, height: plotBottom + Math.max(GRID.bottom, belowExtra) }}>
+    <div style={{ position: 'relative', width: axisW, height: plotBottom + GRID.bottom }}>
       {props.showPriceHeader && chrome.visible && (
         <div
           data-testid="axis-price-header"
@@ -148,43 +153,6 @@ export default function SplitAxisColumn(props: {
             }}
           />
         ))}
-      {/* 绘图区下方附加刻度（成本柱销毛率轴）：复用价格刻度的文字列/短横线几何 */}
-      {belowTicks.map((t) => (
-        <div
-          key={`bt-${t.text}`}
-          className="tnum"
-          style={{
-            position: 'absolute',
-            left: chrome.tickLeft,
-            top: Math.round(plotBottom + t.y) - 8,
-            width: chrome.tickWidth,
-            paddingRight: 3,
-            boxSizing: 'border-box',
-            textAlign: 'right',
-            fontSize: Y_TICK_FONT,
-            lineHeight: '16px',
-            color: color.mute,
-            whiteSpace: 'nowrap',
-            zIndex: 2,
-          }}
-        >
-          {t.text}
-        </div>
-      ))}
-      {belowTicks.map((t) => (
-        <div
-          key={`bd-${t.text}`}
-          style={{
-            position: 'absolute',
-            left: chrome.dashLeft,
-            top: Math.round(plotBottom + t.y) - 0.5,
-            width: TICK_DASH_W,
-            height: 1,
-            background: color.hairlineStrong,
-            pointerEvents: 'none',
-          }}
-        />
-      ))}
       {/* 断轴省略号（⋮）：短横线列居中（「Y 轴自动压缩」关闭 = 不产生断轴，自然无符号）。
           第一百八十二轮：悬停提示 + role=img 明确「刻度非连续」。
           轴列宽 0（本币 + 关「Y 刻度线」）时不渲染——负偏移会压到右侧面板（2026-11-01 审查）。 */}

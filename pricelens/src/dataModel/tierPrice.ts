@@ -15,8 +15,8 @@
 // 与分列和 Agent 的档位计算共用同一约定。
 // ============================================================
 import { dimProduct, factPriceWeekly } from '../data';
-import { effectiveChannelIds, mostDataColorSku, pricedSkuSetForScope, sellerOfQuery, tierBandsOf } from './aggregate';
-import type { Industry, PlatformQuery } from './types';
+import { effectiveChannelIds, implausiblyLowRow, mostDataColorSku, pricedSkuSetForScope, sellerOfQuery, tierBandsOf } from './aggregate';
+import type { FactPriceWeekly, Industry, PlatformQuery } from './types';
 import type { ProductSelection } from '../state/filtersTypes';
 
 const norm = (s: string): string => s.replace(/\s+/g, '');
@@ -56,25 +56,34 @@ export function pickCurrentPrice(points: readonly PricePoint[], period: string |
   return { usd: best.usd, local: best.local, period, points: points.length, dropped };
 }
 
-/** 规则 2：某组 SKU 在某国最新有价周（max week_id）的全部价格点。无价格点 → period null、空集。 */
+/** 同周行集先过行级守卫（剔除异常超低价；有采信行时仅取采信行；有裸机行时排除套装页） */
+function cleanRowsForPeriod(rows: readonly FactPriceWeekly[]): FactPriceWeekly[] {
+  const valid = rows.filter((r) => r.price_usd != null && r.price_usd > 0 && !implausiblyLowRow(r));
+  if (valid.length === 0) return [];
+  const hasTrusted = valid.some((r) => r.trusted === true);
+  const trustedScoped = hasTrusted ? valid.filter((r) => r.trusted === true) : valid;
+  const nonBundle = trustedScoped.filter((r) => !r.bundle);
+  return nonBundle.length > 0 ? nonBundle : trustedScoped;
+}
+
+/** 规则 2：某组 SKU 在某国最新有价周（max week_id）的全部有效价格点。无价格点 → period null、空集。 */
 export function latestPricePoints(skuIds: readonly string[], countryCode: string): { period: string | null; points: PricePoint[] } {
   const skus = new Set(skuIds);
   const rows = factPriceWeekly.filter(
-    (row) => row.country_code === countryCode && skus.has(row.sku_id) && row.price_usd != null && row.price_usd > 0,
+    (row) => row.country_code === countryCode && skus.has(row.sku_id) && row.price_usd != null && row.price_usd > 0 && !implausiblyLowRow(row),
   );
   if (rows.length === 0) return { period: null, points: [] };
   const period = rows.reduce((max, row) => (row.week_id > max ? row.week_id : max), rows[0].week_id);
+  const latestRows = cleanRowsForPeriod(rows.filter((row) => row.week_id === period));
   return {
     period,
-    points: rows
-      .filter((row) => row.week_id === period)
-      .map((row) => ({
-        usd: row.price_usd as number,
-        local: row.price_local,
-        sku: row.sku_id,
-        channel: row.channel_id,
-        seller: row.seller,
-      })),
+    points: latestRows.map((row) => ({
+      usd: row.price_usd as number,
+      local: row.price_local,
+      sku: row.sku_id,
+      channel: row.channel_id,
+      seller: row.seller,
+    })),
   };
 }
 
@@ -168,10 +177,10 @@ export function currentPricesByGroup(
     const def = mostDataColorSku(first.model_id, first.romram, countryCode, filterByPlatform ? platform : null);
     groupSel.set(key, { modelId: first.model_id, romram: first.romram, skuIds: [def ?? first.sku_id] });
   }
-  // ② 一遍扫描：sku → 全部有价点（不按周/期分桶，组内再取最大期）
-  /** 组键 → (period → points) */
-  const byGroupPeriod = new Map<string, Map<string, PricePoint[]>>();
-  const push = (skuId: string, period: string, point: PricePoint): void => {
+  // ② 一遍扫描：sku → 全部有效有价行（剔除异常低价，组内取最新周再过采信/非套装过滤）
+  /** 组键 → (period → rows) */
+  const byGroupPeriod = new Map<string, Map<string, FactPriceWeekly[]>>();
+  const push = (skuId: string, period: string, row: FactPriceWeekly): void => {
     const gk = skuToGroup.get(skuId);
     if (!gk) return;
     let periods = byGroupPeriod.get(gk);
@@ -180,29 +189,31 @@ export function currentPricesByGroup(
       byGroupPeriod.set(gk, periods);
     }
     const list = periods.get(period);
-    if (list) list.push(point);
-    else periods.set(period, [point]);
+    if (list) list.push(row);
+    else periods.set(period, [row]);
   };
   for (const row of factPriceWeekly) {
     if (row.country_code !== countryCode || row.price_usd == null || row.price_usd <= 0 || !skuToGroup.has(row.sku_id)) continue;
     if (channels && !channels.has(row.channel_id)) continue;
     if (seller != null && row.seller !== seller) continue;
-    push(row.sku_id, row.week_id, {
-      usd: row.price_usd,
-      local: row.price_local,
-      sku: row.sku_id,
-      channel: row.channel_id,
-      seller: row.seller,
-    });
+    if (implausiblyLowRow(row)) continue;
+    push(row.sku_id, row.week_id, row);
   }
-  // ③ 逐组取最新期 → pickCurrentPrice → 落档（按平台筛选时跳过完全无价组，不让空产品进入选品器）
+  // ③ 逐组取最新期 → cleanRowsForPeriod → pickCurrentPrice → 落档（按平台筛选时跳过完全无价组，不让空产品进入选品器）
   const out = new Map<string, GroupPriceEntry>();
   for (const [key, sel] of groupSel) {
     const periods = byGroupPeriod.get(key);
     let price: CurrentPrice = { usd: null, local: null, period: null, points: 0, dropped: [] };
     if (periods) {
       const latest = [...periods.keys()].reduce((a, b) => (b > a ? b : a));
-      price = pickCurrentPrice(periods.get(latest) ?? [], latest);
+      const latestPoints: PricePoint[] = cleanRowsForPeriod(periods.get(latest) ?? []).map((row) => ({
+        usd: row.price_usd as number,
+        local: row.price_local,
+        sku: row.sku_id,
+        channel: row.channel_id,
+        seller: row.seller,
+      }));
+      price = pickCurrentPrice(latestPoints, latest);
     }
     if (pricedSkus && price.usd == null) continue;
     out.set(key, { tier: priceBandOf(industry, price.usd), price, sel });

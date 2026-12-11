@@ -32,6 +32,16 @@ export const AUTH_CHANGED_EVENT = 'lpl3-auth-changed';
 
 export type AuthRole = 'admin' | 'operator' | 'viewer';
 export type AuthMode = 'server' | 'static';
+export type AuthClearReason = 'session_expired' | 'logout';
+
+let lastClearReason: AuthClearReason | null = null;
+
+/** 读取并消费最近一次清除会话的原因（例如 401 触发回登录页时给出过期提示） */
+export function consumeAuthClearReason(): AuthClearReason | null {
+  const r = lastClearReason;
+  lastClearReason = null;
+  return r;
+}
 
 export interface AuthSession {
   user: string;
@@ -121,6 +131,7 @@ export function startAuthSession(
     ...(who.mustChangePassword === true ? { mustChangePassword: true } : {}),
     ...(who.guest === true ? { guest: true } : {}),
   };
+  lastClearReason = null;
   memorySession = session;
   try {
     if (typeof localStorage !== 'undefined') localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
@@ -132,7 +143,8 @@ export function startAuthSession(
 }
 
 /** 清本地会话缓存（不调服务器；退出用 logout()） */
-export function clearAuthSession(): void {
+export function clearAuthSession(reason?: AuthClearReason): void {
+  lastClearReason = reason ?? null;
   memorySession = null;
   try {
     if (typeof localStorage !== 'undefined') localStorage.removeItem(AUTH_SESSION_KEY);
@@ -240,7 +252,7 @@ export async function logout(): Promise<void> {
       /* 服务器不可达：本地照样退出 */
     }
   }
-  clearAuthSession();
+  clearAuthSession('logout');
 }
 
 /** 服务器模式会话复核：GET /api/auth/me；401 → 清缓存（回登录页）。
@@ -253,7 +265,7 @@ export async function recheckServerSession(): Promise<boolean> {
   try {
     const res = await authFetch('/api/auth/me', {}, 10_000);
     if (res.status === 401) {
-      clearAuthSession();
+      clearAuthSession('session_expired');
       return false;
     }
     if (res.ok) {
@@ -294,7 +306,7 @@ export async function changeOwnPassword(oldPassword: string, newPassword: string
       return { ok: true };
     }
     if (res.status === 401) {
-      clearAuthSession();
+      clearAuthSession('session_expired');
       return { ok: false, error: '登录状态已失效，请重新登录' };
     }
     const b = (await res.json().catch(() => ({}))) as { error?: string };

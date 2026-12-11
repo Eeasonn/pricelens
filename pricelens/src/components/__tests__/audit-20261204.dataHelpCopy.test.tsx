@@ -60,12 +60,12 @@ describe('D-01 · 口径说明不再描述已下线的功能', () => {
 });
 
 describe('D-02 · 图下时间轨的语义与实现一致', () => {
-  it('不再写「不改变筛选范围」；写明合并图轨道 = 筛选范围、地址栏同步；分图轨道随「时间轨同步」', () => {
+  it('不再写「不改变筛选范围」；写明合并图轨道 = 筛选范围、地址栏同步；分图轨道随「时间同步」', () => {
     render(<DataHelpModal open onClose={() => undefined} />);
     const text = helpText();
     expect(text).not.toContain('不改变筛选范围');
     expect(text).toContain('地址栏同步');
-    expect(text).toContain('时间轨同步');
+    expect(text).toContain('时间同步');
     // 多平台对比里的轨道仍是查看窗口
     expect(text).toContain('多平台对比');
   });

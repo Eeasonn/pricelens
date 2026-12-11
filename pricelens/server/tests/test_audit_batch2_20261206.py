@@ -150,15 +150,33 @@ class Batch2BackendRegressionTest(TempDataTest):
         finally:
             S.App.lan_mode = prev
 
-        # HTTPS 反向代理下发的会话 Cookie 应带 Secure
-        st_lg, _, hdrs = self._raw_call(
-            'POST',
-            '/api/auth/login',
-            {'username': 'admin', 'password': '123'},
-            headers={'X-Forwarded-Proto': 'https', 'Content-Type': 'application/json'},
-        )
-        self.assertEqual(st_lg, 200)
-        self.assertIn('Secure', hdrs['Set-Cookie'])
+        # 未显式开启 PRICLENS_TRUST_PROXY=1 时，不可信 X-Forwarded-Proto 头不得触发 Secure Cookie
+        prev_trust = os.environ.pop('PRICLENS_TRUST_PROXY', None)
+        try:
+            st_untrusted, _, hdrs_untrusted = self._raw_call(
+                'POST',
+                '/api/auth/login',
+                {'username': 'admin', 'password': '123'},
+                headers={'X-Forwarded-Proto': 'https', 'Content-Type': 'application/json'},
+            )
+            self.assertEqual(st_untrusted, 200)
+            self.assertNotIn('Secure', hdrs_untrusted['Set-Cookie'])
+
+            # 仅在显式信任反向代理（PRICLENS_TRUST_PROXY=1）时，X-Forwarded-Proto: https 下发的会话 Cookie 应带 Secure
+            os.environ['PRICLENS_TRUST_PROXY'] = '1'
+            st_lg, _, hdrs = self._raw_call(
+                'POST',
+                '/api/auth/login',
+                {'username': 'admin', 'password': '123'},
+                headers={'X-Forwarded-Proto': 'https', 'Content-Type': 'application/json'},
+            )
+            self.assertEqual(st_lg, 200)
+            self.assertIn('Secure', hdrs['Set-Cookie'])
+        finally:
+            if prev_trust is None:
+                os.environ.pop('PRICLENS_TRUST_PROXY', None)
+            else:
+                os.environ['PRICLENS_TRUST_PROXY'] = prev_trust
 
     def test_price_csv_export_neutralizes_formula_injection_only_on_formulas(self):
         cookie, _ = self._login('admin', '123')

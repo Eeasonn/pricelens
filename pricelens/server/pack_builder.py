@@ -158,10 +158,102 @@ def display_color_of(industry_zh, minor):
     return EMPTY
 
 
+def _feed_digest(h, obj):
+    """流式规范化写入 hashlib.sha256：零整表 json.dumps 内存分配，类型标签+长度前缀保障确定性与无碰撞。"""
+    t = type(obj)
+    if t is str:
+        h.update(f's{len(obj)}:{obj};'.encode('utf-8'))
+        return
+    if t is list or t is tuple:
+        h.update(f'l{len(obj)}:['.encode('ascii'))
+        if obj and type(obj[0]) is dict:
+            cached_keys = None
+            cached_key_set = None
+            cached_key_tokens = None
+            buf = []
+            buf_len = 0
+            for item in obj:
+                if type(item) is dict:
+                    cur_keys = item.keys()
+                    if cached_keys is None or cur_keys != cached_key_set:
+                        if all(type(k) is str for k in cur_keys):
+                            cached_keys = sorted(cur_keys)
+                            cached_key_set = set(cached_keys)
+                            cached_key_tokens = tuple(f's{len(k)}:{k};=' for k in cached_keys)
+                        else:
+                            if buf:
+                                h.update(''.join(buf).encode('utf-8'))
+                                buf.clear()
+                                buf_len = 0
+                            _feed_digest(h, item)
+                            continue
+                    all_str = True
+                    parts = [f'd{len(cached_keys)}:']
+                    for k, kt in zip(cached_keys, cached_key_tokens):
+                        v = item[k]
+                        if type(v) is str:
+                            parts.append(kt)
+                            parts.append(f's{len(v)}:{v};')
+                        else:
+                            all_str = False
+                            break
+                    if all_str:
+                        parts.append('}')
+                        chunk = ''.join(parts)
+                        buf.append(chunk)
+                        buf_len += len(chunk)
+                        if buf_len >= 65536:
+                            h.update(''.join(buf).encode('utf-8'))
+                            buf.clear()
+                            buf_len = 0
+                    else:
+                        if buf:
+                            h.update(''.join(buf).encode('utf-8'))
+                            buf.clear()
+                            buf_len = 0
+                        _feed_digest(h, item)
+                else:
+                    if buf:
+                        h.update(''.join(buf).encode('utf-8'))
+                        buf.clear()
+                        buf_len = 0
+                    _feed_digest(h, item)
+            if buf:
+                h.update(''.join(buf).encode('utf-8'))
+        else:
+            for item in obj:
+                _feed_digest(h, item)
+        h.update(b']')
+        return
+    if t is dict:
+        keys = sorted(obj.keys(), key=lambda x: (type(x).__name__, str(x)))
+        h.update(f'd{len(keys)}:'.encode('ascii'))
+        for k in keys:
+            _feed_digest(h, k)
+            h.update(b'=')
+            _feed_digest(h, obj[k])
+        h.update(b'}')
+        return
+    if obj is None:
+        h.update(b'n;')
+        return
+    if t is bool:
+        h.update(b'b1;' if obj else b'b0;')
+        return
+    if t is int or t is float:
+        h.update(f'{"i" if t is int else "f"}{repr(obj)};'.encode('ascii'))
+        return
+    b = json.dumps(obj, ensure_ascii=False, sort_keys=True).encode('utf-8')
+    h.update(f'j{len(b)}:'.encode('ascii'))
+    h.update(b)
+    h.update(b';')
+
+
 def digest(*objs):
     h = hashlib.sha256()
+    h.update(f'#{len(objs)}:'.encode('ascii'))
     for o in objs:
-        h.update(json.dumps(o, ensure_ascii=False, sort_keys=True).encode('utf-8'))
+        _feed_digest(h, o)
     return h.hexdigest()
 
 
@@ -337,18 +429,22 @@ def _pick_fact_group(rs, median_deal_local=None, ref_price_usd=None):
     return best
 
 
-VALID_WEEK_RE = re.compile(r'^(\d{4})W(\d{2})$')
+VALID_WEEK_RE = re.compile(r'^([0-9]{4})W([0-9]{2})$')
 
 
 def validate_price_row_for_pack(row, *, source_file='价格主表.csv', line_no=None, table_name='价格主表'):
     """打包前关键列校验（2026-12-11 Bug 2）：
-    周 ^\\d{4}W\\d{2}$、平台成交价可解析且 >0、国家编码非空、产业在枚举内。
+    周 ^[0-9]{4}W[0-9]{2}$ 且为合法 ISO 周、平台成交价可解析且 >0、汇率 >0、国家编码/品牌/型号/平台非空、产业在枚举内。
     校验通过返回 None；失败返回结构化 reject 记录（含文件、行号、行ID、字段、原因、原值、预览）。"""
     rid = (row.get('行ID') or '').strip()
     wk_raw = (row.get('周') or '').strip()
     cc = (row.get('国家编码') or '').strip()
     ind = (row.get('产业') or '').strip()
+    brand = (row.get('品牌') or '').strip()
+    model = (row.get('型号') or '').strip()
+    platform = (row.get('平台') or '').strip()
     p_raw = (row.get('平台成交价') or '').strip()
+    fx_raw = (row.get('汇率(本币/美元)') or '').strip()
     preview = ','.join(
         str(row.get(k) or '').strip()
         for k in ('行ID', '周', '国家编码', '产业', '品牌', '型号')
@@ -367,16 +463,24 @@ def validate_price_row_for_pack(row, *, source_file='价格主表.csv', line_no=
             'preview': preview,
         }
 
-    m_wk = VALID_WEEK_RE.match(wk_raw)
-    if not m_wk or not (1 <= int(m_wk.group(2)) <= 53):
-        return _err('周', '周为空或格式不合法（须为 YYYYWww，如 2026W48）', wk_raw)
+    if not VALID_WEEK_RE.fullmatch(wk_raw) or iso_week_info(wk_raw) is None:
+        return _err('周', '周为空或不是合法 ISO 周（须为 YYYYWww，如 2026W48）', wk_raw)
     p = fnum(p_raw)
     if p is None or p <= 0:
         return _err('平台成交价', '平台成交价为空、非数字或非正数', p_raw)
+    fx = fnum(fx_raw)
+    if fx is None or fx <= 0:
+        return _err('汇率(本币/美元)', '汇率为空、非数字或非正数', fx_raw)
     if not cc:
         return _err('国家编码', '国家编码为空', cc)
     if ind not in INDUSTRY_CODE:
         return _err('产业', f'产业「{ind or "空"}」不在允许枚举（{"/".join(INDUSTRY_CODE.keys())}）内', ind)
+    if not brand:
+        return _err('品牌', '品牌为空', brand)
+    if not model:
+        return _err('型号', '型号为空', model)
+    if not platform:
+        return _err('平台', '平台为空', platform)
     return None
 
 
@@ -1286,10 +1390,16 @@ class PackBuilder:
         bench = self._part('benchmark', hashes, lambda: build_benchmark(T('对标表'), idx, facts))
         promo = self._part('promo', hashes, lambda: build_promo(T('大促表')))
         brand_order = self._part('brandOrder', hashes, lambda: build_brand_order(T('对比品牌配置'), T('产品树')))
-        sales = self._part('sales', hashes, lambda: build_sales(T('销量表'), idx, {p['model_id'] for p in facts['products']}))
+        def _build_sales_part():
+            res = build_sales(T('销量表'), idx, {p['model_id'] for p in facts['products']})
+            return {**res, 'salesPackB64': encode_sales_pack_b64(res['sales'])}
+
+        sales = self._part('sales', hashes, _build_sales_part)
         prev = self._part('prevGen', hashes, lambda: build_prev_gen(T('产品树'), idx, facts))
         version = digest([hashes[t] for t in PACK_TABLES], mode_tag)[:12]
         count_tables = DASHBOARD_TABLES if eff_dash else TABLES
+        bad_fx_from_rejects = [r['rowId'] for r in build_rejects if r.get('field') == '汇率(本币/美元)' and r.get('rowId')]
+        all_bad_fx = list(dict.fromkeys([*facts['badFxRows'], *bad_fx_from_rejects]))
         return {
             'kind': 'pricelens-data-pack',
             'v': 2,
@@ -1309,7 +1419,7 @@ class PackBuilder:
                 'defaultPresentation': pres['defaultPresentation'],
             },
             'factPackB64': facts['factPackB64'],
-            'salesPackB64': encode_sales_pack_b64(sales['sales']),
+            'salesPackB64': sales['salesPackB64'],
             'monthly': [],
             'sales': sales['sales'],
             'salesProductAliases': {},
@@ -1331,7 +1441,7 @@ class PackBuilder:
                 'prevGenFailed': prev['prevGenFailed'],
                 # 2026-12-04 审计：三个「数据里有问题但不影响出包」的清单，恒在（没有就是空列表），供管理台展示
                 'invalidUrls': facts['invalidUrls'],          # 链接不是 http(s)、已置空的价格行 ID（F-34）
-                'badFxRows': facts['badFxRows'],              # 有价但汇率缺失 / 非正、没进包的价格行 ID（F-40）
+                'badFxRows': all_bad_fx,                      # 有价但汇率缺失 / 非正、没进包的价格行 ID（F-40）
                 'ladderErrors': ladder_errors,                # 档位阶梯里用不了 / 填错的行（F-38）
                 'timeTableErrors': timefx['errors'],          # 时间匹配里与 ISO 周历对不上的行（F-66 / F-38）
                 # 2026-12-11 Bug 2 & P2-5：打包拒收坏行计数与整组失效消失计数

@@ -72,6 +72,8 @@ export interface SettledVisibleTrackResult {
   visibleKeys: string[];
   /** 轨道容器自适应高度（存在屏外卡片且已完成实测时返回像素值，否则 undefined 走自然高） */
   trackHeight: number | undefined;
+  /** 轨道是否正处于横向滚动中（用于独立 Y 轴态暂避固定位 Y 轴同步按钮，避免滑过时遮压按钮） */
+  isScrolling: boolean;
   /** 轨道滚动回调（封装防抖结算：滚停 120ms 后统一更新可见卡片集与轨道高度） */
   onTrackScroll: () => void;
 }
@@ -99,24 +101,33 @@ export function useSettledVisibleTrack(params: {
 
   const scrollingRef = useRef(false);
   const settleTimerRef = useRef<number | null>(null);
+  const lastTrackWidthRef = useRef<number>(-1);
 
   const [settledOffset, setSettledOffset] = useState(navOffset);
+  const [isScrolling, setIsScrolling] = useState(false);
   const [settleTick, setSettleTick] = useState(0);
 
-  if (!scrollingRef.current && settledOffset !== navOffset) {
-    setSettledOffset(navOffset);
-  }
+  // 非滚动期间同步外部翻页 offset，避免渲染期直接调用 setState
+  useLayoutEffect(() => {
+    if (!scrollingRef.current && settledOffset !== navOffset) {
+      setSettledOffset(navOffset);
+    }
+  }, [navOffset, settledOffset]);
 
   useEffect(() => () => {
     if (settleTimerRef.current != null) window.clearTimeout(settleTimerRef.current);
   }, []);
 
   const onTrackScroll = useCallback(() => {
-    scrollingRef.current = true;
+    if (!scrollingRef.current) {
+      scrollingRef.current = true;
+      setIsScrolling(true);
+    }
     onNavScroll();
     if (settleTimerRef.current != null) window.clearTimeout(settleTimerRef.current);
     settleTimerRef.current = window.setTimeout(() => {
       scrollingRef.current = false;
+      setIsScrolling(false);
       setSettledOffset(navOffsetRef.current);
       setSettleTick((n) => n + 1);
     }, settleMs);
@@ -159,12 +170,18 @@ export function useSettledVisibleTrack(params: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trackEl, allKeysSig, settledOffset, capacity, settleTick, padTop, padBottom]);
 
-  // 监听所有子卡自身高度变化（悬停出现 offer 换行 / 框选区间卡展开 / Y 轴重算 / 窗口缩放），
-  // 始终只取当前可见卡片集的最大自然高度，屏外卡片变高不触发当前页拉长。
+  // 监听子卡自身高度变化（悬停出现 offer 换行 / 框选区间卡展开 / Y 轴重算 / 窗口缩放）；
+  // 对容器本身仅响应宽度变化，避免 setTrackHeight 反向触发容器高度 ResizeObserver 形成自激循环。
   useEffect(() => {
     const el = trackEl;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const remeasure = (): void => {
+    lastTrackWidthRef.current = el.clientWidth;
+    const remeasure = (entries?: ResizeObserverEntry[]): void => {
+      if (entries && entries.length > 0 && entries.every((entry) => entry.target === el)) {
+        const w = el.clientWidth;
+        if (w === lastTrackWidthRef.current) return;
+        lastTrackWidthRef.current = w;
+      }
       const keys = allKeysRef.current;
       const curVis = scrollingRef.current
         ? visibleKeysRef.current
@@ -175,7 +192,7 @@ export function useSettledVisibleTrack(params: {
       const nextH = measureVisibleTrackHeight(el, keys, curVis, padTop, padBottom);
       setTrackHeight((prev) => (prev === nextH ? prev : nextH));
     };
-    const ro = new ResizeObserver(remeasure);
+    const ro = new ResizeObserver((entries) => remeasure(entries));
     ro.observe(el);
     for (let i = 0; i < el.children.length; i += 1) {
       ro.observe(el.children[i]);
@@ -184,5 +201,5 @@ export function useSettledVisibleTrack(params: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trackEl, allKeysSig, padTop, padBottom]);
 
-  return { visibleKeys, trackHeight, onTrackScroll };
+  return { visibleKeys, trackHeight, isScrolling, onTrackScroll };
 }

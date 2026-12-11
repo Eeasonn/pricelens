@@ -13,6 +13,9 @@ import { CloseOutlined, CompassOutlined } from '@ant-design/icons';
 import { useAuthSession } from '../auth/session';
 import { canAccessAdmin } from '../access/role';
 import { hasAdminSurface, isDataToolOnly } from '../appSurface';
+import { isServiceMode } from '../data/serviceMode';
+import { useChartContent } from '../state/chartContent';
+import { ESC_SELF_ATTR, innerLayerOpen } from './ProductPicker/pickerBits';
 import {
   PICKER_TOUR_CONTROL_EVENT,
   PICKER_TOUR_STATE_EVENT,
@@ -66,7 +69,7 @@ const ALL_STEPS: readonly TourStepDef[] = [
   {
     id: 'chart-explore',
     selector: '[data-testid="chart-tool-row"]',
-    fallbackSelector: '[data-testid="display-basis-switch"]',
+    fallbackSelector: '[data-testid="chart-display-basis"]',
     pickerMode: 'closed',
   },
   {
@@ -149,6 +152,11 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
   return target.closest('input, textarea, select, [contenteditable="true"]') != null;
 }
 
+function isInteractiveEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return target.closest('button, a, input, textarea, select, [role="button"], [role="checkbox"], [role="option"], [contenteditable="true"]') != null;
+}
+
 interface SpotRect {
   left: number;
   top: number;
@@ -192,14 +200,17 @@ function placeCard(spot: SpotRect | null, cardH: number, stepId: StepId): { left
     return { left: Math.round(left), top: Math.round(top) };
   }
 
-  // 工作区很宽时优先贴在浮窗正下方，绝不遮挡矩阵勾选框与底栏按钮；矮屏时停靠右上顶栏
+  // 工作区很宽时优先贴在浮窗正下方，绝不遮挡矩阵勾选框与底栏按钮；矮屏时停靠左下避开工作区右上角关闭钮
   if (stepId === 'picker-ws-try') {
     if (belowSpace >= cardH + 10) {
       const centerLeft = spot.left + (spot.width - CARD_W) / 2;
       const left = Math.max(VIEWPORT_MARGIN, Math.min(vw - CARD_W - VIEWPORT_MARGIN, centerLeft));
       return { left: Math.round(left), top: Math.round(spot.top + spot.height + 10) };
     }
-    return { left: Math.max(VIEWPORT_MARGIN, vw - CARD_W - VIEWPORT_MARGIN), top: 10 };
+    return {
+      left: VIEWPORT_MARGIN,
+      top: Math.max(VIEWPORT_MARGIN, vh - cardH - VIEWPORT_MARGIN),
+    };
   }
 
   let top: number;
@@ -345,7 +356,9 @@ function ActionCue({ text, done = false }: { text: string; done?: boolean }) {
 
 export default function OnboardingTour() {
   const session = useAuthSession();
+  const { priceSubview } = useChartContent();
   const dataToolOnly = isDataToolOnly();
+  const serviceMode = isServiceMode();
   const bucket = onboardingBucketOf(session?.role);
   const [open, setOpen] = useState(false);
   const [manual, setManual] = useState(false);
@@ -465,13 +478,20 @@ export default function OnboardingTour() {
       }
     }
 
-    const update = (): void => setSpot(measureSpot(currentStep));
+    let observedEl: HTMLElement | null = null;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => setSpot(measureSpot(currentStep))) : null;
+    const update = (): void => {
+      const nextEl = queryAnchor(currentStep);
+      if (ro && nextEl !== observedEl) {
+        ro.disconnect();
+        observedEl = nextEl;
+        if (nextEl) ro.observe(nextEl);
+      }
+      setSpot(measureSpot(currentStep));
+    };
     const raf = window.requestAnimationFrame(update);
     const t1 = window.setTimeout(update, 60);
     const t2 = window.setTimeout(update, 200);
-    const anchorEl = queryAnchor(currentStep);
-    const ro = typeof ResizeObserver !== 'undefined' && anchorEl ? new ResizeObserver(update) : null;
-    if (ro && anchorEl) ro.observe(anchorEl);
     window.addEventListener('resize', update);
     scroller?.addEventListener('scroll', update, { passive: true });
     return () => {
@@ -484,31 +504,38 @@ export default function OnboardingTour() {
     };
   }, [open, currentStepId, currentStep, closeTourPickerIfNeeded]);
 
-  // 第 3 步用户从工作区回到列表（准备点「应用」）时补测聚光灯尺寸
+  // 第 2/3 步浮窗开关或视图变化（含工作区回列表）时补测聚光灯尺寸
   useEffect(() => {
-    if (!open || !currentStep || currentStep.id !== 'picker-ws-try') return;
+    if (!open || !currentStep || (currentStep.id !== 'picker-ws-try' && currentStep.id !== 'picker-list-map')) return;
     const t = window.setTimeout(() => setSpot(measureSpot(currentStep)), 60);
     return () => window.clearTimeout(t);
-  }, [open, currentStep, pickerState.view, pickerState.groupCount]);
+  }, [open, currentStep, pickerState.open, pickerState.view, pickerState.groupCount]);
 
   useLayoutEffect(() => {
     if (!open || !cardRef.current) return;
     const h = cardRef.current.offsetHeight;
     if (h > 0 && Math.abs(h - cardH) > 2) setCardH(h);
-  }, [open, safeIdx, pickerState.view, pickerState.draftCount, pickerState.hasPendingChanges, cardH]);
+  }, [open, safeIdx, pickerState.open, pickerState.view, pickerState.draftCount, pickerState.hasPendingChanges, cardH]);
 
-  // 键盘导航：Esc 随时关闭；不在文本输入框内时支持 ←/→/Enter 切步
+  // 键盘导航：Esc 尊重内层弹窗/重命名输入框，无内层时关闭导览；焦点不在可交互/输入控件时支持 ←/→/Enter 切步
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent): void => {
+      const targetEl = e.target instanceof Element ? e.target : null;
       if (e.key === 'Escape') {
+        if (innerLayerOpen() || targetEl?.closest(`[${ESC_SELF_ATTR}]`) != null) return;
         e.preventDefault();
         e.stopPropagation();
         finishTour();
         return;
       }
       if (isEditableEventTarget(e.target)) return;
-      if (e.key === 'ArrowRight' || e.key === 'Enter') {
+      if (e.key === 'Enter') {
+        if (isInteractiveEventTarget(e.target) && !cardRef.current?.contains(targetEl)) return;
+        e.preventDefault();
+        if (safeIdx >= steps.length - 1) finishTour();
+        else setStepIdx((i) => Math.min(steps.length - 1, i + 1));
+      } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         if (safeIdx >= steps.length - 1) finishTour();
         else setStepIdx((i) => Math.min(steps.length - 1, i + 1));
@@ -579,7 +606,32 @@ export default function OnboardingTour() {
         <p data-testid="onboarding-desc" style={{ margin: '0 0 8px', fontSize: 12.5, lineHeight: '18px', color: color.body }}>
           点组名可原地改图标题；拆组后可在组内重新合并，点「应用」生效。
         </p>
-        <ActionCue text="点左下角「+ 添加产品组」（或点任意组卡）进入选品" />
+        <ActionCue text="点左下角「+ 添加产品组」（或点组卡右上角「编辑」）进入选品" />
+        {!pickerState.open && (
+          <button
+            type="button"
+            data-testid="onboarding-reopen-picker"
+            onClick={() => {
+              pickerOpenedByTourRef.current = true;
+              dispatchPickerControl({ open: true, view: 'list' });
+            }}
+            style={{
+              height: 24,
+              padding: '0 9px',
+              marginBottom: 8,
+              borderRadius: radius.control,
+              border: `1px solid ${selectAccent}`,
+              background: selectSoft,
+              color: selectSoftInk,
+              font: 'inherit',
+              fontSize: 11.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            重新打开产品组
+          </button>
+        )}
       </>
     );
   } else if (currentStep.id === 'picker-ws-try') {
@@ -615,7 +667,7 @@ export default function OnboardingTour() {
           </span>
           <span aria-hidden style={{ color: color.hairlineStrong, fontSize: 11 }}>→</span>
           <span style={pillStyle(stage === 'add' ? 'active' : stage === 'apply' ? 'done' : 'todo')}>
-            {stage === 'apply' ? '✓ 已入列表' : '② 添加产品组'}
+            {stage === 'apply' ? '✓ 已入列表' : '② 添加 / 应用产品组'}
           </span>
           <span aria-hidden style={{ color: color.hairlineStrong, fontSize: 11 }}>→</span>
           <span style={pillStyle(stage === 'apply' ? 'active' : 'todo')}>③ 应用生效</span>
@@ -624,18 +676,49 @@ export default function OnboardingTour() {
           {stage === 'pick'
             ? '勾选左侧 1 款我司产品（默认自动带出竞品，底栏可随时关）。'
             : stage === 'add'
-              ? `已选中 ${pickerState.draftCount} 款，点右下角「添加产品组」加入列表（多我司时左侧也可拆组）。`
+              ? `已选中 ${pickerState.draftCount} 款，点右下角「添加产品组 / 应用产品组」回列表（多我司时左侧也可拆组）。`
               : '新产品组已进列表，点右下角「应用」看下方立刻多出新走势图！'}
         </p>
+        {!pickerState.open && (
+          <button
+            type="button"
+            data-testid="onboarding-reopen-picker"
+            onClick={() => {
+              pickerOpenedByTourRef.current = true;
+              dispatchPickerControl({ open: true, view: 'ws' });
+            }}
+            style={{
+              height: 24,
+              padding: '0 9px',
+              marginBottom: 8,
+              borderRadius: radius.control,
+              border: `1px solid ${selectAccent}`,
+              background: selectSoft,
+              color: selectSoftInk,
+              font: 'inherit',
+              fontSize: 11.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            重新打开选品工作区
+          </button>
+        )}
       </>
     );
   } else if (currentStep.id === 'chart-explore') {
-    title = '看图三招：切视角 · 拖区间 · 双击锁周';
-    const items = [
-      { tag: '显示', desc: '产品组 / 品牌（含摆位双币）/ 合并 一键换视角' },
-      { tag: '拖拽', desc: '图上横向框选时间段，对比区间极差与涨跌' },
-      { tag: '双击', desc: '双击任意周竖线固定底卡，核对价格与 Offer' },
-    ];
+    title = '看图三招：切视角 · 控联动 · 拖区间';
+    const items = priceSubview === 'platforms'
+      ? [
+          { tag: '平台', desc: '当前在「多平台对比」，并排核对单品跨平台最低价' },
+          { tag: '视角', desc: '切回「价格走势」可切换 产品组 / 品牌组 / 价格摆位 / 合并单图' },
+          { tag: '钻取', desc: '图上拖选时间段看极差与涨跌，双击周竖线锁住底卡' },
+        ]
+      : [
+          { tag: '视角', desc: '产品组 / 品牌组 / 价格摆位（双币）/ 合并单图，悬停有示意' },
+          { tag: '联动', desc: 'Y 轴同步与时间同步一键开关；⚙ 设置含缺周沿用等更多项' },
+          { tag: '钻取', desc: '横向拖选看区间极差/涨跌；双击任意周竖线锁住底卡看 Offer' },
+        ];
     content = (
       <>
         {appliedDuringTour && <ActionCue done text="已生效！刚才的选择已同步到下方走势图与明细表" />}
@@ -667,7 +750,7 @@ export default function OnboardingTour() {
       </>
     );
   } else {
-    title = '数据管理与正式看板发布隔离';
+    title = serviceMode ? '数据管理与正式看板发布隔离' : '数据管理（本地服务模式可写）';
     content = (
       <>
         <div
@@ -693,7 +776,9 @@ export default function OnboardingTour() {
           <span style={{ color: selectSoftInk, fontWeight: 600 }}>发布到看板</span>
         </div>
         <p data-testid="onboarding-desc" style={{ margin: '0 0 10px', fontSize: 12.5, lineHeight: '18px', color: color.body }}>
-          后台改数与访客看板严格隔离，核对无误点「发布到看板」才对外生效。
+          {serviceMode
+            ? '后台改数与访客看板严格隔离，核对无误点「发布到看板」才对外生效。'
+            : '当前为静态只读预览版；本地服务部署后可在数据管理台清洗采信并发布到看板。'}
         </p>
       </>
     );

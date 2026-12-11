@@ -310,19 +310,23 @@ export default function TrendTables(props: {
     const gb = g.buckets;
     if (!gb) {
       const direct = s.points[fallbackIdx];
-      if (!direct || direct.bucketId === bucketId) return direct;
+      if (direct && direct.bucketId === bucketId) return direct;
     }
-    const idx = (gb ?? buckets).findIndex((b) => b.id === bucketId);
-    if (idx >= 0) return s.points[idx];
+    if (gb) {
+      const idx = gb.findIndex((b) => b.id === bucketId);
+      if (idx >= 0 && s.points[idx]?.bucketId === bucketId) return s.points[idx];
+    }
     return s.points.find((p) => p.bucketId === bucketId);
   };
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const userScrolledHorizRef = useRef(false);
+  const lastScrollLeftRef = useRef(0);
   const programmaticScrollRef = useRef(false);
   const syncScrollState = (): void => {
     const el = scrollRef.current;
     if (!el) return;
+    lastScrollLeftRef.current = el.scrollLeft;
     const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
     const stuckLeft = el.scrollLeft > 2;
     const canJumpLatest = maxScroll > 32 && maxScroll - el.scrollLeft > 32;
@@ -335,16 +339,20 @@ export default function TrendTables(props: {
     if (maxScroll > 0 && el.scrollLeft !== maxScroll) {
       programmaticScrollRef.current = true;
       el.scrollLeft = maxScroll;
+      lastScrollLeftRef.current = maxScroll;
     }
     syncScrollState();
   };
   const onContainerScroll = (): void => {
+    const el = scrollRef.current;
     if (programmaticScrollRef.current) {
       programmaticScrollRef.current = false;
       syncScrollState();
       return;
     }
-    userScrolledHorizRef.current = true;
+    if (el && el.scrollLeft !== lastScrollLeftRef.current) {
+      userScrolledHorizRef.current = true;
+    }
     syncScrollState();
   };
   const scrollScopeKey = `${isMerged ? 'merged' : (active?.g.id ?? '')}|${activeBuckets[0]?.id ?? ''}|${activeBuckets[activeBuckets.length - 1]?.id ?? ''}|${activeBuckets.length}`;
@@ -390,17 +398,51 @@ export default function TrendTables(props: {
   const numCell = (v: number | null | undefined): XlsxCell => (v == null || !Number.isFinite(v) ? '—' : { v, f: 'num' });
   const groupCell = (b: Block): XlsxCell[] => (multi && !isMerged ? [b.g.label ?? groupOrdinal(b.ordinal)] : []);
 
-  /** 合并视图平铺条目（按系列 key 去重，保留首次出现顺序） */
+  /** 合并视图平铺条目（按系列 key + 次级 SKU 合并跨组点位，保留首次出现顺序；非同步独立窗口下不丢其它组的周次数据） */
   const mergedEntries = useMemo<DetailEntry[]>(() => {
     if (!isMerged) return [];
-    const seen = new Set<string>();
+    const entryIndex = new Map<string, number>();
     const out: DetailEntry[] = [];
+    const entryKeyOf = (s: Series): string => `${s.key}@${[...(s.skuIds ?? [])].sort().join('+')}`;
     for (const b of viewBlocks) {
       const ordered = b.base ? [b.base, ...b.g.series.filter((s) => s.key !== b.base!.key)] : b.g.series;
       for (const s of ordered) {
-        if (seen.has(s.key)) continue;
-        seen.add(s.key);
-        out.push({ s, g: b.g, specByKey: b.specByKey });
+        const ek = entryKeyOf(s);
+        const existingIdx = entryIndex.get(ek);
+        if (existingIdx == null) {
+          entryIndex.set(ek, out.length);
+          const mergedGroup: TableGroup = { ...b.g, buckets: undefined };
+          out.push({ s, g: mergedGroup, specByKey: b.specByKey });
+        } else {
+          // 同系列出现在多个独立窗口组时，按 bucketId 合并点位（优先有价点），避免丢周
+          const prev = out[existingIdx];
+          const byBucket = new Map<string, SeriesPoint>();
+          for (const pt of prev.s.points) byBucket.set(pt.bucketId, pt);
+          let changed = false;
+          for (const pt of s.points) {
+            const cur = byBucket.get(pt.bucketId);
+            if (!cur) {
+              byBucket.set(pt.bucketId, pt);
+              changed = true;
+            } else if ((cur.price == null && pt.price != null) || (cur.rrp == null && pt.rrp != null)) {
+              const mergedPrice = cur.price ?? pt.price;
+              const mergedRrp = cur.rrp ?? pt.rrp;
+              const mergedPt: SeriesPoint = {
+                ...cur,
+                ...(cur.price == null && pt.price != null ? pt : {}),
+                price: mergedPrice,
+                rrp: mergedRrp,
+                missing: mergedPrice == null,
+              };
+              byBucket.set(pt.bucketId, mergedPt);
+              changed = true;
+            }
+          }
+          if (changed) {
+            const points = [...byBucket.values()].sort((a, bPt) => a.bucketId.localeCompare(bPt.bucketId));
+            out[existingIdx] = { ...prev, s: { ...prev.s, points } };
+          }
+        }
       }
     }
     return out;
@@ -438,7 +480,8 @@ export default function TrendTables(props: {
       }
     } else {
       for (const b of viewBlocks) {
-        for (const s of b.g.series) {
+        const ordered = b.base ? [b.base, ...b.g.series.filter((s) => s.key !== b.base!.key)] : b.g.series;
+        for (const s of ordered) {
           for (const [ty, get] of rowDefs) {
             const cells = exportBuckets.map((bk, fi) => {
               const pt = ptAtBucket(s, b.g, bk.id, fi);
@@ -1147,7 +1190,7 @@ export default function TrendTables(props: {
                 else el.scrollLeft = el.scrollWidth;
               }}
             >
-              最新周 →
+              {granularity === 'week' ? '最新周 →' : granularity === 'month' ? '最新月 →' : '最新季 →'}
             </Button>
           )}
           <Tooltip title="导出 Excel（明细 sheet），含全部产品与当前时间范围">

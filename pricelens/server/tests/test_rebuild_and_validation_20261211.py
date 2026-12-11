@@ -217,14 +217,19 @@ class RebuildAndValidation20261211Test(TempDataTest):
             c: '' for c in dp_cols
         }
         ghost_dp.update({
-            '行ID': 'V0009999', '国家编码': 'SA', '产业': '手机', '品牌': 'HUAWEI', '型号': 'NonExistentGhost99', '排序': '99',
+            '行ID': 'V0009999', '国家编码': 'SA', '产业': '手机', '主品牌': 'HUAWEI', '主型号': 'NonExistentGhost99',
+            '主配置1': '12+256GB', '组序': '99',
         })
         T.write_table(T.table_path(self.dir, '国家产业默认呈现'), dp_cols, dp_rows + [ghost_dp])
         s.reload()
 
         health = s.data_health()
-        unresolved_ids = [item['rowId'] for item in health['unresolvedDefaultPresentation']]
-        self.assertIn('V0009999', unresolved_ids)
+        dp_by_id = {item['rowId']: item for item in health['unresolvedDefaultPresentation']}
+        self.assertIn('V0009999', dp_by_id)
+        self.assertEqual(dp_by_id['V0009999']['brand'], 'HUAWEI')
+        self.assertEqual(dp_by_id['V0009999']['model'], 'NonExistentGhost99')
+        self.assertEqual(dp_by_id['V0009999']['config'], '12+256GB')
+        self.assertEqual(dp_by_id['V0009999']['sort'], '99')
         self.assertEqual(health['effectiveSalesRows'], len(s.pack['sales']))
         self.assertEqual(health['rawSalesRows'], len(s.tables['销量表']))
 

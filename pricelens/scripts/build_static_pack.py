@@ -26,26 +26,15 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, 'server'))
 
 import pack_builder  # noqa: E402
-from tables import COLUMN_ALIASES, TABLES, read_table  # noqa: E402
+from tables import TABLES, load_table  # noqa: E402
 
 STATIC_TABLES = ('产品树', '对标表', '大促表', '链接运营表', '国家默认平台', '国家产业默认呈现', '对比品牌配置', '档位阶梯', '时间匹配')
 DIM_FILENAMES = {'defaultPresentation': 'dim_default_presentation.json'}
 
 
 def load_table_from_dir(tables_dir, table):
-    path = os.path.join(tables_dir, f'{table}.csv')
-    if not os.path.exists(path):
-        return []
-    _, rows = read_table(path)
-    schema = list(TABLES[table]['columns'])
-    rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
-    out = []
-    for row in rows:
-        r = {c: '' for c in schema}
-        for k, v in row.items():
-            r[rename.get(k, k)] = v
-        out.append(r)
-    return out
+    _, rows = load_table(None, table, tables_dir=tables_dir)
+    return rows
 
 
 def gz_b64(obj):

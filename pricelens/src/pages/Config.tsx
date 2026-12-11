@@ -43,7 +43,7 @@ import { ADMIN_BADGE_EVENT, StaticNotice, countryOptions, formatInt, type AdminB
 import { ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY, DEFAULT_ADMIN_INDUSTRY_CODE } from './admin/adminIndustries';
 import { lazyAdmin } from './admin/adminChunks';
 import type { PriceFilters } from './admin/PriceDetailPage';
-import { confirmLeave } from '../state/PageContext';
+import { confirmLeave, usePage } from '../state/PageContext';
 import { useConfigVersion } from '../state/benchmark';
 import { useFilters } from '../state/FiltersContext';
 import type { Industry } from '../dataModel/types';
@@ -141,6 +141,7 @@ function SidebarToggleIcon() {
 }
 
 export default function Config() {
+  const { go } = usePage();
   const role = useRole();
   const canEdit = canEditConfig(role);
   const staticRO = isStaticReadOnly();
@@ -230,6 +231,9 @@ export default function Config() {
   }, [configVersion, adminScope.countryCode]);
 
   const [section, setSectionRaw] = useState<AdminSection>(initialSection);
+  const sectionRef = useRef<AdminSection>(section);
+  sectionRef.current = section;
+  const lastSectionHrefRef = useRef<string>(typeof window !== 'undefined' ? window.location.href : '');
   const [priceFilters, setPriceFilters] = useState<PriceFilters>(() => ({
     产业: ADMIN_INDUSTRY_ENTRIES.find(([code]) => code === adminScope.industry)?.[1] ?? DEFAULT_ADMIN_INDUSTRY,
   }));
@@ -348,14 +352,42 @@ export default function Config() {
     try {
       const raw = new URLSearchParams(window.location.search).get('s');
       if (raw && resolveSection(raw) !== activeSection) writeUrlPatch({ s: activeSection });
+      lastSectionHrefRef.current = window.location.href;
     } catch {
       /* 无 window（测试）忽略 */
     }
   }, [activeSection, visibleSections]);
 
+  useEffect(() => {
+    const onPopState = (): void => {
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        if (sp.get('p') !== 'config') return;
+        const next = resolveSection(sp.get('s')) ?? 'tree';
+        if (next === sectionRef.current) {
+          lastSectionHrefRef.current = window.location.href;
+          return;
+        }
+        if (!confirmLeave()) {
+          if (lastSectionHrefRef.current) {
+            window.history.pushState(null, '', lastSectionHrefRef.current);
+          }
+          return;
+        }
+        lastSectionHrefRef.current = window.location.href;
+        setSectionRaw(next);
+      } catch {
+        /* 忽略 */
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   const setSection = (key: AdminSection): void => {
     setSectionRaw(key);
-    writeUrlPatch({ s: key });
+    writeUrlPatch({ s: key }, { push: true });
+    if (typeof window !== 'undefined') lastSectionHrefRef.current = window.location.href;
   };
 
   /** 分区标签的键盘切换（2026-12-04 审计 C-32，WAI-ARIA tabs 模式）：← → ↑ ↓ 在可见分区里循环，Home / End 到首尾。
@@ -392,6 +424,9 @@ export default function Config() {
         <PageHeader />
         <main style={{ padding: space.lg, fontSize: 12, color: color.body, display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
           <span>数据管理只对管理员和数据维护人员开放。</span>
+          <Button size="small" data-testid="config-back-dashboard-btn" onClick={() => go('dashboard')}>
+            返回看板
+          </Button>
           <Button size="small" type="primary" data-testid="config-admin-login-btn" onClick={() => void logout()}>
             管理员登录
           </Button>

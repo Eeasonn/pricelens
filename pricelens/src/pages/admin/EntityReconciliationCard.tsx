@@ -129,23 +129,17 @@ export function NewCountryInlineForm({
 function SimilarProductRow({
   sp,
   defaultSeries,
-  adoptedTarget,
-  confirmedNew,
   busy,
   onAdoptSimilar,
   onConfirmNewProduct,
-  onUndoSimilarDecision,
   onSetSeries,
 }: {
   sp: EntityCheckSimilarProduct;
   defaultSeries: string;
-  adoptedTarget?: { brand?: string; model: string };
-  confirmedNew?: boolean;
   busy: boolean;
   onAdoptSimilar?: (item: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate) => void;
   onConfirmNewProduct?: (item: EntityCheckSimilarProduct, series: string) => void;
-  onUndoSimilarDecision?: (item: EntityCheckSimilarProduct) => void;
-  onSetSeries?: (item: EntityCheckNewProduct, series: string, opts?: { skipPreview?: boolean }) => void;
+  onSetSeries?: (item: EntityCheckNewProduct, series: string) => void;
 }) {
   const topCands = sp.candidates.slice(0, 3);
   const suggestedSeries = defaultSeries || (topCands[0]?.isGenerationSibling ? topCands[0]?.series : '') || '';
@@ -156,12 +150,10 @@ function SimilarProductRow({
   }, [suggestedSeries]);
 
   if (!topCands.length) return null;
-  const isStaged = Boolean(adoptedTarget || confirmedNew);
 
   return (
     <div
       data-testid="entity-similar-row"
-      data-staged={isStaged ? 'true' : undefined}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -169,8 +161,8 @@ function SimilarProductRow({
         minWidth: 0,
         padding: '6px 10px',
         borderRadius: radius.control,
-        background: isStaged ? selectSoft : color.canvas,
-        border: `1px solid ${isStaged ? selectAccent : color.hairline}`,
+        background: color.canvas,
+        border: `1px solid ${color.hairline}`,
       }}
     >
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.sm }}>
@@ -182,29 +174,7 @@ function SimilarProductRow({
           <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
             {formatInt(sp.rowCount)} 行
           </span>
-          {adoptedTarget && (
-            <StatusTag tone="ok">
-              已暂存：采用「{adoptedTarget.model}」
-            </StatusTag>
-          )}
-          {!adoptedTarget && confirmedNew && (
-            <StatusTag tone="new">
-              已暂存：确认为全新产品{defaultSeries ? `（系列：${defaultSeries}）` : ''}
-            </StatusTag>
-          )}
-          {isStaged && onUndoSimilarDecision && (
-            <Button
-              size="small"
-              type="link"
-              disabled={busy}
-              data-testid="entity-undo-similar"
-              style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
-              onClick={() => onUndoSimilarDecision(sp)}
-            >
-              撤销
-            </Button>
-          )}
-          {!isStaged && topCands.some((c) => c.isGenerationSibling) && (
+          {topCands.some((c) => c.isGenerationSibling) && (
             <StatusTag tone="warn">可能为相邻代际新品（非误拼）</StatusTag>
           )}
         </div>
@@ -226,12 +196,10 @@ function SimilarProductRow({
                 if (rel === 'entity-confirm-new-product' || (rel && rel.startsWith('entity-adopt-similar'))) return;
                 const next = seriesVal.trim();
                 if (next !== (defaultSeries ?? '').trim()) {
-                  const skipPreview = rel === 'cleaner-wb-apply' || rel === 'raw-apply-clean';
                   if (onSetSeries) {
                     onSetSeries(
                       { industry: sp.industry, brand: sp.brand, model: sp.rawModel, rowCount: sp.rowCount, sampleLines: sp.sampleLines },
                       next,
-                      { skipPreview },
                     );
                   } else if (onConfirmNewProduct) {
                     onConfirmNewProduct(sp, next || topCands[0]?.series || sp.rawModel);
@@ -310,31 +278,22 @@ function SimilarProductRow({
                   <StatusTag tone="warn">跨品牌同名提醒</StatusTag>
                 )}
               </div>
-              {onAdoptSimilar && (() => {
-                const isChosen = Boolean(
-                  adoptedTarget && (!adoptedTarget.brand || adoptedTarget.brand === cand.brand) && adoptedTarget.model === cand.model,
-                );
-                return (
-                  <Button
-                    size="small"
-                    type={isChosen ? 'primary' : cand.isGenerationSibling ? 'default' : 'link'}
-                    disabled={busy}
-                    data-testid={idx === 0 ? 'entity-adopt-similar' : `entity-adopt-similar-${idx}`}
-                    style={
-                      isChosen || cand.isGenerationSibling
-                        ? { fontSize: adminFont.note }
-                        : { padding: 0, height: 'auto', fontSize: adminFont.body, fontWeight: 600 }
-                    }
-                    onClick={() => onAdoptSimilar(sp, cand)}
-                  >
-                    {isChosen
-                      ? `已选「${cand.model}」`
-                      : cand.isGenerationSibling
-                        ? `仍映射为「${cand.model}」`
-                        : `采用标准名「${cand.model}」`}
-                  </Button>
-                );
-              })()}
+              {onAdoptSimilar && (
+                <Button
+                  size="small"
+                  type={cand.isGenerationSibling ? 'default' : 'link'}
+                  disabled={busy}
+                  data-testid={idx === 0 ? 'entity-adopt-similar' : `entity-adopt-similar-${idx}`}
+                  style={
+                    cand.isGenerationSibling
+                      ? { fontSize: adminFont.note }
+                      : { padding: 0, height: 'auto', fontSize: adminFont.body, fontWeight: 600 }
+                  }
+                  onClick={() => onAdoptSimilar(sp, cand)}
+                >
+                  {cand.isGenerationSibling ? `仍映射为「${cand.model}」` : `采用标准名「${cand.model}」`}
+                </Button>
+              )}
             </div>
           );
         })}
@@ -346,21 +305,19 @@ function SimilarProductRow({
 function NewProductSeriesRow({
   np,
   savedSeries,
-  stagedConfirmed,
   busy,
   onSetSeries,
 }: {
   np: EntityCheckNewProduct;
   savedSeries: string;
-  stagedConfirmed?: boolean;
   busy: boolean;
-  onSetSeries?: (item: EntityCheckNewProduct, series: string, opts?: { skipPreview?: boolean }) => void;
+  onSetSeries?: (item: EntityCheckNewProduct, series: string) => void;
 }) {
   const [val, setVal] = useState(savedSeries);
   useEffect(() => {
     setVal(savedSeries);
   }, [savedSeries]);
-  const isConfirmed = Boolean(np.confirmed || stagedConfirmed);
+  const isConfirmed = Boolean(np.confirmed);
 
   return (
     <div
@@ -372,8 +329,8 @@ function NewProductSeriesRow({
         gap: 6,
         padding: '3px 8px',
         borderRadius: radius.control,
-        background: stagedConfirmed && !np.confirmed ? selectSoft : color.canvas,
-        border: `1px solid ${stagedConfirmed && !np.confirmed ? selectAccent : color.hairline}`,
+        background: color.canvas,
+        border: `1px solid ${color.hairline}`,
         fontSize: adminFont.note,
         color: color.body,
       }}
@@ -385,11 +342,7 @@ function NewProductSeriesRow({
       <span className="tnum" style={{ color: color.mute }}>
         {formatInt(np.rowCount)}行
       </span>
-      {np.confirmed ? (
-        <StatusTag tone="new">已确认新品</StatusTag>
-      ) : stagedConfirmed ? (
-        <StatusTag tone="ok">已暂存{savedSeries ? `：${savedSeries}` : ''}</StatusTag>
-      ) : null}
+      {np.confirmed && <StatusTag tone="new">已确认新品</StatusTag>}
       {onSetSeries && (
         <>
           <Input
@@ -408,8 +361,7 @@ function NewProductSeriesRow({
               if (rel === 'entity-apply-series') return;
               const next = val.trim();
               if (next !== (savedSeries ?? '').trim()) {
-                const skipPreview = rel === 'cleaner-wb-apply' || rel === 'raw-apply-clean';
-                onSetSeries(np, next, { skipPreview });
+                onSetSeries(np, next);
               }
             }}
             onPressEnter={() => {
@@ -424,7 +376,7 @@ function NewProductSeriesRow({
             data-testid="entity-apply-series"
             onClick={() => onSetSeries(np, val.trim() || np.model)}
           >
-            {isConfirmed && (val.trim() || np.model) === savedSeries ? (np.confirmed ? '已应用' : '已暂存') : '应用系列'}
+            {isConfirmed && (val.trim() || np.model) === savedSeries ? '已应用' : '应用系列'}
           </Button>
         </>
       )}
@@ -448,45 +400,31 @@ export function EntityReconciliationCard({
   entityCheck,
   onAdoptSimilar,
   onConfirmNewProduct,
-  onUndoSimilarDecision,
   onSetSeries,
   onConfirmNewConfig,
   onReplaceNewConfig,
   onResolveCountry,
   onConfirmNewPlatform,
-  onUndoNewPlatform,
-  modelMap,
-  confirmedNewProducts,
   confirmedNewConfigs,
   countryMap,
   newCountries: declaredNewCountries,
   seriesMap,
   confirmedNewPlatforms,
-  pendingCount = 0,
-  onApplyPending,
-  onDiscardPending,
   busy = false,
 }: {
   entityCheck?: EntityCheckResult;
   onAdoptSimilar?: (item: EntityCheckSimilarProduct, cand: EntityCheckSimilarCandidate) => void;
   onConfirmNewProduct?: (item: EntityCheckSimilarProduct, series: string) => void;
-  onUndoSimilarDecision?: (item: EntityCheckSimilarProduct) => void;
-  onSetSeries?: (item: EntityCheckNewProduct, series: string, opts?: { skipPreview?: boolean }) => void;
+  onSetSeries?: (item: EntityCheckNewProduct, series: string) => void;
   onConfirmNewConfig?: (item: EntityCheckNewConfig) => void;
   onReplaceNewConfig?: (item: EntityCheckNewConfig, target: EntityCheckNewConfigOption) => void;
   onResolveCountry?: (rawName: string, code: string, meta?: ResolvedCountryMeta) => void;
   onConfirmNewPlatform?: (item: EntityCheckNewPlatform) => void;
-  onUndoNewPlatform?: (item: EntityCheckNewPlatform) => void;
-  modelMap?: RawCleanDecisions['modelMap'];
-  confirmedNewProducts?: string[];
   confirmedNewConfigs?: string[];
   countryMap?: RawCleanDecisions['countryMap'];
   newCountries?: RawCleanDecisions['newCountries'];
   seriesMap?: RawCleanDecisions['seriesMap'];
   confirmedNewPlatforms?: string[];
-  pendingCount?: number;
-  onApplyPending?: () => void;
-  onDiscardPending?: () => void;
   busy?: boolean;
 }) {
   const [openCountryDecl, setOpenCountryDecl] = useState<string | null>(null);
@@ -497,7 +435,6 @@ export function EntityReconciliationCard({
   const newConfigs = entityCheck.newConfigs ?? [];
   const newWeeks = entityCheck.newWeeks ?? [];
   const confirmedPlatSet = new Set(confirmedNewPlatforms ?? []);
-  const confirmedProdSet = new Set(confirmedNewProducts ?? []);
   const confirmedCfgSet = new Set(confirmedNewConfigs ?? []);
 
   return (
@@ -529,27 +466,6 @@ export function EntityReconciliationCard({
           {newPlatforms.length > 0 && <StatusTag tone="neutral">新增平台 {formatInt(newPlatforms.length)}</StatusTag>}
           {newWeeks.length > 0 && <StatusTag tone="neutral">新周次 {formatInt(newWeeks.length)}</StatusTag>}
         </div>
-        {pendingCount > 0 && onApplyPending && (
-          <div style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-            <span className="tnum" style={{ fontSize: adminFont.note, color: selectSoftInk, fontWeight: 500 }}>
-              已暂存 {formatInt(pendingCount)} 项处理，可全部处理完后统一生效
-            </span>
-            {onDiscardPending && (
-              <Button size="small" disabled={busy} onClick={onDiscardPending}>
-                撤销暂存
-              </Button>
-            )}
-            <Button
-              size="small"
-              type="primary"
-              disabled={busy}
-              data-testid="entity-apply-pending"
-              onClick={onApplyPending}
-            >
-              统一生效并重新清洗（{formatInt(pendingCount)}）
-            </Button>
-          </div>
-        )}
       </div>
 
       {similarProducts.length > 0 && (
@@ -564,12 +480,9 @@ export function EntityReconciliationCard({
                 key={mKey}
                 sp={sp}
                 defaultSeries={seriesMap?.[mKey] ?? ''}
-                adoptedTarget={modelMap?.[mKey]}
-                confirmedNew={confirmedProdSet.has(mKey)}
                 busy={busy}
                 onAdoptSimilar={onAdoptSimilar}
                 onConfirmNewProduct={onConfirmNewProduct}
-                onUndoSimilarDecision={onUndoSimilarDecision}
                 onSetSeries={onSetSeries}
               />
             );
@@ -686,7 +599,6 @@ export function EntityReconciliationCard({
                   key={pKey}
                   np={np}
                   savedSeries={seriesMap?.[pKey] ?? ''}
-                  stagedConfirmed={confirmedProdSet.has(pKey)}
                   busy={busy}
                   onSetSeries={onSetSeries}
                 />
@@ -813,18 +725,6 @@ export function EntityReconciliationCard({
                       onClick={() => onConfirmNewPlatform(pf)}
                     >
                       {confirmed ? '已确认新平台' : '确认为新平台'}
-                    </Button>
-                  )}
-                  {confirmed && onUndoNewPlatform && (
-                    <Button
-                      size="small"
-                      type="link"
-                      disabled={busy}
-                      data-testid="entity-undo-new-platform"
-                      style={{ padding: 0, height: 'auto', fontSize: adminFont.note }}
-                      onClick={() => onUndoNewPlatform(pf)}
-                    >
-                      撤销
                     </Button>
                   )}
                 </div>

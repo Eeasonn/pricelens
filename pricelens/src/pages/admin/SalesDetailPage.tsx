@@ -13,6 +13,7 @@ import { DeleteOutlined, EditOutlined, PlusOutlined, SearchOutlined } from '@ant
 import type { ColumnsType } from 'antd/es/table';
 import { dimProduct, dimTime, factSalesWeekly } from '../../data';
 import { apiErrorText, fetchAllRows, queryTable, refreshNote, refreshPack, rowsToCsv, writeRows, type QueryParams, type TableRow } from '../../data/adminApi';
+import { useConfigVersion } from '../../state/benchmark';
 import { brandLabelOf } from '../../components/BrandMark';
 import { canEditConfig, isStaticReadOnly, useRole } from '../../access/role';
 import { isServiceMode } from '../../data/serviceMode';
@@ -44,6 +45,11 @@ import { rowKeyOf, useDraftRows } from './useDraftRows';
 
 const PAGE_SIZE = 50;
 const WEEK_RE = /^\d{4}W(0[1-9]|[1-4]\d|5[0-3])$/;
+const normWeek = (w: string): string => {
+  const trimmed = w.trim();
+  if (!trimmed) return '';
+  return /^\d{6}$/.test(trimmed) ? weekLabel(trimmed) : trimmed;
+};
 export const SALES_TABLE_COLUMNS: string[] = ['行ID', '周', '国家', '产业', '品牌', '型号', '配置1', '配置2', '配置3', '配置4', '销量', '来源'];
 const SOURCE_OPTIONS = [
   { value: 'PSI', label: 'PSI' },
@@ -290,16 +296,21 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
   });
   const setDraftBase = draft.setBase;
 
-  const countries = useMemo(() => countryOptions(), []);
+  const configVersion = useConfigVersion();
+  const countries = useMemo(() => countryOptions(), [configVersion]);
 
   const allWeeksAsc = useMemo(() => {
-    const s = new Set(dimTime.map((t) => t.week_id));
+    const s = new Set<string>();
+    for (const t of dimTime) {
+      const w = normWeek(t.week_id);
+      if (w) s.add(w);
+    }
     for (const r of draft.rows) {
-      const w = (r['周'] ?? '').trim();
+      const w = normWeek(r['周'] ?? '');
       if (w) s.add(w);
     }
     return [...s].sort();
-  }, [draft.rows]);
+  }, [configVersion, draft.rows]);
 
   const weekOptions = useMemo(() => [...allWeeksAsc].reverse(), [allWeeksAsc]);
 
@@ -314,7 +325,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
       if (b) s.add(b);
     }
     return [...s].sort((a, b) => a.localeCompare(b, 'en'));
-  }, [industry, draft.rows]);
+  }, [configVersion, industry, draft.rows]);
 
   const knownMarketingByModel = useMemo(() => {
     const m = new Map<string, string>();
@@ -326,7 +337,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
       if (!m.has(k)) m.set(k, mkt);
     }
     return m;
-  }, []);
+  }, [configVersion]);
 
   /** 多选周次存在间隔时，服务端 weekFrom..weekTo 会带出中间未勾选的周，需按所选周集合精确过滤 */
   const isMultiGapWeeks = useMemo(() => {
@@ -352,8 +363,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
       q: q.trim() || undefined,
       sort: '周',
       desc: true,
-      offset: isMultiGapWeeks ? 0 : (page - 1) * PAGE_SIZE,
-      limit: isMultiGapWeeks ? 5000 : PAGE_SIZE,
+      ...(isMultiGapWeeks ? {} : { offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE }),
     };
   }, [country, industry, brand, weeks, q, page, isMultiGapWeeks]);
 
@@ -364,7 +374,33 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
     setLoading(true);
     setError(null);
     try {
-      const r = await queryTable('销量表', queryParams);
+      let r: { total: number; rows: TableRow[] };
+      if (isMultiGapWeeks) {
+        const PAGE_CHUNK = 2000;
+        const rows: TableRow[] = [];
+        let total = 0;
+        let offset = 0;
+        while (true) {
+          const chunk = await queryTable('销量表', {
+            filters: queryParams.filters,
+            weekFrom: queryParams.weekFrom,
+            weekTo: queryParams.weekTo,
+            q: queryParams.q,
+            sort: queryParams.sort,
+            desc: queryParams.desc,
+            offset,
+            limit: PAGE_CHUNK,
+          });
+          if (seq !== reqIdRef.current) return;
+          total = chunk.total;
+          rows.push(...chunk.rows);
+          if (chunk.rows.length === 0 || rows.length >= total || chunk.rows.length < PAGE_CHUNK) break;
+          offset += chunk.rows.length;
+        }
+        r = { total, rows };
+      } else {
+        r = await queryTable('销量表', queryParams);
+      }
       if (seq !== reqIdRef.current) return;
       setServerTotal(r.total);
       setSavedRows(r.rows);
@@ -375,7 +411,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
     } finally {
       if (seq === reqIdRef.current) setLoading(false);
     }
-  }, [queryParams, setDraftBase]);
+  }, [isMultiGapWeeks, queryParams, setDraftBase]);
 
   useEffect(() => {
     void load();
@@ -384,14 +420,14 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
   const displayedRows = useMemo(() => {
     if (!isMultiGapWeeks) return draft.rows;
     const weekSet = new Set(weeks);
-    return draft.rows.filter((r) => rowKeyOf(r).startsWith('__new_') || weekSet.has((r['周'] ?? '').trim()));
+    return draft.rows.filter((r) => rowKeyOf(r).startsWith('__new_') || weekSet.has(normWeek(r['周'] ?? '')));
   }, [draft.rows, isMultiGapWeeks, weeks]);
 
   /** 跳周多选时的已保存全量匹配行（导出仅含勾选的离散周，不混入中间未选周及未保存草稿） */
   const allFilteredRows = useMemo(() => {
     if (!isMultiGapWeeks) return savedRows;
     const weekSet = new Set(weeks);
-    return savedRows.filter((r) => weekSet.has((r['周'] ?? '').trim()));
+    return savedRows.filter((r) => weekSet.has(normWeek(r['周'] ?? '')));
   }, [savedRows, isMultiGapWeeks, weeks]);
 
   const exportMultiGapFiltered = useCallback(
@@ -444,7 +480,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
           modelMeta.set(p.model_id, { brand: p.brand, industry: INDUSTRY_LABELS[p.industry] ?? p.industry });
         }
       }
-      const wkFilter = weeks.length ? new Set(weeks) : null;
+      const wkFilter = weeks.length ? new Set(weeks.map((w) => w.replace('W', ''))) : null;
       const ccSet = new Set<string>();
       const wkSet = new Set<string>();
       let qtySum = 0;
@@ -475,7 +511,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
       if (Number.isFinite(qty) && qty > 0) qtySum += qty;
     }
     return { totalCount, countryCount: ccSet.size, weekCount: wkSet.size, totalQty: Math.round(qtySum) };
-  }, [isMultiGapWeeks, displayedRows, serverTotal, addedCount, draft.deleted.size, q, weeks, country, industry, brand]);
+  }, [configVersion, isMultiGapWeeks, displayedRows, serverTotal, addedCount, draft.deleted.size, q, weeks, country, industry, brand]);
 
   const confirmDiscardIfDirty = (): boolean => {
     if (draft.count === 0) return true;
@@ -521,7 +557,8 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
       return;
     }
     draft.add(newRow);
-    setPage(1);
+    // 非跳周分页时停留在当前页，避免 setPage(1) 触发 load() -> setDraftBase() 清空未保存草稿
+    if (isMultiGapWeeks) setPage(1);
     setAddOpen(false);
   };
 
@@ -551,7 +588,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
   };
 
   const showStatusCol = draft.count > 0 || draft.results.size > 0;
-  const effectivePageSize = isMultiGapWeeks ? PAGE_SIZE : Math.max(PAGE_SIZE, page === 1 ? displayedRows.length : PAGE_SIZE);
+  const effectivePageSize = isMultiGapWeeks ? PAGE_SIZE : Math.max(PAGE_SIZE, displayedRows.length);
   const paginationTotal = isMultiGapWeeks ? displayedRows.length : summaryStats.totalCount;
 
   const filterSig = useMemo(() => JSON.stringify({ country, industry, brand, weeks, q }), [country, industry, brand, weeks, q]);
@@ -636,7 +673,8 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
       draft.removeMany(keys);
       setSelectedKeys([]);
       setBatchDeleteOpen(false);
-      if (page > 1 && remaining <= (page - 1) * PAGE_SIZE) {
+      // 仅本地客户端分页（跳周多选）切页，服务端分页下避免 setPage 触发 load() 清空待保存删除草稿
+      if (isMultiGapWeeks && page > 1 && remaining <= (page - 1) * PAGE_SIZE) {
         setPage(Math.max(1, Math.ceil(remaining / PAGE_SIZE)));
       }
       return;

@@ -134,14 +134,14 @@ export default function BackupsPage({ canEdit }: { canEdit: boolean }) {
     try {
       const r = await restoreBackup(b.id, { alsoPublish });
       const refreshed = await refreshPack('draft');
-      if (r.alsoPublished || alsoPublish) {
+      if (r.alsoPublished) {
         noteUnpublishedChanges(false);
       } else if (r.hasUnpublishedChanges) {
         noteUnpublishedChanges(true);
       }
       emitAdminBadges({ refresh: true });
       const names = r.restored.join('、');
-      const text = alsoPublish
+      const text = r.alsoPublished
         ? `已恢复 ${names}，并同步重新发布到正式看板；恢复前备份 ${r.preRestoreBackupId}${refreshNote(refreshed)}`
         : `已恢复工作表 ${names}（正式看板需点击「发布到看板」后更新）；恢复前备份 ${r.preRestoreBackupId}${refreshNote(refreshed)}`;
       if (refreshed.ok) message.success(text);

@@ -40,6 +40,7 @@ export interface DashboardPublishStatus {
   storageMode: 'csv' | 'mysql';
   targetKind: 'csv' | 'mysql';
   targetLabel: string;
+  tablesVersion?: string | null;
   workTablesVersion: string | null;
   preview: DashboardPublishPreview;
   lastPublish: DashboardPublishManifest | null;
@@ -49,6 +50,7 @@ export interface DashboardPublishResult {
   ok: boolean;
   targetKind: 'csv' | 'mysql';
   targetLabel: string;
+  tablesVersion?: string | null;
   manifest: DashboardPublishManifest;
 }
 
@@ -77,7 +79,7 @@ async function callPublishJson<T>(path: string, init?: RequestInit): Promise<T> 
     body = null;
   }
   if (res.status === 401) {
-    clearAuthSession();
+    clearAuthSession('session_expired');
     throw new PublishApiError(401, '登录已失效，请重新登录');
   }
   if (!res.ok) {
@@ -112,7 +114,7 @@ export async function downloadDashboardBundleZip(): Promise<{ filename: string }
     throw new PublishApiError(0, isAbortError(e) ? TIMEOUT_MSG : '无法连接服务器');
   }
   if (res.status === 401) {
-    clearAuthSession();
+    clearAuthSession('session_expired');
     throw new PublishApiError(401, '登录已失效，请重新登录');
   }
   if (!res.ok) {

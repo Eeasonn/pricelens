@@ -181,6 +181,16 @@ describe('第六轮 E9：小图 / 窄图', () => {
       if (d.label.show) expect(d.label.textBorderColor).toBe('#fff'); // halo 避线（E9②）
     }
   });
+
+  it('桌面 3 列分图宽度（容器 400、绘图区 < 300）显式切「曲线标价 = 全点」（detail）时尊重全点，不被 smallChart 反转', async () => {
+    roW = 400;
+    const s = mkSeries('own-a__1', 'HUAWEI', 'HUAWEI A', 900);
+    const { container } = render(<RealChart {...chartBase} series={[s]} labelMode="detail" /> as ReactElement);
+    await waitForGeom(container);
+    const opt = lastSetOption() as { series: { data: { label: { show: boolean } }[] }[] };
+    const shown = opt.series[0].data.filter((d) => d.label.show);
+    expect(shown.length).toBeGreaterThan(1);
+  });
 });
 
 // ---------- E6：分离面板显隐 / 换位（PriceTrend 接线，Chart 桩捕获 props） ----------
@@ -650,5 +660,24 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     const panel = await screen.findByTestId('chart-unified-settings');
     for (const t of ['Y 刻度线', '价格档位']) expect(within(panel).getByText(t)).toBeTruthy();
     for (const t of ['Y 轴范围', '每格高度', '折线样式', '缺周沿用']) expect(within(panel).queryByText(t)).toBeNull();
+  });
+
+  it('品牌视图切换 Y 轴同步 关 → 开 重新计算共享刻度，且与产品组共用 dashboard.synced 同步键', async () => {
+    render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
+    await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
+    const yBtn = screen.getByTestId('y-align-toggle');
+    // 同步开关写入共用键 dashboard.synced（不再使用割裂的 columns.synced）
+    const timeSyncBtn = screen.getByTestId('time-sync-toggle');
+    fireEvent.click(timeSyncBtn);
+    expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.synced') ?? 'null')).toBe(false);
+    expect(sessionStorage.getItem('LPL3.view.columns.synced')).toBeNull();
+    // 关闭 Y 轴同步 → 每列独立 Y 轴；再重新开启 → 恢复共享左轴列并同步两列 yScale
+    fireEvent.click(yBtn);
+    await waitFor(() => expect(screen.queryByTestId('columns-shared-y-axis')).toBeNull());
+    fireEvent.click(yBtn);
+    await waitFor(() => expect(screen.getByTestId('columns-shared-y-axis')).toBeTruthy());
+    const lastTwo = harness.chartProps.slice(-2);
+    expect(lastTwo).toHaveLength(2);
+    expect(lastTwo[0].yScale).toEqual(lastTwo[1].yScale);
   });
 });

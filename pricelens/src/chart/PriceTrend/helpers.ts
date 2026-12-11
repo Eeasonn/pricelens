@@ -128,12 +128,12 @@ export const TIER_BAND_GAP = 8;
 // 关掉刻度线就去掉刻度列和短横线；关掉价格档位就去掉色块。本币没有档位。
 /** 档位文字区宽（三行竖排「800/~/1000」居中；最宽行 9px×4 字符 ≈22px） */
 export const TIER_LABEL_W = 30;
-/** 档位区块总宽：档位文字 | 竖线分隔 | 刻度文字区（刻度覆盖在区块背景上） */
-export const AXIS_BAND_W = TIER_LABEL_W + 1 + 32;
+/** Y 轴刻度文字区宽（右对齐 12px 字号，容纳 5 字符如「1.25K」+ 右内边距，避免左溢压进档位带） */
+export const TICK_ZONE_W = 42;
+/** 档位区块总宽：档位文字 | 竖线分隔 | 刻度文字区（30 + 1 + 42 = 73，加 6px 短横线 = 79 ≤ 83px） */
+export const AXIS_BAND_W = TIER_LABEL_W + 1 + TICK_ZONE_W;
 /** 档位带与刻度文字区间距（旧口径；第八十九轮起两者同处一个区块，由竖线分隔） */
 export const AXIS_GAP = 0;
-/** Y 轴刻度文字区宽（右对齐 8px 字号，最宽「1.05K」≈23px；USD 时位于档位区块右段） */
-export const TICK_ZONE_W = 32;
 /** 刻度短横线宽：画在轴区右外侧、与刻度文字对齐，表示「文字 ↔ 绘图区位置」关系 */
 export const TICK_DASH_W = 6;
 /** 当前显隐下的轴列几何。刻度线和价格档位各自占宽，关掉就收回，绘图区跟着变宽。
@@ -1507,4 +1507,19 @@ export function smoothAreaSegments(points: ReadonlyArray<{ x: number; y: number 
     d += `C ${(x0 + h / 3).toFixed(1)} ${c1y.toFixed(1)} ${(x1 - h / 3).toFixed(1)} ${c2y.toFixed(1)} ${x1.toFixed(1)} ${ys[i + 1].toFixed(1)} `;
   }
   return d.trimEnd();
+}
+
+/** 窗口切片 + 边缘续接标记（PriceTrend 与 ColumnsView 共用）：
+ *  切出 [s, e] 点位区间，并标记首/末有价点在窗口外 1–2 桶内是否仍连续有价。 */
+export function sliceSeriesWindow(list: Series[], s: number, e: number): Series[] {
+  if (s > e) return [];
+  const listed = (p?: SeriesPoint): boolean => !!p && (p.price != null || p.rrp != null);
+  return list
+    .map((x) => {
+      const points = x.points.slice(s, e + 1);
+      const edgeStart = listed(points[0]) && (listed(x.points[s - 1]) || listed(x.points[s - 2]));
+      const edgeEnd = listed(points[points.length - 1]) && (listed(x.points[e + 1]) || listed(x.points[e + 2]));
+      return { ...x, points, edgeStart, edgeEnd };
+    })
+    .filter((x) => x.points.length > 0);
 }

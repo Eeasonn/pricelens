@@ -29,15 +29,15 @@
 | 1 | `看板价格表` | `pl_dashboard_price` | 事实层 | 28 | `P` | `周 + 国家编码 + 产业 + 平台 + 品牌 + 型号 + 配置1..4 + 网络制式 + 材质`（对应 `UNIQUE KEY uq_unit_key`） | 周度唯一有效价格事实（已收敛多候选，**无版本/无采信/无颜色/无店铺**） |
 | 2 | `销量表` | `pl_dashboard_sales` | 事实层 | 12 | `S` | `周 + 国家 + 产业 + 品牌 + 型号 + 配置1..4` | 周度销量事实（预留量价联动） |
 | 3 | `产品树` | `pl_dashboard_product_tree` | 基础维表 | 11 | `T` | `产业 + 品牌 + 型号 + 配置1..4` | 产业×品牌×系列×型号×配置主数据、传播名与上一代映射 |
-| 4 | `时间匹配` | `pl_dashboard_time_map` | 基础维表 | 6 | `W` | `周` | ISO 周历维表（周一至周日、归属月、季） |
-| 5 | `国家默认平台` | `pl_dashboard_country_platform` | 基础维表 | 4 | `C` | `国家编码` | 国家编码、中文国家名及默认电渠平台（如 `CN → 京东`） |
+| 4 | `时间匹配` | `pl_dashboard_time` | 基础维表 | 6 | `W` | `周` | ISO 周历维表（周一至周日、归属月、季） |
+| 5 | `国家默认平台` | `pl_dashboard_country_default` | 基础维表 | 4 | `C` | `国家编码` | 国家编码、中文国家名及默认电渠平台（如 `CN → 京东`） |
 | 6 | `档位阶梯` | `pl_dashboard_tier` | 规则配置 | 4 | `G` | `产业` | 各产业美元价格档位标签与分界点 |
 | 7 | `对标表` | `pl_dashboard_benchmark` | 业务配置 | 15 | `B` | `国家 + 主品牌 + 主型号 + 主配置1..4 + 竞品品牌 + 竞品型号 + 竞品配置1..4` | 我司型号配置与竞品对标顺位关系 |
 | 8 | `对比品牌配置` | `pl_dashboard_brand_order` | 业务配置 | 6 | `D` | `国家编码 + 产业 + 品牌` | 国家×产业竞品对比品牌展示顺序 |
-| 9 | `国家产业默认呈现` | `pl_dashboard_default_view` | 业务配置 | 11 | `V` | `国家编码 + 产业 + 主品牌 + 主型号 + 主配置1..4` | 各国各产业看板首屏默认产品组配置 |
+| 9 | `国家产业默认呈现` | `pl_dashboard_default_presentation` | 业务配置 | 11 | `V` | `国家编码 + 产业 + 主品牌 + 主型号 + 主配置1..4` | 各国各产业看板首屏默认产品组配置 |
 | 10 | `大促表` | `pl_dashboard_promo` | 业务配置 | 6 | `H` | `国家 + 促销名 + 开始` | 各国电商大促档期与关联平台（图表背景带标示） |
 
-> 附注：MySQL 模式下另有系统元数据表 `pl_dashboard_meta`（`meta_key`, `meta_value`, `updated_at`），记录 `publish_manifest`（发布人、发布时间、发布版本号、行数校验摘要），便于看板端热感知数据更新。
+> 附注：MySQL 模式下另有系统元数据表 `pl_dashboard_publish_meta`（`id`, `publish_version`, `published_at`, `operator`, `work_tables_version`, `dashboard_tables_version`, `stats_json`），记录最新发布版本号、发布人、发布时间与行数校验摘要，便于看板端热感知数据更新。
 
 ---
 
@@ -74,7 +74,7 @@
 | 27 | `链接` | `url` | `TEXT` | 选填 | 商品详情页 URL（`http://` 或 `https://`） |
 | 28 | `截图` | `screenshot` | `TEXT` | 选填 | 采集截图留档文件名/路径 |
 
-> **数据库技术列（仅 MySQL 物理层）**：`row_order BIGINT NOT NULL`（保持原序）与 `unit_key CHAR(40) NOT NULL`（上述 12 列唯一键的 SHA-1 指纹，建 `UNIQUE KEY uq_unit_key`，从数据库层杜绝同周重复价）。
+> **数据库技术列（仅 MySQL 物理层）**：`row_order INT NOT NULL DEFAULT 0`（保持原序）与 `unit_key CHAR(64) NOT NULL DEFAULT ''`（上述 12 列唯一键的 SHA-256 指纹，建 `UNIQUE KEY uq_unit_key`，从数据库层杜绝同周重复价）。
 
 ---
 
@@ -83,13 +83,13 @@
 | 表名（MySQL 表） | 字段清单（中文 → MySQL 列名） |
 |---|---|
 | **销量表** (`pl_dashboard_sales`) | `行ID(row_id)`, `周(week_code)`, `国家(country_code)`, `产业(industry)`, `品牌(brand)`, `型号(model)`, `配置1..4(config_1..4)`, `销量(sales_volume)`, `来源(source_text)` |
-| **产品树** (`pl_dashboard_product_tree`) | `行ID(row_id)`, `产业(industry)`, `品牌(brand)`, `型号(model)`, `系列(series)`, `传播名(display_name)`, `配置1..4(config_1..4)`, `上一代产品(prev_model)` |
-| **时间匹配** (`pl_dashboard_time_map`) | `行ID(row_id)`, `周(week_code)`, `起始日(周一)(week_start)`, `结束日(周日)(week_end)`, `月(month_code)`, `季(quarter_code)` |
-| **国家默认平台** (`pl_dashboard_country_platform`) | `行ID(row_id)`, `国家编码(country_code)`, `国家名(country_name)`, `默认平台(default_platform)` |
+| **产品树** (`pl_dashboard_product_tree`) | `行ID(row_id)`, `产业(industry)`, `品牌(brand)`, `型号(model)`, `系列(series)`, `传播名(marketing_name)`, `配置1..4(config_1..4)`, `上一代产品(prev_generation)` |
+| **时间匹配** (`pl_dashboard_time`) | `行ID(row_id)`, `周(week_code)`, `起始日(周一)(week_start)`, `结束日(周日)(week_end)`, `月(month_label)`, `季(quarter_label)` |
+| **国家默认平台** (`pl_dashboard_country_default`) | `行ID(row_id)`, `国家编码(country_code)`, `国家名(country_name)`, `默认平台(default_platform)` |
 | **档位阶梯** (`pl_dashboard_tier`) | `行ID(row_id)`, `产业(industry)`, `档位(tier_labels)`, `分界点(美元)(cutoffs_usd)` |
 | **对标表** (`pl_dashboard_benchmark`) | `行ID(row_id)`, `国家(country_code)`, `主品牌(main_brand)`, `主型号(main_model)`, `主配置1..4(main_config_1..4)`, `对标次序(bench_order)`, `竞品品牌(comp_brand)`, `竞品型号(comp_model)`, `竞品配置1..4(comp_config_1..4)` |
-| **对比品牌配置** (`pl_dashboard_brand_order`) | `行ID(row_id)`, `国家编码(country_code)`, `产业(industry)`, `排序(brand_sort)`, `品牌(brand)`, `备注(note)` |
-| **国家产业默认呈现** (`pl_dashboard_default_view`) | `行ID(row_id)`, `国家编码(country_code)`, `产业(industry)`, `组序(group_sort)`, `主品牌(main_brand)`, `主型号(main_model)`, `主配置1..4(main_config_1..4)`, `备注(note)` |
+| **对比品牌配置** (`pl_dashboard_brand_order`) | `行ID(row_id)`, `国家编码(country_code)`, `产业(industry)`, `排序(sort_order)`, `品牌(brand)`, `备注(note)` |
+| **国家产业默认呈现** (`pl_dashboard_default_presentation`) | `行ID(row_id)`, `国家编码(country_code)`, `产业(industry)`, `组序(group_order)`, `主品牌(main_brand)`, `主型号(main_model)`, `主配置1..4(main_config_1..4)`, `备注(note)` |
 | **大促表** (`pl_dashboard_promo`) | `行ID(row_id)`, `国家(country_code)`, `促销名(promo_name)`, `开始(start_date)`, `结束(end_date)`, `关联平台(platforms)` |
 
 ---

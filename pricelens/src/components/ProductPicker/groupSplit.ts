@@ -129,3 +129,35 @@ export function splitCardByBenchmark(
 ): MainProduct[] | null {
   return splitSelectionsByBenchmark(groupItemsOf(card), countryCode, platform);
 }
+
+/** 选品工作区「我司主品 ↔ 对应竞品」圆形编号映射（1, 2, 3…）：
+ *  TierBoardView 与 ProductCascade 共用，消除重复循环与口径漂移。 */
+export function computeGroupIndexInfo(
+  orderedOwnModelIds: readonly string[],
+  allDraftSels: readonly ProductSelection[],
+  countryCode: string,
+  platform?: PlatformQuery | null,
+): {
+  ownIndexByModelId: Map<string, number>;
+  ownLabelByIndex: Map<number, string>;
+  compIndicesByModelId: Map<string, number[]>;
+} {
+  const ownIndexByModelId = new Map<string, number>();
+  const ownLabelByIndex = new Map<number, string>();
+  const compIndicesByModelId = new Map<string, number[]>();
+  orderedOwnModelIds.forEach((mid, i) => {
+    const idx = i + 1;
+    ownIndexByModelId.set(mid, idx);
+    ownLabelByIndex.set(idx, modelNameWithoutBrand(brandOfModel(mid), modelNameOf(mid)));
+    const ownSels = allDraftSels.filter((s) => s.modelId === mid);
+    const benches = groupsFromBenchmark(ownSels, countryCode, platform);
+    for (const b of benches) {
+      const arr = compIndicesByModelId.get(b.modelId) ?? [];
+      if (!arr.includes(idx)) {
+        arr.push(idx);
+        compIndicesByModelId.set(b.modelId, arr);
+      }
+    }
+  });
+  return { ownIndexByModelId, compIndicesByModelId, ownLabelByIndex };
+}

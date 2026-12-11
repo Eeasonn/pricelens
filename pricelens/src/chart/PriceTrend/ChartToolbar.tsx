@@ -96,6 +96,8 @@ export interface ChartToolbarProps {
    *  替代原轴列顶部竖排卡片——图顶带 126px 只剩档位小标与顶格刻度，收到 16px。
    *  onYLimit + yRangeScale 同时传入才渲染（量价页等无 Y 范围编辑的调用方不传 = 零影响） */
   yLimit?: YLimitState;
+  /** 多图逐面板自定义 Y 轴范围时，只要任意面板存在有效限位即为 true（避免悬停不同面板导致 ⚙ 角标闪烁） */
+  hasAnyYLimit?: boolean;
   onYLimit?: (kind: 'min' | 'max', v: number | null) => void;
   /** 当前生效共享轴（合并图 yCfg 或分图 splitYCfg）：自动值与刻度缩写来源；空 = 不渲染 */
   yRangeScale?: { min: number; max: number; interval: number } | null;
@@ -363,10 +365,13 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     props.changeThreshold != null ||
     // 销毛率 1.0 默认关——收进 ⋯ 后「开」才是离开默认值
     (showMargin && props.marginOn === true);
+  const hasLimitActive =
+    props.hasAnyYLimit === true ||
+    (props.yRangeScale != null && props.yLimit != null && (props.yLimit.min != null || props.yLimit.max != null));
   // 折线样式 2026-11-28 起在主屏自显状态，不计入齿轮「已修改」
   const gearDirty =
     (props.compactLeft === true && props.onlyMainActive === true) ||
-    (props.compactLeft === true && props.yRangeScale != null && props.yLimit != null && (props.yLimit.min != null || props.yLimit.max != null)) ||
+    (props.compactLeft === true && hasLimitActive) ||
     (showScaleCtl && props.sliderScale != null && Math.abs(props.sliderScale - 1) > 0.001) ||
     (showYTicksCtl && props.showYTicks === false) ||
     // 第196轮整改2：档位「已修改」= 偏离本页默认值（价格页默认关 → 开 = 蓝点；
@@ -539,7 +544,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     (showShapeCtl && props.onLineShape != null && props.lineShape === 'step' ? 1 : 0) +
     (showCarry && props.carryGapAvailable !== false && props.carryGapOn === false ? 1 : 0) +
     (props.compactLeft === true && props.onlyMainActive === true ? 1 : 0) +
-    (props.compactLeft === true && props.yRangeScale != null && props.yLimit != null && (props.yLimit.min != null || props.yLimit.max != null) ? 1 : 0) +
+    (props.compactLeft === true && hasLimitActive ? 1 : 0) +
     (showScaleCtl && props.sliderScale != null && Math.abs(props.sliderScale - 1) > 0.001 ? 1 : 0) +
     (showYTicksCtl && props.showYTicks === false ? 1 : 0) +
     (showTiersCtl && props.currency === 'usd' && (props.showTiers ?? true) !== (props.tiersDefault ?? true) ? 1 : 0);

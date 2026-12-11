@@ -333,6 +333,8 @@ export function useCardDragReorder(opts: CardDragReorderOptions) {
       }
 
       e.stopPropagation();
+      // 防止未收尾的旧拖拽句柄在重入 pointerdown 时残留 window 全局监听器
+      if (dragRef.current) finishDrag('cancel');
       const handleEl = e.currentTarget;
       const scroller = scrollerRefRef.current?.current;
       const startScrollLeft = scroller?.scrollLeft ?? 0;

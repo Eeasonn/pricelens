@@ -88,10 +88,29 @@ function AppBody() {
   }, [draftPreview, canDraft]);
 
   const desiredScope: PackScope = canDraft && (page === 'config' || draftPreview) ? 'draft' : 'published';
+  const [scopeSwitchFailed, setScopeSwitchFailed] = useState(false);
+  const scopeTransitioning = isServiceMode() && Boolean(session) && loadedScope !== desiredScope && !scopeSwitchFailed;
   useEffect(() => {
-    if (!isServiceMode() || !session) return;
-    if (getLoadedPackScope() === desiredScope) return;
-    void switchServerPackScope(desiredScope);
+    if (!isServiceMode() || !session) {
+      setScopeSwitchFailed(false);
+      return;
+    }
+    if (getLoadedPackScope() === desiredScope) {
+      setScopeSwitchFailed(false);
+      return;
+    }
+    let alive = true;
+    setScopeSwitchFailed(false);
+    void switchServerPackScope(desiredScope)
+      .then((ok) => {
+        if (alive && !ok) setScopeSwitchFailed(true);
+      })
+      .catch(() => {
+        if (alive) setScopeSwitchFailed(true);
+      });
+    return () => {
+      alive = false;
+    };
   }, [desiredScope, session]);
 
   // 标签页标题随当前国家（index.html 的静态标题只是首帧占位；多国接入后不再是单一 R国）
@@ -119,7 +138,7 @@ function AppBody() {
   // 筛选器不刷新）；非分析页仍按页 key 重挂载播淡入。
   // 2026-11-27（演进版退场）：大盘走势 / 量价预测两页下线，不再在分析壳内渲染。
   const analysis = page === 'dashboard';
-  const showDraftBanner = analysis && canDraft && (draftPreview || (isServiceMode() && loadedScope === 'draft'));
+  const showDraftBanner = analysis && canDraft && (draftPreview || (isServiceMode() && loadedScope === 'draft' && !scopeTransitioning));
   const draftBanner = showDraftBanner ? (
     <div
       data-testid="draft-preview-banner"
@@ -164,6 +183,7 @@ function AppBody() {
           data-testid="draft-preview-exit-btn"
           onClick={() => {
             setDraftPreviewUrl(false);
+            setScopeSwitchFailed(false);
             if (isServiceMode()) void switchServerPackScope('published');
           }}
           style={{

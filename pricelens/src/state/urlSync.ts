@@ -15,6 +15,8 @@
 //   readUrlOverrides / FiltersContext 写侧）；跟随态带 ad=1，固定范围只带 rs/re。
 // ============================================================
 import { dimChannel, dimProduct, dimTime } from '../data';
+type DimProduct = (typeof dimProduct)[number];
+import { CONFIG_CHANGED_EVENT } from './lplKeys';
 import type { ColumnsView, CompareSource, FiltersState, MainProduct, PickerMode, PlatformSelection, ProductSelection } from './filtersTypes';
 import type { Granularity, StoreType } from '../dataModel/types';
 import type { Page } from './PageContext';
@@ -32,6 +34,25 @@ import { lowestPriceColorSkuAnyChannel } from '../dataModel/aggregate';
 import { getCurrentCountry } from './currentScope';
 
 const norm = (s: string): string => s.replace(/\s+/g, '');
+
+// 缓存 dimProduct SKU 索引，避免 URL 编解码逐个线性扫描 dimProduct
+let cachedSkuCatalogSig = '';
+let cachedSkuById = new Map<string, DimProduct>();
+if (typeof window !== 'undefined') {
+  window.addEventListener(CONFIG_CHANGED_EVENT, () => {
+    cachedSkuCatalogSig = '';
+  });
+}
+function getSkuByIdMap(): Map<string, DimProduct> {
+  const len = dimProduct.length;
+  const sig = `${len}|${dimProduct[0]?.sku_id ?? ''}|${dimProduct[len - 1]?.sku_id ?? ''}`;
+  if (sig === cachedSkuCatalogSig) return cachedSkuById;
+  const map = new Map<string, DimProduct>();
+  for (const p of dimProduct) map.set(p.sku_id, p);
+  cachedSkuById = map;
+  cachedSkuCatalogSig = sig;
+  return map;
+}
 
 let liveMergeView = false;
 const mergeViewListeners = new Set<() => void>();
@@ -55,9 +76,14 @@ export function subscribeLiveMergeView(fn: () => void): () => void {
 
 export function readUrlMergeView(): boolean | null {
   try {
-    const v = new URLSearchParams(window.location.search).get('view');
+    const q = new URLSearchParams(window.location.search);
+    if (q.get('p') === 'config') return null;
+    const v = q.get('view');
     if (v === 'merged') return true;
     if (v === 'columns') return false;
+    if (q.has('main') || q.has('own') || q.has('gcfg') || q.has('rs') || q.has('re') || q.has('pt')) {
+      return false;
+    }
     return null;
   } catch {
     return null;
@@ -235,7 +261,8 @@ function defaultRepSkuOf(modelId: string, romram: string, countryCode: string): 
 }
 
 function hasCustomRealSkus(sel: ProductSelection, countryCode: string): boolean {
-  const realSkus = sel.skuIds.filter((id) => dimProduct.some((p) => p.sku_id === id));
+  const skuMap = getSkuByIdMap();
+  const realSkus = sel.skuIds.filter((id) => skuMap.has(id));
   if (realSkus.length === 0) return false;
   if (realSkus.length > 1) return true;
   const def = defaultRepSkuOf(sel.modelId, sel.romram, countryCode);
@@ -245,7 +272,8 @@ function hasCustomRealSkus(sel: ProductSelection, countryCode: string): boolean 
 function encodeSelToken(sel: ProductSelection, countryCode: string): string {
   const base = `${sel.modelId}__${norm(sel.romram)}`;
   if (!hasCustomRealSkus(sel, countryCode)) return base;
-  const realSkus = sel.skuIds.filter((id) => dimProduct.some((p) => p.sku_id === id));
+  const skuMap = getSkuByIdMap();
+  const realSkus = sel.skuIds.filter((id) => skuMap.has(id));
   const prefix = `${sel.modelId}__`;
   const shortSkus = realSkus.map((id) => (id.startsWith(prefix) ? id.slice(prefix.length) : id)).join('~');
   return shortSkus ? `${base}@${shortSkus}` : base;
@@ -260,23 +288,24 @@ function decodeSelToken(tok: string, countryCode: string): ProductSelection | nu
   if (!baseSel) return null;
   if (!skuPart) return baseSel;
   const targetRom = norm(baseSel.romram);
+  const skuMap = getSkuByIdMap();
   const validSkus = skuPart
     .split('~')
     .map((s) => s.trim())
     .filter(Boolean)
     .map((suf) => {
       const prefixed = `${baseSel.modelId}__${suf}`;
-      return dimProduct.some((p) => p.sku_id === prefixed) ? prefixed : suf;
+      return skuMap.has(prefixed) ? prefixed : suf;
     })
-    .filter((id) =>
-      dimProduct.some(
-        (p) =>
-          p.sku_id === id &&
-          p.model_id === baseSel.modelId &&
-          norm(p.romram) === targetRom &&
-          p.countries.includes(countryCode),
-      ),
-    );
+    .filter((id) => {
+      const p = skuMap.get(id);
+      return (
+        p != null &&
+        p.model_id === baseSel.modelId &&
+        norm(p.romram) === targetRom &&
+        p.countries.includes(countryCode)
+      );
+    });
   return validSkus.length > 0 ? { ...baseSel, skuIds: validSkus } : baseSel;
 }
 
@@ -284,6 +313,7 @@ function isPlainDefaultMains(mains: readonly MainProduct[], countryCode: string)
   if (mains.length === 0) return true;
   for (const card of mains) {
     if (!card.main) return false;
+    if (card.label?.trim()) return false;
     if (hasCustomRealSkus(card.main, countryCode)) return false;
     if (card.excluded && card.excluded.length > 0) return false;
     if (card.compareSources && Object.keys(card.compareSources).length > 0) return false;
@@ -310,6 +340,7 @@ function isPlainFreeMains(mains: readonly MainProduct[], countryCode: string): b
   if (mains.length === 0) return true;
   for (const card of mains) {
     if (!card.main) return false;
+    if (card.label?.trim()) return false;
     if (card.compares.length > 0) return false;
     if (card.auto === true) return false;
     if (hasCustomRealSkus(card.main, countryCode)) return false;
@@ -317,7 +348,7 @@ function isPlainFreeMains(mains: readonly MainProduct[], countryCode: string): b
   return true;
 }
 
-/** 序列化完整产品组配置（含空主品卡、手动/同档对比品、排除项与材质/网络制式多选 SKU）；常规默认卡或纯自由选品无自定义次级 SKU 时返回 null 不入链 */
+/** 序列化完整产品组配置（含空主品卡、手动/同档对比品、排除项、自定义组名与次级配置多选 SKU）；常规默认卡或纯自由选品无自定义组名/次级 SKU 时返回 null 不入链 */
 export function serializeGroupConfigParam(
   mains: readonly MainProduct[],
   countryCode: string,
@@ -338,6 +369,9 @@ export function serializeGroupConfigParam(
         })
         .join('|');
       const exclToks = (card.excluded ?? []).map((ek) => ek.replace('|', '__')).join('|');
+      const labelClean = card.label?.trim() ?? '';
+      const labelTok = labelClean ? encodeURIComponent(labelClean) : '';
+      if (labelTok) return `${autoFlag}:${mainTok}:${compToks}:${exclToks}:${labelTok}`;
       return exclToks ? `${autoFlag}:${mainTok}:${compToks}:${exclToks}` : `${autoFlag}:${mainTok}:${compToks}`;
     });
   return chunks.length > 0 ? chunks.join(';') : null;
@@ -349,7 +383,7 @@ export function decodeGroupConfigParam(raw: string, countryCode: string): MainPr
   for (const chunk of raw.split(';')) {
     const trimmed = chunk.trim();
     if (!trimmed) continue;
-    const [autoFlag = '0', mainTok = '-', compList = '', exclList = ''] = trimmed.split(':');
+    const [autoFlag = '0', mainTok = '-', compList = '', exclList = '', labelTok = ''] = trimmed.split(':');
     const main = mainTok === '-' ? null : decodeSelToken(mainTok, countryCode);
     if (mainTok !== '-' && !main) continue;
     const compares: ProductSelection[] = [];
@@ -383,12 +417,23 @@ export function decodeGroupConfigParam(raw: string, countryCode: string): MainPr
         return sep > 0 ? `${ek.slice(0, sep)}|${norm(ek.slice(sep + 2))}` : null;
       })
       .filter((k): k is string => k != null && !seen.has(k) && k !== mainKey);
+    let label: string | undefined;
+    if (labelTok) {
+      try {
+        const decoded = decodeURIComponent(labelTok).trim();
+        if (decoded) label = decoded;
+      } catch {
+        const fallbackLabel = labelTok.trim();
+        if (fallbackLabel) label = fallbackLabel;
+      }
+    }
     const auto = autoFlag === '1' && main != null && isHuaweiModel(main.modelId);
     cards.push({
       id: newCardId(),
       main,
       compares,
       auto,
+      ...(label ? { label } : {}),
       ...(Object.keys(compareSources).length > 0 ? { compareSources } : {}),
       ...(excluded.length > 0 ? { excluded } : {}),
     });
@@ -402,12 +447,40 @@ export function decodeGroupConfigParam(raw: string, countryCode: string): MainPr
 export type UrlFilterOverrides = Partial<Omit<FiltersState, 'columns'>> & { columns?: Partial<ColumnsView> };
 
 /** 启动时读取 URL 覆写（在持久化/默认视图之后应用） */
-export function readUrlOverrides(base: { granularity?: Granularity } = {}): { page?: Page; filters: UrlFilterOverrides; hasGroupConfig?: boolean } {
-  const out: { page?: Page; filters: UrlFilterOverrides; hasGroupConfig?: boolean } = { filters: {} };
+export function readUrlOverrides(base: { granularity?: Granularity } = {}): {
+  page?: Page;
+  filters: UrlFilterOverrides;
+  hasGroupConfig?: boolean;
+  hasDashboardStateParams?: boolean;
+} {
+  const out: {
+    page?: Page;
+    filters: UrlFilterOverrides;
+    hasGroupConfig?: boolean;
+    hasDashboardStateParams?: boolean;
+  } = { filters: {} };
   try {
     const q = new URLSearchParams(window.location.search);
     const p = q.get('p');
     if (p && (PAGES as readonly string[]).includes(p)) out.page = p as Page;
+    const onConfigPage = p === 'config';
+    const viewParam = q.get('view');
+    if (
+      !onConfigPage &&
+      (
+        q.has('main') ||
+        q.has('own') ||
+        q.has('gcfg') ||
+        q.has('rs') ||
+        q.has('re') ||
+        q.has('pt') ||
+        q.has('agg') ||
+        viewParam === 'columns' ||
+        viewParam === 'merged'
+      )
+    ) {
+      out.hasDashboardStateParams = true;
+    }
     const g = q.get('g');
     if (g === 'week' || g === 'month' || g === 'quarter') out.filters.granularity = g;
     const cur = q.get('cur');
@@ -518,9 +591,8 @@ export function readUrlOverrides(base: { granularity?: Granularity } = {}): { pa
     // 2026-11-27 二轮「视图：对标 / 分列」：view=columns = 分列视图（缺省/其他值 =
     // 对标，不写键）。分列只剩按品牌（2026-12-02 系列 / 档位退役）：旧链接的
     // by=series / by=tier 读入即落品牌，不再报错也不保留
-    const view = q.get('view');
-    if (view === 'columns') {
-      out.filters.viewMode = view;
+    if (!onConfigPage && viewParam === 'columns') {
+      out.filters.viewMode = 'columns';
       out.filters.columns = { groupBy: 'brand' };
       // 2026-12-01 摆位图：lay=placement = 分列的摆位形态。部分补丁：只在带键时覆写，
       // 缺键沿用持久化（写侧摆位恒写键，同一浏览器里地址栏与持久化同步）
@@ -528,7 +600,7 @@ export function readUrlOverrides(base: { granularity?: Granularity } = {}): { pa
         out.filters.columns.layout = 'placement';
         if (q.get('dc') === '1') out.filters.columns.dualCurrency = true;
       }
-    } else if (view === 'merged') {
+    } else if (!onConfigPage && viewParam === 'merged') {
       out.filters.viewMode = 'compare';
     }
   } catch {

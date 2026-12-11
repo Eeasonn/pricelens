@@ -413,12 +413,22 @@ def recrawl_key_of(row):
 def _read_text(path):
     with open(path, 'rb') as f:
         raw = f.read()
-    for enc in ('utf-8-sig', 'gb18030'):
+    encs = ('utf-16', 'utf-8-sig', 'gb18030') if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else ('utf-8-sig', 'gb18030')
+    for enc in encs:
         try:
             return raw.decode(enc)
         except UnicodeDecodeError:
             continue
     return raw.decode('utf-8-sig', errors='replace')
+
+
+_CSV_FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
+
+
+def csv_text_safe(val):
+    """CSV 文本单元格防公式注入：以 = / + / - / @ / \\t / \\r 开头时加前导 '。"""
+    s = '' if val is None else str(val)
+    return f"'{s}" if s.startswith(_CSV_FORMULA_PREFIXES) else s
 
 
 class SchemaMismatchError(ValueError):
@@ -455,15 +465,15 @@ def write_rejects_csv(data_dir, rejects, cap=30):
     w.writerow(REJECT_CSV_COLUMNS)
     for item in rejects:
         w.writerow([
-            item.get('stage') or '',
-            item.get('file') or '',
-            item.get('table') or '',
+            csv_text_safe(item.get('stage') or ''),
+            csv_text_safe(item.get('file') or ''),
+            csv_text_safe(item.get('table') or ''),
             '' if item.get('line') in (None, '') else str(item.get('line')),
-            item.get('rowId') or '',
-            item.get('field') or '',
-            item.get('reason') or '',
-            item.get('value') or '',
-            item.get('preview') or '',
+            csv_text_safe(item.get('rowId') or ''),
+            csv_text_safe(item.get('field') or ''),
+            csv_text_safe(item.get('reason') or ''),
+            csv_text_safe(item.get('value') or ''),
+            csv_text_safe(item.get('preview') or ''),
         ])
     tmp = write_tmp(dest, buf.getvalue().encode('utf-8-sig'), fsync=False)
     try:
@@ -498,17 +508,23 @@ def read_table(
     2026-12-11 Bug 2 修复：不再把多余列静默拼进最后一列——任何字段数 != 表头列数的行均拒收并记录
     精确文件名与 1-based 行号；错位超过阈值（全部错位，或 >= abort_min_rows 且比例 > abort_ratio，
     或 strict_abort=True）时抛 SchemaMismatchError 拒绝整次加载。"""
+    fname = os.path.basename(path)
+    tname = table_name or os.path.splitext(fname)[0]
     text = _read_text(path)
     reader = csv.reader(io.StringIO(text))
     try:
         columns = next(reader)
     except StopIteration:
         return [], []
+    except csv.Error as e:
+        raise SchemaMismatchError(
+            f'{fname} 表头 CSV 解析失败（单元格超长或引号未闭合）：{e}',
+            file=fname,
+            table=tname,
+        ) from e
     dup = sorted({c for c in columns if columns.count(c) > 1})
     if dup:
         raise ValueError(f'表头有重复的列名：{"、".join(dup)}（{os.path.basename(path)}）')
-    fname = os.path.basename(path)
-    tname = table_name or os.path.splitext(fname)[0]
     expected = len(columns)
     out = []
     local_rejects = []
@@ -518,6 +534,12 @@ def read_table(
             line = next(reader)
         except StopIteration:
             break
+        except csv.Error as e:
+            raise SchemaMismatchError(
+                f'{fname} 第 {start_line} 行附近 CSV 解析失败（单元格超长或引号未闭合）：{e}',
+                file=fname,
+                table=tname,
+            ) from e
         if not any(cell.strip() for cell in line):
             continue
         if len(line) != expected:
@@ -547,6 +569,7 @@ def read_table(
             strict_abort
             or (total_non_empty > 0 and len(local_rejects) == total_non_empty)
             or (len(local_rejects) >= abort_min_rows and ratio > abort_ratio)
+            or (len(local_rejects) >= 5 and ratio > 0.20)
         )
         if too_many:
             sample_locs = '、'.join(f'第 {r["line"]} 行' for r in local_rejects[:5])
@@ -770,10 +793,10 @@ def table_path(data_dir, table):
     return os.path.join(data_dir, 'tables', f'{table}.csv')
 
 
-def load_table(data_dir, table, *, rejects=None, line_nos=None, strict_abort=False):
+def load_table(data_dir, table, *, rejects=None, line_nos=None, strict_abort=False, tables_dir=None):
     """读系统表 → (schema 列, rows)：表头别名改成现名、缺的 schema 列补空（旧格式文件 / 旧备份照常读，
     下一次 save_table 写成新表头）。支持传入 rejects / line_nos 收集列数错位与原始行号。"""
-    path = table_path(data_dir, table)
+    path = os.path.join(tables_dir, f'{table}.csv') if tables_dir else table_path(data_dir, table)
     if not os.path.exists(path):
         return [], []
     raw_line_nos = [] if line_nos is not None else None

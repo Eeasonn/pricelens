@@ -39,15 +39,18 @@ export default function TierBand(props: {
           position: 'absolute',
           left: 0,
           top: Math.max(0, props.plotTop - 13),
+          width: props.showYTicks ? TIER_LABEL_W : props.tierWidth,
           height: 13,
           lineHeight: '13px',
           fontSize: 8,
+          textAlign: 'center',
+          overflow: 'hidden',
           color: color.mute,
           whiteSpace: 'nowrap',
           pointerEvents: 'none',
         }}
       >
-        价格档位
+        档位
       </span>
       {/* 档位区块（仅 USD）：贴容器左缘的整块竖向色带 = [档位文字区 | 刻度文字区]，
           刻度（zIndex 2）与短横线叠画在区块上；无数据的档 = 虚线占位（第三十二轮，

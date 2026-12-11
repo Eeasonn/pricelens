@@ -30,7 +30,7 @@ import validate as V
 from tables import (ALL_STORE_TABLES, CANDIDATE_GROUP_COLS, COLUMN_ALIASES, CONFIG_COLS, DASHBOARD_PRICE_COLUMNS,
                     DASHBOARD_PRICE_TABLE, DASHBOARD_SHARED_TABLES, DASHBOARD_TABLES, DATE_COLUMNS, LINK_COLUMNS,
                     LINK_SOURCE_AUTO, LINK_SOURCE_MANUAL, MINOR_COLS, RECRAWL_DONE, RECRAWL_OPEN, REJECT_CSV_COLUMNS,
-                    TABLES, _unlink_quiet, alloc_row_ids, candidate_group_key_of, dashboard_unit_key_of,
+                    TABLES, _unlink_quiet, alloc_row_ids, candidate_group_key_of, csv_text_safe, dashboard_unit_key_of,
                     effective_minor_of, expand_legacy_brand_order_rows, normalize_promo_platforms, read_table,
                     recrawl_key_of, replace_file_atomic, row_key_of, schema_of, serialize_table, table_path,
                     write_rejects_csv, write_tmp)
@@ -293,7 +293,7 @@ class Store:
         self.dashboard_data_dir = str(dashboard_data_dir or '').strip()
         self.storage = storage or CsvStorage(data_dir)
         self.lock = threading.RLock()
-        self._publish_lock = threading.Lock()
+        self._publish_lock = threading.RLock()
         self._job_sem = threading.Semaphore(1)
         self._compare_lru_lock = threading.Lock()
         self._compare_lru = (None, None, None, None)
@@ -309,6 +309,7 @@ class Store:
         self.published_pack_gzip_bytes = None
         self.last_repack_error = None  # 最近一次重打包失败 {message, at}；下一次打包成功即清空
         self._tables_version = None
+        self._work_publish_version = None
         self._publish_meta = None
         self._explicit_dash_source = 'from-raw'
         self._load_rejects = []
@@ -345,6 +346,30 @@ class Store:
         if self.app_mode == 'dashboard':
             return pack_builder.digest([self.tables.get(t, []) for t in DASHBOARD_TABLES])[:12]
         return pack_builder.digest([self.tables.get(t, []) for t in ALL_STORE_TABLES])[:12]
+
+    def _compute_work_publish_version_locked(self):
+        if not self.has_tables():
+            return None
+        if self._explicit_dash_source == 'from-raw':
+            disp_rows, _ = pack_builder.pick_dashboard_price_rows(self.tables.get('价格主表') or [])
+        else:
+            disp_rows = self.tables.get(DASHBOARD_PRICE_TABLE)
+            if disp_rows is None:
+                disp_rows, _ = pack_builder.pick_dashboard_price_rows(self.tables.get('价格主表') or [])
+        return pack_builder.digest([disp_rows] + [self.tables.get(t, []) for t in DASHBOARD_SHARED_TABLES])[:12]
+
+    def _refresh_versions_locked(self):
+        self._tables_version = self._compute_tables_version_locked()
+        self._work_publish_version = self._compute_work_publish_version_locked()
+
+    def _prune_load_state_locked(self, table_names):
+        names = set(table_names or ())
+        if not names:
+            return
+        for name in names:
+            self._line_nos_by_table.pop(name, None)
+        if self._load_rejects:
+            self._load_rejects = [r for r in self._load_rejects if r.get('table') not in names]
 
     def _csv_dashboard_read_dir(self):
         if self.dashboard_data_dir:
@@ -385,12 +410,16 @@ class Store:
                     self.tables[t] = rows
                 if self.storage.mode == 'mysql':
                     d_cols, d_rows = self.storage.load_table(DASHBOARD_PRICE_TABLE)
-                    pub_meta = self.storage.load_dashboard_publish_meta()
-                    if pub_meta and pub_meta.get('dashboardPriceSource') == 'from-raw' and self.tables.get('价格主表'):
-                        has_explicit_dash = False
-                        d_rows = []
+                    has_explicit_fn = getattr(self.storage, 'has_work_dashboard_price', None)
+                    if callable(has_explicit_fn):
+                        has_explicit_dash = bool(has_explicit_fn()) or bool(d_rows)
                     else:
-                        has_explicit_dash = bool(d_rows) or (pub_meta is not None)
+                        pub_meta = self.storage.load_dashboard_publish_meta()
+                        if pub_meta and pub_meta.get('dashboardPriceSource') == 'from-raw' and self.tables.get('价格主表'):
+                            has_explicit_dash = False
+                            d_rows = []
+                        else:
+                            has_explicit_dash = bool(d_rows)
                 elif os.path.exists(table_path(self.data_dir, DASHBOARD_PRICE_TABLE)):
                     # 2026-12-11 Bug 1 修复：仅当工作目录 data/tables/看板价格表.csv 真实存在时才认定为用户直接维护，
                     # 绝不把 data/dashboard/tables/看板价格表.csv（上次发布产物）装回工作层导致发布产物自我续期。
@@ -412,7 +441,7 @@ class Store:
                 self.tables[DASHBOARD_PRICE_TABLE] = d_rows
             self._load_rejects = load_rejects
             self._line_nos_by_table = line_nos_by_table
-            self._tables_version = self._compute_tables_version_locked()
+            self._refresh_versions_locked()
             self._repack()
             self._load_published_layer_locked(auto_bootstrap=True)
             self._refresh_read_snapshots_locked()
@@ -776,12 +805,6 @@ class Store:
             return self.pack.get('tablesVersion') if isinstance(self.pack, dict) else None
 
     def pack_snapshot(self):
-        if self.lock.acquire(blocking=False):
-            try:
-                self._refresh_read_snapshots_locked()
-                return self._draft_snap
-            finally:
-                self.lock.release()
         return self._draft_snap
 
     def publish_meta(self):
@@ -792,16 +815,18 @@ class Store:
         with self.lock:
             if not self.has_tables():
                 return None
-            disp_rows = self.tables.get(DASHBOARD_PRICE_TABLE)
-            if disp_rows is None:
-                disp_rows, _ = pack_builder.pick_dashboard_price_rows(self.tables.get('价格主表') or [])
-            return pack_builder.digest([disp_rows] + [self.tables.get(t, []) for t in DASHBOARD_SHARED_TABLES])[:12]
+            if self._work_publish_version is None:
+                self._work_publish_version = self._compute_work_publish_version_locked()
+            return self._work_publish_version
 
     def has_unpublished_changes(self):
         with self.lock:
             if self.app_mode == 'dashboard' or not self.has_tables():
                 return False
-            work_ver = self.work_publish_version()
+            work_ver = self._work_publish_version
+            if work_ver is None:
+                work_ver = self._compute_work_publish_version_locked()
+                self._work_publish_version = work_ver
             pub_work_ver = (self._publish_meta or {}).get('workTablesVersion') or ''
             return bool(work_ver and pub_work_ver != work_ver)
 
@@ -824,21 +849,9 @@ class Store:
             return self._meta_summary(self.published_pack, self._pub_builder)
 
     def published_pack_snapshot(self):
-        if self.lock.acquire(blocking=False):
-            try:
-                self._refresh_read_snapshots_locked()
-                return self._published_snap
-            finally:
-                self.lock.release()
         return self._published_snap
 
     def ping_snapshot(self):
-        if self.lock.acquire(blocking=False):
-            try:
-                self._refresh_read_snapshots_locked()
-                return dict(self._ping_snap)
-            finally:
-                self.lock.release()
         return dict(self._ping_snap)
 
     def schema_snapshot(self):
@@ -899,8 +912,8 @@ class Store:
 
     # ---------------- 校验 ----------------
 
-    def _catalogs(self):
-        return V.build_catalogs(self.tables)
+    def _catalogs(self, need_price_index=False):
+        return V.build_catalogs(self.tables, include_price_index=need_price_index)
 
     def _val_rows_for(self, table, upserts, replace=False):
         if replace:
@@ -928,8 +941,9 @@ class Store:
 
     def validate(self, table, rows_with_line, replace=False, allow_week_mismatch=False):
         with self.lock:
-            catalogs = self._catalogs()
-            price_index = self._price_index_locked() if table in ('对标表', '国家产业默认呈现') else None
+            need_pi = table in ('对标表', '国家产业默认呈现')
+            catalogs = self._catalogs(need_price_index=need_pi)
+            price_index = catalogs['price_index'] if need_pi else None
             val_rows = self._val_rows_for(table, rows_with_line, replace=replace)
             ignored_ids = self._ignored_ids_for(table, val_rows, replace=replace)
             results = V.validate_rows(
@@ -941,7 +955,7 @@ class Store:
                 present_ids = {r['rowId'] for r in results if r.get('rowId')}
                 existing_ids = {(r.get('行ID') or '').strip() for r in self.tables[table]} - {''}
                 delete_ids = (existing_ids - present_ids) if replace else set()
-                plan = self._plan_write(table, ok_rows, delete_ids, replace)
+                plan = self._plan_write(table, ok_rows, delete_ids, replace, catalogs=catalogs)
                 for r in results:
                     if r['line'] in plan['conflicts']:
                         r['status'] = 'error'
@@ -961,215 +975,296 @@ class Store:
 
     # ---------------- 写 ----------------
 
+    def _validate_trust_only_patch_locked(self, raw_upserts):
+        """仅改 价格主表「采信」列的快速安全校验：只核验 行ID 存在/不重复与 采信 ∈ {'', '是'}，
+        避免存量行上与采信无关的历史格式瑕疵阻断整批平滑采信；同组多采信仍由 _merge_rows 严格拦截。"""
+        by_id = {(r.get('行ID') or '').strip(): r for r in self.tables['价格主表'] if (r.get('行ID') or '').strip()}
+        seen_ids = {}
+        results = []
+        for line, row in raw_upserts:
+            rid = (row.get('行ID') or '').strip()
+            if rid in seen_ids:
+                results.append({'line': line, 'rowId': rid, 'status': 'error',
+                                'reasons': [f'行ID「{rid}」与第 {seen_ids[rid]} 行重复'], 'suggestions': []})
+                continue
+            seen_ids[rid] = line
+            old = by_id.get(rid)
+            if old is None:
+                results.append({'line': line, 'rowId': rid, 'status': 'error',
+                                'reasons': [f'行ID「{rid}」在表里不存在'], 'suggestions': []})
+                continue
+            trust = (row.get('采信') or '').strip()
+            if trust and trust != '是':
+                results.append({'line': line, 'rowId': rid, 'status': 'error',
+                                'reasons': ['采信应为空或「是」（同组只采信一个候选）'], 'suggestions': []})
+                continue
+            old_trust = (old.get('采信') or '').strip()
+            status = 'unchanged' if trust == old_trust else 'update'
+            results.append({'line': line, 'rowId': rid, 'status': status, 'reasons': [], 'suggestions': []})
+        return results
+
     def apply(self, table, upserts, deletes=(), reason='编辑', operator='system', partial=False, replace=False,
               expected_version=None, patch=False, register_new_configs=False, allow_week_mismatch=False):
         """写入流水线。upserts = [(line, row)]；deletes = [行ID]。
         返回 {results, summary, backupId, packVersion, deleted, packError}。有错且非 partial → 抛 WriteRejected；
         版本不匹配 → 抛 VersionConflict（409）；patch=True 时支持仅传改动列（如 {行ID, 采信}）与表内原行合并后校验。
         落盘中途失败 → 抛 WriteFailed（内存已拉回磁盘状态）；重打包失败不抛，由 packError 如实带回。"""
-        with self.lock:
-            self._check_expected_version_locked(expected_version)
-            if patch and not replace:
-                upserts = self._val_rows_for(table, upserts, replace=False)
-            catalogs = self._catalogs()
-            price_index = self._price_index_locked() if table in ('对标表', '国家产业默认呈现') else None
-            val_rows = self._val_rows_for(table, upserts, replace=replace)
-            ignored_ids = self._ignored_ids_for(table, val_rows, deletes=deletes, replace=replace)
-            results = V.validate_rows(
-                table, val_rows, catalogs, self.tables[table], price_index,
-                ignored_ids=ignored_ids, replace=replace, allow_week_mismatch=allow_week_mismatch,
-            )
-            existing_ids = {(r.get('行ID') or '').strip() for r in self.tables[table]}
-            upsert_ids = {(row.get('行ID') or '').strip() for _, row in val_rows if (row.get('行ID') or '').strip()}
-            both_ids = {rid for rid in deletes if rid in existing_ids and rid in upsert_ids}
-            if both_ids:
-                for r in results:
-                    if r.get('rowId') in both_ids:
-                        r['status'] = 'error'
-                        r['reasons'].append('同批写入不能同时更新并删除同一行ID')
-            for rid in deletes:
-                if rid not in existing_ids:
-                    results.append({'line': None, 'rowId': rid, 'status': 'error', 'reasons': [f'要删除的行ID「{rid}」不存在'],
-                                    'suggestions': []})
-                elif rid in both_ids:
-                    results.append({'line': None, 'rowId': rid, 'status': 'error',
-                                    'reasons': [f'行ID「{rid}」同时出现在更新和删除列表，拒绝处理'], 'suggestions': []})
-            errors = [r for r in results if r['status'] == 'error']
-            if errors and not partial:
-                raise WriteRejected(results)
-            # 出现在本批里的行ID 都算「文件里有这一行」，校验失败的行也算：整表替换 + 只导入通过的行时，
-            # 这些行原样保留，不能当成「文件里没出现」删掉（2026-12-04 审计 F-05）
-            present_ids = {r['rowId'] for r in results if r['rowId']}
-            delete_ids = {rid for rid in deletes if rid in existing_ids and rid not in both_ids}
-            if replace:
-                delete_ids |= existing_ids - present_ids - {''}
-            ok_rows = self._ok_rows(val_rows, results)
-            if replace and partial and not ok_rows and errors and existing_ids and delete_ids >= existing_ids:
-                raise WriteRejected(results, '整表替换模式下没有任何通过校验的行，已拒绝清空表')
-            plan = self._plan_write(table, ok_rows, delete_ids, replace, register_new_configs=register_new_configs)
-            if plan['conflicts'] or plan['trustConflicts'] or plan.get('rankConflicts'):
-                # 增量更新的行是「原行 + 输入里出现的列」合并出来的，校验时看的是输入行本身：合并后的行键
-                # 可能撞上表里另一行，或同一候选组出现 ≥2 条采信行，或部分导入时对比品牌排序与未放行行撞号。这里统一兜住。
-                for r in results:
-                    if r['line'] in plan['conflicts']:
-                        r['status'] = 'error'
-                        r['reasons'].append(
-                            f'更新后行键与表内 {plan["conflicts"][r["line"]]} 重复'
-                            f'（增量更新只覆盖文件里出现的列、缺失列保留原值，合并后与它撞键）')
-                    if r['line'] in plan['trustConflicts']:
-                        r['status'] = 'error'
-                        r['reasons'].append(plan['trustConflicts'][r['line']])
-                    if r['line'] in plan.get('rankConflicts', {}):
-                        r['status'] = 'error'
-                        r['reasons'].append(plan['rankConflicts'][r['line']])
-                if not partial:
-                    msg = '同一候选组不能同时采信多条候选，整批未入库' if plan['trustConflicts'] and not plan['conflicts'] else '有不通过的行，整批未入库'
-                    raise WriteRejected(results, msg)
-                # partial=True：若有行因碰撞 / 采信冲突被剔除，须对剩余行重跑一遍校验，确保「批内增量声明」依赖链不悬空
-                rejected_map = {r['line']: r for r in results if r['line'] is not None and r['status'] == 'error'}
-                delete_errs = [r for r in results if r['line'] is None]
-                remaining = [(l, r) for l, r in val_rows if l not in rejected_map]
-                re_results = V.validate_rows(
-                    table, remaining, catalogs, self.tables[table], price_index,
-                    ignored_ids=ignored_ids, replace=replace, allow_week_mismatch=allow_week_mismatch,
+        with self._publish_lock:
+            with self.lock:
+                self._check_expected_version_locked(expected_version)
+                is_trust_only_patch = (
+                    table == '价格主表'
+                    and patch
+                    and not replace
+                    and not deletes
+                    and bool(upserts)
+                    and all(
+                        isinstance(r, dict)
+                        and set(r.keys()).issubset({'行ID', '采信'})
+                        and bool((r.get('行ID') or '').strip())
+                        for _, r in upserts
+                    )
                 )
-                results = sorted([*re_results, *rejected_map.values()], key=lambda x: x['line']) + delete_errs
+                if is_trust_only_patch:
+                    catalogs = None
+                    price_index = None
+                    val_rows = upserts
+                    ignored_ids = set()
+                    results = self._validate_trust_only_patch_locked(upserts)
+                else:
+                    need_pi = table in ('对标表', '国家产业默认呈现')
+                    catalogs = self._catalogs(need_price_index=need_pi)
+                    price_index = catalogs['price_index'] if need_pi else None
+                    val_rows = self._val_rows_for(table, upserts, replace=replace)
+                    ignored_ids = self._ignored_ids_for(table, val_rows, deletes=deletes, replace=replace)
+                    results = V.validate_rows(
+                        table, val_rows, catalogs, self.tables[table], price_index,
+                        ignored_ids=ignored_ids, replace=replace, allow_week_mismatch=allow_week_mismatch,
+                    )
+                existing_ids = {(r.get('行ID') or '').strip() for r in self.tables[table]}
+                upsert_ids = {(row.get('行ID') or '').strip() for _, row in val_rows if (row.get('行ID') or '').strip()}
+                both_ids = {rid for rid in deletes if rid in existing_ids and rid in upsert_ids}
+                if both_ids:
+                    for r in results:
+                        if r.get('rowId') in both_ids:
+                            r['status'] = 'error'
+                            r['reasons'].append('同批写入不能同时更新并删除同一行ID')
+                for rid in deletes:
+                    if rid not in existing_ids:
+                        results.append({'line': None, 'rowId': rid, 'status': 'error', 'reasons': [f'要删除的行ID「{rid}」不存在'],
+                                        'suggestions': []})
+                    elif rid in both_ids:
+                        results.append({'line': None, 'rowId': rid, 'status': 'error',
+                                        'reasons': [f'行ID「{rid}」同时出现在更新和删除列表，拒绝处理'], 'suggestions': []})
+                errors = [r for r in results if r['status'] == 'error']
+                if errors and not partial:
+                    raise WriteRejected(results)
+                # 出现在本批里的行ID 都算「文件里有这一行」，校验失败的行也算：整表替换 + 只导入通过的行时，
+                # 这些行原样保留，不能当成「文件里没出现」删掉（2026-12-04 审计 F-05）
+                present_ids = {r['rowId'] for r in results if r['rowId']}
+                delete_ids = {rid for rid in deletes if rid in existing_ids and rid not in both_ids}
                 if replace:
-                    present_ids = {r['rowId'] for r in results if r['rowId']}
-                    delete_ids = {rid for rid in deletes if rid in existing_ids and rid not in both_ids} | (existing_ids - present_ids - {''})
+                    delete_ids |= existing_ids - present_ids - {''}
                 ok_rows = self._ok_rows(val_rows, results)
-                if replace and partial and not ok_rows and existing_ids and delete_ids >= existing_ids:
+                if replace and partial and not ok_rows and errors and existing_ids and delete_ids >= existing_ids:
                     raise WriteRejected(results, '整表替换模式下没有任何通过校验的行，已拒绝清空表')
-                plan = self._plan_write(table, ok_rows, delete_ids, replace, register_new_configs=register_new_configs)
-            if not replace and table in ('国家默认平台', '产品树'):
-                self._check_referential_integrity_locked(table, plan['rows'], results)
-            if not ok_rows and not delete_ids:
-                return {'results': results, 'summary': V.summarize(results), 'backupId': None,
-                        'tablesVersion': self.tables_version(),
-                        'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': 0, 'packError': None}
-            link_sync = None
-            if table in ('价格主表', DASHBOARD_PRICE_TABLE):
-                link_src = plan['rows']
-                link_rows, link_stats = sync_links_from_prices(
-                    link_src, self.tables.get('链接运营表') or [], force_reset_manual=False,
+                plan = self._plan_write(
+                    table, ok_rows, delete_ids, replace,
+                    register_new_configs=register_new_configs,
+                    catalogs=catalogs,
+                    trust_only=is_trust_only_patch,
                 )
-                if link_stats.get('changed'):
-                    link_sync = (link_rows, link_stats)
-            touched = [table]
-            for name, flag in (('产品树', 'newModels'), ('国家默认平台', 'newCountries'), ('时间匹配', 'newWeeks'),
-                               ('补采任务', 'recrawlTouch')):
-                if plan[flag]:
-                    touched.append(name)
-            if link_sync is not None:
-                touched.append('链接运营表')
-            row_counts = {t: len(self.tables.get(t, [])) for t in touched}
-            backup_id = self.storage.create_backup(touched, self.tables, reason, operator, row_counts=row_counts)
-            # 各表的新内容先全部落盘成功，才换内存引用、再重打包：中途任何一步失败都不会留下
-            # 「内存是新数据、磁盘还是旧数据」的半状态（2026-12-04 审计 F-06）
-            staged = {table: (self.columns[table], plan['rows'])}
-            if plan['recrawlTouch'] and plan['newRows']:
-                tasks = self._resolve_recrawl_tasks(plan['newRows'])
-                if tasks is not self.tables.get('补采任务'):
-                    staged['补采任务'] = (self.columns['补采任务'], tasks)
-            if plan['newModels']:
-                tree_cols = list(TABLES['产品树']['columns'])
-                self.columns['产品树'] = tree_cols
-                staged['产品树'] = (tree_cols, self._add_tree_rows(plan['newModels']))
-            if plan['newCountries']:
-                country_cols = list(TABLES['国家默认平台']['columns'])
-                self.columns['国家默认平台'] = country_cols
-                staged['国家默认平台'] = (country_cols, self._add_country_rows(plan['newCountries']))
-            if plan['newWeeks']:
-                staged['时间匹配'] = (self.columns['时间匹配'], self._add_time_rows(plan['newWeeks']))
-            if link_sync is not None:
-                link_cols = list(TABLES['链接运营表']['columns'])
-                self.columns['链接运营表'] = link_cols
-                staged['链接运营表'] = (link_cols, link_sync[0])
-            self._commit(staged)
-            for name, payload in staged.items():
-                self.tables[name] = payload[1]
-            self._tables_version = self._compute_tables_version_locked()
-            need_repack = bool(
-                self.app_mode == 'dashboard'
-                or not self.tables.get('价格主表')
-                or any(t in pack_builder.PACK_TABLES for t in staged)
-            )
-            if need_repack:
-                self._repack()
-            else:
-                self._refresh_read_snapshots_locked()
-            # 方案 I：写入 28 列展示明细或 9 张共享维表（含导入 Raw 连带登记的新产品/新国家/新周次）后立即刷新正式看板
-            auto_synced = False
-            if any(t == DASHBOARD_PRICE_TABLE or t in DASHBOARD_SHARED_TABLES for t in staged):
-                auto_synced = self._sync_live_dashboard_locked(
-                    operator=operator, allow_empty=True, touched_tables=set(staged.keys()),
-                ) is not None
-            alloc_ids = plan.get('allocatedIds') or {}
-            for r in results:
-                if r.get('status') == 'new' and not r.get('rowId') and r.get('line') in alloc_ids:
-                    r['rowId'] = alloc_ids[r['line']]
-            side_effects = {
-                'addedTreeRows': len(plan['newModels']),
-                'addedModels': sorted({
-                    f"{(m.get('品牌') or '').strip()} {(m.get('型号') or '').strip()}".strip()
-                    for m in plan['newModels']
-                    if (m.get('型号') or '').strip()
-                }),
-                'addedCountries': [((c.get('国家编码') or '').strip()) for c in plan['newCountries'] if (c.get('国家编码') or '').strip()],
-                'addedWeeks': list(plan['newWeeks']),
-            }
-            return {'results': results, 'summary': V.summarize(results), 'backupId': backup_id,
-                    'tablesVersion': self.tables_version(),
-                    'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': len(delete_ids),
-                    'autoPublished': auto_synced,
-                    'sideEffects': side_effects,
-                    'packError': self._pack_error('数据已写入，但数据包生成失败（图表可能不是最新，请查看服务器日志）')}
+                if plan['conflicts'] or plan['trustConflicts'] or plan.get('rankConflicts'):
+                    # 增量更新的行是「原行 + 输入里出现的列」合并出来的，校验时看的是输入行本身：合并后的行键
+                    # 可能撞上表里另一行，或同一候选组出现 ≥2 条采信行，或部分导入时对比品牌排序与未放行行撞号。这里统一兜住。
+                    for r in results:
+                        if r['line'] in plan['conflicts']:
+                            r['status'] = 'error'
+                            r['reasons'].append(
+                                f'更新后行键与表内 {plan["conflicts"][r["line"]]} 重复'
+                                f'（增量更新只覆盖文件里出现的列、缺失列保留原值，合并后与它撞键）')
+                        if r['line'] in plan['trustConflicts']:
+                            r['status'] = 'error'
+                            r['reasons'].append(plan['trustConflicts'][r['line']])
+                        if r['line'] in plan.get('rankConflicts', {}):
+                            r['status'] = 'error'
+                            r['reasons'].append(plan['rankConflicts'][r['line']])
+                    if not partial:
+                        msg = '同一候选组不能同时采信多条候选，整批未入库' if plan['trustConflicts'] and not plan['conflicts'] else '有不通过的行，整批未入库'
+                        raise WriteRejected(results, msg)
+                    # partial=True：若有行因碰撞 / 采信冲突被剔除，须对剩余行重跑一遍校验，确保「批内增量声明」依赖链不悬空
+                    rejected_map = {r['line']: r for r in results if r['line'] is not None and r['status'] == 'error'}
+                    delete_errs = [r for r in results if r['line'] is None]
+                    remaining = [(l, r) for l, r in val_rows if l not in rejected_map]
+                    if is_trust_only_patch:
+                        re_results = self._validate_trust_only_patch_locked(remaining)
+                    else:
+                        re_results = V.validate_rows(
+                            table, remaining, catalogs, self.tables[table], price_index,
+                            ignored_ids=ignored_ids, replace=replace, allow_week_mismatch=allow_week_mismatch,
+                        )
+                    results = sorted([*re_results, *rejected_map.values()], key=lambda x: x['line']) + delete_errs
+                    if replace:
+                        present_ids = {r['rowId'] for r in results if r['rowId']}
+                        delete_ids = {rid for rid in deletes if rid in existing_ids and rid not in both_ids} | (existing_ids - present_ids - {''})
+                    ok_rows = self._ok_rows(val_rows, results)
+                    if replace and partial and not ok_rows and existing_ids and delete_ids >= existing_ids:
+                        raise WriteRejected(results, '整表替换模式下没有任何通过校验的行，已拒绝清空表')
+                    plan = self._plan_write(
+                        table, ok_rows, delete_ids, replace,
+                        register_new_configs=register_new_configs,
+                        catalogs=catalogs,
+                        trust_only=is_trust_only_patch,
+                    )
+                if not replace and table in ('国家默认平台', '产品树'):
+                    self._check_referential_integrity_locked(table, plan['rows'], results)
+                if not ok_rows and not delete_ids:
+                    return {'results': results, 'summary': V.summarize(results), 'backupId': None,
+                            'tablesVersion': self.tables_version(),
+                            'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': 0, 'packError': None}
+                link_sync = None
+                if table in ('价格主表', DASHBOARD_PRICE_TABLE):
+                    if table == '价格主表':
+                        if self._explicit_dash_source == 'direct-maintained':
+                            link_src = list(plan['rows']) + list(self.tables.get(DASHBOARD_PRICE_TABLE) or [])
+                        else:
+                            link_src = plan['rows']
+                    else:
+                        link_src = list(self.tables.get('价格主表') or []) + list(plan['rows'])
+                    link_rows, link_stats = sync_links_from_prices(
+                        link_src, self.tables.get('链接运营表') or [], force_reset_manual=False,
+                    )
+                    if link_stats.get('changed'):
+                        link_sync = (link_rows, link_stats)
+                touched = [table]
+                for name, flag in (('产品树', 'newModels'), ('国家默认平台', 'newCountries'), ('时间匹配', 'newWeeks'),
+                                   ('补采任务', 'recrawlTouch')):
+                    if plan[flag]:
+                        touched.append(name)
+                if link_sync is not None:
+                    touched.append('链接运营表')
+                row_counts = {t: len(self.tables.get(t, [])) for t in touched}
+                backup_id = self.storage.create_backup(touched, self.tables, reason, operator, row_counts=row_counts)
+                # 各表的新内容先全部落盘成功，才换内存引用、再重打包：中途任何一步失败都不会留下
+                # 「内存是新数据、磁盘还是旧数据」的半状态（2026-12-04 审计 F-06）
+                staged = {table: (self.columns[table], plan['rows'])}
+                if plan['recrawlTouch'] and plan['newRows']:
+                    tasks = self._resolve_recrawl_tasks(plan['newRows'])
+                    if tasks is not self.tables.get('补采任务'):
+                        staged['补采任务'] = (self.columns['补采任务'], tasks)
+                if plan['newModels']:
+                    tree_cols = list(TABLES['产品树']['columns'])
+                    self.columns['产品树'] = tree_cols
+                    staged['产品树'] = (tree_cols, self._add_tree_rows(plan['newModels']))
+                if plan['newCountries']:
+                    country_cols = list(TABLES['国家默认平台']['columns'])
+                    self.columns['国家默认平台'] = country_cols
+                    staged['国家默认平台'] = (country_cols, self._add_country_rows(plan['newCountries']))
+                if plan['newWeeks']:
+                    staged['时间匹配'] = (self.columns['时间匹配'], self._add_time_rows(plan['newWeeks']))
+                if link_sync is not None:
+                    link_cols = list(TABLES['链接运营表']['columns'])
+                    self.columns['链接运营表'] = link_cols
+                    staged['链接运营表'] = (link_cols, link_sync[0])
+                self._commit(staged)
+                for name, payload in staged.items():
+                    self.tables[name] = payload[1]
+                if DASHBOARD_PRICE_TABLE in staged:
+                    self._explicit_dash_source = 'direct-maintained'
+                self._prune_load_state_locked(staged.keys())
+                self._refresh_versions_locked()
+                need_repack = bool(
+                    self.app_mode == 'dashboard'
+                    or not self.tables.get('价格主表')
+                    or any(t in pack_builder.PACK_TABLES for t in staged)
+                )
+                if need_repack:
+                    self._repack()
+                else:
+                    self._refresh_read_snapshots_locked()
+                # 方案 I：写入 28 列展示明细或 9 张共享维表（含导入 Raw 连带登记的新产品/新国家/新周次）后立即刷新正式看板
+                auto_synced = False
+                if any(t == DASHBOARD_PRICE_TABLE or t in DASHBOARD_SHARED_TABLES for t in staged):
+                    auto_synced = self._sync_live_dashboard_locked(
+                        operator=operator, allow_empty=True, touched_tables=set(staged.keys()),
+                    ) is not None
+                alloc_ids = plan.get('allocatedIds') or {}
+                for r in results:
+                    if r.get('status') == 'new' and not r.get('rowId') and r.get('line') in alloc_ids:
+                        r['rowId'] = alloc_ids[r['line']]
+                side_effects = {
+                    'addedTreeRows': len(plan['newModels']),
+                    'addedModels': sorted({
+                        f"{(m.get('品牌') or '').strip()} {(m.get('型号') or '').strip()}".strip()
+                        for m in plan['newModels']
+                        if (m.get('型号') or '').strip()
+                    }),
+                    'addedCountries': [((c.get('国家编码') or '').strip()) for c in plan['newCountries'] if (c.get('国家编码') or '').strip()],
+                    'addedWeeks': list(plan['newWeeks']),
+                }
+                return {'results': results, 'summary': V.summarize(results), 'backupId': backup_id,
+                        'tablesVersion': self.tables_version(),
+                        'packVersion': self.pack and self.pack['tablesVersion'], 'deleted': len(delete_ids),
+                        'autoPublished': auto_synced,
+                        'sideEffects': side_effects,
+                        'packError': self._pack_error('数据已写入，但数据包生成失败（图表可能不是最新，请查看服务器日志）')}
 
     def clear_table(self, table, reason='清空全表', operator='system', expected_version=None):
         """清空整张表数据（保留表头），清空前自动留存备份并原子落盘，支持在「备份恢复」一键还原。"""
-        with self.lock:
-            self._check_expected_version_locked(expected_version)
-            existing = list(self.tables.get(table) or ())
-            if not existing:
+        with self._publish_lock:
+            with self.lock:
+                self._check_expected_version_locked(expected_version)
+                existing = list(self.tables.get(table) or ())
+                if not existing:
+                    return {
+                        'cleared': 0,
+                        'backupId': None,
+                        'tablesVersion': self.tables_version(),
+                        'packVersion': self.pack and self.pack['tablesVersion'],
+                        'autoPublished': False,
+                        'packError': None,
+                    }
+                if table in ('国家默认平台', '产品树'):
+                    self._check_referential_integrity_locked(table, [], [])
+                backup_id = self.storage.create_backup([table], self.tables, reason, operator, row_counts={table: len(existing)})
+                cols = list(self.columns.get(table) or ALL_STORE_TABLES[table]['columns'])
+                self.columns[table] = cols
+                staged = {table: (cols, [])}
+                self._commit(staged)
+                self.tables[table] = []
+                if table == DASHBOARD_PRICE_TABLE:
+                    self._explicit_dash_source = 'direct-maintained'
+                cleared_from_raw_dash = bool(table == '价格主表' and self._explicit_dash_source == 'from-raw')
+                pruned_tables = {table}
+                if cleared_from_raw_dash:
+                    # from-raw 模式下内存中的 看板价格表 只是 价格主表 的派生视图，清空价格主表必须同步清零防幽灵行残留
+                    self.tables[DASHBOARD_PRICE_TABLE] = []
+                    pruned_tables.add(DASHBOARD_PRICE_TABLE)
+                self._prune_load_state_locked(pruned_tables)
+                self._refresh_versions_locked()
+                need_repack = bool(
+                    self.app_mode == 'dashboard'
+                    or not self.tables.get('价格主表')
+                    or table in pack_builder.PACK_TABLES
+                )
+                if need_repack:
+                    self._repack()
+                else:
+                    self._refresh_read_snapshots_locked()
+                auto_synced = False
+                if table == DASHBOARD_PRICE_TABLE or table in DASHBOARD_SHARED_TABLES or cleared_from_raw_dash:
+                    sync_touched = {DASHBOARD_PRICE_TABLE} if cleared_from_raw_dash else {table}
+                    auto_synced = self._sync_live_dashboard_locked(
+                        operator=operator, allow_empty=True, touched_tables=sync_touched,
+                    ) is not None
                 return {
-                    'cleared': 0,
-                    'backupId': None,
+                    'cleared': len(existing),
+                    'backupId': backup_id,
                     'tablesVersion': self.tables_version(),
                     'packVersion': self.pack and self.pack['tablesVersion'],
-                    'autoPublished': False,
-                    'packError': None,
+                    'autoPublished': auto_synced,
+                    'packError': self._pack_error('全表已清空，但数据包生成失败（请查看服务器日志）'),
                 }
-            if table in ('国家默认平台', '产品树'):
-                self._check_referential_integrity_locked(table, [], [])
-            backup_id = self.storage.create_backup([table], self.tables, reason, operator, row_counts={table: len(existing)})
-            cols = list(self.columns.get(table) or TABLES[table]['columns'])
-            self.columns[table] = cols
-            staged = {table: (cols, [])}
-            self._commit(staged)
-            self.tables[table] = []
-            self._tables_version = self._compute_tables_version_locked()
-            need_repack = bool(
-                self.app_mode == 'dashboard'
-                or not self.tables.get('价格主表')
-                or table in pack_builder.PACK_TABLES
-            )
-            if need_repack:
-                self._repack()
-            else:
-                self._refresh_read_snapshots_locked()
-            auto_synced = False
-            if table == DASHBOARD_PRICE_TABLE or table in DASHBOARD_SHARED_TABLES:
-                auto_synced = self._sync_live_dashboard_locked(
-                    operator=operator, allow_empty=True, touched_tables={table},
-                ) is not None
-            return {
-                'cleared': len(existing),
-                'backupId': backup_id,
-                'tablesVersion': self.tables_version(),
-                'packVersion': self.pack and self.pack['tablesVersion'],
-                'autoPublished': auto_synced,
-                'packError': self._pack_error('全表已清空，但数据包生成失败（请查看服务器日志）'),
-            }
 
     def _check_referential_integrity_locked(self, table, next_rows, results):
         """非整表替换模式下，拒绝删除或改名仍被价格主表或展示明细表引用的国家编码（国家默认平台）或 (品牌, 型号)（产品树）。"""
@@ -1297,14 +1392,14 @@ class Store:
         ok_lines = {r['line'] for r in results if r['status'] in ('update', 'new') and r['line'] is not None}
         return [(line, row) for line, row in upserts if line in ok_lines]
 
-    def _plan_write(self, table, ok_rows, delete_ids, replace, register_new_configs=False):
+    def _plan_write(self, table, ok_rows, delete_ids, replace, register_new_configs=False, catalogs=None, trust_only=False):
         """按通过校验的行算出主表的新内容，以及价格主表写入时各联动表要补什么。
         只读现有内存状态、不改任何东西。返回 {rows, newRows, conflicts, newModels, newCountries, newWeeks, recrawlTouch}。"""
         new_models = []
         new_countries = []
         new_weeks = []
         recrawl_touch = False
-        if table in ('价格主表', DASHBOARD_PRICE_TABLE):
+        if not trust_only and table in ('价格主表', DASHBOARD_PRICE_TABLE):
             existing_ccs = {(r.get('国家编码') or '').strip() for r in (self.tables.get('国家默认平台') or [])} - {''}
             seen_new_ccs = set()
             existing_weeks = {(r.get('周') or '').strip() for r in (self.tables.get('时间匹配') or [])} - {''}
@@ -1367,12 +1462,14 @@ class Store:
                     (row.get('行ID') or '').strip() not in existing_before and recrawl_key_of(row) in open_keys
                     for _, row in ok_rows
                 )
-        rows, new_rows, conflicts, trust_conflicts, rank_conflicts, alloc_by_line = self._merge_rows(table, ok_rows, delete_ids, replace, new_countries)
+        rows, new_rows, conflicts, trust_conflicts, rank_conflicts, alloc_by_line = self._merge_rows(
+            table, ok_rows, delete_ids, replace, new_countries, catalogs=catalogs, trust_only=trust_only,
+        )
         return {'rows': rows, 'newRows': new_rows, 'conflicts': conflicts, 'trustConflicts': trust_conflicts,
                 'rankConflicts': rank_conflicts, 'allocatedIds': alloc_by_line,
                 'newModels': new_models, 'newCountries': new_countries, 'newWeeks': new_weeks, 'recrawlTouch': recrawl_touch}
 
-    def _merge_rows(self, table, ok_rows, delete_ids, replace, new_countries):
+    def _merge_rows(self, table, ok_rows, delete_ids, replace, new_countries, catalogs=None, trust_only=False):
         """主表的新内容 = 去掉要删的行，再合入通过校验的行。返回 (rows, newRows, conflicts)，不改现有内存状态。
         - 增量（upsert）模式：行ID 已在表内的行只覆盖输入里出现的列，缺失列保留原值（2026-12-04 审计 F-12）；
         - 整表替换（replace）模式：文件即全表，没出现的列就是空；
@@ -1382,25 +1479,33 @@ class Store:
         cols = self.columns[table]
         rows = [dict(r) for r in self.tables[table] if (r.get('行ID') or '').strip() not in delete_ids]
         pos = {(r.get('行ID') or '').strip(): i for i, r in enumerate(rows)}
-        catalogs = self._catalogs()
-        # 把本批新登记的国家元数据并入 catalogs，供同批后续行 autofill 国家名/区域/币种
-        if table in ('价格主表', DASHBOARD_PRICE_TABLE) and new_countries:
-            cinfo = dict(catalogs['country_info'])
-            for r in new_countries:
-                cc = (r.get('国家编码') or '').strip()
-                if cc and cc not in cinfo:
-                    cinfo[cc] = {
-                        '国家名': (r.get('国家名') or '').strip(),
-                        '区域': (r.get('区域') or '').strip(),
-                        '币种': (r.get('币种') or '').strip(),
-                    }
-            catalogs = {**catalogs, 'country_info': cinfo}
+        if not trust_only and table in ('价格主表', DASHBOARD_PRICE_TABLE):
+            if catalogs is None:
+                catalogs = self._catalogs(need_price_index=False)
+            # 把本批新登记的国家元数据并入 catalogs，供同批后续行 autofill 国家名/区域/币种
+            if new_countries:
+                cinfo = dict(catalogs['country_info'])
+                for r in new_countries:
+                    cc = (r.get('国家编码') or '').strip()
+                    if cc and cc not in cinfo:
+                        cinfo[cc] = {
+                            '国家名': (r.get('国家名') or '').strip(),
+                            '区域': (r.get('区域') or '').strip(),
+                            '币种': (r.get('币种') or '').strip(),
+                        }
+                catalogs = {**catalogs, 'country_info': cinfo}
         new_rows = []
         new_lines = []
         entries = []  # (line, 合并后的行)：行ID 分配完后用来把撞键的原因写回对应行
         for line, row in ok_rows:
             rid = (row.get('行ID') or '').strip()
             old = rows[pos[rid]] if rid in pos else None
+            if trust_only and old is not None:
+                clean = dict(old)
+                clean['采信'] = (row.get('采信') or '').strip()
+                rows[pos[rid]] = clean
+                entries.append((line, clean))
+                continue
             if old is not None and not replace:
                 clean = dict(old)
                 for c in cols:
@@ -1736,7 +1841,8 @@ class Store:
                 if dup_cols:
                     raise ValueError(f'存在重复列名：{"、".join(dup_cols[:10])}（请合并或删除重复列后再导入）')
                 last = reader.line_num
-                last_named_col = next((c for c in reversed(cols) if c), '')
+                expected_cols = len(cols)
+                bad_col_lines = []
                 for line in it:
                     first = last + 1  # 这条记录的第一行在文件里的行号
                     last = reader.line_num
@@ -1744,10 +1850,18 @@ class Store:
                         raise ValueError(xlsx_io.row_limit_message())
                     if not any(x.strip() for x in line):
                         continue
-                    row_obj = {c: (line[i] if i < len(line) else '') for i, c in enumerate(cols) if c}
-                    if len(line) > len(cols) and last_named_col:
-                        row_obj[last_named_col] = row_obj.get(last_named_col, '') + ',' + ','.join(line[len(cols):])
+                    if len(line) != expected_cols:
+                        bad_col_lines.append((first, len(line)))
+                        if len(bad_col_lines) >= 5:
+                            break
+                        continue
+                    row_obj = {c: line[i] for i, c in enumerate(cols) if c}
                     numbered.append((first, row_obj))
+                if bad_col_lines:
+                    locs = '、'.join(f'第 {ln} 行（{cnt} 列）' for ln, cnt in bad_col_lines[:5])
+                    raise ValueError(
+                        f'csv 字段数与表头（{expected_cols} 列）不一致，疑似存在未加引号的逗号或列错位：{locs}'
+                    )
             except csv.Error as e:
                 raise ValueError(f'csv 文件读不了（单元格超长或引号没有闭合）：{e}') from e
         rows = [r for _, r in numbered]
@@ -1812,48 +1926,49 @@ class Store:
                 expected_version = None
             else:
                 operator = 'system'
-        with self.lock:
-            self._check_expected_version_locked(expected_version)
-            manifest, staged = self.storage.load_backup(backup_id)
-            names = [t for t in manifest.get('tables', {}) if t in staged]
-            if not names:
-                raise ValueError('该备份里没有可恢复的数据表')
-            if '价格主表' in staged and '链接运营表' not in staged:
-                p_payload = staged['价格主表']
-                if isinstance(p_payload, bytes):
-                    _, restored_price_rows = _decode_csv_bytes_to_rows('价格主表', p_payload)
-                else:
-                    restored_price_rows = list(p_payload[1])
-                cur_links = self.tables.get('链接运营表') or []
-                next_links, link_stats = sync_links_from_prices(
-                    restored_price_rows, cur_links, force_reset_manual=False,
-                )
-                if link_stats.get('changed'):
-                    names.append('链接运营表')
-                    staged['链接运营表'] = (list(TABLES['链接运营表']['columns']), next_links)
-            row_counts = {t: len(self.tables.get(t, [])) for t in names}
-            bid = str(backup_id)
-            pre = self.storage.create_backup(names, self.tables, f'恢复前-{bid}'[:40], operator, row_counts=row_counts)
-            # 备份数据走统一事务提交；CSV 模式保留原字节写入与逐表 tmp+replace（审计 F-08）
-            self._commit({t: staged[t] for t in names})
-            self.reload()
-        also_published = False
-        if self.app_mode == 'full' and any(t == DASHBOARD_PRICE_TABLE or t in DASHBOARD_SHARED_TABLES for t in names):
+        with self._publish_lock:
             with self.lock:
-                also_published = self._sync_live_dashboard_locked(operator=operator) is not None
-        elif also_publish and self.app_mode != 'dashboard':
-            self.publish_dashboard(operator=operator)
-            also_published = True
-        with self.lock:
-            return {
-                'restored': names,
-                'preRestoreBackupId': pre,
-                'alsoPublished': bool(also_published),
-                'hasUnpublishedChanges': self.has_unpublished_changes(),
-                'tablesVersion': self.tables_version(),
-                'packVersion': self.pack and self.pack['tablesVersion'],
-                'packError': self._pack_error('数据已恢复，但数据包生成失败（请查看服务器日志）'),
-            }
+                self._check_expected_version_locked(expected_version)
+                manifest, staged = self.storage.load_backup(backup_id)
+                names = [t for t in manifest.get('tables', {}) if t in staged]
+                if not names:
+                    raise ValueError('该备份里没有可恢复的数据表')
+                if '价格主表' in staged and '链接运营表' not in staged:
+                    p_payload = staged['价格主表']
+                    if isinstance(p_payload, bytes):
+                        _, restored_price_rows = _decode_csv_bytes_to_rows('价格主表', p_payload)
+                    else:
+                        restored_price_rows = list(p_payload[1])
+                    cur_links = self.tables.get('链接运营表') or []
+                    next_links, link_stats = sync_links_from_prices(
+                        restored_price_rows, cur_links, force_reset_manual=False,
+                    )
+                    if link_stats.get('changed'):
+                        names.append('链接运营表')
+                        staged['链接运营表'] = (list(TABLES['链接运营表']['columns']), next_links)
+                row_counts = {t: len(self.tables.get(t, [])) for t in names}
+                bid = str(backup_id)
+                pre = self.storage.create_backup(names, self.tables, f'恢复前-{bid}'[:40], operator, row_counts=row_counts)
+                # 备份数据走统一事务提交；CSV 模式保留原字节写入与逐表 tmp+replace（审计 F-08）
+                self._commit({t: staged[t] for t in names})
+                self.reload()
+            also_published = False
+            if self.app_mode == 'full' and any(t == DASHBOARD_PRICE_TABLE or t in DASHBOARD_SHARED_TABLES for t in names):
+                with self.lock:
+                    also_published = self._sync_live_dashboard_locked(operator=operator) is not None
+            elif also_publish and self.app_mode != 'dashboard':
+                self.publish_dashboard(operator=operator)
+                also_published = True
+            with self.lock:
+                return {
+                    'restored': names,
+                    'preRestoreBackupId': pre,
+                    'alsoPublished': bool(also_published),
+                    'hasUnpublishedChanges': self.has_unpublished_changes(),
+                    'tablesVersion': self.tables_version(),
+                    'packVersion': self.pack and self.pack['tablesVersion'],
+                    'packError': self._pack_error('数据已恢复，但数据包生成失败（请查看服务器日志）'),
+                }
 
     # ---------------- 清洁检查（只提示、不改写；阈值可配置） ----------------
 
@@ -2029,7 +2144,9 @@ class Store:
                 w_r = (r.get('周') or '').strip()
                 if cc_r and w_r and w_r > latest_week_by_cc.get(cc_r, ''):
                     latest_week_by_cc[cc_r] = w_r
-                cand_count_by_gk[candidate_group_key_of(r)] += 1
+                p_r = price_of(r)
+                if p_r is not None and p_r > 0:
+                    cand_count_by_gk[candidate_group_key_of(r)] += 1
             row_actionable = {}
             for r in rows:
                 rid_r = (r.get('行ID') or '').strip()
@@ -2216,39 +2333,40 @@ class Store:
             return {'ok': True, 'ignored': ignored, 'missing': missing}
 
     def resolve_issue(self, issue_id, action, row_id, changes=None, note='', operator='system', expected_version=None):
-        with self.lock:
-            self._check_expected_version_locked(expected_version)
-            issue = next((i for i in self.clean_issues(include_historical_single=True) if i['id'] == issue_id), None)
-            if issue is None:
-                raise KeyError(issue_id)
-            if action not in ('edit', 'delete', 'ignore'):
-                raise ValueError('动作只能是 edit / delete / ignore')
-            if action != 'ignore' and row_id not in issue['rowIds']:
-                raise ValueError(f'行ID「{row_id}」不属于这条问题（{"、".join(issue["rowIds"]) or "无具体行"}）')
-            diff = ''
-            out = {'backupId': None}
-            if action == 'edit':
-                old = next((r for r in self.tables['价格主表'] if r['行ID'] == row_id), None)
-                changes = {k: ('' if v is None else str(v)) for k, v in (changes or {}).items() if k in self.columns['价格主表'] and k != '行ID'}
-                if old is None or not changes:
-                    raise ValueError('没有要改的列')
-                # 改了本币价而没给美元价：美元价按汇率重算
-                if '平台成交价' in changes and '平台成交价(美元)' not in changes:
-                    changes['平台成交价(美元)'] = ''
-                if '平台划线价' in changes and '平台划线价(美元)' not in changes:
-                    changes['平台划线价(美元)'] = ''
-                diff = '；'.join(f'{k}: {old.get(k, "")} → {v}' for k, v in changes.items())
-                out = self.apply('价格主表', [(1, {**old, **changes})], reason=f'清洁检查-{issue_id}', operator=operator, expected_version=expected_version)
-            elif action == 'delete':
-                out = self.apply('价格主表', [], deletes=[row_id], reason=f'清洁检查-{issue_id}', operator=operator, expected_version=expected_version)
-                diff = '整行删除'
-            self._append_log({'时间': datetime.now().isoformat(timespec='seconds'), '操作者': operator, '问题ID': issue_id,
-                              '类型': issue['kindLabel'], '动作': {'edit': '改值', 'delete': '删除', 'ignore': '忽略'}[action],
-                              '行ID': row_id or '', '改动': diff, '备注': note or ''})
-            self._clean_cache = None
-            self._clean_cache_all = None
-            self._adj_cache = None
-            return {'ok': True, 'backupId': out.get('backupId'), 'tablesVersion': self.tables_version()}
+        with self._publish_lock:
+            with self.lock:
+                self._check_expected_version_locked(expected_version)
+                issue = next((i for i in self.clean_issues(include_historical_single=True) if i['id'] == issue_id), None)
+                if issue is None:
+                    raise KeyError(issue_id)
+                if action not in ('edit', 'delete', 'ignore'):
+                    raise ValueError('动作只能是 edit / delete / ignore')
+                if action != 'ignore' and row_id not in issue['rowIds']:
+                    raise ValueError(f'行ID「{row_id}」不属于这条问题（{"、".join(issue["rowIds"]) or "无具体行"}）')
+                diff = ''
+                out = {'backupId': None}
+                if action == 'edit':
+                    old = next((r for r in self.tables['价格主表'] if r['行ID'] == row_id), None)
+                    changes = {k: ('' if v is None else str(v)) for k, v in (changes or {}).items() if k in self.columns['价格主表'] and k != '行ID'}
+                    if old is None or not changes:
+                        raise ValueError('没有要改的列')
+                    # 改了本币价而没给美元价：美元价按汇率重算
+                    if '平台成交价' in changes and '平台成交价(美元)' not in changes:
+                        changes['平台成交价(美元)'] = ''
+                    if '平台划线价' in changes and '平台划线价(美元)' not in changes:
+                        changes['平台划线价(美元)'] = ''
+                    diff = '；'.join(f'{k}: {old.get(k, "")} → {v}' for k, v in changes.items())
+                    out = self.apply('价格主表', [(1, {**old, **changes})], reason=f'清洁检查-{issue_id}', operator=operator, expected_version=expected_version)
+                elif action == 'delete':
+                    out = self.apply('价格主表', [], deletes=[row_id], reason=f'清洁检查-{issue_id}', operator=operator, expected_version=expected_version)
+                    diff = '整行删除'
+                self._append_log({'时间': datetime.now().isoformat(timespec='seconds'), '操作者': operator, '问题ID': issue_id,
+                                  '类型': issue['kindLabel'], '动作': {'edit': '改值', 'delete': '删除', 'ignore': '忽略'}[action],
+                                  '行ID': row_id or '', '改动': diff, '备注': note or ''})
+                self._clean_cache = None
+                self._clean_cache_all = None
+                self._adj_cache = None
+                return {'ok': True, 'backupId': out.get('backupId'), 'tablesVersion': self.tables_version()}
 
     # ---------------- 价格候选裁决台（2026-12-05：分组聚合 + 同价收起 + 多周走势） ----------------
 
@@ -2743,7 +2861,7 @@ class Store:
                 rule_picked = self._pick_week_row([{**r, '采信': ''} for r in g_rows], median_deal=med, ref_price_usd=ref_usd)
 
                 is_latest_week = bool(week and week == latest_week_by_cc.get(cc, ''))
-                is_historical_single = (not is_latest_week) and (len(g_rows) < 2)
+                is_historical_single = (not is_latest_week) and (len(prices) < 2)
 
                 seen_kinds = []
                 seen_labels = []
@@ -3112,6 +3230,10 @@ class Store:
 
     def adjudication_batch_switch_normal(self, group_ids, operator='system', expected_version=None):
         """将选中取价组原子切换并采信各自最接近周边正常周基线的正常候选。"""
+        with self._publish_lock:
+            return self._adjudication_batch_switch_normal_locked(group_ids, operator=operator, expected_version=expected_version)
+
+    def _adjudication_batch_switch_normal_locked(self, group_ids, operator='system', expected_version=None):
         with self.lock:
             self._check_expected_version_locked(expected_version)
             idx = self._build_adjudication_index()
@@ -3285,6 +3407,10 @@ class Store:
         valid_strategies = ('smooth_coherent', 'normal_first', 'latest_date', 'median_closest', 'rule_lowest')
         if strategy not in valid_strategies:
             raise ValueError(f'不支持的批量采信策略：{strategy}（可选 {", ".join(valid_strategies)}）')
+        with self._publish_lock:
+            return self._adjudication_batch_adopt_locked(group_ids, strategy=strategy, operator=operator, expected_version=expected_version)
+
+    def _adjudication_batch_adopt_locked(self, group_ids, strategy='smooth_coherent', operator='system', expected_version=None):
         with self.lock:
             self._check_expected_version_locked(expected_version)
             idx = self._build_adjudication_index()
@@ -3637,26 +3763,32 @@ class Store:
 
     def sync_links(self, force_reset_manual=False, operator='system', expected_version=None):
         """手动或全量按当前价格表（优先 28 列看板价格表，回落价格主表）同步精简单链接运营表（保留 链接来源=人工，除非 force_reset_manual=True）。"""
-        with self.lock:
-            self._check_expected_version_locked(expected_version)
-            cur_links = self.tables.get('链接运营表') or []
-            price_src = list(self.tables.get('价格主表') or []) + list(self.tables.get(DASHBOARD_PRICE_TABLE) or [])
-            next_links, stats = sync_links_from_prices(
-                price_src, cur_links, force_reset_manual=force_reset_manual,
-            )
-            if not stats.get('changed'):
-                return {**stats, 'backupId': None, 'tablesVersion': self.tables_version()}
-            backup_id = self.storage.create_backup(
-                ['链接运营表'], self.tables, '同步最新链接', operator,
-                row_counts={'链接运营表': len(cur_links)},
-            )
-            cols = list(TABLES['链接运营表']['columns'])
-            self.columns['链接运营表'] = cols
-            self._commit({'链接运营表': (cols, next_links)})
-            self.tables['链接运营表'] = next_links
-            self._tables_version = self._compute_tables_version_locked()
-            self._repack()
-            return {**stats, 'backupId': backup_id, 'tablesVersion': self.tables_version()}
+        with self._publish_lock:
+            with self.lock:
+                self._check_expected_version_locked(expected_version)
+                cur_links = self.tables.get('链接运营表') or []
+                raw_rows = list(self.tables.get('价格主表') or [])
+                if self._explicit_dash_source == 'direct-maintained' or not raw_rows:
+                    price_src = raw_rows + list(self.tables.get(DASHBOARD_PRICE_TABLE) or [])
+                else:
+                    price_src = raw_rows
+                next_links, stats = sync_links_from_prices(
+                    price_src, cur_links, force_reset_manual=force_reset_manual,
+                )
+                if not stats.get('changed'):
+                    return {**stats, 'backupId': None, 'tablesVersion': self.tables_version()}
+                backup_id = self.storage.create_backup(
+                    ['链接运营表'], self.tables, '同步最新链接', operator,
+                    row_counts={'链接运营表': len(cur_links)},
+                )
+                cols = list(TABLES['链接运营表']['columns'])
+                self.columns['链接运营表'] = cols
+                self._commit({'链接运营表': (cols, next_links)})
+                self.tables['链接运营表'] = next_links
+                self._prune_load_state_locked(['链接运营表'])
+                self._refresh_versions_locked()
+                self._repack()
+                return {**stats, 'backupId': backup_id, 'tablesVersion': self.tables_version()}
 
     def entity_check(self, table, rows_with_line):
         with self.lock:
@@ -3788,8 +3920,9 @@ class Store:
 
                 touched = [DASHBOARD_PRICE_TABLE]
                 link_sync = None
+                link_src = list(raw_rows) + list(next_rows)
                 link_rows, link_stats = sync_links_from_prices(
-                    next_rows, self.tables.get('链接运营表') or [], force_reset_manual=False,
+                    link_src, self.tables.get('链接运营表') or [], force_reset_manual=False,
                 )
                 if link_stats.get('changed'):
                     link_sync = (link_rows, link_stats)
@@ -3815,7 +3948,9 @@ class Store:
                 for name, payload in staged.items():
                     self.tables[name] = payload[1]
                 self.columns[DASHBOARD_PRICE_TABLE] = list(DASHBOARD_PRICE_COLUMNS)
-                self._tables_version = self._compute_tables_version_locked()
+                self._explicit_dash_source = 'direct-maintained'
+                self._prune_load_state_locked(staged.keys())
+                self._refresh_versions_locked()
                 if not self.tables.get('价格主表'):
                     self._repack()
                 else:
@@ -3846,24 +3981,12 @@ class Store:
             return os.path.abspath(self.dashboard_data_dir)
         return os.path.join(self.data_dir, 'dashboard')
 
-    def _display_csv_publish_label(self, dest_abs):
-        try:
-            rel = os.path.relpath(dest_abs, self.data_dir)
-            if not rel.startswith('..'):
-                return f'data/{rel}'.replace('\\', '/') if rel != '.' else 'data'
-            parent_base = os.path.basename(os.path.dirname(dest_abs))
-            leaf = os.path.basename(dest_abs)
-            if parent_base:
-                return f'../{parent_base}/{leaf}'
-        except ValueError:
-            pass
-        return os.path.basename(dest_abs) or 'dashboard'
-
     def dashboard_publish_status(self):
         with self.lock:
             raw_rows = list(self.tables.get('价格主表') or [])
             display_rows = list(self.tables.get(DASHBOARD_PRICE_TABLE) or [])
             work_ver = self.work_publish_version()
+            tables_ver = self.tables_version()
         preview = dashboard_publish.preview_raw_commit_stats(raw_rows, display_rows)
         preview['dashboardRows'] = len(display_rows) if display_rows else preview.get('dashboardRows', 0)
         last_pub = self._read_published_meta_from_storage()
@@ -3887,6 +4010,7 @@ class Store:
             'storageMode': self.storage.mode,
             'targetKind': target_kind,
             'targetLabel': target_label,
+            'tablesVersion': tables_ver,
             'workTablesVersion': work_ver,
             'hasUnpublishedChanges': has_unpub,
             'preview': preview,
@@ -3921,10 +4045,15 @@ class Store:
                     rejects=pub_rejects,
                 )
                 with self.lock:
+                    folded_rows = None
                     if use_from_raw:
                         folded_rows, _ = pack_builder.pick_dashboard_price_rows(snap.get('价格主表') or [])
-                        self.tables[DASHBOARD_PRICE_TABLE] = folded_rows
-                    self._verify_publish_manifest_locked(manifest, snap, use_from_raw, csv_dest=None)
+                        if self._explicit_dash_source == 'from-raw':
+                            self.tables[DASHBOARD_PRICE_TABLE] = folded_rows
+                            self._refresh_versions_locked()
+                    self._verify_publish_manifest_locked(
+                        manifest, snap, use_from_raw, csv_dest=None, folded_rows=folded_rows,
+                    )
                     if self.app_mode == 'full':
                         self._pub_builder = local_builder
                         self._set_published_pack_locked(pub_pack, manifest)
@@ -3932,10 +4061,12 @@ class Store:
                         self._publish_meta = dict(manifest)
                         self._last_publish_check = time.monotonic()
                         self._refresh_read_snapshots_locked()
+                    tables_ver = self.tables_version()
                 return {
                     'ok': True,
                     'targetKind': 'mysql',
                     'targetLabel': f'MySQL ({self.storage.target_label})',
+                    'tablesVersion': tables_ver,
                     'manifest': manifest,
                 }
             dest = self._csv_publish_dir(target_dir)
@@ -3951,10 +4082,15 @@ class Store:
             )
             if not target_dir:
                 with self.lock:
+                    folded_rows = None
                     if use_from_raw:
                         folded_rows, _ = pack_builder.pick_dashboard_price_rows(snap.get('价格主表') or [])
-                        self.tables[DASHBOARD_PRICE_TABLE] = folded_rows
-                    self._verify_publish_manifest_locked(manifest, snap, use_from_raw, csv_dest=dest)
+                        if self._explicit_dash_source == 'from-raw':
+                            self.tables[DASHBOARD_PRICE_TABLE] = folded_rows
+                            self._refresh_versions_locked()
+                    self._verify_publish_manifest_locked(
+                        manifest, snap, use_from_raw, csv_dest=dest, folded_rows=folded_rows,
+                    )
                     if self.app_mode == 'full':
                         self._pub_builder = local_builder
                         self._set_published_pack_locked(pub_pack, manifest)
@@ -3966,18 +4102,21 @@ class Store:
                         self._publish_meta = dict(manifest)
                         self._last_publish_check = time.monotonic()
                         self._refresh_read_snapshots_locked()
+                    tables_ver = self.tables_version()
             else:
                 with self.lock:
                     self._verify_publish_manifest_locked(manifest, snap, use_from_raw, csv_dest=dest)
+                    tables_ver = self.tables_version()
             return {
                 'ok': True,
                 'targetKind': 'csv',
                 'targetLabel': os.path.abspath(dest),
+                'tablesVersion': tables_ver,
                 'manifest': manifest,
             }
 
-    def _verify_publish_manifest_locked(self, manifest, snap, use_from_raw, csv_dest=None):
-        """发布后一致性自检（2026-12-11 Bug 1）：比对 manifest 与当前工作表行数/版本及落盘看板表，
+    def _verify_publish_manifest_locked(self, manifest, snap, use_from_raw, csv_dest=None, folded_rows=None):
+        """发布后一致性自检（2026-12-11 Bug 1）：比对 manifest 与发布快照行数/版本及落盘看板表，
         把「重建/发布未生效」变成显式失败而非静默放行。"""
         expected_work_rows = len(snap.get('价格主表') or []) if (use_from_raw or snap.get('价格主表')) else len(snap.get(DASHBOARD_PRICE_TABLE) or [])
         actual_work_rows = int(manifest.get('workPriceRows') or 0)
@@ -3985,11 +4124,19 @@ class Store:
             raise RuntimeError(
                 f'发布自检失败：manifest.workPriceRows({actual_work_rows}) 与当前工作表行数({expected_work_rows})不一致'
             )
-        cur_work_ver = self.work_publish_version()
+        if use_from_raw:
+            if folded_rows is None:
+                folded_rows, _ = pack_builder.pick_dashboard_price_rows(snap.get('价格主表') or [])
+            ver_price_rows = folded_rows
+        else:
+            ver_price_rows = snap.get(DASHBOARD_PRICE_TABLE) or []
+        expected_work_ver = pack_builder.digest(
+            [ver_price_rows] + [snap.get(t, []) for t in DASHBOARD_SHARED_TABLES]
+        )[:12]
         man_work_ver = manifest.get('workTablesVersion') or ''
-        if cur_work_ver and man_work_ver != cur_work_ver:
+        if expected_work_ver and man_work_ver != expected_work_ver:
             raise RuntimeError(
-                f'发布自检失败：manifest.workTablesVersion({man_work_ver}) 与当前工作表版本({cur_work_ver})不一致'
+                f'发布自检失败：manifest.workTablesVersion({man_work_ver}) 与当前工作表版本({expected_work_ver})不一致'
             )
         if csv_dest:
             dash_csv = table_path(csv_dest, DASHBOARD_PRICE_TABLE)
@@ -4002,16 +4149,45 @@ class Store:
                     f'发布自检失败：看板价格表.csv 实际行数({len(written_rows)}) 与 manifest.dashboardPriceRows({man_dash_rows})不一致'
                 )
 
+    @staticmethod
+    def _normalize_unresolved_row_ids(tokens, row_by_id):
+        """将未解析标记（既可能是纯行ID，也可能是 `行ID:明细` 复合标记）归一并去重为表内真实存在的行ID。"""
+        out = []
+        seen = set()
+        for tok in (tokens or ()):
+            s = str(tok or '').strip()
+            if not s:
+                continue
+            if s in row_by_id:
+                rid = s
+            elif ':' in s:
+                head = s.split(':', 1)[0].strip()
+                rid = head if head in row_by_id else ''
+            else:
+                rid = ''
+            if rid and rid not in seen:
+                seen.add(rid)
+                out.append(rid)
+        return out
+
     def data_health(self):
         """2026-12-11 Bug 2 + P2-4/P2-5：返回加载/打包拒收坏行（rejects）、整组失效计数（droppedEmptyGroups）、
         以及国家产业默认呈现/对标表中引用了价格数据中不存在型号的未解析配置明细，供管理台查看与一键清理。"""
         with self.lock:
             active_pack = self.pack if self.app_mode != 'dashboard' else self.published_pack
             meta = (active_pack or {}).get('meta') or {}
-            unresolved_dp_ids = list(meta.get('unresolvedDefaultPresentation') or ())
-            unresolved_bm_ids = list(meta.get('unresolvedBenchmark') or ())
-            dp_by_id = {(r.get('行ID') or '').strip(): r for r in (self.tables.get('国家产业默认呈现') or ())}
-            bm_by_id = {(r.get('行ID') or '').strip(): r for r in (self.tables.get('对标表') or ())}
+            dp_by_id = {(r.get('行ID') or '').strip(): r for r in (self.tables.get('国家产业默认呈现') or ()) if (r.get('行ID') or '').strip()}
+            bm_by_id = {(r.get('行ID') or '').strip(): r for r in (self.tables.get('对标表') or ()) if (r.get('行ID') or '').strip()}
+            unresolved_dp_ids = self._normalize_unresolved_row_ids(meta.get('unresolvedDefaultPresentation'), dp_by_id)
+            unresolved_bm_ids = self._normalize_unresolved_row_ids(meta.get('unresolvedBenchmark'), bm_by_id)
+
+            tree_ind_by_bm = defaultdict(set)
+            for tr in (self.tables.get('产品树') or ()):
+                tb = (tr.get('品牌') or '').strip()
+                tm = (tr.get('型号') or '').strip()
+                ti = (tr.get('产业') or '').strip()
+                if tb and tm and ti:
+                    tree_ind_by_bm[(tb, tm)].add(ti)
 
             def _dp_item(rid):
                 r = dp_by_id.get(rid) or {}
@@ -4019,23 +4195,51 @@ class Store:
                     'rowId': rid,
                     'country': r.get('国家编码') or '',
                     'industry': r.get('产业') or '',
-                    'brand': r.get('品牌') or '',
-                    'model': r.get('型号') or '',
-                    'config': ' / '.join(v for v in (r.get('配置1') or '', r.get('配置2') or '', r.get('配置3') or '', r.get('配置4') or '') if v),
-                    'sort': r.get('排序') or '',
+                    'brand': r.get('主品牌') or '',
+                    'model': r.get('主型号') or '',
+                    'config': ' / '.join(
+                        v for v in (
+                            r.get('主配置1') or '',
+                            r.get('主配置2') or '',
+                            r.get('主配置3') or '',
+                            r.get('主配置4') or '',
+                        ) if v
+                    ),
+                    'sort': r.get('组序') or '',
                 }
 
             def _bm_item(rid):
                 r = bm_by_id.get(rid) or {}
+                own_brand = r.get('主品牌') or ''
+                own_model = r.get('主型号') or ''
+                comp_brand = r.get('竞品品牌') or ''
+                comp_model = r.get('竞品型号') or ''
+                ind = (r.get('产业') or '').strip()
+                if not ind:
+                    own_inds = tree_ind_by_bm.get((own_brand.strip(), own_model.strip())) or set()
+                    comp_inds = tree_ind_by_bm.get((comp_brand.strip(), comp_model.strip())) or set()
+                    if len(own_inds) == 1:
+                        ind = next(iter(own_inds))
+                    elif own_inds and comp_inds and len(own_inds & comp_inds) == 1:
+                        ind = next(iter(own_inds & comp_inds))
+                    elif len(comp_inds) == 1:
+                        ind = next(iter(comp_inds))
                 return {
                     'rowId': rid,
-                    'country': r.get('国家编码') or '',
-                    'industry': r.get('产业') or '',
-                    'ownBrand': r.get('主品品牌') or '',
-                    'ownModel': r.get('主品型号') or '',
-                    'compBrand': r.get('竞品品牌') or '',
-                    'compModel': r.get('竞品型号') or '',
-                    'compConfig': ' / '.join(v for v in (r.get('竞品配置1') or '', r.get('竞品配置2') or '') if v),
+                    'country': r.get('国家') or '',
+                    'industry': ind,
+                    'ownBrand': own_brand,
+                    'ownModel': own_model,
+                    'compBrand': comp_brand,
+                    'compModel': comp_model,
+                    'compConfig': ' / '.join(
+                        v for v in (
+                            r.get('竞品配置1') or '',
+                            r.get('竞品配置2') or '',
+                            r.get('竞品配置3') or '',
+                            r.get('竞品配置4') or '',
+                        ) if v
+                    ),
                 }
 
             rejects = list(self.last_rejects or ())
@@ -4059,48 +4263,56 @@ class Store:
         w.writerow(REJECT_CSV_COLUMNS)
         for item in rejects:
             w.writerow([
-                item.get('stage') or '',
-                item.get('file') or '',
-                item.get('table') or '',
+                csv_text_safe(item.get('stage') or ''),
+                csv_text_safe(item.get('file') or ''),
+                csv_text_safe(item.get('table') or ''),
                 '' if item.get('line') in (None, '') else str(item.get('line')),
-                item.get('rowId') or '',
-                item.get('field') or '',
-                item.get('reason') or '',
-                item.get('value') or '',
-                item.get('preview') or '',
+                csv_text_safe(item.get('rowId') or ''),
+                csv_text_safe(item.get('field') or ''),
+                csv_text_safe(item.get('reason') or ''),
+                csv_text_safe(item.get('value') or ''),
+                csv_text_safe(item.get('preview') or ''),
             ])
         return buf.getvalue().encode('utf-8-sig')
 
-    def cleanup_unresolved(self, table, row_ids=None, operator='admin'):
+    def cleanup_unresolved(self, table, row_ids=None, operator='admin', expected_version=None):
         """P2-4：一键清理「国家产业默认呈现」或「对标表」中的未解析失效配置行（自动备份 + 实时刷新看板）。"""
         if table not in ('国家产业默认呈现', '对标表'):
             raise ValueError('仅支持清理「国家产业默认呈现」或「对标表」中的未解析配置')
-        with self.lock:
-            active_pack = self.pack if self.app_mode != 'dashboard' else self.published_pack
-            meta = (active_pack or {}).get('meta') or {}
-            key = 'unresolvedDefaultPresentation' if table == '国家产业默认呈现' else 'unresolvedBenchmark'
-            allowed = list(meta.get(key) or ())
-            if row_ids:
-                want = {str(x).strip() for x in row_ids if str(x).strip()}
-                targets = [rid for rid in allowed if rid in want]
-            else:
-                targets = allowed
-        if not targets:
-            return {'ok': True, 'table': table, 'deleted': 0, 'tablesVersion': self.tables_version()}
-        res = self.apply(
-            table,
-            [],
-            deletes=targets,
-            reason=f'清理{table}未解析失效配置（{len(targets)}行）',
-            operator=operator,
-        )
-        return {
-            'ok': True,
-            'table': table,
-            'deleted': res.get('deleted', len(targets)),
-            'backupId': res.get('backupId'),
-            'tablesVersion': res.get('tablesVersion'),
-        }
+        with self._publish_lock:
+            with self.lock:
+                self._check_expected_version_locked(expected_version)
+                active_pack = self.pack if self.app_mode != 'dashboard' else self.published_pack
+                meta = (active_pack or {}).get('meta') or {}
+                key = 'unresolvedDefaultPresentation' if table == '国家产业默认呈现' else 'unresolvedBenchmark'
+                row_by_id = {
+                    (r.get('行ID') or '').strip(): r
+                    for r in (self.tables.get(table) or ())
+                    if (r.get('行ID') or '').strip()
+                }
+                allowed = self._normalize_unresolved_row_ids(meta.get(key), row_by_id)
+                if row_ids:
+                    want = set(self._normalize_unresolved_row_ids(row_ids, row_by_id))
+                    targets = [rid for rid in allowed if rid in want]
+                else:
+                    targets = allowed
+                if not targets:
+                    return {'ok': True, 'table': table, 'deleted': 0, 'tablesVersion': self.tables_version()}
+                res = self.apply(
+                    table,
+                    [],
+                    deletes=targets,
+                    reason=f'清理{table}未解析失效配置（{len(targets)}行）',
+                    operator=operator,
+                    expected_version=expected_version,
+                )
+                return {
+                    'ok': True,
+                    'table': table,
+                    'deleted': res.get('deleted', len(targets)),
+                    'backupId': res.get('backupId'),
+                    'tablesVersion': res.get('tablesVersion'),
+                }
 
     def export_dashboard_zip(self, operator='system'):
         if self.app_mode == 'dashboard':

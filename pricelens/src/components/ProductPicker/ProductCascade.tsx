@@ -27,7 +27,8 @@ import {
   type RomramNode,
 } from '../ProductCascader/tree';
 import { colorLabelOf, EDITABLE_BORDER, POPOVER_Z } from './pickerBits';
-import { groupsFromBenchmark } from '../../state/benchmark';
+import { groupsFromBenchmark, useConfigVersion } from '../../state/benchmark';
+import { computeGroupIndexInfo } from './groupSplit';
 import { primaryRomramOf } from './freeSelection';
 import { isHuaweiModel, selKey } from '../../state/mainSelection';
 import type { Industry, PlatformQuery } from '../../dataModel/types';
@@ -139,6 +140,7 @@ export default function ProductCascade({
   /** 打开时按全量树冻结的列宽（cascadeFrameOf） */
   frame: CascadeFrame;
 }) {
+  const configVersion = useConfigVersion();
   const allDraftSels = useMemo(() => [draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null), [draft]);
   const picked = useMemo(() => new Set(allDraftSels.map(selKey)), [allDraftSels]);
   const pickedModelIds = useMemo(() => new Set(allDraftSels.map((s) => s.modelId)), [allDraftSels]);
@@ -161,24 +163,8 @@ export default function ProductCascade({
         orderedOwn.push(sel.modelId);
       }
     }
-    const ownIndexByModelId = new Map<string, number>();
-    const ownLabelByIndex = new Map<number, string>();
-    const compIndicesByModelId = new Map<string, number[]>();
-    orderedOwn.forEach((mid, i) => {
-      const idx = i + 1;
-      ownIndexByModelId.set(mid, idx);
-      ownLabelByIndex.set(idx, modelNameWithoutBrand(brandOfModel(mid), modelNameOf(mid)));
-      const ownSels = allDraftSels.filter((s) => s.modelId === mid);
-      for (const b of groupsFromBenchmark(ownSels, countryCode, platform)) {
-        const arr = compIndicesByModelId.get(b.modelId) ?? [];
-        if (!arr.includes(idx)) {
-          arr.push(idx);
-          compIndicesByModelId.set(b.modelId, arr);
-        }
-      }
-    });
-    return { ownIndexByModelId, compIndicesByModelId, ownLabelByIndex };
-  }, [fullTree, allDraftSels, pickedModelIds, countryCode, platform]);
+    return computeGroupIndexInfo(orderedOwn, allDraftSels, countryCode, platform);
+  }, [fullTree, allDraftSels, pickedModelIds, countryCode, platform, configVersion]);
   const scopedTree = useMemo(() => (tier ? filterProductTreeByTier(fullTree, tier, countryCode) : fullTree), [fullTree, tier, countryCode]);
   const tree = useMemo(() => searchProductTree(scopedTree, query), [scopedTree, query]);
   const mainModelId = draft.main?.modelId;
@@ -259,6 +245,19 @@ export default function ProductCascade({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [series, sort, currency]);
 
+  const benchBySelKey = useMemo(() => {
+    const map = new Map<string, ProductSelection[]>();
+    if (!onBringBenchmarks || !series) return map;
+    for (const m of series.models) {
+      for (const r of usableRomrams(m.romrams)) {
+        const sel: ProductSelection = { modelId: r.modelId, romram: r.romram, skuIds: defaultColorSkuIds(r) };
+        const k = selKey(sel);
+        if (!map.has(k)) map.set(k, groupsFromBenchmark([sel], countryCode, platform));
+      }
+    }
+    return map;
+  }, [onBringBenchmarks, series, countryCode, platform, configVersion]);
+
   const columns: CascadeColumnSpec[] = useMemo(() => {
     if (!brand || !series) return [];
     const head = (text: string): ReactNode => <span className="tnum" style={{ fontSize: 11, color: color.mute }}>{text}</span>;
@@ -294,7 +293,7 @@ export default function ProductCascade({
     });
     const bringBenchBtnOf = (sourceSel: ProductSelection, labelName: string): ReactNode => {
       if (!onBringBenchmarks) return null;
-      const benchList = groupsFromBenchmark([sourceSel], countryCode, platform);
+      const benchList = benchBySelKey.get(selKey(sourceSel)) ?? groupsFromBenchmark([sourceSel], countryCode, platform);
       if (benchList.length === 0) return null;
       const missingBench = benchList.filter((b) => !picked.has(selKey(b)));
       const benchNames = (items: readonly ProductSelection[]): string =>

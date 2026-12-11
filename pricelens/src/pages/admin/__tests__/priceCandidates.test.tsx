@@ -217,13 +217,20 @@ describe('价格候选与采信 UI（REQ-13..16）', () => {
     expect(await screen.findByTestId('undo-commit-raw')).toBeTruthy();
   });
 
-  it('深链带 platform & openCandidates=1 时自动解析并打开候选对比弹层', async () => {
+  it('深链带 view=table & platform & openCandidates=1 时自动解析并打开候选对比弹层；无 view=table 时留在 Raw 裁决台不后台拉展示明细', async () => {
     expect(readDeepLink('?p=config&s=price&cc=SA&platform=Amazon&week=2026W48&row=P0000002&openCandidates=1')).toEqual({
       filters: { 国家编码: 'SA', 产业: undefined, 品牌: undefined, 型号: undefined, 平台: 'Amazon', weekFrom: '2026W48', weekTo: '2026W48' },
       row: 'P0000002',
       openCandidates: true,
     });
     window.history.replaceState(null, '', '/?p=config&s=price&cc=SA&platform=Amazon&week=2026W48&row=P0000002&openCandidates=1');
+    renderPricePage();
+    await screen.findByTestId('price-adjudication-view');
+    expect(vi.mocked(adminApi.queryTable).mock.calls.some(([tbl]) => tbl === adminApi.DISPLAY_PRICE_TABLE)).toBe(false);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    cleanup();
+
+    window.history.replaceState(null, '', '/?p=config&s=price&view=table&cc=SA&platform=Amazon&week=2026W48&row=P0000002&openCandidates=1');
     renderPricePage();
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('当周候选对比与采信')).toBeTruthy();
@@ -251,7 +258,7 @@ describe('价格候选与采信 UI（REQ-13..16）', () => {
       },
     ];
     mockState.issues = [];
-    window.history.replaceState(null, '', '/?p=config&s=price&cc=TH&platform=Shopee&week=2026W28&row=P0090514&openCandidates=1');
+    window.history.replaceState(null, '', '/?p=config&s=price&view=table&cc=TH&platform=Shopee&week=2026W28&row=P0090514&openCandidates=1');
     renderPricePage();
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('当周候选对比与采信')).toBeTruthy();

@@ -23,7 +23,7 @@ import { CheckCircleOutlined, DeleteOutlined, DownloadOutlined, DownOutlined, Pl
 import type { SorterResult } from 'antd/es/table/interface';
 import { dimChannel, dimRegion, dimTime } from '../../data';
 import {
-  DEFAULT_CLEAN_CONFIG, DISPLAY_PRICE_COLUMNS, DISPLAY_PRICE_TABLE, apiErrorText, clearTable, commitRawToDisplay, downloadExport, exportUrl, fetchAllRows, fetchCleanCheck, fetchRawCommitStatus, ignoreIssuesBatch,
+  DEFAULT_CLEAN_CONFIG, DISPLAY_PRICE_COLUMNS, DISPLAY_PRICE_TABLE, apiErrorText, clearTable, commitRawToDisplay, downloadExport, exportUrl, fetchAllRows, fetchCleanCheck, fetchRawCommitStatus,
   queryTable, refreshPack, refreshNote, resolveIssue, restoreBackup, rowsToCsv, updateCleanConfig, writeRows,
   type AdjudicationQueueKind, type AdjudicationStats, type CleanConfig, type CleanIssue, type CleanKind, type QueryParams, type RawCommitStatus, type TableRow } from '../../data/adminApi';
 import { isServiceMode } from '../../data/serviceMode';
@@ -31,6 +31,7 @@ import { downloadXlsx } from '../../dataModel/xlsx';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import type { Industry } from '../../dataModel/types';
 import { useFilters } from '../../state/FiltersContext';
+import usePageViewState from '../../state/usePageViewState';
 import { writeUrlPatch } from '../../state/urlSync';
 import { useConfigVersion } from '../../state/benchmark';
 import { color, font, selectSoft, selectSoftInk, space } from '../../theme/tokens';
@@ -371,17 +372,25 @@ function TaskPanel({ open, onClose, canEdit, onChanged, guard }: { open: boolean
   const { message, modal } = App.useApp();
   const [rows, setRows] = useState<TableRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
   const load = useCallback(async (): Promise<void> => {
+    const seq = ++reqSeqRef.current;
     setError(null);
     try {
-      setRows((await fetchAllRows('补采任务', { sort: '创建时间', desc: true })).rows);
+      const res = await fetchAllRows('补采任务', { sort: '创建时间', desc: true });
+      if (seq !== reqSeqRef.current) return;
+      setRows(res.rows);
     } catch (e) {
+      if (seq !== reqSeqRef.current) return;
       // 读取失败如实报出来，不显示成「没有补采任务」（2026-12-04 审计 C-14）
       setError(apiErrorText(e));
     }
   }, []);
   useEffect(() => {
     if (open) void load();
+    return () => {
+      reqSeqRef.current += 1;
+    };
   }, [open, load]);
 
   const cancel = (r: TableRow): void => {
@@ -901,7 +910,9 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
     [configVersion],
   );
 
+  const gapLoadSeqRef = useRef(0);
   const load = useCallback(async (): Promise<void> => {
+    const seq = ++gapLoadSeqRef.current;
     setError(null);
     setRows(null);
     setSelectedIds([]);
@@ -910,17 +921,23 @@ function GapListModal({ canEdit, onClose, onChanged }: { canEdit: boolean; onClo
       let offset = 0;
       for (let guard = 0; guard < 50; guard += 1) {
         const d = await fetchCleanCheck('gap', offset, 5000);
+        if (seq !== gapLoadSeqRef.current) return;
         all.push(...d.issues);
         offset += d.issues.length;
         if (!d.issues.length || offset >= d.total) break;
       }
+      if (seq !== gapLoadSeqRef.current) return;
       setRows(all);
     } catch (e) {
+      if (seq !== gapLoadSeqRef.current) return;
       setError(apiErrorText(e));
     }
   }, []);
   useEffect(() => {
     void load();
+    return () => {
+      gapLoadSeqRef.current += 1;
+    };
   }, [load]);
 
   /** 缺的周按数据重算（清单说明只列前 8 个）：该系列首尾有价周之间的日历周，去掉有价的 */
@@ -1178,12 +1195,16 @@ export default function PriceDetailPage({
     if (!isServiceMode()) return 'table';
     try {
       const q = new URLSearchParams(window.location.search);
+      if (q.get('view') === 'table') return 'table';
       if (q.get('view') === 'judge' || q.get('view') === 'raw' || q.get('openCandidates') === '1') return 'judge';
     } catch {
       /* 测试环境忽略 */
     }
     return 'table';
   });
+  const effectiveView: 'judge' | 'table' = serverOn ? viewMode : 'table';
+  const effectiveViewRef = useRef(effectiveView);
+  effectiveViewRef.current = effectiveView;
   const [rawCommitStatus, setRawCommitStatus] = useState<RawCommitStatus | null>(null);
   const [commitRawOpen, setCommitRawOpen] = useState(false);
   const [commitRawMode, setCommitRawMode] = useState<'upsert' | 'replace'>('upsert');
@@ -1194,7 +1215,11 @@ export default function PriceDetailPage({
   const flushAdjSearchRef = useRef<(() => PriceFilters) | null>(null);
   const [adjReloadToken, setAdjReloadToken] = useState(0);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [pageSize, setPageSize] = usePageViewState<number>(
+    'admin.price.pageSize',
+    () => DEFAULT_PAGE_SIZE,
+    (v): v is number => typeof v === 'number' && PAGE_SIZE_OPTIONS.includes(v),
+  );
   const [total, setTotal] = useState(0);
   const [sort, setSort] = useState<{ col?: string; desc?: boolean }>({});
   const [loading, setLoading] = useState(false);
@@ -1204,10 +1229,13 @@ export default function PriceDetailPage({
   // 展示明细 CRUD 直接操作对齐前端的 28 列「看板价格表」
   const draft = useDraftRows(DISPLAY_PRICE_TABLE, { rowLabelOf });
 
+  const rawCommitSeqRef = useRef(0);
   const loadRawCommitStatus = useCallback(async (): Promise<void> => {
     if (!isServiceMode() || typeof fetchRawCommitStatus !== 'function') return;
+    const seq = ++rawCommitSeqRef.current;
     try {
       const st = await fetchRawCommitStatus();
+      if (seq !== rawCommitSeqRef.current) return;
       setRawCommitStatus(st);
     } catch {
       /* 静默降级，不阻塞表格浏览 */
@@ -1216,6 +1244,9 @@ export default function PriceDetailPage({
 
   useEffect(() => {
     void loadRawCommitStatus();
+    return () => {
+      rawCommitSeqRef.current += 1;
+    };
   }, [loadRawCommitStatus]);
 
   // ---- 异常清单（clean_issues；⚠ 标记 + 只看异常 + 类型筛选 + 阈值设置共用） ----
@@ -1236,7 +1267,9 @@ export default function PriceDetailPage({
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [onlyMultiCandidates, setOnlyMultiCandidates] = useState(false);
   const [kinds, setKinds] = useState<CleanKind[]>([]);
+  const issuesSeqRef = useRef(0);
   const loadIssues = useCallback(async (): Promise<void> => {
+    const seq = ++issuesSeqRef.current;
     setIssuesError(null);
     try {
       // 全量翻页拉齐全部挂行异常（hasRows=true 跳过无行ID的缺周载荷，服务端 counts 仍返回全 7 类精确计数）
@@ -1246,6 +1279,7 @@ export default function PriceDetailPage({
       let countsFromServer: Partial<Record<CleanKind, number>> | null = null;
       for (let guard = 0; guard < 50; guard += 1) {
         const d = await fetchCleanCheck('', offset, pageSize, { hasRows: true });
+        if (seq !== issuesSeqRef.current) return;
         if (offset === 0) {
           if (d.counts && Object.keys(d.counts).length > 0) countsFromServer = d.counts;
           if (d.config) setCleanConfig(d.config);
@@ -1255,18 +1289,23 @@ export default function PriceDetailPage({
         offset += d.issues.length;
         if (!d.issues.length || offset >= d.total) break;
       }
+      if (seq !== issuesSeqRef.current) return;
       setIssues(all);
       setServerCounts(countsFromServer);
     } catch (e) {
+      if (seq !== issuesSeqRef.current) return;
       // 读取失败如实报出来（2026-12-04 审计 C-14）：此前清空成「没有异常」，⚠ 标记与计数一起消失
       setIssues([]);
       setServerCounts(null);
       setIssuesError(apiErrorText(e));
     }
-    setIssuesEpoch((n) => n + 1);
+    if (seq === issuesSeqRef.current) setIssuesEpoch((n) => n + 1);
   }, []);
   useEffect(() => {
     void loadIssues();
+    return () => {
+      issuesSeqRef.current += 1;
+    };
   }, [loadIssues]);
   const issueMap = useMemo(() => {
     const m = new Map<string, CleanIssue[]>();
@@ -1322,6 +1361,7 @@ export default function PriceDetailPage({
       setThresholdDraft({});
       setThresholdOpen(false);
       await loadIssues();
+      setAdjReloadToken((n) => n + 1);
       if (reset) {
         // 旧阈值留在成功提示里，并可在「撤销恢复」里一步写回（审计 C-23）
         const changed = thresholdDiffKeys(prev, res.config);
@@ -1369,6 +1409,7 @@ export default function PriceDetailPage({
       setCleanDefaults(res.defaults);
       setUndoReset(null);
       await loadIssues();
+      setAdjReloadToken((n) => n + 1);
       message.success('已撤销恢复并重算');
     } catch (e) {
       message.error(apiErrorText(e));
@@ -1392,18 +1433,15 @@ export default function PriceDetailPage({
   const [batchEditRrpPct, setBatchEditRrpPct] = useState<number | null>(null);
   const [batchEditPlatform, setBatchEditPlatform] = useState('');
   const [batchEditBusy, setBatchEditBusy] = useState(false);
-  const [batchIgnoreOpen, setBatchIgnoreOpen] = useState(false);
-  const [batchIgnoreNote, setBatchIgnoreNote] = useState('');
   const [batchRecrawlOpen, setBatchRecrawlOpen] = useState(false);
   const [batchRecrawlReason, setBatchRecrawlReason] = useState('');
-  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
-  const [batchDeleteConfirm, setBatchDeleteConfirm] = useState('');
   const [batchDeleteRowsOpen, setBatchDeleteRowsOpen] = useState(false);
   const [batchDeleteRowsConfirm, setBatchDeleteRowsConfirm] = useState('');
   const [clearAllTarget, setClearAllTarget] = useState<'看板价格表' | '价格主表' | null>(null);
   const [clearAllTotal, setClearAllTotal] = useState<number | null>(null);
   const [clearAllConfirm, setClearAllConfirm] = useState('');
   const [clearAllBusy, setClearAllBusy] = useState(false);
+  const clearAllSeqRef = useRef(0);
   /** 「只看异常 / 异常类型」或「全选全部筛选」缓存的全量行 */
   const filteredRowsRef = useRef<TableRow[]>([]);
   const knownRowsByKeyRef = useRef<Map<string, TableRow>>(new Map());
@@ -1411,12 +1449,16 @@ export default function PriceDetailPage({
   // ---- 补采任务计数 ----
   const [taskCount, setTaskCount] = useState<number | null>(null);
   const [tasksOpen, setTasksOpen] = useState(false);
+  const taskCountSeqRef = useRef(0);
   const loadTaskCount = useCallback(async (): Promise<void> => {
+    const seq = ++taskCountSeqRef.current;
     try {
       const r = await queryTable('补采任务', { filters: { 状态: '待补采' }, limit: 1 });
+      if (seq !== taskCountSeqRef.current) return;
       setTaskCount(r.total);
       setTaskCountError(false);
     } catch {
+      if (seq !== taskCountSeqRef.current) return;
       // 读不到计数不冒充 0（2026-12-04 审计 C-14）
       setTaskCount(null);
       setTaskCountError(true);
@@ -1424,6 +1466,10 @@ export default function PriceDetailPage({
   }, []);
   useEffect(() => {
     void loadTaskCount();
+    return () => {
+      taskCountSeqRef.current += 1;
+      clearAllSeqRef.current += 1;
+    };
   }, [loadTaskCount]);
 
   // ---- 弹层 ----
@@ -1474,7 +1520,7 @@ export default function PriceDetailPage({
       setAdjFilters((prev) => ({ ...prev, ...patch }));
     }
     if (dl.row) setTargetRow(dl.row);
-    if (dl.openCandidates) pendingOpenCandidatesRef.current = true;
+    if (dl.openCandidates && effectiveViewRef.current === 'table') pendingOpenCandidatesRef.current = true;
     // 参数用完即从地址栏摘掉（2026-12-04 审计 C-08）：切到别的分区再切回来会重新挂载本页，
     // 留着的话又会按深链那一次的条件把用户后来选的筛选盖掉
     writeUrlPatch({ cc: null, industry: null, ind: null, brand: null, model: null, platform: null, week: null, weekFrom: null, weekTo: null, row: null, openCandidates: null });
@@ -1571,30 +1617,32 @@ export default function PriceDetailPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters, sort, page, pageSize, onlyIssues, onlyMultiCandidates, kinds]);
   useEffect(() => {
+    if (effectiveView !== 'table') return;
     void load();
-  }, [load]);
+  }, [effectiveView, load]);
   // 翻页 / 排序 / 换筛选后，上一页选中的行已不在表里——选中态跟着清掉，「复制选中行」才不会对着一行不在眼前的数据说话（2026-12-04 审计 C-22）
   useEffect(() => {
     setSelectedKey(null);
   }, [page, sort, filters]);
   // 异常清单就绪 / 刷新后，客户端过滤模式重算（缺周问题没有具体行，不参与行标记）
   useEffect(() => {
+    if (effectiveView !== 'table') return;
     if ((onlyIssues || kinds.length > 0) && issuesEpoch > 0) void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [issuesEpoch, kinds]);
+  }, [effectiveView, issuesEpoch, kinds]);
 
   /** 任何写操作之后：刷新表、异常清单与补采任务计数；改过价格行的再页内重取数据包 */
   const afterMutation = useCallback(async (): Promise<void> => {
     setAdjReloadToken((n) => n + 1);
     await Promise.all([loadIssues(), loadTaskCount(), loadRawCommitStatus()]);
-    await load();
+    if (effectiveViewRef.current === 'table') await load();
     if (packDirtyRef.current) {
       packDirtyRef.current = false;
       const r = await refreshPack('published');
       if (!r.ok) message.warning(`数据已写入${refreshNote(r)}`);
     }
     emitAdminBadges({ refresh: true });
-  }, [load, loadIssues, loadTaskCount, message]);
+  }, [load, loadIssues, loadRawCommitStatus, loadTaskCount, message]);
 
   const qTimerRef = useRef<number>(0);
 
@@ -1788,8 +1836,10 @@ export default function PriceDetailPage({
       onOk: async () => {
         try {
           const out = await writeRows(DISPLAY_PRICE_TABLE, [], [r['行ID']].filter(Boolean), `删除展示明细-${r['行ID']}`);
-          message.success(`已删除并刷新看板，备份编号 ${out.backupId ?? '—'}`);
-          packDirtyRef.current = true;
+          const refreshed = await refreshPack('published');
+          const msg = `已删除，备份编号 ${out.backupId ?? '—'}${refreshNote(refreshed)}`;
+          if (refreshed.ok) message.success(msg);
+          else message.warning(msg);
           await afterMutation();
         } catch (e) {
           message.error(apiErrorText(e));
@@ -2074,54 +2124,20 @@ export default function PriceDetailPage({
     try {
       const upserts = batchEditUpserts.upserts;
       await writePriceRowsChunked(upserts, [], `表格批量改价编辑-${upserts.length}行`, { patch: true });
+      const refreshed = await refreshPack('published');
       setBatchEditOpen(false);
       setCheckedRows([]);
       setBatchDone({ label: '批量改价 / 编辑', ok: upserts.length, fail: 0 });
       setBatchFails([]);
-      packDirtyRef.current = true;
-      message.success(`已批量更新 ${upserts.length} 行`);
+      const msg = `已批量更新 ${upserts.length} 行${refreshNote(refreshed)}`;
+      if (refreshed.ok) message.success(msg);
+      else message.warning(msg);
       await afterMutation();
     } catch (e) {
       message.error(apiErrorText(e));
     } finally {
       setBatchEditBusy(false);
     }
-  };
-
-  /** 执行任务并记进度 / 失败清单；最多 4 个并发（第六轮待办④：此前逐条串行，千条级要跑很久）。
-   *  单次大请求（批量忽略 / 补采 / 删除各合并成一次写入）走 runOne。 */
-  const runJobs = async (
-    label: string,
-    jobs: { label: string; run: () => Promise<void> }[],
-    concurrency = 4,
-    opts: { refreshAfter?: boolean } = {},
-  ): Promise<{ ok: number; fail: number }> => {
-    setBatchFails([]);
-    setBatchDone(null);
-    setBatchBusy({ label, done: 0, total: jobs.length });
-    const fails: { label: string; reason: string }[] = [];
-    let done = 0;
-    let next = 0;
-    const worker = async (): Promise<void> => {
-      while (next < jobs.length) {
-        const job = jobs[next++];
-        try {
-          await job.run();
-        } catch (e) {
-          fails.push({ label: job.label, reason: apiErrorText(e) });
-        }
-        done += 1;
-        setBatchBusy({ label, done, total: jobs.length });
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker));
-    setBatchBusy(null);
-    setBatchFails(fails);
-    setBatchDone({ label, ok: jobs.length - fails.length, fail: fails.length });
-    if (fails.length) message.warning(`${label}完成 ${jobs.length - fails.length}/${jobs.length}，失败项见下方清单`);
-    else if (opts.refreshAfter !== false) message.success(`${label}完成 ${jobs.length} 项`);
-    if (opts.refreshAfter !== false) await afterMutation();
-    return { ok: jobs.length - fails.length, fail: fails.length };
   };
 
   /** 一次请求完成整批：进度条显示「处理中…」，完成后留结果汇总 */
@@ -2141,34 +2157,6 @@ export default function PriceDetailPage({
     if (fails.length) message.warning(`${label}未完成，失败原因见下方清单`);
     else message.success(`${label}完成 ${count} 项`);
     await afterMutation();
-  };
-
-  /** 批量忽略：同一问题覆盖多行只处理一次（resolveIssue 按 问题ID 处理） */
-  const runBatchIgnore = async (): Promise<void> => {
-    const note = batchIgnoreNote.trim();
-    if (!note) {
-      message.error('忽略必须写备注');
-      return;
-    }
-    setBatchIgnoreOpen(false);
-    // 一次请求忽略全部（服务器只算一遍全表异常；此前逐条调 resolve_issue，每条都重算一遍）
-    const seen = new Set<string>();
-    const ids: string[] = [];
-    for (const r of batchTargets) {
-      for (const issue of issueMap.get(rowKeyOf(r)) ?? []) {
-        if (seen.has(issue.id)) continue;
-        seen.add(issue.id);
-        ids.push(issue.id);
-      }
-    }
-    if (!ids.length) {
-      message.info('所选行没有可忽略的异常');
-      return;
-    }
-    await runOne('批量忽略', ids.length, async () => {
-      const out = await ignoreIssuesBatch(ids, note);
-      if (out.missing.length) throw new Error(`${out.missing.length} 条问题已不存在（可能已被处理）`);
-    });
   };
 
   /** 批量重新采集并补录：每行生成一条补采任务（同一原因） */
@@ -2214,158 +2202,6 @@ export default function PriceDetailPage({
     // 一次写入全部任务（同一原因）——此前逐行写入，每行都要走一遍写入口
     await runOne('批量重新采集并补录', tasks.length, async () => { await writeRows('补采任务', tasks, [], `批量补采-${tasks.length}行`); });
     if (already.size) message.info(`另有 ${already.size} 处已有待补采任务，未重复生成`);
-  };
-
-  /** 批量删除该周数据：按 周 × 产品 × 平台 × 配置 分组，逐组删除全部版本行 */
-  const runBatchDelete = async (): Promise<void> => {
-    if (batchDeleteConfirm.trim() !== '删除') {
-      message.error('请输入「删除」确认');
-      return;
-    }
-    setBatchDeleteOpen(false);
-    const groups = new Map<string, TableRow>();
-    for (const r0 of batchTargets) {
-      const r = savedOf(r0);
-      const k = JSON.stringify(groupFiltersOf(r));
-      if (!groups.has(k)) groups.set(k, r);
-    }
-    const list = [...groups.values()];
-    if (!list.length) return;
-    // 先并发查每组在库的全部版本行（只读），再一次性删除——此前逐组删除，每组都要备份整张价格主表 + 重打包
-    const allIds = new Set<string>();
-    const pre =
-      list.length <= 8
-        ? await runJobs('批量删除该周数据', list.map((r) => ({
-            label: rowLabelOf(r),
-            run: async (): Promise<void> => {
-              const group = exactRowsOf((await queryTable('价格主表', { filters: groupFiltersOf(r), limit: 5000 })).rows, groupFiltersOf(r));
-              for (const g of group) if (g['行ID']) allIds.add(g['行ID']);
-            },
-          })), 4, { refreshAfter: false })
-        : await (async () => {
-            const byScope = new Map<string, TableRow[]>();
-            for (const r of list) {
-              const sk = `${(r['周'] ?? '').trim()}\u001f${(r['国家编码'] ?? '').trim()}`;
-              byScope.set(sk, [...(byScope.get(sk) ?? []), r]);
-            }
-            return runJobs(
-              '批量删除该周数据',
-              [...byScope.entries()].map(([sk, scopeTargets]) => {
-                const [wk, cc] = sk.split('\u001f');
-                return {
-                  label: `${wk || '全部周'} · ${cc || '全部国家'}`,
-                  run: async (): Promise<void> => {
-                    const scopeRows = (await fetchAllRows('价格主表', { filters: { ...(wk ? { 周: wk } : {}), ...(cc ? { 国家编码: cc } : {}) } })).rows;
-                    for (const t of scopeTargets) {
-                      for (const g of exactRowsOf(scopeRows, groupFiltersOf(t))) {
-                        if (g['行ID']) allIds.add(g['行ID']);
-                      }
-                    }
-                  },
-                };
-              }),
-              4,
-              { refreshAfter: false },
-            );
-          })();
-    if (pre.fail > 0) {
-      message.error(`有 ${pre.fail} 组读取失败，已中止批量删除以免漏删或误删`);
-      return;
-    }
-    if (!allIds.size) return;
-    packDirtyRef.current = true;
-    await runOne('批量删除该周数据', allIds.size, async () => { await writePriceRowsChunked([], [...allIds], `批量删除该周-${allIds.size}行`); });
-  };
-
-  /** 批量采信（REQ-14）：若所选行里有同一候选组 ≥2 行，直接阻断并列出冲突组；
-   *  否则先查出涉及各组已采信的兄弟行一并置空，单次原子 writeRows 完成（1 次备份 + 1 次重打包）。 */
-  const runBatchAdopt = async (): Promise<void> => {
-    const byGroup = new Map<string, TableRow[]>();
-    for (const r0 of batchTargets) {
-      const r = savedOf(r0);
-      const k = JSON.stringify(groupFiltersOf(r));
-      byGroup.set(k, [...(byGroup.get(k) ?? []), r]);
-    }
-    const conflicts = [...byGroup.values()].filter((arr) => arr.length >= 2);
-    if (conflicts.length > 0) {
-      const items = conflicts.map((arr) => `${rowLabelOf(arr[0])}（选中了 ${arr.length} 条候选）`);
-      setBatchFails(items.map((label) => ({ label, reason: '同一候选组只能采信 1 条，请取消多余勾选后重试' })));
-      modal.error({
-        title: '无法批量采信：存在同组多选冲突',
-        width: 560,
-        content: (
-          <div style={{ fontSize: 12 }}>
-            <p style={{ margin: '0 0 6px' }}>以下候选组各自选中了 2 条及以上候选，每组只能采信 1 条：</p>
-            <ul style={{ margin: 0, paddingLeft: 18 }}>
-              {items.slice(0, 12).map((text) => <li key={text}>{text}</li>)}
-              {items.length > 12 && <li>……等共 {items.length} 组</li>}
-            </ul>
-          </div>
-        ),
-      });
-      return;
-    }
-    const targets = [...byGroup.values()].map((arr) => arr[0]);
-    if (!targets.length) return;
-    const clearedById = new Map<string, TableRow>();
-    const pre =
-      targets.length <= 8
-        ? await runJobs(
-            '核查同组原采信行',
-            targets.map((r) => ({
-              label: rowLabelOf(r),
-              run: async (): Promise<void> => {
-                const group = exactRowsOf((await queryTable('价格主表', { filters: groupFiltersOf(r), limit: 5000 })).rows, groupFiltersOf(r));
-                for (const g of group) {
-                  if (g['行ID'] && g['行ID'] !== r['行ID'] && (g['采信'] || '').trim() === '是') {
-                    clearedById.set(g['行ID'], { ...g, 采信: '' });
-                  }
-                }
-              },
-            })),
-            4,
-            { refreshAfter: false },
-          )
-        : await (async () => {
-            const byScope = new Map<string, TableRow[]>();
-            for (const r of targets) {
-              const sk = `${(r['周'] ?? '').trim()}\u001f${(r['国家编码'] ?? '').trim()}`;
-              byScope.set(sk, [...(byScope.get(sk) ?? []), r]);
-            }
-            return runJobs(
-              '核查同组原采信行',
-              [...byScope.entries()].map(([sk, scopeTargets]) => {
-                const [wk, cc] = sk.split('\u001f');
-                return {
-                  label: `${wk || '全部周'} · ${cc || '全部国家'}`,
-                  run: async (): Promise<void> => {
-                    const scopeRows = (await fetchAllRows('价格主表', { filters: { ...(wk ? { 周: wk } : {}), ...(cc ? { 国家编码: cc } : {}) } })).rows;
-                    for (const t of scopeTargets) {
-                      for (const g of exactRowsOf(scopeRows, groupFiltersOf(t))) {
-                        if (g['行ID'] && g['行ID'] !== t['行ID'] && (g['采信'] || '').trim() === '是') {
-                          clearedById.set(g['行ID'], { ...g, 采信: '' });
-                        }
-                      }
-                    }
-                  },
-                };
-              }),
-              4,
-              { refreshAfter: false },
-            );
-          })();
-    if (pre.fail > 0) {
-      message.error(`有 ${pre.fail} 组核查失败，已中止批量采信以免造成同组多行采信`);
-      return;
-    }
-    const upserts: TableRow[] = [
-      ...clearedById.values(),
-      ...targets.map((r) => ({ ...r, 采信: '是' })),
-    ];
-    packDirtyRef.current = true;
-    await runOne('批量采信', targets.length, async () => {
-      await writePriceRowsChunked(upserts, [], `采信-批量${targets.length}组`);
-    });
   };
 
   const openBatchDeleteRows = (): void => {
@@ -2421,11 +2257,13 @@ export default function PriceDetailPage({
   /** 打开「清空全表」确认弹窗（查整表无筛选总行数，避免误以为只清当前筛选结果） */
   const openClearAllTable = async (target: '看板价格表' | '价格主表'): Promise<void> => {
     if (target === DISPLAY_PRICE_TABLE && !draftGuard()) return;
+    const seq = ++clearAllSeqRef.current;
     setClearAllTarget(target);
     setClearAllConfirm('');
-    setClearAllTotal(target === DISPLAY_PRICE_TABLE ? total : (rawCommitStatus?.rawRows ?? null));
+    setClearAllTotal(target === DISPLAY_PRICE_TABLE ? (rawCommitStatus?.displayRows ?? total) : (rawCommitStatus?.rawRows ?? null));
     try {
       const r = await queryTable(target, { limit: 1 });
+      if (seq !== clearAllSeqRef.current) return;
       setClearAllTotal(r.total);
     } catch {
       /* 保留兜底数 */
@@ -2435,6 +2273,7 @@ export default function PriceDetailPage({
   const runClearAllTable = async (): Promise<void> => {
     if (!clearAllTarget || clearAllConfirm.trim() !== '清空全表') return;
     const target = clearAllTarget;
+    clearAllSeqRef.current += 1;
     setClearAllBusy(true);
     try {
       const res = await clearTable(target, `清空全表-${target}`);
@@ -2442,12 +2281,19 @@ export default function PriceDetailPage({
       setClearAllConfirm('');
       if (target === DISPLAY_PRICE_TABLE) {
         draft.discard();
+        knownRowsByKeyRef.current.clear();
+        filteredRowsRef.current = [];
+        baseRowsRef.current = [];
         setCheckedRows([]);
         setSelectedKey(null);
         setPage(1);
       }
-      const note = await refreshPack();
-      await Promise.all([load(), loadIssues(), loadRawCommitStatus()]);
+      const note = await refreshPack(target === '价格主表' ? 'draft' : 'published');
+      await Promise.all([
+        ...(effectiveViewRef.current === 'table' ? [load()] : []),
+        loadIssues(),
+        loadRawCommitStatus(),
+      ]);
       if (target === '价格主表') setAdjReloadToken((t) => t + 1);
       emitAdminBadges({ refresh: true });
       const label = target === DISPLAY_PRICE_TABLE ? '展示明细（看板价格表）' : 'Raw 候选表（价格主表）';
@@ -2470,25 +2316,17 @@ export default function PriceDetailPage({
       return;
     }
     if (!draftGuard()) return;
-    if (key === 'adopt') {
-      void runBatchAdopt();
-    } else if (key === 'edit') {
+    if (key === 'edit') {
       openTableBatchEdit();
-    } else if (key === 'ignore') {
-      setBatchIgnoreNote('');
-      setBatchIgnoreOpen(true);
     } else if (key === 'recrawl') {
       setBatchRecrawlReason('');
       setBatchRecrawlOpen(true);
-    } else if (key === 'delete') {
-      setBatchDeleteConfirm('');
-      setBatchDeleteOpen(true);
     }
   };
 
   // ---- 深链目标行高亮 + 滚动 + 可选直开候选面板 ----
   useEffect(() => {
-    if (loading) return;
+    if (effectiveView !== 'table' || loading) return;
     if (targetRow) {
       // 按 data-row-key 逐行比对（2026-12-04 审计 C-10）：行ID 里带引号 / 反斜杠时拼进选择器会直接抛错
       const el = Array.from(document.querySelectorAll<HTMLTableRowElement>('tr[data-row-key]')).find((n) => n.dataset.rowKey === targetRow);
@@ -2501,7 +2339,7 @@ export default function PriceDetailPage({
         if (hit) setVersionBase(hit);
       }
     }
-  }, [loading, targetRow, draft.rows]);
+  }, [effectiveView, loading, targetRow, draft.rows]);
 
   const col = (name: string, width: number, opts: { num?: boolean; text?: boolean; price?: boolean; usd?: boolean; fx?: boolean; nowrap?: boolean } = {}) => ({
     title: name,
@@ -2618,7 +2456,22 @@ export default function PriceDetailPage({
   };
 
   const errorsShown = [...draft.results.values()].filter((r) => r.status === 'error');
-  const effectiveView: 'judge' | 'table' = serverOn ? viewMode : 'table';
+  const isUnfilteredTable =
+    !filters.国家编码 &&
+    !filters.产业 &&
+    !filters.品牌 &&
+    !filters.型号 &&
+    !filters.平台 &&
+    !filters.weekFrom &&
+    !filters.weekTo &&
+    !filters.q &&
+    !onlyIssues &&
+    !onlyMultiCandidates &&
+    kinds.length === 0;
+  const displayTableEmpty =
+    rawCommitStatus != null
+      ? rawCommitStatus.displayRows === 0
+      : isUnfilteredTable && total === 0;
 
   const isUnfilteredAdj =
     !adjFilters.国家编码 &&
@@ -2915,7 +2768,7 @@ export default function PriceDetailPage({
                 danger
                 icon={<DeleteOutlined />}
                 data-testid="table-clear-all-btn"
-                disabled={!!batchBusy || clearAllBusy}
+                disabled={displayTableEmpty || !!batchBusy || clearAllBusy}
                 onClick={() => void openClearAllTable(DISPLAY_PRICE_TABLE)}
               >
                 清空全表
@@ -3289,21 +3142,6 @@ export default function PriceDetailPage({
         )}
       </Modal>
 
-      {/* 批量忽略（第六轮⑤③：必填备注） */}
-      <Modal
-        title={`批量忽略（${batchTargets.length} 行涉及的异常）`}
-        open={batchIgnoreOpen}
-        destroyOnHidden
-        onCancel={() => setBatchIgnoreOpen(false)}
-        okText="批量忽略"
-        cancelText="取消"
-        okButtonProps={{ disabled: !batchIgnoreNote.trim() }}
-        onOk={() => void runBatchIgnore()}
-      >
-        <p style={{ margin: `0 0 ${space.md}px`, fontSize: 12, color: color.body }}>同一问题覆盖多行只处理一次；被忽略的异常从异常清单消失。</p>
-        <Input.TextArea rows={3} value={batchIgnoreNote} onChange={(e) => setBatchIgnoreNote(e.target.value)} placeholder="备注（必填）：例如页面确认为真实价格" aria-label="批量忽略备注" />
-      </Modal>
-
       {/* 批量重新采集并补录 */}
       <Modal
         title={`批量重新采集并补录（${batchTargets.length} 行）`}
@@ -3319,32 +3157,28 @@ export default function PriceDetailPage({
         <Input.TextArea rows={3} value={batchRecrawlReason} onChange={(e) => setBatchRecrawlReason(e.target.value)} placeholder="原因（必填，采集同学能看到）" aria-label="批量补采原因" />
       </Modal>
 
-      {/* 批量删除该周数据（二次确认 + 输入确认） */}
-      <Modal
-        title={`批量删除该周数据（${batchTargets.length} 行）`}
-        open={batchDeleteOpen}
-        destroyOnHidden
-        onCancel={() => setBatchDeleteOpen(false)}
-        okText="删除"
-        cancelText="取消"
-        okButtonProps={{ danger: true, disabled: batchDeleteConfirm.trim() !== '删除' }}
-        onOk={() => void runBatchDelete()}
-      >
-        <p style={{ margin: `0 0 ${space.md}px`, fontSize: 12, color: color.body }}>
-          将按 周 × 产品 × 平台 × 配置 分组，删除每组在价格主表的<b>全部候选行</b>。删除{restoreNote}
-        </p>
-        <Input value={batchDeleteConfirm} onChange={(e) => setBatchDeleteConfirm(e.target.value)} placeholder='输入「删除」确认' aria-label="删除确认输入" />
-      </Modal>
-
       {/* 清空全表数据（二次确认 + 输入「清空全表」+ 自动备份） */}
       <Modal
         data-testid="table-clear-all-modal"
         title={clearAllTarget === '价格主表' ? '清空 Raw 候选表（价格主表）全部数据' : '清空展示明细（看板价格表）全部数据'}
         open={clearAllTarget != null}
         destroyOnHidden
-        onCancel={() => !clearAllBusy && setClearAllTarget(null)}
+        onCancel={() => {
+          if (clearAllBusy) return;
+          clearAllSeqRef.current += 1;
+          setClearAllTarget(null);
+        }}
         footer={[
-          <Button key="cancel" disabled={clearAllBusy} onClick={() => setClearAllTarget(null)}>取消</Button>,
+          <Button
+            key="cancel"
+            disabled={clearAllBusy}
+            onClick={() => {
+              clearAllSeqRef.current += 1;
+              setClearAllTarget(null);
+            }}
+          >
+            取消
+          </Button>,
           <Button
             key="submit"
             type="primary"

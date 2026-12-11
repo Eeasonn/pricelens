@@ -313,10 +313,10 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
     });
   }, [visibleCountryCodes, loading]);
   /** 顶部「已配 N 国」：甘特视图按当前年份算（与下面的行、筛选同一口径），明细列表按全部年份 */
-  const configuredCountryCount = useMemo(
-    () => dimRegion.filter((c) => (rowsByCountry.get(c.country_code) ?? []).some((r) => (view === 'gantt' ? promoTouchesYear(r, year) : true))).length,
-    [rowsByCountry, view, year],
-  );
+  const configuredCountryCount = useMemo(() => {
+    void configVersion;
+    return dimRegion.filter((c) => (rowsByCountry.get(c.country_code) ?? []).some((r) => (view === 'gantt' ? promoTouchesYear(r, year) : true))).length;
+  }, [rowsByCountry, view, year, configVersion]);
 
   /** 明细列表视图过滤后的行 */
   const filteredListRows = useMemo(() => {
@@ -474,14 +474,13 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
     [drawerCountry, rowsByCountry],
   );
 
-  const countriesWithPromos = useMemo(
-    () =>
-      dimRegion
-        .filter((r) => (rowsByCountry.get(r.country_code)?.length ?? 0) > 0)
-        .sort((a, b) => a.sort - b.sort)
-        .map((r) => ({ value: r.country_code, label: `${r.country_name}（${rowsByCountry.get(r.country_code)?.length ?? 0} 档）` })),
-    [rowsByCountry],
-  );
+  const countriesWithPromos = useMemo(() => {
+    void configVersion;
+    return dimRegion
+      .filter((r) => (rowsByCountry.get(r.country_code)?.length ?? 0) > 0)
+      .sort((a, b) => a.sort - b.sort)
+      .map((r) => ({ value: r.country_code, label: `${r.country_name}（${rowsByCountry.get(r.country_code)?.length ?? 0} 档）` }));
+  }, [rowsByCountry, configVersion]);
 
   const yearPromoCount = useMemo(
     () => (view === 'gantt' ? draft.rows.filter((r) => promoTouchesYear(r, year)).length : draft.rows.length),

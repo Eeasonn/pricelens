@@ -21,13 +21,13 @@ import { CloseOutlined, DownOutlined, EditOutlined, LockOutlined, MergeOutlined,
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import type { Industry } from '../../dataModel/types';
-import { isHuaweiModel, remapSelection, selKey, withGroupSelections } from '../../state/mainSelection';
+import { isHuaweiModel, remapMainsForScope, remapSelection, selKey, withGroupSelections } from '../../state/mainSelection';
 import { groupNodesByModel, syncGroupSpecs, useSpecSync } from '../../state/specSync';
 import { color, font, formatPrice, radius, selectAccent, selectAccentFaint, selectSoft, selectSoftFaint, selectSoftInk } from '../../theme/tokens';
 import TemplateRow from './TemplateRow';
 import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, configTextOf, defaultColorSkuIds, modelNameOf, referencePriceOf, type ModelNode } from '../ProductCascader/tree';
-import { ColorChip, colorLabelOf, EDITABLE_BORDER, POPOVER_Z, useTopEscClose, useTreeData } from './pickerBits';
+import { ColorChip, colorLabelOf, EDITABLE_BORDER, ESC_SELF_ATTR, POPOVER_Z, useTopEscClose, useTreeData } from './pickerBits';
 import { G } from './pickerGeometry';
 import { columnsOf } from '../../chart/PriceTrend/columnsModel';
 import type { DisplayBasis } from './DisplayBasisSwitch';
@@ -408,8 +408,12 @@ export interface SplitBannerState {
   afterSig: string;
 }
 
+const selFullSig = (s: ProductSelection): string => `${selKey(s)}@${[...s.skuIds].sort().join(',')}`;
+
 export function mainsListSig(mains: readonly MainProduct[]): string {
-  return mains.map((c) => `${c.id}:${c.label ?? ''}:${c.main ? selKey(c.main) : ''}:${c.compares.map(selKey).join(',')}`).join('|');
+  return mains
+    .map((c) => `${c.id}:${c.auto ? '1' : '0'}:${c.label ?? ''}:${c.main ? selFullSig(c.main) : ''}:${c.compares.map(selFullSig).join(',')}`)
+    .join('|');
 }
 
 export default function GroupCardList({
@@ -504,19 +508,22 @@ export default function GroupCardList({
     const idx = currentMains.findIndex((c) => c.id === card.id);
     if (idx < 0) return;
     const prevSnapshot = currentMains;
-    const next = [...currentMains.slice(0, idx), ...groups, ...currentMains.slice(idx + 1)];
+    const rawNext = [...currentMains.slice(0, idx), ...groups, ...currentMains.slice(idx + 1)];
+    const next = remapMainsForScope(rawNext, state.countryCode, state.industry, state.platform) ?? rawNext;
+    const groupIdSet = new Set(groups.map((g) => g.id));
+    const surviving = next.filter((c) => groupIdSet.has(c.id));
     const afterSig = mainsListSig(next);
-    const ungroupedCard = groups.find((g) => g.label === '未分组');
+    const ungroupedCard = surviving.find((g) => g.label === '未分组');
     const ungroupedItems = ungroupedCard ? (ungroupedCard.main ? 1 : 0) + ungroupedCard.compares.length : 0;
-    const benchGroups = ungroupedCard ? groups.length - 1 : groups.length;
+    const benchGroups = ungroupedCard ? surviving.length - 1 : surviving.length;
     setSplitConfirmId(null);
     onDismissExternalSplitBanner?.();
     setSplitBanner({
-      totalGroups: groups.length,
+      totalGroups: surviving.length,
       benchGroups,
       ungroupedItems,
       mergedMains: prevSnapshot,
-      splitCardIds: groups.map((g) => g.id),
+      splitCardIds: surviving.map((g) => g.id),
       afterSig,
     });
     applyMains(next);
@@ -638,6 +645,7 @@ export default function GroupCardList({
                   <input
                     type="text"
                     data-testid="group-rename-input"
+                    {...{ [ESC_SELF_ATTR]: '1' }}
                     aria-label="编辑产品组名称"
                     value={editingText}
                     maxLength={32}
@@ -647,6 +655,7 @@ export default function GroupCardList({
                     onBlur={() => commitRename(card, editingText)}
                     onKeyDown={(e) => {
                       e.stopPropagation();
+                      e.nativeEvent.stopPropagation();
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         commitRename(card, editingText);

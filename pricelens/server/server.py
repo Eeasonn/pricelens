@@ -51,6 +51,7 @@ import base64
 import csv
 import io
 import json
+import math
 import os
 import re
 import socket
@@ -121,7 +122,37 @@ APP_MODE = _normalize_app_mode(os.environ.get("PRICLENS_APP_MODE"))
 DASHBOARD_DATA_DIR = (os.environ.get("PRICLENS_DASHBOARD_DATA_DIR") or "").strip()
 WEB_DIR = _default_web_dir(APP_MODE)
 DATA_DIR = os.environ.get("PRICLENS_DATA_DIR") or os.path.join(HERE, "data")
-MAX_UPLOAD = 64 * 1024 * 1024          # 导入接口的请求体上限（文件字节；可通过 PRICLENS_MAX_UPLOAD_MB 调整）
+DEFAULT_MAX_UPLOAD_MB = 64
+MIN_MAX_UPLOAD_MB = 16
+MAX_MAX_UPLOAD_MB = 1024
+
+
+def _parse_max_upload_bytes(raw=None):
+    if raw is None:
+        raw = os.environ.get("PRICLENS_MAX_UPLOAD_MB") or os.environ.get("PRICELENS_MAX_UPLOAD_MB")
+    s = str(raw or "").strip()
+    if not s:
+        return DEFAULT_MAX_UPLOAD_MB * 1024 * 1024
+    try:
+        val = float(s)
+        if not math.isfinite(val):
+            return DEFAULT_MAX_UPLOAD_MB * 1024 * 1024
+        mb = int(val)
+    except (ValueError, TypeError, OverflowError):
+        return DEFAULT_MAX_UPLOAD_MB * 1024 * 1024
+    mb = max(MIN_MAX_UPLOAD_MB, min(MAX_MAX_UPLOAD_MB, mb))
+    return mb * 1024 * 1024
+
+
+MAX_UPLOAD = _parse_max_upload_bytes() # 导入接口的请求体上限（文件字节；可通过 PRICLENS_MAX_UPLOAD_MB 调整，范围 16..1024 MB）
+
+
+def max_upload_bytes():
+    """读取当前上传上限：优先进程环境变量 PRICLENS_MAX_UPLOAD_MB（16..1024 MB）；未设时回退模块级 MAX_UPLOAD。"""
+    env_raw = os.environ.get("PRICLENS_MAX_UPLOAD_MB") or os.environ.get("PRICELENS_MAX_UPLOAD_MB")
+    if env_raw is not None and str(env_raw).strip():
+        return _parse_max_upload_bytes(env_raw)
+    return MAX_UPLOAD
 MAX_JSON_BODY = 8 * 1024 * 1024        # 其它 JSON 接口的上限（整批保存几百行也够；导入接口单独放宽）
 MAX_DRAIN_BYTES = 128 * 1024 * 1024    # 请求被拒时最多替对端读掉多少请求体
 DRAIN_DEADLINE_SEC = 10                # ……以及最多读多久
@@ -296,9 +327,16 @@ def _if_match_version(headers):
     return raw.strip() or None
 
 
+def _attachment_header(utf8_name, ascii_fallback):
+    safe_ascii = re.sub(r"[^A-Za-z0-9._-]", "_", str(ascii_fallback or "download")).strip("._") or "download"
+    return f'attachment; filename="{safe_ascii}"; filename*=UTF-8\'\'{quote(str(utf8_name or safe_ascii))}'
+
+
 def _is_https_request(headers):
     if os.environ.get("PRICLENS_COOKIE_SECURE") == "1":
         return True
+    if os.environ.get("PRICLENS_TRUST_PROXY") != "1":
+        return False
     proto = (headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
     return proto == "https"
 
@@ -398,12 +436,50 @@ ADJ_DETAIL_RE = re.compile(r"^/api/price-adjudication/([0-9a-f]+)$")
 USER_PATH_RE = re.compile(r"^/api/users/([^/]+)(?:/(delete))?$")
 IMPORT_BATCH_DISMISS_RE = re.compile(r"^/api/import-review-batches/([^/]+)/dismiss$")
 
-_DASHBOARD_VIEWER_PATHS = (
+_DASHBOARD_VIEWER_PATHS = frozenset((
     "/api/pack",
     "/api/auth/change-password",
     "/api/analytics/event",
     "/api/server-info",
-)
+))
+_ADMIN_ONLY_EXACT_PATHS = frozenset((
+    "/api/analytics/summary",
+    "/api/analytics/export",
+    "/api/users",
+    "/api/backups",
+))
+_ADMIN_ONLY_PATTERNS = (BACKUP_RE, USER_PATH_RE)
+_DATA_MAINT_EXACT_PATHS = frozenset((
+    "/api/tables",
+    "/api/data-health",
+    "/api/rejects/download",
+    "/api/unresolved/cleanup",
+    "/api/clean-check",
+    "/api/clean-check/config",
+    "/api/clean-check/batch-ignore",
+    "/api/clean-check/log",
+    "/api/price-adjudication",
+    "/api/price-adjudication/smooth-preview",
+    "/api/price-adjudication/batch-switch-normal",
+    "/api/price-adjudication/batch-adopt",
+    "/api/price/detect-format",
+    "/api/price/raw-commit-status",
+    "/api/price/commit-raw",
+    "/api/links/sync",
+    "/api/import-review-batches",
+    "/api/publish/status",
+    "/api/publish/dashboard",
+    "/api/publish/export-bundle",
+))
+_DATA_MAINT_PATTERNS = (TABLE_PATH_RE, CLEAN_RE, ADJ_DETAIL_RE, IMPORT_BATCH_DISMISS_RE)
+
+
+def _is_admin_only_path(path):
+    return path in _ADMIN_ONLY_EXACT_PATHS or any(p.match(path) is not None for p in _ADMIN_ONLY_PATTERNS)
+
+
+def _is_data_maint_path(path):
+    return path in _DATA_MAINT_EXACT_PATHS or any(p.match(path) is not None for p in _DATA_MAINT_PATTERNS)
 
 
 def _is_known_protected_path(path, app_mode="full"):
@@ -411,37 +487,7 @@ def _is_known_protected_path(path, app_mode="full"):
         return True
     if _normalize_app_mode(app_mode) == "dashboard":
         return False
-    return (
-        path in (
-            "/api/analytics/summary",
-            "/api/analytics/export",
-            "/api/users",
-            "/api/tables",
-            "/api/backups",
-            "/api/clean-check",
-            "/api/clean-check/config",
-            "/api/clean-check/batch-ignore",
-            "/api/clean-check/log",
-            "/api/price-adjudication",
-            "/api/price-adjudication/smooth-preview",
-            "/api/price-adjudication/batch-switch-normal",
-            "/api/price-adjudication/batch-adopt",
-            "/api/price/detect-format",
-            "/api/price/raw-commit-status",
-            "/api/price/commit-raw",
-            "/api/links/sync",
-            "/api/import-review-batches",
-            "/api/publish/status",
-            "/api/publish/dashboard",
-            "/api/publish/export-bundle",
-        )
-        or TABLE_PATH_RE.match(path) is not None
-        or BACKUP_RE.match(path) is not None
-        or CLEAN_RE.match(path) is not None
-        or ADJ_DETAIL_RE.match(path) is not None
-        or USER_PATH_RE.match(path) is not None
-        or IMPORT_BATCH_DISMISS_RE.match(path) is not None
-    )
+    return _is_admin_only_path(path) or _is_data_maint_path(path)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -654,7 +700,10 @@ class Handler(BaseHTTPRequestHandler):
             self._read_body()
             if App.app_mode == "datatool":
                 return self._send_json({"error": "数据配置与处理工具仅限管理员账号登录"}, 403)
-            token, info = App.auth.login_guest()
+            try:
+                token, info = App.auth.login_guest(ip=self._client_ip())
+            except auth.AuthError as e:
+                return self._send_json({"error": e.message}, e.status)
             self._record_event("login_ok", user=info["user"], role=info["role"], detail="访客直接访问")
             return self._send_json(
                 info,
@@ -758,7 +807,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(info, headers=_etag_headers(info.get("tablesVersion")))
 
         # ---- 管理员专属接口：备份 / 账号 / 访问运营（仅 admin） ----
-        if path.startswith("/api/backups") or path.startswith("/api/users") or path.startswith("/api/analytics/"):
+        if _is_admin_only_path(path):
             if role != "admin":
                 return self._send_json({"error": "仅系统管理员可访问该功能"}, 403)
 
@@ -855,7 +904,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._record_event("export", user=op, role=role, page="config", section="analytics",
                                    detail=f"导出访问运营 CSV ({days}天)")
                 return self._send(200, body, "text/csv; charset=utf-8", {
-                    "Content-Disposition": f"attachment; filename=\"analytics.csv\"; filename*=UTF-8''{quote(name)}"})
+                    "Content-Disposition": _attachment_header(name, "analytics.csv")})
 
             return self._send_json({"error": f"未知 API：{method} {path}"}, 404)
 
@@ -864,7 +913,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"error": "访客账号无权访问数据管理功能"}, 403)
 
         if path == "/api/publish/status" and method == "GET":
-            return self._send_json(store.dashboard_publish_status())
+            out = store.dashboard_publish_status()
+            return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
         if path == "/api/publish/dashboard" and method == "POST":
             body = self._json_body()
             if body.get("targetDir") is not None:
@@ -872,8 +922,13 @@ class Handler(BaseHTTPRequestHandler):
             target = str(body.get("target") or "auto").strip().lower()
             if target not in ("auto", "mysql", "csv"):
                 return self._send_json({"error": "target 只能是 auto / mysql / csv"}, 400)
+            raw_flag = body.get("fromRaw")
             try:
-                out = store.publish_dashboard(target=target, operator=op, from_raw=body.get("fromRaw") is True)
+                out = store.publish_dashboard(
+                    target=target,
+                    operator=op,
+                    from_raw=(bool(raw_flag) if raw_flag is not None else None),
+                )
             except PublishForbiddenError as e:
                 return self._send_json({"error": str(e)}, 403)
             except ValueError as e:
@@ -887,7 +942,7 @@ class Handler(BaseHTTPRequestHandler):
                 section="publish",
                 detail=f"发布洁净看板（{out.get('targetKind')}，{manifest.get('dashboardPriceRows', 0)} 行）",
             )
-            return self._send_json(out)
+            return self._send_json(out, headers=_etag_headers(out.get("tablesVersion")))
         if path == "/api/publish/export-bundle" and method == "GET":
             try:
                 zbytes, fname, manifest = store.export_dashboard_zip(operator=op)
@@ -905,7 +960,7 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 zbytes,
                 "application/zip",
-                {"Content-Disposition": f"attachment; filename=\"dashboard-data.zip\"; filename*=UTF-8''{quote(fname)}"},
+                {"Content-Disposition": _attachment_header(fname, "dashboard-data.zip")},
             )
 
         if path == "/api/tables" and method == "GET":
@@ -913,7 +968,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"tables": tables_meta, "meta": pack_meta, "tablesVersion": ver}, headers=_etag_headers(ver))
         if path == "/api/price/detect-format" and method == "POST":
             try:
-                raw_bytes = self._read_body(MAX_UPLOAD)
+                raw_bytes = self._read_body(max_upload_bytes())
                 info = store.detect_price_upload_format(raw_bytes)
                 return self._send_json(info)
             except BodyError:
@@ -1025,10 +1080,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._record_event("export", user=op, role=role, page="config",
                                    detail=f"导出 {table}.{ext}（{len(rows)} 行）")
                 return self._send(200, body, ctype, {
-                    "Content-Disposition": f"attachment; filename=\"table.{ext}\"; filename*=UTF-8''{quote(name)}"})
+                    "Content-Disposition": _attachment_header(name, f"table.{ext}")})
             if action == "import" and method == "POST":
                 try:
-                    rows = store.parse_upload(table, self._read_body(MAX_UPLOAD))
+                    rows = store.parse_upload(table, self._read_body(max_upload_bytes()))
                 except BodyError:
                     raise  # 超限 / 读不了不是「文件有问题」：交给 _guarded 按请求体自己的状态码回（413 等）
                 except entity_check.RawFullTableDetected as e:
@@ -1101,8 +1156,9 @@ class Handler(BaseHTTPRequestHandler):
             row_ids = body.get("rowIds")
             if row_ids is not None and not isinstance(row_ids, list):
                 return self._send_json({"error": "rowIds 必须是数组"}, 400)
+            expected_v = _if_match_version(self.headers) or body.get("expectedVersion")
             return self._write(
-                lambda: store.cleanup_unresolved(tbl, row_ids=row_ids, operator=op),
+                lambda: store.cleanup_unresolved(tbl, row_ids=row_ids, operator=op, expected_version=expected_v),
                 reject_status=409,
                 on_ok=lambda out: self._record_event(
                     "write", user=op, role=role, page="config",
@@ -1165,7 +1221,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/price-adjudication/batch-adopt" and method == "POST":
             body = self._json_body()
             group_ids = body.get("groupIds")
-            strategy = str(body.get("strategy") or "normal_first").strip()
+            strategy = str(body.get("strategy") or "smooth_coherent").strip()
             if not isinstance(group_ids, list):
                 return self._send_json({"error": "groupIds 必须是数组"}, 400)
             return self._write(
@@ -1371,6 +1427,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def _parse_args(argv):
+    global MAX_UPLOAD
     # 先预扫 --env-file，使配置优先级严格满足：CLI 显式参数 > 进程环境变量 > env-file > 默认值
     env_file = None
     i = 0
@@ -1384,6 +1441,7 @@ def _parse_args(argv):
         i += 1
     if env_file:
         load_env_file(env_file, override=False)
+    MAX_UPLOAD = _parse_max_upload_bytes()
 
     host = (os.environ.get("PRICLENS_HOST") or os.environ.get("PRICELENS_HOST") or "127.0.0.1").strip() or "127.0.0.1"
     port = int((os.environ.get("PRICLENS_PORT") or os.environ.get("PRICELENS_PORT") or "8321").strip())
@@ -1548,66 +1606,68 @@ def main():
     global DATA_DIR
     host, port, rebuild, also_publish, db_url, _env_file, app_mode, dashboard_data_dir, web_dir = _parse_args(sys.argv[1:])
     DATA_DIR = os.environ.get("PRICLENS_DATA_DIR") or os.environ.get("PRICELENS_DATA_DIR") or os.path.join(HERE, "data")
-    if not rebuild:
-        try:
-            acquire_pid_lock(DATA_DIR, port, app_mode=app_mode)
-        except RuntimeError as e:
-            print(f"[pricelens-server] {e}")
-            print(f"[pricelens-server] 请勿重复启动：直接访问 http://127.0.0.1:{port} ，或先关闭旧窗口后再重启。")
-            sys.exit(1)
+    pid_acquired = False
     try:
-        App.init(
-            DATA_DIR,
-            host=host,
-            port=port,
-            db_url=db_url,
-            app_mode=app_mode,
-            dashboard_data_dir=dashboard_data_dir,
-            web_dir=web_dir,
-        )
-    except SchemaMismatchError as e:
-        print(f"[pricelens-server] ERROR: {e}", file=sys.stderr)
-        sys.exit(2)
-    if rebuild:
-        if App.store.pack is None:
-            print("[pricelens-server] 没有可打包的数据（dashboard 模式请检查 看板价格表，工作模式请检查 价格主表）")
-            sys.exit(2)
-        App.store.write_latest_pack()
-        meta = App.store.pack["meta"]
-        print("[pricelens-server] 打包完成 mode=%s tablesVersion=%s 事实行=%s SKU=%s 有效销量行=%s 拒收行=%s 整组失效=%s" % (
-            App.app_mode,
-            meta["tablesVersion"],
-            meta["factRows"],
-            len(App.store.pack["dims"]["product"]),
-            meta.get("salesCount", len(App.store.pack["sales"])),
-            len(App.store.last_rejects or ()),
-            meta.get("droppedEmptyGroups", 0),
-        ))
-        if App.store.last_rejects:
-            print("[pricelens-server] 校验拒收摘要：共 %d 行被排除出包（明细：%s）" % (
-                len(App.store.last_rejects),
-                App.store.last_rejects_file or "见管理台数据质量面板",
-            ))
-        if also_publish and App.app_mode != "dashboard":
+        if not rebuild:
             try:
-                pub_out = App.store.publish_dashboard(operator="rebuild")
-            except Exception as e:  # noqa: BLE001
-                print(f"[pricelens-server] ERROR: 看板发布或一致性自检失败：{e}", file=sys.stderr)
-                sys.exit(3)
-            man = pub_out.get("manifest") or {}
-            print("[pricelens-server] 已同步更新看板发布层：%s（来源=%s，工作行=%s → 看板行=%s，折叠=%s，采信=%s，有效销量=%s，整组失效=%s，version=%s）" % (
-                pub_out.get("targetLabel"),
-                man.get("dashboardPriceSource", ""),
-                man.get("workPriceRows", 0),
-                man.get("dashboardPriceRows", 0),
-                man.get("collapsedVersions", 0),
-                man.get("trustedUsedCount", 0),
-                man.get("effectiveSalesRows", 0),
-                man.get("droppedEmptyGroups", 0),
-                man.get("publishVersion", ""),
+                acquire_pid_lock(DATA_DIR, port, app_mode=app_mode)
+                pid_acquired = True
+            except RuntimeError as e:
+                print(f"[pricelens-server] {e}")
+                print(f"[pricelens-server] 请勿重复启动：直接访问 http://127.0.0.1:{port} ，或先关闭旧窗口后再重启。")
+                sys.exit(1)
+        try:
+            App.init(
+                DATA_DIR,
+                host=host,
+                port=port,
+                db_url=db_url,
+                app_mode=app_mode,
+                dashboard_data_dir=dashboard_data_dir,
+                web_dir=web_dir,
+            )
+        except SchemaMismatchError as e:
+            print(f"[pricelens-server] ERROR: {e}", file=sys.stderr)
+            sys.exit(2)
+        if rebuild:
+            if App.store.pack is None:
+                print("[pricelens-server] 没有可打包的数据（dashboard 模式请检查 看板价格表，工作模式请检查 价格主表）")
+                sys.exit(2)
+            App.store.write_latest_pack()
+            meta = App.store.pack["meta"]
+            print("[pricelens-server] 打包完成 mode=%s tablesVersion=%s 事实行=%s SKU=%s 有效销量行=%s 拒收行=%s 整组失效=%s" % (
+                App.app_mode,
+                meta["tablesVersion"],
+                meta["factRows"],
+                len(App.store.pack["dims"]["product"]),
+                meta.get("salesCount", len(App.store.pack["sales"])),
+                len(App.store.last_rejects or ()),
+                meta.get("droppedEmptyGroups", 0),
             ))
-        return
-    try:
+            if App.store.last_rejects:
+                print("[pricelens-server] 校验拒收摘要：共 %d 行被排除出包（明细：%s）" % (
+                    len(App.store.last_rejects),
+                    App.store.last_rejects_file or "见管理台数据质量面板",
+                ))
+            if also_publish and App.app_mode != "dashboard":
+                try:
+                    pub_out = App.store.publish_dashboard(operator="rebuild")
+                except Exception as e:  # noqa: BLE001
+                    print(f"[pricelens-server] ERROR: 看板发布或一致性自检失败：{e}", file=sys.stderr)
+                    sys.exit(3)
+                man = pub_out.get("manifest") or {}
+                print("[pricelens-server] 已同步更新看板发布层：%s（来源=%s，工作行=%s → 看板行=%s，折叠=%s，采信=%s，有效销量=%s，整组失效=%s，version=%s）" % (
+                    pub_out.get("targetLabel"),
+                    man.get("dashboardPriceSource", ""),
+                    man.get("workPriceRows", 0),
+                    man.get("dashboardPriceRows", 0),
+                    man.get("collapsedVersions", 0),
+                    man.get("trustedUsedCount", 0),
+                    man.get("effectiveSalesRows", 0),
+                    man.get("droppedEmptyGroups", 0),
+                    man.get("publishVersion", ""),
+                ))
+            return
         httpd = _make_server((host, port))
         print(f"[pricelens-server] 运行模式：{App.app_mode}")
         print(f"[pricelens-server] 本机访问：http://127.0.0.1:{port}  (http://localhost:{port})")
@@ -1641,13 +1701,14 @@ def main():
             for uname, role_name, pwd in App.auth.generated_passwords:
                 print(f"[pricelens-server]   · {uname} ({role_name}): {pwd}")
         if App.lan_mode:
-            print("[pricelens-server] 安全：已启用 --lan 严格模式（/api/pack 需登录；写接口严格同源 + JSON）。局域网分发建议前置 HTTPS 代理（X-Forwarded-Proto: https 或 PRICLENS_COOKIE_SECURE=1）")
+            print("[pricelens-server] 安全：已启用 --lan 严格模式（/api/pack 需登录；写接口严格同源 + JSON）。局域网分发建议前置 HTTPS 代理（PRICLENS_TRUST_PROXY=1 + X-Forwarded-Proto: https 或 PRICLENS_COOKIE_SECURE=1）")
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
             print("\n[pricelens-server] 已停止")
     finally:
-        release_pid_lock(DATA_DIR, app_mode=app_mode)
+        if pid_acquired:
+            release_pid_lock(DATA_DIR, app_mode=app_mode)
 
 
 if __name__ == "__main__":

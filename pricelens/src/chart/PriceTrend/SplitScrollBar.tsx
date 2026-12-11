@@ -14,10 +14,13 @@ export default function SplitScrollBar({
   trackRef,
   ariaLabel = '面板轨道横向滑动块',
   title = '拖动滑块、点击轨道或使用左右方向键查看更多面板',
+  contentKey,
 }: {
   trackRef: RefObject<HTMLDivElement | null>;
   ariaLabel?: string;
   title?: string;
+  /** 轨道内卡片集合/数量变化时的轻量签名，用于刷新监听而无需每帧无依赖重测 */
+  contentKey?: string | number;
 }) {
   const barRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ pointerId: number; startX: number; startLeft: number } | null>(null);
@@ -37,8 +40,7 @@ export default function SplitScrollBar({
     });
   };
 
-  // 监听三件套与 PillRowScroller 同款：scroll/resize 事件 + 字体就绪/短延迟补测
-  // + 每渲染自校（IAB 里 ResizeObserver 可能不派发，见 antd-ui-playwright-gotchas）
+  // 监听 scroll / resize / ResizeObserver / MutationObserver / 字体就绪（不再使用无依赖 useEffect 每渲染强迫回流）
   useEffect(() => {
     sync();
     const el = trackRef.current;
@@ -46,21 +48,28 @@ export default function SplitScrollBar({
     el.addEventListener('scroll', sync, { passive: true });
     window.addEventListener('resize', sync);
     document.fonts?.ready?.then(sync).catch(() => {});
-    const t = window.setTimeout(sync, 350);
+    const t = window.setTimeout(sync, 250);
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
     ro?.observe(el);
-    if (el.firstElementChild) ro?.observe(el.firstElementChild);
+    for (let i = 0; i < el.children.length; i += 1) ro?.observe(el.children[i]);
+    const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => {
+      if (ro) {
+        ro.disconnect();
+        ro.observe(el);
+        for (let i = 0; i < el.children.length; i += 1) ro.observe(el.children[i]);
+      }
+      sync();
+    });
+    mo?.observe(el, { childList: true });
     return () => {
       el.removeEventListener('scroll', sync);
       window.removeEventListener('resize', sync);
       window.clearTimeout(t);
       ro?.disconnect();
+      mo?.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  useEffect(() => {
-    sync();
-  });
+  }, [contentKey]);
 
   if (st.ratio >= 0.999) return null; // 放得下就不出现
   const thumbW = Math.max(10, st.ratio * 100);

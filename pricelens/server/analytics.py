@@ -23,7 +23,6 @@ MAX_LINES = 50_000
 KEEP_LINES = 40_000
 
 PAGE_LABELS = {
-    'overview': '国家总览',
     'dashboard': '价格走势',
     'config': '数据管理',
     'config:tree': '产品覆盖',
@@ -32,7 +31,6 @@ PAGE_LABELS = {
     'config:promo': '大促档期',
     'config:brands': '对比品牌顺序',
     'config:price': '价格明细',
-    'config:cleaner': '全量表清洗工具',
     'config:defaults': '国家产业默认呈现',
     'config:master': '国家与基础表',
     'config:backups': '备份恢复',
@@ -97,6 +95,7 @@ class Analytics:
         self.lock = threading.Lock()
         self.now = now or datetime.now
         self._line_count = self._count_lines()
+        self._writes_since_count = 0
 
     def _count_lines(self):
         return self.storage.count_analytics_events()
@@ -122,7 +121,11 @@ class Analytics:
         }
         with self.lock:
             self.storage.append_analytics_event(row, max_lines=MAX_LINES, keep_lines=KEEP_LINES)
-            self._line_count = self.storage.count_analytics_events()
+            self._writes_since_count += 1
+            self._line_count += 1
+            if MAX_LINES <= 500 or self._writes_since_count >= 200 or self._line_count > MAX_LINES:
+                self._writes_since_count = 0
+                self._line_count = self.storage.count_analytics_events()
         return row
 
     def _read_events(self):

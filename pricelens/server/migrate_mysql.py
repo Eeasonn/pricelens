@@ -163,14 +163,12 @@ def cmd_csv_to_mysql(args):
             rows = S.normalize_table_row_ids(t, rows)
             src_tables[t] = rows
             staged[t] = (cols, rows)
-        if os.path.exists(T.table_path(args.data_dir, T.DASHBOARD_PRICE_TABLE)):
+        has_explicit_work_dash = os.path.exists(T.table_path(args.data_dir, T.DASHBOARD_PRICE_TABLE))
+        if has_explicit_work_dash:
             d_cols, d_rows = csv_store.load_table(T.DASHBOARD_PRICE_TABLE)
             d_rows = S.normalize_table_row_ids(T.DASHBOARD_PRICE_TABLE, d_rows)
             src_tables[T.DASHBOARD_PRICE_TABLE] = d_rows
             staged[T.DASHBOARD_PRICE_TABLE] = (d_cols, d_rows)
-        elif os.path.exists(T.table_path(os.path.join(args.data_dir, 'dashboard'), T.DASHBOARD_PRICE_TABLE)):
-            _, d_rows = S.CsvStorage(os.path.join(args.data_dir, 'dashboard')).load_table(T.DASHBOARD_PRICE_TABLE)
-            src_tables[T.DASHBOARD_PRICE_TABLE] = d_rows
         elif src_tables.get('价格主表'):
             d_rows, _ = pack_builder.pick_dashboard_price_rows(src_tables['价格主表'])
             src_tables[T.DASHBOARD_PRICE_TABLE] = d_rows
@@ -179,6 +177,8 @@ def cmd_csv_to_mysql(args):
 
         src_version = _tables_digest(src_tables)
         mysql.commit_tables(staged)
+        if not has_explicit_work_dash and args.force and hasattr(mysql, 'clear_work_dashboard_price'):
+            mysql.clear_work_dashboard_price()
 
         runtime_notes = []
         if not args.no_runtime:
@@ -236,9 +236,14 @@ def cmd_csv_to_mysql(args):
             if src_n != dst_n:
                 mismatches.append(f'{t}: CSV={src_n} vs MySQL={dst_n}')
             counts_summary.append(f'{t}={dst_n}')
-        _, dst_dash_rows = mysql.load_table(T.DASHBOARD_PRICE_TABLE)
-        if not dst_dash_rows and mysql.load_dashboard_publish_meta() is None and dst_tables.get('价格主表'):
+        if has_explicit_work_dash:
+            _, dst_dash_rows = mysql.load_table(T.DASHBOARD_PRICE_TABLE)
+            if len(dst_dash_rows) != len(src_tables[T.DASHBOARD_PRICE_TABLE]):
+                mismatches.append(f'{T.DASHBOARD_PRICE_TABLE}: CSV={len(src_tables[T.DASHBOARD_PRICE_TABLE])} vs MySQL={len(dst_dash_rows)}')
+        elif dst_tables.get('价格主表'):
             dst_dash_rows, _ = pack_builder.pick_dashboard_price_rows(dst_tables['价格主表'])
+        else:
+            dst_dash_rows = []
         dst_tables[T.DASHBOARD_PRICE_TABLE] = dst_dash_rows
         dst_version = _tables_digest(dst_tables)
         if mismatches:
@@ -253,7 +258,13 @@ def cmd_csv_to_mysql(args):
             print(f'[csv-to-mysql] 运行态：{", ".join(runtime_notes)}')
         print(f'[csv-to-mysql] 核对通过：tablesVersion={dst_version}')
         if getattr(args, 'also_publish', False):
-            manifest, _ = dashboard_publish.publish_to_mysql(src_tables, mysql, operator='csv-to-mysql')
+            manifest, _ = dashboard_publish.publish_to_mysql(
+                src_tables,
+                mysql,
+                operator='csv-to-mysql',
+                from_raw=(not has_explicit_work_dash),
+                dashboard_source=('direct-maintained' if has_explicit_work_dash else 'from-raw'),
+            )
             print(
                 f'[csv-to-mysql] 已同步发布洁净看板表：工作底表 {manifest["workPriceRows"]:,} 行 → 看板 {manifest["dashboardPriceRows"]:,} 行'
                 f'（收口 {manifest["collapsedVersions"]:,} 条多版本，publishVersion={manifest["publishVersion"]}）'
@@ -293,8 +304,17 @@ def cmd_mysql_to_csv(args):
             src_tables[t] = rows
             staged[t] = (cols, rows)
 
+        has_work_dash = bool(getattr(mysql, 'has_work_dashboard_price', lambda: False)())
+        if has_work_dash:
+            d_cols, d_rows = mysql.load_table(T.DASHBOARD_PRICE_TABLE)
+            d_rows = S.normalize_table_row_ids(T.DASHBOARD_PRICE_TABLE, d_rows)
+            src_tables[T.DASHBOARD_PRICE_TABLE] = d_rows
+            staged[T.DASHBOARD_PRICE_TABLE] = (d_cols, d_rows)
+
         src_version = _tables_digest(src_tables)
         csv_store.commit_tables(staged)
+        if not has_work_dash and args.force:
+            T._unlink_quiet(T.table_path(args.data_dir, T.DASHBOARD_PRICE_TABLE))
 
         runtime_notes = []
         if not args.no_runtime:
@@ -344,6 +364,14 @@ def cmd_mysql_to_csv(args):
             if len(rows) != len(src_tables[t]):
                 raise RuntimeError(f'导出后行数不一致：{t} MySQL={len(src_tables[t])} vs CSV={len(rows)}')
             counts_summary.append(f'{t}={len(rows)}')
+        if has_work_dash:
+            _, d_dst_rows = csv_store.load_table(T.DASHBOARD_PRICE_TABLE)
+            dst_tables[T.DASHBOARD_PRICE_TABLE] = d_dst_rows
+            if len(d_dst_rows) != len(src_tables[T.DASHBOARD_PRICE_TABLE]):
+                raise RuntimeError(
+                    f'导出后行数不一致：{T.DASHBOARD_PRICE_TABLE} MySQL={len(src_tables[T.DASHBOARD_PRICE_TABLE])} vs CSV={len(d_dst_rows)}'
+                )
+            counts_summary.append(f'{T.DASHBOARD_PRICE_TABLE}={len(d_dst_rows)}')
         dst_version = _tables_digest(dst_tables)
         if src_version != dst_version:
             raise RuntimeError(f'导出后 tablesVersion 不一致：MySQL={src_version} vs CSV={dst_version}')
@@ -373,10 +401,15 @@ def cmd_status(args):
             total_rows += len(rows)
             sql_name = S.MYSQL_TABLE_MAP[t]['table']
             print(f'  {t:<12} ({sql_name:<24}) : {len(rows):>8,} 行')
-        _, dash_rows = mysql.load_table(T.DASHBOARD_PRICE_TABLE)
+        has_work_dash = bool(getattr(mysql, 'has_work_dashboard_price', lambda: False)())
         pub_meta = mysql.load_dashboard_publish_meta()
-        if not dash_rows and pub_meta is None and tbls.get('价格主表'):
+        if has_work_dash:
+            _, dash_rows = mysql.load_table(T.DASHBOARD_PRICE_TABLE)
+            print(f'  {T.DASHBOARD_PRICE_TABLE:<12} ({"pl_work_dashboard_price":<24}) : {len(dash_rows):>8,} 行 (直维工作表)')
+        elif tbls.get('价格主表'):
             dash_rows, _ = pack_builder.pick_dashboard_price_rows(tbls['价格主表'])
+        else:
+            dash_rows = []
         tbls[T.DASHBOARD_PRICE_TABLE] = dash_rows
         ver = _tables_digest(tbls)
         accts = len(mysql.load_accounts()) if mysql.has_accounts() else 0
@@ -402,9 +435,13 @@ def cmd_publish_dashboard(args):
     if getattr(args, 'env_file', None):
         S.load_env_file(args.env_file, override=False)
     from_csv = getattr(args, 'from_csv', None)
+    has_work_dash = False
     if from_csv:
         csv_store = S.CsvStorage(from_csv)
         work_tables = {t: csv_store.load_table(t)[1] for t in T.TABLES}
+        if os.path.exists(T.table_path(from_csv, T.DASHBOARD_PRICE_TABLE)):
+            work_tables[T.DASHBOARD_PRICE_TABLE] = csv_store.load_table(T.DASHBOARD_PRICE_TABLE)[1]
+            has_work_dash = True
     else:
         work_tables = None
 
@@ -417,7 +454,16 @@ def cmd_publish_dashboard(args):
             mysql.ensure_ready()
             if work_tables is None:
                 work_tables = {t: mysql.load_table(t)[1] for t in T.TABLES}
-            manifest, _ = dashboard_publish.publish_to_mysql(work_tables, mysql, operator=args.operator)
+                if bool(getattr(mysql, 'has_work_dashboard_price', lambda: False)()):
+                    work_tables[T.DASHBOARD_PRICE_TABLE] = mysql.load_table(T.DASHBOARD_PRICE_TABLE)[1]
+                    has_work_dash = True
+            manifest, _ = dashboard_publish.publish_to_mysql(
+                work_tables,
+                mysql,
+                operator=args.operator,
+                from_raw=(not has_work_dash),
+                dashboard_source=('direct-maintained' if has_work_dash else 'from-raw'),
+            )
             print(
                 f'[publish-dashboard] MySQL 洁净看板发布完成（{time.monotonic() - t0:.2f}s）→ {mysql.masked_url}\n'
                 f'  工作底表 {manifest["workPriceRows"]:,} 行 → 看板价格 {manifest["dashboardPriceRows"]:,} 行'
@@ -426,11 +472,21 @@ def cmd_publish_dashboard(args):
         finally:
             mysql.close()
     elif work_tables is None:
-        csv_store = S.CsvStorage(_default_data_dir())
+        d_dir = _default_data_dir()
+        csv_store = S.CsvStorage(d_dir)
         work_tables = {t: csv_store.load_table(t)[1] for t in T.TABLES}
+        if os.path.exists(T.table_path(d_dir, T.DASHBOARD_PRICE_TABLE)):
+            work_tables[T.DASHBOARD_PRICE_TABLE] = csv_store.load_table(T.DASHBOARD_PRICE_TABLE)[1]
+            has_work_dash = True
 
     if args.target_dir:
-        manifest, _ = dashboard_publish.publish_to_csv_dir(work_tables, args.target_dir, operator=args.operator)
+        manifest, _ = dashboard_publish.publish_to_csv_dir(
+            work_tables,
+            args.target_dir,
+            operator=args.operator,
+            from_raw=(not has_work_dash),
+            dashboard_source=('direct-maintained' if has_work_dash else 'from-raw'),
+        )
         print(
             f'[publish-dashboard] CSV 洁净看板目录发布完成 → {args.target_dir}\n'
             f'  工作底表 {manifest["workPriceRows"]:,} 行 → 看板价格 {manifest["dashboardPriceRows"]:,} 行'

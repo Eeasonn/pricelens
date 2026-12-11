@@ -628,6 +628,8 @@ export function buildLabelPlan(p: {
   labelMode?: 'detail' | 'compact';
   /** compact 时是否标最高/最低。缺省标出。量价常驻只留最新价。 */
   markExtremes?: boolean;
+  /** 精简标签在 ≥3 款有价产品且存在底部摘要卡时隐藏右缘最新周标签（最新看底卡）；未传时按有价可见系列 ≥3 兜底 */
+  hideLatestOnDense?: boolean;
   /** 名称带两行药丸元信息（2026-11-13 Eason 名称带改版）：传入 = zone 项携带
    *  nameText/brandWord/cfgText（行1 = 色点+[品牌词]+产品名、行2 = 配置 chip，
    *  chip 行计入避让盒）；缺省 = 单行药丸（原几何与字段，金测不受影响） */
@@ -651,6 +653,12 @@ export function buildLabelPlan(p: {
   const priceW = priceLabelW; // 第一百三十二轮：与 buildOption 右缘钳位同口径（提升为共享）
   // 多系列（超聚焦阈值）：最大/最小从必放降为候选——必放项只保留首/末/S/E
   const demoteExtremes = series.length > FOCUS_MODE_THRESHOLD;
+  const pricedSeriesCount = compact
+    ? series.reduce((cnt, s) => {
+        if (p.hiddenKeys?.has(s.key)) return cnt;
+        return cnt + (s.points.some((pt) => primaryPriceOf(pt, priceTypes) != null) ? 1 : 0);
+      }, 0)
+    : 0;
   for (const s of series) {
     const pts = s.points;
     const valIdx: number[] = [];
@@ -665,10 +673,12 @@ export function buildLabelPlan(p: {
       if ((primaryPriceOf(pts[i], priceTypes) ?? 0) < (primaryPriceOf(pts[minI], priceTypes) ?? 0)) minI = i;
     }
     // ---- 第一百一十四轮：精简标签（评审）——2026-12-11 Eason 拍板按产品数分层 ----
-    // 1–2 款保留最高/最低/最新；≥3 款自动改为只标极值（最新周由底卡承载，消除右缘数字叠压）。
+    // 1–2 款保留最高/最低/最新；≥3 款且有底卡时自动改为只标极值（最新周由底卡承载，消除右缘数字叠压）。
     if (compact) {
       const lastI = valIdx[valIdx.length - 1];
-      const hideLatestDense = series.length >= 3 && p.markExtremes !== false;
+      const hideLatestDense =
+        p.markExtremes !== false &&
+        (p.hideLatestOnDense !== undefined ? p.hideLatestOnDense : pricedSeriesCount >= 3);
       const allowed = new Set<number>(
         p.markExtremes === false
           ? [lastI]
@@ -1361,24 +1371,32 @@ export function offerLineItems(
   const ordered: OfferDetail[] = [offer.gift, offer.installment, offer.discount].filter(
     (d): d is OfferDetail => d != null,
   );
-  return ordered.map((d) => {
+  const out: { kind: OfferKind; label: string; text: string; detail: string; note?: string }[] = [];
+  for (const d of ordered) {
     if (d.kind === 'gift') {
       const isDefaultBundle = d.detail === BUNDLE_DEFAULT_DETAIL || d.headline === '组合销售';
-      return {
+      const detailText = (isDefaultBundle ? '是' : d.detail || d.headline || '是').trim();
+      const headText = (isDefaultBundle ? '是' : d.headline || d.detail || '是').trim();
+      out.push({
         kind: d.kind,
         label: '是否绑赠',
-        text: isDefaultBundle ? '是' : d.headline,
-        detail: isDefaultBundle ? '是' : d.detail,
+        text: headText,
+        detail: detailText,
         ...(isDefaultBundle ? { note: BUNDLE_DEFAULT_DETAIL } : undefined),
-      };
+      });
+      continue;
     }
-    return {
+    const detailText = (d.detail || '').trim();
+    const headText = (d.headline || '').trim();
+    if (!detailText && !headText) continue;
+    out.push({
       kind: d.kind,
       label: d.kind === 'installment' ? '分期' : '促销权益',
-      text: d.headline,
-      detail: d.detail,
-    };
-  });
+      text: headText || detailText,
+      detail: detailText || headText,
+    });
+  }
+  return out;
 }
 
 /** offer 徽章：同一系列「同档期+同权益组合」只标首周（窗口内；原按 title 去重的口径，

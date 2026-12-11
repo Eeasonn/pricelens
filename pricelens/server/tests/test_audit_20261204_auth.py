@@ -221,10 +221,12 @@ class AnalyticsAuditTest(unittest.TestCase):
         """F-45：page / section / country 只认名录里的值，其余丢弃——访问统计不再能被客户端自报的文本污染。"""
         countries = {'SA', 'DE'}
         self.assertEqual(AN.sanitize_event('dashboard', '', 'SA', countries), {'page': 'dashboard', 'section': '', 'country': 'SA'})
-        self.assertEqual(AN.sanitize_event('overview', 'price', 'sa', countries), {'page': 'overview', 'section': '', 'country': ''})
+        self.assertEqual(AN.sanitize_event('dashboard', 'price', 'sa', countries), {'page': 'dashboard', 'section': '', 'country': ''})
+        self.assertEqual(AN.sanitize_event('overview', 'price', 'SA', countries), {'page': '', 'section': '', 'country': 'SA'})
+        self.assertEqual(AN.sanitize_event('config', 'cleaner', '', countries), {'page': 'config', 'section': '', 'country': ''})
         self.assertEqual(AN.sanitize_event('evil', 'x', 'ZZ', countries), {'page': '', 'section': '', 'country': ''})
         self.assertEqual(AN.sanitize_event('', '', 'SA', countries), {'page': '', 'section': '', 'country': 'SA'})
-        self.assertEqual(AN.sanitize_event('overview', '', 'SA', None)['country'], '')  # 名录拿不到（没有数据）= 全部丢弃
+        self.assertEqual(AN.sanitize_event('dashboard', '', 'SA', None)['country'], '')  # 名录拿不到（没有数据）= 全部丢弃
         # 管理台：page 固定 config，section 必须是已知页签（与前端 ADMIN_SECTIONS 一致）
         self.assertEqual(AN.sanitize_event('config', 'price', '', countries), {'page': 'config', 'section': 'price', 'country': ''})
         self.assertEqual(AN.sanitize_event('config', 'master', '', countries)['section'], 'master')

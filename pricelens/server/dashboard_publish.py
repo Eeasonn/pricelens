@@ -169,7 +169,8 @@ def publish_to_csv_dir(
     pack_bytes = json.dumps(pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8')
     touched_set = set(touched_tables) if touched_tables is not None else None
-    if touched_set is not None and from_raw:
+    use_raw = manifest.get('dashboardPriceSource') == 'from-raw'
+    if touched_set is not None and use_raw:
         touched_set.add(DASHBOARD_PRICE_TABLE)
 
     staged_tmps = []

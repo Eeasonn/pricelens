@@ -22,6 +22,21 @@ const Ctx = createContext<PageCtx>({ page: 'dashboard', go: () => true });
 
 const PAGES: readonly Page[] = ['dashboard', 'config'];
 
+/** 仅数据管理台使用的 URL 参数：切回看板时统一清理，防止泄漏进看板或分享链接 */
+const CONFIG_ONLY_URL_PARAMS = {
+  s: null,
+  cc: null,
+  industry: null,
+  brand: null,
+  model: null,
+  platform: null,
+  week: null,
+  row: null,
+  openCandidates: null,
+  weekFrom: null,
+  weekTo: null,
+} as const;
+
 /** 页 id 收敛：本文件是页状态的唯一写入口（?p= 启动解析 + 全站一切 go() 调用，含
  *  Agent 面板跳转、页内按钮）。已下线三页的老分享链接（?p=forecast 等）与残留的
  *  运行期页 id（Agent 动作目标的 page 是字符串）一律静默落回价格走势（dashboard），
@@ -60,7 +75,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
     if (next !== page && leaveGuard && !leaveGuard()) return false;
     if (next !== page) {
       writeUrlPatch(
-        { p: next === 'dashboard' ? null : next, ...(next === 'dashboard' ? { s: null } : {}) },
+        { p: next === 'dashboard' ? null : next, ...(next === 'dashboard' ? CONFIG_ONLY_URL_PARAMS : {}) },
         { push: true },
       );
     }
@@ -70,7 +85,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
   };
 
   useEffect(() => {
-    writeUrlPatch({ p: page === 'dashboard' ? null : page, ...(page === 'dashboard' ? { s: null } : {}) });
+    writeUrlPatch({ p: page === 'dashboard' ? null : page, ...(page === 'dashboard' ? CONFIG_ONLY_URL_PARAMS : {}) });
     if (typeof window !== 'undefined') lastCommittedHrefRef.current = window.location.href;
   }, [page]);
 
