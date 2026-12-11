@@ -63,13 +63,29 @@ type Mode = 'tier' | 'product';
 /** 列表态面板最小宽（2026-12-10 Eason：不要自适应过窄，最小宽度放宽至 560px，窄视口兜底 100vw - 48） */
 const LIST_MIN_W = 560;
 /** 首次进入选品工作区时的「自动带出对标」图文轻提示已读键 */
-export const WS_AUTO_BENCH_TIP_KEY = 'LPL3.ui.wsAutoBenchTipV3';
+export const WS_AUTO_BENCH_TIP_KEY = 'LPL3.ui.wsAutoBenchTipV4';
 /** 精细化使用引导控制选品浮窗开关与子态的自定义事件 */
 export const PICKER_TOUR_CONTROL_EVENT = 'lpl:picker-tour-control';
+/** 选品浮窗向交互式使用引导同步实时状态（用于用户真点击后自动推进引导） */
+export const PICKER_TOUR_STATE_EVENT = 'lpl:picker-tour-state';
 
 export interface PickerTourControlDetail {
   open: boolean;
   view?: 'list' | 'ws';
+}
+
+export interface PickerTourStateDetail {
+  open: boolean;
+  view: 'list' | 'ws';
+  groupCount: number;
+  draftCount: number;
+  hasPendingChanges: boolean;
+  justApplied?: boolean;
+}
+
+function emitPickerTourState(detail: PickerTourStateDetail): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<PickerTourStateDetail>(PICKER_TOUR_STATE_EVENT, { detail }));
 }
 
 function isWsBenchTipSeen(): boolean {
@@ -225,10 +241,12 @@ export default function ProductPickerFlyout({
   const handleCommitClose = useCallback((): void => {
     closeReasonRef.current = 'commit';
     onOpenChange(false);
+    emitPickerTourState({ open: false, view: 'list', groupCount: 0, draftCount: 0, hasPendingChanges: false, justApplied: true });
   }, [onOpenChange]);
   const handleDiscardClose = useCallback((): void => {
     closeReasonRef.current = 'discard';
     onOpenChange(false);
+    emitPickerTourState({ open: false, view: 'list', groupCount: 0, draftCount: 0, hasPendingChanges: false, justApplied: false });
   }, [onOpenChange]);
 
   useEffect(() => {
@@ -258,8 +276,10 @@ export default function ProductPickerFlyout({
         else handleDiscardClose();
         return;
       }
-      tourRequestedViewRef.current = detail.view ?? 'list';
-      if (!open) onOpenChange(true);
+      if (!open) {
+        tourRequestedViewRef.current = detail.view ?? 'list';
+        onOpenChange(true);
+      }
     };
     window.addEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
     return () => window.removeEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
@@ -602,10 +622,12 @@ function AutoBenchTipBody({
   autoBench,
   firstTime = false,
   onDismiss,
+  onTurnOff,
 }: {
   autoBench: boolean;
   firstTime?: boolean;
   onDismiss?: () => void;
+  onTurnOff?: () => void;
 }) {
   const statusLabel = firstTime ? '已默认开启' : autoBench ? '已开启' : '已关闭';
   const checkIcon = (
@@ -752,7 +774,29 @@ function AutoBenchTipBody({
         <span>悬停行尾，单品微调带入或取消</span>
       </div>
       {firstTime && onDismiss && (
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 2 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 2 }}>
+          {onTurnOff && (
+            <button
+              type="button"
+              data-testid="ws-auto-bench-guide-turn-off"
+              onClick={onTurnOff}
+              className="lpl-pk-ghost"
+              style={{
+                height: 24,
+                padding: '0 9px',
+                borderRadius: radius.control,
+                border: `1px solid ${color.hairline}`,
+                background: color.canvas,
+                color: color.body,
+                font: 'inherit',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              关闭自动对标
+            </button>
+          )}
           <button
             type="button"
             data-testid="ws-auto-bench-guide-ok"
@@ -770,7 +814,7 @@ function AutoBenchTipBody({
               cursor: 'pointer',
             }}
           >
-            知道了
+            保持开启
           </button>
         </div>
       )}
@@ -885,7 +929,23 @@ export function PickerPanel({
     markWsBenchTipSeen();
     setBenchTipOpen(false);
   }, []);
+  const turnOffAndDismissBenchTip = useCallback((): void => {
+    setAutoBench(false);
+    markWsBenchTipSeen();
+    setBenchTipOpen(false);
+  }, [setAutoBench]);
   useTopEscClose(benchTipOpen, dismissBenchTip);
+
+  // 向交互式使用引导同步当前浮窗视图、组数与勾选数（用户真实点击时实时推进引导）
+  useEffect(() => {
+    emitPickerTourState({
+      open: true,
+      view,
+      groupCount: stagedMains.length,
+      draftCount: count,
+      hasPendingChanges,
+    });
+  }, [view, stagedMains.length, count, hasPendingChanges]);
 
   // 首次进入工作区时自动展开一次「自动带出对标」轻量说明（若全局新手引导正打开则避让）
   useEffect(() => {
@@ -1037,6 +1097,7 @@ export function PickerPanel({
       syncTourView(targetView);
     }
     const onTourControl = (ev: Event): void => {
+      if (tourRequestedViewRef) tourRequestedViewRef.current = null;
       const detail = (ev as CustomEvent<PickerTourControlDetail>).detail;
       if (detail?.open && detail.view) syncTourView(detail.view);
     };
@@ -1598,6 +1659,7 @@ export function PickerPanel({
                 autoBench={autoBench}
                 firstTime={benchTipOpen}
                 onDismiss={benchTipOpen ? dismissBenchTip : undefined}
+                onTurnOff={benchTipOpen && autoBench ? turnOffAndDismissBenchTip : undefined}
               />
               <span
                 aria-hidden
@@ -1645,78 +1707,83 @@ export function PickerPanel({
         </span>
         <span style={{ flex: '1 1 8px' }} />
         <button type="button" data-testid="picker-clear" onClick={clearDraft} disabled={!count} className="lpl-pk-ghost" style={{ ...FOOTER_BTN, opacity: count ? 1 : 0.5, cursor: count ? 'pointer' : 'not-allowed' }}>清空</button>
-        {wsSplitGroups ? (
-          <>
+        {wsSplitGroups && (
+          <Popover
+            trigger="hover"
+            placement="topRight"
+            mouseEnterDelay={0.15}
+            zIndex={POPOVER_Z + 10}
+            getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body}
+            styles={{ body: { padding: '10px 12px', width: 296 } }}
+            content={(
+              <div data-testid="picker-split-preview" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>
+                  将按官方对标拆为 <span className="tnum" style={NUM}>{wsSplitGroups.length}</span> 个产品组
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
+                  {wsSplitGroups.map((g, idx) => {
+                    const items = groupItemsOf(g);
+                    const title = groupDisplayName(g);
+                    const sub = g.label === '未分组'
+                      ? items.map((s) => modelNameOf(s.modelId)).join('、')
+                      : g.compares.length > 0
+                        ? `对标：${g.compares.map((s) => modelNameOf(s.modelId)).join('、')}`
+                        : '暂无已选对标竞品';
+                    return (
+                      <div
+                        key={g.id || idx}
+                        style={{
+                          padding: '5px 8px',
+                          borderRadius: radius.control,
+                          border: `1px solid ${color.hairline}`,
+                          background: g.label === '未分组' ? color.canvasSoft : color.canvas,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>{title}</span>
+                          <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0 }}>{items.length} 款</span>
+                        </div>
+                        <div className="lpl-ellipsis" style={{ fontSize: 11, color: color.mute, marginTop: 1 }}>{sub}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div style={{ fontSize: 11, color: color.mute }}>写回产品组列表供确认或撤回，点击「应用」后生效到看板</div>
+              </div>
+            )}
+          >
             <button
               type="button"
-              data-testid="picker-apply"
-              onClick={apply}
-              className="lpl-pk-ghost"
-              style={FOOTER_BTN}
+              data-testid="picker-apply-split"
+              onClick={applySplitToList}
+              style={{
+                ...FOOTER_BTN,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                border: `1px solid ${selectAccent}`,
+                background: selectSoft,
+                color: selectSoftInk,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
             >
-              合并为 1 组
+              <PartitionOutlined aria-hidden style={{ fontSize: 11 }} />
+              <span>按我司对标拆为 {wsSplitGroups.length} 组</span>
             </button>
-            <Popover
-              trigger="hover"
-              placement="topRight"
-              mouseEnterDelay={0.15}
-              zIndex={POPOVER_Z + 10}
-              getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body}
-              styles={{ body: { padding: '10px 12px', width: 296 } }}
-              content={(
-                <div data-testid="picker-split-preview" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>
-                    将按官方对标拆为 <span className="tnum" style={NUM}>{wsSplitGroups.length}</span> 个产品组
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
-                    {wsSplitGroups.map((g, idx) => {
-                      const items = groupItemsOf(g);
-                      const title = groupDisplayName(g);
-                      const sub = g.label === '未分组'
-                        ? items.map((s) => modelNameOf(s.modelId)).join('、')
-                        : g.compares.length > 0
-                          ? `对标：${g.compares.map((s) => modelNameOf(s.modelId)).join('、')}`
-                          : '暂无已选对标竞品';
-                      return (
-                        <div
-                          key={g.id || idx}
-                          style={{
-                            padding: '5px 8px',
-                            borderRadius: radius.control,
-                            border: `1px solid ${color.hairline}`,
-                            background: g.label === '未分组' ? color.canvasSoft : color.canvas,
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                            <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>{title}</span>
-                            <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0 }}>{items.length} 款</span>
-                          </div>
-                          <div className="lpl-ellipsis" style={{ fontSize: 11, color: color.mute, marginTop: 1 }}>{sub}</div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div style={{ fontSize: 11, color: color.mute }}>写回产品组列表供确认或撤回，点击「应用」后生效到看板</div>
-                </div>
-              )}
-            >
-              <button
-                type="button"
-                data-testid="picker-apply-split"
-                onClick={applySplitToList}
-                className="lpl-pk-primary"
-                style={{ ...FOOTER_PRIMARY, display: 'inline-flex', alignItems: 'center', gap: 5 }}
-              >
-                <PartitionOutlined aria-hidden style={{ fontSize: 11 }} />
-                <span>按我司对标拆为 {wsSplitGroups.length} 组</span>
-              </button>
-            </Popover>
-          </>
-        ) : (
-          <button type="button" data-testid="picker-apply" onClick={apply} disabled={!draft.main} title={draft.main ? undefined : '先勾选至少 1 款产品'} className={draft.main ? 'lpl-pk-primary' : undefined} style={{ ...FOOTER_PRIMARY, opacity: draft.main ? 1 : 0.5, cursor: draft.main ? 'pointer' : 'not-allowed' }}>
-            {target === 'new' ? '添加产品组' : '应用产品组'}
-          </button>
+          </Popover>
         )}
+        <button
+          type="button"
+          data-testid="picker-apply"
+          onClick={apply}
+          disabled={!draft.main}
+          title={draft.main ? undefined : '先勾选至少 1 款产品'}
+          className={draft.main ? 'lpl-pk-primary' : undefined}
+          style={{ ...FOOTER_PRIMARY, opacity: draft.main ? 1 : 0.5, cursor: draft.main ? 'pointer' : 'not-allowed' }}
+        >
+          {target === 'new' ? '添加产品组' : '应用产品组'}
+        </button>
       </div>
     </>
   );

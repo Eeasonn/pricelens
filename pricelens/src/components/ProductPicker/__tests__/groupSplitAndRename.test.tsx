@@ -246,17 +246,19 @@ describe('产品组耳左侧顶栏：原地改名、按对标拆组、Escape 取
     const autoSwitch = within(footer).getByTestId('ws-auto-bench');
     expect(autoSwitch.getAttribute('aria-checked')).toBe('true');
 
-    // 首次进入工作区自动浮现「自动带出对标」简洁图文提示（已默认开启 + 示意图 + 行尾「对标」关系）
+    // 首次进入工作区自动浮现「自动带出对标」简洁图文提示（已默认开启 + 示意图 + 快捷「关闭自动对标」与「保持开启」）
     const benchGuide = await screen.findByTestId('ws-auto-bench-guide');
     expect(within(benchGuide).getByTestId('ws-auto-bench-schematic')).toBeTruthy();
     expect(benchGuide.textContent).toContain('已默认开启');
     expect(benchGuide.textContent).toContain('多选我司自动带竞品');
     expect(benchGuide.textContent).toContain('悬停行尾');
-    fireEvent.click(within(benchGuide).getByTestId('ws-auto-bench-guide-ok'));
-    await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
+    const turnOffBtn = within(benchGuide).getByTestId('ws-auto-bench-guide-turn-off');
+    expect(turnOffBtn.textContent).toContain('关闭自动对标');
+    expect(within(benchGuide).getByTestId('ws-auto-bench-guide-ok').textContent).toContain('保持开启');
 
-    // 2) 关闭自动带出对标后手动勾 1 款我司 → 仅 1 款；行尾「对标」按钮为简洁样式（无 + / ✓）
-    fireEvent.click(autoSwitch);
+    // 2) 直接在提示浮卡内点「关闭自动对标」→ 一键关闭自动对标并收起浮卡（自由选品迁移路径）
+    fireEvent.click(turnOffBtn);
+    await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
     expect(autoSwitch.getAttribute('aria-checked')).toBe('false');
 
     const col0 = within(board).getAllByTestId('tier-col')[0];
@@ -278,11 +280,14 @@ describe('产品组耳左侧顶栏：原地改名、按对标拆组、Escape 取
     expect(afterBackfill).toBeGreaterThan(1);
     expect(within(benchRows[0]).getByTestId('tier-row-bench-done').textContent).toBe('对标');
 
-    // 3) 再勾第 2 款我司（自动同步带出其对标）→ 底栏主推「按我司对标拆为 2 组」+ 次按钮「合并为 1 组」
+    // 3) 再勾第 2 款我司（自动同步带出其对标）→ 右下角永远常驻「添加产品组」，「按我司对标拆为 2 组」左移一格
     fireEvent.click(within(benchRows[1]).getByRole('checkbox'));
     const splitApplyBtn = await within(dialog).findByTestId('picker-apply-split');
     expect(splitApplyBtn.textContent).toContain('按我司对标拆为 2 组');
-    expect(within(dialog).getByTestId('picker-apply').textContent).toContain('合并为 1 组');
+    const addGroupBtn = within(dialog).getByTestId('picker-apply');
+    expect(addGroupBtn.textContent).toBe('添加产品组');
+    // 确认 DOM 顺序：拆组在左、添加产品组常驻最右下角
+    expect(splitApplyBtn.compareDocumentPosition(addGroupBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     // 4) 点击「按我司对标拆为 2 组」→ 回到产品组列表（不直接关闭、不直接写回看板），撤回条位于列表底栏中间槽
     fireEvent.click(splitApplyBtn);

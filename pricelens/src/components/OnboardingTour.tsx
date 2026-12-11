@@ -1,206 +1,78 @@
 // ============================================================
-// 首次登录精细化交互引导（2026-12-11 Eason）：
-// · 轻遮罩聚光灯分步导览（访客 7 步 / 管理员 8 步），深入选品浮窗内部（列表态 → 按档位工作区 → 底栏拆组）
-//   与主图工具行 / 画布手势 / 明细表细节交互，不再只停留在外框概览；
-// · 页头右上角「使用引导」pill 随时可重新触发（ONBOARDING_EVENT）；
-// · 严格对齐 DESIGN.md 视觉令牌：白卡 364px、1px hairline、墨色主 CTA、蓝色高亮框；
-// · 防打扰：若用户已点开选品浮窗/弹窗则不打断；导览结束/取消自动无损收起由导览展开的浮窗；
-//   支持 ←/→/Enter/Esc；缺失锚点自动降级或跳过。
+// 首次进入交互式使用引导（2026-12-11 Eason 重构）：
+// · 精简 4 步（访客）/ 5 步（管理员），去长篇说教，全程图示 + 1 句核心文案；
+// · 四块拼合「可穿透聚光灯」：高亮区域直接开放点击，用户真实点击产品入口 →
+//   + 添加产品组 → 勾选产品 → 添加产品组 → 应用，即可亲眼看到下方走势图实时生效，
+//   每一步完成自动推进（同时保留「下一步 / 跳过」兜底，绝不卡死）；
+// · 第 1 步即用直观示意图与实时组数对照建立核心心智：「1 个产品组 = 1 张走势图」；
+// · 页头右上角「使用引导」按钮随时可重新触发（ONBOARDING_EVENT）。
 // ============================================================
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseOutlined, CompassOutlined } from '@ant-design/icons';
 import { useAuthSession } from '../auth/session';
 import { canAccessAdmin } from '../access/role';
 import { hasAdminSurface, isDataToolOnly } from '../appSurface';
-import { PICKER_TOUR_CONTROL_EVENT, type PickerTourControlDetail } from './ProductPicker/ProductPickerModal';
-import { color, font, fontSize, motion, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../theme/tokens';
+import {
+  PICKER_TOUR_CONTROL_EVENT,
+  PICKER_TOUR_STATE_EVENT,
+  type PickerTourControlDetail,
+  type PickerTourStateDetail,
+} from './ProductPicker/ProductPickerModal';
+import { brandColor, color, font, fontSize, motion, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../theme/tokens';
 import { prefersReducedMotion } from '../theme/motion';
 
 export type OnboardingBucket = 'viewer' | 'admin';
 
 export const ONBOARDING_EVENT = 'lpl:open-onboarding';
-export const ONBOARDING_STORAGE_PREFIX = 'LPL3.ui.onboardingV1.';
+export const ONBOARDING_STORAGE_PREFIX = 'LPL3.ui.onboardingV2.';
 export const ONBOARDING_AUTO_DELAY_MS = 450;
 
 const OVERLAY_Z = 1700;
-const CARD_W = 368;
+const CARD_W = 340;
 const SPOT_PAD = 4;
-const VIEWPORT_MARGIN = 16;
+const VIEWPORT_MARGIN = 14;
+const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 
-interface TourDetailPoint {
-  lead: string;
-  body: string;
-}
+type StepId = 'concept-entry' | 'picker-list-map' | 'picker-ws-try' | 'chart-explore' | 'admin-publish';
 
 interface TourStepDef {
-  id: string;
+  id: StepId;
   selector: string;
   fallbackSelector?: string;
   pickerMode: 'closed' | 'list' | 'ws';
-  scrollBehavior: 'top' | 'reveal';
-  maxSpotHeight?: number;
-  title: string;
-  points: TourDetailPoint[];
-  hints: string[];
   adminOnly?: boolean;
 }
 
 const ALL_STEPS: readonly TourStepDef[] = [
   {
-    id: 'scope-bar',
-    selector: '[data-lpl-filter-bar]',
-    fallbackSelector: '[data-testid="product-picker-entry"]',
+    id: 'concept-entry',
+    selector: '[data-testid="product-picker-entry"]',
+    fallbackSelector: '[data-lpl-filter-bar]',
     pickerMode: 'closed',
-    scrollBehavior: 'top',
-    title: '同级筛选：国家、平台、币种与时间',
-    points: [
-      {
-        lead: '换国保品：',
-        body: '国家与产品互为同级筛选，切换国家会自动保留在新国有价的已选产品，并静默对齐新国默认平台。',
-      },
-      {
-        lead: '全局口径：',
-        body: '右侧可随时切换电商平台、USD / 本币与周 / 月 / 季粒度，并支持近 8 周、近 12 周或自定义起止周期。',
-      },
-    ],
-    hints: ['换国保留已选品', 'USD / 本币', '周 / 月 / 季'],
   },
   {
-    id: 'picker-list',
+    id: 'picker-list-map',
     selector: '[data-testid="product-picker-dropdown"]',
     fallbackSelector: '[data-testid="product-picker-entry"]',
     pickerMode: 'list',
-    scrollBehavior: 'top',
-    maxSpotHeight: 540,
-    title: '产品组列表：改组名、切规格与防误触撤销',
-    points: [
-      {
-        lead: '组卡即分图：',
-        body: '点击组名可原地修改分组标题，点配置胶囊支持切换规格（内置「同步同组规格」开关），顶部支持 6 产业切换与存为模板。',
-      },
-      {
-        lead: '底栏撤销 & 统一应用：',
-        body: '删卡、删行或按对标拆组后的「撤销」固定在底栏中间空位，连续点 × 删除不跳动不误触；浮窗内所有改动均在点「应用」后写入看板。',
-      },
-    ],
-    hints: ['点击组名原地改名', '底栏中间槽撤销', '点「应用」生效'],
   },
   {
-    id: 'picker-ws-matrix',
-    selector: '[data-testid="tier-board"]',
-    fallbackSelector: '[data-testid="product-picker-dropdown"]',
+    id: 'picker-ws-try',
+    selector: '[data-testid="product-picker-dropdown"]',
+    fallbackSelector: '[data-testid="product-picker-entry"]',
     pickerMode: 'ws',
-    scrollBehavior: 'top',
-    maxSpotHeight: 430,
-    title: '选品工作区：二维矩阵多选与单品「对标」',
-    points: [
-      {
-        lead: '四维一键全选：',
-        body: '「按档位」矩阵支持左上角全选、档位横行全选、品牌列全选与单元格全选；多规格型号点行内 ⌄ 可同时勾选多个规格并排对比。',
-      },
-      {
-        lead: '行尾「对标」微调：',
-        body: '悬停任意我司产品行尾会出现简洁的「对标」按钮（蓝底 = 已带入），可随时单独为该款产品带入或取消官方对标竞品。',
-      },
-    ],
-    hints: ['行/列/格一键全选', '同型号多规格并选', '悬停行尾「对标」'],
   },
   {
-    id: 'picker-ws-footer',
-    selector: '[data-testid="picker-footer"]',
-    fallbackSelector: '[data-testid="product-picker-dropdown"]',
-    pickerMode: 'ws',
-    scrollBehavior: 'top',
-    title: '自动带出对标与「按我司对标拆组」',
-    points: [
-      {
-        lead: '左下角「自动带出对标」：',
-        body: '首次默认开启，在上方多选我司产品时会自动带出对应官方竞品；关闭切纯手动，重新开启立即补齐当前已选品对标，与行尾单品「对标」按钮互补。',
-      },
-      {
-        lead: '多我司一步拆组：',
-        body: '同时勾选 ≥ 2 款我司产品时，右下角提供「合并为 1 组」与「按我司对标拆为 K 组」——拆组后回写列表供核对或撤回，点「应用」再上屏。',
-      },
-    ],
-    hints: ['自动带出对标默认开', '悬停预览拆组清单', '回列表确认再应用'],
-  },
-  {
-    id: 'chart-tools',
+    id: 'chart-explore',
     selector: '[data-testid="chart-tool-row"]',
     fallbackSelector: '[data-testid="display-basis-switch"]',
     pickerMode: 'closed',
-    scrollBehavior: 'top',
-    title: '主图工具行：四种视角、独立同步与缺周沿用',
-    points: [
-      {
-        lead: '一套选品四种看法：',
-        body: '「显示」一键切换产品组 / 品牌 / 合并；切到「品牌」后可进一步切「价格摆位图」并开启美金 / 本币同显。',
-      },
-      {
-        lead: '解耦同步与缺周沿用：',
-        body: '「时间段分析同步」专管多图框选联动，与左轴「轴同步」（管查看时间窗）互不干扰；右侧「图例」可显隐单线，「缺周沿用」默认开启仅补孤立单周。',
-      },
-    ],
-    hints: ['品牌摆位双币同显', '时间段同步与轴同步解耦', '缺周沿用仅补单周'],
-  },
-  {
-    id: 'chart-gestures',
-    selector: '[data-lpl-trend] > section',
-    fallbackSelector: '[data-lpl-trend]',
-    pickerMode: 'closed',
-    scrollBehavior: 'top',
-    maxSpotHeight: 540,
-    title: '画布高频手势：拖拽框选区间与双击锁单周',
-    points: [
-      {
-        lead: '横向拖拽框选区间：',
-        body: '在走势图空白处按住横向拖拽即可框选时间段，底部卡片即刻切换区间模式，支持单图独立切换「区间极差 / 区间涨跌」。',
-      },
-      {
-        lead: '双击竖线锁定单周：',
-        body: '双击任意周竖线可固定该周（再次双击或点关闭解锁），锁定底部价格与内嵌促销 Offer 卡片，方便核对与截图汇报。',
-      },
-    ],
-    hints: ['横向拖拽 · 区间极差/涨跌', '双击竖线 · 固定单周 Offer'],
-  },
-  {
-    id: 'detail-share',
-    selector: '[data-testid="detail-table-section"]',
-    fallbackSelector: '[data-testid="header-share-btn"]',
-    pickerMode: 'closed',
-    scrollBehavior: 'reveal',
-    maxSpotHeight: 300,
-    title: '同源价格明细、导出与链接分享',
-    points: [
-      {
-        lead: '同源明细 & 一键导出：',
-        body: '下方明细表默认定位最新周并与图上窗口同步，支持「分页签 / 合并」与「精简 / 完整」切换，完整换行呈现绑赠、分期与促销权益并可导出 Excel。',
-      },
-      {
-        lead: '分享与随时重看：',
-        body: '右上角「分享」可一键复制含完整筛选与视图状态的链接发给同事；点击右上角「使用引导」可随时重新打开本导览。',
-      },
-    ],
-    hints: ['分页签 / 合并视图', '导出 Excel', '复制视角链接'],
   },
   {
     id: 'admin-publish',
     selector: '[data-testid="header-admin"]',
     pickerMode: 'closed',
-    scrollBehavior: 'top',
-    title: '数据管理与正式看板发布隔离',
-    points: [
-      {
-        lead: '工作层清洗与采信：',
-        body: '点击右上角「数据管理」可在工作层导入价表、使用颜色连贯「一键最平滑采信」并核对产品树与配置增量。',
-      },
-      {
-        lead: '确认后再发布：',
-        body: '工作层修改与正式访客看板严格隔离，核对无误后点击「发布到看板」，最新数据才会对全部访客生效。',
-      },
-    ],
-    hints: ['一键最平滑采信', '工作层隔离', '发布到看板生效'],
     adminOnly: true,
   },
 ];
@@ -271,6 +143,12 @@ function tourDisabledByQuery(): boolean {
   }
 }
 
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  return target.closest('input, textarea, select, [contenteditable="true"]') != null;
+}
+
 interface SpotRect {
   left: number;
   top: number;
@@ -285,18 +163,15 @@ function measureSpot(step: TourStepDef): SpotRect | null {
   if (rect.width <= 0 || rect.height <= 0) return null;
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const top = Math.max(8, rect.top - SPOT_PAD);
-  const left = Math.max(8, rect.left - SPOT_PAD);
-  const rawW = rect.width + SPOT_PAD * 2;
-  const rawH = rect.height + SPOT_PAD * 2;
-  const capH = step.maxSpotHeight != null ? Math.min(rawH, step.maxSpotHeight) : rawH;
-  const width = Math.min(rawW, vw - left - 8);
-  const height = Math.min(capH, Math.max(36, vh - top - 8));
+  const top = Math.max(6, rect.top - SPOT_PAD);
+  const left = Math.max(6, rect.left - SPOT_PAD);
+  const width = Math.min(rect.width + SPOT_PAD * 2, vw - left - 6);
+  const height = Math.min(rect.height + SPOT_PAD * 2, Math.max(36, vh - top - 6));
   if (width <= 0 || height <= 0) return null;
   return { left, top, width, height };
 }
 
-function placeCard(spot: SpotRect | null, cardH: number): { left: number; top: number } {
+function placeCard(spot: SpotRect | null, cardH: number, stepId: StepId): { left: number; top: number } {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
   if (!spot) {
@@ -310,11 +185,21 @@ function placeCard(spot: SpotRect | null, cardH: number): { left: number; top: n
   const belowSpace = vh - (spot.top + spot.height) - VIEWPORT_MARGIN;
   const aboveSpace = spot.top - VIEWPORT_MARGIN;
 
-  // 若锚点偏高（如选品浮窗列表 / 矩阵），且右侧空间充足，优先并排放在右侧不遮挡内容
-  if (spot.height >= 340 && rightSpace >= CARD_W + gap) {
+  // 选品浮窗列表态偏高，右侧空间足够时并排停靠在右侧，让用户无遮挡点击全部组卡与底栏
+  if (spot.height >= 300 && rightSpace >= CARD_W + gap) {
     const left = Math.min(vw - CARD_W - VIEWPORT_MARGIN, spot.left + spot.width + gap);
-    const top = Math.max(VIEWPORT_MARGIN, Math.min(vh - cardH - VIEWPORT_MARGIN, spot.top + 12));
+    const top = Math.max(VIEWPORT_MARGIN, Math.min(vh - cardH - VIEWPORT_MARGIN, spot.top + 8));
     return { left: Math.round(left), top: Math.round(top) };
+  }
+
+  // 工作区很宽时优先贴在浮窗正下方，绝不遮挡矩阵勾选框与底栏按钮；矮屏时停靠右上顶栏
+  if (stepId === 'picker-ws-try') {
+    if (belowSpace >= cardH + 10) {
+      const centerLeft = spot.left + (spot.width - CARD_W) / 2;
+      const left = Math.max(VIEWPORT_MARGIN, Math.min(vw - CARD_W - VIEWPORT_MARGIN, centerLeft));
+      return { left: Math.round(left), top: Math.round(spot.top + spot.height + 10) };
+    }
+    return { left: Math.max(VIEWPORT_MARGIN, vw - CARD_W - VIEWPORT_MARGIN), top: 10 };
   }
 
   let top: number;
@@ -332,6 +217,118 @@ function placeCard(spot: SpotRect | null, cardH: number): { left: number; top: n
   return { left: Math.round(left), top: Math.round(top) };
 }
 
+/** 示意图：1 个产品组 = 1 张走势图（极简视觉化建立核心心智） */
+function GroupToChartDiagram() {
+  const miniCard = (label: string, accent: string) => (
+    <span
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 4,
+        padding: '3px 6px',
+        borderRadius: radius.control,
+        border: `1px solid ${color.hairline}`,
+        background: color.canvas,
+        fontSize: 11,
+        fontWeight: 500,
+        color: color.ink,
+        whiteSpace: 'nowrap',
+      }}
+    >
+      <span style={{ width: 5, height: 5, borderRadius: radius.pill, background: accent }} />
+      {label}
+    </span>
+  );
+  const miniChart = (label: string, stroke: string) => (
+    <span
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 4,
+        padding: '3px 6px',
+        borderRadius: radius.control,
+        border: `1px solid ${selectAccent}`,
+        background: selectSoft,
+        fontSize: 11,
+        fontWeight: 500,
+        color: selectSoftInk,
+        whiteSpace: 'nowrap',
+      }}
+    >
+      <svg width="16" height="10" viewBox="0 0 16 10" aria-hidden style={{ display: 'block', flexShrink: 0 }}>
+        <path d="M1 8L5.5 4.5L10 6L15 2" fill="none" stroke={stroke} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+      {label}
+    </span>
+  );
+  return (
+    <div
+      data-testid="onboarding-group-chart-diagram"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 6,
+        padding: '8px 10px',
+        borderRadius: radius.control,
+        border: `1px solid ${color.hairline}`,
+        background: color.canvasSoft,
+        marginBottom: 8,
+      }}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {miniCard('产品组 1', brandColor.HUAWEI)}
+        {miniCard('产品组 2', brandColor.SAMSUNG)}
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, color: selectSoftInk }}>
+        <svg width="28" height="12" viewBox="0 0 28 12" aria-hidden style={{ display: 'block' }}>
+          <path d="M1 6H25M21 2.5L25 6L21 9.5" fill="none" stroke={selectAccent} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <span style={{ fontSize: 10, fontWeight: 500, color: selectSoftInk }}>一一对应</span>
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {miniChart('图表 1', brandColor.HUAWEI)}
+        {miniChart('图表 2', selectAccent)}
+      </div>
+    </div>
+  );
+}
+
+/** 交互行动提示条 */
+function ActionCue({ text, done = false }: { text: string; done?: boolean }) {
+  return (
+    <div
+      data-testid="onboarding-action-cue"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 6,
+        padding: '5px 8px',
+        borderRadius: radius.control,
+        background: done ? color.canvasSoft : selectSoft,
+        border: `1px solid ${done ? color.hairlineStrong : 'rgba(0, 112, 243, 0.24)'}`,
+        color: done ? color.ink : selectSoftInk,
+        fontSize: 11.5,
+        fontWeight: 500,
+        lineHeight: '16px',
+        marginBottom: 10,
+      }}
+    >
+      <span
+        aria-hidden
+        style={{
+          width: 6,
+          height: 6,
+          borderRadius: radius.pill,
+          background: done ? color.ink : selectAccent,
+          flexShrink: 0,
+        }}
+      />
+      <span>{text}</span>
+    </div>
+  );
+}
+
 export default function OnboardingTour() {
   const session = useAuthSession();
   const dataToolOnly = isDataToolOnly();
@@ -340,10 +337,19 @@ export default function OnboardingTour() {
   const [manual, setManual] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
   const [spot, setSpot] = useState<SpotRect | null>(null);
-  const [cardH, setCardH] = useState(250);
+  const [cardH, setCardH] = useState(210);
+  const [appliedDuringTour, setAppliedDuringTour] = useState(false);
+  const [pickerState, setPickerState] = useState<PickerTourStateDetail>({
+    open: false,
+    view: 'list',
+    groupCount: 0,
+    draftCount: 0,
+    hasPendingChanges: false,
+  });
   const cardRef = useRef<HTMLDivElement | null>(null);
-  const scrolledDownRef = useRef(false);
   const pickerOpenedByTourRef = useRef(false);
+  const pickerStateRef = useRef(pickerState);
+  pickerStateRef.current = pickerState;
 
   const steps = useMemo(
     () => ALL_STEPS.filter((s) => !s.adminOnly || bucket === 'admin'),
@@ -352,13 +358,6 @@ export default function OnboardingTour() {
 
   const safeIdx = Math.min(stepIdx, Math.max(0, steps.length - 1));
   const currentStep = steps[safeIdx] ?? null;
-
-  const restoreScrollIfNeeded = useCallback(() => {
-    if (!scrolledDownRef.current) return;
-    scrolledDownRef.current = false;
-    const scroller = document.querySelector<HTMLElement>('[data-lpl-scroll]');
-    if (scroller) scroller.scrollTop = 0;
-  }, []);
 
   const closeTourPickerIfNeeded = useCallback(() => {
     if (!pickerOpenedByTourRef.current) return;
@@ -371,8 +370,7 @@ export default function OnboardingTour() {
     setOpen(false);
     setSpot(null);
     closeTourPickerIfNeeded();
-    restoreScrollIfNeeded();
-  }, [bucket, closeTourPickerIfNeeded, restoreScrollIfNeeded]);
+  }, [bucket, closeTourPickerIfNeeded]);
 
   // 首次登录自动弹出（延迟等待首帧稳定；若用户已打开浮窗/弹窗则不打断）
   useEffect(() => {
@@ -381,6 +379,7 @@ export default function OnboardingTour() {
     const timer = window.setTimeout(() => {
       if (isOnboardingSeen(bucket) || hasActiveUserOverlay()) return;
       setManual(false);
+      setAppliedDuringTour(false);
       setStepIdx(0);
       setOpen(true);
     }, ONBOARDING_AUTO_DELAY_MS);
@@ -392,12 +391,37 @@ export default function OnboardingTour() {
     if (dataToolOnly) return;
     const onOpen = (): void => {
       setManual(true);
+      setAppliedDuringTour(false);
       setStepIdx(0);
       setOpen(true);
     };
     window.addEventListener(ONBOARDING_EVENT, onOpen);
     return () => window.removeEventListener(ONBOARDING_EVENT, onOpen);
   }, [dataToolOnly]);
+
+  // 监听选品浮窗真实状态变化：用户亲自点击后自动推进步骤
+  useEffect(() => {
+    const onPickerState = (ev: Event): void => {
+      const detail = (ev as CustomEvent<PickerTourStateDetail>).detail;
+      if (!detail) return;
+      setPickerState(detail);
+      if (!open) return;
+      const cur = steps[Math.min(stepIdx, Math.max(0, steps.length - 1))];
+      if (!cur) return;
+      if (cur.id === 'concept-entry' && detail.open) {
+        pickerOpenedByTourRef.current = true;
+        setStepIdx(detail.view === 'ws' ? 2 : 1);
+      } else if (cur.id === 'picker-list-map' && detail.open && detail.view === 'ws') {
+        setStepIdx(2);
+      } else if (cur.id === 'picker-ws-try' && !detail.open && detail.justApplied) {
+        pickerOpenedByTourRef.current = false;
+        setAppliedDuringTour(true);
+        setStepIdx((i) => Math.min(steps.length - 1, Math.max(i, 3)));
+      }
+    };
+    window.addEventListener(PICKER_TOUR_STATE_EVENT, onPickerState);
+    return () => window.removeEventListener(PICKER_TOUR_STATE_EVENT, onPickerState);
+  }, [open, stepIdx, steps]);
 
   // 卸载兜底：关闭导览代开的选品浮窗
   useEffect(() => () => {
@@ -407,57 +431,59 @@ export default function OnboardingTour() {
     }
   }, []);
 
-  // 切换步骤时联动选品浮窗状态、滚动锚点入视口并精确量坐标
+  // 切换步骤时联动浮窗状态并精确量取聚光灯坐标
+  const currentStepId = currentStep?.id ?? null;
   useEffect(() => {
     if (!open || !currentStep) return;
     const scroller = document.querySelector<HTMLElement>('[data-lpl-scroll]');
-    if (scroller && currentStep.scrollBehavior === 'top' && scroller.scrollTop > 0) {
-      scroller.scrollTop = 0;
-    }
+    if (scroller && scroller.scrollTop > 0) scroller.scrollTop = 0;
 
     if (currentStep.pickerMode === 'closed') {
       closeTourPickerIfNeeded();
-    } else {
+    } else if (currentStep.pickerMode === 'list') {
       pickerOpenedByTourRef.current = true;
-      dispatchPickerControl({ open: true, view: currentStep.pickerMode });
-    }
-
-    if (scroller && currentStep.scrollBehavior === 'reveal') {
-      const anchor = queryAnchor(currentStep);
-      if (anchor && scroller.contains(anchor)) {
-        const rect = anchor.getBoundingClientRect();
-        if (rect.top > window.innerHeight - 200 || rect.top < 72) {
-          const scrollerRect = scroller.getBoundingClientRect();
-          const targetTop = scroller.scrollTop + (rect.top - scrollerRect.top) - 96;
-          scroller.scrollTop = Math.max(0, targetTop);
-          scrolledDownRef.current = true;
-        }
+      dispatchPickerControl({ open: true, view: 'list' });
+    } else if (currentStep.pickerMode === 'ws') {
+      pickerOpenedByTourRef.current = true;
+      // 若用户刚才已经亲自打开了工作区，保留其工作区上下文；否则代开新建工作区
+      if (!pickerStateRef.current.open || pickerStateRef.current.view !== 'ws') {
+        dispatchPickerControl({ open: true, view: 'ws' });
       }
     }
 
     const update = (): void => setSpot(measureSpot(currentStep));
     const raf = window.requestAnimationFrame(update);
-    // 浮窗 Portal 挂载与 ResizeObserver 二次落位后补测，确保聚光灯严丝合缝
     const t1 = window.setTimeout(update, 60);
     const t2 = window.setTimeout(update, 200);
+    const anchorEl = queryAnchor(currentStep);
+    const ro = typeof ResizeObserver !== 'undefined' && anchorEl ? new ResizeObserver(update) : null;
+    if (ro && anchorEl) ro.observe(anchorEl);
     window.addEventListener('resize', update);
     scroller?.addEventListener('scroll', update, { passive: true });
     return () => {
       window.cancelAnimationFrame(raf);
       window.clearTimeout(t1);
       window.clearTimeout(t2);
+      ro?.disconnect();
       window.removeEventListener('resize', update);
       scroller?.removeEventListener('scroll', update);
     };
-  }, [open, currentStep, closeTourPickerIfNeeded]);
+  }, [open, currentStepId, currentStep, closeTourPickerIfNeeded]);
+
+  // 第 3 步用户从工作区回到列表（准备点「应用」）时补测聚光灯尺寸
+  useEffect(() => {
+    if (!open || !currentStep || currentStep.id !== 'picker-ws-try') return;
+    const t = window.setTimeout(() => setSpot(measureSpot(currentStep)), 60);
+    return () => window.clearTimeout(t);
+  }, [open, currentStep, pickerState.view, pickerState.groupCount]);
 
   useLayoutEffect(() => {
     if (!open || !cardRef.current) return;
     const h = cardRef.current.offsetHeight;
     if (h > 0 && Math.abs(h - cardH) > 2) setCardH(h);
-  }, [open, safeIdx, cardH]);
+  }, [open, safeIdx, pickerState.view, pickerState.draftCount, pickerState.hasPendingChanges, cardH]);
 
-  // 键盘导航：Esc 关闭、←/→/Enter 切步
+  // 键盘导航：Esc 随时关闭；不在文本输入框内时支持 ←/→/Enter 切步
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent): void => {
@@ -465,7 +491,10 @@ export default function OnboardingTour() {
         e.preventDefault();
         e.stopPropagation();
         finishTour();
-      } else if (e.key === 'ArrowRight' || e.key === 'Enter') {
+        return;
+      }
+      if (isEditableEventTarget(e.target)) return;
+      if (e.key === 'ArrowRight' || e.key === 'Enter') {
         e.preventDefault();
         if (safeIdx >= steps.length - 1) finishTour();
         else setStepIdx((i) => Math.min(steps.length - 1, i + 1));
@@ -482,53 +511,248 @@ export default function OnboardingTour() {
 
   const isFirst = safeIdx === 0;
   const isLast = safeIdx >= steps.length - 1;
-  const cardPos = placeCard(spot, cardH);
+  const cardPos = placeCard(spot, cardH, currentStep.id);
   const animate = !prefersReducedMotion();
+
+  // 按步骤渲染简洁图文 + 实时交互状态
+  let title = '';
+  let content: ReactNode = null;
+  let nextLabel = isLast ? '开始使用' : '下一步';
+
+  if (currentStep.id === 'concept-entry') {
+    title = '1 个产品组 = 1 张走势图';
+    nextLabel = '打开产品组';
+    content = (
+      <>
+        <GroupToChartDiagram />
+        <p data-testid="onboarding-desc" style={{ margin: '0 0 8px', fontSize: 12.5, lineHeight: '18px', color: color.body }}>
+          上方配几组产品，底下就并排生成几张对比图。
+        </p>
+        <ActionCue text="点一下高亮的产品入口，打开产品组列表" />
+      </>
+    );
+  } else if (currentStep.id === 'picker-list-map') {
+    const domCards = document.querySelectorAll('[data-testid="group-card"]').length;
+    const n = pickerState.open ? pickerState.groupCount : domCards;
+    title = '产品组列表：组卡与底图一一对应';
+    nextLabel = '去选品试试';
+    content = (
+      <>
+        <div
+          data-testid="onboarding-live-correspondence"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+            padding: '7px 10px',
+            borderRadius: radius.control,
+            border: `1px solid ${color.hairline}`,
+            background: color.canvasSoft,
+            marginBottom: 8,
+            fontSize: 12,
+            color: color.ink,
+          }}
+        >
+          <span>
+            当前 <strong className="tnum" style={{ ...NUM, color: selectSoftInk }}>{n}</strong> 个产品组
+          </span>
+          <span aria-hidden style={{ color: selectAccent, fontWeight: 600 }}>↔</span>
+          <span>
+            底下 <strong className="tnum" style={{ ...NUM, color: selectSoftInk }}>{n}</strong> 张走势图
+          </span>
+        </div>
+        <p data-testid="onboarding-desc" style={{ margin: '0 0 8px', fontSize: 12.5, lineHeight: '18px', color: color.body }}>
+          点组名可原地改图标题；删组或拆组在底栏撤销，点「应用」生效。
+        </p>
+        <ActionCue text="点左下角「+ 添加产品组」（或点任意组卡）进入选品" />
+      </>
+    );
+  } else if (currentStep.id === 'picker-ws-try') {
+    const stage: 'pick' | 'add' | 'apply' =
+      pickerState.view === 'list' && pickerState.hasPendingChanges
+        ? 'apply'
+        : pickerState.draftCount > 0
+          ? 'add'
+          : 'pick';
+    title = stage === 'apply' ? '最后一步：点「应用」立即出图' : '动手选品，实时加到下方图表';
+    nextLabel = '跳过实操';
+    const pillStyle = (state: 'done' | 'active' | 'todo'): React.CSSProperties => ({
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: 3,
+      padding: '2px 7px',
+      borderRadius: radius.pill,
+      fontSize: 11,
+      fontWeight: state === 'active' ? 600 : 500,
+      background: state === 'done' ? color.canvasSoft : state === 'active' ? selectSoft : color.canvasSoft2,
+      color: state === 'done' ? color.ink : state === 'active' ? selectSoftInk : color.mute,
+      border: `1px solid ${state === 'done' ? color.hairlineStrong : state === 'active' ? selectAccent : color.hairline}`,
+      whiteSpace: 'nowrap',
+    });
+    content = (
+      <>
+        <div
+          data-testid="onboarding-try-progress"
+          style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', marginBottom: 8 }}
+        >
+          <span style={pillStyle(stage === 'pick' ? 'active' : 'done')}>
+            {stage === 'pick' ? '① 选产品' : '✓ 已选品'}
+          </span>
+          <span aria-hidden style={{ color: color.hairlineStrong, fontSize: 11 }}>→</span>
+          <span style={pillStyle(stage === 'add' ? 'active' : stage === 'apply' ? 'done' : 'todo')}>
+            {stage === 'apply' ? '✓ 已入列表' : '② 添加产品组'}
+          </span>
+          <span aria-hidden style={{ color: color.hairlineStrong, fontSize: 11 }}>→</span>
+          <span style={pillStyle(stage === 'apply' ? 'active' : 'todo')}>③ 应用生效</span>
+        </div>
+        <p data-testid="onboarding-desc" style={{ margin: '0 0 10px', fontSize: 12.5, lineHeight: '18px', color: color.body }}>
+          {stage === 'pick'
+            ? '勾选左侧 1 款我司产品（默认自动带出对标竞品，底栏可随时关）。'
+            : stage === 'add'
+              ? `已选中 ${pickerState.draftCount} 款，点右下角「添加产品组」加入列表（多我司时左侧也可拆组）。`
+              : '新产品组已进列表，点右下角「应用」看下方立刻多出新走势图！'}
+        </p>
+      </>
+    );
+  } else if (currentStep.id === 'chart-explore') {
+    title = '看图三招：切视角 · 拖区间 · 双击锁周';
+    const items = [
+      { tag: '显示', desc: '产品组 / 品牌（含摆位双币）/ 合并 一键换视角' },
+      { tag: '拖拽', desc: '图上横向框选时间段，对比区间极差与涨跌' },
+      { tag: '双击', desc: '双击任意周竖线固定底卡，核对价格与 Offer' },
+    ];
+    content = (
+      <>
+        {appliedDuringTour && <ActionCue done text="已生效！刚才的选择已同步到下方走势图与明细表" />}
+        <div data-testid="onboarding-desc" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
+          {items.map((it) => (
+            <div key={it.tag} style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, lineHeight: '17px', color: color.body }}>
+              <span
+                style={{
+                  minWidth: 36,
+                  textAlign: 'center',
+                  height: 19,
+                  lineHeight: '17px',
+                  padding: '0 5px',
+                  borderRadius: radius.control,
+                  border: `1px solid ${color.hairline}`,
+                  background: color.canvasSoft2,
+                  color: color.ink,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  flexShrink: 0,
+                }}
+              >
+                {it.tag}
+              </span>
+              <span>{it.desc}</span>
+            </div>
+          ))}
+        </div>
+      </>
+    );
+  } else {
+    title = '数据管理与正式看板发布隔离';
+    content = (
+      <>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 4,
+            padding: '7px 8px',
+            borderRadius: radius.control,
+            border: `1px solid ${color.hairline}`,
+            background: color.canvasSoft,
+            marginBottom: 8,
+            fontSize: 11,
+            fontWeight: 500,
+            color: color.ink,
+          }}
+        >
+          <span>工作层导入清洗</span>
+          <span aria-hidden style={{ color: selectAccent }}>→</span>
+          <span>最平滑采信</span>
+          <span aria-hidden style={{ color: selectAccent }}>→</span>
+          <span style={{ color: selectSoftInk, fontWeight: 600 }}>发布到看板</span>
+        </div>
+        <p data-testid="onboarding-desc" style={{ margin: '0 0 10px', fontSize: 12.5, lineHeight: '18px', color: color.body }}>
+          后台改数与访客看板严格隔离，核对无误点「发布到看板」才对外生效。
+        </p>
+      </>
+    );
+  }
+
+  const slabStyle: React.CSSProperties = {
+    position: 'fixed',
+    background: 'rgba(23, 23, 23, 0.28)',
+    pointerEvents: 'auto',
+    cursor: 'pointer',
+  };
 
   return createPortal(
     <div
       data-testid="onboarding-tour"
       role="dialog"
-      aria-modal="true"
-      aria-label={`使用引导：${currentStep.title}`}
+      aria-modal="false"
+      aria-label={`使用引导：${title}`}
       style={{
         position: 'fixed',
         inset: 0,
         zIndex: OVERLAY_Z,
         fontFamily: font.family,
+        pointerEvents: 'none',
       }}
     >
-      {/* 遮罩层：有锚点时用聚光灯边框外扩遮罩，无有效几何（如窄屏兜底 / jsdom）时铺轻暗遮罩 */}
-      <div
-        data-testid="onboarding-backdrop"
-        onClick={finishTour}
-        style={{
-          position: 'fixed',
-          inset: 0,
-          background: spot ? 'transparent' : 'rgba(23, 23, 23, 0.34)',
-          cursor: 'pointer',
-        }}
-      />
-      {spot && (
+      {/* 四块拼合可穿透遮罩：高亮区域完全开放点击，真正支持交互式参与 */}
+      {spot ? (
+        <>
+          <div
+            data-testid="onboarding-backdrop"
+            onClick={finishTour}
+            style={{ ...slabStyle, left: 0, top: 0, right: 0, height: Math.max(0, spot.top) }}
+          />
+          <div
+            onClick={finishTour}
+            style={{ ...slabStyle, left: 0, top: spot.top + spot.height, right: 0, bottom: 0 }}
+          />
+          <div
+            onClick={finishTour}
+            style={{ ...slabStyle, left: 0, top: spot.top, width: Math.max(0, spot.left), height: spot.height }}
+          />
+          <div
+            onClick={finishTour}
+            style={{ ...slabStyle, left: spot.left + spot.width, top: spot.top, right: 0, height: spot.height }}
+          />
+          <div
+            data-testid="onboarding-spotlight"
+            aria-hidden
+            style={{
+              position: 'fixed',
+              left: spot.left,
+              top: spot.top,
+              width: spot.width,
+              height: spot.height,
+              borderRadius: radius.card,
+              border: `2px solid ${selectAccent}`,
+              boxShadow: '0 0 0 3px rgba(0, 112, 243, 0.14)',
+              pointerEvents: 'none',
+              transition: animate
+                ? `left ${motion.base}ms ${motion.enter}, top ${motion.base}ms ${motion.enter}, width ${motion.base}ms ${motion.enter}, height ${motion.base}ms ${motion.enter}`
+                : 'none',
+            }}
+          />
+        </>
+      ) : (
         <div
-          data-testid="onboarding-spotlight"
-          aria-hidden
-          style={{
-            position: 'fixed',
-            left: spot.left,
-            top: spot.top,
-            width: spot.width,
-            height: spot.height,
-            borderRadius: radius.card,
-            border: `2px solid ${selectAccent}`,
-            boxShadow: '0 0 0 9999px rgba(23, 23, 23, 0.34)',
-            pointerEvents: 'none',
-            transition: animate
-              ? `left ${motion.base}ms ${motion.enter}, top ${motion.base}ms ${motion.enter}, width ${motion.base}ms ${motion.enter}, height ${motion.base}ms ${motion.enter}`
-              : 'none',
-          }}
+          data-testid="onboarding-backdrop"
+          onClick={finishTour}
+          style={{ ...slabStyle, inset: 0 }}
         />
       )}
+
       <div
         ref={cardRef}
         data-testid="onboarding-card"
@@ -545,19 +769,20 @@ export default function OnboardingTour() {
           border: `1px solid ${color.hairline}`,
           borderRadius: radius.modal,
           boxShadow: shadow.l5,
-          padding: '14px 16px',
+          padding: '12px 14px',
+          pointerEvents: 'auto',
           transition: animate ? `left ${motion.base}ms ${motion.enter}, top ${motion.base}ms ${motion.enter}` : 'none',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: fontSize.caption, color: color.mute }}>
             <CompassOutlined aria-hidden style={{ fontSize: 12, color: selectSoftInk }} />
-            <span>{manual ? '交互使用引导' : '快速上手引导'}</span>
+            <span>{manual ? '使用引导' : '快速上手'}</span>
             <span
               className="tnum"
               data-testid="onboarding-step-count"
               style={{
-                fontVariantNumeric: 'tabular-nums',
+                ...NUM,
                 padding: '0 6px',
                 height: 18,
                 lineHeight: '18px',
@@ -597,47 +822,10 @@ export default function OnboardingTour() {
           data-testid="onboarding-title"
           style={{ margin: '0 0 8px', fontSize: fontSize.bodySm, fontWeight: 600, lineHeight: '20px', color: color.ink }}
         >
-          {currentStep.title}
+          {title}
         </h3>
-        <div
-          data-testid="onboarding-desc"
-          style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10, fontSize: 12.5, lineHeight: '19px', color: color.body }}
-        >
-          {currentStep.points.map((pt) => (
-            <div key={pt.lead} style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
-              <span aria-hidden style={{ width: 4, height: 4, borderRadius: radius.pill, background: selectAccent, marginTop: 8, flexShrink: 0 }} />
-              <span>
-                <strong style={{ color: color.ink, fontWeight: 600 }}>{pt.lead}</strong>
-                {pt.body}
-              </span>
-            </div>
-          ))}
-        </div>
-        {currentStep.hints.length > 0 && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
-            {currentStep.hints.map((hint) => (
-              <span
-                key={hint}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  height: 20,
-                  padding: '0 7px',
-                  borderRadius: radius.control,
-                  border: `1px solid ${color.hairline}`,
-                  background: color.canvasSoft2,
-                  color: color.body,
-                  fontSize: 11,
-                  lineHeight: '16px',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {hint}
-              </span>
-            ))}
-          </div>
-        )}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 10, borderTop: `1px solid ${color.hairline}` }}>
+        {content}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 8, borderTop: `1px solid ${color.hairline}` }}>
           <button
             type="button"
             data-testid="onboarding-skip"
@@ -645,7 +833,7 @@ export default function OnboardingTour() {
             className="lpl-pk-ghost"
             style={{
               height: 26,
-              padding: '0 6px',
+              padding: '0 4px',
               border: 'none',
               borderRadius: radius.control,
               background: 'transparent',
@@ -655,7 +843,7 @@ export default function OnboardingTour() {
               cursor: 'pointer',
             }}
           >
-            跳过引导
+            {isLast ? '右上角随时重看' : '跳过引导'}
           </button>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             {!isFirst && (
@@ -699,7 +887,7 @@ export default function OnboardingTour() {
                 cursor: 'pointer',
               }}
             >
-              {isLast ? '开始使用' : '下一步'}
+              {nextLabel}
             </button>
           </div>
         </div>

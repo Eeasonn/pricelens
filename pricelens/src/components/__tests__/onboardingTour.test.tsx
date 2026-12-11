@@ -1,9 +1,9 @@
 // ============================================================
-// 首次登录精细化交互引导（OnboardingTour）+ 右上角「使用引导」重触发按钮回归测试（2026-12-11）
+// 首次登录交互式使用引导（OnboardingTour）+ 页头「使用引导」按钮回归测试（2026-12-11）
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 
 vi.mock('echarts/core', () => ({
@@ -87,8 +87,8 @@ afterEach(() => {
   cleanup();
 });
 
-describe('首次登录精细化交互引导与页头「使用引导」按钮', () => {
-  it('访客首次进入自动弹出 7 步精细导览：第 2~4 步深入选品浮窗列表与工作区内部，第 5 步自动收起浮窗，完成后写入已读不再复弹', async () => {
+describe('首次登录交互式使用引导与页头「使用引导」按钮', () => {
+  it('访客首次进入展示 4 步交互引导：第 1 步建立「1 产品组 = 1 张走势图」，用户亲自点击选品并应用自动推进到第 4 步', async () => {
     vi.useFakeTimers();
     startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true });
     render(<App /> as ReactElement);
@@ -96,52 +96,45 @@ describe('首次登录精细化交互引导与页头「使用引导」按钮', (
     expect(screen.getByTestId('header-onboarding-btn').textContent).toContain('使用引导');
     expect(screen.queryByTestId('onboarding-tour')).toBeNull();
 
-    // 首次登录延迟到达后自动弹出 7 步导览
+    // Step 1：首次延迟后自动弹出 4 步引导，直观示意图建立「1 个产品组 = 1 张走势图」
     act(() => {
       vi.advanceTimersByTime(ONBOARDING_AUTO_DELAY_MS + 50);
     });
     expect(screen.getByTestId('onboarding-tour')).toBeTruthy();
-    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('1 / 7');
-    expect(screen.getByTestId('onboarding-title').textContent).toContain('同级筛选');
+    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('1 / 4');
+    expect(screen.getByTestId('onboarding-title').textContent).toContain('1 个产品组 = 1 张走势图');
+    expect(screen.getByTestId('onboarding-group-chart-diagram')).toBeTruthy();
 
-    // Step 2：自动展开选品浮窗列表态（说明改组名、切规格、底栏防误触撤销）
-    fireEvent.click(screen.getByTestId('onboarding-next'));
-    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('2 / 7');
+    // 用户亲自点击高亮的产品入口 → 选品浮窗打开且自动推进至 Step 2（展示实时 N 个产品组 ↔ N 张走势图）
+    fireEvent.click(screen.getByTestId('product-picker-entry'));
+    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('2 / 4');
     expect(screen.getByTestId('product-picker-dropdown')).toBeTruthy();
-    expect(screen.getByTestId('group-card-list')).toBeTruthy();
+    expect(screen.getByTestId('onboarding-live-correspondence').textContent).toMatch(/当前 \d+ 个产品组.*底下 \d+ 张走势图/);
 
-    // Step 3：自动切入选品工作区（说明二维矩阵多选与行尾「对标」微调）
-    fireEvent.click(screen.getByTestId('onboarding-next'));
-    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('3 / 7');
-    expect(screen.getByTestId('tier-board')).toBeTruthy();
-    // 导览进行期间，工作区独立首次气泡主动避让不叠弹
+    // 用户亲自点击「+ 添加产品组」→ 进入工作区且自动推进至 Step 3（导览期间独立对标气泡主动避让不叠弹）
+    fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
+    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('3 / 4');
+    const board = screen.getByTestId('tier-board');
     act(() => {
       vi.advanceTimersByTime(300);
     });
     expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull();
 
-    // Step 4：聚焦工作区底栏（自动带出对标 + 按我司对标拆组）
-    fireEvent.click(screen.getByTestId('onboarding-next'));
-    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('4 / 7');
-    expect(screen.getByTestId('picker-footer')).toBeTruthy();
-    expect(screen.getByTestId('onboarding-desc').textContent).toContain('自动带出对标');
+    // 用户在工作区勾选 1 款产品 → 实时进度切到②添加产品组 → 点击「添加产品组」回列表切到③应用生效
+    const firstRow = within(board).getAllByTestId('tier-row')[0];
+    fireEvent.click(within(firstRow).getByRole('checkbox'));
+    expect(screen.getByTestId('onboarding-desc').textContent).toContain('已选中');
+    fireEvent.click(screen.getByTestId('picker-apply'));
+    expect(screen.getByTestId('onboarding-title').textContent).toContain('应用');
 
-    // Step 5：自动无损收起选品浮窗并切到主图工具行
-    fireEvent.click(screen.getByTestId('onboarding-next'));
-    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('5 / 7');
-    act(() => {
-      vi.advanceTimersByTime(200);
-    });
-    expect(screen.queryByTestId('product-picker-dropdown')).toBeNull();
-
-    // Step 6 & 7：画布高频手势 → 明细导出与分享 → 完成
-    fireEvent.click(screen.getByTestId('onboarding-next'));
-    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('6 / 7');
-    fireEvent.click(screen.getByTestId('onboarding-next'));
-    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('7 / 7');
+    // 点击「应用」→ 浮窗关闭、下方图表生效，自动推进至 Step 4 并提示「已生效」
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('4 / 4');
+    expect(screen.getByTestId('onboarding-action-cue').textContent).toContain('已生效');
     expect(screen.getByTestId('onboarding-next').textContent).toContain('开始使用');
-    fireEvent.click(screen.getByTestId('onboarding-next'));
 
+    // 点击「开始使用」完成并写入已读
+    fireEvent.click(screen.getByTestId('onboarding-next'));
     expect(screen.queryByTestId('onboarding-tour')).toBeNull();
     expect(isOnboardingSeen('viewer')).toBe(true);
 
@@ -153,10 +146,11 @@ describe('首次登录精细化交互引导与页头「使用引导」按钮', (
     });
     expect(screen.queryByTestId('onboarding-tour')).toBeNull();
 
-    // 点击右上角「使用引导」随时重开，第 2 步展开浮窗后按 Esc 同步关闭导览与浮窗
+    // 右上角「使用引导」随时重开，通过「下一步」代开浮窗后按 Esc 同步关闭导览与浮窗
     fireEvent.click(screen.getByTestId('header-onboarding-btn'));
-    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('1 / 7');
+    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('1 / 4');
     fireEvent.click(screen.getByTestId('onboarding-next'));
+    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('2 / 4');
     expect(screen.getByTestId('product-picker-dropdown')).toBeTruthy();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByTestId('onboarding-tour')).toBeNull();
@@ -166,7 +160,7 @@ describe('首次登录精细化交互引导与页头「使用引导」按钮', (
     expect(screen.queryByTestId('product-picker-dropdown')).toBeNull();
   });
 
-  it('管理员首次进入展示 8 步导览（含数据管理发布隔离）；跳过后记录已读；切进数据管理页隐藏「使用引导」按钮', async () => {
+  it('管理员首次进入展示 5 步导览（含数据管理发布隔离）；跳过后记录已读；切进数据管理页隐藏「使用引导」按钮', async () => {
     vi.useFakeTimers();
     startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'static' });
     render(<App /> as ReactElement);
@@ -174,7 +168,7 @@ describe('首次登录精细化交互引导与页头「使用引导」按钮', (
     act(() => {
       vi.advanceTimersByTime(ONBOARDING_AUTO_DELAY_MS + 50);
     });
-    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('1 / 8');
+    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('1 / 5');
     fireEvent.click(screen.getByTestId('onboarding-skip'));
     expect(screen.queryByTestId('onboarding-tour')).toBeNull();
     expect(isOnboardingSeen('admin')).toBe(true);
@@ -182,9 +176,9 @@ describe('首次登录精细化交互引导与页头「使用引导」按钮', (
     // 键盘切步测试（手动重开后用 ArrowRight / ArrowLeft）
     fireEvent.click(screen.getByTestId('header-onboarding-btn'));
     fireEvent.keyDown(document, { key: 'ArrowRight' });
-    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('2 / 8');
+    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('2 / 5');
     fireEvent.keyDown(document, { key: 'ArrowLeft' });
-    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('1 / 8');
+    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('1 / 5');
     fireEvent.click(screen.getByTestId('onboarding-close'));
     expect(screen.queryByTestId('onboarding-tour')).toBeNull();
 
