@@ -123,27 +123,14 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
     }
   });
 
-  it('对标竞品浮窗：价格格最小宽 48、不定宽、不折行；已移除价差列', async () => {
+  it('按档位行尾「对标」按钮为极简两字样式（无 + / ✓），且价格格宽度稳定不折行', async () => {
     mountFlyout();
     const board = await openTierBoard();
     const mainCol = within(board).getAllByTestId('tier-col')[0];
-    let recBtn: HTMLElement | null = null;
-    for (const row of within(mainCol).getAllByTestId('tier-row')) {
-      if (row.getAttribute('aria-selected') === 'true') continue;
-      if (!within(row).queryByTestId('tier-row-bring-bench')) continue;
-      fireEvent.click(within(row).getByRole('checkbox'));
-      recBtn = screen.queryByTestId('picker-rec-toggle');
-      if (recBtn) break;
-    }
-    expect(recBtn).not.toBeNull();
-    fireEvent.mouseEnter(recBtn!);
-    const pop = await screen.findByTestId('recommend-popover');
-    const rows = within(pop).getAllByTestId('recommend-row');
-    expect(rows.length).toBeGreaterThan(0);
-    for (const row of rows) {
-      expectPriceCell(within(row).getByTestId('recommend-price'), 48);
-      expect(within(row).queryByTestId('recommend-delta')).toBeNull();
-    }
+    const targetRow = within(mainCol).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-row-bring-bench') != null);
+    expect(targetRow).toBeTruthy();
+    expect(within(targetRow!).getByTestId('tier-row-bring-bench').textContent).toBe('对标');
+    expectPriceCell(within(targetRow!).getByTestId('tier-row-price'), 40);
   });
 
   it('按产品四列：价格格最小宽 40、不定宽、不折行；配置列宽与面板宽按当前币种的真实价格串留足', async () => {

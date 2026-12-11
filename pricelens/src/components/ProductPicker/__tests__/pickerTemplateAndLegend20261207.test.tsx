@@ -231,7 +231,8 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     const newModeSwitch = within(toolbar).getByRole('radiogroup', { name: '筛选方式' });
     expect(within(newModeSwitch).getByText('按档位')).toBeTruthy();
     expect(within(newModeSwitch).getByText('按产品')).toBeTruthy();
-    expect(within(toolbar).getByTestId('ws-auto-bench')).toBeTruthy();
+    expect(within(toolbar).queryByTestId('ws-auto-bench')).toBeNull();
+    expect(within(screen.getByTestId('picker-footer')).getByTestId('ws-auto-bench')).toBeTruthy();
 
     // 返回并进入已有产品组编辑 → 同样保留「筛选方式」（按档位 / 按产品）
     fireEvent.click(screen.getByTestId('picker-back'));

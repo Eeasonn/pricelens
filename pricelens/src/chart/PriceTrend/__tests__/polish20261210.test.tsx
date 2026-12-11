@@ -165,23 +165,19 @@ describe('2026-12-10 八项体验打磨回归', () => {
     expect(axisCol.style.width).toBe('70px');
     expect(axisCol.textContent ?? '').not.toMatch(/\d+\/\d+/);
 
-    // 4b) 先全选 Huawei 整列，使多款我司穿戴同时激活（含对标同一竞品不同规格的场景）
+    // 4b) 默认开启「自动带出对标」下全选 Huawei 整列，多款我司穿戴对标同一竞品不同规格互不覆盖，全部带齐
+    expect(screen.queryByTestId('picker-rec-toggle')).toBeNull();
+    expect(screen.getByTestId('ws-auto-bench').getAttribute('aria-checked')).toBe('true');
     const huaweiSelectAll = within(within(board).getAllByTestId('tier-col-head')[0]).getByTestId('tier-col-select-all');
     fireEvent.click(huaweiSelectAll);
 
-    // 3) 点击底栏「全选对标」一次即可全中（不再因不同规格互相覆盖导致永远无法全选）
-    const recToggle = await screen.findByTestId('picker-rec-toggle');
-    if (recToggle.getAttribute('aria-pressed') !== 'true') {
-      fireEvent.click(recToggle);
-    }
-    await waitFor(() => {
-      expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true');
-    });
-
-    // 4c) 已全中对标的行拥有悬停切换结构，并在常态价格旁展示蓝勾指示器
+    // 4c) 已全中对标的行拥有悬停切换结构，按钮为简洁「对标」（无 ✓ / +，且价格旁无勾号图标）
     const swapRows = board.querySelectorAll('.lpl-picker-row.has-bench-swap');
     expect(swapRows.length).toBeGreaterThan(0);
-    expect(within(board).getAllByTestId('tier-row-bench-indicator').length).toBeGreaterThan(0);
+    const doneButtons = within(board).getAllByTestId('tier-row-bench-done');
+    expect(doneButtons.length).toBeGreaterThan(0);
+    expect(doneButtons.every((b) => b.textContent === '对标')).toBe(true);
+    expect(within(board).queryByTestId('tier-row-bench-indicator')).toBeNull();
   });
 
   it('5 & 6) 统一底部数值卡紧跟时间轨下方、无滚动条；区间模式下冻结图内悬停且工具行出显性切换', async () => {

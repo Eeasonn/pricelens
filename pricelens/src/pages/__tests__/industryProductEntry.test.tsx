@@ -435,45 +435,38 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     const benchRows = within(cols[0]).getAllByTestId('tier-row').filter((r) => within(r).queryByTestId('tier-row-bring-bench') != null);
     expect(benchRows.length).toBeGreaterThanOrEqual(2);
 
-    // 勾选第 1 款有对标的华为产品：默认开启「自动带出对标」时已自动带入对标；关闭后验证手动勾选 + 底栏「补齐对标」一键带出
-    fireEvent.click(screen.getByTestId('ws-auto-bench'));
+    // 勾选第 1 款有对标的华为产品：默认开启底栏「自动带出对标」时自动静默带出对标；关闭后验证手动勾选 + 行尾简洁「对标」带入
+    expect(screen.queryByTestId('picker-rec-toggle')).toBeNull();
+    const autoBench = within(screen.getByTestId('picker-footer')).getByTestId('ws-auto-bench');
+    fireEvent.click(autoBench);
+    const addN1 = Number(within(benchRows[0]).getByTestId('tier-row-bring-bench').getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
+    expect(addN1).toBeGreaterThan(0);
     fireEvent.click(within(benchRows[0]).getByRole('checkbox'));
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
-    const recBtn = await screen.findByTestId('picker-rec-toggle');
-    fireEvent.mouseEnter(recBtn);
-    const pop = await screen.findByTestId('recommend-popover');
-    const addN1 = within(pop).getAllByTestId('recommend-row').length;
-    expect(addN1).toBeGreaterThan(0);
-    fireEvent.mouseLeave(recBtn);
-    expect(screen.queryByTestId('recommend-popover')).toBeNull();
+    expect(Number(screen.getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBe(1);
 
-    // 点击底栏「加入对标」写入草稿
-    fireEvent.click(recBtn);
+    // 重新开启「自动带出对标」回溯补齐第 1 款对标
+    fireEvent.click(autoBench);
     await waitFor(() => expect(Number(screen.getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBe(1 + addN1));
-    expect(screen.queryByTestId('recommend-popover')).toBeNull();
 
-    // 第 2 款有对标的华为产品直接点行内「+对标N」→ 同时勾选该产品与它的对标竞品
+    // 第 2 款有对标的华为产品直接点行尾「对标」→ 同时勾选该产品与它的对标竞品
     const secondBring = within(benchRows[1]).queryByTestId('tier-row-bring-bench');
     if (secondBring) {
+      expect(secondBring.textContent).toBe('对标');
       const beforeSecond = Number(screen.getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
       fireEvent.click(secondBring);
       await waitFor(() => expect(Number(screen.getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBeGreaterThan(beforeSecond));
     }
   });
 
-  itApp('Esc 分层：悬停对标预览卡开着时第一次 Esc 关预览卡，第二次回列表，第三次关浮窗', async () => {
+  itApp('Esc 分层：工作区首次气泡开着时第一次 Esc 关气泡，第二次回列表，第三次关浮窗', async () => {
     render(<App />);
     await openEntry();
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
-    const board = await screen.findByTestId('tier-board');
-    const cols = within(board).getAllByTestId('tier-col');
-    const benchRow = within(cols[0]).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-row-bring-bench') != null)!;
-    fireEvent.click(within(benchRow).getByRole('checkbox'));
-    const recBtn = await screen.findByTestId('picker-rec-toggle');
-    fireEvent.mouseEnter(recBtn);
-    await screen.findByTestId('recommend-popover');
+    await screen.findByTestId('tier-board');
+    await screen.findByTestId('ws-auto-bench-guide');
     fireEvent.keyDown(document, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByTestId('recommend-popover')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
     expect(screen.getByTestId('tier-board')).toBeTruthy(); // 编辑态还在
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('tier-board')).toBeNull());
@@ -744,35 +737,26 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(body.style.boxShadow).not.toMatch(/inset 0 1px/);
   });
 
-  itApp('对标竞品悬停预览浮窗（极简版）：去分段线/星标/重复计数，标题显示「型号 对标」，无复选框', async () => {
+  itApp('底栏「自动带出对标」首次说明与行尾简洁「对标」按钮：无冗余「对标已齐」、无勾号与加号', async () => {
     render(<App />);
     await openEntry();
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
     const board = await screen.findByTestId('tier-board');
+    expect(screen.queryByTestId('picker-rec-toggle')).toBeNull();
+    const footer = screen.getByTestId('picker-footer');
+    const autoBtn = within(footer).getByTestId('ws-auto-bench');
+    expect(autoBtn.getAttribute('aria-checked')).toBe('true');
+    const guide = await screen.findByTestId('ws-auto-bench-guide');
+    expect(guide.textContent).toContain('自动带出对标');
+    fireEvent.click(within(guide).getByTestId('ws-auto-bench-guide-ok'));
+    await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
+
     const cols = within(board).getAllByTestId('tier-col');
     const targetRow = within(cols[0]).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-row-bring-bench') != null)!;
+    expect(within(targetRow).getByTestId('tier-row-bring-bench').textContent).toBe('对标');
     fireEvent.click(within(targetRow).getByRole('checkbox'));
-    const recBtn = await screen.findByTestId('picker-rec-toggle');
-    fireEvent.mouseEnter(recBtn);
-    const pop = await screen.findByTestId('recommend-popover');
-    expect(pop.style.borderRadius).toBe('8px');
-    expect(within(pop).getByTestId('recommend-scroll').style.overflowY).toBe('auto');
-    expect(within(pop).queryByTestId('recommend-tol')).toBeNull();
-    expect(within(pop).queryByLabelText('全选价格相近')).toBeNull();
-    expect(within(pop).queryByRole('button', { name: '跳过' })).toBeNull();
-    expect(pop.textContent).not.toContain('待加入');
-    expect(pop.textContent).toContain('对标');
-    expect(pop.querySelector('.anticon-star')).toBeNull();
-    const rows = within(pop).getAllByTestId('recommend-row');
-    expect(rows.length).toBeGreaterThan(0);
-    const firstRow = rows[0];
-    expect(firstRow.querySelectorAll('[aria-hidden][style*="width: 1px"]').length).toBe(0);
-    expect(within(firstRow).queryByTestId('recommend-delta')).toBeNull();
-    expect(within(pop).queryByRole('link', { name: '编辑对标矩阵' })).toBeNull();
-    expect(within(pop).getAllByTestId('recommend-name')[0].style.fontSize).toBe('11px');
-    expect(within(pop).queryByRole('checkbox')).toBeNull();
-    expect(within(pop).queryByRole('button', { name: '全选对标矩阵' })).toBeNull();
-    expect(within(pop).queryByTestId('recommend-row-status')).toBeNull();
+    expect(within(targetRow).getByTestId('tier-row-bench-done').textContent).toBe('对标');
+    expect(screen.queryByTestId('recommend-popover')).toBeNull();
   });
 
   itApp('组名原地改名与应用同步 + 单组多选「按对标拆组」取代独立多选模式（含未分组与一键撤销）', async () => {

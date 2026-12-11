@@ -12,7 +12,6 @@ import { color, radius, shadow, space } from '../theme/tokens';
 import { useSlotUi } from '../components/ProductPicker/slotUi';
 import { useChartContent } from '../state/chartContent';
 import FloatingQuickMenu from '../components/FloatingQuickMenu';
-import { DashboardSplitUndoBar } from '../components/ProductPicker/mainsUndo';
 import { effectiveColumnsLayout } from '../chart/PriceTrend/columnsModel';
 
 /** 价格走势页主体。产品组与分列共享 state.mains；图位切换只改变展示投影。
@@ -57,7 +56,6 @@ export default function Dashboard() {
           筛选条/页头允许换行，图表卡内横向滚动（内层 minWidth 880 保图可用下限），
           窄视口不再把整页撑出横向裁切 */}
       <div data-lpl-trend>
-        <DashboardSplitUndoBar />
         <section
           style={{
             background: color.canvas,

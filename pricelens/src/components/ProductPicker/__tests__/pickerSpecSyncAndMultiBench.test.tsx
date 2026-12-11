@@ -64,59 +64,43 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     const mateX7Row = within(mainCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').includes('Mate X7'))!;
     expect(mateX7Row).toBeTruthy();
 
-    // 1) 点行内「+对标N」→ 选上产品与全部对标，按钮变为可点击的「✓对标」
+    // 1) 点行内简洁「对标」→ 选上产品与全部对标，按钮变为激活态「对标」（无 + / ✓）
     const bringBtn = within(mateX7Row).getByTestId('tier-row-bring-bench');
-    const benchN = Number(bringBtn.textContent?.replace(/\D/g, '') ?? 0);
+    expect(bringBtn.textContent).toBe('对标');
+    const benchN = Number(bringBtn.getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
     expect(benchN).toBeGreaterThanOrEqual(2);
     fireEvent.click(bringBtn);
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + benchN);
     const doneBtn = within(mateX7Row).getByTestId('tier-row-bench-done');
     expect(doneBtn.tagName).toBe('BUTTON');
-    expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true');
+    expect(doneBtn.textContent).toBe('对标');
 
-    // 2) 点击行内「✓对标」→ 取消该产品的全部对标（源产品保留选中），按钮切回「+对标N」
+    // 2) 点击行内已选「对标」→ 取消该产品的全部对标（源产品保留选中），按钮切回未选「对标」
     fireEvent.click(doneBtn);
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(1);
-    expect(within(mateX7Row).getByTestId('tier-row-bring-bench')).toBeTruthy();
-    expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('false');
+    expect(within(mateX7Row).getByTestId('tier-row-bring-bench').textContent).toBe('对标');
 
-    // 3) 点底栏「全选对标」全选回全部对标，再点一次全取消
-    fireEvent.click(screen.getByTestId('picker-rec-toggle'));
+    // 3) 重新开启底栏「自动带出对标」→ 立即回溯补齐全部对标
+    fireEvent.click(screen.getByTestId('ws-auto-bench'));
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + benchN);
-    expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(screen.getByTestId('picker-rec-toggle'));
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(1);
-    expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('false');
+    expect(within(mateX7Row).getByTestId('tier-row-bench-done')).toBeTruthy();
   });
 
-  it('按档位行内 +对标 与底栏悬停预览：无复选框、无已选回显、一键全加入', async () => {
+  it('默认开启「自动带出对标」：勾选华为型号自动静默带出官方对标，无打断弹窗', async () => {
     mountPicker();
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
     const board = await screen.findByTestId('tier-board');
-    // 关闭自动带出对标以验证纯手动勾选 + 底栏悬停预览 + 一键补齐对标
-    fireEvent.click(screen.getByTestId('ws-auto-bench'));
+    expect(screen.queryByTestId('picker-rec-toggle')).toBeNull();
+    expect(screen.getByTestId('ws-auto-bench').getAttribute('aria-checked')).toBe('true');
     const mainCol = within(board).getAllByTestId('tier-col')[0];
-    // 勾选有对标矩阵的华为型号（Mate X7 有 2 款对标），不自动弹窗
-    const mateX7 = within(mainCol).getByRole('checkbox', { name: /Mate X7/ });
-    fireEvent.click(mateX7);
+    const mateX7Row = within(mainCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').includes('Mate X7'))!;
+    const expectedBench = Number(within(mateX7Row).getByTestId('tier-row-bring-bench').getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
+    expect(expectedBench).toBeGreaterThanOrEqual(2);
+    fireEvent.click(within(mateX7Row).getByRole('checkbox'));
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
-    // 悬停底栏「加入对标」预览对标行（无复选框、无已选回显、直接展示完整规格）
-    const recBtn = screen.getByTestId('picker-rec-toggle');
-    fireEvent.mouseEnter(recBtn);
-    const pop = await screen.findByTestId('recommend-popover');
-    expect(within(pop).getByTestId('recommend-main-config').textContent).toBeTruthy();
-    const rowCount = within(pop).getAllByTestId('recommend-row').length;
-    expect(rowCount).toBeGreaterThanOrEqual(2);
-    expect(within(pop).getAllByTestId('recommend-config').length).toBeGreaterThanOrEqual(2);
-    expect(within(pop).queryByRole('checkbox')).toBeNull();
-    expect(within(pop).queryByRole('button', { name: '全选对标矩阵' })).toBeNull();
-    expect(within(pop).queryByTestId('recommend-row-status')).toBeNull();
-
-    // 点击底栏「加入对标」一键带入全部对标
-    fireEvent.click(recBtn);
-    await waitFor(() => expect(screen.queryByTestId('recommend-popover')).toBeNull());
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + rowCount);
+    expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + expectedBench);
+    expect(within(mateX7Row).getByTestId('tier-row-bench-done').textContent).toBe('对标');
   });
 
   it('ConfigChip 开启「同步同组规格」后切换主品规格 → 同组竞品同步切换且可撤销', async () => {
@@ -211,11 +195,10 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     fireEvent.click(screen.getByTestId('ws-auto-bench'));
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     const gt6Row = within(mainCol).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
-    expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('✓对标');
-    expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true');
+    expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('对标');
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
 
-    // 2026-12-10 多规格多选（已关闭自动带出对标，测试手动换规格后点击「+对标」原地替换旧规格）
+    // 2026-12-10 多规格多选（已关闭自动带出对标，测试手动换规格后点击行内「对标」原地替换旧规格）
     fireEvent.click(within(gt6Row).getByTestId('tier-board-config-chip'));
     const allOpts = await screen.findAllByTestId('tier-board-config-option');
     const opt46 = allOpts.find((o) => o.textContent?.includes('46mm'))!;
@@ -227,21 +210,11 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     fireEvent.click(opt41);
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
 
-    // 悬停底栏「全选对标」预览 46mm 新对标（44mm Galaxy Watch 8）
-    const recBtn = await screen.findByTestId('picker-rec-toggle');
-    expect(recBtn.getAttribute('aria-pressed')).toBe('false');
-    fireEvent.mouseEnter(recBtn);
-    const pop46 = await screen.findByTestId('recommend-popover');
-    expect(pop46.getAttribute('data-mode')).toBe('hover');
-    expect(within(pop46).getByTestId('recommend-main-config').textContent).toBe('46mm');
-    const specs46 = within(pop46).getAllByTestId('recommend-config').map((el) => el.textContent);
-    expect(specs46).toContain('44mm');
-    fireEvent.mouseLeave(recBtn);
-
-    // 点击行内「+对标」→ 组内 Galaxy Watch 8 从 40mm 原地替换为 44mm，底栏切回已全选态，顶栏仍是 3 枚芯片（不重加同型号）
+    // 点击行内简洁「对标」→ 组内 Galaxy Watch 8 从 40mm 原地替换为 44mm，顶栏仍是 3 枚芯片（不重加同型号）
     const bringBtn = within(gt6Row).getByTestId('tier-row-bring-bench');
+    expect(bringBtn.textContent).toBe('对标');
     fireEvent.click(bringBtn);
-    await waitFor(() => expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('对标'));
     const chipConfigs = screen.getAllByTestId('draft-chip-config').map((el) => el.textContent);
     expect([...chipConfigs].sort()).toEqual(['41mm', '44mm', '46mm']);
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);

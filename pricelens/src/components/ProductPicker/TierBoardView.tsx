@@ -614,15 +614,6 @@ export default function TierBoardView({
         )}
         <span className="lpl-tier-tail" style={{ minWidth: G.tierPriceMinW }}>
           <span className="lpl-tier-tail-price">
-            {hasBenchSwap && missingBench.length === 0 && (
-              <Tooltip title={benchTip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
-                <CheckOutlined
-                  data-testid="tier-row-bench-indicator"
-                  aria-hidden
-                  style={{ fontSize: 10, color: selectSoftInk, flexShrink: 0 }}
-                />
-              </Tooltip>
-            )}
             <span className="tnum" data-testid="tier-row-price" style={{ ...NUM, minWidth: G.tierPriceMinW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: rowSelected ? color.ink : color.mute, whiteSpace: 'nowrap' }}>
               {priceText(displayShown.usd, displayShown.local)}
             </span>
@@ -644,21 +635,21 @@ export default function TierBoardView({
                       display: 'inline-flex',
                       alignItems: 'center',
                       height: 18,
-                      padding: '0 5px',
+                      padding: '0 6px',
                       borderRadius: radius.control,
-                      border: `1px solid ${EDITABLE_BORDER}`,
+                      border: `1px solid ${color.hairline}`,
                       background: color.canvas,
-                      color: selectSoftInk,
+                      color: color.body,
                       font: 'inherit',
                       fontSize: 10,
-                      fontWeight: 600,
+                      fontWeight: 500,
                       lineHeight: '14px',
                       cursor: 'pointer',
                       whiteSpace: 'nowrap',
                       flexShrink: 0,
                     }}
                   >
-                    +对标{missingBench.length}
+                    对标
                   </button>
                 </Tooltip>
               ) : (
@@ -676,7 +667,7 @@ export default function TierBoardView({
                       display: 'inline-flex',
                       alignItems: 'center',
                       height: 18,
-                      padding: '0 5px',
+                      padding: '0 6px',
                       borderRadius: radius.control,
                       border: `1px solid ${selectAccent}`,
                       background: selectSoft,
@@ -690,7 +681,7 @@ export default function TierBoardView({
                       flexShrink: 0,
                     }}
                   >
-                    ✓对标
+                    对标
                   </button>
                 </Tooltip>
               )}

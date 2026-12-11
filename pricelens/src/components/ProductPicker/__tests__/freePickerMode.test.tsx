@@ -232,10 +232,12 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
       return ![...existingMainIds].some((id) => lbl.includes(id!.replace('own-huawei-', '').replace(/-/g, ' ')));
     }) ?? col0Rows.find((r) => within(r).queryByTestId('tier-row-bring-bench') != null)!;
     const bringBtn = within(targetRow).getByTestId('tier-row-bring-bench');
-    const addN = Number(bringBtn.textContent?.replace(/\D/g, '') ?? 0);
+    expect(bringBtn.textContent).toBe('对标');
+    const addN = Number(bringBtn.getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
     expect(addN).toBeGreaterThan(0);
     fireEvent.click(bringBtn);
     expect(within(dialog).getByTestId('picker-count').textContent).toContain(`已选 ${1 + addN} 款`);
+    expect(within(targetRow).getByTestId('tier-row-bench-done').textContent).toBe('对标');
     expect(within(dialog).queryByTestId('recommend-popover')).toBeNull();
 
     // 多规格型号的 [⌄] 弹层支持连续多选两个不同规格（共存、不自动关弹层、行内标计数；关闭自动对标验证纯手动规格计数）

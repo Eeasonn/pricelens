@@ -98,40 +98,36 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     expect(screen.queryByTestId('picker-near-toggle')).toBeNull();
     expect(screen.queryByTestId('near-popover')).toBeNull();
 
-    // 勾第 1 个存在矩阵对标的华为产品：默认开启「自动带出对标」时自动静默带出对标，底栏出「✓ 对标已齐 (N/N)」；
-    // 关闭「自动带出对标」后改为纯手动：勾选仅选主品，底栏出「+ 补齐对标 (0/N)」（悬停预览 + 点击一键全加入/取消）
-    fireEvent.click(screen.getByTestId('ws-auto-bench'));
+    // 2026-12-11：底栏左位是「自动带出对标」（已删除「对标已齐」），关闭后改为纯手动，行尾简洁「对标」按钮双向切换（无 + / ✓）
+    expect(screen.queryByTestId('picker-rec-toggle')).toBeNull();
+    const autoBench = within(screen.getByTestId('picker-footer')).getByTestId('ws-auto-bench');
+    expect(autoBench.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(autoBench);
     const cols = within(board).getAllByTestId('tier-col');
     const mainRows = within(cols[0]).getAllByTestId('tier-row');
     let verifiedRecFlow = false;
     for (const row of mainRows) {
-      if (!within(row).queryByTestId('tier-row-bring-bench')) continue;
+      const bringBtn = within(row).queryByTestId('tier-row-bring-bench');
+      if (!bringBtn) continue;
+      expect(bringBtn.textContent).toBe('对标');
+      const recN = Number(bringBtn.getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
+      expect(recN).toBeGreaterThan(0);
+
       fireEvent.click(within(row).getByRole('checkbox'));
       expect(screen.queryByTestId('recommend-popover')).toBeNull();
-      const recToggle = screen.getByTestId('picker-rec-toggle');
-      expect(recToggle.textContent).toContain('补齐对标');
-      expect(recToggle.getAttribute('aria-pressed')).toBe('false');
-
-      // 悬停底栏「全选对标」按钮 → 弹出紧凑预览卡（无 ×、无底部加入按钮）
-      fireEvent.mouseEnter(recToggle);
-      const hoverPop = screen.getByTestId('recommend-popover');
-      expect(hoverPop.getAttribute('data-mode')).toBe('hover');
-      expect(within(hoverPop).queryByRole('checkbox')).toBeNull();
-      expect(within(hoverPop).queryByTestId('recommend-apply')).toBeNull();
-      expect(within(hoverPop).queryByRole('button', { name: '关闭推荐' })).toBeNull();
-      const recN = within(hoverPop).getAllByTestId('recommend-row').length;
-      expect(recN).toBeGreaterThan(0);
-      fireEvent.mouseLeave(recToggle);
-      expect(screen.queryByTestId('recommend-popover')).toBeNull();
-
-      // 点击底栏「全选对标」按钮 → 直接一键全选对标；再点一次全取消对标（保留源产品）
-      fireEvent.click(recToggle);
-      expect(screen.queryByTestId('recommend-popover')).toBeNull();
-      expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + recN} 款`);
-      expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true');
-      fireEvent.click(screen.getByTestId('picker-rec-toggle'));
       expect(screen.getByTestId('picker-count').textContent).toContain('已选 1 款');
-      expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('false');
+
+      // 点行尾「对标」带入全部对标，再点一次取消对标（保留源产品）
+      fireEvent.click(within(row).getByTestId('tier-row-bring-bench'));
+      expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + recN} 款`);
+      const doneBtn = within(row).getByTestId('tier-row-bench-done');
+      expect(doneBtn.textContent).toBe('对标');
+      fireEvent.click(doneBtn);
+      expect(screen.getByTestId('picker-count').textContent).toContain('已选 1 款');
+
+      // 重新开启「自动带出对标」立即回溯补齐对标
+      fireEvent.click(autoBench);
+      expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + recN} 款`);
       verifiedRecFlow = true;
       break;
     }

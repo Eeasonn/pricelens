@@ -21,7 +21,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { App, Checkbox, ConfigProvider, Input, Modal, Popover, Segmented, Select, Tooltip } from 'antd';
-import { CheckOutlined, CloseOutlined, LeftOutlined, LinkOutlined, PartitionOutlined, PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
+import { CloseOutlined, LeftOutlined, PartitionOutlined, QuestionCircleOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
 import { INDUSTRY_LABELS, INDUSTRY_ORDER, industriesOfCountry } from '../../dataModel/scope';
@@ -31,7 +31,7 @@ import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf, ownBrand } from '../ProductCascader/tree';
 import { filterBarTheme } from '../FilterBar';
-import { PANEL_Z, POPOVER_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTreeData } from './pickerBits';
+import { PANEL_Z, POPOVER_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTopEscClose, useTreeData } from './pickerBits';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
 import { color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import { TEMPLATE_CAP, comboSignature, defaultTemplateName, readCombosOf, readCombosSnapshot, writeCombosOf, type StoredCombo } from './combos';
@@ -40,32 +40,53 @@ import { columnsOf } from '../../chart/PriceTrend/columnsModel';
 import { isHuaweiModel, remapMainsForScope, selKey } from '../../state/mainSelection';
 import { useSlotUi } from './slotUi';
 import usePageViewState from '../../state/usePageViewState';
-import { clearMainsUndo, recordDashboardSplitNotice, recordMainsChange } from './mainsUndo';
+import { clearMainsUndo, recordMainsChange } from './mainsUndo';
 import { getMainsUndo, mainsSignatureOf, undoMains } from './mainsUndoStore';
-import GroupCardList, { listCardsOf } from './GroupCardList';
+import GroupCardList, { listCardsOf, mainsListSig, type SplitBannerState } from './GroupCardList';
 import { groupDisplayName, groupItemsOf, normalizeGroupAnchor, splitSelectionsByBenchmark } from './groupSplit';
 import { cascadeFrameOf } from './ProductCascade';
 import TierBoardView, { COMP_PAGE_SIZE } from './TierBoardView';
 import { tierColumnBrands } from './tierBoard';
 import ProductCascade, { tierFilterOptions } from './ProductCascade';
-import RecommendPopover from './RecommendPopover';
 import { G, contentHeightOf } from './pickerGeometry';
 import {
-  TIER_PRICE_TOLERANCE,
   cardFromDraft,
   draftCount,
   draftOfCard,
   emptyDraft,
-  recsFor,
   swapDraftConfig,
   type Draft,
-  type Recs,
 } from './recommend';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
 type Mode = 'tier' | 'product';
 /** 列表态面板最小宽（2026-12-10 Eason：不要自适应过窄，最小宽度放宽至 560px，窄视口兜底 100vw - 48） */
 const LIST_MIN_W = 560;
+/** 首次进入选品工作区时的「自动带出对标」轻量说明气泡已读键 */
+export const WS_AUTO_BENCH_TIP_KEY = 'LPL3.ui.wsAutoBenchTipV1';
+/** 精细化使用引导控制选品浮窗开关与子态的自定义事件 */
+export const PICKER_TOUR_CONTROL_EVENT = 'lpl:picker-tour-control';
+
+export interface PickerTourControlDetail {
+  open: boolean;
+  view?: 'list' | 'ws';
+}
+
+function isWsBenchTipSeen(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(WS_AUTO_BENCH_TIP_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markWsBenchTipSeen(): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(WS_AUTO_BENCH_TIP_KEY, '1');
+  } catch {
+    /* 静默兜底 */
+  }
+}
 
 /** 事件目标是否落在文本输入控件里（⌘Z / Ctrl+Z 在这些控件里是「撤销打字」，不归选品撤销） */
 export function isTextEntryTarget(target: EventTarget | null): boolean {
@@ -217,13 +238,32 @@ export default function ProductPickerFlyout({
       if (!t) return;
       if (anchorRef.current?.contains(t)) return;
       if (t.closest('[data-lpl-picker-panel]')) return;
-      if (t.closest('.ant-popover, .ant-select-dropdown, .ant-dropdown, .ant-modal, .ant-modal-mask, .ant-message')) return;
+      if (t.closest('[data-testid="onboarding-tour"], .ant-popover, .ant-select-dropdown, .ant-dropdown, .ant-modal, .ant-modal-mask, .ant-message')) return;
       if (commitAndCloseRef.current) commitAndCloseRef.current();
       else handleCommitClose();
     };
     document.addEventListener('mousedown', onDoc);
     return () => document.removeEventListener('mousedown', onDoc);
   }, [open, handleCommitClose]);
+
+  // 精细化使用引导联动：按需展开选品浮窗（列表态 / 工作区）或在结束时无损收起
+  const tourRequestedViewRef = useRef<'list' | 'ws' | null>(null);
+  useEffect(() => {
+    const onTourControl = (ev: Event): void => {
+      const detail = (ev as CustomEvent<PickerTourControlDetail>).detail;
+      if (!detail) return;
+      if (!detail.open) {
+        tourRequestedViewRef.current = null;
+        if (discardAndCloseRef.current) discardAndCloseRef.current();
+        else handleDiscardClose();
+        return;
+      }
+      tourRequestedViewRef.current = detail.view ?? 'list';
+      if (!open) onOpenChange(true);
+    };
+    window.addEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
+    return () => window.removeEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
+  }, [open, onOpenChange, handleDiscardClose]);
 
   // Esc 关闭（内层弹层 / 编辑态先处理，列表态 Esc 放弃未应用改动并关闭）；⌘Z / Ctrl+Z 撤销上一步选品写入
   useEffect(() => {
@@ -295,6 +335,7 @@ export default function ProductPickerFlyout({
             commitOnlyRef={commitOnlyRef}
             view={view}
             onViewChange={setView}
+            tourRequestedViewRef={tourRequestedViewRef}
           />
         </div>,
         host,
@@ -569,6 +610,7 @@ export function PickerPanel({
   commitOnlyRef,
   view,
   onViewChange,
+  tourRequestedViewRef,
 }: {
   contentH: number;
   onClose: () => void;
@@ -580,11 +622,12 @@ export function PickerPanel({
   /** 列表 / 编辑态（状态在外壳 ProductPickerFlyout：两态定宽规则不同） */
   view: 'list' | 'ws';
   onViewChange: (v: 'list' | 'ws') => void;
+  tourRequestedViewRef?: React.MutableRefObject<'list' | 'ws' | null>;
 }) {
   const { state, actions } = useFilters();
   const configVersion = useConfigVersion();
   const { fullTree } = useTreeData();
-  const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView, setMergeView } = useSlotUi();
+  const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView } = useSlotUi();
   const industry = state.industry;
   const countryCode = state.countryCode;
   const byGroup = useMemo(() => currentPricesByGroup(industry, countryCode), [industry, countryCode, configVersion]);
@@ -610,23 +653,18 @@ export function PickerPanel({
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<'price' | 'name'>('price');
   const [tier, setTier] = useState('');
-  const tol = TIER_PRICE_TOLERANCE;
   /** 每一列的品牌（第 1 列默认我司；非华为时华为自动置于第 2 列） */
   const [colBrands, setColBrands] = useState<string[]>(() => tierColumnBrands(fullTree.map((b) => b.key), ownBrand(), ownBrand()));
   const [compPage, setCompPage] = useState(0);
   const [compPageSeq, setCompPageSeq] = useState(0);
-  /** 工具行「自动带出对标」开关（2026-12-11 默认开启，记住本会话偏好；开启瞬间回溯补齐当前已选品对标，勾选期间实时联动） */
+  /** 底栏「自动带出对标」开关（2026-12-11 默认开启，记住本会话偏好；开启瞬间回溯补齐当前已选品对标，勾选期间实时联动） */
   const [autoBench, setAutoBench] = usePageViewState<boolean>('picker.autoBench', () => true);
-  const [recHoverOpen, setRecHoverOpen] = useState(false);
-  const suppressRecHoverRef = useRef(false);
+  /** 首次进入工作区时的「自动带出对标」轻量说明气泡 */
+  const [benchTipOpen, setBenchTipOpen] = useState(false);
+  /** 工作区「按我司对标拆为 K 组」回写列表后的底栏撤回条状态 */
+  const [wsSplitBanner, setWsSplitBanner] = useState<SplitBannerState | null>(null);
   const panelBodyRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
-  const recTriggerRef = useRef<HTMLButtonElement>(null);
-  const [recAnchor, setRecAnchor] = useState<{ left: number; caretLeft: number; bottomOffset: number }>({
-    left: G.panelPadX,
-    caretLeft: 64,
-    bottomOffset: G.footerH + 8,
-  });
   /** 新建产品组后 +1：列表滚到底，让加在末尾的新组入眼 */
   const [revealSeq, setRevealSeq] = useState(0);
   const [saveDialog, setSaveDialog] = useState<SaveDialogState | null>(null);
@@ -640,19 +678,40 @@ export function PickerPanel({
     if (scopeSeenRef.current === key) return;
     scopeSeenRef.current = key;
     setView('list');
-    setRecHoverOpen(false);
+    setBenchTipOpen(false);
+    setWsSplitBanner(null);
     setStagedMains(liveMains);
     clearMainsUndo();
   }, [industry, countryCode, liveMains]);
 
-  const recCtx = useMemo(() => ({ industry, countryCode, byGroup }), [industry, countryCode, byGroup]);
-  const baseRecs = useMemo<Recs>(() => recsFor(draft, tol, recCtx), [draft, tol, recCtx]);
+  const dismissBenchTip = useCallback((): void => {
+    markWsBenchTipSeen();
+    setBenchTipOpen(false);
+  }, []);
+  useTopEscClose(benchTipOpen, dismissBenchTip);
+
+  // 首次进入工作区时自动展开一次「自动带出对标」轻量说明（若全局新手引导正打开则避让）
+  useEffect(() => {
+    if (view !== 'ws') {
+      setBenchTipOpen(false);
+      return;
+    }
+    if (isWsBenchTipSeen()) return;
+    if (typeof document !== 'undefined' && document.querySelector('[data-testid="onboarding-tour"]')) return;
+    const t = window.setTimeout(() => {
+      if (isWsBenchTipSeen()) return;
+      if (typeof document !== 'undefined' && document.querySelector('[data-testid="onboarding-tour"]')) return;
+      setBenchTipOpen(true);
+    }, 180);
+    return () => window.clearTimeout(t);
+  }, [view]);
+
   const allDraftSels = useMemo(
     () => [draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null),
     [draft.main, draft.comps],
   );
   const draftKeySet = useMemo(() => new Set(allDraftSels.map(selKey)), [allDraftSels]);
-  /** 草稿内已选我司产品数与可按官方对标拆出的独立组（≥2 款我司时底栏直接主推「按我司对标拆为 K 组」一步出图） */
+  /** 草稿内已选我司产品数与可按官方对标拆出的独立组（≥2 款我司时底栏主推「按我司对标拆为 K 组」回写列表） */
   const wsOwnCount = useMemo(
     () => allDraftSels.filter((s) => isHuaweiModel(s.modelId)).length,
     [allDraftSels],
@@ -661,18 +720,12 @@ export function PickerPanel({
     () => (wsOwnCount >= 2 ? splitSelectionsByBenchmark(allDraftSels, countryCode) : null),
     [wsOwnCount, allDraftSels, countryCode],
   );
-  /** 汇总当前草稿内「全部已选产品」的对标竞品全集（供底栏「全选对标 (X/Y)」双向切换与预览使用） */
+  /** 汇总当前草稿内「全部已选产品」的对标竞品全集（供矩阵高亮与跨页小蓝点提示使用） */
   const draftBench = useMemo(() => {
     const seen = new Set<string>();
     const allMatrix: ProductSelection[] = [];
-    const sourceKeys = new Set<string>();
-    let primarySource: ProductSelection | null = null;
     for (const sel of allDraftSels) {
       const bench = groupsFromBenchmark([sel], countryCode);
-      if (bench.length > 0) {
-        sourceKeys.add(selKey(sel));
-        if (!primarySource) primarySource = sel;
-      }
       for (const b of bench) {
         const bk = selKey(b);
         if (seen.has(bk)) continue;
@@ -681,53 +734,8 @@ export function PickerPanel({
       }
     }
     const missing = allMatrix.filter((b) => !draftKeySet.has(selKey(b)));
-    const selectedCount = allMatrix.length - missing.length;
-    return {
-      allMatrix,
-      missing,
-      selectedCount,
-      allSelected: allMatrix.length > 0 && missing.length === 0,
-      sourceKeys,
-      primarySource,
-      totalSourceCount: sourceKeys.size,
-    };
+    return { allMatrix, missing };
   }, [allDraftSels, draftKeySet, countryCode]);
-  const footerRecs = useMemo<Recs>(
-    () => ({ ...baseRecs, matrix: draftBench.allMatrix }),
-    [baseRecs, draftBench.allMatrix],
-  );
-  useEffect(() => {
-    if (recHoverOpen && draftBench.allMatrix.length === 0) setRecHoverOpen(false);
-  }, [recHoverOpen, draftBench.allMatrix.length]);
-  const measurePopoverAnchor = (
-    btn: HTMLButtonElement | null,
-    setAnchor: React.Dispatch<React.SetStateAction<{ left: number; caretLeft: number; bottomOffset: number }>>,
-  ): void => {
-    const panel = panelBodyRef.current;
-    if (!panel || !btn) return;
-    const pr = panel.getBoundingClientRect();
-    const br = btn.getBoundingClientRect();
-    if (pr.width <= 0 || br.width <= 0) return;
-    const btnLeft = br.left - pr.left;
-    const btnCenterX = btnLeft + br.width / 2;
-    const maxLeft = Math.max(G.panelPadX, pr.width - G.recCardW - G.panelPadX);
-    const left = Math.max(G.panelPadX, Math.min(maxLeft, btnLeft));
-    const caretLeft = btnCenterX - left;
-    const fh = footerRef.current?.getBoundingClientRect().height ?? 0;
-    const bottomOffset = (fh > 0 ? Math.round(fh) : G.footerH) + 8;
-    setAnchor((prev) =>
-      Math.abs(prev.left - left) < 1 && Math.abs(prev.caretLeft - caretLeft) < 1 && prev.bottomOffset === bottomOffset
-        ? prev
-        : { left: Math.round(left), caretLeft: Math.round(caretLeft), bottomOffset },
-    );
-  };
-  useLayoutEffect(() => {
-    if (!recHoverOpen || view !== 'ws' || !draft.main || draftBench.allMatrix.length === 0) return;
-    const measure = () => measurePopoverAnchor(recTriggerRef.current, setRecAnchor);
-    measure();
-    window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
-  }, [recHoverOpen, view, mode, draft.main, draftBench.allMatrix.length]);
   const matrixModelIds = useMemo(() => new Set(draftBench.allMatrix.map((sel) => sel.modelId)), [draftBench.allMatrix]);
   const matrixByModelId = useMemo(() => {
     const map = new Map<string, ProductSelection>();
@@ -757,22 +765,22 @@ export function PickerPanel({
   const brandOrder = useMemo(() => fullTree.map((b) => b.key), [fullTree]);
   const cards = useMemo(() => listCardsOf(mains, 'compare', { industry, countryCode, brandOrder }), [mains, industry, countryCode, brandOrder]);
 
-  // Esc 分层：弹窗 → 悬停浮框 → 编辑态返回列表 → 关浮窗（外壳处理）
+  // Esc 分层：弹窗 → 工作区首次引导气泡 → 编辑态返回列表 → 关浮窗（外壳处理）
   useEffect(() => {
-    if (view !== 'ws' && !recHoverOpen) return;
+    if (view !== 'ws' && !benchTipOpen) return;
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape' || innerLayerOpen()) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (recHoverOpen) {
-        setRecHoverOpen(false);
+      if (benchTipOpen) {
+        dismissBenchTip();
       } else if (view === 'ws') {
         setView('list');
       }
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [view, recHoverOpen]);
+  }, [view, benchTipOpen, dismissBenchTip]);
 
   // activeId 同步（原 GroupSlotStrip 职责）：图位 = 已生效的产品组 / 品牌投影，失效时回落到目标组或首组
   //（合并开着时图是一张合并图、列表是产品组卡，按已生效产品组投影）
@@ -805,7 +813,6 @@ export function PickerPanel({
     setTier('');
     setCompPage(0);
     setCompPageSeq(0);
-    setRecHoverOpen(false);
     if (card) {
       setActiveId(card.id);
       setTargetGroupId(card.id);
@@ -814,6 +821,30 @@ export function PickerPanel({
     setColBrands(tierColumnBrands(fullTree.map((b) => b.key), head, ownBrand()));
     setView('ws');
   };
+  // 精细化使用引导切换列表 / 工作区子态
+  const openWorkspaceRef = useRef(openWorkspace);
+  openWorkspaceRef.current = openWorkspace;
+  useEffect(() => {
+    const syncTourView = (desired: 'list' | 'ws' | null | undefined): void => {
+      if (!desired) return;
+      if (desired === 'ws' && view !== 'ws') {
+        openWorkspaceRef.current('new', 'tier');
+      } else if (desired === 'list' && view !== 'list') {
+        setView('list');
+      }
+    };
+    if (tourRequestedViewRef?.current) {
+      const targetView = tourRequestedViewRef.current;
+      tourRequestedViewRef.current = null;
+      syncTourView(targetView);
+    }
+    const onTourControl = (ev: Event): void => {
+      const detail = (ev as CustomEvent<PickerTourControlDetail>).detail;
+      if (detail?.open && detail.view) syncTourView(detail.view);
+    };
+    window.addEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
+    return () => window.removeEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
+  }, [view, setView, tourRequestedViewRef]);
   const openCreate = (): void => {
     openWorkspace('new', 'tier');
   };
@@ -948,17 +979,9 @@ export function PickerPanel({
     const protect = new Set([selKey(sourceSel)]);
     setDraft((d) => removeKeysFromDraft(d, dropKeys, protect));
   };
-  const toggleAllFooterBenchmarks = (): void => {
-    if (draftBench.allSelected) {
-      const dropKeys = new Set(draftBench.allMatrix.map(selKey));
-      setDraft((d) => removeKeysFromDraft(d, dropKeys, draftBench.sourceKeys));
-    } else {
-      setDraft((d) => mergeBenchmarksIntoDraft(d, draftBench.missing));
-    }
-    setRecHoverOpen(false);
-  };
   /** 切换「自动带出对标」：由关 → 开瞬间立即回溯补齐当前草稿缺失的官方对标竞品；由开 → 关保留已选项不动 */
   const handleToggleAutoBench = (): void => {
+    if (benchTipOpen) dismissBenchTip();
     if (!autoBench) {
       setAutoBench(true);
       setDraft((d) => {
@@ -1016,39 +1039,41 @@ export function PickerPanel({
     if (!res) return;
     const scope = { countryCode, industry };
     recordMainsChange(res.undoLabel, stagedMains, res.nextMains, scope);
+    setWsSplitBanner(null);
     setStagedMains(res.nextMains);
     if (res.revealed) setRevealSeq((n) => n + 1);
     if (res.nextTargetId) setTargetGroupId(res.nextTargetId);
     setView('list');
-    setRecHoverOpen(false);
   };
   const finishCommitClose = onCommitClose ?? onClose;
-  /** 工作区一步直拆并出图（2026-12-11 Eason 拍板选项 A）：把当前多我司草稿按官方对标拆为 K 组，
-   *  直接应用到看板、切回产品组视图、关闭浮窗立刻出图，并在看板顶部留出显性撤回条。 */
-  const applySplitDirect = (): void => {
+  /** 工作区「按我司对标拆为 K 组」（2026-12-11 Eason）：将多我司草稿拆为 K 个独立组写回产品组列表暂存态，
+   *  回到列表态供预览改名或底栏一键撤回，最终由用户点击「应用」统一生效到看板。 */
+  const applySplitToList = (): void => {
     if (!wsSplitGroups || wsSplitGroups.length < 2) return;
     const scope = { countryCode, industry };
+    const prevSnapshot = stagedMains;
     const rawNextMains = target === 'new'
       ? [...stagedMains, ...wsSplitGroups]
       : stagedMains.flatMap((c) => (c.id === target ? wsSplitGroups : [c]));
     const nextMains = remapMainsForScope(rawNextMains, countryCode, industry) ?? rawNextMains;
     const ungrouped = wsSplitGroups.find((g) => g.label === '未分组');
-    const benchCount = ungrouped ? wsSplitGroups.length - 1 : wsSplitGroups.length;
+    const ungroupedItems = ungrouped ? (ungrouped.main ? 1 : 0) + ungrouped.compares.length : 0;
+    const benchGroups = ungrouped ? wsSplitGroups.length - 1 : wsSplitGroups.length;
     const label = ungrouped
-      ? `已按我司对标拆为 ${wsSplitGroups.length} 组（${benchCount} 个对标组 + 1 个未分组）`
-      : `已按我司对标拆为 ${wsSplitGroups.length} 组`;
-    recordMainsChange(label, liveMains, nextMains, scope);
-    recordDashboardSplitNotice(label, liveMains, nextMains, scope);
-    prevLiveMainsSigRef.current = mainsSignatureOf(nextMains);
+      ? `已按对标拆分为 ${wsSplitGroups.length} 组（${benchGroups} 个对标组 + 未分组 ${ungroupedItems} 款）`
+      : `已按对标拆分为 ${wsSplitGroups.length} 组`;
+    recordMainsChange(label, prevSnapshot, nextMains, scope);
+    setWsSplitBanner({
+      totalGroups: wsSplitGroups.length,
+      benchGroups,
+      ungroupedItems,
+      prevMains: prevSnapshot,
+      afterSig: mainsListSig(nextMains),
+    });
     setStagedMains(nextMains);
-    setMergeView(false);
-    actions.set({ mains: nextMains, pickerMode: 'group', viewMode: 'compare' });
-    if (wsSplitGroups[0]) {
-      setActiveId(wsSplitGroups[0].id);
-      setTargetGroupId(wsSplitGroups[0].id);
-    }
-    setRecHoverOpen(false);
-    finishCommitClose();
+    if (target === 'new') setRevealSeq((n) => n + 1);
+    else if (wsSplitGroups[0]) setTargetGroupId(wsSplitGroups[0].id);
+    setView('list');
   };
   const commitMains = (includeWorkspaceDraft: boolean): void => {
     let finalMains = stagedMains;
@@ -1101,7 +1126,6 @@ export function PickerPanel({
   }, [commitAndCloseRef, discardAndCloseRef, commitOnlyRef]);
   const clearDraft = (): void => {
     setDraft(emptyDraft());
-    setRecHoverOpen(false);
   };
 
   // 存为模板（支持单组或勾选多组存成大模板）
@@ -1199,6 +1223,8 @@ export function PickerPanel({
       onCreateGroup={openCreate}
       onSaveTemplate={(card) => openSaveDialog([card])}
       onSaveAllTemplate={() => openSaveDialog(stagedMains)}
+      externalSplitBanner={wsSplitBanner}
+      onDismissExternalSplitBanner={() => setWsSplitBanner(null)}
     />
   ) : (
     <>
@@ -1257,47 +1283,6 @@ export function PickerPanel({
           <span style={{ fontSize: 12, color: color.mute }}>排序方式</span>
           <Segmented size="small" aria-label="排序方式" value={sort} onChange={(v) => setSort(v as 'price' | 'name')} options={[{ label: '价格', value: 'price' }, { label: '名称', value: 'name' }]} />
         </span>
-        <span aria-hidden style={{ width: 1, height: 14, background: color.hairline, flexShrink: 0 }} />
-        <Tooltip
-          zIndex={POPOVER_Z + 10}
-          placement="bottom"
-          title={autoBench
-            ? '自动带出对标（开）：勾选或批量选中我司产品时，自动同步选中其官方对标竞品；点击关闭可切换纯手动选品（保留已选项）'
-            : '自动带出对标（关）：点击开启将立即补齐当前已选产品的官方对标竞品，且后续勾选自动联动'}
-          mouseEnterDelay={0.3}
-        >
-          <button
-            type="button"
-            role="switch"
-            aria-checked={autoBench}
-            aria-pressed={autoBench}
-            aria-label="自动带出对标"
-            data-testid="ws-auto-bench"
-            onClick={handleToggleAutoBench}
-            className={autoBench ? undefined : 'lpl-pk-ghost'}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              height: 24,
-              padding: '0 9px',
-              borderRadius: radius.control,
-              border: `1px solid ${autoBench ? selectAccent : color.hairline}`,
-              background: autoBench ? selectSoft : color.canvas,
-              color: autoBench ? selectSoftInk : color.body,
-              font: 'inherit',
-              fontSize: 12,
-              fontWeight: autoBench ? 600 : 500,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-              flexShrink: 0,
-              transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease',
-            }}
-          >
-            <LinkOutlined aria-hidden style={{ fontSize: 11 }} />
-            <span>自动带出对标</span>
-          </button>
-        </Tooltip>
         <Input
           allowClear
           size="small"
@@ -1372,63 +1357,137 @@ export function PickerPanel({
           />
         )}
       </div>
-      {/* 底栏：一个容器、一条中线（控件统一 28 高） */}
+      {/* 底栏：一个容器、一条中线（控件统一 28 高；2026-12-11 移除冗余「对标已齐」，将「自动带出对标」落位底栏左位并配首次功能说明） */}
       <div ref={footerRef} data-testid="picker-footer" style={{ boxSizing: 'border-box', minHeight: G.footerH, borderTop: `1px solid ${color.hairline}`, padding: `8px ${G.panelPadX}px`, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, position: 'relative', flexShrink: 0 }}>
         <span className="tnum" data-testid="picker-count" style={{ ...NUM, fontSize: 12, color: color.body, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
           <span>已选 <b style={{ color: color.ink, fontWeight: 600 }}>{count}</b> 款</span>
         </span>
-        {draft.main && draftBench.allMatrix.length > 0 && (() => {
-          const allOn = draftBench.allSelected;
-          const active = allOn || recHoverOpen;
-          const toggleBtnStyle: React.CSSProperties = {
-            ...FOOTER_BTN,
-            padding: '0 10px',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
-            border: `1px solid ${active ? selectAccent : color.hairline}`,
-            background: active ? selectSoft : color.canvas,
-            color: active ? selectSoftInk : color.body,
-            fontWeight: active ? 600 : 500,
-            cursor: 'pointer',
-          };
-          return (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-              <span aria-hidden style={{ width: 1, height: 14, background: color.hairline }} />
-              <button
-                ref={recTriggerRef}
-                type="button"
-                data-testid="picker-rec-toggle"
-                aria-pressed={allOn}
-                aria-expanded={recHoverOpen}
-                aria-haspopup="dialog"
-                aria-label={allOn ? `取消全部 ${draftBench.allMatrix.length} 款对标竞品` : `全选 ${draftBench.allMatrix.length} 款对标竞品（已选 ${draftBench.selectedCount}）`}
-                className={active ? undefined : 'lpl-pk-ghost'}
-                onClick={() => {
-                  suppressRecHoverRef.current = true;
-                  toggleAllFooterBenchmarks();
+        <span aria-hidden style={{ width: 1, height: 14, background: color.hairline, flexShrink: 0 }} />
+        <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+          {benchTipOpen && (
+            <div
+              role="dialog"
+              aria-label="自动带出对标功能说明"
+              data-testid="ws-auto-bench-guide"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                position: 'absolute',
+                left: 0,
+                bottom: 'calc(100% + 10px)',
+                width: 332,
+                maxWidth: 'calc(100vw - 80px)',
+                zIndex: POPOVER_Z + 12,
+                padding: '12px 14px',
+                borderRadius: radius.modal,
+                border: `1px solid ${selectAccent}`,
+                background: color.canvas,
+                boxShadow: shadow.l5,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                boxSizing: 'border-box',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>自动带出对标（首次默认开启）</span>
+                <button
+                  type="button"
+                  aria-label="关闭说明"
+                  onClick={dismissBenchTip}
+                  className="lpl-pk-ghost"
+                  style={{ width: 20, height: 20, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', padding: 0 }}
+                >
+                  <CloseOutlined aria-hidden style={{ fontSize: 10 }} />
+                </button>
+              </div>
+              <div style={{ fontSize: 12, lineHeight: '18px', color: color.body, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div>
+                  <strong style={{ color: color.ink }}>① 多选我司自动带竞品：</strong>
+                  在上方勾选 1 款或多款我司产品时，系统会自动带出官方对标竞品；点击本按钮关闭则切换为纯手动选品（保留已选项）。
+                </div>
+                <div>
+                  <strong style={{ color: color.ink }}>② 与行尾「对标」按钮的关系：</strong>
+                  悬停任意我司产品行尾的「对标」小按钮，可单独为该款产品带入或取消其对标竞品，适合在本开关开启或关闭时做单品微调。
+                </div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  data-testid="ws-auto-bench-guide-ok"
+                  onClick={dismissBenchTip}
+                  style={{
+                    height: 24,
+                    padding: '0 10px',
+                    borderRadius: radius.control,
+                    border: `1px solid ${color.ink}`,
+                    background: color.ink,
+                    color: color.onPrimary,
+                    font: 'inherit',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  知道了
+                </button>
+              </div>
+              <span
+                aria-hidden
+                style={{
+                  position: 'absolute',
+                  left: 28,
+                  bottom: -6,
+                  width: 10,
+                  height: 10,
+                  background: color.canvas,
+                  borderRight: `1px solid ${selectAccent}`,
+                  borderBottom: `1px solid ${selectAccent}`,
+                  transform: 'rotate(45deg)',
                 }}
-                onMouseEnter={() => {
-                  if (suppressRecHoverRef.current) return;
-                  setRecHoverOpen(true);
-                }}
-                onMouseLeave={() => {
-                  suppressRecHoverRef.current = false;
-                  setRecHoverOpen(false);
-                }}
-                style={toggleBtnStyle}
-              >
-                {allOn ? <CheckOutlined aria-hidden style={{ fontSize: 10 }} /> : <PlusOutlined aria-hidden style={{ fontSize: 10 }} />}
-                <span>
-                  {allOn ? '对标已齐' : '补齐对标'}
-                  <span className="tnum" style={{ ...NUM, marginLeft: 3 }}>
-                    ({draftBench.selectedCount}/{draftBench.allMatrix.length})
-                  </span>
-                </span>
-              </button>
-            </span>
-          );
-        })()}
+              />
+            </div>
+          )}
+          <Tooltip
+            open={benchTipOpen ? false : undefined}
+            zIndex={POPOVER_Z + 10}
+            placement="topLeft"
+            mouseEnterDelay={0.25}
+            title={(
+              <div style={{ maxWidth: 300, lineHeight: '18px' }}>
+                <div><strong>自动带出对标（{autoBench ? '已开启' : '已关闭'}）</strong></div>
+                <div>· 开启后，在上方多选我司产品会自动带出官方对标竞品；由关切开时立即补齐当前已选品的对标。</div>
+                <div>· 行尾悬停的「对标」小按钮用于单品单独带入或取消对标，与本全局开关独立互补。</div>
+              </div>
+            )}
+          >
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoBench}
+              aria-pressed={autoBench}
+              aria-label="自动带出对标"
+              data-testid="ws-auto-bench"
+              onClick={handleToggleAutoBench}
+              className={autoBench ? undefined : 'lpl-pk-ghost'}
+              style={{
+                ...FOOTER_BTN,
+                padding: '0 10px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                border: `1px solid ${autoBench ? selectAccent : color.hairline}`,
+                background: autoBench ? selectSoft : color.canvas,
+                color: autoBench ? selectSoftInk : color.body,
+                fontWeight: autoBench ? 600 : 500,
+                cursor: 'pointer',
+                transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease',
+              }}
+            >
+              <span>自动带出对标</span>
+              <QuestionCircleOutlined aria-hidden style={{ fontSize: 11, opacity: 0.72 }} />
+            </button>
+          </Tooltip>
+        </span>
         <span style={{ flex: '1 1 8px' }} />
         <button type="button" data-testid="picker-clear" onClick={clearDraft} disabled={!count} className="lpl-pk-ghost" style={{ ...FOOTER_BTN, opacity: count ? 1 : 0.5, cursor: count ? 'pointer' : 'not-allowed' }}>清空</button>
         {wsSplitGroups ? (
@@ -1452,7 +1511,7 @@ export function PickerPanel({
               content={(
                 <div data-testid="picker-split-preview" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>
-                    将生成 <span className="tnum" style={NUM}>{wsSplitGroups.length}</span> 个独立产品组并直接出图
+                    将按官方对标拆为 <span className="tnum" style={NUM}>{wsSplitGroups.length}</span> 个产品组
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
                     {wsSplitGroups.map((g, idx) => {
@@ -1482,14 +1541,14 @@ export function PickerPanel({
                       );
                     })}
                   </div>
-                  <div style={{ fontSize: 11, color: color.mute }}>点击后自动切换「产品组」视图出图，看板顶部可一键撤回</div>
+                  <div style={{ fontSize: 11, color: color.mute }}>写回产品组列表供确认或撤回，点击「应用」后生效到看板</div>
                 </div>
               )}
             >
               <button
                 type="button"
                 data-testid="picker-apply-split"
-                onClick={applySplitDirect}
+                onClick={applySplitToList}
                 className="lpl-pk-primary"
                 style={{ ...FOOTER_PRIMARY, display: 'inline-flex', alignItems: 'center', gap: 5 }}
               >
@@ -1504,24 +1563,6 @@ export function PickerPanel({
           </button>
         )}
       </div>
-      {recHoverOpen && draft.main && draftBench.allMatrix.length > 0 && (
-        <RecommendPopover
-          key={selKey(draftBench.primarySource ?? draft.main)}
-          mode="hover"
-          draft={draftBench.primarySource ? { ...draft, main: draftBench.primarySource } : draft}
-          recs={footerRecs}
-          sourceCount={draftBench.totalSourceCount}
-          currency={state.currency}
-          industry={industry}
-          countryCode={countryCode}
-          placement="footer"
-          anchorLeft={recAnchor.left}
-          caretLeft={recAnchor.caretLeft}
-          bottomOffset={recAnchor.bottomOffset}
-          onApply={() => toggleAllFooterBenchmarks()}
-          onClose={() => { setRecHoverOpen(false); }}
-        />
-      )}
     </>
   );
 

@@ -278,21 +278,21 @@ export default function ProductCascade({
                 display: 'inline-flex',
                 alignItems: 'center',
                 height: 18,
-                padding: '0 5px',
+                padding: '0 6px',
                 borderRadius: radius.control,
-                border: `1px solid ${EDITABLE_BORDER}`,
+                border: `1px solid ${color.hairline}`,
                 background: color.canvas,
-                color: selectSoftInk,
+                color: color.body,
                 font: 'inherit',
                 fontSize: 10,
-                fontWeight: 600,
+                fontWeight: 500,
                 lineHeight: '14px',
                 cursor: 'pointer',
                 whiteSpace: 'nowrap',
                 flexShrink: 0,
               }}
             >
-              +对标{missingBench.length}
+              对标
             </button>
           </Tooltip>
         );
@@ -312,7 +312,7 @@ export default function ProductCascade({
               display: 'inline-flex',
               alignItems: 'center',
               height: 18,
-              padding: '0 5px',
+              padding: '0 6px',
               borderRadius: radius.control,
               border: `1px solid ${selectAccent}`,
               background: selectSoft,
@@ -326,7 +326,7 @@ export default function ProductCascade({
               flexShrink: 0,
             }}
           >
-            ✓对标
+            对标
           </button>
         </Tooltip>
       );

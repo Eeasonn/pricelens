@@ -393,6 +393,18 @@ const APPLY_MAIN: CSSProperties = {
   flexShrink: 0,
 };
 
+export interface SplitBannerState {
+  totalGroups: number;
+  benchGroups: number;
+  ungroupedItems: number;
+  prevMains: MainProduct[];
+  afterSig: string;
+}
+
+export function mainsListSig(mains: readonly MainProduct[]): string {
+  return mains.map((c) => `${c.id}:${c.label ?? ''}:${c.main ? selKey(c.main) : ''}:${c.compares.map(selKey).join(',')}`).join('|');
+}
+
 export default function GroupCardList({
   cards,
   basis,
@@ -406,6 +418,8 @@ export default function GroupCardList({
   onSaveTemplate,
   onSaveAllTemplate,
   onSwitchToGroup,
+  externalSplitBanner,
+  onDismissExternalSplitBanner,
 }: {
   /** listCardsOf 产出（全部卡片，已按当前显示依据排好；全量渲染，列表上下滚动） */
   cards: ListCard[];
@@ -420,13 +434,16 @@ export default function GroupCardList({
   scrollToEndKey?: number;
   /** 点组卡或产品行 → 默认按档位进入编辑态 */
   onOpenGroup: (cardId: string, mode: 'tier' | 'product') => void;
-  /** 添加产品组（单轨统一入口；批量分拆收口至卡片顶栏「按对标拆组」） */
+  /** 添加产品组（单轨统一入口；批量分拆收口至工作区与卡片底缘「按对标拆组」） */
   onCreateGroup: () => void;
   onSaveTemplate: (card: MainProduct) => void;
   /** 模板栏「存为模板」按钮：默认勾选当前全部分组存为大模板 */
   onSaveAllTemplate?: () => void;
   /** 品牌 / 合并只读视图下点击「去产品组编辑」切回产品组模式 */
   onSwitchToGroup?: () => void;
+  /** 来自工作区「按我司对标拆为 K 组」回写列表后的撤回条状态（与列表拆组共用底栏中间槽） */
+  externalSplitBanner?: SplitBannerState | null;
+  onDismissExternalSplitBanner?: () => void;
 }) {
   const { state, actions } = useFilters();
   const currentMains = mains ?? state.mains;
@@ -436,16 +453,11 @@ export default function GroupCardList({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
   const [splitConfirmId, setSplitConfirmId] = useState<string | null>(null);
-  const [splitBanner, setSplitBanner] = useState<{
-    totalGroups: number;
-    benchGroups: number;
-    ungroupedItems: number;
-    prevMains: MainProduct[];
-    afterSig: string;
-  } | null>(null);
+  const [splitBanner, setSplitBanner] = useState<SplitBannerState | null>(null);
   useTopEscClose(splitConfirmId != null, () => setSplitConfirmId(null));
-  const currentMainsSig = currentMains.map((c) => `${c.id}:${c.label ?? ''}:${c.main ? selKey(c.main) : ''}:${c.compares.map(selKey).join(',')}`).join('|');
-  const activeSplitBanner = splitBanner && splitBanner.afterSig === currentMainsSig ? splitBanner : null;
+  const currentMainsSig = mainsListSig(currentMains);
+  const candidateSplitBanner = splitBanner ?? externalSplitBanner ?? null;
+  const activeSplitBanner = candidateSplitBanner && candidateSplitBanner.afterSig === currentMainsSig ? candidateSplitBanner : null;
   useLayoutEffect(() => {
     if (!scrollToEndKey) return;
     const el = listRef.current;
@@ -501,7 +513,12 @@ export default function GroupCardList({
     if (!activeSplitBanner) return;
     const prev = activeSplitBanner.prevMains;
     setSplitBanner(null);
+    onDismissExternalSplitBanner?.();
     applyMains(prev);
+  };
+  const dismissSplitBanner = (): void => {
+    setSplitBanner(null);
+    onDismissExternalSplitBanner?.();
   };
   const clearAllGroups = (): void => {
     if (currentMains.length === 0) return;
@@ -537,85 +554,10 @@ export default function GroupCardList({
       去产品组编辑
     </button>
   );
-  // 列表区按内容自适应撑宽，上限由 ProductPickerFlyout（680px / 100vw - 48）控制；长规格不再被提前截断
+  // 列表区按内容自适应撑宽，上限由 ProductPickerFlyout（760px / 100vw - 48）控制；长规格不再被提前截断
   return (
     <div data-testid="group-card-list" style={{ padding: `8px ${G.panelPadX}px ${G.panelPadX}px`, display: 'flex', flexDirection: 'column', gap: 8 }}>
       {!readOnly && <TemplateRow mains={currentMains} onChangeMains={applyMains} onSaveCurrent={currentMains.length > 0 ? onSaveAllTemplate : undefined} />}
-      {!readOnly && activeSplitBanner && (
-        <div
-          data-testid="group-split-undo-bar"
-          role="status"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '6px 10px',
-            borderRadius: radius.control,
-            border: `1px solid ${selectAccent}`,
-            background: selectSoft,
-            color: selectSoftInk,
-            fontSize: 12,
-          }}
-        >
-          <PartitionOutlined aria-hidden style={{ fontSize: 12, flexShrink: 0 }} />
-          <span style={{ flex: '1 1 0', minWidth: 0, fontWeight: 500 }}>
-            已按对标拆分为 <strong className="tnum" style={NUM}>{activeSplitBanner.totalGroups}</strong> 组
-            {activeSplitBanner.ungroupedItems > 0 ? (
-              <span style={{ color: color.body, fontWeight: 400 }}>
-                （{activeSplitBanner.benchGroups} 个对标组 + 未分组 {activeSplitBanner.ungroupedItems} 款）
-              </span>
-            ) : null}
-          </span>
-          <button
-            type="button"
-            data-testid="group-split-undo-btn"
-            onClick={undoSplitGroup}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 4,
-              height: 24,
-              padding: '0 10px',
-              borderRadius: radius.control,
-              border: `1px solid ${selectAccent}`,
-              background: color.canvas,
-              color: selectSoftInk,
-              font: 'inherit',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-              flexShrink: 0,
-            }}
-          >
-            <RollbackOutlined aria-hidden style={{ fontSize: 11 }} />
-            <span>撤回拆组</span>
-          </button>
-          <button
-            type="button"
-            aria-label="关闭拆组提示"
-            onClick={() => setSplitBanner(null)}
-            className="lpl-pk-ghost"
-            style={{
-              width: 20,
-              height: 20,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              border: 'none',
-              borderRadius: radius.control,
-              background: 'transparent',
-              color: selectSoftInk,
-              cursor: 'pointer',
-              padding: 0,
-              flexShrink: 0,
-            }}
-          >
-            <CloseOutlined aria-hidden style={{ fontSize: 10 }} />
-          </button>
-        </div>
-      )}
-      {!readOnly && !activeSplitBanner && <MainsUndoBar mains={currentMains} onChangeMains={applyMains} />}
       {currentMains.length === 0 ? (
         <div data-testid="picker-empty" style={{ borderRadius: G.cardRadius, border: `1px solid ${color.hairline}`, padding: 24, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
           {readOnly ? (
@@ -993,7 +935,91 @@ export default function GroupCardList({
           <button type="button" aria-label="添加产品组" className="lpl-pk-ghost lpl-pk-add" onClick={() => onCreateGroup()} style={ADD_MAIN}>
             <PlusOutlined aria-hidden style={{ fontSize: 12 }} /> 添加产品组
           </button>
-          <span style={{ flex: 1 }} />
+          {/* 底栏中间弹性槽（2026-12-11 Eason）：撤销条与拆组撤回统一落位此处，恒定 32px 高、零列表位移、消除连续删卡误触 */}
+          <div style={{ flex: '1 1 0', minWidth: 0, display: 'flex', alignItems: 'center' }}>
+            {activeSplitBanner ? (() => {
+              const splitDetail = activeSplitBanner.ungroupedItems > 0
+                ? `已按对标拆分为 ${activeSplitBanner.totalGroups} 组（${activeSplitBanner.benchGroups} 个对标组 + 未分组 ${activeSplitBanner.ungroupedItems} 款）`
+                : `已按对标拆分为 ${activeSplitBanner.totalGroups} 组`;
+              return (
+                <div
+                  data-testid="group-split-undo-bar"
+                  role="status"
+                  title={splitDetail}
+                  style={{
+                    flex: '1 1 0',
+                    minWidth: 0,
+                    maxWidth: '100%',
+                    height: 32,
+                    boxSizing: 'border-box',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '0 4px 0 10px',
+                    borderRadius: radius.control,
+                    border: `1px solid ${selectAccent}`,
+                    background: selectSoft,
+                    color: selectSoftInk,
+                    fontSize: 12,
+                  }}
+                >
+                  <PartitionOutlined aria-hidden style={{ fontSize: 11, flexShrink: 0 }} />
+                  <span className="lpl-ellipsis" style={{ flex: '1 1 0', minWidth: 0, fontWeight: 500 }}>
+                    已按对标拆分为 <strong className="tnum" style={NUM}>{activeSplitBanner.totalGroups}</strong> 组
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="group-split-undo-btn"
+                    onClick={undoSplitGroup}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 3,
+                      height: 22,
+                      padding: '0 8px',
+                      borderRadius: radius.control,
+                      border: `1px solid ${selectAccent}`,
+                      background: color.canvas,
+                      color: selectSoftInk,
+                      font: 'inherit',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <RollbackOutlined aria-hidden style={{ fontSize: 10 }} />
+                    <span>撤回拆组</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="关闭拆组提示"
+                    onClick={dismissSplitBanner}
+                    className="lpl-pk-ghost"
+                    style={{
+                      width: 20,
+                      height: 20,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      border: 'none',
+                      borderRadius: radius.control,
+                      background: 'transparent',
+                      color: selectSoftInk,
+                      cursor: 'pointer',
+                      padding: 0,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <CloseOutlined aria-hidden style={{ fontSize: 10 }} />
+                  </button>
+                </div>
+              );
+            })() : (
+              <MainsUndoBar inline mains={currentMains} onChangeMains={applyMains} />
+            )}
+          </div>
           <button
             type="button"
             aria-label="清空全部产品组"
