@@ -272,9 +272,11 @@ describe('品牌分列 · 时间轨全域 = 数据全集', () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const timeSyncBtn = screen.getByTestId('time-sync-toggle');
     expect(timeSyncBtn.textContent).toBe('时间同步');
+    expect(screen.getByTestId('time-sync-mini').getAttribute('data-locked')).toBe('true');
     fireEvent.click(timeSyncBtn);
     expect(screen.getByTestId('time-sync-toggle').textContent).toBe('时间同步');
     expect(screen.getByTestId('time-sync-toggle').getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('time-sync-mini').getAttribute('data-locked')).toBe('false');
     const splitCharts2 = screen.getAllByTestId('stub-chart');
     fireEvent.click(splitCharts2[0]);
     expect(splitCharts2[0].getAttribute('data-brush')).toBe('1..3');

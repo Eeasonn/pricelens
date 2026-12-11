@@ -515,7 +515,7 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     const pg = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     await waitFor(() => expect(screen.getByTestId('chart-tool-row')).toBeTruthy());
     const pgRow = within(screen.getByTestId('chart-tool-row'));
-    for (const label of ['按组对比', '按品牌', '价格摆位', '合并单图']) {
+    for (const label of ['产品组', '品牌组', '价格摆位', '合并单图']) {
       expect(pgRow.getByText(label, { exact: true })).toBeTruthy();
     }
     expect(screen.queryByTestId('fix-mode-rail')).toBeNull();

@@ -9,6 +9,7 @@
 // 全部色值严格引用 src/theme/tokens.ts，零裸色值。
 // ============================================================
 import { Tooltip } from 'antd';
+import { LockOutlined, UnlockOutlined } from '@ant-design/icons';
 import {
   color,
   font,
@@ -17,6 +18,7 @@ import {
   selectAccent,
   selectAccentFaint,
   selectSoft,
+  selectSoftFaint,
   selectSoftInk,
 } from '../../theme/tokens';
 
@@ -171,22 +173,25 @@ export function TimeSyncPill(props: {
   );
 }
 
-/** 非首卡滑轨左侧的轻量化「时间同步」次级开关（同名称同语义，弱视觉不抢主按钮） */
+/** 非首卡滑轨左侧的「时间同步」锁定态锚点：
+ *  首卡选中「时间同步」后，右侧分图此处自动上锁（🔒 浅蓝锁定态）；取消选中则解锁（🔓 灰态），
+ *  仍支持就手点击直接切换同步状态。 */
 export function TimeSyncMini(props: {
   synced: boolean;
   onClick: () => void;
 }) {
   const { synced, onClick } = props;
   const tip = synced
-    ? '时间同步（已选中）：当前与全图同步；点击取消选中切为各图独立时段'
-    : '时间同步（未选中）：当前各图独立时段；点击选中恢复全图时间同步';
+    ? '已上锁同步：当前与全部图表同步时间轨与区间；点击解锁切为各图独立时段'
+    : '未锁定：当前可独立拖动本图时间轨；点击锁定并恢复全图时间同步';
   return (
     <Tooltip title={tip} mouseEnterDelay={0.3}>
       <button
         type="button"
         data-testid="time-sync-mini"
+        data-locked={synced ? 'true' : 'false'}
         aria-pressed={synced}
-        aria-label="时间同步"
+        aria-label={synced ? '时间同步（已上锁）' : '时间同步（未锁定）'}
         title={tip}
         onClick={(e) => {
           e.stopPropagation();
@@ -197,11 +202,11 @@ export function TimeSyncMini(props: {
           alignItems: 'center',
           gap: 4,
           height: 20,
-          padding: '0 5px',
+          padding: '0 6px',
           borderRadius: radius.control - 1,
-          border: '1px solid transparent',
-          background: 'transparent',
-          color: color.mute,
+          border: `1px solid ${synced ? selectAccentFaint : 'transparent'}`,
+          background: synced ? selectSoftFaint : 'transparent',
+          color: synced ? selectSoftInk : color.mute,
           fontFamily: font.family,
           fontSize: 11,
           fontWeight: 500,
@@ -209,10 +214,10 @@ export function TimeSyncMini(props: {
           whiteSpace: 'nowrap',
           cursor: 'pointer',
           flexShrink: 0,
-          transition: 'color 140ms ease',
+          transition: 'background-color 140ms ease, border-color 140ms ease, color 140ms ease',
         }}
       >
-        <SyncCheck checked={synced} subtle />
+        {synced ? <LockOutlined aria-hidden style={{ fontSize: 10 }} /> : <UnlockOutlined aria-hidden style={{ fontSize: 10 }} />}
         <span>时间同步</span>
       </button>
     </Tooltip>

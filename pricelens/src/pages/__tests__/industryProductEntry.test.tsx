@@ -241,24 +241,24 @@ describe('统一入口：选择方式（2026-11-27 二轮：「分析结构」�
     expect(industryItems).toContain('手机');
   });
 
-  itApp('图表工具栏采用 4 视图平铺分段器（按组对比 | 按品牌 | 价格摆位 | 合并单图）；切到按品牌出分列图，切回按组对比复原——选择草稿不动', async () => {
+  itApp('图表工具栏采用 4 视图平铺分段器（产品组 | 品牌组 | 价格摆位 | 合并单图）；切到品牌组出分列图，切回产品组复原——选择草稿不动', async () => {
     render(<App />);
     await openEntry();
     const row = screen.getByTestId('view-switch-row');
     expect(within(row).queryByTestId('slot-basis-switch')).toBeNull();
     expect(within(row).queryByText('显示')).toBeNull();
     const chartSwitch = screen.getByTestId('chart-display-basis');
-    for (const label of ['按组对比', '按品牌', '价格摆位', '合并单图']) expect(within(chartSwitch).getByText(label)).toBeTruthy();
+    for (const label of ['产品组', '品牌组', '价格摆位', '合并单图']) expect(within(chartSwitch).getByText(label)).toBeTruthy();
     for (const gone of ['系列', '档位']) expect(within(chartSwitch).queryByText(gone)).toBeNull();
     const mainsBefore = persisted().mains.map((c) => c.main?.modelId);
 
-    clickSegmented(chartSwitch, '按品牌');
+    clickSegmented(chartSwitch, '品牌组');
     await screen.findByTestId('columns-view');
     expect(persisted().viewMode).toBe('columns');
-    expect(within(screen.getByTestId('chart-display-basis')).getByText('按品牌').closest('.ant-segmented-item')!.className).toContain('ant-segmented-item-selected');
+    expect(within(screen.getByTestId('chart-display-basis')).getByText('品牌组').closest('.ant-segmented-item')!.className).toContain('ant-segmented-item-selected');
     expect(persisted().mains.map((c) => c.main?.modelId)).toEqual(mainsBefore); // 草稿不动
 
-    clickSegmented(screen.getByTestId('chart-display-basis'), '按组对比');
+    clickSegmented(screen.getByTestId('chart-display-basis'), '产品组');
     await waitFor(() => expect(screen.queryByTestId('columns-view')).toBeNull());
     expect(persisted().viewMode).toBe('compare');
     expect(persisted().mains.map((c) => c.main?.modelId)).toEqual(mainsBefore);
@@ -266,19 +266,19 @@ describe('统一入口：选择方式（2026-11-27 二轮：「分析结构」�
 });
 
 describe('视图往返不丢选择', () => {
-  itApp('按组对比 ↔ 按品牌往返：mains 原样保留；入口摘要不因摆位变化（恒描述 mains）', async () => {
+  itApp('产品组 ↔ 品牌组往返：mains 原样保留；入口摘要不因摆位变化（恒描述 mains）', async () => {
     render(<App />);
     const mainBefore = persisted().mains.map((c) => c.main?.modelId);
     expect(mainBefore.length).toBeGreaterThan(0);
     const entryText = (): string => screen.getByRole('button', { name: '产业与产品' }).textContent ?? '';
     const summaryBefore = entryText();
 
-    clickSegmented(screen.getByTestId('chart-display-basis'), '按品牌');
+    clickSegmented(screen.getByTestId('chart-display-basis'), '品牌组');
     await screen.findByTestId('columns-view');
     expect(persisted().mains.map((c) => c.main?.modelId)).toEqual(mainBefore);
     expect(entryText()).toBe(summaryBefore); // 视图不进摘要
 
-    clickSegmented(screen.getByTestId('chart-display-basis'), '按组对比');
+    clickSegmented(screen.getByTestId('chart-display-basis'), '产品组');
     await waitFor(() => expect(screen.queryByTestId('columns-view')).toBeNull());
     expect(persisted().mains.map((c) => c.main?.modelId)).toEqual(mainBefore);
     expect(entryText()).toBe(summaryBefore);
@@ -631,7 +631,7 @@ describe('平台选择器 · 与国家筛选器同款的纯下拉（2026-12-01 �
 describe('分列视图分图（按品牌：在册选择涉及的品牌各一张图）', () => {
   itApp('默认对比区跨品牌 → 分列图按品牌逐组一列、Y 轴默认共享、无默认基准；品牌视图下直接打开选品器即可加进第四个品牌并横向浏览', async () => {
     render(<App />);
-    clickSegmented(screen.getByTestId('chart-display-basis'), '按品牌');
+    clickSegmented(screen.getByTestId('chart-display-basis'), '品牌组');
     const view = await screen.findByTestId('columns-view');
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBeGreaterThanOrEqual(2));
     const titles = (): string[] => screen.getAllByTestId('columns-card').map((el) => el.getAttribute('aria-label') ?? '');
@@ -800,10 +800,10 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(persisted().mains[0].label).toBe('旗舰主力组');
   });
 
-  itApp('图表切到「按品牌」视图后，选品浮窗仍保持可编辑产品组卡（与默认产品组呈现拉齐、无只读锁与蓝色异态描边）', async () => {
+  itApp('图表切到「品牌组」视图后，选品浮窗仍保持可编辑产品组卡（与默认产品组呈现拉齐、无只读锁与蓝色异态描边）', async () => {
     render(<App />);
     const chartSwitch = screen.getByTestId('chart-display-basis');
-    clickSegmented(chartSwitch, '按品牌');
+    clickSegmented(chartSwitch, '品牌组');
     await screen.findByTestId('columns-view');
     const panel = await openEntry();
     expect(panel.getAttribute('data-split-basis')).toBeNull();
@@ -814,7 +814,7 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(cards.every((c) => c.getAttribute('data-basis') === 'compare')).toBe(true);
     expect(within(cards[0]).getByTestId('group-save-template')).toBeTruthy();
     expect(within(panel).getByTestId('picker-add-group')).toBeTruthy();
-    clickSegmented(screen.getByTestId('chart-display-basis'), '按组对比');
+    clickSegmented(screen.getByTestId('chart-display-basis'), '产品组');
     await waitFor(() => expect(screen.queryByTestId('columns-view')).toBeNull());
   });
 
@@ -831,7 +831,7 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     globalThis.ResizeObserver = ROStub as unknown as typeof ResizeObserver;
     try {
       render(<App />);
-      clickSegmented(screen.getByTestId('chart-display-basis'), '按品牌');
+      clickSegmented(screen.getByTestId('chart-display-basis'), '品牌组');
       await screen.findByTestId('columns-view');
       await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBeGreaterThanOrEqual(2));
       const bands = await screen.findAllByTestId('tip-bottom-band', {}, { timeout: 8000 });
@@ -915,7 +915,7 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
 
   itApp('按品牌分图：药丸不显示品牌名（第六轮 E7；2026-12-02 系列 / 档位分图已删除）', async () => withRO(async () => {
     render(<App />);
-    clickSegmented(screen.getByTestId('chart-display-basis'), '按品牌');
+    clickSegmented(screen.getByTestId('chart-display-basis'), '品牌组');
     await screen.findByTestId('columns-view');
     await waitFor(() => expect(screen.queryAllByTestId('columns-card').length).toBeGreaterThan(0), { timeout: 8000 });
     await waitFor(() => expect(screen.queryAllByTestId('name-pill-text').length).toBeGreaterThan(0), { timeout: 8000 });
@@ -924,7 +924,7 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
 
   itApp('品牌分图下的价格明细：统一标题「价格明细」、去掉价差基准与产品价差、支持切换分页签与合并视图', async () => withRO(async () => {
     render(<App />);
-    clickSegmented(screen.getByTestId('chart-display-basis'), '按品牌');
+    clickSegmented(screen.getByTestId('chart-display-basis'), '品牌组');
     await screen.findByTestId('columns-view');
     await screen.findAllByTestId('columns-card', {}, { timeout: 8000 });
     const layoutToggle = await screen.findByTestId('detail-layout-toggle', {}, { timeout: 8000 });

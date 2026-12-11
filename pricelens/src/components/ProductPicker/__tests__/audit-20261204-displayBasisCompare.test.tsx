@@ -38,20 +38,20 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('B-02 · 多平台对比下点「视图」档位 = 退出多平台对比', () => {
-  it('点多平台对比里当前显示的「按组对比」：退出多平台对比（此前直接 return，停在原地）', () => {
+  it('点多平台对比里当前显示的「产品组」：退出多平台对比（此前直接 return，停在原地）', () => {
     h.subview = 'platforms';
     render(<DisplayBasisSwitch />);
-    // 多平台对比不属于这四档：不高亮任何档，点「按组对比」可触发
+    // 多平台对比不属于这四档：不高亮任何档，点「产品组」可触发
     expect(screen.queryByRole('radio', { checked: true })).toBeNull();
-    pick('按组对比');
+    pick('产品组');
     expect(h.setPriceSubview).toHaveBeenCalledWith('products');
     expect(h.setViewMode).toHaveBeenCalledWith('compare');
   });
 
-  it('点「按品牌」/「价格摆位」/「合并单图」：同样退出多平台对比，并照常切视图档', () => {
+  it('点「品牌组」/「价格摆位」/「合并单图」：同样退出多平台对比，并照常切视图档', () => {
     h.subview = 'platforms';
     render(<DisplayBasisSwitch />);
-    pick('按品牌');
+    pick('品牌组');
     expect(h.setPriceSubview).toHaveBeenCalledWith('products');
     expect(h.setViewMode).toHaveBeenCalledWith('columns');
     expect(h.setColumns).toHaveBeenCalledWith({ groupBy: 'brand', layout: 'trend' });
@@ -70,11 +70,11 @@ describe('B-02 · 多平台对比下点「视图」档位 = 退出多平台对�
   it('不在多平台对比时：当前档高亮；点当前档位不动作、不写子视图', () => {
     h.subview = 'products';
     render(<DisplayBasisSwitch />);
-    expect(within(screen.getByText('按组对比').closest('.ant-segmented-item') as HTMLElement).getByRole('radio')).toHaveProperty('checked', true);
+    expect(within(screen.getByText('产品组').closest('.ant-segmented-item') as HTMLElement).getByRole('radio')).toHaveProperty('checked', true);
     cleanup();
     h.subview = 'products';
     render(<DisplayBasisSwitch />);
-    pick('按组对比');
+    pick('产品组');
     expect(h.setPriceSubview).not.toHaveBeenCalled();
     expect(h.setViewMode).not.toHaveBeenCalled();
   });
@@ -84,7 +84,7 @@ describe('B-02 · 多平台对比下点「视图」档位 = 退出多平台对�
     try {
       h.subview = 'products';
       render(<DisplayBasisSwitch />);
-      const brandLabel = screen.getByText('按品牌');
+      const brandLabel = screen.getByText('品牌组');
       fireEvent.mouseEnter(brandLabel);
       act(() => {
         vi.advanceTimersByTime(200);
@@ -93,7 +93,7 @@ describe('B-02 · 多平台对比下点「视图」档位 = 退出多平台对�
       expect(preview.querySelector('svg')).toBeTruthy();
       expect(preview.textContent).toContain('每品牌 1 列趋势');
       // 点击切换后悬停示意图立即收起（受控态归空）
-      pick('按品牌');
+      pick('品牌组');
       expect(screen.getByTestId('display-basis-switch').getAttribute('data-preview-open')).toBe('');
       expect(h.setViewMode).toHaveBeenCalledWith('columns');
     } finally {
