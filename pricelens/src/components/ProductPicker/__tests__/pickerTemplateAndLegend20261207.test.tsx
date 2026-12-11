@@ -83,7 +83,7 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     expect(G.contentH).toBe(452);
     mountFlyout();
     await screen.findByTestId('group-card-list');
-    fireEvent.click(screen.getAllByTestId('group-card')[0]);
+    fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
     const board = await screen.findByTestId('tier-board');
 
     // 仅主列可切品牌；竞品列只展示品牌文本
@@ -237,7 +237,7 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     // 返回并进入已有产品组编辑 → 同样保留「筛选方式」（按档位 / 按产品）
     fireEvent.click(screen.getByTestId('picker-back'));
     await screen.findByTestId('group-card-list');
-    fireEvent.click(screen.getAllByTestId('group-card')[0]);
+    fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
     const editToolbar = await screen.findByTestId('selector-toolbar');
     const modeSwitch = within(editToolbar).getByRole('radiogroup', { name: '筛选方式' });
     expect(within(modeSwitch).getByText('按档位')).toBeTruthy();

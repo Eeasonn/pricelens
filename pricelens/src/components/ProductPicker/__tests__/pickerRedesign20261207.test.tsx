@@ -53,7 +53,7 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     });
     mountFlyout();
     await screen.findByTestId('group-card-list');
-    fireEvent.click(screen.getAllByTestId('group-card')[0]);
+    fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
     const board = await screen.findByTestId('tier-board');
 
     // 外层 .lpl-tier-board-wrap 纵向排列「.lpl-vbar-row（单一二维滚动区 + 纵向 3 点滑动块）+ 底部横向滑动块」

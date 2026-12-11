@@ -111,8 +111,8 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
         aria-label={`更换配置：${modelNameOf(sel.modelId)} 当前 ${label}`}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="lpl-pk-ghost"
-        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: 20, maxWidth: 184, padding: '0 7px', borderRadius: radius.pill, fontSize: 11, fontWeight: 600, color: color.body, background: color.canvas, border: `1px solid ${EDITABLE_BORDER}`, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0, minWidth: 0 }}
+        className="lpl-pk-edit"
+        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: 22, maxWidth: 188, padding: '0 8px', borderRadius: radius.pill, fontSize: 11, fontWeight: 600, color: color.body, background: color.canvas, border: `1px solid ${EDITABLE_BORDER}`, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0, minWidth: 0 }}
       >
         <span className="lpl-ellipsis">{label}</span><DownOutlined aria-hidden style={{ fontSize: 7 }} />
       </button>
@@ -178,9 +178,8 @@ export function GroupRow({
       data-testid="product-group-row"
       data-main={isMain ? 'true' : undefined}
       data-readonly={readOnly ? 'true' : undefined}
-      className={readOnly ? 'lpl-product-row' : 'lpl-picker-row lpl-product-row'}
-      onClick={readOnly ? undefined : (event) => { event.stopPropagation(); onOpen(); }}
-      style={{ position: 'relative', display: 'flex', alignItems: 'center', columnGap: 6, minWidth: 0, ...ROW_BOX, padding: `0 ${G.rowPadX}px`, background: color.canvas, cursor: readOnly ? 'default' : 'pointer' }}
+      className="lpl-product-row"
+      style={{ position: 'relative', display: 'flex', alignItems: 'center', columnGap: 6, minWidth: 0, ...ROW_BOX, padding: `0 ${G.rowPadX}px`, background: color.canvas, cursor: 'default' }}
     >
       <span
         className={canDelete ? 'lpl-row-lead has-delete' : 'lpl-row-lead'}
@@ -212,17 +211,20 @@ export function GroupRow({
           <span className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12, fontWeight: 500, color: color.ink }}>{modelNameWithoutBrand(brand, modelNameOf(sel.modelId))}</span>
         </span>
       ) : (
-        <button
-          type="button"
-          data-testid="product-group-select-trigger"
-          aria-label={`编辑产品组：${fullName}`}
-          title={`${fullName} · 点击编辑整个产品组`}
-          onClick={(event) => { event.stopPropagation(); onOpen(); }}
-          style={{ display: 'inline-flex', alignItems: 'center', flex: '1 1 auto', gap: 6, minWidth: 0, height: '100%', padding: 0, border: 'none', background: 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
-        >
-          <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 400, color: color.mute }}>{brandLabelOf(brand)}</span>
-          <span className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12, fontWeight: 500, color: color.ink }}>{modelNameWithoutBrand(brand, modelNameOf(sel.modelId))}</span>
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', flex: '1 1 auto', minWidth: 0, height: '100%', cursor: 'default' }}>
+          <button
+            type="button"
+            data-testid="product-group-select-trigger"
+            className="lpl-row-name-edit"
+            aria-label={`编辑产品组：${fullName}`}
+            title={`${fullName} · 点击编辑整个产品组`}
+            onClick={(event) => { event.stopPropagation(); onOpen(); }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%', height: 22, padding: '0 6px', marginLeft: -6, border: 'none', borderRadius: G.rowRadius, background: 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
+          >
+            <span className="lpl-row-name-brand" style={{ flexShrink: 0, fontSize: 12, fontWeight: 400, color: color.mute }}>{brandLabelOf(brand)}</span>
+            <span className="lpl-ellipsis lpl-row-name-model" style={{ minWidth: 0, fontSize: 12, fontWeight: 500, color: color.ink }}>{modelNameWithoutBrand(brand, modelNameOf(sel.modelId))}</span>
+          </button>
+        </div>
       )}
       {readOnly ? (
         <>
@@ -594,11 +596,6 @@ export default function GroupCardList({
         data-testid="group-card"
         data-basis={item.kind}
         aria-label={item.ariaLabel}
-        onClick={readOnly ? undefined : (e) => {
-          const t = e.target as Element;
-          if (t !== e.currentTarget && t.closest('button, [role="button"], input, a, .ant-popover')) return;
-          if (card) onOpenGroup(card.id, 'tier');
-        }}
         style={{
           flexShrink: 0,
           position: 'relative',
@@ -841,8 +838,37 @@ export default function GroupCardList({
                   data-testid="group-strip"
                   role="group"
                   aria-label="产品组操作"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}
                 >
+                  <Tooltip title="编辑该产品组内的产品" zIndex={1650} mouseEnterDelay={0.4}>
+                    <button
+                      type="button"
+                      aria-label={`编辑产品组 ${displayName}`}
+                      data-testid="group-edit"
+                      className="lpl-pk-edit"
+                      onClick={(e) => { e.stopPropagation(); onOpenGroup(card.id, 'tier'); }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        height: 22,
+                        padding: '0 7px',
+                        borderRadius: G.rowRadius,
+                        border: `1px solid ${color.hairline}`,
+                        background: color.canvas,
+                        color: color.body,
+                        font: 'inherit',
+                        fontSize: 11,
+                        fontWeight: 500,
+                        lineHeight: '14px',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                    >
+                      编辑
+                    </button>
+                  </Tooltip>
                   <Tooltip title="存为模板" zIndex={1650}>
                     <button type="button" aria-label="存为模板" data-testid="group-save-template" className="lpl-pk-ghost" onClick={(e) => { e.stopPropagation(); onSaveTemplate(card); }} style={TAB_BTN}>
                       <SaveOutlined aria-hidden style={{ fontSize: 12 }} />

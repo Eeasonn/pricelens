@@ -186,7 +186,7 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     window.history.replaceState(null, '', '/?p=dashboard&c=ES&i=wearable&main=own-huawei-watch-gt-6__41mm');
     mountPicker();
     await screen.findByTestId('group-card-list');
-    fireEvent.click(screen.getAllByTestId('group-card')[0]);
+    fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
     const board = await screen.findByTestId('tier-board');
 
     // 41mm 在 ES 默认平台 Amazon 上有价的对标竞品（Galaxy Watch 8 40mm）已在组内（零数据的 Watch S4 已剪枝）

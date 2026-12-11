@@ -7,7 +7,7 @@
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
 import { FiltersProvider } from '../../../state/FiltersContext';
 import ProductPickerFlyout from '../ProductPickerModal';
@@ -61,6 +61,7 @@ describe('产品组卡完整圆角矩形（去异形耳）与顶栏内嵌结构'
     expect(groupName).not.toMatch(/^(Huawei|Apple|Samsung|Xiaomi)\s+/i);
     expect(headerBar.textContent).not.toMatch(/\d+\s*款/);
     expect(within(headerBar).getByTestId('group-strip')).toBeTruthy();
+    expect(within(headerBar).getByTestId('group-edit').textContent).toBe('编辑');
     expect(within(headerBar).getByTestId('group-save-template')).toBeTruthy();
     expect(within(headerBar).getByTestId('group-delete')).toBeTruthy();
 
@@ -68,6 +69,29 @@ describe('产品组卡完整圆角矩形（去异形耳）与顶栏内嵌结构'
 
     const firstRow = within(card).getAllByTestId('product-group-row')[0];
     expect(firstRow.style.borderRadius).toBe('4px');
+  });
+
+  it('方案 A 热区隔离：点击卡片空白、行空白与价格区均不误触跳进编辑态；仅点名称文字或顶栏「编辑」按钮进入工作区', async () => {
+    const card = await mountFlyout();
+    const firstRow = within(card).getAllByTestId('product-group-row')[0];
+    const priceCell = within(firstRow).getByTestId('product-group-price');
+
+    // 点卡片外框空白、行容器空白、价格单元格均停留在列表态（零误触）
+    fireEvent.click(card);
+    fireEvent.click(firstRow);
+    fireEvent.click(priceCell);
+    expect(screen.queryByTestId('tier-board')).toBeNull();
+    expect(screen.getByTestId('group-card-list')).toBeTruthy();
+
+    // 点击名称按钮进入编辑工作区
+    fireEvent.click(within(firstRow).getByTestId('product-group-select-trigger'));
+    await screen.findByTestId('tier-board');
+
+    // 返回列表态后，点击顶栏「编辑」按钮也能进入编辑工作区
+    fireEvent.click(screen.getByTestId('picker-back'));
+    await screen.findByTestId('group-card-list');
+    fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
+    await screen.findByTestId('tier-board');
   });
 
   it('看板处于「品牌 / 摆位」视图时，打开选品器仍展示完整圆角矩形的可编辑产品组卡', async () => {

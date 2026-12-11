@@ -68,10 +68,10 @@ const expectPriceCell = (cell: HTMLElement, minW: number, align: 'right' | null 
 const openList = async (): Promise<void> => {
   await screen.findByTestId('group-card-list');
 };
-/** 点第一张组卡空白 → 编辑态 · 按档位 */
+/** 点第一张组卡顶栏「编辑」 → 编辑态 · 按档位 */
 const openTierBoard = async (): Promise<HTMLElement> => {
   await openList();
-  fireEvent.click(screen.getAllByTestId('group-card')[0]);
+  fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
   return screen.findByTestId('tier-board');
 };
 

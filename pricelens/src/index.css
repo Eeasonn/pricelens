@@ -702,6 +702,29 @@ button.lpl-map-card:hover {
 .lpl-pk-edit:hover {
   background: #e8f1ff !important;
   border-color: rgba(0, 112, 243, 0.35) !important;
+  color: var(--pl-select-ink, #0053c2) !important;
+}
+/* 2026-12-11 方案 A：产品行热区隔离——仅左侧产品名称文字可点进组编辑，悬停出浅蓝胶囊与下划线提示；
+   右侧规格药丸留白与价格区保持中性死区，杜绝点偏规格误触跳进编辑态 */
+.lpl-row-name-edit {
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.lpl-row-name-edit:hover {
+  background: var(--pl-select-soft, #e8f1ff) !important;
+}
+.lpl-row-name-edit:hover .lpl-row-name-model {
+  color: var(--pl-select-ink, #0053c2) !important;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.lpl-row-name-edit:hover .lpl-row-name-brand {
+  color: var(--pl-select-ink, #0053c2) !important;
+}
+.lpl-product-row {
+  transition: background-color 140ms ease;
+}
+.lpl-product-row:hover {
+  background: #fafafa !important;
 }
 /* 产品行行首槽位：平时是品牌色点；可删除的行悬停 / 聚焦时色点换成 ×（位置相同、不占额外空间——
    行尾不再给删除按钮留位，价格贴右；Eason 2026-12-01 深夜第四轮） */

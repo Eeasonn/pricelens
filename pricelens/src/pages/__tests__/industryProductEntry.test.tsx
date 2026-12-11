@@ -75,9 +75,9 @@ const openManualTree = async (row = 0): Promise<HTMLElement> => {
   clickSegmented(screen.getByRole('radiogroup', { name: '筛选方式' }), '按产品');
   return await screen.findByTestId('product-cascade');
 };
-/** 点组卡空白 → 编辑态 · 按档位 */
+/** 点组顶栏「编辑」按钮 → 编辑态 · 按档位 */
 const openTierBoardAt = async (index = 0): Promise<HTMLElement> => {
-  fireEvent.click(screen.getAllByTestId('group-card')[index]);
+  fireEvent.click(within(screen.getAllByTestId('group-card')[index]).getByTestId('group-edit'));
   return await screen.findByTestId('tier-board');
 };
 const clickSegmented = (root: HTMLElement, text: string): void => {

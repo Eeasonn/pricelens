@@ -12,7 +12,7 @@
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
 import { FiltersProvider } from '../../../state/FiltersContext';
 import ProductPickerFlyout from '../ProductPickerModal';
@@ -135,7 +135,7 @@ describe('选品浮窗 · 两态定宽', () => {
     await notifyOnly(4); // 列表态开着不动：只收尺寸通知
 
     await act(async () => {
-      fireEvent.click(screen.getAllByTestId('group-card')[0]);
+      fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
     });
     await screen.findByTestId('tier-board');
     await interleave(6); // 编辑态：面板变宽 → 尺寸通知，与窗口 resize 交错
@@ -160,7 +160,7 @@ describe('选品浮窗 · 两态定宽', () => {
     // 进编辑态：面板变宽（561 → 796）→ 按实测宽再钳一次；写成函数式更新 + effect 依赖 pos 时这一步成环（React #185）
     // 进编辑态：面板变宽（561 → 796）→ 按实测宽再钳一次
     await act(async () => {
-      fireEvent.click(screen.getAllByTestId('group-card')[0]);
+      fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
     });
     await screen.findByTestId('tier-board');
     await act(async () => {}); // 让布局后的自校与它引发的同步重渲染跑完
