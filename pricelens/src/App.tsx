@@ -10,6 +10,7 @@ import { canAccessAdmin } from './access/role';
 import Dashboard from './surfaces/DashboardEntry';
 import Config from './surfaces/ConfigEntry';
 import PageHeader from './components/PageHeader';
+import OnboardingTour from './components/OnboardingTour';
 import DataFallbackNotice from './components/DataFallbackNotice';
 import FilterBar from './components/FilterBar';
 import { SlotUiProvider } from './components/ProductPicker/slotUi';
@@ -276,6 +277,7 @@ function AnalysisShell({ children, banner }: { children: ReactNode; banner?: Rea
         {/* 分析对象与当前对比口径；showTime = 时间筛选簇（第一百三十一轮波2上移） */}
         <FilterBar showTime showPlatform={false} />
         <main className="lpl-analysis-main">{children}</main>
+        <OnboardingTour />
       </div>
       </SlotUiProvider>
     </div>

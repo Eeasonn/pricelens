@@ -160,11 +160,11 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
     const board = await within(dialog).findByTestId('tier-board');
 
-    // 工具行不再出现「全选我司 / 全选竞品」，改为「自动选中对标」开关（默认关闭）
+    // 工具行不再出现「全选我司 / 全选竞品」，改为「自动带出对标」开关（2026-12-11 默认开启，开启即回溯补齐）
     expect(within(dialog).queryByTestId('ws-pick-own')).toBeNull();
     expect(within(dialog).queryByTestId('ws-pick-comp')).toBeNull();
-    const autoBench = within(dialog).getByTestId('ws-auto-bench') as HTMLInputElement;
-    expect(autoBench.checked).toBe(false);
+    const autoBench = within(dialog).getByTestId('ws-auto-bench');
+    expect(autoBench.getAttribute('aria-checked')).toBe('true');
 
     // 1) 左上角「全部」总控 → 一次性勾中全部品牌×档位；再点一次全取消
     const allCheckbox = within(board).getByTestId('tier-select-all');
@@ -182,10 +182,8 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     const bandPicked = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
     expect(bandPicked).toBeGreaterThan(0);
 
-    // 3) 清空 → 开启「自动选中对标」→ 勾选单品牌×单档位（格内全选）→ 自动静默并入对应对标竞品，零弹窗
+    // 3) 清空 → 默认开启「自动带出对标」下勾选单品牌×单档位（格内全选）→ 自动静默并入对应对标竞品，零弹窗
     fireEvent.click(within(dialog).getByTestId('picker-clear'));
-    fireEvent.click(autoBench);
-    expect(autoBench.checked).toBe(true);
     const col0 = within(board).getAllByTestId('tier-col')[0];
     const cellBox = within(col0).getAllByTestId('tier-cell-select-all')[0];
     const cellModelsCount = Number(cellBox.closest('label')?.textContent?.replace(/\D/g, '') ?? 0);
@@ -194,8 +192,10 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     expect(autoPicked).toBeGreaterThanOrEqual(cellModelsCount);
     expect(within(dialog).queryByTestId('recommend-popover')).toBeNull();
 
-    // 关闭「自动选中对标」→ 清空 → 按品牌全选第 2 列（纯竞品一组，无需我司主品）→ 应用回列表再应用到看板
+    // 关闭「自动带出对标」→ 保留已选项不动；清空 → 按品牌全选第 2 列（纯竞品一组，无需我司主品）→ 应用回列表再应用到看板
     fireEvent.click(autoBench);
+    expect(autoBench.getAttribute('aria-checked')).toBe('false');
+    expect(Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBe(autoPicked);
     fireEvent.click(within(dialog).getByTestId('picker-clear'));
     const compColSelectAll = within(within(board).getAllByTestId('tier-col-head')[1]).getByTestId('tier-col-select-all');
     fireEvent.click(compColSelectAll);
@@ -238,7 +238,8 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     expect(within(dialog).getByTestId('picker-count').textContent).toContain(`已选 ${1 + addN} 款`);
     expect(within(dialog).queryByTestId('recommend-popover')).toBeNull();
 
-    // 多规格型号的 [⌄] 弹层支持连续多选两个不同规格（共存、不自动关弹层、行内标计数）
+    // 多规格型号的 [⌄] 弹层支持连续多选两个不同规格（共存、不自动关弹层、行内标计数；关闭自动对标验证纯手动规格计数）
+    fireEvent.click(within(dialog).getByTestId('ws-auto-bench'));
     const multiSpecRow = within(board).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-board-config-trigger') != null);
     if (multiSpecRow) {
       const beforeMulti = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);

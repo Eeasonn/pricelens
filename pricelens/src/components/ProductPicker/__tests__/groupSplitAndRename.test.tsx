@@ -17,6 +17,8 @@ import {
 import { SlotUiProvider } from '../slotUi';
 import { ChartContentProvider } from '../../../state/chartContent';
 import FilterBar from '../../FilterBar';
+import { DashboardSplitUndoBar } from '../mainsUndo';
+import { clearDashboardSplitNotice } from '../mainsUndoStore';
 
 if (typeof window !== 'undefined' && !window.matchMedia) {
   Object.defineProperty(window, 'matchMedia', {
@@ -49,6 +51,7 @@ function renderHarness() {
           <SlotUiProvider>
             <StateSpy />
             <FilterBar />
+            <DashboardSplitUndoBar />
           </SlotUiProvider>
         </ChartContentProvider>
       </FiltersProvider>
@@ -58,6 +61,7 @@ function renderHarness() {
 
 beforeEach(() => {
   latestState = null;
+  clearDashboardSplitNotice();
   try {
     localStorage.clear();
   } catch { /* ignore */ }
@@ -225,5 +229,65 @@ describe('产品组耳左侧顶栏：原地改名、按对标拆组、Escape 取
     // 点击常驻「撤回拆组」按钮恢复为拆前数量
     fireEvent.click(within(undoBar).getByTestId('group-split-undo-btn'));
     expect(within(dialog).getAllByTestId('group-card')).toHaveLength(cards.length);
+  });
+
+  it('2026-12-11：工具行「自动带出对标」默认开启且由关切开瞬间回溯补齐；多我司时底栏主推「按我司对标拆为 K 组」一步直出图并可在看板撤回', async () => {
+    window.history.replaceState(null, '', '/?c=RU&i=phone&view=columns');
+    renderHarness();
+    const initialMainsLen = latestState!.mains.length;
+    fireEvent.click(screen.getByTestId('product-picker-entry'));
+    const dialog = await screen.findByTestId('product-picker-dropdown');
+    fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    const board = await within(dialog).findByTestId('tier-board');
+
+    // 1) 默认开启「自动带出对标」，关闭后手动勾 1 款我司 → 仅 1 款；重新开启瞬间立即回溯补齐其官方对标竞品
+    const autoSwitch = within(dialog).getByTestId('ws-auto-bench');
+    expect(autoSwitch.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(autoSwitch);
+    expect(autoSwitch.getAttribute('aria-checked')).toBe('false');
+
+    const col0 = within(board).getAllByTestId('tier-col')[0];
+    const existingNames = new Set(latestState!.mains.map((c) => (c.main ? modelNameOf(c.main.modelId) : '')));
+    const allBenchRows = within(col0).getAllByTestId('tier-row').filter((r) => within(r).queryByTestId('tier-row-bring-bench') != null);
+    const freshBenchRows = allBenchRows.filter((r) => ![...existingNames].some((name) => name && (r.getAttribute('aria-label') ?? '').includes(name)));
+    const benchRows = freshBenchRows.length >= 2 ? freshBenchRows : allBenchRows;
+    expect(benchRows.length).toBeGreaterThanOrEqual(2);
+
+    fireEvent.click(within(benchRows[0]).getByRole('checkbox'));
+    expect(within(dialog).getByTestId('picker-count').textContent).toContain('已选 1 款');
+    // 仅 1 款我司时底栏不出现「按我司对标拆为 K 组」
+    expect(within(dialog).queryByTestId('picker-apply-split')).toBeNull();
+
+    // 重新开启「自动带出对标」→ 立即回溯补齐第 1 款我司的官方对标竞品
+    fireEvent.click(autoSwitch);
+    expect(autoSwitch.getAttribute('aria-checked')).toBe('true');
+    const afterBackfill = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
+    expect(afterBackfill).toBeGreaterThan(1);
+    expect(within(dialog).getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true');
+
+    // 2) 再勾第 2 款我司（自动同步带出其对标）→ 底栏同时出现「合并为 1 组」与主按钮「按我司对标拆为 2 组」
+    fireEvent.click(within(benchRows[1]).getByRole('checkbox'));
+    const splitApplyBtn = await within(dialog).findByTestId('picker-apply-split');
+    expect(splitApplyBtn.textContent).toContain('按我司对标拆为 2 组');
+    expect(within(dialog).getByTestId('picker-apply').textContent).toContain('合并为 1 组');
+
+    // 悬停预览即将生成的独立组清单
+    fireEvent.mouseEnter(splitApplyBtn);
+    const preview = await screen.findByTestId('picker-split-preview');
+    expect(preview.textContent).toContain('将生成 2 个独立产品组并直接出图');
+
+    // 3) 点击「按我司对标拆为 2 组」→ 立即写入 2 组、自动切回「产品组」视图、关闭浮窗直出图，并在看板显示撤回条
+    fireEvent.click(splitApplyBtn);
+    await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
+    expect(latestState!.mains.length).toBe(initialMainsLen + 2);
+    expect(latestState!.viewMode).toBe('compare');
+
+    const dashUndo = await screen.findByTestId('dashboard-split-undo-bar');
+    expect(dashUndo.textContent).toContain('已按我司对标拆为 2 组');
+
+    // 4) 点击看板「撤回拆组」→ 立刻恢复为拆前选品并收起撤回条
+    fireEvent.click(within(dashUndo).getByTestId('dashboard-split-undo-btn'));
+    await waitFor(() => expect(latestState!.mains.length).toBe(initialMainsLen));
+    expect(screen.queryByTestId('dashboard-split-undo-bar')).toBeNull();
   });
 });

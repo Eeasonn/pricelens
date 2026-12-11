@@ -396,7 +396,8 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(cols.every((col) => seqOf(col).join('|') === seqOf(cols[0]).join('|'))).toBe(true);
     expect(heads[0].textContent).not.toMatch(/单选|多选/);
     expect(heads[1].textContent ?? '').not.toMatch(/竞品 · 多选/);
-    // 第 1 列平权多选：再勾选一款华为型号，草稿新增 1 款且原主品仍在，mains 尚未写回
+    // 第 1 列平权多选（关闭自动带出对标验证纯手动 +1 计数）：再勾选一款华为型号，草稿新增 1 款且原主品仍在，mains 尚未写回
+    fireEvent.click(screen.getByTestId('ws-auto-bench'));
     const mainRows = within(cols[0]).getAllByTestId('tier-row');
     const other = mainRows.find((row) => row.getAttribute('aria-selected') !== 'true')!;
     const pickedLabel = other.getAttribute('aria-label')!;
@@ -434,7 +435,8 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     const benchRows = within(cols[0]).getAllByTestId('tier-row').filter((r) => within(r).queryByTestId('tier-row-bring-bench') != null);
     expect(benchRows.length).toBeGreaterThanOrEqual(2);
 
-    // 勾选第 1 款有对标的华为产品：不自动弹窗打断，底栏出现「加入对标」悬停预览 + 点击一键带出
+    // 勾选第 1 款有对标的华为产品：默认开启「自动带出对标」时已自动带入对标；关闭后验证手动勾选 + 底栏「补齐对标」一键带出
+    fireEvent.click(screen.getByTestId('ws-auto-bench'));
     fireEvent.click(within(benchRows[0]).getByRole('checkbox'));
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
     const recBtn = await screen.findByTestId('picker-rec-toggle');
@@ -553,6 +555,8 @@ describe('按产品四列（F5）', () => {
     const before = persisted().mains[0];
     await openEntry();
     await openManualTree(0);
+    // 关闭「自动带出对标」以验证纯手动勾选单配置 +1 计数
+    fireEvent.click(screen.getByTestId('ws-auto-bench'));
     const tree = await screen.findByRole('tree', { hidden: true });
     const used = new Set([before.main, ...before.compares].filter((s) => s).map((s) => s!.modelId));
     const targetBrand = buildProductTree('phone', 'RU')[0];

@@ -25,10 +25,11 @@
 // ============================================================
 import { useEffect, useState, type ReactNode } from 'react';
 import { App, Dropdown, Form, Input, Modal, Tooltip, type MenuProps } from 'antd';
-import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined, CloudUploadOutlined } from '@ant-design/icons';
+import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined, CloudUploadOutlined, CompassOutlined } from '@ant-design/icons';
 import { usePage, type Page } from '../state/PageContext';
 import { hasAdminSurface, isDataToolOnly } from '../appSurface';
 import DataHelpModal from './DataHelpModal';
+import { openOnboardingTour } from './OnboardingTour';
 import PriceAgentMark, { BRAND_NAME } from './PriceAgentMark';
 // 2026-12-01（C1-1 / C1-4）：「问 PriceAgent」「预警」入口保留位置、置灰并标「2.0 功能」
 // （实现代码已移除，见 ComingSoonEntry）。
@@ -218,6 +219,36 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
           </>
         )}
         {extra}
+        {!managementPage && !dataToolOnly && session && (
+          <Tooltip title="重新查看首次使用交互引导">
+            <button
+              type="button"
+              data-testid="header-onboarding-btn"
+              aria-label="使用引导"
+              onClick={() => openOnboardingTour()}
+              style={{
+                height: 24,
+                padding: '0 9px',
+                border: `1px solid ${color.hairline}`,
+                borderRadius: radius.pill,
+                background: color.canvas,
+                color: color.body,
+                font: 'inherit',
+                fontSize: fontSize.caption,
+                fontWeight: 400,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                flexShrink: 0,
+              }}
+            >
+              <CompassOutlined aria-hidden style={{ fontSize: 11, color: color.mute }} />
+              <span>使用引导</span>
+            </button>
+          </Tooltip>
+        )}
         <Tooltip title="数据口径说明">
           <button
             type="button"

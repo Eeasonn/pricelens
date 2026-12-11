@@ -20,8 +20,8 @@
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { App, Checkbox, ConfigProvider, Input, Modal, Segmented, Select, Tooltip } from 'antd';
-import { CheckOutlined, CloseOutlined, LeftOutlined, PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
+import { App, Checkbox, ConfigProvider, Input, Modal, Popover, Segmented, Select, Tooltip } from 'antd';
+import { CheckOutlined, CloseOutlined, LeftOutlined, LinkOutlined, PartitionOutlined, PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
 import { INDUSTRY_LABELS, INDUSTRY_ORDER, industriesOfCountry } from '../../dataModel/scope';
@@ -31,19 +31,19 @@ import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf, ownBrand } from '../ProductCascader/tree';
 import { filterBarTheme } from '../FilterBar';
-import { PANEL_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTreeData } from './pickerBits';
+import { PANEL_Z, POPOVER_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTreeData } from './pickerBits';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
 import { color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import { TEMPLATE_CAP, comboSignature, defaultTemplateName, readCombosOf, readCombosSnapshot, writeCombosOf, type StoredCombo } from './combos';
 import { groupsFromBenchmark } from '../../state/benchmark';
 import { columnsOf } from '../../chart/PriceTrend/columnsModel';
-import { selKey } from '../../state/mainSelection';
+import { isHuaweiModel, remapMainsForScope, selKey } from '../../state/mainSelection';
 import { useSlotUi } from './slotUi';
 import usePageViewState from '../../state/usePageViewState';
-import { clearMainsUndo, recordMainsChange } from './mainsUndo';
+import { clearMainsUndo, recordDashboardSplitNotice, recordMainsChange } from './mainsUndo';
 import { getMainsUndo, mainsSignatureOf, undoMains } from './mainsUndoStore';
 import GroupCardList, { listCardsOf } from './GroupCardList';
-import { groupDisplayName, normalizeGroupAnchor } from './groupSplit';
+import { groupDisplayName, groupItemsOf, normalizeGroupAnchor, splitSelectionsByBenchmark } from './groupSplit';
 import { cascadeFrameOf } from './ProductCascade';
 import TierBoardView, { COMP_PAGE_SIZE } from './TierBoardView';
 import { tierColumnBrands } from './tierBoard';
@@ -584,7 +584,7 @@ export function PickerPanel({
   const { state, actions } = useFilters();
   const configVersion = useConfigVersion();
   const { fullTree } = useTreeData();
-  const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView } = useSlotUi();
+  const { activeId, targetGroupId, setActiveId, setTargetGroupId, mergeView, setMergeView } = useSlotUi();
   const industry = state.industry;
   const countryCode = state.countryCode;
   const byGroup = useMemo(() => currentPricesByGroup(industry, countryCode), [industry, countryCode, configVersion]);
@@ -615,8 +615,8 @@ export function PickerPanel({
   const [colBrands, setColBrands] = useState<string[]>(() => tierColumnBrands(fullTree.map((b) => b.key), ownBrand(), ownBrand()));
   const [compPage, setCompPage] = useState(0);
   const [compPageSeq, setCompPageSeq] = useState(0);
-  /** 工具行「自动选中对标」开关（默认关闭；开启后勾选带对标的产品时静默同步勾选其对标竞品，不弹窗打断） */
-  const [autoBench, setAutoBench] = usePageViewState<boolean>('picker.autoBench', () => false);
+  /** 工具行「自动带出对标」开关（2026-12-11 默认开启，记住本会话偏好；开启瞬间回溯补齐当前已选品对标，勾选期间实时联动） */
+  const [autoBench, setAutoBench] = usePageViewState<boolean>('picker.autoBench', () => true);
   const [recHoverOpen, setRecHoverOpen] = useState(false);
   const suppressRecHoverRef = useRef(false);
   const panelBodyRef = useRef<HTMLDivElement>(null);
@@ -652,6 +652,15 @@ export function PickerPanel({
     [draft.main, draft.comps],
   );
   const draftKeySet = useMemo(() => new Set(allDraftSels.map(selKey)), [allDraftSels]);
+  /** 草稿内已选我司产品数与可按官方对标拆出的独立组（≥2 款我司时底栏直接主推「按我司对标拆为 K 组」一步出图） */
+  const wsOwnCount = useMemo(
+    () => allDraftSels.filter((s) => isHuaweiModel(s.modelId)).length,
+    [allDraftSels],
+  );
+  const wsSplitGroups = useMemo(
+    () => (wsOwnCount >= 2 ? splitSelectionsByBenchmark(allDraftSels, countryCode) : null),
+    [wsOwnCount, allDraftSels, countryCode],
+  );
   /** 汇总当前草稿内「全部已选产品」的对标竞品全集（供底栏「全选对标 (X/Y)」双向切换与预览使用） */
   const draftBench = useMemo(() => {
     const seen = new Set<string>();
@@ -948,6 +957,20 @@ export function PickerPanel({
     }
     setRecHoverOpen(false);
   };
+  /** 切换「自动带出对标」：由关 → 开瞬间立即回溯补齐当前草稿缺失的官方对标竞品；由开 → 关保留已选项不动 */
+  const handleToggleAutoBench = (): void => {
+    if (!autoBench) {
+      setAutoBench(true);
+      setDraft((d) => {
+        const currentItems = [d.main, ...d.comps].filter((s): s is ProductSelection => s != null);
+        if (!currentItems.length) return d;
+        const benches = currentItems.flatMap((item) => groupsFromBenchmark([item], countryCode));
+        return benches.length > 0 ? mergeBenchmarksIntoDraft(d, benches) : d;
+      });
+    } else {
+      setAutoBench(false);
+    }
+  };
   /** 已选行换配置（保留次要属性；纯手动模型下换配置只就地更新该产品规格，不误删同组其余已选产品） */
   const swapConfig = (from: ProductSelection, to: ProductSelection): void => {
     setDraft((d) => {
@@ -1000,6 +1023,33 @@ export function PickerPanel({
     setRecHoverOpen(false);
   };
   const finishCommitClose = onCommitClose ?? onClose;
+  /** 工作区一步直拆并出图（2026-12-11 Eason 拍板选项 A）：把当前多我司草稿按官方对标拆为 K 组，
+   *  直接应用到看板、切回产品组视图、关闭浮窗立刻出图，并在看板顶部留出显性撤回条。 */
+  const applySplitDirect = (): void => {
+    if (!wsSplitGroups || wsSplitGroups.length < 2) return;
+    const scope = { countryCode, industry };
+    const rawNextMains = target === 'new'
+      ? [...stagedMains, ...wsSplitGroups]
+      : stagedMains.flatMap((c) => (c.id === target ? wsSplitGroups : [c]));
+    const nextMains = remapMainsForScope(rawNextMains, countryCode, industry) ?? rawNextMains;
+    const ungrouped = wsSplitGroups.find((g) => g.label === '未分组');
+    const benchCount = ungrouped ? wsSplitGroups.length - 1 : wsSplitGroups.length;
+    const label = ungrouped
+      ? `已按我司对标拆为 ${wsSplitGroups.length} 组（${benchCount} 个对标组 + 1 个未分组）`
+      : `已按我司对标拆为 ${wsSplitGroups.length} 组`;
+    recordMainsChange(label, liveMains, nextMains, scope);
+    recordDashboardSplitNotice(label, liveMains, nextMains, scope);
+    prevLiveMainsSigRef.current = mainsSignatureOf(nextMains);
+    setStagedMains(nextMains);
+    setMergeView(false);
+    actions.set({ mains: nextMains, pickerMode: 'group', viewMode: 'compare' });
+    if (wsSplitGroups[0]) {
+      setActiveId(wsSplitGroups[0].id);
+      setTargetGroupId(wsSplitGroups[0].id);
+    }
+    setRecHoverOpen(false);
+    finishCommitClose();
+  };
   const commitMains = (includeWorkspaceDraft: boolean): void => {
     let finalMains = stagedMains;
     const scope = { countryCode, industry };
@@ -1208,18 +1258,45 @@ export function PickerPanel({
           <Segmented size="small" aria-label="排序方式" value={sort} onChange={(v) => setSort(v as 'price' | 'name')} options={[{ label: '价格', value: 'price' }, { label: '名称', value: 'name' }]} />
         </span>
         <span aria-hidden style={{ width: 1, height: 14, background: color.hairline, flexShrink: 0 }} />
-        <Tooltip title="开启后，勾选或批量选中带对标的产品时，自动同步选中其对标竞品（静默生效、不弹窗）" mouseEnterDelay={0.35}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
-            <Checkbox
-              data-testid="ws-auto-bench"
-              checked={autoBench}
-              onChange={(e) => setAutoBench(e.target.checked)}
-            >
-              <span style={{ fontSize: 12, color: autoBench ? selectSoftInk : color.body, fontWeight: autoBench ? 600 : 400, whiteSpace: 'nowrap' }}>
-                自动选中对标
-              </span>
-            </Checkbox>
-          </span>
+        <Tooltip
+          zIndex={POPOVER_Z + 10}
+          placement="bottom"
+          title={autoBench
+            ? '自动带出对标（开）：勾选或批量选中我司产品时，自动同步选中其官方对标竞品；点击关闭可切换纯手动选品（保留已选项）'
+            : '自动带出对标（关）：点击开启将立即补齐当前已选产品的官方对标竞品，且后续勾选自动联动'}
+          mouseEnterDelay={0.3}
+        >
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoBench}
+            aria-pressed={autoBench}
+            aria-label="自动带出对标"
+            data-testid="ws-auto-bench"
+            onClick={handleToggleAutoBench}
+            className={autoBench ? undefined : 'lpl-pk-ghost'}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              height: 24,
+              padding: '0 9px',
+              borderRadius: radius.control,
+              border: `1px solid ${autoBench ? selectAccent : color.hairline}`,
+              background: autoBench ? selectSoft : color.canvas,
+              color: autoBench ? selectSoftInk : color.body,
+              font: 'inherit',
+              fontSize: 12,
+              fontWeight: autoBench ? 600 : 500,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+              transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease',
+            }}
+          >
+            <LinkOutlined aria-hidden style={{ fontSize: 11 }} />
+            <span>自动带出对标</span>
+          </button>
         </Tooltip>
         <Input
           allowClear
@@ -1343,7 +1420,7 @@ export function PickerPanel({
               >
                 {allOn ? <CheckOutlined aria-hidden style={{ fontSize: 10 }} /> : <PlusOutlined aria-hidden style={{ fontSize: 10 }} />}
                 <span>
-                  全选对标
+                  {allOn ? '对标已齐' : '补齐对标'}
                   <span className="tnum" style={{ ...NUM, marginLeft: 3 }}>
                     ({draftBench.selectedCount}/{draftBench.allMatrix.length})
                   </span>
@@ -1354,9 +1431,78 @@ export function PickerPanel({
         })()}
         <span style={{ flex: '1 1 8px' }} />
         <button type="button" data-testid="picker-clear" onClick={clearDraft} disabled={!count} className="lpl-pk-ghost" style={{ ...FOOTER_BTN, opacity: count ? 1 : 0.5, cursor: count ? 'pointer' : 'not-allowed' }}>清空</button>
-        <button type="button" data-testid="picker-apply" onClick={apply} disabled={!draft.main} title={draft.main ? undefined : '先勾选至少 1 款产品'} className={draft.main ? 'lpl-pk-primary' : undefined} style={{ ...FOOTER_PRIMARY, opacity: draft.main ? 1 : 0.5, cursor: draft.main ? 'pointer' : 'not-allowed' }}>
-          {target === 'new' ? '添加产品组' : '应用产品组'}
-        </button>
+        {wsSplitGroups ? (
+          <>
+            <button
+              type="button"
+              data-testid="picker-apply"
+              onClick={apply}
+              className="lpl-pk-ghost"
+              style={FOOTER_BTN}
+            >
+              合并为 1 组
+            </button>
+            <Popover
+              trigger="hover"
+              placement="topRight"
+              mouseEnterDelay={0.15}
+              zIndex={POPOVER_Z + 10}
+              getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body}
+              styles={{ body: { padding: '10px 12px', width: 296 } }}
+              content={(
+                <div data-testid="picker-split-preview" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>
+                    将生成 <span className="tnum" style={NUM}>{wsSplitGroups.length}</span> 个独立产品组并直接出图
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
+                    {wsSplitGroups.map((g, idx) => {
+                      const items = groupItemsOf(g);
+                      const title = groupDisplayName(g);
+                      const sub = g.label === '未分组'
+                        ? items.map((s) => modelNameOf(s.modelId)).join('、')
+                        : g.compares.length > 0
+                          ? `对标：${g.compares.map((s) => modelNameOf(s.modelId)).join('、')}`
+                          : '暂无已选对标竞品';
+                      return (
+                        <div
+                          key={g.id || idx}
+                          style={{
+                            padding: '5px 8px',
+                            borderRadius: radius.control,
+                            border: `1px solid ${color.hairline}`,
+                            background: g.label === '未分组' ? color.canvasSoft : color.canvas,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                            <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>{title}</span>
+                            <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0 }}>{items.length} 款</span>
+                          </div>
+                          <div className="lpl-ellipsis" style={{ fontSize: 11, color: color.mute, marginTop: 1 }}>{sub}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div style={{ fontSize: 11, color: color.mute }}>点击后自动切换「产品组」视图出图，看板顶部可一键撤回</div>
+                </div>
+              )}
+            >
+              <button
+                type="button"
+                data-testid="picker-apply-split"
+                onClick={applySplitDirect}
+                className="lpl-pk-primary"
+                style={{ ...FOOTER_PRIMARY, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+              >
+                <PartitionOutlined aria-hidden style={{ fontSize: 11 }} />
+                <span>按我司对标拆为 {wsSplitGroups.length} 组</span>
+              </button>
+            </Popover>
+          </>
+        ) : (
+          <button type="button" data-testid="picker-apply" onClick={apply} disabled={!draft.main} title={draft.main ? undefined : '先勾选至少 1 款产品'} className={draft.main ? 'lpl-pk-primary' : undefined} style={{ ...FOOTER_PRIMARY, opacity: draft.main ? 1 : 0.5, cursor: draft.main ? 'pointer' : 'not-allowed' }}>
+            {target === 'new' ? '添加产品组' : '应用产品组'}
+          </button>
+        )}
       </div>
       {recHoverOpen && draft.main && draftBench.allMatrix.length > 0 && (
         <RecommendPopover

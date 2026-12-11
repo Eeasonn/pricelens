@@ -58,6 +58,8 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     expect(screen.queryByTestId('picker-add-group-multi')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
     const board = await screen.findByTestId('tier-board');
+    // 关闭自动带出对标以验证纯手动勾选 + 底栏悬停预览 + 一键补齐对标
+    fireEvent.click(screen.getByTestId('ws-auto-bench'));
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     const mateX7Row = within(mainCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').includes('Mate X7'))!;
     expect(mateX7Row).toBeTruthy();
@@ -92,6 +94,8 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByRole('button', { name: '添加产品组' }));
     const board = await screen.findByTestId('tier-board');
+    // 关闭自动带出对标以验证纯手动勾选 + 底栏悬停预览 + 一键补齐对标
+    fireEvent.click(screen.getByTestId('ws-auto-bench'));
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     // 勾选有对标矩阵的华为型号（Mate X7 有 2 款对标），不自动弹窗
     const mateX7 = within(mainCol).getByRole('checkbox', { name: /Mate X7/ });
@@ -203,13 +207,15 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     const board = await screen.findByTestId('tier-board');
 
     // 41mm 的全部对标已在组内：行内显示可点击的 ✓对标，底栏「全选对标 (2/2)」处于已全选态（aria-pressed=true）
+    // 关闭自动带出对标以验证纯手动勾选 + 底栏悬停预览 + 一键补齐对标
+    fireEvent.click(screen.getByTestId('ws-auto-bench'));
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     const gt6Row = within(mainCol).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
     expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('✓对标');
     expect(screen.getByTestId('picker-rec-toggle').getAttribute('aria-pressed')).toBe('true');
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
 
-    // 2026-12-10 多规格多选：先勾选 46mm（与 41mm 同时选中，行内标 2 规格、草稿 4 枚芯片），再取消 41mm 只留 46mm
+    // 2026-12-10 多规格多选（已关闭自动带出对标，测试手动换规格后点击「+对标」原地替换旧规格）
     fireEvent.click(within(gt6Row).getByTestId('tier-board-config-chip'));
     const allOpts = await screen.findAllByTestId('tier-board-config-option');
     const opt46 = allOpts.find((o) => o.textContent?.includes('46mm'))!;

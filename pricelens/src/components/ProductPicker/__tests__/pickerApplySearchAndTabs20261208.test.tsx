@@ -131,7 +131,7 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
     const board = await screen.findByTestId('tier-board');
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     fireEvent.click(within(mainCol).getAllByTestId('tier-row')[0]);
-    await screen.findByTestId('draft-chip');
+    expect((await screen.findAllByTestId('draft-chip')).length).toBeGreaterThanOrEqual(1);
 
     fireEvent.mouseDown(screen.getByTestId('blank-outside'));
     await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());

@@ -69,13 +69,20 @@ export function groupDisplayName(card: Pick<MainProduct, 'label' | 'main' | 'com
   return defaultGroupName(card);
 }
 
-/** 按官方对标关系把单张卡片拆成多个产品组。
+/** 按官方对标关系把一组产品拆成多个独立产品组。
  *  仅当拆完能产生 ≥ 2 个组时返回新卡片数组，否则返回 null（表示无需拆分）。 */
-export function splitCardByBenchmark(card: MainProduct, countryCode: string): MainProduct[] | null {
-  const items = groupItemsOf(card);
-  if (items.length < 2) return null;
-  const ownItems = items.filter((s) => isHuaweiModel(s.modelId));
-  const compItems = items.filter((s) => !isHuaweiModel(s.modelId));
+export function splitSelectionsByBenchmark(items: readonly ProductSelection[], countryCode: string): MainProduct[] | null {
+  const seen = new Set<string>();
+  const deduped: ProductSelection[] = [];
+  for (const s of items) {
+    const k = selKey(s);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    deduped.push(s);
+  }
+  if (deduped.length < 2) return null;
+  const ownItems = deduped.filter((s) => isHuaweiModel(s.modelId));
+  const compItems = deduped.filter((s) => !isHuaweiModel(s.modelId));
   if (ownItems.length === 0) return null;
 
   const matchedCompKeys = new Set<string>();
@@ -107,4 +114,10 @@ export function splitCardByBenchmark(card: MainProduct, countryCode: string): Ma
   }
 
   return groups.length >= 2 ? groups : null;
+}
+
+/** 按官方对标关系把单张卡片拆成多个产品组。
+ *  仅当拆完能产生 ≥ 2 个组时返回新卡片数组，否则返回 null（表示无需拆分）。 */
+export function splitCardByBenchmark(card: MainProduct, countryCode: string): MainProduct[] | null {
+  return splitSelectionsByBenchmark(groupItemsOf(card), countryCode);
 }

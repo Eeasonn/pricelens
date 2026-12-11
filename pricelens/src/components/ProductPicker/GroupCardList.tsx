@@ -21,7 +21,7 @@ import { CheckOutlined, CloseOutlined, DownOutlined, EditOutlined, LineChartOutl
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import type { Industry } from '../../dataModel/types';
-import { remapSelection, selKey, withGroupSelections } from '../../state/mainSelection';
+import { isHuaweiModel, remapSelection, selKey, withGroupSelections } from '../../state/mainSelection';
 import { groupNodesByModel, syncGroupSpecs, useSpecSync } from '../../state/specSync';
 import { color, font, formatPrice, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import TemplateRow from './TemplateRow';
@@ -661,12 +661,11 @@ export default function GroupCardList({
                 >
                   {item.kind === 'compare' ? (
                     card && (() => {
-                      const splitGroups = splitCardByBenchmark(card, state.countryCode);
                       const isEditing = editingId === card.id;
                       const displayName = groupDisplayName(card);
                       return (
                         <>
-                          {/* 凸耳左侧顶带（复原 26px 负空间）：微图表图标 + 可原地改名组名 + 款数 + 按需「按对标拆组」 */}
+                          {/* 凸耳左侧顶带（复原 26px 负空间）：微图表图标 + 可原地改名组名 + 款数（拆组条移至卡底，不再挤占组名） */}
                           <div
                             data-testid="group-header-bar"
                             onClick={(e) => e.stopPropagation()}
@@ -759,113 +758,6 @@ export default function GroupCardList({
                             <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0, whiteSpace: 'nowrap' }}>
                               {item.rows.length}款
                             </span>
-                            {splitGroups && (() => {
-                              const ungrouped = splitGroups.find((g) => g.label === '未分组');
-                              const ungroupedCount = ungrouped ? (ungrouped.main ? 1 : 0) + ungrouped.compares.length : 0;
-                              const benchGroupCount = ungrouped ? splitGroups.length - 1 : splitGroups.length;
-                              return (
-                                <Popover
-                                  trigger="click"
-                                  placement="bottomRight"
-                                  zIndex={POPOVER_Z + 10}
-                                  open={splitConfirmId === card.id}
-                                  onOpenChange={(nextOpen) => setSplitConfirmId(nextOpen ? card.id : null)}
-                                  getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body}
-                                  styles={{ body: { padding: '10px 12px', width: 268 } }}
-                                  content={(
-                                    <div
-                                      data-testid="group-split-confirm-popover"
-                                      onClick={(e) => e.stopPropagation()}
-                                      style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
-                                    >
-                                      <div style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>
-                                        确认按官方对标关系拆组？
-                                      </div>
-                                      <div style={{ fontSize: 12, lineHeight: '18px', color: color.body }}>
-                                        将把本组（<span className="tnum" style={NUM}>{item.rows.length}</span> 款）拆为{' '}
-                                        <strong className="tnum" style={{ ...NUM, color: color.ink }}>{splitGroups.length}</strong> 个独立产品组：
-                                        <span className="tnum" style={NUM}>{benchGroupCount}</span> 个对标组
-                                        {ungroupedCount > 0 ? (
-                                          <> + 1 个「未分组」（<span className="tnum" style={NUM}>{ungroupedCount}</span> 款）</>
-                                        ) : null}
-                                        ，拆分后可一键撤回。
-                                      </div>
-                                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
-                                        <button
-                                          type="button"
-                                          data-testid="group-split-cancel"
-                                          className="lpl-pk-ghost"
-                                          onClick={() => setSplitConfirmId(null)}
-                                          style={{
-                                            height: 24,
-                                            padding: '0 10px',
-                                            borderRadius: radius.control,
-                                            border: `1px solid ${color.hairline}`,
-                                            background: color.canvas,
-                                            color: color.body,
-                                            font: 'inherit',
-                                            fontSize: 12,
-                                            cursor: 'pointer',
-                                          }}
-                                        >
-                                          取消
-                                        </button>
-                                        <button
-                                          type="button"
-                                          data-testid="group-split-confirm"
-                                          onClick={() => splitGroup(card, splitGroups)}
-                                          style={{
-                                            height: 24,
-                                            padding: '0 10px',
-                                            borderRadius: radius.control,
-                                            border: `1px solid ${color.ink}`,
-                                            background: color.ink,
-                                            color: color.onPrimary,
-                                            font: 'inherit',
-                                            fontSize: 12,
-                                            fontWeight: 600,
-                                            cursor: 'pointer',
-                                          }}
-                                        >
-                                          确认拆组
-                                        </button>
-                                      </div>
-                                    </div>
-                                  )}
-                                >
-                                  <button
-                                    type="button"
-                                    data-testid="group-split-benchmark"
-                                    aria-label={`按对标拆分为 ${splitGroups.length} 个产品组`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                    }}
-                                    className="lpl-pk-ghost"
-                                    style={{
-                                      marginLeft: 'auto',
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: 3,
-                                      height: 20,
-                                      padding: '0 7px',
-                                      borderRadius: radius.pill,
-                                      border: `1px solid ${EDITABLE_BORDER}`,
-                                      background: selectSoft,
-                                      color: selectSoftInk,
-                                      font: 'inherit',
-                                      fontSize: 11,
-                                      fontWeight: 600,
-                                      cursor: 'pointer',
-                                      whiteSpace: 'nowrap',
-                                      flexShrink: 0,
-                                    }}
-                                  >
-                                    <PartitionOutlined aria-hidden style={{ fontSize: 10 }} />
-                                    <span>按对标拆组</span>
-                                  </button>
-                                </Popover>
-                              );
-                            })()}
                           </div>
                           {/* 顶部圆角「耳」（R = 8）：存为模板 / 删除 */}
                           <div
@@ -940,6 +832,142 @@ export default function GroupCardList({
                       onOpen={() => onOpenGroup(owner.id, 'tier')}
                     />
                   ))}
+                  {item.kind === 'compare' && card && !readOnly && (() => {
+                    const splitGroups = splitCardByBenchmark(card, state.countryCode);
+                    if (!splitGroups) return null;
+                    const ownCount = item.rows.filter((r) => isHuaweiModel(r.sel.modelId)).length;
+                    const ungrouped = splitGroups.find((g) => g.label === '未分组');
+                    const ungroupedCount = ungrouped ? (ungrouped.main ? 1 : 0) + ungrouped.compares.length : 0;
+                    const benchGroupCount = ungrouped ? splitGroups.length - 1 : splitGroups.length;
+                    return (
+                      <div
+                        data-testid="group-split-strip"
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                          marginTop: 2,
+                          height: 28,
+                          padding: `0 ${G.rowPadX}px`,
+                          borderRadius: G.rowRadius,
+                          border: `1px solid ${EDITABLE_BORDER}`,
+                          background: selectSoft,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          boxSizing: 'border-box',
+                        }}
+                      >
+                        <span
+                          className="lpl-ellipsis"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: selectSoftInk, minWidth: 0 }}
+                        >
+                          <PartitionOutlined aria-hidden style={{ fontSize: 11, flexShrink: 0 }} />
+                          <span className="lpl-ellipsis">
+                            {ownCount >= 2
+                              ? `含 ${ownCount} 款我司产品 · 可按官方对标拆为 ${splitGroups.length} 组`
+                              : `含非对标竞品 · 可按官方对标拆为 ${splitGroups.length} 组`}
+                          </span>
+                        </span>
+                        <Popover
+                          trigger="click"
+                          placement="topRight"
+                          zIndex={POPOVER_Z + 10}
+                          open={splitConfirmId === card.id}
+                          onOpenChange={(nextOpen) => setSplitConfirmId(nextOpen ? card.id : null)}
+                          getPopupContainer={(node) => node.closest('[data-lpl-picker-panel]') ?? document.body}
+                          styles={{ body: { padding: '10px 12px', width: 268 } }}
+                          content={(
+                            <div
+                              data-testid="group-split-confirm-popover"
+                              onClick={(e) => e.stopPropagation()}
+                              style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+                            >
+                              <div style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>
+                                确认按官方对标关系拆组？
+                              </div>
+                              <div style={{ fontSize: 12, lineHeight: '18px', color: color.body }}>
+                                将把本组（<span className="tnum" style={NUM}>{item.rows.length}</span> 款）拆为{' '}
+                                <strong className="tnum" style={{ ...NUM, color: color.ink }}>{splitGroups.length}</strong> 个独立产品组：
+                                <span className="tnum" style={NUM}>{benchGroupCount}</span> 个对标组
+                                {ungroupedCount > 0 ? (
+                                  <> + 1 个「未分组」（<span className="tnum" style={NUM}>{ungroupedCount}</span> 款）</>
+                                ) : null}
+                                ，拆分后可一键撤回。
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
+                                <button
+                                  type="button"
+                                  data-testid="group-split-cancel"
+                                  className="lpl-pk-ghost"
+                                  onClick={() => setSplitConfirmId(null)}
+                                  style={{
+                                    height: 24,
+                                    padding: '0 10px',
+                                    borderRadius: radius.control,
+                                    border: `1px solid ${color.hairline}`,
+                                    background: color.canvas,
+                                    color: color.body,
+                                    font: 'inherit',
+                                    fontSize: 12,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="group-split-confirm"
+                                  onClick={() => splitGroup(card, splitGroups)}
+                                  style={{
+                                    height: 24,
+                                    padding: '0 10px',
+                                    borderRadius: radius.control,
+                                    border: `1px solid ${color.ink}`,
+                                    background: color.ink,
+                                    color: color.onPrimary,
+                                    font: 'inherit',
+                                    fontSize: 12,
+                                    fontWeight: 600,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  确认拆组
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        >
+                          <button
+                            type="button"
+                            data-testid="group-split-benchmark"
+                            aria-label={`按对标拆分为 ${splitGroups.length} 个产品组`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                            }}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              height: 22,
+                              padding: '0 8px',
+                              borderRadius: radius.control,
+                              border: `1px solid ${selectAccent}`,
+                              background: color.canvas,
+                              color: selectSoftInk,
+                              font: 'inherit',
+                              fontSize: 11,
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0,
+                            }}
+                          >
+                            <span>按对标拆组</span>
+                          </button>
+                        </Popover>
+                      </div>
+                    );
+                  })()}
                 </section>
               );
             })}
