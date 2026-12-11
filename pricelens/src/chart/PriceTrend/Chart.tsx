@@ -197,11 +197,6 @@ export interface ChartProps {
   sliderScale?: number;
   /** 伸缩倍率提交（滑杆松手回调；缺省写内部状态） */
   onSliderScale?: (v: number) => void;
-  /** Y 轴自动压缩（第二十轮，受控）：开 = 值簇空白 ≥ 阈值处断轴压缩；
-   *  关 = 无断轴，Y 轴完全连续展示。缺省用内部状态，齿轮弹层在两种模式下都可用 */
-  yCompress?: boolean;
-  /** 压缩开关提交（缺省写内部状态） */
-  onYCompress?: (v: boolean) => void;
   /** 绘图区横向几何原语上报（第十五轮：促销热力带与时间轴逐像素对齐用） */
   onGeom?: (g: StripGeom | null) => void;
   /** 大促背景带开关（第三十四轮，受控，缺省内部状态 true）：俄区促销档期在绘图区着色 */
@@ -973,10 +968,6 @@ export default function Chart(props: ChartProps) {
   // 仅刻度场景轴列宽随 axisTickTexts 自适应（tickZoneWidthFor）；档位/刻度各自
   // 开关，关掉的部分不占宽，绘图区跟着左移，任何场景左侧不留空。
   const chrome = axisChrome(currency, showYTicks, showTiers, props.axisTickTexts);
-  // Y 轴自动压缩（第二十轮）：齿轮弹层内开关。第三十五轮起默认关 = Y 轴完全连续
-  const [innerYCompress, setInnerYCompress] = useState(false);
-  const yCompress = props.yCompress ?? innerYCompress;
-  const commitYCompress = props.onYCompress ?? setInnerYCompress;
   // 大促背景带（第三十四轮）：俄区促销日历档期着色 + 带内锚点；图下事件行由 index 层渲染
   const [innerPromoBands, setInnerPromoBands] = useState(true);
   const promoBandsOn = props.promoBandsOn ?? innerPromoBands;
@@ -1037,11 +1028,11 @@ export default function Chart(props: ChartProps) {
         series,
         priceTypes,
         sliderScale,
-        allowBreak: yCompress,
+        allowBreak: false,
         perUsd: perUsdOf(currency), // 档位锚定 USD（第二十三轮）：迷你图换币种不拉伸
         prev: selfPrevRef.current,
       }),
-    [series, priceTypes, sliderScale, yCompress, currency],
+    [series, priceTypes, sliderScale, currency],
   );
   // 滞回基线在渲染提交后写入——useMemo 工厂里写 ref 会被并发丢弃的渲染/StrictMode
   // 双跑污染，被丢弃的中间刻度会成为下次滞回基线
@@ -2688,8 +2679,6 @@ export default function Chart(props: ChartProps) {
                 onShowYTicks={commitShowYTicks}
                 showTiers={showTiers}
                 onShowTiers={commitShowTiers}
-                yCompress={yCompress}
-                onYCompress={commitYCompress}
                 // 追补⑤修：必须传「原始选择」——缺省平滑；切换已在工具行主屏
                 lineShape={lineShape}
                 onLineShape={commitLineShape}

@@ -24,7 +24,7 @@ import {
   splitAxisWidth,
   tickZoneWidthFor,
 } from '../helpers';
-import SplitAxisColumn from '../SplitAxisColumn';
+import SplitAxisColumn, { priceHeaderMinWidth } from '../SplitAxisColumn';
 import type { Series } from '../../../dataModel/types';
 
 const mkSeries = (): Series[] => [
@@ -129,14 +129,18 @@ describe('第196轮整改2：轴列宽度内容自适应', () => {
     expect(scale.plotHeight).toBe(scale.cells * TICK_PX);
   });
 
-  it('SplitAxisColumn showPriceHeader：轴可见时在共享轴顶渲染唯一一枚「价格 USD」，轴隐藏时不出', () => {
+  it('SplitAxisColumn showPriceHeader：轴可见时右对齐渲染「价格 USD」绝不右溢压卡，轴隐藏时不出', () => {
     const texts = axisTickTextsOf(scale);
     const { container: c1 } = render(
       <SplitAxisColumn yScale={scale} currency="usd" industry="phone" gridLeft={0} panelGridTop={36} showYTicks showTiers={false} showPriceHeader tierValues={[900, 1000, 1100]} tickTexts={texts} />,
     );
-    const hdr = c1.querySelector('[data-testid="axis-price-header"]');
+    const hdr = c1.querySelector('[data-testid="axis-price-header"]') as HTMLElement | null;
     expect(hdr).not.toBeNull();
     expect(hdr!.textContent).toBe('价格USD');
+    expect(hdr!.style.right).toBe('0px');
+    expect(hdr!.style.left).toBe('');
+    expect(priceHeaderMinWidth('usd')).toBeGreaterThanOrEqual(60);
+    expect(priceHeaderMinWidth('local')).toBeGreaterThanOrEqual(60);
     const { container: c2 } = render(
       <SplitAxisColumn yScale={scale} currency="usd" industry="phone" gridLeft={0} panelGridTop={36} showYTicks={false} showTiers={false} showPriceHeader tierValues={[900, 1000, 1100]} tickTexts={texts} />,
     );

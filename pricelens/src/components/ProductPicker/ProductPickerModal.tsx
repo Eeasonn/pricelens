@@ -20,7 +20,7 @@
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { App, Checkbox, ConfigProvider, Input, Modal, Segmented, Select } from 'antd';
+import { App, Checkbox, ConfigProvider, Input, Modal, Segmented, Select, type ThemeConfig } from 'antd';
 import { CloseOutlined, LeftOutlined, PartitionOutlined, QuestionCircleOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
@@ -314,8 +314,8 @@ export default function ProductPickerFlyout({
             zIndex: PANEL_Z,
             background: color.canvas,
             borderRadius: radius.modal,
-            border: `1px solid ${color.hairline}`,
-            boxShadow: shadow.l5,
+            border: '1px solid rgba(0, 0, 0, 0.07)',
+            boxShadow: '0 2px 4px rgba(0, 0, 0, 0.03), 0 12px 32px -8px rgba(0, 0, 0, 0.11), 0 0 0 1px rgba(0, 0, 0, 0.06)',
             boxSizing: 'border-box',
             transformOrigin: 'top left',
           }}
@@ -1710,10 +1710,25 @@ export function PickerPanel({
     setSaveDialog(null);
   };
 
-  // 列表态顶栏精简为「产业切换 + 关闭」（显示视图「产品组 | 品牌 | 合并」只在图表工具栏保留；编辑态不显示顶栏）
+  // 列表态顶栏精简为「产业切换（轻灰胶囊底 + 白色高亮块）+ 关闭」（视觉方案 A）
+  const pickerHeaderSegTheme: ThemeConfig = {
+    ...filterBarTheme,
+    components: {
+      ...filterBarTheme.components,
+      Segmented: {
+        trackBg: '#f4f4f5',
+        trackPadding: 2,
+        itemSelectedBg: color.canvas,
+        itemSelectedColor: color.ink,
+        itemColor: '#71717a',
+        itemHoverColor: color.ink,
+        itemHoverBg: 'rgba(0, 0, 0, 0.03)',
+      },
+    },
+  };
   const header = view === 'list' && (
-    <div data-testid="view-switch-row" style={{ boxSizing: 'border-box', height: G.headerH, display: 'flex', alignItems: 'center', gap: 12, padding: `0 12px 0 ${G.panelPadX}px`, borderBottom: `1px solid ${color.hairline}`, position: 'relative', flexShrink: 0 }}>
-      <ConfigProvider theme={filterBarTheme}>
+    <div data-testid="view-switch-row" style={{ boxSizing: 'border-box', height: G.headerH, display: 'flex', alignItems: 'center', gap: 12, padding: `0 12px 0 ${G.panelPadX}px`, borderBottom: '1px solid #f0f0f0', position: 'relative', flexShrink: 0 }}>
+      <ConfigProvider theme={pickerHeaderSegTheme}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, overflowX: 'auto', scrollbarWidth: 'none' }}>
           <Segmented
             aria-label="产业"

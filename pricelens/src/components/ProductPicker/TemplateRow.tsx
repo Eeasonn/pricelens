@@ -9,7 +9,7 @@ import { App, Popconfirm, Popover, Tooltip } from 'antd';
 import { DeleteOutlined, DownOutlined, SaveOutlined, UpOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
-import { color, font, radius, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { color, font, selectSoft, selectSoftInk } from '../../theme/tokens';
 import BrandDot from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf } from '../ProductCascader/tree';
 import { comboCountryAvailability, contentSignature, planAppend, readCombosOf, readCombosSnapshot, subscribeCombos, writeCombosOf, type StoredCombo } from './combos';
@@ -148,7 +148,7 @@ export default function TemplateRow({
       ? Math.max(
           0,
           rowEl.clientWidth
-            - 24
+            - G.panelPadX * 2
             - (labelRef.current?.offsetWidth ?? 24)
             - TEMPLATE_CHIP_GAP
             - (saveBtnRef.current ? saveBtnRef.current.offsetWidth + TEMPLATE_CHIP_GAP : 0),
@@ -280,16 +280,16 @@ export default function TemplateRow({
         key={k}
         data-testid="template-chip"
         data-unavailable={unavailable ? '1' : undefined}
-        style={{ boxSizing: 'border-box', height: 24, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 2px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: unavailable ? color.canvasSoft : color.canvas, fontSize: 12, color: unavailable ? color.mute : color.body, opacity: unavailable ? 0.55 : 1, whiteSpace: 'nowrap', maxWidth: MAX_CHIP_W, flexShrink: 0 }}
+        style={{ boxSizing: 'border-box', height: 22, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 3px 0 1px', borderRadius: 5, border: 'none', background: unavailable ? color.canvasSoft : '#f5f5f6', fontSize: 11.5, color: unavailable ? color.mute : '#52525b', opacity: unavailable ? 0.55 : 1, whiteSpace: 'nowrap', maxWidth: MAX_CHIP_W, flexShrink: 0 }}
       >
         <Tooltip title={tipText} mouseEnterDelay={0.5} zIndex={layerZ}>
           <button
             type="button"
             disabled={unavailable}
             aria-label={`加入模板 ${c.label}`}
-            className={unavailable ? undefined : 'lpl-pk-ghost'}
+            className={unavailable ? undefined : 'lpl-pk-tpl-chip'}
             onClick={() => { if (unavailable) return; appendCombo(c); onAfterApply?.(); }}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 4px 0 7px', border: 'none', borderRadius: radius.pill, background: 'transparent', font: 'inherit', fontSize: 12, color: unavailable ? color.mute : color.body, cursor: unavailable ? 'not-allowed' : 'pointer', whiteSpace: 'nowrap', minWidth: 0, maxWidth: 216 }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 5, height: '100%', padding: '0 5px 0 7px', border: 'none', borderRadius: 5, background: 'transparent', font: 'inherit', fontSize: 11.5, color: unavailable ? color.mute : '#52525b', cursor: unavailable ? 'not-allowed' : 'pointer', whiteSpace: 'nowrap', minWidth: 0, maxWidth: 216 }}
           >
             {c.cards[0]?.main && <BrandDot brand={brandOfModel(c.cards[0].main.modelId)} />}
             <span className="lpl-ellipsis" style={{ minWidth: 0 }}>{c.label}</span>
@@ -322,7 +322,7 @@ export default function TemplateRow({
             title="删除模板"
             className="lpl-pk-ghost lpl-pk-del"
             onClick={(e) => e.stopPropagation()}
-            style={{ display: 'inline-flex', alignItems: 'center', padding: 3, border: 'none', borderLeft: `1px solid ${color.hairline}`, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 }}
+            style={{ display: 'inline-flex', alignItems: 'center', padding: 3, border: 'none', borderLeft: '1px solid #e4e4e7', background: 'transparent', color: '#8c8c96', cursor: 'pointer', flexShrink: 0 }}
           >
             <DeleteOutlined aria-hidden style={{ fontSize: 10 }} />
           </button>
@@ -359,7 +359,7 @@ export default function TemplateRow({
       <div
         ref={rowRef}
         data-testid="template-row"
-        style={{ position: 'relative', boxSizing: 'border-box', height: combos.length === 0 ? 34 : 38, display: 'flex', alignItems: 'center', gap: TEMPLATE_CHIP_GAP, padding: combos.length === 0 ? '4px 10px 4px 14px' : '0 10px 0 14px', border: `1px solid ${color.hairline}`, borderRadius: G.cardRadius, background: color.canvas }}
+        style={{ position: 'relative', boxSizing: 'border-box', height: combos.length === 0 ? 34 : 38, display: 'flex', alignItems: 'center', gap: TEMPLATE_CHIP_GAP, padding: combos.length === 0 ? `4px ${G.panelPadX}px` : `0 ${G.panelPadX}px`, borderBottom: '1px solid #f0f0f0', background: color.canvas }}
       >
         {/* 离屏镜像量测全部芯片单行宽（无交互角色 / 无 data-testid），不随展开收起产生尺寸回环 */}
         {combos.length > 0 && (
@@ -369,9 +369,9 @@ export default function TemplateRow({
                 <span
                   key={idx}
                   data-probe-chip
-                  style={{ boxSizing: 'border-box', height: 24, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 2px', borderRadius: radius.pill, border: '1px solid transparent', fontSize: 12, whiteSpace: 'nowrap', maxWidth: MAX_CHIP_W }}
+                  style={{ boxSizing: 'border-box', height: 22, display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 3px 0 1px', borderRadius: 5, fontSize: 11.5, whiteSpace: 'nowrap', maxWidth: MAX_CHIP_W }}
                 >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: '100%', padding: '0 4px 0 7px', minWidth: 0, maxWidth: 216 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, height: '100%', padding: '0 5px 0 7px', minWidth: 0, maxWidth: 216 }}>
                     {c.cards[0]?.main && <span style={{ width: 6, height: 6, flexShrink: 0 }} />}
                     <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.label}</span>
                     {c.cards.length > 1 && (
@@ -413,7 +413,7 @@ export default function TemplateRow({
                 aria-expanded={expanded}
                 className="lpl-pk-ghost"
                 onClick={() => setExpanded((v) => !v)}
-                style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 8px', borderRadius: radius.pill, border: `1px solid ${expanded ? selectSoftInk : color.hairline}`, background: expanded ? selectSoft : color.canvasSoft, font: 'inherit', fontSize: 11, fontWeight: 500, color: expanded ? selectSoftInk : color.body, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
+                style={{ height: 22, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 7px', borderRadius: 5, border: `1px solid ${expanded ? selectSoftInk : '#e4e4e7'}`, background: expanded ? selectSoft : '#f5f5f6', font: 'inherit', fontSize: 11, fontWeight: 500, color: expanded ? selectSoftInk : '#52525b', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
               >
                 {expanded ? (
                   <>收起 <UpOutlined aria-hidden style={{ fontSize: 9 }} /></>
@@ -429,9 +429,9 @@ export default function TemplateRow({
                 data-testid="template-save-current"
                 aria-label="将当前全部产品组存为模板"
                 title="将当前全部产品组存为模板（弹窗内可按需勾选）"
-                className="lpl-pk-ghost lpl-pk-add"
+                className="lpl-pk-tpl-save"
                 onClick={() => { setExpanded(false); onSaveCurrent(); }}
-                style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 9px', borderRadius: radius.pill, border: '1px solid rgba(0, 112, 243, 0.25)', background: '#f3f8ff', font: 'inherit', fontSize: 11, fontWeight: 600, color: selectSoftInk, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
+                style={{ height: 22, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 8px', borderRadius: 5, border: 'none', background: '#eef5ff', font: 'inherit', fontSize: 11.5, fontWeight: 500, color: selectSoftInk, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
               >
                 <SaveOutlined aria-hidden style={{ fontSize: 11 }} /> 全部存为模板
               </button>

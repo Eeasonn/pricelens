@@ -44,7 +44,7 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
   // antd 只在焦点落在触发按钮上时处理 Esc，Safari 鼠标点击不聚焦 / 焦点在选项上时此前谁都不关）
   useTopEscClose(open, () => setOpen(false));
   const label = configTextOf(sel.romram);
-  if (!model || model.romrams.length <= 1) return label ? <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.body, flexShrink: 0, whiteSpace: 'nowrap' }}>{label}</span> : null;
+  if (!model || model.romrams.length <= 1) return label ? <span className="tnum" style={{ ...NUM, fontSize: 11, color: '#8c8c96', flexShrink: 0, whiteSpace: 'nowrap' }}>{label}</span> : null;
   return (
     <Popover
       trigger="click"
@@ -111,24 +111,23 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
         aria-label={`更换配置：${modelNameOf(sel.modelId)} 当前 ${label}`}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="lpl-pk-edit"
-        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: 22, maxWidth: 188, padding: '0 8px', borderRadius: radius.pill, fontSize: 11, fontWeight: 600, color: color.body, background: color.canvas, border: `1px solid ${EDITABLE_BORDER}`, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0, minWidth: 0 }}
+        className="lpl-pk-spec-chip"
+        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: 22, maxWidth: 188, padding: '0 8px', borderRadius: 5, fontSize: 11, fontWeight: 500, color: '#3f3f46', background: '#f4f4f6', border: '1px solid transparent', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0, minWidth: 0 }}
       >
-        <span className="lpl-ellipsis">{label}</span><DownOutlined aria-hidden style={{ fontSize: 7 }} />
+        <span className="lpl-ellipsis">{label}</span><DownOutlined aria-hidden style={{ fontSize: 7, opacity: 0.72 }} />
       </button>
     </Popover>
   );
 }
 
-/** 行的圆角框样式（与外卡 cardRadius=8 + cardInset=4 严格同心，取 G.rowRadius=4） */
-const ROW_BOX: CSSProperties = { boxSizing: 'border-box', height: G.rowH + 2, border: `1px solid ${color.hairline}`, borderRadius: G.rowRadius };
+/** 视觉方案 A：无内框产品行，行高 33px，行间由 .lpl-group-rows 提供极淡缩进分隔线 */
+const ROW_BOX: CSSProperties = { boxSizing: 'border-box', height: 33 };
 /** 行首槽位宽：平时是品牌色点；可删除的行悬停时色点换成 ×（位置相同、不占额外空间） */
 const LEAD_W = 14;
-/** 组顶栏右侧操作图标按钮（存为模板 / 删除）：同心圆角 G.rowRadius = 4 */
-const TAB_BTN: CSSProperties = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 22, padding: 0, border: 'none', borderRadius: G.rowRadius, background: 'transparent', color: color.mute, cursor: 'pointer', flexShrink: 0 };
+/** 组顶栏右侧操作图标按钮（存为模板 / 删除）：统一 22×22 / 5px 圆角 */
+const TAB_BTN: CSSProperties = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, padding: 0, border: 'none', borderRadius: 5, background: 'transparent', color: '#8c8c96', cursor: 'pointer', flexShrink: 0 };
 
-/** 产品行（圆角框）：isMain = 标题行（承载主品，浅蓝）；点行 → 进入该组的编辑态。
- *  readOnly = 品牌 / 合并模式下只读展示，不允许原地编辑 / 删除；deletable = 行首可换成 × */
+/** 产品行（视觉方案 A：无内框、纯展示 + 行首删行 + 行尾规格微调；整组编辑统一归口组头「编辑」按钮） */
 export function GroupRow({
   card,
   sel,
@@ -137,7 +136,6 @@ export function GroupRow({
   readOnly,
   mains,
   onChangeMains,
-  onOpen,
 }: {
   card: MainProduct;
   sel: ProductSelection;
@@ -146,7 +144,6 @@ export function GroupRow({
   readOnly?: boolean;
   mains?: MainProduct[];
   onChangeMains?: (next: MainProduct[]) => void;
-  onOpen: () => void;
 }) {
   const { state, actions } = useFilters();
   const { romramByKey, fullTree } = useTreeData();
@@ -179,7 +176,7 @@ export function GroupRow({
       data-main={isMain ? 'true' : undefined}
       data-readonly={readOnly ? 'true' : undefined}
       className="lpl-product-row"
-      style={{ position: 'relative', display: 'flex', alignItems: 'center', columnGap: 6, minWidth: 0, ...ROW_BOX, padding: `0 ${G.rowPadX}px`, background: color.canvas, cursor: 'default' }}
+      style={{ position: 'relative', display: 'flex', alignItems: 'center', columnGap: 8, minWidth: 0, ...ROW_BOX, padding: '0 11px', background: color.canvas, cursor: 'default' }}
     >
       <span
         className={canDelete ? 'lpl-row-lead has-delete' : 'lpl-row-lead'}
@@ -202,30 +199,14 @@ export function GroupRow({
           </button>
         )}
       </span>
-      {readOnly ? (
-        <span
-          title={`${fullName} · 仅预览，请在「产品组」编辑`}
-          style={{ display: 'inline-flex', alignItems: 'center', flex: '1 1 auto', gap: 6, minWidth: 0, height: '100%', textAlign: 'left' }}
-        >
-          <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 400, color: color.mute }}>{brandLabelOf(brand)}</span>
-          <span className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12, fontWeight: 500, color: color.ink }}>{modelNameWithoutBrand(brand, modelNameOf(sel.modelId))}</span>
-        </span>
-      ) : (
-        <div style={{ display: 'flex', alignItems: 'center', flex: '1 1 auto', minWidth: 0, height: '100%', cursor: 'default' }}>
-          <button
-            type="button"
-            data-testid="product-group-select-trigger"
-            className="lpl-row-name-edit"
-            aria-label={`编辑产品组：${fullName}`}
-            title={`${fullName} · 点击编辑整个产品组`}
-            onClick={(event) => { event.stopPropagation(); onOpen(); }}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%', height: 22, padding: '0 6px', marginLeft: -6, border: 'none', borderRadius: G.rowRadius, background: 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
-          >
-            <span className="lpl-row-name-brand" style={{ flexShrink: 0, fontSize: 12, fontWeight: 400, color: color.mute }}>{brandLabelOf(brand)}</span>
-            <span className="lpl-ellipsis lpl-row-name-model" style={{ minWidth: 0, fontSize: 12, fontWeight: 500, color: color.ink }}>{modelNameWithoutBrand(brand, modelNameOf(sel.modelId))}</span>
-          </button>
-        </div>
-      )}
+      <span
+        data-testid="product-group-name"
+        title={readOnly ? `${fullName} · 仅预览，请在「产品组」编辑` : fullName}
+        style={{ display: 'inline-flex', alignItems: 'center', flex: '1 1 auto', gap: 5, minWidth: 0, height: '100%', textAlign: 'left' }}
+      >
+        <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 400, color: '#8c8c96' }}>{brandLabelOf(brand)}</span>
+        <span className="lpl-ellipsis" style={{ minWidth: 0, fontSize: 12.5, fontWeight: 500, color: color.ink }}>{modelNameWithoutBrand(brand, modelNameOf(sel.modelId))}</span>
+      </span>
       {readOnly ? (
         <>
           {specLabel && (
@@ -279,7 +260,7 @@ export function GroupRow({
         </>
       )}
       {/* 价格贴右缘：行尾不再给删除按钮留位（Eason 2026-12-01 深夜第四轮） */}
-      <span data-testid="product-group-price" className="tnum" style={{ ...NUM, minWidth: G.priceMinW, flexShrink: 0, textAlign: 'right', fontSize: G.priceFont, color: price == null ? color.mute : color.mute, whiteSpace: 'nowrap' }}>
+      <span data-testid="product-group-price" className="tnum" style={{ ...NUM, minWidth: G.priceMinW, flexShrink: 0, textAlign: 'right', fontSize: 12, color: '#71717a', whiteSpace: 'nowrap' }}>
         {price == null ? '暂无价格' : formatPrice(Math.round(price), state.currency)}
       </span>
     </div>
@@ -356,38 +337,38 @@ export function listCardsOf(
 /** 卡片单位（产品组 = 组，品牌 = 品牌，合并 = 合并） */
 export const cardUnitOf = (basis: DisplayBasis): string => (basis === 'brand' ? '品牌' : basis === 'merge' ? '合并' : '组');
 
-/** 「添加产品组」主操作按钮（2026-12-11 Eason：占满「清空」左侧剩余空间，蓝底蓝边高识别） */
+/** 「添加产品组」按钮（视觉方案 A：浅蓝虚线框占满左侧，保持黑底「应用」为唯一主按钮） */
 const ADD_MAIN: CSSProperties = {
   flex: '1 1 0',
   minWidth: 0,
-  height: 32,
+  height: 30,
   padding: '0 14px',
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
-  gap: 6,
-  border: `1px solid ${selectAccent}`,
-  borderRadius: radius.control,
-  background: selectSoft,
+  gap: 5,
+  border: '1px dashed #c7d9f8',
+  borderRadius: 7,
+  background: '#f5f9ff',
   color: selectSoftInk,
   font: 'inherit',
-  fontSize: 13,
+  fontSize: 12,
   fontWeight: 600,
   cursor: 'pointer',
   whiteSpace: 'nowrap',
 };
 /** 底栏次级白底按钮（清空） */
 const CLEAR_BTN: CSSProperties = {
-  height: 32,
-  padding: '0 14px',
+  height: 30,
+  padding: '0 11px',
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
   gap: 6,
-  border: `1px solid ${color.hairline}`,
-  borderRadius: radius.control,
+  border: '1px solid #e4e4e7',
+  borderRadius: 7,
   background: color.canvas,
-  color: color.body,
+  color: '#52525b',
   font: 'inherit',
   fontSize: 12,
   fontWeight: 500,
@@ -397,14 +378,14 @@ const CLEAR_BTN: CSSProperties = {
 };
 /** 底栏右侧「应用」主按钮：墨色高对比提交，与工作区「应用产品组」同款层级 */
 const APPLY_MAIN: CSSProperties = {
-  height: 32,
-  minWidth: 76,
-  padding: '0 20px',
+  height: 30,
+  minWidth: 68,
+  padding: '0 16px',
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
   border: `1px solid ${color.ink}`,
-  borderRadius: radius.control,
+  borderRadius: 7,
   background: color.ink,
   color: color.onPrimary,
   font: 'inherit',
@@ -596,18 +577,19 @@ export default function GroupCardList({
         data-testid="group-card"
         data-basis={item.kind}
         aria-label={item.ariaLabel}
+        className="lpl-pk-group-card"
         style={{
           flexShrink: 0,
           position: 'relative',
           boxSizing: 'border-box',
-          borderRadius: G.cardRadius,
-          border: '1.5px solid #d4d4d4',
-          boxShadow: '0 1px 2px rgba(0, 0, 0, 0.03)',
+          borderRadius: 10,
+          border: '1px solid #e6e6e8',
           background: color.canvas,
-          padding: G.cardInset,
+          padding: 0,
+          overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
-          gap: 2,
+          gap: 0,
         }}
       >
         {item.kind === 'compare' ? (
@@ -621,11 +603,11 @@ export default function GroupCardList({
                 style={{
                   display: 'flex',
                   alignItems: 'center',
-                  gap: 6,
-                  minHeight: 28,
-                  padding: '1px 2px 5px 4px',
-                  marginBottom: 2,
-                  borderBottom: `1px solid ${color.hairline}`,
+                  gap: 7,
+                  minHeight: 34,
+                  padding: '7px 10px 7px 11px',
+                  background: color.canvasSoft,
+                  borderBottom: '1px solid #f0f0f2',
                   boxSizing: 'border-box',
                   minWidth: 0,
                 }}
@@ -638,13 +620,13 @@ export default function GroupCardList({
                     ...NUM,
                     width: 18,
                     height: 18,
-                    borderRadius: 999,
-                    border: '1.5px solid #d4d4d4',
-                    background: color.canvas,
-                    color: color.mute,
+                    borderRadius: 5,
+                    border: 'none',
+                    background: '#ededef',
+                    color: '#52525b',
                     fontSize: 11,
                     fontWeight: 600,
-                    lineHeight: '15px',
+                    lineHeight: '18px',
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -701,7 +683,7 @@ export default function GroupCardList({
                         e.stopPropagation();
                         startRename(card);
                       }}
-                      className="lpl-pk-ghost"
+                      className="lpl-pk-group-name"
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -709,11 +691,11 @@ export default function GroupCardList({
                         height: 22,
                         padding: '0 4px',
                         border: 'none',
-                        borderRadius: G.rowRadius,
+                        borderRadius: 4,
                         background: 'transparent',
                         color: color.ink,
                         font: 'inherit',
-                        fontSize: 12,
+                        fontSize: 12.5,
                         fontWeight: 600,
                         cursor: 'pointer',
                         minWidth: 0,
@@ -721,7 +703,7 @@ export default function GroupCardList({
                       }}
                     >
                       <span className="lpl-ellipsis">{displayName}</span>
-                      <EditOutlined aria-hidden style={{ fontSize: 10, color: color.mute, flexShrink: 0 }} />
+                      <EditOutlined aria-hidden className="lpl-pk-name-pen" style={{ fontSize: 10, color: color.mute, flexShrink: 0 }} />
                     </button>
                   </Tooltip>
                 )}
@@ -800,6 +782,7 @@ export default function GroupCardList({
                       <button
                         type="button"
                         data-testid="group-split-benchmark"
+                        className="lpl-pk-split-btn"
                         aria-label={`按对标拆分为 ${splitGroups.length} 个产品组`}
                         title={
                           ownCount >= 2
@@ -814,10 +797,10 @@ export default function GroupCardList({
                           alignItems: 'center',
                           gap: 4,
                           height: 22,
-                          padding: '0 8px',
-                          borderRadius: radius.control,
-                          border: `1px solid ${selectAccent}`,
-                          background: selectSoft,
+                          padding: '0 7px',
+                          borderRadius: 5,
+                          border: 'none',
+                          background: '#edf4ff',
                           color: selectSoftInk,
                           font: 'inherit',
                           fontSize: 11,
@@ -831,7 +814,6 @@ export default function GroupCardList({
                         <span>按对标拆组</span>
                       </button>
                     </Popover>
-                    <span aria-hidden style={{ width: 1, height: 12, background: color.hairline, flexShrink: 0 }} />
                   </>
                 )}
                 <div
@@ -852,11 +834,11 @@ export default function GroupCardList({
                         alignItems: 'center',
                         justifyContent: 'center',
                         height: 22,
-                        padding: '0 7px',
-                        borderRadius: G.rowRadius,
-                        border: `1px solid ${color.hairline}`,
+                        padding: '0 8px',
+                        borderRadius: 5,
+                        border: '1px solid #e4e4e7',
                         background: color.canvas,
-                        color: color.body,
+                        color: '#3f3f46',
                         font: 'inherit',
                         fontSize: 11,
                         fontWeight: 500,
@@ -892,33 +874,34 @@ export default function GroupCardList({
           })()
         ) : (
           // 品牌 / 合并只读卡：统一完整圆角矩形顶栏
-          <div data-testid="group-strip" style={{ minHeight: 26, display: 'flex', alignItems: 'center', gap: 6, padding: '1px 6px 5px 8px', marginBottom: 2, borderBottom: `1px solid ${color.hairline}` }}>
-            <span data-testid="group-title" className="lpl-ellipsis" style={{ flex: 1, minWidth: 0, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: color.ink }}>
+          <div data-testid="group-strip" style={{ minHeight: 34, display: 'flex', alignItems: 'center', gap: 7, padding: '7px 10px 7px 11px', background: color.canvasSoft, borderBottom: '1px solid #f0f0f2' }}>
+            <span data-testid="group-title" className="lpl-ellipsis" style={{ flex: 1, minWidth: 0, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600, color: color.ink }}>
               {item.brand && <BrandDot brand={item.brand} />}
               <span className="lpl-ellipsis">{item.title}</span>
             </span>
             <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0 }}>{item.rows.length} 款</span>
           </div>
         )}
-        {item.rows.length === 0 && card && (
-          <div style={{ ...ROW_BOX, display: 'flex', alignItems: 'center', padding: `0 ${G.rowPadX}px`, fontSize: 12, color: color.mute }}>
-            <span style={{ width: LEAD_W, flexShrink: 0 }} />
-            <span style={{ flex: 1 }}>未选主品</span>
-          </div>
-        )}
-        {item.rows.map(({ sel, card: owner, isMain }) => (
-          <GroupRow
-            key={selKey(sel)}
-            card={owner}
-            sel={sel}
-            isMain={isMain}
-            readOnly={readOnly}
-            deletable={!readOnly && (item.rows.length > 1 || !isMain)}
-            mains={currentMains}
-            onChangeMains={applyMains}
-            onOpen={() => onOpenGroup(owner.id, 'tier')}
-          />
-        ))}
+        <div className="lpl-group-rows" style={{ padding: '2px 0' }}>
+          {item.rows.length === 0 && card && (
+            <div style={{ ...ROW_BOX, display: 'flex', alignItems: 'center', padding: '0 11px', fontSize: 12, color: color.mute }}>
+              <span style={{ width: LEAD_W, flexShrink: 0 }} />
+              <span style={{ flex: 1 }}>未选主品</span>
+            </div>
+          )}
+          {item.rows.map(({ sel, card: owner, isMain }) => (
+            <GroupRow
+              key={selKey(sel)}
+              card={owner}
+              sel={sel}
+              isMain={isMain}
+              readOnly={readOnly}
+              deletable={!readOnly && (item.rows.length > 1 || !isMain)}
+              mains={currentMains}
+              onChangeMains={applyMains}
+            />
+          ))}
+        </div>
       </section>
     );
   };
@@ -1019,65 +1002,67 @@ export default function GroupCardList({
 
   // 列表区按内容自适应撑宽，上限由 ProductPickerFlyout（760px / 100vw - 48）控制；长规格不再被提前截断
   return (
-    <div data-testid="group-card-list" style={{ padding: `8px ${G.panelPadX}px ${G.panelPadX}px`, display: 'flex', flexDirection: 'column', gap: 8 }}>
+    <div data-testid="group-card-list" style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
       {!readOnly && <TemplateRow mains={currentMains} onChangeMains={applyMains} onSaveCurrent={currentMains.length > 0 ? onSaveAllTemplate : undefined} />}
-      {currentMains.length === 0 ? (
-        <div data-testid="picker-empty" style={{ borderRadius: G.cardRadius, border: `1px solid ${color.hairline}`, padding: 24, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-          {readOnly ? (
-            <>
-              <span style={{ fontSize: 12, color: color.mute }}>还没有产品，请前往「产品组」添加</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                {switchToGroupBtn}
-                {hasPendingChanges && onApply && (
-                  <button type="button" aria-label="应用" data-testid="picker-list-apply" className="lpl-pk-primary" onClick={onApply} style={{ ...APPLY_MAIN, height: 26, minWidth: 64, padding: '0 14px' }}>
-                    应用
-                  </button>
-                )}
-              </span>
-            </>
-          ) : (
-            <span style={{ fontSize: 12, color: color.mute }}>还没有产品组：点击下方「添加产品组」自由选择产品</span>
-          )}
-        </div>
-      ) : (
-        <div className="lpl-vbar-row">
-          {/* 滚动的是列表本身（触控板 / 滚轮），原生滚动条隐藏；右侧是与分图横向滑动块同款的纵向滑动块 */}
-          <div ref={listRef} className="lpl-tier-scroll lpl-picker-list" data-testid={basis === 'compare' ? undefined : 'grouped-card-list'} style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 'min(468px, calc(100vh - 300px))', overflowY: 'auto', padding: 1 }}>
-            {activeSplitBanner && splitSlice && splitSlice.first >= 0 ? (
+      <div style={{ padding: `12px ${G.panelPadX}px` }}>
+        {currentMains.length === 0 ? (
+          <div data-testid="picker-empty" style={{ borderRadius: 10, border: '1px solid #e6e6e8', padding: 24, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+            {readOnly ? (
               <>
-                {cards.slice(0, splitSlice.first).map((item, idx) => renderCard(item, idx))}
-                <div
-                  ref={splitClusterRef}
-                  data-testid="group-split-cluster"
-                  style={{
-                    flexShrink: 0,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 6,
-                    padding: 6,
-                    borderRadius: G.cardRadius + 2,
-                    border: `1px solid ${selectAccentFaint}`,
-                    background: selectSoftFaint,
-                  }}
-                >
-                  {renderSplitMergeBar(activeSplitBanner)}
-                  {cards.slice(splitSlice.first, splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.first + offset))}
-                </div>
-                {cards.slice(splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.last + 1 + offset))}
+                <span style={{ fontSize: 12, color: color.mute }}>还没有产品，请前往「产品组」添加</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  {switchToGroupBtn}
+                  {hasPendingChanges && onApply && (
+                    <button type="button" aria-label="应用" data-testid="picker-list-apply" className="lpl-pk-primary" onClick={onApply} style={{ ...APPLY_MAIN, height: 26, minWidth: 64, padding: '0 14px' }}>
+                      应用
+                    </button>
+                  )}
+                </span>
               </>
             ) : (
-              <>
-                {activeSplitBanner && renderSplitMergeBar(activeSplitBanner)}
-                {cards.map((item, idx) => renderCard(item, idx))}
-              </>
-            )}
-            {cards.length === 0 && (
-              <div style={{ borderRadius: G.cardRadius, border: `1px dashed ${color.hairline}`, padding: 16, fontSize: 12, color: color.mute }}>该显示依据下没有可列的产品</div>
+              <span style={{ fontSize: 12, color: color.mute }}>还没有产品组：点击下方「添加产品组」自由选择产品</span>
             )}
           </div>
-          <PickerListScrollBar listRef={listRef} />
-        </div>
-      )}
+        ) : (
+          <div className="lpl-vbar-row">
+            {/* 滚动的是列表本身（触控板 / 滚轮），原生滚动条隐藏；右侧是与分图横向滑动块同款的纵向滑动块 */}
+            <div ref={listRef} className="lpl-tier-scroll lpl-picker-list" data-testid={basis === 'compare' ? undefined : 'grouped-card-list'} style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 'min(480px, calc(100vh - 300px))', overflowY: 'auto', padding: 1 }}>
+              {activeSplitBanner && splitSlice && splitSlice.first >= 0 ? (
+                <>
+                  {cards.slice(0, splitSlice.first).map((item, idx) => renderCard(item, idx))}
+                  <div
+                    ref={splitClusterRef}
+                    data-testid="group-split-cluster"
+                    style={{
+                      flexShrink: 0,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                      padding: 6,
+                      borderRadius: 12,
+                      border: `1px solid ${selectAccentFaint}`,
+                      background: selectSoftFaint,
+                    }}
+                  >
+                    {renderSplitMergeBar(activeSplitBanner)}
+                    {cards.slice(splitSlice.first, splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.first + offset))}
+                  </div>
+                  {cards.slice(splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.last + 1 + offset))}
+                </>
+              ) : (
+                <>
+                  {activeSplitBanner && renderSplitMergeBar(activeSplitBanner)}
+                  {cards.map((item, idx) => renderCard(item, idx))}
+                </>
+              )}
+              {cards.length === 0 && (
+                <div style={{ borderRadius: 10, border: '1px dashed #e4e4e7', padding: 16, fontSize: 12, color: color.mute }}>该显示依据下没有可列的产品</div>
+              )}
+            </div>
+            <PickerListScrollBar listRef={listRef} />
+          </div>
+        )}
+      </div>
       {!readOnly ? (
         <div
           data-testid="picker-add-group"
@@ -1085,9 +1070,9 @@ export default function GroupCardList({
             display: 'flex',
             alignItems: 'center',
             gap: 8,
-            paddingTop: 10,
-            marginTop: 2,
-            borderTop: `1px solid ${color.hairline}`,
+            padding: `10px ${G.panelPadX}px`,
+            borderTop: '1px solid #f0f0f0',
+            background: color.canvasSoft,
           }}
         >
           <button type="button" aria-label="添加产品组" className="lpl-pk-ghost lpl-pk-add" onClick={() => onCreateGroup()} style={ADD_MAIN}>

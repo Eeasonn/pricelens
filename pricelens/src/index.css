@@ -686,42 +686,54 @@ button.lpl-map-card:hover {
 .lpl-pk-back { transition: background-color var(--pl-motion-fast, 160ms) ease, border-color var(--pl-motion-fast, 160ms) ease, color var(--pl-motion-fast, 160ms) ease; }
 .lpl-pk-back:hover { background: var(--pl-select-soft, #e8f1ff) !important; border-color: var(--pl-link, #0070f3) !important; color: var(--pl-select-ink, #0053c2) !important; }
 .lpl-pk-del:hover { color: var(--pl-error-ink, #c20000); border-color: rgba(194, 0, 0, 0.35) !important; background: var(--pl-error-soft, #fef3f2); }
-/* 选品浮窗「添加产品组」主按钮：蓝底蓝边（selectSoft + selectAccent），悬停加深一档蓝、不回到灰 */
-.lpl-pk-add.lpl-pk-ghost:not([aria-disabled='true']):hover { background: #d8e8ff !important; }
+/* 选品浮窗「添加产品组」按钮（2026-12-11 视觉方案 A）：浅蓝虚线框，悬停转实线蓝边 + 浅蓝底 */
+.lpl-pk-add.lpl-pk-ghost:not([aria-disabled='true']):hover {
+  background: #e8f1ff !important;
+  border-color: var(--pl-link, #0070f3) !important;
+  border-style: solid !important;
+}
 .lpl-pk-primary:not(:disabled):hover { opacity: 0.88; }
+.lpl-pk-split-btn { transition: background-color 120ms ease; }
+.lpl-pk-split-btn:hover { background: #dcebff !important; }
+.lpl-pk-tpl-chip { transition: background-color 120ms ease, color 120ms ease; }
+.lpl-pk-tpl-chip:not(:disabled):hover { background: #e8f1ff !important; color: var(--pl-select-ink, #0053c2) !important; }
+.lpl-pk-tpl-save { transition: background-color 120ms ease; }
+.lpl-pk-tpl-save:hover { background: #dcebff !important; }
+.lpl-pk-group-card {
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.lpl-pk-group-card:hover {
+  border-color: #d4d4d8 !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04) !important;
+}
+.lpl-pk-group-name .lpl-pk-name-pen { opacity: 0.45; transition: opacity 120ms ease; }
+.lpl-pk-group-name:hover { background: #efefef !important; }
+.lpl-pk-group-name:hover .lpl-pk-name-pen { opacity: 1; }
+.lpl-pk-spec-chip {
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.lpl-pk-spec-chip:hover,
+.lpl-pk-spec-chip[aria-expanded='true'] {
+  background: #eef5ff !important;
+  border-color: rgba(0, 112, 243, 0.35) !important;
+  color: var(--pl-select-ink, #0053c2) !important;
+}
 
 /* ============================================================
-   第一百五十四轮：卡片主品框 / 对比条整区点击编辑——移入显示选中样式
-   （浅蓝底 + 蓝描边，同全站选中语言；inline 底色需 !important 覆盖）
+   选品卡编辑按钮与交互悬停（视觉方案 A）
    ============================================================ */
 .lpl-pk-edit {
   cursor: pointer;
   border: 1px solid transparent;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .lpl-pk-edit:hover {
-  background: #e8f1ff !important;
-  border-color: rgba(0, 112, 243, 0.35) !important;
-  color: var(--pl-select-ink, #0053c2) !important;
-}
-/* 2026-12-11 方案 A：产品行热区隔离——仅左侧产品名称文字可点进组编辑，悬停出浅蓝胶囊与下划线提示；
-   右侧规格药丸留白与价格区保持中性死区，杜绝点偏规格误触跳进编辑态 */
-.lpl-row-name-edit {
-  transition: background-color 140ms ease, color 140ms ease;
-}
-.lpl-row-name-edit:hover {
-  background: var(--pl-select-soft, #e8f1ff) !important;
-}
-.lpl-row-name-edit:hover .lpl-row-name-model {
-  color: var(--pl-select-ink, #0053c2) !important;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.lpl-row-name-edit:hover .lpl-row-name-brand {
+  background: #eef5ff !important;
+  border-color: var(--pl-link, #0070f3) !important;
   color: var(--pl-select-ink, #0053c2) !important;
 }
 .lpl-product-row {
-  transition: background-color 140ms ease;
+  transition: background-color 110ms ease;
 }
 .lpl-product-row:hover {
   background: #fafafa !important;
@@ -909,8 +921,17 @@ button.lpl-map-card:hover {
 .lpl-tier-section[data-tier-hl='same'] { background: #e8f1ff; }
 .lpl-tier-section[data-tier-hl='adjacent'] { background: #f5f5f5; }
 
-/* 选品器产品组行（2026-12-01 C4）：行间 hairline，首行不画；悬停 canvas-soft-2 */
-.lpl-group-rows > .lpl-product-row:first-child { border-top: none !important; }
+/* 选品器产品组行（2026-12-11 视觉方案 A：去内框，行间极淡缩进分隔线） */
+.lpl-group-rows > .lpl-product-row + .lpl-product-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 33px;
+  right: 11px;
+  height: 1px;
+  background: #f3f3f5;
+  pointer-events: none;
+}
 .lpl-group-rows > .lpl-product-row:hover { background: #fafafa; }
 
 /* ---- 选品浮窗 v3（2026-12-01 Figma 方案 A v3）：行 / 徽标 / 浮框 ---- */

@@ -584,11 +584,12 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(brandDock.parentElement!.firstElementChild).not.toBe(brandDock);
   });
 
-  it('品牌视图：齿轮 = 产品组同一颗（Y 轴范围 / 每格高度 / Y 刻度线 / 价格档位 / 自动压缩），改了就作用到品牌图', async () => {
+  it('品牌视图：齿轮 = 产品组同一颗（Y 轴范围 / 每格高度 / Y 刻度线 / 价格档位；Y 轴自动压缩已删除），改了就作用到品牌图', async () => {
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
     fireEvent.click(screen.getByRole('button', { name: '图表显示设置' }));
-    for (const t of ['Y 轴范围', '每格高度', 'Y 刻度线', '价格档位', 'Y 轴自动压缩']) expect(screen.getByText(t)).toBeTruthy();
+    for (const t of ['Y 轴范围', '每格高度', 'Y 刻度线', '价格档位']) expect(screen.getByText(t)).toBeTruthy();
+    expect(screen.queryByText('Y 轴自动压缩')).toBeNull();
     // 阶梯 → 品牌图线形跟着变
     fireEvent.click(within(screen.getByTestId('chart-tool-row')).getByText('阶梯', { exact: true }));
     await waitFor(() => expect(lastChart().lineShape).toBe('step'));

@@ -166,14 +166,13 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
     expect(latest!.mains.length).toBe(before);
   });
 
-  it('点竞品行同样默认进入「按档位」，生产态已移除同价位竞品，对标浮窗无已选回显且始终可点击「加入 N 款」', async () => {
+  it('点组头「编辑」默认进入「按档位」，生产态已移除同价位竞品，对标浮窗无已选回显且始终可点击「加入 N 款」', async () => {
     mountControlled();
     await screen.findByTestId('group-card-list');
-    const triggers = screen.getAllByTestId('product-group-select-trigger');
-    expect(triggers.length).toBeGreaterThan(1);
+    expect(screen.getAllByTestId('product-group-row').length).toBeGreaterThan(1);
 
-    // 点击竞品行：默认在「按档位」而非「按产品」
-    fireEvent.click(triggers[1]);
+    // 点击组头「编辑」：默认在「按档位」而非「按产品」
+    fireEvent.click(within(screen.getAllByTestId('group-card')[0]).getByTestId('group-edit'));
     await screen.findByTestId('tier-board');
     expect(screen.queryByTestId('product-cascade')).toBeNull();
     const modeGroup = screen.getByRole('radiogroup', { name: '筛选方式' });

@@ -78,7 +78,7 @@ import Chart from './Chart';
 // 区间量尺（2026-11-06 Eason 拍板）：读数方式类型与默认值
 import { brushInWindow, type RangeMode } from './rangeRuler';
 import ChartToolbar from './ChartToolbar';
-import SplitAxisColumn from './SplitAxisColumn';
+import SplitAxisColumn, { priceHeaderMinWidth } from './SplitAxisColumn';
 import SplitTimeTrack, { normalizePanelWindow, TRACK_LABELS } from './SplitTimeTrack';
 import DrillModal, { type DrillInfo } from './DrillModal';
 import {
@@ -204,7 +204,6 @@ export default function PriceTrend(props: {
   // 保留（本页 windowIds/同步开关同约定）。yLimit 的「产品集/币种变化即回
   // 自动」契约由下方 limitScopeSig 效果继续承担，不受持久化影响。
   const [sliderScale, setSliderScale] = usePageViewState<number>('dashboard.sliderScale', () => 1); // 每格高度倍率（不改刻度值；松手才提交）
-  const [yCompress, setYCompress] = usePageViewState<boolean>('dashboard.yCompress', () => false); // Y 轴自动压缩（第三十五轮起默认关 = 完全连续；迪总「不自动选择」）
   const [adjusting, setAdjusting] = useState(false); // 刷选拖动中（冻结 Y 轴自适应）
   // Y 轴上下限（第一百六十六轮，Eason）：拖柄自定义价格上限/下限，null = 该侧自动。
   // 只在所选产品不变的期间有效——产品集或币种变化即整体回自动（对比基准变了，
@@ -1526,7 +1525,6 @@ export default function PriceTrend(props: {
     [...hiddenKeys].sort().join(','),
     state.priceTypes.discounted, state.priceTypes.rrp,
     state.currency, state.granularity, state.rangeStart, state.rangeEnd,
-    yCompress,
     volumeOn, // 第196轮整改5：量层开合 = 价格区高度变化 → 步长冻结解冻重适配
     // 第196轮复检整改3：全局平台变化 = 价格线口径真实变化 → 解冻重适配
     stablePlatform,
@@ -1548,14 +1546,14 @@ export default function PriceTrend(props: {
       series: chartSeries,
       priceTypes: state.priceTypes,
       sliderScale,
-      allowBreak: yCompress,
+      allowBreak: false,
       perUsd: perUsdOf(state.currency), // 档位锚定 USD（第二十三轮）：换币种格数/图高与 USD 相近
       prev: scaleRef.current,
       yMin: yLimitLive.min, // 上下限：null = 该侧自动。币种切换当帧不用上一币种的旧值
       yMax: yLimitLive.max,
       freeze: frozen, // 非触发时机冻结步长（第一百六十八轮；169 轮格数随范围自然伸缩）
     });
-  }, [chartSeries, state.priceTypes, sliderScale, adjusting, yCompress, state.currency, yLimitLive, yAdaptKey]);
+  }, [chartSeries, state.priceTypes, sliderScale, adjusting, state.currency, yLimitLive, yAdaptKey]);
   // 分离面板图顶（第五十四轮追补）：面板 chrome=false 无工具行，只留窄空气带——
   // S/E 徽标上探 7.5px、名称避让钳 plotTop+2，14px 够用；极值胶囊已在 Chart 内钳回容器
   // 刻度和档位都关掉时，一起收起，图顶不再留那一块。
@@ -1591,7 +1589,7 @@ export default function PriceTrend(props: {
         series: chartSeries,
         priceTypes: state.priceTypes,
         sliderScale: sEff,
-        allowBreak: yCompress,
+        allowBreak: false,
         perUsd: perUsdOf(state.currency),
         prev: scaleRef.current,
         yMin: yLimitLive.min,
@@ -1599,7 +1597,7 @@ export default function PriceTrend(props: {
         freeze: frozen,
       }),
     };
-  }, [volumeOn, mergedVolumeCandidates.length, yCfg, panelGridTop, sliderScale, chartSeries, state.priceTypes, yCompress, state.currency, yLimitLive, yAdaptKey]);
+  }, [volumeOn, mergedVolumeCandidates.length, yCfg, panelGridTop, sliderScale, chartSeries, state.priceTypes, state.currency, yLimitLive, yAdaptKey]);
   // 量层开启 = 用压缩后的模型喂主图（关闭 = 原模型，行为不变）
   const yFinal = volumeOn && volPlan ? volPlan.scale : yCfg;
   const mergedVolH = volumeOn && volPlan ? volPlan.volH : 0;
@@ -1703,7 +1701,7 @@ export default function PriceTrend(props: {
         seriesGroups,
         priceTypes: state.priceTypes,
         sliderScale,
-        allowBreak: yCompress,
+        allowBreak: false,
         perUsd: perUsdOf(state.currency),
         prev: alignedPrev,
         freeze: frozen,
@@ -1724,7 +1722,7 @@ export default function PriceTrend(props: {
             seriesGroups,
             priceTypes: state.priceTypes,
             sliderScale: sEff,
-            allowBreak: yCompress,
+            allowBreak: false,
             perUsd: perUsdOf(state.currency),
             prev: alignedPrev,
             freeze: frozen,
@@ -1750,7 +1748,7 @@ export default function PriceTrend(props: {
         series: p.vis,
         priceTypes: state.priceTypes,
         sliderScale,
-        allowBreak: yCompress,
+        allowBreak: false,
         perUsd: perUsdOf(state.currency),
         prev: splitScalePrevRef.current[p.key],
         freeze: frozen, // 非触发时机冻结步长（格数随范围自然伸缩）
@@ -1771,7 +1769,7 @@ export default function PriceTrend(props: {
             series: p.vis,
             priceTypes: state.priceTypes,
             sliderScale: sEff,
-            allowBreak: yCompress,
+            allowBreak: false,
             perUsd: perUsdOf(state.currency),
             prev: splitScalePrevRef.current[p.key],
             freeze: frozen,
@@ -1795,7 +1793,7 @@ export default function PriceTrend(props: {
       if (limited.min == null && limited.max == null) m[k] = { ...m[k], scale: padYScaleToHeight(m[k].scale, targetH) };
     }
     return m;
-  }, [splitActive, yAlign, adjusting, visibleSlotPanels, visibleSlotKeySig, visOrderedPanels, state.priceTypes, sliderScale, yCompress, state.currency, volumeOn, panelGridTop, yAdaptKey, panelLimitOf, yLimitLive]);
+  }, [splitActive, yAlign, adjusting, visibleSlotPanels, visibleSlotKeySig, visOrderedPanels, state.priceTypes, sliderScale, state.currency, volumeOn, panelGridTop, yAdaptKey, panelLimitOf, yLimitLive]);
   // 基线在渲染提交后写入（渲染期写 ref 会被并发渲染污染）；刷选拖动中不更新
   useEffect(() => {
     if (adjusting) return;
@@ -1983,8 +1981,6 @@ export default function PriceTrend(props: {
                   onShowTiers={setShowTiers}
                   onShowYTicks={setShowYTicks}
                   tiersDefault={false} // 第196轮整改2：本页档位默认关，蓝点按偏离默认判断
-                  yCompress={yCompress}
-                  onYCompress={setYCompress}
                   yAlign={yAlign}
                   onYAlign={splitActive ? setYAlign : undefined}
                   priceTypesAfter={onlyMainCtl}
@@ -2051,8 +2047,6 @@ export default function PriceTrend(props: {
                   onShowTiers={setShowTiers}
                   onShowYTicks={setShowYTicks}
                   tiersDefault={false} // 第196轮整改2：本页档位默认关，蓝点按偏离默认判断
-                  yCompress={yCompress}
-                  onYCompress={setYCompress}
                   priceTypes={state.priceTypes}
                   onPriceTypeToggle={setPriceType}
                   tipMode={tipMode}
@@ -2110,8 +2104,6 @@ export default function PriceTrend(props: {
               onAdjusting={setAdjusting}
               sliderScale={sliderScale}
               onSliderScale={setSliderScale}
-              yCompress={yCompress}
-              onYCompress={setYCompress}
               showYTicks={showYTicks}
               showTiers={showTiers}
               onShowTiers={setShowTiers}
@@ -2156,7 +2148,7 @@ export default function PriceTrend(props: {
               <div
                 data-testid="split-shared-y-axis"
                 style={{
-                  flex: `0 0 ${Math.max(alignedAxisW, AXIS_SYNC_TOGGLE_MIN_W)}px`,
+                  flex: `0 0 ${Math.max(alignedAxisW, AXIS_SYNC_TOGGLE_MIN_W, alignedAxisW > 0 ? priceHeaderMinWidth(state.currency) : 0)}px`,
                   paddingTop: SCROLL_PAD_TOP + PANEL_HEAD_H + 1,
                   display: 'flex',
                   flexDirection: 'column',
@@ -2555,8 +2547,6 @@ export default function PriceTrend(props: {
             yScale={yFinal}
             sliderScale={sliderScale}
             onSliderScale={setSliderScale}
-            yCompress={yCompress}
-            onYCompress={setYCompress}
             lineShape={lineShape}
             onLineShape={setLineShape}
             carrySingleGap={carryAvailable && carryGapOn} // 缺周沿用（2026-11-28）

@@ -373,8 +373,6 @@ describe('selectedProductsOf & PlatformCompareView 表格导出', () => {
           onAdjusting={() => {}}
           sliderScale={1}
           onSliderScale={() => {}}
-          yCompress={false}
-          onYCompress={() => {}}
           showYTicks
           onShowYTicks={() => {}}
           showTiers={false}

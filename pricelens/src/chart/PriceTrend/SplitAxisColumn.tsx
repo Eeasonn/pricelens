@@ -22,6 +22,14 @@ import TierBand from './TierBand';
 import type { CurrencyMode, Industry } from '../../dataModel/types';
 import { color, fontSize, space } from '../../theme/tokens';
 
+/** 共享轴顶「价格 {curCode}」层标题所需的最小轴列宽（px）：
+ *  24（两汉字）+ 4（gap）+ 8×币种字符数 + 8（安全留白，兼容粗体与抗锯齿），
+ *  配合轴标题右对齐（right: 0），无论刻度文案多短（如 4K/0），都严丝合缝落在共享轴列内部，
+ *  绝不向右溢出侵入首张产品卡片。 */
+export function priceHeaderMinWidth(currency: CurrencyMode): number {
+  return Math.max(60, Math.ceil(28 + curCodeOf(currency).length * 8 + 8));
+}
+
 export default function SplitAxisColumn(props: {
   yScale: YScale;
   currency: CurrencyMode;
@@ -76,7 +84,7 @@ export default function SplitAxisColumn(props: {
           data-testid="axis-price-header"
           style={{
             position: 'absolute',
-            left: 0,
+            right: 0,
             top: Math.max(0, panelGridTop - 32),
             display: 'inline-flex',
             alignItems: 'center',

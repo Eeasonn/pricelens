@@ -67,11 +67,9 @@ const openEntry = async (): Promise<HTMLElement> => {
   if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger);
   return await screen.findByTestId('product-picker-dropdown');
 };
-/** 点产品行默认先进入「按档位」，再手动切到「按产品」四列级联 */
-const openManualTree = async (row = 0): Promise<HTMLElement> => {
-  const triggers = await screen.findAllByTestId('product-group-select-trigger');
-  fireEvent.click(triggers[row + 1]);
-  await screen.findByTestId('tier-board');
+/** 点组顶栏「编辑」进入「按档位」，再手动切到「按产品」四列级联 */
+const openManualTree = async (index = 0): Promise<HTMLElement> => {
+  await openTierBoardAt(index);
   clickSegmented(screen.getByRole('radiogroup', { name: '筛选方式' }), '按产品');
   return await screen.findByTestId('product-cascade');
 };
@@ -237,7 +235,7 @@ describe('统一入口：选择方式（2026-11-27 二轮：「分析结构」�
     expect(within(panel).queryByText('按产品')).toBeNull();
     expect(within(panel).queryByText('按档位')).toBeNull();
     expect(within(panel).queryByText('分析结构')).toBeNull(); // 退场
-    expect(within(panel).getAllByTestId('product-group-select-trigger').length).toBeGreaterThan(0); // 整组编辑入口
+    expect(within(panel).getAllByTestId('group-edit').length).toBeGreaterThan(0); // 整组编辑入口（归口组头）
     // 顶栏的产业开关只列该国可选产业，当前产业选中
     const industryItems = within(panel).getAllByText(/^(手机|平板|穿戴|音频)$/).map((el) => el.textContent);
     expect(industryItems).toContain('手机');
@@ -307,8 +305,8 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     // 组名 = 主关注品的名称（标题行直接承载主品：没有单独的第一行），不再写「产品组 N」
     const main = persisted().mains[0].main!;
     const card = screen.getAllByTestId('group-card')[0];
-    expect(within(card).getAllByTestId('product-group-select-trigger').length).toBe(persisted().mains[0].compares.length + 1);
-    expect(within(card).getAllByTestId('product-group-select-trigger')[0].textContent).toContain(modelNameOf(main.modelId));
+    expect(within(card).getAllByTestId('product-group-name').length).toBe(persisted().mains[0].compares.length + 1);
+    expect(within(card).getAllByTestId('product-group-name')[0].textContent).toContain(modelNameOf(main.modelId));
     expect(within(panel).queryByText(/^产品组 \d+$/)).toBeNull();
     // 模板行回到最上方占一行（Eason 12-01 深夜）；没有 ⋮ 菜单，存为模板在标题行
     expect(within(panel).getByTestId('template-row').textContent).toContain('模板');
@@ -336,7 +334,7 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     expect(entry().textContent).not.toMatch(spec);
   });
 
-  itApp('点组卡空白或产品行均默认进入编辑态·按档位，手动可切按产品；「返回产品组」回到列表', async () => {
+  itApp('点组头「编辑」默认进入编辑态·按档位，手动可切按产品；「返回产品组」回到列表', async () => {
     render(<App />);
     await openEntry();
     await openTierBoardAt();
@@ -344,9 +342,8 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     fireEvent.click(screen.getByTestId('picker-back'));
     expect(screen.queryByTestId('tier-board')).toBeNull();
     expect(screen.getAllByTestId('group-card').length).toBeGreaterThan(0);
-    // 点竞品产品行同样默认进入按档位，可手动切换按产品
-    fireEvent.click(screen.getAllByTestId('product-group-select-trigger')[1]);
-    expect(await screen.findByTestId('tier-board')).toBeTruthy();
+    // 再次通过组头「编辑」进入按档位，可手动切换按产品
+    await openTierBoardAt(0);
     expect(screen.queryByTestId('product-cascade')).toBeNull();
     clickSegmented(screen.getByRole('radiogroup', { name: '筛选方式' }), '按产品');
     expect(await screen.findByTestId('product-cascade')).toBeTruthy();
@@ -685,17 +682,17 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     const panel = await openEntry();
     const add = screen.getByTestId('picker-add-group');
     expect(within(add).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '清空', '应用']);
-    expect(within(panel).getByTestId('template-row').style.borderStyle).toBe('solid');
+    expect(within(panel).getByTestId('template-row').style.borderBottomStyle).toBe('solid');
     const card = screen.getAllByTestId('group-card')[0];
     const main = persisted().mains[0].main!;
-    // 完整 8px 圆角矩形卡片：顶栏内置图标 + 可编辑组名 + 款数 + 存为模板 / 删除
+    // 视觉方案 A 10px 圆角轻托盘卡片：顶栏内置编号 + 可编辑组名 + 编辑 / 存为模板 / 删除
     expect(within(card).queryByTestId('group-title')).toBeNull();
     expect(within(card).getByTestId('group-header-bar')).toBeTruthy();
     expect(within(card).getByTestId('group-name').textContent).toContain(modelNameOf(main.modelId));
     expect(within(card).getByTestId('group-strip').getAttribute('aria-label')).toBe('产品组操作');
     expect(within(card).getByTestId('group-save-template')).toBeTruthy();
     expect(within(card).getByRole('button', { name: /删除产品组/ })).toBeTruthy();
-    expect(card.style.borderRadius).toBe('8px');
+    expect(card.style.borderRadius).toBe('10px');
     expect(card.getAttribute('aria-label')).toBe(modelNameOf(main.modelId));
     void main;
     const rows = within(card).getAllByTestId('product-group-row');
@@ -958,7 +955,7 @@ describe('第五轮意见（2026-12-02）：悬停带推广到产品组 / 字号
     // 打开选品面板：空模板行紧凑、显示「暂无」
     const panel = await openEntry();
     const tplRow = within(panel).getByTestId('template-row');
-    expect(tplRow.style.padding).toBe('4px 10px 4px 14px');
+    expect(tplRow.style.padding).toBe('4px 16px');
     expect(tplRow.textContent).toContain('暂无');
     expect(tplRow.textContent).not.toContain('还没有模板');
   });

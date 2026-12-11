@@ -42,8 +42,8 @@ import ScaleSlider from './ScaleSlider';
 import YLimitInputs, { type YLimitState } from './YLimitInputs';
 
 /** 齿轮弹层功能开关键：scale = 每格高度滑杆；yTicks = Y 刻度线；tiers = 价格档位；
- *  yCompress = Y 轴自动压缩。lineShape = 折线样式（2026-11-28 起在工具行主屏，不在齿轮弹层）。 */
-export type ChartToolbarFeature = 'scale' | 'yTicks' | 'tiers' | 'yCompress' | 'lineShape';
+ *  lineShape = 折线样式（2026-11-28 起在工具行主屏，不在齿轮弹层）。 */
+export type ChartToolbarFeature = 'scale' | 'yTicks' | 'tiers' | 'lineShape';
 
 export interface ChartToolbarProps {
   /** 布局槽位：all = 单行全套（齿轮+插槽 左、大促/⋯ 右，量价/多平台图表内用）；
@@ -79,8 +79,6 @@ export interface ChartToolbarProps {
   /** 价格档位的「本页默认值」（第196轮整改2，Eason）：价格走势页默认翻转为关后传
    *  false——齿轮「已修改」蓝点按与默认值的偏离判断；缺省 true = 量价页等旧调用方不变 */
   tiersDefault?: boolean;
-  yCompress?: boolean;
-  onYCompress?: (v: boolean) => void;
   /** 分图 Y 轴拉齐（2026-12-03 Eason：默认拉齐，可在设置齿轮取消勾选改为逐面板自适应）；
    *  仅分图模式传入 onYAlign，合并图不渲染 */
   yAlign?: boolean;
@@ -314,7 +312,6 @@ export default function ChartToolbar(props: ChartToolbarProps) {
   const showScaleCtl = featureOn('scale');
   const showYTicksCtl = featureOn('yTicks');
   const showTiersCtl = featureOn('tiers') && props.currency === 'usd' && props.showTiersToggle !== false;
-  const showCompressCtl = featureOn('yCompress');
   const showShapeCtl = featureOn('lineShape');
   // 大促档期 / 促销权益（2026-11-26 Eason：销毛率收进去，大促权益放出来；2026-11-28 Eason：
   // 大促档期/促销权益作为次要信息收回 ⋯ 菜单，组框只剩「量」）。
@@ -374,8 +371,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     // 第196轮整改2：档位「已修改」= 偏离本页默认值（价格页默认关 → 开 = 蓝点；
     // 缺省 true = 量价页等旧调用方语义不变）
     (showTiersCtl && props.currency === 'usd' && (props.showTiers ?? true) !== (props.tiersDefault ?? true)) ||
-    (props.onYAlign != null && props.yAlign === false) ||
-    (showCompressCtl && props.yCompress === true);
+    (props.onYAlign != null && props.yAlign === false);
   // 变化提醒阈值滑杆：拖动中仅本地跟随显示（滑杆/数值），松手才提交持久配置
   // ——与每格高度滑杆「松手生效」同一语言，避免拖动全程逐帧触发提醒重算
   const [dragThreshold, setDragThreshold] = useState<number | null>(null);
@@ -412,8 +408,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
             const ticksOn = showYTicksCtl;
             const tiersOn = showTiersCtl;
             const alignOn = props.onYAlign != null;
-            const compressOn = showCompressCtl;
-            const checksOn = ticksOn || tiersOn || alignOn || compressOn;
+            const checksOn = ticksOn || tiersOn || alignOn;
             const divider = <div style={{ borderTop: `1px solid ${color.hairline}`, margin: '12px 0' }} />;
             const title = (text: string, hint?: string) => (
               <div title={hint} style={{ fontSize: 12, color: color.mute, marginBottom: 8 }}>{text}</div>
@@ -508,12 +503,6 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                         '分图 Y 轴拉齐',
                         '默认拉齐同一价格刻度；取消后每张分图按自身数据自适应',
                         (next) => props.onYAlign?.(next),
-                      )}
-                      {compressOn && check(
-                        props.yCompress ?? false,
-                        'Y 轴自动压缩',
-                        '差距悬殊的价格段之间自动压缩空白；默认关 = 完整连续展示',
-                        (next) => props.onYCompress?.(next),
                       )}
                     </div>
                   </>

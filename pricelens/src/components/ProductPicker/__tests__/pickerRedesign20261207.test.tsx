@@ -142,7 +142,7 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     expect(screen.queryByTestId('slot-basis-switch')).toBeNull();
     expect(within(list).queryByTestId('picker-readonly-bar')).toBeNull();
     expect(within(list).getByTestId('picker-add-group')).toBeTruthy();
-    expect(within(list).getAllByTestId('product-group-select-trigger').length).toBeGreaterThan(0);
+    expect(within(list).getAllByTestId('group-edit').length).toBeGreaterThan(0);
     expect(within(list).getAllByTestId('group-save-template').length).toBeGreaterThan(0);
   });
 

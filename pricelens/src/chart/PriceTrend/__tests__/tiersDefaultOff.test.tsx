@@ -115,7 +115,6 @@ describe('第196轮整改2：齿轮「已修改」蓝点按本页默认值判断
     onSliderScale: vi.fn(),
     onShowYTicks: vi.fn(),
     onShowTiers: vi.fn(),
-    onYCompress: vi.fn(),
     onLineShape: vi.fn(),
   };
 

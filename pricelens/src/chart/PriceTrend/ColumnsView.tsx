@@ -54,7 +54,7 @@ import Chart from './Chart';
 import ChartToolbar from './ChartToolbar';
 import ChartToolRow, { CarryGapToggle, RangeSyncToggle } from './ChartToolRow';
 import { type YLimitState } from './YLimitInputs';
-import SplitAxisColumn from './SplitAxisColumn';
+import SplitAxisColumn, { priceHeaderMinWidth } from './SplitAxisColumn';
 import SplitTimeTrack, { normalizePanelWindow, SPLIT_TRACK_H, TRACK_LABELS } from './SplitTimeTrack';
 import SplitScrollBar from './SplitScrollBar';
 import { useSettledVisibleTrack } from './useVisibleTrackHeight';
@@ -180,7 +180,6 @@ export default function ColumnsView(props: {
 
   // ---- 视图设置：与对标视图共用同一批会话态键（两视图切换时显示设置一致）----
   const [sliderScale, setSliderScale] = usePageViewState<number>('dashboard.sliderScale', () => 1);
-  const [yCompress, setYCompress] = usePageViewState<boolean>('dashboard.yCompress', () => false);
   const [showYTicks, setShowYTicks] = usePageViewState<boolean>('dashboard.showYTicks', () => true);
   const [showTiers, setShowTiers] = usePageViewState<boolean>('dashboard.showTiers', () => false);
   const [lineShapePref, setLineShapePref] = usePageViewState<LineShapeChoice>('dashboard.lineShape', () => 'smooth');
@@ -608,7 +607,6 @@ export default function ColumnsView(props: {
     visibleSlotKeySig,
     state.priceTypes.discounted, state.priceTypes.rrp,
     state.currency, state.granularity, state.rangeStart, state.rangeEnd,
-    yCompress,
     stablePlatform,
     visibleSlotPanels.map((p) => p.win.join(':')).join('|'),
   ]);
@@ -627,7 +625,7 @@ export default function ColumnsView(props: {
         seriesGroups,
         priceTypes: state.priceTypes,
         sliderScale,
-        allowBreak: yCompress,
+        allowBreak: false,
         perUsd: perUsdOf(state.currency),
         prev: sameVisiblePage ? scalePrevRef.current[SHARED_SCALE_KEY] : undefined,
         freeze: frozen,
@@ -636,7 +634,7 @@ export default function ColumnsView(props: {
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [adaptKey, visibleSlotKeySig, state.priceTypes, sliderScale, yCompress, state.currency, adjusting, colYLimitLive],
+    [adaptKey, visibleSlotKeySig, state.priceTypes, sliderScale, state.currency, adjusting, colYLimitLive],
   );
   const scales = useMemo(() => {
     const m: Record<string, YScale> = {};
@@ -959,7 +957,8 @@ export default function ColumnsView(props: {
    *  2026-12-02 Eason：「轴同步还是放在轴旁边比较合理」；与产品组分图共用 AxisSyncDock，
    *  按钮中线对轨道线中线。摆位没有时间轨（noTrack），不出开关 */
   const axisColumn = (scale: YScale, opts: { noTrack?: boolean; withToggle?: boolean } = {}) => {
-    const colW = !opts.noTrack ? Math.max(axisW, AXIS_SYNC_TOGGLE_MIN_W) : axisW;
+    const headerMinW = axisW > 0 ? priceHeaderMinWidth(state.currency) : 0;
+    const colW = Math.max(axisW, !opts.noTrack ? AXIS_SYNC_TOGGLE_MIN_W : 0, headerMinW);
     return (
       <div style={{ flex: `0 0 ${colW}px`, paddingTop: SCROLL_PAD_TOP + PANEL_HEAD_H + 1, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', flexShrink: 0 }}>
         <SplitAxisColumn
@@ -1013,10 +1012,8 @@ export default function ColumnsView(props: {
             showTiers={showTiers}
             onShowTiers={setShowTiers}
             tiersDefault={false} // 本页档位默认关，蓝点按偏离默认判断（与产品组同）
-            yCompress={yCompress}
-            onYCompress={setYCompress}
-            // 摆位没有折线、绘图区高随内容、轴域按时点价 ±8%：每格高度 / 自动压缩不适用，不出
-            featureVisibility={{ scale: !placement, yCompress: !placement, lineShape: false }}
+            // 摆位没有折线、绘图区高随内容、轴域按时点价 ±8%：每格高度不适用，不出
+            featureVisibility={{ scale: !placement, lineShape: false }}
             yLimit={colYLimitLive}
             onYLimit={commitYLimit}
             yRangeScale={placement ? null : sharedScale}

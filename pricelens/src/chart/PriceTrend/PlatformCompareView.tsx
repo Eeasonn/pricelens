@@ -434,8 +434,6 @@ export default function PlatformCompareView(props: {
   // 与主图共用的视图开关（页签切换不重置）
   sliderScale: number;
   onSliderScale: (v: number) => void;
-  yCompress: boolean;
-  onYCompress: (v: boolean) => void;
   showYTicks: boolean;
   onShowYTicks: (v: boolean) => void;
   /** 价格档位带开关（第一百九十三轮，Eason）：与 Y 刻度线独立 */
@@ -661,11 +659,11 @@ export default function PlatformCompareView(props: {
       series: shownSeries,
       priceTypes: state.priceTypes,
       sliderScale: props.sliderScale,
-      allowBreak: props.yCompress,
+      allowBreak: false,
       perUsd: perUsdOf(state.currency),
       prev: scaleRef.current,
     });
-  }, [shownSeries, state.priceTypes, props.sliderScale, props.adjusting, props.yCompress, state.currency]);
+  }, [shownSeries, state.priceTypes, props.sliderScale, props.adjusting, state.currency]);
   useEffect(() => {
     if (!(props.adjusting && scaleRef.current)) scaleRef.current = yCfg;
   }, [yCfg, props.adjusting]);
@@ -881,8 +879,6 @@ export default function PlatformCompareView(props: {
         yScale={yCfg}
         sliderScale={props.sliderScale}
         onSliderScale={props.onSliderScale}
-        yCompress={props.yCompress}
-        onYCompress={props.onYCompress}
         lineShape={props.lineShape}
         onLineShape={props.onLineShape}
         carrySingleGap={props.carrySingleGap}
