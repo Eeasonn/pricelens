@@ -20,7 +20,7 @@
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { App, Checkbox, ConfigProvider, Input, Modal, Popover, Segmented, Select, Tooltip } from 'antd';
+import { App, Checkbox, ConfigProvider, Input, Modal, Popover, Segmented, Select } from 'antd';
 import { CloseOutlined, LeftOutlined, PartitionOutlined, QuestionCircleOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
@@ -33,7 +33,7 @@ import { brandOfModel, configTextOf, modelNameOf, ownBrand } from '../ProductCas
 import { filterBarTheme } from '../FilterBar';
 import { PANEL_Z, POPOVER_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTopEscClose, useTreeData } from './pickerBits';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
-import { color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
+import { brandColor, color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import { TEMPLATE_CAP, comboSignature, defaultTemplateName, readCombosOf, readCombosSnapshot, writeCombosOf, type StoredCombo } from './combos';
 import { groupsFromBenchmark } from '../../state/benchmark';
 import { columnsOf } from '../../chart/PriceTrend/columnsModel';
@@ -62,8 +62,8 @@ const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as c
 type Mode = 'tier' | 'product';
 /** 列表态面板最小宽（2026-12-10 Eason：不要自适应过窄，最小宽度放宽至 560px，窄视口兜底 100vw - 48） */
 const LIST_MIN_W = 560;
-/** 首次进入选品工作区时的「自动带出对标」轻量说明气泡已读键 */
-export const WS_AUTO_BENCH_TIP_KEY = 'LPL3.ui.wsAutoBenchTipV1';
+/** 首次进入选品工作区时的「自动带出对标」图文轻提示已读键 */
+export const WS_AUTO_BENCH_TIP_KEY = 'LPL3.ui.wsAutoBenchTipV3';
 /** 精细化使用引导控制选品浮窗开关与子态的自定义事件 */
 export const PICKER_TOUR_CONTROL_EVENT = 'lpl:picker-tour-control';
 
@@ -597,6 +597,187 @@ function DraftChips({ draft, onRemove }: { draft: Draft; onRemove: (sel: Product
   );
 }
 
+/** 底栏「自动带出对标」的简洁图文提示体（首次进入筛选工作区自动浮现；日常悬停复现同一图示） */
+function AutoBenchTipBody({
+  autoBench,
+  firstTime = false,
+  onDismiss,
+}: {
+  autoBench: boolean;
+  firstTime?: boolean;
+  onDismiss?: () => void;
+}) {
+  const statusLabel = firstTime ? '已默认开启' : autoBench ? '已开启' : '已关闭';
+  const checkIcon = (
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden style={{ flexShrink: 0, display: 'block' }}>
+      <rect width="12" height="12" rx="3" fill={selectAccent} />
+      <path d="M3.2 6.1L5.1 8L8.8 4.2" fill="none" stroke={color.onPrimary} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <span
+          aria-hidden
+          style={{
+            width: 6,
+            height: 6,
+            borderRadius: 999,
+            background: autoBench ? selectAccent : color.hairlineStrong,
+            flexShrink: 0,
+          }}
+        />
+        <span style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>自动带出对标</span>
+        <span
+          style={{
+            fontSize: 11,
+            lineHeight: '16px',
+            padding: '0 6px',
+            borderRadius: 999,
+            background: autoBench ? selectSoft : color.canvasSoft2,
+            color: autoBench ? selectSoftInk : color.mute,
+            fontWeight: 500,
+          }}
+        >
+          {statusLabel}
+        </span>
+        {firstTime && onDismiss && (
+          <button
+            type="button"
+            aria-label="关闭说明"
+            onClick={onDismiss}
+            className="lpl-pk-ghost"
+            style={{
+              marginLeft: 'auto',
+              width: 20,
+              height: 20,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              border: 'none',
+              borderRadius: radius.control,
+              background: 'transparent',
+              color: color.mute,
+              cursor: 'pointer',
+              padding: 0,
+            }}
+          >
+            <CloseOutlined aria-hidden style={{ fontSize: 10 }} />
+          </button>
+        )}
+      </div>
+      {/* 图示：勾选我司型号 → 自动带出官方对标竞品 */}
+      <div
+        aria-hidden
+        data-testid="ws-auto-bench-schematic"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 6,
+          padding: '7px 8px',
+          borderRadius: radius.control,
+          border: `1px solid ${color.hairline}`,
+          background: color.canvasSoft,
+        }}
+      >
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            padding: '2px 7px',
+            borderRadius: radius.control,
+            border: `1px solid ${color.hairline}`,
+            background: color.canvas,
+            fontSize: 11,
+            fontWeight: 500,
+            color: color.ink,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {checkIcon}
+          <span style={{ width: 6, height: 6, borderRadius: 999, background: brandColor.HUAWEI }} />
+          我司产品
+        </span>
+        <svg width="24" height="12" viewBox="0 0 24 12" style={{ flexShrink: 0, display: 'block' }}>
+          <path d="M1 6H21M17 2.5L21 6L17 9.5" fill="none" stroke={selectAccent} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            padding: '2px 7px',
+            borderRadius: radius.control,
+            border: `1px solid ${selectAccent}`,
+            background: selectSoft,
+            fontSize: 11,
+            fontWeight: 500,
+            color: selectSoftInk,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {checkIcon}
+          <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+            <span style={{ width: 6, height: 6, borderRadius: 999, background: brandColor.APPLE }} />
+            <span style={{ width: 6, height: 6, borderRadius: 999, background: brandColor.SAMSUNG, marginLeft: -2, boxShadow: `0 0 0 1px ${selectSoft}` }} />
+          </span>
+          对标竞品
+        </span>
+      </div>
+      <div style={{ fontSize: 11.5, lineHeight: '17px', color: color.body }}>
+        多选我司自动带竞品，点此可切手动
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, lineHeight: '17px', color: color.body }}>
+        <span
+          aria-hidden
+          style={{
+            height: 18,
+            padding: '0 6px',
+            borderRadius: radius.control,
+            border: `1px solid ${selectAccent}`,
+            background: selectSoft,
+            color: selectSoftInk,
+            fontSize: 10.5,
+            fontWeight: 500,
+            display: 'inline-flex',
+            alignItems: 'center',
+            flexShrink: 0,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          对标
+        </span>
+        <span>悬停行尾，单品微调带入或取消</span>
+      </div>
+      {firstTime && onDismiss && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 2 }}>
+          <button
+            type="button"
+            data-testid="ws-auto-bench-guide-ok"
+            onClick={onDismiss}
+            style={{
+              height: 24,
+              padding: '0 10px',
+              borderRadius: radius.control,
+              border: `1px solid ${color.ink}`,
+              background: color.ink,
+              color: color.onPrimary,
+              font: 'inherit',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            知道了
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 const FOOTER_BTN: React.CSSProperties = { height: 28, padding: '0 12px', border: `1px solid ${color.hairline}`, borderRadius: radius.control, background: color.canvas, color: color.ink, font: 'inherit', fontSize: 12, fontWeight: 500, cursor: 'pointer', whiteSpace: 'nowrap' };
 const FOOTER_PRIMARY: React.CSSProperties = { ...FOOTER_BTN, border: `1px solid ${color.ink}`, background: color.ink, color: color.onPrimary, fontWeight: 600 };
 
@@ -661,6 +842,22 @@ export function PickerPanel({
   const [autoBench, setAutoBench] = usePageViewState<boolean>('picker.autoBench', () => true);
   /** 首次进入工作区时的「自动带出对标」轻量说明气泡 */
   const [benchTipOpen, setBenchTipOpen] = useState(false);
+  /** 非首次时的悬停图文说明（与首次说明共用同一张纯白高不透明浮卡） */
+  const [benchHoverOpen, setBenchHoverOpen] = useState(false);
+  const benchHoverTimerRef = useRef<number | null>(null);
+  const scheduleBenchHover = useCallback((next: boolean): void => {
+    if (benchHoverTimerRef.current != null) {
+      window.clearTimeout(benchHoverTimerRef.current);
+      benchHoverTimerRef.current = null;
+    }
+    benchHoverTimerRef.current = window.setTimeout(() => {
+      benchHoverTimerRef.current = null;
+      setBenchHoverOpen(next);
+    }, next ? 160 : 100);
+  }, []);
+  useEffect(() => () => {
+    if (benchHoverTimerRef.current != null) window.clearTimeout(benchHoverTimerRef.current);
+  }, []);
   /** 工作区「按我司对标拆为 K 组」回写列表后的底栏撤回条状态 */
   const [wsSplitBanner, setWsSplitBanner] = useState<SplitBannerState | null>(null);
   const panelBodyRef = useRef<HTMLDivElement>(null);
@@ -694,6 +891,7 @@ export function PickerPanel({
   useEffect(() => {
     if (view !== 'ws') {
       setBenchTipOpen(false);
+      setBenchHoverOpen(false);
       return;
     }
     if (isWsBenchTipSeen()) return;
@@ -923,6 +1121,7 @@ export function PickerPanel({
   };
   /** 纯手动批量勾选 / 取消（全部 / 档位横行 / 品牌纵列 / 品牌×档位 / 级联品牌·系列·型号勾选） */
   const toggleMany = (sels: ProductSelection[], add: boolean): void => {
+    if (benchTipOpen) dismissBenchTip();
     const keys = new Set(sels.map(selKey));
     if (!add) {
       setDraft((d) => removeKeysFromDraft(d, keys));
@@ -953,6 +1152,7 @@ export function PickerPanel({
   };
   /** 纯手动平权勾选 / 取消单个产品（开启「自动选中对标」时，勾选带对标的产品自动同步带出其对标竞品） */
   const toggleProduct = (sel: ProductSelection): void => {
+    if (benchTipOpen) dismissBenchTip();
     const k = selKey(sel);
     setDraft((d) => {
       if (d.main && selKey(d.main) === k) {
@@ -972,9 +1172,11 @@ export function PickerPanel({
     });
   };
   const bringBenchmarksFor = (sourceSel: ProductSelection, benchSels: ProductSelection[]): void => {
+    if (benchTipOpen) dismissBenchTip();
     setDraft((d) => mergeBenchmarksIntoDraft(d, benchSels, sourceSel));
   };
   const removeBenchmarksFor = (sourceSel: ProductSelection, benchSels: ProductSelection[]): void => {
+    if (benchTipOpen) dismissBenchTip();
     const dropKeys = new Set(benchSels.map(selKey));
     const protect = new Set([selKey(sourceSel)]);
     setDraft((d) => removeKeysFromDraft(d, dropKeys, protect));
@@ -1363,23 +1565,27 @@ export function PickerPanel({
           <span>已选 <b style={{ color: color.ink, fontWeight: 600 }}>{count}</b> 款</span>
         </span>
         <span aria-hidden style={{ width: 1, height: 14, background: color.hairline, flexShrink: 0 }} />
-        <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
-          {benchTipOpen && (
+        <span
+          style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
+          onMouseEnter={() => { if (!benchTipOpen) scheduleBenchHover(true); }}
+          onMouseLeave={() => scheduleBenchHover(false)}
+        >
+          {(benchTipOpen || benchHoverOpen) && (
             <div
-              role="dialog"
+              role={benchTipOpen ? 'dialog' : 'tooltip'}
               aria-label="自动带出对标功能说明"
-              data-testid="ws-auto-bench-guide"
+              data-testid={benchTipOpen ? 'ws-auto-bench-guide' : 'ws-auto-bench-hover'}
               onClick={(e) => e.stopPropagation()}
               style={{
                 position: 'absolute',
                 left: 0,
                 bottom: 'calc(100% + 10px)',
-                width: 332,
+                width: 288,
                 maxWidth: 'calc(100vw - 80px)',
                 zIndex: POPOVER_Z + 12,
-                padding: '12px 14px',
+                padding: '10px 12px',
                 borderRadius: radius.modal,
-                border: `1px solid ${selectAccent}`,
+                border: `1px solid ${benchTipOpen ? selectAccent : color.hairline}`,
                 background: color.canvas,
                 boxShadow: shadow.l5,
                 display: 'flex',
@@ -1388,105 +1594,54 @@ export function PickerPanel({
                 boxSizing: 'border-box',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <span style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>自动带出对标（首次默认开启）</span>
-                <button
-                  type="button"
-                  aria-label="关闭说明"
-                  onClick={dismissBenchTip}
-                  className="lpl-pk-ghost"
-                  style={{ width: 20, height: 20, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: 'none', borderRadius: radius.control, background: 'transparent', color: color.mute, cursor: 'pointer', padding: 0 }}
-                >
-                  <CloseOutlined aria-hidden style={{ fontSize: 10 }} />
-                </button>
-              </div>
-              <div style={{ fontSize: 12, lineHeight: '18px', color: color.body, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div>
-                  <strong style={{ color: color.ink }}>① 多选我司自动带竞品：</strong>
-                  在上方勾选 1 款或多款我司产品时，系统会自动带出官方对标竞品；点击本按钮关闭则切换为纯手动选品（保留已选项）。
-                </div>
-                <div>
-                  <strong style={{ color: color.ink }}>② 与行尾「对标」按钮的关系：</strong>
-                  悬停任意我司产品行尾的「对标」小按钮，可单独为该款产品带入或取消其对标竞品，适合在本开关开启或关闭时做单品微调。
-                </div>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <button
-                  type="button"
-                  data-testid="ws-auto-bench-guide-ok"
-                  onClick={dismissBenchTip}
-                  style={{
-                    height: 24,
-                    padding: '0 10px',
-                    borderRadius: radius.control,
-                    border: `1px solid ${color.ink}`,
-                    background: color.ink,
-                    color: color.onPrimary,
-                    font: 'inherit',
-                    fontSize: 12,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  知道了
-                </button>
-              </div>
+              <AutoBenchTipBody
+                autoBench={autoBench}
+                firstTime={benchTipOpen}
+                onDismiss={benchTipOpen ? dismissBenchTip : undefined}
+              />
               <span
                 aria-hidden
                 style={{
                   position: 'absolute',
-                  left: 28,
+                  left: 42,
                   bottom: -6,
                   width: 10,
                   height: 10,
                   background: color.canvas,
-                  borderRight: `1px solid ${selectAccent}`,
-                  borderBottom: `1px solid ${selectAccent}`,
+                  borderRight: `1px solid ${benchTipOpen ? selectAccent : color.hairline}`,
+                  borderBottom: `1px solid ${benchTipOpen ? selectAccent : color.hairline}`,
                   transform: 'rotate(45deg)',
                 }}
               />
             </div>
           )}
-          <Tooltip
-            open={benchTipOpen ? false : undefined}
-            zIndex={POPOVER_Z + 10}
-            placement="topLeft"
-            mouseEnterDelay={0.25}
-            title={(
-              <div style={{ maxWidth: 300, lineHeight: '18px' }}>
-                <div><strong>自动带出对标（{autoBench ? '已开启' : '已关闭'}）</strong></div>
-                <div>· 开启后，在上方多选我司产品会自动带出官方对标竞品；由关切开时立即补齐当前已选品的对标。</div>
-                <div>· 行尾悬停的「对标」小按钮用于单品单独带入或取消对标，与本全局开关独立互补。</div>
-              </div>
-            )}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoBench}
+            aria-pressed={autoBench}
+            aria-label="自动带出对标"
+            data-testid="ws-auto-bench"
+            onClick={handleToggleAutoBench}
+            className={autoBench ? undefined : 'lpl-pk-ghost'}
+            style={{
+              ...FOOTER_BTN,
+              padding: '0 10px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              border: `1px solid ${autoBench ? selectAccent : color.hairline}`,
+              background: autoBench ? selectSoft : color.canvas,
+              color: autoBench ? selectSoftInk : color.body,
+              fontWeight: autoBench ? 600 : 500,
+              boxShadow: benchTipOpen ? '0 0 0 3px rgba(0, 112, 243, 0.16)' : undefined,
+              cursor: 'pointer',
+              transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease',
+            }}
           >
-            <button
-              type="button"
-              role="switch"
-              aria-checked={autoBench}
-              aria-pressed={autoBench}
-              aria-label="自动带出对标"
-              data-testid="ws-auto-bench"
-              onClick={handleToggleAutoBench}
-              className={autoBench ? undefined : 'lpl-pk-ghost'}
-              style={{
-                ...FOOTER_BTN,
-                padding: '0 10px',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                border: `1px solid ${autoBench ? selectAccent : color.hairline}`,
-                background: autoBench ? selectSoft : color.canvas,
-                color: autoBench ? selectSoftInk : color.body,
-                fontWeight: autoBench ? 600 : 500,
-                cursor: 'pointer',
-                transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease',
-              }}
-            >
-              <span>自动带出对标</span>
-              <QuestionCircleOutlined aria-hidden style={{ fontSize: 11, opacity: 0.72 }} />
-            </button>
-          </Tooltip>
+            <span>自动带出对标</span>
+            <QuestionCircleOutlined aria-hidden style={{ fontSize: 11, opacity: 0.72 }} />
+          </button>
         </span>
         <span style={{ flex: '1 1 8px' }} />
         <button type="button" data-testid="picker-clear" onClick={clearDraft} disabled={!count} className="lpl-pk-ghost" style={{ ...FOOTER_BTN, opacity: count ? 1 : 0.5, cursor: count ? 'pointer' : 'not-allowed' }}>清空</button>

@@ -246,10 +246,12 @@ describe('产品组耳左侧顶栏：原地改名、按对标拆组、Escape 取
     const autoSwitch = within(footer).getByTestId('ws-auto-bench');
     expect(autoSwitch.getAttribute('aria-checked')).toBe('true');
 
-    // 首次进入工作区弹出「自动带出对标」轻量功能说明（解释多选我司自动带竞品 + 与行尾「对标」按钮关系）
+    // 首次进入工作区自动浮现「自动带出对标」简洁图文提示（已默认开启 + 示意图 + 行尾「对标」关系）
     const benchGuide = await screen.findByTestId('ws-auto-bench-guide');
+    expect(within(benchGuide).getByTestId('ws-auto-bench-schematic')).toBeTruthy();
+    expect(benchGuide.textContent).toContain('已默认开启');
     expect(benchGuide.textContent).toContain('多选我司自动带竞品');
-    expect(benchGuide.textContent).toContain('行尾「对标」按钮的关系');
+    expect(benchGuide.textContent).toContain('悬停行尾');
     fireEvent.click(within(benchGuide).getByTestId('ws-auto-bench-guide-ok'));
     await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
 
