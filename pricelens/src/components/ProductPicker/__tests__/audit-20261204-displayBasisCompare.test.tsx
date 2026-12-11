@@ -3,7 +3,7 @@
 // 此前只写 viewMode / mergeView、不碰子视图——「产品组」与当前值相同直接 return，主图区仍是
 // 多平台对比；经「品牌」切出去、再切回「产品组 / 合并」还会重新落回多平台对比。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import DisplayBasisSwitch from '../DisplayBasisSwitch';
 
 const h = vi.hoisted(() => ({
@@ -29,7 +29,7 @@ vi.mock('../../../state/chartContent', () => ({
 vi.mock('../ProductCascader/tree', () => ({ brandOfModel: () => 'HUAWEI' }));
 
 const pick = (text: string): void => {
-  fireEvent.click(within(screen.getByText(text).closest('.ant-segmented-item') as HTMLElement).getByRole('radio'));
+  fireEvent.click(within(within(screen.getByTestId('display-basis-switch')).getByText(text).closest('.ant-segmented-item') as HTMLElement).getByRole('radio'));
 };
 
 beforeEach(() => {
@@ -77,5 +77,27 @@ describe('B-02 · 多平台对比下点「视图」档位 = 退出多平台对�
     pick('按组对比');
     expect(h.setPriceSubview).not.toHaveBeenCalled();
     expect(h.setViewMode).not.toHaveBeenCalled();
+  });
+
+  it('悬停任一视图按钮弹出对应微型 SVG 示意图，点击切换立即关闭', async () => {
+    vi.useFakeTimers();
+    try {
+      h.subview = 'products';
+      render(<DisplayBasisSwitch />);
+      const brandLabel = screen.getByText('按品牌');
+      fireEvent.mouseEnter(brandLabel);
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      const preview = screen.getByTestId('view-preview-brand');
+      expect(preview.querySelector('svg')).toBeTruthy();
+      expect(preview.textContent).toContain('每品牌 1 列趋势');
+      // 点击切换后悬停示意图立即收起（受控态归空）
+      pick('按品牌');
+      expect(screen.getByTestId('display-basis-switch').getAttribute('data-preview-open')).toBe('');
+      expect(h.setViewMode).toHaveBeenCalledWith('columns');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
