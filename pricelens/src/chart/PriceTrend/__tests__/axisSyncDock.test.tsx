@@ -24,15 +24,15 @@ describe('AxisSyncDock：按钮中线 = 轨道线中线', () => {
     const inner = dock.firstElementChild as HTMLElement;
     expect(inner.style.position).toBe('absolute');
     expect(inner.style.top).toBe(`${SPLIT_TRACK_RAIL_TOP + SPLIT_TRACK_RAIL_H / 2 - AXIS_SYNC_TOGGLE_H / 2}px`);
-    // 时间轨的轨道 = 行顶 0..20；按钮 24px，中线同在 10px
+    // 时间轨的轨道 = 行顶 4..28（中线 16px）；双行紧凑按钮高 34px、宽 48px，中线同在 16px（top = -1px），不挤占 Y 轴横向空间
     expect(SPLIT_TRACK_RAIL_H).toBe(24); // 2026-12-03「同族细条」：20 → 24
     expect(SPLIT_TRACK_RAIL_TOP).toBe(4);
-    expect(AXIS_SYNC_TOGGLE_H).toBe(24);
-    expect(inner.style.top).toBe('4px'); // 2026-12-03「同族细条」：轨中线 = 4 + 24/2 = 16 → 按钮落在轨道行内（4–28px）
+    expect(AXIS_SYNC_TOGGLE_H).toBe(34);
+    expect(inner.style.top).toBe('-1px'); // 轨中线 = 4 + 24/2 = 16，16 - 34/2 = -1px
     const btn = screen.getByRole('button', { name: '时间轨同步' });
     expect(btn).toBe(inner.firstElementChild);
     expect(btn.getAttribute('aria-pressed')).toBe('true');
-    expect(AXIS_SYNC_TOGGLE_MIN_W).toBeGreaterThanOrEqual(90);
+    expect(AXIS_SYNC_TOGGLE_MIN_W).toBeLessThanOrEqual(52);
   });
 
   it('水平停靠：默认贴左缘（分图）；center 居中（品牌共享轴列）；right 贴右缘（轴列比按钮窄时）', () => {

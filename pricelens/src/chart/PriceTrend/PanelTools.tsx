@@ -7,7 +7,7 @@
 import type { ReactNode } from 'react';
 import { Tooltip } from 'antd';
 import { SwapOutlined } from '@ant-design/icons';
-import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 
 export function PanelToolBtn(props: {
   testid: string;
@@ -50,15 +50,15 @@ export function PanelToolBtn(props: {
   );
 }
 
-/** 「时间轨同步」按钮的高（停靠位 AxisSyncDock 按它把按钮中线对到轨道线中线） */
-export const AXIS_SYNC_TOGGLE_H = 24;
-/** 「时间轨同步」按钮的标称宽（5 个汉字 × 12 + 图标 11 + gap 4 + 左右内边距 16 + 边框 2 ≈ 93，取 94）：
- *  停靠位比它窄时外包列扩至不低于此宽且按钮贴右缘，不压第一张卡片也不向左侧裁切 */
-export const AXIS_SYNC_TOGGLE_MIN_W = 94;
+/** 「时间轨同步」按钮的高（双行紧凑胶囊，34px 高；停靠位 AxisSyncDock 按它把按钮中线对到轨道线中线） */
+export const AXIS_SYNC_TOGGLE_H = 34;
+/** 「时间轨同步」按钮的标称宽（2026-12-11 Eason：双行堆叠「时间轨 / ⇄ 同步」，仅 48px 宽，
+ *  与本币 Y 轴刻度列天然等宽，不挤占右侧整个图区的横向空间） */
+export const AXIS_SYNC_TOGGLE_MIN_W = 48;
 
-/** 「时间轨同步」开关（2026-12-02 归位时间轨左侧；2026-12-11 方案 B 改直白短名 + 水平双箭头 + 即时白话 Tooltip）：
+/** 「时间轨同步」开关（2026-12-02 归位时间轨左侧；2026-12-11 方案 B 改直白短名 + 双行紧凑胶囊 48×34）：
  *  分图（产品组）与分列（品牌）两种多图模式共用同一枚——同一个组件、同一尺寸字号，
- *  都停在各自时间轨的左侧（AxisSyncDock），明确指代右侧蓝色时间轨而非上方 Y 轴。
+ *  都停在各自时间轨的左侧（AxisSyncDock），明确指代右侧蓝色时间轨而非上方 Y 轴，且零额外横向占位。
  *  开 = 各图共用一段查看时间（拖任一时间轨全部联动）；关 = 各图分别调整。 */
 export function AxisSyncToggle({ synced, onClick, titleOn, titleOff }: { synced: boolean; onClick: () => void; titleOn: string; titleOff: string }) {
   const tip = synced ? titleOn : titleOff;
@@ -73,16 +73,20 @@ export function AxisSyncToggle({ synced, onClick, titleOn, titleOff }: { synced:
         onClick={onClick}
         style={{
           display: 'inline-flex',
+          flexDirection: 'column',
           alignItems: 'center',
-          gap: 4,
+          justifyContent: 'center',
+          gap: 1,
           height: AXIS_SYNC_TOGGLE_H,
-          padding: '0 8px',
+          minWidth: AXIS_SYNC_TOGGLE_MIN_W,
+          padding: '0 6px',
+          boxSizing: 'border-box',
           borderRadius: radius.control,
           border: `1px solid ${synced ? selectAccent : color.hairlineStrong}`,
           background: synced ? selectSoft : color.canvas,
           color: synced ? selectSoftInk : color.body,
           font: 'inherit',
-          fontSize: fontSize.caption,
+          fontSize: 11,
           fontWeight: 600,
           lineHeight: '13px',
           cursor: 'pointer',
@@ -90,8 +94,11 @@ export function AxisSyncToggle({ synced, onClick, titleOn, titleOff }: { synced:
           whiteSpace: 'nowrap',
         }}
       >
-        <SwapOutlined aria-hidden style={{ fontSize: 11 }} />
-        <span>时间轨同步</span>
+        <span>时间轨</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+          <SwapOutlined aria-hidden style={{ fontSize: 10 }} />
+          <span>同步</span>
+        </span>
       </button>
     </Tooltip>
   );
