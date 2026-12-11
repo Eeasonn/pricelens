@@ -86,12 +86,12 @@ vi.mock('../../../state/FiltersContext', async (importOriginal) => {
 
 // 图主体桩（ECharts 在 jsdom 无 canvas）：本测试只关心平台化接线与图例带 DOM；
 // 捕获 props 供图层标题 head 版式接线断言
+// 2026-12-04 稳定版测试桩：捕获 Chart props 并透出 timeTrackSlot，便于验证首卡滑轨左空槽里的「时间联动」
 vi.mock('../Chart', () => ({
-  // 2026-12-02：页面层从 Chart 导入列顶悬停带高度（桩里补上，保持真实公式）
   tipTopBandHeightOf: (rows: number) => 44 + 18 * Math.max(1, rows),
   default: (p: Record<string, unknown>) => {
     harness.chartProps.push(p);
-    return null;
+    return (p.timeTrackSlot as import('react').ReactElement | null | undefined) ?? null;
   },
 }));
 
@@ -143,11 +143,11 @@ describe('稳定版价格页：每线渠道/店铺 UI 不渲染', () => {
     expect(screen.queryByRole('button', { name: /^(取消)?店铺同步$/ })).toBeNull();
   });
 
-  it('「多平台对比」入口在 ⋯ 菜单「视图」组（2026-12-01 C1-2 从工具行尾收进来）', async () => {
+  it('「多平台对比」入口在统一「⚙ 设置」抽屉左栏（2026-12-12 方案 1 合并收口）', async () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     expect(screen.queryByText('多平台对比 →')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '更多显示选项' }));
-    expect(screen.getByRole('group', { name: '视图' }).textContent).toContain('多平台对比 →');
+    fireEvent.click(screen.getByTestId('chart-settings-btn'));
+    expect(screen.getByTestId('chart-unified-settings').textContent).toContain('多平台对比 →');
   });
 
   it('每线渠道小药丸（平台名 badge）不渲染——药丸上不再挂平台/店铺概念', async () => {
@@ -207,11 +207,13 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     expect(notchTitles[0].style.left).toBe('10px');
     const headRows = divs.filter((d) => d.style.height === '26px' && d.style.padding === '8px 4px 0px');
     expect(headRows.length).toBe(2);
-    // 「时间轨同步」开关不在常驻工具行——停在左侧共享轴列底部的停靠位里
-    const sync = screen.getByRole('button', { name: '时间轨同步' });
+    // 2026-12-12 S1 + P1：「已拉齐」贴共享左轴顶部；「时间联动」不在工具行也不挤左轴底，停在首张卡时间轨正左空槽
+    const yAlignBtn = screen.getByTestId('y-align-toggle');
+    expect(screen.getByTestId('split-shared-y-axis').contains(yAlignBtn)).toBe(true);
+    expect(screen.getByTestId('chart-tool-row').contains(yAlignBtn)).toBe(false);
+    const sync = screen.getByTestId('time-sync-toggle');
     expect(screen.getByTestId('chart-tool-row').contains(sync)).toBe(false);
-    expect(sync.closest('[data-testid="axis-sync-dock"]')).toBeTruthy();
-    expect(screen.getByTestId('split-shared-y-axis').contains(sync)).toBe(true);
+    expect(screen.getByTestId('split-shared-y-axis').contains(sync)).toBe(false);
   });
 });
 

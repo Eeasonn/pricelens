@@ -664,12 +664,18 @@ export function buildLabelPlan(p: {
       if ((primaryPriceOf(pts[i], priceTypes) ?? 0) > (primaryPriceOf(pts[maxI], priceTypes) ?? 0)) maxI = i;
       if ((primaryPriceOf(pts[i], priceTypes) ?? 0) < (primaryPriceOf(pts[minI], priceTypes) ?? 0)) minI = i;
     }
-    // ---- 第一百一十四轮：精简标签（评审）——每系列只标 最高/最低/最新 三个价 ----
-    // 位置避线：最高点上必空（无点更高）→ 上；最低点下必空 → 下；最新看来向
-    // （前一点在其上 → 标下方，反之上方）。其余价格标签一概不出。
+    // ---- 第一百一十四轮：精简标签（评审）——2026-12-11 Eason 拍板按产品数分层 ----
+    // 1–2 款保留最高/最低/最新；≥3 款自动改为只标极值（最新周由底卡承载，消除右缘数字叠压）。
     if (compact) {
       const lastI = valIdx[valIdx.length - 1];
-      const allowed = new Set<number>(p.markExtremes === false ? [lastI] : [maxI, minI, lastI]);
+      const hideLatestDense = series.length >= 3 && p.markExtremes !== false;
+      const allowed = new Set<number>(
+        p.markExtremes === false
+          ? [lastI]
+          : hideLatestDense
+            ? [maxI, minI]
+            : [maxI, minI, lastI],
+      );
       const posOf = (i: number): 'top' | 'bottom' => {
         if (i === maxI) return 'top';
         if (i === minI) return 'bottom';

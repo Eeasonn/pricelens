@@ -1,64 +1,103 @@
 // ============================================================
-// 「显示：产品组｜品牌｜合并」——同一份状态（viewMode + columns.groupBy + 会话态 mergeView）
-// 两处渲染：选品浮窗顶行、主图工具行左上角（Eason 2026-12-01 深夜 57④：分图按钮同时放在
-// 主图左上角和筛选器、两处实时同步）。
-//  · 产品组 = 对标视图分图（每张产品组卡一张图）；
-//  · 品牌   = 分列视图（特殊编辑状态，选品浮窗列表随之按品牌重排）；
-//  · 合并   = 全部产品合成一张图（2026-12-02 Eason：合并展示在上面筛选器和下面主图
-//             都要有、放进「显示」里；原选品浮窗顶行的独立「合并展示 / 恢复分图」按钮由
-//             这一档取代）。
-// 系列 / 档位两档 2026-12-02 Eason 要求在整个系统中删除。
+// 主图 4 视图平铺分段器（2026-12-11 Eason 拍板方案 1）：
+// 原「显示：产品组｜品牌｜合并」+ 品牌内二次切换「展示：趋势｜摆位」合二为一，
+// 一步直达 4 种业务视图（去掉冗余「显示」前缀字，每项带微图标与悬停白话释义）：
+//   · 按组对比（compare）  = 每组产品独立成图，方便组间并排对比；
+//   · 按品牌（brand）      = 按品牌归类分列，看各品牌产品线趋势；
+//   · 价格摆位（placement）= 单时点各品牌全线产品价格档位一览（1 键直达，不再先切品牌再切摆位）；
+//   · 合并单图（merge）    = 所有产品叠画到一张大图，直接看相对价差。
 // ============================================================
-import { ConfigProvider, Segmented } from 'antd';
+import { ConfigProvider, Segmented, Tooltip } from 'antd';
+import {
+  AppstoreOutlined,
+  BarsOutlined,
+  BorderOutlined,
+  LayoutOutlined,
+} from '@ant-design/icons';
+import type { ReactNode } from 'react';
 import { useFilters } from '../../state/FiltersContext';
 import type { FiltersState } from '../../state/filtersTypes';
-import { color } from '../../theme/tokens';
 import { brandOfModel } from '../ProductCascader/tree';
 import { filterBarTheme } from '../FilterBar';
 import { useSlotUi } from './slotUi';
 import { useChartContent } from '../../state/chartContent';
 
-export type DisplayBasis = 'compare' | 'brand' | 'merge';
+export type DisplayBasis = 'compare' | 'brand' | 'placement' | 'merge';
 
-export const DISPLAY_BASIS_OPTIONS: { label: string; value: DisplayBasis }[] = [
-  { label: '产品组', value: 'compare' },
-  { label: '品牌', value: 'brand' },
-  { label: '合并', value: 'merge' },
+export const DISPLAY_BASIS_OPTIONS: {
+  label: string;
+  value: DisplayBasis;
+  tip: string;
+  icon: ReactNode;
+}[] = [
+  {
+    label: '按组对比',
+    value: 'compare',
+    tip: '每组产品独立成图，方便组间并排对比',
+    icon: <LayoutOutlined aria-hidden style={{ fontSize: 11 }} />,
+  },
+  {
+    label: '按品牌',
+    value: 'brand',
+    tip: '按品牌归类分列，看各品牌产品线价格趋势',
+    icon: <BarsOutlined aria-hidden style={{ fontSize: 11 }} />,
+  },
+  {
+    label: '价格摆位',
+    value: 'placement',
+    tip: '单时点各品牌全线产品价格档位一览',
+    icon: <AppstoreOutlined aria-hidden style={{ fontSize: 11 }} />,
+  },
+  {
+    label: '合并单图',
+    value: 'merge',
+    tip: '所有已选产品叠画到一张大图，直接看相对价差',
+    icon: <BorderOutlined aria-hidden style={{ fontSize: 11 }} />,
+  },
 ];
 
-/** 当前显示档：合并（会话态）优先——合并开着时无论视图字段是什么，图都是一张合并图 */
+/** 当前视图档：合并优先 → 品牌摆位 / 品牌趋势 → 按组对比 */
 export function displayBasisOf(state: Pick<FiltersState, 'viewMode' | 'columns'>, mergeView: boolean): DisplayBasis {
   if (mergeView) return 'merge';
-  return state.viewMode === 'columns' ? 'brand' : 'compare';
+  if (state.viewMode === 'columns') {
+    return state.columns.layout === 'placement' ? 'placement' : 'brand';
+  }
+  return 'compare';
 }
 
 export default function DisplayBasisSwitch({ testId = 'display-basis-switch', mainsCount }: { testId?: string; mainsCount?: number }) {
   const { state, actions } = useFilters();
-  const { activeId, targetGroupId, setActiveId, mergeView, setMergeView } = useSlotUi();
+  const { targetGroupId, setActiveId, mergeView, setMergeView } = useSlotUi();
   const { priceSubview, setPriceSubview } = useChartContent();
   const mains = state.mains;
-  // 多平台对比不属于这三档：此时不高亮任何档（点任一档都会触发 onChange——已选中的档再点不发事件）
+  // 多平台对比不属于这四档：此时不高亮任何档
   const value: DisplayBasis | 'platforms' = priceSubview === 'platforms' ? 'platforms' : displayBasisOf(state, mergeView);
   const mergeDisabled = (mainsCount ?? mains.length) <= 1 && value !== 'merge';
-  const options = DISPLAY_BASIS_OPTIONS.map((opt) =>
-    opt.value === 'merge' && mergeDisabled
-      ? {
-          ...opt,
-          disabled: true,
-          title: '选择 2 组以上产品组可用',
-          label: <span title="选择 2 组以上产品组可用">{opt.label}</span>,
-        }
-      : opt,
-  );
+  const options = DISPLAY_BASIS_OPTIONS.map((opt) => {
+    const disabled = opt.value === 'merge' && mergeDisabled;
+    const tip = disabled ? '选择 2 组以上产品组可用' : opt.tip;
+    return {
+      value: opt.value,
+      disabled,
+      label: (
+        <Tooltip title={tip} mouseEnterDelay={0.35}>
+          <span
+            title={tip}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}
+          >
+            {opt.icon}
+            <span>{opt.label}</span>
+          </span>
+        </Tooltip>
+      ),
+    };
+  });
+
   const selectView = (next: DisplayBasis): void => {
-    // 在多平台对比里点任一档 = 退出多平台对比、落到所选的图（2026-12-04 审计 B-02）。此前只写
-    // viewMode / mergeView、不碰子视图：「产品组」与当前值相同直接 return，主图区仍是多平台对比；
-    // 经「品牌」切出去、再切回「产品组 / 合并」还会重新落回多平台对比
     if (next === value) return;
     if (next === 'merge' && mergeDisabled) return;
     if (priceSubview === 'platforms') setPriceSubview('products');
     if (next === 'merge') {
-      // 合并 = 对标视图 + 合并开关：视图字段归到对标，选品浮窗列表回到产品组卡
       actions.setViewMode('compare');
       setMergeView(true);
       setActiveId(targetGroupId ?? mains[0]?.id ?? null);
@@ -71,15 +110,21 @@ export default function DisplayBasisSwitch({ testId = 'display-basis-switch', ma
       return;
     }
     actions.setViewMode('columns');
-    actions.setColumns({ groupBy: 'brand' });
+    actions.setColumns({ groupBy: 'brand', layout: next === 'placement' ? 'placement' : 'trend' });
     const source = mains.find((g) => g.id === targetGroupId) ?? mains[0];
     if (source?.main) setActiveId(`brand|${brandOfModel(source.main.modelId)}`);
   };
+
   return (
     <ConfigProvider theme={filterBarTheme}>
-      <span data-testid={testId} style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-        <span style={{ fontSize: 12, color: color.mute }}>显示</span>
-        <Segmented size="small" aria-label="显示" value={value} onChange={(v) => selectView(v as DisplayBasis)} options={options} />
+      <span data-testid={testId} style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+        <Segmented
+          size="small"
+          aria-label="视图切换"
+          value={value}
+          onChange={(v) => selectView(v as DisplayBasis)}
+          options={options}
+        />
       </span>
     </ConfigProvider>
   );

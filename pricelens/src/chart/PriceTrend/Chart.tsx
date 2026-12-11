@@ -414,6 +414,10 @@ export interface ChartProps {
    *  （调用方 gridTop 须计入 PANE_HEAD_H），销量标题在量带左上、与价格最低刻度字留白；
    *  销量归属药丸贴销量标题下，单线图（归属 = 唯一价格线）不重复出 */
   paneLabelLayout?: 'pill' | 'head';
+  /** 独立 Y 轴模式下，紧贴首张可见卡币种标题右侧的「独立轴 · 拉齐」切换胶囊 */
+  yAlignToggle?: ReactNode;
+  /** 多图区间框选时，置于区间摘要卡头右侧的轻量「区间已联动 / 仅本图」临时解绑开关 */
+  rangeSyncAction?: ReactNode;
   // 第五十三轮：图例页签订阅铃铛撤除——订阅入口上移到时点页签（PriceSummary）尾
   // （用户：铃铛应在「上面大的页签」即来源链接之后，不该在图表小页签上）
 }
@@ -1363,10 +1367,14 @@ export default function Chart(props: ChartProps) {
   // 有值且带 url 的点（退市后停在清库末点，语义仍是「该产品现页」）
   const nameAll = props.nameSeries ?? series;
   const seriesByKey = useMemo(() => new Map(nameAll.map((s) => [s.key, s])), [nameAll]);
-  // 小图（含窄图，第六轮 E9）强制「只标最新时点」：精简口径且不标最高/最低——小图里放不下
-  // 多标签，堆叠数字不可读；正常宽度维持调用方口径不变
-  const latestOnly = smallChart || narrowMode;
-  const labelMode = latestOnly ? 'compact' : (props.labelMode ?? 'detail');
+  // 小图（含窄图，第六轮 E9）1–2 款时「只标最新时点」；
+  // 2026-12-11 Eason 拍板：有底部最新周摘要卡且可见产品 ≥3 款时，不强压最新周堆在右缘，改为只标极值（最新看底卡）。
+  const visibleSeriesCount = props.hiddenKeys
+    ? series.filter((s) => !props.hiddenKeys!.has(s.key)).length
+    : series.length;
+  const denseWithBottomCard = props.tipBand === 'bottom' && visibleSeriesCount >= 3 && props.labelMode !== 'detail';
+  const latestOnly = (smallChart || narrowMode) && !denseWithBottomCard;
+  const labelMode = (smallChart || narrowMode) ? 'compact' : (props.labelMode ?? 'detail');
   const markExtremesEff = latestOnly ? false : props.markExtremes;
   // 第196轮整改3（2026-11-05 复检定版）：名称带在「Y 轴刻度标签右侧、绘图区左缘」
   // 之间（带右缘贴绘图区），药丸与价格线位置对齐、重叠最小位移避让——见
@@ -3153,8 +3161,11 @@ export default function Chart(props: ChartProps) {
                         <CloseOutlined style={{ fontSize: 10 }} />
                       </button>
                     </div>
-                    <span className="tnum" style={{ fontSize: tipBandBottomOn ? 12 : 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, color: color.mute, flexShrink: 0 }}>
-                      {curCodeOf(currency)}
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      {props.rangeSyncAction}
+                      <span className="tnum" style={{ fontSize: tipBandBottomOn ? 12 : 11, lineHeight: `${TIP_BAND_HEAD_LH}px`, color: color.mute, flexShrink: 0 }}>
+                        {curCodeOf(currency)}
+                      </span>
                     </span>
                   </div>
                   <div
@@ -4934,15 +4945,16 @@ export default function Chart(props: ChartProps) {
             const titleLeft = head ? 0 : left;
             // 徽标文案随口径（2026-12-04 审计 A-09）：模拟 / 混合 / PSI，与量带上的徽标同源（salesSourceBadge）；
             // 此前是布尔「模拟」，真实与模拟并存的「混合」口径在这里被标成「模拟」
-            const pane = (key: string, top: number, title: string, unit: string, badge: string | null): JSX.Element => (
+            const pane = (key: string, top: number, title: string, unit: string, badge: string | null, extra?: ReactNode): JSX.Element => (
               <span
                 key={key}
                 data-testid={`pane-label-${key}`}
-                style={{ position: 'absolute', left: titleLeft, top, display: 'inline-flex', alignItems: 'center', gap: head ? 6 : 4, height: 16, whiteSpace: 'nowrap', pointerEvents: 'none', zIndex: 6 }}
+                style={{ position: 'absolute', left: titleLeft, top, display: 'inline-flex', alignItems: 'center', gap: head ? 6 : 4, height: extra ? 20 : 16, whiteSpace: 'nowrap', pointerEvents: extra ? 'auto' : 'none', zIndex: 6 }}
               >
-                <span style={head ? PANE_TITLE_TEXT : { fontSize: 11, lineHeight: '16px', fontWeight: 600, color: color.body }}>{title}</span>
-                <span style={head ? PANE_TITLE_UNIT : { fontSize: 10, lineHeight: '16px', color: color.mute }}>{unit}</span>
+                {title && <span style={head ? PANE_TITLE_TEXT : { fontSize: 11, lineHeight: '16px', fontWeight: 600, color: color.body }}>{title}</span>}
+                <span style={head ? (title ? PANE_TITLE_UNIT : { ...PANE_TITLE_UNIT, fontSize: 12, fontWeight: 600 }) : { fontSize: 11, lineHeight: '16px', fontWeight: title ? 400 : 600, color: color.mute }}>{unit}</span>
                 {badge && <span style={SIM_BADGE}>{badge}</span>}
+                {extra}
               </span>
             );
             // 二轮重排（Eason「位置有点奇怪」）：节头不再浮在层边缘——
@@ -4957,7 +4969,7 @@ export default function Chart(props: ChartProps) {
             const volHeaderY = head ? plotBottom + VOL_TITLE_DROP : plotBottom + 3;
             return (
               <>
-                {pane('price', priceHeaderY, props.costs ? '价格 / 成本' : '价格', currencyCodeOf(currency), null)}
+                {pane('price', priceHeaderY, props.costs ? '价格 / 成本' : '', currencyCodeOf(currency), null, props.yAlignToggle)}
                 {/* 销量节头徽标接口径（2026-11-18）：PSI 真实销量不标「模拟」（此前硬编码 true
                     在真实口径下误标——演示事故级）；模拟口径维持「模拟」，没有销量行不出徽标。归属药丸 title 已有
                     PSI/模拟口径切换（salesSourceOf） */}

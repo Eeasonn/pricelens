@@ -37,38 +37,44 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe('B-02 · 多平台对比下点「显示」档位 = 退出多平台对比', () => {
-  it('点多平台对比里当前显示的「产品组」：退出多平台对比（此前直接 return，停在原地）', () => {
+describe('B-02 · 多平台对比下点「视图」档位 = 退出多平台对比', () => {
+  it('点多平台对比里当前显示的「按组对比」：退出多平台对比（此前直接 return，停在原地）', () => {
     h.subview = 'platforms';
     render(<DisplayBasisSwitch />);
-    // 多平台对比不属于这三档：不高亮任何档，点「产品组」可触发
+    // 多平台对比不属于这四档：不高亮任何档，点「按组对比」可触发
     expect(screen.queryByRole('radio', { checked: true })).toBeNull();
-    pick('产品组');
+    pick('按组对比');
     expect(h.setPriceSubview).toHaveBeenCalledWith('products');
     expect(h.setViewMode).toHaveBeenCalledWith('compare');
   });
 
-  it('点「品牌」/「合并」：同样退出多平台对比，并照常切显示档', () => {
+  it('点「按品牌」/「价格摆位」/「合并单图」：同样退出多平台对比，并照常切视图档', () => {
     h.subview = 'platforms';
     render(<DisplayBasisSwitch />);
-    pick('品牌');
+    pick('按品牌');
     expect(h.setPriceSubview).toHaveBeenCalledWith('products');
     expect(h.setViewMode).toHaveBeenCalledWith('columns');
+    expect(h.setColumns).toHaveBeenCalledWith({ groupBy: 'brand', layout: 'trend' });
     cleanup();
     render(<DisplayBasisSwitch />);
-    pick('合并');
-    expect(h.setPriceSubview).toHaveBeenCalledTimes(2);
+    pick('价格摆位');
+    expect(h.setViewMode).toHaveBeenCalledWith('columns');
+    expect(h.setColumns).toHaveBeenCalledWith({ groupBy: 'brand', layout: 'placement' });
+    cleanup();
+    render(<DisplayBasisSwitch />);
+    pick('合并单图');
+    expect(h.setPriceSubview).toHaveBeenCalledTimes(3);
     expect(h.setMergeView).toHaveBeenCalledWith(true);
   });
 
   it('不在多平台对比时：当前档高亮；点当前档位不动作、不写子视图', () => {
     h.subview = 'products';
     render(<DisplayBasisSwitch />);
-    expect(screen.getByRole('radio', { name: '产品组' })).toHaveProperty('checked', true);
+    expect(within(screen.getByText('按组对比').closest('.ant-segmented-item') as HTMLElement).getByRole('radio')).toHaveProperty('checked', true);
     cleanup();
     h.subview = 'products';
     render(<DisplayBasisSwitch />);
-    pick('产品组');
+    pick('按组对比');
     expect(h.setPriceSubview).not.toHaveBeenCalled();
     expect(h.setViewMode).not.toHaveBeenCalled();
   });

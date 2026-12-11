@@ -124,8 +124,8 @@ afterEach(() => {
 });
 
 const enterPlatformView = (): void => {
-  // 2026-12-01 C1-2：入口在 ⋯ 菜单「视图」组
-  fireEvent.click(screen.getByRole('button', { name: '更多显示选项' }));
+  // 2026-12-12 方案 1：入口在统一「⚙ 设置」左栏
+  fireEvent.click(screen.getByTestId('chart-settings-btn'));
   fireEvent.click(screen.getByText('多平台对比 →'));
 };
 const backToProducts = (): void => {

@@ -505,160 +505,130 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     harness.mains = [panelCard('c1', 'HUA-A'), panelCard('c2', 'HUA-B')];
   });
 
-  it('两种模式槽位同序：齿轮 → 显示 →（品牌：展示）→ 阶梯平滑 ‖ 右簇（靠右）显示全部 → 翻页 → 图例 → 缺周沿用 → ⋮；「轴同步」停在时间轨一侧；纠错模式已删除', async () => {
-    // 每次调用时取当前工具行（两个视图先后各渲染一次）
-    const before = (a: Element, b: Element): void => {
-      const all = Array.from(screen.getByTestId('chart-tool-row').querySelectorAll('*'));
-      expect(all.indexOf(a)).toBeGreaterThanOrEqual(0);
-      expect(all.indexOf(b)).toBeGreaterThanOrEqual(0);
-      expect(all.indexOf(a)).toBeLessThan(all.indexOf(b));
-    };
+  it('方案 1 工具行归一：左 = 4 视图平铺分段器 ‖ 右 = 翻页 → 图例 → 唯一「⚙ 设置」；Y 轴拉齐贴 Y 轴顶，时间联动在首卡滑轨左空槽', async () => {
     /** 右簇里一项叫什么：自己的 testid → 内部第一个 testid → 自己 / 内部的 aria-label */
     const tag = (el: Element): string | null =>
       el.getAttribute('data-testid') ?? el.querySelector('[data-testid]')?.getAttribute('data-testid') ?? el.getAttribute('aria-label') ?? el.querySelector('[aria-label]')?.getAttribute('aria-label') ?? null;
     const rightTags = (): (string | null)[] => Array.from(screen.getByTestId('chart-tool-right').children).map(tag);
 
-    // 产品组（分图）
+    // 产品组（按组对比）
     const pg = render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     await waitFor(() => expect(screen.getByTestId('chart-tool-row')).toBeTruthy());
     const pgRow = within(screen.getByTestId('chart-tool-row'));
-    before(screen.getByRole('button', { name: '图表显示设置' }), screen.getByTestId('chart-display-basis'));
-    before(screen.getByTestId('chart-display-basis'), pgRow.getByText('平滑', { exact: true }));
-    expect(pgRow.queryByText('趋势', { exact: true })).toBeNull(); // 「展示」是品牌形态自己的控件
-    // 纠错模式已删除（2026-12-02 第十轮 Eason）
+    for (const label of ['按组对比', '按品牌', '价格摆位', '合并单图']) {
+      expect(pgRow.getByText(label, { exact: true })).toBeTruthy();
+    }
     expect(screen.queryByTestId('fix-mode-rail')).toBeNull();
     expect(screen.queryByTestId('fix-mode-enter')).toBeNull();
     expect(screen.queryByTestId('fix-mode-bar')).toBeNull();
-    // 右簇（靠右）：翻页 → 图例 → 缺周沿用 → ⋮（没有「显示全部」时翻页是右簇第一项；2026-12-09 Eason「缺周延用的功能放出来放到图例右边」）
-    expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'carry-gap-toggle', '更多显示选项']);
-    // 「时间轨同步」不在工具行（2026-12-03 拉齐模式停在左轴列底部；2026-12-11 方案 B 改直白名）
-    const pgSync = screen.getByRole('button', { name: '时间轨同步' });
+    // 右簇（靠右）：翻页 → 图例 → 唯一「⚙ 设置」
+    expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'chart-settings-btn']);
+    // Y 轴拉齐在共享左轴顶部；时间联动在首卡时间轨左空槽（均不在顶栏）
+    const yBtn = screen.getByTestId('y-align-toggle');
+    expect(screen.getByTestId('split-shared-y-axis').contains(yBtn)).toBe(true);
+    const pgSync = screen.getByTestId('time-sync-toggle');
     expect(screen.getByTestId('chart-tool-row').contains(pgSync)).toBe(false);
-    const pgDock = screen.getByTestId('axis-sync-dock');
-    expect(pgDock.contains(pgSync)).toBe(true);
-    expect(screen.getByTestId('split-shared-y-axis').contains(pgDock)).toBe(true);
     const pressedBefore = pgSync.getAttribute('aria-pressed');
     fireEvent.click(pgSync);
-    expect(screen.getByRole('button', { name: '时间轨同步' }).getAttribute('aria-pressed')).not.toBe(pressedBefore);
+    expect(screen.getByTestId('time-sync-toggle').getAttribute('aria-pressed')).not.toBe(pressedBefore);
     // 翻页钩子按「滚动容器的直接子元素 = 卡片」定位目标：卡片外面不能再包一层
-    // （12-01 翻页进分图起卡片外多包了一层 → 点 › 只改范围文字、轨道不滚；第九轮修）
     const track = pg.container.querySelector('.price-trend-split-scroll') as HTMLElement;
     const kids = Array.from(track.children);
     expect(kids.length).toBe(2);
     for (const k of kids) expect(k.querySelector('[data-testid^="panel-hide-"]')).toBeTruthy();
-    // 在齿轮取消「分图 Y 轴拉齐」后，左共享轴列隐藏，「轴同步」内联停在首张面板的时间轨左侧（不遮挡底部数值卡）
-    fireEvent.click(screen.getByRole('button', { name: '图表显示设置' }));
-    const yAlignCb = await screen.findByLabelText('分图 Y 轴拉齐');
-    fireEvent.click(yAlignCb);
+    // 点击共享左轴顶「已拉齐」取消拉齐 → 共享左轴列隐藏释放宽度，「时间联动」仍在首卡内稳如磐石
+    fireEvent.click(yBtn);
     await waitFor(() => expect(screen.queryByTestId('split-shared-y-axis')).toBeNull());
-    const inlineDock = await screen.findByTestId('axis-sync-dock');
-    expect(kids[0].contains(inlineDock)).toBe(true);
+    expect(kids[0].contains(screen.getByTestId('time-sync-toggle'))).toBe(true);
     cleanup();
+    sessionStorage.clear();
     harness.chartProps = [];
 
-    // 品牌（分列）
+    // 品牌（按品牌）
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
-    const row = within(screen.getByTestId('chart-tool-row'));
-    before(screen.getByRole('button', { name: '图表显示设置' }), screen.getByTestId('chart-display-basis'));
-    before(screen.getByTestId('chart-display-basis'), row.getByText('趋势', { exact: true }));
-    before(row.getByText('趋势', { exact: true }), row.getByText('平滑', { exact: true }));
     expect(screen.queryByTestId('fix-mode-rail')).toBeNull();
     expect(screen.queryByTestId('fix-mode-enter')).toBeNull();
-    expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'carry-gap-toggle', '更多显示选项']);
+    expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'chart-settings-btn']);
     // 隐藏一列 → 图表控制合入图例，工具行不再插独立「显示全部」按钮
     fireEvent.click(screen.getByTestId('column-hide-brand|HUAWEI'));
     await waitFor(() => expect(screen.getByTestId('legend-tools-trigger').textContent).toContain('隐藏 1 图'));
     expect(screen.queryByTestId('columns-show-all')).toBeNull();
-    expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'carry-gap-toggle', '更多显示选项']);
-    // 品牌卡标题同样压在左上角缺角处（column-notch-title）
+    expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'chart-settings-btn']);
     expect(screen.getAllByTestId('column-notch-title').length).toBeGreaterThanOrEqual(1);
-    // 「时间轨同步」：不在工具行；全页只出一枚，停在共享 Y 轴列里、轴的正下方（轴列的最后一个孩子）
-    const syncs = screen.getAllByRole('button', { name: '时间轨同步' });
-    expect(syncs.length).toBe(1);
-    expect(screen.getByTestId('chart-tool-row').contains(syncs[0])).toBe(false);
-    const brandDock = screen.getByTestId('axis-sync-dock');
-    expect(brandDock.contains(syncs[0])).toBe(true);
-    expect(brandDock.style.position).toBe('relative');
-    expect(brandDock.parentElement!.lastElementChild).toBe(brandDock);
-    expect(brandDock.parentElement!.firstElementChild).not.toBe(brandDock);
+    // 恢复全部 2 列后：共享左轴含「已拉齐」，首卡左空槽含「时间联动」
+    fireEvent.click(screen.getByTestId('legend-tools-trigger'));
+    fireEvent.click(await screen.findByTestId('legend-restore-chart-brand|HUAWEI'));
+    await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
+    expect(screen.getByTestId('columns-shared-y-axis').contains(screen.getByTestId('y-align-toggle'))).toBe(true);
+    expect(screen.getByTestId('chart-tool-row').contains(screen.getByTestId('time-sync-toggle'))).toBe(false);
   });
 
-  it('品牌视图：齿轮 = 产品组同一颗（Y 轴范围 / 每格高度 / Y 刻度线 / 价格档位；Y 轴自动压缩已删除），改了就作用到品牌图', async () => {
+  it('品牌视图统一「⚙ 设置」：含折线样式 / Y 轴范围 / 每格高度 / Y 刻度线 / 价格档位，改了直接作用到品牌图', async () => {
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
-    fireEvent.click(screen.getByRole('button', { name: '图表显示设置' }));
-    for (const t of ['Y 轴范围', '每格高度', 'Y 刻度线', '价格档位']) expect(screen.getByText(t)).toBeTruthy();
-    expect(screen.queryByText('Y 轴自动压缩')).toBeNull();
+    fireEvent.click(screen.getByTestId('chart-settings-btn'));
+    const panel = await screen.findByTestId('chart-unified-settings');
+    for (const t of ['折线样式', 'Y 轴范围', '每格高度', 'Y 刻度线', '价格档位']) expect(within(panel).getByText(t)).toBeTruthy();
+    expect(within(panel).queryByText('Y 轴自动压缩')).toBeNull();
     // 阶梯 → 品牌图线形跟着变
-    fireEvent.click(within(screen.getByTestId('chart-tool-row')).getByText('阶梯', { exact: true }));
+    fireEvent.click(within(panel).getByText('阶梯', { exact: true }));
     await waitFor(() => expect(lastChart().lineShape).toBe('step'));
-    // 上限 +100 → 共享 Y 轴上沿抬高（两端各自吸附整格，下沿只可能更靠外、不会把数据挤出图）；「自适应」恢复
+    // 上限 +100 → 共享 Y 轴上沿抬高；「自适应」恢复
     const auto = lastChart().yScale as { min: number; max: number };
-    fireEvent.click(screen.getByRole('button', { name: /^上限增加 \d+$/ }));
+    fireEvent.click(within(panel).getByRole('button', { name: /^上限增加 \d+$/ }));
     await waitFor(() => expect((lastChart().yScale as { max: number }).max).toBeGreaterThan(auto.max));
     const raised = lastChart().yScale as { min: number; max: number };
     expect(raised.min).toBeLessThanOrEqual(auto.min);
-    expect(screen.getByRole('button', { name: '恢复 Y 轴自适应' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 Y 轴自适应' }));
+    fireEvent.click(within(panel).getByRole('button', { name: '恢复 Y 轴自适应' }));
     await waitFor(() => expect((lastChart().yScale as { max: number }).max).toBeLessThan(raised.max));
   });
 
-  it('品牌视图 ⋮ 与外置缺周沿用：⋮ 只列对品牌图生效的项（不再含缺周沿用），图例右侧「缺周沿用」按钮与产品组共用同一份会话态并直接作用到品牌图', async () => {
+  it('品牌视图统一「⚙ 设置」图层与缺周沿用：与产品组共用同一份会话态并直接作用到品牌图', async () => {
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
-    fireEvent.click(screen.getByRole('button', { name: '更多显示选项' }));
-    expect(menuGroups()).toEqual(['图层', '标注']); // 没有「视图」组：多平台对比 / 呈现方式品牌图没有
-    const layer = screen.getByRole('group', { name: '图层' });
-    expect(Array.from(layer.querySelectorAll('label')).map((el) => el.textContent).slice(0, 2)).toEqual(['大促档期', '促销权益']); // 「量」不在
-    for (const t of ['折后价', 'RRP']) expect(layer.textContent).toContain(t);
-    expect(layer.textContent).not.toContain('缺周沿用');
-    for (const t of ['量', '销毛率', '时点摘要', '多平台对比 →']) expect(screen.queryByText(t)).toBeNull();
-    const mark = screen.getByRole('group', { name: '标注' });
-    for (const t of ['价格显示', '价格变化提醒', '悬停比率']) expect(mark.textContent).toContain(t);
-    fireEvent.click(screen.getByText('大促档期'));
+    fireEvent.click(screen.getByTestId('chart-settings-btn'));
+    const panel = await screen.findByTestId('chart-unified-settings');
+    for (const t of ['大促档期', '促销权益', '缺周沿用', '折后价', 'RRP', '曲线标价', '涨跌提醒', '悬停比率']) {
+      expect(panel.textContent).toContain(t);
+    }
+    for (const t of ['销量带', '销毛率', '时点摘要', '多平台对比 →']) expect(within(panel).queryByText(t)).toBeNull();
+    fireEvent.click(within(panel).getByText('大促档期'));
     await waitFor(() => expect(lastChart().promoBandsOn).toBe(true));
-    fireEvent.click(screen.getByText('促销权益'));
+    fireEvent.click(within(panel).getByText('促销权益'));
     await waitFor(() => expect(lastChart().enableOffer).toBe(true));
-    const carryBtn = screen.getByTestId('carry-gap-toggle');
-    // 2026-12-10 Eason：缺周沿用默认打开并带清晰释义
-    expect(carryBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(carryBtn.getAttribute('title')).toContain('沿用上一有效周价格');
+    const carryCb = within(panel).getByRole('checkbox', { name: /缺周沿用/ }) as HTMLInputElement;
+    expect(carryCb.checked).toBe(true);
     await waitFor(() => expect(lastChart().carrySingleGap).toBe(true));
-    fireEvent.click(carryBtn);
+    fireEvent.click(carryCb);
     await waitFor(() => expect(lastChart().carrySingleGap).toBe(false));
-    expect(carryBtn.getAttribute('aria-pressed')).toBe('false');
-    fireEvent.click(carryBtn);
+    fireEvent.click(carryCb);
     await waitFor(() => expect(lastChart().carrySingleGap).toBe(true));
-    expect(carryBtn.getAttribute('aria-pressed')).toBe('true');
-    // 与产品组共用同一批会话态键（切显示模式时设置跟着走）
     expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.promoBandsOn') ?? 'null')).toBe(true);
     expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.carryGap') ?? 'null')).toBe(true);
   });
 
-  it('摆位：轴同步不出（没有时间轨，也没有停靠位）；阶梯平滑与缺周沿用不出；齿轮只剩对摆位生效的项；右簇翻页 → 图例 → ⋮ 同序', async () => {
+  it('摆位：时间联动与 Y 轴拉齐切换不出；设置里仅保留对摆位生效的项；右簇翻页 → 图例 → 设置同序', async () => {
     harness.stateOver = { columns: { groupBy: 'brand', baselineKey: null, layout: 'placement' } };
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('placement-panel').length).toBe(2));
-    expect(screen.queryByRole('button', { name: '时间轨同步' })).toBeNull();
-    expect(screen.queryByTestId('axis-sync-dock')).toBeNull();
-    expect(screen.queryByTestId('carry-gap-toggle')).toBeNull();
+    expect(screen.queryByTestId('time-sync-toggle')).toBeNull();
+    expect(screen.queryByTestId('y-align-toggle')).toBeNull();
     expect(screen.queryByTestId('placement-time')).toBeNull();
     expect(screen.queryByTestId('placement-compare-select')).toBeNull();
     expect(screen.queryByTestId('placement-lastpriced-toggle')).toBeNull();
     expect(screen.queryByTestId('placement-missing')).toBeNull();
-    const row = within(screen.getByTestId('chart-tool-row'));
-    expect(row.queryByText('平滑', { exact: true })).toBeNull();
     const all = Array.from(screen.getByTestId('chart-tool-row').querySelectorAll('*'));
     const pos = (el: Element): number => all.indexOf(el);
-    for (const el of [screen.getByRole('button', { name: '图表显示设置' }), screen.getByTestId('slot-previous'), screen.getByTestId('legend-tools'), screen.getByRole('button', { name: '更多显示选项' })]) {
+    for (const el of [screen.getByTestId('chart-display-basis'), screen.getByTestId('slot-previous'), screen.getByTestId('legend-tools'), screen.getByTestId('chart-settings-btn')]) {
       expect(pos(el)).toBeGreaterThanOrEqual(0);
     }
-    expect(pos(screen.getByRole('button', { name: '图表显示设置' }))).toBeLessThan(pos(screen.getByTestId('slot-previous')));
+    expect(pos(screen.getByTestId('chart-display-basis'))).toBeLessThan(pos(screen.getByTestId('slot-previous')));
     expect(pos(screen.getByTestId('slot-previous'))).toBeLessThan(pos(screen.getByTestId('legend-tools')));
-    expect(pos(screen.getByTestId('legend-tools'))).toBeLessThan(pos(screen.getByRole('button', { name: '更多显示选项' })));
-    fireEvent.click(screen.getByRole('button', { name: '图表显示设置' }));
-    for (const t of ['Y 刻度线', '价格档位']) expect(screen.getByText(t)).toBeTruthy();
-    for (const t of ['Y 轴范围', '每格高度', 'Y 轴自动压缩']) expect(screen.queryByText(t)).toBeNull();
+    expect(pos(screen.getByTestId('legend-tools'))).toBeLessThan(pos(screen.getByTestId('chart-settings-btn')));
+    fireEvent.click(screen.getByTestId('chart-settings-btn'));
+    const panel = await screen.findByTestId('chart-unified-settings');
+    for (const t of ['Y 刻度线', '价格档位']) expect(within(panel).getByText(t)).toBeTruthy();
+    for (const t of ['Y 轴范围', '每格高度', '折线样式', '缺周沿用']) expect(within(panel).queryByText(t)).toBeNull();
   });
 });

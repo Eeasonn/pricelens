@@ -9,6 +9,7 @@
 // 纯渲染：几何 = 用与面板相同的 gridTop/plotHeight 构造的伪 Geom（plotWidth=0 即可
 // ——轴元素全部只依赖纵向几何）。
 // ============================================================
+import type { ReactNode } from 'react';
 import { buildTierBoxes, buildTickRows, thinTickRows, Y_TICK_FONT } from './chartModel';
 import {
   GRID,
@@ -22,12 +23,12 @@ import TierBand from './TierBand';
 import type { CurrencyMode, Industry } from '../../dataModel/types';
 import { color, fontSize, space } from '../../theme/tokens';
 
-/** 共享轴顶「价格 {curCode}」层标题所需的最小轴列宽（px）：
- *  24（两汉字）+ 4（gap）+ 8×币种字符数 + 8（安全留白，兼容粗体与抗锯齿），
- *  配合轴标题右对齐（right: 0），无论刻度文案多短（如 4K/0），都严丝合缝落在共享轴列内部，
- *  绝不向右溢出侵入首张产品卡片。 */
-export function priceHeaderMinWidth(currency: CurrencyMode): number {
-  return Math.max(60, Math.ceil(28 + curCodeOf(currency).length * 8 + 8));
+/** 共享轴顶币种标题（及可选 Y 轴拉齐按钮）所需的最小轴列宽（px）：
+ *  2026-12-12 Eason：去掉冗余「价格」二字，只留币种单位（USD / RUB / AED 等）；
+ *  带「已拉齐」按钮时保底 62px，避免侵入首张卡片；无按钮时按币种宽度收紧。 */
+export function priceHeaderMinWidth(currency: CurrencyMode, withAlignToggle = false): number {
+  const codeW = Math.ceil(curCodeOf(currency).length * 8 + 10);
+  return Math.max(withAlignToggle ? 62 : 38, codeW);
 }
 
 export default function SplitAxisColumn(props: {
@@ -43,8 +44,10 @@ export default function SplitAxisColumn(props: {
   showYTicks?: boolean;
   /** 价格档位带开关（第一百九十三轮，Eason）：与 Y 刻度线独立，关 = 不画档位区块 */
   showTiers?: boolean;
-  /** 共享轴列顶部渲染唯一一枚「价格 {curCode}」层标题（分列视图开启，避免每张小图重复） */
+  /** 共享轴列顶部渲染唯一一枚币种单位标题（分列视图开启，避免每张小图重复） */
   showPriceHeader?: boolean;
+  /** Y 轴拉齐切换胶囊（2026-12-12 Eason：紧贴 Y 轴顶部，位于币种单位正上方） */
+  yAlignToggle?: ReactNode;
   /** 第196轮整改2（轴列宽度内容自适应）：当前刻度文案集（axisTickTextsOf(yScale)，
    *  由 index 层与 splitAxisWidth 同源传入）——仅刻度场景轴列宽随内容收回；
    *  不传 = 固定宽（量价页等旧调用方行为不变）。档位/刻度同开场景不受影响 */
@@ -85,20 +88,20 @@ export default function SplitAxisColumn(props: {
           style={{
             position: 'absolute',
             right: 0,
-            top: Math.max(0, panelGridTop - 32),
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: space.xs,
-            height: 16,
-            fontSize: fontSize.caption,
-            lineHeight: '16px',
+            top: props.yAlignToggle ? panelGridTop - 48 : Math.max(0, panelGridTop - 26),
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'flex-end',
+            gap: space.xs - 1,
             whiteSpace: 'nowrap',
-            pointerEvents: 'none',
-            zIndex: 3,
+            pointerEvents: props.yAlignToggle ? 'auto' : 'none',
+            zIndex: 4,
           }}
         >
-          <span style={{ fontWeight: 600, color: color.ink }}>价格</span>
-          <span style={{ color: color.mute }}>{curCodeOf(currency)}</span>
+          {props.yAlignToggle}
+          <span style={{ fontSize: fontSize.caption, fontWeight: 600, color: color.mute, lineHeight: '15px', pointerEvents: 'none' }}>
+            {curCodeOf(currency)}
+          </span>
         </div>
       )}
       {/* 价格档位带（梯子 + 顶部小标）：与主图 Chart.tsx 共用 TierBand 公共组件

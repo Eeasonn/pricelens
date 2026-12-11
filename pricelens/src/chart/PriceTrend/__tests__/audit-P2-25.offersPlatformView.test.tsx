@@ -119,9 +119,9 @@ function Shell(): ReactElement {
   );
 }
 
-const moreButton = (): HTMLElement => screen.getByRole('button', { name: '更多显示选项' });
-const offersCheckbox = (): HTMLInputElement => screen.getByRole('checkbox', { name: '促销权益' }) as HTMLInputElement;
-const blueDot = (): Element | null => moreButton().querySelector('i[aria-hidden]');
+const moreButton = (): HTMLElement => screen.getByTestId('chart-settings-btn');
+const offersCheckbox = (): HTMLInputElement => screen.getByRole('checkbox', { name: /促销权益/ }) as HTMLInputElement;
+const blueDot = (): Element | null => screen.queryByTestId('chart-settings-badge');
 /** 主图（合并图 / 分图面板）的最近一次 Chart 调用 */
 const lastOf = (rows: Record<string, unknown>[]): Record<string, unknown> | undefined => rows[rows.length - 1];
 const mainChartProps = (): Record<string, unknown> | undefined => lastOf(harness.chartProps.filter((p) => p.hideNamePills !== true));

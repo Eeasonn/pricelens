@@ -145,13 +145,14 @@ import { compareKeysOfGroups, groupSummaryByCardsWithIndex, groupsOfCards, onlyM
 import { swapWithVisible } from './columnsModel';
 import SplitScrollBar from './SplitScrollBar';
 import { useSettledVisibleTrack } from './useVisibleTrackHeight';
-import { AXIS_SYNC_TOGGLE_MIN_W, PanelToolBtn } from './PanelTools';
-import AxisSyncDock from './AxisSyncDock';
+import { PanelToolBtn } from './PanelTools';
+import { RangeDetachPill, TimeSyncMini, TimeSyncPill, UnifiedTimeTrackBar, YAlignPill } from './SyncControls';
+import { readTrackLayoutMode } from './trackMode';
 import LegendTools, { type LegendSection } from './LegendTools';
 import { useCardDragReorder } from './useCardDragReorder';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
 import { groupDisplayName } from '../../components/ProductPicker/groupSplit';
-import ChartToolRow, { CarryGapToggle, RangeSyncToggle } from './ChartToolRow';
+import ChartToolRow from './ChartToolRow';
 
 /** 分图滚动轨道上下内边距（模块常量，供停留可视高度测量与渲染同源） */
 const SPLIT_SCROLL_PAD_TOP = 11;
@@ -738,17 +739,42 @@ export default function PriceTrend(props: {
     return m;
   }, [panelData, panelWins, win.s, win.e, fullBounds]);
 
-  // 「轴同步」开关（2026-12-10 与「时间段分析同步」解耦）：仅控制各面板查看时间窗口与悬停参考线是否同步，
-  // 不改区间框选状态。开→关 = 各面板以当前共享窗口为起点；关→开 = 全部回落共享窗口。
-  const toggleSynced = (): void => {
+  // S1 双同步模型（2026-12-12 Eason 拍板）：「时间联动」统一联动横轴时间窗与区间框选；
+  // 开→关 = 时间窗与区间框选一并复制到各卡独立维护；关→开 = 全部回落共享时间窗与最近区间框选。
+  const toggleTimeSync = (): void => {
     if (synced) {
       commitPanelWins((prev) => {
         const next = { ...prev };
         for (const p of panelData) next[p.key] = [win.s, win.e];
         return next;
       });
+      if (rangeSynced) {
+        if (brushRange) {
+          const nextBrushes: Record<string, [number, number] | null> = {};
+          for (const p of panelData) nextBrushes[p.key] = [...brushRange];
+          setPanelBrushes(nextBrushes);
+          setLastBrushPanel(panelData[0]?.key ?? null);
+          setBrushRange(null);
+        }
+        setRangeSynced(false);
+      }
     } else {
       commitPanelWins({});
+      if (!rangeSynced) {
+        const candidateBrush =
+          (lastBrushPanel && !hiddenPanels.includes(lastBrushPanel) ? panelBrushes[lastBrushPanel] : null) ??
+          (activePanelKey && !hiddenPanels.includes(activePanelKey) ? panelBrushes[activePanelKey] : null) ??
+          panelData
+            .filter((p) => !hiddenPanels.includes(p.key))
+            .map((p) => panelBrushes[p.key])
+            .find((r): r is [number, number] => r != null) ??
+          Object.values(panelBrushes).find((r): r is [number, number] => r != null) ??
+          null;
+        setPanelBrushes({});
+        setLastBrushPanel(null);
+        setBrushRange(candidateBrush ? [candidateBrush[0], candidateBrush[1]] : null);
+        setRangeSynced(true);
+      }
     }
     setSynced(!synced);
     setSplitHoverIdx(null);
@@ -1958,60 +1984,21 @@ export default function PriceTrend(props: {
     else setPanelHoverIdxs((prev) => (prev[key] === v ? prev : { ...prev, [key]: v }));
   };
 
+  const trackMode = readTrackLayoutMode();
+  const primarySyncKey = visibleSlotPanels[0]?.key ?? visOrderedPanels[0]?.key ?? null;
+  const p4UnifiedTrack = splitActive && trackMode === 'p4' && synced && visOrderedPanels.length > 1;
+
   // ---- 渲染 ----
-  // 多平台对比入口（2026-12-01 C1-2）：收进 ⋯ 菜单「视图」组首位；进入多平台后
+  // 多平台对比入口（2026-12-01 C1-2）：收进统一「⚙ 设置」左栏底部；进入多平台后
   // 「← 返回多产品对比」仍在 PlatformCompareView 顶部行尾原位可见。
   return (
     <div>
-      {/* 工具行：与品牌分列视图共用同一条工具行的同一套槽位（ChartToolRow，2026-12-02 Eason：
-          「现在不同显示模式下这一栏的功能完全不一样，位置也不一样；这是不合理的」「设置齿轮放到显示的左侧去放置」）——
-          齿轮 → 显示 → 阶梯｜平滑 ‖ 右簇（靠右）：显示全部 → 翻页 → 图例 → ⋮
-          （翻页紧挨图例左边：「这个居右，放在图例左边」）。「轴同步」不在工具行 → 时间轨左侧（syncDock）；
-          合并图没有翻页；药丸带在各面板内（见下），不再有共享药丸行 */}
+      {/* 工具行（2026-12-11/12 方案 1 拍板）：左 = 4 视图平铺分段器（按组对比｜按品牌｜价格摆位｜合并单图）；
+          右 = 翻页 → 图例 → 唯一「⚙ 设置」（合并原 ⚙ + ⋮ + 阶梯平滑 + 缺周沿用）。
+          Y 轴拉齐贴 Y 轴顶；时间联动按 P1（首卡滑轨左空槽）或 P4（?tm=p4 底部合一轨）落位。 */}
       {!compareTab && (
         <ChartToolRow
-          gear={
-                <ChartToolbar
-                  mode="gear"
-                  currency={state.currency}
-                  sliderScale={sliderScale}
-                  onSliderScale={setSliderScale}
-                  showYTicks={showYTicks}
-                  showTiers={showTiers}
-                  onShowTiers={setShowTiers}
-                  onShowYTicks={setShowYTicks}
-                  tiersDefault={false} // 第196轮整改2：本页档位默认关，蓝点按偏离默认判断
-                  yAlign={yAlign}
-                  onYAlign={splitActive ? setYAlign : undefined}
-                  priceTypesAfter={onlyMainCtl}
-                  compactLeft // 2026-11-05 Eason：左簇（隐藏对比产品/Y 轴范围）收进设置齿轮
-                  yLimit={activePanelLimit} // A1 收口：显示画面实际生效值（范围过期时呈现自动）；分图不拉齐 = 当前面板限位，拉齐 = 全图共享限位
-                  onYLimit={commitYLimit}
-                  yRangeScale={splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? null) : yFinal}
-                  yLimitScopeLabel={splitActive && !yAlign && activePanel?.card.main ? modelNameOf(activePanel.card.main.modelId) : undefined}
-                  onlyMainActive={onlyMain.active}
-                  panelOptions={splitActive && !yAlign ? visOrderedPanels.map((p) => ({ key: p.key, label: panelLabelOf(p.card) })) : undefined}
-                  activePanelKey={activePanel?.key ?? null}
-                  onSelectPanel={setActivePanelKey}
-                  onGearOpenChange={setGearOpen}
-                />
-          }
-          // 「显示」= 产品组｜品牌｜合并：与选品浮窗顶行同一个控件、同一份状态（Eason 2026-12-01 深夜 57④）
           display={<DisplayBasisSwitch testId="chart-display-basis" />}
-          settings={
-                <ChartToolbar
-                  mode="lineShape"
-                  lineShape={lineShape}
-                  onLineShape={setLineShape}
-                />
-          }
-          rangeSync={
-            splitActive
-            && visOrderedPanels.length > 1
-            && (brushRange != null || !rangeSynced) ? (
-              <RangeSyncToggle active={rangeSynced} onToggle={toggleRangeSynced} />
-            ) : undefined
-          }
           pager={splitActive ? <SlotNavButtons navigation={slotNavigation} /> : undefined}
           // 图例工具（整合产品组按组分类 + 按图显隐 / 恢复 + 搜索 / 隔离）
           legend={(legendSeries.length > 0 || hiddenPanels.length > 0) ? (
@@ -2028,17 +2015,9 @@ export default function PriceTrend(props: {
                   onHover={legendHover}
                 />
           ) : undefined}
-          carryGap={
-            <CarryGapToggle
-              active={carryAvailable && carryGapOn}
-              disabled={!carryAvailable}
-              disabledReason={carryDisabledReason}
-              onToggle={setCarryGapOn}
-            />
-          }
           more={
                 <ChartToolbar
-                  mode="actions"
+                  mode="unified"
                   currency={state.currency}
                   sliderScale={sliderScale}
                   onSliderScale={setSliderScale}
@@ -2046,7 +2025,20 @@ export default function PriceTrend(props: {
                   showTiers={showTiers}
                   onShowTiers={setShowTiers}
                   onShowYTicks={setShowYTicks}
-                  tiersDefault={false} // 第196轮整改2：本页档位默认关，蓝点按偏离默认判断
+                  tiersDefault={false}
+                  lineShape={lineShape}
+                  onLineShape={setLineShape}
+                  priceTypesAfter={onlyMainCtl}
+                  compactLeft
+                  yLimit={activePanelLimit}
+                  onYLimit={commitYLimit}
+                  yRangeScale={splitActive ? (panelScalePlans[activePanel?.key ?? '']?.scale ?? null) : yFinal}
+                  yLimitScopeLabel={splitActive && !yAlign && activePanel?.card.main ? modelNameOf(activePanel.card.main.modelId) : undefined}
+                  onlyMainActive={onlyMain.active}
+                  panelOptions={splitActive && !yAlign ? visOrderedPanels.map((p) => ({ key: p.key, label: panelLabelOf(p.card) })) : undefined}
+                  activePanelKey={activePanel?.key ?? null}
+                  onSelectPanel={setActivePanelKey}
+                  onGearOpenChange={setGearOpen}
                   priceTypes={state.priceTypes}
                   onPriceTypeToggle={setPriceType}
                   tipMode={tipMode}
@@ -2055,22 +2047,24 @@ export default function PriceTrend(props: {
                   onLabelMode={setLabelMode}
                   pointPanelOpen={pointPanelOpen}
                   onPointPanelToggle={() => setPointPanelOpen((v) => !v)}
-                  volumeOn={volumeOn} // 组框只剩「量」（2026-11-28：大促档期/促销权益收回 ⋯）
+                  volumeOn={volumeOn}
                   onVolumeOn={setVolumeOn}
-                  marginOn={marginOn} // 2026-11-17 Eason：销毛率小卡开关
+                  marginOn={marginOn}
                   onMarginOn={setMarginOn}
                   volumeMode={volumeMode}
                   onVolumeMode={setVolumeMode}
-                  promoBandsOn={promoBandsOn} // 2026-11-28：大促档期 / 促销权益在 ⋯ 菜单；2026-12-09：缺周沿用外置到图例右侧
+                  promoBandsOn={promoBandsOn}
                   onPromoBandsOn={setPromoBandsOn}
                   offersOn={offersOn}
                   onOffersOn={setOffersOn}
-                  offersAvailable={state.granularity === 'week'} // 月 / 季粒度不画促销徽章：菜单项禁用（2026-11-29 审计修复 P2-25）
+                  offersAvailable={state.granularity === 'week'}
+                  carryGapOn={carryAvailable && carryGapOn}
+                  onCarryGapOn={setCarryGapOn}
+                  carryGapAvailable={carryAvailable}
+                  carryGapDisabledReason={carryDisabledReason}
                   changeThreshold={changeThreshold}
                   onChangeThreshold={setChangeThreshold}
-                  // 2026-11-12 Eason：多平台对比进稳定版（第196轮曾随全局平台化隐藏
-                  // 入口，现恢复；PlatformCompareView 本就无通道门禁）
-                  onOpenPlatformCompare={() => setPriceSubview('platforms')} // 2026-12-01 C1-2：多平台对比入口收进 ⋯「视图」组
+                  onOpenPlatformCompare={() => setPriceSubview('platforms')}
                 />
           }
         />
@@ -2142,18 +2136,19 @@ export default function PriceTrend(props: {
               marginBottom: space.sm,
             }}
           >
-            {/* 拉齐分图共享 Y 轴列（2026-12-03 Eason：与品牌分列保持一致，只在最左侧显示唯一一根 Y 轴，
-                「轴同步」停在轴列底部与卡片时间轨齐平）；取消拉齐后隐藏此列、每张卡片自画 Y 轴 */}
+            {/* 拉齐分图共享 Y 轴列（2026-12-12 Eason：轴顶紧贴「⇳ 已拉齐」+ 纯币种单位，去掉冗余「价格」二字；
+                取消拉齐后整列隐藏释放宽度，首卡自有 Y 轴顶原位出「⇳ 独立轴 · 拉齐」） */}
             {showSharedLeftAxis && alignedPlan && (
               <div
                 data-testid="split-shared-y-axis"
                 style={{
-                  flex: `0 0 ${Math.max(alignedAxisW, AXIS_SYNC_TOGGLE_MIN_W, alignedAxisW > 0 ? priceHeaderMinWidth(state.currency) : 0)}px`,
+                  flex: `0 0 ${Math.max(alignedAxisW, alignedAxisW > 0 ? priceHeaderMinWidth(state.currency, visOrderedPanels.length > 1) : 0)}px`,
                   paddingTop: SCROLL_PAD_TOP + PANEL_HEAD_H + 1,
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'flex-end',
                   flexShrink: 0,
+                  overflow: 'visible',
                 }}
               >
                 <SplitAxisColumn
@@ -2165,18 +2160,11 @@ export default function PriceTrend(props: {
                   showYTicks={showYTicks}
                   showTiers={showTiers}
                   showPriceHeader
+                  yAlignToggle={visOrderedPanels.length > 1 ? <YAlignPill aligned onToggle={() => setYAlign(false)} /> : undefined}
                   tickTexts={alignedTickTexts}
                   tierValues={alignedTierValues}
                 />
                 {volumeOn && alignedPlan.volH > 0 && <div style={{ height: alignedPlan.volH, flexShrink: 0 }} />}
-                <AxisSyncDock
-                  align={alignedAxisW >= AXIS_SYNC_TOGGLE_MIN_W ? 'center' : 'right'}
-                  style={{ width: '100%', marginTop: 0 }}
-                  synced={synced}
-                  onClick={toggleSynced}
-                  titleOn="时间轨同步（开）：拖动底部蓝色时间轨或悬停查看时，各面板时间窗口全部联动"
-                  titleOff="时间轨同步（关）：各面板可分别拖动底部时间轨，独立查看不同时间段"
-                />
               </div>
             )}
             {/* price-trend-split-body = 面板滚动区 + 底部滑动块的共同父级：滑动块「鼠标在分图区域内」
@@ -2340,35 +2328,48 @@ export default function PriceTrend(props: {
                           series={p.vis}
                           hiddenKeys={hiddenKeys}
                           tipBand="bottom"
-                          timeTrackSlot={(
-                            <div style={{ display: 'flex', alignItems: 'center', margin: `2px ${volumeOn ? VOL_AXIS_RIGHT_W : GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px 0` }}>
-                              {!showSharedLeftAxis && pi === 0 ? (
-                                <div style={{ width: panelGridLeft, flexShrink: 0, display: 'flex', justifyContent: 'flex-start' }}>
-                                  <AxisSyncDock
-                                    synced={synced}
-                                    onClick={toggleSynced}
-                                    titleOn="时间轨同步（开）：拖动底部蓝色时间轨或悬停查看时，各面板时间窗口全部联动"
-                                    titleOff="时间轨同步（关）：各面板可分别拖动底部时间轨，独立查看不同时间段"
+                          timeTrackSlot={
+                            p4UnifiedTrack ? undefined : (
+                              <div style={{ display: 'flex', alignItems: 'center', margin: `2px ${volumeOn ? VOL_AXIS_RIGHT_W : GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px 0` }}>
+                                <div
+                                  style={{
+                                    minWidth: yAlign ? cardNameZoneW : panelGridLeft,
+                                    flexShrink: 0,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'flex-start',
+                                    paddingRight: 8,
+                                    boxSizing: 'border-box',
+                                  }}
+                                >
+                                  {visOrderedPanels.length > 1 && (
+                                    p.key === primarySyncKey ? (
+                                      <TimeSyncPill
+                                        synced={synced}
+                                        variant={trackMode === 'p4' ? 'p4-split' : 'p1'}
+                                        onClick={toggleTimeSync}
+                                      />
+                                    ) : (
+                                      <TimeSyncMini synced={synced} onClick={toggleTimeSync} />
+                                    )
+                                  )}
+                                </div>
+                                <div style={{ flex: '1 1 0', minWidth: 0 }}>
+                                  <SplitTimeTrack
+                                    ids={bucketIds}
+                                    lo={fullBounds[0]}
+                                    hi={fullBounds[1]}
+                                    s={synced ? win.s : pw[0]}
+                                    e={synced ? win.e : pw[1]}
+                                    granularity={state.granularity}
+                                    onChange={synced ? onFilterRangeChange : onPanelWindowChange(p.key)}
+                                    onAdjusting={setAdjusting}
+                                    labels={synced ? TRACK_LABELS.filter : TRACK_LABELS.panel}
                                   />
                                 </div>
-                              ) : (
-                                <div style={{ width: yAlign ? cardNameZoneW : panelGridLeft, flexShrink: 0 }} />
-                              )}
-                              <div style={{ flex: '1 1 0', minWidth: 0 }}>
-                                <SplitTimeTrack
-                                  ids={bucketIds}
-                                  lo={fullBounds[0]}
-                                  hi={fullBounds[1]}
-                                  s={synced ? win.s : pw[0]}
-                                  e={synced ? win.e : pw[1]}
-                                  granularity={state.granularity}
-                                  onChange={synced ? onFilterRangeChange : onPanelWindowChange(p.key)}
-                                  onAdjusting={setAdjusting}
-                                  labels={synced ? TRACK_LABELS.filter : TRACK_LABELS.panel}
-                                />
                               </div>
-                            </div>
-                          )}
+                            )
+                          }
                           nameSeries={p.all}
                           onToggleHidden={toggleLegend}
                           hidePillBrand // 第六轮 E7：产品组分图侧边药丸也不显示品牌词（与合并图 / 分列一致）
@@ -2405,8 +2406,10 @@ export default function PriceTrend(props: {
                           windowKey={`${pw[0]}:${pw[1]}:${p.key}`}
                           yScale={scale ?? undefined}
                           nameZoneWidth={cardNameZoneW} // 第196轮整改3（复检定版）：名称带恢复（刻度右→绘图区左、线位对齐）
-                          paneLabels={!yAlign} // 拉齐模式下由最左共享轴列渲染唯一「价格 USD」标题
+                          paneLabels={!yAlign} // 拉齐模式下由最左共享轴列渲染唯一币种单位标题
                           paneLabelLayout="head" // 2026-11-07 稳定版三轮：标题独占行（2026-11-27 起唯一口径）
+                          yAlignToggle={!yAlign && visOrderedPanels.length > 1 && p.key === primarySyncKey ? <YAlignPill aligned={false} onToggle={() => setYAlign(true)} /> : undefined}
+                          rangeSyncAction={visOrderedPanels.length > 1 && synced ? <RangeDetachPill rangeSynced={rangeSynced} onToggle={toggleRangeSynced} /> : undefined}
                           margins={panelExtra[p.key]?.margins ?? undefined} // 第196轮整改4：销毛迷你卡（我司主品）
                           marginMiniOn={marginOn} // 2026-11-17：销毛率小卡开关（与合并图同开关）
                           volumeOn={volumeOn} // 第196轮整改5：量层（面板各自主品销量）
@@ -2456,6 +2459,20 @@ export default function PriceTrend(props: {
                     })}
                 </div>
               </div>
+              {/* P4 联动态（?tm=p4）：下方合一全宽共享时间轨，点击左端按钮拆回各卡各自时间轨 */}
+              {p4UnifiedTrack && buckets.length > 0 && (
+                <UnifiedTimeTrackBar
+                  ids={bucketIds}
+                  lo={fullBounds[0]}
+                  hi={fullBounds[1]}
+                  s={win.s}
+                  e={win.e}
+                  granularity={state.granularity}
+                  onChange={onFilterRangeChange}
+                  onAdjusting={setAdjusting}
+                  onSplit={toggleTimeSync}
+                />
+              )}
               {/* 常驻横向滑动块（第七十九轮）：轨道溢出时出现，拖拽/点按均可移动查看 */}
               <SplitScrollBar trackRef={splitScrollRef} />
             </div>

@@ -308,7 +308,7 @@ describe('batch2 2026-12-06 frontend regressions', () => {
       </SlotUiProvider>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: '更多显示选项' }));
+    fireEvent.click(screen.getByTestId('chart-settings-btn'));
     fireEvent.click(screen.getByText('多平台对比 →'));
 
     await waitFor(() => {

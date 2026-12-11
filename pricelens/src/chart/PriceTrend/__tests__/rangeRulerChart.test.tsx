@@ -254,8 +254,7 @@ describe('图层标注（paneLabels）', () => {
     await waitForGeom(container);
     const price = document.querySelector('[data-testid="pane-label-price"]');
     const volume = document.querySelector('[data-testid="pane-label-volume"]');
-    expect(price?.textContent).toContain('价格');
-    expect(price?.textContent).toContain('USD');
+    expect(price?.textContent).toBe('USD');
     expect(volume?.textContent).toContain('销量');
     expect(volume?.textContent).toContain('模拟');
   });

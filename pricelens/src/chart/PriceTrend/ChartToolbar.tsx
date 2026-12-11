@@ -48,10 +48,10 @@ export type ChartToolbarFeature = 'scale' | 'yTicks' | 'tiers' | 'lineShape';
 export interface ChartToolbarProps {
   /** 布局槽位：all = 单行全套（齿轮+插槽 左、大促/⋯ 右，量价/多平台图表内用）；
    *  actions = 只显示右侧功能；cluster = 只显示左簇（齿轮+阶梯平滑+插槽）；
-   *  gear = 只显示设置齿轮（2026-12-02 第十轮：放在「显示」左侧）；
-   *  lineShape = 只显示「阶梯｜平滑」切换；
+   *  gear = 只显示设置齿轮；lineShape = 只显示「阶梯｜平滑」切换；
+   *  unified = 方案 1 唯一「⚙ 设置」按钮 + 双栏合并弹层（合原 ⚙ + ⋮ + 阶梯平滑 + 缺周沿用）；
    *  pills = 药丸行（合并模式专用，仅居中图例）。 */
-  mode?: 'all' | 'actions' | 'pills' | 'cluster' | 'gear' | 'lineShape';
+  mode?: 'all' | 'actions' | 'pills' | 'cluster' | 'gear' | 'lineShape' | 'unified';
   /** 左簇收进齿轮（2026-11-05 Eason：「这些功能就收到左边的设置图标里」）：true =
    *  「隐藏对比产品」插槽与 Y 轴范围（自适应/上限/下限）不再占工具行，改渲染在
    *  齿轮弹层顶部（分区 对比产品 / Y 轴范围）。仅价格走势主页传（量价页
@@ -303,6 +303,7 @@ export { CarryGapToggle };
 
 export default function ChartToolbar(props: ChartToolbarProps) {
   const mode = props.mode ?? 'all';
+  const isUnified = mode === 'unified';
   const showGear = mode === 'all' || mode === 'cluster' || mode === 'gear';
   const showLineShape = mode === 'all' || mode === 'cluster' || mode === 'lineShape';
   const showLeftExtras = mode === 'all' || mode === 'cluster' || mode === 'gear';
@@ -523,6 +524,389 @@ export default function ChartToolbar(props: ChartToolbarProps) {
       </RoundIconButton>
     </Popover>
   );
+
+  // 统一设置弹层（mode="unified"）已开启/偏离默认的项计数
+  const unifiedActiveCount =
+    (props.volumeOn === true ? 1 : 0) +
+    (showPromoBands && props.promoBandsOn === true ? 1 : 0) +
+    (showOffers && offersEffective ? 1 : 0) +
+    (showMargin && props.marginOn === true ? 1 : 0) +
+    (props.onPriceTypeToggle != null && props.priceTypes != null && (!props.priceTypes.discounted || props.priceTypes.rrp) ? 1 : 0) +
+    (props.onTipMode != null && props.tipMode === 'discount' ? 1 : 0) +
+    (props.onLabelMode != null && props.labelMode === 'detail' ? 1 : 0) +
+    (props.pointPanelOpen === true ? 1 : 0) +
+    (props.changeThreshold != null ? 1 : 0) +
+    (showShapeCtl && props.onLineShape != null && props.lineShape === 'step' ? 1 : 0) +
+    (showCarry && props.carryGapAvailable !== false && props.carryGapOn === false ? 1 : 0) +
+    (props.compactLeft === true && props.onlyMainActive === true ? 1 : 0) +
+    (props.compactLeft === true && props.yRangeScale != null && props.yLimit != null && (props.yLimit.min != null || props.yLimit.max != null) ? 1 : 0) +
+    (showScaleCtl && props.sliderScale != null && Math.abs(props.sliderScale - 1) > 0.001 ? 1 : 0) +
+    (showYTicksCtl && props.showYTicks === false ? 1 : 0) +
+    (showTiersCtl && props.currency === 'usd' && (props.showTiers ?? true) !== (props.tiersDefault ?? true) ? 1 : 0);
+
+  if (isUnified) {
+    const compareOn = Boolean(props.compactLeft && props.priceTypesAfter != null);
+    const hasPanelPicker = Boolean(props.compactLeft && props.panelOptions && props.panelOptions.length > 1 && props.onSelectPanel);
+    const limitInputsOn = Boolean(props.compactLeft && props.onYLimit != null && props.yRangeScale != null);
+    const limitOn = Boolean(props.compactLeft && props.onYLimit != null && (props.yRangeScale != null || hasPanelPicker));
+    const divider = <div style={{ borderTop: `1px solid ${color.hairline}`, margin: '10px 0' }} />;
+    const sectionHead = (leftText: string, rightText?: string) => (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, fontWeight: 600, color: color.mute, marginBottom: 8 }}>
+        <span>{leftText}</span>
+        {rightText && <span style={{ fontWeight: 400 }}>{rightText}</span>}
+      </div>
+    );
+    const carryDisabled = props.carryGapAvailable === false;
+    const carryTip =
+      carryDisabled && props.carryGapDisabledReason
+        ? `${props.carryGapDisabledReason}。开启后单周缺采临时沿用上一周价（空心点标示）`
+        : '开启后，单周缺采将临时沿用上一有效周价格补点（空心圆点标示、不计入周环比）；连续多周缺采保持断开';
+
+    return (
+      <Popover
+        trigger="click"
+        open={gearOpen}
+        onOpenChange={updateGearOpen}
+        destroyOnHidden
+        placement="bottomRight"
+        styles={{ body: { padding: '12px 14px' } }}
+        content={
+          <ConfigProvider theme={filterBarTheme}>
+            <div
+              data-testid="chart-unified-settings"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '204px 256px',
+                gap: 16,
+                width: 476,
+              }}
+            >
+              {/* 左栏：图层与数据 */}
+              <div style={{ minWidth: 0 }}>
+                {sectionHead('图层与数据', '叠什么')}
+                <div style={CHECK_GRID}>
+                  {showOffers && (
+                    <Tooltip title={offersAvailable ? '在价格点上标出赠品 / 分期 / 平台券等促销权益' : '仅周粒度支持促销权益'} placement="left" mouseEnterDelay={0.3}>
+                      <div style={!offersAvailable ? { gridColumn: '1 / -1' } : undefined}>
+                        <Checkbox checked={offersEffective} disabled={!offersAvailable} onChange={(e) => props.onOffersOn!(e.target.checked)}>
+                          <span style={ITEM_TEXT}>促销权益</span>
+                          {!offersAvailable && <span style={{ ...ITEM_NOTE, marginLeft: 4 }}>仅周粒度</span>}
+                        </Checkbox>
+                      </div>
+                    </Tooltip>
+                  )}
+                  {showPromoBands && (
+                    <Tooltip title="在图上用浅色背景带标出该国大促档期" placement="left" mouseEnterDelay={0.3}>
+                      <div>
+                        <Checkbox checked={props.promoBandsOn} onChange={(e) => props.onPromoBandsOn!(e.target.checked)}>
+                          <span style={ITEM_TEXT}>大促档期</span>
+                        </Checkbox>
+                      </div>
+                    </Tooltip>
+                  )}
+                  {props.onVolumeOn != null && (
+                    <Tooltip title="在价格图下方叠一条销量柱带" placement="left" mouseEnterDelay={0.3}>
+                      <div>
+                        <Checkbox checked={props.volumeOn ?? false} onChange={(e) => props.onVolumeOn!(e.target.checked)}>
+                          <span style={ITEM_TEXT}>销量带</span>
+                        </Checkbox>
+                      </div>
+                    </Tooltip>
+                  )}
+                  {showMargin && (
+                    <Tooltip title="悬停卡上方显示我司主品销毛率小卡" placement="left" mouseEnterDelay={0.3}>
+                      <div>
+                        <Checkbox checked={props.marginOn ?? false} onChange={(e) => props.onMarginOn!(e.target.checked)}>
+                          <span style={ITEM_TEXT}>销毛率</span>
+                        </Checkbox>
+                      </div>
+                    </Tooltip>
+                  )}
+                  {showCarry && (
+                    <Tooltip title={carryTip} placement="left" mouseEnterDelay={0.3}>
+                      <div style={{ gridColumn: '1 / -1' }}>
+                        <Checkbox
+                          checked={!carryDisabled && (props.carryGapOn ?? true)}
+                          disabled={carryDisabled}
+                          onChange={(e) => props.onCarryGapOn!(e.target.checked)}
+                        >
+                          <span style={ITEM_TEXT}>缺周沿用</span>
+                          {carryDisabled && <span style={{ ...ITEM_NOTE, marginLeft: 4 }}>仅周折后价</span>}
+                        </Checkbox>
+                      </div>
+                    </Tooltip>
+                  )}
+                </div>
+
+                {props.onPriceTypeToggle && props.priceTypes != null && (
+                  <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <PriceTypePill
+                      on={props.priceTypes.discounted}
+                      thick
+                      label="折后价"
+                      title="折后价 = 平台在架成交价（主线，粗）"
+                      onToggle={(next) => props.onPriceTypeToggle!('discounted', next)}
+                    />
+                    <PriceTypePill
+                      on={props.priceTypes.rrp}
+                      label="RRP"
+                      title="RRP = 官方建议零售价（参照线，细）"
+                      onToggle={(next) => props.onPriceTypeToggle!('rrp', next)}
+                    />
+                  </div>
+                )}
+
+                {compareOn && (
+                  <>
+                    {divider}
+                    {sectionHead('对比产品')}
+                    {props.priceTypesAfter}
+                  </>
+                )}
+
+                {props.onOpenPlatformCompare && (
+                  <>
+                    {divider}
+                    <button
+                      type="button"
+                      className="lpl-text-entry"
+                      onClick={() => {
+                        updateGearOpen(false);
+                        props.onOpenPlatformCompare!();
+                      }}
+                      style={{
+                        width: '100%',
+                        textAlign: 'left',
+                        border: 'none',
+                        background: 'transparent',
+                        padding: '2px 0',
+                        font: 'inherit',
+                        ...ITEM_TEXT,
+                        fontWeight: 500,
+                        color: color.link,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      多平台对比 →
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {/* 右栏：坐标与标注 */}
+              <div style={{ minWidth: 0, borderLeft: `1px solid ${color.hairline}`, paddingLeft: 16 }}>
+                {sectionHead('坐标与标注', '怎么画')}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {showShapeCtl && props.onLineShape != null && (
+                    <div style={ITEM_KV_ROW}>
+                      <span style={{ ...ITEM_TEXT, whiteSpace: 'nowrap' }}>折线样式</span>
+                      <Segmented
+                        size="small"
+                        aria-label="折线样式"
+                        value={props.lineShape ?? 'smooth'}
+                        onChange={(v) => props.onLineShape!(v as LineShapeChoice)}
+                        options={[
+                          { label: '阶梯', value: 'step' },
+                          { label: '平滑', value: 'smooth' },
+                        ]}
+                      />
+                    </div>
+                  )}
+                  {props.onLabelMode != null && (
+                    <Tooltip title="自动 = 1–2 款标极值+最新周，≥3 款仅标极值（最新看底卡）；全点 = 每个点标价" placement="left" mouseEnterDelay={0.3}>
+                      <div style={ITEM_KV_ROW}>
+                        <span style={{ ...ITEM_TEXT, whiteSpace: 'nowrap' }}>曲线标价</span>
+                        <Segmented
+                          size="small"
+                          aria-label="曲线标价"
+                          value={props.labelMode ?? 'compact'}
+                          onChange={(v) => props.onLabelMode!(v as 'detail' | 'compact')}
+                          options={[
+                            { label: '自动', value: 'compact' },
+                            { label: '全点', value: 'detail' },
+                          ]}
+                        />
+                      </div>
+                    </Tooltip>
+                  )}
+                  {props.onTipMode != null && (
+                    <div style={ITEM_KV_ROW}>
+                      <span style={{ ...ITEM_TEXT, whiteSpace: 'nowrap' }}>悬停比率</span>
+                      <Segmented
+                        size="small"
+                        aria-label="悬停比率"
+                        value={props.tipMode ?? 'wow'}
+                        onChange={(v) => props.onTipMode!(v as 'discount' | 'wow')}
+                        options={[
+                          { label: '周环比', value: 'wow' },
+                          { label: '折扣率', value: 'discount' },
+                        ]}
+                      />
+                    </div>
+                  )}
+
+                  <div style={{ ...CHECK_GRID, marginTop: 2 }}>
+                    {showYTicksCtl && (
+                      <Checkbox checked={props.showYTicks ?? true} onChange={(e) => props.onShowYTicks?.(e.target.checked)}>
+                        <span style={ITEM_TEXT}>Y 刻度线</span>
+                      </Checkbox>
+                    )}
+                    {showTiersCtl && (
+                      <Checkbox checked={props.showTiers ?? true} onChange={(e) => props.onShowTiers?.(e.target.checked)}>
+                        <span style={ITEM_TEXT}>价格档位</span>
+                      </Checkbox>
+                    )}
+                    {showMarks && (
+                      <Checkbox checked={props.changeThreshold != null} onChange={(e) => props.onChangeThreshold!(e.target.checked ? 0.05 : null)}>
+                        <span style={ITEM_TEXT}>涨跌提醒</span>
+                      </Checkbox>
+                    )}
+                    {props.onPointPanelToggle && (
+                      <Checkbox checked={props.pointPanelOpen === true} onChange={() => props.onPointPanelToggle!()}>
+                        <span style={ITEM_TEXT}>时点摘要</span>
+                      </Checkbox>
+                    )}
+                  </div>
+
+                  {showMarks && props.changeThreshold != null && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '0 2px' }}>
+                      <Slider
+                        style={{ flex: 1, margin: '0 2px' }}
+                        min={0}
+                        max={15}
+                        step={0.5}
+                        value={dragThreshold ?? +(props.changeThreshold * 100).toFixed(1)}
+                        onChange={(v) => setDragThreshold(+(v as number))}
+                        onAfterChange={(v) => {
+                          setDragThreshold(null);
+                          props.onChangeThreshold!(+(v as number) / 100);
+                        }}
+                        tooltip={{ formatter: (v) => `≥ ${v ?? 0}%` }}
+                      />
+                      <span className="tnum" style={{ ...ITEM_NOTE, whiteSpace: 'nowrap', display: 'inline-block', width: THRESHOLD_TEXT_W, textAlign: 'right' }}>
+                        ≥ {dragThreshold ?? +(props.changeThreshold * 100).toFixed(1)}%
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {(limitOn || showScaleCtl) && (
+                  <>
+                    {divider}
+                    {limitOn && (
+                      <div style={{ marginBottom: showScaleCtl ? 10 : 0 }}>
+                        {sectionHead(`Y 轴范围${props.yLimitScopeLabel ? ` · ${props.yLimitScopeLabel}` : ''}`)}
+                        {hasPanelPicker && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
+                            {props.panelOptions!.map((opt) => {
+                              const on = opt.key === props.activePanelKey;
+                              return (
+                                <button
+                                  key={opt.key}
+                                  type="button"
+                                  aria-pressed={on}
+                                  title={opt.label}
+                                  onClick={() => props.onSelectPanel!(opt.key)}
+                                  style={{
+                                    height: 20,
+                                    padding: '0 8px',
+                                    borderRadius: radius.pill,
+                                    border: `1px solid ${on ? selectAccent : color.hairline}`,
+                                    background: on ? selectSoft : color.canvas,
+                                    color: on ? selectSoftInk : color.body,
+                                    fontSize: 11,
+                                    fontWeight: on ? 600 : 400,
+                                    cursor: 'pointer',
+                                    maxWidth: 160,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {limitInputsOn ? (
+                          <YLimitInputs
+                            scale={props.yRangeScale as NonNullable<ChartToolbarProps['yRangeScale']>}
+                            limit={props.yLimit ?? { min: null, max: null }}
+                            onLimit={props.onYLimit as NonNullable<ChartToolbarProps['onYLimit']>}
+                          />
+                        ) : (
+                          <div style={{ fontSize: 12, color: color.mute }}>当前面板暂无可见折线</div>
+                        )}
+                      </div>
+                    )}
+                    {showScaleCtl && (
+                      <div>
+                        {sectionHead('每格高度', '双击复位')}
+                        <ScaleSlider scale={props.sliderScale ?? 1} onCommit={props.onSliderScale ?? (() => {})} />
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          </ConfigProvider>
+        }
+      >
+        <button
+          type="button"
+          data-testid="chart-settings-btn"
+          aria-label={unifiedActiveCount > 0 ? `设置（${unifiedActiveCount} 项已调整）` : '设置'}
+          aria-expanded={gearOpen}
+          title={unifiedActiveCount > 0 ? `图表设置（当前 ${unifiedActiveCount} 项非默认）` : '图表设置（图层、折线样式、标价、Y 轴范围等）'}
+          className="lpl-only-main"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            height: 24,
+            padding: '0 9px',
+            borderRadius: radius.control,
+            border: `1px solid ${gearOpen ? selectAccent : color.hairline}`,
+            background: gearOpen ? selectSoft : color.canvas,
+            color: gearOpen ? selectSoftInk : color.body,
+            fontSize: fontSize.caption,
+            fontWeight: gearOpen ? 600 : 500,
+            lineHeight: '14px',
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+            transition: 'border-color 140ms ease, background-color 140ms ease, color 140ms ease',
+          }}
+        >
+          <SettingOutlined aria-hidden style={{ fontSize: 11 }} />
+          <span>设置</span>
+          {unifiedActiveCount > 0 && (
+            <span
+              className="tnum"
+              data-testid="chart-settings-badge"
+              style={{
+                minWidth: 15,
+                height: 15,
+                padding: '0 4px',
+                borderRadius: radius.pill,
+                background: selectAccent,
+                color: color.onPrimary,
+                fontSize: 10,
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {unifiedActiveCount}
+            </span>
+          )}
+        </button>
+      </Popover>
+    );
+  }
+
   return (
     <div
       className="lpl-toolbar"

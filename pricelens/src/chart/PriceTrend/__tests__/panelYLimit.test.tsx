@@ -119,7 +119,7 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
   it('默认拉齐分图 Y 轴（2026-12-03）：全部面板共享同一套刻度，上限同步生效', () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     const tb = mainToolbar();
-    expect(tb.yAlign).toBe(true);
+    expect(screen.getByTestId('y-align-toggle').getAttribute('aria-pressed')).toBe('true');
     expect(tb.yLimitScopeLabel).toBeUndefined();
     expect(lastScaleOf('c1')).toBe(lastScaleOf('c2'));
     fireEvent.click(screen.getByTestId('stub-set-max'));
@@ -128,11 +128,11 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
     expect(lastScaleOf('c1')).toBe(lastScaleOf('c2'));
   });
 
-  it('在齿轮取消勾选「分图 Y 轴拉齐」后：编辑器作用于第一张面板，改上限只影响它的轴，另一张不变', () => {
+  it('在 Y 轴顶点击取消拉齐后：编辑器作用于第一张面板，改上限只影响它的轴，另一张不变', () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    fireEvent.click(screen.getByTestId('stub-toggle-yalign'));
+    fireEvent.click(screen.getByTestId('y-align-toggle'));
     const tb = mainToolbar();
-    expect(tb.yAlign).toBe(false);
+    expect(screen.queryByTestId('split-shared-y-axis')).toBeNull();
     expect(tb.yLimitScopeLabel).toBe('HUA-A'); // 当前面板 = 第一张
     const before1 = lastScaleOf('c1')!;
     const before2 = lastScaleOf('c2')!;
@@ -151,7 +151,7 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
 
   it('不拉齐模式下鼠标移到第二张面板后，编辑器作用于第二张（标题跟着换）', () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    fireEvent.click(screen.getByTestId('stub-toggle-yalign'));
+    fireEvent.click(screen.getByTestId('y-align-toggle'));
     fireEvent.mouseOver(screen.getByTestId('panel-hide-c2'));
     const tb = mainToolbar();
     expect(tb.yLimitScopeLabel).toBe('HUA-B');
@@ -165,7 +165,7 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
   it('不拉齐 + 量层开启：开「量」只压缩绘图区高度，该面板的上下限不丢（2026-12-04 审计 B-09）', () => {
     sessionStorage.setItem('LPL3.view.dashboard.volumeOn', JSON.stringify(true));
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    fireEvent.click(screen.getByTestId('stub-toggle-yalign'));
+    fireEvent.click(screen.getByTestId('y-align-toggle'));
     fireEvent.click(screen.getByTestId('stub-set-max'));
     expect(lastScaleOf('c1')!.max).toBe(1500);
   });
@@ -182,7 +182,7 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
 
   it('不拉齐模式下「自适应」恢复（2026-12-02 修复）：同一次点击先后交回上限、下限 → 两侧都回自动，对侧不被旧值写回', () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    fireEvent.click(screen.getByTestId('stub-toggle-yalign'));
+    fireEvent.click(screen.getByTestId('y-align-toggle'));
     const before1 = lastScaleOf('c1')!;
     fireEvent.click(screen.getByTestId('stub-set-max'));
     expect(lastScaleOf('c1')!.max).toBe(1500);

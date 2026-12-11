@@ -301,6 +301,30 @@ describe('buildLabelPlan compact（每系列仅 最高/最低/最新 三价，�
     expect(plan3.dy['s2']?.[4]).toBeGreaterThan(0);
     expect(plan3.dy['s1']?.[4]).toBeGreaterThan(plan3.dy['s2']?.[4] ?? 0);
   });
+
+  it('2026-12-11 Eason 拍板：1–2 款保留最新周标价；≥3 款自动改为只标极值（最新看底卡，去右缘叠压）', () => {
+    const mkCurve = (key: string, base: number) =>
+      mkSeries({
+        key,
+        points: [base + 40, base + 80, base - 20, base + 10, base + 15].map((v, i) => PT({ price: v, bucketId: `w${i}` })),
+      });
+    // 2 款：最高（idx 1）、最低（idx 2）、最新（idx 4）全标
+    const two = [mkCurve('s1', 1000), mkCurve('s2', 900)];
+    const scale2 = computeYAxis({ series: two, priceTypes: DISC_ONLY, sliderScale: 1 });
+    const geom2 = mkGeom(scale2, 1200, 5, scale2.plotHeight + 96 + GRID.bottom);
+    const plan2 = buildLabelPlan({ geom: geom2, series: two, granularity: 'week', priceTypes: DISC_ONLY, endpointMarks: new Map(), labelMode: 'compact' });
+    expect(Object.keys(plan2.dy['s1'] ?? {}).sort()).toEqual(['1', '2', '4']);
+    expect(Object.keys(plan2.dy['s2'] ?? {}).sort()).toEqual(['1', '2', '4']);
+
+    // 3 款：自动收窄为仅标极值（idx 1 / idx 2），最新周（idx 4）不再叠在曲线右缘
+    const three = [mkCurve('s1', 1000), mkCurve('s2', 900), mkCurve('s3', 800)];
+    const scale3 = computeYAxis({ series: three, priceTypes: DISC_ONLY, sliderScale: 1 });
+    const geom3 = mkGeom(scale3, 1200, 5, scale3.plotHeight + 96 + GRID.bottom);
+    const plan3 = buildLabelPlan({ geom: geom3, series: three, granularity: 'week', priceTypes: DISC_ONLY, endpointMarks: new Map(), labelMode: 'compact' });
+    expect(Object.keys(plan3.dy['s1'] ?? {}).sort()).toEqual(['1', '2']);
+    expect(Object.keys(plan3.dy['s2'] ?? {}).sort()).toEqual(['1', '2']);
+    expect(Object.keys(plan3.dy['s3'] ?? {}).sort()).toEqual(['1', '2']);
+  });
 });
 
 // ---------------- buildOption（option 形状金测） ----------------
