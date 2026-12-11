@@ -475,20 +475,23 @@ describe('统一产品选择器（2026-12-01 Figma 方案 A v3）', () => {
     await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
   });
 
-  itApp('标题行「存为模板」弹名称窗；删除组不再二次确认且可撤销；编辑态不显示顶栏', async () => {
+  itApp('标题行「存为模板」弹名称窗；删除组不再弹通用撤销条（点取消/Esc 放弃暂存）；编辑态不显示顶栏', async () => {
     render(<App />);
     await openEntry();
     const card = screen.getAllByTestId('group-card')[0];
     fireEvent.click(within(card).getByTestId('group-save-template'));
     expect(await screen.findByText('存为模板', { selector: '.ant-modal-title' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '取 消' }));
-    // 删除组：无二次确认，暂存立即删卡且撤销条出现，点应用才写回
+    // 删除组：无二次确认且不再弹出底栏通用撤销条，暂存立即删卡、点应用才写回
     const before = persisted().mains;
     fireEvent.click(within(card).getByRole('button', { name: /删除产品组/ }));
     await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(before.length - 1));
     expect(persisted().mains.length).toBe(before.length);
-    const undo = await screen.findByTestId('mains-undo');
-    fireEvent.click(within(undo).getByRole('button', { name: '撤销' }));
+    expect(screen.queryByTestId('mains-undo')).toBeNull();
+    // 按 Esc 放弃暂存并重开即可恢复原组数
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
+    await openEntry();
     await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(before.length));
     expect(persisted().mains[0].id).toBe(before[0].id);
     // 编辑产品组时顶栏不显示
@@ -685,14 +688,14 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(within(panel).getByTestId('template-row').style.borderStyle).toBe('solid');
     const card = screen.getAllByTestId('group-card')[0];
     const main = persisted().mains[0].main!;
-    // 耳左侧承载图表图标 + 可编辑组名 + 款数；耳内保留存为模板 / 删除
+    // 完整 8px 圆角矩形卡片：顶栏内置图标 + 可编辑组名 + 款数 + 存为模板 / 删除
     expect(within(card).queryByTestId('group-title')).toBeNull();
     expect(within(card).getByTestId('group-header-bar')).toBeTruthy();
     expect(within(card).getByTestId('group-name').textContent).toContain(modelNameOf(main.modelId));
     expect(within(card).getByTestId('group-strip').getAttribute('aria-label')).toBe('产品组操作');
     expect(within(card).getByTestId('group-save-template')).toBeTruthy();
     expect(within(card).getByRole('button', { name: /删除产品组/ })).toBeTruthy();
-    expect(card.style.borderRadius).toBe('8px 0 8px 8px');
+    expect(card.style.borderRadius).toBe('8px');
     expect(card.getAttribute('aria-label')).toBe(modelNameOf(main.modelId));
     void main;
     const rows = within(card).getAllByTestId('product-group-row');
@@ -788,9 +791,9 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     fireEvent.click(confirmBtn);
     await waitFor(() => expect(within(panel).getAllByTestId('group-card').length).toBeGreaterThan(cardsBefore + 1));
 
-    // 常驻蓝底拆组撤回条支持一键撤回回到拆前状态
-    const undoSplitBtn = await screen.findByTestId('group-split-undo-btn');
-    fireEvent.click(undoSplitBtn);
+    // 组内闭环「重新合并」条支持一键合并回单个产品组（不占底栏空间）
+    const mergeSplitBtn = await screen.findByTestId('group-split-merge-btn');
+    fireEvent.click(mergeSplitBtn);
     await waitFor(() => expect(within(panel).getAllByTestId('group-card')).toHaveLength(cardsBefore + 1));
 
     // 点列表「应用」提交自定义组名到看板

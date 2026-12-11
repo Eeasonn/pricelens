@@ -29,10 +29,11 @@ import pack_builder
 import validate as V
 from tables import (ALL_STORE_TABLES, CANDIDATE_GROUP_COLS, COLUMN_ALIASES, CONFIG_COLS, DASHBOARD_PRICE_COLUMNS,
                     DASHBOARD_PRICE_TABLE, DASHBOARD_SHARED_TABLES, DASHBOARD_TABLES, DATE_COLUMNS, LINK_COLUMNS,
-                    LINK_SOURCE_AUTO, LINK_SOURCE_MANUAL, MINOR_COLS, RECRAWL_DONE, RECRAWL_OPEN, TABLES,
-                    _unlink_quiet, alloc_row_ids, candidate_group_key_of, dashboard_unit_key_of, effective_minor_of,
-                    expand_legacy_brand_order_rows, normalize_promo_platforms, recrawl_key_of, replace_file_atomic,
-                    row_key_of, schema_of, serialize_table, table_path, write_tmp)
+                    LINK_SOURCE_AUTO, LINK_SOURCE_MANUAL, MINOR_COLS, RECRAWL_DONE, RECRAWL_OPEN, REJECT_CSV_COLUMNS,
+                    TABLES, _unlink_quiet, alloc_row_ids, candidate_group_key_of, dashboard_unit_key_of,
+                    effective_minor_of, expand_legacy_brand_order_rows, normalize_promo_platforms, read_table,
+                    recrawl_key_of, replace_file_atomic, row_key_of, schema_of, serialize_table, table_path,
+                    write_rejects_csv, write_tmp)
 from storage import (CLEAN_LOG_COLS, CsvStorage, TableCommitError,
                      _decode_csv_bytes_to_rows, _needs_row_id_normalization, normalize_table_row_ids)
 
@@ -309,6 +310,11 @@ class Store:
         self.last_repack_error = None  # 最近一次重打包失败 {message, at}；下一次打包成功即清空
         self._tables_version = None
         self._publish_meta = None
+        self._explicit_dash_source = 'from-raw'
+        self._load_rejects = []
+        self._line_nos_by_table = {}
+        self.last_rejects = []
+        self.last_rejects_file = None
         self._last_publish_check = 0.0
         self._last_manifest_mtime_ns = None
         self._draft_snap = (None, None, None)
@@ -352,39 +358,60 @@ class Store:
 
     def reload(self):
         with self.lock:
+            load_rejects = []
+            line_nos_by_table = {}
             if self.app_mode == 'dashboard':
                 if self.storage.mode == 'mysql':
                     dash_storage = self.storage
+                    dash_tbls = dash_storage.load_dashboard_tables()
                 else:
                     dash_dir = self._csv_dashboard_read_dir()
                     dash_storage = self.storage if os.path.abspath(dash_dir) == os.path.abspath(self.data_dir) else CsvStorage(dash_dir)
-                dash_tbls = dash_storage.load_dashboard_tables()
+                    dash_tbls = dash_storage.load_dashboard_tables(rejects=load_rejects, line_nos_by_table=line_nos_by_table)
                 self.columns = {t: list(DASHBOARD_TABLES[t]['columns']) for t in DASHBOARD_TABLES}
                 self.tables = {t: dash_tbls.get(t, []) for t in DASHBOARD_TABLES}
+                self._explicit_dash_source = 'direct-maintained'
                 self._publish_meta = dash_storage.load_dashboard_publish_meta()
                 self._last_publish_check = time.monotonic()
             else:
                 for t in TABLES:
-                    cols, rows = self.storage.load_table(t)
+                    if self.storage.mode == 'csv':
+                        lns = []
+                        cols, rows = self.storage.load_table(t, rejects=load_rejects, line_nos=lns)
+                        line_nos_by_table[t] = lns
+                    else:
+                        cols, rows = self.storage.load_table(t)
                     self.columns[t] = cols or list(TABLES[t]['columns'])
                     self.tables[t] = rows
-                has_work_tables = any(bool(self.tables.get(t)) for t in TABLES)
                 if self.storage.mode == 'mysql':
                     d_cols, d_rows = self.storage.load_table(DASHBOARD_PRICE_TABLE)
-                    has_explicit_dash = bool(d_rows) or (self.storage.load_dashboard_publish_meta() is not None)
+                    pub_meta = self.storage.load_dashboard_publish_meta()
+                    if pub_meta and pub_meta.get('dashboardPriceSource') == 'from-raw' and self.tables.get('价格主表'):
+                        has_explicit_dash = False
+                        d_rows = []
+                    else:
+                        has_explicit_dash = bool(d_rows) or (pub_meta is not None)
                 elif os.path.exists(table_path(self.data_dir, DASHBOARD_PRICE_TABLE)):
-                    d_cols, d_rows = self.storage.load_table(DASHBOARD_PRICE_TABLE)
-                    has_explicit_dash = True
-                elif has_work_tables and os.path.exists(table_path(os.path.join(self.data_dir, 'dashboard'), DASHBOARD_PRICE_TABLE)):
-                    d_cols, d_rows = CsvStorage(os.path.join(self.data_dir, 'dashboard')).load_table(DASHBOARD_PRICE_TABLE)
+                    # 2026-12-11 Bug 1 修复：仅当工作目录 data/tables/看板价格表.csv 真实存在时才认定为用户直接维护，
+                    # 绝不把 data/dashboard/tables/看板价格表.csv（上次发布产物）装回工作层导致发布产物自我续期。
+                    d_lns = []
+                    d_cols, d_rows = self.storage.load_table(DASHBOARD_PRICE_TABLE, rejects=load_rejects, line_nos=d_lns)
+                    line_nos_by_table[DASHBOARD_PRICE_TABLE] = d_lns
                     has_explicit_dash = True
                 else:
                     d_cols, d_rows = list(DASHBOARD_PRICE_COLUMNS), []
                     has_explicit_dash = False
-                if not d_rows and not has_explicit_dash and self.tables.get('价格主表'):
-                    d_rows, _ = pack_builder.pick_dashboard_price_rows(self.tables['价格主表'])
+                self._explicit_dash_source = 'direct-maintained' if has_explicit_dash else 'from-raw'
+                if not has_explicit_dash and self.tables.get('价格主表'):
+                    d_rows, _ = pack_builder.pick_dashboard_price_rows(
+                        self.tables['价格主表'],
+                        source_file='价格主表.csv',
+                        line_nos=line_nos_by_table.get('价格主表'),
+                    )
                 self.columns[DASHBOARD_PRICE_TABLE] = d_cols or list(DASHBOARD_PRICE_COLUMNS)
                 self.tables[DASHBOARD_PRICE_TABLE] = d_rows
+            self._load_rejects = load_rejects
+            self._line_nos_by_table = line_nos_by_table
             self._tables_version = self._compute_tables_version_locked()
             self._repack()
             self._load_published_layer_locked(auto_bootstrap=True)
@@ -499,13 +526,24 @@ class Store:
         if auto_bootstrap and self.has_tables() and self.pack is not None:
             try:
                 snap = {t: [dict(r) for r in (self.tables.get(t) or [])] for t in ALL_STORE_TABLES}
+                boot_from_raw = self._explicit_dash_source != 'direct-maintained'
                 if self.storage.mode == 'mysql':
                     manifest, pub_pack = dashboard_publish.publish_to_mysql(
-                        snap, self.storage, operator='bootstrap', builder=self._pub_builder,
+                        snap,
+                        self.storage,
+                        operator='bootstrap',
+                        builder=self._pub_builder,
+                        from_raw=boot_from_raw,
+                        dashboard_source=self._explicit_dash_source,
                     )
                 else:
                     manifest, pub_pack = dashboard_publish.publish_to_csv_dir(
-                        snap, self._csv_publish_dir(), operator='bootstrap', builder=self._pub_builder,
+                        snap,
+                        self._csv_publish_dir(),
+                        operator='bootstrap',
+                        builder=self._pub_builder,
+                        from_raw=boot_from_raw,
+                        dashboard_source=self._explicit_dash_source,
                     )
                 self._set_published_pack_locked(pub_pack, manifest)
                 return
@@ -522,14 +560,26 @@ class Store:
         try:
             # 持有 self.lock 期间直接传只读视图引用，避免每次小改深拷贝 30 万行字典
             snap = self.tables
+            sync_from_raw = self._explicit_dash_source != 'direct-maintained'
             if self.storage.mode == 'mysql':
                 manifest, pub_pack = dashboard_publish.publish_to_mysql(
-                    snap, self.storage, operator=operator, builder=self._pub_builder,
+                    snap,
+                    self.storage,
+                    operator=operator,
+                    builder=self._pub_builder,
+                    from_raw=sync_from_raw,
+                    dashboard_source=self._explicit_dash_source,
                 )
             else:
                 dest = self._csv_publish_dir()
                 manifest, pub_pack = dashboard_publish.publish_to_csv_dir(
-                    snap, dest, operator=operator, builder=self._pub_builder, touched_tables=touched_tables,
+                    snap,
+                    dest,
+                    operator=operator,
+                    builder=self._pub_builder,
+                    from_raw=sync_from_raw,
+                    touched_tables=touched_tables,
+                    dashboard_source=self._explicit_dash_source,
                 )
                 try:
                     self._last_manifest_mtime_ns = os.stat(os.path.join(dest, 'publish-manifest.json')).st_mtime_ns
@@ -611,11 +661,58 @@ class Store:
         try:
             if self.app_mode == 'dashboard':
                 build_tables = self.tables
+                src_tbl = DASHBOARD_PRICE_TABLE
             elif self.tables.get('价格主表'):
                 build_tables = {t: self.tables.get(t, []) for t in TABLES}
+                src_tbl = '价格主表'
             else:
                 build_tables = {t: self.tables.get(t, []) for t in DASHBOARD_TABLES}
-            pack = self.builder.build(build_tables, dashboard_mode=(self.app_mode == 'dashboard'))
+                src_tbl = DASHBOARD_PRICE_TABLE
+            p_lns = self._line_nos_by_table.get(src_tbl)
+            if p_lns is not None and len(p_lns) != len(build_tables.get(src_tbl) or ()):
+                p_lns = None
+            pack = self.builder.build(
+                build_tables,
+                dashboard_mode=(self.app_mode == 'dashboard'),
+                price_line_nos=p_lns,
+                price_source_file=f'{src_tbl}.csv',
+            )
+            combined_rejects = list(self._load_rejects or ()) + list(self.builder.last_rejects or ())
+            self.last_rejects = combined_rejects
+            if combined_rejects:
+                rel_rej = None
+                try:
+                    if self.data_dir and os.path.isdir(self.data_dir):
+                        rel_rej, _ = write_rejects_csv(self.data_dir, combined_rejects)
+                except OSError:
+                    rel_rej = None
+                self.last_rejects_file = rel_rej
+                pack['meta'] = {
+                    **pack['meta'],
+                    'rejectsCount': len(combined_rejects),
+                    'rejectsFile': rel_rej,
+                }
+                print(
+                    f"[pricelens-server] 校验拒收 {len(combined_rejects)} 行（已排除出包"
+                    + (f"，明细落盘：{rel_rej}" if rel_rej else '')
+                    + "）：",
+                    file=sys.stderr,
+                )
+                for item in combined_rejects[:10]:
+                    loc = f"{item.get('file') or ''} 第 {item.get('line') or '?'} 行".strip()
+                    print(
+                        f"[pricelens-server]   × {loc} [{item.get('field') or ''}] {item.get('reason') or ''}",
+                        file=sys.stderr,
+                    )
+                if len(combined_rejects) > 10:
+                    print(f"[pricelens-server]   … 其余 {len(combined_rejects) - 10} 行见 {rel_rej or '管理台数据质量面板'}", file=sys.stderr)
+            else:
+                self.last_rejects_file = None
+            if pack['meta'].get('droppedEmptyGroups', 0) > 0:
+                print(
+                    f"[pricelens-server] 提示：有 {pack['meta']['droppedEmptyGroups']} 个周候选组因全部候选无效被整组跳过（droppedEmptyGroups）",
+                    file=sys.stderr,
+                )
             wire_pack = {**pack, 'sales': []} if pack.get('salesPackB64') else pack
             pack_bytes = json.dumps(wire_pack, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
             pack_gzip_bytes = gzip.compress(pack_bytes, compresslevel=6, mtime=0)
@@ -628,11 +725,17 @@ class Store:
         self._refresh_read_snapshots_locked()
         if self.app_mode == 'dashboard':
             return
+        self._write_latest_pack_locked()
+
+    def _write_latest_pack_locked(self):
+        if not self.pack_bytes:
+            return False
         tmp = None
         try:
             os.makedirs(os.path.dirname(self.pack_path) or '.', exist_ok=True)
             tmp = write_tmp(self.pack_path, self.pack_bytes, fsync=False)
             replace_file_atomic(tmp, self.pack_path)
+            return True
         except OSError:
             # 数据包在内存里已经是新的，只是落盘副本写不了（磁盘满等）；下次打包会再写
             try:
@@ -641,6 +744,12 @@ class Store:
             except OSError:
                 pass
             traceback.print_exc()
+            return False
+
+    def write_latest_pack(self):
+        """显式将当前内存包写入 data/latest-pack.json（供 --rebuild 在全模式下同步刷新缓存，P2-1）。"""
+        with self.lock:
+            return self._write_latest_pack_locked()
 
     def _note_repack_failure(self, error):
         """重打包失败后的降级：记下错误、堆栈进 stderr、内存里维持旧包并在 meta 里标注。"""
@@ -1552,6 +1661,8 @@ class Store:
                 norm_staged[name] = (cols_p, rows_p if isinstance(rows_p, list) else norm_rows)
         try:
             self.storage.commit_tables(norm_staged, prev_tables=self.tables)
+            if DASHBOARD_PRICE_TABLE in norm_staged:
+                self._explicit_dash_source = 'direct-maintained'
         except TableCommitError as e:
             if e.reload_needed:
                 try:
@@ -3782,7 +3893,7 @@ class Store:
             'lastPublish': last_pub,
         }
 
-    def publish_dashboard(self, target='auto', target_dir=None, operator='system', from_raw=False):
+    def publish_dashboard(self, target='auto', target_dir=None, operator='system', from_raw=None):
         if self.app_mode == 'dashboard':
             raise PublishForbiddenError('纯看板只读实例不支持发布操作')
         if target == 'mysql' and self.storage.mode != 'mysql':
@@ -3790,12 +3901,30 @@ class Store:
         with self._publish_lock:
             with self.lock:
                 snap = {t: [dict(r) for r in (self.tables.get(t) or [])] for t in ALL_STORE_TABLES}
+                use_from_raw = (self._explicit_dash_source != 'direct-maintained') if from_raw is None else bool(from_raw)
+                dash_src = 'from-raw' if use_from_raw else self._explicit_dash_source
+                src_tbl = '价格主表' if use_from_raw else DASHBOARD_PRICE_TABLE
+                p_lns = self._line_nos_by_table.get(src_tbl)
+                if p_lns is not None and len(p_lns) != len(snap.get(src_tbl) or ()):
+                    p_lns = None
             local_builder = pack_builder.PackBuilder()
+            pub_rejects = []
             if self.storage.mode == 'mysql' and target in ('auto', 'mysql') and not target_dir:
                 manifest, pub_pack = dashboard_publish.publish_to_mysql(
-                    snap, self.storage, operator=operator, builder=local_builder, from_raw=from_raw,
+                    snap,
+                    self.storage,
+                    operator=operator,
+                    builder=local_builder,
+                    from_raw=use_from_raw,
+                    dashboard_source=dash_src,
+                    price_line_nos=p_lns,
+                    rejects=pub_rejects,
                 )
                 with self.lock:
+                    if use_from_raw:
+                        folded_rows, _ = pack_builder.pick_dashboard_price_rows(snap.get('价格主表') or [])
+                        self.tables[DASHBOARD_PRICE_TABLE] = folded_rows
+                    self._verify_publish_manifest_locked(manifest, snap, use_from_raw, csv_dest=None)
                     if self.app_mode == 'full':
                         self._pub_builder = local_builder
                         self._set_published_pack_locked(pub_pack, manifest)
@@ -3811,10 +3940,21 @@ class Store:
                 }
             dest = self._csv_publish_dir(target_dir)
             manifest, pub_pack = dashboard_publish.publish_to_csv_dir(
-                snap, dest, operator=operator, builder=local_builder, from_raw=from_raw,
+                snap,
+                dest,
+                operator=operator,
+                builder=local_builder,
+                from_raw=use_from_raw,
+                dashboard_source=dash_src,
+                price_line_nos=p_lns,
+                rejects=pub_rejects,
             )
             if not target_dir:
                 with self.lock:
+                    if use_from_raw:
+                        folded_rows, _ = pack_builder.pick_dashboard_price_rows(snap.get('价格主表') or [])
+                        self.tables[DASHBOARD_PRICE_TABLE] = folded_rows
+                    self._verify_publish_manifest_locked(manifest, snap, use_from_raw, csv_dest=dest)
                     if self.app_mode == 'full':
                         self._pub_builder = local_builder
                         self._set_published_pack_locked(pub_pack, manifest)
@@ -3826,6 +3966,9 @@ class Store:
                         self._publish_meta = dict(manifest)
                         self._last_publish_check = time.monotonic()
                         self._refresh_read_snapshots_locked()
+            else:
+                with self.lock:
+                    self._verify_publish_manifest_locked(manifest, snap, use_from_raw, csv_dest=dest)
             return {
                 'ok': True,
                 'targetKind': 'csv',
@@ -3833,9 +3976,139 @@ class Store:
                 'manifest': manifest,
             }
 
+    def _verify_publish_manifest_locked(self, manifest, snap, use_from_raw, csv_dest=None):
+        """发布后一致性自检（2026-12-11 Bug 1）：比对 manifest 与当前工作表行数/版本及落盘看板表，
+        把「重建/发布未生效」变成显式失败而非静默放行。"""
+        expected_work_rows = len(snap.get('价格主表') or []) if (use_from_raw or snap.get('价格主表')) else len(snap.get(DASHBOARD_PRICE_TABLE) or [])
+        actual_work_rows = int(manifest.get('workPriceRows') or 0)
+        if actual_work_rows != expected_work_rows:
+            raise RuntimeError(
+                f'发布自检失败：manifest.workPriceRows({actual_work_rows}) 与当前工作表行数({expected_work_rows})不一致'
+            )
+        cur_work_ver = self.work_publish_version()
+        man_work_ver = manifest.get('workTablesVersion') or ''
+        if cur_work_ver and man_work_ver != cur_work_ver:
+            raise RuntimeError(
+                f'发布自检失败：manifest.workTablesVersion({man_work_ver}) 与当前工作表版本({cur_work_ver})不一致'
+            )
+        if csv_dest:
+            dash_csv = table_path(csv_dest, DASHBOARD_PRICE_TABLE)
+            if not os.path.isfile(dash_csv):
+                raise RuntimeError(f'发布自检失败：未找到落盘文件 {dash_csv}')
+            _, written_rows = read_table(dash_csv)
+            man_dash_rows = int(manifest.get('dashboardPriceRows') or 0)
+            if len(written_rows) != man_dash_rows:
+                raise RuntimeError(
+                    f'发布自检失败：看板价格表.csv 实际行数({len(written_rows)}) 与 manifest.dashboardPriceRows({man_dash_rows})不一致'
+                )
+
+    def data_health(self):
+        """2026-12-11 Bug 2 + P2-4/P2-5：返回加载/打包拒收坏行（rejects）、整组失效计数（droppedEmptyGroups）、
+        以及国家产业默认呈现/对标表中引用了价格数据中不存在型号的未解析配置明细，供管理台查看与一键清理。"""
+        with self.lock:
+            active_pack = self.pack if self.app_mode != 'dashboard' else self.published_pack
+            meta = (active_pack or {}).get('meta') or {}
+            unresolved_dp_ids = list(meta.get('unresolvedDefaultPresentation') or ())
+            unresolved_bm_ids = list(meta.get('unresolvedBenchmark') or ())
+            dp_by_id = {(r.get('行ID') or '').strip(): r for r in (self.tables.get('国家产业默认呈现') or ())}
+            bm_by_id = {(r.get('行ID') or '').strip(): r for r in (self.tables.get('对标表') or ())}
+
+            def _dp_item(rid):
+                r = dp_by_id.get(rid) or {}
+                return {
+                    'rowId': rid,
+                    'country': r.get('国家编码') or '',
+                    'industry': r.get('产业') or '',
+                    'brand': r.get('品牌') or '',
+                    'model': r.get('型号') or '',
+                    'config': ' / '.join(v for v in (r.get('配置1') or '', r.get('配置2') or '', r.get('配置3') or '', r.get('配置4') or '') if v),
+                    'sort': r.get('排序') or '',
+                }
+
+            def _bm_item(rid):
+                r = bm_by_id.get(rid) or {}
+                return {
+                    'rowId': rid,
+                    'country': r.get('国家编码') or '',
+                    'industry': r.get('产业') or '',
+                    'ownBrand': r.get('主品品牌') or '',
+                    'ownModel': r.get('主品型号') or '',
+                    'compBrand': r.get('竞品品牌') or '',
+                    'compModel': r.get('竞品型号') or '',
+                    'compConfig': ' / '.join(v for v in (r.get('竞品配置1') or '', r.get('竞品配置2') or '') if v),
+                }
+
+            rejects = list(self.last_rejects or ())
+            return {
+                'rejectsCount': len(rejects),
+                'rejectsFile': self.last_rejects_file,
+                'rejects': rejects[:200],
+                'droppedEmptyGroups': int(meta.get('droppedEmptyGroups') or 0),
+                'unresolvedDefaultPresentation': [_dp_item(rid) for rid in unresolved_dp_ids],
+                'unresolvedBenchmark': [_bm_item(rid) for rid in unresolved_bm_ids],
+                'effectiveSalesRows': int(meta.get('salesCount') or 0),
+                'rawSalesRows': len(self.tables.get('销量表') or ()),
+                'tablesVersion': self.tables_version(),
+            }
+
+    def export_rejects_csv_bytes(self):
+        with self.lock:
+            rejects = list(self.last_rejects or ())
+        buf = io.StringIO()
+        w = csv.writer(buf, lineterminator='\n')
+        w.writerow(REJECT_CSV_COLUMNS)
+        for item in rejects:
+            w.writerow([
+                item.get('stage') or '',
+                item.get('file') or '',
+                item.get('table') or '',
+                '' if item.get('line') in (None, '') else str(item.get('line')),
+                item.get('rowId') or '',
+                item.get('field') or '',
+                item.get('reason') or '',
+                item.get('value') or '',
+                item.get('preview') or '',
+            ])
+        return buf.getvalue().encode('utf-8-sig')
+
+    def cleanup_unresolved(self, table, row_ids=None, operator='admin'):
+        """P2-4：一键清理「国家产业默认呈现」或「对标表」中的未解析失效配置行（自动备份 + 实时刷新看板）。"""
+        if table not in ('国家产业默认呈现', '对标表'):
+            raise ValueError('仅支持清理「国家产业默认呈现」或「对标表」中的未解析配置')
+        with self.lock:
+            active_pack = self.pack if self.app_mode != 'dashboard' else self.published_pack
+            meta = (active_pack or {}).get('meta') or {}
+            key = 'unresolvedDefaultPresentation' if table == '国家产业默认呈现' else 'unresolvedBenchmark'
+            allowed = list(meta.get(key) or ())
+            if row_ids:
+                want = {str(x).strip() for x in row_ids if str(x).strip()}
+                targets = [rid for rid in allowed if rid in want]
+            else:
+                targets = allowed
+        if not targets:
+            return {'ok': True, 'table': table, 'deleted': 0, 'tablesVersion': self.tables_version()}
+        res = self.apply(
+            table,
+            [],
+            deletes=targets,
+            reason=f'清理{table}未解析失效配置（{len(targets)}行）',
+            operator=operator,
+        )
+        return {
+            'ok': True,
+            'table': table,
+            'deleted': res.get('deleted', len(targets)),
+            'backupId': res.get('backupId'),
+            'tablesVersion': res.get('tablesVersion'),
+        }
+
     def export_dashboard_zip(self, operator='system'):
         if self.app_mode == 'dashboard':
             raise PublishForbiddenError('纯看板只读实例不支持导出发布包')
         with self.lock:
             snap = {t: [dict(r) for r in (self.tables.get(t) or [])] for t in ALL_STORE_TABLES}
-        return dashboard_publish.export_dashboard_zip_bytes(snap, operator=operator)
+            use_from_raw = self._explicit_dash_source != 'direct-maintained'
+            dash_src = self._explicit_dash_source
+        return dashboard_publish.export_dashboard_zip_bytes(
+            snap, operator=operator, from_raw=use_from_raw, dashboard_source=dash_src,
+        )

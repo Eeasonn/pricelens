@@ -1357,6 +1357,80 @@ export function applyQuery(all: QueryResult, p: QueryParams): QueryResult {
   return { total: rows.length, rows: rows.slice(offset, offset + limit), columns: all.columns };
 }
 
+export interface DataHealthReject {
+  stage: string;
+  file: string;
+  table: string;
+  line: number | string;
+  rowId: string;
+  field: string;
+  reason: string;
+  value: string;
+  preview: string;
+}
+
+export interface UnresolvedDefaultPresentationRow {
+  rowId: string;
+  country: string;
+  industry: string;
+  brand: string;
+  model: string;
+  config: string;
+  sort: string;
+}
+
+export interface UnresolvedBenchmarkRow {
+  rowId: string;
+  country: string;
+  industry: string;
+  ownBrand: string;
+  ownModel: string;
+  compBrand: string;
+  compModel: string;
+  compConfig: string;
+}
+
+export interface DataHealthResult {
+  rejectsCount: number;
+  rejectsFile: string | null;
+  rejects: DataHealthReject[];
+  droppedEmptyGroups: number;
+  unresolvedDefaultPresentation: UnresolvedDefaultPresentationRow[];
+  unresolvedBenchmark: UnresolvedBenchmarkRow[];
+  effectiveSalesRows: number;
+  rawSalesRows: number;
+  tablesVersion: string | null;
+}
+
+export async function fetchDataHealth(): Promise<DataHealthResult> {
+  if (!isServiceMode()) {
+    return {
+      rejectsCount: 0,
+      rejectsFile: null,
+      rejects: [],
+      droppedEmptyGroups: 0,
+      unresolvedDefaultPresentation: [],
+      unresolvedBenchmark: [],
+      effectiveSalesRows: 0,
+      rawSalesRows: 0,
+      tablesVersion: null,
+    };
+  }
+  return call<DataHealthResult>('/api/data-health', {}, SLOW_TIMEOUT_MS);
+}
+
+export async function cleanupUnresolved(
+  table: '国家产业默认呈现' | '对标表',
+  rowIds?: string[],
+): Promise<{ ok: boolean; table: string; deleted: number; backupId?: string | null; tablesVersion?: string | null }> {
+  requireServer();
+  return call('/api/unresolved/cleanup', json({ table, ...(rowIds ? { rowIds } : {}) }, ifMatchHeader()), SLOW_TIMEOUT_MS);
+}
+
+export function rejectsDownloadUrl(): string {
+  return '/api/rejects/download';
+}
+
 async function queryStatic(table: AdminTable, p: QueryParams): Promise<QueryResult> {
   return applyQuery(await staticRows(table), p);
 }

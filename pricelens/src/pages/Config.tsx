@@ -48,6 +48,7 @@ import { useConfigVersion } from '../state/benchmark';
 import { useFilters } from '../state/FiltersContext';
 import type { Industry } from '../dataModel/types';
 import { writeUrlPatch } from '../state/urlSync';
+import DataHealthBanner from './admin/DataHealthBanner';
 import './admin/adminShell.css';
 
 const ProductTreePage = lazyAdmin(() => import('./admin/ProductTreePage'));
@@ -492,6 +493,17 @@ export default function Config() {
 
         <main className="lpl-admin-main">
           {staticRO && <StaticNotice />}
+          {!staticRO && (
+            <DataHealthBanner
+              canEdit={canEdit}
+              onNavigateTree={() => {
+                if (activeSection === 'tree') return;
+                if (!confirmLeave()) return;
+                setSectionRaw('tree');
+                writeUrlPatch({ p: 'config', s: 'tree' }, { push: true });
+              }}
+            />
+          )}
           {/* 当前分区的面板：aria-labelledby 指向选中的那个标签；可聚焦，分区内容里没有可聚焦元素时键盘也进得来 */}
           <div role="tabpanel" id="admin-tabpanel" className="lpl-admin-tabpanel" aria-labelledby={`admin-tab-${activeSection}`} tabIndex={0}>
             <ConfigProvider button={{ autoInsertSpace: false }}>

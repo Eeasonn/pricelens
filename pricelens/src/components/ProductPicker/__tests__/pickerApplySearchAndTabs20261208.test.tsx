@@ -101,8 +101,8 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
     await screen.findByTestId('picker-empty');
     expect(latest!.mains.length).toBe(before - 1);
     const emptyFooter = screen.getByTestId('picker-add-group');
-    // 2026-12-11：清空后的撤销条统一落位底栏中间槽，零列表位移
-    expect(within(emptyFooter).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '撤销', '清空', '应用']);
+    // 2026-12-11：已移除底栏通用撤销槽，空态亦保持「添加产品组 / 清空 / 应用」三键底栏
+    expect(within(emptyFooter).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '清空', '应用']);
     expect((screen.getByTestId('picker-list-clear') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByTestId('picker-list-apply'));
     expect(onOpenSpy).toHaveBeenLastCalledWith(false);

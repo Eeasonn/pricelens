@@ -86,7 +86,7 @@ import entity_check  # noqa: E402
 import xlsx_io  # noqa: E402
 from storage import create_storage, load_env_file  # noqa: E402
 from store import DEFAULT_CLEAN, PublishForbiddenError, Store, VersionConflict, WriteFailed, WriteRejected  # noqa: E402
-from tables import ALL_STORE_TABLES, TABLES  # noqa: E402
+from tables import ALL_STORE_TABLES, SchemaMismatchError, TABLES  # noqa: E402
 
 HOST = os.environ.get("PRICLENS_HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PRICLENS_PORT", "8321"))
@@ -1087,6 +1087,29 @@ class Handler(BaseHTTPRequestHandler):
                 )
             return self._send_json({"error": f"未知 API：{method} {path}"}, 404)
 
+        if path == "/api/data-health" and method == "GET":
+            res = store.data_health()
+            return self._send_json(res, headers=_etag_headers(res.get("tablesVersion")))
+        if path == "/api/rejects/download" and method == "GET":
+            body = store.export_rejects_csv_bytes()
+            ts = datetime.now().strftime("%Y%m%d-%H%M")
+            headers = {"Content-Disposition": _attachment_header(f"数据拒收明细-{ts}.csv", f"rejects-{ts}.csv")}
+            return self._send(200, body, "text/csv; charset=utf-8", headers)
+        if path == "/api/unresolved/cleanup" and method == "POST":
+            body = self._json_body()
+            tbl = str(body.get("table") or "").strip()
+            row_ids = body.get("rowIds")
+            if row_ids is not None and not isinstance(row_ids, list):
+                return self._send_json({"error": "rowIds 必须是数组"}, 400)
+            return self._write(
+                lambda: store.cleanup_unresolved(tbl, row_ids=row_ids, operator=op),
+                reject_status=409,
+                on_ok=lambda out: self._record_event(
+                    "write", user=op, role=role, page="config",
+                    detail=f"清理 {tbl} 未解析失效配置（{out.get('deleted', 0)} 行）",
+                ),
+            )
+
         if path == "/api/price-adjudication" and method == "GET":
             offset = max(0, int(qs.get("offset") or 0))
             limit = min(max(1, int(qs.get("limit") or 50)), 500)
@@ -1532,27 +1555,57 @@ def main():
             print(f"[pricelens-server] {e}")
             print(f"[pricelens-server] 请勿重复启动：直接访问 http://127.0.0.1:{port} ，或先关闭旧窗口后再重启。")
             sys.exit(1)
-    App.init(
-        DATA_DIR,
-        host=host,
-        port=port,
-        db_url=db_url,
-        app_mode=app_mode,
-        dashboard_data_dir=dashboard_data_dir,
-        web_dir=web_dir,
-    )
+    try:
+        App.init(
+            DATA_DIR,
+            host=host,
+            port=port,
+            db_url=db_url,
+            app_mode=app_mode,
+            dashboard_data_dir=dashboard_data_dir,
+            web_dir=web_dir,
+        )
+    except SchemaMismatchError as e:
+        print(f"[pricelens-server] ERROR: {e}", file=sys.stderr)
+        sys.exit(2)
     if rebuild:
         if App.store.pack is None:
             print("[pricelens-server] 没有可打包的数据（dashboard 模式请检查 看板价格表，工作模式请检查 价格主表）")
             sys.exit(2)
+        App.store.write_latest_pack()
         meta = App.store.pack["meta"]
-        print("[pricelens-server] 打包完成 mode=%s tablesVersion=%s 事实行=%s SKU=%s 销量行=%s" % (
-            App.app_mode, meta["tablesVersion"], meta["factRows"], len(App.store.pack["dims"]["product"]), len(App.store.pack["sales"])))
+        print("[pricelens-server] 打包完成 mode=%s tablesVersion=%s 事实行=%s SKU=%s 有效销量行=%s 拒收行=%s 整组失效=%s" % (
+            App.app_mode,
+            meta["tablesVersion"],
+            meta["factRows"],
+            len(App.store.pack["dims"]["product"]),
+            meta.get("salesCount", len(App.store.pack["sales"])),
+            len(App.store.last_rejects or ()),
+            meta.get("droppedEmptyGroups", 0),
+        ))
+        if App.store.last_rejects:
+            print("[pricelens-server] 校验拒收摘要：共 %d 行被排除出包（明细：%s）" % (
+                len(App.store.last_rejects),
+                App.store.last_rejects_file or "见管理台数据质量面板",
+            ))
         if also_publish and App.app_mode != "dashboard":
-            pub_out = App.store.publish_dashboard(operator="rebuild")
+            try:
+                pub_out = App.store.publish_dashboard(operator="rebuild")
+            except Exception as e:  # noqa: BLE001
+                print(f"[pricelens-server] ERROR: 看板发布或一致性自检失败：{e}", file=sys.stderr)
+                sys.exit(3)
             man = pub_out.get("manifest") or {}
-            print("[pricelens-server] 已同步更新看板发布层：%s（%s 行，version=%s）" % (
-                pub_out.get("targetLabel"), man.get("dashboardPriceRows", 0), man.get("publishVersion", "")))
+            print("[pricelens-server] 已同步更新看板发布层：%s（来源=%s，工作行=%s → 看板行=%s，折叠=%s，采信=%s，有效销量=%s，整组失效=%s，version=%s）" % (
+                pub_out.get("targetLabel"),
+                man.get("dashboardPriceSource", ""),
+                man.get("workPriceRows", 0),
+                man.get("dashboardPriceRows", 0),
+                man.get("collapsedVersions", 0),
+                man.get("trustedUsedCount", 0),
+                man.get("effectiveSalesRows", 0),
+                man.get("droppedEmptyGroups", 0),
+                man.get("publishVersion", ""),
+            ))
         return
     try:
         httpd = _make_server((host, port))

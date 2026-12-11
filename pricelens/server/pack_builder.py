@@ -12,6 +12,7 @@ import gzip
 import hashlib
 import json
 import math
+import os
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -336,16 +337,71 @@ def _pick_fact_group(rs, median_deal_local=None, ref_price_usd=None):
     return best
 
 
-def pick_dashboard_price_rows(price_rows):
+VALID_WEEK_RE = re.compile(r'^(\d{4})W(\d{2})$')
+
+
+def validate_price_row_for_pack(row, *, source_file='价格主表.csv', line_no=None, table_name='价格主表'):
+    """打包前关键列校验（2026-12-11 Bug 2）：
+    周 ^\\d{4}W\\d{2}$、平台成交价可解析且 >0、国家编码非空、产业在枚举内。
+    校验通过返回 None；失败返回结构化 reject 记录（含文件、行号、行ID、字段、原因、原值、预览）。"""
+    rid = (row.get('行ID') or '').strip()
+    wk_raw = (row.get('周') or '').strip()
+    cc = (row.get('国家编码') or '').strip()
+    ind = (row.get('产业') or '').strip()
+    p_raw = (row.get('平台成交价') or '').strip()
+    preview = ','.join(
+        str(row.get(k) or '').strip()
+        for k in ('行ID', '周', '国家编码', '产业', '品牌', '型号')
+    )[:160]
+
+    def _err(field, reason, value):
+        return {
+            'stage': 'pack_build',
+            'file': source_file,
+            'table': table_name,
+            'line': '' if line_no is None else line_no,
+            'rowId': rid,
+            'field': field,
+            'reason': reason,
+            'value': str(value or '')[:80],
+            'preview': preview,
+        }
+
+    m_wk = VALID_WEEK_RE.match(wk_raw)
+    if not m_wk or not (1 <= int(m_wk.group(2)) <= 53):
+        return _err('周', '周为空或格式不合法（须为 YYYYWww，如 2026W48）', wk_raw)
+    p = fnum(p_raw)
+    if p is None or p <= 0:
+        return _err('平台成交价', '平台成交价为空、非数字或非正数', p_raw)
+    if not cc:
+        return _err('国家编码', '国家编码为空', cc)
+    if ind not in INDUSTRY_CODE:
+        return _err('产业', f'产业「{ind or "空"}」不在允许枚举（{"/".join(INDUSTRY_CODE.keys())}）内', ind)
+    return None
+
+
+def pick_dashboard_price_rows(price_rows, *, source_file='价格主表.csv', line_nos=None, rejects=None):
     """将工作端「价格主表」（含颜色/店铺/采集日期/版本/采信多版本候选）按唯一看板单元收敛为「看板价格表」行：
+    - 打包前先校验 4 项关键列（周/平台成交价/国家编码/产业），非法行记入 rejects 且不进看板；
     - 每组（周 × 国家 × 产业 × 平台 × 品牌 × 型号 × 配置1–4 × 有效次级配置）仅保留 1 条最终生效价格；
     - 优先级严格对齐 _pick_fact_group / Store._pick_week_row：有效正价（过行内 RRP 与跨国参考价 <5% 脏价守卫）
       → 人工采信=是 → 非套装裸机 → 最低价 → 最新采集日期 → 最小行ID；
+    - 额外统计 droppedEmptyGroups（整组候选全部无效导致整周组消失的组数，2026-12-11 P2-5）；
     - 输出仅保留 DASHBOARD_PRICE_COLUMNS（保留 采集日期 与 行ID，移除 版本/版本说明/采信/颜色/店铺）。"""
     by_sku_cc_prices = defaultdict(list)
     by_sku_cc_usd = defaultdict(list)
     prepped = []
-    for r in price_rows or ():
+    schema_invalid = 0
+    tname = os.path.splitext(os.path.basename(source_file))[0] if source_file else '价格主表'
+    rows_list = list(price_rows or ())
+    for idx_r, r in enumerate(rows_list):
+        ln = line_nos[idx_r] if (line_nos is not None and idx_r < len(line_nos)) else None
+        rej = validate_price_row_for_pack(r, source_file=source_file, line_no=ln, table_name=tname)
+        if rej is not None:
+            schema_invalid += 1
+            if rejects is not None:
+                rejects.append(rej)
+            continue
         p = fnum(r.get('平台成交价'))
         fx = fnum(r.get('汇率(本币/美元)'))
         rrp = fnum(r.get('平台划线价'))
@@ -413,7 +469,8 @@ def pick_dashboard_price_rows(price_rows):
 
     clean_rows = []
     trusted_groups = 0
-    invalid_skipped = 0
+    invalid_skipped = schema_invalid
+    dropped_empty_groups = 0
     for _, grp in grouped.items():
         best = _pick_fact_group(
             grp,
@@ -422,6 +479,7 @@ def pick_dashboard_price_rows(price_rows):
         )
         if best is None:
             invalid_skipped += len(grp)
+            dropped_empty_groups += 1
             continue
         if best['tr'] == 1:
             trusted_groups += 1
@@ -434,10 +492,11 @@ def pick_dashboard_price_rows(price_rows):
     clean_rows.sort(key=lambda pair: (pair[0], (pair[1].get('行ID') or '').strip(), pair[1].get('周') or '', pair[1].get('国家编码') or ''))
     clean_rows = [row for _, row in clean_rows]
     stats = {
-        'workRows': len(prepped),
+        'workRows': len(rows_list),
         'dashboardRows': len(clean_rows),
-        'collapsedVersions': max(0, len(prepped) - len(clean_rows) - invalid_skipped),
+        'collapsedVersions': max(0, len(rows_list) - len(clean_rows) - invalid_skipped),
         'invalidSkipped': invalid_skipped,
+        'droppedEmptyGroups': dropped_empty_groups,
         'trustedUsedCount': trusted_groups,
     }
     return clean_rows, stats
@@ -541,7 +600,14 @@ def build_products_and_facts(price_rows, idx, ladders, *, dashboard_mode=False):
     by_wsh = defaultdict(list)
     for f in fact_rows:
         by_wsh[(f['w'], f['s'], f['h'])].append(f)
-    picked_facts = [p for (w, s, h), rs in by_wsh.items() if (p := _pick_fact_group(rs, sh_med_local.get((s, h)))) is not None]
+    picked_facts = []
+    dropped_empty_groups = 0
+    for (w, s, h), rs in by_wsh.items():
+        p = _pick_fact_group(rs, sh_med_local.get((s, h)))
+        if p is None:
+            dropped_empty_groups += 1
+        else:
+            picked_facts.append(p)
 
     ind_of_mid = {m['mid']: INDUSTRY_CODE.get(m['mkey'][0], '') for m in sku_meta.values()}
     sku_cc_prices = defaultdict(list)
@@ -676,6 +742,7 @@ def build_products_and_facts(price_rows, idx, ladders, *, dashboard_mode=False):
         'factRows': len(fact_rows),
         'invalidUrls': invalid_urls,
         'badFxRows': bad_fx,
+        'droppedEmptyGroups': dropped_empty_groups,
         'sku_rows_cc': {f'{s}|{cc}': n for (s, cc), n in sku_rows_cc.items()},
         'channel_rows': dict(channel_rows),
         'model_med_usd_cc': {f'{mid}|{cc}': median(v) for (mid, cc), v in model_usd_cc.items()},
@@ -1171,6 +1238,7 @@ class PackBuilder:
     def __init__(self):
         self._cache = {}  # part → (input_hash, result)
         self.last_rebuilt = []
+        self.last_rejects = []
 
     def _part(self, name, hashes, fn, extra_key=''):
         h = digest([hashes[t] for t in PART_INPUTS[name]], extra_key)
@@ -1182,16 +1250,29 @@ class PackBuilder:
         self.last_rebuilt.append(name)
         return result
 
-    def build(self, tables_rows, dashboard_mode=False):
+    def build(self, tables_rows, dashboard_mode=False, *, price_line_nos=None, price_source_file=None):
         """tables_rows: {表名: rows}。返回 v2 数据包 dict。
-        dashboard_mode=True 时面向洁净看板结构打包：读取 看板价格表/价格主表 但不向事实包写版本/采信/颜色/店铺列。"""
+        dashboard_mode=True 时面向洁净看板结构打包：读取 看板价格表/价格主表 但不向事实包写版本/采信/颜色/店铺列。
+        2026-12-11 Bug 2：打包前对价格表执行关键列校验（周/平台成交价/国家编码/产业），非法行记入 self.last_rejects 且不进包。"""
         self.last_rebuilt = []
         has_dash_price = bool(tables_rows.get(DASHBOARD_PRICE_TABLE)) or (
             DASHBOARD_PRICE_TABLE in tables_rows and not tables_rows.get('价格主表')
         )
-        price_src = tables_rows.get(DASHBOARD_PRICE_TABLE, []) if has_dash_price else tables_rows.get('价格主表', [])
-        eff_tables = {**tables_rows, '价格主表': price_src}
+        raw_price_src = tables_rows.get(DASHBOARD_PRICE_TABLE, []) if has_dash_price else tables_rows.get('价格主表', [])
         eff_dash = bool(dashboard_mode or has_dash_price)
+        src_fname = price_source_file or (f'{DASHBOARD_PRICE_TABLE}.csv' if has_dash_price else '价格主表.csv')
+        src_tname = DASHBOARD_PRICE_TABLE if has_dash_price else '价格主表'
+        price_src = []
+        build_rejects = []
+        for idx_r, row in enumerate(raw_price_src):
+            ln = price_line_nos[idx_r] if (price_line_nos is not None and idx_r < len(price_line_nos)) else None
+            rej = validate_price_row_for_pack(row, source_file=src_fname, line_no=ln, table_name=src_tname)
+            if rej is not None:
+                build_rejects.append(rej)
+                continue
+            price_src.append(row)
+        self.last_rejects = build_rejects
+        eff_tables = {**tables_rows, '价格主表': price_src}
         mode_tag = 'dashboard' if eff_dash else 'full'
         hashes = {t: digest(eff_tables.get(t, [])) for t in PACK_TABLES}
         T = lambda n: eff_tables.get(n, [])
@@ -1253,6 +1334,9 @@ class PackBuilder:
                 'badFxRows': facts['badFxRows'],              # 有价但汇率缺失 / 非正、没进包的价格行 ID（F-40）
                 'ladderErrors': ladder_errors,                # 档位阶梯里用不了 / 填错的行（F-38）
                 'timeTableErrors': timefx['errors'],          # 时间匹配里与 ISO 周历对不上的行（F-66 / F-38）
+                # 2026-12-11 Bug 2 & P2-5：打包拒收坏行计数与整组失效消失计数
+                'rejectsCount': len(build_rejects),
+                'droppedEmptyGroups': facts['droppedEmptyGroups'],
             },
         }
 

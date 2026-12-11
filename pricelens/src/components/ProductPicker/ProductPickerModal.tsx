@@ -40,8 +40,8 @@ import { columnsOf } from '../../chart/PriceTrend/columnsModel';
 import { isHuaweiModel, remapMainsForScope, selKey } from '../../state/mainSelection';
 import { useSlotUi } from './slotUi';
 import usePageViewState from '../../state/usePageViewState';
-import { clearMainsUndo, recordMainsChange } from './mainsUndo';
-import { getMainsUndo, mainsSignatureOf, undoMains } from './mainsUndoStore';
+import { clearMainsUndo } from './mainsUndo';
+import { mainsSignatureOf } from './mainsUndoStore';
 import GroupCardList, { listCardsOf, mainsListSig, type SplitBannerState } from './GroupCardList';
 import { groupDisplayName, groupItemsOf, normalizeGroupAnchor, splitSelectionsByBenchmark } from './groupSplit';
 import { cascadeFrameOf } from './ProductCascade';
@@ -303,7 +303,7 @@ export default function ProductPickerFlyout({
     return () => window.removeEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
   }, [open, onOpenChange, handleDiscardClose]);
 
-  // Esc 关闭（内层弹层 / 编辑态先处理，列表态 Esc 放弃未应用改动并关闭）；⌘Z / Ctrl+Z 撤销上一步选品写入
+  // Esc 关闭（内层弹层 / 编辑态先处理，列表态 Esc 放弃未应用改动并关闭）
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent): void => {
@@ -311,22 +311,11 @@ export default function ProductPickerFlyout({
         if (innerLayerOpen()) return;
         if (discardAndCloseRef.current) discardAndCloseRef.current();
         else handleDiscardClose();
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
-        // 焦点在搜索框 / 模板名这类文本输入控件里：⌘Z 是撤销打字，归输入框，不抢（2026-12-04 审计 D-30）
-        if (isTextEntryTarget(e.target)) return;
-        if (!getMainsUndo()) return;
-        e.preventDefault();
-        // 撤销条自带写回；这里只触发一次点击语义（MainsUndoBar 监听同一入口）。
-        // 条目是否仍有效（8 秒内、期间没被别处改过）由 undoMains 判定，见 PickerPanel
-        undoRef.current?.();
       }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [open, handleDiscardClose]);
-  const undoRef = useRef<(() => void) | null>(null);
 
   return (
     <>
@@ -367,7 +356,6 @@ export default function ProductPickerFlyout({
             contentH={pos?.contentH ?? G.contentH}
             onClose={handleDiscardClose}
             onCommitClose={handleCommitClose}
-            undoRef={undoRef}
             commitAndCloseRef={commitAndCloseRef}
             discardAndCloseRef={discardAndCloseRef}
             commitOnlyRef={commitOnlyRef}
@@ -1016,7 +1004,7 @@ function SplitTipBody({
       )}
       <div style={{ fontSize: 11.5, lineHeight: '17px', color: color.body }}>
         已选 <strong className="tnum" style={{ ...NUM, color: color.ink }}>{ownCount}</strong> 款我司，一键拆为{' '}
-        <strong className="tnum" style={{ ...NUM, color: selectSoftInk }}>{groups.length}</strong> 张独立对比图（回列表可核对或撤回，点「应用」生效）
+        <strong className="tnum" style={{ ...NUM, color: selectSoftInk }}>{groups.length}</strong> 张独立对比图（回列表可核对或随时重新合并，点「应用」生效）
       </div>
       {firstTime && onDismiss && (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 2 }}>
@@ -1074,7 +1062,6 @@ export function PickerPanel({
   contentH,
   onClose,
   onCommitClose,
-  undoRef,
   commitAndCloseRef,
   discardAndCloseRef,
   commitOnlyRef,
@@ -1085,7 +1072,6 @@ export function PickerPanel({
   contentH: number;
   onClose: () => void;
   onCommitClose?: () => void;
-  undoRef: React.MutableRefObject<(() => void) | null>;
   commitAndCloseRef?: React.MutableRefObject<(() => void) | null>;
   discardAndCloseRef?: React.MutableRefObject<(() => void) | null>;
   commitOnlyRef?: React.MutableRefObject<(() => void) | null>;
@@ -1291,17 +1277,6 @@ export function PickerPanel({
   const compBrandsOrder = colBrands.slice(1);
   const pagerHintPrev = allDraftSels.length > 0 && compBrandsOrder.slice(0, compPage * COMP_PAGE_SIZE).some((b) => draftBench.missing.some((s) => brandOfModel(s.modelId) === b));
   const pagerHintNext = allDraftSels.length > 0 && compBrandsOrder.slice((compPage + 1) * COMP_PAGE_SIZE).some((b) => draftBench.missing.some((s) => brandOfModel(s.modelId) === b));
-
-  // ⌘Z：撤销上一步选品写入（与撤销条同一入口）
-  const liveRef = useRef({ mains, countryCode, industry });
-  liveRef.current = { mains, countryCode, industry };
-  useEffect(() => {
-    undoRef.current = () => {
-      const live = liveRef.current;
-      const previous = undoMains(live.mains, { countryCode: live.countryCode, industry: live.industry });
-      if (previous) setStagedMains(previous);
-    };
-  }, [undoRef]);
 
   const compsBrandsCount = colBrands.filter((b) => b !== colBrands[0]).length;
   // 列宽按当前币种的价格串留足（审计 D-23）
@@ -1601,8 +1576,6 @@ export function PickerPanel({
     if (splitTipOpen) dismissSplitTip();
     const res = buildWorkspaceAppliedMains(stagedMains);
     if (!res) return;
-    const scope = { countryCode, industry };
-    recordMainsChange(res.undoLabel, stagedMains, res.nextMains, scope);
     setWsSplitBanner(null);
     setStagedMains(res.nextMains);
     if (res.revealed) setRevealSeq((n) => n + 1);
@@ -1611,30 +1584,32 @@ export function PickerPanel({
   };
   const finishCommitClose = onCommitClose ?? onClose;
   /** 工作区「按我司对标拆为 K 组」（2026-12-11 Eason）：将多我司草稿拆为 K 个独立组写回产品组列表暂存态，
-   *  回到列表态供预览改名或底栏一键撤回，最终由用户点击「应用」统一生效到看板。 */
+   *  在列表内原地框选该拆分组并挂「重新合并」闭环条（点击可把拆出的各组合并回单个产品组），最终点「应用」生效到看板。 */
   const applySplitToList = (): void => {
     if (!wsSplitGroups || wsSplitGroups.length < 2) return;
     if (splitTipOpen) dismissSplitTip();
     else markWsSplitTipSeen();
     setSplitHoverOpen(false);
-    const scope = { countryCode, industry };
     const prevSnapshot = stagedMains;
     const rawNextMains = target === 'new'
       ? [...stagedMains, ...wsSplitGroups]
       : stagedMains.flatMap((c) => (c.id === target ? wsSplitGroups : [c]));
     const nextMains = remapMainsForScope(rawNextMains, countryCode, industry, platform) ?? rawNextMains;
+    // 「重新合并」目标：把本次拆出的各组合并成 1 个含全部已选产品的产品组（新建场景不会误删新选品，且立即在顶栏提供「按对标拆组」形成组内闭环）
+    const combinedRes = buildWorkspaceAppliedMains(stagedMains);
+    const rawMergedMains = combinedRes ? combinedRes.nextMains : prevSnapshot;
+    const mergedMains = remapMainsForScope(rawMergedMains, countryCode, industry, platform) ?? rawMergedMains;
+    const wsSplitIdSet = new Set(wsSplitGroups.map((g) => g.id));
+    const splitCardIds = nextMains.filter((c) => wsSplitIdSet.has(c.id)).map((c) => c.id);
     const ungrouped = wsSplitGroups.find((g) => g.label === '未分组');
     const ungroupedItems = ungrouped ? (ungrouped.main ? 1 : 0) + ungrouped.compares.length : 0;
     const benchGroups = ungrouped ? wsSplitGroups.length - 1 : wsSplitGroups.length;
-    const label = ungrouped
-      ? `已按对标拆分为 ${wsSplitGroups.length} 组（${benchGroups} 个对标组 + 未分组 ${ungroupedItems} 款）`
-      : `已按对标拆分为 ${wsSplitGroups.length} 组`;
-    recordMainsChange(label, prevSnapshot, nextMains, scope);
     setWsSplitBanner({
       totalGroups: wsSplitGroups.length,
       benchGroups,
       ungroupedItems,
-      prevMains: prevSnapshot,
+      mergedMains,
+      splitCardIds,
       afterSig: mainsListSig(nextMains),
     });
     setStagedMains(nextMains);
@@ -1644,11 +1619,9 @@ export function PickerPanel({
   };
   const commitMains = (includeWorkspaceDraft: boolean): void => {
     let finalMains = stagedMains;
-    const scope = { countryCode, industry };
     if (includeWorkspaceDraft && view === 'ws') {
       const res = buildWorkspaceAppliedMains(stagedMains);
       if (res && mainsSignatureOf(res.nextMains) !== mainsSignatureOf(stagedMains)) {
-        recordMainsChange(res.undoLabel, stagedMains, res.nextMains, scope);
         finalMains = res.nextMains;
         if (res.nextTargetId) setTargetGroupId(res.nextTargetId);
       }

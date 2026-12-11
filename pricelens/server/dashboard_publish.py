@@ -72,27 +72,48 @@ def preview_raw_commit_stats(raw_rows, display_rows=None):
     }
 
 
-def materialize_dashboard_tables(work_tables, operator='system', builder=None, from_raw=False):
+def materialize_dashboard_tables(
+    work_tables,
+    operator='system',
+    builder=None,
+    from_raw=False,
+    dashboard_source='auto',
+    price_line_nos=None,
+    rejects=None,
+):
     """工作端表 -> 看板端 10 张洁净表 + 洁净数据包 + 发布清单 manifest。
-    2026-12-10（方案 A）：若已存在直接维护的 28 列「看板价格表」且未强制 from_raw=True，
-    直接以「看板价格表」为单真源物化，避免覆盖用户在展示明细中直接导入或 CRUD 修改的数据。"""
+    2026-12-10（方案 A）：仅当工作层真实存在直接维护的 28 列「看板价格表」（dashboard_source != 'from-raw'）
+    且未强制 from_raw=True 时，才走单真源分支；否则一律以工作层「价格主表」重新折叠生成，杜绝历史发布产物自我续期（2026-12-11 Bug 1）。"""
     raw_rows = work_tables.get('价格主表') or []
     explicit_dash = work_tables.get(DASHBOARD_PRICE_TABLE)
-    if not from_raw and explicit_dash is not None:
-        clean_rows, stats = pack_builder.pick_dashboard_price_rows(explicit_dash)
+    use_raw = bool(from_raw) or dashboard_source == 'from-raw' or explicit_dash is None
+    source_tag = 'from-raw' if use_raw else 'direct-maintained'
+    pick_rejects = rejects if rejects is not None else []
+    if not use_raw:
+        clean_rows, stats = pack_builder.pick_dashboard_price_rows(
+            explicit_dash,
+            source_file=f'{DASHBOARD_PRICE_TABLE}.csv',
+            line_nos=price_line_nos,
+            rejects=pick_rejects,
+        )
         stats = {
             **stats,
             'workRows': len(raw_rows) if raw_rows else stats['workRows'],
         }
     else:
-        clean_rows, stats = pack_builder.pick_dashboard_price_rows(raw_rows)
+        clean_rows, stats = pack_builder.pick_dashboard_price_rows(
+            raw_rows,
+            source_file='价格主表.csv',
+            line_nos=price_line_nos,
+            rejects=pick_rejects,
+        )
     dash_tables = {
         DASHBOARD_PRICE_TABLE: clean_rows,
         **{name: list(work_tables.get(name) or ()) for name in DASHBOARD_SHARED_TABLES},
     }
     pb = builder or pack_builder.PackBuilder()
     pack = pb.build(dash_tables, dashboard_mode=True)
-    ver_price_rows = explicit_dash if (not from_raw and explicit_dash is not None) else dash_tables[DASHBOARD_PRICE_TABLE]
+    ver_price_rows = explicit_dash if not use_raw else dash_tables[DASHBOARD_PRICE_TABLE]
     work_ver = pack_builder.digest(
         [ver_price_rows] + [work_tables.get(t, []) for t in DASHBOARD_SHARED_TABLES]
     )[:12]
@@ -100,6 +121,7 @@ def materialize_dashboard_tables(work_tables, operator='system', builder=None, f
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
     manifest = {
         'schemaMode': 'dashboard',
+        'dashboardPriceSource': source_tag,
         'publishVersion': f'{stamp}-{dash_ver}',
         'publishedAt': datetime.now().astimezone().isoformat(timespec='seconds'),
         'operator': str(operator or 'system'),
@@ -109,17 +131,38 @@ def materialize_dashboard_tables(work_tables, operator='system', builder=None, f
         'dashboardPriceRows': stats['dashboardRows'],
         'collapsedVersions': stats['collapsedVersions'],
         'invalidSkipped': stats['invalidSkipped'],
+        'droppedEmptyGroups': stats.get('droppedEmptyGroups', 0),
         'trustedUsedCount': stats['trustedUsedCount'],
+        'rejectsCount': len(pick_rejects),
+        'effectiveSalesRows': len(pack.get('sales') or ()),
         'tableCounts': {t: len(dash_tables[t]) for t in DASHBOARD_TABLES},
     }
     return dash_tables, pack, manifest
 
 
-def publish_to_csv_dir(work_tables, target_dir, operator='system', builder=None, from_raw=False, touched_tables=None):
+def publish_to_csv_dir(
+    work_tables,
+    target_dir,
+    operator='system',
+    builder=None,
+    from_raw=False,
+    touched_tables=None,
+    dashboard_source='auto',
+    price_line_nos=None,
+    rejects=None,
+):
     """原子物化 10 张洁净看板 CSV、latest-pack.json 与 publish-manifest.json 到目标数据目录。
     先全部写入 .tmp 并落盘，再依次原子替换（publish-manifest.json 最后替换，防并发读看到撕裂状态）。
     当传入 touched_tables 时，目标目录已存在且未改动的共享表跳过重复序列化与落盘，显著提速增量写入。"""
-    dash_tables, pack, manifest = materialize_dashboard_tables(work_tables, operator=operator, builder=builder, from_raw=from_raw)
+    dash_tables, pack, manifest = materialize_dashboard_tables(
+        work_tables,
+        operator=operator,
+        builder=builder,
+        from_raw=from_raw,
+        dashboard_source=dashboard_source,
+        price_line_nos=price_line_nos,
+        rejects=rejects,
+    )
     tables_dir = os.path.join(target_dir, 'tables')
     os.makedirs(tables_dir, exist_ok=True)
 
@@ -161,9 +204,11 @@ def publish_to_csv_dir(work_tables, target_dir, operator='system', builder=None,
     return manifest, pack
 
 
-def export_dashboard_zip_bytes(work_tables, operator='system', builder=None, from_raw=False):
+def export_dashboard_zip_bytes(work_tables, operator='system', builder=None, from_raw=False, dashboard_source='auto'):
     """打包洁净看板 10 表 CSV + latest-pack.json + publish-manifest.json 为 ZIP 字节流。"""
-    dash_tables, pack, manifest = materialize_dashboard_tables(work_tables, operator=operator, builder=builder, from_raw=from_raw)
+    dash_tables, pack, manifest = materialize_dashboard_tables(
+        work_tables, operator=operator, builder=builder, from_raw=from_raw, dashboard_source=dashboard_source,
+    )
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
         for name, spec in DASHBOARD_TABLES.items():
@@ -177,9 +222,26 @@ def export_dashboard_zip_bytes(work_tables, operator='system', builder=None, fro
     return buf.getvalue(), fname, manifest
 
 
-def publish_to_mysql(work_tables, mysql_storage, operator='system', builder=None, from_raw=False):
+def publish_to_mysql(
+    work_tables,
+    mysql_storage,
+    operator='system',
+    builder=None,
+    from_raw=False,
+    dashboard_source='auto',
+    price_line_nos=None,
+    rejects=None,
+):
     """物化洁净看板 10 表并按单事务原子写入 MySQL pl_dashboard_* 表与发布元数据表。"""
-    dash_tables, pack, manifest = materialize_dashboard_tables(work_tables, operator=operator, builder=builder, from_raw=from_raw)
+    dash_tables, pack, manifest = materialize_dashboard_tables(
+        work_tables,
+        operator=operator,
+        builder=builder,
+        from_raw=from_raw,
+        dashboard_source=dashboard_source,
+        price_line_nos=price_line_nos,
+        rejects=rejects,
+    )
     mysql_storage.ensure_dashboard_schema()
     mysql_storage.commit_dashboard_tables(dash_tables, manifest)
     return manifest, pack

@@ -12,11 +12,13 @@ export interface DashboardPublishPreview {
   dashboardRows: number;
   collapsedVersions: number;
   invalidSkipped: number;
+  droppedEmptyGroups?: number;
   trustedUsedCount: number;
 }
 
 export interface DashboardPublishManifest {
   schemaMode: string;
+  dashboardPriceSource?: 'from-raw' | 'direct-maintained' | string;
   publishVersion: string;
   publishedAt: string;
   operator: string;
@@ -26,7 +28,10 @@ export interface DashboardPublishManifest {
   dashboardPriceRows: number;
   collapsedVersions: number;
   invalidSkipped: number;
+  droppedEmptyGroups?: number;
   trustedUsedCount: number;
+  rejectsCount?: number;
+  effectiveSalesRows?: number;
   tableCounts?: Record<string, number>;
 }
 

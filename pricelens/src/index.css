@@ -686,8 +686,8 @@ button.lpl-map-card:hover {
 .lpl-pk-back { transition: background-color var(--pl-motion-fast, 160ms) ease, border-color var(--pl-motion-fast, 160ms) ease, color var(--pl-motion-fast, 160ms) ease; }
 .lpl-pk-back:hover { background: var(--pl-select-soft, #e8f1ff) !important; border-color: var(--pl-link, #0070f3) !important; color: var(--pl-select-ink, #0053c2) !important; }
 .lpl-pk-del:hover { color: var(--pl-error-ink, #c20000); border-color: rgba(194, 0, 0, 0.35) !important; background: var(--pl-error-soft, #fef3f2); }
-/* 选品浮窗「添加产品组」主按钮：底色同主品行的浅蓝（Eason 2026-12-04：不要深灰），悬停加深一档、不回到灰 */
-.lpl-pk-add.lpl-pk-ghost:not([aria-disabled='true']):hover { background: #e8f1ff !important; }
+/* 选品浮窗「添加产品组」主按钮：蓝底蓝边（selectSoft + selectAccent），悬停加深一档蓝、不回到灰 */
+.lpl-pk-add.lpl-pk-ghost:not([aria-disabled='true']):hover { background: #d8e8ff !important; }
 .lpl-pk-primary:not(:disabled):hover { opacity: 0.88; }
 
 /* ============================================================

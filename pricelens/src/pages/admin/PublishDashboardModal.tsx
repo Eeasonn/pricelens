@@ -197,9 +197,12 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
             </div>
           )}
 
-          {preview && preview.invalidSkipped > 0 && (
+          {preview && (preview.invalidSkipped > 0 || (preview.droppedEmptyGroups ?? 0) > 0) && (
             <div className="tnum" style={{ fontSize: adminFont.note, color: color.warningInk }}>
-              另有 {formatInt(preview.invalidSkipped)} 条缺少必填/有效价格的工作行在发布时自动跳过。
+              {preview.invalidSkipped > 0 && `另有 ${formatInt(preview.invalidSkipped)} 条缺少必填/有效价格的工作行在发布时自动跳过`}
+              {preview.invalidSkipped > 0 && (preview.droppedEmptyGroups ?? 0) > 0 ? '；' : ''}
+              {(preview.droppedEmptyGroups ?? 0) > 0 && `其中 ${formatInt(preview.droppedEmptyGroups ?? 0)} 个周候选组因全部候选无效被整组跳过`}
+              。
             </div>
           )}
 
@@ -222,9 +225,17 @@ export default function PublishDashboardModal({ open, onClose, onPreviewDraft, o
               <>
                 <span className="tnum" style={{ color: color.ink }}>
                   最近发布版本：<strong>{lastPub.publishVersion}</strong>
+                  {lastPub.dashboardPriceSource && (
+                    <span style={{ marginLeft: 8, color: color.mute }}>
+                      （{lastPub.dashboardPriceSource === 'direct-maintained' ? '展示明细直维' : '工作价格表折叠'}）
+                    </span>
+                  )}
                 </span>
                 <span className="tnum" style={{ color: color.mute }}>
                   时间 {formatTs(lastPub.publishedAt)} · 操作人 {lastPub.operator || 'system'}
+                  {lastPub.effectiveSalesRows != null && lastPub.tableCounts?.['销量表'] != null && (
+                    <> · 有效销量 {formatInt(lastPub.effectiveSalesRows)} / 原始 {formatInt(lastPub.tableCounts['销量表'])} 行</>
+                  )}
                 </span>
               </>
             ) : (

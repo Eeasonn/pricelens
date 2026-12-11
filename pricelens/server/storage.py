@@ -704,10 +704,16 @@ class CsvStorage:
         pass
 
     # ---- 业务表 ----
-    def load_table(self, table):
+    def load_table(self, table, *, rejects=None, line_nos=None, strict_abort=False):
         path = T.table_path(self.data_dir, table)
         if os.path.exists(path):
-            cols, rows = T.load_table(self.data_dir, table)
+            cols, rows = T.load_table(
+                self.data_dir,
+                table,
+                rejects=rejects,
+                line_nos=line_nos,
+                strict_abort=strict_abort,
+            )
         else:
             cols, rows = list(T.schema_of(table)['columns']), []
         return cols or list(T.schema_of(table)['columns']), rows
@@ -730,20 +736,26 @@ class CsvStorage:
         except (OSError, ValueError):
             return None
 
-    def load_dashboard_tables(self):
+    def load_dashboard_tables(self, *, rejects=None, line_nos_by_table=None):
         """读取 10 张洁净看板表；若独立看板目录尚只有旧 价格主表.csv，则内存自动收敛而不暴露版本/采信/颜色/店铺。"""
         out = {}
         dash_price_path = T.table_path(self.data_dir, T.DASHBOARD_PRICE_TABLE)
         if os.path.exists(dash_price_path):
-            _, out[T.DASHBOARD_PRICE_TABLE] = self.load_table(T.DASHBOARD_PRICE_TABLE)
+            lns = [] if line_nos_by_table is not None else None
+            _, out[T.DASHBOARD_PRICE_TABLE] = self.load_table(T.DASHBOARD_PRICE_TABLE, rejects=rejects, line_nos=lns)
+            if line_nos_by_table is not None:
+                line_nos_by_table[T.DASHBOARD_PRICE_TABLE] = lns
         elif os.path.exists(T.table_path(self.data_dir, '价格主表')):
             import pack_builder
-            _, raw_price = self.load_table('价格主表')
-            out[T.DASHBOARD_PRICE_TABLE], _ = pack_builder.pick_dashboard_price_rows(raw_price)
+            lns = []
+            _, raw_price = self.load_table('价格主表', rejects=rejects, line_nos=lns)
+            out[T.DASHBOARD_PRICE_TABLE], _ = pack_builder.pick_dashboard_price_rows(
+                raw_price, source_file='价格主表.csv', line_nos=lns, rejects=rejects,
+            )
         else:
             out[T.DASHBOARD_PRICE_TABLE] = []
         for name in T.DASHBOARD_SHARED_TABLES:
-            _, out[name] = self.load_table(name)
+            _, out[name] = self.load_table(name, rejects=rejects)
         return out
 
     def commit_tables(self, staged, prev_tables=None):

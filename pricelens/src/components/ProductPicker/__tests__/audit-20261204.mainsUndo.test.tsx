@@ -99,98 +99,32 @@ const mountFlyout = (open = true) => {
   return { ...utils, onOpenChange };
 };
 
-describe('D-19 · 真实选品浮窗：过期撤销条不再复活', () => {
-  it('删组后进编辑态、超过 8 秒再回列表：撤销条不出现，⌘Z 不回滚', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+describe('2026-12-11 选品浮窗已移除通用撤销：删除不弹底栏撤销条，⌘Z 不再回滚选品也不抢输入框', () => {
+  it('删组后不出现 mains-undo 撤销条，按 ⌘Z 不回滚选品，点「应用」才写入全局', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     const before = latest!.mains.length;
     expect(before).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getAllByTestId('group-delete')[0]);
-    await screen.findByTestId('mains-undo');
     const afterDelete = before - 1;
     expect(screen.getAllByTestId('group-card')).toHaveLength(afterDelete);
+    expect(screen.queryByTestId('mains-undo')).toBeNull();
     expect(latest!.mains.length).toBe(before);
 
-    // 8 秒内点「添加产品组」进入编辑态——撤销条随之卸载
-    fireEvent.click(screen.getAllByRole('button', { name: '添加产品组' })[0]);
-    await screen.findByTestId('picker-title');
-    expect(screen.queryByTestId('mains-undo')).toBeNull();
-
-    vi.advanceTimersByTime(UNDO_TTL_MS + 500);
-
-    fireEvent.click(screen.getByTestId('picker-back'));
-    await screen.findByTestId('group-card-list');
-    expect(screen.queryByTestId('mains-undo')).toBeNull(); // 修复前：撤销条「复活」
     fireEvent.keyDown(document.body, { key: 'z', metaKey: true });
-    expect(screen.getAllByTestId('group-card')).toHaveLength(afterDelete); // 修复前：选品被整体回滚
+    expect(screen.getAllByTestId('group-card')).toHaveLength(afterDelete);
+
     fireEvent.click(screen.getByTestId('picker-list-apply'));
     await waitFor(() => expect(latest!.mains.length).toBe(afterDelete));
   });
 
-  it('删组后关掉浮窗、超过 8 秒再打开：撤销条不出现', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const { rerender } = mountFlyout();
-    await screen.findByTestId('group-card-list');
-    const before = latest!.mains.length;
-    fireEvent.click(screen.getAllByTestId('group-delete')[0]);
-    await screen.findByTestId('mains-undo');
-
-    rerender(
-      <FiltersProvider>
-        <SlotUiProvider>
-          <Probe />
-          <ProductPickerFlyout open={false} onOpenChange={() => undefined}>
-            <button type="button">产业与产品</button>
-          </ProductPickerFlyout>
-        </SlotUiProvider>
-      </FiltersProvider>,
-    );
-    // 退场动画 140ms 后卸载（shouldAdvanceTime：假时钟按真实时间自动前进）
-    await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
-
-    vi.advanceTimersByTime(UNDO_TTL_MS + 500);
-
-    rerender(
-      <FiltersProvider>
-        <SlotUiProvider>
-          <Probe />
-          <ProductPickerFlyout open onOpenChange={() => undefined}>
-            <button type="button">产业与产品</button>
-          </ProductPickerFlyout>
-        </SlotUiProvider>
-      </FiltersProvider>,
-    );
-    await screen.findByTestId('group-card-list');
-    expect(screen.queryByTestId('mains-undo')).toBeNull(); // 修复前：撤销条「复活」
-    expect(latest!.mains.length).toBe(before - 1);
-  });
-
-  it('8 秒内照常可撤销：回到列表点「撤销」恢复被删的组，点「应用」才写入', async () => {
+  it('搜索框里按 ⌘Z：事件不被拦截，选品不被回滚', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
     const before = latest!.mains.length;
     fireEvent.click(screen.getAllByTestId('group-delete')[0]);
-    await screen.findByTestId('mains-undo');
-    expect(screen.getAllByTestId('group-card')).toHaveLength(before - 1);
-    expect(latest!.mains.length).toBe(before);
-    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
-    await waitFor(() => expect(screen.getAllByTestId('group-card')).toHaveLength(before));
-    fireEvent.click(screen.getByTestId('picker-list-apply'));
-    await waitFor(() => expect(latest!.mains.length).toBe(before));
-  });
-});
-
-describe('D-30 · ⌘Z 在文本输入控件里归输入框', () => {
-  it('撤销条目还在时，搜索框里按 ⌘Z：选品不被回滚、事件不被拦截', async () => {
-    mountFlyout();
-    await screen.findByTestId('group-card-list');
-    const before = latest!.mains.length;
-    fireEvent.click(screen.getAllByTestId('group-delete')[0]);
-    await screen.findByTestId('mains-undo');
     const afterDelete = before - 1;
-    expect(screen.getAllByTestId('group-card')).toHaveLength(afterDelete);
 
     fireEvent.click(screen.getAllByRole('button', { name: '添加产品组' })[0]);
     await screen.findByTestId('picker-title');
@@ -201,29 +135,10 @@ describe('D-30 · ⌘Z 在文本输入控件里归输入框', () => {
     const evt = new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true, cancelable: true });
     search.dispatchEvent(evt);
 
-    expect(evt.defaultPrevented).toBe(false); // 修复前：被 preventDefault 吃掉
+    expect(evt.defaultPrevented).toBe(false);
     fireEvent.click(screen.getByTestId('picker-back'));
     await screen.findByTestId('group-card-list');
-    expect(screen.getAllByTestId('group-card')).toHaveLength(afterDelete); // 修复前：选品被回滚到删组之前
+    expect(screen.getAllByTestId('group-card')).toHaveLength(afterDelete);
     expect(latest!.mains.length).toBe(before);
-  });
-
-  it('焦点不在输入控件里时 ⌘Z 仍撤销选品', async () => {
-    mountFlyout();
-    await screen.findByTestId('group-card-list');
-    const before = latest!.mains.length;
-    fireEvent.click(screen.getAllByTestId('group-delete')[0]);
-    await screen.findByTestId('mains-undo');
-    expect(screen.getAllByTestId('group-card')).toHaveLength(before - 1);
-    fireEvent.click(screen.getAllByRole('button', { name: '添加产品组' })[0]);
-    await screen.findByTestId('picker-title');
-    (document.body as HTMLElement).focus();
-
-    fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true });
-
-    await waitFor(() => expect(getMainsUndo()).toBeNull());
-    fireEvent.click(screen.getByTestId('picker-back'));
-    await screen.findByTestId('group-card-list');
-    expect(screen.getAllByTestId('group-card')).toHaveLength(before);
   });
 });

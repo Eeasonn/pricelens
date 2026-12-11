@@ -135,16 +135,8 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
       expect(row.textContent).toContain(nextMainSpec);
     }
 
-    // 撤销恢复到修改前（主品与同组竞品全部退回），再切换并点「应用」正式提交
-    const undoBtn = await screen.findByRole('button', { name: /撤销/ });
-    fireEvent.click(undoBtn);
-    await waitFor(() => {
-      const restoredMainRow = screen.getAllByTestId('group-card')[0].querySelector('[data-testid="product-group-row"][data-main="true"]') as HTMLElement;
-      expect(restoredMainRow.textContent).toContain(initialMainSpec);
-    });
-
-    fireEvent.click(within(screen.getAllByTestId('group-card')[0].querySelector('[data-testid="product-group-row"][data-main="true"]') as HTMLElement).getByRole('button', { name: /更换配置：/ }));
-    fireEvent.click(await screen.findByRole('option', { name: nextMainSpec }));
+    // 不再弹底栏通用撤销条，点击「应用」正式提交同步后的规格
+    expect(screen.queryByTestId('mains-undo')).toBeNull();
     fireEvent.click(screen.getByTestId('picker-list-apply'));
     await waitFor(() => expect(latestState!.mains[0].main?.romram).toBe(nextMainSpec));
     // 同组的 iPhone 17 Pro / Galaxy S26 Ultra 都有 12+256GB 与 12+512GB，应一起切到 nextMainSpec

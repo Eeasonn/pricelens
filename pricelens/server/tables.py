@@ -421,29 +421,143 @@ def _read_text(path):
     return raw.decode('utf-8-sig', errors='replace')
 
 
-def read_table(path):
-    """读 csv → (columns, rows)。rows = list[dict]，全部字符串、缺列补空、空保持空。
-    表头出现重复列名时抛 ValueError：以前静默折叠、丢掉一列，后面所有行都跟着错位（2026-12-04 审计 F-04）。"""
+class SchemaMismatchError(ValueError):
+    """CSV 列数与表头严重错位超过阈值时抛出，明确携带文件名与错位行号。"""
+
+    def __init__(self, message, *, file='', table='', rejected_count=0, total_rows=0, samples=None):
+        super().__init__(message)
+        self.file = file
+        self.table = table
+        self.rejected_count = rejected_count
+        self.total_rows = total_rows
+        self.samples = list(samples or ())
+
+
+REJECT_CSV_COLUMNS = ['阶段', '文件', '表名', '行号', '行ID', '字段', '原因', '原值', '行预览']
+
+
+def write_rejects_csv(data_dir, rejects, cap=30):
+    """将校验/列数错位拒收明细落盘到 data/rejects/<YYYYMMDD-HHMMSS>.csv（UTF-8 BOM），并保留最近 cap 份。"""
+    if not data_dir or not rejects:
+        return None, None
+    root = os.path.join(data_dir, 'rejects')
+    os.makedirs(root, exist_ok=True)
+    ts = datetime.now().strftime('%Y%m%d-%H%M%S')
+    base = f'{ts}.csv'
+    dest = os.path.join(root, base)
+    n = 1
+    while os.path.exists(dest):
+        n += 1
+        base = f'{ts}-{n}.csv'
+        dest = os.path.join(root, base)
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator='\n')
+    w.writerow(REJECT_CSV_COLUMNS)
+    for item in rejects:
+        w.writerow([
+            item.get('stage') or '',
+            item.get('file') or '',
+            item.get('table') or '',
+            '' if item.get('line') in (None, '') else str(item.get('line')),
+            item.get('rowId') or '',
+            item.get('field') or '',
+            item.get('reason') or '',
+            item.get('value') or '',
+            item.get('preview') or '',
+        ])
+    tmp = write_tmp(dest, buf.getvalue().encode('utf-8-sig'), fsync=False)
+    try:
+        replace_file_atomic(tmp, dest)
+    except BaseException:
+        _unlink_quiet(tmp)
+        raise
+    try:
+        files = sorted(
+            [f for f in os.listdir(root) if f.endswith('.csv') and os.path.isfile(os.path.join(root, f))],
+            reverse=True,
+        )
+        for stale in files[cap:]:
+            _unlink_quiet(os.path.join(root, stale))
+    except OSError:
+        pass
+    return f'data/rejects/{base}', dest
+
+
+def read_table(
+    path,
+    *,
+    rejects=None,
+    table_name=None,
+    line_nos=None,
+    abort_ratio=0.001,
+    abort_min_rows=50,
+    strict_abort=False,
+):
+    """读 csv → (columns, rows)。rows = list[dict]，全部字符串、空保持空。
+    表头出现重复列名时抛 ValueError（2026-12-04 审计 F-04）。
+    2026-12-11 Bug 2 修复：不再把多余列静默拼进最后一列——任何字段数 != 表头列数的行均拒收并记录
+    精确文件名与 1-based 行号；错位超过阈值（全部错位，或 >= abort_min_rows 且比例 > abort_ratio，
+    或 strict_abort=True）时抛 SchemaMismatchError 拒绝整次加载。"""
     text = _read_text(path)
     reader = csv.reader(io.StringIO(text))
-    rows = list(reader)
-    if not rows:
+    try:
+        columns = next(reader)
+    except StopIteration:
         return [], []
-    columns = rows[0]
     dup = sorted({c for c in columns if columns.count(c) > 1})
     if dup:
         raise ValueError(f'表头有重复的列名：{"、".join(dup)}（{os.path.basename(path)}）')
+    fname = os.path.basename(path)
+    tname = table_name or os.path.splitext(fname)[0]
+    expected = len(columns)
     out = []
-    for line in rows[1:]:
+    local_rejects = []
+    while True:
+        start_line = reader.line_num + 1
+        try:
+            line = next(reader)
+        except StopIteration:
+            break
         if not any(cell.strip() for cell in line):
             continue
-        row = {}
-        for i, col in enumerate(columns):
-            row[col] = line[i] if i < len(line) else ''
-        # 行内多出的列（列数比表头多）拼进最后一列，保证无损往返
-        if len(line) > len(columns):
-            row[columns[-1]] = row.get(columns[-1], '') + ',' + ','.join(line[len(columns):])
+        if len(line) != expected:
+            rec = {
+                'stage': 'csv_read',
+                'file': fname,
+                'table': tname,
+                'line': start_line,
+                'rowId': (line[0].strip() if line else ''),
+                'field': '<列数错位>',
+                'reason': f'字段数与表头不一致（表头 {expected} 列，本行 {len(line)} 列）',
+                'value': f'{len(line)} 列',
+                'preview': ','.join(line[:6])[:160],
+            }
+            local_rejects.append(rec)
+            if rejects is not None:
+                rejects.append(rec)
+            continue
+        row = {col: line[i] for i, col in enumerate(columns)}
         out.append(row)
+        if line_nos is not None:
+            line_nos.append(start_line)
+    total_non_empty = len(out) + len(local_rejects)
+    if local_rejects:
+        ratio = len(local_rejects) / max(1, total_non_empty)
+        too_many = (
+            strict_abort
+            or (total_non_empty > 0 and len(local_rejects) == total_non_empty)
+            or (len(local_rejects) >= abort_min_rows and ratio > abort_ratio)
+        )
+        if too_many:
+            sample_locs = '、'.join(f'第 {r["line"]} 行' for r in local_rejects[:5])
+            raise SchemaMismatchError(
+                f'{fname} 存在 {len(local_rejects)}/{total_non_empty} 行字段数与表头({expected}列)不一致（占比 {ratio * 100:.2f}%），拒绝整次加载。示例位置：{sample_locs}',
+                file=fname,
+                table=tname,
+                rejected_count=len(local_rejects),
+                total_rows=total_non_empty,
+                samples=local_rejects[:10],
+            )
     return columns, out
 
 
@@ -656,22 +770,30 @@ def table_path(data_dir, table):
     return os.path.join(data_dir, 'tables', f'{table}.csv')
 
 
-def load_table(data_dir, table):
+def load_table(data_dir, table, *, rejects=None, line_nos=None, strict_abort=False):
     """读系统表 → (schema 列, rows)：表头别名改成现名、缺的 schema 列补空（旧格式文件 / 旧备份照常读，
-    下一次 save_table 写成新表头）。"""
+    下一次 save_table 写成新表头）。支持传入 rejects / line_nos 收集列数错位与原始行号。"""
     path = table_path(data_dir, table)
     if not os.path.exists(path):
         return [], []
-    columns, rows = read_table(path)
+    raw_line_nos = [] if line_nos is not None else None
+    columns, rows = read_table(
+        path,
+        rejects=rejects,
+        table_name=table,
+        line_nos=raw_line_nos,
+        strict_abort=strict_abort,
+    )
     schema = list(schema_of(table)['columns'])
     if table == '对比品牌配置' and '品牌顺序' in columns and '品牌' not in columns:
         rows = expand_legacy_brand_order_rows(rows)
+        raw_line_nos = None
     rename = {old: new for new, olds in COLUMN_ALIASES.items() for old in olds}
     for new, olds in TABLE_COLUMN_ALIASES.get(table, {}).items():
         for old in olds:
             rename[old] = new
     fixed = []
-    for row in rows:
+    for idx_r, row in enumerate(rows):
         r = {c: '' for c in schema}
         for k, v in row.items():
             mapped = rename.get(k, k)
@@ -691,6 +813,8 @@ def load_table(data_dir, table):
             if r.get('链接') and not (r.get('链接来源') or '').strip():
                 r['链接来源'] = LINK_SOURCE_MANUAL
         fixed.append(r)
+        if line_nos is not None:
+            line_nos.append(raw_line_nos[idx_r] if raw_line_nos is not None and idx_r < len(raw_line_nos) else idx_r + 2)
     return schema, fixed
 
 
