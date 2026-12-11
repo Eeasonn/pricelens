@@ -90,6 +90,7 @@ export function resetAggregateCaches(): void {
   quarterByWeek = new Map<string, string>(dimTime.map((w) => [w.week_id, w.quarter_id]));
   channelById = new Map<string, DimChannel>(dimChannel.map((c) => [c.channel_id, c]));
   factIdx = null;
+  pricedSkuCache = new Map();
   mostPricesCache = null;
   sellersCache = null;
   platformSellersCache = null;
@@ -1046,8 +1047,38 @@ export function buildSeries(q: SeriesQuery): Series[] {
   return out;
 }
 
+let pricedSkuCache = new Map<string, Set<string> | null>();
+
+/** 某国某平台口径下实际至少有 1 个合法有效正价点的 SKU 集合（缓存随数据包重置）。
+ *  若该国在事实表完全无任何记录（如纯维表合成单测），返回 null 表示不做事实层剪枝。 */
+export function pricedSkuSetForScope(countryCode: string, platform: PlatformQuery | null = null): Set<string> | null {
+  const bySku = factIndex().get(countryCode);
+  if (!bySku || bySku.size === 0) return null;
+  const channels = effectiveChannelIds(countryCode, platform);
+  const seller = sellerOfQuery(platform);
+  const key = `${countryCode}|${[...channels].sort().join(',')}|${seller ?? ''}`;
+  if (pricedSkuCache.has(key)) return pricedSkuCache.get(key) ?? null;
+  const chSet = new Set(channels);
+  const priced = new Set<string>();
+  for (const [skuId, byWeek] of bySku) {
+    let hit = false;
+    for (const rows of byWeek.values()) {
+      const ok = minPriceOfRows(rows, (row) =>
+        chSet.has(row.channel_id) && (seller == null || row.seller === seller) ? displayPriceOf(row, 'usd') : null,
+      );
+      if (ok) {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) priced.add(skuId);
+  }
+  pricedSkuCache.set(key, priced);
+  return priced;
+}
+
 /**
- * 某型号+配置下"最新折后价最低的颜色" sku_id（默认平台口径，缺省国家 = 当前分析国）。
+ * 某型号+配置下"最新折后价最低的颜色" sku_id（默认平台口径，缺省国家 = 当前分析国；可传 platform）。
  * 从最新周向前回溯，第一个"至少一个渠道行有价"的周内取最低者（同价取 sku_id 字典序最小）。
  * 币种默认 usd = 看板/预警/总览的默认显示币种——代表色应在用户看到的币种下最便宜
  * （行内汇率同一周可不同，本币排序在 USD 视图下可能标错最便宜色）。
@@ -1057,17 +1088,21 @@ export function lowestPriceColorSku(
   romram: string,
   countryCode: string = getCurrentCountry(),
   currency: CurrencyMode = 'usd',
+  platform: PlatformQuery | null = null,
 ): string | null {
   const rows = dimProduct.filter((p) => p.sku_id.startsWith(modelId + '__') && normRom(p.romram) === normRom(romram));
   if (rows.length === 0) return null;
-  const channels = new Set(effectiveChannelIds(countryCode, null, modelId));
+  const channels = new Set(effectiveChannelIds(countryCode, platform, modelId));
+  const seller = sellerOfQuery(platform);
   const preferCheaperThenSku = (c: { row: FactPriceWeekly; price: number }, b: { row: FactPriceWeekly; price: number }): boolean =>
     c.price < b.price || (c.price === b.price && c.row.sku_id < b.row.sku_id);
   for (let i = timeRows.length - 1; i >= 0; i--) {
     const wid = timeRows[i].week_id;
     const weekRows: FactPriceWeekly[] = [];
     for (const r of rows) {
-      for (const row of factRows(countryCode, r.sku_id, wid)) if (channels.has(row.channel_id)) weekRows.push(row);
+      for (const row of factRows(countryCode, r.sku_id, wid)) {
+        if (channels.has(row.channel_id) && (seller == null || row.seller === seller)) weekRows.push(row);
+      }
     }
     const hit = minPriceOfRows(weekRows, (row) => displayPriceOf(row, currency), preferCheaperThenSku);
     if (hit) return hit.row.sku_id;
@@ -1078,9 +1113,9 @@ export function lowestPriceColorSku(
 /**
  * 某型号+配置下「有价周数最多」的颜色 SKU（2026-12-01 Eason 定次级配置默认规则：
  * 「每个产品都默认选中数最多的那个选项」——网络制式 / 材质这类次级配置只取一个版本，
- * 不平均、不逐周取最低）。口径：该国默认平台池（effectiveChannelIds 自动口径）内，
- * 每个颜色 SKU 至少有一条有价行的周数；默认池内全无价 = null（与 lowestPriceColorSku 同语义，
- * 调用方据此判定「该配置在此国无价」）。
+ * 不平均、不逐周取最低）。口径：该国生效平台池（effectiveChannelIds，缺省 = 默认平台）内，
+ * 每个颜色 SKU 至少有一条有价行的周数；平台池内全无价 = null（与 lowestPriceColorSku 同语义，
+ * 调用方据此判定「该配置在此国此平台无价」）。
  * 并列 → 价格行数多者 → 最新有价周最低价（lowestPriceColorSku，原默认规则）→ sku_id 字典序。
  * 通用规则：只看数据量，不按型号 / 品牌 / 国家分支。
  */
@@ -1088,17 +1123,21 @@ export function mostDataColorSku(
   modelId: string,
   romram: string,
   countryCode: string = getCurrentCountry(),
+  platform: PlatformQuery | null = null,
 ): string | null {
   const rows = dimProduct.filter((p) => p.sku_id.startsWith(modelId + '__') && normRom(p.romram) === normRom(romram));
   if (rows.length === 0) return null;
-  const channels = new Set(effectiveChannelIds(countryCode, null, modelId));
-  // 每个颜色 SKU：默认池内至少一条有价行的周数 + 价格行数
+  const channels = new Set(effectiveChannelIds(countryCode, platform, modelId));
+  const seller = sellerOfQuery(platform);
+  // 每个颜色 SKU：当前平台池内至少一条有价行的周数 + 价格行数
   const stats = new Map<string, { weeks: number; points: number }>();
   for (const r of rows) {
     let weeks = 0;
     let points = 0;
     for (const w of timeRows) {
-      const weekRows = factRows(countryCode, r.sku_id, w.week_id).filter((row) => channels.has(row.channel_id));
+      const weekRows = factRows(countryCode, r.sku_id, w.week_id).filter(
+        (row) => channels.has(row.channel_id) && (seller == null || row.seller === seller),
+      );
       if (!minPriceOfRows(weekRows, (row) => displayPriceOf(row, 'usd'))) continue;
       let priced = 0;
       for (const row of weekRows) {
@@ -1111,10 +1150,10 @@ export function mostDataColorSku(
     }
     stats.set(r.sku_id, { weeks, points });
   }
-  // 默认池内全无价 = null（与 lowestPriceColorSku 同语义：调用方据此判定「该配置在此国无价」）
+  // 平台池内全无价 = null（与 lowestPriceColorSku 同语义：调用方据此判定「该配置在此国无价」）
   const priced = rows.filter((r) => (stats.get(r.sku_id)?.weeks ?? 0) > 0);
   if (!priced.length) return null;
-  const low = lowestPriceColorSku(modelId, romram, countryCode);
+  const low = lowestPriceColorSku(modelId, romram, countryCode, 'usd', platform);
   const better = (a: string, b: string): boolean => {
     const sa = stats.get(a)!;
     const sb = stats.get(b)!;
@@ -1130,7 +1169,7 @@ export function mostDataColorSku(
 }
 
 /** 配置（型号 × romram）的代表颜色 SKU——全站唯一的「这个配置默认看哪个颜色」：
- *  默认平台池内有价周数最多的颜色，全无价退到最新有价周最低价色。
+ *  生效平台池内有价周数最多的颜色，全无价退到最新有价周最低价色。
  *  2026-12-04 审计修复 E-07：此前总览矩阵 / 上一代带出 / 国家总览跳看板用「最新周最低价」，默认卡 /
  *  链接用「有价周数最多」，同一配置两套规则（真实数据 4,850 组里 36 组选出不同版本：总览行的价与
  *  点进走势图后最新一点对不上）。现在默认卡、链接、总览、上一代、国家总览都走这里。 */
@@ -1138,8 +1177,9 @@ export function representativeColorSku(
   modelId: string,
   romram: string,
   countryCode: string = getCurrentCountry(),
+  platform: PlatformQuery | null = null,
 ): string | null {
-  return mostDataColorSku(modelId, romram, countryCode) ?? lowestPriceColorSku(modelId, romram, countryCode);
+  return mostDataColorSku(modelId, romram, countryCode, platform) ?? lowestPriceColorSku(modelId, romram, countryCode, 'usd', platform);
 }
 
 /**

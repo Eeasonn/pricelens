@@ -6,8 +6,8 @@
 // next_model_id 及 aggregate 的 modelId 同一 id 空间（已对真实产物核验）
 // ============================================================
 import { dimProduct, factPriceWeekly } from '../../data';
-import type { DimProduct, Industry } from '../../dataModel/types';
-import { effectiveChannelIds, minPriceOfRows, mostDataColorSku, tierOf, tierOrderOf } from '../../dataModel/aggregate';
+import type { DimProduct, Industry, PlatformQuery } from '../../dataModel/types';
+import { effectiveChannelIds, minPriceOfRows, mostDataColorSku, pricedSkuSetForScope, sellerOfQuery, tierOf, tierOrderOf } from '../../dataModel/aggregate';
 import { productDisplayName } from '../../dataModel/displayName';
 import { brandOrderFor, brandRankOf } from '../../dataModel/brandOrder';
 import { getCurrentCountry } from '../../state/currentScope';
@@ -67,7 +67,7 @@ export function resetProductTreeCaches(): void {
   ownBrandCache = null;
   modelBrandCache = null;
   modelNameCache = null;
-  latestCache = null;
+  latestCache = new Map();
 }
 if (typeof window !== 'undefined') {
   window.addEventListener(CONFIG_CHANGED_EVENT, resetProductTreeCaches);
@@ -210,31 +210,32 @@ export function sortModelNodes(models: ModelNode[], mode: ModelSortMode, currenc
 
 // ---- 最新折后价索引（懒构建一次；数据静态于模块装载） ----
 
-let latestCache: { cc: string; values: Map<string, { local: number | null; usd: number | null }> } | null = null;
+let latestCache: Map<string, Map<string, { local: number | null; usd: number | null }>> = new Map();
 
 /** 配置变更（默认店铺覆盖保存/清除、对标矩阵更新）后由 FiltersContext 的
  *  CONFIG_CHANGED_EVENT 处理器调用：现价索引按默认店铺口径取数，覆盖变化须重建，
  *  否则选择产品树的行尾现价与图上折线两处数字不同步 */
 export function invalidateLatestPriceCache(): void {
-  latestCache = null;
+  latestCache = new Map();
 }
 
-/** 当前国家默认电渠口径下各 SKU 最新有值周的最低折后价（本币/USD）；
+/** 当前国家生效电渠口径下各 SKU 最新有值周的最低折后价（本币/USD）；
  *  与 aggregate.minPriceOfRows 同规则（采信优先 → 非套装优先 → 5% 低价守卫） */
-function latestPrices(cc: string = getCurrentCountry()): Map<string, { local: number | null; usd: number | null }> {
-  if (latestCache?.cc === cc) return latestCache.values;
+function latestPrices(
+  cc: string = getCurrentCountry(),
+  platform: PlatformQuery | null = null,
+): Map<string, { local: number | null; usd: number | null }> {
+  const chList = effectiveChannelIds(cc, platform);
+  const seller = sellerOfQuery(platform);
+  const cacheKey = `${cc}|${[...chList].sort().join(',')}|${seller ?? ''}`;
+  const cached = latestCache.get(cacheKey);
+  if (cached) return cached;
   const bySkuWeek = new Map<string, Map<string, (typeof factPriceWeekly)[number][]>>();
-  const modelBySku = new Map(dimProduct.map((p) => [p.sku_id, p.model_id]));
-  const channelsByModel = new Map<string, Set<string>>();
+  const channels = new Set(chList);
   for (const row of factPriceWeekly) {
     if (row.country_code !== cc || row.price_local == null || row.price_local <= 0) continue;
-    const modelId = modelBySku.get(row.sku_id);
-    let channels = modelId ? channelsByModel.get(modelId) : undefined;
-    if (!channels) {
-      channels = new Set(effectiveChannelIds(cc, null, modelId));
-      if (modelId) channelsByModel.set(modelId, channels);
-    }
     if (!channels.has(row.channel_id)) continue;
+    if (seller != null && row.seller !== seller) continue;
     let weeks = bySkuWeek.get(row.sku_id);
     if (!weeks) {
       weeks = new Map();
@@ -258,7 +259,7 @@ function latestPrices(cc: string = getCurrentCountry()): Map<string, { local: nu
       }
     }
   }
-  latestCache = { cc, values };
+  latestCache.set(cacheKey, values);
   return values;
 }
 
@@ -268,8 +269,9 @@ function buildRomramNode(
   modelName: string,
   romram: string,
   countryCode: string = getCurrentCountry(),
+  platform: PlatformQuery | null = null,
 ): RomramNode {
-  const lp = latestPrices(countryCode);
+  const lp = latestPrices(countryCode, platform);
   const hasRealSecondary = skus.some((s) => s.color !== '—');
   const hasBlankSecondary = skus.some((s) => s.color === '—');
   const mixedSecondary = hasRealSecondary && hasBlankSecondary;
@@ -303,13 +305,17 @@ function groupBy<T>(rows: T[], keyOf: (row: T) => string): Map<string, T[]> {
   return m;
 }
 
-function groupModels(skus: DimProduct[], countryCode: string = getCurrentCountry()): ModelNode[] {
+function groupModels(
+  skus: DimProduct[],
+  countryCode: string = getCurrentCountry(),
+  platform: PlatformQuery | null = null,
+): ModelNode[] {
   // 分组键仍是 model_name（配置行归并）；节点显示名 = 传播名 ‖ 型号（Eason 2026-12-02）
   return [...groupBy(skus, (s) => s.model_name).entries()].map(([model, modelSkus]) => {
     const modelId = modelIdOf(modelSkus[0]);
     const shown = productDisplayName(modelSkus[0]);
     const romrams = [...groupBy(modelSkus, (s) => s.romram).entries()]
-      .map(([rom, romSkus]) => buildRomramNode(romSkus, modelId, shown, rom, countryCode))
+      .map(([rom, romSkus]) => buildRomramNode(romSkus, modelId, shown, rom, countryCode, platform))
       .sort((a, b) => compareRomram(a.romram, b.romram));
     const head = modelSkus[0];
     return {
@@ -369,8 +375,12 @@ export function findSelection(list: ProductSelection[], node: RomramNode): Produ
  * 显式传入查询国家——它是「快搜与树同一口径」的唯一来源。
  * mostDataColorSku 无结果时回退本地按最新折后价取最低；再退化取首个颜色。
  */
-export function defaultColorSkuIds(node: RomramNode, countryCode?: string): string[] {
-  const viaAggregate = mostDataColorSku(node.modelId, node.romram, countryCode);
+export function defaultColorSkuIds(
+  node: RomramNode,
+  countryCode?: string,
+  platform: PlatformQuery | null = null,
+): string[] {
+  const viaAggregate = mostDataColorSku(node.modelId, node.romram, countryCode, platform);
   if (viaAggregate && node.colors.some((c) => c.skuId === viaAggregate)) return [viaAggregate];
   const pool = node.selectableColors.length ? node.selectableColors : node.colors;
   if (!pool.length) return [];
@@ -487,15 +497,19 @@ export function selectionLabel(sel: ProductSelection): string {
 export function buildProductTree(
   industry?: Industry,
   countryCode: string = getCurrentCountry(),
+  platform?: PlatformQuery | null,
 ): BrandNode[] {
+  const pricedSkus = platform !== undefined ? pricedSkuSetForScope(countryCode, platform) : null;
   const rows = dimProduct.filter(
-    (p) => productHasDataInCountry(p, countryCode) && (industry == null || p.industry === industry),
+    (p) => productHasDataInCountry(p, countryCode)
+      && (industry == null || p.industry === industry)
+      && (!pricedSkus || pricedSkus.has(p.sku_id)),
   );
   const ob = ownBrand();
   const configuredRank = brandRankOf(competitorOrder(industry, countryCode));
   const brandRank = (b: string): number => (b === ob ? -1 : configuredRank(b));
   const brands = [...groupBy(rows, (p) => p.brand).entries()].map(([brand, skus]) => {
-    const models = groupModels(skus, countryCode);
+    const models = groupModels(skus, countryCode, platform ?? null);
     const seriesMap = new Map<string, SeriesNode>();
     for (const m of models) {
       const seriesTitle = (() => {
@@ -555,10 +569,13 @@ export function searchProductTree(tree: BrandNode[], query: string): BrandNode[]
 export function tiersOfScope(
   industry?: Industry,
   countryCode: string = getCurrentCountry(),
+  platform?: PlatformQuery | null,
 ): string[] {
+  const pricedSkus = platform !== undefined ? pricedSkuSetForScope(countryCode, platform) : null;
   const present = new Set<string>();
   for (const p of dimProduct) {
     if (!productHasDataInCountry(p, countryCode) || (industry != null && p.industry !== industry)) continue;
+    if (pricedSkus && !pricedSkus.has(p.sku_id)) continue;
     present.add(tierOf(p, countryCode));
   }
   const ladder = industry == null ? [] : [...tierOrderOf(industry)].reverse(); // 阶梯序高→低

@@ -10,7 +10,7 @@
 //   都不删；手动增删不再整体退出自动匹配。被用户移除的矩阵项记入 excluded。
 // ============================================================
 import { dimProduct } from '../data';
-import type { DimProduct } from '../dataModel/types';
+import type { DimProduct, PlatformQuery } from '../dataModel/types';
 import type { CompareSource } from './filtersTypes';
 import type { MainProduct, ProductSelection } from './filtersTypes';
 // 类型再导出（2026-11-05）：PriceTrendSearch 等调用方从本模块取 MainProduct，
@@ -19,7 +19,7 @@ export type { MainProduct, ProductSelection };
 import { groupsFromBenchmark } from './benchmark';
 import { getCurrentCountry } from './currentScope';
 import { defaultColorSkuIds, modelIdOf, type RomramNode } from '../components/ProductCascader/tree';
-import { representativeColorSku } from '../dataModel/aggregate';
+import { pricedSkuSetForScope, representativeColorSku } from '../dataModel/aggregate';
 
 /** 空对（main=null）在入口 chip / 浮窗卡标 / 宽表组头的统一叫法；面板头作为图标题另用「对比产品」 */
 export const EMPTY_MAIN_LABEL = '未选主分析产品';
@@ -161,19 +161,31 @@ export function mainsValidFor(
 /** 型号 × 配置的代表 SKU（系列键解析 / 同型号首个合法配置用）= 该配置下有价周数最多的
  *  颜色 SKU（2026-12-01 Eason：次级配置默认选数据最多的那个；与 defaultColorSkuIds 同口径）。
  *  规则本体在 aggregate.representativeColorSku（全站唯一出处，2026-12-04 审计修复 E-07），这里只是转调。 */
-export function representativeSkuOf(modelId: string, romram: string, countryCode: string): string | null {
-  return representativeColorSku(modelId, romram, countryCode);
+export function representativeSkuOf(
+  modelId: string,
+  romram: string,
+  countryCode: string,
+  platform: PlatformQuery | null = null,
+): string | null {
+  return representativeColorSku(modelId, romram, countryCode, platform);
 }
 
 /** 型号在目标国的首个合法配置：配置名升序遍历，取该国「最新有价周最低折后价
  *  颜色」的 SKU（与 computeDataDefaults 默认卡同口径）。型号在该国无任何有价配置 = null。R3（M1a）：URL 链接携带的
  *  配置在目标国不存在（RU 12+512 链接进 ID）时按此落到同型号该国首个合法配置
  *  （ID 16+512GB）。 */
-export function firstLegalSelectionOfModel(modelId: string, countryCode: string): ProductSelection | null {
-  const rows = dimProduct.filter((p) => modelIdOf(p) === modelId && p.countries.includes(countryCode));
+export function firstLegalSelectionOfModel(
+  modelId: string,
+  countryCode: string,
+  platform?: PlatformQuery | null,
+): ProductSelection | null {
+  const pricedSkus = platform !== undefined ? pricedSkuSetForScope(countryCode, platform) : null;
+  const rows = dimProduct.filter(
+    (p) => modelIdOf(p) === modelId && p.countries.includes(countryCode) && (!pricedSkus || pricedSkus.has(p.sku_id)),
+  );
   const romrams = [...new Set(rows.map((p) => p.romram))].sort();
   for (const romram of romrams) {
-    const skuId = representativeSkuOf(modelId, romram, countryCode);
+    const skuId = representativeSkuOf(modelId, romram, countryCode, platform ?? null);
     if (skuId) return { modelId, romram, skuIds: [skuId] };
   }
   return null;
@@ -187,12 +199,20 @@ export function firstLegalSelectionOfModel(modelId: string, countryCode: string)
  *    在该国真实存在 → 配置内换合法 SKU（同色优先，缺失回落最低价色/首行）；
  *  - 配置整体不在目标国但型号仍在 → 同型号该国首个合法配置（颜色尽量沿用
  *    同色名，缺失回落最低价色）；型号整体缺席 = null（调用方回落默认）。 */
-export function remapSelectionForCountry(sel: ProductSelection, countryCode: string, industry: DimProduct['industry']): ProductSelection | null {
+export function remapSelectionForCountry(
+  sel: ProductSelection,
+  countryCode: string,
+  industry: DimProduct['industry'],
+  platform?: PlatformQuery | null,
+): ProductSelection | null {
+  const pricedSkus = platform !== undefined ? pricedSkuSetForScope(countryCode, platform) : null;
+  const hasData = (p: DimProduct): boolean => !pricedSkus || pricedSkus.has(p.sku_id);
   const configRows = dimProduct.filter(
     (p) => p.model_id === sel.modelId
       && p.industry === industry
       && p.countries.includes(countryCode)
-      && norm(p.romram) === norm(sel.romram),
+      && norm(p.romram) === norm(sel.romram)
+      && hasData(p),
   );
   if (configRows.length) {
     if (sel.skuIds.length === 0) return sel;
@@ -209,14 +229,14 @@ export function remapSelectionForCountry(sel: ProductSelection, countryCode: str
       )
       .map((p) => p.sku_id);
     if (matchedColors.length > 0) return { ...sel, skuIds: matchedColors };
-    const skuId = representativeColorSku(sel.modelId, sel.romram, countryCode) ?? configRows[0].sku_id;
+    const skuId = representativeColorSku(sel.modelId, sel.romram, countryCode, platform ?? null) ?? configRows[0].sku_id;
     return { ...sel, skuIds: [skuId] };
   }
   const modelInCountry = dimProduct.some(
-    (p) => p.model_id === sel.modelId && p.industry === industry && p.countries.includes(countryCode),
+    (p) => p.model_id === sel.modelId && p.industry === industry && p.countries.includes(countryCode) && hasData(p),
   );
   if (!modelInCountry) return null;
-  const romram = firstLegalSelectionOfModel(sel.modelId, countryCode)?.romram;
+  const romram = firstLegalSelectionOfModel(sel.modelId, countryCode, platform)?.romram;
   if (romram == null) return null;
   const oldColors = new Set(
     dimProduct.filter((p) => sel.skuIds.includes(p.sku_id) && p.color && p.color !== '—')
@@ -225,11 +245,11 @@ export function remapSelectionForCountry(sel: ProductSelection, countryCode: str
   const matchedColors = dimProduct
     .filter(
       (p) => modelIdOf(p) === sel.modelId && norm(p.romram) === norm(romram)
-        && p.countries.includes(countryCode) && p.color && p.color !== '—' && oldColors.has(p.color.toLowerCase()),
+        && p.countries.includes(countryCode) && hasData(p) && p.color && p.color !== '—' && oldColors.has(p.color.toLowerCase()),
     )
     .map((p) => p.sku_id);
   if (matchedColors.length > 0) return { modelId: sel.modelId, romram, skuIds: matchedColors };
-  const skuId = representativeColorSku(sel.modelId, romram, countryCode);
+  const skuId = representativeColorSku(sel.modelId, romram, countryCode, platform ?? null);
   return skuId ? { modelId: sel.modelId, romram, skuIds: [skuId] } : null;
 }
 
@@ -338,26 +358,44 @@ function remapMainsWith(
 
 /** 显式携带的主分析卡整组合法化（R3 M1a 逐 SKU 过滤 / 同配置内换合法 SKU /
  *  R4 S1 对比区校验剥离，见 remapSelectionForCountry） */
-export function remapMainsForScope(mains: MainProduct[], countryCode: string, industry: DimProduct['industry']): MainProduct[] | null {
-  return remapMainsWith(mains, remapSelectionForCountry, countryCode, industry);
+export function remapMainsForScope(
+  mains: MainProduct[],
+  countryCode: string,
+  industry: DimProduct['industry'],
+  platform?: PlatformQuery | null,
+): MainProduct[] | null {
+  return remapMainsWith(
+    mains,
+    (sel, cc, ind) => remapSelectionForCountry(sel, cc, ind, platform),
+    countryCode,
+    industry,
+  );
 }
 
 /** 主品卡的自动匹配对比区：对标矩阵（主竞品在前）→ 剔除与主品同型号同配置。
  *  2026-11-27 起不截断（原按卡配额 slice 退役）。 */
-export function autoComparesFor(card: MainProduct, countryCode: string = getCurrentCountry()): ProductSelection[] {
+export function autoComparesFor(
+  card: MainProduct,
+  countryCode: string = getCurrentCountry(),
+  platform?: PlatformQuery | null,
+): ProductSelection[] {
   if (!card.main) return [];
   const ownKey = selKey(card.main);
-  return groupsFromBenchmark([card.main], countryCode).filter((c) => selKey(c) !== ownKey);
+  return groupsFromBenchmark([card.main], countryCode, platform).filter((c) => selKey(c) !== ownKey);
 }
 
 /** 「自动匹配竞品」开：对比区 = 矩阵产出 ∪ 用户补充（见 unionCompares），
  *  此后换主品 / 矩阵更新自动跟随，用户补充不丢。仅华为主品卡可开（矩阵只覆盖华为侧）。
  *  2026-11-27：旧卡（无来源登记、自动匹配关）开启时，原对比区整体转为手动补充保留——
  *  不再被矩阵产出整体替换。 */
-export function withAutoOn(card: MainProduct, countryCode: string = getCurrentCountry()): MainProduct {
+export function withAutoOn(
+  card: MainProduct,
+  countryCode: string = getCurrentCountry(),
+  platform?: PlatformQuery | null,
+): MainProduct {
   if (!card.main || !isHuaweiModel(card.main.modelId)) return card;
   const base = card.compareSources ? card : withMeta(card, userCompareSourcesOf(card), card.excluded ?? []);
-  return unionCompares({ ...base, auto: true }, autoComparesFor(card, countryCode));
+  return unionCompares({ ...base, auto: true }, autoComparesFor(card, countryCode, platform));
 }
 
 /** 「自动匹配竞品」关：退出矩阵驱动，当前对比区整体保留并转为用户手动持有
@@ -531,7 +569,7 @@ export function withComparesAdded(card: MainProduct, sels: ProductSelection[], s
  *  「自动匹配竞品」（对比区 = 矩阵产出，仅华为主品生效；此时 firstCompares 不并入）。 */
 export function buildCards(
   sels: ProductSelection[],
-  opts: { firstCompares?: ProductSelection[]; auto?: boolean; countryCode?: string } = {},
+  opts: { firstCompares?: ProductSelection[]; auto?: boolean; countryCode?: string; platform?: PlatformQuery | null } = {},
 ): MainProduct[] {
   const out: MainProduct[] = [];
   const seen = new Set<string>();
@@ -541,7 +579,7 @@ export function buildCards(
     seen.add(key);
     let card: MainProduct = { id: newCardId(), main: sel, compares: [] };
     if (opts.auto && isHuaweiModel(sel.modelId)) {
-      card = withAutoOn(card, opts.countryCode);
+      card = withAutoOn(card, opts.countryCode, opts.platform);
     } else if (out.length === 0 && opts.firstCompares?.length) {
       card = withComparesAdded(card, opts.firstCompares, 'manual');
     }

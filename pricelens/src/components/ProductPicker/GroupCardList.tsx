@@ -775,7 +775,7 @@ export default function GroupCardList({
                     />
                   ))}
                   {item.kind === 'compare' && card && !readOnly && (() => {
-                    const splitGroups = splitCardByBenchmark(card, state.countryCode);
+                    const splitGroups = splitCardByBenchmark(card, state.countryCode, state.platform);
                     if (!splitGroups) return null;
                     const ownCount = item.rows.filter((r) => isHuaweiModel(r.sel.modelId)).length;
                     const ungrouped = splitGroups.find((g) => g.label === '未分组');

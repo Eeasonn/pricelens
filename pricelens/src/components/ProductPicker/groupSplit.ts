@@ -11,6 +11,7 @@
 //   - 仅当拆完能产生 ≥ 2 个组时才返回拆分结果，否则返回 null（不显示拆组按钮）。
 // ============================================================
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
+import type { PlatformQuery } from '../../dataModel/types';
 import { groupsFromBenchmark } from '../../state/benchmark';
 import { isHuaweiModel, newCardId, selKey } from '../../state/mainSelection';
 import { modelNameOf } from '../ProductCascader/tree';
@@ -71,7 +72,11 @@ export function groupDisplayName(card: Pick<MainProduct, 'label' | 'main' | 'com
 
 /** 按官方对标关系把一组产品拆成多个独立产品组。
  *  仅当拆完能产生 ≥ 2 个组时返回新卡片数组，否则返回 null（表示无需拆分）。 */
-export function splitSelectionsByBenchmark(items: readonly ProductSelection[], countryCode: string): MainProduct[] | null {
+export function splitSelectionsByBenchmark(
+  items: readonly ProductSelection[],
+  countryCode: string,
+  platform?: PlatformQuery | null,
+): MainProduct[] | null {
   const seen = new Set<string>();
   const deduped: ProductSelection[] = [];
   for (const s of items) {
@@ -89,7 +94,7 @@ export function splitSelectionsByBenchmark(items: readonly ProductSelection[], c
   const groups: MainProduct[] = [];
 
   for (const own of ownItems) {
-    const bench = groupsFromBenchmark([own], countryCode);
+    const bench = groupsFromBenchmark([own], countryCode, platform);
     const benchKeys = new Set(bench.map(selKey));
     const benchModelIds = new Set(bench.map((b) => b.modelId));
     const matched = compItems.filter((c) => benchKeys.has(selKey(c)) || benchModelIds.has(c.modelId));
@@ -118,6 +123,10 @@ export function splitSelectionsByBenchmark(items: readonly ProductSelection[], c
 
 /** 按官方对标关系把单张卡片拆成多个产品组。
  *  仅当拆完能产生 ≥ 2 个组时返回新卡片数组，否则返回 null（表示无需拆分）。 */
-export function splitCardByBenchmark(card: MainProduct, countryCode: string): MainProduct[] | null {
-  return splitSelectionsByBenchmark(groupItemsOf(card), countryCode);
+export function splitCardByBenchmark(
+  card: MainProduct,
+  countryCode: string,
+  platform?: PlatformQuery | null,
+): MainProduct[] | null {
+  return splitSelectionsByBenchmark(groupItemsOf(card), countryCode, platform);
 }

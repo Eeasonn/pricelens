@@ -6,7 +6,8 @@ import { App as AntdApp } from 'antd';
 import { FiltersProvider, useFilters } from '../../../state/FiltersContext';
 import type { FiltersState, MainProduct, ProductSelection } from '../../../state/filtersTypes';
 import { groupsFromBenchmark } from '../../../state/benchmark';
-import { selKey } from '../../../state/mainSelection';
+import { remapSelectionForCountry, selKey } from '../../../state/mainSelection';
+import { currentPricesByGroup } from '../../../dataModel/tierPrice';
 import { buildProductTree, modelNameOf, ownBrand } from '../../ProductCascader/tree';
 import {
   defaultGroupName,
@@ -280,7 +281,7 @@ describe('产品组耳左侧顶栏：原地改名、按对标拆组、Escape 取
     expect(afterBackfill).toBeGreaterThan(1);
     expect(within(benchRows[0]).getByTestId('tier-row-bench-done').textContent).toBe('对标');
 
-    // 3) 再勾第 2 款我司（自动同步带出其对标）→ 右下角永远常驻「添加产品组」，「按我司对标拆为 2 组」左移一格
+    // 3) 再勾第 2 款我司（自动同步带出其对标）→ 右下角永远常驻「添加产品组」，「按我司对标拆为 2 组」左移一格且自动弹出带 2 张迷你小图的图文说明
     fireEvent.click(within(benchRows[1]).getByRole('checkbox'));
     const splitApplyBtn = await within(dialog).findByTestId('picker-apply-split');
     expect(splitApplyBtn.textContent).toContain('按我司对标拆为 2 组');
@@ -288,6 +289,14 @@ describe('产品组耳左侧顶栏：原地改名、按对标拆组、Escape 取
     expect(addGroupBtn.textContent).toBe('添加产品组');
     // 确认 DOM 顺序：拆组在左、添加产品组常驻最右下角
     expect(splitApplyBtn.compareDocumentPosition(addGroupBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const splitGuide = await within(dialog).findByTestId('ws-split-guide');
+    expect(splitGuide.textContent).toContain('拆出 2 张小图');
+    expect(within(splitGuide).getAllByTestId('ws-split-mini-chart')).toHaveLength(2);
+    expect(within(splitGuide).getByTestId('ws-split-guide-ok').textContent).toContain('知道了');
+    expect(within(splitGuide).getByTestId('ws-split-guide-apply').textContent).toContain('立即拆为 2 组');
+    fireEvent.click(within(splitGuide).getByTestId('ws-split-guide-ok'));
+    await waitFor(() => expect(within(dialog).queryByTestId('ws-split-guide')).toBeNull());
 
     // 4) 点击「按我司对标拆为 2 组」→ 回到产品组列表（不直接关闭、不直接写回看板），撤回条位于列表底栏中间槽
     fireEvent.click(splitApplyBtn);
@@ -304,5 +313,38 @@ describe('产品组耳左侧顶栏：原地改名、按对标拆组、Escape 取
     await waitFor(() => expect(screen.queryByTestId('product-picker-dropdown')).toBeNull());
     expect(latestState!.mains.length).toBe(initialMainsLen + 2);
     expect(screen.queryByTestId('dashboard-split-undo-bar')).toBeNull();
+  });
+
+  it('2026-12-11 按平台剪枝零数据产品/配置：AE 默认平台 SHARAFDG 不加载无数据的 Watch 5 42mm / Apple Watch SERIES 10，切 NOON 后出现', () => {
+    const sharafTree = buildProductTree('wearable', 'AE', null);
+    const sharafModels = sharafTree.flatMap((b) => b.series).flatMap((s) => s.models);
+    const sharafWatch5 = sharafModels.find((m) => m.modelId === 'own-huawei-watch-5');
+    expect(sharafWatch5).toBeTruthy();
+    expect(sharafWatch5!.romrams.map((r) => r.romram)).toEqual(['46mm']);
+    expect(sharafModels.some((m) => m.modelId === 'cmp-apple-watch-series-10')).toBe(false);
+
+    const sharafPrices = currentPricesByGroup('wearable', 'AE', null);
+    expect(sharafPrices.has('own-huawei-watch-5|42mm')).toBe(false);
+    expect(sharafPrices.has('own-huawei-watch-5|46mm')).toBe(true);
+    expect([...sharafPrices.values()].every((entry) => entry.price.usd != null)).toBe(true);
+
+    // 跨平台/历史残留的 42mm 落到 AE SHARAFDG 时自动自愈到有数据的 46mm
+    const healed = remapSelectionForCountry(
+      { modelId: 'own-huawei-watch-5', romram: '42mm', skuIds: [] },
+      'AE',
+      'wearable',
+      null,
+    );
+    expect(healed?.romram).toBe('46mm');
+
+    // 切到 NOON 后，仅在 NOON 有数据的 Watch 5 42mm 与 Apple Watch SERIES 10 正常出现
+    const noonQuery = { platforms: ['NOON'], shopIds: [], seller: null };
+    const noonTree = buildProductTree('wearable', 'AE', noonQuery);
+    const noonModels = noonTree.flatMap((b) => b.series).flatMap((s) => s.models);
+    const noonWatch5 = noonModels.find((m) => m.modelId === 'own-huawei-watch-5');
+    expect(noonWatch5!.romrams.map((r) => r.romram)).toEqual(['42mm', '46mm']);
+    expect(noonModels.some((m) => m.modelId === 'cmp-apple-watch-series-10')).toBe(true);
+    const noonPrices = currentPricesByGroup('wearable', 'AE', noonQuery);
+    expect(noonPrices.has('own-huawei-watch-5|42mm')).toBe(true);
   });
 });

@@ -15,8 +15,8 @@
 // 与分列和 Agent 的档位计算共用同一约定。
 // ============================================================
 import { dimProduct, factPriceWeekly } from '../data';
-import { mostDataColorSku, tierBandsOf } from './aggregate';
-import type { Industry } from './types';
+import { effectiveChannelIds, mostDataColorSku, pricedSkuSetForScope, sellerOfQuery, tierBandsOf } from './aggregate';
+import type { Industry, PlatformQuery } from './types';
 import type { ProductSelection } from '../state/filtersTypes';
 
 const norm = (s: string): string => s.replace(/\s+/g, '');
@@ -139,13 +139,22 @@ export function groupKeyOf(modelId: string, romram: string): string {
  *  组 = dimProduct 中该产业、覆盖该国的 (modelId, romram) 去重集；
  *  SKU 集取 dimProduct 原值（不过滤定价口径——financing 过滤由调用方在展示层收窄）。
  *  不缓存：事实表在数据包置换时原位替换，每次调用现算。 */
-export function currentPricesByGroup(industry: Industry, countryCode: string): Map<string, GroupPriceEntry> {
-  // ① 组键 → SKU 集（同 modelId + romram 归一的全部颜色 SKU 里覆盖该国者）
+export function currentPricesByGroup(
+  industry: Industry,
+  countryCode: string,
+  platform?: PlatformQuery | null,
+): Map<string, GroupPriceEntry> {
+  const filterByPlatform = platform !== undefined;
+  const pricedSkus = filterByPlatform ? pricedSkuSetForScope(countryCode, platform) : null;
+  const channels = filterByPlatform ? new Set(effectiveChannelIds(countryCode, platform)) : null;
+  const seller = filterByPlatform ? sellerOfQuery(platform) : null;
+  // ① 组键 → SKU 集（同 modelId + romram 归一的全部颜色 SKU 里覆盖该国且在当前平台有价者）
   const skuToGroup = new Map<string, string>();
   const groupSkus = new Map<string, string[]>();
   const groupFirst = new Map<string, (typeof dimProduct)[number]>();
   for (const p of dimProduct) {
     if (p.industry !== industry || !p.countries.includes(countryCode)) continue;
+    if (pricedSkus && !pricedSkus.has(p.sku_id)) continue;
     const key = groupKeyOf(p.model_id, p.romram);
     skuToGroup.set(p.sku_id, key);
     if (!groupFirst.has(key)) groupFirst.set(key, p);
@@ -156,7 +165,7 @@ export function currentPricesByGroup(industry: Industry, countryCode: string): M
   // sel.skuIds = 默认版本 = 有价周数最多的颜色（2026-12-01 Eason 次级配置默认规则；与手动勾选 / configsInTier 同口径；无价回退组内首个 SKU）
   const groupSel = new Map<string, ProductSelection>();
   for (const [key, first] of groupFirst) {
-    const def = mostDataColorSku(first.model_id, first.romram, countryCode);
+    const def = mostDataColorSku(first.model_id, first.romram, countryCode, filterByPlatform ? platform : null);
     groupSel.set(key, { modelId: first.model_id, romram: first.romram, skuIds: [def ?? first.sku_id] });
   }
   // ② 一遍扫描：sku → 全部有价点（不按周/期分桶，组内再取最大期）
@@ -176,6 +185,8 @@ export function currentPricesByGroup(industry: Industry, countryCode: string): M
   };
   for (const row of factPriceWeekly) {
     if (row.country_code !== countryCode || row.price_usd == null || row.price_usd <= 0 || !skuToGroup.has(row.sku_id)) continue;
+    if (channels && !channels.has(row.channel_id)) continue;
+    if (seller != null && row.seller !== seller) continue;
     push(row.sku_id, row.week_id, {
       usd: row.price_usd,
       local: row.price_local,
@@ -184,7 +195,7 @@ export function currentPricesByGroup(industry: Industry, countryCode: string): M
       seller: row.seller,
     });
   }
-  // ③ 逐组取最新期 → pickCurrentPrice → 落档
+  // ③ 逐组取最新期 → pickCurrentPrice → 落档（按平台筛选时跳过完全无价组，不让空产品进入选品器）
   const out = new Map<string, GroupPriceEntry>();
   for (const [key, sel] of groupSel) {
     const periods = byGroupPeriod.get(key);
@@ -193,6 +204,7 @@ export function currentPricesByGroup(industry: Industry, countryCode: string): M
       const latest = [...periods.keys()].reduce((a, b) => (b > a ? b : a));
       price = pickCurrentPrice(periods.get(latest) ?? [], latest);
     }
+    if (pricedSkus && price.usd == null) continue;
     out.set(key, { tier: priceBandOf(industry, price.usd), price, sel });
   }
   return out;

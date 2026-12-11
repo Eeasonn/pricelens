@@ -61,29 +61,30 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     // 关闭自动带出对标以验证纯手动勾选 + 底栏悬停预览 + 一键补齐对标
     fireEvent.click(screen.getByTestId('ws-auto-bench'));
     const mainCol = within(board).getAllByTestId('tier-col')[0];
-    const mateX7Row = within(mainCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').includes('Mate X7'))!;
-    expect(mateX7Row).toBeTruthy();
+    // 选当前默认平台（DNS）上有 ≥2 款真实有价对标竞品的我司型号（Pura 90s Pro Max 对标 S26 Ultra + iPhone 17 Pro）
+    const targetRow = within(mainCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').includes('Pura 90s Pro Max'))!;
+    expect(targetRow).toBeTruthy();
 
-    // 1) 点行内简洁「对标」→ 选上产品与全部对标，按钮变为激活态「对标」（无 + / ✓）
-    const bringBtn = within(mateX7Row).getByTestId('tier-row-bring-bench');
+    // 1) 点行内简洁「对标」→ 选上产品与全部当前平台有价对标，按钮变为激活态「对标」（无 + / ✓）
+    const bringBtn = within(targetRow).getByTestId('tier-row-bring-bench');
     expect(bringBtn.textContent).toBe('对标');
     const benchN = Number(bringBtn.getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
     expect(benchN).toBeGreaterThanOrEqual(2);
     fireEvent.click(bringBtn);
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + benchN);
-    const doneBtn = within(mateX7Row).getByTestId('tier-row-bench-done');
+    const doneBtn = within(targetRow).getByTestId('tier-row-bench-done');
     expect(doneBtn.tagName).toBe('BUTTON');
     expect(doneBtn.textContent).toBe('对标');
 
     // 2) 点击行内已选「对标」→ 取消该产品的全部对标（源产品保留选中），按钮切回未选「对标」
     fireEvent.click(doneBtn);
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(1);
-    expect(within(mateX7Row).getByTestId('tier-row-bring-bench').textContent).toBe('对标');
+    expect(within(targetRow).getByTestId('tier-row-bring-bench').textContent).toBe('对标');
 
     // 3) 重新开启底栏「自动带出对标」→ 立即回溯补齐全部对标
     fireEvent.click(screen.getByTestId('ws-auto-bench'));
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + benchN);
-    expect(within(mateX7Row).getByTestId('tier-row-bench-done')).toBeTruthy();
+    expect(within(targetRow).getByTestId('tier-row-bench-done')).toBeTruthy();
   });
 
   it('默认开启「自动带出对标」：勾选华为型号自动静默带出官方对标，无打断弹窗', async () => {
@@ -94,13 +95,13 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     expect(screen.queryByTestId('picker-rec-toggle')).toBeNull();
     expect(screen.getByTestId('ws-auto-bench').getAttribute('aria-checked')).toBe('true');
     const mainCol = within(board).getAllByTestId('tier-col')[0];
-    const mateX7Row = within(mainCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').includes('Mate X7'))!;
-    const expectedBench = Number(within(mateX7Row).getByTestId('tier-row-bring-bench').getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
+    const puraRow = within(mainCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').includes('Pura 90s Pro Max'))!;
+    const expectedBench = Number(within(puraRow).getByTestId('tier-row-bring-bench').getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
     expect(expectedBench).toBeGreaterThanOrEqual(2);
-    fireEvent.click(within(mateX7Row).getByRole('checkbox'));
+    fireEvent.click(within(puraRow).getByRole('checkbox'));
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + expectedBench);
-    expect(within(mateX7Row).getByTestId('tier-row-bench-done').textContent).toBe('对标');
+    expect(within(puraRow).getByTestId('tier-row-bench-done').textContent).toBe('对标');
   });
 
   it('ConfigChip 开启「同步同组规格」后切换主品规格 → 同组竞品同步切换且可撤销', async () => {
@@ -190,13 +191,12 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     fireEvent.click(screen.getAllByTestId('group-card')[0]);
     const board = await screen.findByTestId('tier-board');
 
-    // 41mm 的全部对标已在组内：行内显示可点击的 ✓对标，底栏「全选对标 (2/2)」处于已全选态（aria-pressed=true）
-    // 关闭自动带出对标以验证纯手动勾选 + 底栏悬停预览 + 一键补齐对标
+    // 41mm 在 ES 默认平台 Amazon 上有价的对标竞品（Galaxy Watch 8 40mm）已在组内（零数据的 Watch S4 已剪枝）
     fireEvent.click(screen.getByTestId('ws-auto-bench'));
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     const gt6Row = within(mainCol).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
     expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('对标');
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
+    expect(screen.getAllByTestId('draft-chip')).toHaveLength(2);
 
     // 2026-12-10 多规格多选（已关闭自动带出对标，测试手动换规格后点击行内「对标」原地替换旧规格）
     fireEvent.click(within(gt6Row).getByTestId('tier-board-config-chip'));
@@ -206,17 +206,17 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     fireEvent.click(opt46);
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
     expect(within(gt6Row).getByTestId('tier-board-config-multi-count').textContent).toBe('2');
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(4);
-    fireEvent.click(opt41);
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
+    fireEvent.click(opt41);
+    expect(screen.getAllByTestId('draft-chip')).toHaveLength(2);
 
-    // 点击行内简洁「对标」→ 组内 Galaxy Watch 8 从 40mm 原地替换为 44mm，顶栏仍是 3 枚芯片（不重加同型号）
+    // 点击行内简洁「对标」→ 组内 Galaxy Watch 8 从 40mm 原地替换为 44mm，顶栏仍是 2 枚芯片（不重加同型号）
     const bringBtn = within(gt6Row).getByTestId('tier-row-bring-bench');
     expect(bringBtn.textContent).toBe('对标');
     fireEvent.click(bringBtn);
     await waitFor(() => expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('对标'));
     const chipConfigs = screen.getAllByTestId('draft-chip-config').map((el) => el.textContent);
-    expect([...chipConfigs].sort()).toEqual(['41mm', '44mm', '46mm']);
-    expect(screen.getAllByTestId('draft-chip')).toHaveLength(3);
+    expect([...chipConfigs].sort()).toEqual(['44mm', '46mm']);
+    expect(screen.getAllByTestId('draft-chip')).toHaveLength(2);
   });
 });

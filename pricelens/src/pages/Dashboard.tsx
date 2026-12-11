@@ -27,8 +27,8 @@ export default function Dashboard() {
   const horizontalSlots = !mergeView && ((state.viewMode === 'compare' && state.mains.length >= 2) || columnsMode);
   // 分列视图的列组（columnsOf：选择 = mains 在册选择全集，按品牌分组；品牌序 = 产品树序）
   const brandOrder = useMemo(
-    () => buildProductTree(state.industry, state.countryCode).map((b) => b.key),
-    [state.industry, state.countryCode, configVersion],
+    () => buildProductTree(state.industry, state.countryCode, state.platform).map((b) => b.key),
+    [state.industry, state.countryCode, state.platform, configVersion],
   );
   const columnGroups = useMemo(
     () => (columnsMode ? columnsOf(state.mains, { countryCode: state.countryCode, brandOrder }) : []),

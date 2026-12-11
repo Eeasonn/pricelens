@@ -15,7 +15,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import { Checkbox, Popover, Tooltip } from 'antd';
 import { CheckOutlined, DownOutlined } from '@ant-design/icons';
 import { dimProduct } from '../../data';
-import type { Industry } from '../../dataModel/types';
+import type { Industry, PlatformQuery } from '../../dataModel/types';
 import type { GroupPriceEntry } from '../../dataModel/tierPrice';
 import { tierBandsOf } from '../../dataModel/aggregate';
 import { groupsFromBenchmark, useConfigVersion } from '../../state/benchmark';
@@ -371,7 +371,7 @@ function BrandSwitch({ brand, brands, onChoose, label }: { brand: string; brands
 }
 
 export default function TierBoardView({
-  byGroup, fullTree, draft, countryCode, industry, currency, colBrands, compPage, compPageSeq, query, sort, height,
+  byGroup, fullTree, draft, countryCode, industry, platform, currency, colBrands, compPage, compPageSeq, query, sort, height,
   matrixModelIds, matrixByModelId, matrixSelKeys, onToggleComp, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onSwapConfig, onAssignBrand, onCompPageChange, onClearSearch,
 }: {
   byGroup: ReadonlyMap<string, GroupPriceEntry>;
@@ -379,6 +379,7 @@ export default function TierBoardView({
   draft: Draft;
   countryCode: string;
   industry: Industry;
+  platform?: PlatformQuery | null;
   currency: 'usd' | 'local';
   /** 每一列的品牌（第 1 列默认我司，可在栏头换品牌） */
   colBrands: readonly string[];
@@ -553,7 +554,7 @@ export default function TierBoardView({
     };
     void onSwapConfig;
     const benchSources = row.selectedConfigs.length > 0 ? row.selectedConfigs.map((c) => c.sel) : [displayShown.sel];
-    const rowBench = onBringBenchmarks ? groupsFromBenchmark(benchSources, countryCode) : [];
+    const rowBench = onBringBenchmarks ? groupsFromBenchmark(benchSources, countryCode, platform) : [];
     const missingBench = rowBench.filter((b) => !draftKeys.has(selKey(b)));
     const benchNames = (items: readonly ProductSelection[]): string =>
       items.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、');

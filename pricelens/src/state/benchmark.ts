@@ -8,8 +8,8 @@ import { CONFIG_CHANGED_EVENT } from './lplKeys';
 import { dimBenchmark, dimProduct, prevGenRomramKey, prevGenTargetsFor } from '../data';
 import { productDisplayName } from '../dataModel/displayName';
 import { brandOrderFor, brandRankOf } from '../dataModel/brandOrder';
-import type { DimBenchmark, DimProduct } from '../dataModel/types';
-import { representativeColorSku } from '../dataModel/aggregate';
+import type { DimBenchmark, DimProduct, PlatformQuery } from '../dataModel/types';
+import { pricedSkuSetForScope, representativeColorSku } from '../dataModel/aggregate';
 import type { ProductSelection } from './filtersTypes';
 import { modelIdOf } from '../components/ProductCascader/tree';
 import { getCurrentCountry } from './currentScope';
@@ -68,8 +68,13 @@ export function benchmarkSkuIdsFor(modelId: string, romram: string, countryCode:
 
 /** 我司勾选组 → 对标竞品勾选组（ProductSelection[]，sort 升序，多我司产品按其顺序拼接）。
  *  SKU 不在主数据中时丢弃（防御）。 */
-export function groupsFromBenchmark(own: ProductSelection[], countryCode: string = getCurrentCountry()): ProductSelection[] {
+export function groupsFromBenchmark(
+  own: ProductSelection[],
+  countryCode: string = getCurrentCountry(),
+  platform?: PlatformQuery | null,
+): ProductSelection[] {
   if (!own.length || !dimProduct.length) return [];
+  const pricedSkus = platform !== undefined ? pricedSkuSetForScope(countryCode, platform) : null;
   const bySku = new Map(dimProduct.map((p) => [p.sku_id, p]));
   const out = new Map<string, ProductSelection>();
   for (const sel of own) {
@@ -77,9 +82,15 @@ export function groupsFromBenchmark(own: ProductSelection[], countryCode: string
       const p = bySku.get(skuId);
       if (!p || (p.countries.length > 0 && !p.countries.includes(countryCode))) continue;
       const mid = modelIdOf(p);
+      let effectiveSkuId = skuId;
+      if (pricedSkus && !pricedSkus.has(skuId)) {
+        const rep = representativeColorSku(mid, p.romram, countryCode, platform);
+        if (!rep || !pricedSkus.has(rep)) continue;
+        effectiveSkuId = rep;
+      }
       const key = `${mid}|${p.romram}`;
       const group = out.get(key) ?? { modelId: mid, romram: p.romram, skuIds: [] };
-      if (!group.skuIds.includes(skuId)) group.skuIds.push(skuId);
+      if (!group.skuIds.includes(effectiveSkuId)) group.skuIds.push(effectiveSkuId);
       out.set(key, group);
     }
   }
@@ -92,8 +103,10 @@ export function defaultAutoComparesFor(
   main: ProductSelection,
   countryCode: string = getCurrentCountry(),
   industry?: DimProduct['industry'],
+  platform?: PlatformQuery | null,
 ): ProductSelection[] {
   if (!dimProduct.length) return [];
+  const pricedSkus = platform !== undefined ? pricedSkuSetForScope(countryCode, platform) : null;
   const bySku = new Map(dimProduct.map((p) => [p.sku_id, p]));
   const sampleOwn = main.skuIds.map((id) => bySku.get(id)).find(Boolean)
     ?? dimProduct.find((p) => modelIdOf(p) === main.modelId);
@@ -108,7 +121,8 @@ export function defaultAutoComparesFor(
     if (!p || (p.countries.length > 0 && !p.countries.includes(countryCode))) continue;
     const mid = modelIdOf(p);
     if (`${mid}|${p.romram}` === ownKey) continue;
-    const repSku = representativeColorSku(mid, p.romram, countryCode) ?? skuId;
+    const repSku = representativeColorSku(mid, p.romram, countryCode, platform ?? null) ?? skuId;
+    if (pricedSkus && !pricedSkus.has(repSku)) continue;
     candidates.push({ sel: { modelId: mid, romram: p.romram, skuIds: [repSku] }, brand: p.brand, bmIdx });
     bmIdx += 1;
   }

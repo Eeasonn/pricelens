@@ -30,7 +30,7 @@ import { colorLabelOf, EDITABLE_BORDER, POPOVER_Z } from './pickerBits';
 import { groupsFromBenchmark } from '../../state/benchmark';
 import { primaryRomramOf } from './freeSelection';
 import { selKey } from '../../state/mainSelection';
-import type { Industry } from '../../dataModel/types';
+import type { Industry, PlatformQuery } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
 import type { Draft } from './recommend';
 import { G } from './pickerGeometry';
@@ -112,12 +112,13 @@ export function cascadeFrameOf(tree: readonly BrandNode[], currency: 'usd' | 'lo
 type Path = [string, string, string];
 
 export default function ProductCascade({
-  fullTree, draft, countryCode, industry, currency, query, sort, tier, height, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onClearSearch, frame,
+  fullTree, draft, countryCode, industry, platform, currency, query, sort, tier, height, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onClearSearch, frame,
 }: {
   fullTree: BrandNode[];
   draft: Draft;
   countryCode: string;
   industry: Industry;
+  platform?: PlatformQuery | null;
   currency: 'usd' | 'local';
   query: string;
   sort: ModelSortMode;
@@ -254,7 +255,7 @@ export default function ProductCascade({
     });
     const bringBenchBtnOf = (sourceSel: ProductSelection, labelName: string): ReactNode => {
       if (!onBringBenchmarks) return null;
-      const benchList = groupsFromBenchmark([sourceSel], countryCode);
+      const benchList = groupsFromBenchmark([sourceSel], countryCode, platform);
       if (benchList.length === 0) return null;
       const missingBench = benchList.filter((b) => !picked.has(selKey(b)));
       const benchNames = (items: readonly ProductSelection[]): string =>
@@ -423,9 +424,13 @@ export default function ProductCascade({
 }
 
 /** 档位筛选项（按产品右槽）：只列有产品的档位 */
-export function tierFilterOptions(industry: Industry, countryCode: string): { value: string; label: string }[] {
+export function tierFilterOptions(
+  industry: Industry,
+  countryCode: string,
+  platform?: PlatformQuery | null,
+): { value: string; label: string }[] {
   return [
     { value: '', label: '全部档位' },
-    ...tiersOfScope(industry, countryCode).map((value) => ({ value, label: tierLabelShort(TIER_LABELS[value] ?? value).replace(/^(入门|旗舰)\s*·\s*/, '') })),
+    ...tiersOfScope(industry, countryCode, platform).map((value) => ({ value, label: tierLabelShort(TIER_LABELS[value] ?? value).replace(/^(入门|旗舰)\s*·\s*/, '') })),
   ];
 }

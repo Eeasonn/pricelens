@@ -350,8 +350,8 @@ export function useTreeData() {
   const { state } = useFilters();
   const configVersion = useConfigVersion();
   const fullTree = useMemo(
-    () => buildProductTree(state.industry, state.countryCode),
-    [state.industry, state.countryCode, configVersion],
+    () => buildProductTree(state.industry, state.countryCode, state.platform),
+    [state.industry, state.countryCode, state.platform, configVersion],
   );
   const romramByKey = useMemo(() => {
     const m = new Map<string, RomramNode>();

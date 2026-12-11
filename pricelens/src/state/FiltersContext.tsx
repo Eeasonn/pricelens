@@ -25,7 +25,7 @@ import type {
 import type { Granularity } from '../dataModel/types';
 import { CONFIG_CHANGED_EVENT, LPL } from './lplKeys';
 import { dimDefaultPresentation, dimProduct, dimRegion, dimTime, factPriceWeekly } from '../data';
-import { lowestPriceColorSkuAnyChannel, mostDataColorSku } from '../dataModel/aggregate';
+import { mostDataColorSku } from '../dataModel/aggregate';
 import { normalizePlatformScope, platformQueryEquals } from '../dataModel/platformScope';
 import type { LawfulPlatformScope } from '../dataModel/platformScope';
 import { setCurrentCountry } from './currentScope';
@@ -352,7 +352,7 @@ function computeDataDefaults(countryCode: string, industry: Industry): Partial<F
     if (!p || p.industry !== industry) return null;
     if (p.countries.length > 0 && !p.countries.includes(countryCode)) return null;
     const modelId = modelIdOf(p);
-    if (countryHasFacts && !lowestPriceColorSkuAnyChannel(modelId, p.romram, countryCode)) {
+    if (countryHasFacts && !mostDataColorSku(modelId, p.romram, countryCode, null)) {
       return null;
     }
     return { modelId, romram: p.romram, skuIds: [skuId] };
@@ -402,8 +402,8 @@ function computeDataDefaults(countryCode: string, industry: Industry): Partial<F
         compares.push(cmpSel);
       }
       if (compares.length === 0) {
-        const derived = defaultAutoComparesFor(mainSel, countryCode, industry);
-        const list = derived.length > 0 ? derived : autoComparesFor({ id: '', main: mainSel, compares: [] }, countryCode);
+        const derived = defaultAutoComparesFor(mainSel, countryCode, industry, null);
+        const list = derived.length > 0 ? derived : autoComparesFor({ id: '', main: mainSel, compares: [] }, countryCode, null);
         for (const autoSel of list) {
           const cmpKey = selKey(autoSel);
           if (seenCmp.has(cmpKey)) continue;
@@ -429,7 +429,7 @@ function computeDataDefaults(countryCode: string, industry: Industry): Partial<F
     // 华为主品矩阵未覆盖时对比区为空、开关保持开着随矩阵更新跟随）。
     // 对比区与自动匹配路径同源（autoComparesFor：剔主品自身组、卡配额收口），
     // 不再直接取矩阵行——矩阵含主品自身组时会主品/对比重复占线
-    return { id: newCardId(), main: config, compares: autoComparesFor({ id: '', main: config, compares: [] }), auto: true };
+    return { id: newCardId(), main: config, compares: autoComparesFor({ id: '', main: config, compares: [] }, countryCode, null), auto: true };
   };
   /** 型号的配置名升序逐一试取，第一个在默认口径下有价的配置成卡 */
   const firstPricedCardOf = (modelId: string, pool: (typeof dimProduct)[number][]): MainProduct | null => {
@@ -498,7 +498,7 @@ function applyScopeDefaultsStable(s: FiltersState, force: boolean): FiltersState
   // 空 mains = 用户显式清空（空态），读档/读链接时不回填默认卡；口径切换
   // 走 switchScope 的 force=true 照常重算默认卡。R4-m1：旧选择先尝试同型号
   // 合法化，落得下就保留（RU Mate X6 12+512 → ID 16+512），不再一律默认重算
-  const sanitized = s.mains.length ? remapMainsForScope(s.mains, scope.countryCode, scope.industry) : s.mains;
+  const sanitized = s.mains.length ? remapMainsForScope(s.mains, scope.countryCode, scope.industry, platformScope.platform) : s.mains;
   const mains = sanitized ?? [];
   // 2026-11-29 审计修复 P2-4：数据缺席导致的空选品（mainsEmptiedByData，见 filtersTypes）
   // 不算用户显式清空——读档 / 读链接走到这里时同样按「需要重算默认卡」处理，数据回来
@@ -517,7 +517,7 @@ function applyScopeDefaultsStable(s: FiltersState, force: boolean): FiltersState
     mainsEmptiedByData: needMain && !(defaults.mains?.length),
   };
   if (!needMain && next.pickerMode !== 'free') {
-    next.mains = next.mains.map((c) => (c.auto && c.main ? withAutoOn(c) : c));
+    next.mains = next.mains.map((c) => (c.auto && c.main ? withAutoOn(c, scope.countryCode, platformScope.platform) : c));
   }
   return next;
 }
@@ -651,7 +651,7 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
     }
     // R3 M1a/R5 + R4-S1：显式口径先整组合法化（逐 SKU 过滤/同型号映射）；
     // 合法化后的口径同步目标国快照与跨国主选。
-    const remapped = remapMainsForScope(scopedNext.mains, nextScope.countryCode, nextScope.industry);
+    const remapped = remapMainsForScope(scopedNext.mains, nextScope.countryCode, nextScope.industry, scopedNext.platform);
     if (remapped) {
       const applied = applyScopeDefaultsStable({ ...scopedNext, mains: remapped }, false);
       writeSnapshot(applied.countryCode, applied.industry, applied.mains, false, applied.platform, applied.pickerMode);
@@ -680,7 +680,7 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
     }
     const sourceMains = master?.mains.length ? master.mains : prev.mains;
     if (sourceMains.length > 0) {
-      const remapped = remapMainsForScope(sourceMains, nextScope.countryCode, nextScope.industry);
+      const remapped = remapMainsForScope(sourceMains, nextScope.countryCode, nextScope.industry, scopedNext.platform);
       if (remapped && remapped.length > 0) {
         return applyScopeDefaultsStable({ ...scopedNext, mains: remapped, mainsEmptiedByData: false }, false);
       }
@@ -720,12 +720,12 @@ function scopeFallbackStable(
         // R4-S2：快照还原同样过整组合法化——主品逐 SKU 过滤，手动对比区按目标
         // 口径校验/剥离（型号缺席剔除、配置漂移同型号映射）、selKey 去重、对比区
         // 不按条数截断；auto 标记与合法手动搭配保留
-        const restored = remapMainsForScope(mains, applied.countryCode, applied.industry);
+        const restored = remapMainsForScope(mains, applied.countryCode, applied.industry, applied.platform);
         if (restored) {
           return {
             ...applied,
             pickerMode: snapMode,
-            mains: snapMode === 'free' ? restored : restored.map((c) => (c.auto && c.main ? withAutoOn(c, applied.countryCode) : c)),
+            mains: snapMode === 'free' ? restored : restored.map((c) => (c.auto && c.main ? withAutoOn(c, applied.countryCode, applied.platform) : c)),
             mainsEmptiedByData: false,
           };
         }
@@ -737,7 +737,7 @@ function scopeFallbackStable(
   // R4-m1 (2)：无合法快照时，旧选择同型号映射目标国首个合法配置
   // （RU Mate X6 12+512 → ID 16+512）。显式缺型号的回落不走这条路
   if (!explicitAbsent && next.mains.length) {
-    const remapped = remapMainsForScope(next.mains, next.countryCode, next.industry);
+    const remapped = remapMainsForScope(next.mains, next.countryCode, next.industry, next.platform);
     if (remapped) return applyScopeDefaultsStable({ ...next, mains: remapped }, false);
   }
   // (3) 同型号也无 → 目标国默认重算

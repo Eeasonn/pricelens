@@ -93,7 +93,7 @@ describe('自动匹配竞品默认逻辑（2026-11-26 Eason）', () => {
     expect(state().mains[0].auto).toBe(true);
     // 对比区 = 矩阵产出（「开 = 矩阵驱动」），不再是上次会话的手动搭配
     expect(state().mains[0].compares).toEqual(
-      buildCards([NOVA14_RU], { auto: true, countryCode: 'RU' })[0].compares,
+      buildCards([NOVA14_RU], { auto: true, countryCode: 'RU', platform: null })[0].compares,
     );
     expect(state().mains[0].compares.some((c) => c.modelId === IPHONE17_RU.modelId && c.romram === IPHONE17_RU.romram && JSON.stringify(c.skuIds) === JSON.stringify(IPHONE17_RU.skuIds))).toBe(false);
   });
@@ -117,7 +117,7 @@ describe('自动匹配竞品默认逻辑（2026-11-26 Eason）', () => {
     expect(state().mains[0].main?.modelId).toBe('own-huawei-nova-14');
     expect(state().mains[0].auto).toBe(true);
     expect(state().mains[0].compares).toEqual(
-      buildCards([NOVA14_RU], { auto: true, countryCode: 'RU' })[0].compares,
+      buildCards([NOVA14_RU], { auto: true, countryCode: 'RU', platform: null })[0].compares,
     );
   });
 
