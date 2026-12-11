@@ -144,6 +144,7 @@ import PointPanel from './PointPanel';
 import { compareKeysOfGroups, groupSummaryByCardsWithIndex, groupsOfCards, onlyMainState, seriesKeyMatches, seriesKeyOf, type DetailBucket, type LegendGroup, type TableGroup } from './tableModel';
 import { swapWithVisible } from './columnsModel';
 import SplitScrollBar from './SplitScrollBar';
+import { useSettledVisibleTrack } from './useVisibleTrackHeight';
 import { AXIS_SYNC_TOGGLE_MIN_W, PanelToolBtn } from './PanelTools';
 import AxisSyncDock from './AxisSyncDock';
 import LegendTools, { type LegendSection } from './LegendTools';
@@ -151,6 +152,10 @@ import { useCardDragReorder } from './useCardDragReorder';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
 import { groupDisplayName } from '../../components/ProductPicker/groupSplit';
 import ChartToolRow, { CarryGapToggle, RangeSyncToggle } from './ChartToolRow';
+
+/** 分图滚动轨道上下内边距（模块常量，供停留可视高度测量与渲染同源） */
+const SPLIT_SCROLL_PAD_TOP = 11;
+const SPLIT_TRACK_PAD_BOTTOM = 6;
 
 /** 面板头/无障碍文案：优先用户自定义组名（card.label），否则自动派生 */
 const panelLabelOf = (card: MainProduct): string =>
@@ -939,29 +944,35 @@ export default function PriceTrend(props: {
   // 拉齐模式下每张卡片不再自带 Y 轴（左移为唯一共享轴列），minSlideWidth 380 保住 1440px 一排 3 卡；
   // 取消拉齐（逐面板自带 Y 轴）沿用 440。
   const splitScrollRef = useRef<HTMLDivElement | null>(null);
+  const [splitTrackEl, setSplitTrackEl] = useState<HTMLDivElement | null>(null);
   const slotNavigation = useSlotNavigation(visOrderedPanels.length, splitScrollRef, { minSlideWidth: yAlign ? 380 : 440 });
+  const setSplitTrackRef = useCallback((el: HTMLDivElement | null) => {
+    setSplitTrackEl(el);
+    slotNavigation.setTrackRef(el);
+  }, [slotNavigation.setTrackRef]);
   const splitColumns = Math.min(slotNavigation.capacity, Math.max(1, visOrderedPanels.length));
-  // 横向滚动静止结算后再重算当前可见面板的共享 Y 轴，避免滚动期间每帧重算/重绘 ECharts
-  const [settledSlotOffset, setSettledSlotOffset] = useState(slotNavigation.offset);
-  const scrollSettleTimerRef = useRef<number | null>(null);
-  const scrollingRef = useRef(false);
-  const slotOffsetRef = useRef(slotNavigation.offset);
-  slotOffsetRef.current = slotNavigation.offset;
-  if (!scrollingRef.current && settledSlotOffset !== slotNavigation.offset) {
-    setSettledSlotOffset(slotNavigation.offset);
-  }
-  useEffect(() => () => {
-    if (scrollSettleTimerRef.current != null) window.clearTimeout(scrollSettleTimerRef.current);
-  }, []);
-  const visibleSlotPanels = useMemo(() => {
-    if (!splitActive || !yAlign) return visOrderedPanels;
-    const start = Math.max(0, Math.min(settledSlotOffset, Math.max(0, visOrderedPanels.length - 1)));
-    const end = Math.min(visOrderedPanels.length, start + Math.max(1, slotNavigation.capacity));
-    const slice = visOrderedPanels.slice(start, end);
-    return slice.length > 0 ? slice : visOrderedPanels;
-  }, [splitActive, yAlign, visOrderedPanels, settledSlotOffset, slotNavigation.capacity]);
-  // 整卡指针拖拽重排 + 邻卡 FLIP 滑移动画
   const visPanelKeys = useMemo(() => visOrderedPanels.map((p) => p.key), [visOrderedPanels]);
+  const {
+    visibleKeys: visibleSplitKeys,
+    trackHeight: splitTrackHeight,
+    onTrackScroll: onSplitTrackScroll,
+  } = useSettledVisibleTrack({
+    trackEl: splitActive ? splitTrackEl : null,
+    allKeys: splitActive ? visPanelKeys : [],
+    navOffset: slotNavigation.offset,
+    capacity: splitColumns,
+    padTop: SPLIT_SCROLL_PAD_TOP,
+    padBottom: SPLIT_TRACK_PAD_BOTTOM,
+    onNavScroll: slotNavigation.onScroll,
+  });
+  const visibleSlotPanels = useMemo(() => {
+    if (!splitActive) return visOrderedPanels;
+    const visSet = new Set(visibleSplitKeys);
+    const slice = visOrderedPanels.filter((p) => visSet.has(p.key));
+    return slice.length > 0 ? slice : visOrderedPanels;
+  }, [splitActive, visOrderedPanels, visibleSplitKeys]);
+  const visibleSlotKeySig = useMemo(() => visibleSlotPanels.map((p) => p.key).join(','), [visibleSlotPanels]);
+  // 整卡指针拖拽重排 + 邻卡 FLIP 滑移动画
   const cardDrag = useCardDragReorder({
     keys: visPanelKeys,
     onReorder: movePanelTo,
@@ -996,16 +1007,6 @@ export default function PriceTrend(props: {
     }
     return maxStep;
   }, [visOrderedPanels, splitGeomByKey]);
-  const onSlotScroll = slotNavigation.onScroll;
-  const onSplitTrackScroll = useCallback(() => {
-    scrollingRef.current = true;
-    onSlotScroll();
-    if (scrollSettleTimerRef.current != null) window.clearTimeout(scrollSettleTimerRef.current);
-    scrollSettleTimerRef.current = window.setTimeout(() => {
-      scrollingRef.current = false;
-      setSettledSlotOffset(slotOffsetRef.current);
-    }, 120);
-  }, [onSlotScroll]);
   // 拉齐分图的跨面板横向价格参考线（同一像素 = 同一价格）
   const [splitHoverY, setSplitHoverY] = useState<number | null>(null);
   const togglePanelHidden = (key: string): void => {
@@ -1533,7 +1534,7 @@ export default function PriceTrend(props: {
     // 隐藏/恢复面板立即解冻重适配，不再复用上一模式的冻结步长（串档根因）
     splitActive,
     yAlign,
-    yAlign ? visibleSlotPanels.map((p) => p.key).join(',') : '',
+    splitActive ? visibleSlotKeySig : '',
     [...hiddenPanels].sort().join(','),
   ]);
   const yBaseRef = useRef<{ key: string; intervalUsd: number } | null>(null);
@@ -1678,28 +1679,33 @@ export default function PriceTrend(props: {
     [splitActive, yAlign, activePanel, panelLimitOf, yLimitLive],
   );
   const splitScalePrevRef = useRef<Record<string, YScale>>({});
+  const splitPrevVisibleSigRef = useRef<string | null>(null);
   const splitBaseRef = useRef<{ key: string; intervalUsd: Record<string, number> } | null>(null);
   const frozenPanelPlansRef = useRef<Record<string, { scale: YScale; volH: number }> | null>(null);
   const panelScalePlans = useMemo(() => {
     const m: Record<string, { scale: YScale; volH: number }> = {};
     if (!splitActive) return m;
     if (adjusting && frozenPanelPlansRef.current) return frozenPanelPlansRef.current;
+    const sameVisiblePage = splitPrevVisibleSigRef.current === visibleSlotKeySig;
     if (yAlign) {
       const unionSeries = visibleSlotPanels.flatMap((p) => p.vis);
       const fallbackSeries = unionSeries.length > 0 ? unionSeries : visOrderedPanels.flatMap((p) => p.vis);
+      const seriesGroups = unionSeries.length > 0 ? visibleSlotPanels.map((p) => p.vis) : visOrderedPanels.map((p) => p.vis);
       if (fallbackSeries.length === 0) return m;
       const ALIGN_KEY = '__aligned__';
       const frozen =
         splitBaseRef.current && splitBaseRef.current.key === yAdaptKey && splitBaseRef.current.intervalUsd[ALIGN_KEY] != null
           ? { intervalUsd: splitBaseRef.current.intervalUsd[ALIGN_KEY] }
           : undefined;
+      const alignedPrev = sameVisiblePage ? splitScalePrevRef.current[ALIGN_KEY] : undefined;
       let scale = computeYAxis({
         series: fallbackSeries,
+        seriesGroups,
         priceTypes: state.priceTypes,
         sliderScale,
         allowBreak: yCompress,
         perUsd: perUsdOf(state.currency),
-        prev: splitScalePrevRef.current[ALIGN_KEY],
+        prev: alignedPrev,
         freeze: frozen,
         yMin: yLimitLive.min,
         yMax: yLimitLive.max,
@@ -1715,11 +1721,12 @@ export default function PriceTrend(props: {
           const sEff = Math.min(3, Math.max(0.5, ((targetPlot - breaks) / unit) * sliderScale));
           scale = computeYAxis({
             series: fallbackSeries,
+            seriesGroups,
             priceTypes: state.priceTypes,
             sliderScale: sEff,
             allowBreak: yCompress,
             perUsd: perUsdOf(state.currency),
-            prev: splitScalePrevRef.current[ALIGN_KEY],
+            prev: alignedPrev,
             freeze: frozen,
             yMin: yLimitLive.min,
             yMax: yLimitLive.max,
@@ -1775,15 +1782,20 @@ export default function PriceTrend(props: {
       }
       m[p.key] = { scale, volH };
     }
-    // 一排面板的绘图区等高（时间轴同一水平线）：各自范围不变、步长不变，矮的往上 / 下补整格
-    const targetH = Math.max(0, ...Object.values(m).map((x) => x.scale.plotHeight));
+    // 一排可见面板的绘图区等高（仅按当前停留位置可见面板对齐，不被屏外高面板拉高）
+    const visKeySet = new Set(visibleSlotPanels.map((p) => p.key));
+    const visHeights = Object.entries(m)
+      .filter(([k]) => visKeySet.has(k))
+      .map(([, x]) => x.scale.plotHeight);
+    const targetH = Math.max(0, ...(visHeights.length > 0 ? visHeights : Object.values(m).map((x) => x.scale.plotHeight)));
     for (const k of Object.keys(m)) {
+      if (!visKeySet.has(k)) continue;
       // 用户给这张面板设了上下限的，高度就是它的范围，不补格（补格会越过用户给的限位）
       const limited = panelLimitOf(k);
       if (limited.min == null && limited.max == null) m[k] = { ...m[k], scale: padYScaleToHeight(m[k].scale, targetH) };
     }
     return m;
-  }, [splitActive, yAlign, adjusting, visibleSlotPanels, visOrderedPanels, state.priceTypes, sliderScale, yCompress, state.currency, volumeOn, panelGridTop, yAdaptKey, panelLimitOf, yLimitLive]);
+  }, [splitActive, yAlign, adjusting, visibleSlotPanels, visibleSlotKeySig, visOrderedPanels, state.priceTypes, sliderScale, yCompress, state.currency, volumeOn, panelGridTop, yAdaptKey, panelLimitOf, yLimitLive]);
   // 基线在渲染提交后写入（渲染期写 ref 会被并发渲染污染）；刷选拖动中不更新
   useEffect(() => {
     if (adjusting) return;
@@ -1791,6 +1803,7 @@ export default function PriceTrend(props: {
       frozenPanelPlansRef.current = null;
       splitBaseRef.current = null;
       splitScalePrevRef.current = {};
+      splitPrevVisibleSigRef.current = null;
       return;
     }
     frozenPanelPlansRef.current = panelScalePlans;
@@ -1810,7 +1823,8 @@ export default function PriceTrend(props: {
     }
     splitBaseRef.current = { key: yAdaptKey, intervalUsd };
     splitScalePrevRef.current = prev;
-  }, [splitActive, yAlign, panelScalePlans, adjusting, yAdaptKey]);
+    splitPrevVisibleSigRef.current = visibleSlotKeySig;
+  }, [splitActive, yAlign, panelScalePlans, adjusting, yAdaptKey, visibleSlotKeySig]);
   // 名称带宽预留与「两行降级单行」判定同源（2026-11-18 审计：降级后单行全文
   // 「名称 + 配置」比两行的任一行都宽——带宽仍按两行预留会横向溢出名称带压进
   // 绘图区）。2026-11-19 起判定走共享函数 nameZoneTwoRowDegraded（与
@@ -1849,11 +1863,10 @@ export default function PriceTrend(props: {
   const gridLeft = estGridLeft(state.currency, showYTicks, showTiers, yAxisTickTexts, nameZoneW);
   // 2026-12-11 Eason：产品组与品牌分列卡片名称统一压在左上角圆角缺角边缘（13px 加粗，与现行字号一致）；
   // 滚动容器顶部垫高 SCROLL_PAD_TOP = 11px 容纳标题上探半高，左轴列偏移同步对齐为 SCROLL_PAD_TOP + PANEL_HEAD_H + 1。
-  const SCROLL_PAD_TOP = 11;
+  const SCROLL_PAD_TOP = SPLIT_SCROLL_PAD_TOP;
   const PANEL_HEAD_H = 26;
   const PANEL_PAD_X = 8;
   const SPLIT_TRACK_MARGIN_BELOW = 6;
-  const SPLIT_TRACK_PAD_BOTTOM = 6;
   // 拉齐分图的最左共享 Y 轴列（与品牌分列 ColumnsView 同款）：只显示唯一一根 Y 轴
   const alignedPlan = useMemo(
     () => (splitActive && yAlign ? (Object.values(panelScalePlans)[0] ?? null) : null),
@@ -2182,7 +2195,7 @@ export default function PriceTrend(props: {
                   分图翻页只改范围文字、轨道不滚）。外层这枚 relative 盒给轨道左下角的「轴同步」定位 */}
               <div style={{ position: 'relative' }}>
                 <div
-                  ref={slotNavigation.setTrackRef}
+                  ref={setSplitTrackRef}
                   className="price-trend-split-scroll"
                   role="region"
                   aria-label="分离走势面板，可横向滚动"
@@ -2190,11 +2203,13 @@ export default function PriceTrend(props: {
                   onScroll={onSplitTrackScroll}
                   style={{
                     display: 'flex',
-                    alignItems: 'stretch',
+                    alignItems: 'flex-start',
                     gap: space.md,
                     overflowX: 'auto',
                     overflowY: 'hidden',
                     scrollbarGutter: 'stable',
+                    boxSizing: 'border-box',
+                    height: splitTrackHeight,
                     padding: `${SCROLL_PAD_TOP}px 0 ${SPLIT_TRACK_PAD_BOTTOM}px`,
                   }}
                 >

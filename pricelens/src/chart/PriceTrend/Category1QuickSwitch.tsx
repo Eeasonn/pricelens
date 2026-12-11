@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Popover, Switch, Tooltip } from 'antd';
-import { CheckOutlined, DownOutlined } from '@ant-design/icons';
+import { Popover } from 'antd';
+import { DownOutlined } from '@ant-design/icons';
 import type { Series } from '../../dataModel/types';
 import type { FiltersState, ProductSelection } from '../../state/filtersTypes';
 import { useFilters } from '../../state/FiltersContext';
 import { remapSelection, selKey, withCompares, withMain } from '../../state/mainSelection';
-import { groupNodesByModel, syncGroupSpecs, useSpecSync } from '../../state/specSync';
-import { recordMainsChange } from '../../components/ProductPicker/mainsUndo';
+import { syncGroupSpecs } from '../../state/specSync';
 import { seriesKeyMatches, seriesKeyOf } from './tableModel';
 import { compareRomram, defaultColorSkuIds, modelNameOf, referencePriceOf, type RomramNode } from '../../components/ProductCascader/tree';
 import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
@@ -92,7 +91,6 @@ function selectionForSeries(state: FiltersState, series: Series): ProductSelecti
 
 export default function Category1QuickSwitch({ series, nodes }: { series: Series; nodes: ReadonlyMap<string, RomramNode> }) {
   const { state, actions } = useFilters();
-  const [specSync, setSpecSync] = useSpecSync();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -148,21 +146,16 @@ export default function Category1QuickSwitch({ series, nodes }: { series: Series
       trigger="click"
       placement="bottomLeft"
       zIndex={1500}
-      styles={{ body: { padding: 6, width: 'max-content', minWidth: 136, maxWidth: 260 } }}
+      styles={{ body: { padding: 6, width: 'max-content', minWidth: 108, maxWidth: 260 } }}
       content={(
         <div onMouseDown={(e) => e.stopPropagation()}>
           <div
-            onClick={(e) => e.stopPropagation()}
-            style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '2px 6px 6px', marginBottom: 4, borderBottom: `1px solid ${color.hairline}` }}
+            ref={menuRef}
+            role="menu"
+            aria-label={`切换 ${modelNameOf(target.modelId)} 的规格`}
+            onKeyDown={onKeyDown}
+            style={{ display: 'flex', flexDirection: 'column', gap: 4 }}
           >
-            <Tooltip title="开启后，切换规格时同组其余产品同步最匹配版本（RAM+ROM → ROM → RAM → 最近）" mouseEnterDelay={0.4} zIndex={1550}>
-              <span style={{ fontSize: 11, fontWeight: specSync ? 600 : 400, color: specSync ? selectSoftInk : color.body, whiteSpace: 'nowrap' }}>
-                同步同组规格
-              </span>
-            </Tooltip>
-            <Switch size="small" checked={specSync} onChange={setSpecSync} aria-label="同步同组规格" data-testid="spec-sync-switch" />
-          </div>
-          <div ref={menuRef} role="menu" aria-label={`切换 ${modelNameOf(target.modelId)} 的规格`} onKeyDown={onKeyDown}>
             {options.map((option) => (
               <button
                 key={selKey(option.selection)}
@@ -170,18 +163,13 @@ export default function Category1QuickSwitch({ series, nodes }: { series: Series
                 role="menuitemradio"
                 aria-checked={option.current}
                 disabled={option.disabled}
+                className={option.current || option.disabled ? undefined : 'lpl-pk-ghost'}
                 onClick={(event) => {
                   event.stopPropagation();
                   const node = nodes.get(`${option.selection.modelId}|${option.selection.romram}`);
                   if (!node) return;
                   const next = remapSelection(target, oldNode, node);
-                  const syncCtx = specSync
-                    ? { nodesByModel: groupNodesByModel(nodes.values()), currency: state.currency, countryCode: state.countryCode }
-                    : undefined;
-                  const nextState = applyCategory1Selection(state, target, next, syncCtx);
-                  if (syncCtx && nextState.mains !== state.mains) {
-                    recordMainsChange(`已同步 ${modelNameOf(target.modelId)} 同组规格`, state.mains, nextState.mains, { countryCode: state.countryCode, industry: state.industry });
-                  }
+                  const nextState = applyCategory1Selection(state, target, next);
                   // 原子写入（actions.set 同补丁携带 mains + columns）：分两次写会让
                   // setMains 的基准收口先把「暂时失指」的基准清掉，再写 columns 已来不及
                   actions.set({ mains: nextState.mains, columns: nextState.columns });
@@ -189,14 +177,24 @@ export default function Category1QuickSwitch({ series, nodes }: { series: Series
                   triggerRef.current?.focus();
                 }}
                 style={{
-                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', minHeight: 30,
-                  padding: '4px 8px', border: 'none', borderRadius: radius.control,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'flex-start',
+                  width: '100%',
+                  minHeight: 28,
+                  padding: '4px 10px',
+                  border: `1px solid ${option.current ? selectAccent : color.hairline}`,
+                  borderRadius: radius.control,
                   background: option.current ? selectSoft : color.canvas,
-                  color: option.disabled ? color.mute : option.current ? selectSoftInk : color.body,
-                  font: 'inherit', fontSize: 12, textAlign: 'left', cursor: option.disabled ? 'not-allowed' : 'pointer',
+                  color: option.disabled ? color.mute : option.current ? selectSoftInk : color.ink,
+                  font: 'inherit',
+                  fontSize: 12,
+                  fontWeight: option.current ? 600 : 400,
+                  textAlign: 'left',
+                  cursor: option.disabled ? 'not-allowed' : 'pointer',
+                  boxSizing: 'border-box',
                 }}
               >
-                <span style={{ width: 14, flexShrink: 0, color: selectAccent }}>{option.current ? <CheckOutlined aria-hidden /> : null}</span>
                 <span className="tnum" style={{ flex: 1, whiteSpace: 'nowrap' }}>{option.selection.romram}</span>
               </button>
             ))}

@@ -457,6 +457,10 @@ export function computeYAxis(params: {
    *  只增减格数（Y 轴整体变高/变矮），每格像素高度恒定、线的纵向比例完全不变形；
    *  步长只在产品集/筛选口径变化时由调用方解冻 */
   freeze?: { intervalUsd: number };
+  /** 多张并排分图共用同一共享 Y 轴时传入各面板各自的系列分组（2026-12-11 Eason）：
+   *  段像素需求下限（NAME_PX_PER_SERIES）取「单张图内落入该段的系列数最大值」，
+   *  避免把 3 张并排图的系列数相加导致单图无谓拔高 2~3 倍。 */
+  seriesGroups?: readonly (readonly Series[])[];
 }): YScale {
   const scale = Math.min(Math.max(params.sliderScale, 0.5), 3);
   const end = (partial: Omit<YScale, 'sliderScale'>): YScale => ({ ...partial, sliderScale: scale });
@@ -513,24 +517,31 @@ export function computeYAxis(params: {
   //      不应出现任何断点）。allowBreak=false 时整段跳过——cuts 为空 → 单段连续轴。
   //      （占用区间合并结果 mergedRanges 同时供段像素需求下限使用（第三十二轮））
   const interval0 = niceStep(rawSpanU / TARGET_CELLS);
-  const ranges: { lo: number; hi: number }[] = [];
-  for (const s of params.series) {
-    let lo: number | null = null;
-    let hi: number | null = null;
-    for (const pt of s.points) {
-      const vs = [
-        ...(params.priceTypes.discounted ? [pt.price] : []),
-        ...(params.priceTypes.rrp ? [pt.rrp] : []),
-      ];
-      for (const v of vs) {
-        if (v == null) continue;
-        const vu = v / U; // USD 等值空间
-        lo = lo == null ? vu : Math.min(lo, vu);
-        hi = hi == null ? vu : Math.max(hi, vu);
+  const rangesOf = (list: readonly Series[]): { lo: number; hi: number }[] => {
+    const out: { lo: number; hi: number }[] = [];
+    for (const s of list) {
+      let lo: number | null = null;
+      let hi: number | null = null;
+      for (const pt of s.points) {
+        const vs = [
+          ...(params.priceTypes.discounted ? [pt.price] : []),
+          ...(params.priceTypes.rrp ? [pt.rrp] : []),
+        ];
+        for (const v of vs) {
+          if (v == null) continue;
+          const vu = v / U; // USD 等值空间
+          lo = lo == null ? vu : Math.min(lo, vu);
+          hi = hi == null ? vu : Math.max(hi, vu);
+        }
       }
+      if (lo != null && hi != null) out.push({ lo, hi });
     }
-    if (lo != null && hi != null) ranges.push({ lo, hi });
-  }
+    return out;
+  };
+  const ranges = rangesOf(params.series);
+  const panelRangeGroups = params.seriesGroups && params.seriesGroups.length > 0
+    ? params.seriesGroups.map((grp) => rangesOf(grp))
+    : null;
   ranges.sort((a, b) => a.lo - b.lo);
   const mergedRanges: { lo: number; hi: number }[] = [];
   for (const r of ranges) {
@@ -632,8 +643,18 @@ export function computeYAxis(params: {
   );
   const segFinalH = segDomains.map((d, i) => {
     let n = 0;
-    for (const r of ranges) {
-      if (r.lo <= d.max && r.hi >= d.min) n++;
+    if (panelRangeGroups) {
+      for (const grp of panelRangeGroups) {
+        let gCount = 0;
+        for (const r of grp) {
+          if (r.lo <= d.max && r.hi >= d.min) gCount++;
+        }
+        if (gCount > n) n = gCount;
+      }
+    } else {
+      for (const r of ranges) {
+        if (r.lo <= d.max && r.hi >= d.min) n++;
+      }
     }
     // 2026-11-27：需求按实际系列数计（原钳到 SERIES_PX_CAP = 16），图体随线数适应
     const need = n * Math.max(MIN_PX_PER_SERIES, NAME_PX_PER_SERIES) * scale;

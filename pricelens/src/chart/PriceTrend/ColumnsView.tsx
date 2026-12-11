@@ -57,6 +57,7 @@ import { type YLimitState } from './YLimitInputs';
 import SplitAxisColumn from './SplitAxisColumn';
 import SplitTimeTrack, { normalizePanelWindow, SPLIT_TRACK_H, TRACK_LABELS } from './SplitTimeTrack';
 import SplitScrollBar from './SplitScrollBar';
+import { useSettledVisibleTrack } from './useVisibleTrackHeight';
 import LegendTools, { type LegendSection } from './LegendTools';
 import { AXIS_SYNC_TOGGLE_MIN_W, PanelToolBtn } from './PanelTools';
 import AxisSyncDock from './AxisSyncDock';
@@ -452,39 +453,33 @@ export default function ColumnsView(props: {
     const list = orderedPanels.filter((p) => !hidden.has(p.key));
     return list.length > 0 ? list : orderedPanels.slice(0, 1);
   }, [orderedPanels, hiddenCols]);
-  // 2026-12-10 Eason：按当前同屏可见页自适应共享 Y 轴（与产品组分图同口径），避免屏外高价品牌把当前页拉出大片空白
+  // 2026-12-10 Eason：按当前同屏可见页自适应共享 Y 轴（与产品组分图同口径），避免屏外高价品牌把当前页拉出大片空白；
+  // 2026-12-11 Eason：同时按停留位置可见卡片实测轨道高度，避免屏外更长的底部卡片把当前页底下撑出大片空白。
   const navOpts = useMemo(() => (placement ? { maxCapacity: PLACEMENT_COLUMNS_GRID, minSlideWidth: 192 } : {}), [placement]);
+  const [colTrackEl, setColTrackEl] = useState<HTMLDivElement | null>(null);
   const columnsNavigation = useSlotNavigation(visPanels.length, undefined, navOpts);
   const cols = placement
     ? Math.min(placementGridOf(visPanels.length), columnsNavigation.capacity)
     : Math.min(columnsGridOf(visPanels.length), columnsNavigation.capacity);
-  const [settledSlotOffset, setSettledSlotOffset] = useState(columnsNavigation.offset);
-  const colScrollSettleTimerRef = useRef<number | null>(null);
-  const colScrollingRef = useRef(false);
-  const colSlotOffsetRef = useRef(columnsNavigation.offset);
-  colSlotOffsetRef.current = columnsNavigation.offset;
-  if (!colScrollingRef.current && settledSlotOffset !== columnsNavigation.offset) {
-    setSettledSlotOffset(columnsNavigation.offset);
-  }
-  useEffect(() => () => {
-    if (colScrollSettleTimerRef.current != null) window.clearTimeout(colScrollSettleTimerRef.current);
-  }, []);
-  const onColNavScroll = columnsNavigation.onScroll;
-  const onColumnsTrackScroll = useCallback(() => {
-    colScrollingRef.current = true;
-    onColNavScroll();
-    if (colScrollSettleTimerRef.current != null) window.clearTimeout(colScrollSettleTimerRef.current);
-    colScrollSettleTimerRef.current = window.setTimeout(() => {
-      colScrollingRef.current = false;
-      setSettledSlotOffset(colSlotOffsetRef.current);
-    }, 120);
-  }, [onColNavScroll]);
+  const visColAllKeys = useMemo(() => visPanels.map((p) => p.key), [visPanels]);
+  const {
+    visibleKeys: visibleColKeys,
+    trackHeight: colTrackHeight,
+    onTrackScroll: onColumnsTrackScroll,
+  } = useSettledVisibleTrack({
+    trackEl: colTrackEl,
+    allKeys: visColAllKeys,
+    navOffset: columnsNavigation.offset,
+    capacity: cols,
+    padTop: SCROLL_PAD_TOP,
+    padBottom: 0,
+    onNavScroll: columnsNavigation.onScroll,
+  });
   const visibleSlotPanels = useMemo(() => {
-    const start = Math.max(0, Math.min(settledSlotOffset, Math.max(0, visPanels.length - 1)));
-    const end = Math.min(visPanels.length, start + Math.max(1, cols));
-    const slice = visPanels.slice(start, end);
+    const visSet = new Set(visibleColKeys);
+    const slice = visPanels.filter((p) => visSet.has(p.key));
     return slice.length > 0 ? slice : visPanels;
-  }, [visPanels, settledSlotOffset, cols]);
+  }, [visPanels, visibleColKeys]);
   const visibleSlotKeySig = useMemo(() => visibleSlotPanels.map((p) => p.key).join(','), [visibleSlotPanels]);
   const placementModel = useMemo(() => {
     if (!placement) return null;
@@ -621,30 +616,36 @@ export default function ColumnsView(props: {
   const SHARED_SCALE_KEY = '__shared__';
   const scaleBaseRef = useRef<{ key: string; intervalUsd: number } | null>(null);
   const scalePrevRef = useRef<Record<string, YScale>>({});
+  const colPrevVisibleSigRef = useRef<string | null>(null);
   const scaleFor = useCallback(
-    (series: Series[]): YScale => {
+    (series: Series[], seriesGroups?: readonly (readonly Series[])[]): YScale => {
       if (adjusting && scalePrevRef.current[SHARED_SCALE_KEY]) return scalePrevRef.current[SHARED_SCALE_KEY];
       const frozen = scaleBaseRef.current && scaleBaseRef.current.key === adaptKey ? { intervalUsd: scaleBaseRef.current.intervalUsd } : undefined;
+      const sameVisiblePage = colPrevVisibleSigRef.current === visibleSlotKeySig;
       return computeYAxis({
         series,
+        seriesGroups,
         priceTypes: state.priceTypes,
         sliderScale,
         allowBreak: yCompress,
         perUsd: perUsdOf(state.currency),
-        prev: scalePrevRef.current[SHARED_SCALE_KEY],
+        prev: sameVisiblePage ? scalePrevRef.current[SHARED_SCALE_KEY] : undefined,
         freeze: frozen,
         yMin: colYLimitLive.min, // 共享 Y 轴上下限（齿轮弹层「Y 轴范围」）；null = 该侧自动
         yMax: colYLimitLive.max,
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [adaptKey, state.priceTypes, sliderScale, yCompress, state.currency, adjusting, colYLimitLive],
+    [adaptKey, visibleSlotKeySig, state.priceTypes, sliderScale, yCompress, state.currency, adjusting, colYLimitLive],
   );
   const scales = useMemo(() => {
     const m: Record<string, YScale> = {};
-    // 2026-12-10：仅按当前同屏可见页算共享 Y 轴，无数据时回落全部可见列
+    // 2026-12-10：仅按当前同屏可见页算共享 Y 轴，无数据时回落全部可见列；
+    // 2026-12-11：按单列分组传 seriesGroups，避免把多列系列数相加导致单图无谓拔高
     const pageSeries = visibleSlotPanels.flatMap((p) => p.vis);
-    const union = scaleFor(pageSeries.length > 0 ? pageSeries : visPanels.flatMap((p) => p.vis));
+    const union = pageSeries.length > 0
+      ? scaleFor(pageSeries, visibleSlotPanels.map((p) => p.vis))
+      : scaleFor(visPanels.flatMap((p) => p.vis), visPanels.map((p) => p.vis));
     for (const p of visPanels) m[p.key] = union;
     return m;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -656,8 +657,9 @@ export default function ColumnsView(props: {
     if (!first) return;
     scalePrevRef.current = { [SHARED_SCALE_KEY]: scales[first.key] };
     scaleBaseRef.current = { key: adaptKey, intervalUsd: scales[first.key].intervalUsd };
+    colPrevVisibleSigRef.current = visibleSlotKeySig;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adaptKey, scales, adjusting, visPanels]);
+  }, [adaptKey, visibleSlotKeySig, scales, adjusting, visPanels]);
 
   const yAxisVisible = showYTicks || (state.currency === 'usd' && showTiers);
   const panelGridTop = (yAxisVisible ? Y_AXIS_TOP_BAND : 8) + PANE_HEAD_H;
@@ -900,6 +902,7 @@ export default function ColumnsView(props: {
   const trackAndGridRef = useCallback(
     (el: HTMLDivElement | null) => {
       gridRef.current = el;
+      setColTrackEl(el);
       columnsNavigation.setTrackRef(el);
     },
     [columnsNavigation.setTrackRef],
@@ -1171,11 +1174,15 @@ export default function ColumnsView(props: {
                   className="price-trend-split-scroll"
                   style={{
                     flex: '1 1 0', minWidth: 0, display: 'grid', gap: space.md,
+                    alignItems: 'start',
                     gridAutoFlow: 'column',
+                    gridAutoRows: 'max-content',
                     gridAutoColumns: `calc((100% - ${(cols - 1) * Number(space.md)}px) / ${cols})`,
                     gridTemplateColumns: 'none',
                     overflowX: 'auto',
                     overflowY: 'hidden',
+                    boxSizing: 'border-box',
+                    height: colTrackHeight,
                     paddingTop: SCROLL_PAD_TOP,
                     scrollSnapType: 'x mandatory',
                     overscrollBehaviorX: 'contain',

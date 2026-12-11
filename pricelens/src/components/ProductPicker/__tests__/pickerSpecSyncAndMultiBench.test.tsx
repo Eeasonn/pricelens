@@ -145,17 +145,17 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     }
   });
 
-  it('主图 Category1QuickSwitch 与选品浮窗共用「同步同组规格」状态并支持同组同步', async () => {
+  it('主图 Category1QuickSwitch 不展示「同步同组规格」、选项采用方框样式（无打勾）且仅切单品规格', async () => {
     writeSpecSync(true);
     window.history.replaceState(null, '', '/?p=dashboard&main=own-huawei-pura-90s-pro-max__12%2B256GB');
     const tree = buildProductTree('phone', 'RU');
     const nodes = new Map<string, RomramNode>(
       tree.flatMap((b) => b.series).flatMap((s) => s.models).flatMap((m) => m.romrams).map((r) => [r.key, r]),
     );
-    const pura = tree.find((b) => b.key === ownBrand())!.series.flatMap((s) => s.models).find((m) => m.label === 'Pura 90s Pro Max')!;
-    const r256 = pura.romrams.find((r) => r.romram === '12+256GB')!;
-    const mainSel = { modelId: pura.modelId, romram: r256.romram, skuIds: [r256.colors[0].skuId] };
-    const series = { key: seriesKeyOf(mainSel), isOwn: true, brand: 'HUAWEI', label: 'HUAWEI Pura 90s Pro Max', skuIds: mainSel.skuIds, color: '#c7000b', points: [] };
+    const apple = tree.find((b) => b.key === 'APPLE')!.series.flatMap((s) => s.models).find((m) => m.label === 'iPhone 17 Pro')!;
+    const a256 = apple.romrams.find((r) => r.romram === '12+256GB')!;
+    const compSel = { modelId: apple.modelId, romram: a256.romram, skuIds: [a256.colors[0].skuId] };
+    const series = { key: seriesKeyOf(compSel), isOwn: false, brand: 'APPLE', label: 'Apple iPhone 17 Pro', skuIds: compSel.skuIds, color: '#1d1d1f', points: [] };
 
     render(
       <AntdApp>
@@ -165,15 +165,21 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
         </FiltersProvider>
       </AntdApp>,
     );
-    fireEvent.click(screen.getByRole('button', { name: /切换 Pura 90s Pro Max 的 category1/ }));
-    const syncSwitch = await screen.findByTestId('spec-sync-switch');
-    expect(syncSwitch.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: /切换 iPhone 17 Pro 的 category1/ }));
+    expect(screen.queryByTestId('spec-sync-switch')).toBeNull();
+    const menu = await screen.findByRole('menu');
+    expect(menu.querySelector('.anticon-check')).toBeNull();
+    const curOpt = within(menu).getByRole('menuitemradio', { name: /12\+256GB/ });
+    expect(curOpt.style.borderStyle).toBe('solid');
+    expect(curOpt.style.borderColor).toBe('rgb(0, 112, 243)');
 
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: /12\+512GB/ }));
-    await waitFor(() => expect(latestState!.mains[0].main?.romram).toBe('12+512GB'));
-    for (const c of latestState!.mains[0].compares) {
-      expect(c.romram).toBe('12+512GB');
-    }
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: /12\+512GB/ }));
+    await waitFor(() => {
+      const updatedApple = latestState!.mains[0].compares.find((c) => c.modelId === apple.modelId);
+      expect(updatedApple?.romram).toBe('12+512GB');
+    });
+    // 即使浮窗内曾开启 specSync，外部主图切换也不联动同组主品与其他竞品
+    expect(latestState!.mains[0].main?.romram).toBe('12+256GB');
   });
 
   it('ES 穿戴 Watch GT 6：从 41mm 切到 46mm 不弹窗打断，行内与底栏点「+对标 / 加入对标」原地替换旧规格', async () => {

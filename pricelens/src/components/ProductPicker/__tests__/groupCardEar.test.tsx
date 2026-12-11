@@ -54,6 +54,8 @@ describe('产品组卡完整圆角矩形（去异形耳）与顶栏内嵌结构'
     const idxBadge = within(headerBar).getByTestId('group-index-badge');
     expect(idxBadge.textContent?.trim()).toBe('1');
     expect(idxBadge.style.borderRadius).toBe('999px');
+    expect(idxBadge.style.borderColor).toBe('rgb(212, 212, 212)'); // 与卡片外框 #d4d4d4 同色
+    expect(idxBadge.style.color).toBe('rgb(115, 115, 115)'); // 柔和中性灰，不再发黑
     const groupName = within(headerBar).getByTestId('group-name').textContent!.trim();
     expect(groupName.length).toBeGreaterThan(0);
     expect(groupName).not.toMatch(/^(Huawei|Apple|Samsung|Xiaomi)\s+/i);
@@ -110,5 +112,8 @@ describe('底栏「添加产品组」全宽蓝底高识别按钮与零底栏撤�
     const css = fs.readFileSync(`${cwd}/src/index.css`, 'utf8');
     const rule = new RegExp(`${escapeRe(".lpl-pk-add.lpl-pk-ghost:not([aria-disabled='true']):hover")}\\s*\\{\\s*background:\\s*#d8e8ff\\s*!important;\\s*\\}`);
     expect(css).toMatch(rule);
+    // 点过规格药丸（焦点留在行内其他按钮）不得触发行首 × 删除按钮常驻；仅悬停整行或焦点落在行首删除槽自身才显现
+    expect(css).not.toContain('.lpl-product-row:focus-within .lpl-row-lead.has-delete');
+    expect(css).toContain('.lpl-product-row .lpl-row-lead.has-delete:focus-within .lpl-row-delete');
   });
 });

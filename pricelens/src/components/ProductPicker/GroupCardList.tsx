@@ -17,7 +17,7 @@
 // ============================================================
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Popover, Switch, Tooltip } from 'antd';
-import { CheckOutlined, CloseOutlined, DownOutlined, EditOutlined, LockOutlined, MergeOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
+import { CloseOutlined, DownOutlined, EditOutlined, LockOutlined, MergeOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import type { Industry } from '../../dataModel/types';
@@ -67,7 +67,7 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
             </Tooltip>
             <Switch size="small" checked={specSync} onChange={setSpecSync} aria-label="同步同组规格" data-testid="spec-sync-switch" />
           </div>
-          <div role="listbox" aria-label={`配置 ${modelNameOf(sel.modelId)}`} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+          <div role="listbox" aria-label={`配置 ${modelNameOf(sel.modelId)}`} style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '0 2px 2px' }}>
             {(() => {
               const currentNode = model.romrams.find((r) => selKey({ modelId: r.modelId, romram: r.romram, skuIds: [] }) === selKey(sel));
               return model.romrams.map((option) => {
@@ -78,12 +78,26 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
                     type="button"
                     role="option"
                     aria-selected={selected}
-                    className="lpl-pk-ghost"
+                    className={selected ? undefined : 'lpl-pk-ghost'}
                     onClick={() => { onChoose(remapSelection(sel, currentNode, option)); setOpen(false); }}
-                    style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 8px', border: 'none', borderRadius: radius.control, background: selected ? '#e8f1ff' : 'transparent', color: color.ink, font: 'inherit', fontSize: 12, textAlign: 'left', cursor: 'pointer' }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      height: 28,
+                      padding: '0 10px',
+                      border: `1px solid ${selected ? selectAccent : color.hairline}`,
+                      borderRadius: radius.control,
+                      background: selected ? selectSoft : color.canvas,
+                      color: selected ? selectSoftInk : color.ink,
+                      font: 'inherit',
+                      fontSize: 12,
+                      fontWeight: selected ? 600 : 400,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      boxSizing: 'border-box',
+                    }}
                   >
-                    <span style={{ width: 14, color: selectSoftInk }}>{selected ? <CheckOutlined aria-hidden style={{ fontSize: 11 }} /> : null}</span>
-                    <span style={{ whiteSpace: 'nowrap' }}>{configTextOf(option.romram) || '默认'}</span>
+                    <span className="tnum" style={{ whiteSpace: 'nowrap' }}>{configTextOf(option.romram) || '默认'}</span>
                   </button>
                 );
               });
@@ -628,11 +642,11 @@ export default function GroupCardList({
                     width: 18,
                     height: 18,
                     borderRadius: 999,
-                    border: `1.5px solid ${color.ink}`,
+                    border: '1.5px solid #d4d4d4',
                     background: color.canvas,
-                    color: color.ink,
+                    color: color.mute,
                     fontSize: 11,
-                    fontWeight: 700,
+                    fontWeight: 600,
                     lineHeight: '15px',
                     display: 'inline-flex',
                     alignItems: 'center',

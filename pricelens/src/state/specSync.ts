@@ -6,7 +6,7 @@
 //    T2: RAM 完全一致（ROM 距离最近）
 //    T3: 都不一致则找总容差距离最近；多个并列最近时，ROM 更近者严格胜出
 // 2. 非容量型号（穿戴 mm）：按数值最近优先。
-// 3. 「同步同组规格」持久化开关（GroupCardList ConfigChip 与主图 Category1QuickSwitch 共用）。
+// 3. 「同步同组规格」页内状态开关（仅用于选品浮窗 GroupCardList ConfigChip，默认严格关闭、不跨会话持久化）。
 // ============================================================
 import { useSyncExternalStore } from 'react';
 import { compareRomram, referencePriceOf, type RomramNode } from '../components/ProductCascader/tree';
@@ -226,45 +226,30 @@ export function groupNodesByModel(nodes: Iterable<RomramNode>): Map<string, Romr
   return map;
 }
 
-// ---------------- 持久化开关（默认关闭；选品浮窗与主图快捷切换共享） ----------------
+// ---------------- 页内开关（默认严格关闭；不写 localStorage，避免旧会话残留开启态） ----------------
 
 const listeners = new Set<() => void>();
 let memorySpecSync = false;
 
-function usableStorage(): Storage | null {
+/** 清理历史版本写入的 localStorage 残留键，确保刷新后默认严格关闭 */
+function clearLegacyStorage(): void {
   try {
-    if (typeof localStorage === 'undefined' || typeof localStorage.getItem !== 'function' || typeof localStorage.setItem !== 'function') {
-      return null;
+    if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
+      localStorage.removeItem(SPEC_SYNC_KEY);
     }
-    return localStorage;
   } catch {
-    return null;
+    /* ignore storage errors */
   }
 }
+clearLegacyStorage();
 
 export function readSpecSync(): boolean {
-  const storage = usableStorage();
-  if (storage) {
-    try {
-      return storage.getItem(SPEC_SYNC_KEY) === '1';
-    } catch {
-      /* fallback to memory */
-    }
-  }
   return memorySpecSync;
 }
 
 export function writeSpecSync(next: boolean): void {
   memorySpecSync = next;
-  const storage = usableStorage();
-  if (storage) {
-    try {
-      if (next) storage.setItem(SPEC_SYNC_KEY, '1');
-      else storage.removeItem(SPEC_SYNC_KEY);
-    } catch {
-      /* ignore storage errors */
-    }
-  }
+  clearLegacyStorage();
   for (const fn of listeners) fn();
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(SPEC_SYNC_EVENT, { detail: next }));
@@ -273,18 +258,13 @@ export function writeSpecSync(next: boolean): void {
 
 export function subscribeSpecSync(fn: () => void): () => void {
   listeners.add(fn);
-  const onStorage = (e: StorageEvent): void => {
-    if (e.key === null || e.key === SPEC_SYNC_KEY) fn();
-  };
   const onCustom = (): void => fn();
   if (typeof window !== 'undefined') {
-    window.addEventListener('storage', onStorage);
     window.addEventListener(SPEC_SYNC_EVENT, onCustom);
   }
   return () => {
     listeners.delete(fn);
     if (typeof window !== 'undefined') {
-      window.removeEventListener('storage', onStorage);
       window.removeEventListener(SPEC_SYNC_EVENT, onCustom);
     }
   };

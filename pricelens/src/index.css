@@ -713,11 +713,11 @@ button.lpl-map-card:hover {
   transition: opacity 0.12s ease;
 }
 .lpl-product-row:hover .lpl-row-lead.has-delete .lpl-row-delete,
-.lpl-product-row:focus-within .lpl-row-lead.has-delete .lpl-row-delete {
+.lpl-product-row .lpl-row-lead.has-delete:focus-within .lpl-row-delete {
   opacity: 1;
 }
 .lpl-product-row:hover .lpl-row-lead.has-delete .lpl-dot,
-.lpl-product-row:focus-within .lpl-row-lead.has-delete .lpl-dot {
+.lpl-product-row .lpl-row-lead.has-delete:focus-within .lpl-dot {
   opacity: 0;
 }
 .lpl-product-row .lpl-row-lead .lpl-row-delete:hover {
