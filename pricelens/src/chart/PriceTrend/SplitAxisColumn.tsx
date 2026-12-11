@@ -23,10 +23,10 @@ import { Y_ALIGN_AXIS_MIN_WIDTH } from './SyncControls';
 import type { CurrencyMode, Industry } from '../../dataModel/types';
 import { color, fontSize } from '../../theme/tokens';
 
-/** 共享轴顶币种标题（及可选固定位 Y 轴拉齐按钮）所需的最小轴列宽（px）：
+/** 共享轴顶币种标题（及可选固定位「Y 轴同步」按钮）所需的最小轴列宽（px）：
  *  2026-12-12 Eason：去掉冗余「价格」二字，只留币种单位（USD / RUB / AED 等）；
- *  带固定位 Y 轴拉齐按钮时保底 Y_ALIGN_AXIS_MIN_WIDTH（75px = 左缩进 9px + 胶囊宽 66px），
- *  确保拉齐态胶囊右缘贴轴刻度、独立态左缘贴首卡内缘且按与不按零位移。 */
+ *  带固定位「Y 轴同步」按钮时保底 Y_ALIGN_AXIS_MIN_WIDTH（83px = 左缩进 9px + 胶囊宽 74px），
+ *  确保选中态右缘贴轴刻度、未选中态左缘贴首卡内缘且按与不按零位移。 */
 export function priceHeaderMinWidth(currency: CurrencyMode, withAlignToggle = false): number {
   const codeW = Math.ceil(curCodeOf(currency).length * 8 + 10);
   return Math.max(withAlignToggle ? Y_ALIGN_AXIS_MIN_WIDTH : 38, codeW);

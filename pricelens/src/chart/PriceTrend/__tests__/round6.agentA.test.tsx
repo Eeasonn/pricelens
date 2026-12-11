@@ -523,28 +523,32 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(screen.queryByTestId('fix-mode-bar')).toBeNull();
     // 右簇（靠右）：翻页 → 图例 → 唯一「⚙ 设置」
     expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'chart-settings-btn']);
-    // Y 轴拉齐挂在固定位锚点（按与不按零位移，同坐标同宽）；时间联动在首卡时间轨左空槽（均不在顶栏）
+    // Y 轴同步挂在固定位锚点（按与不按零位移，同坐标同宽、名称恒定）；时间同步在首卡时间轨左空槽（均不在顶栏）
     const yAnchor = screen.getByTestId('y-align-anchor');
     const yBtn = screen.getByTestId('y-align-toggle');
     expect(yAnchor.contains(yBtn)).toBe(true);
     expect(yAnchor.style.left).toBe('9px');
     expect(yAnchor.style.top).toBe('21px');
-    expect(yBtn.style.width).toBe('66px');
+    expect(yBtn.style.width).toBe('74px');
+    expect(yBtn.textContent).toBe('Y 轴同步');
     expect(screen.getByTestId('chart-tool-row').contains(yBtn)).toBe(false);
     const pgSync = screen.getByTestId('time-sync-toggle');
+    expect(pgSync.textContent).toBe('时间同步');
     expect(screen.getByTestId('chart-tool-row').contains(pgSync)).toBe(false);
     const pressedBefore = pgSync.getAttribute('aria-pressed');
     fireEvent.click(pgSync);
     expect(screen.getByTestId('time-sync-toggle').getAttribute('aria-pressed')).not.toBe(pressedBefore);
+    expect(screen.getByTestId('time-sync-toggle').textContent).toBe('时间同步');
     // 翻页钩子按「滚动容器的直接子元素 = 卡片」定位目标：卡片外面不能再包一层
     const track = pg.container.querySelector('.price-trend-split-scroll') as HTMLElement;
     const kids = Array.from(track.children);
     expect(kids.length).toBe(2);
     for (const k of kids) expect(k.querySelector('[data-testid^="panel-hide-"]')).toBeTruthy();
-    // 点击「已拉齐」取消拉齐 → 共享左轴列隐藏释放宽度，但 Y 轴按钮 DOM 节点与坐标纹丝不动（零位移），「时间联动」仍在首卡内
+    // 取消选中「Y 轴同步」→ 共享左轴列隐藏释放宽度，按钮 DOM 节点、文案与坐标纹丝不动（零位移），「时间同步」仍在首卡内
     fireEvent.click(yBtn);
     await waitFor(() => expect(screen.queryByTestId('split-shared-y-axis')).toBeNull());
     expect(screen.getByTestId('y-align-toggle')).toBe(yBtn);
+    expect(yBtn.textContent).toBe('Y 轴同步');
     expect(screen.getByTestId('y-align-anchor').style.left).toBe('9px');
     expect(screen.getByTestId('y-align-anchor').style.top).toBe('21px');
     expect(yBtn.getAttribute('aria-pressed')).toBe('false');

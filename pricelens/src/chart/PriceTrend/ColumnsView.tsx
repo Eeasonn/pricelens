@@ -64,13 +64,11 @@ import {
   RangeDetachPill,
   TimeSyncMini,
   TimeSyncPill,
-  UnifiedTimeTrackBar,
   YAlignPill,
   Y_ALIGN_ANCHOR_LEFT,
   Y_ALIGN_ANCHOR_TOP,
   Y_ALIGN_PRICE_HEADER_TOP,
 } from './SyncControls';
-import { readTrackLayoutMode } from './trackMode';
 import { brushInWindow, type RangeMode } from './rangeRuler';
 import {
   GRID,
@@ -1014,9 +1012,7 @@ export default function ColumnsView(props: {
   // 共享 Y 轴列顶边直接与 panelGridTop 对齐，彻底消除上部大片空白。
   const axisGridTop = panelGridTop;
 
-  const trackMode = readTrackLayoutMode();
   const primarySyncKey = visibleSlotPanels[0]?.key ?? visPanels[0]?.key ?? null;
-  const p4UnifiedTrack = !placement && trackMode === 'p4' && synced && visPanels.length > 1;
   const showYAlignToggle = !placement && yAxisVisible && visPanels.length > 1 && axisW > 0;
 
   /** 共享 Y 轴列（2026-12-12 Eason：轴顶仅留纯币种单位，去掉冗余「价格」二字；
@@ -1187,6 +1183,7 @@ export default function ColumnsView(props: {
                       position: 'absolute',
                       left: Y_ALIGN_ANCHOR_LEFT,
                       top: Y_ALIGN_ANCHOR_TOP,
+                      display: 'flex',
                       zIndex: 11,
                     }}
                   >
@@ -1355,48 +1352,42 @@ export default function ColumnsView(props: {
                           // 2026-12-10 Eason：品牌图与产品组数值卡片统一固定放图下方（紧跟时间轨之下），
                           // 图顶紧凑、各列折线与时间轨天然对齐；区间态原地切区间极差/涨跌且冻结图内悬停。
                           tipBand="bottom"
-                          timeTrackSlot={
-                            p4UnifiedTrack ? undefined : (
-                              <div style={{ display: 'flex', alignItems: 'center', margin: `2px ${GRID.right}px 6px 0` }}>
-                                <div
-                                  style={{
-                                    minWidth: colYAlign ? colNameZoneW : colGridLeft,
-                                    flexShrink: 0,
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'flex-start',
-                                    paddingRight: 8,
-                                    boxSizing: 'border-box',
-                                  }}
-                                >
-                                  {visPanels.length > 1 && (
-                                    p.key === primarySyncKey ? (
-                                      <TimeSyncPill
-                                        synced={synced}
-                                        variant={trackMode === 'p4' ? 'p4-split' : 'p1'}
-                                        onClick={toggleTimeSync}
-                                      />
-                                    ) : (
-                                      <TimeSyncMini synced={synced} onClick={toggleTimeSync} />
-                                    )
-                                  )}
-                                </div>
-                                <div style={{ flex: '1 1 0', minWidth: 0 }}>
-                                  <SplitTimeTrack
-                                    ids={bucketIds}
-                                    lo={fullBounds[0]}
-                                    hi={fullBounds[1]}
-                                    s={pw[0]}
-                                    e={pw[1]}
-                                    granularity={state.granularity}
-                                    onChange={synced ? onFilterRangeChange : onGroupWindowChange(p.key)}
-                                    onAdjusting={setAdjusting}
-                                    labels={synced ? TRACK_LABELS.filter : TRACK_LABELS.panel}
-                                  />
-                                </div>
+                          timeTrackSlot={(
+                            <div style={{ display: 'flex', alignItems: 'center', margin: `2px ${GRID.right}px 6px 0` }}>
+                              <div
+                                style={{
+                                  minWidth: colYAlign ? colNameZoneW : colGridLeft,
+                                  flexShrink: 0,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'flex-start',
+                                  paddingRight: 8,
+                                  boxSizing: 'border-box',
+                                }}
+                              >
+                                {visPanels.length > 1 && (
+                                  p.key === primarySyncKey ? (
+                                    <TimeSyncPill synced={synced} onClick={toggleTimeSync} />
+                                  ) : (
+                                    <TimeSyncMini synced={synced} onClick={toggleTimeSync} />
+                                  )
+                                )}
                               </div>
-                            )
-                          }
+                              <div style={{ flex: '1 1 0', minWidth: 0 }}>
+                                <SplitTimeTrack
+                                  ids={bucketIds}
+                                  lo={fullBounds[0]}
+                                  hi={fullBounds[1]}
+                                  s={pw[0]}
+                                  e={pw[1]}
+                                  granularity={state.granularity}
+                                  onChange={synced ? onFilterRangeChange : onGroupWindowChange(p.key)}
+                                  onAdjusting={setAdjusting}
+                                  labels={synced ? TRACK_LABELS.filter : TRACK_LABELS.panel}
+                                />
+                              </div>
+                            </div>
+                          )}
                           series={p.vis}
                           hiddenKeys={hiddenKeys}
                           nameSeries={p.all}
@@ -1477,22 +1468,6 @@ export default function ColumnsView(props: {
                 </div>
               </div>
             ))}
-            {/* P4 联动态（?tm=p4）：下方合一全宽共享时间轨，点击左端按钮拆回各品牌卡各自时间轨 */}
-            {p4UnifiedTrack && buckets.length > 0 && (
-              <div style={{ paddingLeft: colYAlign && yAxisVisible && axisW > 0 ? Math.max(axisW, priceHeaderMinWidth(state.currency, visPanels.length > 1)) + Number(space.md) : 0 }}>
-                <UnifiedTimeTrackBar
-                  ids={bucketIds}
-                  lo={fullBounds[0]}
-                  hi={fullBounds[1]}
-                  s={win.s}
-                  e={win.e}
-                  granularity={state.granularity}
-                  onChange={onFilterRangeChange}
-                  onAdjusting={setAdjusting}
-                  onSplit={toggleTimeSync}
-                />
-              </div>
-            )}
             {/* 横向滑动块（2026-12-03 Eason：滑动条的调整在所有显示模式下都生效）——与产品组同一条；
                 容器原生滚动条已隐藏（index.css .price-trend-split-scroll） */}
             <SplitScrollBar trackRef={gridRef} />

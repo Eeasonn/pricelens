@@ -248,53 +248,46 @@ describe('品牌分列 · 时间轨全域 = 数据全集', () => {
     expect(startHandles()[0].getAttribute('aria-valuenow')).toBe(String(S_IDX - 1));
   });
 
-  it('S1 合并：关闭「时间联动」同时解绑时间轨与框选；联动态框选后区间卡头提供「仅本图」临时解绑；P4(?tm=p4) 支持合轨/拆轨', async () => {
+  it('S1 合并 + P1 终版：取消选中「时间同步」同时解绑时间轨与框选；区间卡头提供固定命名「区间同步」临时勾选开关', async () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
     expect(screen.queryByTestId('range-sync-toggle')).toBeNull();
-    // 联动态框选：两张图同步框选，区间卡头出现临时脱离开关
+    // 同步态框选：两张图同步框选，区间卡头出现「区间同步」临时开关（固定名称不随开关变字）
     const splitCharts = screen.getAllByTestId('stub-chart');
     expect(splitCharts).toHaveLength(2);
     fireEvent.click(splitCharts[0]);
     expect(splitCharts[0].getAttribute('data-brush')).toBe('1..3');
     expect(splitCharts[1].getAttribute('data-brush')).toBe('1..3');
     const detachBtns = screen.getAllByTestId('range-card-sync-toggle');
+    expect(detachBtns[0].textContent).toBe('区间同步');
     expect(detachBtns[0].getAttribute('aria-pressed')).toBe('true');
-    // 区间卡内临时点一下 → 改为仅本图框选
+    // 取消选中「区间同步」→ 改为仅本图框选，按钮名仍保持「区间同步」
     fireEvent.click(detachBtns[0]);
-    expect(screen.getAllByTestId('range-card-sync-toggle')[0].getAttribute('aria-pressed')).toBe('false');
+    const afterDetach = screen.getAllByTestId('range-card-sync-toggle')[0];
+    expect(afterDetach.getAttribute('aria-pressed')).toBe('false');
+    expect(afterDetach.textContent).toBe('区间同步');
 
-    // 关闭「时间联动」→ 横轴时间与框选同步一并切为独立
+    // 取消选中「时间同步」→ 横轴时间与框选同步一并切为各图独立，文案恒定「时间同步」
     cleanup();
     sessionStorage.clear();
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    fireEvent.click(screen.getByTestId('time-sync-toggle'));
+    const timeSyncBtn = screen.getByTestId('time-sync-toggle');
+    expect(timeSyncBtn.textContent).toBe('时间同步');
+    fireEvent.click(timeSyncBtn);
+    expect(screen.getByTestId('time-sync-toggle').textContent).toBe('时间同步');
+    expect(screen.getByTestId('time-sync-toggle').getAttribute('aria-pressed')).toBe('false');
     const splitCharts2 = screen.getAllByTestId('stub-chart');
     fireEvent.click(splitCharts2[0]);
     expect(splitCharts2[0].getAttribute('data-brush')).toBe('1..3');
     expect(splitCharts2[1].getAttribute('data-brush')).toBe('');
 
-    // P4 模式（?tm=p4）：联动态下方合并为 1 条全宽共享轨；点击拆分为各卡独立轨
+    // 品牌分列 P1 同款：两卡各自时间轨，首卡「时间同步」可自由选中/取消选中且不出现 P4 合轨条
     cleanup();
     sessionStorage.clear();
-    window.history.replaceState(null, '', '/?tm=p4');
-    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    expect(screen.getByTestId('unified-time-track-bar')).toBeTruthy();
-    expect(screen.getAllByRole('slider', { name: '最早时间' })).toHaveLength(1);
-    fireEvent.click(screen.getByTestId('time-sync-toggle'));
-    expect(screen.queryByTestId('unified-time-track-bar')).toBeNull();
-    expect(screen.getAllByRole('slider', { name: '本图时间起点' })).toHaveLength(2);
-    // 再次点击恢复下方合轨
-    fireEvent.click(screen.getByTestId('time-sync-toggle'));
-    expect(screen.getByTestId('unified-time-track-bar')).toBeTruthy();
-
-    // 品牌分列 P4 模式同样支持下方合轨 ↔ 拆回卡内独立轨
-    cleanup();
-    sessionStorage.clear();
-    window.history.replaceState(null, '', '/?tm=p4');
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
-    await waitFor(() => expect(screen.getByTestId('unified-time-track-bar')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('time-sync-toggle').textContent).toBe('时间同步'));
+    expect(screen.getAllByRole('slider', { name: '最早时间' })).toHaveLength(2);
     fireEvent.click(screen.getByTestId('time-sync-toggle'));
-    expect(screen.queryByTestId('unified-time-track-bar')).toBeNull();
     expect(screen.getAllByRole('slider', { name: '本图时间起点' })).toHaveLength(2);
+    expect(screen.getByTestId('time-sync-toggle').textContent).toBe('时间同步');
   });
 });

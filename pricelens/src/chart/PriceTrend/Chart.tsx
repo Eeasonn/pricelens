@@ -416,7 +416,7 @@ export interface ChartProps {
   paneLabelLayout?: 'pill' | 'head';
   /** 分图独立 Y 轴模式下指定价格币种单位顶偏移（与共享轴列及固定位 Y 轴拉齐按钮对齐，零重叠） */
   paneLabelPriceTop?: number;
-  /** 多图区间框选时，置于区间摘要卡头右侧的轻量「区间已联动 / 仅本图」临时解绑开关 */
+  /** 多图区间框选时，置于区间摘要卡头右侧的「区间同步」临时勾选开关 */
   rangeSyncAction?: ReactNode;
   // 第五十三轮：图例页签订阅铃铛撤除——订阅入口上移到时点页签（PriceSummary）尾
   // （用户：铃铛应在「上面大的页签」即来源链接之后，不该在图表小页签上）

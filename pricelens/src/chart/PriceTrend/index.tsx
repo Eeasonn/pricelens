@@ -150,13 +150,11 @@ import {
   RangeDetachPill,
   TimeSyncMini,
   TimeSyncPill,
-  UnifiedTimeTrackBar,
   YAlignPill,
   Y_ALIGN_ANCHOR_LEFT,
   Y_ALIGN_ANCHOR_TOP,
   Y_ALIGN_PRICE_HEADER_TOP,
 } from './SyncControls';
-import { readTrackLayoutMode } from './trackMode';
 import LegendTools, { type LegendSection } from './LegendTools';
 import { useCardDragReorder } from './useCardDragReorder';
 import DisplayBasisSwitch from '../../components/ProductPicker/DisplayBasisSwitch';
@@ -1994,9 +1992,7 @@ export default function PriceTrend(props: {
     else setPanelHoverIdxs((prev) => (prev[key] === v ? prev : { ...prev, [key]: v }));
   };
 
-  const trackMode = readTrackLayoutMode();
   const primarySyncKey = visibleSlotPanels[0]?.key ?? visOrderedPanels[0]?.key ?? null;
-  const p4UnifiedTrack = splitActive && trackMode === 'p4' && synced && visOrderedPanels.length > 1;
 
   // ---- 渲染 ----
   // 多平台对比入口（2026-12-01 C1-2）：收进统一「⚙ 设置」左栏底部；进入多平台后
@@ -2005,7 +2001,7 @@ export default function PriceTrend(props: {
     <div>
       {/* 工具行（2026-12-11/12 方案 1 拍板）：左 = 4 视图平铺分段器（按组对比｜按品牌｜价格摆位｜合并单图）；
           右 = 翻页 → 图例 → 唯一「⚙ 设置」（合并原 ⚙ + ⋮ + 阶梯平滑 + 缺周沿用）。
-          Y 轴拉齐贴 Y 轴顶；时间联动按 P1（首卡滑轨左空槽）或 P4（?tm=p4 底部合一轨）落位。 */}
+          Y 轴同步固定锚在 Y 轴顶；时间同步按 P1 落位首卡滑轨左空槽。 */}
       {!compareTab && (
         <ChartToolRow
           display={<DisplayBasisSwitch testId="chart-display-basis" />}
@@ -2156,6 +2152,7 @@ export default function PriceTrend(props: {
                   position: 'absolute',
                   left: Y_ALIGN_ANCHOR_LEFT,
                   top: Y_ALIGN_ANCHOR_TOP,
+                  display: 'flex',
                   zIndex: 11,
                 }}
               >
@@ -2353,48 +2350,42 @@ export default function PriceTrend(props: {
                           series={p.vis}
                           hiddenKeys={hiddenKeys}
                           tipBand="bottom"
-                          timeTrackSlot={
-                            p4UnifiedTrack ? undefined : (
-                              <div style={{ display: 'flex', alignItems: 'center', margin: `2px ${volumeOn ? VOL_AXIS_RIGHT_W : GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px 0` }}>
-                                <div
-                                  style={{
-                                    minWidth: yAlign ? cardNameZoneW : panelGridLeft,
-                                    flexShrink: 0,
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'flex-start',
-                                    paddingRight: 8,
-                                    boxSizing: 'border-box',
-                                  }}
-                                >
-                                  {visOrderedPanels.length > 1 && (
-                                    p.key === primarySyncKey ? (
-                                      <TimeSyncPill
-                                        synced={synced}
-                                        variant={trackMode === 'p4' ? 'p4-split' : 'p1'}
-                                        onClick={toggleTimeSync}
-                                      />
-                                    ) : (
-                                      <TimeSyncMini synced={synced} onClick={toggleTimeSync} />
-                                    )
-                                  )}
-                                </div>
-                                <div style={{ flex: '1 1 0', minWidth: 0 }}>
-                                  <SplitTimeTrack
-                                    ids={bucketIds}
-                                    lo={fullBounds[0]}
-                                    hi={fullBounds[1]}
-                                    s={synced ? win.s : pw[0]}
-                                    e={synced ? win.e : pw[1]}
-                                    granularity={state.granularity}
-                                    onChange={synced ? onFilterRangeChange : onPanelWindowChange(p.key)}
-                                    onAdjusting={setAdjusting}
-                                    labels={synced ? TRACK_LABELS.filter : TRACK_LABELS.panel}
-                                  />
-                                </div>
+                          timeTrackSlot={(
+                            <div style={{ display: 'flex', alignItems: 'center', margin: `2px ${volumeOn ? VOL_AXIS_RIGHT_W : GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px 0` }}>
+                              <div
+                                style={{
+                                  minWidth: yAlign ? cardNameZoneW : panelGridLeft,
+                                  flexShrink: 0,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'flex-start',
+                                  paddingRight: 8,
+                                  boxSizing: 'border-box',
+                                }}
+                              >
+                                {visOrderedPanels.length > 1 && (
+                                  p.key === primarySyncKey ? (
+                                    <TimeSyncPill synced={synced} onClick={toggleTimeSync} />
+                                  ) : (
+                                    <TimeSyncMini synced={synced} onClick={toggleTimeSync} />
+                                  )
+                                )}
                               </div>
-                            )
-                          }
+                              <div style={{ flex: '1 1 0', minWidth: 0 }}>
+                                <SplitTimeTrack
+                                  ids={bucketIds}
+                                  lo={fullBounds[0]}
+                                  hi={fullBounds[1]}
+                                  s={synced ? win.s : pw[0]}
+                                  e={synced ? win.e : pw[1]}
+                                  granularity={state.granularity}
+                                  onChange={synced ? onFilterRangeChange : onPanelWindowChange(p.key)}
+                                  onAdjusting={setAdjusting}
+                                  labels={synced ? TRACK_LABELS.filter : TRACK_LABELS.panel}
+                                />
+                              </div>
+                            </div>
+                          )}
                           nameSeries={p.all}
                           onToggleHidden={toggleLegend}
                           hidePillBrand // 第六轮 E7：产品组分图侧边药丸也不显示品牌词（与合并图 / 分列一致）
@@ -2484,20 +2475,6 @@ export default function PriceTrend(props: {
                     })}
                 </div>
               </div>
-              {/* P4 联动态（?tm=p4）：下方合一全宽共享时间轨，点击左端按钮拆回各卡各自时间轨 */}
-              {p4UnifiedTrack && buckets.length > 0 && (
-                <UnifiedTimeTrackBar
-                  ids={bucketIds}
-                  lo={fullBounds[0]}
-                  hi={fullBounds[1]}
-                  s={win.s}
-                  e={win.e}
-                  granularity={state.granularity}
-                  onChange={onFilterRangeChange}
-                  onAdjusting={setAdjusting}
-                  onSplit={toggleTimeSync}
-                />
-              )}
               {/* 常驻横向滑动块（第七十九轮）：轨道溢出时出现，拖拽/点按均可移动查看 */}
               <SplitScrollBar trackRef={splitScrollRef} />
             </div>
