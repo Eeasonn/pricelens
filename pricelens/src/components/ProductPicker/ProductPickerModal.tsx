@@ -43,6 +43,7 @@ import usePageViewState from '../../state/usePageViewState';
 import { clearMainsUndo } from './mainsUndo';
 import { mainsSignatureOf } from './mainsUndoStore';
 import GroupCardList, { listCardsOf, mainsListSig, type SplitBannerState } from './GroupCardList';
+import SplitPreviewBody from './SplitPreviewBody';
 import { groupDisplayName, groupItemsOf, normalizeGroupAnchor, splitSelectionsByBenchmark } from './groupSplit';
 import { cascadeFrameOf } from './ProductCascade';
 import TierBoardView, { COMP_PAGE_SIZE } from './TierBoardView';
@@ -723,31 +724,6 @@ function AutoBenchTipBody({
           竞品
         </span>
       </div>
-      <div style={{ fontSize: 11.5, lineHeight: '17px', color: color.body }}>
-        多选我司自动带竞品，点此可切手动
-      </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, lineHeight: '17px', color: color.body }}>
-        <span
-          aria-hidden
-          style={{
-            height: 18,
-            padding: '0 6px',
-            borderRadius: radius.control,
-            border: `1px solid ${selectAccent}`,
-            background: selectSoft,
-            color: selectSoftInk,
-            fontSize: 10.5,
-            fontWeight: 500,
-            display: 'inline-flex',
-            alignItems: 'center',
-            flexShrink: 0,
-            whiteSpace: 'nowrap',
-          }}
-        >
-          竞品
-        </span>
-        <span>悬停行尾，单品微调带入或取消</span>
-      </div>
       {firstTime && onDismiss && (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 2 }}>
           {onTurnOff && (
@@ -791,234 +767,6 @@ function AutoBenchTipBody({
           >
             保持开启
           </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-const MINI_CURVE_OWN = [
-  'M3 16 L22 14 L44 10 L66 12 L84 7',
-  'M3 12 L24 15 L45 11 L65 8 L84 10',
-  'M3 17 L24 12 L46 14 L67 9 L84 6',
-] as const;
-const MINI_CURVE_CMP = [
-  'M3 9 L22 11 L44 15 L66 16 L84 14',
-  'M3 18 L24 17 L45 14 L65 15 L84 13',
-  'M3 10 L24 8 L46 11 L67 14 L84 13',
-] as const;
-
-/** 底栏「按我司对标拆为 K 组」图文轻提示体：以 2–3 张真实命名迷你小图直观展示拆出的图表数量 */
-function SplitTipBody({
-  groups,
-  ownCount,
-  firstTime = false,
-  onDismiss,
-  onApplySplit,
-}: {
-  groups: readonly MainProduct[];
-  ownCount: number;
-  firstTime?: boolean;
-  onDismiss?: () => void;
-  onApplySplit?: () => void;
-}) {
-  const visible = groups.slice(0, 3);
-  const extraCount = groups.length - visible.length;
-  const cols = visible.length >= 3 ? 3 : 2;
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <span
-          aria-hidden
-          style={{
-            width: 6,
-            height: 6,
-            borderRadius: 999,
-            background: selectAccent,
-            flexShrink: 0,
-          }}
-        />
-        <span style={{ fontSize: 12, fontWeight: 600, color: color.ink }}>按我司对标拆组</span>
-        <span
-          className="tnum"
-          style={{
-            ...NUM,
-            fontSize: 11,
-            lineHeight: '16px',
-            padding: '0 6px',
-            borderRadius: 999,
-            background: selectSoft,
-            color: selectSoftInk,
-            fontWeight: 600,
-            whiteSpace: 'nowrap',
-          }}
-        >
-          拆出 {groups.length} 张小图
-        </span>
-        {onDismiss && (
-          <button
-            type="button"
-            data-testid="ws-split-guide-close"
-            aria-label="关闭拆组说明"
-            onClick={onDismiss}
-            className="lpl-pk-ghost"
-            style={{
-              marginLeft: 'auto',
-              width: 20,
-              height: 20,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              border: 'none',
-              borderRadius: radius.control,
-              background: 'transparent',
-              color: color.mute,
-              cursor: 'pointer',
-              padding: 0,
-            }}
-          >
-            <CloseOutlined aria-hidden style={{ fontSize: 10 }} />
-          </button>
-        )}
-      </div>
-      {/* 图文示意：2 或 3 张并排迷你走势小图，直接标出即将拆出的组名与竞品数 */}
-      <div
-        data-testid="ws-split-schematic"
-        style={{
-          display: 'grid',
-          gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-          gap: 6,
-        }}
-      >
-        {visible.map((g, idx) => {
-          const isUngrouped = g.label === '未分组';
-          const items = groupItemsOf(g);
-          const title = groupDisplayName(g);
-          const shortTitle = isUngrouped ? title : title.replace(/^huawei\s+/i, '');
-          const sub = isUngrouped
-            ? `散选 ${items.length} 款`
-            : g.compares.length > 0
-              ? `含 ${g.compares.length} 竞品`
-              : '单品走势';
-          return (
-            <div
-              key={g.id || idx}
-              data-testid="ws-split-mini-chart"
-              style={{
-                padding: '6px 7px',
-                borderRadius: radius.control,
-                border: `1px solid ${isUngrouped ? color.hairline : 'rgba(0, 112, 243, 0.28)'}`,
-                background: isUngrouped ? color.canvasSoft : color.canvas,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-                minWidth: 0,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
-                <span
-                  aria-hidden
-                  style={{
-                    width: 5,
-                    height: 5,
-                    borderRadius: 999,
-                    background: isUngrouped ? color.mute : brandColor.HUAWEI,
-                    flexShrink: 0,
-                  }}
-                />
-                <span className="lpl-ellipsis" title={title} style={{ fontSize: 10.5, fontWeight: 600, color: color.ink }}>
-                  {shortTitle}
-                </span>
-              </div>
-              <svg
-                width="100%"
-                height="24"
-                viewBox="0 0 88 24"
-                aria-hidden
-                style={{ display: 'block', background: color.canvasSoft, borderRadius: 4 }}
-              >
-                <line x1="2" y1="8" x2="86" y2="8" stroke={color.hairline} strokeWidth="0.7" strokeDasharray="2 2" />
-                <line x1="2" y1="16" x2="86" y2="16" stroke={color.hairline} strokeWidth="0.7" strokeDasharray="2 2" />
-                {!isUngrouped && (
-                  <path
-                    d={MINI_CURVE_OWN[idx % MINI_CURVE_OWN.length]}
-                    fill="none"
-                    stroke={brandColor.HUAWEI}
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                )}
-                {(g.compares.length > 0 || isUngrouped) && (
-                  <path
-                    d={MINI_CURVE_CMP[idx % MINI_CURVE_CMP.length]}
-                    fill="none"
-                    stroke={selectAccent}
-                    strokeWidth="1.35"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                )}
-              </svg>
-              <span className="tnum lpl-ellipsis" style={{ ...NUM, fontSize: 10, color: color.mute }}>
-                {sub}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-      {extraCount > 0 && (
-        <div className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute }}>
-          另有 {extraCount} 张小图（{groups.slice(3).map((g) => (g.label === '未分组' ? '未分组' : groupDisplayName(g).replace(/^huawei\s+/i, ''))).join('、')}）
-        </div>
-      )}
-      <div style={{ fontSize: 11.5, lineHeight: '17px', color: color.body }}>
-        已选 <strong className="tnum" style={{ ...NUM, color: color.ink }}>{ownCount}</strong> 款我司，一键拆为{' '}
-        <strong className="tnum" style={{ ...NUM, color: selectSoftInk }}>{groups.length}</strong> 张独立对比图（回列表可核对或随时重新合并，点「应用」生效）
-      </div>
-      {firstTime && onDismiss && (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 2 }}>
-          <button
-            type="button"
-            data-testid="ws-split-guide-ok"
-            onClick={onDismiss}
-            className="lpl-pk-ghost"
-            style={{
-              height: 24,
-              padding: '0 9px',
-              borderRadius: radius.control,
-              border: `1px solid ${color.hairline}`,
-              background: color.canvas,
-              color: color.body,
-              font: 'inherit',
-              fontSize: 12,
-              fontWeight: 500,
-              cursor: 'pointer',
-            }}
-          >
-            知道了
-          </button>
-          {onApplySplit && (
-            <button
-              type="button"
-              data-testid="ws-split-guide-apply"
-              onClick={onApplySplit}
-              style={{
-                height: 24,
-                padding: '0 10px',
-                borderRadius: radius.control,
-                border: `1px solid ${color.ink}`,
-                background: color.ink,
-                color: color.onPrimary,
-                font: 'inherit',
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              立即拆为 {groups.length} 组
-            </button>
-          )}
         </div>
       )}
     </div>
@@ -2020,10 +1768,9 @@ export function PickerPanel({
                   boxSizing: 'border-box',
                 }}
               >
-                <SplitTipBody
+                <SplitPreviewBody
                   groups={wsSplitGroups}
-                  ownCount={wsOwnCount}
-                  firstTime={splitTipOpen}
+                  showActions={splitTipOpen}
                   onDismiss={dismissSplitTip}
                   onApplySplit={splitTipOpen ? applySplitToList : undefined}
                 />

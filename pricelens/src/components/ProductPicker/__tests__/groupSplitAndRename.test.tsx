@@ -237,8 +237,12 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
 
     fireEvent.click(splitBtn);
     const confirmPopover = await screen.findByTestId('group-split-confirm-popover');
-    expect(confirmPopover.textContent).toContain('确认按官方对标关系拆组');
-    expect(confirmPopover.textContent).toContain('重新合并');
+    // 2026-12-11：卡片顶栏「按对标拆组」浮窗与工作区拆组提示完全统一（迷你小图 + 每组产品构成提示，无冗余说明文字）
+    expect(confirmPopover.textContent).toContain('按我司对标拆组');
+    expect(confirmPopover.textContent).toContain('张小图');
+    expect(within(confirmPopover).getAllByTestId('ws-split-mini-chart').length).toBeGreaterThanOrEqual(2);
+    expect(within(confirmPopover).getAllByTestId('ws-split-mini-products').length).toBeGreaterThanOrEqual(2);
+    expect(confirmPopover.textContent).not.toContain('确认按官方对标关系拆组');
     fireEvent.click(within(confirmPopover).getByTestId('group-split-confirm'));
 
     const afterSplit = within(dialog).getAllByTestId('group-card');
@@ -276,13 +280,13 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     const autoSwitch = within(footer).getByTestId('ws-auto-bench');
     expect(autoSwitch.getAttribute('aria-checked')).toBe('true');
 
-    // 每次进入工作区自动浮现「自动带出竞品」简洁图文提示（已开启 + 示意图 + 右上角 × + 快捷「关闭自动竞品」与「保持开启」）
+    // 每次进入工作区自动浮现「自动带出竞品」简洁图文提示（已开启 + 示意图 + 右上角 × + 快捷「关闭自动竞品」与「保持开启」；已删除两行无效说明）
     const benchGuide = await screen.findByTestId('ws-auto-bench-guide');
     expect(within(benchGuide).getByTestId('ws-auto-bench-schematic')).toBeTruthy();
     expect(benchGuide.textContent).toContain('自动带出竞品');
     expect(benchGuide.textContent).toContain('已开启');
-    expect(benchGuide.textContent).toContain('多选我司自动带竞品');
-    expect(benchGuide.textContent).toContain('悬停行尾');
+    expect(benchGuide.textContent).not.toContain('多选我司自动带竞品');
+    expect(benchGuide.textContent).not.toContain('悬停行尾');
     expect(within(benchGuide).getByTestId('ws-auto-bench-guide-close')).toBeTruthy();
     const turnOffBtn = within(benchGuide).getByTestId('ws-auto-bench-guide-turn-off');
     expect(turnOffBtn.textContent).toContain('关闭自动竞品');
@@ -327,9 +331,12 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
 
     const splitGuide = await within(dialog).findByTestId('ws-split-guide');
     expect(splitGuide.textContent).toContain('拆出 2 张小图');
-    expect(splitGuide.textContent).toContain('重新合并');
+    expect(splitGuide.textContent).not.toContain('回列表可核对');
     expect(splitGuide.textContent).not.toContain('或撤回');
     expect(within(splitGuide).getAllByTestId('ws-split-mini-chart')).toHaveLength(2);
+    const productLists = within(splitGuide).getAllByTestId('ws-split-mini-products');
+    expect(productLists).toHaveLength(2);
+    for (const pl of productLists) expect(pl.textContent!.trim().length).toBeGreaterThan(0);
     expect(within(splitGuide).getByTestId('ws-split-guide-ok').textContent).toContain('知道了');
     expect(within(splitGuide).getByTestId('ws-split-guide-apply').textContent).toContain('立即拆为 2 组');
     // 点击右上角 × 关闭拆组说明浮窗
