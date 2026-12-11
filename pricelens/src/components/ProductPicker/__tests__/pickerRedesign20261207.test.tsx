@@ -73,10 +73,11 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     // 无右下角「推荐」大按钮
     expect(screen.queryByTestId('recommend-entry')).toBeNull();
 
-    // 生产态移除同价位竞品原位高亮，仅保留官方对标矩阵的「对标」徽标
+    // 生产态移除同价位竞品原位高亮，匹配竞品展示对应的圆形组号数字（1, 2, 3…）
     expect(board.querySelectorAll('[data-testid="tier-row"][data-price-match="true"]')).toHaveLength(0);
     const badges = within(board).queryAllByTestId('tier-price-match-badge');
-    expect(badges.every((b) => b.textContent === '对标')).toBe(true);
+    expect(badges.length).toBeGreaterThan(0);
+    expect(badges.every((b) => /^\d+$/.test((b.textContent ?? '').trim()))).toBe(true);
   });
 
   it('按档位手动勾选不打断弹窗，行内提供「+对标N」且底栏提供「加入对标 (N)」悬停预览 + 一键加入', async () => {
@@ -109,7 +110,7 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     for (const row of mainRows) {
       const bringBtn = within(row).queryByTestId('tier-row-bring-bench');
       if (!bringBtn) continue;
-      expect(bringBtn.textContent).toBe('对标');
+      expect(bringBtn.textContent).toBe('竞品');
       const recN = Number(bringBtn.getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
       expect(recN).toBeGreaterThan(0);
 
@@ -117,11 +118,11 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
       expect(screen.queryByTestId('recommend-popover')).toBeNull();
       expect(screen.getByTestId('picker-count').textContent).toContain('已选 1 款');
 
-      // 点行尾「对标」带入全部对标，再点一次取消对标（保留源产品）
+      // 点行尾「竞品」带入全部竞品，再点一次取消竞品（保留源产品）
       fireEvent.click(within(row).getByTestId('tier-row-bring-bench'));
       expect(screen.getByTestId('picker-count').textContent).toContain(`已选 ${1 + recN} 款`);
       const doneBtn = within(row).getByTestId('tier-row-bench-done');
-      expect(doneBtn.textContent).toBe('对标');
+      expect(doneBtn.textContent).toBe('竞品');
       fireEvent.click(doneBtn);
       expect(screen.getByTestId('picker-count').textContent).toContain('已选 1 款');
 

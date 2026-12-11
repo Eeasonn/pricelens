@@ -262,7 +262,7 @@ describe('TierBoardView 组件', () => {
     const trigger = within(targetRow).getByTestId('tier-board-config-trigger');
     expect(trigger.textContent?.trim()).toBe('');
     expect(trigger.getAttribute('aria-label')).toContain('选择或更换规格');
-    expect(within(targetRow).getByTestId('tier-price-match-badge').textContent).toBe('对标');
+    expect(within(targetRow).getByTestId('tier-price-match-badge').textContent).toBe('竞品');
 
     // 直接展开未选行下拉：对标规格旁带「对标」徽标；点击另一规格可直接按该规格勾选
     fireEvent.click(trigger);

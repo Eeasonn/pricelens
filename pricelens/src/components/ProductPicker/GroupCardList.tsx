@@ -17,7 +17,7 @@
 // ============================================================
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Popover, Switch, Tooltip } from 'antd';
-import { CheckOutlined, CloseOutlined, DownOutlined, EditOutlined, LineChartOutlined, LockOutlined, MergeOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
+import { CheckOutlined, CloseOutlined, DownOutlined, EditOutlined, LockOutlined, MergeOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import type { Industry } from '../../dataModel/types';
@@ -565,7 +565,7 @@ export default function GroupCardList({
     </button>
   );
 
-  const renderCard = (item: ListCard) => {
+  const renderCard = (item: ListCard, cardIndex: number) => {
     const card = item.card;
     const splitGroups = item.kind === 'compare' && card && !readOnly
       ? splitCardByBenchmark(card, state.countryCode, state.platform)
@@ -590,7 +590,8 @@ export default function GroupCardList({
           position: 'relative',
           boxSizing: 'border-box',
           borderRadius: G.cardRadius,
-          border: `1px solid ${color.hairline}`,
+          border: `1.5px solid ${color.hairlineStrong}`,
+          boxShadow: '0 1px 2px rgba(0, 0, 0, 0.04)',
           background: color.canvas,
           padding: G.cardInset,
           display: 'flex',
@@ -611,14 +612,37 @@ export default function GroupCardList({
                   alignItems: 'center',
                   gap: 6,
                   minHeight: 28,
-                  padding: '1px 2px 5px 6px',
+                  padding: '1px 2px 5px 4px',
                   marginBottom: 2,
                   borderBottom: `1px solid ${color.hairline}`,
                   boxSizing: 'border-box',
                   minWidth: 0,
                 }}
               >
-                <LineChartOutlined aria-hidden style={{ fontSize: 11, color: color.mute, flexShrink: 0 }} />
+                <span
+                  data-testid="group-index-badge"
+                  className="tnum"
+                  aria-label={`第 ${cardIndex + 1} 组`}
+                  style={{
+                    ...NUM,
+                    width: 18,
+                    height: 18,
+                    borderRadius: 999,
+                    border: `1.5px solid ${color.ink}`,
+                    background: color.canvas,
+                    color: color.ink,
+                    fontSize: 11,
+                    fontWeight: 700,
+                    lineHeight: '15px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                    boxSizing: 'border-box',
+                  }}
+                >
+                  {cardIndex + 1}
+                </span>
                 {isEditing ? (
                   <input
                     type="text"
@@ -690,9 +714,6 @@ export default function GroupCardList({
                     </button>
                   </Tooltip>
                 )}
-                <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0, whiteSpace: 'nowrap' }}>
-                  {item.rows.length}款
-                </span>
                 <span style={{ flex: '1 1 8px' }} />
                 {splitGroups && (
                   <>
@@ -984,7 +1005,7 @@ export default function GroupCardList({
           <div ref={listRef} className="lpl-tier-scroll lpl-picker-list" data-testid={basis === 'compare' ? undefined : 'grouped-card-list'} style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 'min(468px, calc(100vh - 300px))', overflowY: 'auto', padding: 1 }}>
             {activeSplitBanner && splitSlice && splitSlice.first >= 0 ? (
               <>
-                {cards.slice(0, splitSlice.first).map(renderCard)}
+                {cards.slice(0, splitSlice.first).map((item, idx) => renderCard(item, idx))}
                 <div
                   ref={splitClusterRef}
                   data-testid="group-split-cluster"
@@ -1000,14 +1021,14 @@ export default function GroupCardList({
                   }}
                 >
                   {renderSplitMergeBar(activeSplitBanner)}
-                  {cards.slice(splitSlice.first, splitSlice.last + 1).map(renderCard)}
+                  {cards.slice(splitSlice.first, splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.first + offset))}
                 </div>
-                {cards.slice(splitSlice.last + 1).map(renderCard)}
+                {cards.slice(splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.last + 1 + offset))}
               </>
             ) : (
               <>
                 {activeSplitBanner && renderSplitMergeBar(activeSplitBanner)}
-                {cards.map(renderCard)}
+                {cards.map((item, idx) => renderCard(item, idx))}
               </>
             )}
             {cards.length === 0 && (

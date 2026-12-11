@@ -750,15 +750,16 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     const autoBtn = within(footer).getByTestId('ws-auto-bench');
     expect(autoBtn.getAttribute('aria-checked')).toBe('true');
     const guide = await screen.findByTestId('ws-auto-bench-guide');
-    expect(guide.textContent).toContain('自动带出对标');
+    expect(guide.textContent).toContain('自动带出竞品');
+    expect(within(guide).getByTestId('ws-auto-bench-guide-close')).toBeTruthy();
     fireEvent.click(within(guide).getByTestId('ws-auto-bench-guide-ok'));
     await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
 
     const cols = within(board).getAllByTestId('tier-col');
     const targetRow = within(cols[0]).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-row-bring-bench') != null)!;
-    expect(within(targetRow).getByTestId('tier-row-bring-bench').textContent).toBe('对标');
+    expect(within(targetRow).getByTestId('tier-row-bring-bench').textContent).toBe('竞品');
     fireEvent.click(within(targetRow).getByRole('checkbox'));
-    expect(within(targetRow).getByTestId('tier-row-bench-done').textContent).toBe('对标');
+    expect(within(targetRow).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
   });
 

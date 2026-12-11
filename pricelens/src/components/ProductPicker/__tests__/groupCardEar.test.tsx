@@ -41,19 +41,28 @@ const mountFlyout = async (): Promise<HTMLElement> => {
 const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 describe('产品组卡完整圆角矩形（去异形耳）与顶栏内嵌结构', () => {
-  it('卡片外轮廓为完整 8px 圆角矩形、无异形耳与凹角 SVG，顶栏内置于卡内，产品行同心 R=4', async () => {
+  it('卡片外轮廓为加粗完整 8px 圆角矩形、左上角带圆形编号、无 xx款 统计且默认名称不带品牌；模板栏为「全部存为模板」', async () => {
     const card = await mountFlyout();
     expect(card.getAttribute('data-basis')).toBe('compare');
     expect(card.style.borderRadius).toBe('8px');
+    expect(card.style.borderWidth).toBe('1.5px');
     expect(card.style.marginTop).toBe('');
     expect(within(card).queryByTestId('group-notch')).toBeNull();
     expect(within(card).queryByTestId('group-split-strip')).toBeNull();
 
     const headerBar = within(card).getByTestId('group-header-bar');
-    expect(within(headerBar).getByTestId('group-name').textContent!.trim().length).toBeGreaterThan(0);
+    const idxBadge = within(headerBar).getByTestId('group-index-badge');
+    expect(idxBadge.textContent?.trim()).toBe('1');
+    expect(idxBadge.style.borderRadius).toBe('999px');
+    const groupName = within(headerBar).getByTestId('group-name').textContent!.trim();
+    expect(groupName.length).toBeGreaterThan(0);
+    expect(groupName).not.toMatch(/^(Huawei|Apple|Samsung|Xiaomi)\s+/i);
+    expect(headerBar.textContent).not.toMatch(/\d+\s*款/);
     expect(within(headerBar).getByTestId('group-strip')).toBeTruthy();
     expect(within(headerBar).getByTestId('group-save-template')).toBeTruthy();
     expect(within(headerBar).getByTestId('group-delete')).toBeTruthy();
+
+    expect(screen.getByTestId('template-save-current').textContent).toContain('全部存为模板');
 
     const firstRow = within(card).getAllByTestId('product-group-row')[0];
     expect(firstRow.style.borderRadius).toBe('4px');

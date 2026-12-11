@@ -69,7 +69,7 @@ function ProductPickerEntry() {
     : `${industryLabel} · 尚未选择主分析产品与对比产品`;
   // 每组都如实列出：没有主品的组写「未选主分析产品」（2026-12-04 审计修复 D-15：此前没有主品的组被静默丢弃，
   //  全是空对时入口文字为空）
-  const mainNames = mains.map((m) => (m.label?.trim() || (m.main ? modelNameOf(m.main.modelId) : EMPTY_MAIN_LABEL)));
+  const mainNames = mains.map((m) => (m.label?.trim() || (m.main ? modelNameWithoutBrand(brandOfModel(m.main.modelId), modelNameOf(m.main.modelId)) : EMPTY_MAIN_LABEL)));
   const multiSummary = mainNames.join('、');
   useLayoutEffect(() => {
     if (mains.length <= 1) {

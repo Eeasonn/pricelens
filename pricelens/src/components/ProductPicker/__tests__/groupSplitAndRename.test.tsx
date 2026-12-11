@@ -95,6 +95,19 @@ describe('groupSplit 纯函数：组名派生、默认基准归一化与按对�
     const multiOwn: MainProduct = { id: 'c2', main: hw1, compares: [hw2, comp1], auto: false };
     expect(defaultGroupName(multiOwn)).toBe(modelNameOf(hw1.modelId));
     expect(defaultGroupName(multiOwn)).not.toContain('等');
+
+    // 带品牌前缀的穿戴/苹果机型默认组名自动去掉品牌（如 Huawei Watch GT 6 Pro → Watch GT 6 Pro）
+    const wearTree = buildProductTree('wearable', 'AE');
+    const wearOwn = wearTree.find((b) => b.key === ownBrand())!.series.flatMap((s) => s.models).find((m) => /^huawei\s+/i.test(modelNameOf(m.modelId)));
+    if (wearOwn && wearOwn.romrams.length > 0) {
+      const wearCard: MainProduct = {
+        id: 'wear-1',
+        main: { modelId: wearOwn.modelId, romram: wearOwn.romrams[0].romram, skuIds: [] },
+        compares: [],
+        auto: false,
+      };
+      expect(defaultGroupName(wearCard)).not.toMatch(/^huawei\s+/i);
+    }
   });
 
   it('normalizeGroupAnchor 将首个我司产品自动前移为默认价差基准，纯竞品组保持原序', () => {
@@ -263,17 +276,19 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     const autoSwitch = within(footer).getByTestId('ws-auto-bench');
     expect(autoSwitch.getAttribute('aria-checked')).toBe('true');
 
-    // 首次进入工作区自动浮现「自动带出对标」简洁图文提示（已默认开启 + 示意图 + 快捷「关闭自动对标」与「保持开启」）
+    // 每次进入工作区自动浮现「自动带出竞品」简洁图文提示（已开启 + 示意图 + 右上角 × + 快捷「关闭自动竞品」与「保持开启」）
     const benchGuide = await screen.findByTestId('ws-auto-bench-guide');
     expect(within(benchGuide).getByTestId('ws-auto-bench-schematic')).toBeTruthy();
-    expect(benchGuide.textContent).toContain('已默认开启');
+    expect(benchGuide.textContent).toContain('自动带出竞品');
+    expect(benchGuide.textContent).toContain('已开启');
     expect(benchGuide.textContent).toContain('多选我司自动带竞品');
     expect(benchGuide.textContent).toContain('悬停行尾');
+    expect(within(benchGuide).getByTestId('ws-auto-bench-guide-close')).toBeTruthy();
     const turnOffBtn = within(benchGuide).getByTestId('ws-auto-bench-guide-turn-off');
-    expect(turnOffBtn.textContent).toContain('关闭自动对标');
+    expect(turnOffBtn.textContent).toContain('关闭自动竞品');
     expect(within(benchGuide).getByTestId('ws-auto-bench-guide-ok').textContent).toContain('保持开启');
 
-    // 2) 直接在提示浮卡内点「关闭自动对标」→ 一键关闭自动对标并收起浮卡（自由选品迁移路径）
+    // 2) 直接在提示浮卡内点「关闭自动竞品」→ 一键关闭并收起浮卡
     fireEvent.click(turnOffBtn);
     await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
     expect(autoSwitch.getAttribute('aria-checked')).toBe('false');
@@ -284,26 +299,30 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     const freshBenchRows = allBenchRows.filter((r) => ![...existingNames].some((name) => name && (r.getAttribute('aria-label') ?? '').includes(name)));
     const benchRows = freshBenchRows.length >= 2 ? freshBenchRows : allBenchRows;
     expect(benchRows.length).toBeGreaterThanOrEqual(2);
-    expect(within(benchRows[0]).getByTestId('tier-row-bring-bench').textContent).toBe('对标');
+    expect(within(benchRows[0]).getByTestId('tier-row-bring-bench').textContent).toBe('竞品');
 
     fireEvent.click(within(benchRows[0]).getByRole('checkbox'));
     expect(within(dialog).getByTestId('picker-count').textContent).toContain('已选 1 款');
     expect(within(dialog).queryByTestId('picker-apply-split')).toBeNull();
+    // 选中第 1 款主品后，该主品行出现圆形编号「1」
+    expect(within(benchRows[0]).getByTestId('tier-group-index-badge').textContent).toBe('1');
 
-    // 重新开启「自动带出对标」→ 立即回溯补齐第 1 款我司的官方对标竞品，行尾按钮切为蓝底「对标」（无 ✓）
+    // 重新开启「自动带出竞品」→ 立即回溯补齐第 1 款我司的对应竞品，行尾按钮切为蓝底「竞品」（无 ✓），对应竞品行亦标出圆形「1」
     fireEvent.click(autoSwitch);
     expect(autoSwitch.getAttribute('aria-checked')).toBe('true');
     const afterBackfill = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
     expect(afterBackfill).toBeGreaterThan(1);
-    expect(within(benchRows[0]).getByTestId('tier-row-bench-done').textContent).toBe('对标');
+    expect(within(benchRows[0]).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
+    const compBadges1 = within(board).getAllByTestId('tier-price-match-badge');
+    expect(compBadges1.some((b) => b.textContent?.includes('1'))).toBe(true);
 
-    // 3) 再勾第 2 款我司（自动同步带出其对标）→ 右下角永远常驻「添加产品组」，「按我司对标拆为 2 组」左移一格且自动弹出带 2 张迷你小图的图文说明
+    // 3) 再勾第 2 款我司 → 出现圆形编号「2」、右下角永远常驻「添加产品组」，「按我司对标拆为 2 组」左移一格且自动弹出带 × 的多图说明
     fireEvent.click(within(benchRows[1]).getByRole('checkbox'));
+    expect(within(benchRows[1]).getByTestId('tier-group-index-badge').textContent).toBe('2');
     const splitApplyBtn = await within(dialog).findByTestId('picker-apply-split');
     expect(splitApplyBtn.textContent).toContain('按我司对标拆为 2 组');
     const addGroupBtn = within(dialog).getByTestId('picker-apply');
     expect(addGroupBtn.textContent).toBe('添加产品组');
-    // 确认 DOM 顺序：拆组在左、添加产品组常驻最右下角
     expect(splitApplyBtn.compareDocumentPosition(addGroupBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     const splitGuide = await within(dialog).findByTestId('ws-split-guide');
@@ -313,11 +332,29 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     expect(within(splitGuide).getAllByTestId('ws-split-mini-chart')).toHaveLength(2);
     expect(within(splitGuide).getByTestId('ws-split-guide-ok').textContent).toContain('知道了');
     expect(within(splitGuide).getByTestId('ws-split-guide-apply').textContent).toContain('立即拆为 2 组');
-    fireEvent.click(within(splitGuide).getByTestId('ws-split-guide-ok'));
+    // 点击右上角 × 关闭拆组说明浮窗
+    fireEvent.click(within(splitGuide).getByTestId('ws-split-guide-close'));
     await waitFor(() => expect(within(dialog).queryByTestId('ws-split-guide')).toBeNull());
 
-    // 4) 点击「按我司对标拆为 2 组」→ 回到产品组列表（不直接关闭、不直接写回看板），组内框选闭环提供「重新合并」（不占底栏）
-    fireEvent.click(splitApplyBtn);
+    // 返回列表再重新进工作区：自动带出竞品浮窗仍会自动弹出，点右上角 × 可关
+    fireEvent.click(within(dialog).getByTestId('picker-back'));
+    await within(dialog).findByTestId('group-card-list');
+    fireEvent.click(within(dialog).getByRole('button', { name: '添加产品组' }));
+    const benchGuideAgain = await screen.findByTestId('ws-auto-bench-guide');
+    fireEvent.click(within(benchGuideAgain).getByTestId('ws-auto-bench-guide-close'));
+    await waitFor(() => expect(screen.queryByTestId('ws-auto-bench-guide')).toBeNull());
+
+    // 再次勾 2 款未在现有列表里的我司验证拆组说明每次都会再弹出，然后执行拆组
+    const board2 = await within(dialog).findByTestId('tier-board');
+    const col0Again = within(board2).getAllByTestId('tier-col')[0];
+    const allBenchAgain = within(col0Again).getAllByTestId('tier-row').filter((r) => within(r).queryByTestId('tier-row-bring-bench') != null);
+    const freshAgain = allBenchAgain.filter((r) => ![...existingNames].some((name) => name && (r.getAttribute('aria-label') ?? '').includes(name)));
+    const rowsAgain = freshAgain.length >= 2 ? freshAgain : allBenchAgain;
+    fireEvent.click(within(rowsAgain[0]).getByRole('checkbox'));
+    fireEvent.click(within(rowsAgain[1]).getByRole('checkbox'));
+    const splitGuideAgain = await within(dialog).findByTestId('ws-split-guide');
+    expect(splitGuideAgain).toBeTruthy();
+    fireEvent.click(within(dialog).getByTestId('picker-apply-split'));
     await within(dialog).findByTestId('group-card-list');
     expect(within(dialog).getAllByTestId('group-card')).toHaveLength(initialMainsLen + 2);
     expect(latestState!.mains.length).toBe(initialMainsLen); // 未点「应用」不写入看板

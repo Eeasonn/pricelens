@@ -20,13 +20,13 @@ import type { GroupPriceEntry } from '../../dataModel/tierPrice';
 import { tierBandsOf } from '../../dataModel/aggregate';
 import { groupsFromBenchmark, useConfigVersion } from '../../state/benchmark';
 import { color, font, formatPrice, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
-import BrandDot, { brandLabelOf, fullModelName } from '../BrandMark';
-import { brandOfModel, compareRomram, configTextOf, modelNameOf, productHasDataInCountry, searchProductTree, type BrandNode, type ModelNode } from '../ProductCascader/tree';
+import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
+import { brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand, productHasDataInCountry, searchProductTree, type BrandNode, type ModelNode } from '../ProductCascader/tree';
 import { EDITABLE_BORDER, POPOVER_Z, useTopEscClose } from './pickerBits';
 import { startConfigOf, type BoardConfig, type BoardModel } from './tierBoard';
 import { primaryRomramOf } from './freeSelection';
 import type { Draft } from './recommend';
-import { selKey } from '../../state/mainSelection';
+import { isHuaweiModel, selKey } from '../../state/mainSelection';
 import type { ProductSelection } from '../../state/filtersTypes';
 import { G } from './pickerGeometry';
 import { prefersReducedMotion } from '../../theme/motion';
@@ -278,7 +278,7 @@ function ConfigChip({
                 <span className="tnum" style={{ ...NUM, whiteSpace: 'nowrap' }}>{configTextOf(config.sel.romram) || '默认配置'}</span>
                 {isMatrixOpt && (
                   <span data-testid="tier-board-config-matrix-badge" style={{ fontSize: 10, lineHeight: '14px', fontWeight: 600, padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}>
-                    对标
+                    竞品
                   </span>
                 )}
                 <span data-testid="tier-board-config-price" className="tnum" style={{ ...NUM, marginLeft: 'auto', paddingLeft: 4, flexShrink: 0, textAlign: 'right', fontSize: 11.5, color: config.usd == null ? color.mute : checkedOpt ? selectSoftInk : color.body, whiteSpace: 'nowrap' }}>{config.usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? config.usd : config.local!), currency)}</span>
@@ -523,6 +523,77 @@ export default function TierBoardView({
 
   const rowH = G.rowH;
 
+  /** 选品工作区「我司主品 ↔ 对应竞品」圆形编号映射（1, 2, 3…）：
+   *  按华为列从上到下顺序为已选我司产品编号，并同步映射到其对应竞品行（共享竞品并排展示多个圆号），一眼识别分组归属 */
+  const groupIndexInfo = useMemo(() => {
+    const orderedOwnModelIds: string[] = [];
+    const ownSeen = new Set<string>();
+    const ownCol = cols.find((c) => c.brand === ownBrand());
+    if (ownCol) {
+      for (const sec of ownCol.sections) {
+        for (const r of sec.rows) {
+          if (r.selected && !ownSeen.has(r.model.modelId)) {
+            ownSeen.add(r.model.modelId);
+            orderedOwnModelIds.push(r.model.modelId);
+          }
+        }
+      }
+    }
+    for (const sel of draftAllSels) {
+      if (isHuaweiModel(sel.modelId) && !ownSeen.has(sel.modelId)) {
+        ownSeen.add(sel.modelId);
+        orderedOwnModelIds.push(sel.modelId);
+      }
+    }
+    const ownIndexByModelId = new Map<string, number>();
+    const ownLabelByIndex = new Map<number, string>();
+    const compIndicesByModelId = new Map<string, number[]>();
+    orderedOwnModelIds.forEach((mid, i) => {
+      const idx = i + 1;
+      ownIndexByModelId.set(mid, idx);
+      ownLabelByIndex.set(idx, modelNameWithoutBrand(brandOfModel(mid), modelNameOf(mid)));
+      const ownSels = draftAllSels.filter((s) => s.modelId === mid);
+      const benches = groupsFromBenchmark(ownSels, countryCode, platform);
+      for (const b of benches) {
+        const arr = compIndicesByModelId.get(b.modelId) ?? [];
+        if (!arr.includes(idx)) {
+          arr.push(idx);
+          compIndicesByModelId.set(b.modelId, arr);
+        }
+      }
+    });
+    return { ownIndexByModelId, compIndicesByModelId, ownLabelByIndex };
+  }, [cols, draftAllSels, countryCode, platform]);
+
+  const circleBadge = (idx: number, opts?: { muted?: boolean; title?: string; testId?: string; key?: string | number }) => (
+    <span
+      key={opts?.key}
+      data-testid={opts?.testId ?? 'tier-group-index-badge'}
+      title={opts?.title}
+      className="tnum"
+      style={{
+        ...NUM,
+        width: 17,
+        height: 17,
+        borderRadius: 999,
+        border: opts?.muted ? `1px dashed ${selectAccent}` : `1.5px solid ${selectAccent}`,
+        background: opts?.muted ? color.canvas : selectSoft,
+        color: selectSoftInk,
+        opacity: opts?.muted ? 0.78 : 1,
+        fontSize: 10.5,
+        fontWeight: opts?.muted ? 600 : 700,
+        lineHeight: '14px',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+        boxSizing: 'border-box',
+      }}
+    >
+      {idx}
+    </span>
+  );
+
   const priceText = (usd: number | null, local: number | null): string =>
     usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? usd : local!), currency);
   const rowNode = (row: BoardRow, names: string[], colIndex: number) => {
@@ -559,11 +630,18 @@ export default function TierBoardView({
     const benchNames = (items: readonly ProductSelection[]): string =>
       items.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、');
     const benchTip = missingBench.length > 0
-      ? `点击带入对标竞品：${benchNames(missingBench)}`
+      ? `点击带入竞品：${benchNames(missingBench)}`
       : rowBench.length > 0
-        ? `点击取消对标竞品：${benchNames(rowBench)}`
+        ? `点击取消竞品：${benchNames(rowBench)}`
         : '';
     const hasBenchSwap = Boolean(onBringBenchmarks && rowBench.length > 0);
+    const ownGroupIdx = rowSelected ? groupIndexInfo.ownIndexByModelId.get(row.model.modelId) : undefined;
+    const compGroupIndices = !isHuaweiModel(row.model.modelId)
+      ? (groupIndexInfo.compIndicesByModelId.get(row.model.modelId) ?? [])
+      : [];
+    const compGroupTip = compGroupIndices.length > 0
+      ? `${rowSelected ? '对应' : '推荐竞品 · 对应'} ${compGroupIndices.map((idx) => `组 ${idx}（${groupIndexInfo.ownLabelByIndex.get(idx) ?? ''}）`).join('、')}${matrixConfigText ? ` · 规格 ${matrixConfigText}` : ''}`
+      : (matrixConfigText ? `竞品规格：${matrixConfigText}` : '对应竞品');
     return (
       <div
         key={row.model.modelId}
@@ -589,16 +667,31 @@ export default function TierBoardView({
         }}
       >
         <Checkbox checked={row.selected} aria-label={`选择 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
-        <Tooltip title={`${row.model.name}${specText ? ` ${specText}` : ''}${isMatrix && matrixConfigText ? ` · 对标 ${matrixConfigText}` : ''}`} mouseEnterDelay={0.5}>
+        <Tooltip title={`${row.model.name}${specText ? ` ${specText}` : ''}${isMatrix && matrixConfigText ? ` · 竞品 ${matrixConfigText}` : ''}`} mouseEnterDelay={0.5}>
           <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: rowSelected ? 600 : 400, color: color.ink }}>{displayNameOf(row.model.name, names)}</span>
         </Tooltip>
-        {isMatrix && rowBench.length === 0 && (
+        {ownGroupIdx != null && (
+          circleBadge(ownGroupIdx, {
+            title: `第 ${ownGroupIdx} 组主品${rowBench.length > 0 ? `（对应竞品标有 ${ownGroupIdx}）` : ''}`,
+            testId: 'tier-group-index-badge',
+          })
+        )}
+        {ownGroupIdx == null && compGroupIndices.length > 0 && (
           <span
             data-testid="tier-price-match-badge"
-            title={matrixConfigText ? `对标规格：${matrixConfigText}` : '对标矩阵竞品'}
+            title={compGroupTip}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}
+          >
+            {compGroupIndices.map((idx) => circleBadge(idx, { key: idx, muted: !rowSelected, testId: 'tier-group-index-badge' }))}
+          </span>
+        )}
+        {ownGroupIdx == null && compGroupIndices.length === 0 && isMatrix && rowBench.length === 0 && (
+          <span
+            data-testid="tier-price-match-badge"
+            title={compGroupTip}
             style={{ fontSize: 10, lineHeight: '14px', fontWeight: 600, padding: '1px 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}
           >
-            对标
+            竞品
           </span>
         )}
         {hasMultiConfigs && (
@@ -627,7 +720,7 @@ export default function TierBoardView({
                     type="button"
                     data-testid="tier-row-bring-bench"
                     aria-pressed={false}
-                    aria-label={`为 ${row.model.name} 带入 ${missingBench.length} 款对标竞品`}
+                    aria-label={`为 ${row.model.name} 带入 ${missingBench.length} 款竞品`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onBringBenchmarks?.(displayShown.sel, missingBench);
@@ -650,7 +743,7 @@ export default function TierBoardView({
                       flexShrink: 0,
                     }}
                   >
-                    对标
+                    竞品
                   </button>
                 </Tooltip>
               ) : (
@@ -659,7 +752,7 @@ export default function TierBoardView({
                     type="button"
                     data-testid="tier-row-bench-done"
                     aria-pressed={true}
-                    aria-label={`取消 ${row.model.name} 的 ${rowBench.length} 款对标竞品`}
+                    aria-label={`取消 ${row.model.name} 的 ${rowBench.length} 款竞品`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onRemoveBenchmarks?.(displayShown.sel, rowBench);
@@ -682,7 +775,7 @@ export default function TierBoardView({
                       flexShrink: 0,
                     }}
                   >
-                    对标
+                    竞品
                   </button>
                 </Tooltip>
               )}

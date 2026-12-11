@@ -103,7 +103,8 @@ describe('首次登录交互式使用引导与页头「使用引导」按钮', (
     expect(screen.getByTestId('onboarding-tour')).toBeTruthy();
     expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('1 / 4');
     expect(screen.getByTestId('onboarding-title').textContent).toContain('1 个产品组 = 1 张走势图');
-    expect(screen.getByTestId('onboarding-group-chart-diagram')).toBeTruthy();
+    const diagram = screen.getByTestId('onboarding-group-chart-diagram');
+    expect(within(diagram).getAllByTestId('onboarding-mini-chart')).toHaveLength(2);
 
     // 用户亲自点击高亮的产品入口 → 选品浮窗打开且自动推进至 Step 2（展示实时 N 个产品组 ↔ N 张走势图）
     fireEvent.click(screen.getByTestId('product-picker-entry'));

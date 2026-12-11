@@ -176,7 +176,7 @@ describe('2026-12-10 八项体验打磨回归', () => {
     expect(swapRows.length).toBeGreaterThan(0);
     const doneButtons = within(board).getAllByTestId('tier-row-bench-done');
     expect(doneButtons.length).toBeGreaterThan(0);
-    expect(doneButtons.every((b) => b.textContent === '对标')).toBe(true);
+    expect(doneButtons.every((b) => b.textContent === '竞品')).toBe(true);
     expect(within(board).queryByTestId('tier-row-bench-indicator')).toBeNull();
   });
 

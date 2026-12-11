@@ -9,7 +9,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Tooltip } from 'antd';
 import { color, font, formatPrice, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
-import BrandDot, { brandLabelOf, fullModelName } from '../BrandMark';
+import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
 import { CascadePanel, measureText, type CascadeColumnSpec, type CascadeRowItem } from '../ProductCascader';
 import {
   brandOfModel,
@@ -29,7 +29,7 @@ import {
 import { colorLabelOf, EDITABLE_BORDER, POPOVER_Z } from './pickerBits';
 import { groupsFromBenchmark } from '../../state/benchmark';
 import { primaryRomramOf } from './freeSelection';
-import { selKey } from '../../state/mainSelection';
+import { isHuaweiModel, selKey } from '../../state/mainSelection';
 import type { Industry, PlatformQuery } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
 import type { Draft } from './recommend';
@@ -139,7 +139,46 @@ export default function ProductCascade({
   /** 打开时按全量树冻结的列宽（cascadeFrameOf） */
   frame: CascadeFrame;
 }) {
-  const picked = useMemo(() => new Set([draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null).map(selKey)), [draft]);
+  const allDraftSels = useMemo(() => [draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null), [draft]);
+  const picked = useMemo(() => new Set(allDraftSels.map(selKey)), [allDraftSels]);
+  const pickedModelIds = useMemo(() => new Set(allDraftSels.map((s) => s.modelId)), [allDraftSels]);
+  const groupIndexInfo = useMemo(() => {
+    const orderedOwn: string[] = [];
+    const seen = new Set<string>();
+    for (const b of fullTree) {
+      for (const s of b.series) {
+        for (const m of s.models) {
+          if (isHuaweiModel(m.modelId) && pickedModelIds.has(m.modelId) && !seen.has(m.modelId)) {
+            seen.add(m.modelId);
+            orderedOwn.push(m.modelId);
+          }
+        }
+      }
+    }
+    for (const sel of allDraftSels) {
+      if (isHuaweiModel(sel.modelId) && !seen.has(sel.modelId)) {
+        seen.add(sel.modelId);
+        orderedOwn.push(sel.modelId);
+      }
+    }
+    const ownIndexByModelId = new Map<string, number>();
+    const ownLabelByIndex = new Map<number, string>();
+    const compIndicesByModelId = new Map<string, number[]>();
+    orderedOwn.forEach((mid, i) => {
+      const idx = i + 1;
+      ownIndexByModelId.set(mid, idx);
+      ownLabelByIndex.set(idx, modelNameWithoutBrand(brandOfModel(mid), modelNameOf(mid)));
+      const ownSels = allDraftSels.filter((s) => s.modelId === mid);
+      for (const b of groupsFromBenchmark(ownSels, countryCode, platform)) {
+        const arr = compIndicesByModelId.get(b.modelId) ?? [];
+        if (!arr.includes(idx)) {
+          arr.push(idx);
+          compIndicesByModelId.set(b.modelId, arr);
+        }
+      }
+    });
+    return { ownIndexByModelId, compIndicesByModelId, ownLabelByIndex };
+  }, [fullTree, allDraftSels, pickedModelIds, countryCode, platform]);
   const scopedTree = useMemo(() => (tier ? filterProductTreeByTier(fullTree, tier, countryCode) : fullTree), [fullTree, tier, countryCode]);
   const tree = useMemo(() => searchProductTree(scopedTree, query), [scopedTree, query]);
   const mainModelId = draft.main?.modelId;
@@ -261,8 +300,8 @@ export default function ProductCascade({
       const benchNames = (items: readonly ProductSelection[]): string =>
         items.map((b) => [fullModelName(brandOfModel(b.modelId), modelNameOf(b.modelId)), configTextOf(b.romram)].filter(Boolean).join(' ')).join('、');
       const tip = missingBench.length > 0
-        ? `点击带入对标竞品：${benchNames(missingBench)}`
-        : `点击取消对标竞品：${benchNames(benchList)}`;
+        ? `点击带入竞品：${benchNames(missingBench)}`
+        : `点击取消竞品：${benchNames(benchList)}`;
       if (missingBench.length > 0) {
         return (
           <Tooltip title={tip} zIndex={POPOVER_Z} mouseEnterDelay={0.35}>
@@ -270,7 +309,7 @@ export default function ProductCascade({
               type="button"
               data-testid="cascade-row-bring-bench"
               aria-pressed={false}
-              aria-label={`为 ${labelName} 带入 ${missingBench.length} 款对标竞品`}
+              aria-label={`为 ${labelName} 带入 ${missingBench.length} 款竞品`}
               onClick={(e) => {
                 e.stopPropagation();
                 onBringBenchmarks(sourceSel, missingBench);
@@ -293,7 +332,7 @@ export default function ProductCascade({
                 flexShrink: 0,
               }}
             >
-              对标
+              竞品
             </button>
           </Tooltip>
         );
@@ -304,7 +343,7 @@ export default function ProductCascade({
             type="button"
             data-testid="cascade-row-bench-done"
             aria-pressed={true}
-            aria-label={`取消 ${labelName} 的 ${benchList.length} 款对标竞品`}
+            aria-label={`取消 ${labelName} 的 ${benchList.length} 款竞品`}
             onClick={(e) => {
               e.stopPropagation();
               onRemoveBenchmarks?.(sourceSel, benchList);
@@ -327,14 +366,57 @@ export default function ProductCascade({
               flexShrink: 0,
             }}
           >
-            对标
+            竞品
           </button>
         </Tooltip>
       );
     };
+    const circleIdx = (idx: number, opts?: { muted?: boolean; title?: string; key?: string | number }) => (
+      <span
+        key={opts?.key}
+        data-testid="cascade-group-index-badge"
+        title={opts?.title}
+        className="tnum"
+        style={{
+          ...NUM,
+          width: 17,
+          height: 17,
+          borderRadius: 999,
+          border: opts?.muted ? `1px dashed ${selectAccent}` : `1.5px solid ${selectAccent}`,
+          background: opts?.muted ? color.canvas : selectSoft,
+          color: selectSoftInk,
+          opacity: opts?.muted ? 0.78 : 1,
+          fontSize: 10.5,
+          fontWeight: opts?.muted ? 600 : 700,
+          lineHeight: '14px',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          flexShrink: 0,
+          boxSizing: 'border-box',
+        }}
+      >
+        {idx}
+      </span>
+    );
+    const ownBadgeOf = (modelId: string): ReactNode => {
+      const idx = groupIndexInfo.ownIndexByModelId.get(modelId);
+      if (idx == null) return null;
+      return circleIdx(idx, { title: `第 ${idx} 组主品` });
+    };
     const matchBadgeOf = (modelId: string): ReactNode => {
+      const indices = !isHuaweiModel(modelId) ? (groupIndexInfo.compIndicesByModelId.get(modelId) ?? []) : [];
+      if (indices.length > 0) {
+        const selectedM = pickedModelIds.has(modelId);
+        const title = `${selectedM ? '对应' : '推荐竞品 · 对应'} ${indices.map((i) => `组 ${i}（${groupIndexInfo.ownLabelByIndex.get(i) ?? ''}）`).join('、')}`;
+        return (
+          <span data-testid="cascade-match-badge" title={title} style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+            {indices.map((i) => circleIdx(i, { key: i, muted: !selectedM }))}
+          </span>
+        );
+      }
       if (matrixModelIds?.has(modelId)) {
-        return <span data-testid="cascade-match-badge" style={{ fontSize: 10, fontWeight: 600, lineHeight: '14px', padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}>对标</span>;
+        return <span data-testid="cascade-match-badge" style={{ fontSize: 10, fontWeight: 600, lineHeight: '14px', padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}>竞品</span>;
       }
       return null;
     };
@@ -370,7 +452,7 @@ export default function ProductCascade({
           checkState: l.checkState,
           onCheckChange: l.onCheckChange,
           onLabelClick: l.onLabelClick,
-          trailing: <>{benchBtn}{!benchBtn && matchBadgeOf(m.modelId)}{m.eol && eolTag()}<Price value={priceOf(direct)} currency={currency} /></>,
+          trailing: <>{ownBadgeOf(m.modelId)}{benchBtn}{!benchBtn && matchBadgeOf(m.modelId)}{m.eol && eolTag()}<Price value={priceOf(direct)} currency={currency} /></>,
         };
       }
       return {
@@ -381,7 +463,7 @@ export default function ProductCascade({
         onCheckChange: () => toggleMany(allPicksOf(m)),
         active: model?.modelId === m.modelId,
         onActivate: () => setPath([brand.key, series.key, m.modelId]),
-        trailing: <>{benchBtn}{!benchBtn && matchBadgeOf(m.modelId)}{m.eol && eolTag()}{n ? <SelectedDot count={n} /> : null}<Price value={modelEntryInfo(m, currency).price} currency={currency} /></>,
+        trailing: <>{ownBadgeOf(m.modelId)}{benchBtn}{!benchBtn && matchBadgeOf(m.modelId)}{m.eol && eolTag()}{n ? <SelectedDot count={n} /> : null}<Price value={modelEntryInfo(m, currency).price} currency={currency} /></>,
       };
     });
     const configItems: CascadeRowItem[] = model && !degenerate ? usableRomrams(model.romrams).map(leaf) : [];
@@ -392,7 +474,7 @@ export default function ProductCascade({
       ...(degenerate ? [] : [{ items: configItems, header: head(`配置 ${model ? usableRomrams(model.romrams).length : 0}`), emptyText: '该型号暂无可选配置' }]),
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tree, brand, series, model, sortedModels, currency, picked, mainModelId, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, degenerate]);
+  }, [tree, brand, series, model, sortedModels, currency, picked, pickedModelIds, groupIndexInfo, mainModelId, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, degenerate]);
 
   // 列模板：给定的列宽之和 < 内容宽时余量给型号列；超出时型号列收缩（min-width 0）
   const innerW = Math.max(frame.total, G.innerW);

@@ -129,7 +129,7 @@ describe('D-23 · 价格格：最小宽 + 不折行（真实选品浮窗）', ()
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     const targetRow = within(mainCol).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-row-bring-bench') != null);
     expect(targetRow).toBeTruthy();
-    expect(within(targetRow!).getByTestId('tier-row-bring-bench').textContent).toBe('对标');
+    expect(within(targetRow!).getByTestId('tier-row-bring-bench').textContent).toBe('竞品');
     expectPriceCell(within(targetRow!).getByTestId('tier-row-price'), 40);
   });
 

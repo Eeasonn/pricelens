@@ -217,79 +217,93 @@ function placeCard(spot: SpotRect | null, cardH: number, stepId: StepId): { left
   return { left: Math.round(left), top: Math.round(top) };
 }
 
-/** 示意图：1 个产品组 = 1 张走势图（极简视觉化建立核心心智） */
+/** 示意图：1 个产品组 = 1 张走势图（与选品器「按我司对标拆组」迷你分图卡片统一视觉语言） */
 function GroupToChartDiagram() {
-  const miniCard = (label: string, accent: string) => (
-    <span
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 4,
-        padding: '3px 6px',
-        borderRadius: radius.control,
-        border: `1px solid ${color.hairline}`,
-        background: color.canvas,
-        fontSize: 11,
-        fontWeight: 500,
-        color: color.ink,
-        whiteSpace: 'nowrap',
-      }}
-    >
-      <span style={{ width: 5, height: 5, borderRadius: radius.pill, background: accent }} />
-      {label}
-    </span>
-  );
-  const miniChart = (label: string, stroke: string) => (
-    <span
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 4,
-        padding: '3px 6px',
-        borderRadius: radius.control,
-        border: `1px solid ${selectAccent}`,
-        background: selectSoft,
-        fontSize: 11,
-        fontWeight: 500,
-        color: selectSoftInk,
-        whiteSpace: 'nowrap',
-      }}
-    >
-      <svg width="16" height="10" viewBox="0 0 16 10" aria-hidden style={{ display: 'block', flexShrink: 0 }}>
-        <path d="M1 8L5.5 4.5L10 6L15 2" fill="none" stroke={stroke} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-      {label}
-    </span>
-  );
+  const demoCards = [
+    {
+      idx: 1,
+      title: '产品组 1',
+      sub: '图表 1 · 含竞品',
+      ownCurve: 'M3 17 L24 14 L46 11 L68 13 L85 7',
+      cmpCurve: 'M3 10 L24 12 L46 16 L68 15 L85 13',
+    },
+    {
+      idx: 2,
+      title: '产品组 2',
+      sub: '图表 2 · 含竞品',
+      ownCurve: 'M3 12 L24 16 L46 11 L68 8 L85 10',
+      cmpCurve: 'M3 18 L24 17 L46 14 L68 15 L85 12',
+    },
+  ] as const;
   return (
     <div
       data-testid="onboarding-group-chart-diagram"
       style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 6,
-        padding: '8px 10px',
-        borderRadius: radius.control,
-        border: `1px solid ${color.hairline}`,
-        background: color.canvasSoft,
+        display: 'grid',
+        gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+        gap: 8,
         marginBottom: 8,
       }}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-        {miniCard('产品组 1', brandColor.HUAWEI)}
-        {miniCard('产品组 2', brandColor.SAMSUNG)}
-      </div>
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, color: selectSoftInk }}>
-        <svg width="28" height="12" viewBox="0 0 28 12" aria-hidden style={{ display: 'block' }}>
-          <path d="M1 6H25M21 2.5L25 6L21 9.5" fill="none" stroke={selectAccent} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <span style={{ fontSize: 10, fontWeight: 500, color: selectSoftInk }}>一一对应</span>
-      </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-        {miniChart('图表 1', brandColor.HUAWEI)}
-        {miniChart('图表 2', selectAccent)}
-      </div>
+      {demoCards.map((item) => (
+        <div
+          key={item.idx}
+          data-testid="onboarding-mini-chart"
+          style={{
+            padding: '7px 8px',
+            borderRadius: radius.control,
+            border: '1px solid rgba(0, 112, 243, 0.28)',
+            background: color.canvas,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 5,
+            minWidth: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+            <span
+              aria-hidden
+              className="tnum"
+              style={{
+                ...NUM,
+                width: 15,
+                height: 15,
+                borderRadius: 999,
+                border: `1.5px solid ${color.ink}`,
+                background: color.canvas,
+                color: color.ink,
+                fontSize: 9.5,
+                fontWeight: 700,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+                boxSizing: 'border-box',
+              }}
+            >
+              {item.idx}
+            </span>
+            <span className="lpl-ellipsis" style={{ fontSize: 11, fontWeight: 600, color: color.ink }}>
+              {item.title}
+            </span>
+          </div>
+          <svg
+            width="100%"
+            height="26"
+            viewBox="0 0 88 24"
+            aria-hidden
+            style={{ display: 'block', background: color.canvasSoft, borderRadius: 4 }}
+          >
+            <line x1="2" y1="8" x2="86" y2="8" stroke={color.hairline} strokeWidth="0.7" strokeDasharray="2 2" />
+            <line x1="2" y1="16" x2="86" y2="16" stroke={color.hairline} strokeWidth="0.7" strokeDasharray="2 2" />
+            <path d={item.ownCurve} fill="none" stroke={brandColor.HUAWEI} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            <path d={item.cmpCurve} fill="none" stroke={selectAccent} strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span className="tnum lpl-ellipsis" style={{ ...NUM, fontSize: 10.5, color: color.mute }}>
+            {item.sub}
+          </span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -563,7 +577,7 @@ export default function OnboardingTour() {
           </span>
         </div>
         <p data-testid="onboarding-desc" style={{ margin: '0 0 8px', fontSize: 12.5, lineHeight: '18px', color: color.body }}>
-          点组名可原地改图标题；删组或拆组在底栏撤销，点「应用」生效。
+          点组名可原地改图标题；拆组后可在组内重新合并，点「应用」生效。
         </p>
         <ActionCue text="点左下角「+ 添加产品组」（或点任意组卡）进入选品" />
       </>
@@ -608,7 +622,7 @@ export default function OnboardingTour() {
         </div>
         <p data-testid="onboarding-desc" style={{ margin: '0 0 10px', fontSize: 12.5, lineHeight: '18px', color: color.body }}>
           {stage === 'pick'
-            ? '勾选左侧 1 款我司产品（默认自动带出对标竞品，底栏可随时关）。'
+            ? '勾选左侧 1 款我司产品（默认自动带出竞品，底栏可随时关）。'
             : stage === 'add'
               ? `已选中 ${pickerState.draftCount} 款，点右下角「添加产品组」加入列表（多我司时左侧也可拆组）。`
               : '新产品组已进列表，点右下角「应用」看下方立刻多出新走势图！'}

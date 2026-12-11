@@ -101,7 +101,7 @@ describe('D-40 · 选品浮窗杂项', () => {
       if (!within(row).queryByTestId('tier-row-bring-bench')) continue;
       fireEvent.click(within(row).getByRole('checkbox'));
       expect(screen.queryByTestId('recommend-popover')).toBeNull();
-      expect(within(row).getByTestId('tier-row-bench-done').textContent).toBe('对标');
+      expect(within(row).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
       break;
     }
   });

@@ -427,13 +427,13 @@ export default function TemplateRow({
                 ref={saveBtnRef}
                 type="button"
                 data-testid="template-save-current"
-                aria-label="将当前产品组存为模板"
-                title="将当前产品组存为模板（支持多组一起保存）"
+                aria-label="将当前全部产品组存为模板"
+                title="将当前全部产品组存为模板（弹窗内可按需勾选）"
                 className="lpl-pk-ghost lpl-pk-add"
                 onClick={() => { setExpanded(false); onSaveCurrent(); }}
                 style={{ height: 24, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 9px', borderRadius: radius.pill, border: '1px solid rgba(0, 112, 243, 0.25)', background: '#f3f8ff', font: 'inherit', fontSize: 11, fontWeight: 600, color: selectSoftInk, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
               >
-                <SaveOutlined aria-hidden style={{ fontSize: 11 }} /> 存为模板
+                <SaveOutlined aria-hidden style={{ fontSize: 11 }} /> 全部存为模板
               </button>
             )}
           </div>

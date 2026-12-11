@@ -13,7 +13,8 @@ import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import type { PlatformQuery } from '../../dataModel/types';
 import { groupsFromBenchmark } from '../../state/benchmark';
 import { isHuaweiModel, newCardId, selKey } from '../../state/mainSelection';
-import { modelNameOf } from '../ProductCascader/tree';
+import { modelNameWithoutBrand } from '../BrandMark';
+import { brandOfModel, modelNameOf } from '../ProductCascader/tree';
 
 /** 组内去重后的全部产品（按原序） */
 export function groupItemsOf(card: Pick<MainProduct, 'main' | 'compares'>): ProductSelection[] {
@@ -52,13 +53,13 @@ export function normalizeGroupAnchor(items: readonly ProductSelection[]): {
   return { main: deduped[0], compares: deduped.slice(1) };
 }
 
-/** 产品组默认自动名称（忽略自定义 label）：一律取首款型号名（有我司优先首款我司），不再拼「等 N 款」 */
+/** 产品组默认自动名称（忽略自定义 label）：一律取首款型号名（有我司优先首款我司），且不带品牌前缀、不再拼「等 N 款」 */
 export function defaultGroupName(card: Pick<MainProduct, 'main' | 'compares'>): string {
   const items = groupItemsOf(card);
   if (!items.length) return '对比产品';
   const ownItems = items.filter((s) => isHuaweiModel(s.modelId));
-  if (ownItems.length >= 1) return modelNameOf(ownItems[0].modelId);
-  return modelNameOf(items[0].modelId);
+  const pick = ownItems.length >= 1 ? ownItems[0] : items[0];
+  return modelNameWithoutBrand(brandOfModel(pick.modelId), modelNameOf(pick.modelId));
 }
 
 /** 产品组展示名称：自定义名优先，否则走 defaultGroupName */

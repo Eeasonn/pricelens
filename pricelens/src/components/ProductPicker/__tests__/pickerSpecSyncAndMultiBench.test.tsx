@@ -67,19 +67,19 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
 
     // 1) 点行内简洁「对标」→ 选上产品与全部当前平台有价对标，按钮变为激活态「对标」（无 + / ✓）
     const bringBtn = within(targetRow).getByTestId('tier-row-bring-bench');
-    expect(bringBtn.textContent).toBe('对标');
+    expect(bringBtn.textContent).toBe('竞品');
     const benchN = Number(bringBtn.getAttribute('aria-label')?.match(/带入 (\d+) 款/)?.[1] ?? 0);
     expect(benchN).toBeGreaterThanOrEqual(2);
     fireEvent.click(bringBtn);
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + benchN);
     const doneBtn = within(targetRow).getByTestId('tier-row-bench-done');
     expect(doneBtn.tagName).toBe('BUTTON');
-    expect(doneBtn.textContent).toBe('对标');
+    expect(doneBtn.textContent).toBe('竞品');
 
-    // 2) 点击行内已选「对标」→ 取消该产品的全部对标（源产品保留选中），按钮切回未选「对标」
+    // 2) 点击行内已选「竞品」→ 取消该产品的全部竞品（源产品保留选中），按钮切回未选「竞品」
     fireEvent.click(doneBtn);
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(1);
-    expect(within(targetRow).getByTestId('tier-row-bring-bench').textContent).toBe('对标');
+    expect(within(targetRow).getByTestId('tier-row-bring-bench').textContent).toBe('竞品');
 
     // 3) 重新开启底栏「自动带出对标」→ 立即回溯补齐全部对标
     fireEvent.click(screen.getByTestId('ws-auto-bench'));
@@ -101,7 +101,7 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     fireEvent.click(within(puraRow).getByRole('checkbox'));
     expect(screen.queryByTestId('recommend-popover')).toBeNull();
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(1 + expectedBench);
-    expect(within(puraRow).getByTestId('tier-row-bench-done').textContent).toBe('对标');
+    expect(within(puraRow).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
   });
 
   it('ConfigChip 开启「同步同组规格」后切换主品规格 → 同组竞品同步切换且可撤销', async () => {
@@ -187,7 +187,7 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
     fireEvent.click(screen.getByTestId('ws-auto-bench'));
     const mainCol = within(board).getAllByTestId('tier-col')[0];
     const gt6Row = within(mainCol).getAllByTestId('tier-row').find((r) => r.getAttribute('aria-selected') === 'true')!;
-    expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('对标');
+    expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(2);
 
     // 2026-12-10 多规格多选（已关闭自动带出对标，测试手动换规格后点击行内「对标」原地替换旧规格）
@@ -204,9 +204,9 @@ describe('对标推荐卡多选 + 同步同组规格', () => {
 
     // 点击行内简洁「对标」→ 组内 Galaxy Watch 8 从 40mm 原地替换为 44mm，顶栏仍是 2 枚芯片（不重加同型号）
     const bringBtn = within(gt6Row).getByTestId('tier-row-bring-bench');
-    expect(bringBtn.textContent).toBe('对标');
+    expect(bringBtn.textContent).toBe('竞品');
     fireEvent.click(bringBtn);
-    await waitFor(() => expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('对标'));
+    await waitFor(() => expect(within(gt6Row).getByTestId('tier-row-bench-done').textContent).toBe('竞品'));
     const chipConfigs = screen.getAllByTestId('draft-chip-config').map((el) => el.textContent);
     expect([...chipConfigs].sort()).toEqual(['44mm', '46mm']);
     expect(screen.getAllByTestId('draft-chip')).toHaveLength(2);
