@@ -146,7 +146,16 @@ import { swapWithVisible } from './columnsModel';
 import SplitScrollBar from './SplitScrollBar';
 import { useSettledVisibleTrack } from './useVisibleTrackHeight';
 import { PanelToolBtn } from './PanelTools';
-import { RangeDetachPill, TimeSyncMini, TimeSyncPill, UnifiedTimeTrackBar, YAlignPill } from './SyncControls';
+import {
+  RangeDetachPill,
+  TimeSyncMini,
+  TimeSyncPill,
+  UnifiedTimeTrackBar,
+  YAlignPill,
+  Y_ALIGN_ANCHOR_LEFT,
+  Y_ALIGN_ANCHOR_TOP,
+  Y_ALIGN_PRICE_HEADER_TOP,
+} from './SyncControls';
 import { readTrackLayoutMode } from './trackMode';
 import LegendTools, { type LegendSection } from './LegendTools';
 import { useCardDragReorder } from './useCardDragReorder';
@@ -1906,6 +1915,7 @@ export default function PriceTrend(props: {
     [alignedPlan, visibleSlotPanels, state.priceTypes],
   );
   const showSharedLeftAxis = splitActive && yAlign && yAxisVisible && alignedPlan != null && alignedAxisW > 0;
+  const showYAlignToggle = splitActive && yAxisVisible && visOrderedPanels.length > 1 && visOrderedPanels.some((p) => panelScalePlans[p.key] != null);
 
   // ---- 下钻（§6.3）：seriesKey → 取数组，单组重查 ----
   const selByKey = useMemo(() => {
@@ -2130,19 +2140,35 @@ export default function PriceTrend(props: {
               第六轮 E6：面板显隐 / ‹ › 换位按钮在卡片左上角（内容上方） */}
           <div
             style={{
+              position: 'relative',
               display: 'flex',
               alignItems: 'flex-start',
               gap: space.md,
               marginBottom: space.sm,
             }}
           >
-            {/* 拉齐分图共享 Y 轴列（2026-12-12 Eason：轴顶紧贴「⇳ 已拉齐」+ 纯币种单位，去掉冗余「价格」二字；
-                取消拉齐后整列隐藏释放宽度，首卡自有 Y 轴顶原位出「⇳ 独立轴 · 拉齐」） */}
+            {/* Y 轴拉齐按钮固定位锚点（2026-12-12 Eason：按与不按零位移，同坐标同宽）：
+                拉齐态右缘齐左共享轴刻度，独立态左缘齐首卡内缘，均稳坐 USD 标题正上方 */}
+            {showYAlignToggle && (
+              <div
+                data-testid="y-align-anchor"
+                style={{
+                  position: 'absolute',
+                  left: Y_ALIGN_ANCHOR_LEFT,
+                  top: Y_ALIGN_ANCHOR_TOP,
+                  zIndex: 11,
+                }}
+              >
+                <YAlignPill aligned={yAlign} onToggle={() => setYAlign((v) => !v)} />
+              </div>
+            )}
+            {/* 拉齐分图共享 Y 轴列（2026-12-12 Eason：轴顶仅留纯币种单位，去掉冗余「价格」二字；
+                取消拉齐后整列隐藏释放宽度，各卡自有 Y 轴顶按同一基线显币种单位） */}
             {showSharedLeftAxis && alignedPlan && (
               <div
                 data-testid="split-shared-y-axis"
                 style={{
-                  flex: `0 0 ${Math.max(alignedAxisW, alignedAxisW > 0 ? priceHeaderMinWidth(state.currency, visOrderedPanels.length > 1) : 0)}px`,
+                  flex: `0 0 ${Math.max(alignedAxisW, alignedAxisW > 0 ? priceHeaderMinWidth(state.currency, showYAlignToggle) : 0)}px`,
                   paddingTop: SCROLL_PAD_TOP + PANEL_HEAD_H + 1,
                   display: 'flex',
                   flexDirection: 'column',
@@ -2160,7 +2186,6 @@ export default function PriceTrend(props: {
                   showYTicks={showYTicks}
                   showTiers={showTiers}
                   showPriceHeader
-                  yAlignToggle={visOrderedPanels.length > 1 ? <YAlignPill aligned onToggle={() => setYAlign(false)} /> : undefined}
                   tickTexts={alignedTickTexts}
                   tierValues={alignedTierValues}
                 />
@@ -2408,7 +2433,7 @@ export default function PriceTrend(props: {
                           nameZoneWidth={cardNameZoneW} // 第196轮整改3（复检定版）：名称带恢复（刻度右→绘图区左、线位对齐）
                           paneLabels={!yAlign} // 拉齐模式下由最左共享轴列渲染唯一币种单位标题
                           paneLabelLayout="head" // 2026-11-07 稳定版三轮：标题独占行（2026-11-27 起唯一口径）
-                          yAlignToggle={!yAlign && visOrderedPanels.length > 1 && p.key === primarySyncKey ? <YAlignPill aligned={false} onToggle={() => setYAlign(true)} /> : undefined}
+                          paneLabelPriceTop={!yAlign && showYAlignToggle ? Y_ALIGN_PRICE_HEADER_TOP : undefined}
                           rangeSyncAction={visOrderedPanels.length > 1 && synced ? <RangeDetachPill rangeSynced={rangeSynced} onToggle={toggleRangeSynced} /> : undefined}
                           margins={panelExtra[p.key]?.margins ?? undefined} // 第196轮整改4：销毛迷你卡（我司主品）
                           marginMiniOn={marginOn} // 2026-11-17：销毛率小卡开关（与合并图同开关）

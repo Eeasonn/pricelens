@@ -9,7 +9,6 @@
 // 纯渲染：几何 = 用与面板相同的 gridTop/plotHeight 构造的伪 Geom（plotWidth=0 即可
 // ——轴元素全部只依赖纵向几何）。
 // ============================================================
-import type { ReactNode } from 'react';
 import { buildTierBoxes, buildTickRows, thinTickRows, Y_TICK_FONT } from './chartModel';
 import {
   GRID,
@@ -20,15 +19,17 @@ import {
   type YScale,
 } from './helpers';
 import TierBand from './TierBand';
+import { Y_ALIGN_AXIS_MIN_WIDTH } from './SyncControls';
 import type { CurrencyMode, Industry } from '../../dataModel/types';
-import { color, fontSize, space } from '../../theme/tokens';
+import { color, fontSize } from '../../theme/tokens';
 
-/** 共享轴顶币种标题（及可选 Y 轴拉齐按钮）所需的最小轴列宽（px）：
+/** 共享轴顶币种标题（及可选固定位 Y 轴拉齐按钮）所需的最小轴列宽（px）：
  *  2026-12-12 Eason：去掉冗余「价格」二字，只留币种单位（USD / RUB / AED 等）；
- *  带「已拉齐」按钮时保底 62px，避免侵入首张卡片；无按钮时按币种宽度收紧。 */
+ *  带固定位 Y 轴拉齐按钮时保底 Y_ALIGN_AXIS_MIN_WIDTH（75px = 左缩进 9px + 胶囊宽 66px），
+ *  确保拉齐态胶囊右缘贴轴刻度、独立态左缘贴首卡内缘且按与不按零位移。 */
 export function priceHeaderMinWidth(currency: CurrencyMode, withAlignToggle = false): number {
   const codeW = Math.ceil(curCodeOf(currency).length * 8 + 10);
-  return Math.max(withAlignToggle ? 62 : 38, codeW);
+  return Math.max(withAlignToggle ? Y_ALIGN_AXIS_MIN_WIDTH : 38, codeW);
 }
 
 export default function SplitAxisColumn(props: {
@@ -46,8 +47,6 @@ export default function SplitAxisColumn(props: {
   showTiers?: boolean;
   /** 共享轴列顶部渲染唯一一枚币种单位标题（分列视图开启，避免每张小图重复） */
   showPriceHeader?: boolean;
-  /** Y 轴拉齐切换胶囊（2026-12-12 Eason：紧贴 Y 轴顶部，位于币种单位正上方） */
-  yAlignToggle?: ReactNode;
   /** 第196轮整改2（轴列宽度内容自适应）：当前刻度文案集（axisTickTextsOf(yScale)，
    *  由 index 层与 splitAxisWidth 同源传入）——仅刻度场景轴列宽随内容收回；
    *  不传 = 固定宽（量价页等旧调用方行为不变）。档位/刻度同开场景不受影响 */
@@ -88,18 +87,16 @@ export default function SplitAxisColumn(props: {
           style={{
             position: 'absolute',
             right: 0,
-            top: props.yAlignToggle ? panelGridTop - 48 : Math.max(0, panelGridTop - 26),
+            top: Math.max(0, panelGridTop - 27),
             display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'flex-end',
-            gap: space.xs - 1,
+            alignItems: 'center',
+            justifyContent: 'flex-end',
             whiteSpace: 'nowrap',
-            pointerEvents: props.yAlignToggle ? 'auto' : 'none',
+            pointerEvents: 'none',
             zIndex: 4,
           }}
         >
-          {props.yAlignToggle}
-          <span style={{ fontSize: fontSize.caption, fontWeight: 600, color: color.mute, lineHeight: '15px', pointerEvents: 'none' }}>
+          <span style={{ fontSize: fontSize.caption, fontWeight: 600, color: color.mute, lineHeight: '14px' }}>
             {curCodeOf(currency)}
           </span>
         </div>

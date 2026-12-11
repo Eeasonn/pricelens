@@ -414,8 +414,8 @@ export interface ChartProps {
    *  （调用方 gridTop 须计入 PANE_HEAD_H），销量标题在量带左上、与价格最低刻度字留白；
    *  销量归属药丸贴销量标题下，单线图（归属 = 唯一价格线）不重复出 */
   paneLabelLayout?: 'pill' | 'head';
-  /** 独立 Y 轴模式下，紧贴首张可见卡币种标题右侧的「独立轴 · 拉齐」切换胶囊 */
-  yAlignToggle?: ReactNode;
+  /** 分图独立 Y 轴模式下指定价格币种单位顶偏移（与共享轴列及固定位 Y 轴拉齐按钮对齐，零重叠） */
+  paneLabelPriceTop?: number;
   /** 多图区间框选时，置于区间摘要卡头右侧的轻量「区间已联动 / 仅本图」临时解绑开关 */
   rangeSyncAction?: ReactNode;
   // 第五十三轮：图例页签订阅铃铛撤除——订阅入口上移到时点页签（PriceSummary）尾
@@ -4945,16 +4945,15 @@ export default function Chart(props: ChartProps) {
             const titleLeft = head ? 0 : left;
             // 徽标文案随口径（2026-12-04 审计 A-09）：模拟 / 混合 / PSI，与量带上的徽标同源（salesSourceBadge）；
             // 此前是布尔「模拟」，真实与模拟并存的「混合」口径在这里被标成「模拟」
-            const pane = (key: string, top: number, title: string, unit: string, badge: string | null, extra?: ReactNode): JSX.Element => (
+            const pane = (key: string, top: number, title: string, unit: string, badge: string | null, compactH = false): JSX.Element => (
               <span
                 key={key}
                 data-testid={`pane-label-${key}`}
-                style={{ position: 'absolute', left: titleLeft, top, display: 'inline-flex', alignItems: 'center', gap: head ? 6 : 4, height: extra ? 20 : 16, whiteSpace: 'nowrap', pointerEvents: extra ? 'auto' : 'none', zIndex: 6 }}
+                style={{ position: 'absolute', left: titleLeft, top, display: 'inline-flex', alignItems: 'center', gap: head ? 6 : 4, height: compactH ? 14 : 16, whiteSpace: 'nowrap', pointerEvents: 'none', zIndex: 6 }}
               >
                 {title && <span style={head ? PANE_TITLE_TEXT : { fontSize: 11, lineHeight: '16px', fontWeight: 600, color: color.body }}>{title}</span>}
-                <span style={head ? (title ? PANE_TITLE_UNIT : { ...PANE_TITLE_UNIT, fontSize: 12, fontWeight: 600 }) : { fontSize: 11, lineHeight: '16px', fontWeight: title ? 400 : 600, color: color.mute }}>{unit}</span>
+                <span style={head ? (title ? PANE_TITLE_UNIT : { ...PANE_TITLE_UNIT, fontSize: 12, fontWeight: 600, lineHeight: compactH ? '14px' : PANE_TITLE_UNIT.lineHeight }) : { fontSize: 11, lineHeight: '16px', fontWeight: title ? 400 : 600, color: color.mute }}>{unit}</span>
                 {badge && <span style={SIM_BADGE}>{badge}</span>}
-                {extra}
               </span>
             );
             // 二轮重排（Eason「位置有点奇怪」）：节头不再浮在层边缘——
@@ -4962,14 +4961,14 @@ export default function Chart(props: ChartProps) {
             // 销量节头贴销量带顶，销量归属药丸移到节头同一行右侧（成组，不再悬空带中）。
             const zonePills = labelPlan.names.filter((nm) => nm.zone);
             const priceHeaderY = head
-              ? paneTitleTopOf(geom.plotTop)
+              ? (props.paneLabelPriceTop ?? paneTitleTopOf(geom.plotTop))
               : zonePills.length
                 ? Math.max(2, Math.min(...zonePills.map((nm) => nm.y)) - 19)
                 : Math.max(2, geom.plotTop - 19);
             const volHeaderY = head ? plotBottom + VOL_TITLE_DROP : plotBottom + 3;
             return (
               <>
-                {pane('price', priceHeaderY, props.costs ? '价格 / 成本' : '', currencyCodeOf(currency), null, props.yAlignToggle)}
+                {pane('price', priceHeaderY, props.costs ? '价格 / 成本' : '', currencyCodeOf(currency), null, head && props.paneLabelPriceTop != null && !props.costs)}
                 {/* 销量节头徽标接口径（2026-11-18）：PSI 真实销量不标「模拟」（此前硬编码 true
                     在真实口径下误标——演示事故级）；模拟口径维持「模拟」，没有销量行不出徽标。归属药丸 title 已有
                     PSI/模拟口径切换（salesSourceOf） */}

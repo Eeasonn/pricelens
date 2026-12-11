@@ -27,7 +27,17 @@ import {
 } from '../../theme/tokens';
 import SplitTimeTrack, { TRACK_LABELS } from './SplitTimeTrack';
 
-/** Y 轴顶部「拉齐 / 独立轴」开关：开 = 共享左轴顶；关 = 首张可见卡自有 Y 轴顶（释放左轴列宽） */
+/** Y 轴拉齐按钮固定锚点几何（2026-12-12 Eason：按与不按零位移）：
+ *  left = 首卡边框 1px + 内边距 8px = 9px；
+ *  top = 21px（压边缺角标题底 19px 下留 2px，高 20px → 底 41px，在 USD 行 43px 之上留 2px）；
+ *  width = 66px（9 + 66 = 75px，共享轴最小列宽 75px：拉齐态右缘齐轴刻度，独立态左缘齐首卡内缘）。 */
+export const Y_ALIGN_ANCHOR_LEFT = 9;
+export const Y_ALIGN_ANCHOR_TOP = 21;
+export const Y_ALIGN_PILL_WIDTH = 66;
+export const Y_ALIGN_AXIS_MIN_WIDTH = Y_ALIGN_ANCHOR_LEFT + Y_ALIGN_PILL_WIDTH;
+export const Y_ALIGN_PRICE_HEADER_TOP = 5;
+
+/** Y 轴顶部「已拉齐 / 独立轴」固定位开关：同坐标同宽，点按切换零位移 */
 export function YAlignPill(props: {
   aligned: boolean;
   onToggle: () => void;
@@ -44,6 +54,7 @@ export function YAlignPill(props: {
         aria-pressed={aligned}
         aria-label={aligned ? 'Y 轴已拉齐，点击切为各图独立' : 'Y 轴独立中，点击拉齐 Y 轴'}
         title={tip}
+        onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
           onToggle();
@@ -51,9 +62,12 @@ export function YAlignPill(props: {
         style={{
           display: 'inline-flex',
           alignItems: 'center',
+          justifyContent: 'center',
           gap: 3,
+          width: Y_ALIGN_PILL_WIDTH,
           height: 20,
-          padding: '0 7px',
+          padding: '0 6px',
+          boxSizing: 'border-box',
           borderRadius: radius.control - 1,
           border: `1px solid ${aligned ? selectAccentFaint : color.warning}`,
           background: aligned ? selectSoft : color.warningSoft,
@@ -70,7 +84,7 @@ export function YAlignPill(props: {
         }}
       >
         <ColumnHeightOutlined aria-hidden style={{ fontSize: 10 }} />
-        <span>{aligned ? '已拉齐' : '独立轴 · 拉齐'}</span>
+        <span>{aligned ? '已拉齐' : '独立轴'}</span>
       </button>
     </Tooltip>
   );

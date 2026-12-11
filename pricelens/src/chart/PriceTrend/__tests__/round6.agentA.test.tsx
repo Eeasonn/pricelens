@@ -523,9 +523,14 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(screen.queryByTestId('fix-mode-bar')).toBeNull();
     // 右簇（靠右）：翻页 → 图例 → 唯一「⚙ 设置」
     expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'chart-settings-btn']);
-    // Y 轴拉齐在共享左轴顶部；时间联动在首卡时间轨左空槽（均不在顶栏）
+    // Y 轴拉齐挂在固定位锚点（按与不按零位移，同坐标同宽）；时间联动在首卡时间轨左空槽（均不在顶栏）
+    const yAnchor = screen.getByTestId('y-align-anchor');
     const yBtn = screen.getByTestId('y-align-toggle');
-    expect(screen.getByTestId('split-shared-y-axis').contains(yBtn)).toBe(true);
+    expect(yAnchor.contains(yBtn)).toBe(true);
+    expect(yAnchor.style.left).toBe('9px');
+    expect(yAnchor.style.top).toBe('21px');
+    expect(yBtn.style.width).toBe('66px');
+    expect(screen.getByTestId('chart-tool-row').contains(yBtn)).toBe(false);
     const pgSync = screen.getByTestId('time-sync-toggle');
     expect(screen.getByTestId('chart-tool-row').contains(pgSync)).toBe(false);
     const pressedBefore = pgSync.getAttribute('aria-pressed');
@@ -536,9 +541,13 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     const kids = Array.from(track.children);
     expect(kids.length).toBe(2);
     for (const k of kids) expect(k.querySelector('[data-testid^="panel-hide-"]')).toBeTruthy();
-    // 点击共享左轴顶「已拉齐」取消拉齐 → 共享左轴列隐藏释放宽度，「时间联动」仍在首卡内稳如磐石
+    // 点击「已拉齐」取消拉齐 → 共享左轴列隐藏释放宽度，但 Y 轴按钮 DOM 节点与坐标纹丝不动（零位移），「时间联动」仍在首卡内
     fireEvent.click(yBtn);
     await waitFor(() => expect(screen.queryByTestId('split-shared-y-axis')).toBeNull());
+    expect(screen.getByTestId('y-align-toggle')).toBe(yBtn);
+    expect(screen.getByTestId('y-align-anchor').style.left).toBe('9px');
+    expect(screen.getByTestId('y-align-anchor').style.top).toBe('21px');
+    expect(yBtn.getAttribute('aria-pressed')).toBe('false');
     expect(kids[0].contains(screen.getByTestId('time-sync-toggle'))).toBe(true);
     cleanup();
     sessionStorage.clear();
@@ -556,11 +565,18 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(screen.queryByTestId('columns-show-all')).toBeNull();
     expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'chart-settings-btn']);
     expect(screen.getAllByTestId('column-notch-title').length).toBeGreaterThanOrEqual(1);
-    // 恢复全部 2 列后：共享左轴含「已拉齐」，首卡左空槽含「时间联动」
+    // 恢复全部 2 列后：固定位锚点含「已拉齐」（按与不按零位移），首卡左空槽含「时间联动」
     fireEvent.click(screen.getByTestId('legend-tools-trigger'));
     fireEvent.click(await screen.findByTestId('legend-restore-chart-brand|HUAWEI'));
     await waitFor(() => expect(screen.getAllByTestId('columns-card').length).toBe(2));
-    expect(screen.getByTestId('columns-shared-y-axis').contains(screen.getByTestId('y-align-toggle'))).toBe(true);
+    const colYAnchor = screen.getByTestId('y-align-anchor');
+    const colYBtn = screen.getByTestId('y-align-toggle');
+    expect(colYAnchor.contains(colYBtn)).toBe(true);
+    expect(colYAnchor.style.left).toBe('9px');
+    expect(colYAnchor.style.top).toBe('21px');
+    fireEvent.click(colYBtn);
+    await waitFor(() => expect(screen.queryByTestId('columns-shared-y-axis')).toBeNull());
+    expect(screen.getByTestId('y-align-toggle')).toBe(colYBtn);
     expect(screen.getByTestId('chart-tool-row').contains(screen.getByTestId('time-sync-toggle'))).toBe(false);
   });
 

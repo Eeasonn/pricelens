@@ -60,7 +60,16 @@ import SplitScrollBar from './SplitScrollBar';
 import { useSettledVisibleTrack } from './useVisibleTrackHeight';
 import LegendTools, { type LegendSection } from './LegendTools';
 import { PanelToolBtn } from './PanelTools';
-import { RangeDetachPill, TimeSyncMini, TimeSyncPill, UnifiedTimeTrackBar, YAlignPill } from './SyncControls';
+import {
+  RangeDetachPill,
+  TimeSyncMini,
+  TimeSyncPill,
+  UnifiedTimeTrackBar,
+  YAlignPill,
+  Y_ALIGN_ANCHOR_LEFT,
+  Y_ALIGN_ANCHOR_TOP,
+  Y_ALIGN_PRICE_HEADER_TOP,
+} from './SyncControls';
 import { readTrackLayoutMode } from './trackMode';
 import { brushInWindow, type RangeMode } from './rangeRuler';
 import {
@@ -1008,9 +1017,10 @@ export default function ColumnsView(props: {
   const trackMode = readTrackLayoutMode();
   const primarySyncKey = visibleSlotPanels[0]?.key ?? visPanels[0]?.key ?? null;
   const p4UnifiedTrack = !placement && trackMode === 'p4' && synced && visPanels.length > 1;
+  const showYAlignToggle = !placement && yAxisVisible && visPanels.length > 1 && axisW > 0;
 
-  /** 共享 Y 轴列（2026-12-12 Eason：轴顶紧贴「⇳ 已拉齐」+ 纯币种单位，去掉冗余「价格」二字；
-   *  取消拉齐后整列隐藏释放宽度，首卡自有 Y 轴顶原位出「⇳ 独立轴 · 拉齐」；摆位图恒定拉齐且不出切换按钮） */
+  /** 共享 Y 轴列（2026-12-12 Eason：轴顶仅留纯币种单位，去掉冗余「价格」二字；
+   *  Y 轴拉齐按钮挂在外层固定锚点上按与不按零位移；摆位图恒定拉齐且不出切换按钮） */
   const axisColumn = (scale: YScale, opts: { noTrack?: boolean } = {}) => {
     const withAlignToggle = !placement && !opts.noTrack && visPanels.length > 1;
     const headerMinW = axisW > 0 ? priceHeaderMinWidth(state.currency, withAlignToggle) : 0;
@@ -1037,7 +1047,6 @@ export default function ColumnsView(props: {
           showYTicks={showYTicks}
           showTiers={showTiers}
           showPriceHeader
-          yAlignToggle={withAlignToggle ? <YAlignPill aligned onToggle={() => setYAlign(false)} /> : undefined}
           tickTexts={tickTexts}
           tierValues={tierValues}
         />
@@ -1170,7 +1179,20 @@ export default function ColumnsView(props: {
               （加重档）的判定范围（index.css .price-trend-split-body:hover），与产品组同一套 */}
           <div className="lpl-card-scroll price-trend-split-body" style={{ flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', gap: space.md }}>
             {rows.map((row, ri) => (
-              <div key={`row-${ri}`} style={{ display: 'flex', alignItems: 'flex-start', gap: space.md }}>
+              <div key={`row-${ri}`} style={{ position: 'relative', display: 'flex', alignItems: 'flex-start', gap: space.md }}>
+                {showYAlignToggle && ri === 0 && scales[row[0].key] != null && (
+                  <div
+                    data-testid="y-align-anchor"
+                    style={{
+                      position: 'absolute',
+                      left: Y_ALIGN_ANCHOR_LEFT,
+                      top: Y_ALIGN_ANCHOR_TOP,
+                      zIndex: 11,
+                    }}
+                  >
+                    <YAlignPill aligned={colYAlign} onToggle={() => setYAlign((v) => !v)} />
+                  </div>
+                )}
                 {(placementScale
                   ? axisW > 0 && axisColumn(placementScale, { noTrack: true })
                   : colYAlign && yAxisVisible && axisW > 0 && scales[row[0].key] && axisColumn(scales[row[0].key]))}
@@ -1412,7 +1434,7 @@ export default function ColumnsView(props: {
                           nameZoneWidth={colNameZoneW}
                           paneLabels={!colYAlign}
                           paneLabelLayout="head"
-                          yAlignToggle={!colYAlign && visPanels.length > 1 && p.key === primarySyncKey ? <YAlignPill aligned={false} onToggle={() => setYAlign(true)} /> : undefined}
+                          paneLabelPriceTop={!colYAlign && showYAlignToggle ? Y_ALIGN_PRICE_HEADER_TOP : undefined}
                           rangeSyncAction={visPanels.length > 1 && synced ? <RangeDetachPill rangeSynced={rangeSynced} onToggle={toggleRangeSynced} /> : undefined}
                           legendHoverKey={hoverHere}
                           lineShape={lineShape}
