@@ -93,7 +93,8 @@ describe('groupSplit 纯函数：组名派生、默认基准归一化与按对�
     expect(groupDisplayName({ ...singleOwn, label: '   ' })).toBe(modelNameOf(hw1.modelId));
 
     const multiOwn: MainProduct = { id: 'c2', main: hw1, compares: [hw2, comp1], auto: false };
-    expect(defaultGroupName(multiOwn)).toBe(`${modelNameOf(hw1.modelId)} 等 3 款`);
+    expect(defaultGroupName(multiOwn)).toBe(modelNameOf(hw1.modelId));
+    expect(defaultGroupName(multiOwn)).not.toContain('等');
   });
 
   it('normalizeGroupAnchor 将首个我司产品自动前移为默认价差基准，纯竞品组保持原序', () => {

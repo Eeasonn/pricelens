@@ -3,8 +3,7 @@
 // · 前端彻底去「主产品」心智：组内产品全部平权，底层仍以 card.main 承接首位锚点
 //   （优先取组内首款我司产品，全竞品组则取首款）确保图表/明细表/URL/模板 100% 兼容。
 // · groupDisplayName：优先返回用户自定义组名（card.label），否则自动派生：
-//   - 1 款或「1 款我司 + 竞品」→ 该款型号名（与默认对标组口径完全拉齐）；
-//   - 多款平权混选（≥2 款我司或全竞品多款）→「首款型号 等 N 款」。
+//   - 统一返回首款型号名（有我司优先首款我司，全竞品取首款），不再拼接「等 N 款」避免与款数标注重复。
 // · splitCardByBenchmark：把大杂烩组按官方对标矩阵一键拆成多个独立产品组：
 //   - 组内每款我司产品各建 1 组（带上组内属于其对标矩阵的竞品；共享竞品允许进多组）；
 //   - 不属于组内任何我司产品对标矩阵的剩余竞品统一归入末尾「未分组」；
@@ -53,14 +52,13 @@ export function normalizeGroupAnchor(items: readonly ProductSelection[]): {
   return { main: deduped[0], compares: deduped.slice(1) };
 }
 
-/** 产品组默认自动名称（忽略自定义 label） */
+/** 产品组默认自动名称（忽略自定义 label）：一律取首款型号名（有我司优先首款我司），不再拼「等 N 款」 */
 export function defaultGroupName(card: Pick<MainProduct, 'main' | 'compares'>): string {
   const items = groupItemsOf(card);
   if (!items.length) return '对比产品';
-  if (items.length === 1) return modelNameOf(items[0].modelId);
   const ownItems = items.filter((s) => isHuaweiModel(s.modelId));
-  if (ownItems.length === 1) return modelNameOf(ownItems[0].modelId);
-  return `${modelNameOf(items[0].modelId)} 等 ${items.length} 款`;
+  if (ownItems.length >= 1) return modelNameOf(ownItems[0].modelId);
+  return modelNameOf(items[0].modelId);
 }
 
 /** 产品组展示名称：自定义名优先，否则走 defaultGroupName */

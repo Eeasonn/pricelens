@@ -29,9 +29,10 @@ describe('AxisSyncDock：按钮中线 = 轨道线中线', () => {
     expect(SPLIT_TRACK_RAIL_TOP).toBe(4);
     expect(AXIS_SYNC_TOGGLE_H).toBe(24);
     expect(inner.style.top).toBe('4px'); // 2026-12-03「同族细条」：轨中线 = 4 + 24/2 = 16 → 按钮落在轨道行内（4–28px）
-    const btn = screen.getByRole('button', { name: '轴同步' });
+    const btn = screen.getByRole('button', { name: '时间轨同步' });
     expect(btn).toBe(inner.firstElementChild);
     expect(btn.getAttribute('aria-pressed')).toBe('true');
+    expect(AXIS_SYNC_TOGGLE_MIN_W).toBeGreaterThanOrEqual(90);
   });
 
   it('水平停靠：默认贴左缘（分图）；center 居中（品牌共享轴列）；right 贴右缘（轴列比按钮窄时）', () => {
@@ -55,7 +56,7 @@ describe('AxisSyncDock：按钮中线 = 轨道线中线', () => {
     expect(dock.style.height).toBe(`${SPLIT_TRACK_H}px`);
     // 关着 = 未按下、说明文字换成「独立」
     rerender(<AxisSyncDock synced={false} onClick={onClick} titleOn="同步说明" titleOff="独立说明" style={{ position: 'absolute' }} />);
-    const btn = screen.getByRole('button', { name: '轴同步' });
+    const btn = screen.getByRole('button', { name: '时间轨同步' });
     expect(btn.getAttribute('aria-pressed')).toBe('false');
     expect(btn.getAttribute('title')).toBe('独立说明');
     fireEvent.click(btn);

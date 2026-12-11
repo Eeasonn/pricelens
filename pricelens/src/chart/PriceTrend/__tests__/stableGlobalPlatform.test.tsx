@@ -199,11 +199,16 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     expect(panels[0].yScale).toBe(panels[1].yScale);
     expect(screen.getByTestId('split-shared-y-axis')).toBeTruthy();
     const divs = Array.from(container.querySelectorAll('div')) as HTMLDivElement[];
-    // 2026-12-10 与品牌分列完全统一单行卡头：30px（0px 4px），每面板一条
-    const headRows = divs.filter((d) => d.style.height === '30px' && d.style.padding === '0px 4px');
+    // 2026-12-11 左上角圆角缺角压边标题（13px 加粗）+ 26px 紧凑右置工具行
+    const notchTitles = screen.getAllByTestId('panel-notch-title');
+    expect(notchTitles).toHaveLength(2);
+    expect(notchTitles[0].style.position).toBe('absolute');
+    expect(notchTitles[0].style.top).toBe('-1px');
+    expect(notchTitles[0].style.left).toBe('10px');
+    const headRows = divs.filter((d) => d.style.height === '26px' && d.style.padding === '8px 4px 0px');
     expect(headRows.length).toBe(2);
-    // 「轴同步」开关不在常驻工具行——停在左侧共享轴列底部的停靠位里
-    const sync = screen.getByRole('button', { name: '轴同步' });
+    // 「时间轨同步」开关不在常驻工具行——停在左侧共享轴列底部的停靠位里
+    const sync = screen.getByRole('button', { name: '时间轨同步' });
     expect(screen.getByTestId('chart-tool-row').contains(sync)).toBe(false);
     expect(sync.closest('[data-testid="axis-sync-dock"]')).toBeTruthy();
     expect(screen.getByTestId('split-shared-y-axis').contains(sync)).toBe(true);

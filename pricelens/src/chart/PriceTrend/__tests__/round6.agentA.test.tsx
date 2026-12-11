@@ -531,16 +531,15 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(screen.queryByTestId('fix-mode-bar')).toBeNull();
     // 右簇（靠右）：翻页 → 图例 → 缺周沿用 → ⋮（没有「显示全部」时翻页是右簇第一项；2026-12-09 Eason「缺周延用的功能放出来放到图例右边」）
     expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'carry-gap-toggle', '更多显示选项']);
-    // 「轴同步」不在工具行（2026-12-03 Eason：拉齐模式与品牌分列同版式，最左侧唯一共享 Y 轴，
-    // 「轴同步」停在左轴列底部、时间轨同一行；点一下 = 开 / 关）
-    const pgSync = screen.getByRole('button', { name: '轴同步' });
+    // 「时间轨同步」不在工具行（2026-12-03 拉齐模式停在左轴列底部；2026-12-11 方案 B 改直白名）
+    const pgSync = screen.getByRole('button', { name: '时间轨同步' });
     expect(screen.getByTestId('chart-tool-row').contains(pgSync)).toBe(false);
     const pgDock = screen.getByTestId('axis-sync-dock');
     expect(pgDock.contains(pgSync)).toBe(true);
     expect(screen.getByTestId('split-shared-y-axis').contains(pgDock)).toBe(true);
     const pressedBefore = pgSync.getAttribute('aria-pressed');
     fireEvent.click(pgSync);
-    expect(screen.getByRole('button', { name: '轴同步' }).getAttribute('aria-pressed')).not.toBe(pressedBefore);
+    expect(screen.getByRole('button', { name: '时间轨同步' }).getAttribute('aria-pressed')).not.toBe(pressedBefore);
     // 翻页钩子按「滚动容器的直接子元素 = 卡片」定位目标：卡片外面不能再包一层
     // （12-01 翻页进分图起卡片外多包了一层 → 点 › 只改范围文字、轨道不滚；第九轮修）
     const track = pg.container.querySelector('.price-trend-split-scroll') as HTMLElement;
@@ -572,8 +571,10 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     await waitFor(() => expect(screen.getByTestId('legend-tools-trigger').textContent).toContain('隐藏 1 图'));
     expect(screen.queryByTestId('columns-show-all')).toBeNull();
     expect(rightTags()).toEqual(['slot-previous', 'legend-tools', 'carry-gap-toggle', '更多显示选项']);
-    // 「轴同步」：不在工具行；全页只出一枚，停在共享 Y 轴列里、轴的正下方（轴列的最后一个孩子）
-    const syncs = screen.getAllByRole('button', { name: '轴同步' });
+    // 品牌卡标题同样压在左上角缺角处（column-notch-title）
+    expect(screen.getAllByTestId('column-notch-title').length).toBeGreaterThanOrEqual(1);
+    // 「时间轨同步」：不在工具行；全页只出一枚，停在共享 Y 轴列里、轴的正下方（轴列的最后一个孩子）
+    const syncs = screen.getAllByRole('button', { name: '时间轨同步' });
     expect(syncs.length).toBe(1);
     expect(screen.getByTestId('chart-tool-row').contains(syncs[0])).toBe(false);
     const brandDock = screen.getByTestId('axis-sync-dock');
@@ -638,7 +639,7 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     harness.stateOver = { columns: { groupBy: 'brand', baselineKey: null, layout: 'placement' } };
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('placement-panel').length).toBe(2));
-    expect(screen.queryByRole('button', { name: '轴同步' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '时间轨同步' })).toBeNull();
     expect(screen.queryByTestId('axis-sync-dock')).toBeNull();
     expect(screen.queryByTestId('carry-gap-toggle')).toBeNull();
     expect(screen.queryByTestId('placement-time')).toBeNull();

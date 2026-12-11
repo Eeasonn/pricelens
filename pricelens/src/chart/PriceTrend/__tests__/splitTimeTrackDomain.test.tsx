@@ -193,7 +193,7 @@ describe('产品组分图 · 时间轨全域 = 数据全集', () => {
 
   it('独立态：起点左移只动本图窗口，窗口到了筛选范围之前（不被钳回范围起点），筛选范围不变', () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    fireEvent.click(screen.getAllByRole('button', { name: '轴同步' })[0]); // 关同步：各面板以当前窗口为起点
+    fireEvent.click(screen.getAllByRole('button', { name: '时间轨同步' })[0]); // 关同步：各面板以当前窗口为起点
     harness.set.mockClear();
     // 独立态才叫「本图时间起点」、提示才是「不改变筛选范围」
     expect(screen.getAllByRole('slider', { name: '本图时间起点' })).toHaveLength(2);
@@ -232,7 +232,7 @@ describe('品牌分列 · 时间轨全域 = 数据全集', () => {
   it('独立态：起点左移只动本列窗口，可以到筛选范围之前，筛选范围不变', async () => {
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(startHandles().length).toBeGreaterThan(0));
-    fireEvent.click(screen.getAllByRole('button', { name: '轴同步' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: '时间轨同步' })[0]);
     harness.set.mockClear();
     fireEvent.keyDown(startHandles()[0], { key: 'ArrowLeft' });
     expect(harness.set).not.toHaveBeenCalled();
@@ -246,21 +246,28 @@ describe('品牌分列 · 时间轨全域 = 数据全集', () => {
     expect(startHandles()[0].getAttribute('aria-valuenow')).toBe(String(S_IDX - 1));
   });
 
-  it('时间段分析同步与轴同步完全解耦：关轴同步仍保持区间同步；关时间段分析同步后仅单图生效', async () => {
+  it('方案 B：框选同步未框选时隐藏、框选后按需显露；与时间轨同步完全解耦，关框选同步后仅单图生效', async () => {
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    // 关闭「轴同步」不影响「时间段分析同步」（默认开启）
-    fireEvent.click(screen.getAllByRole('button', { name: '轴同步' })[0]);
+    // 未框选且默认同步开：顶栏不出现「框选同步」，零常驻噪音
+    expect(screen.queryByTestId('range-sync-toggle')).toBeNull();
+    // 关闭「时间轨同步」不影响框选同步（默认开启）
+    fireEvent.click(screen.getAllByRole('button', { name: '时间轨同步' })[0]);
     const splitCharts = screen.getAllByTestId('stub-chart');
     expect(splitCharts).toHaveLength(2);
     fireEvent.click(splitCharts[0]);
     expect(splitCharts[0].getAttribute('data-brush')).toBe('1..3');
     expect(splitCharts[1].getAttribute('data-brush')).toBe('1..3');
+    // 框选后顶栏按需浮现「框选同步」按钮
+    const rangeToggle = screen.getByTestId('range-sync-toggle');
+    expect(rangeToggle.textContent).toContain('框选同步');
+    expect(rangeToggle.getAttribute('aria-pressed')).toBe('true');
 
-    // 关闭「时间段分析同步」后重新框选：仅单图生效
+    // 关闭「框选同步」后重新框选：仅单图生效（独立态下未框选也保持按钮可见以便随时切回同步）
     cleanup();
     sessionStorage.clear();
+    sessionStorage.setItem('LPL3.view.dashboard.rangeSync', JSON.stringify(false));
     render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
-    fireEvent.click(screen.getByTestId('range-sync-toggle'));
+    expect(screen.getByTestId('range-sync-toggle').getAttribute('aria-pressed')).toBe('false');
     const splitCharts2 = screen.getAllByTestId('stub-chart');
     fireEvent.click(splitCharts2[0]);
     expect(splitCharts2[0].getAttribute('data-brush')).toBe('1..3');
@@ -270,10 +277,21 @@ describe('品牌分列 · 时间轨全域 = 数据全集', () => {
     sessionStorage.clear();
     render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
     await waitFor(() => expect(screen.getAllByTestId('stub-chart').length).toBeGreaterThanOrEqual(2));
-    fireEvent.click(screen.getByTestId('range-sync-toggle'));
+    expect(screen.queryByTestId('range-sync-toggle')).toBeNull();
     const brandCharts = screen.getAllByTestId('stub-chart');
     fireEvent.click(brandCharts[0]);
-    expect(brandCharts[0].getAttribute('data-brush')).toBe('1..3');
-    expect(brandCharts[1].getAttribute('data-brush')).toBe('');
+    const brandRangeToggle = screen.getByTestId('range-sync-toggle');
+    expect(brandRangeToggle.textContent).toContain('框选同步');
+    // 切到独立态后再刷新框选验证互不影响
+    fireEvent.click(brandRangeToggle);
+    expect(screen.getByTestId('range-sync-toggle').getAttribute('aria-pressed')).toBe('false');
+    cleanup();
+    sessionStorage.setItem('LPL3.view.dashboard.rangeSync', JSON.stringify(false));
+    render(<SlotUiProvider><ColumnsView groups={groups} /></SlotUiProvider>);
+    await waitFor(() => expect(screen.getAllByTestId('stub-chart').length).toBeGreaterThanOrEqual(2));
+    const brandCharts2 = screen.getAllByTestId('stub-chart');
+    fireEvent.click(brandCharts2[0]);
+    expect(brandCharts2[0].getAttribute('data-brush')).toBe('1..3');
+    expect(brandCharts2[1].getAttribute('data-brush')).toBe('');
   });
 });

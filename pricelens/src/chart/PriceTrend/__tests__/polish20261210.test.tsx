@@ -216,10 +216,10 @@ describe('2026-12-10 八项体验打磨回归', () => {
     );
     await waitForGeom(container);
 
-    // 6a) 工具行不再堆叠区间读数切换条，改在「阶梯｜平滑」右侧放独立的「时间段分析同步」开关
+    // 6a) 工具行不再堆叠区间读数切换条，改在「阶梯｜平滑」右侧放独立的「框选同步」开关（方案 B：按需显露 + 简短白话名）
     expect(screen.queryByTestId('toolbar-range-control')).toBeNull();
     const syncBtn = screen.getByTestId('range-sync-toggle');
-    expect(syncBtn.textContent).toContain('时间段分析同步');
+    expect(syncBtn.textContent).toContain('框选同步');
     expect(syncBtn.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(syncBtn);
     expect(onRangeSync).toHaveBeenCalledTimes(1);

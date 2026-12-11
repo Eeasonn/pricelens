@@ -1847,9 +1847,10 @@ export default function PriceTrend(props: {
     };
   }, [splitActive, visOrderedPanels, panelScalePlans, chartSeries, yFinal, state.granularity]);
   const gridLeft = estGridLeft(state.currency, showYTicks, showTiers, yAxisTickTexts, nameZoneW);
-  // 2026-12-10 Eason：产品组卡头与品牌分列完全统一为单行 30px 卡头（[👁][<][>] 标题 款数 ... [⋮⋮]），
-  // 不再使用顶边骑线标题与凸出把手，左轴列偏移同步对齐为 PANEL_HEAD_H + 1。
-  const PANEL_HEAD_H = 30;
+  // 2026-12-11 Eason：产品组与品牌分列卡片名称统一压在左上角圆角缺角边缘（13px 加粗，与现行字号一致）；
+  // 滚动容器顶部垫高 SCROLL_PAD_TOP = 11px 容纳标题上探半高，左轴列偏移同步对齐为 SCROLL_PAD_TOP + PANEL_HEAD_H + 1。
+  const SCROLL_PAD_TOP = 11;
+  const PANEL_HEAD_H = 26;
   const PANEL_PAD_X = 8;
   const SPLIT_TRACK_MARGIN_BELOW = 6;
   const SPLIT_TRACK_PAD_BOTTOM = 6;
@@ -1996,7 +1997,9 @@ export default function PriceTrend(props: {
                 />
           }
           rangeSync={
-            splitActive && visOrderedPanels.length > 1 ? (
+            splitActive
+            && visOrderedPanels.length > 1
+            && (brushRange != null || !rangeSynced) ? (
               <RangeSyncToggle active={rangeSynced} onToggle={toggleRangeSynced} />
             ) : undefined
           }
@@ -2141,7 +2144,7 @@ export default function PriceTrend(props: {
                 data-testid="split-shared-y-axis"
                 style={{
                   flex: `0 0 ${Math.max(alignedAxisW, AXIS_SYNC_TOGGLE_MIN_W)}px`,
-                  paddingTop: PANEL_HEAD_H + 1,
+                  paddingTop: SCROLL_PAD_TOP + PANEL_HEAD_H + 1,
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'flex-end',
@@ -2166,8 +2169,8 @@ export default function PriceTrend(props: {
                   style={{ width: '100%', marginTop: 0 }}
                   synced={synced}
                   onClick={toggleSynced}
-                  titleOn="轴同步（开）：各面板共用同一查看时间窗口，拖动时间轨全部联动"
-                  titleOff="轴同步（关）：各面板分别调整各自的查看时间窗口"
+                  titleOn="时间轨同步（开）：拖动底部蓝色时间轨或悬停查看时，各面板时间窗口全部联动"
+                  titleOff="时间轨同步（关）：各面板可分别拖动底部时间轨，独立查看不同时间段"
                 />
               </div>
             )}
@@ -2192,7 +2195,7 @@ export default function PriceTrend(props: {
                     overflowX: 'auto',
                     overflowY: 'hidden',
                     scrollbarGutter: 'stable',
-                    padding: `0 0 ${SPLIT_TRACK_PAD_BOTTOM}px`,
+                    padding: `${SCROLL_PAD_TOP}px 0 ${SPLIT_TRACK_PAD_BOTTOM}px`,
                   }}
                 >
                     {visOrderedPanels.map((p, pi) => {
@@ -2228,15 +2231,54 @@ export default function PriceTrend(props: {
                           boxSizing: 'border-box',
                         }}
                       >
-                        {/* 2026-12-10 Eason：与品牌分列完全统一的单行卡头（[👁][<][>] 组名 款数 ... [⋮⋮]） */}
+                        {/* 2026-12-11 Eason：组名回归左上角圆角缺角边缘（压住上边线切口，13px 加粗，与品牌分列同款） */}
+                        <span
+                          data-testid="panel-notch-title"
+                          title={panelLabelOf(p.card)}
+                          onPointerDown={handleProps.onPointerDown}
+                          style={{
+                            position: 'absolute',
+                            top: -1,
+                            left: 10,
+                            transform: 'translateY(-50%)',
+                            zIndex: 10,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            padding: '0 6px',
+                            background: color.canvas,
+                            maxWidth: 'calc(100% - 28px)',
+                            lineHeight: '18px',
+                            ...handleProps.style,
+                          }}
+                        >
+                          <span
+                            style={{
+                              fontSize: 13,
+                              fontWeight: 600,
+                              color: color.ink,
+                              minWidth: 0,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {panelLabelOf(p.card)}
+                          </span>
+                          <span className="tnum" style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap', flexShrink: 0 }}>
+                            {p.all.length} 款
+                          </span>
+                        </span>
+                        {/* 卡内顶行：显隐 / 换位 / 拖拽把手居右，错开左上角缺角标题下缘 */}
                         <div
                           onPointerDown={handleProps.onPointerDown}
                           style={{
                             height: PANEL_HEAD_H,
                             boxSizing: 'border-box',
-                            padding: '0 4px',
+                            padding: '8px 4px 0',
                             display: 'flex',
                             alignItems: 'center',
+                            justifyContent: 'flex-end',
                             gap: 4,
                             minWidth: 0,
                             ...handleProps.style,
@@ -2267,23 +2309,6 @@ export default function PriceTrend(props: {
                           >
                             <RightOutlined style={{ fontSize: 9 }} />
                           </PanelToolBtn>
-                          <span
-                            title={panelLabelOf(p.card)}
-                            style={{
-                              fontSize: 13,
-                              fontWeight: 600,
-                              color: color.ink,
-                              minWidth: 0,
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {panelLabelOf(p.card)}
-                          </span>
-                          <span className="tnum" style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap', flexShrink: 0 }}>
-                            {p.all.length} 款
-                          </span>
                           {visOrderedPanels.length > 1 && (
                             <span
                               role="button"
@@ -2294,7 +2319,6 @@ export default function PriceTrend(props: {
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                marginLeft: 'auto',
                                 flexShrink: 0,
                                 color: isDragging ? color.link : color.mute,
                                 ...handleProps.style,
@@ -2316,8 +2340,8 @@ export default function PriceTrend(props: {
                                   <AxisSyncDock
                                     synced={synced}
                                     onClick={toggleSynced}
-                                    titleOn="轴同步（开）：各面板共用同一查看时间窗口，拖动时间轨全部联动"
-                                    titleOff="轴同步（关）：各面板分别调整各自的查看时间窗口"
+                                    titleOn="时间轨同步（开）：拖动底部蓝色时间轨或悬停查看时，各面板时间窗口全部联动"
+                                    titleOff="时间轨同步（关）：各面板可分别拖动底部时间轨，独立查看不同时间段"
                                   />
                                 </div>
                               ) : (

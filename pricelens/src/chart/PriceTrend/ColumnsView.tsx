@@ -128,7 +128,8 @@ export function placementGridOf(groupCount: number): number {
   return Math.max(1, Math.min(PLACEMENT_COLUMNS_GRID, groupCount));
 }
 
-const PANEL_HEAD_H = 30; // 分列图卡头行（组名 + 款数）
+const SCROLL_PAD_TOP = 11; // 顶部垫高容纳左上角缺角标题上探半高，与产品组分图逐像素一致
+const PANEL_HEAD_H = 26; // 分列卡内顶行（右置显隐 / 换位 / 拖拽把手，避开左上角压边标题）
 const Y_AXIS_TOP_BAND = 12;
 
 /** 共享 Y 轴上下限（会话态 columns.yLimit）：sig = 写入时的作用域签名，产品集 / 平台 / 币种一变即视为过期（按自动） */
@@ -957,7 +958,7 @@ export default function ColumnsView(props: {
   const axisColumn = (scale: YScale, opts: { noTrack?: boolean; withToggle?: boolean } = {}) => {
     const colW = !opts.noTrack ? Math.max(axisW, AXIS_SYNC_TOGGLE_MIN_W) : axisW;
     return (
-      <div style={{ flex: `0 0 ${colW}px`, paddingTop: PANEL_HEAD_H + 1, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', flexShrink: 0 }}>
+      <div style={{ flex: `0 0 ${colW}px`, paddingTop: SCROLL_PAD_TOP + PANEL_HEAD_H + 1, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', flexShrink: 0 }}>
         <SplitAxisColumn
           yScale={scale}
           currency={state.currency}
@@ -977,8 +978,8 @@ export default function ColumnsView(props: {
             style={{ width: '100%' }}
             synced={synced}
             onClick={toggleSynced}
-            titleOn="轴同步（开）：各品牌图共用同一查看时间窗口，拖动时间轨全部联动"
-            titleOff="轴同步（关）：各品牌图分别调整各自的查看时间窗口"
+            titleOn="时间轨同步（开）：拖动底部蓝色时间轨或悬停查看时，各品牌图时间窗口全部联动"
+            titleOff="时间轨同步（关）：各品牌图可分别拖动底部时间轨，独立查看不同时间段"
           />
         ) : (
           <div style={{ height: SPLIT_TRACK_H, flexShrink: 0 }} />
@@ -1089,7 +1090,7 @@ export default function ColumnsView(props: {
           )
         }
         rangeSync={
-          !placement && visPanels.length > 1 ? (
+          !placement && visPanels.length > 1 && (brushRange != null || !rangeSynced) ? (
             <RangeSyncToggle active={rangeSynced} onToggle={toggleRangeSynced} />
           ) : undefined
         }
@@ -1174,6 +1175,8 @@ export default function ColumnsView(props: {
                     gridAutoColumns: `calc((100% - ${(cols - 1) * Number(space.md)}px) / ${cols})`,
                     gridTemplateColumns: 'none',
                     overflowX: 'auto',
+                    overflowY: 'hidden',
+                    paddingTop: SCROLL_PAD_TOP,
                     scrollSnapType: 'x mandatory',
                     overscrollBehaviorX: 'contain',
                   }}
@@ -1215,20 +1218,48 @@ export default function ColumnsView(props: {
                           boxSizing: 'border-box',
                         }}
                       >
+                        {/* 2026-12-11 Eason：品牌名统一压在左上角圆角缺角边缘（13px 加粗，与产品组分图同款） */}
+                        <span
+                          data-testid="column-notch-title"
+                          title={p.label}
+                          onPointerDown={colHandleProps.onPointerDown}
+                          style={{
+                            position: 'absolute',
+                            top: -1,
+                            left: 10,
+                            transform: 'translateY(-50%)',
+                            zIndex: 10,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            padding: '0 6px',
+                            background: color.canvas,
+                            maxWidth: 'calc(100% - 28px)',
+                            lineHeight: '18px',
+                            ...colHandleProps.style,
+                          }}
+                        >
+                          {p.brand ? <BrandDot brand={p.brand} /> : null}
+                          <span style={{ fontSize: 13, fontWeight: 600, color: color.ink, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.label}</span>
+                          <span className="tnum" style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap', flexShrink: 0 }}>
+                            {p.series.length} 款
+                          </span>
+                        </span>
                         <div
                           onPointerDown={colHandleProps.onPointerDown}
                           style={{
                             height: PANEL_HEAD_H,
+                            boxSizing: 'border-box',
+                            padding: '8px 4px 0',
                             display: 'flex',
                             alignItems: 'center',
+                            justifyContent: 'flex-end',
                             gap: 4,
-                            padding: '0 4px',
                             minWidth: 0,
                             ...colHandleProps.style,
                           }}
                         >
-                          {/* 第六轮 E6：列级显隐（眼睛，贴卡片左缘、内容上方；至少留一列）+
-                              「‹ ›」换位（本地顺序，会话态保留）——交互显性化 */}
+                          {/* 列级显隐 + 「‹ ›」换位 + 拖拽把手居右，错开左上角缺角标题下缘 */}
                           <PanelToolBtn
                             testid={`column-hide-${p.key}`}
                             label="隐藏该列"
@@ -1253,13 +1284,8 @@ export default function ColumnsView(props: {
                           >
                             <RightOutlined style={{ fontSize: 9 }} />
                           </PanelToolBtn>
-                          {p.brand ? <BrandDot brand={p.brand} /> : null}
-                          <span style={{ fontSize: 13, fontWeight: 600, color: color.ink, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.label}</span>
-                          <span className="tnum" style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap', flexShrink: 0 }}>
-                            {p.series.length} 款
-                          </span>
                           {visPanels.length > 1 && (
-                            <HolderOutlined style={{ fontSize: 10, color: color.mute, marginLeft: 'auto', flexShrink: 0 }} />
+                            <HolderOutlined style={{ fontSize: 10, color: color.mute, flexShrink: 0 }} />
                           )}
                         </div>
                         {placementModel ? (() => {

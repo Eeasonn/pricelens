@@ -11,26 +11,28 @@
 // ============================================================
 import type { ReactNode } from 'react';
 import { Tooltip } from 'antd';
-import { QuestionCircleOutlined } from '@ant-design/icons';
+import { ColumnWidthOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import { color, font, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 
-/** 时间段分析同步开关（2026-12-10 Eason）：紧挨「阶梯｜平滑」右侧，与「缺周沿用」「美金/本币」同款克制风格，
- *  专门控制多图模式下框选时间段是否跨图联动，与左轴下的「轴同步」（查看时间窗口同步）完全解耦。 */
+/** 框选同步开关（2026-12-10 解耦；2026-12-11 方案 B 改直白短名「框选同步」并改为有区间框选或独立态时渐进显露）：
+ *  紧挨「阶梯｜平滑」右侧，与「缺周沿用」「美金/本币」同款克制风格，
+ *  专门控制多图模式下框选时间段是否跨图联动，与左下角「时间轨同步」完全解耦。 */
 export function RangeSyncToggle(props: {
   active: boolean;
   onToggle: () => void;
 }) {
   const { active, onToggle } = props;
   const tip = active
-    ? '时间段分析同步（开）：各图共用同一框选时间段，拖动或清除全部联动；各图底部卡片的「区间极差 / 区间涨跌」仍可分别切换'
-    : '时间段分析同步（关）：各图分别框选与清除各自的时间段，互不影响';
+    ? '框选同步（开）：在任一图内拖选区间时，其余图同步框选同一时间段；各图底部卡片的「区间极差 / 区间涨跌」仍可分别切换'
+    : '框选同步（关）：各图在图内独立框选和清除区间，互不影响';
   return (
     <Tooltip title={tip} mouseEnterDelay={0.25}>
       <button
         type="button"
         data-testid="range-sync-toggle"
         aria-pressed={active}
-        aria-label="时间段分析同步"
+        aria-label="框选同步"
+        title={tip}
         onClick={onToggle}
         className="lpl-only-main"
         style={{
@@ -38,7 +40,7 @@ export function RangeSyncToggle(props: {
           alignItems: 'center',
           gap: 4,
           height: 24,
-          padding: '0 10px',
+          padding: '0 9px',
           borderRadius: radius.control,
           border: `1px solid ${active ? selectAccent : color.hairline}`,
           background: active ? selectSoft : color.canvas,
@@ -53,7 +55,8 @@ export function RangeSyncToggle(props: {
           transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease',
         }}
       >
-        <span>时间段分析同步</span>
+        <ColumnWidthOutlined aria-hidden style={{ fontSize: 11 }} />
+        <span>框选同步</span>
       </button>
     </Tooltip>
   );
