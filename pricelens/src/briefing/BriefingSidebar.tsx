@@ -1,24 +1,29 @@
 // ============================================================
-// S1 右侧常驻可折叠「简报篮」侧边栏：
-// · 展开态 312px 贴靠看板右侧（sticky，不遮挡主画布）；折叠态收成 36px 极简右侧竖标；
-// · 自动按国家分章（与 W49 封面页一一对应），支持原地修改 PPT 标题、上下换序、删除、清空；
-// · 每页支持「调出修改」：还原完整筛选与视图配方到看板，改完点上方蓝条「保存更新回简报」；
-// · 支持保存 / 载入可复用简报套组（上限 10 套）、16:9 W49 逐页预览、以及零依赖一键导出 .pptx。
+// F2 报告编排悬浮面板（0px 挤压主图，由右侧 F2 水银柱中舱「📄 N」唤出）：
+// · 支持两种无挤压展开形态，一键切换：
+//   1. 右下紧凑浮卡（popover，默认）：356px 贴靠水银柱左侧，不挤图表；
+//   2. 底部横向胶片轨（filmstrip）：16:9 Keynote 风格横排，一眼横看国家封面与缩略图；
+// · 支持按国自动插 W49 封面页、原地改 PPT 页顶标题、调出修改（自动收起归还满宽画布）、
+//   上下/左右换序、删除/清空、保存/载入套组（上限 10 套）、16:9 预览与零依赖导出 .pptx。
 // ============================================================
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { App, Checkbox, Input, Popconfirm, Popover, Tooltip } from 'antd';
 import {
+  AppstoreOutlined,
   ArrowDownOutlined,
+  ArrowLeftOutlined,
+  ArrowRightOutlined,
   ArrowUpOutlined,
+  CloseOutlined,
   DeleteOutlined,
-  DoubleLeftOutlined,
-  DoubleRightOutlined,
   DownloadOutlined,
   EditOutlined,
   EyeOutlined,
   FilePptOutlined,
   FolderOpenOutlined,
   TableOutlined,
+  UnorderedListOutlined,
 } from '@ant-design/icons';
 import { color, font, radius, selectAccent, selectAccentFaint, selectSoft, selectSoftInk, shadow } from '../theme/tokens';
 import {
@@ -32,6 +37,7 @@ import {
   saveBriefingDeck,
   setAutoCountryCover,
   setBriefingOpen,
+  setBriefingPanelLayout,
   updateBriefingSlide,
   useBriefingStore,
 } from './store';
@@ -48,6 +54,7 @@ export default function BriefingSidebar({
 }) {
   const store = useBriefingStore();
   const { message } = App.useApp();
+  const panelRef = useRef<HTMLElement | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [decksOpen, setDecksOpen] = useState(false);
   const [deckName, setDeckName] = useState('');
@@ -60,16 +67,41 @@ export default function BriefingSidebar({
   );
   const coverCount = useMemo(() => outline.filter((x) => x.kind === 'cover').length, [outline]);
 
-  // 全新空态且未主动打开时不占任何横向像素（顶部页头「简报篮」按钮和「+ 收藏到简报」可随时唤出）
-  if (!store.open && !store.docked && store.slides.length === 0) {
-    return null;
-  }
+  // Esc 收起报告浮板（预览窗或套组/确认框打开时不抢 Esc）
+  useEffect(() => {
+    if (!store.open || previewOpen) return undefined;
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key !== 'Escape') return;
+      if (editingTitleId != null) return;
+      const t = ev.target instanceof Element ? ev.target : null;
+      if (t?.closest('.ant-popover, .ant-popconfirm, .ant-modal')) return;
+      ev.stopPropagation();
+      setBriefingOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [store.open, previewOpen, editingTitleId]);
+
+  // 点击浮板及水银柱外部自动收起（忽略弹窗/确认框）
+  useEffect(() => {
+    if (!store.open || previewOpen) return undefined;
+    const onPointerDown = (ev: PointerEvent): void => {
+      const t = ev.target instanceof Element ? ev.target : null;
+      if (!t) return;
+      if (panelRef.current?.contains(t)) return;
+      if (t.closest('[data-testid="floating-quick-menu"]')) return;
+      if (t.closest('.ant-popover, .ant-popconfirm, .ant-modal, .ant-modal-mask, .ant-message')) return;
+      setBriefingOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [store.open, previewOpen]);
 
   const handleExport = (): void => {
     if (store.slides.length === 0) return;
     try {
       const { filename, pageCount } = downloadW49Pptx(store.slides, store.autoCountryCover);
-      message.success(`已导出 ${pageCount} 页 PPTX：${filename}`);
+      message.success(`已导出 ${pageCount} 页 PPTX 报告：${filename}`);
     } catch {
       message.error('导出 PPTX 失败，请重试');
     }
@@ -82,7 +114,7 @@ export default function BriefingSidebar({
       return;
     }
     setDeckName('');
-    message.success(`${res.updated ? '已更新简报套组' : '已保存简报套组'}「${res.deck.name}」`);
+    message.success(`${res.updated ? '已更新报告套组' : '已保存报告套组'}「${res.deck.name}」`);
   };
 
   const startTitleEdit = (s: BriefingSlide): void => {
@@ -95,318 +127,363 @@ export default function BriefingSidebar({
     if (next && next !== s.title) updateBriefingSlide(s.id, { title: next });
   };
 
-  // S1 折叠态：右侧 36px 极简竖条
-  if (!store.open) {
-    return (
-      <aside
-        data-testid="briefing-sidebar-collapsed"
-        aria-label="简报篮已折叠"
-        style={{
-          position: 'sticky',
-          top: 12,
-          alignSelf: 'flex-start',
-          flexShrink: 0,
-          width: 36,
-        }}
-      >
-        <Tooltip title={`展开简报篮（已收藏 ${store.slides.length} 项 · 共 ${outline.length} 页 PPT）`} placement="left">
-          <button
-            type="button"
-            data-testid="briefing-collapsed-tab"
-            aria-label="展开简报篮"
-            onClick={() => setBriefingOpen(true)}
-            style={{
-              width: 36,
-              padding: '12px 0',
-              borderRadius: radius.card,
-              border: `1px solid ${store.slides.length > 0 ? selectAccentFaint : color.hairline}`,
-              background: color.canvas,
-              boxShadow: shadow.l1,
-              cursor: 'pointer',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 8,
-              color: color.ink,
-              font: 'inherit',
-            }}
-          >
-            <DoubleLeftOutlined style={{ fontSize: 11, color: color.mute }} />
-            <FilePptOutlined style={{ fontSize: 14, color: store.slides.length > 0 ? selectAccent : color.body }} />
-            <span
-              style={{
-                writingMode: 'vertical-rl',
-                fontSize: 12,
-                fontWeight: 600,
-                letterSpacing: '0.12em',
-                color: color.ink,
-              }}
-            >
-              简报篮
-            </span>
-            {store.slides.length > 0 && (
-              <span
-                className="tnum"
-                style={{
-                  ...NUM,
-                  minWidth: 20,
-                  height: 18,
-                  padding: '0 4px',
-                  borderRadius: radius.pill,
-                  background: selectSoft,
-                  color: selectSoftInk,
-                  fontSize: 11,
-                  fontWeight: 600,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                {store.slides.length}
-              </span>
-            )}
-          </button>
-        </Tooltip>
-      </aside>
-    );
-  }
-
-  // S1 展开态：右侧 312px 贴靠侧边栏
-  return (
-    <>
-      <aside
-        data-testid="briefing-sidebar"
-        aria-label="简报篮"
-        style={{
-          position: 'sticky',
-          top: 12,
-          alignSelf: 'flex-start',
-          flexShrink: 0,
-          width: 312,
-          maxHeight: 'calc(100vh - 140px)',
-          background: color.canvas,
-          borderRadius: radius.card,
-          border: `1px solid ${color.hairline}`,
-          boxShadow: shadow.l1,
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
-          boxSizing: 'border-box',
-        }}
-      >
-        {/* 顶栏 */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '10px 12px',
-            borderBottom: `1px solid ${color.hairline}`,
-            flexShrink: 0,
-          }}
-        >
-          <FilePptOutlined style={{ fontSize: 14, color: selectAccent, flexShrink: 0 }} />
-          <span style={{ fontSize: 13, fontWeight: 600, color: color.ink }}>简报篮</span>
-          <span className="tnum" data-testid="briefing-page-summary" style={{ ...NUM, fontSize: 11, color: color.mute }}>
-            {store.slides.length} 项 · {outline.length} 页
-          </span>
-          <span style={{ flex: 1 }} />
-          <Popover
-            trigger="click"
-            placement="bottomRight"
-            open={decksOpen}
-            onOpenChange={setDecksOpen}
-            styles={{ body: { padding: 10, width: 268 } }}
-            content={(
-              <div data-testid="briefing-decks-popover" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5, color: color.body }}>
-                  <span style={{ fontWeight: 600, color: color.ink }}>已存简报套组</span>
-                  <span className="tnum" style={{ ...NUM, color: color.mute }}>{store.decks.length}/{BRIEFING_DECK_CAP}</span>
-                </div>
-                {store.slides.length > 0 && (
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <Input
-                      size="small"
-                      placeholder="输入套组名（如 W49三国家汇报）"
-                      maxLength={32}
-                      value={deckName}
-                      onChange={(e) => setDeckName(e.target.value)}
-                      onPressEnter={handleSaveDeck}
-                    />
-                    <button
-                      type="button"
-                      data-testid="briefing-save-deck-btn"
-                      onClick={handleSaveDeck}
-                      style={{
-                        height: 24,
-                        padding: '0 8px',
-                        borderRadius: 5,
-                        border: `1px solid ${selectAccent}`,
-                        background: selectSoft,
-                        color: selectSoftInk,
-                        font: 'inherit',
-                        fontSize: 11.5,
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                        whiteSpace: 'nowrap',
-                        flexShrink: 0,
-                      }}
-                    >
-                      保存
-                    </button>
-                  </div>
-                )}
-                {store.decks.length === 0 ? (
-                  <div style={{ fontSize: 11.5, color: color.mute, padding: '8px 0', textAlign: 'center' }}>
-                    暂无已保存套组
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
-                    {store.decks.map((d) => (
-                      <div
-                        key={d.id}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          padding: '5px 7px',
-                          borderRadius: 6,
-                          border: `1px solid ${color.hairline}`,
-                          background: color.canvasSoft,
-                        }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            loadBriefingDeck(d.id);
-                            setDecksOpen(false);
-                            message.success(`已载入简报套组「${d.name}」`);
-                          }}
-                          style={{
-                            flex: 1,
-                            minWidth: 0,
-                            border: 'none',
-                            background: 'transparent',
-                            textAlign: 'left',
-                            padding: 0,
-                            cursor: 'pointer',
-                            font: 'inherit',
-                            display: 'flex',
-                            flexDirection: 'column',
-                          }}
-                        >
-                          <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: 500, color: color.ink }}>{d.name}</span>
-                          <span className="tnum" style={{ ...NUM, fontSize: 10.5, color: color.mute }}>{d.slides.length} 项收藏</span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`删除套组 ${d.name}`}
-                          onClick={() => deleteBriefingDeck(d.id)}
-                          style={{
-                            border: 'none',
-                            background: 'transparent',
-                            color: color.mute,
-                            cursor: 'pointer',
-                            padding: 3,
-                            display: 'inline-flex',
-                          }}
-                        >
-                          <DeleteOutlined style={{ fontSize: 11 }} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          >
-            <Tooltip title="保存或载入已编排的简报套组">
+  const decksPopover = (
+    <Popover
+      trigger="click"
+      placement="topRight"
+      open={decksOpen}
+      onOpenChange={setDecksOpen}
+      zIndex={260}
+      styles={{ body: { padding: 10, width: 268 } }}
+      content={(
+        <div data-testid="briefing-decks-popover" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5, color: color.body }}>
+            <span style={{ fontWeight: 600, color: color.ink }}>已存报告套组</span>
+            <span className="tnum" style={{ ...NUM, color: color.mute }}>{store.decks.length}/{BRIEFING_DECK_CAP}</span>
+          </div>
+          {store.slides.length > 0 && (
+            <div style={{ display: 'flex', gap: 6 }}>
+              <Input
+                size="small"
+                placeholder="输入套组名（如 W49三国周报）"
+                maxLength={32}
+                value={deckName}
+                onChange={(e) => setDeckName(e.target.value)}
+                onPressEnter={handleSaveDeck}
+              />
               <button
                 type="button"
-                data-testid="briefing-decks-btn"
-                aria-label="简报套组"
+                data-testid="briefing-save-deck-btn"
+                onClick={handleSaveDeck}
                 style={{
-                  height: 22,
-                  padding: '0 6px',
+                  height: 24,
+                  padding: '0 8px',
                   borderRadius: 5,
-                  border: `1px solid ${color.hairline}`,
-                  background: color.canvas,
-                  color: color.body,
+                  border: `1px solid ${selectAccent}`,
+                  background: selectSoft,
+                  color: selectSoftInk,
                   font: 'inherit',
-                  fontSize: 11,
+                  fontSize: 11.5,
+                  fontWeight: 600,
                   cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 3,
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
                 }}
               >
-                <FolderOpenOutlined style={{ fontSize: 11 }} />
-                <span>套组</span>
+                保存
               </button>
-            </Tooltip>
-          </Popover>
-          {store.slides.length > 0 && (
-            <Popconfirm
-              title={`清空全部 ${store.slides.length} 项收藏？`}
-              okText="清空"
-              cancelText="取消"
-              okButtonProps={{ danger: true, size: 'small' }}
-              cancelButtonProps={{ size: 'small' }}
-              onConfirm={() => {
-                clearBriefingSlides();
-                message.info('已清空简报篮');
-              }}
-            >
-              <Tooltip title="清空简报篮">
-                <button
-                  type="button"
-                  data-testid="briefing-clear-btn"
-                  aria-label="清空简报篮"
+            </div>
+          )}
+          {store.decks.length === 0 ? (
+            <div style={{ fontSize: 11.5, color: color.mute, padding: '8px 0', textAlign: 'center' }}>
+              暂无已保存套组
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
+              {store.decks.map((d) => (
+                <div
+                  key={d.id}
                   style={{
-                    width: 22,
-                    height: 22,
-                    padding: 0,
-                    borderRadius: 5,
-                    border: 'none',
-                    background: 'transparent',
-                    color: color.mute,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
+                    display: 'flex',
                     alignItems: 'center',
-                    justifyContent: 'center',
+                    gap: 6,
+                    padding: '5px 7px',
+                    borderRadius: 6,
+                    border: `1px solid ${color.hairline}`,
+                    background: color.canvasSoft,
                   }}
                 >
-                  <DeleteOutlined style={{ fontSize: 11 }} />
-                </button>
-              </Tooltip>
-            </Popconfirm>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      loadBriefingDeck(d.id);
+                      setDecksOpen(false);
+                      message.success(`已载入报告套组「${d.name}」`);
+                    }}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      border: 'none',
+                      background: 'transparent',
+                      textAlign: 'left',
+                      padding: 0,
+                      cursor: 'pointer',
+                      font: 'inherit',
+                      display: 'flex',
+                      flexDirection: 'column',
+                    }}
+                  >
+                    <span className="lpl-ellipsis" style={{ fontSize: 12, fontWeight: 500, color: color.ink }}>{d.name}</span>
+                    <span className="tnum" style={{ ...NUM, fontSize: 10.5, color: color.mute }}>{d.slides.length} 页内容</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`删除套组 ${d.name}`}
+                    onClick={() => deleteBriefingDeck(d.id)}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: color.mute,
+                      cursor: 'pointer',
+                      padding: 3,
+                      display: 'inline-flex',
+                    }}
+                  >
+                    <DeleteOutlined style={{ fontSize: 11 }} />
+                  </button>
+                </div>
+              ))}
+            </div>
           )}
-          <Tooltip title="收起侧边栏">
+        </div>
+      )}
+    >
+      <Tooltip title="保存或载入已编排的报告套组" zIndex={270}>
+        <button
+          type="button"
+          data-testid="briefing-decks-btn"
+          aria-label="报告套组"
+          style={{
+            height: 24,
+            padding: '0 7px',
+            borderRadius: 6,
+            border: `1px solid ${color.hairline}`,
+            background: color.canvas,
+            color: color.body,
+            font: 'inherit',
+            fontSize: 11,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+          }}
+        >
+          <FolderOpenOutlined style={{ fontSize: 11 }} />
+          <span>套组</span>
+        </button>
+      </Tooltip>
+    </Popover>
+  );
+
+  const isFilmstrip = store.panelLayout === 'filmstrip';
+
+  const layoutSwitch = (
+    <Tooltip title={isFilmstrip ? '切换为右下紧凑浮卡' : '切换为底部横向 16:9 胶片轨'} zIndex={270}>
+      <button
+        type="button"
+        data-testid="briefing-layout-toggle"
+        aria-label={isFilmstrip ? '切换为竖排浮卡' : '切换为横向胶片轨'}
+        onClick={() => setBriefingPanelLayout(isFilmstrip ? 'popover' : 'filmstrip')}
+        style={{
+          height: 24,
+          padding: '0 7px',
+          borderRadius: 6,
+          border: `1px solid ${color.hairline}`,
+          background: color.canvas,
+          color: color.body,
+          font: 'inherit',
+          fontSize: 11,
+          cursor: 'pointer',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 4,
+        }}
+      >
+        {isFilmstrip ? <UnorderedListOutlined style={{ fontSize: 11 }} /> : <AppstoreOutlined style={{ fontSize: 11 }} />}
+        <span>{isFilmstrip ? '浮卡' : '横轨'}</span>
+      </button>
+    </Tooltip>
+  );
+
+  const clearBtn = store.slides.length > 0 ? (
+    <Popconfirm
+      zIndex={270}
+      title={`清空全部 ${store.slides.length} 页报告内容？`}
+      okText="清空"
+      cancelText="取消"
+      okButtonProps={{ danger: true, size: 'small' }}
+      cancelButtonProps={{ size: 'small' }}
+      onConfirm={() => {
+        clearBriefingSlides();
+        message.info('已清空报告');
+      }}
+    >
+      <Tooltip title="清空报告" zIndex={270}>
+        <button
+          type="button"
+          data-testid="briefing-clear-btn"
+          aria-label="清空报告"
+          style={{
+            width: 24,
+            height: 24,
+            padding: 0,
+            borderRadius: 6,
+            border: 'none',
+            background: 'transparent',
+            color: color.mute,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <DeleteOutlined style={{ fontSize: 11 }} />
+        </button>
+      </Tooltip>
+    </Popconfirm>
+  ) : null;
+
+  const panelNode = store.open ? (
+    <aside
+      ref={panelRef}
+      data-testid="briefing-sidebar"
+      data-layout={store.panelLayout}
+      aria-label="报告编排面板"
+      style={
+        isFilmstrip
+          ? {
+              position: 'fixed',
+              left: 20,
+              right: 74,
+              bottom: 20,
+              zIndex: 210,
+              background: 'rgba(255, 255, 255, 0.98)',
+              backdropFilter: 'blur(12px)',
+              borderRadius: 14,
+              border: `1px solid ${color.hairlineStrong}`,
+              boxShadow: shadow.l5,
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              boxSizing: 'border-box',
+            }
+          : {
+              position: 'fixed',
+              right: 72,
+              bottom: 84,
+              width: 356,
+              maxWidth: 'calc(100vw - 92px)',
+              maxHeight: 'min(540px, calc(100vh - 140px))',
+              zIndex: 210,
+              background: color.canvas,
+              borderRadius: 13,
+              border: `1px solid ${color.hairlineStrong}`,
+              boxShadow: shadow.l5,
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              boxSizing: 'border-box',
+            }
+      }
+    >
+      {/* 顶栏 */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          padding: '10px 12px',
+          borderBottom: `1px solid ${color.hairline}`,
+          flexShrink: 0,
+        }}
+      >
+        <FilePptOutlined style={{ fontSize: 14, color: selectAccent, flexShrink: 0 }} />
+        <span style={{ fontSize: 13.5, fontWeight: 600, color: color.ink }}>报告</span>
+        <span className="tnum" data-testid="briefing-page-summary" style={{ ...NUM, fontSize: 11, color: color.mute }}>
+          {store.slides.length} 项 · {outline.length} 页
+        </span>
+        {isFilmstrip && (
+          <Checkbox
+            checked={store.autoCountryCover}
+            onChange={(e) => setAutoCountryCover(e.target.checked)}
+            style={{ marginLeft: 10, fontSize: 11.5 }}
+          >
+            <span style={{ fontSize: 11.5, color: color.body }}>按国自动插封面页</span>
+          </Checkbox>
+        )}
+        <span style={{ flex: 1 }} />
+        {decksPopover}
+        {layoutSwitch}
+        {clearBtn}
+        {isFilmstrip && (
+          <>
             <button
               type="button"
-              data-testid="briefing-collapse-btn"
-              aria-label="收起简报篮"
-              onClick={() => setBriefingOpen(false)}
+              data-testid="briefing-preview-btn"
+              disabled={store.slides.length === 0}
+              onClick={() => setPreviewOpen(true)}
               style={{
-                width: 22,
-                height: 22,
-                padding: 0,
-                borderRadius: 5,
-                border: 'none',
-                background: 'transparent',
-                color: color.mute,
-                cursor: 'pointer',
+                height: 26,
+                padding: '0 10px',
+                borderRadius: radius.control,
+                border: `1px solid ${color.hairlineStrong}`,
+                background: color.canvas,
+                color: store.slides.length > 0 ? color.ink : color.mute,
+                font: 'inherit',
+                fontSize: 11.5,
+                fontWeight: 500,
+                cursor: store.slides.length > 0 ? 'pointer' : 'not-allowed',
                 display: 'inline-flex',
                 alignItems: 'center',
-                justifyContent: 'center',
+                gap: 4,
               }}
             >
-              <DoubleRightOutlined style={{ fontSize: 11 }} />
+              <EyeOutlined style={{ fontSize: 11 }} /> 预览
             </button>
-          </Tooltip>
-        </div>
+            <button
+              type="button"
+              data-testid="briefing-export-btn"
+              disabled={store.slides.length === 0}
+              onClick={handleExport}
+              style={{
+                height: 26,
+                padding: '0 11px',
+                borderRadius: radius.control,
+                border: `1px solid ${color.ink}`,
+                background: color.ink,
+                color: color.onPrimary,
+                font: 'inherit',
+                fontSize: 11.5,
+                fontWeight: 600,
+                cursor: store.slides.length > 0 ? 'pointer' : 'not-allowed',
+                opacity: store.slides.length > 0 ? 1 : 0.45,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+              }}
+            >
+              <DownloadOutlined style={{ fontSize: 11 }} /> 导出 PPTX
+              {outline.length > 0 && <span className="tnum" style={{ ...NUM, opacity: 0.8 }}>({outline.length}页)</span>}
+            </button>
+          </>
+        )}
+        <Tooltip title="收起（Esc）" zIndex={270}>
+          <button
+            type="button"
+            data-testid="briefing-collapse-btn"
+            aria-label="收起报告面板"
+            onClick={() => setBriefingOpen(false)}
+            style={{
+              width: 24,
+              height: 24,
+              padding: 0,
+              borderRadius: 6,
+              border: 'none',
+              background: 'transparent',
+              color: color.mute,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <CloseOutlined style={{ fontSize: 11 }} />
+          </button>
+        </Tooltip>
+      </div>
 
-        {/* 选项条：W49 自动国家封面页 */}
+      {/* 浮卡态选项条 */}
+      {!isFilmstrip && (
         <div
           style={{
             display: 'flex',
@@ -432,41 +509,25 @@ export default function BriefingSidebar({
             </span>
           )}
         </div>
+      )}
 
-        {/* 中部可滚动页卡列表 */}
+      {/* 内容区：浮卡纵排 或 横向胶片轨 */}
+      {isFilmstrip ? (
         <div
           data-testid="briefing-slide-list"
-          className="lpl-tier-scroll"
+          className="lpl-card-scroll"
           style={{
-            flex: '1 1 auto',
-            minHeight: 160,
-            overflowY: 'auto',
-            padding: 10,
+            padding: '12px 14px',
             display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
+            alignItems: 'stretch',
+            gap: 10,
+            overflowX: 'auto',
+            minHeight: 162,
           }}
         >
           {store.slides.length === 0 ? (
-            <div
-              data-testid="briefing-empty"
-              style={{
-                padding: '18px 12px',
-                borderRadius: 8,
-                border: `1px dashed ${color.hairlineStrong}`,
-                background: color.canvasSoft,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-                color: color.body,
-                fontSize: 11.5,
-                lineHeight: 1.55,
-              }}
-            >
-              <div style={{ fontWeight: 600, color: color.ink, fontSize: 12 }}>快速编排 W49 同款监测 PPT</div>
-              <div>1. 在左侧调好摆位、产品组或品牌走势，点右上角「+ 收藏到简报」。</div>
-              <div>2. 跨国/跨产业连续收藏，系统自动按国家归组并插入封面页。</div>
-              <div>3. 每页可随时点「调出修改」回到看板重调，一键导出标准 `.pptx`。</div>
+            <div data-testid="briefing-empty" style={{ padding: '24px 12px', fontSize: 12, color: color.mute }}>
+              报告暂无页面：点击右侧蓝色「+」将当前图表加入报告
             </div>
           ) : (
             store.slides.map((s, idx) => {
@@ -474,44 +535,38 @@ export default function BriefingSidebar({
               const isEditingThis = store.editingSlideId === s.id;
               const isTitleEditing = editingTitleId === s.id;
               return (
-                <div key={s.id} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div key={s.id} style={{ display: 'inline-flex', alignItems: 'stretch', gap: 10, flexShrink: 0 }}>
                   {showCountryDivider && (
                     <div
                       data-testid="briefing-cover-chip"
                       style={{
+                        width: 116,
+                        flexShrink: 0,
+                        borderRadius: 9,
+                        border: `1px dashed ${selectAccentFaint}`,
+                        background: '#f5f9ff',
+                        padding: 10,
                         display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        padding: '4px 8px',
-                        borderRadius: 6,
-                        background: '#f4f6fa',
-                        border: '1px solid #e4e9f2',
-                        fontSize: 11,
-                        color: '#3f516c',
-                        fontWeight: 600,
+                        flexDirection: 'column',
+                        justifyContent: 'center',
+                        gap: 4,
+                        boxSizing: 'border-box',
                       }}
                     >
-                      <span
-                        style={{
-                          fontSize: 10,
-                          padding: '0 4px',
-                          borderRadius: 3,
-                          background: '#dce8fc',
-                          color: selectSoftInk,
-                          fontWeight: 600,
-                        }}
-                      >
-                        封面
+                      <span style={{ fontSize: 10, fontWeight: 600, color: selectSoftInk }}>W49 自动封面</span>
+                      <span style={{ fontSize: 12, fontWeight: 600, color: color.ink, lineHeight: 1.35 }}>
+                        {s.countryName}各产业价格监测
                       </span>
-                      <span className="lpl-ellipsis">{s.countryName}各产业价格监测 · {s.weekLabel}</span>
+                      <span className="tnum" style={{ ...NUM, fontSize: 10.5, color: color.mute }}>{s.weekLabel}</span>
                     </div>
                   )}
-
                   <div
                     data-testid="briefing-slide-item"
                     data-editing={isEditingThis ? 'true' : undefined}
                     style={{
-                      borderRadius: 8,
+                      width: 218,
+                      flexShrink: 0,
+                      borderRadius: 9,
                       border: `1.5px solid ${isEditingThis ? selectAccent : color.hairline}`,
                       background: isEditingThis ? '#f5f9ff' : color.canvas,
                       padding: 8,
@@ -521,7 +576,6 @@ export default function BriefingSidebar({
                       boxSizing: 'border-box',
                     }}
                   >
-                    {/* 缩略预览 + 序号/形态徽标 */}
                     <div
                       style={{
                         position: 'relative',
@@ -537,59 +591,17 @@ export default function BriefingSidebar({
                       }}
                     >
                       {s.captureKind === 'table' || !s.imageDataUrl ? (
-                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, color: color.mute }}>
-                          <TableOutlined style={{ fontSize: 18, color: selectAccent }} />
-                          <span style={{ fontSize: 11 }}>
-                            {s.table ? `原生价格明细表（${s.table.totalRows} 行）` : '待刷新截图'}
-                          </span>
-                        </div>
+                        <TableOutlined style={{ fontSize: 18, color: selectAccent }} />
                       ) : (
-                        <img
-                          src={s.imageDataUrl}
-                          alt={s.title}
-                          style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
-                        />
+                        <img src={s.imageDataUrl} alt={s.title} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
                       )}
-                      <span
-                        className="tnum"
-                        style={{
-                          ...NUM,
-                          position: 'absolute',
-                          left: 5,
-                          top: 5,
-                          padding: '0 5px',
-                          height: 17,
-                          lineHeight: '17px',
-                          borderRadius: 4,
-                          background: 'rgba(13, 13, 18, 0.72)',
-                          color: '#ffffff',
-                          fontSize: 10,
-                          fontWeight: 600,
-                        }}
-                      >
+                      <span className="tnum" style={{ ...NUM, position: 'absolute', left: 4, top: 4, padding: '0 4px', borderRadius: 3, background: 'rgba(13,13,18,0.72)', color: '#fff', fontSize: 10, fontWeight: 600 }}>
                         #{idx + 1}
                       </span>
-                      <span
-                        style={{
-                          position: 'absolute',
-                          right: 5,
-                          top: 5,
-                          padding: '0 5px',
-                          height: 17,
-                          lineHeight: '17px',
-                          borderRadius: 4,
-                          background: s.captureKind === 'chart_table' ? selectSoft : 'rgba(255,255,255,0.92)',
-                          border: `1px solid ${s.captureKind === 'chart_table' ? selectAccentFaint : color.hairline}`,
-                          color: s.captureKind === 'chart_table' ? selectSoftInk : color.body,
-                          fontSize: 10,
-                          fontWeight: 500,
-                        }}
-                      >
-                        {s.captureKind === 'chart_table' ? '图 + 表' : s.captureKind === 'table' ? '仅明细表' : s.viewTag}
+                      <span style={{ position: 'absolute', right: 4, top: 4, padding: '0 4px', borderRadius: 3, background: 'rgba(255,255,255,0.92)', border: `1px solid ${color.hairline}`, fontSize: 9.5, color: color.body }}>
+                        {s.captureKind === 'chart_table' ? '图+表' : s.captureKind === 'table' ? '仅表' : s.viewTag}
                       </span>
                     </div>
-
-                    {/* PPT 页顶标题（点击可原地修改） */}
                     {isTitleEditing ? (
                       <Input
                         size="small"
@@ -600,127 +612,45 @@ export default function BriefingSidebar({
                         onChange={(e) => setEditingTitleVal(e.target.value)}
                         onBlur={() => commitTitleEdit(s)}
                         onPressEnter={() => commitTitleEdit(s)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') setEditingTitleId(null);
-                        }}
+                        onKeyDown={(e) => { if (e.key === 'Escape') setEditingTitleId(null); }}
                       />
                     ) : (
                       <button
                         type="button"
                         data-testid="briefing-slide-title"
-                        title="点击修改该页 PPT 标题"
+                        title={s.title}
                         onClick={() => startTitleEdit(s)}
-                        style={{
-                          border: 'none',
-                          background: 'transparent',
-                          padding: 0,
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                          font: 'inherit',
-                          fontSize: 12,
-                          fontWeight: 600,
-                          color: color.ink,
-                          lineHeight: 1.35,
-                          display: 'flex',
-                          alignItems: 'flex-start',
-                          gap: 4,
-                        }}
+                        className="lpl-ellipsis"
+                        style={{ border: 'none', background: 'transparent', padding: 0, textAlign: 'left', cursor: 'pointer', font: 'inherit', fontSize: 11.5, fontWeight: 600, color: color.ink }}
                       >
-                        <span style={{ flex: 1, minWidth: 0, wordBreak: 'break-word' }}>{s.title}</span>
-                        <EditOutlined style={{ fontSize: 10, color: color.mute, marginTop: 3, flexShrink: 0 }} />
+                        {s.title}
                       </button>
                     )}
-
-                    {/* 元数据与操作行 */}
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                      <span className="tnum lpl-ellipsis" style={{ ...NUM, fontSize: 10.5, color: color.mute, minWidth: 0 }}>
-                        {s.countryName} · {s.weekLabel} · {s.currencyLabel}
+                      <button
+                        type="button"
+                        data-testid="briefing-slide-reedit"
+                        onClick={() => onReEditSlide(s)}
+                        style={{
+                          height: 21,
+                          padding: '0 7px',
+                          borderRadius: 5,
+                          border: `1px solid ${isEditingThis ? selectAccent : '#d6e6ff'}`,
+                          background: isEditingThis ? selectAccent : selectSoft,
+                          color: isEditingThis ? color.onPrimary : selectSoftInk,
+                          font: 'inherit',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {isEditingThis ? '修改中' : '调出修改'}
+                      </button>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                        <button type="button" aria-label="前移此页" disabled={idx === 0} onClick={() => moveBriefingSlide(s.id, -1)} style={{ width: 20, height: 20, border: 'none', background: 'transparent', color: idx === 0 ? color.hairlineStrong : color.mute, cursor: idx === 0 ? 'not-allowed' : 'pointer' }}><ArrowLeftOutlined style={{ fontSize: 10 }} /></button>
+                        <button type="button" aria-label="后移此页" disabled={idx === store.slides.length - 1} onClick={() => moveBriefingSlide(s.id, 1)} style={{ width: 20, height: 20, border: 'none', background: 'transparent', color: idx === store.slides.length - 1 ? color.hairlineStrong : color.mute, cursor: idx === store.slides.length - 1 ? 'not-allowed' : 'pointer' }}><ArrowRightOutlined style={{ fontSize: 10 }} /></button>
+                        <button type="button" aria-label={`删除报告页 ${s.title}`} data-testid="briefing-slide-delete" onClick={() => removeBriefingSlide(s.id)} style={{ width: 20, height: 20, border: 'none', background: 'transparent', color: color.mute, cursor: 'pointer' }}><DeleteOutlined style={{ fontSize: 10 }} /></button>
                       </span>
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
-                        <button
-                          type="button"
-                          data-testid="briefing-slide-reedit"
-                          onClick={() => onReEditSlide(s)}
-                          style={{
-                            height: 22,
-                            padding: '0 7px',
-                            borderRadius: 5,
-                            border: `1px solid ${isEditingThis ? selectAccent : '#d6e6ff'}`,
-                            background: isEditingThis ? selectAccent : selectSoft,
-                            color: isEditingThis ? color.onPrimary : selectSoftInk,
-                            font: 'inherit',
-                            fontSize: 11,
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {isEditingThis ? '修改中' : '调出修改'}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="上移此页"
-                          disabled={idx === 0}
-                          onClick={() => moveBriefingSlide(s.id, -1)}
-                          style={{
-                            width: 20,
-                            height: 22,
-                            padding: 0,
-                            border: 'none',
-                            borderRadius: 4,
-                            background: 'transparent',
-                            color: idx === 0 ? color.hairlineStrong : color.mute,
-                            cursor: idx === 0 ? 'not-allowed' : 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}
-                        >
-                          <ArrowUpOutlined style={{ fontSize: 10 }} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="下移此页"
-                          disabled={idx === store.slides.length - 1}
-                          onClick={() => moveBriefingSlide(s.id, 1)}
-                          style={{
-                            width: 20,
-                            height: 22,
-                            padding: 0,
-                            border: 'none',
-                            borderRadius: 4,
-                            background: 'transparent',
-                            color: idx === store.slides.length - 1 ? color.hairlineStrong : color.mute,
-                            cursor: idx === store.slides.length - 1 ? 'not-allowed' : 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}
-                        >
-                          <ArrowDownOutlined style={{ fontSize: 10 }} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`删除简报页 ${s.title}`}
-                          data-testid="briefing-slide-delete"
-                          onClick={() => removeBriefingSlide(s.id)}
-                          style={{
-                            width: 20,
-                            height: 22,
-                            padding: 0,
-                            border: 'none',
-                            borderRadius: 4,
-                            background: 'transparent',
-                            color: color.mute,
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}
-                        >
-                          <DeleteOutlined style={{ fontSize: 10 }} />
-                        </button>
-                      </div>
                     </div>
                   </div>
                 </div>
@@ -728,80 +658,263 @@ export default function BriefingSidebar({
             })
           )}
         </div>
-
-        {/* 底部操作条：预览 PPT + 导出 PPTX */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '10px 12px',
-            borderTop: `1px solid ${color.hairline}`,
-            background: color.canvasSoft,
-            flexShrink: 0,
-          }}
-        >
-          <button
-            type="button"
-            data-testid="briefing-preview-btn"
-            disabled={store.slides.length === 0}
-            onClick={() => setPreviewOpen(true)}
+      ) : (
+        <>
+          <div
+            data-testid="briefing-slide-list"
+            className="lpl-tier-scroll"
             style={{
-              flex: '0 0 auto',
-              height: 30,
-              padding: '0 11px',
-              borderRadius: radius.control,
-              border: `1px solid ${color.hairlineStrong}`,
-              background: color.canvas,
-              color: store.slides.length > 0 ? color.ink : color.mute,
-              font: 'inherit',
-              fontSize: 12,
-              fontWeight: 500,
-              cursor: store.slides.length > 0 ? 'pointer' : 'not-allowed',
-              opacity: store.slides.length > 0 ? 1 : 0.55,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              whiteSpace: 'nowrap',
+              flex: '1 1 auto',
+              minHeight: 140,
+              overflowY: 'auto',
+              padding: 10,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
             }}
           >
-            <EyeOutlined style={{ fontSize: 12 }} />
-            <span>预览</span>
-          </button>
-          <button
-            type="button"
-            data-testid="briefing-export-btn"
-            disabled={store.slides.length === 0}
-            onClick={handleExport}
-            style={{
-              flex: '1 1 0',
-              height: 30,
-              padding: '0 12px',
-              borderRadius: radius.control,
-              border: `1px solid ${color.ink}`,
-              background: color.ink,
-              color: color.onPrimary,
-              font: 'inherit',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: store.slides.length > 0 ? 'pointer' : 'not-allowed',
-              opacity: store.slides.length > 0 ? 1 : 0.45,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 5,
-              whiteSpace: 'nowrap',
-            }}
-          >
-            <DownloadOutlined style={{ fontSize: 12 }} />
-            <span>导出 PPTX</span>
-            {outline.length > 0 && (
-              <span className="tnum" style={{ ...NUM, fontSize: 11, opacity: 0.8 }}>({outline.length}页)</span>
+            {store.slides.length === 0 ? (
+              <div
+                data-testid="briefing-empty"
+                style={{
+                  padding: '18px 12px',
+                  borderRadius: 8,
+                  border: `1px dashed ${color.hairlineStrong}`,
+                  background: color.canvasSoft,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  color: color.body,
+                  fontSize: 11.5,
+                  lineHeight: 1.55,
+                }}
+              >
+                <div style={{ fontWeight: 600, color: color.ink, fontSize: 12 }}>快速编排 W49 同款 PPT 报告</div>
+                <div>1. 点右下角蓝色「+」一键加入报告（悬停可选「图+表 / 仅表」）。</div>
+                <div>2. 跨国连续加入不弹框打断，系统自动按国家归组插封面。</div>
+                <div>3. 每页可随时「调出修改」，一键预览并导出标准 `.pptx`。</div>
+              </div>
+            ) : (
+              store.slides.map((s, idx) => {
+                const showCountryDivider = store.autoCountryCover && (idx === 0 || store.slides[idx - 1].countryCode !== s.countryCode);
+                const isEditingThis = store.editingSlideId === s.id;
+                const isTitleEditing = editingTitleId === s.id;
+                return (
+                  <div key={s.id} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {showCountryDivider && (
+                      <div
+                        data-testid="briefing-cover-chip"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '4px 8px',
+                          borderRadius: 6,
+                          background: '#f4f6fa',
+                          border: '1px solid #e4e9f2',
+                          fontSize: 11,
+                          color: '#3f516c',
+                          fontWeight: 600,
+                        }}
+                      >
+                        <span style={{ fontSize: 10, padding: '0 4px', borderRadius: 3, background: '#dce8fc', color: selectSoftInk, fontWeight: 600 }}>
+                          封面
+                        </span>
+                        <span className="lpl-ellipsis">{s.countryName}各产业价格监测 · {s.weekLabel}</span>
+                      </div>
+                    )}
+                    <div
+                      data-testid="briefing-slide-item"
+                      data-editing={isEditingThis ? 'true' : undefined}
+                      style={{
+                        borderRadius: 9,
+                        border: `1.5px solid ${isEditingThis ? selectAccent : color.hairline}`,
+                        background: isEditingThis ? '#f5f9ff' : color.canvas,
+                        padding: 8,
+                        display: 'flex',
+                        gap: 9,
+                        alignItems: 'flex-start',
+                        boxSizing: 'border-box',
+                      }}
+                    >
+                      <div
+                        style={{
+                          position: 'relative',
+                          width: 92,
+                          aspectRatio: '16 / 9',
+                          borderRadius: 5,
+                          border: `1px solid ${color.hairline}`,
+                          background: '#ffffff',
+                          overflow: 'hidden',
+                          flexShrink: 0,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        {s.captureKind === 'table' || !s.imageDataUrl ? (
+                          <TableOutlined style={{ fontSize: 15, color: selectAccent }} />
+                        ) : (
+                          <img src={s.imageDataUrl} alt={s.title} style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }} />
+                        )}
+                        <span className="tnum" style={{ ...NUM, position: 'absolute', left: 3, top: 3, padding: '0 4px', height: 15, lineHeight: '15px', borderRadius: 3, background: 'rgba(13,13,18,0.72)', color: '#fff', fontSize: 9.5, fontWeight: 600 }}>
+                          #{idx + 1}
+                        </span>
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        {isTitleEditing ? (
+                          <Input
+                            size="small"
+                            autoFocus
+                            data-testid="briefing-slide-title-input"
+                            value={editingTitleVal}
+                            maxLength={60}
+                            onChange={(e) => setEditingTitleVal(e.target.value)}
+                            onBlur={() => commitTitleEdit(s)}
+                            onPressEnter={() => commitTitleEdit(s)}
+                            onKeyDown={(e) => { if (e.key === 'Escape') setEditingTitleId(null); }}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid="briefing-slide-title"
+                            title="点击修改该页 PPT 标题"
+                            onClick={() => startTitleEdit(s)}
+                            style={{
+                              border: 'none',
+                              background: 'transparent',
+                              padding: 0,
+                              textAlign: 'left',
+                              cursor: 'pointer',
+                              font: 'inherit',
+                              fontSize: 12,
+                              fontWeight: 600,
+                              color: color.ink,
+                              lineHeight: 1.32,
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              gap: 4,
+                            }}
+                          >
+                            <span style={{ flex: 1, minWidth: 0, wordBreak: 'break-word' }}>{s.title}</span>
+                            <EditOutlined style={{ fontSize: 10, color: color.mute, marginTop: 2, flexShrink: 0 }} />
+                          </button>
+                        )}
+                        <span className="tnum lpl-ellipsis" style={{ ...NUM, fontSize: 10.5, color: color.mute }}>
+                          {s.countryName} · {s.weekLabel} · {s.captureKind === 'chart_table' ? '图 + 表' : s.captureKind === 'table' ? '仅明细表' : s.viewTag}
+                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 1 }}>
+                          <button
+                            type="button"
+                            data-testid="briefing-slide-reedit"
+                            onClick={() => onReEditSlide(s)}
+                            style={{
+                              height: 22,
+                              padding: '0 7px',
+                              borderRadius: 5,
+                              border: `1px solid ${isEditingThis ? selectAccent : '#d6e6ff'}`,
+                              background: isEditingThis ? selectAccent : selectSoft,
+                              color: isEditingThis ? color.onPrimary : selectSoftInk,
+                              font: 'inherit',
+                              fontSize: 11,
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {isEditingThis ? '修改中' : '调出修改'}
+                          </button>
+                          <span style={{ flex: 1 }} />
+                          <button type="button" aria-label="上移此页" disabled={idx === 0} onClick={() => moveBriefingSlide(s.id, -1)} style={{ width: 20, height: 22, padding: 0, border: 'none', borderRadius: 4, background: 'transparent', color: idx === 0 ? color.hairlineStrong : color.mute, cursor: idx === 0 ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><ArrowUpOutlined style={{ fontSize: 10 }} /></button>
+                          <button type="button" aria-label="下移此页" disabled={idx === store.slides.length - 1} onClick={() => moveBriefingSlide(s.id, 1)} style={{ width: 20, height: 22, padding: 0, border: 'none', borderRadius: 4, background: 'transparent', color: idx === store.slides.length - 1 ? color.hairlineStrong : color.mute, cursor: idx === store.slides.length - 1 ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><ArrowDownOutlined style={{ fontSize: 10 }} /></button>
+                          <button type="button" aria-label={`删除报告页 ${s.title}`} data-testid="briefing-slide-delete" onClick={() => removeBriefingSlide(s.id)} style={{ width: 20, height: 22, padding: 0, border: 'none', borderRadius: 4, background: 'transparent', color: color.mute, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><DeleteOutlined style={{ fontSize: 10 }} /></button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
             )}
-          </button>
-        </div>
-      </aside>
+          </div>
 
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '10px 12px',
+              borderTop: `1px solid ${color.hairline}`,
+              background: color.canvasSoft,
+              flexShrink: 0,
+            }}
+          >
+            <button
+              type="button"
+              data-testid="briefing-preview-btn"
+              disabled={store.slides.length === 0}
+              onClick={() => setPreviewOpen(true)}
+              style={{
+                flex: '0 0 auto',
+                height: 30,
+                padding: '0 11px',
+                borderRadius: radius.control,
+                border: `1px solid ${color.hairlineStrong}`,
+                background: color.canvas,
+                color: store.slides.length > 0 ? color.ink : color.mute,
+                font: 'inherit',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: store.slides.length > 0 ? 'pointer' : 'not-allowed',
+                opacity: store.slides.length > 0 ? 1 : 0.55,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <EyeOutlined style={{ fontSize: 12 }} />
+              <span>预览</span>
+            </button>
+            <button
+              type="button"
+              data-testid="briefing-export-btn"
+              disabled={store.slides.length === 0}
+              onClick={handleExport}
+              style={{
+                flex: '1 1 0',
+                height: 30,
+                padding: '0 12px',
+                borderRadius: radius.control,
+                border: `1px solid ${color.ink}`,
+                background: color.ink,
+                color: color.onPrimary,
+                font: 'inherit',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: store.slides.length > 0 ? 'pointer' : 'not-allowed',
+                opacity: store.slides.length > 0 ? 1 : 0.45,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 5,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <DownloadOutlined style={{ fontSize: 12 }} />
+              <span>导出 PPTX</span>
+              {outline.length > 0 && (
+                <span className="tnum" style={{ ...NUM, fontSize: 11, opacity: 0.8 }}>({outline.length}页)</span>
+              )}
+            </button>
+          </div>
+        </>
+      )}
+    </aside>
+  ) : null;
+
+  return (
+    <>
+      {panelNode && (typeof document !== 'undefined' && document.body ? createPortal(panelNode, document.body) : panelNode)}
       <BriefingPreviewModal
         open={previewOpen}
         slides={store.slides}

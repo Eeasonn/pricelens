@@ -57,7 +57,7 @@ export default function BriefingEditBanner({
         }}
       >
         <EditOutlined aria-hidden style={{ fontSize: 11 }} />
-        正在修改简报第 <span className="tnum" style={NUM}>{slideIndex}</span> 页
+        正在修改报告第 <span className="tnum" style={NUM}>{slideIndex}</span> 页
       </span>
       <span
         className="lpl-ellipsis"
@@ -99,7 +99,7 @@ export default function BriefingEditBanner({
           }}
         >
           {busy ? <LoadingOutlined style={{ fontSize: 11 }} /> : <CheckOutlined style={{ fontSize: 11 }} />}
-          <span>保存更新回简报</span>
+          <span>保存更新回报告</span>
         </button>
         <button
           type="button"

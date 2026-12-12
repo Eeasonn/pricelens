@@ -1,20 +1,31 @@
 // ============================================================
-// 右侧悬浮快捷球（SVG Metaball 液态融合菜单，2026-12-03 Eason）：
-// 位于看板右侧边缘垂直居中，不占图表卡片横向宽度（1440px 下分图维持一排 3 卡）。
-// 点击主球（+）液态向左扇形展开 3 枚操作球：
-//  1. 纠错模式（点击图上任意价格点直跳「数据管理 → 价格明细」修复）
-//  2. 优化功能 → 联系平台开发 周逸轩 00876281（弹窗卡片 + 一键复制）
-//  3. 增加数据 → 联系价格获取专家 安卓 60118213（弹窗卡片 + 一键复制）
+// 右侧悬浮入口（2026-12-12 F2 竖向双舱水银柱 + SVG Metaball 液态融合工具球）：
+// · 看板态（传入 onAddReport）：38px 墨色竖向水银柱，贴靠右侧原轴线（0px 挤压主图，零页头/顶栏冗余按钮）：
+//   1. 顶舱（蓝圆 +）：一键「加入报告」（静默脉冲不打断跨国连续浏览；悬停向左滑出「图+表」「仅表」快选）；
+//   2. 中舱（📄 N，仅报告非空或有已存套组时生长出）：点击展开/收起零挤压「报告」浮卡或底部横向胶片轨；
+//   3. 底舱（⋯）：保留原 SVG feGaussianBlur + feColorMatrix 液态向左扇形展开（纠错模式 / 优化反馈 / 补充数据）。
+// · 独立态（未传 onAddReport，供单测或非看板页面复用）：维持原始 34px 单墨色液态球结构与行为。
 // ============================================================
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { App, Button, Modal } from 'antd';
-import { CodeOutlined, CopyOutlined, DatabaseOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
+import {
+  CloseOutlined,
+  CodeOutlined,
+  CopyOutlined,
+  DatabaseOutlined,
+  EditOutlined,
+  EllipsisOutlined,
+  FilePptOutlined,
+  LoadingOutlined,
+  PlusOutlined,
+} from '@ant-design/icons';
 import { canAccessAdmin, canEditConfig, useRole } from '../access/role';
 import { useAuthSession } from '../auth/session';
 import { useFilters } from '../state/FiltersContext';
-import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../theme/tokens';
-import { useBriefingStore } from '../briefing/store';
+import { color, font, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../theme/tokens';
+import { buildDeckOutline, setBriefingOpen, toggleBriefingOpen, useBriefingStore } from '../briefing/store';
+import type { BriefingCaptureKind } from '../briefing/types';
 import './FloatingQuickMenu.css';
 
 type ActionId = 'fix' | 'dev' | 'data';
@@ -65,21 +76,44 @@ export default function FloatingQuickMenu({
   fixMode,
   fixAvailable = true,
   onToggleFixMode,
+  onAddReport,
+  reportBusy = false,
+  hasDetailTable = false,
+  editingSlideIndex = null,
 }: {
   fixMode: boolean;
   /** 摆位等无价格点视图下禁用纠错点选提示 */
   fixAvailable?: boolean;
   onToggleFixMode: () => void;
+  /** 传入即启用 F2 竖向双舱水银柱（顶舱蓝「+」加入报告 + 中舱「📄 N」打开报告 + 底舱「⋯」液态工具球） */
+  onAddReport?: (kind: BriefingCaptureKind) => void;
+  reportBusy?: boolean;
+  hasDetailTable?: boolean;
+  editingSlideIndex?: number | null;
 }) {
   const filterId = useId();
   const hostRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [contactKey, setContactKey] = useState<'dev' | 'data' | null>(null);
+  const [pulsing, setPulsing] = useState(false);
   const { message } = App.useApp();
   const { state } = useFilters();
   const briefing = useBriefingStore();
   const session = useAuthSession();
+  const f2Mode = typeof onAddReport === 'function';
+
+  // 加入报告成功时触发 440ms 水银柱轻脉冲反馈（静默不弹窗打断）
+  const prevAddedAtRef = useRef(briefing.lastAddedAt);
+  useEffect(() => {
+    if (!f2Mode) return undefined;
+    if (briefing.lastAddedAt <= prevAddedAtRef.current) return undefined;
+    prevAddedAtRef.current = briefing.lastAddedAt;
+    setPulsing(true);
+    const timer = window.setTimeout(() => setPulsing(false), 440);
+    return () => window.clearTimeout(timer);
+  }, [f2Mode, briefing.lastAddedAt]);
+
   // 角色取响应式来源（useRole 订阅会话变化）：菜单展开期间会话被改写，点「纠错模式」时用的是当前角色，
   // 不是上一次渲染时读到的 localStorage（2026-12-04 审计修复 D-06）
   const role = useRole();
@@ -96,7 +130,13 @@ export default function FloatingQuickMenu({
         { id: 'data' as const, x: -38, y: 26, icon: <DatabaseOutlined style={{ fontSize: 13 }} aria-hidden /> },
       ];
 
-  // 点外部自动收起
+  const reportTotalPages = useMemo(
+    () => (f2Mode ? buildDeckOutline(briefing.slides, briefing.autoCountryCover).length : 0),
+    [f2Mode, briefing.slides, briefing.autoCountryCover],
+  );
+  const showReportSlot = f2Mode && (briefing.slides.length > 0 || briefing.decks.length > 0);
+
+  // 点外部自动收起液态工具扇
   useEffect(() => {
     if (!open) return undefined;
     const onPointerDown = (ev: PointerEvent): void => {
@@ -158,27 +198,45 @@ export default function FloatingQuickMenu({
     return '补充数据';
   };
 
-  const contact = contactKey ? CONTACTS[contactKey] : null;
+  const handleTriggerClick = (): void => {
+    setOpen((v) => {
+      const next = !v;
+      setHadFixOnOpen(next && fixEligible);
+      if (next && f2Mode && briefing.open) setBriefingOpen(false);
+      return next;
+    });
+  };
 
+  const handleReportAdd = (kind: BriefingCaptureKind): void => {
+    if (!onAddReport || reportBusy) return;
+    if (open) {
+      setOpen(false);
+      setHadFixOnOpen(false);
+    }
+    onAddReport(kind);
+  };
+
+  const contact = contactKey ? CONTACTS[contactKey] : null;
   const triggerTitle = fixMode ? '纠错模式进行中 · 点击展开工具' : '快捷工具：纠错 / 联系开发 / 增加数据';
-  const dockNode = (
-    <div
-      ref={hostRef}
-      className="lpl-metaball-dock"
-      data-testid="floating-quick-menu"
-      data-open={open ? 'true' : 'false'}
-      data-fix-active={fixMode ? 'true' : 'false'}
-      style={briefing.open ? { right: 364 } : undefined}
-      onKeyDown={(ev) => {
-        if (open && ev.key === 'Escape') {
-          ev.stopPropagation();
-          closeMenu();
-        }
-      }}
-    >
-      <svg className="lpl-mb-shapes" width="96" height="140" viewBox="-72 -70 96 140" aria-hidden="true">
+
+  const metaballCore = (
+    <>
+      <svg
+        className="lpl-mb-shapes"
+        width={f2Mode ? 106 : 96}
+        height={f2Mode ? 152 : 140}
+        viewBox={f2Mode ? '-72 -76 106 152' : '-72 -70 96 140'}
+        aria-hidden="true"
+      >
         <defs>
-          <filter id={filterId} filterUnits="userSpaceOnUse" x="-72" y="-70" width="96" height="140">
+          <filter
+            id={filterId}
+            filterUnits="userSpaceOnUse"
+            x="-72"
+            y={f2Mode ? '-76' : '-70'}
+            width={f2Mode ? '106' : '96'}
+            height={f2Mode ? '152' : '140'}
+          >
             <feGaussianBlur in="SourceAlpha" stdDeviation="4.8" result="blurred" />
             <feColorMatrix in="blurred" type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -9" result="silhouette" />
             <feFlood className="lpl-mb-flood" result="ink" />
@@ -186,7 +244,7 @@ export default function FloatingQuickMenu({
           </filter>
         </defs>
         <g filter={`url(#${filterId})`}>
-          <circle cx="0" cy="0" r="17" />
+          <circle cx="0" cy="0" r={f2Mode ? 16 : 17} />
           {visibleActions.map((a) => (
             <circle key={a.id} className="lpl-mb-move" style={offsetStyle(a.x, a.y)} cx="0" cy="0" r="15" />
           ))}
@@ -196,24 +254,29 @@ export default function FloatingQuickMenu({
       <button
         ref={triggerRef}
         type="button"
-        className="lpl-mb-btn lpl-mb-trigger"
+        className={f2Mode ? 'lpl-mb-btn lpl-mb-trigger lpl-f2-mb-trigger' : 'lpl-mb-btn lpl-mb-trigger'}
         data-testid="floating-quick-trigger"
         title={open ? undefined : triggerTitle}
         aria-label={open ? '收起快捷工具' : '展开快捷工具'}
         aria-controls={`${filterId}-actions`}
         aria-expanded={open}
-        onClick={() =>
-          setOpen((v) => {
-            const next = !v;
-            setHadFixOnOpen(next && fixEligible);
-            return next;
-          })
-        }
+        onClick={handleTriggerClick}
       >
-        <span className="lpl-mb-plus" aria-hidden="true">
-          <PlusOutlined style={{ fontSize: 14 }} />
-        </span>
+        {f2Mode ? (
+          <span className="lpl-f2-more-icon" aria-hidden="true">
+            {open ? <CloseOutlined style={{ fontSize: 13 }} /> : <EllipsisOutlined style={{ fontSize: 16 }} />}
+          </span>
+        ) : (
+          <span className="lpl-mb-plus" aria-hidden="true">
+            <PlusOutlined style={{ fontSize: 14 }} />
+          </span>
+        )}
         {fixMode && <span className="lpl-mb-active-dot" aria-hidden="true" />}
+        {f2Mode && (
+          <span className="lpl-f2-tip" aria-hidden="true">
+            {fixMode ? '纠错进行中 · 工具' : '更多工具'}
+          </span>
+        )}
       </button>
 
       <div
@@ -252,6 +315,135 @@ export default function FloatingQuickMenu({
           );
         })}
       </div>
+    </>
+  );
+
+  const dockNode = f2Mode ? (
+    <div
+      ref={hostRef}
+      className="lpl-metaball-dock lpl-f2-dock"
+      data-testid="floating-quick-menu"
+      data-f2="true"
+      data-open={open ? 'true' : 'false'}
+      data-report-open={briefing.open ? 'true' : 'false'}
+      data-fix-active={fixMode ? 'true' : 'false'}
+      onKeyDown={(ev) => {
+        if (open && ev.key === 'Escape') {
+          ev.stopPropagation();
+          closeMenu();
+        }
+      }}
+    >
+      <div className={pulsing ? 'lpl-f2-pillar lpl-f2-pulse' : 'lpl-f2-pillar'}>
+        {/* 顶舱：蓝色「+」加入报告（点击直接存图表；悬停向左展开「加入报告」+ 图+表/仅表快选） */}
+        <div className="lpl-f2-add-slot">
+          <button
+            type="button"
+            className="lpl-f2-slot lpl-f2-slot-blue"
+            data-testid="briefing-collect-btn"
+            aria-label={editingSlideIndex != null ? '加入报告为新页' : '加入报告'}
+            disabled={reportBusy}
+            onClick={() => handleReportAdd('chart')}
+          >
+            {reportBusy ? <LoadingOutlined style={{ fontSize: 14 }} /> : <PlusOutlined style={{ fontSize: 15 }} />}
+          </button>
+          <div className="lpl-f2-add-bar" role="group" aria-label="加入报告方式">
+            <button
+              type="button"
+              className="lpl-f2-add-primary"
+              disabled={reportBusy}
+              onClick={() => handleReportAdd('chart')}
+            >
+              {reportBusy ? '采集中…' : editingSlideIndex != null ? '另存新页' : '加入报告'}
+            </button>
+            {hasDetailTable && (
+              <>
+                <span className="lpl-f2-bar-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="lpl-f2-add-chip"
+                  data-testid="briefing-collect-chart-table"
+                  aria-label="加入报告（图+明细表）"
+                  disabled={reportBusy}
+                  onClick={() => handleReportAdd('chart_table')}
+                >
+                  图+表
+                </button>
+                <button
+                  type="button"
+                  className="lpl-f2-add-chip"
+                  data-testid="briefing-collect-table"
+                  aria-label="加入报告（仅明细表）"
+                  disabled={reportBusy}
+                  onClick={() => handleReportAdd('table')}
+                >
+                  仅表
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* 中舱：报告页数徽章（仅报告非空或已有保存套组时生长出来；0 项态保持双舱极简） */}
+        {showReportSlot && (
+          <>
+            <span className="lpl-f2-hsep" aria-hidden="true" />
+            <button
+              type="button"
+              className={briefing.open ? 'lpl-f2-slot lpl-f2-slot-active' : 'lpl-f2-slot'}
+              data-testid="report-pillar-open"
+              aria-label="打开报告"
+              aria-pressed={briefing.open}
+              onClick={() => {
+                if (open) {
+                  setOpen(false);
+                  setHadFixOnOpen(false);
+                }
+                toggleBriefingOpen();
+              }}
+            >
+              <FilePptOutlined style={{ fontSize: 14 }} aria-hidden />
+              {briefing.slides.length > 0 && (
+                <span
+                  data-testid="report-pillar-count"
+                  className="lpl-f2-cnt-tag tnum"
+                  style={{ fontFamily: font.family, fontVariantNumeric: 'tabular-nums' }}
+                >
+                  {briefing.slides.length}
+                </span>
+              )}
+              <span className="lpl-f2-tip" aria-hidden="true">
+                {briefing.open
+                  ? '收起报告'
+                  : briefing.slides.length > 0
+                    ? `打开报告（${briefing.slides.length} 项 · ${reportTotalPages} 页）`
+                    : `打开报告（${briefing.decks.length} 套已存）`}
+              </span>
+            </button>
+          </>
+        )}
+
+        <span className="lpl-f2-hsep" aria-hidden="true" />
+
+        {/* 底舱：原液态融合快捷工具球 */}
+        <div className="lpl-f2-mb-anchor">{metaballCore}</div>
+      </div>
+    </div>
+  ) : (
+    <div
+      ref={hostRef}
+      className="lpl-metaball-dock"
+      data-testid="floating-quick-menu"
+      data-open={open ? 'true' : 'false'}
+      data-fix-active={fixMode ? 'true' : 'false'}
+      onKeyDown={(ev) => {
+        if (open && ev.key === 'Escape') {
+          ev.stopPropagation();
+          closeMenu();
+        }
+      }}
+    >
+      {metaballCore}
     </div>
   );
 

@@ -1,8 +1,9 @@
 // ============================================================
-// S1 简报篮外部状态仓（useSyncExternalStore）：
-// · 负责收藏页增删改、按国家自动归组插入、上下换序、套组保存/载入（上限 10 套）；
-// · 负责「调出修改」编辑会话（editingSlideId + recipeBeforeEdit）；
-// · 负责生成预览与 PPTX 导出共用的最终页面序列（buildDeckOutline，自动插入 W49 国家封面与分页明细表）；
+// F2 报告状态仓（useSyncExternalStore）：
+// · 负责报告页面增删改、按国家自动归组插入、上下换序、套组保存/载入（上限 10 套）；
+// · 负责「调出修改」编辑会话（editingSlideId + recipeBeforeEdit）；点击调出修改时自动收起浮板把满宽画布还给用户；
+// · 加入新页默认不强制弹开面板（通过 lastAddedAt 触发 F2 水银柱轻脉冲反馈，连续多国不打断）；
+// · 支持浮卡（popover）/ 横向 16:9 胶片轨（filmstrip）双视图切换；
 // · 持久化至 localStorage LPL3.ui.briefing / LPL3.ui.briefingDecks，超出配额自动降级不崩溃。
 // ============================================================
 import { useSyncExternalStore } from 'react';
@@ -18,21 +19,25 @@ export const BRIEFING_DECKS_KEY = 'LPL3.ui.briefingDecks';
 export const BRIEFING_DECK_CAP = 10;
 export const BRIEFING_TABLE_ROWS_PER_SLIDE = 13;
 
+export type BriefingPanelLayout = 'popover' | 'filmstrip';
+
 export interface BriefingStoreState {
-  /** S1 侧边栏是否展开 */
+  /** 报告编排浮板是否展开（默认收起，永不挤压主图） */
   open: boolean;
-  /** 用户是否曾打开或收藏过（展开后收起为右侧 36px 竖条；全新空状态保持看板全宽零打扰） */
-  docked: boolean;
+  /** 展开形态：右下紧凑浮卡（popover，默认）或 底部横向 16:9 胶片轨（filmstrip） */
+  panelLayout: BriefingPanelLayout;
   /** 按国家自动插入 W49 章节封面页 */
   autoCountryCover: boolean;
-  /** 当前简报篮页面列表 */
+  /** 当前报告页面列表 */
   slides: BriefingSlide[];
-  /** 已保存的简报编排套组（最多 10 套） */
+  /** 已保存的报告编排套组（最多 10 套） */
   decks: SavedBriefingDeck[];
-  /** 当前正在「调出修改」的简报页 ID */
+  /** 当前正在「调出修改」的报告页 ID */
   editingSlideId: string | null;
   /** 进入「调出修改」前的看板配方（退出修改时可无损恢复） */
   recipeBeforeEdit: BriefingFilterRecipe | null;
+  /** 最近一次加入报告的时间戳（用于触发 F2 水银柱微脉冲动效） */
+  lastAddedAt: number;
 }
 
 const newId = (prefix: string): string =>
@@ -48,19 +53,20 @@ function isSlideLike(v: unknown): v is BriefingSlide {
     && s.recipe !== null;
 }
 
-function readPersistedState(): Pick<BriefingStoreState, 'autoCountryCover' | 'slides' | 'docked'> {
+function readPersistedState(): Pick<BriefingStoreState, 'autoCountryCover' | 'slides' | 'panelLayout'> {
   try {
     const raw = localStorage.getItem(BRIEFING_STATE_KEY);
-    if (!raw) return { autoCountryCover: true, slides: [], docked: false };
-    const parsed = JSON.parse(raw) as { autoCountryCover?: unknown; slides?: unknown };
+    if (!raw) return { autoCountryCover: true, slides: [], panelLayout: 'popover' };
+    const parsed = JSON.parse(raw) as { autoCountryCover?: unknown; slides?: unknown; panelLayout?: unknown };
     const slides = Array.isArray(parsed.slides) ? parsed.slides.filter(isSlideLike) : [];
+    const panelLayout: BriefingPanelLayout = parsed.panelLayout === 'filmstrip' ? 'filmstrip' : 'popover';
     return {
       autoCountryCover: typeof parsed.autoCountryCover === 'boolean' ? parsed.autoCountryCover : true,
       slides,
-      docked: slides.length > 0,
+      panelLayout,
     };
   } catch {
-    return { autoCountryCover: true, slides: [], docked: false };
+    return { autoCountryCover: true, slides: [], panelLayout: 'popover' };
   }
 }
 
@@ -83,16 +89,19 @@ function readPersistedDecks(): SavedBriefingDeck[] {
 }
 
 function createInitialState(): BriefingStoreState {
-  const base = typeof window !== 'undefined' ? readPersistedState() : { autoCountryCover: true, slides: [], docked: false };
+  const base = typeof window !== 'undefined'
+    ? readPersistedState()
+    : { autoCountryCover: true, slides: [], panelLayout: 'popover' as const };
   const decks = typeof window !== 'undefined' ? readPersistedDecks() : [];
   return {
     open: false,
-    docked: base.docked,
+    panelLayout: base.panelLayout,
     autoCountryCover: base.autoCountryCover,
     slides: base.slides,
     decks,
     editingSlideId: null,
     recipeBeforeEdit: null,
+    lastAddedAt: 0,
   };
 }
 
@@ -103,7 +112,11 @@ function persistState(next: BriefingStoreState): void {
   try {
     localStorage.setItem(
       BRIEFING_STATE_KEY,
-      JSON.stringify({ autoCountryCover: next.autoCountryCover, slides: next.slides }),
+      JSON.stringify({
+        autoCountryCover: next.autoCountryCover,
+        panelLayout: next.panelLayout,
+        slides: next.slides,
+      }),
     );
   } catch {
     // 浏览器 localStorage 配额满时降级持久化（去掉大图保留配方与文字，内存仍保留完整高清图供本次导出）
@@ -114,7 +127,11 @@ function persistState(next: BriefingStoreState): void {
       });
       localStorage.setItem(
         BRIEFING_STATE_KEY,
-        JSON.stringify({ autoCountryCover: next.autoCountryCover, slides: liteSlides }),
+        JSON.stringify({
+          autoCountryCover: next.autoCountryCover,
+          panelLayout: next.panelLayout,
+          slides: liteSlides,
+        }),
       );
     } catch {
       /* 存储完全不可用时仅内存生效 */
@@ -141,7 +158,10 @@ function persistDecks(decks: SavedBriefingDeck[]): void {
   }
 }
 
-function setState(updater: (prev: BriefingStoreState) => BriefingStoreState, opts?: { saveSlides?: boolean; saveDecks?: boolean }): void {
+function setState(
+  updater: (prev: BriefingStoreState) => BriefingStoreState,
+  opts?: { saveSlides?: boolean; saveDecks?: boolean },
+): void {
   const next = updater(state);
   if (next === state) return;
   state = next;
@@ -170,18 +190,22 @@ export function resetBriefingStoreForTest(): void {
 }
 
 export function setBriefingOpen(open: boolean): void {
-  setState((prev) => ({ ...prev, open, docked: open ? true : prev.docked }));
+  setState((prev) => ({ ...prev, open }));
 }
 
 export function toggleBriefingOpen(): void {
-  setState((prev) => ({ ...prev, open: !prev.open, docked: true }));
+  setState((prev) => ({ ...prev, open: !prev.open }));
+}
+
+export function setBriefingPanelLayout(panelLayout: BriefingPanelLayout): void {
+  setState((prev) => ({ ...prev, panelLayout }), { saveSlides: true });
 }
 
 export function setAutoCountryCover(enabled: boolean): void {
   setState((prev) => ({ ...prev, autoCountryCover: enabled }), { saveSlides: true });
 }
 
-/** 收藏新页：若篮中已有同国家页，自动插入该国最后一页之后，避免把同一国家拆成多个重复封面 */
+/** 加入报告：同国家自动聚拢插入该国最后一页之后，不强行弹开面板打断多国连收 */
 export function addBriefingSlide(
   input: Omit<BriefingSlide, 'id' | 'createdAt' | 'updatedAt'>,
 ): BriefingSlide {
@@ -204,9 +228,8 @@ export function addBriefingSlide(
           : [...prev.slides, slide];
       return {
         ...prev,
-        open: true,
-        docked: true,
         slides: nextSlides,
+        lastAddedAt: now,
       };
     },
     { saveSlides: true },
@@ -214,7 +237,7 @@ export function addBriefingSlide(
   return slide;
 }
 
-/** 更新已有简报页（含原地改标题、或「调出修改」后保存覆盖图像/配方/表格） */
+/** 更新已有报告页（含原地改标题、或「调出修改」后保存覆盖图像/配方/表格） */
 export function updateBriefingSlide(
   id: string,
   patch: Partial<Omit<BriefingSlide, 'id' | 'createdAt'>>,
@@ -228,15 +251,19 @@ export function updateBriefingSlide(
   );
 }
 
-/** 删除单页（若恰好正在修改此页，同步退出修改会话） */
+/** 删除单页（若恰好正在修改此页，同步退出修改会话；删空后自动收起空浮板） */
 export function removeBriefingSlide(id: string): void {
   setState(
-    (prev) => ({
-      ...prev,
-      slides: prev.slides.filter((s) => s.id !== id),
-      editingSlideId: prev.editingSlideId === id ? null : prev.editingSlideId,
-      recipeBeforeEdit: prev.editingSlideId === id ? null : prev.recipeBeforeEdit,
-    }),
+    (prev) => {
+      const nextSlides = prev.slides.filter((s) => s.id !== id);
+      return {
+        ...prev,
+        slides: nextSlides,
+        open: nextSlides.length === 0 && prev.decks.length === 0 ? false : prev.open,
+        editingSlideId: prev.editingSlideId === id ? null : prev.editingSlideId,
+        recipeBeforeEdit: prev.editingSlideId === id ? null : prev.recipeBeforeEdit,
+      };
+    },
     { saveSlides: true },
   );
 }
@@ -258,12 +285,13 @@ export function moveBriefingSlide(id: string, dir: -1 | 1): void {
   );
 }
 
-/** 清空当前简报篮 */
+/** 清空当前报告 */
 export function clearBriefingSlides(): void {
   setState(
     (prev) => ({
       ...prev,
       slides: [],
+      open: prev.decks.length > 0 ? prev.open : false,
       editingSlideId: null,
       recipeBeforeEdit: null,
     }),
@@ -271,10 +299,11 @@ export function clearBriefingSlides(): void {
   );
 }
 
-/** 进入「调出修改」会话（若已在修改另一页则沿用最初进入前的看板快照） */
+/** 进入「调出修改」会话：自动收起报告浮板把完整画布让给用户修改 */
 export function startEditingBriefingSlide(id: string, currentRecipe: BriefingFilterRecipe | null): void {
   setState((prev) => ({
     ...prev,
+    open: false,
     editingSlideId: id,
     recipeBeforeEdit: prev.editingSlideId ? prev.recipeBeforeEdit : currentRecipe,
   }));
@@ -291,14 +320,14 @@ export function stopEditingBriefingSlide(): BriefingFilterRecipe | null {
   return restore;
 }
 
-/** 保存当前简报编排为可复用套组（上限 10 套；同名覆盖） */
+/** 保存当前报告编排为可复用套组（上限 10 套；同名覆盖） */
 export function saveBriefingDeck(rawName: string): { ok: true; updated: boolean; deck: SavedBriefingDeck } | { ok: false; message: string } {
   const name = rawName.trim();
-  if (!name) return { ok: false, message: '请输入简报套组名称' };
-  if (state.slides.length === 0) return { ok: false, message: '当前简报篮为空，无法保存' };
+  if (!name) return { ok: false, message: '请输入报告套组名称' };
+  if (state.slides.length === 0) return { ok: false, message: '当前报告为空，无法保存' };
   const existingIdx = state.decks.findIndex((d) => d.name === name);
   if (existingIdx < 0 && state.decks.length >= BRIEFING_DECK_CAP) {
-    return { ok: false, message: `已存满 ${BRIEFING_DECK_CAP} 套简报，请先删除旧套组后再保存` };
+    return { ok: false, message: `已存满 ${BRIEFING_DECK_CAP} 套报告，请先删除旧套组后再保存` };
   }
   const deck: SavedBriefingDeck = {
     id: existingIdx >= 0 ? state.decks[existingIdx].id : newId('deck'),
@@ -317,7 +346,7 @@ export function saveBriefingDeck(rawName: string): { ok: true; updated: boolean;
   return { ok: true, updated: existingIdx >= 0, deck };
 }
 
-/** 载入已保存的简报套组 */
+/** 载入已保存的报告套组 */
 export function loadBriefingDeck(deckId: string): SavedBriefingDeck | null {
   const found = state.decks.find((d) => d.id === deckId);
   if (!found) return null;
@@ -325,7 +354,6 @@ export function loadBriefingDeck(deckId: string): SavedBriefingDeck | null {
     (prev) => ({
       ...prev,
       open: true,
-      docked: true,
       autoCountryCover: found.autoCountryCover,
       slides: found.slides.map((s) => ({ ...s })),
       editingSlideId: null,
@@ -336,7 +364,7 @@ export function loadBriefingDeck(deckId: string): SavedBriefingDeck | null {
   return found;
 }
 
-/** 删除已保存的简报套组 */
+/** 删除已保存的报告套组 */
 export function deleteBriefingDeck(deckId: string): void {
   setState(
     (prev) => ({
@@ -359,7 +387,6 @@ export function buildDeckOutline(
   for (let i = 0; i < slides.length; i += 1) {
     const s = slides[i];
     if (autoCountryCover && s.countryCode !== lastCountry) {
-      // 统计这一连续国家段包含的内容页数与汇总口径
       let j = i;
       const channels = new Set<string>();
       const currencies = new Set<string>();

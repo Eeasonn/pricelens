@@ -1,8 +1,11 @@
 /* ============================================================
-   SVG Metaball 液态融合悬浮球（2026-12-03 Eason）：
-   悬停于看板视口右缘正中（不占图表横向空间），点击时 3 枚单色操作球从主球液态分离、
-   向左扇形展开（纠错模式 / 联系开发优化功能 / 联系专家增加数据），关闭时重新融合为一体。
-   严格保留 SVG feGaussianBlur + feColorMatrix 物理融合口径与 prefers-reduced-motion 兼容。
+   SVG Metaball 液态融合悬浮球 + F2 竖向双舱水银柱（2026-12-12 Eason）：
+   · 看板态（.lpl-f2-dock）：38px 墨色竖向水银柱对齐原黑球右缘轴线（0px 挤压主图），
+     顶舱蓝「+」一键加入报告（悬停向左滑出「加入报告 | 图+表 | 仅表」快选），
+     中舱「📄 N」（仅报告非空或已有套组时出现）唤出零挤压报告浮卡/底部胶片轨，
+     底舱「⋯」保留 SVG feGaussianBlur + feColorMatrix 液态向左扇形展开工具球。
+   · 独立态（.lpl-metaball-dock 无 .lpl-f2-dock）：维持原 34px 单墨色液态球。
+   严格保留 prefers-reduced-motion 兼容。
    ============================================================ */
 
 .lpl-metaball-dock {
@@ -21,9 +24,18 @@
   --metaball-ink: #ffffff;
 }
 
+.lpl-metaball-dock.lpl-f2-dock {
+  width: 38px;
+  height: auto;
+  right: 22px;
+  bottom: 104px;
+  opacity: 0.96;
+}
+
 .lpl-metaball-dock:hover,
 .lpl-metaball-dock:focus-within,
 .lpl-metaball-dock[data-open='true'],
+.lpl-metaball-dock[data-report-open='true'],
 .lpl-metaball-dock[data-fix-active='true'] {
   opacity: 1;
 }
@@ -35,10 +47,257 @@
   }
   .lpl-metaball-dock .lpl-mb-action,
   .lpl-metaball-dock .lpl-mb-move,
-  .lpl-metaball-dock .lpl-mb-plus {
+  .lpl-metaball-dock .lpl-mb-plus,
+  .lpl-f2-pillar,
+  .lpl-f2-slot,
+  .lpl-f2-tip,
+  .lpl-f2-add-bar {
     transition: none;
+    animation: none;
   }
 }
+
+/* ==================== F2 竖向双舱水银柱 ==================== */
+
+.lpl-f2-pillar {
+  width: 38px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--metaball-fill, #171717);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  box-shadow: 0 8px 24px rgba(13, 13, 18, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+  box-sizing: border-box;
+}
+
+@keyframes lplF2Pulse {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.07);
+    box-shadow: 0 8px 28px rgba(0, 112, 243, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.16) inset;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.lpl-f2-pillar.lpl-f2-pulse {
+  animation: lplF2Pulse 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lpl-f2-hsep {
+  width: 18px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.16);
+  flex-shrink: 0;
+}
+
+.lpl-f2-add-slot {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+}
+
+.lpl-f2-slot {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--metaball-ink, #ffffff);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  transition: background 140ms ease, transform 180ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.lpl-f2-slot:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.lpl-f2-slot:focus-visible {
+  outline: 2px solid #0070f3;
+  outline-offset: 3px;
+}
+
+.lpl-f2-slot-blue {
+  position: relative;
+  z-index: 25;
+  background: #0070f3;
+  color: #ffffff;
+}
+
+.lpl-f2-slot-blue:hover:not(:disabled) {
+  background: #005fd1;
+}
+
+.lpl-f2-slot-blue:disabled {
+  cursor: progress;
+  opacity: 0.78;
+}
+
+.lpl-f2-slot-active {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.lpl-f2-cnt-tag {
+  position: absolute;
+  top: -4px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #0070f3;
+  color: #ffffff;
+  border: 1.5px solid #171717;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+/* 顶舱「+」向左悬停滑出条（带隐形桥接防止鼠标滑向 图+表/仅表 时断触） */
+.lpl-f2-add-bar {
+  position: absolute;
+  right: calc(100% + 9px);
+  top: 50%;
+  transform: translateY(-50%) translateX(6px);
+  height: 30px;
+  padding: 0 5px 0 9px;
+  border-radius: 999px;
+  background: rgba(23, 23, 23, 0.95);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(13, 13, 18, 0.24);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 20;
+}
+
+.lpl-f2-add-bar::after {
+  content: '';
+  position: absolute;
+  left: 100%;
+  top: -4px;
+  bottom: -4px;
+  width: 9px;
+}
+
+.lpl-f2-add-slot:hover .lpl-f2-add-bar,
+.lpl-f2-add-slot:focus-within .lpl-f2-add-bar {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(-50%) translateX(0);
+}
+
+.lpl-f2-add-primary {
+  border: 0;
+  padding: 0 4px 0 0;
+  background: transparent;
+  color: #ffffff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lpl-f2-bar-sep {
+  width: 1px;
+  height: 12px;
+  background: rgba(255, 255, 255, 0.2);
+  flex-shrink: 0;
+}
+
+.lpl-f2-add-chip {
+  height: 21px;
+  padding: 0 7px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #f4f4f5;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.lpl-f2-add-chip:hover:not(:disabled) {
+  background: #0070f3;
+  border-color: #0070f3;
+  color: #ffffff;
+}
+
+.lpl-f2-tip {
+  position: absolute;
+  right: calc(100% + 9px);
+  top: 50%;
+  transform: translateY(-50%) translateX(4px);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(23, 23, 23, 0.94);
+  color: #ffffff;
+  font-size: 11.5px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease, transform 160ms ease;
+  z-index: 20;
+}
+
+.lpl-f2-slot:hover .lpl-f2-tip,
+.lpl-f2-mb-trigger:hover .lpl-f2-tip {
+  opacity: 1;
+  transform: translateY(-50%) translateX(0);
+}
+
+/* 液态工具扇展开或报告浮板打开时，自动隐藏悬停提示条，防止遮挡操作标签 */
+.lpl-f2-dock[data-open='true'] .lpl-f2-tip,
+.lpl-f2-dock[data-open='true'] .lpl-f2-add-bar,
+.lpl-f2-dock[data-report-open='true'] .lpl-f2-tip,
+.lpl-f2-dock[data-report-open='true'] .lpl-f2-add-bar {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* 底舱：32×32 液态工具锚点（SVG 与动作按钮中心严格对齐 (16px, 16px)） */
+.lpl-f2-mb-anchor {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.lpl-f2-more-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ==================== SVG Metaball 共用核心 ==================== */
 
 .lpl-mb-shapes {
   position: absolute;
@@ -50,6 +309,20 @@
   display: block;
   pointer-events: none;
   filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.14));
+}
+
+.lpl-f2-mb-anchor .lpl-mb-shapes {
+  left: -56px;
+  top: -60px;
+  width: 106px;
+  height: 152px;
+  filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.16));
+  transition: opacity 40ms ease 0ms;
+}
+
+.lpl-f2-dock[data-open='false'] .lpl-mb-shapes {
+  opacity: 0;
+  transition: opacity 80ms ease 220ms;
 }
 
 .lpl-mb-flood {
@@ -94,13 +367,20 @@
   pointer-events: auto;
 }
 
+.lpl-f2-mb-anchor .lpl-mb-actions {
+  left: -56px;
+  top: -60px;
+  width: 106px;
+  height: 152px;
+}
+
 .lpl-metaball-dock[data-open='false'] .lpl-mb-actions,
 .lpl-metaball-dock[data-open='false'] .lpl-mb-actions * {
   pointer-events: none !important;
   visibility: hidden;
 }
 
-/* 触发主球：中心对应宿主 (17px, 17px) 与 SVG (0, 0) 重合，直径 34px */
+/* 触发主球：独立态 34×34 中心 (17px, 17px)；F2 态 32×32 中心 (16px, 16px) */
 .lpl-metaball-dock .lpl-mb-trigger {
   z-index: 10;
   width: 34px;
@@ -110,7 +390,22 @@
   pointer-events: auto;
 }
 
-/* 3 枚操作球：中心对应 SVG (0, 0) → (72px, 70px)，直径 30px */
+.lpl-f2-mb-anchor .lpl-f2-mb-trigger {
+  width: 32px;
+  height: 32px;
+  background: transparent;
+  transition: background 140ms ease;
+}
+
+.lpl-f2-mb-anchor .lpl-f2-mb-trigger:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.lpl-f2-dock[data-open='true'] .lpl-f2-mb-trigger {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+/* 3 枚操作球：独立态中心 (72px, 70px)；F2 态中心 (72px, 76px) */
 .lpl-metaball-dock .lpl-mb-action {
   z-index: 5;
   width: 30px;
@@ -121,6 +416,10 @@
   transition:
     transform var(--metaball-duration) cubic-bezier(0.22, 1, 0.36, 1),
     opacity 180ms cubic-bezier(0.25, 0.8, 0.3, 1);
+}
+
+.lpl-f2-mb-anchor .lpl-mb-action {
+  top: 61px;
 }
 
 .lpl-metaball-dock[data-open='true'] .lpl-mb-action {

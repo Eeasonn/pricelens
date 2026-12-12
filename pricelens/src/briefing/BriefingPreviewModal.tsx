@@ -250,7 +250,7 @@ export default function BriefingPreviewModal({
       zIndex={1700}
       title={
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span>PPT 预览（16:9 W49 规范）</span>
+          <span>报告预览（16:9 W49 规范）</span>
           <span className="tnum" style={{ ...NUM, fontSize: 12, fontWeight: 400, color: color.mute }}>
             共 {outline.length} 页{coverCount > 0 ? `（含 ${coverCount} 张国家封面）` : ''}
           </span>
@@ -259,7 +259,7 @@ export default function BriefingPreviewModal({
     >
       {outline.length === 0 ? (
         <div style={{ padding: 40, textAlign: 'center', color: color.mute, fontSize: 13 }}>
-          简报篮还没有页面，请先在看板右上角点击「+ 收藏到简报」
+          报告还没有页面，请先点击右下角蓝色「+」加入报告
         </div>
       ) : (
         <div data-testid="briefing-preview-modal" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

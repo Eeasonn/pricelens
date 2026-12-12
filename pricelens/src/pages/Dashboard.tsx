@@ -13,7 +13,6 @@ import { color, radius, shadow, space } from '../theme/tokens';
 import { useSlotUi } from '../components/ProductPicker/slotUi';
 import { useChartContent } from '../state/chartContent';
 import FloatingQuickMenu from '../components/FloatingQuickMenu';
-import BriefingCollectButton from '../briefing/BriefingCollectButton';
 import BriefingEditBanner from '../briefing/BriefingEditBanner';
 import BriefingSidebar from '../briefing/BriefingSidebar';
 import {
@@ -33,7 +32,7 @@ import type { BriefingCaptureKind, BriefingFilterRecipe, BriefingSlide } from '.
 
 /** 价格走势页主体。产品组与分列共享 state.mains；图位切换只改变展示投影。
  *  横向分图按真实宽度自适应 1–3 列，其余图表保留既有局部横向滚动。
- *  图下明细与主图共用可见时间窗口和产品系列；右侧可展开 S1 简报篮侧边栏编排并导出 W49 PPTX。 */
+ *  图下明细与主图共用可见时间窗口和产品系列；右侧 F2 水银柱（0px 挤压）支持「加入报告」与导出 W49 PPTX。 */
 export default function Dashboard() {
   const { state, actions } = useFilters();
   const { message } = App.useApp();
@@ -141,11 +140,11 @@ export default function Dashboard() {
     try {
       const payload = await captureCurrentSlideData(kind);
       if (kind === 'table' && !payload.table) {
-        message.warning('当前视图暂无可收藏的价格明细表');
+        message.warning('当前视图暂无可加入报告的价格明细表');
         return;
       }
       addBriefingSlide(payload);
-      message.success(`已收藏「${payload.title}」到简报篮`);
+      message.success(`已加入报告：「${payload.title}」`);
     } finally {
       setCapturing(false);
     }
@@ -155,7 +154,7 @@ export default function Dashboard() {
     const curRecipe = buildFilterRecipe(state, mergeView, priceSubview);
     startEditingBriefingSlide(slide.id, curRecipe);
     applyRecipe(slide.recipe);
-    message.info(`已载入简报页「${slide.title}」，调整后点击上方蓝条保存更新`);
+    message.info(`已载入报告页「${slide.title}」，调整后点击上方蓝条保存更新`);
   };
 
   const handleSaveEditOverwrite = async (): Promise<void> => {
@@ -171,7 +170,7 @@ export default function Dashboard() {
         : payload.title;
       updateBriefingSlide(editingSlide.id, { ...payload, title: keepTitle });
       stopEditingBriefingSlide();
-      message.success(`已更新简报第 ${editingIndex + 1} 页「${keepTitle}」`);
+      message.success(`已更新报告第 ${editingIndex + 1} 页「${keepTitle}」`);
     } finally {
       setCapturing(false);
     }
@@ -184,7 +183,7 @@ export default function Dashboard() {
       const payload = await captureCurrentSlideData(editingSlide.captureKind);
       addBriefingSlide(payload);
       stopEditingBriefingSlide();
-      message.success(`已另存为新页「${payload.title}」`);
+      message.success(`已另存为报告新页「${payload.title}」`);
     } finally {
       setCapturing(false);
     }
@@ -197,100 +196,91 @@ export default function Dashboard() {
 
   return (
     <>
-      {/* S1 贴靠式两栏布局：主分析画布弹性铺满，右侧简报篮可展开(312px)/折叠(36px)/空态零占位 */}
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14, minWidth: 0 }}>
-        <div data-lpl-trend style={{ flex: '1 1 0', minWidth: 0 }}>
-          {editingSlide && (
-            <BriefingEditBanner
-              slide={editingSlide}
-              slideIndex={editingIndex + 1}
-              busy={capturing}
-              onSaveOverwrite={() => void handleSaveEditOverwrite()}
-              onSaveAsNew={() => void handleSaveEditAsNew()}
-              onCancel={handleCancelEdit}
-            />
-          )}
+      <div data-lpl-trend>
+        {editingSlide && (
+          <BriefingEditBanner
+            slide={editingSlide}
+            slideIndex={editingIndex + 1}
+            busy={capturing}
+            onSaveOverwrite={() => void handleSaveEditOverwrite()}
+            onSaveAsNew={() => void handleSaveEditAsNew()}
+            onCancel={handleCancelEdit}
+          />
+        )}
+        <section
+          style={{
+            background: color.canvas,
+            boxShadow: shadow.l1,
+            borderRadius: radius.card,
+            padding: 0,
+            scrollMarginTop: 12,
+            overflow: 'hidden',
+          }}
+        >
+          <ChartContentBar />
+          {/* 图表全家桶（§6：标题+价格类型/汇总 + 图主体 + 刷选 + 下钻）；
+              内层 minWidth 保住图表可读下限，窄视口卡内横向拖动
+              （lpl-card-scroll = 189 轮：恒显横向滚动条，窄屏不误以为内容被裁） */}
+          <div ref={chartCaptureRef} className="lpl-card-scroll lpl-card-body-pad" style={{ overflowX: 'auto' }}>
+            <div className={horizontalSlots ? undefined : 'lpl-chart-inner'}>
+              {columnsMode ? (
+                <ColumnsView
+                  groups={columnGroups}
+                  onSeriesWindow={(groups, buckets, highlightBucketIds) =>
+                    setTrendWindow({ mode: 'columns', groups, buckets, highlightBucketIds })
+                  }
+                  fixMode={fixMode}
+                  onExitFixMode={() => setFixMode(false)}
+                />
+              ) : (
+                <PriceTrend
+                  onSeriesWindow={(groups, buckets, highlightBucketIds) =>
+                    setTrendWindow({ mode: 'compare', groups, buckets, highlightBucketIds })
+                  }
+                  fixMode={fixMode}
+                  onExitFixMode={() => setFixMode(false)}
+                />
+              )}
+            </div>
+          </div>
+        </section>
+        {/* 价差与明细（第118轮合并宽表；第一百二十三轮按主分析组分块）：
+            与图上同一可见时间段同源取数 */}
+        {hasDetailTable && (
           <section
+            data-testid="detail-table-section"
+            className="lpl-card-body-pad"
             style={{
+              marginTop: space.md,
               background: color.canvas,
               boxShadow: shadow.l1,
               borderRadius: radius.card,
-              padding: 0,
-              scrollMarginTop: 12,
-              overflow: 'hidden',
             }}
           >
-            <ChartContentBar
-              extra={
-                <BriefingCollectButton
-                  busy={capturing}
-                  hasTable={hasDetailTable}
-                  slideCount={briefing.slides.length}
-                  editingIndex={editingIndex >= 0 ? editingIndex + 1 : null}
-                  onCollect={(kind) => void handleCollect(kind)}
-                />
-              }
+            <TrendTables
+              groups={trendWindow.groups}
+              buckets={trendWindow.buckets}
+              currency={state.currency}
+              granularity={state.granularity}
+              priceTypes={state.priceTypes}
+              carrySingleGap={state.granularity === 'week' && state.priceTypes.discounted && carryGapOn}
+              highlightBucketIds={trendWindow.highlightBucketIds}
+              title="价格明细"
             />
-            {/* 图表全家桶（§6：标题+价格类型/汇总 + 图主体 + 刷选 + 下钻）；
-                内层 minWidth 保住图表可读下限，窄视口卡内横向拖动
-                （lpl-card-scroll = 189 轮：恒显横向滚动条，窄屏不误以为内容被裁） */}
-            <div ref={chartCaptureRef} className="lpl-card-scroll lpl-card-body-pad" style={{ overflowX: 'auto' }}>
-              <div className={horizontalSlots ? undefined : 'lpl-chart-inner'}>
-                {columnsMode ? (
-                  <ColumnsView
-                    groups={columnGroups}
-                    onSeriesWindow={(groups, buckets, highlightBucketIds) =>
-                      setTrendWindow({ mode: 'columns', groups, buckets, highlightBucketIds })
-                    }
-                    fixMode={fixMode}
-                    onExitFixMode={() => setFixMode(false)}
-                  />
-                ) : (
-                  <PriceTrend
-                    onSeriesWindow={(groups, buckets, highlightBucketIds) =>
-                      setTrendWindow({ mode: 'compare', groups, buckets, highlightBucketIds })
-                    }
-                    fixMode={fixMode}
-                    onExitFixMode={() => setFixMode(false)}
-                  />
-                )}
-              </div>
-            </div>
           </section>
-          {/* 价差与明细（第118轮合并宽表；第一百二十三轮按主分析组分块）：
-              与图上同一可见时间段同源取数 */}
-          {hasDetailTable && (
-            <section
-              data-testid="detail-table-section"
-              className="lpl-card-body-pad"
-              style={{
-                marginTop: space.md,
-                background: color.canvas,
-                boxShadow: shadow.l1,
-                borderRadius: radius.card,
-              }}
-            >
-              <TrendTables
-                groups={trendWindow.groups}
-                buckets={trendWindow.buckets}
-                currency={state.currency}
-                granularity={state.granularity}
-                priceTypes={state.priceTypes}
-                carrySingleGap={state.granularity === 'week' && state.priceTypes.discounted && carryGapOn}
-                highlightBucketIds={trendWindow.highlightBucketIds}
-                title="价格明细"
-              />
-            </section>
-          )}
-        </div>
-
-        <BriefingSidebar onReEditSlide={handleReEditSlide} />
+        )}
       </div>
+
+      <BriefingSidebar onReEditSlide={handleReEditSlide} />
 
       <FloatingQuickMenu
         fixMode={fixMode} // 传真实状态：纠错开着时任何视图都能退出，球的标签与实际一致（审计 D-07）
         fixAvailable={!placementActive}
         onToggleFixMode={() => setFixMode((v) => !v)}
+        onAddReport={(kind) => void handleCollect(kind)}
+        reportBusy={capturing}
+        hasDetailTable={hasDetailTable}
+        editingSlideIndex={editingIndex >= 0 ? editingIndex + 1 : null}
       />
     </>
   );

@@ -1,9 +1,10 @@
 // ============================================================
-// 2026-12-12 S1 简报篮 + W49 原生 PPTX 导出与预览测试：
-// · 校验按国家自动归组插入（同国聚拢不裂封面）、上下换序、套组存取（上限 10）；
+// 2026-12-12 F2 报告水银柱 + 零挤压报告浮板 + W49 原生 PPTX 导出与预览测试：
+// · 校验静默加入报告（不强制弹出遮挡画布）、按国家自动归组插入、上下换序、套组存取（上限 10）；
 // · 校验 buildW49PptxBytes 产出合法 OpenXML ZIP（fflate.unzipSync 解包验 16:9 尺寸、
 //   W49 国家封面 XML、图表 PNG 媒体与关系、原生 <a:tbl> 表格 XML 及特殊字符转义）；
-// · 校验 S1 侧边栏折叠/展开、标题原地编辑、「调出修改」回调与 16:9 预览弹窗。
+// · 校验 F2 竖向双舱水银柱（0 项双舱 → 蓝「+」静默加入并生长出中舱「📄 N」→ 浮卡/横轨切换
+//   → 调出修改自动收起 → 底舱「⋯」液态工具扇互斥展开）与 16:9 预览弹窗。
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,11 +24,14 @@ import {
   saveBriefingDeck,
   setAutoCountryCover,
   setBriefingOpen,
+  startEditingBriefingSlide,
 } from '../store';
 import { SLIDE_H_EMU, SLIDE_W_EMU, buildW49PptxBytes, buildW49PptxFilename } from '../pptxExport';
 import BriefingSidebar from '../BriefingSidebar';
 import BriefingEditBanner from '../BriefingEditBanner';
-import type { BriefingFilterRecipe, BriefingSlide } from '../types';
+import FloatingQuickMenu from '../../components/FloatingQuickMenu';
+import { startAuthSession } from '../../auth/session';
+import type { BriefingCaptureKind, BriefingFilterRecipe, BriefingSlide } from '../types';
 
 const TINY_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC';
@@ -75,7 +79,21 @@ const makeSlideInput = (
 
 const installStorage = (): void => {
   const w = window as unknown as { localStorage?: Storage };
-  if (w.localStorage && typeof w.localStorage.setItem === 'function' && (() => { try { w.localStorage.setItem('__probe', '1'); w.localStorage.removeItem('__probe'); return true; } catch { return false; } })()) return;
+  if (
+    w.localStorage &&
+    typeof w.localStorage.setItem === 'function' &&
+    (() => {
+      try {
+        w.localStorage.setItem('__probe', '1');
+        w.localStorage.removeItem('__probe');
+        return true;
+      } catch {
+        return false;
+      }
+    })()
+  ) {
+    return;
+  }
   const mem = new Map<string, string>();
   const shim: Storage = {
     getItem: (k) => mem.get(k) ?? null,
@@ -83,14 +101,20 @@ const installStorage = (): void => {
     removeItem: (k) => void mem.delete(k),
     clear: () => void mem.clear(),
     key: (i) => [...mem.keys()][i] ?? null,
-    get length() { return mem.size; },
+    get length() {
+      return mem.size;
+    },
   };
   Object.defineProperty(w, 'localStorage', { configurable: true, value: shim });
 };
 
 beforeEach(() => {
   installStorage();
-  try { localStorage.clear(); } catch { /* ignore */ }
+  try {
+    localStorage.clear();
+  } catch {
+    /* ignore */
+  }
   resetBriefingStoreForTest();
 });
 
@@ -100,8 +124,11 @@ afterEach(() => {
 });
 
 describe('briefing store & W49 PPTX 导出引擎', () => {
-  it('按国家自动归组插入，避免重复国家封面页；支持换序、删除与套组上限 10', () => {
+  it('静默加入报告不自动弹出浮板；按国家自动归组插入，避免重复国家封面页；支持换序、删除与套组上限 10', () => {
     const s1 = addBriefingSlide(makeSlideInput('SA', '沙特', '沙特手机价格监测——价格摆位'));
+    expect(getBriefingSnapshot().open).toBe(false);
+    expect(getBriefingSnapshot().lastAddedAt).toBeGreaterThan(0);
+
     const s2 = addBriefingSlide(makeSlideInput('MY', '马来西亚', '马来西亚手机价格监测——价格摆位'));
     const s3 = addBriefingSlide(makeSlideInput('SA', '沙特', '沙特平板价格监测——分品牌走势', { industryLabel: '平板' }));
 
@@ -189,11 +216,13 @@ describe('briefing store & W49 PPTX 导出引擎', () => {
     expect(slide3).toContain('Apple iPhone 18 Pro');
   });
 
-  it('S1 侧边栏 UI：展开/折叠、原地改 PPT 标题、调出修改与 16:9 预览弹窗', async () => {
+  it('F2 悬浮报告浮板：浮卡/横轨双形态切换、原地改标题、调出修改自动收起与 16:9 预览弹窗', async () => {
     const s = addBriefingSlide(makeSlideInput('SA', '沙特', '沙特手机价格监测——价格摆位'));
     setBriefingOpen(true);
     setAutoCountryCover(true);
-    const onReEdit = vi.fn();
+    const onReEdit = vi.fn((slide: BriefingSlide) => {
+      startEditingBriefingSlide(slide.id, dummyRecipe('SA'));
+    });
 
     render(
       <AntdApp>
@@ -201,25 +230,27 @@ describe('briefing store & W49 PPTX 导出引擎', () => {
       </AntdApp>,
     );
 
-    const sidebar = screen.getByTestId('briefing-sidebar');
-    expect(within(sidebar).getByTestId('briefing-cover-chip').textContent).toContain('沙特各产业价格监测');
-    expect(within(sidebar).getByTestId('briefing-page-summary').textContent).toContain('2 页');
+    const panel = screen.getByTestId('briefing-sidebar');
+    expect(panel.getAttribute('data-layout')).toBe('popover');
+    expect(within(panel).getByTestId('briefing-cover-chip').textContent).toContain('沙特各产业价格监测');
+    expect(within(panel).getByTestId('briefing-page-summary').textContent).toContain('2 页');
+
+    // 切为底部横向 16:9 胶片轨，再切回浮卡
+    fireEvent.click(within(panel).getByTestId('briefing-layout-toggle'));
+    expect(screen.getByTestId('briefing-sidebar').getAttribute('data-layout')).toBe('filmstrip');
+    fireEvent.click(within(screen.getByTestId('briefing-sidebar')).getByTestId('briefing-layout-toggle'));
+    expect(screen.getByTestId('briefing-sidebar').getAttribute('data-layout')).toBe('popover');
 
     // 原地修改 PPT 页顶标题
-    fireEvent.click(within(sidebar).getByTestId('briefing-slide-title'));
-    const input = await within(sidebar).findByTestId('briefing-slide-title-input');
+    fireEvent.click(within(screen.getByTestId('briefing-sidebar')).getByTestId('briefing-slide-title'));
+    const input = await within(screen.getByTestId('briefing-sidebar')).findByTestId('briefing-slide-title-input');
     fireEvent.change(input, { target: { value: '沙特手机高端档位摆位' } });
     fireEvent.keyDown(input, { key: 'Enter' });
     fireEvent.blur(input);
     await waitFor(() => expect(getBriefingSnapshot().slides[0].title).toBe('沙特手机高端档位摆位'));
 
-    // 点击「调出修改」触发还原回调
-    fireEvent.click(within(sidebar).getByTestId('briefing-slide-reedit'));
-    expect(onReEdit).toHaveBeenCalledTimes(1);
-    expect(onReEdit.mock.calls[0][0].id).toBe(s.id);
-
     // 打开 16:9 预览弹窗，校验封面与内容页切换
-    fireEvent.click(within(sidebar).getByTestId('briefing-preview-btn'));
+    fireEvent.click(within(screen.getByTestId('briefing-sidebar')).getByTestId('briefing-preview-btn'));
     const modal = await screen.findByTestId('briefing-preview-modal');
     expect(within(modal).getByTestId('briefing-preview-cover').textContent).toContain('沙特各产业价格监测');
     const thumbs = within(modal).getAllByTestId('briefing-preview-thumb');
@@ -227,11 +258,54 @@ describe('briefing store & W49 PPTX 导出引擎', () => {
     fireEvent.click(thumbs[1]);
     expect(await within(modal).findByTestId('briefing-preview-chart')).toBeTruthy();
 
-    // 折叠与再展开 S1 侧边栏
-    fireEvent.click(within(sidebar).getByTestId('briefing-collapse-btn'));
-    const collapsed = await screen.findByTestId('briefing-collapsed-tab');
-    fireEvent.click(collapsed);
-    expect(await screen.findByTestId('briefing-sidebar')).toBeTruthy();
+    // 点击「调出修改」自动收起浮板把满宽画布归还用户
+    fireEvent.click(within(screen.getByTestId('briefing-sidebar')).getByTestId('briefing-slide-reedit'));
+    expect(onReEdit).toHaveBeenCalledTimes(1);
+    expect(onReEdit.mock.calls[0][0].id).toBe(s.id);
+    expect(screen.queryByTestId('briefing-sidebar')).toBeNull();
+  });
+
+  it('F2 竖向双舱水银柱：0 项隐去中舱 → 点蓝「+」静默加入并生长出计数 → 打开浮板与底舱工具扇互斥', () => {
+    startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'server' });
+    const onAdd = vi.fn((kind: BriefingCaptureKind) => {
+      addBriefingSlide(makeSlideInput('SA', '沙特', `沙特手机-${kind}`, { captureKind: kind }));
+    });
+    render(
+      <AntdApp>
+        <BriefingSidebar onReEditSlide={vi.fn()} />
+        <FloatingQuickMenu
+          fixMode={false}
+          onToggleFixMode={vi.fn()}
+          onAddReport={onAdd}
+          hasDetailTable
+        />
+      </AntdApp>,
+    );
+
+    // 0 项态：只有顶舱蓝「+」和底舱「⋯」，不显示中舱
+    expect(screen.getByTestId('floating-quick-menu').getAttribute('data-f2')).toBe('true');
+    expect(screen.queryByTestId('report-pillar-open')).toBeNull();
+    expect(screen.queryByTestId('briefing-sidebar')).toBeNull();
+
+    // 点蓝「+」一键加入报告：静默脉冲不弹浮板，中舱生长出来显示 1
+    fireEvent.click(screen.getByTestId('briefing-collect-btn'));
+    expect(onAdd).toHaveBeenCalledWith('chart');
+    expect(screen.queryByTestId('briefing-sidebar')).toBeNull();
+    expect(screen.getByTestId('report-pillar-count').textContent).toBe('1');
+
+    // 点「图+表」快选芯片
+    fireEvent.click(screen.getByTestId('briefing-collect-chart-table'));
+    expect(onAdd).toHaveBeenCalledWith('chart_table');
+    expect(screen.getByTestId('report-pillar-count').textContent).toBe('2');
+
+    // 点中舱「打开报告」唤出零挤压浮板
+    fireEvent.click(screen.getByTestId('report-pillar-open'));
+    expect(screen.getByTestId('briefing-sidebar')).toBeTruthy();
+
+    // 点底舱「⋯」展开液态工具扇：自动收起报告浮板避免遮挡
+    fireEvent.click(screen.getByTestId('floating-quick-trigger'));
+    expect(screen.getByTestId('floating-quick-menu').getAttribute('data-open')).toBe('true');
+    expect(screen.queryByTestId('briefing-sidebar')).toBeNull();
   });
 
   it('BriefingEditBanner 展示修改页号并触发覆盖 / 另存 / 退出回调', () => {
@@ -251,6 +325,7 @@ describe('briefing store & W49 PPTX 导出引擎', () => {
     );
     const banner = screen.getByTestId('briefing-edit-banner');
     expect(banner.textContent).toContain('第 2 页');
+    expect(banner.textContent).toContain('保存更新回报告');
     fireEvent.click(within(banner).getByTestId('briefing-edit-save'));
     fireEvent.click(within(banner).getByTestId('briefing-edit-save-as'));
     fireEvent.click(within(banner).getByTestId('briefing-edit-cancel'));
