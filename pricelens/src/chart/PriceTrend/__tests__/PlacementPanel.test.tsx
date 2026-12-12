@@ -157,11 +157,17 @@ describe('PlacementPanel', () => {
     expect(screen.queryByTestId('placement-ref-line')).toBeNull();
   });
 
-  it('每张摆位卡不再重复渲染「价格 USD」层标题（统一由共享轴列渲染一次）', () => {
+  it('每张摆位卡不再重复渲染「价格 USD」层标题，且卡内不含横向刻度网格线', () => {
     renderPanel();
     const root = screen.getByTestId('placement-panel');
     expect(root.textContent).not.toContain('价格USD');
     expect(root.textContent).not.toContain('价格 USD');
+    // 2026-12-12 拍板：摆位卡内不画横向刻度线（左侧共享轴列仍保留数字刻度）
+    const svgLines = [...root.querySelectorAll('svg line')];
+    const horizontalGridLines = svgLines.filter(
+      (ln) => ln.getAttribute('x1') === '0' && ln.getAttribute('x2') === '100%' && ln.getAttribute('data-testid') !== 'placement-hover-ray',
+    );
+    expect(horizontalGridLines).toHaveLength(0);
   });
 
   it('aria-label 按价格降序列出「品牌：型号 配置 价格」（省略无数据项）', () => {

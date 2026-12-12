@@ -43,6 +43,8 @@ import {
 } from './adminUi';
 import CandidateModal from './CandidateModal';
 import PriceAdjudicationView from './PriceAdjudicationView';
+import ProductAdjudicationPanel from './ProductAdjudicationPanel';
+import SpecGovernancePanel from './SpecGovernancePanel';
 import { productOptionsFor } from './productOptions';
 import OtherTablesIO, { ImportPanel } from './ImportExportPage';
 import { CanonicalModelSelect, canonicalCountryOptions } from './CanonicalFieldControls';
@@ -1212,6 +1214,15 @@ export default function PriceDetailPage({
   const [lastCommitBackupId, setLastCommitBackupId] = useState<string | null>(null);
   const [adjStats, setAdjStats] = useState<AdjudicationStats | null>(null);
   const [adjFilters, setAdjFilters] = useState<PriceFilters>({});
+  const [judgeSubView, setJudgeSubView] = useState<'product' | 'week' | 'spec'>(() => {
+    try {
+      const sub = new URLSearchParams(window.location.search).get('sub');
+      if (sub === 'week' || sub === 'spec' || sub === 'product') return sub;
+    } catch {
+      /* 测试环境忽略 */
+    }
+    return 'product';
+  });
   const flushAdjSearchRef = useRef<(() => PriceFilters) | null>(null);
   const [adjReloadToken, setAdjReloadToken] = useState(0);
   const [page, setPage] = useState(1);
@@ -2622,26 +2633,87 @@ export default function PriceDetailPage({
                 </Space>
               </div>
             )}
-            <PriceAdjudicationView
-              canEdit={canEdit}
-              filters={adjFilters}
-              onFiltersChange={(patch) => setAdjFilters((prev) => ({ ...prev, ...patch }))}
-              flushSearchRef={flushAdjSearchRef}
-              onOpenRecrawl={(r) => setRecrawlRow(r)}
-              onOpenIgnore={(iss) => {
-                setIgnoreNote(iss.detail);
-                setIgnoring(iss);
+            {/* 清洗子视角切换：按产品整品清洗（默认） / 按周逐条裁决 / 规格碎片体检 */}
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: space.sm,
+                padding: `${space.xs + 2}px ${space.lg}px`,
+                background: color.canvas,
+                borderBottom: `1px solid ${color.hairline}`,
               }}
-              onOpenGapList={() => setGapListOpen(true)}
-              onOpenThresholds={openThresholdModal}
-              onOpenCandidateModal={(r) => setVersionBase(r)}
-              onDeleteCandidate={deleteSingleCandidate}
-              onDeleteWeek={(r) => void deleteWeek(r)}
-              onStatsReady={handleStatsReady}
-              onMutated={() => void afterMutation()}
-              onSwitchToTable={() => switchViewMode('table')}
-              reloadToken={adjReloadToken}
-            />
+            >
+              <Segmented
+                size="small"
+                aria-label="清洗视角"
+                data-testid="raw-clean-subview-switch"
+                value={judgeSubView}
+                onChange={(v) => setJudgeSubView(v as 'product' | 'week' | 'spec')}
+                options={[
+                  { label: '按产品整品清洗', value: 'product' },
+                  { label: '按周逐条裁决', value: 'week' },
+                  { label: '规格碎片体检', value: 'spec' },
+                ]}
+              />
+              <span style={{ fontSize: adminFont.note, color: color.mute }}>
+                {judgeSubView === 'product'
+                  ? '以「国家 × 产品」为主视角一屏查看全周多轨候选，整品锁定轨道或微调后一次性提交'
+                  : judgeSubView === 'week'
+                    ? '按单周逐组精细裁决、批量改价、忽略异常或生成补采任务'
+                    : '零表结构改动扫描 6 维规格碎片（时间接力 / 空规格混存 / 残缺子集），支持一键无损归并'}
+              </span>
+            </div>
+
+            {judgeSubView === 'product' ? (
+              <ProductAdjudicationPanel
+                canEdit={canEdit}
+                filters={adjFilters}
+                onFiltersChange={(patch) => setAdjFilters((prev) => ({ ...prev, ...patch }))}
+                countries={countries}
+                reloadToken={adjReloadToken}
+                onStatsReady={handleStatsReady}
+                onMutated={() => void afterMutation()}
+                onSwitchToWeekView={(patch) => {
+                  if (patch) setAdjFilters((prev) => ({ ...prev, ...patch }));
+                  setJudgeSubView('week');
+                }}
+                onOpenSpecGovernance={() => setJudgeSubView('spec')}
+                flushSearchRef={flushAdjSearchRef}
+              />
+            ) : judgeSubView === 'spec' ? (
+              <SpecGovernancePanel
+                defaultCc={adjFilters.国家编码}
+                defaultIndustry={adjFilters.产业}
+                countries={countries}
+                canEdit={canEdit}
+                reloadToken={adjReloadToken}
+                onMutated={() => void afterMutation()}
+              />
+            ) : (
+              <PriceAdjudicationView
+                canEdit={canEdit}
+                filters={adjFilters}
+                onFiltersChange={(patch) => setAdjFilters((prev) => ({ ...prev, ...patch }))}
+                flushSearchRef={flushAdjSearchRef}
+                onOpenRecrawl={(r) => setRecrawlRow(r)}
+                onOpenIgnore={(iss) => {
+                  setIgnoreNote(iss.detail);
+                  setIgnoring(iss);
+                }}
+                onOpenGapList={() => setGapListOpen(true)}
+                onOpenThresholds={openThresholdModal}
+                onOpenCandidateModal={(r) => setVersionBase(r)}
+                onDeleteCandidate={deleteSingleCandidate}
+                onDeleteWeek={(r) => void deleteWeek(r)}
+                onStatsReady={handleStatsReady}
+                onMutated={() => void afterMutation()}
+                onSwitchToTable={() => switchViewMode('table')}
+                reloadToken={adjReloadToken}
+              />
+            )}
           </div>
         ) : (
           <div className="lpl-admin-body-flat">

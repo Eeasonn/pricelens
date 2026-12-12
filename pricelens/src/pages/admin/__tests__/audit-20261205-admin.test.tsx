@@ -291,7 +291,7 @@ afterEach(() => {
 
 describe('AUD-D1 / D2 / D3: PriceAdjudicationView 前缀去重、可见弹窗快捷键守卫与队列窗口保持', () => {
   it('穿戴队列项与右详情只展示单一品牌前缀；隐藏态 .ant-modal-wrap 不锁死 J/K，可见 Modal 拦截', async () => {
-    window.history.replaceState(null, '', '/?p=config&s=price&view=judge');
+    window.history.replaceState(null, '', '/?p=config&s=price&view=judge&sub=week');
     setupQueue(2);
     render(
       <AntdApp>
@@ -323,7 +323,7 @@ describe('AUD-D1 / D2 / D3: PriceAdjudicationView 前缀去重、可见弹窗快
   });
 
   it('只读角色隐藏 A 采信快捷键提示', async () => {
-    window.history.replaceState(null, '', '/?p=config&s=price&view=judge');
+    window.history.replaceState(null, '', '/?p=config&s=price&view=judge&sub=week');
     setupQueue(1);
     render(
       <AntdApp>
@@ -337,7 +337,7 @@ describe('AUD-D1 / D2 / D3: PriceAdjudicationView 前缀去重、可见弹窗快
   });
 
   it('加载更多超过 60 条后执行采信刷新，重拉队列保持 >= 已加载条数', async () => {
-    window.history.replaceState(null, '', '/?p=config&s=price&view=judge');
+    window.history.replaceState(null, '', '/?p=config&s=price&view=judge&sub=week');
     setupQueue(65);
     render(
       <AntdApp>

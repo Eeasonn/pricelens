@@ -622,11 +622,41 @@ export interface EntityCheckNewWeek {
   rowCount: number;
 }
 
+export interface EntityCheckFullSpecOption {
+  spec: string[];
+  label: string;
+}
+
+export interface EntityCheckNewFullSpec {
+  industry: string;
+  brand: string;
+  model: string;
+  fullSpec: string[];
+  specLabel: string;
+  suspectedReason: string;
+  isSuspectedDrift: boolean;
+  existingFullSpecs: EntityCheckFullSpecOption[];
+  rowCount: number;
+  sampleLines: number[];
+}
+
+export interface EntityCheckMissingActiveSpec {
+  cc: string;
+  industry: string;
+  brand: string;
+  model: string;
+  hasDriftReplacement: boolean;
+  missingSpecs: EntityCheckFullSpecOption[];
+  incomingSpecs: EntityCheckFullSpecOption[];
+}
+
 export interface EntityCheckResult {
   newCountries: EntityCheckCountry[];
   similarProducts: EntityCheckSimilarProduct[];
   newProducts: EntityCheckNewProduct[];
   newConfigs?: EntityCheckNewConfig[];
+  newFullSpecs?: EntityCheckNewFullSpec[];
+  missingActiveSpecs?: EntityCheckMissingActiveSpec[];
   newPlatforms: EntityCheckNewPlatform[];
   newWeeks?: EntityCheckNewWeek[];
   summary: {
@@ -635,6 +665,8 @@ export interface EntityCheckResult {
     newProductCount: number;
     similarProductCount: number;
     newConfigCount?: number;
+    newFullSpecCount?: number;
+    missingActiveSpecCount?: number;
     newPlatformCount: number;
     newWeekCount?: number;
   };
@@ -1028,6 +1060,266 @@ export async function batchAdoptCandidates(
 ): Promise<BatchAdoptResult> {
   requireServer();
   return call<BatchAdoptResult>('/api/price-adjudication/batch-adopt', json({ groupIds, strategy }, ifMatchHeader()), SLOW_TIMEOUT_MS);
+}
+
+// ---------------- 国家 × 产品主视角整品清洗（2026-12-13） ----------------
+
+export type AdjudicationProductQueueKind = 'all' | 'outlier' | 'mom' | 'spread';
+
+export interface AdjudicationProductItem {
+  seriesId: string;
+  cc: string;
+  countryName: string;
+  industry: string;
+  brand: string;
+  model: string;
+  displayName: string;
+  config: string;
+  platform: string;
+  currency: string;
+  pendingWeekCount: number;
+  totalWeekCount: number;
+  adoptedWeekCount: number;
+  outlierWeeks: number;
+  momWeeks: number;
+  spreadWeeks: number;
+  colorDivergent: boolean;
+  maxSpreadPct: number;
+  latestWeek: string;
+  groupIds: string[];
+  tracks: { label: string; count: number }[];
+}
+
+export interface AdjudicationProductsResult {
+  stats: AdjudicationStats;
+  counts: {
+    all: number;
+    outlier: number;
+    mom: number;
+    spread: number;
+    totalPendingWeeks: number;
+  };
+  queue: AdjudicationProductQueueKind;
+  total: number;
+  items: AdjudicationProductItem[];
+  tablesVersion?: string | null;
+}
+
+export interface AdjudicationProductWeek {
+  week: string;
+  groupId: string;
+  hasConflict: boolean;
+  hasSpread: boolean;
+  candidateCount: number;
+  anomalyKinds: CleanKind[];
+  anomalyLabels: string[];
+  pickedRowId: string;
+  pickedPrice: number | null;
+  hasAdopted: boolean;
+  adoptedRowId: string;
+  smoothRowId: string;
+  baselinePrice: number | null;
+}
+
+export interface AdjudicationProductTrackCell {
+  rowId: string;
+  groupId: string;
+  price: number;
+  rrp: number | null;
+  color: string;
+  store: string;
+  collectedDate: string;
+  isPicked: boolean;
+  isAdopted: boolean;
+  isDirty: boolean;
+  isBundle: boolean;
+  note: string;
+  url: string;
+  screenshot: string;
+}
+
+export interface AdjudicationProductTrack {
+  trackKey: string;
+  label: string;
+  color: string;
+  store: string;
+  weekCount: number;
+  avgPrice: number | null;
+  cells: Record<string, AdjudicationProductTrackCell>;
+  lockPicks: Record<string, string>;
+}
+
+export interface AdjudicationProductDetailResult {
+  seriesId: string;
+  cc: string;
+  countryName: string;
+  industry: string;
+  brand: string;
+  model: string;
+  displayName: string;
+  config: string;
+  platform: string;
+  currency: string;
+  weeks: AdjudicationProductWeek[];
+  tracks: AdjudicationProductTrack[];
+  smoothPicks: Record<string, string>;
+  tablesVersion?: string | null;
+}
+
+export interface AdjudicationPickPair {
+  groupId: string;
+  rowId: string;
+}
+
+export async function fetchAdjudicationProducts(params: {
+  queue?: AdjudicationProductQueueKind;
+  cc?: string;
+  industry?: string;
+  brand?: string;
+  model?: string;
+  platform?: string;
+  q?: string;
+  offset?: number;
+  limit?: number;
+} = {}): Promise<AdjudicationProductsResult> {
+  if (!isServiceMode()) {
+    return {
+      stats: { totalRows: 0, totalGroups: 0, multiGroups: 0, spreadGroups: 0, samePriceGroups: 0, adoptedGroups: 0, gapIssues: 0 },
+      counts: { all: 0, outlier: 0, mom: 0, spread: 0, totalPendingWeeks: 0 },
+      queue: params.queue ?? 'all',
+      total: 0,
+      items: [],
+    };
+  }
+  const qs = new URLSearchParams();
+  if (params.queue) qs.set('queue', params.queue);
+  if (params.cc) qs.set('cc', params.cc);
+  if (params.industry) qs.set('industry', params.industry);
+  if (params.brand) qs.set('brand', params.brand);
+  if (params.model) qs.set('model', params.model);
+  if (params.platform) qs.set('platform', params.platform);
+  if (params.q) qs.set('q', params.q);
+  if (params.offset) qs.set('offset', String(params.offset));
+  if (params.limit) qs.set('limit', String(params.limit));
+  return call<AdjudicationProductsResult>(`/api/price-adjudication/products?${qs.toString()}`);
+}
+
+export async function fetchAdjudicationProductDetail(seriesId: string): Promise<AdjudicationProductDetailResult> {
+  requireServer();
+  return call<AdjudicationProductDetailResult>(`/api/price-adjudication/products/${enc(seriesId)}`);
+}
+
+export async function adoptProductPicks(picks: AdjudicationPickPair[]): Promise<BatchAdoptResult> {
+  requireServer();
+  return call<BatchAdoptResult>('/api/price-adjudication/batch-adopt', json({ picks }, ifMatchHeader()), SLOW_TIMEOUT_MS);
+}
+
+// ---------------- 6 维规格碎片体检与无损治理（零表结构改动） ----------------
+
+export type SpecFragmentIssueKind = 'time_relay' | 'empty_mixed' | 'partial_subset';
+
+export interface SpecFragmentSpecEntry {
+  spec: string[];
+  label: string;
+  isEmpty: boolean;
+  rowCount: number;
+  weekStart: string;
+  weekEnd: string;
+  weekCount: number;
+  countries: string[];
+  sampleColors: string[];
+  avgPriceUsd: number | null;
+}
+
+export interface SpecFragmentRecommendation {
+  action: 'strip_dim' | 'merge_pairs';
+  dim?: string;
+  pairs?: { fromSpec: string[]; fromLabel: string; toSpec: string[]; toLabel: string }[];
+  label: string;
+  targetCount?: number;
+}
+
+export interface SpecFragmentModelItem {
+  modelKey: string;
+  industry: string;
+  brand: string;
+  model: string;
+  specCount: number;
+  totalRows: number;
+  countries: string[];
+  weekRange: [string, string];
+  issueKinds: SpecFragmentIssueKind[];
+  severity: number;
+  confirmed: boolean;
+  specs: SpecFragmentSpecEntry[];
+  recommendations: SpecFragmentRecommendation[];
+}
+
+export interface SpecFragmentsScanResult {
+  totalModelsScanned: number;
+  flaggedCount: number;
+  summary: {
+    timeRelayCount: number;
+    emptyMixedCount: number;
+    partialSubsetCount: number;
+  };
+  rulesCount: number;
+  confirmedCount: number;
+  items: SpecFragmentModelItem[];
+  tablesVersion?: string | null;
+}
+
+export interface SpecGovernanceApplyPayload {
+  action: 'merge_spec' | 'merge_pairs' | 'strip_dim' | 'collapse_all' | 'confirm_independent';
+  industry: string;
+  brand: string;
+  model: string;
+  cc?: string;
+  dim?: string;
+  fromSpec?: string[];
+  toSpec?: string[];
+  pairs?: { fromSpec: string[]; toSpec: string[] }[];
+}
+
+export interface SpecGovernanceApplyResult {
+  ok: boolean;
+  action: string;
+  updatedRows: number;
+  backupId?: string | null;
+  packError?: string | null;
+  tablesVersion?: string | null;
+  message: string;
+}
+
+export async function fetchSpecFragmentsScan(params: {
+  cc?: string;
+  industry?: string;
+  brand?: string;
+  q?: string;
+  includeConfirmed?: boolean;
+} = {}): Promise<SpecFragmentsScanResult> {
+  if (!isServiceMode()) {
+    return {
+      totalModelsScanned: 0,
+      flaggedCount: 0,
+      summary: { timeRelayCount: 0, emptyMixedCount: 0, partialSubsetCount: 0 },
+      rulesCount: 0,
+      confirmedCount: 0,
+      items: [],
+    };
+  }
+  const qs = new URLSearchParams();
+  if (params.cc) qs.set('cc', params.cc);
+  if (params.industry) qs.set('industry', params.industry);
+  if (params.brand) qs.set('brand', params.brand);
+  if (params.q) qs.set('q', params.q);
+  if (params.includeConfirmed) qs.set('includeConfirmed', '1');
+  return call<SpecFragmentsScanResult>(`/api/spec-governance/scan?${qs.toString()}`);
+}
+
+export async function applySpecGovernance(payload: SpecGovernanceApplyPayload): Promise<SpecGovernanceApplyResult> {
+  requireServer();
+  return call<SpecGovernanceApplyResult>('/api/spec-governance/apply', json(payload, ifMatchHeader()), SLOW_TIMEOUT_MS);
 }
 
 // ---------------- 账号与权限（admin 专属） ----------------

@@ -198,7 +198,7 @@ const makeRow = (id: string, over: Partial<TableRow> = {}): TableRow => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  window.history.replaceState(null, '', '/?p=config&s=price&view=judge');
+  window.history.replaceState(null, '', '/?p=config&s=price&view=judge&sub=week');
   h.gapIssues = [];
   h.priceRows = [];
   h.tasks = [];

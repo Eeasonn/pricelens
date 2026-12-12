@@ -281,17 +281,6 @@ export default function PlacementPanel(props: {
               <line x1={0} x2="100%" y1={tb.top} y2={tb.top} stroke={color.hairline} strokeDasharray="2 3" strokeWidth={1} />
             </g>
           ))}
-          {props.tickYs?.map((ty, idx) => (
-            <line
-              key={`tick-grid-${idx}`}
-              x1={0}
-              x2="100%"
-              y1={ty}
-              y2={ty}
-              stroke="#f4f4f6"
-              strokeWidth={1}
-            />
-          ))}
           {items.length > 0 && (
             <line
               data-testid="placement-ruler-track"

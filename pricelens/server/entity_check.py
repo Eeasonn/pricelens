@@ -614,10 +614,47 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
 
     is_price_table = table in ('价格主表', DASHBOARD_PRICE_TABLE)
 
+    # 2026-12-13 6 维全规格基线（不改产品树表头）：结合现有底表在售的 配置1..4 + 网络制式 + 材质
+    FULL_SPEC_COLS = ('配置1', '配置2', '配置3', '配置4', '网络制式', '材质')
+    known_full_specs = {}
+    recent_weeks_by_cc_model = {}
+    recent_specs_by_cc_model = {}
+    if is_price_table:
+        def _wk_int(w):
+            m = re.match(r'^(\d{4})W?(\d{2})$', str(w or '').strip(), re.I)
+            return int(m.group(1)) * 100 + int(m.group(2)) if m else 0
+
+        wk_spec_map = {}
+        for src_t in ('价格主表', DASHBOARD_PRICE_TABLE):
+            for r in (store_tables.get(src_t) or ()):
+                r_ind = (r.get('产业') or '').strip()
+                r_brand = (r.get('品牌') or '').strip()
+                r_model = (r.get('型号') or '').strip()
+                if not r_ind or not r_brand or not r_model:
+                    continue
+                fsp = tuple((r.get(c) or '').strip() for c in FULL_SPEC_COLS)
+                known_full_specs.setdefault((r_ind, r_brand, r_model), set()).add(fsp)
+                r_cc = (r.get('国家编码') or '').strip().upper()
+                r_wk = _wk_int(r.get('周'))
+                if r_cc and r_wk > 0:
+                    cmk = (r_cc, r_ind, r_brand, r_model)
+                    wk_spec_map.setdefault(cmk, {}).setdefault(r_wk, set()).add(fsp)
+        for cmk, wm in wk_spec_map.items():
+            sorted_ws = sorted(wm.keys())
+            recent_ws = sorted_ws[-4:]
+            recent_weeks_by_cc_model[cmk] = sorted_ws[-1]
+            agg_sp = set()
+            for rw in recent_ws:
+                agg_sp.update(wm[rw])
+            recent_specs_by_cc_model[cmk] = agg_sp
+
     new_countries = {}
     similar_products = {}
     new_products = {}
     new_configs = {}
+    new_full_specs = {}
+    incoming_specs_by_cc_model = {}
+    incoming_max_wk_by_cc_model = {}
     new_platforms = {}
     new_weeks = {}
 
@@ -703,6 +740,56 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
                             c_entry['rowCount'] += 1
                             if line is not None and len(c_entry['sampleLines']) < 5:
                                 c_entry['sampleLines'].append(line)
+                        # 2b. 6 维全规格核对（配置1..4 + 网络制式 + 材质，捕捉穿戴/平板口径新增或漂移）
+                        full_tuple = tuple((row.get(c) or '').strip() for c in FULL_SPEC_COLS)
+                        cc_up = (resolved_cc or (row.get('国家编码') or '')).strip().upper()
+                        if cc_up:
+                            cmk = (cc_up, ind, brand, model)
+                            incoming_specs_by_cc_model.setdefault(cmk, set()).add(full_tuple)
+                            mw = re.match(r'^(\d{4})W?(\d{2})$', str(row.get('周') or '').strip(), re.I)
+                            if mw:
+                                wn = int(mw.group(1)) * 100 + int(mw.group(2))
+                                if wn > incoming_max_wk_by_cc_model.get(cmk, 0):
+                                    incoming_max_wk_by_cc_model[cmk] = wn
+                        known_full = known_full_specs.get((ind, brand, model))
+                        if known_full and full_tuple not in known_full:
+                            fk = (ind, brand, model, full_tuple)
+                            if fk not in new_full_specs:
+                                filled = [i for i, v in enumerate(full_tuple) if v]
+                                has_non_empty_known = any(any(x for x in ks) for ks in known_full)
+                                is_subset = bool(filled) and any(
+                                    len([i for i, v in enumerate(ks) if v]) > len(filled)
+                                    and all(ks[i] == full_tuple[i] for i in filled)
+                                    for ks in known_full
+                                )
+                                same_base4 = any(ks[:4] == full_tuple[:4] for ks in known_full)
+                                if not filled and has_non_empty_known:
+                                    reason = '空规格漂移（历史数据均有具体规格，易生成前台「默认」碎片）'
+                                elif is_subset:
+                                    reason = '残缺子集（漏填部分规格维度）'
+                                elif same_base4:
+                                    reason = '网络制式 / 材质口径新增或变化'
+                                else:
+                                    reason = '新增 6 维规格组合'
+                                new_full_specs[fk] = {
+                                    'industry': ind,
+                                    'brand': brand,
+                                    'model': model,
+                                    'fullSpec': list(full_tuple),
+                                    'specLabel': _cfg_label(full_tuple),
+                                    'suspectedReason': reason,
+                                    'isSuspectedDrift': (not filled and has_non_empty_known) or is_subset or same_base4,
+                                    'existingFullSpecs': sorted(
+                                        [{'spec': list(ks), 'label': _cfg_label(ks)} for ks in known_full],
+                                        key=lambda x: x['label'],
+                                    ),
+                                    'rowCount': 0,
+                                    'sampleLines': [],
+                                }
+                            f_entry = new_full_specs[fk]
+                            f_entry['rowCount'] += 1
+                            if line is not None and len(f_entry['sampleLines']) < 5:
+                                f_entry['sampleLines'].append(line)
                     continue
                 cands = _match_similar_product(ind, brand, model, prod_cands)
                 gk = (ind, brand, model)
@@ -765,14 +852,45 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
     sp_list = sorted(similar_products.values(), key=lambda x: (-x['rowCount'], x['brand'], x['rawModel']))
     np_list = sorted(new_products.values(), key=lambda x: (-x['rowCount'], x['brand'], x['model']))
     ncfg_list = sorted(new_configs.values(), key=lambda x: (-x['rowCount'], x['brand'], x['model'], x['cfgLabel']))
+    nfsp_list = sorted(new_full_specs.values(), key=lambda x: (0 if x['isSuspectedDrift'] else 1, -x['rowCount'], x['brand'], x['model'], x['specLabel']))
     npf_list = sorted(new_platforms.values(), key=lambda x: (-x['rowCount'], x['country'], x['platform']))
     nw_list = sorted(new_weeks.values(), key=lambda x: x['week'])
+
+    # 5. 识别本批增量中「在售旧规格消失」（尤其同时出现新规格时，高概率为口径替换漂移）
+    missing_active_specs = []
+    if is_price_table and incoming_specs_by_cc_model:
+        new_full_models = {(x['industry'], x['brand'], x['model']) for x in nfsp_list}
+        for cmk, inc_specs in incoming_specs_by_cc_model.items():
+            recent_sp = recent_specs_by_cc_model.get(cmk)
+            if not recent_sp:
+                continue
+            dropped = sorted(recent_sp - inc_specs, key=_cfg_label)
+            if not dropped:
+                continue
+            cc_k, ind_k, brand_k, model_k = cmk
+            has_replacement = (ind_k, brand_k, model_k) in new_full_models
+            inc_wk = incoming_max_wk_by_cc_model.get(cmk, 0)
+            prev_wk = recent_weeks_by_cc_model.get(cmk, 0)
+            # 仅在「同时冒出新规格」或「导入周 >= 现有最新周且该型号在售规格缺失」时提示，避免单条补录误报
+            if has_replacement or (inc_wk >= prev_wk and len(inc_specs) >= 1 and len(recent_sp) >= 2):
+                missing_active_specs.append({
+                    'cc': cc_k,
+                    'industry': ind_k,
+                    'brand': brand_k,
+                    'model': model_k,
+                    'hasDriftReplacement': has_replacement,
+                    'missingSpecs': [{'spec': list(sp), 'label': _cfg_label(sp)} for sp in dropped],
+                    'incomingSpecs': [{'spec': list(sp), 'label': _cfg_label(sp)} for sp in sorted(inc_specs, key=_cfg_label)],
+                })
+        missing_active_specs.sort(key=lambda x: (0 if x['hasDriftReplacement'] else 1, x['cc'], x['brand'], x['model']))
 
     return {
         'newCountries': nc_list,
         'similarProducts': sp_list,
         'newProducts': np_list,
         'newConfigs': ncfg_list,
+        'newFullSpecs': nfsp_list,
+        'missingActiveSpecs': missing_active_specs,
         'newPlatforms': npf_list,
         'newWeeks': nw_list,
         'summary': {
@@ -781,6 +899,8 @@ def build_entity_check(table, rows_with_line, store_tables, confirmed_new_models
             'newProductCount': len(np_list),
             'similarProductCount': len(sp_list),
             'newConfigCount': len(ncfg_list),
+            'newFullSpecCount': len(nfsp_list),
+            'missingActiveSpecCount': len(missing_active_specs),
             'newPlatformCount': len(npf_list),
             'newWeekCount': len(nw_list),
         },

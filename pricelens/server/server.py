@@ -433,6 +433,7 @@ TABLE_PATH_RE = re.compile(r"^/api/tables/([^/]+)(?:/(rows|export|import|clear))
 BACKUP_RE = re.compile(r"^/api/backups/([^/]+)/restore$")
 CLEAN_RE = re.compile(r"^/api/clean-check/([0-9a-f]+)/resolve$")
 ADJ_DETAIL_RE = re.compile(r"^/api/price-adjudication/([0-9a-f]+)$")
+ADJ_PRODUCT_DETAIL_RE = re.compile(r"^/api/price-adjudication/products/([0-9a-f]+)$")
 USER_PATH_RE = re.compile(r"^/api/users/([^/]+)(?:/(delete))?$")
 IMPORT_BATCH_DISMISS_RE = re.compile(r"^/api/import-review-batches/([^/]+)/dismiss$")
 
@@ -459,9 +460,12 @@ _DATA_MAINT_EXACT_PATHS = frozenset((
     "/api/clean-check/batch-ignore",
     "/api/clean-check/log",
     "/api/price-adjudication",
+    "/api/price-adjudication/products",
     "/api/price-adjudication/smooth-preview",
     "/api/price-adjudication/batch-switch-normal",
     "/api/price-adjudication/batch-adopt",
+    "/api/spec-governance/scan",
+    "/api/spec-governance/apply",
     "/api/price/detect-format",
     "/api/price/raw-commit-status",
     "/api/price/commit-raw",
@@ -471,7 +475,7 @@ _DATA_MAINT_EXACT_PATHS = frozenset((
     "/api/publish/dashboard",
     "/api/publish/export-bundle",
 ))
-_DATA_MAINT_PATTERNS = (TABLE_PATH_RE, CLEAN_RE, ADJ_DETAIL_RE, IMPORT_BATCH_DISMISS_RE)
+_DATA_MAINT_PATTERNS = (TABLE_PATH_RE, CLEAN_RE, ADJ_DETAIL_RE, ADJ_PRODUCT_DETAIL_RE, IMPORT_BATCH_DISMISS_RE)
 
 
 def _is_admin_only_path(path):
@@ -1185,6 +1189,58 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(res, headers=_etag_headers(res.get("tablesVersion")))
             except ValueError as e:
                 return self._send_json({"error": str(e)}, 400)
+        if path == "/api/price-adjudication/products" and method == "GET":
+            offset = max(0, int(qs.get("offset") or 0))
+            limit = min(max(1, int(qs.get("limit") or 100)), 500)
+            try:
+                res = store.adjudication_products(
+                    queue=qs.get("queue") or "all",
+                    cc=qs.get("cc") or "",
+                    industry=qs.get("industry") or "",
+                    brand=qs.get("brand") or "",
+                    model=qs.get("model") or "",
+                    platform=qs.get("platform") or "",
+                    q=qs.get("q") or "",
+                    offset=offset,
+                    limit=limit,
+                )
+                return self._send_json(res, headers=_etag_headers(res.get("tablesVersion")))
+            except ValueError as e:
+                return self._send_json({"error": str(e)}, 400)
+        m_adj_prod = ADJ_PRODUCT_DETAIL_RE.match(path)
+        if m_adj_prod and method == "GET":
+            try:
+                res = store.adjudication_product_detail(m_adj_prod.group(1))
+                return self._send_json(res, headers=_etag_headers(res.get("tablesVersion")))
+            except KeyError:
+                return self._send_json({"error": "找不到这个产品系列（可能已清洗完毕或被修改）"}, 404)
+        if path == "/api/spec-governance/scan" and method == "GET":
+            res = store.spec_fragments_scan(
+                cc=qs.get("cc") or "",
+                industry=qs.get("industry") or "",
+                brand=qs.get("brand") or "",
+                q=qs.get("q") or "",
+                include_confirmed=qs.get("includeConfirmed") in ("1", "true"),
+            )
+            return self._send_json(res, headers=_etag_headers(res.get("tablesVersion")))
+        if path == "/api/spec-governance/apply" and method == "POST":
+            body = self._json_body()
+            return self._write(
+                lambda: store.spec_governance_apply(
+                    body,
+                    operator=op,
+                    expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                ),
+                reject_status=409,
+                on_ok=lambda out: self._record_event(
+                    "write",
+                    user=op,
+                    role=role,
+                    page="config",
+                    section="price",
+                    detail=out.get("message") or f"规格治理({body.get('action')})",
+                ),
+            )
         if path == "/api/price-adjudication/smooth-preview" and method == "GET":
             limit = min(max(1, int(qs.get("limit") or 120)), 500)
             res = store.adjudication_smooth_preview(
@@ -1220,6 +1276,24 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path == "/api/price-adjudication/batch-adopt" and method == "POST":
             body = self._json_body()
+            picks = body.get("picks")
+            if isinstance(picks, list):
+                return self._write(
+                    lambda: store.adjudication_adopt_picks(
+                        picks,
+                        operator=op,
+                        expected_version=_if_match_version(self.headers) or body.get("expectedVersion"),
+                    ),
+                    reject_status=409,
+                    on_ok=lambda out: self._record_event(
+                        "write",
+                        user=op,
+                        role=role,
+                        page="config",
+                        section="price",
+                        detail=f"整品采信 {out.get('adopted', 0)} 周",
+                    ),
+                )
             group_ids = body.get("groupIds")
             strategy = str(body.get("strategy") or "smooth_coherent").strip()
             if not isinstance(group_ids, list):

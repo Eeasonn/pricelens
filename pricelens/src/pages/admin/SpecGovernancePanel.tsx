@@ -1,0 +1,600 @@
+// ============================================================
+// 价格明细 · 6 维规格碎片体检与无损治理工作台（2026-12-12）：
+//  · 零表结构改动：扫描价格主表与看板价格表的 6 维规格
+//    (配置1..4, 网络制式, 材质)，识别 3 类碎片问题：
+//    1) 时间接力漂移（如沙特 Watch Ultra 3：W23-W30 蓝牙 → W31-W49 <空>）
+//    2) 空规格混存（<空> 与非空规格并存导致筛选器出现「标准版」混杂）
+//    3) 残缺子集（如 蓝牙 与 蓝牙/titanium 共存）
+//  · 支持一键执行推荐清理（剥离漂移维度 / 成对归并 / 合并单标准版）或确认合理独立保留，
+//    自动先备份后写入价格主表与看板价格表，规则持久化到 data/spec-governance.json。
+// ============================================================
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Alert, App, Button, Checkbox, Empty, Input, Popconfirm, Select, Space, Spin } from 'antd';
+import {
+  CheckOutlined,
+  MergeCellsOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
+import {
+  apiErrorText,
+  applySpecGovernance,
+  fetchSpecFragmentsScan,
+  refreshPack,
+  type SpecFragmentIssueKind,
+  type SpecFragmentModelItem,
+  type SpecGovernanceApplyPayload,
+} from '../../data/adminApi';
+import { fullModelName } from '../../components/BrandMark';
+import {
+  color,
+  font,
+  radius,
+  selectAccent,
+  selectSoft,
+  selectSoftInk,
+  space,
+} from '../../theme/tokens';
+import { ADMIN_INDUSTRIES } from './adminIndustries';
+import { StatusTag, adminFont, countryNameOf, formatInt, weekLabel } from './adminUi';
+
+const ISSUE_META: Record<SpecFragmentIssueKind, { label: string; tone: 'error' | 'warn' | 'dirty' }> = {
+  time_relay: { label: '时间接力漂移', tone: 'error' },
+  empty_mixed: { label: '空规格混存', tone: 'warn' },
+  partial_subset: { label: '残缺子集', tone: 'dirty' },
+};
+
+/** 将 2026W23 转为可比较的连续周序数 */
+function weekOrdinal(w: string): number {
+  const m = /^(\d{4})W(\d{2})$/.exec(w);
+  if (!m) return 0;
+  return Number(m[1]) * 53 + Number(m[2]);
+}
+
+function specBarPosition(start: string, end: string, range: [string, string]): { leftPct: number; widthPct: number } {
+  const r0 = weekOrdinal(range[0]);
+  const r1 = weekOrdinal(range[1]);
+  const span = Math.max(1, r1 - r0 + 1);
+  const s0 = Math.max(r0, weekOrdinal(start));
+  const s1 = Math.max(s0, weekOrdinal(end));
+  const leftPct = ((s0 - r0) / span) * 100;
+  const widthPct = Math.max(6, ((s1 - s0 + 1) / span) * 100);
+  return { leftPct: Math.min(94, leftPct), widthPct: Math.min(100 - leftPct, widthPct) };
+}
+
+function SpecModelCard({
+  item,
+  ccFilter,
+  canEdit,
+  busyKey,
+  onApply,
+}: {
+  item: SpecFragmentModelItem;
+  ccFilter?: string;
+  canEdit: boolean;
+  busyKey: string | null;
+  onApply: (key: string, payload: SpecGovernanceApplyPayload) => Promise<void>;
+}): ReactNode {
+  const [fromIdx, setFromIdx] = useState<number>(0);
+  const [toIdx, setToIdx] = useState<number>(item.specs.length > 1 ? 1 : 0);
+
+  const specOptions = item.specs.map((s, idx) => ({
+    value: idx,
+    label: s.isEmpty ? '<空>（标准版）' : s.label,
+  }));
+
+  const cardBusy = busyKey != null && busyKey.startsWith(item.modelKey);
+  const scopeNote = ccFilter ? `仅影响 ${countryNameOf(ccFilter)}` : `影响该型号全部 ${item.countries.length} 个国家`;
+
+  return (
+    <section
+      data-testid="spec-gov-card"
+      data-model-key={item.modelKey}
+      style={{
+        background: color.canvas,
+        border: `1px solid ${color.hairline}`,
+        borderRadius: radius.card,
+        overflow: 'hidden',
+      }}
+    >
+      {/* 卡片头部 */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: space.sm,
+          padding: `${space.md}px ${space.base}px`,
+          borderBottom: `1px solid ${color.hairline}`,
+          background: color.canvasSoft,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+          <span style={{ fontSize: adminFont.title, fontWeight: 600, color: color.ink }}>
+            {fullModelName(item.brand, item.model)}
+          </span>
+          <StatusTag tone="neutral">{item.industry}</StatusTag>
+          <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
+            {item.specCount} 套规格 · {formatInt(item.totalRows)} 行
+          </span>
+          {item.issueKinds.map((k) => (
+            <StatusTag key={k} tone={ISSUE_META[k].tone}>
+              {ISSUE_META[k].label}
+            </StatusTag>
+          ))}
+          {item.confirmed && <StatusTag tone="ok">已确认独立</StatusTag>}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, fontSize: adminFont.note, color: color.mute }}>
+          <span>涉及国家：</span>
+          <span style={{ color: color.body }}>
+            {item.countries.slice(0, 6).map(countryNameOf).join('、')}
+            {item.countries.length > 6 ? ` 等 ${item.countries.length} 国` : ''}
+          </span>
+        </div>
+      </div>
+
+      {/* 规格时间跨度对比表 */}
+      <div style={{ overflowX: 'auto' }}>
+        <table
+          style={{
+            width: '100%',
+            borderCollapse: 'collapse',
+            fontSize: adminFont.body,
+            fontFamily: font.family,
+            fontVariantNumeric: 'tabular-nums',
+          }}
+        >
+          <thead>
+            <tr style={{ borderBottom: `1px solid ${color.hairline}`, color: color.mute, fontSize: adminFont.note }}>
+              <th style={{ padding: '7px 14px', textAlign: 'left', fontWeight: 500, width: 220 }}>当前 6 维规格</th>
+              <th style={{ padding: '7px 10px', textAlign: 'right', fontWeight: 500, width: 72 }}>行数</th>
+              <th style={{ padding: '7px 14px', textAlign: 'left', fontWeight: 500, minWidth: 240 }}>
+                周次覆盖区间（{weekLabel(item.weekRange[0])} – {weekLabel(item.weekRange[1])}）
+              </th>
+              <th style={{ padding: '7px 10px', textAlign: 'left', fontWeight: 500, width: 160 }}>典型颜色</th>
+              <th style={{ padding: '7px 14px', textAlign: 'right', fontWeight: 500, width: 96 }}>均价 (USD)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {item.specs.map((s) => {
+              const bar = specBarPosition(s.weekStart, s.weekEnd, item.weekRange);
+              return (
+                <tr key={s.label} style={{ borderBottom: `1px solid ${color.hairline}` }}>
+                  <td style={{ padding: '8px 14px', color: color.ink, fontWeight: 500 }}>
+                    {s.isEmpty ? (
+                      <span style={{ color: color.warningInk }}>
+                        &lt;空&gt; <span style={{ fontSize: adminFont.note, color: color.mute }}>（前台「标准版」）</span>
+                      </span>
+                    ) : (
+                      s.label
+                    )}
+                  </td>
+                  <td className="tnum" style={{ padding: '8px 10px', textAlign: 'right', color: color.body }}>
+                    {formatInt(s.rowCount)}
+                  </td>
+                  <td style={{ padding: '8px 14px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
+                      <div
+                        style={{
+                          position: 'relative',
+                          flex: '1 1 130px',
+                          height: 10,
+                          borderRadius: radius.pill,
+                          background: color.canvasSoft2,
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <div
+                          style={{
+                            position: 'absolute',
+                            top: 0,
+                            bottom: 0,
+                            left: `${bar.leftPct.toFixed(1)}%`,
+                            width: `${bar.widthPct.toFixed(1)}%`,
+                            borderRadius: radius.pill,
+                            background: s.isEmpty ? color.warning : selectAccent,
+                          }}
+                        />
+                      </div>
+                      <span className="tnum" style={{ fontSize: adminFont.note, color: color.body, whiteSpace: 'nowrap' }}>
+                        {s.weekStart.slice(4)}–{s.weekEnd.slice(4)} ({s.weekCount}周)
+                      </span>
+                    </div>
+                  </td>
+                  <td style={{ padding: '8px 10px', fontSize: adminFont.note, color: color.mute }}>
+                    {s.sampleColors.length ? s.sampleColors.join(' / ') : '—'}
+                  </td>
+                  <td className="tnum" style={{ padding: '8px 14px', textAlign: 'right', color: color.ink, fontWeight: 500 }}>
+                    {s.avgPriceUsd != null ? `$${Math.round(s.avgPriceUsd).toLocaleString('en-US')}` : '—'}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* 底部无损治理操作区 */}
+      {canEdit && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: space.sm,
+            padding: `${space.sm}px ${space.base}px`,
+            background: color.canvasSoft,
+          }}
+        >
+          <Space size={space.xs} wrap>
+            {item.recommendations.map((rec, idx) => {
+              const actionKey = `${item.modelKey}:rec:${idx}`;
+              const payload: SpecGovernanceApplyPayload =
+                rec.action === 'strip_dim'
+                  ? {
+                      action: 'strip_dim',
+                      industry: item.industry,
+                      brand: item.brand,
+                      model: item.model,
+                      cc: ccFilter,
+                      dim: rec.dim,
+                    }
+                  : {
+                      action: 'merge_pairs',
+                      industry: item.industry,
+                      brand: item.brand,
+                      model: item.model,
+                      cc: ccFilter,
+                      pairs: (rec.pairs ?? []).map((p) => ({ fromSpec: p.fromSpec, toSpec: p.toSpec })),
+                    };
+              return (
+                <Popconfirm
+                  key={actionKey}
+                  title={`确认执行「${rec.label}」？`}
+                  description={`${scopeNote}；系统会先自动备份价格主表与看板价格表，并保存归并规则到 spec-governance.json。`}
+                  okText="确认执行"
+                  cancelText="取消"
+                  onConfirm={() => onApply(actionKey, payload)}
+                >
+                  <Button
+                    size="small"
+                    type={idx === 0 ? 'primary' : 'default'}
+                    icon={<MergeCellsOutlined />}
+                    data-testid={`spec-gov-rec-btn-${idx}`}
+                    loading={busyKey === actionKey}
+                    disabled={cardBusy && busyKey !== actionKey}
+                  >
+                    推荐：{rec.label}
+                  </Button>
+                </Popconfirm>
+              );
+            })}
+
+            {!item.confirmed && (
+              <Button
+                size="small"
+                icon={<CheckOutlined />}
+                data-testid="spec-gov-confirm-btn"
+                loading={busyKey === `${item.modelKey}:confirm`}
+                disabled={cardBusy && busyKey !== `${item.modelKey}:confirm`}
+                onClick={() =>
+                  void onApply(`${item.modelKey}:confirm`, {
+                    action: 'confirm_independent',
+                    industry: item.industry,
+                    brand: item.brand,
+                    model: item.model,
+                    cc: ccFilter,
+                  })
+                }
+              >
+                确认合理独立保留
+              </Button>
+            )}
+          </Space>
+
+          {/* 手动指定归并 + 合并为单标准版 */}
+          <Space size={6} wrap>
+            {item.specs.length >= 2 && (
+              <>
+                <span style={{ fontSize: adminFont.note, color: color.mute }}>手动归并</span>
+                <Select
+                  size="small"
+                  popupMatchSelectWidth={false}
+                  value={fromIdx}
+                  onChange={setFromIdx}
+                  options={specOptions}
+                  style={{ width: 132 }}
+                  aria-label="源规格"
+                />
+                <span style={{ fontSize: adminFont.note, color: color.mute }}>→</span>
+                <Select
+                  size="small"
+                  popupMatchSelectWidth={false}
+                  value={toIdx}
+                  onChange={setToIdx}
+                  options={specOptions}
+                  style={{ width: 132 }}
+                  aria-label="目标规格"
+                />
+                <Popconfirm
+                  title="确认归并规格？"
+                  description={`将「${specOptions[fromIdx]?.label ?? ''}」归并到「${specOptions[toIdx]?.label ?? ''}」（${scopeNote}，自动备份）。`}
+                  okText="归并"
+                  cancelText="取消"
+                  disabled={fromIdx === toIdx}
+                  onConfirm={() =>
+                    onApply(`${item.modelKey}:manual`, {
+                      action: 'merge_spec',
+                      industry: item.industry,
+                      brand: item.brand,
+                      model: item.model,
+                      cc: ccFilter,
+                      fromSpec: item.specs[fromIdx].spec,
+                      toSpec: item.specs[toIdx].spec,
+                    })
+                  }
+                >
+                  <Button size="small" disabled={fromIdx === toIdx || cardBusy} loading={busyKey === `${item.modelKey}:manual`}>
+                    归并
+                  </Button>
+                </Popconfirm>
+              </>
+            )}
+
+            <Popconfirm
+              title="将此型号全部规格合并为单标准版？"
+              description={`会清空该型号的 6 维规格字段（${scopeNote}），仅适合确认无需拆分配置的机型，操作前自动备份。`}
+              okText="合并为单标准版"
+              cancelText="取消"
+              onConfirm={() =>
+                onApply(`${item.modelKey}:collapse`, {
+                  action: 'collapse_all',
+                  industry: item.industry,
+                  brand: item.brand,
+                  model: item.model,
+                  cc: ccFilter,
+                })
+              }
+            >
+              <Button size="small" disabled={cardBusy} loading={busyKey === `${item.modelKey}:collapse`}>
+                合并单标准版
+              </Button>
+            </Popconfirm>
+          </Space>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export default function SpecGovernancePanel({
+  defaultCc,
+  defaultIndustry,
+  countries,
+  canEdit,
+  reloadToken,
+  onMutated,
+}: {
+  defaultCc?: string;
+  defaultIndustry?: string;
+  countries: { value: string; label: string }[];
+  canEdit: boolean;
+  reloadToken: number;
+  onMutated: () => void | Promise<void>;
+}): ReactNode {
+  const { message } = App.useApp();
+  const [cc, setCc] = useState<string | undefined>(defaultCc);
+  const [industry, setIndustry] = useState<string | undefined>(defaultIndustry);
+  const [qInput, setQInput] = useState('');
+  const [q, setQ] = useState('');
+  const [includeConfirmed, setIncludeConfirmed] = useState(false);
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [items, setItems] = useState<SpecFragmentModelItem[]>([]);
+  const [summary, setSummary] = useState({
+    totalModelsScanned: 0,
+    flaggedCount: 0,
+    timeRelayCount: 0,
+    emptyMixedCount: 0,
+    partialSubsetCount: 0,
+    rulesCount: 0,
+    confirmedCount: 0,
+  });
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setQ(qInput.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [qInput]);
+
+  const seqRef = useRef(0);
+  const load = useCallback(async () => {
+    const seq = ++seqRef.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchSpecFragmentsScan({
+        cc,
+        industry,
+        q: q || undefined,
+        includeConfirmed,
+      });
+      if (seq !== seqRef.current) return;
+      setItems(res.items);
+      setSummary({
+        totalModelsScanned: res.totalModelsScanned,
+        flaggedCount: res.flaggedCount,
+        timeRelayCount: res.summary.timeRelayCount,
+        emptyMixedCount: res.summary.emptyMixedCount,
+        partialSubsetCount: res.summary.partialSubsetCount,
+        rulesCount: res.rulesCount,
+        confirmedCount: res.confirmedCount,
+      });
+    } catch (e) {
+      if (seq !== seqRef.current) return;
+      setError(apiErrorText(e));
+      setItems([]);
+    } finally {
+      if (seq === seqRef.current) setLoading(false);
+    }
+  }, [cc, industry, q, includeConfirmed]);
+
+  useEffect(() => {
+    void load();
+    return () => {
+      seqRef.current += 1;
+    };
+  }, [load, reloadToken]);
+
+  const handleApply = async (key: string, payload: SpecGovernanceApplyPayload): Promise<void> => {
+    setBusyKey(key);
+    try {
+      const res = await applySpecGovernance(payload);
+      await refreshPack('published');
+      message.success(
+        `${res.message}${res.backupId ? `（备份 ${res.backupId}）` : ''}`,
+      );
+      await onMutated();
+      await load();
+    } catch (e) {
+      message.error(apiErrorText(e));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  return (
+    <div data-testid="spec-governance-panel" style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      {/* 筛选与摘要条 */}
+      <div className="lpl-admin-fbar" style={{ gap: space.sm, justifyContent: 'space-between' }}>
+        <Space size={space.xs} wrap>
+          <StatusTag tone="error">时间接力漂移 {formatInt(summary.timeRelayCount)}</StatusTag>
+          <StatusTag tone="warn">空规格混存 {formatInt(summary.emptyMixedCount)}</StatusTag>
+          <StatusTag tone="dirty">残缺子集 {formatInt(summary.partialSubsetCount)}</StatusTag>
+          <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
+            已扫描 {formatInt(summary.totalModelsScanned)} 款型号 · 已固化规则 {formatInt(summary.rulesCount)} 条（零表结构改动）
+          </span>
+        </Space>
+
+        <Space size={space.xs} wrap>
+          <Select
+            allowClear
+            size="small"
+            popupMatchSelectWidth={false}
+            placeholder="全部国家"
+            aria-label="国家"
+            value={cc}
+            onChange={setCc}
+            options={countries}
+            style={{ width: 100 }}
+            showSearch
+            optionFilterProp="label"
+          />
+          <Select
+            allowClear
+            size="small"
+            popupMatchSelectWidth={false}
+            placeholder="全部产业"
+            aria-label="产业"
+            value={industry}
+            onChange={setIndustry}
+            options={ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }))}
+            style={{ width: 92 }}
+          />
+          <Input
+            allowClear
+            size="small"
+            prefix={<SearchOutlined style={{ color: color.mute }} />}
+            placeholder="搜型号 / 品牌"
+            value={qInput}
+            onChange={(e) => setQInput(e.target.value)}
+            style={{ width: 150 }}
+          />
+          <Checkbox
+            checked={includeConfirmed}
+            onChange={(e) => setIncludeConfirmed(e.target.checked)}
+            style={{ fontSize: adminFont.body }}
+          >
+            含已确认 ({summary.confirmedCount})
+          </Checkbox>
+          <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
+            重新体检
+          </Button>
+        </Space>
+      </div>
+
+      {/* 说明提示 */}
+      <div
+        style={{
+          padding: `${space.xs + 2}px ${space.lg}px`,
+          background: selectSoft,
+          borderBottom: `1px solid ${color.hairline}`,
+          fontSize: adminFont.note,
+          color: selectSoftInk,
+        }}
+      >
+        检查所有型号的 6 维规格（配置1~4 + 网络制式 + 材质）：当历史周次字段填写不一致导致前台多出「标准版 / 蓝牙 / 材质」碎片或价格走势断链时，可在此一键无损归并（操作前自动备份，不改任何表结构）。
+      </div>
+
+      {error && (
+        <Alert
+          type="error"
+          showIcon
+          message={`规格碎片体检失败：${error}`}
+          action={<Button size="small" onClick={() => void load()}>重试</Button>}
+          style={{ margin: `${space.sm}px ${space.lg}px 0` }}
+        />
+      )}
+
+      {/* 卡片清单 */}
+      <div
+        data-testid="spec-gov-list"
+        style={{
+          padding: `${space.base}px ${space.lg}px ${space.xl}px`,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: space.md,
+          background: color.canvasSoft,
+          flex: 1,
+        }}
+      >
+        {loading ? (
+          <div style={{ padding: space.xxl, textAlign: 'center' }}><Spin size="small" /></div>
+        ) : items.length === 0 ? (
+          <div
+            style={{
+              background: color.canvas,
+              border: `1px solid ${color.hairline}`,
+              borderRadius: radius.card,
+              padding: space.xxl,
+            }}
+          >
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={
+                <span style={{ fontSize: adminFont.body, color: color.mute }}>
+                  当前筛选范围内未检出疑似规格碎片型号
+                </span>
+              }
+            />
+          </div>
+        ) : (
+          items.map((item) => (
+            <SpecModelCard
+              key={item.modelKey}
+              item={item}
+              ccFilter={cc}
+              canEdit={canEdit}
+              busyKey={busyKey}
+              onApply={handleApply}
+            />
+          ))
+        )}
+      </div>
+    </div>
+  );
+}

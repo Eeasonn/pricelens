@@ -26,6 +26,7 @@ from datetime import datetime
 import dashboard_publish
 import entity_check
 import pack_builder
+import spec_governance
 import validate as V
 from tables import (ALL_STORE_TABLES, CANDIDATE_GROUP_COLS, COLUMN_ALIASES, CONFIG_COLS, DASHBOARD_PRICE_COLUMNS,
                     DASHBOARD_PRICE_TABLE, DASHBOARD_SHARED_TABLES, DASHBOARD_TABLES, DATE_COLUMNS, LINK_COLUMNS,
@@ -3559,6 +3560,396 @@ class Store:
                 'tablesVersion': self.tables_version(),
                 'packError': out.get('packError'),
             }
+
+    @staticmethod
+    def _series_id_of(sk):
+        raw = '|'.join(str(x or '') for x in (sk or ()))
+        return hashlib.sha1(raw.encode('utf-8')).hexdigest()[:14]
+
+    def adjudication_products(self, queue='all', cc='', industry='', brand='', model='', platform='', q='',
+                              offset=0, limit=100):
+        """按「国家 × 产品（规格 × 平台）」聚合待清洗队列，供一屏整品采信工作台使用。"""
+        with self.lock:
+            idx = self._build_adjudication_index()
+            needle = (q or '').strip().lower()
+
+            by_sk = {}
+            for it in idx['items']:
+                if cc and it['cc'] != cc:
+                    continue
+                if industry and it['industry'] != industry:
+                    continue
+                if brand and it['brand'] != brand:
+                    continue
+                if model and it['model'] != model:
+                    continue
+                if platform and it['platform'] != platform:
+                    continue
+                if needle:
+                    hay = f"{it['countryName']} {it['cc']} {it['platform']} {it['brand']} {it['model']} {it['displayName']} {it['config']}".lower()
+                    if needle not in hay:
+                        continue
+                sk = idx['group_series_key'].get(it['id'])
+                if sk is None:
+                    continue
+                rec = by_sk.setdefault(sk, {
+                    'sk': sk,
+                    'items': [],
+                    'pending': [],
+                    'outlierWeeks': 0,
+                    'momWeeks': 0,
+                    'spreadWeeks': 0,
+                    'adoptedWeeks': 0,
+                    'colorDivergent': False,
+                    'maxSpreadPct': 0.0,
+                    'trackCounter': Counter(),
+                })
+                rec['items'].append(it)
+                if it['hasAdopted']:
+                    rec['adoptedWeeks'] += 1
+                if it.get('colorDivergent'):
+                    rec['colorDivergent'] = True
+                kinds = it.get('anomalyKinds') or ()
+                is_out = 'outlier' in kinds
+                is_mom = 'mom' in kinds
+                is_spr = bool(it['hasSpread'])
+                if is_out:
+                    rec['outlierWeeks'] += 1
+                if is_mom:
+                    rec['momWeeks'] += 1
+                if is_spr:
+                    rec['spreadWeeks'] += 1
+                if is_out or is_mom or is_spr:
+                    rec['pending'].append(it)
+                    if it['spreadPct'] > rec['maxSpreadPct']:
+                        rec['maxSpreadPct'] = it['spreadPct']
+                    for r in idx['group_rows_by_id'].get(it['id']) or ():
+                        if (self._local_price(r) or 0) <= 0:
+                            continue
+                        tlabel = (r.get('颜色') or '').strip() or (r.get('店铺') or '').strip() or '默认候选'
+                        rec['trackCounter'][tlabel] += 1
+
+            all_products = []
+            cnt_all = cnt_out = cnt_mom = cnt_spr = total_pending_weeks = 0
+            for sk, rec in by_sk.items():
+                if not rec['pending']:
+                    continue
+                cnt_all += 1
+                total_pending_weeks += len(rec['pending'])
+                if rec['outlierWeeks'] > 0:
+                    cnt_out += 1
+                if rec['momWeeks'] > 0:
+                    cnt_mom += 1
+                if rec['spreadWeeks'] > 0:
+                    cnt_spr += 1
+                sample = rec['items'][0]
+                latest_wk = max((x['week'] for x in rec['items']), default='')
+                prod_obj = {
+                    'seriesId': self._series_id_of(sk),
+                    'cc': sample['cc'],
+                    'countryName': sample['countryName'],
+                    'industry': sample['industry'],
+                    'brand': sample['brand'],
+                    'model': sample['model'],
+                    'displayName': sample['displayName'],
+                    'config': sample['config'],
+                    'platform': sample['platform'],
+                    'currency': sample['currency'],
+                    'pendingWeekCount': len(rec['pending']),
+                    'totalWeekCount': len(rec['items']),
+                    'adoptedWeekCount': rec['adoptedWeeks'],
+                    'outlierWeeks': rec['outlierWeeks'],
+                    'momWeeks': rec['momWeeks'],
+                    'spreadWeeks': rec['spreadWeeks'],
+                    'colorDivergent': rec['colorDivergent'],
+                    'maxSpreadPct': round(rec['maxSpreadPct'], 1),
+                    'latestWeek': latest_wk,
+                    'groupIds': [x['id'] for x in rec['pending']],
+                    'tracks': [{'label': k, 'count': v} for k, v in rec['trackCounter'].most_common(4)],
+                }
+                all_products.append(prod_obj)
+
+            if queue == 'outlier':
+                filtered = [p for p in all_products if p['outlierWeeks'] > 0]
+            elif queue == 'mom':
+                filtered = [p for p in all_products if p['momWeeks'] > 0]
+            elif queue == 'spread':
+                filtered = [p for p in all_products if p['spreadWeeks'] > 0]
+            elif queue in ('all', ''):
+                filtered = all_products
+            else:
+                raise ValueError(f'未知的产品清洗队列类型：{queue}')
+
+            filtered.sort(key=lambda p: (
+                -p['outlierWeeks'],
+                -p['pendingWeekCount'],
+                -p['maxSpreadPct'],
+                p['cc'],
+                p['brand'],
+                p['model'],
+                p['config'],
+            ))
+            offset = max(0, offset)
+            page = filtered[offset:] if limit is None else filtered[offset:offset + max(0, limit)]
+            return {
+                'stats': idx['stats'],
+                'counts': {
+                    'all': cnt_all,
+                    'outlier': cnt_out,
+                    'mom': cnt_mom,
+                    'spread': cnt_spr,
+                    'totalPendingWeeks': total_pending_weeks,
+                },
+                'queue': queue or 'all',
+                'total': len(filtered),
+                'items': page,
+                'tablesVersion': self.tables_version(),
+            }
+
+    def adjudication_product_detail(self, series_id):
+        """返回单个「国家 × 产品（规格 × 平台）」的完整跨周轨道图 + 周×候选矩阵 + 整品一键锁定/最平滑方案。"""
+        with self.lock:
+            idx = self._build_adjudication_index()
+            target_sk = None
+            target_gids = []
+            for gid_k, sk in idx['group_series_key'].items():
+                if self._series_id_of(sk) == series_id:
+                    target_sk = sk
+                    target_gids.append(gid_k)
+            if target_sk is None or not target_gids:
+                raise KeyError(series_id)
+
+            entries = []
+            for gid in target_gids:
+                entry = idx['groups_by_id'].get(gid)
+                if entry is not None:
+                    entries.append((gid, entry))
+            entries.sort(key=lambda pair: pair[1][0]['week'])
+            if not entries:
+                raise KeyError(series_id)
+
+            sample = entries[0][1][0]
+            weeks_out = []
+            track_map = {}
+            smooth_picks = {}
+
+            for gid, (item, _issues, _med, low_ids) in entries:
+                wk = item['week']
+                low_set = set(low_ids or ())
+                g_rows = self._sort_candidate_rows(idx['group_rows_by_id'].get(gid) or ())
+                kinds = list(item.get('anomalyKinds') or ())
+                has_conflict = bool(item['hasSpread'] or kinds)
+                picked_rid = item.get('pickedRowId') or ''
+                adopted_rid = item.get('adoptedRowId') or ''
+                sm_rid = (item.get('smoothOptimalRowId') or item.get('smoothCandidateRowId') or item.get('normalCandidateRowId') or item.get('rulePickedRowId') or picked_rid).strip()
+
+                picked_row = next((r for r in g_rows if (r.get('行ID') or '').strip() == picked_rid), None)
+                picked_price = self._local_price(picked_row) if picked_row else None
+
+                if has_conflict and sm_rid and any((r.get('行ID') or '').strip() == sm_rid for r in g_rows):
+                    smooth_picks[gid] = sm_rid
+
+                weeks_out.append({
+                    'week': wk,
+                    'groupId': gid,
+                    'hasConflict': has_conflict,
+                    'hasSpread': bool(item['hasSpread']),
+                    'candidateCount': item['candidateCount'],
+                    'anomalyKinds': kinds,
+                    'anomalyLabels': list(item.get('anomalyLabels') or ()),
+                    'pickedRowId': picked_rid,
+                    'pickedPrice': picked_price,
+                    'hasAdopted': bool(item['hasAdopted']),
+                    'adoptedRowId': adopted_rid,
+                    'smoothRowId': sm_rid,
+                    'baselinePrice': item.get('baselinePrice'),
+                })
+
+                # 按颜色优先（无颜色则按店铺）归轨，同周同轨保留已采信/现用/最新低价条
+                week_seen = {}
+                for r in g_rows:
+                    rid = (r.get('行ID') or '').strip()
+                    p = self._local_price(r)
+                    if not rid or p is None or p <= 0:
+                        continue
+                    col = (r.get('颜色') or '').strip()
+                    store = (r.get('店铺') or '').strip()
+                    tkey = col or store or '默认候选'
+                    tlabel = f"{col} · {store}" if (col and store and col != store) else tkey
+                    cell = {
+                        'rowId': rid,
+                        'groupId': gid,
+                        'price': p,
+                        'rrp': spec_governance._to_float(r.get('平台划线价')),
+                        'color': col,
+                        'store': store,
+                        'collectedDate': (r.get('采集日期') or '')[:10],
+                        'isPicked': rid == picked_rid,
+                        'isAdopted': (r.get('采信') or '').strip() == '是',
+                        'isDirty': rid in low_set,
+                        'isBundle': (r.get('是否套装') or '').strip() == '是',
+                        'note': (r.get('版本说明') or '').strip(),
+                        'url': (r.get('链接') or '').strip(),
+                        'screenshot': (r.get('截图') or '').strip(),
+                    }
+                    prev = week_seen.get(tkey)
+                    if prev is None or cell['isAdopted'] or (cell['isPicked'] and not prev['isAdopted']):
+                        week_seen[tkey] = cell
+                    tm = track_map.setdefault(tkey, {
+                        'trackKey': tkey,
+                        'label': tlabel if col else tkey,
+                        'color': col,
+                        'store': store,
+                        'prices': [],
+                        'cells': {},
+                        'lockPicks': {},
+                    })
+                    if not tm['store'] and store:
+                        tm['store'] = store
+
+                for tkey, cell in week_seen.items():
+                    tm = track_map[tkey]
+                    tm['cells'][wk] = cell
+                    if not cell['isDirty']:
+                        tm['prices'].append(cell['price'])
+                        if has_conflict:
+                            tm['lockPicks'][gid] = cell['rowId']
+
+            tracks_out = []
+            for tm in track_map.values():
+                ps = tm['prices']
+                tracks_out.append({
+                    'trackKey': tm['trackKey'],
+                    'label': tm['color'] or tm['store'] or tm['trackKey'],
+                    'color': tm['color'],
+                    'store': tm['store'],
+                    'weekCount': len(tm['cells']),
+                    'avgPrice': round(sum(ps) / len(ps), 1) if ps else None,
+                    'cells': tm['cells'],
+                    'lockPicks': tm['lockPicks'],
+                })
+            tracks_out.sort(key=lambda t: (-t['weekCount'], -(len(t['lockPicks'])), t['avgPrice'] or 0.0, t['label']))
+
+            return {
+                'seriesId': series_id,
+                'cc': sample['cc'],
+                'countryName': sample['countryName'],
+                'industry': sample['industry'],
+                'brand': sample['brand'],
+                'model': sample['model'],
+                'displayName': sample['displayName'],
+                'config': sample['config'],
+                'platform': sample['platform'],
+                'currency': sample['currency'],
+                'weeks': weeks_out,
+                'tracks': tracks_out,
+                'smoothPicks': smooth_picks,
+                'tablesVersion': self.tables_version(),
+            }
+
+    def adjudication_adopt_picks(self, picks, operator='system', expected_version=None):
+        """整品一次性提交多周精确采信选择：picks = [{groupId, rowId}, ...]，一次原子写盘 + 一次重打包。"""
+        with self._publish_lock:
+            with self.lock:
+                self._check_expected_version_locked(expected_version)
+                idx = self._build_adjudication_index()
+                patch_by_rid = {}
+                restore_by_rid = {}
+                adopted_gids = []
+                already_adopted = 0
+                skipped = 0
+
+                seen_gids = set()
+                for pair in (picks or ()):
+                    if not isinstance(pair, dict):
+                        skipped += 1
+                        continue
+                    gid = str(pair.get('groupId') or '').strip()
+                    target_rid = str(pair.get('rowId') or '').strip()
+                    if not gid or not target_rid or gid in seen_gids:
+                        continue
+                    seen_gids.add(gid)
+                    entry = idx['groups_by_id'].get(gid)
+                    if entry is None:
+                        skipped += 1
+                        continue
+                    item = entry[0]
+                    g_rows = idx['group_rows_by_id'].get(gid) or ()
+                    if not any((r.get('行ID') or '').strip() == target_rid for r in g_rows):
+                        skipped += 1
+                        continue
+                    if item.get('hasAdopted') and item.get('adoptedRowId') == target_rid:
+                        already_adopted += 1
+                        continue
+                    adopted_gids.append(gid)
+                    for r in g_rows:
+                        rid = (r.get('行ID') or '').strip()
+                        if not rid:
+                            continue
+                        cur_trust = (r.get('采信') or '').strip()
+                        if rid == target_rid:
+                            if cur_trust != '是':
+                                restore_by_rid.setdefault(rid, {'行ID': rid, '采信': cur_trust})
+                                patch_by_rid[rid] = {'行ID': rid, '采信': '是'}
+                        elif cur_trust == '是':
+                            restore_by_rid.setdefault(rid, {'行ID': rid, '采信': cur_trust})
+                            patch_by_rid[rid] = {'行ID': rid, '采信': ''}
+
+                upserts = [(i + 1, row) for i, row in enumerate(patch_by_rid.values())]
+                if not upserts:
+                    return {
+                        'ok': True,
+                        'adopted': 0,
+                        'alreadyAdopted': already_adopted,
+                        'skipped': skipped,
+                        'adoptedGroupIds': [],
+                        'restoreRows': [],
+                        'backupId': None,
+                        'tablesVersion': self.tables_version(),
+                    }
+                out = self.apply(
+                    '价格主表',
+                    upserts,
+                    reason=f'整品采信-{len(adopted_gids)}周',
+                    operator=operator,
+                    expected_version=expected_version,
+                    patch=True,
+                )
+                return {
+                    'ok': True,
+                    'adopted': len(adopted_gids),
+                    'alreadyAdopted': already_adopted,
+                    'skipped': skipped,
+                    'adoptedGroupIds': adopted_gids,
+                    'restoreRows': list(restore_by_rid.values()),
+                    'backupId': out.get('backupId'),
+                    'tablesVersion': self.tables_version(),
+                    'packError': out.get('packError'),
+                }
+
+    def spec_fragments_scan(self, cc='', industry='', brand='', q='', include_confirmed=False):
+        with self.lock:
+            gov = spec_governance.load_governance(self.data_dir)
+            rows = self.tables.get('价格主表') or ()
+            res = spec_governance.scan_spec_fragments(
+                rows,
+                governance=gov,
+                cc=cc,
+                industry=industry,
+                brand=brand,
+                q=q,
+                include_confirmed=include_confirmed,
+            )
+            res['tablesVersion'] = self.tables_version()
+            return res
+
+    def spec_governance_apply(self, payload, operator='system', expected_version=None):
+        return spec_governance.apply_governance_action(
+            self,
+            payload,
+            operator=operator,
+            expected_version=expected_version,
+        )
 
     def _build_adjudication_detail_locked(self, idx, group_id, item, group_issues, med, g_rows, implausibly_low_ids=()):
         picked_id = item['pickedRowId']

@@ -390,6 +390,8 @@ function hasAnyEntity(ec: EntityCheckResult | undefined): boolean {
     ec.similarProducts.length > 0 ||
     ec.newProducts.length > 0 ||
     (ec.newConfigs?.length ?? 0) > 0 ||
+    (ec.newFullSpecs?.length ?? 0) > 0 ||
+    (ec.missingActiveSpecs?.length ?? 0) > 0 ||
     ec.newCountries.length > 0 ||
     ec.newPlatforms.length > 0 ||
     (ec.newWeeks?.length ?? 0) > 0
@@ -433,6 +435,8 @@ export function EntityReconciliationCard({
   if (!entityCheck || !hasAnyEntity(entityCheck)) return null;
   const { similarProducts, newProducts, newCountries, newPlatforms } = entityCheck;
   const newConfigs = entityCheck.newConfigs ?? [];
+  const newFullSpecs = entityCheck.newFullSpecs ?? [];
+  const missingActiveSpecs = entityCheck.missingActiveSpecs ?? [];
   const newWeeks = entityCheck.newWeeks ?? [];
   const confirmedPlatSet = new Set(confirmedNewPlatforms ?? []);
   const confirmedCfgSet = new Set(confirmedNewConfigs ?? []);
@@ -462,6 +466,8 @@ export function EntityReconciliationCard({
           {similarProducts.length > 0 && <StatusTag tone="warn">疑似同款异名 {formatInt(similarProducts.length)}</StatusTag>}
           {newProducts.length > 0 && <StatusTag tone="new">新增产品 {formatInt(newProducts.length)}</StatusTag>}
           {newConfigs.length > 0 && <StatusTag tone="new">已有型号新配置 {formatInt(newConfigs.length)}</StatusTag>}
+          {newFullSpecs.length > 0 && <StatusTag tone="warn">6 维规格变动 {formatInt(newFullSpecs.length)}</StatusTag>}
+          {missingActiveSpecs.length > 0 && <StatusTag tone="warn">在售规格缺失 {formatInt(missingActiveSpecs.length)}</StatusTag>}
           {newCountries.length > 0 && <StatusTag tone="error">新增国家 {formatInt(newCountries.length)}</StatusTag>}
           {newPlatforms.length > 0 && <StatusTag tone="neutral">新增平台 {formatInt(newPlatforms.length)}</StatusTag>}
           {newWeeks.length > 0 && <StatusTag tone="neutral">新周次 {formatInt(newWeeks.length)}</StatusTag>}
@@ -681,6 +687,91 @@ export function EntityReconciliationCard({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {newFullSpecs.length > 0 && (
+        <div data-testid="entity-new-full-specs" style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+          <div style={{ fontSize: adminFont.note, color: color.mute }}>
+            以下已有型号出现了历史未见的 6 维全规格（含网络制式 / 材质 / 空规格），请核对是否为口径漂移，入库后也可在「规格碎片体检」一键归并：
+          </div>
+          {newFullSpecs.slice(0, 12).map((fs) => {
+            const fKey = `${fs.industry}|${fs.brand}|${fs.model}|${fs.specLabel}`;
+            return (
+              <div
+                key={fKey}
+                data-testid="entity-new-full-spec-row"
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  padding: '6px 10px',
+                  borderRadius: radius.control,
+                  background: color.canvas,
+                  border: `1px solid ${color.hairline}`,
+                }}
+              >
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                  <span style={{ color: color.ink, fontWeight: 500 }}>
+                    {brandLabelOf(fs.brand)} · {fs.model}
+                  </span>
+                  <StatusTag tone={fs.isSuspectedDrift ? 'warn' : 'new'}>新规格：{fs.specLabel}</StatusTag>
+                  <span style={{ fontSize: adminFont.note, color: color.body }}>{fs.suspectedReason}</span>
+                  <span className="tnum" style={{ fontSize: adminFont.note, color: color.mute }}>
+                    {formatInt(fs.rowCount)} 行
+                  </span>
+                </div>
+                {fs.existingFullSpecs.length > 0 && (
+                  <span style={{ fontSize: adminFont.note, color: color.mute }}>
+                    库内已有：{fs.existingFullSpecs.slice(0, 4).map((x) => x.label).join('、')}
+                    {fs.existingFullSpecs.length > 4 ? ` 等 ${fs.existingFullSpecs.length} 项` : ''}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+          {newFullSpecs.length > 12 && (
+            <div style={{ fontSize: adminFont.note, color: color.mute }}>
+              其余 {formatInt(newFullSpecs.length - 12)} 项 6 维规格变动已折叠，导入后可在「规格碎片体检」统一查看归并。
+            </div>
+          )}
+        </div>
+      )}
+
+      {missingActiveSpecs.length > 0 && (
+        <div data-testid="entity-missing-active-specs" style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+          <div style={{ fontSize: adminFont.note, color: color.mute }}>
+            以下型号近 4 周在售的 6 维规格在本批增量中未出现（若同时冒出新规格，极可能是上游口径变更导致断线）：
+          </div>
+          {missingActiveSpecs.slice(0, 10).map((ms) => (
+            <div
+              key={`${ms.cc}|${ms.industry}|${ms.brand}|${ms.model}`}
+              data-testid="entity-missing-spec-row"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 6,
+                padding: '6px 10px',
+                borderRadius: radius.control,
+                background: color.canvas,
+                border: `1px solid ${color.hairline}`,
+              }}
+            >
+              <span style={{ color: color.ink, fontWeight: 500 }}>
+                {ms.cc} · {brandLabelOf(ms.brand)} {ms.model}
+              </span>
+              {ms.hasDriftReplacement && <StatusTag tone="warn">疑似被新规格替代</StatusTag>}
+              <span style={{ fontSize: adminFont.note, color: color.body }}>
+                缺失旧规格：{ms.missingSpecs.map((x) => x.label).join('、')}
+              </span>
+              <span style={{ fontSize: adminFont.note, color: color.mute }}>
+                → 本批导入：{ms.incomingSpecs.map((x) => x.label).join('、')}
+              </span>
+            </div>
+          ))}
         </div>
       )}
 

@@ -24,7 +24,7 @@
 //   （Dashboard 经 onSeriesWindow 渲染 TrendTables）。
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ConfigProvider } from 'antd';
+import { ConfigProvider, Segmented } from 'antd';
 import { EyeInvisibleOutlined, HolderOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { filterBarTheme } from '../../components/FilterBar';
@@ -1286,60 +1286,43 @@ export default function ColumnsView(props: {
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
                 <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />
                 <span
-                  role="group"
                   data-testid="placement-mode-switch"
-                  aria-label="摆位排布方式"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    height: 28,
-                    padding: 2,
-                    borderRadius: 7,
-                    background: color.canvasSoft2,
-                    gap: 2,
-                    boxSizing: 'border-box',
-                    flexShrink: 0,
-                  }}
+                  style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
                 >
-                  {([
-                    { value: 'list', label: '列表', tip: '列表排布（默认）：紧凑纯白双行卡顺序排列，信息密度最高' },
-                    { value: 'exact', label: '精确', tip: '精确位置：中置标尺左右对称羽翼，严格体现纵向绝对价格位置' },
-                  ] as const).map((opt) => {
-                    const active = placementMode === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        data-testid={`placement-mode-${opt.value}`}
-                        aria-pressed={active}
-                        title={opt.tip}
-                        onClick={() => {
-                          if (active) return;
-                          actions.setColumns({ placementMode: opt.value });
-                        }}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          height: 24,
-                          padding: '0 10px',
-                          border: 'none',
-                          borderRadius: 5,
-                          background: active ? color.canvas : 'transparent',
-                          color: active ? color.ink : color.body,
-                          font: 'inherit',
-                          fontSize: fontSize.caption,
-                          fontWeight: active ? 600 : 500,
-                          lineHeight: '14px',
-                          cursor: 'pointer',
-                          whiteSpace: 'nowrap',
-                          boxShadow: active ? '0 1px 2px rgba(0, 0, 0, 0.07)' : undefined,
-                          transition: 'background-color 140ms ease, color 140ms ease',
-                        }}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
+                  <Segmented
+                    size="small"
+                    aria-label="摆位排布方式"
+                    value={placementMode}
+                    onChange={(v) => actions.setColumns({ placementMode: v as PlacementMode })}
+                    options={[
+                      {
+                        value: 'list',
+                        label: (
+                          <span
+                            data-testid="placement-mode-list"
+                            aria-pressed={placementMode === 'list'}
+                            title="列表排布（默认）：紧凑纯白双行卡顺序排列，信息密度最高"
+                            style={{ fontWeight: placementMode === 'list' ? 600 : 400 }}
+                          >
+                            列表
+                          </span>
+                        ),
+                      },
+                      {
+                        value: 'exact',
+                        label: (
+                          <span
+                            data-testid="placement-mode-exact"
+                            aria-pressed={placementMode === 'exact'}
+                            title="精确位置：中置标尺左右对称羽翼，严格体现纵向绝对价格位置"
+                            style={{ fontWeight: placementMode === 'exact' ? 600 : 400 }}
+                          >
+                            精确
+                          </span>
+                        ),
+                      },
+                    ]}
+                  />
                 </span>
                 <button
                   type="button"

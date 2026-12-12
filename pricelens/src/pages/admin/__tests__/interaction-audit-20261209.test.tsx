@@ -27,6 +27,15 @@ const h = vi.hoisted(() => ({
   refreshPackMock: vi.fn(),
   fetchCleanCheckMock: vi.fn(),
   fetchAdjudicationQueueMock: vi.fn(),
+  fetchAdjudicationProductsMock: vi.fn((..._args: unknown[]) =>
+    Promise.resolve({
+      stats: { totalRows: 10, totalGroups: 8, multiGroups: 2, spreadGroups: 1, samePriceGroups: 0, adoptedGroups: 0, gapIssues: 0 },
+      counts: { all: 0, outlier: 0, mom: 0, spread: 0, totalPendingWeeks: 0 },
+      queue: 'all' as const,
+      total: 0,
+      items: [],
+    }),
+  ),
 }));
 
 vi.mock('../../../data/publishApi', () => ({
@@ -71,6 +80,7 @@ vi.mock('../../../data/adminApi', async (importOriginal) => {
     refreshPack: (...args: unknown[]) => h.refreshPackMock(...args),
     fetchCleanCheck: (...args: unknown[]) => h.fetchCleanCheckMock(...args),
     fetchAdjudicationQueue: (...args: unknown[]) => h.fetchAdjudicationQueueMock(...args),
+    fetchAdjudicationProducts: (...args: unknown[]) => h.fetchAdjudicationProductsMock(...args),
     fetchRawCommitStatus: vi.fn(async () => ({
       rawRows: 10,
       displayRows: 8,
@@ -531,9 +541,20 @@ describe('P1-14 · 价格明细深链直落表格、产业继承、搜索防抖/
       ),
     );
 
-    // 切到「Raw 清洗确认」视图时同步 国家编码 / 产业 / q 等共享筛选字段
+    // 切到「Raw 清洗确认」视图时默认落到「按产品整品清洗」，同步 国家编码 / 产业 / q 等共享筛选字段
     fireEvent.click(within(screen.getByLabelText('视图切换')).getByText('Raw 清洗确认', { selector: '.ant-segmented-item-label' }));
     await screen.findByTestId('price-adjudication-view');
+    await waitFor(() =>
+      expect(h.fetchAdjudicationProductsMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cc: firstCc,
+          industry: '平板',
+          q: 'MatePad',
+        }),
+      ),
+    );
+    // 切到「按周逐条裁决」子视角时同样携带共享筛选上下文
+    fireEvent.click(within(screen.getByTestId('raw-clean-subview-switch')).getByText('按周逐条裁决', { selector: '.ant-segmented-item-label' }));
     await waitFor(() =>
       expect(h.fetchAdjudicationQueueMock).toHaveBeenCalledWith(
         expect.objectContaining({

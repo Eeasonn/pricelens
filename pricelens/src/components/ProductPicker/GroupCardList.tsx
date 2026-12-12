@@ -47,6 +47,7 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
   useTopEscClose(open, () => setOpen(false));
   const label = configTextOf(sel.romram);
   if (!model || model.romrams.length <= 1) return label ? <span className="tnum" style={{ ...NUM, fontSize: 11, color: '#8c8c96', flexShrink: 0, whiteSpace: 'nowrap' }}>{label}</span> : null;
+  const chipLabel = label || '标准版';
   return (
     <Popover
       trigger="click"
@@ -99,7 +100,7 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
                       boxSizing: 'border-box',
                     }}
                   >
-                    <span className="tnum" style={{ whiteSpace: 'nowrap' }}>{configTextOf(option.romram) || '默认'}</span>
+                    <span className="tnum" style={{ whiteSpace: 'nowrap' }}>{configTextOf(option.romram) || '标准版'}</span>
                   </button>
                 );
               });
@@ -110,13 +111,13 @@ function ConfigChip({ sel, model, onChoose }: { sel: ProductSelection; model?: M
     >
       <button
         type="button"
-        aria-label={`更换配置：${modelNameOf(sel.modelId)} 当前 ${label}`}
+        aria-label={`更换配置：${modelNameOf(sel.modelId)} 当前 ${chipLabel}`}
         aria-haspopup="listbox"
         aria-expanded={open}
         className="lpl-pk-spec-chip"
         style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: 22, maxWidth: 188, padding: '0 8px', borderRadius: 5, fontSize: 11, fontWeight: 500, color: '#3f3f46', background: '#f4f4f6', border: '1px solid transparent', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0, minWidth: 0 }}
       >
-        <span className="lpl-ellipsis">{label}</span><DownOutlined aria-hidden style={{ fontSize: 7, opacity: 0.72 }} />
+        <span className="lpl-ellipsis">{chipLabel}</span><DownOutlined aria-hidden style={{ fontSize: 7, opacity: 0.72 }} />
       </button>
     </Popover>
   );

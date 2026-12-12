@@ -97,6 +97,21 @@ vi.mock('../../../data/adminApi', async (orig) => {
       queueCounts: { spread: 0, same_price: 0, mom: 0, cross_platform: 0, outlier: 0, rrp_ratio: 0, single_week: 0, version_diff: 0, gap: 0 },
       stats: { totalRows: 3, totalGroups: 2, multiGroups: 1, spreadGroups: 1, samePriceGroups: 0, adoptedGroups: 0, gapIssues: 0 },
     })),
+    fetchAdjudicationProducts: vi.fn(async () => ({
+      stats: { totalRows: 3, totalGroups: 2, multiGroups: 1, spreadGroups: 1, samePriceGroups: 0, adoptedGroups: 0, gapIssues: 0 },
+      counts: { all: 0, outlier: 0, mom: 0, spread: 0, totalPendingWeeks: 0 },
+      queue: 'all',
+      total: 0,
+      items: [],
+    })),
+    fetchSpecFragmentsScan: vi.fn(async () => ({
+      totalModelsScanned: 0,
+      flaggedCount: 0,
+      summary: { timeRelayCount: 0, emptyMixedCount: 0, partialSubsetCount: 0 },
+      rulesCount: 0,
+      confirmedCount: 0,
+      items: [],
+    })),
   };
 });
 
