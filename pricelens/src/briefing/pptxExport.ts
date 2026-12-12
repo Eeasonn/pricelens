@@ -261,7 +261,8 @@ export function buildW49PptxBytes(
 
     let shapes = '';
     if (item.kind === 'cover') {
-      // W49 国家章节封面页：完全对齐 Slide 1 / 10 / 19 几何与字号
+      // W49 国家章节封面页：完全对齐 Slide 1 / 10 / 19 几何与字号，优先展示带日期的完整时间口径
+      const coverPeriodText = item.periodLabel || item.weekLabel;
       shapes += textBoxXml({
         id: 2,
         name: 'CoverTitle',
@@ -271,7 +272,7 @@ export function buildW49PptxBytes(
         cy: 1600000,
         paragraphs: [
           { text: `${item.countryName}各产业价格监测`, sizePt: 32, bold: true, colorHex: '0D0D12', spaceAfterPt: 14 },
-          { text: `——数据来自于 ${item.channelLabel} 电渠 ${item.weekLabel} 数据`, sizePt: 24, bold: false, colorHex: '27272A' },
+          { text: `——数据来自于 ${item.channelLabel} 电渠 ${coverPeriodText} 数据`, sizePt: 24, bold: false, colorHex: '27272A' },
         ],
       });
       shapes += textBoxXml({
@@ -286,18 +287,35 @@ export function buildW49PptxBytes(
         ],
       });
     } else if (item.kind === 'chart') {
-      // W49 内容图表页：完全对齐 Slide 2–9 / 11–18 几何与字号
+      // W49 内容图表页：左上 24pt 粗体标题 + 右上 12pt 价格时间口径 + 居中图表 + 右下含时间注记
+      const periodText = item.slide.periodLabel || item.slide.weekLabel;
+      const chartFootnote = periodText && !item.slide.footnote.includes(periodText)
+        ? `${item.slide.footnote} · ${periodText}`
+        : item.slide.footnote;
       shapes += textBoxXml({
         id: 2,
         name: 'SlideTitle',
         x: 282318,
         y: 200000,
-        cx: 11627364,
+        cx: 8150000,
         cy: 480000,
         paragraphs: [
           { text: item.slide.title, sizePt: 24, bold: true, colorHex: '0D0D12' },
         ],
       });
+      if (periodText) {
+        shapes += textBoxXml({
+          id: 5,
+          name: 'SlidePeriod',
+          x: 8480000,
+          y: 255000,
+          cx: 3429682,
+          cy: 340000,
+          paragraphs: [
+            { text: `价格周期：${periodText}`, sizePt: 12, colorHex: '52525B', align: 'r' },
+          ],
+        });
+      }
 
       const pngBytes = decodePngDataUrl(item.slide.imageDataUrl);
       if (pngBytes) {
@@ -335,16 +353,20 @@ export function buildW49PptxBytes(
       shapes += textBoxXml({
         id: 4,
         name: 'SlideFootnote',
-        x: 6400000,
+        x: 5200000,
         y: 6400000,
-        cx: 5509682,
+        cx: 6709682,
         cy: 340000,
         paragraphs: [
-          { text: item.slide.footnote, sizePt: 12, colorHex: '52525B', align: 'r' },
+          { text: chartFootnote, sizePt: 12, colorHex: '52525B', align: 'r' },
         ],
       });
     } else {
       // 原生可编辑明细表页（<a:tbl>）
+      const periodText = item.slide.periodLabel || item.slide.weekLabel;
+      const tableFootnote = periodText && !item.slide.footnote.includes(periodText)
+        ? `${item.slide.footnote} · ${periodText}`
+        : item.slide.footnote;
       const suffix = item.totalChunks > 1
         ? `（价格明细 ${item.chunkIndex + 1}/${item.totalChunks}）`
         : item.slide.captureKind === 'chart_table'
@@ -355,12 +377,25 @@ export function buildW49PptxBytes(
         name: 'TableTitle',
         x: 282318,
         y: 200000,
-        cx: 11627364,
+        cx: 8150000,
         cy: 480000,
         paragraphs: [
           { text: `${item.slide.title}${suffix}`, sizePt: 24, bold: true, colorHex: '0D0D12' },
         ],
       });
+      if (periodText) {
+        shapes += textBoxXml({
+          id: 5,
+          name: 'TablePeriod',
+          x: 8480000,
+          y: 255000,
+          cx: 3429682,
+          cy: 340000,
+          paragraphs: [
+            { text: `价格周期：${periodText}`, sizePt: 12, colorHex: '52525B', align: 'r' },
+          ],
+        });
+      }
       shapes += tableFrameXml({
         id: 3,
         name: 'PriceDetailTable',
@@ -374,12 +409,12 @@ export function buildW49PptxBytes(
       shapes += textBoxXml({
         id: 4,
         name: 'TableFootnote',
-        x: 6400000,
+        x: 5200000,
         y: 6400000,
-        cx: 5509682,
+        cx: 6709682,
         cy: 340000,
         paragraphs: [
-          { text: item.slide.footnote, sizePt: 12, colorHex: '52525B', align: 'r' },
+          { text: tableFootnote, sizePt: 12, colorHex: '52525B', align: 'r' },
         ],
       });
     }

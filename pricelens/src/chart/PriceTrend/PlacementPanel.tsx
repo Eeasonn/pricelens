@@ -703,7 +703,7 @@ export default function PlacementPanel(props: {
               : panel.items.length > 0
                 ? '该组已选产品均已隐藏，点击顶部图例恢复'
                 : !props.historyFallback && panel.missing.some((m) => m.lastPriced != null)
-                  ? '当前时点暂无采集价（可开启上方「补全历史价」）'
+                  ? '当前时点暂无采集价（可在右上角「设置」开启「补全历史价」）'
                   : !props.historyFallback
                     ? '当前时点暂无采集价'
                     : '该组已选产品在历史时点均无价格'}

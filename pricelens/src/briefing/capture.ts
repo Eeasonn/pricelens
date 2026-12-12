@@ -1,7 +1,7 @@
 // ============================================================
 // S1 简报纯净截图（自动剥离交互控件）、明细表快照提取与 W49 标题/注记派生
 // ============================================================
-import { dimProduct } from '../data';
+import { dimProduct, dimTime } from '../data';
 import { defaultPlatformOf } from '../dataModel/aggregate';
 import { productDisplayName } from '../dataModel/displayName';
 import { scopeLabels } from '../dataModel/scope';
@@ -77,7 +77,75 @@ export function buildFilterRecipe(
   };
 }
 
-/** 按 W49 参考 PPTX 规范自动生成页面标题、电渠注记、周次、币种与视图标签 */
+/** 从 DetailBucket.xLabel 或 dimTime 中提取周三 MM-DD 日期（兼容纯 MM-DD 与带前缀格式） */
+function extractWeekDate(bucketId: string | undefined, xLabel: string | undefined): string {
+  if (xLabel) {
+    const m = /(\d{2}-\d{2})/.exec(xLabel);
+    if (m) return m[1];
+  }
+  if (bucketId) {
+    const norm = bucketId.replace(/W/i, '');
+    const hit = dimTime.find((t) => t.week_id === norm);
+    if (hit?.week_wed_date && hit.week_wed_date.length >= 10) return hit.week_wed_date.slice(5, 10);
+  }
+  return '';
+}
+
+/** 格式化单期完整时间标签（含周次日期，如 2026W49（12-02） / 2026年12月 / 2026Q4） */
+function formatSinglePeriodFull(
+  bucketId: string | undefined,
+  xLabel: string | undefined,
+  granularity: Granularity,
+): string {
+  if (!bucketId) return '';
+  if (granularity === 'week') {
+    const m = /^(\d{4})W?(\d{1,2})$/i.exec(bucketId);
+    const code = m ? `${m[1]}W${String(Number(m[2])).padStart(2, '0')}` : bucketId;
+    const dt = extractWeekDate(bucketId, xLabel);
+    return dt ? `${code}（${dt}）` : code;
+  }
+  if (granularity === 'month') {
+    const m = /^(\d{4})(\d{2})$/.exec(bucketId);
+    return m ? `${m[1]}年${Number(m[2])}月` : bucketId;
+  }
+  return bucketId;
+}
+
+/** 生成用于 PPT 幻灯片展示的完整价格时间口径（摆位 = 单期含日期；走势/表 = 起止区间含日期） */
+export function formatBriefingPricePeriod(params: {
+  buckets: readonly DetailBucket[];
+  rangeStart: string;
+  rangeEnd: string;
+  granularity: Granularity;
+  singlePoint: boolean;
+}): string {
+  const { buckets, rangeStart, rangeEnd, granularity, singlePoint } = params;
+  const firstB = buckets.length > 0 ? buckets[0] : undefined;
+  const lastB = buckets.length > 0 ? buckets[buckets.length - 1] : undefined;
+  const endId = lastB?.id || rangeEnd;
+  if (singlePoint) {
+    return formatSinglePeriodFull(endId, lastB?.xLabel, granularity) || formatBriefingPeriodLabel(endId, granularity);
+  }
+  const startId = firstB?.id || rangeStart || endId;
+  if (!startId || startId === endId) {
+    return formatSinglePeriodFull(endId, lastB?.xLabel, granularity) || formatBriefingPeriodLabel(endId, granularity);
+  }
+  if (granularity === 'week') {
+    const fmtW = (id: string): string => {
+      const m = /^(\d{4})W?(\d{1,2})$/i.exec(id);
+      return m ? `${m[1]}W${String(Number(m[2])).padStart(2, '0')}` : id;
+    };
+    const d1 = extractWeekDate(startId, firstB?.xLabel);
+    const d2 = extractWeekDate(endId, lastB?.xLabel);
+    const rangeStr = `${fmtW(startId)} – ${fmtW(endId)}`;
+    return d1 && d2 ? `${rangeStr}（${d1} 至 ${d2}）` : rangeStr;
+  }
+  const sFull = formatSinglePeriodFull(startId, firstB?.xLabel, granularity);
+  const eFull = formatSinglePeriodFull(endId, lastB?.xLabel, granularity);
+  return `${sFull} – ${eFull}`;
+}
+
+/** 按 W49 参考 PPTX 规范自动生成页面标题、电渠注记、周次、完整价格周期、币种与视图标签 */
 export function deriveBriefingMeta(params: {
   state: FiltersState;
   mergeView: boolean;
@@ -90,6 +158,7 @@ export function deriveBriefingMeta(params: {
   industryLabel: string;
   channelLabel: string;
   weekLabel: string;
+  periodLabel: string;
   currencyLabel: string;
   viewTag: BriefingViewTag;
   title: string;
@@ -105,8 +174,8 @@ export function deriveBriefingMeta(params: {
       ? '多平台对比'
       : isPlacement
         ? state.columns.placementMode === 'exact'
-          ? '价格摆位 · 精确位置'
-          : '价格摆位 · 列表排布'
+          ? '价格摆位 · 精确'
+          : '价格摆位 · 列表'
         : columnsMode
           ? '品牌组走势'
           : mergeView
@@ -126,6 +195,13 @@ export function deriveBriefingMeta(params: {
 
   const latestBucketId = buckets.length > 0 ? buckets[buckets.length - 1].id : state.rangeEnd;
   const weekLabel = formatBriefingPeriodLabel(latestBucketId, state.granularity);
+  const periodLabel = formatBriefingPricePeriod({
+    buckets,
+    rangeStart: state.rangeStart,
+    rangeEnd: state.rangeEnd,
+    granularity: state.granularity,
+    singlePoint: isPlacement && captureKind !== 'table',
+  });
 
   const currencyLabel =
     isPlacement && state.columns.dualCurrency
@@ -140,7 +216,7 @@ export function deriveBriefingMeta(params: {
   } else if (priceSubview === 'platforms') {
     summary = '多平台价格对比';
   } else if (isPlacement) {
-    summary = state.columns.placementMode === 'exact' ? '价格摆位（精确位置）' : '价格摆位';
+    summary = state.columns.placementMode === 'exact' ? '价格摆位（精确）' : '价格摆位';
   } else if (columnsMode) {
     summary = '分品牌走势';
   } else if (mergeView) {
@@ -158,10 +234,11 @@ export function deriveBriefingMeta(params: {
     industryLabel: labels.industry,
     channelLabel,
     weekLabel,
+    periodLabel,
     currencyLabel,
     viewTag,
     title: `${labels.country}${labels.industry}价格监测——${summary}`,
-    footnote: `注：数据来源于${labels.country}${channelLabel}电渠`,
+    footnote: `注：数据来源于${labels.country}${channelLabel}电渠 · ${periodLabel}`,
   };
 }
 

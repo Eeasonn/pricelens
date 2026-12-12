@@ -164,6 +164,10 @@ export interface ChartToolbarProps {
   carryGapAvailable?: boolean;
   /** 禁用原因悬停文案 */
   carryGapDisabledReason?: string;
+  /** 摆位图「补全历史价」（2026-12-12 P-B 收进 ⚙ 设置左栏；开启时 ⚙ 亮蓝标并在工具行出轻量状态条） */
+  placementHistoryOn?: boolean;
+  placementHistoryCount?: number;
+  onPlacementHistoryOn?: (v: boolean) => void;
   /** 呈现方式切换（2026-11-02 Eason：经典/成本柱收进 ⋯ 菜单首行，不再占工具行）——
    *  传入即在 ⋯ 弹层最上方以「呈现 [控件]」一行渲染 */
   presentationSlot?: ReactNode;
@@ -543,6 +547,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     (props.changeThreshold != null ? 1 : 0) +
     (showShapeCtl && props.onLineShape != null && props.lineShape === 'step' ? 1 : 0) +
     (showCarry && props.carryGapAvailable !== false && props.carryGapOn === false ? 1 : 0) +
+    (props.onPlacementHistoryOn != null && props.placementHistoryOn === true ? 1 : 0) +
     (props.compactLeft === true && props.onlyMainActive === true ? 1 : 0) +
     (props.compactLeft === true && hasLimitActive ? 1 : 0) +
     (showScaleCtl && props.sliderScale != null && Math.abs(props.sliderScale - 1) > 0.001 ? 1 : 0) +
@@ -637,6 +642,34 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                         >
                           <span style={ITEM_TEXT}>缺周沿用</span>
                           {carryDisabled && <span style={{ ...ITEM_NOTE, marginLeft: 4 }}>仅周折后价</span>}
+                        </Checkbox>
+                      </div>
+                    </Tooltip>
+                  )}
+                  {props.onPlacementHistoryOn != null && (
+                    <Tooltip
+                      title={
+                        props.placementHistoryOn
+                          ? `已开启：当期无价机型按此前最近一次有价周价格补齐展示并标出周次${props.placementHistoryCount ? `（当前补齐 ${props.placementHistoryCount} 款）` : ''}`
+                          : props.placementHistoryCount
+                            ? `默认仅显示当前时点有价机型；开启后将按此前最近有价周补齐 ${props.placementHistoryCount} 款缺价机型并标出周次`
+                            : '默认仅显示当前时点有价机型；开启后当期无价机型将按此前最近有价周补齐并标出周次'
+                      }
+                      placement="left"
+                      mouseEnterDelay={0.3}
+                    >
+                      <div style={{ gridColumn: '1 / -1' }}>
+                        <Checkbox
+                          data-testid="placement-history-fallback-toggle"
+                          checked={props.placementHistoryOn === true}
+                          onChange={(e) => props.onPlacementHistoryOn!(e.target.checked)}
+                        >
+                          <span style={ITEM_TEXT}>补全历史价</span>
+                          {props.placementHistoryOn && (props.placementHistoryCount ?? 0) > 0 && (
+                            <span className="tnum" style={{ ...ITEM_NOTE, marginLeft: 4 }}>
+                              · {props.placementHistoryCount} 款
+                            </span>
+                          )}
                         </Checkbox>
                       </div>
                     </Tooltip>

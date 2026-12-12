@@ -1282,7 +1282,9 @@ export default function ColumnsView(props: {
         form={
           placement ? (
             <ConfigProvider theme={filterBarTheme}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              {/* 2026-12-12 P-B 摆位极简工具组：竖线分隔 + 28px 同高双字「列表｜精确」分段 + 轻量「美金 / 本币」勾选；「补全历史价」收进 ⚙ 设置 */}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                <span aria-hidden style={{ width: 1, height: 14, background: color.hairlineStrong, flexShrink: 0 }} />
                 <span
                   role="group"
                   data-testid="placement-mode-switch"
@@ -1290,19 +1292,18 @@ export default function ColumnsView(props: {
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
-                    height: 24,
+                    height: 28,
                     padding: 2,
-                    borderRadius: radius.control,
+                    borderRadius: 7,
                     background: color.canvasSoft2,
-                    border: `1px solid ${color.hairline}`,
                     gap: 2,
                     boxSizing: 'border-box',
                     flexShrink: 0,
                   }}
                 >
                   {([
-                    { value: 'list', label: '列表排布', tip: '紧凑纯白双行卡顺序排列，信息密度最高' },
-                    { value: 'exact', label: '精确位置', tip: '中置标尺左右对称羽翼，严格体现纵向绝对价格位置' },
+                    { value: 'list', label: '列表', tip: '列表排布（默认）：紧凑纯白双行卡顺序排列，信息密度最高' },
+                    { value: 'exact', label: '精确', tip: '精确位置：中置标尺左右对称羽翼，严格体现纵向绝对价格位置' },
                   ] as const).map((opt) => {
                     const active = placementMode === opt.value;
                     return (
@@ -1319,19 +1320,19 @@ export default function ColumnsView(props: {
                         style={{
                           display: 'inline-flex',
                           alignItems: 'center',
-                          height: 18,
-                          padding: '0 8px',
+                          height: 24,
+                          padding: '0 10px',
                           border: 'none',
-                          borderRadius: 4,
+                          borderRadius: 5,
                           background: active ? color.canvas : 'transparent',
-                          color: active ? selectSoftInk : color.body,
+                          color: active ? color.ink : color.body,
                           font: 'inherit',
                           fontSize: fontSize.caption,
                           fontWeight: active ? 600 : 500,
                           lineHeight: '14px',
                           cursor: 'pointer',
                           whiteSpace: 'nowrap',
-                          boxShadow: active ? '0 1px 2px rgba(0, 0, 0, 0.06)' : undefined,
+                          boxShadow: active ? '0 1px 2px rgba(0, 0, 0, 0.07)' : undefined,
                           transition: 'background-color 140ms ease, color 140ms ease',
                         }}
                       >
@@ -1359,64 +1360,80 @@ export default function ColumnsView(props: {
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
-                    height: 24,
-                    padding: '0 10px',
+                    gap: 6,
+                    height: 28,
+                    padding: '0 8px',
                     borderRadius: radius.control,
-                    border: `1px solid ${localCcyIsUsd ? color.hairline : placementDualOn ? selectAccent : color.hairline}`,
-                    background: localCcyIsUsd ? color.canvasSoft : placementDualOn ? selectSoft : color.canvas,
-                    color: localCcyIsUsd ? color.mute : placementDualOn ? selectSoftInk : color.body,
+                    border: 'none',
+                    background: 'transparent',
+                    color: localCcyIsUsd ? color.mute : placementDualOn ? color.ink : color.body,
                     font: 'inherit',
                     fontSize: fontSize.caption,
-                    fontWeight: 600,
-                    lineHeight: '13px',
+                    fontWeight: 500,
+                    lineHeight: '14px',
                     cursor: localCcyIsUsd ? 'not-allowed' : 'pointer',
                     opacity: localCcyIsUsd ? 0.55 : undefined,
                     whiteSpace: 'nowrap',
                     flexShrink: 0,
-                    transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease',
+                    transition: 'background-color 140ms ease, color 140ms ease',
                   }}
                 >
-                  美金 / 本币
+                  <span
+                    aria-hidden
+                    style={{
+                      width: 14,
+                      height: 14,
+                      borderRadius: 4,
+                      border: `1.5px solid ${localCcyIsUsd ? color.hairline : placementDualOn ? selectAccent : color.hairlineStrong}`,
+                      background: localCcyIsUsd ? color.canvasSoft : placementDualOn ? selectAccent : color.canvas,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      boxSizing: 'border-box',
+                      flexShrink: 0,
+                      transition: 'border-color 140ms ease, background-color 140ms ease',
+                    }}
+                  >
+                    {placementDualOn && !localCcyIsUsd && (
+                      <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden>
+                        <path d="M2 5.2L4.2 7.4L8.2 2.8" stroke="#ffffff" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    )}
+                  </span>
+                  <span>美金 / 本币</span>
                 </button>
-                <button
-                  type="button"
-                  data-testid="placement-history-fallback-toggle"
-                  aria-label="补全历史价"
-                  aria-pressed={placementHistoryOn}
-                  title={
-                    placementHistoryOn
-                      ? `已开启：当期无价机型按此前最近一次有价周价格补齐展示并标出周次（当前补齐 ${placementHistoryCount} 款）`
-                      : placementHistoryCount > 0
-                        ? `默认仅显示当前时点有价机型；开启后将按此前最近有价周补齐 ${placementHistoryCount} 款缺价机型并标出周次`
-                        : '默认仅显示当前时点有价机型；开启后当期无价机型将按此前最近有价周补齐并标出周次'
-                  }
-                  className="lpl-only-main"
-                  onClick={() => actions.setColumns({ historyFallback: !placementHistoryPref })}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    height: 24,
-                    padding: '0 10px',
-                    borderRadius: radius.control,
-                    border: `1px solid ${placementHistoryOn ? selectAccent : color.hairline}`,
-                    background: placementHistoryOn ? selectSoft : color.canvas,
-                    color: placementHistoryOn ? selectSoftInk : color.body,
-                    font: 'inherit',
-                    fontSize: fontSize.caption,
-                    fontWeight: 600,
-                    lineHeight: '13px',
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                    transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease',
-                  }}
-                >
-                  <span>补全历史价</span>
-                  {placementHistoryOn && placementHistoryCount > 0 && (
-                    <span className="tnum" style={{ opacity: 0.85 }}>· {placementHistoryCount}</span>
-                  )}
-                </button>
+                {placementHistoryOn && (
+                  <button
+                    type="button"
+                    data-testid="placement-history-active-pill"
+                    aria-label="关闭补全历史价"
+                    title="当前已开启「补全历史价」（可在「设置」或点此关闭）"
+                    onClick={() => actions.setColumns({ historyFallback: false })}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      height: 22,
+                      padding: '0 8px',
+                      borderRadius: radius.pill,
+                      border: 'none',
+                      background: selectSoft,
+                      color: selectSoftInk,
+                      font: 'inherit',
+                      fontSize: 11,
+                      fontWeight: 500,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <span>已补全历史价</span>
+                    {placementHistoryCount > 0 && (
+                      <span className="tnum" style={{ opacity: 0.85 }}>· {placementHistoryCount} 款</span>
+                    )}
+                    <span aria-hidden style={{ opacity: 0.72, marginLeft: 1 }}>×</span>
+                  </button>
+                )}
               </span>
             </ConfigProvider>
           ) : undefined
@@ -1461,7 +1478,11 @@ export default function ColumnsView(props: {
             priceTypes={state.priceTypes}
             onPriceTypeToggle={setPriceType}
             {...(placement
-              ? {}
+              ? {
+                  placementHistoryOn,
+                  placementHistoryCount,
+                  onPlacementHistoryOn: (next: boolean) => actions.setColumns({ historyFallback: next }),
+                }
               : {
                   lineShape,
                   onLineShape: setLineShapePref,

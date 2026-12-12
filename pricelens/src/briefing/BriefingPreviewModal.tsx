@@ -36,7 +36,7 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           {item.countryName}各产业价格监测
         </div>
         <div style={{ fontSize: 20, fontWeight: 400, color: '#27272a', marginTop: 10, lineHeight: 1.4 }}>
-          ——数据来自于 {item.channelLabel} 电渠 {item.weekLabel} 数据
+          ——数据来自于 {item.channelLabel} 电渠 {item.periodLabel || item.weekLabel} 数据
         </div>
         <div
           style={{
@@ -54,6 +54,10 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
   }
 
   if (item.kind === 'chart') {
+    const periodText = item.slide.periodLabel || item.slide.weekLabel;
+    const chartFootnote = periodText && !item.slide.footnote.includes(periodText)
+      ? `${item.slide.footnote} · ${periodText}`
+      : item.slide.footnote;
     return (
       <div
         data-testid="briefing-preview-chart"
@@ -72,8 +76,28 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           boxSizing: 'border-box',
         }}
       >
-        <div style={{ fontSize: 18, fontWeight: 700, color: '#0d0d12', lineHeight: 1.3, marginBottom: 8, flexShrink: 0 }}>
-          {item.slide.title}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'baseline',
+            justifyContent: 'space-between',
+            gap: 12,
+            marginBottom: 8,
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ fontSize: 18, fontWeight: 700, color: '#0d0d12', lineHeight: 1.3, minWidth: 0 }}>
+            {item.slide.title}
+          </div>
+          {periodText && (
+            <div
+              data-testid="briefing-preview-period"
+              className="tnum"
+              style={{ ...NUM, fontSize: 11, color: '#52525b', whiteSpace: 'nowrap', flexShrink: 0 }}
+            >
+              价格周期：{periodText}
+            </div>
+          )}
         </div>
         <div
           style={{
@@ -102,14 +126,19 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
             bottom: '2.2%',
             fontSize: 11,
             color: '#52525b',
+            ...NUM,
           }}
         >
-          {item.slide.footnote}
+          {chartFootnote}
         </div>
       </div>
     );
   }
 
+  const periodText = item.slide.periodLabel || item.slide.weekLabel;
+  const tableFootnote = periodText && !item.slide.footnote.includes(periodText)
+    ? `${item.slide.footnote} · ${periodText}`
+    : item.slide.footnote;
   const suffix = item.totalChunks > 1
     ? `（价格明细 ${item.chunkIndex + 1}/${item.totalChunks}）`
     : item.slide.captureKind === 'chart_table'
@@ -134,8 +163,28 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
         boxSizing: 'border-box',
       }}
     >
-      <div style={{ fontSize: 18, fontWeight: 700, color: '#0d0d12', lineHeight: 1.3, marginBottom: 8, flexShrink: 0 }}>
-        {item.slide.title}{suffix}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'baseline',
+          justifyContent: 'space-between',
+          gap: 12,
+          marginBottom: 8,
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ fontSize: 18, fontWeight: 700, color: '#0d0d12', lineHeight: 1.3, minWidth: 0 }}>
+          {item.slide.title}{suffix}
+        </div>
+        {periodText && (
+          <div
+            data-testid="briefing-preview-period"
+            className="tnum"
+            style={{ ...NUM, fontSize: 11, color: '#52525b', whiteSpace: 'nowrap', flexShrink: 0 }}
+          >
+            价格周期：{periodText}
+          </div>
+        )}
       </div>
       <div style={{ flex: '1 1 0', minHeight: 0, overflow: 'hidden' }}>
         <table
@@ -210,9 +259,10 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           bottom: '2.2%',
           fontSize: 11,
           color: '#52525b',
+          ...NUM,
         }}
       >
-        {item.slide.footnote}
+        {tableFootnote}
       </div>
     </div>
   );

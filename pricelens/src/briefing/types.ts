@@ -1,5 +1,5 @@
 // ============================================================
-// S1 简报篮与 W49 同款原生 PPTX 导出 · 领域类型定义
+// F2 报告与 W49 同款原生 PPTX 导出 · 领域类型定义
 // ============================================================
 import type { AggMode, CurrencyMode, Granularity, Industry } from '../dataModel/types';
 import type { ColumnsView, MainProduct, PickerMode, PlatformSelection, ViewMode } from '../state/filtersTypes';
@@ -9,6 +9,8 @@ export type BriefingCaptureKind = 'chart' | 'chart_table' | 'table';
 
 /** 视图摘要标签（侧边栏紧凑展示） */
 export type BriefingViewTag =
+  | '价格摆位 · 精确'
+  | '价格摆位 · 列表'
   | '价格摆位 · 精确位置'
   | '价格摆位 · 列表排布'
   | '产品组走势'
@@ -59,8 +61,10 @@ export interface BriefingSlide {
   industryLabel: string;
   /** 渠道说明（如 Amazon / Shopee / Ozon / 全部电渠） */
   channelLabel: string;
-  /** 周次 / 时段标签（如 W49 / 2026年11月 / 2026Q4） */
+  /** 周次 / 时段短标签（用于文件名，如 W49 / 2026年11月 / 2026Q4） */
   weekLabel: string;
+  /** 完整价格时间口径（用于 PPT 页眉时间标与注记，如 2026W49（12-02）或 2026W42 – 2026W49） */
+  periodLabel?: string;
   /** 币种口径说明（如 USD/本币 / USD / 本币） */
   currencyLabel: string;
   /** PPT 页顶标题（支持原地修改；默认对齐 W49：「{国家}{产业}价格监测——{摘要}」） */
@@ -104,6 +108,7 @@ export type DeckRenderSlide =
       countryName: string;
       channelLabel: string;
       weekLabel: string;
+      periodLabel?: string;
       currencyLabel: string;
       contentCount: number;
     }

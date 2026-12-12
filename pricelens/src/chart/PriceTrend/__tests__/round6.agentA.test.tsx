@@ -656,9 +656,14 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(pos(screen.getByTestId('chart-display-basis'))).toBeLessThan(pos(screen.getByTestId('slot-previous')));
     expect(pos(screen.getByTestId('slot-previous'))).toBeLessThan(pos(screen.getByTestId('legend-tools')));
     expect(pos(screen.getByTestId('legend-tools'))).toBeLessThan(pos(screen.getByTestId('chart-settings-btn')));
+    // 2026-12-12 P-B：摆位主行默认「列表」，双字「列表｜精确」，「补全历史价」收进 ⚙ 设置左栏
+    expect(screen.getByTestId('placement-mode-list').textContent).toBe('列表');
+    expect(screen.getByTestId('placement-mode-list').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('placement-mode-exact').textContent).toBe('精确');
+    expect(screen.queryByTestId('placement-history-fallback-toggle')).toBeNull();
     fireEvent.click(screen.getByTestId('chart-settings-btn'));
     const panel = await screen.findByTestId('chart-unified-settings');
-    for (const t of ['Y 刻度线', '价格档位']) expect(within(panel).getByText(t)).toBeTruthy();
+    for (const t of ['补全历史价', 'Y 刻度线', '价格档位']) expect(within(panel).getByText(t)).toBeTruthy();
     for (const t of ['Y 轴范围', '每格高度', '折线样式', '缺周沿用']) expect(within(panel).queryByText(t)).toBeNull();
   });
 

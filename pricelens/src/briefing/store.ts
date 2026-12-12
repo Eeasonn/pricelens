@@ -390,14 +390,17 @@ export function buildDeckOutline(
       let j = i;
       const channels = new Set<string>();
       const currencies = new Set<string>();
+      const periods = new Set<string>();
       while (j < slides.length && slides[j].countryCode === s.countryCode) {
         if (slides[j].channelLabel) channels.add(slides[j].channelLabel);
         if (slides[j].currencyLabel) currencies.add(slides[j].currencyLabel);
+        if (slides[j].periodLabel) periods.add(slides[j].periodLabel!);
         j += 1;
       }
       const currencySummary = currencies.has('USD/本币') || currencies.size > 1
         ? 'USD/本币'
         : ([...currencies][0] ?? s.currencyLabel ?? 'USD');
+      const coverPeriod = periods.size === 1 ? [...periods][0] : s.periodLabel;
       out.push({
         kind: 'cover',
         key: `cover-${s.countryCode}-${i}`,
@@ -406,6 +409,7 @@ export function buildDeckOutline(
         countryName: s.countryName,
         channelLabel: [...channels].slice(0, 2).join(' / ') || s.channelLabel,
         weekLabel: s.weekLabel,
+        ...(coverPeriod ? { periodLabel: coverPeriod } : {}),
         currencyLabel: currencySummary,
         contentCount: j - i,
       });

@@ -27,6 +27,7 @@ import {
   startEditingBriefingSlide,
 } from '../store';
 import { SLIDE_H_EMU, SLIDE_W_EMU, buildW49PptxBytes, buildW49PptxFilename } from '../pptxExport';
+import { formatBriefingPricePeriod } from '../capture';
 import BriefingSidebar from '../BriefingSidebar';
 import BriefingEditBanner from '../BriefingEditBanner';
 import FloatingQuickMenu from '../../components/FloatingQuickMenu';
@@ -65,10 +66,11 @@ const makeSlideInput = (
   industryLabel: '手机',
   channelLabel: 'Amazon',
   weekLabel: 'W49',
+  periodLabel: '2026W49（12-02）',
   currencyLabel: 'USD/本币',
   title,
-  footnote: `注：数据来源于${countryName}Amazon电渠`,
-  viewTag: '价格摆位 · 精确位置',
+  footnote: `注：数据来源于${countryName}Amazon电渠 · 2026W49（12-02）`,
+  viewTag: '价格摆位 · 精确',
   captureKind: 'chart',
   imageDataUrl: TINY_PNG,
   imageWidth: 1200,
@@ -195,25 +197,53 @@ describe('briefing store & W49 PPTX 导出引擎', () => {
     expect(presXml).toContain(`cy="${SLIDE_H_EMU}"`);
     expect(presXml).toContain('type="screen16x9"');
 
-    // Slide 1: SA 国家章节封面
+    // Slide 1: SA 国家章节封面（含完整带日期价格周期）
     const slide1 = strFromU8(files['ppt/slides/slide1.xml']);
     expect(slide1).toContain('沙特各产业价格监测');
-    expect(slide1).toContain('——数据来自于 Amazon 电渠 W49 数据');
+    expect(slide1).toContain('——数据来自于 Amazon 电渠 2026W49（12-02） 数据');
     expect(slide1).toContain('价格数据（USD/本币）');
     expect(slide1).toContain('sz="3200"');
 
-    // Slide 2: SA 图表页（含 XML & 转义 + <p:pic>）
+    // Slide 2: SA 图表页（含 XML & 转义 + 价格周期右上时间标 + 含时间注记 + <p:pic>）
     const slide2 = strFromU8(files['ppt/slides/slide2.xml']);
     expect(slide2).toContain('沙特手机价格监测——精确价格摆位 &amp; 对比');
+    expect(slide2).toContain('价格周期：2026W49（12-02）');
     expect(slide2).toContain('<p:pic>');
-    expect(slide2).toContain('注：数据来源于沙特Amazon电渠');
+    expect(slide2).toContain('注：数据来源于沙特Amazon电渠 · 2026W49（12-02）');
 
-    // Slide 3: SA 原生可编辑明细表页（<a:tbl>）
+    // Slide 3: SA 原生可编辑明细表页（<a:tbl> + 价格周期右上时间标）
     const slide3 = strFromU8(files['ppt/slides/slide3.xml']);
     expect(slide3).toContain('<a:tbl>');
+    expect(slide3).toContain('价格周期：2026W49（12-02）');
     expect(slide3).toContain('Huawei Mate X7');
     expect(slide3).toContain('1,466');
     expect(slide3).toContain('Apple iPhone 18 Pro');
+
+    // 区间走势时间口径派生（起止周含日期）
+    expect(
+      formatBriefingPricePeriod({
+        buckets: [
+          { id: '202642', xLabel: '10-14', anchorDate: '2026-10-14' },
+          { id: '202649', xLabel: '12-02', anchorDate: '2026-12-02' },
+        ],
+        rangeStart: '202642',
+        rangeEnd: '202649',
+        granularity: 'week',
+        singlePoint: false,
+      }),
+    ).toBe('2026W42 – 2026W49（10-14 至 12-02）');
+    expect(
+      formatBriefingPricePeriod({
+        buckets: [
+          { id: '202642', xLabel: '10-14', anchorDate: '2026-10-14' },
+          { id: '202649', xLabel: '12-02', anchorDate: '2026-12-02' },
+        ],
+        rangeStart: '202642',
+        rangeEnd: '202649',
+        granularity: 'week',
+        singlePoint: true,
+      }),
+    ).toBe('2026W49（12-02）');
   });
 
   it('F2 悬浮报告浮板：浮卡/横轨双形态切换、原地改标题、调出修改自动收起与 16:9 预览弹窗', async () => {
@@ -257,6 +287,7 @@ describe('briefing store & W49 PPTX 导出引擎', () => {
     expect(thumbs).toHaveLength(2);
     fireEvent.click(thumbs[1]);
     expect(await within(modal).findByTestId('briefing-preview-chart')).toBeTruthy();
+    expect(within(modal).getByTestId('briefing-preview-period').textContent).toContain('2026W49（12-02）');
 
     // 点击「调出修改」自动收起浮板把满宽画布归还用户
     fireEvent.click(within(screen.getByTestId('briefing-sidebar')).getByTestId('briefing-slide-reedit'));
