@@ -124,20 +124,20 @@ describe('底栏「添加产品组」浅蓝虚线全宽按钮与零底栏撤销�
     expect(within(footer).queryByTestId('group-split-undo-bar')).toBeNull();
     expect(firstRow.style.backgroundColor).toBe('rgb(255, 255, 255)');
 
-    // 「添加产品组」占满清空左侧全部空间，采用方案 A 浅蓝虚线按钮，突出黑底「应用」为主 CTA
+    // 「添加产品组」占满应用左侧全部空间，采用浅蓝实线按钮，突出黑底「应用」为主 CTA
     expect(add.style.flex).toBe('1 1 0px');
     expect(add.style.backgroundColor).toBe('rgb(245, 249, 255)'); // #f5f9ff
-    expect(add.style.borderStyle).toBe('dashed');
+    expect(add.style.borderStyle).toBe('solid');
     expect(add.style.borderColor).toBe('rgb(199, 217, 248)'); // #c7d9f8
     expect(add.style.color).toBe('rgb(0, 83, 194)'); // selectSoftInk #0053c2
     expect(add.style.fontWeight).toBe('600');
     expect(add.className.split(/\s+/)).toContain('lpl-pk-add');
 
-    // 悬停转实线蓝边 + 浅蓝底
+    // 悬停加深实线蓝边 + 浅蓝底
     const fs = (await import(/* @vite-ignore */ 'node:fs' as string)) as { readFileSync(path: string, encoding: 'utf8'): string };
     const cwd = (globalThis as unknown as { process: { cwd: () => string } }).process.cwd();
     const css = fs.readFileSync(`${cwd}/src/index.css`, 'utf8');
-    const rule = new RegExp(`${escapeRe(".lpl-pk-add.lpl-pk-ghost:not([aria-disabled='true']):hover")}\\s*\\{[\\s\\S]*?background:\\s*#e8f1ff\\s*!important;[\\s\\S]*?border-style:\\s*solid\\s*!important;[\\s\\S]*?\\}`);
+    const rule = new RegExp(`${escapeRe(".lpl-pk-add.lpl-pk-ghost:not([aria-disabled='true']):hover")}\\s*\\{[\\s\\S]*?background:\\s*#e8f1ff\\s*!important;[\\s\\S]*?border-color:\\s*var\\(--pl-link,\\s*#0070f3\\)\\s*!important;[\\s\\S]*?\\}`);
     expect(css).toMatch(rule);
     // 点过规格药丸（焦点留在行内其他按钮）不得触发行首 × 删除按钮常驻；仅悬停整行或焦点落在行首删除槽自身才显现
     expect(css).not.toContain('.lpl-product-row:focus-within .lpl-row-lead.has-delete');

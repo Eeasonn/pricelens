@@ -182,10 +182,9 @@ describe('AUD-A2: PlacementPanel 坐标签名响应 it.y 变化与全隐藏区�
         hiddenKeys={new Set()}
       />,
     );
+    // 2026-12-12：摆位卡悬停不再弹浮窗，RRP 价格直接在摆位卡上展示
+    expect(screen.getByTestId('placement-line2').textContent).toContain('$1,200');
     fireEvent.mouseEnter(screen.getByTestId('placement-box'));
-    const tip = screen.getByTestId('placement-tip');
-    expect(tip.textContent).toContain('RRP');
-    expect(tip.textContent).toContain('1,200');
-    expect(tip.textContent).not.toContain('折后价');
+    expect(screen.queryByTestId('placement-tip')).toBeNull();
   });
 });

@@ -338,7 +338,7 @@ export function listCardsOf(
 /** 卡片单位（产品组 = 组，品牌 = 品牌，合并 = 合并） */
 export const cardUnitOf = (basis: DisplayBasis): string => (basis === 'brand' ? '品牌' : basis === 'merge' ? '合并' : '组');
 
-/** 「添加产品组」按钮（视觉方案 A：浅蓝虚线框占满左侧，保持黑底「应用」为唯一主按钮） */
+/** 「添加产品组」按钮（浅蓝实线框占满左侧，保持黑底「应用」为唯一主按钮） */
 const ADD_MAIN: CSSProperties = {
   flex: '1 1 0',
   minWidth: 0,
@@ -348,7 +348,7 @@ const ADD_MAIN: CSSProperties = {
   alignItems: 'center',
   justifyContent: 'center',
   gap: 5,
-  border: '1px dashed #c7d9f8',
+  border: '1px solid #c7d9f8',
   borderRadius: 7,
   background: '#f5f9ff',
   color: selectSoftInk,

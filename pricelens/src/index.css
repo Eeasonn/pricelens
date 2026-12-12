@@ -686,11 +686,10 @@ button.lpl-map-card:hover {
 .lpl-pk-back { transition: background-color var(--pl-motion-fast, 160ms) ease, border-color var(--pl-motion-fast, 160ms) ease, color var(--pl-motion-fast, 160ms) ease; }
 .lpl-pk-back:hover { background: var(--pl-select-soft, #e8f1ff) !important; border-color: var(--pl-link, #0070f3) !important; color: var(--pl-select-ink, #0053c2) !important; }
 .lpl-pk-del:hover { color: var(--pl-error-ink, #c20000); border-color: rgba(194, 0, 0, 0.35) !important; background: var(--pl-error-soft, #fef3f2); }
-/* 选品浮窗「添加产品组」按钮（2026-12-11 视觉方案 A）：浅蓝虚线框，悬停转实线蓝边 + 浅蓝底 */
+/* 选品浮窗「添加产品组」按钮：浅蓝实线框，悬停加深实线蓝边 + 浅蓝底 */
 .lpl-pk-add.lpl-pk-ghost:not([aria-disabled='true']):hover {
   background: #e8f1ff !important;
   border-color: var(--pl-link, #0070f3) !important;
-  border-style: solid !important;
 }
 .lpl-pk-primary:not(:disabled):hover { opacity: 0.88; }
 .lpl-pk-split-btn { transition: background-color 120ms ease; }

@@ -172,16 +172,11 @@ describe('2026-12-08 显示不下治理回归', () => {
       />,
     );
     const box = screen.getByTestId('placement-box');
+    expect(box.textContent).toContain('12+512GB / 柔光屏');
+    expect(box.textContent).toContain('15,490,000');
+    // 2026-12-12：摆位卡悬停不再弹遮挡邻列的浮窗
     fireEvent.mouseEnter(box);
-    const tip = screen.getByTestId('placement-tip');
-    expect(tip.style.width).toBe('max-content');
-    expect(tip.style.maxWidth).toContain('440px');
-    expect(tip.style.maxWidth).toContain('100vw');
-    // 10 位数字（15,490,000）触发动态算宽 > 旧定宽 56px / 64px
-    const numCells = Array.from(tip.querySelectorAll('.tnum'));
-    const rrpHeader = numCells.find((el) => el.textContent === 'RRP') as HTMLElement;
-    expect(parseInt(rrpHeader.style.width, 10)).toBeGreaterThan(64);
-    expect(tip.textContent).toContain('12+512GB / 柔光屏');
+    expect(screen.queryByTestId('placement-tip')).toBeNull();
   });
 
   it('TrendTables 宽表：产品名允许 2 行折行、配置列随长配置动态拓宽 >84px、基准下拉支持 480px', () => {

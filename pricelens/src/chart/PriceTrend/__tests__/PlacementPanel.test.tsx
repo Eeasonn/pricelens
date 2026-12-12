@@ -76,14 +76,14 @@ describe('PlacementPanel', () => {
     expect(screen.getByTestId('placement-panel').textContent).not.toContain('该时点无价');
   });
 
-  it('摆位框只读不可点击（悬停仍出悬停卡，点击不隐藏也不触发对标基准）', () => {
+  it('摆位框只读不可点击（悬停不弹遮挡浮窗，点击不隐藏也不触发对标基准）', () => {
     renderPanel();
     const [first] = screen.getAllByTestId('placement-box');
     expect(first.tagName).not.toBe('BUTTON');
     expect(first.style.cursor).toBe('default');
     expect(first.getAttribute('title')).toBeNull();
     fireEvent.mouseEnter(first);
-    expect(screen.getByTestId('placement-tip').textContent).toContain('2026W48');
+    expect(screen.queryByTestId('placement-tip')).toBeNull();
     fireEvent.click(first);
     expect(screen.getAllByTestId('placement-box')).toHaveLength(2);
     expect(screen.queryByTestId('placement-ref-line')).toBeNull();

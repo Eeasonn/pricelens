@@ -3,23 +3,19 @@
 // 只画一个时点。每个有价产品一个圆角矩形框（radius.control、hairline 边框、白底、
 // 品牌色 3px 左边条；我司产品淡蓝底纹 + 加粗边），框垂直中心 = 避让后的位置，细引线连到
 // 真实价格处的小圆点；框内两行：行1 型号 + 配置，行2 价格（tnum）。
-// 该时点无价的产品不进轴、不造点；悬停 / 键盘聚焦框 = 悬停卡（placement-tip）；
-// 摆位框只读浏览，不提供点击或跨列基准对标。决策见 .impeccable/surfaces/placement-view.md。
+// 该时点无价的产品不进轴、不造点；摆位框只读浏览，悬停仅轻亮自身边框与阴影、不弹遮挡邻列的浮窗；
+// 不提供点击或跨列基准对标。决策见 .impeccable/surfaces/placement-view.md。
 // ============================================================
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import type { CurrencyMode, Granularity, Industry } from '../../dataModel/types';
 import { brandColorOf, color, font, fontSize, motion, radius, shadow, space } from '../../theme/tokens';
-import BrandDot from '../../components/BrandMark';
 import { getLocalCurrency } from '../../state/fx';
-import { curCodeOf, moneyPlain } from './helpers';
 import { tierBandsOf } from '../../dataModel/aggregate';
 import {
   PLACEMENT_BOX_EST_H,
   PLACEMENT_BOX_GAP,
   layoutPlacement,
   placementBucketLabel,
-  placementDateOf,
   placementYOf,
   type PlacementItem,
   type PlacementPanelModel,
@@ -53,11 +49,6 @@ export function placementAriaOf(
   return `${panelLabel} 摆位，时点 ${timeLabel}；${priced.join('；') || '无产品'}`;
 }
 
-const fmtSignedPct = (v: number): string => {
-  const n = Math.round(Math.abs(v) * 1000) / 10;
-  return `${v > 0 ? '+' : v < 0 ? '−' : '±'}${n}%`;
-};
-
 export default function PlacementPanel(props: {
   /** 小图名（品牌显示名），用于文字替代 */
   label: string;
@@ -90,7 +81,6 @@ export default function PlacementPanel(props: {
 }) {
   const { panel, plotHeight, plotTop, granularity, currency } = props;
   const dualOn = Boolean(props.dualCurrency && getLocalCurrency() !== 'USD');
-  const altCurrency: CurrencyMode = currency === 'usd' ? 'local' : 'usd';
   const items = useMemo(
     () => panel.items.filter((it) => !(it.seriesKey && props.hiddenKeys.has(it.seriesKey))),
     [panel.items, props.hiddenKeys],
@@ -127,36 +117,10 @@ export default function PlacementPanel(props: {
     onNeedHeight?.(panel.key, need);
   }, [onNeedHeight, panel.key, need, needSig]);
 
-  const [hover, setHover] = useState<{ i: number; rect: DOMRect } | null>(null);
-  const hoverItem = hover ? items[hover.i] : null;
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   useEffect(() => {
-    setHover(null);
+    setHoverIdx(null);
   }, [hoverResetSig]);
-  useEffect(() => {
-    if (!hover || typeof window === 'undefined') return;
-    const clear = (): void => setHover(null);
-    window.addEventListener('scroll', clear, { passive: true, capture: true });
-    return () => window.removeEventListener('scroll', clear, { capture: true });
-  }, [hover != null]);
-  // 悬停卡宽高实测做双向视口钳制（2026-12-04 审计 B-30 + 2026-12-08 千万本币价宽度自适应）
-  const tipRef = useRef<HTMLDivElement | null>(null);
-  const [tipSize, setTipSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
-  useLayoutEffect(() => {
-    const w = tipRef.current?.offsetWidth ?? 0;
-    const h = tipRef.current?.offsetHeight ?? 0;
-    if (w !== tipSize.w || h !== tipSize.h) setTipSize({ w, h });
-  }, [tipSize.w, tipSize.h, hoverItem]);
-  const tipH = tipSize.h;
-  const tipTop = (() => {
-    if (!hover) return 0;
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 9999;
-    if (hover.rect.top + tipH > vh - 8 && hover.rect.bottom - tipH >= 8) return hover.rect.bottom - tipH;
-    return Math.max(8, Math.min(hover.rect.top, vh - 8 - tipH));
-  })();
-  const timeTag = props.endBucket ? placementBucketLabel(granularity, props.endBucket) : '—';
-  const timeDate = props.endBucket ? placementDateOf(granularity, props.endBucket) : null;
-  const cur = curCodeOf(currency);
-  const changeLabel = granularity === 'week' ? '周环比' : granularity === 'month' ? '月环比' : '季环比';
   const tierBandRects = useMemo(() => {
     if (!props.showTiers || currency !== 'usd' || !props.domain || !props.industry) return [];
     const dom = props.domain;
@@ -226,7 +190,7 @@ export default function PlacementPanel(props: {
           const itemId = it.seriesKey ?? it.selKey;
           const dimByLegend = props.hoverKey != null && it.seriesKey !== props.hoverKey;
           const own = it.isOwn;
-          const isHovered = hover?.i === i;
+          const isHovered = hoverIdx === i;
           // 2026-12-10 Eason：我司品牌摆位不加特殊底色与蓝框，全部品牌统一白底 + 细灰描边（左侧品牌红条已清晰标识）
           const borderSide = isHovered
             ? `1px solid ${color.hairlineStrong}`
@@ -234,14 +198,11 @@ export default function PlacementPanel(props: {
           const hasStaleBadge = Boolean(it.stale && it.staleWeek);
           const showItemDual = dualOn && Boolean(it.altYLabel);
           const priceAria = showItemDual ? `${it.yLabel} / ${it.altYLabel}` : it.yLabel;
-          const enterHover = (): void => {
-            const rect = boxRefs.current.get(itemId)?.getBoundingClientRect();
-            if (rect) setHover({ i, rect });
-          };
+          const enterHover = (): void => setHoverIdx(i);
           const leaveHover = (related: EventTarget | null): void => {
             const boxEl = boxRefs.current.get(itemId);
             if (related instanceof Node && boxEl?.contains(related)) return;
-            setHover(null);
+            setHoverIdx((prev) => (prev === i ? null : prev));
           };
           return (
             <div
@@ -374,117 +335,6 @@ export default function PlacementPanel(props: {
           </div>
         )}
       </div>
-      {/* 悬停卡：与趋势图浮卡同一卡片语言（第六轮：卡头时点在左、币种缩写右上角；表头不带括号币种；
-          RRP / 折后价 / 环比 三列数值与表头一律居右、列间细竖线；环比只用文字色不带底色；字号 12 / 表头 11；
-          产品名折行不截断）。portal + fixed，不被横滑容器裁剪 */}
-      {hoverItem && hover && typeof document !== 'undefined' && (() => {
-        const showDisc = !props.priceTypes || props.priceTypes.discounted;
-        const altCur = curCodeOf(altCurrency);
-        const rrpMain = hoverItem.rrp != null ? moneyPlain(Math.round(hoverItem.rrp), currency) : '—';
-        const rrpAlt = dualOn && hoverItem.altRrp != null ? moneyPlain(Math.round(hoverItem.altRrp), altCurrency) : null;
-        const rrpStr = rrpAlt ? `${rrpMain} / ${rrpAlt}` : rrpMain;
-        const priceMain = hoverItem.price != null ? moneyPlain(Math.round(hoverItem.price), currency) : '—';
-        const priceAlt = dualOn && hoverItem.altPrice != null ? moneyPlain(Math.round(hoverItem.altPrice), altCurrency) : null;
-        const priceStr = priceAlt ? `${priceMain} / ${priceAlt}` : priceMain;
-        const changeStr = hoverItem.change != null ? fmtSignedPct(hoverItem.change) : '—';
-        const rrpW = Math.max(36, Math.ceil(rrpStr.length * 7.6) + 8);
-        const priceW = Math.max(46, Math.ceil(Math.max('折后价'.length * 11, priceStr.length * 7.6)) + 8);
-        const changeW = Math.max(46, Math.ceil(Math.max(changeLabel.length * 11, changeStr.length * 7.6)) + 8);
-        const tipMaxW = dualOn ? 540 : 440;
-        const estTipW = Math.min(tipMaxW, Math.max(280, rrpW + (showDisc ? priceW + 13 : 0) + changeW + 220));
-        const winW = typeof document !== 'undefined' ? (document.documentElement.clientWidth || window.innerWidth) : 9999;
-        const clampW = Math.min(tipSize.w > 0 ? tipSize.w : estTipW, Math.max(220, winW - 16));
-        const tipLeft = (() => {
-          if (hover.rect.right + 8 + clampW <= winW - 8) return hover.rect.right + 8;
-          if (hover.rect.left - 8 - clampW >= 8) return hover.rect.left - 8 - clampW;
-          return Math.max(8, Math.min(hover.rect.right + 8, winW - 8 - clampW));
-        })();
-        return createPortal(
-          <div
-            ref={tipRef}
-            role="tooltip"
-            data-testid="placement-tip"
-            style={{
-              position: 'fixed',
-              left: tipLeft,
-              top: tipTop,
-              zIndex: 46,
-              pointerEvents: 'none',
-              width: 'max-content',
-              minWidth: Math.min(260, Math.max(220, winW - 16)),
-              maxWidth: `min(${tipMaxW}px, calc(100vw - 16px))`,
-              boxSizing: 'border-box',
-              background: color.canvas,
-              border: `1px solid ${color.hairline}`,
-              borderRadius: radius.card,
-              boxShadow: shadow.l2,
-              padding: '6px 10px 7px',
-              fontFamily: font.family,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 12, fontWeight: 600, color: color.ink, marginBottom: 3 }}>
-              <span>{timeTag}{timeDate && granularity === 'week' ? ` · ${timeDate}` : ''}</span>
-              <span className="tnum" style={{ fontWeight: 400, color: color.mute }}>{dualOn ? `${cur} / ${altCur}` : cur}</span>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, lineHeight: '14px', fontWeight: 600, color: color.ink }}>
-              <span style={{ width: 8, flexShrink: 0 }} />
-              <span style={{ flex: '1 1 0', minWidth: 0 }}>产品</span>
-              <span className="tnum" style={{ width: rrpW, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>RRP</span>
-              {showDisc && (
-                <>
-                  <span aria-hidden style={{ width: 1, alignSelf: 'stretch', background: color.hairlineStrong, flexShrink: 0 }} />
-                  <span style={{ width: priceW, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>折后价</span>
-                </>
-              )}
-              <span aria-hidden style={{ width: 1, alignSelf: 'stretch', background: color.hairlineStrong, flexShrink: 0 }} />
-              <span style={{ width: changeW, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap' }}>{changeLabel}</span>
-            </div>
-            <div style={{ display: 'flex', alignItems: hoverItem.label.config ? 'flex-start' : 'center', gap: 6, fontSize: 12, lineHeight: '16px', marginTop: 2 }}>
-              <BrandDot brand={hoverItem.brand} style={hoverItem.label.config ? { marginTop: 4 } : undefined} />
-              {/* 第六轮 E11：摆位卡不显示品牌词（色点承担品牌识别）；stale 行带周次；长型号与配置拆两行清晰展示 */}
-              <span style={{ flex: '1 1 0', minWidth: 0, color: color.body, whiteSpace: 'normal', overflowWrap: 'anywhere', display: 'flex', flexDirection: 'column', gap: 1 }}>
-                <span>
-                  {hoverItem.label.model}
-                  {!hoverItem.label.config && hoverItem.stale && hoverItem.staleWeek ? (
-                    <span className="tnum" style={{ marginLeft: 6, fontSize: 11, color: color.mute }}>
-                      {placementBucketLabel(granularity, hoverItem.staleWeek)}
-                    </span>
-                  ) : null}
-                </span>
-                {hoverItem.label.config && (
-                  <span className="tnum" style={{ fontSize: 11, lineHeight: '14px', color: color.mute }}>
-                    {hoverItem.label.config}
-                    {hoverItem.stale && hoverItem.staleWeek ? (
-                      <span style={{ marginLeft: 6 }}>
-                        {placementBucketLabel(granularity, hoverItem.staleWeek)}
-                      </span>
-                    ) : null}
-                  </span>
-                )}
-              </span>
-              <span className="tnum" style={{ width: rrpW, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap', color: hoverItem.rrp != null ? color.body : color.mute }}>
-                {rrpStr}
-              </span>
-              {showDisc && (
-                <>
-                  <span aria-hidden style={{ width: 1, alignSelf: 'stretch', background: color.hairlineStrong, flexShrink: 0 }} />
-                  <span className="tnum" style={{ width: priceW, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap', fontWeight: 600, color: hoverItem.price != null ? color.ink : color.mute }}>
-                    {priceStr}
-                  </span>
-                </>
-              )}
-              <span aria-hidden style={{ width: 1, alignSelf: 'stretch', background: color.hairlineStrong, flexShrink: 0 }} />
-              <span
-                className="tnum"
-                style={{ width: changeW, textAlign: 'right', flexShrink: 0, whiteSpace: 'nowrap', fontWeight: 600, color: hoverItem.change == null ? color.mute : hoverItem.change > 0.005 ? color.link : hoverItem.change < -0.005 ? color.attentionInk : color.body }}
-              >
-                {changeStr}
-              </span>
-            </div>
-          </div>,
-          document.body,
-        );
-      })()}
     </div>
   );
 }

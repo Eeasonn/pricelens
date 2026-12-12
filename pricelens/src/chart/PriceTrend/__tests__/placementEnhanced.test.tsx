@@ -164,9 +164,9 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
     expect(boxes[0].style.cursor).toBe('default');
     expect(boxes[0].getAttribute('title')).toBeNull();
 
-    // 悬停仍正常显示价格详情浮卡，不出右上角操作浮囊，点击无任何隐藏/基准副作用
+    // 悬停不弹遮挡邻列的浮窗，也不出右上角操作浮囊，点击无任何隐藏/基准副作用
     fireEvent.mouseEnter(boxes[0]);
-    expect(screen.getByTestId('placement-tip').textContent).toContain('2026W48');
+    expect(screen.queryByTestId('placement-tip')).toBeNull();
     expect(screen.queryByTestId('placement-hide-btn')).toBeNull();
     expect(screen.queryByTestId('placement-focus-trend')).toBeNull();
 
@@ -226,11 +226,9 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
     expect(priceSpan.textContent).toBe('$641 / 56 990 ₽');
     expect(priceSpan.children).toHaveLength(0);
 
+    // 2026-12-12：摆位卡悬停不再弹遮挡邻列的浮窗
     fireEvent.mouseEnter(screen.getByTestId('placement-box'));
-    const tip = screen.getByTestId('placement-tip');
-    expect(tip.textContent).toContain('USD / RUB');
-    expect(tip.textContent).toContain('641 / 56 990');
-    expect(tip.textContent).toContain('720 / 64 990');
+    expect(screen.queryByTestId('placement-tip')).toBeNull();
 
     // 本币本身为 USD 时不重复拼成 `$641 / $641`
     const ccySpy = vi.spyOn(fx, 'getLocalCurrency').mockReturnValue('USD');
