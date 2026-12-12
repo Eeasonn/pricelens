@@ -132,27 +132,23 @@ describe('placementModelOf', () => {
     expect(x.items.find((it) => it.seriesKey === A.key)!.stale).toBe(false);
   });
 
-  it('开关开着时清单里只剩「所有时点无数据」（2026-12-02 Eason）：时点之后才有价的取之后最近有价点摆位；任何时点都没价的才留在清单', () => {
+  it('「补全历史价」仅回溯不晚于当前时点的历史有价周（2026-12-12）：时点之后才上市的产品不借未来价，留在缺采清单', () => {
     const Later = ser('m-later', [pt('202646', null), pt('202647', null), pt('202649', 700), pt('202650', 750)]); // 时点之后才上市
     const Never = ser('m-never', [pt('202646', null), pt('202648', null)]); // 任何时点都没价
     const Gone = ser('m-gone', []); // 没有任何点
     const ps = [{ key: 'brand|Z', sels: [sel('m-later'), sel('m-never'), sel('m-gone')], series: [Later, Never, Gone] }];
-    // 开关关：三个都在「该时点无价」清单里
+    // 开关关（默认）：三个都在「该时点无价」清单里
     const off = placementModelOf(ps, '202648', 'usd');
     expect(off.panels[0].items).toHaveLength(0);
     expect(off.panels[0].missing.map((it) => it.seriesKey)).toEqual([Later.key, Never.key, Gone.key]);
-    // 开关开：之后才有价的摆进图（取之后最近一个有价点 = W49），清单只剩任何时点都没价的两个
+    // 开关开：绝不借用未来周（202649），三个仍留在 missing
     const on = placementModelOf(ps, '202648', 'usd', { placeMissingAtLastPrice: true });
-    const later = on.panels[0].items[0];
-    expect(later.seriesKey).toBe(Later.key);
-    expect(later.stale).toBe(true);
-    expect(later.staleWeek).toBe('202649');
-    expect(later.price).toBe(700);
-    expect(on.panels[0].missing.map((it) => it.seriesKey)).toEqual([Never.key, Gone.key]);
-    // 清单里的产品没有任何有价周 → 没有「最近有价」灰字，标题「所有时点无数据」属实
+    expect(on.panels[0].items).toHaveLength(0);
+    expect(on.panels[0].missing.map((it) => it.seriesKey)).toEqual([Later.key, Never.key, Gone.key]);
     expect(on.panels[0].missing.every((it) => it.lastPriced === null)).toBe(true);
-    // 之前有价时仍优先取之前（不会被之后的有价点顶掉）
+    // 之前有价（202647）的则按历史最近有价周补齐
     const before = placementModelOf(panels, '202648', 'usd', { placeMissingAtLastPrice: true }).panels[0].items.find((it) => it.seriesKey === B.key)!;
+    expect(before.stale).toBe(true);
     expect(before.staleWeek).toBe('202647');
   });
 

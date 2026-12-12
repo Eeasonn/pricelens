@@ -78,11 +78,12 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
     const before = latest!.mains.length;
     expect(before).toBeGreaterThanOrEqual(2);
 
+    const metaBar = screen.getByTestId('picker-list-meta-bar');
+    expect(within(metaBar).getByTestId('picker-list-clear').textContent?.trim()).toBe('清空全部');
     const footerBar = screen.getByTestId('picker-add-group');
     const btns = within(footerBar).getAllByRole('button');
-    expect(btns.map((b) => b.textContent!.trim())).toEqual(['添加产品组', '清空', '应用']);
-    expect(btns[1].getAttribute('data-testid')).toBe('picker-list-clear');
-    expect(btns[2].getAttribute('data-testid')).toBe('picker-list-apply');
+    expect(btns.map((b) => b.textContent!.trim())).toEqual(['添加产品组', '应用']);
+    expect(btns[1].getAttribute('data-testid')).toBe('picker-list-apply');
 
     // 删掉第 1 组：视图立即减少 1 张卡，但全局 state 仍保持不变
     fireEvent.click(screen.getAllByTestId('group-delete')[0]);
@@ -101,9 +102,10 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
     await screen.findByTestId('picker-empty');
     expect(latest!.mains.length).toBe(before - 1);
     const emptyFooter = screen.getByTestId('picker-add-group');
-    // 2026-12-11：已移除底栏通用撤销槽，空态亦保持「添加产品组 / 清空 / 应用」三键底栏
-    expect(within(emptyFooter).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '清空', '应用']);
-    expect((screen.getByTestId('picker-list-clear') as HTMLButtonElement).disabled).toBe(true);
+    // 2026-12-12 方案 3A-1：清空全部已上移至列表顶栏（空态收起），底栏保持「添加产品组 / 应用」双键
+    expect(within(emptyFooter).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '应用']);
+    expect(screen.queryByTestId('picker-list-meta-bar')).toBeNull();
+    expect(screen.queryByTestId('picker-list-clear')).toBeNull();
     fireEvent.click(screen.getByTestId('picker-list-apply'));
     expect(onOpenSpy).toHaveBeenLastCalledWith(false);
     await waitFor(() => expect(latest!.mains).toHaveLength(0));

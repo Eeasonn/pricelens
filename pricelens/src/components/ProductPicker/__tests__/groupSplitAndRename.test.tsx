@@ -308,21 +308,30 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     fireEvent.click(within(benchRows[0]).getByRole('checkbox'));
     expect(within(dialog).getByTestId('picker-count').textContent).toContain('已选 1 款');
     expect(within(dialog).queryByTestId('picker-apply-split')).toBeNull();
-    // 选中第 1 款主品后，该主品行出现圆形编号「1」
-    expect(within(benchRows[0]).getByTestId('tier-group-index-badge').textContent).toBe('1');
+    // 2026-12-12 降噪：不再渲染常驻圆形分组编号，改为悬停主品 ↔ 竞品双向轻高亮
+    expect(within(board).queryByTestId('tier-group-index-badge')).toBeNull();
+    expect(within(board).queryByTestId('tier-price-match-badge')).toBeNull();
 
-    // 重新开启「自动带出竞品」→ 立即回溯补齐第 1 款我司的对应竞品，行尾按钮切为蓝底「竞品」（无 ✓），对应竞品行亦标出圆形「1」
+    // 重新开启「自动带出竞品」→ 立即回溯补齐第 1 款我司的对应竞品，行尾按钮切为蓝底「竞品」（无 ✓）
     fireEvent.click(autoSwitch);
     expect(autoSwitch.getAttribute('aria-checked')).toBe('true');
     const afterBackfill = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
     expect(afterBackfill).toBeGreaterThan(1);
     expect(within(benchRows[0]).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
-    const compBadges1 = within(board).getAllByTestId('tier-price-match-badge');
-    expect(compBadges1.some((b) => b.textContent?.includes('1'))).toBe(true);
 
-    // 3) 再勾第 2 款我司 → 出现圆形编号「2」、右下角永远常驻「添加产品组」，「按我司对标拆为 2 组」左移一格且自动弹出带 × 的多图说明
+    // 悬停主品行 → 对应竞品行触发 data-bench-highlight="true"；反向悬停竞品行 → 主品行轻高亮；移出复原
+    fireEvent.mouseEnter(benchRows[0]);
+    const hlComps = within(board).getAllByTestId('tier-row').filter((r) => r.getAttribute('data-bench-highlight') === 'true' && r !== benchRows[0]);
+    expect(hlComps.length).toBeGreaterThan(0);
+    fireEvent.mouseLeave(benchRows[0]);
+    expect(within(board).getAllByTestId('tier-row').filter((r) => r.getAttribute('data-bench-highlight') === 'true')).toHaveLength(0);
+    fireEvent.mouseEnter(hlComps[0]);
+    expect(benchRows[0].getAttribute('data-bench-highlight')).toBe('true');
+    fireEvent.mouseLeave(hlComps[0]);
+
+    // 3) 再勾第 2 款我司 → 右下角永远常驻「添加产品组」，「按我司对标拆为 2 组」左移一格且自动弹出带 × 的多图说明
     fireEvent.click(within(benchRows[1]).getByRole('checkbox'));
-    expect(within(benchRows[1]).getByTestId('tier-group-index-badge').textContent).toBe('2');
+    expect(within(board).queryByTestId('tier-group-index-badge')).toBeNull();
     const splitApplyBtn = await within(dialog).findByTestId('picker-apply-split');
     expect(splitApplyBtn.textContent).toContain('按我司对标拆为 2 组');
     const addGroupBtn = within(dialog).getByTestId('picker-apply');

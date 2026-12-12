@@ -241,6 +241,7 @@ export function isColumnsView(value: unknown): value is ColumnsView {
   // 2026-12-01 摆位图：layout 可缺省（旧载荷 = 趋势）；非法值作废 columns 字段
   if (value.layout !== undefined && value.layout !== 'trend' && value.layout !== 'placement') return false;
   if (value.dualCurrency !== undefined && typeof value.dualCurrency !== 'boolean') return false;
+  if (value.historyFallback !== undefined && typeof value.historyFallback !== 'boolean') return false;
   return true;
 }
 
@@ -250,6 +251,7 @@ export function normalizeColumnsView(value: ColumnsView): ColumnsView {
   if (value.baselineByGroup) out.baselineByGroup = value.baselineByGroup;
   if (value.layout) out.layout = value.layout;
   if (value.dualCurrency === true) out.dualCurrency = true;
+  if (value.historyFallback === true) out.historyFallback = true;
   return out;
 }
 
@@ -1086,8 +1088,10 @@ function applyUrlOverrides(base: FiltersState, hasPersisted = true): FiltersStat
     if (urlColumns.layout !== 'placement') {
       delete nextCols.layout;
       delete nextCols.dualCurrency;
-    } else if (!urlColumns.dualCurrency) {
-      delete nextCols.dualCurrency;
+      delete nextCols.historyFallback;
+    } else {
+      if (!urlColumns.dualCurrency) delete nextCols.dualCurrency;
+      if (!urlColumns.historyFallback) delete nextCols.historyFallback;
     }
     restored = { ...restored, columns: nextCols };
   } else if (url.filters.viewMode === undefined && url.hasDashboardStateParams) {
@@ -1243,6 +1247,8 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       lay: state.viewMode === 'columns' && state.columns.layout === 'placement' ? 'placement' : null,
       // 2026-12-10 摆位图双币模式：分列摆位且开启双币才写 dc=1
       dc: state.viewMode === 'columns' && state.columns.layout === 'placement' && state.columns.dualCurrency ? '1' : null,
+      // 2026-12-12 摆位图补全历史价：分列摆位且开启补全历史价才写 hf=1（默认关闭，不写键）
+      hf: state.viewMode === 'columns' && state.columns.layout === 'placement' && state.columns.historyFallback ? '1' : null,
     });
   }, [
     page,

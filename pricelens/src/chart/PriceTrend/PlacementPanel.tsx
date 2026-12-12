@@ -85,6 +85,8 @@ export default function PlacementPanel(props: {
   compact?: boolean;
   /** 2026-12-10 摆位图双币模式：同时显示美金与本币（xx / xx） */
   dualCurrency?: boolean;
+  /** 2026-12-12 摆位图补全历史价开关状态（仅用于空态提示文案） */
+  historyFallback?: boolean;
 }) {
   const { panel, plotHeight, plotTop, granularity, currency } = props;
   const dualOn = Boolean(props.dualCurrency && getLocalCurrency() !== 'USD');
@@ -364,7 +366,11 @@ export default function PlacementPanel(props: {
               ? '数据加载异常，请刷新重试'
               : panel.items.length > 0
                 ? '该组已选产品均已隐藏，点击顶部图例恢复'
-                : '该组已选产品在所有时点均无价格'}
+                : !props.historyFallback && panel.missing.some((m) => m.lastPriced != null)
+                  ? '当前时点暂无采集价（可开启上方「补全历史价」）'
+                  : !props.historyFallback
+                    ? '当前时点暂无采集价'
+                    : '该组已选产品在历史时点均无价格'}
           </div>
         )}
       </div>

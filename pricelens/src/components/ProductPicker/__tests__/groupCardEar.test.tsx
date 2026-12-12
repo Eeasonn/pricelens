@@ -60,7 +60,7 @@ describe('产品组卡视觉方案 A（去内框轻托盘）与单一编辑入�
     expect(groupName).not.toMatch(/^(Huawei|Apple|Samsung|Xiaomi)\s+/i);
     expect(headerBar.textContent).not.toMatch(/\d+\s*款/);
     expect(within(headerBar).getByTestId('group-strip')).toBeTruthy();
-    expect(within(headerBar).getByTestId('group-edit').textContent).toBe('编辑');
+    expect(within(headerBar).getByTestId('group-edit').textContent).toBe('编辑产品');
     expect(within(headerBar).getByTestId('group-save-template')).toBeTruthy();
     expect(within(headerBar).getByTestId('group-delete')).toBeTruthy();
 

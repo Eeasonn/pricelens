@@ -28,9 +28,8 @@ import {
 } from '../ProductCascader/tree';
 import { colorLabelOf, EDITABLE_BORDER, POPOVER_Z } from './pickerBits';
 import { groupsFromBenchmark, useConfigVersion } from '../../state/benchmark';
-import { computeGroupIndexInfo } from './groupSplit';
 import { primaryRomramOf } from './freeSelection';
-import { isHuaweiModel, selKey } from '../../state/mainSelection';
+import { selKey } from '../../state/mainSelection';
 import type { Industry, PlatformQuery } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
 import type { Draft } from './recommend';
@@ -143,28 +142,6 @@ export default function ProductCascade({
   const configVersion = useConfigVersion();
   const allDraftSels = useMemo(() => [draft.main, ...draft.comps].filter((s): s is ProductSelection => s != null), [draft]);
   const picked = useMemo(() => new Set(allDraftSels.map(selKey)), [allDraftSels]);
-  const pickedModelIds = useMemo(() => new Set(allDraftSels.map((s) => s.modelId)), [allDraftSels]);
-  const groupIndexInfo = useMemo(() => {
-    const orderedOwn: string[] = [];
-    const seen = new Set<string>();
-    for (const b of fullTree) {
-      for (const s of b.series) {
-        for (const m of s.models) {
-          if (isHuaweiModel(m.modelId) && pickedModelIds.has(m.modelId) && !seen.has(m.modelId)) {
-            seen.add(m.modelId);
-            orderedOwn.push(m.modelId);
-          }
-        }
-      }
-    }
-    for (const sel of allDraftSels) {
-      if (isHuaweiModel(sel.modelId) && !seen.has(sel.modelId)) {
-        seen.add(sel.modelId);
-        orderedOwn.push(sel.modelId);
-      }
-    }
-    return computeGroupIndexInfo(orderedOwn, allDraftSels, countryCode, platform);
-  }, [fullTree, allDraftSels, pickedModelIds, countryCode, platform, configVersion]);
   const scopedTree = useMemo(() => (tier ? filterProductTreeByTier(fullTree, tier, countryCode) : fullTree), [fullTree, tier, countryCode]);
   const tree = useMemo(() => searchProductTree(scopedTree, query), [scopedTree, query]);
   const mainModelId = draft.main?.modelId;
@@ -370,55 +347,6 @@ export default function ProductCascade({
         </Tooltip>
       );
     };
-    const circleIdx = (idx: number, opts?: { muted?: boolean; title?: string; key?: string | number }) => (
-      <span
-        key={opts?.key}
-        data-testid="cascade-group-index-badge"
-        title={opts?.title}
-        className="tnum"
-        style={{
-          ...NUM,
-          width: 17,
-          height: 17,
-          borderRadius: 999,
-          border: opts?.muted ? `1px dashed ${selectAccent}` : `1.5px solid ${selectAccent}`,
-          background: opts?.muted ? color.canvas : selectSoft,
-          color: selectSoftInk,
-          opacity: opts?.muted ? 0.78 : 1,
-          fontSize: 10.5,
-          fontWeight: opts?.muted ? 600 : 700,
-          lineHeight: '14px',
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          flexShrink: 0,
-          boxSizing: 'border-box',
-        }}
-      >
-        {idx}
-      </span>
-    );
-    const ownBadgeOf = (modelId: string): ReactNode => {
-      const idx = groupIndexInfo.ownIndexByModelId.get(modelId);
-      if (idx == null) return null;
-      return circleIdx(idx, { title: `第 ${idx} 组主品` });
-    };
-    const matchBadgeOf = (modelId: string): ReactNode => {
-      const indices = !isHuaweiModel(modelId) ? (groupIndexInfo.compIndicesByModelId.get(modelId) ?? []) : [];
-      if (indices.length > 0) {
-        const selectedM = pickedModelIds.has(modelId);
-        const title = `${selectedM ? '对应' : '推荐竞品 · 对应'} ${indices.map((i) => `组 ${i}（${groupIndexInfo.ownLabelByIndex.get(i) ?? ''}）`).join('、')}`;
-        return (
-          <span data-testid="cascade-match-badge" title={title} style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-            {indices.map((i) => circleIdx(i, { key: i, muted: !selectedM }))}
-          </span>
-        );
-      }
-      if (matrixModelIds?.has(modelId)) {
-        return <span data-testid="cascade-match-badge" style={{ fontSize: 10, fontWeight: 600, lineHeight: '14px', padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}>竞品</span>;
-      }
-      return null;
-    };
     const leaf = (r: RomramNode): CascadeRowItem => {
       const key = nodeSelKey(r);
       const selected = picked.has(key);
@@ -451,7 +379,7 @@ export default function ProductCascade({
           checkState: l.checkState,
           onCheckChange: l.onCheckChange,
           onLabelClick: l.onLabelClick,
-          trailing: <>{ownBadgeOf(m.modelId)}{benchBtn}{!benchBtn && matchBadgeOf(m.modelId)}{m.eol && eolTag()}<Price value={priceOf(direct)} currency={currency} /></>,
+          trailing: <>{benchBtn}{m.eol && eolTag()}<Price value={priceOf(direct)} currency={currency} /></>,
         };
       }
       return {
@@ -462,7 +390,7 @@ export default function ProductCascade({
         onCheckChange: () => toggleMany(allPicksOf(m)),
         active: model?.modelId === m.modelId,
         onActivate: () => setPath([brand.key, series.key, m.modelId]),
-        trailing: <>{ownBadgeOf(m.modelId)}{benchBtn}{!benchBtn && matchBadgeOf(m.modelId)}{m.eol && eolTag()}{n ? <SelectedDot count={n} /> : null}<Price value={modelEntryInfo(m, currency).price} currency={currency} /></>,
+        trailing: <>{benchBtn}{m.eol && eolTag()}{n ? <SelectedDot count={n} /> : null}<Price value={modelEntryInfo(m, currency).price} currency={currency} /></>,
       };
     });
     const configItems: CascadeRowItem[] = model && !degenerate ? usableRomrams(model.romrams).map(leaf) : [];
@@ -473,7 +401,7 @@ export default function ProductCascade({
       ...(degenerate ? [] : [{ items: configItems, header: head(`配置 ${model ? usableRomrams(model.romrams).length : 0}`), emptyText: '该型号暂无可选配置' }]),
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tree, brand, series, model, sortedModels, currency, picked, pickedModelIds, groupIndexInfo, mainModelId, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, degenerate]);
+  }, [tree, brand, series, model, sortedModels, currency, picked, mainModelId, matrixModelIds, onToggle, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, degenerate]);
 
   // 列模板：给定的列宽之和 < 内容宽时余量给型号列；超出时型号列收缩（min-width 0）
   const innerW = Math.max(frame.total, G.innerW);

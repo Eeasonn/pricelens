@@ -17,7 +17,7 @@
 // ============================================================
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Popover, Switch, Tooltip } from 'antd';
-import { CloseOutlined, DownOutlined, EditOutlined, LockOutlined, MergeOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
+import { CloseOutlined, DeleteOutlined, DownOutlined, EditOutlined, LockOutlined, MergeOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import type { Industry } from '../../dataModel/types';
@@ -358,25 +358,6 @@ const ADD_MAIN: CSSProperties = {
   cursor: 'pointer',
   whiteSpace: 'nowrap',
 };
-/** 底栏次级白底按钮（清空） */
-const CLEAR_BTN: CSSProperties = {
-  height: 30,
-  padding: '0 11px',
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  gap: 6,
-  border: '1px solid #e4e4e7',
-  borderRadius: 7,
-  background: color.canvas,
-  color: '#52525b',
-  font: 'inherit',
-  fontSize: 12,
-  fontWeight: 500,
-  cursor: 'pointer',
-  whiteSpace: 'nowrap',
-  flexShrink: 0,
-};
 /** 底栏右侧「应用」主按钮：墨色高对比提交，与工作区「应用产品组」同款层级 */
 const APPLY_MAIN: CSSProperties = {
   height: 30,
@@ -570,7 +551,7 @@ export default function GroupCardList({
     </button>
   );
 
-  const renderCard = (item: ListCard, cardIndex: number) => {
+  const renderCard = (item: ListCard, cardIndex: number, stickyTop = 0) => {
     const card = item.card;
     const splitGroups = item.kind === 'compare' && card && !readOnly
       ? splitCardByBenchmark(card, state.countryCode, state.platform)
@@ -591,7 +572,7 @@ export default function GroupCardList({
           border: '1px solid #e6e6e8',
           background: color.canvas,
           padding: 0,
-          overflow: 'hidden',
+          overflow: 'clip',
           display: 'flex',
           flexDirection: 'column',
           gap: 0,
@@ -606,12 +587,17 @@ export default function GroupCardList({
                 data-testid="group-header-bar"
                 onClick={(e) => e.stopPropagation()}
                 style={{
+                  position: 'sticky',
+                  top: stickyTop,
+                  zIndex: 3,
                   display: 'flex',
                   alignItems: 'center',
                   gap: 7,
-                  minHeight: 34,
-                  padding: '7px 10px 7px 11px',
+                  minHeight: 36,
+                  padding: '6px 10px 6px 11px',
                   background: color.canvasSoft,
+                  borderTopLeftRadius: 9,
+                  borderTopRightRadius: 9,
                   borderBottom: '1px solid #f0f0f2',
                   boxSizing: 'border-box',
                   minWidth: 0,
@@ -760,15 +746,15 @@ export default function GroupCardList({
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: 4,
-                          height: 22,
-                          padding: '0 7px',
-                          borderRadius: 5,
-                          border: 'none',
-                          background: '#edf4ff',
-                          color: selectSoftInk,
+                          height: 24,
+                          padding: '0 8px',
+                          borderRadius: 6,
+                          border: '1px solid #e4e4e7',
+                          background: color.canvas,
+                          color: color.body,
                           font: 'inherit',
-                          fontSize: 11,
-                          fontWeight: 600,
+                          fontSize: 11.5,
+                          fontWeight: 500,
                           cursor: 'pointer',
                           whiteSpace: 'nowrap',
                           flexShrink: 0,
@@ -784,9 +770,9 @@ export default function GroupCardList({
                   data-testid="group-strip"
                   role="group"
                   aria-label="产品组操作"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}
                 >
-                  <Tooltip title="编辑该产品组内的产品" zIndex={1650} mouseEnterDelay={0.4}>
+                  <Tooltip title="进入选品界面增删或调整本组产品" zIndex={1650} mouseEnterDelay={0.4}>
                     <button
                       type="button"
                       aria-label={`编辑产品组 ${displayName}`}
@@ -797,22 +783,24 @@ export default function GroupCardList({
                         display: 'inline-flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        height: 22,
-                        padding: '0 8px',
-                        borderRadius: 5,
-                        border: '1px solid #e4e4e7',
-                        background: color.canvas,
-                        color: '#3f3f46',
+                        gap: 4,
+                        height: 24,
+                        padding: '0 9px',
+                        borderRadius: 6,
+                        border: '1px solid rgba(0, 112, 243, 0.28)',
+                        background: selectSoft,
+                        color: selectSoftInk,
                         font: 'inherit',
-                        fontSize: 11,
-                        fontWeight: 500,
+                        fontSize: 11.5,
+                        fontWeight: 600,
                         lineHeight: '14px',
                         cursor: 'pointer',
                         whiteSpace: 'nowrap',
                         flexShrink: 0,
                       }}
                     >
-                      编辑
+                      <EditOutlined aria-hidden style={{ fontSize: 11 }} />
+                      <span>编辑产品</span>
                     </button>
                   </Tooltip>
                   <Tooltip title="存为模板" zIndex={1650}>
@@ -964,11 +952,61 @@ export default function GroupCardList({
     return { first, last };
   })();
 
+  const totalProductCount = currentMains.reduce(
+    (sum, c) => sum + (c.main ? 1 : 0) + c.compares.length,
+    0,
+  );
+
   // 列表区按内容自适应撑宽，上限由 ProductPickerFlyout（760px / 100vw - 48）控制；长规格不再被提前截断
   return (
     <div data-testid="group-card-list" style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
       {!readOnly && <TemplateRow mains={currentMains} onChangeMains={applyMains} onSaveCurrent={currentMains.length > 0 ? onSaveAllTemplate : undefined} />}
-      <div style={{ padding: `12px ${G.panelPadX}px` }}>
+      <div style={{ padding: `10px ${G.panelPadX}px 12px` }}>
+        {!readOnly && currentMains.length > 0 && (
+          <div
+            data-testid="picker-list-meta-bar"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              minHeight: 24,
+              marginBottom: 8,
+              padding: '0 2px',
+            }}
+          >
+            <span className="tnum" style={{ ...NUM, fontSize: 12, color: color.mute }}>
+              共 <b style={{ color: color.body, fontWeight: 600 }}>{currentMains.length}</b> 组 · <b style={{ color: color.body, fontWeight: 600 }}>{totalProductCount}</b> 款产品
+            </span>
+            <button
+              type="button"
+              aria-label="清空全部产品组"
+              data-testid="picker-list-clear"
+              onClick={clearAllGroups}
+              className="lpl-pk-clear-all"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                height: 24,
+                padding: '0 8px',
+                borderRadius: 6,
+                border: `1px solid ${color.hairline}`,
+                background: color.canvas,
+                color: color.body,
+                font: 'inherit',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              <DeleteOutlined aria-hidden style={{ fontSize: 11 }} />
+              <span>清空全部</span>
+            </button>
+          </div>
+        )}
         {currentMains.length === 0 ? (
           <div data-testid="picker-empty" style={{ borderRadius: 10, border: '1px solid #e6e6e8', padding: 24, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
             {readOnly ? (
@@ -1009,14 +1047,14 @@ export default function GroupCardList({
                     }}
                   >
                     {renderSplitMergeBar(activeSplitBanner)}
-                    {cards.slice(splitSlice.first, splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.first + offset))}
+                    {cards.slice(splitSlice.first, splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.first + offset, 30))}
                   </div>
                   {cards.slice(splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.last + 1 + offset))}
                 </>
               ) : (
                 <>
                   {activeSplitBanner && renderSplitMergeBar(activeSplitBanner)}
-                  {cards.map((item, idx) => renderCard(item, idx))}
+                  {cards.map((item, idx) => renderCard(item, idx, activeSplitBanner ? 30 : 0))}
                 </>
               )}
               {cards.length === 0 && (
@@ -1041,21 +1079,6 @@ export default function GroupCardList({
         >
           <button type="button" aria-label="添加产品组" className="lpl-pk-ghost lpl-pk-add" onClick={() => onCreateGroup()} style={ADD_MAIN}>
             <PlusOutlined aria-hidden style={{ fontSize: 13 }} /> 添加产品组
-          </button>
-          <button
-            type="button"
-            aria-label="清空全部产品组"
-            data-testid="picker-list-clear"
-            disabled={currentMains.length === 0}
-            onClick={clearAllGroups}
-            className={currentMains.length ? 'lpl-pk-ghost' : undefined}
-            style={{
-              ...CLEAR_BTN,
-              opacity: currentMains.length ? 1 : 0.45,
-              cursor: currentMains.length ? 'pointer' : 'not-allowed',
-            }}
-          >
-            清空
           </button>
           <button
             type="button"

@@ -255,11 +255,17 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
     expect(screen.getByTestId('placement-line2').textContent).toBe('$641');
     ccySpy.mockRestore();
 
-    // URL dc=1 还原 columns.dualCurrency
+    // URL dc=1 还原 columns.dualCurrency；默认不含 hf 时 historyFallback 为 undefined
     window.history.replaceState(null, '', '/?c=RU&i=wearable&view=columns&lay=placement&dc=1');
     const overrides = readUrlOverrides();
     expect(overrides.filters.columns?.layout).toBe('placement');
     expect(overrides.filters.columns?.dualCurrency).toBe(true);
+    expect(overrides.filters.columns?.historyFallback).toBeUndefined();
+    // URL hf=1 还原 columns.historyFallback
+    window.history.replaceState(null, '', '/?c=RU&i=wearable&view=columns&lay=placement&hf=1');
+    const hfOverrides = readUrlOverrides();
+    expect(hfOverrides.filters.columns?.layout).toBe('placement');
+    expect(hfOverrides.filters.columns?.historyFallback).toBe(true);
     window.history.replaceState(null, '', '/');
   });
 });

@@ -19,7 +19,6 @@ import type { Industry, PlatformQuery } from '../../dataModel/types';
 import type { GroupPriceEntry } from '../../dataModel/tierPrice';
 import { tierBandsOf } from '../../dataModel/aggregate';
 import { groupsFromBenchmark, useConfigVersion } from '../../state/benchmark';
-import { computeGroupIndexInfo } from './groupSplit';
 import { color, font, formatPrice, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand, productHasDataInCountry, searchProductTree, type BrandNode, type ModelNode } from '../ProductCascader/tree';
@@ -309,9 +308,9 @@ function ConfigChip({
           height: 18,
           padding: multiSelectedCount >= 2 ? '0 5px' : 0,
           borderRadius: 999,
-          border: `1px solid ${selected ? selectAccent : color.hairlineStrong}`,
-          background: selected ? selectSoft : color.canvas,
-          color: selected ? selectSoftInk : color.mute,
+          border: `1px solid ${selected ? 'rgba(0, 112, 243, 0.24)' : '#e4e4e7'}`,
+          background: color.canvas,
+          color: selected ? '#4f7fc7' : color.mute,
           cursor: 'pointer',
           flexShrink: 0,
         }}
@@ -373,7 +372,7 @@ function BrandSwitch({ brand, brands, onChoose, label }: { brand: string; brands
 
 export default function TierBoardView({
   byGroup, fullTree, draft, countryCode, industry, platform, currency, colBrands, compPage, compPageSeq, query, sort, height,
-  matrixModelIds, matrixByModelId, matrixSelKeys, onToggleComp, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onSwapConfig, onAssignBrand, onCompPageChange, onClearSearch,
+  matrixModelIds, matrixByModelId, matrixSelKeys, onToggleComp, onToggleMany, onBringBenchmarks, onRemoveBenchmarks, onSwapConfig, onAssignBrand, onCompPageChange, onHoverPeerBrands, onClearSearch,
 }: {
   byGroup: ReadonlyMap<string, GroupPriceEntry>;
   fullTree: BrandNode[];
@@ -409,6 +408,8 @@ export default function TierBoardView({
   /** 切换首列品牌（非华为品牌时华为自动置于后续第 1 列） */
   onAssignBrand: (colIndex: number, brand: string) => void;
   onCompPageChange?: (page: number) => void;
+  /** 悬停某产品行时，回调其跨品牌对标竞品/主品所在品牌集合（用于翻页器轻亮离屏提示圆点） */
+  onHoverPeerBrands?: (brands: ReadonlySet<string> | null) => void;
   onClearSearch: () => void;
 }) {
   const configVersion = useConfigVersion();
@@ -523,36 +524,11 @@ export default function TierBoardView({
   }, [pageWidth, pages, compPage, onCompPageChange]);
 
   const rowH = G.rowH;
-
-  /** 选品工作区「我司主品 ↔ 对应竞品」圆形编号映射（1, 2, 3…）：
-   *  按华为列从上到下顺序为已选我司产品编号，并同步映射到其对应竞品行（共享竞品并排展示多个圆号），一眼识别分组归属 */
-  const groupIndexInfo = useMemo(() => {
-    const orderedOwnModelIds: string[] = [];
-    const ownSeen = new Set<string>();
-    const ownCol = cols.find((c) => c.brand === ownBrand());
-    if (ownCol) {
-      for (const sec of ownCol.sections) {
-        for (const r of sec.rows) {
-          if (r.selected && !ownSeen.has(r.model.modelId)) {
-            ownSeen.add(r.model.modelId);
-            orderedOwnModelIds.push(r.model.modelId);
-          }
-        }
-      }
-    }
-    for (const sel of draftAllSels) {
-      if (isHuaweiModel(sel.modelId) && !ownSeen.has(sel.modelId)) {
-        ownSeen.add(sel.modelId);
-        orderedOwnModelIds.push(sel.modelId);
-      }
-    }
-    return computeGroupIndexInfo(orderedOwnModelIds, draftAllSels, countryCode, platform);
-  }, [cols, draftAllSels, countryCode, platform, configVersion]);
+  const [hoveredModelId, setHoveredModelId] = useState<string | null>(null);
 
   /** 按当前模型集一次性预计算每个配置的官方对标列表（O(1) 行查表，勾选草稿不再每行重跑 groupsFromBenchmark） */
   const benchBySelKey = useMemo(() => {
     const map = new Map<string, ProductSelection[]>();
-    if (!onBringBenchmarks) return map;
     for (const m of models) {
       for (const cfg of m.configs) {
         const k = selKey(cfg.sel);
@@ -562,36 +538,39 @@ export default function TierBoardView({
       }
     }
     return map;
-  }, [onBringBenchmarks, models, countryCode, platform, configVersion]);
+  }, [models, countryCode, platform, configVersion]);
 
-  const circleBadge = (idx: number, opts?: { muted?: boolean; title?: string; testId?: string; key?: string | number }) => (
-    <span
-      key={opts?.key}
-      data-testid={opts?.testId ?? 'tier-group-index-badge'}
-      title={opts?.title}
-      className="tnum"
-      style={{
-        ...NUM,
-        width: 17,
-        height: 17,
-        borderRadius: 999,
-        border: opts?.muted ? `1px dashed ${selectAccent}` : `1.5px solid ${selectAccent}`,
-        background: opts?.muted ? color.canvas : selectSoft,
-        color: selectSoftInk,
-        opacity: opts?.muted ? 0.78 : 1,
-        fontSize: 10.5,
-        fontWeight: opts?.muted ? 600 : 700,
-        lineHeight: '14px',
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        flexShrink: 0,
-        boxSizing: 'border-box',
-      }}
-    >
-      {idx}
-    </span>
-  );
+  /** 2026-12-12 双向悬停轻高亮映射（取代常驻 ①②③ 圆标降噪）：
+   *  悬停我司产品行 → 轻亮其全部官方对标竞品行；悬停竞品行 → 轻亮对应我司主品行 */
+  const { peerModelsById, peerBrandsById } = useMemo(() => {
+    const peerModels = new Map<string, Set<string>>();
+    const peerBrands = new Map<string, Set<string>>();
+    const link = (fromModel: string, toModel: string): void => {
+      if (fromModel === toModel) return;
+      let ms = peerModels.get(fromModel);
+      if (!ms) { ms = new Set(); peerModels.set(fromModel, ms); }
+      ms.add(toModel);
+      let bs = peerBrands.get(fromModel);
+      if (!bs) { bs = new Set(); peerBrands.set(fromModel, bs); }
+      bs.add(brandOfModel(toModel));
+    };
+    for (const m of models) {
+      if (!isHuaweiModel(m.modelId)) continue;
+      for (const cfg of m.configs) {
+        for (const b of benchBySelKey.get(selKey(cfg.sel)) ?? []) {
+          link(m.modelId, b.modelId);
+          link(b.modelId, m.modelId);
+        }
+      }
+    }
+    return { peerModelsById: peerModels, peerBrandsById: peerBrands };
+  }, [models, benchBySelKey]);
+
+  const highlightedPeerIds = hoveredModelId ? peerModelsById.get(hoveredModelId) : undefined;
+  useEffect(() => {
+    onHoverPeerBrands?.(hoveredModelId ? (peerBrandsById.get(hoveredModelId) ?? null) : null);
+  }, [hoveredModelId, peerBrandsById, onHoverPeerBrands]);
+  useEffect(() => () => { onHoverPeerBrands?.(null); }, [onHoverPeerBrands]);
 
   const priceText = (usd: number | null, local: number | null): string =>
     usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? usd : local!), currency);
@@ -608,7 +587,7 @@ export default function TierBoardView({
     };
     const matrixConfigText = matrixSel ? configTextOf(matrixSel.romram) : '';
     const rowSelected = row.selected;
-    const rowShadow = rowSelected ? `inset 0 0 0 1px ${selectAccent}` : undefined;
+    const isPeerHighlighted = Boolean(highlightedPeerIds?.has(row.model.modelId));
     /** 行内勾选框自己的按键：空格走原生切换；回车原生不切换，沿用此前的行为 = 切换这一行 */
     const boxKeys = (e: ReactKeyboardEvent): void => {
       if (e.key !== 'Enter') return;
@@ -648,13 +627,6 @@ export default function TierBoardView({
         ? `点击取消竞品：${benchNames(rowBench)}`
         : '';
     const hasBenchSwap = Boolean(onBringBenchmarks && rowBench.length > 0);
-    const ownGroupIdx = rowSelected ? groupIndexInfo.ownIndexByModelId.get(row.model.modelId) : undefined;
-    const compGroupIndices = !isHuaweiModel(row.model.modelId)
-      ? (groupIndexInfo.compIndicesByModelId.get(row.model.modelId) ?? [])
-      : [];
-    const compGroupTip = compGroupIndices.length > 0
-      ? `${rowSelected ? '对应' : '推荐竞品 · 对应'} ${compGroupIndices.map((idx) => `组 ${idx}（${groupIndexInfo.ownLabelByIndex.get(idx) ?? ''}）`).join('、')}${matrixConfigText ? ` · 规格 ${matrixConfigText}` : ''}`
-      : (matrixConfigText ? `竞品规格：${matrixConfigText}` : '对应竞品');
     return (
       <div
         key={row.model.modelId}
@@ -663,9 +635,18 @@ export default function TierBoardView({
         aria-label={`${row.model.name} ${specText} ${priceText(displayShown.usd, displayShown.local)}`}
         data-testid="tier-row"
         data-selected={rowSelected ? 'true' : undefined}
+        data-bench-highlight={isPeerHighlighted ? 'true' : undefined}
         data-col={colIndex}
         tabIndex={0}
         className={hasBenchSwap ? 'lpl-picker-row has-bench-swap' : 'lpl-picker-row'}
+        onMouseEnter={() => setHoveredModelId(row.model.modelId)}
+        onMouseLeave={() => setHoveredModelId((prev) => (prev === row.model.modelId ? null : prev))}
+        onFocus={() => setHoveredModelId(row.model.modelId)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setHoveredModelId((prev) => (prev === row.model.modelId ? null : prev));
+          }
+        }}
         onClick={toggle}
         onKeyDown={(e) => {
           // 只处理行自己的按键：行内嵌套的勾选框 / 配置 chip 各自响应自己的（焦点在 chip 上按回车是
@@ -676,37 +657,13 @@ export default function TierBoardView({
         style={{
           height: rowH, display: 'flex', alignItems: 'center', gap: 5,
           padding: `0 ${G.rowPadX}px`, borderRadius: G.rowRadius,
-          boxSizing: 'border-box', boxShadow: rowShadow, outline: 'none',
+          boxSizing: 'border-box', outline: 'none',
         }}
       >
         <Checkbox checked={row.selected} aria-label={`选择 ${row.model.name}`} onClick={(e) => e.stopPropagation()} onKeyDown={boxKeys} onChange={toggle} style={{ flexShrink: 0, marginRight: 0 }} />
         <Tooltip title={`${row.model.name}${specText ? ` ${specText}` : ''}${isMatrix && matrixConfigText ? ` · 竞品 ${matrixConfigText}` : ''}`} mouseEnterDelay={0.5}>
-          <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: rowSelected ? 600 : 400, color: color.ink }}>{displayNameOf(row.model.name, names)}</span>
+          <span data-testid="tier-row-name" data-full-name={row.model.name} className="lpl-ellipsis" style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: rowSelected ? 500 : 400, color: color.ink }}>{displayNameOf(row.model.name, names)}</span>
         </Tooltip>
-        {ownGroupIdx != null && (
-          circleBadge(ownGroupIdx, {
-            title: `第 ${ownGroupIdx} 组主品${rowBench.length > 0 ? `（对应竞品标有 ${ownGroupIdx}）` : ''}`,
-            testId: 'tier-group-index-badge',
-          })
-        )}
-        {ownGroupIdx == null && compGroupIndices.length > 0 && (
-          <span
-            data-testid="tier-price-match-badge"
-            title={compGroupTip}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}
-          >
-            {compGroupIndices.map((idx) => circleBadge(idx, { key: idx, muted: !rowSelected, testId: 'tier-group-index-badge' }))}
-          </span>
-        )}
-        {ownGroupIdx == null && compGroupIndices.length === 0 && isMatrix && rowBench.length === 0 && (
-          <span
-            data-testid="tier-price-match-badge"
-            title={compGroupTip}
-            style={{ fontSize: 10, lineHeight: '14px', fontWeight: 600, padding: '1px 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}
-          >
-            竞品
-          </span>
-        )}
         {hasMultiConfigs && (
           <ConfigChip
             model={row.model}
@@ -836,7 +793,7 @@ export default function TierBoardView({
           gap: 6,
           padding: `0 ${G.rowPadX}px`,
           borderRadius: `${G.cardRadius}px ${G.cardRadius}px 0 0`,
-          background: col.main ? '#f3f8ff' : color.canvas,
+          background: col.main ? color.canvasSoft : color.canvas,
           boxShadow: HEAD_EDGE,
           borderBottom: 'none',
           boxSizing: 'border-box',
@@ -887,7 +844,7 @@ export default function TierBoardView({
           flex: flex ?? `0 0 ${colW}px`,
           boxSizing: 'border-box',
           borderRadius: `0 0 ${G.cardRadius}px ${G.cardRadius}px`,
-          background: col.main ? '#f3f8ff' : color.canvas,
+          background: col.main ? color.canvasSoft : color.canvas,
           boxShadow: BODY_EDGE,
           padding: 4,
           minWidth: 0,

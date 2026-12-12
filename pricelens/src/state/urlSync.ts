@@ -599,6 +599,7 @@ export function readUrlOverrides(base: { granularity?: Granularity } = {}): {
       if (q.get('lay') === 'placement') {
         out.filters.columns.layout = 'placement';
         if (q.get('dc') === '1') out.filters.columns.dualCurrency = true;
+        if (q.get('hf') === '1') out.filters.columns.historyFallback = true;
       }
     } else if (!onConfigPage && viewParam === 'merged') {
       out.filters.viewMode = 'compare';

@@ -258,11 +258,11 @@ describe('TierBoardView 组件', () => {
     });
     const compCol = within(screen.getByTestId('tier-board')).getAllByTestId('tier-col')[1];
     const targetRow = within(compCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').startsWith(multiComp.name))!;
-    // 单行：纯箭头 [⌄] 按钮文本为空，说明与当前规格在 aria-label / title，旁带蓝底「对标」标识
+    // 单行：纯箭头 [⌄] 按钮文本为空，说明与当前规格在 aria-label / title；行内不再堆常驻分组/竞品徽标
     const trigger = within(targetRow).getByTestId('tier-board-config-trigger');
     expect(trigger.textContent?.trim()).toBe('');
     expect(trigger.getAttribute('aria-label')).toContain('选择或更换规格');
-    expect(within(targetRow).getByTestId('tier-price-match-badge').textContent).toBe('竞品');
+    expect(within(targetRow).queryByTestId('tier-price-match-badge')).toBeNull();
 
     // 直接展开未选行下拉：对标规格旁带「对标」徽标；点击另一规格可直接按该规格勾选
     fireEvent.click(trigger);

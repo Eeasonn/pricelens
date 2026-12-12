@@ -423,7 +423,10 @@ export default function ColumnsView(props: {
   const placementDualPref = Boolean(columns.dualCurrency);
   const localCcyIsUsd = getLocalCurrency() === 'USD';
   const placementDualOn = placement && placementDualPref && !localCcyIsUsd;
-  const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${placementDualOn ? 'dual' : 'single'}|${hiddenCols.join(',')}`;
+  // 2026-12-12 摆位图「补全历史价」：默认关闭，仅显示当前时点有价机型；用户显式开启时回溯此前最近有价周
+  const placementHistoryPref = Boolean(columns.historyFallback);
+  const placementHistoryOn = placement && placementHistoryPref;
+  const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${placementDualOn ? 'dual' : 'single'}|${placementHistoryOn ? 'hf' : 'cur'}|${hiddenCols.join(',')}`;
   useEffect(() => {
     setPlacementNeed({});
   }, [placementPruneSig]);
@@ -529,7 +532,7 @@ export default function ColumnsView(props: {
     const opts = {
       priceTypes: state.priceTypes,
       hidden: hiddenKeys,
-      placeMissingAtLastPrice: true,
+      placeMissingAtLastPrice: placementHistoryOn,
       includeRrp: includeRrpDumbbell,
       domainKeys: pageKeySet,
     };
@@ -548,7 +551,24 @@ export default function ColumnsView(props: {
         { ...opts, plotHeight: need },
       )
       : base;
-  }, [placement, groups, visPanels, visibleSlotPanels, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, placementNeed, includeRrpDumbbell]);
+  }, [placement, groups, visPanels, visibleSlotPanels, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, placementNeed, includeRrpDumbbell, placementHistoryOn]);
+  /** 摆位图历史回溯件数：开启时为图上实际补齐的旧周机型数，关闭时为可补齐的缺价历史机型数（用于按钮文案与悬停提示） */
+  const placementHistoryCount = useMemo(() => {
+    if (!placementModel) return 0;
+    let n = 0;
+    for (const p of placementModel.panels) {
+      if (placementHistoryOn) {
+        for (const it of p.items) {
+          if (it.stale && !(it.seriesKey && hiddenKeys.has(it.seriesKey))) n += 1;
+        }
+      } else {
+        for (const it of p.missing) {
+          if (it.lastPriced != null && !(it.seriesKey && hiddenKeys.has(it.seriesKey))) n += 1;
+        }
+      }
+    }
+    return n;
+  }, [placementModel, placementHistoryOn, hiddenKeys]);
   const placementScale = useMemo(
     () => (placementModel ? placementScaleOf(placementModel.domain, placementModel.plotHeight, perUsdOf(state.currency)) : null),
     [placementModel, state.currency],
@@ -1192,44 +1212,85 @@ export default function ColumnsView(props: {
         form={
           placement ? (
             <ConfigProvider theme={filterBarTheme}>
-              <button
-                type="button"
-                data-testid="placement-dual-currency-toggle"
-                aria-label="美金 / 本币双币显示"
-                aria-pressed={placementDualOn}
-                disabled={localCcyIsUsd}
-                title={
-                  localCcyIsUsd
-                    ? '当前国家本币即为 USD，无需双币并列'
-                    : '摆位卡片同时显示美金与本币（xx / xx）'
-                }
-                className={localCcyIsUsd ? undefined : 'lpl-only-main'}
-                onClick={() => {
-                  if (localCcyIsUsd) return;
-                  actions.setColumns({ dualCurrency: !placementDualPref });
-                }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  height: 24,
-                  padding: '0 10px',
-                  borderRadius: radius.control,
-                  border: `1px solid ${localCcyIsUsd ? color.hairline : placementDualOn ? selectAccent : color.hairline}`,
-                  background: localCcyIsUsd ? color.canvasSoft : placementDualOn ? selectSoft : color.canvas,
-                  color: localCcyIsUsd ? color.mute : placementDualOn ? selectSoftInk : color.body,
-                  font: 'inherit',
-                  fontSize: fontSize.caption,
-                  fontWeight: 600,
-                  lineHeight: '13px',
-                  cursor: localCcyIsUsd ? 'not-allowed' : 'pointer',
-                  opacity: localCcyIsUsd ? 0.55 : undefined,
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
-                  transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease',
-                }}
-              >
-                美金 / 本币
-              </button>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  data-testid="placement-dual-currency-toggle"
+                  aria-label="美金 / 本币双币显示"
+                  aria-pressed={placementDualOn}
+                  disabled={localCcyIsUsd}
+                  title={
+                    localCcyIsUsd
+                      ? '当前国家本币即为 USD，无需双币并列'
+                      : '摆位卡片同时显示美金与本币（xx / xx）'
+                  }
+                  className={localCcyIsUsd ? undefined : 'lpl-only-main'}
+                  onClick={() => {
+                    if (localCcyIsUsd) return;
+                    actions.setColumns({ dualCurrency: !placementDualPref });
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    height: 24,
+                    padding: '0 10px',
+                    borderRadius: radius.control,
+                    border: `1px solid ${localCcyIsUsd ? color.hairline : placementDualOn ? selectAccent : color.hairline}`,
+                    background: localCcyIsUsd ? color.canvasSoft : placementDualOn ? selectSoft : color.canvas,
+                    color: localCcyIsUsd ? color.mute : placementDualOn ? selectSoftInk : color.body,
+                    font: 'inherit',
+                    fontSize: fontSize.caption,
+                    fontWeight: 600,
+                    lineHeight: '13px',
+                    cursor: localCcyIsUsd ? 'not-allowed' : 'pointer',
+                    opacity: localCcyIsUsd ? 0.55 : undefined,
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease',
+                  }}
+                >
+                  美金 / 本币
+                </button>
+                <button
+                  type="button"
+                  data-testid="placement-history-fallback-toggle"
+                  aria-label="补全历史价"
+                  aria-pressed={placementHistoryOn}
+                  title={
+                    placementHistoryOn
+                      ? `已开启：当期无价机型按此前最近一次有价周价格补齐展示并标出周次（当前补齐 ${placementHistoryCount} 款）`
+                      : placementHistoryCount > 0
+                        ? `默认仅显示当前时点有价机型；开启后将按此前最近有价周补齐 ${placementHistoryCount} 款缺价机型并标出周次`
+                        : '默认仅显示当前时点有价机型；开启后当期无价机型将按此前最近有价周补齐并标出周次'
+                  }
+                  className="lpl-only-main"
+                  onClick={() => actions.setColumns({ historyFallback: !placementHistoryPref })}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    height: 24,
+                    padding: '0 10px',
+                    borderRadius: radius.control,
+                    border: `1px solid ${placementHistoryOn ? selectAccent : color.hairline}`,
+                    background: placementHistoryOn ? selectSoft : color.canvas,
+                    color: placementHistoryOn ? selectSoftInk : color.body,
+                    font: 'inherit',
+                    fontSize: fontSize.caption,
+                    fontWeight: 600,
+                    lineHeight: '13px',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease',
+                  }}
+                >
+                  <span>补全历史价</span>
+                  {placementHistoryOn && placementHistoryCount > 0 && (
+                    <span className="tnum" style={{ opacity: 0.85 }}>· {placementHistoryCount}</span>
+                  )}
+                </button>
+              </span>
             </ConfigProvider>
           ) : undefined
         }
@@ -1495,6 +1556,7 @@ export default function ColumnsView(props: {
                               showRrpDumbbell={includeRrpDumbbell}
                               compact={cols >= 4}
                               dualCurrency={placementDualOn}
+                              historyFallback={placementHistoryOn}
                             />
                           );
                         })() : (<>

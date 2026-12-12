@@ -73,11 +73,15 @@ describe('选品浮窗 2026-12-07 改造：零撕裂滚动 / 对标直出浮窗 
     // 无右下角「推荐」大按钮
     expect(screen.queryByTestId('recommend-entry')).toBeNull();
 
-    // 生产态移除同价位竞品原位高亮，匹配竞品展示对应的圆形组号数字（1, 2, 3…）
+    // 2026-12-12 降噪：移除常驻数字圆标与同价高亮，改为悬停我司主品时对应竞品行柔和轻高亮
     expect(board.querySelectorAll('[data-testid="tier-row"][data-price-match="true"]')).toHaveLength(0);
-    const badges = within(board).queryAllByTestId('tier-price-match-badge');
-    expect(badges.length).toBeGreaterThan(0);
-    expect(badges.every((b) => /^\d+$/.test((b.textContent ?? '').trim()))).toBe(true);
+    expect(within(board).queryAllByTestId('tier-price-match-badge')).toHaveLength(0);
+    expect(within(board).queryAllByTestId('tier-group-index-badge')).toHaveLength(0);
+    const ownRow = within(cols[0]).getAllByTestId('tier-row').find((r) => within(r).queryByTestId('tier-row-bring-bench') != null || within(r).queryByTestId('tier-row-bench-done') != null)!;
+    fireEvent.mouseEnter(ownRow);
+    expect(board.querySelectorAll('[data-testid="tier-row"][data-bench-highlight="true"]').length).toBeGreaterThan(0);
+    fireEvent.mouseLeave(ownRow);
+    expect(board.querySelectorAll('[data-testid="tier-row"][data-bench-highlight="true"]')).toHaveLength(0);
   });
 
   it('按档位手动勾选不打断弹窗，行内提供「+对标N」且底栏提供「加入对标 (N)」悬停预览 + 一键加入', async () => {

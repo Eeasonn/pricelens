@@ -241,9 +241,8 @@ export function placementModelOf(
     priceTypes?: { discounted: boolean; rrp: boolean };
     /** 图例隐藏的系列 key：整条剔除（不进框、不进缺采列、不进轴域） */
     hidden?: ReadonlySet<string>;
-    /** 第六轮 E11「按最近有价显示」：true = 该时点无价的产品按各自最近有价周的价格
-     *  摆到图上（stale 标记，空心点 / 虚线区分、旁注周次），不强求拉齐时间。
-     *  「最近」= 时点之前最近一个有价点；之前从没有价的取时点之后最近一个有价点 */
+    /** 2026-12-12 摆位图「补全历史价」（默认关闭）：true = 该时点无价的产品按不晚于当前时点的
+     *  最近一次有价周价格补齐摆位（stale 标记，旁注历史周次），绝不向未来借价 */
     placeMissingAtLastPrice?: boolean;
     /** 勾选「折后价 + RRP」时将 RRP 纳入轴域与 rrpY 哑铃定位 */
     includeRrp?: boolean;
@@ -309,37 +308,16 @@ export function placementModelOf(
             }
           }
         }
-        // 「按最近有价显示」开着、时点之前从没有过价（如时点之后才上市）→ 取时点之后最近一个
-        // 有价点。这样开关开着时仍留在清单里的，一定是任何时点都没有价格的产品——清单标题
-        // 才能如实写「所有时点无数据」（2026-12-02 Eason）
-        let next: { bucketId: string; price: number; rrp: number | null; altPrice: number | null; altRrp: number | null } | null = null;
-        if (price == null && opts.placeMissingAtLastPrice === true && prev == null && endBucket != null) {
-          for (const q of s.points) {
-            if (q.bucketId <= endBucket) continue;
-            const v = priceOf(q);
-            if (v != null) {
-              next = {
-                bucketId: q.bucketId,
-                price: v,
-                rrp: q.rrp ?? null,
-                altPrice: altPriceOf(q),
-                altRrp: altRrpOf(q),
-              };
-              break;
-            }
-          }
-        }
         // 同一选择命中多条（融资期数变体）时型号名改用系列全名（去品牌前缀）以资区分
         const lbl = matched.length > 1
           ? { ...label, model: s.label.startsWith(`${s.brand} `) ? s.label.slice(s.brand.length + 1) : s.label, config: '' }
           : label;
-        // 「按最近有价显示」（第六轮 E11）：该时点无价但有最近有价 → 按最近价摆位（stale）
-        const nearest = prev ?? next;
-        const stale = price == null && opts.placeMissingAtLastPrice === true && nearest != null;
-        const resolvedPrice = stale ? nearest!.price : price;
-        const resolvedRrp = stale ? nearest!.rrp : (pt?.rrp ?? null);
-        const resolvedAltPrice = stale ? nearest!.altPrice : altPriceOf(pt);
-        const resolvedAltRrp = stale ? nearest!.altRrp : altRrpOf(pt);
+        // 2026-12-12 摆位图「补全历史价」（默认关）：仅在显式开启时回溯不晚于当前时点的最近历史价（不借未来周）
+        const stale = price == null && opts.placeMissingAtLastPrice === true && prev != null;
+        const resolvedPrice = stale ? prev!.price : price;
+        const resolvedRrp = stale ? prev!.rrp : (pt?.rrp ?? null);
+        const resolvedAltPrice = stale ? prev!.altPrice : altPriceOf(pt);
+        const resolvedAltRrp = stale ? prev!.altRrp : altRrpOf(pt);
         items.push({
           selKey: selKey(sel),
           seriesKey: s.key,
@@ -355,7 +333,7 @@ export function placementModelOf(
           missing: price == null && !stale,
           lastPriced: price == null && prev != null ? { bucketId: prev.bucketId, price: prev.price } : null,
           stale,
-          staleWeek: stale ? nearest!.bucketId : null,
+          staleWeek: stale ? prev!.bucketId : null,
           y: null,
           yLabel: formatPrice(resolvedPrice, currency),
         });

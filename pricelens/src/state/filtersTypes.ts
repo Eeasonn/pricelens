@@ -74,6 +74,8 @@ export interface ColumnsView {
   layout?: ColumnsLayout;
   /** 2026-12-10 摆位图双币模式：true = 摆位卡与悬停卡同时显示美金与本币（xx / xx） */
   dualCurrency?: boolean;
+  /** 2026-12-12 摆位图补全历史价：默认 false（仅显示当期有价机型）；true = 当期无价机型按不晚于当前时点的最近有价周补齐 */
+  historyFallback?: boolean;
 }
 
 /** 分列的展示形态：趋势 / 摆位 */

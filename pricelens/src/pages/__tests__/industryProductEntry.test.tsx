@@ -677,18 +677,22 @@ describe('分列视图分图（按品牌：在册选择涉及的品牌各一张�
 describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组名 / 价格贴右 / 模板框 / 分卡与图一致 / 浮框 / 多选 / 列顶悬停卡', () => {
   const pickedCount = (): number => Number(screen.getByTestId('picker-footer').textContent!.match(/已选 (\d+) 款/)![1]);
 
-  itApp('列表：「添加产品组 / 清空 / 应用」三键底栏；模板区框出来；耳左侧展示可编辑组名；组内产品平权无主品加粗；价格贴右、× 在行首槽位', async () => {
+  itApp('列表：顶部统计栏含「清空全部」、底栏「添加产品组 / 应用」双键；卡头吸顶展示可编辑组名与「编辑产品」；组内产品平权无主品加粗；价格贴右、× 在行首槽位', async () => {
     render(<App />);
     const panel = await openEntry();
+    const metaBar = within(panel).getByTestId('picker-list-meta-bar');
+    expect(within(metaBar).getByTestId('picker-list-clear').textContent?.trim()).toBe('清空全部');
     const add = screen.getByTestId('picker-add-group');
-    expect(within(add).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '清空', '应用']);
+    expect(within(add).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['添加产品组', '应用']);
     expect(within(panel).getByTestId('template-row').style.borderBottomStyle).toBe('solid');
     const card = screen.getAllByTestId('group-card')[0];
     const main = persisted().mains[0].main!;
-    // 视觉方案 A 10px 圆角轻托盘卡片：顶栏内置编号 + 可编辑组名 + 编辑 / 存为模板 / 删除
+    // 视觉方案 A 10px 圆角轻托盘卡片：吸顶顶栏内置编号 + 可编辑组名 + 编辑产品 / 存为模板 / 删除
     expect(within(card).queryByTestId('group-title')).toBeNull();
-    expect(within(card).getByTestId('group-header-bar')).toBeTruthy();
+    const headerBar = within(card).getByTestId('group-header-bar');
+    expect(headerBar.style.position).toBe('sticky');
     expect(within(card).getByTestId('group-name').textContent).toContain(modelNameOf(main.modelId));
+    expect(within(card).getByTestId('group-edit').textContent?.trim()).toBe('编辑产品');
     expect(within(card).getByTestId('group-strip').getAttribute('aria-label')).toBe('产品组操作');
     expect(within(card).getByTestId('group-save-template')).toBeTruthy();
     expect(within(card).getByRole('button', { name: /删除产品组/ })).toBeTruthy();

@@ -1030,9 +1030,16 @@ export function PickerPanel({
     return map;
   }, [draftBench.allMatrix]);
   const matrixSelKeys = useMemo(() => new Set(draftBench.allMatrix.map(selKey)), [draftBench.allMatrix]);
+  const [hoveredPeerBrands, setHoveredPeerBrands] = useState<ReadonlySet<string> | null>(null);
   const compBrandsOrder = colBrandsLive.slice(1);
-  const pagerHintPrev = allDraftSels.length > 0 && compBrandsOrder.slice(0, compPage * COMP_PAGE_SIZE).some((b) => draftBench.missing.some((s) => brandOfModel(s.modelId) === b));
-  const pagerHintNext = allDraftSels.length > 0 && compBrandsOrder.slice((compPage + 1) * COMP_PAGE_SIZE).some((b) => draftBench.missing.some((s) => brandOfModel(s.modelId) === b));
+  const prevBrandsSlice = compBrandsOrder.slice(0, compPage * COMP_PAGE_SIZE);
+  const nextBrandsSlice = compBrandsOrder.slice((compPage + 1) * COMP_PAGE_SIZE);
+  const pagerHintPrev =
+    (allDraftSels.length > 0 && prevBrandsSlice.some((b) => draftBench.missing.some((s) => brandOfModel(s.modelId) === b)))
+    || Boolean(hoveredPeerBrands && prevBrandsSlice.some((b) => hoveredPeerBrands.has(b)));
+  const pagerHintNext =
+    (allDraftSels.length > 0 && nextBrandsSlice.some((b) => draftBench.missing.some((s) => brandOfModel(s.modelId) === b)))
+    || Boolean(hoveredPeerBrands && nextBrandsSlice.some((b) => hoveredPeerBrands.has(b)));
 
   const compsBrandsCount = compBrandsOrder.length;
   // 列宽按当前币种的价格串留足（审计 D-23）
@@ -1647,6 +1654,7 @@ export function PickerPanel({
             onSwapConfig={swapConfig}
             onAssignBrand={assignBrand}
             onCompPageChange={setCompPage}
+            onHoverPeerBrands={setHoveredPeerBrands}
             onClearSearch={() => setQ('')}
           />
         ) : (
