@@ -169,6 +169,8 @@ function ConfigChip({
   selected,
   testId,
   matrixSelKeys,
+  open,
+  onOpenChange,
   onToggleConfig,
 }: {
   model: BoardModel;
@@ -178,12 +180,13 @@ function ConfigChip({
   selected: boolean;
   testId: string;
   matrixSelKeys?: ReadonlySet<string>;
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
   onToggleConfig: (config: BoardConfig) => void;
 }): ReactNode {
-  const [open, setOpen] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
-  useTopEscClose(open, () => setOpen(false));
+  useTopEscClose(open, () => onOpenChange(false));
   useEffect(() => {
     if (!open || typeof window === 'undefined') return;
     let active = true;
@@ -195,7 +198,7 @@ function ConfigChip({
       if (t instanceof Node && listRef.current?.contains(t)) return;
       const rect = btnRef.current?.getBoundingClientRect();
       if (rect && Math.abs(rect.top - baseTop) < 2 && Math.abs(rect.left - baseLeft) < 2) return;
-      setOpen(false);
+      onOpenChange(false);
     };
     // 等浏览器在本帧冲完点击/聚焦产生的 scroll 事件后再挂监听，避免刚点开就误关
     const raf = window.requestAnimationFrame(() => {
@@ -211,7 +214,7 @@ function ConfigChip({
       window.cancelAnimationFrame(raf);
       if (attached) window.removeEventListener('scroll', onScroll, { capture: true });
     };
-  }, [open]);
+  }, [open, onOpenChange]);
   const selectedKeySet = new Set(selectedConfigs.map((c) => c.selKey));
   const selectedText = selectedConfigs.length > 0
     ? selectedConfigs.map((c) => configTextOf(c.sel.romram) || '默认配置').join('、')
@@ -222,7 +225,7 @@ function ConfigChip({
     <Popover
       trigger="click"
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={onOpenChange}
       placement="bottomLeft"
       arrow={false}
       destroyOnHidden
@@ -437,6 +440,7 @@ export default function TierBoardView({
   };
   const toggleRowsBatch = (rows: readonly BoardRow[]): void => {
     if (!onToggleMany || !rows.length) return;
+    setOpenConfigModelId(null);
     const allSelected = rows.every((r) => r.selected);
     if (allSelected) {
       const targetModels = new Set(rows.map((r) => r.model.modelId));
@@ -525,6 +529,10 @@ export default function TierBoardView({
 
   const rowH = G.rowH;
   const [hoveredModelId, setHoveredModelId] = useState<string | null>(null);
+  const [openConfigModelId, setOpenConfigModelId] = useState<string | null>(null);
+  useEffect(() => {
+    setOpenConfigModelId(null);
+  }, [countryCode, industry]);
 
   /** 按当前模型集一次性预计算每个配置的官方对标列表（O(1) 行查表，勾选草稿不再每行重跑 groupsFromBenchmark） */
   const benchBySelKey = useMemo(() => {
@@ -540,8 +548,7 @@ export default function TierBoardView({
     return map;
   }, [models, countryCode, platform, configVersion]);
 
-  /** 2026-12-12 双向悬停轻高亮映射（取代常驻 ①②③ 圆标降噪）：
-   *  悬停我司产品行 → 轻亮其全部官方对标竞品行；悬停竞品行 → 轻亮对应我司主品行 */
+  /** 2026-12-12 悬停主品轻高亮对应竞品（仅针对悬停我司主品生效，悬停竞品不反向高亮） */
   const { peerModelsById, peerBrandsById } = useMemo(() => {
     const peerModels = new Map<string, Set<string>>();
     const peerBrands = new Map<string, Set<string>>();
@@ -559,7 +566,6 @@ export default function TierBoardView({
       for (const cfg of m.configs) {
         for (const b of benchBySelKey.get(selKey(cfg.sel)) ?? []) {
           link(m.modelId, b.modelId);
-          link(b.modelId, m.modelId);
         }
       }
     }
@@ -578,12 +584,21 @@ export default function TierBoardView({
     const matrixSel = matrixByModelId?.get(row.model.modelId);
     const isMatrix = matrixSel != null || !!matrixModelIds?.has(row.model.modelId);
     const displayShown = row.shown;
+    const hasMultiConfigs = row.model.configs.length > 1;
     const toggle = (): void => {
       if (row.selectedConfigs.length > 1 && onToggleMany) {
+        setOpenConfigModelId(null);
         onToggleMany(row.selectedConfigs.map((c) => c.sel), false);
         return;
       }
+      const wasSelected = row.selected;
       onToggleComp(displayShown.sel);
+      if (!wasSelected && hasMultiConfigs) {
+        // 2026-12-12：勾选多规格产品时自动展开规格列表，方便用户当场确认或切换规格
+        setOpenConfigModelId(row.model.modelId);
+      } else if (openConfigModelId === row.model.modelId) {
+        setOpenConfigModelId(null);
+      }
     };
     const matrixConfigText = matrixSel ? configTextOf(matrixSel.romram) : '';
     const rowSelected = row.selected;
@@ -597,7 +612,6 @@ export default function TierBoardView({
     const specText = row.selectedConfigs.length > 1
       ? row.selectedConfigs.map((c) => configTextOf(c.sel.romram)).filter(Boolean).join('、')
       : configTextOf(displayShown.sel.romram);
-    const hasMultiConfigs = row.model.configs.length > 1;
     const toggleConfig = (config: BoardConfig): void => {
       onToggleComp(config.sel);
     };
@@ -673,6 +687,8 @@ export default function TierBoardView({
             selected={rowSelected}
             testId={rowSelected ? 'tier-board-config-chip' : 'tier-board-config-trigger'}
             matrixSelKeys={matrixSelKeys}
+            open={openConfigModelId === row.model.modelId}
+            onOpenChange={(next) => setOpenConfigModelId(next ? row.model.modelId : (prev) => (prev === row.model.modelId ? null : prev))}
             onToggleConfig={toggleConfig}
           />
         )}

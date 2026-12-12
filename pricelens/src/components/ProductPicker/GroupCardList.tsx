@@ -16,7 +16,7 @@
 // 卡身左上角就是主品行（不再有整条组栏）。品牌卡不变（左上角仍写品牌名）。
 // ============================================================
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { Popover, Switch, Tooltip } from 'antd';
+import { Popconfirm, Popover, Switch, Tooltip } from 'antd';
 import { CloseOutlined, DeleteOutlined, DownOutlined, EditOutlined, LockOutlined, MergeOutlined, PartitionOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
@@ -447,7 +447,9 @@ export default function GroupCardList({
   const [editingText, setEditingText] = useState('');
   const [splitConfirmId, setSplitConfirmId] = useState<string | null>(null);
   const [splitBanner, setSplitBanner] = useState<SplitBannerState | null>(null);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   useTopEscClose(splitConfirmId != null, () => setSplitConfirmId(null));
+  useTopEscClose(clearConfirmOpen, () => setClearConfirmOpen(false));
   const currentMainsSig = mainsListSig(currentMains);
   const candidateSplitBanner = splitBanner ?? externalSplitBanner ?? null;
   const activeSplitBanner = candidateSplitBanner && candidateSplitBanner.afterSig === currentMainsSig ? candidateSplitBanner : null;
@@ -596,9 +598,8 @@ export default function GroupCardList({
                   minHeight: 36,
                   padding: '6px 10px 6px 11px',
                   background: color.canvasSoft,
-                  borderTopLeftRadius: 9,
-                  borderTopRightRadius: 9,
                   borderBottom: '1px solid #f0f0f2',
+                  boxShadow: '0 -1px 0 0 #e6e6e8, 0 -6px 0 0 #ffffff',
                   boxSizing: 'border-box',
                   minWidth: 0,
                 }}
@@ -978,33 +979,50 @@ export default function GroupCardList({
             <span className="tnum" style={{ ...NUM, fontSize: 12, color: color.mute }}>
               共 <b style={{ color: color.body, fontWeight: 600 }}>{currentMains.length}</b> 组 · <b style={{ color: color.body, fontWeight: 600 }}>{totalProductCount}</b> 款产品
             </span>
-            <button
-              type="button"
-              aria-label="清空全部产品组"
-              data-testid="picker-list-clear"
-              onClick={clearAllGroups}
-              className="lpl-pk-clear-all"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                height: 24,
-                padding: '0 8px',
-                borderRadius: 6,
-                border: `1px solid ${color.hairline}`,
-                background: color.canvas,
-                color: color.body,
-                font: 'inherit',
-                fontSize: 12,
-                fontWeight: 500,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                flexShrink: 0,
+            <Popconfirm
+              open={clearConfirmOpen}
+              onOpenChange={setClearConfirmOpen}
+              zIndex={POPOVER_Z + 10}
+              placement="bottomRight"
+              title={`清空全部 ${currentMains.length} 组产品？`}
+              description="清空后当前所选产品将移除，点「应用」后生效"
+              okText="确认清空"
+              cancelText="取消"
+              okButtonProps={{ danger: true, size: 'small' }}
+              cancelButtonProps={{ size: 'small' }}
+              onConfirm={() => {
+                setClearConfirmOpen(false);
+                clearAllGroups();
               }}
             >
-              <DeleteOutlined aria-hidden style={{ fontSize: 11 }} />
-              <span>清空全部</span>
-            </button>
+              <button
+                type="button"
+                aria-label="清空全部产品组"
+                data-testid="picker-list-clear"
+                onClick={(e) => e.stopPropagation()}
+                className="lpl-pk-clear-all"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  height: 24,
+                  padding: '0 8px',
+                  borderRadius: 6,
+                  border: `1px solid ${color.hairline}`,
+                  background: color.canvas,
+                  color: color.body,
+                  font: 'inherit',
+                  fontSize: 12,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                <DeleteOutlined aria-hidden style={{ fontSize: 11 }} />
+                <span>清空全部</span>
+              </button>
+            </Popconfirm>
           </div>
         )}
         {currentMains.length === 0 ? (
@@ -1028,7 +1046,7 @@ export default function GroupCardList({
         ) : (
           <div className="lpl-vbar-row">
             {/* 滚动的是列表本身（触控板 / 滚轮），原生滚动条隐藏；右侧是与分图横向滑动块同款的纵向滑动块 */}
-            <div ref={listRef} className="lpl-tier-scroll lpl-picker-list" data-testid={basis === 'compare' ? undefined : 'grouped-card-list'} style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 'min(480px, calc(100vh - 300px))', overflowY: 'auto', padding: 1 }}>
+            <div ref={listRef} className="lpl-tier-scroll lpl-picker-list" data-testid={basis === 'compare' ? undefined : 'grouped-card-list'} style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 'min(480px, calc(100vh - 300px))', overflowY: 'auto', padding: 0 }}>
               {activeSplitBanner && splitSlice && splitSlice.first >= 0 ? (
                 <>
                   {cards.slice(0, splitSlice.first).map((item, idx) => renderCard(item, idx))}
@@ -1047,14 +1065,14 @@ export default function GroupCardList({
                     }}
                   >
                     {renderSplitMergeBar(activeSplitBanner)}
-                    {cards.slice(splitSlice.first, splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.first + offset, 30))}
+                    {cards.slice(splitSlice.first, splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.first + offset, 28))}
                   </div>
                   {cards.slice(splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.last + 1 + offset))}
                 </>
               ) : (
                 <>
                   {activeSplitBanner && renderSplitMergeBar(activeSplitBanner)}
-                  {cards.map((item, idx) => renderCard(item, idx, activeSplitBanner ? 30 : 0))}
+                  {cards.map((item, idx) => renderCard(item, idx, activeSplitBanner ? 28 : 0))}
                 </>
               )}
               {cards.length === 0 && (

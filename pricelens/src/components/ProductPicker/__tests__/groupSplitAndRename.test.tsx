@@ -319,14 +319,15 @@ describe('产品组完整圆角顶栏：原地改名、按对标拆组与组内�
     expect(afterBackfill).toBeGreaterThan(1);
     expect(within(benchRows[0]).getByTestId('tier-row-bench-done').textContent).toBe('竞品');
 
-    // 悬停主品行 → 对应竞品行触发 data-bench-highlight="true"；反向悬停竞品行 → 主品行轻高亮；移出复原
+    // 悬停我司主品行 → 对应竞品行触发 data-bench-highlight="true"；悬停竞品行不反向高亮主品；移出复原
     fireEvent.mouseEnter(benchRows[0]);
     const hlComps = within(board).getAllByTestId('tier-row').filter((r) => r.getAttribute('data-bench-highlight') === 'true' && r !== benchRows[0]);
     expect(hlComps.length).toBeGreaterThan(0);
     fireEvent.mouseLeave(benchRows[0]);
     expect(within(board).getAllByTestId('tier-row').filter((r) => r.getAttribute('data-bench-highlight') === 'true')).toHaveLength(0);
     fireEvent.mouseEnter(hlComps[0]);
-    expect(benchRows[0].getAttribute('data-bench-highlight')).toBe('true');
+    expect(benchRows[0].getAttribute('data-bench-highlight')).toBeNull();
+    expect(within(board).getAllByTestId('tier-row').filter((r) => r.getAttribute('data-bench-highlight') === 'true')).toHaveLength(0);
     fireEvent.mouseLeave(hlComps[0]);
 
     // 3) 再勾第 2 款我司 → 右下角永远常驻「添加产品组」，「按我司对标拆为 2 组」左移一格且自动弹出带 × 的多图说明

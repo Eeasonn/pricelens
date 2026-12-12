@@ -95,10 +95,18 @@ describe('选品浮窗：暂存编辑 + 底栏「应用」 + 点空白处等同�
     expect(onOpenSpy).toHaveBeenCalledWith(false);
     await waitFor(() => expect(latest!.mains.length).toBe(before - 1));
 
-    // 重新打开点「清空」：暂存清空为空态且可撤销，点「应用」后全局状态提交为空
+    // 重新打开点「清空全部」：先弹二次确认防误触，点「取消」保留原状，点「确认清空」才暂存为空，点「应用」后全局提交为空
     fireEvent.click(screen.getByRole('button', { name: '产业与产品' }));
     await screen.findByTestId('group-card-list');
     fireEvent.click(screen.getByTestId('picker-list-clear'));
+    const cancelBtn = await screen.findByRole('button', { name: '取 消' }).catch(() => screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByTestId('picker-empty')).toBeNull();
+    fireEvent.click(cancelBtn);
+    expect(screen.getAllByTestId('group-card')).toHaveLength(before - 1);
+
+    fireEvent.click(screen.getByTestId('picker-list-clear'));
+    const okBtn = await screen.findByRole('button', { name: /确认清空/ });
+    fireEvent.click(okBtn);
     await screen.findByTestId('picker-empty');
     expect(latest!.mains.length).toBe(before - 1);
     const emptyFooter = screen.getByTestId('picker-add-group');

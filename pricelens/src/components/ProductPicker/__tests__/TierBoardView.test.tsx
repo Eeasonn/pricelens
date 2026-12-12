@@ -275,6 +275,17 @@ describe('TierBoardView 组件', () => {
     expect(h.onToggleComp).toHaveBeenCalledWith(expect.objectContaining({ modelId: multiComp.modelId, romram: expect.not.stringMatching(new RegExp(`^${secondSpec.sel.romram.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)) }));
   });
 
+  it('勾选未选中的多规格型号时自动展开规格列表方便确认，取消勾选不展开', () => {
+    const { models, brands } = ctx();
+    const multiComp = models.find((m) => m.brand === brands[1] && m.configs.length > 1 && m.configs.every((c) => c.usd != null))!;
+    renderBoard(emptyDraft());
+    const compCol = within(screen.getByTestId('tier-board')).getAllByTestId('tier-col')[1];
+    const targetRow = within(compCol).getAllByTestId('tier-row').find((r) => (r.getAttribute('aria-label') ?? '').startsWith(multiComp.name))!;
+    expect(screen.queryAllByTestId('tier-board-config-option')).toHaveLength(0);
+    fireEvent.click(targetRow);
+    expect(screen.getAllByTestId('tier-board-config-option').length).toBeGreaterThan(1);
+  });
+
   it('搜索无结果：提示 + 清除搜索；点清除 → onClearSearch', () => {
     const h = renderBoard(emptyDraft(), { query: 'zzzz-不存在' });
     expect(screen.getByText('没有匹配的型号')).toBeTruthy();

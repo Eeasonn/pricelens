@@ -20,7 +20,7 @@
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { App, Checkbox, ConfigProvider, Input, Modal, Segmented, Select, type ThemeConfig } from 'antd';
+import { App, Checkbox, ConfigProvider, Input, Modal, Popconfirm, Segmented, Select, type ThemeConfig } from 'antd';
 import { CloseOutlined, LeftOutlined, PartitionOutlined, QuestionCircleOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
@@ -31,7 +31,7 @@ import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, configTextOf, modelNameOf, ownBrand } from '../ProductCascader/tree';
 import { filterBarTheme } from '../FilterBar';
-import { ESC_SELF_ATTR, PANEL_Z, POPOVER_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTreeData } from './pickerBits';
+import { ESC_SELF_ATTR, PANEL_Z, POPOVER_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTopEscClose, useTreeData } from './pickerBits';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
 import { brandColor, color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
 import { TEMPLATE_CAP, comboSignature, defaultTemplateName, readCombosOf, readCombosSnapshot, writeCombosOf, type StoredCombo } from './combos';
@@ -1031,6 +1031,11 @@ export function PickerPanel({
   }, [draftBench.allMatrix]);
   const matrixSelKeys = useMemo(() => new Set(draftBench.allMatrix.map(selKey)), [draftBench.allMatrix]);
   const [hoveredPeerBrands, setHoveredPeerBrands] = useState<ReadonlySet<string> | null>(null);
+  const [wsClearConfirmOpen, setWsClearConfirmOpen] = useState(false);
+  useTopEscClose(wsClearConfirmOpen, () => setWsClearConfirmOpen(false));
+  useEffect(() => {
+    if (view !== 'ws') setWsClearConfirmOpen(false);
+  }, [view]);
   const compBrandsOrder = colBrandsLive.slice(1);
   const prevBrandsSlice = compBrandsOrder.slice(0, compPage * COMP_PAGE_SIZE);
   const nextBrandsSlice = compBrandsOrder.slice((compPage + 1) * COMP_PAGE_SIZE);
@@ -1765,7 +1770,33 @@ export function PickerPanel({
           </button>
         </span>
         <span style={{ flex: '1 1 8px' }} />
-        <button type="button" data-testid="picker-clear" onClick={clearDraft} disabled={!count} className="lpl-pk-ghost" style={{ ...FOOTER_BTN, opacity: count ? 1 : 0.5, cursor: count ? 'pointer' : 'not-allowed' }}>清空</button>
+        <Popconfirm
+          open={wsClearConfirmOpen && count > 0}
+          onOpenChange={(next) => setWsClearConfirmOpen(count > 0 ? next : false)}
+          disabled={!count}
+          zIndex={POPOVER_Z + 12}
+          placement="topRight"
+          title={`清空当前已选的 ${count} 款产品？`}
+          okText="确认清空"
+          cancelText="取消"
+          okButtonProps={{ danger: true, size: 'small' }}
+          cancelButtonProps={{ size: 'small' }}
+          onConfirm={() => {
+            setWsClearConfirmOpen(false);
+            clearDraft();
+          }}
+        >
+          <button
+            type="button"
+            data-testid="picker-clear"
+            disabled={!count}
+            onClick={(e) => e.stopPropagation()}
+            className="lpl-pk-ghost"
+            style={{ ...FOOTER_BTN, opacity: count ? 1 : 0.5, cursor: count ? 'pointer' : 'not-allowed' }}
+          >
+            清空
+          </button>
+        </Popconfirm>
         {wsSplitGroups && (
           <span
             style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}

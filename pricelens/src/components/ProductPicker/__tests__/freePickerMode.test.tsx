@@ -182,8 +182,9 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     const bandPicked = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
     expect(bandPicked).toBeGreaterThan(0);
 
-    // 3) 清空 → 默认开启「自动带出对标」下勾选单品牌×单档位（格内全选）→ 自动静默并入对应对标竞品，零弹窗
+    // 3) 清空（需二次确认）→ 默认开启「自动带出对标」下勾选单品牌×单档位（格内全选）→ 自动静默并入对应对标竞品，零弹窗
     fireEvent.click(within(dialog).getByTestId('picker-clear'));
+    fireEvent.click(await screen.findByRole('button', { name: /确认清空/ }));
     const col0 = within(board).getAllByTestId('tier-col')[0];
     const cellBox = within(col0).getAllByTestId('tier-cell-select-all')[0];
     const cellModelsCount = Number(cellBox.closest('label')?.textContent?.replace(/\D/g, '') ?? 0);
@@ -192,11 +193,12 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
     expect(autoPicked).toBeGreaterThanOrEqual(cellModelsCount);
     expect(within(dialog).queryByTestId('recommend-popover')).toBeNull();
 
-    // 关闭「自动带出对标」→ 保留已选项不动；清空 → 按品牌全选第 2 列（纯竞品一组，无需我司主品）→ 应用回列表再应用到看板
+    // 关闭「自动带出对标」→ 保留已选项不动；清空（需二次确认）→ 按品牌全选第 2 列（纯竞品一组，无需我司主品）→ 应用回列表再应用到看板
     fireEvent.click(autoBench);
     expect(autoBench.getAttribute('aria-checked')).toBe('false');
     expect(Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0)).toBe(autoPicked);
     fireEvent.click(within(dialog).getByTestId('picker-clear'));
+    fireEvent.click(await screen.findByRole('button', { name: /确认清空/ }));
     const compColSelectAll = within(within(board).getAllByTestId('tier-col-head')[1]).getByTestId('tier-col-select-all');
     fireEvent.click(compColSelectAll);
     const compPicked = Number(within(dialog).getByTestId('picker-count').textContent?.replace(/\D/g, '') ?? 0);
@@ -257,6 +259,7 @@ describe('ProductPicker 收敛设计：手动优先平权多选 + 每品一键�
 
     // ③ 按产品（级联）模式：新建组切「按产品」，同样具备行内「+对标N」与「✓对标」双向切换
     fireEvent.click(within(dialog).getByTestId('picker-clear'));
+    fireEvent.click(await screen.findByRole('button', { name: /确认清空/ }));
     fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: '筛选方式' })).getByText('按产品'));
     const cascade = await within(dialog).findByTestId('product-cascade');
     const cascadeBring = within(cascade).getAllByTestId('cascade-row-bring-bench')[0];
