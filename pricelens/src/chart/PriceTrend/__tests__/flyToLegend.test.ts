@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { dismissLegendToast, flyToLegend } from '../flyToLegend';
+import { consumeUrlViewFlagOverrides, dismissLegendToast, flyToLegend, readUrlViewFlagDefault } from '../flyToLegend';
 
 function mockRect(el: Element, rect: Partial<DOMRect>): void {
   Object.defineProperty(el, 'getBoundingClientRect', {
@@ -110,5 +110,34 @@ describe('flyToLegend (M1 缩影胶囊弧线飞入)', () => {
     flyToLegend({ sourceEl: source, label: 'Pura 90' });
     expect(document.querySelector('[data-testid="fly-to-legend-ghost"]')).toBeNull();
     expect(document.querySelector('[data-testid="fly-to-legend-toast"]')).toBeNull();
+  });
+
+  it('[C-P2-4] dismissLegendToast 立即取消在途飞行 rAF 并销毁缩影 DOM；URL 视图标志读取支持 cf=0 / ts=0 / ys=0', () => {
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame');
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 77);
+
+    const source = document.createElement('button');
+    const target = document.createElement('button');
+    target.setAttribute('data-testid', 'legend-tools-trigger');
+    mockRect(source, { left: 100, top: 300, right: 180, bottom: 324, width: 80, height: 24 });
+    mockRect(target, { left: 1100, top: 80, right: 1180, bottom: 104, width: 80, height: 24 });
+    document.body.append(source, target);
+
+    flyToLegend({ sourceEl: source, label: 'Mate 80' });
+    expect(document.querySelector('[data-testid="fly-to-legend-ghost"]')).not.toBeNull();
+
+    dismissLegendToast();
+    expect(cancelSpy).toHaveBeenCalledWith(77);
+    expect(document.querySelector('[data-testid="fly-to-legend-ghost"]')).toBeNull();
+
+    window.history.replaceState(null, '', '/?cf=0&ys=0');
+    expect(readUrlViewFlagDefault('cf')).toBe(false);
+    expect(readUrlViewFlagDefault('ts')).toBe(true);
+    expect(readUrlViewFlagDefault('ys')).toBe(false);
+    expect(consumeUrlViewFlagOverrides()).toEqual({ cfFalse: true, tsFalse: false, ysFalse: true });
+    // 同一 URL 不重复消费，重置回 / 后恢复
+    expect(consumeUrlViewFlagOverrides()).toBeNull();
+    window.history.replaceState(null, '', '/');
+    expect(consumeUrlViewFlagOverrides()).toBeNull();
   });
 });

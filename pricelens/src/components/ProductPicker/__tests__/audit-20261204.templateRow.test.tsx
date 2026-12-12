@@ -122,13 +122,17 @@ describe('D-28 ·「存为模板」后模板行立即刷新', () => {
 });
 
 describe('D-27 · 同名模板', () => {
-  it('存量数据里已有两个同名模板：模板行渲染不出现重复 key 告警', async () => {
+  it('存量数据里已有两个同名模板：跨层级同名渲染不出现重复 key 告警，同层级重复同名读取时自动去重', async () => {
     mountFlyout();
     await openList();
     const used = new Set([selKey(latest!.mains[0].main!)]);
     const a = rowInCountry(used); used.add(`${a.sku_id.split('__')[0]}|${a.romram.replace(/\s+/g, '')}`);
-    const b = rowInCountry(used);
-    localStorage.setItem(LPL.uiMainCombos, JSON.stringify([templateOf('重名', a), templateOf('重名', b)]));
+    const b = rowInCountry(used); used.add(`${b.sku_id.split('__')[0]}|${b.romram.replace(/\s+/g, '')}`);
+    const c = rowInCountry(used);
+    localStorage.setItem(
+      LPL.uiMainCombos,
+      JSON.stringify([templateOf('重名', a, 'country'), templateOf('重名', c, 'country'), templateOf('重名', b, 'public')]),
+    );
     const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     cleanup();

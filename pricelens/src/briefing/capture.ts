@@ -1,15 +1,22 @@
 // ============================================================
 // S1 简报纯净截图（自动剥离交互控件）、明细表快照提取与 W49 标题/注记派生
 // ============================================================
-import { dimProduct, dimTime } from '../data';
+import { currencyOfCountry, dimProduct, dimTime } from '../data';
 import { defaultPlatformOf } from '../dataModel/aggregate';
 import { productDisplayName } from '../dataModel/displayName';
 import { scopeLabels } from '../dataModel/scope';
 import type { CurrencyMode, Granularity, Series } from '../dataModel/types';
 import type { FiltersState } from '../state/filtersTypes';
-import { effectiveColumnsLayout } from '../chart/PriceTrend/columnsModel';
+import { readPageViewState, VIEW_STATE_PREFIX } from '../state/usePageViewState';
+import { effectiveColumnsLayout, endBucketOfRange } from '../chart/PriceTrend/columnsModel';
 import { dedupeSpecText } from '../chart/PriceTrend/chartModel';
-import { carriedWeekIdxs, curCodeOf, moneyPlain } from '../chart/PriceTrend/helpers';
+import {
+  carriedWeekIdxs,
+  curCodeOf,
+  dataBucketRange,
+  enumerateBuckets,
+  moneyPlain,
+} from '../chart/PriceTrend/helpers';
 import { bucketDateText, type DetailBucket, type TableGroup } from '../chart/PriceTrend/tableModel';
 import { fullModelName } from '../components/BrandMark';
 import { configTextOf } from '../components/ProductCascader/tree';
@@ -35,7 +42,31 @@ export function formatBriefingPeriodLabel(bucketId: string | undefined, granular
   return bucketId;
 }
 
-/** 从当前看板筛选态提取完整可还原配方 */
+/** 快照当前 sessionStorage 中的看板视图态（LPL3.view.*，排除管理台 admin.*） */
+export function snapshotDashboardViewState(): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  try {
+    if (typeof sessionStorage === 'undefined') return out;
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const fullKey = sessionStorage.key(i);
+      if (!fullKey || !fullKey.startsWith(VIEW_STATE_PREFIX)) continue;
+      const shortKey = fullKey.slice(VIEW_STATE_PREFIX.length);
+      if (!shortKey || shortKey.startsWith('admin.')) continue;
+      const raw = sessionStorage.getItem(fullKey);
+      if (raw == null) continue;
+      try {
+        out[shortKey] = JSON.parse(raw);
+      } catch {
+        /* 忽略损坏 JSON */
+      }
+    }
+  } catch {
+    /* 受限环境下静默返回空快照 */
+  }
+  return out;
+}
+
+/** 从当前看板筛选态提取完整可还原配方（含 sessionStorage 视图设置快照） */
 export function buildFilterRecipe(
   state: FiltersState,
   mergeView: boolean,
@@ -74,7 +105,31 @@ export function buildFilterRecipe(
     currency: state.currency,
     priceTypes: { ...state.priceTypes },
     agg: state.agg,
+    viewState: snapshotDashboardViewState(),
   };
+}
+
+/** 合并多面板时间窗口桶（时间同步关闭时各组可能带独立 g.buckets，按时间序归并去重） */
+export function resolveEffectiveBuckets(
+  groups: readonly TableGroup[] | undefined,
+  buckets: readonly DetailBucket[],
+): DetailBucket[] {
+  const hasGroupBuckets = Boolean(groups?.some((g) => g.buckets && g.buckets.length > 0));
+  if (!hasGroupBuckets || !groups || groups.length === 0) {
+    return [...buckets];
+  }
+  const byId = new Map<string, DetailBucket>();
+  for (const g of groups) {
+    const src = g.buckets && g.buckets.length > 0 ? g.buckets : buckets;
+    for (const b of src) {
+      if (!byId.has(b.id)) byId.set(b.id, b);
+    }
+  }
+  const normKey = (id: string): string => {
+    const m = /^(\d{4})W(\d{1,2})$/i.exec(id);
+    return m ? `${m[1]}${String(Number(m[2])).padStart(2, '0')}` : id;
+  };
+  return [...byId.values()].sort((a, b) => normKey(a.id).localeCompare(normKey(b.id)));
 }
 
 /** 从 DetailBucket.xLabel 或 dimTime 中提取周三 MM-DD 日期（兼容纯 MM-DD 与带前缀格式） */
@@ -145,12 +200,26 @@ export function formatBriefingPricePeriod(params: {
   return `${sFull} – ${eFull}`;
 }
 
+/** 计算摆位模式当前激活的单时点桶（与 ColumnsView.endBucket 同源，不受陈旧趋势窗口干扰） */
+function resolvePlacementEndBucket(
+  state: FiltersState,
+  fallbackBuckets: readonly DetailBucket[],
+): { id: string; xLabel?: string } {
+  const [dataStart, dataEnd] = dataBucketRange(state.granularity);
+  const allBuckets = enumerateBuckets(state.granularity, dataStart, dataEnd);
+  const pool = allBuckets.length > 0 ? allBuckets : fallbackBuckets;
+  const endId = endBucketOfRange(pool, state.rangeStart, state.rangeEnd) || state.rangeEnd;
+  const hit = pool.find((b) => b.id === endId);
+  return { id: endId, xLabel: hit?.xLabel };
+}
+
 /** 按 W49 参考 PPTX 规范自动生成页面标题、电渠注记、周次、完整价格周期、币种与视图标签 */
 export function deriveBriefingMeta(params: {
   state: FiltersState;
   mergeView: boolean;
   priceSubview: 'products' | 'platforms';
   buckets: readonly DetailBucket[];
+  groups?: readonly TableGroup[];
   captureKind: BriefingCaptureKind;
 }): {
   countryCode: string;
@@ -164,7 +233,7 @@ export function deriveBriefingMeta(params: {
   title: string;
   footnote: string;
 } {
-  const { state, mergeView, priceSubview, buckets, captureKind } = params;
+  const { state, mergeView, priceSubview, buckets, groups, captureKind } = params;
   const labels = scopeLabels({ countryCode: state.countryCode, industry: state.industry });
   const columnsMode = state.viewMode === 'columns' && !mergeView;
   const isPlacement = columnsMode && effectiveColumnsLayout(state.columns) === 'placement';
@@ -193,22 +262,40 @@ export function deriveBriefingMeta(params: {
     ? explicitPlatforms.slice(0, 2).join('/')
     : defaultPlat || '官方监测';
 
-  const latestBucketId = buckets.length > 0 ? buckets[buckets.length - 1].id : state.rangeEnd;
-  const weekLabel = formatBriefingPeriodLabel(latestBucketId, state.granularity);
-  const periodLabel = formatBriefingPricePeriod({
-    buckets,
-    rangeStart: state.rangeStart,
-    rangeEnd: state.rangeEnd,
-    granularity: state.granularity,
-    singlePoint: isPlacement && captureKind !== 'table',
-  });
+  const effectiveBuckets = resolveEffectiveBuckets(groups, buckets);
+  const placementPoint = isPlacement ? resolvePlacementEndBucket(state, effectiveBuckets) : null;
 
+  const latestBucketId = placementPoint
+    ? placementPoint.id
+    : (effectiveBuckets.length > 0 ? effectiveBuckets[effectiveBuckets.length - 1].id : state.rangeEnd);
+
+  const weekLabel = formatBriefingPeriodLabel(latestBucketId, state.granularity);
+
+  const periodLabel = isPlacement && captureKind !== 'table' && placementPoint
+    ? formatBriefingPricePeriod({
+        buckets: placementPoint.id
+          ? [{ id: placementPoint.id, xLabel: placementPoint.xLabel ?? '', anchorDate: '' }]
+          : [],
+        rangeStart: placementPoint.id,
+        rangeEnd: placementPoint.id,
+        granularity: state.granularity,
+        singlePoint: true,
+      })
+    : formatBriefingPricePeriod({
+        buckets: effectiveBuckets,
+        rangeStart: state.rangeStart,
+        rangeEnd: state.rangeEnd,
+        granularity: state.granularity,
+        singlePoint: false,
+      });
+
+  const localCurrency = currencyOfCountry(state.countryCode);
   const currencyLabel =
-    isPlacement && state.columns.dualCurrency
+    isPlacement && state.columns.dualCurrency && localCurrency !== 'USD'
       ? 'USD/本币'
       : state.currency === 'usd'
         ? 'USD'
-        : curCodeOf('local');
+        : localCurrency;
 
   let summary = '';
   if (captureKind === 'table') {
@@ -247,20 +334,41 @@ export function extractBriefingTableSnapshot(params: {
   groups: readonly TableGroup[];
   buckets: readonly DetailBucket[];
   currency: CurrencyMode;
+  countryCode?: string;
   granularity: Granularity;
   priceTypes: { discounted: boolean; rrp: boolean };
   carrySingleGap: boolean;
+  hiddenSeriesKeys?: Iterable<string>;
   maxCols?: number;
 }): BriefingTableSnapshot | undefined {
-  const { groups, buckets, currency, granularity, priceTypes, carrySingleGap, maxCols = 7 } = params;
-  if (!groups.length || !buckets.length) return undefined;
+  const {
+    groups,
+    buckets,
+    currency,
+    countryCode,
+    granularity,
+    priceTypes,
+    carrySingleGap,
+    hiddenSeriesKeys,
+    maxCols = 7,
+  } = params;
+  const effectiveBuckets = resolveEffectiveBuckets(groups, buckets);
+  if (!groups.length || !effectiveBuckets.length) return undefined;
 
-  const slicedBuckets = buckets.length > maxCols ? buckets.slice(buckets.length - maxCols) : buckets;
-  const curCode = curCodeOf(currency);
+  const hiddenSet = new Set<string>(
+    hiddenSeriesKeys ?? readPageViewState<string[]>('dashboard.hiddenSeriesKeys', () => []),
+  );
+
+  const slicedBuckets = effectiveBuckets.length > maxCols
+    ? effectiveBuckets.slice(effectiveBuckets.length - maxCols)
+    : effectiveBuckets;
+  const curCode = currency === 'usd'
+    ? 'USD'
+    : (countryCode ? currencyOfCountry(countryCode) : curCodeOf(currency));
 
   const bucketColLabel = (b: DetailBucket): string => {
     if (granularity === 'week') {
-      const m = /^(\d{4})(\d{1,2})$/.exec(b.id);
+      const m = /^(\d{4})W?(\d{1,2})$/i.exec(b.id);
       const w = m ? `W${Number(m[2])}` : b.id;
       const dt = bucketDateText(granularity, b.xLabel);
       return dt ? `${w} (${dt})` : w;
@@ -275,12 +383,14 @@ export function extractBriefingTableSnapshot(params: {
   const specDisplayOf = (s: Series): { name: string; spec: string } => {
     const sep = s.key.indexOf('__');
     const modelId = sep >= 0 ? s.key.slice(0, sep) : s.key;
-    const rom = sep >= 0 ? s.key.slice(sep + 2) : '';
-    const hit = dimProduct.find((p) => p.model_id === modelId && p.romram.replace(/\s+/g, '') === rom);
-    if (!hit) return { name: dedupeSpecText(s.label), spec: '' };
+    const rawRom = sep >= 0 ? s.key.slice(sep + 2) : '';
+    const rom = rawRom.replace(/__sku:.*$/, '');
+    const hit = dimProduct.find((p) => p.model_id === modelId && p.romram.replace(/\s+/g, '') === rom)
+      ?? (s.skuIds?.length ? dimProduct.find((p) => s.skuIds.includes(p.sku_id)) : undefined);
+    if (!hit) return { name: dedupeSpecText(s.label), spec: configTextOf(rom) };
     const disp = productDisplayName(hit);
     const name = disp !== hit.model_name ? disp : fullModelName(s.brand, hit.model_name);
-    return { name, spec: configTextOf(hit.romram) || '' };
+    return { name, spec: configTextOf(hit.romram) || configTextOf(rom) };
   };
 
   const showRrp = priceTypes.rrp;
@@ -288,6 +398,7 @@ export function extractBriefingTableSnapshot(params: {
 
   for (const g of groups) {
     for (const s of g.series) {
+      if (hiddenSet.has(s.key)) continue;
       if (seenSeries.has(s.key)) continue;
       seenSeries.add(s.key);
       const { name, spec } = specDisplayOf(s);
@@ -314,29 +425,350 @@ export function extractBriefingTableSnapshot(params: {
   }
 
   if (rows.length === 0) return undefined;
+
+  const periodLabel = formatBriefingPricePeriod({
+    buckets: slicedBuckets,
+    rangeStart: slicedBuckets[0].id,
+    rangeEnd: slicedBuckets[slicedBuckets.length - 1].id,
+    granularity,
+    singlePoint: slicedBuckets.length === 1,
+  });
+
   return {
     currencyCode: curCode,
     headers,
     rows,
     totalRows: rows.length,
+    periodLabel,
   };
 }
 
 // ---------------- 纯净 DOM → 2× Retina PNG 截图 ----------------
 
-const INLINED_STYLE_PROPS = [
+export const INLINED_STYLE_PROPS = [
   'display', 'position', 'top', 'right', 'bottom', 'left', 'inset',
   'flex', 'flex-direction', 'flex-wrap', 'align-items', 'justify-content', 'align-self',
-  'grid-template-columns', 'grid-template-rows', 'gap', 'row-gap', 'column-gap',
+  'grid-template-columns', 'grid-template-rows', 'grid-auto-flow', 'grid-auto-columns', 'grid-auto-rows',
+  'gap', 'row-gap', 'column-gap',
   'width', 'min-width', 'max-width', 'height', 'min-height', 'max-height',
   'margin', 'padding', 'box-sizing', 'overflow', 'overflow-x', 'overflow-y',
   'background', 'background-color', 'background-image',
   'color', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-variant-numeric',
-  'line-height', 'letter-spacing', 'text-align', 'text-decoration', 'text-overflow', 'white-space', 'word-break',
+  'line-height', 'letter-spacing', 'text-align', 'text-decoration', 'text-overflow', 'text-shadow',
+  'vertical-align', 'white-space', 'word-break',
   'border', 'border-top', 'border-right', 'border-bottom', 'border-left', 'border-radius',
   'box-shadow', 'opacity', 'visibility', 'z-index', 'transform', 'transform-origin',
-  'fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin',
+  'fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'clip-path',
 ] as const;
+
+const URL_REF_STYLE_PROPS = new Set<string>(['fill', 'stroke', 'clip-path']);
+const LAYOUT_WRAPPER_PROPS = [
+  'display', 'flex-direction', 'flex-wrap', 'align-items', 'justify-content',
+  'grid-template-columns', 'grid-template-rows', 'grid-auto-flow', 'grid-auto-columns', 'grid-auto-rows',
+  'gap', 'row-gap', 'column-gap',
+] as const;
+
+function hasLocalUrlRef(el: Element, prop: string): string | null {
+  if (!URL_REF_STYLE_PROPS.has(prop)) return null;
+  const attr = el.getAttribute(prop)?.trim();
+  if (attr && attr.startsWith('url(#')) return '__KEEP_ATTR__';
+  const inlineVal = (el as HTMLElement | SVGElement).style?.getPropertyValue?.(prop)?.trim();
+  if (inlineVal && inlineVal.startsWith('url(#')) return inlineVal;
+  return null;
+}
+
+/** 归并纵向 [y0, y1] 区间并求和：多张横向并排卡片同高剥离控件（如底部 timeTrackSlot）只扣减一次高度，杜绝 N 倍误裁 */
+function mergeVerticalIntervalsHeight(intervals: readonly [number, number][]): number {
+  const valid = intervals
+    .filter(([y0, y1]) => Number.isFinite(y0) && Number.isFinite(y1) && y1 > y0)
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (valid.length === 0) return 0;
+  let total = 0;
+  let [curStart, curEnd] = valid[0];
+  for (let i = 1; i < valid.length; i += 1) {
+    const [s, e] = valid[i];
+    if (s <= curEnd) {
+      curEnd = Math.max(curEnd, e);
+    } else {
+      total += curEnd - curStart;
+      curStart = s;
+      curEnd = e;
+    }
+  }
+  total += curEnd - curStart;
+  return total;
+}
+
+function collectRemovedVerticalIntervals(
+  nodes: readonly Element[],
+  container: Element,
+  viewportBox: { left: number; right: number; width: number },
+): { mergedHeight: number; fallbackSum: number; count: number } {
+  const intervals: [number, number][] = [];
+  let fallbackSum = 0;
+  let count = 0;
+  for (const el of nodes) {
+    if (el === container || !container.contains(el)) continue;
+    if (el.getAttribute('data-export-hide') !== 'true') continue;
+    const parentInContainer = el.parentElement && container.contains(el.parentElement) ? el.parentElement : null;
+    if (parentInContainer?.closest('[data-export-hide="true"]')) continue;
+
+    const r = el.getBoundingClientRect();
+    const rLeft = Number.isFinite(r.left) ? r.left : 0;
+    const rWidth = Number.isFinite(r.width) ? r.width : 0;
+    const rRight = Number.isFinite(r.right) && r.right !== 0 ? r.right : rLeft + rWidth;
+    if (
+      viewportBox.width > 0
+      && rWidth > 0
+      && !(rRight > viewportBox.left + 1 && rLeft < viewportBox.right - 1)
+    ) {
+      continue;
+    }
+
+    count += 1;
+    const cs = window.getComputedStyle(el);
+    const mt = parseFloat(cs.marginTop || '0') || 0;
+    const mb = parseFloat(cs.marginBottom || '0') || 0;
+    const rHeight = Number.isFinite(r.height) ? r.height : 0;
+    if (rHeight > 0) {
+      const rTop = Number.isFinite(r.top) ? r.top : 0;
+      const rBottom = Number.isFinite(r.bottom) && r.bottom !== 0 ? r.bottom : rTop + rHeight;
+      intervals.push([rTop - mt, rBottom + mb]);
+    } else if (mt + mb > 0) {
+      fallbackSum += mt + mb;
+    }
+  }
+  return {
+    mergedHeight: mergeVerticalIntervalsHeight(intervals),
+    fallbackSum,
+    count,
+  };
+}
+
+/** 构造已剥离交互控件、修正滚动偏移与动画残影的洁净克隆节点（同时供单测断言 DOM 结构） */
+export function prepareCleanCaptureClone(
+  root: HTMLElement,
+  rect: Pick<DOMRect, 'width' | 'height'> = root.getBoundingClientRect(),
+): { clone: HTMLElement; width: number; height: number } {
+  const clone = root.cloneNode(true) as HTMLElement;
+  const origNodes: Element[] = [root, ...Array.from(root.querySelectorAll('*'))];
+  const cloneNodes: Element[] = [clone, ...Array.from(clone.querySelectorAll('*'))];
+
+  const toRemove: Element[] = [];
+  const splitScrollers: { orig: HTMLElement; target: HTMLElement }[] = [];
+  const scrollShifts: {
+    orig: HTMLElement;
+    target: HTMLElement;
+    scrollLeft: number;
+    scrollTop: number;
+    scrollWidth: number;
+    clientWidth: number;
+  }[] = [];
+
+  for (let i = 0; i < origNodes.length && i < cloneNodes.length; i += 1) {
+    const orig = origNodes[i];
+    const target = cloneNodes[i];
+
+    if (orig.getAttribute('data-export-hide') === 'true') {
+      toRemove.push(target);
+      continue;
+    }
+    if (orig.closest('[data-export-hide="true"]')) {
+      continue;
+    }
+
+    const hiddenByVisibility = Boolean(orig.closest('[data-export-hide="visibility"]'));
+
+    if (orig instanceof HTMLCanvasElement && target instanceof HTMLCanvasElement) {
+      try {
+        const img = document.createElement('img');
+        img.src = orig.toDataURL('image/png');
+        const r = orig.getBoundingClientRect();
+        const cs = window.getComputedStyle(orig);
+        img.style.width = `${r.width || orig.clientWidth}px`;
+        img.style.height = `${r.height || orig.clientHeight}px`;
+        img.style.display = 'block';
+        img.style.position = cs.position;
+        img.style.left = cs.left;
+        img.style.top = cs.top;
+        if (hiddenByVisibility) {
+          img.style.visibility = 'hidden';
+        }
+        target.parentNode?.replaceChild(img, target);
+      } catch {
+        /* ignore tainted canvas */
+      }
+      continue;
+    }
+
+    if (orig instanceof HTMLElement && target instanceof HTMLElement) {
+      const cs = window.getComputedStyle(orig);
+      let styleStr = '';
+      for (const prop of INLINED_STYLE_PROPS) {
+        const urlRef = hasLocalUrlRef(orig, prop);
+        if (urlRef === '__KEEP_ATTR__') continue;
+        if (urlRef) {
+          styleStr += `${prop}:${urlRef};`;
+          continue;
+        }
+        const val = cs.getPropertyValue(prop);
+        if (val) styleStr += `${prop}:${val};`;
+      }
+      if (orig.classList.contains('lpl-fade-in') || orig.classList.contains('lpl-fade-in-o')) {
+        styleStr += 'opacity:1;transform:none;animation:none;';
+      }
+      if (orig.classList.contains('price-trend-split-scroll')) {
+        splitScrollers.push({ orig, target });
+      }
+      if (orig.scrollLeft > 0 || orig.scrollTop > 0) {
+        styleStr += 'overflow:hidden;overflow-x:hidden;overflow-y:hidden;';
+        scrollShifts.push({
+          orig,
+          target,
+          scrollLeft: orig.scrollLeft,
+          scrollTop: orig.scrollTop,
+          scrollWidth: orig.scrollWidth,
+          clientWidth: orig.clientWidth,
+        });
+      }
+      if (hiddenByVisibility) {
+        styleStr += 'visibility:hidden;';
+      }
+      target.setAttribute('style', styleStr);
+    } else if (orig instanceof SVGElement && target instanceof SVGElement) {
+      const cs = window.getComputedStyle(orig);
+      const svgProps = [
+        'fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'clip-path',
+        'opacity', 'visibility', 'font-size', 'font-family', 'font-weight',
+      ] as const;
+      let styleStr = target.getAttribute('style') ?? '';
+      if (styleStr && !styleStr.trim().endsWith(';')) {
+        styleStr += ';';
+      }
+      for (const prop of svgProps) {
+        const urlRef = hasLocalUrlRef(orig, prop);
+        if (urlRef === '__KEEP_ATTR__') continue;
+        if (urlRef) {
+          styleStr += `${prop}:${urlRef};`;
+          continue;
+        }
+        const val = cs.getPropertyValue(prop);
+        if (val) styleStr += `${prop}:${val};`;
+      }
+      if (orig.classList.contains('lpl-fade-in') || orig.classList.contains('lpl-fade-in-o')) {
+        styleStr += 'opacity:1;transform:none;animation:none;';
+      }
+      if (hiddenByVisibility) {
+        styleStr += 'visibility:hidden;';
+      }
+      if (styleStr) target.setAttribute('style', styleStr);
+    }
+  }
+
+  for (const el of toRemove) el.remove();
+
+  // 横向/纵向分页滚动视口修正：包裹子节点并施加负向位移，使第 2 页面板（4–6）与左侧共享 Y 轴精确对位
+  for (const { orig, target, scrollLeft, scrollTop, scrollWidth, clientWidth } of scrollShifts) {
+    const cs = window.getComputedStyle(orig);
+    const disp = cs.getPropertyValue('display');
+    const isFlexOrGrid = disp.includes('flex') || disp.includes('grid');
+    const wrap = document.createElement('div');
+    let wrapStyle = '';
+
+    if (isFlexOrGrid) {
+      const origChildren = Array.from(orig.children).filter(
+        (c): c is HTMLElement => c instanceof HTMLElement && c.getAttribute('data-export-hide') !== 'true',
+      );
+      const cloneChildren = Array.from(target.children).filter(
+        (c): c is HTMLElement => c instanceof HTMLElement,
+      );
+      let lockedChildPixels = false;
+      if (clientWidth > 0 && origChildren.length === cloneChildren.length) {
+        for (let k = 0; k < origChildren.length; k += 1) {
+          const cw = origChildren[k].getBoundingClientRect().width;
+          if (cw > 0) {
+            cloneChildren[k].style.width = `${cw}px`;
+            cloneChildren[k].style.flex = '0 0 auto';
+            lockedChildPixels = true;
+          }
+        }
+      }
+      for (const prop of LAYOUT_WRAPPER_PROPS) {
+        if (prop === 'grid-auto-columns' && lockedChildPixels && cs.getPropertyValue(prop).includes('%')) {
+          wrapStyle += 'grid-auto-columns:max-content;';
+          continue;
+        }
+        const val = cs.getPropertyValue(prop);
+        if (val) wrapStyle += `${prop}:${val};`;
+      }
+      target.style.display = 'block';
+    }
+
+    const dx = scrollLeft ? -scrollLeft : 0;
+    const dy = scrollTop ? -scrollTop : 0;
+    wrapStyle += `margin:0;padding:0;box-sizing:border-box;transform:translate(${dx}px, ${dy}px);width:${scrollWidth}px;`;
+    wrap.setAttribute('style', wrapStyle);
+    while (target.firstChild) {
+      wrap.appendChild(target.firstChild);
+    }
+    target.appendChild(wrap);
+  }
+
+  // 同步收缩分图横向轨道（.price-trend-split-scroll）的显式实测高度，消除内部各卡底部 timeTrackSlot 剥离后的残留高度或截断
+  for (const { orig, target } of splitScrollers) {
+    const sr = orig.getBoundingClientRect();
+    const sLeft = Number.isFinite(sr.left) ? sr.left : 0;
+    const sWidth = Number.isFinite(sr.width) ? sr.width : 0;
+    const sRight = Number.isFinite(sr.right) && sr.right !== 0 ? sr.right : sLeft + sWidth;
+    const inside = collectRemovedVerticalIntervals(origNodes, orig, {
+      left: sLeft,
+      right: sRight,
+      width: sWidth,
+    });
+    const deductInside = inside.mergedHeight > 0 ? inside.mergedHeight : inside.fallbackSum;
+    if (deductInside > 0) {
+      const curH = parseFloat(target.style.height || '');
+      if (Number.isFinite(curH) && curH > deductInside) {
+        target.style.height = `${Math.round(curH - deductInside)}px`;
+      } else if (orig.scrollTop === 0) {
+        target.style.height = 'auto';
+      }
+    } else if (inside.count > 0 && orig.scrollTop === 0) {
+      const curH = parseFloat(target.style.height || '');
+      if (!Number.isFinite(curH) || curH <= 0) {
+        target.style.height = 'auto';
+      }
+    }
+  }
+
+  // 重新测算剥离顶层 ChartToolRow / SplitScrollBar / 并排卡片 timeTrackSlot 后的实际内容高度（按纵向区间归并去重）
+  const liveRootRect = root.getBoundingClientRect();
+  const rootLeft = 'left' in rect && typeof (rect as DOMRect).left === 'number'
+    ? (rect as DOMRect).left
+    : (Number.isFinite(liveRootRect.left) ? liveRootRect.left : 0);
+  const rootWidth = Number.isFinite(liveRootRect.width) && liveRootRect.width > 0
+    ? liveRootRect.width
+    : (('left' in rect && 'right' in rect) ? rect.width : 0);
+  const rootRight = 'right' in rect && typeof (rect as DOMRect).right === 'number' && (rect as DOMRect).right !== 0
+    ? (rect as DOMRect).right
+    : rootLeft + rootWidth;
+  const rootRemoved = collectRemovedVerticalIntervals(origNodes, root, {
+    left: rootLeft,
+    right: rootRight,
+    width: rootWidth,
+  });
+  const removedH = rootRemoved.mergedHeight > 0 ? rootRemoved.mergedHeight : rootRemoved.fallbackSum;
+
+  const w = Math.max(320, Math.round(rect.width));
+  const h = Math.max(220, Math.round(rect.height - removedH));
+  clone.style.width = `${w}px`;
+  clone.style.height = 'auto';
+  clone.style.margin = '0';
+  clone.style.background = '#ffffff';
+  clone.style.overflow = 'hidden';
+
+  return { clone, width: w, height: h };
+}
 
 /** 构造 1×1 透明 PNG 或 Canvas2D 降级封面，保证任何环境（含 jsdom / CSP）都能稳定得到合法 PNG */
 function makeFallbackPng(width: number, height: number, title: string): { dataUrl: string; width: number; height: number } {
@@ -386,7 +818,7 @@ function compositeLiveCanvases(root: HTMLElement, rootRect: DOMRect): { dataUrl:
     ctx.fillRect(0, 0, w, h);
     let drew = 0;
     for (const c of canvases) {
-      if (c.closest('[data-export-hide="true"]')) continue;
+      if (c.closest('[data-export-hide="true"]') || c.closest('[data-export-hide="visibility"]')) continue;
       const r = c.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
       ctx.drawImage(c, r.left - rootRect.left, r.top - rootRect.top, r.width, r.height);
@@ -414,81 +846,7 @@ export async function captureElementToPng(
   }
 
   try {
-    const clone = root.cloneNode(true) as HTMLElement;
-    const origNodes: Element[] = [root, ...Array.from(root.querySelectorAll('*'))];
-    const cloneNodes: Element[] = [clone, ...Array.from(clone.querySelectorAll('*'))];
-
-    // 第一遍：按对位同步计算样式、把所有 ECharts <canvas> 替换成内联 PNG <img>
-    const toRemove: Element[] = [];
-    for (let i = 0; i < origNodes.length && i < cloneNodes.length; i += 1) {
-      const orig = origNodes[i];
-      const target = cloneNodes[i];
-      const exportHide = orig.getAttribute('data-export-hide');
-      if (exportHide === 'true') {
-        toRemove.push(target);
-        continue;
-      }
-      if (orig instanceof HTMLCanvasElement && target instanceof HTMLCanvasElement) {
-        try {
-          const img = document.createElement('img');
-          img.src = orig.toDataURL('image/png');
-          const r = orig.getBoundingClientRect();
-          img.style.width = `${r.width || orig.clientWidth}px`;
-          img.style.height = `${r.height || orig.clientHeight}px`;
-          img.style.display = 'block';
-          img.style.position = window.getComputedStyle(orig).position;
-          img.style.left = window.getComputedStyle(orig).left;
-          img.style.top = window.getComputedStyle(orig).top;
-          target.parentNode?.replaceChild(img, target);
-        } catch {
-          /* ignore tainted canvas */
-        }
-        continue;
-      }
-      if (orig instanceof HTMLElement && target instanceof HTMLElement) {
-        const cs = window.getComputedStyle(orig);
-        let styleStr = '';
-        for (const prop of INLINED_STYLE_PROPS) {
-          const val = cs.getPropertyValue(prop);
-          if (val) styleStr += `${prop}:${val};`;
-        }
-        if (exportHide === 'visibility') {
-          styleStr += 'visibility:hidden;';
-        }
-        target.setAttribute('style', styleStr);
-      } else if (orig instanceof SVGElement && target instanceof SVGElement) {
-        const cs = window.getComputedStyle(orig);
-        const svgProps = ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'opacity', 'font-size', 'font-family', 'font-weight'] as const;
-        let styleStr = target.getAttribute('style') ?? '';
-        for (const prop of svgProps) {
-          const val = cs.getPropertyValue(prop);
-          if (val) styleStr += `${prop}:${val};`;
-        }
-        if (styleStr) target.setAttribute('style', styleStr);
-      }
-    }
-
-    for (const el of toRemove) el.remove();
-
-    // 重新测算剥离 ChartToolRow / SplitScrollBar 后的实际内容高度，消除上方空带
-    const removedH = origNodes.reduce((acc, el) => {
-      if (el.getAttribute('data-export-hide') === 'true') {
-        const r = el.getBoundingClientRect();
-        const cs = window.getComputedStyle(el);
-        const mb = parseFloat(cs.marginBottom || '0') || 0;
-        const mt = parseFloat(cs.marginTop || '0') || 0;
-        return acc + r.height + mt + mb;
-      }
-      return acc;
-    }, 0);
-
-    const w = Math.max(320, Math.round(rect.width));
-    const h = Math.max(220, Math.round(rect.height - removedH));
-    clone.style.width = `${w}px`;
-    clone.style.height = 'auto';
-    clone.style.margin = '0';
-    clone.style.background = '#ffffff';
-    clone.style.overflow = 'hidden';
+    const { clone, width: w, height: h } = prepareCleanCaptureClone(root, rect);
 
     const serializer = new XMLSerializer();
     const xhtml = serializer.serializeToString(clone);

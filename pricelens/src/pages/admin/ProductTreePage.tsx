@@ -19,7 +19,7 @@ import { apiErrorText, fetchAllRows, refreshNote, refreshPack, rowsToCsv, syncLi
 import { minPriceOfRows } from '../../dataModel/aggregate';
 import { brandLabelOf } from '../../components/BrandMark';
 import RegionCountrySelect from '../../components/FilterBar/RegionCountrySelect';
-import { color, currencySymbol, font, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, currencySymbol, radius, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import {
   AdminFilterBar,
   AdminPageHeader,
@@ -907,8 +907,10 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
   const [detailUnmaintainedOnly, setDetailUnmaintainedOnly] = useState(false);
   const [detailPage, setDetailPage] = useState(1);
   const [syncingLinks, setSyncingLinks] = useState(false);
+  const reloadAllRef = useRef<() => Promise<void>>(async () => {});
   const linkDraft = useDraftRows('链接运营表', {
     rowLabelOf: (r) => [countryNameOf(r['国家'] ?? ''), r['品牌'] ? brandLabelOf(r['品牌']) : '', r['型号'], r['平台']].filter(Boolean).join(' · '),
+    onReload: () => reloadAllRef.current(),
   });
   const setLinkBase = linkDraft.setBase;
 
@@ -954,6 +956,7 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
     if (seq !== reloadSeqRef.current) return;
     setEpoch((n) => n + 1);
   }, [canEdit, setLinkBase]);
+  reloadAllRef.current = reloadAll;
 
   useEffect(() => {
     let alive = true;
@@ -1493,19 +1496,29 @@ export default function ProductTreePage({ scopeCountry, scopeIndustry, onScopeCh
 
   if (error && linkRows == null) {
     return (
-      <Alert
-        type="error"
-        showIcon
-        message={`链接运营表读取失败：${error}`}
-        action={
-          <Button size="small" onClick={() => void reloadAll()}>
-            重试
-          </Button>
-        }
-      />
+      <AdminProvider>
+        <Alert
+          type="error"
+          showIcon
+          message={`链接运营表读取失败：${error}`}
+          action={
+            <Button size="small" onClick={() => void reloadAll()}>
+              重试
+            </Button>
+          }
+        />
+      </AdminProvider>
     );
   }
-  if (linkRows == null) return <Spin style={{ display: 'block', margin: `${space.xl}px auto` }} tip="正在读取链接运营表…"><div style={{ height: 80 }} /></Spin>;
+  if (linkRows == null) {
+    return (
+      <AdminProvider>
+        <Spin style={{ display: 'block', margin: `${space.xl}px auto` }} tip="正在读取链接运营表…">
+          <div style={{ height: 80 }} />
+        </Spin>
+      </AdminProvider>
+    );
+  }
 
   const current = dimRegion.find((r) => r.country_code === country);
   const countryValue = current ? [current.region_code, current.country_code] : undefined;
@@ -2244,18 +2257,6 @@ function LinkDetailView({
           },
         ]
       : []),
-    {
-      title: '行ID',
-      dataIndex: '行ID',
-      key: 'rowId',
-      width: 96,
-      fixed: 'left',
-      render: (v: string) => (
-        <span style={{ fontFamily: font.mono, fontSize: adminFont.note, color: color.mute }}>
-          {v || '（新增）'}
-        </span>
-      ),
-    },
     {
       title: '国家',
       dataIndex: '国家',

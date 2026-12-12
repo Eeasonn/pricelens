@@ -218,8 +218,8 @@ function ConfigChip({
   }, [open, onOpenChange]);
   const selectedKeySet = new Set(selectedConfigs.map((c) => c.selKey));
   const selectedText = selectedConfigs.length > 0
-    ? selectedConfigs.map((c) => configTextOf(c.sel.romram) || '默认配置').join('、')
-    : (configTextOf(shown.sel.romram) || '默认配置');
+    ? selectedConfigs.map((c) => configTextOf(c.sel.romram) || '标准版').join('、')
+    : (configTextOf(shown.sel.romram) || '标准版');
   const multiSelectedCount = selectedConfigs.length;
   const options = [...model.configs.filter((c) => c.usd != null), ...model.configs.filter((c) => c.usd == null)];
   return (
@@ -278,7 +278,7 @@ function ConfigChip({
                 >
                   {checkedOpt ? <CheckOutlined /> : null}
                 </span>
-                <span className="tnum" style={{ ...NUM, whiteSpace: 'nowrap' }}>{configTextOf(config.sel.romram) || '默认配置'}</span>
+                <span className="tnum" style={{ ...NUM, whiteSpace: 'nowrap' }}>{configTextOf(config.sel.romram) || '标准版'}</span>
                 <span data-testid="tier-board-config-price" className="tnum" style={{ ...NUM, marginLeft: 'auto', paddingLeft: 4, flexShrink: 0, textAlign: 'right', fontSize: 11.5, color: config.usd == null ? color.mute : checkedOpt ? selectSoftInk : color.body, whiteSpace: 'nowrap' }}>{config.usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? config.usd : config.local!), currency)}</span>
               </button>
             );

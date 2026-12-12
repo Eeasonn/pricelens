@@ -28,6 +28,7 @@ import { dimProduct } from '../../data';
 import { productDisplayName } from '../../dataModel/displayName';
 import type { CurrencyMode, Granularity, Series, SeriesPoint } from '../../dataModel/types';
 import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { scrollBehaviorOf } from '../../theme/motion';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
 import usePageViewState from '../../state/usePageViewState';
 import { carriedWeekIdxs, curCodeOf, discountBadgeOf, moneyPlain, rangeBucketLabel } from './helpers';
@@ -355,7 +356,7 @@ export default function TrendTables(props: {
     }
     syncScrollState();
   };
-  const scrollScopeKey = `${isMerged ? 'merged' : (active?.g.id ?? '')}|${activeBuckets[0]?.id ?? ''}|${activeBuckets[activeBuckets.length - 1]?.id ?? ''}|${activeBuckets.length}`;
+  const scrollScopeKey = `${filterState.countryCode}|${filterState.industry}|${viewBlocks.map((b) => b.g.id).join(',')}|${isMerged ? 'merged' : (active?.g.id ?? '')}|${activeBuckets[0]?.id ?? ''}|${activeBuckets[activeBuckets.length - 1]?.id ?? ''}|${activeBuckets.length}`;
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [isMerged, active?.g.id]);
@@ -1186,7 +1187,7 @@ export default function TrendTables(props: {
                 const el = scrollRef.current;
                 if (!el) return;
                 userScrolledHorizRef.current = false;
-                if (typeof el.scrollTo === 'function') el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' });
+                if (typeof el.scrollTo === 'function') el.scrollTo({ left: el.scrollWidth, behavior: scrollBehaviorOf() });
                 else el.scrollLeft = el.scrollWidth;
               }}
             >

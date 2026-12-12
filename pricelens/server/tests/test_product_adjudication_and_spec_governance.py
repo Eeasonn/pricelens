@@ -168,7 +168,7 @@ class TestProductAdjudicationAndSpecGovernance(unittest.TestCase):
             self.assertTrue(os.path.exists(gov_file))
             with open(gov_file, encoding='utf-8') as f:
                 gov_doc = json.load(f)
-            self.assertIn('网络制式', gov_doc['ignoredDims'].get('穿戴|APPLE|Watch Ultra 3', []))
+            self.assertIn({'dim': '网络制式', 'cc': 'SA'}, gov_doc['ignoredDims'].get('穿戴|APPLE|Watch Ultra 3', []))
 
             # 3) 校验路由权限白名单（dashboard 模式必须 404，full/datatool 允许）
             for path in (

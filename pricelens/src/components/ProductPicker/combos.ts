@@ -9,7 +9,7 @@
 // ============================================================
 import type { MainProduct, PickerMode, ProductSelection } from '../../state/filtersTypes';
 import { LPL } from '../../state/lplKeys';
-import type { DimProduct } from '../../dataModel/types';
+import type { DimProduct, PlatformQuery } from '../../dataModel/types';
 import { newCardId, remapMainsForScope, selKey } from '../../state/mainSelection';
 import { groupDisplayName } from './groupSplit';
 
@@ -155,13 +155,12 @@ function isStoredCard(v: unknown): v is MainProduct {
     && excludedOk;
 }
 
-export function readCombos(): StoredCombo[] {
+export function parseStoredList(raw: string | null): StoredCombo[] {
+  if (!raw) return [];
   try {
-    const raw = localStorage.getItem(LPL.uiMainCombos);
-    if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
+    const valid = parsed.filter(
       (c): c is StoredCombo => {
         if (typeof c !== 'object' || c === null) return false;
         const item = c as StoredCombo;
@@ -176,6 +175,26 @@ export function readCombos(): StoredCombo[] {
           && item.cards.every(isStoredCard);
       },
     );
+    const seenScopeLabels = new Set<string>();
+    const deduped: StoredCombo[] = [];
+    for (const item of valid) {
+      const ind = comboIndustryOf(item);
+      const sc = comboScopeOf(item);
+      const scopeKey = `${ind}:${sc}:${sc === 'country' ? (item.countryCode?.trim() ?? '') : ''}`;
+      const key = `${scopeKey}::${item.label.trim()}`;
+      if (seenScopeLabels.has(key)) continue;
+      seenScopeLabels.add(key);
+      deduped.push(item);
+    }
+    return deduped;
+  } catch {
+    return [];
+  }
+}
+
+export function readCombos(): StoredCombo[] {
+  try {
+    return parseStoredList(localStorage.getItem(LPL.uiMainCombos));
   } catch {
     return [];
   }
@@ -336,16 +355,32 @@ export function defaultTemplateName(cards: MainProduct[]): string {
 /** 「＋ 加入当前选择」增量计划（逐模板卡，纯函数） */
 export function planAppend(
   mains: MainProduct[],
-  combo: StoredCombo,
+  combo: StoredCombo | readonly MainProduct[],
 ): {
   fresh: MainProduct[];
   merges: { cardId: string; compares: ProductSelection[] }[];
 } {
+  const sourceCards: readonly MainProduct[] = 'cards' in combo ? combo.cards : combo;
+  const emptyCompSig = (comps: readonly ProductSelection[]): string => `~${comps.map(selKey).join('+')}`;
+  const existingEmptySigs = new Set(
+    mains
+      .filter((x) => x.main == null && x.compares.length > 0)
+      .map((x) => emptyCompSig(x.compares)),
+  );
   const fresh: MainProduct[] = [];
   const freshKeys = new Set<string>();
   const mergeMap = new Map<string, { adds: ProductSelection[]; have: Set<string> }>();
-  for (const t of combo.cards) {
-    if (!t.main) continue;
+  for (const t of sourceCards) {
+    if (!t.main) {
+      if (t.compares.length > 0) {
+        const sig = emptyCompSig(t.compares);
+        if (!existingEmptySigs.has(sig) && !freshKeys.has(sig)) {
+          freshKeys.add(sig);
+          fresh.push({ ...t, id: newCardId(), compares: [...t.compares] });
+        }
+      }
+      continue;
+    }
     const k = selKey(t.main);
     const existing = mains.find((x) => x.main != null && selKey(x.main) === k);
     if (!existing) {
@@ -399,13 +434,14 @@ export function comboCountryAvailability(
   combo: StoredCombo,
   countryCode: string,
   industry: DimProduct['industry'],
+  platform?: PlatformQuery | null,
 ): { total: number; available: number; remappedCards: MainProduct[] } {
   const totalKeys = new Set<string>();
   for (const c of combo.cards) {
     if (c.main) totalKeys.add(selKey(c.main));
     for (const cmp of c.compares) totalKeys.add(selKey(cmp));
   }
-  const remappedCards = remapMainsForScope(combo.cards, countryCode, industry) ?? [];
+  const remappedCards = remapMainsForScope(combo.cards, countryCode, industry, platform) ?? [];
   const availKeys = new Set<string>();
   for (const c of remappedCards) {
     if (c.main) availKeys.add(selKey(c.main));

@@ -64,11 +64,15 @@ export function readPageViewState<T>(key: string, initializer: () => T, validate
   }
 }
 
-/** 写：JSON 序列化落 sessionStorage 并通知同页所有同键订阅者；失败静默（受限环境不影响内存态） */
+/** 写：JSON 序列化落 sessionStorage（value === undefined 时移除该键）并通知同页所有同键订阅者；失败静默 */
 export function writePageViewState<T>(key: string, value: T): void {
   try {
     if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(VIEW_STATE_PREFIX + key, JSON.stringify(value));
+      if (value === undefined) {
+        sessionStorage.removeItem(VIEW_STATE_PREFIX + key);
+      } else {
+        sessionStorage.setItem(VIEW_STATE_PREFIX + key, JSON.stringify(value));
+      }
     }
   } catch {
     /* 静默兜底 */

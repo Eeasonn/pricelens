@@ -398,8 +398,9 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
     fireEvent.click(within(viewSeg).getByText('明细表格'));
 
     const table = await screen.findByTestId('coverage-link-detail-table');
-    expect(table.textContent).toContain('L0000001');
-    expect(table.textContent).toContain('L0000002');
+    expect(table.textContent).not.toContain('行ID');
+    expect(table.querySelector('tr[data-row-key="L0000001"]')).not.toBeNull();
+    expect(table.querySelector('tr[data-row-key="L0000002"]')).not.toBeNull();
     expect(screen.getByTestId('quick-io-链接运营表')).toBeTruthy();
     expect(screen.queryByTestId('quick-io-产品树')).toBeNull();
     expect(screen.getByTestId('sync-links-btn')).toBeTruthy();
@@ -411,11 +412,11 @@ describe('Item 3 & Item 5 · 分离最新价/最新时间、独立传播名列�
     // 筛选「只看缺链接」：只剩 L0000002
     fireEvent.click(screen.getByTestId('detail-missing-link-toggle'));
     await waitFor(() => {
-      expect(screen.queryByText('L0000001')).toBeNull();
-      expect(screen.getByText('L0000002')).toBeTruthy();
+      expect(document.querySelector('tr[data-row-key="L0000001"]')).toBeNull();
+      expect(document.querySelector('tr[data-row-key="L0000002"]')).not.toBeNull();
     });
     fireEvent.click(screen.getByTestId('detail-missing-link-toggle'));
-    await waitFor(() => expect(screen.getByText('L0000001')).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('tr[data-row-key="L0000001"]')).not.toBeNull());
 
     // 在明细表格内行内编辑 传播名 → 写回 产品树
     const detailRow2 = document.querySelector<HTMLElement>('tr[data-row-key="L0000002"]')!;

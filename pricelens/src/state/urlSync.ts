@@ -31,7 +31,9 @@ import {
   tidyMains,
 } from './mainSelection';
 import { lowestPriceColorSkuAnyChannel } from '../dataModel/aggregate';
+import { defaultAutoComparesFor } from './benchmark';
 import { getCurrentCountry } from './currentScope';
+import { defaultGroupName, groupDisplayName } from '../components/ProductPicker/groupSplit';
 
 const norm = (s: string): string => s.replace(/\s+/g, '');
 
@@ -72,6 +74,23 @@ export function subscribeLiveMergeView(fn: () => void): () => void {
   return () => {
     mergeViewListeners.delete(fn);
   };
+}
+
+export type UrlViewToggleParam = 'cf' | 'ts' | 'ys';
+
+/** 读取非默认视图开关参数（'0' -> false，'1' -> true，缺省/配置页 -> null，保持默认 URL 干净） */
+export function readViewToggleFromUrl(param: UrlViewToggleParam, search?: string): boolean | null {
+  try {
+    const rawSearch = search ?? (typeof window !== 'undefined' ? window.location.search : '');
+    const q = new URLSearchParams(rawSearch);
+    if (q.get('p') === 'config') return null;
+    const v = q.get(param);
+    if (v === '0') return false;
+    if (v === '1') return true;
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export function readUrlMergeView(): boolean | null {
@@ -315,21 +334,38 @@ function isPlainDefaultMains(mains: readonly MainProduct[], countryCode: string)
     if (!card.main) return false;
     if (card.label?.trim()) return false;
     if (hasCustomRealSkus(card.main, countryCode)) return false;
-    if (card.excluded && card.excluded.length > 0) return false;
     if (card.compareSources && Object.keys(card.compareSources).length > 0) return false;
     for (const comp of card.compares) {
       if (hasCustomRealSkus(comp, countryCode)) return false;
     }
+    const actualExcluded = card.excluded ?? [];
     if (isHuaweiModel(card.main.modelId)) {
       if (card.auto === false) return false;
-      const expected = autoComparesFor({ ...card, auto: true }, countryCode).map(selKey);
       const actual = card.compares.map(selKey);
-      // 仅当对比区已填充且偏离对标矩阵默认时才写 gcfg（避免裸 buildCards 单测产生多余参数）
-      if (card.auto === true && (actual.length !== expected.length || actual.some((k, idx) => k !== expected[idx]))) {
-        return false;
+      if (!card.auto) {
+        if (actualExcluded.length > 0 || actual.length > 0) return false;
+        continue;
       }
-      if (!card.auto && actual.length > 0) return false;
-    } else if (card.compares.length > 0) {
+      const fullMatrix = autoComparesFor({ id: card.id, main: card.main, compares: [], auto: true }, countryCode).map(selKey);
+      const matchesFullMatrix =
+        actualExcluded.length === 0
+        && actual.length === fullMatrix.length
+        && actual.every((k, idx) => k === fullMatrix[idx]);
+      if (!matchesFullMatrix) {
+        const defaultExpected = defaultAutoComparesFor(card.main, countryCode).map(selKey);
+        const matchesDefault =
+          actual.length === defaultExpected.length
+          && actual.every((k, idx) => k === defaultExpected[idx]);
+        if (!matchesDefault) return false;
+        const defaultSet = new Set(defaultExpected);
+        const expectedExcluded = fullMatrix.filter((k) => !defaultSet.has(k));
+        const excludedMatchesDelta =
+          actualExcluded.length === 0
+          || (actualExcluded.length === expectedExcluded.length
+            && expectedExcluded.every((k) => actualExcluded.includes(k)));
+        if (!excludedMatchesDelta) return false;
+      }
+    } else if (actualExcluded.length > 0 || card.compares.length > 0) {
       return false;
     }
   }
@@ -438,7 +474,33 @@ export function decodeGroupConfigParam(raw: string, countryCode: string): MainPr
       ...(excluded.length > 0 ? { excluded } : {}),
     });
   }
-  return cards.length > 0 ? tidyMains(cards) : null;
+  if (cards.length === 0) return null;
+  const unlabeledCounts = new Map<string, number>();
+  for (const card of cards) {
+    if (!card.main || card.label?.trim()) continue;
+    const k = selKey(card.main);
+    unlabeledCounts.set(k, (unlabeledCounts.get(k) ?? 0) + 1);
+  }
+  if ([...unlabeledCounts.values()].some((cnt) => cnt >= 2)) {
+    const seenUnlabeled = new Map<string, number>();
+    const usedNames = new Set(cards.map((c) => groupDisplayName(c)));
+    for (let i = 0; i < cards.length; i += 1) {
+      const card = cards[i];
+      if (!card.main || card.label?.trim()) continue;
+      const k = selKey(card.main);
+      if ((unlabeledCounts.get(k) ?? 0) < 2) continue;
+      const idx = (seenUnlabeled.get(k) ?? 0) + 1;
+      seenUnlabeled.set(k, idx);
+      if (idx === 1) continue;
+      const baseName = defaultGroupName(card);
+      let suffix = idx;
+      while (usedNames.has(`${baseName} #${suffix}`)) suffix += 1;
+      const assigned = `${baseName} #${suffix}`;
+      usedNames.add(assigned);
+      cards[i] = { ...card, label: assigned };
+    }
+  }
+  return tidyMains(cards);
 }
 
 /** URL 覆写的筛选片段。2026-11-29 审计修复 P2-2：columns 只带分列依据（部分补丁）——

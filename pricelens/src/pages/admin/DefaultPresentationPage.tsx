@@ -268,8 +268,10 @@ export default function DefaultPresentationPage({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [savedRows, setSavedRows] = useState<TableRow[]>([]);
 
+  const reloadDefaultPresRef = useRef<() => Promise<void>>(async () => {});
   const draft = useDraftRows('国家产业默认呈现', {
     rowLabelOf: (r) => `${(r['国家编码'] ?? '').trim() ? countryNameOf(r['国家编码'] ?? '') : '产业默认'} · ${r['产业'] ?? ''} · ${r['主型号'] ?? ''}`,
+    onReload: () => reloadDefaultPresRef.current(),
   });
   const reqIdRef = useRef(0);
 
@@ -290,6 +292,7 @@ export default function DefaultPresentationPage({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  reloadDefaultPresRef.current = load;
 
   useEffect(() => {
     void load();

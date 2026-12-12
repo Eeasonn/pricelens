@@ -219,7 +219,8 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const draft = useDraftRows('国家默认平台');
+  const reloadCountryRef = useRef<() => Promise<void>>(async () => {});
+  const draft = useDraftRows('国家默认平台', { onReload: () => reloadCountryRef.current() });
   const reqIdRef = useRef(0);
   /** 最近一次读到的表（保存前比对「哪个国家的编码被改了」） */
   const baseRef = useRef<TableRow[]>([]);
@@ -312,6 +313,7 @@ function CountryPlatformTab({ canEdit }: { canEdit: boolean }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  reloadCountryRef.current = load;
 
   useEffect(() => {
     void load();
@@ -464,7 +466,8 @@ function TierLadderTab({ canEdit }: { canEdit: boolean }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [industryFilter, setIndustryFilter] = useState<string>('');
-  const draft = useDraftRows('档位阶梯');
+  const reloadTierRef = useRef<() => Promise<void>>(async () => {});
+  const draft = useDraftRows('档位阶梯', { onReload: () => reloadTierRef.current() });
   const reqIdRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -484,6 +487,7 @@ function TierLadderTab({ canEdit }: { canEdit: boolean }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  reloadTierRef.current = load;
 
   useEffect(() => {
     void load();

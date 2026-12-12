@@ -36,6 +36,8 @@ export interface BriefingFilterRecipe {
   currency: CurrencyMode;
   priceTypes: { discounted: boolean; rrp: boolean };
   agg: AggMode;
+  /** 会话级图表视图态快照（LPL3.view.*，不含 admin.*），保证「调出修改」100% 还原同步/线形/隐藏列/时间窗 */
+  viewState?: Record<string, unknown>;
 }
 
 /** 用于导出原生可编辑 PPTX 表格（<a:tbl>）的精简快照 */
@@ -48,6 +50,8 @@ export interface BriefingTableSnapshot {
   rows: string[][];
   /** 原始总行数 */
   totalRows: number;
+  /** 实际展示的时间列区间口径（当时间桶超过 maxCols 截断为最近 N 列时反映真实表格区间） */
+  periodLabel?: string;
 }
 
 /** 简报篮中的单条收藏内容 */
@@ -69,6 +73,8 @@ export interface BriefingSlide {
   currencyLabel: string;
   /** PPT 页顶标题（支持原地修改；默认对齐 W49：「{国家}{产业}价格监测——{摘要}」） */
   title: string;
+  /** 用户是否手工定制过标题（true 时同国同产业覆盖保存保留手工标题，否则随最新视图刷新自动标题） */
+  customTitle?: boolean;
   /** PPT 页底右下角注记（默认对齐 W49：「注：数据来源于{国家}{电渠}电渠」） */
   footnote: string;
   /** 视图形态标签 */

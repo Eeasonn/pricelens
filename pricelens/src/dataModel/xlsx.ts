@@ -3,8 +3,9 @@
 // 纯前端、零新增依赖：用项目已有的 fflate 打 zip。做法沿用原配置导出
 // （2026-11-10 的 fflate OOXML 读写器，随旧配置页退役后在此重建为通用工具）。
 // - 单元格：字符串 / 数字 / 布尔 / 空；{ v, f: 'pct' | 'num' } = 带格式的数字（百分比 0.0% / 千分位两位小数）。
-// - 首行按表头样式（加粗 + 换行）；所有单元格自动换行、垂直居中；首行冻结。
-// - sheet 名做了 Excel 限制收敛（≤31 字符、去掉 : \ / ? * [ ]）。
+// - 首行按表头样式（加粗 + 换行）；所有单元格自动换行、垂直居中；数据行多于表头行时自动冻结表头。
+// - sheet 名做了 Excel 限制收敛（≤31 码点、去掉 : \ / ? * [ ] 与首尾单引号、保留字 History 避让、大小写不敏感去重）。
+// - 公式触发前缀（= + - @ \t \r，排除合法有符号数字）自动挂载 quotePrefix="1" 防公式报错与 CSV/XLSX 公式注入。
 // ============================================================
 import { strToU8, zipSync } from 'fflate';
 
@@ -18,7 +19,7 @@ export interface XlsxSheet {
   rows: XlsxCell[][];
   /** 各列宽（字符数），可省略或只给前几列 */
   widths?: number[];
-  /** 表头行数（默认 1）：前 headerRows 行使用表头加粗样式，并冻结前 headerRows 行 */
+  /** 表头行数（默认 1）：前 headerRows 行使用表头加粗样式，并在有数据行时冻结前 headerRows 行 */
   headerRows?: number;
   /** 合并单元格区域（0 起行列坐标） */
   merges?: XlsxMerge[];
@@ -31,16 +32,33 @@ const XML_ESCAPE: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&g
 const XML_ILLEGAL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
 /** 孤立代理项：合法的代理对（emoji 等增补平面字符）原样保留，只剔除落单的高 / 低代理 */
 const XML_LONE_SURROGATES = /([\uD800-\uDBFF][\uDC00-\uDFFF])|[\uD800-\uDBFF]|[\uDC00-\uDFFF]/g;
-const escapeXml = (value: string): string =>
+
+const sanitizeXmlChars = (value: string): string =>
   value
     .replace(XML_ILLEGAL_CHARS, '')
-    .replace(XML_LONE_SURROGATES, (_m, pair: string | undefined) => pair ?? '')
-    .replace(/[&<>"']/g, (char) => XML_ESCAPE[char]);
+    .replace(XML_LONE_SURROGATES, (_m, pair: string | undefined) => pair ?? '');
 
-/** sheet 名收敛到 Excel 允许的范围 */
+const escapeXml = (value: string): string =>
+  sanitizeXmlChars(value).replace(/[&<>"']/g, (char) => XML_ESCAPE[char]);
+
+const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
+const SIGNED_NUMBER_RE = /^[+-]?[0-9]+(?:\.[0-9]+)?$/;
+
+/** 判断文本是否会触发 Excel 公式解析（排除纯有符号数字，如 -12.5 / +100） */
+export function isFormulaTriggerString(text: string): boolean {
+  if (!text || !FORMULA_TRIGGER_RE.test(text)) return false;
+  return !SIGNED_NUMBER_RE.test(text);
+}
+
+/** sheet 名收敛到 Excel 允许的范围（禁首尾单引号、禁保留字 History、按码点截断 ≤31 字符不拆代理对） */
 export function safeSheetName(name: string): string {
-  const cleaned = name.replace(/[:\\/?*[\]]/g, ' ').replace(/\s+/g, ' ').trim() || 'Sheet';
-  return [...cleaned].slice(0, 31).join('');
+  const cleaned = sanitizeXmlChars(String(name ?? ''))
+    .replace(/[:\\/?*[\]]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^['\s]+|['\s]+$/g, '');
+  const truncated = [...cleaned].slice(0, 31).join('').replace(/^['\s]+|['\s]+$/g, '') || 'Sheet';
+  if (/^history$/i.test(truncated)) return 'History_1';
+  return truncated;
 }
 
 function columnName(index: number): string {
@@ -54,7 +72,9 @@ function columnName(index: number): string {
   return out;
 }
 
-// cellXfs 下标：0 文本（换行）/ 1 百分比 0.0% / 2 数字 #,##0.00 / 3 表头（加粗 + 换行）
+// cellXfs 下标：
+// 0 文本（换行）/ 1 百分比 0.0% / 2 数字 #,##0.00 / 3 表头（加粗 + 换行）
+// 4 文本（换行 + quotePrefix 防公式）/ 5 表头（加粗 + 换行 + quotePrefix 防公式）
 function cellXml(value: XlsxCell, rowIndex: number, columnIndex: number, headerRows: number): string {
   const ref = `${columnName(columnIndex)}${rowIndex + 1}`;
   const header = rowIndex < headerRows;
@@ -67,11 +87,15 @@ function cellXml(value: XlsxCell, rowIndex: number, columnIndex: number, headerR
     if (!Number.isFinite(value.v)) return '';
     return `<c r="${ref}" s="${header ? 3 : value.f === 'pct' ? 1 : 2}"><v>${value.v}</v></c>`;
   }
-  return `<c r="${ref}" t="inlineStr" s="${header ? 3 : 0}"><is><t xml:space="preserve">${escapeXml(String(value))}</t></is></c>`;
+  const cleanText = sanitizeXmlChars(String(value));
+  const needsQuote = isFormulaTriggerString(cleanText);
+  const styleIdx = needsQuote ? (header ? 5 : 4) : (header ? 3 : 0);
+  const escaped = cleanText.replace(/[&<>"']/g, (char) => XML_ESCAPE[char]);
+  return `<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t xml:space="preserve">${escaped}</t></is></c>`;
 }
 
 function worksheetXml(sheet: XlsxSheet): string {
-  const headerRows = Math.max(1, sheet.headerRows ?? 1);
+  const headerRows = Math.max(0, Math.trunc(sheet.headerRows ?? 1));
   const rows = sheet.rows
     .map((row, rowIndex) => `<row r="${rowIndex + 1}">${row.map((value, columnIndex) => cellXml(value, rowIndex, columnIndex, headerRows)).join('')}</row>`)
     .join('');
@@ -81,22 +105,34 @@ function worksheetXml(sheet: XlsxSheet): string {
   const mergesXml = sheet.merges?.length
     ? `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((m) => `<mergeCell ref="${columnName(m.s.c)}${m.s.r + 1}:${columnName(m.e.c)}${m.e.r + 1}"/>`).join('')}</mergeCells>`
     : '';
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"><pane ySplit="${headerRows}" topLeftCell="A${headerRows + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>${cols}<sheetData>${rows}</sheetData>${mergesXml}</worksheet>`;
+  const sheetViewXml = sheet.rows.length > headerRows && headerRows > 0
+    ? `<sheetView workbookViewId="0"><pane ySplit="${headerRows}" topLeftCell="A${headerRows + 1}" activePane="bottomLeft" state="frozen"/></sheetView>`
+    : `<sheetView workbookViewId="0"/>`;
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews>${sheetViewXml}</sheetViews>${cols}<sheetData>${rows}</sheetData>${mergesXml}</worksheet>`;
 }
 
 export function buildXlsx(sheets: XlsxSheet[]): Uint8Array {
-  // sheet 名收敛后多个同名时加序号，保证唯一
+  const effectiveSheets: XlsxSheet[] = sheets.length > 0 ? sheets : [{ name: 'Sheet1', rows: [] }];
+  // sheet 名收敛后多个同名（大小写不敏感）时加序号，按码点截断保证 ≤31 字符且不拆代理对
   const names: string[] = [];
-  for (const sheet of sheets) {
+  const usedLower = new Set<string>();
+  for (const sheet of effectiveSheets) {
     const base = safeSheetName(sheet.name);
+    const baseCodePoints = [...base];
     let name = base;
-    for (let k = 2; names.includes(name); k++) name = `${base.slice(0, 29)}-${k}`;
+    for (let k = 2; usedLower.has(name.toLowerCase()); k += 1) {
+      const suffix = `-${k}`;
+      const maxPrefixLen = Math.max(1, 31 - suffix.length);
+      const prefix = baseCodePoints.slice(0, maxPrefixLen).join('').replace(/^['\s]+|['\s]+$/g, '') || 'S';
+      name = `${prefix}${suffix}`;
+    }
     names.push(name);
+    usedLower.add(name.toLowerCase());
   }
   const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets>${names.map((name, index) => `<sheet name="${escapeXml(name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join('')}</sheets></workbook>`;
   const rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${names.map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('')}<Relationship Id="rId${names.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
   const types = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${names.map((_, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`;
-  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.0%"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="3" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.0%"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="3" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0" quotePrefix="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" quotePrefix="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
   const files: Record<string, Uint8Array> = {
     '[Content_Types].xml': strToU8(types),
     '_rels/.rels': strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`),
@@ -104,7 +140,7 @@ export function buildXlsx(sheets: XlsxSheet[]): Uint8Array {
     'xl/_rels/workbook.xml.rels': strToU8(rels),
     'xl/styles.xml': strToU8(styles),
   };
-  sheets.forEach((sheet, index) => {
+  effectiveSheets.forEach((sheet, index) => {
     files[`xl/worksheets/sheet${index + 1}.xml`] = strToU8(worksheetXml(sheet));
   });
   return zipSync(files, { level: 6 });

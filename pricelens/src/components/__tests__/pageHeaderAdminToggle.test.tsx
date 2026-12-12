@@ -25,6 +25,8 @@ vi.mock('../../data/adminApi', async (importOriginal) => {
 });
 
 import Config from '../../pages/Config';
+import PageHeader from '../PageHeader';
+import { startAuthSession } from '../../auth/session';
 import { PageProvider } from '../../state/PageContext';
 
 afterEach(cleanup);
@@ -91,5 +93,23 @@ describe('页头管理台入口（第六轮④）', () => {
       fireEvent.mouseEnter(admin);
       fireEvent.focus(admin);
     }).not.toThrow();
+  });
+
+  it('[A-P1-6] 访客在看板点击页头「管理员登录」时写入 ?p=config 意图并退出访客会话', async () => {
+    window.history.replaceState(null, '', '/');
+    startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true });
+    render(
+      <AntdApp>
+        <ConfigProvider button={{ autoInsertSpace: false }}>
+          <PageProvider>
+            <PageHeader />
+          </PageProvider>
+        </ConfigProvider>
+      </AntdApp>,
+    );
+    const loginBtn = document.querySelector('[data-testid="header-admin-login"]')!;
+    expect(loginBtn).not.toBeNull();
+    fireEvent.click(loginBtn);
+    expect(window.location.search).toContain('p=config');
   });
 });

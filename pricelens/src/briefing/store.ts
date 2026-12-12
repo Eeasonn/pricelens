@@ -4,9 +4,17 @@
 // · 负责「调出修改」编辑会话（editingSlideId + recipeBeforeEdit）；点击调出修改时自动收起浮板把满宽画布还给用户；
 // · 加入新页默认不强制弹开面板（通过 lastAddedAt 触发 F2 水银柱轻脉冲反馈，连续多国不打断）；
 // · 支持浮卡（popover）/ 横向 16:9 胶片轨（filmstrip）双视图切换；
-// · 持久化至 localStorage LPL3.ui.briefing / LPL3.ui.briefingDecks，超出配额自动降级不崩溃。
+// · 元数据与配方持久化至 localStorage LPL3.ui.briefing / LPL3.ui.briefingDecks（剥离大图防 5MB 配额挤占），
+//   高清截图 DataURL 异步存取于 IndexedDB 媒体仓（mediaDb.ts，含内存镜像降级）。
 // ============================================================
 import { useSyncExternalStore } from 'react';
+import {
+  deleteMediaBlob,
+  getMediaBlob,
+  getMediaBlobSync,
+  pruneMediaBlobs,
+  putMediaBlob,
+} from './mediaDb';
 import type {
   BriefingFilterRecipe,
   BriefingSlide,
@@ -17,7 +25,7 @@ import type {
 export const BRIEFING_STATE_KEY = 'LPL3.ui.briefing';
 export const BRIEFING_DECKS_KEY = 'LPL3.ui.briefingDecks';
 export const BRIEFING_DECK_CAP = 10;
-export const BRIEFING_TABLE_ROWS_PER_SLIDE = 13;
+export const BRIEFING_TABLE_ROWS_PER_SLIDE = 10;
 
 export type BriefingPanelLayout = 'popover' | 'filmstrip';
 
@@ -43,6 +51,28 @@ export interface BriefingStoreState {
 const newId = (prefix: string): string =>
   `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
+export const slideMediaKey = (slideId: string): string => `slide:${slideId}`;
+export const deckSlideMediaKey = (deckId: string, slideId: string): string => `deck:${deckId}:${slideId}`;
+
+function stripSlideMedia(slide: BriefingSlide): Omit<BriefingSlide, 'imageDataUrl'> {
+  const { imageDataUrl: _drop, ...rest } = slide;
+  void _drop;
+  return rest;
+}
+
+function collectActiveMediaKeys(s: Pick<BriefingStoreState, 'slides' | 'decks'>): Set<string> {
+  const keep = new Set<string>();
+  for (const slide of s.slides) {
+    keep.add(slideMediaKey(slide.id));
+  }
+  for (const deck of s.decks) {
+    for (const slide of deck.slides) {
+      keep.add(deckSlideMediaKey(deck.id, slide.id));
+    }
+  }
+  return keep;
+}
+
 function isSlideLike(v: unknown): v is BriefingSlide {
   if (typeof v !== 'object' || v === null) return false;
   const s = v as BriefingSlide;
@@ -53,12 +83,24 @@ function isSlideLike(v: unknown): v is BriefingSlide {
     && s.recipe !== null;
 }
 
+function hydrateSlideSync(s: BriefingSlide, mediaKey: string): BriefingSlide {
+  if (typeof s.imageDataUrl === 'string' && s.imageDataUrl.length > 0) {
+    // 兼容历史内联缓存：自动迁移入媒体仓，下次持久化自动剥离
+    void putMediaBlob(mediaKey, s.imageDataUrl);
+    return s;
+  }
+  const cached = getMediaBlobSync(mediaKey);
+  return cached ? { ...s, imageDataUrl: cached } : s;
+}
+
 function readPersistedState(): Pick<BriefingStoreState, 'autoCountryCover' | 'slides' | 'panelLayout'> {
   try {
     const raw = localStorage.getItem(BRIEFING_STATE_KEY);
     if (!raw) return { autoCountryCover: true, slides: [], panelLayout: 'popover' };
     const parsed = JSON.parse(raw) as { autoCountryCover?: unknown; slides?: unknown; panelLayout?: unknown };
-    const slides = Array.isArray(parsed.slides) ? parsed.slides.filter(isSlideLike) : [];
+    const slides = Array.isArray(parsed.slides)
+      ? parsed.slides.filter(isSlideLike).map((s) => hydrateSlideSync(s, slideMediaKey(s.id)))
+      : [];
     const panelLayout: BriefingPanelLayout = parsed.panelLayout === 'filmstrip' ? 'filmstrip' : 'popover';
     return {
       autoCountryCover: typeof parsed.autoCountryCover === 'boolean' ? parsed.autoCountryCover : true,
@@ -76,13 +118,23 @@ function readPersistedDecks(): SavedBriefingDeck[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (d): d is SavedBriefingDeck =>
-        typeof d === 'object' && d !== null
-        && typeof (d as SavedBriefingDeck).id === 'string'
-        && typeof (d as SavedBriefingDeck).name === 'string'
-        && Array.isArray((d as SavedBriefingDeck).slides),
-    );
+    return parsed
+      .filter(
+        (d): d is SavedBriefingDeck =>
+          typeof d === 'object' && d !== null
+          && typeof (d as SavedBriefingDeck).id === 'string'
+          && typeof (d as SavedBriefingDeck).name === 'string'
+          && Array.isArray((d as SavedBriefingDeck).slides),
+      )
+      .map((d) => ({
+        ...d,
+        autoCountryCover: typeof d.autoCountryCover === 'boolean' ? d.autoCountryCover : true,
+        savedAt: typeof d.savedAt === 'number' && Number.isFinite(d.savedAt) ? d.savedAt : 0,
+        slides: d.slides
+          .filter(isSlideLike)
+          .map((s) => hydrateSlideSync(s, deckSlideMediaKey(d.id, s.id))),
+      }))
+      .filter((d) => d.slides.length > 0);
   } catch {
     return [];
   }
@@ -107,6 +159,7 @@ function createInitialState(): BriefingStoreState {
 
 let state: BriefingStoreState = createInitialState();
 const listeners = new Set<() => void>();
+let hydrationGen = 0;
 
 function persistState(next: BriefingStoreState): void {
   try {
@@ -115,46 +168,23 @@ function persistState(next: BriefingStoreState): void {
       JSON.stringify({
         autoCountryCover: next.autoCountryCover,
         panelLayout: next.panelLayout,
-        slides: next.slides,
+        slides: next.slides.map(stripSlideMedia),
       }),
     );
   } catch {
-    // 浏览器 localStorage 配额满时降级持久化（去掉大图保留配方与文字，内存仍保留完整高清图供本次导出）
-    try {
-      const liteSlides = next.slides.map(({ imageDataUrl: _drop, ...rest }) => {
-        void _drop;
-        return rest;
-      });
-      localStorage.setItem(
-        BRIEFING_STATE_KEY,
-        JSON.stringify({
-          autoCountryCover: next.autoCountryCover,
-          panelLayout: next.panelLayout,
-          slides: liteSlides,
-        }),
-      );
-    } catch {
-      /* 存储完全不可用时仅内存生效 */
-    }
+    /* 存储完全不可用时仅内存生效 */
   }
 }
 
 function persistDecks(decks: SavedBriefingDeck[]): void {
   try {
-    localStorage.setItem(BRIEFING_DECKS_KEY, JSON.stringify(decks));
+    const lite = decks.map((d) => ({
+      ...d,
+      slides: d.slides.map(stripSlideMedia),
+    }));
+    localStorage.setItem(BRIEFING_DECKS_KEY, JSON.stringify(lite));
   } catch {
-    try {
-      const lite = decks.map((d) => ({
-        ...d,
-        slides: d.slides.map(({ imageDataUrl: _drop, ...rest }) => {
-          void _drop;
-          return rest;
-        }),
-      }));
-      localStorage.setItem(BRIEFING_DECKS_KEY, JSON.stringify(lite));
-    } catch {
-      /* ignore */
-    }
+    /* ignore */
   }
 }
 
@@ -170,6 +200,66 @@ function setState(
   listeners.forEach((l) => l());
 }
 
+/** 从 IndexedDB 异步回填冷启动页面的高清截图（不阻塞首屏渲染） */
+export async function hydrateBriefingMedia(): Promise<void> {
+  const gen = ++hydrationGen;
+  const snapshotSlides = state.slides;
+  const snapshotDecks = state.decks;
+
+  const slideUpdates = new Map<string, string>();
+  await Promise.all(
+    snapshotSlides.map(async (s) => {
+      if (s.captureKind === 'table' || s.imageDataUrl) return;
+      const blob = await getMediaBlob(slideMediaKey(s.id));
+      if (blob) slideUpdates.set(s.id, blob);
+    }),
+  );
+
+  const deckUpdates = new Map<string, string>();
+  await Promise.all(
+    snapshotDecks.flatMap((d) =>
+      d.slides.map(async (s) => {
+        if (s.captureKind === 'table' || s.imageDataUrl) return;
+        const k = deckSlideMediaKey(d.id, s.id);
+        const blob = (await getMediaBlob(k)) ?? (await getMediaBlob(slideMediaKey(s.id)));
+        if (blob) deckUpdates.set(k, blob);
+      }),
+    ),
+  );
+
+  if (gen !== hydrationGen) return;
+  if (slideUpdates.size === 0 && deckUpdates.size === 0) return;
+
+  setState((prev) => {
+    let changed = false;
+    const nextSlides = prev.slides.map((s) => {
+      if (s.captureKind === 'table' || s.imageDataUrl) return s;
+      const hit = slideUpdates.get(s.id);
+      if (!hit) return s;
+      changed = true;
+      return { ...s, imageDataUrl: hit };
+    });
+    const nextDecks = prev.decks.map((d) => {
+      let deckChanged = false;
+      const nextDeckSlides = d.slides.map((s) => {
+        if (s.captureKind === 'table' || s.imageDataUrl) return s;
+        const hit = deckUpdates.get(deckSlideMediaKey(d.id, s.id));
+        if (!hit) return s;
+        deckChanged = true;
+        return { ...s, imageDataUrl: hit };
+      });
+      if (!deckChanged) return d;
+      changed = true;
+      return { ...d, slides: nextDeckSlides };
+    });
+    return changed ? { ...prev, slides: nextSlides, decks: nextDecks } : prev;
+  });
+}
+
+if (typeof window !== 'undefined') {
+  void hydrateBriefingMedia();
+}
+
 export function subscribeBriefing(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -183,10 +273,11 @@ export function useBriefingStore(): BriefingStoreState {
   return useSyncExternalStore(subscribeBriefing, getBriefingSnapshot);
 }
 
-/** 测试或清理用：重置内存仓并重读当前 localStorage */
+/** 测试或清理用：重置内存仓并重读当前 localStorage（同步触发媒体异步回填） */
 export function resetBriefingStoreForTest(): void {
   state = createInitialState();
   listeners.forEach((l) => l());
+  void hydrateBriefingMedia();
 }
 
 export function setBriefingOpen(open: boolean): void {
@@ -216,6 +307,9 @@ export function addBriefingSlide(
     createdAt: now,
     updatedAt: now,
   };
+  if (slide.imageDataUrl) {
+    void putMediaBlob(slideMediaKey(slide.id), slide.imageDataUrl);
+  }
   setState(
     (prev) => {
       let lastSameIdx = -1;
@@ -237,22 +331,52 @@ export function addBriefingSlide(
   return slide;
 }
 
-/** 更新已有报告页（含原地改标题、或「调出修改」后保存覆盖图像/配方/表格） */
+/** 更新已有报告页（含原地改标题、或「调出修改」后保存覆盖图像/配方/表格；若跨国修改则自动重聚拢防重复封面） */
 export function updateBriefingSlide(
   id: string,
   patch: Partial<Omit<BriefingSlide, 'id' | 'createdAt'>>,
 ): void {
+  if ('captureKind' in patch || 'imageDataUrl' in patch) {
+    hydrationGen += 1;
+  }
+  if ('imageDataUrl' in patch) {
+    if (patch.imageDataUrl) {
+      void putMediaBlob(slideMediaKey(id), patch.imageDataUrl);
+    } else {
+      void deleteMediaBlob(slideMediaKey(id));
+    }
+  }
   setState(
-    (prev) => ({
-      ...prev,
-      slides: prev.slides.map((s) => (s.id === id ? { ...s, ...patch, updatedAt: Date.now() } : s)),
-    }),
+    (prev) => {
+      const idx = prev.slides.findIndex((s) => s.id === id);
+      if (idx < 0) return prev;
+      const prevSlide = prev.slides[idx];
+      const updated: BriefingSlide = { ...prevSlide, ...patch, updatedAt: Date.now() };
+      if (patch.countryCode && patch.countryCode !== prevSlide.countryCode) {
+        const rest = prev.slides.filter((s) => s.id !== id);
+        let lastSameIdx = -1;
+        for (let i = 0; i < rest.length; i += 1) {
+          if (rest[i].countryCode === updated.countryCode) lastSameIdx = i;
+        }
+        const nextSlides =
+          lastSameIdx >= 0
+            ? [...rest.slice(0, lastSameIdx + 1), updated, ...rest.slice(lastSameIdx + 1)]
+            : [...rest, updated];
+        return { ...prev, slides: nextSlides };
+      }
+      return {
+        ...prev,
+        slides: prev.slides.map((s, i) => (i === idx ? updated : s)),
+      };
+    },
     { saveSlides: true },
   );
 }
 
 /** 删除单页（若恰好正在修改此页，同步退出修改会话；删空后自动收起空浮板） */
 export function removeBriefingSlide(id: string): void {
+  hydrationGen += 1;
+  void deleteMediaBlob(slideMediaKey(id));
   setState(
     (prev) => {
       const nextSlides = prev.slides.filter((s) => s.id !== id);
@@ -287,6 +411,7 @@ export function moveBriefingSlide(id: string, dir: -1 | 1): void {
 
 /** 清空当前报告 */
 export function clearBriefingSlides(): void {
+  hydrationGen += 1;
   setState(
     (prev) => ({
       ...prev,
@@ -297,6 +422,7 @@ export function clearBriefingSlides(): void {
     }),
     { saveSlides: true },
   );
+  void pruneMediaBlobs(collectActiveMediaKeys(state));
 }
 
 /** 进入「调出修改」会话：自动收起报告浮板把完整画布让给用户修改 */
@@ -329,11 +455,28 @@ export function saveBriefingDeck(rawName: string): { ok: true; updated: boolean;
   if (existingIdx < 0 && state.decks.length >= BRIEFING_DECK_CAP) {
     return { ok: false, message: `已存满 ${BRIEFING_DECK_CAP} 套报告，请先删除旧套组后再保存` };
   }
+  const deckId = existingIdx >= 0 ? state.decks[existingIdx].id : newId('deck');
+  const missingDeckCopies: { slideId: string; targetDeckKey: string }[] = [];
+  const deckSlides = state.slides.map((s) => {
+    const copy = { ...s };
+    if (copy.captureKind === 'table') return copy;
+    const mem = copy.imageDataUrl || getMediaBlobSync(slideMediaKey(copy.id));
+    if (mem) {
+      copy.imageDataUrl = mem;
+      void putMediaBlob(deckSlideMediaKey(deckId, copy.id), mem);
+    } else {
+      missingDeckCopies.push({
+        slideId: copy.id,
+        targetDeckKey: deckSlideMediaKey(deckId, copy.id),
+      });
+    }
+    return copy;
+  });
   const deck: SavedBriefingDeck = {
-    id: existingIdx >= 0 ? state.decks[existingIdx].id : newId('deck'),
+    id: deckId,
     name,
     autoCountryCover: state.autoCountryCover,
-    slides: state.slides.map((s) => ({ ...s })),
+    slides: deckSlides,
     savedAt: Date.now(),
   };
   setState(
@@ -343,6 +486,26 @@ export function saveBriefingDeck(rawName: string): { ok: true; updated: boolean;
     }),
     { saveDecks: true },
   );
+  if (missingDeckCopies.length > 0 || existingIdx >= 0) {
+    void (async () => {
+      if (missingDeckCopies.length > 0) {
+        await Promise.all(
+          missingDeckCopies.map(async ({ slideId, targetDeckKey }) => {
+            const blob = await getMediaBlob(slideMediaKey(slideId));
+            if (blob) {
+              await putMediaBlob(targetDeckKey, blob);
+            }
+          }),
+        );
+      }
+      if (existingIdx >= 0) {
+        await pruneMediaBlobs(collectActiveMediaKeys(state));
+      }
+      if (missingDeckCopies.length > 0) {
+        await hydrateBriefingMedia();
+      }
+    })();
+  }
   return { ok: true, updated: existingIdx >= 0, deck };
 }
 
@@ -350,17 +513,43 @@ export function saveBriefingDeck(rawName: string): { ok: true; updated: boolean;
 export function loadBriefingDeck(deckId: string): SavedBriefingDeck | null {
   const found = state.decks.find((d) => d.id === deckId);
   if (!found) return null;
+  const missingSlideCopies: { slideId: string; sourceDeckKey: string }[] = [];
+  const loadedSlides = found.slides.map((s) => {
+    if (s.captureKind === 'table') return { ...s };
+    const sourceDeckKey = deckSlideMediaKey(found.id, s.id);
+    const mem = s.imageDataUrl || getMediaBlobSync(sourceDeckKey) || getMediaBlobSync(slideMediaKey(s.id));
+    if (mem) {
+      void putMediaBlob(slideMediaKey(s.id), mem);
+      return { ...s, imageDataUrl: mem };
+    }
+    missingSlideCopies.push({ slideId: s.id, sourceDeckKey });
+    return { ...s };
+  });
   setState(
     (prev) => ({
       ...prev,
       open: true,
       autoCountryCover: found.autoCountryCover,
-      slides: found.slides.map((s) => ({ ...s })),
+      slides: loadedSlides,
       editingSlideId: null,
       recipeBeforeEdit: null,
     }),
     { saveSlides: true },
   );
+  void (async () => {
+    if (missingSlideCopies.length > 0) {
+      await Promise.all(
+        missingSlideCopies.map(async ({ slideId, sourceDeckKey }) => {
+          const blob = (await getMediaBlob(sourceDeckKey)) ?? (await getMediaBlob(slideMediaKey(slideId)));
+          if (blob) {
+            await putMediaBlob(slideMediaKey(slideId), blob);
+          }
+        }),
+      );
+    }
+    await pruneMediaBlobs(collectActiveMediaKeys(state));
+    await hydrateBriefingMedia();
+  })();
   return found;
 }
 
@@ -373,34 +562,77 @@ export function deleteBriefingDeck(deckId: string): void {
     }),
     { saveDecks: true },
   );
+  void pruneMediaBlobs(collectActiveMediaKeys(state));
 }
 
-/** 生成与 W49 完全一致的最终幻灯片页序（按连续国家段自动插封面页 + 图表页 + 自动分页明细表页） */
+function visualUnitsOfCell(text: string): number {
+  let units = 0;
+  for (const ch of text) {
+    units += ch.charCodeAt(0) > 0x7f ? 1.85 : 1;
+  }
+  return units;
+}
+
+/** 按行高折行预算切分表格分页（单页上限 BRIEFING_TABLE_ROWS_PER_SLIDE = 10 行，超长多行产品名自动提前分页防越出底边） */
+function chunkTableRowsForSlide(rows: readonly string[][]): string[][][] {
+  if (rows.length === 0) return [];
+  const chunks: string[][][] = [];
+  let current: string[][] = [];
+  let weightSum = 0;
+
+  for (const row of rows) {
+    const prodLines = Math.max(1, Math.ceil(visualUnitsOfCell(row[0] ?? '') / 28));
+    const specLines = Math.max(1, Math.ceil(visualUnitsOfCell(row[1] ?? '') / 15));
+    const lines = Math.max(prodLines, specLines);
+    const weight = lines <= 1 ? 1 : lines === 2 ? 1.35 : lines * 0.75;
+    if (
+      current.length > 0
+      && (current.length >= BRIEFING_TABLE_ROWS_PER_SLIDE || weightSum + weight > BRIEFING_TABLE_ROWS_PER_SLIDE + 0.01)
+    ) {
+      chunks.push(current);
+      current = [];
+      weightSum = 0;
+    }
+    current.push(row);
+    weightSum += weight;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+/** 判断单条收藏项是否至少产出一张内容幻灯片（过滤无表数据的纯表孤儿项，防止生成无内容的空国家封面） */
+function slideHasRenderableContent(s: BriefingSlide): boolean {
+  if (s.captureKind !== 'table') return true;
+  return Boolean(s.table && Array.isArray(s.table.rows) && s.table.rows.length > 0);
+}
+
+/** 生成与 W49 完全一致的最终幻灯片页序（按连续有效国家段自动插封面页 + 图表页 + 自动分页明细表页） */
 export function buildDeckOutline(
   slides: readonly BriefingSlide[],
   autoCountryCover: boolean,
 ): DeckRenderSlide[] {
+  const effectiveSlides = slides.filter(slideHasRenderableContent);
   const out: DeckRenderSlide[] = [];
   let pageNo = 1;
   let lastCountry: string | null = null;
 
-  for (let i = 0; i < slides.length; i += 1) {
-    const s = slides[i];
+  for (let i = 0; i < effectiveSlides.length; i += 1) {
+    const s = effectiveSlides[i];
     if (autoCountryCover && s.countryCode !== lastCountry) {
       let j = i;
       const channels = new Set<string>();
       const currencies = new Set<string>();
       const periods = new Set<string>();
-      while (j < slides.length && slides[j].countryCode === s.countryCode) {
-        if (slides[j].channelLabel) channels.add(slides[j].channelLabel);
-        if (slides[j].currencyLabel) currencies.add(slides[j].currencyLabel);
-        if (slides[j].periodLabel) periods.add(slides[j].periodLabel!);
+      while (j < effectiveSlides.length && effectiveSlides[j].countryCode === s.countryCode) {
+        if (effectiveSlides[j].channelLabel) channels.add(effectiveSlides[j].channelLabel);
+        if (effectiveSlides[j].currencyLabel) currencies.add(effectiveSlides[j].currencyLabel);
+        if (effectiveSlides[j].periodLabel) periods.add(effectiveSlides[j].periodLabel!);
         j += 1;
       }
       const currencySummary = currencies.has('USD/本币') || currencies.size > 1
         ? 'USD/本币'
         : ([...currencies][0] ?? s.currencyLabel ?? 'USD');
-      const coverPeriod = periods.size === 1 ? [...periods][0] : s.periodLabel;
+      const coverPeriod = periods.size === 1 ? [...periods][0] : undefined;
       out.push({
         kind: 'cover',
         key: `cover-${s.countryCode}-${i}`,
@@ -426,12 +658,9 @@ export function buildDeckOutline(
     }
 
     if ((s.captureKind === 'table' || s.captureKind === 'chart_table') && s.table && s.table.rows.length > 0) {
-      const totalChunks = Math.max(1, Math.ceil(s.table.rows.length / BRIEFING_TABLE_ROWS_PER_SLIDE));
+      const rowChunks = chunkTableRowsForSlide(s.table.rows);
+      const totalChunks = rowChunks.length;
       for (let c = 0; c < totalChunks; c += 1) {
-        const chunkRows = s.table.rows.slice(
-          c * BRIEFING_TABLE_ROWS_PER_SLIDE,
-          (c + 1) * BRIEFING_TABLE_ROWS_PER_SLIDE,
-        );
         out.push({
           kind: 'table',
           key: `table-${s.id}-${c}`,
@@ -440,7 +669,7 @@ export function buildDeckOutline(
           chunkIndex: c,
           totalChunks,
           headers: s.table.headers,
-          rows: chunkRows,
+          rows: rowChunks[c],
         });
       }
     }

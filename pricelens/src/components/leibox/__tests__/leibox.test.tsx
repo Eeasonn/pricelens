@@ -42,6 +42,32 @@ describe('LeiBox 一期 6 项共享动效原语', () => {
     expect(box.getAttribute('data-open')).toBe('true');
   });
 
+  it('1b. StackedPlatformPills（带 onSelect）：叠放未展开时首次触按/点击先展开而不盲触发 onSelect，展开后再点才触发 onSelect', () => {
+    const selected: string[] = [];
+    render(
+      <StackedPlatformPills
+        testId="pills-select"
+        onSelect={(name) => selected.push(name)}
+        items={[
+          { name: 'Jarir', isDefault: true, modelCount: 336, tooltip: 'Jarir 336' },
+          { name: 'eXtra', isDefault: false, modelCount: 290, tooltip: 'eXtra 290' },
+        ]}
+      />,
+    );
+    const box = screen.getByTestId('pills-select');
+    const pills = box.querySelectorAll('.lpl-stacked-pill');
+    expect(box.getAttribute('data-open')).toBe('false');
+
+    // 未悬停（触屏首点）：点击首枚胶囊仅展开，不盲触发 onSelect
+    fireEvent.click(pills[0]);
+    expect(box.getAttribute('data-open')).toBe('true');
+    expect(selected).toEqual([]);
+
+    // 已展开后点击第二枚胶囊：正常触发 onSelect
+    fireEvent.click(pills[1]);
+    expect(selected).toEqual(['eXtra']);
+  });
+
   it('2. FluidRailTooltip：渲染收起态侧栏流体胶囊并随 activeIndex 切换可见态', () => {
     render(
       <FluidRailTooltip

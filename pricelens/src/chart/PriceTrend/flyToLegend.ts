@@ -10,12 +10,14 @@
 // · 无布局环境（jsdom / 隐藏元素）自动安全空操作，不影响同步状态写入与单测。
 // ============================================================
 
+import { color } from '../../theme/tokens';
+
 export interface FlyToLegendOptions {
   /** 触发隐藏的源 DOM 节点（按钮 / 药丸 / 行），作为飞入起点 */
   sourceEl: Element | null | undefined;
   /** 缩影胶囊与轻提示中展示的对象名称 */
   label: string;
-  /** 品牌或系列色点（默认 #0070f3） */
+  /** 品牌或系列色点（默认 color.link） */
   dotColor?: string;
   /** 落地后是否在图例按钮下方展示 2.2s 轻确认气泡（默认 true；图例弹层已打开时传 false） */
   showToast?: boolean;
@@ -31,7 +33,40 @@ const TOAST_FADE_MS = 200;
 let activeToastEl: HTMLDivElement | null = null;
 let toastHideTimer: number | null = null;
 let toastRemoveTimer: number | null = null;
+const activeGhosts = new Map<HTMLDivElement, number>();
 const catchTimers = new WeakMap<Element, number>();
+let lastSeededUrlSearch = '';
+
+/** 读取地址栏分享快照的布尔视图标志默认值（cf=0 / ts=0 / ys=0 时初始为 false，否则默认 true） */
+export function readUrlViewFlagDefault(param: 'cf' | 'ts' | 'ys'): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    return new URLSearchParams(window.location.search).get(param) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+/** 首次挂载消费地址栏显式携带的 cf=0 / ts=0 / ys=0（覆盖同页签残留 sessionStorage，且同 URL 下用户后续手动改开关切视图不被反复打回） */
+export function consumeUrlViewFlagOverrides(): { cfFalse: boolean; tsFalse: boolean; ysFalse: boolean } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const search = window.location.search;
+    const q = new URLSearchParams(search);
+    const cfFalse = q.get('cf') === '0';
+    const tsFalse = q.get('ts') === '0';
+    const ysFalse = q.get('ys') === '0';
+    if (!cfFalse && !tsFalse && !ysFalse) {
+      lastSeededUrlSearch = '';
+      return null;
+    }
+    if (lastSeededUrlSearch === search) return null;
+    lastSeededUrlSearch = search;
+    return { cfFalse, tsFalse, ysFalse };
+  } catch {
+    return null;
+  }
+}
 
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
@@ -50,8 +85,7 @@ function findLegendTarget(sourceEl: Element | null | undefined): HTMLElement | n
   return document.querySelector<HTMLElement>('[data-testid="legend-tools-trigger"]');
 }
 
-/** 立即收起正在展示的「已收入图例」确认气泡（用户点开图例弹层时调用，避免遮挡） */
-export function dismissLegendToast(): void {
+function clearToastOnly(): void {
   if (toastHideTimer != null) {
     window.clearTimeout(toastHideTimer);
     toastHideTimer = null;
@@ -63,6 +97,20 @@ export function dismissLegendToast(): void {
   if (activeToastEl) {
     activeToastEl.remove();
     activeToastEl = null;
+  }
+}
+
+/** 立即收起正在展示的「已收入图例」确认气泡并清理在途飞行缩影（点开图例弹层或视图卸载时调用） */
+export function dismissLegendToast(): void {
+  clearToastOnly();
+  if (activeGhosts.size > 0) {
+    for (const [ghostEl, rafId] of activeGhosts.entries()) {
+      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+      ghostEl.remove();
+    }
+    activeGhosts.clear();
   }
 }
 
@@ -81,7 +129,7 @@ function pulseLegendButton(target: HTMLElement): void {
 }
 
 function showLegendToast(target: HTMLElement, text: string): void {
-  dismissLegendToast();
+  clearToastOnly();
   const rect = target.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return;
 
@@ -158,7 +206,7 @@ export function flyToLegend(opts: FlyToLegendOptions): void {
 
   const dot = document.createElement('span');
   dot.className = 'lpl-fly-ghost-dot';
-  dot.style.backgroundColor = opts.dotColor || '#0070f3';
+  dot.style.backgroundColor = opts.dotColor || color.link;
   const text = document.createElement('span');
   text.className = 'lpl-fly-ghost-label';
   text.textContent = cleanLabel;
@@ -188,12 +236,15 @@ export function flyToLegend(opts: FlyToLegendOptions): void {
     ghost.style.opacity = String(raw > 0.78 ? Math.max(0, (1 - raw) / 0.22) : 1);
 
     if (raw < 1) {
-      window.requestAnimationFrame(step);
+      const nextRaf = window.requestAnimationFrame(step);
+      activeGhosts.set(ghost, nextRaf);
     } else {
+      activeGhosts.delete(ghost);
       ghost.remove();
       finish();
     }
   };
 
-  window.requestAnimationFrame(step);
+  const initialRaf = window.requestAnimationFrame(step);
+  activeGhosts.set(ghost, initialRaf);
 }

@@ -1379,8 +1379,12 @@ class PackBuilder:
         eff_tables = {**tables_rows, '价格主表': price_src}
         mode_tag = 'dashboard' if eff_dash else 'full'
         hashes = {t: digest(eff_tables.get(t, [])) for t in PACK_TABLES}
+        model_set_hash = digest(sorted({
+            ((r.get('产业') or '').strip(), (r.get('品牌') or '').strip(), (r.get('型号') or '').strip())
+            for r in price_src
+        }))
         T = lambda n: eff_tables.get(n, [])
-        idx = self._part('index', hashes, lambda: Index(T('产品树'), T('价格主表')))
+        idx = self._part('index', {**hashes, '价格主表': model_set_hash}, lambda: Index(T('产品树'), T('价格主表')))
         ladder_errors = []
         ladders = parse_ladders(T('档位阶梯'), ladder_errors)
         facts = self._part('facts', hashes, lambda: build_products_and_facts(T('价格主表'), idx, ladders, dashboard_mode=eff_dash), mode_tag)
@@ -1394,8 +1398,11 @@ class PackBuilder:
             res = build_sales(T('销量表'), idx, {p['model_id'] for p in facts['products']})
             return {**res, 'salesPackB64': encode_sales_pack_b64(res['sales'])}
 
-        sales = self._part('sales', hashes, _build_sales_part)
-        prev = self._part('prevGen', hashes, lambda: build_prev_gen(T('产品树'), idx, facts))
+        sales_hashes = {**hashes, '价格主表': model_set_hash}
+        romram_sig_hash = digest(model_set_hash, [(p['model_id'], p['romram']) for p in facts['products']])
+        prev_hashes = {**hashes, '价格主表': romram_sig_hash}
+        sales = self._part('sales', sales_hashes, _build_sales_part)
+        prev = self._part('prevGen', prev_hashes, lambda: build_prev_gen(T('产品树'), idx, facts))
         version = digest([hashes[t] for t in PACK_TABLES], mode_tag)[:12]
         count_tables = DASHBOARD_TABLES if eff_dash else TABLES
         bad_fx_from_rejects = [r['rowId'] for r in build_rejects if r.get('field') == '汇率(本币/美元)' and r.get('rowId')]

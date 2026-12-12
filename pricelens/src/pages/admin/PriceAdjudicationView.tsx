@@ -35,7 +35,7 @@ import {
   type TableRow,
 } from '../../data/adminApi';
 import { brandLabelOf, fullModelName } from '../../components/BrandMark';
-import { color, errorSoft, errorSoftInk, formatLocalMoney, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, errorSoft, errorSoftInk, formatLocalMoney, radius, scrollbar, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { ADMIN_INDUSTRIES } from './adminIndustries';
 import { ExtLink, StatusTag, adminFont, formatInt, localStamp, weekLabel } from './adminUi';
 import { recrawlKeyOf as taskLocateKey } from './importSideEffects';
@@ -77,7 +77,14 @@ const applyPctDelta = (oldVal: number, pct: number): string => {
   return String(rounded);
 };
 
-const SERIES_COLORS = ['#171717', '#525252', '#737373', '#a1a1a1', '#404040', '#8c8c8c'];
+const SERIES_COLORS = [
+  color.ink,
+  color.body,
+  color.mute,
+  color.hairlineStrong,
+  scrollbar.thumbActive,
+  scrollbar.thumbHover,
+];
 
 const fmtLocalInt = (v: number | null, currency: string): string => {
   if (v == null || !Number.isFinite(v)) return '—';
@@ -178,7 +185,7 @@ function CandidateHistoryChart({
           const y = yOf(tv);
           return (
             <g key={tv}>
-              <line x1={m.l} x2={W - m.r} y1={y} y2={y} stroke="#f0f0f0" strokeWidth={1} />
+              <line x1={m.l} x2={W - m.r} y1={y} y2={y} stroke={color.hairline} strokeWidth={1} />
               <text x={m.l - 8} y={y + 4} textAnchor="end" fontSize={11} fill={color.mute}>
                 {tv.toLocaleString('en-US')}
               </text>
@@ -1413,7 +1420,7 @@ export default function PriceAdjudicationView({
               >
                 <span
                   className="lpl-adj-dot"
-                  style={{ background: on ? '#ffffff' : tab.redDot ? color.error : '#a1a1a1' }}
+                  style={{ background: on ? color.onPrimary : tab.redDot ? color.error : color.hairlineStrong }}
                 />
                 <span>{tab.label}</span>
                 <b className="tnum">{!hasLoadedOnce && queueLoading ? '—' : formatInt(c)}</b>
@@ -1495,6 +1502,31 @@ export default function PriceAdjudicationView({
             }}
             style={{ width: 176 }}
           />
+          {filters.型号 && (
+            <button
+              type="button"
+              data-testid="adj-chip-model"
+              aria-label={`移除型号筛选 ${filters.型号}`}
+              onClick={() => onFiltersChange({ 型号: undefined })}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                height: 24,
+                padding: '0 8px',
+                borderRadius: radius.control,
+                border: `1px solid ${selectAccent}`,
+                background: selectSoft,
+                color: selectSoftInk,
+                font: 'inherit',
+                fontSize: adminFont.note,
+                fontWeight: 500,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              型号：{filters.型号} ×
+            </button>
+          )}
           {canEdit && (
             <>
               <Tooltip title="全局维特比求解：双向防骤降骤升 + 同款颜色连贯（不交替采信）+ 店铺无差别，先预览差异再确认写入">

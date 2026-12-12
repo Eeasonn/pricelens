@@ -44,7 +44,8 @@ import {
 import { canRestoreBackups, useRole } from '../../access/role';
 import { color, errorSoftInk, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { AdminCard, StatusTag, adminFont, formatInt, weekLabel, type TagTone } from './adminUi';
-import { isServiceMode } from '../../data/serviceMode';
+import { isServiceMode, registerReloadDirtyCheck } from '../../data/serviceMode';
+import { registerLeaveGuard } from '../../state/PageContext';
 import { estimateImportSideEffects, hasImportSideEffects, loadSideEffectTables, type SideEffectTables } from './importSideEffects';
 import { localizeReason } from './useDraftRows';
 import { canonicalCountryOptions } from './CanonicalFieldControls';
@@ -140,6 +141,34 @@ export function ImportPanel({
   const parsed = useRef<{ columns: string[]; rows: { line: number; origLine: number; row: TableRow }[] } | null>(null);
   const [lineMap, setLineMap] = useState<Map<number, number> | null>(null);
   const drySeqRef = useRef(0);
+
+  const hasStagedImport = Boolean(file && !done);
+  const hasStagedImportRef = useRef(false);
+  hasStagedImportRef.current = hasStagedImport;
+
+  useEffect(() => {
+    if (!hasStagedImport) return;
+    const unregisterDirty = registerReloadDirtyCheck(() => hasStagedImportRef.current);
+    const unregisterLeave = !bare
+      ? registerLeaveGuard(
+          () =>
+            !hasStagedImportRef.current ||
+            window.confirm('当前有尚未确认入库的导入校验与维表核对结果，离开后将丢失。确定离开？'),
+        )
+      : null;
+    const onUnload = (e: BeforeUnloadEvent): void => {
+      if (hasStagedImportRef.current) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      unregisterDirty();
+      unregisterLeave?.();
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, [hasStagedImport, bare]);
 
   useEffect(() => {
     if (!priceMode || !isServiceMode() || typeof fetchImportReviewBatches !== 'function') return;
@@ -1049,6 +1078,7 @@ function OtherTablesExport({ tables }: { tables: AdminTable[] }) {
 
 /** 「其他表导入导出」弹层（价格明细合并页的次级入口）：其他 11 张系统表的模板导出 + 导入 */
 export default function OtherTablesIO({ open, onClose, canEdit, onDone }: { open: boolean; onClose: () => void; canEdit: boolean; onDone?: () => void | Promise<void> }) {
+  if (!open) return null;
   return (
     <Modal
       title="其他表导入导出"
@@ -1061,7 +1091,7 @@ export default function OtherTablesIO({ open, onClose, canEdit, onDone }: { open
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.base, minWidth: 0, maxHeight: '72vh', overflowY: 'auto', overflowX: 'hidden' }}>
         <OtherTablesExport tables={OTHER_TABLES} />
-        <ImportPanel tables={OTHER_TABLES} canEdit={canEdit} onDone={onDone} />
+        <ImportPanel tables={OTHER_TABLES} canEdit={canEdit} onDone={onDone} bare />
       </div>
     </Modal>
   );

@@ -17,7 +17,7 @@ import dayjs from 'dayjs';
 import { dimChannel, dimRegion } from '../../data';
 import { useConfigVersion } from '../../state/benchmark';
 import { apiErrorText, fetchAllRows, refreshNote, type TableRow } from '../../data/adminApi';
-import { color, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { color, radius, scrollbar, selectAccent, selectSoft, selectSoftInk, space, trackColors } from '../../theme/tokens';
 import { AdminFilterBar, AdminPageHeader, AdminProvider, DirtyBar, StatusTag, adminFont, countryNameOf, countryOptions, dirtyRowClass, errorRowClass, formatInt } from './adminUi';
 import { platformsOf } from './productOptions';
 import { rowKeyOf, useDraftRows } from './useDraftRows';
@@ -78,9 +78,9 @@ export function classifyPromoType(name: string | undefined): PromoCategory {
 }
 
 const PROMO_STYLE: Record<PromoCategory, { bg: string; border: string; fg: string; label: string }> = {
-  ec: { bg: '#e8f1ff', border: '#b2c6f5', fg: '#0053c2', label: '电商大促' },
-  holiday: { bg: '#f2f4f7', border: '#d4d4d4', fg: '#344054', label: '节日' },
-  season: { bg: '#ffffff', border: '#d4d4d4', fg: '#4d4d4d', label: '季节' },
+  ec: { bg: selectSoft, border: trackColors.handleSoft, fg: selectSoftInk, label: '电商大促' },
+  holiday: { bg: trackColors.rail, border: scrollbar.thumb, fg: color.ink, label: '节日' },
+  season: { bg: color.canvas, border: scrollbar.thumb, fg: color.body, label: '季节' },
 };
 
 /** 估算大促名称在 12 月甘特时间轨上的视觉占位宽度（百分比）：确保名称完整可见不截成 A… / Bl… */
@@ -195,7 +195,8 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const draft = useDraftRows('大促表');
+  const reloadPromoRef = useRef<() => Promise<void>>(async () => {});
+  const draft = useDraftRows('大促表', { onReload: () => reloadPromoRef.current() });
   const configVersion = useConfigVersion();
   const co = useMemo(() => new Map(countryOptions().map((o, i) => [o.value, i])), [configVersion]);
 
@@ -228,6 +229,7 @@ export default function PromoPage({ canEdit }: { canEdit: boolean }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  reloadPromoRef.current = load;
 
   useEffect(() => {
     void load();

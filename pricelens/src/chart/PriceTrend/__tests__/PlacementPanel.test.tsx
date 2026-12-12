@@ -8,6 +8,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import PlacementPanel, { placementAriaOf } from '../PlacementPanel';
+import { findTruncatedElement } from '../../../components/OverflowTooltip';
+import * as fx from '../../../state/fx';
 import type { PlacementItem, PlacementPanelModel } from '../columnsModel';
 import type { PlacementMode } from '../../../state/filtersTypes';
 
@@ -174,5 +176,73 @@ describe('PlacementPanel', () => {
     const shuffled: PlacementPanelModel = { ...panel, items: [...panel.items].reverse() };
     const text = placementAriaOf('BrandX', '2026W48', shuffled);
     expect(text).toBe('BrandX 摆位，时点 2026W48；BrandX：Alpha 12+512GB $1,500；BrandX：Beta $900');
+  });
+
+  it('[C-P1-1] 精确位置 + 本币双币显示：剥离主价 3 字母 ISO 前缀；无配置左翼卡价格贴中轴；真实截断子文本可触发 OverflowTooltip', () => {
+    fx.setLocalCurrencyByCountry('SA');
+    const localPanel: PlacementPanelModel = {
+      key: 'brand|X',
+      items: [
+        item({
+          selKey: 'no-cfg-left',
+          seriesKey: 'no-cfg-left__s',
+          label: { brand: 'BrandX', model: 'Mate XT Ultimate Design Extra Long Name', config: '' },
+          price: 4999,
+          y: 48,
+          yLabel: 'SAR 4,999',
+          altPrice: 1333,
+          altYLabel: '$1,333',
+        }),
+        item({
+          selKey: 'cfg-right',
+          seriesKey: 'cfg-right__s',
+          label: { brand: 'BrandX', model: 'Nova 14', config: '12+512GB' },
+          price: 2999,
+          y: 220,
+          yLabel: 'SAR 2,999',
+          altPrice: 800,
+          altYLabel: '$800',
+        }),
+      ],
+      missing: [],
+    };
+    render(
+      <PlacementPanel
+        label="BrandX"
+        panel={localPanel}
+        plotHeight={320}
+        plotTop={36}
+        endBucket="202648"
+        granularity="week"
+        currency="local"
+        hiddenKeys={new Set()}
+        mode="exact"
+        dualCurrency
+      />,
+    );
+
+    const [leftBox] = screen.getAllByTestId('placement-box');
+    expect(leftBox.getAttribute('data-lane')).toBe('0');
+    expect(leftBox.style.overflow).toBe('hidden');
+    // 本币为主币时双币文案紧凑去 SAR 前缀：4,999 / $1,333
+    expect(screen.getAllByTestId('placement-line2').map((e) => e.textContent)).toEqual([
+      '4,999 / $1,333',
+      '2,999 / $800',
+    ]);
+    // 无配置（exactMetaText === ''）左翼 row-reverse 下 justifyContent 为 flex-start，价格紧贴 50% 中置标尺
+    const leftPriceWrap = screen.getAllByTestId('placement-line2')[0].parentElement as HTMLElement;
+    expect(leftPriceWrap.style.flexDirection).toBe('row-reverse');
+    expect(leftPriceWrap.style.justifyContent).toBe('flex-start');
+
+    // 精确半翼窄卡内真实截断的品名 span 不再被 placement-box 黑名单拦截
+    const line1 = screen.getAllByTestId('placement-line1')[0];
+    Object.defineProperty(line1, 'clientWidth', { configurable: true, value: 92 });
+    Object.defineProperty(line1, 'scrollWidth', { configurable: true, value: 240 });
+    Object.defineProperty(line1, 'clientHeight', { configurable: true, value: 16 });
+    Object.defineProperty(line1, 'scrollHeight', { configurable: true, value: 16 });
+    expect(findTruncatedElement(line1)).toEqual({
+      el: line1,
+      text: 'Mate XT Ultimate Design Extra Long Name',
+    });
   });
 });

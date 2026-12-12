@@ -20,6 +20,7 @@ import {
   apiErrorText,
   applySpecGovernance,
   fetchSpecFragmentsScan,
+  refreshNote,
   refreshPack,
   type SpecFragmentIssueKind,
   type SpecFragmentModelItem,
@@ -77,6 +78,27 @@ function SpecModelCard({
 }): ReactNode {
   const [fromIdx, setFromIdx] = useState<number>(0);
   const [toIdx, setToIdx] = useState<number>(item.specs.length > 1 ? 1 : 0);
+
+  useEffect(() => {
+    const len = item.specs.length;
+    if (len <= 1) {
+      setFromIdx(0);
+      setToIdx(0);
+      return;
+    }
+    setFromIdx((prevFrom) => {
+      const nextFrom = prevFrom >= len || prevFrom < 0 ? 0 : prevFrom;
+      setToIdx((prevTo) => {
+        if (prevTo >= len || prevTo < 0) return nextFrom === 0 ? 1 : 0;
+        return prevTo;
+      });
+      return nextFrom;
+    });
+  }, [item.specs.length]);
+
+  const maxSpecIdx = Math.max(0, item.specs.length - 1);
+  const safeFromIdx = Math.min(fromIdx, maxSpecIdx);
+  const safeToIdx = Math.min(toIdx, maxSpecIdx);
 
   const specOptions = item.specs.map((s, idx) => ({
     value: idx,
@@ -303,7 +325,7 @@ function SpecModelCard({
                 <Select
                   size="small"
                   popupMatchSelectWidth={false}
-                  value={fromIdx}
+                  value={safeFromIdx}
                   onChange={setFromIdx}
                   options={specOptions}
                   style={{ width: 132 }}
@@ -313,7 +335,7 @@ function SpecModelCard({
                 <Select
                   size="small"
                   popupMatchSelectWidth={false}
-                  value={toIdx}
+                  value={safeToIdx}
                   onChange={setToIdx}
                   options={specOptions}
                   style={{ width: 132 }}
@@ -321,23 +343,26 @@ function SpecModelCard({
                 />
                 <Popconfirm
                   title="确认归并规格？"
-                  description={`将「${specOptions[fromIdx]?.label ?? ''}」归并到「${specOptions[toIdx]?.label ?? ''}」（${scopeNote}，自动备份）。`}
+                  description={`将「${specOptions[safeFromIdx]?.label ?? ''}」归并到「${specOptions[safeToIdx]?.label ?? ''}」（${scopeNote}，自动备份）。`}
                   okText="归并"
                   cancelText="取消"
-                  disabled={fromIdx === toIdx}
-                  onConfirm={() =>
-                    onApply(`${item.modelKey}:manual`, {
+                  disabled={safeFromIdx === safeToIdx}
+                  onConfirm={() => {
+                    const src = item.specs[safeFromIdx];
+                    const dst = item.specs[safeToIdx];
+                    if (!src || !dst || safeFromIdx === safeToIdx) return;
+                    return onApply(`${item.modelKey}:manual`, {
                       action: 'merge_spec',
                       industry: item.industry,
                       brand: item.brand,
                       model: item.model,
                       cc: ccFilter,
-                      fromSpec: item.specs[fromIdx].spec,
-                      toSpec: item.specs[toIdx].spec,
-                    })
-                  }
+                      fromSpec: src.spec,
+                      toSpec: dst.spec,
+                    });
+                  }}
                 >
-                  <Button size="small" disabled={fromIdx === toIdx || cardBusy} loading={busyKey === `${item.modelKey}:manual`}>
+                  <Button size="small" disabled={safeFromIdx === safeToIdx || cardBusy} loading={busyKey === `${item.modelKey}:manual`}>
                     归并
                   </Button>
                 </Popconfirm>
@@ -346,7 +371,7 @@ function SpecModelCard({
 
             <Popconfirm
               title="将此型号全部规格合并为单标准版？"
-              description={`会清空该型号的 6 维规格字段（${scopeNote}），仅适合确认无需拆分配置的机型，操作前自动备份。`}
+              description={`会同时清空价格主表与看板价格表中该型号的 配置1..4、网络制式与材质等 6 维规格字段（${scopeNote}），多存储/多尺寸配置将合并为单一标准版 SKU；仅适合确认无需拆分配置的机型，操作前自动备份。`}
               okText="合并为单标准版"
               cancelText="取消"
               onConfirm={() =>
@@ -454,13 +479,21 @@ export default function SpecGovernancePanel({
     setBusyKey(key);
     try {
       const res = await applySpecGovernance(payload);
-      await refreshPack('published');
-      message.success(
-        `${res.message}${res.backupId ? `（备份 ${res.backupId}）` : ''}`,
-      );
+      const refreshed = await refreshPack('draft');
+      const baseMsg = `${res.message}${res.backupId ? `（备份 ${res.backupId}）` : ''}`;
+      if (res.packError || !refreshed.ok) {
+        const packWarn = res.packError ? `（${res.packError}）` : '';
+        const tail = !refreshed.ok ? refreshNote(refreshed) : '';
+        message.warning(`${baseMsg}${packWarn}${tail}`);
+      } else {
+        message.success(`${baseMsg}${refreshNote(refreshed)}`);
+      }
       await onMutated();
-      await load();
     } catch (e) {
+      const errLike = e as { status?: number; code?: string } | null;
+      if (errLike?.status === 409 || errLike?.code === 'version_conflict') {
+        void load();
+      }
       message.error(apiErrorText(e));
     } finally {
       setBusyKey(null);

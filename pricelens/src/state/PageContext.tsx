@@ -56,15 +56,27 @@ function initialPage(): Page {
   return 'dashboard';
 }
 
-/** 离开当前页前的确认（数据管理台有未保存修改时登记；返回 false = 留在本页）。
- *  只登记一个——同一时刻只有一个页面挂载。 */
+/** 离开当前页前的确认（数据管理台有未保存修改时登记；返回 false = 留在本页）。 */
 let leaveGuard: (() => boolean) | null = null;
+const scopedLeaveGuards = new Set<() => boolean>();
 export function setLeaveGuard(guard: (() => boolean) | null): void {
   leaveGuard = guard;
+  if (guard === null) scopedLeaveGuards.clear();
+}
+/** 作用域级离开守卫注册（父页面与内嵌面板/弹窗可并存，卸载仅注销自身，不抹掉父页面守卫） */
+export function registerLeaveGuard(guard: () => boolean): () => void {
+  scopedLeaveGuards.add(guard);
+  return () => {
+    scopedLeaveGuards.delete(guard);
+  };
 }
 /** 页内切换（如数据管理台分区）前同样过一次离开确认；true = 可以离开 */
 export function confirmLeave(): boolean {
-  return !leaveGuard || leaveGuard();
+  if (leaveGuard && !leaveGuard()) return false;
+  for (const guard of scopedLeaveGuards) {
+    if (!guard()) return false;
+  }
+  return true;
 }
 
 export function PageProvider({ children }: { children: ReactNode }) {
@@ -72,7 +84,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
   const lastCommittedHrefRef = useRef<string>(typeof window !== 'undefined' ? window.location.href : '');
   const setPage = (p: Page): boolean => {
     const next = resolvePage(p);
-    if (next !== page && leaveGuard && !leaveGuard()) return false;
+    if (next !== page && !confirmLeave()) return false;
     if (next !== page) {
       writeUrlPatch(
         { p: next === 'dashboard' ? null : next, ...(next === 'dashboard' ? CONFIG_ONLY_URL_PARAMS : {}) },
@@ -97,7 +109,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
           lastCommittedHrefRef.current = window.location.href;
           return cur;
         }
-        if (leaveGuard && !leaveGuard()) {
+        if (!confirmLeave()) {
           if (lastCommittedHrefRef.current) {
             window.history.pushState(null, '', lastCommittedHrefRef.current);
           }

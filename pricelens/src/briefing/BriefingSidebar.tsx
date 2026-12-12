@@ -25,7 +25,17 @@ import {
   TableOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
-import { color, font, radius, selectAccent, selectAccentFaint, selectSoft, selectSoftInk, shadow } from '../theme/tokens';
+import {
+  color,
+  font,
+  radius,
+  selectAccent,
+  selectAccentFaint,
+  selectSoft,
+  selectSoftFaint,
+  selectSoftInk,
+  shadow,
+} from '../theme/tokens';
 import {
   BRIEFING_DECK_CAP,
   buildDeckOutline,
@@ -55,11 +65,27 @@ export default function BriefingSidebar({
   const store = useBriefingStore();
   const { message } = App.useApp();
   const panelRef = useRef<HTMLElement | null>(null);
+  const exportingRef = useRef(false);
+  const exportUnlockTimerRef = useRef<number | null>(null);
+  const cancelTitleEditRef = useRef(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [decksOpen, setDecksOpen] = useState(false);
   const [deckName, setDeckName] = useState('');
   const [editingTitleId, setEditingTitleId] = useState<string | null>(null);
   const [editingTitleVal, setEditingTitleVal] = useState('');
+
+  useEffect(() => () => {
+    if (exportUnlockTimerRef.current != null) {
+      window.clearTimeout(exportUnlockTimerRef.current);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!store.open) {
+      setDecksOpen(false);
+      setEditingTitleId(null);
+    }
+  }, [store.open]);
 
   const outline = useMemo(
     () => buildDeckOutline(store.slides, store.autoCountryCover),
@@ -67,20 +93,27 @@ export default function BriefingSidebar({
   );
   const coverCount = useMemo(() => outline.filter((x) => x.kind === 'cover').length, [outline]);
 
-  // Esc 收起报告浮板（预览窗或套组/确认框打开时不抢 Esc）
+  // Esc 逐级收起：套组浮窗打开时优先仅收起套组；否则收起报告浮板（预览窗/确认框/标题输入框激活时不抢 Esc）
   useEffect(() => {
     if (!store.open || previewOpen) return undefined;
     const onKey = (ev: KeyboardEvent): void => {
       if (ev.key !== 'Escape') return;
       if (editingTitleId != null) return;
       const t = ev.target instanceof Element ? ev.target : null;
-      if (t?.closest('.ant-popover, .ant-popconfirm, .ant-modal')) return;
+      if (t?.closest('.ant-popconfirm, .ant-modal')) return;
+      if (decksOpen) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setDecksOpen(false);
+        return;
+      }
+      if (t?.closest('.ant-popover')) return;
       ev.stopPropagation();
       setBriefingOpen(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [store.open, previewOpen, editingTitleId]);
+  }, [store.open, previewOpen, editingTitleId, decksOpen]);
 
   // 点击浮板及水银柱外部自动收起（忽略弹窗/确认框）
   useEffect(() => {
@@ -98,12 +131,26 @@ export default function BriefingSidebar({
   }, [store.open, previewOpen]);
 
   const handleExport = (): void => {
-    if (store.slides.length === 0) return;
+    if (store.slides.length === 0 || outline.length === 0 || exportingRef.current) return;
+    exportingRef.current = true;
     try {
+      const missingCaptures = store.slides.filter((s) => s.captureKind !== 'table' && !s.imageDataUrl).length;
       const { filename, pageCount } = downloadW49Pptx(store.slides, store.autoCountryCover);
-      message.success(`已导出 ${pageCount} 页 PPTX 报告：${filename}`);
+      if (missingCaptures > 0) {
+        message.warning(`已导出 ${pageCount} 页 PPTX（其中 ${missingCaptures} 页缺少截图缓存，可点「调出修改」刷新）：${filename}`);
+      } else {
+        message.success(`已导出 ${pageCount} 页 PPTX 报告：${filename}`);
+      }
     } catch {
       message.error('导出 PPTX 失败，请重试');
+    } finally {
+      if (exportUnlockTimerRef.current != null) {
+        window.clearTimeout(exportUnlockTimerRef.current);
+      }
+      exportUnlockTimerRef.current = window.setTimeout(() => {
+        exportingRef.current = false;
+        exportUnlockTimerRef.current = null;
+      }, 300);
     }
   };
 
@@ -118,13 +165,19 @@ export default function BriefingSidebar({
   };
 
   const startTitleEdit = (s: BriefingSlide): void => {
+    cancelTitleEditRef.current = false;
     setEditingTitleId(s.id);
     setEditingTitleVal(s.title);
   };
   const commitTitleEdit = (s: BriefingSlide): void => {
+    if (cancelTitleEditRef.current) {
+      cancelTitleEditRef.current = false;
+      setEditingTitleId(null);
+      return;
+    }
     const next = editingTitleVal.trim();
     setEditingTitleId(null);
-    if (next && next !== s.title) updateBriefingSlide(s.id, { title: next });
+    if (next && next !== s.title) updateBriefingSlide(s.id, { title: next, customTitle: true });
   };
 
   const decksPopover = (
@@ -544,7 +597,7 @@ export default function BriefingSidebar({
                         flexShrink: 0,
                         borderRadius: 9,
                         border: `1px dashed ${selectAccentFaint}`,
-                        background: '#f5f9ff',
+                        background: selectSoftFaint,
                         padding: 10,
                         display: 'flex',
                         flexDirection: 'column',
@@ -568,7 +621,7 @@ export default function BriefingSidebar({
                       flexShrink: 0,
                       borderRadius: 9,
                       border: `1.5px solid ${isEditingThis ? selectAccent : color.hairline}`,
-                      background: isEditingThis ? '#f5f9ff' : color.canvas,
+                      background: isEditingThis ? selectSoftFaint : color.canvas,
                       padding: 8,
                       display: 'flex',
                       flexDirection: 'column',
@@ -583,19 +636,23 @@ export default function BriefingSidebar({
                         aspectRatio: '16 / 9',
                         borderRadius: 5,
                         border: `1px solid ${color.hairline}`,
-                        background: '#ffffff',
+                        background: color.canvas,
                         overflow: 'hidden',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                       }}
                     >
-                      {s.captureKind === 'table' || !s.imageDataUrl ? (
+                      {s.captureKind === 'table' ? (
                         <TableOutlined style={{ fontSize: 18, color: selectAccent }} />
-                      ) : (
+                      ) : s.imageDataUrl ? (
                         <img src={s.imageDataUrl} alt={s.title} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+                      ) : (
+                        <span data-testid="briefing-missing-capture" style={{ fontSize: 10.5, color: color.mute }}>
+                          待刷新截图
+                        </span>
                       )}
-                      <span className="tnum" style={{ ...NUM, position: 'absolute', left: 4, top: 4, padding: '0 4px', borderRadius: 3, background: 'rgba(13,13,18,0.72)', color: '#fff', fontSize: 10, fontWeight: 600 }}>
+                      <span className="tnum" style={{ ...NUM, position: 'absolute', left: 4, top: 4, padding: '0 4px', borderRadius: 3, background: 'rgba(13,13,18,0.72)', color: color.onPrimary, fontSize: 10, fontWeight: 600 }}>
                         #{idx + 1}
                       </span>
                       <span style={{ position: 'absolute', right: 4, top: 4, padding: '0 4px', borderRadius: 3, background: 'rgba(255,255,255,0.92)', border: `1px solid ${color.hairline}`, fontSize: 9.5, color: color.body }}>
@@ -612,7 +669,13 @@ export default function BriefingSidebar({
                         onChange={(e) => setEditingTitleVal(e.target.value)}
                         onBlur={() => commitTitleEdit(s)}
                         onPressEnter={() => commitTitleEdit(s)}
-                        onKeyDown={(e) => { if (e.key === 'Escape') setEditingTitleId(null); }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation();
+                            cancelTitleEditRef.current = true;
+                            setEditingTitleId(null);
+                          }
+                        }}
                       />
                     ) : (
                       <button
@@ -635,7 +698,7 @@ export default function BriefingSidebar({
                           height: 21,
                           padding: '0 7px',
                           borderRadius: 5,
-                          border: `1px solid ${isEditingThis ? selectAccent : '#d6e6ff'}`,
+                          border: `1px solid ${isEditingThis ? selectAccent : selectAccentFaint}`,
                           background: isEditingThis ? selectAccent : selectSoft,
                           color: isEditingThis ? color.onPrimary : selectSoftInk,
                           font: 'inherit',
@@ -710,14 +773,14 @@ export default function BriefingSidebar({
                           gap: 6,
                           padding: '4px 8px',
                           borderRadius: 6,
-                          background: '#f4f6fa',
-                          border: '1px solid #e4e9f2',
+                          background: color.canvasSoft2,
+                          border: `1px solid ${color.hairline}`,
                           fontSize: 11,
-                          color: '#3f516c',
+                          color: color.body,
                           fontWeight: 600,
                         }}
                       >
-                        <span style={{ fontSize: 10, padding: '0 4px', borderRadius: 3, background: '#dce8fc', color: selectSoftInk, fontWeight: 600 }}>
+                        <span style={{ fontSize: 10, padding: '0 4px', borderRadius: 3, background: selectSoft, color: selectSoftInk, fontWeight: 600 }}>
                           封面
                         </span>
                         <span className="lpl-ellipsis">{s.countryName}各产业价格监测 · {s.weekLabel}</span>
@@ -729,7 +792,7 @@ export default function BriefingSidebar({
                       style={{
                         borderRadius: 9,
                         border: `1.5px solid ${isEditingThis ? selectAccent : color.hairline}`,
-                        background: isEditingThis ? '#f5f9ff' : color.canvas,
+                        background: isEditingThis ? selectSoftFaint : color.canvas,
                         padding: 8,
                         display: 'flex',
                         gap: 9,
@@ -744,7 +807,7 @@ export default function BriefingSidebar({
                           aspectRatio: '16 / 9',
                           borderRadius: 5,
                           border: `1px solid ${color.hairline}`,
-                          background: '#ffffff',
+                          background: color.canvas,
                           overflow: 'hidden',
                           flexShrink: 0,
                           display: 'flex',
@@ -752,12 +815,16 @@ export default function BriefingSidebar({
                           justifyContent: 'center',
                         }}
                       >
-                        {s.captureKind === 'table' || !s.imageDataUrl ? (
+                        {s.captureKind === 'table' ? (
                           <TableOutlined style={{ fontSize: 15, color: selectAccent }} />
-                        ) : (
+                        ) : s.imageDataUrl ? (
                           <img src={s.imageDataUrl} alt={s.title} style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }} />
+                        ) : (
+                          <span data-testid="briefing-missing-capture" style={{ fontSize: 10, color: color.mute }}>
+                            待刷新截图
+                          </span>
                         )}
-                        <span className="tnum" style={{ ...NUM, position: 'absolute', left: 3, top: 3, padding: '0 4px', height: 15, lineHeight: '15px', borderRadius: 3, background: 'rgba(13,13,18,0.72)', color: '#fff', fontSize: 9.5, fontWeight: 600 }}>
+                        <span className="tnum" style={{ ...NUM, position: 'absolute', left: 3, top: 3, padding: '0 4px', height: 15, lineHeight: '15px', borderRadius: 3, background: 'rgba(13,13,18,0.72)', color: color.onPrimary, fontSize: 9.5, fontWeight: 600 }}>
                           #{idx + 1}
                         </span>
                       </div>
@@ -772,7 +839,13 @@ export default function BriefingSidebar({
                             onChange={(e) => setEditingTitleVal(e.target.value)}
                             onBlur={() => commitTitleEdit(s)}
                             onPressEnter={() => commitTitleEdit(s)}
-                            onKeyDown={(e) => { if (e.key === 'Escape') setEditingTitleId(null); }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                cancelTitleEditRef.current = true;
+                                setEditingTitleId(null);
+                              }
+                            }}
                           />
                         ) : (
                           <button
@@ -812,7 +885,7 @@ export default function BriefingSidebar({
                               height: 22,
                               padding: '0 7px',
                               borderRadius: 5,
-                              border: `1px solid ${isEditingThis ? selectAccent : '#d6e6ff'}`,
+                              border: `1px solid ${isEditingThis ? selectAccent : selectAccentFaint}`,
                               background: isEditingThis ? selectAccent : selectSoft,
                               color: isEditingThis ? color.onPrimary : selectSoftInk,
                               font: 'inherit',

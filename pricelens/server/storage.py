@@ -710,6 +710,7 @@ class CsvStorage:
         self.clean_config_path = os.path.join(data_dir, 'clean-config.json')
         self.raw_aliases_path = os.path.join(data_dir, 'raw-aliases.json')
         self.import_review_path = os.path.join(data_dir, 'import-review-batches.json')
+        self.spec_governance_path = os.path.join(data_dir, 'spec-governance.json')
         self._analytics_line_count = self._count_analytics_lines()
 
     @property
@@ -811,10 +812,27 @@ class CsvStorage:
             raise
 
     # ---- 备份 ----
-    def create_backup(self, table_names, current_tables, reason, operator='system', row_counts=None):
-        return T.backup_tables(
+    def create_backup(self, table_names, current_tables, reason, operator='system', row_counts=None, extra_meta=None):
+        bid = T.backup_tables(
             self.data_dir, table_names, reason, operator, row_counts=row_counts, current_tables=current_tables,
         )
+        if extra_meta and isinstance(extra_meta, dict):
+            dest = os.path.join(self.data_dir, 'backups', bid)
+            manifest_path = os.path.join(dest, 'manifest.json')
+            if os.path.isfile(manifest_path):
+                with open(manifest_path, encoding='utf-8') as f:
+                    manifest = json.load(f)
+                for k, v in extra_meta.items():
+                    if k not in ('id', 'reason', 'operator', 'time', 'tables'):
+                        manifest[k] = v
+                raw = json.dumps(manifest, ensure_ascii=False, indent=1).encode('utf-8')
+                tmp = T.write_tmp(manifest_path, raw, fsync=False)
+                try:
+                    T.replace_file_atomic(tmp, manifest_path)
+                except BaseException:
+                    T._unlink_quiet(tmp)
+                    raise
+        return bid
 
     def list_backups(self):
         return T.list_backups(self.data_dir)
@@ -919,6 +937,25 @@ class CsvStorage:
         tmp = T.write_tmp(self.import_review_path, json.dumps(items, ensure_ascii=False, indent=1).encode('utf-8'))
         try:
             T.replace_file_atomic(tmp, self.import_review_path)
+        except BaseException:
+            T._unlink_quiet(tmp)
+            raise
+
+    def load_spec_governance(self):
+        if not os.path.exists(self.spec_governance_path):
+            return None
+        try:
+            with open(self.spec_governance_path, encoding='utf-8') as f:
+                raw = json.load(f)
+            return raw if isinstance(raw, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def save_spec_governance(self, doc):
+        os.makedirs(self.data_dir, exist_ok=True)
+        tmp = T.write_tmp(self.spec_governance_path, json.dumps(doc, ensure_ascii=False, indent=2).encode('utf-8'))
+        try:
+            T.replace_file_atomic(tmp, self.spec_governance_path)
         except BaseException:
             T._unlink_quiet(tmp)
             raise
@@ -1072,23 +1109,57 @@ def normalize_table_row_ids(table, rows):
 
 def _decode_csv_bytes_to_rows(table, data):
     """还原备份 CSV 字节为与 load_table 完全同口径的 (cols, rows)。"""
-    text = data.decode('utf-8-sig', errors='replace')
+    text = None
+    encs = ('utf-16', 'utf-8-sig', 'gb18030') if data[:2] in (b'\xff\xfe', b'\xfe\xff') else ('utf-8-sig', 'gb18030')
+    for enc in encs:
+        try:
+            text = data.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        text = data.decode('utf-8-sig', errors='replace')
     reader = csv.reader(io.StringIO(text))
     raw_rows = list(reader)
     schema = list(T.schema_of(table)['columns'])
     if not raw_rows:
         return schema, []
-    cols = T.normalize_header(raw_rows[0], table=table)
-    out = []
+    raw_header = list(raw_rows[0])
+    raw_dicts = []
     for line in raw_rows[1:]:
         if not any(cell.strip() for cell in line):
             continue
         raw = {}
-        for i, c in enumerate(cols):
+        for i, c in enumerate(raw_header):
             raw[c] = line[i] if i < len(line) else ''
-        if len(line) > len(cols) and cols:
-            raw[cols[-1]] = raw.get(cols[-1], '') + ',' + ','.join(line[len(cols):])
-        norm = {c: raw.get(c, '') for c in schema}
+        if len(line) > len(raw_header) and raw_header:
+            raw[raw_header[-1]] = raw.get(raw_header[-1], '') + ',' + ','.join(line[len(raw_header):])
+        raw_dicts.append(raw)
+    if table == '对比品牌配置' and '品牌顺序' in raw_header and '品牌' not in raw_header:
+        raw_dicts = T.expand_legacy_brand_order_rows(raw_dicts)
+    rename = {old: new for new, olds in T.COLUMN_ALIASES.items() for old in olds}
+    for new, olds in T.TABLE_COLUMN_ALIASES.get(table, {}).items():
+        for old in olds:
+            rename[old] = new
+    out = []
+    for row in raw_dicts:
+        norm = {c: '' for c in schema}
+        for k, v in row.items():
+            mapped = rename.get(k, k)
+            if mapped in norm:
+                norm[mapped] = v
+        if table == '链接运营表':
+            url = (norm.get('链接') or '').strip()
+            if url and not url.lower().startswith(('http://', 'https://')):
+                picked = ''
+                for i in range(2, 13):
+                    cand = (row.get(f'链接{i}') or '').strip()
+                    if cand.lower().startswith(('http://', 'https://')):
+                        picked = cand
+                        break
+                norm['链接'] = picked
+            if norm.get('链接') and not (norm.get('链接来源') or '').strip():
+                norm['链接来源'] = T.LINK_SOURCE_MANUAL
         out.append(norm)
     return schema, out
 
@@ -1503,14 +1574,17 @@ class MySqlStorage:
                 cause = f'MySQL {type(e).__name__}: {str(e)[:140]}'
                 raise TableCommitError([], list(staged.keys()), cause, reload_needed=(not rollback_ok)) from e
 
-    def commit_dashboard_tables(self, dashboard_tables, manifest):
+    def commit_dashboard_tables(self, dashboard_tables, manifest, skip_tables=None):
         """单 ACID 事务写入 10 张洁净看板表（pl_dashboard_*）与发布元数据表（pl_dashboard_publish_meta）。"""
+        skip_set = set(skip_tables or ())
         with self._lock:
             self.ensure_dashboard_schema()
             conn = self._begin_tx_locked()
             try:
                 with conn.cursor() as cur:
                     for name, spec in MYSQL_DASHBOARD_TABLE_MAP.items():
+                        if name in skip_set:
+                            continue
                         sql_tbl = spec['table']
                         rows = normalize_table_row_ids(name, list((dashboard_tables or {}).get(name) or []))
                         sql_cols = [sql_c for _, sql_c, _ in spec['columns']]
@@ -1633,7 +1707,7 @@ class MySqlStorage:
 
     # ---- 备份 ----
 
-    def create_backup(self, table_names, current_tables, reason, operator='system', row_counts=None):
+    def create_backup(self, table_names, current_tables, reason, operator='system', row_counts=None, extra_meta=None):
         ts = datetime.now().strftime('%Y%m%d-%H%M%S')
         safe_reason = re.sub(r'[\\/:*?"<>|\s]+', '-', str(reason or ''))[:40] or 'backup'
         base = f'{ts}-{safe_reason}'
@@ -1653,6 +1727,10 @@ class MySqlStorage:
             parts = [gz[i:i + chunk_size] for i in range(0, len(gz), chunk_size)] or [b'']
             for p_idx, chunk in enumerate(parts):
                 blobs.append((name, p_idx, chunk))
+
+        clean_extra = {}
+        if extra_meta and isinstance(extra_meta, dict):
+            clean_extra = {k: v for k, v in extra_meta.items() if k not in ('id', 'reason', 'operator', 'time', 'tables')}
 
         try:
             max_backups = max(5, int((os.environ.get('PRICLENS_MAX_BACKUPS') or os.environ.get('PRICELENS_MAX_BACKUPS') or '40').strip()))
@@ -1684,6 +1762,12 @@ class MySqlStorage:
                             'VALUES (%s, %s, %s, %s)',
                             (backup_id, tname, p_idx, chunk),
                         )
+                    if clean_extra:
+                        cur.execute(
+                            'INSERT INTO `pl_kv_store` (`k`, `v`, `updated_at`) VALUES (%s, %s, %s) '
+                            'ON DUPLICATE KEY UPDATE `v` = VALUES(`v`), `updated_at` = VALUES(`updated_at`)',
+                            (f'backup_meta:{backup_id}', json.dumps(clean_extra, ensure_ascii=False), now_iso),
+                        )
                     cur.execute('SELECT `backup_id` FROM `pl_backups` ORDER BY `backup_id` DESC')
                     all_bids = [r[0] for r in cur.fetchall()]
                     if len(all_bids) > max_backups:
@@ -1691,6 +1775,7 @@ class MySqlStorage:
                         ph = ', '.join(['%s'] * len(stale_bids))
                         cur.execute(f'DELETE FROM `pl_backup_blobs` WHERE `backup_id` IN ({ph})', stale_bids)
                         cur.execute(f'DELETE FROM `pl_backups` WHERE `backup_id` IN ({ph})', stale_bids)
+                        cur.execute(f'DELETE FROM `pl_kv_store` WHERE `k` IN ({ph})', [f'backup_meta:{b}' for b in stale_bids])
                 conn.commit()
                 return backup_id
             except BaseException as e:
@@ -1742,14 +1827,25 @@ class MySqlStorage:
                     (bid,),
                 )
                 blob_rows = cur.fetchall()
-            return head, blob_rows
+                cur.execute('SELECT `v` FROM `pl_kv_store` WHERE `k` = %s', (f'backup_meta:{bid}',))
+                meta_row = cur.fetchone()
+            return head, blob_rows, (meta_row[0] if meta_row else None)
 
-        head, blob_rows = self._run_read(_do)
+        head, blob_rows, extra_raw = self._run_read(_do)
         try:
             tbl_meta = json.loads(head[3]) if head[3] else {}
         except ValueError:
             tbl_meta = {}
         manifest = {'reason': head[0] or '', 'operator': head[1] or '', 'time': head[2] or '', 'tables': tbl_meta}
+        if extra_raw:
+            try:
+                parsed_extra = json.loads(extra_raw)
+                if isinstance(parsed_extra, dict):
+                    for k, v in parsed_extra.items():
+                        if k not in ('id', 'reason', 'operator', 'time', 'tables'):
+                            manifest[k] = v
+            except ValueError:
+                pass
         grouped_chunks = {}
         for tname, gz_chunk in blob_rows:
             if tname in T.ALL_STORE_TABLES and gz_chunk is not None:
@@ -1812,6 +1908,13 @@ class MySqlStorage:
 
     def save_import_review_batches(self, items):
         self._kv_set('import_review_batches', list(items))
+
+    def load_spec_governance(self):
+        val = self._kv_get('spec_governance')
+        return val if isinstance(val, dict) else None
+
+    def save_spec_governance(self, doc):
+        self._kv_set('spec_governance', doc)
 
     def load_clean_log(self):
         def _do(conn):

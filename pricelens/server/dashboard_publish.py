@@ -119,6 +119,10 @@ def materialize_dashboard_tables(
     )[:12]
     dash_ver = pack['tablesVersion']
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+    table_digests = {
+        t: pack_builder.digest(dash_tables.get(t) or [])[:16]
+        for t in DASHBOARD_TABLES
+    }
     manifest = {
         'schemaMode': 'dashboard',
         'dashboardPriceSource': source_tag,
@@ -136,6 +140,7 @@ def materialize_dashboard_tables(
         'rejectsCount': len(pick_rejects),
         'effectiveSalesRows': len(pack.get('sales') or ()),
         'tableCounts': {t: len(dash_tables[t]) for t in DASHBOARD_TABLES},
+        'tableDigests': table_digests,
     }
     return dash_tables, pack, manifest
 
@@ -173,18 +178,35 @@ def publish_to_csv_dir(
     if touched_set is not None and use_raw:
         touched_set.add(DASHBOARD_PRICE_TABLE)
 
+    pack_dst = os.path.join(target_dir, 'latest-pack.json')
+    manifest_dst = os.path.join(target_dir, 'publish-manifest.json')
+    old_digests = {}
+    if touched_set is not None and os.path.isfile(manifest_dst):
+        try:
+            with open(manifest_dst, 'r', encoding='utf-8') as f:
+                old_man = json.load(f)
+            if isinstance(old_man, dict) and isinstance(old_man.get('tableDigests'), dict):
+                old_digests = old_man['tableDigests']
+        except (OSError, ValueError):
+            old_digests = {}
+    new_digests = manifest.get('tableDigests') or {}
+
     staged_tmps = []
     try:
         for name, spec in DASHBOARD_TABLES.items():
             dst = os.path.join(tables_dir, f'{name}.csv')
-            if touched_set is not None and name not in touched_set and os.path.isfile(dst):
+            if (
+                touched_set is not None
+                and name not in touched_set
+                and os.path.isfile(dst)
+                and old_digests.get(name)
+                and old_digests.get(name) == new_digests.get(name)
+            ):
                 continue
             cols = list(spec['columns'])
             rows = dash_tables.get(name) or []
             raw = serialize_table(cols, rows).encode('utf-8-sig')
             staged_tmps.append((write_tmp(dst, raw), dst))
-        pack_dst = os.path.join(target_dir, 'latest-pack.json')
-        manifest_dst = os.path.join(target_dir, 'publish-manifest.json')
         # latest-pack.json 为非权威缓存副本（启动按 CSV 重建），跳过阻塞 fsync 减轻企业 Windows I/O 压力
         staged_tmps.append((write_tmp(pack_dst, pack_bytes, fsync=False), pack_dst))
         staged_tmps.append((write_tmp(manifest_dst, manifest_bytes), manifest_dst))
@@ -229,6 +251,7 @@ def publish_to_mysql(
     operator='system',
     builder=None,
     from_raw=False,
+    touched_tables=None,
     dashboard_source='auto',
     price_line_nos=None,
     rejects=None,
@@ -244,5 +267,23 @@ def publish_to_mysql(
         rejects=rejects,
     )
     mysql_storage.ensure_dashboard_schema()
-    mysql_storage.commit_dashboard_tables(dash_tables, manifest)
+    skip_tables = set()
+    if touched_tables is not None:
+        touched_set = set(touched_tables)
+        if manifest.get('dashboardPriceSource') == 'from-raw':
+            touched_set.add(DASHBOARD_PRICE_TABLE)
+        old_meta = mysql_storage.load_dashboard_publish_meta()
+        old_digests = (old_meta.get('tableDigests') if isinstance(old_meta, dict) else None) or {}
+        new_digests = manifest.get('tableDigests') or {}
+        if isinstance(old_digests, dict):
+            for name in DASHBOARD_TABLES:
+                if name not in touched_set and old_digests.get(name) and old_digests.get(name) == new_digests.get(name):
+                    skip_tables.add(name)
+    if skip_tables:
+        try:
+            mysql_storage.commit_dashboard_tables(dash_tables, manifest, skip_tables=skip_tables)
+        except TypeError:
+            mysql_storage.commit_dashboard_tables(dash_tables, manifest)
+    else:
+        mysql_storage.commit_dashboard_tables(dash_tables, manifest)
     return manifest, pack

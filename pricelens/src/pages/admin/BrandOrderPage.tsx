@@ -24,8 +24,8 @@ import {
   writeRows,
   type TableRow,
 } from '../../data/adminApi';
-import { setLeaveGuard } from '../../state/PageContext';
-import { isServiceMode, setReloadDirtyCheck } from '../../data/serviceMode';
+import { registerLeaveGuard } from '../../state/PageContext';
+import { isServiceMode, registerReloadDirtyCheck } from '../../data/serviceMode';
 import { color, radius, space } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import {
@@ -124,6 +124,7 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
   const coRef = useRef(co);
   coRef.current = co;
   const reqIdRef = useRef(0);
+  const conflictStaleRef = useRef(false);
 
   const sortRulesWith = (list: BrandOrderRule[], orderMap: Map<string, number>): BrandOrderRule[] =>
     [...list].sort((a, b) => {
@@ -222,6 +223,7 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
         setTreeBrands(tb);
       }
       const grouped = groupRowsToRules(r.rows);
+      conflictStaleRef.current = false;
       setBaseRules(grouped);
       setRules(grouped);
       setDeletedRules([]);
@@ -254,12 +256,12 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
   dirtyCountRef.current = dirtyCount;
 
   useEffect(() => {
-    setLeaveGuard(
+    const unregisterLeave = registerLeaveGuard(
       () =>
         dirtyCountRef.current === 0 ||
         window.confirm(`有 ${dirtyCountRef.current} 处未保存的修改，离开后将丢失。确定离开？`),
     );
-    setReloadDirtyCheck(() => dirtyCountRef.current > 0);
+    const unregisterDirty = registerReloadDirtyCheck(() => dirtyCountRef.current > 0);
     const onUnload = (e: BeforeUnloadEvent): void => {
       if (dirtyCountRef.current > 0) {
         e.preventDefault();
@@ -268,8 +270,8 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
     };
     window.addEventListener('beforeunload', onUnload);
     return () => {
-      setLeaveGuard(null);
-      setReloadDirtyCheck(null);
+      unregisterLeave();
+      unregisterDirty();
       window.removeEventListener('beforeunload', onUnload);
     };
   }, []);
@@ -355,6 +357,10 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
     setDeletedRules([]);
     setRuleErrors(new Map());
     setSaveError(null);
+    if (conflictStaleRef.current) {
+      conflictStaleRef.current = false;
+      void load();
+    }
   };
 
   const reorderBrand = (rule: BrandOrderRule, fromIdx: number, toIdx: number): void => {
@@ -478,6 +484,10 @@ export default function BrandOrderPage({ canEdit, scopeIndustry, onScopeChange }
       else message.success(text);
       await load();
     } catch (e) {
+      const errLike = e as { status?: number; code?: string } | null;
+      if (errLike?.status === 409 || errLike?.code === 'version_conflict') {
+        conflictStaleRef.current = true;
+      }
       if (e instanceof AdminApiError && e.results.length) {
         const nextErrs = new Map<string, string>();
         for (const res of e.results) {

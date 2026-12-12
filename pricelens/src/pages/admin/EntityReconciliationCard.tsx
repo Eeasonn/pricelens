@@ -17,7 +17,7 @@ import type {
 } from '../../data/adminApi';
 import { brandLabelOf } from '../../dataModel/displayName';
 import { color, errorSoft, errorSoftInk, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
-import { StatusTag, adminFont, formatInt } from './adminUi';
+import { StatusTag, adminFont, countryNameOf, formatInt } from './adminUi';
 import { CanonicalCountrySelect } from './CanonicalFieldControls';
 
 export interface ResolvedCountryMeta extends RawNewCountryDecl {
@@ -440,6 +440,17 @@ export function EntityReconciliationCard({
   const newWeeks = entityCheck.newWeeks ?? [];
   const confirmedPlatSet = new Set(confirmedNewPlatforms ?? []);
   const confirmedCfgSet = new Set(confirmedNewConfigs ?? []);
+  const unregisteredNewCodes = new Set(
+    newCountries.flatMap((nc) => [nc.code, nc.rawName].filter(Boolean)),
+  );
+  const displayCountryOf = (code: string): string => {
+    if (!code) return '';
+    if (unregisteredNewCodes.has(code)) {
+      const decl = declaredNewCountries?.[code];
+      return decl?.name || code;
+    }
+    return countryNameOf(code) || code;
+  };
 
   return (
     <div
@@ -761,7 +772,7 @@ export function EntityReconciliationCard({
               }}
             >
               <span style={{ color: color.ink, fontWeight: 500 }}>
-                {ms.cc} · {brandLabelOf(ms.brand)} {ms.model}
+                <span title={ms.cc}>{countryNameOf(ms.cc) || ms.cc}</span> · {brandLabelOf(ms.brand)} {ms.model}
               </span>
               {ms.hasDriftReplacement && <StatusTag tone="warn">疑似被新规格替代</StatusTag>}
               <span style={{ fontSize: adminFont.note, color: color.body }}>
@@ -801,7 +812,7 @@ export function EntityReconciliationCard({
                   }}
                 >
                   <span style={{ color: color.ink, fontWeight: 500 }}>
-                    {pf.country} · {pf.platform}
+                    <span title={pf.country}>{displayCountryOf(pf.country)}</span> · {pf.platform}
                   </span>
                   <span className="tnum" style={{ color: color.mute }}>
                     {formatInt(pf.rowCount)} 行

@@ -273,13 +273,26 @@ function clearAwaitReloads(): void {
 }
 
 let reloadDirtyCheck: (() => boolean) | null = null;
+const scopedReloadDirtyChecks = new Set<() => boolean>();
 /** 管理台存在未保存编辑时登记脏检查，避免后台轮询强刷冲掉用户输入 */
 export function setReloadDirtyCheck(fn: (() => boolean) | null): void {
   reloadDirtyCheck = fn;
+  if (fn === null) scopedReloadDirtyChecks.clear();
+}
+/** 作用域级脏检查注册（支持父页面与子抽屉/弹窗并存，卸载仅注销自身，不覆盖父页面守卫） */
+export function registerReloadDirtyCheck(fn: () => boolean): () => void {
+  scopedReloadDirtyChecks.add(fn);
+  return () => {
+    scopedReloadDirtyChecks.delete(fn);
+  };
 }
 /** 探测当前挂载的管理台页面是否存在尚未保存的草稿或未入库的清洗核验会话 */
 export function hasUnsavedAdminChanges(): boolean {
-  return reloadDirtyCheck?.() === true;
+  if (reloadDirtyCheck?.() === true) return true;
+  for (const fn of scopedReloadDirtyChecks) {
+    if (fn() === true) return true;
+  }
+  return false;
 }
 
 export function watchServerPack(
@@ -294,7 +307,7 @@ export function watchServerPack(
   const refresh = (message: string, counted: boolean): void => {
     // 浮层打开中不强制 reload（销毁进行中的预览/编辑）→ 横幅协商；
     // counted = 这一类刷新有次数上限，超限同样改横幅
-    if (hasBlockingOverlay() || reloadDirtyCheck?.()) showRefreshBanner(message);
+    if (hasBlockingOverlay() || hasUnsavedAdminChanges()) showRefreshBanner(message);
     else if (counted && !noteAwaitReload()) {
       // 不写品牌名（2026-12-04 审计 E-51：页头 / 标题与这句横幅曾是两套品牌名；品牌名以页头常量为准）
       showRefreshBanner(`服务器数据已就绪，但本页已自动刷新 ${AWAIT_RELOADS_LIMIT} 次仍未载入——请点击刷新；若仍然如此，请检查本机数据服务是否已启动`);

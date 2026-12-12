@@ -64,4 +64,27 @@ describe('FloatingQuickMenu · SVG Metaball 悬浮球', () => {
     fireEvent.keyDown(dock, { key: 'Escape' });
     expect(dock.getAttribute('data-open')).toBe('false');
   });
+
+  it('fixAvailable=false 时保留纠错球但点击提示切回折线图；fixAvailable=true 时正常切换', () => {
+    startAuthSession(Date.now(), { user: 'admin', role: 'admin', mode: 'server' });
+    const onToggle = vi.fn();
+    const { rerender } = render(
+      <AntdApp>
+        <FloatingQuickMenu fixMode={false} fixAvailable={false} onToggleFixMode={onToggle} />
+      </AntdApp>,
+    );
+    fireEvent.click(screen.getByTestId('floating-quick-trigger'));
+    fireEvent.click(screen.getByTestId('floating-quick-fix'));
+    expect(onToggle).not.toHaveBeenCalled();
+    expect(screen.getByText(/请切回折线趋势图后再开启纠错模式/)).toBeTruthy();
+
+    rerender(
+      <AntdApp>
+        <FloatingQuickMenu fixMode={false} fixAvailable onToggleFixMode={onToggle} />
+      </AntdApp>,
+    );
+    fireEvent.click(screen.getByTestId('floating-quick-trigger'));
+    fireEvent.click(screen.getByTestId('floating-quick-fix'));
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  });
 });

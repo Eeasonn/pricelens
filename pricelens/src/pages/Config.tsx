@@ -39,7 +39,7 @@ import { dimProduct, dimRegion } from '../data';
 import { currentPricesByGroup } from '../dataModel/tierPrice';
 import { brandOfModel, ownBrand } from '../components/ProductCascader/tree';
 import { color, selectSoftInk, space } from '../theme/tokens';
-import { ADMIN_BADGE_EVENT, StaticNotice, countryOptions, formatInt, type AdminBadgeCounts, type AdminBadgeDetail } from './admin/adminUi';
+import { ADMIN_BADGE_EVENT, AdminProvider, StaticNotice, countryOptions, formatInt, type AdminBadgeCounts, type AdminBadgeDetail } from './admin/adminUi';
 import { ADMIN_INDUSTRY_ENTRIES, DEFAULT_ADMIN_INDUSTRY, DEFAULT_ADMIN_INDUSTRY_CODE } from './admin/adminIndustries';
 import { lazyAdmin } from './admin/adminChunks';
 import type { PriceFilters } from './admin/PriceDetailPage';
@@ -348,6 +348,7 @@ export default function Config() {
   // 地址栏与实际显示的分区对不上时同步（2026-12-04 审计修复 E-48：?s=abc / ?s=users（无权）回落之后，
   // 地址栏仍写着原值）。旧链接的 ?s=io / clean 与「价格明细」同义，不改写
   useEffect(() => {
+    if (!canAccessAdmin(role)) return;
     if (visibleSections.length === 0) return;
     try {
       const raw = new URLSearchParams(window.location.search).get('s');
@@ -356,7 +357,7 @@ export default function Config() {
     } catch {
       /* 无 window（测试）忽略 */
     }
-  }, [activeSection, visibleSections]);
+  }, [activeSection, visibleSections, role]);
 
   useEffect(() => {
     const onPopState = (): void => {
@@ -420,18 +421,20 @@ export default function Config() {
 
   if (!canAccessAdmin(role)) {
     return (
-      <div style={{ height: '100%', background: color.canvasSoft }}>
-        <PageHeader />
-        <main style={{ padding: space.lg, fontSize: 12, color: color.body, display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
-          <span>数据管理只对管理员和数据维护人员开放。</span>
-          <Button size="small" data-testid="config-back-dashboard-btn" onClick={() => go('dashboard')}>
-            返回看板
-          </Button>
-          <Button size="small" type="primary" data-testid="config-admin-login-btn" onClick={() => void logout()}>
-            管理员登录
-          </Button>
-        </main>
-      </div>
+      <AdminProvider>
+        <div style={{ height: '100%', background: color.canvasSoft }}>
+          <PageHeader />
+          <main style={{ padding: space.lg, fontSize: 12, color: color.body, display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+            <span>数据管理只对管理员和数据维护人员开放。</span>
+            <Button size="small" data-testid="config-back-dashboard-btn" onClick={() => go('dashboard')}>
+              返回看板
+            </Button>
+            <Button size="small" type="primary" data-testid="config-admin-login-btn" onClick={() => void logout()}>
+              管理员登录
+            </Button>
+          </main>
+        </div>
+      </AdminProvider>
     );
   }
 

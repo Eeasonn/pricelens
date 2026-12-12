@@ -4,7 +4,7 @@
 // 支持「保存更新回简报 / 另存为新页 / 退出修改」。
 // ============================================================
 import { CheckOutlined, CloseOutlined, CopyOutlined, EditOutlined, LoadingOutlined } from '@ant-design/icons';
-import { color, font, radius, selectAccent, selectAccentFaint, selectSoft, selectSoftInk } from '../theme/tokens';
+import { color, font, radius, selectAccent, selectAccentFaint, selectSoft, selectSoftFaint, selectSoftInk } from '../theme/tokens';
 import type { BriefingSlide } from './types';
 
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
@@ -37,7 +37,7 @@ export default function BriefingEditBanner({
         marginBottom: 10,
         borderRadius: radius.card,
         border: `1px solid ${selectAccentFaint}`,
-        background: '#f3f8ff',
+        background: selectSoftFaint,
         boxSizing: 'border-box',
       }}
     >
@@ -71,7 +71,7 @@ export default function BriefingEditBanner({
         }}
       >
         「{slide.title}」
-        <span style={{ marginLeft: 8, fontSize: 11.5, fontWeight: 400, color: '#4b6b99' }}>
+        <span style={{ marginLeft: 8, fontSize: 11.5, fontWeight: 400, color: color.body }}>
           调整上方筛选器或图表样式后，点右侧保存更新该页
         </span>
       </span>

@@ -22,7 +22,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createPortal } from 'react-dom';
 import { App, Checkbox, ConfigProvider, Input, Modal, Popconfirm, Segmented, Select, type ThemeConfig } from 'antd';
 import { CloseOutlined, LeftOutlined, PartitionOutlined, QuestionCircleOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
-import { useFilters } from '../../state/FiltersContext';
+import { persistIndustryMainsDraft, useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
 import { INDUSTRY_LABELS, INDUSTRY_ORDER, industriesOfCountry, scopeLabels } from '../../dataModel/scope';
 import { currentPricesByGroup } from '../../dataModel/tierPrice';
@@ -58,7 +58,7 @@ import { clearMainsUndo } from './mainsUndo';
 import { mainsSignatureOf } from './mainsUndoStore';
 import GroupCardList, { listCardsOf, mainsListSig, type SplitBannerState, type TemplateEditBarProps } from './GroupCardList';
 import SplitPreviewBody from './SplitPreviewBody';
-import { groupDisplayName, groupItemsOf, normalizeGroupAnchor, splitSelectionsByBenchmark } from './groupSplit';
+import { defaultGroupName, groupDisplayName, groupItemsOf, normalizeGroupAnchor, splitSelectionsByBenchmark } from './groupSplit';
 import { cascadeFrameOf } from './ProductCascade';
 import TierBoardView, { COMP_PAGE_SIZE } from './TierBoardView';
 import { tierColumnBrands } from './tierBoard';
@@ -232,6 +232,10 @@ export default function ProductPickerFlyout({
   const prevOpenRef = useRef(open);
   useEffect(() => {
     if (open) {
+      if (!prevOpenRef.current) {
+        setView(tourRequestedViewRef.current ?? 'list');
+        didFocusRef.current = false;
+      }
       closeReasonRef.current = null;
     } else if (prevOpenRef.current && closeReasonRef.current == null) {
       commitOnlyRef.current?.();
@@ -337,6 +341,7 @@ export default function ProductPickerFlyout({
           }}
         >
           <PickerPanel
+            open={open}
             contentH={pos?.contentH ?? G.contentH}
             onClose={handleDiscardClose}
             onCommitClose={handleCommitClose}
@@ -877,6 +882,7 @@ const FOOTER_BTN: React.CSSProperties = { height: 28, padding: '0 12px', border:
 const FOOTER_PRIMARY: React.CSSProperties = { ...FOOTER_BTN, border: `1px solid ${color.ink}`, background: color.ink, color: color.onPrimary, fontWeight: 600 };
 
 export function PickerPanel({
+  open = true,
   contentH,
   onClose,
   onCommitClose,
@@ -887,6 +893,7 @@ export function PickerPanel({
   onViewChange,
   tourRequestedViewRef,
 }: {
+  open?: boolean;
   contentH: number;
   onClose: () => void;
   onCommitClose?: () => void;
@@ -915,16 +922,16 @@ export function PickerPanel({
   }, [fullTree, byGroup]);
   const liveMains = state.mains;
   const liveMainsSig = useMemo(() => mainsSignatureOf(liveMains), [liveMains]);
-  /** 浮窗内所有修改先暂存，点「应用」或点空白处才写回 FiltersContext */
+  /** 浮窗内所有修改先暂存，点「应用」或点空白处才写回 FiltersContext；跨产业切换按产业独立暂存 */
   const [stagedMains, setStagedMains] = useState<MainProduct[]>(() => liveMains);
+  const stagedByIndustryRef = useRef<Partial<Record<Industry, MainProduct[]>>>({});
   const prevLiveMainsSigRef = useRef(liveMainsSig);
-  useEffect(() => {
-    if (prevLiveMainsSigRef.current === liveMainsSig) return;
-    prevLiveMainsSigRef.current = liveMainsSig;
-    setStagedMains(liveMains);
-  }, [liveMainsSig, liveMains]);
   const stagedMainsSig = useMemo(() => mainsSignatureOf(stagedMains), [stagedMains]);
-  const hasPendingChanges = stagedMainsSig !== liveMainsSig;
+  const hasCurrentPending = stagedMainsSig !== liveMainsSig;
+  const hasStashedOtherIndustries = Object.keys(stagedByIndustryRef.current).some(
+    (ind) => ind !== industry && stagedByIndustryRef.current[ind as Industry] !== undefined,
+  );
+  const hasPendingChanges = hasCurrentPending || hasStashedOtherIndustries;
   const mains = stagedMains;
 
   // ---- 视图状态（列表 / 编辑在外壳；setView 只是传入函数的别名）----
@@ -932,6 +939,19 @@ export function PickerPanel({
   const [target, setTarget] = useState<string | 'new' | null>(null);
   const [mode, setMode] = useState<Mode>('tier');
   const [draft, setDraft] = useState<Draft>(emptyDraft);
+  const exitWorkspaceToList = useCallback((): void => {
+    setDraft(emptyDraft());
+    setTarget(null);
+    setView('list');
+  }, [setView]);
+  const prevPanelOpenRef = useRef(open);
+  useEffect(() => {
+    if (open && !prevPanelOpenRef.current && tourRequestedViewRef?.current !== 'ws') {
+      setDraft(emptyDraft());
+      setTarget(null);
+    }
+    prevPanelOpenRef.current = open;
+  }, [open, tourRequestedViewRef]);
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<'price' | 'name'>('price');
   const [tier, setTier] = useState('');
@@ -1007,19 +1027,30 @@ export function PickerPanel({
   const targetCard = target != null && target !== 'new' ? mains.find((c) => c.id === target) ?? null : null;
   const count = draftCount(draft);
 
-  // 换产业 / 换国 → 回列表（草稿与模板编辑随旧范围失效），旧口径的撤销条目作废。
+  // 换产业 / 换国 → 回列表（工作区草稿与模板编辑随旧范围失效），按产业恢复已暂存草稿，旧口径的撤销条目作废。
   const scopeSeenRef = useRef(`${countryCode}|${industry}`);
   useEffect(() => {
     const key = `${countryCode}|${industry}`;
-    if (scopeSeenRef.current === key) return;
-    scopeSeenRef.current = key;
-    setView('list');
-    setBenchTipOpen(false);
-    setWsSplitBanner(null);
-    setEditingTemplate(null);
-    setStagedMains(liveMains);
-    clearMainsUndo();
-  }, [industry, countryCode, liveMains]);
+    if (scopeSeenRef.current !== key) {
+      const [prevCountry] = scopeSeenRef.current.split('|');
+      scopeSeenRef.current = key;
+      prevLiveMainsSigRef.current = liveMainsSig;
+      if (prevCountry !== countryCode) {
+        stagedByIndustryRef.current = {};
+      }
+      exitWorkspaceToList();
+      setBenchTipOpen(false);
+      setWsSplitBanner(null);
+      setEditingTemplate(null);
+      setStagedMains(stagedByIndustryRef.current[industry] ?? liveMains);
+      clearMainsUndo();
+      return;
+    }
+    if (prevLiveMainsSigRef.current !== liveMainsSig) {
+      prevLiveMainsSigRef.current = liveMainsSig;
+      setStagedMains(liveMains);
+    }
+  }, [industry, countryCode, liveMainsSig, liveMains, exitWorkspaceToList]);
 
   /** 本次进入工作区是否已手动关闭「自动带出竞品」/「按我司对标拆组」浮窗（退出工作区自动重置，下次进入仍自动弹出） */
   const benchDismissedRef = useRef(false);
@@ -1056,7 +1087,7 @@ export function PickerPanel({
       open: true,
       view,
       groupCount: stagedMains.length,
-      draftCount: count,
+      draftCount: view === 'ws' ? count : 0,
       hasPendingChanges,
     });
   }, [view, stagedMains.length, count, hasPendingChanges]);
@@ -1174,7 +1205,7 @@ export function PickerPanel({
       } else if (benchTipOpen) {
         dismissBenchTip();
       } else if (view === 'ws') {
-        setView('list');
+        exitWorkspaceToList();
       } else if (editingTemplate) {
         setStagedMains(editingTemplate.prevMains);
         setEditingTemplate(null);
@@ -1182,7 +1213,7 @@ export function PickerPanel({
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [view, benchTipOpen, splitTipOpen, editingTemplate, dismissBenchTip, dismissSplitTip]);
+  }, [view, benchTipOpen, splitTipOpen, editingTemplate, dismissBenchTip, dismissSplitTip, exitWorkspaceToList]);
 
   // activeId 同步（原 GroupSlotStrip 职责）：图位 = 已生效的产品组 / 品牌投影，失效时回落到目标组或首组
   //（合并开着时图是一张合并图、列表是产品组卡，按已生效产品组投影）
@@ -1232,7 +1263,7 @@ export function PickerPanel({
       if (desired === 'ws' && view !== 'ws') {
         openWorkspaceRef.current('new', 'tier');
       } else if (desired === 'list' && view !== 'list') {
-        setView('list');
+        exitWorkspaceToList();
       }
     };
     if (tourRequestedViewRef?.current) {
@@ -1247,7 +1278,7 @@ export function PickerPanel({
     };
     window.addEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
     return () => window.removeEventListener(PICKER_TOUR_CONTROL_EVENT, onTourControl);
-  }, [view, setView, tourRequestedViewRef]);
+  }, [view, exitWorkspaceToList, tourRequestedViewRef]);
   const openCreate = (): void => {
     openWorkspace('new', 'tier');
   };
@@ -1436,17 +1467,30 @@ export function PickerPanel({
       acceptedMatrix: false,
       matrixKeys: [],
     };
+    const disambiguateCardLabel = (candidate: MainProduct, peerCards: readonly MainProduct[]): MainProduct => {
+      if (candidate.label?.trim() || !candidate.main) return candidate;
+      const mainKey = selKey(candidate.main);
+      const sameMainPeers = peerCards.filter((c) => c.id !== candidate.id && c.main != null && selKey(c.main) === mainKey);
+      if (sameMainPeers.length === 0) return candidate;
+      const baseName = defaultGroupName(candidate);
+      const usedNames = new Set(peerCards.filter((c) => c.id !== candidate.id).map((c) => groupDisplayName(c)));
+      let suffix = sameMainPeers.length + 1;
+      while (usedNames.has(`${baseName} #${suffix}`)) suffix += 1;
+      return { ...candidate, label: `${baseName} #${suffix}` };
+    };
     const card = target === 'new' ? null : (baseMains.find((c) => c.id === target) ?? targetCard);
     if (target === 'new') {
-      const created = cardFromDraft(null, anchoredDraft, countryCode, { autoBring: false });
-      if (!created) return null;
+      const rawCreated = cardFromDraft(null, anchoredDraft, countryCode, { autoBring: false });
+      if (!rawCreated) return null;
+      const created = disambiguateCardLabel(rawCreated, baseMains);
       const nextMains = [...baseMains, created];
       return { nextMains, undoLabel: `已添加 ${groupDisplayName(created)}`, revealed: true };
     }
     if (card) {
       const updated = cardFromDraft(card, anchoredDraft, countryCode, { autoBring: false });
       if (!updated) return null;
-      const finalCard: MainProduct = card.label?.trim() ? { ...updated, label: card.label.trim() } : updated;
+      const rawFinalCard: MainProduct = card.label?.trim() ? { ...updated, label: card.label.trim() } : updated;
+      const finalCard = disambiguateCardLabel(rawFinalCard, baseMains);
       const nextMains = baseMains.map((c) => (c.id === card.id ? finalCard : c));
       return { nextMains, undoLabel: `已更新 ${groupDisplayName(finalCard)}`, revealed: false, nextTargetId: finalCard.id };
     }
@@ -1460,7 +1504,7 @@ export function PickerPanel({
     setStagedMains(res.nextMains);
     if (res.revealed) setRevealSeq((n) => n + 1);
     if (res.nextTargetId) setTargetGroupId(res.nextTargetId);
-    setView('list');
+    exitWorkspaceToList();
   };
   const finishCommitClose = onCommitClose ?? onClose;
   /** 工作区「按我司对标拆为 K 组」（2026-12-11 Eason）：将多我司草稿拆为 K 个独立组写回产品组列表暂存态，
@@ -1495,18 +1539,31 @@ export function PickerPanel({
     setStagedMains(nextMains);
     if (target === 'new') setRevealSeq((n) => n + 1);
     else if (wsSplitGroups[0]) setTargetGroupId(wsSplitGroups[0].id);
-    setView('list');
+    exitWorkspaceToList();
+  };
+  const flushStashedOtherIndustries = (): void => {
+    for (const [ind, stashed] of Object.entries(stagedByIndustryRef.current)) {
+      if (ind === industry || !stashed) continue;
+      persistIndustryMainsDraft(countryCode, ind as Industry, stashed, 'group');
+    }
+    stagedByIndustryRef.current = {};
   };
   const commitMains = (includeWorkspaceDraft: boolean): void => {
-    // M2 模板编辑中点外部收起面板：不把未保存的模板卡片泄漏到看板，恢复原选品后提交
+    flushStashedOtherIndustries();
+    // M2 模板编辑中点外部收起面板：不把未保存的模板卡片泄漏到看板，恢复原选品并同步复位 pickerMode='group'
     if (editingTemplate) {
       const restored = editingTemplate.prevMains;
       setEditingTemplate(null);
       setStagedMains(restored);
       const restoredSig = mainsSignatureOf(restored);
-      if (restoredSig !== liveMainsSig) {
+      const modeReset = (state.pickerMode ?? 'group') !== 'group';
+      if (restoredSig !== liveMainsSig || modeReset) {
         prevLiveMainsSigRef.current = restoredSig;
-        actions.setMains(restored);
+        if (modeReset) {
+          actions.set({ mains: restored, pickerMode: 'group' });
+        } else {
+          actions.setMains(restored);
+        }
       }
       return;
     }
@@ -1535,11 +1592,14 @@ export function PickerPanel({
     finishCommitClose();
   };
   const handleDiscardClose = (): void => {
+    stagedByIndustryRef.current = {};
+    setDraft(emptyDraft());
+    setTarget(null);
     if (editingTemplate) {
       setEditingTemplate(null);
       setStagedMains(liveMains);
       clearMainsUndo();
-    } else if (hasPendingChanges) {
+    } else if (hasCurrentPending) {
       setStagedMains(liveMains);
       clearMainsUndo();
     }
@@ -1739,10 +1799,17 @@ export function PickerPanel({
               const nextInd = v as Industry;
               if (nextInd === industry) return;
               if (editingTemplate) {
+                const prevDraft = editingTemplate.prevMains;
+                if (mainsSignatureOf(prevDraft) !== liveMainsSig) {
+                  stagedByIndustryRef.current[industry] = prevDraft;
+                } else {
+                  delete stagedByIndustryRef.current[industry];
+                }
                 setEditingTemplate(null);
-              } else if (hasPendingChanges) {
-                prevLiveMainsSigRef.current = stagedMainsSig;
-                actions.setMains(stagedMains);
+              } else if (hasCurrentPending) {
+                stagedByIndustryRef.current[industry] = stagedMains;
+              } else {
+                delete stagedByIndustryRef.current[industry];
               }
               actions.set({ industry: nextInd });
             }}
@@ -1787,7 +1854,7 @@ export function PickerPanel({
       <div style={{ boxSizing: 'border-box', height: G.contextH, display: 'flex', alignItems: 'center', gap: 8, padding: `0 ${G.panelPadX}px`, borderBottom: `1px solid ${color.hairline}`, minWidth: 0, position: 'relative', flexShrink: 0 }}>
         <button
           type="button"
-          onClick={() => setView('list')}
+          onClick={exitWorkspaceToList}
           className="lpl-pk-back"
           data-testid="picker-back"
           style={{

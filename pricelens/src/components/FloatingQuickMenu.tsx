@@ -22,7 +22,6 @@ import {
 } from '@ant-design/icons';
 import { canAccessAdmin, canEditConfig, useRole } from '../access/role';
 import { useAuthSession } from '../auth/session';
-import { useFilters } from '../state/FiltersContext';
 import { color, font, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../theme/tokens';
 import { buildDeckOutline, setBriefingOpen, toggleBriefingOpen, useBriefingStore } from '../briefing/store';
 import type { BriefingCaptureKind } from '../briefing/types';
@@ -98,7 +97,6 @@ export default function FloatingQuickMenu({
   const [contactKey, setContactKey] = useState<'dev' | 'data' | null>(null);
   const [pulsing, setPulsing] = useState(false);
   const { message } = App.useApp();
-  const { state } = useFilters();
   const briefing = useBriefingStore();
   const session = useAuthSession();
   const f2Mode = typeof onAddReport === 'function';
@@ -118,8 +116,7 @@ export default function FloatingQuickMenu({
   // 不是上一次渲染时读到的 localStorage（2026-12-04 审计修复 D-06）
   const role = useRole();
   const canFix = canEditConfig(role) || (canAccessAdmin(role) && session?.mode === 'server');
-  const inPlacement = state.viewMode === 'columns' && state.columns.layout === 'placement';
-  const fixEligible = canFix && !inPlacement;
+  const fixEligible = canFix;
   // 若管理员已展开菜单期间会话被降级为 viewer，保持本轮展开内的按钮挂载以便点击给出明确无权限提示；收起或初始只读时不渲染
   const [hadFixOnOpen, setHadFixOnOpen] = useState(false);
   const showFixOrb = fixEligible || (open && hadFixOnOpen);

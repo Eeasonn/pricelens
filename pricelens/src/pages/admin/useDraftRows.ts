@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AdminApiError,
   apiErrorText,
+  fetchAllRows,
   refreshPack,
   writeRows,
   type AdminTable,
@@ -14,8 +15,8 @@ import {
   type RowResult,
   type TableRow,
 } from '../../data/adminApi';
-import { setLeaveGuard } from '../../state/PageContext';
-import { setReloadDirtyCheck } from '../../data/serviceMode';
+import { registerLeaveGuard } from '../../state/PageContext';
+import { registerReloadDirtyCheck } from '../../data/serviceMode';
 
 let tmpSeq = 0;
 /** 新增行的临时键（不进表；保存时行ID 留空由服务器分配） */
@@ -104,7 +105,7 @@ export interface DraftState {
 
 export function useDraftRows(
   table: AdminTable,
-  opts: { onSaved?: () => void; rowLabelOf?: (row: TableRow) => string } = {},
+  opts: { onSaved?: () => void; onReload?: () => void | Promise<void>; rowLabelOf?: (row: TableRow) => string } = {},
 ): DraftState {
   const [core, setCore] = useState<CoreDraft>(EMPTY_CORE);
   const [results, setResults] = useState<Map<string, RowResult>>(new Map());
@@ -113,17 +114,24 @@ export function useDraftRows(
 
   const onSavedRef = useRef(opts.onSaved);
   onSavedRef.current = opts.onSaved;
+  const onReloadRef = useRef(opts.onReload);
+  onReloadRef.current = opts.onReload;
   const rowLabelOfRef = useRef(opts.rowLabelOf);
   rowLabelOfRef.current = opts.rowLabelOf;
+  const conflictStaleRef = useRef(false);
 
   const { rows, dirtyKeys, deleted } = core;
   const count = dirtyKeys.size + deleted.size;
   const countRef = useRef(count);
   countRef.current = count;
+  const hasDirty = count > 0;
 
   useEffect(() => {
-    setLeaveGuard(() => countRef.current === 0 || window.confirm(`有 ${countRef.current} 处未保存的修改，离开后将丢失。确定离开？`));
-    setReloadDirtyCheck(() => countRef.current > 0);
+    if (!hasDirty) return;
+    const unregisterLeave = registerLeaveGuard(
+      () => countRef.current === 0 || window.confirm(`有 ${countRef.current} 处未保存的修改，离开后将丢失。确定离开？`),
+    );
+    const unregisterDirty = registerReloadDirtyCheck(() => countRef.current > 0);
     const onUnload = (e: BeforeUnloadEvent): void => {
       if (countRef.current > 0) {
         e.preventDefault();
@@ -132,13 +140,14 @@ export function useDraftRows(
     };
     window.addEventListener('beforeunload', onUnload);
     return () => {
-      setLeaveGuard(null);
-      setReloadDirtyCheck(null);
+      unregisterLeave();
+      unregisterDirty();
       window.removeEventListener('beforeunload', onUnload);
     };
-  }, []);
+  }, [hasDirty]);
 
   const setBase = useCallback((next: TableRow[]) => {
+    conflictStaleRef.current = false;
     const baseMap = new Map<string, TableRow>();
     for (const r of next) baseMap.set(rowKeyOf(r), r);
     setCore({
@@ -222,7 +231,17 @@ export function useDraftRows(
     }));
     setResults(new Map());
     setError(null);
-  }, []);
+    if (conflictStaleRef.current) {
+      conflictStaleRef.current = false;
+      if (onReloadRef.current) {
+        void onReloadRef.current();
+      } else {
+        void fetchAllRows(table)
+          .then((r) => setBase(r.rows))
+          .catch(() => {});
+      }
+    }
+  }, [table, setBase]);
 
   const save = useCallback(
     async (reason: string, saveOpts?: { extraUpserts?: TableRow[] }) => {
@@ -288,11 +307,16 @@ export function useDraftRows(
             deleted: nextDeleted,
           };
         });
+        conflictStaleRef.current = false;
         setResults(new Map());
         const refreshed = await refreshPack();
         onSavedRef.current?.();
         return { ok: true, backupId: out.backupId, refreshed };
       } catch (e) {
+        const errLike = e as { status?: number; code?: string } | null;
+        if (errLike?.status === 409 || errLike?.code === 'version_conflict') {
+          conflictStaleRef.current = true;
+        }
         // 原因里的「第 N 行」：N 是本次提交的第 N 处改动（表格没有行号列），换成那一行的可读摘要（审计 C-27）
         const describeLine = (n: number): string | null => {
           const k = keysInOrder[n - 1];

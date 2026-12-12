@@ -59,8 +59,8 @@ export function findTruncatedElement(rawTarget: EventTarget | null): TruncatedHi
     rawTarget instanceof Element ? rawTarget : rawTarget instanceof Node ? rawTarget.parentElement : null;
   if (!cur) return null;
 
-  // 跳过提示自身、显式禁用标记、以及自带完整文字浮卡的摆位卡片
-  if (cur.closest('[data-testid="overflow-tooltip"], [data-no-overflow-tip="true"], [data-testid="placement-box"]')) {
+  // 跳过提示自身与显式禁用标记
+  if (cur.closest('[data-testid="overflow-tooltip"], [data-no-overflow-tip="true"]')) {
     return null;
   }
 

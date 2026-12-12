@@ -209,4 +209,29 @@ describe('分图逐面板 Y 轴上下限（第六轮待办②）', () => {
     expect(lastScaleOf('c1')!.max).not.toBe(1500);
     expect(JSON.parse(sessionStorage.getItem('LPL3.view.dashboard.yLimit') ?? '{}')).toEqual({ min: null, max: null });
   });
+
+  it('[C-P1-2] 手动大跨度 Y 轴范围解冻 intervalUsd 重算大步长；不拉齐下邻卡不垫空白格且同行 plotHeight 严格等高对齐', () => {
+    render(<SlotUiProvider><PriceTrend /></SlotUiProvider>);
+    fireEvent.click(screen.getByTestId('y-align-toggle'));
+    const before2 = lastScaleOf('c2') as unknown as { min: number; max: number; interval: number; plotHeight: number };
+
+    // 给第一张面板设很大上限 6000：第一张解冻步长（interval >= 500 而非冻结旧 50/100），第二张值域不塞空白格且 plotHeight 与同行对齐
+    (window as unknown as { __max?: string }).__max = '6000';
+    fireEvent.click(screen.getByTestId('stub-set-max'));
+    delete (window as unknown as { __max?: string }).__max;
+
+    const after1 = lastScaleOf('c1') as unknown as { min: number; max: number; interval: number; plotHeight: number };
+    const after2 = lastScaleOf('c2') as unknown as { min: number; max: number; interval: number; plotHeight: number };
+    expect(after1.max).toBe(6000);
+    expect(after1.interval).toBeGreaterThanOrEqual(500);
+    expect(after2.max).toBe(before2.max);
+    expect(after2.min).toBe(before2.min);
+    expect(after2.plotHeight).toBe(after1.plotHeight);
+
+    // 恢复自适应后不残留手动 500+ 大步长
+    fireEvent.click(screen.getByTestId('stub-reset'));
+    const reset1 = lastScaleOf('c1') as unknown as { interval: number; max: number };
+    expect(reset1.interval).toBeLessThan(500);
+    expect(reset1.max).toBe(before2.max);
+  });
 });

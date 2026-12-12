@@ -712,7 +712,7 @@ export default function PlatformCompareView(props: {
   return (
     <div className="lpl-fade-in">
       {/* ① 单产品筛选器 + ② 平台 chips（chip 即图例：点击屏蔽/恢复，✕ 移除） */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 16 }}>
+      <div data-export-hide="true" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 16 }}>
         <span style={{ fontSize: 12, color: color.mute, flexShrink: 0 }}>产品</span>
         <SelectedProductSwitch options={options} value={product} onChange={setPicked} />
         <span aria-hidden style={{ width: 1, height: 20, background: color.hairline, flexShrink: 0 }} />
@@ -923,7 +923,7 @@ export default function PlatformCompareView(props: {
       {props.buckets.length > 0 && winSeries.length > 0 && (
         // 2026-12-03 Eason「时间轴的调整在所有模式下都生效」：与主图同一条 SplitTimeTrack，
         // 左右缘对齐绘图区；语义仍是查看窗口（TRACK_LABELS.window）
-        <div style={{ margin: `0 ${GRID.right}px 6px ${gridLeft}px` }}>
+        <div data-export-hide="true" style={{ margin: `0 ${GRID.right}px 6px ${gridLeft}px` }}>
           <SplitTimeTrack
             ids={props.buckets.map((b) => b.id)}
             lo={0}
@@ -988,7 +988,7 @@ export default function PlatformCompareView(props: {
           trackAnalyticsEvent({ type: 'export', page: 'dashboard', country: cc, detail: fileName });
         };
         return (
-          <div data-testid="platform-compare-table" style={{ marginTop: 14, paddingTop: 12, borderTop: `1px solid ${color.hairline}` }}>
+          <div data-testid="platform-compare-table" data-export-hide="true" style={{ marginTop: 14, paddingTop: 12, borderTop: `1px solid ${color.hairline}` }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 13, fontWeight: 600, color: color.ink }}>平台价格明细（{curCode}）</span>
               {prodTitle && <span style={{ fontSize: 12, color: color.mute }}>{prodTitle}</span>}

@@ -42,10 +42,12 @@ import {
   platformUrlParamsOf,
   readUrlMergeView,
   readUrlOverrides,
+  readViewToggleFromUrl,
   serializeGroupConfigParam,
   subscribeLiveMergeView,
   writeUrlPatch,
 } from './urlSync';
+import { readPageViewState, subscribePageViewState, writePageViewState } from './usePageViewState';
 import { dataBucketRange, defaultTailBuckets, enumerateBuckets } from '../chart/PriceTrend/helpers';
 import { normalizeDataScope } from '../dataModel/scope';
 import { usePage } from './PageContext';
@@ -397,7 +399,10 @@ function computeDataDefaults(countryCode: string, industry: Industry): Partial<F
       if (seenMain.has(mainKey)) continue;
       seenMain.add(mainKey);
 
+      const matrixKeys = autoComparesFor({ id: '', main: mainSel, compares: [] }, countryCode, null).map(selKey);
+      const matrixSet = new Set(matrixKeys);
       const compares: ProductSelection[] = [];
+      const compareSources: Record<string, CompareSource> = {};
       const seenCmp = new Set<string>([mainKey]);
       for (const cmpSku of entry.competitor_sku_ids ?? []) {
         const cmpSel = compSelOfSku(cmpSku);
@@ -406,6 +411,9 @@ function computeDataDefaults(countryCode: string, industry: Industry): Partial<F
         if (seenCmp.has(cmpKey)) continue;
         seenCmp.add(cmpKey);
         compares.push(cmpSel);
+        if (!matrixSet.has(cmpKey)) {
+          compareSources[cmpKey] = 'manual';
+        }
       }
       if (compares.length === 0) {
         const derived = defaultAutoComparesFor(mainSel, countryCode, industry, null);
@@ -415,9 +423,20 @@ function computeDataDefaults(countryCode: string, industry: Industry): Partial<F
           if (seenCmp.has(cmpKey)) continue;
           seenCmp.add(cmpKey);
           compares.push(autoSel);
+          if (!matrixSet.has(cmpKey)) {
+            compareSources[cmpKey] = 'manual';
+          }
         }
       }
-      cards.push({ id: newCardId(), main: mainSel, compares, auto: true });
+      const excluded = matrixKeys.filter((k) => !seenCmp.has(k));
+      cards.push({
+        id: newCardId(),
+        main: mainSel,
+        compares,
+        auto: true,
+        ...(Object.keys(compareSources).length > 0 ? { compareSources } : {}),
+        ...(excluded.length > 0 ? { excluded } : {}),
+      });
     }
     if (cards.length > 0) return { mains: cards };
   }
@@ -577,6 +596,37 @@ function clearMasterMains(industry?: string): void {
   }
 }
 
+/** 选品浮窗跨产业暂存草稿点击「应用」时落盘其他产业的会话快照与跨国主选（不切换当前产业） */
+export function persistIndustryMainsDraft(
+  countryCode: string,
+  industry: Industry,
+  mains: MainProduct[],
+  pickerMode: FiltersState['pickerMode'] = 'group',
+): void {
+  const snapKey = `${LPL.filters}.mainsOf.${countryCode}.${industry}`;
+  let existingPlatform: PlatformSelection | null = null;
+  try {
+    const raw = sessionStorage.getItem(snapKey);
+    if (raw) {
+      const snap = JSON.parse(raw) as { platform?: unknown };
+      if ('platform' in snap && snap.platform != null && isPlatformSelection(snap.platform)) {
+        existingPlatform = snap.platform;
+      }
+    }
+    sessionStorage.setItem(
+      snapKey,
+      JSON.stringify({
+        mains,
+        ...(existingPlatform != null ? { platform: existingPlatform } : {}),
+        ...(pickerMode === 'free' ? { pickerMode: 'free' } : {}),
+      }),
+    );
+  } catch {
+    /* ignore */
+  }
+  writeMasterMains(industry, mains, mains.length === 0);
+}
+
 /** 口径切换（国家/产业变化）。2026-12-10 国家与产品同级筛选规则：
  *  · 同产业仅换国家（!industryChanged && !explicitMains）：
  *    优先以本产业跨国主选清单（masterMains，无则 prev.mains）映射到目标国——
@@ -670,7 +720,7 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
     }
     // 型号整体缺席 → 下方安全回落（快照 → 默认重算）；explicitAbsent 标记
     // 让回落不再对补丁里的缺席口径做同型号重映射（缺型号 = 落默认，不是猜旧选择）
-    return scopeFallbackStable(scopedNext, snapKeyOf, true);
+    return scopeFallbackStable(scopedNext, snapKeyOf, true, industryChanged);
   }
   // 2026-12-10 国家与产品同级筛选：同产业切换国家时，始终保留当前已选产品（只过滤掉目标国无数据的型号），
   // 不被历史目标国快照覆盖；0 命中时才回落目标国默认产品并提示，且保留原跨国主选以便切回原国完整恢复。
@@ -700,14 +750,15 @@ function switchScopeStable(prev: FiltersState, next: FiltersState, explicitMains
       return fallback;
     }
   }
-  return scopeFallbackStable(scopedNext, snapKeyOf, false);
+  return scopeFallbackStable(scopedNext, snapKeyOf, false, industryChanged);
 }
 
-/** 快照 → 同型号映射 → 默认重算的公共回落（R4-m1 优先级 1-3）。 */
+/** 快照 → 跨产业 masterMains → 同型号映射 → 默认重算的公共回落（R4-m1 优先级 1-3）。 */
 function scopeFallbackStable(
   next: FiltersState,
   snapKeyOf: (cc: string, industry: string) => string,
   explicitAbsent: boolean,
+  industryChanged = false,
 ): FiltersState {
   const applied = applyScopeDefaultsStable(next, true);
   try {
@@ -742,7 +793,21 @@ function scopeFallbackStable(
       }
     }
   } catch {
-    /* 坏 JSON / 类型不符：走同型号映射 / 默认重算 */
+    /* 坏 JSON / 类型不符：走 masterMains / 同型号映射 / 默认重算 */
+  }
+  if (industryChanged && !explicitAbsent) {
+    const master = readMasterMains(applied.industry);
+    if (master) {
+      if (master.emptied) {
+        return applyScopeDefaultsStable({ ...next, mains: [], mainsEmptiedByData: false }, false);
+      }
+      if (master.mains.length > 0) {
+        const remappedMaster = remapMainsForScope(master.mains, applied.countryCode, applied.industry, applied.platform);
+        if (remappedMaster && remappedMaster.length > 0) {
+          return applyScopeDefaultsStable({ ...next, mains: remappedMaster, mainsEmptiedByData: false }, false);
+        }
+      }
+    }
   }
   // R4-m1 (2)：无合法快照时，旧选择同型号映射目标国首个合法配置
   // （RU Mate X6 12+512 → ID 16+512）。显式缺型号的回落不走这条路
@@ -1016,7 +1081,7 @@ function applyUrlOverrides(base: FiltersState, hasPersisted = true): FiltersStat
       (urlRest.countryCode ?? base.countryCode) === base.countryCode &&
       (urlRest.industry ?? base.industry) === base.industry;
     const persistedQueues = new Map<string, MainProduct[]>();
-    if (sameScopeAsBase) {
+    if (hasPersisted && sameScopeAsBase) {
       for (const c of base.mains) {
         if (!c.main) continue;
         const k = selKey(c.main);
@@ -1175,7 +1240,17 @@ function bucketSpanOf(g: Granularity, rs: string, re: string): number {
 
 export function FiltersProvider({ children }: { children: ReactNode }) {
   const { page } = usePage();
-  const [state, setState] = useState<FiltersState>(loadInitialState);
+  const [state, setState] = useState<FiltersState>(() => {
+    if (page === 'dashboard') {
+      const cfUrl = readViewToggleFromUrl('cf');
+      if (cfUrl !== null) writePageViewState('dashboard.carryGap', cfUrl);
+      const tsUrl = readViewToggleFromUrl('ts');
+      if (tsUrl !== null) writePageViewState('dashboard.synced', tsUrl);
+      const ysUrl = readViewToggleFromUrl('ys');
+      if (ysUrl !== null) writePageViewState('dashboard.yAlign', ysUrl);
+    }
+    return loadInitialState();
+  });
   const [mergeViewUrl, setMergeViewUrl] = useState<boolean>(() => readUrlMergeView() === true || getLiveMergeView());
   useEffect(() => subscribeLiveMergeView(() => setMergeViewUrl(getLiveMergeView())), []);
 
@@ -1255,6 +1330,10 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       hf: state.viewMode === 'columns' && state.columns.layout === 'placement' && state.columns.historyFallback ? '1' : null,
       // 2026-12-12 摆位图精确位置（A4-2）：分列摆位且选精确位置才写 plm=exact（默认列表排布不写键）
       plm: state.viewMode === 'columns' && state.columns.layout === 'placement' && state.columns.placementMode === 'exact' ? 'exact' : null,
+      // 非默认看板视图开关（默认 true 一律不写键，保持干净 URL）
+      cf: readPageViewState<boolean>('dashboard.carryGap', () => readViewToggleFromUrl('cf') ?? true) ? null : '0',
+      ts: readPageViewState<boolean>('dashboard.synced', () => readViewToggleFromUrl('ts') ?? true) ? null : '0',
+      ys: readPageViewState<boolean>('dashboard.yAlign', () => readViewToggleFromUrl('ys') ?? true) ? null : '0',
     });
   }, [
     page,
@@ -1274,6 +1353,31 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
     state.columns,
     mergeViewUrl,
   ]);
+
+  // 订阅看板视图开关（缺周沿用 / 时间同步 / Y 轴同步）：仅在非默认（false）时写 cf=0 / ts=0 / ys=0
+  useEffect(() => {
+    if (page !== 'dashboard') return;
+    const syncViewToggles = () => {
+      if (typeof window === 'undefined') return;
+      if (new URLSearchParams(window.location.search).get('p') === 'config') return;
+      const carryGap = readPageViewState<boolean>('dashboard.carryGap', () => readViewToggleFromUrl('cf') ?? true);
+      const synced = readPageViewState<boolean>('dashboard.synced', () => readViewToggleFromUrl('ts') ?? true);
+      const yAlign = readPageViewState<boolean>('dashboard.yAlign', () => readViewToggleFromUrl('ys') ?? true);
+      writeUrlPatch({
+        cf: carryGap ? null : '0',
+        ts: synced ? null : '0',
+        ys: yAlign ? null : '0',
+      });
+    };
+    const unsubCarry = subscribePageViewState('dashboard.carryGap', syncViewToggles);
+    const unsubSynced = subscribePageViewState('dashboard.synced', syncViewToggles);
+    const unsubYAlign = subscribePageViewState('dashboard.yAlign', syncViewToggles);
+    return () => {
+      unsubCarry();
+      unsubSynced();
+      unsubYAlign();
+    };
+  }, [page]);
 
   // §13：对标配置保存（CONFIG_CHANGED_EVENT；2026-12-01 起浏览器里不再有人工对标层，入口 = 数据管理台
   // 「竞品对标」保存后重取数据包）。
@@ -1474,26 +1578,32 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
 
       /** 单卡「自动匹配竞品」开关：开 = 按矩阵重算并保持驱动；关 = 保留转手动 */
       autoMatchCard: (cardId) =>
-        setState((s) => sanitizeBaseline({
-          ...s,
-          mains: s.mains.map((c) => (c.id === cardId ? toggleCardAuto(c) : c)),
-        })),
+        setState((s) => {
+          const mains = s.mains.map((c) => (c.id === cardId ? toggleCardAuto(c) : c));
+          writeMasterMains(s.industry, mains, mains.length === 0);
+          return sanitizeBaseline({ ...s, mains });
+        }),
 
       /** 全局「全部自动匹配」开关：全部华为主品卡都在开 → 全部关；否则全部开 */
       autoMatchAll: () =>
-        setState((s) => sanitizeBaseline({ ...s, mains: toggleAllAuto(s.mains) })),
+        setState((s) => {
+          const mains = toggleAllAuto(s.mains);
+          writeMasterMains(s.industry, mains, mains.length === 0);
+          return sanitizeBaseline({ ...s, mains });
+        }),
 
       /** 单个产品的取价口径（第一百六十轮）：selKey 命中的主品/对比条目全部改写
        *  （同组多处出现保持一致）；platform = null 恢复自动（日常价最低渠道） */
       setSelectionPlatform: (selKeyStr, platform) =>
-        setState((s) => ({
-          ...s,
-          mains: s.mains.map((c) => ({
+        setState((s) => {
+          const mains = s.mains.map((c) => ({
             ...c,
             main: c.main && selKey(c.main) === selKeyStr ? { ...c.main, platform } : c.main,
             compares: c.compares.map((sel) => (selKey(sel) === selKeyStr ? { ...sel, platform } : sel)),
-          })),
-        })),
+          }));
+          writeMasterMains(s.industry, mains, mains.length === 0);
+          return { ...s, mains };
+        }),
 
       /**
        * §5.4/§5.6 切换粒度：保持可见时间跨度只换桶。

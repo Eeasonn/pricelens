@@ -117,7 +117,8 @@ describe('SalesDetailPage 组件回归', () => {
     expect(qtyBadge.querySelector('.tnum')).not.toBeNull();
 
     expect(screen.getByText(cc1Name)).toBeTruthy();
-    expect(screen.getByText('S0000001')).toBeTruthy();
+    expect(screen.queryByText('S0000001')).toBeNull();
+    expect(document.querySelector('tr[data-row-key="S0000001"]')).not.toBeNull();
     expect(screen.getByTestId('quick-io-销量表')).toBeTruthy();
   });
 

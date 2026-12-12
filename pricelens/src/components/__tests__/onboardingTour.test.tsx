@@ -201,5 +201,46 @@ describe('首次登录交互式使用引导与页头「使用引导」按钮', (
       vi.advanceTimersByTime(ONBOARDING_AUTO_DELAY_MS + 200);
     });
     expect(screen.queryByTestId('onboarding-tour')).toBeNull();
+
+    // 用户此时手动点右上角「使用引导」：先自动收起已开的选品浮窗，确保第 1 步点击产品入口不会反向关掉浮窗
+    fireEvent.click(screen.getByTestId('header-onboarding-btn'));
+    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('1 / 4');
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(screen.queryByTestId('product-picker-dropdown')).toBeNull();
+    fireEvent.click(screen.getByTestId('product-picker-entry'));
+    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('2 / 4');
+    expect(screen.getByTestId('product-picker-dropdown')).toBeTruthy();
+  });
+
+  it('第 2 步对应关系文案随当前视图（合并单图 / 品牌分列 / 价格摆位）动态适配，且多平台子视图下第 4 步有兜底锚点', async () => {
+    vi.useFakeTimers();
+    window.history.replaceState(null, '', '/?p=dashboard&view=columns&lay=placement');
+    startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true });
+    render(<App /> as ReactElement);
+
+    fireEvent.click(screen.getByTestId('header-onboarding-btn'));
+    fireEvent.click(screen.getByTestId('onboarding-next'));
+    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('2 / 4');
+    expect(screen.getByTestId('onboarding-live-correspondence').textContent).toContain('底下按品牌生成价格摆位图');
+    fireEvent.click(screen.getByTestId('onboarding-close'));
+
+    cleanup();
+    sessionStorage.clear();
+    window.history.replaceState(null, '', '/?p=dashboard&sub=platforms&view=merged');
+    startAuthSession(Date.now(), { user: '访客', role: 'viewer', mode: 'static', guest: true });
+    render(<App /> as ReactElement);
+
+    fireEvent.click(screen.getByTestId('header-onboarding-btn'));
+    fireEvent.click(screen.getByTestId('onboarding-next'));
+    expect(screen.getByTestId('onboarding-live-correspondence').textContent).toContain('底下 1 张合并走势图');
+
+    // 推进到第 4 步（多平台对比子视图下兜底命中 [data-lpl-trend]）
+    fireEvent.click(screen.getByTestId('onboarding-next'));
+    fireEvent.click(screen.getByTestId('onboarding-next'));
+    expect(screen.getByTestId('onboarding-step-count').textContent?.trim()).toBe('4 / 4');
+    expect(document.querySelector('[data-lpl-trend]')).not.toBeNull();
+    expect(screen.getByTestId('onboarding-desc').textContent).toContain('多平台对比');
   });
 });

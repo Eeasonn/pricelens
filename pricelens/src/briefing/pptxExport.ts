@@ -8,17 +8,21 @@
 //   - 价格明细表页：左上 24pt 粗体标题 + 原生可编辑 PowerPoint 表格（<a:tbl>）+ 右下角 12pt 数据来源注记。
 // · 纯浏览器端生成，离线 Windows 单机包 / 8322 服务 / 静态 GitHub Pages 均可零依赖秒出。
 // ============================================================
-import { strToU8, zipSync } from 'fflate';
+import { strToU8, zipSync, type Zippable } from 'fflate';
 import { buildDeckOutline } from './store';
 import type { BriefingSlide, DeckRenderSlide } from './types';
 
 export const SLIDE_W_EMU = 12192000;
 export const SLIDE_H_EMU = 6858000;
 
-/** XML 文本安全转义（剔除 XML 1.0 非法控制字符，防 PowerPoint 修复提示） */
-function escXml(s: string): string {
+const XML_ILLEGAL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+const XML_LONE_SURROGATES = /([\uD800-\uDBFF][\uDC00-\uDFFF])|[\uD800-\uDBFF]|[\uDC00-\uDFFF]/g;
+
+/** XML 文本安全转义（剔除 XML 1.0 非法控制字符、U+FFFE/FFFF 与孤立 UTF-16 代理项，防 PowerPoint 修复提示） */
+export function escXml(s: string): string {
   return String(s ?? '')
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
+    .replace(XML_ILLEGAL_CHARS, '')
+    .replace(XML_LONE_SURROGATES, (_m, pair: string | undefined) => pair ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -43,7 +47,7 @@ function decodePngDataUrl(dataUrl: string | undefined): Uint8Array | null {
   }
 }
 
-/** 构造纯文本框形状（Microsoft YaHei 中英文统一字体） */
+/** 构造纯文本框形状（Microsoft YaHei 中英文统一字体；支持 normAutofit 自动缩字防长标题压挡图表） */
 function textBoxXml(opts: {
   id: number;
   name: string;
@@ -51,6 +55,7 @@ function textBoxXml(opts: {
   y: number;
   cx: number;
   cy: number;
+  autoFit?: 'shrink' | 'grow' | 'none';
   paragraphs: {
     text: string;
     sizePt: number;
@@ -71,7 +76,15 @@ function textBoxXml(opts: {
     })
     .join('');
 
-  return `<p:sp><p:nvSpPr><p:cNvPr id="${opts.id}" name="${escXml(opts.name)}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${Math.round(opts.x)}" y="${Math.round(opts.y)}"/><a:ext cx="${Math.round(opts.cx)}" cy="${Math.round(opts.cy)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="45720" tIns="22860" rIns="45720" bIns="22860"><a:spAutoFit/></a:bodyPr><a:lstStyle/>${ps}</p:txBody></p:sp>`;
+  const fitMode = opts.autoFit ?? 'grow';
+  const fitXml =
+    fitMode === 'shrink'
+      ? '<a:normAutofit fontScale="75000" lnSpcReduction="10000"/>'
+      : fitMode === 'none'
+        ? '<a:noAutofit/>'
+        : '<a:spAutoFit/>';
+
+  return `<p:sp><p:nvSpPr><p:cNvPr id="${opts.id}" name="${escXml(opts.name)}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${Math.round(opts.x)}" y="${Math.round(opts.y)}"/><a:ext cx="${Math.round(opts.cx)}" cy="${Math.round(opts.cy)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="45720" tIns="22860" rIns="45720" bIns="22860">${fitXml}</a:bodyPr><a:lstStyle/>${ps}</p:txBody></p:sp>`;
 }
 
 /** 构造保纵横比居中的图片形状（<p:pic>） */
@@ -86,6 +99,8 @@ function pictureXml(opts: {
 }): string {
   return `<p:pic><p:nvPicPr><p:cNvPr id="${opts.id}" name="${escXml(opts.name)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${opts.rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${Math.round(opts.x)}" y="${Math.round(opts.y)}"/><a:ext cx="${Math.round(opts.cx)}" cy="${Math.round(opts.cy)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
 }
+
+const WEEK_HEADER_SPLIT_RE = /^(W\d{1,2}|\d{4}W\d{1,2})\s+(\([^)]+\)|（[^）]+）)$/i;
 
 /** 构造原生可编辑 PowerPoint 表格（<p:graphicFrame><a:tbl>） */
 function tableFrameXml(opts: {
@@ -115,8 +130,9 @@ function tableFrameXml(opts: {
   });
 
   const gridXml = colWidths.map((w) => `<a:gridCol w="${w}"/>`).join('');
-  const totalRows = 1 + opts.rows.length;
-  const rowH = Math.min(390000, Math.max(250000, Math.floor(opts.cy / Math.max(4, totalRows))));
+  const headH = 440000;
+  const bodyAvailCy = Math.max(250000, opts.cy - headH);
+  const rowH = Math.min(390000, Math.max(250000, Math.floor(bodyAvailCy / Math.max(4, opts.rows.length))));
 
   const makeCell = (text: string, isHeader: boolean, isAlt: boolean, align: 'l' | 'r' | 'ctr'): string => {
     const fillHex = isHeader ? 'F4F4F5' : isAlt ? 'FAFAFB' : 'FFFFFF';
@@ -124,11 +140,16 @@ function tableFrameXml(opts: {
     const borderHex = isHeader ? 'D4D4D8' : 'E4E4E7';
     const sz = isHeader ? 950 : 900;
     const boldAttr = isHeader ? ' b="1"' : '';
-    return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="${align}"/><a:r><a:rPr lang="zh-CN" altLang="en-US" sz="${sz}"${boldAttr} dirty="0"><a:solidFill><a:srgbClr val="${textHex}"/></a:solidFill><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>${escXml(text)}</a:t></a:r><a:endParaRPr lang="zh-CN" sz="${sz}"/></a:p></a:txBody><a:tcPr marL="54000" marR="54000" marT="30000" marB="30000" anchor="ctr"><a:lnL w="6350"><a:solidFill><a:srgbClr val="${borderHex}"/></a:solidFill></a:lnL><a:lnR w="6350"><a:solidFill><a:srgbClr val="${borderHex}"/></a:solidFill></a:lnR><a:lnT w="6350"><a:solidFill><a:srgbClr val="${borderHex}"/></a:solidFill></a:lnT><a:lnB w="6350"><a:solidFill><a:srgbClr val="${borderHex}"/></a:solidFill></a:lnB><a:solidFill><a:srgbClr val="${fillHex}"/></a:solidFill></a:tcPr></a:tc>`;
+    const rPr = `<a:rPr lang="zh-CN" altLang="en-US" sz="${sz}"${boldAttr} dirty="0"><a:solidFill><a:srgbClr val="${textHex}"/></a:solidFill><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr>`;
+    const weekSplit = isHeader ? WEEK_HEADER_SPLIT_RE.exec(text.trim()) : null;
+    const runsXml = weekSplit
+      ? `<a:r>${rPr}<a:t>${escXml(weekSplit[1])}</a:t></a:r><a:br/><a:r>${rPr}<a:t>${escXml(weekSplit[2])}</a:t></a:r>`
+      : `<a:r>${rPr}<a:t>${escXml(text)}</a:t></a:r>`;
+    return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="${align}"/>${runsXml}<a:endParaRPr lang="zh-CN" sz="${sz}"/></a:p></a:txBody><a:tcPr marL="36000" marR="36000" marT="30000" marB="30000" anchor="ctr"><a:lnL w="6350"><a:solidFill><a:srgbClr val="${borderHex}"/></a:solidFill></a:lnL><a:lnR w="6350"><a:solidFill><a:srgbClr val="${borderHex}"/></a:solidFill></a:lnR><a:lnT w="6350"><a:solidFill><a:srgbClr val="${borderHex}"/></a:solidFill></a:lnT><a:lnB w="6350"><a:solidFill><a:srgbClr val="${borderHex}"/></a:solidFill></a:lnB><a:solidFill><a:srgbClr val="${fillHex}"/></a:solidFill></a:tcPr></a:tc>`;
   };
 
   const headCells = opts.headers.map((h, ci) => makeCell(h, true, false, ci >= 3 ? 'r' : 'l')).join('');
-  const headRow = `<a:tr h="${Math.round(rowH * 1.05)}">${headCells}</a:tr>`;
+  const headRow = `<a:tr h="${headH}">${headCells}</a:tr>`;
 
   const bodyRows = opts.rows
     .map((r, ri) => {
@@ -244,7 +265,10 @@ export function buildW49PptxBytes(
   autoCountryCover: boolean,
 ): { bytes: Uint8Array; filename: string; outline: DeckRenderSlide[] } {
   const outline = buildDeckOutline(slides, autoCountryCover);
-  const files: Record<string, Uint8Array> = {};
+  if (outline.length === 0) {
+    throw new Error('EMPTY_DECK');
+  }
+  const files: Zippable = {};
   const slideOverrides: string[] = [];
   const presRels: string[] = [
     `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>`,
@@ -299,6 +323,7 @@ export function buildW49PptxBytes(
         y: 200000,
         cx: 8150000,
         cy: 480000,
+        autoFit: 'shrink',
         paragraphs: [
           { text: item.slide.title, sizePt: 24, bold: true, colorHex: '0D0D12' },
         ],
@@ -321,7 +346,7 @@ export function buildW49PptxBytes(
       if (pngBytes) {
         mediaSeq += 1;
         const mediaName = `image${mediaSeq}.png`;
-        files[`ppt/media/${mediaName}`] = pngBytes;
+        files[`ppt/media/${mediaName}`] = [pngBytes, { level: 0 }];
         rels.push(
           `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${mediaName}"/>`,
         );
@@ -357,16 +382,24 @@ export function buildW49PptxBytes(
         y: 6400000,
         cx: 6709682,
         cy: 340000,
+        autoFit: 'shrink',
         paragraphs: [
           { text: chartFootnote, sizePt: 12, colorHex: '52525B', align: 'r' },
         ],
       });
     } else {
-      // 原生可编辑明细表页（<a:tbl>）
-      const periodText = item.slide.periodLabel || item.slide.weekLabel;
-      const tableFootnote = periodText && !item.slide.footnote.includes(periodText)
-        ? `${item.slide.footnote} · ${periodText}`
-        : item.slide.footnote;
+      // 原生可编辑明细表页（<a:tbl>）：优先采用表格实际截断后的 slicedBuckets 时间区间
+      const periodText = item.slide.table?.periodLabel || item.slide.periodLabel || item.slide.weekLabel;
+      const baseFootnote =
+        item.slide.periodLabel
+        && periodText
+        && item.slide.periodLabel !== periodText
+        && item.slide.footnote.includes(item.slide.periodLabel)
+          ? item.slide.footnote.replace(item.slide.periodLabel, periodText)
+          : item.slide.footnote;
+      const tableFootnote = periodText && !baseFootnote.includes(periodText)
+        ? `${baseFootnote} · ${periodText}`
+        : baseFootnote;
       const suffix = item.totalChunks > 1
         ? `（价格明细 ${item.chunkIndex + 1}/${item.totalChunks}）`
         : item.slide.captureKind === 'chart_table'
@@ -379,6 +412,7 @@ export function buildW49PptxBytes(
         y: 200000,
         cx: 8150000,
         cy: 480000,
+        autoFit: 'shrink',
         paragraphs: [
           { text: `${item.slide.title}${suffix}`, sizePt: 24, bold: true, colorHex: '0D0D12' },
         ],
@@ -413,6 +447,7 @@ export function buildW49PptxBytes(
         y: 6400000,
         cx: 6709682,
         cy: 340000,
+        autoFit: 'shrink',
         paragraphs: [
           { text: tableFootnote, sizePt: 12, colorHex: '52525B', align: 'r' },
         ],
@@ -455,7 +490,7 @@ export function buildW49PptxBytes(
     + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
     + `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>`
     + `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>`
-    + `<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>`
+    + `<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/package/2006/relationships/extended-properties" Target="docProps/app.xml"/>`
     + `</Relationships>`,
   );
 

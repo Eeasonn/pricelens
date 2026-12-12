@@ -369,13 +369,14 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     props.changeThreshold != null ||
     // 销毛率 1.0 默认关——收进 ⋯ 后「开」才是离开默认值
     (showMargin && props.marginOn === true);
+  const limitInputsOn = Boolean(props.compactLeft && props.onYLimit != null && props.yRangeScale != null);
   const hasLimitActive =
     props.hasAnyYLimit === true ||
     (props.yRangeScale != null && props.yLimit != null && (props.yLimit.min != null || props.yLimit.max != null));
   // 折线样式 2026-11-28 起在主屏自显状态，不计入齿轮「已修改」
   const gearDirty =
     (props.compactLeft === true && props.onlyMainActive === true) ||
-    (props.compactLeft === true && hasLimitActive) ||
+    (limitInputsOn && hasLimitActive) ||
     (showScaleCtl && props.sliderScale != null && Math.abs(props.sliderScale - 1) > 0.001) ||
     (showYTicksCtl && props.showYTicks === false) ||
     // 第196轮整改2：档位「已修改」= 偏离本页默认值（价格页默认关 → 开 = 蓝点；
@@ -412,7 +413,6 @@ export default function ChartToolbar(props: ChartToolbarProps) {
           {(() => {
             const compareOn = props.compactLeft && props.priceTypesAfter != null;
             const hasPanelPicker = Boolean(props.compactLeft && props.panelOptions && props.panelOptions.length > 1 && props.onSelectPanel);
-            const limitInputsOn = Boolean(props.compactLeft && props.onYLimit != null && props.yRangeScale != null);
             const limitOn = Boolean(props.compactLeft && props.onYLimit != null && (props.yRangeScale != null || hasPanelPicker));
             const scaleOn = showScaleCtl;
             const ticksOn = showYTicksCtl;
@@ -549,7 +549,7 @@ export default function ChartToolbar(props: ChartToolbarProps) {
     (showCarry && props.carryGapAvailable !== false && props.carryGapOn === false ? 1 : 0) +
     (props.onPlacementHistoryOn != null && props.placementHistoryOn === true ? 1 : 0) +
     (props.compactLeft === true && props.onlyMainActive === true ? 1 : 0) +
-    (props.compactLeft === true && hasLimitActive ? 1 : 0) +
+    (limitInputsOn && hasLimitActive ? 1 : 0) +
     (showScaleCtl && props.sliderScale != null && Math.abs(props.sliderScale - 1) > 0.001 ? 1 : 0) +
     (showYTicksCtl && props.showYTicks === false ? 1 : 0) +
     (showTiersCtl && props.currency === 'usd' && (props.showTiers ?? true) !== (props.tiersDefault ?? true) ? 1 : 0);
@@ -557,7 +557,6 @@ export default function ChartToolbar(props: ChartToolbarProps) {
   if (isUnified) {
     const compareOn = Boolean(props.compactLeft && props.priceTypesAfter != null);
     const hasPanelPicker = Boolean(props.compactLeft && props.panelOptions && props.panelOptions.length > 1 && props.onSelectPanel);
-    const limitInputsOn = Boolean(props.compactLeft && props.onYLimit != null && props.yRangeScale != null);
     const limitOn = Boolean(props.compactLeft && props.onYLimit != null && (props.yRangeScale != null || hasPanelPicker));
     const divider = <div style={{ borderTop: `1px solid ${color.hairline}`, margin: '10px 0' }} />;
     const sectionHead = (leftText: string, rightText?: string) => (
@@ -665,9 +664,9 @@ export default function ChartToolbar(props: ChartToolbarProps) {
                           onChange={(e) => props.onPlacementHistoryOn!(e.target.checked)}
                         >
                           <span style={ITEM_TEXT}>补全历史价</span>
-                          {props.placementHistoryOn && (props.placementHistoryCount ?? 0) > 0 && (
+                          {(props.placementHistoryCount ?? 0) > 0 && (
                             <span className="tnum" style={{ ...ITEM_NOTE, marginLeft: 4 }}>
-                              · {props.placementHistoryCount} 款
+                              {props.placementHistoryOn ? `· ${props.placementHistoryCount} 款` : `· 可补 ${props.placementHistoryCount} 款`}
                             </span>
                           )}
                         </Checkbox>

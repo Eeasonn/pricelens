@@ -6,9 +6,12 @@ import {
   decodeGroupConfigParam,
   readUrlMergeView,
   readUrlOverrides,
+  readViewToggleFromUrl,
   serializeGroupConfigParam,
 } from '../urlSync';
-import { dimProduct } from '../../data';
+import { applyDataPack, dimChannel, dimDefaultPresentation, dimProduct, dimRegion, dimTime, factPriceWeekly } from '../../data';
+import { defaultAutoComparesFor } from '../benchmark';
+import { autoComparesFor, selKey, tidyMains } from '../mainSelection';
 import { LPL } from '../lplKeys';
 import { PageProvider } from '../PageContext';
 import { defaultFilters, FiltersProvider, useFilters } from '../FiltersContext';
@@ -266,5 +269,263 @@ describe('2026-12-12 全量整改回归：状态同步 / URL / 组名持久化 /
       </PageProvider>,
     );
     expect(screen.getByTestId('pm-probe').textContent).toBe('group|true');
+  });
+
+  it('[P-P1-1] computeDataDefaults 与 F5 重载幂等：保持前二顺位默认竞品与干净 URL，不凭空长出第 3 矩阵竞品，也不抹掉非矩阵展示竞品', () => {
+    // 找一个在某国有 >=3 款对标矩阵竞品、但 defaultAutoComparesFor 只取前 2 款的我司产品
+    let candidate: { cc: string; sel: ProductSelection; fullLen: number; defLen: number } | null = null;
+    for (const p of dimProduct) {
+      if (!p.is_own || p.industry !== 'phone') continue;
+      for (const cc of p.countries) {
+        const sel: ProductSelection = { modelId: p.model_id, romram: p.romram, skuIds: [p.sku_id] };
+        const full = autoComparesFor({ id: 't', main: sel, compares: [], auto: true }, cc, null);
+        const def = defaultAutoComparesFor(sel, cc, 'phone', null);
+        if (full.length >= 3 && def.length === 2) {
+          candidate = { cc, sel, fullLen: full.length, defLen: def.length };
+          break;
+        }
+      }
+      if (candidate) break;
+    }
+
+    const savedPres = dimDefaultPresentation.map((r) => ({ ...r, competitor_sku_ids: [...(r.competitor_sku_ids ?? [])] }));
+    try {
+      if (candidate) {
+        dimDefaultPresentation.splice(0, dimDefaultPresentation.length, {
+          country_code: candidate.cc,
+          industry: 'phone',
+          own_model_id: candidate.sel.modelId,
+          own_romram: candidate.sel.romram,
+          own_sku_ids: [...candidate.sel.skuIds],
+          competitor_sku_ids: [],
+          sort: 1,
+        });
+        window.history.replaceState(null, '', `/?c=${candidate.cc}&i=phone`);
+
+        let firstCompKeys: string[] = [];
+        function Probe1() {
+          const { state } = useFilters();
+          firstCompKeys = state.mains[0]?.compares.map(selKey) ?? [];
+          return null;
+        }
+        const r1 = render(
+          <PageProvider>
+            <FiltersProvider>
+              <Probe1 />
+            </FiltersProvider>
+          </PageProvider>,
+        );
+        expect(firstCompKeys).toHaveLength(2);
+        // 默认未改动视图保持干净 URL，不污染 gcfg=
+        expect(new URLSearchParams(window.location.search).get('gcfg')).toBeNull();
+        r1.unmount();
+
+        // 模拟 F5 刷新（携带已落盘 localStorage 与当前地址栏）：竞品列表仍为 2 款，不冒出第 3 款
+        let reloadCompKeys: string[] = [];
+        function Probe2() {
+          const { state } = useFilters();
+          reloadCompKeys = state.mains[0]?.compares.map(selKey) ?? [];
+          return null;
+        }
+        const r2 = render(
+          <PageProvider>
+            <FiltersProvider>
+              <Probe2 />
+            </FiltersProvider>
+          </PageProvider>,
+        );
+        expect(reloadCompKeys).toEqual(firstCompKeys);
+        r2.unmount();
+      }
+
+      // 显式配置的非矩阵竞品 SKU 在 F5 重载后同样不被 withAutoOn 抹除
+      const own = firstPhoneSel(true, 0);
+      const matrixSet = new Set(autoComparesFor({ id: 'm', main: own, compares: [], auto: true }, 'RU', null).map(selKey));
+      const nonMatrixRow = dimProduct.find(
+        (p) =>
+          !p.is_own
+          && p.industry === 'phone'
+          && p.countries.includes('RU')
+          && !matrixSet.has(`${p.model_id}|${p.romram.replace(/\s+/g, '')}`)
+          && factPriceWeekly.some((f) => f.country_code === 'RU' && f.sku_id === p.sku_id && f.price_local != null),
+      );
+      if (nonMatrixRow) {
+        localStorage.clear();
+        sessionStorage.clear();
+        dimDefaultPresentation.splice(0, dimDefaultPresentation.length, {
+          country_code: 'RU',
+          industry: 'phone',
+          own_model_id: own.modelId,
+          own_romram: own.romram,
+          own_sku_ids: [...own.skuIds],
+          competitor_sku_ids: [nonMatrixRow.sku_id],
+          sort: 1,
+        });
+        window.history.replaceState(null, '', '/?c=RU&i=phone');
+        let initialKeys: string[] = [];
+        function ProbeA() {
+          initialKeys = useFilters().state.mains[0]?.compares.map(selKey) ?? [];
+          return null;
+        }
+        const m1 = render(
+          <PageProvider>
+            <FiltersProvider>
+              <ProbeA />
+            </FiltersProvider>
+          </PageProvider>,
+        );
+        const targetKey = `${nonMatrixRow.model_id}|${nonMatrixRow.romram.replace(/\s+/g, '')}`;
+        expect(initialKeys).toContain(targetKey);
+        m1.unmount();
+
+        let reloadedKeys: string[] = [];
+        function ProbeB() {
+          reloadedKeys = useFilters().state.mains[0]?.compares.map(selKey) ?? [];
+          return null;
+        }
+        const m2 = render(
+          <PageProvider>
+            <FiltersProvider>
+              <ProbeB />
+            </FiltersProvider>
+          </PageProvider>,
+        );
+        expect(reloadedKeys).toContain(targetKey);
+        m2.unmount();
+      }
+    } finally {
+      dimDefaultPresentation.splice(0, dimDefaultPresentation.length, ...savedPres);
+      void applyDataPack;
+      void dimChannel;
+      void dimRegion;
+      void dimTime;
+    }
+  });
+
+  it('[P-P1-2] decodeGroupConfigParam 对 gcfg 中无自定义组名的同主品多卡自动补 #2/#3 防塌缩，且不改变裸 tidyMains 单测契约', () => {
+    const own = firstPhoneSel(true, 0);
+    const cmpA = firstPhoneSel(false, 0);
+    const cmpB = firstPhoneSel(false, 1);
+    // 裸 tidyMains 契约保持不变：无 label 同主品卡合并
+    const collapsed = tidyMains([
+      { id: 'a', main: own, compares: [cmpA], auto: false },
+      { id: 'b', main: own, compares: [cmpB], auto: false },
+    ]);
+    expect(collapsed).toHaveLength(1);
+
+    // gcfg 显式编码 2 张无 label 同主品卡时自动赋予 #2 组名保留双卡
+    const mainTok = `${own.modelId}__${own.romram.replace(/\s+/g, '')}`;
+    const tokA = `m.${cmpA.modelId}__${cmpA.romram.replace(/\s+/g, '')}`;
+    const tokB = `m.${cmpB.modelId}__${cmpB.romram.replace(/\s+/g, '')}`;
+    const rawGcfg = `0:${mainTok}:${tokA};0:${mainTok}:${tokB}`;
+    const decoded = decodeGroupConfigParam(rawGcfg, 'RU');
+    expect(decoded).toHaveLength(2);
+    expect(decoded![0].label).toBeUndefined();
+    expect(decoded![1].label).toMatch(/#2$/);
+  });
+
+  it('[P-P1-3] 跨国切产业时无目标(国家,产业)快照优先读取 masterMains，且 autoMatchCard 同步写入 masterMains', () => {
+    let actionsRef: ReturnType<typeof useFilters>['actions'] | null = null;
+    let stateRef: ReturnType<typeof useFilters>['state'] | null = null;
+    function Probe() {
+      const ctx = useFilters();
+      stateRef = ctx.state;
+      actionsRef = ctx.actions;
+      return null;
+    }
+    render(
+      <PageProvider>
+        <FiltersProvider>
+          <Probe />
+        </FiltersProvider>
+      </PageProvider>,
+    );
+
+    // 在 RU 切到 tablet 并显式清空选品（写入 masterMains.tablet = emptied）
+    act(() => actionsRef!.set({ industry: 'tablet' }));
+    expect(stateRef!.industry).toBe('tablet');
+    act(() => actionsRef!.setMains([]));
+    expect(stateRef!.mains).toEqual([]);
+
+    // 切回 phone → 换国家到 SA → 在 SA 首次切入 tablet（无 SA.tablet 快照，应继承 masterMains.tablet 的显式空态）
+    act(() => actionsRef!.set({ industry: 'phone' }));
+    act(() => actionsRef!.set({ countryCode: 'SA' }));
+    expect(stateRef!.countryCode).toBe('SA');
+    act(() => actionsRef!.set({ industry: 'tablet' }));
+    expect(stateRef!.industry).toBe('tablet');
+    expect(stateRef!.mains).toEqual([]);
+
+    // autoMatchCard 更新亦同步刷新 masterMains
+    act(() => actionsRef!.set({ industry: 'phone' }));
+    if (stateRef!.mains[0]) {
+      const id0 = stateRef!.mains[0].id;
+      act(() => actionsRef!.autoMatchCard(id0));
+      const masterRaw = sessionStorage.getItem(`${LPL.filters}.masterMains.phone`);
+      expect(masterRaw).toBeTruthy();
+      const parsedMaster = JSON.parse(masterRaw!) as { mains: MainProduct[] };
+      expect(parsedMaster.mains[0]?.auto).toBe(false);
+    }
+  });
+
+  it('[P-P1-4] 非默认视图开关 cf=0 / ts=0 / ys=0 双向同步且默认 true 时保持干净 URL', () => {
+    expect(readViewToggleFromUrl('cf', '?c=RU')).toBeNull();
+    expect(readViewToggleFromUrl('cf', '?c=RU&cf=0')).toBe(false);
+    expect(readViewToggleFromUrl('ts', '?c=RU&ts=1')).toBe(true);
+    expect(readViewToggleFromUrl('ys', '?p=config&ys=0')).toBeNull();
+
+    // 默认挂载时 URL 不含 cf / ts / ys
+    const first = render(
+      <PageProvider>
+        <FiltersProvider>
+          <span />
+        </FiltersProvider>
+      </PageProvider>,
+    );
+    const q1 = new URLSearchParams(window.location.search);
+    expect(q1.get('cf')).toBeNull();
+    expect(q1.get('ts')).toBeNull();
+    expect(q1.get('ys')).toBeNull();
+
+    // 切换为 false 时自动写入 cf=0 / ts=0 / ys=0；恢复 true 时立即从 URL 移除
+    act(() => {
+      writePageViewState('dashboard.carryGap', false);
+      writePageViewState('dashboard.synced', false);
+      writePageViewState('dashboard.yAlign', false);
+    });
+    const q2 = new URLSearchParams(window.location.search);
+    expect(q2.get('cf')).toBe('0');
+    expect(q2.get('ts')).toBe('0');
+    expect(q2.get('ys')).toBe('0');
+
+    act(() => {
+      writePageViewState('dashboard.carryGap', true);
+      writePageViewState('dashboard.synced', true);
+      writePageViewState('dashboard.yAlign', true);
+    });
+    const q3 = new URLSearchParams(window.location.search);
+    expect(q3.get('cf')).toBeNull();
+    expect(q3.get('ts')).toBeNull();
+    expect(q3.get('ys')).toBeNull();
+    first.unmount();
+
+    // 带 ?cf=0&ts=0&ys=0 直达链接打开时自动水合进 sessionStorage 视图态
+    sessionStorage.clear();
+    window.history.replaceState(null, '', '/?c=RU&i=phone&cf=0&ts=0&ys=0');
+    let hydrated = '';
+    function ToggleReader() {
+      const [cf] = usePageViewState<boolean>('dashboard.carryGap', () => true);
+      const [ts] = usePageViewState<boolean>('dashboard.synced', () => true);
+      const [ys] = usePageViewState<boolean>('dashboard.yAlign', () => true);
+      hydrated = `${cf}|${ts}|${ys}`;
+      return null;
+    }
+    render(
+      <PageProvider>
+        <FiltersProvider>
+          <ToggleReader />
+        </FiltersProvider>
+      </PageProvider>,
+    );
+    expect(hydrated).toBe('false|false|false');
   });
 });

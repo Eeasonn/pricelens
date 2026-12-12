@@ -72,7 +72,7 @@ import type {
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
 import { brandColorOf, color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import Chart from './Chart';
-import { flyToLegend } from './flyToLegend';
+import { consumeUrlViewFlagOverrides, dismissLegendToast, flyToLegend, readUrlViewFlagDefault } from './flyToLegend';
 // 区间量尺（2026-11-06 Eason 拍板）：读数方式类型与默认值
 import { brushInWindow, type RangeMode } from './rangeRuler';
 import ChartToolbar from './ChartToolbar';
@@ -87,6 +87,7 @@ import {
   dedupeSpecText,
   nameZonePlan,
   normalizeLineShape,
+  scaleToDisplay,
   seriesPillMetaOf,
   type LineShapeChoice,
   type PromoBand,
@@ -119,6 +120,7 @@ import {
   enumerateBuckets,
   estGridLeft,
   evenAxisTickStep,
+  MIN_WINDOW,
   normalizeWindow,
   NARROW_DEFAULT_BUCKETS,
   perUsdOf,
@@ -276,7 +278,7 @@ export default function PriceTrend(props: {
   // 全部联动；独立 = 各面板单独调整（panelWins 按面板 key 记窗口，未单独调整过的
   // 面板回落共享窗口）。粒度切换/自适应重算/换卡后独立窗口整体回落共享窗口。
   // 会话态跨页保留（与量价页对齐：synced/panelWins 同保留）
-  const [synced, setSynced] = usePageViewState<boolean>('dashboard.synced', () => true);
+  const [synced, setSynced] = usePageViewState<boolean>('dashboard.synced', () => readUrlViewFlagDefault('ts'));
   const [panelWins, setPanelWins] = usePageViewState<Record<string, [number, number] | null>>('dashboard.panelWins', () => ({}));
   // 面板独立时间段的粒度戳（本轮体检补）：panelWins 存的是时间桶下标，只在写入
   // 时的粒度下有意义——用户切去别的页面换了粒度再回来，旧下标会被新粒度错读，
@@ -289,7 +291,26 @@ export default function PriceTrend(props: {
     setPanelWins(v);
     setPanelWinsGran(state.granularity);
   };
-  const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set()); // 图例取消选中的系列（折线隐藏）
+  const [hiddenSeriesKeys, setHiddenSeriesKeys] = usePageViewState<string[]>(
+    'dashboard.hiddenSeriesKeys',
+    () => [],
+    (v): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string'),
+  );
+  const hiddenKeys = useMemo(() => new Set(hiddenSeriesKeys), [hiddenSeriesKeys]);
+  const setHiddenKeys = useCallback(
+    (next: Set<string> | ((prev: Set<string>) => Set<string>)): void => {
+      setHiddenSeriesKeys((prevArr) => {
+        const prevSet = new Set(prevArr);
+        const resolved = typeof next === 'function' ? next(prevSet) : next;
+        const nextArr = [...resolved];
+        if (nextArr.length === prevArr.length && nextArr.every((k, i) => k === prevArr[i])) {
+          return prevArr;
+        }
+        return nextArr;
+      });
+    },
+    [setHiddenSeriesKeys],
+  );
   const [drill, setDrill] = useState<DrillInfo | null>(null);
   // 大促档期（第七十七轮起默认关）。2026-12-02 起会话态：品牌分列视图的 ⋮ 菜单也有这一项、
   // 读同一个键——两种显示模式的工具行是同一套功能（Eason），切显示模式时开着的设置跟着走
@@ -330,7 +351,7 @@ export default function PriceTrend(props: {
   const [showTiers, setShowTiers] = usePageViewState<boolean>('dashboard.showTiers', () => false);
   // 分图 Y 轴拉齐（2026-12-03 Eason）：默认拉齐（各分图共用同一价格刻度，避免窄范围卡片把轻微波动放大成“暴涨”）；
   // 可在设置齿轮中取消勾选改为逐面板独立自适应。会话态跨页保留
-  const [yAlign, setYAlign] = usePageViewState<boolean>('dashboard.yAlign', () => true);
+  const [yAlign, setYAlign] = usePageViewState<boolean>('dashboard.yAlign', () => readUrlViewFlagDefault('ys'));
   // 折线形态（第五十四轮追补③）：曾为 auto=按粒度自适应（周=阶梯 / 月季=平滑）。
   // 2026-11-26 Eason：默认改 smooth = 圆滑曲线（与量价页同默认）。
   // 2026-11-28 Eason：自适应档退役、切换上主屏——任何粒度缺省平滑；旧会话存着的 'auto'
@@ -340,7 +361,16 @@ export default function PriceTrend(props: {
   // 缺周沿用（2026-11-28 Eason）：中间只缺一周的缺口按上一周价格画平（沿用周空心点、
   // 悬停卡标「沿用」；只进画线层，不进任何派生计算）。缺省关；会话态跨页保留
   // 缺周沿用（2026-12-10 Eason：默认打开，并在按钮上带清晰释义）
-  const [carryGapOn, setCarryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => true);
+  const [carryGapOn, setCarryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => readUrlViewFlagDefault('cf'));
+  useLayoutEffect(() => {
+    const seeds = consumeUrlViewFlagOverrides();
+    if (!seeds) return;
+    if (seeds.cfFalse) setCarryGapOn(false);
+    if (seeds.tsFalse) setSynced(false);
+    if (seeds.ysFalse) setYAlign(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => () => dismissLegendToast(), []);
   // 价格显示（第一百一十四轮，评审）：精简 = 每系列仅最高/最低/最新三价直标（默认）；
   // 详细 = 现行全量标签口径。价格看板合并/分离两模式同值；会话态跨页保留（192 轮）
   const [labelMode, setLabelMode] = usePageViewState<'detail' | 'compact'>('dashboard.labelMode', () => 'compact');
@@ -366,6 +396,17 @@ export default function PriceTrend(props: {
   const [lastBrushPanel, setLastBrushPanel] = useState<string | null>(null);
   // 2026-12-10 Eason：时间段分析同步与轴同步（查看时间窗口同步）彻底解耦，跨产品组/品牌视图共用会话态
   const [rangeSynced, setRangeSynced] = usePageViewState<boolean>('dashboard.rangeSync', () => true);
+  // 时间同步开启且当前没有任何活跃框选（含切视图卸载重挂 / 刷新恢复 / 框选清空）时，自动对齐区间同步为 true，防止静默失步
+  useLayoutEffect(() => {
+    if (
+      synced &&
+      !rangeSynced &&
+      brushRange == null &&
+      Object.values(panelBrushes).every((v) => v == null)
+    ) {
+      setRangeSynced(true);
+    }
+  }, [synced, rangeSynced, brushRange, panelBrushes, setRangeSynced]);
   const [rangeMode, setRangeMode] = usePageViewState<RangeMode>('dashboard.rangeMode', () => 'extreme');
   const [panelRangeModes, setPanelRangeModes] = useState<Record<string, RangeMode>>({});
   const [panelLegendHover, setPanelLegendHover] = useState<{ panel: string; key: string } | null>(null);
@@ -418,9 +459,11 @@ export default function PriceTrend(props: {
     }
     scopePlatformSeenRef.current = scopePlatformSig;
     commitPanelWins({});
+    panelBrushesRef.current = {};
     setPanelBrushes({});
     setLastBrushPanel(null);
     setBrushRange(null);
+    if (synced && !rangeSynced) setRangeSynced(true);
     setSplitHoverIdx(null);
     setPanelHoverIdxs({});
     crosshairYBusRef.current.emit(null);
@@ -579,9 +622,11 @@ export default function PriceTrend(props: {
     if (prev.gran === state.granularity && prev.key === key) return;
     rangeWatchRef.current = { gran: state.granularity, key };
     commitPanelWins({});
+    panelBrushesRef.current = {};
     setPanelBrushes({});
     setLastBrushPanel(null);
     setBrushRange(null);
+    if (synced && !rangeSynced) setRangeSynced(true);
     if (prev.gran !== state.granularity) return; // 换粒度：窗口已按跨度换桶
     commitWindowIds(null); // 范围在图外被改 → 窗口复位为整个新范围
   }, [state.granularity, state.rangeStart, state.rangeEnd]);
@@ -737,11 +782,15 @@ export default function PriceTrend(props: {
   // 开→关 = 时间窗与区间框选一并复制到各卡独立维护；关→开 = 全部回落共享时间窗与窗口内最近区间框选（屏外幽灵选区丢弃）。
   const toggleTimeSync = (): void => {
     if (synced) {
-      commitPanelWins((prev) => {
-        const next = { ...prev };
-        for (const p of panelData) next[p.key] = [win.s, win.e];
-        return next;
-      });
+      if (win.e - win.s + 1 < MIN_WINDOW) {
+        commitPanelWins({});
+      } else {
+        commitPanelWins((prev) => {
+          const next = { ...prev };
+          for (const p of panelData) next[p.key] = [win.s, win.e];
+          return next;
+        });
+      }
       if (rangeSynced) {
         if (brushRange) {
           const nextBrushes: Record<string, [number, number] | null> = {};
@@ -1458,9 +1507,12 @@ export default function PriceTrend(props: {
     : (mergedOwnerSeries?.color ?? color.mute);
   // 桶集合变化（粒度 / 国家 / 时间筛选）= 下标失义，选区清掉
   useEffect(() => {
+    panelBrushesRef.current = {};
     setBrushRange(null);
     setPanelBrushes({});
     setLastBrushPanel(null);
+    if (synced && !rangeSynced) setRangeSynced(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bucketIds]);
   // 合并图：选区换算到查看窗口；与窗口不相交时不显示（状态保留，窗口拖回来还在）
   const mergedBrush = useMemo(() => brushInWindow(brushRange, win.s, win.e), [brushRange, win.s, win.e]);
@@ -1547,6 +1599,10 @@ export default function PriceTrend(props: {
   const hiddenKeysSig = useMemo(() => [...hiddenKeys].sort().join(','), [hiddenKeys]);
   const hiddenPanelsSig = useMemo(() => [...hiddenPanels].sort().join(','), [hiddenPanels]);
   const mainsContentSig = useMemo(() => contentSignature(effMains), [effMains]);
+  const visibleSplitWinSig = useMemo(
+    () => (splitActive ? visibleSlotPanels.map((p) => (effWins[p.key] ?? [win.s, win.e]).join(':')).join('|') : ''),
+    [splitActive, visibleSlotPanels, effWins, win.s, win.e],
+  );
   const yAdaptKey = useMemo(
     () => JSON.stringify([
       mainsContentSig,
@@ -1562,20 +1618,22 @@ export default function PriceTrend(props: {
       splitActive,
       yAlign,
       splitActive ? visibleSlotKeySig : '',
+      visibleSplitWinSig,
       hiddenPanelsSig,
     ]),
     [
       mainsContentSig, state.countryCode, state.industry, hiddenKeysSig,
       state.priceTypes.discounted, state.priceTypes.rrp,
       state.currency, state.granularity, state.rangeStart, state.rangeEnd,
-      volumeOn, stablePlatform, splitActive, yAlign, visibleSlotKeySig, hiddenPanelsSig,
+      volumeOn, stablePlatform, splitActive, yAlign, visibleSlotKeySig, visibleSplitWinSig, hiddenPanelsSig,
     ],
   );
   const yBaseRef = useRef<{ key: string; intervalUsd: number } | null>(null);
+  const hasMergedManualYLimit = yLimitLive.min != null || yLimitLive.max != null;
   const yCfg = useMemo(() => {
     if (adjusting && scaleRef.current) return scaleRef.current;
     const frozen =
-      yBaseRef.current && yBaseRef.current.key === yAdaptKey
+      !hasMergedManualYLimit && yBaseRef.current && yBaseRef.current.key === yAdaptKey
         ? { intervalUsd: yBaseRef.current.intervalUsd }
         : undefined;
     return computeYAxis({
@@ -1587,9 +1645,9 @@ export default function PriceTrend(props: {
       prev: scaleRef.current,
       yMin: yLimitLive.min, // 上下限：null = 该侧自动。币种切换当帧不用上一币种的旧值
       yMax: yLimitLive.max,
-      freeze: frozen, // 非触发时机冻结步长（第一百六十八轮；169 轮格数随范围自然伸缩）
+      freeze: frozen, // 非触发时机冻结步长；手动上下限时解冻由 computeYAxis 计算适配步长
     });
-  }, [chartSeries, state.priceTypes, sliderScale, adjusting, state.currency, yLimitLive, yAdaptKey]);
+  }, [chartSeries, state.priceTypes, sliderScale, adjusting, state.currency, yLimitLive, hasMergedManualYLimit, yAdaptKey]);
   // 分离面板图顶（第五十四轮追补）：面板 chrome=false 无工具行，只留窄空气带——
   // S/E 徽标上探 7.5px、名称避让钳 plotTop+2，14px 够用；极值胶囊已在 Chart 内钳回容器
   // 刻度和档位都关掉时，一起收起，图顶不再留那一块。
@@ -1616,7 +1674,7 @@ export default function PriceTrend(props: {
     const targetPlot = Math.max(breaks + TICK_PX, yCfg.plotHeight - volH);
     const sEff = Math.min(3, Math.max(0.5, ((targetPlot - breaks) / unit) * sliderScale));
     const frozen =
-      yBaseRef.current && yBaseRef.current.key === yAdaptKey
+      !hasMergedManualYLimit && yBaseRef.current && yBaseRef.current.key === yAdaptKey
         ? { intervalUsd: yBaseRef.current.intervalUsd }
         : undefined;
     return {
@@ -1633,15 +1691,16 @@ export default function PriceTrend(props: {
         freeze: frozen,
       }),
     };
-  }, [volumeOn, mergedVolumeCandidates.length, yCfg, panelGridTop, sliderScale, chartSeries, state.priceTypes, state.currency, yLimitLive, yAdaptKey]);
+  }, [volumeOn, mergedVolumeCandidates.length, yCfg, panelGridTop, sliderScale, chartSeries, state.priceTypes, state.currency, yLimitLive, hasMergedManualYLimit, yAdaptKey]);
   // 量层开启 = 用压缩后的模型喂主图（关闭 = 原模型，行为不变）
   const yFinal = volumeOn && volPlan ? volPlan.scale : yCfg;
   const mergedVolH = volumeOn && volPlan ? volPlan.volH : 0;
-  // 自适应基线在渲染提交后写入（渲染期写 ref 会被并发渲染污染）；写「实际生效」的
-  // yFinal——量层开合属于 yAdaptKey 触发时机，冻结步长在两种形态下保持一致
+  // 自适应基线在渲染提交后写入（仅记录自动范围下的步长，避免手动上下限大步长污染恢复自适应后的基线）
   useEffect(() => {
-    yBaseRef.current = { key: yAdaptKey, intervalUsd: yFinal.intervalUsd };
-  }, [yAdaptKey, yFinal]);
+    if (!hasMergedManualYLimit) {
+      yBaseRef.current = { key: yAdaptKey, intervalUsd: yFinal.intervalUsd };
+    }
+  }, [yAdaptKey, yFinal, hasMergedManualYLimit]);
   // 限位提交（第一百六十六轮）：拖柄实时回传。钳制 = 与对侧至少保留一个刻度格
   // （防拖越对侧把轴挤翻）、下限不为负；null = 该侧恢复自动。落库前按方向吸附整格
   // （上限向上取整格、下限向下取整格，与 computeYAxis.snapWith 外缘吸附同口径）——
@@ -1743,8 +1802,9 @@ export default function PriceTrend(props: {
       const fallbackSeries = hasPageData ? pageSeries : allVisSeries;
       const seriesGroups = hasPageData ? visibleSlotPanels.map((p) => p.vis) : visOrderedPanels.map((p) => p.vis);
       const ALIGN_KEY = '__aligned__';
+      const hasAlignedManual = yLimitLive.min != null || yLimitLive.max != null;
       const frozen =
-        splitBaseRef.current && splitBaseRef.current.key === yAdaptKey && splitBaseRef.current.intervalUsd[ALIGN_KEY] != null
+        !hasAlignedManual && splitBaseRef.current && splitBaseRef.current.key === yAdaptKey && splitBaseRef.current.intervalUsd[ALIGN_KEY] != null
           ? { intervalUsd: splitBaseRef.current.intervalUsd[ALIGN_KEY] }
           : undefined;
       const alignedPrev = sameVisiblePage ? splitScalePrevRef.current[ALIGN_KEY] : undefined;
@@ -1792,11 +1852,12 @@ export default function PriceTrend(props: {
     }
     for (const p of visOrderedPanels) {
       if (collectVisibleValues(p.vis, state.priceTypes).length === 0) continue;
+      const lim = panelLimitOf(p.key);
+      const hasPanelManual = lim.min != null || lim.max != null;
       const frozen =
-        splitBaseRef.current && splitBaseRef.current.key === yAdaptKey && splitBaseRef.current.intervalUsd[p.key] != null
+        !hasPanelManual && splitBaseRef.current && splitBaseRef.current.key === yAdaptKey && splitBaseRef.current.intervalUsd[p.key] != null
           ? { intervalUsd: splitBaseRef.current.intervalUsd[p.key] }
           : undefined;
-      const lim = panelLimitOf(p.key);
       let scale = computeYAxis({
         series: p.vis,
         priceTypes: state.priceTypes,
@@ -1834,21 +1895,48 @@ export default function PriceTrend(props: {
       }
       m[p.key] = { scale, volH };
     }
-    // 一排可见面板的绘图区等高（仅按当前停留位置可见面板对齐，不被屏外高面板拉高）
+    // 一排可见面板的绘图区等高：自动面板仅按自动面板的最高值补齐（不被邻卡巨大的手动 Y 轴范围塞入大片空白格），
+    // 再将绘图区较矮的面板（含手动设窄范围面板）仅做像素等高对齐（保持其 Y 值域不变），确保时间轨与底卡水平齐平
     const visKeySet = new Set(visibleSlotPanels.map((p) => p.key));
-    const visHeights = Object.entries(m)
-      .filter(([k]) => visKeySet.has(k))
+    const autoVisHeights = Object.entries(m)
+      .filter(([k]) => {
+        if (!visKeySet.has(k)) return false;
+        const lim = panelLimitOf(k);
+        return lim.min == null && lim.max == null;
+      })
       .map(([, x]) => x.scale.plotHeight);
-    const targetH = Math.max(0, ...(visHeights.length > 0 ? visHeights : Object.values(m).map((x) => x.scale.plotHeight)));
+    const allAutoHeights = Object.entries(m)
+      .filter(([k]) => {
+        const lim = panelLimitOf(k);
+        return lim.min == null && lim.max == null;
+      })
+      .map(([, x]) => x.scale.plotHeight);
+    const targetH = Math.max(0, ...(autoVisHeights.length > 0 ? autoVisHeights : allAutoHeights));
     for (const k of Object.keys(m)) {
       if (!visKeySet.has(k)) continue;
-      // 用户给这张面板设了上下限的，高度就是它的范围，不补格（补格会越过用户给的限位）
       const limited = panelLimitOf(k);
-      if (limited.min == null && limited.max == null) m[k] = { ...m[k], scale: padYScaleToHeight(m[k].scale, targetH) };
+      if (limited.min == null && limited.max == null && targetH > 0) {
+        m[k] = { ...m[k], scale: padYScaleToHeight(m[k].scale, targetH) };
+      }
+    }
+    const rowMaxPlotHeight = Math.max(
+      0,
+      ...Object.entries(m)
+        .filter(([k]) => visKeySet.has(k))
+        .map(([, x]) => x.scale.plotHeight),
+    );
+    if (rowMaxPlotHeight > 0) {
+      for (const k of Object.keys(m)) {
+        if (!visKeySet.has(k)) continue;
+        const curH = m[k].scale.plotHeight;
+        if (curH > 0 && curH < rowMaxPlotHeight) {
+          m[k] = { ...m[k], scale: scaleToDisplay(m[k].scale, rowMaxPlotHeight / curH) };
+        }
+      }
     }
     return m;
   }, [splitActive, yAlign, adjusting, visibleSlotPanels, visibleSlotKeySig, visOrderedPanels, state.priceTypes, sliderScale, state.currency, volumeOn, panelExtra, panelGridTop, yAdaptKey, panelLimitOf, yLimitLive]);
-  // 基线在渲染提交后写入（渲染期写 ref 会被并发渲染污染）；刷选拖动中不更新
+  // 基线在渲染提交后写入（渲染期写 ref 会被并发渲染污染）；刷选拖动中不更新；手动上下限不覆写自动步长基线
   useEffect(() => {
     if (adjusting) return;
     if (!splitActive) {
@@ -1859,24 +1947,34 @@ export default function PriceTrend(props: {
       return;
     }
     frozenPanelPlansRef.current = panelScalePlans;
+    const prevBase = splitBaseRef.current?.key === yAdaptKey ? splitBaseRef.current.intervalUsd : {};
     const intervalUsd: Record<string, number> = {};
     const prev: Record<string, YScale> = {};
     if (yAlign) {
       const first = Object.values(panelScalePlans)[0];
       if (first) {
-        intervalUsd.__aligned__ = first.scale.intervalUsd;
+        if (yLimitLive.min == null && yLimitLive.max == null) {
+          intervalUsd.__aligned__ = first.scale.intervalUsd;
+        } else if (prevBase.__aligned__ != null) {
+          intervalUsd.__aligned__ = prevBase.__aligned__;
+        }
         prev.__aligned__ = first.scale;
       }
     } else {
       for (const [k, plan] of Object.entries(panelScalePlans)) {
-        intervalUsd[k] = plan.scale.intervalUsd;
+        const lim = panelLimitOf(k);
+        if (lim.min == null && lim.max == null) {
+          intervalUsd[k] = plan.scale.intervalUsd;
+        } else if (prevBase[k] != null) {
+          intervalUsd[k] = prevBase[k];
+        }
         prev[k] = plan.scale;
       }
     }
     splitBaseRef.current = { key: yAdaptKey, intervalUsd };
     splitScalePrevRef.current = prev;
     splitPrevVisibleSigRef.current = visibleSlotKeySig;
-  }, [splitActive, yAlign, panelScalePlans, adjusting, yAdaptKey, visibleSlotKeySig]);
+  }, [splitActive, yAlign, panelScalePlans, adjusting, yAdaptKey, visibleSlotKeySig, yLimitLive, panelLimitOf]);
   // 名称带宽预留与「两行降级单行」判定同源（2026-11-18 审计：降级后单行全文
   // 「名称 + 配置」比两行的任一行都宽——带宽仍按两行预留会横向溢出名称带压进
   // 绘图区）。2026-11-19 起判定走共享函数 nameZoneTwoRowDegraded（与
@@ -2098,7 +2196,11 @@ export default function PriceTrend(props: {
           与悬停明细卡（产品名前品牌）承接；分离模式的药丸在各面板头内 */}
 
       {/* 纠错模式状态条：通过右侧悬浮球开启后出现，不占图表宽度（含多平台对比视图） */}
-      {props.fixMode && <FixModeBar onExit={() => props.onExitFixMode?.()} />}
+      {props.fixMode && (
+        <div data-export-hide="true">
+          <FixModeBar onExit={() => props.onExitFixMode?.()} />
+        </div>
+      )}
 
       {/* 图主体 + 图右侧时点面板（第112轮）：flex 行 = [图列 flex1][时点面板 336px]。
           时点摘要仅由标题行「时点摘要」按钮手动展开，收起时面板不渲染、图占满整行。
@@ -2167,6 +2269,7 @@ export default function PriceTrend(props: {
             {showYAlignToggle && (
               <div
                 data-testid="y-align-anchor"
+                data-export-hide="visibility"
                 style={{
                   position: 'absolute',
                   left: Y_ALIGN_ANCHOR_LEFT,
@@ -2389,7 +2492,7 @@ export default function PriceTrend(props: {
                           hiddenKeys={hiddenKeys}
                           tipBand="bottom"
                           timeTrackSlot={(
-                            <div style={{ display: 'flex', alignItems: 'center', margin: `2px ${panelVolActive ? VOL_AXIS_RIGHT_W : GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px 0` }}>
+                            <div data-export-hide="true" style={{ display: 'flex', alignItems: 'center', margin: `2px ${panelVolActive ? VOL_AXIS_RIGHT_W : GRID.right}px ${SPLIT_TRACK_MARGIN_BELOW}px 0` }}>
                               <div
                                 style={{
                                   minWidth: trackSpacerW,
@@ -2534,7 +2637,7 @@ export default function PriceTrend(props: {
             tipBand="bottom"
             timeTrackSlot={
               buckets.length > 0 && visSeries.length > 0 ? (
-                <div style={{ margin: `2px ${volumeOn && mergedVolH > 0 ? VOL_AXIS_RIGHT_W : GRID.right}px 6px ${gridLeft}px` }}>
+                <div data-export-hide="true" style={{ margin: `2px ${volumeOn && mergedVolH > 0 ? VOL_AXIS_RIGHT_W : GRID.right}px 6px ${gridLeft}px` }}>
                   <SplitTimeTrack
                     ids={bucketIds}
                     lo={0}

@@ -7,6 +7,7 @@
 # 重打包失败：数据不回退，维持旧包并在包的 meta 里记下错误（2026-12-04 审计 F-06 / F-07）。
 # 全部规则通用：没有针对具体型号 / 品牌 / 国家的逻辑。
 # ============================================================
+import copy
 import csv
 import gzip
 import hashlib
@@ -333,6 +334,9 @@ class Store:
         self._clean_cache = None
         self._clean_cache_all = None
         self._adj_cache = None
+        self._raw_commit_cache = None
+        self._spec_governance_cache = None
+        self._spec_governance_mtime_ns = None
         self.pack_path = os.path.join(data_dir, 'latest-pack.json')
         self.log_path = os.path.join(data_dir, 'clean-log.csv')
         self.clean_config_path = os.path.join(data_dir, 'clean-config.json')
@@ -348,20 +352,62 @@ class Store:
             return pack_builder.digest([self.tables.get(t, []) for t in DASHBOARD_TABLES])[:12]
         return pack_builder.digest([self.tables.get(t, []) for t in ALL_STORE_TABLES])[:12]
 
-    def _compute_work_publish_version_locked(self):
+    def _compute_work_publish_version_locked(self, folded_dash_rows=None):
         if not self.has_tables():
             return None
         if self._explicit_dash_source == 'from-raw':
-            disp_rows, _ = pack_builder.pick_dashboard_price_rows(self.tables.get('价格主表') or [])
+            if folded_dash_rows is not None:
+                disp_rows = folded_dash_rows
+            else:
+                disp_rows, _ = pack_builder.pick_dashboard_price_rows(self.tables.get('价格主表') or [])
         else:
             disp_rows = self.tables.get(DASHBOARD_PRICE_TABLE)
             if disp_rows is None:
                 disp_rows, _ = pack_builder.pick_dashboard_price_rows(self.tables.get('价格主表') or [])
         return pack_builder.digest([disp_rows] + [self.tables.get(t, []) for t in DASHBOARD_SHARED_TABLES])[:12]
 
-    def _refresh_versions_locked(self):
+    def _refresh_versions_locked(self, folded_dash_rows=None):
+        self._raw_commit_cache = None
         self._tables_version = self._compute_tables_version_locked()
-        self._work_publish_version = self._compute_work_publish_version_locked()
+        self._work_publish_version = self._compute_work_publish_version_locked(folded_dash_rows=folded_dash_rows)
+
+    def _set_spec_governance_cache_locked(self, doc):
+        self._spec_governance_cache = spec_governance.normalize_governance_doc(doc)
+        if self.storage.mode == 'csv':
+            gov_path = os.path.join(self.data_dir, spec_governance.GOV_FILENAME)
+            try:
+                self._spec_governance_mtime_ns = os.stat(gov_path).st_mtime_ns
+            except OSError:
+                self._spec_governance_mtime_ns = -1
+
+    def _get_spec_governance_locked(self):
+        if self.storage.mode == 'csv':
+            gov_path = os.path.join(self.data_dir, spec_governance.GOV_FILENAME)
+            try:
+                mtime_ns = os.stat(gov_path).st_mtime_ns
+            except OSError:
+                mtime_ns = -1
+            if self._spec_governance_cache is not None and mtime_ns == self._spec_governance_mtime_ns:
+                return self._spec_governance_cache
+            doc = spec_governance.load_store_governance(self)
+            self._spec_governance_cache = doc
+            self._spec_governance_mtime_ns = mtime_ns
+            return doc
+        if self._spec_governance_cache is None:
+            self._spec_governance_cache = spec_governance.load_store_governance(self)
+        return self._spec_governance_cache
+
+    def _create_backup_with_gov_locked(self, table_names, reason, operator, row_counts=None):
+        gov_snap = copy.deepcopy(self._get_spec_governance_locked())
+        try:
+            return self.storage.create_backup(
+                table_names, self.tables, reason, operator,
+                row_counts=row_counts, extra_meta={'specGovernance': gov_snap},
+            )
+        except TypeError:
+            return self.storage.create_backup(
+                table_names, self.tables, reason, operator, row_counts=row_counts,
+            )
 
     def _prune_load_state_locked(self, table_names):
         names = set(table_names or ())
@@ -384,8 +430,12 @@ class Store:
 
     def reload(self):
         with self.lock:
+            self._spec_governance_cache = None
+            self._spec_governance_mtime_ns = None
+            self._raw_commit_cache = None
             load_rejects = []
             line_nos_by_table = {}
+            folded_for_ver = None
             if self.app_mode == 'dashboard':
                 if self.storage.mode == 'mysql':
                     dash_storage = self.storage
@@ -438,11 +488,13 @@ class Store:
                         source_file='价格主表.csv',
                         line_nos=line_nos_by_table.get('价格主表'),
                     )
+                if not has_explicit_dash:
+                    folded_for_ver = d_rows
                 self.columns[DASHBOARD_PRICE_TABLE] = d_cols or list(DASHBOARD_PRICE_COLUMNS)
                 self.tables[DASHBOARD_PRICE_TABLE] = d_rows
             self._load_rejects = load_rejects
             self._line_nos_by_table = line_nos_by_table
-            self._refresh_versions_locked()
+            self._refresh_versions_locked(folded_dash_rows=folded_for_ver)
             self._repack()
             self._load_published_layer_locked(auto_bootstrap=True)
             self._refresh_read_snapshots_locked()
@@ -598,6 +650,7 @@ class Store:
                     operator=operator,
                     builder=self._pub_builder,
                     from_raw=sync_from_raw,
+                    touched_tables=touched_tables,
                     dashboard_source=self._explicit_dash_source,
                 )
             else:
@@ -916,15 +969,34 @@ class Store:
     def _catalogs(self, need_price_index=False):
         return V.build_catalogs(self.tables, include_price_index=need_price_index)
 
-    def _val_rows_for(self, table, upserts, replace=False):
+    def _val_rows_for(self, table, upserts, replace=False, deletes=()):
+        gov = None
+        if table in ('价格主表', DASHBOARD_PRICE_TABLE):
+            cand_gov = self._get_spec_governance_locked()
+            if cand_gov.get('ignoredDims') or cand_gov.get('mergeRules'):
+                gov = cand_gov
         if replace:
+            if gov is not None:
+                return spec_governance.normalize_batch_by_governance(
+                    table, upserts, gov, existing_rows=(), replace=True,
+                )
             return upserts
         by_id = {(r.get('行ID') or '').strip(): r for r in self.tables[table] if (r.get('行ID') or '').strip()}
         out = []
         for line, row in upserts:
             rid = (row.get('行ID') or '').strip()
             old = by_id.get(rid)
-            out.append((line, {**old, **row} if old is not None else row))
+            merged = {**old, **row} if old is not None else row
+            out.append((line, merged))
+        if gov is not None:
+            del_set = {str(x).strip() for x in (deletes or ()) if str(x).strip()}
+            active_existing = (
+                [r for r in self.tables[table] if (r.get('行ID') or '').strip() not in del_set]
+                if del_set else self.tables[table]
+            )
+            return spec_governance.normalize_batch_by_governance(
+                table, out, gov, existing_rows=active_existing, replace=False,
+            )
         return out
 
     def _ignored_ids_for(self, table, upserts, deletes=(), replace=False):
@@ -1015,13 +1087,13 @@ class Store:
                 self._check_expected_version_locked(expected_version)
                 is_trust_only_patch = (
                     table == '价格主表'
-                    and patch
                     and not replace
                     and not deletes
                     and bool(upserts)
                     and all(
                         isinstance(r, dict)
-                        and set(r.keys()).issubset({'行ID', '采信'})
+                        and set(r.keys()) <= {'行ID', '采信'}
+                        and (patch or ('行ID' in r and '采信' in r))
                         and bool((r.get('行ID') or '').strip())
                         for _, r in upserts
                     )
@@ -1036,7 +1108,7 @@ class Store:
                     need_pi = table in ('对标表', '国家产业默认呈现')
                     catalogs = self._catalogs(need_price_index=need_pi)
                     price_index = catalogs['price_index'] if need_pi else None
-                    val_rows = self._val_rows_for(table, upserts, replace=replace)
+                    val_rows = self._val_rows_for(table, upserts, replace=replace, deletes=deletes)
                     ignored_ids = self._ignored_ids_for(table, val_rows, deletes=deletes, replace=replace)
                     results = V.validate_rows(
                         table, val_rows, catalogs, self.tables[table], price_index,
@@ -1145,7 +1217,7 @@ class Store:
                 if link_sync is not None:
                     touched.append('链接运营表')
                 row_counts = {t: len(self.tables.get(t, [])) for t in touched}
-                backup_id = self.storage.create_backup(touched, self.tables, reason, operator, row_counts=row_counts)
+                backup_id = self._create_backup_with_gov_locked(touched, reason, operator, row_counts=row_counts)
                 # 各表的新内容先全部落盘成功，才换内存引用、再重打包：中途任何一步失败都不会留下
                 # 「内存是新数据、磁盘还是旧数据」的半状态（2026-12-04 审计 F-06）
                 staged = {table: (self.columns[table], plan['rows'])}
@@ -1227,7 +1299,7 @@ class Store:
                     }
                 if table in ('国家默认平台', '产品树'):
                     self._check_referential_integrity_locked(table, [], [])
-                backup_id = self.storage.create_backup([table], self.tables, reason, operator, row_counts={table: len(existing)})
+                backup_id = self._create_backup_with_gov_locked([table], reason, operator, row_counts={table: len(existing)})
                 cols = list(self.columns.get(table) or ALL_STORE_TABLES[table]['columns'])
                 self.columns[table] = cols
                 staged = {table: (cols, [])}
@@ -1480,7 +1552,11 @@ class Store:
         cols = self.columns[table]
         rows = [dict(r) for r in self.tables[table] if (r.get('行ID') or '').strip() not in delete_ids]
         pos = {(r.get('行ID') or '').strip(): i for i, r in enumerate(rows)}
+        gov = None
         if not trust_only and table in ('价格主表', DASHBOARD_PRICE_TABLE):
+            cand_gov = self._get_spec_governance_locked()
+            if cand_gov.get('ignoredDims') or cand_gov.get('mergeRules'):
+                gov = cand_gov
             if catalogs is None:
                 catalogs = self._catalogs(need_price_index=False)
             # 把本批新登记的国家元数据并入 catalogs，供同批后续行 autofill 国家名/区域/币种
@@ -1522,6 +1598,8 @@ class Store:
             if table == '大促表':
                 clean['关联平台'] = normalize_promo_platforms(clean.get('关联平台'))
             if table in ('价格主表', DASHBOARD_PRICE_TABLE):
+                if gov is not None:
+                    clean = spec_governance.normalize_row_by_governance(clean, gov)
                 if table == '价格主表':
                     clean['版本'] = clean['版本'] or '1'
                 clean = V.autofill_price_row(clean, catalogs)
@@ -1900,6 +1978,14 @@ class Store:
                     nd = V.normalize_date(r[dcol])
                     if nd:
                         r[dcol] = nd
+        if table in ('价格主表', DASHBOARD_PRICE_TABLE):
+            with self.lock:
+                cand_gov = self._get_spec_governance_locked()
+            if cand_gov.get('ignoredDims') or cand_gov.get('mergeRules'):
+                numbered = spec_governance.normalize_batch_by_governance(
+                    table, numbered, cand_gov, existing_rows=(), replace=False,
+                )
+                rows = [r for _, r in numbered]
         known = set(self.template_columns(table))
         missing = [c for c in schema_of(table)['required'] if c not in cols]
         unknown = [c for c in cols if c and c not in known]
@@ -1934,12 +2020,14 @@ class Store:
                 names = [t for t in manifest.get('tables', {}) if t in staged]
                 if not names:
                     raise ValueError('该备份里没有可恢复的数据表')
-                if '价格主表' in staged and '链接运营表' not in staged:
+                restored_price_rows = None
+                if '价格主表' in staged:
                     p_payload = staged['价格主表']
                     if isinstance(p_payload, bytes):
                         _, restored_price_rows = _decode_csv_bytes_to_rows('价格主表', p_payload)
                     else:
                         restored_price_rows = list(p_payload[1])
+                if restored_price_rows is not None and '链接运营表' not in staged:
                     cur_links = self.tables.get('链接运营表') or []
                     next_links, link_stats = sync_links_from_prices(
                         restored_price_rows, cur_links, force_reset_manual=False,
@@ -1947,16 +2035,34 @@ class Store:
                     if link_stats.get('changed'):
                         names.append('链接运营表')
                         staged['链接运营表'] = (list(TABLES['链接运营表']['columns']), next_links)
+                if (
+                    also_publish
+                    and restored_price_rows is not None
+                    and DASHBOARD_PRICE_TABLE not in staged
+                    and self._explicit_dash_source == 'direct-maintained'
+                ):
+                    folded_dash, _ = pack_builder.pick_dashboard_price_rows(restored_price_rows)
+                    names.append(DASHBOARD_PRICE_TABLE)
+                    staged[DASHBOARD_PRICE_TABLE] = (list(DASHBOARD_PRICE_COLUMNS), folded_dash)
                 row_counts = {t: len(self.tables.get(t, [])) for t in names}
                 bid = str(backup_id)
-                pre = self.storage.create_backup(names, self.tables, f'恢复前-{bid}'[:40], operator, row_counts=row_counts)
+                pre = self._create_backup_with_gov_locked(names, f'恢复前-{bid}'[:40], operator, row_counts=row_counts)
                 # 备份数据走统一事务提交；CSV 模式保留原字节写入与逐表 tmp+replace（审计 F-08）
                 self._commit({t: staged[t] for t in names})
+                if 'specGovernance' in manifest and isinstance(manifest['specGovernance'], dict):
+                    norm_sg = spec_governance.normalize_governance_doc(manifest['specGovernance'])
+                    save_sg = getattr(self.storage, 'save_spec_governance', None)
+                    if callable(save_sg):
+                        save_sg(norm_sg)
+                    else:
+                        spec_governance.save_governance(self.data_dir, norm_sg)
+                    self._spec_governance_cache = None
+                    self._spec_governance_mtime_ns = None
                 self.reload()
             also_published = False
             if self.app_mode == 'full' and any(t == DASHBOARD_PRICE_TABLE or t in DASHBOARD_SHARED_TABLES for t in names):
                 with self.lock:
-                    also_published = self._sync_live_dashboard_locked(operator=operator) is not None
+                    also_published = self._sync_live_dashboard_locked(operator=operator, touched_tables=set(names)) is not None
             elif also_publish and self.app_mode != 'dashboard':
                 self.publish_dashboard(operator=operator)
                 also_published = True
@@ -3081,6 +3187,16 @@ class Store:
                             it['smoothCandidateColor'] = opt_raw_c
                             it['smoothCandidateReason'] = sm_reason
 
+            gids_by_sk = defaultdict(list)
+            for gid_k, sk_k in group_series_key.items():
+                gids_by_sk[sk_k].append(gid_k)
+            series_id_by_sk = {}
+            series_gids_by_id = {}
+            for sk_k, gids_list in gids_by_sk.items():
+                sid = self._series_id_of(sk_k)
+                series_id_by_sk[sk_k] = sid
+                series_gids_by_id[sid] = (sk_k, gids_list)
+
             stats = {
                 'totalRows': len(rows),
                 'totalGroups': len(all_items),
@@ -3100,6 +3216,8 @@ class Store:
                 'group_rows_by_id': group_rows_by_id,
                 'group_series_key': group_series_key,
                 'group_week_sku_key': group_week_sku_key,
+                'series_id_by_sk': series_id_by_sk,
+                'series_gids_by_id': series_gids_by_id,
                 'by_series': by_series,
                 'by_week_sku': by_week_sku,
             }
@@ -3613,13 +3731,14 @@ class Store:
                 is_out = 'outlier' in kinds
                 is_mom = 'mom' in kinds
                 is_spr = bool(it['hasSpread'])
+                is_pending_spr = bool(is_spr and not it['hasAdopted'])
                 if is_out:
                     rec['outlierWeeks'] += 1
                 if is_mom:
                     rec['momWeeks'] += 1
-                if is_spr:
+                if is_pending_spr:
                     rec['spreadWeeks'] += 1
-                if is_out or is_mom or is_spr:
+                if is_pending_spr or is_out or is_mom:
                     rec['pending'].append(it)
                     if it['spreadPct'] > rec['maxSpreadPct']:
                         rec['maxSpreadPct'] = it['spreadPct']
@@ -3631,6 +3750,7 @@ class Store:
 
             all_products = []
             cnt_all = cnt_out = cnt_mom = cnt_spr = total_pending_weeks = 0
+            series_id_lookup = idx.get('series_id_by_sk') or {}
             for sk, rec in by_sk.items():
                 if not rec['pending']:
                     continue
@@ -3645,7 +3765,7 @@ class Store:
                 sample = rec['items'][0]
                 latest_wk = max((x['week'] for x in rec['items']), default='')
                 prod_obj = {
-                    'seriesId': self._series_id_of(sk),
+                    'seriesId': series_id_lookup.get(sk) or self._series_id_of(sk),
                     'cc': sample['cc'],
                     'countryName': sample['countryName'],
                     'industry': sample['industry'],
@@ -3710,12 +3830,16 @@ class Store:
         """返回单个「国家 × 产品（规格 × 平台）」的完整跨周轨道图 + 周×候选矩阵 + 整品一键锁定/最平滑方案。"""
         with self.lock:
             idx = self._build_adjudication_index()
-            target_sk = None
-            target_gids = []
-            for gid_k, sk in idx['group_series_key'].items():
-                if self._series_id_of(sk) == series_id:
-                    target_sk = sk
-                    target_gids.append(gid_k)
+            hit = (idx.get('series_gids_by_id') or {}).get(series_id)
+            if hit is not None:
+                target_sk, target_gids = hit
+            else:
+                target_sk = None
+                target_gids = []
+                for gid_k, sk in idx['group_series_key'].items():
+                    if self._series_id_of(sk) == series_id:
+                        target_sk = sk
+                        target_gids.append(gid_k)
             if target_sk is None or not target_gids:
                 raise KeyError(series_id)
 
@@ -3728,6 +3852,20 @@ class Store:
             if not entries:
                 raise KeyError(series_id)
 
+            # 预扫描全序列：若任一非空颜色在同序列内对应 >1 个非空店铺，则基础轨道键启用 `颜色 · 店铺` 联合标识
+            stores_by_col = defaultdict(set)
+            for gid_pre, _entry_pre in entries:
+                for r_pre in (idx['group_rows_by_id'].get(gid_pre) or ()):
+                    rid_pre = (r_pre.get('行ID') or '').strip()
+                    p_pre = self._local_price(r_pre)
+                    if not rid_pre or p_pre is None or p_pre <= 0:
+                        continue
+                    c_pre = (r_pre.get('颜色') or '').strip()
+                    s_pre = (r_pre.get('店铺') or '').strip()
+                    if c_pre and s_pre:
+                        stores_by_col[c_pre].add(s_pre)
+            use_both = any(len(st) > 1 for c, st in stores_by_col.items() if c)
+
             sample = entries[0][1][0]
             weeks_out = []
             track_map = {}
@@ -3738,7 +3876,7 @@ class Store:
                 low_set = set(low_ids or ())
                 g_rows = self._sort_candidate_rows(idx['group_rows_by_id'].get(gid) or ())
                 kinds = list(item.get('anomalyKinds') or ())
-                has_conflict = bool(item['hasSpread'] or kinds)
+                has_conflict = bool((item['hasSpread'] and not item['hasAdopted']) or ('outlier' in kinds) or ('mom' in kinds))
                 picked_rid = item.get('pickedRowId') or ''
                 adopted_rid = item.get('adoptedRowId') or ''
                 sm_rid = (item.get('smoothOptimalRowId') or item.get('smoothCandidateRowId') or item.get('normalCandidateRowId') or item.get('rulePickedRowId') or picked_rid).strip()
@@ -3746,7 +3884,7 @@ class Store:
                 picked_row = next((r for r in g_rows if (r.get('行ID') or '').strip() == picked_rid), None)
                 picked_price = self._local_price(picked_row) if picked_row else None
 
-                if has_conflict and sm_rid and any((r.get('行ID') or '').strip() == sm_rid for r in g_rows):
+                if item['isMulti'] and sm_rid and any((r.get('行ID') or '').strip() == sm_rid for r in g_rows):
                     smooth_picks[gid] = sm_rid
 
                 weeks_out.append({
@@ -3765,8 +3903,9 @@ class Store:
                     'baselinePrice': item.get('baselinePrice'),
                 })
 
-                # 按颜色优先（无颜色则按店铺）归轨，同周同轨保留已采信/现用/最新低价条
-                week_seen = {}
+                # 1) 组装当周候选并按基础轨道键分组
+                raw_by_base = defaultdict(list)
+                base_order = []
                 for r in g_rows:
                     rid = (r.get('行ID') or '').strip()
                     p = self._local_price(r)
@@ -3774,13 +3913,14 @@ class Store:
                         continue
                     col = (r.get('颜色') or '').strip()
                     store = (r.get('店铺') or '').strip()
-                    tkey = col or store or '默认候选'
-                    tlabel = f"{col} · {store}" if (col and store and col != store) else tkey
+                    base_tkey = f"{col} · {store}" if (col and store and use_both) else (col or store or '默认候选')
+                    raw_rrp = spec_governance._to_float(r.get('平台划线价'))
+                    rrp_val = raw_rrp if (raw_rrp is not None and math.isfinite(raw_rrp) and raw_rrp > 0) else None
                     cell = {
                         'rowId': rid,
                         'groupId': gid,
                         'price': p,
-                        'rrp': spec_governance._to_float(r.get('平台划线价')),
+                        'rrp': rrp_val,
                         'color': col,
                         'store': store,
                         'collectedDate': (r.get('采集日期') or '')[:10],
@@ -3792,27 +3932,120 @@ class Store:
                         'url': (r.get('链接') or '').strip(),
                         'screenshot': (r.get('截图') or '').strip(),
                     }
-                    prev = week_seen.get(tkey)
-                    if prev is None or cell['isAdopted'] or (cell['isPicked'] and not prev['isAdopted']):
-                        week_seen[tkey] = cell
+                    if base_tkey not in raw_by_base:
+                        base_order.append(base_tkey)
+                    raw_by_base[base_tkey].append(cell)
+
+                # 2) 同周同基础轨道键内：仅在 (成交价, 是否套装) 完全相同且不冲突丢失 picked/adopted/smooth 行时去重；
+                #    任何异价、异套装或分别承载 picked vs smooth 的候选均派生次级轨道键，确保矩阵 100% 可见可选
+                special_rids = {x for x in (picked_rid, adopted_rid, sm_rid) if x}
+
+                def _dedup_rank(c, _sm=sm_rid):
+                    return (
+                        c['isAdopted'],
+                        c['isPicked'],
+                        c['rowId'] == _sm,
+                        not c['isDirty'],
+                        not c['isBundle'],
+                        c['collectedDate'],
+                        c['rowId'],
+                    )
+
+                def _primary_track_rank(c, _sm=sm_rid):
+                    return (
+                        not c['isDirty'],
+                        not c['isBundle'],
+                        c['isAdopted'],
+                        c['rowId'] == _sm,
+                        c['isPicked'],
+                        -c['price'],
+                        c['collectedDate'],
+                        c['rowId'],
+                    )
+
+                surviving_by_base = {}
+                for bkey in base_order:
+                    buckets = defaultdict(list)
+                    bucket_order = []
+                    for c in raw_by_base[bkey]:
+                        bk = (round(c['price'], 6), c['isBundle'])
+                        if bk not in buckets:
+                            bucket_order.append(bk)
+                        buckets[bk].append(c)
+                    dedup_cells = []
+                    for bk in bucket_order:
+                        b_cells = buckets[bk]
+                        specials = [c for c in b_cells if c['rowId'] in special_rids]
+                        if len(specials) <= 1:
+                            dedup_cells.append(max(b_cells, key=_dedup_rank))
+                        else:
+                            specials.sort(key=_dedup_rank, reverse=True)
+                            dedup_cells.extend(specials)
+                    dedup_cells.sort(key=_primary_track_rank, reverse=True)
+                    surviving_by_base[bkey] = dedup_cells
+
+                week_seen = {}
+                used_tkeys_in_week = set()
+                secondary_queue = []
+                for bkey in base_order:
+                    d_cells = surviving_by_base[bkey]
+                    if not d_cells:
+                        continue
+                    first_cell = d_cells[0]
+                    if bkey not in used_tkeys_in_week:
+                        used_tkeys_in_week.add(bkey)
+                        week_seen[bkey] = first_cell
+                        for extra_c in d_cells[1:]:
+                            secondary_queue.append((bkey, extra_c))
+                    else:
+                        for extra_c in d_cells:
+                            secondary_queue.append((bkey, extra_c))
+
+                for bkey, c in secondary_queue:
+                    store_omitted = bool(c['store'] and not (c['color'] and use_both) and bkey != c['store'])
+                    cand_keys = []
+                    cur_prefix = bkey
+                    if store_omitted:
+                        cur_prefix = f"{bkey} · {c['store']}"
+                        cand_keys.append(cur_prefix)
+                    if c['isBundle']:
+                        cand_keys.append(f"{cur_prefix} · 套装")
+                        if cur_prefix != bkey:
+                            cand_keys.append(f"{bkey} · 套装")
+                    if c['note']:
+                        cand_keys.append(f"{cur_prefix} · {c['note']}")
+                    md = c['collectedDate'][5:10] if len(c['collectedDate']) >= 10 else ''
+                    if md:
+                        cand_keys.append(f"{cur_prefix} · {md}")
+                    chosen_tkey = None
+                    for ck in cand_keys:
+                        if ck not in used_tkeys_in_week:
+                            chosen_tkey = ck
+                            break
+                    if chosen_tkey is None:
+                        seq_n = 2
+                        while f"{cur_prefix} #{seq_n}" in used_tkeys_in_week:
+                            seq_n += 1
+                        chosen_tkey = f"{cur_prefix} #{seq_n}"
+                    used_tkeys_in_week.add(chosen_tkey)
+                    week_seen[chosen_tkey] = c
+
+                for tkey, cell in week_seen.items():
                     tm = track_map.setdefault(tkey, {
                         'trackKey': tkey,
-                        'label': tlabel if col else tkey,
-                        'color': col,
-                        'store': store,
+                        'label': tkey,
+                        'color': cell['color'],
+                        'store': cell['store'],
                         'prices': [],
                         'cells': {},
                         'lockPicks': {},
                     })
-                    if not tm['store'] and store:
-                        tm['store'] = store
-
-                for tkey, cell in week_seen.items():
-                    tm = track_map[tkey]
+                    if not tm['store'] and cell['store']:
+                        tm['store'] = cell['store']
                     tm['cells'][wk] = cell
                     if not cell['isDirty']:
                         tm['prices'].append(cell['price'])
-                        if has_conflict:
+                        if item['isMulti']:
                             tm['lockPicks'][gid] = cell['rowId']
 
             tracks_out = []
@@ -3820,7 +4053,7 @@ class Store:
                 ps = tm['prices']
                 tracks_out.append({
                     'trackKey': tm['trackKey'],
-                    'label': tm['color'] or tm['store'] or tm['trackKey'],
+                    'label': tm['label'],
                     'color': tm['color'],
                     'store': tm['store'],
                     'weekCount': len(tm['cells']),
@@ -3873,9 +4106,14 @@ class Store:
                     if entry is None:
                         skipped += 1
                         continue
-                    item = entry[0]
+                    item, _, _, implausibly_low_ids = entry
                     g_rows = idx['group_rows_by_id'].get(gid) or ()
-                    if not any((r.get('行ID') or '').strip() == target_rid for r in g_rows):
+                    target_row = next((r for r in g_rows if (r.get('行ID') or '').strip() == target_rid), None)
+                    if target_row is None:
+                        skipped += 1
+                        continue
+                    target_p = self._local_price(target_row)
+                    if target_p is None or target_p <= 0 or target_rid in (implausibly_low_ids or ()):
                         skipped += 1
                         continue
                     if item.get('hasAdopted') and item.get('adoptedRowId') == target_rid:
@@ -3929,7 +4167,7 @@ class Store:
 
     def spec_fragments_scan(self, cc='', industry='', brand='', q='', include_confirmed=False):
         with self.lock:
-            gov = spec_governance.load_governance(self.data_dir)
+            gov = self._get_spec_governance_locked()
             rows = self.tables.get('价格主表') or ()
             res = spec_governance.scan_spec_fragments(
                 rows,
@@ -4168,8 +4406,8 @@ class Store:
                 )
                 if not stats.get('changed'):
                     return {**stats, 'backupId': None, 'tablesVersion': self.tables_version()}
-                backup_id = self.storage.create_backup(
-                    ['链接运营表'], self.tables, '同步最新链接', operator,
+                backup_id = self._create_backup_with_gov_locked(
+                    ['链接运营表'], '同步最新链接', operator,
                     row_counts={'链接运营表': len(cur_links)},
                 )
                 cols = list(TABLES['链接运营表']['columns'])
@@ -4205,18 +4443,31 @@ class Store:
     def raw_commit_status(self):
         """查询 Raw 清洗区（价格主表）与前端展示明细表（28 列看板价格表）的待确认差异状态。"""
         with self.lock:
+            ver = self.tables_version()
+            dash_src = self._explicit_dash_source
+            unpub = self.has_unpublished_changes()
+            cache_key = (ver, dash_src, unpub)
+            cached = self._raw_commit_cache
+            if cached is not None and cached[0] == cache_key:
+                return dict(cached[1])
             raw_rows = list(self.tables.get('价格主表') or [])
             display_rows = list(self.tables.get(DASHBOARD_PRICE_TABLE) or [])
-            ver = self.tables_version()
         preview = dashboard_publish.preview_raw_commit_stats(raw_rows, display_rows)
-        has_pending = bool(raw_rows and (preview.get('willInsert', 0) > 0 or preview.get('willUpdate', 0) > 0))
-        return {
+        has_pending = bool(
+            (raw_rows and (preview.get('willInsert', 0) > 0 or preview.get('willUpdate', 0) > 0))
+            or (dash_src == 'from-raw' and unpub)
+        )
+        res = {
             'rawRows': len(raw_rows),
             'displayRows': len(display_rows),
             'hasPendingRawCommit': has_pending,
             'preview': preview,
             'tablesVersion': ver,
         }
+        with self.lock:
+            if (self.tables_version(), self._explicit_dash_source, self.has_unpublished_changes()) == cache_key:
+                self._raw_commit_cache = (cache_key, res)
+        return dict(res)
 
     def commit_raw_to_display(self, mode='upsert', operator='system', expected_version=None):
         """将 Raw 清洗区（价格主表，含店铺/颜色/采集日期多候选及人工采信标记）按确认结果收敛成
@@ -4293,7 +4544,7 @@ class Store:
                         next_rows.extend(to_append)
                     removed = 0
 
-                if inserted == 0 and updated == 0 and removed == 0:
+                if self._explicit_dash_source != 'from-raw' and inserted == 0 and updated == 0 and removed == 0:
                     return {
                         'ok': True,
                         'mode': eff_mode,
@@ -4324,8 +4575,9 @@ class Store:
                     touched.append('补采任务')
 
                 row_counts = {t: len(self.tables.get(t, [])) for t in touched}
-                backup_id = self.storage.create_backup(
-                    touched, self.tables, f'Raw清洗写入展示明细-{eff_mode}', operator, row_counts=row_counts,
+                was_unpub = self.has_unpublished_changes()
+                backup_id = self._create_backup_with_gov_locked(
+                    touched, f'Raw清洗写入展示明细-{eff_mode}', operator, row_counts=row_counts,
                 )
                 staged = {DASHBOARD_PRICE_TABLE: (list(DASHBOARD_PRICE_COLUMNS), next_rows)}
                 if link_sync is not None:
@@ -4346,7 +4598,8 @@ class Store:
                     self._repack()
                 else:
                     self._refresh_read_snapshots_locked()
-                manifest = self._sync_live_dashboard_locked(operator=operator, touched_tables=set(staged.keys()))
+                sync_touched = None if was_unpub else set(staged.keys())
+                manifest = self._sync_live_dashboard_locked(operator=operator, touched_tables=sync_touched)
                 return {
                     'ok': True,
                     'mode': eff_mode,
@@ -4441,7 +4694,7 @@ class Store:
                         folded_rows, _ = pack_builder.pick_dashboard_price_rows(snap.get('价格主表') or [])
                         if self._explicit_dash_source == 'from-raw':
                             self.tables[DASHBOARD_PRICE_TABLE] = folded_rows
-                            self._refresh_versions_locked()
+                            self._refresh_versions_locked(folded_dash_rows=folded_rows)
                     self._verify_publish_manifest_locked(
                         manifest, snap, use_from_raw, csv_dest=None, folded_rows=folded_rows,
                     )
@@ -4478,7 +4731,7 @@ class Store:
                         folded_rows, _ = pack_builder.pick_dashboard_price_rows(snap.get('价格主表') or [])
                         if self._explicit_dash_source == 'from-raw':
                             self.tables[DASHBOARD_PRICE_TABLE] = folded_rows
-                            self._refresh_versions_locked()
+                            self._refresh_versions_locked(folded_dash_rows=folded_rows)
                     self._verify_publish_manifest_locked(
                         manifest, snap, use_from_raw, csv_dest=dest, folded_rows=folded_rows,
                     )

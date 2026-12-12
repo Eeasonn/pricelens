@@ -6,19 +6,18 @@
 // 视觉 = 正式产品面（DESIGN.md：白卡、1px hairline、L5 投影、墨色主按钮、无渐变）；
 // 局部决策见 .impeccable/surfaces/login-gate.md。
 // ============================================================
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, Divider, Form, Input, Spin } from 'antd';
 import { BRAND_NAME, default as PriceAgentMark } from '../components/PriceAgentMark';
-import { color, font, fontSize, radius, shadow, space } from '../theme/tokens';
+import { color, font, fontSize, radius, rangeRuler, shadow, space } from '../theme/tokens';
 import { isDataToolOnly } from '../appSurface';
 import { canAccessAdmin } from '../access/role';
-import { isServiceMode } from '../data/serviceMode';
+import { hasUnsavedAdminChanges, isServiceMode } from '../data/serviceMode';
 import { dataMeta } from '../data';
 import { ensureServerPackLoaded } from '../data/bootstrap';
 import { useLoadedPackScope } from '../data/packScope';
 import { switchServerPackScope } from '../data/switchPackScope';
 import {
-  AUTH_CHANGED_EVENT,
   AUTH_RECHECK_MS,
   consumeAuthClearReason,
   currentSession,
@@ -27,6 +26,7 @@ import {
   logout,
   recheckServerSession,
   useAuthSession,
+  type AuthClearReason,
 } from './session';
 
 /** 静态模式到期复查间隔 */
@@ -37,8 +37,18 @@ interface LoginFormValues {
   password: string;
 }
 
-function LoginForm() {
-  const [error, setError] = useState<string | null>(null);
+function LoginForm({
+  logoutNotice,
+  preserveDraft = false,
+  overlay = false,
+}: {
+  logoutNotice?: AuthClearReason | null;
+  preserveDraft?: boolean;
+  overlay?: boolean;
+}) {
+  const [error, setError] = useState<string | null>(() =>
+    !preserveDraft && logoutNotice === 'session_expired' ? '登录会话已过期，请重新登录' : null,
+  );
   const [busy, setBusy] = useState(false);
   const [guestBusy, setGuestBusy] = useState(false);
   const staticMode = !isServiceMode();
@@ -47,15 +57,10 @@ function LoginForm() {
     document.title = `登录 · ${BRAND_NAME}`;
   }, []);
   useEffect(() => {
-    const applyClearReason = (): void => {
-      if (consumeAuthClearReason() === 'session_expired') {
-        setError('登录会话已过期，请重新登录');
-      }
-    };
-    applyClearReason();
-    window.addEventListener(AUTH_CHANGED_EVENT, applyClearReason);
-    return () => window.removeEventListener(AUTH_CHANGED_EVENT, applyClearReason);
-  }, []);
+    if (!preserveDraft && logoutNotice === 'session_expired') {
+      setError('登录会话已过期，请重新登录');
+    }
+  }, [logoutNotice, preserveDraft]);
 
   const finish = async (values: LoginFormValues): Promise<void> => {
     setBusy(true);
@@ -82,12 +87,14 @@ function LoginForm() {
         alignItems: 'center',
         justifyContent: 'center',
         padding: space.lg,
-        background: color.canvasSoft,
+        background: overlay ? 'transparent' : color.canvasSoft,
         fontFamily: font.family,
       }}
     >
       <section
         aria-labelledby="lpl-login-title"
+        role={overlay ? 'dialog' : undefined}
+        aria-modal={overlay ? true : undefined}
         data-testid="login-card"
         style={{
           width: 360,
@@ -112,6 +119,15 @@ function LoginForm() {
         <p style={{ margin: `${space.xs}px 0 ${space.lg}px`, fontSize: fontSize.bodySm, lineHeight: '20px', color: color.mute }}>
           {dataToolOnly ? '管理员登录后进入数据配置与处理工具' : '价格走势看板支持访客直接访问；数据管理需管理员登录'}
         </p>
+        {preserveDraft && (
+          <Alert
+            type="warning"
+            showIcon
+            data-testid="login-draft-preserved-banner"
+            message="会话已过期，重新登录后可继续保存当前未提交的修改"
+            style={{ marginBottom: space.md }}
+          />
+        )}
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: space.md }} />}
         <Form<LoginFormValues> layout="vertical" requiredMark={false} onFinish={(v) => void finish(v)} autoComplete="on">
           <Form.Item label="账号" name="account" rules={[{ required: true, whitespace: true, message: '请输入账号' }]}>
@@ -124,7 +140,7 @@ function LoginForm() {
             管理员登录
           </Button>
         </Form>
-        {!dataToolOnly && (
+        {!dataToolOnly && !preserveDraft && (
           <>
             <Divider plain style={{ margin: `${space.md}px 0`, fontSize: fontSize.caption, color: color.mute }}>
               或
@@ -184,11 +200,36 @@ export default function LoginGate({ children }: { children: ReactNode }) {
 
   // 每次渲染按当前时刻重判（静态会话到期由定时 force 触发重渲染）
   const live = session != null && currentSession() != null;
+  const hadLiveMountRef = useRef(false);
+  const wasLiveRef = useRef(false);
+  const logoutNoticeRef = useRef<AuthClearReason | null>(null);
+
+  if (live) {
+    hadLiveMountRef.current = true;
+    wasLiveRef.current = true;
+    logoutNoticeRef.current = null;
+  } else {
+    const consumed = consumeAuthClearReason();
+    if (consumed != null) {
+      logoutNoticeRef.current = consumed;
+    } else if (wasLiveRef.current) {
+      logoutNoticeRef.current = session != null ? 'session_expired' : 'logout';
+    }
+    wasLiveRef.current = false;
+    if (logoutNoticeRef.current !== 'session_expired') {
+      hadLiveMountRef.current = false;
+    }
+  }
+
+  const logoutNotice = logoutNoticeRef.current;
+  const preserveUnsaved = !live && hadLiveMountRef.current && hasUnsavedAdminChanges();
   const viewerStuckOnDraft = live && isServiceMode() && !canAccessAdmin(session.role) && loadedScope === 'draft';
 
   useEffect(() => {
     if (!live || !isServiceMode()) {
-      setPackSynced(!isServiceMode());
+      if (!preserveUnsaved) {
+        setPackSynced(!isServiceMode());
+      }
       setSyncError(null);
       return;
     }
@@ -223,8 +264,8 @@ export default function LoginGate({ children }: { children: ReactNode }) {
     };
   }, [live, viewerStuckOnDraft, retrySeq]);
 
-  if (!live) return <LoginForm />;
-  if (isServiceMode() && (!packSynced || viewerStuckOnDraft)) {
+  if (!live && !preserveUnsaved) return <LoginForm logoutNotice={logoutNotice} />;
+  if (live && isServiceMode() && (!packSynced || viewerStuckOnDraft)) {
     return (
       <main
         style={{
@@ -276,5 +317,33 @@ export default function LoginGate({ children }: { children: ReactNode }) {
       </main>
     );
   }
-  return <>{children}</>;
+  return (
+    <>
+      <div
+        data-testid="login-gate-shell"
+        aria-hidden={preserveUnsaved ? true : undefined}
+        style={
+          preserveUnsaved
+            ? { height: '100%', pointerEvents: 'none', userSelect: 'none', opacity: 0.45 }
+            : { height: '100%' }
+        }
+      >
+        {children}
+      </div>
+      {preserveUnsaved && (
+        <div
+          data-testid="login-reauth-overlay"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 2000,
+            background: rangeRuler.outside,
+            overflowY: 'auto',
+          }}
+        >
+          <LoginForm logoutNotice={logoutNotice} preserveDraft overlay />
+        </div>
+      )}
+    </>
+  );
 }

@@ -15,7 +15,9 @@ import { canAccessAdmin } from '../access/role';
 import { hasAdminSurface, isDataToolOnly } from '../appSurface';
 import { isServiceMode } from '../data/serviceMode';
 import { useChartContent } from '../state/chartContent';
+import { useFilters } from '../state/FiltersContext';
 import { ESC_SELF_ATTR, innerLayerOpen } from './ProductPicker/pickerBits';
+import { useOptionalSlotUi } from './ProductPicker/slotUi';
 import {
   PICKER_TOUR_CONTROL_EVENT,
   PICKER_TOUR_STATE_EVENT,
@@ -43,6 +45,7 @@ interface TourStepDef {
   id: StepId;
   selector: string;
   fallbackSelector?: string;
+  fallbackSelectors?: readonly string[];
   pickerMode: 'closed' | 'list' | 'ws';
   adminOnly?: boolean;
 }
@@ -69,7 +72,11 @@ const ALL_STEPS: readonly TourStepDef[] = [
   {
     id: 'chart-explore',
     selector: '[data-testid="chart-tool-row"]',
-    fallbackSelector: '[data-testid="chart-display-basis"]',
+    fallbackSelectors: [
+      '[data-testid="chart-display-basis"]',
+      '[data-testid="platform-compare-view"]',
+      '[data-lpl-trend]',
+    ],
     pickerMode: 'closed',
   },
   {
@@ -125,7 +132,16 @@ function queryAnchor(step: TourStepDef): HTMLElement | null {
   if (typeof document === 'undefined') return null;
   const primary = document.querySelector<HTMLElement>(step.selector);
   if (primary) return primary;
-  if (step.fallbackSelector) return document.querySelector<HTMLElement>(step.fallbackSelector);
+  if (step.fallbackSelector) {
+    const fb = document.querySelector<HTMLElement>(step.fallbackSelector);
+    if (fb) return fb;
+  }
+  if (step.fallbackSelectors) {
+    for (const sel of step.fallbackSelectors) {
+      const hit = document.querySelector<HTMLElement>(sel);
+      if (hit) return hit;
+    }
+  }
   return null;
 }
 
@@ -357,6 +373,8 @@ function ActionCue({ text, done = false }: { text: string; done?: boolean }) {
 export default function OnboardingTour() {
   const session = useAuthSession();
   const { priceSubview } = useChartContent();
+  const { state: filterState } = useFilters();
+  const mergeView = useOptionalSlotUi()?.mergeView ?? false;
   const dataToolOnly = isDataToolOnly();
   const serviceMode = isServiceMode();
   const bucket = onboardingBucketOf(session?.role);
@@ -413,10 +431,12 @@ export default function OnboardingTour() {
     return () => window.clearTimeout(timer);
   }, [session, bucket, dataToolOnly]);
 
-  // 右上角「使用引导」按钮随时重触发
+  // 右上角「使用引导」按钮随时重触发（若此时选品浮窗已开，先收起以免第 1 步点击入口反而把浮窗关掉）
   useEffect(() => {
     if (dataToolOnly) return;
     const onOpen = (): void => {
+      pickerOpenedByTourRef.current = false;
+      dispatchPickerControl({ open: false });
       setManual(true);
       setAppliedDuringTour(false);
       setStepIdx(0);
@@ -502,7 +522,7 @@ export default function OnboardingTour() {
       window.removeEventListener('resize', update);
       scroller?.removeEventListener('scroll', update);
     };
-  }, [open, currentStepId, currentStep, closeTourPickerIfNeeded]);
+  }, [open, currentStepId, currentStep, closeTourPickerIfNeeded, priceSubview]);
 
   // 第 2/3 步浮窗开关或视图变化（含工作区回列表）时补测聚光灯尺寸
   useEffect(() => {
@@ -600,7 +620,15 @@ export default function OnboardingTour() {
           </span>
           <span aria-hidden style={{ color: selectAccent, fontWeight: 600 }}>↔</span>
           <span>
-            底下 <strong className="tnum" style={{ ...NUM, color: selectSoftInk }}>{n}</strong> 张走势图
+            {mergeView && filterState.viewMode !== 'columns' ? (
+              <>底下 <strong className="tnum" style={{ ...NUM, color: selectSoftInk }}>1</strong> 张合并走势图</>
+            ) : filterState.viewMode === 'columns' && filterState.columns?.layout === 'placement' ? (
+              '底下按品牌生成价格摆位图'
+            ) : filterState.viewMode === 'columns' ? (
+              '底下按品牌分列走势图'
+            ) : (
+              <>底下 <strong className="tnum" style={{ ...NUM, color: selectSoftInk }}>{n}</strong> 张走势图</>
+            )}
           </span>
         </div>
         <p data-testid="onboarding-desc" style={{ margin: '0 0 8px', fontSize: 12.5, lineHeight: '18px', color: color.body }}>

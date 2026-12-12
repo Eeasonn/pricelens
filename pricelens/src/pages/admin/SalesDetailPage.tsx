@@ -19,7 +19,7 @@ import { canEditConfig, isStaticReadOnly, useRole } from '../../access/role';
 import { isServiceMode } from '../../data/serviceMode';
 import { INDUSTRY_LABELS } from '../../dataModel/scope';
 import { downloadXlsx } from '../../dataModel/xlsx';
-import { color, font, radius, space } from '../../theme/tokens';
+import { color, radius, space } from '../../theme/tokens';
 import {
   AdminFilterBar,
   AdminPageHeader,
@@ -291,8 +291,10 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
     来源: 'PSI',
   });
 
+  const reloadSalesRef = useRef<() => Promise<void>>(async () => {});
   const draft = useDraftRows('销量表', {
     rowLabelOf: (r) => [countryNameOf(r['国家'] ?? ''), r['品牌'] ? brandLabelOf(r['品牌']) : '', r['型号'], weekLabel(r['周'] ?? '')].filter(Boolean).join(' · '),
+    onReload: () => reloadSalesRef.current(),
   });
   const setDraftBase = draft.setBase;
 
@@ -412,6 +414,7 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
       if (seq === reqIdRef.current) setLoading(false);
     }
   }, [isMultiGapWeeks, queryParams, setDraftBase]);
+  reloadSalesRef.current = load;
 
   useEffect(() => {
     void load();
@@ -733,18 +736,6 @@ export default function SalesDetailPage({ canEdit }: { canEdit?: boolean }) {
           },
         ]
       : []),
-    {
-      title: '行ID',
-      dataIndex: '行ID',
-      key: 'rowId',
-      width: 96,
-      fixed: 'left',
-      render: (v: string) => (
-        <span style={{ fontFamily: font.mono, fontSize: adminFont.note, color: color.mute }}>
-          {v || '（新增）'}
-        </span>
-      ),
-    },
     {
       title: '周',
       dataIndex: '周',

@@ -20,7 +20,7 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           position: 'relative',
           width: '100%',
           aspectRatio: '16 / 9',
-          background: '#ffffff',
+          background: color.canvas,
           border: `1px solid ${color.hairline}`,
           borderRadius: 6,
           boxShadow: '0 4px 18px rgba(0, 0, 0, 0.06)',
@@ -32,10 +32,10 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           boxSizing: 'border-box',
         }}
       >
-        <div style={{ fontSize: 28, fontWeight: 700, color: '#0d0d12', lineHeight: 1.35, letterSpacing: '-0.01em' }}>
+        <div style={{ fontSize: 28, fontWeight: 700, color: color.ink, lineHeight: 1.35, letterSpacing: '-0.01em' }}>
           {item.countryName}各产业价格监测
         </div>
-        <div style={{ fontSize: 20, fontWeight: 400, color: '#27272a', marginTop: 10, lineHeight: 1.4 }}>
+        <div style={{ fontSize: 20, fontWeight: 400, color: color.body, marginTop: 10, lineHeight: 1.4 }}>
           ——数据来自于 {item.channelLabel} 电渠 {item.periodLabel || item.weekLabel} 数据
         </div>
         <div
@@ -44,7 +44,7 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
             right: '4.5%',
             bottom: '11%',
             fontSize: 12,
-            color: '#52525b',
+            color: color.mute,
           }}
         >
           价格数据（{item.currencyLabel}）
@@ -65,7 +65,7 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           position: 'relative',
           width: '100%',
           aspectRatio: '16 / 9',
-          background: '#ffffff',
+          background: color.canvas,
           border: `1px solid ${color.hairline}`,
           borderRadius: 6,
           boxShadow: '0 4px 18px rgba(0, 0, 0, 0.06)',
@@ -86,14 +86,14 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
             flexShrink: 0,
           }}
         >
-          <div style={{ fontSize: 18, fontWeight: 700, color: '#0d0d12', lineHeight: 1.3, minWidth: 0 }}>
+          <div style={{ fontSize: 18, fontWeight: 700, color: color.ink, lineHeight: 1.3, minWidth: 0 }}>
             {item.slide.title}
           </div>
           {periodText && (
             <div
               data-testid="briefing-preview-period"
               className="tnum"
-              style={{ ...NUM, fontSize: 11, color: '#52525b', whiteSpace: 'nowrap', flexShrink: 0 }}
+              style={{ ...NUM, fontSize: 11, color: color.mute, whiteSpace: 'nowrap', flexShrink: 0 }}
             >
               价格周期：{periodText}
             </div>
@@ -125,7 +125,7 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
             right: '2.5%',
             bottom: '2.2%',
             fontSize: 11,
-            color: '#52525b',
+            color: color.mute,
             ...NUM,
           }}
         >
@@ -135,10 +135,17 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
     );
   }
 
-  const periodText = item.slide.periodLabel || item.slide.weekLabel;
-  const tableFootnote = periodText && !item.slide.footnote.includes(periodText)
-    ? `${item.slide.footnote} · ${periodText}`
-    : item.slide.footnote;
+  const periodText = item.slide.table?.periodLabel || item.slide.periodLabel || item.slide.weekLabel;
+  const baseFootnote =
+    item.slide.periodLabel
+    && periodText
+    && item.slide.periodLabel !== periodText
+    && item.slide.footnote.includes(item.slide.periodLabel)
+      ? item.slide.footnote.replace(item.slide.periodLabel, periodText)
+      : item.slide.footnote;
+  const tableFootnote = periodText && !baseFootnote.includes(periodText)
+    ? `${baseFootnote} · ${periodText}`
+    : baseFootnote;
   const suffix = item.totalChunks > 1
     ? `（价格明细 ${item.chunkIndex + 1}/${item.totalChunks}）`
     : item.slide.captureKind === 'chart_table'
@@ -152,7 +159,7 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
         position: 'relative',
         width: '100%',
         aspectRatio: '16 / 9',
-        background: '#ffffff',
+        background: color.canvas,
         border: `1px solid ${color.hairline}`,
         borderRadius: 6,
         boxShadow: '0 4px 18px rgba(0, 0, 0, 0.06)',
@@ -173,14 +180,14 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           flexShrink: 0,
         }}
       >
-        <div style={{ fontSize: 18, fontWeight: 700, color: '#0d0d12', lineHeight: 1.3, minWidth: 0 }}>
+        <div style={{ fontSize: 18, fontWeight: 700, color: color.ink, lineHeight: 1.3, minWidth: 0 }}>
           {item.slide.title}{suffix}
         </div>
         {periodText && (
           <div
             data-testid="briefing-preview-period"
             className="tnum"
-            style={{ ...NUM, fontSize: 11, color: '#52525b', whiteSpace: 'nowrap', flexShrink: 0 }}
+            style={{ ...NUM, fontSize: 11, color: color.mute, whiteSpace: 'nowrap', flexShrink: 0 }}
           >
             价格周期：{periodText}
           </div>
@@ -213,9 +220,9 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
                   key={i}
                   style={{
                     padding: '3px 4px',
-                    border: '1px solid #d4d4d8',
-                    background: '#f4f4f5',
-                    color: '#0d0d12',
+                    border: `1px solid ${color.hairlineStrong}`,
+                    background: color.canvasSoft2,
+                    color: color.ink,
                     fontWeight: 600,
                     textAlign: i >= 3 ? 'right' : 'left',
                     overflow: 'hidden',
@@ -230,14 +237,14 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           </thead>
           <tbody>
             {item.rows.map((row, ri) => (
-              <tr key={ri} style={{ background: ri % 2 === 1 ? '#fafafb' : '#ffffff' }}>
+              <tr key={ri} style={{ background: ri % 2 === 1 ? color.canvasSoft : color.canvas }}>
                 {item.headers.map((_, ci) => (
                   <td
                     key={ci}
                     style={{
                       padding: '2.5px 4px',
-                      border: '1px solid #e4e4e7',
-                      color: '#27272a',
+                      border: `1px solid ${color.hairline}`,
+                      color: color.body,
                       textAlign: ci >= 3 ? 'right' : 'left',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
@@ -258,7 +265,7 @@ function SlideStage({ item }: { item: DeckRenderSlide }) {
           right: '2.5%',
           bottom: '2.2%',
           fontSize: 11,
-          color: '#52525b',
+          color: color.mute,
           ...NUM,
         }}
       >

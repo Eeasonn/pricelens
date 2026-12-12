@@ -453,8 +453,12 @@ export default function PlacementPanel(props: {
 
           if (isExact) {
             // A4-2 中置标尺「左右对称羽翼」双行紧凑卡：上行完整品名，下行配置 + 统一字体双币
+            const primaryExactLabel =
+              showItemDual && currency === 'local'
+                ? it.yLabel.replace(/^[A-Z]{3}\s+/, '')
+                : it.yLabel;
             const exactPriceText = showItemDual
-              ? `${it.yLabel} / ${compactAltPriceLabel(currency, it.altYLabel!)}`
+              ? `${primaryExactLabel} / ${compactAltPriceLabel(currency, it.altYLabel!)}`
               : it.yLabel;
             const exactMetaText = it.label.config && hasStaleBadge
               ? `${it.label.config} · ${staleText}`
@@ -480,6 +484,7 @@ export default function PlacementPanel(props: {
                   gap: 1,
                   padding: '4px 7px',
                   boxSizing: 'border-box',
+                  overflow: 'hidden',
                   textAlign: isLeftWing ? 'right' : 'left',
                   background: cardBg,
                   border: `1px solid ${cardBorder}`,
@@ -515,7 +520,7 @@ export default function PlacementPanel(props: {
                     display: 'flex',
                     flexDirection: isLeftWing ? 'row-reverse' : 'row',
                     alignItems: 'baseline',
-                    justifyContent: exactMetaText ? 'space-between' : 'flex-end',
+                    justifyContent: exactMetaText ? 'space-between' : 'flex-start',
                     gap: 4,
                     minWidth: 0,
                   }}

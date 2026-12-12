@@ -37,6 +37,7 @@ _reconfigure_stdio_utf8()
 import auth as auth_mod  # noqa: E402
 import dashboard_publish  # noqa: E402
 import pack_builder  # noqa: E402
+import spec_governance  # noqa: E402
 import storage as S  # noqa: E402
 import tables as T  # noqa: E402
 
@@ -59,6 +60,32 @@ def _require_mysql_config(args):
 
 def _tables_digest(tables_dict):
     return pack_builder.digest([tables_dict.get(t, []) for t in T.ALL_STORE_TABLES])[:12]
+
+
+def _dedup_dashboard_price_rows(rows):
+    """按 dashboard_unit_key_of 去重看板价格表行，防止 CSV 脏重行在导入 MySQL uq_unit_key 唯一索引时冲突失败。"""
+    groups = {}
+    order = []
+    has_dup = False
+    for r in (rows or ()):
+        uk = T.dashboard_unit_key_of(r)
+        if uk in groups:
+            has_dup = True
+            groups[uk].append(r)
+        else:
+            groups[uk] = [r]
+            order.append(uk)
+    if not has_dup:
+        return list(rows or ())
+    out = []
+    for uk in order:
+        grp = groups[uk]
+        if len(grp) == 1:
+            out.append(grp[0])
+        else:
+            picked, _ = pack_builder.pick_dashboard_price_rows(grp, source_file=f'{T.DASHBOARD_PRICE_TABLE}.csv')
+            out.append(picked[0] if picked else grp[0])
+    return out
 
 
 def _write_published_csv_layer(pub_dir, dash_tables, pub_meta):
@@ -166,6 +193,7 @@ def cmd_csv_to_mysql(args):
         has_explicit_work_dash = os.path.exists(T.table_path(args.data_dir, T.DASHBOARD_PRICE_TABLE))
         if has_explicit_work_dash:
             d_cols, d_rows = csv_store.load_table(T.DASHBOARD_PRICE_TABLE)
+            d_rows = _dedup_dashboard_price_rows(d_rows)
             d_rows = S.normalize_table_row_ids(T.DASHBOARD_PRICE_TABLE, d_rows)
             src_tables[T.DASHBOARD_PRICE_TABLE] = d_rows
             staged[T.DASHBOARD_PRICE_TABLE] = (d_cols, d_rows)
@@ -201,9 +229,19 @@ def cmd_csv_to_mysql(args):
                 mysql.save_raw_aliases(aliases)
                 runtime_notes.append('raw_aliases')
             batches = csv_store.load_import_review_batches()
-            if batches:
+            if batches or args.force:
                 mysql.save_import_review_batches(batches)
-                runtime_notes.append(f'复核批次={len(batches)}')
+                if batches:
+                    runtime_notes.append(f'复核批次={len(batches)}')
+            load_sg = getattr(csv_store, 'load_spec_governance', None)
+            save_sg = getattr(mysql, 'save_spec_governance', None)
+            spec_gov = load_sg() if callable(load_sg) else None
+            if callable(save_sg):
+                if isinstance(spec_gov, dict):
+                    save_sg(spec_gov)
+                    runtime_notes.append('spec_governance')
+                elif args.force:
+                    save_sg(spec_governance.normalize_governance_doc(None))
             events = csv_store.load_analytics_events()
             if events or args.force:
                 mysql.replace_analytics_events(events)
@@ -219,6 +257,10 @@ def cmd_csv_to_mysql(args):
             has_csv_pub = bool(csv_pub_meta is not None and os.path.exists(T.table_path(pub_dir, T.DASHBOARD_PRICE_TABLE)))
             if has_csv_pub:
                 dash_tables = pub_csv.load_dashboard_tables()
+                if T.DASHBOARD_PRICE_TABLE in dash_tables:
+                    dash_tables[T.DASHBOARD_PRICE_TABLE] = _dedup_dashboard_price_rows(
+                        dash_tables[T.DASHBOARD_PRICE_TABLE]
+                    )
                 mysql.commit_dashboard_tables(dash_tables, csv_pub_meta)
                 runtime_notes.append(f'看板发布层={len(dash_tables.get(T.DASHBOARD_PRICE_TABLE, []))}行')
             elif args.force:
@@ -340,6 +382,14 @@ def cmd_mysql_to_csv(args):
                 csv_store.save_import_review_batches(batches)
                 if batches:
                     runtime_notes.append(f'复核批次={len(batches)}')
+            load_sg = getattr(mysql, 'load_spec_governance', None)
+            save_sg = getattr(csv_store, 'save_spec_governance', None)
+            spec_gov = load_sg() if callable(load_sg) else None
+            if isinstance(spec_gov, dict) and callable(save_sg):
+                save_sg(spec_gov)
+                runtime_notes.append('spec_governance')
+            elif args.force:
+                T._unlink_quiet(os.path.join(args.data_dir, spec_governance.GOV_FILENAME))
             events = mysql.load_analytics_events()
             if events or args.force:
                 csv_store.replace_analytics_events(events)

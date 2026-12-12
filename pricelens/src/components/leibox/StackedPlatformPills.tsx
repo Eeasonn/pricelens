@@ -6,7 +6,7 @@
 // ============================================================
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Tooltip } from 'antd';
-import { color, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { color, selectAccentFaint, selectSoft, selectSoftInk } from '../../theme/tokens';
 import './leibox.css';
 
 export interface StackedPlatformItem {
@@ -152,6 +152,11 @@ export default function StackedPlatformPills({
       onBlur={() => { if (stackable) setHovered(false); }}
       onClick={(e) => {
         if (!stackable) return;
+        if (!open) {
+          e.stopPropagation();
+          setPinned(true);
+          return;
+        }
         if (!onSelect) {
           e.stopPropagation();
           setPinned((v) => !v);
@@ -174,16 +179,21 @@ export default function StackedPlatformPills({
               className="lpl-stacked-pill"
               data-secondary={i > 0 ? 'true' : 'false'}
               onClick={
-                onSelect && (open || i === 0)
+                stackable && !open
                   ? (e) => {
                       e.stopPropagation();
-                      onSelect(pf.name);
+                      setPinned(true);
                     }
-                  : undefined
+                  : onSelect && open
+                    ? (e) => {
+                        e.stopPropagation();
+                        onSelect(pf.name);
+                      }
+                    : undefined
               }
               style={{
                 zIndex: items.length - i,
-                border: `1px solid ${picked ? color.link : pf.isDefault ? '#93c5fd' : color.hairline}`,
+                border: `1px solid ${picked ? color.link : pf.isDefault ? selectAccentFaint : color.hairline}`,
                 background: picked ? color.link : pf.isDefault ? selectSoft : color.canvas,
                 color: picked ? color.onPrimary : pf.isDefault ? selectSoftInk : color.body,
                 fontWeight: picked || pf.isDefault ? 600 : 400,

@@ -23,8 +23,8 @@ import { productDisplayName } from '../../dataModel/displayName';
 import { downloadXlsx } from '../../dataModel/xlsx';
 import type { Industry } from '../../dataModel/types';
 import type { ProductSelection } from '../../state/filtersTypes';
-import { setLeaveGuard } from '../../state/PageContext';
-import { setReloadDirtyCheck } from '../../data/serviceMode';
+import { registerLeaveGuard } from '../../state/PageContext';
+import { registerReloadDirtyCheck } from '../../data/serviceMode';
 import { color, formatPrice, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import BrandDot, { brandLabelOf } from '../../components/BrandMark';
 import { brandOfModel, compareRomram, configTextOf, modelNameOf, ownBrand } from '../../components/ProductCascader/tree';
@@ -471,6 +471,7 @@ export default function BenchmarkPage({
   const idx = useMemo(() => productIndexes(), [configVersion]);
 
   const reqIdRef = useRef(0);
+  const conflictStaleRef = useRef(false);
 
   /** silent = 保存后原位重读（不出「正在读取」——那会让整个矩阵重挂、滚动位置回到顶部，审计 C-45） */
   const load = useCallback(async (silent = false): Promise<void> => {
@@ -480,6 +481,7 @@ export default function BenchmarkPage({
     try {
       const r = await fetchAllRows('对标表');
       if (seq !== reqIdRef.current) return;
+      conflictStaleRef.current = false;
       setBaseRows(r.rows);
     } catch (e) {
       if (seq !== reqIdRef.current) return;
@@ -494,8 +496,10 @@ export default function BenchmarkPage({
   }, [load]);
 
   useEffect(() => {
-    setLeaveGuard(() => editsRef.current.size === 0 || window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，离开后将丢失。确定离开？`));
-    setReloadDirtyCheck(() => editsRef.current.size > 0);
+    const unregisterLeave = registerLeaveGuard(
+      () => editsRef.current.size === 0 || window.confirm(`有 ${editsRef.current.size} 个主品规格的竞品配置未保存，离开后将丢失。确定离开？`),
+    );
+    const unregisterDirty = registerReloadDirtyCheck(() => editsRef.current.size > 0);
     const onUnload = (e: BeforeUnloadEvent): void => {
       if (editsRef.current.size > 0) {
         e.preventDefault();
@@ -504,8 +508,8 @@ export default function BenchmarkPage({
     };
     window.addEventListener('beforeunload', onUnload);
     return () => {
-      setLeaveGuard(null);
-      setReloadDirtyCheck(null);
+      unregisterLeave();
+      unregisterDirty();
       window.removeEventListener('beforeunload', onUnload);
       if (editsRef.current.size > 0) {
         emitAdminBadges({ refresh: true });
@@ -1266,7 +1270,15 @@ export default function BenchmarkPage({
   ];
 
   // ---- 保存 ----
-  const discard = (): void => setDraftState(EMPTY_DRAFT);
+  const discard = (): void => {
+    setDraftState(EMPTY_DRAFT);
+    setSaveError(null);
+    setStaleRejected([]);
+    if (conflictStaleRef.current) {
+      conflictStaleRef.current = false;
+      void load(true);
+    }
+  };
   /** 保存被拒且原因是「竞品侧在主表没有价格行」的竞品：报错条上给一键移除重存 */
   const [staleRejected, setStaleRejected] = useState<{ unitKey: string; compKey: string }[]>([]);
 
@@ -1304,6 +1316,10 @@ export default function BenchmarkPage({
       });
       await load(true);
     } catch (e) {
+      const errLike = e as { status?: number; code?: string } | null;
+      if (errLike?.status === 409 || errLike?.code === 'version_conflict') {
+        conflictStaleRef.current = true;
+      }
       setSaveError(apiErrorText(e));
       setStaleRejected(e instanceof AdminApiError ? staleCompsOf(e.results, upserts, allUnits) : []);
     } finally {
@@ -1514,9 +1530,16 @@ export default function BenchmarkPage({
     );
     const stamp = localStamp().slice(0, 10);
     const name = `对标表-当前筛选-${stamp}`;
-    if (format === 'xlsx') downloadXlsx([{ name: '对标表', rows: [BENCH_TABLE_COLUMNS, ...rows.map((r) => BENCH_TABLE_COLUMNS.map((c) => r[c] ?? ''))] }], `${name}.xlsx`);
-    else saveBlob(rowsToCsv(BENCH_TABLE_COLUMNS, rows, { excelSafe: true }), `${name}.csv`);
-    trackAnalyticsEvent({ type: 'export', page: 'config', detail: '对标表:page-filtered-' + format });
+    if (format === 'xlsx' && rows.length <= 15000) {
+      downloadXlsx([{ name: '对标表', rows: [BENCH_TABLE_COLUMNS, ...rows.map((r) => BENCH_TABLE_COLUMNS.map((c) => r[c] ?? ''))] }], `${name}.xlsx`);
+      trackAnalyticsEvent({ type: 'export', page: 'config', detail: '对标表:page-filtered-xlsx' });
+    } else {
+      if (format === 'xlsx') {
+        message.info(`当前筛选超过 15,000 行（共 ${formatInt(rows.length)} 行），已自动改用 UTF-8 CSV 导出避免浏览器内存溢出`);
+      }
+      saveBlob(rowsToCsv(BENCH_TABLE_COLUMNS, rows, { excelSafe: true }), `${name}.csv`);
+      trackAnalyticsEvent({ type: 'export', page: 'config', detail: '对标表:page-filtered-csv' });
+    }
   };
 
   // ---- 抽屉候选列表：该竞品品牌在当前国家 / 多国范围 × 产业下的全部规格，按 |Δ$| 升序 ----

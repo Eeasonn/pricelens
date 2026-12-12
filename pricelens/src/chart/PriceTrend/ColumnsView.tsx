@@ -43,7 +43,7 @@ import {
   type ColumnGroup,
 } from './columnsModel';
 import PlacementPanel, { placementAriaOf, type PlacementLockTarget } from './PlacementPanel';
-import { flyToLegend } from './flyToLegend';
+import { consumeUrlViewFlagOverrides, dismissLegendToast, flyToLegend, readUrlViewFlagDefault } from './flyToLegend';
 // 取数口径 = 顶部全局平台筛选器（与价格页同口径；2026-11-27 演进版退场后是唯一口径）
 import { platformLevelForChannel } from '../../state/urlSync';
 import usePageViewState, { isStringPair } from '../../state/usePageViewState';
@@ -86,6 +86,7 @@ import {
   enumerateBuckets,
   estGridLeft,
   evenAxisTickStep,
+  MIN_WINDOW,
   normalizeWindow,
   padYScaleToHeight,
   perUsdOf,
@@ -106,6 +107,7 @@ import {
   collectTierValues,
   nameZonePlan,
   normalizeLineShape,
+  scaleToDisplay,
   seriesPillMetaOf,
   thinTickRows,
   type LineShapeChoice,
@@ -192,7 +194,7 @@ export default function ColumnsView(props: {
   const lineShapePrefNorm = normalizeLineShape(lineShapePref);
   const lineShape: LineShapeChoice = lineShapePrefNorm;
   // 缺周沿用（2026-12-10 Eason：默认打开；与产品组同一会话态键）
-  const [carryGapOn, setCarryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => true);
+  const [carryGapOn, setCarryGapOn] = usePageViewState<boolean>('dashboard.carryGap', () => readUrlViewFlagDefault('cf'));
   const [labelMode, setLabelMode] = usePageViewState<'detail' | 'compact'>('dashboard.labelMode', () => 'compact');
   // 大促档期 / 促销权益 / 价格变化提醒：与对标视图同一会话态键（阈值包在 { at } 里存——usePageViewState 的 null 默认值只放行对象）
   const [promoBandsOn, setPromoBandsOn] = usePageViewState<boolean>('dashboard.promoBandsOn', () => false);
@@ -209,8 +211,17 @@ export default function ColumnsView(props: {
   const [gearOpen, setGearOpen] = useState(false);
   const [tipMode, setTipMode] = usePageViewState<'discount' | 'wow'>('dashboard.tipMode', () => 'wow');
   // 与产品组视图共用同一份时间同步会话键（dashboard.synced），避免跨视图脑裂
-  const [synced, setSynced] = usePageViewState<boolean>('dashboard.synced', () => true);
-  const [yAlign, setYAlign] = usePageViewState<boolean>('dashboard.yAlign', () => true);
+  const [synced, setSynced] = usePageViewState<boolean>('dashboard.synced', () => readUrlViewFlagDefault('ts'));
+  const [yAlign, setYAlign] = usePageViewState<boolean>('dashboard.yAlign', () => readUrlViewFlagDefault('ys'));
+  useLayoutEffect(() => {
+    const seeds = consumeUrlViewFlagOverrides();
+    if (!seeds) return;
+    if (seeds.cfFalse) setCarryGapOn(false);
+    if (seeds.tsFalse) setSynced(false);
+    if (seeds.ysFalse) setYAlign(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => () => dismissLegendToast(), []);
   const colYAlign = placement ? true : yAlign;
   const [brandWins, setBrandWins] = usePageViewState<Record<string, [number, number] | null>>('columns.groupWins', () => ({}));
   const [brandWinsGran, setBrandWinsGran] = usePageViewState<string>('columns.groupWinsGran', () => state.granularity);
@@ -224,7 +235,26 @@ export default function ColumnsView(props: {
     setBrandWins(v);
     setBrandWinsGran(state.granularity);
   };
-  const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set());
+  const [hiddenSeriesKeys, setHiddenSeriesKeys] = usePageViewState<string[]>(
+    'dashboard.hiddenSeriesKeys',
+    () => [],
+    (v): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string'),
+  );
+  const hiddenKeys = useMemo(() => new Set(hiddenSeriesKeys), [hiddenSeriesKeys]);
+  const setHiddenKeys = useCallback(
+    (next: Set<string> | ((prev: Set<string>) => Set<string>)): void => {
+      setHiddenSeriesKeys((prevArr) => {
+        const prevSet = new Set(prevArr);
+        const resolved = typeof next === 'function' ? next(prevSet) : next;
+        const nextArr = [...resolved];
+        if (nextArr.length === prevArr.length && nextArr.every((k, i) => k === prevArr[i])) {
+          return prevArr;
+        }
+        return nextArr;
+      });
+    },
+    [setHiddenSeriesKeys],
+  );
   const [hoverKey, setHoverKey] = useState<string | null>(null);
   const [adjusting, setAdjusting] = useState(false);
   const [brushRange, setBrushRange] = useState<[number, number] | null>(null);
@@ -234,6 +264,16 @@ export default function ColumnsView(props: {
   const [lastBrushCol, setLastBrushCol] = useState<string | null>(null);
   // 2026-12-10 Eason：时间段分析同步与轴同步彻底解耦，各列底部卡片可独立切换区间极差/区间涨跌
   const [rangeSynced, setRangeSynced] = usePageViewState<boolean>('dashboard.rangeSync', () => true);
+  useLayoutEffect(() => {
+    if (
+      synced &&
+      !rangeSynced &&
+      brushRange == null &&
+      Object.values(brandBrushes).every((v) => v == null)
+    ) {
+      setRangeSynced(true);
+    }
+  }, [synced, rangeSynced, brushRange, brandBrushes, setRangeSynced]);
   const [rangeMode, setRangeMode] = usePageViewState<RangeMode>('dashboard.rangeMode', () => 'extreme');
   const [colRangeModes, setColRangeModes] = useState<Record<string, RangeMode>>({});
   const [crossIdx, setCrossIdx] = useState<number | null>(null);
@@ -360,9 +400,11 @@ export default function ColumnsView(props: {
     if (prev.gran === state.granularity && prev.key === key) return;
     rangeWatchRef.current = { gran: state.granularity, key };
     commitBrandWins({});
+    brandBrushesRef.current = {};
     setBrandBrushes({});
     setLastBrushCol(null);
     setBrushRange(null);
+    if (synced && !rangeSynced) setRangeSynced(true);
     if (prev.gran !== state.granularity) return;
     commitWindowIds(null);
   }, [state.granularity, state.rangeStart, state.rangeEnd]);
@@ -374,9 +416,11 @@ export default function ColumnsView(props: {
   );
   const scopeBrushSeenRef = useRef(scopeBrushResetKey);
   useEffect(() => {
+    brandBrushesRef.current = {};
     setBrushRange(null);
     setBrandBrushes({});
     setLastBrushCol(null);
+    if (synced && !rangeSynced) setRangeSynced(true);
     setCrossIdx(null);
     setBrandCross({});
     crosshairYBusRef.current.emit(null);
@@ -386,12 +430,21 @@ export default function ColumnsView(props: {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeBrushResetKey]);
-  // 选择集变化 = 图例隐藏 / 悬停残留失效
-  const selSig = useMemo(() => JSON.stringify(sels.map(selKey)), [sels]);
+  // 国家/产业/选品结构真正变化时清理图例隐藏与悬停残留（挂载首跑保留跨视图共享的 hiddenSeriesKeys）
+  const selSig = useMemo(
+    () => JSON.stringify([state.countryCode, state.industry, sels.map(selKey)]),
+    [state.countryCode, state.industry, sels],
+  );
+  const selSigSeenRef = useRef<string | null>(null);
   useEffect(() => {
-    setHiddenKeys(new Set());
+    if (selSigSeenRef.current === null || selSigSeenRef.current === selSig) {
+      selSigSeenRef.current = selSig;
+      return;
+    }
+    selSigSeenRef.current = selSig;
+    setHiddenSeriesKeys([]);
     setHoverKey(null);
-  }, [selSig]);
+  }, [selSig, setHiddenSeriesKeys]);
   // 换主品 / 价格类型 / 币种 → 滑杆倍率复位 ×1（2026-12-04 审计 B-28，与产品组视图同一规则）：两个视图
   // 共用同一份会话态，此前只有产品组视图复位——在品牌视图调到 ×2 后换产品仍是 ×2，切回产品组却变回 ×1。
   // 只在键相对「上次见到的值」变化时复位，挂载首跑不动会话里恢复的倍率
@@ -442,11 +495,6 @@ export default function ColumnsView(props: {
         : { panelKey: target.panelKey, itemId: target.itemId },
     );
   }, []);
-  const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${placementDualOn ? 'dual' : 'single'}|${placementHistoryOn ? 'hf' : 'cur'}|${placementMode}|${hiddenCols.join(',')}`;
-  useEffect(() => {
-    setPlacementNeed({});
-    setPlacementLockedId(null);
-  }, [placementPruneSig]);
   useEffect(() => {
     if (!placement) setPlacementLockedId(null);
   }, [placement]);
@@ -551,7 +599,7 @@ export default function ColumnsView(props: {
     navOffset: columnsNavigation.offset,
     capacity: cols,
     padTop: SCROLL_PAD_TOP,
-    padBottom: 0,
+    padBottom: 2,
     onNavScroll: columnsNavigation.onScroll,
   });
   const visibleSlotPanels = useMemo(() => {
@@ -560,6 +608,11 @@ export default function ColumnsView(props: {
     return slice.length > 0 ? slice : visPanels;
   }, [visPanels, visibleColKeys]);
   const visibleSlotKeySig = useMemo(() => visibleSlotPanels.map((p) => p.key).join(','), [visibleSlotPanels]);
+  const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${placementDualOn ? 'dual' : 'single'}|${placementHistoryOn ? 'hf' : 'cur'}|${placementMode}|${hiddenCols.join(',')}|${visibleSlotKeySig}`;
+  useEffect(() => {
+    setPlacementNeed({});
+    setPlacementLockedId(null);
+  }, [placementPruneSig]);
   const placementModel = useMemo(() => {
     if (!placement) return null;
     const visKeySet = new Set(visPanels.map((p) => p.key));
@@ -589,9 +642,10 @@ export default function ColumnsView(props: {
       )
       : base;
   }, [placement, groups, visPanels, visibleSlotPanels, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, placementNeed, includeRrpDumbbell, placementHistoryOn, placementExactOn]);
-  /** H3 实时解析的摆位锁定目标：随 plotHeight / 隐藏系列自动更新，永不陈旧 */
+  /** H3 实时解析的摆位锁定目标：随 plotHeight / 隐藏系列 / 翻页离屏自动更新，永不陈旧 */
   const resolvedPlacementLock = useMemo<PlacementLockTarget | null>(() => {
     if (!placement || !placementLockedId || !placementModel) return null;
+    if (!visibleColKeys.includes(placementLockedId.panelKey)) return null;
     const panel = placementModel.panels.find((p) => p.key === placementLockedId.panelKey);
     if (!panel) return null;
     const item = panel.items.find((it) => (it.seriesKey ?? it.selKey) === placementLockedId.itemId);
@@ -603,7 +657,7 @@ export default function ColumnsView(props: {
       yLabel: item.yLabel,
       brand: item.brand,
     };
-  }, [placement, placementLockedId, placementModel, hiddenKeys]);
+  }, [placement, placementLockedId, placementModel, visibleColKeys, hiddenKeys]);
   useEffect(() => {
     if (placementLockedId && !resolvedPlacementLock) setPlacementLockedId(null);
   }, [placementLockedId, resolvedPlacementLock]);
@@ -697,12 +751,13 @@ export default function ColumnsView(props: {
     [colYAlign, activeCol, colPanelLimitOf, colYLimitLive],
   );
   const hasAnyColYLimit = useMemo(() => {
+    if (placement) return false;
     if (colYAlign) return colYLimitLive.min != null || colYLimitLive.max != null;
     return visPanels.some((p) => {
       const lim = colPanelLimitOf(p.key);
       return lim.min != null || lim.max != null;
     });
-  }, [colYAlign, colYLimitLive, visPanels, colPanelLimitOf]);
+  }, [placement, colYAlign, colYLimitLive, visPanels, colPanelLimitOf]);
   // Y 轴范围提交（设置弹层，与产品组分图同口径）：拉齐态共用 colYLimitRaw，独立态逐品牌列写入 colPanelLimits
   const commitYLimit = (kind: 'min' | 'max', v: number | null): void => {
     if (!colYAlign && activeCol) {
@@ -818,7 +873,8 @@ export default function ColumnsView(props: {
   const scaleFor = useCallback(
     (series: Series[], seriesGroups?: readonly (readonly Series[])[]): YScale => {
       if (adjusting && scalePrevRef.current[SHARED_SCALE_KEY]) return scalePrevRef.current[SHARED_SCALE_KEY];
-      const frozenUsd = scaleBaseRef.current?.key === adaptKey ? scaleBaseRef.current.intervalUsd[SHARED_SCALE_KEY] : undefined;
+      const hasSharedManual = colYLimitLive.min != null || colYLimitLive.max != null;
+      const frozenUsd = !hasSharedManual && scaleBaseRef.current?.key === adaptKey ? scaleBaseRef.current.intervalUsd[SHARED_SCALE_KEY] : undefined;
       const frozen = frozenUsd != null ? { intervalUsd: frozenUsd } : undefined;
       const sameVisiblePage = colPrevVisibleSigRef.current === visibleSlotKeySig;
       return computeYAxis({
@@ -853,12 +909,13 @@ export default function ColumnsView(props: {
       for (const p of visPanels) m[p.key] = union;
       return m;
     }
-    // 独立 Y 轴模式：每列按自身系列、自身滞回与自身 Y 轴限位独立缩放，再把同屏可见无自定义限位列对齐等高
+    // 独立 Y 轴模式：每列按自身系列、自身滞回与自身 Y 轴限位独立缩放，自动列仅在自动列内补齐高度，再将较矮列仅做像素等高对齐
     for (const p of visPanels) {
       if (collectVisibleValues(p.vis, state.priceTypes).length === 0) continue;
-      const frozenUsd = scaleBaseRef.current?.key === adaptKey ? scaleBaseRef.current.intervalUsd[p.key] : undefined;
-      const frozen = frozenUsd != null ? { intervalUsd: frozenUsd } : undefined;
       const lim = colPanelLimitOf(p.key);
+      const hasPanelManual = lim.min != null || lim.max != null;
+      const frozenUsd = !hasPanelManual && scaleBaseRef.current?.key === adaptKey ? scaleBaseRef.current.intervalUsd[p.key] : undefined;
+      const frozen = frozenUsd != null ? { intervalUsd: frozenUsd } : undefined;
       m[p.key] = computeYAxis({
         series: p.vis,
         seriesGroups: [p.vis],
@@ -873,14 +930,39 @@ export default function ColumnsView(props: {
       });
     }
     const visKeySet = new Set(visibleSlotPanels.map((p) => p.key));
-    const visHeights = Object.entries(m)
-      .filter(([k]) => visKeySet.has(k))
+    const autoVisHeights = Object.entries(m)
+      .filter(([k]) => {
+        if (!visKeySet.has(k)) return false;
+        const lim = colPanelLimitOf(k);
+        return lim.min == null && lim.max == null;
+      })
       .map(([, s]) => s.plotHeight);
-    const targetH = Math.max(0, ...(visHeights.length > 0 ? visHeights : Object.values(m).map((s) => s.plotHeight)));
+    const allAutoHeights = Object.entries(m)
+      .filter(([k]) => {
+        const lim = colPanelLimitOf(k);
+        return lim.min == null && lim.max == null;
+      })
+      .map(([, s]) => s.plotHeight);
+    const targetH = Math.max(0, ...(autoVisHeights.length > 0 ? autoVisHeights : allAutoHeights));
     for (const k of Object.keys(m)) {
       if (!visKeySet.has(k)) continue;
       const lim = colPanelLimitOf(k);
-      if (lim.min == null && lim.max == null) m[k] = padYScaleToHeight(m[k], targetH);
+      if (lim.min == null && lim.max == null && targetH > 0) m[k] = padYScaleToHeight(m[k], targetH);
+    }
+    const rowMaxPlotHeight = Math.max(
+      0,
+      ...Object.entries(m)
+        .filter(([k]) => visKeySet.has(k))
+        .map(([, s]) => s.plotHeight),
+    );
+    if (rowMaxPlotHeight > 0) {
+      for (const k of Object.keys(m)) {
+        if (!visKeySet.has(k)) continue;
+        const curH = m[k].plotHeight;
+        if (curH > 0 && curH < rowMaxPlotHeight) {
+          m[k] = scaleToDisplay(m[k], rowMaxPlotHeight / curH);
+        }
+      }
     }
     return m;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -888,25 +970,35 @@ export default function ColumnsView(props: {
   useEffect(() => {
     if (adjusting) return; // 刷选拖动中冻结：不更新基线
     frozenScalesRef.current = scales;
+    const prevBase = scaleBaseRef.current?.key === adaptKey ? scaleBaseRef.current.intervalUsd : {};
     const intervalUsd: Record<string, number> = {};
     const prev: Record<string, YScale> = {};
     if (colYAlign) {
       const first = visPanels.find((p) => scales[p.key] != null);
       if (first) {
         prev[SHARED_SCALE_KEY] = scales[first.key];
-        intervalUsd[SHARED_SCALE_KEY] = scales[first.key].intervalUsd;
+        if (colYLimitLive.min == null && colYLimitLive.max == null) {
+          intervalUsd[SHARED_SCALE_KEY] = scales[first.key].intervalUsd;
+        } else if (prevBase[SHARED_SCALE_KEY] != null) {
+          intervalUsd[SHARED_SCALE_KEY] = prevBase[SHARED_SCALE_KEY];
+        }
       }
     } else {
       for (const [k, sc] of Object.entries(scales)) {
         prev[k] = sc;
-        intervalUsd[k] = sc.intervalUsd;
+        const lim = colPanelLimitOf(k);
+        if (lim.min == null && lim.max == null) {
+          intervalUsd[k] = sc.intervalUsd;
+        } else if (prevBase[k] != null) {
+          intervalUsd[k] = prevBase[k];
+        }
       }
     }
     scalePrevRef.current = prev;
     scaleBaseRef.current = { key: adaptKey, intervalUsd };
     colPrevVisibleSigRef.current = visibleSlotKeySig;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adaptKey, visibleSlotKeySig, scales, adjusting, visPanels, colYAlign]);
+  }, [adaptKey, visibleSlotKeySig, scales, adjusting, visPanels, colYAlign, colYLimitLive, colPanelLimitOf]);
 
   const yAxisVisible = showYTicks || (state.currency === 'usd' && showTiers);
   const panelGridTop = (yAxisVisible ? Y_AXIS_TOP_BAND : 8) + PANE_HEAD_H;
@@ -974,11 +1066,15 @@ export default function ColumnsView(props: {
   // S1 双同步模型：时间联动统一控制横轴时间窗与区间框选；区间摘要卡内仍保留临时脱离按钮
   const toggleTimeSync = (): void => {
     if (synced) {
-      commitBrandWins((prev) => {
-        const next = { ...prev };
-        for (const p of panelViews) next[p.key] = [win.s, win.e];
-        return next;
-      });
+      if (win.e - win.s + 1 < MIN_WINDOW) {
+        commitBrandWins({});
+      } else {
+        commitBrandWins((prev) => {
+          const next = { ...prev };
+          for (const p of panelViews) next[p.key] = [win.s, win.e];
+          return next;
+        });
+      }
       if (rangeSynced) {
         if (brushRange) {
           const nextBrushes: Record<string, [number, number] | null> = {};
@@ -1490,7 +1586,11 @@ export default function ColumnsView(props: {
           />
         }
       />
-      {!placement && props.fixMode && <FixModeBar onExit={() => props.onExitFixMode?.()} />}
+      {!placement && props.fixMode && (
+        <div data-export-hide="true">
+          <FixModeBar onExit={() => props.onExitFixMode?.()} />
+        </div>
+      )}
 
       {groups.length === 0 ? (
         <div role="status" data-testid="columns-empty" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 220, border: `1px dashed ${color.hairlineStrong}`, borderRadius: radius.card, background: color.canvas, color: color.mute, fontSize: 13, textAlign: 'center', padding: space.lg }}>
@@ -1507,6 +1607,7 @@ export default function ColumnsView(props: {
                 {showYAlignToggle && ri === 0 && (
                   <div
                     data-testid="y-align-anchor"
+                    data-export-hide="visibility"
                     style={{
                       position: 'absolute',
                       left: Y_ALIGN_ANCHOR_LEFT,
@@ -1532,7 +1633,13 @@ export default function ColumnsView(props: {
                 {(placementScale
                   ? axisW > 0 && axisColumn(placementScale, { noTrack: true })
                   : colYAlign && yAxisVisible && axisW > 0 && activeColScale && axisColumn(activeColScale))}
-                {placement && resolvedPlacementLock != null && ri === 0 && (() => {
+                {placement &&
+                  placementModel != null &&
+                  resolvedPlacementLock != null &&
+                  resolvedPlacementLock.y >= 0 &&
+                  resolvedPlacementLock.y <= placementModel.plotHeight &&
+                  ri === 0 &&
+                  (() => {
                   const axisColW = placementScale && axisW > 0
                     ? Math.max(axisW, priceHeaderMinWidth(state.currency, false))
                     : 0;
@@ -1580,7 +1687,7 @@ export default function ColumnsView(props: {
                               padding: '2px 6px',
                               borderRadius: 5,
                               whiteSpace: 'nowrap',
-                              boxShadow: '0 0 0 2px #ffffff, 0 2px 6px rgba(0, 112, 243, 0.28)',
+                              boxShadow: `0 0 0 2px ${color.canvas}, 0 2px 6px rgba(0, 112, 243, 0.28)`,
                             }}
                           >
                             {resolvedPlacementLock.yLabel}
@@ -1613,6 +1720,12 @@ export default function ColumnsView(props: {
                 >
                   {row.map((p) => {
                     const scale = scales[p.key];
+                    const pm = placementModel
+                      ? (placementModel.panels.find((x) => x.key === p.key) ?? { key: p.key, items: [], missing: [] })
+                      : null;
+                    const notchCount = pm
+                      ? pm.items.filter((it) => !(it.seriesKey && hiddenKeys.has(it.seriesKey))).length
+                      : p.series.length;
                     const colNameZoneW = colNameZoneWMap[p.key] ?? nameZoneW;
                     const colTickTexts = scale ? axisTickTextsOf(scale) : [];
                     const colGridLeft = estGridLeft(state.currency, showYTicks, showTiers, colTickTexts, colNameZoneW);
@@ -1630,11 +1743,11 @@ export default function ColumnsView(props: {
                           if (!gearOpen) setActiveColKey(p.key);
                         }}
                         role="figure"
-                        aria-label={placementModel
+                        aria-label={pm
                           ? placementAriaOf(
                             p.label,
                             endBucket ? placementBucketLabel(state.granularity, endBucket) : '—',
-                            placementModel.panels.find((x) => x.key === p.key) ?? { key: p.key, items: [], missing: [] },
+                            pm,
                             hiddenKeys,
                             placementDualOn,
                           )
@@ -1677,7 +1790,7 @@ export default function ColumnsView(props: {
                           {p.brand ? <BrandDot brand={p.brand} /> : null}
                           <span style={{ fontSize: 13, fontWeight: 600, color: color.ink, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.label}</span>
                           <span className="tnum" style={{ fontSize: 11, color: color.mute, whiteSpace: 'nowrap', flexShrink: 0 }}>
-                            {p.series.length} 款
+                            {notchCount} 款
                           </span>
                         </span>
                         <div
@@ -1733,44 +1846,41 @@ export default function ColumnsView(props: {
                             <HolderOutlined style={{ fontSize: 10, color: color.mute, flexShrink: 0 }} />
                           )}
                         </div>
-                        {placementModel ? (() => {
-                          const pm = placementModel.panels.find((x) => x.key === p.key) ?? { key: p.key, items: [], missing: [] };
-                          return (
-                            <PlacementPanel
-                              label={p.label}
-                              panel={pm}
-                              plotHeight={placementModel.plotHeight}
-                              plotTop={panelGridTop}
-                              endBucket={endBucket}
-                              granularity={state.granularity}
-                              currency={state.currency}
-                              priceTypes={state.priceTypes}
-                              hiddenKeys={hiddenKeys}
-                              mode={placementMode}
-                              hoverKey={hoverHere}
-                              activeLock={resolvedPlacementLock}
-                              onToggleLock={togglePlacementLock}
-                              tickYs={placementTickYs}
-                              onNeedHeight={onPlacementNeed}
-                              needSig={placementPruneSig}
-                              failed={p.failed}
-                              domain={placementModel.domain}
-                              industry={state.industry}
-                              showTiers={showTiers}
-                              showRrpDumbbell={includeRrpDumbbell}
-                              compact={!placementExactOn && cols >= 4}
-                              dualCurrency={placementDualOn}
-                              historyFallback={placementHistoryOn}
-                            />
-                          );
-                        })() : (<>
+                        {placementModel && pm ? (
+                          <PlacementPanel
+                            label={p.label}
+                            panel={pm}
+                            plotHeight={placementModel.plotHeight}
+                            plotTop={panelGridTop}
+                            endBucket={endBucket}
+                            granularity={state.granularity}
+                            currency={state.currency}
+                            priceTypes={state.priceTypes}
+                            hiddenKeys={hiddenKeys}
+                            mode={placementMode}
+                            hoverKey={hoverHere}
+                            activeLock={resolvedPlacementLock}
+                            onToggleLock={togglePlacementLock}
+                            tickYs={placementTickYs}
+                            onNeedHeight={onPlacementNeed}
+                            needSig={placementPruneSig}
+                            failed={p.failed}
+                            domain={placementModel.domain}
+                            industry={state.industry}
+                            showTiers={showTiers}
+                            showRrpDumbbell={includeRrpDumbbell}
+                            compact={!placementExactOn && cols >= 4}
+                            dualCurrency={placementDualOn}
+                            historyFallback={placementHistoryOn}
+                          />
+                        ) : (<>
                         <Chart
                           hidePillBrand={hidePillBrand}
                           // 2026-12-10 Eason：品牌图与产品组数值卡片统一固定放图下方（紧跟时间轨之下），
                           // 图顶紧凑、各列折线与时间轨天然对齐；区间态原地切区间极差/涨跌且冻结图内悬停。
                           tipBand="bottom"
                           timeTrackSlot={(
-                            <div style={{ display: 'flex', alignItems: 'center', margin: `2px ${GRID.right}px 6px 0` }}>
+                            <div data-export-hide="true" style={{ display: 'flex', alignItems: 'center', margin: `2px ${GRID.right}px 6px 0` }}>
                               <div
                                 style={{
                                   minWidth: colGeomByKey[p.key]?.plotLeft ?? (colYAlign ? colNameZoneW : colGridLeft),

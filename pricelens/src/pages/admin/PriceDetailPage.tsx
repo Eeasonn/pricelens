@@ -1224,6 +1224,7 @@ export default function PriceDetailPage({
     return 'product';
   });
   const flushAdjSearchRef = useRef<(() => PriceFilters) | null>(null);
+  const confirmDiscardStagedRef = useRef<((actionLabel?: string) => boolean) | null>(null);
   const [adjReloadToken, setAdjReloadToken] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = usePageViewState<number>(
@@ -1237,8 +1238,9 @@ export default function PriceDetailPage({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [qInput, setQInput] = useState(filters.q ?? '');
+  const reloadTableRef = useRef<() => Promise<void>>(async () => {});
   // 展示明细 CRUD 直接操作对齐前端的 28 列「看板价格表」
-  const draft = useDraftRows(DISPLAY_PRICE_TABLE, { rowLabelOf });
+  const draft = useDraftRows(DISPLAY_PRICE_TABLE, { rowLabelOf, onReload: () => reloadTableRef.current() });
 
   const rawCommitSeqRef = useRef(0);
   const loadRawCommitStatus = useCallback(async (): Promise<void> => {
@@ -1351,6 +1353,8 @@ export default function PriceDetailPage({
   /** 有未保存改动时先确认（2026-12-04 审计 C-02）：带确认的这些入口做完都要重读表，重读会清掉未保存的改动 */
   const draftGuard = (): boolean =>
     draft.count === 0 || window.confirm(`有 ${draft.count} 处未保存的修改，继续后将丢失。确定继续？`);
+  const stagedAdjGuard = (actionLabel?: string): boolean =>
+    !(confirmDiscardStagedRef.current && !confirmDiscardStagedRef.current(actionLabel));
 
   const openThresholdModal = (): void => {
     if (!draftGuard()) return;
@@ -1627,6 +1631,7 @@ export default function PriceDetailPage({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters, sort, page, pageSize, onlyIssues, onlyMultiCandidates, kinds]);
+  reloadTableRef.current = load;
   useEffect(() => {
     if (effectiveView !== 'table') return;
     void load();
@@ -1757,6 +1762,15 @@ export default function PriceDetailPage({
       }
       await afterMutation();
     } catch (e) {
+      const errLike = e as { status?: number; code?: string } | null;
+      if (errLike?.status === 409 || errLike?.code === 'version_conflict') {
+        setAdjReloadToken((n) => n + 1);
+        void loadRawCommitStatus();
+        void loadIssues();
+        if (effectiveViewRef.current === 'table' && draft.count === 0) {
+          void load();
+        }
+      }
       message.error(apiErrorText(e));
     } finally {
       setCommitRawBusy(false);
@@ -1938,6 +1952,15 @@ export default function PriceDetailPage({
       setIgnoring(null);
       await afterMutation();
     } catch (e) {
+      const errLike = e as { status?: number; code?: string } | null;
+      if (errLike?.status === 409 || errLike?.code === 'version_conflict') {
+        setAdjReloadToken((n) => n + 1);
+        void loadRawCommitStatus();
+        void loadIssues();
+        if (effectiveViewRef.current === 'table' && draft.count === 0) {
+          void load();
+        }
+      }
       message.error(apiErrorText(e));
     } finally {
       setIgnoreBusy(false);
@@ -2145,6 +2168,15 @@ export default function PriceDetailPage({
       else message.warning(msg);
       await afterMutation();
     } catch (e) {
+      const errLike = e as { status?: number; code?: string } | null;
+      if (errLike?.status === 409 || errLike?.code === 'version_conflict') {
+        setAdjReloadToken((n) => n + 1);
+        void loadRawCommitStatus();
+        void loadIssues();
+        if (effectiveViewRef.current === 'table' && draft.count === 0) {
+          void load();
+        }
+      }
       message.error(apiErrorText(e));
     } finally {
       setBatchEditBusy(false);
@@ -2268,6 +2300,7 @@ export default function PriceDetailPage({
   /** 打开「清空全表」确认弹窗（查整表无筛选总行数，避免误以为只清当前筛选结果） */
   const openClearAllTable = async (target: '看板价格表' | '价格主表'): Promise<void> => {
     if (target === DISPLAY_PRICE_TABLE && !draftGuard()) return;
+    if (target === '价格主表' && !stagedAdjGuard()) return;
     const seq = ++clearAllSeqRef.current;
     setClearAllTarget(target);
     setClearAllConfirm('');
@@ -2448,6 +2481,7 @@ export default function PriceDetailPage({
         q: curTableFilters.q,
       }));
     } else {
+      if (!stagedAdjGuard()) return;
       const curAdj = flushAdjSearchRef.current ? flushAdjSearchRef.current() : adjFilters;
       const nextTable: PriceFilters = {
         ...filtersRef.current,
@@ -2544,7 +2578,7 @@ export default function PriceDetailPage({
                 </Button>
               )}
               {canEdit && serverOn && (
-                <Button size="small" onClick={() => draftGuard() && setImportOpen(true)} data-testid="open-import">
+                <Button size="small" onClick={() => draftGuard() && stagedAdjGuard() && setImportOpen(true)} data-testid="open-import">
                   导入
                 </Button>
               )}
@@ -2623,6 +2657,7 @@ export default function PriceDetailPage({
                     icon={<CheckCircleOutlined />}
                     data-testid="open-commit-raw-modal"
                     onClick={() => {
+                      if (!stagedAdjGuard('commit-raw')) return;
                       void loadRawCommitStatus();
                       setCommitRawMode('upsert');
                       setCommitRawOpen(true);
@@ -2651,7 +2686,12 @@ export default function PriceDetailPage({
                 aria-label="清洗视角"
                 data-testid="raw-clean-subview-switch"
                 value={judgeSubView}
-                onChange={(v) => setJudgeSubView(v as 'product' | 'week' | 'spec')}
+                onChange={(v) => {
+                  const nextSub = v as 'product' | 'week' | 'spec';
+                  if (nextSub === judgeSubView) return;
+                  if (!stagedAdjGuard()) return;
+                  setJudgeSubView(nextSub);
+                }}
                 options={[
                   { label: '按产品整品清洗', value: 'product' },
                   { label: '按周逐条裁决', value: 'week' },
@@ -2682,6 +2722,7 @@ export default function PriceDetailPage({
                 }}
                 onOpenSpecGovernance={() => setJudgeSubView('spec')}
                 flushSearchRef={flushAdjSearchRef}
+                confirmDiscardStagedRef={confirmDiscardStagedRef}
               />
             ) : judgeSubView === 'spec' ? (
               <SpecGovernancePanel
@@ -3067,34 +3108,36 @@ export default function PriceDetailPage({
       </div>
 
       {/* 导入弹层（自动识别 28 列前端展示表 / Raw 标准价格表，拒绝原始全量表） */}
-      <Modal
-        title="导入价格数据（Raw / 前端展示表）"
-        open={importOpen}
-        onCancel={() => setImportOpen(false)}
-        footer={null}
-        width={920}
-        style={{ top: 24, maxWidth: 'calc(100vw - 32px)' }}
-        styles={{ body: { maxHeight: 'calc(100vh - 150px)', overflowY: 'auto', overflowX: 'hidden' } }}
-        destroyOnHidden
-      >
-        <ImportPanel
-          tables={[DISPLAY_PRICE_TABLE, '价格主表']}
-          canEdit={canEdit}
-          defaultTable={effectiveView === 'judge' ? '价格主表' : DISPLAY_PRICE_TABLE}
-          bare
-          onDone={async () => {
-            await afterMutation();
-          }}
-          onGoRawClean={() => {
-            setImportOpen(false);
-            switchViewMode('judge');
-          }}
-          onNavigateSection={(sec) => {
-            setImportOpen(false);
-            onNavigateSection?.(sec);
-          }}
-        />
-      </Modal>
+      {importOpen && (
+        <Modal
+          title="导入价格数据（Raw / 前端展示表）"
+          open={importOpen}
+          onCancel={() => setImportOpen(false)}
+          footer={null}
+          width={920}
+          style={{ top: 24, maxWidth: 'calc(100vw - 32px)' }}
+          styles={{ body: { maxHeight: 'calc(100vh - 150px)', overflowY: 'auto', overflowX: 'hidden' } }}
+          destroyOnHidden
+        >
+          <ImportPanel
+            tables={[DISPLAY_PRICE_TABLE, '价格主表']}
+            canEdit={canEdit}
+            defaultTable={effectiveView === 'judge' ? '价格主表' : DISPLAY_PRICE_TABLE}
+            bare
+            onDone={async () => {
+              await afterMutation();
+            }}
+            onGoRawClean={() => {
+              setImportOpen(false);
+              switchViewMode('judge');
+            }}
+            onNavigateSection={(sec) => {
+              setImportOpen(false);
+              onNavigateSection?.(sec);
+            }}
+          />
+        </Modal>
+      )}
 
       {/* Raw 清洗确认写入「展示明细（28 列）」弹窗 */}
       <Modal

@@ -90,7 +90,7 @@ from store import DEFAULT_CLEAN, PublishForbiddenError, Store, VersionConflict, 
 from tables import ALL_STORE_TABLES, SchemaMismatchError, TABLES  # noqa: E402
 
 HOST = os.environ.get("PRICLENS_HOST", "127.0.0.1").strip() or "127.0.0.1"
-PORT = int(os.environ.get("PRICLENS_PORT", "8321"))
+PORT = int((os.environ.get("PRICLENS_PORT") or "8321").strip() or "8321")
 _DEV = os.path.basename(os.path.dirname(HERE)) == "pricelens"
 
 

@@ -26,7 +26,6 @@ import {
   type ComboScope,
   type StoredCombo,
 } from './combos';
-import { recordMainsChange } from './mainsUndo';
 import { selectionValidFor, withCompares } from '../../state/mainSelection';
 import { G } from './pickerGeometry';
 import { POPOVER_Z, useTopEscClose } from './pickerBits';
@@ -112,7 +111,7 @@ export default function TemplateRow({
     const cList: ComboWithAvail[] = [];
     const pList: (ComboWithAvail & { idx: number })[] = [];
     rawCombos.forEach((combo, idx) => {
-      const avail = comboCountryAvailability(combo, countryCode, industry);
+      const avail = comboCountryAvailability(combo, countryCode, industry, state.platform);
       if (comboScopeOf(combo) === 'country') {
         if (combo.countryCode === countryCode) cList.push({ combo, avail });
       } else {
@@ -129,7 +128,7 @@ export default function TemplateRow({
       countryEntries: cList,
       publicEntries: pList.map(({ combo, avail }) => ({ combo, avail })),
     };
-  }, [rawCombos, countryCode, industry]);
+  }, [rawCombos, countryCode, industry, state.platform]);
 
   const [expandedCountry, setExpandedCountry] = useState(false);
   const [expandedPublic, setExpandedPublic] = useState(false);
@@ -232,20 +231,26 @@ export default function TemplateRow({
     if (visiblePublic >= publicEntries.length && expandedPublic) setExpandedPublic(false);
   }, [visiblePublic, publicEntries.length, expandedPublic]);
 
-  /** 套用模板：按当前国家适配规格并剔除缺席型号后，追加到当前暂存选品 */
+  /** 套用模板：按当前国家与平台适配规格并剔除缺席型号后，追加到当前暂存选品 */
   const appendCombo = (entry: ComboWithAvail): void => {
     const { combo: c, avail } = entry;
     if (avail.available === 0 || avail.remappedCards.length === 0) {
       message.info('当前国家暂无该模板产品数据');
       return;
     }
-    const adaptedCombo: StoredCombo = { ...c, cards: avail.remappedCards };
     const valid = (s: ProductSelection): boolean => selectionValidFor(s, countryCode, industry);
-    const plan = planAppend(currentMains, adaptedCombo);
+    const plan = planAppend(currentMains, avail.remappedCards);
     let next = [...currentMains];
     let wrote = false;
     for (const card of plan.fresh) {
-      if (card.main == null || !valid(card.main)) continue;
+      if (card.main == null) {
+        const validComps = card.compares.filter(valid);
+        if (!validComps.length) continue;
+        next.push({ ...card, main: null, compares: validComps });
+        wrote = true;
+        continue;
+      }
+      if (!valid(card.main)) continue;
       next.push({ ...card, compares: card.compares.filter(valid) });
       wrote = true;
     }
@@ -263,8 +268,6 @@ export default function TemplateRow({
       return;
     }
     const skipped = Math.max(0, avail.total - avail.available);
-    const tip = skipped > 0 ? `已加入模板「${c.label}」（跳过 ${skipped} 款当前国家无数据产品）` : `已加入模板「${c.label}」`;
-    recordMainsChange(tip, currentMains, next, { countryCode, industry });
     if (skipped > 0) message.info(`已套用模板「${c.label}」，跳过 ${skipped} 款当前国家无数据产品`);
     applyMains(next);
   };

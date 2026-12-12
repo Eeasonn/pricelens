@@ -112,7 +112,7 @@ export default function TableQuickIO({ table, extraTables, canEdit, filteredQuer
         )}
       </Space>
 
-      {canEdit && service && (
+      {canEdit && service && importOpen && (
         <Modal
           title={`${table} · 导入`}
           open={importOpen}

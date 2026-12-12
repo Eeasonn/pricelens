@@ -7,12 +7,74 @@
 // 桶枚举与 dataBucketRange/enumerateBuckets 同口径（价格看板与量价看板共用
 // 本入口，FilterBar showTime 时渲染在币种右侧）。
 // ============================================================
-import { useMemo } from 'react';
-import { TimeRangeCluster } from '../../chart/PriceTrend/XBrush';
+import dayjs, { type Dayjs } from 'dayjs';
+import { CalendarOutlined } from '@ant-design/icons';
+import { ConfigProvider, DatePicker, Segmented } from 'antd';
+import zhCN from 'antd/locale/zh_CN';
+import { cloneElement, isValidElement, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import { dimTime } from '../../data';
+import { weeklyPriceProvenanceOf } from '../../dataModel/priceProvenance';
+import type { AggMode, Granularity, Industry } from '../../dataModel/types';
 import { dataBucketRange, enumerateBuckets, type Bucket } from '../../chart/PriceTrend/helpers';
 import { useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
 import { useNarrowViewport } from '../../state/useNarrowViewport';
+import { color, font, fontSize } from '../../theme/tokens';
+import { filterBarTheme } from './index';
+import { bucketIdOfDate, convertRangeBuckets, dateOfBucket } from './timeUtils';
+
+const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
+
+export interface ScopeBucketCoverage {
+  fromId: string;
+  toId: string;
+  isPartial: boolean;
+  coveredBucketIds: ReadonlySet<string>;
+}
+
+/** 解析当前「国家 × 产业」在目标时间粒度下的有价覆盖桶集合（用于对短历史国家弱化标注无数据时段） */
+export function scopeBucketCoverageOf(
+  countryCode: string,
+  industry: Industry,
+  granularity: Granularity,
+  buckets: readonly Bucket[],
+): ScopeBucketCoverage | null {
+  if (!buckets.length) return null;
+  const prov = weeklyPriceProvenanceOf({ countryCode, industry });
+  if (!prov.coverage) return null;
+  const fromWeek = prov.coverage.from.replace('-W', '');
+  const toWeek = prov.coverage.to.replace('-W', '');
+  let fromId = fromWeek;
+  let toId = toWeek;
+  const covered = new Set<string>();
+  if (granularity === 'week') {
+    for (const b of buckets) {
+      if (b.id >= fromWeek && b.id <= toWeek) covered.add(b.id);
+    }
+  } else {
+    const matchedRows = dimTime.filter((r) => r.week_id >= fromWeek && r.week_id <= toWeek);
+    if (matchedRows.length > 0) {
+      const ids = matchedRows
+        .map((r) => (granularity === 'month' ? r.month_id : r.quarter_id))
+        .sort();
+      fromId = ids[0];
+      toId = ids[ids.length - 1];
+      const allowedSet = new Set(ids);
+      for (const b of buckets) {
+        if (allowedSet.has(b.id) || (b.id >= fromId && b.id <= toId)) covered.add(b.id);
+      }
+    } else {
+      const conv = convertRangeBuckets(fromWeek, toWeek, 'week', granularity);
+      fromId = conv.start;
+      toId = conv.end;
+      for (const b of buckets) {
+        if (b.id >= fromId && b.id <= toId) covered.add(b.id);
+      }
+    }
+  }
+  const isPartial = buckets.some((b) => !covered.has(b.id));
+  return { fromId, toId, isPartial, coveredBucketIds: covered };
+}
 
 /** 单值选定的状态机（纯函数，测试锁定）：起点保持（由拖块控制）；起点越界
  *  （> 新终点）时，若传入前次终点 rangeEnd 则按原窗口跨度（prevEndIdx - startIdx）同步前移起点，
@@ -36,6 +98,12 @@ export function endChangePatch(
   return { adaptive: false, rangeEnd: nextEnd };
 }
 
+function formatBucketLabel(id: string, granularity: Granularity): string {
+  if (granularity === 'week' && /^\d{6}$/.test(id)) return `${id.slice(0, 4)}W${id.slice(4)}`;
+  if (granularity === 'month' && /^\d{6}$/.test(id)) return `${id.slice(0, 4)}-${id.slice(4)}`;
+  return id;
+}
+
 export default function TimeBox() {
   const { state, actions } = useFilters();
   const configVersion = useConfigVersion();
@@ -45,31 +113,245 @@ export default function TimeBox() {
     () => enumerateBuckets(state.granularity, dataStart, dataEnd),
     [state.granularity, dataStart, dataEnd, configVersion],
   );
+  const bucketSet = useMemo(() => new Set(buckets.map((b) => b.id)), [buckets]);
+  const scopeCoverage = useMemo(
+    () => scopeBucketCoverageOf(state.countryCode, state.industry, state.granularity, buckets),
+    [state.countryCode, state.industry, state.granularity, buckets, configVersion],
+  );
   // 当前最晚桶（选择器的值）；持久化/链接携带的坏 id 回落数据末端
   const endId = useMemo(() => {
     const i = buckets.findIndex((b) => b.id === state.rangeEnd);
     return i >= 0 ? buckets[i].id : buckets[buckets.length - 1]?.id ?? state.rangeEnd;
   }, [buckets, state.rangeEnd]);
 
-  // 桌面定宽不抢位（2026-11-13 Eason：所有筛选器保持一行、时间筛选器收窄——
-  // 原 flex '1 1 220px'/maxWidth 340 会把选择产品列挤窄、窄视口整行折行；
-  // 触发器「最晚·周」前缀同步撤下）；窄屏仍拉满当前行，避免选择器被裁切
   const narrow = useNarrowViewport();
+  const singlePoint = state.viewMode === 'columns' && state.columns.layout === 'placement';
+  const granularity = state.granularity;
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [rangeOpen, setRangeOpen] = useState(false);
+  const rangeOpenRef = useRef(false);
+  rangeOpenRef.current = rangeOpen;
+  const pressOpenRef = useRef(false);
+  const justPickedAtRef = useRef(0);
+  const n = buckets.length;
+
+  useEffect(() => {
+    if (!rangeOpen) return undefined;
+    const onDocPointerDown = (e: PointerEvent): void => {
+      const path = (e.composedPath?.() ?? []) as Node[];
+      const inPopup = path.some((n2) => n2 instanceof Element && n2.classList.contains('xbrush-range-popup'));
+      const root = rootRef.current;
+      if (inPopup || (root !== null && path.includes(root))) return;
+      setRangeOpen(false);
+    };
+    const onDocKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setRangeOpen(false);
+    };
+    document.addEventListener('pointerdown', onDocPointerDown, true);
+    document.addEventListener('keydown', onDocKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDocPointerDown, true);
+      document.removeEventListener('keydown', onDocKeyDown, true);
+    };
+  }, [rangeOpen]);
+
+  useEffect(() => {
+    if (!rangeOpen || !narrow) return undefined;
+    const fit = (): void => {
+      const popup = document.querySelector<HTMLElement>('.xbrush-range-popup');
+      if (!popup) return;
+      const rect = popup.getBoundingClientRect();
+      const left = parseFloat(popup.style.left || '0');
+      if (rect.left < 8) popup.style.left = `${left + (8 - rect.left)}px`;
+      else if (rect.right > window.innerWidth - 8) popup.style.left = `${left - (rect.right - (window.innerWidth - 8))}px`;
+    };
+    const frame = window.requestAnimationFrame(fit);
+    return () => window.cancelAnimationFrame(frame);
+  }, [rangeOpen, narrow, granularity]);
+
+  const granularityLabel: Record<Granularity, string> = { week: '周', month: '月', quarter: '季' };
+  useEffect(() => {
+    const inputs = rootRef.current?.querySelectorAll<HTMLInputElement>('.xbrush-range-picker input');
+    if (!inputs) return;
+    inputs[0]?.setAttribute('aria-label', `${singlePoint ? '摆位时点' : '最晚时间'}（${granularityLabel[granularity]}）`);
+  });
+
+  if (n === 0) return null;
+
+  const pickerMode: 'week' | 'month' | 'quarter' = granularity;
+  const pickerValue = dayjs(dateOfBucket(endId, granularity) ?? dateOfBucket(buckets[n - 1].id, granularity) ?? new Date());
+  const pickerFormat = (value: Dayjs): string => formatBucketLabel(bucketIdOfDate(value.toDate(), granularity), granularity);
+  const disabledDate = (value: Dayjs): boolean => {
+    const id = bucketIdOfDate(value.toDate(), granularity);
+    return !bucketSet.has(id);
+  };
+  const onPickerChange = (value: Dayjs | null): void => {
+    if (!value) return;
+    const nextEnd = bucketIdOfDate(value.toDate(), granularity);
+    const patch = endChangePatch(state.rangeStart, buckets, nextEnd, endId);
+    if (patch) actions.set(patch);
+    justPickedAtRef.current = Date.now();
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && rootRef.current?.contains(active)) active.blur();
+    setRangeOpen(false);
+  };
+  const handleOpenChange = (open: boolean): void => {
+    if (open && Date.now() - justPickedAtRef.current < 350) return;
+    setRangeOpen(open);
+  };
+
+  const renderCell = (
+    current: string | number | Dayjs,
+    info: { type: string; originNode: ReactNode },
+  ): ReactNode => {
+    if (!scopeCoverage?.isPartial || typeof current === 'string' || typeof current === 'number') {
+      return info.originNode;
+    }
+    const relevantType =
+      (granularity === 'week' && (info.type === 'week' || info.type === 'date'))
+      || (granularity === 'month' && info.type === 'month')
+      || (granularity === 'quarter' && info.type === 'quarter');
+    if (!relevantType) return info.originNode;
+    const id = bucketIdOfDate(current.toDate(), granularity);
+    if (!bucketSet.has(id) || scopeCoverage.coveredBucketIds.has(id)) {
+      return info.originNode;
+    }
+    const labelWithNoData = `${formatBucketLabel(id, granularity)}（无数据）`;
+    if (isValidElement(info.originNode)) {
+      const el = info.originNode as ReactElement<{
+        style?: CSSProperties;
+        title?: string;
+        'aria-label'?: string;
+        'data-out-of-coverage'?: string;
+        'data-bucket-id'?: string;
+      }>;
+      return cloneElement(el, {
+        style: { ...(el.props.style ?? {}), color: color.hairlineStrong },
+        title: labelWithNoData,
+        'aria-label': labelWithNoData,
+        'data-out-of-coverage': 'true',
+        'data-bucket-id': id,
+      });
+    }
+    return (
+      <span
+        data-out-of-coverage="true"
+        data-bucket-id={id}
+        title={labelWithNoData}
+        aria-label={labelWithNoData}
+        style={{ color: color.hairlineStrong }}
+      >
+        {info.originNode}
+      </span>
+    );
+  };
+
+  const renderPickerPanel = (panel: ReactNode): ReactNode => (
+    <div style={{ display: 'flex', flexDirection: 'column', maxWidth: narrow ? 'calc(100vw - 16px)' : undefined }}>
+      <div style={{ flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 10px 6px', borderBottom: `1px solid ${color.hairline}` }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+          <span style={{ color: color.body, fontSize: fontSize.caption, fontWeight: 600 }}>
+            {singlePoint ? '摆位时点' : '最晚时间'}（{granularityLabel[granularity]}）
+          </span>
+        </div>
+        {granularity !== 'week' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{ color: color.body, fontSize: fontSize.caption, fontWeight: 600 }}>聚合方式</span>
+            <Segmented
+              size={narrow ? 'middle' : 'small'}
+              aria-label="价格聚合方式"
+              value={state.agg ?? 'avg'}
+              options={[{ label: '平均价', value: 'avg' }, { label: '最低价', value: 'min' }]}
+              onChange={(value) => actions.set({ agg: value as AggMode })}
+            />
+            <span style={{ color: color.mute, fontSize: 11 }}>按周聚合</span>
+          </div>
+        )}
+        {!singlePoint && (
+          <div style={{ color: color.mute, fontSize: 11, lineHeight: '16px' }}>
+            选最晚时间；更早范围用看板底部时间轨的最早时间拖柄向左拉
+          </div>
+        )}
+        {scopeCoverage?.isPartial && scopeCoverage.fromId && (
+          <div
+            data-testid="timebox-coverage-note"
+            className="tnum"
+            style={{ ...NUM, color: color.mute, fontSize: 11, lineHeight: '16px' }}
+          >
+            当前国家有数据：{formatBucketLabel(scopeCoverage.fromId, granularity)} – {formatBucketLabel(scopeCoverage.toId, granularity)}（浅色时段无数据）
+          </div>
+        )}
+      </div>
+      {panel}
+    </div>
+  );
+
+  const endOutOfCoverage = Boolean(scopeCoverage?.isPartial && !scopeCoverage.coveredBucketIds.has(endId));
+
+  // 桌面定宽不抢位（2026-11-13 Eason：所有筛选器保持一行、时间筛选器收窄）；窄屏仍拉满当前行，避免选择器被裁切
   return (
-    <div style={{ flex: narrow ? '1 1 100%' : '0 0 auto', minWidth: 0 }}>
-      <TimeRangeCluster
-        buckets={buckets}
-        endId={endId}
-        granularity={state.granularity}
-        agg={state.agg}
-        onAggChange={(agg) => actions.set({ agg })}
-        onEndChange={(nextEnd) => {
-          const patch = endChangePatch(state.rangeStart, buckets, nextEnd, endId);
-          if (patch) actions.set(patch);
+    <div
+      title={endOutOfCoverage ? `${formatBucketLabel(endId, granularity)}（无数据）` : undefined}
+      style={{ flex: narrow ? '1 1 100%' : '0 0 auto', minWidth: 0 }}
+    >
+      <div
+        ref={rootRef}
+        style={{
+          position: 'relative',
+          display: 'flex',
+          alignItems: narrow ? 'stretch' : 'center',
+          flexDirection: narrow ? 'column' : 'row',
+          gap: 6,
+          minWidth: 0,
+          width: narrow ? '100%' : undefined,
         }}
-        singlePoint={state.viewMode === 'columns' && state.columns.layout === 'placement'}
-        placement="bottomRight"
-      />
+      >
+        <span
+          onPointerDown={(e) => {
+            if (!e.currentTarget.contains(e.target as Node)) return;
+            pressOpenRef.current = rangeOpenRef.current;
+          }}
+          onClick={(e) => {
+            if (!e.currentTarget.contains(e.target as Node)) return;
+            if (pressOpenRef.current) setRangeOpen(false);
+            else setRangeOpen(true);
+          }}
+          style={{ display: 'contents' }}
+        >
+          <ConfigProvider locale={zhCN} theme={filterBarTheme}>
+            <DatePicker
+              key={pickerMode}
+              aria-label="最晚时间筛选器"
+              className="xbrush-range-picker"
+              classNames={{ popup: { root: 'xbrush-range-popup' } }}
+              value={pickerValue}
+              picker={pickerMode}
+              format={pickerFormat}
+              suffixIcon={<CalendarOutlined style={{ color: color.mute }} />}
+              allowClear={false}
+              inputReadOnly
+              disabledDate={disabledDate}
+              cellRender={renderCell}
+              open={rangeOpen}
+              onOpenChange={handleOpenChange}
+              onChange={onPickerChange}
+              panelRender={renderPickerPanel}
+              placement="bottomRight"
+              transitionName=""
+              getPopupContainer={() => rootRef.current ?? document.body}
+              style={{
+                minWidth: 0,
+                flex: narrow ? '1 1 auto' : '0 0 132px',
+                width: narrow ? '100%' : 132,
+                height: narrow ? 44 : 30,
+              }}
+            />
+          </ConfigProvider>
+        </span>
+      </div>
     </div>
   );
 }

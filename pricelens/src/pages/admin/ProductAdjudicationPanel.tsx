@@ -10,6 +10,7 @@ import { Alert, App, Button, Empty, Input, Select, Spin, Tooltip } from 'antd';
 import {
   CheckCircleOutlined,
   CheckOutlined,
+  ReloadOutlined,
   SearchOutlined,
   SwapOutlined,
   ToolOutlined,
@@ -33,7 +34,9 @@ import {
   type AdjudicationStats,
   type TableRow,
 } from '../../data/adminApi';
-import { fullModelName } from '../../components/BrandMark';
+import { brandLabelOf, fullModelName } from '../../components/BrandMark';
+import { registerLeaveGuard } from '../../state/PageContext';
+import { registerReloadDirtyCheck } from '../../data/serviceMode';
 import {
   color,
   errorSoft,
@@ -299,6 +302,7 @@ export default function ProductAdjudicationPanel({
   onSwitchToWeekView,
   onOpenSpecGovernance,
   flushSearchRef,
+  confirmDiscardStagedRef,
 }: {
   filters: PriceFilters;
   onFiltersChange: (patch: Partial<PriceFilters>) => void;
@@ -310,6 +314,7 @@ export default function ProductAdjudicationPanel({
   onSwitchToWeekView: (patch?: Partial<PriceFilters>) => void;
   onOpenSpecGovernance: () => void;
   flushSearchRef?: MutableRefObject<(() => PriceFilters) | null>;
+  confirmDiscardStagedRef?: MutableRefObject<((actionLabel?: string) => boolean) | null>;
 }): ReactNode {
   const { message } = App.useApp();
   const configVersion = useConfigVersion();
@@ -342,6 +347,87 @@ export default function ProductAdjudicationPanel({
   const [undoCtx, setUndoCtx] = useState<{ label: string; restoreRows: TableRow[] } | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
 
+  const selectedIdRef = useRef<string | null>(selectedId);
+  selectedIdRef.current = selectedId;
+  const detailRef = useRef<AdjudicationProductDetailResult | null>(detail);
+  detailRef.current = detail;
+  const qTimerRef = useRef<number>(0);
+  const conflictStaleRef = useRef(false);
+  const resyncAfterConflictRef = useRef<() => void>(() => {});
+
+  const changedWeeksCount = useMemo(() => {
+    if (!detail) return 0;
+    return detail.weeks.filter((w) => {
+      const rid = stagedPicks[w.groupId];
+      return Boolean(rid && rid !== w.pickedRowId);
+    }).length;
+  }, [detail, stagedPicks]);
+  const changedWeeksCountRef = useRef(0);
+  changedWeeksCountRef.current = changedWeeksCount;
+
+  const confirmDiscardStaged = useCallback((actionLabel?: string): boolean => {
+    const n = changedWeeksCountRef.current;
+    if (n <= 0) return true;
+    const promptText =
+      actionLabel === 'commit-raw'
+        ? `当前产品有 ${n} 周候选调整尚未点击「确认整品采信」，直接写入展示明细将不包含这些调整。确定放弃未提交调整并继续写入？`
+        : `当前产品有 ${n} 周候选调整尚未点击「确认整品采信」，继续将放弃这些调整。确定继续？`;
+    const ok = window.confirm(promptText);
+    if (ok) {
+      if (detailRef.current) {
+        setStagedPicks(initialStagedOf(detailRef.current));
+        setActiveStrategy('initial');
+      }
+      if (conflictStaleRef.current) {
+        conflictStaleRef.current = false;
+        resyncAfterConflictRef.current();
+      }
+    }
+    return ok;
+  }, []);
+
+  useEffect(() => {
+    if (!confirmDiscardStagedRef) return;
+    confirmDiscardStagedRef.current = confirmDiscardStaged;
+    return () => {
+      confirmDiscardStagedRef.current = null;
+    };
+  }, [confirmDiscardStagedRef, confirmDiscardStaged]);
+
+  const hasStagedChanges = changedWeeksCount > 0;
+  useEffect(() => {
+    if (!hasStagedChanges) return;
+    const unregisterLeave = registerLeaveGuard(
+      () =>
+        changedWeeksCountRef.current === 0 ||
+        window.confirm(
+          `当前产品有 ${changedWeeksCountRef.current} 周候选调整尚未点击「确认整品采信」，继续将放弃这些调整。确定继续？`,
+        ),
+    );
+    const unregisterDirty = registerReloadDirtyCheck(() => changedWeeksCountRef.current > 0);
+    const onUnload = (e: BeforeUnloadEvent): void => {
+      if (changedWeeksCountRef.current > 0) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      unregisterLeave();
+      unregisterDirty();
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, [hasStagedChanges]);
+
+  const changeFilters = useCallback(
+    (patch: Partial<PriceFilters>): boolean => {
+      if (!confirmDiscardStaged()) return false;
+      onFiltersChangeRef.current(patch);
+      return true;
+    },
+    [confirmDiscardStaged],
+  );
+
   // 同步外部 filters.q
   useEffect(() => {
     setQInput(filters.q ?? '');
@@ -351,9 +437,15 @@ export default function ProductAdjudicationPanel({
   useEffect(() => {
     const trimmed = qInput.trim() || undefined;
     if (trimmed === (filters.q ?? undefined)) return;
-    const t = window.setTimeout(() => onFiltersChangeRef.current({ q: trimmed }), 250);
-    return () => window.clearTimeout(t);
-  }, [qInput, filters.q]);
+    qTimerRef.current = window.setTimeout(() => {
+      if (!confirmDiscardStaged()) {
+        setQInput(filtersRef.current.q ?? '');
+        return;
+      }
+      onFiltersChangeRef.current({ q: trimmed });
+    }, 250);
+    return () => window.clearTimeout(qTimerRef.current);
+  }, [qInput, filters.q, confirmDiscardStaged]);
 
   // 供父组件视图切换前同步冲刷搜索
   useEffect(() => {
@@ -394,6 +486,7 @@ export default function ProductAdjudicationPanel({
         limit: 120,
       });
       if (seq !== listSeqRef.current) return;
+      conflictStaleRef.current = false;
       setItems(res.items);
       setCounts(res.counts);
       setTotal(res.total);
@@ -433,6 +526,7 @@ export default function ProductAdjudicationPanel({
     try {
       const res = await fetchAdjudicationProductDetail(seriesId);
       if (seq !== detailSeqRef.current) return;
+      conflictStaleRef.current = false;
       setDetail(res);
       setStagedPicks(initialStagedOf(res));
       setActiveStrategy('initial');
@@ -452,6 +546,23 @@ export default function ProductAdjudicationPanel({
     };
   }, [selectedId, loadDetail, reloadToken]);
 
+  resyncAfterConflictRef.current = () => {
+    void loadList();
+    if (selectedIdRef.current) void loadDetail(selectedIdRef.current);
+  };
+
+  const resetStagedChanges = (): void => {
+    if (detail) {
+      setStagedPicks(initialStagedOf(detail));
+      setActiveStrategy('initial');
+    }
+    if (conflictStaleRef.current) {
+      conflictStaleRef.current = false;
+      void loadList();
+      if (selectedId) void loadDetail(selectedId);
+    }
+  };
+
   // 键盘 J / K 切换产品
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -459,66 +570,77 @@ export default function ProductAdjudicationPanel({
       const t = ev.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
       if (document.querySelector('.ant-modal-root')) return;
-      if (ev.key === 'j' || ev.key === 'J') {
+      if (ev.key === 'j' || ev.key === 'J' || ev.key === 'k' || ev.key === 'K') {
         ev.preventDefault();
-        setSelectedId((cur) => {
-          const idx = items.findIndex((it) => it.seriesId === cur);
-          return items[Math.min(items.length - 1, idx + 1)]?.seriesId ?? items[0].seriesId;
-        });
-      } else if (ev.key === 'k' || ev.key === 'K') {
-        ev.preventDefault();
-        setSelectedId((cur) => {
-          const idx = items.findIndex((it) => it.seriesId === cur);
-          return items[Math.max(0, idx - 1)]?.seriesId ?? items[0].seriesId;
-        });
+        const cur = selectedIdRef.current;
+        const idx = items.findIndex((it) => it.seriesId === cur);
+        const nextIdx =
+          ev.key === 'j' || ev.key === 'J'
+            ? Math.min(items.length - 1, idx + 1)
+            : Math.max(0, idx - 1);
+        const nextId = items[nextIdx]?.seriesId ?? items[0].seriesId;
+        if (nextId === cur) return;
+        if (!confirmDiscardStaged()) return;
+        setSelectedId(nextId);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [items]);
+  }, [items, confirmDiscardStaged]);
 
-  // 整品锁定某轨道
+  const dirtyRowIds = useMemo(() => {
+    const s = new Set<string>();
+    if (!detail) return s;
+    for (const tr of detail.tracks) {
+      for (const cell of Object.values(tr.cells)) {
+        if (cell.isDirty) s.add(cell.rowId);
+      }
+    }
+    return s;
+  }, [detail]);
+
+  // 整品锁定某轨道（跳过超低脏价疑似配件候选）
   const applyLockTrack = (tr: AdjudicationProductTrack): void => {
     if (!detail) return;
-    setStagedPicks((prev) => ({ ...prev, ...tr.lockPicks }));
+    const cleanPicks: Record<string, string> = {};
+    for (const [gid, rid] of Object.entries(tr.lockPicks)) {
+      if (!dirtyRowIds.has(rid)) cleanPicks[gid] = rid;
+    }
+    setStagedPicks((prev) => ({ ...prev, ...cleanPicks }));
     setActiveStrategy(`track:${tr.trackKey}`);
   };
 
   // 一键最平滑颜色连贯推荐
   const applySmooth = (): void => {
     if (!detail) return;
-    setStagedPicks((prev) => ({ ...prev, ...detail.smoothPicks }));
+    const cleanPicks: Record<string, string> = {};
+    for (const [gid, rid] of Object.entries(detail.smoothPicks)) {
+      if (!dirtyRowIds.has(rid)) cleanPicks[gid] = rid;
+    }
+    setStagedPicks((prev) => ({ ...prev, ...cleanPicks }));
     setActiveStrategy('smooth');
   };
 
   // 单周点击微调
-  const pickCell = (groupId: string, rowId: string): void => {
+  const pickCell = (groupId: string, rowId: string, isDirty?: boolean): void => {
+    if (isDirty || dirtyRowIds.has(rowId)) return;
     setStagedPicks((prev) => ({ ...prev, [groupId]: rowId }));
     setActiveStrategy('manual');
   };
 
-  // 计算将提交的采信清单（所有待决周 + 用户改动过的周）
+  // 计算将提交的采信清单（仅未采信周或用户实际改动过的周，避免已采信且无变更周产生 0 周空提交）
   const pendingCommitPicks = useMemo<AdjudicationPickPair[]>(() => {
     if (!detail) return [];
     const out: AdjudicationPickPair[] = [];
     for (const w of detail.weeks) {
       const targetRowId = stagedPicks[w.groupId] || w.pickedRowId;
-      if (!targetRowId) continue;
-      const changed = targetRowId !== w.pickedRowId || !w.hasAdopted;
-      if (w.hasConflict || changed) {
+      if (!targetRowId || dirtyRowIds.has(targetRowId)) continue;
+      if (targetRowId !== w.pickedRowId || !w.hasAdopted) {
         out.push({ groupId: w.groupId, rowId: targetRowId });
       }
     }
     return out;
-  }, [detail, stagedPicks]);
-
-  const changedWeeksCount = useMemo(() => {
-    if (!detail) return 0;
-    return detail.weeks.filter((w) => {
-      const rid = stagedPicks[w.groupId];
-      return Boolean(rid && rid !== w.pickedRowId);
-    }).length;
-  }, [detail, stagedPicks]);
+  }, [detail, stagedPicks, dirtyRowIds]);
 
   // 提交整品采信并切下一款
   const commitCurrentProduct = async (): Promise<void> => {
@@ -542,12 +664,22 @@ export default function ProductAdjudicationPanel({
         });
       }
       message.success(`已确认整品采信 ${res.adopted} 周${res.alreadyAdopted ? `（另有 ${res.alreadyAdopted} 周维持原采信）` : ''}`);
-      await onMutated();
       if (nextCandidate && nextCandidate !== currentId) {
         setSelectedId(nextCandidate);
       }
-      await loadList();
+      conflictStaleRef.current = false;
+      await onMutated();
     } catch (e) {
+      const errLike = e as { status?: number; code?: string } | null;
+      if (errLike?.status === 409 || errLike?.code === 'version_conflict') {
+        if (changedWeeksCountRef.current === 0) {
+          conflictStaleRef.current = false;
+          void loadList();
+          if (selectedIdRef.current) void loadDetail(selectedIdRef.current);
+        } else {
+          conflictStaleRef.current = true;
+        }
+      }
       message.error(apiErrorText(e));
     } finally {
       setCommitBusy(false);
@@ -559,14 +691,23 @@ export default function ProductAdjudicationPanel({
     if (!undoCtx || undoBusy) return;
     setUndoBusy(true);
     try {
-      await writeRows('价格主表', undoCtx.restoreRows, [], '撤销整品采信');
+      await writeRows('价格主表', undoCtx.restoreRows, [], '撤销整品采信', { patch: true });
       await refreshPack('draft');
       setUndoCtx(null);
+      conflictStaleRef.current = false;
       message.success('已撤销上次整品采信');
       await onMutated();
-      await loadList();
-      if (selectedId) await loadDetail(selectedId);
     } catch (e) {
+      const errLike = e as { status?: number; code?: string } | null;
+      if (errLike?.status === 409 || errLike?.code === 'version_conflict') {
+        if (changedWeeksCountRef.current === 0) {
+          conflictStaleRef.current = false;
+          void loadList();
+          if (selectedIdRef.current) void loadDetail(selectedIdRef.current);
+        } else {
+          conflictStaleRef.current = true;
+        }
+      }
       message.error(apiErrorText(e));
     } finally {
       setUndoBusy(false);
@@ -595,7 +736,11 @@ export default function ProductAdjudicationPanel({
                 aria-selected={on}
                 data-testid={`prod-adj-queue-${q.key}`}
                 className={`lpl-adj-pill${on ? ' is-on' : ''}`}
-                onClick={() => setQueue(q.key)}
+                onClick={() => {
+                  if (q.key === queue) return;
+                  if (!confirmDiscardStaged()) return;
+                  setQueue(q.key);
+                }}
               >
                 {q.redDot && count > 0 && <span className="lpl-adj-dot" style={{ background: color.error }} />}
                 <span>{q.label}</span>
@@ -609,6 +754,60 @@ export default function ProductAdjudicationPanel({
         </div>
 
         <div className="lpl-adj-filters-right">
+          {filters.品牌 && (
+            <button
+              type="button"
+              data-testid="prod-adj-chip-brand"
+              aria-label={`移除品牌筛选 ${brandLabelOf(filters.品牌)}`}
+              onClick={() => {
+                changeFilters({ 品牌: undefined });
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                height: 24,
+                padding: '0 8px',
+                borderRadius: radius.control,
+                border: `1px solid ${selectAccent}`,
+                background: selectSoft,
+                color: selectSoftInk,
+                font: 'inherit',
+                fontSize: adminFont.note,
+                fontWeight: 500,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              品牌：{brandLabelOf(filters.品牌)} ×
+            </button>
+          )}
+          {filters.型号 && (
+            <button
+              type="button"
+              data-testid="prod-adj-chip-model"
+              aria-label={`移除型号筛选 ${filters.型号}`}
+              onClick={() => {
+                changeFilters({ 型号: undefined });
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                height: 24,
+                padding: '0 8px',
+                borderRadius: radius.control,
+                border: `1px solid ${selectAccent}`,
+                background: selectSoft,
+                color: selectSoftInk,
+                font: 'inherit',
+                fontSize: adminFont.note,
+                fontWeight: 500,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              型号：{filters.型号} ×
+            </button>
+          )}
           <Select
             allowClear
             size="small"
@@ -616,7 +815,9 @@ export default function ProductAdjudicationPanel({
             placeholder="国家"
             aria-label="国家"
             value={filters.国家编码}
-            onChange={(v) => onFiltersChange({ 国家编码: v, 平台: undefined })}
+            onChange={(v) => {
+              changeFilters({ 国家编码: v, 平台: undefined });
+            }}
             options={countries}
             style={{ width: 96 }}
             showSearch
@@ -629,7 +830,9 @@ export default function ProductAdjudicationPanel({
             placeholder="产业"
             aria-label="产业"
             value={filters.产业}
-            onChange={(v) => onFiltersChange({ 产业: v })}
+            onChange={(v) => {
+              changeFilters({ 产业: v });
+            }}
             options={ADMIN_INDUSTRIES.map((x) => ({ value: x, label: x }))}
             style={{ width: 84 }}
           />
@@ -640,7 +843,9 @@ export default function ProductAdjudicationPanel({
             placeholder="平台"
             aria-label="平台"
             value={filters.平台}
-            onChange={(v) => onFiltersChange({ 平台: v })}
+            onChange={(v) => {
+              changeFilters({ 平台: v });
+            }}
             options={platformOpts}
             style={{ width: 108 }}
             showSearch
@@ -653,9 +858,49 @@ export default function ProductAdjudicationPanel({
             placeholder="搜型号 / 品牌 / 规格"
             value={qInput}
             onChange={(e) => setQInput(e.target.value)}
-            onPressEnter={() => onFiltersChange({ q: qInput.trim() || undefined })}
+            onPressEnter={() => {
+              window.clearTimeout(qTimerRef.current);
+              const trimmed = qInput.trim() || undefined;
+              if (trimmed === (filtersRef.current.q ?? undefined)) return;
+              if (!changeFilters({ q: trimmed })) {
+                setQInput(filtersRef.current.q ?? '');
+              }
+            }}
             style={{ width: 170 }}
           />
+          {Boolean(
+            filters.国家编码 ||
+              filters.产业 ||
+              filters.品牌 ||
+              filters.型号 ||
+              filters.平台 ||
+              filters.q ||
+              qInput.trim(),
+          ) && (
+            <Button
+              size="small"
+              type="link"
+              data-testid="prod-adj-clear-filters"
+              style={{ padding: '0 4px', height: 24, fontSize: adminFont.note }}
+              onClick={() => {
+                window.clearTimeout(qTimerRef.current);
+                if (
+                  changeFilters({
+                    国家编码: undefined,
+                    产业: undefined,
+                    品牌: undefined,
+                    型号: undefined,
+                    平台: undefined,
+                    q: undefined,
+                  })
+                ) {
+                  setQInput('');
+                }
+              }}
+            >
+              清除筛选
+            </Button>
+          )}
         </div>
       </div>
 
@@ -700,8 +945,29 @@ export default function ProductAdjudicationPanel({
             <span style={{ fontWeight: 600, color: color.ink }}>
               待洗产品 <span className="tnum" style={{ color: color.mute, fontWeight: 500 }}>{formatInt(total)}</span>
             </span>
-            <span style={{ fontSize: adminFont.note, color: color.mute }}>
-              <span className="lpl-kbd">J</span> <span className="lpl-kbd">K</span> 切换
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: adminFont.note, color: color.mute }}>
+              <span>
+                <span className="lpl-kbd">J</span> <span className="lpl-kbd">K</span> 切换
+              </span>
+              <Tooltip title="刷新待洗队列与当前产品数据">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<ReloadOutlined />}
+                  aria-label="刷新"
+                  data-testid="prod-adj-refresh-btn"
+                  loading={listLoading}
+                  onClick={() => {
+                    if (!confirmDiscardStaged('刷新队列')) return;
+                    conflictStaleRef.current = false;
+                    void loadList();
+                    if (selectedId) void loadDetail(selectedId);
+                  }}
+                  style={{ height: 20, padding: '0 4px', fontSize: adminFont.note, color: color.body }}
+                >
+                  刷新
+                </Button>
+              </Tooltip>
             </span>
           </div>
 
@@ -729,7 +995,11 @@ export default function ProductAdjudicationPanel({
                   data-testid="prod-adj-item"
                   data-series-id={it.seriesId}
                   className={`lpl-adj-item${isSel ? ' is-on' : ''}${isDone ? ' is-done' : ''}`}
-                  onClick={() => setSelectedId(it.seriesId)}
+                  onClick={() => {
+                    if (it.seriesId === selectedId) return;
+                    if (!confirmDiscardStaged()) return;
+                    setSelectedId(it.seriesId);
+                  }}
                 >
                   <span className="lpl-adj-wk">{it.countryName}</span>
                   <div className="lpl-adj-title">
@@ -775,7 +1045,14 @@ export default function ProductAdjudicationPanel({
                 ? '当前筛选下全部产品均已清洗干净，可直接点击上方「确认清洗并写入展示明细」刷新看板，或前往「规格碎片体检」检查历史规格连贯性。'
                 : '从左侧选择一款产品，即可一屏查看其全部周期与多颜色/多店铺轨道。'}
               <div style={{ marginTop: space.md }}>
-                <Button size="small" icon={<ToolOutlined />} onClick={onOpenSpecGovernance}>
+                <Button
+                  size="small"
+                  icon={<ToolOutlined />}
+                  onClick={() => {
+                    if (!confirmDiscardStaged()) return;
+                    onOpenSpecGovernance();
+                  }}
+                >
                   打开规格碎片体检
                 </Button>
               </div>
@@ -786,7 +1063,7 @@ export default function ProductAdjudicationPanel({
               <div className="lpl-adj-jh" style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: space.sm }}>
                   <div className="lpl-adj-jtitle">
-                    <span style={{ fontSize: 14, fontWeight: 600, color: color.ink }}>
+                    <span style={{ fontSize: adminFont.title, fontWeight: 600, color: color.ink }}>
                       {fullModelName(detail.brand, detail.displayName)}
                     </span>
                     <span className="lpl-adj-tag">{detail.countryName}</span>
@@ -799,15 +1076,16 @@ export default function ProductAdjudicationPanel({
                     type="link"
                     icon={<SwapOutlined />}
                     style={{ padding: 0, height: 'auto', fontSize: adminFont.body }}
-                    onClick={() =>
+                    onClick={() => {
+                      if (!confirmDiscardStaged()) return;
                       onSwitchToWeekView({
                         国家编码: detail.cc,
                         产业: detail.industry,
                         品牌: detail.brand,
                         型号: detail.model,
                         平台: detail.platform,
-                      })
-                    }
+                      });
+                    }}
                   >
                     按周逐条微调
                   </Button>
@@ -848,19 +1126,32 @@ export default function ProductAdjudicationPanel({
                     </Button>
                   </div>
 
-                  {canEdit && (
-                    <Button
-                      size="small"
-                      type="primary"
-                      icon={<CheckCircleOutlined />}
-                      data-testid="prod-adj-commit-btn"
-                      loading={commitBusy}
-                      disabled={pendingCommitPicks.length === 0}
-                      onClick={() => void commitCurrentProduct()}
-                    >
-                      确认整品采信并切下一款（{pendingCommitPicks.length} 周{changedWeeksCount > 0 ? ` · 改 ${changedWeeksCount}` : ''}）
-                    </Button>
-                  )}
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    {changedWeeksCount > 0 && (
+                      <Button
+                        size="small"
+                        icon={<UndoOutlined />}
+                        data-testid="prod-adj-reset-btn"
+                        disabled={commitBusy}
+                        onClick={resetStagedChanges}
+                      >
+                        重置修改
+                      </Button>
+                    )}
+                    {canEdit && (
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<CheckCircleOutlined />}
+                        data-testid="prod-adj-commit-btn"
+                        loading={commitBusy}
+                        disabled={pendingCommitPicks.length === 0}
+                        onClick={() => void commitCurrentProduct()}
+                      >
+                        确认整品采信并切下一款（{pendingCommitPicks.length} 周{changedWeeksCount > 0 ? ` · 改 ${changedWeeksCount}` : ''}）
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1003,11 +1294,11 @@ export default function ProductAdjudicationPanel({
                             }
                             const isSelected = (stagedPicks[w.groupId] || w.pickedRowId) === cell.rowId;
                             const tipParts = [
+                              cell.isDirty ? '超低脏价疑似配件已由系统排除，如需采信请先在明细中修正成交价/划线价' : '',
                               `采集：${cell.collectedDate || '—'}`,
                               cell.color ? `颜色：${cell.color}` : '',
                               cell.store ? `店铺：${cell.store}` : '',
                               cell.rrp != null ? `划线价：${fmtLocal(cell.rrp, detail.currency)}` : '',
-                              cell.isDirty ? '超低脏价疑似配件' : '',
                               cell.isBundle ? '套装' : '',
                               cell.note ? `说明：${cell.note}` : '',
                             ].filter(Boolean);
@@ -1023,38 +1314,42 @@ export default function ProductAdjudicationPanel({
                                 }}
                               >
                                 <Tooltip title={tipParts.join(' · ')}>
-                                  <button
-                                    type="button"
-                                    data-testid="prod-adj-cell"
-                                    data-week={w.week}
-                                    data-row-id={cell.rowId}
-                                    aria-pressed={isSelected}
-                                    onClick={() => pickCell(w.groupId, cell.rowId)}
-                                    style={{
-                                      width: '100%',
-                                      minHeight: 28,
-                                      padding: '3px 6px',
-                                      borderRadius: radius.control - 1,
-                                      border: `1px solid ${isSelected ? selectAccent : cell.isDirty ? color.error : 'transparent'}`,
-                                      background: isSelected ? selectSoft : cell.isDirty ? errorSoft : 'transparent',
-                                      color: isSelected ? selectSoftInk : cell.isDirty ? errorSoftInk : color.ink,
-                                      fontWeight: isSelected ? 600 : 400,
-                                      font: 'inherit',
-                                      fontSize: adminFont.body,
-                                      cursor: 'pointer',
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'center',
-                                      gap: 3,
-                                      whiteSpace: 'nowrap',
-                                    }}
-                                  >
-                                    {isSelected && <CheckOutlined style={{ fontSize: 10 }} />}
-                                    <span className="tnum">{fmtCompactPrice(cell.price)}</span>
-                                    {cell.isDirty && (
-                                      <span style={{ fontSize: 10, fontWeight: 600 }}>脏</span>
-                                    )}
-                                  </button>
+                                  <span style={{ display: 'block' }}>
+                                    <button
+                                      type="button"
+                                      data-testid="prod-adj-cell"
+                                      data-week={w.week}
+                                      data-row-id={cell.rowId}
+                                      disabled={cell.isDirty}
+                                      aria-pressed={isSelected}
+                                      onClick={() => pickCell(w.groupId, cell.rowId, cell.isDirty)}
+                                      style={{
+                                        width: '100%',
+                                        minHeight: 28,
+                                        padding: '3px 6px',
+                                        borderRadius: radius.control - 1,
+                                        border: `1px solid ${isSelected ? selectAccent : cell.isDirty ? color.error : 'transparent'}`,
+                                        background: isSelected ? selectSoft : cell.isDirty ? errorSoft : 'transparent',
+                                        color: isSelected ? selectSoftInk : cell.isDirty ? errorSoftInk : color.ink,
+                                        fontWeight: isSelected ? 600 : 400,
+                                        font: 'inherit',
+                                        fontSize: adminFont.body,
+                                        cursor: cell.isDirty ? 'not-allowed' : 'pointer',
+                                        opacity: cell.isDirty ? 0.72 : 1,
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: 3,
+                                        whiteSpace: 'nowrap',
+                                      }}
+                                    >
+                                      {isSelected && <CheckOutlined style={{ fontSize: 10 }} />}
+                                      <span className="tnum">{fmtCompactPrice(cell.price)}</span>
+                                      {cell.isDirty && (
+                                        <span style={{ fontSize: 10, fontWeight: 600 }}>脏</span>
+                                      )}
+                                    </button>
+                                  </span>
                                 </Tooltip>
                               </td>
                             );

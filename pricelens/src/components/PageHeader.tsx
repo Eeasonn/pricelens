@@ -27,6 +27,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { App, Dropdown, Form, Input, Modal, Tooltip, type MenuProps } from 'antd';
 import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined, CloudUploadOutlined, CompassOutlined } from '@ant-design/icons';
 import { confirmLeave, usePage, type Page } from '../state/PageContext';
+import { writeUrlPatch } from '../state/urlSync';
 import { hasAdminSurface, isDataToolOnly } from '../appSurface';
 import DataHelpModal from './DataHelpModal';
 import { openOnboardingTour } from './OnboardingTour';
@@ -371,7 +372,10 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
           <button
             type="button"
             data-testid="header-admin-login"
-            onClick={() => void logout()}
+            onClick={() => {
+              writeUrlPatch({ p: 'config' });
+              void logout();
+            }}
             title="使用管理员账号登录以访问数据管理"
             style={{ height: 24, padding: '0 10px', border: `1px solid ${color.hairline}`, borderRadius: radius.pill, background: color.canvas, color: color.body, font: 'inherit', fontSize: fontSize.caption, fontWeight: 400, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
           >

@@ -124,6 +124,26 @@ export function useSettledVisibleTrack(params: {
       setIsScrolling(true);
     }
     onNavScroll();
+    // 滚动期间冻结 visibleKeys 防抖动，但若滑入视口的卡片更高则立即放宽轨道高度防底部裁切（收紧仍留待 120ms 滚停结算）
+    const el = trackElRef.current;
+    const keys = allKeysRef.current;
+    const cap = Math.max(1, capacityRef.current);
+    if (el && keys.length > cap && el.children.length === keys.length) {
+      const liveVis = pickVisibleTrackKeys(el, keys, navOffsetRef.current, cap);
+      const visSet = new Set(liveVis);
+      let maxCardH = 0;
+      for (let i = 0; i < keys.length; i += 1) {
+        if (!visSet.has(keys[i])) continue;
+        const child = el.children[i] as HTMLElement | undefined;
+        if (!child) continue;
+        const h = Math.ceil(Math.max(child.offsetHeight, child.getBoundingClientRect().height));
+        if (h > maxCardH) maxCardH = h;
+      }
+      if (maxCardH > 0) {
+        const liveH = maxCardH + padTop + padBottom;
+        setTrackHeight((prev) => (prev == null ? liveH : Math.max(prev, liveH)));
+      }
+    }
     if (settleTimerRef.current != null) window.clearTimeout(settleTimerRef.current);
     settleTimerRef.current = window.setTimeout(() => {
       scrollingRef.current = false;
@@ -131,7 +151,7 @@ export function useSettledVisibleTrack(params: {
       setSettledOffset(navOffsetRef.current);
       setSettleTick((n) => n + 1);
     }, settleMs);
-  }, [onNavScroll, settleMs]);
+  }, [onNavScroll, settleMs, padTop, padBottom]);
 
   const fallbackVisible = useMemo(() => {
     const cap = Math.max(1, capacity);

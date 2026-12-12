@@ -54,13 +54,19 @@ export function SlotUiProvider({ children }: { children: ReactNode }) {
     setLiveMergeView(mergeView && state.viewMode === 'compare');
   }, [mergeView, state.viewMode]);
 
+  const populatedCount = useMemo(
+    () => state.mains.filter((c) => c.main != null || c.compares.length > 0).length,
+    [state.mains],
+  );
   useEffect(() => {
     if (targetGroupId && state.mains.some((card) => card.id === targetGroupId)) return;
     setTargetGroupId(firstId);
   }, [state.mains, targetGroupId, firstId]);
   useEffect(() => {
-    if (state.viewMode === 'columns' && mergeView) setMergeView(false);
-  }, [state.viewMode, mergeView, setMergeView]);
+    if ((state.viewMode === 'columns' || populatedCount <= 1) && mergeView) {
+      setMergeView(false);
+    }
+  }, [state.viewMode, populatedCount, mergeView, setMergeView]);
   useEffect(() => {
     if (state.viewMode !== 'compare') return;
     if (activeId && state.mains.some((card) => card.id === activeId)) return;
@@ -83,4 +89,8 @@ export function useSlotUi(): SlotUiValue {
   const value = useContext(Ctx);
   if (!value) throw new Error('useSlotUi must be used inside SlotUiProvider');
   return value;
+}
+
+export function useOptionalSlotUi(): SlotUiValue | null {
+  return useContext(Ctx);
 }

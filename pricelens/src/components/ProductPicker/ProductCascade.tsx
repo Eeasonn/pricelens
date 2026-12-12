@@ -353,7 +353,7 @@ export default function ProductCascade({
       const rSel = selOf(r);
       return {
         key: r.key,
-        label: configTextOf(r.romram) || '无配置',
+        label: configTextOf(r.romram) || '标准版',
         // 2026-12-01 深夜 Eason：这里不用高亮——勾选框已经说明选中
         selected: false,
         checkState: selected ? 'checked' : 'none',
