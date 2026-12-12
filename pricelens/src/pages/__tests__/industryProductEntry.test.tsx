@@ -687,10 +687,10 @@ describe('第四轮意见（2026-12-01 深夜）：添加入口 / 底栏 / 组�
     expect(within(panel).getByTestId('template-row').style.borderBottomStyle).toBe('solid');
     const card = screen.getAllByTestId('group-card')[0];
     const main = persisted().mains[0].main!;
-    // 视觉方案 A 10px 圆角轻托盘卡片：吸顶顶栏内置编号 + 可编辑组名 + 编辑产品 / 存为模板 / 删除
+    // 视觉方案 A 10px 圆角轻托盘卡片：完整圆角外框固定顶部组头 + 可编辑组名 + 编辑产品 / 存为模板 / 删除
     expect(within(card).queryByTestId('group-title')).toBeNull();
     const headerBar = within(card).getByTestId('group-header-bar');
-    expect(headerBar.style.position).toBe('sticky');
+    expect(headerBar.style.flexShrink).toBe('0');
     expect(within(card).getByTestId('group-name').textContent).toContain(modelNameOf(main.modelId));
     expect(within(card).getByTestId('group-edit').textContent?.trim()).toBe('编辑产品');
     expect(within(card).getByTestId('group-strip').getAttribute('aria-label')).toBe('产品组操作');

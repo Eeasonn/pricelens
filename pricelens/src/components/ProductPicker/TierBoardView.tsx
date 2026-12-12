@@ -168,7 +168,7 @@ function ConfigChip({
   currency,
   selected,
   testId,
-  matrixSelKeys,
+  matrixSelKeys: _matrixSelKeys,
   open,
   onOpenChange,
   onToggleConfig,
@@ -184,6 +184,7 @@ function ConfigChip({
   onOpenChange: (next: boolean) => void;
   onToggleConfig: (config: BoardConfig) => void;
 }): ReactNode {
+  void _matrixSelKeys;
   const listRef = useRef<HTMLDivElement | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   useTopEscClose(open, () => onOpenChange(false));
@@ -243,7 +244,6 @@ function ConfigChip({
         >
           {options.map((config) => {
             const checkedOpt = selectedKeySet.has(config.selKey);
-            const isMatrixOpt = !!matrixSelKeys?.has(config.selKey);
             return (
               <button
                 key={config.selKey}
@@ -279,11 +279,6 @@ function ConfigChip({
                   {checkedOpt ? <CheckOutlined /> : null}
                 </span>
                 <span className="tnum" style={{ ...NUM, whiteSpace: 'nowrap' }}>{configTextOf(config.sel.romram) || '默认配置'}</span>
-                {isMatrixOpt && (
-                  <span data-testid="tier-board-config-matrix-badge" style={{ fontSize: 10, lineHeight: '14px', fontWeight: 600, padding: '0 4px', borderRadius: 4, background: selectSoft, color: selectSoftInk, flexShrink: 0, whiteSpace: 'nowrap' }}>
-                    竞品
-                  </span>
-                )}
                 <span data-testid="tier-board-config-price" className="tnum" style={{ ...NUM, marginLeft: 'auto', paddingLeft: 4, flexShrink: 0, textAlign: 'right', fontSize: 11.5, color: config.usd == null ? color.mute : checkedOpt ? selectSoftInk : color.body, whiteSpace: 'nowrap' }}>{config.usd == null ? '暂无价格' : formatPrice(Math.round(currency === 'usd' ? config.usd : config.local!), currency)}</span>
               </button>
             );

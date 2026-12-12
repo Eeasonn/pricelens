@@ -553,12 +553,34 @@ export default function GroupCardList({
     </button>
   );
 
-  const renderCard = (item: ListCard, cardIndex: number, stickyTop = 0) => {
+  const renderCard = (item: ListCard, cardIndex: number, singleCardScroll = false) => {
     const card = item.card;
     const splitGroups = item.kind === 'compare' && card && !readOnly
       ? splitCardByBenchmark(card, state.countryCode, state.platform)
       : null;
     const ownCount = splitGroups ? item.rows.filter((r) => isHuaweiModel(r.sel.modelId)).length : 0;
+    const rowsContent = (
+      <>
+        {item.rows.length === 0 && card && (
+          <div style={{ ...ROW_BOX, display: 'flex', alignItems: 'center', padding: '0 11px', fontSize: 12, color: color.mute }}>
+            <span style={{ width: LEAD_W, flexShrink: 0 }} />
+            <span style={{ flex: 1 }}>未选主品</span>
+          </div>
+        )}
+        {item.rows.map(({ sel, card: owner, isMain }) => (
+          <GroupRow
+            key={selKey(sel)}
+            card={owner}
+            sel={sel}
+            isMain={isMain}
+            readOnly={readOnly}
+            deletable={!readOnly && (item.rows.length > 1 || !isMain)}
+            mains={currentMains}
+            onChangeMains={applyMains}
+          />
+        ))}
+      </>
+    );
     return (
       <section
         key={item.key}
@@ -574,10 +596,11 @@ export default function GroupCardList({
           border: '1px solid #e6e6e8',
           background: color.canvas,
           padding: 0,
-          overflow: 'clip',
+          overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
           gap: 0,
+          ...(singleCardScroll ? { maxHeight: 'min(480px, calc(100vh - 300px))' } : {}),
         }}
       >
         {item.kind === 'compare' ? (
@@ -589,9 +612,7 @@ export default function GroupCardList({
                 data-testid="group-header-bar"
                 onClick={(e) => e.stopPropagation()}
                 style={{
-                  position: 'sticky',
-                  top: stickyTop,
-                  zIndex: 3,
+                  flexShrink: 0,
                   display: 'flex',
                   alignItems: 'center',
                   gap: 7,
@@ -599,7 +620,6 @@ export default function GroupCardList({
                   padding: '6px 10px 6px 11px',
                   background: color.canvasSoft,
                   borderBottom: '1px solid #f0f0f2',
-                  boxShadow: '0 -1px 0 0 #e6e6e8, 0 -6px 0 0 #ffffff',
                   boxSizing: 'border-box',
                   minWidth: 0,
                 }}
@@ -835,26 +855,29 @@ export default function GroupCardList({
             <span className="tnum" style={{ ...NUM, fontSize: 11, color: color.mute, flexShrink: 0 }}>{item.rows.length} 款</span>
           </div>
         )}
-        <div className="lpl-group-rows" style={{ padding: '2px 0' }}>
-          {item.rows.length === 0 && card && (
-            <div style={{ ...ROW_BOX, display: 'flex', alignItems: 'center', padding: '0 11px', fontSize: 12, color: color.mute }}>
-              <span style={{ width: LEAD_W, flexShrink: 0 }} />
-              <span style={{ flex: 1 }}>未选主品</span>
+        {singleCardScroll ? (
+          <div className="lpl-vbar-row" style={{ flex: '1 1 auto', minHeight: 0 }}>
+            <div
+              ref={listRef}
+              className="lpl-tier-scroll lpl-picker-list lpl-group-rows"
+              data-testid={basis === 'compare' ? undefined : 'grouped-card-list'}
+              style={{ flex: '1 1 auto', minWidth: 0, minHeight: 0, overflowY: 'auto', padding: '2px 0' }}
+            >
+              {rowsContent}
             </div>
-          )}
-          {item.rows.map(({ sel, card: owner, isMain }) => (
-            <GroupRow
-              key={selKey(sel)}
-              card={owner}
-              sel={sel}
-              isMain={isMain}
-              readOnly={readOnly}
-              deletable={!readOnly && (item.rows.length > 1 || !isMain)}
-              mains={currentMains}
-              onChangeMains={applyMains}
-            />
-          ))}
-        </div>
+            <PickerListScrollBar listRef={listRef} />
+          </div>
+        ) : (
+          <div
+            className="lpl-group-rows"
+            style={{
+              padding: '2px 0',
+              ...(item.rows.length > 10 ? { maxHeight: 280, overflowY: 'auto' } : {}),
+            }}
+          >
+            {rowsContent}
+          </div>
+        )}
       </section>
     );
   };
@@ -1043,6 +1066,9 @@ export default function GroupCardList({
               <span style={{ fontSize: 12, color: color.mute }}>还没有产品组：点击下方「添加产品组」自由选择产品</span>
             )}
           </div>
+        ) : cards.length === 1 && !activeSplitBanner ? (
+          // 单组长列表：圆角矩形外框与组头完整固定在最上方不动，产品行在圆角框内纵向滚动（永不截断圆角顶边或露字）
+          renderCard(cards[0], 0, true)
         ) : (
           <div className="lpl-vbar-row">
             {/* 滚动的是列表本身（触控板 / 滚轮），原生滚动条隐藏；右侧是与分图横向滑动块同款的纵向滑动块 */}
@@ -1065,14 +1091,14 @@ export default function GroupCardList({
                     }}
                   >
                     {renderSplitMergeBar(activeSplitBanner)}
-                    {cards.slice(splitSlice.first, splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.first + offset, 28))}
+                    {cards.slice(splitSlice.first, splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.first + offset))}
                   </div>
                   {cards.slice(splitSlice.last + 1).map((item, offset) => renderCard(item, splitSlice.last + 1 + offset))}
                 </>
               ) : (
                 <>
                   {activeSplitBanner && renderSplitMergeBar(activeSplitBanner)}
-                  {cards.map((item, idx) => renderCard(item, idx, activeSplitBanner ? 28 : 0))}
+                  {cards.map((item, idx) => renderCard(item, idx))}
                 </>
               )}
               {cards.length === 0 && (

@@ -264,13 +264,12 @@ describe('TierBoardView 组件', () => {
     expect(trigger.getAttribute('aria-label')).toContain('选择或更换规格');
     expect(within(targetRow).queryByTestId('tier-price-match-badge')).toBeNull();
 
-    // 直接展开未选行下拉：对标规格旁带「对标」徽标；点击另一规格可直接按该规格勾选
+    // 直接展开未选行下拉：不再渲染常驻「竞品」徽标（全部由悬停高亮承接）；点击任意非禁规格可直接按该规格勾选
     fireEvent.click(trigger);
     const options = screen.getAllByTestId('tier-board-config-option');
     expect(options.length).toBeGreaterThan(1);
-    const benchOpt = options.find((o) => within(o).queryByTestId('tier-board-config-matrix-badge') != null)!;
-    expect(benchOpt.textContent).toContain(secondSpec.sel.romram);
-    const otherOpt = options.find((o) => within(o).queryByTestId('tier-board-config-matrix-badge') == null && !(o as HTMLButtonElement).disabled)!;
+    expect(screen.queryByTestId('tier-board-config-matrix-badge')).toBeNull();
+    const otherOpt = options.find((o) => !o.textContent?.includes(secondSpec.sel.romram) && !(o as HTMLButtonElement).disabled)!;
     fireEvent.click(otherOpt);
     expect(h.onToggleComp).toHaveBeenCalledWith(expect.objectContaining({ modelId: multiComp.modelId, romram: expect.not.stringMatching(new RegExp(`^${secondSpec.sel.romram.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)) }));
   });
