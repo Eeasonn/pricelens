@@ -212,7 +212,7 @@ describe('稳定版价格页：图层标题 head 版式接线', () => {
     const yAlignBtn = screen.getByTestId('y-align-toggle');
     expect(yAlignAnchor.contains(yAlignBtn)).toBe(true);
     expect(yAlignAnchor.style.left).toBe('9px');
-    expect(yAlignAnchor.style.top).toBe('21px');
+    expect(yAlignAnchor.style.top).toBe('1px');
     expect(yAlignBtn.textContent).toBe('Y 轴同步');
     expect(screen.getByTestId('chart-tool-row').contains(yAlignBtn)).toBe(false);
     const sync = screen.getByTestId('time-sync-toggle');

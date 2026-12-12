@@ -154,6 +154,7 @@ import {
   YAlignPill,
   Y_ALIGN_ANCHOR_LEFT,
   Y_ALIGN_ANCHOR_TOP,
+  Y_ALIGN_NOTCH_SHIFT_LEFT,
   Y_ALIGN_PRICE_HEADER_TOP,
 } from './SyncControls';
 import LegendTools, { type LegendSection } from './LegendTools';
@@ -2162,6 +2163,8 @@ export default function PriceTrend(props: {
                   top: Y_ALIGN_ANCHOR_TOP,
                   display: 'flex',
                   zIndex: 11,
+                  borderRadius: radius.control,
+                  boxShadow: !yAlign ? `0 0 0 3px ${color.canvas}` : undefined,
                   opacity: !yAlign && splitTrackScrolling ? 0.18 : 1,
                   pointerEvents: !yAlign && splitTrackScrolling ? 'none' : 'auto',
                   transition: 'opacity 140ms ease',
@@ -2262,7 +2265,7 @@ export default function PriceTrend(props: {
                           boxSizing: 'border-box',
                         }}
                       >
-                        {/* 2026-12-11 Eason：组名回归左上角圆角缺角边缘（压住上边线切口，13px 加粗，与品牌分列同款） */}
+                        {/* 2026-12-11/12 Eason：组名压在左上角圆角缺角边缘；取消 Y 轴同步时首可见卡标题让出左侧固定「Y 轴同步」胶囊位 */}
                         <span
                           data-testid="panel-notch-title"
                           title={panelLabelOf(p.card)}
@@ -2270,7 +2273,7 @@ export default function PriceTrend(props: {
                           style={{
                             position: 'absolute',
                             top: -1,
-                            left: 10,
+                            left: !yAlign && showYAlignToggle && p.key === primarySyncKey ? Y_ALIGN_NOTCH_SHIFT_LEFT : 10,
                             transform: 'translateY(-50%)',
                             zIndex: 10,
                             display: 'inline-flex',
@@ -2278,7 +2281,7 @@ export default function PriceTrend(props: {
                             gap: 5,
                             padding: '0 6px',
                             background: color.canvas,
-                            maxWidth: 'calc(100% - 28px)',
+                            maxWidth: !yAlign && showYAlignToggle && p.key === primarySyncKey ? `calc(100% - ${Y_ALIGN_NOTCH_SHIFT_LEFT + 18}px)` : 'calc(100% - 28px)',
                             lineHeight: '18px',
                             ...handleProps.style,
                           }}

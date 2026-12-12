@@ -21,13 +21,14 @@ import {
   selectSoftInk,
 } from '../../theme/tokens';
 
-/** Y 轴同步按钮固定锚点几何（2026-12-12 Eason：按与不按零位移）：
+/** Y 轴同步按钮固定锚点几何（2026-12-12 Eason：与产品/品牌卡上边缘对齐，且按与不按零位移）：
  *  left = 首卡边框 1px + 内边距 8px = 9px；
- *  top = 21px（压边缺角标题底 19px 下留 2px，高 20px → 底 41px，在 USD 行 43px 之上留 2px）；
- *  width = 74px（9 + 74 = 83px，共享轴最小列宽 83px：选中态右缘齐轴刻度，未选中态左缘齐首卡内缘）。 */
+ *  top = 1px（高 20px → 中心 11px 精确对齐卡上边线 SPLIT_SCROLL_PAD_TOP=11 与压边缺角标题中心 11px）；
+ *  width = 74px（9 + 74 = 83px，共享轴最小列宽 83px；未选中态首可见卡标题右移至 Y_ALIGN_NOTCH_SHIFT_LEFT=89px 零重叠）。 */
 export const Y_ALIGN_ANCHOR_LEFT = 9;
-export const Y_ALIGN_ANCHOR_TOP = 21;
+export const Y_ALIGN_ANCHOR_TOP = 1;
 export const Y_ALIGN_PILL_WIDTH = 74;
+export const Y_ALIGN_NOTCH_SHIFT_LEFT = Y_ALIGN_ANCHOR_LEFT + Y_ALIGN_PILL_WIDTH + 6;
 export const Y_ALIGN_AXIS_MIN_WIDTH = Y_ALIGN_ANCHOR_LEFT + Y_ALIGN_PILL_WIDTH;
 export const Y_ALIGN_PRICE_HEADER_TOP = 5;
 

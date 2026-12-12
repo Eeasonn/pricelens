@@ -67,6 +67,7 @@ import {
   YAlignPill,
   Y_ALIGN_ANCHOR_LEFT,
   Y_ALIGN_ANCHOR_TOP,
+  Y_ALIGN_NOTCH_SHIFT_LEFT,
   Y_ALIGN_PRICE_HEADER_TOP,
 } from './SyncControls';
 import { brushInWindow, type RangeMode } from './rangeRuler';
@@ -1320,6 +1321,8 @@ export default function ColumnsView(props: {
                       top: Y_ALIGN_ANCHOR_TOP,
                       display: 'flex',
                       zIndex: 11,
+                      borderRadius: radius.control,
+                      boxShadow: !colYAlign ? `0 0 0 3px ${color.canvas}` : undefined,
                       opacity: !colYAlign && colTrackScrolling ? 0.35 : 1,
                       pointerEvents: !colYAlign && colTrackScrolling ? 'none' : 'auto',
                       transition: 'opacity 120ms ease',
@@ -1399,7 +1402,7 @@ export default function ColumnsView(props: {
                           boxSizing: 'border-box',
                         }}
                       >
-                        {/* 2026-12-11 Eason：品牌名统一压在左上角圆角缺角边缘（13px 加粗，与产品组分图同款） */}
+                        {/* 2026-12-11/12 Eason：品牌名压在左上角圆角缺角边缘；取消 Y 轴同步时首可见卡标题让出左侧固定「Y 轴同步」胶囊位 */}
                         <span
                           data-testid="column-notch-title"
                           title={p.label}
@@ -1407,7 +1410,7 @@ export default function ColumnsView(props: {
                           style={{
                             position: 'absolute',
                             top: -1,
-                            left: 10,
+                            left: !colYAlign && showYAlignToggle && p.key === primarySyncKey ? Y_ALIGN_NOTCH_SHIFT_LEFT : 10,
                             transform: 'translateY(-50%)',
                             zIndex: 10,
                             display: 'inline-flex',
@@ -1415,7 +1418,7 @@ export default function ColumnsView(props: {
                             gap: 5,
                             padding: '0 6px',
                             background: color.canvas,
-                            maxWidth: 'calc(100% - 28px)',
+                            maxWidth: !colYAlign && showYAlignToggle && p.key === primarySyncKey ? `calc(100% - ${Y_ALIGN_NOTCH_SHIFT_LEFT + 18}px)` : 'calc(100% - 28px)',
                             lineHeight: '18px',
                             ...colHandleProps.style,
                           }}

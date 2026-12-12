@@ -538,7 +538,7 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     const yBtn = screen.getByTestId('y-align-toggle');
     expect(yAnchor.contains(yBtn)).toBe(true);
     expect(yAnchor.style.left).toBe('9px');
-    expect(yAnchor.style.top).toBe('21px');
+    expect(yAnchor.style.top).toBe('1px');
     expect(yBtn.style.width).toBe('74px');
     expect(yBtn.textContent).toBe('Y 轴同步');
     expect(screen.getByTestId('chart-tool-row').contains(yBtn)).toBe(false);
@@ -560,7 +560,7 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     expect(screen.getByTestId('y-align-toggle')).toBe(yBtn);
     expect(yBtn.textContent).toBe('Y 轴同步');
     expect(screen.getByTestId('y-align-anchor').style.left).toBe('9px');
-    expect(screen.getByTestId('y-align-anchor').style.top).toBe('21px');
+    expect(screen.getByTestId('y-align-anchor').style.top).toBe('1px');
     expect(yBtn.getAttribute('aria-pressed')).toBe('false');
     expect(kids[0].contains(screen.getByTestId('time-sync-toggle'))).toBe(true);
     cleanup();
@@ -587,7 +587,7 @@ describe('工具行归一：品牌分列与产品组共用 ChartToolRow 的同�
     const colYBtn = screen.getByTestId('y-align-toggle');
     expect(colYAnchor.contains(colYBtn)).toBe(true);
     expect(colYAnchor.style.left).toBe('9px');
-    expect(colYAnchor.style.top).toBe('21px');
+    expect(colYAnchor.style.top).toBe('1px');
     fireEvent.click(colYBtn);
     await waitFor(() => expect(screen.queryByTestId('columns-shared-y-axis')).toBeNull());
     expect(screen.getByTestId('y-align-toggle')).toBe(colYBtn);
