@@ -1,12 +1,15 @@
 // ============================================================
-// 摆位小图渲染（2026-12-01）：框内两行文字（型号 + 配置 / 价格）、我司框描边
-// 加粗一档、缺采单列、框只读悬停出详情卡（不可点击）、aria-label 按价格降序。
+// 摆位小图渲染（2026-12-12 拍板：P2 静默标尺 + 偏紧 C1 + H3 单击锁定 + A4-2 精确位置）：
+// · 列表排布（list）：左侧静默标尺 + 1px 纯白微卡（零左侧彩条与卡内圆点）
+// · 精确位置（exact，A4-2）：50% 中置标尺 + 左右对称羽翼双轨严格纵轴定位
+// · H3 交互：悬停仅预览单线绝不降暗其余卡；单击锁定聚焦蓝框（无「已锁定」字样），再点解锁
 // ============================================================
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import PlacementPanel, { placementAriaOf } from '../PlacementPanel';
 import type { PlacementItem, PlacementPanelModel } from '../columnsModel';
+import type { PlacementMode } from '../../../state/filtersTypes';
 
 afterEach(cleanup);
 
@@ -20,15 +23,27 @@ const item = (over: Partial<PlacementItem>): PlacementItem => ({
 const panel: PlacementPanelModel = {
   key: 'brand|X',
   items: [
-    item({ selKey: 'a', seriesKey: 'a__s', label: { brand: 'BrandX', model: 'Alpha', config: '12+512GB' }, price: 1500, y: 40, yLabel: '$1,500' }),
-    item({ selKey: 'b', seriesKey: 'b__s', isOwn: true, label: { brand: 'BrandX', model: 'Beta', config: '' }, price: 900, y: 260, yLabel: '$900' }),
+    item({
+      selKey: 'a', seriesKey: 'a__s',
+      label: { brand: 'BrandX', model: 'Alpha', config: '12+512GB' },
+      price: 1500, y: 40, yLabel: '$1,500', altPrice: 5625, altYLabel: 'SAR 5,625',
+    }),
+    item({
+      selKey: 'b', seriesKey: 'b__s', isOwn: true,
+      label: { brand: 'BrandX', model: 'Beta', config: '' },
+      price: 900, y: 260, yLabel: '$900', altPrice: 3375, altYLabel: 'SAR 3,375',
+    }),
   ],
   missing: [
-    item({ selKey: 'c', seriesKey: 'c__s', label: { brand: 'BrandX', model: 'Gamma', config: '8+256GB' }, price: null, missing: true, y: null, yLabel: '—', lastPriced: { bucketId: '202646', price: 1100 } }),
+    item({
+      selKey: 'c', seriesKey: 'c__s',
+      label: { brand: 'BrandX', model: 'Gamma', config: '8+256GB' },
+      price: null, missing: true, y: null, yLabel: '—', lastPriced: { bucketId: '202646', price: 1100 },
+    }),
   ],
 };
 
-function renderPanel(over: { lastPricedOn?: boolean } = {}) {
+function renderPanel(over: { mode?: PlacementMode; dualCurrency?: boolean } = {}) {
   render(
     <PlacementPanel
       label="BrandX"
@@ -45,7 +60,7 @@ function renderPanel(over: { lastPricedOn?: boolean } = {}) {
 }
 
 describe('PlacementPanel', () => {
-  it('每框两行：行1 型号 + 配置（第六轮 E11：摆位行不显示品牌词，品牌由色点 / 块标题承担），行2 价格（tnum）', () => {
+  it('每框两行：行1 型号 + 配置（摆位行不显示品牌词），行2 价格（tnum）', () => {
     renderPanel();
     const boxes = screen.getAllByTestId('placement-box');
     expect(boxes).toHaveLength(2);
@@ -57,27 +72,69 @@ describe('PlacementPanel', () => {
     expect(l2.every((e) => e.classList.contains('tnum'))).toBe(true);
   });
 
-  it('P2 + 偏紧 C1：统一 1px 细灰纯白卡（零左侧彩条、零卡内色点），常态 0 乱线、悬停仅亮专属引线并降透明其余卡', () => {
+  it('H3 + 偏紧 C1：常态 0 乱线、悬停仅轻描单线绝不降暗同伴；单击锁定蓝框且零「已锁定」字样，再点解锁', () => {
     renderPanel();
     const [comp, own] = screen.getAllByTestId('placement-box');
     expect(own.getAttribute('data-own')).toBe('true');
     expect(own.style.borderTopWidth).toBe('1px');
     expect(own.style.borderLeftWidth).toBe('1px');
     expect(own.style.backgroundColor).toBe('rgb(255, 255, 255)');
-    expect(comp.style.borderTopWidth).toBe('1px');
-    expect(comp.style.borderLeftWidth).toBe('1px');
-    expect(comp.style.backgroundColor).toBe('rgb(255, 255, 255)');
-    // 左侧静默标尺竖轨与色点存在；常态不画任何乱线
-    expect(screen.getByTestId('placement-ruler-track')).toBeTruthy();
+    expect(comp.style.cursor).toBe('pointer');
+    expect(screen.getByTestId('placement-ruler-track').getAttribute('data-mode')).toBe('list');
     expect(screen.getAllByTestId('placement-dot')).toHaveLength(2);
     expect(screen.queryByTestId('placement-hover-ray')).toBeNull();
-    // 悬停单卡：仅该卡亮出专属引线，其余卡轻度降透明
+
+    // H3 悬停：仅点亮本卡引线，其余卡不降透明（opacity 保持 1）
     fireEvent.mouseEnter(comp);
     expect(screen.getAllByTestId('placement-hover-ray')).toHaveLength(1);
     expect(comp.getAttribute('data-active')).toBe('true');
-    expect(Number(own.style.opacity)).toBeLessThan(0.5);
+    expect(comp.getAttribute('data-locked')).toBeNull();
+    expect(own.style.opacity).toBe('1');
     fireEvent.mouseLeave(comp);
     expect(screen.queryByTestId('placement-hover-ray')).toBeNull();
+
+    // H3 单击锁定：干净蓝框聚焦 + 同伴轻度降透明 + 绝无「已锁定」文字
+    fireEvent.click(comp);
+    expect(comp.getAttribute('data-locked')).toBe('true');
+    expect(comp.getAttribute('aria-pressed')).toBe('true');
+    expect(Number(own.style.opacity)).toBeLessThan(0.5);
+    expect(screen.getAllByTestId('placement-hover-ray')).toHaveLength(1);
+    expect(screen.getByTestId('placement-panel').textContent).not.toContain('已锁定');
+
+    // 再点同一张卡解除锁定
+    fireEvent.click(comp);
+    expect(comp.getAttribute('data-locked')).toBeNull();
+    expect(own.style.opacity).toBe('1');
+    expect(screen.queryByTestId('placement-hover-ray')).toBeNull();
+  });
+
+  it('A4-2 精确位置模式：50% 中置标尺 + 左右对称羽翼双轨 + 紧凑双币 + 点击圆点锁定且零「已锁定」字样', () => {
+    renderPanel({ mode: 'exact', dualCurrency: true });
+    expect(screen.getByTestId('placement-panel').getAttribute('data-placement-mode')).toBe('exact');
+    const track = screen.getByTestId('placement-ruler-track');
+    expect(track.getAttribute('data-mode')).toBe('exact');
+    expect(track.getAttribute('x1')).toBe('50%');
+
+    const [leftCard, rightCard] = screen.getAllByTestId('placement-box');
+    expect(leftCard.getAttribute('data-lane')).toBe('0');
+    expect(rightCard.getAttribute('data-lane')).toBe('1');
+    expect(leftCard.style.textAlign).toBe('right');
+    expect(rightCard.style.textAlign).toBe('left');
+    // A4-2 双行排版：品名独占上行，双币同字体并列下行
+    expect(screen.getAllByTestId('placement-line1').map((e) => e.textContent)).toEqual(['Alpha', 'Beta']);
+    expect(screen.getAllByTestId('placement-line2').map((e) => e.textContent)).toEqual(['$1,500 / 5,625', '$900 / 3,375']);
+
+    // 点击中置标尺圆点热区切换锁定，零「已锁定」字样
+    const [dot0] = screen.getAllByTestId('placement-dot-hit');
+    fireEvent.click(dot0);
+    expect(leftCard.getAttribute('data-locked')).toBe('true');
+    expect(Number(rightCard.style.opacity)).toBeLessThan(0.5);
+    expect(screen.getByTestId('placement-panel').textContent).not.toContain('已锁定');
+
+    // 键盘 Enter 同样可解锁
+    fireEvent.keyDown(leftCard, { key: 'Enter' });
+    expect(leftCard.getAttribute('data-locked')).toBeNull();
+    expect(rightCard.style.opacity).toBe('1');
   });
 
   it('无数据时点不展示底部「该时点无价 / 所有时点无数据」说明区块（直接隐去）', () => {
@@ -88,11 +145,10 @@ describe('PlacementPanel', () => {
     expect(screen.getByTestId('placement-panel').textContent).not.toContain('该时点无价');
   });
 
-  it('摆位框只读不可点击（悬停不弹遮挡浮窗，点击不隐藏也不触发对标基准）', () => {
+  it('悬停不弹遮挡浮窗，点击仅锁定比价线、不隐藏也不触发对标基准', () => {
     renderPanel();
     const [first] = screen.getAllByTestId('placement-box');
     expect(first.tagName).not.toBe('BUTTON');
-    expect(first.style.cursor).toBe('default');
     expect(first.getAttribute('title')).toBeNull();
     fireEvent.mouseEnter(first);
     expect(screen.queryByTestId('placement-tip')).toBeNull();

@@ -600,6 +600,7 @@ export function readUrlOverrides(base: { granularity?: Granularity } = {}): {
         out.filters.columns.layout = 'placement';
         if (q.get('dc') === '1') out.filters.columns.dualCurrency = true;
         if (q.get('hf') === '1') out.filters.columns.historyFallback = true;
+        if (q.get('plm') === 'exact') out.filters.columns.placementMode = 'exact';
       }
     } else if (!onConfigPage && viewParam === 'merged') {
       out.filters.viewMode = 'compare';

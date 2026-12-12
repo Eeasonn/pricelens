@@ -242,6 +242,7 @@ export function isColumnsView(value: unknown): value is ColumnsView {
   if (value.layout !== undefined && value.layout !== 'trend' && value.layout !== 'placement') return false;
   if (value.dualCurrency !== undefined && typeof value.dualCurrency !== 'boolean') return false;
   if (value.historyFallback !== undefined && typeof value.historyFallback !== 'boolean') return false;
+  if (value.placementMode !== undefined && value.placementMode !== 'list' && value.placementMode !== 'exact') return false;
   return true;
 }
 
@@ -252,6 +253,7 @@ export function normalizeColumnsView(value: ColumnsView): ColumnsView {
   if (value.layout) out.layout = value.layout;
   if (value.dualCurrency === true) out.dualCurrency = true;
   if (value.historyFallback === true) out.historyFallback = true;
+  if (value.placementMode === 'exact') out.placementMode = 'exact';
   return out;
 }
 
@@ -1089,9 +1091,11 @@ function applyUrlOverrides(base: FiltersState, hasPersisted = true): FiltersStat
       delete nextCols.layout;
       delete nextCols.dualCurrency;
       delete nextCols.historyFallback;
+      delete nextCols.placementMode;
     } else {
       if (!urlColumns.dualCurrency) delete nextCols.dualCurrency;
       if (!urlColumns.historyFallback) delete nextCols.historyFallback;
+      if (urlColumns.placementMode !== 'exact') delete nextCols.placementMode;
     }
     restored = { ...restored, columns: nextCols };
   } else if (url.filters.viewMode === undefined && url.hasDashboardStateParams) {
@@ -1249,6 +1253,8 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
       dc: state.viewMode === 'columns' && state.columns.layout === 'placement' && state.columns.dualCurrency ? '1' : null,
       // 2026-12-12 摆位图补全历史价：分列摆位且开启补全历史价才写 hf=1（默认关闭，不写键）
       hf: state.viewMode === 'columns' && state.columns.layout === 'placement' && state.columns.historyFallback ? '1' : null,
+      // 2026-12-12 摆位图精确位置（A4-2）：分列摆位且选精确位置才写 plm=exact（默认列表排布不写键）
+      plm: state.viewMode === 'columns' && state.columns.layout === 'placement' && state.columns.placementMode === 'exact' ? 'exact' : null,
     });
   }, [
     page,

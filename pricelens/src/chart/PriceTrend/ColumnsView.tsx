@@ -42,13 +42,14 @@ import {
   swapWithVisible,
   type ColumnGroup,
 } from './columnsModel';
-import PlacementPanel, { placementAriaOf, type PlacementHoverTarget } from './PlacementPanel';
+import PlacementPanel, { placementAriaOf, type PlacementLockTarget } from './PlacementPanel';
 import { flyToLegend } from './flyToLegend';
 // 取数口径 = 顶部全局平台筛选器（与价格页同口径；2026-11-27 演进版退场后是唯一口径）
 import { platformLevelForChannel } from '../../state/urlSync';
 import usePageViewState, { isStringPair } from '../../state/usePageViewState';
 import { dimPromo } from '../../data';
 import type { Granularity, Series, SeriesPoint, SeriesQuery } from '../../dataModel/types';
+import type { PlacementMode } from '../../state/filtersTypes';
 import { brandColorOf, color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { getLocalCurrency } from '../../state/fx';
 import Chart from './Chart';
@@ -429,15 +430,34 @@ export default function ColumnsView(props: {
   // 2026-12-12 摆位图「补全历史价」：默认关闭，仅显示当前时点有价机型；用户显式开启时回溯此前最近有价周
   const placementHistoryPref = Boolean(columns.historyFallback);
   const placementHistoryOn = placement && placementHistoryPref;
-  const [placementHover, setPlacementHover] = useState<PlacementHoverTarget | null>(null);
-  const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${placementDualOn ? 'dual' : 'single'}|${placementHistoryOn ? 'hf' : 'cur'}|${hiddenCols.join(',')}`;
+  // 2026-12-12 摆位排布模式：默认 list（偏紧 C1 列表排布）；exact = A4-2 中置标尺左右对称羽翼
+  const placementMode: PlacementMode = columns.placementMode === 'exact' ? 'exact' : 'list';
+  const placementExactOn = placement && placementMode === 'exact';
+  // H3 单击锁定（零「已锁定」字样）：存 (panelKey, itemId)，y 与文案实时从 placementModel 派生防陈旧
+  const [placementLockedId, setPlacementLockedId] = useState<{ panelKey: string; itemId: string } | null>(null);
+  const togglePlacementLock = useCallback((target: PlacementLockTarget) => {
+    setPlacementLockedId((prev) =>
+      prev && prev.panelKey === target.panelKey && prev.itemId === target.itemId
+        ? null
+        : { panelKey: target.panelKey, itemId: target.itemId },
+    );
+  }, []);
+  const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${placementDualOn ? 'dual' : 'single'}|${placementHistoryOn ? 'hf' : 'cur'}|${placementMode}|${hiddenCols.join(',')}`;
   useEffect(() => {
     setPlacementNeed({});
-    setPlacementHover(null);
+    setPlacementLockedId(null);
   }, [placementPruneSig]);
   useEffect(() => {
-    if (!placement) setPlacementHover(null);
+    if (!placement) setPlacementLockedId(null);
   }, [placement]);
+  useEffect(() => {
+    if (!placement || !placementLockedId) return;
+    const onKeyDown = (ev: KeyboardEvent): void => {
+      if (ev.key === 'Escape') setPlacementLockedId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [placement, placementLockedId]);
   const includeRrpDumbbell = Boolean(state.priceTypes.discounted && state.priceTypes.rrp);
   const win = useMemo(
     () =>
@@ -505,11 +525,19 @@ export default function ColumnsView(props: {
   }, [orderedPanels, hiddenCols]);
   // 2026-12-10 Eason：按当前同屏可见页自适应共享 Y 轴（与产品组分图同口径），避免屏外高价品牌把当前页拉出大片空白；
   // 2026-12-11 Eason：同时按停留位置可见卡片实测轨道高度，避免屏外更长的底部卡片把当前页底下撑出大片空白。
-  const navOpts = useMemo(() => (placement ? { maxCapacity: PLACEMENT_COLUMNS_GRID, minSlideWidth: 192 } : {}), [placement]);
+  // 2026-12-12 精确位置（A4-2 中置双轨）每列需容纳左右对称羽翼，最小列宽放宽至 300px（同趋势 3 列分页节奏）。
+  const navOpts = useMemo(
+    () => (placement
+      ? (placementExactOn
+        ? { maxCapacity: COLUMNS_GRID, minSlideWidth: 300 }
+        : { maxCapacity: PLACEMENT_COLUMNS_GRID, minSlideWidth: 192 })
+      : {}),
+    [placement, placementExactOn],
+  );
   const [colTrackEl, setColTrackEl] = useState<HTMLDivElement | null>(null);
   const columnsNavigation = useSlotNavigation(visPanels.length, undefined, navOpts);
   const cols = placement
-    ? Math.min(placementGridOf(visPanels.length), columnsNavigation.capacity)
+    ? Math.min(placementExactOn ? columnsGridOf(visPanels.length) : placementGridOf(visPanels.length), columnsNavigation.capacity)
     : Math.min(columnsGridOf(visPanels.length), columnsNavigation.capacity);
   const visColAllKeys = useMemo(() => visPanels.map((p) => p.key), [visPanels]);
   const {
@@ -543,6 +571,7 @@ export default function ColumnsView(props: {
       placeMissingAtLastPrice: placementHistoryOn,
       includeRrp: includeRrpDumbbell,
       domainKeys: pageKeySet,
+      exactMode: placementExactOn,
     };
     const base = placementModelOf(
       visGroups.map((g) => ({ key: g.key, sels: g.sels, series: allSeries })),
@@ -559,7 +588,25 @@ export default function ColumnsView(props: {
         { ...opts, plotHeight: need },
       )
       : base;
-  }, [placement, groups, visPanels, visibleSlotPanels, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, placementNeed, includeRrpDumbbell, placementHistoryOn]);
+  }, [placement, groups, visPanels, visibleSlotPanels, allSeries, endBucket, state.currency, state.priceTypes, hiddenKeys, placementNeed, includeRrpDumbbell, placementHistoryOn, placementExactOn]);
+  /** H3 实时解析的摆位锁定目标：随 plotHeight / 隐藏系列自动更新，永不陈旧 */
+  const resolvedPlacementLock = useMemo<PlacementLockTarget | null>(() => {
+    if (!placement || !placementLockedId || !placementModel) return null;
+    const panel = placementModel.panels.find((p) => p.key === placementLockedId.panelKey);
+    if (!panel) return null;
+    const item = panel.items.find((it) => (it.seriesKey ?? it.selKey) === placementLockedId.itemId);
+    if (!item || (item.seriesKey && hiddenKeys.has(item.seriesKey)) || item.y == null) return null;
+    return {
+      panelKey: panel.key,
+      itemId: placementLockedId.itemId,
+      y: item.y,
+      yLabel: item.yLabel,
+      brand: item.brand,
+    };
+  }, [placement, placementLockedId, placementModel, hiddenKeys]);
+  useEffect(() => {
+    if (placementLockedId && !resolvedPlacementLock) setPlacementLockedId(null);
+  }, [placementLockedId, resolvedPlacementLock]);
   /** 摆位图历史回溯件数：开启时为图上实际补齐的旧周机型数，关闭时为可补齐的缺价历史机型数（用于按钮文案与悬停提示） */
   const placementHistoryCount = useMemo(() => {
     if (!placementModel) return 0;
@@ -1236,6 +1283,63 @@ export default function ColumnsView(props: {
           placement ? (
             <ConfigProvider theme={filterBarTheme}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <span
+                  role="group"
+                  data-testid="placement-mode-switch"
+                  aria-label="摆位排布方式"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    height: 24,
+                    padding: 2,
+                    borderRadius: radius.control,
+                    background: color.canvasSoft2,
+                    border: `1px solid ${color.hairline}`,
+                    gap: 2,
+                    boxSizing: 'border-box',
+                    flexShrink: 0,
+                  }}
+                >
+                  {([
+                    { value: 'list', label: '列表排布', tip: '紧凑纯白双行卡顺序排列，信息密度最高' },
+                    { value: 'exact', label: '精确位置', tip: '中置标尺左右对称羽翼，严格体现纵向绝对价格位置' },
+                  ] as const).map((opt) => {
+                    const active = placementMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        data-testid={`placement-mode-${opt.value}`}
+                        aria-pressed={active}
+                        title={opt.tip}
+                        onClick={() => {
+                          if (active) return;
+                          actions.setColumns({ placementMode: opt.value });
+                        }}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          height: 18,
+                          padding: '0 8px',
+                          border: 'none',
+                          borderRadius: 4,
+                          background: active ? color.canvas : 'transparent',
+                          color: active ? selectSoftInk : color.body,
+                          font: 'inherit',
+                          fontSize: fontSize.caption,
+                          fontWeight: active ? 600 : 500,
+                          lineHeight: '14px',
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                          boxShadow: active ? '0 1px 2px rgba(0, 0, 0, 0.06)' : undefined,
+                          transition: 'background-color 140ms ease, color 140ms ease',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </span>
                 <button
                   type="button"
                   data-testid="placement-dual-currency-toggle"
@@ -1424,11 +1528,11 @@ export default function ColumnsView(props: {
                 {(placementScale
                   ? axisW > 0 && axisColumn(placementScale, { noTrack: true })
                   : colYAlign && yAxisVisible && axisW > 0 && activeColScale && axisColumn(activeColScale))}
-                {placement && placementHover != null && ri === 0 && (() => {
+                {placement && resolvedPlacementLock != null && ri === 0 && (() => {
                   const axisColW = placementScale && axisW > 0
                     ? Math.max(axisW, priceHeaderMinWidth(state.currency, false))
                     : 0;
-                  const crossTop = SCROLL_PAD_TOP + PANEL_HEAD_H + 1 + axisGridTop + placementHover.y;
+                  const crossTop = SCROLL_PAD_TOP + PANEL_HEAD_H + 1 + axisGridTop + resolvedPlacementLock.y;
                   return (
                     <>
                       <div
@@ -1475,7 +1579,7 @@ export default function ColumnsView(props: {
                               boxShadow: '0 0 0 2px #ffffff, 0 2px 6px rgba(0, 112, 243, 0.28)',
                             }}
                           >
-                            {placementHover.yLabel}
+                            {resolvedPlacementLock.yLabel}
                           </span>
                         </div>
                       )}
@@ -1485,6 +1589,7 @@ export default function ColumnsView(props: {
                 <div
                   ref={trackAndGridRef}
                   onScroll={onColumnsTrackScroll}
+                  onClick={placement && placementLockedId ? () => setPlacementLockedId(null) : undefined}
                   className="price-trend-split-scroll"
                   style={{
                     flex: '1 1 0', minWidth: 0, display: 'grid', gap: space.md,
@@ -1636,9 +1741,10 @@ export default function ColumnsView(props: {
                               currency={state.currency}
                               priceTypes={state.priceTypes}
                               hiddenKeys={hiddenKeys}
+                              mode={placementMode}
                               hoverKey={hoverHere}
-                              activeHover={placementHover}
-                              onHoverItem={setPlacementHover}
+                              activeLock={resolvedPlacementLock}
+                              onToggleLock={togglePlacementLock}
                               tickYs={placementTickYs}
                               onNeedHeight={onPlacementNeed}
                               needSig={placementPruneSig}
@@ -1647,7 +1753,7 @@ export default function ColumnsView(props: {
                               industry={state.industry}
                               showTiers={showTiers}
                               showRrpDumbbell={includeRrpDumbbell}
-                              compact={cols >= 4}
+                              compact={!placementExactOn && cols >= 4}
                               dualCurrency={placementDualOn}
                               historyFallback={placementHistoryOn}
                             />

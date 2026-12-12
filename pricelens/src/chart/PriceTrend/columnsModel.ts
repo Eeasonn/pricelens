@@ -89,6 +89,10 @@ export const PLACEMENT_MIN_SPAN_RATIO = 0.02;
 export const PLACEMENT_MIN_PLOT_H = 320;
 export const PLACEMENT_BOX_EST_H = 42;
 export const PLACEMENT_BOX_GAP = 7;
+/** 摆位图「精确位置」（2026-12-12 Eason 拍板 A4-2 中置标尺左右对称羽翼）：双轨紧凑双行卡估高与间距 */
+export const PLACEMENT_EXACT_BOX_H = 40;
+export const PLACEMENT_EXACT_GAP = 6;
+export const PLACEMENT_EXACT_MIN_PLOT_H = 440;
 
 /** 摆位框第一行命名（集中一处，分支 1 统一药丸命名合入时只换这里）：
  *  品牌显示名（mute）+ 标准型号名（ink）+ 配置（非 `—` 时） */
@@ -228,6 +232,16 @@ export function placementPlotHeightOf(maxItems: number): number {
   return Math.max(PLACEMENT_MIN_PLOT_H, maxItems * (PLACEMENT_BOX_EST_H + PLACEMENT_BOX_GAP) + PLACEMENT_BOX_GAP);
 }
 
+/** 精确位置（A4-2 中置双轨）绘图区高：按单轨容量留足纵轴伸展空间，保证密集低价段也紧贴真实价格刻度 */
+export function placementExactPlotHeightOf(maxItems: number): number {
+  if (maxItems <= 6) return PLACEMENT_EXACT_MIN_PLOT_H;
+  const perLane = Math.ceil(maxItems / 2);
+  const step = PLACEMENT_EXACT_BOX_H + PLACEMENT_EXACT_GAP;
+  const relaxed = perLane * step * 2 + 80;
+  const minCapacity = perLane * step + PLACEMENT_EXACT_GAP * 2 + 48;
+  return Math.max(560, minCapacity, Math.min(1260, relaxed));
+}
+
 /**
  * 摆位模型（纯函数）：panels × 时点 → 共享轴域 + 每图有价框 / 缺采列。
  * 价格取 primary 口径（折后价；只勾 RRP 时取 RRP，与 primaryPriceOf 同语义）。
@@ -248,6 +262,8 @@ export function placementModelOf(
     includeRrp?: boolean;
     /** 2026-12-10 按当前可见页自适应 Y 轴：传入当前页可见面板 key 集合时，轴域与默认图高仅按该集合计算 */
     domainKeys?: ReadonlySet<string>;
+    /** 2026-12-12 精确位置模式（A4-2 中置双轨）：默认 false；true 时按双轨纵轴伸展高度计算默认 plotHeight */
+    exactMode?: boolean;
   } = {},
 ): PlacementModel {
   const useRrp = opts.priceTypes ? !opts.priceTypes.discounted : false;
@@ -356,7 +372,7 @@ export function placementModelOf(
   const prices = scopedPrices.length > 0 ? scopedPrices : extractPrices(raw);
   const domain = placementDomainOf(prices);
   const maxItems = Math.max(0, ...(scopedRaw.length > 0 ? scopedRaw : raw).map((p) => p.items.filter((it) => !it.missing).length));
-  const plotHeight = opts.plotHeight ?? placementPlotHeightOf(maxItems);
+  const plotHeight = opts.plotHeight ?? (opts.exactMode ? placementExactPlotHeightOf(maxItems) : placementPlotHeightOf(maxItems));
   return {
     domain,
     plotHeight,
@@ -436,4 +452,89 @@ export function layoutPlacement(
     }
   }
   return c;
+}
+
+/** 精确位置模式（A4-2 中置标尺左右羽翼）单卡落位结果 */
+export interface PlacementExactNode {
+  /** 0 = 左侧羽翼（右对齐紧贴中轴），1 = 右侧羽翼（左对齐紧贴中轴） */
+  lane: 0 | 1;
+  /** 避让后卡片垂直中心像素（紧贴真实价格 y，同轨零重叠） */
+  cy: number;
+}
+
+/**
+ * A4-2 中置标尺左右双轨避让（纯函数）：
+ * · 按价格降序（y 升序，同价按输入序稳定）遍历；
+ * · 左右两轨（0=左羽翼 / 1=右羽翼）顺滑交替落位，优先贴合真实价格 y 零漂移；
+ * · 同轨严格保证中心间距 ≥ (h_a + h_b)/2 + gap；底缘越界时各轨独立自下而上回压，顶缘越界时再顺推保距。
+ * 返回与输入 items 同序的 PlacementExactNode 数组。
+ */
+export function layoutPlacementExact(
+  items: readonly { y: number }[],
+  plotHeight: number,
+  boxHeight: number | readonly number[],
+  gap: number,
+): PlacementExactNode[] {
+  const n = items.length;
+  if (!n) return [];
+  const pad = 4;
+  const h = (i: number): number => (typeof boxHeight === 'number' ? boxHeight : boxHeight[i] ?? PLACEMENT_EXACT_BOX_H);
+  const order = items.map((it, i) => ({ y: it.y, i })).sort((a, b) => a.y - b.y || a.i - b.i).map((x) => x.i);
+  const out: PlacementExactNode[] = new Array(n);
+  const laneLastCenter: [number, number] = [-Infinity, -Infinity];
+  const laneLastHalfH: [number, number] = [0, 0];
+  const laneIndices: [number[], number[]] = [[], []];
+
+  for (let k = 0; k < n; k++) {
+    const i = order[k];
+    const hi = h(i);
+    const half = hi / 2;
+    const min0 = laneLastCenter[0] === -Infinity ? -Infinity : laneLastCenter[0] + laneLastHalfH[0] + half + gap;
+    const min1 = laneLastCenter[1] === -Infinity ? -Infinity : laneLastCenter[1] + laneLastHalfH[1] + half + gap;
+    const pref = (k % 2) as 0 | 1;
+    const other = (1 - pref) as 0 | 1;
+    const minPref = pref === 0 ? min0 : min1;
+    const minOther = other === 0 ? min0 : min1;
+
+    let lane: 0 | 1;
+    if (items[i].y >= minPref) lane = pref;
+    else if (items[i].y >= minOther) lane = other;
+    else lane = min0 <= min1 ? 0 : 1;
+
+    const minY = lane === 0 ? min0 : min1;
+    const cy = Math.max(half + pad, items[i].y, minY);
+    laneLastCenter[lane] = cy;
+    laneLastHalfH[lane] = half;
+    laneIndices[lane].push(i);
+    out[i] = { lane, cy };
+  }
+
+  for (const lane of [0, 1] as const) {
+    const arr = laneIndices[lane];
+    if (!arr.length) continue;
+    const lastIdx = arr[arr.length - 1];
+    const maxBot = plotHeight - h(lastIdx) / 2 - pad;
+    if (out[lastIdx].cy > maxBot) {
+      out[lastIdx].cy = maxBot;
+      for (let m = arr.length - 2; m >= 0; m--) {
+        const cur = arr[m];
+        const below = arr[m + 1];
+        const limit = out[below].cy - (h(cur) + h(below)) / 2 - gap;
+        if (out[cur].cy > limit) out[cur].cy = limit;
+      }
+    }
+    const firstIdx = arr[0];
+    const minTop = h(firstIdx) / 2 + pad;
+    if (out[firstIdx].cy < minTop) {
+      out[firstIdx].cy = minTop;
+      for (let m = 1; m < arr.length; m++) {
+        const cur = arr[m];
+        const above = arr[m - 1];
+        const limit = out[above].cy + (h(cur) + h(above)) / 2 + gap;
+        if (out[cur].cy < limit) out[cur].cy = limit;
+      }
+    }
+  }
+
+  return out;
 }

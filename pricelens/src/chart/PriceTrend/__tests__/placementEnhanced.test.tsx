@@ -3,7 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import PlacementPanel, { placementAriaOf } from '../PlacementPanel';
 import { PLACEMENT_COLUMNS_GRID, placementGridOf } from '../ColumnsView';
-import { placementModelOf, type PlacementPanelInput } from '../columnsModel';
+import {
+  PLACEMENT_EXACT_BOX_H,
+  PLACEMENT_EXACT_GAP,
+  layoutPlacementExact,
+  placementExactPlotHeightOf,
+  placementModelOf,
+  type PlacementPanelInput,
+} from '../columnsModel';
 import * as fx from '../../../state/fx';
 import { readUrlOverrides } from '../../../state/urlSync';
 import type { Series } from '../../../dataModel/types';
@@ -161,17 +168,20 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
     const boxes = screen.getAllByTestId('placement-box');
     expect(boxes).toHaveLength(2);
     expect(boxes[0].tagName).not.toBe('BUTTON');
-    expect(boxes[0].style.cursor).toBe('default');
+    expect(boxes[0].style.cursor).toBe('pointer');
     expect(boxes[0].getAttribute('title')).toBeNull();
 
-    // 悬停不弹遮挡邻列的浮窗，也不出右上角操作浮囊，点击无任何隐藏/基准副作用
+    // H3：悬停不弹遮挡邻列的浮窗，也不降暗同伴；点击仅锁定聚焦（零「已锁定」字样），不隐藏/不设基准
     fireEvent.mouseEnter(boxes[0]);
     expect(screen.queryByTestId('placement-tip')).toBeNull();
     expect(screen.queryByTestId('placement-hide-btn')).toBeNull();
     expect(screen.queryByTestId('placement-focus-trend')).toBeNull();
+    expect(boxes[1].style.opacity).toBe('1');
 
     fireEvent.click(boxes[0]);
     expect(screen.getAllByTestId('placement-box')).toHaveLength(2);
+    expect(boxes[0].getAttribute('data-locked')).toBe('true');
+    expect(screen.getByTestId('placement-panel').textContent).not.toContain('已锁定');
     expect(screen.queryByTestId('placement-ref-line')).toBeNull();
     expect(screen.queryByTestId('placement-pin-bar')).toBeNull();
   });
@@ -261,11 +271,40 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
     expect(overrides.filters.columns?.layout).toBe('placement');
     expect(overrides.filters.columns?.dualCurrency).toBe(true);
     expect(overrides.filters.columns?.historyFallback).toBeUndefined();
-    // URL hf=1 还原 columns.historyFallback
-    window.history.replaceState(null, '', '/?c=RU&i=wearable&view=columns&lay=placement&hf=1');
+    // URL hf=1 还原 columns.historyFallback；plm=exact 还原 columns.placementMode='exact'
+    window.history.replaceState(null, '', '/?c=RU&i=wearable&view=columns&lay=placement&hf=1&plm=exact');
     const hfOverrides = readUrlOverrides();
     expect(hfOverrides.filters.columns?.layout).toBe('placement');
     expect(hfOverrides.filters.columns?.historyFallback).toBe(true);
+    expect(hfOverrides.filters.columns?.placementMode).toBe('exact');
     window.history.replaceState(null, '', '/');
+  });
+
+  it('A4-2 精确位置双轨求解器（layoutPlacementExact）：24 款密集机型左右交错零重叠且贴合纵轴', () => {
+    // 模拟沙特 Samsung 24 款极端密集分布（$2,133 ~ $160）
+    const prices = [
+      2133, 1920, 1760, 1306, 1240, 1173, 1173, 960, 906, 800, 693, 613,
+      533, 533, 453, 426, 413, 373, 373, 346, 253, 210, 173, 160,
+    ];
+    const plotH = placementExactPlotHeightOf(prices.length);
+    expect(plotH).toBeGreaterThanOrEqual(1000);
+    const items = prices.map((p) => ({ y: 24 + ((3000 - p) / 3000) * (plotH - 48) }));
+    const nodes = layoutPlacementExact(items, plotH, PLACEMENT_EXACT_BOX_H, PLACEMENT_EXACT_GAP);
+    expect(nodes).toHaveLength(prices.length);
+
+    // 左右双轨均应有分配且同轨任意两卡中心距严格 ≥ boxH + gap - 0.01（零重叠）
+    const lane0 = nodes.filter((n) => n.lane === 0).sort((a, b) => a.cy - b.cy);
+    const lane1 = nodes.filter((n) => n.lane === 1).sort((a, b) => a.cy - b.cy);
+    expect(lane0.length).toBeGreaterThanOrEqual(10);
+    expect(lane1.length).toBeGreaterThanOrEqual(10);
+    for (const lane of [lane0, lane1]) {
+      for (let i = 1; i < lane.length; i++) {
+        expect(lane[i].cy - lane[i - 1].cy).toBeGreaterThanOrEqual(PLACEMENT_EXACT_BOX_H + PLACEMENT_EXACT_GAP - 0.01);
+      }
+      expect(lane[0].cy).toBeGreaterThanOrEqual(PLACEMENT_EXACT_BOX_H / 2);
+      expect(lane[lane.length - 1].cy).toBeLessThanOrEqual(plotH - PLACEMENT_EXACT_BOX_H / 2 + 1);
+    }
+    // 顶部孤立高价项（$2,133）几乎零漂移
+    expect(Math.abs(nodes[0].cy - items[0].y)).toBeLessThan(1);
   });
 });

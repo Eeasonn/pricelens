@@ -76,10 +76,14 @@ export interface ColumnsView {
   dualCurrency?: boolean;
   /** 2026-12-12 摆位图补全历史价：默认 false（仅显示当期有价机型）；true = 当期无价机型按不晚于当前时点的最近有价周补齐 */
   historyFallback?: boolean;
+  /** 2026-12-12 摆位排布方式：缺省 / 'list' = 列表排布（偏紧 C1 左侧静默标尺）；'exact' = 精确位置（A4-2 中置标尺左右对称羽翼） */
+  placementMode?: PlacementMode;
 }
 
 /** 分列的展示形态：趋势 / 摆位 */
 export type ColumnsLayout = 'trend' | 'placement';
+/** 摆位图排布模式：列表排布（偏紧 C1）/ 精确位置（A4-2 中置标尺左右羽翼） */
+export type PlacementMode = 'list' | 'exact';
 
 export interface PlatformSelection {
   platforms: string[]; // 勾选的平台（勾平台=勾其下全部店铺）
