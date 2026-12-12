@@ -85,10 +85,10 @@ export function effectiveColumnsLayout(c: Pick<ColumnsView, 'layout'>): ColumnsL
 export const PLACEMENT_DOMAIN_PAD = 0.08;
 /** 近同值最小轴宽 = max(1, 2% 量级)（主图 computeYAxis 的 minSpan 同口径） */
 export const PLACEMENT_MIN_SPAN_RATIO = 0.02;
-/** 摆位图绘图区最小高度（px）与单框估高（两行 + 内边距；折行时由渲染层实测覆盖） */
+/** 摆位图绘图区最小高度（px）与单框估高（2026-12-12 偏紧 C1 双行纯白卡：42px + 7px 间距；折行时由渲染层实测覆盖） */
 export const PLACEMENT_MIN_PLOT_H = 320;
-export const PLACEMENT_BOX_EST_H = 44;
-export const PLACEMENT_BOX_GAP = 6;
+export const PLACEMENT_BOX_EST_H = 42;
+export const PLACEMENT_BOX_GAP = 7;
 
 /** 摆位框第一行命名（集中一处，分支 1 统一药丸命名合入时只换这里）：
  *  品牌显示名（mute）+ 标准型号名（ink）+ 配置（非 `—` 时） */

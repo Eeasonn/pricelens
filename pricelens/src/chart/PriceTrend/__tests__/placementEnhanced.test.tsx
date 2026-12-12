@@ -219,12 +219,14 @@ describe('摆位图增强（最多 5 列网格 / 只读禁对标 / RRP 哑铃）
       />,
     );
     const priceLine = screen.getByTestId('placement-line2');
-    expect(priceLine.textContent).toContain('$641 / 56 990 ₽');
-    // 美金与本币字号、字重与颜色完全统一（同一 span 继承 placement-line2 的 fontWeight: 600 与 ink 色，不再区分主弱色阶）
+    expect(priceLine.textContent).toContain('$641');
+    expect(priceLine.textContent).toContain('56 990 ₽');
+    // 2026-12-12 偏紧 C1 双行布局：上行主价（600 ink）、下行副币（500 mute），彻底避免长机型名被截断
     expect(priceLine.style.fontWeight).toBe('600');
-    const priceSpan = priceLine.firstElementChild as HTMLElement;
-    expect(priceSpan.textContent).toBe('$641 / 56 990 ₽');
-    expect(priceSpan.children).toHaveLength(0);
+    const primarySpan = priceLine.firstElementChild as HTMLElement;
+    const altSpan = screen.getByTestId('placement-alt-price');
+    expect(primarySpan.textContent).toBe('$641');
+    expect(altSpan.textContent).toBe('56 990 ₽');
 
     // 2026-12-12：摆位卡悬停不再弹遮挡邻列的浮窗
     fireEvent.mouseEnter(screen.getByTestId('placement-box'));

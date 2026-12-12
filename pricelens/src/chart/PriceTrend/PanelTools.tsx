@@ -4,7 +4,7 @@
 // 禁用（如最后一张不可隐藏、已在边缘）= 半透明灰。index 与 ColumnsView 共用，
 // 保证两处交互语言一致。
 // ============================================================
-import type { ReactNode } from 'react';
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { Tooltip } from 'antd';
 import { SwapOutlined } from '@ant-design/icons';
 import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
@@ -12,7 +12,7 @@ import { color, radius, selectAccent, selectSoft, selectSoftInk } from '../../th
 export function PanelToolBtn(props: {
   testid: string;
   label: string;
-  onClick: () => void;
+  onClick: (e: ReactMouseEvent<HTMLButtonElement>) => void;
   disabled?: boolean;
   active?: boolean;
   children: ReactNode;
@@ -28,7 +28,7 @@ export function PanelToolBtn(props: {
       disabled={props.disabled}
       onClick={(e) => {
         e.stopPropagation();
-        props.onClick();
+        props.onClick(e);
       }}
       style={{
         display: 'inline-grid',

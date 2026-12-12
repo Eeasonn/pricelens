@@ -85,6 +85,7 @@ import { buildRangeSummary, RANGE_MODE_HINT, RANGE_MODE_LABEL, rulerLayerOf, rul
 import RangeRulerLayer from './RangeRulerLayer';
 import RangeSummaryCard from './RangeSummaryCard';
 import { buildSmoothPriceSegments } from './smoothPricePaths';
+import { flyToLegend } from './flyToLegend';
 import type { CrosshairYBus } from './crosshairYBus';
 // 第196轮整改4（销毛小卡）：只 import 量价侧销毛模型类型（数据由 index 层计算传入）
 import type { MarginCostPoint } from '../../dataModel/marginCost';
@@ -712,6 +713,11 @@ function ZoneNamePill(props: {
         title="点击隐藏该产品"
         onClick={(e) => {
           e.stopPropagation();
+          flyToLegend({
+            sourceEl: e.currentTarget,
+            label: nm.text || props.series.label,
+            dotColor: props.series.color || brandColorOf(props.brand),
+          });
           props.onToggle(nm.seriesKey);
         }}
         onMouseEnter={() => { setBrandOpen(true); props.onHover(nm.seriesKey); }}

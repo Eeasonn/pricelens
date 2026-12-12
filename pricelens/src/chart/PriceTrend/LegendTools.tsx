@@ -6,7 +6,7 @@
 // · 图表显隐按图控制直接合入图例：支持单图隐藏 / 恢复、只看本组（或本列）、
 //   顶部「已隐藏图表」快捷逐张恢复及「全部恢复 / 全部显示」。
 // ============================================================
-import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { useMemo, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Input, Popover, Tooltip } from 'antd';
 import { SearchOutlined, EyeInvisibleOutlined, EyeOutlined, ScanOutlined } from '@ant-design/icons';
 import BrandDot, { brandLabelOf, modelNameWithoutBrand } from '../../components/BrandMark';
@@ -14,8 +14,9 @@ import { productRowBySku } from '../../data';
 import type { Series } from '../../dataModel/types';
 import { curveNameOf, seriesPillMetaOf } from './chartModel';
 import { seriesKeyMatches } from './tableModel';
-import { color, font, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
+import { brandColorOf, color, font, radius, selectAccent, selectSoft, selectSoftInk } from '../../theme/tokens';
 import { useTopEscClose } from '../../components/ProductPicker/pickerBits';
+import { dismissLegendToast, flyToLegend } from './flyToLegend';
 
 const compact = (s: string): string => s.toLowerCase().replace(/\s+/g, '');
 const NUM = { fontFamily: font.family, fontVariantNumeric: 'tabular-nums' } as const;
@@ -163,7 +164,7 @@ export default function LegendTools({
     onSetHidden(new Set(allKeys.filter((k) => !keepSet.has(k))));
   };
 
-  const rowBtn = (ariaLabel: string, title: string, icon: ReactNode, onClick: () => void, extra?: CSSProperties) => (
+  const rowBtn = (ariaLabel: string, title: string, icon: ReactNode, onClick: (e: ReactMouseEvent<HTMLButtonElement>) => void, extra?: CSSProperties) => (
     <button
       type="button"
       aria-label={ariaLabel}
@@ -171,7 +172,7 @@ export default function LegendTools({
       className="lpl-pk-ghost lpl-hit"
       onClick={(e) => {
         e.stopPropagation();
-        onClick();
+        onClick(e);
       }}
       style={{ ...ROW_ICON_BTN, ...extra }}
     >
@@ -248,19 +249,36 @@ export default function LegendTools({
           {meta.name ?? curveNameOf(s)}
           {meta.cfg ? <span style={{ color: color.mute }}> {meta.cfg}</span> : null}
         </span>
-        {rowBtn(`隔离 ${curveNameOf(s)}`, '只显示这一条折线，其余全部隐藏', <ScanOutlined style={{ fontSize: 11 }} />, () => {
+        {rowBtn(`隔离 ${curveNameOf(s)}`, '只显示这一条折线，其余全部隐藏', <ScanOutlined style={{ fontSize: 11 }} />, (e) => {
           onHover(null, null);
+          if (allKeys.length > 1) {
+            flyToLegend({
+              sourceEl: e.currentTarget,
+              label: `其余 ${allKeys.length - 1} 条折线`,
+              dotColor: color.link,
+              showToast: false,
+            });
+          }
           isolate([s.key]);
         })}
         {rowBtn(
           hidden ? `显示 ${curveNameOf(s)}` : `隐藏 ${curveNameOf(s)}`,
           hidden ? '恢复显示该产品' : '隐藏该产品',
           hidden ? <EyeOutlined style={{ fontSize: 11 }} /> : <EyeInvisibleOutlined style={{ fontSize: 11 }} />,
-          () => {
+          (e) => {
             onHover(null, null);
             const next = new Set(hiddenKeys);
-            if (hidden) next.delete(s.key);
-            else next.add(s.key);
+            if (hidden) {
+              next.delete(s.key);
+            } else {
+              flyToLegend({
+                sourceEl: e.currentTarget,
+                label: meta.name ?? curveNameOf(s),
+                dotColor: s.color,
+                showToast: false,
+              });
+              next.add(s.key);
+            }
             onSetHidden(next);
           },
           hidden ? { border: `1px solid ${selectAccent}`, color: selectSoftInk, background: selectSoft } : undefined,
@@ -276,7 +294,10 @@ export default function LegendTools({
         open={open}
         onOpenChange={(next) => {
           if (!next) closeLegend();
-          else setOpen(true);
+          else {
+            dismissLegendToast();
+            setOpen(true);
+          }
         }}
         placement="bottomRight"
         arrow={false}
@@ -450,7 +471,15 @@ export default function LegendTools({
                                 aria-label={`只看图表 ${sec.title}`}
                                 title={sectionKind === 'group' ? '隐藏其他产品组图表，只保留本组' : '隐藏其他品牌列，只保留本列'}
                                 className="lpl-pk-ghost"
-                                onClick={() => onIsolateChart(sec.key)}
+                                onClick={(e) => {
+                                  flyToLegend({
+                                    sourceEl: e.currentTarget,
+                                    label: sectionKind === 'group' ? '其他产品组' : '其他品牌列',
+                                    dotColor: color.link,
+                                    showToast: false,
+                                  });
+                                  onIsolateChart(sec.key);
+                                }}
                                 style={{ height: 20, padding: '0 8px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap' }}
                               >
                                 {isoLabel}
@@ -460,7 +489,15 @@ export default function LegendTools({
                                 type="button"
                                 className="lpl-pk-ghost"
                                 aria-label={`只看 ${sec.title}`}
-                                onClick={() => isolate(sec.items.map((s) => s.key))}
+                                onClick={(e) => {
+                                  flyToLegend({
+                                    sourceEl: e.currentTarget,
+                                    label: `其他${sectionKind === 'group' ? '产品组' : '品牌'}`,
+                                    dotColor: color.link,
+                                    showToast: false,
+                                  });
+                                  isolate(sec.items.map((s) => s.key));
+                                }}
                                 style={{ height: 20, padding: '0 8px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap' }}
                               >
                                 {isoLabel}
@@ -474,7 +511,17 @@ export default function LegendTools({
                                   aria-label={sec.chartHidden ? `显示图表 ${sec.title}` : `隐藏图表 ${sec.title}`}
                                   disabled={sec.chartHideDisabled}
                                   className="lpl-pk-ghost lpl-hit"
-                                  onClick={() => onToggleChartHidden(sec.key)}
+                                  onClick={(e) => {
+                                    if (!sec.chartHidden && !sec.chartHideDisabled) {
+                                      flyToLegend({
+                                        sourceEl: e.currentTarget,
+                                        label: sec.title,
+                                        dotColor: sec.brand ? brandColorOf(sec.brand) : color.link,
+                                        showToast: false,
+                                      });
+                                    }
+                                    onToggleChartHidden(sec.key);
+                                  }}
                                   style={{
                                     ...ROW_ICON_BTN,
                                     width: 22,
@@ -516,7 +563,15 @@ export default function LegendTools({
                         className="lpl-pk-ghost"
                         aria-label={`只看 ${g.title} 全部产品`}
                         title="隐藏其他品牌，只保留本品牌全部产品"
-                        onClick={() => isolate(g.items.map((s) => s.key))}
+                        onClick={(e) => {
+                          flyToLegend({
+                            sourceEl: e.currentTarget,
+                            label: '其他品牌',
+                            dotColor: color.link,
+                            showToast: false,
+                          });
+                          isolate(g.items.map((s) => s.key));
+                        }}
                         style={{ marginLeft: 'auto', height: 20, padding: '0 8px', borderRadius: radius.pill, border: `1px solid ${color.hairline}`, background: color.canvas, font: 'inherit', fontSize: 11, color: color.body, cursor: 'pointer', whiteSpace: 'nowrap' }}
                       >
                         只看本品牌

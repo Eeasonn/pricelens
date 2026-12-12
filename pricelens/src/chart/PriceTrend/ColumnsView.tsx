@@ -42,13 +42,14 @@ import {
   swapWithVisible,
   type ColumnGroup,
 } from './columnsModel';
-import PlacementPanel, { placementAriaOf } from './PlacementPanel';
+import PlacementPanel, { placementAriaOf, type PlacementHoverTarget } from './PlacementPanel';
+import { flyToLegend } from './flyToLegend';
 // 取数口径 = 顶部全局平台筛选器（与价格页同口径；2026-11-27 演进版退场后是唯一口径）
 import { platformLevelForChannel } from '../../state/urlSync';
 import usePageViewState, { isStringPair } from '../../state/usePageViewState';
 import { dimPromo } from '../../data';
 import type { Granularity, Series, SeriesPoint, SeriesQuery } from '../../dataModel/types';
-import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { brandColorOf, color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import { getLocalCurrency } from '../../state/fx';
 import Chart from './Chart';
 import ChartToolbar from './ChartToolbar';
@@ -100,10 +101,12 @@ import {
 import { createCrosshairYBus } from './crosshairYBus';
 import {
   buildPromoBands,
+  buildTickRows,
   collectTierValues,
   nameZonePlan,
   normalizeLineShape,
   seriesPillMetaOf,
+  thinTickRows,
   type LineShapeChoice,
   type PromoBand,
 } from './chartModel';
@@ -426,10 +429,15 @@ export default function ColumnsView(props: {
   // 2026-12-12 摆位图「补全历史价」：默认关闭，仅显示当前时点有价机型；用户显式开启时回溯此前最近有价周
   const placementHistoryPref = Boolean(columns.historyFallback);
   const placementHistoryOn = placement && placementHistoryPref;
+  const [placementHover, setPlacementHover] = useState<PlacementHoverTarget | null>(null);
   const placementPruneSig = `${selectedProductKey}|${state.countryCode}|${state.industry}|${endBucket ?? ''}|${state.currency}|${placementDualOn ? 'dual' : 'single'}|${placementHistoryOn ? 'hf' : 'cur'}|${hiddenCols.join(',')}`;
   useEffect(() => {
     setPlacementNeed({});
+    setPlacementHover(null);
   }, [placementPruneSig]);
+  useEffect(() => {
+    if (!placement) setPlacementHover(null);
+  }, [placement]);
   const includeRrpDumbbell = Boolean(state.priceTypes.discounted && state.priceTypes.rrp);
   const win = useMemo(
     () =>
@@ -573,6 +581,21 @@ export default function ColumnsView(props: {
     () => (placementModel ? placementScaleOf(placementModel.domain, placementModel.plotHeight, perUsdOf(state.currency)) : null),
     [placementModel, state.currency],
   );
+  const placementTickYs = useMemo<number[]>(() => {
+    if (!placementScale) return [];
+    const tickRows = thinTickRows(
+      buildTickRows({
+        gridLeft: 0,
+        plotLeft: 0,
+        plotTop: 0,
+        plotWidth: 0,
+        plotHeight: placementScale.plotHeight,
+        scale: placementScale,
+        n: 1,
+      }),
+    );
+    return tickRows.map((r) => r.y);
+  }, [placementScale]);
   // 列集合变化（换选品）后，隐藏记录与顺序表只保留当前还存在的列键（2026-12-04 审计 B-05）：
   // 此前会话里的旧品牌键仍被计进「显示全部（N 列已隐藏）」；新选品只有那一列时会被旧记录判成
   // 「已隐藏」——靠兜底才显示出来，眼睛按钮因「只剩一列」被禁用
@@ -1401,6 +1424,64 @@ export default function ColumnsView(props: {
                 {(placementScale
                   ? axisW > 0 && axisColumn(placementScale, { noTrack: true })
                   : colYAlign && yAxisVisible && axisW > 0 && activeColScale && axisColumn(activeColScale))}
+                {placement && placementHover != null && ri === 0 && (() => {
+                  const axisColW = placementScale && axisW > 0
+                    ? Math.max(axisW, priceHeaderMinWidth(state.currency, false))
+                    : 0;
+                  const crossTop = SCROLL_PAD_TOP + PANEL_HEAD_H + 1 + axisGridTop + placementHover.y;
+                  return (
+                    <>
+                      <div
+                        data-testid="placement-cross-line"
+                        aria-hidden
+                        style={{
+                          position: 'absolute',
+                          left: axisColW > 0 ? axisColW + Number(space.md) : 0,
+                          right: 0,
+                          top: crossTop,
+                          height: 0,
+                          borderTop: '1px dashed rgba(0, 112, 243, 0.58)',
+                          pointerEvents: 'none',
+                          zIndex: 12,
+                        }}
+                      />
+                      {axisColW > 0 && (
+                        <div
+                          data-testid="placement-cross-pill"
+                          aria-hidden
+                          className="tnum"
+                          style={{
+                            position: 'absolute',
+                            left: 0,
+                            width: Math.max(46, axisColW),
+                            top: crossTop,
+                            transform: 'translateY(-50%)',
+                            display: 'flex',
+                            justifyContent: 'flex-end',
+                            pointerEvents: 'none',
+                            zIndex: 13,
+                          }}
+                        >
+                          <span
+                            style={{
+                              background: color.link,
+                              color: color.onPrimary,
+                              fontSize: 10.5,
+                              fontWeight: 600,
+                              lineHeight: '14px',
+                              padding: '2px 6px',
+                              borderRadius: 5,
+                              whiteSpace: 'nowrap',
+                              boxShadow: '0 0 0 2px #ffffff, 0 2px 6px rgba(0, 112, 243, 0.28)',
+                            }}
+                          >
+                            {placementHover.yLabel}
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
                 <div
                   ref={trackAndGridRef}
                   onScroll={onColumnsTrackScroll}
@@ -1508,7 +1589,16 @@ export default function ColumnsView(props: {
                           <PanelToolBtn
                             testid={`column-hide-${p.key}`}
                             label="隐藏该列"
-                            onClick={() => toggleColHidden(p.key)}
+                            onClick={(e) => {
+                              if (visPanels.length > 1) {
+                                flyToLegend({
+                                  sourceEl: e.currentTarget,
+                                  label: p.label,
+                                  dotColor: p.brand ? brandColorOf(p.brand) : color.link,
+                                });
+                              }
+                              toggleColHidden(p.key);
+                            }}
                             disabled={visPanels.length <= 1}
                           >
                             <EyeInvisibleOutlined style={{ fontSize: 10 }} />
@@ -1547,6 +1637,9 @@ export default function ColumnsView(props: {
                               priceTypes={state.priceTypes}
                               hiddenKeys={hiddenKeys}
                               hoverKey={hoverHere}
+                              activeHover={placementHover}
+                              onHoverItem={setPlacementHover}
+                              tickYs={placementTickYs}
                               onNeedHeight={onPlacementNeed}
                               needSig={placementPruneSig}
                               failed={p.failed}

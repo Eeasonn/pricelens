@@ -57,15 +57,27 @@ describe('PlacementPanel', () => {
     expect(l2.every((e) => e.classList.contains('tnum'))).toBe(true);
   });
 
-  it('全品牌摆位框统一白底 + 1px 灰边（我司不再特殊浅蓝衬底）；左边条均为 3px', () => {
+  it('P2 + 偏紧 C1：统一 1px 细灰纯白卡（零左侧彩条、零卡内色点），常态 0 乱线、悬停仅亮专属引线并降透明其余卡', () => {
     renderPanel();
     const [comp, own] = screen.getAllByTestId('placement-box');
     expect(own.getAttribute('data-own')).toBe('true');
     expect(own.style.borderTopWidth).toBe('1px');
+    expect(own.style.borderLeftWidth).toBe('1px');
     expect(own.style.backgroundColor).toBe('rgb(255, 255, 255)');
     expect(comp.style.borderTopWidth).toBe('1px');
+    expect(comp.style.borderLeftWidth).toBe('1px');
     expect(comp.style.backgroundColor).toBe('rgb(255, 255, 255)');
-    expect(own.style.borderLeftWidth).toBe('3px');
+    // 左侧静默标尺竖轨与色点存在；常态不画任何乱线
+    expect(screen.getByTestId('placement-ruler-track')).toBeTruthy();
+    expect(screen.getAllByTestId('placement-dot')).toHaveLength(2);
+    expect(screen.queryByTestId('placement-hover-ray')).toBeNull();
+    // 悬停单卡：仅该卡亮出专属引线，其余卡轻度降透明
+    fireEvent.mouseEnter(comp);
+    expect(screen.getAllByTestId('placement-hover-ray')).toHaveLength(1);
+    expect(comp.getAttribute('data-active')).toBe('true');
+    expect(Number(own.style.opacity)).toBeLessThan(0.5);
+    fireEvent.mouseLeave(comp);
+    expect(screen.queryByTestId('placement-hover-ray')).toBeNull();
   });
 
   it('无数据时点不展示底部「该时点无价 / 所有时点无数据」说明区块（直接隐去）', () => {

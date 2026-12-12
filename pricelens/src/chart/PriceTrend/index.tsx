@@ -70,8 +70,9 @@ import type {
   SkuGroupQuery,
 } from '../../dataModel/types';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
-import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
+import { brandColorOf, color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../../theme/tokens';
 import Chart from './Chart';
+import { flyToLegend } from './flyToLegend';
 // 区间量尺（2026-11-06 Eason 拍板）：读数方式类型与默认值
 import { brushInWindow, type RangeMode } from './rangeRuler';
 import ChartToolbar from './ChartToolbar';
@@ -1274,7 +1275,16 @@ export default function PriceTrend(props: {
       type="button"
       aria-pressed={onlyMain.active}
       title={onlyMain.active ? '已隐藏对比产品，点击恢复显示' : '隐藏全部组的对比产品，只看主产品'}
-      onClick={toggleOnlyMainAll}
+      onClick={(e) => {
+        if (!onlyMain.active) {
+          flyToLegend({
+            sourceEl: e.currentTarget,
+            label: '全部对比产品',
+            dotColor: color.link,
+          });
+        }
+        toggleOnlyMainAll();
+      }}
       className="lpl-only-main"
       style={{
         height: 24,
@@ -2321,7 +2331,17 @@ export default function PriceTrend(props: {
                           <PanelToolBtn
                             testid={`panel-hide-${p.key}`}
                             label={panelHidden ? '显示该面板' : '隐藏该面板'}
-                            onClick={() => togglePanelHidden(p.key)}
+                            onClick={(e) => {
+                              if (!panelHidden && !lastGuard) {
+                                const leadBrand = p.card.main ? brandOfModel(p.card.main.modelId) : '';
+                                flyToLegend({
+                                  sourceEl: e.currentTarget,
+                                  label: `产品组「${panelLabelOf(p.card)}」`,
+                                  dotColor: leadBrand ? brandColorOf(leadBrand) : color.link,
+                                });
+                              }
+                              togglePanelHidden(p.key);
+                            }}
                             disabled={lastGuard}
                             active={false}
                           >
