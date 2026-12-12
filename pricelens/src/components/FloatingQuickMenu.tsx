@@ -14,6 +14,7 @@ import { canAccessAdmin, canEditConfig, useRole } from '../access/role';
 import { useAuthSession } from '../auth/session';
 import { useFilters } from '../state/FiltersContext';
 import { color, fontSize, radius, selectAccent, selectSoft, selectSoftInk, space } from '../theme/tokens';
+import { useBriefingStore } from '../briefing/store';
 import './FloatingQuickMenu.css';
 
 type ActionId = 'fix' | 'dev' | 'data';
@@ -77,6 +78,7 @@ export default function FloatingQuickMenu({
   const [contactKey, setContactKey] = useState<'dev' | 'data' | null>(null);
   const { message } = App.useApp();
   const { state } = useFilters();
+  const briefing = useBriefingStore();
   const session = useAuthSession();
   // 角色取响应式来源（useRole 订阅会话变化）：菜单展开期间会话被改写，点「纠错模式」时用的是当前角色，
   // 不是上一次渲染时读到的 localStorage（2026-12-04 审计修复 D-06）
@@ -166,6 +168,7 @@ export default function FloatingQuickMenu({
       data-testid="floating-quick-menu"
       data-open={open ? 'true' : 'false'}
       data-fix-active={fixMode ? 'true' : 'false'}
+      style={briefing.open ? { right: 364 } : undefined}
       onKeyDown={(ev) => {
         if (open && ev.key === 'Escape') {
           ev.stopPropagation();

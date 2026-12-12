@@ -18,13 +18,13 @@
 //   「选最近 N 个品牌」、44px 竖排「添加产品组」轨道、组级来源标签
 //   （模板 chip 行 2026-12-01 深夜第四轮回到列表态面板顶部，见 GroupCardList 的 <TemplateRow />；「存为模板」在组卡「耳」上）
 // ============================================================
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { App, Checkbox, ConfigProvider, Input, Modal, Popconfirm, Segmented, Select, type ThemeConfig } from 'antd';
 import { CloseOutlined, LeftOutlined, PartitionOutlined, QuestionCircleOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { useFilters } from '../../state/FiltersContext';
 import { useConfigVersion } from '../../state/benchmark';
-import { INDUSTRY_LABELS, INDUSTRY_ORDER, industriesOfCountry } from '../../dataModel/scope';
+import { INDUSTRY_LABELS, INDUSTRY_ORDER, industriesOfCountry, scopeLabels } from '../../dataModel/scope';
 import { currentPricesByGroup } from '../../dataModel/tierPrice';
 import type { Industry } from '../../dataModel/types';
 import type { MainProduct, ProductSelection } from '../../state/filtersTypes';
@@ -34,7 +34,21 @@ import { filterBarTheme } from '../FilterBar';
 import { ESC_SELF_ATTR, PANEL_Z, POPOVER_Z, captureFocusRestore, innerLayerOpen, panelBoxOf, useTopEscClose, useTreeData } from './pickerBits';
 import { PANEL_EXIT_MS, prefersReducedMotion } from '../../theme/motion';
 import { brandColor, color, font, radius, selectAccent, selectSoft, selectSoftInk, shadow } from '../../theme/tokens';
-import { TEMPLATE_CAP, comboSignature, defaultTemplateName, readCombosOf, readCombosSnapshot, writeCombosOf, type StoredCombo } from './combos';
+import {
+  TEMPLATE_SCOPE_CAP,
+  comboIdentity,
+  comboScopeOf,
+  comboSignature,
+  defaultTemplateName,
+  locateCombo,
+  readCombosByScope,
+  readCombosOf,
+  readCombosSnapshot,
+  saveScopedCombo,
+  subscribeCombos,
+  type ComboScope,
+  type StoredCombo,
+} from './combos';
 import { groupsFromBenchmark } from '../../state/benchmark';
 import { columnsOf } from '../../chart/PriceTrend/columnsModel';
 import { isHuaweiModel, remapMainsForScope, selKey } from '../../state/mainSelection';
@@ -42,7 +56,7 @@ import { useSlotUi } from './slotUi';
 import usePageViewState from '../../state/usePageViewState';
 import { clearMainsUndo } from './mainsUndo';
 import { mainsSignatureOf } from './mainsUndoStore';
-import GroupCardList, { listCardsOf, mainsListSig, type SplitBannerState } from './GroupCardList';
+import GroupCardList, { listCardsOf, mainsListSig, type SplitBannerState, type TemplateEditBarProps } from './GroupCardList';
 import SplitPreviewBody from './SplitPreviewBody';
 import { groupDisplayName, groupItemsOf, normalizeGroupAnchor, splitSelectionsByBenchmark } from './groupSplit';
 import { cascadeFrameOf } from './ProductCascade';
@@ -344,6 +358,7 @@ export default function ProductPickerFlyout({
 
 interface SaveDialogState {
   value: string;
+  scope: ComboScope;
   allCards: MainProduct[];
   selectedIds: string[];
   nameDirty: boolean;
@@ -351,9 +366,13 @@ interface SaveDialogState {
 
 function SaveTemplateDialog({
   dialog,
-  combos,
+  countryCombos,
+  publicCombos,
+  countryName,
+  industryLabel,
   currency,
   onChangeValue,
+  onChangeScope,
   onToggleGroup,
   onSelectAllGroups,
   onOnlyFirstGroup,
@@ -361,9 +380,13 @@ function SaveTemplateDialog({
   onCancel,
 }: {
   dialog: SaveDialogState | null;
-  combos: StoredCombo[];
+  countryCombos: StoredCombo[];
+  publicCombos: StoredCombo[];
+  countryName: string;
+  industryLabel: string;
   currency: 'usd' | 'local';
   onChangeValue: (v: string) => void;
+  onChangeScope: (scope: ComboScope) => void;
   onToggleGroup: (id: string, checked: boolean) => void;
   onSelectAllGroups: () => void;
   onOnlyFirstGroup: () => void;
@@ -375,13 +398,33 @@ function SaveTemplateDialog({
   const selectedCards = dialog.allCards.filter((c) => selectedIdSet.has(c.id));
   const name = dialog.value.trim();
   const sig = selectedCards.length ? comboSignature(selectedCards) : '';
-  const existing = sig ? combos.find((x) => comboSignature(x.cards) === sig) : undefined;
+  const activeCombos = dialog.scope === 'country' ? countryCombos : publicCombos;
+  const existing = sig ? activeCombos.find((x) => comboSignature(x.cards) === sig) : undefined;
   const updating = existing != null;
-  // 新存且已存满：保存会替换最旧的一条（列表最后一条，新模板排在前）——打开弹窗时说明白（D-29）
-  const evictLabel = !existing && combos.length >= TEMPLATE_CAP ? combos[combos.length - 1].label : undefined;
-  // 同一产业内模板名唯一（D-27）：名字已被「别的模板」占用才算重名——更新已有模板时原名不算
-  const dup = name !== '' && combos.some((c) => c.label === name && (!sig || comboSignature(c.cards) !== sig));
-  const canSubmit = name !== '' && !dup && selectedCards.length > 0;
+  const scopeLabel = dialog.scope === 'country' ? '本国' : '公共';
+  // 每层级上限 10 个：存满严格阻断，不静默淘汰最旧模板
+  const isFull = !existing && activeCombos.length >= TEMPLATE_SCOPE_CAP;
+  // 同一层级内模板名唯一：更新已有模板时原名不算重名
+  const dup = name !== '' && activeCombos.some((c) => c.label === name && (!sig || comboSignature(c.cards) !== sig));
+  const canSubmit = name !== '' && !dup && !isFull && selectedCards.length > 0;
+
+  const scopeOptions: { value: ComboScope; title: string; desc: string; count: number; testId: string }[] = [
+    {
+      value: 'country',
+      title: '本国',
+      desc: `仅 ${countryName} 可见`,
+      count: countryCombos.length,
+      testId: 'save-template-scope-country',
+    },
+    {
+      value: 'public',
+      title: '公共',
+      desc: `${industryLabel}全国家共享`,
+      count: publicCombos.length,
+      testId: 'save-template-scope-public',
+    },
+  ];
+
   return (
     <Modal
       open
@@ -389,17 +432,73 @@ function SaveTemplateDialog({
       okText="保存"
       cancelText="取消"
       zIndex={1600}
-      width={460}
+      width={468}
       okButtonProps={{ disabled: !canSubmit }}
       onOk={canSubmit ? onOk : undefined}
       onCancel={onCancel}
     >
-      {evictLabel != null && (
+      <div
+        role="radiogroup"
+        aria-label="模板保存层级"
+        data-testid="save-template-scope"
+        style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 12 }}
+      >
+        {scopeOptions.map((opt) => {
+          const active = dialog.scope === opt.value;
+          const optList = opt.value === 'country' ? countryCombos : publicCombos;
+          const optUpdating = sig ? optList.some((x) => comboSignature(x.cards) === sig) : false;
+          const optFull = !optUpdating && opt.count >= TEMPLATE_SCOPE_CAP;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              data-testid={opt.testId}
+              onClick={() => onChangeScope(opt.value)}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 3,
+                padding: '8px 10px',
+                borderRadius: 8,
+                border: `1.5px solid ${active ? selectAccent : color.hairline}`,
+                background: active ? selectSoft : color.canvas,
+                textAlign: 'left',
+                cursor: 'pointer',
+                font: 'inherit',
+                boxSizing: 'border-box',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: active ? selectSoftInk : color.ink }}>{opt.title}</span>
+                <span
+                  className="tnum"
+                  style={{
+                    ...NUM,
+                    fontSize: 11,
+                    fontWeight: optFull ? 600 : 500,
+                    padding: '0 5px',
+                    borderRadius: 4,
+                    background: optFull ? color.warningSoft : active ? '#dbeafe' : color.canvasSoft2,
+                    color: optFull ? color.warningInk : active ? selectSoftInk : color.mute,
+                  }}
+                >
+                  {opt.count}/{TEMPLATE_SCOPE_CAP}
+                </span>
+              </div>
+              <span style={{ fontSize: 11, color: active ? '#3b6cb0' : color.mute }}>{opt.desc}</span>
+            </button>
+          );
+        })}
+      </div>
+      {isFull && (
         <div
           role="alert"
-          style={{ fontSize: 12, color: color.warningInk, background: color.warningSoft, borderRadius: radius.control, padding: '4px 8px', marginBottom: 10 }}
+          data-testid="save-template-cap-alert"
+          style={{ fontSize: 12, color: color.warningInk, background: color.warningSoft, borderRadius: radius.control, padding: '6px 9px', marginBottom: 10 }}
         >
-          模板已满，保存将替换最旧的「{evictLabel}」
+          {scopeLabel}模板已满（{TEMPLATE_SCOPE_CAP}/{TEMPLATE_SCOPE_CAP}），请先删除旧模板或切换另一层级保存
         </div>
       )}
       <div style={{ fontSize: 12, color: color.mute, marginBottom: 8 }}>
@@ -422,7 +521,7 @@ function SaveTemplateDialog({
       />
       {dup && (
         <div role="alert" style={{ fontSize: 12, color: color.error, marginTop: 6 }}>
-          已有同名模板「{name}」，请换个名称
+          {scopeLabel}已有同名模板「{name}」，请换个名称
         </div>
       )}
       {dialog.allCards.length > 1 && (
@@ -897,10 +996,18 @@ export function PickerPanel({
   /** 新建产品组后 +1：列表滚到底，让加在末尾的新组入眼 */
   const [revealSeq, setRevealSeq] = useState(0);
   const [saveDialog, setSaveDialog] = useState<SaveDialogState | null>(null);
+  /** M2 原地编辑模板态（暂存原本 stagedMains，保存覆盖或取消后自动恢复） */
+  const [editingTemplate, setEditingTemplate] = useState<{
+    target: StoredCombo;
+    targetId: string;
+    name: string;
+    scope: ComboScope;
+    prevMains: MainProduct[];
+  } | null>(null);
   const targetCard = target != null && target !== 'new' ? mains.find((c) => c.id === target) ?? null : null;
   const count = draftCount(draft);
 
-  // 换产业 / 换国 → 回列表（草稿随旧范围失效），旧口径的撤销条目作废。
+  // 换产业 / 换国 → 回列表（草稿与模板编辑随旧范围失效），旧口径的撤销条目作废。
   const scopeSeenRef = useRef(`${countryCode}|${industry}`);
   useEffect(() => {
     const key = `${countryCode}|${industry}`;
@@ -909,6 +1016,7 @@ export function PickerPanel({
     setView('list');
     setBenchTipOpen(false);
     setWsSplitBanner(null);
+    setEditingTemplate(null);
     setStagedMains(liveMains);
     clearMainsUndo();
   }, [industry, countryCode, liveMains]);
@@ -1053,9 +1161,9 @@ export function PickerPanel({
   const brandOrder = useMemo(() => fullTree.map((b) => b.key), [fullTree]);
   const cards = useMemo(() => listCardsOf(mains, 'compare', { industry, countryCode, brandOrder }), [mains, industry, countryCode, brandOrder]);
 
-  // Esc 分层：内层弹窗 / 自管 Esc 控件 → 拆组/对标引导气泡 → 编辑态返回列表 → 关浮窗（外壳处理）
+  // Esc 分层：内层弹窗 / 自管 Esc 控件 → 拆组/对标引导气泡 → 编辑态返回列表 → M2 模板编辑取消 → 关浮窗（外壳处理）
   useEffect(() => {
-    if (view !== 'ws' && !benchTipOpen && !splitTipOpen) return;
+    if (view !== 'ws' && !benchTipOpen && !splitTipOpen && !editingTemplate) return;
     const onKey = (e: KeyboardEvent): void => {
       const t = e.target instanceof Element ? e.target : null;
       if (e.key !== 'Escape' || innerLayerOpen() || t?.closest(`[${ESC_SELF_ATTR}]`) != null) return;
@@ -1067,11 +1175,14 @@ export function PickerPanel({
         dismissBenchTip();
       } else if (view === 'ws') {
         setView('list');
+      } else if (editingTemplate) {
+        setStagedMains(editingTemplate.prevMains);
+        setEditingTemplate(null);
       }
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [view, benchTipOpen, splitTipOpen, dismissBenchTip, dismissSplitTip]);
+  }, [view, benchTipOpen, splitTipOpen, editingTemplate, dismissBenchTip, dismissSplitTip]);
 
   // activeId 同步（原 GroupSlotStrip 职责）：图位 = 已生效的产品组 / 品牌投影，失效时回落到目标组或首组
   //（合并开着时图是一张合并图、列表是产品组卡，按已生效产品组投影）
@@ -1387,6 +1498,18 @@ export function PickerPanel({
     setView('list');
   };
   const commitMains = (includeWorkspaceDraft: boolean): void => {
+    // M2 模板编辑中点外部收起面板：不把未保存的模板卡片泄漏到看板，恢复原选品后提交
+    if (editingTemplate) {
+      const restored = editingTemplate.prevMains;
+      setEditingTemplate(null);
+      setStagedMains(restored);
+      const restoredSig = mainsSignatureOf(restored);
+      if (restoredSig !== liveMainsSig) {
+        prevLiveMainsSigRef.current = restoredSig;
+        actions.setMains(restored);
+      }
+      return;
+    }
     let finalMains = stagedMains;
     if (includeWorkspaceDraft && view === 'ws') {
       const res = buildWorkspaceAppliedMains(stagedMains);
@@ -1412,7 +1535,11 @@ export function PickerPanel({
     finishCommitClose();
   };
   const handleDiscardClose = (): void => {
-    if (hasPendingChanges) {
+    if (editingTemplate) {
+      setEditingTemplate(null);
+      setStagedMains(liveMains);
+      clearMainsUndo();
+    } else if (hasPendingChanges) {
       setStagedMains(liveMains);
       clearMainsUndo();
     }
@@ -1437,27 +1564,41 @@ export function PickerPanel({
     setDraft(emptyDraft());
   };
 
-  // 存为模板（支持单组或勾选多组存成大模板）
-  const saveCombos = readCombosSnapshot(industry);
+  // 存为模板（支持本国 / 公共两层，每层上限 10 个，支持单组或勾选多组存成大模板）与 M2 原地编辑
+  const allIndustryCombos = useSyncExternalStore(subscribeCombos, () => readCombosSnapshot(industry));
+  const countryCombos = useMemo(
+    () => allIndustryCombos.filter((c) => comboScopeOf(c) === 'country' && c.countryCode === countryCode),
+    [allIndustryCombos, countryCode],
+  );
+  const publicCombos = useMemo(
+    () => allIndustryCombos.filter((c) => comboScopeOf(c) === 'public'),
+    [allIndustryCombos],
+  );
+  const currentScopeLabels = useMemo(() => scopeLabels({ countryCode, industry }), [countryCode, industry]);
+
   const openSaveDialog = (initialCards: MainProduct[]): void => {
     if (!initialCards.length) return;
     const selectedIds = initialCards.map((c) => c.id);
     const sig = comboSignature(initialCards);
-    const existing = readCombosOf(industry).find((x) => comboSignature(x.cards) === sig);
+    const inCountry = readCombosByScope(industry, 'country', countryCode).find((x) => comboSignature(x.cards) === sig);
+    const inPublic = !inCountry ? readCombosByScope(industry, 'public').find((x) => comboSignature(x.cards) === sig) : undefined;
+    const existing = inCountry ?? inPublic;
+    const initialScope: ComboScope = inPublic ? 'public' : 'country';
     setSaveDialog({
       value: existing ? existing.label : defaultTemplateName(initialCards),
+      scope: initialScope,
       allCards: mains,
       selectedIds,
       nameDirty: false,
     });
   };
   const { message } = App.useApp();
-  const autoNameForIds = (allCards: MainProduct[], nextIds: string[]): string => {
+  const autoNameForIds = (allCards: MainProduct[], nextIds: string[], scope: ComboScope): string => {
     const idSet = new Set(nextIds);
     const picked = allCards.filter((c) => idSet.has(c.id));
     if (!picked.length) return '';
     const sig = comboSignature(picked);
-    const existing = readCombosOf(industry).find((x) => comboSignature(x.cards) === sig);
+    const existing = readCombosByScope(industry, scope, countryCode).find((x) => comboSignature(x.cards) === sig);
     return existing ? existing.label : defaultTemplateName(picked);
   };
   const updateDialogSelection = (nextIds: string[]): void => {
@@ -1466,7 +1607,7 @@ export function PickerPanel({
       return {
         ...d,
         selectedIds: nextIds,
-        value: d.nameDirty ? d.value : autoNameForIds(d.allCards, nextIds),
+        value: d.nameDirty ? d.value : autoNameForIds(d.allCards, nextIds, d.scope),
       };
     });
   };
@@ -1474,20 +1615,101 @@ export function PickerPanel({
     if (!saveDialog) return;
     const selectedSet = new Set(saveDialog.selectedIds);
     const selectedCards = saveDialog.allCards.filter((c) => selectedSet.has(c.id));
-    const name = saveDialog.value.trim();
-    if (!name || !selectedCards.length) return;
-    const curCombos = readCombosOf(industry);
-    const sig = comboSignature(selectedCards);
-    const idx = curCombos.findIndex((c) => comboSignature(c.cards) === sig);
-    // 保存按钮在重名时已禁用；回车仍可触发 onOk，这里再拦一次（提示已在输入框下方）
-    if (curCombos.some((c, i) => i !== idx && c.label === name)) return;
-    const entry: StoredCombo = {
-      label: name,
-      cards: selectedCards.map((c) => ({ ...c, compares: c.compares.map((x) => ({ ...x })) })),
-    };
-    writeCombosOf(industry, (idx >= 0 ? curCombos.map((c, i) => (i === idx ? entry : c)) : [entry, ...curCombos]).slice(0, TEMPLATE_CAP));
-    message.success(`${idx >= 0 ? '已更新模板' : '已存为模板'}「${name}」`);
+    const res = saveScopedCombo({
+      industry,
+      countryCode,
+      scope: saveDialog.scope,
+      label: saveDialog.value,
+      cards: selectedCards,
+    });
+    if (!res.ok) return;
+    message.success(`${res.updated ? '已更新模板' : '已存为模板'}「${res.combo.label}」`);
     setSaveDialog(null);
+  };
+
+  // M2 原地编辑模板：把模板产品组直接装入下方 GroupCardList，复用全部增删改/拆组/调规格能力
+  const startEditTemplate = (combo: StoredCombo): void => {
+    const prevMains = editingTemplate ? editingTemplate.prevMains : stagedMains;
+    const clonedCards: MainProduct[] = combo.cards.map((c) => ({
+      ...c,
+      main: c.main ? { ...c.main, skuIds: [...c.main.skuIds] } : null,
+      compares: c.compares.map((x) => ({ ...x, skuIds: [...x.skuIds] })),
+      ...(c.compareSources ? { compareSources: { ...c.compareSources } } : {}),
+      ...(c.excluded ? { excluded: [...c.excluded] } : {}),
+    }));
+    setWsSplitBanner(null);
+    setEditingTemplate({
+      target: combo,
+      targetId: comboIdentity(combo),
+      name: combo.label,
+      scope: comboScopeOf(combo),
+      prevMains,
+    });
+    setStagedMains(clonedCards);
+  };
+  const cancelEditTemplate = (): void => {
+    if (!editingTemplate) return;
+    setStagedMains(editingTemplate.prevMains);
+    setEditingTemplate(null);
+  };
+  const handleDeletedTemplate = (combo: StoredCombo): void => {
+    if (editingTemplate && comboIdentity(combo) === editingTemplate.targetId) {
+      setStagedMains(editingTemplate.prevMains);
+      setEditingTemplate(null);
+    }
+  };
+  const templateEditBarProps: TemplateEditBarProps | null = useMemo(() => {
+    if (!editingTemplate) return null;
+    const trimmed = editingTemplate.name.trim();
+    const all = readCombosOf(industry);
+    const origIdx = locateCombo(all, editingTemplate.target);
+    const targetPeers = all.filter((c, i) => {
+      if (i === origIdx) return false;
+      const sc = comboScopeOf(c);
+      if (sc !== editingTemplate.scope) return false;
+      return sc === 'public' || c.countryCode === countryCode;
+    });
+    const scopeLabel = editingTemplate.scope === 'country' ? '本国' : '公共';
+    let error: string | null = null;
+    if (stagedMains.length === 0) {
+      error = '请至少保留 1 个产品组';
+    } else if (!trimmed) {
+      error = '请输入模板名称';
+    } else if (targetPeers.some((c) => c.label === trimmed)) {
+      error = `${scopeLabel}已有同名模板「${trimmed}」，请换个名称`;
+    } else if (targetPeers.length >= TEMPLATE_SCOPE_CAP) {
+      error = `${scopeLabel}模板已满（${TEMPLATE_SCOPE_CAP}/${TEMPLATE_SCOPE_CAP}），请先删除旧模板或留在原层级`;
+    }
+    return {
+      targetId: editingTemplate.targetId,
+      name: editingTemplate.name,
+      scope: editingTemplate.scope,
+      countryCount: countryCombos.length,
+      publicCount: publicCombos.length,
+      countryName: currentScopeLabels.country,
+      industryLabel: currentScopeLabels.industry,
+      error,
+      canSave: error == null,
+    };
+  }, [editingTemplate, industry, countryCode, stagedMains.length, countryCombos.length, publicCombos.length, currentScopeLabels]);
+
+  const confirmEditTemplate = (): void => {
+    if (!editingTemplate || !templateEditBarProps?.canSave) return;
+    const res = saveScopedCombo({
+      industry,
+      countryCode,
+      scope: editingTemplate.scope,
+      label: editingTemplate.name,
+      cards: stagedMains,
+      editingTarget: editingTemplate.target,
+    });
+    if (!res.ok) {
+      message.warning(res.message);
+      return;
+    }
+    message.success(`已更新模板「${res.combo.label}」`);
+    setStagedMains(editingTemplate.prevMains);
+    setEditingTemplate(null);
   };
 
   // 列表态顶栏精简为「产业切换（轻灰胶囊底 + 白色高亮块）+ 关闭」（视觉方案 A）
@@ -1516,7 +1738,9 @@ export function PickerPanel({
             onChange={(v) => {
               const nextInd = v as Industry;
               if (nextInd === industry) return;
-              if (hasPendingChanges) {
+              if (editingTemplate) {
+                setEditingTemplate(null);
+              } else if (hasPendingChanges) {
                 prevLiveMainsSigRef.current = stagedMainsSig;
                 actions.setMains(stagedMains);
               }
@@ -1549,6 +1773,13 @@ export function PickerPanel({
       onSaveAllTemplate={() => openSaveDialog(stagedMains)}
       externalSplitBanner={wsSplitBanner}
       onDismissExternalSplitBanner={() => setWsSplitBanner(null)}
+      editingTemplate={templateEditBarProps}
+      onEditTemplate={startEditTemplate}
+      onDeletedTemplate={handleDeletedTemplate}
+      onChangeEditTemplateName={(name) => setEditingTemplate((prev) => (prev ? { ...prev, name } : prev))}
+      onChangeEditTemplateScope={(scope) => setEditingTemplate((prev) => (prev ? { ...prev, scope } : prev))}
+      onConfirmEditTemplate={confirmEditTemplate}
+      onCancelEditTemplate={cancelEditTemplate}
     />
   ) : (
     <>
@@ -1893,9 +2124,13 @@ export function PickerPanel({
       {body}
       <SaveTemplateDialog
         dialog={saveDialog}
-        combos={saveCombos}
+        countryCombos={countryCombos}
+        publicCombos={publicCombos}
+        countryName={currentScopeLabels.country}
+        industryLabel={currentScopeLabels.industry}
         currency={state.currency}
         onChangeValue={(v) => setSaveDialog((d) => (d ? { ...d, value: v, nameDirty: true } : d))}
+        onChangeScope={(scope) => setSaveDialog((d) => (d ? { ...d, scope, value: d.nameDirty ? d.value : autoNameForIds(d.allCards, d.selectedIds, scope) } : d))}
         onToggleGroup={(id, checked) => {
           if (!saveDialog) return;
           const cur = new Set(saveDialog.selectedIds);

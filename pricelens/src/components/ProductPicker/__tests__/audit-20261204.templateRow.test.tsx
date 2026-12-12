@@ -74,9 +74,11 @@ const mountFlyout = () =>
 
 const storedCombos = (): StoredCombo[] => JSON.parse(localStorage.getItem(LPL.uiMainCombos) ?? '[]') as StoredCombo[];
 const selOfRow = (p: (typeof dimProduct)[number]): ProductSelection => ({ modelId: p.sku_id.split('__')[0], romram: p.romram, skuIds: [] });
-const templateOf = (label: string, p: (typeof dimProduct)[number]): StoredCombo => ({
+const templateOf = (label: string, p: (typeof dimProduct)[number], scope: 'country' | 'public' = 'country'): StoredCombo => ({
   label,
   industry: latest!.industry,
+  scope,
+  ...(scope === 'country' ? { countryCode: latest!.countryCode } : {}),
   cards: [{ id: `tpl-${label}`, main: selOfRow(p), compares: [] }],
 });
 /** 当前国家没有数据的产品（主品在当前国家不可用） */
@@ -107,7 +109,7 @@ describe('D-28 ·「存为模板」后模板行立即刷新', () => {
   it('列表态保存成功 → 同一屏的模板行立刻出现新 chip（此前要关掉浮窗重开才有）', async () => {
     mountFlyout();
     await openList();
-    expect(screen.getByText('暂无')).toBeTruthy();
+    expect(screen.getAllByText('暂无').length).toBeGreaterThanOrEqual(2);
 
     await openSaveDialog('模板甲');
     clickSave();
@@ -115,6 +117,7 @@ describe('D-28 ·「存为模板」后模板行立即刷新', () => {
     expect(await screen.findByText('已存为模板「模板甲」')).toBeTruthy();
     expect(templateLabels()).toEqual(['模板甲']);
     expect(storedCombos().map((c) => c.label)).toEqual(['模板甲']);
+    expect(storedCombos()[0].scope).toBe('country');
   });
 });
 
@@ -149,10 +152,10 @@ describe('D-27 · 同名模板', () => {
     await openList();
     await screen.findByLabelText('加入模板 已有模板');
 
-    // 修复前：不拦，直接存出第二个「已有模板」
+    // 同层级重名拦截：本国已有同名模板「已有模板」
     const input = (await openSaveDialog('已有模板')) as HTMLInputElement;
     expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toBe('已有同名模板「已有模板」，请换个名称');
+    expect(screen.getByRole('alert').textContent).toBe('本国已有同名模板「已有模板」，请换个名称');
     expect(saveButton().disabled).toBe(true);
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', keyCode: 13 });
     expect(storedCombos().map((c) => c.label)).toEqual(['已有模板']);
@@ -187,7 +190,7 @@ describe('D-27 · 同名模板', () => {
     expect(storedCombos().map((c) => c.label)).toEqual(['同名自查']);
   });
 
-  it('模板不提供编辑入口（需调整时删除重存），保留点击加入与直接删除', async () => {
+  it('M2 原地编辑入口：点芯片 ✎ 进入原地编辑条，可改名覆盖并保留直接删除', async () => {
     mountFlyout();
     await openList();
     const used = new Set([selKey(latest!.mains[0].main!)]);
@@ -199,18 +202,22 @@ describe('D-27 · 同名模板', () => {
     mountFlyout();
     await openList();
 
-    expect(screen.queryByLabelText(/^编辑模板/)).toBeNull();
-    expect(screen.queryByRole('dialog', { name: '编辑模板' })).toBeNull();
     expect(templateLabels()).toEqual(['模板甲', '模板乙']);
+    // 点 ✎ 进入 M2 原地编辑条并改名保存
+    fireEvent.click(screen.getByLabelText('编辑模板 模板甲'));
+    const editInput = (await screen.findByTestId('template-edit-name')) as HTMLInputElement;
+    fireEvent.change(editInput, { target: { value: '模板甲改' } });
+    fireEvent.click(screen.getByTestId('template-edit-save'));
+    await waitFor(() => expect(storedCombos().map((c) => c.label)).toEqual(['模板甲改', '模板乙']));
 
-    fireEvent.click(screen.getByLabelText('删除模板 模板甲'));
+    fireEvent.click(screen.getByLabelText('删除模板 模板甲改'));
     fireEvent.click(await screen.findByRole('button', { name: /^删\s*除$/ }));
     await waitFor(() => expect(storedCombos().map((c) => c.label)).toEqual(['模板乙']));
   });
 });
 
-describe('D-29 · 存满后再存', () => {
-  it('保存前提示「将替换最旧的「X」」；确认后最旧的被替换、总数仍为上限', async () => {
+describe('D-29 · 单层级上限 10 个严格阻断', () => {
+  it('本国模板存满 10 个后阻止继续保存（不静默淘汰最旧），切换至公共层级即可保存', async () => {
     mountFlyout();
     await openList();
     const used = new Set<string>([selKey(latest!.mains[0].main!)]);
@@ -218,9 +225,8 @@ describe('D-29 · 存满后再存', () => {
     for (let i = 0; i < TEMPLATE_CAP; i += 1) {
       const row = rowInCountry(used);
       used.add(`${row.sku_id.split('__')[0]}|${row.romram.replace(/\s+/g, '')}`);
-      seeds.push(templateOf(`模板${i + 1}`, row));
+      seeds.push(templateOf(`模板${i + 1}`, row, 'country'));
     }
-    // 新模板在前、最旧的在最后（与保存时的写入顺序一致）
     localStorage.setItem(LPL.uiMainCombos, JSON.stringify(seeds));
     cleanup();
     latest = null;
@@ -228,14 +234,19 @@ describe('D-29 · 存满后再存', () => {
     await openList();
 
     await openSaveDialog('新模板');
-    // 修复前：没有任何提示，最旧的「模板8」被静默淘汰
-    expect(await screen.findByText(`模板已满，保存将替换最旧的「模板${TEMPLATE_CAP}」`)).toBeTruthy();
+    expect(await screen.findByTestId('save-template-cap-alert')).toBeTruthy();
+    expect(saveButton().disabled).toBe(true);
+    expect(storedCombos().length).toBe(TEMPLATE_CAP);
+
+    // 切到「公共」层级（0/10）后即可保存
+    fireEvent.click(screen.getByTestId('save-template-scope-public'));
+    expect(screen.queryByTestId('save-template-cap-alert')).toBeNull();
+    expect(saveButton().disabled).toBe(false);
     clickSave();
 
-    await waitFor(() => expect(storedCombos().length).toBe(TEMPLATE_CAP));
-    const labels = storedCombos().map((c) => c.label);
-    expect(labels[0]).toBe('新模板');
-    expect(labels).not.toContain(`模板${TEMPLATE_CAP}`);
+    await waitFor(() => expect(storedCombos().length).toBe(TEMPLATE_CAP + 1));
+    const saved = storedCombos().find((c) => c.label === '新模板');
+    expect(saved?.scope).toBe('public');
   });
 });
 

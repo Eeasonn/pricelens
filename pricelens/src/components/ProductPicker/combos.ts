@@ -1,35 +1,107 @@
 // ============================================================
-// 模板（产品对组合）存储与纯计算 —— 「选择产品」浮窗与模板编辑浮窗共用。
-// 持久化 = localStorage LPL3.ui.mainCombos（第一百三十轮起显式保存：
-// 不再随浮窗收起自动记录；单模板 = 一个产品对，多对 = 模板组，上限 8 淘汰最旧）。
-// 读写在 try 内兜底。2026-12-04 审计修复 D-28：补「模板变更通知」——写入后通知订阅方
-// 重读（模板行经 useSyncExternalStore 订阅，见文末）；模块加载时不触碰 window / localStorage。
+// 模板（产品对组合）存储与纯计算 —— 「选择产品」浮窗与模板原地编辑（M2）共用。
+// 持久化 = localStorage LPL3.ui.mainCombos：
+// · 2026-12-12 T4 + E1 + M2 升级：模板按「本国（仅当前国家）/ 公共（本产业全国家共享）」两层分存；
+// · 每层独立上限 TEMPLATE_SCOPE_CAP = 10（存满严格阻断，不静默淘汰最旧模板）；
+// · 同一层级内模板名唯一（不同国家本国模板可同名，本国与公共也可同名）；
+// · 支持 M2 原地编辑（改名 / 调整本国⇄公共层级 / 直接复用产品组卡片编辑内容）；
+// · 历史无 scope 字段的存量模板默认归入「公共」（保留跨国共享兼容）。
 // ============================================================
 import type { MainProduct, PickerMode, ProductSelection } from '../../state/filtersTypes';
 import { LPL } from '../../state/lplKeys';
 import type { DimProduct } from '../../dataModel/types';
 import { newCardId, remapMainsForScope, selKey } from '../../state/mainSelection';
-import { modelNameOf } from '../ProductCascader/tree';
 import { groupDisplayName } from './groupSplit';
 
+export type ComboScope = 'country' | 'public';
+
 export interface StoredCombo {
+  /** 唯一稳定 ID（新保存与编辑写回自动赋予，旧数据缺省时按签名兜底） */
+  id?: string;
   label: string;
   cards: MainProduct[];
-  /** 所属产业（第一百五十四轮：模板跟着产业走，各产业模板互相不可见）；
-   *  旧数据无此字段 = 归手机产业（历史主战场） */
+  /** 所属产业（模板跟着产业走，各产业模板互相不可见）；旧数据无此字段 = 归手机产业 */
   industry?: string;
-  /** 保存来源选品模式（2026-12-10 策略 1）：缺省 = 'group'（对标组）；'free' = 自由选品 */
+  /** 模板层级：'country' = 本国专属；'public' = 产业公共（历史无此字段默认 'public'） */
+  scope?: ComboScope;
+  /** scope === 'country' 时的归属国家编码（如 'SA' / 'RU'） */
+  countryCode?: string;
+  /** 保存来源选品模式：缺省 = 'group'（对标组）；'free' = 自由选品 */
   pickerMode?: PickerMode;
 }
 
 /** 旧数据（无 industry 字段）的归属产业 */
 export const LEGACY_COMBO_INDUSTRY = 'phone';
 
+/** 单层级（本国 / 公共各自独立）模板上限：最多 10 个，存满阻断，不静默淘汰 */
+export const TEMPLATE_SCOPE_CAP = 10;
+
+/** 兼容导出：每层级上限（与 TEMPLATE_SCOPE_CAP 同值） */
+export const TEMPLATE_CAP = TEMPLATE_SCOPE_CAP;
+
 const comboIndustryOf = (c: StoredCombo): string => c.industry ?? LEGACY_COMBO_INDUSTRY;
 
-/** 当前产业的模板（第一百五十四轮：模板跟着产业走） */
+/** 归属层级：显式 'country' 且带有非空 countryCode 归本国，其余（含历史旧数据）归公共 */
+export function comboScopeOf(c: StoredCombo): ComboScope {
+  return c.scope === 'country' && typeof c.countryCode === 'string' && c.countryCode.trim() !== ''
+    ? 'country'
+    : 'public';
+}
+
+export function newComboId(): string {
+  return `tpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/** 稳定身份键（优先 id，旧数据回退「层级 + 国家 + 名称 + 完整内容签名」） */
+export function comboIdentity(c: StoredCombo): string {
+  if (c.id) return c.id;
+  const sc = comboScopeOf(c);
+  return `${sc}:${sc === 'country' ? (c.countryCode ?? '') : ''}:${c.label}#${contentSignature(c.cards)}`;
+}
+
+/** 当前产业的全部模板（含本国与公共） */
 export function readCombosOf(industry: string): StoredCombo[] {
   return readCombos().filter((c) => comboIndustryOf(c) === industry);
+}
+
+/** 当前产业 × 当前国家的两层模板分桶 */
+export function readScopedCombos(
+  industry: string,
+  countryCode: string,
+): { country: StoredCombo[]; public: StoredCombo[] } {
+  const all = readCombosOf(industry);
+  const country: StoredCombo[] = [];
+  const pub: StoredCombo[] = [];
+  for (const c of all) {
+    if (comboScopeOf(c) === 'country') {
+      if (c.countryCode === countryCode) country.push(c);
+    } else {
+      pub.push(c);
+    }
+  }
+  return { country, public: pub };
+}
+
+/** 指定层级的模板列表 */
+export function readCombosByScope(
+  industry: string,
+  scope: ComboScope,
+  countryCode?: string,
+): StoredCombo[] {
+  const all = readCombosOf(industry);
+  if (scope === 'country') {
+    return all.filter((c) => comboScopeOf(c) === 'country' && c.countryCode === countryCode);
+  }
+  return all.filter((c) => comboScopeOf(c) === 'public');
+}
+
+/** 指定层级当前已存模板数 */
+export function scopeCountOf(
+  industry: string,
+  scope: ComboScope,
+  countryCode?: string,
+): number {
+  return readCombosByScope(industry, scope, countryCode).length;
 }
 
 /** 写回当前产业模板（其余产业的条目原样保留） */
@@ -90,10 +162,19 @@ export function readCombos(): StoredCombo[] {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
-      (c): c is StoredCombo =>
-        typeof c === 'object' && c !== null && typeof (c as StoredCombo).label === 'string'
-        && Array.isArray((c as StoredCombo).cards) && (c as StoredCombo).cards.length > 0
-        && (c as StoredCombo).cards.every(isStoredCard),
+      (c): c is StoredCombo => {
+        if (typeof c !== 'object' || c === null) return false;
+        const item = c as StoredCombo;
+        const scopeOk = item.scope === undefined || item.scope === 'country' || item.scope === 'public';
+        const countryOk = item.countryCode === undefined || typeof item.countryCode === 'string';
+        const idOk = item.id === undefined || typeof item.id === 'string';
+        return typeof item.label === 'string'
+          && scopeOk
+          && countryOk
+          && idOk
+          && Array.isArray(item.cards) && item.cards.length > 0
+          && item.cards.every(isStoredCard);
+      },
     );
   } catch {
     return [];
@@ -113,17 +194,132 @@ export function writeCombos(combos: StoredCombo[]): void {
   emitCombosChange();
 }
 
-/** 模板数上限：存满后再存新的 = 替换最旧的（保存前在弹窗里提示，
- *  2026-12-04 审计修复 D-29；2026-12-07 扩充至 16 个并配模板栏折叠态）。 */
-export const TEMPLATE_CAP = 16;
+/** 在列表里定位目标模板（依次按引用、id、层级+国家+名称+内容签名） */
+export function locateCombo(list: readonly StoredCombo[], target: StoredCombo): number {
+  const byRef = list.findIndex((c) => c === target);
+  if (byRef >= 0) return byRef;
+  if (target.id) {
+    const byId = list.findIndex((c) => c.id === target.id);
+    if (byId >= 0) return byId;
+  }
+  const targetScope = comboScopeOf(target);
+  const targetCountry = targetScope === 'country' ? target.countryCode : undefined;
+  const sig = contentSignature(target.cards);
+  return list.findIndex(
+    (c) =>
+      c.label === target.label
+      && comboScopeOf(c) === targetScope
+      && (targetScope === 'public' || c.countryCode === targetCountry)
+      && contentSignature(c.cards) === sig,
+  );
+}
+
+const sameBucket = (c: StoredCombo, scope: ComboScope, countryCode: string): boolean => {
+  const sc = comboScopeOf(c);
+  if (sc !== scope) return false;
+  return scope === 'public' || c.countryCode === countryCode;
+};
+
+const cloneCards = (cards: readonly MainProduct[]): MainProduct[] =>
+  cards.map((c) => ({
+    ...c,
+    main: c.main ? { ...c.main, skuIds: [...c.main.skuIds] } : null,
+    compares: c.compares.map((x) => ({ ...x, skuIds: [...x.skuIds] })),
+    ...(c.compareSources ? { compareSources: { ...c.compareSources } } : {}),
+    ...(c.excluded ? { excluded: [...c.excluded] } : {}),
+  }));
+
+export type SaveScopedComboResult =
+  | { ok: true; updated: boolean; combo: StoredCombo }
+  | { ok: false; reason: 'empty' | 'duplicate' | 'cap_reached'; message: string };
+
+/** 保存新模板或原地更新已有模板（严格校验同层级 10 个上限与同层级唯一命名） */
+export function saveScopedCombo(params: {
+  industry: string;
+  countryCode: string;
+  scope: ComboScope;
+  label: string;
+  cards: MainProduct[];
+  editingTarget?: StoredCombo;
+}): SaveScopedComboResult {
+  const name = params.label.trim();
+  if (!name || params.cards.length === 0) {
+    return { ok: false, reason: 'empty', message: '请输入模板名称并至少保留 1 个产品组' };
+  }
+  const scopeLabel = params.scope === 'country' ? '本国' : '公共';
+  const all = readCombosOf(params.industry);
+
+  if (params.editingTarget) {
+    const origIdx = locateCombo(all, params.editingTarget);
+    const targetPeers = all.filter((c, i) => i !== origIdx && sameBucket(c, params.scope, params.countryCode));
+    if (targetPeers.some((c) => c.label === name)) {
+      return { ok: false, reason: 'duplicate', message: `${scopeLabel}已有同名模板「${name}」，请换个名称` };
+    }
+    if (targetPeers.length >= TEMPLATE_SCOPE_CAP) {
+      return {
+        ok: false,
+        reason: 'cap_reached',
+        message: `${scopeLabel}模板已满（${TEMPLATE_SCOPE_CAP}/${TEMPLATE_SCOPE_CAP}），请先删除旧模板或改存另一层级`,
+      };
+    }
+    const existing = origIdx >= 0 ? all[origIdx] : params.editingTarget;
+    const entry: StoredCombo = {
+      id: existing.id ?? newComboId(),
+      label: name,
+      industry: params.industry,
+      scope: params.scope,
+      ...(params.scope === 'country' ? { countryCode: params.countryCode } : {}),
+      cards: cloneCards(params.cards),
+    };
+    const next = origIdx >= 0 ? all.map((c, i) => (i === origIdx ? entry : c)) : [entry, ...all];
+    writeCombosOf(params.industry, next);
+    return { ok: true, updated: true, combo: entry };
+  }
+
+  // 新建保存（或同层级内同内容签名覆盖更新）
+  const sig = comboSignature(params.cards);
+  const sameSigIdx = all.findIndex(
+    (c) => sameBucket(c, params.scope, params.countryCode) && comboSignature(c.cards) === sig,
+  );
+  const bucketPeers = all.filter((c, i) => i !== sameSigIdx && sameBucket(c, params.scope, params.countryCode));
+  if (bucketPeers.some((c) => c.label === name)) {
+    return { ok: false, reason: 'duplicate', message: `${scopeLabel}已有同名模板「${name}」，请换个名称` };
+  }
+  if (sameSigIdx < 0 && bucketPeers.length >= TEMPLATE_SCOPE_CAP) {
+    return {
+      ok: false,
+      reason: 'cap_reached',
+      message: `${scopeLabel}模板已满（${TEMPLATE_SCOPE_CAP}/${TEMPLATE_SCOPE_CAP}），请先删除旧模板或切换另一层级保存`,
+    };
+  }
+  const entry: StoredCombo = {
+    id: sameSigIdx >= 0 ? (all[sameSigIdx].id ?? newComboId()) : newComboId(),
+    label: name,
+    industry: params.industry,
+    scope: params.scope,
+    ...(params.scope === 'country' ? { countryCode: params.countryCode } : {}),
+    cards: cloneCards(params.cards),
+  };
+  const next = sameSigIdx >= 0 ? all.map((c, i) => (i === sameSigIdx ? entry : c)) : [entry, ...all];
+  writeCombosOf(params.industry, next);
+  return { ok: true, updated: sameSigIdx >= 0, combo: entry };
+}
+
+/** 删除单条模板 */
+export function removeScopedCombo(industry: string, target: StoredCombo): boolean {
+  const all = readCombosOf(industry);
+  const idx = locateCombo(all, target);
+  if (idx < 0) return false;
+  writeCombosOf(industry, all.filter((_, i) => i !== idx));
+  return true;
+}
 
 /** 主品集合签名（去重口径：只看主品，不看对比区/颜色） */
 export function comboSignature(cards: MainProduct[]): string {
   return cards.map((c) => (c.main ? selKey(c.main) : `~${c.compares.map(selKey).join('+')}`)).join('|');
 }
 
-/** 完整内容签名（主品 + 对比区 + 颜色）：恢复是否会覆盖当前已选的判定依据
- *  （comboSignature 只看主品集合，是模板列表去重口径，不够严） */
+/** 完整内容签名（主品 + 对比区 + 颜色）：恢复是否会覆盖当前已选的判定依据 */
 export function contentSignature(cards: MainProduct[]): string {
   const sel = (s: ProductSelection): string => `${selKey(s)}#${[...s.skuIds].sort().join(',')}`;
   return cards.map((c) => `${c.main ? sel(c.main) : '~'}:${c.compares.map(sel).join('+')}`).join('|');
@@ -137,14 +333,7 @@ export function defaultTemplateName(cards: MainProduct[]): string {
   return `${names[0]} 等 ${names.length} 款`;
 }
 
-/** 「＋ 加入当前选择」增量计划（逐模板卡，纯函数；第一百三十一轮第二次修订）：
- *  ①模板卡主品不在当前选择 → 整卡追加（内容含对比区/auto 原样带入，新 id）；
- *  ②模板卡主品已在当前选择 → 只把缺失的对比合并进现有卡（selKey 去重、与目标
- *    卡主品同组的跳过）；确有新增对比的卡由调用方经 setCardCompares 落地——
- *    2026-11-27 起该动作不再关闭自动匹配，新增对比登记为手动补充、与矩阵产出并存
- *    （同型号同配置已在对比区的不重复加）。同一张现有卡被多个模板对命中时合并累计。
- *  2026-11-27：卡数与对比条数均不设上限（原 MAINS_CAP / 卡配额封顶与 overflow
- *    计数随「取消 8 线 / 8 卡」退役——模板里的产品一律放得下）。 */
+/** 「＋ 加入当前选择」增量计划（逐模板卡，纯函数） */
 export function planAppend(
   mains: MainProduct[],
   combo: StoredCombo,
@@ -180,15 +369,11 @@ export function planAppend(
   }
   return {
     fresh,
-    // 只产出确有新增对比的合并项（零新增的卡不进计划 → tooltip 如实）
     merges: [...mergeMap.entries()].flatMap(([cardId, m]) => (m.adds.length ? [{ cardId, compares: m.adds }] : [])),
   };
 }
 
-// ---------------- 模板变更通知（2026-12-04 审计修复 D-28） ----------------
-// 模板行此前是本地 state、只在换产业时重读：同一屏点「存为模板」成功后模板行里没有新 chip，
-// 要关掉浮窗重开或切一次产业才出现。这里做一个最小的外部 store：writeCombos 之后通知订阅方
-// 重读；别的标签页改了同一个键（storage 事件）也通知。订阅方 = TemplateRow（useSyncExternalStore）。
+// ---------------- 模板变更通知 ----------------
 
 const listeners = new Set<() => void>();
 const emitCombosChange = (): void => listeners.forEach((l) => l());
@@ -196,7 +381,6 @@ const emitCombosChange = (): void => listeners.forEach((l) => l());
 /** 订阅模板变更；返回退订函数（useSyncExternalStore 的 subscribe） */
 export function subscribeCombos(listener: () => void): () => void {
   listeners.add(listener);
-  // localStorage.clear() 触发的 storage 事件 key 为 null：一律当作「可能变了」
   const onStorage = (e: StorageEvent): void => {
     if (e.key == null || e.key === LPL.uiMainCombos) listener();
   };
@@ -210,8 +394,7 @@ export function subscribeCombos(listener: () => void): () => void {
 let cachedRaw: string | null | undefined;
 const cacheByIndustry = new Map<string, StoredCombo[]>();
 
-/** 2026-12-10 方案 C（产业共享模板 + 按当前国可用度排序与过滤）：
- *  计算一套模板在目标国家 × 产业下的可用产品数与适配后的卡片（缺席型号剔除，同型号漂移规格自动适配）。 */
+/** 计算一套模板在目标国家 × 产业下的可用产品数与适配后的卡片（缺席型号剔除，同型号漂移规格自动适配） */
 export function comboCountryAvailability(
   combo: StoredCombo,
   countryCode: string,
@@ -231,8 +414,7 @@ export function comboCountryAvailability(
   return { total: totalKeys.size, available: availKeys.size, remappedCards };
 }
 
-/** 模板行的快照读取（useSyncExternalStore 的 getSnapshot）：存储里的原始串没变就返回同一个数组
- *  引用——快照引用稳定是 useSyncExternalStore 的契约；存储被本页写过的，writeCombos 已同步缓存。 */
+/** 模板行的快照读取（useSyncExternalStore 的 getSnapshot） */
 export function readCombosSnapshot(industry: string): StoredCombo[] {
   let raw: string | null = null;
   try {

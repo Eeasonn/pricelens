@@ -118,7 +118,7 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     expect(estimateTemplateChipWidth(longCombo)).toBeLessThanOrEqual(260);
   });
 
-  it('模板栏：无编辑按钮，支持多组大模板保存、单行自适应折叠/展开、芯片直接删除及重存替换', async () => {
+  it('模板栏（T4+E1+M2）：支持本国/公共双层、多组大模板、行内独立换行展开与芯片编辑/删除', async () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
 
@@ -134,7 +134,7 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     actions!.setMains([cardA, cardB]);
     await waitFor(() => expect(latest!.mains).toHaveLength(2));
 
-    // 点模板栏「存为模板」→ 默认全选 2 组存成一个大模板
+    // 点模板栏「全部存为模板」→ 默认本国、全选 2 组存成一个大模板
     fireEvent.click(await screen.findByTestId('template-save-current'));
     const groupList = await screen.findByTestId('save-template-group-list');
     expect(within(groupList).getAllByTestId('save-template-group-item')).toHaveLength(2);
@@ -143,10 +143,11 @@ describe('2026-12-07 选品器与模板升级回归', () => {
 
     expect(await screen.findByText('已存为模板「双组大模板」')).toBeTruthy();
     expect(storedCombos()[0].cards).toHaveLength(2);
-    expect(within(screen.getByTestId('template-row')).getByTestId('template-chip-count').textContent).toBe('2组');
-    // 只有 1 个模板时放得下，不渲染展开按钮；且无任何编辑模板按钮
-    expect(screen.queryByTestId('template-row-toggle')).toBeNull();
-    expect(screen.queryByLabelText(/^编辑模板/)).toBeNull();
+    expect(storedCombos()[0].scope).toBe('country');
+    expect(within(screen.getByTestId('template-row-country')).getByTestId('template-chip-count').textContent).toBe('2组');
+    // 只有 1 个模板时放得下，不渲染展开按钮；芯片提供 M2 编辑入口
+    expect(screen.queryByTestId('template-row-toggle-country')).toBeNull();
+    expect(screen.getByLabelText('编辑模板 双组大模板')).toBeTruthy();
 
     // 清空产品组 → 点击大模板先暂存，再点底栏「应用」一次性加入两组
     actions!.setMains([]);
@@ -157,14 +158,20 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     fireEvent.click(screen.getByTestId('picker-list-apply'));
     await waitFor(() => expect(latest!.mains).toHaveLength(2));
 
-    // 再写入 4 个单组模板（总宽超过 DEFAULT_TEMPLATE_TRACK_W）→ 仅展示单行可容纳个数 + 展开 +N
+    // 再写入 4 个同国单组模板（总宽超过 DEFAULT_TEMPLATE_TRACK_W）→ 本国行单行折叠并出现 +N 按钮
     const baseKeySet = new Set<string>();
     const extras: StoredCombo[] = [];
     for (const p of inRu) {
       const k = `${p.model_id}|${p.romram.replace(/\s+/g, '')}`;
       if (baseKeySet.has(k)) continue;
       baseKeySet.add(k);
-      extras.push({ label: `模板-${extras.length + 1}`, industry: latest!.industry, cards: [{ id: `t-${extras.length}`, main: { modelId: p.model_id, romram: p.romram, skuIds: [p.sku_id] }, compares: [] }] });
+      extras.push({
+        label: `模板-${extras.length + 1}`,
+        industry: latest!.industry,
+        scope: 'country',
+        countryCode: latest!.countryCode,
+        cards: [{ id: `t-${extras.length}`, main: { modelId: p.model_id, romram: p.romram, skuIds: [p.sku_id] }, compares: [] }],
+      });
       if (extras.length === 4) break;
     }
     const allFive = [...storedCombos(), ...extras];
@@ -177,40 +184,28 @@ describe('2026-12-07 选品器与模板升级回归', () => {
     mountFlyout();
     await screen.findByTestId('group-card-list');
 
-    expect(screen.queryByLabelText(/^编辑模板/)).toBeNull();
-    const rowEl = screen.getByTestId('template-row');
-    expect(rowEl.style.height).toBe('38px');
-    expect(within(rowEl).getAllByTestId('template-chip')).toHaveLength(expectedCollapsed);
-    const toggle = screen.getByTestId('template-row-toggle');
-    expect(toggle.textContent).toContain('展开');
+    const countryRow = screen.getByTestId('template-row-country');
+    expect(within(countryRow).getAllByTestId('template-chip')).toHaveLength(expectedCollapsed);
+    const toggle = screen.getByTestId('template-row-toggle-country');
     expect(toggle.textContent).toContain(`+${5 - expectedCollapsed}`);
 
-    // 点击展开：模板行本身维持单行定高且无滚动条，全部模板通过挂在 body 的下拉浮窗展示（免受面板 overflowX:hidden 裁剪）
+    // E1 原地换行展开：不弹遮挡浮窗，仅本国行原地展示全部 5 个模板，公共行不受影响
     fireEvent.click(toggle);
-    const dropdown = await screen.findByTestId('template-dropdown');
-    expect(rowEl.style.height).toBe('38px');
-    expect(within(rowEl).getAllByTestId('template-chip')).toHaveLength(expectedCollapsed);
-    expect(within(dropdown).getAllByTestId('template-chip')).toHaveLength(5);
+    await waitFor(() => expect(countryRow.getAttribute('data-expanded')).toBe('true'));
+    expect(within(countryRow).getAllByTestId('template-chip')).toHaveLength(5);
     expect(toggle.textContent).toContain('收起');
-    expect(dropdown.closest('[data-lpl-picker-panel]')).toBeNull();
+    expect(screen.getByTestId('template-row-public').getAttribute('data-expanded')).toBeNull();
 
-    // 点击面板其他区域可收起下拉浮窗而不关选品面板，再次点击展开可重新打开
-    fireEvent.mouseDown(screen.getByTestId('group-card-list'));
-    await waitFor(() => expect(toggle.getAttribute('aria-expanded')).toBe('false'));
-    expect(toggle.textContent).toContain('展开');
-    fireEvent.click(toggle);
-    await waitFor(() => expect(toggle.getAttribute('aria-expanded')).toBe('true'));
-    const reopenedDropdown = screen.getByTestId('template-dropdown');
-
-    // 在展开下拉浮窗里直接用芯片删除按钮删掉一个模板，随后重新存为新模板
-    const firstDeleteBtn = within(reopenedDropdown).getAllByTestId('template-chip-delete')[0];
+    // 在原地展开行里直接删除第一个模板，随后收起并重存新版
+    const firstDeleteBtn = within(countryRow).getAllByTestId('template-chip-delete')[0];
     const remainingBefore = storedCombos().length;
     fireEvent.click(firstDeleteBtn);
     fireEvent.click(await screen.findByRole('button', { name: /^删\s*除$/ }));
     await waitFor(() => expect(storedCombos().length).toBe(remainingBefore - 1));
 
-    // 收起浮窗后再存为新模板
-    if (screen.queryByTestId('template-dropdown')) fireEvent.click(toggle);
+    if (screen.queryByTestId('template-row-toggle-country')?.getAttribute('aria-expanded') === 'true') {
+      fireEvent.click(screen.getByTestId('template-row-toggle-country'));
+    }
     fireEvent.click(screen.getByTestId('template-save-current'));
     fireEvent.change(await screen.findByPlaceholderText('模板名称'), { target: { value: '重存新版模板' } });
     fireEvent.click(screen.getByRole('button', { name: /保\s*存/ }));

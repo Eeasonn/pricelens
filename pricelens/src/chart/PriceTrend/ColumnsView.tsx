@@ -1677,6 +1677,7 @@ export default function ColumnsView(props: {
                           </span>
                         </span>
                         <div
+                          data-export-hide="visibility"
                           onPointerDown={colHandleProps.onPointerDown}
                           style={{
                             height: PANEL_HEAD_H,

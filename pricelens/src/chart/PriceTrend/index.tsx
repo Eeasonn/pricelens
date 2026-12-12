@@ -2315,6 +2315,7 @@ export default function PriceTrend(props: {
                         </span>
                         {/* 卡内顶行：显隐 / 换位 / 拖拽把手居右，错开左上角缺角标题下缘 */}
                         <div
+                          data-export-hide="visibility"
                           onPointerDown={handleProps.onPointerDown}
                           style={{
                             height: PANEL_HEAD_H,

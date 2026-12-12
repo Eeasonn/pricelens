@@ -8,6 +8,7 @@
 // 页签同样置灰、标「3.0 功能」（实现代码已移除，留在留档分支 archive/stable-20261130）。
 // 2026-11-27（演进版退场）：「大盘走势」「量价预测」两页下线，对应页签随之删除
 // （稳定版此前即不渲染这两枚页签，DOM 不变）。
+import type { ReactNode } from 'react';
 import { usePage } from '../state/PageContext';
 import ComingSoonEntry from './ComingSoonEntry';
 import { useChartContent } from '../state/chartContent';
@@ -80,7 +81,7 @@ function Tab({
   );
 }
 
-export default function ChartContentBar() {
+export default function ChartContentBar({ extra }: { extra?: ReactNode } = {}) {
   const { page, go } = usePage();
   const { setPriceSubview } = useChartContent();
   const priceOn = page === 'dashboard';
@@ -107,6 +108,11 @@ export default function ChartContentBar() {
       {/* 2026-12-01（C1-4）：量价走势实现移除，页签保留位置、置灰并标「2.0 功能」 */}
       <ComingSoonEntry label="量价走势" height={32} style={{ marginBottom: -1 }} />
       {/* 2026-12-01（Eason）：量价推演 = 3.0 功能；入口保留位置、置灰 */}
+      {extra != null && (
+        <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center' }}>
+          {extra}
+        </div>
+      )}
     </nav>
   );
 }

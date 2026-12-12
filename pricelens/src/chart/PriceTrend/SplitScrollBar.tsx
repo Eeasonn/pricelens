@@ -89,6 +89,7 @@ export default function SplitScrollBar({
     <div
       ref={barRef}
       className="lpl-split-bar"
+      data-export-hide="true"
       role="scrollbar"
       tabIndex={0}
       aria-label={ariaLabel}

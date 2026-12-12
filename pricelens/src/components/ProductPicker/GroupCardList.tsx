@@ -25,6 +25,7 @@ import { isHuaweiModel, remapMainsForScope, remapSelection, selKey, withGroupSel
 import { groupNodesByModel, syncGroupSpecs, useSpecSync } from '../../state/specSync';
 import { color, font, formatPrice, radius, selectAccent, selectAccentFaint, selectSoft, selectSoftFaint, selectSoftInk } from '../../theme/tokens';
 import TemplateRow from './TemplateRow';
+import { TEMPLATE_SCOPE_CAP, type ComboScope, type StoredCombo } from './combos';
 import BrandDot, { brandLabelOf, fullModelName, modelNameWithoutBrand } from '../BrandMark';
 import { brandOfModel, configTextOf, defaultColorSkuIds, modelNameOf, referencePriceOf, type ModelNode } from '../ProductCascader/tree';
 import { ColorChip, colorLabelOf, EDITABLE_BORDER, ESC_SELF_ATTR, POPOVER_Z, useTopEscClose, useTreeData } from './pickerBits';
@@ -397,6 +398,18 @@ export function mainsListSig(mains: readonly MainProduct[]): string {
     .join('|');
 }
 
+export interface TemplateEditBarProps {
+  targetId: string;
+  name: string;
+  scope: ComboScope;
+  countryCount: number;
+  publicCount: number;
+  countryName: string;
+  industryLabel: string;
+  error: string | null;
+  canSave: boolean;
+}
+
 export default function GroupCardList({
   cards,
   basis,
@@ -412,6 +425,13 @@ export default function GroupCardList({
   onSwitchToGroup,
   externalSplitBanner,
   onDismissExternalSplitBanner,
+  editingTemplate,
+  onEditTemplate,
+  onDeletedTemplate,
+  onChangeEditTemplateName,
+  onChangeEditTemplateScope,
+  onConfirmEditTemplate,
+  onCancelEditTemplate,
 }: {
   /** listCardsOf 产出（全部卡片，已按当前显示依据排好；全量渲染，列表上下滚动） */
   cards: ListCard[];
@@ -436,6 +456,14 @@ export default function GroupCardList({
   /** 来自工作区「按我司对标拆为 K 组」回写列表后的撤回条状态（与列表拆组共用底栏中间槽） */
   externalSplitBanner?: SplitBannerState | null;
   onDismissExternalSplitBanner?: () => void;
+  /** M2 原地编辑模板条 */
+  editingTemplate?: TemplateEditBarProps | null;
+  onEditTemplate?: (combo: StoredCombo) => void;
+  onDeletedTemplate?: (combo: StoredCombo) => void;
+  onChangeEditTemplateName?: (name: string) => void;
+  onChangeEditTemplateScope?: (scope: ComboScope) => void;
+  onConfirmEditTemplate?: () => void;
+  onCancelEditTemplate?: () => void;
 }) {
   const { state, actions } = useFilters();
   const currentMains = mains ?? state.mains;
@@ -984,7 +1012,189 @@ export default function GroupCardList({
   // 列表区按内容自适应撑宽，上限由 ProductPickerFlyout（760px / 100vw - 48）控制；长规格不再被提前截断
   return (
     <div data-testid="group-card-list" style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
-      {!readOnly && <TemplateRow mains={currentMains} onChangeMains={applyMains} onSaveCurrent={currentMains.length > 0 ? onSaveAllTemplate : undefined} />}
+      {!readOnly && (
+        <TemplateRow
+          mains={currentMains}
+          onChangeMains={applyMains}
+          onSaveCurrent={!editingTemplate && currentMains.length > 0 ? onSaveAllTemplate : undefined}
+          editingTemplateId={editingTemplate?.targetId ?? null}
+          onEditTemplate={onEditTemplate}
+          onDeletedTemplate={onDeletedTemplate}
+        />
+      )}
+      {!readOnly && editingTemplate && (
+        <div
+          data-testid="template-edit-banner"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            padding: `8px ${G.panelPadX}px`,
+            background: '#f3f8ff',
+            borderBottom: `1px solid ${selectAccentFaint}`,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                padding: '2px 7px',
+                borderRadius: 4,
+                background: selectSoft,
+                color: selectSoftInk,
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              正在编辑模板
+            </span>
+            <input
+              type="text"
+              data-testid="template-edit-name"
+              aria-label="编辑模板名称"
+              {...{ [ESC_SELF_ATTR]: '1' }}
+              value={editingTemplate.name}
+              maxLength={40}
+              placeholder="模板名称"
+              onChange={(e) => onChangeEditTemplateName?.(e.target.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                e.nativeEvent.stopPropagation();
+                if (e.key === 'Enter' && editingTemplate.canSave) {
+                  e.preventDefault();
+                  onConfirmEditTemplate?.();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  onCancelEditTemplate?.();
+                }
+              }}
+              style={{
+                flex: '1 1 130px',
+                minWidth: 110,
+                height: 26,
+                padding: '0 8px',
+                borderRadius: 6,
+                border: `1px solid ${editingTemplate.error ? color.error : '#c7d9f8'}`,
+                background: color.canvas,
+                color: color.ink,
+                font: 'inherit',
+                fontSize: 12,
+                fontWeight: 600,
+                outline: 'none',
+                boxSizing: 'border-box',
+              }}
+            />
+            <div
+              role="radiogroup"
+              aria-label="模板保存层级"
+              data-testid="template-edit-scope"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                padding: 2,
+                borderRadius: 6,
+                background: '#e5effd',
+                gap: 2,
+                flexShrink: 0,
+              }}
+            >
+              {(['country', 'public'] as const).map((sc) => {
+                const active = editingTemplate.scope === sc;
+                const cnt = sc === 'country' ? editingTemplate.countryCount : editingTemplate.publicCount;
+                const title = sc === 'country'
+                  ? `仅${editingTemplate.countryName}可见（当前 ${cnt}/${TEMPLATE_SCOPE_CAP}）`
+                  : `${editingTemplate.industryLabel}全国家共享（当前 ${cnt}/${TEMPLATE_SCOPE_CAP}）`;
+                return (
+                  <button
+                    key={sc}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-testid={sc === 'country' ? 'template-edit-scope-country' : 'template-edit-scope-public'}
+                    title={title}
+                    onClick={() => onChangeEditTemplateScope?.(sc)}
+                    style={{
+                      height: 22,
+                      padding: '0 8px',
+                      border: 'none',
+                      borderRadius: 4,
+                      background: active ? color.canvas : 'transparent',
+                      color: active ? selectSoftInk : '#52525b',
+                      font: 'inherit',
+                      fontSize: 11,
+                      fontWeight: active ? 600 : 500,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      boxShadow: active ? '0 1px 2px rgba(0,0,0,0.06)' : undefined,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                    }}
+                  >
+                    <span>{sc === 'country' ? '本国' : '公共'}</span>
+                    <span className="tnum" style={{ ...NUM, fontSize: 10.5, opacity: 0.78 }}>{cnt}/{TEMPLATE_SCOPE_CAP}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              data-testid="template-edit-save"
+              disabled={!editingTemplate.canSave}
+              onClick={() => onConfirmEditTemplate?.()}
+              style={{
+                height: 26,
+                padding: '0 10px',
+                border: `1px solid ${selectAccent}`,
+                borderRadius: 6,
+                background: selectAccent,
+                color: color.onPrimary,
+                font: 'inherit',
+                fontSize: 11.5,
+                fontWeight: 600,
+                cursor: editingTemplate.canSave ? 'pointer' : 'not-allowed',
+                opacity: editingTemplate.canSave ? 1 : 0.45,
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              保存覆盖
+            </button>
+            <button
+              type="button"
+              data-testid="template-edit-cancel"
+              onClick={() => onCancelEditTemplate?.()}
+              className="lpl-pk-ghost"
+              style={{
+                height: 26,
+                padding: '0 9px',
+                border: `1px solid ${color.hairlineStrong}`,
+                borderRadius: 6,
+                background: color.canvas,
+                color: color.body,
+                font: 'inherit',
+                fontSize: 11.5,
+                fontWeight: 500,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              取消
+            </button>
+          </div>
+          {editingTemplate.error ? (
+            <div role="alert" data-testid="template-edit-error" style={{ fontSize: 11.5, color: color.error }}>
+              {editingTemplate.error}
+            </div>
+          ) : (
+            <div style={{ fontSize: 11, color: '#4b6b99' }}>
+              下方卡片即为该模板内容（可直接增删改产品组、调规格或拆组）；保存或取消后自动恢复原看板选品
+            </div>
+          )}
+        </div>
+      )}
       <div style={{ padding: `10px ${G.panelPadX}px 12px` }}>
         {!readOnly && currentMains.length > 0 && (
           <div
@@ -1124,16 +1334,35 @@ export default function GroupCardList({
           <button type="button" aria-label="添加产品组" className="lpl-pk-ghost lpl-pk-add" onClick={() => onCreateGroup()} style={ADD_MAIN}>
             <PlusOutlined aria-hidden style={{ fontSize: 13 }} /> 添加产品组
           </button>
-          <button
-            type="button"
-            aria-label="应用"
-            data-testid="picker-list-apply"
-            className="lpl-pk-primary"
-            onClick={() => onApply?.()}
-            style={APPLY_MAIN}
-          >
-            应用
-          </button>
+          {editingTemplate ? (
+            <button
+              type="button"
+              aria-label="保存模板覆盖"
+              data-testid="picker-list-save-template"
+              disabled={!editingTemplate.canSave}
+              onClick={() => onConfirmEditTemplate?.()}
+              style={{
+                ...APPLY_MAIN,
+                border: `1px solid ${selectAccent}`,
+                background: selectAccent,
+                opacity: editingTemplate.canSave ? 1 : 0.45,
+                cursor: editingTemplate.canSave ? 'pointer' : 'not-allowed',
+              }}
+            >
+              保存模板
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label="应用"
+              data-testid="picker-list-apply"
+              className="lpl-pk-primary"
+              onClick={() => onApply?.()}
+              style={APPLY_MAIN}
+            >
+              应用
+            </button>
+          )}
         </div>
       ) : (
         currentMains.length > 0 && (

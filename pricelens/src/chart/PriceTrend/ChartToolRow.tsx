@@ -143,6 +143,7 @@ export default function ChartToolRow(props: {
   return (
     <div
       data-testid="chart-tool-row"
+      data-export-hide="true"
       style={{
         display: 'flex',
         alignItems: 'center',

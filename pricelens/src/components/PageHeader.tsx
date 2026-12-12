@@ -25,7 +25,7 @@
 // ============================================================
 import { useEffect, useState, type ReactNode } from 'react';
 import { App, Dropdown, Form, Input, Modal, Tooltip, type MenuProps } from 'antd';
-import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined, CloudUploadOutlined, CompassOutlined } from '@ant-design/icons';
+import { DownOutlined, KeyOutlined, LogoutOutlined, QuestionCircleOutlined, CloudUploadOutlined, CompassOutlined, FilePptOutlined } from '@ant-design/icons';
 import { confirmLeave, usePage, type Page } from '../state/PageContext';
 import { hasAdminSurface, isDataToolOnly } from '../appSurface';
 import DataHelpModal from './DataHelpModal';
@@ -34,7 +34,8 @@ import PriceAgentMark, { BRAND_NAME } from './PriceAgentMark';
 // 2026-12-01（C1-1 / C1-4）：「问 PriceAgent」「预警」入口保留位置、置灰并标「2.0 功能」
 // （实现代码已移除，见 ComingSoonEntry）。
 import ComingSoonEntry from './ComingSoonEntry';
-import { color, fontSize, radius, shadow, space } from '../theme/tokens';
+import { color, font, fontSize, radius, selectAccent, selectSoft, selectSoftInk, shadow, space } from '../theme/tokens';
+import { toggleBriefingOpen, useBriefingStore } from '../briefing/store';
 import { canAccessAdmin, ROLE_LABELS } from '../access/role';
 import { changeOwnPassword, logout, useAuthSession } from '../auth/session';
 import { OPEN_PUBLISH_MODAL_EVENT, setDraftPreviewUrl, useUnpublishedChanges } from '../data/packScope';
@@ -64,6 +65,7 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
   const [pwdForm] = Form.useForm<{ oldPassword: string; newPassword: string; confirmPassword: string }>();
   const { message } = App.useApp();
   const session = useAuthSession();
+  const briefing = useBriefingStore();
   const serverMode = isServiceMode();
   const adminSurface = hasAdminSurface();
   const dataToolOnly = isDataToolOnly();
@@ -219,6 +221,56 @@ export default function PageHeader({ extra }: { extra?: ReactNode }) {
           </>
         )}
         {extra}
+        {!managementPage && !dataToolOnly && session && (
+          <Tooltip title={briefing.open ? '收起右侧简报篮' : '打开右侧简报篮（收藏页面、编排并导出 W49 同款 PPTX）'}>
+            <button
+              type="button"
+              data-testid="header-briefing-btn"
+              aria-label="简报篮"
+              aria-pressed={briefing.open}
+              onClick={() => toggleBriefingOpen()}
+              style={{
+                height: 24,
+                padding: '0 9px',
+                border: `1px solid ${briefing.open ? selectAccent : color.hairline}`,
+                borderRadius: radius.pill,
+                background: briefing.open ? selectSoft : color.canvas,
+                color: briefing.open ? selectSoftInk : color.body,
+                font: 'inherit',
+                fontSize: fontSize.caption,
+                fontWeight: briefing.open ? 600 : 400,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                flexShrink: 0,
+              }}
+            >
+              <FilePptOutlined aria-hidden style={{ fontSize: 11, color: briefing.open ? selectAccent : color.mute }} />
+              <span>简报篮</span>
+              {briefing.slides.length > 0 && (
+                <span
+                  data-testid="header-briefing-count"
+                  className="tnum"
+                  style={{
+                    fontFamily: font.family,
+                    fontVariantNumeric: 'tabular-nums',
+                    fontSize: 10.5,
+                    lineHeight: '14px',
+                    padding: '0 4px',
+                    borderRadius: radius.pill,
+                    background: briefing.open ? '#dbeafe' : selectSoft,
+                    color: selectSoftInk,
+                    fontWeight: 600,
+                  }}
+                >
+                  {briefing.slides.length}
+                </span>
+              )}
+            </button>
+          </Tooltip>
+        )}
         {!managementPage && !dataToolOnly && session && (
           <Tooltip title="重新查看首次使用交互引导">
             <button
