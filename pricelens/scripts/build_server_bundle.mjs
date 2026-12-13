@@ -1,23 +1,27 @@
 // ============================================================
-// 服务器部署包装配（方案 1 统一双层架构 + 落地免安装便携 Python + 三层 RBAC + 同包三态启动 + 局域网共享）
-// npm run server:bundle -- [--no-build] [--no-smoke] [--no-python] [--with-wheels] [--force]
-// npm run server:bundle:mysql -- [--no-build] [--no-smoke] [--no-python] [--force]
-// 产出 PriceLens-Server-<日期>/（与 .zip）或 PriceLens-Server-MySQL-<日期>/（与 .zip）
-//   ├─ python/                        内置 Windows 64 位便携免安装 Python 3.11（解压即双击运行，无需装 Python）
-//   ├─ server.py / storage.py / store.py / dashboard_publish.py / migrate_mysql.py ...
-//   ├─ web/                           前端静态文件（= dist，同一套统一双层前端）
-//   ├─ data/tables/                   12 张工作表（含版本/颜色/店铺/采信，维护与清洗源）
-//   ├─ data/dashboard/                预物化 10 张洁净看板表（28 列看板价格表 + publish-manifest.json + latest-pack.json）
-//   └─ Windows .bat（完整双层 / 仅数据处理工具 / 仅纯看板只读）/ 说明文档 / VERSION.txt / SHA256SUMS.txt
+// 服务器统一万能部署包装配（6 合 1：CSV 免数据库 + MySQL 双引擎合一 + 落地免安装便携 Python 3.11 + 三层 RBAC + 内网异机管理）
+// npm run server:bundle -- [--no-build] [--no-smoke] [--no-python] [--force]
+// 产出唯一万能包 PriceLens-Server-<日期>/（与 .zip）
+//   ├─ 启动PriceLens（CSV免数据库版）.bat   显式按钮 1：零配置直跑本地 CSV（内网共享，异机可看图、管理员异机可登录编辑）
+//   ├─ 启动PriceLens（MySQL数据库版）.bat   显式按钮 2：读 mysql-config.env 直连 MySQL（内网共享，异机可看图、管理员异机可登录编辑）
+//   ├─ 开放Windows防火墙端口8321.bat        首次内网共享右键管理员运行一次
+//   ├─ 重建数据.bat                         CSV 停服直改 data/tables/*.csv 后离线校验与发布
+//   ├─ mysql-tools/                         MySQL 初始化导入、发布、状态查看、导出 CSV 备份与离线依赖脚本
+//   ├─ advanced-modes/                      仅本机（127.0.0.1）、仅纯看板只读（dashboard）、仅数据工具（8329）分角色启动脚本（CSV / MySQL 各一套）
+//   ├─ python/ + libs/ + wheels/            内置 Windows 64 位免安装 Python 3.11 + PyMySQL + cryptography（无 Python / 无联网即用）
+//   ├─ server.py / storage.py / store.py / dashboard_publish.py / migrate_mysql.py / schema.sql / mysql-config.env.example ...
+//   ├─ web/                                 前端静态文件（按需异步拆包版）
+//   ├─ data/tables/ + data/dashboard/       12 张工作表 + 预物化 10 张洁净看板表（28 列看板价格表）
+//   └─ 使用说明.md / MySQL部署说明.md / 交接文档/ / raw-cleaner/ / VERSION.txt / SHA256SUMS.txt
 // 账号文件 data/accounts.json 不随包：首次启动自动生成 6 个初始账号（见使用说明）。
 // ============================================================
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASCII_BAT_HEADER, CRLF, ERR_NO_PYTHON_FOOTER, PY_CHECK_LINES, assertAllBatsPureAscii, writeAsciiBat } from './win_bat_utils.mjs';
+import { ASCII_BAT_HEADER, ASCII_SUBDIR_BAT_HEADER, CRLF, ERR_NO_PYTHON_FOOTER, PY_CHECK_LINES, assertAllBatsPureAscii, writeAsciiBat } from './win_bat_utils.mjs';
 import { embedWindowsPython } from './win_python_embed.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url)); // pricelens/scripts
@@ -29,8 +33,6 @@ const noBuild = process.argv.includes('--no-build');
 const noSmoke = process.argv.includes('--no-smoke');
 const noPython = process.argv.includes('--no-python');
 const embedPython = !noPython;
-const withWheels = process.argv.includes('--with-wheels');
-const mysqlMode = process.argv.includes('--mysql');
 const forceOverwrite = process.argv.includes('--force');
 
 const die = (msg) => {
@@ -57,7 +59,7 @@ if (!existsSync(join(distDir, 'index.html'))) die('缺少 dist-server/index.html
 
 const today = new Date();
 const ymd = `${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, '0')}${String(today.getDate()).padStart(2, '0')}`;
-const outDir = join(repoRoot, 'PriceLens-Server', mysqlMode ? `PriceLens-Server-MySQL-${ymd}` : `PriceLens-Server-${ymd}`);
+const outDir = join(repoRoot, 'PriceLens-Server', `PriceLens-Server-${ymd}`);
 const dataDir = join(outDir, 'data');
 
 // F-73：删除输出目录前检查是否已有运行时数据（accounts.json / backups/ / agent-providers.json），避免静默清空已使用目录
@@ -191,15 +193,15 @@ console.log(
   `[server-bundle] data/dashboard ← 28 列洁净看板：${dashManifest.dashboardPriceRows} 行（工作底表 ${dashManifest.workPriceRows} 行 · 收口 ${dashManifest.collapsedVersions} 条）`,
 );
 
-if (mysqlMode) {
-  // 导出 MySQL 建表 SQL
+// ---- 统一内置 MySQL 支持（schema.sql + libs/pymysql + win_amd64 离线 wheels + mysql-config.env.example）----
+// 默认不创建 mysql-config.env；根目录提供两个明确启动按钮（CSV免数据库版 vs MySQL数据库版），点哪个强制跑哪个。
+{
   const ddlRes = spawnSync('python3', ['-X', 'utf8', 'migrate_mysql.py', 'export-ddl', '--database', 'pricelens', '-o', 'schema.sql'], {
     cwd: outDir,
     stdio: 'inherit',
   });
   if (ddlRes.status !== 0) die('导出 schema.sql 失败');
 
-  // 1) 内嵌纯 Python PyMySQL 到 libs/（零联网零 pip 安装即可连 mysql_native_password / SSL）
   const libsDir = join(outDir, 'libs');
   const wheelsDir = join(outDir, 'wheels');
   mkdirSync(libsDir, { recursive: true });
@@ -210,21 +212,19 @@ if (mysqlMode) {
     if (dlPure.status === 0) {
       const whl = readdirSync(tmpDl).find((n) => n.endsWith('.whl'));
       if (whl) {
-        execFileSync('python3', ['-X', 'utf8', '-c', `import zipfile, sys; zf = zipfile.ZipFile(sys.argv[1]); zf.extractall(sys.argv[2]);`, join(tmpDl, whl), libsDir]);
+        execFileSync('python3', ['-X', 'utf8', '-c', 'import zipfile, sys; zf = zipfile.ZipFile(sys.argv[1]); zf.extractall(sys.argv[2]);', join(tmpDl, whl), libsDir]);
       }
     }
     if (!existsSync(join(libsDir, 'pymysql', '__init__.py'))) {
-      // 回退：从本机已安装的 pymysql 拷贝
       const pyPath = execFileSync('python3', ['-X', 'utf8', '-c', 'import os, pymysql; print(os.path.dirname(pymysql.__file__))'], { encoding: 'utf8' }).trim();
       if (existsSync(pyPath)) cpSync(pyPath, join(libsDir, 'pymysql'), { recursive: true });
     }
-    if (!existsSync(join(libsDir, 'pymysql', '__init__.py'))) die('无法在 MySQL 部署包中嵌入 PyMySQL（libs/pymysql 缺失）');
+    if (!existsSync(join(libsDir, 'pymysql', '__init__.py'))) die('无法在统一部署包中嵌入 PyMySQL（libs/pymysql 缺失）');
   } finally {
     rmSync(tmpDl, { recursive: true, force: true });
   }
 
-  // 2) 下载 Windows win_amd64 离线轮子（覆盖 Python 3.10–3.14 的 PyMySQL + cryptography，支持 MySQL 8 caching_sha2_password 无 SSL 认证）
-  console.log('[server-bundle] MySQL 模式：下载 win_amd64 离线 wheels（Python 3.10–3.14 · PyMySQL + cryptography）…');
+  console.log('[server-bundle] 嵌入 win_amd64 MySQL 离线 wheels（Python 3.10–3.14 · PyMySQL + cryptography）…');
   let wheelOkVersions = 0;
   for (const pyVerTarget of ['3.10', '3.11', '3.12', '3.13', '3.14']) {
     const dlWin = spawnSync(
@@ -242,9 +242,10 @@ if (mysqlMode) {
   writeFileSync(
     join(outDir, 'mysql-config.env.example'),
     [
-      '# PriceLens MySQL 连接配置文件模板',
+      '# PriceLens MySQL 连接配置文件模板（仅在点击「启动PriceLens（MySQL数据库版）.bat」时读取）',
       '# 1. 将本文件复制并重命名为：mysql-config.env',
       '# 2. 修改下方的连接信息（注释必须单独占一行，不要把 # 注释写在同一行末尾，以免密码含 # 时被截断）',
+      '# 3. 首次使用先双击运行一次：mysql-tools\\1-初始化并导入MySQL.bat',
       '',
       'PRICLENS_STORAGE=mysql',
       'PRICLENS_MYSQL_HOST=127.0.0.1',
@@ -265,14 +266,14 @@ if (mysqlMode) {
   );
 }
 
-// ---- 内置 Windows 64 位落地免安装便携 Python 3.11（默认开启，--no-python 可跳过）----
+// ---- 内置 Windows 64 位落地免安装便携 Python 3.11（默认开启，并统一预挂载 libs/pymysql + cryptography）----
 let embeddedPy = null;
 if (embedPython) {
   embeddedPy = embedWindowsPython({
     outDir,
     repoRoot,
-    libsDir: mysqlMode ? join(outDir, 'libs') : null,
-    withMysqlDeps: mysqlMode,
+    libsDir: join(outDir, 'libs'),
+    withMysqlDeps: true,
     logPrefix: '[server-bundle]',
   });
 } else {
@@ -344,9 +345,11 @@ writeFileSync(join(outDir, '_open_browser_when_ready.py'), openBrowserScript, 'u
 const launcherUiMessages = {
   banner_lan: [
     '============================================================',
-    '  PriceLens 内网服务器（局域网共享模式）',
+    '  PriceLens 内网服务器 · 【CSV 本地免数据库模式】（局域网共享 0.0.0.0:{port}）',
     '  1. 服务器就绪后，本机浏览器会自动打开 http://localhost:{port}',
-    '  2. 请把下方显示的 http://192.168.x.x:{port} 发给同 WiFi 同事',
+    '  2. 请把下方显示的 http://192.168.x.x:{port} 发给同内网同事：',
+    '     · 普通同事点「访客直接访问」看只读看板；',
+    '     · 管理员/数据维护员在其他电脑用账号密码登录即可异机导入、编辑与发布数据',
     '  3. 若同事打不开，请右键「以管理员身份运行」一次：开放Windows防火墙端口8321.bat',
     '  4. 若弹出「Windows 安全中心警报」，请点「允许访问」；点「取消」会被记成拦截，同事连不上',
     '  5. 使用期间请保持本窗口开启，关闭窗口即停止服务',
@@ -355,62 +358,66 @@ const launcherUiMessages = {
   ].join('\n'),
   banner_local: [
     '============================================================',
-    '  PriceLens 服务器（仅本机模式 · 127.0.0.1:{port}）',
-    '  只有当前电脑可以访问；需要给同 WiFi 同事使用时请改用「启动PriceLens（局域网共享）.bat」',
+    '  PriceLens 服务器 · 【CSV 本地免数据库模式】（仅本机 127.0.0.1:{port}）',
+    '  只有当前电脑可以访问；需要给同内网同事看图或异机管理时请改用根目录「启动PriceLens（CSV免数据库版）.bat」',
     '============================================================',
     '',
   ].join('\n'),
   banner_datatool: [
     '============================================================',
-    '  PriceLens 仅数据处理工具（127.0.0.1:{port}）',
+    '  PriceLens 仅数据处理工具 · 【CSV 模式】（127.0.0.1:{port}）',
     '  · 专注展示明细 CRUD、Raw 候选清洗确认与「发布到看板」（写往 data\\dashboard）',
     '============================================================',
     '',
   ].join('\n'),
   banner_dashboard: [
     '============================================================',
-    '  PriceLens 仅纯看板服务（只读洁净层 · 端口 {port}）',
+    '  PriceLens 仅纯看板服务 · 【CSV 只读洁净层】（端口 {port}）',
     '  · 仅挂载 data\\dashboard 10 张洁净看板表，无配置工具与任何写接口',
     '============================================================',
     '',
   ].join('\n'),
   banner_mysql_lan: [
     '============================================================',
-    '  PriceLens 内网服务器 · MySQL 版（局域网共享模式）',
+    '  PriceLens 内网服务器 · 【MySQL 数据库模式】（局域网共享 0.0.0.0:{port}）',
     '  1. 服务器就绪后，本机浏览器会自动打开 http://localhost:{port}',
-    '  2. 请把下方显示的 http://192.168.x.x:{port} 发给同 WiFi 同事',
+    '  2. 请把下方显示的 http://192.168.x.x:{port} 发给同内网同事：',
+    '     · 普通同事点「访客直接访问」看只读看板；',
+    '     · 管理员/数据维护员在其他电脑用账号密码登录即可异机导入、编辑与发布数据',
     '  3. 使用期间请保持本窗口开启，关闭窗口即停止服务',
     '============================================================',
     '',
   ].join('\n'),
   banner_mysql_local: [
     '============================================================',
-    '  PriceLens 服务器 · MySQL 版（仅本机模式 · 127.0.0.1:{port}）',
+    '  PriceLens 服务器 · 【MySQL 数据库模式】（仅本机 127.0.0.1:{port}）',
     '============================================================',
     '',
   ].join('\n'),
   banner_mysql_datatool: [
     '============================================================',
-    '  PriceLens 仅数据处理工具 · MySQL 版（127.0.0.1:{port}）',
+    '  PriceLens 仅数据处理工具 · 【MySQL 模式】（127.0.0.1:{port}）',
     '  · 专注展示明细 CRUD、Raw 候选清洗确认与「发布到看板」',
     '============================================================',
     '',
   ].join('\n'),
   banner_mysql_dashboard: [
     '============================================================',
-    '  PriceLens 仅纯看板服务 · MySQL 只读版（端口 {port}）',
+    '  PriceLens 仅纯看板服务 · 【MySQL 只读洁净层】（端口 {port}）',
     '  · 只读已发布的 pl_dashboard_* 10 张洁净看板表，无任何写与管理入口',
     '============================================================',
     '',
   ].join('\n'),
   missing_env: [
-    '[!] 未找到 mysql-config.env 配置文件！',
-    '    请先复制 mysql-config.env.example 并重命名为 mysql-config.env，',
-    '    填入 MySQL 主机、端口、用户名、密码和数据库名后再运行本脚本。',
+    '[!] 未找到根目录下的 mysql-config.env 配置文件！',
+    '    1. 请先将包根目录的 mysql-config.env.example 复制并重命名为 mysql-config.env；',
+    '    2. 填入 MySQL 主机、端口、用户名、密码和数据库名；',
+    '    3. 首次使用先双击运行一次 mysql-tools\\1-初始化并导入MySQL.bat；',
+    '    （若当前机器没有 MySQL，请直接关闭本窗口，改双击根目录「启动PriceLens（CSV免数据库版）.bat」即可零配置运行）',
   ].join('\n'),
   mysql_init_start: '正在连接 MySQL、建表、导入 data/ 下的 12 张工作表并同步物化 10 张洁净看板表…',
   mysql_init_fail: '\n[!] 初始化或导入失败，请检查上方错误信息（若目标库已有数据且确认覆盖，可手动加 --force 执行）。',
-  mysql_init_ok: '\n[OK] MySQL 初始化、工作表导入与洁净看板发布成功！现在可以启动「启动PriceLens（MySQL版-局域网共享）.bat」。',
+  mysql_init_ok: '\n[OK] MySQL 初始化、工作表导入与洁净看板发布成功！现在可以双击根目录「启动PriceLens（MySQL数据库版）.bat」。',
   mysql_pub_start: '正在从 MySQL 工作表（pl_*）物化并发布 10 张洁净看板表（pl_dashboard_*）…',
   mysql_export_start: '正在从 MySQL 导出 12 张业务表与运行配置到 data_export_from_mysql\\ …',
   mysql_deps_info: '说明：包内已自带 libs\\pymysql（纯 Python 驱动）。若目标 MySQL 8.0+ 使用 caching_sha2_password 且未开 SSL，需要安装 cryptography 扩展。',
@@ -462,210 +469,242 @@ const launcherUiScript = [
 ].join('\n');
 writeFileSync(join(outDir, '_launcher_ui.py'), launcherUiScript, 'utf8');
 
-const envCheckBat = ['if not exist "%~dp0mysql-config.env" goto :err_missing_env'];
+const envCheckBat = ['if not exist "%CD%\\mysql-config.env" goto :err_missing_env'];
 const errMissingEnvFooter = [
   ':err_missing_env',
   '%PY_CMD% -X utf8 _launcher_ui.py missing_env',
   'pause',
   'exit /b 1',
 ];
+// 强制走 CSV 引擎：即使同目录存在 mysql-config.env 或系统残留环境变量，点 CSV 按钮也 100% 跑本地 CSV
+const forceCsvEnvLines = [
+  'set "PRICLENS_STORAGE=csv"',
+  'set "PRICELENS_STORAGE=csv"',
+  'set "PRICLENS_DB_URL="',
+  'set "PRICELENS_DB_URL="',
+  'set "PRICLENS_MYSQL_HOST="',
+  'set "PRICELENS_MYSQL_HOST="',
+];
+// 强制走 MySQL 引擎：配合 --env-file mysql-config.env
+const forceMysqlEnvLines = [
+  'set "PRICLENS_STORAGE=mysql"',
+  'set "PRICELENS_STORAGE=mysql"',
+];
 
-if (mysqlMode) {
-  writeAsciiBat(join(outDir, '启动PriceLens（MySQL版-局域网共享）.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    ...envCheckBat,
-    'set "PRICLENS_HOST=0.0.0.0"',
-    'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
-    '%PY_CMD% -X utf8 _launcher_ui.py banner_mysql_lan 8321 --use-env-file',
-    'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8321 --use-env-file',
-    '%PY_CMD% -X utf8 server.py --lan --env-file mysql-config.env',
-    'pause',
-    'goto :eof',
-    ...errMissingEnvFooter,
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
+const mysqlToolsDir = join(outDir, 'mysql-tools');
+const advancedModesDir = join(outDir, 'advanced-modes');
+mkdirSync(mysqlToolsDir, { recursive: true });
+mkdirSync(advancedModesDir, { recursive: true });
 
-  writeAsciiBat(join(outDir, '启动PriceLens（MySQL版-仅本机）.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    ...envCheckBat,
-    'set "PRICLENS_HOST=127.0.0.1"',
-    'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
-    '%PY_CMD% -X utf8 _launcher_ui.py banner_mysql_local 8321 --use-env-file',
-    'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8321 --use-env-file',
-    '%PY_CMD% -X utf8 server.py --env-file mysql-config.env',
-    'pause',
-    'goto :eof',
-    ...errMissingEnvFooter,
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
+// ---- 根目录显式双启动按钮（方式二：双击哪个就强制跑哪个，绝不混淆）----
+writeAsciiBat(join(outDir, '启动PriceLens（CSV免数据库版）.bat'), [
+  ...ASCII_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  ...forceCsvEnvLines,
+  'set "PRICLENS_HOST=0.0.0.0"',
+  'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
+  'if not defined PRICLENS_PORT set "PRICLENS_PORT=8321"',
+  '%PY_CMD% -X utf8 _launcher_ui.py banner_lan 8321',
+  'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8321',
+  '%PY_CMD% -X utf8 server.py --lan',
+  'pause',
+  'goto :eof',
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
 
-  writeAsciiBat(join(outDir, '初始化并导入MySQL.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    ...envCheckBat,
-    '%PY_CMD% -X utf8 _launcher_ui.py mysql_init_start',
-    '%PY_CMD% -X utf8 migrate_mysql.py csv-to-mysql --data-dir data --env-file mysql-config.env --also-publish',
-    'if errorlevel 1 (',
-    '  %PY_CMD% -X utf8 _launcher_ui.py mysql_init_fail',
-    '  pause',
-    '  exit /b 1',
-    ')',
-    '%PY_CMD% -X utf8 _launcher_ui.py mysql_init_ok',
-    'pause',
-    'goto :eof',
-    ...errMissingEnvFooter,
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
+writeAsciiBat(join(outDir, '启动PriceLens（MySQL数据库版）.bat'), [
+  ...ASCII_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  ...envCheckBat,
+  ...forceMysqlEnvLines,
+  'set "PRICLENS_HOST=0.0.0.0"',
+  'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
+  '%PY_CMD% -X utf8 _launcher_ui.py banner_mysql_lan 8321 --use-env-file',
+  'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8321 --use-env-file',
+  '%PY_CMD% -X utf8 server.py --lan --env-file mysql-config.env',
+  'pause',
+  'goto :eof',
+  ...errMissingEnvFooter,
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
 
-  writeAsciiBat(join(outDir, '一键发布洁净看板到MySQL.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    ...envCheckBat,
-    '%PY_CMD% -X utf8 _launcher_ui.py mysql_pub_start',
-    '%PY_CMD% -X utf8 migrate_mysql.py publish-dashboard --env-file mysql-config.env --operator cli',
-    'pause',
-    'goto :eof',
-    ...errMissingEnvFooter,
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
+// ---- mysql-tools/：MySQL 首次初始化、状态核查、发布、导出备份与离线依赖 ----
+writeAsciiBat(join(mysqlToolsDir, '1-初始化并导入MySQL.bat'), [
+  ...ASCII_SUBDIR_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  ...envCheckBat,
+  ...forceMysqlEnvLines,
+  '%PY_CMD% -X utf8 _launcher_ui.py mysql_init_start',
+  '%PY_CMD% -X utf8 migrate_mysql.py csv-to-mysql --data-dir data --env-file mysql-config.env --also-publish',
+  'if errorlevel 1 (',
+  '  %PY_CMD% -X utf8 _launcher_ui.py mysql_init_fail',
+  '  pause',
+  '  exit /b 1',
+  ')',
+  '%PY_CMD% -X utf8 _launcher_ui.py mysql_init_ok',
+  'pause',
+  'goto :eof',
+  ...errMissingEnvFooter,
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
 
-  writeAsciiBat(join(outDir, '仅启动数据处理工具（MySQL版）.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    ...envCheckBat,
-    'set "PRICLENS_HOST=127.0.0.1"',
-    'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
-    'if not defined PRICLENS_PORT set "PRICLENS_PORT=8329"',
-    '%PY_CMD% -X utf8 _launcher_ui.py banner_mysql_datatool 8329',
-    'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8329',
-    '%PY_CMD% -X utf8 server.py --mode datatool --env-file mysql-config.env',
-    'pause',
-    'goto :eof',
-    ...errMissingEnvFooter,
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
+writeAsciiBat(join(mysqlToolsDir, '2-查看MySQL数据状态.bat'), [
+  ...ASCII_SUBDIR_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  ...envCheckBat,
+  ...forceMysqlEnvLines,
+  '%PY_CMD% -X utf8 migrate_mysql.py status --env-file mysql-config.env',
+  'pause',
+  'goto :eof',
+  ...errMissingEnvFooter,
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
 
-  writeAsciiBat(join(outDir, '仅启动纯看板服务（MySQL只读版）.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    ...envCheckBat,
-    'set "PRICLENS_HOST=0.0.0.0"',
-    '%PY_CMD% -X utf8 _launcher_ui.py banner_mysql_dashboard 8321 --use-env-file',
-    'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8321 --use-env-file',
-    '%PY_CMD% -X utf8 server.py --mode dashboard --lan --env-file mysql-config.env',
-    'pause',
-    'goto :eof',
-    ...errMissingEnvFooter,
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
+writeAsciiBat(join(mysqlToolsDir, '3-一键发布洁净看板到MySQL.bat'), [
+  ...ASCII_SUBDIR_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  ...envCheckBat,
+  ...forceMysqlEnvLines,
+  '%PY_CMD% -X utf8 _launcher_ui.py mysql_pub_start',
+  '%PY_CMD% -X utf8 migrate_mysql.py publish-dashboard --env-file mysql-config.env --operator cli',
+  'pause',
+  'goto :eof',
+  ...errMissingEnvFooter,
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
 
-  writeAsciiBat(join(outDir, '查看MySQL数据状态.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    ...envCheckBat,
-    '%PY_CMD% -X utf8 migrate_mysql.py status --env-file mysql-config.env',
-    'pause',
-    'goto :eof',
-    ...errMissingEnvFooter,
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
+writeAsciiBat(join(mysqlToolsDir, '4-从MySQL导出CSV备份.bat'), [
+  ...ASCII_SUBDIR_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  ...envCheckBat,
+  ...forceMysqlEnvLines,
+  '%PY_CMD% -X utf8 _launcher_ui.py mysql_export_start',
+  '%PY_CMD% -X utf8 migrate_mysql.py mysql-to-csv --data-dir data_export_from_mysql --env-file mysql-config.env --force',
+  'pause',
+  'goto :eof',
+  ...errMissingEnvFooter,
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
 
-  writeAsciiBat(join(outDir, '从MySQL导出CSV备份.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    ...envCheckBat,
-    '%PY_CMD% -X utf8 _launcher_ui.py mysql_export_start',
-    '%PY_CMD% -X utf8 migrate_mysql.py mysql-to-csv --data-dir data_export_from_mysql --env-file mysql-config.env --force',
-    'pause',
-    'goto :eof',
-    ...errMissingEnvFooter,
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
+writeAsciiBat(join(mysqlToolsDir, '5-安装MySQL离线依赖（仅系统Python需运行）.bat'), [
+  ...ASCII_SUBDIR_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  '%PY_CMD% -X utf8 _launcher_ui.py mysql_deps_info',
+  'if exist "%CD%\\wheels" (',
+  '  %PY_CMD% -m pip install --no-index --find-links "%CD%\\wheels" -r "%CD%\\requirements-mysql.txt"',
+  ') else (',
+  '  %PY_CMD% -X utf8 _launcher_ui.py mysql_deps_missing',
+  ')',
+  'pause',
+  'goto :eof',
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
 
-  writeAsciiBat(join(outDir, '安装MySQL离线依赖.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    '%PY_CMD% -X utf8 _launcher_ui.py mysql_deps_info',
-    'if exist "%~dp0wheels" (',
-    '  %PY_CMD% -m pip install --no-index --find-links "%~dp0wheels" -r "%~dp0requirements-mysql.txt"',
-    ') else (',
-    '  %PY_CMD% -X utf8 _launcher_ui.py mysql_deps_missing',
-    ')',
-    'pause',
-    'goto :eof',
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
-} else {
-  writeAsciiBat(join(outDir, '启动PriceLens（局域网共享）.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    'set "PRICLENS_HOST=0.0.0.0"',
-    'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
-    'if not defined PRICLENS_PORT set "PRICLENS_PORT=8321"',
-    '%PY_CMD% -X utf8 _launcher_ui.py banner_lan 8321',
-    'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8321',
-    '%PY_CMD% -X utf8 server.py',
-    'pause',
-    'goto :eof',
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
+// ---- advanced-modes/：仅本机访问 / 仅纯只读看板 / 仅数据配置工具（CSV 与 MySQL 各一套）----
+writeAsciiBat(join(advancedModesDir, '启动PriceLens（CSV-仅本机）.bat'), [
+  ...ASCII_SUBDIR_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  ...forceCsvEnvLines,
+  'set "PRICLENS_HOST=127.0.0.1"',
+  'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
+  'if not defined PRICLENS_PORT set "PRICLENS_PORT=8321"',
+  '%PY_CMD% -X utf8 _launcher_ui.py banner_local 8321',
+  'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8321',
+  '%PY_CMD% -X utf8 server.py',
+  'pause',
+  'goto :eof',
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
 
-  writeAsciiBat(join(outDir, '启动PriceLens（仅本机）.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    'set "PRICLENS_HOST=127.0.0.1"',
-    'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
-    'if not defined PRICLENS_PORT set "PRICLENS_PORT=8321"',
-    '%PY_CMD% -X utf8 _launcher_ui.py banner_local 8321',
-    'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8321',
-    '%PY_CMD% -X utf8 server.py',
-    'pause',
-    'goto :eof',
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
+writeAsciiBat(join(advancedModesDir, '启动PriceLens（MySQL-仅本机）.bat'), [
+  ...ASCII_SUBDIR_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  ...envCheckBat,
+  ...forceMysqlEnvLines,
+  'set "PRICLENS_HOST=127.0.0.1"',
+  'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
+  '%PY_CMD% -X utf8 _launcher_ui.py banner_mysql_local 8321 --use-env-file',
+  'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8321 --use-env-file',
+  '%PY_CMD% -X utf8 server.py --env-file mysql-config.env',
+  'pause',
+  'goto :eof',
+  ...errMissingEnvFooter,
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
 
-  writeAsciiBat(join(outDir, '仅启动数据处理工具.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    'set "PRICLENS_HOST=127.0.0.1"',
-    'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
-    'if not defined PRICLENS_PORT set "PRICLENS_PORT=8329"',
-    '%PY_CMD% -X utf8 _launcher_ui.py banner_datatool 8329',
-    'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8329',
-    '%PY_CMD% -X utf8 server.py --mode datatool --dashboard-data-dir "%~dp0data\\dashboard"',
-    'pause',
-    'goto :eof',
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
+writeAsciiBat(join(advancedModesDir, '仅启动纯看板服务（CSV只读）.bat'), [
+  ...ASCII_SUBDIR_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  ...forceCsvEnvLines,
+  'set "PRICLENS_HOST=0.0.0.0"',
+  'if not defined PRICLENS_PORT set "PRICLENS_PORT=8321"',
+  '%PY_CMD% -X utf8 _launcher_ui.py banner_dashboard 8321',
+  'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8321',
+  '%PY_CMD% -X utf8 server.py --mode dashboard --lan --dashboard-data-dir "%CD%\\data\\dashboard"',
+  'pause',
+  'goto :eof',
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
 
-  writeAsciiBat(join(outDir, '仅启动纯看板服务（只读）.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    'set "PRICLENS_HOST=0.0.0.0"',
-    'if not defined PRICLENS_PORT set "PRICLENS_PORT=8321"',
-    '%PY_CMD% -X utf8 _launcher_ui.py banner_dashboard 8321',
-    'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8321',
-    '%PY_CMD% -X utf8 server.py --mode dashboard --lan --dashboard-data-dir "%~dp0data\\dashboard"',
-    'pause',
-    'goto :eof',
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
-}
+writeAsciiBat(join(advancedModesDir, '仅启动纯看板服务（MySQL只读）.bat'), [
+  ...ASCII_SUBDIR_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  ...envCheckBat,
+  ...forceMysqlEnvLines,
+  'set "PRICLENS_HOST=0.0.0.0"',
+  '%PY_CMD% -X utf8 _launcher_ui.py banner_mysql_dashboard 8321 --use-env-file',
+  'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8321 --use-env-file',
+  '%PY_CMD% -X utf8 server.py --mode dashboard --lan --env-file mysql-config.env',
+  'pause',
+  'goto :eof',
+  ...errMissingEnvFooter,
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
+
+writeAsciiBat(join(advancedModesDir, '仅启动数据处理工具（CSV-8329端口）.bat'), [
+  ...ASCII_SUBDIR_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  ...forceCsvEnvLines,
+  'set "PRICLENS_HOST=127.0.0.1"',
+  'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
+  'if not defined PRICLENS_PORT set "PRICLENS_PORT=8329"',
+  '%PY_CMD% -X utf8 _launcher_ui.py banner_datatool 8329',
+  'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8329',
+  '%PY_CMD% -X utf8 server.py --mode datatool --dashboard-data-dir "%CD%\\data\\dashboard"',
+  'pause',
+  'goto :eof',
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
+
+writeAsciiBat(join(advancedModesDir, '仅启动数据处理工具（MySQL-8329端口）.bat'), [
+  ...ASCII_SUBDIR_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  ...envCheckBat,
+  ...forceMysqlEnvLines,
+  'set "PRICLENS_HOST=127.0.0.1"',
+  'if not defined PRICLENS_MAX_UPLOAD_MB set "PRICLENS_MAX_UPLOAD_MB=256"',
+  'if not defined PRICLENS_PORT set "PRICLENS_PORT=8329"',
+  '%PY_CMD% -X utf8 _launcher_ui.py banner_mysql_datatool 8329',
+  'start "" /b %PY_CMD% -X utf8 _open_browser_when_ready.py 8329',
+  '%PY_CMD% -X utf8 server.py --mode datatool --env-file mysql-config.env',
+  'pause',
+  'goto :eof',
+  ...errMissingEnvFooter,
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
 
 // F-72 现状说明（暂不改动，待 Eason 定）：
 // 当前 profile=any 会对域 / 专用 / 公用（含咖啡馆、机场等公共 Wi-Fi）全部放行 TCP 8321，
@@ -719,44 +758,29 @@ writeAsciiBat(join(outDir, '开放Windows防火墙端口8321.bat'), [
   '',
 ]);
 
-if (!mysqlMode) {
-  writeAsciiBat(join(outDir, '重建数据.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    'if not defined PRICLENS_PORT set "PRICLENS_PORT=8321"',
-    '%PY_CMD% -X utf8 _launcher_ui.py check_rebuild_busy 8321',
-    'if errorlevel 1 (',
-    '  pause',
-    '  exit /b 2',
-    ')',
-    '%PY_CMD% -X utf8 _launcher_ui.py rebuild_start 8321',
-    '%PY_CMD% -X utf8 server.py --rebuild --also-publish',
-    'if errorlevel 1 (',
-    '  %PY_CMD% -X utf8 _launcher_ui.py rebuild_fail',
-    '  pause',
-    '  exit /b 1',
-    ')',
-    '%PY_CMD% -X utf8 _launcher_ui.py rebuild_ok',
-    'pause',
-    'goto :eof',
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
-
-  writeAsciiBat(join(outDir, '安装依赖.bat'), [
-    ...ASCII_BAT_HEADER,
-    ...PY_CHECK_LINES,
-    'echo PriceLens server uses Python 3.10+ stdlib only; no third-party packages are required.',
-    'echo If a future release needs wheels, place the wheels folder beside this script and run it again.',
-    'if exist "%~dp0wheels" (',
-    '  %PY_CMD% -m pip install --no-index --find-links "%~dp0wheels" -r "%~dp0requirements.txt"',
-    ')',
-    'pause',
-    'goto :eof',
-    ...ERR_NO_PYTHON_FOOTER,
-    '',
-  ]);
-}
+writeAsciiBat(join(outDir, '重建数据.bat'), [
+  ...ASCII_BAT_HEADER,
+  ...PY_CHECK_LINES,
+  ...forceCsvEnvLines,
+  'if not defined PRICLENS_PORT set "PRICLENS_PORT=8321"',
+  '%PY_CMD% -X utf8 _launcher_ui.py check_rebuild_busy 8321',
+  'if errorlevel 1 (',
+  '  pause',
+  '  exit /b 2',
+  ')',
+  '%PY_CMD% -X utf8 _launcher_ui.py rebuild_start 8321',
+  '%PY_CMD% -X utf8 server.py --rebuild --also-publish',
+  'if errorlevel 1 (',
+  '  %PY_CMD% -X utf8 _launcher_ui.py rebuild_fail',
+  '  pause',
+  '  exit /b 1',
+  ')',
+  '%PY_CMD% -X utf8 _launcher_ui.py rebuild_ok',
+  'pause',
+  'goto :eof',
+  ...ERR_NO_PYTHON_FOOTER,
+  '',
+]);
 
 // ---- 冒烟：从包里起一次服务器（独立端口），验证接口、数据、前端 ----
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -938,6 +962,20 @@ if (noSmoke) {
     const pthText = existsSync(embeddedPy.pthPath) ? readFileSync(embeddedPy.pthPath, 'utf8') : '';
     if (!pthText.includes('..') || !pthText.includes('..\\libs')) problems.push('便携 python311._pth 未正确挂载 .. 与 ..\\libs');
   }
+  for (const mustHave of [
+    join(outDir, '启动PriceLens（CSV免数据库版）.bat'),
+    join(outDir, '启动PriceLens（MySQL数据库版）.bat'),
+    join(outDir, '开放Windows防火墙端口8321.bat'),
+    join(outDir, '重建数据.bat'),
+    join(outDir, 'mysql-config.env.example'),
+    join(outDir, 'schema.sql'),
+    join(outDir, 'libs', 'pymysql', '__init__.py'),
+    join(outDir, 'mysql-tools', '1-初始化并导入MySQL.bat'),
+    join(outDir, 'advanced-modes', '仅启动纯看板服务（CSV只读）.bat'),
+    join(outDir, 'advanced-modes', '仅启动纯看板服务（MySQL只读）.bat'),
+  ]) {
+    if (!existsSync(mustHave)) problems.push(`统一包缺少核心文件：${relative(outDir, mustHave)}`);
+  }
   if (smoke.pack?.kind !== 'pricelens-data-pack' || smoke.pack?.v !== 2) problems.push('数据包类型/版本不对');
   if (smoke.pack?.meta?.dashboardClean !== true || smoke.pack?.meta?.schemaMode !== 'dashboard') {
     problems.push(`默认 /api/pack 非洁净看板层（dashboardClean=${smoke.pack?.meta?.dashboardClean}, schemaMode=${smoke.pack?.meta?.schemaMode}）`);
@@ -979,7 +1017,7 @@ rmSync(join(dataDir, 'server-dashboard.pid'), { force: true });
 const git = (args) => {
   try { return execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8' }).trim(); } catch { return ''; }
 };
-const dirtyFiles = git(['status', '--porcelain']).split('\n').filter(Boolean);
+const dirtyFiles = git(['status', '--porcelain', '--', 'pricelens', 'tools']).split('\n').filter(Boolean);
 const pyVer = spawnSync('python3', ['--version'], { encoding: 'utf8' }).stdout.trim();
 const versionDirtyNote = (files) => {
   if (files.length === 0) return '构建时工作区干净';
@@ -990,16 +1028,17 @@ const builtAt = today.toLocaleString('zh-CN', { hour12: false });
 writeFileSync(
   join(outDir, 'VERSION.txt'),
   [
-    mysqlMode ? `PriceLens 服务器版 · MySQL 后端版（Scheme A 双模存储）` : `PriceLens 服务器版（内网局域网共享部署）`,
+    `PriceLens 统一服务器部署包（CSV 免数据库 + MySQL 双引擎合一 · 局域网共享与异机管理）`,
     `构建时间：${builtAt}`,
     `代码版本：${git(['rev-parse', 'HEAD']) || '未知'}（分支 ${git(['rev-parse', '--abbrev-ref', 'HEAD']) || '未知'}）`,
     versionDirtyNote(dirtyFiles),
     ``,
-    `数据（data/tables，${TABLE_NAMES.length} 张表）：`,
+    `数据（data/tables，${TABLE_NAMES.length} 张工作表 + data/dashboard 10 张洁净看板表）：`,
     ...inventory.tables.map((t) => `  ${t}`),
+    `  洁净看板层：看板价格表 ${dashManifest.dashboardPriceRows} 行（收口 ${dashManifest.collapsedVersions} 条多候选）`,
     smoke ? `  打包结果：周 ${(dims.time || []).length} · SKU ${(dims.product || []).length} · 对标 ${(dims.benchmark || []).length} · 打包时间 ${(smoke.pack?.generatedAt || '').slice(0, 19)}` : '  打包结果：（未冒烟）',
     ``,
-    `装配环境：${pyVer}（${embeddedPy ? `已内置 Windows 64 位便携免安装 Python ${embeddedPy.version}，目标机无需安装 Python` : '目标机要求 Python 3.10+'}${mysqlMode ? `；MySQL 5.7+ / 8.0+；已内置 libs/pymysql${embeddedPy?.cryptoReady ? ' + libs/cryptography(win311)' : ''}` : '；CSV 独立版零数据库依赖，解压即用'}）`,
+    `装配环境：${pyVer}（${embeddedPy ? `已内置 Windows 64 位便携免安装 Python ${embeddedPy.version}，目标机无需安装 Python` : '目标机要求 Python 3.10+'}；同时内置 CSV 免数据库引擎与 MySQL 5.7+/8.0+ 离线驱动 libs/pymysql${embeddedPy?.cryptoReady ? ' + libs/cryptography(win311)' : ''}）`,
     `完整性校验：见 SHA256SUMS.txt`,
     ``,
   ].filter((l) => l !== undefined).join('\n'),
@@ -1032,31 +1071,31 @@ const schemaGen = spawnSync(
 );
 if (schemaGen.status !== 0) die('生成交接文档 IT 表结构 Excel 失败');
 
-// ---- 使用说明（须在 SHA256SUMS.txt 之前写入，使校验清单覆盖全部文件）----
-if (mysqlMode) {
-  const mysqlGuide = `# PriceLens MySQL 版部署指南（Scheme A）· ${ymd}
+// ---- 使用说明与 MySQL 部署说明（同包齐备，须在 SHA256SUMS.txt 之前写入）----
+const mysqlGuide = `# PriceLens MySQL 数据库模式部署指南（统一包内置）· ${ymd}
 
-版本与数据清单见 \`VERSION.txt\`；完整建表 DDL 见 \`schema.sql\`；文件校验见 \`SHA256SUMS.txt\`。
+版本与数据清单见 \`VERSION.txt\`；完整建表 DDL 见 \`schema.sql\`；CSV 免数据库与日常使用总览见 \`使用说明.md\`；文件校验见 \`SHA256SUMS.txt\`。
 
 ## 1. 环境与落地免安装说明
 
-- **落地免安装（无需安装 Python）**：${embeddedPy ? `本包已在 \`python/\` 目录内置官方 Windows 64 位便携版 Python ${embeddedPy.version}，并预置 \`libs/pymysql\`${embeddedPy.cryptoReady ? ' 与 Windows 版 \`libs/cryptography\`' : ''}，无需安装 Python 或执行 pip，解压后直接双击脚本即可运行（若本机无内置 \`python/\`，脚本也会自动回退使用系统 Python 3.10+）。` : '需本机已安装 Python 3.10+（安装时勾选 Add Python to PATH）。'}
-- **MySQL 5.7 / 8.0+**（UTF8MB4 / InnoDB，建议使用独立库 \`pricelens\`）；若目标机**没有 MySQL**，请直接使用 **CSV 独立免安装包**（内置数据文件，零数据库安装）。
-- **驱动开箱即用**：本包已在 \`libs/pymysql/\` 内置纯 Python 版 PyMySQL${embeddedPy?.cryptoReady ? '，并预解压 Windows Python 3.11 专用 `cryptography` 扩展，直连 MySQL 8.0+ `caching_sha2_password` 无需额外装依赖' : ''}；若改用系统其他版本 Python（3.12+）且未开 SSL，可双击 \`安装MySQL离线依赖.bat\` 离线安装。
+- **落地免安装（无需安装 Python）**：${embeddedPy ? `本统一包已在 \`python/\` 目录内置官方 Windows 64 位便携版 Python ${embeddedPy.version}，并预置 \`libs/pymysql\`${embeddedPy.cryptoReady ? ' 与 Windows 版 \`libs/cryptography\`' : ''}，无需安装 Python 或联网执行 pip，解压即用。` : '需本机已安装 Python 3.10+（安装时勾选 Add Python to PATH）。'}
+- **显式引擎选择（绝不与 CSV 混淆）**：
+  - 双击根目录 **\`启动PriceLens（CSV免数据库版）.bat\`** → 强制跑本地 \`data/\` CSV 文件模式（即便目录里已有 \`mysql-config.env\` 也不读）；
+  - 双击根目录 **\`启动PriceLens（MySQL数据库版）.bat\`** → 强制读取 \`mysql-config.env\` 跑 MySQL 数据库模式。
+- **驱动开箱即用**：若改用系统其他版本 Python（3.12+）且目标 MySQL 8.0+ 未开 SSL，可双击 \`mysql-tools\\5-安装MySQL离线依赖（仅系统Python需运行）.bat\` 从包内 \`wheels/\` 离线安装。
 
-## 2. 快速启动（4 步）
+## 2. MySQL 模式快速启动（4 步）
 
-1. **配置数据库连接**：复制 \`mysql-config.env.example\` 重命名为 \`mysql-config.env\`，修改里面的 \`PRICLENS_MYSQL_HOST / PORT / USER / PASSWORD / DATABASE\`（注释须单独成行）。
-2. **首次建表、导入底数并初始化洁净看板层**：双击运行 \`初始化并导入MySQL.bat\`，会自动建库、建表（12 张工作表 + 10 张 \`pl_dashboard_*\` 洁净看板表 + 治理与发布元数据表），并将 \`data/tables/\` 当前全量 CSV 迁移进 MySQL、物化发布 \`pl_dashboard_*\` 且完成 \`tablesVersion\` 核对。
-   - 若目标库已有旧数据需全量覆盖导入，可在命令行加 \`--force\` 执行：
-     \`python -X utf8 migrate_mysql.py csv-to-mysql --data-dir data --env-file mysql-config.env --also-publish --force\`
-3. **放行防火墙（局域网共享首次）**：右键 \`开放Windows防火墙端口8321.bat\` → 以管理员身份运行。
-4. **按需选择启动方式（同一部署包支持三种启动入口）**：
-   - **统一完整服务（推荐）**：局域网共享运行 \`启动PriceLens（MySQL版-局域网共享）.bat\`，仅本机运行 \`启动PriceLens（MySQL版-仅本机）.bat\`（正式看板默认读 \`pl_dashboard_*\`，管理工作台读工作层并支持 \`?preview=draft\` 草稿预检与「发布到看板」）；
-   - **仅数据处理工具**：双击 \`仅启动数据处理工具（MySQL版）.bat\`（默认 \`127.0.0.1:8329\`，专注清洗/采信与一键发布）；
-   - **仅纯看板只读服务**：双击 \`仅启动纯看板服务（MySQL只读版）.bat\`（默认 \`0.0.0.0:8321\`，只读 \`pl_dashboard_*\` 洁净层，无管理与写接口）。
+1. **配置数据库连接**：将根目录 \`mysql-config.env.example\` 复制并重命名为 \`mysql-config.env\`，修改 \`PRICLENS_MYSQL_HOST / PORT / USER / PASSWORD / DATABASE\`（注释须单独占一行）。
+2. **首次建表、导入底数并初始化洁净看板层**：双击运行 \`mysql-tools\\1-初始化并导入MySQL.bat\`，自动建库、建表（12 张工作表 + 10 张 \`pl_dashboard_*\` 洁净看板表 + 治理表），并将 \`data/tables/\` 当前全量 CSV 迁移进 MySQL、同步物化发布 \`pl_dashboard_*\`。
+   - 若目标库已有旧数据需全量覆盖导入，可在包根目录命令行加 \`--force\` 执行：
+     \`python\\python.exe -X utf8 migrate_mysql.py csv-to-mysql --data-dir data --env-file mysql-config.env --also-publish --force\`
+3. **放行防火墙（局域网共享首次）**：右键根目录 \`开放Windows防火墙端口8321.bat\` → 以管理员身份运行。
+4. **启动 MySQL 服务**：
+   - **局域网共享完整服务（推荐）**：双击根目录 **\`启动PriceLens（MySQL数据库版）.bat\`**（同内网同事可访客免密看图，管理员可在任意内网电脑浏览器登录 \`admin\` / \`operator\` 异机导入、编辑与发布数据）；
+   - **高级独立模式（\`advanced-modes/\`）**：按需也可使用 \`启动PriceLens（MySQL-仅本机）.bat\`、\`仅启动纯看板服务（MySQL只读）.bat\` 或 \`仅启动数据处理工具（MySQL-8329端口）.bat\`。
 
-## 3. MySQL 双层表结构清单（Scheme A · 12 工作表 + 10 洁净看板表 + 治理表）
+## 3. MySQL 双层表结构清单（12 工作表 + 10 洁净看板表 + 治理表）
 
 可在 Navicat / DBeaver / BI 工具直接只读查询以下 \`utf8mb4\` InnoDB 表（所有字段均附带中文 COMMENT）：
 
@@ -1075,137 +1114,77 @@ if (mysqlMode) {
 | 对比品牌配置 | \`pl_brand_order\` | 对比品牌顺位 |
 | 补采任务 | \`pl_recrawl_tasks\` | 待补采/已补录/已取消任务队列 |
 
-已发布洁净看板层物理表：\`pl_dashboard_price\`（28 列，保留 \`采集日期\` 与 \`行ID\`，剥离 \`版本 / 版本说明 / 采信 / 颜色 / 店铺\`）以及配套 9 张洁净维表（\`pl_dashboard_sales\` / \`pl_dashboard_benchmark\` 等）+ \`pl_dashboard_publish_meta\`。
+已发布洁净看板层物理表：\`pl_dashboard_price\`（28 列，保留 \`采集日期\` 与 \`行ID\`，剥离 \`版本 / 版本说明 / 采信 / 颜色 / 店铺\`）以及配套 9 张洁净维表 + \`pl_dashboard_publish_meta\`。
 
-系统治理表：\`pl_accounts\`（三层 RBAC 账号）、\`pl_analytics_events\`（访问运营流水）、\`pl_clean_log\`（清洁处理记录）、\`pl_backups\` / \`pl_backup_blobs\`（事务备份与回滚快照）、\`pl_kv_store\`（清洁阈值与清洗别名配置）。
+系统治理表：\`pl_accounts\`（三层 RBAC 账号）、\`pl_analytics_events\`（访问运营流水）、\`pl_clean_log\`（清洁处理记录）、\`pl_backups\` / \`pl_backup_blobs\`（事务备份与回滚快照）、\`pl_kv_store\`（清洁阈值、规格治理与手工锁配置）。
 
-## 4. 常用运维命令
+## 4. \`mysql-tools/\` 常用运维脚本
 
-- **手动将工作层（\`pl_*\`）发布到洁净看板层（\`pl_dashboard_*\`）**：双击 \`一键发布洁净看板到MySQL.bat\`
-- **仅数据处理工具 / 仅纯看板服务**：可分别双击 \`仅启动数据处理工具（MySQL版）.bat\` 与 \`仅启动纯看板服务（MySQL只读版）.bat\` 独立启停
-- **查看 MySQL 库状态与实时 \`tablesVersion\`**：双击 \`查看MySQL数据状态.bat\`
-- **全量导出为 CSV 备份目录**：双击 \`从MySQL导出CSV备份.bat\`（输出至 \`data_export_from_mysql/\`）
-- **仅导出建表 DDL**：\`python -X utf8 migrate_mysql.py export-ddl --database pricelens -o schema.sql\`
-- **独立原始全量表离线清洗（配合 Agent）**：使用同级 \`raw-cleaner/clean_cli.py\` 与 \`raw-cleaner/AGENT_PROMPT.md\`，将原始全量表（含 \`color_size\`）离线清洗为「Raw 标准价格表（含店铺/颜色）」或「28 列展示明细表」后导入管理台
-
-## 5. 架构运行边界与注意事项
-
-- **双层隔离机制（工作层 vs 洁净看板层）**：管理台与大文件清洗写入只更新工作层（\`pl_*\`），未发布前不影响正在看正式看板的同事；管理员在管理台点「预检待发布看板」（\`?preview=draft\`）核对无误后，点「立即发布到看板」即可原子切换 \`pl_dashboard_*\`。
-- **单应用实例内存缓存架构**：若通过外部 CLI 或独立进程修改/发布了 MySQL 数据，当前服务每 3 秒自动感知发布版本热刷新正式看板；若直接改写工作表，重启工作实例或触发管理台刷新即同步。
-- **默认账号**：若 MySQL 中 \`pl_accounts\` 为空，首次启动将自动创建 \`admin / 123\` 等 6 个初始账号，请登录后立即在右上角修改密码。
-- **交接文档与兜底提示词（\`交接文档/\`）**：
-  - \`交接文档/${schemaXlsxName}\` 与 \`PriceAgent-1.0-数据表结构方案-IT交接版.md\`：面向内部 IT 的 10 张洁净看板表结构方案与 MySQL DDL（**不含采集版本/采信/颜色/店铺字段**，全量支持 6 大产业与穿戴/平板末层扁平拼接）；
-  - \`交接文档/内部Agent价格采信与异常清洗提示词.md\`：面向已转成标准价格明细表的「颜色连贯 + 最平滑自动采信与异常清洗」即拷即用提示词（内含可执行维特比脚本）；
-  - \`交接文档/内部Agent清洗与采信兜底提示词.md\`：面向原始全量表（含 \`color_size\`）离线拆字段的兜底提示词。
-- web/ 前端静态文件共 ${distMb} MB（index.html + assets/ 下的 js / css）。
+- \`mysql-tools\\1-初始化并导入MySQL.bat\`：首次建表并将 \`data/\` CSV 全量导入 MySQL + 发布看板
+- \`mysql-tools\\2-查看MySQL数据状态.bat\`：查看各表行数与实时 \`tablesVersion\`
+- \`mysql-tools\\3-一键发布洁净看板到MySQL.bat\`：手动将工作层 \`pl_*\` 物化发布到 \`pl_dashboard_*\`
+- \`mysql-tools\\4-从MySQL导出CSV备份.bat\`：将 MySQL 全量业务表与手工锁导出至 \`data_export_from_mysql/\`
+- \`mysql-tools\\5-安装MySQL离线依赖（仅系统Python需运行）.bat\`：为外部系统 Python 离线安装 \`wheels/\`
 `;
-  writeFileSync(join(outDir, 'MySQL部署说明.md'), mysqlGuide, 'utf8');
-} else {
-  const usage = `# PriceLens 内网服务器版（局域网共享部署）· ${ymd}`;
-  writeFileSync(join(outDir, '使用说明.md'), `${usage}
+writeFileSync(join(outDir, 'MySQL部署说明.md'), mysqlGuide, 'utf8');
 
-版本与数据清单见 \`VERSION.txt\`；文件校验见 \`SHA256SUMS.txt\`。
+const usage = `# PriceLens 统一内网部署包（CSV 免数据库 + MySQL 双模合一）· ${ymd}`;
+writeFileSync(join(outDir, '使用说明.md'), `${usage}
 
-## 1. 落地免安装 · 同一 WiFi / 局域网共享运行（Windows，解压即用）
+版本与数据清单见 \`VERSION.txt\`；MySQL 专项说明见 \`MySQL部署说明.md\`；文件校验见 \`SHA256SUMS.txt\`。
 
-**开箱免安装**：${embeddedPy ? `本包已在 \`python/\` 目录内置官方 Windows 64 位便携版 Python ${embeddedPy.version}，服务器纯标准库实现、数据采用本地 CSV 文件夹存储——**目标 Windows 电脑无需安装 Python、无需安装 MySQL、无需联网装任何依赖，解压后直接双击即可运行**。` : '环境要求：Python 3.10+（纯标准库实现，无需安装第三方依赖，无需 MySQL）。'}
+## 1. 一包全能 · 根目录两个明确启动按钮（点哪个跑哪个，绝不混淆）
 
-- **访客免密看图**：打开浏览器后，普通同事可直接点击登录页的 **「以访客身份直接访问」** 查看全部价格走势与明细，**仅管理员数据配置与维护需要输入账号密码登录**。
+**落地免安装**：${embeddedPy ? `本包已在 \`python/\` 内置 Windows 64 位便携版 Python ${embeddedPy.version}，同时内置本地 CSV 数据与 MySQL 离线驱动（\`libs/pymysql\`${embeddedPy.cryptoReady ? ' + `libs/cryptography`' : ''}）——**目标 Windows 电脑即使没装 Python、没装 MySQL、完全断网，解压后直接双击也能立刻运行**。` : '环境要求：Python 3.10+。'}
 
-1. **放行防火墙端口（仅首次需要）**：右键 \`开放Windows防火墙端口8321.bat\` → 选择 **以管理员身份运行**，看到 \`[OK]\` 即可关闭。脚本放行 TCP 8321 端口，并给本机的 Python 补一条同端口的放行规则（原因见下方提示）。
-2. **启动局域网共享**：双击 \`启动PriceLens（局域网共享）.bat\`。本机浏览器会自动打开 \`http://localhost:8321\`，同时黑色控制台窗口会打印本机的局域网地址（例如 \`http://192.168.1.23:8321\`）。
-3. **分享给同事**：把黑窗显示的 \`http://192.168.x.x:8321\` 发给连接**同一 WiFi / 局域网**的同事，对方在浏览器直接打开并登录即可使用。
+根目录只保留 **4 个高频核心脚本**：
+1. **\`启动PriceLens（CSV免数据库版）.bat\`**（**零配置首选**）：强制使用包内 \`data/\` 本地 CSV 存储启动局域网共享服务（即使目录里配过 \`mysql-config.env\` 也绝不串到 MySQL）。
+2. **\`启动PriceLens（MySQL数据库版）.bat\`**（**数据库落库模式**）：按 \`MySQL部署说明.md\` 配好 \`mysql-config.env\` 并运行一次 \`mysql-tools\\1-初始化并导入MySQL.bat\` 后，双击即可强制连 MySQL 启动局域网共享服务。
+3. **\`开放Windows防火墙端口8321.bat\`**：首次供局域网其他电脑访问前，右键 **以管理员身份运行** 一次。
+4. **\`重建数据.bat\`**：仅在 CSV 模式下**停服直接手工替换 \`data/tables/*.csv\`** 后双击校验并刷新洁净看板层（网页管理台内改数据自动生效，无需点此脚本）。
 
-> 若只需在本机单独使用、不想开放给局域网，请双击 \`启动PriceLens（仅本机）.bat\`（仅监听 \`127.0.0.1:8321\`）。
->
-> **按角色拆开使用（同一包支持三种启动入口）**：
-> - **统一完整服务（默认）**：\`启动PriceLens（局域网共享）.bat\` / \`启动PriceLens（仅本机）.bat\` —— 工作层（\`data/tables/\` 12 表）与正式看板层（\`data/dashboard/\` 10 表）严格隔离，支持「预检待发布看板」与一键「发布到看板」；
-> - **仅数据处理工具**：\`仅启动数据处理工具.bat\`（默认 \`127.0.0.1:8329\`）—— 只开清洗/采信/配置与发布入口，写往 \`data/dashboard/\`；
-> - **仅纯看板只读服务**：\`仅启动纯看板服务（只读）.bat\`（默认 \`0.0.0.0:8321\`）—— 仅挂载 \`data/dashboard/\` 10 张洁净看板表，无配置工具与管理接口。
+> **高级分角色启动（均收纳在 \`advanced-modes/\` 子目录，保持根目录清爽）**：
+> - 仅当前电脑本机访问（\`127.0.0.1:8321\`）：\`advanced-modes\\启动PriceLens（CSV-仅本机）.bat\` / \`启动PriceLens（MySQL-仅本机）.bat\`
+> - 仅开纯只读洁净看板服务（无任何管理与写接口）：\`advanced-modes\\仅启动纯看板服务（CSV只读）.bat\` / \`仅启动纯看板服务（MySQL只读）.bat\`
+> - 仅开独立数据处理工具（默认 \`127.0.0.1:8329\`）：\`advanced-modes\\仅启动数据处理工具（CSV-8329端口）.bat\` / \`仅启动数据处理工具（MySQL-8329端口）.bat\`
 
-> **首次启动若弹出「Windows 安全中心警报」（问是否允许 Python 通信）：请点「允许访问」。**
-> 点「取消」会被 Windows 记成一条针对 Python 的**拦截**规则（拦截优先于放行），之后不再弹窗，同事也连不上。第 1 步的脚本已给本机 Python 预先放行，正常不会再弹。
+## 2. 局域网共享看图 & 异机管理员远程编辑数据
 
-## 2. 默认账号与三层权限
+1. 在部署服务器上首次右键管理员运行 \`开放Windows防火墙端口8321.bat\`（若首次启动弹出「Windows 安全中心警报」，请点 **允许访问**）。
+2. 双击 \`启动PriceLens（CSV免数据库版）.bat\`（或 \`MySQL数据库版\`），黑色窗口会打印本机内网地址（如 \`http://192.168.1.23:8321\`）。
+3. **同一内网下的任意其他电脑（Mac / Windows 浏览器直连 \`http://192.168.x.x:8321\`）**：
+   - **普通同事免密看图**：点击登录页 **「以访客身份直接访问」**，只读浏览已发布洁净看板；
+   - **管理员/数据维护员异机编辑**：在自己电脑浏览器用 \`admin\` 或 \`editor\` 账号密码登录，即可直接远程执行 **Excel/CSV 导入、单条增删改、Raw 候选采信清洗、维表维护与一键「发布到看板」**（内置互斥锁、\`If-Match\` 多人并发乐观锁与自动回滚备份）。
 
-首次启动会自动生成 \`data/accounts.json\`（密码只存 PBKDF2-SHA256 加盐哈希，不存明文），内置 6 个初始账号：
+## 3. 默认账号与三层权限
+
+首次启动会自动生成账号库（CSV 模式在 \`data/accounts.json\`，MySQL 模式在 \`pl_accounts\`，密码只存 PBKDF2-SHA256 加盐哈希），内置 6 个初始账号：
 
 | 账号 | 默认密码 | 角色 | 权限范围 |
 |---|---|---|---|
-| \`admin\` | \`123\` | 系统管理员（admin） | 全部功能：看图、数据管理、备份恢复、账号与权限管理、访问运营统计 |
+| \`admin\` | \`123\` | 系统管理员（admin） | 全部功能：看图、数据管理、发布看板、备份恢复、账号与权限管理、访问运营统计 |
 | \`dickson\` | \`123\` | 系统管理员（admin） | 同上 |
-| \`editor\` | \`123456\` | 数据维护员（operator） | 看图 + 数据管理（表查询/编辑/导入/导出/异常规则设置）；不可访问备份恢复、账号管理与访问运营 |
+| \`editor\` | \`123456\` | 数据维护员（operator） | 看图 + 数据管理（表查询/编辑/导入/导出/采信清洗）；不可访问备份恢复、账号管理与访问运营 |
 | \`viewer\` | \`123456\` | 业务访客（viewer） | 只读看图 + 修改自己密码；所有数据管理接口均拒绝（403） |
 | \`priceagent@agent.com\` | \`priceagent\` | 业务访客（viewer） | 同上（只读看图，拒绝所有管理接口） |
 | \`priceagent\` | \`123\` | 业务访客（viewer） | 同上（只读看图，拒绝所有管理接口） |
 
-**安全提示**：
-- **首次登录后请立刻在右上角菜单修改默认密码**（新密码不少于 6 位）。
-- 管理员可在「数据管理 → **账号与权限**」随时新增团队成员、分配角色、重置密码、停用或删除账号（停用/改角色/重置密码后对方会话立即失效）。
-- 同一 IP + 账号 5 分钟内连续输错密码 10 次会自动触发防爆破限流（429），5 分钟后自动解除。
+**安全提示**：首次上内网后请立即登录 \`admin\` 在右上角修改默认密码，并在「数据管理 → 账号与权限」为协作同事分配独立账号。
 
-## 3. 访问运营看板（管理员专属）
+## 4. 包内清单与数据处理三层边界
 
-管理员可在「数据管理 → **访问运营**」查看团队使用情况：
-- 核心指标：总访问量、独立访客数、独立 IP 数、今日访问 / 活跃人数、近 7 天活跃人数、登录成功/失败次数、导出次数。
-- 趋势与分布：按日趋势、按成员活跃排行、按页面与国家分布、最近 100 条访问与操作流水。
-- 支持一键导出 UTF-8 CSV 明细（Excel 直接打开无乱码）；原始日志滚动保存在 \`data/analytics-events.jsonl\`。
-
-## 4. 包里带了什么
-
-- **前端 + 服务器**：同一套代码构建，与 \`VERSION.txt\` 中的代码版本一致。
 - **${TABLE_NAMES.length} 张工作表 + 10 张洁净看板表**：
   - 工作层 \`data/tables/\`（${inventory.tables.join('、')}）；
-  - 已发布洁净看板层 \`data/dashboard/\`（28 列 \`看板价格表.csv\` 共 ${dashManifest.dashboardPriceRows} 行，已剥离 \`版本 / 版本说明 / 采信 / 颜色 / 店铺\`，保留 \`采集日期\` 与 \`行ID\`），开箱即可只读提供正式看板。
-- **交接文档与兜底提示词（\`交接文档/\`）**：
-  - \`交接文档/${schemaXlsxName}\` 与 \`PriceAgent-1.0-数据表结构方案-IT交接版.md\`：面向内部 IT 的 10 张洁净表结构方案（无采集版本字段，全量支持 6 大产业与中国区京东）；
-  - \`交接文档/内部Agent价格采信与异常清洗提示词.md\`：面向标准价格明细表的「颜色连贯 + 最平滑自动采信」即拷即用提示词；
-  - \`交接文档/内部Agent清洗与采信兜底提示词.md\`：面向原始全量表拆字段的离线清洗兜底提示词。
-
-## 5. 日常维护、大文件直导与离线 CLI
-
-- **三层数据处理链路（标准清晰解耦）**：
-  1. **原始全量表离线清洗（\`raw-cleaner/\` + Agent）**：含 \`color_size\` 等非标列的原始全量表请先在包内 \`raw-cleaner/\` 运行 \`python -X utf8 raw-cleaner/clean_cli.py preview/clean/verify\`（配合 \`raw-cleaner/AGENT_PROMPT.md\` 人工确认清单），产出「Raw 标准价格表」或「28 列展示明细表」。主系统数据管理台会自动识别并拦截误传的原始全量表。
-  2. **标准导入 + 维表影响核对**：「数据管理 → **价格明细** → **导入**」支持自动识别并导入 **28 列展示明细表** 或 **Raw 标准价格表（含店铺/颜色）**，在增量和整表替换两种模式下均自动触发「维表影响与实体核对」（相近型号归并、新产品、**已有型号新增配置**、新国家/平台、缺失周次）。
-  3. **展示明细 CRUD 与 Raw 清洗确认**：默认视图「展示明细（28 列）」支持直接增删改查并自动实时刷新看板；「Raw 清洗确认」用于对多店铺/多颜色/多采集日期候选与明显环比异常做裁决确认，点击「确认清洗并写入展示明细」即可原子写入 28 列展示明细并支持一键撤销。
-- **链接自动同步与单链接维护**：「产品覆盖 → 明细表格」已升级为 15 列单链接台账，价格数据入库会自动同步每个 \`国家 × 产业 × 平台 × 型号 × 配置\` 的最新有效链接（保留\`人工\`链接不被覆盖），并支持一键「同步最新链接」。
-- **在线维护与批量纠偏**：「价格明细 → 裁决」支持「全选可切正常项 + 批量切至正常候选」及批量改价/补采；保存即自动重建数据包，全员刷新即刻生效。
-- **备份恢复与离线编辑**：每次写入前自动备份至 \`data/backups/\`，管理员可在「备份恢复」一键回滚；服务器停机时若直接替换 \`data/tables/*.csv\`，**请先运行 \`重建数据.bat\`**（自动执行列数与关键列校验、将 \`价格主表.csv\` 折叠同步至 \`data/dashboard/\` 洁净看板层并刷新 \`data/latest-pack.json\`，且执行发布后一致性自检；异常坏行明细落盘至 \`data/rejects/\`），再重启服务器刷新浏览器即可在正式看板看到新数据。若 \`data/tables/看板价格表.csv\` 存在（用户在管理台直接维护的展示明细单真源），重建会保留它而不被 \`价格主表.csv\` 覆盖。
-- **销量口径提示**：\`publish-manifest.json\` 同时记录 \`tableCounts["销量表"]\`（原始销量表总行数）与 \`effectiveSalesRows\`（按当前价格数据在售型号过滤后的有效销量行，与 \`pack.meta.salesCount\` 一致）。
-
-## 6. 部署后验证清单
-
-- [ ] 右键管理员运行 \`开放Windows防火墙端口8321.bat\` 提示成功
-- [ ] 双击 \`启动PriceLens（局域网共享）.bat\` 后本机浏览器打开且价格走势有图
-- [ ] 同 WiFi 另一台电脑/手机打开黑窗显示的 \`http://192.168.x.x:8321\` 能正常访问
-- [ ] 用 \`admin\` / \`123\` 登录修改密码，并在「账号与权限」为同事创建账号
-- [ ] 在「访问运营」能看到登录与页面浏览记录
-
-## 7. 常见问题
-
-- **端口 8321 被占用 / 重复双击启动**：服务器已启用 \`data/server.pid\` 单实例 PID 锁与 Windows 独占端口绑定，若已有实例在运行会明确提示 PID；换端口请设环境变量后启动（\`set PRICLENS_PORT=8322\` 后再运行 bat）。
-- **提示 WindowsApps 占位符或找不到 Python**：到 Windows「设置 → 应用 → 高级应用设置 → 应用执行别名」关闭 \`python.exe\` / \`python3.exe\` 开关，或安装 Python 3.10+（启动脚本按 \`py -3\` → 非商店 \`python\` → \`%LocalAppData%\\Programs\\Python\\Python3*\` 三级自动探测）。
-- **超大 xlsx（>1GB 解压）需再放宽限制**：在启动 \`bat\` 前执行 \`set PRICLENS_MAX_UNPACKED_MB=2048\` 即可覆盖默认 1024 MB 上限。
-- **同事打不开局域网地址**：①确认两台设备连同一 WiFi/网段（访客 WiFi 常开 AP 隔离）；②确认已管理员运行 \`开放Windows防火墙端口8321.bat\`；③确认启动黑窗没有被关闭；④若之前在「Windows 安全中心警报」里点过「取消」：Windows 留了一条拦截 Python 的规则，需要管理员到「控制面板 → 系统和安全 → Windows Defender 防火墙 → 允许应用通过防火墙 → 更改设置」勾上 Python 后确定（或在「高级设置 → 入站规则」里删掉针对 Python 的「阻止」规则），再重启局域网共享 bat。
-- **双击 bat 一闪就关 / 中文乱码 / 提示找不到命令**：在包文件夹的地址栏输入 \`cmd\` 回车，手动启动：\`python -X utf8 server.py --lan\`（仅本机用则去掉 \`--lan\`）。防火墙可在「高级安全 Windows Defender 防火墙 → 入站规则 → 新建规则 → 端口 → TCP 8321 → 允许连接」手动放行。
-- web/ 前端静态文件共 ${distMb} MB（index.html + assets/ 下的 js / css）。
+  - 已发布洁净看板层 \`data/dashboard/\`（28 列 \`看板价格表.csv\` 共 ${dashManifest.dashboardPriceRows} 行，已剥离 \`版本 / 版本说明 / 采信 / 颜色 / 店铺\`，保留 \`采集日期\` 与 \`行ID\`）。
+- **三层数据处理链路**：
+  1. **原始全量表离线清洗（\`raw-cleaner/\` + Agent）**：含 \`color_size\` 的原始全量表先用 \`raw-cleaner/clean_cli.py\` 离线拆分为标准表；
+  2. **标准导入 + 维表影响核对**：「数据管理 → 价格明细 → 导入」支持 28 列展示明细表或 33 列 Raw 标准表（含按国家×产业局部替换、空白模板下载、相似型号/新增配置核对）；
+  3. **展示明细 CRUD 与 Raw 清洗确认**：28 列展示明细保存即实时刷新看板（手工精修自动加锁保护，不被后续 Raw 增量覆盖）；33 列 Raw 采信确认后一键「写入展示明细并发布到看板」。
+- **交接文档与兜底提示词（\`交接文档/\`）**：含最新 \`${schemaXlsxName}\`、\`PriceAgent-1.0-数据表结构方案-IT交接版.md\` 及两份内部 Agent 清洗/平滑采信提示词。
+- \`web/\` 前端静态文件共 ${distMb} MB（按需异步拆包，普通看板访客不下载管理台代码）。
 `, 'utf8');
-}
 
-if (withWheels && !mysqlMode) {
-  console.log('[server-bundle] --with-wheels：下载 win_amd64 离线轮子（当前零依赖，仅备未来）…');
-  const wheelsDir = join(outDir, 'wheels');
-  mkdirSync(wheelsDir, { recursive: true });
-  const dl = spawnSync(
-    'python3',
-    ['-m', 'pip', 'download', '--dest', wheelsDir, '--platform', 'win_amd64', '--python-version', '3.11', '--only-binary=:all:', 'openpyxl'],
-    { stdio: 'inherit' },
-  );
-  if (dl.status !== 0) console.warn('[server-bundle] wheels 下载失败（不影响主装配）');
-  writeFileSync(join(outDir, 'requirements.txt'), ['openpyxl  # 当前引擎纯标准库；此文件为未来扩展预留', ''].join('\n'), 'utf8');
-}
-
-// ---- 校验所有 .bat 纯 ASCII / CRLF / 无 BOM，并生成校验和（覆盖 说明文档 与可选 wheels/） ----
+// ---- 校验所有 .bat（含 mysql-tools/ 与 advanced-modes/ 子目录）纯 ASCII / CRLF / 无 BOM，并生成 SHA256SUMS.txt ----
 const checkedBats = assertAllBatsPureAscii(outDir);
 console.log(`[server-bundle] .bat 纯 ASCII/CRLF 校验通过（${checkedBats.length} 个脚本）`);
 
@@ -1234,17 +1213,11 @@ const zipRes = spawnSync(
 );
 if (zipRes.status !== 0 || !existsSync(zipPath)) die(`生成发布压缩包失败：${zipPath}`);
 
-console.log(`[server-bundle] 装配完成 → ${outDir}`);
+console.log(`[server-bundle] 统一万能包装配完成 → ${outDir}`);
 console.log(`[server-bundle]   压缩包 → ${zipPath} (${mbOf(zipPath)} MB)`);
-console.log(`[server-bundle]   ${serverPy.join(' / ')}（${embeddedPy ? `已内置落地免安装 Python ${embeddedPy.version}` : '使用目标机 Python 3.10+'}${mysqlMode ? ' · libs/pymysql + cryptography + schema.sql' : ' · 纯 stdlib 零依赖'}）`);
+console.log(`[server-bundle]   ${serverPy.join(' / ')}（${embeddedPy ? `已内置落地免安装 Python ${embeddedPy.version}` : '使用目标机 Python 3.10+'} · CSV stdlib + libs/pymysql + cryptography + schema.sql 双模合一）`);
 console.log(`[server-bundle]   web/（前端静态文件共 ${distMb} MB）`);
 console.log(`[server-bundle]   data/：${inventory.tables.join(' · ')} · data/dashboard/ ${dashManifest.dashboardPriceRows} 行 · 打包结果 ${mbOf(join(dataDir, 'latest-pack.json'))} MB`);
-if (mysqlMode) {
-  console.log('[server-bundle]   初始化并导入MySQL.bat / 一键发布洁净看板到MySQL.bat / 启动PriceLens（MySQL版-局域网共享）.bat / 启动PriceLens（MySQL版-仅本机）.bat / 仅启动数据处理工具（MySQL版）.bat / 仅启动纯看板服务（MySQL只读版）.bat / 查看MySQL数据状态.bat / 从MySQL导出CSV备份.bat / 安装MySQL离线依赖.bat / MySQL部署说明.md');
-} else {
-  console.log('[server-bundle]   启动PriceLens（局域网共享）.bat / 启动PriceLens（仅本机）.bat / 仅启动数据处理工具.bat / 仅启动纯看板服务（只读）.bat / 开放Windows防火墙端口8321.bat / 重建数据.bat / 使用说明.md / VERSION.txt / SHA256SUMS.txt');
-}
+console.log('[server-bundle]   根目录按钮：启动PriceLens（CSV免数据库版）.bat | 启动PriceLens（MySQL数据库版）.bat | 开放Windows防火墙端口8321.bat | 重建数据.bat');
+console.log('[server-bundle]   扩展子目录：mysql-tools/（5 个 MySQL 运维脚本） | advanced-modes/（6 个分角色/单机脚本）');
 console.log(`[server-bundle]   整包 ${totalMb.toFixed(1)} MB（zip ${mbOf(zipPath)} MB）· 清单指纹 ${manifestHash}`);
-console.log(mysqlMode
-  ? '[server-bundle] 拷整个文件夹到内部 Windows 机，复制 mysql-config.env.example 为 mysql-config.env 并填好连接后，运行「初始化并导入MySQL.bat」再启动。'
-  : '[server-bundle] 拷整个文件夹到内部 Windows 机，管理员运行一次防火墙脚本后双击「启动PriceLens（局域网共享）.bat」即用。');

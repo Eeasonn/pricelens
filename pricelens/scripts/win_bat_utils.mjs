@@ -19,9 +19,18 @@ export const ASCII_BAT_HEADER = [
   'cd /d "%~dp0"',
 ];
 
+export const ASCII_SUBDIR_BAT_HEADER = [
+  '@echo off',
+  'setlocal',
+  '"%SystemRoot%\\System32\\chcp.com" 65001 >nul 2>nul',
+  'set "PYTHONUTF8=1"',
+  'set "PYTHONIOENCODING=utf-8:backslashreplace"',
+  'cd /d "%~dp0.."',
+];
+
 export const PY_CHECK_LINES = [
   'set "PY_CMD="',
-  'if exist "%~dp0python\\python.exe" set PY_CMD="%~dp0python\\python.exe"',
+  'if exist "%CD%\\python\\python.exe" set PY_CMD="%CD%\\python\\python.exe"',
   'if defined PY_CMD %PY_CMD% -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul',
   'if errorlevel 1 set "PY_CMD="',
   'if not defined PY_CMD (',
